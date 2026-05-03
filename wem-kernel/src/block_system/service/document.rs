@@ -506,3 +506,66 @@ pub fn find_doc_by_name(
     repo::find_doc_by_parent_and_title(&conn, parent_id, name)
         .map_err(|e| AppError::Internal(format!("按名称查找文档失败: {}", e)))
 }
+
+/// 读取文档的 Markdown 内容。参数可以是：
+/// - 文档 ID（如 `"a1b2c3..."`)
+/// - 文档路径（如 `"/笔记/Rust学习"`）
+///
+/// 路径以 `/` 开头时按路径解析，否则视为 ID。
+pub fn read_doc_markdown(db: &Db, id_or_path: &str) -> Result<String, AppError> {
+    let doc_id = if id_or_path.starts_with('/') {
+        resolve_doc_path(db, id_or_path)?
+    } else {
+        id_or_path.to_string()
+    };
+    let result = export_text(db, &doc_id, "markdown")?;
+    Ok(result.content)
+}
+
+/// 将路径如 `/笔记/Rust学习` 解析为文档 ID。
+/// 逐级从根目录查找，找不到返回 NotFound 错误。
+fn resolve_doc_path(db: &Db, path: &str) -> Result<String, AppError> {
+    use crate::block_system::model::ROOT_ID;
+
+    let segments: Vec<&str> = path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if segments.is_empty() {
+        return Err(AppError::BadRequest("文档路径不能为空".to_string()));
+    }
+
+    let mut current_parent = ROOT_ID.to_string();
+
+    for (i, segment) in segments.iter().enumerate() {
+        let is_last = i == segments.len() - 1;
+        let conn = crate::repo::lock_db(db);
+
+        let block = repo::find_doc_by_parent_and_title(&conn, &current_parent, segment)
+            .map_err(|e| AppError::Internal(format!("路径解析失败: {}", e)))?;
+
+        match block {
+            Some(b) => {
+                current_parent = b.id.clone();
+                if is_last {
+                    return Ok(b.id);
+                }
+            }
+            None => {
+                let parent_label = if i == 0 {
+                    "根目录".to_string()
+                } else {
+                    format!("/{}", segments[..i].join("/"))
+                };
+                return Err(AppError::NotFound(format!(
+                    "路径段 '{}' 在 '{}' 下未找到",
+                    segment, parent_label
+                )));
+            }
+        }
+    }
+
+    // 如果只有一个段，上面循环的 is_last 已经返回了
+    Ok(current_parent)
+}

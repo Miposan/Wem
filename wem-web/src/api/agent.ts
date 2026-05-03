@@ -115,14 +115,34 @@ export interface ToolCallInfo {
 
 // ─── API 方法 ───
 
+/** 服务端 Agent 配置（只读） */
+export interface AgentConfigInfo {
+  provider: string
+  model: string
+  max_tokens: number
+  max_context_tokens: number
+}
+
+/** 读取服务端 Agent 配置 */
+export async function getAgentConfig(): Promise<AgentConfigInfo> {
+  const res = await agentApi.get('/agent/config')
+  return res.data as AgentConfigInfo
+}
+
 /** 创建会话 */
 export async function createSession(opts?: {
   model?: string
   maxSteps?: number
+  maxContextTokens?: number
+  temperature?: number
+  systemPrompt?: string
 }): Promise<string> {
   const res = await agentApi.post('/agent/sessions', {
     model: opts?.model,
     max_steps: opts?.maxSteps,
+    max_context_tokens: opts?.maxContextTokens,
+    temperature: opts?.temperature,
+    system_prompt: opts?.systemPrompt,
   })
   return res.data.session_id as string
 }

@@ -56,6 +56,7 @@ pub fn build_app(
 
     let agent_routes = Router::new()
         .route("/api/v1/agent/health", get(agent_handler::health))
+        .route("/api/v1/agent/config", get(agent_handler::get_config))
         .route("/api/v1/agent/sessions", post(agent_handler::create_session))
         .route("/api/v1/agent/sessions/list", post(agent_handler::list_sessions))
         .route("/api/v1/agent/sessions/{id}", post(agent_handler::destroy_session))

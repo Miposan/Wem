@@ -28,7 +28,7 @@ pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dy
         }
     });
 
-    let tick = tokio::time::interval(std::time::Duration::from_millis(200));
+    let tick = tokio::time::interval(std::time::Duration::from_millis(80));
     tokio::pin!(tick);
 
     while app.running {
@@ -40,6 +40,7 @@ pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dy
             }
             _ = tick.tick() => {
                 app.poll_agent_events();
+                app.tick_frame = app.tick_frame.wrapping_add(1);
                 if app.pending_message.is_some() {
                     app.send_pending_message().await;
                 }

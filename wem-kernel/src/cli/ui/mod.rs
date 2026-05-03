@@ -18,5 +18,5 @@ pub fn render(f: &mut Frame, app: &App) {
 
     status_bar::render(f, status_area, app);
     chat::render(f, app);
-    input::render(f, input_area, app);
+    input::render(f, app, input_area);
 }

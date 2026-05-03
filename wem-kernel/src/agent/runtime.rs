@@ -17,6 +17,7 @@ pub struct AgentRuntime {
     provider: Arc<dyn Provider>,
     tools: Arc<ToolRegistry>,
     max_context_tokens: u32,
+    db: Option<crate::repo::Db>,
     persist_fn: Arc<dyn Fn(&str, &[crate::agent::provider::Message]) + Send + Sync>,
 }
 
@@ -26,6 +27,7 @@ impl AgentRuntime {
         provider: Arc<dyn Provider>,
         tools: Arc<ToolRegistry>,
         max_context_tokens: u32,
+        db: Option<crate::repo::Db>,
     ) -> Self {
         let sm = session_manager.clone();
         let persist_fn: Arc<dyn Fn(&str, &[crate::agent::provider::Message]) + Send + Sync> =
@@ -37,6 +39,7 @@ impl AgentRuntime {
             provider,
             tools,
             max_context_tokens,
+            db,
             persist_fn,
         }
     }
@@ -141,12 +144,17 @@ impl AgentRuntime {
             .get_cancel_token(id)
             .ok_or(StartChatError::SessionNotFound)?;
 
+        let max_ctx = {
+            let s = session.lock().await;
+            s.config.max_context_tokens.unwrap_or(self.max_context_tokens)
+        };
         let loop_runner = AgentLoop::new(
             self.provider.clone(),
             self.tools.clone(),
             event_tx,
             cancel,
-            self.max_context_tokens,
+            max_ctx,
+            self.db.clone(),
             self.persist_fn.clone(),
         );
 

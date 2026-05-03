@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use wem_kernel::agent::handler::AgentState;
+use wem_kernel::agent::handler::{AgentConfigInfo, AgentState};
 use wem_kernel::agent::mcp::McpManager;
 use wem_kernel::agent::provider::anthropic_compatible::AnthropicProvider;
 use wem_kernel::agent::provider::openai_compatible::OpenAICompatibleProvider;
@@ -58,27 +58,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         provider,
         tools,
         200_000,
+        Some(db.clone()),
     ));
 
-    // ─── 后台启动 HTTP server ──────────────────────────────
+    // ─── 后台启动 HTTP server（端口冲突时仅警告，不阻塞 CLI） ───
 
-    let agent_state = Arc::new(AgentState { runtime: runtime.clone() });
+    let agent_state = Arc::new(AgentState {
+        runtime: runtime.clone(),
+        config_info: AgentConfigInfo {
+            provider: cfg.agent.provider.clone(),
+            model: cfg.agent.model.clone(),
+            max_tokens: cfg.agent.max_tokens,
+            max_context_tokens: 200_000,
+        },
+    });
     let asset_data_root = std::path::Path::new(&cfg.database.path)
         .parent()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| ".".to_string());
 
-    let app = wem_kernel::server::build_app(
-        db, agent_state, asset_data_root, &cfg.server.cors_origin,
-    );
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    println!("HTTP server on {}", addr);
-
-    tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app).await {
-            eprintln!("HTTP server error: {}", e);
+    match tokio::net::TcpListener::bind(&addr).await {
+        Ok(listener) => {
+            let app = wem_kernel::server::build_app(
+                db, agent_state, asset_data_root, &cfg.server.cors_origin,
+            );
+            println!("HTTP server on {}", addr);
+            tokio::spawn(async move {
+                if let Err(e) = axum::serve(listener, app).await {
+                    eprintln!("HTTP server error: {}", e);
+                }
+            });
         }
-    });
+        Err(e) => {
+            eprintln!("⚠️  HTTP server 启动失败 ({}): {}，继续启动 CLI", addr, e);
+        }
+    }
 
     // ─── 前台启动 CLI TUI ──────────────────────────────────
 

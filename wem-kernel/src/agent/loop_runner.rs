@@ -21,6 +21,7 @@ use crate::agent::provider::{ContentBlock, Message, Provider, StreamEvent, ToolD
 use crate::agent::retry::{self, RetryPolicy};
 use crate::agent::session::{AgentEvent, PendingApproval, Phase, Session, SessionState};
 use crate::agent::tools::{ToolContext, ToolRegistry, ToolResult};
+use crate::repo::Db;
 
 pub struct AgentLoop {
     provider: Arc<dyn Provider>,
@@ -29,6 +30,7 @@ pub struct AgentLoop {
     prompt_assembly: PromptAssembly,
     context_manager: ContextManager,
     retry_policy: RetryPolicy,
+    db: Option<Db>,
     event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
     cancel: tokio_util::sync::CancellationToken,
     persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>,
@@ -113,6 +115,7 @@ impl AgentLoop {
         event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
         cancel: tokio_util::sync::CancellationToken,
         max_context_tokens: u32,
+        db: Option<Db>,
         persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>,
     ) -> Self {
         Self {
@@ -122,6 +125,7 @@ impl AgentLoop {
             prompt_assembly: PromptAssembly::new(),
             context_manager: ContextManager::new(max_context_tokens),
             retry_policy: RetryPolicy::default(),
+            db,
             event_tx,
             cancel,
             persist_fn,
@@ -534,6 +538,7 @@ impl AgentLoop {
                 let ctx = ToolContext {
                     working_dir: working_dir.to_path_buf(),
                     session_id: session_id.to_string(),
+                    db: self.db.clone(),
                 };
                 tool.execute(args, &ctx).await
             }
@@ -605,6 +610,7 @@ impl AgentLoop {
                         let ctx = ToolContext {
                             working_dir: working_dir.to_path_buf(),
                             session_id: session_id.to_string(),
+                            db: self.db.clone(),
                         };
                         tool.execute(args_val.clone(), &ctx).await
                     }

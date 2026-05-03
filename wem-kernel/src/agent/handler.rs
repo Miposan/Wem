@@ -18,6 +18,16 @@ use crate::agent::session::{AgentEvent, SessionConfig};
 
 pub struct AgentState {
     pub runtime: Arc<AgentRuntime>,
+    pub config_info: AgentConfigInfo,
+}
+
+/// 服务端 Agent 配置摘要（只读，不含敏感信息）
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentConfigInfo {
+    pub provider: String,
+    pub model: String,
+    pub max_tokens: u32,
+    pub max_context_tokens: u32,
 }
 
 // ─── 请求/响应 DTO ─────────────────────────────────────────────
@@ -27,6 +37,8 @@ pub struct CreateSessionReq {
     pub model: Option<String>,
     pub temperature: Option<f32>,
     pub max_steps: Option<u32>,
+    pub max_context_tokens: Option<u32>,
+    pub system_prompt: Option<String>,
     pub working_dir: Option<String>,
     pub allowed_tools: Option<Vec<String>>,
 }
@@ -44,7 +56,6 @@ pub struct SessionListResp {
 #[derive(Debug, Deserialize)]
 pub struct ChatReq {
     pub message: String,
-    // 可选幂等键：客户端重试同一请求时应传同一个 request_id。
     pub request_id: Option<String>,
 }
 
@@ -69,6 +80,12 @@ pub async fn create_session(
     if let Some(steps) = req.max_steps {
         config.max_steps = steps;
     }
+    if let Some(ctx) = req.max_context_tokens {
+        config.max_context_tokens = Some(ctx);
+    }
+    if let Some(prompt) = req.system_prompt {
+        config.system_prompt_override = if prompt.is_empty() { None } else { Some(prompt) };
+    }
     if let Some(dir) = req.working_dir {
         config.working_dir = std::path::PathBuf::from(dir);
     }
@@ -78,6 +95,13 @@ pub async fn create_session(
 
     let id = state.runtime.create_session(config);
     Json(SessionIdResp { session_id: id })
+}
+
+/// 读取服务端 Agent 配置（只读）
+pub async fn get_config(
+    State(state): State<Arc<AgentState>>,
+) -> Json<AgentConfigInfo> {
+    Json(state.config_info.clone())
 }
 
 pub async fn list_sessions(
@@ -101,9 +125,6 @@ pub async fn chat(
     Path(id): Path<String>,
     Json(req): Json<ChatReq>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, axum::http::StatusCode> {
-    // chat 端点同时承担两件事：
-    // 1) 启动一轮对话（或幂等重试时复用已有轮次）
-    // 2) 返回该轮对话的事件流
     let rx = match state
         .runtime
         .start_chat_stream(&id, req.message, req.request_id)
@@ -128,8 +149,6 @@ pub async fn events(
         .subscribe_events(&id)
         .ok_or(axum::http::StatusCode::NOT_FOUND)?;
 
-    // 会话级事件订阅：连接在 done/error 后保持，便于持续监听下一轮对话。
-    // 与 chat 的区别：events 不会触发新对话，只负责“听事件”。
     Ok(Sse::new(event_stream(rx, false)))
 }
 
@@ -168,8 +187,6 @@ fn event_stream(
                 Ok(event) => {
                     let data = serde_json::to_string(&event).unwrap_or_default();
                     yield Ok(Event::default().data(data));
-                    // chat 模式下在 done/error 后自动断开；
-                    // events 模式下保持连接，继续等待后续轮次事件。
                     if break_on_terminal && matches!(event, AgentEvent::Done | AgentEvent::Error { .. }) {
                         break;
                     }

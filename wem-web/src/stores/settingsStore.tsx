@@ -24,8 +24,17 @@ export interface EditorSettings {
   lineHeight: number
 }
 
+export interface AgentSettings {
+  model: string
+  temperature: number
+  maxSteps: number
+  maxContextTokens: number
+  systemPrompt: string
+}
+
 export interface WemSettings {
   editor: EditorSettings
+  agent: AgentSettings
 }
 
 const DEFAULT_SETTINGS: WemSettings = {
@@ -35,16 +44,35 @@ const DEFAULT_SETTINGS: WemSettings = {
     fontSize: 16,
     lineHeight: 1.6,
   },
+  agent: {
+    model: '',
+    temperature: 0.3,
+    maxSteps: 50,
+    maxContextTokens: 200_000,
+    systemPrompt: '',
+  },
 }
 
 // ─── 持久化 ───
 
 const STORAGE_KEY = 'wem-settings'
-const CURRENT_VERSION = 1
+const CURRENT_VERSION = 2
 
 interface PersistedSettings {
   version: number
   data: WemSettings
+}
+
+function migrate(data: Record<string, unknown>, version: number): WemSettings {
+  let settings = { ...DEFAULT_SETTINGS }
+  if (version >= 1) {
+    settings.editor = { ...DEFAULT_SETTINGS.editor, ...(data.editor as Partial<EditorSettings>) }
+  }
+  // version 1 → 2: add agent settings
+  if (version >= 2) {
+    settings.agent = { ...DEFAULT_SETTINGS.agent, ...(data.agent as Partial<AgentSettings>) }
+  }
+  return settings
 }
 
 function loadSettings(): WemSettings {
@@ -52,8 +80,7 @@ function loadSettings(): WemSettings {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return DEFAULT_SETTINGS
     const parsed = JSON.parse(raw) as PersistedSettings
-    if (parsed.version !== CURRENT_VERSION) return DEFAULT_SETTINGS
-    return { ...DEFAULT_SETTINGS, ...parsed.data }
+    return migrate(parsed.data as Record<string, unknown>, parsed.version)
   } catch {
     return DEFAULT_SETTINGS
   }
@@ -71,7 +98,9 @@ function saveSettings(settings: WemSettings) {
 interface SettingsContextValue {
   settings: WemSettings
   updateEditor: <K extends keyof EditorSettings>(key: K, value: EditorSettings[K]) => void
+  updateAgent: <K extends keyof AgentSettings>(key: K, value: AgentSettings[K]) => void
   resetEditor: () => void
+  resetAgent: () => void
 }
 
 const SettingsContext = createContext<SettingsContextValue | null>(null)
@@ -93,6 +122,16 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  const updateAgent = useCallback(
+    <K extends keyof AgentSettings>(key: K, value: AgentSettings[K]) => {
+      setSettings(prev => ({
+        ...prev,
+        agent: { ...prev.agent, [key]: value },
+      }))
+    },
+    [],
+  )
+
   const resetEditor = useCallback(() => {
     setSettings(prev => ({
       ...prev,
@@ -100,11 +139,20 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }))
   }, [])
 
+  const resetAgent = useCallback(() => {
+    setSettings(prev => ({
+      ...prev,
+      agent: DEFAULT_SETTINGS.agent,
+    }))
+  }, [])
+
   const value = useMemo(() => ({
     settings,
     updateEditor,
+    updateAgent,
     resetEditor,
-  }), [settings, updateEditor, resetEditor])
+    resetAgent,
+  }), [settings, updateEditor, updateAgent, resetEditor, resetAgent])
 
   return (
     <SettingsContext.Provider value={value}>

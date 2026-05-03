@@ -19,6 +19,7 @@ import {
   type ChatMessage,
   type AgentEvent,
 } from '@/api/agent'
+import { useSettings } from '@/stores/settingsStore'
 
 // ─── 类型 ───
 
@@ -72,6 +73,8 @@ function deriveTitle(messages: ChatMessage[]): string {
 // ─── Hook ───
 
 export function useCopilotSession() {
+  const { settings } = useSettings()
+  const agent = settings.agent
   const [sessions, setSessions] = useState<SessionInfo[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -168,18 +171,22 @@ export function useCopilotSession() {
   // ─── 创建新会话 ───
 
   const createNewSession = useCallback(async () => {
-    // 先中止当前流
     abortRef.current?.abort()
     setIsLoading(false)
     setPendingPermission(null)
 
     try {
-      const id = await createSession()
+      const id = await createSession({
+        model: agent.model || undefined,
+        temperature: agent.temperature,
+        maxSteps: agent.maxSteps,
+        maxContextTokens: agent.maxContextTokens,
+        systemPrompt: agent.systemPrompt || undefined,
+      })
       const info: SessionInfo = { id, title: '新对话', updatedAt: Date.now() }
       setSessions((prev) => [info, ...prev])
       setActiveId(id)
       setMessages([])
-      // 写入缓存
       const cache = loadCache()
       cache.sessions.unshift(info)
       cache.messages[id] = []
@@ -187,7 +194,7 @@ export function useCopilotSession() {
     } catch (err) {
       console.error('[Copilot] 创建会话失败:', err)
     }
-  }, [])
+  }, [agent])
 
   // ─── 切换会话 ───
 
@@ -380,7 +387,13 @@ export function useCopilotSession() {
                 prev.filter((m) => m.id !== userMsg.id && m.id !== asstId),
               )
               try {
-                const newId = await createSession()
+                const newId = await createSession({
+                  model: agent.model || undefined,
+                  temperature: agent.temperature,
+                  maxSteps: agent.maxSteps,
+                  maxContextTokens: agent.maxContextTokens,
+                  systemPrompt: agent.systemPrompt || undefined,
+                })
                 const info: SessionInfo = { id: newId, title: '新对话', updatedAt: Date.now() }
                 setSessions((prev) => [info, ...prev])
                 setActiveId(newId)
@@ -416,7 +429,13 @@ export function useCopilotSession() {
         doSend(activeId)
       } else {
         // 没有活跃会话 → 先创建再发送
-        createSession().then((id) => {
+        createSession({
+          model: agent.model || undefined,
+          temperature: agent.temperature,
+          maxSteps: agent.maxSteps,
+          maxContextTokens: agent.maxContextTokens,
+          systemPrompt: agent.systemPrompt || undefined,
+        }).then((id) => {
           const info: SessionInfo = { id, title: '新对话', updatedAt: Date.now() }
           setSessions((prev) => [info, ...prev])
           setActiveId(id)

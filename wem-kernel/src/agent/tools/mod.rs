@@ -5,6 +5,7 @@
 
 pub mod file_ops;
 pub mod shell_ops;
+pub mod doc_ops;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -14,6 +15,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::provider::ToolDef;
+use crate::repo::Db;
 
 // ─── 工具执行结果 ──────────────────────────────────────────────
 
@@ -44,6 +46,7 @@ impl ToolResult {
 pub struct ToolContext {
     pub working_dir: PathBuf,
     pub session_id: String,
+    pub db: Option<Db>,
 }
 
 // ─── Tool trait ────────────────────────────────────────────────
@@ -77,6 +80,9 @@ impl ToolRegistry {
         reg.register(Box::new(file_ops::FileWrite));
         reg.register(Box::new(file_ops::FileEdit));
         reg.register(Box::new(shell_ops::ShellExec));
+        reg.register(Box::new(doc_ops::DocList));
+        reg.register(Box::new(doc_ops::DocGet));
+        reg.register(Box::new(doc_ops::DocSearch));
         reg
     }
 

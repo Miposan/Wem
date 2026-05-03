@@ -128,6 +128,10 @@ fn init_connection(conn: &Connection, enable_pragmas: bool) -> Result<(), AppErr
     conn.execute_batch(schema::CREATE_FTS_TABLE)
         .map_err(|e| AppError::Internal(format!("建 FTS 表失败: {}", e)))?;
 
+    // agent_sessions 表迁移：添加 max_context_tokens 和 system_prompt 列
+    conn.execute_batch("ALTER TABLE agent_sessions ADD COLUMN max_context_tokens INTEGER").ok();
+    conn.execute_batch("ALTER TABLE agent_sessions ADD COLUMN system_prompt TEXT").ok();
+
     ensure_root_block(conn)?;
 
     Ok(())

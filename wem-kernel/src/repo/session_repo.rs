@@ -18,9 +18,18 @@ pub fn insert_session(
     created_at: &str,
 ) -> Result<(), rusqlite::Error> {
     conn.execute(
-        "INSERT INTO agent_sessions (id, model, temperature, max_steps, working_dir, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-        params![id, config.model, config.temperature, config.max_steps, config.working_dir.to_string_lossy().to_string(), created_at],
+        "INSERT INTO agent_sessions (id, model, temperature, max_steps, max_context_tokens, system_prompt, working_dir, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+        params![
+            id,
+            config.model,
+            config.temperature,
+            config.max_steps,
+            config.max_context_tokens,
+            config.system_prompt_override,
+            config.working_dir.to_string_lossy().to_string(),
+            created_at,
+        ],
     )?;
     Ok(())
 }
@@ -34,21 +43,24 @@ pub fn delete_session(conn: &Connection, id: &str) -> Result<(), rusqlite::Error
 /// 加载所有会话的 (id, config, created_at)
 pub fn list_sessions(conn: &Connection) -> Result<Vec<(String, SessionConfig, String)>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT id, model, temperature, max_steps, working_dir, created_at FROM agent_sessions ORDER BY updated_at DESC",
+        "SELECT id, model, temperature, max_steps, max_context_tokens, system_prompt, working_dir, created_at FROM agent_sessions ORDER BY updated_at DESC",
     )?;
     let rows = stmt.query_map([], |row| {
         let id: String = row.get(0)?;
         let model: String = row.get(1)?;
         let temperature: f32 = row.get(2)?;
         let max_steps: u32 = row.get(3)?;
-        let working_dir: String = row.get(4)?;
-        let created_at: String = row.get(5)?;
+        let max_context_tokens: Option<u32> = row.get(4)?;
+        let system_prompt: Option<String> = row.get(5)?;
+        let working_dir: String = row.get(6)?;
+        let created_at: String = row.get(7)?;
         let config = SessionConfig {
             model,
             temperature,
             max_steps,
+            max_context_tokens,
             allowed_tools: vec![],
-            system_prompt_override: None,
+            system_prompt_override: system_prompt,
             working_dir: std::path::PathBuf::from(working_dir),
         };
         Ok((id, config, created_at))

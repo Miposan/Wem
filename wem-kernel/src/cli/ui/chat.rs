@@ -6,7 +6,7 @@ use ratatui::{
 };
 use ratatui::layout::Rect;
 
-use crate::cli::app::{App, ChatEntry, ToolCallStatus};
+use crate::cli::app::{App, ChatEntry, ToolCallStatus, spinner_char};
 use super::markdown;
 
 pub fn render(f: &mut Frame, app: &App) {
@@ -51,11 +51,11 @@ pub fn render(f: &mut Frame, app: &App) {
                 ]));
                 lines.push(Line::raw(""));
             }
-            ChatEntry::ToolCard { name, args_summary, status, result } => {
+            ChatEntry::ToolCard { name, args_summary, status, result, .. } => {
                 let (icon, fg) = match status {
-                    ToolCallStatus::Running => ("...", Color::Yellow),
-                    ToolCallStatus::Done => (" ok", Color::Green),
-                    ToolCallStatus::Error => (" err", Color::Red),
+                    ToolCallStatus::Running => (spinner_char(app.tick_frame), Color::Yellow),
+                    ToolCallStatus::Done => ("✓", Color::Green),
+                    ToolCallStatus::Error => ("✗", Color::Red),
                 };
                 lines.push(Line::from(vec![
                     Span::styled("  ", Style::default()),
@@ -86,15 +86,22 @@ pub fn render(f: &mut Frame, app: &App) {
     if app.entries.is_empty() && app.streaming_text.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled("  wem agent", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))));
-        lines.push(Line::from(Span::styled("  Type a message or /help for commands.", Style::default().fg(Color::DarkGray))));
+        lines.push(Line::from(Span::styled(
+            "  Type a message or /help for commands.\n  Shift+Enter for multi-line input.",
+            Style::default().fg(Color::DarkGray),
+        )));
     }
 
-    let para = Paragraph::new(lines).block(Block::default()).wrap(Wrap { trim: false });
+    let content_lines = lines.len() as u16;
+    let visible = chat_area.height;
+
     let scroll = if app.auto_scroll {
-        0
+        content_lines.saturating_sub(visible)
     } else {
         app.scroll_offset
     };
+
+    let para = Paragraph::new(lines).block(Block::default()).wrap(Wrap { trim: false });
     f.render_widget(para.scroll((scroll, 0)), chat_area);
 }
 

@@ -160,13 +160,15 @@ pub const CREATE_SNAPSHOTS_INDEXES: &[&str] = &[
 /// Agent 会话表（持久化 AI 对话上下文）
 pub const CREATE_AGENT_SESSIONS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_sessions (
-    id          TEXT PRIMARY KEY,                -- UUID v4
-    model       TEXT NOT NULL DEFAULT '',         -- 模型名（空=使用 Provider 默认）
-    temperature REAL NOT NULL DEFAULT 0.3,
-    max_steps   INTEGER NOT NULL DEFAULT 50,
-    working_dir TEXT NOT NULL DEFAULT '.',         -- 工作目录
-    created_at  TEXT NOT NULL,                   -- ISO 8601
-    updated_at  TEXT NOT NULL                    -- ISO 8601
+    id                  TEXT PRIMARY KEY,                -- UUID v4
+    model               TEXT NOT NULL DEFAULT '',         -- 模型名（空=使用 Provider 默认）
+    temperature         REAL NOT NULL DEFAULT 0.3,
+    max_steps           INTEGER NOT NULL DEFAULT 50,
+    max_context_tokens  INTEGER,                         -- 上下文窗口上限（NULL=使用运行时默认）
+    system_prompt       TEXT,                             -- 自定义系统提示（NULL=使用默认）
+    working_dir         TEXT NOT NULL DEFAULT '.',         -- 工作目录
+    created_at          TEXT NOT NULL,                   -- ISO 8601
+    updated_at          TEXT NOT NULL                    -- ISO 8601
 );
 "#;
 

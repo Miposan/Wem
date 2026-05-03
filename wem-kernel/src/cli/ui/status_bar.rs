@@ -6,7 +6,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::cli::app::{App, AppPhase};
+use crate::cli::app::{App, AppPhase, spinner_char};
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let phase_style = match &app.phase {
@@ -18,13 +18,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     };
 
     let phase_label = if app.phase != AppPhase::Idle {
-        let spinner = match app.phase {
-            AppPhase::Thinking => "⠋",
-            AppPhase::Streaming => "⠙",
-            AppPhase::ExecutingTools => "⠹",
-            AppPhase::WaitingPermission => "!",
-            _ => "",
-        };
+        let spinner = spinner_char(app.tick_frame);
         format!(" {} {} ", spinner, app.phase.label())
     } else {
         String::new()

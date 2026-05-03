@@ -2,7 +2,6 @@
 //!
 //! 通过 AgentRuntime 直接调库，不走 HTTP。
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -18,6 +17,7 @@ pub enum ChatEntry {
     UserMessage { text: String },
     AssistantText { text: String },
     ToolCard {
+        id: String,
         name: String,
         args_summary: String,
         status: ToolCallStatus,
@@ -53,6 +53,14 @@ impl AppPhase {
     }
 }
 
+// ─── Spinner ───────────────────────────────────────────────
+
+const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+pub fn spinner_char(frame: u32) -> &'static str {
+    SPINNER_FRAMES[frame as usize % SPINNER_FRAMES.len()]
+}
+
 // ─── App ───────────────────────────────────────────────────
 
 pub struct App {
@@ -60,7 +68,7 @@ pub struct App {
     pub entries: Vec<ChatEntry>,
     pub phase: AppPhase,
     pub streaming_text: String,
-    pub active_tool_calls: HashMap<String, (String, String)>,
+    pub tick_frame: u32,
     pub step: u32,
     pub max_steps: u32,
     pub total_input_tokens: u64,
@@ -76,7 +84,7 @@ pub struct App {
     pub scroll_offset: u16,
     pub auto_scroll: bool,
 
-    // Agent (直接调库)
+    // Agent
     pub runtime: Arc<AgentRuntime>,
     pub session_id: String,
     agent_rx: Option<broadcast::Receiver<AgentEvent>>,
@@ -97,7 +105,7 @@ impl App {
             entries: Vec::new(),
             phase: AppPhase::Idle,
             streaming_text: String::new(),
-            active_tool_calls: HashMap::new(),
+            tick_frame: 0,
             step: 0, max_steps: 0,
             total_input_tokens: 0, total_output_tokens: 0,
             input: String::new(),
@@ -137,6 +145,10 @@ impl App {
                     self.running = false;
                 }
                 return true;
+            }
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.input.insert(self.byte_pos(self.cursor), '\n');
+                self.cursor += 1;
             }
             KeyCode::Enter => self.submit_input(),
             KeyCode::Char(c) => { self.input.insert(self.byte_pos(self.cursor), c); self.cursor += 1; }
@@ -197,13 +209,11 @@ impl App {
 
         self.phase = AppPhase::Thinking;
         self.streaming_text.clear();
-        self.active_tool_calls.clear();
+        self.auto_scroll = true;
 
-        // Store for async processing in main loop
         self.pending_message = Some(text);
     }
 
-    /// Process pending message (called from async main loop)
     pub async fn send_pending_message(&mut self) {
         let Some(text) = self.pending_message.take() else { return };
         match self.runtime.start_chat_stream(&self.session_id, text, None).await {
@@ -237,28 +247,37 @@ impl App {
             AgentEvent::TextDelta { text } => {
                 self.streaming_text.push_str(&text);
                 self.phase = AppPhase::Streaming;
+                self.auto_scroll = true;
             }
             AgentEvent::ToolCallBegin { id, name, args } => {
                 let args_str = args.to_string();
                 let summary = if args_str.len() > 80 {
                     format!("{}...", &args_str[..args_str.floor_char_boundary(80)])
                 } else { args_str };
-                self.active_tool_calls.insert(id, (name.clone(), summary.clone()));
                 self.finalize_streaming();
                 self.entries.push(ChatEntry::ToolCard {
-                    name, args_summary: summary, status: ToolCallStatus::Running, result: None,
+                    id,
+                    name,
+                    args_summary: summary,
+                    status: ToolCallStatus::Running,
+                    result: None,
                 });
                 self.phase = AppPhase::ExecutingTools;
+                self.auto_scroll = true;
             }
             AgentEvent::ToolCallEnd { id, result_summary } => {
-                if let Some((name, args_summary)) = self.active_tool_calls.remove(&id) {
-                    let is_error = result_summary.starts_with("Error:");
-                    self.entries.push(ChatEntry::ToolCard {
-                        name, args_summary,
-                        status: if is_error { ToolCallStatus::Error } else { ToolCallStatus::Done },
-                        result: Some(result_summary),
-                    });
+                let is_error = result_summary.starts_with("Error:");
+                // 就地更新已有的 ToolCard，而非推送新条目
+                for entry in self.entries.iter_mut().rev() {
+                    if let ChatEntry::ToolCard { id: card_id, status, result, .. } = entry {
+                        if card_id == &id {
+                            *status = if is_error { ToolCallStatus::Error } else { ToolCallStatus::Done };
+                            *result = Some(result_summary);
+                            break;
+                        }
+                    }
                 }
+                self.auto_scroll = true;
             }
             AgentEvent::StepProgress { step, max_steps } => { self.step = step; self.max_steps = max_steps; }
             AgentEvent::PhaseChanged { phase } => {
@@ -275,7 +294,6 @@ impl App {
                 self.entries.push(ChatEntry::SystemInfo {
                     text: format!("Permission required: {} (auto-approved)", tool_name),
                 });
-                // Auto-approve for now; Phase 4 will add interactive approval
             }
             AgentEvent::Done => {
                 self.finalize_streaming();
@@ -302,9 +320,32 @@ impl App {
         match cmd {
             "/quit" | "/exit" => self.running = false,
             "/help" => {
-                self.entries.push(ChatEntry::SystemInfo {
-                    text: "Commands: /help, /quit, /clear, /model, /cost, /history, /sessions".into(),
-                });
+                let help = vec![
+                    ("Commands:", ""),
+                    ("/help", "Show this help"),
+                    ("/quit, /exit", "Exit the application"),
+                    ("/clear", "Clear conversation and start a new session"),
+                    ("/model", "Show current model name"),
+                    ("/cost", "Show token usage statistics"),
+                    ("/history", "Show conversation entry count"),
+                    ("/sessions", "List all sessions"),
+                    ("", ""),
+                    ("Keys:", ""),
+                    ("Enter", "Send message"),
+                    ("Shift+Enter", "Insert new line"),
+                    ("Ctrl+C", "Cancel current reply / Exit when idle"),
+                    ("Shift+Up/Down", "Scroll chat"),
+                    ("Up/Down", "Navigate input history"),
+                ];
+                for (cmd, desc) in help {
+                    if desc.is_empty() {
+                        self.entries.push(ChatEntry::SystemInfo { text: cmd.to_string() });
+                    } else {
+                        self.entries.push(ChatEntry::SystemInfo {
+                            text: format!("  {:<20} {}", cmd, desc),
+                        });
+                    }
+                }
             }
             "/clear" => {
                 self.entries.clear();
