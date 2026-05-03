@@ -1,4 +1,21 @@
-//! OpenAI-Compatible Provider — 基于 async-openai crate
+//! OpenAI Compatible Provider — 兼容 OpenAI Chat API 的流式实现
+//!
+//! 【整体思路】
+//! 使用 `async-openai` crate 封装好的 Client，屏蔽了 HTTP/SSE 细节。
+//! 适用于 OpenAI、DeepSeek、Moonshot 等兼容 OpenAI API 格式的服务商。
+//!
+//! 【与 Anthropic Provider 的区别】
+//! - 这里用的是高层 SDK（async-openai），类型安全，代码更简洁
+//! - Anthropic 那边用的是 SDK 类型 + 手动 HTTP（因为 SDK streaming 有生命周期限制）
+//!
+//! 【数据流】
+//! ```
+//! Provider::stream()
+//!   │
+//!   ├─ 1. 把内部 Message 转成 async-openai 的强类型消息
+//!   ├─ 2. client.chat().create_stream(request)
+//!   └─ 3. 映射 SDK 的 stream chunk → 我们的 StreamEvent
+//! ```
 
 use async_openai::config::OpenAIConfig;
 use async_openai::types::chat::{
@@ -16,17 +33,23 @@ use futures::StreamExt;
 
 use super::{Message, Provider, ProviderError, StreamEvent, StreamResult, TokenUsage, ToolDef};
 
+/// OpenAI 兼容 Provider
+///
+/// 内部持有 async-openai 的 Client，配置好 API Key 和 Base URL 即可。
+/// Base URL 可以指向任何兼容 OpenAI Chat API 的服务（DeepSeek、Moonshot 等）。
 pub struct OpenAICompatibleProvider {
-    client: async_openai::Client<OpenAIConfig>,
-    model: String,
-    max_tokens: u32,
+    client: async_openai::Client<OpenAIConfig>,  // async-openai 封装好的客户端
+    model: String,     // 默认模型名
+    max_tokens: u32,   // 最大输出 token
 }
 
 impl OpenAICompatibleProvider {
+    /// 简易构造：只需要 API Key + Base URL + 模型名
     pub fn new(api_key: String, base_url: String, model: String) -> Self {
         Self::with_headers(api_key, base_url, model, std::collections::HashMap::new())
     }
 
+    /// 完整构造：支持自定义 HTTP Headers（某些服务商需要额外的鉴权 header）
     pub fn with_headers(
         api_key: String,
         base_url: String,
@@ -69,6 +92,17 @@ impl OpenAICompatibleProvider {
         self
     }
 
+    /// 将内部 Message 列表转换为 async-openai 的强类型消息格式
+    ///
+    /// OpenAI 和 Anthropic 消息格式的一个重要区别：
+    /// - OpenAI: System 消息作为 messages 数组的一条，role = "system"
+    /// - Anthropic: System prompt 放在请求体的顶层 system 字段
+    ///
+    /// 转换规则：
+    /// - System → ChatCompletionRequestSystemMessage
+    /// - User+Text → ChatCompletionRequestUserMessage
+    /// - User+ToolResult → ChatCompletionRequestToolMessage
+    /// - Assistant+ToolUse → ChatCompletionRequestAssistantMessage (带 tool_calls)
     fn convert_messages(messages: &[Message]) -> Vec<ChatCompletionRequestMessage> {
         let mut result = Vec::new();
         for msg in messages {
@@ -169,6 +203,7 @@ impl OpenAICompatibleProvider {
         result
     }
 
+    /// 将内部 ToolDef 转换为 OpenAI Function Calling 格式
     fn convert_tools(tools: &[ToolDef]) -> Vec<ChatCompletionTools> {
         tools
             .iter()
@@ -188,6 +223,10 @@ impl OpenAICompatibleProvider {
 
 #[async_trait]
 impl Provider for OpenAICompatibleProvider {
+    /// 流式调用 LLM — 核心方法
+    ///
+    /// 发送对话历史和工具定义，返回一个异步 stream，
+    /// 调用方可以逐个消费 StreamEvent 来实现"打字机效果"和工具调用。
     async fn stream(
         &self,
         system: &str,
@@ -196,10 +235,12 @@ impl Provider for OpenAICompatibleProvider {
         temperature: f32,
         model: Option<&str>,
     ) -> Result<StreamResult, ProviderError> {
+        // 如果调用方指定了 model 且非空，用它；否则用实例默认模型
         let selected_model = model
             .filter(|m| !m.trim().is_empty())
             .unwrap_or(&self.model);
 
+        // OpenAI 的 system prompt 是 messages 数组的第一条
         let mut chat_messages = Self::convert_messages(messages);
         chat_messages.insert(
             0,
@@ -214,7 +255,7 @@ impl Provider for OpenAICompatibleProvider {
             messages: chat_messages,
             temperature: if temperature > 0.0 { Some(temperature) } else { None },
             max_completion_tokens: Some(self.max_tokens),
-            stream: Some(true),
+            stream: Some(true),  // 启用流式
             tools: if tools.is_empty() {
                 None
             } else {
@@ -223,10 +264,11 @@ impl Provider for OpenAICompatibleProvider {
             ..Default::default()
         };
 
+        // async-openai 一行搞定流式请求，不需要手动解析 SSE
         let stream = self
             .client
             .chat()
-            .create_stream(request)
+            .create_stream(request)  // 返回 Stream<ChatCompletionChunk>
             .await
             .map_err(|e| match e {
                 async_openai::error::OpenAIError::ApiError(api_err) => ProviderError::Api {
@@ -236,12 +278,15 @@ impl Provider for OpenAICompatibleProvider {
                 other => ProviderError::Network(other.to_string()),
             })?;
 
+        // 将 SDK 的 stream chunk 映射为我们的 StreamEvent
         let mapped = stream.flat_map(|result| {
             let events: Vec<Result<StreamEvent, ProviderError>> = match result {
                 Ok(response) => {
                     let mut events = Vec::new();
                     for choice in &response.choices {
                         let delta = &choice.delta;
+
+                        // ── 文本增量 ──
                         if let Some(ref content) = delta.content {
                             if !content.is_empty() {
                                 events.push(StreamEvent::TextDelta {
@@ -249,8 +294,12 @@ impl Provider for OpenAICompatibleProvider {
                                 });
                             }
                         }
+
+                        // ── 工具调用增量 ──
+                        // OpenAI 的 tool_calls 是一个数组，每个元素可能有 id/function 同时出现
                         if let Some(ref tool_calls) = delta.tool_calls {
                             for tc in tool_calls {
+                                // 有 id + function.name → 工具调用开始
                                 if let Some(ref id) = tc.id {
                                     if let Some(ref func) = tc.function {
                                         if let Some(ref name) = func.name {
@@ -261,6 +310,7 @@ impl Provider for OpenAICompatibleProvider {
                                         }
                                     }
                                 }
+                                // 有 function.arguments → 参数 JSON 片段
                                 if let Some(ref func) = tc.function {
                                     if let Some(ref args) = func.arguments {
                                         if !args.is_empty() {
@@ -273,6 +323,8 @@ impl Provider for OpenAICompatibleProvider {
                                 }
                             }
                         }
+
+                        // ── 工具调用结束 ──
                         if choice.finish_reason == Some(FinishReason::ToolCalls) {
                             events.push(StreamEvent::ToolCallEnd { id: String::new() });
                         }
@@ -305,6 +357,8 @@ impl Provider for OpenAICompatibleProvider {
         Ok(Box::pin(mapped))
     }
 
+    /// 非流式调用 — 一次性返回完整文本
+    /// 主要供 ContextManager 做上下文压缩/摘要时使用
     async fn complete(
         &self,
         system: &str,

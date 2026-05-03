@@ -18,10 +18,10 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
     TextDelta { text: String },
-    ToolCallBegin { id: String, name: String },
-    ToolCallDelta { id: String, args_json: String },
-    ToolCallEnd { id: String },
-    Done { usage: TokenUsage },
+    ToolCallBegin { id: String, name: String }, // LLM决定调用工具名
+    ToolCallDelta { id: String, args_json: String }, // LLM逐步输出工具arg的JSON字符串
+    ToolCallEnd { id: String }, // 工具参数调用完毕
+    Done { usage: TokenUsage }, // 整个响应结束，附带token用量统计
 }
 
 /// Token 用量统计
@@ -49,12 +49,12 @@ pub enum ContentBlock {
     ToolUse {
         id: String,
         name: String,
-        input: serde_json::Value,
+        input: serde_json::Value, // 任意json值，因为每个工具的参数结构不一样
     },
     ToolResult {
         tool_use_id: String,
         content: String,
-        #[serde(default)]
+        #[serde(default)] //如果序列化后没有is_error,自动填 false
         is_error: bool,
     },
 }
@@ -118,7 +118,6 @@ pub struct ToolDef {
 
 // ─── Provider trait ────────────────────────────────────────────
 
-pub type StreamResult = Pin<Box<dyn Stream<Item = Result<StreamEvent, ProviderError>> + Send>>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
@@ -134,6 +133,12 @@ pub enum ProviderError {
     StreamParse(String),
 }
 
+pub type StreamResult = Pin<Box<dyn Stream<Item = Result<StreamEvent, ProviderError>> + Send>>;
+
+//  Provider 必须实现的接口
+//  注意：Rust 1.75+ 已原生支持 trait 里的 async fn，但本项目使用了 dyn Provider（运行时动态选择），
+//  而原生 async fn 返回 impl Future（大小编译期不确定），无法放入 dyn 的 vtable。
+//  所以这里仍需 #[async_trait] 宏，它将返回值装箱为 Pin<Box<dyn Future>>（大小固定），从而兼容 dyn。
 #[async_trait]
 pub trait Provider: Send + Sync {
     /// 流式调用 LLM
