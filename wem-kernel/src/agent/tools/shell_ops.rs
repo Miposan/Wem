@@ -29,7 +29,13 @@ impl Tool for ShellExec {
         })
     }
     fn prompt(&self) -> &str {
-        "Execute a shell command. Working directory is the session's working dir. Use with caution."
+        "Execute a shell command and return output.\n\
+         **When to use**: Running build tools, package managers, git commands, or other CLI utilities.\n\
+         **Tips**:\n\
+         - Working directory is the session's working dir.\n\
+         - Default timeout is 30 seconds; use `timeout_secs` for long-running commands.\n\
+         - Avoid interactive commands (they will hang until timeout).\n\
+         - Use with caution — destructive commands (rm -rf, force push) should be confirmed."
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {

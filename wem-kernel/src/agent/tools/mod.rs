@@ -8,6 +8,7 @@ pub mod shell_ops;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -64,7 +65,7 @@ pub trait Tool: Send + Sync {
 // ─── ToolRegistry ──────────────────────────────────────────────
 
 pub struct ToolRegistry {
-    tools: HashMap<String, Box<dyn Tool>>,
+    tools: HashMap<String, Arc<dyn Tool>>,
 }
 
 impl ToolRegistry {
@@ -72,7 +73,6 @@ impl ToolRegistry {
         let mut reg = Self {
             tools: HashMap::new(),
         };
-        // 注册内置工具
         reg.register(Box::new(file_ops::FileRead));
         reg.register(Box::new(file_ops::FileWrite));
         reg.register(Box::new(file_ops::FileEdit));
@@ -81,11 +81,12 @@ impl ToolRegistry {
     }
 
     pub fn register(&mut self, tool: Box<dyn Tool>) {
-        self.tools.insert(tool.name().to_string(), tool);
+        self.tools.insert(tool.name().to_string(), Arc::from(tool));
     }
 
-    pub fn get(&self, name: &str) -> Option<&dyn Tool> {
-        self.tools.get(name).map(|t| t.as_ref())
+    /// 按 name 获取工具的 Arc 引用，可安全跨并行任务共享。
+    pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools.get(name).cloned()
     }
 
     pub fn tool_defs(&self, allowed: &[String]) -> Vec<ToolDef> {

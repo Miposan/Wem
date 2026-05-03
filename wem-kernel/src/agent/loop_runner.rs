@@ -1,18 +1,24 @@
 //! Agentic Loop — 编排核心
 //!
 //! 驱动 "LLM 思考 → 工具调用 → 结果反馈 → 再思考" 的循环。
+//!
+//! 设计要点：
+//! - 同一轮中的多个工具调用并行执行（无数据依赖）
+//! - Provider 调用带重试（指数退避）
+//! - 上下文管理分层：先截断 tool result，再 LLM 摘要
 
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::StreamExt;
+use futures::{StreamExt, future::join_all};
 use tokio::sync::Mutex;
 
 use crate::agent::context::ContextManager;
 use crate::agent::permission::PermissionGate;
 use crate::agent::prompt::PromptAssembly;
 use crate::agent::provider::{ContentBlock, Message, Provider, StreamEvent, ToolDef};
+use crate::agent::retry::{self, RetryPolicy};
 use crate::agent::session::{AgentEvent, PendingApproval, Phase, Session, SessionState};
 use crate::agent::tools::{ToolContext, ToolRegistry, ToolResult};
 
@@ -22,6 +28,7 @@ pub struct AgentLoop {
     permission: Arc<Mutex<PermissionGate>>,
     prompt_assembly: PromptAssembly,
     context_manager: ContextManager,
+    retry_policy: RetryPolicy,
     event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
     cancel: tokio_util::sync::CancellationToken,
     persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>,
@@ -72,13 +79,12 @@ impl LoopPhase {
     }
 }
 
-/// Agent 循环的结构化错误类型
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
     #[error("Invalid loop phase transition: {0}")]
     InvalidPhaseTransition(String),
 
-    #[error("Provider request failed: {0}")]
+    #[error("Provider request failed after retries: {0}")]
     ProviderError(String),
 
     #[error("Stream processing failed: {0}")]
@@ -115,13 +121,13 @@ impl AgentLoop {
             permission: Arc::new(Mutex::new(PermissionGate::new())),
             prompt_assembly: PromptAssembly::new(),
             context_manager: ContextManager::new(max_context_tokens),
+            retry_policy: RetryPolicy::default(),
             event_tx,
             cancel,
             persist_fn,
         }
     }
 
-    /// 推进状态机阶段，校验迁移合法性并通过事件流广播当前阶段。
     fn advance_phase(
         &self,
         current: &mut LoopPhase,
@@ -154,7 +160,6 @@ impl AgentLoop {
 
         self.advance_phase(&mut phase, LoopPhase::PreparingTurn)?;
 
-        // 每轮循环 = 一次“思考 + （可选）工具执行”。
         for step in 0..max_steps {
             if self.cancel.is_cancelled() {
                 self.advance_phase(&mut phase, LoopPhase::Cancelled)?;
@@ -166,7 +171,6 @@ impl AgentLoop {
 
             let _ = self.event_tx.send(AgentEvent::StepProgress { step, max_steps });
 
-            // 先让模型回答（可能包含 tool call）。
             self.advance_phase(&mut phase, LoopPhase::StreamingModel)?;
             let output = match self.stream_model_response(&turn).await {
                 Ok(output) => output,
@@ -185,7 +189,6 @@ impl AgentLoop {
                 return Ok(());
             }
 
-            // 模型请求了工具：执行后把结果喂回消息历史，再进入下一轮思考。
             self.advance_phase(&mut phase, LoopPhase::ExecutingTools)?;
             let results = self
                 .execute_tools(
@@ -208,7 +211,6 @@ impl AgentLoop {
     }
 
     async fn prepare_turn(&self, session: &Arc<Mutex<Session>>) -> TurnInput {
-        // 读取 session 配置和消息（clone 出来，避免跨 await 持锁）
         let (model, system, tool_defs, allowed_tools, working_dir, mut messages, temperature) = {
             let s = session.lock().await;
             let system = self.prompt_assembly.build(
@@ -230,6 +232,10 @@ impl AgentLoop {
             )
         };
 
+        // 第一层：截断过长的 tool result（零成本）
+        ContextManager::truncate_tool_results(&mut messages);
+
+        // 第二层：LLM 摘要（如果截断后仍超限）
         let sys_tokens = ContextManager::estimate_tokens(&[Message::assistant(&system)]);
         if self.context_manager.needs_compression(&messages, sys_tokens) {
             let _ = self
@@ -241,12 +247,10 @@ impl AgentLoop {
                     Some(model.as_str()),
                 )
                 .await;
-            // 压缩后同步回 session，避免下轮 prepare_turn 重复压缩
             {
                 let mut s = session.lock().await;
                 s.messages = messages;
             }
-            // 从 session 重新读出以保持一致
             messages = session.lock().await.messages.clone();
         }
 
@@ -262,21 +266,28 @@ impl AgentLoop {
     }
 
     async fn stream_model_response(&self, turn: &TurnInput) -> Result<ModelOutput, AgentError> {
-        let mut stream = self
-            .provider
-            .stream(
-                &turn.system,
-                &turn.messages,
-                &turn.tool_defs,
-                turn.temperature,
-                Some(turn.model.as_str()),
-            )
-            .await
-            .map_err(|e| AgentError::ProviderError(e.to_string()))?;
+        let provider = self.provider.clone();
+        let system = turn.system.clone();
+        let messages = turn.messages.clone();
+        let tool_defs = turn.tool_defs.clone();
+        let temperature = turn.temperature;
+        let model = turn.model.clone();
+
+        let mut stream = retry::retry(&self.retry_policy, || {
+            let p = provider.clone();
+            let msgs = messages.clone();
+            let tools = tool_defs.clone();
+            let sys = system.clone();
+            let m = model.clone();
+            Box::pin(async move {
+                p.stream(&sys, &msgs, &tools, temperature, Some(m.as_str())).await
+            })
+        })
+        .await
+        .map_err(|e| AgentError::ProviderError(e.to_string()))?;
 
         let mut text_response = String::new();
         let mut tool_calls: Vec<PendingToolCall> = Vec::new();
-        // Provider 的工具调用参数通常按增量分片返回，需要先暂存再拼接。
         let mut current_tool_call: Option<PendingToolCall> = None;
 
         while let Some(event_result) = stream.next().await {
@@ -383,7 +394,6 @@ impl AgentLoop {
         let _ = self.event_tx.send(AgentEvent::Done);
     }
 
-    /// 将会话消息持久化到 SQLite
     async fn persist(&self, session_id: &str, session: &Arc<Mutex<Session>>) {
         let msgs = session.lock().await.messages.clone();
         (self.persist_fn)(session_id, &msgs);
@@ -392,7 +402,6 @@ impl AgentLoop {
     async fn fail_session(&self, session: &Arc<Mutex<Session>>, err: AgentError) -> AgentError {
         {
             let mut s = session.lock().await;
-            // 失败路径也要回收 request_id，避免把请求永久卡在“进行中”。
             s.finish_request();
             s.set_state(SessionState::Error);
         }
@@ -402,6 +411,10 @@ impl AgentLoop {
         err
     }
 
+    /// 并行执行工具调用。
+    ///
+    /// 同一轮中 LLM 可能返回多个 tool_call（比如同时读几个文件），
+    /// 它们之间没有数据依赖，可以并行执行。
     async fn execute_tools(
         &self,
         session: &Arc<Mutex<Session>>,
@@ -410,148 +423,200 @@ impl AgentLoop {
         working_dir: &std::path::Path,
         session_id: &str,
     ) -> Vec<(String, ToolResult)> {
-        let mut results = Vec::new();
         let allowed_set: HashSet<&str> = allowed_tools.iter().map(String::as_str).collect();
         let restricted = !allowed_set.is_empty();
 
-        for tc in tool_calls {
-            let args_val: serde_json::Value = serde_json::from_str(&tc.args_json)
-                .unwrap_or(serde_json::Value::Null);
+        // Phase 1: 权限检查（快，顺序执行）
+        enum Scheduled<'a> {
+            Auto(&'a PendingToolCall, serde_json::Value),
+            Ask(&'a PendingToolCall, serde_json::Value),
+            Denied(&'a PendingToolCall),
+            Blocked(&'a PendingToolCall),
+        }
 
-            let _ = self.event_tx.send(AgentEvent::ToolCallBegin {
-                id: tc.id.clone(),
-                name: tc.name.clone(),
-                args: args_val.clone(),
-            });
+        let mut scheduled = Vec::with_capacity(tool_calls.len());
+        {
+            let mut gate = self.permission.lock().await;
+            for tc in tool_calls {
+                let args_val: serde_json::Value = serde_json::from_str(&tc.args_json)
+                    .unwrap_or(serde_json::Value::Null);
 
-            // 会话声明了 allowed_tools 时，先做白名单拦截。
-            if restricted && !allowed_set.contains(tc.name.as_str()) {
-                results.push((
-                    tc.id.clone(),
-                    ToolResult::error(format!(
-                        "Tool '{}' is not allowed in this session",
-                        tc.name
-                    )),
-                ));
-                continue;
-            }
+                let _ = self.event_tx.send(AgentEvent::ToolCallBegin {
+                    id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    args: args_val.clone(),
+                });
 
-            // 权限检查
-            let permission_result = {
-                let mut gate = self.permission.lock().await;
-                gate.check_with_cache(&tc.name, &args_val)
-            };
-
-            match permission_result {
-                crate::agent::permission::Permission::Auto => {
-                    let result = match self.tools.get(&tc.name) {
-                        Some(tool) => {
-                            let ctx = ToolContext {
-                                working_dir: working_dir.to_path_buf(),
-                                session_id: session_id.to_string(),
-                            };
-                            tool.execute(args_val, &ctx).await
-                        }
-                        None => ToolResult::error(
-                            format!("Unknown tool: {}", tc.name)
-                        ),
-                    };
-                    results.push((tc.id.clone(), result));
+                if restricted && !allowed_set.contains(tc.name.as_str()) {
+                    scheduled.push(Scheduled::Blocked(tc));
+                    continue;
                 }
-                crate::agent::permission::Permission::Deny => {
-                    results.push((tc.id.clone(), ToolResult::error(
-                        format!("Permission denied for tool: {}", tc.name)
-                    )));
-                }
-                crate::agent::permission::Permission::Ask => {
-                    // Ask 模式：
-                    // 1) 在 session 里登记 pending_approval
-                    // 2) 发 PermissionRequired 事件给前端
-                    // 3) 异步等待 approve/deny（或超时/取消）
-                    let (approval_tx, approval_rx) = tokio::sync::oneshot::channel::<bool>();
-                    {
-                        let mut s = session.lock().await;
-                        if s.pending_approval.is_some() {
-                            results.push((
-                                tc.id.clone(),
-                                ToolResult::error(
-                                    "Another tool approval is already pending"
-                                ),
-                            ));
-                            continue;
-                        }
-                        s.pending_approval = Some(PendingApproval {
-                            tool_name: tc.name.clone(),
-                            args: args_val.clone(),
-                            tx: approval_tx,
-                        });
-                        s.set_state(SessionState::WaitingApproval);
+
+                match gate.check_with_cache(&tc.name, &args_val) {
+                    crate::agent::permission::Permission::Auto => {
+                        scheduled.push(Scheduled::Auto(tc, args_val));
                     }
-
-                    let _ = self.event_tx.send(AgentEvent::PermissionRequired {
-                        tool_name: tc.name.clone(),
-                        args: args_val.clone(),
-                    });
-
-                    // 审批等待期间不占用线程：tokio 会挂起当前任务。
-                    let approval_result = tokio::select! {
-                        _ = self.cancel.cancelled() => {
-                            Err("Session cancelled while waiting for tool approval".to_string())
-                        }
-                        recv = tokio::time::timeout(Duration::from_secs(120), approval_rx) => {
-                            match recv {
-                                Ok(Ok(approved)) => Ok(approved),
-                                Ok(Err(_)) => Err("Approval response channel closed".to_string()),
-                                Err(_) => Err("Tool approval timed out".to_string()),
-                            }
-                        }
-                    };
-
-                    {
-                        let mut s = session.lock().await;
-                        // 无论审批结果如何，都先清理 pending 状态。
-                        s.pending_approval = None;
-                        if s.state == SessionState::WaitingApproval {
-                            s.set_state(SessionState::Running);
-                        }
+                    crate::agent::permission::Permission::Deny => {
+                        scheduled.push(Scheduled::Denied(tc));
                     }
-
-                    match approval_result {
-                        Ok(true) => {
-                            // 用户批准后，把 (tool,args) 写入权限缓存，后续同参可自动放行。
-                            {
-                                let mut gate = self.permission.lock().await;
-                                gate.approve(&tc.name, &args_val);
-                            }
-                            let result = match self.tools.get(&tc.name) {
-                                Some(tool) => {
-                                    let ctx = ToolContext {
-                                        working_dir: working_dir.to_path_buf(),
-                                        session_id: session_id.to_string(),
-                                    };
-                                    tool.execute(args_val, &ctx).await
-                                }
-                                None => ToolResult::error(format!("Unknown tool: {}", tc.name)),
-                            };
-                            results.push((tc.id.clone(), result));
-                        }
-                        Ok(false) => {
-                            results.push((
-                                tc.id.clone(),
-                                ToolResult::error(format!(
-                                    "Permission denied for tool: {}",
-                                    tc.name
-                                )),
-                            ));
-                        }
-                        Err(message) => {
-                            results.push((tc.id.clone(), ToolResult::error(message)));
-                        }
+                    crate::agent::permission::Permission::Ask => {
+                        scheduled.push(Scheduled::Ask(tc, args_val));
                     }
                 }
             }
         }
 
+        let mut results = Vec::new();
+
+        // Phase 2a: 并行执行 Auto 工具
+        let auto_futures: Vec<_> = scheduled
+            .iter()
+            .filter_map(|s| match s {
+                Scheduled::Auto(tc, args) => Some(self.execute_single_tool(
+                    tc.id.clone(),
+                    tc.name.clone(),
+                    args.clone(),
+                    working_dir,
+                    session_id,
+                )),
+                _ => None,
+            })
+            .collect();
+
+        if !auto_futures.is_empty() {
+            let auto_results = join_all(auto_futures).await;
+            results.extend(auto_results);
+        }
+
+        // Phase 2b: 即时处理 Blocked / Denied
+        for s in &scheduled {
+            match s {
+                Scheduled::Blocked(tc) => {
+                    results.push((
+                        tc.id.clone(),
+                        ToolResult::error(format!("Tool '{}' is not allowed in this session", tc.name)),
+                    ));
+                }
+                Scheduled::Denied(tc) => {
+                    results.push((
+                        tc.id.clone(),
+                        ToolResult::error(format!("Permission denied for tool: {}", tc.name)),
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        // Phase 2c: 顺序处理 Ask（需要用户交互，无法并行）
+        for s in &scheduled {
+            if let Scheduled::Ask(tc, args_val) = s {
+                let result = self
+                    .handle_ask_permission(session, tc, args_val, working_dir, session_id)
+                    .await;
+                results.push(result);
+            }
+        }
+
         results
+    }
+
+    /// 执行单个工具调用，返回 (tool_call_id, result)。
+    async fn execute_single_tool(
+        &self,
+        id: String,
+        name: String,
+        args: serde_json::Value,
+        working_dir: &std::path::Path,
+        session_id: &str,
+    ) -> (String, ToolResult) {
+        let result = match self.tools.get(&name) {
+            Some(tool) => {
+                let ctx = ToolContext {
+                    working_dir: working_dir.to_path_buf(),
+                    session_id: session_id.to_string(),
+                };
+                tool.execute(args, &ctx).await
+            }
+            None => ToolResult::error(format!("Unknown tool: {}", name)),
+        };
+        (id, result)
+    }
+
+    /// 处理 Ask 权限：暂停等待用户审批，审批通过后执行工具。
+    async fn handle_ask_permission(
+        &self,
+        session: &Arc<Mutex<Session>>,
+        tc: &PendingToolCall,
+        args_val: &serde_json::Value,
+        working_dir: &std::path::Path,
+        session_id: &str,
+    ) -> (String, ToolResult) {
+        let (approval_tx, approval_rx) = tokio::sync::oneshot::channel::<bool>();
+        {
+            let mut s = session.lock().await;
+            if s.pending_approval.is_some() {
+                return (
+                    tc.id.clone(),
+                    ToolResult::error("Another tool approval is already pending"),
+                );
+            }
+            s.pending_approval = Some(PendingApproval {
+                tool_name: tc.name.clone(),
+                args: args_val.clone(),
+                tx: approval_tx,
+            });
+            s.set_state(SessionState::WaitingApproval);
+        }
+
+        let _ = self.event_tx.send(AgentEvent::PermissionRequired {
+            tool_name: tc.name.clone(),
+            args: args_val.clone(),
+        });
+
+        let approval_result = tokio::select! {
+            _ = self.cancel.cancelled() => {
+                Err("Session cancelled while waiting for tool approval".to_string())
+            }
+            recv = tokio::time::timeout(Duration::from_secs(120), approval_rx) => {
+                match recv {
+                    Ok(Ok(approved)) => Ok(approved),
+                    Ok(Err(_)) => Err("Approval response channel closed".to_string()),
+                    Err(_) => Err("Tool approval timed out".to_string()),
+                }
+            }
+        };
+
+        {
+            let mut s = session.lock().await;
+            s.pending_approval = None;
+            if s.state == SessionState::WaitingApproval {
+                s.set_state(SessionState::Running);
+            }
+        }
+
+        match approval_result {
+            Ok(true) => {
+                {
+                    let mut gate = self.permission.lock().await;
+                    gate.approve(&tc.name, args_val);
+                }
+                let result = match self.tools.get(&tc.name) {
+                    Some(tool) => {
+                        let ctx = ToolContext {
+                            working_dir: working_dir.to_path_buf(),
+                            session_id: session_id.to_string(),
+                        };
+                        tool.execute(args_val.clone(), &ctx).await
+                    }
+                    None => ToolResult::error(format!("Unknown tool: {}", tc.name)),
+                };
+                (tc.id.clone(), result)
+            }
+            Ok(false) => (
+                tc.id.clone(),
+                ToolResult::error(format!("Permission denied for tool: {}", tc.name)),
+            ),
+            Err(message) => (tc.id.clone(), ToolResult::error(message)),
+        }
     }
 }

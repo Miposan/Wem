@@ -1,4 +1,7 @@
 //! Prompt Assembly — System Prompt 模块化拼接
+//!
+//! 将身份、工具指南、行为规则、安全约束分节组装，
+//! 每个章节独立可测，便于后续扩展（项目上下文、CLAUDE.md 等）。
 
 use crate::agent::tools::ToolRegistry;
 
@@ -17,35 +20,53 @@ impl PromptAssembly {
     ) -> String {
         let mut parts = Vec::new();
 
-        // 1. 基础角色指令
-        parts.push(format!(
-            "You are Wem Agent, an AI assistant for knowledge management. \
-             You help users manage documents, blocks, and files.\n\
-             Current working directory: {}\n\
-             Current time: {}",
-            working_dir.display(),
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
-        ));
+        parts.push(Self::identity_section(working_dir));
 
-        // 2. 工具使用指南
-        let tool_prompts = registry.tool_prompts(allowed_tools);
-        if !tool_prompts.is_empty() {
-            let mut tool_section = "## Available Tools\n".to_string();
-            for (name, prompt) in &tool_prompts {
-                tool_section.push_str(&format!("\n### {}\n{}\n", name, prompt));
-            }
-            parts.push(tool_section);
+        let tool_guides = registry.tool_prompts(allowed_tools);
+        if !tool_guides.is_empty() {
+            parts.push(Self::tools_section(&tool_guides));
         }
 
-        // 3. 行为规则
-        parts.push(
-            "## Rules\n\
-             - Always use tools when you need to perform actions\n\
-             - Provide concise, helpful responses\n\
-             - If a tool fails, explain the error and suggest alternatives"
-                .to_string(),
-        );
+        parts.push(Self::rules_section());
+        parts.push(Self::safety_section());
 
         parts.join("\n\n")
+    }
+
+    fn identity_section(working_dir: &std::path::Path) -> String {
+        format!(
+            "You are Wem Agent, an AI assistant embedded in the Wem knowledge management system.\n\
+             You help users manage documents, blocks, and files in their knowledge base.\n\n\
+             ## Environment\n\
+             - Working directory: {}\n\
+             - Current time: {}",
+            working_dir.display(),
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+        )
+    }
+
+    fn tools_section(guides: &[(&str, &str)]) -> String {
+        let mut section = "## Available Tools\n".to_string();
+        for (name, guide) in guides {
+            section.push_str(&format!("\n### {}\n{}\n", name, guide));
+        }
+        section
+    }
+
+    fn rules_section() -> String {
+        "## Behavior Rules\n\
+         1. **Use tools proactively** — when a task involves file access or command execution, use tools rather than guessing.\n\
+         2. **Read before write** — always read a file before editing to understand current content.\n\
+         3. **Minimal edits** — prefer `file_edit` over `file_write` for modifications; change only what needs changing.\n\
+         4. **Concise responses** — be brief and direct. Do not explain what you did unless asked.\n\
+         5. **Error recovery** — if a tool fails, explain the error and suggest alternatives. Do not retry without changing your approach.\n\
+         6. **Step by step** — for complex tasks, break them into clear sequential steps and execute one at a time.".to_string()
+    }
+
+    fn safety_section() -> String {
+        "## Safety\n\
+         - Preserve existing file content unless explicitly asked to overwrite.\n\
+         - Do not execute destructive shell commands (rm -rf, git push --force, etc.) without explaining the consequences.\n\
+         - Report errors clearly with full context.".to_string()
     }
 }

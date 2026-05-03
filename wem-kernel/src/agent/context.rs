@@ -1,8 +1,13 @@
 //! Context Manager — 上下文窗口管理
 //!
-//! 估算 token 数、必要时压缩消息历史。
+//! 分层策略：
+//! 1. 截断过长的 tool result（无需 LLM 调用，零成本）
+//! 2. LLM 摘要历史对话（兜底）
 
-use crate::agent::provider::{Message, Provider};
+use crate::agent::provider::{ContentBlock, Message, Provider};
+
+/// Tool result 内容超过此字符数时截断。
+const MAX_TOOL_RESULT_CHARS: usize = 4000;
 
 pub struct ContextManager {
     max_tokens: u32,
@@ -19,14 +24,14 @@ impl ContextManager {
         for msg in messages {
             for block in &msg.content {
                 match block {
-                    crate::agent::provider::ContentBlock::Text { text } => {
+                    ContentBlock::Text { text } => {
                         total += estimate_text_tokens(text);
                     }
-                    crate::agent::provider::ContentBlock::ToolUse { name, input, .. } => {
+                    ContentBlock::ToolUse { name, input, .. } => {
                         total += estimate_text_tokens(name);
                         total += estimate_text_tokens(&input.to_string());
                     }
-                    crate::agent::provider::ContentBlock::ToolResult { content, .. } => {
+                    ContentBlock::ToolResult { content, .. } => {
                         total += estimate_text_tokens(content);
                     }
                 }
@@ -38,7 +43,26 @@ impl ContextManager {
     pub fn needs_compression(&self, messages: &[Message], system_tokens: u32) -> bool {
         let msg_tokens = Self::estimate_tokens(messages);
         let total = msg_tokens + system_tokens;
-        total > (self.max_tokens as f32 * 0.9) as u32
+        total > (self.max_tokens as f32 * 0.85) as u32
+    }
+
+    /// 截断消息中过长的 tool result 内容块。
+    /// 返回被截断的块数。
+    pub fn truncate_tool_results(messages: &mut [Message]) -> usize {
+        let mut count = 0;
+        for msg in messages.iter_mut() {
+            for block in msg.content.iter_mut() {
+                if let ContentBlock::ToolResult { content, .. } = block {
+                    if content.len() > MAX_TOOL_RESULT_CHARS {
+                        let original_len = content.len();
+                        content.truncate(MAX_TOOL_RESULT_CHARS);
+                        content.push_str(&format!("\n[truncated from {} chars]", original_len));
+                        count += 1;
+                    }
+                }
+            }
+        }
+        count
     }
 
     pub async fn compress(
@@ -52,7 +76,6 @@ impl ContextManager {
             return Ok(());
         }
 
-        // 保留最近 4 条消息，对中间部分做摘要
         let split_point = messages.len().saturating_sub(4);
         let old_messages: Vec<Message> = messages.drain(..split_point).collect();
 
@@ -68,18 +91,16 @@ impl ContextManager {
             summary_text
         ))];
 
-        // 摘要也走当前会话模型（如果有覆盖），避免上下文压缩和主对话模型不一致。
         match provider
             .complete(system, &summary_prompt, 0.3, model)
             .await
         {
             Ok(summary) => {
-                // 用一条“摘要消息”替代旧历史，给最近对话腾出上下文窗口。
                 let summary_msg = Message::user(format!("[Summary of earlier conversation: {}]", summary));
                 messages.insert(0, summary_msg);
             }
             Err(_) => {
-                // 摘要失败，直接丢弃最早的消息（保留的已经在 messages 里了）
+                // 摘要失败，丢弃最早的消息（保留的已在 messages 里）
             }
         }
 

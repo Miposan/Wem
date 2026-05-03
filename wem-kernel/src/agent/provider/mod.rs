@@ -135,6 +135,18 @@ pub enum ProviderError {
 
 pub type StreamResult = Pin<Box<dyn Stream<Item = Result<StreamEvent, ProviderError>> + Send>>;
 
+impl crate::agent::retry::Retryable for ProviderError {
+    fn is_retryable(&self) -> bool {
+        match self {
+            ProviderError::Network(_) => true,
+            ProviderError::RateLimited { .. } => true,
+            ProviderError::Api { status, .. } => *status >= 500,
+            ProviderError::Serialization(_) => false,
+            ProviderError::StreamParse(_) => false,
+        }
+    }
+}
+
 //  Provider 必须实现的接口
 //  注意：Rust 1.75+ 已原生支持 trait 里的 async fn，但本项目使用了 dyn Provider（运行时动态选择），
 //  而原生 async fn 返回 impl Future（大小编译期不确定），无法放入 dyn 的 vtable。

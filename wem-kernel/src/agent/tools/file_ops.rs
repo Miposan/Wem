@@ -34,7 +34,12 @@ impl Tool for FileRead {
         })
     }
     fn prompt(&self) -> &str {
-        "Read a file from disk. Use absolute paths when possible. Returns file content as text."
+        "Read file content from disk.\n\
+         **When to use**: When you need to inspect file content before editing, or answer questions about files.\n\
+         **Tips**:\n\
+         - Use absolute paths when possible.\n\
+         - Use `offset` and `limit` to read specific line ranges for large files instead of reading the entire file.\n\
+         - Always read a file before editing it to ensure accurate changes."
     }
 
     async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
@@ -85,7 +90,12 @@ impl Tool for FileWrite {
         })
     }
     fn prompt(&self) -> &str {
-        "Write content to a file. Will create parent directories if needed. Overwrites existing files."
+        "Write content to a file (creates or overwrites).\n\
+         **When to use**: Creating new files or doing a full rewrite of an existing file.\n\
+         **Tips**:\n\
+         - Creates parent directories automatically if they don't exist.\n\
+         - **Overwrites** existing files — for partial edits, prefer `file_edit`.\n\
+         - If the file is large and you only need to change a small part, use `file_edit` instead."
     }
 
     async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
@@ -135,7 +145,13 @@ impl Tool for FileEdit {
         })
     }
     fn prompt(&self) -> &str {
-        "Replace exact text in a file. old_text must match exactly (including whitespace). Use replace_all for renaming."
+        "Replace exact text in a file.\n\
+         **When to use**: Modifying part of an existing file (preferred over `file_write` for edits).\n\
+         **Tips**:\n\
+         - `old_text` must match **exactly** — including whitespace, indentation, and line breaks.\n\
+         - Read the file first to get the exact text, then use it as `old_text`.\n\
+         - Use `replace_all: true` for renaming variables or identifiers across a file.\n\
+         - If the match fails, re-read the file and verify the exact text."
     }
 
     async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
