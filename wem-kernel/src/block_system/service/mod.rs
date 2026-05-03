@@ -22,6 +22,8 @@ pub mod list;
 pub mod oplog;
 pub mod paragraph;
 pub mod position;
+pub mod search;
+pub mod tags;
 pub mod traits;
 
 pub(crate) mod helpers;

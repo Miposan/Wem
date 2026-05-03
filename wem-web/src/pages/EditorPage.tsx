@@ -5,6 +5,7 @@ import { WemEditor } from '@/components/editor'
 import { EmojiPicker } from '@/components/editor/components/EmojiPicker'
 import { Breadcrumb, extractTocItems, type TocItem } from '@/components/layout'
 import { useTabStore } from '@/stores/tabStore'
+import { useSettings } from '@/stores/settingsStore'
 import { ListOrdered, WrapText } from 'lucide-react'
 import '@/components/editor/editor.css'
 
@@ -23,8 +24,8 @@ type DocData =
 
 export default function EditorPage({ documentId, onTocItemsChange, onNavigate }: Props) {
   const [doc, setDoc] = useState<DocData>({ status: 'idle' })
-  const [headingNumbering, setHeadingNumbering] = useState(false)
-  const [codeBlockWrap, setCodeBlockWrap] = useState(false)
+  const { settings, updateEditor } = useSettings()
+  const { headingNumbering, codeBlockWrap } = settings.editor
   const { updateTab } = useTabStore()
   const tocTimerRef = useRef<ReturnType<typeof setTimeout>>()
 
@@ -146,7 +147,7 @@ export default function EditorPage({ documentId, onTocItemsChange, onNavigate }:
               ? 'bg-accent/60 text-foreground'
               : 'text-muted-foreground hover:text-foreground hover:bg-accent/30'
           }`}
-          onClick={() => setHeadingNumbering((v) => !v)}
+          onClick={() => updateEditor('headingNumbering', !headingNumbering)}
           title="标题编号"
         >
           <ListOrdered className="h-3.5 w-3.5" />
@@ -159,7 +160,7 @@ export default function EditorPage({ documentId, onTocItemsChange, onNavigate }:
               ? 'bg-accent/60 text-foreground'
               : 'text-muted-foreground hover:text-foreground hover:bg-accent/30'
           }`}
-          onClick={() => setCodeBlockWrap((v) => !v)}
+          onClick={() => updateEditor('codeBlockWrap', !codeBlockWrap)}
           title="代码块自动换行"
         >
           <WrapText className="h-3.5 w-3.5" />

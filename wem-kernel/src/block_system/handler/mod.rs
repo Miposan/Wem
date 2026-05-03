@@ -13,6 +13,8 @@ pub mod block;
 pub mod document;
 pub mod event;
 pub mod oplog;
+pub mod search;
+pub mod tags;
 
 // 统一重导出，供 main.rs 路由注册使用
 pub use document::{
@@ -25,3 +27,5 @@ pub use block::{
 };
 pub use event::{health, document_events};
 pub use oplog::{get_block_history, undo, redo};
+pub use search::{search_documents, rebuild_search_index};
+pub use tags::{list_tags, get_documents_by_tag};

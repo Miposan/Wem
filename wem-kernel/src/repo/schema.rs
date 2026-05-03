@@ -192,3 +192,35 @@ CREATE TABLE IF NOT EXISTS agent_messages (
 pub const CREATE_AGENT_MESSAGES_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_agent_messages_session ON agent_messages(session_id, seq);",
 ];
+
+// ─── FTS 全文搜索虚拟表 ────────────────────────────────────────────
+
+/// FTS5 虚拟表（启动时创建，运行时增量维护）
+pub const CREATE_FTS_TABLE: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS blocks_fts USING fts5(
+    block_id, document_id, content,
+    tokenize='unicode61'
+);
+"#;
+
+// ─── tags 表 ──────────────────────────────────────────────────────
+
+/// 标签表
+///
+/// 从 block content 中提取的 #tag 标签。
+/// document_id 指向包含该标签的文档根块。
+pub const CREATE_TAGS_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS tags (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    block_id    TEXT NOT NULL,
+    document_id TEXT NOT NULL,
+    FOREIGN KEY (block_id) REFERENCES blocks(id) ON DELETE CASCADE
+);
+"#;
+
+pub const CREATE_TAGS_INDEXES: &[&str] = &[
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_tags_unique ON tags(name, block_id);",
+    "CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name);",
+    "CREATE INDEX IF NOT EXISTS idx_tags_document ON tags(document_id);",
+];

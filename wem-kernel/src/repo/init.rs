@@ -116,6 +116,18 @@ fn init_connection(conn: &Connection, enable_pragmas: bool) -> Result<(), AppErr
             .map_err(|e| AppError::Internal(format!("建 agent_messages 索引失败: {}", e)))?;
     }
 
+    // 标签表
+    conn.execute_batch(schema::CREATE_TAGS_TABLE)
+        .map_err(|e| AppError::Internal(format!("建 tags 表失败: {}", e)))?;
+    for idx_sql in schema::CREATE_TAGS_INDEXES {
+        conn.execute_batch(idx_sql)
+            .map_err(|e| AppError::Internal(format!("建 tags 索引失败: {}", e)))?;
+    }
+
+    // FTS 全文搜索虚拟表
+    conn.execute_batch(schema::CREATE_FTS_TABLE)
+        .map_err(|e| AppError::Internal(format!("建 FTS 表失败: {}", e)))?;
+
     ensure_root_block(conn)?;
 
     Ok(())

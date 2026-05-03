@@ -48,6 +48,10 @@ pub fn build_app(
         .route("/api/v1/blocks/split", post(handler::split_block))
         .route("/api/v1/blocks/merge", post(handler::merge_block))
         .route("/api/v1/blocks/batch", post(handler::batch_blocks))
+        .route("/api/v1/documents/search", post(handler::search_documents))
+        .route("/api/v1/documents/search/rebuild", post(handler::rebuild_search_index))
+        .route("/api/v1/tags/list", post(handler::list_tags))
+        .route("/api/v1/tags/documents", post(handler::get_documents_by_tag))
         .with_state(db);
 
     let agent_routes = Router::new()

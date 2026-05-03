@@ -145,6 +145,8 @@ pub fn create_document(
         block: result.clone(),
     });
 
+    super::block::sync_fts_and_tags(&conn, &result);
+
     Ok(result)
 }
 

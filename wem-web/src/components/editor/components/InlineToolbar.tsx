@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
-import { Bold, Italic, Underline, Code, Highlighter, Eraser } from 'lucide-react'
+import { Bold, Italic, Underline, Code, Highlighter, Eraser, Sigma } from 'lucide-react'
 import { toggleInlineWrap, domToMarkdown, normalizeInline, removeAllFormats, renderMathInElement, findScrollParent } from '../core/InlineParser'
 
 interface InlineToolbarProps {
@@ -27,15 +27,7 @@ const GROUPS = [
 type FlatFormat = (typeof GROUPS)[number][number]
 const ALL_FORMATS: readonly FlatFormat[] = GROUPS.flat()
 
-function MathIcon({ size = 15 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <text x="4" y="18" fontSize="16" fill="currentColor" stroke="none" fontFamily="serif">&#x2211;</text>
-    </svg>
-  )
-}
-
-const ICON_MAP: Record<string, React.FC<{ size?: number }>> = { math: MathIcon }
+const ICON_MAP: Record<string, React.FC<{ size?: number }>> = { math: Sigma }
 
 const TOOLBAR_GAP = 6
 const TOOLBAR_HEIGHT = 36

@@ -204,10 +204,10 @@ pub fn create_block(db: &Db, req: CreateBlockReq) -> Result<Block, AppError> {
         block: result.clone(),
     });
 
+    sync_fts_and_tags(&conn, &result);
+
     Ok(result)
 }
-
-// ─── 查询 Block ────────────────────────────────────────────────
 
 /// 获取单个 Block
 ///
@@ -244,6 +244,9 @@ pub fn update_block(db: &Db, id: &str, req: UpdateBlockReq) -> Result<Block, App
 
     let result = run_in_transaction(&conn, || update_block_inner(&conn, id, req))?;
 
+    // 同步 FTS 索引和标签
+    sync_fts_and_tags(&conn, &result);
+
     event::EventBus::global().emit(BlockEvent::BlockUpdated {
         document_id: result.document_id.clone(),
         editor_id,
@@ -251,6 +254,30 @@ pub fn update_block(db: &Db, id: &str, req: UpdateBlockReq) -> Result<Block, App
     });
 
     Ok(result)
+}
+
+pub(crate) fn sync_fts_and_tags(conn: &rusqlite::Connection, block: &Block) {
+    let content_str = String::from_utf8_lossy(&block.content);
+
+    // FTS：先删后插
+    if let Err(e) = conn.execute("DELETE FROM blocks_fts WHERE block_id = ?1", rusqlite::params![block.id]) {
+        tracing::error!("FTS DELETE failed for {}: {}", block.id, e);
+    }
+    if let Err(e) = conn.execute(
+        "INSERT INTO blocks_fts(block_id, document_id, content) VALUES (?1, ?2, ?3)",
+        rusqlite::params![block.id, block.document_id, content_str.as_ref()],
+    ) {
+        tracing::error!("FTS INSERT failed for {}: {}", block.id, e);
+    }
+
+    // Tags：更新标签索引
+    if let Err(e) = super::tags::update_tags_for_block_inner(conn, &block.id, &block.document_id, &content_str) {
+        tracing::error!("Tags update failed for {}: {}", block.id, e);
+    }
+}
+
+fn remove_from_fts(conn: &rusqlite::Connection, block_id: &str) {
+    let _ = conn.execute("DELETE FROM blocks_fts WHERE block_id = ?1", rusqlite::params![block_id]);
 }
 
 /// update_block 的核心逻辑（在事务内执行）
@@ -409,6 +436,8 @@ pub fn delete_block(db: &Db, id: &str, editor_id: Option<String>) -> Result<Dele
         block_id: result.id.clone(),
         cascade_count: result.cascade_count,
     });
+
+    remove_from_fts(&conn, id);
 
     Ok(result)
 }

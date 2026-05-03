@@ -1,12 +1,14 @@
-import { useState, useCallback } from 'react'
-import { TabBar, SlotContainer, PanelContainer, ActivityBar } from '@/components/layout'
+import { useState, useCallback, useEffect } from 'react'
+import { SidebarSlot } from '@/components/layout/SlotContainer'
+import { ActivityBar } from '@/components/layout/ActivityBar'
 import { type TocItem } from '@/components/layout'
 import { TabProvider, useTabStore } from '@/stores/tabStore'
 import { LayoutProvider, useLayoutStore } from '@/stores/layoutStore'
+import { SettingsProvider } from '@/stores/settingsStore'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/theme'
-import { PanelContentRenderer } from '@/components/layout/panelRegistry'
 import EditorPage from '@/pages/EditorPage'
+import { TabBar } from '@/components/layout'
 
 function AppInner() {
   const [tocItems, setTocItems] = useState<TocItem[]>([])
@@ -18,14 +20,22 @@ function AppInner() {
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }, [])
 
-  const handleBreadcrumbNavigate = useCallback(
+  const handleNavigate = useCallback(
     (id: string, title: string, icon: string) => {
       openTab({ id, title, icon })
     },
     [openTab],
   )
 
-  // 面板内容渲染所需的共享 props
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { id } = (e as CustomEvent).detail
+      switchTab(id)
+    }
+    window.addEventListener('wem:navigate-doc', handler)
+    return () => window.removeEventListener('wem:navigate-doc', handler)
+  }, [switchTab])
+
   const contentProps = {
     tocItems,
     activeDocId: activeTabId,
@@ -35,61 +45,28 @@ function AppInner() {
     onTocHeadingClick: handleTocHeadingClick,
   }
 
-  // 获取各 slot 的面板
-  const leftPanels = getSlotPanels('left')
-  const rightPanels = getSlotPanels('right')
-  const topPanels = getSlotPanels('top')
-
-  const topVisible = topPanels.length > 0
+  const hasLeft = getSlotPanels('left').length > 0
+  const hasRight = getSlotPanels('right').length > 0
 
   return (
     <div className="flex h-screen overflow-hidden bg-background text-foreground">
-      {/* ─── Left Activity Bar ─── */}
-      <ActivityBar side="left" />
+      {/* Left Activity Bar */}
+      {hasLeft && <ActivityBar side="left" />}
 
-      {/* ─── Left Slot ─── */}
-      {leftPanels.length > 0 && (
-        <SlotContainer slot="left">
-          {leftPanels.map((panel) => (
-            <PanelContainer key={panel.id} panel={panel}>
-              <PanelContentRenderer panel={panel} {...contentProps} />
-            </PanelContainer>
-          ))}
-        </SlotContainer>
-      )}
+      {/* Left Sidebar */}
+      {hasLeft && <SidebarSlot side="left" {...contentProps} />}
 
-      {/* ─── Center: Top Slot + Tabs + Editor ─── */}
+      {/* Center: Tab Bar + Editor */}
       <div className="flex-1 flex flex-col min-w-0">
-        {topVisible && (
-          <SlotContainer slot="top">
-            {topPanels.map((panel) => (
-              <PanelContainer key={panel.id} panel={panel}>
-                <PanelContentRenderer panel={panel} {...contentProps} />
-              </PanelContainer>
-            ))}
-          </SlotContainer>
-        )}
-
-        {/* Tab Bar */}
         <TabBar />
-
-        {/* Editor */}
-        <EditorPage documentId={activeTabId} onTocItemsChange={setTocItems} onNavigate={handleBreadcrumbNavigate} />
+        <EditorPage documentId={activeTabId} onTocItemsChange={setTocItems} onNavigate={handleNavigate} />
       </div>
 
-      {/* ─── Right Slot ─── */}
-      {rightPanels.length > 0 && (
-        <SlotContainer slot="right">
-          {rightPanels.map((panel) => (
-            <PanelContainer key={panel.id} panel={panel}>
-              <PanelContentRenderer panel={panel} {...contentProps} />
-            </PanelContainer>
-          ))}
-        </SlotContainer>
-      )}
+      {/* Right Sidebar */}
+      {hasRight && <SidebarSlot side="right" {...contentProps} />}
 
-      {/* ─── Right Activity Bar ─── */}
-      <ActivityBar side="right" />
+      {/* Right Activity Bar */}
+      {hasRight && <ActivityBar side="right" />}
     </div>
   )
 }
@@ -99,9 +76,11 @@ function App() {
     <ThemeProvider>
       <LayoutProvider>
         <TabProvider>
-          <TooltipProvider>
-            <AppInner />
-          </TooltipProvider>
+          <SettingsProvider>
+            <TooltipProvider>
+              <AppInner />
+            </TooltipProvider>
+          </SettingsProvider>
         </TabProvider>
       </LayoutProvider>
     </ThemeProvider>

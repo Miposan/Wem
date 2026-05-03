@@ -238,3 +238,19 @@ export async function uploadAsset(file: File): Promise<string> {
 export function getAssetUrl(relativePath: string): string {
   return `${API_BASE_URL}/assets/${relativePath.replace(/^assets\//, '')}`
 }
+
+// ---------- Search ----------
+
+export function searchDocuments(query: string) {
+  return post<Array<{ id: string; title: string; icon?: string; snippet: string }>>('/documents/search', { query })
+}
+
+// ---------- Tags ----------
+
+export function getTags() {
+  return post<Array<{ name: string; count: number }>>('/tags/list')
+}
+
+export function getDocumentsByTag(tag: string) {
+  return post<Array<{ id: string; title: string; icon?: string }>>('/tags/documents', { tag })
+}

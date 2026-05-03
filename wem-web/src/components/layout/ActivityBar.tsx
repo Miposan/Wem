@@ -2,55 +2,57 @@
  * ActivityBar — VS Code 风格活动栏
  *
  * 固定在侧边的窄栏（48px），永远可见。
- * - 显示属于该侧槽位的面板图标，点击切换面板的显示/隐藏
- * - 图标可拖拽到对侧 ActivityBar 来移动面板（ActivityBar 本身是 drop 目标）
- *
- * 图标和标题从 panelRegistry 获取，不再依赖 lucide-react 或 TooltipTrigger。
+ * - 显示属于该侧的面板图标，点击切换侧边栏的 activeTab（再次点击折叠）
+ * - 图标可拖拽到对侧 ActivityBar 来移动面板
+ * - 左侧底部显示主题切换按钮
  */
 
 import { useState, useCallback } from 'react'
-import { Sun, Moon, Monitor } from 'lucide-react'
-import { useLayoutStore, type PanelConfig, type SlotPosition } from '@/stores/layoutStore'
+import { Sun, Moon, Monitor, Settings } from 'lucide-react'
+import { useLayoutStore, type SlotPosition } from '@/stores/layoutStore'
 import { useTheme, type ThemeMode } from '@/theme'
 import { getPanelDefinition } from './panelRegistry'
+import { SettingsDialog } from '@/components/settings/SettingsDialog'
 
 // ─── Props ───
 
 export interface ActivityBarProps {
-  side: 'left' | 'right'
+  side: SlotPosition
 }
 
 // ─── 单个图标按钮（拖拽源） ───
 
 function ActivityIcon({
-  panel,
-  active,
+  panelId,
+  panelType,
   side,
+  isActive,
   onClick,
   dragging,
   onDragStart,
   onDragEnd,
 }: {
-  panel: PanelConfig
-  active: boolean
+  panelId: string
+  panelType: string
   side: SlotPosition
+  isActive: boolean
   onClick: () => void
   dragging: boolean
   onDragStart: () => void
   onDragEnd: () => void
 }) {
-  const def = getPanelDefinition(panel.type)
+  const def = getPanelDefinition(panelType)
   const Icon = def?.icon
-  const title = def?.title ?? panel.id
+  const title = def?.title ?? panelId
 
   const handleDragStart = useCallback(
     (e: React.DragEvent) => {
       e.dataTransfer.effectAllowed = 'move'
-      e.dataTransfer.setData('application/wem-panel', panel.id)
+      e.dataTransfer.setData('application/wem-panel', panelId)
       e.dataTransfer.setData('application/wem-panel-source', side)
       onDragStart()
     },
-    [onDragStart, panel.id, side],
+    [onDragStart, panelId, side],
   )
 
   const indicatorSide = side === 'left' ? 'left-0' : 'right-0'
@@ -60,7 +62,7 @@ function ActivityIcon({
       type="button"
       title={title}
       aria-label={title}
-      aria-pressed={active}
+      aria-pressed={isActive}
       draggable
       onClick={onClick}
       onDragStart={handleDragStart}
@@ -69,7 +71,7 @@ function ActivityIcon({
         group relative flex items-center justify-center h-10 w-10 rounded-md p-0
         border-none bg-transparent cursor-pointer outline-none
         transition-[background-color,color,opacity] duration-100
-        ${active
+        ${isActive
           ? 'text-foreground'
           : 'text-muted-foreground/60 hover:text-muted-foreground hover:bg-accent/50'
         }
@@ -82,7 +84,7 @@ function ActivityIcon({
         className={`
           absolute ${indicatorSide} top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-full
           bg-foreground/70 transition-opacity
-          ${active ? 'opacity-100' : 'opacity-0'}
+          ${isActive ? 'opacity-100' : 'opacity-0'}
         `}
       />
       {Icon && <Icon className="h-5 w-5 shrink-0 pointer-events-none" />}
@@ -93,15 +95,13 @@ function ActivityIcon({
 // ─── 活动栏组件（drop 目标） ───
 
 export function ActivityBar({ side }: ActivityBarProps) {
-  const { getAllSlotPanels, togglePanelToSlot, movePanel } = useLayoutStore()
+  const { getSlotPanels, getSidebarState, setSidebarActiveTab, movePanel } = useLayoutStore()
+  const sidebar = getSidebarState(side)
+  const panels = getSlotPanels(side)
   const { mode, setMode } = useTheme()
   const [dragOver, setDragOver] = useState(false)
   const [draggingPanelId, setDraggingPanelId] = useState<string | null>(null)
-
-  // 该侧的所有面板（含隐藏的），保证拖拽过来时能看到图标
-  const sidePanels = getAllSlotPanels(side)
-
-  // ─── Drop 处理 ───
+  const [settingsOpen, setSettingsOpen] = useState(false)
 
   const handleDragOver = useCallback(
     (e: React.DragEvent) => {
@@ -114,7 +114,6 @@ export function ActivityBar({ side }: ActivityBarProps) {
   )
 
   const handleDragLeave = useCallback((e: React.DragEvent) => {
-    // 只在真正离开容器时取消高亮（避免进入子元素时闪烁）
     const rect = e.currentTarget.getBoundingClientRect()
     const { clientX, clientY } = e
     if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) {
@@ -135,8 +134,6 @@ export function ActivityBar({ side }: ActivityBarProps) {
     [movePanel, side],
   )
 
-  // ─── 主题切换（仅左侧活动栏底部显示） ───
-
   const cycleTheme = useCallback(() => {
     const next: Record<ThemeMode, ThemeMode> = { system: 'light', light: 'dark', dark: 'system' }
     setMode(next[mode])
@@ -144,14 +141,11 @@ export function ActivityBar({ side }: ActivityBarProps) {
 
   const ThemeIcon = mode === 'dark' ? Moon : mode === 'light' ? Sun : Monitor
 
-  // ─── 渲染 ───
-
   return (
     <div
       className={`
         relative h-full w-12 shrink-0 select-none flex flex-col items-center
-        bg-sidebar
-        transition-colors duration-150
+        bg-sidebar transition-colors duration-150
         ${dragOver ? 'bg-accent' : ''}
       `}
       aria-label={side === 'left' ? '左侧活动栏' : '右侧活动栏'}
@@ -161,13 +155,14 @@ export function ActivityBar({ side }: ActivityBarProps) {
     >
       {/* 面板图标列表 */}
       <div className="flex flex-col items-center gap-0.5 pt-1">
-        {sidePanels.map((panel) => (
+        {panels.map((panel) => (
           <ActivityIcon
             key={panel.id}
-            panel={panel}
-            active={panel.visible}
+            panelId={panel.id}
+            panelType={panel.type}
             side={side}
-            onClick={() => togglePanelToSlot(panel.id, side)}
+            isActive={sidebar.activeTab === panel.id && !sidebar.collapsed}
+            onClick={() => setSidebarActiveTab(side, panel.id)}
             dragging={draggingPanelId === panel.id}
             onDragStart={() => setDraggingPanelId(panel.id)}
             onDragEnd={() => {
@@ -178,14 +173,26 @@ export function ActivityBar({ side }: ActivityBarProps) {
         ))}
       </div>
 
-      {/* 空侧占位提示 */}
-      {sidePanels.length === 0 && (
+      {/* 空侧占位 */}
+      {panels.length === 0 && (
         <div className="mt-2 h-10 w-10 rounded-lg border border-dashed border-border/80 opacity-60" aria-hidden="true" />
       )}
 
-      {/* 底部：主题切换（仅左侧） */}
+      {/* 底部：齿轮 + 主题切换（仅左侧） */}
       {side === 'left' && (
-        <div className="mt-auto pb-2">
+        <div className="mt-auto pb-2 flex flex-col items-center gap-0.5">
+          <button
+            type="button"
+            title="设置"
+            onClick={() => setSettingsOpen(true)}
+            className="flex items-center justify-center h-10 w-10 rounded-lg
+              text-muted-foreground/50 hover:text-muted-foreground hover:bg-accent/40
+              border-none bg-transparent cursor-pointer outline-none
+              transition-[background-color,color] duration-150
+              focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Settings className="h-5 w-5 shrink-0" />
+          </button>
           <button
             type="button"
             title={`主题: ${mode === 'system' ? '跟随系统' : mode === 'dark' ? '暗色' : '亮色'}`}
@@ -198,6 +205,7 @@ export function ActivityBar({ side }: ActivityBarProps) {
           >
             <ThemeIcon className="h-5 w-5 shrink-0" />
           </button>
+          <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
         </div>
       )}
 
