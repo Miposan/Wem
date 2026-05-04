@@ -9,6 +9,8 @@ use crate::agent::provider::{ContentBlock, Message, Provider};
 /// Tool result 内容超过此字符数时截断。
 const MAX_TOOL_RESULT_CHARS: usize = 4000;
 
+// ─── 上下文管理器 ──────────────────────────────────────────────
+
 pub struct ContextManager {
     max_tokens: u32,
 }
@@ -40,6 +42,8 @@ impl ContextManager {
         total
     }
 
+    // ─── 压缩判断 ────────────────────────────────────────────
+
     pub fn needs_compression(&self, messages: &[Message], system_tokens: u32) -> bool {
         let msg_tokens = Self::estimate_tokens(messages);
         let total = msg_tokens + system_tokens;
@@ -64,6 +68,8 @@ impl ContextManager {
         }
         count
     }
+
+    // ─── LLM 摘要压缩 ─────────────────────────────────────────
 
     pub async fn compress(
         &self,
@@ -107,6 +113,8 @@ impl ContextManager {
         Ok(())
     }
 }
+
+// ─── Token 估算 ──────────────────────────────────────────────
 
 fn estimate_text_tokens(text: &str) -> u32 {
     if text.is_empty() {

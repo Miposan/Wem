@@ -1,3 +1,5 @@
+//! 聊天区渲染 — 对话条目、流式文本、工具卡片
+
 use ratatui::{
     Frame,
     style::{Color, Modifier, Style},

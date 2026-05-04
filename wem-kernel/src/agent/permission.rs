@@ -14,7 +14,7 @@ pub enum Permission {
 }
 
 pub struct PermissionGate {
-    /// 会话级缓存：已经批准过的 (tool_name, args_hash) → Auto
+    /// 已批准的 (tool_name, args_hash) 集合
     approved: std::collections::HashSet<String>,
 }
 
@@ -25,24 +25,18 @@ impl PermissionGate {
         }
     }
 
-    pub fn check(&self, tool_name: &str, _args: &serde_json::Value) -> Permission {
-        let _ = tool_name;
-        Permission::Auto
-    }
-
+    /// 检查权限。当前策略：全部 Auto。
+    /// 缓存逻辑保留，用于 Ask 审批通过后的记录。
     pub fn check_with_cache(&mut self, tool_name: &str, args: &serde_json::Value) -> Permission {
         let cache_key = format!("{}:{}", tool_name, simple_hash(args));
         if self.approved.contains(&cache_key) {
             return Permission::Auto;
         }
-        let result = self.check(tool_name, args);
-        // Auto 结果也缓存：同一 tool+args 组合不需要重复检查
-        if result == Permission::Auto {
-            self.approved.insert(cache_key);
-        }
-        result
+        // TODO: P2 阶段根据规则表决定 Auto/Ask/Deny
+        Permission::Auto
     }
 
+    /// 记录用户审批通过的工具调用，后续同参数自动放行
     pub fn approve(&mut self, tool_name: &str, args: &serde_json::Value) {
         let cache_key = format!("{}:{}", tool_name, simple_hash(args));
         self.approved.insert(cache_key);

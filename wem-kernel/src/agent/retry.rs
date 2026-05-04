@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use tokio::time::sleep;
 
-/// 重试策略配置
+// ─── 重试策略配置 ──────────────────────────────────────────────
+
 #[derive(Debug, Clone)]
 pub struct RetryPolicy {
     /// 最大重试次数（不含首次调用）
@@ -36,7 +37,8 @@ impl RetryPolicy {
         }
     }
 
-    /// 不可重试的策略（用于跳过重试的场景）
+        /// 不可重试的策略（用于跳过重试的场景）
+
     pub fn none() -> Self {
         Self {
             max_retries: 0,
@@ -51,10 +53,13 @@ impl RetryPolicy {
     }
 }
 
-/// 判断错误是否可重试
+// ─── Retryable trait ──────────────────────────────────────────
+
 pub trait Retryable {
     fn is_retryable(&self) -> bool;
 }
+
+// ─── 重试执行 ────────────────────────────────────────────────
 
 /// 带重试的异步操作。首次执行失败后按指数退避重试，直到成功或达到最大重试次数。
 pub async fn retry<F, Fut, T, E>(policy: &RetryPolicy, f: F) -> Result<T, E>

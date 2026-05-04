@@ -76,18 +76,18 @@ impl ToolRegistry {
         let mut reg = Self {
             tools: HashMap::new(),
         };
-        reg.register(Box::new(file_ops::FileRead));
-        reg.register(Box::new(file_ops::FileWrite));
-        reg.register(Box::new(file_ops::FileEdit));
-        reg.register(Box::new(shell_ops::ShellExec));
-        reg.register(Box::new(doc_ops::DocList));
-        reg.register(Box::new(doc_ops::DocGet));
-        reg.register(Box::new(doc_ops::DocSearch));
+        reg.register(Arc::new(file_ops::FileRead));
+        reg.register(Arc::new(file_ops::FileWrite));
+        reg.register(Arc::new(file_ops::FileEdit));
+        reg.register(Arc::new(shell_ops::ShellExec));
+        reg.register(Arc::new(doc_ops::DocList));
+        reg.register(Arc::new(doc_ops::DocGet));
+        reg.register(Arc::new(doc_ops::DocSearch));
         reg
     }
 
-    pub fn register(&mut self, tool: Box<dyn Tool>) {
-        self.tools.insert(tool.name().to_string(), Arc::from(tool));
+    pub fn register(&mut self, tool: Arc<dyn Tool>) {
+        self.tools.insert(tool.name().to_string(), tool);
     }
 
     /// 按 name 获取工具的 Arc 引用，可安全跨并行任务共享。

@@ -1,3 +1,5 @@
+//! 状态栏渲染 — 模型名、阶段指示器、spinner
+
 use ratatui::{
     Frame,
     layout::Rect,

@@ -47,7 +47,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !cfg.agent.mcp_servers.is_empty() {
         match McpManager::connect_all(&cfg.agent.mcp_servers).await {
             Ok((_manager, mcp_tools)) => {
-                for tool in mcp_tools { registry.register(tool); }
+                for tool in mcp_tools {
+                    registry.register(tool);
+                }
             }
             Err(e) => eprintln!("MCP connection failed: {}", e),
         }

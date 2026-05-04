@@ -1,3 +1,7 @@
+//! Markdown → ratatui Line 渲染
+//!
+//! 使用 pulldown-cmark 解析 Markdown，转换为带样式的 ratatui Line/Span。
+
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},

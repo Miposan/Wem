@@ -272,7 +272,11 @@ impl Provider for OpenAICompatibleProvider {
             .await
             .map_err(|e| match e {
                 async_openai::error::OpenAIError::ApiError(api_err) => ProviderError::Api {
-                    status: 0,
+                    // async-openai 不暴露 HTTP status code，用 code 字段代替
+                    status: api_err.code
+                        .as_deref()
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .unwrap_or(0),
                     message: api_err.message,
                 },
                 other => ProviderError::Network(other.to_string()),
@@ -395,7 +399,10 @@ impl Provider for OpenAICompatibleProvider {
             .await
             .map_err(|e| match e {
                 async_openai::error::OpenAIError::ApiError(api_err) => ProviderError::Api {
-                    status: 0,
+                    status: api_err.code
+                        .as_deref()
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .unwrap_or(0),
                     message: api_err.message,
                 },
                 other => ProviderError::Network(other.to_string()),

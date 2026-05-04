@@ -113,7 +113,7 @@ impl McpManager {
     /// Connect to all configured MCP servers, discover tools, and return McpTool instances.
     pub async fn connect_all(
         configs: &[McpServerConfig],
-    ) -> Result<(Self, Vec<Box<dyn Tool>>), String> {
+    ) -> Result<(Self, Vec<Arc<dyn Tool>>), String> {
         let mut manager = Self::new();
         let mut tools = Vec::new();
 
@@ -129,11 +129,11 @@ impl McpManager {
 
                     for dt in discovered {
                         let prefixed_name = format!("mcp__{}__{}", server_name, dt.original_name);
-                        tools.push(Box::new(McpTool {
+                        tools.push(Arc::new(McpTool {
                             prefixed_name,
                             info: dt,
                             service: handle.clone(),
-                        }) as Box<dyn Tool>);
+                        }) as Arc<dyn Tool>);
                     }
 
                     manager.servers.push((cfg.clone(), handle));

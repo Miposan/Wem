@@ -1,3 +1,5 @@
+//! 输入区渲染 — 多行输入框 + 光标定位
+
 use ratatui::{
     Frame,
     layout::Rect,

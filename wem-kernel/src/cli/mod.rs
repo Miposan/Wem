@@ -1,3 +1,7 @@
+//! CLI — Terminal TUI 入口
+//!
+//! 启动 ratatui 事件循环，通过 AgentRuntime 直接调库（不走 HTTP）。
+
 pub mod app;
 pub mod ui;
 

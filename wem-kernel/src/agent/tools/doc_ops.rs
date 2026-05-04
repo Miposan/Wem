@@ -48,7 +48,10 @@ impl Tool for DocList {
             return ToolResult::error("Database not available");
         };
 
-        let args: DocListArgs = serde_json::from_value(args).unwrap_or(DocListArgs { parent_id: None });
+        let args: DocListArgs = match serde_json::from_value(args) {
+            Ok(a) => a,
+            Err(e) => return ToolResult::error(format!("Invalid arguments: {}", e)),
+        };
 
         let result = match args.parent_id {
             Some(ref pid) => {

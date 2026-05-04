@@ -135,15 +135,7 @@ impl App {
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if self.phase != AppPhase::Idle {
-                    self.runtime.abort_session(&self.session_id);
-                    self.finalize_streaming();
-                    self.phase = AppPhase::Idle;
-                    self.agent_rx = None;
-                    self.entries.push(ChatEntry::SystemInfo { text: "(cancelled)".into() });
-                } else {
-                    self.running = false;
-                }
+                self.handle_ctrl_c();
                 return true;
             }
             KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
@@ -152,44 +144,77 @@ impl App {
             }
             KeyCode::Enter => self.submit_input(),
             KeyCode::Char(c) => { self.input.insert(self.byte_pos(self.cursor), c); self.cursor += 1; }
-            KeyCode::Backspace => { if self.cursor > 0 { self.cursor -= 1; self.input.remove(self.byte_pos(self.cursor)); } }
-            KeyCode::Delete => { if self.cursor < self.char_count() { self.input.remove(self.byte_pos(self.cursor)); } }
+            KeyCode::Backspace => self.handle_backspace(),
+            KeyCode::Delete => self.handle_delete(),
             KeyCode::Left => { if self.cursor > 0 { self.cursor -= 1; } }
             KeyCode::Right => { if self.cursor < self.char_count() { self.cursor += 1; } }
             KeyCode::Home => self.cursor = 0,
             KeyCode::End => self.cursor = self.char_count(),
-            KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                self.scroll_offset = self.scroll_offset.saturating_add(1);
-                self.auto_scroll = false;
-            }
-            KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                self.scroll_offset = self.scroll_offset.saturating_sub(1);
-                if self.scroll_offset == 0 { self.auto_scroll = true; }
-            }
-            KeyCode::PageUp => { self.scroll_offset = self.scroll_offset.saturating_add(10); self.auto_scroll = false; }
-            KeyCode::PageDown => {
-                self.scroll_offset = self.scroll_offset.saturating_sub(10);
-                if self.scroll_offset == 0 { self.auto_scroll = true; }
-            }
-            KeyCode::Up if self.phase == AppPhase::Idle => {
-                if !self.input_history.is_empty() {
-                    if self.history_index < self.input_history.len() { self.history_index += 1; }
-                    let idx = self.input_history.len().saturating_sub(self.history_index);
-                    self.input = self.input_history[idx].clone();
-                    self.cursor = self.char_count();
-                }
-            }
-            KeyCode::Down if self.phase == AppPhase::Idle => {
-                if self.history_index > 1 {
-                    self.history_index -= 1;
-                    let idx = self.input_history.len().saturating_sub(self.history_index);
-                    self.input = self.input_history[idx].clone();
-                    self.cursor = self.char_count();
-                } else { self.history_index = 0; self.input.clear(); self.cursor = 0; }
-            }
+            KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => self.scroll_up(1),
+            KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => self.scroll_down(1),
+            KeyCode::PageUp => self.scroll_up(10),
+            KeyCode::PageDown => self.scroll_down(10),
+            KeyCode::Up if self.phase == AppPhase::Idle => self.history_prev(),
+            KeyCode::Down if self.phase == AppPhase::Idle => self.history_next(),
             _ => {}
         }
         true
+    }
+
+    fn handle_ctrl_c(&mut self) {
+        if self.phase != AppPhase::Idle {
+            self.runtime.abort_session(&self.session_id);
+            self.finalize_streaming();
+            self.phase = AppPhase::Idle;
+            self.agent_rx = None;
+            self.entries.push(ChatEntry::SystemInfo { text: "(cancelled)".into() });
+        } else {
+            self.running = false;
+        }
+    }
+
+    fn handle_backspace(&mut self) {
+        if self.cursor > 0 {
+            self.cursor -= 1;
+            self.input.remove(self.byte_pos(self.cursor));
+        }
+    }
+
+    fn handle_delete(&mut self) {
+        if self.cursor < self.char_count() {
+            self.input.remove(self.byte_pos(self.cursor));
+        }
+    }
+
+    fn scroll_up(&mut self, lines: u16) {
+        self.scroll_offset = self.scroll_offset.saturating_add(lines);
+        self.auto_scroll = false;
+    }
+
+    fn scroll_down(&mut self, lines: u16) {
+        self.scroll_offset = self.scroll_offset.saturating_sub(lines);
+        if self.scroll_offset == 0 { self.auto_scroll = true; }
+    }
+
+    fn history_prev(&mut self) {
+        if self.input_history.is_empty() { return; }
+        if self.history_index < self.input_history.len() { self.history_index += 1; }
+        let idx = self.input_history.len().saturating_sub(self.history_index);
+        self.input = self.input_history[idx].clone();
+        self.cursor = self.char_count();
+    }
+
+    fn history_next(&mut self) {
+        if self.history_index > 1 {
+            self.history_index -= 1;
+            let idx = self.input_history.len().saturating_sub(self.history_index);
+            self.input = self.input_history[idx].clone();
+            self.cursor = self.char_count();
+        } else {
+            self.history_index = 0;
+            self.input.clear();
+            self.cursor = 0;
+        }
     }
 
     fn submit_input(&mut self) {

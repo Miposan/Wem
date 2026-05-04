@@ -17,8 +17,21 @@ impl PromptAssembly {
         allowed_tools: &[String],
         registry: &ToolRegistry,
         working_dir: &std::path::Path,
+        system_prompt_override: Option<&str>,
     ) -> String {
         let mut parts = Vec::new();
+
+        // 用户自定义 system prompt 优先：直接替换整个 system prompt
+        if let Some(override_prompt) = system_prompt_override {
+            if !override_prompt.trim().is_empty() {
+                parts.push(override_prompt.trim().to_string());
+                let tool_guides = registry.tool_prompts(allowed_tools);
+                if !tool_guides.is_empty() {
+                    parts.push(Self::tools_section(&tool_guides));
+                }
+                return parts.join("\n\n");
+            }
+        }
 
         parts.push(Self::identity_section(working_dir));
 

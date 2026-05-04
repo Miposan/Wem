@@ -395,8 +395,6 @@ pub fn export_text(db: &Db, doc_id: &str, format: &str) -> Result<crate::dto::re
 // ─── 内部辅助 ──────────────────────────────────────────────────
 
 fn build_block_tree(root_parent_id: &str, blocks: &[Block]) -> Vec<BlockNode> {
-    use std::collections::HashMap;
-
     let mut groups: HashMap<&str, Vec<&Block>> = HashMap::new();
     for b in blocks {
         groups.entry(&b.parent_id).or_default().push(b);

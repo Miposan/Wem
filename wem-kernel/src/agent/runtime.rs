@@ -5,11 +5,11 @@
 use std::sync::Arc;
 use std::collections::HashSet;
 
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::broadcast;
 
 use crate::agent::loop_runner::AgentLoop;
 use crate::agent::provider::Provider;
-use crate::agent::session::{AgentEvent, Session, SessionConfig, SessionManager, SessionState};
+use crate::agent::session::{AgentEvent, SessionConfig, SessionManager, SessionState};
 use crate::agent::tools::ToolRegistry;
 
 pub struct AgentRuntime {
@@ -196,10 +196,6 @@ impl AgentRuntime {
             .map_err(|_| ResolvePermissionError::ApprovalChannelClosed)
     }
 
-    #[allow(dead_code)]
-    pub fn get_session(&self, id: &str) -> Option<Arc<Mutex<Session>>> {
-        self.session_manager.get_session(id)
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
