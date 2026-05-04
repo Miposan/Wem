@@ -124,24 +124,13 @@ export function WemEditor({
       crossBlockSelectionRef.current = newSelection !== null
       selectionRef.current = newSelection
       setSelection(newSelection)
-      setSelectedBlockIds(getSelectedBlockIdsSet(treeRef.current, newSelection))
+      const ids = getSelectedBlockIdsSet(treeRef.current, newSelection)
+      setSelectedBlockIds(ids)
 
       // 通知 Copilot 面板选区变化
-      if (newSelection) {
-        const ids = getSelectedBlockIdsSet(treeRef.current, newSelection)
-        const blocks: { id: string; content: string }[] = []
-        for (const id of ids) {
-          const block = findBlockById(treeRef.current, id)
-          if (block) blocks.push({ id, content: block.content ?? '' })
-        }
-        window.dispatchEvent(new CustomEvent('wem:block-selection', {
-          detail: { blocks },
-        }))
-      } else {
-        window.dispatchEvent(new CustomEvent('wem:block-selection', {
-          detail: { blocks: [] },
-        }))
-      }
+      window.dispatchEvent(new CustomEvent('wem:block-selection', {
+        detail: { blocks: Array.from(ids, (id) => ({ id })) },
+      }))
     },
     [],
   )
@@ -249,11 +238,8 @@ export function WemEditor({
     if (!blockEl) return
     const blockId = blockEl.getAttribute('data-block-id')
     if (!blockId) return
-    const block = findBlockById(treeRef.current, blockId)
     window.dispatchEvent(new CustomEvent('wem:block-selection', {
-      detail: block
-        ? { blocks: [{ id: blockId, content: block.content ?? '' }] }
-        : { blocks: [] },
+      detail: { blocks: [{ id: blockId }] },
     }))
   }, [])
 

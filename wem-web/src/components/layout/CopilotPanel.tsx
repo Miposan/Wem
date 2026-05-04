@@ -306,10 +306,7 @@ export function CopilotPanel() {
     const handler = (e: Event) => {
       const { blocks } = (e as CustomEvent).detail
       if (blocks && blocks.length > 0) {
-        setSelectedBlocks(blocks.map((b: { id: string; content: string }) => ({
-          id: b.id,
-          content: b.content.length > 200 ? b.content.slice(0, 200) + '…' : b.content,
-        })))
+        setSelectedBlocks(blocks.map((b: { id: string }) => ({ id: b.id })))
       } else {
         setSelectedBlocks(undefined)
       }

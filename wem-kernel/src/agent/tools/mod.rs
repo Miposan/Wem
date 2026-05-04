@@ -96,15 +96,7 @@ impl ToolRegistry {
     }
 
     pub fn tool_defs(&self, allowed: &[String]) -> Vec<ToolDef> {
-        let allowed_set: HashSet<&str> = allowed.iter().map(String::as_str).collect();
-        let mut entries: Vec<_> = self
-            .tools
-            .iter()
-            .filter(|(name, _)| allowed_set.is_empty() || allowed_set.contains(name.as_str()))
-            .collect();
-        entries.sort_unstable_by(|(name_a, _), (name_b, _)| name_a.cmp(name_b));
-
-        entries
+        self.filtered_tools(allowed)
             .into_iter()
             .map(|(_, tool)| ToolDef {
                 name: tool.name().to_string(),
@@ -115,6 +107,13 @@ impl ToolRegistry {
     }
 
     pub fn tool_prompts(&self, allowed: &[String]) -> Vec<(&str, &str)> {
+        self.filtered_tools(allowed)
+            .into_iter()
+            .map(|(_, tool)| (tool.name(), tool.prompt()))
+            .collect()
+    }
+
+    fn filtered_tools(&self, allowed: &[String]) -> Vec<(&String, &Arc<dyn Tool>)> {
         let allowed_set: HashSet<&str> = allowed.iter().map(String::as_str).collect();
         let mut entries: Vec<_> = self
             .tools
@@ -122,11 +121,7 @@ impl ToolRegistry {
             .filter(|(name, _)| allowed_set.is_empty() || allowed_set.contains(name.as_str()))
             .collect();
         entries.sort_unstable_by(|(name_a, _), (name_b, _)| name_a.cmp(name_b));
-
         entries
-            .into_iter()
-            .map(|(_, tool)| (tool.name(), tool.prompt()))
-            .collect()
     }
 
     pub fn all_names(&self) -> Vec<String> {

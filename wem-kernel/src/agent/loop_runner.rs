@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 
 use crate::agent::context::ContextManager;
 use crate::agent::permission::PermissionGate;
-use crate::agent::prompt::PromptAssembly;
+use crate::agent::prompt;
 use crate::agent::provider::{ContentBlock, Message, Provider, StreamEvent, ToolDef};
 use crate::agent::retry::{self, RetryPolicy};
 use crate::agent::session::{AgentEvent, PendingApproval, Phase, Session, SessionState};
@@ -27,7 +27,6 @@ pub struct AgentLoop {
     provider: Arc<dyn Provider>,
     tools: Arc<ToolRegistry>,
     permission: Arc<Mutex<PermissionGate>>,
-    prompt_assembly: PromptAssembly,
     context_manager: ContextManager,
     retry_policy: RetryPolicy,
     db: Option<Db>,
@@ -122,7 +121,6 @@ impl AgentLoop {
             provider,
             tools,
             permission: Arc::new(Mutex::new(PermissionGate::new())),
-            prompt_assembly: PromptAssembly::new(),
             context_manager: ContextManager::new(max_context_tokens),
             retry_policy: RetryPolicy::default(),
             db,
@@ -217,12 +215,13 @@ impl AgentLoop {
     async fn prepare_turn(&self, session: &Arc<Mutex<Session>>) -> TurnInput {
         let (model, system, tool_defs, allowed_tools, working_dir, mut messages, temperature) = {
             let s = session.lock().await;
-            let system = self.prompt_assembly.build(
+            let system = prompt::build_system_prompt(
                 &s.config.allowed_tools,
                 &self.tools,
                 &s.config.working_dir,
                 s.config.system_prompt_override.as_deref(),
                 Some(&s.user_context),
+                self.db.as_ref(),
             );
             let tool_defs = self.tools.tool_defs(&s.config.allowed_tools);
             let temperature = s.config.temperature;

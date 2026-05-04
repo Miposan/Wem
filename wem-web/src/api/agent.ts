@@ -255,7 +255,6 @@ export async function resolvePermission(
 /** 更新用户上下文（当前文档、选中块） */
 export interface BlockPreview {
   id: string
-  content: string
 }
 
 export interface UserContextPayload {

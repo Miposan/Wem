@@ -127,7 +127,6 @@ pub struct UserContext {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlockPreview {
     pub id: String,
-    pub content: String,
 }
 
 // ─── 权限等待 ──────────────────────────────────────────────────
