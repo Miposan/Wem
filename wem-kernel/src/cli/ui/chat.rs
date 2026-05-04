@@ -11,14 +11,7 @@ use ratatui::layout::Rect;
 use crate::cli::app::{App, ChatEntry, ToolCallStatus, spinner_char};
 use super::markdown;
 
-pub fn render(f: &mut Frame, app: &App) {
-    let area = f.area();
-    let chat_area = Rect {
-        x: area.x,
-        y: area.y + 1,
-        width: area.width,
-        height: area.height.saturating_sub(4),
-    };
+pub fn render_in_area(f: &mut Frame, app: &App, chat_area: Rect) {
 
     let mut lines: Vec<Line> = Vec::new();
 

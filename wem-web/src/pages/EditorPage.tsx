@@ -27,7 +27,7 @@ export default function EditorPage({ documentId, onTocItemsChange, onNavigate }:
   const { settings, updateEditor } = useSettings()
   const { headingNumbering, codeBlockWrap } = settings.editor
   const { updateTab } = useTabStore()
-  const tocTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  const tocTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const handleTitleBlur = useCallback(
     (e: React.FocusEvent<HTMLHeadingElement>) => {

@@ -430,8 +430,16 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         }
         return
       }
-      if (matchEvent(e, 'nav.prevBlockH') && atStart) { e.preventDefault(); onActionRef.current({ type: 'focus-previous', blockId: block.id }); return }
-      if (matchEvent(e, 'nav.nextBlockH') && atEnd) { e.preventDefault(); onActionRef.current({ type: 'focus-next', blockId: block.id }); return }
+      if (matchEvent(e, 'nav.prevBlockH') && atStart) {
+        e.preventDefault()
+        onActionRef.current({ type: 'focus-previous', blockId: block.id })
+        return
+      }
+      if (matchEvent(e, 'nav.nextBlockH') && atEnd) {
+        e.preventDefault()
+        onActionRef.current({ type: 'focus-next', blockId: block.id })
+        return
+      }
 
       // Delete at end → 与下一块合并
       if (e.key === 'Delete' && atEnd && !isEmpty) {

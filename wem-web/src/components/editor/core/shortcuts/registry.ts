@@ -98,7 +98,7 @@ export function resetAll() {
 
 // ─── 事件匹配 ────────────────────────────────────────────────
 
-export function matchEvent(e: KeyboardEvent, id: string): boolean {
+export function matchEvent(e: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }, id: string): boolean {
   const binding = getEffectiveBinding(id)
   if (!binding.key) return false
 
@@ -142,7 +142,7 @@ export function bindingToString(binding: ShortcutBinding): string {
   return bindingToParts(binding).join(isMac ? '' : '+')
 }
 
-export function eventToBinding(e: KeyboardEvent): ShortcutBinding | null {
+export function eventToBinding(e: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }): ShortcutBinding | null {
   if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return null
   return {
     key: e.key,

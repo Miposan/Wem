@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect } from 'react'
 import { useSettings } from '@/stores/settingsStore'
 import { useShortcuts } from '@/components/editor/core/shortcuts/useShortcuts'
 import { SHORTCUT_CATEGORIES, type ShortcutBinding } from '@/components/editor/core/shortcuts/types'

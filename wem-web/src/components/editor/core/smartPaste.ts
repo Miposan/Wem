@@ -5,9 +5,10 @@
  * 通过 batch API 一次性创建，乐观更新 + refetch 同步。
  */
 
-import type { BlockNode, BlockType } from '@/types/api'
+import type { BlockNode, BlockType, BatchOp } from '@/types/api'
 import { batchBlocks, updateBlock } from '@/api/client'
 import type { CommandContext, SmartPasteParams } from './Commands'
+import { pendingBlockId } from './Commands'
 import { findBlockById, insertAfter, updateBlockInTree } from './BlockOperations'
 import { focusBlock, findEditable, splitContentAtCursor, syncBlockContent } from './SelectionManager'
 
@@ -157,12 +158,6 @@ export function parseMarkdownBlocks(text: string): ParsedBlock[] {
   return blocks
 }
 
-// ─── 占位 ID ──────────────────────────────────────────────────
-
-function pendingId(): string {
-  return `_pending:${crypto.randomUUID()}`
-}
-
 // ─── 智能粘贴执行 ─────────────────────────────────────────────
 
 export async function executeSmartPaste(
@@ -193,19 +188,31 @@ export async function executeSmartPaste(
 
   function buildNodes(parsed: ParsedBlock[]): BlockNode[] {
     return parsed.map(p => ({
-      id: pendingId(),
+      id: pendingBlockId(),
       parent_id: '',
       block_type: p.block_type,
       content: p.content,
       children: p.children ? buildNodes(p.children) : [],
+      document_id: '',
+      position: '',
+      properties: {},
+      version: 0,
+      status: 'normal' as const,
+      schema_version: 0,
+      encrypted: false,
+      created: '',
+      modified: '',
+      author: '',
     }))
   }
 
   const newNodes = buildNodes(blocksToCreate)
   const hasTail = after.length > 0
-  const tailId = pendingId()
+  const tailId = pendingBlockId()
   const tailNode: BlockNode | null = hasTail ? {
     id: tailId, parent_id: '', block_type: { type: 'paragraph' }, content: after, children: [],
+    document_id: '', position: '', properties: {}, version: 0,
+    status: 'normal', schema_version: 0, encrypted: false, created: '', modified: '', author: '',
   } : null
 
   // ── 乐观更新 UI ──
@@ -232,7 +239,7 @@ export async function executeSmartPaste(
   try {
     await updateBlock(params.blockId, { content: updatedContent, editor_id: ctx.editorId })
 
-    const batchOps: any[] = []
+    const batchOps: BatchOp[] = []
     let prevId = params.blockId
 
     for (const node of newNodes) {

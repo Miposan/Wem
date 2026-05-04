@@ -45,6 +45,7 @@ pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dy
             _ = tick.tick() => {
                 app.poll_agent_events();
                 app.tick_frame = app.tick_frame.wrapping_add(1);
+                app.pet.tick(&app.phase);
                 if app.pending_message.is_some() {
                     app.send_pending_message().await;
                 }

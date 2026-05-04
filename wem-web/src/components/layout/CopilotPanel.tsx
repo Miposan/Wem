@@ -316,7 +316,7 @@ export function CopilotPanel() {
   }, [])
 
   // context 同步到后端（debounce 500ms，防止快速切换时频繁请求）
-  const contextTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  const contextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => {
     if (contextTimerRef.current) clearTimeout(contextTimerRef.current)
     if (userContext) {

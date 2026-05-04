@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { BlockNode } from '@/types/api'
-import { getDocument, updateBlock, createBlock, undoDocument, redoDocument, uploadAsset } from '@/api/client'
+import { getDocument, updateBlock, createBlock, uploadAsset } from '@/api/client'
 import { BlockTreeRenderer } from './components/BlockTreeRenderer'
 import { updateBlockInTree, flattenTree, findBlockById, insertAfter } from './core/BlockOperations'
 import { OperationQueue } from './core/OperationQueue'
@@ -45,7 +45,7 @@ import type { CommandContext } from './core/Commands'
 import type { BlockAction, EditorSelection } from './core/types'
 import { useDocumentSSE } from '@/hooks/useDocumentSSE'
 import type { BlockUpdatedEvent } from '@/hooks/useDocumentSSE'
-import { syncBlockContent, focusBlock, findEditable } from './core/SelectionManager'
+import { syncBlockContent, focusBlock, findEditable, getCursorPosition } from './core/SelectionManager'
 import { useSelectionManager } from './core/useSelectionManager'
 import { useBlockDrag } from './core/useBlockDrag'
 import { getSelectedBlockIdsSet } from './core/EditorSelection'
@@ -58,6 +58,7 @@ import { InlineToolbar } from './components/InlineToolbar'
 import { MathEditPopup } from './components/MathEditPopup'
 import { HeadingNumberingProvider, computeHeadingNumbers } from './core/HeadingNumbering'
 import { EditorSettingsProvider, type EditorSettings } from './core/EditorSettings'
+import { UndoStack } from './core/undo/UndoStack'
 
 const SSE_ECHO_TTL_MS = 5000
 const CONTENT_DEBOUNCE_MS = 300
@@ -87,7 +88,7 @@ export function WemEditor({
 }: WemEditorProps) {
   const [tree, setTreeState] = useState<BlockNode[]>([])
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set())
-  const [selection, setSelection] = useState<EditorSelection | null>(null)
+  const [, setSelection] = useState<EditorSelection | null>(null)
   const [selectedBlockIds, setSelectedBlockIds] = useState<Set<string>>(new Set())
   const [contextMenuState, setContextMenuState] = useState<BlockContextMenuState>({
     visible: false,
@@ -97,6 +98,7 @@ export function WemEditor({
   })
   const treeRef = useRef<BlockNode[]>([])
   const pendingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+  const undoStackRef = useRef(new UndoStack())
 
   const headingNumberMap = useMemo(() => {
     if (!headingNumbering) return null
@@ -234,7 +236,7 @@ export function WemEditor({
 
   // ─── 块聚焦事件 → 通知 Copilot ───
 
-  const handleEditorFocusIn = useCallback((e: React.FocusEvent) => {
+  const handleEditorFocusIn = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
     const blockEl = (e.target as HTMLElement).closest('[data-block-id]')
     if (!blockEl) return
     const blockId = blockEl.getAttribute('data-block-id')
@@ -252,6 +254,7 @@ export function WemEditor({
     setTreeState(blocks)
     setCollapsedIds(new Set())
     opQueue.current.clear()
+    undoStackRef.current.clear()
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [documentId])
 
@@ -363,7 +366,7 @@ export function WemEditor({
     },
   }), [documentId, setTreeSync, cancelPendingSave])
 
-  /** 结构操作入队辅助：生成 editor_id + 追踪 pending 集合 */
+  /** 结构操作入队辅助：生成 editor_id + 追踪 pending 集合 + UndoStack 快照 */
   const enqueueStructuralOp = useCallback(
     (label: string, execute: (ctx: CommandContext) => Promise<void>) => {
       opQueue.current.enqueue({
@@ -371,7 +374,12 @@ export function WemEditor({
         execute: async () => {
           const editorId = crypto.randomUUID()
           addPendingOperationId(editorId)
-          await execute(makeContext(editorId))
+          const ctx = makeContext(editorId)
+          const beforeTree = structuredClone(ctx.getTree())
+          const cursor = getCursorPosition()
+          await execute(ctx)
+          const afterTree = structuredClone(ctx.getTree())
+          undoStackRef.current.pushStructural(beforeTree, afterTree, cursor?.blockId)
         },
       })
     },
@@ -393,6 +401,13 @@ export function WemEditor({
   }, [onTreeChange])
 
   const handleContentChange = useCallback((blockId: string, content: string) => {
+    // 记录 undo（在树更新之前捕获旧内容）
+    const block = findBlockById(treeRef.current, blockId)
+    const oldContent = block?.content ?? ''
+    if (content !== oldContent) {
+      undoStackRef.current.pushContent(blockId, content, oldContent)
+    }
+
     // 立即更新 ref（命令读取 treeRef.current 时拿到最新数据）
     treeRef.current = updateBlockInTree(treeRef.current, blockId, { content })
 
@@ -566,29 +581,43 @@ export function WemEditor({
 
   // ─── Undo / Redo ───
   //
-  // 直接调用后端 oplog undo/redo，refetch 拿真实数据。
+  // 纯前端 UndoStack：内容变更（防抖合并）+ 结构操作（树快照）。
+  // 不依赖后端 undo/redo API。后端快照是独立的文档历史功能。
 
-  /** 执行撤销 */
-  const handleUndo = useCallback(async () => {
-    if (opQueue.current.isRunning()) return
-    try {
-      await undoDocument(documentId)
-      refetchDocument()
-    } catch (err) {
-      console.error('[undo] 失败:', err)
+  const applyUndoResult = useCallback((result: NonNullable<import('./core/undo/UndoStack').UndoResult>) => {
+    if (result.type === 'content') {
+      cancelPendingSave(result.blockId)
+      setTreeSync(prev => updateBlockInTree(prev, result.blockId, { content: result.content }))
+      syncBlockContent(result.blockId, result.content)
+      focusBlock(result.blockId, result.content.length)
+      const editorId = crypto.randomUUID()
+      addPendingOperationId(editorId)
+      updateBlock(result.blockId, { content: result.content, editor_id: editorId }).catch(() => {})
+    } else {
+      pendingTimers.current.forEach(t => clearTimeout(t))
+      pendingTimers.current.clear()
+      setTreeSync(() => result.tree)
+      const focusId = result.focusBlockId
+      if (focusId && findBlockById(result.tree, focusId)) {
+        focusBlock(focusId, 0)
+      } else {
+        const flat = flattenTree(result.tree)
+        if (flat.length > 0) focusBlock(flat[0].id, 0)
+      }
     }
-  }, [documentId, refetchDocument])
+  }, [setTreeSync, cancelPendingSave, addPendingOperationId])
 
-  /** 执行重做 */
-  const handleRedo = useCallback(async () => {
+  const handleUndo = useCallback(() => {
     if (opQueue.current.isRunning()) return
-    try {
-      await redoDocument(documentId)
-      refetchDocument()
-    } catch (err) {
-      console.error('[redo] 失败:', err)
-    }
-  }, [documentId, refetchDocument])
+    const result = undoStackRef.current.popUndo()
+    if (result) applyUndoResult(result)
+  }, [applyUndoResult])
+
+  const handleRedo = useCallback(() => {
+    if (opQueue.current.isRunning()) return
+    const result = undoStackRef.current.popRedo()
+    if (result) applyUndoResult(result)
+  }, [applyUndoResult])
 
   /** 键盘快捷键：Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y */
   const handleEditorKeyDown = useCallback(
@@ -723,7 +752,7 @@ export function WemEditor({
         editor_id: editorId,
       })
       const newBlock: BlockNode = { ...created, children: [] }
-      setTreeSync((prev) => insertAfter(prev, afterId, newBlock))
+      setTreeSync((prev) => insertAfter(prev, afterId ?? null, newBlock))
     } catch (err) {
       console.error('[editor] 图片上传插入失败:', err)
     }
@@ -874,7 +903,7 @@ export function WemEditor({
           onKeyDown={handleEditorKeyDown}
           onPaste={handleEditorPaste}
           onDrop={handleEditorDrop}
-          onFocusIn={handleEditorFocusIn}
+          onFocusCapture={handleEditorFocusIn}
           {...selectionHandlers}
         >
           <BlockTreeRenderer

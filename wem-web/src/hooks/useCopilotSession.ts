@@ -90,7 +90,7 @@ export function useCopilotSession() {
 
   // ─── 持久化：debounce 写入，避免流式期间高频 I/O ───
 
-  const persistTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const persistCache = useCallback(
     (sess: SessionInfo[], msgs: ChatMessage[], currentId: string | null) => {

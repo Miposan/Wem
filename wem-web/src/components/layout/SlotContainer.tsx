@@ -42,7 +42,6 @@ export function SidebarSlot({ side, ...contentProps }: SidebarSlotProps) {
         document.removeEventListener('mouseup', handleUp)
         document.body.style.cursor = ''
         document.body.style.userSelect = ''
-        const dx = 0 // recalculated inside closure
         const cur = slotRef.current?.offsetWidth ?? startSize
         setSidebarSize(side, cur)
       }

@@ -30,8 +30,34 @@ import {
 } from './BlockOperations'
 import { focusBlock, focusBlockEnd, getCursorPosition, syncBlockContent, splitContentAtCursor, findEditable } from './SelectionManager'
 
-function pendingBlockId(): string {
+export function pendingBlockId(): string {
   return `_pending:${crypto.randomUUID()}`
+}
+
+function makePlaceholder(overrides: {
+  id: string
+  parent_id: string
+  block_type: BlockType
+  content: string
+  children?: BlockNode[]
+}): BlockNode {
+  return {
+    id: overrides.id,
+    parent_id: overrides.parent_id,
+    block_type: overrides.block_type,
+    content: overrides.content,
+    children: overrides.children ?? [],
+    document_id: '',
+    position: '',
+    properties: {},
+    version: 0,
+    status: 'normal',
+    schema_version: 0,
+    encrypted: false,
+    created: '',
+    modified: '',
+    author: '',
+  }
 }
 
 // ─── Types ───
@@ -150,13 +176,7 @@ export async function executeSplit(ctx: CommandContext): Promise<void> {
   // 光标在标题开头按 Enter → 在标题上方创建空段落，标题内容不变
   if (isHeading && offset === 0 && contentBefore.length === 0 && contentAfter.length > 0) {
     const placeholderId = pendingBlockId()
-    const placeholder: BlockNode = {
-      id: placeholderId,
-      parent_id: block.parent_id,
-      block_type: { type: 'paragraph' },
-      content: '',
-      children: [],
-    }
+    const placeholder = makePlaceholder({ id: placeholderId, parent_id: block.parent_id, block_type: { type: 'paragraph' }, content: '' })
 
     ctx.setTreeSync((prev) => insertBefore(prev, targetId, placeholder))
     requestAnimationFrame(() => focusBlock(placeholderId))
@@ -309,7 +329,6 @@ export async function executeMerge(ctx: CommandContext, params: MergeParams): Pr
   // ── 后台 API ──
   try {
     const { merged_block } = await mergeBlock(params.blockId, {
-      direction: 'previous',
       editor_id: ctx.editorId,
     })
 
@@ -920,7 +939,7 @@ function findListParentOfChild(parent: BlockNode, targetId: string): BlockNode |
     if (child.id === targetId && parent.block_type.type === 'list') {
       return parent
     }
-    const found = findParentListInSubtree(child, targetId)
+    const found = findListParentOfChild(child, targetId)
     if (found) return found
   }
   return null

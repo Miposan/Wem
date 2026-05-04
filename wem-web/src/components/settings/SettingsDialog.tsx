@@ -58,7 +58,7 @@ function EditorPanel() {
         <SettingRow label={`字体大小：${editor.fontSize}px`}>
           <Slider
             value={[editor.fontSize]}
-            onValueChange={([v]) => updateEditor('fontSize', v)}
+            onValueChange={(v) => updateEditor('fontSize', (v as number[])[0])}
             min={12}
             max={24}
             step={1}
@@ -68,7 +68,7 @@ function EditorPanel() {
         <SettingRow label={`行高：${editor.lineHeight.toFixed(1)}`}>
           <Slider
             value={[editor.lineHeight]}
-            onValueChange={([v]) => updateEditor('lineHeight', Math.round(v * 10) / 10)}
+            onValueChange={(v) => updateEditor('lineHeight', Math.round((v as number[])[0] * 10) / 10)}
             min={1.2}
             max={2.4}
             step={0.1}
@@ -117,7 +117,7 @@ function AgentPanel() {
         <SettingRow label={`温度：${agent.temperature.toFixed(1)}`} description="越低越确定，越高越随机">
           <Slider
             value={[agent.temperature]}
-            onValueChange={([v]) => updateAgent('temperature', Math.round(v * 10) / 10)}
+            onValueChange={(v) => updateAgent('temperature', Math.round((v as number[])[0] * 10) / 10)}
             min={0}
             max={1}
             step={0.1}
@@ -127,7 +127,7 @@ function AgentPanel() {
         <SettingRow label={`最大步数：${agent.maxSteps}`} description="Agent 单次对话的最大工具调用轮数">
           <Slider
             value={[agent.maxSteps]}
-            onValueChange={([v]) => updateAgent('maxSteps', v)}
+            onValueChange={(v) => updateAgent('maxSteps', (v as number[])[0])}
             min={5}
             max={200}
             step={5}
@@ -137,7 +137,7 @@ function AgentPanel() {
         <SettingRow label={`上下文长度：${(agent.maxContextTokens / 1000).toFixed(0)}K`} description="发送给 LLM 的最大 token 数">
           <Slider
             value={[agent.maxContextTokens]}
-            onValueChange={([v]) => updateAgent('maxContextTokens', v)}
+            onValueChange={(v) => updateAgent('maxContextTokens', (v as number[])[0])}
             min={4000}
             max={1000000}
             step={4000}

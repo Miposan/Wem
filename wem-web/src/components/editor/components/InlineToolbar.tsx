@@ -41,13 +41,17 @@ function computeToolbarPos(rect: DOMRect): { top: number; left: number; flipDown
 
 function isFormatActive(
   sel: Selection,
-  opts: { tag: string; altTag?: string; className?: string },
+  fmt: FlatFormat,
 ): boolean {
+  if (!('tag' in fmt)) return false
+  const tag = fmt.tag
+  const altTag = 'altTag' in fmt ? fmt.altTag : undefined
+  const className = 'className' in fmt ? fmt.className : undefined
   for (let node: Node | null = sel.anchorNode; node; node = node.parentNode) {
     if (node instanceof HTMLElement) {
       const t = node.tagName.toLowerCase()
-      if (t === opts.tag || (opts.altTag && t === opts.altTag)) {
-        if (!opts.className || node.classList.contains(opts.className)) return true
+      if (t === tag || (altTag && t === altTag)) {
+        if (!className || node.classList.contains(className)) return true
       }
       if (node.hasAttribute('contenteditable')) break
     }
@@ -175,8 +179,8 @@ export function InlineToolbar({ onContentChange }: InlineToolbarProps) {
         removeAllFormats(editable)
       } else if ('command' in fmt && fmt.command) {
         document.execCommand(fmt.command)
-      } else {
-        toggleInlineWrap(editable, fmt.tag, fmt.className)
+      } else if ('tag' in fmt) {
+        toggleInlineWrap(editable, fmt.tag, 'className' in fmt ? fmt.className : undefined)
       }
 
       if (fmt.key === 'math') renderMathInElement(editable)
@@ -205,7 +209,7 @@ export function InlineToolbar({ onContentChange }: InlineToolbarProps) {
         <div className="wem-inline-toolbar-group" key={gi}>
           {gi > 0 && <div className="wem-inline-toolbar-divider" />}
           {group.map((fmt) => {
-            const Icon = ICON_MAP[fmt.key] ?? fmt.icon
+            const Icon = ICON_MAP[fmt.key] ?? ('icon' in fmt ? fmt.icon : undefined)
             const isActive = activeFormats.has(fmt.key)
             return (
               <button

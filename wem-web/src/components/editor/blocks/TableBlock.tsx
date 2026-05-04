@@ -222,7 +222,7 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
 
   // auto-resize 所有 textarea（内容或列宽变化时）
   useEffect(() => {
-    tableRef.current?.querySelectorAll('textarea.wem-tableblock-cell-input').forEach((ta) => {
+    tableRef.current?.querySelectorAll<HTMLTextAreaElement>('textarea.wem-tableblock-cell-input').forEach((ta) => {
       ta.style.height = 'auto'
       ta.style.height = ta.scrollHeight + 'px'
     })

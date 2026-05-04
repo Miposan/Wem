@@ -9,6 +9,7 @@ use tokio::sync::broadcast;
 
 use crate::agent::runtime::AgentRuntime;
 use crate::agent::session::{AgentEvent, SessionConfig};
+use crate::cli::ui::pet::PetState;
 
 // ─── 对话条目 ──────────────────────────────────────────────
 
@@ -91,6 +92,7 @@ pub struct App {
 
     pub running: bool,
     pub pending_message: Option<String>,
+    pub pet: PetState,
 }
 
 impl App {
@@ -119,6 +121,7 @@ impl App {
             agent_rx: None,
             running: true,
             pending_message: None,
+            pet: PetState::new(),
         }
     }
 
@@ -328,6 +331,7 @@ impl App {
             AgentEvent::Error { message } => {
                 self.finalize_streaming();
                 self.entries.push(ChatEntry::Error { text: message });
+                self.pet.startle();
                 self.phase = AppPhase::Idle;
                 self.agent_rx = None;
             }
@@ -352,6 +356,8 @@ impl App {
                     ("/clear", "Clear conversation and start a new session"),
                     ("/model", "Show current model name"),
                     ("/cost", "Show token usage statistics"),
+                    ("/pet", "Pet the cat"),
+                    ("/feed", "Feed the cat"),
                     ("/history", "Show conversation entry count"),
                     ("/sessions", "List all sessions"),
                     ("", ""),
@@ -387,6 +393,14 @@ impl App {
                 self.entries.push(ChatEntry::SystemInfo {
                     text: format!("Tokens — input: {}, output: {}", self.total_input_tokens, self.total_output_tokens),
                 });
+            }
+            "/pet" => {
+                self.pet.pet();
+                self.entries.push(ChatEntry::SystemInfo { text: "You pet the cat! purr~".into() });
+            }
+            "/feed" => {
+                self.pet.feed();
+                self.entries.push(ChatEntry::SystemInfo { text: "You fed the cat! yummy!".into() });
             }
             "/history" => {
                 self.entries.push(ChatEntry::SystemInfo { text: format!("{} entries", self.entries.len()) });
