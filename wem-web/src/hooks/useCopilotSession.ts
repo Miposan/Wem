@@ -16,8 +16,10 @@ import {
   chatStream,
   abortSession,
   resolvePermission as apiResolvePermission,
+  updateUserContext,
   type ChatMessage,
   type AgentEvent,
+  type UserContextPayload,
 } from '@/api/agent'
 import { useSettings } from '@/stores/settingsStore'
 
@@ -483,6 +485,16 @@ export function useCopilotSession() {
     [activeId],
   )
 
+  // ─── 用户上下文（Copilot 感知编辑器） ───
+
+  const updateContext = useCallback(
+    async (context: UserContextPayload) => {
+      if (!activeId) return
+      await updateUserContext(activeId, context).catch(() => {})
+    },
+    [activeId],
+  )
+
   // 清理 persist 定时器 + text delta rAF
   useEffect(() => {
     return () => {
@@ -505,5 +517,6 @@ export function useCopilotSession() {
     sendMessage,
     abort,
     resolvePerm,
+    updateContext,
   }
 }

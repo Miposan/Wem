@@ -18,6 +18,7 @@ impl PromptAssembly {
         registry: &ToolRegistry,
         working_dir: &std::path::Path,
         system_prompt_override: Option<&str>,
+        user_context: Option<&crate::agent::session::UserContext>,
     ) -> String {
         let mut parts = Vec::new();
 
@@ -28,6 +29,11 @@ impl PromptAssembly {
                 let tool_guides = registry.tool_prompts(allowed_tools);
                 if !tool_guides.is_empty() {
                     parts.push(Self::tools_section(&tool_guides));
+                }
+                if let Some(ctx) = user_context {
+                    if let Some(section) = Self::user_context_section(ctx) {
+                        parts.push(section);
+                    }
                 }
                 return parts.join("\n\n");
             }
@@ -41,6 +47,13 @@ impl PromptAssembly {
         }
 
         parts.push(Self::rules_section());
+
+        if let Some(ctx) = user_context {
+            if let Some(section) = Self::user_context_section(ctx) {
+                parts.push(section);
+            }
+        }
+
         parts.push(Self::safety_section());
 
         parts.join("\n\n")
@@ -81,5 +94,39 @@ impl PromptAssembly {
          - Preserve existing file content unless explicitly asked to overwrite.\n\
          - Do not execute destructive shell commands (rm -rf, git push --force, etc.) without explaining the consequences.\n\
          - Report errors clearly with full context.".to_string()
+    }
+
+    fn user_context_section(ctx: &crate::agent::session::UserContext) -> Option<String> {
+        let doc_part = ctx.open_document_title.as_ref().map(|title| {
+            let mut s = format!("## User's Current Document\nThe user is viewing: \"{}\"", title);
+            if let Some(ref id) = ctx.open_document_id {
+                s.push_str(&format!(" (id: {})", id));
+            }
+            s
+        });
+
+        let block_part = ctx.selected_blocks.as_ref().and_then(|blocks| {
+            if blocks.is_empty() {
+                return None;
+            }
+            let label = if blocks.len() == 1 { "Block" } else { "Blocks" };
+            let mut s = format!("## User's Selected {}\n", label);
+            for b in blocks {
+                let preview = if b.content.len() > 200 {
+                    format!("{}…", &b.content[..b.content.floor_char_boundary(200)])
+                } else {
+                    b.content.clone()
+                };
+                s.push_str(&format!("- {} (id: {})\n", preview, b.id));
+            }
+            Some(s)
+        });
+
+        match (doc_part, block_part) {
+            (Some(d), Some(b)) => Some(format!("{}\n\n{}", d, b)),
+            (Some(d), None) => Some(d),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 }

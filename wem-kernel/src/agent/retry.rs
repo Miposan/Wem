@@ -37,8 +37,7 @@ impl RetryPolicy {
         }
     }
 
-        /// 不可重试的策略（用于跳过重试的场景）
-
+    /// 不可重试的策略（用于跳过重试的场景）
     pub fn none() -> Self {
         Self {
             max_retries: 0,

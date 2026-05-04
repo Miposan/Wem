@@ -10,10 +10,11 @@
  * - localStorage 缓存（刷新不丢消息）
  */
 
-import { useState, useRef, useCallback, useEffect, type KeyboardEvent } from 'react'
+import { useState, useRef, useCallback, useEffect, useMemo, type KeyboardEvent } from 'react'
 import { Plus, X, PanelLeft, Square, Lightbulb, ArrowRight, ChevronRight } from 'lucide-react'
 import { useCopilotSession } from '@/hooks/useCopilotSession'
-import type { ChatMessage, ToolCallInfo } from '@/api/agent'
+import { useTabStore } from '@/stores/tabStore'
+import type { ChatMessage, ToolCallInfo, UserContextPayload } from '@/api/agent'
 
 // ─── 简易 Markdown 渲染 ───
 
@@ -137,7 +138,7 @@ function ToolCallBubble({ toolCall }: { toolCall: ToolCallInfo }) {
             </pre>
           )}
           {toolCall.result != null && (
-            <div className="text-[10px] text-muted-foreground border-t border-border/30 pt-1">
+            <div className="text-[10px] text-muted-foreground border-t border-border/30 pt-1 whitespace-pre-wrap break-words">
               {toolCall.result}
             </div>
           )}
@@ -265,7 +266,10 @@ export function CopilotPanel() {
     sendMessage,
     abort,
     resolvePerm,
+    updateContext,
   } = useCopilotSession()
+
+  const { activeTabId, tabs } = useTabStore()
 
   const [input, setInput] = useState('')
   const [showSidebar, setShowSidebar] = useState(false)
@@ -283,6 +287,50 @@ export function CopilotPanel() {
   useEffect(() => {
     scrollToBottom()
   }, [messages.length, messages, scrollToBottom])
+
+  // 用户上下文变化时同步到后端 session
+  const activeTab = tabs.find((t) => t.id === activeTabId)
+  const [selectedBlocks, setSelectedBlocks] = useState<UserContextPayload['selected_blocks']>(undefined)
+
+  const userContext: UserContextPayload | undefined = useMemo(() => {
+    if (!activeTabId) return undefined
+    return {
+      open_document_id: activeTabId,
+      open_document_title: activeTab?.title,
+      selected_blocks: selectedBlocks,
+    }
+  }, [activeTabId, activeTab?.title, selectedBlocks])
+
+  // 监听编辑器内的块选区变化（通过自定义事件）
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { blocks } = (e as CustomEvent).detail
+      if (blocks && blocks.length > 0) {
+        setSelectedBlocks(blocks.map((b: { id: string; content: string }) => ({
+          id: b.id,
+          content: b.content.length > 200 ? b.content.slice(0, 200) + '…' : b.content,
+        })))
+      } else {
+        setSelectedBlocks(undefined)
+      }
+    }
+    window.addEventListener('wem:block-selection', handler)
+    return () => window.removeEventListener('wem:block-selection', handler)
+  }, [])
+
+  // context 同步到后端（debounce 500ms，防止快速切换时频繁请求）
+  const contextTimerRef = useRef<ReturnType<typeof setTimeout>>()
+  useEffect(() => {
+    if (contextTimerRef.current) clearTimeout(contextTimerRef.current)
+    if (userContext) {
+      contextTimerRef.current = setTimeout(() => {
+        updateContext(userContext)
+      }, 500)
+    }
+    return () => {
+      if (contextTimerRef.current) clearTimeout(contextTimerRef.current)
+    }
+  }, [userContext, updateContext])
 
   // 发送
   const handleSend = useCallback(() => {

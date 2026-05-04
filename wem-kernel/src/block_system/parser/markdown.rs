@@ -969,7 +969,7 @@ fn serialize_block_recursive(
             if is_root {
                 let title = String::from_utf8_lossy(&block.content).trim().to_string();
                 if !title.is_empty() {
-                    ctx.out.push_str(&format!("# {}\n\n", title));
+                    ctx.out.push_str(&format!("Title: {}\n\n", title));
                 }
             }
             for &child in &sorted_children {
@@ -1562,7 +1562,7 @@ Final paragraph.
         };
 
         let content = serialize_md(&doc, &[]);
-        assert!(content.starts_with("# Test Doc"));
+        assert!(content.starts_with("Title: Test Doc"));
     }
 
     #[test]

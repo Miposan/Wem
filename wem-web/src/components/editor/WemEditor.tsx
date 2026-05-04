@@ -125,6 +125,23 @@ export function WemEditor({
       selectionRef.current = newSelection
       setSelection(newSelection)
       setSelectedBlockIds(getSelectedBlockIdsSet(treeRef.current, newSelection))
+
+      // 通知 Copilot 面板选区变化
+      if (newSelection) {
+        const ids = getSelectedBlockIdsSet(treeRef.current, newSelection)
+        const blocks: { id: string; content: string }[] = []
+        for (const id of ids) {
+          const block = findBlockById(treeRef.current, id)
+          if (block) blocks.push({ id, content: block.content ?? '' })
+        }
+        window.dispatchEvent(new CustomEvent('wem:block-selection', {
+          detail: { blocks },
+        }))
+      } else {
+        window.dispatchEvent(new CustomEvent('wem:block-selection', {
+          detail: { blocks: [] },
+        }))
+      }
     },
     [],
   )
@@ -223,6 +240,21 @@ export function WemEditor({
       }
       return next
     })
+  }, [])
+
+  // ─── 块聚焦事件 → 通知 Copilot ───
+
+  const handleEditorFocusIn = useCallback((e: React.FocusEvent) => {
+    const blockEl = (e.target as HTMLElement).closest('[data-block-id]')
+    if (!blockEl) return
+    const blockId = blockEl.getAttribute('data-block-id')
+    if (!blockId) return
+    const block = findBlockById(treeRef.current, blockId)
+    window.dispatchEvent(new CustomEvent('wem:block-selection', {
+      detail: block
+        ? { blocks: [{ id: blockId, content: block.content ?? '' }] }
+        : { blocks: [] },
+    }))
   }, [])
 
   // ─── refs 同步 ───
@@ -848,6 +880,7 @@ export function WemEditor({
           onKeyDown={handleEditorKeyDown}
           onPaste={handleEditorPaste}
           onDrop={handleEditorDrop}
+          onFocusIn={handleEditorFocusIn}
           {...selectionHandlers}
         >
           <BlockTreeRenderer

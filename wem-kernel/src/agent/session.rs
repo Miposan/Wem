@@ -112,6 +112,24 @@ pub enum AgentEvent {
     Error { message: String },
 }
 
+// ─── 用户上下文（Copilot 感知编辑器状态）──────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UserContext {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_document_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_document_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_blocks: Option<Vec<BlockPreview>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlockPreview {
+    pub id: String,
+    pub content: String,
+}
+
 // ─── 权限等待 ──────────────────────────────────────────────────
 
 pub struct PendingApproval {
@@ -128,6 +146,7 @@ pub struct Session {
     pub messages: Vec<Message>,
     pub config: SessionConfig,
     pub pending_approval: Option<PendingApproval>,
+    pub user_context: UserContext,
     // 当前正在执行的请求 ID。
     // 用途：当客户端因网络重试同一个 request_id 时，避免重复启动 loop。
     active_request_id: Option<String>,
@@ -148,6 +167,7 @@ impl Session {
             messages: Vec::new(),
             config,
             pending_approval: None,
+            user_context: UserContext::default(),
             active_request_id: None,
             recent_request_ids: VecDeque::new(),
         }

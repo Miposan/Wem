@@ -11,8 +11,8 @@ use axum::Json;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 
-use crate::agent::runtime::{AgentRuntime, ResolvePermissionError, StartChatError};
-use crate::agent::session::{AgentEvent, SessionConfig};
+use crate::agent::runtime::{AgentRuntime, ResolvePermissionError, StartChatError, UpdateContextError};
+use crate::agent::session::{AgentEvent, SessionConfig, UserContext};
 
 // ─── 共享状态 ──────────────────────────────────────────────────
 
@@ -65,6 +65,10 @@ pub struct PermissionDecisionReq {
 }
 
 // ─── Handler 函数 ──────────────────────────────────────────────
+
+pub async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "status": "agent_ok" }))
+}
 
 pub async fn create_session(
     State(state): State<Arc<AgentState>>,
@@ -173,8 +177,15 @@ pub async fn resolve_permission(
     }
 }
 
-pub async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "agent_ok" }))
+pub async fn update_user_context(
+    State(state): State<Arc<AgentState>>,
+    Path(id): Path<String>,
+    Json(ctx): Json<UserContext>,
+) -> Result<Json<serde_json::Value>, axum::http::StatusCode> {
+    match state.runtime.update_user_context(&id, ctx).await {
+        Ok(()) => Ok(Json(serde_json::json!({ "ok": true }))),
+        Err(UpdateContextError::SessionNotFound) => Err(axum::http::StatusCode::NOT_FOUND),
+    }
 }
 
 fn event_stream(

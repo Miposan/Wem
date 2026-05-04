@@ -222,6 +222,7 @@ impl AgentLoop {
                 &self.tools,
                 &s.config.working_dir,
                 s.config.system_prompt_override.as_deref(),
+                Some(&s.user_context),
             );
             let tool_defs = self.tools.tool_defs(&s.config.allowed_tools);
             let temperature = s.config.temperature;

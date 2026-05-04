@@ -64,6 +64,7 @@ pub fn build_app(
         .route("/api/v1/agent/sessions/{id}/events", get(agent_handler::events))
         .route("/api/v1/agent/sessions/{id}/abort", post(agent_handler::abort_session))
         .route("/api/v1/agent/sessions/{id}/permission", post(agent_handler::resolve_permission))
+        .route("/api/v1/agent/sessions/{id}/context", post(agent_handler::update_user_context))
         .with_state(agent_state);
 
     let asset_state = AssetState {

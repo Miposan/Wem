@@ -75,6 +75,20 @@ impl AgentRuntime {
         self.session_manager.get_event_sender(id).map(|tx| tx.subscribe())
     }
 
+    pub async fn update_user_context(
+        &self,
+        id: &str,
+        ctx: crate::agent::session::UserContext,
+    ) -> Result<(), UpdateContextError> {
+        let session = self
+            .session_manager
+            .get_session(id)
+            .ok_or(UpdateContextError::SessionNotFound)?;
+        let mut s = session.lock().await;
+        s.user_context = ctx;
+        Ok(())
+    }
+
     pub async fn start_chat(&self, id: &str, user_msg: String) -> Result<(), StartChatError> {
         self.start_chat_stream(id, user_msg, None).await.map(|_| ())
     }
@@ -216,6 +230,12 @@ pub enum ResolvePermissionError {
     NoPendingApproval,
     #[error("Approval channel closed unexpectedly")]
     ApprovalChannelClosed,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum UpdateContextError {
+    #[error("Session not found")]
+    SessionNotFound,
 }
 
 fn normalize_request_id(request_id: Option<String>) -> Option<String> {

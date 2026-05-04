@@ -251,3 +251,22 @@ export async function resolvePermission(
 ): Promise<void> {
   await agentApi.post(`/agent/sessions/${sessionId}/permission`, { approved })
 }
+
+/** 更新用户上下文（当前文档、选中块） */
+export interface BlockPreview {
+  id: string
+  content: string
+}
+
+export interface UserContextPayload {
+  open_document_id?: string
+  open_document_title?: string
+  selected_blocks?: BlockPreview[]
+}
+
+export async function updateUserContext(
+  sessionId: string,
+  context: UserContextPayload,
+): Promise<void> {
+  await agentApi.post(`/agent/sessions/${sessionId}/context`, context)
+}
