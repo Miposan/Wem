@@ -4,10 +4,46 @@ import type { TextBlockProps } from './types'
 import { useSlashMenuDispatch, filterItems, type SlashMenuItem } from './SlashMenuContext'
 import { focusBlock } from './SelectionManager'
 import { inlineMarkdownToHtml, domToMarkdown, toggleInlineWrap, removeAllFormats, normalizeInline, removeTextRange, renderMathInElement } from './InlineParser'
+import { matchEvent } from './shortcuts/registry'
+import { isMultiBlockMarkdown } from './smartPaste'
 
 /** 空块按 Enter/Backspace 应转为 paragraph 而非删除的类型 */
 function shouldConvertWhenEmpty(blockType: string): boolean {
   return blockType === 'heading' || blockType === 'blockquote'
+}
+
+/** 判断光标是否在 contentEditable 的第一行 */
+function cursorOnFirstLine(el: HTMLElement): boolean {
+  const sel = window.getSelection()
+  if (!sel || !sel.rangeCount) return true
+  const range = sel.getRangeAt(0)
+
+  const testRange = document.createRange()
+  testRange.setStart(el, 0)
+  testRange.setEnd(range.startContainer, range.startOffset)
+
+  const rect = testRange.getBoundingClientRect()
+  if (rect.height === 0) return true
+
+  const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 24
+  return rect.height <= lineHeight * 1.3
+}
+
+/** 判断光标是否在 contentEditable 的最后一行 */
+function cursorOnLastLine(el: HTMLElement): boolean {
+  const sel = window.getSelection()
+  if (!sel || !sel.rangeCount) return true
+  const range = sel.getRangeAt(0)
+
+  const testRange = document.createRange()
+  testRange.setStart(range.endContainer, range.endOffset)
+  testRange.setEnd(el, el.childNodes.length)
+
+  const rect = testRange.getBoundingClientRect()
+  if (rect.height === 0) return true
+
+  const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 24
+  return rect.height <= lineHeight * 1.3
 }
 
 function getCursorOffset(el: HTMLElement): number {
@@ -87,12 +123,20 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
     setTimeout(() => focusBlock(block.id, 0), 0)
   }, [block.id])
 
-  // ── 粘贴 → 解析行内 markdown，保留格式 ──
+  // ── 粘贴 → 智能识别 Markdown ──
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
     const text = e.clipboardData.getData('text/plain')
     if (!text) return
     e.preventDefault()
+
+    // 多块 Markdown → smart-paste action
+    if (isMultiBlockMarkdown(text)) {
+      onActionRef.current({ type: 'smart-paste', blockId: block.id, text })
+      return
+    }
+
+    // 单行：解析行内 markdown，保留格式
     if (/[*`$=+]/.test(text)) {
       document.execCommand('insertHTML', false, inlineMarkdownToHtml(text))
       const el = ref.current
@@ -170,47 +214,59 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       if (isComposing.current) return
 
       // ── 行内格式快捷键 ──
-      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-        const execCommands: Record<string, string> = { b: 'bold', i: 'italic', u: 'underline' }
-        if (execCommands[e.key]) {
-          e.preventDefault()
-          skipInput.current = true
-          document.execCommand(execCommands[e.key])
-          normalizeInline(el)
-          onContentChange(block.id, domToMarkdown(el))
-          return
-        }
-        if (e.key === 'e' && !e.shiftKey) {
-          e.preventDefault()
-          skipInput.current = true
-          toggleInlineWrap(el, 'code')
-          onContentChange(block.id, domToMarkdown(el))
-          return
-        }
-        if (e.shiftKey && e.key === 'H') {
-          e.preventDefault()
-          skipInput.current = true
-          toggleInlineWrap(el, 'mark')
-          onContentChange(block.id, domToMarkdown(el))
-          return
-        }
-        if (e.key === 'm') {
-          e.preventDefault()
-          skipInput.current = true
-          toggleInlineWrap(el, 'span', 'inline-math')
-          renderMathInElement(el)
-          onContentChange(block.id, domToMarkdown(el))
-          return
-        }
-        // Ctrl+\ → clear all formatting
-        if (e.key === '\\') {
-          e.preventDefault()
-          skipInput.current = true
-          removeAllFormats(el)
-          normalizeInline(el)
-          onContentChange(block.id, domToMarkdown(el))
-          return
-        }
+      if (matchEvent(e, 'inline.bold')) {
+        e.preventDefault()
+        skipInput.current = true
+        document.execCommand('bold')
+        normalizeInline(el)
+        onContentChange(block.id, domToMarkdown(el))
+        return
+      }
+      if (matchEvent(e, 'inline.italic')) {
+        e.preventDefault()
+        skipInput.current = true
+        document.execCommand('italic')
+        normalizeInline(el)
+        onContentChange(block.id, domToMarkdown(el))
+        return
+      }
+      if (matchEvent(e, 'inline.underline')) {
+        e.preventDefault()
+        skipInput.current = true
+        document.execCommand('underline')
+        normalizeInline(el)
+        onContentChange(block.id, domToMarkdown(el))
+        return
+      }
+      if (matchEvent(e, 'inline.code')) {
+        e.preventDefault()
+        skipInput.current = true
+        toggleInlineWrap(el, 'code')
+        onContentChange(block.id, domToMarkdown(el))
+        return
+      }
+      if (matchEvent(e, 'inline.highlight')) {
+        e.preventDefault()
+        skipInput.current = true
+        toggleInlineWrap(el, 'mark')
+        onContentChange(block.id, domToMarkdown(el))
+        return
+      }
+      if (matchEvent(e, 'inline.inlineMath')) {
+        e.preventDefault()
+        skipInput.current = true
+        toggleInlineWrap(el, 'span', 'inline-math')
+        renderMathInElement(el)
+        onContentChange(block.id, domToMarkdown(el))
+        return
+      }
+      if (matchEvent(e, 'inline.clearFormat')) {
+        e.preventDefault()
+        skipInput.current = true
+        removeAllFormats(el)
+        normalizeInline(el)
+        onContentChange(block.id, domToMarkdown(el))
+        return
       }
 
       const smState = slashMenu.getState()
@@ -253,9 +309,14 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       }
 
       // ListItem: Tab / Shift+Tab 调整列表层级
-      if (e.key === 'Tab' && block.block_type.type === 'listItem') {
+      if (matchEvent(e, 'block.indent') && block.block_type.type === 'listItem') {
         e.preventDefault()
-        onActionRef.current({ type: e.shiftKey ? 'outdent-list-item' : 'indent-list-item', blockId: block.id })
+        onActionRef.current({ type: 'indent-list-item', blockId: block.id })
+        return
+      }
+      if (matchEvent(e, 'block.outdent') && block.block_type.type === 'listItem') {
+        e.preventDefault()
+        onActionRef.current({ type: 'outdent-list-item', blockId: block.id })
         return
       }
 
@@ -265,8 +326,8 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         // 不阻止默认行为，让 / 插入到文本中，在 handleInput 中触发菜单
       }
 
-      // ── Markdown 快捷键（仅对 paragraph 块生效）──
-      if (e.key === ' ' && block.block_type.type === 'paragraph') {
+      // ── Markdown 快捷键（对所有文本块生效）──
+      if (e.key === ' ' && block.block_type.type !== 'listItem') {
         const beforeCursor = text.slice(0, offset)
 
         const headingMatch = beforeCursor.match(/^(#{1,6})$/)
@@ -318,8 +379,8 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
 
       // --- / *** / ___ + Enter → 分割线
       if (
-        e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey &&
-        block.block_type.type === 'paragraph' &&
+        matchEvent(e, 'block.split') &&
+        block.block_type.type !== 'listItem' &&
         /^(---|\*\*\*|___)$/.test(text.trim())
       ) {
         e.preventDefault()
@@ -329,7 +390,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       }
 
       // Enter → 拆分
-      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+      if (matchEvent(e, 'block.split')) {
         e.preventDefault()
         if (block.block_type.type === 'listItem' && isEmpty) {
           onActionRef.current({ type: 'exit-list', blockId: block.id })
@@ -355,10 +416,22 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         return
       }
 
-      if (e.key === 'ArrowUp' && atStart) { e.preventDefault(); onActionRef.current({ type: 'focus-previous', blockId: block.id }); return }
-      if (e.key === 'ArrowDown' && atEnd) { e.preventDefault(); onActionRef.current({ type: 'focus-next', blockId: block.id }); return }
-      if (e.key === 'ArrowLeft' && atStart) { e.preventDefault(); onActionRef.current({ type: 'focus-previous', blockId: block.id }); return }
-      if (e.key === 'ArrowRight' && atEnd) { e.preventDefault(); onActionRef.current({ type: 'focus-next', blockId: block.id }); return }
+      if (matchEvent(e, 'nav.prevBlock')) {
+        if (cursorOnFirstLine(el)) {
+          e.preventDefault()
+          onActionRef.current({ type: 'focus-previous', blockId: block.id })
+        }
+        return
+      }
+      if (matchEvent(e, 'nav.nextBlock')) {
+        if (cursorOnLastLine(el)) {
+          e.preventDefault()
+          onActionRef.current({ type: 'focus-next', blockId: block.id })
+        }
+        return
+      }
+      if (matchEvent(e, 'nav.prevBlockH') && atStart) { e.preventDefault(); onActionRef.current({ type: 'focus-previous', blockId: block.id }); return }
+      if (matchEvent(e, 'nav.nextBlockH') && atEnd) { e.preventDefault(); onActionRef.current({ type: 'focus-next', blockId: block.id }); return }
 
       // Delete at end → 与下一块合并
       if (e.key === 'Delete' && atEnd && !isEmpty) {

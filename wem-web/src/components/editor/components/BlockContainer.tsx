@@ -18,6 +18,7 @@ import { UnknownBlock } from '../blocks/UnknownBlock'
 import { ChevronRight, GripVertical, List, ListOrdered, Plus } from 'lucide-react'
 import { focusBlock } from '../core/SelectionManager'
 import { EditorErrorBoundary } from '../core/EditorErrorBoundary'
+import { matchEvent } from '../core/shortcuts/registry'
 
 // ─── Block Type → Component 路由 ───
 
@@ -141,11 +142,11 @@ const BlockContainer = memo(function BlockContainer({
         e.preventDefault()
         props.onAction({ type: 'delete', blockId: block.id })
       }
-      if (e.key === 'ArrowUp') {
+      if (matchEvent(e.nativeEvent, 'nav.prevBlock') || matchEvent(e.nativeEvent, 'nav.prevBlockH')) {
         e.preventDefault()
         props.onAction({ type: 'focus-previous', blockId: block.id })
       }
-      if (e.key === 'ArrowDown') {
+      if (matchEvent(e.nativeEvent, 'nav.nextBlock') || matchEvent(e.nativeEvent, 'nav.nextBlockH')) {
         e.preventDefault()
         props.onAction({ type: 'focus-next', blockId: block.id })
       }

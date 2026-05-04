@@ -10,4 +10,5 @@ pub mod config;
 pub mod error;
 pub mod repo;
 pub mod server;
+pub mod settings;
 pub mod util;

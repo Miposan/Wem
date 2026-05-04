@@ -66,6 +66,12 @@ export interface DeleteParams {
   blockId: string
 }
 
+/** SmartPaste 参数 */
+export interface SmartPasteParams {
+  blockId: string
+  text: string
+}
+
 /** Merge 参数 */
 export interface MergeParams {
   blockId: string

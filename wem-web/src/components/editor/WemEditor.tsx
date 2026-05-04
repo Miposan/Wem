@@ -40,6 +40,7 @@ import {
   executeDeleteRange,
   executeAddBlockAfter,
 } from './core/Commands'
+import { executeSmartPaste } from './core/smartPaste'
 import type { CommandContext } from './core/Commands'
 import type { BlockAction, EditorSelection } from './core/types'
 import { useDocumentSSE } from '@/hooks/useDocumentSSE'
@@ -536,6 +537,13 @@ export function WemEditor({
           const { blockId } = action
           enqueueStructuralOp(`add-after:${blockId}`, (ctx) =>
             executeAddBlockAfter(ctx, { afterBlockId: blockId, documentId }),
+          )
+          break
+        }
+        case 'smart-paste': {
+          const { blockId, text } = action
+          enqueueStructuralOp(`smart-paste:${blockId}`, (ctx) =>
+            executeSmartPaste(ctx, { blockId, text }),
           )
           break
         }

@@ -61,6 +61,8 @@ export type BlockAction =
   | { type: 'exit-code-block'; blockId: string; content: string }
   /** 在指定块后面插入新段落（+ 按钮触发） */
   | { type: 'add-block-after'; blockId: string }
+  /** 智能粘贴 Markdown（多块） */
+  | { type: 'smart-paste'; blockId: string; text: string }
 
 // ─── Component Props ───
 

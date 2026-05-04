@@ -14,6 +14,7 @@ use crate::block_system::handler;
 use crate::block_system::handler::asset as asset_handler;
 use crate::block_system::handler::asset::AssetState;
 use crate::repo::Db;
+use crate::settings::{self, SettingsState};
 
 pub fn build_app(
     db: Db,
@@ -21,6 +22,7 @@ pub fn build_app(
     asset_data_root: String,
     cors_origin: &str,
 ) -> Router {
+    let data_dir = std::path::PathBuf::from(&asset_data_root);
     let block_routes = Router::new()
         .route("/api/v1/health", get(handler::health))
         .route("/api/v1/documents", post(handler::create_document))
@@ -72,6 +74,10 @@ pub fn build_app(
     };
     let asset_routes = asset_handler::asset_router(asset_state);
 
+    let settings_routes = Router::new()
+        .route("/api/v1/settings", get(settings::get_settings).put(settings::save_settings))
+        .with_state(SettingsState { data_dir });
+
     let cors_layer = CorsLayer::new()
         .allow_origin(if cors_origin.is_empty() {
             tower_http::cors::AllowOrigin::any()
@@ -86,6 +92,7 @@ pub fn build_app(
     block_routes
         .merge(agent_routes)
         .merge(asset_routes)
+        .merge(settings_routes)
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(cors_layer)
 }
