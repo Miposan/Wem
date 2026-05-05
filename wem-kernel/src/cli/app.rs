@@ -10,6 +10,8 @@ use tokio::sync::broadcast;
 use crate::agent::runtime::AgentRuntime;
 use crate::agent::session::{AgentEvent, SessionConfig};
 use crate::cli::ui::pet::PetState;
+use crate::cli::ui::pet::sprite::CatColorMap;
+use ratatui_image::picker::Picker;
 
 // ─── 对话条目 ──────────────────────────────────────────────
 
@@ -93,6 +95,7 @@ pub struct App {
     pub running: bool,
     pub pending_message: Option<String>,
     pub pet: PetState,
+    pub picker: Picker,
 }
 
 impl App {
@@ -101,6 +104,8 @@ impl App {
         session_cfg.model = model.clone();
         session_cfg.working_dir = std::env::current_dir().unwrap_or_else(|_| ".".into());
         let session_id = runtime.create_session(session_cfg);
+
+        let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
 
         Self {
             model,
@@ -122,6 +127,7 @@ impl App {
             running: true,
             pending_message: None,
             pet: PetState::new(),
+            picker,
         }
     }
 
@@ -356,6 +362,7 @@ impl App {
                     ("/clear", "Clear conversation and start a new session"),
                     ("/model", "Show current model name"),
                     ("/cost", "Show token usage statistics"),
+                    ("/color [name]", "Cycle/set cat color theme"),
                     ("/pet", "Pet the cat"),
                     ("/feed", "Feed the cat"),
                     ("/history", "Show conversation entry count"),
@@ -393,6 +400,29 @@ impl App {
                 self.entries.push(ChatEntry::SystemInfo {
                     text: format!("Tokens — input: {}, output: {}", self.total_input_tokens, self.total_output_tokens),
                 });
+            }
+            cmd if cmd.starts_with("/color") || cmd.starts_with("/theme") => {
+                let parts: Vec<&str> = cmd.split_whitespace().collect();
+                if parts.len() > 1 {
+                    let name = parts[1];
+                    if let Some(idx) = CatColorMap::NAMES.iter().position(|&n| n == name) {
+                        self.pet.set_color_map(CatColorMap::ALL[idx]);
+                        self.entries.push(ChatEntry::SystemInfo {
+                            text: format!("Cat color: {}", name),
+                        });
+                    } else {
+                        self.entries.push(ChatEntry::Error {
+                            text: format!("Unknown color: {}. Available: {}", name, CatColorMap::NAMES.join(", ")),
+                        });
+                    }
+                } else {
+                    let current = CatColorMap::ALL.iter().position(|t| *t == *self.pet.color_map()).unwrap_or(0);
+                    let next = (current + 1) % CatColorMap::ALL.len();
+                    self.pet.set_color_map(CatColorMap::ALL[next]);
+                    self.entries.push(ChatEntry::SystemInfo {
+                        text: format!("Cat color: {}", CatColorMap::NAMES[next]),
+                    });
+                }
             }
             "/pet" => {
                 self.pet.pet();

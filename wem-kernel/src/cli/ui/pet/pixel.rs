@@ -7,14 +7,10 @@
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {
-    pub const ORANGE: Rgb = Rgb(230, 150, 50);
-    pub const ORANGE_DARK: Rgb = Rgb(190, 110, 30);
-    pub const ORANGE_LIGHT: Rgb = Rgb(248, 205, 130);
-    pub const PINK: Rgb = Rgb(240, 150, 150);
     pub const WHITE: Rgb = Rgb(240, 240, 240);
     pub const BLACK: Rgb = Rgb(30, 30, 30);
     pub const GRAY: Rgb = Rgb(130, 130, 130);
@@ -96,6 +92,22 @@ impl PixelBuffer {
             if e2 >= dy { err += dy; x += sx; }
             if e2 <= dx { err += dx; y += sy; }
         }
+    }
+
+    /// Convert to `image::DynamicImage` (RGBA).
+    /// Transparent pixels (None) become fully transparent.
+    pub fn to_dynamic_image(&self) -> image::DynamicImage {
+        let mut img = image::RgbaImage::new(self.width as u32, self.height as u32);
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let pixel = match self.get(x, y) {
+                    Some(Rgb(r, g, b)) => image::Rgba([r, g, b, 255]),
+                    None => image::Rgba([0, 0, 0, 0]),
+                };
+                img.put_pixel(x as u32, y as u32, pixel);
+            }
+        }
+        image::DynamicImage::ImageRgba8(img)
     }
 }
 

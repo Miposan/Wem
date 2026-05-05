@@ -5,7 +5,7 @@
  * 纯数据模块，不依赖 React。
  */
 
-import type { ShortcutBinding, ShortcutDef, ShortcutCategory } from './types'
+import type { ShortcutBinding, ShortcutDef } from './types'
 import { DEFAULT_SHORTCUTS } from './defaults'
 
 // ─── 内部状态 ────────────────────────────────────────────────
@@ -29,22 +29,8 @@ export function subscribe(listener: Listener): () => void {
 
 // ─── 读取 API ────────────────────────────────────────────────
 
-export function getAllDefs(): ShortcutDef[] {
-  return DEFAULT_SHORTCUTS
-}
-
-export function getDef(id: string): ShortcutDef | undefined {
-  return defs.get(id)
-}
-
-export function getEffectiveBinding(id: string): ShortcutBinding {
+function getEffectiveBinding(id: string): ShortcutBinding {
   return customBindings.get(id) ?? defs.get(id)?.defaultBinding ?? { key: '' }
-}
-
-export function getByCategory(category: ShortcutCategory): (ShortcutDef & { binding: ShortcutBinding })[] {
-  return DEFAULT_SHORTCUTS
-    .filter(s => s.category === category)
-    .map(s => ({ ...s, binding: getEffectiveBinding(s.id) }))
 }
 
 export function getAll(): (ShortcutDef & { binding: ShortcutBinding })[] {
@@ -135,11 +121,6 @@ export function bindingToParts(binding: ShortcutBinding): string[] {
   const label = KEY_LABELS[binding.key]
   parts.push(label ?? (binding.key.length === 1 ? binding.key.toUpperCase() : binding.key))
   return parts
-}
-
-export function bindingToString(binding: ShortcutBinding): string {
-  const isMac = navigator.platform.toUpperCase().includes('MAC')
-  return bindingToParts(binding).join(isMac ? '' : '+')
 }
 
 export function eventToBinding(e: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }): ShortcutBinding | null {

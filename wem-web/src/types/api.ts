@@ -288,20 +288,7 @@ export interface HistoryResponse {
   entries: HistoryEntry[]
 }
 
-// ---- Undo / Redo ----
-
-export interface UndoRedoResult {
-  operation_id: string
-  affected_block_ids: string[]
-  affected_document_ids: string[]
-  action: string
-}
-
-export interface UndoRedoResponse {
-  result: UndoRedoResult
-}
-
-// ---- Split / Merge 意图 API ----
+// ---- Split / Merge ----
 
 export interface SplitReq {
   /** Block ID */

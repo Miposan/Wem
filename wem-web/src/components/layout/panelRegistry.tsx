@@ -37,7 +37,7 @@ export interface PanelDefinition {
 // ─── 面板内容组件 ───
 
 function FileTreeContent(props: PanelContentProps) {
-  return <Sidebar activeId={props.activeDocId} onActiveChange={props.setActiveDocId} embedded />
+  return <Sidebar activeId={props.activeDocId} onActiveChange={props.setActiveDocId} />
 }
 
 function SearchContent(_props: PanelContentProps) {

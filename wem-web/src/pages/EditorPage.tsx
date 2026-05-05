@@ -18,7 +18,6 @@ interface Props {
 // ─── 文档加载状态 ───
 type DocData =
   | { status: 'idle' }
-  | { status: 'loading'; docId: string }
   | { status: 'loaded'; docId: string; title: string; icon: string | undefined; tree: BlockNode[] }
   | { status: 'error'; docId: string; error: unknown }
 
@@ -103,14 +102,6 @@ export default function EditorPage({ documentId, onTocItemsChange, onNavigate }:
           <p className="text-6xl mb-4">📝</p>
           <p className="text-lg">选择或创建一个文档开始编辑</p>
         </div>
-      </div>
-    )
-  }
-
-  if (doc.status === 'loading' || (doc.status === 'idle' && documentId)) {
-    return (
-      <div className="flex-1 flex items-center justify-center text-muted-foreground">
-        <p>加载中…</p>
       </div>
     )
   }

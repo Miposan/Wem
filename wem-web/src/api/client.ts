@@ -31,7 +31,6 @@ import type {
   RestoreResult,
   SplitReq,
   SplitResult,
-  UndoRedoResponse,
   UpdateBlockReq,
 } from '@/types/api'
 
@@ -193,17 +192,7 @@ export function getDocumentHistory(id: string, limit = 50) {
   return post<HistoryResponse>('/documents/history', { document_id: id, limit } as GetHistoryReq)
 }
 
-// ---------- Undo / Redo ----------
-
-export function undoDocument(documentId: string) {
-  return post<UndoRedoResponse>('/documents/undo', { document_id: documentId })
-}
-
-export function redoDocument(documentId: string) {
-  return post<UndoRedoResponse>('/documents/redo', { document_id: documentId })
-}
-
-// ---------- Split / Merge 意图 API ----------
+// ---------- Split / Merge ----------
 
 export function splitBlock(id: string, req: Omit<SplitReq, 'id'>) {
   return post<SplitResult>('/blocks/split', { id, ...req } as SplitReq)

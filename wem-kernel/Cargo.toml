@@ -77,8 +77,12 @@ rmcp = { version = "0.8", features = ["client", "transport-child-process"] }
 
 # ─── CLI TUI ──────────────────────────────────────────
 
-ratatui = "0.29"
-crossterm = "0.28"
+ratatui = "0.30"
+crossterm = "0.29"
 pulldown-cmark = "0.11"
 eventsource-stream = "0.2.3"
 regex = "1.12.3"
+
+# PNG 精灵解码 + ratatui 图像渲染（Sixel/Kitty/iTerm2/Halfblock）
+image = "0.25"
+ratatui-image = { version = "10", default-features = false, features = ["crossterm", "image-defaults"] }

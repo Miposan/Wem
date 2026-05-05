@@ -3,7 +3,7 @@
 //! 管理猫咪的情绪、饱食度、互动冷却等。
 //! 根据 agent 状态 + 内部状态决定当前情绪和气泡文字。
 
-use super::sprite::PetMood;
+use super::sprite::{CatColorMap, PetMood};
 use crate::cli::app::AppPhase;
 
 /// 宠物当前活动
@@ -29,6 +29,8 @@ pub struct PetState {
     idle_ticks: u32,
     /// 饱食度 0-100
     satiety: u8,
+    /// 猫咪颜色主题
+    color_map: CatColorMap,
 }
 
 impl PetState {
@@ -38,6 +40,7 @@ impl PetState {
             activity_ttl: 0,
             idle_ticks: 0,
             satiety: 80,
+            color_map: CatColorMap::DEFAULT,
         }
     }
 
@@ -141,5 +144,13 @@ impl PetState {
 
     pub fn satiety(&self) -> u8 {
         self.satiety
+    }
+
+    pub fn color_map(&self) -> &CatColorMap {
+        &self.color_map
+    }
+
+    pub fn set_color_map(&mut self, cm: CatColorMap) {
+        self.color_map = cm;
     }
 }

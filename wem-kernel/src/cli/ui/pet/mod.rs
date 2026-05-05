@@ -1,9 +1,10 @@
-//! PetCat — 终端宠物猫（半方块像素方案）
+//! PetCat — 终端宠物猫（像素渲染方案）
 //!
 //! 顶部宠物栏：左侧像素猫 + 气泡，右侧仪表盘。
+//! 使用 ratatui-image 自动选择最佳图形协议（Sixel/Kitty/iTerm2/Halfblock）。
 
-mod pixel;
-mod sprite;
+pub mod pixel;
+pub mod sprite;
 mod state;
 
 use ratatui::{
@@ -13,12 +14,15 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
+use ratatui_image::{Image, Resize};
 
 use crate::cli::app::{App, AppPhase};
 
 pub use state::PetState;
 
 const PET_BAR_HEIGHT: u16 = 7;
+const CAT_AREA_W: u16 = 10;
+const CAT_AREA_H: u16 = 6;
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let mood = app.pet.current_mood(&app.phase);
@@ -26,28 +30,32 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
 
     let mut buf = pixel::PixelBuffer::new(sprite::SPRITE_W, sprite::SPRITE_H);
     sprite::draw_cat(&mut buf, &params);
-    let cat_lines = pixel::render_pixels(&buf);
+    app.pet.color_map().apply(&mut buf);
+    let dyn_img = buf.to_dynamic_image();
 
+    let cat_rect = Rect {
+        x: area.x,
+        y: area.y,
+        width: CAT_AREA_W.min(area.width),
+        height: CAT_AREA_H.min(area.height),
+    };
+
+    if let Ok(protocol) = app.picker.new_protocol(dyn_img, cat_rect, Resize::Fit(None)) {
+        f.render_widget(Image::new(&protocol), cat_rect);
+    }
+
+    // ── 气泡 + 仪表盘（文本渲染）──
     let bubble = app.pet.bubble_text(&app.phase, app.tick_frame);
     let right_lines = build_dashboard(app);
 
-    let mut lines: Vec<Line<'static>> = Vec::new();
+    let text_x = area.x + CAT_AREA_W + 1;
+    let text_w = area.width.saturating_sub(CAT_AREA_W + 1);
 
-    // 6 行猫 + 仪表盘 + 气泡
-    for row in 0..6usize {
+    let mut text_lines: Vec<Line<'static>> = Vec::new();
+
+    for row in 0..CAT_AREA_H as usize {
         let mut spans: Vec<Span<'static>> = Vec::new();
 
-        // 猫像素行
-        if row < cat_lines.len() {
-            spans.extend(cat_lines[row].spans.iter().cloned());
-        } else {
-            spans.push(Span::raw(" ".repeat(sprite::SPRITE_W)));
-        }
-
-        // 间隙
-        spans.push(Span::raw("  "));
-
-        // 气泡（行 0-2）
         match row {
             0 if bubble.is_some() => {
                 let t = bubble.as_ref().unwrap();
@@ -72,28 +80,29 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
             _ => {}
         }
 
-        // 仪表盘
         if row < right_lines.len() {
-            spans.push(Span::raw("  "));
+            if !spans.is_empty() { spans.push(Span::raw("  ")); }
             spans.extend(right_lines[row].iter().cloned());
         }
 
-        lines.push(Line::from(spans));
+        text_lines.push(Line::from(spans));
     }
 
+    let text_area = Rect { x: text_x, y: area.y, width: text_w, height: CAT_AREA_H };
+    f.render_widget(Paragraph::new(text_lines), text_area);
+
     // 分隔线
-    lines.push(Line::from(Span::styled(
+    let sep = Line::from(Span::styled(
         "─".repeat(area.width as usize),
         Style::default().fg(Color::DarkGray),
-    )));
-
-    let bar_area = Rect {
+    ));
+    let sep_area = Rect {
         x: area.x,
-        y: area.y,
+        y: area.y + CAT_AREA_H,
         width: area.width,
-        height: PET_BAR_HEIGHT,
+        height: 1,
     };
-    f.render_widget(Paragraph::new(lines), bar_area);
+    f.render_widget(Paragraph::new(sep), sep_area);
 }
 
 fn build_dashboard(app: &App) -> Vec<Vec<Span<'static>>> {

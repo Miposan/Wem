@@ -132,7 +132,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   // 后端写入（不阻塞 UI）
   const persistToBackend = useCallback((s: WemSettings) => {
-    settingsApi.saveSettings(s as unknown as Record<string, unknown>).catch(() => {})
+    settingsApi.saveSettings(s).catch(() => {})
   }, [])
 
   const updateEditor = useCallback(

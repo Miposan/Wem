@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, memo } from 'react'
-import { ChevronRight, Plus, X, Menu, PanelLeftClose } from 'lucide-react'
+import { ChevronRight, Plus, X } from 'lucide-react'
 import { listDocuments, createDocument, deleteDocument, getDocumentChildren } from '@/api/client'
 import { useTabStore } from '@/stores/tabStore'
 import type { Block } from '@/types/api'
@@ -17,8 +17,6 @@ interface DocTreeNode {
 interface SidebarProps {
   activeId: string | null
   onActiveChange: (id: string | null) => void
-  /** 嵌入模式：隐藏 header/footer，由外部 SlotContainer 管理折叠 */
-  embedded?: boolean
 }
 
 // ─── 辅助函数 ───
@@ -191,11 +189,10 @@ const DocItem = memo(function DocItem({
 
 // ─── 主侧边栏组件 ───
 
-export function Sidebar({ activeId, onActiveChange, embedded }: SidebarProps) {
+export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
   const [tree, setTree] = useState<DocTreeNode[]>([])
   const [loading, setLoading] = useState(true)
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
-  const [collapsed, setCollapsed] = useState(false)
   const { openTab } = useTabStore()
 
   // 加载根文档
@@ -284,71 +281,19 @@ export function Sidebar({ activeId, onActiveChange, embedded }: SidebarProps) {
     [activeId, onActiveChange, tree],
   )
 
-  // ─── 嵌入模式：只渲染文档树 ───
-  if (embedded) {
-    return (
-      <div className="flex flex-col h-full">
-        {/* 文档树工具栏 */}
-        <div className="flex items-center justify-between px-3 h-8 shrink-0">
-          <span className="text-xs font-medium text-muted-foreground">文档</span>
-          <button
-            onClick={handleCreateRoot}
-            className="w-5 h-5 flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer text-sm"
-            title="新建文档">
-	            <Plus className="h-3.5 w-3.5" />
-	          </button>
-        </div>
-        <DocTree
-          loading={loading}
-          tree={tree}
-          activeId={activeId}
-          expandedIds={expandedIds}
-          onCreateRoot={handleCreateRoot}
-          onOpenDoc={handleOpenDoc}
-          onToggle={handleToggle}
-          onCreateChild={handleCreateChild}
-          onDelete={handleDelete}
-        />
-      </div>
-    )
-  }
-
-  // ─── 收起状态 ───
-  if (collapsed) {
-    return (
-      <aside className="w-12 h-screen bg-sidebar flex flex-col items-center pt-3 shrink-0">
-        <button
-          onClick={() => setCollapsed(false)}
-          className="w-8 h-8 flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-          title="展开侧边栏">
-	          <Menu className="h-4 w-4" />
-	        </button>
-      </aside>
-    )
-  }
-
   return (
-    <aside className="w-64 h-screen bg-sidebar flex flex-col shrink-0">
-      {/* Header */}
-      <div className="flex items-center justify-between px-4 h-10">
-        <span className="font-semibold text-sm tracking-tight text-foreground/70">Wem</span>
-        <div className="flex items-center gap-1">
-          <button
-            onClick={handleCreateRoot}
-            className="w-7 h-7 flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer text-sm"
-            title="新建文档">
-	            <Plus className="h-3.5 w-3.5" />
-	          </button>
-          <button
-            onClick={() => setCollapsed(true)}
-            className="w-7 h-7 flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer text-xs"
-            title="收起侧边栏">
-	            <PanelLeftClose className="h-4 w-4" />
-	          </button>
-        </div>
+    <div className="flex flex-col h-full">
+      {/* 文档树工具栏 */}
+      <div className="flex items-center justify-between px-3 h-8 shrink-0">
+        <span className="text-xs font-medium text-muted-foreground">文档</span>
+        <button
+          onClick={handleCreateRoot}
+          className="w-5 h-5 flex items-center justify-center rounded hover:bg-accent text-muted-foreground hover:text-foreground transition-colors cursor-pointer text-sm"
+          title="新建文档"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
       </div>
-
-      {/* Document Tree */}
       <DocTree
         loading={loading}
         tree={tree}
@@ -360,12 +305,7 @@ export function Sidebar({ activeId, onActiveChange, embedded }: SidebarProps) {
         onCreateChild={handleCreateChild}
         onDelete={handleDelete}
       />
-
-      {/* Footer */}
-      <div className="px-4 py-2 text-[10px] text-muted-foreground/50">
-        Wem Editor v0.1
-      </div>
-    </aside>
+    </div>
   )
 }
 

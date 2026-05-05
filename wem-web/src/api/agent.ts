@@ -6,6 +6,10 @@
  * - chat: 发送消息 + SSE 流式接收事件
  * - abort: 中止当前对话轮次
  * - resolvePermission: 权限审批
+ *
+ * 注意：Agent 端点返回原始 JSON（不经过 ApiResponse { code, msg, data } 包装），
+ * 因此使用独立 axios 实例，不挂载 client.ts 的统一解包拦截器。
+ * SSE 流式接口通过 fetch API 直接调用（axios 不支持 streaming）。
  */
 
 import axios from 'axios'
@@ -253,7 +257,7 @@ export async function resolvePermission(
 }
 
 /** 更新用户上下文（当前文档、选中块） */
-export interface BlockPreview {
+interface BlockPreview {
   id: string
 }
 
