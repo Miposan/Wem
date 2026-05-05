@@ -71,6 +71,7 @@ impl ToolRegistry {
         reg.register(Arc::new(shell_ops::ShellExec));
         reg.register(Arc::new(doc_ops::DocList));
         reg.register(Arc::new(doc_ops::DocGet));
+        reg.register(Arc::new(doc_ops::DocWrite));
         reg.register(Arc::new(doc_ops::DocSearch));
         reg.register(Arc::new(todo_ops::TodoWrite { store: todo_store.clone() }));
         reg.register(Arc::new(todo_ops::TodoRead { store: todo_store }));

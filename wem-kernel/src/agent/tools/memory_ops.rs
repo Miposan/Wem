@@ -1,14 +1,19 @@
-//! Memory Tools — Agent 操作 workspace 记忆的工具
+//! Memory Tools — Workspace 记忆操作（直接调用 Block System）
 //!
-//! memory_get:    读取 workspace 文档
-//! memory_search: 搜索长期记忆和每日笔记
+//! memory_get:    读取 workspace 文档（workspace 相对路径）
+//! memory_search: 搜索 workspace 记忆
 //! memory_write:  写入 workspace 文档
 
 use async_trait::async_trait;
 use serde::Deserialize;
 
 use super::{Tool, ToolContext, ToolResult};
-use crate::block_system::service::wem;
+
+const WEM_PREFIX: &str = "wem/";
+
+fn ws_path(relative: &str) -> String {
+    format!("{}{}", WEM_PREFIX, relative.trim_start_matches('/'))
+}
 
 // ─── MemoryGet ────────────────────────────────────────────────
 
@@ -22,7 +27,7 @@ struct MemoryGetArgs {
 #[async_trait]
 impl Tool for MemoryGet {
     fn name(&self) -> &str { "memory_get" }
-    fn description(&self) -> &str { "Read a workspace document by path" }
+    fn description(&self) -> &str { "Read a workspace document by relative path" }
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "object",
@@ -39,8 +44,7 @@ impl Tool for MemoryGet {
         "Read a workspace document by its relative path under /wem/.\n\
          Examples: \"soul\" → personality, \"user\" → user profile,\n\
          \"longterm/global\" → curated long-term memory,\n\
-         \"daily/2026-05-05\" → daily note.\n\
-         Returns the document content as Markdown."
+         \"daily/2026-05-05\" → daily note."
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
@@ -53,7 +57,7 @@ impl Tool for MemoryGet {
             Err(e) => return ToolResult::error(format!("Invalid arguments: {}", e)),
         };
 
-        match wem::read_doc(db, &args.path) {
+        match crate::block_system::service::document::read_doc_markdown(db, &ws_path(&args.path)) {
             Ok(content) => {
                 if content.trim().is_empty() {
                     ToolResult::ok(format!("({} is empty)", args.path))
@@ -93,7 +97,7 @@ impl Tool for MemorySearch {
     }
     fn prompt(&self) -> &str {
         "Search across all workspace memory documents (longterm + daily notes).\n\
-         Uses full-text search. Returns matching document excerpts."
+         Returns matching documents with path and snippet."
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
@@ -106,17 +110,19 @@ impl Tool for MemorySearch {
             Err(e) => return ToolResult::error(format!("Invalid arguments: {}", e)),
         };
 
-        let _ = wem::ensure_workspace(db);
-
         match crate::block_system::service::search::search(db, &args.query) {
             Ok(results) => {
                 if results.is_empty() {
                     ToolResult::ok("No results found.")
                 } else {
-                    let lines: Vec<String> = results.iter()
-                        .take(10)
-                        .map(|r| format!("- [{}] {}", r.title, r.snippet))
-                        .collect();
+                    let mut lines = Vec::new();
+                    for r in results.iter().take(10) {
+                        let icon = r.icon.as_deref().unwrap_or("📄");
+                        lines.push(format!("{} {} → /{}", icon, r.title, r.title));
+                        if !r.snippet.is_empty() {
+                            lines.push(format!("  {}", r.snippet));
+                        }
+                    }
                     ToolResult::ok(lines.join("\n"))
                 }
             }
@@ -171,7 +177,7 @@ impl Tool for MemoryWrite {
             Err(e) => return ToolResult::error(format!("Invalid arguments: {}", e)),
         };
 
-        match wem::write_doc(db, &args.path, &args.content) {
+        match crate::block_system::service::document::write_doc_markdown(db, &ws_path(&args.path), &args.content) {
             Ok(()) => ToolResult::ok(format!("Written to {}", args.path)),
             Err(e) => ToolResult::error(format!("Failed to write {}: {}", args.path, e)),
         }

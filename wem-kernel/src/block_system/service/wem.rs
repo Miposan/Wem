@@ -33,31 +33,41 @@ const WORKSPACE_DOCS: &[(&str, &str)] = &[
 static WEM_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// 初始化 /wem 工作区（幂等）
+///
+/// 注意：内部直接操作 wem_id，不经过 longterm_dir_id / daily_dir_id，
+/// 避免递归调用 ensure_workspace 导致栈溢出。
 pub fn ensure_workspace(db: &Db) -> Result<String, AppError> {
     if let Some(id) = WEM_ID.get() {
-        ensure_today_note(db)?;
         return Ok(id.clone());
     }
 
     let wem_id = find_or_create_doc(db, ROOT_ID, WEM_DIR)?;
 
-    for dir in [LONGTERM_DIR, DAILY_DIR, SKILLS_DIR] {
-        find_or_create_doc(db, &wem_id, dir)?;
+    // 子目录
+    let mut subdir_ids: [Option<String>; 3] = [None, None, None];
+    for (i, dir) in [LONGTERM_DIR, DAILY_DIR, SKILLS_DIR].iter().enumerate() {
+        subdir_ids[i] = Some(find_or_create_doc(db, &wem_id, dir)?);
     }
 
+    // 标准文档（soul, user, agents）
     for &(name, template) in WORKSPACE_DOCS {
         if find_doc_by_name(db, &wem_id, name).is_none() {
             create_doc_with_content(db, &wem_id, name, template)?;
         }
     }
 
-    // 确保 global memory 存在
-    let lt_id = longterm_dir_id(db)?;
-    if find_doc_by_name(db, &lt_id, "global").is_none() {
-        create_doc_with_content(db, &lt_id, "global", "")?;
+    // global memory
+    let lt_id = subdir_ids[0].as_ref().unwrap();
+    if find_doc_by_name(db, lt_id, "global").is_none() {
+        create_doc_with_content(db, lt_id, "global", "")?;
     }
 
-    ensure_today_note(db)?;
+    // 今天的 daily note
+    let daily_id = subdir_ids[1].as_ref().unwrap();
+    let today = today_str();
+    if find_doc_by_name(db, daily_id, &today).is_none() {
+        create_doc_with_content(db, daily_id, &today, "")?;
+    }
 
     let _ = WEM_ID.set(wem_id.clone());
     Ok(wem_id)
@@ -69,6 +79,7 @@ fn today_str() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
+/// 确保今天的 daily note 存在（幂等）
 pub fn ensure_today_note(db: &Db) -> Result<String, AppError> {
     let daily_id = daily_dir_id(db)?;
     let today = today_str();

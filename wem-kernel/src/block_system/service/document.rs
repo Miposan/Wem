@@ -520,6 +520,65 @@ pub fn read_doc_markdown(db: &Db, id_or_path: &str) -> Result<String, AppError> 
     Ok(result.content)
 }
 
+/// 按路径写入文档（创建或更新）。
+///
+/// 路径如 `笔记/Rust学习`，逐级查找父目录（不存在的中间目录自动创建），
+/// 最后一段作为文档名：已存在则更新内容，不存在则创建新文档。
+pub fn write_doc_markdown(db: &Db, path: &str, content: &str) -> Result<(), AppError> {
+    use crate::block_system::model::ROOT_ID;
+    use crate::dto::request::{PropertiesMode, UpdateBlockReq};
+
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() {
+        return Err(AppError::BadRequest("路径不能为空".to_string()));
+    }
+
+    // 逐级查找/创建父目录
+    let mut parent_id = ROOT_ID.to_string();
+    for seg in &segments[..segments.len() - 1] {
+        let conn = crate::repo::lock_db(db);
+        let existing = repo::find_doc_by_parent_and_title(&conn, &parent_id, seg)
+            .map_err(|e| AppError::Internal(format!("查找失败: {}", e)))?;
+        parent_id = match existing {
+            Some(b) => b.id,
+            None => {
+                let doc = create_document(db, seg.to_string(), Some(parent_id), None, None)?;
+                doc.id
+            }
+        };
+    }
+
+    let doc_name = segments.last().unwrap();
+    let conn = crate::repo::lock_db(db);
+    let existing = repo::find_doc_by_parent_and_title(&conn, &parent_id, doc_name)
+        .map_err(|e| AppError::Internal(format!("查找失败: {}", e)))?;
+
+    match existing {
+        Some(b) => {
+            crate::block_system::service::block::update_block(db, &b.id, UpdateBlockReq {
+                id: b.id.clone(),
+                block_type: None,
+                content: Some(content.to_string()),
+                properties: None,
+                properties_mode: PropertiesMode::Merge,
+                editor_id: None,
+            })?;
+        }
+        None => {
+            import_text(db, crate::dto::request::ImportTextReq {
+                editor_id: None,
+                format: "markdown".to_string(),
+                content: content.to_string(),
+                parent_id: Some(parent_id),
+                after_id: None,
+                title: Some(doc_name.to_string()),
+            })?;
+        }
+    }
+
+    Ok(())
+}
+
 /// 将路径如 `/笔记/Rust学习` 解析为文档 ID。
 /// 逐级从根目录查找，找不到返回 NotFound 错误。
 fn resolve_doc_path(db: &Db, path: &str) -> Result<String, AppError> {

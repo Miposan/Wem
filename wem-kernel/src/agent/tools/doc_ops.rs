@@ -1,8 +1,9 @@
-//! Doc Tools — Agent 访问 Wem 文档系统的工具
+//! Doc Tools — Block System 的文件系统接口（纯路径）
 //!
-//! doc_list:  列出文档（根目录或指定父文档下）
-//! doc_get:   读取文档内容（Markdown 格式）
-//! doc_search: 全文搜索文档
+//! doc_list:   列目录
+//! doc_get:    读文件
+//! doc_write:  写文件（创建或更新）
+//! doc_search: 全文搜索
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -15,32 +16,28 @@ pub struct DocList;
 
 #[derive(Deserialize)]
 struct DocListArgs {
-    parent_id: Option<String>,
+    path: Option<String>,
 }
 
 #[async_trait]
 impl Tool for DocList {
     fn name(&self) -> &str { "doc_list" }
-    fn description(&self) -> &str { "List documents in the Wem knowledge base" }
-    fn prompt(&self) -> &str {
-        "List documents in the Wem knowledge base.\n\
-         **When to use**: When you need to see what documents exist, browse the document tree, or find a document by name.\n\
-         **Tips**:\n\
-         - Without `parent_id`, lists root-level documents.\n\
-         - With `parent_id`, lists child documents under that document.\n\
-         - Returns document id, title, and icon for each document."
-    }
-
+    fn description(&self) -> &str { "List documents under a path" }
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "parent_id": {
+                "path": {
                     "type": "string",
-                    "description": "Parent document ID. Omit to list root-level documents."
+                    "description": "Directory path. Omit to list root-level documents."
                 }
             }
         })
+    }
+    fn prompt(&self) -> &str {
+        "List documents under a given path in the knowledge base.\n\
+         Omit `path` to list root-level documents.\n\
+         Returns each document's icon, title, and path."
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
@@ -53,30 +50,41 @@ impl Tool for DocList {
             Err(e) => return ToolResult::error(format!("Invalid arguments: {}", e)),
         };
 
-        let result = match args.parent_id {
-            Some(ref pid) => {
-                match crate::block_system::service::document::get_document_children(db, pid) {
-                    Ok(r) => r.children,
-                    Err(e) => return ToolResult::error(format!("Failed to list documents: {}", e)),
+        let docs = match args.path {
+            Some(ref p) => {
+                let clean = p.trim_start_matches('/');
+                if clean.is_empty() {
+                    crate::block_system::service::document::list_root_documents(db)
+                } else {
+                    crate::block_system::service::document::get_document_children(db, clean)
+                        .map(|r| r.children)
                 }
             }
-            None => {
-                match crate::block_system::service::document::list_root_documents(db) {
-                    Ok(docs) => docs,
-                    Err(e) => return ToolResult::error(format!("Failed to list root documents: {}", e)),
-                }
-            }
+            None => crate::block_system::service::document::list_root_documents(db),
         };
 
-        if result.is_empty() {
+        let docs = match docs {
+            Ok(d) => d,
+            Err(e) => return ToolResult::error(format!("Failed to list: {}", e)),
+        };
+
+        if docs.is_empty() {
             return ToolResult::ok("No documents found.");
         }
 
+        let prefix = args.path
+            .map(|p| p.trim_start_matches('/').to_string())
+            .unwrap_or_default();
         let mut lines = Vec::new();
-        for doc in &result {
+        for doc in &docs {
             let title = String::from_utf8_lossy(&doc.content);
             let icon = doc.properties.get("icon").map(|s| s.as_str()).unwrap_or("📄");
-            lines.push(format!("{} {} (id: {})", icon, title, doc.id));
+            let child_path = if prefix.is_empty() {
+                title.to_string()
+            } else {
+                format!("{}/{}", prefix, title)
+            };
+            lines.push(format!("{} {} → /{}", icon, title, child_path));
         }
         ToolResult::ok(lines.join("\n"))
     }
@@ -88,39 +96,28 @@ pub struct DocGet;
 
 #[derive(Deserialize)]
 struct DocGetArgs {
-    /// 文档 ID（如 "a1b2c3..."）或文档路径（如 "/笔记/Rust学习"）
-    document_id: Option<String>,
-    path: Option<String>,
+    path: String,
 }
 
 #[async_trait]
 impl Tool for DocGet {
     fn name(&self) -> &str { "doc_get" }
-    fn description(&self) -> &str { "Read a document's content as Markdown by ID or path" }
-    fn prompt(&self) -> &str {
-        "Read a document's content from the Wem knowledge base.\n\
-         **When to use**: When you need to read a document's content, understand its structure, or extract information from it.\n\
-         **Tips**:\n\
-         - Use `document_id` to read by ID (from `doc_list` or `doc_search` results).\n\
-         - Use `path` to read by document path (e.g. `\"/笔记/Rust学习\"`).\n\
-         - Paths start with `/` and use `/` as separator.\n\
-         - Returns the full document content in Markdown format."
-    }
-
+    fn description(&self) -> &str { "Read a document by path" }
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "document_id": {
-                    "type": "string",
-                    "description": "The document ID to read"
-                },
                 "path": {
                     "type": "string",
                     "description": "Document path, e.g. \"/笔记/Rust学习\""
                 }
-            }
+            },
+            "required": ["path"]
         })
+    }
+    fn prompt(&self) -> &str {
+        "Read a document's content by its path.\n\
+         Returns the full content in Markdown format."
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
@@ -133,15 +130,64 @@ impl Tool for DocGet {
             Err(e) => return ToolResult::error(format!("Invalid arguments: {}", e)),
         };
 
-        let id_or_path = match (&args.document_id, &args.path) {
-            (Some(id), _) => id.clone(),
-            (None, Some(path)) => path.clone(),
-            (None, None) => return ToolResult::error("Must provide either document_id or path"),
+        let clean = args.path.trim_start_matches('/');
+        match crate::block_system::service::document::read_doc_markdown(db, clean) {
+            Ok(content) => ToolResult::ok(content),
+            Err(e) => ToolResult::error(format!("Failed to read {}: {}", args.path, e)),
+        }
+    }
+}
+
+// ─── DocWrite ─────────────────────────────────────────────────
+
+pub struct DocWrite;
+
+#[derive(Deserialize)]
+struct DocWriteArgs {
+    path: String,
+    content: String,
+}
+
+#[async_trait]
+impl Tool for DocWrite {
+    fn name(&self) -> &str { "doc_write" }
+    fn description(&self) -> &str { "Write to a document by path (create or update)" }
+    fn input_schema(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Document path"
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Document content in Markdown"
+                }
+            },
+            "required": ["path", "content"]
+        })
+    }
+    fn prompt(&self) -> &str {
+        "Write content to a document by path.\n\
+         If the document exists, it will be updated. If not, it will be created.\n\
+         Parent directories are created automatically."
+    }
+
+    async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        let Some(db) = &ctx.db else {
+            return ToolResult::error("Database not available");
         };
 
-        match crate::block_system::service::document::read_doc_markdown(db, &id_or_path) {
-            Ok(content) => ToolResult::ok(content),
-            Err(e) => ToolResult::error(format!("Failed to read document: {}", e)),
+        let args: DocWriteArgs = match serde_json::from_value(args) {
+            Ok(a) => a,
+            Err(e) => return ToolResult::error(format!("Invalid arguments: {}", e)),
+        };
+
+        let clean = args.path.trim_start_matches('/');
+        match crate::block_system::service::document::write_doc_markdown(db, clean, &args.content) {
+            Ok(()) => ToolResult::ok(format!("Written to /{}", clean)),
+            Err(e) => ToolResult::error(format!("Failed to write {}: {}", args.path, e)),
         }
     }
 }
@@ -160,12 +206,9 @@ impl Tool for DocSearch {
     fn name(&self) -> &str { "doc_search" }
     fn description(&self) -> &str { "Search documents by keyword" }
     fn prompt(&self) -> &str {
-        "Search documents in the Wem knowledge base by keyword.\n\
-         **When to use**: When you need to find documents containing specific text or topics.\n\
-         **Tips**:\n\
-         - Supports Chinese and English keywords.\n\
-         - Returns matching documents with title, ID, and a snippet showing the match context.\n\
-         - Use `doc_get` with the returned ID to read the full document."
+        "Search documents in the knowledge base by keyword.\n\
+         Returns matching documents with path and snippet.\n\
+         Use `doc_get` with the path to read the full document."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -194,12 +237,12 @@ impl Tool for DocSearch {
         match crate::block_system::service::search::search(db, &args.query) {
             Ok(results) => {
                 if results.is_empty() {
-                    return ToolResult::ok(format!("No documents found matching \"{}\".", args.query));
+                    return ToolResult::ok(format!("No results for \"{}\".", args.query));
                 }
                 let mut lines = Vec::new();
                 for r in &results {
                     let icon = r.icon.as_deref().unwrap_or("📄");
-                    lines.push(format!("{} {} (id: {})", icon, r.title, r.id));
+                    lines.push(format!("{} {} → /{}", icon, r.title, r.title));
                     if !r.snippet.is_empty() {
                         lines.push(format!("  {}", r.snippet));
                     }
