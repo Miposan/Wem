@@ -1,95 +1,80 @@
-//! PetCat — 终端宠物猫（像素渲染方案）
+//! PetCat — 终端宠物猫（极简 ASCII）
 //!
-//! 顶部宠物栏：左侧像素猫 + 气泡，右侧仪表盘。
-//! 使用 ratatui-image 自动选择最佳图形协议（Sixel/Kitty/iTerm2/Halfblock）。
+//! 顶部宠物栏：左侧猫咪（耳朵 + 胡须脸 + 小身体）+ 常驻气泡，右侧仪表盘。
+//! 气泡随状态变化：idle 闲聊、thinking/responding 显示 spinner + 状态词。
+//! 表情通过眼睛字符驱动，有眨眼和尾巴动画。
 
-pub mod pixel;
 pub mod sprite;
 mod state;
 
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Constraint, Layout, Rect},
     style::{Color, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
-use ratatui_image::{Image, Resize};
 
 use crate::cli::app::{App, AppPhase};
+use sprite::{CatColorMap, PetMood};
 
 pub use state::PetState;
 
-const PET_BAR_HEIGHT: u16 = 7;
-const CAT_AREA_W: u16 = 10;
-const CAT_AREA_H: u16 = 6;
+const PET_BAR_HEIGHT: u16 = 5;
+const CAT_W: u16 = 12;
+const CONTENT_H: u16 = 4;
+
+// 气泡区最大宽度（含边框 ╭──╮），仪表盘区起始位置固定
+const BUBBLE_MAX_W: u16 = 21;
+
+// ─── 渲染 ──────────────────────────────────────────────────
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let mood = app.pet.current_mood(&app.phase);
-    let params = sprite::animated_params(mood, app.tick_frame);
-
-    let mut buf = pixel::PixelBuffer::new(sprite::SPRITE_W, sprite::SPRITE_H);
-    sprite::draw_cat(&mut buf, &params);
-    app.pet.color_map().apply(&mut buf);
-    let dyn_img = buf.to_dynamic_image();
+    let cat_lines = build_cat(mood, app.tick_frame, app.pet.color_map());
 
     let cat_rect = Rect {
         x: area.x,
         y: area.y,
-        width: CAT_AREA_W.min(area.width),
-        height: CAT_AREA_H.min(area.height),
+        width: CAT_W.min(area.width),
+        height: cat_lines.len() as u16,
     };
+    f.render_widget(Paragraph::new(cat_lines), cat_rect);
 
-    if let Ok(protocol) = app.picker.new_protocol(dyn_img, cat_rect, Resize::Fit(None)) {
-        f.render_widget(Image::new(&protocol), cat_rect);
-    }
+    // ── 右侧区域：气泡区（固定宽） | 仪表盘区（自适应） ──
+    let right_rect = Rect {
+        x: area.x + CAT_W + 1,
+        y: area.y,
+        width: area.width.saturating_sub(CAT_W + 1),
+        height: CONTENT_H,
+    };
+    let [bubble_area, dash_area] = Layout::horizontal([
+        Constraint::Max(BUBBLE_MAX_W),
+        Constraint::Min(0),
+    ]).spacing(2).areas(right_rect);
 
-    // ── 气泡 + 仪表盘（文本渲染）──
-    let bubble = app.pet.bubble_text(&app.phase, app.tick_frame);
-    let right_lines = build_dashboard(app);
+    // 气泡
+    let bubble = bubble_text(app);
+    let border = Style::default().fg(Color::Cyan);
+    let dash = "─".repeat(bubble.len());
+    let bubble_lines = vec![
+        Line::from(Span::styled(format!("╭{}╮", dash), border)),
+        Line::from(vec![
+            Span::styled("│", border),
+            Span::styled(bubble, border),
+            Span::styled("│", border),
+        ]),
+        Line::from(Span::styled(format!("╰{}╯", dash), border)),
+        Line::raw(""),
+    ];
+    f.render_widget(Paragraph::new(bubble_lines), bubble_area);
 
-    let text_x = area.x + CAT_AREA_W + 1;
-    let text_w = area.width.saturating_sub(CAT_AREA_W + 1);
-
-    let mut text_lines: Vec<Line<'static>> = Vec::new();
-
-    for row in 0..CAT_AREA_H as usize {
-        let mut spans: Vec<Span<'static>> = Vec::new();
-
-        match row {
-            0 if bubble.is_some() => {
-                let t = bubble.as_ref().unwrap();
-                spans.push(Span::styled(
-                    format!("╭{}╮", "─".repeat(t.len())),
-                    Style::default().fg(Color::Cyan),
-                ));
-            }
-            1 if bubble.is_some() => {
-                let t = bubble.as_ref().unwrap();
-                spans.push(Span::styled("│", Style::default().fg(Color::Cyan)));
-                spans.push(Span::styled(t.clone(), Style::default().fg(Color::Cyan)));
-                spans.push(Span::styled("│", Style::default().fg(Color::Cyan)));
-            }
-            2 if bubble.is_some() => {
-                let t = bubble.as_ref().unwrap();
-                spans.push(Span::styled(
-                    format!("╰{}╯", "─".repeat(t.len())),
-                    Style::default().fg(Color::Cyan),
-                ));
-            }
-            _ => {}
-        }
-
-        if row < right_lines.len() {
-            if !spans.is_empty() { spans.push(Span::raw("  ")); }
-            spans.extend(right_lines[row].iter().cloned());
-        }
-
-        text_lines.push(Line::from(spans));
-    }
-
-    let text_area = Rect { x: text_x, y: area.y, width: text_w, height: CAT_AREA_H };
-    f.render_widget(Paragraph::new(text_lines), text_area);
+    // 仪表盘
+    let dash_lines: Vec<Line<'static>> = build_dashboard(app)
+        .into_iter()
+        .map(Line::from)
+        .collect();
+    f.render_widget(Paragraph::new(dash_lines), dash_area);
 
     // 分隔线
     let sep = Line::from(Span::styled(
@@ -98,12 +83,121 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     ));
     let sep_area = Rect {
         x: area.x,
-        y: area.y + CAT_AREA_H,
+        y: area.y + CONTENT_H,
         width: area.width,
         height: 1,
     };
     f.render_widget(Paragraph::new(sep), sep_area);
 }
+
+// ─── 气泡文字 ──────────────────────────────────────────────
+
+fn spinner(frame: u32) -> &'static str {
+    const FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    FRAMES[frame as usize % FRAMES.len()]
+}
+
+fn bubble_text(app: &App) -> String {
+    // 互动优先（被摸、喂食、惊吓）
+    if let Some(text) = app.pet.activity_text() {
+        return text.to_string();
+    }
+
+    // 睡眠
+    if app.pet.current_mood(&app.phase) == PetMood::Sleepy {
+        return " zzz... ".into();
+    }
+
+    // 按阶段生成状态文本
+    match &app.phase {
+        AppPhase::Idle => {
+            let phrases = [" meow~ ", " ... ", " grooming~ "];
+            let idx = (app.tick_frame / 120) as usize % phrases.len();
+            phrases[idx].to_string()
+        }
+        AppPhase::Thinking => format!(" {} hmm... ", spinner(app.tick_frame)),
+        AppPhase::Streaming => format!(" {} responding... ", spinner(app.tick_frame)),
+        AppPhase::ExecutingTools => format!(" {} tools... ", spinner(app.tick_frame)),
+        AppPhase::WaitingPermission => " meow? ".into(),
+    }
+}
+
+// ─── 猫咪字符画 ────────────────────────────────────────────
+//
+//     /\_/\
+//  = ( o.o ) =
+//     / | \   ~
+//    (_/ \_)
+
+fn build_cat(mood: PetMood, tick: u32, colors: &CatColorMap) -> Vec<Line<'static>> {
+    let body = Style::default().fg(Color::Rgb(colors.primary.0, colors.primary.1, colors.primary.2));
+    let eye = Style::default().fg(Color::Rgb(100, 220, 120));
+    let whisker = Style::default().fg(Color::Rgb(colors.secondary.0, colors.secondary.1, colors.secondary.2));
+
+    let (le, re) = eyes(mood, tick);
+    let extra = mood_extra(mood, tick);
+    let tail = tail_pos(tick);
+
+    vec![
+        Line::from(vec![
+            Span::styled("   /\\_/\\", body),
+        ]),
+        Line::from(vec![
+            Span::styled("= ( ", whisker),
+            Span::styled(le, eye),
+            Span::styled(".", body),
+            Span::styled(re, eye),
+            Span::styled(" ) =", whisker),
+            Span::raw(extra),
+        ]),
+        Line::from(vec![
+            Span::styled("   / | \\ ", body),
+            Span::styled(tail, body),
+        ]),
+        Line::from(vec![
+            Span::styled("  (_/ \\_)", body),
+        ]),
+    ]
+}
+
+fn eyes(mood: PetMood, tick: u32) -> (String, String) {
+    match mood {
+        PetMood::Idle => {
+            if tick % 20 < 17 { ("o".into(), "o".into()) }
+            else { ("-".into(), "-".into()) }
+        }
+        PetMood::Happy => ("^".into(), "^".into()),
+        PetMood::Curious => ("O".into(), "O".into()),
+        PetMood::Focused => {
+            if tick % 16 < 12 { ("-".into(), "-".into()) }
+            else { ("o".into(), "o".into()) }
+        }
+        PetMood::Alert => ("O".into(), "O".into()),
+        PetMood::Scared => (">".into(), "<".into()),
+        PetMood::Sleepy => ("-".into(), "-".into()),
+    }
+}
+
+fn tail_pos(tick: u32) -> String {
+    match tick % 8 {
+        0..=1 => " ~".into(),
+        2..=3 => "~".into(),
+        4..=5 => "  ~".into(),
+        _ => " ~".into(),
+    }
+}
+
+fn mood_extra(mood: PetMood, tick: u32) -> String {
+    match mood {
+        PetMood::Sleepy => {
+            if tick % 30 < 15 { " zzz".into() } else { "  z".into() }
+        }
+        PetMood::Alert => " !".into(),
+        _ => String::new(),
+    }
+}
+
+// ─── 仪表盘（无 status 行，状态由气泡承担）──────────────────
 
 fn build_dashboard(app: &App) -> Vec<Vec<Span<'static>>> {
     let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
@@ -111,30 +205,6 @@ fn build_dashboard(app: &App) -> Vec<Vec<Span<'static>>> {
     rows.push(vec![
         Span::styled(" model ", Style::default().fg(Color::White).bg(Color::DarkGray)),
         Span::styled(format!(" {} ", app.model), Style::default().fg(Color::Cyan)),
-    ]);
-
-    let (phase_text, phase_color) = match &app.phase {
-        AppPhase::Idle => ("idle".into(), Color::DarkGray),
-        AppPhase::Thinking => {
-            let s = crate::cli::app::spinner_char(app.tick_frame);
-            (format!("{} thinking", s), Color::Yellow)
-        }
-        AppPhase::Streaming => {
-            let s = crate::cli::app::spinner_char(app.tick_frame);
-            (format!("{} responding", s), Color::Green)
-        }
-        AppPhase::ExecutingTools => {
-            let s = crate::cli::app::spinner_char(app.tick_frame);
-            (format!("{} tools", s), Color::Cyan)
-        }
-        AppPhase::WaitingPermission => {
-            let s = crate::cli::app::spinner_char(app.tick_frame);
-            (format!("{} awaiting", s), Color::Red)
-        }
-    };
-    rows.push(vec![
-        Span::styled(" status ", Style::default().fg(Color::White).bg(Color::DarkGray)),
-        Span::styled(format!(" {} ", phase_text), Style::default().fg(phase_color)),
     ]);
 
     if app.total_input_tokens > 0 || app.total_output_tokens > 0 {

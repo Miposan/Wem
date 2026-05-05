@@ -88,7 +88,6 @@ export function WemEditor({
 }: WemEditorProps) {
   const [tree, setTreeState] = useState<BlockNode[]>([])
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(new Set())
-  const [, setSelection] = useState<EditorSelection | null>(null)
   const [selectedBlockIds, setSelectedBlockIds] = useState<Set<string>>(new Set())
   const [contextMenuState, setContextMenuState] = useState<BlockContextMenuState>({
     visible: false,
@@ -126,7 +125,6 @@ export function WemEditor({
     (newSelection: EditorSelection | null) => {
       crossBlockSelectionRef.current = newSelection !== null
       selectionRef.current = newSelection
-      setSelection(newSelection)
       const ids = getSelectedBlockIdsSet(treeRef.current, newSelection)
       setSelectedBlockIds(ids)
 
@@ -311,7 +309,7 @@ export function WemEditor({
 
     setTreeAsync((prev) => {
       let tree = prev
-      for (const [_, event] of updates) {
+      for (const event of updates.values()) {
         tree = updateBlockInTree(tree, event.id, {
           content: event.content,
           block_type: event.block_type,
@@ -324,7 +322,7 @@ export function WemEditor({
     })
 
     // DOM sync：正在编辑的块不覆盖，避免 SSE 回声重置光标
-    for (const [_, event] of updates) {
+    for (const event of updates.values()) {
       const el = findEditable(event.id)
       if (!el || document.activeElement !== el) {
         syncBlockContent(event.id, event.content)
@@ -897,38 +895,38 @@ export function WemEditor({
     <SlashMenuProvider>
       <EditorSettingsProvider value={editorSettings}>
         <HeadingNumberingProvider map={headingNumberMap}>
-        <div
-          className="wem-editor-root"
-          onClick={handleEditorClick}
-          onKeyDown={handleEditorKeyDown}
-          onPaste={handleEditorPaste}
-          onDrop={handleEditorDrop}
-          onFocusCapture={handleEditorFocusIn}
-          {...selectionHandlers}
-        >
-          <BlockTreeRenderer
-            blocks={tree}
-            readonly={readonly}
-            placeholder={placeholder}
-            collapsedIds={collapsedIds}
-            selectedBlockIds={selectedBlockIds}
-            dragState={dragState}
-            dragHandlers={dragHandlers}
-            onToggleCollapse={handleToggleCollapse}
-            onContentChange={handleContentChange}
-            onAction={handleAction}
-            onBlockContextMenu={handleBlockContextMenu}
-          />
-          <BlockContextMenu
-            state={contextMenuState}
-            onClose={handleContextMenuClose}
-            onAction={handleContextAction}
-          />
-        </div>
-        <SlashCommandMenu onSelect={handleSlashSelect} />
-        <InlineToolbar onContentChange={handleContentChange} />
-        <MathEditPopup onContentChange={handleContentChange} />
-      </HeadingNumberingProvider>
+          <div
+            className="wem-editor-root"
+            onClick={handleEditorClick}
+            onKeyDown={handleEditorKeyDown}
+            onPaste={handleEditorPaste}
+            onDrop={handleEditorDrop}
+            onFocusCapture={handleEditorFocusIn}
+            {...selectionHandlers}
+          >
+            <BlockTreeRenderer
+              blocks={tree}
+              readonly={readonly}
+              placeholder={placeholder}
+              collapsedIds={collapsedIds}
+              selectedBlockIds={selectedBlockIds}
+              dragState={dragState}
+              dragHandlers={dragHandlers}
+              onToggleCollapse={handleToggleCollapse}
+              onContentChange={handleContentChange}
+              onAction={handleAction}
+              onBlockContextMenu={handleBlockContextMenu}
+            />
+            <BlockContextMenu
+              state={contextMenuState}
+              onClose={handleContextMenuClose}
+              onAction={handleContextAction}
+            />
+          </div>
+          <SlashCommandMenu onSelect={handleSlashSelect} />
+          <InlineToolbar onContentChange={handleContentChange} />
+          <MathEditPopup onContentChange={handleContentChange} />
+        </HeadingNumberingProvider>
       </EditorSettingsProvider>
     </SlashMenuProvider>
   )

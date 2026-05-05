@@ -83,6 +83,5 @@ pulldown-cmark = "0.11"
 eventsource-stream = "0.2.3"
 regex = "1.12.3"
 
-# PNG 精灵解码 + ratatui 图像渲染（Sixel/Kitty/iTerm2/Halfblock）
+# PNG 解码（预留）
 image = "0.25"
-ratatui-image = { version = "10", default-features = false, features = ["crossterm", "image-defaults"] }

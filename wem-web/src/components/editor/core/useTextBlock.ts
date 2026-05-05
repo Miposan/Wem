@@ -9,7 +9,7 @@ import { isMultiBlockMarkdown } from './smartPaste'
 
 /** 空块按 Enter/Backspace 应转为 paragraph 而非删除的类型 */
 function shouldConvertWhenEmpty(blockType: string): boolean {
-  return blockType === 'heading' || blockType === 'blockquote'
+  return blockType === 'heading' || blockType === 'blockquote' || blockType === 'callout'
 }
 
 /** 判断光标是否在 contentEditable 的第一行 */
@@ -146,7 +146,8 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
     }
   }, [])
 
-  const handleInput = useCallback(() => {
+  const handleInput = useCallback((e: React.FormEvent<HTMLElement>) => {
+    if ((e.nativeEvent as InputEvent).isComposing) return
     if (isComposing.current) return
     if (skipInput.current) { skipInput.current = false; return }
     const el = ref.current

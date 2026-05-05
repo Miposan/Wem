@@ -11,7 +11,6 @@ use crate::agent::runtime::AgentRuntime;
 use crate::agent::session::{AgentEvent, SessionConfig};
 use crate::cli::ui::pet::PetState;
 use crate::cli::ui::pet::sprite::CatColorMap;
-use ratatui_image::picker::Picker;
 
 // ─── 对话条目 ──────────────────────────────────────────────
 
@@ -95,7 +94,6 @@ pub struct App {
     pub running: bool,
     pub pending_message: Option<String>,
     pub pet: PetState,
-    pub picker: Picker,
 }
 
 impl App {
@@ -104,8 +102,6 @@ impl App {
         session_cfg.model = model.clone();
         session_cfg.working_dir = std::env::current_dir().unwrap_or_else(|_| ".".into());
         let session_id = runtime.create_session(session_cfg);
-
-        let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
 
         Self {
             model,
@@ -127,7 +123,6 @@ impl App {
             running: true,
             pending_message: None,
             pet: PetState::new(),
-            picker,
         }
     }
 

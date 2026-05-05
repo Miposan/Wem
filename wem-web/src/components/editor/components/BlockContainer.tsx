@@ -13,6 +13,7 @@ import { ImageBlock } from '../blocks/ImageBlock'
 import { VideoBlock } from '../blocks/VideoBlock'
 import { EmbedBlock } from '../blocks/EmbedBlock'
 import { AudioBlock } from '../blocks/AudioBlock'
+import { CalloutBlock } from '../blocks/CalloutBlock'
 import { getHeadingLevel } from '../core/BlockOperations'
 import { UnknownBlock } from '../blocks/UnknownBlock'
 import { ChevronRight, GripVertical, List, ListOrdered, Plus } from 'lucide-react'
@@ -57,7 +58,7 @@ function BlockContentRouter({ block, ...props }: ContentRouterProps) {
     case 'audio':
       return <AudioBlock block={block} readonly={props.readonly} />
     case 'callout':
-    case 'attributeView':
+      return <CalloutBlock block={block} {...props} />
     case 'widget':
     case 'document':
     default:
@@ -76,6 +77,8 @@ function DropIndicator({ position }: { position: 'before' | 'after' }) {
 
 interface BlockContainerProps extends BlockRendererProps {
   block: BlockNode
+  /** 嵌套深度：listItem 在 list 中的层级，0-based */
+  listItemDepth?: number
 }
 
 /** 判断一个块是否可折叠（heading 且有子块） */
@@ -113,6 +116,7 @@ const BlockContainer = memo(function BlockContainer({
   dragHandlers,
   onToggleCollapse,
   onBlockContextMenu,
+  listItemDepth,
   ...props
 }: BlockContainerProps) {
   const { selectedBlockIds } = props
@@ -122,6 +126,11 @@ const BlockContainer = memo(function BlockContainer({
   const isDragging = dragState.draggingBlockId === block.id
   const isDropTarget = dragState.dropTarget?.blockId === block.id
   const nonText = isNonTextBlock(block)
+  const childListDepth = block.block_type.type === 'list'
+    ? 0
+    : block.block_type.type === 'listItem'
+      ? (listItemDepth ?? 0) + 1
+      : undefined
   const className = [
     'wem-block-container',
     `wem-block-type-${block.block_type.type}`,
@@ -160,6 +169,7 @@ const BlockContainer = memo(function BlockContainer({
       data-block-type={block.block_type.type}
       data-heading-level={getHeadingLevel(block.block_type) ?? undefined}
       data-list-ordered={getListOrdered(block)}
+      data-list-depth={block.block_type.type === 'listItem' ? listItemDepth ?? 0 : undefined}
       onDragOver={(e) => dragHandlers.onDragOver(e, block.id)}
       onDragLeave={(e) => dragHandlers.onDragLeave(e, block.id)}
       onDrop={(e) => dragHandlers.onDrop(e, block.id)}
@@ -246,26 +256,30 @@ const BlockContainer = memo(function BlockContainer({
         <DropIndicator position="after" />
       )}
 
-      {/* 子块（折叠时隐藏） */}
-      {block.children.length > 0 && !collapsed && (
-        <div className="wem-block-children">
-          {block.children.map((child) => (
-            <BlockContainer
-              key={child.id}
-              block={child}
-              collapsedIds={collapsedIds}
-              dragState={dragState}
-              dragHandlers={dragHandlers}
-              onToggleCollapse={onToggleCollapse}
-              {...props}
-            />
-          ))}
+      {/* 子块（折叠时动画收缩） */}
+      {block.children.length > 0 && (
+        <div className="wem-block-children-wrapper">
+          <div className="wem-block-children">
+            {block.children.map((child) => (
+              <BlockContainer
+                key={child.id}
+                block={child}
+                listItemDepth={childListDepth}
+                collapsedIds={collapsedIds}
+                dragState={dragState}
+                dragHandlers={dragHandlers}
+                onToggleCollapse={onToggleCollapse}
+                {...props}
+              />
+            ))}
+          </div>
         </div>
       )}
     </div>
   )
 }, (prev, next) => {
   if (prev.block !== next.block) return false
+  if (prev.listItemDepth !== next.listItemDepth) return false
   if (prev.readonly !== next.readonly) return false
   if (prev.placeholder !== next.placeholder) return false
   if (!setsEqual(prev.collapsedIds, next.collapsedIds)) return false

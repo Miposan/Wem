@@ -197,7 +197,7 @@ export async function executeSplit(ctx: CommandContext): Promise<void> {
             content: '',
             editor_id: ctx.editorId,
           }).then(async (p) => {
-            await moveBlock(p.id, { before_id: targetId, editor_id: ctx.editorId ?? '' })
+            await moveBlock(p.id, { before_id: targetId, editor_id: ctx.editorId })
             return p
           })
 
@@ -311,6 +311,12 @@ export async function executeMerge(ctx: CommandContext, params: MergeParams): Pr
   const prev = findPrevBlock(tree, params.blockId)
   if (!prev) return
 
+  // 前一块是非文本类型时不可合并（代码块、表格、图片等）
+  if (!isTextMergeable(prev.block_type.type)) {
+    focusBlockEnd(prev.id)
+    return
+  }
+
   const mergePoint = (prev.content ?? '').length
   const mergedContent = (prev.content ?? '') + (block.content ?? '')
 
@@ -356,6 +362,12 @@ export async function executeMergeNext(ctx: CommandContext, params: MergeParams)
 
   const next = findNextBlock(tree, params.blockId)
   if (!next) return
+
+  // 下一块有子块时不可合并 — 否则子块会被静默删除
+  if (next.children.length > 0) return
+
+  // 下一块是非文本类型时不可合并（代码块、表格、图片等）
+  if (!isTextMergeable(next.block_type.type)) return
 
   const mergedContent = (block.content ?? '') + (next.content ?? '')
   const mergePoint = (block.content ?? '').length
@@ -595,7 +607,8 @@ export async function executeMove(ctx: CommandContext, params: MoveParams): Prom
   focusBlock(blockId)
 
   // 构建 moveBlock API 请求参数
-  const moveReq: Record<string, string> = { editor_id: ctx.editorId ?? '' }
+  const moveReq: { before_id?: string; after_id?: string; editor_id?: string } = {}
+  if (ctx.editorId) moveReq.editor_id = ctx.editorId
   if (target.position === 'before') {
     moveReq.before_id = target.blockId
   } else {
@@ -641,7 +654,8 @@ export async function executeMoveHeadingTree(
   focusBlock(blockId)
 
   // 构建 moveTree API 请求参数
-  const moveReq: Record<string, string> = { editor_id: ctx.editorId ?? '' }
+  const moveReq: { before_id?: string; after_id?: string; editor_id?: string } = {}
+  if (ctx.editorId) moveReq.editor_id = ctx.editorId
   if (target.position === 'before') {
     moveReq.before_id = target.blockId
   } else {
@@ -728,7 +742,7 @@ export async function executeIndentListItem(
 
     await moveBlock(blockId, {
       target_parent_id: targetListId,
-      editor_id: ctx.editorId ?? '',
+      editor_id: ctx.editorId,
     })
 
     await ctx.refetchDocument()
@@ -760,7 +774,7 @@ export async function executeOutdentListItem(
     if (parentItem) {
       await moveBlock(blockId, {
         after_id: parentItem.id,
-        editor_id: ctx.editorId ?? '',
+        editor_id: ctx.editorId,
       })
     } else {
       await executeExitList(ctx, blockId)
@@ -876,6 +890,10 @@ export async function executeDeleteRange(
   const { blockIds } = params
   if (blockIds.length === 0) return
 
+  // 防止删除全部块 — 至少保留一个
+  const flatBefore = flattenTree(ctx.getTree())
+  if (blockIds.length >= flatBefore.length) return
+
   // 记录删除范围之前的块
   const flatBefore = flattenTree(ctx.getTree())
   const firstDeletedIdx = flatBefore.findIndex((b) => b.id === blockIds[0])
@@ -925,7 +943,16 @@ export async function executeAddBlockAfter(
   requestAnimationFrame(() => focusBlock(created.id))
 }
 
-/** 查找 ListItem 所属的 List 父容器（在 children 中搜索 targetId，返回其 list 类型父节点） */
+// ─── 合并安全检查 ───
+
+/** 可以通过 Backspace/Delete 合并内容的块类型 */
+const TEXT_MERGEABLE = new Set(['paragraph', 'heading', 'blockquote', 'listItem', 'callout'])
+
+function isTextMergeable(blockType: string): boolean {
+  return TEXT_MERGEABLE.has(blockType)
+}
+
+// ─── 树遍历辅助 ───
 function findParentList(tree: BlockNode[], listItemBlockId: string): BlockNode | null {
   for (const node of tree) {
     const found = findListParentOfChild(node, listItemBlockId)

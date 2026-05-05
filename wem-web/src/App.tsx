@@ -12,8 +12,36 @@ import { TabBar } from '@/components/layout'
 
 function AppInner() {
   const [tocItems, setTocItems] = useState<TocItem[]>([])
+  const [activeHeadingId, setActiveHeadingId] = useState<string | undefined>()
   const { activeTabId, openTab, switchTab } = useTabStore()
   const { getSlotPanels } = useLayoutStore()
+
+  // 滚动时追踪当前可见标题
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.5) {
+            const id = (entry.target as HTMLElement).dataset.blockId
+            if (id) setActiveHeadingId(id)
+          }
+        }
+      },
+      { rootMargin: '-10% 0px -80% 0px', threshold: 0.5 },
+    )
+
+    // 延迟一帧确保 DOM 已渲染
+    const raf = requestAnimationFrame(() => {
+      document.querySelectorAll('[data-block-type="heading"]').forEach((el) => {
+        observer.observe(el)
+      })
+    })
+
+    return () => {
+      cancelAnimationFrame(raf)
+      observer.disconnect()
+    }
+  }, [tocItems, activeTabId])
 
   const handleTocHeadingClick = useCallback((blockId: string) => {
     const el = document.querySelector(`[data-block-id="${blockId}"]`)
@@ -38,6 +66,7 @@ function AppInner() {
 
   const contentProps = {
     tocItems,
+    activeHeadingId,
     activeDocId: activeTabId,
     setActiveDocId: useCallback((id: string | null) => {
       if (id) switchTab(id)

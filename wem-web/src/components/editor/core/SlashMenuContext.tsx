@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useMemo, useRef, type ReactNode } from 'react'
-import { makeParagraphType, makeHeadingType, makeListType, makeCodeBlockType, makeMathBlockType, makeBlockquoteType, makeThematicBreakType, makeTableType } from '@/types/api'
+import { makeParagraphType, makeHeadingType, makeListType, makeCodeBlockType, makeMathBlockType, makeBlockquoteType, makeThematicBreakType, makeTableType, makeCalloutType } from '@/types/api'
 import type { BlockType } from '@/types/api'
 
 export interface SlashMenuItem {
@@ -17,6 +17,7 @@ export const SLASH_ITEMS: SlashMenuItem[] = [
   { label: '无序列表', description: '项目符号列表', blockType: makeListType(false), icon: '•' },
   { label: '有序列表', description: '编号列表', blockType: makeListType(true), icon: '1.' },
   { label: '引用', description: '引用块', blockType: makeBlockquoteType(), icon: '❝' },
+  { label: '提示框', description: '高亮提示', blockType: makeCalloutType(), icon: '💡' },
   { label: '代码块', description: '代码片段', blockType: makeCodeBlockType(''), icon: '</>' },
   { label: '公式', description: '数学公式', blockType: makeMathBlockType(), icon: 'fx' },
   { label: '表格', description: 'Markdown 表格', blockType: makeTableType(), icon: '⊞' },

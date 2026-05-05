@@ -79,8 +79,6 @@ export interface SSECallbacks {
 
 // ─── Hook ───
 
-const SSE_BASE = API_BASE_URL
-
 /**
  * 订阅指定文档的 SSE 事件流
  *
@@ -97,7 +95,7 @@ export function useDocumentSSE(
   useEffect(() => {
     if (!documentId) return
 
-    const url = `${SSE_BASE}/documents/${documentId}/events`
+    const url = `${API_BASE_URL}/documents/${documentId}/events`
     const es = new EventSource(url)
 
     console.log(`[SSE] 连接: ${url}`)

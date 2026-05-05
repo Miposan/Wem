@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, memo } from 'react'
+import { useEffect, useState, useCallback, useRef, memo } from 'react'
 import { ChevronRight, Plus, X } from 'lucide-react'
 import { listDocuments, createDocument, deleteDocument, getDocumentChildren } from '@/api/client'
 import { useTabStore } from '@/stores/tabStore'
@@ -194,6 +194,8 @@ export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
   const [loading, setLoading] = useState(true)
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
   const { openTab } = useTabStore()
+  const treeRef = useRef(tree)
+  treeRef.current = tree
 
   // 加载根文档
   useEffect(() => {
@@ -216,13 +218,13 @@ export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
   // 展开/折叠切换
   const handleToggle = useCallback(
     (docId: string) => {
+      const node = findNode(treeRef.current, docId)
       setExpandedIds((prev) => {
         const next = new Set(prev)
         if (next.has(docId)) {
           next.delete(docId)
         } else {
           next.add(docId)
-          const node = findNode(tree, docId)
           if (node && !node.loaded) {
             getDocumentChildren(docId)
               .then((res) => {
@@ -235,7 +237,7 @@ export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
         return next
       })
     },
-    [tree],
+    [],
   )
 
   /** 打开文档 → 同时激活标签页 + 通知父组件 */
@@ -271,14 +273,14 @@ export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
         await deleteDocument(docId)
         setTree((prev) => removeNode(prev, docId))
         if (activeId === docId) {
-          const remaining = collectAllIds(tree).filter((id) => id !== docId)
+          const remaining = collectAllIds(treeRef.current).filter((id) => id !== docId)
           onActiveChange(remaining.length > 0 ? remaining[0] : null)
         }
       } catch (err) {
         console.error('删除文档失败:', err)
       }
     },
-    [activeId, onActiveChange, tree],
+    [activeId, onActiveChange],
   )
 
   return (

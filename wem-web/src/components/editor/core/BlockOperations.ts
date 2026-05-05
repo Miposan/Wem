@@ -329,4 +329,3 @@ export function moveHeadingTreeInTree(
   return insertAfter(newTree, target.blockId, block)
 }
 
-

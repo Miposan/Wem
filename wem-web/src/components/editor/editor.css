@@ -101,6 +101,7 @@
   position: relative;
   margin: 2px 0;
   border-radius: var(--wem-editor-radius);
+  transition: margin 0.2s ease, opacity 0.15s ease;
 }
 
 /* 标题块更大的块间间距 */
@@ -231,6 +232,36 @@
   font-size: inherit;
 }
 
+/* ─── 提示框（Callout） ─── */
+
+.wem-callout {
+  display: flex;
+  gap: 8px;
+  margin: 4px 0;
+  padding: 8px 12px;
+  border-left: 3px solid color-mix(in oklab, var(--wem-editor-accent) 60%, transparent);
+  border-radius: var(--wem-editor-radius);
+  background: color-mix(in oklab, var(--wem-editor-accent) 6%, transparent);
+}
+
+.wem-callout-icon {
+  flex-shrink: 0;
+  font-size: 1.1em;
+  line-height: 1.6;
+  user-select: none;
+}
+
+.wem-callout-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.wem-callout-body:empty::before {
+  content: attr(data-placeholder);
+  color: color-mix(in oklab, var(--wem-editor-muted) 70%, transparent);
+  pointer-events: none;
+}
+
 /* ─── 代码块 — Notion 风格更轻 ─── */
 
 .wem-codeblock {
@@ -339,7 +370,7 @@
   display: none;
 }
 
-.wem-block-container[data-block-type="list"] > .wem-block-children {
+.wem-block-container[data-block-type="list"] > .wem-block-children-wrapper > .wem-block-children {
   padding-left: 0;
 }
 
@@ -349,12 +380,12 @@
   padding: 1px 0 1px 1.65em;
 }
 
-/* 列表引导线 — 极淡 */
-.wem-block-container[data-block-type="listItem"] > .wem-block-children {
+/* 列表引导线 — 所有嵌套层级 */
+.wem-block-container[data-block-type="listItem"] > .wem-block-children-wrapper > .wem-block-children {
   position: relative;
 }
 
-.wem-block-container[data-block-type="listItem"] > .wem-block-children::before {
+.wem-block-container[data-block-type="listItem"] > .wem-block-children-wrapper > .wem-block-children::before {
   content: '';
   position: absolute;
   left: 0.5em;
@@ -365,26 +396,37 @@
   transition: background-color 0.15s ease;
 }
 
-.wem-block-container[data-block-type="listItem"]:hover > .wem-block-children::before {
+.wem-block-container[data-block-type="listItem"]:hover > .wem-block-children-wrapper > .wem-block-children::before {
   background: color-mix(in oklab, var(--wem-editor-muted) 40%, transparent);
 }
 
-.wem-block-container[data-block-type="list"][data-list-ordered="false"] > .wem-block-children > .wem-block-container > .wem-block-content .wem-list-item::before {
+/* ── 无序列表子弹 — 所有层级统一 ── */
+
+.wem-block-container[data-block-type="list"][data-list-ordered="false"] .wem-list-item::before {
   content: '•';
   position: absolute;
   left: 0.4em;
   color: var(--wem-editor-muted);
 }
 
+/* ── 有序列表编号 — 支持所有嵌套层级 ── */
+
 .wem-block-container[data-block-type="list"][data-list-ordered="true"] {
   counter-reset: wem-list-item;
 }
 
-.wem-block-container[data-block-type="list"][data-list-ordered="true"] > .wem-block-children > .wem-block-container {
+/* 每个嵌套层级重置计数器 */
+.wem-block-container[data-block-type="list"][data-list-ordered="true"] [data-block-type="listItem"] > .wem-block-children-wrapper > .wem-block-children {
+  counter-reset: wem-list-item;
+}
+
+/* 所有层级的 listItem 都递增计数器 */
+.wem-block-container[data-block-type="list"][data-list-ordered="true"] .wem-block-container[data-block-type="listItem"] {
   counter-increment: wem-list-item;
 }
 
-.wem-block-container[data-block-type="list"][data-list-ordered="true"] > .wem-block-children > .wem-block-container > .wem-block-content .wem-list-item::before {
+/* 所有层级的 listItem 都显示编号 */
+.wem-block-container[data-block-type="list"][data-list-ordered="true"] .wem-list-item::before {
   content: counter(wem-list-item) '.';
   position: absolute;
   left: 0;
@@ -477,15 +519,29 @@
 
 /* ─── 子块容器 ─── */
 
+.wem-block-children-wrapper {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 0.25s ease;
+}
+
+.wem-block-collapsed > .wem-block-children-wrapper {
+  grid-template-rows: 0fr;
+}
+
+.wem-block-children-wrapper > .wem-block-children {
+  overflow: hidden;
+}
+
 .wem-block-children {
   padding-left: 24px;
 }
 
-.wem-block-container[data-block-type="heading"] > .wem-block-children {
+.wem-block-container[data-block-type="heading"] > .wem-block-children-wrapper > .wem-block-children {
   padding-left: 0;
 }
 
-.wem-block-container[data-block-type="listItem"] > .wem-block-children {
+.wem-block-container[data-block-type="listItem"] > .wem-block-children-wrapper > .wem-block-children {
   padding-left: 1.65em;
 }
 
@@ -782,6 +838,7 @@
 
 .wem-block-dragging {
   opacity: 0.35;
+  transition: opacity 0.15s ease;
 }
 
 .wem-drop-indicator {
@@ -799,6 +856,7 @@
   height: 2px;
   border-radius: 999px;
   background: var(--wem-editor-accent);
+  transition: opacity 0.15s ease;
 }
 
 .wem-drop-indicator::after {
@@ -809,6 +867,7 @@
   height: 8px;
   border-radius: 50%;
   background: var(--wem-editor-accent);
+  transition: opacity 0.15s ease;
 }
 
 .wem-drop-indicator-before::before { top: -1px; }
@@ -1054,7 +1113,7 @@
   background: color-mix(in oklab, var(--background) 70%, transparent);
 }
 
-.dark .wem-block-container[data-block-type="listItem"] > .wem-block-children::before {
+.dark .wem-block-container[data-block-type="listItem"] > .wem-block-children-wrapper > .wem-block-children::before {
   background: color-mix(in oklab, var(--border) 50%, transparent);
 }
 

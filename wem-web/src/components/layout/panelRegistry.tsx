@@ -21,6 +21,7 @@ export type PanelType = 'file-tree' | 'search' | 'tags' | 'toc' | 'backlinks' | 
 
 export interface PanelContentProps {
   tocItems: TocItem[]
+  activeHeadingId?: string
   activeDocId: string | null
   setActiveDocId: (id: string | null) => void
   onTocHeadingClick: (blockId: string) => void
@@ -49,7 +50,7 @@ function TagsContent(props: PanelContentProps) {
 }
 
 function TocContent(props: PanelContentProps) {
-  return <TocPanel items={props.tocItems} onHeadingClick={props.onTocHeadingClick} />
+  return <TocPanel items={props.tocItems} activeHeadingId={props.activeHeadingId} onHeadingClick={props.onTocHeadingClick} />
 }
 
 function BacklinksContent(_props: PanelContentProps) {

@@ -91,6 +91,10 @@ export function makeTableType(): TableBlockType {
   return { type: 'table' }
 }
 
+export function makeCalloutType(): CalloutBlockType {
+  return { type: 'callout' }
+}
+
 export function makeImageBlockType(): ImageBlockType {
   return { type: 'image' }
 }
