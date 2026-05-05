@@ -2,9 +2,9 @@
 //!
 //! 顶部宠物栏布局：
 //! ┌──────────────────────┬──────────────────┐
-//! │  cat  bubble         │  TASK list       │
-//! │  ───────────────     │  ● task 1        │
-//! │  dashboard           │  ● task 2        │
+//! │  cat  bubble         │  WORKSPACE       │
+//! │  ───────────────     │  ◉ soul  ◉ user  │
+//! │  dashboard           │  ◉ daily  ◉ lt   │
 //! └──────────────────────┴──────────────────┘
 
 pub mod sprite;
@@ -18,16 +18,16 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::cli::app::{App, AppPhase};
-use crate::agent::task_context::ContextLoader;
-use crate::agent::tools::todo_ops::{TodoItem, TodoStatus};
+use crate::cli::app::App;
+use crate::cli::app::AppPhase;
 use sprite::{CatColorMap, PetMood};
 
 pub use state::PetState;
 
 const PET_BAR_HEIGHT: u16 = 7;
-const CONTENT_H: u16 = 6; // cat(4) + sep(1) + dash(1)
+const CONTENT_H: u16 = 6;
 const LEFT_W: u16 = 38;
+const CAT_COL: usize = 14;
 
 // ─── 渲染 ──────────────────────────────────────────────────
 
@@ -43,7 +43,6 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     render_left(f, left, app);
     render_right(f, right, app);
 
-    // 底部分隔线
     let sep = Line::from(Span::styled(
         "─".repeat(area.width as usize),
         Style::default().fg(Color::DarkGray),
@@ -61,53 +60,45 @@ fn render_left(f: &mut Frame, area: Rect, app: &App) {
     let bubble = bubble_text(app);
 
     let border = Style::default().fg(Color::Cyan);
-
-    // Row 0: cat ears + bubble top
-    // Row 1: cat face + bubble mid
-    // Row 2: cat body + bubble bottom
-    // Row 3: separator
-    // Row 4: dashboard
-
-    let dash = "─".repeat(bubble.len());
+    let bw = bubble.chars().count();
+    let dash = "─".repeat(bw);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     for row in 0..CONTENT_H as usize {
         let mut spans: Vec<Span<'static>> = Vec::new();
 
-        // Row 0-3: cat lines
         if row < cat_lines.len() {
+            let cat_display_w = cat_lines[row].spans.iter()
+                .map(|s| s.content.chars().count())
+                .sum::<usize>();
             spans.extend(cat_lines[row].spans.iter().cloned());
+            if cat_display_w < CAT_COL {
+                spans.push(Span::raw(" ".repeat(CAT_COL - cat_display_w)));
+            }
+        } else {
+            spans.push(Span::raw(" ".repeat(CAT_COL)));
         }
 
-        // Bubble next to cat on rows 0-2
         match row {
-            0 => {
-                if !spans.is_empty() { spans.push(Span::raw(" ")); }
-                spans.push(Span::styled(format!("╭{}╮", dash), border));
-            }
+            0 => spans.push(Span::styled(format!("╭{}╮", dash), border)),
             1 => {
-                if !spans.is_empty() { spans.push(Span::raw(" ")); }
                 spans.push(Span::styled("│", border));
                 spans.push(Span::styled(bubble.clone(), border));
                 spans.push(Span::styled("│", border));
             }
-            2 => {
-                if !spans.is_empty() { spans.push(Span::raw(" ")); }
-                spans.push(Span::styled(format!("╰{}╯", dash), border));
-            }
-            3 => {} // cat paws, no bubble
+            2 => spans.push(Span::styled(format!("╰{}╯", dash), border)),
+            3 => {}
             4 => {
-                // 分隔线（仪表盘上方）
+                spans.clear();
                 spans.push(Span::styled(
                     "─".repeat(area.width as usize),
                     Style::default().fg(Color::DarkGray),
                 ));
             }
             5 => {
-                // 仪表盘
-                let dash_spans = build_dashboard(app);
-                spans.extend(dash_spans);
+                spans.clear();
+                spans.extend(build_dashboard(app));
             }
             _ => {}
         }
@@ -118,125 +109,74 @@ fn render_left(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines), area);
 }
 
-// ─── 右列：Free 模式显示 Tasks，Task 模式显示 Todos ───────
+// ─── 右列：Workspace 面板 ──────────────────────────────────────
 
 fn render_right(f: &mut Frame, area: Rect, app: &App) {
-    if app.active_task_id.is_some() {
-        render_todos(f, area, app);
-    } else {
-        render_tasks(f, area, app);
-    }
-}
-
-/// Free 模式：显示 block_system 中的 Tasks
-fn render_tasks(f: &mut Frame, area: Rect, app: &App) {
-    let tasks: Vec<crate::agent::task_context::TaskSummary> = app.runtime.db()
-        .and_then(|db| ContextLoader::list_tasks(db).ok())
-        .unwrap_or_default();
-
     let mut lines: Vec<Line<'static>> = Vec::new();
 
-    let title = if tasks.is_empty() {
-        " TASKS ".to_string()
+    let title = " WORKSPACE ";
+    let max_w = area.width.saturating_sub(2) as usize;
+    let title_displayed = if title.len() > max_w {
+        title[..title.floor_char_boundary(max_w)].to_string()
     } else {
-        format!(" TASKS ({}) ", tasks.len())
+        title.to_string()
     };
+    let inner_w = title_displayed.len();
 
     lines.push(Line::from(vec![
         Span::styled(
-            format!("┌{:─^width$}┐", title, width = title.len()),
+            format!("┌{:─^width$}┐", title_displayed, width = inner_w),
             Style::default().fg(Color::DarkGray),
         ),
     ]));
 
-    let visible = CONTENT_H as usize - 2;
-    let start = if tasks.len() > visible {
-        tasks.len() - visible
-    } else {
-        0
-    };
+    // Workspace 文档状态
+    let items = [
+        ("soul", "soul"),
+        ("user", "user"),
+        ("agents", "agents"),
+        ("longterm/global", "longterm"),
+        ("daily note", "daily"),
+    ];
 
-    for task in tasks.iter().skip(start).take(visible) {
-        let text = if task.title.len() > area.width as usize - 6 {
-            format!("{}…", &task.title[..task.title.floor_char_boundary(area.width as usize - 6)])
+    let db = app.runtime.db();
+    for (label, _path) in items {
+        let has_content = db.map_or(false, |db| {
+            crate::block_system::service::wem::read_doc(db, _path)
+                .map(|c| !c.trim().is_empty())
+                .unwrap_or(false)
+        });
+
+        let (mark, color) = if has_content {
+            ("◉", Color::Green)
         } else {
-            task.title.clone()
+            ("○", Color::DarkGray)
         };
-        lines.push(Line::from(vec![
-            Span::styled("│ ", Style::default().fg(Color::DarkGray)),
-            Span::styled("● ", Style::default().fg(Color::Cyan)),
-            Span::styled(text, Style::default().fg(Color::White)),
-        ]));
-    }
 
-    while lines.len() < CONTENT_H as usize - 1 {
-        lines.push(Line::from(Span::styled("│", Style::default().fg(Color::DarkGray))));
-    }
-
-    lines.push(Line::from(Span::styled(
-        format!("└{}┘", "─".repeat(title.len().max(6))),
-        Style::default().fg(Color::DarkGray),
-    )));
-
-    f.render_widget(Paragraph::new(lines), area);
-}
-
-/// Task 模式：显示当前 task 的 Todo 步骤
-fn render_todos(f: &mut Frame, area: Rect, app: &App) {
-    let store = app.todo_store.lock().unwrap();
-    let todos: Vec<TodoItem> = store
-        .get(&app.session_id)
-        .cloned()
-        .unwrap_or_default();
-    drop(store);
-
-    let mut lines: Vec<Line<'static>> = Vec::new();
-
-    let title = if todos.is_empty() {
-        " TODO ".to_string()
-    } else {
-        let done = todos.iter().filter(|t| matches!(t.status, TodoStatus::Completed)).count();
-        format!(" TODO ({}/{}) ", done, todos.len())
-    };
-
-    lines.push(Line::from(vec![
-        Span::styled(
-            format!("┌{:─^width$}┐", title, width = title.len()),
-            Style::default().fg(Color::DarkGray),
-        ),
-    ]));
-
-    let visible = CONTENT_H as usize - 2;
-    let start = if todos.len() > visible {
-        todos.len() - visible
-    } else {
-        0
-    };
-
-    for item in todos.iter().skip(start).take(visible) {
-        let (mark, color) = match item.status {
-            TodoStatus::Pending => ("☐", Color::DarkGray),
-            TodoStatus::InProgress => ("►", Color::Yellow),
-            TodoStatus::Completed => ("☑", Color::Green),
-        };
-        let text = if item.text.len() > area.width as usize - 8 {
-            format!("{}…", &item.text[..item.text.floor_char_boundary(area.width as usize - 8)])
-        } else {
-            item.text.clone()
-        };
-        lines.push(Line::from(vec![
+        let mut spans = vec![
             Span::styled("│ ", Style::default().fg(Color::DarkGray)),
             Span::styled(format!("{} ", mark), Style::default().fg(color)),
-            Span::styled(text, Style::default().fg(Color::White)),
-        ]));
+            Span::styled(label.to_string(), Style::default().fg(Color::White)),
+        ];
+
+        let used = 2 + mark.len() + 1 + label.len();
+        if used < inner_w {
+            spans.push(Span::styled(" ".repeat(inner_w - used), Style::default().fg(Color::DarkGray)));
+        }
+        spans.push(Span::styled("│", Style::default().fg(Color::DarkGray)));
+
+        lines.push(Line::from(spans));
     }
 
     while lines.len() < CONTENT_H as usize - 1 {
-        lines.push(Line::from(Span::styled("│", Style::default().fg(Color::DarkGray))));
+        lines.push(Line::from(vec![
+            Span::styled(format!("│{}", " ".repeat(inner_w)), Style::default().fg(Color::DarkGray)),
+            Span::styled("│", Style::default().fg(Color::DarkGray)),
+        ]));
     }
 
     lines.push(Line::from(Span::styled(
-        format!("└{}┘", "─".repeat(title.len().max(6))),
+        format!("└{}┘", "─".repeat(inner_w)),
         Style::default().fg(Color::DarkGray),
     )));
 
@@ -251,17 +191,14 @@ fn spinner(frame: u32) -> &'static str {
 }
 
 fn bubble_text(app: &App) -> String {
-    // 互动优先（被摸、喂食、惊吓）
     if let Some(text) = app.pet.activity_text() {
         return text.to_string();
     }
 
-    // 睡眠
     if app.pet.current_mood(&app.phase) == PetMood::Sleepy {
         return " zzz... ".into();
     }
 
-    // 按阶段生成状态文本
     match &app.phase {
         AppPhase::Idle => {
             let phrases = [" meow~ ", " ... ", " grooming~ "];
@@ -276,10 +213,6 @@ fn bubble_text(app: &App) -> String {
 }
 
 // ─── 猫咪字符画 ────────────────────────────────────────────
-//
-//     /\_/\
-//  = ( o.o ) =
-//     / | \   ~
 
 fn build_cat(mood: PetMood, tick: u32, colors: &CatColorMap) -> Vec<Line<'static>> {
     let body = Style::default().fg(Color::Rgb(colors.primary.0, colors.primary.1, colors.primary.2));
@@ -339,11 +272,8 @@ fn tail_pos(tick: u32) -> String {
     }
 }
 
-fn mood_extra(mood: PetMood, tick: u32) -> String {
+fn mood_extra(mood: PetMood, _tick: u32) -> String {
     match mood {
-        PetMood::Sleepy => {
-            if tick % 30 < 15 { " zzz".into() } else { "  z".into() }
-        }
         PetMood::Alert => " !".into(),
         _ => String::new(),
     }

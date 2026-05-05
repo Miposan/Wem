@@ -1,13 +1,10 @@
 //! Tools — Agent 能力层
-//!
-//! 定义 Tool trait、ToolRegistry、ToolContext，
-//! 以及各工具实现。
 
 pub mod file_ops;
 pub mod shell_ops;
 pub mod doc_ops;
 pub mod todo_ops;
-pub mod task_ops;
+pub mod memory_ops;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -20,8 +17,6 @@ use crate::agent::provider::ToolDef;
 use crate::repo::Db;
 use todo_ops::TodoStore;
 
-// ─── 工具执行结果 ──────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResult {
     pub content: String,
@@ -30,29 +25,19 @@ pub struct ToolResult {
 
 impl ToolResult {
     pub fn ok(content: impl Into<String>) -> Self {
-        Self {
-            content: content.into(),
-            is_error: false,
-        }
+        Self { content: content.into(), is_error: false }
     }
 
     pub fn error(content: impl Into<String>) -> Self {
-        Self {
-            content: content.into(),
-            is_error: true,
-        }
+        Self { content: content.into(), is_error: true }
     }
 }
-
-// ─── 工具执行上下文 ────────────────────────────────────────────
 
 pub struct ToolContext {
     pub working_dir: PathBuf,
     pub session_id: String,
     pub db: Option<Db>,
 }
-
-// ─── Tool trait ────────────────────────────────────────────────
 
 #[async_trait]
 pub trait Tool: Send + Sync {
@@ -67,8 +52,6 @@ pub trait Tool: Send + Sync {
         ctx: &ToolContext,
     ) -> ToolResult;
 }
-
-// ─── ToolRegistry ──────────────────────────────────────────────
 
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
@@ -91,10 +74,9 @@ impl ToolRegistry {
         reg.register(Arc::new(doc_ops::DocSearch));
         reg.register(Arc::new(todo_ops::TodoWrite { store: todo_store.clone() }));
         reg.register(Arc::new(todo_ops::TodoRead { store: todo_store }));
-        reg.register(Arc::new(task_ops::TaskList));
-        reg.register(Arc::new(task_ops::TaskGet));
-        reg.register(Arc::new(task_ops::TaskCreate));
-        reg.register(Arc::new(task_ops::TaskComplete));
+        reg.register(Arc::new(memory_ops::MemoryGet));
+        reg.register(Arc::new(memory_ops::MemorySearch));
+        reg.register(Arc::new(memory_ops::MemoryWrite));
         reg
     }
 
@@ -106,7 +88,6 @@ impl ToolRegistry {
         self.tools.insert(tool.name().to_string(), tool);
     }
 
-    /// 按 name 获取工具的 Arc 引用，可安全跨并行任务共享。
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.tools.get(name).cloned()
     }

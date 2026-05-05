@@ -1,6 +1,4 @@
 //! Server — Axum HTTP 应用构建
-//!
-//! 提供 `build_app()` 供 wem-kernel 和 wem-cli 共用。
 
 use std::sync::Arc;
 
@@ -59,19 +57,14 @@ pub fn build_app(
     let agent_routes = Router::new()
         .route("/api/v1/agent/health", get(agent_handler::health))
         .route("/api/v1/agent/config", get(agent_handler::get_config))
-        .route("/api/v1/agent/chat/free", post(agent_handler::chat_free))
-        .route("/api/v1/agent/chat/free/abort", post(agent_handler::abort_free))
-        .route("/api/v1/agent/chat/free/permission", post(agent_handler::resolve_free_permission))
-        .route("/api/v1/agent/chat/free/context", post(agent_handler::update_free_context))
-        .route("/api/v1/agent/chat/focus/{task_id}", post(agent_handler::chat_focus))
         .route("/api/v1/agent/sessions", post(agent_handler::create_session))
         .route("/api/v1/agent/sessions/list", post(agent_handler::list_sessions))
-        .route("/api/v1/agent/sessions/{id}", post(agent_handler::destroy_session))
         .route("/api/v1/agent/sessions/{id}/chat", post(agent_handler::chat))
         .route("/api/v1/agent/sessions/{id}/events", get(agent_handler::events))
         .route("/api/v1/agent/sessions/{id}/abort", post(agent_handler::abort_session))
         .route("/api/v1/agent/sessions/{id}/permission", post(agent_handler::resolve_permission))
         .route("/api/v1/agent/sessions/{id}/context", post(agent_handler::update_user_context))
+        .route("/api/v1/agent/sessions/{id}", post(agent_handler::destroy_session))
         .with_state(agent_state);
 
     let asset_state = AssetState {

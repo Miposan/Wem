@@ -1,6 +1,6 @@
 //! App — TUI 应用状态机
 //!
-//! 通过 AgentRuntime 直接调库，不走 HTTP。
+//! 使用标准 session 模式，workspace 记忆通过 prompt 自动注入。
 
 use std::sync::Arc;
 
@@ -8,8 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::broadcast;
 
 use crate::agent::runtime::AgentRuntime;
-use crate::agent::session::{AgentEvent, SessionConfig};
-use crate::agent::task_context::ContextLoader;
+use crate::agent::session::{AgentEvent, Phase, SessionConfig};
 use crate::cli::ui::pet::PetState;
 use crate::cli::ui::pet::sprite::CatColorMap;
 
@@ -96,23 +95,22 @@ pub struct App {
     pub pending_message: Option<String>,
     pub pet: PetState,
     pub todo_store: crate::agent::tools::todo_ops::TodoStore,
-    /// 当前激活的 task ID（进入 task 模式后设置）
-    pub active_task_id: Option<String>,
 }
 
 impl App {
     pub fn new(runtime: Arc<AgentRuntime>, model: String) -> Self {
-        let mut session_cfg = SessionConfig::default();
-        session_cfg.model = model.clone();
-        session_cfg.working_dir = std::env::current_dir().unwrap_or_else(|_| ".".into());
-        let session_id = runtime.create_session(session_cfg);
+        // 初始化 workspace
+        if let Some(db) = runtime.db() {
+            let _ = crate::block_system::service::wem::ensure_workspace(db);
+        }
+
+        // 创建默认 session
+        let mut config = SessionConfig::default();
+        config.model = model.clone();
+        let session_id = runtime.create_session(config);
+
         let todo_store = runtime.todo_store();
         runtime.load_todos(&session_id);
-
-        // 初始化 /wem 工作区
-        if let Some(db) = runtime.db() {
-            let _ = ContextLoader::ensure_workspace(db);
-        }
 
         Self {
             model,
@@ -135,16 +133,13 @@ impl App {
             pending_message: None,
             pet: PetState::new(),
             todo_store,
-            active_task_id: None,
         }
     }
 
-    /// 字符索引 → 字节偏移
     fn byte_pos(&self, char_idx: usize) -> usize {
         self.input.char_indices().nth(char_idx).map(|(i, _)| i).unwrap_or(self.input.len())
     }
 
-    /// 字符总数
     fn char_count(&self) -> usize {
         self.input.chars().count()
     }
@@ -298,18 +293,14 @@ impl App {
                 } else { args_str };
                 self.finalize_streaming();
                 self.entries.push(ChatEntry::ToolCard {
-                    id,
-                    name,
-                    args_summary: summary,
-                    status: ToolCallStatus::Running,
-                    result: None,
+                    id, name, args_summary: summary,
+                    status: ToolCallStatus::Running, result: None,
                 });
                 self.phase = AppPhase::ExecutingTools;
                 self.auto_scroll = true;
             }
             AgentEvent::ToolCallEnd { id, result_summary } => {
                 let is_error = result_summary.starts_with("Error:");
-                // 就地更新已有的 ToolCard，而非推送新条目
                 for entry in self.entries.iter_mut().rev() {
                     if let ChatEntry::ToolCard { id: card_id, status, result, .. } = entry {
                         if card_id == &id {
@@ -323,7 +314,6 @@ impl App {
             }
             AgentEvent::StepProgress { step, max_steps } => { self.step = step; self.max_steps = max_steps; }
             AgentEvent::PhaseChanged { phase } => {
-                use crate::agent::session::Phase;
                 match phase {
                     Phase::PreparingTurn => self.phase = AppPhase::Thinking,
                     Phase::StreamingModel => self.phase = AppPhase::Streaming,
@@ -367,14 +357,13 @@ impl App {
                     ("Commands:", ""),
                     ("/help", "Show this help"),
                     ("/quit, /exit", "Exit the application"),
-                    ("/clear", "Clear conversation and start a new session"),
+                    ("/clear", "Clear conversation history"),
                     ("/model", "Show current model name"),
                     ("/cost", "Show token usage statistics"),
                     ("/color [name]", "Cycle/set cat color theme"),
                     ("/pet", "Pet the cat"),
                     ("/feed", "Feed the cat"),
                     ("/history", "Show conversation entry count"),
-                    ("/sessions", "List all sessions"),
                     ("", ""),
                     ("Keys:", ""),
                     ("Enter", "Send message"),
@@ -395,12 +384,6 @@ impl App {
             }
             "/clear" => {
                 self.entries.clear();
-                let mut session_cfg = SessionConfig::default();
-                session_cfg.model = self.model.clone();
-                session_cfg.working_dir = std::env::current_dir().unwrap_or_else(|_| ".".into());
-                self.session_id = self.runtime.create_session(session_cfg);
-                self.runtime.load_todos(&self.session_id);
-                self.active_task_id = None;
                 self.entries.push(ChatEntry::SystemInfo { text: "Conversation cleared.".into() });
             }
             "/model" => {
@@ -444,12 +427,6 @@ impl App {
             }
             "/history" => {
                 self.entries.push(ChatEntry::SystemInfo { text: format!("{} entries", self.entries.len()) });
-            }
-            "/sessions" => {
-                let sessions = self.runtime.list_sessions();
-                self.entries.push(ChatEntry::SystemInfo {
-                    text: format!("Sessions: {} (current: {})", sessions.len(), &self.session_id[..8]),
-                });
             }
             _ => {
                 self.entries.push(ChatEntry::Error { text: format!("Unknown command: {}", cmd) });

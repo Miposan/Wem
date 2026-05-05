@@ -4,10 +4,6 @@ use std::sync::Arc;
 
 use wem_kernel::agent::handler::{AgentConfigInfo, AgentState};
 use wem_kernel::agent::mcp::McpManager;
-use wem_kernel::agent::model_registry::ModelRegistry;
-use wem_kernel::agent::provider::anthropic_compatible::AnthropicProvider;
-use wem_kernel::agent::provider::openai_compatible::OpenAICompatibleProvider;
-use wem_kernel::agent::provider::Provider;
 use wem_kernel::agent::runtime::AgentRuntime;
 use wem_kernel::agent::session::SessionManager;
 use wem_kernel::agent::tools::ToolRegistry;
@@ -20,10 +16,10 @@ fn build_provider(
     model: &str,
     max_tokens: u32,
     custom_headers: &std::collections::HashMap<String, String>,
-) -> Arc<dyn Provider> {
+) -> Arc<dyn wem_kernel::agent::provider::Provider> {
     match provider_type {
         "openai_compatible" => {
-            let mut p = OpenAICompatibleProvider::with_headers(
+            let mut p = wem_kernel::agent::provider::openai_compatible::OpenAICompatibleProvider::with_headers(
                 api_key.to_string(),
                 base_url.to_string(),
                 model.to_string(),
@@ -33,7 +29,7 @@ fn build_provider(
             Arc::new(p)
         }
         _ => {
-            let mut p = AnthropicProvider::new(api_key.to_string());
+            let mut p = wem_kernel::agent::provider::anthropic_compatible::AnthropicProvider::new(api_key.to_string());
             if base_url != "https://api.anthropic.com" {
                 p = p.with_base_url(base_url.to_string());
             }
@@ -62,30 +58,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &cfg.agent.custom_headers,
     );
 
-    let mut model_registry = ModelRegistry::single(default_provider, cfg.agent.model.clone());
-
-    // Router model (optional)
-    if let Some(ref router_cfg) = cfg.agent.router {
-        if let Some(ref model) = router_cfg.model {
-            let base_url = router_cfg
-                .base_url
-                .as_deref()
-                .unwrap_or(&cfg.agent.base_url);
-            let api_key = router_cfg
-                .api_key
-                .as_deref()
-                .unwrap_or(&cfg.agent.api_key);
-            let router_provider = build_provider(
-                &cfg.agent.provider,
-                api_key,
-                base_url,
-                model,
-                cfg.agent.max_tokens,
-                &cfg.agent.custom_headers,
-            );
-            model_registry.set_router(router_provider, model.clone());
-        }
-    }
+    let model_registry = wem_kernel::agent::model_registry::ModelRegistry::single(
+        default_provider,
+        cfg.agent.model.clone(),
+    );
 
     let mut registry = ToolRegistry::new();
     if !cfg.agent.mcp_servers.is_empty() {
@@ -107,7 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(db.clone()),
     ));
 
-    // ─── 后台启动 HTTP server（端口冲突时仅警告，不阻塞 CLI） ───
+    // ─── 后台启动 HTTP server ────────────────────────────────
 
     let agent_state = Arc::new(AgentState {
         runtime: runtime.clone(),

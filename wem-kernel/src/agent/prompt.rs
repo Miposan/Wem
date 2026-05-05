@@ -1,12 +1,12 @@
 //! Prompt Assembly — System Prompt 模块化拼接
 //!
-//! 将身份、工具指南、行为规则、安全约束分节组装，
-//! 每个章节独立可测，便于后续扩展（项目上下文、CLAUDE.md 等）。
+//! 将 workspace 内容、工具指南、行为规则、安全约束分节组装。
+//! 每轮从 DB 加载 workspace 文件（OpenClaw 风格）。
 
 use crate::agent::tools::ToolRegistry;
+use crate::agent::workspace::Workspace;
 use crate::repo::Db;
 
-/// 组装完整 system prompt。
 pub fn build_system_prompt(
     allowed_tools: &[String],
     registry: &ToolRegistry,
@@ -17,7 +17,6 @@ pub fn build_system_prompt(
 ) -> String {
     let mut parts = Vec::new();
 
-    // 用户自定义 system prompt 优先：直接替换整个 system prompt
     if let Some(override_prompt) = system_prompt_override {
         if !override_prompt.trim().is_empty() {
             parts.push(override_prompt.trim().to_string());
@@ -35,6 +34,27 @@ pub fn build_system_prompt(
     }
 
     parts.push(identity_section(working_dir));
+
+    // Workspace 内容注入（从 block_system 加载）
+    if let Some(db) = db {
+        if let Some(ws) = Workspace::load(db) {
+            if let Some(ref soul) = ws.soul {
+                parts.push(format!("## Soul\n{}", soul));
+            }
+            if let Some(ref user) = ws.user {
+                parts.push(format!("## User\n{}", user));
+            }
+            if let Some(ref agents) = ws.agents {
+                parts.push(format!("## Agents\n{}", agents));
+            }
+            if let Some(ref mem) = ws.global_memory {
+                parts.push(format!("## Long-term Memory\n{}", mem));
+            }
+            if let Some(ref note) = ws.today_note {
+                parts.push(format!("## Today's Note\n{}", note));
+            }
+        }
+    }
 
     let tool_guides = registry.tool_prompts(allowed_tools);
     if !tool_guides.is_empty() {
@@ -82,7 +102,8 @@ fn rules_section() -> String {
      4. **Concise responses** — be brief and direct. Do not explain what you did unless asked.\n\
      5. **Error recovery** — if a tool fails, explain the error and suggest alternatives. Do not retry without changing your approach.\n\
      6. **Step by step** — for complex tasks, break them into clear sequential steps and execute one at a time.\n\
-     7. **Natural context awareness** — you can see the user's current document and selection. Use this information naturally without mentioning \"system\", \"context\", or how you obtained it.".to_string()
+     7. **Natural context awareness** — you can see the user's current document and selection. Use this information naturally without mentioning \"system\", \"context\", or how you obtained it.\n\
+     8. **Memory management** — use memory_write to persist important facts, user preferences, and insights. Use memory_search to recall past information. Keep workspace documents concise and high-signal.".to_string()
 }
 
 fn safety_section() -> String {
