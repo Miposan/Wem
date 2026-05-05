@@ -67,6 +67,17 @@ pub struct McpServerConfig {
     pub env: HashMap<String, String>,
 }
 
+/// Router 模型配置（可选，用于输入分类）
+#[derive(Debug, Default, Deserialize)]
+pub struct RouterConfig {
+    /// Base URL（默认复用 agent.base_url）
+    pub base_url: Option<String>,
+    /// API Key（默认复用 agent.api_key）
+    pub api_key: Option<String>,
+    /// 模型名称
+    pub model: Option<String>,
+}
+
 /// Agent 子系统配置
 #[derive(Debug, Deserialize)]
 #[serde(default)]
@@ -92,6 +103,8 @@ pub struct AgentConfig {
     /// MCP 服务器配置列表
     #[serde(default)]
     pub mcp_servers: Vec<McpServerConfig>,
+    /// Router 模型配置（可选，用于任务路由分类）
+    pub router: Option<RouterConfig>,
 }
 
 
@@ -139,6 +152,7 @@ impl Default for AgentConfig {
             api_key_env: "API_KEY".to_string(),
             custom_headers: std::collections::HashMap::new(),
             mcp_servers: Vec::new(),
+            router: None,
         }
     }
 }

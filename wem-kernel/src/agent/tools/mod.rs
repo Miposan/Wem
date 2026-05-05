@@ -6,6 +6,8 @@
 pub mod file_ops;
 pub mod shell_ops;
 pub mod doc_ops;
+pub mod todo_ops;
+pub mod task_ops;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -16,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::provider::ToolDef;
 use crate::repo::Db;
+use todo_ops::TodoStore;
 
 // ─── 工具执行结果 ──────────────────────────────────────────────
 
@@ -69,12 +72,15 @@ pub trait Tool: Send + Sync {
 
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
+    todo_store: TodoStore,
 }
 
 impl ToolRegistry {
     pub fn new() -> Self {
+        let todo_store = todo_ops::new_todo_store();
         let mut reg = Self {
             tools: HashMap::new(),
+            todo_store: todo_store.clone(),
         };
         reg.register(Arc::new(file_ops::FileRead));
         reg.register(Arc::new(file_ops::FileWrite));
@@ -83,7 +89,17 @@ impl ToolRegistry {
         reg.register(Arc::new(doc_ops::DocList));
         reg.register(Arc::new(doc_ops::DocGet));
         reg.register(Arc::new(doc_ops::DocSearch));
+        reg.register(Arc::new(todo_ops::TodoWrite { store: todo_store.clone() }));
+        reg.register(Arc::new(todo_ops::TodoRead { store: todo_store }));
+        reg.register(Arc::new(task_ops::TaskList));
+        reg.register(Arc::new(task_ops::TaskGet));
+        reg.register(Arc::new(task_ops::TaskCreate));
+        reg.register(Arc::new(task_ops::TaskComplete));
         reg
+    }
+
+    pub fn todo_store(&self) -> TodoStore {
+        self.todo_store.clone()
     }
 
     pub fn register(&mut self, tool: Arc<dyn Tool>) {

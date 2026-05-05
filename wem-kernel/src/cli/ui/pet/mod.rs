@@ -1,8 +1,11 @@
 //! PetCat — 终端宠物猫（极简 ASCII）
 //!
-//! 顶部宠物栏：左侧猫咪（耳朵 + 胡须脸 + 小身体）+ 常驻气泡，右侧仪表盘。
-//! 气泡随状态变化：idle 闲聊、thinking/responding 显示 spinner + 状态词。
-//! 表情通过眼睛字符驱动，有眨眼和尾巴动画。
+//! 顶部宠物栏布局：
+//! ┌──────────────────────┬──────────────────┐
+//! │  cat  bubble         │  TASK list       │
+//! │  ───────────────     │  ● task 1        │
+//! │  dashboard           │  ● task 2        │
+//! └──────────────────────┴──────────────────┘
 
 pub mod sprite;
 mod state;
@@ -16,78 +19,228 @@ use ratatui::{
 };
 
 use crate::cli::app::{App, AppPhase};
+use crate::agent::task_context::ContextLoader;
+use crate::agent::tools::todo_ops::{TodoItem, TodoStatus};
 use sprite::{CatColorMap, PetMood};
 
 pub use state::PetState;
 
-const PET_BAR_HEIGHT: u16 = 5;
-const CAT_W: u16 = 12;
-const CONTENT_H: u16 = 4;
-
-// 气泡区最大宽度（含边框 ╭──╮），仪表盘区起始位置固定
-const BUBBLE_MAX_W: u16 = 21;
+const PET_BAR_HEIGHT: u16 = 7;
+const CONTENT_H: u16 = 6; // cat(4) + sep(1) + dash(1)
+const LEFT_W: u16 = 38;
 
 // ─── 渲染 ──────────────────────────────────────────────────
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
-    let mood = app.pet.current_mood(&app.phase);
-    let cat_lines = build_cat(mood, app.tick_frame, app.pet.color_map());
+    if area.width < 20 || area.height < CONTENT_H + 1 { return; }
 
-    let cat_rect = Rect {
-        x: area.x,
-        y: area.y,
-        width: CAT_W.min(area.width),
-        height: cat_lines.len() as u16,
-    };
-    f.render_widget(Paragraph::new(cat_lines), cat_rect);
-
-    // ── 右侧区域：气泡区（固定宽） | 仪表盘区（自适应） ──
-    let right_rect = Rect {
-        x: area.x + CAT_W + 1,
-        y: area.y,
-        width: area.width.saturating_sub(CAT_W + 1),
-        height: CONTENT_H,
-    };
-    let [bubble_area, dash_area] = Layout::horizontal([
-        Constraint::Max(BUBBLE_MAX_W),
+    let content = Rect { x: area.x, y: area.y, width: area.width, height: CONTENT_H };
+    let [left, right] = Layout::horizontal([
+        Constraint::Max(LEFT_W),
         Constraint::Min(0),
-    ]).spacing(2).areas(right_rect);
+    ]).spacing(1).areas(content);
 
-    // 气泡
-    let bubble = bubble_text(app);
-    let border = Style::default().fg(Color::Cyan);
-    let dash = "─".repeat(bubble.len());
-    let bubble_lines = vec![
-        Line::from(Span::styled(format!("╭{}╮", dash), border)),
-        Line::from(vec![
-            Span::styled("│", border),
-            Span::styled(bubble, border),
-            Span::styled("│", border),
-        ]),
-        Line::from(Span::styled(format!("╰{}╯", dash), border)),
-        Line::raw(""),
-    ];
-    f.render_widget(Paragraph::new(bubble_lines), bubble_area);
+    render_left(f, left, app);
+    render_right(f, right, app);
 
-    // 仪表盘
-    let dash_lines: Vec<Line<'static>> = build_dashboard(app)
-        .into_iter()
-        .map(Line::from)
-        .collect();
-    f.render_widget(Paragraph::new(dash_lines), dash_area);
-
-    // 分隔线
+    // 底部分隔线
     let sep = Line::from(Span::styled(
         "─".repeat(area.width as usize),
         Style::default().fg(Color::DarkGray),
     ));
-    let sep_area = Rect {
-        x: area.x,
-        y: area.y + CONTENT_H,
-        width: area.width,
-        height: 1,
+    f.render_widget(Paragraph::new(sep), Rect {
+        x: area.x, y: area.y + CONTENT_H, width: area.width, height: 1,
+    });
+}
+
+// ─── 左列：猫 + 气泡 + 仪表盘 ──────────────────────────────
+
+fn render_left(f: &mut Frame, area: Rect, app: &App) {
+    let mood = app.pet.current_mood(&app.phase);
+    let cat_lines = build_cat(mood, app.tick_frame, app.pet.color_map());
+    let bubble = bubble_text(app);
+
+    let border = Style::default().fg(Color::Cyan);
+
+    // Row 0: cat ears + bubble top
+    // Row 1: cat face + bubble mid
+    // Row 2: cat body + bubble bottom
+    // Row 3: separator
+    // Row 4: dashboard
+
+    let dash = "─".repeat(bubble.len());
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    for row in 0..CONTENT_H as usize {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+
+        // Row 0-3: cat lines
+        if row < cat_lines.len() {
+            spans.extend(cat_lines[row].spans.iter().cloned());
+        }
+
+        // Bubble next to cat on rows 0-2
+        match row {
+            0 => {
+                if !spans.is_empty() { spans.push(Span::raw(" ")); }
+                spans.push(Span::styled(format!("╭{}╮", dash), border));
+            }
+            1 => {
+                if !spans.is_empty() { spans.push(Span::raw(" ")); }
+                spans.push(Span::styled("│", border));
+                spans.push(Span::styled(bubble.clone(), border));
+                spans.push(Span::styled("│", border));
+            }
+            2 => {
+                if !spans.is_empty() { spans.push(Span::raw(" ")); }
+                spans.push(Span::styled(format!("╰{}╯", dash), border));
+            }
+            3 => {} // cat paws, no bubble
+            4 => {
+                // 分隔线（仪表盘上方）
+                spans.push(Span::styled(
+                    "─".repeat(area.width as usize),
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+            5 => {
+                // 仪表盘
+                let dash_spans = build_dashboard(app);
+                spans.extend(dash_spans);
+            }
+            _ => {}
+        }
+
+        lines.push(Line::from(spans));
+    }
+
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+// ─── 右列：Free 模式显示 Tasks，Task 模式显示 Todos ───────
+
+fn render_right(f: &mut Frame, area: Rect, app: &App) {
+    if app.active_task_id.is_some() {
+        render_todos(f, area, app);
+    } else {
+        render_tasks(f, area, app);
+    }
+}
+
+/// Free 模式：显示 block_system 中的 Tasks
+fn render_tasks(f: &mut Frame, area: Rect, app: &App) {
+    let tasks: Vec<crate::agent::task_context::TaskSummary> = app.runtime.db()
+        .and_then(|db| ContextLoader::list_tasks(db).ok())
+        .unwrap_or_default();
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    let title = if tasks.is_empty() {
+        " TASKS ".to_string()
+    } else {
+        format!(" TASKS ({}) ", tasks.len())
     };
-    f.render_widget(Paragraph::new(sep), sep_area);
+
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("┌{:─^width$}┐", title, width = title.len()),
+            Style::default().fg(Color::DarkGray),
+        ),
+    ]));
+
+    let visible = CONTENT_H as usize - 2;
+    let start = if tasks.len() > visible {
+        tasks.len() - visible
+    } else {
+        0
+    };
+
+    for task in tasks.iter().skip(start).take(visible) {
+        let text = if task.title.len() > area.width as usize - 6 {
+            format!("{}…", &task.title[..task.title.floor_char_boundary(area.width as usize - 6)])
+        } else {
+            task.title.clone()
+        };
+        lines.push(Line::from(vec![
+            Span::styled("│ ", Style::default().fg(Color::DarkGray)),
+            Span::styled("● ", Style::default().fg(Color::Cyan)),
+            Span::styled(text, Style::default().fg(Color::White)),
+        ]));
+    }
+
+    while lines.len() < CONTENT_H as usize - 1 {
+        lines.push(Line::from(Span::styled("│", Style::default().fg(Color::DarkGray))));
+    }
+
+    lines.push(Line::from(Span::styled(
+        format!("└{}┘", "─".repeat(title.len().max(6))),
+        Style::default().fg(Color::DarkGray),
+    )));
+
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+/// Task 模式：显示当前 task 的 Todo 步骤
+fn render_todos(f: &mut Frame, area: Rect, app: &App) {
+    let store = app.todo_store.lock().unwrap();
+    let todos: Vec<TodoItem> = store
+        .get(&app.session_id)
+        .cloned()
+        .unwrap_or_default();
+    drop(store);
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    let title = if todos.is_empty() {
+        " TODO ".to_string()
+    } else {
+        let done = todos.iter().filter(|t| matches!(t.status, TodoStatus::Completed)).count();
+        format!(" TODO ({}/{}) ", done, todos.len())
+    };
+
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("┌{:─^width$}┐", title, width = title.len()),
+            Style::default().fg(Color::DarkGray),
+        ),
+    ]));
+
+    let visible = CONTENT_H as usize - 2;
+    let start = if todos.len() > visible {
+        todos.len() - visible
+    } else {
+        0
+    };
+
+    for item in todos.iter().skip(start).take(visible) {
+        let (mark, color) = match item.status {
+            TodoStatus::Pending => ("☐", Color::DarkGray),
+            TodoStatus::InProgress => ("►", Color::Yellow),
+            TodoStatus::Completed => ("☑", Color::Green),
+        };
+        let text = if item.text.len() > area.width as usize - 8 {
+            format!("{}…", &item.text[..item.text.floor_char_boundary(area.width as usize - 8)])
+        } else {
+            item.text.clone()
+        };
+        lines.push(Line::from(vec![
+            Span::styled("│ ", Style::default().fg(Color::DarkGray)),
+            Span::styled(format!("{} ", mark), Style::default().fg(color)),
+            Span::styled(text, Style::default().fg(Color::White)),
+        ]));
+    }
+
+    while lines.len() < CONTENT_H as usize - 1 {
+        lines.push(Line::from(Span::styled("│", Style::default().fg(Color::DarkGray))));
+    }
+
+    lines.push(Line::from(Span::styled(
+        format!("└{}┘", "─".repeat(title.len().max(6))),
+        Style::default().fg(Color::DarkGray),
+    )));
+
+    f.render_widget(Paragraph::new(lines), area);
 }
 
 // ─── 气泡文字 ──────────────────────────────────────────────
@@ -127,7 +280,6 @@ fn bubble_text(app: &App) -> String {
 //     /\_/\
 //  = ( o.o ) =
 //     / | \   ~
-//    (_/ \_)
 
 fn build_cat(mood: PetMood, tick: u32, colors: &CatColorMap) -> Vec<Line<'static>> {
     let body = Style::default().fg(Color::Rgb(colors.primary.0, colors.primary.1, colors.primary.2));
@@ -197,37 +349,33 @@ fn mood_extra(mood: PetMood, tick: u32) -> String {
     }
 }
 
-// ─── 仪表盘（无 status 行，状态由气泡承担）──────────────────
+// ─── 仪表盘（单行紧凑）──────────────────────────────────────
 
-fn build_dashboard(app: &App) -> Vec<Vec<Span<'static>>> {
-    let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
+fn build_dashboard(app: &App) -> Vec<Span<'static>> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
 
-    rows.push(vec![
-        Span::styled(" model ", Style::default().fg(Color::White).bg(Color::DarkGray)),
-        Span::styled(format!(" {} ", app.model), Style::default().fg(Color::Cyan)),
-    ]);
+    spans.push(Span::styled(" model ", Style::default().fg(Color::White).bg(Color::DarkGray)));
+    spans.push(Span::styled(format!(" {} ", app.model), Style::default().fg(Color::Cyan)));
 
     if app.total_input_tokens > 0 || app.total_output_tokens > 0 {
-        rows.push(vec![
-            Span::styled(" tokens ", Style::default().fg(Color::White).bg(Color::DarkGray)),
-            Span::styled(
-                format!(" {}↓ {}↑ ", app.total_input_tokens, app.total_output_tokens),
-                Style::default().fg(Color::DarkGray),
-            ),
-        ]);
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(" tokens ", Style::default().fg(Color::White).bg(Color::DarkGray)));
+        spans.push(Span::styled(
+            format!(" {}↓ {}↑ ", app.total_input_tokens, app.total_output_tokens),
+            Style::default().fg(Color::DarkGray),
+        ));
     }
 
     if app.max_steps > 0 && app.phase != AppPhase::Idle {
-        rows.push(vec![
-            Span::styled(" step ", Style::default().fg(Color::White).bg(Color::DarkGray)),
-            Span::styled(
-                format!(" {}/{} ", app.step + 1, app.max_steps),
-                Style::default().fg(Color::DarkGray),
-            ),
-        ]);
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(" step ", Style::default().fg(Color::White).bg(Color::DarkGray)));
+        spans.push(Span::styled(
+            format!(" {}/{} ", app.step + 1, app.max_steps),
+            Style::default().fg(Color::DarkGray),
+        ));
     }
 
-    rows
+    spans
 }
 
 pub fn bar_height() -> u16 {

@@ -160,8 +160,12 @@ const MAX_RECENT_REQUEST_IDS: usize = 128;
 
 impl Session {
     pub fn new(config: SessionConfig) -> Self {
+        Self::with_id(uuid::Uuid::new_v4().to_string(), config)
+    }
+
+    pub fn with_id(id: String, config: SessionConfig) -> Self {
         Self {
-            id: uuid::Uuid::new_v4().to_string(),
+            id,
             state: SessionState::Idle,
             messages: Vec::new(),
             config,
@@ -252,8 +256,7 @@ impl SessionManager {
                 for (id, config, _created_at) in rows {
                     let messages = crate::repo::session_repo::load_messages(&conn, &id)
                         .unwrap_or_default();
-                    let mut session = Session::new(config);
-                    session.id = id.clone();
+                    let mut session = Session::with_id(id.clone(), config);
                     session.messages = messages;
                     let (event_tx, _) = broadcast::channel(256);
                     self.sessions.insert(id, ActiveSession {
@@ -272,25 +275,46 @@ impl SessionManager {
     }
 
     pub fn create_session(&self, config: SessionConfig) -> String {
-        let session = Session::new(config.clone());
-        let id = session.id.clone();
+        let id = uuid::Uuid::new_v4().to_string();
+        self.create_inner(id, config, true)
+    }
+
+    /// 创建临时 session（不持久化到 DB，用于 Free 模式）
+    pub fn create_ephemeral(&self, config: SessionConfig) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        self.create_inner(id, config, false)
+    }
+
+    /// 创建指定 ID 的 session（用于 Focus 模式，session_id = task_id）
+    pub fn create_named(&self, id: String, config: SessionConfig) -> String {
+        self.create_inner(id, config, true)
+    }
+
+    fn create_inner(&self, id: String, config: SessionConfig, persist: bool) -> String {
+        let session = Session::with_id(id, config.clone());
         let (event_tx, _) = broadcast::channel(256);
 
-        // 持久化到 SQLite
-        if let Some(ref db) = self.db {
-            let conn = crate::repo::lock_db(db);
-            let now = crate::util::now_iso();
-            if let Err(e) = crate::repo::session_repo::insert_session(&conn, &id, &config, &now) {
-                eprintln!("⚠️  持久化 Agent 会话失败: {}", e);
+        if persist {
+            if let Some(ref db) = self.db {
+                let conn = crate::repo::lock_db(db);
+                let now = crate::util::now_iso();
+                if let Err(e) =
+                    crate::repo::session_repo::insert_session(&conn, &session.id, &config, &now)
+                {
+                    eprintln!("⚠️  持久化 Agent 会话失败: {}", e);
+                }
             }
         }
 
-        self.sessions.insert(id.clone(), ActiveSession {
-            session: Arc::new(Mutex::new(session)),
-            cancel: CancellationToken::new(),
-            event_tx,
-        });
-
+        let id = session.id.clone();
+        self.sessions.insert(
+            id.clone(),
+            ActiveSession {
+                session: Arc::new(Mutex::new(session)),
+                cancel: CancellationToken::new(),
+                event_tx,
+            },
+        );
         id
     }
 

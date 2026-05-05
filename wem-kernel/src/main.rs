@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use wem_kernel::agent::handler::{AgentConfigInfo, AgentState};
 use wem_kernel::agent::mcp::McpManager;
+use wem_kernel::agent::model_registry::ModelRegistry;
 use wem_kernel::agent::provider::anthropic_compatible::AnthropicProvider;
 use wem_kernel::agent::provider::openai_compatible::OpenAICompatibleProvider;
 use wem_kernel::agent::provider::Provider;
@@ -11,6 +12,38 @@ use wem_kernel::agent::runtime::AgentRuntime;
 use wem_kernel::agent::session::SessionManager;
 use wem_kernel::agent::tools::ToolRegistry;
 use wem_kernel::config;
+
+fn build_provider(
+    provider_type: &str,
+    api_key: &str,
+    base_url: &str,
+    model: &str,
+    max_tokens: u32,
+    custom_headers: &std::collections::HashMap<String, String>,
+) -> Arc<dyn Provider> {
+    match provider_type {
+        "openai_compatible" => {
+            let mut p = OpenAICompatibleProvider::with_headers(
+                api_key.to_string(),
+                base_url.to_string(),
+                model.to_string(),
+                custom_headers.clone(),
+            );
+            p = p.with_max_tokens(max_tokens);
+            Arc::new(p)
+        }
+        _ => {
+            let mut p = AnthropicProvider::new(api_key.to_string());
+            if base_url != "https://api.anthropic.com" {
+                p = p.with_base_url(base_url.to_string());
+            }
+            if model != "claude-sonnet-4-20250514" {
+                p = p.with_model(model.to_string());
+            }
+            Arc::new(p)
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -20,28 +53,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ─── 构建 Agent 核心 ──────────────────────────────────
 
-    let provider: Arc<dyn Provider> = match cfg.agent.provider.as_str() {
-        "openai_compatible" => {
-            let mut p = OpenAICompatibleProvider::with_headers(
-                cfg.agent.api_key.clone(),
-                cfg.agent.base_url.clone(),
-                cfg.agent.model.clone(),
-                cfg.agent.custom_headers.clone(),
+    let default_provider = build_provider(
+        &cfg.agent.provider,
+        &cfg.agent.api_key,
+        &cfg.agent.base_url,
+        &cfg.agent.model,
+        cfg.agent.max_tokens,
+        &cfg.agent.custom_headers,
+    );
+
+    let mut model_registry = ModelRegistry::single(default_provider, cfg.agent.model.clone());
+
+    // Router model (optional)
+    if let Some(ref router_cfg) = cfg.agent.router {
+        if let Some(ref model) = router_cfg.model {
+            let base_url = router_cfg
+                .base_url
+                .as_deref()
+                .unwrap_or(&cfg.agent.base_url);
+            let api_key = router_cfg
+                .api_key
+                .as_deref()
+                .unwrap_or(&cfg.agent.api_key);
+            let router_provider = build_provider(
+                &cfg.agent.provider,
+                api_key,
+                base_url,
+                model,
+                cfg.agent.max_tokens,
+                &cfg.agent.custom_headers,
             );
-            p = p.with_max_tokens(cfg.agent.max_tokens);
-            Arc::new(p)
+            model_registry.set_router(router_provider, model.clone());
         }
-        _ => {
-            let mut p = AnthropicProvider::new(cfg.agent.api_key.clone());
-            if cfg.agent.base_url != "https://api.anthropic.com" {
-                p = p.with_base_url(cfg.agent.base_url.clone());
-            }
-            if cfg.agent.model != "claude-sonnet-4-20250514" {
-                p = p.with_model(cfg.agent.model.clone());
-            }
-            Arc::new(p)
-        }
-    };
+    }
 
     let mut registry = ToolRegistry::new();
     if !cfg.agent.mcp_servers.is_empty() {
@@ -57,7 +101,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tools = Arc::new(registry);
     let runtime = Arc::new(AgentRuntime::new(
         Arc::new(SessionManager::with_db(db.clone())),
-        provider,
+        model_registry,
         tools,
         200_000,
         Some(db.clone()),

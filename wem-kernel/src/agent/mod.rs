@@ -12,10 +12,13 @@
 //! - handler: Axum HTTP handler
 
 pub mod provider;
+pub mod model_registry;
+pub mod router;
 pub mod tools;
 pub mod permission;
 pub mod prompt;
 pub mod context;
+pub mod task_context;
 pub mod session;
 pub mod loop_runner;
 pub mod runtime;

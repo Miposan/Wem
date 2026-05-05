@@ -9,6 +9,7 @@ use tokio::sync::broadcast;
 
 use crate::agent::runtime::AgentRuntime;
 use crate::agent::session::{AgentEvent, SessionConfig};
+use crate::agent::task_context::ContextLoader;
 use crate::cli::ui::pet::PetState;
 use crate::cli::ui::pet::sprite::CatColorMap;
 
@@ -94,6 +95,9 @@ pub struct App {
     pub running: bool,
     pub pending_message: Option<String>,
     pub pet: PetState,
+    pub todo_store: crate::agent::tools::todo_ops::TodoStore,
+    /// 当前激活的 task ID（进入 task 模式后设置）
+    pub active_task_id: Option<String>,
 }
 
 impl App {
@@ -102,6 +106,13 @@ impl App {
         session_cfg.model = model.clone();
         session_cfg.working_dir = std::env::current_dir().unwrap_or_else(|_| ".".into());
         let session_id = runtime.create_session(session_cfg);
+        let todo_store = runtime.todo_store();
+        runtime.load_todos(&session_id);
+
+        // 初始化 /wem 工作区
+        if let Some(db) = runtime.db() {
+            let _ = ContextLoader::ensure_workspace(db);
+        }
 
         Self {
             model,
@@ -123,6 +134,8 @@ impl App {
             running: true,
             pending_message: None,
             pet: PetState::new(),
+            todo_store,
+            active_task_id: None,
         }
     }
 
@@ -386,6 +399,8 @@ impl App {
                 session_cfg.model = self.model.clone();
                 session_cfg.working_dir = std::env::current_dir().unwrap_or_else(|_| ".".into());
                 self.session_id = self.runtime.create_session(session_cfg);
+                self.runtime.load_todos(&self.session_id);
+                self.active_task_id = None;
                 self.entries.push(ChatEntry::SystemInfo { text: "Conversation cleared.".into() });
             }
             "/model" => {

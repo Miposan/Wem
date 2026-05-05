@@ -25,5 +25,6 @@ pub mod position;
 pub mod search;
 pub mod tags;
 pub mod traits;
+pub mod wem;
 
 pub(crate) mod helpers;
