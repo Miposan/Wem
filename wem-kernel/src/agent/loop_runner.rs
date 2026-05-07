@@ -2,10 +2,43 @@
 //!
 //! 驱动 "LLM 思考 → 工具调用 → 结果反馈 → 再思考" 的循环。
 //!
-//! 设计要点：
-//! - 同一轮中的多个工具调用并行执行（无数据依赖）
-//! - Provider 调用带重试（指数退避）
-//! - 上下文管理分层：先截断 tool result，再 LLM 摘要
+//! ## 整体架构
+//!
+//! AgentLoop 是 Wem Agent 的执行引擎。每次用户发消息，`run()` 被调用，
+//! 进入一个最多 max_steps 轮的循环：
+//!
+//! ```text
+//! run() 循环:
+//!   ┌──────────────────────────────────────┐
+//!   │ 1. prepare_turn()                    │
+//!   │    - 构建 system prompt              │
+//!   │    - 截断/压缩过长的历史消息          │
+//!   │                                      │
+//!   │ 2. stream_model_response()           │
+//!   │    - 调用 LLM（流式）                │
+//!   │    - 收集文本回复 + 工具调用          │
+//!   │                                      │
+//!   │ 3. execute_tools()                   │
+//!   │    - 权限检查                        │
+//!   │    - 并行执行 Auto 工具              │
+//!   │    - 顺序等待 Ask 工具的用户审批      │
+//!   │                                      │
+//!   │ 4. 无工具调用 → 循环结束              │
+//!   │    有工具调用 → 回到步骤 1            │
+//!   └──────────────────────────────────────┘
+//! ```
+//!
+//! ## 设计要点
+//!
+//! - **工具并行执行**：同一轮中 LLM 可能返回多个 tool_call（比如同时读几个文件），
+//!   它们之间没有数据依赖，用 `join_all` 并行执行。
+//! - **Provider 重试**：LLM 调用失败时自动重试（指数退避），详见 `retry` 模块。
+//! - **分层上下文管理**：先截断过长的 tool result（零成本），再 LLM 摘要（兜底）。
+//! - **权限三态**：Auto（自动放行）/ Ask（等待用户审批）/ Deny（拒绝），
+//!   已审批的 (tool_name, args_hash) 会被缓存，后续自动放行。
+//! - **取消支持**：通过 CancellationToken 随时中断循环。
+//! - **事件广播**：循环的每个阶段变化、文本增量、工具调用结果都通过 broadcast channel 发出，
+//!   供 SSE 推送、UI 更新等消费。
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -24,32 +57,35 @@ use crate::agent::tools::{ToolContext, ToolRegistry, ToolResult};
 use crate::repo::Db;
 
 pub struct AgentLoop {
-    provider: Arc<dyn Provider>,
-    tools: Arc<ToolRegistry>,
-    permission: Arc<Mutex<PermissionGate>>,
-    context_manager: ContextManager,
-    retry_policy: RetryPolicy,
-    db: Option<Db>,
-    event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
-    cancel: tokio_util::sync::CancellationToken,
-    persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>,
+    provider: Arc<dyn Provider>,                     // LLM 提供商（Anthropic / OpenAI 兼容）
+    tools: Arc<ToolRegistry>,                         // 工具注册表，按名称查找工具
+    permission: Arc<Mutex<PermissionGate>>,           // 权限门控（Auto/Ask/Deny）
+    context_manager: ContextManager,                  // 上下文窗口管理器（截断 + 压缩）
+    retry_policy: RetryPolicy,                        // LLM 调用重试策略
+    db: Option<Db>,                                   // 数据库（供工具使用）
+    event_tx: tokio::sync::broadcast::Sender<AgentEvent>, // 事件广播发送端
+    cancel: tokio_util::sync::CancellationToken,      // 取消令牌，用于中断循环
+    persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>, // 消息持久化回调
 }
 
+/// LLM 返回的待执行工具调用
 struct PendingToolCall {
-    id: String,
-    name: String,
-    args_json: String,
+    id: String,           // tool_use_id，用于将工具结果与调用配对
+    name: String,         // 工具名称
+    args_json: String,    // 工具参数的 JSON 字符串（可能跨多个 delta 片段拼接）
 }
 
+/// 循环阶段枚举，用于状态机和事件广播。
+/// 阶段转换必须遵循 can_transition_to() 中定义的有向图，防止非法跳转。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopPhase {
-    Initializing,
-    PreparingTurn,
-    StreamingModel,
-    ExecutingTools,
-    Completed,
-    Cancelled,
-    Failed,
+    Initializing,       // 初始化，尚未进入循环
+    PreparingTurn,      // 准备当前轮次（构建 prompt、压缩上下文）
+    StreamingModel,     // 正在接收 LLM 流式响应
+    ExecutingTools,     // 正在执行工具调用
+    Completed,          // 正常完成（LLM 不再调用工具）
+    Cancelled,          // 用户取消
+    Failed,             // 出错
 }
 
 impl LoopPhase {
@@ -92,19 +128,21 @@ pub enum AgentError {
     StreamError(String),
 }
 
+/// 每一轮 LLM 调用的输入参数
 struct TurnInput {
-    model: String,
-    system: String,
-    tool_defs: Vec<ToolDef>,
-    allowed_tools: Vec<String>,
-    working_dir: std::path::PathBuf,
-    messages: Vec<Message>,
-    temperature: f32,
+    model: String,                          // 本次使用的模型
+    system: String,                         // system prompt
+    tool_defs: Vec<ToolDef>,                // 工具定义（发给 LLM 的格式）
+    allowed_tools: Vec<String>,             // 允许使用的工具名列表
+    working_dir: std::path::PathBuf,        // 工作目录（传给工具）
+    messages: Vec<Message>,                 // 对话历史（可能已被截断/压缩）
+    temperature: f32,                       // 采样温度
 }
 
+/// LLM 单轮响应的解析结果
 struct ModelOutput {
-    text_response: String,
-    tool_calls: Vec<PendingToolCall>,
+    text_response: String,                  // LLM 的文本回复
+    tool_calls: Vec<PendingToolCall>,       // LLM 请求的工具调用列表
 }
 
 impl AgentLoop {
@@ -149,6 +187,10 @@ impl AgentLoop {
         }
     }
 
+    /// Agent 循环的入口方法。
+    ///
+    /// 将用户消息加入会话历史，然后进入最多 max_steps 轮的循环：
+    /// 准备轮次 → 调用 LLM → 执行工具 → 如果有工具调用则继续循环，否则完成。
     pub async fn run(&self, session: &Arc<Mutex<Session>>, user_msg: String) -> Result<(), AgentError> {
         let mut phase = LoopPhase::Initializing;
 
@@ -212,6 +254,11 @@ impl AgentLoop {
         Ok(())
     }
 
+    /// 准备一轮 LLM 调用的输入。
+    ///
+    /// 1. 锁定 session，构建 system prompt（含 workspace 注入）
+    /// 2. 第一层压缩：截断过长的 tool result（零成本）
+    /// 3. 第二层压缩：如果截断后仍超限，用 LLM 生成摘要
     async fn prepare_turn(&self, session: &Arc<Mutex<Session>>) -> TurnInput {
         let (model, system, tool_defs, allowed_tools, working_dir, mut messages, temperature) = {
             let s = session.lock().await;
@@ -270,6 +317,10 @@ impl AgentLoop {
         }
     }
 
+    /// 流式调用 LLM，收集文本回复和工具调用。
+    ///
+    /// 通过 retry 包装 Provider 调用，失败时自动指数退避重试。
+    /// 流式事件被解析为文本增量和工具调用片段，拼接为完整输出。
     async fn stream_model_response(&self, turn: &TurnInput) -> Result<ModelOutput, AgentError> {
         let provider = self.provider.clone();
         let system = turn.system.clone();
@@ -331,6 +382,7 @@ impl AgentLoop {
         })
     }
 
+    /// 将 LLM 的回复（文本 + 工具调用）写入会话历史。
     async fn persist_assistant_message(&self, session: &Arc<Mutex<Session>>, output: &ModelOutput) {
         if output.text_response.is_empty() && output.tool_calls.is_empty() {
             return;
@@ -360,6 +412,7 @@ impl AgentLoop {
         });
     }
 
+    /// 将工具执行结果写入会话历史，并发送结果摘要事件。
     async fn persist_tool_results(
         &self,
         session: &Arc<Mutex<Session>>,
@@ -399,6 +452,7 @@ impl AgentLoop {
         let _ = self.event_tx.send(AgentEvent::Done);
     }
 
+    /// 通过回调函数持久化当前会话的所有消息。
     async fn persist(&self, session_id: &str, session: &Arc<Mutex<Session>>) {
         let msgs = session.lock().await.messages.clone();
         (self.persist_fn)(session_id, &msgs);
@@ -420,6 +474,11 @@ impl AgentLoop {
     ///
     /// 同一轮中 LLM 可能返回多个 tool_call（比如同时读几个文件），
     /// 它们之间没有数据依赖，可以并行执行。
+    ///
+    /// 执行分三个阶段：
+    /// 1. **权限检查**（顺序）：对每个 tool_call 检查权限，分为 Auto/Ask/Denied/Blocked
+    /// 2. **Auto 并行**：所有 Auto 的工具调用用 join_all 并行执行
+    /// 3. **Ask 顺序**：需要用户审批的工具调用必须逐个等待（涉及 UI 交互）
     async fn execute_tools(
         &self,
         session: &Arc<Mutex<Session>>,
@@ -432,6 +491,11 @@ impl AgentLoop {
         let restricted = !allowed_set.is_empty();
 
         // Phase 1: 权限检查（快，顺序执行）
+        // 将每个工具调用分为四种状态：
+        // - Auto: 自动放行（已缓存或规则允许）
+        // - Ask: 需要用户审批
+        // - Denied: 规则拒绝
+        // - Blocked: 不在 allowed_tools 列表中
         enum Scheduled<'a> {
             Auto(&'a PendingToolCall, serde_json::Value),
             Ask(&'a PendingToolCall, serde_json::Value),
@@ -525,7 +589,8 @@ impl AgentLoop {
         results
     }
 
-    /// 执行单个工具调用，返回 (tool_call_id, result)。
+    /// 执行单个工具调用。
+    /// 从 ToolRegistry 查找工具并执行，传入工作目录和数据库上下文。
     async fn execute_single_tool(
         &self,
         id: String,
@@ -548,7 +613,14 @@ impl AgentLoop {
         (id, result)
     }
 
-    /// 处理 Ask 权限：暂停等待用户审批，审批通过后执行工具。
+    /// 处理 Ask 权限的工具调用。
+    ///
+    /// 流程：
+    /// 1. 将 PendingApproval 存入 Session，状态设为 WaitingApproval
+    /// 2. 广播 PermissionRequired 事件（通知前端弹出审批 UI）
+    /// 3. 通过 oneshot channel 等待用户决定（120s 超时）
+    /// 4. 用户批准 → 记录到 PermissionGate 缓存 + 执行工具
+    /// 5. 用户拒绝 → 返回错误信息
     async fn handle_ask_permission(
         &self,
         session: &Arc<Mutex<Session>>,

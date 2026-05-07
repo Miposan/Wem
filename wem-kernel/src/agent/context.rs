@@ -1,16 +1,29 @@
 //! Context Manager — 上下文窗口管理
 //!
-//! 分层策略：
-//! 1. 截断过长的 tool result（无需 LLM 调用，零成本）
-//! 2. LLM 摘要历史对话（兜底）
+//! 当对话历史接近上下文窗口上限时，通过分层策略压缩：
+//!
+//! 1. **截断**：将过长的 tool result 截断到 MAX_TOOL_RESULT_CHARS（默认 4000 字符）。
+//!    这是零成本操作，不需要 LLM 调用。
+//!
+//! 2. **摘要**：如果截断后仍超限（85% 阈值），用 LLM 对早期对话生成摘要，
+//!    保留最近 4 条消息不压缩（确保当前任务的上下文完整）。
+//!
+//! ## 未来优化方向（参考设计文档 6.8 节）
+//!
+//! - 四模式压缩（Microcompact time-based / cache-editing / Session Memory / Full）
+//! - 抖动检测 + 熔断
+//! - Post-compaction 恢复（文件、skill、plan）
 
 use crate::agent::provider::{ContentBlock, Message, Provider};
 
 /// Tool result 内容超过此字符数时截断。
+/// 截断后追加 "[truncated from N chars]" 标记。
+/// TODO: 后续改为两层阈值（50K/200K + 决策冻结），参考 Claude Code
 const MAX_TOOL_RESULT_CHARS: usize = 4000;
 
 // ─── 上下文管理器 ──────────────────────────────────────────────
 
+/// 上下文管理器，跟踪 token 预算并决定是否需要压缩。
 pub struct ContextManager {
     max_tokens: u32,
 }
@@ -44,6 +57,7 @@ impl ContextManager {
 
     // ─── 压缩判断 ────────────────────────────────────────────
 
+    /// 判断是否需要压缩：消息 tokens + system tokens > max_tokens × 85%
     pub fn needs_compression(&self, messages: &[Message], system_tokens: u32) -> bool {
         let msg_tokens = Self::estimate_tokens(messages);
         let total = msg_tokens + system_tokens;
@@ -71,6 +85,11 @@ impl ContextManager {
 
     // ─── LLM 摘要压缩 ─────────────────────────────────────────
 
+    /// 压缩对话历史。
+    ///
+    /// 保留最近 4 条消息，对其余消息用 LLM 生成一段摘要，
+    /// 将摘要作为一条 user 消息插入到历史头部。
+    /// 如果摘要生成失败，静默丢弃最早的消息（保留的已在 messages 里）。
     pub async fn compress(
         &self,
         messages: &mut Vec<Message>,
@@ -116,6 +135,10 @@ impl ContextManager {
 
 // ─── Token 估算 ──────────────────────────────────────────────
 
+/// 粗略估算文本的 token 数。
+/// 根据文本中 ASCII 字符的比例采用不同的估算比例：
+/// - 高 ASCII（>80%）：约 4 字符/token（英文为主）
+/// - 低 ASCII（≤80%）：约 1.5 字符/token（中文等 CJK 为主）
 fn estimate_text_tokens(text: &str) -> u32 {
     if text.is_empty() {
         return 0;

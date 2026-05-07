@@ -1,7 +1,13 @@
 //! Permission Gate — 工具执行前的权限拦截
 //!
-//! 当前实现为简化版：所有操作 auto。
-//! 后续 P2 阶段实现完整的 auto/ask/deny 规则。
+//! 三种权限决策：
+//! - **Auto**：自动放行，无需用户干预
+//! - **Ask**：需要用户通过前端 UI 审批后才能执行
+//! - **Deny**：直接拒绝
+//!
+//! 当前实现为简化版：所有操作默认 Auto。
+//! 已审批的 (tool_name, args_hash) 会被缓存，后续同参数的调用自动放行。
+//! 后续 P2 阶段实现完整的规则表，根据工具类型和参数内容决定 Auto/Ask/Deny。
 
 use serde::{Deserialize, Serialize};
 

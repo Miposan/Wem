@@ -131,18 +131,21 @@ fn render_right(f: &mut Frame, area: Rect, app: &App) {
     ]));
 
     // Workspace 文档状态
-    let items = [
-        ("soul", "soul"),
-        ("user", "user"),
-        ("agents", "agents"),
-        ("longterm/global", "longterm"),
-        ("daily note", "daily"),
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let today_path = format!("wem/daily/{}", today);
+    let items: &[(&str, &str)] = &[
+        ("soul", "wem/soul"),
+        ("user", "wem/user"),
+        ("agents", "wem/agents"),
+        ("longterm", "wem/longterm/global"),
     ];
 
     let db = app.runtime.db();
-    for (label, _path) in items {
+
+    // 固定条目
+    for (label, path) in items {
         let has_content = db.map_or(false, |db| {
-            crate::block_system::service::wem::read_doc(db, _path)
+            crate::block_system::service::document::read_doc_markdown(db, path)
                 .map(|c| !c.trim().is_empty())
                 .unwrap_or(false)
         });
@@ -165,6 +168,28 @@ fn render_right(f: &mut Frame, area: Rect, app: &App) {
         }
         spans.push(Span::styled("│", Style::default().fg(Color::DarkGray)));
 
+        lines.push(Line::from(spans));
+    }
+
+    // daily note（today_path 是 String，单独处理）
+    {
+        let has_content = db.map_or(false, |db| {
+            crate::block_system::service::document::read_doc_markdown(db, &today_path)
+                .map(|c| !c.trim().is_empty())
+                .unwrap_or(false)
+        });
+        let (mark, color) = if has_content { ("◉", Color::Green) } else { ("○", Color::DarkGray) };
+        let label = "daily";
+        let mut spans = vec![
+            Span::styled("│ ", Style::default().fg(Color::DarkGray)),
+            Span::styled(format!("{} ", mark), Style::default().fg(color)),
+            Span::styled(label.to_string(), Style::default().fg(Color::White)),
+        ];
+        let used = 2 + mark.len() + 1 + label.len();
+        if used < inner_w {
+            spans.push(Span::styled(" ".repeat(inner_w - used), Style::default().fg(Color::DarkGray)));
+        }
+        spans.push(Span::styled("│", Style::default().fg(Color::DarkGray)));
         lines.push(Line::from(spans));
     }
 

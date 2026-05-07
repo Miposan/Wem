@@ -1,6 +1,25 @@
 //! Provider — LLM 接入层
 //!
-//! 定义统一的 Provider trait 和跨 Provider 共享的类型。
+//! 定义统一的 Provider trait 和跨 Provider 共享的消息模型。
+//!
+//! ## 两种实现
+//!
+//! - `anthropic_compatible` — 对接 Anthropic Claude API（SDK 类型 + 手动 HTTP）
+//! - `openai_compatible` — 对接 OpenAI Chat API（使用 async-openai SDK）
+//!
+//! ## 消息模型
+//!
+//! 统一的消息模型抽象了 Anthropic 和 OpenAI 的差异：
+//! - `Message` 包含 role 和 content blocks
+//! - `ContentBlock` 支持三种类型：Text、ToolUse、ToolResult
+//! - Provider 实现负责将内部模型转换为目标 API 的格式
+//!
+//! ## 流式事件
+//!
+//! 所有 Provider 统一输出 `StreamEvent` 枚举，调用方无需关心底层 API 差异：
+//! - `TextDelta` — 文本增量
+//! - `ToolCallBegin/Delta/End` — 工具调用的开始/参数片段/结束
+//! - `Done` — 响应结束（附带 token 用量）
 
 pub mod anthropic_compatible;
 pub mod openai_compatible;

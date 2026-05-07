@@ -890,12 +890,12 @@ export async function executeDeleteRange(
   const { blockIds } = params
   if (blockIds.length === 0) return
 
-  // 防止删除全部块 — 至少保留一个
   const flatBefore = flattenTree(ctx.getTree())
+
+  // 防止删除全部块 — 至少保留一个
   if (blockIds.length >= flatBefore.length) return
 
   // 记录删除范围之前的块
-  const flatBefore = flattenTree(ctx.getTree())
   const firstDeletedIdx = flatBefore.findIndex((b) => b.id === blockIds[0])
   const blockBeforeRange = firstDeletedIdx > 0 ? flatBefore[firstDeletedIdx - 1] : null
 

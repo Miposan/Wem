@@ -1,4 +1,20 @@
 //! Session Manager — Agent 会话生命周期管理
+//!
+//! 管理所有活跃会话的创建、查找、销毁和消息持久化。
+//! 会话数据存储在 DashMap（并发安全 HashMap）中，支持从数据库恢复。
+//!
+//! ## 会话结构
+//!
+//! 每个 Session 包含：
+//! - 消息历史（Vec<Message>）
+//! - 配置（模型、温度、工具列表等）
+//! - 用户上下文（当前打开的文档、选中的 block）
+//! - 权限等待状态（PendingApproval）
+//!
+//! ## 持久化
+//!
+//! 会话和消息在创建和更新时自动持久化到 SQLite。
+//! 服务重启时通过 `restore_from_db()` 恢复历史会话。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,18 +30,20 @@ use crate::repo::Db;
 
 // ─── 会话状态 ──────────────────────────────────────────────────
 
+/// 会话的生命周期状态
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
-    Idle,
-    Running,
-    WaitingApproval,
-    Completed,
-    Error,
+    Idle,               // 空闲，等待用户消息
+    Running,            // AgentLoop 正在执行
+    WaitingApproval,    // 等待用户审批工具调用
+    Completed,          // 当前请求已完成
+    Error,              // 出错
 }
 
 // ─── 循环阶段 ──────────────────────────────────────────────────
 
+/// AgentLoop 内部的阶段，通过 SSE 广播给前端
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -97,58 +115,65 @@ impl Default for SessionConfig {
 
 // ─── SSE 事件 ──────────────────────────────────────────────────
 
+/// 通过 broadcast channel 发出的事件，供 SSE 推送和前端消费。
+/// 使用 serde tag = "type" 序列化为 `{"type": "text_delta", "text": "..."}`
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
-    TextDelta { text: String },
-    ToolCallBegin { id: String, name: String, args: serde_json::Value },
-    ToolCallEnd { id: String, result_summary: String },
-    PermissionRequired { tool_name: String, args: serde_json::Value },
-    StepProgress { step: u32, max_steps: u32 },
-    PhaseChanged { phase: Phase },
-    Done,
-    Error { message: String },
+    TextDelta { text: String },                                       // LLM 输出的文本增量
+    ToolCallBegin { id: String, name: String, args: serde_json::Value }, // 工具调用开始
+    ToolCallEnd { id: String, result_summary: String },               // 工具调用结束（含结果摘要）
+    PermissionRequired { tool_name: String, args: serde_json::Value }, // 需要用户审批
+    StepProgress { step: u32, max_steps: u32 },                       // 循环进度
+    PhaseChanged { phase: Phase },                                    // 阶段变化
+    Done,                                                             // 对话完成
+    Error { message: String },                                        // 出错
 }
 
 // ─── 用户上下文 ────────────────────────────────────────────────
 
+/// 前端传递的用户当前状态，注入到 system prompt 中。
+/// 让 Agent 知道用户正在看什么文档、选中了什么内容。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UserContext {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub open_document_id: Option<String>,
+    pub open_document_id: Option<String>,           // 当前打开的文档 ID
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub open_document_title: Option<String>,
+    pub open_document_title: Option<String>,        // 当前打开的文档标题
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub selected_blocks: Option<Vec<BlockPreview>>,
+    pub selected_blocks: Option<Vec<BlockPreview>>, // 用户选中的 block 列表
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlockPreview {
-    pub id: String,
+    pub id: String,  // block ID，用于从数据库加载内容预览
 }
 
 // ─── 权限等待 ──────────────────────────────────────────────────
 
+/// 等待用户审批的工具调用。
+/// oneshot channel 用于将用户的审批决定传回 AgentLoop。
 pub struct PendingApproval {
-    pub tool_name: String,
-    pub args: serde_json::Value,
-    pub tx: tokio::sync::oneshot::Sender<bool>,
+    pub tool_name: String,                          // 待审批的工具名
+    pub args: serde_json::Value,                    // 工具参数
+    pub tx: tokio::sync::oneshot::Sender<bool>,     // true=批准, false=拒绝
 }
 
 // ─── 会话 ──────────────────────────────────────────────────────
 
+/// 单个会话的完整状态
 pub struct Session {
-    pub id: String,
-    pub state: SessionState,
-    pub messages: Vec<Message>,
-    pub config: SessionConfig,
-    pub pending_approval: Option<PendingApproval>,
-    pub user_context: UserContext,
-    active_request_id: Option<String>,
-    recent_request_ids: VecDeque<String>,
+    pub id: String,                                 // 会话唯一 ID（UUID）
+    pub state: SessionState,                        // 当前状态
+    pub messages: Vec<Message>,                     // 对话历史
+    pub config: SessionConfig,                      // 会话配置
+    pub pending_approval: Option<PendingApproval>,  // 当前等待审批的工具调用
+    pub user_context: UserContext,                  // 前端传递的用户上下文
+    active_request_id: Option<String>,              // 当前活跃请求的 ID（用于幂等）
+    recent_request_ids: VecDeque<String>,           // 最近处理过的 request_id（防重复）
 }
 
-const MAX_RECENT_REQUEST_IDS: usize = 128;
+const MAX_RECENT_REQUEST_IDS: usize = 128;  // 保留最近 128 个 request_id
 
 impl Session {
     pub fn new(config: SessionConfig) -> Self {
@@ -204,15 +229,18 @@ impl Session {
 
 // ─── Session Manager ───────────────────────────────────────────
 
+/// 活跃会话的运行时包装
 struct ActiveSession {
-    session: Arc<Mutex<Session>>,
-    cancel: CancellationToken,
-    event_tx: broadcast::Sender<AgentEvent>,
+    session: Arc<Mutex<Session>>,                  // 会话状态（被 AgentLoop 和 handler 共享）
+    cancel: CancellationToken,                     // 取消令牌（abort 时触发）
+    event_tx: broadcast::Sender<AgentEvent>,       // 事件广播发送端
 }
 
+/// 会话管理器，管理所有活跃会话的生命周期。
+/// 使用 DashMap 实现并发安全的会话查找和创建。
 pub struct SessionManager {
-    sessions: DashMap<String, ActiveSession>,
-    db: Option<Db>,
+    sessions: DashMap<String, ActiveSession>,       // session_id → ActiveSession
+    db: Option<Db>,                                 // 数据库（可选，用于持久化）
 }
 
 impl SessionManager {

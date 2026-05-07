@@ -1,12 +1,31 @@
 //! Prompt Assembly — System Prompt 模块化拼接
 //!
-//! 将 workspace 内容、工具指南、行为规则、安全约束分节组装。
-//! 每轮从 DB 加载 workspace 文件（OpenClaw 风格）。
+//! 将 workspace 内容、工具指南、行为规则、安全约束分节组装为 system prompt。
+//! 每轮从 Block System（通过 DB）加载 workspace 文件（OpenClaw 风格）。
+//!
+//! ## 拼装结构（按顺序）
+//!
+//! ```text
+//! System Prompt:
+//!   1. identity_section()     — Agent 角色定义 + 环境信息（工作目录、时间）
+//!   2. Workspace 注入         — 从 /wem/ 加载的 soul / user / agents / longterm / today
+//!   3. tools_section()        — 工具使用指南
+//!   4. rules_section()        — 行为规则
+//!   5. user_context_section() — 用户当前打开的文档和选中的 block
+//!   6. safety_section()       — 安全约束
+//! ```
+//!
+//! 如果提供了 system_prompt_override，则只使用 override + 工具指南 + 用户上下文，
+//! 跳过 identity、workspace、rules、safety 等默认段落。
 
 use crate::agent::tools::ToolRegistry;
 use crate::agent::workspace::Workspace;
 use crate::repo::Db;
 
+/// 构建 system prompt。
+///
+/// 优先使用 system_prompt_override（如果提供且非空），
+/// 否则按默认结构拼接：identity → workspace → tools → rules → user_context → safety。
 pub fn build_system_prompt(
     allowed_tools: &[String],
     registry: &ToolRegistry,
@@ -35,7 +54,8 @@ pub fn build_system_prompt(
 
     parts.push(identity_section(working_dir));
 
-    // Workspace 内容注入（从 block_system 加载）
+    // Workspace 内容注入：从 Block System 加载 /wem/ 下的文档
+    // 当前为扁平加载（L0 全量注入），后续按 Stable/Dynamic 分层
     if let Some(db) = db {
         if let Some(ws) = Workspace::load(db) {
             if let Some(ref soul) = ws.soul {

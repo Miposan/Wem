@@ -1,4 +1,24 @@
 //! Tools — Agent 能力层
+//!
+//! 定义 Tool trait 和 ToolRegistry 工具注册表。
+//! 每个工具实现 Tool trait，提供名称、描述、JSON Schema、使用指南和执行逻辑。
+//!
+//! ## 已注册工具
+//!
+//! | 工具 | 说明 | 底层 |
+//! |------|------|------|
+//! | file_read / file_write / file_edit | 文件系统操作 | tokio::fs |
+//! | shell_exec | Shell 命令执行 | tokio::process |
+//! | doc_list / doc_get / doc_write / doc_search | Block System 文档操作 | block_system::service |
+//! | todo_write / todo_read | 任务清单管理 | 内存 + SQLite |
+//! | memory_get / memory_search / memory_write | Workspace 记忆操作 | block_system::service（/wem/ 路径） |
+//!
+//! ## ToolRegistry
+//!
+//! 工具注册表管理所有工具实例。它负责：
+//! - 按 allowed_tools 列表过滤工具（用于限制 Agent 可用工具范围）
+//! - 生成 ToolDef（发给 LLM 的工具定义 JSON Schema）
+//! - 生成工具使用指南（注入 system prompt）
 
 pub mod file_ops;
 pub mod shell_ops;
@@ -17,10 +37,11 @@ use crate::agent::provider::ToolDef;
 use crate::repo::Db;
 use todo_ops::TodoStore;
 
+/// 工具执行结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResult {
-    pub content: String,
-    pub is_error: bool,
+    pub content: String,     // 结果文本或错误信息
+    pub is_error: bool,      // true 表示执行出错
 }
 
 impl ToolResult {
@@ -33,23 +54,26 @@ impl ToolResult {
     }
 }
 
+/// 工具执行的上下文，每次调用时由 AgentLoop 传入
 pub struct ToolContext {
-    pub working_dir: PathBuf,
-    pub session_id: String,
-    pub db: Option<Db>,
+    pub working_dir: PathBuf,   // 当前工作目录（文件操作的基础路径）
+    pub session_id: String,     // 当前会话 ID（用于 todo 等按会话隔离的工具）
+    pub db: Option<Db>,         // 数据库实例（用于 doc/memory 等需要数据库的工具）
 }
 
+/// 工具 trait — 所有 Agent 工具必须实现此接口
 #[async_trait]
 pub trait Tool: Send + Sync {
-    fn name(&self) -> &str;
-    fn description(&self) -> &str;
-    fn input_schema(&self) -> serde_json::Value;
-    fn prompt(&self) -> &str;
+    fn name(&self) -> &str;                          // 工具名称（LLM 调用时使用）
+    fn description(&self) -> &str;                   // 工具描述（LLM 选择工具时参考）
+    fn input_schema(&self) -> serde_json::Value;     // 输入参数的 JSON Schema
+    fn prompt(&self) -> &str;                        // 使用指南（注入 system prompt）
 
+    /// 执行工具调用，返回结果
     async fn execute(
         &self,
-        args: serde_json::Value,
-        ctx: &ToolContext,
+        args: serde_json::Value,                     // LLM 传入的参数
+        ctx: &ToolContext,                           // 执行上下文
     ) -> ToolResult;
 }
 

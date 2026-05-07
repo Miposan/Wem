@@ -1,4 +1,21 @@
 //! Agent HTTP Handler — Axum 路由处理
+//!
+//! 将 AgentRuntime 的能力暴露为 HTTP API，支持 SSE 流式响应。
+//!
+//! ## API 路由
+//!
+//! | Method | Path | 说明 |
+//! |--------|------|------|
+//! | GET    | /agent/health | 健康检查 |
+//! | GET    | /agent/config | 获取当前配置 |
+//! | POST   | /agent/sessions | 创建会话 |
+//! | GET    | /agent/sessions | 列出会话 |
+//! | DELETE | /agent/sessions/:id | 销毁会话 |
+//! | POST   | /agent/sessions/:id/chat | 发送消息（SSE 流式响应） |
+//! | GET    | /agent/sessions/:id/events | 订阅会话事件（SSE） |
+//! | POST   | /agent/sessions/:id/abort | 中止会话 |
+//! | POST   | /agent/sessions/:id/permission | 审批工具调用权限 |
+//! | PUT    | /agent/sessions/:id/context | 更新用户上下文 |
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -12,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::runtime::{AgentRuntime, ResolvePermissionError, StartChatError, UpdateContextError};
 use crate::agent::session::{AgentEvent, SessionConfig, UserContext};
 
+/// Axum 共享状态，持有 AgentRuntime 和配置信息
 pub struct AgentState {
     pub runtime: Arc<AgentRuntime>,
     pub config_info: AgentConfigInfo,
@@ -26,6 +44,7 @@ pub struct AgentConfigInfo {
 }
 
 // ─── 请求/响应 DTO ─────────────────────────────────────────────
+// Axum 路由函数的参数和返回值类型，通过 serde 自动序列化/反序列化。
 
 #[derive(Debug, Deserialize)]
 pub struct CreateSessionReq {
@@ -60,6 +79,7 @@ pub struct PermissionDecisionReq {
 }
 
 // ─── Handler 函数 ──────────────────────────────────────────────
+// 每个函数对应一个 API 路由，逻辑主要是调用 Runtime 方法并转换错误码。
 
 pub async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "agent_ok" }))
@@ -179,6 +199,12 @@ pub async fn update_user_context(
     }
 }
 
+/// 将 broadcast::Receiver 转换为 SSE 事件流。
+///
+/// - `break_on_terminal = true`：收到 Done/Error 后结束流（用于 chat 接口）
+/// - `break_on_terminal = false`：持续监听（用于 events 订阅接口）
+///
+/// 如果接收端跟不上广播速度（Lagged），跳过溢出的事件继续运行。
 fn event_stream(
     mut rx: tokio::sync::broadcast::Receiver<AgentEvent>,
     break_on_terminal: bool,

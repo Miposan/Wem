@@ -1,8 +1,23 @@
 //! MCP (Model Context Protocol) Client Integration
 //!
-//! Connects to external MCP servers via stdio child-process transport,
-//! discovers their tools, and wraps them as Tool trait implementations
-//! for use alongside built-in tools in the Agent loop.
+//! 通过 stdio 子进程传输连接外部 MCP 服务器，发现其提供的工具，
+//! 并包装为 Tool trait 实现供 AgentLoop 使用。
+//!
+//! ## 工作流程
+//!
+//! 1. `McpManager::connect_all()` 接收配置列表，逐个连接 MCP 服务器
+//! 2. 每个服务器通过子进程（stdin/stdout）通信，使用 MCP 协议握手
+//! 3. 连接成功后调用 `list_all_tools()` 发现可用工具
+//! 4. 每个发现的工具被包装为 `McpTool`，名称加上 `mcp__{server}__` 前缀避免冲突
+//!
+//! ## 使用方式
+//!
+//! ```rust,ignore
+//! let (manager, tools) = McpManager::connect_all(&configs).await?;
+//! for tool in tools {
+//!     registry.register(tool);  // 注册到 ToolRegistry
+//! }
+//! ```
 
 use std::borrow::Cow;
 use std::sync::Arc;
