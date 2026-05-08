@@ -1,13 +1,9 @@
 /**
  * Agent API — AI Agent 客户端
  *
- * 两种对话模式：
- * - Free 模式：全局唯一，无 session 概念，前端直接调用 /chat/free
- * - Focus 模式：绑定 task，session_id = task_id
- *
+ * Session 模式：每个 Copilot 面板拥有独立 session，消息后端持久化。
  * SSE 流式接口通过 fetch API 直接调用（axios 不支持 streaming）。
- * 注意：Agent 端点返回原始 JSON（不经过 ApiResponse { code, msg, data } 包装），
- * 因此使用独立 axios 实例。
+ * Agent 端点返回原始 JSON（不经过 ApiResponse 包装），使用独立 axios 实例。
  */
 
 import axios from 'axios'
@@ -107,12 +103,6 @@ export interface ToolCallInfo {
 
 // ─── SSE 流式解析 ───
 
-/**
- * 通用 SSE 流式请求
- *
- * 向指定 URL POST JSON body，解析 SSE data 行并回调。
- * 返回 AbortController 供取消。
- */
 function sseStream(
   url: string,
   body: unknown,
@@ -186,9 +176,8 @@ function sseStream(
   return controller
 }
 
-// ─── Free 模式 API ───
+// ─── Config API ───
 
-/** 服务端 Agent 配置（只读） */
 export interface AgentConfigInfo {
   provider: string
   model: string
@@ -201,24 +190,66 @@ export async function getAgentConfig(): Promise<AgentConfigInfo> {
   return res.data as AgentConfigInfo
 }
 
-/** Free 模式聊天（SSE 流式） */
-export function chatFree(
+// ─── Session API ───
+
+export interface CreateSessionOpts {
+  model?: string
+  temperature?: number
+  maxSteps?: number
+  maxContextTokens?: number
+  systemPrompt?: string
+  workingDir?: string
+  allowedTools?: string[]
+}
+
+export async function createSession(opts?: CreateSessionOpts): Promise<string> {
+  const res = await agentApi.post('/agent/sessions', {
+    model: opts?.model,
+    temperature: opts?.temperature,
+    max_steps: opts?.maxSteps,
+    max_context_tokens: opts?.maxContextTokens,
+    system_prompt: opts?.systemPrompt,
+    working_dir: opts?.workingDir,
+    allowed_tools: opts?.allowedTools,
+  })
+  return res.data.session_id as string
+}
+
+export async function listSessions(): Promise<string[]> {
+  const res = await agentApi.post('/agent/sessions/list')
+  return res.data.sessions as string[]
+}
+
+export async function destroySession(id: string): Promise<void> {
+  await agentApi.post(`/agent/sessions/${id}`)
+}
+
+export function chatStream(
+  sessionId: string,
   message: string,
+  requestId: string,
   onEvent: (event: AgentEvent) => void,
   onError: (error: Error) => void,
   onDone: () => void,
 ): AbortController {
-  return sseStream('/agent/chat/free', { message }, onEvent, onError, onDone)
+  return sseStream(
+    `/agent/sessions/${sessionId}/chat`,
+    { message, request_id: requestId },
+    onEvent,
+    onError,
+    onDone,
+  )
 }
 
-/** Free 模式中止 */
-export async function abortFree(): Promise<void> {
-  await agentApi.post('/agent/chat/free/abort')
+export async function abortSession(sessionId: string): Promise<void> {
+  await agentApi.post(`/agent/sessions/${sessionId}/abort`)
 }
 
-/** Free 模式权限审批 */
-export async function resolveFreePermission(approved: boolean): Promise<void> {
-  await agentApi.post('/agent/chat/free/permission', { approved })
+export async function resolvePermission(
+  sessionId: string,
+  approved: boolean,
+): Promise<void> {
+  await agentApi.post(`/agent/sessions/${sessionId}/permission`, { approved })
 }
 
 export interface BlockPreview {
@@ -231,67 +262,6 @@ export interface UserContextPayload {
   selected_blocks?: BlockPreview[]
 }
 
-/** Free 模式更新用户上下文 */
-export async function updateFreeContext(context: UserContextPayload): Promise<void> {
-  await agentApi.post('/agent/chat/free/context', context)
-}
-
-// ─── Legacy Session API（Task #13 清理后移除） ───
-
-/** @deprecated 使用 chatFree 替代 */
-export async function createSession(_opts?: {
-  model?: string
-  maxSteps?: number
-  maxContextTokens?: number
-  temperature?: number
-  systemPrompt?: string
-}): Promise<string> {
-  const res = await agentApi.post('/agent/sessions', {
-    model: _opts?.model,
-    max_steps: _opts?.maxSteps,
-    max_context_tokens: _opts?.maxContextTokens,
-    temperature: _opts?.temperature,
-    system_prompt: _opts?.systemPrompt,
-  })
-  return res.data.session_id as string
-}
-
-/** @deprecated */
-export async function listSessions(): Promise<string[]> {
-  const res = await agentApi.post('/agent/sessions/list')
-  return res.data.sessions as string[]
-}
-
-/** @deprecated */
-export async function destroySession(id: string): Promise<void> {
-  await agentApi.post(`/agent/sessions/${id}`)
-}
-
-/** @deprecated 使用 chatFree 替代 */
-export function chatStream(
-  sessionId: string,
-  message: string,
-  onEvent: (event: AgentEvent) => void,
-  onError: (error: Error) => void,
-  onDone: () => void,
-): AbortController {
-  return sseStream(`/agent/sessions/${sessionId}/chat`, { message }, onEvent, onError, onDone)
-}
-
-/** @deprecated 使用 abortFree 替代 */
-export async function abortSession(sessionId: string): Promise<void> {
-  await agentApi.post(`/agent/sessions/${sessionId}/abort`)
-}
-
-/** @deprecated 使用 resolveFreePermission 替代 */
-export async function resolvePermission(
-  sessionId: string,
-  approved: boolean,
-): Promise<void> {
-  await agentApi.post(`/agent/sessions/${sessionId}/permission`, { approved })
-}
-
-/** @deprecated 使用 updateFreeContext 替代 */
 export async function updateUserContext(
   sessionId: string,
   context: UserContextPayload,

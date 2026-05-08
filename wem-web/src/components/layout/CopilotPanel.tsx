@@ -14,7 +14,7 @@ import {
   Check, Copy, Loader2, Bot,
   PenLine, BookOpen, Sparkles, HelpCircle,
 } from 'lucide-react'
-import { useCopilotChat } from '@/hooks/useCopilotSession'
+import { useCopilotChat } from '@/hooks/useCopilotChat'
 import { useTabStore } from '@/stores/tabStore'
 import type { ChatMessage, ToolCallInfo, UserContextPayload } from '@/api/agent'
 
@@ -28,6 +28,7 @@ const QUICK_PROMPTS = [
 ]
 
 const INPUT_MAX_HEIGHT = 160
+const SCROLL_THRESHOLD = 80
 
 // ─── Copy Button ───
 
@@ -45,7 +46,7 @@ function CopyButton({ text }: { text: string }) {
     <button
       type="button"
       onClick={handleCopy}
-      className="absolute top-2 right-2 p-1 rounded opacity-0 group-hover:opacity-100
+      className="p-0.5 rounded opacity-0 group-hover:opacity-100
         bg-white/10 hover:bg-white/20 text-white/60 hover:text-white
         transition-all duration-150 cursor-pointer"
       title="复制"
@@ -55,7 +56,7 @@ function CopyButton({ text }: { text: string }) {
   )
 }
 
-// ─── Markdown Components ───
+// ─── Markdown Components (module-level, stable across renders) ───
 
 function MdPre({ children }: { children?: React.ReactNode }) {
   return <>{children}</>
@@ -67,11 +68,11 @@ function MdCode({ className, children }: { className?: string; children?: React.
 
   if (match) {
     return (
-      <div className="relative group my-2 rounded-lg overflow-hidden bg-[#1e1e1e]">
-        <div className="px-3 py-1 bg-white/5 text-[10px] text-white/40 font-mono select-none">
-          {match[1]}
+      <div className="group my-2 rounded-lg overflow-hidden bg-[#1e1e1e]">
+        <div className="flex items-center justify-between px-3 py-1 bg-white/5">
+          <span className="text-[10px] text-white/40 font-mono select-none">{match[1]}</span>
+          <CopyButton text={content} />
         </div>
-        <CopyButton text={content} />
         <SyntaxHighlighter
           style={vscDarkPlus}
           language={match[1]}
@@ -99,58 +100,57 @@ function MdCode({ className, children }: { className?: string; children?: React.
   )
 }
 
+const markdownComponents = {
+  pre: MdPre,
+  code: MdCode,
+  p({ children }: { children?: React.ReactNode }) {
+    return <p className="mb-2 last:mb-0">{children}</p>
+  },
+  ul({ children }: { children?: React.ReactNode }) {
+    return <ul className="mb-2 pl-4 list-disc space-y-0.5">{children}</ul>
+  },
+  ol({ children }: { children?: React.ReactNode }) {
+    return <ol className="mb-2 pl-4 list-decimal space-y-0.5">{children}</ol>
+  },
+  li({ children }: { children?: React.ReactNode }) {
+    return <li className="text-sm">{children}</li>
+  },
+  blockquote({ children }: { children?: React.ReactNode }) {
+    return <blockquote className="border-l-2 border-primary/30 pl-3 my-2 text-muted-foreground">{children}</blockquote>
+  },
+  h1({ children }: { children?: React.ReactNode }) {
+    return <h1 className="text-lg font-semibold mb-2 mt-3 first:mt-0">{children}</h1>
+  },
+  h2({ children }: { children?: React.ReactNode }) {
+    return <h2 className="text-base font-semibold mb-1.5 mt-3 first:mt-0">{children}</h2>
+  },
+  h3({ children }: { children?: React.ReactNode }) {
+    return <h3 className="text-sm font-semibold mb-1 mt-2 first:mt-0">{children}</h3>
+  },
+  a({ href, children }: { href?: string; children?: React.ReactNode }) {
+    return <a href={href} className="text-primary underline underline-offset-2 hover:text-primary/80" target="_blank" rel="noopener noreferrer">{children}</a>
+  },
+  table({ children }: { children?: React.ReactNode }) {
+    return (
+      <div className="my-2 overflow-x-auto rounded border border-border/50">
+        <table className="w-full text-xs">{children}</table>
+      </div>
+    )
+  },
+  th({ children }: { children?: React.ReactNode }) {
+    return <th className="px-2 py-1 text-left font-medium bg-muted/50 border-b border-border/30">{children}</th>
+  },
+  td({ children }: { children?: React.ReactNode }) {
+    return <td className="px-2 py-1 border-b border-border/20">{children}</td>
+  },
+}
+
 // ─── Markdown Renderer ───
 
 function ChatMarkdown({ text }: { text: string }) {
   return (
     <div className="text-sm leading-relaxed">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          pre: MdPre,
-          code: MdCode,
-          p({ children }) {
-            return <p className="mb-2 last:mb-0">{children}</p>
-          },
-          ul({ children }) {
-            return <ul className="mb-2 pl-4 list-disc space-y-0.5">{children}</ul>
-          },
-          ol({ children }) {
-            return <ol className="mb-2 pl-4 list-decimal space-y-0.5">{children}</ol>
-          },
-          li({ children }) {
-            return <li className="text-sm">{children}</li>
-          },
-          blockquote({ children }) {
-            return <blockquote className="border-l-2 border-primary/30 pl-3 my-2 text-muted-foreground">{children}</blockquote>
-          },
-          h1({ children }) {
-            return <h1 className="text-lg font-semibold mb-2 mt-3 first:mt-0">{children}</h1>
-          },
-          h2({ children }) {
-            return <h2 className="text-base font-semibold mb-1.5 mt-3 first:mt-0">{children}</h2>
-          },
-          h3({ children }) {
-            return <h3 className="text-sm font-semibold mb-1 mt-2 first:mt-0">{children}</h3>
-          },
-          a({ href, children }) {
-            return <a href={href} className="text-primary underline underline-offset-2 hover:text-primary/80" target="_blank" rel="noopener noreferrer">{children}</a>
-          },
-          table({ children }) {
-            return (
-              <div className="my-2 overflow-x-auto rounded border border-border/50">
-                <table className="w-full text-xs">{children}</table>
-              </div>
-            )
-          },
-          th({ children }) {
-            return <th className="px-2 py-1 text-left font-medium bg-muted/50 border-b border-border/30">{children}</th>
-          },
-          td({ children }) {
-            return <td className="px-2 py-1 border-b border-border/20">{children}</td>
-          },
-        }}
-      >
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
         {text}
       </ReactMarkdown>
     </div>
@@ -174,7 +174,7 @@ function ToolCallTag({ toolCall }: { toolCall: ToolCallInfo }) {
         <ChevronRight className={`h-3 w-3 transition-transform ${expanded ? 'rotate-90' : ''}`} />
         <span className="font-mono">{toolCall.name}</span>
         {toolCall.status === 'running' && <Loader2 className="h-3 w-3 animate-spin" />}
-        {toolCall.status === 'done' && <Check className="h-3 w-3 text-green-500" />}
+        {toolCall.status === 'done' && <Check className="h-3 w-3 text-primary" />}
       </button>
       {expanded && (
         <div className="mt-1 ml-4 space-y-1 text-xs text-muted-foreground">
@@ -198,7 +198,7 @@ function ToolCallTag({ toolCall }: { toolCall: ToolCallInfo }) {
 
 function PermissionBanner({ toolName, onDecision }: { toolName: string; onDecision: (approved: boolean) => void }) {
   return (
-    <div className="rounded-lg border border-yellow-500/30 bg-yellow-500/5 px-3 py-2 text-sm">
+    <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm">
       <p className="mb-2 text-foreground text-xs">
         AI 请求使用工具：
         <code className="rounded bg-muted px-1.5 py-0.5 ml-1 font-mono text-[11px]">{toolName}</code>
@@ -332,7 +332,7 @@ function ChatInput({ onSend, disabled }: { onSend: (text: string) => void; disab
 
   return (
     <div className="shrink-0 border-t border-border/30 p-3">
-      <div className="relative flex items-end rounded-xl border border-border bg-background
+      <div className="flex items-end rounded-xl border border-border bg-background
         px-3 py-2 focus-within:ring-1 focus-within:ring-ring transition-shadow">
         <textarea
           ref={textareaRef}
@@ -375,20 +375,27 @@ export function CopilotPanel() {
     pendingPermission,
     sendMessage,
     abort,
-    resolvePerm,
-    updateCtx,
+    resolvePermission,
+    updateContext,
     clearMessages,
   } = useCopilotChat()
 
   const { activeTabId, tabs } = useTabStore()
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const isNearBottomRef = useRef(true)
 
-  // Auto-scroll
+  // Smart auto-scroll: only scroll when user is near bottom
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current
+    if (!el) return
+    isNearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < SCROLL_THRESHOLD
+  }, [])
+
   useEffect(() => {
-    requestAnimationFrame(() => {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-    })
-  }, [messages.length, messages])
+    if (!isNearBottomRef.current) return
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages])
 
   // User context
   const activeTab = tabs.find(t => t.id === activeTabId)
@@ -421,18 +428,17 @@ export function CopilotPanel() {
   useEffect(() => {
     if (contextTimerRef.current) clearTimeout(contextTimerRef.current)
     if (userContext) {
-      contextTimerRef.current = setTimeout(() => updateCtx(userContext), 500)
+      contextTimerRef.current = setTimeout(() => updateContext(userContext), 500)
     }
     return () => {
       if (contextTimerRef.current) clearTimeout(contextTimerRef.current)
     }
-  }, [userContext, updateCtx])
+  }, [userContext, updateContext])
 
-  // Send
+  // Send — guard is in sendMessage, just swallow the promise
   const handleSend = useCallback((text: string) => {
-    if (!text.trim() || isLoading) return
     sendMessage(text)
-  }, [isLoading, sendMessage])
+  }, [sendMessage])
 
   const showToolbar = isLoading || (messages.length > 0 && !isLoading)
 
@@ -467,7 +473,7 @@ export function CopilotPanel() {
       )}
 
       {/* Message area */}
-      <div className="flex-1 min-h-0 overflow-y-auto">
+      <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto" onScroll={handleScroll}>
         {messages.length === 0 ? (
           <EmptyState onSend={handleSend} />
         ) : (
@@ -478,7 +484,7 @@ export function CopilotPanel() {
                 : <AssistantMessage key={msg.id} message={msg} />
             ))}
             {pendingPermission && (
-              <PermissionBanner toolName={pendingPermission.toolName} onDecision={resolvePerm} />
+              <PermissionBanner toolName={pendingPermission.toolName} onDecision={resolvePermission} />
             )}
             <div ref={messagesEndRef} />
           </div>

@@ -1,21 +1,22 @@
 /**
- * useCopilotChat — Copilot 聊天 Hook（Free 模式）
+ * useCopilotChat — Copilot 聊天 Hook（Session 模式）
  *
  * 职责：
- * - 管理消息列表（纯前端状态 + localStorage 历史缓存）
+ * - 管理 session 生命周期（懒创建、存储、恢复）
+ * - 管理消息列表（纯前端状态 + localStorage 缓存）
  * - SSE 流式发送消息
  * - 权限审批
  * - 用户上下文同步
- *
- * 无 session 管理：Free 模式全局唯一，消息后端不持久化。
  */
 
 import { useState, useRef, useCallback, useEffect } from 'react'
 import {
-  chatFree,
-  abortFree,
-  resolveFreePermission,
-  updateFreeContext,
+  createSession,
+  destroySession,
+  chatStream,
+  abortSession,
+  resolvePermission,
+  updateUserContext,
   type ChatMessage,
   type AgentEvent,
   type UserContextPayload,
@@ -27,11 +28,36 @@ function genId(): string {
   return crypto.randomUUID()
 }
 
-const CACHE_KEY = 'wem-copilot-messages'
+const SESSION_KEY = 'wem-copilot-session'
+const MESSAGES_KEY = 'wem-copilot-messages'
+
+function loadSessionId(): string | null {
+  try {
+    return localStorage.getItem(SESSION_KEY)
+  } catch {
+    return null
+  }
+}
+
+function saveSessionId(id: string): void {
+  try {
+    localStorage.setItem(SESSION_KEY, id)
+  } catch {
+    // quota exceeded
+  }
+}
+
+function clearSessionId(): void {
+  try {
+    localStorage.removeItem(SESSION_KEY)
+  } catch {
+    // ignore
+  }
+}
 
 function loadMessages(): ChatMessage[] {
   try {
-    const raw = localStorage.getItem(CACHE_KEY)
+    const raw = localStorage.getItem(MESSAGES_KEY)
     if (!raw) return []
     return JSON.parse(raw) as ChatMessage[]
   } catch {
@@ -41,7 +67,7 @@ function loadMessages(): ChatMessage[] {
 
 function saveMessages(messages: ChatMessage[]): void {
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(messages))
+    localStorage.setItem(MESSAGES_KEY, JSON.stringify(messages))
   } catch {
     // quota exceeded
   }
@@ -50,6 +76,7 @@ function saveMessages(messages: ChatMessage[]): void {
 // ─── Hook ───
 
 export function useCopilotChat() {
+  const [sessionId, setSessionId] = useState<string | null>(loadSessionId)
   const [messages, setMessages] = useState<ChatMessage[]>(loadMessages)
   const [isLoading, setIsLoading] = useState(false)
   const [pendingPermission, setPendingPermission] = useState<{
@@ -58,6 +85,12 @@ export function useCopilotChat() {
 
   const abortRef = useRef<AbortController | null>(null)
   const assistantIdRef = useRef<string | null>(null)
+
+  // Ref mirrors for stable callbacks
+  const sessionIdRef = useRef(sessionId)
+  sessionIdRef.current = sessionId
+  const isLoadingRef = useRef(isLoading)
+  isLoadingRef.current = isLoading
 
   // ─── 持久化：debounce 写入 ───
 
@@ -71,7 +104,7 @@ export function useCopilotChat() {
     persistTimerRef.current = setTimeout(() => saveMessages(messages), 500)
   }, [messages])
 
-  // ─── SSE text_delta 批量化（同一 rAF 内的多次 delta 只触发一次 setState）───
+  // ─── SSE text_delta 批量化 ───
 
   const textDeltaBatch = useRef<{ asstId: string; text: string; rafId: number | null }>({
     asstId: '',
@@ -155,11 +188,29 @@ export function useCopilotChat() {
     [flushTextDelta],
   )
 
+  // ─── 确保有效 session（用 ref 防竞态） ───
+
+  const ensureSession = useCallback(async (): Promise<string> => {
+    if (sessionIdRef.current) return sessionIdRef.current
+    const id = await createSession()
+    setSessionId(id)
+    sessionIdRef.current = id
+    saveSessionId(id)
+    return id
+  }, [])
+
   // ─── 发送消息 ───
 
   const sendMessage = useCallback(
-    (text: string) => {
-      if (!text.trim() || isLoading) return
+    async (text: string) => {
+      if (!text.trim() || isLoadingRef.current) return
+
+      let sid: string
+      try {
+        sid = await ensureSession()
+      } catch {
+        return
+      }
 
       const userMsg: ChatMessage = {
         id: genId(),
@@ -182,8 +233,11 @@ export function useCopilotChat() {
       setMessages((prev) => [...prev, userMsg, assistantMsg])
       setIsLoading(true)
 
-      const controller = chatFree(
+      const requestId = genId()
+      const controller = chatStream(
+        sid,
         text.trim(),
+        requestId,
         (event) => {
           if (event.type === 'text_delta') {
             setMessages((prev) =>
@@ -203,6 +257,11 @@ export function useCopilotChat() {
             ),
           )
           setIsLoading(false)
+          if (error.message.includes('404')) {
+            setSessionId(null)
+            sessionIdRef.current = null
+            clearSessionId()
+          }
         },
         () => {
           setMessages((prev) =>
@@ -214,14 +273,17 @@ export function useCopilotChat() {
 
       abortRef.current = controller
     },
-    [isLoading, handleAgentEvent],
+    [ensureSession, handleAgentEvent],
   )
 
   // ─── 中止 ───
 
   const abort = useCallback(async () => {
     abortRef.current?.abort()
-    await abortFree().catch(() => {})
+    const sid = sessionIdRef.current
+    if (sid) {
+      await abortSession(sid).catch(() => {})
+    }
     if (assistantIdRef.current) {
       setMessages((prev) =>
         prev.map((m) =>
@@ -236,25 +298,38 @@ export function useCopilotChat() {
 
   // ─── 权限审批 ───
 
-  const resolvePerm = useCallback(async (approved: boolean) => {
+  const handleResolvePermission = useCallback(async (approved: boolean) => {
     setPendingPermission(null)
-    await resolveFreePermission(approved).catch(() => {})
+    const sid = sessionIdRef.current
+    if (sid) {
+      await resolvePermission(sid, approved).catch(() => {})
+    }
   }, [])
 
   // ─── 用户上下文 ───
 
-  const updateCtx = useCallback(async (context: UserContextPayload) => {
-    await updateFreeContext(context).catch(() => {})
+  const updateContext = useCallback(async (context: UserContextPayload) => {
+    const sid = sessionIdRef.current
+    if (sid) {
+      await updateUserContext(sid, context).catch(() => {})
+    }
   }, [])
 
   // ─── 清空消息 ───
 
-  const clearMessages = useCallback(() => {
+  const clearMessages = useCallback(async () => {
     abortRef.current?.abort()
+    const sid = sessionIdRef.current
+    if (sid) {
+      await destroySession(sid).catch(() => {})
+    }
+    setSessionId(null)
+    sessionIdRef.current = null
+    clearSessionId()
     setMessages([])
     setIsLoading(false)
     setPendingPermission(null)
-    localStorage.removeItem(CACHE_KEY)
+    localStorage.removeItem(MESSAGES_KEY)
   }, [])
 
   // ─── 清理 ───
@@ -272,11 +347,8 @@ export function useCopilotChat() {
     pendingPermission,
     sendMessage,
     abort,
-    resolvePerm,
-    updateCtx,
+    resolvePermission: handleResolvePermission,
+    updateContext,
     clearMessages,
   }
 }
-
-/** @deprecated 使用 useCopilotChat 替代 */
-export const useCopilotSession = useCopilotChat
