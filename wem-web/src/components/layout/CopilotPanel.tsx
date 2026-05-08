@@ -1,142 +1,190 @@
 /**
- * CopilotPanel — AI Agent 聊天面板（Free 模式）
+ * CopilotPanel — AI Agent 聊天面板
  *
- * - 消息列表（用户 + 助手，支持 Markdown）
- * - 流式接收助手回复（SSE）
- * - 工具调用展示（折叠式）
- * - 权限审批按钮
- * - localStorage 缓存（刷新不丢消息）
+ * Claude Code 风格：扁平布局、完整 Markdown 渲染、工具调用 pill 标签、快捷 prompt。
  */
 
 import { useState, useRef, useCallback, useEffect, useMemo, type KeyboardEvent } from 'react'
-import { Square, Lightbulb, ArrowRight, ChevronRight, Trash2 } from 'lucide-react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
+import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism'
+import {
+  Square, ArrowUp, ChevronRight, Trash2,
+  Check, Copy, Loader2, Bot,
+  PenLine, BookOpen, Sparkles, HelpCircle,
+} from 'lucide-react'
 import { useCopilotChat } from '@/hooks/useCopilotSession'
 import { useTabStore } from '@/stores/tabStore'
 import type { ChatMessage, ToolCallInfo, UserContextPayload } from '@/api/agent'
 
-// ─── 简易 Markdown 渲染 ───
+// ─── Constants ───
 
-function SimpleMarkdown({ text }: { text: string }) {
-  const lines = text.split('\n')
+const QUICK_PROMPTS = [
+  { icon: PenLine, label: '写一段大纲', prompt: '帮我写一段大纲' },
+  { icon: BookOpen, label: '总结文档', prompt: '总结当前文档的内容' },
+  { icon: Sparkles, label: '优化文字', prompt: '帮我优化这段文字的表达' },
+  { icon: HelpCircle, label: '解释概念', prompt: '请解释一下这个概念' },
+]
+
+const INPUT_MAX_HEIGHT = 160
+
+// ─── Copy Button ───
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+
+  const handleCopy = useCallback(() => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    })
+  }, [text])
+
   return (
-    <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-      {lines.map((line, i) => {
-        const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
-        const rendered = parts.map((part, j) => {
-          if (part.startsWith('**') && part.endsWith('**')) {
-            return <strong key={j}>{part.slice(2, -2)}</strong>
-          }
-          if (part.startsWith('`') && part.endsWith('`')) {
+    <button
+      type="button"
+      onClick={handleCopy}
+      className="absolute top-2 right-2 p-1 rounded opacity-0 group-hover:opacity-100
+        bg-white/10 hover:bg-white/20 text-white/60 hover:text-white
+        transition-all duration-150 cursor-pointer"
+      title="复制"
+    >
+      {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+    </button>
+  )
+}
+
+// ─── Markdown Components ───
+
+function MdPre({ children }: { children?: React.ReactNode }) {
+  return <>{children}</>
+}
+
+function MdCode({ className, children }: { className?: string; children?: React.ReactNode }) {
+  const match = /language-(\w+)/.exec(className || '')
+  const content = String(children).replace(/\n$/, '')
+
+  if (match) {
+    return (
+      <div className="relative group my-2 rounded-lg overflow-hidden bg-[#1e1e1e]">
+        <div className="px-3 py-1 bg-white/5 text-[10px] text-white/40 font-mono select-none">
+          {match[1]}
+        </div>
+        <CopyButton text={content} />
+        <SyntaxHighlighter
+          style={vscDarkPlus}
+          language={match[1]}
+          PreTag="div"
+          customStyle={{ margin: 0, padding: '0.75rem', background: 'transparent', fontSize: '0.8125rem' }}
+        >
+          {content}
+        </SyntaxHighlighter>
+      </div>
+    )
+  }
+
+  if (content.includes('\n')) {
+    return (
+      <pre className="my-2 rounded-lg bg-muted/80 px-3 py-2 text-sm font-mono overflow-x-auto">
+        <code>{content}</code>
+      </pre>
+    )
+  }
+
+  return (
+    <code className="rounded bg-muted px-1 py-0.5 text-[0.8125rem] font-mono text-foreground/90">
+      {children}
+    </code>
+  )
+}
+
+// ─── Markdown Renderer ───
+
+function ChatMarkdown({ text }: { text: string }) {
+  return (
+    <div className="text-sm leading-relaxed">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          pre: MdPre,
+          code: MdCode,
+          p({ children }) {
+            return <p className="mb-2 last:mb-0">{children}</p>
+          },
+          ul({ children }) {
+            return <ul className="mb-2 pl-4 list-disc space-y-0.5">{children}</ul>
+          },
+          ol({ children }) {
+            return <ol className="mb-2 pl-4 list-decimal space-y-0.5">{children}</ol>
+          },
+          li({ children }) {
+            return <li className="text-sm">{children}</li>
+          },
+          blockquote({ children }) {
+            return <blockquote className="border-l-2 border-primary/30 pl-3 my-2 text-muted-foreground">{children}</blockquote>
+          },
+          h1({ children }) {
+            return <h1 className="text-lg font-semibold mb-2 mt-3 first:mt-0">{children}</h1>
+          },
+          h2({ children }) {
+            return <h2 className="text-base font-semibold mb-1.5 mt-3 first:mt-0">{children}</h2>
+          },
+          h3({ children }) {
+            return <h3 className="text-sm font-semibold mb-1 mt-2 first:mt-0">{children}</h3>
+          },
+          a({ href, children }) {
+            return <a href={href} className="text-primary underline underline-offset-2 hover:text-primary/80" target="_blank" rel="noopener noreferrer">{children}</a>
+          },
+          table({ children }) {
             return (
-              <code
-                key={j}
-                className="rounded bg-muted px-1 py-0.5 text-xs font-mono"
-              >
-                {part.slice(1, -1)}
-              </code>
+              <div className="my-2 overflow-x-auto rounded border border-border/50">
+                <table className="w-full text-xs">{children}</table>
+              </div>
             )
-          }
-          return <span key={j}>{part}</span>
-        })
-        return (
-          <span key={i}>
-            {rendered}
-            {i < lines.length - 1 && '\n'}
-          </span>
-        )
-      })}
+          },
+          th({ children }) {
+            return <th className="px-2 py-1 text-left font-medium bg-muted/50 border-b border-border/30">{children}</th>
+          },
+          td({ children }) {
+            return <td className="px-2 py-1 border-b border-border/20">{children}</td>
+          },
+        }}
+      >
+        {text}
+      </ReactMarkdown>
     </div>
   )
 }
 
-// ─── 消息气泡 ───
+// ─── Tool Call Tag ───
 
-function MessageBubble({ message }: { message: ChatMessage }) {
-  const isUser = message.role === 'user'
-
-  return (
-    <div className={`flex gap-2 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}>
-      <div
-        className={`
-          shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-medium
-          ${isUser
-            ? 'bg-primary text-primary-foreground'
-            : 'bg-muted text-muted-foreground'
-          }
-        `}
-      >
-        {isUser ? 'U' : 'AI'}
-      </div>
-
-      <div
-        className={`
-          flex-1 min-w-0 rounded-lg px-3 py-2
-          ${isUser
-            ? 'bg-primary/10 text-foreground'
-            : 'bg-muted/50 text-foreground'
-          }
-        `}
-      >
-        {message.status === 'pending' && (
-          <div className="flex items-center gap-1.5 text-muted-foreground text-sm">
-            <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
-            <span>思考中…</span>
-          </div>
-        )}
-
-        {message.content && <SimpleMarkdown text={message.content} />}
-        {message.status === 'streaming' && (
-          <span className="inline-block w-1.5 h-4 ml-0.5 bg-foreground/60 animate-pulse rounded-sm" />
-        )}
-
-        {message.toolCalls.length > 0 && (
-          <div className="mt-2 space-y-1">
-            {message.toolCalls.map((tc) => (
-              <ToolCallBubble key={tc.id} toolCall={tc} />
-            ))}
-          </div>
-        )}
-
-        {message.status === 'error' && message.error && (
-          <div className="mt-1 text-xs text-destructive">{message.error}</div>
-        )}
-      </div>
-    </div>
-  )
-}
-
-// ─── 工具调用展示 ───
-
-function ToolCallBubble({ toolCall }: { toolCall: ToolCallInfo }) {
+function ToolCallTag({ toolCall }: { toolCall: ToolCallInfo }) {
   const [expanded, setExpanded] = useState(false)
 
   return (
-    <div className="rounded border border-border/50 bg-background/50 text-xs">
+    <div className="mt-1.5">
       <button
         type="button"
-        className="flex items-center gap-1.5 w-full px-2 py-1.5 text-left hover:bg-accent/30 rounded transition-colors"
         onClick={() => setExpanded(!expanded)}
+        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md
+          bg-muted/60 text-xs text-muted-foreground hover:bg-accent/50
+          transition-colors cursor-pointer"
       >
         <ChevronRight className={`h-3 w-3 transition-transform ${expanded ? 'rotate-90' : ''}`} />
-        <span className="font-mono text-muted-foreground">{toolCall.name}</span>
-        {toolCall.status === 'running' && (
-          <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
-        )}
-        {toolCall.status === 'done' && (
-          <span className="text-muted-foreground">✓</span>
-        )}
+        <span className="font-mono">{toolCall.name}</span>
+        {toolCall.status === 'running' && <Loader2 className="h-3 w-3 animate-spin" />}
+        {toolCall.status === 'done' && <Check className="h-3 w-3 text-green-500" />}
       </button>
       {expanded && (
-        <div className="px-2 pb-2 space-y-1">
+        <div className="mt-1 ml-4 space-y-1 text-xs text-muted-foreground">
           {toolCall.args != null && (
-            <pre className="text-[10px] text-muted-foreground overflow-x-auto whitespace-pre-wrap break-all">
-              {typeof toolCall.args === 'string'
-                ? toolCall.args
-                : JSON.stringify(toolCall.args, null, 2)}
+            <pre className="rounded bg-muted/50 px-2 py-1.5 overflow-x-auto whitespace-pre-wrap break-all text-[10px] font-mono">
+              {typeof toolCall.args === 'string' ? toolCall.args : JSON.stringify(toolCall.args, null, 2)}
             </pre>
           )}
           {toolCall.result != null && (
-            <div className="text-[10px] text-muted-foreground border-t border-border/30 pt-1 whitespace-pre-wrap break-words">
+            <div className="rounded bg-muted/30 px-2 py-1.5 text-[10px] whitespace-pre-wrap break-words border-t border-border/20">
               {toolCall.result}
             </div>
           )}
@@ -146,31 +194,28 @@ function ToolCallBubble({ toolCall }: { toolCall: ToolCallInfo }) {
   )
 }
 
-// ─── 权限审批 ───
+// ─── Permission Banner ───
 
-function PermissionBanner({
-  toolName,
-  onDecision,
-}: {
-  toolName: string
-  onDecision: (approved: boolean) => void
-}) {
+function PermissionBanner({ toolName, onDecision }: { toolName: string; onDecision: (approved: boolean) => void }) {
   return (
     <div className="rounded-lg border border-yellow-500/30 bg-yellow-500/5 px-3 py-2 text-sm">
-      <p className="mb-2 text-foreground">
-        AI 请求使用工具：<code className="rounded bg-muted px-1 font-mono text-xs">{toolName}</code>
+      <p className="mb-2 text-foreground text-xs">
+        AI 请求使用工具：
+        <code className="rounded bg-muted px-1.5 py-0.5 ml-1 font-mono text-[11px]">{toolName}</code>
       </p>
       <div className="flex gap-2">
         <button
           type="button"
-          className="px-3 py-1 rounded bg-primary text-primary-foreground text-xs hover:opacity-90 transition-opacity"
+          className="px-3 py-1 rounded-md bg-primary text-primary-foreground text-xs font-medium
+            hover:opacity-90 transition-opacity cursor-pointer"
           onClick={() => onDecision(true)}
         >
           允许
         </button>
         <button
           type="button"
-          className="px-3 py-1 rounded border border-border text-xs hover:bg-accent/30 transition-colors"
+          className="px-3 py-1 rounded-md border border-border text-xs hover:bg-accent/30
+            transition-colors cursor-pointer"
           onClick={() => onDecision(false)}
         >
           拒绝
@@ -180,7 +225,148 @@ function PermissionBanner({
   )
 }
 
-// ─── 主面板组件 ───
+// ─── User Message ───
+
+function UserMessage({ message }: { message: ChatMessage }) {
+  return (
+    <div className="flex justify-end">
+      <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-primary/10 px-3.5 py-2 text-sm">
+        {message.content}
+      </div>
+    </div>
+  )
+}
+
+// ─── Assistant Message ───
+
+function AssistantMessage({ message }: { message: ChatMessage }) {
+  return (
+    <div className="flex gap-2.5">
+      <div className="shrink-0 w-5 h-5 mt-0.5 rounded-full bg-primary/10 flex items-center justify-center">
+        <Bot className="h-3 w-3 text-primary" />
+      </div>
+      <div className="flex-1 min-w-0">
+        {message.status === 'pending' && (
+          <div className="flex items-center gap-1.5 text-muted-foreground">
+            <Loader2 className="h-3 w-3 animate-spin" />
+            <span className="text-xs">思考中…</span>
+          </div>
+        )}
+        {message.content && <ChatMarkdown text={message.content} />}
+        {message.status === 'streaming' && (
+          <span className="inline-block w-1.5 h-4 ml-0.5 bg-foreground/50 animate-pulse rounded-sm" />
+        )}
+        {message.toolCalls.length > 0 && (
+          <div className="space-y-0.5">
+            {message.toolCalls.map(tc => (
+              <ToolCallTag key={tc.id} toolCall={tc} />
+            ))}
+          </div>
+        )}
+        {message.status === 'error' && message.error && (
+          <div className="mt-1 text-xs text-destructive">{message.error}</div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ─── Empty State ───
+
+function EmptyState({ onSend }: { onSend: (text: string) => void }) {
+  return (
+    <div className="h-full flex flex-col items-center justify-center px-6 py-8">
+      <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center mb-3">
+        <Bot className="h-5 w-5 text-primary" />
+      </div>
+      <h3 className="text-sm font-medium mb-1">有什么可以帮你？</h3>
+      <p className="text-xs text-muted-foreground mb-5 text-center leading-relaxed">
+        AI 助手可以帮你写作、编辑和回答问题
+      </p>
+      <div className="grid grid-cols-2 gap-2 w-full max-w-[280px]">
+        {QUICK_PROMPTS.map(p => (
+          <button
+            key={p.label}
+            type="button"
+            onClick={() => onSend(p.prompt)}
+            className="flex items-center gap-2 px-3 py-2 rounded-lg border border-border/50
+              text-xs text-muted-foreground hover:bg-accent/50 hover:text-foreground
+              transition-colors text-left cursor-pointer"
+          >
+            <p.icon className="h-3.5 w-3.5 shrink-0" />
+            <span>{p.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// ─── Chat Input ───
+
+function ChatInput({ onSend, disabled }: { onSend: (text: string) => void; disabled: boolean }) {
+  const [input, setInput] = useState('')
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  const adjustHeight = useCallback(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = Math.min(el.scrollHeight, INPUT_MAX_HEIGHT) + 'px'
+  }, [])
+
+  const handleSend = useCallback(() => {
+    const text = input.trim()
+    if (!text || disabled) return
+    onSend(text)
+    setInput('')
+    if (textareaRef.current) textareaRef.current.style.height = 'auto'
+  }, [input, disabled, onSend])
+
+  const handleKeyDown = useCallback((e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      handleSend()
+    }
+  }, [handleSend])
+
+  return (
+    <div className="shrink-0 border-t border-border/30 p-3">
+      <div className="relative flex items-end rounded-xl border border-border bg-background
+        px-3 py-2 focus-within:ring-1 focus-within:ring-ring transition-shadow">
+        <textarea
+          ref={textareaRef}
+          value={input}
+          onChange={(e) => { setInput(e.target.value); adjustHeight() }}
+          onKeyDown={handleKeyDown}
+          placeholder="输入消息…"
+          rows={1}
+          disabled={disabled}
+          className="flex-1 resize-none bg-transparent text-sm leading-relaxed
+            placeholder:text-muted-foreground/40 focus:outline-none
+            disabled:opacity-50 disabled:cursor-not-allowed"
+          style={{ maxHeight: INPUT_MAX_HEIGHT }}
+        />
+        <button
+          type="button"
+          disabled={disabled || !input.trim()}
+          onClick={handleSend}
+          className="shrink-0 p-1 rounded-lg bg-primary text-primary-foreground
+            disabled:opacity-20 disabled:cursor-not-allowed hover:opacity-90
+            transition-opacity cursor-pointer"
+          title="发送 (Enter)"
+        >
+          <ArrowUp className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <p className="mt-1.5 text-[10px] text-muted-foreground/30 text-center select-none">
+        Enter 发送 · Shift+Enter 换行
+      </p>
+    </div>
+  )
+}
+
+// ─── Main Panel ───
 
 export function CopilotPanel() {
   const {
@@ -195,27 +381,20 @@ export function CopilotPanel() {
   } = useCopilotChat()
 
   const { activeTabId, tabs } = useTabStore()
-
-  const [input, setInput] = useState('')
   const messagesEndRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
 
-  // 自动滚动到底部
-  const scrollToBottom = useCallback(() => {
+  // Auto-scroll
+  useEffect(() => {
     requestAnimationFrame(() => {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
     })
-  }, [])
+  }, [messages.length, messages])
 
-  useEffect(() => {
-    scrollToBottom()
-  }, [messages.length, messages, scrollToBottom])
-
-  // 用户上下文
-  const activeTab = tabs.find((t) => t.id === activeTabId)
+  // User context
+  const activeTab = tabs.find(t => t.id === activeTabId)
   const [selectedBlocks, setSelectedBlocks] = useState<UserContextPayload['selected_blocks']>(undefined)
 
-  const userContext: UserContextPayload | undefined = useMemo(() => {
+  const userContext = useMemo(() => {
     if (!activeTabId) return undefined
     return {
       open_document_id: activeTabId,
@@ -227,7 +406,7 @@ export function CopilotPanel() {
   useEffect(() => {
     const handler = (e: Event) => {
       const { blocks } = (e as CustomEvent).detail
-      if (blocks && blocks.length > 0) {
+      if (blocks?.length > 0) {
         setSelectedBlocks(blocks.map((b: { id: string }) => ({ id: b.id })))
       } else {
         setSelectedBlocks(undefined)
@@ -237,131 +416,77 @@ export function CopilotPanel() {
     return () => window.removeEventListener('wem:block-selection', handler)
   }, [])
 
-  // context 同步到后端（debounce 500ms）
+  // Context sync (debounced)
   const contextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => {
     if (contextTimerRef.current) clearTimeout(contextTimerRef.current)
     if (userContext) {
-      contextTimerRef.current = setTimeout(() => {
-        updateCtx(userContext)
-      }, 500)
+      contextTimerRef.current = setTimeout(() => updateCtx(userContext), 500)
     }
     return () => {
       if (contextTimerRef.current) clearTimeout(contextTimerRef.current)
     }
   }, [userContext, updateCtx])
 
-  // 发送
-  const handleSend = useCallback(() => {
-    const text = input.trim()
-    if (!text || isLoading) return
+  // Send
+  const handleSend = useCallback((text: string) => {
+    if (!text.trim() || isLoading) return
     sendMessage(text)
-    setInput('')
-    inputRef.current?.focus()
-  }, [input, isLoading, sendMessage])
+  }, [isLoading, sendMessage])
 
-  // 快捷键
-  const handleKeyDown = useCallback(
-    (e: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault()
-        handleSend()
-      }
-    },
-    [handleSend],
-  )
+  const showToolbar = isLoading || (messages.length > 0 && !isLoading)
 
   return (
-    <div className="flex flex-col h-full wem-copilot-panel">
-      {/* 工具栏 */}
-      <div className="flex items-center gap-1 px-2 py-1.5 border-b border-border/50 shrink-0">
-        {isLoading && (
-          <button
-            type="button"
-            className="p-1.5 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive transition-colors"
-            onClick={abort}
-            title="停止"
-          >
-            <Square className="h-4 w-4" fill="currentColor" />
-          </button>
-        )}
+    <div className="flex flex-col h-full">
+      {/* Toolbar */}
+      {showToolbar && (
+        <div className="flex items-center justify-end gap-1 px-3 py-1.5 border-b border-border/30 shrink-0">
+          {isLoading && (
+            <button
+              type="button"
+              className="p-1.5 rounded-md hover:bg-destructive/10 text-muted-foreground
+                hover:text-destructive transition-colors cursor-pointer"
+              onClick={abort}
+              title="停止生成"
+            >
+              <Square className="h-3.5 w-3.5" fill="currentColor" />
+            </button>
+          )}
+          {messages.length > 0 && !isLoading && (
+            <button
+              type="button"
+              className="p-1.5 rounded-md hover:bg-accent/30 text-muted-foreground
+                hover:text-foreground transition-colors cursor-pointer"
+              onClick={clearMessages}
+              title="清空对话"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
 
-        <div className="flex-1" />
-
-        {messages.length > 0 && !isLoading && (
-          <button
-            type="button"
-            className="p-1.5 rounded hover:bg-accent/30 text-muted-foreground hover:text-foreground transition-colors"
-            onClick={clearMessages}
-            title="清空对话"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
-
-      {/* 消息列表 */}
-      <div className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 space-y-4">
-        {messages.length === 0 && (
-          <div className="flex flex-col items-center justify-center h-full text-muted-foreground gap-3">
-            <Lightbulb className="h-8 w-8 opacity-30" />
-            <p className="text-xs text-center leading-relaxed">
-              AI 助手就绪<br />
-              输入问题开始对话
-            </p>
+      {/* Message area */}
+      <div className="flex-1 min-h-0 overflow-y-auto">
+        {messages.length === 0 ? (
+          <EmptyState onSend={handleSend} />
+        ) : (
+          <div className="px-4 py-3 space-y-3">
+            {messages.map(msg => (
+              msg.role === 'user'
+                ? <UserMessage key={msg.id} message={msg} />
+                : <AssistantMessage key={msg.id} message={msg} />
+            ))}
+            {pendingPermission && (
+              <PermissionBanner toolName={pendingPermission.toolName} onDecision={resolvePerm} />
+            )}
+            <div ref={messagesEndRef} />
           </div>
         )}
-
-        {messages.map((msg) => (
-          <MessageBubble key={msg.id} message={msg} />
-        ))}
-
-        {pendingPermission && (
-          <PermissionBanner
-            toolName={pendingPermission.toolName}
-            onDecision={resolvePerm}
-          />
-        )}
-
-        <div ref={messagesEndRef} />
       </div>
 
-      {/* 输入区 */}
-      <div className="shrink-0 border-t border-border/50 p-3">
-        <div className="relative">
-          <textarea
-            ref={inputRef}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder="输入消息… (Enter 发送, Shift+Enter 换行)"
-            rows={2}
-            disabled={isLoading}
-            className="
-              w-full resize-none rounded-lg border border-border bg-background
-              px-3 py-2 text-sm leading-relaxed
-              placeholder:text-muted-foreground
-              focus:outline-none focus:ring-1 focus:ring-ring
-              disabled:opacity-50 disabled:cursor-not-allowed
-              transition-colors
-            "
-          />
-          <button
-            type="button"
-            disabled={isLoading || !input.trim()}
-            className="
-              absolute right-2 bottom-2 p-1.5 rounded-md
-              bg-primary text-primary-foreground
-              disabled:opacity-30 disabled:cursor-not-allowed
-              hover:opacity-90 transition-opacity
-            "
-            title="发送"
-            onClick={handleSend}
-          >
-            <ArrowRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
+      {/* Input */}
+      <ChatInput onSend={handleSend} disabled={isLoading} />
     </div>
   )
 }
