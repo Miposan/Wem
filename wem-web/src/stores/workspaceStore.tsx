@@ -41,7 +41,7 @@ export type WorkspaceStore = WorkspaceState & WorkspaceActions
 // ─── Persistence ───
 
 const STORAGE_KEY = 'wem-workspace'
-const VERSION = 1
+const VERSION = 2
 
 const DEFAULT_STATE: WorkspaceState = {
   slots: ['document', null, null, null],
@@ -71,7 +71,7 @@ function saveState(state: WorkspaceState) {
 
 // ─── Slot helpers ───
 
-/** 优先填充顺序：中列下 → 右列上 → 右列下（尽量不占用中列上） */
+/** 面板打开时的填充顺序：slot 0 默认留给 document，依次填入中列下、右列上、右列下 */
 const FILL_ORDER: SlotIndex[] = [1, 2, 3, 0]
 
 function firstEmptySlot(slots: Slots): SlotIndex | null {

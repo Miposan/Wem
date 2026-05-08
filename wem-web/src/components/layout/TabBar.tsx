@@ -40,7 +40,7 @@ export function TabBar() {
   if (tabs.length === 0) return null
 
   return (
-    <div className="flex items-center bg-sidebar/60 px-1 pt-1">
+    <div className="flex items-center shrink-0 bg-sidebar/60 px-1 pt-1">
       <div
         ref={scrollRef}
         className="flex-1 flex overflow-x-auto scrollbar-none gap-0.5"

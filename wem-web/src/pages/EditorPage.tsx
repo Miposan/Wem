@@ -196,7 +196,7 @@ export default function EditorPage({ documentId, onNavigate }: Props) {
   const { title, icon, tree } = doc
 
   return (
-    <div className="flex-1 flex flex-col overflow-hidden bg-background rounded-tl-md shadow-[inset_1px_1px_3px_rgba(0,0,0,0.03)]">
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-background">
       {onNavigate && documentId && (
         <Breadcrumb
           documentId={documentId}
@@ -240,7 +240,7 @@ export default function EditorPage({ documentId, onNavigate }: Props) {
         layout={dockLayout}
         onLayoutChange={setDockLayout}
       >
-        <main className="flex-1 overflow-y-auto min-w-0">
+        <main className="flex-1 min-h-0 overflow-y-auto min-w-0">
           <div className="max-w-3xl mx-auto px-8 py-12">
             <div className="mb-4 relative">
               <EmojiPicker value={icon} onChange={handleIconChange}>

@@ -7,7 +7,7 @@
 
 import { useCallback, useRef } from 'react'
 import { useLayoutStore, type SlotPosition } from '@/stores/layoutStore'
-import { getPanelDefinition, PanelContentRenderer } from './panelRegistry'
+import { getPanelDefinition } from './panelRegistry'
 import type { PanelContentProps } from './panelRegistry'
 
 interface SidebarSlotProps extends PanelContentProps {
@@ -58,6 +58,9 @@ export function SidebarSlot({ side, ...contentProps }: SidebarSlotProps) {
   }
 
   const def = getPanelDefinition(activePanel.type)
+  if (!def) return null
+
+  const Panel = def.render
 
   return (
     <div
@@ -67,12 +70,12 @@ export function SidebarSlot({ side, ...contentProps }: SidebarSlotProps) {
     >
       {/* 面板标题 */}
       <div className="flex items-center px-3 h-8 shrink-0 text-xs font-medium text-muted-foreground/70 select-none uppercase tracking-wide">
-        {def?.title ?? activePanel.id}
+        {def.title}
       </div>
 
       {/* 面板内容 */}
       <div className="flex-1 overflow-y-auto overflow-x-hidden">
-        <PanelContentRenderer panel={activePanel} {...contentProps} />
+        <Panel {...contentProps} />
       </div>
 
       {/* 宽度调整手柄 */}

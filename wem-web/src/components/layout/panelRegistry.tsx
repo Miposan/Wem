@@ -5,15 +5,14 @@
  */
 
 import type { ComponentType } from 'react'
-import { Files, Search, Tags, Link2, Bot } from 'lucide-react'
+import { Files, Search, Tags } from 'lucide-react'
 import { Sidebar } from './Sidebar'
-import { CopilotPanel } from './CopilotPanel'
 import { SearchPanel } from './SearchPanel'
 import { TagsPanel } from './TagsPanel'
 
 // ─── 面板类型联合 ───
 
-export type PanelType = 'file-tree' | 'search' | 'tags' | 'backlinks' | 'copilot'
+export type PanelType = 'file-tree' | 'search' | 'tags'
 
 // ─── 面板注册类型 ───
 
@@ -44,27 +43,12 @@ function TagsContent(props: PanelContentProps) {
   return <TagsPanel activeDocId={props.activeDocId} setActiveDocId={props.setActiveDocId} />
 }
 
-function BacklinksContent(_props: PanelContentProps) {
-  return (
-    <div className="p-4 text-sm text-muted-foreground">
-      <p className="mb-2 font-medium">反向链接</p>
-      <p className="text-xs">实现双向链接后，这里会显示引用当前文档的其他文档。</p>
-    </div>
-  )
-}
-
-function CopilotContent(_props: PanelContentProps) {
-  return <CopilotPanel />
-}
-
 // ─── 注册表 ───
 
 const registryMap = {
   'file-tree': { type: 'file-tree' as const, title: '文件', icon: Files, render: FileTreeContent, defaultSlot: 'left' as const },
   'search':    { type: 'search' as const,    title: '搜索', icon: Search, render: SearchContent,    defaultSlot: 'left' as const },
   'tags':      { type: 'tags' as const,      title: '标签', icon: Tags,   render: TagsContent,      defaultSlot: 'left' as const },
-  'backlinks': { type: 'backlinks' as const, title: '反链', icon: Link2,  render: BacklinksContent, defaultSlot: 'right' as const },
-  'copilot':   { type: 'copilot' as const,   title: 'Copilot', icon: Bot, render: CopilotContent, defaultSlot: 'right' as const },
 } satisfies Record<PanelType, PanelDefinition>
 
 export const PANEL_REGISTRY = registryMap
@@ -75,19 +59,4 @@ export function getPanelDefinition(type: string): PanelDefinition | undefined {
 
 export function getRegisteredPanelTypes(): PanelType[] {
   return Object.keys(registryMap) as PanelType[]
-}
-
-// ─── 面板内容渲染器 ───
-
-interface PanelContentRendererProps extends PanelContentProps {
-  panel: { type: string }
-}
-
-export function PanelContentRenderer({ panel, ...props }: PanelContentRendererProps) {
-  const def = getPanelDefinition(panel.type)
-  if (!def) {
-    return <div className="p-4 text-sm text-muted-foreground">未知面板类型：{panel.type}</div>
-  }
-  const Render = def.render
-  return <Render {...props} />
 }

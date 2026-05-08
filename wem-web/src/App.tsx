@@ -3,11 +3,11 @@ import { SidebarSlot } from '@/components/layout/SlotContainer'
 import { ActivityBar } from '@/components/layout/ActivityBar'
 import { TabProvider, useTabStore } from '@/stores/tabStore'
 import { LayoutProvider, useLayoutStore } from '@/stores/layoutStore'
+import { WorkspaceProvider } from '@/stores/workspaceStore'
 import { SettingsProvider } from '@/stores/settingsStore'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/theme'
-import EditorPage from '@/pages/EditorPage'
-import { TabBar } from '@/components/layout'
+import { WorkspaceLayout } from '@/components/workspace'
 
 function AppInner() {
   const { activeTabId, openTab, switchTab } = useTabStore()
@@ -29,7 +29,7 @@ function AppInner() {
     return () => window.removeEventListener('wem:navigate-doc', handler)
   }, [switchTab])
 
-  const contentProps = {
+  const sidebarContentProps = {
     activeDocId: activeTabId,
     setActiveDocId: useCallback((id: string | null) => {
       if (id) switchTab(id)
@@ -37,18 +37,12 @@ function AppInner() {
   }
 
   const hasLeft = getSlotPanels('left').length > 0
-  const hasRight = getSlotPanels('right').length > 0
 
   return (
     <div className="flex h-screen overflow-hidden bg-background text-foreground">
       {hasLeft && <ActivityBar side="left" />}
-      {hasLeft && <SidebarSlot side="left" {...contentProps} />}
-      <div className="flex-1 flex flex-col min-w-0">
-        <TabBar />
-        <EditorPage documentId={activeTabId} onNavigate={handleNavigate} />
-      </div>
-      {hasRight && <SidebarSlot side="right" {...contentProps} />}
-      {hasRight && <ActivityBar side="right" />}
+      {hasLeft && <SidebarSlot side="left" {...sidebarContentProps} />}
+      <WorkspaceLayout activeDocId={activeTabId} onNavigate={handleNavigate} />
     </div>
   )
 }
@@ -59,9 +53,11 @@ function App() {
       <LayoutProvider>
         <TabProvider>
           <SettingsProvider>
-            <TooltipProvider>
-              <AppInner />
-            </TooltipProvider>
+            <WorkspaceProvider>
+              <TooltipProvider>
+                <AppInner />
+              </TooltipProvider>
+            </WorkspaceProvider>
           </SettingsProvider>
         </TabProvider>
       </LayoutProvider>

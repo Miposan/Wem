@@ -190,7 +190,7 @@ export function EditorDock({ items, layout, onLayoutChange, children }: EditorDo
   const showRightDocker = displayRight.length > 0 || (drag?.active && canDropOn('right'))
 
   return (
-    <div ref={containerRef} className="flex-1 flex overflow-hidden relative">
+    <div ref={containerRef} className="flex-1 min-h-0 flex overflow-hidden relative">
       {/* Left panel */}
       {activeLeft && (
         <DockPanel
