@@ -20,7 +20,7 @@ export function extractTocItems(tree: BlockNode[]): TocItem[] {
   function walk(nodes: BlockNode[]) {
     for (const node of nodes) {
       if (node.block_type.type === 'heading') {
-        const level = (node.block_type as { level: number }).level
+        const level = node.block_type.level
         const text = node.content?.replace(/<[^>]*>/g, '').trim() || '无标题'
         items.push({ id: node.id, level, text })
       }

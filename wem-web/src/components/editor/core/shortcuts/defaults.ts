@@ -12,7 +12,6 @@ export const DEFAULT_SHORTCUTS: ShortcutDef[] = [
 
   // ── 块操作 ──
   { id: 'block.split', category: 'block', label: '分割块', defaultBinding: { key: 'Enter' } },
-  { id: 'block.softBreak', category: 'block', label: '软换行', defaultBinding: { key: 'Enter', shift: true } },
   { id: 'block.indent', category: 'block', label: '缩进（列表项）', defaultBinding: { key: 'Tab' } },
   { id: 'block.outdent', category: 'block', label: '减少缩进（列表项）', defaultBinding: { key: 'Tab', shift: true } },
 

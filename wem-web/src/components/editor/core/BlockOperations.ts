@@ -9,7 +9,7 @@ import type { BlockNode, BlockType } from '@/types/api'
 
 /** 安全获取 heading level，非 heading 返回 null */
 export function getHeadingLevel(bt: BlockType): number | null {
-  return bt.type === 'heading' ? (bt as { level: number }).level : null
+  return bt.type === 'heading' ? bt.level : null
 }
 
 // ─── 查找 ───

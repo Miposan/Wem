@@ -137,7 +137,6 @@ export function WemEditor({
   )
 
   const { selectionHandlers, clearSelection } = useSelectionManager({
-    getTree: () => treeRef.current,
     onSelectionChange: handleSelectionChange,
   })
   clearSelectionRef.current = clearSelection

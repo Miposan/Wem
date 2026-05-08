@@ -56,7 +56,7 @@ const BLOCK_TYPE_LABELS: Record<string, string> = {
 }
 
 function getBlockTypeLabel(blockType: BlockType): string {
-  if (blockType.type === 'heading') return `H${(blockType as { level: number }).level}`
+  if (blockType.type === 'heading') return `H${blockType.level}`
   return BLOCK_TYPE_LABELS[blockType.type] ?? blockType.type
 }
 
@@ -85,7 +85,7 @@ function getConvertibleTypes(currentType: BlockType): { label: string; type: Blo
   return types.filter((t) => {
     if (t.type.type !== currentType.type) return true
     if (t.type.type === 'heading' && currentType.type === 'heading') {
-      return (t.type as { level: number }).level !== (currentType as { level: number }).level
+      return t.type.level !== currentType.level
     }
     return false
   })

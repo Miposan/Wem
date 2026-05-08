@@ -95,10 +95,6 @@ export function makeCalloutType(): CalloutBlockType {
   return { type: 'callout' }
 }
 
-export function makeImageBlockType(): ImageBlockType {
-  return { type: 'image' }
-}
-
 export interface Block {
   id: string
   parent_id: string
@@ -228,36 +224,6 @@ export interface BatchResult {
   results: BatchOpResult[]
 }
 
-// ---- Import / Export ----
-
-export interface ImportTextReq {
-  format: string
-  content: string
-  parent_id?: string
-  after_id?: string
-  title?: string
-}
-
-export interface ParseWarning {
-  line: number
-  warning_type: string
-  message: string
-  action: string
-}
-
-export interface ImportResult {
-  root: Block
-  blocks_imported: number
-  warnings: ParseWarning[]
-}
-
-export interface ExportResult {
-  content: string
-  filename?: string
-  blocks_exported: number
-  lossy_types: string[]
-}
-
 // ---- Version / History ----
 
 export interface DeleteResult {
@@ -265,31 +231,6 @@ export interface DeleteResult {
   document_id: string
   version: number
   cascade_count: number
-}
-
-export interface RestoreResult {
-  id: string
-  document_id: string
-  version: number
-  cascade_count: number
-}
-
-export interface ChangeSummary {
-  block_id: string
-  change_type: string
-}
-
-export interface HistoryEntry {
-  operation_id: string
-  action: string
-  description?: string
-  timestamp: string
-  undone: boolean
-  changes: ChangeSummary[]
-}
-
-export interface HistoryResponse {
-  entries: HistoryEntry[]
 }
 
 // ---- Split / Merge ----
@@ -342,17 +283,6 @@ export interface DeleteDocumentReq {
   editor_id?: string
 }
 
-export interface ExportReq {
-  id: string
-  format?: string
-}
-
-export interface ExportBlockReq {
-  id: string
-  format?: string
-  depth?: 'children' | 'descendants'
-}
-
 export interface GetBlockReq {
   id: string
   include_deleted?: boolean
@@ -361,18 +291,6 @@ export interface GetBlockReq {
 export interface DeleteBlockReq {
   id: string
   editor_id?: string
-}
-
-export interface RestoreReq {
-  id: string
-  editor_id?: string
-}
-
-export interface GetHistoryReq {
-  id?: string
-  document_id?: string
-  limit?: number
-  offset?: number
 }
 
 export interface BreadcrumbItem {

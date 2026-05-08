@@ -11,7 +11,6 @@ import { CodeIcon, ExternalLinkIcon } from 'lucide-react'
 
 interface EmbedBlockProps {
   block: BlockNode
-  readonly: boolean
 }
 
 export function EmbedBlock({ block }: EmbedBlockProps) {

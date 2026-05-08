@@ -11,7 +11,6 @@ import { VideoIcon } from 'lucide-react'
 
 interface VideoBlockProps {
   block: BlockNode
-  readonly: boolean
 }
 
 /** 判断是否为嵌入型视频链接（YouTube / Bilibili / Vimeo） */

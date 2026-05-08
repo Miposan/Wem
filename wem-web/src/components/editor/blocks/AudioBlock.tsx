@@ -4,7 +4,6 @@ import { Music } from 'lucide-react'
 
 interface AudioBlockProps {
   block: BlockNode
-  readonly: boolean
 }
 
 export function AudioBlock({ block }: AudioBlockProps) {

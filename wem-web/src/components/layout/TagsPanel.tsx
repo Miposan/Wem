@@ -20,7 +20,6 @@ interface TagDoc {
 }
 
 interface TagsPanelProps {
-  activeDocId: string | null
   setActiveDocId: (id: string | null) => void
 }
 

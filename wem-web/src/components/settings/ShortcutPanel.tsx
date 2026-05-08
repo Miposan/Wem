@@ -172,7 +172,7 @@ function ShortcutRow({ id, label, binding, modified }: {
 
 export function ShortcutPanel() {
   const { resetKeybindings } = useSettings()
-  const { all } = useShortcuts()
+  const all = useShortcuts()
 
   return (
     <div className="space-y-6">

@@ -40,7 +40,7 @@ function SearchContent(_props: PanelContentProps) {
 }
 
 function TagsContent(props: PanelContentProps) {
-  return <TagsPanel activeDocId={props.activeDocId} setActiveDocId={props.setActiveDocId} />
+  return <TagsPanel setActiveDocId={props.setActiveDocId} />
 }
 
 // ─── 注册表 ───

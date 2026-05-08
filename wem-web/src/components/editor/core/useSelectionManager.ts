@@ -11,7 +11,6 @@
  */
 
 import { useCallback, useRef } from 'react'
-import type { BlockNode } from '@/types/api'
 import type { EditorSelection } from './types'
 import {
   getBlockIdFromPoint,
@@ -19,8 +18,6 @@ import {
 } from './EditorSelection'
 
 interface UseSelectionManagerOptions {
-  /** 获取当前块树快照 */
-  getTree: () => BlockNode[]
   /** 选区变更回调 */
   onSelectionChange: (selection: EditorSelection | null) => void
 }

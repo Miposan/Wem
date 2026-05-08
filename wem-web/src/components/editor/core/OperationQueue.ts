@@ -35,16 +35,11 @@ export class OperationQueue {
     this.onError = onError
   }
 
-  /**
-   * 将操作加入队列
-   * @returns true（始终入队成功）
-   */
-  enqueue(entry: QueueEntry): boolean {
+  enqueue(entry: QueueEntry): void {
     this.queue.push(entry)
     if (!this.running) {
       this.runNext()
     }
-    return true
   }
 
   /** 当前队列中等待的操作数（不含正在执行的） */

@@ -8,7 +8,7 @@
 
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import type { BlockNode } from '@/types/api'
-import type { BlockAction } from '../core/types'
+
 import { uploadAsset, getAssetUrl, updateBlock } from '@/api/client'
 import { ImageIcon, UploadIcon } from 'lucide-react'
 
@@ -36,7 +36,6 @@ interface ImageBlockProps {
   block: BlockNode
   readonly: boolean
   onContentChange: (blockId: string, content: string) => void
-  onAction: (action: BlockAction) => void
 }
 
 // ─── 组件 ───

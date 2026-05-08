@@ -113,7 +113,9 @@ export function useCopilotChat() {
     batch.text = ''
     setMessages((prev) =>
       prev.map((m) =>
-        m.id === asstId ? { ...m, content: m.content + text } : m,
+        m.id === asstId
+          ? { ...m, content: m.content + text, status: m.status === 'pending' ? 'streaming' as const : m.status }
+          : m,
       ),
     )
   }, [])
@@ -232,15 +234,6 @@ export function useCopilotChat() {
         text.trim(),
         requestId,
         (event) => {
-          if (event.type === 'text_delta') {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === asstId && m.status === 'pending'
-                  ? { ...m, status: 'streaming' }
-                  : m,
-              ),
-            )
-          }
           handleAgentEvent(event, asstId)
         },
         (error) => {

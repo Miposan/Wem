@@ -19,6 +19,5 @@ function getSnapshot(): Snapshot {
 }
 
 export function useShortcuts() {
-  const all = useSyncExternalStore(subscribe, getSnapshot)
-  return { all }
+  return useSyncExternalStore(subscribe, getSnapshot)
 }
