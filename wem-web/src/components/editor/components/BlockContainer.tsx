@@ -18,7 +18,7 @@ import { getHeadingLevel } from '../core/BlockOperations'
 import { UnknownBlock } from '../blocks/UnknownBlock'
 import { ChevronRight, GripVertical, List, ListOrdered, Plus } from 'lucide-react'
 import { focusBlock } from '../core/SelectionManager'
-import { EditorErrorBoundary } from '../core/EditorErrorBoundary'
+import { EditorErrorBoundary } from '../contexts/EditorErrorBoundary'
 import { matchEvent } from '../core/shortcuts/registry'
 
 // ─── Block Type → Component 路由 ───

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { makeHeadingType, makeListType, makeCodeBlockType, makeMathBlockType, makeBlockquoteType, makeThematicBreakType, makeParagraphType } from '@/types/api'
-import type { TextBlockProps } from './types'
-import { useSlashMenuDispatch, filterItems, type SlashMenuItem } from './SlashMenuContext'
-import { focusBlock } from './SelectionManager'
-import { inlineMarkdownToHtml, domToMarkdown, toggleInlineWrap, removeAllFormats, normalizeInline, removeTextRange, renderMathInElement } from './InlineParser'
-import { matchEvent } from './shortcuts/registry'
-import { isMultiBlockMarkdown } from './smartPaste'
+import type { TextBlockProps } from '../core/types'
+import { useSlashMenuDispatch, filterItems, type SlashMenuItem } from '../contexts/SlashMenuContext'
+import { focusBlock } from '../core/SelectionManager'
+import { inlineMarkdownToHtml, domToMarkdown, toggleInlineWrap, removeAllFormats, normalizeInline, removeTextRange, renderMathInElement } from '../core/InlineParser'
+import { matchEvent } from '../core/shortcuts/registry'
+import { isMultiBlockMarkdown } from '../core/smartPaste'
 
 /** 空块按 Enter/Backspace 应转为 paragraph 而非删除的类型 */
 function shouldConvertWhenEmpty(blockType: string): boolean {

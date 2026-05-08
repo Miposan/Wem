@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useSlashMenu, type SlashMenuItem } from '../core/SlashMenuContext'
+import { useSlashMenu, type SlashMenuItem } from '../contexts/SlashMenuContext'
 
 interface SlashCommandMenuProps {
   onSelect: (item: SlashMenuItem, blockId: string, slashOffset: number, filterLen: number) => void

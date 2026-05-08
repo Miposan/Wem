@@ -1,7 +1,5 @@
-import axios from 'axios'
-import { API_BASE_URL } from '@/lib/utils'
+import { createApiClient } from './base'
 import type {
-  ApiResponse,
   Block,
   BatchReq,
   BatchResult,
@@ -25,53 +23,10 @@ import type {
   UpdateBlockReq,
 } from '@/types/api'
 
-// ---- Axios 实例 ----
+const api = createApiClient({ timeout: 10_000, unwrap: true })
 
-const api = axios.create({
-  baseURL: API_BASE_URL,
-  headers: { 'Content-Type': 'application/json' },
-  timeout: 10_000,
-})
-
-// ---- 拦截器：统一解包 { code, msg, data } ----
-
-api.interceptors.response.use(
-  (res) => {
-    const body = res.data as ApiResponse
-    if (body.code !== 0) {
-      return Promise.reject(new ApiError(res.status, body.code, body.msg))
-    }
-    res.data = body.data
-    return res
-  },
-  (error) => {
-    if (error.response) {
-      const body = error.response.data as ApiResponse
-      const code = body?.code ?? error.response.status
-      const msg = body?.msg ?? error.message
-      return Promise.reject(new ApiError(error.response.status, code, msg))
-    }
-    return Promise.reject(error)
-  },
-)
-
-// ---- Error ----
-
-export class ApiError extends Error {
-  public status: number
-  public code: number
-
-  constructor(
-    status: number,
-    code: number,
-    msg: string,
-  ) {
-    super(msg)
-    this.name = 'ApiError'
-    this.status = status
-    this.code = code
-  }
-}
+// Re-export for external consumers
+export { ApiError } from './base'
 
 // ---- Helpers ----
 
@@ -145,8 +100,6 @@ export function batchBlocks(req: BatchReq) {
   return post<BatchResult>('/blocks/batch', req)
 }
 
-// ---------- Export ----------
-
 // ---------- Split / Merge ----------
 
 export function splitBlock(id: string, req: Omit<SplitReq, 'id'>) {
@@ -178,9 +131,8 @@ export async function uploadAsset(file: File): Promise<string> {
   return path
 }
 
-/** 获取资源的完整 URL（用于 <img src>） */
 export function getAssetUrl(relativePath: string): string {
-  return `${API_BASE_URL}/assets/${relativePath.replace(/^assets\//, '')}`
+  return `${api.defaults.baseURL}/assets/${relativePath.replace(/^assets\//, '')}`
 }
 
 // ---------- Search ----------

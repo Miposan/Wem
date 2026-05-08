@@ -30,7 +30,7 @@ import type { BlockAction } from '../core/types'
 import { makeParagraphType, makeCodeBlockType } from '@/types/api'
 import { wemCmTheme, wemCmHighlight } from './codeblock/cm6-theme'
 import { getLanguageExtension, getLanguageDisplayName, LANGUAGE_OPTIONS } from './codeblock/cm6-languages'
-import { useEditorSettings } from '../core/EditorSettings'
+import { useEditorSettings } from '../contexts/EditorSettings'
 
 // ── Compartment：允许运行时替换的扩展槽 ──
 const languageCompartment = new Compartment()

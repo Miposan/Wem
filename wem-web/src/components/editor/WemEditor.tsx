@@ -18,50 +18,40 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { BlockNode } from '@/types/api'
-import { getDocument, updateBlock, createBlock, uploadAsset } from '@/api/client'
+import { getDocument, createBlock } from '@/api/client'
 import { BlockTreeRenderer } from './components/BlockTreeRenderer'
-import { updateBlockInTree, flattenTree, findBlockById, insertAfter } from './core/BlockOperations'
+import { flattenTree, findBlockById, insertAfter } from './core/BlockOperations'
 import { OperationQueue } from './core/OperationQueue'
 import {
-  executeSplit,
-  executeDelete,
-  executeMerge,
-  executeMergeNext,
-  executeFocusPrevious,
-  executeFocusNext,
-  executeConvertBlock,
-  executeMove,
-  executeMoveHeadingTree,
-  executeToggleListType,
-  executeIndentListItem,
-  executeOutdentListItem,
-  executeExitList,
-  executeExitCodeBlock,
-  executeDeleteRange,
-  executeAddBlockAfter,
+  executeSplit, executeDelete, executeMerge, executeMergeNext,
+  executeFocusPrevious, executeFocusNext, executeConvertBlock,
+  executeMove, executeMoveHeadingTree, executeToggleListType,
+  executeIndentListItem, executeOutdentListItem, executeExitList,
+  executeExitCodeBlock, executeDeleteRange, executeAddBlockAfter,
 } from './core/Commands'
 import { executeSmartPaste } from './core/smartPaste'
 import type { CommandContext } from './core/Commands'
 import type { BlockAction, EditorSelection } from './core/types'
-import { useDocumentSSE } from '@/hooks/useDocumentSSE'
-import type { BlockUpdatedEvent } from '@/hooks/useDocumentSSE'
-import { syncBlockContent, focusBlock, findEditable, getCursorPosition } from './core/SelectionManager'
-import { useSelectionManager } from './core/useSelectionManager'
-import { useBlockDrag } from './core/useBlockDrag'
 import { getSelectedBlockIdsSet } from './core/EditorSelection'
+import { useSelectionManager } from './hooks/useSelectionManager'
+import { useBlockDrag } from './hooks/useBlockDrag'
 import { BlockContextMenu } from './components/BlockContextMenu'
 import type { BlockContextMenuState, BlockContextAction } from './components/BlockContextMenu'
-import { SlashMenuProvider } from './core/SlashMenuContext'
-import type { SlashMenuItem } from './core/SlashMenuContext'
+import { SlashMenuProvider } from './contexts/SlashMenuContext'
+import type { SlashMenuItem } from './contexts/SlashMenuContext'
 import { SlashCommandMenu } from './components/SlashCommandMenu'
 import { InlineToolbar } from './components/InlineToolbar'
 import { MathEditPopup } from './components/MathEditPopup'
-import { HeadingNumberingProvider, computeHeadingNumbers } from './core/HeadingNumbering'
-import { EditorSettingsProvider, type EditorSettings } from './core/EditorSettings'
+import { HeadingNumberingProvider, computeHeadingNumbers } from './contexts/HeadingNumbering'
+import { EditorSettingsProvider, type EditorSettings } from './contexts/EditorSettings'
 import { UndoStack } from './core/undo/UndoStack'
+import { focusBlock, getCursorPosition } from './core/SelectionManager'
+import { useSSESync } from './hooks/useSSESync'
+import { useContentSave } from './hooks/useContentSave'
+import { useImageHandlers } from './hooks/useImageHandlers'
+import { useUndoRedo } from './hooks/useUndoRedo'
 
 const SSE_ECHO_TTL_MS = 5000
-const CONTENT_DEBOUNCE_MS = 300
 
 // ─── Props ───
 
@@ -96,7 +86,6 @@ export function WemEditor({
     block: null,
   })
   const treeRef = useRef<BlockNode[]>([])
-  const pendingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const undoStackRef = useRef(new UndoStack())
 
   const headingNumberMap = useMemo(() => {
@@ -177,15 +166,6 @@ export function WemEditor({
     }, SSE_ECHO_TTL_MS)
   }, [])
 
-  /** 取消指定块的 debounce 保存定时器（split/merge/delete 前调用，防止覆盖新数据） */
-  const cancelPendingSave = useCallback((blockId: string) => {
-    const saves = pendingTimers.current
-    if (saves.has(blockId)) {
-      clearTimeout(saves.get(blockId)!)
-      saves.delete(blockId)
-    }
-  }, [])
-
   const opQueue = useRef(
     new OperationQueue((err, label) => {
       console.error(`[opQueue] ${label} 失败:`, err)
@@ -255,97 +235,20 @@ export function WemEditor({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [documentId])
 
-  // ─── SSE 实时事件订阅 ───
-  //
-  // 后端广播所有 mutation。自身操作已通过 OperationQueue 悲观更新 UI，
-  // 同源事件通过 editor_id 匹配抑制，仅外部事件触发 refetch。
+  // ─── Sub-hooks ───
 
-  // 结构性变更（创建/删除/移动/恢复）统一 refetch 整个文档
-  const refetchDocument = useCallback(() => {
-    if (!documentId) return
-    getDocument(documentId)
-      .then((res) => setTreeSync(() => res.blocks))
-      .catch((err) => console.error('[SSE] refetch 失败:', err))
-  }, [documentId, setTreeSync])
+  useSSESync({ documentId, getTree: () => treeRef.current, pendingEditorIds, setTreeSync, setTreeAsync })
 
-  /**
-   * SSE 结构性事件处理：基于 editor_id 去重。
-   *
-   * 前端发起结构操作时生成唯一 editor_id 并记录到 pendingEditorIds。
-   * 后端在 SSE 事件中原样回传该 editor_id。
-   * 收到事件时，若 editor_id 在 pending 集合中 → 自身操作回声，跳过 refetch。
-   * 否则 → 外部操作，触发 refetch。
-   */
-  const handleStructuralEvent = useCallback(
-    (event: { editor_id?: string }) => {
-      if (event.editor_id && pendingEditorIds.current.has(event.editor_id)) {
-        console.log(`[SSE] 自身操作回声 (${event.editor_id})，跳过 refetch`)
-        return
-      }
-      refetchDocument()
-    },
-    [refetchDocument],
-  )
+  const { handleContentChange, cancelPendingSave, clearAllPendingSaves } = useContentSave({
+    treeRef, undoStackRef, setTreeState, onTreeChange, addPendingOperationId,
+  })
 
-  // ─── SSE block_updated 批量化 ───
-  //
-  // AI 流式写入时 block_updated 事件可能每秒数十次。
-  // 将同一 animation frame 内的所有更新攒到 pending map，下一帧一次性合并。
-  // 同一块多次更新只保留最新值，只触发一次 React state 更新 + DOM sync。
+  const { handleUndo, handleRedo } = useUndoRedo({
+    opQueue, undoStackRef, setTreeSync, cancelPendingSave, clearAllPendingSaves, addPendingOperationId,
+  })
 
-  const sseUpdateBatch = useRef<{
-    updates: Map<string, BlockUpdatedEvent>
-    rafId: number | null
-  }>({ updates: new Map(), rafId: null })
-
-  const flushSSEUpdates = useCallback(() => {
-    const batch = sseUpdateBatch.current
-    batch.rafId = null
-    const { updates } = batch
-    if (updates.size === 0) return
-
-    batch.updates = new Map()
-
-    setTreeAsync((prev) => {
-      let tree = prev
-      for (const event of updates.values()) {
-        tree = updateBlockInTree(tree, event.id, {
-          content: event.content,
-          block_type: event.block_type,
-          properties: event.properties,
-          version: event.version,
-          modified: event.modified,
-        })
-      }
-      return tree
-    })
-
-    // DOM sync：正在编辑的块不覆盖，避免 SSE 回声重置光标
-    for (const event of updates.values()) {
-      const el = findEditable(event.id)
-      if (!el || document.activeElement !== el) {
-        syncBlockContent(event.id, event.content)
-      }
-    }
-  }, [setTreeAsync])
-
-  useDocumentSSE(documentId, {
-    onBlockUpdated: useCallback(
-      (event: BlockUpdatedEvent) => {
-        const batch = sseUpdateBatch.current
-        batch.updates.set(event.id, event)
-        if (!batch.rafId) {
-          batch.rafId = requestAnimationFrame(flushSSEUpdates)
-        }
-      },
-      [flushSSEUpdates],
-    ),
-    // 结构性变更：基于 editor_id 去重
-    onBlockCreated: handleStructuralEvent,
-    onBlockDeleted: handleStructuralEvent,
-    onBlockMoved: handleStructuralEvent,
-    onBlockRestored: handleStructuralEvent,
-    onBlocksBatchChanged: handleStructuralEvent,
+  const { handleEditorPaste, handleEditorDrop } = useImageHandlers({
+    readonly, documentId, getTree: () => treeRef.current, setTreeSync, addPendingOperationId,
   })
 
   // ─── Command Context ───
@@ -382,70 +285,6 @@ export function WemEditor({
     },
     [makeContext, addPendingOperationId],
   )
-
-  // ─── 内容变更（打字）→ rAF 批量 React 更新 + debounce 后端保存 ───
-  //
-  // 高频输入（如长按 Backspace）每秒产生数十次变更。
-  // contentEditable / CM6 自己已处理视觉更新，React 只需同步数据模型。
-  // 用 rAF 将同一帧内的多次变更合并为一次 setState，避免逐次 re-render。
-
-  const contentBatchRef = useRef<number | null>(null)
-
-  const flushContentBatch = useCallback(() => {
-    contentBatchRef.current = null
-    setTreeState(treeRef.current)
-    onTreeChange?.(treeRef.current)
-  }, [onTreeChange])
-
-  const handleContentChange = useCallback((blockId: string, content: string) => {
-    // 记录 undo（在树更新之前捕获旧内容）
-    const block = findBlockById(treeRef.current, blockId)
-    const oldContent = block?.content ?? ''
-    if (content !== oldContent) {
-      undoStackRef.current.pushContent(blockId, content, oldContent)
-    }
-
-    // 立即更新 ref（命令读取 treeRef.current 时拿到最新数据）
-    treeRef.current = updateBlockInTree(treeRef.current, blockId, { content })
-
-    // rAF 批量更新 React state
-    if (contentBatchRef.current == null) {
-      contentBatchRef.current = requestAnimationFrame(flushContentBatch)
-    }
-
-    // Debounce 保存到后端
-    const timer = setTimeout(async () => {
-      pendingTimers.current.delete(blockId)
-      const latest = findBlockById(treeRef.current, blockId)
-      const latestContent = latest?.content ?? content
-      const editorId = crypto.randomUUID()
-      addPendingOperationId(editorId)
-      try {
-        await updateBlock(blockId, { content: latestContent, editor_id: editorId })
-      } catch (err) {
-        console.error('自动保存失败:', err)
-      }
-    }, CONTENT_DEBOUNCE_MS)
-
-    const saves = pendingTimers.current
-    if (saves.has(blockId)) clearTimeout(saves.get(blockId)!)
-    saves.set(blockId, timer)
-  }, [flushContentBatch, addPendingOperationId])
-
-  // 清理定时器 + rAF
-  useEffect(() => {
-    const timers = pendingTimers.current
-    return () => {
-      timers.forEach((t) => clearTimeout(t))
-      timers.clear()
-      if (sseUpdateBatch.current.rafId != null) {
-        cancelAnimationFrame(sseUpdateBatch.current.rafId)
-      }
-      if (contentBatchRef.current != null) {
-        cancelAnimationFrame(contentBatchRef.current)
-      }
-    }
-  }, [])
 
   // ─── 结构变更（Enter/Backspace 等）→ 通过队列序列化 ───
 
@@ -576,47 +415,7 @@ export function WemEditor({
     handleActionRef.current = handleAction
   })
 
-  // ─── Undo / Redo ───
-  //
-  // 纯前端 UndoStack：内容变更（防抖合并）+ 结构操作（树快照）。
-  // 不依赖后端 undo/redo API。后端快照是独立的文档历史功能。
-
-  const applyUndoResult = useCallback((result: NonNullable<import('./core/undo/UndoStack').UndoResult>) => {
-    if (result.type === 'content') {
-      cancelPendingSave(result.blockId)
-      setTreeSync(prev => updateBlockInTree(prev, result.blockId, { content: result.content }))
-      syncBlockContent(result.blockId, result.content)
-      focusBlock(result.blockId, result.content.length)
-      const editorId = crypto.randomUUID()
-      addPendingOperationId(editorId)
-      updateBlock(result.blockId, { content: result.content, editor_id: editorId }).catch(() => {})
-    } else {
-      pendingTimers.current.forEach(t => clearTimeout(t))
-      pendingTimers.current.clear()
-      setTreeSync(() => result.tree)
-      const focusId = result.focusBlockId
-      if (focusId && findBlockById(result.tree, focusId)) {
-        focusBlock(focusId, 0)
-      } else {
-        const flat = flattenTree(result.tree)
-        if (flat.length > 0) focusBlock(flat[0].id, 0)
-      }
-    }
-  }, [setTreeSync, cancelPendingSave, addPendingOperationId])
-
-  const handleUndo = useCallback(() => {
-    if (opQueue.current.isRunning()) return
-    const result = undoStackRef.current.popUndo()
-    if (result) applyUndoResult(result)
-  }, [applyUndoResult])
-
-  const handleRedo = useCallback(() => {
-    if (opQueue.current.isRunning()) return
-    const result = undoStackRef.current.popRedo()
-    if (result) applyUndoResult(result)
-  }, [applyUndoResult])
-
-  /** 键盘快捷键：Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y */
+  /** 键盘快捷键 */
   const handleEditorKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       // Ctrl+Z (undo)
@@ -729,69 +528,6 @@ export function WemEditor({
       createParagraphFromBlank()
     },
     [readonly, focusLastBlockIfParagraph, createParagraphFromBlank],
-  )
-
-  // ─── 粘贴/拖入图片 → 创建图片块 ───
-
-  const insertImageBlock = useCallback(async (file: File, afterBlockId?: string) => {
-    if (readonly) return
-    try {
-      const path = await uploadAsset(file)
-      const content = `![](${path})`
-      const afterId = afterBlockId ?? treeRef.current.at(-1)?.id
-      const editorId = crypto.randomUUID()
-      addPendingOperationId(editorId)
-      const created = await createBlock({
-        parent_id: documentId,
-        block_type: { type: 'image' },
-        content,
-        after_id: afterId,
-        editor_id: editorId,
-      })
-      const newBlock: BlockNode = { ...created, children: [] }
-      setTreeSync((prev) => insertAfter(prev, afterId ?? null, newBlock))
-    } catch (err) {
-      console.error('[editor] 图片上传插入失败:', err)
-    }
-  }, [readonly, documentId, setTreeSync, addPendingOperationId])
-
-  const handleEditorPaste = useCallback(
-    (e: React.ClipboardEvent) => {
-      if (readonly) return
-      const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
-      if (files.length === 0) return
-
-      e.preventDefault()
-
-      // 确定插入位置：当前聚焦块之后
-      const active = document.activeElement as HTMLElement | null
-      const blockEl = active?.closest('[data-block-id]')
-      const afterBlockId = blockEl?.getAttribute('data-block-id')
-
-      for (const file of files) {
-        insertImageBlock(file, afterBlockId ?? undefined)
-      }
-    },
-    [readonly, insertImageBlock],
-  )
-
-  const handleEditorDrop = useCallback(
-    (e: React.DragEvent) => {
-      if (readonly) return
-      const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith('image/'))
-      if (files.length === 0) return
-
-      e.preventDefault()
-      e.stopPropagation()
-
-      const blockEl = (e.target as HTMLElement).closest('[data-block-id]')
-      const afterBlockId = blockEl?.getAttribute('data-block-id')
-
-      for (const file of files) {
-        insertImageBlock(file, afterBlockId ?? undefined)
-      }
-    },
-    [readonly, insertImageBlock],
   )
 
   // ─── 右键菜单 ───

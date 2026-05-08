@@ -11,11 +11,11 @@
  */
 
 import { useCallback, useRef } from 'react'
-import type { EditorSelection } from './types'
+import type { EditorSelection } from '../core/types'
 import {
   getBlockIdFromPoint,
   getOffsetFromMouseEvent,
-} from './EditorSelection'
+} from '../core/EditorSelection'
 
 interface UseSelectionManagerOptions {
   /** 选区变更回调 */

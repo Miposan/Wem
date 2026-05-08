@@ -1,7 +1,7 @@
 import type { TextBlockProps } from '../core/types'
-import { useTextBlock, textBlockEditableProps } from '../core/useTextBlock'
+import { useTextBlock, textBlockEditableProps } from '../hooks/useTextBlock'
 import { getHeadingLevel } from '../core/BlockOperations'
-import { useHeadingNumber } from '../core/HeadingNumbering'
+import { useHeadingNumber } from '../contexts/HeadingNumbering'
 
 const HEADING_TAGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const
 

@@ -6,16 +6,11 @@
  * Agent 端点返回原始 JSON（不经过 ApiResponse 包装），使用独立 axios 实例。
  */
 
-import axios from 'axios'
-import { API_BASE_URL } from '@/lib/utils'
+import { createApiClient } from './base'
 
 // ─── Axios 实例 ───
 
-const agentApi = axios.create({
-  baseURL: API_BASE_URL,
-  headers: { 'Content-Type': 'application/json' },
-  timeout: 30_000,
-})
+const agentApi = createApiClient({ timeout: 30_000 })
 
 // ─── SSE 事件类型（与后端 AgentEvent 一一对应） ───
 

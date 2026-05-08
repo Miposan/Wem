@@ -1,5 +1,5 @@
 import type { TextBlockProps } from '../core/types'
-import { useTextBlock, textBlockEditableProps } from '../core/useTextBlock'
+import { useTextBlock, textBlockEditableProps } from '../hooks/useTextBlock'
 
 /**
  * 列表项块
