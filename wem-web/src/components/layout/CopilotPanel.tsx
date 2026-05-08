@@ -4,7 +4,7 @@
  * Claude Code 风格：扁平布局、完整 Markdown 渲染、工具调用 pill 标签、快捷 prompt。
  */
 
-import { useState, useRef, useCallback, useEffect, useMemo, type KeyboardEvent } from 'react'
+import { useState, useRef, useCallback, useEffect, type KeyboardEvent } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
@@ -15,8 +15,9 @@ import {
   PenLine, BookOpen, Sparkles, HelpCircle,
 } from 'lucide-react'
 import { useCopilotChat } from '@/hooks/useCopilotChat'
+import { useUserContext } from '@/hooks/useUserContext'
 import { useTabStore } from '@/stores/tabStore'
-import type { ChatMessage, ToolCallInfo, UserContextPayload } from '@/api/agent'
+import type { ChatMessage, ToolCallInfo } from '@/api/agent'
 
 // ─── Constants ───
 
@@ -56,6 +57,37 @@ function CopyButton({ text }: { text: string }) {
   )
 }
 
+// ─── Code Block (with syntax highlighting) ───
+
+function HighlightedCodeBlock({ language, content }: { language: string; content: string }) {
+  return (
+    <div className="group my-2 rounded-lg overflow-hidden bg-[#1e1e1e]">
+      <div className="flex items-center justify-between px-3 py-1 bg-white/5">
+        <span className="text-[10px] text-white/40 font-mono select-none">{language}</span>
+        <CopyButton text={content} />
+      </div>
+      <SyntaxHighlighter
+        style={vscDarkPlus}
+        language={language}
+        PreTag="div"
+        customStyle={{ margin: 0, padding: '0.75rem', background: 'transparent', fontSize: '0.8125rem' }}
+      >
+        {content}
+      </SyntaxHighlighter>
+    </div>
+  )
+}
+
+// ─── Plain Code Block (no language) ───
+
+function PlainCodeBlock({ content }: { content: string }) {
+  return (
+    <pre className="my-2 rounded-lg bg-muted/80 px-3 py-2 text-sm font-mono overflow-x-auto">
+      <code>{content}</code>
+    </pre>
+  )
+}
+
 // ─── Markdown Components (module-level, stable across renders) ───
 
 function MdPre({ children }: { children?: React.ReactNode }) {
@@ -66,33 +98,8 @@ function MdCode({ className, children }: { className?: string; children?: React.
   const match = /language-(\w+)/.exec(className || '')
   const content = String(children).replace(/\n$/, '')
 
-  if (match) {
-    return (
-      <div className="group my-2 rounded-lg overflow-hidden bg-[#1e1e1e]">
-        <div className="flex items-center justify-between px-3 py-1 bg-white/5">
-          <span className="text-[10px] text-white/40 font-mono select-none">{match[1]}</span>
-          <CopyButton text={content} />
-        </div>
-        <SyntaxHighlighter
-          style={vscDarkPlus}
-          language={match[1]}
-          PreTag="div"
-          customStyle={{ margin: 0, padding: '0.75rem', background: 'transparent', fontSize: '0.8125rem' }}
-        >
-          {content}
-        </SyntaxHighlighter>
-      </div>
-    )
-  }
-
-  if (content.includes('\n')) {
-    return (
-      <pre className="my-2 rounded-lg bg-muted/80 px-3 py-2 text-sm font-mono overflow-x-auto">
-        <code>{content}</code>
-      </pre>
-    )
-  }
-
+  if (match) return <HighlightedCodeBlock language={match[1]} content={content} />
+  if (content.includes('\n')) return <PlainCodeBlock content={content} />
   return (
     <code className="rounded bg-muted px-1 py-0.5 text-[0.8125rem] font-mono text-foreground/90">
       {children}
@@ -145,8 +152,6 @@ const markdownComponents = {
   },
 }
 
-// ─── Markdown Renderer ───
-
 function ChatMarkdown({ text }: { text: string }) {
   return (
     <div className="text-sm leading-relaxed">
@@ -198,7 +203,7 @@ function ToolCallTag({ toolCall }: { toolCall: ToolCallInfo }) {
 
 function PermissionBanner({ toolName, onDecision }: { toolName: string; onDecision: (approved: boolean) => void }) {
   return (
-    <div className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm">
+    <div className="rounded-lg border border-accent/50 bg-accent/10 px-3 py-2 text-sm">
       <p className="mb-2 text-foreground text-xs">
         AI 请求使用工具：
         <code className="rounded bg-muted px-1.5 py-0.5 ml-1 font-mono text-[11px]">{toolName}</code>
@@ -306,6 +311,7 @@ function EmptyState({ onSend }: { onSend: (text: string) => void }) {
 
 function ChatInput({ onSend, disabled }: { onSend: (text: string) => void; disabled: boolean }) {
   const [input, setInput] = useState('')
+  const [focused, setFocused] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   const adjustHeight = useCallback(() => {
@@ -338,6 +344,8 @@ function ChatInput({ onSend, disabled }: { onSend: (text: string) => void; disab
           ref={textareaRef}
           value={input}
           onChange={(e) => { setInput(e.target.value); adjustHeight() }}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           onKeyDown={handleKeyDown}
           placeholder="输入消息…"
           rows={1}
@@ -359,9 +367,11 @@ function ChatInput({ onSend, disabled }: { onSend: (text: string) => void; disab
           <ArrowUp className="h-3.5 w-3.5" />
         </button>
       </div>
-      <p className="mt-1.5 text-[10px] text-muted-foreground/30 text-center select-none">
-        Enter 发送 · Shift+Enter 换行
-      </p>
+      {focused && (
+        <p className="mt-1.5 text-[10px] text-muted-foreground/30 text-center select-none">
+          Enter 发送 · Shift+Enter 换行
+        </p>
+      )}
     </div>
   )
 }
@@ -380,12 +390,16 @@ export function CopilotPanel() {
     clearMessages,
   } = useCopilotChat()
 
-  const { activeTabId, tabs } = useTabStore()
+  const activeTabId = useTabStore(s => s.activeTabId)
+  const tabs = useTabStore(s => s.tabs)
+  const activeTab = tabs.find(t => t.id === activeTabId)
+
+  useUserContext(activeTabId, activeTab?.title, updateContext)
+
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const isNearBottomRef = useRef(true)
 
-  // Smart auto-scroll: only scroll when user is near bottom
   const handleScroll = useCallback(() => {
     const el = scrollContainerRef.current
     if (!el) return
@@ -397,85 +411,31 @@ export function CopilotPanel() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
-  // User context
-  const activeTab = tabs.find(t => t.id === activeTabId)
-  const [selectedBlocks, setSelectedBlocks] = useState<UserContextPayload['selected_blocks']>(undefined)
-
-  const userContext = useMemo(() => {
-    if (!activeTabId) return undefined
-    return {
-      open_document_id: activeTabId,
-      open_document_title: activeTab?.title,
-      selected_blocks: selectedBlocks,
-    }
-  }, [activeTabId, activeTab?.title, selectedBlocks])
-
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const { blocks } = (e as CustomEvent).detail
-      if (blocks?.length > 0) {
-        setSelectedBlocks(blocks.map((b: { id: string }) => ({ id: b.id })))
-      } else {
-        setSelectedBlocks(undefined)
-      }
-    }
-    window.addEventListener('wem:block-selection', handler)
-    return () => window.removeEventListener('wem:block-selection', handler)
-  }, [])
-
-  // Context sync (debounced)
-  const contextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(() => {
-    if (contextTimerRef.current) clearTimeout(contextTimerRef.current)
-    if (userContext) {
-      contextTimerRef.current = setTimeout(() => updateContext(userContext), 500)
-    }
-    return () => {
-      if (contextTimerRef.current) clearTimeout(contextTimerRef.current)
-    }
-  }, [userContext, updateContext])
-
-  // Send — guard is in sendMessage, just swallow the promise
-  const handleSend = useCallback((text: string) => {
-    sendMessage(text)
-  }, [sendMessage])
-
-  const showToolbar = isLoading || (messages.length > 0 && !isLoading)
+  const hasContent = messages.length > 0 || isLoading
 
   return (
     <div className="flex flex-col h-full">
-      {/* Toolbar */}
-      {showToolbar && (
-        <div className="flex items-center justify-end gap-1 px-3 py-1.5 border-b border-border/30 shrink-0">
-          {isLoading && (
-            <button
-              type="button"
-              className="p-1.5 rounded-md hover:bg-destructive/10 text-muted-foreground
-                hover:text-destructive transition-colors cursor-pointer"
-              onClick={abort}
-              title="停止生成"
-            >
-              <Square className="h-3.5 w-3.5" fill="currentColor" />
-            </button>
-          )}
-          {messages.length > 0 && !isLoading && (
-            <button
-              type="button"
-              className="p-1.5 rounded-md hover:bg-accent/30 text-muted-foreground
-                hover:text-foreground transition-colors cursor-pointer"
-              onClick={clearMessages}
-              title="清空对话"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      )}
+      {/* Toolbar — always rendered, avoids layout shift */}
+      <div className={`flex items-center justify-end gap-1 px-3 shrink-0 overflow-hidden transition-[height,padding] duration-150
+        ${hasContent ? 'h-9 py-1.5 border-b border-border/30' : 'h-0 py-0'}`}>
+        {isLoading && (
+          <button type="button" className="inline-flex items-center justify-center border-none bg-transparent cursor-pointer outline-none transition-colors rounded-md p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+            onClick={abort} title="停止生成">
+            <Square className="h-3.5 w-3.5" fill="currentColor" />
+          </button>
+        )}
+        {messages.length > 0 && !isLoading && (
+          <button type="button" className="inline-flex items-center justify-center border-none bg-transparent cursor-pointer outline-none transition-colors rounded-md p-1.5 text-muted-foreground hover:bg-accent/30 hover:text-foreground"
+            onClick={clearMessages} title="清空对话">
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
 
       {/* Message area */}
       <div ref={scrollContainerRef} className="flex-1 min-h-0 overflow-y-auto" onScroll={handleScroll}>
         {messages.length === 0 ? (
-          <EmptyState onSend={handleSend} />
+          <EmptyState onSend={sendMessage} />
         ) : (
           <div className="px-4 py-3 space-y-3">
             {messages.map(msg => (
@@ -492,7 +452,7 @@ export function CopilotPanel() {
       </div>
 
       {/* Input */}
-      <ChatInput onSend={handleSend} disabled={isLoading} />
+      <ChatInput onSend={sendMessage} disabled={isLoading} />
     </div>
   )
 }

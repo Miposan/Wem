@@ -7,10 +7,10 @@
  *
  * - 面板可打开/关闭/交换位置
  * - 列宽、分栏比例可调
- * - 布局持久化到 localStorage
+ * - 布局持久化到 localStorage（debounce）
  */
 
-import { createContext, useContext, useState, useCallback, useEffect, useMemo, type ReactNode } from 'react'
+import { createContext, useContext, useState, useCallback, useEffect, useRef, useMemo, type ReactNode } from 'react'
 
 // ─── Types ───
 
@@ -32,8 +32,6 @@ interface WorkspaceActions {
   setCenterSplit: (ratio: number) => void
   setRightSplit: (ratio: number) => void
   setRightColumnWidth: (width: number) => void
-  isPanelOpen: (panelId: string) => boolean
-  findSlot: (panelId: string) => SlotIndex | null
 }
 
 export type WorkspaceStore = WorkspaceState & WorkspaceActions
@@ -71,7 +69,6 @@ function saveState(state: WorkspaceState) {
 
 // ─── Slot helpers ───
 
-/** 面板打开时的填充顺序：slot 0 默认留给 document，依次填入中列下、右列上、右列下 */
 const FILL_ORDER: SlotIndex[] = [1, 2, 3, 0]
 
 function firstEmptySlot(slots: Slots): SlotIndex | null {
@@ -86,7 +83,13 @@ const Ctx = createContext<WorkspaceStore | null>(null)
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<WorkspaceState>(loadState)
 
-  useEffect(() => saveState(state), [state])
+  // Debounce localStorage saves
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = setTimeout(() => saveState(state), 300)
+    return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current) }
+  }, [state])
 
   const openPanel = useCallback((panelId: string) => {
     setState(prev => {
@@ -97,9 +100,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         slots[slot] = panelId
         return { ...prev, slots }
       }
-      // All full → replace slot 1 (center-bottom) or first non-document
+      // All full → replace first non-document occupied slot
       const slots = [...prev.slots] as Slots
-      const idx = slots[1] ? (slots.findIndex((s, i) => i > 0 && s !== null) || 1) : 1
+      const idx = slots[1] ?? (slots.findIndex((s, i) => i > 0 && s !== null) || 1)
       slots[idx as SlotIndex] = panelId
       return { ...prev, slots }
     })
@@ -135,18 +138,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setState(prev => ({ ...prev, rightColumnWidth }))
   }, [])
 
-  const isPanelOpen = useCallback((panelId: string) => state.slots.includes(panelId), [state.slots])
-
-  const findSlot = useCallback((panelId: string): SlotIndex | null => {
-    const idx = state.slots.indexOf(panelId)
-    return idx >= 0 ? idx as SlotIndex : null
-  }, [state.slots])
-
   const store: WorkspaceStore = useMemo(() => ({
     ...state, openPanel, closePanel, swapPanels,
     setCenterSplit, setRightSplit, setRightColumnWidth,
-    isPanelOpen, findSlot,
-  }), [state, openPanel, closePanel, swapPanels, setCenterSplit, setRightSplit, setRightColumnWidth, isPanelOpen, findSlot])
+  }), [state, openPanel, closePanel, swapPanels, setCenterSplit, setRightSplit, setRightColumnWidth])
 
   return <Ctx.Provider value={store}>{children}</Ctx.Provider>
 }

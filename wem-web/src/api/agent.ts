@@ -19,46 +19,46 @@ const agentApi = axios.create({
 
 // ─── SSE 事件类型（与后端 AgentEvent 一一对应） ───
 
-export interface TextDeltaEvent {
+interface TextDeltaEvent {
   type: 'text_delta'
   text: string
 }
 
-export interface ToolCallBeginEvent {
+interface ToolCallBeginEvent {
   type: 'tool_call_begin'
   id: string
   name: string
   args: unknown
 }
 
-export interface ToolCallEndEvent {
+interface ToolCallEndEvent {
   type: 'tool_call_end'
   id: string
   result_summary: string
 }
 
-export interface PermissionRequiredEvent {
+interface PermissionRequiredEvent {
   type: 'permission_required'
   tool_name: string
   args: unknown
 }
 
-export interface StepProgressEvent {
+interface StepProgressEvent {
   type: 'step_progress'
   step: number
   max_steps: number
 }
 
-export interface PhaseChangedEvent {
+interface PhaseChangedEvent {
   type: 'phase_changed'
   phase: AgentPhase
 }
 
-export interface DoneEvent {
+interface DoneEvent {
   type: 'done'
 }
 
-export interface ErrorEvent {
+interface ErrorEvent {
   type: 'error'
   message: string
 }
@@ -215,11 +215,6 @@ export async function createSession(opts?: CreateSessionOpts): Promise<string> {
   return res.data.session_id as string
 }
 
-export async function listSessions(): Promise<string[]> {
-  const res = await agentApi.post('/agent/sessions/list')
-  return res.data.sessions as string[]
-}
-
 export async function destroySession(id: string): Promise<void> {
   await agentApi.post(`/agent/sessions/${id}`)
 }
@@ -252,14 +247,10 @@ export async function resolvePermission(
   await agentApi.post(`/agent/sessions/${sessionId}/permission`, { approved })
 }
 
-export interface BlockPreview {
-  id: string
-}
-
 export interface UserContextPayload {
   open_document_id?: string
   open_document_title?: string
-  selected_blocks?: BlockPreview[]
+  selected_blocks?: Array<{ id: string }>
 }
 
 export async function updateUserContext(

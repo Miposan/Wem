@@ -24,10 +24,6 @@ import {
 
 // ─── Helpers ───
 
-function genId(): string {
-  return crypto.randomUUID()
-}
-
 const SESSION_KEY = 'wem-copilot-session'
 const MESSAGES_KEY = 'wem-copilot-messages'
 
@@ -96,10 +92,7 @@ export function useCopilotChat() {
 
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const prevMsgsLen = useRef(messages.length)
   useEffect(() => {
-    if (messages.length === 0 && prevMsgsLen.current === 0) return
-    prevMsgsLen.current = messages.length
     if (persistTimerRef.current) clearTimeout(persistTimerRef.current)
     persistTimerRef.current = setTimeout(() => saveMessages(messages), 500)
   }, [messages])
@@ -213,14 +206,14 @@ export function useCopilotChat() {
       }
 
       const userMsg: ChatMessage = {
-        id: genId(),
+        id: crypto.randomUUID(),
         role: 'user',
         content: text.trim(),
         toolCalls: [],
         status: 'done',
       }
 
-      const asstId = genId()
+      const asstId = crypto.randomUUID()
       assistantIdRef.current = asstId
       const assistantMsg: ChatMessage = {
         id: asstId,
@@ -233,7 +226,7 @@ export function useCopilotChat() {
       setMessages((prev) => [...prev, userMsg, assistantMsg])
       setIsLoading(true)
 
-      const requestId = genId()
+      const requestId = crypto.randomUUID()
       const controller = chatStream(
         sid,
         text.trim(),

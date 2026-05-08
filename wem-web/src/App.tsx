@@ -1,5 +1,5 @@
 import { useCallback, useEffect } from 'react'
-import { SidebarSlot } from '@/components/layout/SlotContainer'
+import { SidebarSlot } from '@/components/layout/SidebarSlot'
 import { ActivityBar } from '@/components/layout/ActivityBar'
 import { TabProvider, useTabStore } from '@/stores/tabStore'
 import { LayoutProvider, useLayoutStore } from '@/stores/layoutStore'
@@ -10,7 +10,9 @@ import { ThemeProvider } from '@/theme'
 import { WorkspaceLayout } from '@/components/workspace'
 
 function AppInner() {
-  const { activeTabId, openTab, switchTab } = useTabStore()
+  const activeTabId = useTabStore(s => s.activeTabId)
+  const openTab = useTabStore(s => s.openTab)
+  const switchTab = useTabStore(s => s.switchTab)
   const panels = useLayoutStore(s => s.panels)
   const hasLeft = panels.some(p => p.slot === 'left')
 

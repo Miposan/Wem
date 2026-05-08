@@ -13,22 +13,13 @@ import type {
   DeleteResult,
   DocumentChildrenResult,
   DocumentContentResult,
-  ExportBlockReq,
-  ExportReq,
-  ExportResult,
   GetBlockReq,
   GetChildrenReq,
   GetDocumentReq,
-  GetHistoryReq,
-  HistoryResponse,
-  ImportTextReq,
-  ImportResult,
   MergeReq,
   MergeResult,
   MoveBlockReq,
   MoveTreeReq,
-  RestoreReq,
-  RestoreResult,
   SplitReq,
   SplitResult,
   UpdateBlockReq,
@@ -96,12 +87,6 @@ function post<T>(url: string, data?: unknown) {
 //  API Functions — 全 POST RPC 风格
 // =====================================================
 
-// ---------- Health ----------
-
-export function healthCheck() {
-  return get<null>('/health')
-}
-
 // ---------- Document ----------
 
 export function listDocuments() {
@@ -122,10 +107,6 @@ export function deleteDocument(id: string) {
 
 export function getDocumentChildren(id: string) {
   return post<DocumentChildrenResult>('/documents/children', { id } as GetChildrenReq)
-}
-
-export function exportDocument(id: string, format = 'markdown') {
-  return post<ExportResult>('/documents/export', { id, format } as ExportReq)
 }
 
 // ---------- Block ----------
@@ -158,16 +139,6 @@ export function moveTree(id: string, req: Omit<MoveTreeReq, 'id'>) {
   return post<Block>('/blocks/move-tree', { id, ...req } as MoveTreeReq)
 }
 
-export function moveDocument(id: string, req: Omit<MoveTreeReq, 'id'>) {
-  return post<Block>('/documents/move', { id, ...req } as MoveTreeReq)
-}
-
-export function restoreBlock(id: string, editor_id?: string) {
-  return post<RestoreResult>('/blocks/restore', { id, editor_id } as RestoreReq)
-}
-
-// getChildren 已删除：MVP 阶段通过 getDocument 获取完整内容树
-
 // ---------- Batch ----------
 
 export function batchBlocks(req: BatchReq) {
@@ -175,22 +146,6 @@ export function batchBlocks(req: BatchReq) {
 }
 
 // ---------- Export ----------
-
-export function exportBlock(id: string, depth: 'children' | 'descendants' = 'descendants', format = 'markdown') {
-  return post<ExportResult>('/blocks/export', { id, format, depth } as ExportBlockReq)
-}
-
-// ---------- Import ----------
-
-export function importText(req: ImportTextReq) {
-  return post<ImportResult>('/documents/import', req)
-}
-
-// ---------- History / Version ----------
-
-export function getDocumentHistory(id: string, limit = 50) {
-  return post<HistoryResponse>('/documents/history', { document_id: id, limit } as GetHistoryReq)
-}
 
 // ---------- Split / Merge ----------
 

@@ -19,7 +19,12 @@ import {
 } from '@/components/ui/context-menu'
 
 export function TabBar() {
-  const { tabs, activeTabId, switchTab, closeTab, closeOtherTabs, closeAllTabs } = useTabStore()
+  const tabs = useTabStore(s => s.tabs)
+  const activeTabId = useTabStore(s => s.activeTabId)
+  const switchTab = useTabStore(s => s.switchTab)
+  const closeTab = useTabStore(s => s.closeTab)
+  const closeOtherTabs = useTabStore(s => s.closeOtherTabs)
+  const closeAllTabs = useTabStore(s => s.closeAllTabs)
   const scrollRef = useRef<HTMLDivElement>(null)
 
   // 活跃标签滚动到可见区域

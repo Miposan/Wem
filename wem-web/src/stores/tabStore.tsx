@@ -2,7 +2,6 @@
  * tabStore — 标签页状态管理
  *
  * 管理打开的文档标签页列表和当前活跃标签。
- * 使用 React state + context，无需外部状态库。
  */
 
 import { createContext, useContext, useCallback, useMemo, useState, type ReactNode } from 'react'
@@ -41,7 +40,6 @@ export function TabProvider({ children }: { children: ReactNode }) {
     setState((prev) => {
       const existing = prev.tabs.find((t) => t.id === tab.id)
       if (existing) {
-        // 已存在则切换
         return { ...prev, activeTabId: tab.id }
       }
       return {
@@ -60,7 +58,6 @@ export function TabProvider({ children }: { children: ReactNode }) {
       let newActiveId = prev.activeTabId
 
       if (prev.activeTabId === id) {
-        // 关闭当前标签 → 切换到相邻标签
         if (newTabs.length === 0) {
           newActiveId = null
         } else if (idx < newTabs.length) {
@@ -110,8 +107,10 @@ export function TabProvider({ children }: { children: ReactNode }) {
   return <TabContext.Provider value={store}>{children}</TabContext.Provider>
 }
 
-export function useTabStore(): TabStore {
+export function useTabStore(): TabStore
+export function useTabStore<T>(selector: (s: TabStore) => T): T
+export function useTabStore<T>(selector?: (s: TabStore) => T): T | TabStore {
   const store = useContext(TabContext)
   if (!store) throw new Error('useTabStore must be used within TabProvider')
-  return store
+  return selector ? selector(store) : store
 }

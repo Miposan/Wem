@@ -6,7 +6,7 @@
  * - 布局持久化到 localStorage
  */
 
-import { createContext, useContext, useState, useCallback, useEffect, useMemo, type ReactNode } from 'react'
+import { createContext, useContext, useState, useCallback, useEffect, useRef, useMemo, type ReactNode } from 'react'
 import { type PanelType, PANEL_REGISTRY, getRegisteredPanelTypes } from '@/components/layout/panelRegistry'
 
 // ─── Types ───
@@ -162,7 +162,12 @@ function saveState(state: LayoutState) {
 export function LayoutProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<LayoutState>(() => loadState() || getDefaultState())
 
-  useEffect(() => { saveState(state) }, [state])
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = setTimeout(() => saveState(state), 300)
+    return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current) }
+  }, [state])
 
   const toggleSidebar = useCallback((slot: SlotPosition) => {
     setState(prev => ({
