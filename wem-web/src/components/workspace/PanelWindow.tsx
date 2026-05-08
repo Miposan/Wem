@@ -5,7 +5,7 @@
  * 标题栏可拖拽以与其他面板交换位置。
  */
 
-import type { ComponentType, ReactNode } from 'react'
+import { memo, type ComponentType, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 
 interface PanelWindowProps {
@@ -18,7 +18,7 @@ interface PanelWindowProps {
   children: ReactNode
 }
 
-export function PanelWindow({
+export const PanelWindow = memo(function PanelWindow({
   icon: Icon,
   title,
   onClose,
@@ -62,4 +62,4 @@ export function PanelWindow({
       </div>
     </div>
   )
-}
+})

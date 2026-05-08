@@ -11,7 +11,8 @@ import { WorkspaceLayout } from '@/components/workspace'
 
 function AppInner() {
   const { activeTabId, openTab, switchTab } = useTabStore()
-  const { getSlotPanels } = useLayoutStore()
+  const panels = useLayoutStore(s => s.panels)
+  const hasLeft = panels.some(p => p.slot === 'left')
 
   const handleNavigate = useCallback(
     (id: string, title: string, icon: string) => {
@@ -35,8 +36,6 @@ function AppInner() {
       if (id) switchTab(id)
     }, [switchTab]),
   }
-
-  const hasLeft = getSlotPanels('left').length > 0
 
   return (
     <div className="flex h-screen overflow-hidden bg-background text-foreground">

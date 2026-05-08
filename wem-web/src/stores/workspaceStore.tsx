@@ -151,8 +151,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   return <Ctx.Provider value={store}>{children}</Ctx.Provider>
 }
 
-export function useWorkspaceStore(): WorkspaceStore {
+export function useWorkspaceStore(): WorkspaceStore
+export function useWorkspaceStore<T>(selector: (s: WorkspaceStore) => T): T
+export function useWorkspaceStore<T>(selector?: (s: WorkspaceStore) => T): T | WorkspaceStore {
   const store = useContext(Ctx)
   if (!store) throw new Error('useWorkspaceStore must be used within WorkspaceProvider')
-  return store
+  return selector ? selector(store) : store
 }

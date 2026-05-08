@@ -46,8 +46,6 @@ interface LayoutActions {
   setSidebarActiveTab: (slot: SlotPosition, panelId: string | null) => void
   setSidebarSize: (slot: SlotPosition, size: number) => void
   movePanel: (panelId: string, targetSlot: SlotPosition) => void
-  getSlotPanels: (slot: SlotPosition) => PanelConfig[]
-  getSidebarState: (slot: SlotPosition) => SidebarState
   resetLayout: () => void
 }
 
@@ -231,14 +229,6 @@ export function LayoutProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
-  const getSlotPanels = useCallback((slot: SlotPosition): PanelConfig[] => {
-    return state.panels.filter(p => p.slot === slot).sort((a, b) => a.order - b.order)
-  }, [state.panels])
-
-  const getSidebarState = useCallback((slot: SlotPosition): SidebarState => {
-    return state.sidebars[slot]
-  }, [state.sidebars])
-
   const resetLayout = useCallback(() => { setState(getDefaultState()) }, [])
 
   const store: LayoutStore = useMemo(() => ({
@@ -247,16 +237,16 @@ export function LayoutProvider({ children }: { children: ReactNode }) {
     setSidebarActiveTab,
     setSidebarSize,
     movePanel,
-    getSlotPanels,
-    getSidebarState,
     resetLayout,
-  }), [state, toggleSidebar, setSidebarActiveTab, setSidebarSize, movePanel, getSlotPanels, getSidebarState, resetLayout])
+  }), [state, toggleSidebar, setSidebarActiveTab, setSidebarSize, movePanel, resetLayout])
 
   return <LayoutContext.Provider value={store}>{children}</LayoutContext.Provider>
 }
 
-export function useLayoutStore(): LayoutStore {
+export function useLayoutStore(): LayoutStore
+export function useLayoutStore<T>(selector: (s: LayoutStore) => T): T
+export function useLayoutStore<T>(selector?: (s: LayoutStore) => T): T | LayoutStore {
   const store = useContext(LayoutContext)
   if (!store) throw new Error('useLayoutStore must be used within LayoutProvider')
-  return store
+  return selector ? selector(store) : store
 }

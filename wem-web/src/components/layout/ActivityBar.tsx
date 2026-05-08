@@ -94,9 +94,11 @@ function ActivityIcon({
 // ─── 活动栏组件（drop 目标） ───
 
 export function ActivityBar({ side }: ActivityBarProps) {
-  const { getSlotPanels, getSidebarState, setSidebarActiveTab, movePanel } = useLayoutStore()
-  const sidebar = getSidebarState(side)
-  const panels = getSlotPanels(side)
+  const panels = useLayoutStore(s => s.panels)
+  const sidebar = useLayoutStore(s => s.sidebars[side])
+  const setSidebarActiveTab = useLayoutStore(s => s.setSidebarActiveTab)
+  const movePanel = useLayoutStore(s => s.movePanel)
+  const sidePanels = panels.filter(p => p.slot === side).sort((a, b) => a.order - b.order)
   const [dragOver, setDragOver] = useState(false)
   const [draggingPanelId, setDraggingPanelId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -146,7 +148,7 @@ export function ActivityBar({ side }: ActivityBarProps) {
     >
       {/* 面板图标列表 */}
       <div className="flex flex-col items-center gap-0.5 pt-1">
-        {panels.map((panel) => (
+        {sidePanels.map((panel) => (
           <ActivityIcon
             key={panel.id}
             panelId={panel.id}
@@ -165,7 +167,7 @@ export function ActivityBar({ side }: ActivityBarProps) {
       </div>
 
       {/* 空侧占位 */}
-      {panels.length === 0 && (
+      {sidePanels.length === 0 && (
         <div className="mt-2 h-10 w-10 rounded-lg border border-dashed border-border/80 opacity-60" aria-hidden="true" />
       )}
 

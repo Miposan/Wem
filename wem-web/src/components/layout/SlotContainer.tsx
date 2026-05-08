@@ -9,48 +9,35 @@ import { useCallback, useRef } from 'react'
 import { useLayoutStore, type SlotPosition } from '@/stores/layoutStore'
 import { getPanelDefinition } from './panelRegistry'
 import type { PanelContentProps } from './panelRegistry'
+import { useResize } from '@/hooks/useResize'
 
 interface SidebarSlotProps extends PanelContentProps {
   side: SlotPosition
 }
 
 export function SidebarSlot({ side, ...contentProps }: SidebarSlotProps) {
-  const { getSlotPanels, getSidebarState, setSidebarSize } = useLayoutStore()
-  const sidebar = getSidebarState(side)
-  const panels = getSlotPanels(side)
+  const panels = useLayoutStore(s => s.panels)
+  const sidebar = useLayoutStore(s => s.sidebars[side])
+  const setSidebarSize = useLayoutStore(s => s.setSidebarSize)
   const slotRef = useRef<HTMLDivElement>(null)
 
-  const activePanel = panels.find(p => p.id === sidebar.activeTab)
+  const activePanel = panels.filter(p => p.slot === side).sort((a, b) => a.order - b.order).find(p => p.id === sidebar.activeTab)
 
-  const handleResizeStart = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault()
-      const startX = e.clientX
-      const startSize = sidebar.size
-
-      document.body.style.cursor = 'col-resize'
-      document.body.style.userSelect = 'none'
-
-      const handleMove = (ev: MouseEvent) => {
-        const dx = ev.clientX - startX
-        const newSize = side === 'left' ? Math.max(180, startSize + dx) : Math.max(180, startSize - dx)
-        if (slotRef.current) slotRef.current.style.width = `${newSize}px`
-      }
-
-      const handleUp = () => {
-        document.removeEventListener('mousemove', handleMove)
-        document.removeEventListener('mouseup', handleUp)
-        document.body.style.cursor = ''
-        document.body.style.userSelect = ''
-        const cur = slotRef.current?.offsetWidth ?? startSize
-        setSidebarSize(side, cur)
-      }
-
-      document.addEventListener('mousemove', handleMove)
-      document.addEventListener('mouseup', handleUp)
+  const handleResizeStart = useResize({
+    direction: 'horizontal',
+    getInitial: (e) => e.clientX,
+    getSize: () => sidebar.size,
+    compute: (startSize, dx) => {
+      const newSize = side === 'left' ? startSize + dx : startSize - dx
+      return Math.max(180, newSize)
     },
-    [side, sidebar.size, setSidebarSize],
-  )
+    onMove: useCallback((size: number) => {
+      if (slotRef.current) slotRef.current.style.width = `${size}px`
+    }, []),
+    onEnd: useCallback((size: number) => {
+      setSidebarSize(side, size)
+    }, [setSidebarSize, side]),
+  })
 
   // 折叠状态 — 不渲染
   if (sidebar.collapsed || !activePanel) {

@@ -6,8 +6,9 @@
  * 拖拽按钮到对侧 docker bar 即可换侧，每侧最多 3 个按钮。
  */
 
-import { useState, useRef, useCallback, useEffect, type ReactNode, type ComponentType } from 'react'
+import { useState, useRef, useCallback, useEffect, useMemo, type ReactNode, type ComponentType } from 'react'
 import { X } from 'lucide-react'
+import { useResize } from '@/hooks/useResize'
 
 // ─── Types ───
 
@@ -61,11 +62,11 @@ export function EditorDock({ items, layout, onLayoutChange, children }: EditorDo
   const leftDockerRef = useRef<HTMLDivElement>(null)
   const rightDockerRef = useRef<HTMLDivElement>(null)
 
-  const itemMap = new Map(items.map(i => [i.id, i]))
+  const itemMap = useMemo(() => new Map(items.map(i => [i.id, i])), [items])
   const leftIds = layout.left
   const rightIds = layout.right
-  const leftItems = leftIds.map(id => itemMap.get(id)).filter(Boolean) as DockItemDef[]
-  const rightItems = rightIds.map(id => itemMap.get(id)).filter(Boolean) as DockItemDef[]
+  const leftItems = useMemo(() => leftIds.map(id => itemMap.get(id)).filter(Boolean) as DockItemDef[], [leftIds, itemMap])
+  const rightItems = useMemo(() => rightIds.map(id => itemMap.get(id)).filter(Boolean) as DockItemDef[], [rightIds, itemMap])
 
   const getActiveItem = (side: 'left' | 'right'): DockItemDef | undefined => {
     const ids = side === 'left' ? leftIds : rightIds
@@ -120,25 +121,24 @@ export function EditorDock({ items, layout, onLayoutChange, children }: EditorDo
   const moveToSideRef = useRef(moveToSide)
   moveToSideRef.current = moveToSide
 
-  const canDropOn = useCallback((targetSide: 'left' | 'right'): boolean => {
-    if (!drag) return false
-    const sourceSide = leftIds.includes(drag.id) ? 'left' : 'right'
-    if (sourceSide === targetSide) return false
-    const count = targetSide === 'left' ? leftIds.length : rightIds.length
-    return count < MAX_PER_SIDE
-  }, [drag, leftIds, rightIds])
-
-  const getDropTarget = useCallback((x: number, y: number): 'left' | 'right' | null => {
-    const check = (ref: React.RefObject<HTMLDivElement | null>): boolean => {
+  const getDropTarget = useCallback((x: number, y: number, dragId: string): 'left' | 'right' | null => {
+    const sourceSide = leftIds.includes(dragId) ? 'left' : 'right'
+    const check = (ref: React.RefObject<HTMLDivElement | null>, targetSide: 'left' | 'right'): boolean => {
+      if (targetSide === sourceSide) return false
+      const count = targetSide === 'left' ? leftIds.length : rightIds.length
+      if (count >= MAX_PER_SIDE) return false
       const rect = ref.current?.getBoundingClientRect()
       if (!rect) return false
       const pad = 20
       return x >= rect.left - pad && x <= rect.right + pad && y >= rect.top - pad && y <= rect.bottom + pad
     }
-    if (canDropOn('left') && check(leftDockerRef)) return 'left'
-    if (canDropOn('right') && check(rightDockerRef)) return 'right'
+    if (check(leftDockerRef, 'left')) return 'left'
+    if (check(rightDockerRef, 'right')) return 'right'
     return null
-  }, [canDropOn])
+  }, [leftIds, rightIds])
+
+  const getDropTargetRef = useRef(getDropTarget)
+  getDropTargetRef.current = getDropTarget
 
   const handlePointerDown = useCallback((id: string, e: React.PointerEvent) => {
     e.preventDefault()
@@ -159,7 +159,7 @@ export function EditorDock({ items, layout, onLayoutChange, children }: EditorDo
     const handleUp = (e: PointerEvent) => {
       if (!drag) return
       if (drag.active) {
-        const target = getDropTarget(e.clientX, e.clientY)
+        const target = getDropTargetRef.current(e.clientX, e.clientY, drag.id)
         if (target) moveToSideRef.current(drag.id, target)
       } else {
         handleToggleRef.current(drag.id)
@@ -173,11 +173,11 @@ export function EditorDock({ items, layout, onLayoutChange, children }: EditorDo
       document.removeEventListener('pointermove', handleMove)
       document.removeEventListener('pointerup', handleUp)
     }
-  }, [drag, getDropTarget])
+  }, [drag])
 
   // ── Derived ──
 
-  const dropTarget = drag?.active ? getDropTarget(drag.x, drag.y) : null
+  const dropTarget = drag?.active ? getDropTarget(drag.x, drag.y, drag.id) : null
   const activeLeft = openSide === 'left' ? getActiveItem('left') : undefined
   const activeRight = openSide === 'right' ? getActiveItem('right') : undefined
 
@@ -186,8 +186,9 @@ export function EditorDock({ items, layout, onLayoutChange, children }: EditorDo
   const displayRight = drag?.active ? rightItems.filter(i => i.id !== drag.id) : rightItems
 
   // Show docker bars: always if has buttons; during drag also show as drop target if can accept
-  const showLeftDocker = displayLeft.length > 0 || (drag?.active && canDropOn('left'))
-  const showRightDocker = displayRight.length > 0 || (drag?.active && canDropOn('right'))
+  const sourceSide = drag ? (leftIds.includes(drag.id) ? 'left' : 'right') : null
+  const showLeftDocker = displayLeft.length > 0 || (drag?.active && sourceSide === 'right' && leftIds.length < MAX_PER_SIDE)
+  const showRightDocker = displayRight.length > 0 || (drag?.active && sourceSide === 'left' && rightIds.length < MAX_PER_SIDE)
 
   return (
     <div ref={containerRef} className="flex-1 min-h-0 flex overflow-hidden relative">
@@ -290,36 +291,21 @@ function DockPanel({ side, tabs, activeId, onTabChange, onClose, width, onWidthC
 }) {
   const panelRef = useRef<HTMLDivElement>(null)
 
-  const handleResizeStart = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault()
-      const startX = e.clientX
-      const startWidth = width
-
-      document.body.style.cursor = 'col-resize'
-      document.body.style.userSelect = 'none'
-
-      const handleMove = (ev: MouseEvent) => {
-        const delta = ev.clientX - startX
-        const newWidth = side === 'left'
-          ? Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, startWidth + delta))
-          : Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, startWidth - delta))
-        if (panelRef.current) panelRef.current.style.width = `${newWidth}px`
-      }
-
-      const handleUp = () => {
-        document.removeEventListener('mousemove', handleMove)
-        document.removeEventListener('mouseup', handleUp)
-        document.body.style.cursor = ''
-        document.body.style.userSelect = ''
-        onWidthChange(panelRef.current?.offsetWidth ?? startWidth)
-      }
-
-      document.addEventListener('mousemove', handleMove)
-      document.addEventListener('mouseup', handleUp)
+  const handleResizeStart = useResize({
+    direction: 'horizontal',
+    getInitial: (e) => e.clientX,
+    getSize: () => width,
+    compute: (startWidth, dx) => {
+      const newWidth = side === 'left' ? startWidth + dx : startWidth - dx
+      return Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, newWidth))
     },
-    [side, width, onWidthChange],
-  )
+    onMove: useCallback((newWidth: number) => {
+      if (panelRef.current) panelRef.current.style.width = `${newWidth}px`
+    }, []),
+    onEnd: useCallback(() => {
+      onWidthChange(panelRef.current?.offsetWidth ?? width)
+    }, [onWidthChange, width]),
+  })
 
   const showTabs = tabs.length > 1
 
