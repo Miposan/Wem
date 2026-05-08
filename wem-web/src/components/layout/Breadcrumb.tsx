@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, type ReactNode } from 'react'
 import { getBreadcrumb } from '@/api/client'
 import type { BreadcrumbItem } from '@/types/api'
 
@@ -7,9 +7,11 @@ interface BreadcrumbProps {
   onNavigate: (id: string, title: string, icon: string) => void
   /** 当前文档的最新标题，用于覆盖面包屑最后一项 */
   currentTitle?: string
+  /** 右侧操作区（更多按钮等） */
+  actions?: ReactNode
 }
 
-export function Breadcrumb({ documentId, onNavigate, currentTitle }: BreadcrumbProps) {
+export function Breadcrumb({ documentId, onNavigate, currentTitle, actions }: BreadcrumbProps) {
   const [items, setItems] = useState<BreadcrumbItem[]>([])
 
   useEffect(() => {
@@ -66,6 +68,7 @@ export function Breadcrumb({ documentId, onNavigate, currentTitle }: BreadcrumbP
           )
         })}
       </div>
+      {actions}
     </div>
   )
 }

@@ -3,15 +3,17 @@ import { getDocument, updateBlock } from '@/api/client'
 import type { BlockNode } from '@/types/api'
 import { WemEditor } from '@/components/editor'
 import { EmojiPicker } from '@/components/editor/components/EmojiPicker'
+import { EditorTocContent } from '@/components/editor/components/EditorToc'
+import { EditorDock, type DockItemDef, type DockLayout } from '@/components/editor/dock/EditorDock'
 import { Breadcrumb, extractTocItems, type TocItem } from '@/components/layout'
 import { useTabStore } from '@/stores/tabStore'
 import { useSettings } from '@/stores/settingsStore'
-import { ListOrdered, WrapText } from 'lucide-react'
+import { Menu } from '@base-ui/react/menu'
+import { ListOrdered, WrapText, MoreHorizontal, List } from 'lucide-react'
 import '@/components/editor/editor.css'
 
 interface Props {
   documentId: string | null
-  onTocItemsChange?: (items: TocItem[]) => void
   onNavigate?: (id: string, title: string, icon: string) => void
 }
 
@@ -21,12 +23,35 @@ type DocData =
   | { status: 'loaded'; docId: string; title: string; icon: string | undefined; tree: BlockNode[] }
   | { status: 'error'; docId: string; error: unknown }
 
-export default function EditorPage({ documentId, onTocItemsChange, onNavigate }: Props) {
+// ─── Dock 持久化 ───
+
+const DOCK_LAYOUT_KEY = 'wem-dock-layout'
+
+function loadDockLayout(): DockLayout {
+  try {
+    const saved = localStorage.getItem(DOCK_LAYOUT_KEY)
+    if (saved) return JSON.parse(saved)
+  } catch { /* ignore */ }
+  return { left: [], right: ['toc'] }
+}
+
+// ─── Component ───
+
+export default function EditorPage({ documentId, onNavigate }: Props) {
   const [doc, setDoc] = useState<DocData>({ status: 'idle' })
   const { settings, updateEditor } = useSettings()
   const { headingNumbering, codeBlockWrap } = settings.editor
   const { updateTab } = useTabStore()
   const tocTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const [tocItems, setTocItems] = useState<TocItem[]>([])
+  const [activeHeadingId, setActiveHeadingId] = useState<string | undefined>()
+  const [dockLayout, setDockLayout] = useState<DockLayout>(loadDockLayout)
+
+  // 持久化 dock 布局
+  useEffect(() => {
+    localStorage.setItem(DOCK_LAYOUT_KEY, JSON.stringify(dockLayout))
+  }, [dockLayout])
 
   const handleTitleBlur = useCallback(
     (e: React.FocusEvent<HTMLHeadingElement>) => {
@@ -64,9 +89,39 @@ export default function EditorPage({ documentId, onTocItemsChange, onNavigate }:
   const handleTreeChange = useCallback((tree: BlockNode[]) => {
     if (tocTimerRef.current) clearTimeout(tocTimerRef.current)
     tocTimerRef.current = setTimeout(() => {
-      onTocItemsChange?.(extractTocItems(tree))
+      setTocItems(extractTocItems(tree))
     }, 200)
-  }, [onTocItemsChange])
+  }, [])
+
+  // 滚动时追踪当前可见标题
+  useEffect(() => {
+    if (tocItems.length === 0) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.5) {
+            const id = (entry.target as HTMLElement).dataset.blockId
+            if (id) setActiveHeadingId(id)
+          }
+        }
+      },
+      { rootMargin: '-10% 0px -80% 0px', threshold: 0.5 },
+    )
+    const raf = requestAnimationFrame(() => {
+      document.querySelectorAll('[data-block-type="heading"]').forEach((el) => {
+        observer.observe(el)
+      })
+    })
+    return () => {
+      cancelAnimationFrame(raf)
+      observer.disconnect()
+    }
+  }, [tocItems])
+
+  const handleTocHeadingClick = useCallback((blockId: string) => {
+    const el = document.querySelector(`[data-block-id="${blockId}"]`)
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [])
 
   // 清理 TOC 定时器
   useEffect(() => {
@@ -86,7 +141,7 @@ export default function EditorPage({ documentId, onTocItemsChange, onNavigate }:
         const title = res.document.content || ''
         const icon = res.document.properties?.icon as string | undefined
         setDoc({ status: 'loaded', docId: documentId, title, icon, tree: blocks })
-        onTocItemsChange?.(extractTocItems(blocks))
+        setTocItems(extractTocItems(blocks))
       })
       .catch((err) => {
         if (!cancelled) setDoc({ status: 'error', docId: documentId, error: err })
@@ -94,6 +149,22 @@ export default function EditorPage({ documentId, onTocItemsChange, onNavigate }:
     return () => { cancelled = true }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [documentId])
+
+  // Dock items
+  const dockItems: DockItemDef[] = [
+    {
+      id: 'toc',
+      icon: List,
+      title: '大纲',
+      renderContent: () => (
+        <EditorTocContent
+          items={tocItems}
+          activeHeadingId={activeHeadingId}
+          onHeadingClick={handleTocHeadingClick}
+        />
+      ),
+    },
+  ]
 
   if (!documentId) {
     return (
@@ -127,82 +198,93 @@ export default function EditorPage({ documentId, onTocItemsChange, onNavigate }:
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-background rounded-tl-md shadow-[inset_1px_1px_3px_rgba(0,0,0,0.03)]">
       {onNavigate && documentId && (
-        <Breadcrumb documentId={documentId} onNavigate={onNavigate} currentTitle={title} />
+        <Breadcrumb
+          documentId={documentId}
+          onNavigate={onNavigate}
+          currentTitle={title}
+          actions={
+            <Menu.Root>
+              <Menu.Trigger className="wem-breadcrumb-action-btn" title="文档设置">
+                <MoreHorizontal className="h-4 w-4" />
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Positioner className="z-50" align="end" sideOffset={4}>
+                  <Menu.Popup className="wem-doc-menu">
+                    <Menu.CheckboxItem
+                      className="wem-doc-menu-item"
+                      checked={headingNumbering}
+                      onCheckedChange={(v: boolean) => updateEditor('headingNumbering', v)}
+                    >
+                      <ListOrdered className="h-4 w-4" />
+                      标题编号
+                    </Menu.CheckboxItem>
+                    <Menu.CheckboxItem
+                      className="wem-doc-menu-item"
+                      checked={codeBlockWrap}
+                      onCheckedChange={(v: boolean) => updateEditor('codeBlockWrap', v)}
+                    >
+                      <WrapText className="h-4 w-4" />
+                      代码块换行
+                    </Menu.CheckboxItem>
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.Root>
+          }
+        />
       )}
 
-      <div className="flex items-center justify-end px-4 h-8 shrink-0 border-b border-border/30 gap-1">
-        <button
-          type="button"
-          className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs transition-colors cursor-pointer ${
-            headingNumbering
-              ? 'bg-accent/60 text-foreground'
-              : 'text-muted-foreground hover:text-foreground hover:bg-accent/30'
-          }`}
-          onClick={() => updateEditor('headingNumbering', !headingNumbering)}
-          title="标题编号"
-        >
-          <ListOrdered className="h-3.5 w-3.5" />
-          <span>编号</span>
-        </button>
-        <button
-          type="button"
-          className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs transition-colors cursor-pointer ${
-            codeBlockWrap
-              ? 'bg-accent/60 text-foreground'
-              : 'text-muted-foreground hover:text-foreground hover:bg-accent/30'
-          }`}
-          onClick={() => updateEditor('codeBlockWrap', !codeBlockWrap)}
-          title="代码块自动换行"
-        >
-          <WrapText className="h-3.5 w-3.5" />
-          <span>换行</span>
-        </button>
-      </div>
+      <EditorDock
+        key={documentId}
+        items={dockItems}
+        layout={dockLayout}
+        onLayoutChange={setDockLayout}
+      >
+        <main className="flex-1 overflow-y-auto min-w-0">
+          <div className="max-w-3xl mx-auto px-8 py-12">
+            <div className="mb-4 relative">
+              <EmojiPicker value={icon} onChange={handleIconChange}>
+                {({ onClick, ref }) => (
+                  <div
+                    ref={ref}
+                    onClick={onClick}
+                    className="w-16 h-16 flex items-center justify-center text-4xl rounded-lg hover:bg-accent/50 transition-colors cursor-pointer"
+                    title="点击更换图标"
+                  >
+                    {icon || '📄'}
+                  </div>
+                )}
+              </EmojiPicker>
+            </div>
 
-      <main className="flex-1 overflow-y-auto">
-        <div className="max-w-3xl mx-auto px-8 py-12">
-          <div className="mb-4 relative">
-            <EmojiPicker value={icon} onChange={handleIconChange}>
-              {({ onClick, ref }) => (
-                <div
-                  ref={ref}
-                  onClick={onClick}
-                  className="w-16 h-16 flex items-center justify-center text-4xl rounded-lg hover:bg-accent/50 transition-colors cursor-pointer"
-                  title="点击更换图标"
-                >
-                  {icon || '📄'}
-                </div>
-              )}
-            </EmojiPicker>
+            <h1
+              className="text-3xl font-bold mb-8 outline-none"
+              contentEditable
+              suppressContentEditableWarning
+              onBlur={handleTitleBlur}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  const editor = (e.currentTarget as HTMLElement).closest('.flex-1.flex.flex-col')
+                  const firstBlock = editor?.querySelector('[data-block-id] [contenteditable]') as HTMLElement | null
+                  firstBlock?.focus()
+                }
+              }}
+            >
+              {title}
+            </h1>
+
+            <WemEditor
+              blocks={tree}
+              documentId={documentId!}
+              placeholder="输入内容，或输入 / 插入块…"
+              onTreeChange={handleTreeChange}
+              headingNumbering={headingNumbering}
+              codeBlockWrap={codeBlockWrap}
+            />
           </div>
-
-          <h1
-            className="text-3xl font-bold mb-8 outline-none"
-            contentEditable
-            suppressContentEditableWarning
-            onBlur={handleTitleBlur}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                const editor = (e.currentTarget as HTMLElement).closest('.flex-1.flex.flex-col')
-                const firstBlock = editor?.querySelector('[data-block-id] [contenteditable]') as HTMLElement | null
-                firstBlock?.focus()
-              }
-            }}
-          >
-            {title}
-          </h1>
-
-          <WemEditor
-            blocks={tree}
-            documentId={documentId!}
-            placeholder="输入内容，或输入 / 插入块…"
-            onTreeChange={handleTreeChange}
-            headingNumbering={headingNumbering}
-            codeBlockWrap={codeBlockWrap}
-          />
-        </div>
-      </main>
+        </main>
+      </EditorDock>
     </div>
   )
 }

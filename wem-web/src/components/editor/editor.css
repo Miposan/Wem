@@ -22,6 +22,8 @@
 .wem-breadcrumb-inner {
   display: flex;
   align-items: center;
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
 }
@@ -48,6 +50,71 @@
   opacity: 1;
   color: var(--foreground);
   cursor: default;
+}
+
+.wem-breadcrumb-action-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  border: none;
+  background: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  flex-shrink: 0;
+}
+
+.wem-breadcrumb-action-btn:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+/* ─── Doc Settings Menu ─── */
+
+.wem-doc-menu {
+  min-width: 170px;
+  background: var(--popover);
+  border: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08), 0 1px 4px rgba(0, 0, 0, 0.04);
+  padding: 4px;
+  animation: wem-slash-appear 0.12s ease-out;
+  outline: none;
+  transform-origin: var(--transform-origin);
+}
+
+.wem-doc-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 13px;
+  cursor: default;
+  text-align: left;
+  transition: background-color 0.08s ease;
+  outline: none;
+  user-select: none;
+}
+
+.wem-doc-menu-item:hover,
+.wem-doc-menu-item[data-highlighted] {
+  background: var(--accent);
+}
+
+.wem-doc-menu-item[data-checked] {
+  color: hsl(var(--primary));
+}
+
+.wem-doc-menu-item[data-checked] svg {
+  color: hsl(var(--primary));
 }
 
 .wem-breadcrumb-current:hover {
@@ -1518,4 +1585,222 @@
   opacity: 0.5;
   pointer-events: none;
   z-index: 20;
+}
+
+/* ─── Editor Dock — floating toggle + side panel ─── */
+
+/* Docker bar — horizontal bar at top-left / top-right corner */
+.wem-dock-bar {
+  position: absolute;
+  top: 8px;
+  display: flex;
+  flex-direction: row;
+  gap: 2px;
+  z-index: 10;
+  padding: 4px;
+  border-radius: 8px;
+  min-width: 28px;
+  min-height: 28px;
+  background: color-mix(in oklab, var(--background) 70%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid color-mix(in oklab, var(--border) 40%, transparent);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+.wem-dock-bar-left { left: 8px; }
+.wem-dock-bar-right { right: 8px; }
+
+.wem-dock-bar.drop-target {
+  border-color: hsl(var(--primary) / 0.5);
+  background: color-mix(in oklab, var(--background) 85%, transparent);
+  box-shadow: 0 0 16px color-mix(in oklab, hsl(var(--primary)) 15%, transparent);
+}
+
+.wem-dock-toggle {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  opacity: 0.6;
+}
+
+.wem-dock-toggle:hover {
+  opacity: 1;
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+/* Ghost icon during drag */
+.wem-dock-ghost {
+  position: fixed;
+  pointer-events: none;
+  z-index: 10000;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent);
+  color: var(--foreground);
+  opacity: 0.9;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}
+
+/* Panel */
+.wem-dock-panel {
+  display: flex;
+  flex-direction: column;
+  background: var(--background);
+  position: relative;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.wem-dock-panel-left {
+  border-right: 1px solid var(--border);
+}
+
+.wem-dock-panel-right {
+  border-left: 1px solid var(--border);
+}
+
+.wem-dock-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  cursor: col-resize;
+  z-index: 10;
+  transition: background 0.15s;
+}
+
+.wem-dock-panel-left .wem-dock-resize-handle {
+  right: 0;
+}
+
+.wem-dock-panel-right .wem-dock-resize-handle {
+  left: 0;
+}
+
+.wem-dock-resize-handle:hover {
+  background: hsl(var(--primary) / 0.4);
+}
+
+.wem-dock-panel-header {
+  display: flex;
+  align-items: center;
+  padding: 4px 8px 4px 4px;
+  gap: 2px;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 50%, transparent);
+  flex-shrink: 0;
+  user-select: none;
+  min-height: 32px;
+}
+
+.wem-dock-panel-tabs {
+  display: flex;
+  gap: 2px;
+  flex: 1;
+}
+
+.wem-dock-tab {
+  width: 26px;
+  height: 24px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.wem-dock-tab:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.wem-dock-tab.active {
+  color: var(--foreground);
+  background: var(--accent);
+}
+
+.wem-dock-panel-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding-left: 6px;
+}
+
+.wem-dock-panel-close {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  flex-shrink: 0;
+}
+
+.wem-dock-panel-close:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.wem-dock-panel-content {
+  flex: 1;
+  overflow-y: auto;
+}
+
+/* TOC items (used inside dock panel) */
+.wem-toc-panel-nav {
+  padding: 4px 0 12px;
+}
+
+.wem-toc-panel-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 3px 12px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted-foreground);
+  background: none;
+  border: none;
+  border-left: 2px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: all 0.15s ease;
+  box-sizing: border-box;
+}
+
+.wem-toc-panel-item:hover {
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--accent) 25%, transparent);
+}
+
+.wem-toc-panel-item.active {
+  color: var(--foreground);
+  font-weight: 500;
+  border-left-color: var(--wem-editor-accent);
+  background: color-mix(in oklab, var(--accent) 35%, transparent);
 }

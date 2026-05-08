@@ -28,7 +28,7 @@ export interface SidebarState {
 
 // ─── 持久化 schema ───
 
-const CURRENT_LAYOUT_VERSION = 4
+const CURRENT_LAYOUT_VERSION = 5
 
 interface PersistedLayoutState {
   version: number

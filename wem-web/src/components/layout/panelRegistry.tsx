@@ -5,26 +5,21 @@
  */
 
 import type { ComponentType } from 'react'
-import { Files, Search, Tags, List, Link2, Bot } from 'lucide-react'
-import type { TocItem } from './TocPanel'
+import { Files, Search, Tags, Link2, Bot } from 'lucide-react'
 import { Sidebar } from './Sidebar'
-import { TocPanel } from './TocPanel'
 import { CopilotPanel } from './CopilotPanel'
 import { SearchPanel } from './SearchPanel'
 import { TagsPanel } from './TagsPanel'
 
 // ─── 面板类型联合 ───
 
-export type PanelType = 'file-tree' | 'search' | 'tags' | 'toc' | 'backlinks' | 'copilot'
+export type PanelType = 'file-tree' | 'search' | 'tags' | 'backlinks' | 'copilot'
 
 // ─── 面板注册类型 ───
 
 export interface PanelContentProps {
-  tocItems: TocItem[]
-  activeHeadingId?: string
   activeDocId: string | null
   setActiveDocId: (id: string | null) => void
-  onTocHeadingClick: (blockId: string) => void
 }
 
 export interface PanelDefinition {
@@ -49,10 +44,6 @@ function TagsContent(props: PanelContentProps) {
   return <TagsPanel activeDocId={props.activeDocId} setActiveDocId={props.setActiveDocId} />
 }
 
-function TocContent(props: PanelContentProps) {
-  return <TocPanel items={props.tocItems} activeHeadingId={props.activeHeadingId} onHeadingClick={props.onTocHeadingClick} />
-}
-
 function BacklinksContent(_props: PanelContentProps) {
   return (
     <div className="p-4 text-sm text-muted-foreground">
@@ -72,7 +63,6 @@ const registryMap = {
   'file-tree': { type: 'file-tree' as const, title: '文件', icon: Files, render: FileTreeContent, defaultSlot: 'left' as const },
   'search':    { type: 'search' as const,    title: '搜索', icon: Search, render: SearchContent,    defaultSlot: 'left' as const },
   'tags':      { type: 'tags' as const,      title: '标签', icon: Tags,   render: TagsContent,      defaultSlot: 'left' as const },
-  'toc':       { type: 'toc' as const,       title: '大纲', icon: List,   render: TocContent,       defaultSlot: 'right' as const },
   'backlinks': { type: 'backlinks' as const, title: '反链', icon: Link2,  render: BacklinksContent, defaultSlot: 'right' as const },
   'copilot':   { type: 'copilot' as const,   title: 'Copilot', icon: Bot, render: CopilotContent, defaultSlot: 'right' as const },
 } satisfies Record<PanelType, PanelDefinition>
