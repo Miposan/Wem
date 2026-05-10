@@ -94,7 +94,6 @@ pub struct App {
     pub running: bool,
     pub pending_message: Option<String>,
     pub pet: PetState,
-    pub todo_store: crate::agent::tools::todo_ops::TodoStore,
 }
 
 impl App {
@@ -108,9 +107,6 @@ impl App {
         let mut config = SessionConfig::default();
         config.model = model.clone();
         let session_id = runtime.create_session(config);
-
-        let todo_store = runtime.todo_store();
-        runtime.load_todos(&session_id);
 
         Self {
             model,
@@ -132,7 +128,6 @@ impl App {
             running: true,
             pending_message: None,
             pet: PetState::new(),
-            todo_store,
         }
     }
 

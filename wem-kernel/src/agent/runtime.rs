@@ -203,21 +203,6 @@ impl AgentRuntime {
         self.db.as_ref()
     }
 
-    pub fn todo_store(&self) -> crate::agent::tools::todo_ops::TodoStore {
-        self.tools.todo_store()
-    }
-
-    pub fn load_todos(&self, session_id: &str) {
-        if let Some(db) = &self.db {
-            let items = crate::agent::tools::todo_ops::load_from_db(db, session_id);
-            let store = self.tools.todo_store();
-            let mut s = store.lock().unwrap();
-            if !items.is_empty() {
-                s.insert(session_id.to_string(), items);
-            }
-        }
-    }
-
     // ─── 内部方法 ────────────────────────────────────────────────
 
     /// 构造 AgentLoop 并在 tokio task 中启动。
