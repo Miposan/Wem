@@ -8,11 +8,6 @@
 //! 2. **摘要**：如果截断后仍超限（85% 阈值），用 LLM 对早期对话生成摘要，
 //!    保留最近 4 条消息不压缩（确保当前任务的上下文完整）。
 //!
-//! ## 未来优化方向（参考设计文档 6.8 节）
-//!
-//! - 四模式压缩（Microcompact time-based / cache-editing / Session Memory / Full）
-//! - 抖动检测 + 熔断
-//! - Post-compaction 恢复（文件、skill、plan）
 
 use crate::agent::provider::{ContentBlock, Message, Provider};
 

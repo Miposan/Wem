@@ -5,7 +5,7 @@
  * debounce 同步到后端 Agent session。
  */
 
-import { useState, useRef, useEffect, useMemo, useCallback } from 'react'
+import { useState, useRef, useEffect, useMemo } from 'react'
 import type { UserContextPayload } from '@/api/agent'
 
 export function useUserContext(

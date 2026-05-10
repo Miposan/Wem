@@ -9,6 +9,15 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      '@wem/types': path.resolve(__dirname, '../wem-shared/api'),
+    },
+  },
+  server: {
+    proxy: {
+      '/api': {
+        target: 'http://localhost:6809',
+        changeOrigin: true,
+      },
     },
   },
   build: {

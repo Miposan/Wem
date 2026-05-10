@@ -30,10 +30,6 @@ export { ApiError } from './base'
 
 // ---- Helpers ----
 
-function get<T>(url: string, params?: Record<string, unknown>) {
-  return api.get<T>(url, { params }).then((r) => r.data as T)
-}
-
 function post<T>(url: string, data?: unknown) {
   return api.post<T>(url, data).then((r) => r.data as T)
 }

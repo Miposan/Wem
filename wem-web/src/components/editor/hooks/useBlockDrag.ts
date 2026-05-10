@@ -7,7 +7,7 @@
  */
 
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { BlockNode } from "../core/types/api";
+import type { BlockNode } from "@/types/api";
 import type {
   BlockAction,
   DragHandlers,

@@ -49,14 +49,14 @@ function BlockContentRouter({ block, ...props }: ContentRouterProps) {
     case 'table':
       return <TableBlock block={block} readonly={props.readonly} onContentChange={props.onContentChange} onAction={props.onAction} />
     case 'image':
-      return <ImageBlock block={block} readonly={props.readonly} onContentChange={props.onContentChange} onAction={props.onAction} />
+      return <ImageBlock block={block} readonly={props.readonly} onContentChange={props.onContentChange} />
     case 'video':
-      return <VideoBlock block={block} readonly={props.readonly} />
+      return <VideoBlock block={block} />
     case 'iframe':
     case 'embed':
-      return <EmbedBlock block={block} readonly={props.readonly} />
+      return <EmbedBlock block={block} />
     case 'audio':
-      return <AudioBlock block={block} readonly={props.readonly} />
+      return <AudioBlock block={block} />
     case 'callout':
       return <CalloutBlock block={block} {...props} />
     case 'widget':

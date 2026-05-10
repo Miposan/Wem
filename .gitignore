@@ -3,4 +3,24 @@
 .claude
 wem-kernel/wem.toml
 CLAUDE.md
-/Note
+Note
+node_modules
+
+# Dependencies
+**/node_modules/
+
+# Build output
+**/dist/
+
+# Expo
+wem-mobile/.expo/
+wem-mobile/*.jks
+wem-mobile/*.keystore
+
+# IDE
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db

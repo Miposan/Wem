@@ -75,8 +75,12 @@ uuid = { version = "1", features = ["v4"] }
 # MCP 协议客户端（Model Context Protocol）
 rmcp = { version = "0.8", features = ["client", "transport-child-process"] }
 
-# ─── CLI TUI ──────────────────────────────────────────
+# ─── CLI ──────────────────────────────────────────────
 
+# 命令行参数解析
+clap = { version = "4", features = ["derive"] }
+
+# CLI TUI
 ratatui = "0.30"
 crossterm = "0.29"
 pulldown-cmark = "0.11"

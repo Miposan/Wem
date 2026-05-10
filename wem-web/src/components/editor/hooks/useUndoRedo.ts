@@ -31,6 +31,7 @@ export function useUndoRedo({
   addPendingOperationId,
 }: UseUndoRedoOptions) {
   const applyUndoResult = useCallback((result: UndoResult) => {
+    if (!result) return
     if (result.type === 'content') {
       cancelPendingSave(result.blockId)
       setTreeSync((prev) => updateBlockInTree(prev, result.blockId, { content: result.content }))
