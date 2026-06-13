@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, Mutex};
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::permission::{ApprovalDecision, DecisionReason, PermissionEngine, RuleUpdate};
 use crate::agent::provider::Message;
 use crate::repo::Db;
 
@@ -113,6 +114,18 @@ impl Default for SessionConfig {
     }
 }
 
+// ─── 会话摘要（列表 / 恢复用） ─────────────────────────────────
+
+/// 历史会话摘要 — 供 CLI `/resume`、Web 会话列表展示。
+/// 标题从首条用户消息派生（无独立 title 列，单一信息源）。
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionSummary {
+    pub id: String,
+    pub title: String,
+    pub updated_at: String,
+    pub message_count: u64,
+}
+
 // ─── SSE 事件 ──────────────────────────────────────────────────
 
 /// 通过 broadcast channel 发出的事件，供 SSE 推送和前端消费。
@@ -123,7 +136,13 @@ pub enum AgentEvent {
     TextDelta { text: String },                                       // LLM 输出的文本增量
     ToolCallBegin { id: String, name: String, args: serde_json::Value }, // 工具调用开始
     ToolCallEnd { id: String, result_summary: String },               // 工具调用结束（含结果摘要）
-    PermissionRequired { tool_name: String, args: serde_json::Value }, // 需要用户审批
+    PermissionRequired {
+        tool_name: String,
+        args: serde_json::Value,
+        message: String,                   // 人可读说明（引擎生成，消费者直接展示）
+        reason: DecisionReason,            // 结构化原因（UI 可据此着色/分支）
+        suggestions: Vec<RuleUpdate>,      // 建议的快捷选项
+    }, // 需要用户审批
     StepProgress { step: u32, max_steps: u32 },                       // 循环进度
     PhaseChanged { phase: Phase },                                    // 阶段变化
     Done,                                                             // 对话完成
@@ -156,7 +175,7 @@ pub struct BlockPreview {
 pub struct PendingApproval {
     pub tool_name: String,                          // 待审批的工具名
     pub args: serde_json::Value,                    // 工具参数
-    pub tx: tokio::sync::oneshot::Sender<bool>,     // true=批准, false=拒绝
+    pub tx: tokio::sync::oneshot::Sender<ApprovalDecision>, // 用户审批决定（四态）
 }
 
 // ─── 会话 ──────────────────────────────────────────────────────
@@ -167,6 +186,7 @@ pub struct Session {
     pub state: SessionState,                        // 当前状态
     pub messages: Vec<Message>,                     // 对话历史
     pub config: SessionConfig,                      // 会话配置
+    pub permission: Arc<Mutex<PermissionEngine>>,   // 权限引擎（模式 + 规则，session 级跨 chat 持久）
     pub pending_approval: Option<PendingApproval>,  // 当前等待审批的工具调用
     pub user_context: UserContext,                  // 前端传递的用户上下文
     active_request_id: Option<String>,              // 当前活跃请求的 ID（用于幂等）
@@ -181,11 +201,14 @@ impl Session {
     }
 
     pub fn with_id(id: String, config: SessionConfig) -> Self {
+        // 权限引擎 session 级唯一：从 working_dir 加载 Global+Project 配置，模式/Session 规则跨 chat 持久
+        let permission = Arc::new(Mutex::new(PermissionEngine::new(&config.working_dir)));
         Self {
             id,
             state: SessionState::Idle,
             messages: Vec::new(),
             config,
+            permission,
             pending_approval: None,
             user_context: UserContext::default(),
             active_request_id: None,

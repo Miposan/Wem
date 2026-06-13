@@ -1,9 +1,18 @@
 //! ShellOps — Shell 命令执行工具
+//!
+//! override `target_command`（供权限引擎做命令规则匹配）。
+//! `is_write` 不 override（默认 false：acceptEdits 不自动批准 Bash，Bash 始终单独判定）。
+//! `check_permissions`（命令分类 / 注入检测）为 P1 实现，当前 passthrough。
 
 use async_trait::async_trait;
 use serde::Deserialize;
 
 use super::{Tool, ToolContext, ToolResult};
+
+/// 从 args 提取 command 字段
+fn extract_command(args: &serde_json::Value) -> Option<String> {
+    args.get("command").and_then(|v| v.as_str()).map(String::from)
+}
 
 pub struct ShellExec;
 
@@ -36,6 +45,10 @@ impl Tool for ShellExec {
          - Default timeout is 30 seconds; use `timeout_secs` for long-running commands.\n\
          - Avoid interactive commands (they will hang until timeout).\n\
          - Use with caution — destructive commands (rm -rf, force push) should be confirmed."
+    }
+
+    fn target_command(&self, args: &serde_json::Value) -> Option<String> {
+        extract_command(args)
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {

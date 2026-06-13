@@ -2,13 +2,16 @@
 //!
 //! 使用标准 session 模式，workspace 记忆通过 prompt 自动注入。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::broadcast;
 
+use crate::agent::permission::{ApprovalDecision, Behavior, PermissionMode, RuleUpdate, RuleValue};
+use crate::agent::provider::{ContentBlock, Message, Role};
 use crate::agent::runtime::AgentRuntime;
-use crate::agent::session::{AgentEvent, Phase, SessionConfig};
+use crate::agent::session::{AgentEvent, Phase, SessionConfig, SessionSummary};
 use crate::cli::ui::pet::PetState;
 use crate::cli::ui::pet::sprite::CatColorMap;
 
@@ -41,6 +44,7 @@ pub enum AppPhase {
     Streaming,
     ExecutingTools,
     WaitingPermission,
+    PickingSession,   // /resume 会话选择浮层
 }
 
 impl AppPhase {
@@ -51,7 +55,31 @@ impl AppPhase {
             Self::Streaming => "Responding",
             Self::ExecutingTools => "Running tools",
             Self::WaitingPermission => "Awaiting approval",
+            Self::PickingSession => "Picking session",
         }
+    }
+}
+
+// ─── 待审批上下文 ──────────────────────────────────────────────
+
+/// 待审批的权限请求上下文（供 CLI 渲染 y/a/n 提示）
+#[derive(Debug, Clone)]
+pub struct PendingPermissionCtx {
+    pub message: String,
+    pub suggestions: Vec<RuleUpdate>,
+}
+
+impl PendingPermissionCtx {
+    /// 提取"始终允许"的建议规则（首个 add_rules + allow）
+    pub fn allow_rule(&self) -> Option<RuleValue> {
+        for s in &self.suggestions {
+            if let RuleUpdate::AddRules { behavior, rules, .. } = s {
+                if *behavior == Behavior::Allow && !rules.is_empty() {
+                    return Some(rules[0].clone());
+                }
+            }
+        }
+        None
     }
 }
 
@@ -61,6 +89,15 @@ const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦
 
 pub fn spinner_char(frame: u32) -> &'static str {
     SPINNER_FRAMES[frame as usize % SPINNER_FRAMES.len()]
+}
+
+/// 权限模式可读标签（切换时落入聊天日志，告知用户当前模式语义）
+pub fn mode_label(m: PermissionMode) -> &'static str {
+    match m {
+        PermissionMode::Default => "权限模式 → default（每个写操作/Bash 都确认）",
+        PermissionMode::AcceptEdits => "权限模式 → accept-edits（⏵⏵ 工作区内编辑自动批准，Bash 仍确认）",
+        PermissionMode::Bypass => "权限模式 → bypass（⏵⏵⏵ 跳过所有确认，deny/危险路径仍拦）",
+    }
 }
 
 // ─── App ───────────────────────────────────────────────────
@@ -93,11 +130,21 @@ pub struct App {
 
     pub running: bool,
     pub pending_message: Option<String>,
+    pub pending_approval: Option<ApprovalDecision>,
+    pub pending_permission_ctx: Option<PendingPermissionCtx>,
+    pub permission_mode: PermissionMode,
+    pub pending_mode_change: Option<PermissionMode>,
+
+    // /resume 会话选择
+    pub resume_items: Vec<SessionSummary>,
+    pub resume_selected: usize,
+    pub pending_resume: Option<String>,
+
     pub pet: PetState,
 }
 
 impl App {
-    pub fn new(runtime: Arc<AgentRuntime>, model: String) -> Self {
+    pub async fn new(runtime: Arc<AgentRuntime>, model: String) -> Self {
         // 初始化 workspace
         if let Some(db) = runtime.db() {
             let _ = crate::block_system::service::wem::ensure_workspace(db);
@@ -107,6 +154,9 @@ impl App {
         let mut config = SessionConfig::default();
         config.model = model.clone();
         let session_id = runtime.create_session(config);
+
+        // 查询初始权限模式（引擎从 .wem/permissions.json 加载，可能非 default）
+        let permission_mode = runtime.permission_mode(&session_id).await.unwrap_or_default();
 
         Self {
             model,
@@ -127,6 +177,13 @@ impl App {
             agent_rx: None,
             running: true,
             pending_message: None,
+            pending_approval: None,
+            pending_permission_ctx: None,
+            permission_mode,
+            pending_mode_change: None,
+            resume_items: Vec::new(),
+            resume_selected: 0,
+            pending_resume: None,
             pet: PetState::new(),
         }
     }
@@ -140,11 +197,62 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
-        match key.code {
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.handle_ctrl_c();
-                return true;
+        // Ctrl+C 始终生效（中止当前请求 / 退出）
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.handle_ctrl_c();
+            return true;
+        }
+
+        // Shift+Tab：循环切换权限模式（default → acceptEdits → bypass → default）
+        if key.code == KeyCode::BackTab {
+            self.cycle_permission_mode();
+            return true;
+        }
+
+        // 会话选择浮层：↑↓/jk 导航、Enter 恢复、Esc 取消
+        if self.phase == AppPhase::PickingSession {
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.resume_selected = self.resume_selected.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if self.resume_selected + 1 < self.resume_items.len() {
+                        self.resume_selected += 1;
+                    }
+                }
+                KeyCode::Enter => {
+                    if let Some(item) = self.resume_items.get(self.resume_selected) {
+                        self.pending_resume = Some(item.id.clone());
+                    }
+                }
+                KeyCode::Esc => self.phase = AppPhase::Idle,
+                _ => {}
             }
+            return true;
+        }
+
+        // 审批模式：拦截 y/a/n，忽略其余按键（防止误输入污染输入缓冲）
+        if self.phase == AppPhase::WaitingPermission && self.pending_approval.is_none() {
+            match key.code {
+                KeyCode::Char('y') | KeyCode::Enter => {
+                    self.pending_approval = Some(ApprovalDecision::AllowOnce);
+                }
+                KeyCode::Char('a') => {
+                    let dec = match self.pending_permission_ctx.as_ref().and_then(|c| c.allow_rule()) {
+                        Some(rule) => ApprovalDecision::AllowAlways { rule },
+                        None => ApprovalDecision::AllowOnce,
+                    };
+                    self.pending_approval = Some(dec);
+                }
+                KeyCode::Char('n') | KeyCode::Esc => {
+                    self.pending_approval = Some(ApprovalDecision::Deny);
+                }
+                _ => {}
+            }
+            return true;
+        }
+
+        match key.code {
             KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.input.insert(self.byte_pos(self.cursor), '\n');
                 self.cursor += 1;
@@ -178,6 +286,20 @@ impl App {
         } else {
             self.running = false;
         }
+    }
+
+    /// Shift+Tab 循环切换权限模式（对标 Claude Code）。
+    /// 仅设置 pending，由 tick 循环异步执行（需调 runtime）。
+    fn cycle_permission_mode(&mut self) {
+        if self.pending_mode_change.is_some() {
+            return; // 上一轮切换尚在执行
+        }
+        let next = match self.permission_mode {
+            PermissionMode::Default => PermissionMode::AcceptEdits,
+            PermissionMode::AcceptEdits => PermissionMode::Bypass,
+            PermissionMode::Bypass => PermissionMode::Default,
+        };
+        self.pending_mode_change = Some(next);
     }
 
     fn handle_backspace(&mut self) {
@@ -257,6 +379,84 @@ impl App {
         }
     }
 
+    /// 发送用户审批决定（y/a/n 按键触发，由 tick 循环异步执行）
+    pub async fn send_pending_approval(&mut self) {
+        let Some(decision) = self.pending_approval.take() else { return };
+        let label = match &decision {
+            ApprovalDecision::AllowOnce => "✓ 已允许".to_string(),
+            ApprovalDecision::AllowAlways { .. } => "✓ 已允许（始终）".to_string(),
+            ApprovalDecision::Deny => "✗ 已拒绝".to_string(),
+            ApprovalDecision::DenyAlways { .. } => "✗ 已拒绝（始终）".to_string(),
+        };
+        self.pending_permission_ctx = None;
+        // 乐观过渡到执行态，审批后后端会发 PhaseChanged 校正
+        self.phase = AppPhase::ExecutingTools;
+        match self.runtime.resolve_permission(&self.session_id, decision).await {
+            Ok(()) => self.entries.push(ChatEntry::SystemInfo { text: label }),
+            Err(e) => self.entries.push(ChatEntry::Error {
+                text: format!("审批失败：{}", e),
+            }),
+        }
+    }
+
+    /// 应用待执行的权限模式切换（Shift+Tab 触发，tick 循环异步执行）。
+    pub async fn apply_pending_mode_change(&mut self) {
+        let Some(mode) = self.pending_mode_change.take() else { return };
+        match self.runtime.set_permission_mode(&self.session_id, mode).await {
+            Ok(()) => {
+                self.permission_mode = mode;
+                self.entries.push(ChatEntry::SystemInfo {
+                    text: mode_label(mode).to_string(),
+                });
+                self.auto_scroll = true;
+            }
+            Err(_) => {
+                self.entries.push(ChatEntry::Error {
+                    text: "切换权限模式失败".to_string(),
+                });
+            }
+        }
+    }
+
+    /// 打开会话选择浮层（/resume）。加载历史摘要，进入 PickingSession。
+    fn open_session_picker(&mut self) {
+        self.resume_items = self.runtime.list_session_summaries();
+        self.resume_selected = 0;
+        if self.resume_items.is_empty() {
+            self.entries.push(ChatEntry::SystemInfo { text: "没有可恢复的会话".into() });
+        } else {
+            self.phase = AppPhase::PickingSession;
+        }
+    }
+
+    /// 恢复指定会话（Enter 触发，tick 异步执行）：
+    /// 切换 session_id + 重建历史条目 + 同步权限模式 + 重置输入。
+    /// /new 也复用此路径（新建空会话 → 空 entries）。
+    pub async fn apply_pending_resume(&mut self) {
+        let Some(id) = self.pending_resume.take() else { return };
+        let Some(session) = self.runtime.get_session(&id) else {
+            self.entries.push(ChatEntry::Error { text: "会话不存在".into() });
+            self.phase = AppPhase::Idle;
+            return;
+        };
+        let (entries, mode) = {
+            let s = session.lock().await;
+            let mode = s.permission.lock().await.mode();
+            (rebuild_entries(&s.messages), mode)
+        };
+        self.session_id = id;
+        self.entries = entries;
+        self.permission_mode = mode;
+        self.streaming_text.clear();
+        self.agent_rx = None;
+        self.input.clear();
+        self.cursor = 0;
+        self.scroll_offset = 0;
+        self.auto_scroll = true;
+        self.phase = AppPhase::Idle;
+        self.entries.push(ChatEntry::SystemInfo { text: "✓ 会话已恢复".into() });
+    }
+
     pub fn poll_agent_events(&mut self) {
         let events: Vec<AgentEvent> = {
             let Some(rx) = &mut self.agent_rx else { return };
@@ -316,11 +516,17 @@ impl App {
                     _ => {}
                 }
             }
-            AgentEvent::PermissionRequired { tool_name, .. } => {
+            AgentEvent::PermissionRequired { message, suggestions, .. } => {
                 self.phase = AppPhase::WaitingPermission;
-                self.entries.push(ChatEntry::SystemInfo {
-                    text: format!("Permission required: {} (auto-approved)", tool_name),
+                self.pending_approval = None;
+                self.pending_permission_ctx = Some(PendingPermissionCtx {
+                    message: message.clone(),
+                    suggestions,
                 });
+                self.entries.push(ChatEntry::SystemInfo {
+                    text: format!("🔑 {}", message),
+                });
+                self.auto_scroll = true;
             }
             AgentEvent::Done => {
                 self.finalize_streaming();
@@ -353,6 +559,8 @@ impl App {
                     ("/help", "Show this help"),
                     ("/quit, /exit", "Exit the application"),
                     ("/clear", "Clear conversation history"),
+                    ("/resume", "Resume a previous session"),
+                    ("/new", "Start a new session"),
                     ("/model", "Show current model name"),
                     ("/cost", "Show token usage statistics"),
                     ("/color [name]", "Cycle/set cat color theme"),
@@ -380,6 +588,15 @@ impl App {
             "/clear" => {
                 self.entries.clear();
                 self.entries.push(ChatEntry::SystemInfo { text: "Conversation cleared.".into() });
+            }
+            "/resume" => {
+                self.open_session_picker();
+            }
+            "/new" => {
+                let mut config = SessionConfig::default();
+                config.model = self.model.clone();
+                let new_id = self.runtime.create_session(config);
+                self.pending_resume = Some(new_id);
             }
             "/model" => {
                 self.entries.push(ChatEntry::SystemInfo { text: format!("Model: {}", self.model) });
@@ -428,4 +645,82 @@ impl App {
             }
         }
     }
+}
+
+// ─── 会话恢复辅助 ──────────────────────────────────────────
+
+/// 从持久化的 Message 列表重建 ChatEntry（供 /resume 恢复历史对话显示）。
+/// ToolUse 与后续 ToolResult 按 id 配对；无配对结果的 tool 卡片保持 Running。
+fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
+    let mut entries = Vec::new();
+    // tool_use_id → entries 索引（用于后续 ToolResult 回填状态/结果）
+    let mut tool_index: HashMap<String, usize> = HashMap::new();
+    for msg in messages {
+        match msg.role {
+            Role::System => {}
+            Role::User => {
+                for block in &msg.content {
+                    match block {
+                        ContentBlock::Text { text } => {
+                            entries.push(ChatEntry::UserMessage { text: text.clone() });
+                        }
+                        ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+                            if let Some(&idx) = tool_index.get(tool_use_id) {
+                                if let ChatEntry::ToolCard { status, result, .. } = &mut entries[idx] {
+                                    *status = if *is_error { ToolCallStatus::Error } else { ToolCallStatus::Done };
+                                    *result = Some(content.clone());
+                                }
+                            }
+                        }
+                        ContentBlock::ToolUse { .. } => {}
+                    }
+                }
+            }
+            Role::Assistant => {
+                for block in &msg.content {
+                    match block {
+                        ContentBlock::Text { text } => {
+                            if !text.trim().is_empty() {
+                                entries.push(ChatEntry::AssistantText { text: text.clone() });
+                            }
+                        }
+                        ContentBlock::ToolUse { id, name, input } => {
+                            tool_index.insert(id.clone(), entries.len());
+                            entries.push(ChatEntry::ToolCard {
+                                id: id.clone(),
+                                name: name.clone(),
+                                args_summary: summarize_args(input),
+                                status: ToolCallStatus::Running,
+                                result: None,
+                            });
+                        }
+                        ContentBlock::ToolResult { .. } => {}
+                    }
+                }
+            }
+        }
+    }
+    entries
+}
+
+/// 工具参数摘要：优先取 command/path 等关键字符串字段，否则整体 JSON 截断。
+fn summarize_args(input: &serde_json::Value) -> String {
+    if let Some(obj) = input.as_object() {
+        for key in &["command", "path", "file_path", "query", "pattern", "url"] {
+            if let Some(v) = obj.get(*key).and_then(|v| v.as_str()) {
+                return truncate_display(v, 60);
+            }
+        }
+    }
+    truncate_display(&input.to_string(), 60)
+}
+
+/// 按 char 数截断显示字符串（末尾加省略号）
+fn truncate_display(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
+    t.push('…');
+    t
 }

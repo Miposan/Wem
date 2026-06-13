@@ -6,7 +6,7 @@
 use rusqlite::{params, Connection};
 
 use crate::agent::provider::Message;
-use crate::agent::session::SessionConfig;
+use crate::agent::session::{SessionConfig, SessionSummary};
 
 // ─── Session CRUD ──────────────────────────────────────────────────
 
@@ -66,6 +66,62 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<(String, SessionConfig, St
         Ok((id, config, created_at))
     })?;
     rows.collect()
+}
+
+/// 列出所有会话的摘要（id + 标题 + 时间 + 消息数），按 updated_at DESC。
+/// 标题取首条 user 消息的文本；无 user 消息则标"(空会话)"。
+pub fn list_session_summaries(conn: &Connection) -> Result<Vec<SessionSummary>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT s.id, s.updated_at,
+                (SELECT COUNT(*) FROM agent_messages m WHERE m.session_id = s.id),
+                (SELECT m.content FROM agent_messages m
+                 WHERE m.session_id = s.id AND m.role = 'user' ORDER BY m.seq LIMIT 1)
+         FROM agent_sessions s
+         ORDER BY s.updated_at DESC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let id: String = row.get(0)?;
+        let updated_at: String = row.get(1)?;
+        let msg_count: i64 = row.get(2)?;
+        let first_user_json: Option<String> = row.get(3)?;
+        let title = first_user_json
+            .as_deref()
+            .and_then(extract_first_text)
+            .unwrap_or_else(|| "(空会话)".to_string());
+        Ok(SessionSummary {
+            id,
+            title,
+            updated_at,
+            message_count: msg_count as u64,
+        })
+    })?;
+    rows.collect()
+}
+
+/// 从消息 content（Vec<ContentBlock> 的 JSON）提取首个 text block 的纯文本
+fn extract_first_text(content_json: &str) -> Option<String> {
+    let blocks: Vec<serde_json::Value> = serde_json::from_str(content_json).ok()?;
+    for block in &blocks {
+        if block.get("type").and_then(|t| t.as_str()) == Some("text") {
+            if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
+                let t = text.trim().replace('\n', " ");
+                if !t.is_empty() {
+                    return Some(truncate_chars(&t, 80));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 按 char 数截断（末尾加省略号）
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
+    t.push('…');
+    t
 }
 
 /// 更新会话的 updated_at 时间戳

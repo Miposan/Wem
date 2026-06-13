@@ -32,10 +32,51 @@ interface ToolCallEndEvent {
   result_summary: string
 }
 
+// ─── 权限系统类型（与后端 permission/model.rs 一一对应）───
+
+export type PermissionMode = 'default' | 'accept_edits' | 'bypass'
+export type Behavior = 'allow' | 'deny' | 'ask'
+export type RuleSource = 'global' | 'project' | 'session'
+
+export interface RuleValue {
+  tool_name: string
+  rule_content?: string
+}
+
+export interface PermissionRule {
+  source: RuleSource
+  behavior: Behavior
+  value: RuleValue
+}
+
+/** 决策原因 — 后端 #[serde(tag = "type", rename_all = "snake_case")] */
+export type DecisionReason =
+  | { type: 'rule'; rule: PermissionRule }
+  | { type: 'mode'; mode: PermissionMode }
+  | { type: 'working_dir'; reason: string }
+  | { type: 'safety_check'; reason: string }
+  | { type: 'default' }
+
+/** 规则更新 — 后端 #[serde(tag = "type", rename_all = "snake_case")] */
+export type RuleUpdate =
+  | { type: 'add_rules'; destination: RuleSource; rules: RuleValue[]; behavior: Behavior }
+  | { type: 'remove_rules'; destination: RuleSource; rules: RuleValue[]; behavior: Behavior }
+  | { type: 'set_mode'; destination: RuleSource; mode: PermissionMode }
+
+/** 用户审批四态 — 后端 #[serde(tag = "action", rename_all = "snake_case")] */
+export type ApprovalDecision =
+  | { action: 'allow_once' }
+  | { action: 'allow_always'; rule: RuleValue }
+  | { action: 'deny' }
+  | { action: 'deny_always'; rule: RuleValue }
+
 interface PermissionRequiredEvent {
   type: 'permission_required'
   tool_name: string
   args: unknown
+  message: string
+  reason: DecisionReason
+  suggestions: RuleUpdate[]
 }
 
 interface StepProgressEvent {
@@ -197,7 +238,7 @@ export interface CreateSessionOpts {
   allowedTools?: string[]
 }
 
-export async function createSession(opts?: CreateSessionOpts): Promise<string> {
+export async function createSession(opts?: CreateSessionOpts): Promise<{ sessionId: string; mode: PermissionMode }> {
   const res = await agentApi.post('/agent/sessions', {
     model: opts?.model,
     temperature: opts?.temperature,
@@ -207,7 +248,10 @@ export async function createSession(opts?: CreateSessionOpts): Promise<string> {
     working_dir: opts?.workingDir,
     allowed_tools: opts?.allowedTools,
   })
-  return res.data.session_id as string
+  return {
+    sessionId: res.data.session_id as string,
+    mode: (res.data.mode as PermissionMode) ?? 'default',
+  }
 }
 
 export async function destroySession(id: string): Promise<void> {
@@ -237,9 +281,16 @@ export async function abortSession(sessionId: string): Promise<void> {
 
 export async function resolvePermission(
   sessionId: string,
-  approved: boolean,
+  decision: ApprovalDecision,
 ): Promise<void> {
-  await agentApi.post(`/agent/sessions/${sessionId}/permission`, { approved })
+  await agentApi.post(`/agent/sessions/${sessionId}/permission`, decision)
+}
+
+export async function setPermissionMode(
+  sessionId: string,
+  mode: PermissionMode,
+): Promise<void> {
+  await agentApi.put(`/agent/sessions/${sessionId}/permission-mode`, { mode })
 }
 
 export interface UserContextPayload {

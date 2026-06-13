@@ -26,8 +26,9 @@ use axum::Json;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 
-use crate::agent::runtime::{AgentRuntime, ResolvePermissionError, StartChatError, UpdateContextError};
-use crate::agent::session::{AgentEvent, SessionConfig, UserContext};
+use crate::agent::runtime::{AgentRuntime, ResolvePermissionError, SetModeError, StartChatError, UpdateContextError};
+use crate::agent::permission::{ApprovalDecision, PermissionMode};
+use crate::agent::session::{AgentEvent, SessionConfig, SessionSummary, UserContext};
 
 /// Axum 共享状态，持有 AgentRuntime 和配置信息
 pub struct AgentState {
@@ -60,22 +61,18 @@ pub struct CreateSessionReq {
 #[derive(Debug, Serialize)]
 pub struct SessionIdResp {
     pub session_id: String,
+    pub mode: PermissionMode,
 }
 
 #[derive(Debug, Serialize)]
 pub struct SessionListResp {
-    pub sessions: Vec<String>,
+    pub sessions: Vec<SessionSummary>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct ChatReq {
     pub message: String,
     pub request_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct PermissionDecisionReq {
-    pub approved: bool,
 }
 
 // ─── Handler 函数 ──────────────────────────────────────────────
@@ -113,7 +110,8 @@ pub async fn create_session(
     }
 
     let id = state.runtime.create_session(config);
-    Json(SessionIdResp { session_id: id })
+    let mode = state.runtime.permission_mode(&id).await.unwrap_or_default();
+    Json(SessionIdResp { session_id: id, mode })
 }
 
 pub async fn get_config(
@@ -126,7 +124,7 @@ pub async fn list_sessions(
     State(state): State<Arc<AgentState>>,
 ) -> Json<SessionListResp> {
     Json(SessionListResp {
-        sessions: state.runtime.list_sessions(),
+        sessions: state.runtime.list_session_summaries(),
     })
 }
 
@@ -178,13 +176,30 @@ pub async fn abort_session(
 pub async fn resolve_permission(
     State(state): State<Arc<AgentState>>,
     Path(id): Path<String>,
-    Json(req): Json<PermissionDecisionReq>,
+    Json(decision): Json<ApprovalDecision>,
 ) -> Result<Json<serde_json::Value>, axum::http::StatusCode> {
-    match state.runtime.resolve_permission(&id, req.approved).await {
+    match state.runtime.resolve_permission(&id, decision).await {
         Ok(()) => Ok(Json(serde_json::json!({ "ok": true }))),
         Err(ResolvePermissionError::SessionNotFound) => Err(axum::http::StatusCode::NOT_FOUND),
         Err(ResolvePermissionError::NoPendingApproval) => Err(axum::http::StatusCode::CONFLICT),
         Err(ResolvePermissionError::ApprovalChannelClosed) => Err(axum::http::StatusCode::CONFLICT),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetModeReq {
+    pub mode: PermissionMode,
+}
+
+/// 切换 session 的权限模式（default / accept_edits / bypass）。
+pub async fn set_permission_mode(
+    State(state): State<Arc<AgentState>>,
+    Path(id): Path<String>,
+    Json(req): Json<SetModeReq>,
+) -> Result<Json<serde_json::Value>, axum::http::StatusCode> {
+    match state.runtime.set_permission_mode(&id, req.mode).await {
+        Ok(()) => Ok(Json(serde_json::json!({ "ok": true }))),
+        Err(SetModeError::SessionNotFound) => Err(axum::http::StatusCode::NOT_FOUND),
     }
 }
 

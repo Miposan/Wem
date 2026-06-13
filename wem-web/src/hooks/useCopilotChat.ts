@@ -16,8 +16,13 @@ import {
   chatStream,
   abortSession,
   resolvePermission,
+  setPermissionMode as setPermissionModeApi,
   updateUserContext,
+  type ApprovalDecision,
   type ChatMessage,
+  type DecisionReason,
+  type PermissionMode,
+  type RuleUpdate,
   type AgentEvent,
   type UserContextPayload,
 } from '@/api/agent'
@@ -77,7 +82,11 @@ export function useCopilotChat() {
   const [isLoading, setIsLoading] = useState(false)
   const [pendingPermission, setPendingPermission] = useState<{
     toolName: string
+    message: string
+    reason: DecisionReason
+    suggestions: RuleUpdate[]
   } | null>(null)
+  const [permissionMode, setPermissionModeState] = useState<PermissionMode>('default')
 
   const abortRef = useRef<AbortController | null>(null)
   const assistantIdRef = useRef<string | null>(null)
@@ -87,6 +96,8 @@ export function useCopilotChat() {
   sessionIdRef.current = sessionId
   const isLoadingRef = useRef(isLoading)
   isLoadingRef.current = isLoading
+  const permissionModeRef = useRef(permissionMode)
+  permissionModeRef.current = permissionMode
 
   // ─── 持久化：debounce 写入 ───
 
@@ -172,7 +183,12 @@ export function useCopilotChat() {
           break
 
         case 'permission_required':
-          setPendingPermission({ toolName: event.tool_name })
+          setPendingPermission({
+            toolName: event.tool_name,
+            message: event.message,
+            reason: event.reason,
+            suggestions: event.suggestions,
+          })
           break
 
         case 'phase_changed':
@@ -187,11 +203,13 @@ export function useCopilotChat() {
 
   const ensureSession = useCallback(async (): Promise<string> => {
     if (sessionIdRef.current) return sessionIdRef.current
-    const id = await createSession()
-    setSessionId(id)
-    sessionIdRef.current = id
-    saveSessionId(id)
-    return id
+    const { sessionId, mode } = await createSession()
+    setSessionId(sessionId)
+    sessionIdRef.current = sessionId
+    saveSessionId(sessionId)
+    setPermissionModeState(mode)
+    permissionModeRef.current = mode
+    return sessionId
   }, [])
 
   // ─── 发送消息 ───
@@ -284,12 +302,28 @@ export function useCopilotChat() {
 
   // ─── 权限审批 ───
 
-  const handleResolvePermission = useCallback(async (approved: boolean) => {
+  const handleResolvePermission = useCallback(async (decision: ApprovalDecision) => {
     setPendingPermission(null)
     const sid = sessionIdRef.current
     if (sid) {
-      await resolvePermission(sid, approved).catch(() => {})
+      await resolvePermission(sid, decision).catch(() => {})
     }
+  }, [])
+
+  // Shift+Tab 循环切换权限模式（default → accept_edits → bypass → default）
+  const cyclePermissionMode = useCallback(async () => {
+    const sid = sessionIdRef.current
+    if (!sid) return
+    const prev = permissionModeRef.current
+    const next: PermissionMode =
+      prev === 'default' ? 'accept_edits' : prev === 'accept_edits' ? 'bypass' : 'default'
+    setPermissionModeState(next)
+    permissionModeRef.current = next
+    await setPermissionModeApi(sid, next).catch(() => {
+      // 失败回滚到切换前
+      permissionModeRef.current = prev
+      setPermissionModeState(prev)
+    })
   }, [])
 
   // ─── 用户上下文 ───
@@ -331,9 +365,11 @@ export function useCopilotChat() {
     messages,
     isLoading,
     pendingPermission,
+    permissionMode,
     sendMessage,
     abort,
     resolvePermission: handleResolvePermission,
+    cyclePermissionMode,
     updateContext,
     clearMessages,
   }

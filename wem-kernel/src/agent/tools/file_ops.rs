@@ -1,9 +1,19 @@
 //! FileOps — 文件系统工具
+//!
+//! 三个工具均 override `target_path`（供权限引擎做危险路径检查 + 路径规则匹配）
+//! 与 `is_write`（供 acceptEdits 判定）。
+
+use std::path::PathBuf;
 
 use async_trait::async_trait;
 use serde::Deserialize;
 
 use super::{Tool, ToolContext, ToolResult};
+
+/// 从 args 提取 path 字段（权限检查在 execute 前，避免完整反序列化）
+fn extract_path(args: &serde_json::Value) -> Option<PathBuf> {
+    args.get("path").and_then(|v| v.as_str()).map(PathBuf::from)
+}
 
 // ─── FileRead ──────────────────────────────────────────────────
 
@@ -41,6 +51,11 @@ impl Tool for FileRead {
          - Use `offset` and `limit` to read specific line ranges for large files instead of reading the entire file.\n\
          - Always read a file before editing it to ensure accurate changes."
     }
+
+    fn target_path(&self, args: &serde_json::Value) -> Option<PathBuf> {
+        extract_path(args)
+    }
+    fn is_write(&self) -> bool { false }
 
     async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
         let args: FileReadArgs = match serde_json::from_value(args) {
@@ -98,6 +113,11 @@ impl Tool for FileWrite {
          - If the file is large and you only need to change a small part, use `file_edit` instead."
     }
 
+    fn target_path(&self, args: &serde_json::Value) -> Option<PathBuf> {
+        extract_path(args)
+    }
+    fn is_write(&self) -> bool { true }
+
     async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
         let args: FileWriteArgs = match serde_json::from_value(args) {
             Ok(a) => a,
@@ -153,6 +173,11 @@ impl Tool for FileEdit {
          - Use `replace_all: true` for renaming variables or identifiers across a file.\n\
          - If the match fails, re-read the file and verify the exact text."
     }
+
+    fn target_path(&self, args: &serde_json::Value) -> Option<PathBuf> {
+        extract_path(args)
+    }
+    fn is_write(&self) -> bool { true }
 
     async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
         let args: FileEditArgs = match serde_json::from_value(args) {

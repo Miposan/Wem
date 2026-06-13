@@ -21,11 +21,12 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Mutex};
 
 use crate::agent::loop_runner::AgentLoop;
 use crate::agent::model_registry::ModelRegistry;
-use crate::agent::session::{AgentEvent, SessionConfig, SessionManager, SessionState};
+use crate::agent::permission::{ApprovalDecision, PermissionMode};
+use crate::agent::session::{AgentEvent, Session, SessionConfig, SessionManager, SessionState, SessionSummary};
 use crate::agent::tools::ToolRegistry;
 use crate::repo::Db;
 
@@ -75,8 +76,20 @@ impl AgentRuntime {
         self.session_manager.list_sessions()
     }
 
+    /// 历史会话摘要（标题派生自首条用户消息 + 消息数 + 时间），供 /resume 展示。
+    pub fn list_session_summaries(&self) -> Vec<SessionSummary> {
+        let Some(db) = &self.db else { return Vec::new(); };
+        let conn = crate::repo::lock_db(db);
+        crate::repo::session_repo::list_session_summaries(&conn).unwrap_or_default()
+    }
+
     pub fn destroy_session(&self, id: &str) -> bool {
         self.session_manager.destroy_session(id)
+    }
+
+    /// 获取 session 句柄（供 CLI /resume 重建历史条目 + 同步权限模式）。
+    pub fn get_session(&self, id: &str) -> Option<Arc<Mutex<Session>>> {
+        self.session_manager.get_session(id)
     }
 
     // ─── Chat ─────────────────────────────────────────────────
@@ -154,7 +167,7 @@ impl AgentRuntime {
     pub async fn resolve_permission(
         &self,
         id: &str,
-        approved: bool,
+        decision: ApprovalDecision,
     ) -> Result<(), ResolvePermissionError> {
         let session = self
             .session_manager
@@ -175,7 +188,7 @@ impl AgentRuntime {
 
         pending
             .tx
-            .send(approved)
+            .send(decision)
             .map_err(|_| ResolvePermissionError::ApprovalChannelClosed)
     }
 
@@ -191,6 +204,28 @@ impl AgentRuntime {
         let mut s = session.lock().await;
         s.user_context = ctx;
         Ok(())
+    }
+
+    // ─── 权限模式 ─────────────────────────────────────────────────
+
+    /// 切换 session 的权限模式（CLI Shift+Tab / Web 控件触发）。
+    /// 模式存于 session 级 PermissionEngine，跨 chat 持久（进程内，重启重置）。
+    pub async fn set_permission_mode(&self, id: &str, mode: PermissionMode) -> Result<(), SetModeError> {
+        let session = self
+            .session_manager
+            .get_session(id)
+            .ok_or(SetModeError::SessionNotFound)?;
+        // 先 clone 出 Arc 再锁 permission，避免持有 session 锁时嵌套锁 permission
+        let permission = session.lock().await.permission.clone();
+        permission.lock().await.set_mode(mode);
+        Ok(())
+    }
+
+    /// 查询 session 当前权限模式。
+    pub async fn permission_mode(&self, id: &str) -> Option<PermissionMode> {
+        let session = self.session_manager.get_session(id)?;
+        let permission = session.lock().await.permission.clone();
+        Some(permission.lock().await.mode())
     }
 
     // ─── 信息查询 ────────────────────────────────────────────────
@@ -224,9 +259,12 @@ impl AgentRuntime {
             .get_cancel_token(session_id)
             .ok_or(ChatError::Internal)?;
 
-        let max_ctx = {
+        let (max_ctx, permission) = {
             let s = session.lock().await;
-            s.config.max_context_tokens.unwrap_or(self.max_context_tokens)
+            (
+                s.config.max_context_tokens.unwrap_or(self.max_context_tokens),
+                s.permission.clone(),
+            )
         };
 
         let (provider, _) = self.registry.get();
@@ -245,6 +283,7 @@ impl AgentRuntime {
             max_ctx,
             self.db.clone(),
             persist_fn,
+            permission,
         );
 
         let session = session.clone();
@@ -288,6 +327,12 @@ pub enum ResolvePermissionError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateContextError {
+    #[error("Session not found")]
+    SessionNotFound,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SetModeError {
     #[error("Session not found")]
     SessionNotFound,
 }

@@ -34,8 +34,8 @@
 //!   它们之间没有数据依赖，用 `join_all` 并行执行。
 //! - **Provider 重试**：LLM 调用失败时自动重试（指数退避），详见 `retry` 模块。
 //! - **分层上下文管理**：先截断过长的 tool result（零成本），再 LLM 摘要（兜底）。
-//! - **权限三态**：Auto（自动放行）/ Ask（等待用户审批）/ Deny（拒绝），
-//!   已审批的 (tool_name, args_hash) 会被缓存，后续自动放行。
+//! - **权限四态决策**：见 `permission` 模块。引擎按纵深防御返回 Allow/Deny/Ask，
+//!   用户审批结果（AllowOnce/AllowAlways/Deny/DenyAlways）经 `apply_approval` 落规则。
 //! - **取消支持**：通过 CancellationToken 随时中断循环。
 //! - **事件广播**：循环的每个阶段变化、文本增量、工具调用结果都通过 broadcast channel 发出，
 //!   供 SSE 推送、UI 更新等消费。
@@ -48,7 +48,7 @@ use futures::{StreamExt, future::join_all};
 use tokio::sync::Mutex;
 
 use crate::agent::context::ContextManager;
-use crate::agent::permission::PermissionGate;
+use crate::agent::permission::{ApprovalDecision, Decision, DecisionReason, PermissionEngine, ToolCall};
 use crate::agent::prompt;
 use crate::agent::provider::{ContentBlock, Message, Provider, StreamEvent, ToolDef};
 use crate::agent::retry::{self, RetryPolicy};
@@ -59,7 +59,7 @@ use crate::repo::Db;
 pub struct AgentLoop {
     provider: Arc<dyn Provider>,                     // LLM 提供商（Anthropic / OpenAI 兼容）
     tools: Arc<ToolRegistry>,                         // 工具注册表，按名称查找工具
-    permission: Arc<Mutex<PermissionGate>>,           // 权限门控（Auto/Ask/Deny）
+    permission: Arc<Mutex<PermissionEngine>>,           // 权限引擎（模式 + 规则 + 危险路径保护）
     context_manager: ContextManager,                  // 上下文窗口管理器（截断 + 压缩）
     retry_policy: RetryPolicy,                        // LLM 调用重试策略
     db: Option<Db>,                                   // 数据库（供工具使用）
@@ -154,11 +154,12 @@ impl AgentLoop {
         max_context_tokens: u32,
         db: Option<Db>,
         persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>,
+        permission: Arc<Mutex<PermissionEngine>>,
     ) -> Self {
         Self {
             provider,
             tools,
-            permission: Arc::new(Mutex::new(PermissionGate::new())),
+            permission,
             context_manager: ContextManager::new(max_context_tokens),
             retry_policy: RetryPolicy::default(),
             db,
@@ -498,7 +499,7 @@ impl AgentLoop {
         // - Blocked: 不在 allowed_tools 列表中
         enum Scheduled<'a> {
             Auto(&'a PendingToolCall, serde_json::Value),
-            Ask(&'a PendingToolCall, serde_json::Value),
+            Ask(&'a PendingToolCall, serde_json::Value, Decision),
             Denied(&'a PendingToolCall),
             Blocked(&'a PendingToolCall),
         }
@@ -521,15 +522,31 @@ impl AgentLoop {
                     continue;
                 }
 
-                match gate.check_with_cache(&tc.name, &args_val) {
-                    crate::agent::permission::Permission::Auto => {
+                let decision = match self.tools.get(&tc.name) {
+                    Some(tool) => {
+                        let call = ToolCall {
+                            name: &tc.name,
+                            path: tool.target_path(&args_val),
+                            command: tool.target_command(&args_val),
+                            is_write: tool.is_write(),
+                            tool_decision: tool.check_permissions(&args_val),
+                        };
+                        gate.check(&call)
+                    }
+                    None => Decision::Deny {
+                        message: format!("Unknown tool: {}", tc.name),
+                        reason: DecisionReason::Default,
+                    },
+                };
+                match decision {
+                    Decision::Allow { .. } => {
                         scheduled.push(Scheduled::Auto(tc, args_val));
                     }
-                    crate::agent::permission::Permission::Deny => {
+                    Decision::Deny { .. } => {
                         scheduled.push(Scheduled::Denied(tc));
                     }
-                    crate::agent::permission::Permission::Ask => {
-                        scheduled.push(Scheduled::Ask(tc, args_val));
+                    Decision::Ask { .. } => {
+                        scheduled.push(Scheduled::Ask(tc, args_val, decision));
                     }
                 }
             }
@@ -578,9 +595,9 @@ impl AgentLoop {
 
         // Phase 2c: 顺序处理 Ask（需要用户交互，无法并行）
         for s in &scheduled {
-            if let Scheduled::Ask(tc, args_val) = s {
+            if let Scheduled::Ask(tc, args_val, decision) = s {
                 let result = self
-                    .handle_ask_permission(session, tc, args_val, working_dir, session_id)
+                    .handle_ask_permission(session, tc, args_val, working_dir, session_id, decision.clone())
                     .await;
                 results.push(result);
             }
@@ -619,7 +636,7 @@ impl AgentLoop {
     /// 1. 将 PendingApproval 存入 Session，状态设为 WaitingApproval
     /// 2. 广播 PermissionRequired 事件（通知前端弹出审批 UI）
     /// 3. 通过 oneshot channel 等待用户决定（120s 超时）
-    /// 4. 用户批准 → 记录到 PermissionGate 缓存 + 执行工具
+    /// 4. 用户批准 → 落规则到 PermissionEngine + 执行工具
     /// 5. 用户拒绝 → 返回错误信息
     async fn handle_ask_permission(
         &self,
@@ -628,8 +645,18 @@ impl AgentLoop {
         args_val: &serde_json::Value,
         working_dir: &std::path::Path,
         session_id: &str,
+        decision: Decision,
     ) -> (String, ToolResult) {
-        let (approval_tx, approval_rx) = tokio::sync::oneshot::channel::<bool>();
+        // 从 Ask 决策提取说明/原因/建议，随事件广播给前端/CLI 呈现
+        let (message, reason, suggestions) = match &decision {
+            Decision::Ask { message, reason, suggestions } => {
+                (message.clone(), reason.clone(), suggestions.clone())
+            }
+            // 非 Ask 决策不应进入此函数，兜底
+            _ => ("需要确认".to_string(), DecisionReason::Default, Vec::new()),
+        };
+
+        let (approval_tx, approval_rx) = tokio::sync::oneshot::channel::<ApprovalDecision>();
         {
             let mut s = session.lock().await;
             if s.pending_approval.is_some() {
@@ -649,19 +676,18 @@ impl AgentLoop {
         let _ = self.event_tx.send(AgentEvent::PermissionRequired {
             tool_name: tc.name.clone(),
             args: args_val.clone(),
+            message,
+            reason,
+            suggestions,
         });
 
-        let approval_result = tokio::select! {
-            _ = self.cancel.cancelled() => {
-                Err("Session cancelled while waiting for tool approval".to_string())
-            }
-            recv = tokio::time::timeout(Duration::from_secs(120), approval_rx) => {
-                match recv {
-                    Ok(Ok(approved)) => Ok(approved),
-                    Ok(Err(_)) => Err("Approval response channel closed".to_string()),
-                    Err(_) => Err("Tool approval timed out".to_string()),
-                }
-            }
+        // 等待用户审批；取消/超时/通道关闭一律视为 Deny（fail-safe）
+        let approval: ApprovalDecision = tokio::select! {
+            _ = self.cancel.cancelled() => ApprovalDecision::Deny,
+            recv = tokio::time::timeout(Duration::from_secs(120), approval_rx) => match recv {
+                Ok(Ok(dec)) => dec,
+                _ => ApprovalDecision::Deny,
+            },
         };
 
         {
@@ -672,30 +698,34 @@ impl AgentLoop {
             }
         }
 
-        match approval_result {
-            Ok(true) => {
-                {
-                    let mut gate = self.permission.lock().await;
-                    gate.approve(&tc.name, args_val);
-                }
-                let result = match self.tools.get(&tc.name) {
-                    Some(tool) => {
-                        let ctx = ToolContext {
-                            working_dir: working_dir.to_path_buf(),
-                            session_id: session_id.to_string(),
-                            db: self.db.clone(),
-                        };
-                        tool.execute(args_val.clone(), &ctx).await
-                    }
-                    None => ToolResult::error(format!("Unknown tool: {}", tc.name)),
-                };
-                (tc.id.clone(), result)
-            }
-            Ok(false) => (
+        // 落规则（AllowAlways / DenyAlways 生效，AllowOnce / Deny 无副作用）
+        {
+            let mut gate = self.permission.lock().await;
+            gate.apply_approval(&approval);
+        }
+
+        let allowed = matches!(
+            approval,
+            ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways { .. }
+        );
+        if !allowed {
+            return (
                 tc.id.clone(),
                 ToolResult::error(format!("Permission denied for tool: {}", tc.name)),
-            ),
-            Err(message) => (tc.id.clone(), ToolResult::error(message)),
+            );
         }
+
+        let result = match self.tools.get(&tc.name) {
+            Some(tool) => {
+                let ctx = ToolContext {
+                    working_dir: working_dir.to_path_buf(),
+                    session_id: session_id.to_string(),
+                    db: self.db.clone(),
+                };
+                tool.execute(args_val.clone(), &ctx).await
+            }
+            None => ToolResult::error(format!("Unknown tool: {}", tc.name)),
+        };
+        (tc.id.clone(), result)
     }
 }

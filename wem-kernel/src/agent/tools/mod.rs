@@ -5,12 +5,20 @@
 //!
 //! ## 已注册工具
 //!
-//! | 工具 | 说明 | 底层 |
-//! |------|------|------|
-//! | file_read / file_write / file_edit | 文件系统操作 | tokio::fs |
-//! | shell_exec | Shell 命令执行 | tokio::process |
-//! | doc_list / doc_get / doc_write / doc_search | Block System 文档操作 | block_system::service |
-//! | memory_get / memory_search / memory_write | Workspace 记忆操作 | block_system::service（/wem/ 路径） |
+//! | 工具 | 说明 | 底层 | 权限语义 |
+//! |------|------|------|----------|
+//! | file_read / file_write / file_edit | 文件系统操作 | tokio::fs | target_path + is_write |
+//! | shell_exec | Shell 命令执行 | tokio::process | target_command |
+//! | doc_list / doc_get / doc_write / doc_search | Block System 文档操作 | block_system::service | tool-wide |
+//! | memory_get / memory_search / memory_write | Workspace 记忆操作 | block_system::service（/wem/ 路径） | tool-wide |
+//!
+//! ## 权限钩子
+//!
+//! Tool trait 提供四个权限相关方法（带默认实现），供 `PermissionEngine::check` 提取：
+//! - `target_path` — 文件类工具返回操作路径（触发危险路径检查 + 路径规则匹配）
+//! - `target_command` — shell 类工具返回命令（触发命令规则匹配）
+//! - `is_write` — 是否写操作（决定 acceptEdits 是否自动批准）
+//! - `check_permissions` — 工具自身的内容级检查（如 Bash 命令分类，P1 实现）
 //!
 //! ## ToolRegistry
 //!
@@ -31,6 +39,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use crate::agent::permission::Decision;
 use crate::agent::provider::ToolDef;
 use crate::repo::Db;
 
@@ -59,6 +68,9 @@ pub struct ToolContext {
 }
 
 /// 工具 trait — 所有 Agent 工具必须实现此接口
+///
+/// 权限相关方法（`target_path` / `target_command` / `is_write` / `check_permissions`）
+/// 均带默认实现，不破坏现有工具；文件类与 shell 类工具按需 override。
 #[async_trait]
 pub trait Tool: Send + Sync {
     fn name(&self) -> &str;                          // 工具名称（LLM 调用时使用）
@@ -72,6 +84,39 @@ pub trait Tool: Send + Sync {
         args: serde_json::Value,                     // LLM 传入的参数
         ctx: &ToolContext,                           // 执行上下文
     ) -> ToolResult;
+
+    // ── 权限钩子（带默认实现）──────────────────────────────────
+
+    /// 工具操作的目标路径（file_read/write/edit 返回，其余 None）
+    ///
+    /// 触发危险路径检查（bypass-immune）+ 路径规则匹配（globset）
+    fn target_path(&self, _args: &serde_json::Value) -> Option<PathBuf> {
+        None
+    }
+
+    /// 工具执行的命令（shell_exec 返回，其余 None）
+    ///
+    /// 触发命令规则匹配（前缀 `:*` 或精确）
+    fn target_command(&self, _args: &serde_json::Value) -> Option<String> {
+        None
+    }
+
+    /// 是否写操作（决定 acceptEdits 模式是否在工作区内自动批准）
+    ///
+    /// file_write/file_edit = true；file_read/shell_exec = false
+    /// （acceptEdits 只自动批准文件编辑，Bash 始终单独判定）
+    fn is_write(&self) -> bool {
+        false
+    }
+
+    /// 工具自身的内容级权限检查（如 Bash 命令分类、注入检测）
+    ///
+    /// 返回 `None` = passthrough（交由引擎按规则/路径/模式判定）。
+    /// 返回 `Some(Ask/Deny)` 会穿透 bypass（bypass-immune）。
+    /// P1 阶段由 shell_exec 实现命令分类。
+    fn check_permissions(&self, _args: &serde_json::Value) -> Option<Decision> {
+        None
+    }
 }
 
 pub struct ToolRegistry {

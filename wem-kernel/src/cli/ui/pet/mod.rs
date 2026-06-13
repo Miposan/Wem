@@ -88,15 +88,7 @@ fn render_left(f: &mut Frame, area: Rect, app: &App) {
                 spans.push(Span::styled("│", border));
             }
             2 => spans.push(Span::styled(format!("╰{}╯", dash), border)),
-            3 => {}
-            4 => {
-                spans.clear();
-                spans.push(Span::styled(
-                    "─".repeat(area.width as usize),
-                    Style::default().fg(Color::DarkGray),
-                ));
-            }
-            5 => {
+            3 => {
                 spans.clear();
                 spans.extend(build_dashboard(app));
             }
@@ -234,6 +226,7 @@ fn bubble_text(app: &App) -> String {
         AppPhase::Streaming => format!(" {} responding... ", spinner(app.tick_frame)),
         AppPhase::ExecutingTools => format!(" {} tools... ", spinner(app.tick_frame)),
         AppPhase::WaitingPermission => " meow? ".into(),
+        AppPhase::PickingSession => " resume? ".into(),
     }
 }
 
@@ -246,7 +239,6 @@ fn build_cat(mood: PetMood, tick: u32, colors: &CatColorMap) -> Vec<Line<'static
 
     let (le, re) = eyes(mood, tick);
     let extra = mood_extra(mood, tick);
-    let tail = tail_pos(tick);
 
     vec![
         Line::from(vec![
@@ -259,13 +251,6 @@ fn build_cat(mood: PetMood, tick: u32, colors: &CatColorMap) -> Vec<Line<'static
             Span::styled(re, eye),
             Span::styled(" ) =", whisker),
             Span::raw(extra),
-        ]),
-        Line::from(vec![
-            Span::styled("   / | \\ ", body),
-            Span::styled(tail, body),
-        ]),
-        Line::from(vec![
-            Span::styled("  (_/ \\_)", body),
         ]),
     ]
 }
@@ -285,15 +270,6 @@ fn eyes(mood: PetMood, tick: u32) -> (String, String) {
         PetMood::Alert => ("O".into(), "O".into()),
         PetMood::Scared => (">".into(), "<".into()),
         PetMood::Sleepy => ("-".into(), "-".into()),
-    }
-}
-
-fn tail_pos(tick: u32) -> String {
-    match tick % 8 {
-        0..=1 => " ~".into(),
-        2..=3 => "~".into(),
-        4..=5 => "  ~".into(),
-        _ => " ~".into(),
     }
 }
 

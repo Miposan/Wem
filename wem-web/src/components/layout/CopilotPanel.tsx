@@ -17,7 +17,14 @@ import {
 import { useCopilotChat } from '@/hooks/useCopilotChat'
 import { useUserContext } from '@/hooks/useUserContext'
 import { useTabStore } from '@/stores/tabStore'
-import type { ChatMessage, ToolCallInfo } from '@/api/agent'
+import type {
+  ApprovalDecision,
+  ChatMessage,
+  PermissionMode,
+  RuleUpdate,
+  RuleValue,
+  ToolCallInfo,
+} from '@/api/agent'
 
 // ─── Constants ───
 
@@ -201,27 +208,76 @@ function ToolCallTag({ toolCall }: { toolCall: ToolCallInfo }) {
 
 // ─── Permission Banner ───
 
-function PermissionBanner({ toolName, onDecision }: { toolName: string; onDecision: (approved: boolean) => void }) {
+/** 从建议中提取"始终允许"的规则（首个 add_rules + allow） */
+function extractAllowRule(suggestions: RuleUpdate[]): RuleValue | null {
+  for (const s of suggestions) {
+    if (s.type === 'add_rules' && s.behavior === 'allow' && s.rules.length > 0) {
+      return s.rules[0]
+    }
+  }
+  return null
+}
+
+/** 规则可读化：shell_exec(npm run:*) 或 file_read */
+function formatRule(rule: RuleValue): string {
+  return rule.rule_content ? `${rule.tool_name}(${rule.rule_content})` : rule.tool_name
+}
+
+function PermissionBanner({
+  toolName,
+  message,
+  suggestions,
+  onDecision,
+}: {
+  toolName: string
+  message: string
+  suggestions: RuleUpdate[]
+  onDecision: (decision: ApprovalDecision) => void
+}) {
+  // 200ms 防误触：banner 渲染后短暂禁用按钮，避免 SSE 事件 + 连点竞态
+  const [armed, setArmed] = useState(false)
+  useEffect(() => {
+    const t = setTimeout(() => setArmed(true), 200)
+    return () => clearTimeout(t)
+  }, [])
+
+  const allowRule = extractAllowRule(suggestions)
+
   return (
-    <div className="rounded-lg border border-accent/50 bg-accent/10 px-3 py-2 text-sm">
-      <p className="mb-2 text-foreground text-xs">
+    <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+      <p className="mb-0.5 text-foreground text-xs">
         AI 请求使用工具：
         <code className="rounded bg-muted px-1.5 py-0.5 ml-1 font-mono text-[11px]">{toolName}</code>
       </p>
-      <div className="flex gap-2">
+      <p className="mb-2 text-[11px] text-muted-foreground">{message}</p>
+      <div className="flex flex-wrap gap-2">
         <button
           type="button"
+          disabled={!armed}
           className="px-3 py-1 rounded-md bg-primary text-primary-foreground text-xs font-medium
-            hover:opacity-90 transition-opacity cursor-pointer"
-          onClick={() => onDecision(true)}
+            hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          onClick={() => onDecision({ action: 'allow_once' })}
         >
-          允许
+          允许本次
         </button>
+        {allowRule && (
+          <button
+            type="button"
+            disabled={!armed}
+            className="px-3 py-1 rounded-md border border-border text-xs hover:bg-accent/30
+              transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            title={`始终允许 ${formatRule(allowRule)}`}
+            onClick={() => onDecision({ action: 'allow_always', rule: allowRule })}
+          >
+            始终允许 <span className="text-muted-foreground">{formatRule(allowRule)}</span>
+          </button>
+        )}
         <button
           type="button"
-          className="px-3 py-1 rounded-md border border-border text-xs hover:bg-accent/30
-            transition-colors cursor-pointer"
-          onClick={() => onDecision(false)}
+          disabled={!armed}
+          className="px-3 py-1 rounded-md border border-border text-xs hover:bg-destructive/10
+            hover:text-destructive transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          onClick={() => onDecision({ action: 'deny' })}
         >
           拒绝
         </button>
@@ -309,7 +365,17 @@ function EmptyState({ onSend }: { onSend: (text: string) => void }) {
 
 // ─── Chat Input ───
 
-function ChatInput({ onSend, disabled }: { onSend: (text: string) => void; disabled: boolean }) {
+function ChatInput({
+  onSend,
+  disabled,
+  permissionMode,
+  onCycleMode,
+}: {
+  onSend: (text: string) => void
+  disabled: boolean
+  permissionMode: PermissionMode
+  onCycleMode: () => void
+}) {
   const [input, setInput] = useState('')
   const [focused, setFocused] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -333,11 +399,22 @@ function ChatInput({ onSend, disabled }: { onSend: (text: string) => void; disab
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       handleSend()
+    } else if (e.key === 'Tab' && e.shiftKey) {
+      e.preventDefault()
+      onCycleMode()
     }
-  }, [handleSend])
+  }, [handleSend, onCycleMode])
 
   return (
     <div className="shrink-0 border-t border-border/30 p-3">
+      {permissionMode !== 'default' && (
+        <div className="mb-1.5 flex items-center gap-1.5 text-[10px] select-none">
+          <span className={permissionMode === 'bypass' ? 'text-red-500 font-medium' : 'text-yellow-500 font-medium'}>
+            {permissionMode === 'bypass' ? '⏵⏵⏵ bypass permissions' : '⏵⏵ auto-accept edits'}
+          </span>
+          <span className="text-muted-foreground/40">Shift+Tab 切换</span>
+        </div>
+      )}
       <div className="flex items-end rounded-xl border border-border bg-background
         px-3 py-2 focus-within:ring-1 focus-within:ring-ring transition-shadow">
         <textarea
@@ -383,9 +460,11 @@ export function CopilotPanel() {
     messages,
     isLoading,
     pendingPermission,
+    permissionMode,
     sendMessage,
     abort,
     resolvePermission,
+    cyclePermissionMode,
     updateContext,
     clearMessages,
   } = useCopilotChat()
@@ -444,7 +523,12 @@ export function CopilotPanel() {
                 : <AssistantMessage key={msg.id} message={msg} />
             ))}
             {pendingPermission && (
-              <PermissionBanner toolName={pendingPermission.toolName} onDecision={resolvePermission} />
+              <PermissionBanner
+                toolName={pendingPermission.toolName}
+                message={pendingPermission.message}
+                suggestions={pendingPermission.suggestions}
+                onDecision={resolvePermission}
+              />
             )}
             <div ref={messagesEndRef} />
           </div>
@@ -452,7 +536,12 @@ export function CopilotPanel() {
       </div>
 
       {/* Input */}
-      <ChatInput onSend={sendMessage} disabled={isLoading} />
+      <ChatInput
+        onSend={sendMessage}
+        disabled={isLoading}
+        permissionMode={permissionMode}
+        onCycleMode={cyclePermissionMode}
+      />
     </div>
   )
 }

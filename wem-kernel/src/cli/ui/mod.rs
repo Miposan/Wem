@@ -8,13 +8,19 @@ pub mod markdown;
 pub mod chat;
 pub mod input;
 pub mod pet;
+pub mod picker;
 
 use ratatui::{Frame, layout::Rect};
-use super::app::App;
+use super::app::{App, AppPhase};
 
 pub fn render(f: &mut Frame, app: &App) {
     let area = f.area();
     let pet_h = pet::bar_height();
+
+    // 输入区高度随输入行数自适应（min 3 = 边框+2行，max 终端的 1/3），
+    // 避免多行输入时内容溢出、光标跑出区域。
+    let input_lines = app.input.split('\n').count().max(1) as u16;
+    let input_h = (input_lines + 1).min(area.height / 3).max(3);
 
     let pet_area = Rect {
         x: area.x,
@@ -24,18 +30,23 @@ pub fn render(f: &mut Frame, app: &App) {
     };
     let input_area = Rect {
         x: area.x,
-        y: area.y + area.height.saturating_sub(3),
+        y: area.y + area.height.saturating_sub(input_h),
         width: area.width,
-        height: 3,
+        height: input_h,
     };
     let chat_area = Rect {
         x: area.x,
         y: area.y + pet_h,
         width: area.width,
-        height: area.height.saturating_sub(pet_h + 3),
+        height: area.height.saturating_sub(pet_h + input_h),
     };
 
     pet::render(f, pet_area, app);
     chat::render_in_area(f, app, chat_area);
     input::render(f, app, input_area);
+
+    // 会话选择浮层覆盖在最上层
+    if app.phase == AppPhase::PickingSession {
+        picker::render(f, app);
+    }
 }

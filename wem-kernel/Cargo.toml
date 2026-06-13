@@ -86,6 +86,8 @@ clap = { version = "4", features = ["derive"] }
 # CLI TUI
 ratatui = "0.30"
 crossterm = "0.29"
+# 终端显示宽度计算（CLI 光标按显示列定位，非字符数 — 中文/emoji 是宽字符）
+unicode-width = "0.2"
 pulldown-cmark = "0.11"
 eventsource-stream = "0.2.3"
 regex = "1.12.3"

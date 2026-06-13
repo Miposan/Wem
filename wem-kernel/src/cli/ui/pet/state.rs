@@ -72,6 +72,7 @@ impl PetState {
             AppPhase::Streaming => PetMood::Focused,
             AppPhase::ExecutingTools => PetMood::Alert,
             AppPhase::WaitingPermission => PetMood::Curious,
+            AppPhase::PickingSession => PetMood::Curious,
         }
     }
 
