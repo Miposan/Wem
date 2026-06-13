@@ -7,7 +7,7 @@ import { EditorTocContent } from '@/components/editor/components/EditorToc'
 import { EditorDock, type DockItemDef, type DockLayout } from '@/components/editor/dock/EditorDock'
 import { Breadcrumb, extractTocItems, type TocItem } from '@/components/layout'
 import { useTabStore } from '@/stores/tabStore'
-import { useSettings } from '@/stores/settingsStore'
+import { useSettingsStore } from '@/stores/settingsStore'
 import { Menu } from '@base-ui/react/menu'
 import { ListOrdered, WrapText, MoreHorizontal, List } from 'lucide-react'
 import '@/components/editor/editor.css'
@@ -39,9 +39,10 @@ function loadDockLayout(): DockLayout {
 
 export default function EditorPage({ documentId, onNavigate }: Props) {
   const [doc, setDoc] = useState<DocData>({ status: 'idle' })
-  const { settings, updateEditor } = useSettings()
+  const settings = useSettingsStore(s => s.settings)
+  const updateEditor = useSettingsStore(s => s.updateEditor)
   const { headingNumbering, codeBlockWrap } = settings.editor
-  const { updateTab } = useTabStore()
+  const updateTab = useTabStore(s => s.updateTab)
   const tocTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [tocItems, setTocItems] = useState<TocItem[]>([])

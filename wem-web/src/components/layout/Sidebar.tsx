@@ -193,7 +193,7 @@ export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
   const [tree, setTree] = useState<DocTreeNode[]>([])
   const [loading, setLoading] = useState(true)
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
-  const { openTab } = useTabStore()
+  const openTab = useTabStore(s => s.openTab)
   const treeRef = useRef(tree)
   treeRef.current = tree
 
@@ -245,7 +245,7 @@ export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
     (doc: Block) => {
       const title = doc.content || '无标题'
       const icon = (doc.properties?.icon as string) || '📄'
-      openTab({ id: doc.id, title, icon })
+      openTab({ id: doc.id, title, icon, type: 'document' })
       onActiveChange(doc.id)
     },
     [openTab, onActiveChange],

@@ -1,10 +1,9 @@
 import { useCallback, useEffect } from 'react'
 import { SidebarSlot } from '@/components/layout/SidebarSlot'
 import { ActivityBar } from '@/components/layout/ActivityBar'
-import { TabProvider, useTabStore } from '@/stores/tabStore'
-import { LayoutProvider, useLayoutStore } from '@/stores/layoutStore'
-import { WorkspaceProvider } from '@/stores/workspaceStore'
-import { SettingsProvider } from '@/stores/settingsStore'
+import { useTabStore } from '@/stores/tabStore'
+import { useLayoutStore } from '@/stores/layoutStore'
+import { useSettingsStore } from '@/stores/settingsStore'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/theme'
 import { WorkspaceLayout } from '@/components/workspace'
@@ -18,7 +17,7 @@ function AppInner() {
 
   const handleNavigate = useCallback(
     (id: string, title: string, icon: string) => {
-      openTab({ id, title, icon })
+      openTab({ id, title, icon, type: 'document' })
     },
     [openTab],
   )
@@ -31,6 +30,10 @@ function AppInner() {
     window.addEventListener('wem:navigate-doc', handler)
     return () => window.removeEventListener('wem:navigate-doc', handler)
   }, [switchTab])
+
+  // 启动时从后端拉取设置（后端优先 + localStorage 缓存）
+  const loadRemote = useSettingsStore(s => s.loadRemote)
+  useEffect(() => { loadRemote() }, [loadRemote])
 
   const sidebarContentProps = {
     activeDocId: activeTabId,
@@ -51,17 +54,9 @@ function AppInner() {
 function App() {
   return (
     <ThemeProvider>
-      <LayoutProvider>
-        <TabProvider>
-          <SettingsProvider>
-            <WorkspaceProvider>
-              <TooltipProvider>
-                <AppInner />
-              </TooltipProvider>
-            </WorkspaceProvider>
-          </SettingsProvider>
-        </TabProvider>
-      </LayoutProvider>
+      <TooltipProvider>
+        <AppInner />
+      </TooltipProvider>
     </ThemeProvider>
   )
 }

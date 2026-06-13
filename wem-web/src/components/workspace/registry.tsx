@@ -8,7 +8,9 @@
 import type { ComponentType, ReactNode } from 'react'
 import { FileText, Bot, Link2 } from 'lucide-react'
 import { TabBar } from '@/components/layout/TabBar'
+import { useTabStore } from '@/stores/tabStore'
 import EditorPage from '@/pages/EditorPage'
+import { FileViewer } from '@/components/file-viewer/FileViewer'
 import { CopilotPanel } from '@/components/layout/CopilotPanel'
 
 export interface WorkspacePanelContentProps {
@@ -24,10 +26,18 @@ export interface WorkspacePanelDef {
 }
 
 function DocumentContent({ activeDocId, onNavigate }: WorkspacePanelContentProps) {
+  const activeTabId = useTabStore(s => s.activeTabId)
+  const tabs = useTabStore(s => s.tabs)
+  const activeTab = tabs.find(t => t.id === activeTabId)
+
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
       <TabBar />
-      <EditorPage documentId={activeDocId} onNavigate={onNavigate} />
+      {activeTab?.type === 'file' && activeTab.filePath ? (
+        <FileViewer filePath={activeTab.filePath} />
+      ) : (
+        <EditorPage documentId={activeDocId} onNavigate={onNavigate} />
+      )}
     </div>
   )
 }

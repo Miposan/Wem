@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from 'react'
-import { useSettings } from '@/stores/settingsStore'
+import { useSettingsStore } from '@/stores/settingsStore'
 import { useShortcuts } from '@/components/editor/core/shortcuts/useShortcuts'
 import { SHORTCUT_CATEGORIES, type ShortcutBinding } from '@/components/editor/core/shortcuts/types'
 import * as R from '@/components/editor/core/shortcuts/registry'
@@ -65,7 +65,7 @@ function ShortcutRow({ id, label, binding, modified }: {
   binding: ShortcutBinding
   modified: boolean
 }) {
-  const { updateKeybindings } = useSettings()
+  const updateKeybindings = useSettingsStore(s => s.updateKeybindings)
   const [recording, setRecording] = useState(false)
   const [conflict, setConflict] = useState<R.ConflictResult | null>(null)
   const [pendingBinding, setPendingBinding] = useState<ShortcutBinding | null>(null)
@@ -171,7 +171,7 @@ function ShortcutRow({ id, label, binding, modified }: {
 // ─── 快捷键面板 ────────────────────────────────────────────────
 
 export function ShortcutPanel() {
-  const { resetKeybindings } = useSettings()
+  const resetKeybindings = useSettingsStore(s => s.resetKeybindings)
   const all = useShortcuts()
 
   return (

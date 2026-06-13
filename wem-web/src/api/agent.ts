@@ -246,6 +246,8 @@ export interface UserContextPayload {
   open_document_id?: string
   open_document_title?: string
   selected_blocks?: Array<{ id: string }>
+  selected_text?: string
+  open_file_path?: string
 }
 
 export async function updateUserContext(

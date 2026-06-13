@@ -5,7 +5,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Settings, Paintbrush, Bot, Info, Keyboard } from 'lucide-react'
-import { useSettings } from '@/stores/settingsStore'
+import { useSettingsStore } from '@/stores/settingsStore'
 import { useTheme, type ThemeMode } from '@/theme'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
@@ -34,7 +34,9 @@ const CATEGORIES: CategoryDef[] = [
 // ─── 分类面板 ───
 
 function EditorPanel() {
-  const { settings, updateEditor, resetEditor } = useSettings()
+  const settings = useSettingsStore(s => s.settings)
+  const updateEditor = useSettingsStore(s => s.updateEditor)
+  const resetEditor = useSettingsStore(s => s.resetEditor)
   const { editor } = settings
 
   return (
@@ -91,7 +93,9 @@ function EditorPanel() {
 }
 
 function AgentPanel() {
-  const { settings, updateAgent, resetAgent } = useSettings()
+  const settings = useSettingsStore(s => s.settings)
+  const updateAgent = useSettingsStore(s => s.updateAgent)
+  const resetAgent = useSettingsStore(s => s.resetAgent)
   const agent = settings.agent
   const [serverConfig, setServerConfig] = useState<AgentConfigInfo | null>(null)
 

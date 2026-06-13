@@ -1,11 +1,13 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import { spawn } from 'child_process'
 import path from 'path'
+import fs from 'fs/promises'
 import { fileURLToPath } from 'url'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
+const VITE_PORT = 5174
 const BACKEND_PORT = 6809
 let mainWindow = null
 let backendProcess = null
@@ -39,12 +41,13 @@ function createWindow() {
     backgroundColor: '#ffffff',
     webPreferences: {
       contextIsolation: true,
+      preload: path.resolve(__dirname, 'preload.cjs'),
     },
   })
 
   const isDev = !app.isPackaged
   if (isDev) {
-    mainWindow.loadURL('http://localhost:5173')
+    mainWindow.loadURL(`http://localhost:${VITE_PORT}`)
   } else {
     mainWindow.loadFile(path.resolve(__dirname, '../dist/index.html'))
   }
@@ -52,6 +55,49 @@ function createWindow() {
 
 app.whenReady().then(() => {
   startBackend()
+
+  ipcMain.handle('dialog:openDirectory', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openDirectory'],
+    })
+    return result.filePaths[0] || null
+  })
+
+  ipcMain.handle('fs:readdir', async (_event, dirPath) => {
+    const entries = await fs.readdir(dirPath, { withFileTypes: true })
+    const result = []
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue
+      result.push({
+        name: entry.name,
+        path: path.join(dirPath, entry.name),
+        isDirectory: entry.isDirectory(),
+        isFile: entry.isFile(),
+      })
+    }
+    result.sort((a, b) => {
+      if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1
+      return a.name.localeCompare(b.name)
+    })
+    return result
+  })
+
+  ipcMain.handle('fs:readFile', async (_event, filePath) => {
+    const stat = await fs.stat(filePath)
+    if (stat.size > 10 * 1024 * 1024) throw new Error('File too large (>10MB)')
+    return fs.readFile(filePath, 'utf-8')
+  })
+
+  ipcMain.handle('fs:stat', async (_event, filePath) => {
+    const stat = await fs.stat(filePath)
+    return {
+      size: stat.size,
+      isFile: stat.isFile(),
+      isDirectory: stat.isDirectory(),
+      mtime: stat.mtime.toISOString(),
+    }
+  })
+
   setTimeout(createWindow, 1000)
 
   app.on('activate', () => {
