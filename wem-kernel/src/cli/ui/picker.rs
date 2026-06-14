@@ -3,10 +3,11 @@
 //! 设计对标 Claude Code 的 /resume：标题（首条用户消息）+ 消息数 + 时间，
 //! ↑↓/jk 导航，Enter 恢复，Esc 取消。覆盖在正常布局之上。
 
+use super::theme;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
 };
@@ -20,11 +21,11 @@ pub fn render(f: &mut Frame, app: &App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan))
+        .border_style(Style::default().fg(theme::ACCENT))
         .title(Line::from(vec![
             Span::raw(" "),
-            Span::styled("恢复会话", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
-            Span::styled("  /resume", Style::default().fg(Color::DarkGray)),
+            Span::styled("恢复会话", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled("  /resume", Style::default().fg(theme::SUBTLE)),
             Span::raw(" "),
         ]));
     let inner = block.inner(area);
@@ -36,7 +37,7 @@ pub fn render(f: &mut Frame, app: &App) {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
             "  没有历史会话",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::SUBTLE),
         )));
     } else {
         // 标题列宽 = 浮层内宽 - 尾部统计列（约 34）
@@ -48,28 +49,28 @@ pub fn render(f: &mut Frame, app: &App) {
             let count = format!("{}条", item.message_count);
             let time = format_time(&item.updated_at);
             let title_style = if selected {
-                Style::default().fg(Color::White).add_modifier(Modifier::BOLD)
+                Style::default().fg(theme::TEXT).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::Gray)
+                Style::default().fg(theme::INACTIVE)
             };
             lines.push(Line::from(vec![
-                Span::styled(marker, Style::default().fg(Color::Cyan)),
+                Span::styled(marker, Style::default().fg(theme::ACCENT)),
                 Span::styled(title, title_style),
                 Span::raw("  "),
-                Span::styled(count, Style::default().fg(Color::DarkGray)),
+                Span::styled(count, Style::default().fg(theme::SUBTLE)),
                 Span::raw("  "),
-                Span::styled(time, Style::default().fg(Color::DarkGray)),
+                Span::styled(time, Style::default().fg(theme::SUBTLE)),
             ]));
         }
     }
 
     lines.push(Line::raw(""));
     lines.push(Line::from(vec![
-        Span::styled(" ↑↓/jk", Style::default().fg(Color::DarkGray)),
+        Span::styled(" ↑↓/jk", Style::default().fg(theme::SUBTLE)),
         Span::raw(" 选择 "),
-        Span::styled("Enter", Style::default().fg(Color::DarkGray)),
+        Span::styled("Enter", Style::default().fg(theme::SUBTLE)),
         Span::raw(" 恢复 "),
-        Span::styled("Esc", Style::default().fg(Color::DarkGray)),
+        Span::styled("Esc", Style::default().fg(theme::SUBTLE)),
         Span::raw(" 取消"),
     ]));
 
@@ -88,7 +89,8 @@ pub fn render_commands(f: &mut Frame, app: &App, input_area: Rect) {
     let desc_w = cands.iter().map(|c| c.desc.len()).max().unwrap_or(0);
     // 浮层内宽 = 前导空格 + 命令名列 + 间距 + 描述列 + 尾留白
     let inner_w = name_w + 2 + desc_w + 2;
-    let visible = cands.len().min(8) as u16;
+    // 全部候选显示，但不超过输入框上方的可用行数（避免浮层溢出顶部）
+    let visible = cands.len().min(input_area.y as usize).max(1) as u16;
     let pop = Rect {
         x: input_area.x,
         y: input_area.y.saturating_sub(visible),
@@ -103,13 +105,13 @@ pub fn render_commands(f: &mut Frame, app: &App, input_area: Rect) {
         let selected = i == sel;
         let (name_style, desc_style) = if selected {
             (
-                Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD),
-                Style::default().fg(Color::Black).bg(Color::Cyan),
+                Style::default().fg(theme::SELECT_FG).bg(theme::ACCENT).add_modifier(Modifier::BOLD),
+                Style::default().fg(theme::SELECT_FG).bg(theme::ACCENT),
             )
         } else {
             (
-                Style::default().fg(Color::White),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::TEXT),
+                Style::default().fg(theme::SUBTLE),
             )
         };
         let mut spans = vec![

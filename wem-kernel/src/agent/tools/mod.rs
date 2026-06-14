@@ -23,6 +23,7 @@ pub mod file_ops;
 pub mod shell_ops;
 pub mod doc_ops;
 pub mod memory_ops;
+pub mod search_ops;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -53,11 +54,13 @@ impl ToolResult {
 }
 
 /// 工具执行的上下文，每次调用时由 AgentLoop 传入。
-/// （第二期扩展 cancel / progress，见设计文档 E 节）
+/// cancel / progress 让长任务工具（Glob/Grep/长 shell）能响应取消、广播进度。
 pub struct ToolContext {
     pub working_dir: PathBuf,   // 当前工作目录（文件操作的基础路径）
     pub session_id: String,     // 当前会话 ID
     pub db: Option<Db>,         // 数据库实例（doc/memory 等需要数据库的工具）
+    pub cancel: tokio_util::sync::CancellationToken, // 取消令牌（长任务工具可检查响应中断）
+    pub progress: tokio::sync::broadcast::Sender<crate::agent::session::AgentEvent>, // 事件广播（工具可发进度）
 }
 
 // ─── 工具分类 ──────────────────────────────────────────────────
@@ -159,18 +162,40 @@ pub struct ToolRegistry {
 impl ToolRegistry {
     pub fn new() -> Self {
         let mut reg = Self { tools: HashMap::new() };
-        reg.register(Arc::new(file_ops::FileRead));
-        reg.register(Arc::new(file_ops::FileWrite));
-        reg.register(Arc::new(file_ops::FileEdit));
-        reg.register(Arc::new(shell_ops::ShellExec));
-        reg.register(Arc::new(doc_ops::DocList));
-        reg.register(Arc::new(doc_ops::DocGet));
-        reg.register(Arc::new(doc_ops::DocWrite));
-        reg.register(Arc::new(doc_ops::DocSearch));
-        reg.register(Arc::new(memory_ops::MemoryGet));
-        reg.register(Arc::new(memory_ops::MemorySearch));
-        reg.register(Arc::new(memory_ops::MemoryWrite));
+        reg.register_filesystem_tools();
+        reg.register_search_tools();
+        reg.register_shell_tools();
+        reg.register_knowledge_tools();
         reg
+    }
+
+    /// 文件系统工具（file_read/write/edit）
+    fn register_filesystem_tools(&mut self) {
+        self.register(Arc::new(file_ops::FileRead));
+        self.register(Arc::new(file_ops::FileWrite));
+        self.register(Arc::new(file_ops::FileEdit));
+    }
+
+    /// 搜索工具（glob/grep，ripgrep 内核）
+    fn register_search_tools(&mut self) {
+        self.register(Arc::new(search_ops::Glob));
+        self.register(Arc::new(search_ops::Grep));
+    }
+
+    /// Shell 工具（shell_exec）
+    fn register_shell_tools(&mut self) {
+        self.register(Arc::new(shell_ops::ShellExec));
+    }
+
+    /// 知识库工具（doc_*/memory_*）
+    fn register_knowledge_tools(&mut self) {
+        self.register(Arc::new(doc_ops::DocList));
+        self.register(Arc::new(doc_ops::DocGet));
+        self.register(Arc::new(doc_ops::DocWrite));
+        self.register(Arc::new(doc_ops::DocSearch));
+        self.register(Arc::new(memory_ops::MemoryGet));
+        self.register(Arc::new(memory_ops::MemorySearch));
+        self.register(Arc::new(memory_ops::MemoryWrite));
     }
 
     pub fn register(&mut self, tool: Arc<dyn Tool>) {

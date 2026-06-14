@@ -120,6 +120,7 @@ pub fn mode_label(m: PermissionMode) -> &'static str {
         PermissionMode::Default => "权限模式 → default（每个写操作/Bash 都确认）",
         PermissionMode::AcceptEdits => "权限模式 → accept-edits（⏵⏵ 工作区内编辑自动批准，Bash 仍确认）",
         PermissionMode::Bypass => "权限模式 → bypass（⏵⏵⏵ 跳过所有确认，deny/危险路径仍拦）",
+        PermissionMode::Plan => "权限模式 → plan（只读规划：读自动批准，写拒绝，Shift+Tab 切回）",
     }
 }
 
@@ -151,6 +152,12 @@ pub struct App {
     // Scroll（usize：长对话视觉行数可能超 u16 上限）
     pub scroll_offset: usize,
     pub auto_scroll: bool,
+
+    // 鼠标选区（自建选择，对标 Claude Code）
+    pub selection: crate::cli::ui::selection::SelectionState,
+    pub pending_copy: bool,
+    pub copied_text: Option<String>,
+    pub chat_area: ratatui::layout::Rect, // 聊天区矩形（render 每帧更新，供选区坐标映射）
 
     // Agent
     pub runtime: Arc<AgentRuntime>,
@@ -209,6 +216,10 @@ impl App {
             cmd_selected: 0,
             scroll_offset: 0,
             auto_scroll: true,
+            selection: Default::default(),
+            pending_copy: false,
+            copied_text: None,
+            chat_area: ratatui::layout::Rect::default(),
             runtime,
             session_id,
             agent_rx: None,
@@ -321,6 +332,12 @@ impl App {
     }
 
     fn handle_ctrl_c(&mut self) {
+        // 有选区时 Ctrl+C 复制选区（对标终端习惯：选中 + Ctrl+C = 复制，不退出）
+        // pending_copy 触发下帧 draw 提取文本 + OSC 52 写剪贴板；选区保留
+        if self.selection.has_selection() {
+            self.pending_copy = true;
+            return;
+        }
         if self.phase != AppPhase::Idle {
             self.runtime.abort_session(&self.session_id);
             self.finalize_streaming();
@@ -339,7 +356,8 @@ impl App {
             return; // 上一轮切换尚在执行
         }
         let next = match self.permission_mode {
-            PermissionMode::Default => PermissionMode::AcceptEdits,
+            PermissionMode::Default => PermissionMode::Plan,
+            PermissionMode::Plan => PermissionMode::AcceptEdits,
             PermissionMode::AcceptEdits => PermissionMode::Bypass,
             PermissionMode::Bypass => PermissionMode::Default,
         };
@@ -369,6 +387,45 @@ impl App {
     /// 到底恢复跟随由渲染层按 total+visible 判定（此处不持有总行数）。
     fn scroll_down(&mut self, lines: usize) {
         self.scroll_offset = self.scroll_offset.saturating_add(lines);
+    }
+
+    /// 鼠标滚轮滚动聊天历史（每次 3 行）。向上 = 看更老，向下 = 看更新。
+    /// 向上滚停用 auto_scroll（留在历史）；向下滚到底由渲染层自动恢复跟随。
+    pub fn wheel_scroll(&mut self, up: bool) {
+        if up {
+            self.scroll_up(3);
+        } else {
+            self.scroll_down(3);
+        }
+    }
+
+    // ── 鼠标选区（自建文本选择，对标 Claude Code）──
+
+    pub fn selection_start(&mut self, col: u16, row: u16) {
+        if let Some((abs, crel)) = self.selection_pos(col, row) {
+            self.selection.start(abs, crel);
+        }
+    }
+    pub fn selection_update(&mut self, col: u16, row: u16) {
+        if let Some((abs, crel)) = self.selection_pos(col, row) {
+            self.selection.update(abs, crel);
+        }
+    }
+    /// 终端 cell (col,row) → (绝对视觉行, 列相对聊天区 x)。聊天区外返回 None。
+    fn selection_pos(&self, col: u16, row: u16) -> Option<(usize, u16)> {
+        let ca = self.chat_area;
+        if row < ca.y || row >= ca.y + ca.height {
+            return None;
+        }
+        let abs = self.scroll_offset + (row - ca.y) as usize;
+        Some((abs, col.saturating_sub(ca.x)))
+    }
+    /// 释放：标记待复制，下帧 draw 提取文本 + OSC 52
+    pub fn selection_finish(&mut self) {
+        self.selection.finish();
+        if self.selection.has_selection() {
+            self.pending_copy = true;
+        }
     }
 
     fn history_prev(&mut self) {
@@ -440,6 +497,13 @@ impl App {
         let text = self.input.trim().to_string();
         if text.is_empty() { return; }
         if text.starts_with('/') {
+            // 纯 `/` 提交（无命令名）：提示补全，不清空输入
+            if text == "/" {
+                self.entries.push(ChatEntry::SystemInfo {
+                    text: "输入命令名，或按 Tab 补全（/help 查看全部）".into(),
+                });
+                return;
+            }
             self.handle_slash_command(&text);
             self.input.clear(); self.cursor = 0; self.history_index = 0;
             return;

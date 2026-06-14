@@ -59,6 +59,15 @@ use crate::repo::Db;
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
 const MAX_TOOL_CONCURRENCY: usize = 8;
 
+/// 把超大工具输出写到系统临时文件，返回路径（供结果引用，对标 Claude Code maxResultSizeChars 落盘）
+fn write_tool_output(content: &str) -> std::io::Result<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join("wem-tools");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.txt", uuid::Uuid::new_v4()));
+    std::fs::write(&path, content)?;
+    Ok(path)
+}
+
 pub struct AgentLoop {
     provider: Arc<dyn Provider>,                     // LLM 提供商（Anthropic / OpenAI 兼容）
     tools: Arc<ToolRegistry>,                         // 工具注册表，按名称查找工具
@@ -70,6 +79,7 @@ pub struct AgentLoop {
     event_tx: tokio::sync::broadcast::Sender<AgentEvent>, // 事件广播发送端
     cancel: tokio_util::sync::CancellationToken,      // 取消令牌，用于中断循环
     persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>, // 消息持久化回调
+    hooks: crate::agent::hooks::HookEngine, // 生命周期 hooks（PreToolUse/PostToolUse/Stop）
 }
 
 /// LLM 返回的待执行工具调用
@@ -172,6 +182,7 @@ impl AgentLoop {
             event_tx,
             cancel,
             persist_fn,
+            hooks: crate::agent::hooks::HookEngine::empty(),
         }
     }
 
@@ -444,10 +455,11 @@ impl AgentLoop {
                 result.content.clone(),
                 result.is_error,
             ));
+            let cap = result.content.floor_char_boundary(result.content.len().min(200));
             let summary = if result.is_error {
-                format!("Error: {}", &result.content[..result.content.len().min(200)])
+                format!("Error: {}", &result.content[..cap])
             } else {
-                result.content[..result.content.len().min(200)].to_string()
+                result.content[..cap].to_string()
             };
             let _ = self.event_tx.send(AgentEvent::ToolCallEnd {
                 id: tc_id,
@@ -692,17 +704,52 @@ impl AgentLoop {
         working_dir: &std::path::Path,
         session_id: &str,
     ) -> (String, ToolResult) {
-        let result = match self.tools.get(&name) {
-            Some(tool) => {
+        // PreToolUse hook（对标 Claude Code，工具执行前用户命令可阻止）
+        let pre_payload = serde_json::json!({ "tool": &name });
+        if let crate::agent::hooks::HookOutcome::Block(msg) = self.hooks
+            .run(crate::agent::hooks::HookEvent::PreToolUse, Some(&name), &pre_payload)
+            .await
+        {
+            return (id, ToolResult::error(format!("blocked by PreToolUse hook: {}", msg)));
+        }
+        let tool = self.tools.get(&name);
+        let mut result = match &tool {
+            Some(t) => {
                 let ctx = ToolContext {
                     working_dir: working_dir.to_path_buf(),
                     session_id: session_id.to_string(),
                     db: self.db.clone(),
+                    cancel: self.cancel.clone(),
+                    progress: self.event_tx.clone(),
                 };
-                tool.execute(args, &ctx).await
+                t.execute(args, &ctx).await
             }
             None => ToolResult::error(format!("Unknown tool: {}", name)),
         };
+        // 超大输出落盘（对标 Claude Code maxResultSizeChars），避免撑爆上下文窗口
+        if !result.is_error {
+            if let Some(t) = &tool {
+                let max = t.max_result_chars();
+                if result.content.len() > max {
+                    if let Ok(path) = write_tool_output(&result.content) {
+                        let total = result.content.len();
+                        let cut = result.content.floor_char_boundary(max);
+                        let preview = result.content[..cut].to_string();
+                        result.content = format!(
+                            "{}\n\n[... truncated ({} chars), full output saved to: {}]",
+                            preview,
+                            total,
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+        // PostToolUse hook（对标 Claude Code，工具执行后通知）
+        let post_payload = serde_json::json!({ "tool": &name, "is_error": result.is_error });
+        let _ = self.hooks
+            .run(crate::agent::hooks::HookEvent::PostToolUse, Some(&name), &post_payload)
+            .await;
         (id, result)
     }
 
@@ -797,6 +844,8 @@ impl AgentLoop {
                     working_dir: working_dir.to_path_buf(),
                     session_id: session_id.to_string(),
                     db: self.db.clone(),
+                    cancel: self.cancel.clone(),
+                    progress: self.event_tx.clone(),
                 };
                 tool.execute(args_val.clone(), &ctx).await
             }

@@ -1,5 +1,6 @@
 //! 状态栏渲染 — 模型名、阶段指示器、spinner
 
+use super::theme;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -12,11 +13,11 @@ use crate::cli::app::{App, AppPhase, spinner_char};
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let phase_style = match &app.phase {
-        AppPhase::Idle => Style::default().fg(Color::DarkGray),
-        AppPhase::Thinking => Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-        AppPhase::Streaming => Style::default().fg(Color::Green),
-        AppPhase::ExecutingTools => Style::default().fg(Color::Cyan),
-        AppPhase::WaitingPermission => Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        AppPhase::Idle => Style::default().fg(theme::SUBTLE),
+        AppPhase::Thinking => Style::default().fg(theme::WARNING).add_modifier(Modifier::BOLD),
+        AppPhase::Streaming => Style::default().fg(theme::SUCCESS),
+        AppPhase::ExecutingTools => Style::default().fg(theme::ACCENT),
+        AppPhase::WaitingPermission => Style::default().fg(theme::ERROR).add_modifier(Modifier::BOLD),
     };
 
     let phase_label = if app.phase != AppPhase::Idle {
@@ -39,12 +40,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     };
 
     let line = Line::from(vec![
-        Span::styled(" wem ", Style::default().fg(Color::White).bg(Color::DarkGray)),
-        Span::styled(format!(" {} ", app.model), Style::default().fg(Color::Cyan)),
+        Span::styled(" wem ", Style::default().fg(theme::TEXT).bg(theme::SUBTLE)),
+        Span::styled(format!(" {} ", app.model), Style::default().fg(theme::ACCENT)),
         Span::styled(phase_label, phase_style),
-        Span::styled(step_info, Style::default().fg(Color::DarkGray)),
-        Span::styled(token_info, Style::default().fg(Color::DarkGray)),
-        Span::styled(" Shift↑↓ scroll  Ctrl+C cancel ", Style::default().fg(Color::DarkGray)),
+        Span::styled(step_info, Style::default().fg(theme::SUBTLE)),
+        Span::styled(token_info, Style::default().fg(theme::SUBTLE)),
+        Span::styled(" Shift↑↓ scroll  Ctrl+C cancel ", Style::default().fg(theme::SUBTLE)),
     ]);
 
     f.render_widget(Paragraph::new(line), area);

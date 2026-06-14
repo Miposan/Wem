@@ -11,6 +11,7 @@ pub mod pet;
 pub mod picker;
 pub mod layout;
 pub mod theme;
+pub mod selection;
 
 use ratatui::{Frame, layout::Rect};
 use super::app::{App, AppPhase};
@@ -56,5 +57,13 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // 会话选择浮层覆盖在最上层
     if app.phase == AppPhase::PickingSession {
         picker::render(f, app);
+    }
+
+    // 选区高亮：选区绝对视觉行映射到当前窗口内的 buffer cell 反色
+    selection::apply_highlight(f.buffer_mut(), &app.selection, app.scroll_offset, app.chat_area);
+    // 待复制：提取选区文本（mouse-up 时选区全在窗口），OSC 52 由 cli 在 draw 后发出
+    if app.pending_copy {
+        app.copied_text = Some(selection::extract_text(f.buffer_mut(), &app.selection, app.scroll_offset, app.chat_area));
+        app.pending_copy = false;
     }
 }

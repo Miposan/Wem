@@ -70,7 +70,8 @@ pub fn wrap_lines(lines: &[Line<'static>], width: usize) -> Vec<Line<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::{Color, Style};
+    use crate::cli::ui::theme;
+    use ratatui::style::Style;
     use ratatui::text::Span;
 
     fn raw(s: &str) -> Line<'static> {
@@ -108,12 +109,12 @@ mod tests {
         // 单 span 超宽断行，断出的每段都保留原 span 样式
         let line = Line::from(vec![Span::styled(
             "abcdef".to_string(),
-            Style::default().fg(Color::Red),
+            Style::default().fg(theme::ERROR),
         )]);
         let v = wrap_line(&line, 3);
         assert_eq!(v.len(), 2); // abc / def
         for row in &v {
-            assert_eq!(row.spans[0].style.fg, Some(Color::Red));
+            assert_eq!(row.spans[0].style.fg, Some(theme::ERROR));
         }
     }
 }

@@ -20,6 +20,8 @@ use crate::cli::app::{App, ChatEntry, ToolCallStatus, spinner_char};
 use super::{layout, markdown, theme};
 
 pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
+    // 记录聊天区矩形，供鼠标选区坐标映射（终端 cell → 绝对视觉行）
+    app.chat_area = chat_area;
     let width = chat_area.width.max(1) as usize;
     let visible = chat_area.height.max(1) as usize;
 
@@ -72,16 +74,26 @@ fn build_logical_lines(app: &App) -> Vec<Line<'static>> {
         match entry {
             ChatEntry::UserMessage { text } => {
                 lines.push(Line::from(vec![
-                    Span::styled(" you", Style::default().fg(theme::SUCCESS).add_modifier(Modifier::BOLD)),
-                    Span::styled("> ", Style::default().fg(theme::SUCCESS)),
+                    Span::styled("❯ ", Style::default().fg(theme::SUCCESS).add_modifier(Modifier::BOLD)),
                 ]));
                 for line in text.lines() {
-                    lines.push(Line::from(Span::styled(format!("   {}", line), Style::default().fg(theme::TEXT))));
+                    lines.push(Line::from(Span::styled(format!("  {}", line), Style::default().fg(theme::TEXT))));
                 }
                 lines.push(Line::raw(""));
             }
             ChatEntry::AssistantText { text } => {
-                for line in markdown::render_lines(text) { lines.push(line); }
+                let mut md = markdown::render_lines(text);
+                // 助手消息首行加 ⏺ 标记（对标 Claude Code BLACK_CIRCLE）
+                if let Some(first) = md.first_mut() {
+                    let mut spans = std::mem::take(&mut first.spans);
+                    let mut prefix = vec![Span::styled(
+                        "⏺ ",
+                        Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+                    )];
+                    prefix.append(&mut spans);
+                    first.spans = prefix;
+                }
+                lines.extend(md);
                 lines.push(Line::raw(""));
             }
             ChatEntry::SystemInfo { text } => {
@@ -104,19 +116,22 @@ fn build_logical_lines(app: &App) -> Vec<Line<'static>> {
                     ToolCallStatus::Done => ("✓", theme::SUCCESS),
                     ToolCallStatus::Error => ("✗", theme::ERROR),
                 };
+                // ⏺ 前缀（对标 Claude Code ToolUseLoader）+ 状态 icon + 工具名 + 参数摘要
                 lines.push(Line::from(vec![
-                    Span::styled("  ", Style::default()),
-                    Span::styled(format!("[{}] {} ", icon, name), Style::default().fg(fg).add_modifier(Modifier::BOLD)),
-                    Span::styled(truncate_str(args_summary, 80), Style::default().fg(theme::SUBTLE)),
+                    Span::styled("  ⏺ ", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("{} ", icon), Style::default().fg(fg).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!("{}", name), Style::default().fg(fg).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!(" {}", truncate_str(args_summary, 80)), Style::default().fg(theme::SUBTLE)),
                 ]));
+                // 结果默认折叠：只显示前 3 行（对标 Claude Code 默认折叠，点击展开后续）
                 if let Some(res) = result {
                     let res_style = match status {
                         ToolCallStatus::Error => Style::default().fg(theme::ERROR),
                         _ => Style::default().fg(theme::SUBTLE),
                     };
-                    for res_line in truncate_str(res, 200).lines() {
+                    for res_line in truncate_str(res, 200).lines().take(3) {
                         lines.push(Line::from(vec![
-                            Span::styled("    │ ", Style::default().fg(theme::SUBTLE)),
+                            Span::styled("    ", Style::default()),
                             Span::styled(res_line.to_string(), res_style),
                         ]));
                     }

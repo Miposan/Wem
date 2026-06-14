@@ -1,9 +1,10 @@
 //! 输入区渲染 — 多行输入框 + 光标定位
 
+use super::theme;
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
 };
@@ -26,20 +27,24 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
     let (prompt, prompt_width): (Span, u16) = if app.phase == AppPhase::Idle {
         match app.permission_mode {
             PermissionMode::Default => (
-                Span::styled(" > ", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+                Span::styled(" > ", Style::default().fg(theme::SUCCESS).add_modifier(Modifier::BOLD)),
                 3,
             ),
             PermissionMode::AcceptEdits => (
-                Span::styled(" »auto ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+                Span::styled(" »auto ", Style::default().fg(theme::WARNING).add_modifier(Modifier::BOLD)),
                 7,
             ),
             PermissionMode::Bypass => (
-                Span::styled(" »bypass ", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+                Span::styled(" »bypass ", Style::default().fg(theme::ERROR).add_modifier(Modifier::BOLD)),
                 9,
+            ),
+            PermissionMode::Plan => (
+                Span::styled(" »plan ", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
+                7,
             ),
         }
     } else {
-        (Span::styled(" ... ", Style::default().fg(Color::DarkGray)), 5)
+        (Span::styled(" ... ", Style::default().fg(theme::SUBTLE)), 5)
     };
 
     // 多行输入：按换行拆分渲染
@@ -50,12 +55,12 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
         if i == 0 {
             all_lines.push(Line::from(vec![
                 prompt.clone(),
-                Span::styled(line.to_string(), Style::default().fg(Color::White)),
+                Span::styled(line.to_string(), Style::default().fg(theme::TEXT)),
             ]));
         } else {
             all_lines.push(Line::from(vec![
                 Span::styled("   ", Style::default()),
-                Span::styled(line.to_string(), Style::default().fg(Color::White)),
+                Span::styled(line.to_string(), Style::default().fg(theme::TEXT)),
             ]));
         }
     }
@@ -65,7 +70,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
 
     let block = Block::default()
         .borders(Borders::TOP)
-        .border_style(Style::default().fg(Color::DarkGray));
+        .border_style(Style::default().fg(theme::SUBTLE));
 
     let para = Paragraph::new(all_lines).block(block);
     f.render_widget(para, area);
@@ -97,25 +102,25 @@ fn render_approval(f: &mut Frame, app: &App, area: Rect) {
 
     let mut lines = Vec::new();
     lines.push(Line::from(vec![
-        Span::styled(" 🔑 ", Style::default().fg(Color::Yellow)),
-        Span::styled(truncated, Style::default().fg(Color::Yellow)),
+        Span::styled(" 🔑 ", Style::default().fg(theme::WARNING)),
+        Span::styled(truncated, Style::default().fg(theme::WARNING)),
     ]));
 
     let mut hints: Vec<Span> = vec![
-        Span::styled("[y]", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+        Span::styled("[y]", Style::default().fg(theme::SUCCESS).add_modifier(Modifier::BOLD)),
         Span::raw(" 允许 "),
     ];
     if has_always {
-        hints.push(Span::styled("[a]", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)));
+        hints.push(Span::styled("[a]", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)));
         hints.push(Span::raw(" 始终允许 "));
     }
-    hints.push(Span::styled("[n]", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)));
+    hints.push(Span::styled("[n]", Style::default().fg(theme::ERROR).add_modifier(Modifier::BOLD)));
     hints.push(Span::raw(" 拒绝"));
     lines.push(Line::from(hints));
 
     let block = Block::default()
         .borders(Borders::TOP)
-        .border_style(Style::default().fg(Color::DarkGray));
+        .border_style(Style::default().fg(theme::SUBTLE));
     f.render_widget(Paragraph::new(lines).block(block), area);
 }
 

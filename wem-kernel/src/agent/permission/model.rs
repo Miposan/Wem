@@ -21,6 +21,8 @@ pub enum PermissionMode {
     AcceptEdits,
     /// 跳过所有 prompt，但 deny / ask / safetyCheck 三道防线仍生效
     Bypass,
+    /// 只读规划模式：读自动批准，写拒绝（规划阶段不改文件，对标 Claude Code plan mode）
+    Plan,
 }
 
 // ─── 行为三态 ──────────────────────────────────────────────────

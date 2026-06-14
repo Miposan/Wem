@@ -268,6 +268,19 @@ impl PermissionEngine {
             };
         }
 
+        // 2b. Plan：只读规划 —— 读操作 Allow，写操作 Deny（规划阶段不改文件）
+        if self.mode == PermissionMode::Plan {
+            if call.is_read_only {
+                return Decision::Allow {
+                    reason: DecisionReason::Mode { mode: PermissionMode::Plan },
+                };
+            }
+            return Decision::Deny {
+                message: format!("{} 在 Plan 模式被拒绝（只读规划，退出 Plan 后执行）", call.name),
+                reason: DecisionReason::Mode { mode: PermissionMode::Plan },
+            };
+        }
+
         // 2b. AcceptEdits + 工作区内写（非只读）→ Allow
         if self.mode == PermissionMode::AcceptEdits && !call.is_read_only {
             if let Some(path) = &call.path {
