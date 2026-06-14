@@ -48,6 +48,8 @@ struct MessagesRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,        // 0.0 ~ 1.0，None 则用 API 默认值
     stream: bool,                    // true = SSE 流式返回，false = 一次性返回
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<serde_json::Value>, // 扩展思考（{"type":"enabled","budget_tokens":N}）
 }
 
 // ─── AnthropicProvider ─────────────────────────────────────────
@@ -176,6 +178,7 @@ impl Provider for AnthropicProvider {
             tools: sdk_tools,
             temperature: if temperature != 0.0 { Some(temperature) } else { None },
             stream: true, // 流式模式
+            thinking: Some(serde_json::json!({ "type": "enabled", "budget_tokens": 4096 })),
         };
 
         // ── 发送 HTTP 请求 ──
@@ -243,6 +246,9 @@ impl Provider for AnthropicProvider {
                                             args_json: partial_json,
                                         })
                                     }
+                                    ContentBlockDelta::ThinkingDelta { thinking } => {
+                                        Ok(StreamEvent::Thinking { text: thinking })
+                                    }
                                     _ => Ok(StreamEvent::TextDelta { text: String::new() }),
                                 },
                                 SdkStreamEvent::ContentBlockStop { .. } => {
@@ -303,6 +309,7 @@ impl Provider for AnthropicProvider {
             tools: vec![],
             temperature: if temperature != 0.0 { Some(temperature) } else { None },
             stream: false,
+            thinking: None, // 非流式（摘要用）不开 thinking
         };
 
         let resp = self

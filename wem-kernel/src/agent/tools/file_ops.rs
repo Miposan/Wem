@@ -197,8 +197,60 @@ impl Tool for FileEdit {
         };
 
         match tokio::fs::write(&path, &new_content).await {
-            Ok(()) => ToolResult::ok(format!("Replaced {} occurrence(s) in {}", count, path.display())),
+            Ok(()) => {
+                let diff = compute_diff(&args.old_text, &args.new_text);
+                ToolResult::ok(format!("Replaced {} occurrence(s) in {}:\n{}", count, path.display(), diff))
+            }
             Err(e) => ToolResult::error(format!("Failed to write {}: {}", path.display(), e)),
         }
     }
+}
+
+/// 计算行级 unified diff（含上下文 + 摘要，对标 CodeWhale diff_render）
+///
+/// 输出格式：
+///   +N −M  (摘要行)
+///   上下文行（空格前缀）
+///   +新增行
+///   -删除行
+fn compute_diff(old: &str, new: &str) -> String {
+    use similar::{ChangeTag, TextDiff};
+    let diff = TextDiff::from_lines(old, new);
+    let mut added = 0u32;
+    let mut deleted = 0u32;
+
+    // 先统计变更数
+    for change in diff.iter_all_changes() {
+        match change.tag() {
+            ChangeTag::Insert => added += 1,
+            ChangeTag::Delete => deleted += 1,
+            ChangeTag::Equal => {}
+        }
+    }
+
+    let mut out = String::new();
+    out.push_str(&format!("+{} −{}", added, deleted));
+
+    // 按 grouped_ops 输出（3 行上下文）
+    for group in diff.grouped_ops(3) {
+        for op in &group {
+            for change in diff.iter_changes(op) {
+                match change.tag() {
+                    ChangeTag::Insert => {
+                        out.push_str("\n+");
+                        out.push_str(change.value().trim_end());
+                    }
+                    ChangeTag::Delete => {
+                        out.push_str("\n-");
+                        out.push_str(change.value().trim_end());
+                    }
+                    ChangeTag::Equal => {
+                        out.push_str("\n ");
+                        out.push_str(change.value().trim_end());
+                    }
+                }
+            }
+        }
+    }
+    out
 }

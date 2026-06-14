@@ -2,6 +2,7 @@
 //!
 //! 使用标准 session 模式，workspace 记忆通过 prompt 自动注入。
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,15 +14,18 @@ use crate::agent::permission::{ApprovalDecision, Behavior, PermissionMode, RuleU
 use crate::agent::provider::{ContentBlock, Message, Role};
 use crate::agent::runtime::AgentRuntime;
 use crate::agent::session::{AgentEvent, Phase, SessionConfig, SessionSummary};
-use crate::cli::ui::pet::PetState;
-use crate::cli::ui::pet::sprite::CatColorMap;
 
 // ─── 对话条目 ──────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 pub enum ChatEntry {
     UserMessage { text: String },
-    AssistantText { text: String },
+    AssistantText {
+        text: String,
+        /// 缓存：宽度无关的 markdown 解析结果（resize 时只重排不重解析）
+        #[allow(clippy::type_complexity)]
+        parsed: OnceCell<Arc<crate::cli::ui::markdown::ParsedMarkdown>>,
+    },
     ToolCard {
         id: String,
         name: String,
@@ -53,9 +57,6 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "/model", desc: "Show current model" },
     SlashCommand { name: "/cost", desc: "Show token usage" },
     SlashCommand { name: "/history", desc: "Show entry count" },
-    SlashCommand { name: "/color", desc: "Cycle/set cat color" },
-    SlashCommand { name: "/pet", desc: "Pet the cat" },
-    SlashCommand { name: "/feed", desc: "Feed the cat" },
 ];
 
 // ─── 应用阶段 ──────────────────────────────────────────────
@@ -114,6 +115,26 @@ pub fn spinner_char(frame: u32) -> &'static str {
     SPINNER_FRAMES[frame as usize % SPINNER_FRAMES.len()]
 }
 
+/// JSON 参数 → "key: value, key: value"（工具卡片显示，非原始 JSON）
+pub fn format_args_json(args: &serde_json::Value) -> String {
+    if let Some(obj) = args.as_object() {
+        obj.iter()
+            .map(|(k, v)| format!("{}: {}", k, format_json_value(v)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        args.to_string()
+    }
+}
+
+fn format_json_value(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Null => "null".into(),
+        other => other.to_string(),
+    }
+}
+
 /// 权限模式可读标签（切换时落入聊天日志，告知用户当前模式语义）
 pub fn mode_label(m: PermissionMode) -> &'static str {
     match m {
@@ -131,6 +152,7 @@ pub struct App {
     pub entries: Vec<ChatEntry>,
     pub phase: AppPhase,
     pub streaming_text: String,
+    pub streaming_thinking: String,
     pub tick_frame: u32,
     pub step: u32,
     pub max_steps: u32,
@@ -176,7 +198,8 @@ pub struct App {
     pub resume_selected: usize,
     pub pending_resume: Option<String>,
 
-    pub pet: PetState,
+    /// 是否需要重绘（对标 CodeWhale needs_redraw：状态变更置 true，绘制后置 false）
+    pub needs_redraw: bool,
 }
 
 impl App {
@@ -203,6 +226,7 @@ impl App {
             entries: Vec::new(),
             phase: AppPhase::Idle,
             streaming_text: String::new(),
+            streaming_thinking: String::new(),
             tick_frame: 0,
             step: 0, max_steps: 0,
             total_input_tokens: 0, total_output_tokens: 0,
@@ -232,7 +256,7 @@ impl App {
             resume_items: Vec::new(),
             resume_selected: 0,
             pending_resume: None,
-            pet: PetState::new(),
+            needs_redraw: true,
         }
     }
 
@@ -279,8 +303,9 @@ impl App {
             return true;
         }
 
-        // 审批模式：拦截 y/a/n，忽略其余按键（防止误输入污染输入缓冲）
-        if self.phase == AppPhase::WaitingPermission && self.pending_approval.is_none() {
+        // 审批模式：所有按键都拦截（防止重复按键泄漏到输入缓冲）
+        // pending_approval 已被设置时仍拦截，等 tick 异步消耗后 phase 会切换
+        if self.phase == AppPhase::WaitingPermission {
             match key.code {
                 KeyCode::Char('y') | KeyCode::Enter => {
                     self.pending_approval = Some(ApprovalDecision::AllowOnce);
@@ -517,6 +542,7 @@ impl App {
 
         self.phase = AppPhase::Thinking;
         self.streaming_text.clear();
+        self.streaming_thinking.clear();
         self.auto_scroll = true;
 
         self.pending_message = Some(text);
@@ -602,6 +628,7 @@ impl App {
         self.entries = entries;
         self.permission_mode = mode;
         self.streaming_text.clear();
+        self.streaming_thinking.clear();
         self.agent_rx = None;
         self.input.clear();
         self.cursor = 0;
@@ -645,8 +672,11 @@ impl App {
                 self.phase = AppPhase::Streaming;
                 self.auto_scroll = true;
             }
+            AgentEvent::Thinking { text } => {
+                self.streaming_thinking.push_str(&text);
+            }
             AgentEvent::ToolCallBegin { id, name, args } => {
-                let args_str = args.to_string();
+                let args_str = format_args_json(&args);
                 let summary = if args_str.len() > 80 {
                     format!("{}...", &args_str[..args_str.floor_char_boundary(80)])
                 } else { args_str };
@@ -706,7 +736,6 @@ impl App {
             AgentEvent::Error { message } => {
                 self.finalize_streaming();
                 self.entries.push(ChatEntry::Error { text: message });
-                self.pet.startle();
                 self.phase = AppPhase::Idle;
                 self.agent_rx = None;
             }
@@ -716,7 +745,7 @@ impl App {
     fn finalize_streaming(&mut self) {
         if !self.streaming_text.is_empty() {
             let text = std::mem::take(&mut self.streaming_text);
-            self.entries.push(ChatEntry::AssistantText { text });
+            self.entries.push(ChatEntry::AssistantText { text, parsed: OnceCell::new() });
         }
     }
 
@@ -766,37 +795,6 @@ impl App {
                     text: format!("Tokens — input: {}, output: {}", self.total_input_tokens, self.total_output_tokens),
                 });
             }
-            cmd if cmd.starts_with("/color") || cmd.starts_with("/theme") => {
-                let parts: Vec<&str> = cmd.split_whitespace().collect();
-                if parts.len() > 1 {
-                    let name = parts[1];
-                    if let Some(idx) = CatColorMap::NAMES.iter().position(|&n| n == name) {
-                        self.pet.set_color_map(CatColorMap::ALL[idx]);
-                        self.entries.push(ChatEntry::SystemInfo {
-                            text: format!("Cat color: {}", name),
-                        });
-                    } else {
-                        self.entries.push(ChatEntry::Error {
-                            text: format!("Unknown color: {}. Available: {}", name, CatColorMap::NAMES.join(", ")),
-                        });
-                    }
-                } else {
-                    let current = CatColorMap::ALL.iter().position(|t| *t == *self.pet.color_map()).unwrap_or(0);
-                    let next = (current + 1) % CatColorMap::ALL.len();
-                    self.pet.set_color_map(CatColorMap::ALL[next]);
-                    self.entries.push(ChatEntry::SystemInfo {
-                        text: format!("Cat color: {}", CatColorMap::NAMES[next]),
-                    });
-                }
-            }
-            "/pet" => {
-                self.pet.pet();
-                self.entries.push(ChatEntry::SystemInfo { text: "You pet the cat! purr~".into() });
-            }
-            "/feed" => {
-                self.pet.feed();
-                self.entries.push(ChatEntry::SystemInfo { text: "You fed the cat! yummy!".into() });
-            }
             "/history" => {
                 self.entries.push(ChatEntry::SystemInfo { text: format!("{} entries", self.entries.len()) });
             }
@@ -841,7 +839,7 @@ fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                     match block {
                         ContentBlock::Text { text } => {
                             if !text.trim().is_empty() {
-                                entries.push(ChatEntry::AssistantText { text: text.clone() });
+                                entries.push(ChatEntry::AssistantText { text: text.clone(), parsed: OnceCell::new() });
                             }
                         }
                         ContentBlock::ToolUse { id, name, input } => {

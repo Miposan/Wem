@@ -95,12 +95,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let tools = Arc::new(registry);
+    // 生命周期 hooks（from config.agent.hooks，对标 Claude Code）
+    let hooks = wem_kernel::agent::hooks::HookEngine::new(cfg.agent.hooks.clone());
     let runtime = Arc::new(wem_kernel::agent::runtime::AgentRuntime::new(
         Arc::new(wem_kernel::agent::session::SessionManager::with_db(db.clone())),
         model_registry,
         tools,
         200_000,
         Some(db.clone()),
+        hooks,
     ));
 
     let agent_state = Arc::new(wem_kernel::agent::handler::AgentState {

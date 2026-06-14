@@ -57,6 +57,9 @@ pub struct AgentConfig {
     pub custom_headers: HashMap<String, String>,
     #[serde(default)]
     pub mcp_servers: Vec<McpServerConfig>,
+    /// 生命周期 hooks（对标 Claude Code）
+    #[serde(default)]
+    pub hooks: Vec<crate::agent::hooks::HookConfig>,
 }
 
 impl Default for Config {
@@ -98,6 +101,7 @@ impl Default for AgentConfig {
             api_key_env: "API_KEY".to_string(),
             custom_headers: HashMap::new(),
             mcp_servers: Vec::new(),
+            hooks: Vec::new(),
         }
     }
 }

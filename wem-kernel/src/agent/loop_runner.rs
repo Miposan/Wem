@@ -170,6 +170,7 @@ impl AgentLoop {
         db: Option<Db>,
         persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>,
         permission: Arc<Mutex<PermissionEngine>>,
+        hooks: crate::agent::hooks::HookEngine,
     ) -> Self {
         Self {
             provider,
@@ -182,7 +183,7 @@ impl AgentLoop {
             event_tx,
             cancel,
             persist_fn,
-            hooks: crate::agent::hooks::HookEngine::empty(),
+            hooks,
         }
     }
 
@@ -400,6 +401,10 @@ impl AgentLoop {
                     if let Some(tc) = current_tool_call.take() {
                         tool_calls.push(tc);
                     }
+                }
+                StreamEvent::Thinking { text } => {
+                    // 扩展思考 delta → 广播（chat 渲染淡色思考块，对标 Claude Code）
+                    let _ = self.event_tx.send(AgentEvent::Thinking { text });
                 }
                 StreamEvent::Done { usage: u } => { usage = Some(u); break; }
             }

@@ -45,6 +45,7 @@ pub struct HookConfig {
 }
 
 /// Hook 引擎（按事件分组）
+#[derive(Clone)]
 pub struct HookEngine {
     by_event: HashMap<HookEvent, Vec<HookConfig>>,
 }

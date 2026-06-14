@@ -145,7 +145,15 @@ fn paths_to_check(path: &Path) -> Vec<PathBuf> {
     let mut v = vec![path.to_path_buf()];
     if let Ok(resolved) = path.canonicalize() {
         if resolved != path {
-            v.push(resolved);
+            // Windows canonicalize 自动加 \\?\ 长路径前缀（正常行为，非攻击），
+            // strip 后再检查（用户手动输入 \\?\ 仍由上面的原始 path 捕获）
+            let s = resolved.to_string_lossy().into_owned();
+            let stripped = s
+                .strip_prefix(r"\\?\")
+                .or_else(|| s.strip_prefix(r"\\.\"))
+                .map(PathBuf::from)
+                .unwrap_or(resolved);
+            v.push(stripped);
         }
     }
     v

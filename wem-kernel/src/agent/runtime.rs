@@ -36,6 +36,7 @@ pub struct AgentRuntime {
     tools: Arc<ToolRegistry>,                // 工具注册表
     max_context_tokens: u32,                 // 默认上下文窗口上限
     db: Option<Db>,                          // 数据库实例
+    hooks: crate::agent::hooks::HookEngine,  // 生命周期 hooks（from config）
 }
 
 impl AgentRuntime {
@@ -45,6 +46,7 @@ impl AgentRuntime {
         tools: Arc<ToolRegistry>,
         max_context_tokens: u32,
         db: Option<Db>,
+        hooks: crate::agent::hooks::HookEngine,
     ) -> Self {
         Self {
             session_manager,
@@ -52,6 +54,7 @@ impl AgentRuntime {
             tools,
             max_context_tokens,
             db,
+            hooks,
         }
     }
 
@@ -284,6 +287,7 @@ impl AgentRuntime {
             self.db.clone(),
             persist_fn,
             permission,
+            self.hooks.clone(),
         );
 
         let session = session.clone();

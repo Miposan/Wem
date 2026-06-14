@@ -26,3 +26,36 @@ pub const WARNING: Color  = Color::Rgb(229, 192, 123); // 警告 / 代码 / 上�
 // ── 选中态（命令补全等反色高亮）──
 pub const SELECT_BG: Color = Color::Rgb(60, 90, 140);
 pub const SELECT_FG: Color = Color::Rgb(235, 240, 248);
+
+// ── Diff 着色（对标 CodeWhale diff_render）──
+pub const DIFF_ADDED_BG: Color = Color::Rgb(30, 60, 40);    // + 行暗绿底
+pub const DIFF_DELETED_BG: Color = Color::Rgb(70, 35, 40);  // - 行暗红底
+
+// ── 权限模式色（header/footer/输入符统一来源）──
+// default=绿（安全）/ acceptEdits=黄（半自动）/ bypass=红（全自动危险）/ plan=蓝（只读）
+pub const MODE_DEFAULT: Color = SUCCESS;
+pub const MODE_ACCEPT: Color = WARNING;
+pub const MODE_BYPASS: Color = ERROR;
+pub const MODE_PLAN: Color = ACCENT;
+
+/// 权限模式 → 对应语义色（header mode chip / footer / 输入符提示 共用）
+pub fn mode_color(mode: crate::agent::permission::PermissionMode) -> Color {
+    use crate::agent::permission::PermissionMode;
+    match mode {
+        PermissionMode::Default => MODE_DEFAULT,
+        PermissionMode::AcceptEdits => MODE_ACCEPT,
+        PermissionMode::Bypass => MODE_BYPASS,
+        PermissionMode::Plan => MODE_PLAN,
+    }
+}
+
+/// 权限模式 → 短标签（footer chip / header 共用）
+pub fn mode_label(mode: crate::agent::permission::PermissionMode) -> &'static str {
+    use crate::agent::permission::PermissionMode;
+    match mode {
+        PermissionMode::Default => "default",
+        PermissionMode::AcceptEdits => "accept",
+        PermissionMode::Bypass => "bypass",
+        PermissionMode::Plan => "plan",
+    }
+}

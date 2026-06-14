@@ -40,6 +40,7 @@ pub enum StreamEvent {
     ToolCallBegin { id: String, name: String }, // LLM决定调用工具名
     ToolCallDelta { id: String, args_json: String }, // LLM逐步输出工具arg的JSON字符串
     ToolCallEnd { id: String }, // 工具参数调用完毕
+    Thinking { text: String }, // 扩展思考 delta（对标 Claude Code extended thinking）
     Done { usage: TokenUsage }, // 整个响应结束，附带token用量统计
 }
 

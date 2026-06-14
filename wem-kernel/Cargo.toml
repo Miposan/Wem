@@ -99,3 +99,9 @@ regex = "1.12.3"
 
 # PNG 解码（预留）
 image = "0.25"
+
+# 跨平台原生剪贴板（复制选区文本，对标 CodeWhale arboard，不依赖终端 OSC 52）
+arboard = "3"
+
+# 文本 diff（file_edit 变更预览，对标 CodeWhale diff_render）
+similar = "2"

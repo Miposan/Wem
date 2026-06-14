@@ -104,21 +104,25 @@ pub fn extract_text(buffer: &Buffer, sel: &SelectionState, scroll: usize, area: 
         let mut line = String::new();
         for col in c_start..=c_end {
             let sym = buffer[(col, screen_row)].symbol();
-            // 跳过边框字符（表格/代码块竖边框），让复制更干净（不带走 │ 和 padding）
-            if sym == "│" || sym == "┊" || sym == "║" {
-                continue;
-            }
+            // 保留 │（表格列分隔/代码块边框，结构清晰），只去行尾 padding
             if !sym.is_empty() {
                 line.push_str(sym);
+            } else {
+                line.push(' ');
             }
         }
-        out.push_str(line.trim()); // 首尾空格都去（行尾 padding 不复制）
+        out.push_str(line.trim());
     }
     out
 }
 
-/// OSC 52 复制到系统剪贴板：`ESC ] 52 ; c ; <base64> BEL`
+/// 复制到系统剪贴板：优先 arboard 原生（跨平台，不依赖终端），失败 fallback OSC 52
 pub fn osc52_copy(text: &str) -> std::io::Result<()> {
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        if cb.set_text(text).is_ok() {
+            return Ok(());
+        }
+    }
     let b64 = base64_encode(text.as_bytes());
     let seq = format!("\x1b]52;c;{}\x07", b64);
     use std::io::Write;

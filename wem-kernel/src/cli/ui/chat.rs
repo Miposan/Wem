@@ -8,6 +8,8 @@
 //!
 //! 配色统一走 `theme`（对标 Claude Code 语义化真彩色）。
 
+use std::sync::Arc;
+
 use ratatui::{
     Frame,
     style::{Modifier, Style},
@@ -25,8 +27,9 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
     let width = chat_area.width.max(1) as usize;
     let visible = chat_area.height.max(1) as usize;
 
-    // ① 逻辑行 → ② 视觉行（按宽度 wrap，得到精确总行数）
-    let logical = build_logical_lines(app);
+    // ① 逻辑行（markdown 在已知宽度下预渲染，layout 仅做安全网）
+    let logical = build_logical_lines(app, width);
+    // ② 视觉行（安全网 wrap —— 任何超出宽度的行再折行）
     let visual = layout::wrap_lines(&logical, width);
     let total = visual.len();
 
@@ -65,24 +68,41 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
     }
 }
 
-/// 构建逻辑行（entry → 带 styled span 的 Line，未 wrap）。
-/// 各 entry 的样式逻辑集中在此，wrap 由 layout 模块统一处理。
-fn build_logical_lines(app: &App) -> Vec<Line<'static>> {
+/// 构建逻辑行（entry → 带 styled span 的 Line）。
+/// markdown 块在已知宽度下预渲染（word-wrap + 边框），layout 仅做安全网再折行。
+fn build_logical_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     for entry in &app.entries {
         match entry {
             ChatEntry::UserMessage { text } => {
-                lines.push(Line::from(vec![
-                    Span::styled("❯ ", Style::default().fg(theme::SUCCESS).add_modifier(Modifier::BOLD)),
-                ]));
+                // ❯ 提示符 + 首行文本同行（对标 Claude Code），续行缩进 2
+                let mut first = true;
                 for line in text.lines() {
-                    lines.push(Line::from(Span::styled(format!("  {}", line), Style::default().fg(theme::TEXT))));
+                    if first {
+                        lines.push(Line::from(vec![
+                            Span::styled("❯ ", Style::default().fg(theme::SUCCESS).add_modifier(Modifier::BOLD)),
+                            Span::styled(line.to_string(), Style::default().fg(theme::TEXT)),
+                        ]));
+                        first = false;
+                    } else {
+                        lines.push(Line::from(Span::styled(format!("  {}", line), Style::default().fg(theme::TEXT))));
+                    }
+                }
+                if first {
+                    // 空消息：仅 ❯
+                    lines.push(Line::from(vec![
+                        Span::styled("❯ ", Style::default().fg(theme::SUCCESS).add_modifier(Modifier::BOLD)),
+                    ]));
                 }
                 lines.push(Line::raw(""));
             }
-            ChatEntry::AssistantText { text } => {
-                let mut md = markdown::render_lines(text);
+            ChatEntry::AssistantText { text, parsed } => {
+                // 延迟解析 + 缓存：首次解析走 pulldown-cmark + syntect，后续只走 render
+                let parsed_md = parsed.get_or_init(|| {
+                    Arc::new(markdown::parse(text))
+                });
+                let mut md = markdown::render_parsed(parsed_md, (width.saturating_sub(2)).max(20) as u16);
                 // 助手消息首行加 ⏺ 标记（对标 Claude Code BLACK_CIRCLE）
                 if let Some(first) = md.first_mut() {
                     let mut spans = std::mem::take(&mut first.spans);
@@ -123,37 +143,106 @@ fn build_logical_lines(app: &App) -> Vec<Line<'static>> {
                     Span::styled(format!("{}", name), Style::default().fg(fg).add_modifier(Modifier::BOLD)),
                     Span::styled(format!(" {}", truncate_str(args_summary, 80)), Style::default().fg(theme::SUBTLE)),
                 ]));
-                // 结果默认折叠：只显示前 3 行（对标 Claude Code 默认折叠，点击展开后续）
+                // 结果默认折叠（对标 Claude Code 默认折叠，点击展开后续）
                 if let Some(res) = result {
                     let res_style = match status {
                         ToolCallStatus::Error => Style::default().fg(theme::ERROR),
                         _ => Style::default().fg(theme::SUBTLE),
                     };
-                    for res_line in truncate_str(res, 200).lines().take(3) {
-                        lines.push(Line::from(vec![
-                            Span::styled("    ", Style::default()),
-                            Span::styled(res_line.to_string(), res_style),
-                        ]));
+                    // 仅 file_edit 类工具才做 diff 着色（首行含统计 "+N −M"）
+                    let is_diff = name == "file_edit" && res.lines().count() >= 2;
+                    if is_diff {
+                        // 首行摘要（Replaced N...）
+                        if let Some(first) = res.lines().next() {
+                            lines.push(Line::from(vec![
+                                Span::styled("    ", Style::default()),
+                                Span::styled(first.to_string(), Style::default().fg(theme::SUBTLE)),
+                            ]));
+                        }
+                        // 变更行（跳过首行统计 "+N −M"）
+                        for res_line in res.lines().skip(1).take(8) {
+                            let line_style = if res_line.starts_with('+') {
+                                Style::default().fg(theme::SUCCESS).bg(theme::DIFF_ADDED_BG)
+                            } else if res_line.starts_with('-') {
+                                Style::default().fg(theme::ERROR).bg(theme::DIFF_DELETED_BG)
+                            } else {
+                                Style::default().fg(theme::INACTIVE)
+                            };
+                            lines.push(Line::from(vec![
+                                Span::styled("    ", Style::default()),
+                                Span::styled(res_line.to_string(), line_style),
+                            ]));
+                        }
+                        let shown = res.lines().skip(1).take(8).count();
+                        let total = res.lines().skip(1).count();
+                        if total > shown {
+                            lines.push(Line::from(Span::styled(
+                                format!("    ... {} more lines", total - shown),
+                                Style::default().fg(theme::SUBTLE),
+                            )));
+                        }
+                    } else {
+                        // 普通工具结果：不做 diff 着色，统一用结果样式
+                        for res_line in truncate_str(res, 200).lines().take(5) {
+                            lines.push(Line::from(vec![
+                                Span::styled("    ", Style::default()),
+                                Span::styled(res_line.to_string(), res_style),
+                            ]));
+                        }
                     }
                 }
             }
         }
     }
 
-    // 流式响应（带光标块）
+    // 扩展思考（淡色斜体，在文本前，对标 Claude Code AssistantThinkingMessage）
+    if !app.streaming_thinking.is_empty() {
+        for line in app.streaming_thinking.lines() {
+            lines.push(Line::from(Span::styled(
+                format!("  {}", line),
+                Style::default().fg(theme::SUBTLE).add_modifier(Modifier::ITALIC),
+            )));
+        }
+        lines.push(Line::raw(""));
+    }
+
+    // 流式响应（带光标块）—— 流式文本不缓存（持续变化）
     if !app.streaming_text.is_empty() {
-        for line in markdown::render_lines(&app.streaming_text) { lines.push(line); }
+        let parsed = markdown::parse(&app.streaming_text);
+        for line in markdown::render_parsed(&parsed, (width.saturating_sub(2)).max(20) as u16) {
+            lines.push(line);
+        }
         lines.push(Line::from(Span::styled(" ▍", Style::default().fg(theme::ACCENT))));
     }
 
-    // 空状态占位
+    // 空状态欢迎界面（首次启动）
     if app.entries.is_empty() && app.streaming_text.is_empty() {
         lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled("  wem agent", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD))));
+        lines.push(Line::raw(""));
+        // 品牌标题
         lines.push(Line::from(Span::styled(
-            "  Type a message or /help for commands.\n  Shift+Enter for multi-line input.",
-            Style::default().fg(theme::SUBTLE),
+            "  wem agent",
+            Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
         )));
+        lines.push(Line::raw(""));
+        // 引导提示
+        lines.push(Line::from(Span::styled(
+            "  问我任何问题，或输入命令开始",
+            Style::default().fg(theme::TEXT),
+        )));
+        lines.push(Line::raw(""));
+        let hint_style = Style::default().fg(theme::SUBTLE);
+        let key_style = Style::default().fg(theme::INACTIVE).add_modifier(Modifier::BOLD);
+        lines.push(Line::from(vec![
+            Span::styled("  ", hint_style),
+            Span::styled("/help", key_style),
+            Span::styled(" 查看命令    ", hint_style),
+            Span::styled("Shift+Enter", key_style),
+            Span::styled(" 换行    ", hint_style),
+            Span::styled("Shift+Tab", key_style),
+            Span::styled(" 切换权限模式", hint_style),
+        ]));
+        lines.push(Line::raw(""));
     }
 
     lines

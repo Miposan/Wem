@@ -134,6 +134,7 @@ pub struct SessionSummary {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     TextDelta { text: String },                                       // LLM 输出的文本增量
+    Thinking { text: String },                                        // 扩展思考增量（对标 Claude Code thinking）
     ToolCallBegin { id: String, name: String, args: serde_json::Value }, // 工具调用开始
     ToolCallEnd { id: String, result_summary: String },               // 工具调用结束（含结果摘要）
     PermissionRequired {
