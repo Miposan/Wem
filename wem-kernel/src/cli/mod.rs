@@ -10,12 +10,9 @@ pub mod frame_rate_limiter;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
 use crossterm::event::{Event, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use crate::agent::runtime::AgentRuntime;
-
-use frame_rate_limiter::FrameRateLimiter;
 
 pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dyn std::error::Error>> {
     crossterm::terminal::enable_raw_mode()?;
@@ -24,25 +21,35 @@ pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dy
     let mut terminal = ratatui::Terminal::new(backend)?;
     crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
+    // 开启 focus 事件报告 —— 用于 FocusGained 时重新激活 mouse capture
+    // （对标 CodeWhale recover_terminal_modes：某些终端首次 mouse tracking 不激活，
+    //   focus 切换后重 enable 才稳定）
+    crossterm::execute!(std::io::stdout(), crossterm::event::EnableFocusChange)?;
     terminal.clear()?;
 
     let mut app = app::App::new(runtime, model).await;
 
+    // event reader 线程：阻塞 poll + read，把 key/mouse 事件送入 channel
     let running = Arc::new(AtomicBool::new(true));
     let running_clone = running.clone();
-
     let (key_tx, mut key_rx) = tokio::sync::mpsc::channel::<crossterm::event::KeyEvent>(100);
     let (mouse_tx, mut mouse_rx) = tokio::sync::mpsc::channel::<MouseEvent>(100);
-    let key_tx_for_signal = key_tx.clone();
+    let (focus_tx, mut focus_rx) = tokio::sync::mpsc::channel::<()>(16);
+    let key_tx_signal = key_tx.clone();
     let _event_thread = tokio::task::spawn_blocking(move || {
         while running_clone.load(Ordering::Relaxed) {
-            if crossterm::event::poll(std::time::Duration::from_millis(50)).unwrap() {
-                match crossterm::event::read().unwrap() {
-                    Event::Key(key) if key.kind == KeyEventKind::Press => {
+            if crossterm::event::poll(std::time::Duration::from_millis(50)).unwrap_or(false) {
+                match crossterm::event::read() {
+                    Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => {
                         let _ = key_tx.blocking_send(key);
                     }
-                    Event::Mouse(mouse) => {
+                    Ok(Event::Mouse(mouse)) => {
                         let _ = mouse_tx.blocking_send(mouse);
+                    }
+                    // FocusGained：终端重获焦点 → 通知主循环重新激活 mouse capture
+                    // （对标 CodeWhale recover_terminal_modes on FocusGained）
+                    Ok(Event::FocusGained) => {
+                        let _ = focus_tx.blocking_send(());
                     }
                     _ => {}
                 }
@@ -53,21 +60,23 @@ pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dy
     let tick = tokio::time::interval(std::time::Duration::from_millis(80));
     tokio::pin!(tick);
 
-    let mut frame_limiter = FrameRateLimiter::default();
     let mut cursor_visible = false;
 
     while app.running {
-        // ── 批量 drain 输入事件（多个 mouse drag 只画一次）──
+        // ── 批量 drain 所有待处理输入事件（多个 mouse drag 合并处理）──
         loop {
             let mut drained = false;
             while let Ok(key) = key_rx.try_recv() {
                 app.handle_key(key);
-                app.needs_redraw = true;
                 drained = true;
             }
             while let Ok(mouse) = mouse_rx.try_recv() {
                 handle_mouse_event(&mut app, mouse);
-                app.needs_redraw = true;
+                drained = true;
+            }
+            // FocusGained：重新激活 mouse capture（对标 CodeWhale recover）
+            if focus_rx.try_recv().is_ok() {
+                let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
                 drained = true;
             }
             if !drained {
@@ -75,20 +84,22 @@ pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dy
             }
         }
 
-        // ── 等 tick 或新事件 ──
+        // ── 阻塞等下一个事件或 tick ──
         tokio::select! {
             Some(key) = key_rx.recv() => {
                 app.handle_key(key);
-                app.needs_redraw = true;
             }
             Some(mouse) = mouse_rx.recv() => {
                 handle_mouse_event(&mut app, mouse);
-                app.needs_redraw = true;
+            }
+            // 焦点恢复：终端重获焦点时重新激活 mouse capture
+            Some(()) = focus_rx.recv() => {
+                let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
             }
             _ = tick.tick() => {}
         }
 
-        // ── Tick 逻辑 ──
+        // ── Tick 逻辑（每轮执行）──
         app.poll_agent_events();
         if !app.running { break; }
         app.tick_frame = app.tick_frame.wrapping_add(1);
@@ -108,43 +119,37 @@ pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dy
             app.apply_pending_resume().await;
         }
 
-        // tick 每轮都触发绘制（驱动动画 + 确保 poll_agent_events 产生的帧不丢）
-        app.needs_redraw = true;
+        // ── 绘制（每轮无条件，drain 已合并同批次事件，不会过快）──
+        terminal.draw(|f| ui::render(f, &mut app))?;
 
-        // ── 绘制（帧率限制 120fps）──
-        let now = Instant::now();
-        if app.needs_redraw && frame_limiter.time_until_next_draw(now).is_none() {
-            terminal.draw(|f| ui::render(f, &mut app))?;
-            frame_limiter.mark_emitted(Instant::now());
-            app.needs_redraw = false;
-
-            if let Some(text) = app.copied_text.take() {
-                if !text.trim().is_empty() {
-                    let _ = ui::selection::osc52_copy(&text);
-                }
+        // OSC 52 复制选区文本（draw 已提取到 app.copied_text）
+        if let Some(text) = app.copied_text.take() {
+            if !text.trim().is_empty() {
+                let _ = ui::selection::osc52_copy(&text);
             }
+        }
 
-            let want_visible = app.phase == app::AppPhase::Idle;
-            if want_visible != cursor_visible {
-                cursor_visible = want_visible;
-                if want_visible {
-                    let _ = crossterm::execute!(std::io::stdout(), crossterm::cursor::Show);
-                } else {
-                    let _ = crossterm::execute!(std::io::stdout(), crossterm::cursor::Hide);
-                }
+        // 光标可见性：仅 Idle（输入态）显示
+        let want_visible = app.phase == app::AppPhase::Idle;
+        if want_visible != cursor_visible {
+            cursor_visible = want_visible;
+            if want_visible {
+                let _ = crossterm::execute!(std::io::stdout(), crossterm::cursor::Show);
+            } else {
+                let _ = crossterm::execute!(std::io::stdout(), crossterm::cursor::Hide);
             }
         }
     }
 
     // 通知 event reader 线程退出
     running.store(false, Ordering::Relaxed);
-    // 往 channel 发一条假消息以解除 poll 阻塞（如果正在 poll）
-    let _ = key_tx_for_signal.send(crossterm::event::KeyEvent::new(
+    let _ = key_tx_signal.send(crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Null,
         crossterm::event::KeyModifiers::empty(),
     ));
 
     crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture)?;
+    crossterm::execute!(std::io::stdout(), crossterm::event::DisableFocusChange)?;
     crossterm::terminal::disable_raw_mode()?;
     crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen)?;
     terminal.show_cursor()?;

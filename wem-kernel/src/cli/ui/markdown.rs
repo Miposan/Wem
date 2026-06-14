@@ -352,58 +352,130 @@ fn render_table(rows: &[Vec<String>], aligns: &[Alignment], width: usize) -> Vec
     let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
     if cols == 0 { return vec![]; }
 
-    let mut widths = vec![4usize; cols];
+    // 每列最大宽度上限：均分可用宽度，min 8（对标 CodeWhale table_col_width）
+    let max_col_w = (width.saturating_sub((cols + 1) * 3) / cols).max(8);
+
+    // 每列实际宽度 = min(内容最宽, max_col_w) —— 自适应但不撑爆
+    let mut widths = vec![0usize; cols];
     for (ci, w) in widths.iter_mut().enumerate().take(cols) {
         for row in rows {
             if let Some(cell) = row.get(ci) {
                 *w = (*w).max(unicode_width::UnicodeWidthStr::width(cell.as_str()));
             }
         }
-    }
-    // 宽度约束
-    let total: usize = widths.iter().sum::<usize>() + (cols + 1) * 3;
-    if total > width {
-        let mut excess = total - width;
-        for w in widths.iter_mut().rev() {
-            let cut = excess.min(w.saturating_sub(4));
-            *w -= cut;
-            excess -= cut;
-        }
+        *w = (*w).min(max_col_w);
     }
 
     let border = Style::default().fg(theme::INACTIVE);
-    let cell = Style::default().fg(theme::TEXT);
-    let mut out = Vec::new();
+    let cell_style = Style::default().fg(theme::TEXT);
+    let head_style = Style::default().fg(theme::TEXT).add_modifier(Modifier::BOLD);
 
-    for (ri, row) in rows.iter().enumerate() {
-        let mut spans = vec![Span::styled("│ ", border)];
+    // 水平边框行：left + (─×w+2 + mid)* + right
+    let build_border_line = |left: &'static str, mid: &'static str, right: &'static str| -> Line<'static> {
+        let mut spans = vec![Span::styled(left, border)];
         for (ci, w) in widths.iter().enumerate().take(cols) {
-            let txt = row.get(ci).map(String::as_str).unwrap_or("");
-            let cw = unicode_width::UnicodeWidthStr::width(txt);
-            let pad = w.saturating_sub(cw);
-            let align = aligns.get(ci).copied().unwrap_or(Alignment::None);
-            let (l, r) = match align {
-                Alignment::Center => (pad / 2, pad - pad / 2),
-                Alignment::Right => (pad, 0),
-                _ => (0, pad),
-            };
-            if l > 0 { spans.push(Span::raw(" ".repeat(l))); }
-            spans.push(Span::styled(txt.to_string(), cell));
-            if r > 0 { spans.push(Span::raw(" ".repeat(r))); }
-            spans.push(Span::styled(" │ ", border));
-        }
-        out.push(Line::from(spans));
-        if ri == 0 {
-            let mut sep = vec![Span::styled("├", border)];
-            for (ci, w) in widths.iter().enumerate().take(cols) {
-                sep.push(Span::styled("─".repeat(*w + 2), border));
-                if ci < cols - 1 { sep.push(Span::styled("┼", border)); }
+            spans.push(Span::styled("─".repeat(*w + 2), border));
+            if ci < cols - 1 {
+                spans.push(Span::styled(mid, border));
             }
-            sep.push(Span::styled("┤", border));
-            out.push(Line::from(sep));
+        }
+        spans.push(Span::styled(right, border));
+        Line::from(spans)
+    };
+
+    let mut out = Vec::new();
+    // 顶部 ┌─┬─┐
+    out.push(build_border_line("┌", "┬", "┐"));
+
+    let last = rows.len();
+    for (ri, row) in rows.iter().enumerate() {
+        let style = if ri == 0 { head_style } else { cell_style };
+
+        // 每个单元格按列宽 word-wrap（对标 CodeWhale wrap_cell_text）
+        // 超长内容折成多行，行高 = 最高列折行数
+        let wrapped: Vec<Vec<String>> = (0..cols)
+            .map(|ci| wrap_cell(row.get(ci).map(String::as_str).unwrap_or(""), widths[ci]))
+            .collect();
+        let row_height = wrapped.iter().map(Vec::len).max().unwrap_or(1).max(1);
+
+        // 每个视觉行画 │ seg │ seg │，短单元格补空白保持列对齐
+        for vh in 0..row_height {
+            let mut spans = vec![Span::styled("│ ", border)];
+            for (ci, w) in widths.iter().enumerate().take(cols) {
+                let seg = wrapped[ci].get(vh).map(String::as_str).unwrap_or("");
+                let cw = unicode_width::UnicodeWidthStr::width(seg);
+                let pad = w.saturating_sub(cw);
+                // 对齐仅对单行单元格生效；多行 wrap 时左对齐
+                let (l, r) = if row_height == 1 {
+                    let align = aligns.get(ci).copied().unwrap_or(Alignment::None);
+                    match align {
+                        Alignment::Center => (pad / 2, pad - pad / 2),
+                        Alignment::Right => (pad, 0),
+                        _ => (0, pad),
+                    }
+                } else {
+                    (0, pad)
+                };
+                if l > 0 { spans.push(Span::raw(" ".repeat(l))); }
+                spans.push(Span::styled(seg.to_string(), style));
+                if r > 0 { spans.push(Span::raw(" ".repeat(r))); }
+                spans.push(Span::styled(" │ ", border));
+            }
+            out.push(Line::from(spans));
+        }
+
+        // 行间分隔 ├─┼─┤（每行之间都画）
+        if ri + 1 < last {
+            out.push(build_border_line("├", "┼", "┤"));
         }
     }
+
+    // 底部 └─┴─┘
+    out.push(build_border_line("└", "┴", "┘"));
     out
+}
+
+/// 单元格 word-wrap：按显示宽度把文本折成多行（对标 CodeWhale wrap_cell_text）。
+/// 单个超长 word 硬折断（不会让任何行超过 max_w）。
+fn wrap_cell(text: &str, max_w: usize) -> Vec<String> {
+    if text.is_empty() { return vec![String::new()]; }
+    if max_w == 0 { return vec![text.to_string()]; }
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0usize;
+
+    for word in text.split_whitespace() {
+        let ww = unicode_width::UnicodeWidthStr::width(word);
+        // 加这个 word 会超宽 → 先收当前行
+        if cur_w > 0 && cur_w + 1 + ww > max_w {
+            lines.push(std::mem::take(&mut cur));
+            cur_w = 0;
+        }
+        if cur_w > 0 {
+            cur.push(' ');
+            cur_w += 1;
+        }
+        if ww > max_w {
+            // 单个 word 比列宽还长 → 按字符硬折断
+            for ch in word.chars() {
+                let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                if cur_w + cw > max_w && !cur.is_empty() {
+                    lines.push(std::mem::take(&mut cur));
+                    cur_w = 0;
+                }
+                cur.push(ch);
+                cur_w += cw;
+            }
+        } else {
+            cur.push_str(word);
+            cur_w += ww;
+        }
+    }
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    lines
 }
 
 // ─── Word-wrap ─────────────────────────────────────────────────
