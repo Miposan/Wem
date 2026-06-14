@@ -3,6 +3,7 @@
 //! 使用标准 session 模式，workspace 记忆通过 prompt 自动注入。
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -34,6 +35,28 @@ pub enum ChatEntry {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolCallStatus { Running, Done, Error }
+
+// ─── 斜杠命令注册表（/help 列表 + Tab 补全共用，单一信息源） ───
+
+pub struct SlashCommand {
+    pub name: &'static str,
+    pub desc: &'static str,
+}
+
+pub const COMMANDS: &[SlashCommand] = &[
+    SlashCommand { name: "/help", desc: "Show commands & keys" },
+    SlashCommand { name: "/quit", desc: "Exit" },
+    SlashCommand { name: "/exit", desc: "Exit" },
+    SlashCommand { name: "/clear", desc: "Clear conversation" },
+    SlashCommand { name: "/new", desc: "Start a new session" },
+    SlashCommand { name: "/resume", desc: "Resume a session" },
+    SlashCommand { name: "/model", desc: "Show current model" },
+    SlashCommand { name: "/cost", desc: "Show token usage" },
+    SlashCommand { name: "/history", desc: "Show entry count" },
+    SlashCommand { name: "/color", desc: "Cycle/set cat color" },
+    SlashCommand { name: "/pet", desc: "Pet the cat" },
+    SlashCommand { name: "/feed", desc: "Feed the cat" },
+];
 
 // ─── 应用阶段 ──────────────────────────────────────────────
 
@@ -112,15 +135,21 @@ pub struct App {
     pub max_steps: u32,
     pub total_input_tokens: u64,
     pub total_output_tokens: u64,
+    pub context_used: u32,           // 当前上下文 token（最近一次 API input）
+    pub context_max: u32,            // 上下文窗口上限
+    pub git_branch: Option<String>,  // 当前 git 分支（None = 非 git 仓库）
+    pub git_dirty: u32,              // 未提交改动文件数
+    pub working_dir: PathBuf,        // 会话工作目录（git 查询基准）
 
     // Input
     pub input: String,
     pub cursor: usize,
     pub input_history: Vec<String>,
     pub history_index: usize,
+    pub cmd_selected: usize,   // / 命令补全候选选中索引
 
-    // Scroll
-    pub scroll_offset: u16,
+    // Scroll（usize：长对话视觉行数可能超 u16 上限）
+    pub scroll_offset: usize,
     pub auto_scroll: bool,
 
     // Agent
@@ -153,10 +182,14 @@ impl App {
         // 创建默认 session
         let mut config = SessionConfig::default();
         config.model = model.clone();
+        let working_dir = config.working_dir.clone();
         let session_id = runtime.create_session(config);
 
         // 查询初始权限模式（引擎从 .wem/permissions.json 加载，可能非 default）
         let permission_mode = runtime.permission_mode(&session_id).await.unwrap_or_default();
+
+        // 初始 git 状态（分支 + 改动数）
+        let (git_branch, git_dirty) = read_git_status(&working_dir);
 
         Self {
             model,
@@ -166,10 +199,14 @@ impl App {
             tick_frame: 0,
             step: 0, max_steps: 0,
             total_input_tokens: 0, total_output_tokens: 0,
+            context_used: 0, context_max: 0,
+            git_branch, git_dirty,
+            working_dir,
             input: String::new(),
             cursor: 0,
             input_history: Vec::new(),
             history_index: 0,
+            cmd_selected: 0,
             scroll_offset: 0,
             auto_scroll: true,
             runtime,
@@ -259,6 +296,9 @@ impl App {
             }
             KeyCode::Enter => self.submit_input(),
             KeyCode::Char(c) => { self.input.insert(self.byte_pos(self.cursor), c); self.cursor += 1; }
+            KeyCode::Tab if self.phase == AppPhase::Idle && self.input.starts_with('/') => {
+                self.complete_command();
+            }
             KeyCode::Backspace => self.handle_backspace(),
             KeyCode::Delete => self.handle_delete(),
             KeyCode::Left => { if self.cursor > 0 { self.cursor -= 1; } }
@@ -269,8 +309,12 @@ impl App {
             KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => self.scroll_down(1),
             KeyCode::PageUp => self.scroll_up(10),
             KeyCode::PageDown => self.scroll_down(10),
-            KeyCode::Up if self.phase == AppPhase::Idle => self.history_prev(),
-            KeyCode::Down if self.phase == AppPhase::Idle => self.history_next(),
+            KeyCode::Up if self.phase == AppPhase::Idle => {
+                if self.input.starts_with('/') { self.move_cmd_selection(true) } else { self.history_prev() }
+            }
+            KeyCode::Down if self.phase == AppPhase::Idle => {
+                if self.input.starts_with('/') { self.move_cmd_selection(false) } else { self.history_next() }
+            }
             _ => {}
         }
         true
@@ -315,14 +359,16 @@ impl App {
         }
     }
 
-    fn scroll_up(&mut self, lines: u16) {
-        self.scroll_offset = self.scroll_offset.saturating_add(lines);
+    /// 向上翻看（更老内容）：减小偏移。Shift+Up / PageUp。
+    fn scroll_up(&mut self, lines: usize) {
+        self.scroll_offset = self.scroll_offset.saturating_sub(lines);
         self.auto_scroll = false;
     }
 
-    fn scroll_down(&mut self, lines: u16) {
-        self.scroll_offset = self.scroll_offset.saturating_sub(lines);
-        if self.scroll_offset == 0 { self.auto_scroll = true; }
+    /// 向下翻看（更新内容）：增大偏移。Shift+Down / PageDown。
+    /// 到底恢复跟随由渲染层按 total+visible 判定（此处不持有总行数）。
+    fn scroll_down(&mut self, lines: usize) {
+        self.scroll_offset = self.scroll_offset.saturating_add(lines);
     }
 
     fn history_prev(&mut self) {
@@ -343,6 +389,50 @@ impl App {
             self.history_index = 0;
             self.input.clear();
             self.cursor = 0;
+        }
+    }
+
+    /// 当前 / 命令补全候选（Idle 且 input 以 / 开头时，按前缀过滤 COMMANDS）
+    pub fn cmd_candidates(&self) -> Vec<&'static SlashCommand> {
+        if self.phase != AppPhase::Idle || !self.input.starts_with('/') {
+            return Vec::new();
+        }
+        // 出现空格 = 命令已补全、进入参数态（如 "/color red"），不再提示候选
+        if self.input.contains(' ') {
+            return Vec::new();
+        }
+        COMMANDS.iter().filter(|c| c.name.starts_with(&self.input)).collect()
+    }
+
+    /// 移动命令候选选中项（↑/↓ 在 input 以 / 开头时触发）
+    pub fn move_cmd_selection(&mut self, up: bool) {
+        let n = self.cmd_candidates().len();
+        if n == 0 {
+            return;
+        }
+        self.cmd_selected = if up {
+            self.cmd_selected.saturating_sub(1)
+        } else {
+            (self.cmd_selected + 1).min(n - 1)
+        };
+    }
+
+    /// Tab 补全：单候选直接补全；多候选补全到当前选中项
+    fn complete_command(&mut self) {
+        let cands: Vec<&str> = self.cmd_candidates().iter().map(|c| c.name).collect();
+        match cands.len() {
+            0 => {}
+            1 => {
+                self.input = format!("{} ", cands[0]);
+                self.cursor = self.char_count();
+            }
+            _ => {
+                let chosen = cands[self.cmd_selected.min(cands.len() - 1)];
+                if self.input.trim() != chosen {
+                    self.input = format!("{} ", chosen);
+                    self.cursor = self.char_count();
+                }
+            }
         }
     }
 
@@ -457,6 +547,16 @@ impl App {
         self.entries.push(ChatEntry::SystemInfo { text: "✓ 会话已恢复".into() });
     }
 
+    /// 刷新 git 状态（tick 定期调用；spawn_blocking 避免 IO 阻塞 event loop）。
+    pub async fn refresh_git(&mut self) {
+        let dir = self.working_dir.clone();
+        let (branch, dirty) = tokio::task::spawn_blocking(move || read_git_status(&dir))
+            .await
+            .unwrap_or((None, 0));
+        self.git_branch = branch;
+        self.git_dirty = dirty;
+    }
+
     pub fn poll_agent_events(&mut self) {
         let events: Vec<AgentEvent> = {
             let Some(rx) = &mut self.agent_rx else { return };
@@ -528,6 +628,12 @@ impl App {
                 });
                 self.auto_scroll = true;
             }
+            AgentEvent::Usage { input_tokens, output_tokens, context_used, context_max } => {
+                self.total_input_tokens += input_tokens as u64;
+                self.total_output_tokens += output_tokens as u64;
+                self.context_used = context_used;
+                self.context_max = context_max;
+            }
             AgentEvent::Done => {
                 self.finalize_streaming();
                 self.phase = AppPhase::Idle;
@@ -554,35 +660,25 @@ impl App {
         match cmd {
             "/quit" | "/exit" => self.running = false,
             "/help" => {
-                let help = vec![
-                    ("Commands:", ""),
-                    ("/help", "Show this help"),
-                    ("/quit, /exit", "Exit the application"),
-                    ("/clear", "Clear conversation history"),
-                    ("/resume", "Resume a previous session"),
-                    ("/new", "Start a new session"),
-                    ("/model", "Show current model name"),
-                    ("/cost", "Show token usage statistics"),
-                    ("/color [name]", "Cycle/set cat color theme"),
-                    ("/pet", "Pet the cat"),
-                    ("/feed", "Feed the cat"),
-                    ("/history", "Show conversation entry count"),
-                    ("", ""),
-                    ("Keys:", ""),
+                self.entries.push(ChatEntry::SystemInfo { text: "Commands".into() });
+                for c in COMMANDS {
+                    self.entries.push(ChatEntry::SystemInfo {
+                        text: format!("  {:<12} {}", c.name, c.desc),
+                    });
+                }
+                self.entries.push(ChatEntry::SystemInfo { text: "Keys".into() });
+                let keys: &[(&str, &str)] = &[
                     ("Enter", "Send message"),
-                    ("Shift+Enter", "Insert new line"),
-                    ("Ctrl+C", "Cancel current reply / Exit when idle"),
-                    ("Shift+Up/Down", "Scroll chat"),
-                    ("Up/Down", "Navigate input history"),
+                    ("Shift+Enter", "New line"),
+                    ("Tab", "Complete /command"),
+                    ("Ctrl+C", "Cancel reply / Exit"),
+                    ("Shift+↑/↓", "Scroll chat"),
+                    ("↑/↓", "History / pick command"),
                 ];
-                for (cmd, desc) in help {
-                    if desc.is_empty() {
-                        self.entries.push(ChatEntry::SystemInfo { text: cmd.to_string() });
-                    } else {
-                        self.entries.push(ChatEntry::SystemInfo {
-                            text: format!("  {:<20} {}", cmd, desc),
-                        });
-                    }
+                for (k, d) in keys {
+                    self.entries.push(ChatEntry::SystemInfo {
+                        text: format!("  {:<12} {}", k, d),
+                    });
                 }
             }
             "/clear" => {
@@ -723,4 +819,40 @@ fn truncate_display(s: &str, max: usize) -> String {
     let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
     t.push('…');
     t
+}
+
+/// 读取 git 状态：分支名 + 未提交改动文件数。不在 git 仓库或 git 不可用则返回 (None, 0)。
+/// 一次 `git status -b --porcelain` 同时拿到两者：首行 "## branch..."，其余每行是一个改动文件。
+fn read_git_status(dir: &std::path::Path) -> (Option<String>, u32) {
+    use std::process::Command;
+    let out = match Command::new("git")
+        .args(["status", "-b", "--porcelain"])
+        .current_dir(dir)
+        .output()
+    {
+        Ok(o) if o.status.success() => o,
+        _ => return (None, 0),
+    };
+    let s = String::from_utf8_lossy(&out.stdout);
+    let mut lines = s.lines();
+    // 首行 "## master...origin/master" 或 detached "## HEAD (no branch)"
+    let branch = lines.next().and_then(|h| {
+        h.strip_prefix("## ").map(|r| {
+            let name = r.split("...").next().unwrap_or(r);
+            name.split_whitespace().next().unwrap_or(name).to_string()
+        })
+    });
+    let dirty = lines.filter(|l| !l.is_empty()).count() as u32;
+    (branch, dirty)
+}
+
+/// 格式化 token 数为紧凑显示：1234 → "1.2k"，1234567 → "1.2M"
+pub fn fmt_tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
 }

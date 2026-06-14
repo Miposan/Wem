@@ -76,6 +76,58 @@ pub fn render(f: &mut Frame, app: &App) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+/// 渲染 `/` 命令补全浮层（贴在输入框正上方，实时按前缀过滤 COMMANDS）。
+/// 选中项整行反色高亮；↑/jk 导航、Tab 补全到选中项、Enter 执行。
+pub fn render_commands(f: &mut Frame, app: &App, input_area: Rect) {
+    let cands = app.cmd_candidates();
+    if cands.is_empty() {
+        return;
+    }
+
+    let name_w = cands.iter().map(|c| c.name.len()).max().unwrap_or(0);
+    let desc_w = cands.iter().map(|c| c.desc.len()).max().unwrap_or(0);
+    // 浮层内宽 = 前导空格 + 命令名列 + 间距 + 描述列 + 尾留白
+    let inner_w = name_w + 2 + desc_w + 2;
+    let visible = cands.len().min(8) as u16;
+    let pop = Rect {
+        x: input_area.x,
+        y: input_area.y.saturating_sub(visible),
+        width: (inner_w as u16).min(input_area.width),
+        height: visible,
+    };
+    f.render_widget(Clear, pop);
+
+    let sel = app.cmd_selected.min(cands.len() - 1);
+    let mut lines: Vec<Line> = Vec::new();
+    for (i, c) in cands.iter().enumerate() {
+        let selected = i == sel;
+        let (name_style, desc_style) = if selected {
+            (
+                Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD),
+                Style::default().fg(Color::Black).bg(Color::Cyan),
+            )
+        } else {
+            (
+                Style::default().fg(Color::White),
+                Style::default().fg(Color::DarkGray),
+            )
+        };
+        let mut spans = vec![
+            Span::raw(" "),
+            Span::styled(format!("{:<width$}", c.name, width = name_w), name_style),
+            Span::raw("  "),
+            Span::styled(c.desc.to_string(), desc_style),
+        ];
+        // 选中行尾留白也反色，整行铺满高亮（与非选中行的默认背景形成对比）
+        if selected {
+            spans.push(Span::styled(" ", desc_style));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    f.render_widget(Paragraph::new(lines), pop);
+}
+
 /// ISO 8601（"2026-06-13T12:34:56.789Z"）→ 显示 "06-13 12:34"。
 fn format_time(iso: &str) -> String {
     if iso.len() >= 16 {

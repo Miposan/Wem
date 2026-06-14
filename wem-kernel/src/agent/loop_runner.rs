@@ -44,23 +44,27 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::{StreamExt, future::join_all};
+use futures::StreamExt;
 use tokio::sync::Mutex;
 
 use crate::agent::context::ContextManager;
 use crate::agent::permission::{ApprovalDecision, Decision, DecisionReason, PermissionEngine, ToolCall};
 use crate::agent::prompt;
-use crate::agent::provider::{ContentBlock, Message, Provider, StreamEvent, ToolDef};
+use crate::agent::provider::{ContentBlock, Message, Provider, StreamEvent, TokenUsage, ToolDef};
 use crate::agent::retry::{self, RetryPolicy};
 use crate::agent::session::{AgentEvent, PendingApproval, Phase, Session, SessionState};
 use crate::agent::tools::{ToolContext, ToolRegistry, ToolResult};
 use crate::repo::Db;
+
+/// 同一批工具调用中，并发执行（只读批）的最大并行度
+const MAX_TOOL_CONCURRENCY: usize = 8;
 
 pub struct AgentLoop {
     provider: Arc<dyn Provider>,                     // LLM 提供商（Anthropic / OpenAI 兼容）
     tools: Arc<ToolRegistry>,                         // 工具注册表，按名称查找工具
     permission: Arc<Mutex<PermissionEngine>>,           // 权限引擎（模式 + 规则 + 危险路径保护）
     context_manager: ContextManager,                  // 上下文窗口管理器（截断 + 压缩）
+    max_context_tokens: u32,                          // 上下文窗口上限（状态栏 context% 显示用）
     retry_policy: RetryPolicy,                        // LLM 调用重试策略
     db: Option<Db>,                                   // 数据库（供工具使用）
     event_tx: tokio::sync::broadcast::Sender<AgentEvent>, // 事件广播发送端
@@ -143,6 +147,7 @@ struct TurnInput {
 struct ModelOutput {
     text_response: String,                  // LLM 的文本回复
     tool_calls: Vec<PendingToolCall>,       // LLM 请求的工具调用列表
+    usage: Option<TokenUsage>,              // 本次调用的 token 用量（供状态栏显示）
 }
 
 impl AgentLoop {
@@ -161,6 +166,7 @@ impl AgentLoop {
             tools,
             permission,
             context_manager: ContextManager::new(max_context_tokens),
+            max_context_tokens,
             retry_policy: RetryPolicy::default(),
             db,
             event_tx,
@@ -226,6 +232,16 @@ impl AgentLoop {
             };
 
             self.persist_assistant_message(session, &output).await;
+
+            // 广播 token 用量（状态栏 context% / 累计 tokens 显示）
+            if let Some(u) = &output.usage {
+                let _ = self.event_tx.send(AgentEvent::Usage {
+                    input_tokens: u.input_tokens,
+                    output_tokens: u.output_tokens,
+                    context_used: u.input_tokens,
+                    context_max: self.max_context_tokens,
+                });
+            }
 
             if output.tool_calls.is_empty() {
                 self.persist(&session_id, session).await;
@@ -346,6 +362,7 @@ impl AgentLoop {
         let mut text_response = String::new();
         let mut tool_calls: Vec<PendingToolCall> = Vec::new();
         let mut current_tool_call: Option<PendingToolCall> = None;
+        let mut usage: Option<TokenUsage> = None;
 
         while let Some(event_result) = stream.next().await {
             let event = event_result.map_err(|e| AgentError::StreamError(e.to_string()))?;
@@ -373,13 +390,14 @@ impl AgentLoop {
                         tool_calls.push(tc);
                     }
                 }
-                StreamEvent::Done { .. } => break,
+                StreamEvent::Done { usage: u } => { usage = Some(u); break; }
             }
         }
 
         Ok(ModelOutput {
             text_response,
             tool_calls,
+            usage,
         })
     }
 
@@ -471,15 +489,16 @@ impl AgentLoop {
         err
     }
 
-    /// 并行执行工具调用。
+    /// 执行工具调用（含权限检查、并发分批、审批）。
     ///
-    /// 同一轮中 LLM 可能返回多个 tool_call（比如同时读几个文件），
-    /// 它们之间没有数据依赖，可以并行执行。
-    ///
-    /// 执行分三个阶段：
-    /// 1. **权限检查**（顺序）：对每个 tool_call 检查权限，分为 Auto/Ask/Denied/Blocked
-    /// 2. **Auto 并行**：所有 Auto 的工具调用用 join_all 并行执行
-    /// 3. **Ask 顺序**：需要用户审批的工具调用必须逐个等待（涉及 UI 交互）
+    /// 执行分两个阶段：
+    /// 1. **权限检查 + 校验**（顺序）：args 解析 → validate_input → 权限引擎，
+    ///    分为 Auto / Ask / Denied / Blocked / Invalid
+    /// 2. **执行**：
+    ///    - Auto 按 is_concurrency_safe 分批 —— 连续只读并入并发批（上限
+    ///      MAX_TOOL_CONCURRENCY），写类串行（避免并行竞争）
+    ///    - Blocked / Denied / Invalid 即时返回错误（Invalid 错误回灌模型修正）
+    ///    - Ask 顺序等待用户审批
     async fn execute_tools(
         &self,
         session: &Arc<Mutex<Session>>,
@@ -491,25 +510,36 @@ impl AgentLoop {
         let allowed_set: HashSet<&str> = allowed_tools.iter().map(String::as_str).collect();
         let restricted = !allowed_set.is_empty();
 
-        // Phase 1: 权限检查（快，顺序执行）
-        // 将每个工具调用分为四种状态：
-        // - Auto: 自动放行（已缓存或规则允许）
-        // - Ask: 需要用户审批
-        // - Denied: 规则拒绝
-        // - Blocked: 不在 allowed_tools 列表中
+        // Phase 1: 权限检查 + 输入校验
         enum Scheduled<'a> {
-            Auto(&'a PendingToolCall, serde_json::Value),
+            // Auto(tc, args, concurrency_safe)：可执行，cs 决定并入并发批还是串行
+            Auto(&'a PendingToolCall, serde_json::Value, bool),
             Ask(&'a PendingToolCall, serde_json::Value, Decision),
             Denied(&'a PendingToolCall),
             Blocked(&'a PendingToolCall),
+            Invalid(&'a PendingToolCall, String), // args 解析 / 校验失败，错误回灌模型
         }
 
         let mut scheduled = Vec::with_capacity(tool_calls.len());
         {
             let mut gate = self.permission.lock().await;
             for tc in tool_calls {
-                let args_val: serde_json::Value = serde_json::from_str(&tc.args_json)
-                    .unwrap_or(serde_json::Value::Null);
+                // args 解析：失败直接回灌错误（修早期 unwrap_or(Null) 静默吞）
+                let args_val: serde_json::Value = match serde_json::from_str(&tc.args_json) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = self.event_tx.send(AgentEvent::ToolCallBegin {
+                            id: tc.id.clone(),
+                            name: tc.name.clone(),
+                            args: serde_json::Value::Null,
+                        });
+                        scheduled.push(Scheduled::Invalid(
+                            tc,
+                            format!("Invalid JSON args for {}: {}", tc.name, e),
+                        ));
+                        continue;
+                    }
+                };
 
                 let _ = self.event_tx.send(AgentEvent::ToolCallBegin {
                     id: tc.id.clone(),
@@ -524,11 +554,16 @@ impl AgentLoop {
 
                 let decision = match self.tools.get(&tc.name) {
                     Some(tool) => {
+                        // validate_input（独立阶段，权限之前；失败回灌模型）
+                        if let Err(msg) = tool.validate_input(&args_val) {
+                            scheduled.push(Scheduled::Invalid(tc, msg));
+                            continue;
+                        }
                         let call = ToolCall {
                             name: &tc.name,
-                            path: tool.target_path(&args_val),
-                            command: tool.target_command(&args_val),
-                            is_write: tool.is_write(),
+                            path: tool.path_target(&args_val),
+                            command: tool.command_target(&args_val),
+                            is_read_only: tool.is_read_only(&args_val),
                             tool_decision: tool.check_permissions(&args_val),
                         };
                         gate.check(&call)
@@ -540,47 +575,85 @@ impl AgentLoop {
                 };
                 match decision {
                     Decision::Allow { .. } => {
-                        scheduled.push(Scheduled::Auto(tc, args_val));
+                        let cs = self
+                            .tools
+                            .get(&tc.name)
+                            .map(|t| t.is_concurrency_safe(&args_val))
+                            .unwrap_or(false);
+                        scheduled.push(Scheduled::Auto(tc, args_val, cs));
                     }
-                    Decision::Deny { .. } => {
-                        scheduled.push(Scheduled::Denied(tc));
-                    }
-                    Decision::Ask { .. } => {
-                        scheduled.push(Scheduled::Ask(tc, args_val, decision));
-                    }
+                    Decision::Deny { .. } => scheduled.push(Scheduled::Denied(tc)),
+                    Decision::Ask { .. } => scheduled.push(Scheduled::Ask(tc, args_val, decision)),
                 }
             }
         }
 
         let mut results = Vec::new();
 
-        // Phase 2a: 并行执行 Auto 工具
-        let auto_futures: Vec<_> = scheduled
+        // Phase 2a: Auto 工具按 is_concurrency_safe 分批
+        //   连续 concurrency_safe 的并入并发批（buffer_unordered 限并发），
+        //   否则各自串行（写类不并行，避免竞争）
+        let auto: Vec<(&PendingToolCall, &serde_json::Value, bool)> = scheduled
             .iter()
             .filter_map(|s| match s {
-                Scheduled::Auto(tc, args) => Some(self.execute_single_tool(
-                    tc.id.clone(),
-                    tc.name.clone(),
-                    args.clone(),
-                    working_dir,
-                    session_id,
-                )),
+                Scheduled::Auto(tc, args, cs) => Some((*tc, args, *cs)),
                 _ => None,
             })
             .collect();
 
-        if !auto_futures.is_empty() {
-            let auto_results = join_all(auto_futures).await;
-            results.extend(auto_results);
+        let mut i = 0;
+        while i < auto.len() {
+            if auto[i].2 {
+                // 收集连续 concurrency_safe 的为一批，并发执行
+                let mut j = i;
+                while j < auto.len() && auto[j].2 {
+                    j += 1;
+                }
+                let futs: Vec<_> = auto[i..j]
+                    .iter()
+                    .map(|(tc, args, _)| {
+                        self.execute_single_tool(
+                            tc.id.clone(),
+                            tc.name.clone(),
+                            (*args).clone(),
+                            working_dir,
+                            session_id,
+                        )
+                    })
+                    .collect();
+                let batch_results: Vec<(String, ToolResult)> = futures::stream::iter(futs)
+                    .buffer_unordered(MAX_TOOL_CONCURRENCY)
+                    .collect()
+                    .await;
+                results.extend(batch_results);
+                i = j;
+            } else {
+                // 串行执行
+                let (tc, args, _) = auto[i];
+                let r = self
+                    .execute_single_tool(
+                        tc.id.clone(),
+                        tc.name.clone(),
+                        (*args).clone(),
+                        working_dir,
+                        session_id,
+                    )
+                    .await;
+                results.push(r);
+                i += 1;
+            }
         }
 
-        // Phase 2b: 即时处理 Blocked / Denied
+        // Phase 2b: Blocked / Denied / Invalid 即时处理
         for s in &scheduled {
             match s {
                 Scheduled::Blocked(tc) => {
                     results.push((
                         tc.id.clone(),
-                        ToolResult::error(format!("Tool '{}' is not allowed in this session", tc.name)),
+                        ToolResult::error(format!(
+                            "Tool '{}' is not allowed in this session",
+                            tc.name
+                        )),
                     ));
                 }
                 Scheduled::Denied(tc) => {
@@ -588,6 +661,9 @@ impl AgentLoop {
                         tc.id.clone(),
                         ToolResult::error(format!("Permission denied for tool: {}", tc.name)),
                     ));
+                }
+                Scheduled::Invalid(tc, msg) => {
+                    results.push((tc.id.clone(), ToolResult::error(msg.clone())));
                 }
                 _ => {}
             }

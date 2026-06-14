@@ -27,7 +27,7 @@ use async_openai::types::chat::{
     ChatCompletionRequestUserMessageContent, ChatCompletionTools, ChatCompletionTool,
     CreateChatCompletionRequest, FinishReason, FunctionCall,
 };
-use async_openai::types::chat::FunctionObject;
+use async_openai::types::chat::{ChatCompletionStreamOptions, FunctionObject};
 use async_trait::async_trait;
 use futures::StreamExt;
 
@@ -256,6 +256,7 @@ impl Provider for OpenAICompatibleProvider {
             temperature: if temperature > 0.0 { Some(temperature) } else { None },
             max_completion_tokens: Some(self.max_tokens),
             stream: Some(true),  // 启用流式
+            stream_options: Some(ChatCompletionStreamOptions { include_usage: Some(true), include_obfuscation: None }),  // 流式末尾返回 usage（状态栏统计必需）
             tools: if tools.is_empty() {
                 None
             } else {
@@ -333,25 +334,16 @@ impl Provider for OpenAICompatibleProvider {
                             events.push(StreamEvent::ToolCallEnd { id: String::new() });
                         }
                     }
-                    if events.is_empty() {
-                        if response
-                            .choices
-                            .first()
-                            .and_then(|c| c.finish_reason)
-                            == Some(FinishReason::Stop)
-                        {
-                            vec![Ok(StreamEvent::Done {
-                                usage: TokenUsage {
-                                    input_tokens: 0,
-                                    output_tokens: 0,
-                                },
-                            })]
-                        } else {
-                            vec![]
-                        }
-                    } else {
-                        events.into_iter().map(Ok).collect()
+                    // include_usage 的最后 chunk 带 usage → 发 Done（真实 token 用量，供状态栏统计）
+                    if let Some(u) = &response.usage {
+                        events.push(StreamEvent::Done {
+                            usage: TokenUsage {
+                                input_tokens: u.prompt_tokens,
+                                output_tokens: u.completion_tokens,
+                            },
+                        });
                     }
+                    events.into_iter().map(Ok).collect()
                 }
                 Err(e) => vec![Err(ProviderError::StreamParse(e.to_string()))],
             };

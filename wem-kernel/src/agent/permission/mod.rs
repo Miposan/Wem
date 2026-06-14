@@ -55,8 +55,8 @@ pub struct ToolCall<'a> {
     pub path: Option<PathBuf>,
     /// 目标命令（shell_exec 提供）
     pub command: Option<String>,
-    /// 是否写操作
-    pub is_write: bool,
+    /// 是否只读（false = 写操作，决定 acceptEdits 是否自动批准）
+    pub is_read_only: bool,
     /// 工具自身的内容级检查（Bash 命令分类等），None = passthrough
     pub tool_decision: Option<Decision>,
 }
@@ -268,8 +268,8 @@ impl PermissionEngine {
             };
         }
 
-        // 2b. AcceptEdits + 工作区内写 → Allow
-        if self.mode == PermissionMode::AcceptEdits && call.is_write {
+        // 2b. AcceptEdits + 工作区内写（非只读）→ Allow
+        if self.mode == PermissionMode::AcceptEdits && !call.is_read_only {
             if let Some(path) = &call.path {
                 if path_in_working_dirs(path, &self.working_dirs) {
                     return Decision::Allow {
@@ -373,7 +373,7 @@ mod tests {
             name: "file_read",
             path: Some(PathBuf::from(path)),
             command: None,
-            is_write: false,
+            is_read_only: true,
             tool_decision: None,
         }
     }
@@ -383,7 +383,7 @@ mod tests {
             name: "shell_exec",
             path: None,
             command: Some(cmd.to_string()),
-            is_write: false,
+            is_read_only: false,
             tool_decision: None,
         }
     }
@@ -446,7 +446,7 @@ mod tests {
             name: "file_write",
             path: Some(PathBuf::from("/tmp/proj/src/a.rs")),
             command: None,
-            is_write: true,
+            is_read_only: false,
             tool_decision: None,
         };
         assert!(matches!(eng.check(&call), Decision::Allow { .. }));

@@ -27,7 +27,7 @@ use rmcp::ServiceExt;
 use tokio::sync::Mutex;
 
 use crate::config::McpServerConfig;
-use super::tools::{Tool, ToolContext, ToolResult};
+use super::tools::{Tool, ToolCategory, ToolContext, ToolResult};
 
 // ─── Discovered Tool Info ──────────────────────────────────────────
 
@@ -53,6 +53,10 @@ struct McpServiceHandle {
 impl Tool for McpTool {
     fn name(&self) -> &str {
         &self.prefixed_name
+    }
+
+    fn category(&self) -> ToolCategory {
+        ToolCategory::Mcp
     }
 
     fn description(&self) -> &str {

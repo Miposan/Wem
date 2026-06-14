@@ -1,14 +1,22 @@
 //! FileOps — 文件系统工具
 //!
-//! 三个工具均 override `target_path`（供权限引擎做危险路径检查 + 路径规则匹配）
-//! 与 `is_write`（供 acceptEdits 判定）。
+//! 三个工具 override `path_target`（供权限引擎做危险路径检查 + 路径规则匹配）。
+//! FileRead override `is_read_only = true`；FileWrite/FileEdit 用分类默认（写）。
+//! 所有路径相对 working_dir 解析（修复早期直接用进程 cwd 的 bug）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
+use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{Tool, ToolContext, ToolResult};
+use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
+
+/// 相对路径解析到 working_dir，绝对路径原样返回
+fn resolve_path(path: &str, working_dir: &Path) -> PathBuf {
+    let p = Path::new(path);
+    if p.is_absolute() { p.to_path_buf() } else { working_dir.join(p) }
+}
 
 /// 从 args 提取 path 字段（权限检查在 execute 前，避免完整反序列化）
 fn extract_path(args: &serde_json::Value) -> Option<PathBuf> {
@@ -19,11 +27,14 @@ fn extract_path(args: &serde_json::Value) -> Option<PathBuf> {
 
 pub struct FileRead;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct FileReadArgs {
+    /// File path (absolute or relative to working dir)
     path: String,
+    /// Start line (1-based, default 1)
     #[serde(default)]
     offset: Option<usize>,
+    /// Max lines to read (default all)
     #[serde(default)]
     limit: Option<usize>,
 }
@@ -31,52 +42,43 @@ struct FileReadArgs {
 #[async_trait]
 impl Tool for FileRead {
     fn name(&self) -> &str { "file_read" }
-    fn description(&self) -> &str { "Read file content from disk" }
-    fn input_schema(&self) -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "path": { "type": "string", "description": "File path (absolute or relative to working dir)" },
-                "offset": { "type": "integer", "description": "Start line (0-based), default 0" },
-                "limit": { "type": "integer", "description": "Max lines to read, default all" }
-            },
-            "required": ["path"]
-        })
-    }
+    fn description(&self) -> &str { "Read file content with line numbers" }
+    fn input_schema(&self) -> serde_json::Value { schema_for::<FileReadArgs>() }
     fn prompt(&self) -> &str {
-        "Read file content from disk.\n\
-         **When to use**: When you need to inspect file content before editing, or answer questions about files.\n\
+        "Read file content from disk, returned with line numbers.\n\
+         **When to use**: Inspect file content before editing, or answer questions about files.\n\
          **Tips**:\n\
-         - Use absolute paths when possible.\n\
-         - Use `offset` and `limit` to read specific line ranges for large files instead of reading the entire file.\n\
-         - Always read a file before editing it to ensure accurate changes."
+         - Paths are relative to the working dir, or absolute.\n\
+         - Use `offset` and `limit` to read specific line ranges for large files.\n\
+         - Output format: `<line_no>\\t<content>` (1-based). Reference line numbers when using file_edit.\n\
+         - Always read before editing to ensure accurate changes."
     }
+    fn category(&self) -> ToolCategory { ToolCategory::Filesystem }
+    fn is_read_only(&self, _: &serde_json::Value) -> bool { true }
+    fn path_target(&self, args: &serde_json::Value) -> Option<PathBuf> { extract_path(args) }
 
-    fn target_path(&self, args: &serde_json::Value) -> Option<PathBuf> {
-        extract_path(args)
-    }
-    fn is_write(&self) -> bool { false }
-
-    async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args: FileReadArgs = match serde_json::from_value(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
-        match tokio::fs::read_to_string(&args.path).await {
-            Ok(content) => {
-                let lines: Vec<&str> = content.lines().collect();
-                let start = args.offset.unwrap_or(0);
-                let end = args.limit.map(|l| (start + l).min(lines.len()))
-                    .unwrap_or(lines.len());
-                if start >= lines.len() {
-                    ToolResult::ok("(empty range)")
-                } else {
-                    let result: Vec<&str> = lines[start..end].to_vec();
-                    ToolResult::ok(result.join("\n"))
-                }
-            }
-            Err(e) => ToolResult::error(format!("Failed to read {}: {}", args.path, e)),
+        let path = resolve_path(&args.path, &ctx.working_dir);
+        let content = match tokio::fs::read_to_string(&path).await {
+            Ok(c) => c,
+            Err(e) => return ToolResult::error(format!("Failed to read {}: {}", path.display(), e)),
+        };
+        let lines: Vec<&str> = content.lines().collect();
+        let start = args.offset.unwrap_or(1).saturating_sub(1); // 1-based → 0-based
+        let end = args.limit.map(|l| (start + l).min(lines.len())).unwrap_or(lines.len());
+        if start >= lines.len() {
+            return ToolResult::ok("(empty range)");
         }
+        // 行号格式：4 位右对齐 + tab + 内容（真实行号，从 start+1 起）
+        let mut out = String::new();
+        for (i, line) in lines[start..end].iter().enumerate() {
+            out.push_str(&format!("{:>4}\t{}\n", start + i + 1, line));
+        }
+        ToolResult::ok(out)
     }
 }
 
@@ -84,9 +86,11 @@ impl Tool for FileRead {
 
 pub struct FileWrite;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct FileWriteArgs {
+    /// File path (relative to working dir, or absolute)
     path: String,
+    /// Content to write
     content: String,
 }
 
@@ -94,43 +98,33 @@ struct FileWriteArgs {
 impl Tool for FileWrite {
     fn name(&self) -> &str { "file_write" }
     fn description(&self) -> &str { "Write content to a file (creates or overwrites)" }
-    fn input_schema(&self) -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "path": { "type": "string", "description": "File path" },
-                "content": { "type": "string", "description": "Content to write" }
-            },
-            "required": ["path", "content"]
-        })
-    }
+    fn input_schema(&self) -> serde_json::Value { schema_for::<FileWriteArgs>() }
     fn prompt(&self) -> &str {
         "Write content to a file (creates or overwrites).\n\
-         **When to use**: Creating new files or doing a full rewrite of an existing file.\n\
+         **When to use**: Creating new files or doing a full rewrite.\n\
          **Tips**:\n\
-         - Creates parent directories automatically if they don't exist.\n\
+         - Creates parent directories automatically.\n\
          - **Overwrites** existing files — for partial edits, prefer `file_edit`.\n\
-         - If the file is large and you only need to change a small part, use `file_edit` instead."
+         - For large files with small changes, use `file_edit` instead."
     }
+    fn category(&self) -> ToolCategory { ToolCategory::Filesystem }
+    // is_read_only 用分类默认 false（写操作）
+    fn path_target(&self, args: &serde_json::Value) -> Option<PathBuf> { extract_path(args) }
 
-    fn target_path(&self, args: &serde_json::Value) -> Option<PathBuf> {
-        extract_path(args)
-    }
-    fn is_write(&self) -> bool { true }
-
-    async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args: FileWriteArgs = match serde_json::from_value(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
-        if let Some(parent) = std::path::Path::new(&args.path).parent() {
+        let path = resolve_path(&args.path, &ctx.working_dir);
+        if let Some(parent) = path.parent() {
             if let Err(e) = tokio::fs::create_dir_all(parent).await {
                 return ToolResult::error(format!("Failed to create dirs: {}", e));
             }
         }
-        match tokio::fs::write(&args.path, &args.content).await {
-            Ok(()) => ToolResult::ok(format!("Written {} bytes to {}", args.content.len(), args.path)),
-            Err(e) => ToolResult::error(format!("Failed to write {}: {}", args.path, e)),
+        match tokio::fs::write(&path, &args.content).await {
+            Ok(()) => ToolResult::ok(format!("Written {} bytes to {}", args.content.len(), path.display())),
+            Err(e) => ToolResult::error(format!("Failed to write {}: {}", path.display(), e)),
         }
     }
 }
@@ -139,11 +133,15 @@ impl Tool for FileWrite {
 
 pub struct FileEdit;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct FileEditArgs {
+    /// File path (relative to working dir, or absolute)
     path: String,
+    /// Text to find (must match uniquely unless replace_all)
     old_text: String,
+    /// Replacement text
     new_text: String,
+    /// Replace all occurrences (default false)
     #[serde(default)]
     replace_all: bool,
 }
@@ -152,53 +150,43 @@ struct FileEditArgs {
 impl Tool for FileEdit {
     fn name(&self) -> &str { "file_edit" }
     fn description(&self) -> &str { "Replace text in a file (exact string match)" }
-    fn input_schema(&self) -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "path": { "type": "string", "description": "File path" },
-                "old_text": { "type": "string", "description": "Text to find (exact match)" },
-                "new_text": { "type": "string", "description": "Replacement text" },
-                "replace_all": { "type": "boolean", "description": "Replace all occurrences (default false)" }
-            },
-            "required": ["path", "old_text", "new_text"]
-        })
-    }
+    fn input_schema(&self) -> serde_json::Value { schema_for::<FileEditArgs>() }
     fn prompt(&self) -> &str {
         "Replace exact text in a file.\n\
-         **When to use**: Modifying part of an existing file (preferred over `file_write` for edits).\n\
+         **When to use**: Modifying part of an existing file (preferred over `file_write`).\n\
          **Tips**:\n\
-         - `old_text` must match **exactly** — including whitespace, indentation, and line breaks.\n\
-         - Read the file first to get the exact text, then use it as `old_text`.\n\
-         - Use `replace_all: true` for renaming variables or identifiers across a file.\n\
-         - If the match fails, re-read the file and verify the exact text."
+         - `old_text` must match **exactly** (whitespace/indentation/newlines).\n\
+         - Read the file first to copy exact text as `old_text`.\n\
+         - Unless `replace_all: true`, `old_text` must match **uniquely** — if it appears\n\
+           multiple times, the call fails; provide longer context to disambiguate.\n\
+         - Use `replace_all: true` to rename an identifier across a file."
     }
+    fn category(&self) -> ToolCategory { ToolCategory::Filesystem }
+    fn path_target(&self, args: &serde_json::Value) -> Option<PathBuf> { extract_path(args) }
 
-    fn target_path(&self, args: &serde_json::Value) -> Option<PathBuf> {
-        extract_path(args)
-    }
-    fn is_write(&self) -> bool { true }
-
-    async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+    async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args: FileEditArgs = match serde_json::from_value(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
-        let content = match tokio::fs::read_to_string(&args.path).await {
+        let path = resolve_path(&args.path, &ctx.working_dir);
+        let content = match tokio::fs::read_to_string(&path).await {
             Ok(c) => c,
-            Err(e) => return ToolResult::error(format!("Failed to read {}: {}", args.path, e)),
+            Err(e) => return ToolResult::error(format!("Failed to read {}: {}", path.display(), e)),
         };
 
-        let count = if args.replace_all {
-            content.matches(&args.old_text).count()
-        } else {
-            if content.contains(&args.old_text) { 1 } else { 0 }
-        };
-
+        let count = content.matches(&args.old_text).count();
         if count == 0 {
             return ToolResult::error(format!(
                 "old_text not found in {}. Make sure the text matches exactly.",
-                args.path
+                path.display()
+            ));
+        }
+        // 唯一性校验：非 replace_all 时多处匹配拒绝执行（避免改错位置）
+        if !args.replace_all && count > 1 {
+            return ToolResult::error(format!(
+                "old_text matches {} places in {}. Provide more context to match uniquely, or set replace_all: true.",
+                count, path.display()
             ));
         }
 
@@ -208,9 +196,9 @@ impl Tool for FileEdit {
             content.replacen(&args.old_text, &args.new_text, 1)
         };
 
-        match tokio::fs::write(&args.path, &new_content).await {
-            Ok(()) => ToolResult::ok(format!("Replaced {} occurrence(s) in {}", count, args.path)),
-            Err(e) => ToolResult::error(format!("Failed to write {}: {}", args.path, e)),
+        match tokio::fs::write(&path, &new_content).await {
+            Ok(()) => ToolResult::ok(format!("Replaced {} occurrence(s) in {}", count, path.display())),
+            Err(e) => ToolResult::error(format!("Failed to write {}: {}", path.display(), e)),
         }
     }
 }

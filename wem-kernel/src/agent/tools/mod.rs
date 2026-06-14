@@ -1,31 +1,23 @@
 //! Tools — Agent 能力层
 //!
 //! 定义 Tool trait 和 ToolRegistry 工具注册表。
-//! 每个工具实现 Tool trait，提供名称、描述、JSON Schema、使用指南和执行逻辑。
+//! 设计基线见 `Note/wem工具系统设计-2026-06-14.md`。
 //!
-//! ## 已注册工具
+//! ## Tool trait 设计要点
 //!
-//! | 工具 | 说明 | 底层 | 权限语义 |
-//! |------|------|------|----------|
-//! | file_read / file_write / file_edit | 文件系统操作 | tokio::fs | target_path + is_write |
-//! | shell_exec | Shell 命令执行 | tokio::process | target_command |
-//! | doc_list / doc_get / doc_write / doc_search | Block System 文档操作 | block_system::service | tool-wide |
-//! | memory_get / memory_search / memory_write | Workspace 记忆操作 | block_system::service（/wem/ 路径） | tool-wide |
+//! - **元数据**：name / description / input_schema / prompt / category
+//!   （category 供权限分组 / 子agent工具白名单 / 未来 ToolSearch 共用）
+//! - **行为判定（按输入）**：is_read_only / is_destructive / is_concurrency_safe
+//!   —— 并发分批（只读批并发、写串行）与权限细化（acceptEdits）的地基
+//! - **校验独立**：validate_input（权限之前，失败回灌模型修正）
+//! - **结果大小**：max_result_chars（超限由执行层落盘/截断，替代 context.rs 事后截断）
+//! - **权限钩子**：path_target / command_target / check_permissions（默认 passthrough）
+//! - **执行**：execute(args, ctx) -> ToolResult
 //!
-//! ## 权限钩子
+//! ## 权限钩子与 permission 模块的解耦
 //!
-//! Tool trait 提供四个权限相关方法（带默认实现），供 `PermissionEngine::check` 提取：
-//! - `target_path` — 文件类工具返回操作路径（触发危险路径检查 + 路径规则匹配）
-//! - `target_command` — shell 类工具返回命令（触发命令规则匹配）
-//! - `is_write` — 是否写操作（决定 acceptEdits 是否自动批准）
-//! - `check_permissions` — 工具自身的内容级检查（如 Bash 命令分类，P1 实现）
-//!
-//! ## ToolRegistry
-//!
-//! 工具注册表管理所有工具实例。它负责：
-//! - 按 allowed_tools 列表过滤工具（用于限制 Agent 可用工具范围）
-//! - 生成 ToolDef（发给 LLM 的工具定义 JSON Schema）
-//! - 生成工具使用指南（注入 system prompt）
+//! permission 模块不依赖 Tool（避免循环依赖）。loop_runner 从 Tool 提取信息构造
+//! `ToolCall` 后传入 `PermissionEngine::check`。tools 反向依赖 permission 的 Decision。
 
 pub mod file_ops;
 pub mod shell_ops;
@@ -60,74 +52,113 @@ impl ToolResult {
     }
 }
 
-/// 工具执行的上下文，每次调用时由 AgentLoop 传入
+/// 工具执行的上下文，每次调用时由 AgentLoop 传入。
+/// （第二期扩展 cancel / progress，见设计文档 E 节）
 pub struct ToolContext {
     pub working_dir: PathBuf,   // 当前工作目录（文件操作的基础路径）
     pub session_id: String,     // 当前会话 ID
-    pub db: Option<Db>,         // 数据库实例（用于 doc/memory 等需要数据库的工具）
+    pub db: Option<Db>,         // 数据库实例（doc/memory 等需要数据库的工具）
 }
+
+// ─── 工具分类 ──────────────────────────────────────────────────
+
+/// 工具分类 —— 权限分组 / 子agent工具白名单 / 未来 ToolSearch 延迟加载的共用基础。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCategory {
+    Filesystem,    // file_read/write/edit, glob, grep
+    Shell,         // shell_exec
+    Knowledge,     // doc_*, memory_*
+    Web,           // web_fetch, web_search（未来）
+    AgentControl,  // task（子agent，未来）
+    Mcp,           // mcp__*
+}
+
+impl ToolCategory {
+    /// 该分类工具默认是否只读。混合类（Filesystem/Shell/Knowledge）由工具
+    /// 自己 is_read_only 按输入细化；纯读类（Web）默认只读。
+    pub fn default_read_only(self) -> bool {
+        matches!(self, ToolCategory::Web)
+    }
+}
+
+// ─── schema 生成 helper ────────────────────────────────────────
+
+/// 从 `#[derive(JsonSchema)]` 的 Args struct 自动生成 input_schema（JSON Schema）。
+/// 取 schema 主体（type/properties/required），丢弃 schemars 的 $schema/title 外壳。
+/// 注：含嵌套 $ref 的复杂类型需 definitions，工具 Args 均为扁平 struct，无此问题。
+pub fn schema_for<T: schemars::JsonSchema>() -> serde_json::Value {
+    // 注：`gen` 是 edition 2024 保留字，路径段用 r#gen 转义
+    let generator = schemars::r#gen::SchemaGenerator::default();
+    let root = generator.into_root_schema_for::<T>();
+    serde_json::to_value(&root.schema).unwrap_or_else(|_| serde_json::json!({"type": "object"}))
+}
+
+// ─── Tool trait ────────────────────────────────────────────────
 
 /// 工具 trait — 所有 Agent 工具必须实现此接口
 ///
-/// 权限相关方法（`target_path` / `target_command` / `is_write` / `check_permissions`）
-/// 均带默认实现，不破坏现有工具；文件类与 shell 类工具按需 override。
+/// 行为判定方法（is_read_only / is_destructive / is_concurrency_safe）与校验
+/// （validate_input）均带默认实现。多数工具只需 override `category`，
+/// 并在「只读工具」上 override `is_read_only = true`。
 #[async_trait]
 pub trait Tool: Send + Sync {
     fn name(&self) -> &str;                          // 工具名称（LLM 调用时使用）
     fn description(&self) -> &str;                   // 工具描述（LLM 选择工具时参考）
-    fn input_schema(&self) -> serde_json::Value;     // 输入参数的 JSON Schema
-    fn prompt(&self) -> &str;                        // 使用指南（注入 system prompt）
+    fn input_schema(&self) -> serde_json::Value;     // 输入参数的 JSON Schema（推荐用 schema_for）
+    fn prompt(&self) -> &str { "" }                  // 使用指南（注入 system prompt）
 
-    /// 执行工具调用，返回结果
+    /// 工具分类（权限分组 / 子agent白名单 / 未来 ToolSearch 共用）
+    fn category(&self) -> ToolCategory;
+
+    // ── 行为判定（按输入）──
+
+    /// 是否只读（不改外部状态）。默认 = 分类默认值，工具按输入 override。
+    /// 决定 acceptEdits 是否自动批准，以及并发分批（只读可并行）。
+    fn is_read_only(&self, _args: &serde_json::Value) -> bool {
+        self.category().default_read_only()
+    }
+    /// 是否破坏性操作（删/覆盖/发送，不可逆）。默认 false。
+    fn is_destructive(&self, _args: &serde_json::Value) -> bool { false }
+    /// 是否并发安全（可与同批工具并行执行）。默认 = is_read_only。
+    /// 只读但有内部状态/锁的工具（未来）可 override。
+    fn is_concurrency_safe(&self, args: &serde_json::Value) -> bool {
+        self.is_read_only(args)
+    }
+
+    // ── 输入校验（独立阶段，在权限之前；失败由执行层回灌模型修正）──
+    fn validate_input(&self, _args: &serde_json::Value) -> Result<(), String> { Ok(()) }
+
+    // ── 结果大小：超限由执行层落盘/截断（替代 context.rs 事后截断）──
+    fn max_result_chars(&self) -> usize { 40_000 }
+
+    // ── 权限钩子（默认 passthrough，文件/shell 类按需 override）──
+
+    /// 目标路径（file_read/write/edit 返回）。触发危险路径检查 + 路径规则匹配。
+    fn path_target(&self, _args: &serde_json::Value) -> Option<PathBuf> { None }
+    /// 目标命令（shell_exec 返回）。触发命令规则匹配（前缀 `:*` 或精确）。
+    fn command_target(&self, _args: &serde_json::Value) -> Option<String> { None }
+    /// 工具自身的内容级权限检查（如 Bash 命令分类）。
+    /// 返回 None = passthrough；返回 Some(Ask/Deny) 穿透 bypass（bypass-immune）。
+    fn check_permissions(&self, _args: &serde_json::Value) -> Option<Decision> { None }
+
+    // ── 执行 ──
     async fn execute(
         &self,
-        args: serde_json::Value,                     // LLM 传入的参数
-        ctx: &ToolContext,                           // 执行上下文
+        args: serde_json::Value,
+        ctx: &ToolContext,
     ) -> ToolResult;
-
-    // ── 权限钩子（带默认实现）──────────────────────────────────
-
-    /// 工具操作的目标路径（file_read/write/edit 返回，其余 None）
-    ///
-    /// 触发危险路径检查（bypass-immune）+ 路径规则匹配（globset）
-    fn target_path(&self, _args: &serde_json::Value) -> Option<PathBuf> {
-        None
-    }
-
-    /// 工具执行的命令（shell_exec 返回，其余 None）
-    ///
-    /// 触发命令规则匹配（前缀 `:*` 或精确）
-    fn target_command(&self, _args: &serde_json::Value) -> Option<String> {
-        None
-    }
-
-    /// 是否写操作（决定 acceptEdits 模式是否在工作区内自动批准）
-    ///
-    /// file_write/file_edit = true；file_read/shell_exec = false
-    /// （acceptEdits 只自动批准文件编辑，Bash 始终单独判定）
-    fn is_write(&self) -> bool {
-        false
-    }
-
-    /// 工具自身的内容级权限检查（如 Bash 命令分类、注入检测）
-    ///
-    /// 返回 `None` = passthrough（交由引擎按规则/路径/模式判定）。
-    /// 返回 `Some(Ask/Deny)` 会穿透 bypass（bypass-immune）。
-    /// P1 阶段由 shell_exec 实现命令分类。
-    fn check_permissions(&self, _args: &serde_json::Value) -> Option<Decision> {
-        None
-    }
 }
 
+// ─── ToolRegistry ──────────────────────────────────────────────
+
+/// 工具注册表。按名称查找；按 allowed_tools 过滤生成 ToolDef / prompt。
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
 }
 
 impl ToolRegistry {
     pub fn new() -> Self {
-        let mut reg = Self {
-            tools: HashMap::new(),
-        };
+        let mut reg = Self { tools: HashMap::new() };
         reg.register(Arc::new(file_ops::FileRead));
         reg.register(Arc::new(file_ops::FileWrite));
         reg.register(Arc::new(file_ops::FileEdit));

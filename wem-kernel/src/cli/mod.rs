@@ -40,7 +40,7 @@ pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dy
     let mut cursor_visible = false;
 
     while app.running {
-        terminal.draw(|f| ui::render(f, &app))?;
+        terminal.draw(|f| ui::render(f, &mut app))?;
 
         let want_visible = app.phase == app::AppPhase::Idle;
         if want_visible != cursor_visible {
@@ -60,6 +60,10 @@ pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dy
                 app.poll_agent_events();
                 app.tick_frame = app.tick_frame.wrapping_add(1);
                 app.pet.tick(&app.phase);
+                // 每 ~2s 刷新 git 状态（分支 / 未提交改动数）
+                if app.tick_frame % 25 == 0 {
+                    app.refresh_git().await;
+                }
                 if app.pending_message.is_some() {
                     app.send_pending_message().await;
                 }

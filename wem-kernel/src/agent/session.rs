@@ -145,6 +145,12 @@ pub enum AgentEvent {
     }, // 需要用户审批
     StepProgress { step: u32, max_steps: u32 },                       // 循环进度
     PhaseChanged { phase: Phase },                                    // 阶段变化
+    Usage {                                                           // token 用量（状态栏 context% / 累计 tokens）
+        input_tokens: u32,
+        output_tokens: u32,
+        context_used: u32,            // 当前上下文占用（= 本次 input_tokens）
+        context_max: u32,             // 上下文窗口上限
+    },
     Done,                                                             // 对话完成
     Error { message: String },                                        // 出错
 }

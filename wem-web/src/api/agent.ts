@@ -90,6 +90,14 @@ interface PhaseChangedEvent {
   phase: AgentPhase
 }
 
+interface UsageEvent {
+  type: 'usage'
+  input_tokens: number
+  output_tokens: number
+  context_used: number
+  context_max: number
+}
+
 interface DoneEvent {
   type: 'done'
 }
@@ -106,6 +114,7 @@ export type AgentEvent =
   | PermissionRequiredEvent
   | StepProgressEvent
   | PhaseChangedEvent
+  | UsageEvent
   | DoneEvent
   | ErrorEvent
 

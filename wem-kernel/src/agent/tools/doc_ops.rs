@@ -1,21 +1,22 @@
-//! Doc Tools — Block System 的文件系统接口（纯路径）
+//! Doc Tools — Block System 的文档接口（纯路径）
 //!
-//! doc_list:   列目录
-//! doc_get:    读文件
-//! doc_write:  写文件（创建或更新）
-//! doc_search: 全文搜索
+//! doc_list/doc_get/doc_search 为只读（override is_read_only = true）；
+//! doc_write 为写（分类默认）。
 
 use async_trait::async_trait;
+use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{Tool, ToolContext, ToolResult};
+use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
 
 // ─── DocList ──────────────────────────────────────────────────
 
 pub struct DocList;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct DocListArgs {
+    /// Directory path. Omit to list root-level documents.
+    #[serde(default)]
     path: Option<String>,
 }
 
@@ -23,22 +24,14 @@ struct DocListArgs {
 impl Tool for DocList {
     fn name(&self) -> &str { "doc_list" }
     fn description(&self) -> &str { "List documents under a path" }
-    fn input_schema(&self) -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Directory path. Omit to list root-level documents."
-                }
-            }
-        })
-    }
+    fn input_schema(&self) -> serde_json::Value { schema_for::<DocListArgs>() }
     fn prompt(&self) -> &str {
         "List documents under a given path in the knowledge base.\n\
          Omit `path` to list root-level documents.\n\
          Returns each document's icon, title, and path."
     }
+    fn category(&self) -> ToolCategory { ToolCategory::Knowledge }
+    fn is_read_only(&self, _: &serde_json::Value) -> bool { true }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let Some(db) = &ctx.db else {
@@ -94,8 +87,9 @@ impl Tool for DocList {
 
 pub struct DocGet;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct DocGetArgs {
+    /// Document path, e.g. "/笔记/Rust学习"
     path: String,
 }
 
@@ -103,22 +97,13 @@ struct DocGetArgs {
 impl Tool for DocGet {
     fn name(&self) -> &str { "doc_get" }
     fn description(&self) -> &str { "Read a document by path" }
-    fn input_schema(&self) -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Document path, e.g. \"/笔记/Rust学习\""
-                }
-            },
-            "required": ["path"]
-        })
-    }
+    fn input_schema(&self) -> serde_json::Value { schema_for::<DocGetArgs>() }
     fn prompt(&self) -> &str {
         "Read a document's content by its path.\n\
          Returns the full content in Markdown format."
     }
+    fn category(&self) -> ToolCategory { ToolCategory::Knowledge }
+    fn is_read_only(&self, _: &serde_json::Value) -> bool { true }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let Some(db) = &ctx.db else {
@@ -142,9 +127,11 @@ impl Tool for DocGet {
 
 pub struct DocWrite;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct DocWriteArgs {
+    /// Document path
     path: String,
+    /// Document content in Markdown
     content: String,
 }
 
@@ -152,27 +139,14 @@ struct DocWriteArgs {
 impl Tool for DocWrite {
     fn name(&self) -> &str { "doc_write" }
     fn description(&self) -> &str { "Write to a document by path (create or update)" }
-    fn input_schema(&self) -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Document path"
-                },
-                "content": {
-                    "type": "string",
-                    "description": "Document content in Markdown"
-                }
-            },
-            "required": ["path", "content"]
-        })
-    }
+    fn input_schema(&self) -> serde_json::Value { schema_for::<DocWriteArgs>() }
     fn prompt(&self) -> &str {
         "Write content to a document by path.\n\
          If the document exists, it will be updated. If not, it will be created.\n\
          Parent directories are created automatically."
     }
+    fn category(&self) -> ToolCategory { ToolCategory::Knowledge }
+    // is_read_only 用分类默认 false（写操作）
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let Some(db) = &ctx.db else {
@@ -196,8 +170,9 @@ impl Tool for DocWrite {
 
 pub struct DocSearch;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct DocSearchArgs {
+    /// Search keywords
     query: String,
 }
 
@@ -205,24 +180,14 @@ struct DocSearchArgs {
 impl Tool for DocSearch {
     fn name(&self) -> &str { "doc_search" }
     fn description(&self) -> &str { "Search documents by keyword" }
+    fn input_schema(&self) -> serde_json::Value { schema_for::<DocSearchArgs>() }
     fn prompt(&self) -> &str {
         "Search documents in the knowledge base by keyword.\n\
          Returns matching documents with path and snippet.\n\
          Use `doc_get` with the path to read the full document."
     }
-
-    fn input_schema(&self) -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Search keywords"
-                }
-            },
-            "required": ["query"]
-        })
-    }
+    fn category(&self) -> ToolCategory { ToolCategory::Knowledge }
+    fn is_read_only(&self, _: &serde_json::Value) -> bool { true }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let Some(db) = &ctx.db else {

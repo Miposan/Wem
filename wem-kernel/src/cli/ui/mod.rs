@@ -9,11 +9,13 @@ pub mod chat;
 pub mod input;
 pub mod pet;
 pub mod picker;
+pub mod layout;
+pub mod theme;
 
 use ratatui::{Frame, layout::Rect};
 use super::app::{App, AppPhase};
 
-pub fn render(f: &mut Frame, app: &App) {
+pub fn render(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let pet_h = pet::bar_height();
 
@@ -42,8 +44,14 @@ pub fn render(f: &mut Frame, app: &App) {
     };
 
     pet::render(f, pet_area, app);
+    // chat 需回写滚动状态（auto_scroll 到底恢复 / offset clamp），故传 &mut
     chat::render_in_area(f, app, chat_area);
     input::render(f, app, input_area);
+
+    // `/` 命令补全浮层（贴在输入框上方，仅 Idle 且 input 以 / 开头时显示）
+    if app.phase == AppPhase::Idle && app.input.starts_with('/') {
+        picker::render_commands(f, app, input_area);
+    }
 
     // 会话选择浮层覆盖在最上层
     if app.phase == AppPhase::PickingSession {

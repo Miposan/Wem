@@ -1,13 +1,15 @@
 //! ShellOps — Shell 命令执行工具
 //!
-//! override `target_command`（供权限引擎做命令规则匹配）。
-//! `is_write` 不 override（默认 false：acceptEdits 不自动批准 Bash，Bash 始终单独判定）。
-//! `check_permissions`（命令分类 / 注入检测）为 P1 实现，当前 passthrough。
+//! category = Shell（default_read_only = false），故 is_read_only 用默认 false：
+//! 所有 shell 命令按写操作对待，acceptEdits 不自动批准，始终单独判定。
+//! override `command_target`（供权限引擎做命令规则匹配）。
+//! check_permissions（命令分类 / 注入检测）为后续阶段实现，当前 passthrough。
 
 use async_trait::async_trait;
+use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{Tool, ToolContext, ToolResult};
+use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
 
 /// 从 args 提取 command 字段
 fn extract_command(args: &serde_json::Value) -> Option<String> {
@@ -16,9 +18,11 @@ fn extract_command(args: &serde_json::Value) -> Option<String> {
 
 pub struct ShellExec;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 struct ShellExecArgs {
+    /// Shell command to execute
     command: String,
+    /// Timeout in seconds (default 30)
     #[serde(default)]
     timeout_secs: Option<u64>,
 }
@@ -27,29 +31,20 @@ struct ShellExecArgs {
 impl Tool for ShellExec {
     fn name(&self) -> &str { "shell_exec" }
     fn description(&self) -> &str { "Execute a shell command and return output" }
-    fn input_schema(&self) -> serde_json::Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "command": { "type": "string", "description": "Shell command to execute" },
-                "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 30)" }
-            },
-            "required": ["command"]
-        })
-    }
+    fn input_schema(&self) -> serde_json::Value { schema_for::<ShellExecArgs>() }
     fn prompt(&self) -> &str {
         "Execute a shell command and return output.\n\
-         **When to use**: Running build tools, package managers, git commands, or other CLI utilities.\n\
+         **When to use**: Build tools, package managers, git, or other CLI utilities.\n\
          **Tips**:\n\
          - Working directory is the session's working dir.\n\
-         - Default timeout is 30 seconds; use `timeout_secs` for long-running commands.\n\
-         - Avoid interactive commands (they will hang until timeout).\n\
-         - Use with caution — destructive commands (rm -rf, force push) should be confirmed."
+         - Default timeout 30s; use `timeout_secs` for long-running commands.\n\
+         - Avoid interactive commands (they hang until timeout).\n\
+         - Destructive commands (rm -rf, force push) require confirmation.\n\
+         - For searching files by content use `grep`; by name use `glob` — more reliable than shelling out."
     }
-
-    fn target_command(&self, args: &serde_json::Value) -> Option<String> {
-        extract_command(args)
-    }
+    fn category(&self) -> ToolCategory { ToolCategory::Shell }
+    // is_read_only 用分类默认 false（所有 shell 命令按写对待，单独判定）
+    fn command_target(&self, args: &serde_json::Value) -> Option<String> { extract_command(args) }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args: ShellExecArgs = match serde_json::from_value(args) {

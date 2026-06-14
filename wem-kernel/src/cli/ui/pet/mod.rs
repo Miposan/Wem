@@ -18,9 +18,11 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::cli::app::App;
-use crate::cli::app::AppPhase;
+use crate::agent::permission::PermissionMode;
+use crate::cli::app::{App, AppPhase, fmt_tokens};
 use sprite::{CatColorMap, PetMood};
+
+use super::theme;
 
 pub use state::PetState;
 
@@ -45,7 +47,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
 
     let sep = Line::from(Span::styled(
         "─".repeat(area.width as usize),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme::SUBTLE),
     ));
     f.render_widget(Paragraph::new(sep), Rect {
         x: area.x, y: area.y + CONTENT_H, width: area.width, height: 1,
@@ -59,7 +61,7 @@ fn render_left(f: &mut Frame, area: Rect, app: &App) {
     let cat_lines = build_cat(mood, app.tick_frame, app.pet.color_map());
     let bubble = bubble_text(app);
 
-    let border = Style::default().fg(Color::Cyan);
+    let border = Style::default().fg(theme::BRAND);
     let bw = bubble.chars().count();
     let dash = "─".repeat(bw);
 
@@ -101,100 +103,81 @@ fn render_left(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines), area);
 }
 
-// ─── 右列：Workspace 面板 ──────────────────────────────────────
+// ─── 右列：STATUS 面板（model / context / tokens / git） ───────
 
 fn render_right(f: &mut Frame, area: Rect, app: &App) {
-    let mut lines: Vec<Line<'static>> = Vec::new();
+    let gray = Style::default().fg(theme::INACTIVE);
+    let white = Style::default().fg(theme::TEXT);
+    let cyan = Style::default().fg(theme::ACCENT);
+    let yellow = Style::default().fg(theme::WARNING);
 
-    let title = " WORKSPACE ";
-    let max_w = area.width.saturating_sub(2) as usize;
-    let title_displayed = if title.len() > max_w {
-        title[..title.floor_char_boundary(max_w)].to_string()
+    // ── 构建状态行 (label, value, value_style) ──
+    let pct = if app.context_max > 0 {
+        app.context_used * 100 / app.context_max
     } else {
-        title.to_string()
+        0
     };
-    let inner_w = title_displayed.len();
+    let ctx_val = if app.context_max > 0 {
+        format!("{} / {}  {}%", fmt_tokens(app.context_used as u64), fmt_tokens(app.context_max as u64), pct)
+    } else {
+        "—".into()
+    };
+    let ctx_style = if pct >= 80 { yellow } else { white };
 
-    lines.push(Line::from(vec![
-        Span::styled(
-            format!("┌{:─^width$}┐", title_displayed, width = inner_w),
-            Style::default().fg(Color::DarkGray),
-        ),
-    ]));
+    let git_val = match &app.git_branch {
+        Some(b) => {
+            if app.git_dirty > 0 {
+                format!("{} ✱{}", b, app.git_dirty)
+            } else {
+                b.clone()
+            }
+        }
+        None => "—".into(),
+    };
+    let git_style = if app.git_dirty > 0 { yellow } else { white };
 
-    // Workspace 文档状态
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let today_path = format!("wem/daily/{}", today);
-    let items: &[(&str, &str)] = &[
-        ("soul", "wem/soul"),
-        ("user", "wem/user"),
-        ("agents", "wem/agents"),
-        ("longterm", "wem/longterm/global"),
+    let rows: Vec<(&str, String, Style)> = vec![
+        ("model", app.model.clone(), cyan),
+        ("context", ctx_val, ctx_style),
+        ("tokens", format!("{}↓ {}↑", fmt_tokens(app.total_input_tokens), fmt_tokens(app.total_output_tokens)), gray),
+        ("git", git_val, git_style),
     ];
 
-    let db = app.runtime.db();
+    // 面板内宽：取最长内容行与标题的较大值，不超过区域宽度
+    let label_w = rows.iter().map(|(l, _, _)| l.len()).max().unwrap_or(0);
+    let max_content = rows.iter()
+        .map(|(l, v, _)| 1 + l.len() + 2 + v.chars().count())
+        .max()
+        .unwrap_or(0);
+    let title = " STATUS ";
+    let inner_w = max_content.max(title.len()).min((area.width as usize).saturating_sub(2));
 
-    // 固定条目
-    for (label, path) in items {
-        let has_content = db.map_or(false, |db| {
-            crate::block_system::service::document::read_doc_markdown(db, path)
-                .map(|c| !c.trim().is_empty())
-                .unwrap_or(false)
-        });
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    lines.push(Line::from(vec![
+        Span::styled(format!("┌{:─^width$}┐", title, width = inner_w), gray),
+    ]));
 
-        let (mark, color) = if has_content {
-            ("◉", Color::Green)
-        } else {
-            ("○", Color::DarkGray)
-        };
-
-        let mut spans = vec![
-            Span::styled("│ ", Style::default().fg(Color::DarkGray)),
-            Span::styled(format!("{} ", mark), Style::default().fg(color)),
-            Span::styled(label.to_string(), Style::default().fg(Color::White)),
-        ];
-
-        let used = 2 + mark.len() + 1 + label.len();
+    for (label, value, val_style) in &rows {
+        let mut spans = vec![Span::styled("│", gray)];
+        spans.push(Span::styled(format!(" {:<width$}  ", label, width = label_w), gray));
+        spans.push(Span::styled(value.clone(), *val_style));
+        let used = 1 + 1 + label_w + 2 + value.chars().count();
         if used < inner_w {
-            spans.push(Span::styled(" ".repeat(inner_w - used), Style::default().fg(Color::DarkGray)));
+            spans.push(Span::raw(" ".repeat(inner_w - used)));
         }
-        spans.push(Span::styled("│", Style::default().fg(Color::DarkGray)));
-
-        lines.push(Line::from(spans));
-    }
-
-    // daily note（today_path 是 String，单独处理）
-    {
-        let has_content = db.map_or(false, |db| {
-            crate::block_system::service::document::read_doc_markdown(db, &today_path)
-                .map(|c| !c.trim().is_empty())
-                .unwrap_or(false)
-        });
-        let (mark, color) = if has_content { ("◉", Color::Green) } else { ("○", Color::DarkGray) };
-        let label = "daily";
-        let mut spans = vec![
-            Span::styled("│ ", Style::default().fg(Color::DarkGray)),
-            Span::styled(format!("{} ", mark), Style::default().fg(color)),
-            Span::styled(label.to_string(), Style::default().fg(Color::White)),
-        ];
-        let used = 2 + mark.len() + 1 + label.len();
-        if used < inner_w {
-            spans.push(Span::styled(" ".repeat(inner_w - used), Style::default().fg(Color::DarkGray)));
-        }
-        spans.push(Span::styled("│", Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled("│", gray));
         lines.push(Line::from(spans));
     }
 
     while lines.len() < CONTENT_H as usize - 1 {
         lines.push(Line::from(vec![
-            Span::styled(format!("│{}", " ".repeat(inner_w)), Style::default().fg(Color::DarkGray)),
-            Span::styled("│", Style::default().fg(Color::DarkGray)),
+            Span::styled(format!("│{}", " ".repeat(inner_w)), gray),
+            Span::styled("│", gray),
         ]));
     }
-
     lines.push(Line::from(Span::styled(
         format!("└{}┘", "─".repeat(inner_w)),
-        Style::default().fg(Color::DarkGray),
+        gray,
     )));
 
     f.render_widget(Paragraph::new(lines), area);
@@ -285,24 +268,26 @@ fn mood_extra(mood: PetMood, _tick: u32) -> String {
 fn build_dashboard(app: &App) -> Vec<Span<'static>> {
     let mut spans: Vec<Span<'static>> = Vec::new();
 
-    spans.push(Span::styled(" model ", Style::default().fg(Color::White).bg(Color::DarkGray)));
-    spans.push(Span::styled(format!(" {} ", app.model), Style::default().fg(Color::Cyan)));
-
-    if app.total_input_tokens > 0 || app.total_output_tokens > 0 {
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(" tokens ", Style::default().fg(Color::White).bg(Color::DarkGray)));
-        spans.push(Span::styled(
-            format!(" {}↓ {}↑ ", app.total_input_tokens, app.total_output_tokens),
-            Style::default().fg(Color::DarkGray),
-        ));
+    // 权限模式标记（非 default 时在猫下方警示，与输入框提示符呼应）
+    match app.permission_mode {
+        PermissionMode::Bypass => {
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(" ⏵⏵⏵ bypass ", Style::default().fg(theme::ERROR).bg(theme::BORDER)));
+        }
+        PermissionMode::AcceptEdits => {
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(" ⏵⏵ auto-edits ", Style::default().fg(theme::WARNING).bg(theme::BORDER)));
+        }
+        PermissionMode::Default => {}
     }
 
+    // 循环进度（执行时）
     if app.max_steps > 0 && app.phase != AppPhase::Idle {
         spans.push(Span::raw(" "));
-        spans.push(Span::styled(" step ", Style::default().fg(Color::White).bg(Color::DarkGray)));
+        spans.push(Span::styled(" step ", Style::default().fg(theme::TEXT).bg(theme::BORDER)));
         spans.push(Span::styled(
             format!(" {}/{} ", app.step + 1, app.max_steps),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::SUBTLE),
         ));
     }
 
