@@ -7,6 +7,7 @@
  */
 
 import { createApiClient } from './base'
+import { wsClient } from './ws'
 
 // ─── Axios 实例 ───
 
@@ -248,7 +249,7 @@ export interface CreateSessionOpts {
 }
 
 export async function createSession(opts?: CreateSessionOpts): Promise<{ sessionId: string; mode: PermissionMode }> {
-  const res = await agentApi.post('/agent/sessions', {
+  const r = await wsClient.rpc<{ session_id: string; mode?: PermissionMode }>('agent.sessions.create', {
     model: opts?.model,
     temperature: opts?.temperature,
     max_steps: opts?.maxSteps,
@@ -257,10 +258,7 @@ export async function createSession(opts?: CreateSessionOpts): Promise<{ session
     working_dir: opts?.workingDir,
     allowed_tools: opts?.allowedTools,
   })
-  return {
-    sessionId: res.data.session_id as string,
-    mode: (res.data.mode as PermissionMode) ?? 'default',
-  }
+  return { sessionId: r.session_id, mode: r.mode ?? 'default' }
 }
 
 export async function destroySession(id: string): Promise<void> {
@@ -275,24 +273,32 @@ export function chatStream(
   onError: (error: Error) => void,
   onDone: () => void,
 ): AbortController {
-  return sseStream(
-    `/agent/sessions/${sessionId}/chat`,
-    { message, request_id: requestId },
-    onEvent,
-    onError,
-    onDone,
-  )
+  const controller = new AbortController()
+  const off = wsClient.onAgentEvent((raw) => {
+    const event = raw as unknown as AgentEvent
+    onEvent(event)
+    if (event.type === 'done') { off(); onDone() }
+    else if (event.type === 'error') { off(); onError(new Error(event.message)) }
+  })
+  wsClient
+    .rpc('agent.chat', { session_id: sessionId, message, request_id: requestId })
+    .catch((e) => { off(); onError(e) })
+  controller.signal.addEventListener('abort', () => {
+    off()
+    wsClient.rpc('agent.abort', { session_id: sessionId }).catch(() => {})
+  })
+  return controller
 }
 
 export async function abortSession(sessionId: string): Promise<void> {
-  await agentApi.post(`/agent/sessions/${sessionId}/abort`)
+  await wsClient.rpc('agent.abort', { session_id: sessionId })
 }
 
 export async function resolvePermission(
   sessionId: string,
   decision: ApprovalDecision,
 ): Promise<void> {
-  await agentApi.post(`/agent/sessions/${sessionId}/permission`, decision)
+  await wsClient.rpc('agent.resolvePermission', { session_id: sessionId, decision })
 }
 
 export async function setPermissionMode(

@@ -1,0 +1,39 @@
+[package]
+name = "wem-cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+wem-core = { path = "../wem-core" }
+wem-daemon = { path = "../wem-daemon" }
+
+# JSON（cli/app.rs 处理 tool args）
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# 命令行参数解析
+clap = { version = "4", features = ["derive"] }
+
+# 异步运行时（main + cli 事件循环）
+tokio = { version = "1", features = ["full"] }
+
+# main.rs 的 serve 子命令启动 HTTP server
+axum = { version = "0.8", features = ["multipart"] }
+
+# CLI TUI
+ratatui = "0.30"
+crossterm = "0.29"
+unicode-width = "0.2"
+pulldown-cmark = "0.11"
+syntect = "5"
+eventsource-stream = "0.2.3"
+regex = "1.12.3"
+
+# 跨平台原生剪贴板（复制选区文本，对标 CodeWhale arboard）
+arboard = "3"
+
+# 文本 diff（file_edit 变更预览，对标 CodeWhale diff_render）
+similar = "2"
+
+# PNG 解码（预留）
+image = "0.25"

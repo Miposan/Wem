@@ -1,57 +1,32 @@
 /**
- * API Client — RN 原生 fetch
+ * API Client — WebSocket + JSON-RPC（迁移自 RN fetch）
  *
- * 与 web 端共享 types，独立实现 HTTP 层。
+ * 与 web 端共享 types，WS 层独立实现（RN 全局 WebSocket）。
  */
 
-import { Platform } from 'react-native'
 import type {
-  ApiResponse,
   Block,
   CreateDocumentReq,
   DocumentContentResult,
 } from '../types'
+import { wsClient } from './ws'
 
-const BASE_URL = Platform.OS === 'android'
-  ? 'http://10.0.2.2:6809/api/v1'
-  : 'http://localhost:6809/api/v1'
-
-class ApiError extends Error {
-  status: number
-  code: number
-  constructor(status: number, code: number, msg: string) {
-    super(msg)
-    this.name = 'ApiError'
-    this.status = status
-    this.code = code
-  }
-}
-
-async function post<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`${BASE_URL}${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-  })
-  const data: ApiResponse<T> = await res.json()
-  if (data.code !== 0) throw new ApiError(res.status, data.code, data.msg)
-  return data.data
-}
+export { wsClient } from './ws'
 
 // ─── Document ───
 
 export function listDocuments() {
-  return post<Block[]>('/documents/list')
+  return wsClient.rpc<Block[]>('documents.list')
 }
 
 export function createDocument(req: CreateDocumentReq) {
-  return post<Block>('/documents', req)
+  return wsClient.rpc<Block>('documents.create', req)
 }
 
 export function getDocument(id: string) {
-  return post<DocumentContentResult>('/documents/get', { id })
+  return wsClient.rpc<DocumentContentResult>('documents.get', { id })
 }
 
 export function updateBlock(id: string, req: { content?: string }) {
-  return post<Block>('/blocks/update', { id, ...req })
+  return wsClient.rpc<Block>('blocks.update', { id, ...req })
 }

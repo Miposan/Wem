@@ -18,6 +18,11 @@ export default defineConfig({
         target: 'http://localhost:6809',
         changeOrigin: true,
       },
+      '/ws': {
+        target: 'ws://localhost:6809',
+        ws: true,
+        changeOrigin: true,
+      },
     },
   },
   build: {

@@ -1,4 +1,12 @@
+/**
+ * API 层 — WebSocket + JSON-RPC（迁移自 HTTP/axios）
+ *
+ * 已实现的 method 走 wsClient.rpc；export/import/upload/moveTree 因涉及
+ * multipart/复杂 depth 暂留 HTTP（逐步迁移）。
+ */
+
 import { createApiClient } from './base'
+import { wsClient } from './ws'
 import type {
   Block,
   BatchReq,
@@ -6,14 +14,8 @@ import type {
   BreadcrumbResult,
   CreateBlockReq,
   CreateDocumentReq,
-  DeleteBlockReq,
-  DeleteDocumentReq,
-  DeleteResult,
   DocumentChildrenResult,
   DocumentContentResult,
-  GetBlockReq,
-  GetChildrenReq,
-  GetDocumentReq,
   MergeReq,
   MergeResult,
   MoveBlockReq,
@@ -25,95 +27,69 @@ import type {
 
 const api = createApiClient({ timeout: 10_000, unwrap: true })
 
-// Re-export for external consumers
 export { ApiError } from './base'
-
-// ---- Helpers ----
+export { wsClient } from './ws'
 
 function post<T>(url: string, data?: unknown) {
   return api.post<T>(url, data).then((r) => r.data as T)
 }
 
-// =====================================================
-//  API Functions — 全 POST RPC 风格
-// =====================================================
-
-// ---------- Document ----------
+// ---- Document ----
 
 export function listDocuments() {
-  return post<Block[]>('/documents/list')
+  return wsClient.rpc<Block[]>('documents.list')
 }
-
 export function createDocument(req: CreateDocumentReq) {
-  return post<Block>('/documents', req)
+  return wsClient.rpc<Block>('documents.create', req)
 }
-
 export function getDocument(id: string) {
-  return post<DocumentContentResult>('/documents/get', { id } as GetDocumentReq)
+  return wsClient.rpc<DocumentContentResult>('documents.get', { id })
 }
-
 export function deleteDocument(id: string) {
-  return post<DeleteResult>('/documents/delete', { id } as DeleteDocumentReq)
+  return wsClient.rpc<{ id: string; document_id: string; version: number; cascade_count: number }>('documents.delete', { id })
 }
-
 export function getDocumentChildren(id: string) {
-  return post<DocumentChildrenResult>('/documents/children', { id } as GetChildrenReq)
+  return wsClient.rpc<DocumentChildrenResult>('documents.children', { id })
+}
+export function getBreadcrumb(id: string) {
+  return wsClient.rpc<BreadcrumbResult>('documents.breadcrumb', { id })
 }
 
-// ---------- Block ----------
+// ---- Block ----
 
 export function createBlock(req: CreateBlockReq) {
-  return post<Block>('/blocks/create', req)
+  return wsClient.rpc<Block>('blocks.create', req)
 }
-
 export function getBlock(id: string, includeDeleted = false) {
-  return post<Block>('/blocks/get', { id, include_deleted: includeDeleted } as GetBlockReq)
+  return wsClient.rpc<Block>('blocks.get', { id, include_deleted: includeDeleted })
 }
-
 export function updateBlock(id: string, req: Omit<UpdateBlockReq, 'id'>) {
-  return post<Block>('/blocks/update', { id, ...req } as UpdateBlockReq)
+  return wsClient.rpc<Block>('blocks.update', { id, ...req })
 }
-
 export function deleteBlock(id: string, editor_id?: string) {
-  return post<DeleteResult>('/blocks/delete', { id, editor_id } as DeleteBlockReq)
+  return wsClient.rpc<{ id: string; document_id: string; version: number; cascade_count: number }>('blocks.delete', { id, editor_id })
 }
-
 export function deleteTree(id: string, editor_id?: string) {
-  return post<DeleteResult>('/blocks/delete-tree', { id, editor_id } as DeleteBlockReq)
+  return wsClient.rpc<{ id: string; document_id: string; version: number; cascade_count: number }>('blocks.deleteTree', { id, editor_id })
+}
+export function moveBlock(id: string, req: Omit<MoveBlockReq, 'id'>) {
+  return wsClient.rpc<Block>('blocks.move', { id, ...req })
+}
+export function splitBlock(id: string, req: Omit<SplitReq, 'id'>) {
+  return wsClient.rpc<SplitResult>('blocks.split', { id, ...req })
+}
+export function mergeBlock(id: string, req: Omit<MergeReq, 'id'>) {
+  return wsClient.rpc<MergeResult>('blocks.merge', { id, ...req })
+}
+export function batchBlocks(req: BatchReq) {
+  return wsClient.rpc<BatchResult>('blocks.batch', req)
 }
 
-export function moveBlock(id: string, req: Omit<MoveBlockReq, 'id'>) {
-  return post<Block>('/blocks/move', { id, ...req } as MoveBlockReq)
-}
+// ---- 以下暂留 HTTP（multipart/复杂 depth/未补 method）----
 
 export function moveTree(id: string, req: Omit<MoveTreeReq, 'id'>) {
-  return post<Block>('/blocks/move-tree', { id, ...req } as MoveTreeReq)
+  return wsClient.rpc<Block>('blocks.moveTree', { id, ...req })
 }
-
-// ---------- Batch ----------
-
-export function batchBlocks(req: BatchReq) {
-  return post<BatchResult>('/blocks/batch', req)
-}
-
-// ---------- Split / Merge ----------
-
-export function splitBlock(id: string, req: Omit<SplitReq, 'id'>) {
-  return post<SplitResult>('/blocks/split', { id, ...req } as SplitReq)
-}
-
-export function mergeBlock(id: string, req: Omit<MergeReq, 'id'>) {
-  return post<MergeResult>('/blocks/merge', { id, ...req } as MergeReq)
-}
-
-// ---------- Breadcrumb ----------
-
-export function getBreadcrumb(id: string) {
-  return post<BreadcrumbResult>('/documents/breadcrumb', { id })
-}
-
-// ---------- Asset Upload ----------
-
 export async function uploadAsset(file: File): Promise<string> {
   const formData = new FormData()
   formData.append('file', file)
@@ -121,28 +97,19 @@ export async function uploadAsset(file: File): Promise<string> {
     headers: { 'Content-Type': 'multipart/form-data' },
     timeout: 30_000,
   })
-  const succMap = res.data.succ_map
-  const path = Object.values(succMap)[0]
+  const path = Object.values(res.data.succ_map)[0]
   if (!path) throw new Error('上传失败：未返回资源路径')
   return path
 }
-
 export function getAssetUrl(relativePath: string): string {
   return `${api.defaults.baseURL}/assets/${relativePath.replace(/^assets\//, '')}`
 }
-
-// ---------- Search ----------
-
 export function searchDocuments(query: string) {
-  return post<Array<{ id: string; title: string; icon?: string; snippet: string }>>('/documents/search', { query })
+  return wsClient.rpc<Array<{ id: string; title: string; icon?: string; snippet: string }>>('documents.search', { query })
 }
-
-// ---------- Tags ----------
-
 export function getTags() {
-  return post<Array<{ name: string; count: number }>>('/tags/list')
+  return wsClient.rpc<Array<{ name: string; count: number }>>('tags.list')
 }
-
 export function getDocumentsByTag(tag: string) {
-  return post<Array<{ id: string; title: string; icon?: string }>>('/tags/documents', { tag })
+  return wsClient.rpc<Array<{ id: string; title: string; icon?: string }>>('tags.documents', { tag })
 }

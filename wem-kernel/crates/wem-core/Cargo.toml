@@ -1,0 +1,88 @@
+[package]
+name = "wem-core"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+# 启用 error::AppError 的 axum IntoResponse（HTTP 边界，孤儿规则要求 impl 在此）。
+# daemon 启用；core 默认不依赖 axum。
+http = ["dep:axum"]
+
+[dependencies]
+# axum（optional：仅 `http` feature 启用。用于 error::AppError 的 IntoResponse）
+axum = { version = "0.8", optional = true }
+
+# 异步运行时
+tokio = { version = "1", features = ["full"] }
+
+# JSON 序列化/反序列化
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# 时间处理
+chrono = "0.4"
+
+# 随机数
+rand = "0.8"
+
+# 哈希计算（资源文件去重）
+sha2 = "0.10"
+hex = "0.4"
+
+# Glob 模式匹配（权限系统的路径规则匹配，ripgrep 同源）
+globset = "0.4"
+
+# 文件遍历（Glob/Grep 工具的 gitignore 感知遍历，ripgrep 内核）
+ignore = "0.4"
+
+# 错误类型定义简写（AppError）
+thiserror = "2"
+
+# TOML 配置文件解析
+toml = "0.8"
+
+# 异步 Stream 适配（SSE 事件流）
+tokio-stream = "0.1"
+futures = "0.3"
+async-stream = "0.3"
+
+# 日志（EventBus 调试用）
+tracing = "0.1"
+
+# ─── Agent 子系统依赖 ──────────────────────────────────────
+
+# Anthropic Claude API 客户端
+anthropic-ai-sdk = "0.2"
+
+# HTTP 客户端（OpenAI Provider 等）
+reqwest = { version = "0.12", features = ["stream", "json"] }
+
+# async trait 支持
+async-trait = "0.1"
+
+# OpenAI 兼容 API 客户端
+async-openai = { version = "0.35", default-features = false, features = ["chat-completion"] }
+
+# 并发安全 HashMap（Session Manager）
+dashmap = "6"
+
+# tokio 工具（CancellationToken）
+tokio-util = "0.7"
+
+# JSON Schema 自动生成（Tool 参数定义）
+schemars = "0.8"
+
+# UUID 生成（Session ID）
+uuid = { version = "1", features = ["v4"] }
+
+# MCP 协议客户端（Model Context Protocol）
+rmcp = { version = "0.8", features = ["client", "transport-child-process"] }
+
+# SSE 流解析（agent provider）
+eventsource-stream = "0.2.3"
+regex = "1.12.3"
+
+# 文本 diff（agent/tools/file_ops 变更预览）
+similar = "2"
