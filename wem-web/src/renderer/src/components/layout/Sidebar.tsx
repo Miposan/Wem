@@ -1,80 +1,56 @@
 /**
  * Sidebar — 文档树（知识库导航）
  *
- * 数据源：index LoroDoc 副本（CRDT，本地全量 + 实时多端同步）。
- * 不再走老 REST/RPC：读取 readAllDocuments（本地副本），CRUD 走 indexModel
- * （操作 LoroTree + flush 推同步）。doc.subscribe 自动刷新（本地/远程编辑都触发）。
+ * 后端权威架构：薄客户端，调 wsClient.rpc（documents.* JSON-RPC）CRUD。
+ * 变更广播（notification）待加（多端实时）；当前 rpc 响应后本地刷新。
  */
-
 import { useEffect, useState, useCallback, useRef, memo } from 'react'
 import { ChevronRight, Plus, X } from 'lucide-react'
-import {
-  readAllDocuments,
-  createDocument,
-  deleteDocument,
-  ensureIndex,
-  subscribeIndex,
-} from '@/lib/loro/indexModel'
+import { wsClient } from '@/api/ws'
 import { useTabStore } from '@/stores/tabStore'
-import type { DocumentView } from '@/types/knowledge'
-
-// ─── 树形文档节点（客户端组装自扁平 DocumentView）───
+import type { Document } from '@/types/knowledge'
 
 interface DocTreeNode {
-  doc: DocumentView
+  doc: Document
   children: DocTreeNode[]
 }
 
-/** 扁平 DocumentView[]（含 parentDocId）→ 层级树 */
-function buildTree(docs: DocumentView[]): DocTreeNode[] {
+function buildTree(docs: Document[]): DocTreeNode[] {
   const byId = new Map<string, DocTreeNode>()
-  for (const d of docs) byId.set(d.docId, { doc: d, children: [] })
+  for (const d of docs) byId.set(d.doc_id, { doc: d, children: [] })
   const roots: DocTreeNode[] = []
   for (const node of byId.values()) {
-    const parent = node.doc.parentDocId
-    if (parent && byId.has(parent)) byId.get(parent)!.children.push(node)
+    const p = node.doc.parent_doc_id
+    if (p && byId.has(p)) byId.get(p)!.children.push(node)
     else roots.push(node)
   }
   return roots
 }
 
-function collectIds(tree: DocTreeNode[]): string[] {
-  return tree.flatMap((n) => [n.doc.docId, ...collectIds(n.children)])
-}
-
-// ─── Props ───
+const collectIds = (t: DocTreeNode[]): string[] =>
+  t.flatMap((n) => [n.doc.doc_id, ...collectIds(n.children)])
 
 interface SidebarProps {
   activeId: string | null
   onActiveChange: (id: string | null) => void
 }
 
-// ─── 文档项（递归）───
-
 const DocItem = memo(function DocItem({
-  node,
-  depth,
-  activeId,
-  expandedIds,
-  onOpenDoc,
-  onToggle,
-  onCreateChild,
-  onDelete,
+  node, depth, activeId, expandedIds, onOpen, onToggle, onCreateChild, onDelete,
 }: {
   node: DocTreeNode
   depth: number
   activeId: string | null
   expandedIds: Set<string>
-  onOpenDoc: (doc: DocumentView) => void
+  onOpen: (doc: Document) => void
   onToggle: (id: string) => void
-  onCreateChild: (parentId: string) => void
+  onCreateChild: (pid: string) => void
   onDelete: (id: string) => void
 }) {
-  const isActive = activeId === node.doc.docId
-  const isExpanded = expandedIds.has(node.doc.docId)
+  const isActive = activeId === node.doc.doc_id
+  const isExpanded = expandedIds.has(node.doc.doc_id)
   const title = node.doc.title || '无标题'
   const icon = node.doc.icon || '📄'
-
   return (
     <div>
       <div
@@ -84,38 +60,25 @@ const DocItem = memo(function DocItem({
         style={{ paddingLeft: `${depth * 16 + 8}px`, paddingRight: '4px' }}
       >
         <button
-          onClick={(e) => {
-            e.stopPropagation()
-            onToggle(node.doc.docId)
-          }}
+          onClick={(e) => { e.stopPropagation(); onToggle(node.doc.doc_id) }}
           className="shrink-0 w-5 h-7 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
         >
           <ChevronRight className={`h-3 w-3 transition-transform ${isExpanded ? 'rotate-90' : ''}`} />
         </button>
         <span className="shrink-0 text-sm mr-1.5">{icon}</span>
-        <button
-          onClick={() => onOpenDoc(node.doc)}
-          className="flex-1 text-left py-1.5 truncate cursor-pointer"
-          title={title}
-        >
+        <button onClick={() => onOpen(node.doc)} className="flex-1 text-left py-1.5 truncate cursor-pointer" title={title}>
           {title}
         </button>
         <div className="shrink-0 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
           <button
-            onClick={(e) => {
-              e.stopPropagation()
-              onCreateChild(node.doc.docId)
-            }}
+            onClick={(e) => { e.stopPropagation(); onCreateChild(node.doc.doc_id) }}
             className="w-5 h-5 flex items-center justify-center text-muted-foreground hover:text-foreground rounded hover:bg-accent/80 transition-colors cursor-pointer"
             title="添加子文档"
           >
             <Plus className="h-3 w-3" />
           </button>
           <button
-            onClick={(e) => {
-              e.stopPropagation()
-              onDelete(node.doc.docId)
-            }}
+            onClick={(e) => { e.stopPropagation(); onDelete(node.doc.doc_id) }}
             className="w-5 h-5 flex items-center justify-center text-muted-foreground hover:text-red-500 rounded hover:bg-accent/80 transition-colors cursor-pointer"
             title="删除文档"
           >
@@ -125,14 +88,14 @@ const DocItem = memo(function DocItem({
       </div>
       {isExpanded && node.children.length > 0 && (
         <div>
-          {node.children.map((child) => (
+          {node.children.map((c) => (
             <DocItem
-              key={child.doc.docId}
-              node={child}
+              key={c.doc.doc_id}
+              node={c}
               depth={depth + 1}
               activeId={activeId}
               expandedIds={expandedIds}
-              onOpenDoc={onOpenDoc}
+              onOpen={onOpen}
               onToggle={onToggle}
               onCreateChild={onCreateChild}
               onDelete={onDelete}
@@ -144,8 +107,6 @@ const DocItem = memo(function DocItem({
   )
 })
 
-// ─── 主组件 ───
-
 export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
   const [tree, setTree] = useState<DocTreeNode[]>([])
   const [ready, setReady] = useState(false)
@@ -154,70 +115,83 @@ export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
   const treeRef = useRef(tree)
   treeRef.current = tree
 
-  // mount：ensureIndex（拉 snapshot + 连 WS）+ 订阅 CRDT 变化刷新
-  useEffect(() => {
-    let off: (() => void) | undefined
-    let cancelled = false
-    const refresh = () => setTree(buildTree(readAllDocuments()))
-    ensureIndex()
-      .then(() => {
-        if (cancelled) return
-        setReady(true)
-        refresh()
-        off = subscribeIndex(refresh)
-      })
-      .catch((e) => console.error('[sidebar] ensureIndex 失败', e))
-    return () => {
-      cancelled = true
-      off?.()
+  const refresh = useCallback(async () => {
+    try {
+      const res = await wsClient.rpc<{ documents: Document[] }>('documents.list')
+      setTree(buildTree(res.documents))
+    } catch (e) {
+      console.error('[sidebar] list 失败', e)
     }
   }, [])
 
-  const handleToggle = useCallback((docId: string) => {
+  useEffect(() => {
+    let cancelled = false
+    wsClient.connect().then(async () => {
+      if (cancelled) return
+      await refresh()
+      if (!cancelled) setReady(true)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [refresh])
+
+  const handleToggle = useCallback((id: string) => {
     setExpandedIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(docId)) next.delete(docId)
-      else next.add(docId)
-      return next
+      const n = new Set(prev)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
     })
   }, [])
 
-  const handleOpenDoc = useCallback(
-    (doc: DocumentView) => {
-      openTab({ id: doc.docId, title: doc.title || '无标题', icon: doc.icon || '📄', type: 'document' })
-      onActiveChange(doc.docId)
+  const handleOpen = useCallback(
+    (doc: Document) => {
+      openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: doc.icon || '📄', type: 'document' })
+      onActiveChange(doc.doc_id)
     },
     [openTab, onActiveChange],
   )
 
   const handleCreateRoot = useCallback(async () => {
-    const doc = await createDocument({ title: '无标题文档' })
-    handleOpenDoc(doc)
-  }, [handleOpenDoc])
+    const docId = crypto.randomUUID()
+    const doc = await wsClient.rpc<Document>('documents.create', {
+      doc_id: docId,
+      title: '无标题文档',
+    })
+    await refresh()
+    handleOpen(doc)
+  }, [refresh, handleOpen])
 
   const handleCreateChild = useCallback(
     async (parentId: string) => {
-      const doc = await createDocument({ title: '无标题文档', parentDocId: parentId })
+      const docId = crypto.randomUUID()
+      const doc = await wsClient.rpc<Document>('documents.create', {
+        doc_id: docId,
+        title: '无标题文档',
+        parent: parentId,
+      })
       setExpandedIds((prev) => new Set(prev).add(parentId))
-      handleOpenDoc(doc)
+      await refresh()
+      handleOpen(doc)
     },
-    [handleOpenDoc],
+    [refresh, handleOpen],
   )
 
   const handleDelete = useCallback(
-    async (docId: string) => {
+    async (id: string) => {
       try {
-        await deleteDocument(docId)
-        // CRDT 订阅会自动刷新 tree；此处仅在删的是当前文档时切换激活
-        if (activeId === docId) {
-          const remaining = collectIds(treeRef.current).filter((id) => id !== docId)
+        await wsClient.rpc('documents.delete', { id })
+        await refresh()
+        if (activeId === id) {
+          const remaining = collectIds(treeRef.current).filter((i) => i !== id)
           onActiveChange(remaining.length > 0 ? remaining[0] : null)
         }
-      } catch (err) {
-        console.error('删除文档失败:', err)
+      } catch (e) {
+        console.error('删除失败', e)
       }
     },
-    [activeId, onActiveChange],
+    [activeId, onActiveChange, refresh],
   )
 
   return (
@@ -237,22 +211,19 @@ export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
         {ready && tree.length === 0 && (
           <div className="px-2 py-4 text-center">
             <p className="text-sm text-muted-foreground mb-2">暂无文档</p>
-            <button
-              onClick={handleCreateRoot}
-              className="text-sm text-primary hover:underline cursor-pointer"
-            >
+            <button onClick={handleCreateRoot} className="text-sm text-primary hover:underline cursor-pointer">
               创建第一个文档
             </button>
           </div>
         )}
         {tree.map((node) => (
           <DocItem
-            key={node.doc.docId}
+            key={node.doc.doc_id}
             node={node}
             depth={0}
             activeId={activeId}
             expandedIds={expandedIds}
-            onOpenDoc={handleOpenDoc}
+            onOpen={handleOpen}
             onToggle={handleToggle}
             onCreateChild={handleCreateChild}
             onDelete={handleDelete}

@@ -1,59 +1,54 @@
 /**
- * EditorPage — 文档编辑页
- *
- * 当前阶段：文档标题/图标走 index LoroDoc（indexModel，CRDT 同步）；
- * 正文区占位 —— 老的 WemEditor（contenteditable + 老 BlockNode + SSE）是老架构
- * 产物，将按 v1 蓝图重写为基于 Loro CRDT 的自建块编辑器（独立大任务）。
- *
- * 文档元数据（标题）编辑实时多端同步；正文编辑器升级期间显示占位。
+ * EditorPage — 文档编辑页（薄客户端，调 wsClient.rpc documents.get/rename）。
+ * 标题走后端权威；正文区占位（编辑器重写）。
  */
-
 import { useEffect, useState, useCallback } from 'react'
-import { readAllDocuments, renameDocument, ensureIndex, subscribeIndex } from '@/lib/loro/indexModel'
+import { wsClient } from '@/api/ws'
 import { useTabStore } from '@/stores/tabStore'
-import type { DocumentView } from '@/types/knowledge'
+import type { Document } from '@/types/knowledge'
 
 interface Props {
   documentId: string | null
-  /** 预留：编辑器重写后用于面包屑导航 */
+  /** 预留：编辑器重写后面包屑导航 */
   onNavigate?: (id: string, title: string, icon: string) => void
 }
 
 export default function EditorPage({ documentId }: Props) {
-  const [doc, setDoc] = useState<DocumentView | null>(null)
+  const [doc, setDoc] = useState<Document | null>(null)
   const updateTab = useTabStore((s) => s.updateTab)
 
-  // 跟随 index 副本：documentId 变化或 CRDT 变化时刷新当前文档视图
   useEffect(() => {
     if (!documentId) {
       setDoc(null)
       return
     }
-    let off: (() => void) | undefined
     let cancelled = false
-    const refresh = () => {
-      const d = readAllDocuments().find((x) => x.docId === documentId) ?? null
-      if (!cancelled) setDoc(d)
-    }
-    ensureIndex()
-      .then(() => {
-        if (cancelled) return
-        refresh()
-        off = subscribeIndex(refresh)
-      })
-      .catch((e) => console.error('[editor] ensureIndex 失败', e))
+    wsClient.connect().then(async () => {
+      if (cancelled) return
+      try {
+        const res = await wsClient.rpc<{ document: Document | null }>('documents.get', {
+          id: documentId,
+        })
+        if (!cancelled) setDoc(res.document)
+      } catch (e) {
+        console.error('[editor] get 失败', e)
+      }
+    })
     return () => {
       cancelled = true
-      off?.()
     }
   }, [documentId])
 
   const handleTitleBlur = useCallback(
-    (e: React.FocusEvent<HTMLHeadingElement>) => {
+    async (e: React.FocusEvent<HTMLHeadingElement>) => {
       const newTitle = e.currentTarget.textContent ?? ''
       if (documentId && doc && newTitle !== doc.title) {
-        renameDocument(documentId, newTitle).catch((err) => console.error('标题保存失败:', err))
-        updateTab(documentId, { title: newTitle })
+        try {
+          await wsClient.rpc('documents.rename', { id: documentId, title: newTitle })
+          updateTab(documentId, { title: newTitle })
+        } catch (e) {
+          console.error('标题保存失败:', e)
+        }
       }
     },
     [documentId, doc, updateTab],
@@ -92,9 +87,9 @@ export default function EditorPage({ documentId }: Props) {
             {doc.title}
           </h1>
           <div className="rounded-lg border border-dashed border-border p-12 text-center text-muted-foreground">
-            <p className="text-sm">🛠 块编辑器升级中（Loro CRDT 重写）</p>
+            <p className="text-sm">🛠 块编辑器升级中</p>
             <p className="text-xs mt-2 opacity-80">
-              文档树已支持创建 / 删除 / 重命名 + 多端实时同步；正文编辑器即将重写
+              文档树已支持创建 / 删除 / 重命名；正文编辑器即将重写
             </p>
           </div>
         </div>

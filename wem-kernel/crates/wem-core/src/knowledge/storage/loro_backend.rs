@@ -338,6 +338,25 @@ impl DocumentStore for LoroBackend {
         Ok(out)
     }
 
+    fn list_all_documents(&self) -> Result<Vec<Document>, StoreError> {
+        let idx = self.index_doc.lock().unwrap();
+        let docs = Self::documents_map(&idx);
+        let keys: Vec<String> = docs
+            .get_deep_value()
+            .as_map()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for key in &keys {
+            if let Ok(fields) = Self::doc_fields(&docs, key) {
+                if let Some(doc) = doc_from_fields(&fields) {
+                    out.push(doc);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn rename_document(&self, doc_id: &str, title: &str) -> Result<(), StoreError> {
         let idx = self.index_doc.lock().unwrap();
         let docs = Self::documents_map(&idx);

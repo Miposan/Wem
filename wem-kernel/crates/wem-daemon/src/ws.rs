@@ -28,14 +28,17 @@ use wem_core::error::AppError;
 
 use crate::agent_handler::{AgentState, CreateSessionReq};
 use crate::jsonrpc::{self, Id, Notification, Request, Response};
+use wem_core::knowledge::model::Document;
+use wem_core::knowledge::storage::{DocumentStore, LoroBackend};
 
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
 type WsSink = Arc<Mutex<SplitSink<WebSocket, Message>>>;
 
-/// `/ws` 共享状态：agent runtime。
+/// `/ws` 共享状态：agent runtime + knowledge backend。
 #[derive(Clone)]
 pub struct WsState {
     pub agent: Arc<AgentState>,
+    pub backend: Arc<LoroBackend>,
 }
 
 /// `/ws` 入口。
@@ -112,6 +115,40 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                 to_value(json!({ "ok": true }))
             }
 
+            // ─── knowledge documents（CRUD，调 DocumentStore）──────────
+            // 架构：knowledge 数据权威在后端（LoroDoc 存储），前端通过 JSON-RPC
+            // 方法调用 CRUD，后端操作 DocumentStore。变更通知（document.*）待加广播。
+            "documents.list" => {
+                let docs = state.backend.list_all_documents()?;
+                to_value(json!({ "documents": docs }))
+            }
+            "documents.create" => {
+                let p: CreateDocumentParams = decode(&req.params)?;
+                let doc = build_document(p);
+                state.backend.create_document(&doc)?;
+                to_value(doc)
+            }
+            "documents.get" => {
+                let p: IdParams = decode(&req.params)?;
+                let doc = state.backend.get_document(&p.id)?;
+                to_value(json!({ "document": doc }))
+            }
+            "documents.rename" => {
+                let p: RenameDocumentParams = decode(&req.params)?;
+                state.backend.rename_document(&p.id, &p.title)?;
+                to_value(json!({ "ok": true }))
+            }
+            "documents.move" => {
+                let p: MoveDocumentParams = decode(&req.params)?;
+                state.backend.move_document(&p.id, p.parent.as_deref())?;
+                to_value(json!({ "ok": true }))
+            }
+            "documents.delete" => {
+                let p: IdParams = decode(&req.params)?;
+                state.backend.delete_document(&p.id)?;
+                to_value(json!({ "ok": true }))
+            }
+
             _ => return Err(method_not_found(&req.method)),
         }
     }
@@ -164,6 +201,59 @@ struct ResolvePermissionParams {
 #[derive(Deserialize)]
 struct SessionIdParams {
     session_id: String,
+}
+
+// ─── knowledge 参数类型 ────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct CreateDocumentParams {
+    /// 前端生成的稳定 ID（uuid）；后端不生成，避免引入 uuid 依赖
+    doc_id: String,
+    title: String,
+    parent: Option<String>,
+    icon: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IdParams {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct RenameDocumentParams {
+    id: String,
+    title: String,
+}
+
+#[derive(Deserialize)]
+struct MoveDocumentParams {
+    id: String,
+    parent: Option<String>,
+}
+
+/// 组装 Document（时间用 epoch millis 字符串，可比排序；author 默认 user:local）
+fn build_document(p: CreateDocumentParams) -> Document {
+    let now = now_epoch_millis();
+    Document {
+        doc_id: p.doc_id,
+        title: p.title,
+        icon: p.icon,
+        file_ids: Vec::new(),
+        tags: Vec::new(),
+        parent_doc_id: p.parent,
+        created: now.clone(),
+        modified: now,
+        author: "user:local".to_string(),
+        permission: None,
+    }
+}
+
+fn now_epoch_millis() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis().to_string())
+        .unwrap_or_default()
 }
 
 // ─── 辅助 ──────────────────────────────────────────────────────

@@ -510,30 +510,30 @@ function requireScheduler_production() {
   if (hasRequiredScheduler_production) return scheduler_production;
   hasRequiredScheduler_production = 1;
   (function(exports) {
-    function push2(heap2, node2) {
-      var index2 = heap2.length;
-      heap2.push(node2);
+    function push2(heap, node2) {
+      var index2 = heap.length;
+      heap.push(node2);
       a: for (; 0 < index2; ) {
-        var parentIndex = index2 - 1 >>> 1, parent = heap2[parentIndex];
+        var parentIndex = index2 - 1 >>> 1, parent = heap[parentIndex];
         if (0 < compare(parent, node2))
-          heap2[parentIndex] = node2, heap2[index2] = parent, index2 = parentIndex;
+          heap[parentIndex] = node2, heap[index2] = parent, index2 = parentIndex;
         else break a;
       }
     }
-    function peek(heap2) {
-      return 0 === heap2.length ? null : heap2[0];
+    function peek(heap) {
+      return 0 === heap.length ? null : heap[0];
     }
-    function pop(heap2) {
-      if (0 === heap2.length) return null;
-      var first = heap2[0], last = heap2.pop();
+    function pop(heap) {
+      if (0 === heap.length) return null;
+      var first = heap[0], last = heap.pop();
       if (last !== first) {
-        heap2[0] = last;
-        a: for (var index2 = 0, length = heap2.length, halfLength = length >>> 1; index2 < halfLength; ) {
-          var leftIndex = 2 * (index2 + 1) - 1, left = heap2[leftIndex], rightIndex = leftIndex + 1, right = heap2[rightIndex];
+        heap[0] = last;
+        a: for (var index2 = 0, length = heap.length, halfLength = length >>> 1; index2 < halfLength; ) {
+          var leftIndex = 2 * (index2 + 1) - 1, left = heap[leftIndex], rightIndex = leftIndex + 1, right = heap[rightIndex];
           if (0 > compare(left, last))
-            rightIndex < length && 0 > compare(right, left) ? (heap2[index2] = right, heap2[rightIndex] = last, index2 = rightIndex) : (heap2[index2] = left, heap2[leftIndex] = last, index2 = leftIndex);
+            rightIndex < length && 0 > compare(right, left) ? (heap[index2] = right, heap[rightIndex] = last, index2 = rightIndex) : (heap[index2] = left, heap[leftIndex] = last, index2 = leftIndex);
           else if (rightIndex < length && 0 > compare(right, last))
-            heap2[index2] = right, heap2[rightIndex] = last, index2 = rightIndex;
+            heap[index2] = right, heap[rightIndex] = last, index2 = rightIndex;
           else break a;
         }
       }
@@ -1317,7 +1317,7 @@ function requireReactDomClient_production() {
       return "\nError generating stack: " + x.message + "\n" + x.stack;
     }
   }
-  var hasOwnProperty2 = Object.prototype.hasOwnProperty, scheduleCallback$3 = Scheduler2.unstable_scheduleCallback, cancelCallback$1 = Scheduler2.unstable_cancelCallback, shouldYield = Scheduler2.unstable_shouldYield, requestPaint = Scheduler2.unstable_requestPaint, now2 = Scheduler2.unstable_now, getCurrentPriorityLevel = Scheduler2.unstable_getCurrentPriorityLevel, ImmediatePriority = Scheduler2.unstable_ImmediatePriority, UserBlockingPriority = Scheduler2.unstable_UserBlockingPriority, NormalPriority$1 = Scheduler2.unstable_NormalPriority, LowPriority = Scheduler2.unstable_LowPriority, IdlePriority = Scheduler2.unstable_IdlePriority, log$1 = Scheduler2.log, unstable_setDisableYieldValue = Scheduler2.unstable_setDisableYieldValue, rendererID = null, injectedHook = null;
+  var hasOwnProperty2 = Object.prototype.hasOwnProperty, scheduleCallback$3 = Scheduler2.unstable_scheduleCallback, cancelCallback$1 = Scheduler2.unstable_cancelCallback, shouldYield = Scheduler2.unstable_shouldYield, requestPaint = Scheduler2.unstable_requestPaint, now = Scheduler2.unstable_now, getCurrentPriorityLevel = Scheduler2.unstable_getCurrentPriorityLevel, ImmediatePriority = Scheduler2.unstable_ImmediatePriority, UserBlockingPriority = Scheduler2.unstable_UserBlockingPriority, NormalPriority$1 = Scheduler2.unstable_NormalPriority, LowPriority = Scheduler2.unstable_LowPriority, IdlePriority = Scheduler2.unstable_IdlePriority, log$1 = Scheduler2.log, unstable_setDisableYieldValue = Scheduler2.unstable_setDisableYieldValue, rendererID = null, injectedHook = null;
   function setIsStrictModeForDevtools(newIsStrictMode) {
     "function" === typeof log$1 && unstable_setDisableYieldValue(newIsStrictMode);
     if (injectedHook && "function" === typeof injectedHook.setStrictMode)
@@ -2861,40 +2861,40 @@ function requireReactDomClient_production() {
     throw HydrationMismatchException;
   }
   function prepareToHydrateHostInstance(fiber) {
-    var instance2 = fiber.stateNode, type = fiber.type, props = fiber.memoizedProps;
-    instance2[internalInstanceKey] = fiber;
-    instance2[internalPropsKey] = props;
+    var instance = fiber.stateNode, type = fiber.type, props = fiber.memoizedProps;
+    instance[internalInstanceKey] = fiber;
+    instance[internalPropsKey] = props;
     switch (type) {
       case "dialog":
-        listenToNonDelegatedEvent("cancel", instance2);
-        listenToNonDelegatedEvent("close", instance2);
+        listenToNonDelegatedEvent("cancel", instance);
+        listenToNonDelegatedEvent("close", instance);
         break;
       case "iframe":
       case "object":
       case "embed":
-        listenToNonDelegatedEvent("load", instance2);
+        listenToNonDelegatedEvent("load", instance);
         break;
       case "video":
       case "audio":
         for (type = 0; type < mediaEventTypes.length; type++)
-          listenToNonDelegatedEvent(mediaEventTypes[type], instance2);
+          listenToNonDelegatedEvent(mediaEventTypes[type], instance);
         break;
       case "source":
-        listenToNonDelegatedEvent("error", instance2);
+        listenToNonDelegatedEvent("error", instance);
         break;
       case "img":
       case "image":
       case "link":
-        listenToNonDelegatedEvent("error", instance2);
-        listenToNonDelegatedEvent("load", instance2);
+        listenToNonDelegatedEvent("error", instance);
+        listenToNonDelegatedEvent("load", instance);
         break;
       case "details":
-        listenToNonDelegatedEvent("toggle", instance2);
+        listenToNonDelegatedEvent("toggle", instance);
         break;
       case "input":
-        listenToNonDelegatedEvent("invalid", instance2);
+        listenToNonDelegatedEvent("invalid", instance);
         initInput(
-          instance2,
+          instance,
           props.value,
           props.defaultValue,
           props.checked,
@@ -2905,14 +2905,14 @@ function requireReactDomClient_production() {
         );
         break;
       case "select":
-        listenToNonDelegatedEvent("invalid", instance2);
+        listenToNonDelegatedEvent("invalid", instance);
         break;
       case "textarea":
-        listenToNonDelegatedEvent("invalid", instance2), initTextarea(instance2, props.value, props.defaultValue, props.children);
+        listenToNonDelegatedEvent("invalid", instance), initTextarea(instance, props.value, props.defaultValue, props.children);
     }
     type = props.children;
-    "string" !== typeof type && "number" !== typeof type && "bigint" !== typeof type || instance2.textContent === "" + type || true === props.suppressHydrationWarning || checkForUnmatchedText(instance2.textContent, type) ? (null != props.popover && (listenToNonDelegatedEvent("beforetoggle", instance2), listenToNonDelegatedEvent("toggle", instance2)), null != props.onScroll && listenToNonDelegatedEvent("scroll", instance2), null != props.onScrollEnd && listenToNonDelegatedEvent("scrollend", instance2), null != props.onClick && (instance2.onclick = noop$12), instance2 = true) : instance2 = false;
-    instance2 || throwOnHydrationMismatch(fiber, true);
+    "string" !== typeof type && "number" !== typeof type && "bigint" !== typeof type || instance.textContent === "" + type || true === props.suppressHydrationWarning || checkForUnmatchedText(instance.textContent, type) ? (null != props.popover && (listenToNonDelegatedEvent("beforetoggle", instance), listenToNonDelegatedEvent("toggle", instance)), null != props.onScroll && listenToNonDelegatedEvent("scroll", instance), null != props.onScrollEnd && listenToNonDelegatedEvent("scrollend", instance), null != props.onClick && (instance.onclick = noop$12), instance = true) : instance = false;
+    instance || throwOnHydrationMismatch(fiber, true);
   }
   function popToNextHostParent(fiber) {
     for (hydrationParentFiber = fiber.return; hydrationParentFiber; )
@@ -3193,7 +3193,7 @@ function requireReactDomClient_production() {
   }
   var prevOnStartTransitionFinish = ReactSharedInternals.S;
   ReactSharedInternals.S = function(transition, returnValue) {
-    globalMostRecentTransitionTime = now2();
+    globalMostRecentTransitionTime = now();
     "object" === typeof returnValue && null !== returnValue && "function" === typeof returnValue.then && entangleAsyncAction(transition, returnValue);
     null !== prevOnStartTransitionFinish && prevOnStartTransitionFinish(transition, returnValue);
   };
@@ -3859,12 +3859,12 @@ function requireReactDomClient_production() {
           a: {
             var workInProgress2 = workInProgress$jscomp$0, update2 = pendingQueue;
             updateLane = props;
-            var instance2 = instance$jscomp$0;
+            var instance = instance$jscomp$0;
             switch (update2.tag) {
               case 1:
                 workInProgress2 = update2.payload;
                 if ("function" === typeof workInProgress2) {
-                  newState = workInProgress2.call(instance2, newState, updateLane);
+                  newState = workInProgress2.call(instance, newState, updateLane);
                   break a;
                 }
                 newState = workInProgress2;
@@ -3873,7 +3873,7 @@ function requireReactDomClient_production() {
                 workInProgress2.flags = workInProgress2.flags & -65537 | 128;
               case 0:
                 workInProgress2 = update2.payload;
-                updateLane = "function" === typeof workInProgress2 ? workInProgress2.call(instance2, newState, updateLane) : workInProgress2;
+                updateLane = "function" === typeof workInProgress2 ? workInProgress2.call(instance, newState, updateLane) : workInProgress2;
                 if (null === updateLane || void 0 === updateLane) break a;
                 newState = assign({}, newState, updateLane);
                 break a;
@@ -5235,11 +5235,11 @@ function requireReactDomClient_production() {
     workInProgress2 = workInProgress2.stateNode;
     return "function" === typeof workInProgress2.shouldComponentUpdate ? workInProgress2.shouldComponentUpdate(newProps, newState, nextContext) : ctor.prototype && ctor.prototype.isPureReactComponent ? !shallowEqual(oldProps, newProps) || !shallowEqual(oldState, newState) : true;
   }
-  function callComponentWillReceiveProps(workInProgress2, instance2, newProps, nextContext) {
-    workInProgress2 = instance2.state;
-    "function" === typeof instance2.componentWillReceiveProps && instance2.componentWillReceiveProps(newProps, nextContext);
-    "function" === typeof instance2.UNSAFE_componentWillReceiveProps && instance2.UNSAFE_componentWillReceiveProps(newProps, nextContext);
-    instance2.state !== workInProgress2 && classComponentUpdater.enqueueReplaceState(instance2, instance2.state, null);
+  function callComponentWillReceiveProps(workInProgress2, instance, newProps, nextContext) {
+    workInProgress2 = instance.state;
+    "function" === typeof instance.componentWillReceiveProps && instance.componentWillReceiveProps(newProps, nextContext);
+    "function" === typeof instance.UNSAFE_componentWillReceiveProps && instance.UNSAFE_componentWillReceiveProps(newProps, nextContext);
+    instance.state !== workInProgress2 && classComponentUpdater.enqueueReplaceState(instance, instance.state, null);
   }
   function resolveClassComponentProps(Component, baseProps) {
     var newProps = baseProps;
@@ -6847,7 +6847,7 @@ function requireReactDomClient_production() {
                 }
                 current = current.sibling;
               }
-            null !== newProps.tail && now2() > workInProgressRootRenderTargetTime && (workInProgress2.flags |= 128, type = true, cutOffTailIfNeeded(newProps, false), workInProgress2.lanes = 4194304);
+            null !== newProps.tail && now() > workInProgressRootRenderTargetTime && (workInProgress2.flags |= 128, type = true, cutOffTailIfNeeded(newProps, false), workInProgress2.lanes = 4194304);
           }
         else {
           if (!type)
@@ -6855,11 +6855,11 @@ function requireReactDomClient_production() {
               if (workInProgress2.flags |= 128, type = true, current = current.updateQueue, workInProgress2.updateQueue = current, scheduleRetryEffect(workInProgress2, current), cutOffTailIfNeeded(newProps, true), null === newProps.tail && "hidden" === newProps.tailMode && !nextResource.alternate && !isHydrating)
                 return bubbleProperties(workInProgress2), null;
             } else
-              2 * now2() - newProps.renderingStartTime > workInProgressRootRenderTargetTime && 536870912 !== renderLanes2 && (workInProgress2.flags |= 128, type = true, cutOffTailIfNeeded(newProps, false), workInProgress2.lanes = 4194304);
+              2 * now() - newProps.renderingStartTime > workInProgressRootRenderTargetTime && 536870912 !== renderLanes2 && (workInProgress2.flags |= 128, type = true, cutOffTailIfNeeded(newProps, false), workInProgress2.lanes = 4194304);
           newProps.isBackwards ? (nextResource.sibling = workInProgress2.child, workInProgress2.child = nextResource) : (current = newProps.last, null !== current ? current.sibling = nextResource : workInProgress2.child = nextResource, newProps.last = nextResource);
         }
         if (null !== newProps.tail)
-          return current = newProps.tail, newProps.rendering = current, newProps.tail = current.sibling, newProps.renderingStartTime = now2(), current.sibling = null, renderLanes2 = suspenseStackCursor.current, push2(
+          return current = newProps.tail, newProps.rendering = current, newProps.tail = current.sibling, newProps.renderingStartTime = now(), current.sibling = null, renderLanes2 = suspenseStackCursor.current, push2(
             suspenseStackCursor,
             type ? renderLanes2 & 1 | 2 : renderLanes2 & 1
           ), isHydrating && pushTreeFork(workInProgress2, newProps.treeForkCount), current;
@@ -7015,22 +7015,22 @@ function requireReactDomClient_production() {
   function commitClassCallbacks(finishedWork) {
     var updateQueue = finishedWork.updateQueue;
     if (null !== updateQueue) {
-      var instance2 = finishedWork.stateNode;
+      var instance = finishedWork.stateNode;
       try {
-        commitCallbacks(updateQueue, instance2);
+        commitCallbacks(updateQueue, instance);
       } catch (error) {
         captureCommitPhaseError(finishedWork, finishedWork.return, error);
       }
     }
   }
-  function safelyCallComponentWillUnmount(current, nearestMountedAncestor, instance2) {
-    instance2.props = resolveClassComponentProps(
+  function safelyCallComponentWillUnmount(current, nearestMountedAncestor, instance) {
+    instance.props = resolveClassComponentProps(
       current.type,
       current.memoizedProps
     );
-    instance2.state = current.memoizedState;
+    instance.state = current.memoizedState;
     try {
-      instance2.componentWillUnmount();
+      instance.componentWillUnmount();
     } catch (error) {
       captureCommitPhaseError(current, nearestMountedAncestor, error);
     }
@@ -7077,17 +7077,17 @@ function requireReactDomClient_production() {
       else ref.current = null;
   }
   function commitHostMount(finishedWork) {
-    var type = finishedWork.type, props = finishedWork.memoizedProps, instance2 = finishedWork.stateNode;
+    var type = finishedWork.type, props = finishedWork.memoizedProps, instance = finishedWork.stateNode;
     try {
       a: switch (type) {
         case "button":
         case "input":
         case "select":
         case "textarea":
-          props.autoFocus && instance2.focus();
+          props.autoFocus && instance.focus();
           break a;
         case "img":
-          props.src ? instance2.src = props.src : props.srcSet && (instance2.srcset = props.srcSet);
+          props.src ? instance.src = props.src : props.srcSet && (instance.srcset = props.srcSet);
       }
     } catch (error) {
       captureCommitPhaseError(finishedWork, finishedWork.return, error);
@@ -7812,7 +7812,7 @@ function requireReactDomClient_production() {
       case 13:
         recursivelyTraverseMutationEffects(root3, finishedWork);
         commitReconciliationEffects(finishedWork);
-        finishedWork.child.flags & 8192 && null !== finishedWork.memoizedState !== (null !== current && null !== current.memoizedState) && (globalMostRecentFallbackTime = now2());
+        finishedWork.child.flags & 8192 && null !== finishedWork.memoizedState !== (null !== current && null !== current.memoizedState) && (globalMostRecentFallbackTime = now());
         flags & 4 && (flags = finishedWork.updateQueue, null !== flags && (finishedWork.updateQueue = null, attachSuspenseRetryListeners(finishedWork, flags)));
         break;
       case 22:
@@ -7854,8 +7854,8 @@ function requireReactDomClient_production() {
               if (null === current) {
                 wasHidden = root3;
                 try {
-                  var instance2 = wasHidden.stateNode;
-                  hoistableRoot ? hideOrUnhideDehydratedBoundary(instance2, true) : hideOrUnhideDehydratedBoundary(wasHidden.stateNode, false);
+                  var instance = wasHidden.stateNode;
+                  hoistableRoot ? hideOrUnhideDehydratedBoundary(instance, true) : hideOrUnhideDehydratedBoundary(wasHidden.stateNode, false);
                 } catch (error) {
                   captureCommitPhaseError(wasHidden, wasHidden.return, error);
                 }
@@ -7959,11 +7959,11 @@ function requireReactDomClient_production() {
           break;
         case 1:
           safelyDetachRef(finishedWork, finishedWork.return);
-          var instance2 = finishedWork.stateNode;
-          "function" === typeof instance2.componentWillUnmount && safelyCallComponentWillUnmount(
+          var instance = finishedWork.stateNode;
+          "function" === typeof instance.componentWillUnmount && safelyCallComponentWillUnmount(
             finishedWork,
             finishedWork.return,
-            instance2
+            instance
           );
           recursivelyTraverseDisappearLayoutEffects(finishedWork);
           break;
@@ -8018,12 +8018,12 @@ function requireReactDomClient_production() {
           current = finishedWork;
           finishedRoot = current.updateQueue;
           if (null !== finishedRoot) {
-            var instance2 = current.stateNode;
+            var instance = current.stateNode;
             try {
               var hiddenCallbacks = finishedRoot.shared.hiddenCallbacks;
               if (null !== hiddenCallbacks)
                 for (finishedRoot.shared.hiddenCallbacks = null, finishedRoot = 0; finishedRoot < hiddenCallbacks.length; finishedRoot++)
-                  callCallback(hiddenCallbacks[finishedRoot], instance2);
+                  callCallback(hiddenCallbacks[finishedRoot], instance);
             } catch (error) {
               captureCommitPhaseError(current, current.return, error);
             }
@@ -8246,8 +8246,8 @@ function requireReactDomClient_production() {
         case 23:
           break;
         case 22:
-          var instance2 = finishedWork.stateNode;
-          null !== finishedWork.memoizedState ? instance2._visibility & 2 ? recursivelyTraverseReconnectPassiveEffects(
+          var instance = finishedWork.stateNode;
+          null !== finishedWork.memoizedState ? instance._visibility & 2 ? recursivelyTraverseReconnectPassiveEffects(
             finishedRoot,
             finishedWork,
             committedLanes,
@@ -8256,7 +8256,7 @@ function requireReactDomClient_production() {
           ) : recursivelyTraverseAtomicPassiveEffects(
             finishedRoot,
             finishedWork
-          ) : (instance2._visibility |= 2, recursivelyTraverseReconnectPassiveEffects(
+          ) : (instance._visibility |= 2, recursivelyTraverseReconnectPassiveEffects(
             finishedRoot,
             finishedWork,
             committedLanes,
@@ -8416,8 +8416,8 @@ function requireReactDomClient_production() {
         recursivelyTraversePassiveUnmountEffects(finishedWork);
         break;
       case 22:
-        var instance2 = finishedWork.stateNode;
-        null !== finishedWork.memoizedState && instance2._visibility & 2 && (null === finishedWork.return || 13 !== finishedWork.return.tag) ? (instance2._visibility &= -3, recursivelyTraverseDisconnectPassiveEffects(finishedWork)) : recursivelyTraversePassiveUnmountEffects(finishedWork);
+        var instance = finishedWork.stateNode;
+        null !== finishedWork.memoizedState && instance._visibility & 2 && (null === finishedWork.return || 13 !== finishedWork.return.tag) ? (instance._visibility &= -3, recursivelyTraverseDisconnectPassiveEffects(finishedWork)) : recursivelyTraversePassiveUnmountEffects(finishedWork);
         break;
       default:
         recursivelyTraversePassiveUnmountEffects(finishedWork);
@@ -8620,7 +8620,7 @@ function requireReactDomClient_production() {
             default:
               throw Error(formatProdErrorMessage(329));
           }
-          if ((lanes & 62914560) === lanes && (exitStatus = globalMostRecentFallbackTime + 300 - now2(), 10 < exitStatus)) {
+          if ((lanes & 62914560) === lanes && (exitStatus = globalMostRecentFallbackTime + 300 - now(), 10 < exitStatus)) {
             markRootSuspended(
               shouldTimeSlice,
               lanes,
@@ -8692,7 +8692,7 @@ function requireReactDomClient_production() {
         lanes,
         suspendedCommitReason
       );
-      var timeoutOffset = (lanes & 62914560) === lanes ? globalMostRecentFallbackTime - now2() : (lanes & 4194048) === lanes ? globalMostRecentTransitionTime - now2() : 0;
+      var timeoutOffset = (lanes & 62914560) === lanes ? globalMostRecentFallbackTime - now() : (lanes & 4194048) === lanes ? globalMostRecentTransitionTime - now() : 0;
       timeoutOffset = waitForCommitToBeReady(
         suspendedCommitReason,
         timeoutOffset
@@ -8911,7 +8911,7 @@ function requireReactDomClient_production() {
     var prevExecutionContext = executionContext;
     executionContext |= 2;
     var prevDispatcher = pushDispatcher(), prevAsyncDispatcher = pushAsyncDispatcher();
-    workInProgressRoot !== root3 || workInProgressRootRenderLanes !== lanes ? (workInProgressTransitions = null, workInProgressRootRenderTargetTime = now2() + 500, prepareFreshStack(root3, lanes)) : workInProgressRootIsPrerendering = checkIfRootIsPrerendering(
+    workInProgressRoot !== root3 || workInProgressRootRenderLanes !== lanes ? (workInProgressTransitions = null, workInProgressRootRenderTargetTime = now() + 500, prepareFreshStack(root3, lanes)) : workInProgressRootIsPrerendering = checkIfRootIsPrerendering(
       root3,
       lanes
     );
@@ -9380,17 +9380,17 @@ function requireReactDomClient_production() {
           );
           break;
         } else if (1 === nearestMountedAncestor.tag) {
-          var instance2 = nearestMountedAncestor.stateNode;
-          if ("function" === typeof nearestMountedAncestor.type.getDerivedStateFromError || "function" === typeof instance2.componentDidCatch && (null === legacyErrorBoundariesThatAlreadyFailed || !legacyErrorBoundariesThatAlreadyFailed.has(instance2))) {
+          var instance = nearestMountedAncestor.stateNode;
+          if ("function" === typeof nearestMountedAncestor.type.getDerivedStateFromError || "function" === typeof instance.componentDidCatch && (null === legacyErrorBoundariesThatAlreadyFailed || !legacyErrorBoundariesThatAlreadyFailed.has(instance))) {
             sourceFiber = createCapturedValueAtFiber(error, sourceFiber);
             error = createClassErrorUpdate(2);
-            instance2 = enqueueUpdate(nearestMountedAncestor, error, 2);
-            null !== instance2 && (initializeClassErrorUpdate(
+            instance = enqueueUpdate(nearestMountedAncestor, error, 2);
+            null !== instance && (initializeClassErrorUpdate(
               error,
-              instance2,
+              instance,
               nearestMountedAncestor,
               sourceFiber
-            ), markRootUpdated$1(instance2, 2), ensureRootIsScheduled(instance2));
+            ), markRootUpdated$1(instance, 2), ensureRootIsScheduled(instance));
             break;
           }
         }
@@ -9412,7 +9412,7 @@ function requireReactDomClient_production() {
     null !== pingCache && pingCache.delete(wakeable);
     root3.pingedLanes |= root3.suspendedLanes & pingedLanes;
     root3.warmLanes &= ~pingedLanes;
-    workInProgressRoot === root3 && (workInProgressRootRenderLanes & pingedLanes) === pingedLanes && (4 === workInProgressRootExitStatus || 3 === workInProgressRootExitStatus && (workInProgressRootRenderLanes & 62914560) === workInProgressRootRenderLanes && 300 > now2() - globalMostRecentFallbackTime ? 0 === (executionContext & 2) && prepareFreshStack(root3, 0) : workInProgressRootPingedLanes |= pingedLanes, workInProgressSuspendedRetryLanes === workInProgressRootRenderLanes && (workInProgressSuspendedRetryLanes = 0));
+    workInProgressRoot === root3 && (workInProgressRootRenderLanes & pingedLanes) === pingedLanes && (4 === workInProgressRootExitStatus || 3 === workInProgressRootExitStatus && (workInProgressRootRenderLanes & 62914560) === workInProgressRootRenderLanes && 300 > now() - globalMostRecentFallbackTime ? 0 === (executionContext & 2) && prepareFreshStack(root3, 0) : workInProgressRootPingedLanes |= pingedLanes, workInProgressSuspendedRetryLanes === workInProgressRootRenderLanes && (workInProgressSuspendedRetryLanes = 0));
     ensureRootIsScheduled(root3);
   }
   function retryTimedOutBoundary(boundaryFiber, retryLane) {
@@ -9490,7 +9490,7 @@ function requireReactDomClient_production() {
     mightHavePendingSyncWork = didScheduleMicrotask = false;
     var syncTransitionLanes = 0;
     0 !== currentEventTransitionLane && shouldAttemptEagerTransition() && (syncTransitionLanes = currentEventTransitionLane);
-    for (var currentTime = now2(), prev = null, root3 = firstScheduledRoot; null !== root3; ) {
+    for (var currentTime = now(), prev = null, root3 = firstScheduledRoot; null !== root3; ) {
       var next = root3.next, nextLanes = scheduleTaskForRootDuringMicrotask(root3, currentTime);
       if (0 === nextLanes)
         root3.next = null, null === prev ? firstScheduledRoot = next : prev.next = next, null === next && (lastScheduledRoot = prev);
@@ -9563,7 +9563,7 @@ function requireReactDomClient_production() {
     );
     if (0 === workInProgressRootRenderLanes$jscomp$0) return null;
     performWorkOnRoot(root3, workInProgressRootRenderLanes$jscomp$0, didTimeout);
-    scheduleTaskForRootDuringMicrotask(root3, now2());
+    scheduleTaskForRootDuringMicrotask(root3, now());
     return null != root3.callbackNode && root3.callbackNode === originalCallbackNode ? performWorkOnRootViaSchedulerTask.bind(null, root3) : null;
   }
   function performSyncWorkOnRoot(root3, lanes) {
@@ -9715,9 +9715,9 @@ function requireReactDomClient_production() {
         var previousInstance = void 0;
         if (eventSystemFlags)
           for (var i$jscomp$0 = _dispatchQueue$i.length - 1; 0 <= i$jscomp$0; i$jscomp$0--) {
-            var _dispatchListeners$i = _dispatchQueue$i[i$jscomp$0], instance2 = _dispatchListeners$i.instance, currentTarget = _dispatchListeners$i.currentTarget;
+            var _dispatchListeners$i = _dispatchQueue$i[i$jscomp$0], instance = _dispatchListeners$i.instance, currentTarget = _dispatchListeners$i.currentTarget;
             _dispatchListeners$i = _dispatchListeners$i.listener;
-            if (instance2 !== previousInstance && event.isPropagationStopped())
+            if (instance !== previousInstance && event.isPropagationStopped())
               break a;
             previousInstance = _dispatchListeners$i;
             event.currentTarget = currentTarget;
@@ -9727,15 +9727,15 @@ function requireReactDomClient_production() {
               reportGlobalError(error);
             }
             event.currentTarget = null;
-            previousInstance = instance2;
+            previousInstance = instance;
           }
         else
           for (i$jscomp$0 = 0; i$jscomp$0 < _dispatchQueue$i.length; i$jscomp$0++) {
             _dispatchListeners$i = _dispatchQueue$i[i$jscomp$0];
-            instance2 = _dispatchListeners$i.instance;
+            instance = _dispatchListeners$i.instance;
             currentTarget = _dispatchListeners$i.currentTarget;
             _dispatchListeners$i = _dispatchListeners$i.listener;
-            if (instance2 !== previousInstance && event.isPropagationStopped())
+            if (instance !== previousInstance && event.isPropagationStopped())
               break a;
             previousInstance = _dispatchListeners$i;
             event.currentTarget = currentTarget;
@@ -9745,7 +9745,7 @@ function requireReactDomClient_production() {
               reportGlobalError(error);
             }
             event.currentTarget = null;
-            previousInstance = instance2;
+            previousInstance = instance;
           }
       }
     }
@@ -9921,15 +9921,15 @@ function requireReactDomClient_production() {
           }
           var inCapturePhase = 0 !== (eventSystemFlags & 4), accumulateTargetOnly = !inCapturePhase && ("scroll" === domEventName || "scrollend" === domEventName), reactEventName = inCapturePhase ? null !== reactName ? reactName + "Capture" : null : reactName;
           inCapturePhase = [];
-          for (var instance2 = targetInst, lastHostComponent; null !== instance2; ) {
-            var _instance = instance2;
+          for (var instance = targetInst, lastHostComponent; null !== instance; ) {
+            var _instance = instance;
             lastHostComponent = _instance.stateNode;
             _instance = _instance.tag;
-            5 !== _instance && 26 !== _instance && 27 !== _instance || null === lastHostComponent || null === reactEventName || (_instance = getListener(instance2, reactEventName), null != _instance && inCapturePhase.push(
-              createDispatchListener(instance2, _instance, lastHostComponent)
+            5 !== _instance && 26 !== _instance && 27 !== _instance || null === lastHostComponent || null === reactEventName || (_instance = getListener(instance, reactEventName), null != _instance && inCapturePhase.push(
+              createDispatchListener(instance, _instance, lastHostComponent)
             ));
             if (accumulateTargetOnly) break;
-            instance2 = instance2.return;
+            instance = instance.return;
           }
           0 < inCapturePhase.length && (reactName = new SyntheticEventCtor(
             reactName,
@@ -9956,14 +9956,14 @@ function requireReactDomClient_production() {
               inCapturePhase = SyntheticMouseEvent;
               _instance = "onMouseLeave";
               reactEventName = "onMouseEnter";
-              instance2 = "mouse";
+              instance = "mouse";
               if ("pointerout" === domEventName || "pointerover" === domEventName)
-                inCapturePhase = SyntheticPointerEvent, _instance = "onPointerLeave", reactEventName = "onPointerEnter", instance2 = "pointer";
+                inCapturePhase = SyntheticPointerEvent, _instance = "onPointerLeave", reactEventName = "onPointerEnter", instance = "pointer";
               accumulateTargetOnly = null == SyntheticEventCtor ? reactName : getNodeFromInstance(SyntheticEventCtor);
               lastHostComponent = null == reactEventType ? reactName : getNodeFromInstance(reactEventType);
               reactName = new inCapturePhase(
                 _instance,
-                instance2 + "leave",
+                instance + "leave",
                 SyntheticEventCtor,
                 nativeEvent,
                 nativeEventTarget
@@ -9973,7 +9973,7 @@ function requireReactDomClient_production() {
               _instance = null;
               getClosestInstanceFromNode(nativeEventTarget) === targetInst && (inCapturePhase = new inCapturePhase(
                 reactEventName,
-                instance2 + "enter",
+                instance + "enter",
                 reactEventType,
                 nativeEvent,
                 nativeEventTarget
@@ -9983,24 +9983,24 @@ function requireReactDomClient_production() {
                 b: {
                   inCapturePhase = getParent;
                   reactEventName = SyntheticEventCtor;
-                  instance2 = reactEventType;
+                  instance = reactEventType;
                   lastHostComponent = 0;
                   for (_instance = reactEventName; _instance; _instance = inCapturePhase(_instance))
                     lastHostComponent++;
                   _instance = 0;
-                  for (var tempB = instance2; tempB; tempB = inCapturePhase(tempB))
+                  for (var tempB = instance; tempB; tempB = inCapturePhase(tempB))
                     _instance++;
                   for (; 0 < lastHostComponent - _instance; )
                     reactEventName = inCapturePhase(reactEventName), lastHostComponent--;
                   for (; 0 < _instance - lastHostComponent; )
-                    instance2 = inCapturePhase(instance2), _instance--;
+                    instance = inCapturePhase(instance), _instance--;
                   for (; lastHostComponent--; ) {
-                    if (reactEventName === instance2 || null !== instance2 && reactEventName === instance2.alternate) {
+                    if (reactEventName === instance || null !== instance && reactEventName === instance.alternate) {
                       inCapturePhase = reactEventName;
                       break b;
                     }
                     reactEventName = inCapturePhase(reactEventName);
-                    instance2 = inCapturePhase(instance2);
+                    instance = inCapturePhase(instance);
                   }
                   inCapturePhase = null;
                 }
@@ -10119,9 +10119,9 @@ function requireReactDomClient_production() {
       processDispatchQueue(dispatchQueue, eventSystemFlags);
     });
   }
-  function createDispatchListener(instance2, listener, currentTarget) {
+  function createDispatchListener(instance, listener, currentTarget) {
     return {
-      instance: instance2,
+      instance,
       listener,
       currentTarget
     };
@@ -11087,75 +11087,75 @@ function requireReactDomClient_production() {
       container.removeChild(node2);
     }
   }
-  function canHydrateInstance(instance2, type, props, inRootOrSingleton) {
-    for (; 1 === instance2.nodeType; ) {
+  function canHydrateInstance(instance, type, props, inRootOrSingleton) {
+    for (; 1 === instance.nodeType; ) {
       var anyProps = props;
-      if (instance2.nodeName.toLowerCase() !== type.toLowerCase()) {
-        if (!inRootOrSingleton && ("INPUT" !== instance2.nodeName || "hidden" !== instance2.type))
+      if (instance.nodeName.toLowerCase() !== type.toLowerCase()) {
+        if (!inRootOrSingleton && ("INPUT" !== instance.nodeName || "hidden" !== instance.type))
           break;
       } else if (!inRootOrSingleton)
-        if ("input" === type && "hidden" === instance2.type) {
+        if ("input" === type && "hidden" === instance.type) {
           var name2 = null == anyProps.name ? null : "" + anyProps.name;
-          if ("hidden" === anyProps.type && instance2.getAttribute("name") === name2)
-            return instance2;
-        } else return instance2;
-      else if (!instance2[internalHoistableMarker])
+          if ("hidden" === anyProps.type && instance.getAttribute("name") === name2)
+            return instance;
+        } else return instance;
+      else if (!instance[internalHoistableMarker])
         switch (type) {
           case "meta":
-            if (!instance2.hasAttribute("itemprop")) break;
-            return instance2;
+            if (!instance.hasAttribute("itemprop")) break;
+            return instance;
           case "link":
-            name2 = instance2.getAttribute("rel");
-            if ("stylesheet" === name2 && instance2.hasAttribute("data-precedence"))
+            name2 = instance.getAttribute("rel");
+            if ("stylesheet" === name2 && instance.hasAttribute("data-precedence"))
               break;
-            else if (name2 !== anyProps.rel || instance2.getAttribute("href") !== (null == anyProps.href || "" === anyProps.href ? null : anyProps.href) || instance2.getAttribute("crossorigin") !== (null == anyProps.crossOrigin ? null : anyProps.crossOrigin) || instance2.getAttribute("title") !== (null == anyProps.title ? null : anyProps.title))
+            else if (name2 !== anyProps.rel || instance.getAttribute("href") !== (null == anyProps.href || "" === anyProps.href ? null : anyProps.href) || instance.getAttribute("crossorigin") !== (null == anyProps.crossOrigin ? null : anyProps.crossOrigin) || instance.getAttribute("title") !== (null == anyProps.title ? null : anyProps.title))
               break;
-            return instance2;
+            return instance;
           case "style":
-            if (instance2.hasAttribute("data-precedence")) break;
-            return instance2;
+            if (instance.hasAttribute("data-precedence")) break;
+            return instance;
           case "script":
-            name2 = instance2.getAttribute("src");
-            if ((name2 !== (null == anyProps.src ? null : anyProps.src) || instance2.getAttribute("type") !== (null == anyProps.type ? null : anyProps.type) || instance2.getAttribute("crossorigin") !== (null == anyProps.crossOrigin ? null : anyProps.crossOrigin)) && name2 && instance2.hasAttribute("async") && !instance2.hasAttribute("itemprop"))
+            name2 = instance.getAttribute("src");
+            if ((name2 !== (null == anyProps.src ? null : anyProps.src) || instance.getAttribute("type") !== (null == anyProps.type ? null : anyProps.type) || instance.getAttribute("crossorigin") !== (null == anyProps.crossOrigin ? null : anyProps.crossOrigin)) && name2 && instance.hasAttribute("async") && !instance.hasAttribute("itemprop"))
               break;
-            return instance2;
+            return instance;
           default:
-            return instance2;
+            return instance;
         }
-      instance2 = getNextHydratable(instance2.nextSibling);
-      if (null === instance2) break;
+      instance = getNextHydratable(instance.nextSibling);
+      if (null === instance) break;
     }
     return null;
   }
-  function canHydrateTextInstance(instance2, text2, inRootOrSingleton) {
+  function canHydrateTextInstance(instance, text2, inRootOrSingleton) {
     if ("" === text2) return null;
-    for (; 3 !== instance2.nodeType; ) {
-      if ((1 !== instance2.nodeType || "INPUT" !== instance2.nodeName || "hidden" !== instance2.type) && !inRootOrSingleton)
+    for (; 3 !== instance.nodeType; ) {
+      if ((1 !== instance.nodeType || "INPUT" !== instance.nodeName || "hidden" !== instance.type) && !inRootOrSingleton)
         return null;
-      instance2 = getNextHydratable(instance2.nextSibling);
-      if (null === instance2) return null;
+      instance = getNextHydratable(instance.nextSibling);
+      if (null === instance) return null;
     }
-    return instance2;
+    return instance;
   }
-  function canHydrateHydrationBoundary(instance2, inRootOrSingleton) {
-    for (; 8 !== instance2.nodeType; ) {
-      if ((1 !== instance2.nodeType || "INPUT" !== instance2.nodeName || "hidden" !== instance2.type) && !inRootOrSingleton)
+  function canHydrateHydrationBoundary(instance, inRootOrSingleton) {
+    for (; 8 !== instance.nodeType; ) {
+      if ((1 !== instance.nodeType || "INPUT" !== instance.nodeName || "hidden" !== instance.type) && !inRootOrSingleton)
         return null;
-      instance2 = getNextHydratable(instance2.nextSibling);
-      if (null === instance2) return null;
+      instance = getNextHydratable(instance.nextSibling);
+      if (null === instance) return null;
     }
-    return instance2;
+    return instance;
   }
-  function isSuspenseInstancePending(instance2) {
-    return "$?" === instance2.data || "$~" === instance2.data;
+  function isSuspenseInstancePending(instance) {
+    return "$?" === instance.data || "$~" === instance.data;
   }
-  function isSuspenseInstanceFallback(instance2) {
-    return "$!" === instance2.data || "$?" === instance2.data && "loading" !== instance2.ownerDocument.readyState;
+  function isSuspenseInstanceFallback(instance) {
+    return "$!" === instance.data || "$?" === instance.data && "loading" !== instance.ownerDocument.readyState;
   }
-  function registerSuspenseInstanceRetry(instance2, callback) {
-    var ownerDocument2 = instance2.ownerDocument;
-    if ("$~" === instance2.data) instance2._reactRetry = callback;
-    else if ("$?" !== instance2.data || "loading" !== ownerDocument2.readyState)
+  function registerSuspenseInstanceRetry(instance, callback) {
+    var ownerDocument2 = instance.ownerDocument;
+    if ("$~" === instance.data) instance._reactRetry = callback;
+    else if ("$?" !== instance.data || "loading" !== ownerDocument2.readyState)
       callback();
     else {
       var listener = function() {
@@ -11163,7 +11163,7 @@ function requireReactDomClient_production() {
         ownerDocument2.removeEventListener("DOMContentLoaded", listener);
       };
       ownerDocument2.addEventListener("DOMContentLoaded", listener);
-      instance2._reactRetry = listener;
+      instance._reactRetry = listener;
     }
   }
   function getNextHydratable(node2) {
@@ -11229,10 +11229,10 @@ function requireReactDomClient_production() {
         throw Error(formatProdErrorMessage(451));
     }
   }
-  function releaseSingletonInstance(instance2) {
-    for (var attributes2 = instance2.attributes; attributes2.length; )
-      instance2.removeAttributeNode(attributes2[0]);
-    detachDeletedInstance(instance2);
+  function releaseSingletonInstance(instance) {
+    for (var attributes2 = instance.attributes; attributes2.length; )
+      instance.removeAttributeNode(attributes2[0]);
+    detachDeletedInstance(instance);
   }
   var preloadPropsMap = /* @__PURE__ */ new Map(), preconnectsSet = /* @__PURE__ */ new Set();
   function getHoistableRoot(container) {
@@ -11501,24 +11501,24 @@ function requireReactDomClient_production() {
     if (null === resource.instance)
       switch (resource.type) {
         case "style":
-          var instance2 = hoistableRoot.querySelector(
+          var instance = hoistableRoot.querySelector(
             'style[data-href~="' + escapeSelectorAttributeValueInsideDoubleQuotes(props.href) + '"]'
           );
-          if (instance2)
-            return resource.instance = instance2, markNodeAsHoistable(instance2), instance2;
+          if (instance)
+            return resource.instance = instance, markNodeAsHoistable(instance), instance;
           var styleProps = assign({}, props, {
             "data-href": props.href,
             "data-precedence": props.precedence,
             href: null,
             precedence: null
           });
-          instance2 = (hoistableRoot.ownerDocument || hoistableRoot).createElement(
+          instance = (hoistableRoot.ownerDocument || hoistableRoot).createElement(
             "style"
           );
-          markNodeAsHoistable(instance2);
-          setInitialProperties(instance2, "style", styleProps);
-          insertStylesheet(instance2, props.precedence, hoistableRoot);
-          return resource.instance = instance2;
+          markNodeAsHoistable(instance);
+          setInitialProperties(instance, "style", styleProps);
+          insertStylesheet(instance, props.precedence, hoistableRoot);
+          return resource.instance = instance;
         case "stylesheet":
           styleProps = getStyleKey(props.href);
           var instance$249 = hoistableRoot.querySelector(
@@ -11526,8 +11526,8 @@ function requireReactDomClient_production() {
           );
           if (instance$249)
             return resource.state.loading |= 4, resource.instance = instance$249, markNodeAsHoistable(instance$249), instance$249;
-          instance2 = stylesheetPropsFromRawProps(props);
-          (styleProps = preloadPropsMap.get(styleProps)) && adoptPreloadPropsForStylesheet(instance2, styleProps);
+          instance = stylesheetPropsFromRawProps(props);
+          (styleProps = preloadPropsMap.get(styleProps)) && adoptPreloadPropsForStylesheet(instance, styleProps);
           instance$249 = (hoistableRoot.ownerDocument || hoistableRoot).createElement("link");
           markNodeAsHoistable(instance$249);
           var linkInstance = instance$249;
@@ -11535,7 +11535,7 @@ function requireReactDomClient_production() {
             linkInstance.onload = resolve;
             linkInstance.onerror = reject;
           });
-          setInitialProperties(instance$249, "link", instance2);
+          setInitialProperties(instance$249, "link", instance);
           resource.state.loading |= 4;
           insertStylesheet(instance$249, props.precedence, hoistableRoot);
           return resource.instance = instance$249;
@@ -11545,13 +11545,13 @@ function requireReactDomClient_production() {
             getScriptSelectorFromKey(instance$249)
           ))
             return resource.instance = styleProps, markNodeAsHoistable(styleProps), styleProps;
-          instance2 = props;
+          instance = props;
           if (styleProps = preloadPropsMap.get(instance$249))
-            instance2 = assign({}, props), adoptPreloadPropsForScript(instance2, styleProps);
+            instance = assign({}, props), adoptPreloadPropsForScript(instance, styleProps);
           hoistableRoot = hoistableRoot.ownerDocument || hoistableRoot;
           styleProps = hoistableRoot.createElement("script");
           markNodeAsHoistable(styleProps);
-          setInitialProperties(styleProps, "link", instance2);
+          setInitialProperties(styleProps, "link", instance);
           hoistableRoot.head.appendChild(styleProps);
           return resource.instance = styleProps;
         case "void":
@@ -11560,10 +11560,10 @@ function requireReactDomClient_production() {
           throw Error(formatProdErrorMessage(443, resource.type));
       }
     else
-      "stylesheet" === resource.type && 0 === (resource.state.loading & 4) && (instance2 = resource.instance, resource.state.loading |= 4, insertStylesheet(instance2, props.precedence, hoistableRoot));
+      "stylesheet" === resource.type && 0 === (resource.state.loading & 4) && (instance = resource.instance, resource.state.loading |= 4, insertStylesheet(instance, props.precedence, hoistableRoot));
     return resource.instance;
   }
-  function insertStylesheet(instance2, precedence, root3) {
+  function insertStylesheet(instance, precedence, root3) {
     for (var nodes = root3.querySelectorAll(
       'link[rel="stylesheet"][data-precedence],style[data-precedence]'
     ), last = nodes.length ? nodes[nodes.length - 1] : null, prior = last, i = 0; i < nodes.length; i++) {
@@ -11571,7 +11571,7 @@ function requireReactDomClient_production() {
       if (node2.dataset.precedence === precedence) prior = node2;
       else if (prior !== last) break;
     }
-    prior ? prior.parentNode.insertBefore(instance2, prior.nextSibling) : (precedence = 9 === root3.nodeType ? root3.head : root3, precedence.insertBefore(instance2, precedence.firstChild));
+    prior ? prior.parentNode.insertBefore(instance, prior.nextSibling) : (precedence = 9 === root3.nodeType ? root3.head : root3, precedence.insertBefore(instance, precedence.firstChild));
   }
   function adoptPreloadPropsForStylesheet(stylesheetProps, preloadProps) {
     null == stylesheetProps.crossOrigin && (stylesheetProps.crossOrigin = preloadProps.crossOrigin);
@@ -11605,10 +11605,10 @@ function requireReactDomClient_production() {
     }
     return cache2;
   }
-  function mountHoistable(hoistableRoot, type, instance2) {
+  function mountHoistable(hoistableRoot, type, instance) {
     hoistableRoot = hoistableRoot.ownerDocument || hoistableRoot;
     hoistableRoot.head.insertBefore(
-      instance2,
+      instance,
       "title" === type ? hoistableRoot.querySelector("head > title") : null
     );
   }
@@ -11643,29 +11643,29 @@ function requireReactDomClient_production() {
   function suspendResource(state, hoistableRoot, resource, props) {
     if ("stylesheet" === resource.type && ("string" !== typeof props.media || false !== matchMedia(props.media).matches) && 0 === (resource.state.loading & 4)) {
       if (null === resource.instance) {
-        var key = getStyleKey(props.href), instance2 = hoistableRoot.querySelector(
+        var key = getStyleKey(props.href), instance = hoistableRoot.querySelector(
           getStylesheetSelectorFromKey(key)
         );
-        if (instance2) {
-          hoistableRoot = instance2._p;
+        if (instance) {
+          hoistableRoot = instance._p;
           null !== hoistableRoot && "object" === typeof hoistableRoot && "function" === typeof hoistableRoot.then && (state.count++, state = onUnsuspend.bind(state), hoistableRoot.then(state, state));
           resource.state.loading |= 4;
-          resource.instance = instance2;
-          markNodeAsHoistable(instance2);
+          resource.instance = instance;
+          markNodeAsHoistable(instance);
           return;
         }
-        instance2 = hoistableRoot.ownerDocument || hoistableRoot;
+        instance = hoistableRoot.ownerDocument || hoistableRoot;
         props = stylesheetPropsFromRawProps(props);
         (key = preloadPropsMap.get(key)) && adoptPreloadPropsForStylesheet(props, key);
-        instance2 = instance2.createElement("link");
-        markNodeAsHoistable(instance2);
-        var linkInstance = instance2;
+        instance = instance.createElement("link");
+        markNodeAsHoistable(instance);
+        var linkInstance = instance;
         linkInstance._p = new Promise(function(resolve, reject) {
           linkInstance.onload = resolve;
           linkInstance.onerror = reject;
         });
-        setInitialProperties(instance2, "link", props);
-        resource.instance = instance2;
+        setInitialProperties(instance, "link", props);
+        resource.instance = instance;
       }
       null === state.stylesheets && (state.stylesheets = /* @__PURE__ */ new Map());
       state.stylesheets.set(resource, hoistableRoot);
@@ -11906,7 +11906,7 @@ function requireReactDomClient_production() {
                       lanes &= ~lane;
                     }
                     ensureRootIsScheduled(fiber);
-                    0 === (executionContext & 6) && (workInProgressRootRenderTargetTime = now2() + 500, flushSyncWorkAcrossRoots_impl(0));
+                    0 === (executionContext & 6) && (workInProgressRootRenderTargetTime = now() + 500, flushSyncWorkAcrossRoots_impl(0));
                   }
                 }
                 break;
@@ -13023,7704 +13023,109 @@ const __iconNode = [
   ["path", { d: "m6 6 12 12", key: "d8bk6v" }]
 ];
 const X = createLucideIcon("x", __iconNode);
-const INDEX_TREE = "documents";
-const CONTENT_TREE = "blocks";
-const INDEX_DOC_ID = "index";
-const F = {
-  docId: "doc_id",
-  title: "title",
-  icon: "icon",
-  created: "created",
-  modified: "modified",
-  author: "author",
-  /** 文件挂载列表 JSON 字符串（document 作为挂载点） */
-  fileIds: "file_ids",
-  /** 标签 JSON 字符串 */
-  tags: "tags"
-};
-function treeNameOf(docId) {
-  return docId === INDEX_DOC_ID ? INDEX_TREE : CONTENT_TREE;
-}
-let wasm$1;
-function __wbg_set_wasm(val) {
-  wasm$1 = val;
-}
-const heap = new Array(128).fill(void 0);
-heap.push(void 0, null, true, false);
-function getObject(idx) {
-  return heap[idx];
-}
-let WASM_VECTOR_LEN = 0;
-let cachedUint8ArrayMemory0 = null;
-function getUint8ArrayMemory0() {
-  if (cachedUint8ArrayMemory0 === null || cachedUint8ArrayMemory0.byteLength === 0) {
-    cachedUint8ArrayMemory0 = new Uint8Array(wasm$1.memory.buffer);
-  }
-  return cachedUint8ArrayMemory0;
-}
-const lTextEncoder = typeof TextEncoder === "undefined" ? (0, module.require)("util").TextEncoder : TextEncoder;
-let cachedTextEncoder = new lTextEncoder("utf-8");
-const encodeString = typeof cachedTextEncoder.encodeInto === "function" ? function(arg, view) {
-  return cachedTextEncoder.encodeInto(arg, view);
-} : function(arg, view) {
-  const buf = cachedTextEncoder.encode(arg);
-  view.set(buf);
-  return {
-    read: arg.length,
-    written: buf.length
-  };
-};
-function passStringToWasm0(arg, malloc, realloc) {
-  if (realloc === void 0) {
-    const buf = cachedTextEncoder.encode(arg);
-    const ptr2 = malloc(buf.length, 1) >>> 0;
-    getUint8ArrayMemory0().subarray(ptr2, ptr2 + buf.length).set(buf);
-    WASM_VECTOR_LEN = buf.length;
-    return ptr2;
-  }
-  let len = arg.length;
-  let ptr = malloc(len, 1) >>> 0;
-  const mem = getUint8ArrayMemory0();
-  let offset2 = 0;
-  for (; offset2 < len; offset2++) {
-    const code2 = arg.charCodeAt(offset2);
-    if (code2 > 127) break;
-    mem[ptr + offset2] = code2;
-  }
-  if (offset2 !== len) {
-    if (offset2 !== 0) {
-      arg = arg.slice(offset2);
-    }
-    ptr = realloc(ptr, len, len = offset2 + arg.length * 3, 1) >>> 0;
-    const view = getUint8ArrayMemory0().subarray(ptr + offset2, ptr + len);
-    const ret = encodeString(arg, view);
-    offset2 += ret.written;
-    ptr = realloc(ptr, len, offset2, 1) >>> 0;
-  }
-  WASM_VECTOR_LEN = offset2;
-  return ptr;
-}
-let cachedDataViewMemory0 = null;
-function getDataViewMemory0() {
-  if (cachedDataViewMemory0 === null || cachedDataViewMemory0.buffer.detached === true || cachedDataViewMemory0.buffer.detached === void 0 && cachedDataViewMemory0.buffer !== wasm$1.memory.buffer) {
-    cachedDataViewMemory0 = new DataView(wasm$1.memory.buffer);
-  }
-  return cachedDataViewMemory0;
-}
-let heap_next = heap.length;
-function addHeapObject(obj) {
-  if (heap_next === heap.length) heap.push(heap.length + 1);
-  const idx = heap_next;
-  heap_next = heap[idx];
-  heap[idx] = obj;
-  return idx;
-}
-function handleError(f, args) {
-  try {
-    return f.apply(this, args);
-  } catch (e) {
-    wasm$1.__wbindgen_exn_store(addHeapObject(e));
-  }
-}
-const lTextDecoder = typeof TextDecoder === "undefined" ? (0, module.require)("util").TextDecoder : TextDecoder;
-let cachedTextDecoder = new lTextDecoder("utf-8", { ignoreBOM: true, fatal: true });
-cachedTextDecoder.decode();
-function getStringFromWasm0(ptr, len) {
-  ptr = ptr >>> 0;
-  return cachedTextDecoder.decode(getUint8ArrayMemory0().subarray(ptr, ptr + len));
-}
-function dropObject(idx) {
-  if (idx < 132) return;
-  heap[idx] = heap_next;
-  heap_next = idx;
-}
-function takeObject(idx) {
-  const ret = getObject(idx);
-  dropObject(idx);
-  return ret;
-}
-function isLikeNone(x) {
-  return x === void 0 || x === null;
-}
-const CLOSURE_DTORS = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((state) => {
-  wasm$1.__wbindgen_export_4.get(state.dtor)(state.a, state.b);
-});
-function makeMutClosure(arg0, arg1, dtor, f) {
-  const state = { a: arg0, b: arg1, cnt: 1, dtor };
-  const real = (...args) => {
-    state.cnt++;
-    const a = state.a;
-    state.a = 0;
-    try {
-      return f(a, state.b, ...args);
-    } finally {
-      if (--state.cnt === 0) {
-        wasm$1.__wbindgen_export_4.get(state.dtor)(a, state.b);
-        CLOSURE_DTORS.unregister(state);
-      } else {
-        state.a = a;
-      }
-    }
-  };
-  real.original = state;
-  CLOSURE_DTORS.register(real, state, state);
-  return real;
-}
-function debugString(val) {
-  const type = typeof val;
-  if (type == "number" || type == "boolean" || val == null) {
-    return `${val}`;
-  }
-  if (type == "string") {
-    return `"${val}"`;
-  }
-  if (type == "symbol") {
-    const description = val.description;
-    if (description == null) {
-      return "Symbol";
-    } else {
-      return `Symbol(${description})`;
-    }
-  }
-  if (type == "function") {
-    const name2 = val.name;
-    if (typeof name2 == "string" && name2.length > 0) {
-      return `Function(${name2})`;
-    } else {
-      return "Function";
-    }
-  }
-  if (Array.isArray(val)) {
-    const length = val.length;
-    let debug = "[";
-    if (length > 0) {
-      debug += debugString(val[0]);
-    }
-    for (let i = 1; i < length; i++) {
-      debug += ", " + debugString(val[i]);
-    }
-    debug += "]";
-    return debug;
-  }
-  const builtInMatches = /\[object ([^\]]+)\]/.exec(toString.call(val));
-  let className;
-  if (builtInMatches && builtInMatches.length > 1) {
-    className = builtInMatches[1];
-  } else {
-    return toString.call(val);
-  }
-  if (className == "Object") {
-    try {
-      return "Object(" + JSON.stringify(val) + ")";
-    } catch (_2) {
-      return "Object";
-    }
-  }
-  if (val instanceof Error) {
-    return `${val.name}: ${val.message}
-${val.stack}`;
-  }
-  return className;
-}
-function _assertClass(instance2, klass) {
-  if (!(instance2 instanceof klass)) {
-    throw new Error(`expected instance of ${klass.name}`);
-  }
-}
-let stack_pointer = 128;
-function addBorrowedObject(obj) {
-  if (stack_pointer == 1) throw new Error("out of js stack");
-  heap[--stack_pointer] = obj;
-  return stack_pointer;
-}
-function passArray8ToWasm0(arg, malloc) {
-  const ptr = malloc(arg.length * 1, 1) >>> 0;
-  getUint8ArrayMemory0().set(arg, ptr / 1);
-  WASM_VECTOR_LEN = arg.length;
-  return ptr;
-}
-function getArrayU8FromWasm0(ptr, len) {
-  ptr = ptr >>> 0;
-  return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
-}
-function getArrayJsValueFromWasm0(ptr, len) {
-  ptr = ptr >>> 0;
-  const mem = getDataViewMemory0();
-  const result = [];
-  for (let i = ptr; i < ptr + 4 * len; i += 4) {
-    result.push(takeObject(mem.getUint32(i, true)));
-  }
-  return result;
-}
-function setDebug() {
-  wasm$1.setDebug();
-}
-function decodeImportBlobMeta(blob, check_checksum) {
-  try {
-    const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-    const ptr0 = passArray8ToWasm0(blob, wasm$1.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    wasm$1.decodeImportBlobMeta(retptr, ptr0, len0, check_checksum);
-    var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-    var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-    var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-    if (r2) {
-      throw takeObject(r1);
-    }
-    return takeObject(r0);
-  } finally {
-    wasm$1.__wbindgen_add_to_stack_pointer(16);
-  }
-}
-function callPendingEvents() {
-  wasm$1.callPendingEvents();
-}
-function passArrayJsValueToWasm0(array, malloc) {
-  const ptr = malloc(array.length * 4, 4) >>> 0;
-  const mem = getDataViewMemory0();
-  for (let i = 0; i < array.length; i++) {
-    mem.setUint32(ptr + 4 * i, addHeapObject(array[i]), true);
-  }
-  WASM_VECTOR_LEN = array.length;
-  return ptr;
-}
-function encodeFrontiers(frontiers) {
-  try {
-    const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-    const ptr0 = passArrayJsValueToWasm0(frontiers, wasm$1.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    wasm$1.encodeFrontiers(retptr, ptr0, len0);
-    var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-    var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-    var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-    var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-    if (r3) {
-      throw takeObject(r2);
-    }
-    var v2 = getArrayU8FromWasm0(r0, r1).slice();
-    wasm$1.__wbindgen_free(r0, r1 * 1, 1);
-    return v2;
-  } finally {
-    wasm$1.__wbindgen_add_to_stack_pointer(16);
-  }
-}
-function run() {
-  wasm$1.run();
-}
-function decodeFrontiers(bytes) {
-  try {
-    const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-    const ptr0 = passArray8ToWasm0(bytes, wasm$1.__wbindgen_malloc);
-    const len0 = WASM_VECTOR_LEN;
-    wasm$1.decodeFrontiers(retptr, ptr0, len0);
-    var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-    var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-    var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-    if (r2) {
-      throw takeObject(r1);
-    }
-    return takeObject(r0);
-  } finally {
-    wasm$1.__wbindgen_add_to_stack_pointer(16);
-  }
-}
-function LORO_VERSION() {
-  let deferred1_0;
-  let deferred1_1;
-  try {
-    const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-    wasm$1.LORO_VERSION(retptr);
-    var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-    var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-    deferred1_0 = r0;
-    deferred1_1 = r1;
-    return getStringFromWasm0(r0, r1);
-  } finally {
-    wasm$1.__wbindgen_add_to_stack_pointer(16);
-    wasm$1.__wbindgen_free(deferred1_0, deferred1_1, 1);
-  }
-}
-function redactJsonUpdates(json_updates, version_range) {
-  try {
-    const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-    wasm$1.redactJsonUpdates(retptr, addHeapObject(json_updates), addHeapObject(version_range));
-    var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-    var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-    var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-    if (r2) {
-      throw takeObject(r1);
-    }
-    return takeObject(r0);
-  } finally {
-    wasm$1.__wbindgen_add_to_stack_pointer(16);
-  }
-}
-function __wbg_adapter_60(arg0, arg1, arg2) {
-  wasm$1._dyn_core__ops__function__FnMut__A____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h6b8c3f1e11288e26(arg0, arg1, addHeapObject(arg2));
-}
-function __wbg_adapter_63(arg0, arg1) {
-  wasm$1._dyn_core__ops__function__FnMut_____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__hb2d720e6be67703f(arg0, arg1);
-}
-const AwarenessWasmFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_awarenesswasm_free(ptr >>> 0, 1));
-class AwarenessWasm {
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    AwarenessWasmFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_awarenesswasm_free(ptr, 0);
-  }
-  /**
-   * Get the state of all peers.
-   * @returns {{[peer in PeerID]: unknown}}
-   */
-  getAllStates() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.awarenesswasm_getAllStates(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the timestamp of the state of a given peer.
-   * @param {number | bigint | `${number}`} peer
-   * @returns {number | undefined}
-   */
-  getTimestamp(peer) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-32);
-      wasm$1.awarenesswasm_getTimestamp(retptr, this.__wbg_ptr, addHeapObject(peer));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r2 = getDataViewMemory0().getFloat64(retptr + 8 * 1, true);
-      var r4 = getDataViewMemory0().getInt32(retptr + 4 * 4, true);
-      var r5 = getDataViewMemory0().getInt32(retptr + 4 * 5, true);
-      if (r5) {
-        throw takeObject(r4);
-      }
-      return r0 === 0 ? void 0 : r2;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(32);
-    }
-  }
-  /**
-   * Sets the state of the local peer.
-   * @param {any} value
-   */
-  setLocalState(value) {
-    wasm$1.awarenesswasm_setLocalState(this.__wbg_ptr, addHeapObject(value));
-  }
-  /**
-   * Remove the states of outdated peers.
-   * @returns {PeerID[]}
-   */
-  removeOutdated() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.awarenesswasm_removeOutdated(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayJsValueFromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 4, 4);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Creates a new `Awareness` instance.
-   *
-   * The `timeout` parameter specifies the duration in milliseconds.
-   * A state of a peer is considered outdated, if the last update of the state of the peer
-   * is older than the `timeout`.
-   * @param {number | bigint | `${number}`} peer
-   * @param {number} timeout
-   */
-  constructor(peer, timeout) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.awarenesswasm_new(retptr, addHeapObject(peer), timeout);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      this.__wbg_ptr = r0 >>> 0;
-      AwarenessWasmFinalization.register(this, this.__wbg_ptr, this);
-      return this;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the PeerID of the local peer.
-   * @returns {PeerID}
-   */
-  peer() {
-    const ret = wasm$1.awarenesswasm_peer(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Applies the encoded state of peers.
-   *
-   * Each peer's deletion countdown will be reset upon update, requiring them to pass through the `timeout`
-   * interval again before being eligible for deletion.
-   * @param {Uint8Array} encoded_peers_info
-   * @returns {{ updated: PeerID[], added: PeerID[] }}
-   */
-  apply(encoded_peers_info) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArray8ToWasm0(encoded_peers_info, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.awarenesswasm_apply(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get all the peers
-   * @returns {PeerID[]}
-   */
-  peers() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.awarenesswasm_peers(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayJsValueFromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 4, 4);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Encodes the state of the given peers.
-   * @param {Array<any>} peers
-   * @returns {Uint8Array}
-   */
-  encode(peers) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.awarenesswasm_encode(retptr, this.__wbg_ptr, addHeapObject(peers));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-      if (r3) {
-        throw takeObject(r2);
-      }
-      var v1 = getArrayU8FromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 1, 1);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the number of peers.
-   * @returns {number}
-   */
-  length() {
-    const ret = wasm$1.awarenesswasm_length(this.__wbg_ptr);
-    return ret;
-  }
-  /**
-   * If the state is empty.
-   * @returns {boolean}
-   */
-  isEmpty() {
-    const ret = wasm$1.awarenesswasm_isEmpty(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Get the state of a given peer.
-   * @param {number | bigint | `${number}`} peer
-   * @returns {any}
-   */
-  getState(peer) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.awarenesswasm_getState(retptr, this.__wbg_ptr, addHeapObject(peer));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Encodes the state of all peers.
-   * @returns {Uint8Array}
-   */
-  encodeAll() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.awarenesswasm_encodeAll(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayU8FromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 1, 1);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-}
-const ChangeModifierFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_changemodifier_free(ptr >>> 0, 1));
-class ChangeModifier {
-  static __wrap(ptr) {
-    ptr = ptr >>> 0;
-    const obj = Object.create(ChangeModifier.prototype);
-    obj.__wbg_ptr = ptr;
-    ChangeModifierFinalization.register(obj, obj.__wbg_ptr, obj);
-    return obj;
-  }
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    ChangeModifierFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_changemodifier_free(ptr, 0);
-  }
-  /**
-   * @param {string} message
-   * @returns {ChangeModifier}
-   */
-  setMessage(message) {
-    const ptr0 = passStringToWasm0(message, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm$1.changemodifier_setMessage(this.__wbg_ptr, ptr0, len0);
-    return ChangeModifier.__wrap(ret);
-  }
-  /**
-   * @param {number} timestamp
-   * @returns {ChangeModifier}
-   */
-  setTimestamp(timestamp) {
-    const ret = wasm$1.changemodifier_setTimestamp(this.__wbg_ptr, timestamp);
-    return ChangeModifier.__wrap(ret);
-  }
-}
-const CursorFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_cursor_free(ptr >>> 0, 1));
-class Cursor {
-  static __wrap(ptr) {
-    ptr = ptr >>> 0;
-    const obj = Object.create(Cursor.prototype);
-    obj.__wbg_ptr = ptr;
-    CursorFinalization.register(obj, obj.__wbg_ptr, obj);
-    return obj;
-  }
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    CursorFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_cursor_free(ptr, 0);
-  }
-  /**
-   * Get the id of the given container.
-   * @returns {ContainerID}
-   */
-  containerId() {
-    const ret = wasm$1.cursor_containerId(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the ID that represents the position.
-   *
-   * It can be undefined if it's not bind into a specific ID.
-   * @returns {{ peer: PeerID, counter: number } | undefined}
-   */
-  pos() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.cursor_pos(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * "Cursor"
-   * @returns {any}
-   */
-  kind() {
-    const ret = wasm$1.cursor_kind(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get which side of the character/list item the cursor is on.
-   * @returns {Side}
-   */
-  side() {
-    const ret = wasm$1.cursor_side(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Decode the cursor from a Uint8Array.
-   * @param {Uint8Array} data
-   * @returns {Cursor}
-   */
-  static decode(data) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArray8ToWasm0(data, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.cursor_decode(retptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return Cursor.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Encode the cursor into a Uint8Array.
-   * @returns {Uint8Array}
-   */
-  encode() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.cursor_encode(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayU8FromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 1, 1);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-}
-const EphemeralStoreWasmFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_ephemeralstorewasm_free(ptr >>> 0, 1));
-class EphemeralStoreWasm {
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    EphemeralStoreWasmFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_ephemeralstorewasm_free(ptr, 0);
-  }
-  /**
-   * @returns {any}
-   */
-  getAllStates() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.ephemeralstorewasm_getAllStates(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  removeOutdated() {
-    wasm$1.ephemeralstorewasm_removeOutdated(this.__wbg_ptr);
-  }
-  /**
-   * @param {Function} f
-   * @returns {any}
-   */
-  subscribeLocalUpdates(f) {
-    const ret = wasm$1.ephemeralstorewasm_subscribeLocalUpdates(this.__wbg_ptr, addHeapObject(f));
-    return takeObject(ret);
-  }
-  /**
-   * @param {string} key
-   * @returns {any}
-   */
-  get(key) {
-    const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm$1.ephemeralstorewasm_get(this.__wbg_ptr, ptr0, len0);
-    return takeObject(ret);
-  }
-  /**
-   * Creates a new `EphemeralStore` instance.
-   *
-   * The `timeout` parameter specifies the duration in milliseconds.
-   * A state of a peer is considered outdated, if the last update of the state of the peer
-   * is older than the `timeout`.
-   * @param {number} timeout
-   */
-  constructor(timeout) {
-    const ret = wasm$1.ephemeralstorewasm_new(timeout);
-    this.__wbg_ptr = ret >>> 0;
-    EphemeralStoreWasmFinalization.register(this, this.__wbg_ptr, this);
-    return this;
-  }
-  /**
-   * @param {string} key
-   * @param {any} value
-   */
-  set(key, value) {
-    const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    wasm$1.ephemeralstorewasm_set(this.__wbg_ptr, ptr0, len0, addHeapObject(value));
-  }
-  /**
-   * @returns {string[]}
-   */
-  keys() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.ephemeralstorewasm_keys(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayJsValueFromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 4, 4);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * @param {Uint8Array} data
-   */
-  apply(data) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArray8ToWasm0(data, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.ephemeralstorewasm_apply(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * @param {string} key
-   */
-  delete(key) {
-    const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    wasm$1.ephemeralstorewasm_delete(this.__wbg_ptr, ptr0, len0);
-  }
-  /**
-   * @param {string} key
-   * @returns {Uint8Array}
-   */
-  encode(key) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.ephemeralstorewasm_encode(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v2 = getArrayU8FromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 1, 1);
-      return v2;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * If the state is empty.
-   * @returns {boolean}
-   */
-  isEmpty() {
-    const ret = wasm$1.ephemeralstorewasm_isEmpty(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * @returns {Uint8Array}
-   */
-  encodeAll() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.ephemeralstorewasm_encodeAll(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayU8FromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 1, 1);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * @param {Function} f
-   * @returns {any}
-   */
-  subscribe(f) {
-    const ret = wasm$1.ephemeralstorewasm_subscribe(this.__wbg_ptr, addHeapObject(f));
-    return takeObject(ret);
-  }
-}
-const LoroCounterFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_lorocounter_free(ptr >>> 0, 1));
-class LoroCounter {
-  static __wrap(ptr) {
-    ptr = ptr >>> 0;
-    const obj = Object.create(LoroCounter.prototype);
-    obj.__wbg_ptr = ptr;
-    LoroCounterFinalization.register(obj, obj.__wbg_ptr, obj);
-    return obj;
-  }
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    LoroCounterFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_lorocounter_free(ptr, 0);
-  }
-  /**
-   * Whether the container is attached to a docuemnt.
-   *
-   * If it's detached, the operations on the container will not be persisted.
-   * @returns {boolean}
-   */
-  isAttached() {
-    const ret = wasm$1.lorocounter_isAttached(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Get the attached container associated with this.
-   *
-   * Returns an attached `Container` that equals to this or created by this, otherwise `undefined`.
-   * @returns {LoroTree | undefined}
-   */
-  getAttached() {
-    const ret = wasm$1.lorocounter_getAttached(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the value of the counter.
-   * @returns {number}
-   */
-  getShallowValue() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorocounter_getShallowValue(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getFloat64(retptr + 8 * 0, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-      if (r3) {
-        throw takeObject(r2);
-      }
-      return r0;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * The container id of this handler.
-   * @returns {ContainerID}
-   */
-  get id() {
-    const ret = wasm$1.lorocounter_id(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Create a new LoroCounter.
-   */
-  constructor() {
-    const ret = wasm$1.lorocounter_new();
-    this.__wbg_ptr = ret >>> 0;
-    LoroCounterFinalization.register(this, this.__wbg_ptr, this);
-    return this;
-  }
-  /**
-   * "Counter"
-   * @returns {'Counter'}
-   */
-  kind() {
-    const ret = wasm$1.lorocounter_kind(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the parent container of the counter container.
-   *
-   * - The parent container of the root counter is `undefined`.
-   * - The object returned is a new js object each time because it need to cross
-   *   the WASM boundary.
-   * @returns {Container | undefined}
-   */
-  parent() {
-    const ret = wasm$1.lorocounter_parent(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * @returns {number}
-   */
-  toJSON() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorocounter_getShallowValue(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getFloat64(retptr + 8 * 0, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-      if (r3) {
-        throw takeObject(r2);
-      }
-      return r0;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Decrement the counter by the given value.
-   * @param {number} value
-   */
-  decrement(value) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorocounter_decrement(retptr, this.__wbg_ptr, value);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the value of the counter.
-   * @returns {number}
-   */
-  get value() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorocounter_getShallowValue(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getFloat64(retptr + 8 * 0, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-      if (r3) {
-        throw takeObject(r2);
-      }
-      return r0;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Increment the counter by the given value.
-   * @param {number} value
-   */
-  increment(value) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorocounter_increment(retptr, this.__wbg_ptr, value);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Subscribe to the changes of the counter.
-   * @param {Function} f
-   * @returns {any}
-   */
-  subscribe(f) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorocounter_subscribe(retptr, this.__wbg_ptr, addHeapObject(f));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-}
-const LoroDocFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_lorodoc_free(ptr >>> 0, 1));
-class LoroDoc {
-  static __wrap(ptr) {
-    ptr = ptr >>> 0;
-    const obj = Object.create(LoroDoc.prototype);
-    obj.__wbg_ptr = ptr;
-    LoroDocFinalization.register(obj, obj.__wbg_ptr, obj);
-    return obj;
-  }
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    LoroDocFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_lorodoc_free(ptr, 0);
-  }
-  /**
-   * Apply a batch of diff to the document
-   *
-   * A diff batch represents a set of changes between two versions of the document.
-   * You can calculate a diff batch using `doc.diff()`.
-   *
-   * Changes are associated with container IDs. During diff application, if new containers were created in the source
-   * document, they will be assigned fresh IDs in the target document. Loro automatically handles remapping these
-   * container IDs from their original IDs to the new IDs as the diff is applied.
-   *
-   * @example
-   * ```ts
-   * const doc1 = new LoroDoc();
-   * const doc2 = new LoroDoc();
-   *
-   * // Make some changes to doc1
-   * const text = doc1.getText("text");
-   * text.insert(0, "Hello");
-   *
-   * // Calculate diff between empty and current state
-   * const diff = doc1.diff([], doc1.frontiers());
-   *
-   * // Apply changes to doc2
-   * doc2.applyDiff(diff);
-   * console.log(doc2.getText("text").toString()); // "Hello"
-   * ```
-   * @param {[ContainerID, Diff|JsonDiff][]} diff
-   */
-  applyDiff(diff2) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_applyDiff(retptr, this.__wbg_ptr, addHeapObject(diff2));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Check if the doc contains the full history.
-   * @returns {boolean}
-   */
-  isShallow() {
-    const ret = wasm$1.lorodoc_isShallow(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Get the number of changes in the oplog.
-   * @returns {number}
-   */
-  changeCount() {
-    const ret = wasm$1.lorodoc_changeCount(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * Get the value or container at the given path
-   *
-   * The path can be specified in different ways depending on the container type:
-   *
-   * For Tree:
-   * 1. Using node IDs: `tree/{node_id}/property`
-   * 2. Using indices: `tree/0/1/property`
-   *
-   * For List and MovableList:
-   * - Using indices: `list/0` or `list/1/property`
-   *
-   * For Map:
-   * - Using keys: `map/key` or `map/nested/property`
-   *
-   * For tree structures, index-based paths follow depth-first traversal order.
-   * The indices start from 0 and represent the position of a node among its siblings.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * map.set("key", 1);
-   * console.log(doc.getByPath("map/key")); // 1
-   * console.log(doc.getByPath("map"));     // LoroMap
-   * ```
-   * @param {string} path
-   * @returns {Value | Container | undefined}
-   */
-  getByPath(path2) {
-    const ptr0 = passStringToWasm0(path2, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm$1.lorodoc_getByPath(this.__wbg_ptr, ptr0, len0);
-    return takeObject(ret);
-  }
-  /**
-   * Get a LoroCounter by container id
-   *
-   * If the container does not exist, an error will be thrown.
-   * @param {ContainerID | string} cid
-   * @returns {LoroCounter}
-   */
-  getCounter(cid) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_getCounter(retptr, this.__wbg_ptr, addBorrowedObject(cid));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroCounter.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      heap[stack_pointer++] = void 0;
-    }
-  }
-  /**
-   * `detached` indicates that the `DocState` is not synchronized with the latest version of `OpLog`.
-   *
-   * > The document becomes detached during a `checkout` operation.
-   * > Being `detached` implies that the `DocState` is not synchronized with the latest version of the `OpLog`.
-   * > In a detached state, the document is not editable by default, and any `import` operations will be
-   * > recorded in the `OpLog` without being applied to the `DocState`.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * const frontiers = doc.frontiers();
-   * text.insert(0, "Hello World!");
-   * console.log(doc.isDetached());  // false
-   * doc.checkout(frontiers);
-   * console.log(doc.isDetached());  // true
-   * doc.attach();
-   * console.log(doc.isDetached());  // false
-   * ```
-   * @returns {boolean}
-   */
-  isDetached() {
-    const ret = wasm$1.lorodoc_isDetached(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Get peer id in decimal string.
-   * @returns {PeerID}
-   */
-  get peerIdStr() {
-    const ret = wasm$1.lorodoc_peerIdStr(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Set the peer ID of the current writer.
-   *
-   * It must be a number, a BigInt, or a decimal string that can be parsed to a unsigned 64-bit integer.
-   *
-   * Note: use it with caution. You need to make sure there is not chance that two peers
-   * have the same peer ID. Otherwise, we cannot ensure the consistency of the document.
-   * @param {number | bigint | `${number}`} peer_id
-   */
-  setPeerId(peer_id) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_setPeerId(retptr, this.__wbg_ptr, addHeapObject(peer_id));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the absolute position of the given Cursor
-   *
-   * @example
-   * ```ts
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "123");
-   * const pos0 = text.getCursor(0, 0);
-   * {
-   *    const ans = doc.getCursorPos(pos0!);
-   *    expect(ans.offset).toBe(0);
-   * }
-   * text.insert(0, "1");
-   * {
-   *    const ans = doc.getCursorPos(pos0!);
-   *    expect(ans.offset).toBe(1);
-   * }
-   * ```
-   * @param {Cursor} cursor
-   * @returns {{ update?: Cursor, offset: number, side: Side } | undefined}
-   */
-  getCursorPos(cursor) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      _assertClass(cursor, Cursor);
-      wasm$1.lorodoc_getCursorPos(retptr, this.__wbg_ptr, cursor.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Check if the doc contains the target container.
-   *
-   * A root container always exists, while a normal container exists
-   * if it has ever been created on the doc.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroMap, LoroText, LoroList } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * doc.setPeerId("1");
-   * const text = doc.getMap("map").setContainer("text", new LoroText());
-   * const list = doc.getMap("map").setContainer("list", new LoroList());
-   * expect(doc.isContainerExists("cid:root-map:Map")).toBe(true);
-   * expect(doc.isContainerExists("cid:0@1:Text")).toBe(true);
-   * expect(doc.isContainerExists("cid:1@1:List")).toBe(true);
-   *
-   * const doc2 = new LoroDoc();
-   * // Containers exist, as long as the history or the doc state include it
-   * doc.detach();
-   * doc2.import(doc.export({ mode: "update" }));
-   * expect(doc2.isContainerExists("cid:root-map:Map")).toBe(true);
-   * expect(doc2.isContainerExists("cid:0@1:Text")).toBe(true);
-   * expect(doc2.isContainerExists("cid:1@1:List")).toBe(true);
-   * ```
-   * @param {ContainerID} container_id
-   * @returns {boolean}
-   */
-  hasContainer(container_id) {
-    const ret = wasm$1.lorodoc_hasContainer(this.__wbg_ptr, addHeapObject(container_id));
-    return ret !== 0;
-  }
-  /**
-   * Import a batch of updates or snapshots.
-   *
-   * It's more efficient than importing updates one by one.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * const updates = doc.export({ mode: "update" });
-   * const snapshot = doc.export({ mode: "snapshot" });
-   * const doc2 = new LoroDoc();
-   * doc2.importBatch([snapshot, updates]);
-   * ```
-   * @param {Uint8Array[]} data
-   * @returns {ImportStatus}
-   */
-  importBatch(data) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_importBatch(retptr, this.__wbg_ptr, addHeapObject(data));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Compare the ordering of two Frontiers.
-   *
-   * It's assumed that both Frontiers are included by the doc. Otherwise, an error will be thrown.
-   *
-   * Return value:
-   *
-   * - -1: a < b
-   * - 0: a == b
-   * - 1: a > b
-   * - undefined: a ∥ b: a and b are concurrent
-   * @param {({ peer: PeerID, counter: number })[]} a
-   * @param {({ peer: PeerID, counter: number })[]} b
-   * @returns {-1 | 1 | 0 | undefined}
-   */
-  cmpFrontiers(a, b) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArrayJsValueToWasm0(a, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      const ptr1 = passArrayJsValueToWasm0(b, wasm$1.__wbindgen_malloc);
-      const len1 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_cmpFrontiers(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Debug the size of the history
-   */
-  debugHistory() {
-    wasm$1.lorodoc_debugHistory(this.__wbg_ptr);
-  }
-  /**
-   * Create a loro document from the snapshot.
-   *
-   * @see You can learn more [here](https://loro.dev/docs/tutorial/encoding).
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt"
-   *
-   * const doc = new LoroDoc();
-   * // ...
-   * const bytes = doc.export({ mode: "snapshot" });
-   * const loro = LoroDoc.fromSnapshot(bytes);
-   * ```
-   * @param {Uint8Array} snapshot
-   * @returns {LoroDoc}
-   */
-  static fromSnapshot(snapshot) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArray8ToWasm0(snapshot, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_fromSnapshot(retptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroDoc.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the change that contains the specific ID
-   * @param {{ peer: PeerID, counter: number }} id
-   * @returns {Change}
-   */
-  getChangeAt(id) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_getChangeAt(retptr, this.__wbg_ptr, addHeapObject(id));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the version vector of the latest known version in OpLog.
-   *
-   * If you checkout to a specific version, this version vector will not change.
-   * @returns {VersionVector}
-   */
-  oplogVersion() {
-    const ret = wasm$1.lorodoc_oplogVersion(this.__wbg_ptr);
-    return VersionVector.__wrap(ret);
-  }
-  /**
-   * Get a LoroMovableList by container id
-   *
-   * The object returned is a new js object each time because it need to cross
-   * the WASM boundary.
-   *
-   * If the container does not exist, an error will be thrown.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getMovableList("list");
-   * ```
-   * @param {ContainerID | string} cid
-   * @returns {LoroMovableList}
-   */
-  getMovableList(cid) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_getMovableList(retptr, this.__wbg_ptr, addBorrowedObject(cid));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroMovableList.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      heap[stack_pointer++] = void 0;
-    }
-  }
-  /**
-   * Convert frontiers to a version vector
-   *
-   * Learn more about frontiers and version vector [here](https://loro.dev/docs/advanced/version_deep_dive)
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * const frontiers = doc.frontiers();
-   * const version = doc.frontiersToVV(frontiers);
-   * ```
-   * @param {({ peer: PeerID, counter: number })[]} frontiers
-   * @returns {VersionVector}
-   */
-  frontiersToVV(frontiers) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArrayJsValueToWasm0(frontiers, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_frontiersToVV(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return VersionVector.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get all of changes in the oplog.
-   *
-   * Note: this method is expensive when the oplog is large. O(n)
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroText } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * const changes = doc.getAllChanges();
-   *
-   * for (let [peer, c] of changes.entries()){
-   *     console.log("peer: ", peer);
-   *     for (let change of c){
-   *         console.log("change: ", change);
-   *     }
-   * }
-   * ```
-   * @returns {Map<PeerID, Change[]>}
-   */
-  getAllChanges() {
-    const ret = wasm$1.lorodoc_getAllChanges(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the [frontiers](https://loro.dev/docs/advanced/version_deep_dive) of the latest version in OpLog.
-   *
-   * If you checkout to a specific version, this value will not change.
-   * @returns {{ peer: PeerID, counter: number }[]}
-   */
-  oplogFrontiers() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_oplogFrontiers(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Convert a version vector to frontiers
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * const version = doc.version();
-   * const frontiers = doc.vvToFrontiers(version);
-   * ```
-   * @param {VersionVector} vv
-   * @returns {{ peer: PeerID, counter: number }[]}
-   */
-  vvToFrontiers(vv) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      _assertClass(vv, VersionVector);
-      wasm$1.lorodoc_vvToFrontiers(retptr, this.__wbg_ptr, vv.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * The doc only contains the history since this version
-   *
-   * This is empty if the doc is not shallow.
-   *
-   * The ops included by the shallow history start version vector are not in the doc.
-   * @returns {VersionVector}
-   */
-  shallowSinceVV() {
-    const ret = wasm$1.lorodoc_shallowSinceVV(this.__wbg_ptr);
-    return VersionVector.__wrap(ret);
-  }
-  /**
-   * Set the rich text format configuration of the document.
-   *
-   * You need to config it if you use rich text `mark` method.
-   * Specifically, you need to config the `expand` property of each style.
-   *
-   * Expand is used to specify the behavior of expanding when new text is inserted at the
-   * beginning or end of the style.
-   *
-   * You can specify the `expand` option to set the behavior when inserting text at the boundary of the range.
-   *
-   * - `after`(default): when inserting text right after the given range, the mark will be expanded to include the inserted text
-   * - `before`: when inserting text right before the given range, the mark will be expanded to include the inserted text
-   * - `none`: the mark will not be expanded to include the inserted text at the boundaries
-   * - `both`: when inserting text either right before or right after the given range, the mark will be expanded to include the inserted text
-   *
-   * @example
-   * ```ts
-   * const doc = new LoroDoc();
-   * doc.configTextStyle({
-   *   bold: { expand: "after" },
-   *   link: { expand: "before" }
-   * });
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello World!");
-   * text.mark({ start: 0, end: 5 }, "bold", true);
-   * expect(text.toDelta()).toStrictEqual([
-   *   {
-   *     insert: "Hello",
-   *     attributes: {
-   *       bold: true,
-   *     },
-   *   },
-   *   {
-   *     insert: " World!",
-   *   },
-   * ] as Delta<string>[]);
-   * ```
-   * @param {{[key: string]: { expand: 'before'|'after'|'none'|'both' }}} styles
-   */
-  configTextStyle(styles) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_configTextStyle(retptr, this.__wbg_ptr, addHeapObject(styles));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get all ops of the change that contains the specific ID
-   * @param {{ peer: PeerID, counter: number }} id
-   * @returns {any[]}
-   */
-  getOpsInChange(id) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_getOpsInChange(retptr, this.__wbg_ptr, addHeapObject(id));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-      if (r3) {
-        throw takeObject(r2);
-      }
-      var v1 = getArrayJsValueFromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 4, 4);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the shallow json format of the document state.
-   *
-   * Unlike `toJSON()` which recursively resolves all containers to their values,
-   * `getShallowValue()` returns container IDs as strings for any nested containers.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * const tree = doc.getTree("tree");
-   * const map = doc.getMap("map");
-   * const shallowValue = doc.getShallowValue();
-   * console.log(shallowValue);
-   * // {
-   * //   list: 'cid:root-list:List',
-   * //   tree: 'cid:root-tree:Tree',
-   * //   map: 'cid:root-map:Map'
-   * // }
-   *
-   * // It points to the same container as `list`
-   * const listB = doc.getContainerById(shallowValue.list);
-   * ```
-   * @returns {Record<string, ContainerID>}
-   */
-  getShallowValue() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_getShallowValue(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Checkout the `DocState` to the latest version of `OpLog`.
-   *
-   * > The document becomes detached during a `checkout` operation.
-   * > Being `detached` implies that the `DocState` is not synchronized with the latest version of the `OpLog`.
-   * > In a detached state, the document is not editable by default, and any `import` operations will be
-   * > recorded in the `OpLog` without being applied to the `DocState`.
-   *
-   * This has the same effect as `attach`.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * const frontiers = doc.frontiers();
-   * text.insert(0, "Hello World!");
-   * doc.checkout(frontiers);
-   * // you need call `checkoutToLatest()` or `attach()` before changing the doc.
-   * doc.checkoutToLatest();
-   * text.insert(0, "Hi");
-   * ```
-   */
-  checkoutToLatest() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_checkoutToLatest(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Compare the version of the OpLog with the specified frontiers.
-   *
-   * This method is useful to compare the version by only a small amount of data.
-   *
-   * This method returns an integer indicating the relationship between the version of the OpLog (referred to as 'self')
-   * and the provided 'frontiers' parameter:
-   *
-   * - -1: The version of 'self' is either less than 'frontiers' or is non-comparable (parallel) to 'frontiers',
-   *        indicating that it is not definitively less than 'frontiers'.
-   * - 0: The version of 'self' is equal to 'frontiers'.
-   * - 1: The version of 'self' is greater than 'frontiers'.
-   *
-   * # Internal
-   *
-   * Frontiers cannot be compared without the history of the OpLog.
-   * @param {({ peer: PeerID, counter: number })[]} frontiers
-   * @returns {number}
-   */
-  cmpWithFrontiers(frontiers) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArrayJsValueToWasm0(frontiers, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_cmpWithFrontiers(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return r0;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * @param {{ peer: PeerID, counter: number, length: number }} idSpan
-   * @returns {any}
-   */
-  exportJsonInIdSpan(idSpan) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_exportJsonInIdSpan(retptr, this.__wbg_ptr, addHeapObject(idSpan));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Subscribe to changes that may affect a JSONPath query.
-   *
-   * The callback receives no query result; it is a lightweight notifier and may
-   * fire false positives so callers can debounce/throttle before running JSONPath
-   * themselves.
-   * @param {string} jsonpath
-   * @param {Function} f
-   * @returns {any}
-   */
-  subscribeJsonpath(jsonpath, f) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(jsonpath, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_subscribeJsonpath(retptr, this.__wbg_ptr, ptr0, len0, addHeapObject(f));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Delete all content from a root container and hide it from the document.
-   *
-   * When a root container is empty and hidden:
-   * - It won't show up in `get_deep_value()` results
-   * - It won't be included in document snapshots
-   *
-   * Only works on root containers (containers without parents).
-   * @param {ContainerID} cid
-   */
-  deleteRootContainer(cid) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_deleteRootContainer(retptr, this.__wbg_ptr, addHeapObject(cid));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Export updates in the given range in JSON format.
-   * @param {any} start_vv
-   * @param {any} end_vv
-   * @param {boolean | null} [with_peer_compression]
-   * @returns {JsonSchema}
-   */
-  exportJsonUpdates(start_vv, end_vv, with_peer_compression) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_exportJsonUpdates(retptr, this.__wbg_ptr, addHeapObject(start_vv), addHeapObject(end_vv), isLikeNone(with_peer_compression) ? 16777215 : with_peer_compression ? 1 : 0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the container corresponding to the container id.
-   *
-   * If the container does not exist, it returns `undefined`.
-   *
-   * A mergeable container (created via `ensureMergeableMap` and friends) is resolvable
-   * right after it has been ensured — even before any op is written into it — for as
-   * long as the parent map's child ref is alive. A mergeable container id that was
-   * never ensured on this doc resolves to `undefined`.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * let text = doc.getText("text");
-   * const textId = text.id;
-   * text = doc.getContainerById(textId);
-   * ```
-   * @param {ContainerID} container_id
-   * @returns {any}
-   */
-  getContainerById(container_id) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_getContainerById(retptr, this.__wbg_ptr, addHeapObject(container_id));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the number of operations in the pending transaction.
-   *
-   * The pending transaction is the one that is not committed yet. It will be committed
-   * automatically after calling `doc.commit()`, `doc.export(mode)` or `doc.checkout(version)`.
-   * @returns {number}
-   */
-  getPendingTxnLength() {
-    const ret = wasm$1.lorodoc_getPendingTxnLength(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * Import updates from the JSON format.
-   *
-   * only supports backward compatibility but not forward compatibility.
-   * @param {string | JsonSchema} json
-   * @returns {ImportStatus}
-   */
-  importJsonUpdates(json2) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_importJsonUpdates(retptr, this.__wbg_ptr, addHeapObject(json2));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Import a batch of updates and snapshots.
-   *
-   * It's more efficient than importing updates one by one.
-   *
-   * @deprecated Use `importBatch` instead.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * const updates = doc.export({ mode: "update" });
-   * const snapshot = doc.export({ mode: "snapshot" });
-   * const doc2 = new LoroDoc();
-   * doc2.importBatch([snapshot, updates]);
-   * ```
-   * @param {Uint8Array[]} data
-   * @returns {ImportStatus}
-   */
-  importUpdateBatch(data) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_importBatch(retptr, this.__wbg_ptr, addHeapObject(data));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Enables editing in detached mode, which is disabled by default.
-   *
-   * The doc enter detached mode after calling `detach` or checking out a non-latest version.
-   *
-   * # Important Notes:
-   *
-   * - This mode uses a different PeerID for each checkout.
-   * - Ensure no concurrent operations share the same PeerID if set manually.
-   * - Importing does not affect the document's state or version; changes are
-   *   recorded in the [OpLog] only. Call `checkout` to apply changes.
-   * @param {boolean} enable
-   */
-  setDetachedEditing(enable) {
-    wasm$1.lorodoc_setDetachedEditing(this.__wbg_ptr, enable);
-  }
-  /**
-   * Set whether to record the timestamp of each change. Default is `false`.
-   *
-   * If enabled, the Unix timestamp (in seconds) will be recorded for each change automatically.
-   *
-   * You can also set each timestamp manually when you commit a change.
-   * The timestamp manually set will override the automatic one.
-   *
-   * NOTE: Timestamps are forced to be in ascending order in the OpLog's history.
-   * If you commit a new change with a timestamp that is less than the existing one,
-   * the largest existing timestamp will be used instead.
-   * @param {boolean} auto_record
-   */
-  setRecordTimestamp(auto_record) {
-    wasm$1.lorodoc_setRecordTimestamp(this.__wbg_ptr, auto_record);
-  }
-  /**
-   * Subscribe to the pre-commit event.
-   *
-   * The callback will be called when the changes are committed but not yet applied to the OpLog.
-   * You can modify the commit message and timestamp in the callback by `ChangeModifier`.
-   * @param {Function} f
-   * @returns {any}
-   */
-  subscribePreCommit(f) {
-    const ret = wasm$1.lorodoc_subscribePreCommit(this.__wbg_ptr, addHeapObject(f));
-    return takeObject(ret);
-  }
-  /**
-   * Find the op id spans that between the `from` version and the `to` version.
-   *
-   * You can combine it with `exportJsonInIdSpan` to get the changes between two versions.
-   *
-   * You can use it to travel all the changes from `from` to `to`. `from` and `to` are frontiers,
-   * and they can be concurrent to each other. You can use it to find all the changes related to an event:
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const docA = new LoroDoc();
-   * docA.setPeerId("1");
-   * const docB = new LoroDoc();
-   *
-   * docA.getText("text").update("Hello");
-   * docA.commit();
-   * const snapshot = docA.export({ mode: "snapshot" });
-   * let done = false;
-   * docB.subscribe(e => {
-   *   const spans = docB.findIdSpansBetween(e.from, e.to);
-   *   const changes = docB.exportJsonInIdSpan(spans.forward[0]);
-   *   console.log(changes);
-   *   // [{
-   *   //   id: "0@1",
-   *   //   timestamp: expect.any(Number),
-   *   //   deps: [],
-   *   //   lamport: 0,
-   *   //   msg: undefined,
-   *   //   ops: [{
-   *   //     container: "cid:root-text:Text",
-   *   //     counter: 0,
-   *   //     content: {
-   *   //       type: "insert",
-   *   //       pos: 0,
-   *   //       text: "Hello"
-   *   //     }
-   *   //   }]
-   *   // }]
-   * });
-   * docB.import(snapshot);
-   * ```
-   * @param {({ peer: PeerID, counter: number })[]} from
-   * @param {({ peer: PeerID, counter: number })[]} to
-   * @returns {VersionVectorDiff}
-   */
-  findIdSpansBetween(from, to) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArrayJsValueToWasm0(from, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      const ptr1 = passArrayJsValueToWasm0(to, wasm$1.__wbindgen_malloc);
-      const len1 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_findIdSpansBetween(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the change of with specific peer_id and lamport <= given lamport
-   * @param {string} peer_id
-   * @param {number} lamport
-   * @returns {Change | undefined}
-   */
-  getChangeAtLamport(peer_id, lamport) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(peer_id, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_getChangeAtLamport(retptr, this.__wbg_ptr, ptr0, len0, lamport);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the path from the root to the container
-   * @param {ContainerID} id
-   * @returns {(string|number)[] | undefined}
-   */
-  getPathToContainer(id) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_getPathToContainer(retptr, this.__wbg_ptr, addHeapObject(id));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Gets container IDs modified in the given ID range.
-   *
-   * **NOTE:** This method will implicitly commit.
-   *
-   * This method identifies which containers were affected by changes in a given range of operations.
-   * It can be used together with `doc.travelChangeAncestors()` to analyze the history of changes
-   * and determine which containers were modified by each change.
-   *
-   * @param id - The starting ID of the change range
-   * @param len - The length of the change range to check
-   * @returns An array of container IDs that were modified in the given range
-   * @param {{ peer: PeerID, counter: number }} id
-   * @param {number} len
-   * @returns {ContainerID[]}
-   */
-  getChangedContainersIn(id, len) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_getChangedContainersIn(retptr, this.__wbg_ptr, addHeapObject(id), len);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-      if (r3) {
-        throw takeObject(r2);
-      }
-      var v1 = getArrayJsValueFromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 4, 4);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get deep value of the document with container id
-   * @returns {any}
-   */
-  getDeepValueWithID() {
-    const ret = wasm$1.lorodoc_getDeepValueWithID(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Set the origin of the next commit
-   * @param {string} origin
-   */
-  setNextCommitOrigin(origin2) {
-    const ptr0 = passStringToWasm0(origin2, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    wasm$1.lorodoc_setNextCommitOrigin(this.__wbg_ptr, ptr0, len0);
-  }
-  /**
-   * Get the pending operations from the current transaction in JSON format
-   *
-   * This method returns a JSON representation of operations that have been applied
-   * but not yet committed in the current transaction.
-   *
-   * It will use the same data format as `doc.exportJsonUpdates()`
-   *
-   * @example
-   * ```ts
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * // Get pending ops before commit
-   * const pendingOps = doc.getPendingOpsFromCurrentTxnAsJson();
-   * doc.commit();
-   * const emptyOps = doc.getPendingOpsFromCurrentTxnAsJson(); // this is undefined
-   * ```
-   * @returns {JsonSchema | undefined}
-   */
-  getUncommittedOpsAsJson() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_getUncommittedOpsAsJson(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Set the commit message of the next commit
-   * @param {string} msg
-   */
-  setNextCommitMessage(msg) {
-    const ptr0 = passStringToWasm0(msg, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    wasm$1.lorodoc_setNextCommitMessage(this.__wbg_ptr, ptr0, len0);
-  }
-  /**
-   * Set the options of the next commit
-   * @param {{ origin?: string, timestamp?: number, message?: string }} options
-   */
-  setNextCommitOptions(options) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_setNextCommitOptions(retptr, this.__wbg_ptr, addHeapObject(options));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * The doc only contains the history since this version
-   *
-   * This is empty if the doc is not shallow.
-   *
-   * The ops included by the shallow history start frontiers are not in the doc.
-   * @returns {{ peer: PeerID, counter: number }[]}
-   */
-  shallowSinceFrontiers() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_shallowSinceFrontiers(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Subscribe the updates from local edits
-   * @param {Function} f
-   * @returns {any}
-   */
-  subscribeLocalUpdates(f) {
-    const ret = wasm$1.lorodoc_subscribeLocalUpdates(this.__wbg_ptr, addHeapObject(f));
-    return takeObject(ret);
-  }
-  /**
-   * Visit all the ancestors of the changes in causal order.
-   *
-   * @param ids - the changes to visit
-   * @param f - the callback function, return `true` to continue visiting, return `false` to stop
-   * @param {({ peer: PeerID, counter: number })[]} ids
-   * @param {(change: Change) => boolean} f
-   */
-  travelChangeAncestors(ids, f) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArrayJsValueToWasm0(ids, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_travelChangeAncestors(retptr, this.__wbg_ptr, ptr0, len0, addHeapObject(f));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Clear the options of the next commit
-   */
-  clearNextCommitOptions() {
-    wasm$1.lorodoc_clearNextCommitOptions(this.__wbg_ptr);
-  }
-  /**
-   * Configures the default text style for the document.
-   *
-   * This method sets the default text style configuration for the document when using LoroText.
-   * If `None` is provided, the default style is reset.
-   * @param {{ expand: 'before'|'after'|'none'|'both' } | undefined} style
-   */
-  configDefaultTextStyle(style2) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_configDefaultTextStyle(retptr, this.__wbg_ptr, addHeapObject(style2));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * If two continuous local changes are within (<=) the interval(**in seconds**), they will be merged into one change.
-   *
-   * The default value is 1_000 seconds.
-   *
-   * By default, we record timestamps in seconds for each change. So if the merge interval is 1, and changes A and B
-   * have timestamps of 3 and 4 respectively, then they will be merged into one change
-   * @param {number} interval
-   */
-  setChangeMergeInterval(interval) {
-    wasm$1.lorodoc_setChangeMergeInterval(this.__wbg_ptr, interval);
-  }
-  /**
-   * Set the timestamp of the next commit
-   * @param {number} timestamp
-   */
-  setNextCommitTimestamp(timestamp) {
-    wasm$1.lorodoc_setNextCommitTimestamp(this.__wbg_ptr, timestamp);
-  }
-  /**
-   * Set whether to hide empty root containers.
-   *
-   * @example
-   * ```ts
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * console.log(doc.toJSON()); // { map: {} }
-   * doc.setHideEmptyRootContainers(true);
-   * console.log(doc.toJSON()); // {}
-   * ```
-   * @param {boolean} hide
-   */
-  setHideEmptyRootContainers(hide2) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_setHideEmptyRootContainers(retptr, this.__wbg_ptr, hide2);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Whether the editing is enabled in detached mode.
-   *
-   * The doc enter detached mode after calling `detach` or checking out a non-latest version.
-   *
-   * # Important Notes:
-   *
-   * - This mode uses a different PeerID for each checkout.
-   * - Ensure no concurrent operations share the same PeerID if set manually.
-   * - Importing does not affect the document's state or version; changes are
-   *   recorded in the [OpLog] only. Call `checkout` to apply changes.
-   * @returns {boolean}
-   */
-  isDetachedEditingEnabled() {
-    const ret = wasm$1.lorodoc_isDetachedEditingEnabled(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * @param {Function} f
-   * @returns {any}
-   */
-  subscribeFirstCommitFromPeer(f) {
-    const ret = wasm$1.lorodoc_subscribeFirstCommitFromPeer(this.__wbg_ptr, addHeapObject(f));
-    return takeObject(ret);
-  }
-  /**
-   * Create a new loro document.
-   *
-   * New document will have a random peer id.
-   */
-  constructor() {
-    const ret = wasm$1.lorodoc_new();
-    this.__wbg_ptr = ret >>> 0;
-    LoroDocFinalization.register(this, this.__wbg_ptr, this);
-    return this;
-  }
-  /**
-   * Calculate the differences between two frontiers
-   *
-   * The entries in the returned object are sorted by causal order: the creation of a child container will be
-   * presented before its use.
-   * @param {({ peer: PeerID, counter: number })[]} from
-   * @param {({ peer: PeerID, counter: number })[]} to
-   * @param {boolean | null} [for_json]
-   * @returns {[ContainerID, Diff|JsonDiff][]}
-   */
-  diff(from, to, for_json) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArrayJsValueToWasm0(from, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      const ptr1 = passArrayJsValueToWasm0(to, wasm$1.__wbindgen_malloc);
-      const len1 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_diff(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1, isLikeNone(for_json) ? 16777215 : for_json ? 1 : 0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Duplicate the document with a different PeerID
-   *
-   * The time complexity and space complexity of this operation are both O(n),
-   *
-   * When called in detached mode, it will fork at the current state frontiers.
-   * It will have the same effect as `forkAt(&self.frontiers())`.
-   * @returns {LoroDoc}
-   */
-  fork() {
-    const ret = wasm$1.lorodoc_fork(this.__wbg_ptr);
-    return LoroDoc.__wrap(ret);
-  }
-  /**
-   * Attach the document state to the latest known version.
-   *
-   * > The document becomes detached during a `checkout` operation.
-   * > Being `detached` implies that the `DocState` is not synchronized with the latest version of the `OpLog`.
-   * > In a detached state, the document is not editable, and any `import` operations will be
-   * > recorded in the `OpLog` without being applied to the `DocState`.
-   *
-   * This method has the same effect as invoking `checkoutToLatest`.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * const frontiers = doc.frontiers();
-   * text.insert(0, "Hello World!");
-   * doc.checkout(frontiers);
-   * // you need call `attach()` or `checkoutToLatest()` before changing the doc.
-   * doc.attach();
-   * text.insert(0, "Hi");
-   * ```
-   */
-  attach() {
-    wasm$1.lorodoc_attach(this.__wbg_ptr);
-  }
-  /**
-   * Commit the cumulative auto-committed transaction.
-   *
-   * You can specify the `origin`, `timestamp`, and `message` of the commit.
-   *
-   * - The `origin` is used to mark the event
-   * - The `message` works like a git commit message, which will be recorded and synced to peers
-   * - The `timestamp` is the number of seconds that have elapsed since 00:00:00 UTC on January 1, 1970.
-   *   It defaults to `Date.now() / 1000` when timestamp recording is enabled
-   *
-   * The events will be emitted after a transaction is committed. A transaction is committed when:
-   *
-   * - `doc.commit()` is called.
-   * - `doc.export(mode)` is called.
-   * - `doc.import(data)` is called.
-   * - `doc.checkout(version)` is called.
-   *
-   * NOTE: Timestamps are forced to be in ascending order.
-   * If you commit a new change with a timestamp that is less than the existing one,
-   * the largest existing timestamp will be used instead.
-   *
-   * NOTE: The `origin` will not be persisted, but the `message` will.
-   *
-   * Behavior on empty commits:
-   * - This method is an explicit commit. If the pending transaction is empty, any provided
-   *   options (message/timestamp/origin) are swallowed and will not carry over to the next commit.
-   * - Implicit commits triggered by `export`/`checkout` act as processing barriers. If the
-   *   transaction is empty in those cases, `message`/`timestamp`/`origin` are preserved for the
-   *   next commit.
-   * @param {{ origin?: string, timestamp?: number, message?: string } | null} [options]
-   */
-  commit(options) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_commit(retptr, this.__wbg_ptr, isLikeNone(options) ? 0 : addHeapObject(options));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Detach the document state from the latest known version.
-   *
-   * After detaching, all import operations will be recorded in the `OpLog` without being applied to the `DocState`.
-   * When `detached`, the document is not editable.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * doc.detach();
-   * console.log(doc.isDetached());  // true
-   * ```
-   */
-  detach() {
-    wasm$1.lorodoc_detach(this.__wbg_ptr);
-  }
-  /**
-   * Export the document based on the specified ExportMode.
-   *
-   * @param mode - The export mode to use. Can be one of:
-   *   - `{ mode: "snapshot" }`: Export a full snapshot of the document.
-   *   - `{ mode: "update", from?: VersionVector }`: Export updates from the given version vector.
-   *     If `from` is not provided, it will export the whole history of the document.
-   *   - `{ mode: "updates-in-range", spans: { id: ID, len: number }[] }`: Export updates within the specified ID spans.
-   *   - `{ mode: "shallow-snapshot", frontiers: Frontiers }`: Export a garbage-collected snapshot up to the given frontiers.
-   *
-   * @returns A byte array containing the exported data.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroText } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * doc.setPeerId("1");
-   * doc.getText("text").update("Hello World");
-   *
-   * // Export a full snapshot
-   * const snapshotBytes = doc.export({ mode: "snapshot" });
-   *
-   * // Export updates from a specific version
-   * const vv = doc.oplogVersion();
-   * doc.getText("text").update("Hello Loro");
-   * const updateBytes = doc.export({ mode: "update", from: vv });
-   *
-   * // Export a shallow snapshot that only includes the history since the frontiers
-   * const shallowBytes = doc.export({ mode: "shallow-snapshot", frontiers: doc.oplogFrontiers() });
-   *
-   * // Export updates within specific ID spans
-   * const spanBytes = doc.export({
-   *   mode: "updates-in-range",
-   *   spans: [{ id: { peer: "1", counter: 0 }, len: 10 }]
-   * });
-   * ```
-   * @param {ExportMode} mode
-   * @returns {Uint8Array}
-   */
-  export(mode) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_export(retptr, this.__wbg_ptr, addHeapObject(mode));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-      if (r3) {
-        throw takeObject(r2);
-      }
-      var v1 = getArrayU8FromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 1, 1);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Import snapshot or updates into current doc.
-   *
-   * Note:
-   * - Updates within the current version will be ignored
-   * - Updates with missing dependencies will be pending until the dependencies are received
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * // get all updates of the doc
-   * const updates = doc.export({ mode: "update" });
-   * const snapshot = doc.export({ mode: "snapshot" });
-   * const doc2 = new LoroDoc();
-   * // import snapshot
-   * doc2.import(snapshot);
-   * // or import updates
-   * doc2.import(updates);
-   * ```
-   * @param {Uint8Array} update_or_snapshot
-   * @returns {ImportStatus}
-   */
-  import(update_or_snapshot) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArray8ToWasm0(update_or_snapshot, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_import(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Creates a new LoroDoc at a specified version (Frontiers)
-   *
-   * The created doc will only contain the history before the specified frontiers.
-   * @param {({ peer: PeerID, counter: number })[]} frontiers
-   * @returns {LoroDoc}
-   */
-  forkAt(frontiers) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArrayJsValueToWasm0(frontiers, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_forkAt(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroDoc.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get a LoroMap by container id
-   *
-   * The object returned is a new js object each time because it need to cross
-   * the WASM boundary.
-   *
-   * If the container does not exist, an error will be thrown.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * ```
-   * @param {ContainerID | string} cid
-   * @returns {LoroMap}
-   */
-  getMap(cid) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_getMap(retptr, this.__wbg_ptr, addBorrowedObject(cid));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroMap.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      heap[stack_pointer++] = void 0;
-    }
-  }
-  /**
-   * Get the number of ops in the oplog.
-   * @returns {number}
-   */
-  opCount() {
-    const ret = wasm$1.lorodoc_opCount(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * Peer ID of the current writer.
-   * @returns {bigint}
-   */
-  get peerId() {
-    const ret = wasm$1.lorodoc_peerId(this.__wbg_ptr);
-    return BigInt.asUintN(64, ret);
-  }
-  /**
-   * Get the json format of the entire document state.
-   *
-   * Unlike `getShallowValue()` which returns container IDs as strings,
-   * `toJSON()` recursively resolves all containers to their actual values.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroText, LoroMap } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, "Hello");
-   * const text = list.insertContainer(0, new LoroText());
-   * text.insert(0, "Hello");
-   * const map = list.insertContainer(1, new LoroMap());
-   * map.set("foo", "bar");
-   * console.log(doc.toJSON());
-   * // {"list": ["Hello", {"foo": "bar"}]}
-   * ```
-   * @returns {any}
-   */
-  toJSON() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_toJSON(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the version vector of the current document state.
-   *
-   * If you checkout to a specific version, the version vector will change.
-   * @returns {VersionVector}
-   */
-  version() {
-    const ret = wasm$1.lorodoc_version(this.__wbg_ptr);
-    return VersionVector.__wrap(ret);
-  }
-  /**
-   * Checkout the `DocState` to a specific version.
-   *
-   * > The document becomes detached during a `checkout` operation.
-   * > Being `detached` implies that the `DocState` is not synchronized with the latest version of the `OpLog`.
-   * > In a detached state, the document is not editable, and any `import` operations will be
-   * > recorded in the `OpLog` without being applied to the `DocState`.
-   *
-   * You should call `attach` to attach the `DocState` to the latest version of `OpLog`.
-   *
-   * @param frontiers - the specific frontiers
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * const frontiers = doc.frontiers();
-   * text.insert(0, "Hello World!");
-   * doc.checkout(frontiers);
-   * console.log(doc.toJSON()); // {"text": ""}
-   * ```
-   * @param {({ peer: PeerID, counter: number })[]} frontiers
-   */
-  checkout(frontiers) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArrayJsValueToWasm0(frontiers, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_checkout(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get a LoroList by container id
-   *
-   * The object returned is a new js object each time because it need to cross
-   * the WASM boundary.
-   *
-   * If the container does not exist, an error will be thrown.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * ```
-   * @param {ContainerID | string} cid
-   * @returns {LoroList}
-   */
-  getList(cid) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_getList(retptr, this.__wbg_ptr, addBorrowedObject(cid));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroList.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      heap[stack_pointer++] = void 0;
-    }
-  }
-  /**
-   * Get a LoroText by container id.
-   *
-   * The object returned is a new js object each time because it need to cross
-   * the WASM boundary.
-   *
-   * If the container does not exist, an error will be thrown.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * ```
-   * @param {ContainerID | string} cid
-   * @returns {LoroText}
-   */
-  getText(cid) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_getText(retptr, this.__wbg_ptr, addBorrowedObject(cid));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroText.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      heap[stack_pointer++] = void 0;
-    }
-  }
-  /**
-   * Get a LoroTree by container id
-   *
-   * The object returned is a new js object each time because it need to cross
-   * the WASM boundary.
-   *
-   * If the container does not exist, an error will be thrown.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const tree = doc.getTree("tree");
-   * ```
-   * @param {ContainerID | string} cid
-   * @returns {LoroTree}
-   */
-  getTree(cid) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_getTree(retptr, this.__wbg_ptr, addBorrowedObject(cid));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroTree.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      heap[stack_pointer++] = void 0;
-    }
-  }
-  /**
-   * Get the [frontiers](https://loro.dev/docs/advanced/version_deep_dive) of the current document state.
-   *
-   * If you checkout to a specific version, this value will change.
-   * @returns {{ peer: PeerID, counter: number }[]}
-   */
-  frontiers() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorodoc_frontiers(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Evaluate JSONPath against a LoroDoc
-   * @param {string} jsonpath
-   * @returns {Array<any>}
-   */
-  JSONPath(jsonpath) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(jsonpath, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_JSONPath(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Revert the document to the given frontiers.
-   *
-   * The doc will not become detached when using this method. Instead, it will generate a series
-   * of operations to revert the document to the given version.
-   *
-   * @example
-   * ```ts
-   * const doc = new LoroDoc();
-   * doc.setPeerId("1");
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * doc.commit();
-   * doc.revertTo([{ peer: "1", counter: 1 }]);
-   * expect(doc.getText("text").toString()).toBe("He");
-   * ```
-   * @param {({ peer: PeerID, counter: number })[]} frontiers
-   */
-  revertTo(frontiers) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArrayJsValueToWasm0(frontiers, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorodoc_revertTo(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Subscribe to the changes of the loro document. The function will be called when the
-   * transaction is committed and after importing updates/snapshot from remote.
-   *
-   * Returns a subscription callback, which can be used to unsubscribe.
-   *
-   * The events will be emitted after a transaction is committed. A transaction is committed when:
-   *
-   * - `doc.commit()` is called.
-   * - `doc.export(mode)` is called.
-   * - `doc.import(data)` is called.
-   * - `doc.checkout(version)` is called.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * const sub = doc.subscribe((event)=>{
-   *     console.log(event);
-   * });
-   * text.insert(0, "Hello");
-   * // the events will be emitted when `commit()` is called.
-   * doc.commit();
-   * // unsubscribe
-   * sub();
-   * ```
-   * @param {Function} f
-   * @returns {any}
-   */
-  subscribe(f) {
-    const ret = wasm$1.lorodoc_subscribe(this.__wbg_ptr, addHeapObject(f));
-    return takeObject(ret);
-  }
-}
-const LoroListFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_lorolist_free(ptr >>> 0, 1));
-class LoroList {
-  static __wrap(ptr) {
-    ptr = ptr >>> 0;
-    const obj = Object.create(LoroList.prototype);
-    obj.__wbg_ptr = ptr;
-    LoroListFinalization.register(obj, obj.__wbg_ptr, obj);
-    return obj;
-  }
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    LoroListFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_lorolist_free(ptr, 0);
-  }
-  /**
-   * Whether the container is attached to a document.
-   *
-   * If it's detached, the operations on the container will not be persisted.
-   * @returns {boolean}
-   */
-  isAttached() {
-    const ret = wasm$1.lorolist_isAttached(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Get the attached container associated with this.
-   *
-   * Returns an attached `Container` that equals to this or created by this, otherwise `undefined`.
-   * @returns {LoroList | undefined}
-   */
-  getAttached() {
-    const ret = wasm$1.lorolist_getAttached(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * @param {Container} child
-   * @returns {Container}
-   */
-  pushContainer(child) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorolist_pushContainer(retptr, this.__wbg_ptr, addHeapObject(child));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Insert a container at the index.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroText } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * const text = list.insertContainer(1, new LoroText());
-   * text.insert(0, "Hello");
-   * console.log(list.toJSON());  // [100, "Hello"];
-   * ```
-   * @param {number} index
-   * @param {Container} child
-   * @returns {Container}
-   */
-  insertContainer(index2, child) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorolist_insertContainer(retptr, this.__wbg_ptr, index2, addHeapObject(child));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the shallow value of the list.
-   *
-   * Unlike `toJSON()` which recursively resolves all containers to their values,
-   * `getShallowValue()` returns container IDs as strings for any nested containers.
-   *
-   * ```js
-   * const doc = new LoroDoc();
-   * doc.setPeerId("1");
-   * const list = doc.getList("list");
-   * list.insert(0, 1);
-   * list.insert(1, "two");
-   * const subList = list.insertContainer(2, new LoroList());
-   * subList.insert(0, "sub");
-   * list.getShallowValue(); // [1, "two", "cid:2@1:List"]
-   * list.toJSON(); // [1, "two", ["sub"]]
-   * ```
-   * @returns {Value[]}
-   */
-  getShallowValue() {
-    const ret = wasm$1.lorolist_getShallowValue(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the id of this container.
-   * @returns {ContainerID}
-   */
-  get id() {
-    const ret = wasm$1.lorolist_id(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the value at the index. If the value is a container, the corresponding handler will be returned.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * console.log(list.get(0));  // 100
-   * console.log(list.get(1));  // undefined
-   * ```
-   * @param {number} index
-   * @returns {Value | Container | undefined}
-   */
-  get(index2) {
-    const ret = wasm$1.lorolist_get(this.__wbg_ptr, index2);
-    return takeObject(ret);
-  }
-  /**
-   * Create a new detached LoroList (not attached to any LoroDoc).
-   *
-   * The edits on a detached container will not be persisted.
-   * To attach the container to the document, please insert it into an attached container.
-   */
-  constructor() {
-    const ret = wasm$1.lorolist_new();
-    this.__wbg_ptr = ret >>> 0;
-    LoroListFinalization.register(this, this.__wbg_ptr, this);
-    return this;
-  }
-  /**
-   * Pop a value from the end of the list.
-   * @returns {Value | undefined}
-   */
-  pop() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorolist_pop(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * "List"
-   * @returns {'List'}
-   */
-  kind() {
-    const ret = wasm$1.lorolist_kind(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Push a value to the end of the list.
-   * @param {Value} value
-   */
-  push(value) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorolist_push(retptr, this.__wbg_ptr, addHeapObject(value));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Delete all elements in the list.
-   */
-  clear() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorolist_clear(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Delete elements from index to index + len.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * list.delete(0, 1);
-   * console.log(list.value);  // []
-   * ```
-   * @param {number} index
-   * @param {number} len
-   */
-  delete(index2, len) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorolist_delete(retptr, this.__wbg_ptr, index2, len);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Insert a value at index.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * list.insert(1, "foo");
-   * list.insert(2, true);
-   * console.log(list.value);  // [100, "foo", true];
-   * ```
-   * @param {number} index
-   * @param {Value} value
-   */
-  insert(index2, value) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorolist_insert(retptr, this.__wbg_ptr, index2, addHeapObject(value));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the length of list.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * list.insert(1, "foo");
-   * list.insert(2, true);
-   * console.log(list.length);  // 3
-   * ```
-   * @returns {number}
-   */
-  get length() {
-    const ret = wasm$1.lorolist_length(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * Get the parent container.
-   *
-   * - The parent container of the root tree is `undefined`.
-   * - The object returned is a new js object each time because it need to cross
-   *   the WASM boundary.
-   * @returns {Container | undefined}
-   */
-  parent() {
-    const ret = wasm$1.lorolist_parent(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * @param {number} pos
-   * @returns {{ peer: PeerID, counter: number } | undefined}
-   */
-  getIdAt(pos) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorolist_getIdAt(retptr, this.__wbg_ptr, pos);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get elements of the list. If the type of a element is a container, it will be
-   * resolved recursively.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroText } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * const text = list.insertContainer(1, new LoroText());
-   * text.insert(0, "Hello");
-   * console.log(list.toJSON());  // [100, "Hello"];
-   * ```
-   * @returns {any}
-   */
-  toJSON() {
-    const ret = wasm$1.lorolist_toJSON(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get elements of the list. If the value is a child container, the corresponding
-   * `Container` will be returned.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroText } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * list.insert(1, "foo");
-   * list.insert(2, true);
-   * list.insertContainer(3, new LoroText());
-   * console.log(list.value);  // [100, "foo", true, LoroText];
-   * ```
-   * @returns {(Value | Container)[]}
-   */
-  toArray() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorolist_toArray(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayJsValueFromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 4, 4);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the cursor at the position.
-   *
-   * - The first argument is the position .
-   * - The second argument is the side: `-1` for left, `0` for middle, `1` for right.
-   * @param {number} pos
-   * @param {Side} side
-   * @returns {Cursor | undefined}
-   */
-  getCursor(pos, side) {
-    const ret = wasm$1.lorolist_getCursor(this.__wbg_ptr, pos, addHeapObject(side));
-    return ret === 0 ? void 0 : Cursor.__wrap(ret);
-  }
-  /**
-   * Check if the container is deleted
-   * @returns {boolean}
-   */
-  isDeleted() {
-    const ret = wasm$1.lorolist_isDeleted(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Subscribe to the changes of the list.
-   *
-   * Returns a subscription callback, which can be used to unsubscribe.
-   *
-   * The events will be emitted after a transaction is committed. A transaction is committed when:
-   *
-   * - `doc.commit()` is called.
-   * - `doc.export(mode)` is called.
-   * - `doc.import(data)` is called.
-   * - `doc.checkout(version)` is called.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.subscribe((event)=>{
-   *     console.log(event);
-   * });
-   * list.insert(0, 100);
-   * doc.commit();
-   * ```
-   * @param {Function} f
-   * @returns {any}
-   */
-  subscribe(f) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorolist_subscribe(retptr, this.__wbg_ptr, addHeapObject(f));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-}
-const LoroMapFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_loromap_free(ptr >>> 0, 1));
-class LoroMap {
-  static __wrap(ptr) {
-    ptr = ptr >>> 0;
-    const obj = Object.create(LoroMap.prototype);
-    obj.__wbg_ptr = ptr;
-    LoroMapFinalization.register(obj, obj.__wbg_ptr, obj);
-    return obj;
-  }
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    LoroMapFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_loromap_free(ptr, 0);
-  }
-  /**
-   * Whether the container is attached to a document.
-   *
-   * If it's detached, the operations on the container will not be persisted.
-   * @returns {boolean}
-   */
-  isAttached() {
-    const ret = wasm$1.loromap_isAttached(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Get the attached container associated with this.
-   *
-   * Returns an attached `Container` that equals to this or created by this, otherwise `undefined`.
-   * @returns {LoroMap | undefined}
-   */
-  getAttached() {
-    const ret = wasm$1.loromap_getAttached(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the peer id of the last editor on the given entry
-   * @param {string} key
-   * @returns {PeerID | undefined}
-   */
-  getLastEditor(key) {
-    const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm$1.loromap_getLastEditor(this.__wbg_ptr, ptr0, len0);
-    return takeObject(ret);
-  }
-  /**
-   * Set the key with a regular child container.
-   *
-   * The inserted child receives a regular op-created container id. Use this
-   * for replacement semantics or when each creation should produce a distinct
-   * child. Use `ensureMergeable*` when peers may lazily initialize the same
-   * logical child under a map key.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroText, LoroList } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * map.set("foo", "bar");
-   * const text = map.setContainer("text", new LoroText());
-   * const list = map.setContainer("list", new LoroList());
-   * ```
-   * @param {string} key
-   * @param {Container} child
-   * @returns {Container}
-   */
-  setContainer(key, child) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.loromap_setContainer(retptr, this.__wbg_ptr, ptr0, len0, addHeapObject(child));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the shallow value of the map.
-   *
-   * Unlike `toJSON()` which recursively resolves all containers to their values,
-   * `getShallowValue()` returns container IDs as strings for any nested containers.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroText } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * doc.setPeerId("1");
-   * const map = doc.getMap("map");
-   * map.set("key", "value");
-   * const subText = map.setContainer("text", new LoroText());
-   * subText.insert(0, "Hello");
-   *
-   * // Get shallow value - nested containers are represented by their IDs
-   * console.log(map.getShallowValue());
-   * // Output: { key: "value", text: "cid:1@1:Text" }
-   *
-   * // Get full value with nested containers resolved by `toJSON()`
-   * console.log(map.toJSON());
-   * // Output: { key: "value", text: "Hello" }
-   * ```
-   * @returns {Record<string, Value>}
-   */
-  getShallowValue() {
-    const ret = wasm$1.loromap_getShallowValue(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Ensure a mergeable Map exists under the given key and return it.
-   *
-   * If the map is detached, or if the key already holds a non-mergeable
-   * value, this throws and leaves the value unchanged.
-   *
-   * Prefer to avoid very deep mergeable-map chains: mergeable cids encode
-   * their flattened logical path, so cid size still grows with depth and
-   * rides through every op/snapshot reference to it.
-   * @param {string} key
-   * @returns {LoroMap}
-   */
-  ensureMergeableMap(key) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.loromap_ensureMergeableMap(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroMap.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Ensure a mergeable List exists under the given key and return it.
-   *
-   * If the map is detached, or if the key already holds a non-mergeable
-   * value, this throws and leaves the value unchanged.
-   * @param {string} key
-   * @returns {LoroList}
-   */
-  ensureMergeableList(key) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.loromap_ensureMergeableList(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroList.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Ensure a mergeable Text exists under the given key and return it.
-   *
-   * If the map is detached, or if the key already holds a non-mergeable
-   * value, this throws and leaves the value unchanged.
-   * @param {string} key
-   * @returns {LoroText}
-   */
-  ensureMergeableText(key) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.loromap_ensureMergeableText(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroText.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Ensure a mergeable Tree exists under the given key and return it.
-   *
-   * If the map is detached, or if the key already holds a non-mergeable
-   * value, this throws and leaves the value unchanged.
-   * @param {string} key
-   * @returns {LoroTree}
-   */
-  ensureMergeableTree(key) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.loromap_ensureMergeableTree(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroTree.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get or create a regular child container at the given key.
-   *
-   * @deprecated Use `ensureMergeable*` for lazy map-key child creation. This
-   * method creates regular op-id children, so concurrent first creation at
-   * the same key can fork child state and leave one branch hidden by map
-   * conflict resolution. Use `setContainer` for regular replacement/attach
-   * semantics.
-   *
-   * If the key is empty or `null`, this creates a regular child container.
-   * If the key already holds a child of the same type, it returns that child.
-   * If the key holds a scalar or a child of another type, it throws.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroText } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * const text = map.getOrCreateContainer("text", new LoroText());
-   * text.insert(0, "legacy regular child");
-   * ```
-   * @param {string} key
-   * @param {Container} child
-   * @returns {Container}
-   */
-  getOrCreateContainer(key, child) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.loromap_getOrCreateContainer(retptr, this.__wbg_ptr, ptr0, len0, addHeapObject(child));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Ensure a mergeable Counter exists under the given key and return it.
-   *
-   * If the map is detached, or if the key already holds a non-mergeable
-   * value, this throws and leaves the value unchanged.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const counter = doc.getMap("state").ensureMergeableCounter("revision");
-   * counter.increment(1);
-   * ```
-   * @param {string} key
-   * @returns {LoroCounter}
-   */
-  ensureMergeableCounter(key) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.loromap_ensureMergeableCounter(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroCounter.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Ensure a mergeable MovableList exists under the given key and return it.
-   *
-   * If the map is detached, or if the key already holds a non-mergeable
-   * value, this throws and leaves the value unchanged.
-   * @param {string} key
-   * @returns {LoroMovableList}
-   */
-  ensureMergeableMovableList(key) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.loromap_ensureMergeableMovableList(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroMovableList.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * The container id of this handler.
-   * @returns {ContainerID}
-   */
-  get id() {
-    const ret = wasm$1.loromap_id(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the value of the key. If the value is a child container, the corresponding
-   * `Container` will be returned.
-   *
-   * The object/value returned is a new js object/value each time because it need to cross
-   * the WASM boundary.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * map.set("foo", "bar");
-   * const bar = map.get("foo");
-   * ```
-   * @param {string} key
-   * @returns {Value | Container | undefined}
-   */
-  get(key) {
-    const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ret = wasm$1.loromap_get(this.__wbg_ptr, ptr0, len0);
-    return takeObject(ret);
-  }
-  /**
-   * Create a new detached LoroMap (not attached to any LoroDoc).
-   *
-   * The edits on a detached container will not be persisted.
-   * To attach the container to the document, please insert it into an attached container.
-   */
-  constructor() {
-    const ret = wasm$1.loromap_new();
-    this.__wbg_ptr = ret >>> 0;
-    LoroMapFinalization.register(this, this.__wbg_ptr, this);
-    return this;
-  }
-  /**
-   * Get the keys of the map.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * map.set("foo", "bar");
-   * map.set("baz", "bar");
-   * const keys = map.keys(); // ["foo", "baz"]
-   * ```
-   * @returns {any[]}
-   */
-  keys() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromap_keys(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayJsValueFromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 4, 4);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * "Map"
-   * @returns {'Map'}
-   */
-  kind() {
-    const ret = wasm$1.loromap_kind(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the size of the map.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * map.set("foo", "bar");
-   * console.log(map.size);   // 1
-   * ```
-   * @returns {number}
-   */
-  get size() {
-    const ret = wasm$1.loromap_size(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * Delete all key-value pairs in the map.
-   */
-  clear() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromap_clear(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Remove the key from the map.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * map.set("foo", "bar");
-   * map.delete("foo");
-   * ```
-   * @param {string} key
-   */
-  delete(key) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.loromap_delete(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Set the key with the value.
-   *
-   * If the value of the key is exist, the old value will be updated.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * map.set("foo", "bar");
-   * map.set("foo", "baz");
-   * ```
-   * @param {string} key
-   * @param {Value} value
-   */
-  set(key, value) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.loromap_set(retptr, this.__wbg_ptr, ptr0, len0, addHeapObject(value));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the parent container.
-   *
-   * - The parent container of the root tree is `undefined`.
-   * - The object returned is a new js object each time because it need to cross
-   *   the WASM boundary.
-   * @returns {Container | undefined}
-   */
-  parent() {
-    const ret = wasm$1.loromap_parent(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the values of the map. If the value is a child container, the corresponding
-   * `Container` will be returned.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * map.set("foo", "bar");
-   * map.set("baz", "bar");
-   * const values = map.values(); // ["bar", "bar"]
-   * ```
-   * @returns {any[]}
-   */
-  values() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromap_values(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayJsValueFromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 4, 4);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the entries of the map. If the value is a child container, the corresponding
-   * `Container` will be returned.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * map.set("foo", "bar");
-   * map.set("baz", "bar");
-   * const entries = map.entries(); // [["foo", "bar"], ["baz", "bar"]]
-   * ```
-   * @returns {([string, Value | Container])[]}
-   */
-  entries() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromap_entries(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayJsValueFromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 4, 4);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the keys and the values. If the type of value is a child container,
-   * it will be resolved recursively.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroText } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * map.set("foo", "bar");
-   * const text = map.setContainer("text", new LoroText());
-   * text.insert(0, "Hello");
-   * console.log(map.toJSON());  // {"foo": "bar", "text": "Hello"}
-   * ```
-   * @returns {any}
-   */
-  toJSON() {
-    const ret = wasm$1.loromap_toJSON(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Check if the container is deleted
-   * @returns {boolean}
-   */
-  isDeleted() {
-    const ret = wasm$1.loromap_isDeleted(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Subscribe to the changes of the map.
-   *
-   * Returns a subscription callback, which can be used to unsubscribe.
-   *
-   * The events will be emitted after a transaction is committed. A transaction is committed when:
-   *
-   * - `doc.commit()` is called.
-   * - `doc.export(mode)` is called.
-   * - `doc.import(data)` is called.
-   * - `doc.checkout(version)` is called.
-   *
-   * @param {Listener} f - Event listener
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const map = doc.getMap("map");
-   * map.subscribe((event)=>{
-   *     console.log(event);
-   * });
-   * map.set("foo", "bar");
-   * doc.commit();
-   * ```
-   * @param {Function} f
-   * @returns {any}
-   */
-  subscribe(f) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromap_subscribe(retptr, this.__wbg_ptr, addHeapObject(f));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-}
-const LoroMovableListFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_loromovablelist_free(ptr >>> 0, 1));
-class LoroMovableList {
-  static __wrap(ptr) {
-    ptr = ptr >>> 0;
-    const obj = Object.create(LoroMovableList.prototype);
-    obj.__wbg_ptr = ptr;
-    LoroMovableListFinalization.register(obj, obj.__wbg_ptr, obj);
-    return obj;
-  }
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    LoroMovableListFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_loromovablelist_free(ptr, 0);
-  }
-  /**
-   * Whether the container is attached to a document.
-   *
-   * If it's detached, the operations on the container will not be persisted.
-   * @returns {boolean}
-   */
-  isAttached() {
-    const ret = wasm$1.loromovablelist_isAttached(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Get the creator of the list item at the given position.
-   * @param {number} pos
-   * @returns {PeerID | undefined}
-   */
-  getCreatorAt(pos) {
-    const ret = wasm$1.loromovablelist_getCreatorAt(this.__wbg_ptr, pos);
-    return takeObject(ret);
-  }
-  /**
-   * Get the attached container associated with this.
-   *
-   * Returns an attached `Container` that equals to this or created by this, otherwise `undefined`.
-   * @returns {LoroList | undefined}
-   */
-  getAttached() {
-    const ret = wasm$1.loromovablelist_getAttached(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Set the container at the given position.
-   * @param {number} pos
-   * @param {Container} child
-   * @returns {Container}
-   */
-  setContainer(pos, child) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromovablelist_setContainer(retptr, this.__wbg_ptr, pos, addHeapObject(child));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the last mover of the list item at the given position.
-   * @param {number} pos
-   * @returns {PeerID | undefined}
-   */
-  getLastMoverAt(pos) {
-    const ret = wasm$1.loromovablelist_getLastMoverAt(this.__wbg_ptr, pos);
-    return takeObject(ret);
-  }
-  /**
-   * Push a container to the end of the list.
-   * @param {Container} child
-   * @returns {Container}
-   */
-  pushContainer(child) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromovablelist_pushContainer(retptr, this.__wbg_ptr, addHeapObject(child));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the last editor of the list item at the given position.
-   * @param {number} pos
-   * @returns {PeerID | undefined}
-   */
-  getLastEditorAt(pos) {
-    const ret = wasm$1.loromovablelist_getLastEditorAt(this.__wbg_ptr, pos);
-    return takeObject(ret);
-  }
-  /**
-   * Insert a container at the index.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroText } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * const text = list.insertContainer(1, new LoroText());
-   * text.insert(0, "Hello");
-   * console.log(list.toJSON());  // [100, "Hello"];
-   * ```
-   * @param {number} index
-   * @param {Container} child
-   * @returns {Container}
-   */
-  insertContainer(index2, child) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromovablelist_insertContainer(retptr, this.__wbg_ptr, index2, addHeapObject(child));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the shallow value of the movable list.
-   *
-   * Unlike `toJSON()` which recursively resolves all containers to their values,
-   * `getShallowValue()` returns container IDs as strings for any nested containers.
-   *
-   * ```js
-   * const doc = new LoroDoc();
-   * doc.setPeerId("1");
-   * const list = doc.getMovableList("list");
-   * list.insert(0, 1);
-   * list.insert(1, "two");
-   * const subList = list.insertContainer(2, new LoroList());
-   * subList.insert(0, "sub");
-   * list.getShallowValue(); // [1, "two", "cid:2@1:List"]
-   * list.toJSON(); // [1, "two", ["sub"]]
-   * ```
-   * @returns {Value[]}
-   */
-  getShallowValue() {
-    const ret = wasm$1.loromovablelist_getShallowValue(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the id of this container.
-   * @returns {ContainerID}
-   */
-  get id() {
-    const ret = wasm$1.loromovablelist_id(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the value at the index. If the value is a container, the corresponding handler will be returned.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * console.log(list.get(0));  // 100
-   * console.log(list.get(1));  // undefined
-   * ```
-   * @param {number} index
-   * @returns {Value | Container | undefined}
-   */
-  get(index2) {
-    const ret = wasm$1.loromovablelist_get(this.__wbg_ptr, index2);
-    return takeObject(ret);
-  }
-  /**
-   * Move the element from `from` to `to`.
-   *
-   * The new position of the element will be `to`.
-   * Move the element from `from` to `to`.
-   *
-   * The new position of the element will be `to`. This method is optimized to prevent redundant
-   * operations that might occur with a naive remove and insert approach. Specifically, it avoids
-   * creating surplus values in the list, unlike a delete followed by an insert, which can lead to
-   * additional values in cases of concurrent edits. This ensures more efficient and accurate
-   * operations in a MovableList.
-   * @param {number} from
-   * @param {number} to
-   */
-  move(from, to) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromovablelist_move(retptr, this.__wbg_ptr, from, to);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Create a new detached LoroMovableList (not attached to any LoroDoc).
-   *
-   * The edits on a detached container will not be persisted.
-   * To attach the container to the document, please insert it into an attached container.
-   */
-  constructor() {
-    const ret = wasm$1.loromovablelist_new();
-    this.__wbg_ptr = ret >>> 0;
-    LoroMovableListFinalization.register(this, this.__wbg_ptr, this);
-    return this;
-  }
-  /**
-   * Pop a value from the end of the list.
-   * @returns {Value | undefined}
-   */
-  pop() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromovablelist_pop(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Set the value at the given position.
-   *
-   * It's different from `delete` + `insert` that it will replace the value at the position.
-   *
-   * For example, if you have a list `[1, 2, 3]`, and you call `set(1, 100)`, the list will be `[1, 100, 3]`.
-   * If concurrently someone call `set(1, 200)`, the list will be `[1, 200, 3]` or `[1, 100, 3]`.
-   *
-   * But if you use `delete` + `insert` to simulate the set operation, they may create redundant operations
-   * and the final result will be `[1, 100, 200, 3]` or `[1, 200, 100, 3]`.
-   * @param {number} pos
-   * @param {Value} value
-   */
-  set(pos, value) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromovablelist_set(retptr, this.__wbg_ptr, pos, addHeapObject(value));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * "MovableList"
-   * @returns {'MovableList'}
-   */
-  kind() {
-    const ret = wasm$1.loromovablelist_kind(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Push a value to the end of the list.
-   * @param {Value} value
-   */
-  push(value) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromovablelist_push(retptr, this.__wbg_ptr, addHeapObject(value));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Delete all elements in the list.
-   */
-  clear() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromovablelist_clear(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Delete elements from index to index + len.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * list.delete(0, 1);
-   * console.log(list.value);  // []
-   * ```
-   * @param {number} index
-   * @param {number} len
-   */
-  delete(index2, len) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromovablelist_delete(retptr, this.__wbg_ptr, index2, len);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Insert a value at index.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * list.insert(1, "foo");
-   * list.insert(2, true);
-   * console.log(list.value);  // [100, "foo", true];
-   * ```
-   * @param {number} index
-   * @param {Value} value
-   */
-  insert(index2, value) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromovablelist_insert(retptr, this.__wbg_ptr, index2, addHeapObject(value));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the length of list.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * list.insert(1, "foo");
-   * list.insert(2, true);
-   * console.log(list.length);  // 3
-   * ```
-   * @returns {number}
-   */
-  get length() {
-    const ret = wasm$1.loromovablelist_length(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * Get the parent container.
-   *
-   * - The parent container of the root tree is `undefined`.
-   * - The object returned is a new js object each time because it need to cross
-   *   the WASM boundary.
-   * @returns {Container | undefined}
-   */
-  parent() {
-    const ret = wasm$1.loromovablelist_parent(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get elements of the list. If the type of a element is a container, it will be
-   * resolved recursively.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroText } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * const text = list.insertContainer(1, new LoroText());
-   * text.insert(0, "Hello");
-   * console.log(list.toJSON());  // [100, "Hello"];
-   * ```
-   * @returns {any}
-   */
-  toJSON() {
-    const ret = wasm$1.loromovablelist_toJSON(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get elements of the list. If the value is a child container, the corresponding
-   * `Container` will be returned.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc, LoroText } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.insert(0, 100);
-   * list.insert(1, "foo");
-   * list.insert(2, true);
-   * list.insertContainer(3, new LoroText());
-   * console.log(list.value);  // [100, "foo", true, LoroText];
-   * ```
-   * @returns {(Value | Container)[]}
-   */
-  toArray() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromovablelist_toArray(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayJsValueFromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 4, 4);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the cursor of the container.
-   * @param {number} pos
-   * @param {Side} side
-   * @returns {Cursor | undefined}
-   */
-  getCursor(pos, side) {
-    const ret = wasm$1.loromovablelist_getCursor(this.__wbg_ptr, pos, addHeapObject(side));
-    return ret === 0 ? void 0 : Cursor.__wrap(ret);
-  }
-  /**
-   * Check if the container is deleted
-   * @returns {boolean}
-   */
-  isDeleted() {
-    const ret = wasm$1.loromovablelist_isDeleted(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Subscribe to the changes of the list.
-   *
-   * Returns a subscription callback, which can be used to unsubscribe.
-   *
-   * The events will be emitted after a transaction is committed. A transaction is committed when:
-   *
-   * - `doc.commit()` is called.
-   * - `doc.export(mode)` is called.
-   * - `doc.import(data)` is called.
-   * - `doc.checkout(version)` is called.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const list = doc.getList("list");
-   * list.subscribe((event)=>{
-   *     console.log(event);
-   * });
-   * list.insert(0, 100);
-   * doc.commit();
-   * ```
-   * @param {Function} f
-   * @returns {any}
-   */
-  subscribe(f) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.loromovablelist_subscribe(retptr, this.__wbg_ptr, addHeapObject(f));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-}
-const LoroTextFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_lorotext_free(ptr >>> 0, 1));
-class LoroText {
-  static __wrap(ptr) {
-    ptr = ptr >>> 0;
-    const obj = Object.create(LoroText.prototype);
-    obj.__wbg_ptr = ptr;
-    LoroTextFinalization.register(obj, obj.__wbg_ptr, obj);
-    return obj;
-  }
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    LoroTextFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_lorotext_free(ptr, 0);
-  }
-  /**
-   * Change the state of this text by delta.
-   *
-   * If a delta item is `insert`, it should include all the attributes of the inserted text.
-   * Loro's rich text CRDT may make the inserted text inherit some styles when you use
-   * `insert` method directly. However, when you use `applyDelta` if some attributes are
-   * inherited from CRDT but not included in the delta, they will be removed.
-   *
-   * Another special property of `applyDelta` is if you format an attribute for ranges out of
-   * the text length, Loro will insert new lines to fill the gap first. It's useful when you
-   * build the binding between Loro and rich text editors like Quill, which might assume there
-   * is always a newline at the end of the text implicitly.
-   *
-   * @example
-   * ```ts
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * doc.configTextStyle({bold: {expand: "after"}});
-   * text.insert(0, "Hello World!");
-   * text.mark({ start: 0, end: 5 }, "bold", true);
-   * const delta = text.toDelta();
-   * const text2 = doc.getText("text2");
-   * text2.applyDelta(delta);
-   * expect(text2.toDelta()).toStrictEqual(delta);
-   * ```
-   * @param {Delta<string>[]} delta
-   */
-  applyDelta(delta) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotext_applyDelta(retptr, this.__wbg_ptr, addHeapObject(delta));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Convert a position between coordinate systems.
-   *
-   * Supported values: `"unicode"`, `"utf16"`, `"utf8"`.
-   *
-   * Returns `undefined` when out of bounds or unsupported.
-   * @param {number} index
-   * @param {string} from
-   * @param {string} to
-   * @returns {any}
-   */
-  convertPos(index2, from, to) {
-    const ptr0 = passStringToWasm0(from, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passStringToWasm0(to, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-    const len1 = WASM_VECTOR_LEN;
-    const ret = wasm$1.lorotext_convertPos(this.__wbg_ptr, index2, ptr0, len0, ptr1, len1);
-    return takeObject(ret);
-  }
-  /**
-   * Delete elements from index to utf-8 index + len
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insertUtf8(0, "Hello");
-   * text.deleteUtf8(1, 3);
-   * const s = text.toString();
-   * console.log(s); // "Ho"
-   * ```
-   * @param {number} index
-   * @param {number} len
-   */
-  deleteUtf8(index2, len) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotext_deleteUtf8(retptr, this.__wbg_ptr, index2, len);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the editor of the text at the given position.
-   * @param {number} pos
-   * @returns {PeerID | undefined}
-   */
-  getEditorOf(pos) {
-    const ret = wasm$1.lorotext_getEditorOf(this.__wbg_ptr, pos);
-    return takeObject(ret);
-  }
-  /**
-   * Insert some string at utf-8 index.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insertUtf8(0, "Hello");
-   * ```
-   * @param {number} index
-   * @param {string} content
-   */
-  insertUtf8(index2, content2) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(content2, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorotext_insertUtf8(retptr, this.__wbg_ptr, index2, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Whether the container is attached to a LoroDoc.
-   *
-   * If it's detached, the operations on the container will not be persisted.
-   * @returns {boolean}
-   */
-  isAttached() {
-    const ret = wasm$1.lorotext_isAttached(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Get the rich text delta in the given range (utf-16 index).
-   * @param {number} start
-   * @param {number} end
-   * @returns {Delta<string>[]}
-   */
-  sliceDelta(start, end) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotext_sliceDelta(retptr, this.__wbg_ptr, start, end);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the attached container associated with this.
-   *
-   * Returns an attached `Container` that is equal to this or created by this; otherwise, it returns `undefined`.
-   * @returns {LoroText | undefined}
-   */
-  getAttached() {
-    const ret = wasm$1.lorotext_getAttached(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Update the current text to the target text, the difference is calculated line by line.
-   *
-   * It uses Myers' diff algorithm to compute the optimal difference.
-   * @param {string} text
-   * @param {any} options
-   */
-  updateByLine(text2, options) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(text2, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorotext_updateByLine(retptr, this.__wbg_ptr, ptr0, len0, addHeapObject(options));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the rich text delta in the given range (utf-8 index).
-   * @param {number} start
-   * @param {number} end
-   * @returns {Delta<string>[]}
-   */
-  sliceDeltaUtf8(start, end) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotext_sliceDeltaUtf8(retptr, this.__wbg_ptr, start, end);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the shallow value of the text. This equals to `text.toString()`.
-   * @returns {string}
-   */
-  getShallowValue() {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotext_getShallowValue(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      deferred1_0 = r0;
-      deferred1_1 = r1;
-      return getStringFromWasm0(r0, r1);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      wasm$1.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-  }
-  /**
-   * Get the container id of the text.
-   * @returns {ContainerID}
-   */
-  get id() {
-    const ret = wasm$1.lorotext_id(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Create a new detached LoroText (not attached to any LoroDoc).
-   *
-   * The edits on a detached container will not be persisted.
-   * To attach the container to the document, please insert it into an attached container.
-   */
-  constructor() {
-    const ret = wasm$1.lorotext_new();
-    this.__wbg_ptr = ret >>> 0;
-    LoroTextFinalization.register(this, this.__wbg_ptr, this);
-    return this;
-  }
-  /**
-   * Iterate each text span(internal storage unit)
-   *
-   * The callback function will be called for each span in the text.
-   * If the callback returns `false`, the iteration will stop.
-   *
-   * The current text chunks are snapshotted before callbacks run, so the callback
-   * may read or mutate the document without re-entering internal state locks.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * text.iter((str) => (console.log(str), true));
-   * ```
-   * @param {(string) => boolean} callback
-   */
-  iter(callback) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotext_iter(retptr, this.__wbg_ptr, addHeapObject(callback));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * "Text"
-   * @returns {'Text'}
-   */
-  kind() {
-    const ret = wasm$1.lorotext_kind(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Mark a range of text with a key and a value (utf-16 index).
-   *
-   * > You should call `configTextStyle` before using `mark` and `unmark`.
-   *
-   * You can use it to create a highlight, make a range of text bold, or add a link to a range of text.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * doc.configTextStyle({bold: {expand: "after"}});
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello World!");
-   * text.mark({ start: 0, end: 5 }, "bold", true);
-   * ```
-   * @param {{ start: number, end: number }} range
-   * @param {string} key
-   * @param {any} value
-   */
-  mark(range, key, value) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorotext_mark(retptr, this.__wbg_ptr, addHeapObject(range), ptr0, len0, addHeapObject(value));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Push a string to the end of the text.
-   * @param {string} s
-   */
-  push(s) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(s, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorotext_push(retptr, this.__wbg_ptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get a string slice (utf-16 index).
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * text.slice(0, 2); // "He"
-   * ```
-   * @param {number} start_index
-   * @param {number} end_index
-   * @returns {string}
-   */
-  slice(start_index, end_index) {
-    let deferred2_0;
-    let deferred2_1;
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotext_slice(retptr, this.__wbg_ptr, start_index, end_index);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-      var ptr1 = r0;
-      var len1 = r1;
-      if (r3) {
-        ptr1 = 0;
-        len1 = 0;
-        throw takeObject(r2);
-      }
-      deferred2_0 = ptr1;
-      deferred2_1 = len1;
-      return getStringFromWasm0(ptr1, len1);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      wasm$1.__wbindgen_free(deferred2_0, deferred2_1, 1);
-    }
-  }
-  /**
-   * Delete elements from index to index + len (utf-16 index).
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * text.delete(1, 3);
-   * const s = text.toString();
-   * console.log(s); // "Ho"
-   * ```
-   * @param {number} index
-   * @param {number} len
-   */
-  delete(index2, len) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotext_delete(retptr, this.__wbg_ptr, index2, len);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Insert the string at the given index (utf-16 index).
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * ```
-   * @param {number} index
-   * @param {string} content
-   */
-  insert(index2, content2) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(content2, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorotext_insert(retptr, this.__wbg_ptr, index2, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the length of text (utf-16 length).
-   * @returns {number}
-   */
-  get length() {
-    const ret = wasm$1.lorotext_length(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * Get the parent container.
-   *
-   * - The parent of the root is `undefined`.
-   * - The object returned is a new js object each time because it need to cross
-   *   the WASM boundary.
-   * @returns {Container | undefined}
-   */
-  parent() {
-    const ret = wasm$1.lorotext_parent(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Delete and return the string at the given range and insert a string at the same position (utf-16 index).
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * text.splice(2, 3, "llo"); // "llo"
-   * ```
-   * @param {number} pos
-   * @param {number} len
-   * @param {string} s
-   * @returns {string}
-   */
-  splice(pos, len, s) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(s, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorotext_splice(retptr, this.__wbg_ptr, pos, len, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-      var ptr2 = r0;
-      var len2 = r1;
-      if (r3) {
-        ptr2 = 0;
-        len2 = 0;
-        throw takeObject(r2);
-      }
-      deferred3_0 = ptr2;
-      deferred3_1 = len2;
-      return getStringFromWasm0(ptr2, len2);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      wasm$1.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
-  }
-  /**
-   * Unmark a range of text with a key and a value (utf-16 index).
-   *
-   * > You should call `configTextStyle` before using `mark` and `unmark`.
-   *
-   * You can use it to remove highlights, bolds or links
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * doc.configTextStyle({bold: {expand: "after"}});
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello World!");
-   * text.mark({ start: 0, end: 5 }, "bold", true);
-   * text.unmark({ start: 0, end: 5 }, "bold");
-   * ```
-   * @param {{ start: number, end: number }} range
-   * @param {string} key
-   */
-  unmark(range, key) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(key, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorotext_unmark(retptr, this.__wbg_ptr, addHeapObject(range), ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Update the current text to the target text.
-   *
-   * It will calculate the minimal difference and apply it to the current text.
-   * It uses Myers' diff algorithm to compute the optimal difference.
-   *
-   * This could take a long time for large texts (e.g. > 50_000 characters).
-   * In that case, you should use `updateByLine` instead.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * text.update("Hello World");
-   * console.log(text.toString()); // "Hello World"
-   * ```
-   * @param {string} text
-   * @param {any} options
-   */
-  update(text2, options) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passStringToWasm0(text2, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.lorotext_update(retptr, this.__wbg_ptr, ptr0, len0, addHeapObject(options));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the character at the given position (utf-16 index).
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * text.insert(0, "Hello");
-   * text.charAt(0); // "H"
-   * ```
-   * @param {number} pos
-   * @returns {string}
-   */
-  charAt(pos) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotext_charAt(retptr, this.__wbg_ptr, pos);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return String.fromCodePoint(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the JSON representation of the text.
-   * @returns {any}
-   */
-  toJSON() {
-    const ret = wasm$1.lorotext_toJSON(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the text in [Delta](https://quilljs.com/docs/delta/) format.
-   *
-   * The returned value will include the rich text information.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const text = doc.getText("text");
-   * doc.configTextStyle({bold: {expand: "after"}});
-   * text.insert(0, "Hello World!");
-   * text.mark({ start: 0, end: 5 }, "bold", true);
-   * console.log(text.toDelta());  // [ { insert: 'Hello', attributes: { bold: true } } ]
-   * ```
-   * @returns {Delta<string>[]}
-   */
-  toDelta() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotext_toDelta(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the cursor at the given position.
-   *
-   * - The first argument is the position (utf16-index).
-   * - The second argument is the side: `-1` for left, `0` for middle, `1` for right.
-   * @param {number} pos
-   * @param {Side} side
-   * @returns {Cursor | undefined}
-   */
-  getCursor(pos, side) {
-    const ret = wasm$1.lorotext_getCursor(this.__wbg_ptr, pos, addHeapObject(side));
-    return ret === 0 ? void 0 : Cursor.__wrap(ret);
-  }
-  /**
-   * Check if the container is deleted
-   * @returns {boolean}
-   */
-  isDeleted() {
-    const ret = wasm$1.lorotext_isDeleted(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Subscribe to the changes of the text.
-   *
-   * The events will be emitted after a transaction is committed. A transaction is committed when:
-   *
-   * - `doc.commit()` is called.
-   * - `doc.export(mode)` is called.
-   * - `doc.import(data)` is called.
-   * - `doc.checkout(version)` is called.
-   *
-   * returns a subscription callback, which can be used to unsubscribe.
-   * @param {Function} f
-   * @returns {any}
-   */
-  subscribe(f) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotext_subscribe(retptr, this.__wbg_ptr, addHeapObject(f));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Convert the text to a string
-   * @returns {string}
-   */
-  toString() {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotext_toString(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      deferred1_0 = r0;
-      deferred1_1 = r1;
-      return getStringFromWasm0(r0, r1);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      wasm$1.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-  }
-}
-const LoroTreeFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_lorotree_free(ptr >>> 0, 1));
-class LoroTree {
-  static __wrap(ptr) {
-    ptr = ptr >>> 0;
-    const obj = Object.create(LoroTree.prototype);
-    obj.__wbg_ptr = ptr;
-    LoroTreeFinalization.register(obj, obj.__wbg_ptr, obj);
-    return obj;
-  }
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    LoroTreeFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_lorotree_free(ptr, 0);
-  }
-  /**
-   * Create a new tree node as the child of parent and return a `LoroTreeNode` instance.
-   * If the parent is undefined, the tree node will be a root node.
-   *
-   * If the index is not provided, the new node will be appended to the end.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const tree = doc.getTree("tree");
-   * const root = tree.createNode();
-   * const node = tree.createNode(undefined, 0);
-   *
-   * //  undefined
-   * //    /   \
-   * // node  root
-   * ```
-   * @param {TreeID | undefined} parent
-   * @param {number | null} [index]
-   * @returns {LoroTreeNode}
-   */
-  createNode(parent, index2) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotree_createNode(retptr, this.__wbg_ptr, addBorrowedObject(parent), isLikeNone(index2) ? 4294967297 : index2 >>> 0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroTreeNode.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      heap[stack_pointer++] = void 0;
-    }
-  }
-  /**
-   * Whether the container is attached to a document.
-   *
-   * If it's detached, the operations on the container will not be persisted.
-   * @returns {boolean}
-   */
-  isAttached() {
-    const ret = wasm$1.lorotree_isAttached(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Get the attached container associated with this.
-   *
-   * Returns an attached `Container` that equals to this or created by this, otherwise `undefined`.
-   * @returns {LoroTree | undefined}
-   */
-  getAttached() {
-    const ret = wasm$1.lorotree_getAttached(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get LoroTreeNode by the TreeID.
-   * @param {TreeID} target
-   * @returns {LoroTreeNode | undefined}
-   */
-  getNodeByID(target) {
-    try {
-      const ret = wasm$1.lorotree_getNodeByID(this.__wbg_ptr, addBorrowedObject(target));
-      return ret === 0 ? void 0 : LoroTreeNode.__wrap(ret);
-    } finally {
-      heap[stack_pointer++] = void 0;
-    }
-  }
-  /**
-   * Return `None` if the node is not exist, otherwise return `Some(true)` if the node is deleted.
-   * @param {TreeID} target
-   * @returns {boolean}
-   */
-  isNodeDeleted(target) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotree_isNodeDeleted(retptr, this.__wbg_ptr, addBorrowedObject(target));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return r0 !== 0;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      heap[stack_pointer++] = void 0;
-    }
-  }
-  /**
-   * Get the shallow value of the tree.
-   *
-   * Unlike `toJSON()` which recursively resolves nested containers to their values,
-   * `getShallowValue()` returns container IDs as strings for any nested containers.
-   *
-   * @example
-   * ```ts
-   * const doc = new LoroDoc();
-   * doc.setPeerId("1");
-   * const tree = doc.getTree("tree");
-   * const root = tree.createNode();
-   * root.data.set("name", "root");
-   * const text = root.data.setContainer("content", new LoroText());
-   * text.insert(0, "Hello");
-   *
-   * console.log(tree.getShallowValue());
-   * // [{
-   * //   id: "0@1",
-   * //   parent: null,
-   * //   index: 0,
-   * //   fractional_index: "80",
-   * //   meta: "cid:0@1:Map",
-   * //   children: []
-   * // }]
-   *
-   * console.log(tree.toJSON());
-   * // [{
-   * //   id: "0@1",
-   * //   parent: null,
-   * //   index: 0,
-   * //   fractional_index: "80",
-   * //   meta: {
-   * //     name: "root",
-   * //     content: "Hello"
-   * //   },
-   * //   children: []
-   * // }]
-   * ```
-   * @returns {TreeNodeShallowValue[]}
-   */
-  getShallowValue() {
-    const ret = wasm$1.lorotree_getShallowValue(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Set whether to generate a fractional index for moving and creating.
-   *
-   * A fractional index can be used to determine the position of tree nodes among their siblings.
-   *
-   * The jitter is used to avoid conflicts when multiple users are creating a node at the same position.
-   * A value of 0 is the default, which means no jitter; any value larger than 0 will enable jitter.
-   *
-   * Generally speaking, higher jitter value will increase the size of the operation
-   * [Read more about it](https://www.loro.dev/blog/movable-tree#implementation-and-encoding-size)
-   * @param {number} jitter
-   */
-  enableFractionalIndex(jitter) {
-    wasm$1.lorotree_enableFractionalIndex(this.__wbg_ptr, jitter);
-  }
-  /**
-   * Disable the fractional index generation when you don't need the Tree's siblings to be sorted.
-   * The fractional index will always be set to the same default value 0.
-   *
-   * After calling this, you cannot use `tree.moveTo()`, `tree.moveBefore()`, `tree.moveAfter()`,
-   * and `tree.createAt()`.
-   */
-  disableFractionalIndex() {
-    wasm$1.lorotree_disableFractionalIndex(this.__wbg_ptr);
-  }
-  /**
-   * Whether the tree enables the fractional index generation.
-   * @returns {boolean}
-   */
-  isFractionalIndexEnabled() {
-    const ret = wasm$1.lorotree_isFractionalIndexEnabled(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Get the id of the container.
-   * @returns {ContainerID}
-   */
-  get id() {
-    const ret = wasm$1.lorotree_id(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Move the target tree node to be a child of the parent.
-   * It's not allowed that the target is an ancestor of the parent
-   * or the target and the parent are the same node.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const tree = doc.getTree("tree");
-   * const root = tree.createNode();
-   * const node = root.createNode();
-   * const node2 = node.createNode();
-   * tree.move(node2.id, root.id);
-   * // Error will be thrown if move operation creates a cycle
-   * // tree.move(root.id, node.id);
-   * ```
-   * @param {TreeID} target
-   * @param {TreeID | undefined} parent
-   * @param {number | null} [index]
-   */
-  move(target, parent, index2) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotree_move(retptr, this.__wbg_ptr, addBorrowedObject(target), addBorrowedObject(parent), isLikeNone(index2) ? 4294967297 : index2 >>> 0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      heap[stack_pointer++] = void 0;
-      heap[stack_pointer++] = void 0;
-    }
-  }
-  /**
-   * Create a new detached LoroTree (not attached to any LoroDoc).
-   *
-   * The edits on a detached container will not be persisted.
-   * To attach the container to the document, please insert it into an attached container.
-   */
-  constructor() {
-    const ret = wasm$1.lorotree_new();
-    this.__wbg_ptr = ret >>> 0;
-    LoroTreeFinalization.register(this, this.__wbg_ptr, this);
-    return this;
-  }
-  /**
-   * "Tree"
-   * @returns {'Tree'}
-   */
-  kind() {
-    const ret = wasm$1.lorotree_kind(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get all tree nodes of the forest, including deleted nodes.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const tree = doc.getTree("tree");
-   * const root = tree.createNode();
-   * const node = root.createNode();
-   * const node2 = node.createNode();
-   * console.log(tree.nodes());
-   * ```
-   * @returns {LoroTreeNode[]}
-   */
-  nodes() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotree_nodes(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayJsValueFromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 4, 4);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the root nodes of the forest.
-   * @returns {LoroTreeNode[]}
-   */
-  roots() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotree_roots(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayJsValueFromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 4, 4);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Delete a tree node from the forest.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const tree = doc.getTree("tree");
-   * const root = tree.createNode();
-   * const node = root.createNode();
-   * tree.delete(node.id);
-   * ```
-   * @param {TreeID} target
-   */
-  delete(target) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotree_delete(retptr, this.__wbg_ptr, addBorrowedObject(target));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      heap[stack_pointer++] = void 0;
-    }
-  }
-  /**
-   * Get the parent container of the tree container.
-   *
-   * - The parent container of the root tree is `undefined`.
-   * - The object returned is a new js object each time because it need to cross
-   *   the WASM boundary.
-   * @returns {Container | undefined}
-   */
-  parent() {
-    const ret = wasm$1.lorotree_parent(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the hierarchy array with metadata of the forest.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const tree = doc.getTree("tree");
-   * const root = tree.createNode();
-   * root.data.set("color", "red");
-   * // [ { id: '0@F2462C4159C4C8D1', parent: null, meta: { color: 'red' }, children: [] } ]
-   * console.log(tree.toJSON());
-   * ```
-   * @returns {any}
-   */
-  toJSON() {
-    const ret = wasm$1.lorotree_toJSON(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Return `true` if the tree contains the TreeID, include deleted node.
-   * @param {TreeID} target
-   * @returns {boolean}
-   */
-  has(target) {
-    try {
-      const ret = wasm$1.lorotree_has(this.__wbg_ptr, addBorrowedObject(target));
-      return ret !== 0;
-    } finally {
-      heap[stack_pointer++] = void 0;
-    }
-  }
-  /**
-   * Get the hierarchy array of the forest.
-   *
-   * Note: the metadata will be not resolved. So if you don't only care about hierarchy
-   * but also the metadata, you should use `toJson()`.
-   * @returns {Array<any>}
-   */
-  toArray() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotree_toArray(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the flat array of the forest. If `with_deleted` is true, the deleted nodes will be included.
-   * @param {{ withDeleted: boolean }} options
-   * @returns {Array<any>}
-   */
-  getNodes(options) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotree_getNodes(retptr, this.__wbg_ptr, addHeapObject(options));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Check if the container is deleted
-   * @returns {boolean}
-   */
-  isDeleted() {
-    const ret = wasm$1.lorotree_isDeleted(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Subscribe to the changes of the tree.
-   *
-   * Returns a subscription callback, which can be used to unsubscribe.
-   *
-   * Trees have three types of events: `create`, `delete`, and `move`.
-   * - `create`: Creates a new node with its `target` TreeID. If `parent` is undefined,
-   *             a root node is created; otherwise, a child node of `parent` is created.
-   *             If the node being created was previously deleted and has archived child nodes,
-   *             create events for these child nodes will also be received.
-   * - `delete`: Deletes the target node. The structure and state of the target node and
-   *             its child nodes are archived, and delete events for the child nodes will not be received.
-   * - `move`:   Moves the target node. If `parent` is undefined, the target node becomes a root node;
-   *             otherwise, it becomes a child node of `parent`.
-   *
-   * If a tree container is subscribed, the event of metadata changes will also be received as a MapDiff.
-   * And event's `path` will end with `TreeID`.
-   *
-   * The events will be emitted after a transaction is committed. A transaction is committed when:
-   *
-   * - `doc.commit()` is called.
-   * - `doc.export(mode)` is called.
-   * - `doc.import(data)` is called.
-   * - `doc.checkout(version)` is called.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const tree = doc.getTree("tree");
-   * tree.subscribe((event)=>{
-   *     // event.type: "create" | "delete" | "move"
-   * });
-   * const root = tree.createNode();
-   * const node = root.createNode();
-   * doc.commit();
-   * ```
-   * @param {Function} f
-   * @returns {any}
-   */
-  subscribe(f) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotree_subscribe(retptr, this.__wbg_ptr, addHeapObject(f));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-}
-const LoroTreeNodeFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_lorotreenode_free(ptr >>> 0, 1));
-class LoroTreeNode {
-  static __wrap(ptr) {
-    ptr = ptr >>> 0;
-    const obj = Object.create(LoroTreeNode.prototype);
-    obj.__wbg_ptr = ptr;
-    LoroTreeNodeFinalization.register(obj, obj.__wbg_ptr, obj);
-    return obj;
-  }
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    LoroTreeNodeFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_lorotreenode_free(ptr, 0);
-  }
-  /**
-   * Get the creation id of this node.
-   * @returns {{ peer: PeerID, counter: number }}
-   */
-  creationId() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotreenode_creationId(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Check if the node is deleted.
-   * @returns {boolean}
-   */
-  isDeleted() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotreenode_isDeleted(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return r0 !== 0;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Move the tree node to be before the target node.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const tree = doc.getTree("tree");
-   * const root = tree.createNode();
-   * const node = root.createNode();
-   * const node2 = root.createNode();
-   * node2.moveBefore(node);
-   * //   root
-   * //  /    \
-   * // node2 node
-   * ```
-   * @param {LoroTreeNode} target
-   */
-  moveBefore(target) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      _assertClass(target, LoroTreeNode);
-      wasm$1.lorotreenode_moveBefore(retptr, this.__wbg_ptr, target.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Create a new node as the child of the current node and
-   * return an instance of `LoroTreeNode`.
-   *
-   * If the index is not provided, the new node will be appended to the end.
-   *
-   * @example
-   * ```typescript
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * let doc = new LoroDoc();
-   * let tree = doc.getTree("tree");
-   * let root = tree.createNode();
-   * let node = root.createNode();
-   * let node2 = root.createNode(0);
-   * //    root
-   * //    /  \
-   * // node2 node
-   * ```
-   * @param {number | null} [index]
-   * @returns {LoroTreeNode}
-   */
-  createNode(index2) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotreenode_createNode(retptr, this.__wbg_ptr, isLikeNone(index2) ? 4294967297 : index2 >>> 0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroTreeNode.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the last mover of this node.
-   * @returns {{ peer: PeerID, counter: number } | undefined}
-   */
-  getLastMoveId() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotreenode_getLastMoveId(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * @returns {any}
-   */
-  toJSON() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotreenode_toJSON(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the `Fractional Index` of the node.
-   *
-   * Note: the tree container must be attached to the document.
-   * @returns {string | undefined}
-   */
-  fractionalIndex() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotreenode_fractionalIndex(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return takeObject(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * @returns {string}
-   */
-  __getClassname() {
-    let deferred1_0;
-    let deferred1_1;
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotreenode___getClassname(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      deferred1_0 = r0;
-      deferred1_1 = r1;
-      return getStringFromWasm0(r0, r1);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      wasm$1.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-  }
-  /**
-   * The TreeID of the node.
-   * @returns {TreeID}
-   */
-  get id() {
-    const ret = wasm$1.lorotreenode_id(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * @param {LoroTreeNode | undefined} parent
-   * @param {number | null} [index]
-   */
-  move(parent, index2) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotreenode_move(retptr, this.__wbg_ptr, addBorrowedObject(parent), isLikeNone(index2) ? 4294967297 : index2 >>> 0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-      heap[stack_pointer++] = void 0;
-    }
-  }
-  /**
-   * Get the associated metadata map container of a tree node.
-   * @returns {LoroMap}
-   */
-  get data() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotreenode_data(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return LoroMap.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the index of the node in the parent's children.
-   * @returns {number | undefined}
-   */
-  index() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotreenode_index(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getFloat64(retptr + 8 * 0, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-      if (r3) {
-        throw takeObject(r2);
-      }
-      return r0 === 4294967297 ? void 0 : r0;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * @returns {LoroTreeNode | undefined}
-   */
-  parent() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.lorotreenode_parent(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return r0 === 0 ? void 0 : LoroTreeNode.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the creator of this node.
-   * @returns {PeerID}
-   */
-  creator() {
-    const ret = wasm$1.lorotreenode_creator(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the children of this node.
-   *
-   * The objects returned are new js objects each time because they need to cross
-   * the WASM boundary.
-   * @returns {any}
-   */
-  children() {
-    const ret = wasm$1.lorotreenode_children(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Move the tree node to be after the target node.
-   *
-   * @example
-   * ```ts
-   * import { LoroDoc } from "loro-crdt";
-   *
-   * const doc = new LoroDoc();
-   * const tree = doc.getTree("tree");
-   * const root = tree.createNode();
-   * const node = root.createNode();
-   * const node2 = root.createNode();
-   * node2.moveAfter(node);
-   * // root
-   * //  /  \
-   * // node node2
-   * ```
-   * @param {LoroTreeNode} target
-   */
-  moveAfter(target) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      _assertClass(target, LoroTreeNode);
-      wasm$1.lorotreenode_moveAfter(retptr, this.__wbg_ptr, target.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-}
-const UndoManagerFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_undomanager_free(ptr >>> 0, 1));
-class UndoManager {
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    UndoManagerFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_undomanager_free(ptr, 0);
-  }
-  groupStart() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.undomanager_groupStart(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Get the value associated with the top redo stack item, if any.
-   * Returns `undefined` if there is no redo item.
-   * @returns {Value | undefined}
-   */
-  topRedoValue() {
-    const ret = wasm$1.undomanager_topRedoValue(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Get the value associated with the top undo stack item, if any.
-   * Returns `undefined` if there is no undo item.
-   * @returns {Value | undefined}
-   */
-  topUndoValue() {
-    const ret = wasm$1.undomanager_topUndoValue(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * The number of max undo steps.
-   * If the number of undo steps exceeds this number, the oldest undo step will be removed.
-   * @param {number} steps
-   */
-  setMaxUndoSteps(steps) {
-    wasm$1.undomanager_setMaxUndoSteps(this.__wbg_ptr, steps);
-  }
-  /**
-   * Set the merge interval (in ms).
-   *
-   * If the interval is set to 0, the undo steps will not be merged.
-   * Otherwise, the undo steps will be merged if the interval between the two steps is less than the given interval.
-   * @param {number} interval
-   */
-  setMergeInterval(interval) {
-    wasm$1.undomanager_setMergeInterval(this.__wbg_ptr, interval);
-  }
-  /**
-   * If a local event's origin matches the given prefix, it will not be recorded in the
-   * undo stack.
-   * @param {string} prefix
-   */
-  addExcludeOriginPrefix(prefix) {
-    const ptr0 = passStringToWasm0(prefix, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-    const len0 = WASM_VECTOR_LEN;
-    wasm$1.undomanager_addExcludeOriginPrefix(this.__wbg_ptr, ptr0, len0);
-  }
-  /**
-   * `UndoManager` is responsible for handling undo and redo operations.
-   *
-   * PeerID cannot be changed during the lifetime of the UndoManager.
-   *
-   * Note that undo operations are local and cannot revert changes made by other peers.
-   * To undo changes made by other peers, consider using the time travel feature.
-   *
-   * Each commit made by the current peer is recorded as an undo step in the `UndoManager`.
-   * Undo steps can be merged if they occur within a specified merge interval.
-   *
-   * ## Config
-   *
-   * - `mergeInterval`: Optional. The interval in milliseconds within which undo steps can be merged. Default is 1000 ms.
-   * - `maxUndoSteps`: Optional. The maximum number of undo steps to retain. Default is 100.
-   * - `excludeOriginPrefixes`: Optional. An array of string prefixes. Events with origins matching these prefixes will be excluded from undo steps.
-   * - `onPush`: Optional. A callback function that is called when an undo/redo step is pushed.
-   *    The function can return a meta data value that will be attached to the given stack item.
-   * - `onPop`: Optional. A callback function that is called when an undo/redo step is popped.
-   *    The function will have a meta data value that was attached to the given stack item when
-   *   `onPush` was called.
-   * @param {LoroDoc} doc
-   * @param {UndoConfig} config
-   */
-  constructor(doc, config2) {
-    _assertClass(doc, LoroDoc);
-    const ret = wasm$1.undomanager_new(doc.__wbg_ptr, addHeapObject(config2));
-    this.__wbg_ptr = ret >>> 0;
-    UndoManagerFinalization.register(this, this.__wbg_ptr, this);
-    return this;
-  }
-  /**
-   * Get the peer id of the undo manager.
-   * @returns {PeerID}
-   */
-  peer() {
-    const ret = wasm$1.undomanager_peer(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Redo the last undone operation.
-   * @returns {boolean}
-   */
-  redo() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.undomanager_redo(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return r0 !== 0;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Undo the last operation.
-   * @returns {boolean}
-   */
-  undo() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.undomanager_undo(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return r0 !== 0;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  clear() {
-    wasm$1.undomanager_clear(this.__wbg_ptr);
-  }
-  /**
-   * Can redo the last operation.
-   * @returns {boolean}
-   */
-  canRedo() {
-    const ret = wasm$1.undomanager_canRedo(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  /**
-   * Can undo the last operation.
-   * @returns {boolean}
-   */
-  canUndo() {
-    const ret = wasm$1.undomanager_canUndo(this.__wbg_ptr);
-    return ret !== 0;
-  }
-  groupEnd() {
-    wasm$1.undomanager_groupEnd(this.__wbg_ptr);
-  }
-  /**
-   * Set the on pop event listener.
-   *
-   * Every time an undo step or redo step is popped, the on pop event listener will be called.
-   * @param {any} on_pop
-   */
-  setOnPop(on_pop) {
-    wasm$1.undomanager_setOnPop(this.__wbg_ptr, addHeapObject(on_pop));
-  }
-  /**
-   * Clear only the redo stack, preserving the undo stack.
-   *
-   * This is useful when coordinating undo/redo across multiple participants
-   * (e.g., multiple editors) where a new edit in one participant should
-   * invalidate redo in all other participants.
-   */
-  clearRedo() {
-    wasm$1.undomanager_clearRedo(this.__wbg_ptr);
-  }
-  /**
-   * Clear only the undo stack, preserving the redo stack.
-   */
-  clearUndo() {
-    wasm$1.undomanager_clearUndo(this.__wbg_ptr);
-  }
-  /**
-   * Set the on push event listener.
-   *
-   * Every time an undo step or redo step is pushed, the on push event listener will be called.
-   * @param {any} on_push
-   */
-  setOnPush(on_push) {
-    wasm$1.undomanager_setOnPush(this.__wbg_ptr, addHeapObject(on_push));
-  }
-}
-const VersionVectorFinalization = typeof FinalizationRegistry === "undefined" ? { register: () => {
-}, unregister: () => {
-} } : new FinalizationRegistry((ptr) => wasm$1.__wbg_versionvector_free(ptr >>> 0, 1));
-class VersionVector {
-  static __wrap(ptr) {
-    ptr = ptr >>> 0;
-    const obj = Object.create(VersionVector.prototype);
-    obj.__wbg_ptr = ptr;
-    VersionVectorFinalization.register(obj, obj.__wbg_ptr, obj);
-    return obj;
-  }
-  __destroy_into_raw() {
-    const ptr = this.__wbg_ptr;
-    this.__wbg_ptr = 0;
-    VersionVectorFinalization.unregister(this);
-    return ptr;
-  }
-  free() {
-    const ptr = this.__destroy_into_raw();
-    wasm$1.__wbg_versionvector_free(ptr, 0);
-  }
-  /**
-   * Get the counter of a peer.
-   * @param {number | bigint | `${number}`} peer_id
-   * @returns {number | undefined}
-   */
-  get(peer_id) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.versionvector_get(retptr, this.__wbg_ptr, addHeapObject(peer_id));
-      var r0 = getDataViewMemory0().getFloat64(retptr + 8 * 0, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-      if (r3) {
-        throw takeObject(r2);
-      }
-      return r0 === 4294967297 ? void 0 : r0;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Create a new version vector.
-   * @param {Map<PeerID, number> | Uint8Array | VersionVector | undefined | null} value
-   */
-  constructor(value) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.versionvector_new(retptr, addHeapObject(value));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      this.__wbg_ptr = r0 >>> 0;
-      VersionVectorFinalization.register(this, this.__wbg_ptr, this);
-      return this;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Decode the version vector from a Uint8Array.
-   * @param {Uint8Array} bytes
-   * @returns {VersionVector}
-   */
-  static decode(bytes) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      const ptr0 = passArray8ToWasm0(bytes, wasm$1.__wbindgen_malloc);
-      const len0 = WASM_VECTOR_LEN;
-      wasm$1.versionvector_decode(retptr, ptr0, len0);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return VersionVector.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Encode the version vector into a Uint8Array.
-   * @returns {Uint8Array}
-   */
-  encode() {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.versionvector_encode(retptr, this.__wbg_ptr);
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var v1 = getArrayU8FromWasm0(r0, r1).slice();
-      wasm$1.__wbindgen_free(r0, r1 * 1, 1);
-      return v1;
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * @returns {number}
-   */
-  length() {
-    const ret = wasm$1.versionvector_length(this.__wbg_ptr);
-    return ret >>> 0;
-  }
-  /**
-   * @param {PeerID} peer
-   */
-  remove(peer) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.versionvector_remove(retptr, this.__wbg_ptr, addHeapObject(peer));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * set the exclusive ending point. target id will NOT be included by self
-   * @param {{ peer: PeerID, counter: number }} id
-   */
-  setEnd(id) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.versionvector_setEnd(retptr, this.__wbg_ptr, addHeapObject(id));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Compare the version vector with another version vector.
-   *
-   * If they are concurrent, return undefined.
-   * @param {VersionVector} other
-   * @returns {number | undefined}
-   */
-  compare(other) {
-    _assertClass(other, VersionVector);
-    const ret = wasm$1.versionvector_compare(this.__wbg_ptr, other.__wbg_ptr);
-    return ret === 4294967297 ? void 0 : ret;
-  }
-  /**
-   * set the inclusive ending point. target id will be included
-   * @param {{ peer: PeerID, counter: number }} id
-   */
-  setLast(id) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.versionvector_setLast(retptr, this.__wbg_ptr, addHeapObject(id));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      if (r1) {
-        throw takeObject(r0);
-      }
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-  /**
-   * Convert the version vector to a Map
-   * @returns {Map<PeerID, number>}
-   */
-  toJSON() {
-    const ret = wasm$1.versionvector_toJSON(this.__wbg_ptr);
-    return takeObject(ret);
-  }
-  /**
-   * Create a new version vector from a Map.
-   * @param {Map<PeerID, number>} version
-   * @returns {VersionVector}
-   */
-  static parseJSON(version) {
-    try {
-      const retptr = wasm$1.__wbindgen_add_to_stack_pointer(-16);
-      wasm$1.versionvector_parseJSON(retptr, addHeapObject(version));
-      var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-      var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-      var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-      if (r2) {
-        throw takeObject(r1);
-      }
-      return VersionVector.__wrap(r0);
-    } finally {
-      wasm$1.__wbindgen_add_to_stack_pointer(16);
-    }
-  }
-}
-function __wbg_String_8f0eb39a4a4c2f66(arg0, arg1) {
-  const ret = String(getObject(arg1));
-  const ptr1 = passStringToWasm0(ret, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-  const len1 = WASM_VECTOR_LEN;
-  getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-  getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
-}
-function __wbg_apply_36be6a55257c99bf() {
-  return handleError(function(arg0, arg1, arg2) {
-    const ret = getObject(arg0).apply(getObject(arg1), getObject(arg2));
-    return addHeapObject(ret);
-  }, arguments);
-}
-function __wbg_apply_eb9e9b97497f91e4() {
-  return handleError(function(arg0, arg1, arg2) {
-    const ret = Reflect.apply(getObject(arg0), getObject(arg1), getObject(arg2));
-    return addHeapObject(ret);
-  }, arguments);
-}
-function __wbg_buffer_609cc3eee51ed158(arg0) {
-  const ret = getObject(arg0).buffer;
-  return addHeapObject(ret);
-}
-function __wbg_call_672a4d21634d4a24() {
-  return handleError(function(arg0, arg1) {
-    const ret = getObject(arg0).call(getObject(arg1));
-    return addHeapObject(ret);
-  }, arguments);
-}
-function __wbg_call_7cccdd69e0791ae2() {
-  return handleError(function(arg0, arg1, arg2) {
-    const ret = getObject(arg0).call(getObject(arg1), getObject(arg2));
-    return addHeapObject(ret);
-  }, arguments);
-}
-function __wbg_call_833bed5770ea2041() {
-  return handleError(function(arg0, arg1, arg2, arg3) {
-    const ret = getObject(arg0).call(getObject(arg1), getObject(arg2), getObject(arg3));
-    return addHeapObject(ret);
-  }, arguments);
-}
-function __wbg_call_b8adc8b1d0a0d8eb() {
-  return handleError(function(arg0, arg1, arg2, arg3, arg4) {
-    const ret = getObject(arg0).call(getObject(arg1), getObject(arg2), getObject(arg3), getObject(arg4));
-    return addHeapObject(ret);
-  }, arguments);
-}
-function __wbg_changemodifier_new(arg0) {
-  const ret = ChangeModifier.__wrap(arg0);
-  return addHeapObject(ret);
-}
-function __wbg_crypto_574e78ad8b13b65f(arg0) {
-  const ret = getObject(arg0).crypto;
-  return addHeapObject(ret);
-}
-function __wbg_cursor_new(arg0) {
-  const ret = Cursor.__wrap(arg0);
-  return addHeapObject(ret);
-}
-function __wbg_done_769e5ede4b31c67b(arg0) {
-  const ret = getObject(arg0).done;
-  return ret;
-}
-function __wbg_entries_3265d4158b33e5dc(arg0) {
-  const ret = Object.entries(getObject(arg0));
-  return addHeapObject(ret);
-}
-function __wbg_entries_c8a90a7ed73e84ce(arg0) {
-  const ret = getObject(arg0).entries();
-  return addHeapObject(ret);
-}
-function __wbg_error_7534b8e9a36f1ab4(arg0, arg1) {
-  let deferred0_0;
-  let deferred0_1;
-  try {
-    deferred0_0 = arg0;
-    deferred0_1 = arg1;
-    console.error(getStringFromWasm0(arg0, arg1));
-  } finally {
-    wasm$1.__wbindgen_free(deferred0_0, deferred0_1, 1);
-  }
-}
-function __wbg_error_ddc720e1a9bdab2e(arg0, arg1) {
-  console.error(getStringFromWasm0(arg0, arg1));
-}
-function __wbg_from_2a5d3e218e67aa85(arg0) {
-  const ret = Array.from(getObject(arg0));
-  return addHeapObject(ret);
-}
-function __wbg_getOwnPropertySymbols_97eebed6fe6e08be(arg0) {
-  const ret = Object.getOwnPropertySymbols(getObject(arg0));
-  return addHeapObject(ret);
-}
-function __wbg_getRandomValues_b8f5dbd5f3995a9e() {
-  return handleError(function(arg0, arg1) {
-    getObject(arg0).getRandomValues(getObject(arg1));
-  }, arguments);
-}
-function __wbg_get_67b2ba62fc30de12() {
-  return handleError(function(arg0, arg1) {
-    const ret = Reflect.get(getObject(arg0), getObject(arg1));
-    return addHeapObject(ret);
-  }, arguments);
-}
-function __wbg_get_b9b93047fe3cf45b(arg0, arg1) {
-  const ret = getObject(arg0)[arg1 >>> 0];
-  return addHeapObject(ret);
-}
-function __wbg_getindex_5b00c274b05714aa(arg0, arg1) {
-  const ret = getObject(arg0)[arg1 >>> 0];
-  return ret;
-}
-function __wbg_getwithrefkey_1dc361bd10053bfe(arg0, arg1) {
-  const ret = getObject(arg0)[getObject(arg1)];
-  return addHeapObject(ret);
-}
-function __wbg_instanceof_ArrayBuffer_e14585432e3737fc(arg0) {
-  let result;
-  try {
-    result = getObject(arg0) instanceof ArrayBuffer;
-  } catch (_2) {
-    result = false;
-  }
-  const ret = result;
-  return ret;
-}
-function __wbg_instanceof_Map_f3469ce2244d2430(arg0) {
-  let result;
-  try {
-    result = getObject(arg0) instanceof Map;
-  } catch (_2) {
-    result = false;
-  }
-  const ret = result;
-  return ret;
-}
-function __wbg_instanceof_Object_7f2dcef8f78644a4(arg0) {
-  let result;
-  try {
-    result = getObject(arg0) instanceof Object;
-  } catch (_2) {
-    result = false;
-  }
-  const ret = result;
-  return ret;
-}
-function __wbg_instanceof_Uint8Array_17156bcf118086a9(arg0) {
-  let result;
-  try {
-    result = getObject(arg0) instanceof Uint8Array;
-  } catch (_2) {
-    result = false;
-  }
-  const ret = result;
-  return ret;
-}
-function __wbg_isArray_a1eab7e0d067391b(arg0) {
-  const ret = Array.isArray(getObject(arg0));
-  return ret;
-}
-function __wbg_isSafeInteger_343e2beeeece1bb0(arg0) {
-  const ret = Number.isSafeInteger(getObject(arg0));
-  return ret;
-}
-function __wbg_iterator_9a24c88df860dc65() {
-  const ret = Symbol.iterator;
-  return addHeapObject(ret);
-}
-function __wbg_length_a446193dc22c12f8(arg0) {
-  const ret = getObject(arg0).length;
-  return ret;
-}
-function __wbg_length_e2d2a49132c1b256(arg0) {
-  const ret = getObject(arg0).length;
-  return ret;
-}
-function __wbg_log_0cc1b7768397bcfe(arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7) {
-  let deferred0_0;
-  let deferred0_1;
-  try {
-    deferred0_0 = arg0;
-    deferred0_1 = arg1;
-    console.log(getStringFromWasm0(arg0, arg1), getStringFromWasm0(arg2, arg3), getStringFromWasm0(arg4, arg5), getStringFromWasm0(arg6, arg7));
-  } finally {
-    wasm$1.__wbindgen_free(deferred0_0, deferred0_1, 1);
-  }
-}
-function __wbg_log_475c02f0ae6a02d2(arg0, arg1) {
-  console.log(getStringFromWasm0(arg0, arg1));
-}
-function __wbg_log_cb9e190acc5753fb(arg0, arg1) {
-  let deferred0_0;
-  let deferred0_1;
-  try {
-    deferred0_0 = arg0;
-    deferred0_1 = arg1;
-    console.log(getStringFromWasm0(arg0, arg1));
-  } finally {
-    wasm$1.__wbindgen_free(deferred0_0, deferred0_1, 1);
-  }
-}
-function __wbg_lorocounter_new(arg0) {
-  const ret = LoroCounter.__wrap(arg0);
-  return addHeapObject(ret);
-}
-function __wbg_lorolist_new(arg0) {
-  const ret = LoroList.__wrap(arg0);
-  return addHeapObject(ret);
-}
-function __wbg_loromap_new(arg0) {
-  const ret = LoroMap.__wrap(arg0);
-  return addHeapObject(ret);
-}
-function __wbg_loromovablelist_new(arg0) {
-  const ret = LoroMovableList.__wrap(arg0);
-  return addHeapObject(ret);
-}
-function __wbg_lorotext_new(arg0) {
-  const ret = LoroText.__wrap(arg0);
-  return addHeapObject(ret);
-}
-function __wbg_lorotree_new(arg0) {
-  const ret = LoroTree.__wrap(arg0);
-  return addHeapObject(ret);
-}
-function __wbg_lorotreenode_new(arg0) {
-  const ret = LoroTreeNode.__wrap(arg0);
-  return addHeapObject(ret);
-}
-function __wbg_mark_7438147ce31e9d4b(arg0, arg1) {
-  performance.mark(getStringFromWasm0(arg0, arg1));
-}
-function __wbg_measure_fb7825c11612c823() {
-  return handleError(function(arg0, arg1, arg2, arg3) {
-    let deferred0_0;
-    let deferred0_1;
-    let deferred1_0;
-    let deferred1_1;
-    try {
-      deferred0_0 = arg0;
-      deferred0_1 = arg1;
-      deferred1_0 = arg2;
-      deferred1_1 = arg3;
-      performance.measure(getStringFromWasm0(arg0, arg1), getStringFromWasm0(arg2, arg3));
-    } finally {
-      wasm$1.__wbindgen_free(deferred0_0, deferred0_1, 1);
-      wasm$1.__wbindgen_free(deferred1_0, deferred1_1, 1);
-    }
-  }, arguments);
-}
-function __wbg_msCrypto_a61aeb35a24c1329(arg0) {
-  const ret = getObject(arg0).msCrypto;
-  return addHeapObject(ret);
-}
-function __wbg_new_405e22f390576ce2() {
-  const ret = new Object();
-  return addHeapObject(ret);
-}
-function __wbg_new_5e0be73521bc8c17() {
-  const ret = /* @__PURE__ */ new Map();
-  return addHeapObject(ret);
-}
-function __wbg_new_78feb108b6472713() {
-  const ret = new Array();
-  return addHeapObject(ret);
-}
-function __wbg_new_8a6f238a6ece86ea() {
-  const ret = new Error();
-  return addHeapObject(ret);
-}
-function __wbg_new_a12002a7f91c75be(arg0) {
-  const ret = new Uint8Array(getObject(arg0));
-  return addHeapObject(ret);
-}
-function __wbg_newnoargs_105ed471475aaf50(arg0, arg1) {
-  const ret = new Function(getStringFromWasm0(arg0, arg1));
-  return addHeapObject(ret);
-}
-function __wbg_newwithbyteoffsetandlength_d97e637ebe145a9a(arg0, arg1, arg2) {
-  const ret = new Uint8Array(getObject(arg0), arg1 >>> 0, arg2 >>> 0);
-  return addHeapObject(ret);
-}
-function __wbg_newwithlength_a381634e90c276d4(arg0) {
-  const ret = new Uint8Array(arg0 >>> 0);
-  return addHeapObject(ret);
-}
-function __wbg_newwithlength_c4c419ef0bc8a1f8(arg0) {
-  const ret = new Array(arg0 >>> 0);
-  return addHeapObject(ret);
-}
-function __wbg_next_25feadfc0913fea9(arg0) {
-  const ret = getObject(arg0).next;
-  return addHeapObject(ret);
-}
-function __wbg_next_6574e1a8a62d1055() {
-  return handleError(function(arg0) {
-    const ret = getObject(arg0).next();
-    return addHeapObject(ret);
-  }, arguments);
-}
-function __wbg_node_905d3e251edff8a2(arg0) {
-  const ret = getObject(arg0).node;
-  return addHeapObject(ret);
-}
-function __wbg_now_d62d4d41f9f53a76() {
-  const ret = Date.now();
-  return ret;
-}
-function __wbg_ownKeys_3930041068756f1f() {
-  return handleError(function(arg0) {
-    const ret = Reflect.ownKeys(getObject(arg0));
-    return addHeapObject(ret);
-  }, arguments);
-}
-function __wbg_process_dc0fbacc7c1c06f7(arg0) {
-  const ret = getObject(arg0).process;
-  return addHeapObject(ret);
-}
-function __wbg_push_737cfc8c1432c2c6(arg0, arg1) {
-  const ret = getObject(arg0).push(getObject(arg1));
-  return ret;
-}
-function __wbg_randomFillSync_ac0988aba3254290() {
-  return handleError(function(arg0, arg1) {
-    getObject(arg0).randomFillSync(takeObject(arg1));
-  }, arguments);
-}
-function __wbg_require_60cc747a6bc5215a() {
-  return handleError(function() {
-    const ret = module.require;
-    return addHeapObject(ret);
-  }, arguments);
-}
-function __wbg_resolve_4851785c9c5f573d(arg0) {
-  const ret = Promise.resolve(getObject(arg0));
-  return addHeapObject(ret);
-}
-function __wbg_set_37837023f3d740e8(arg0, arg1, arg2) {
-  getObject(arg0)[arg1 >>> 0] = takeObject(arg2);
-}
-function __wbg_set_3f1d0b984ed272ed(arg0, arg1, arg2) {
-  getObject(arg0)[takeObject(arg1)] = takeObject(arg2);
-}
-function __wbg_set_65595bdd868b3009(arg0, arg1, arg2) {
-  getObject(arg0).set(getObject(arg1), arg2 >>> 0);
-}
-function __wbg_set_8fc6bf8a5b1071d1(arg0, arg1, arg2) {
-  const ret = getObject(arg0).set(getObject(arg1), getObject(arg2));
-  return addHeapObject(ret);
-}
-function __wbg_set_bb8cecf6a62b9f46() {
-  return handleError(function(arg0, arg1, arg2) {
-    const ret = Reflect.set(getObject(arg0), getObject(arg1), getObject(arg2));
-    return ret;
-  }, arguments);
-}
-function __wbg_setindex_dcd71eabf405bde1(arg0, arg1, arg2) {
-  getObject(arg0)[arg1 >>> 0] = arg2;
-}
-function __wbg_stack_0ed75d68575b0f3c(arg0, arg1) {
-  const ret = getObject(arg1).stack;
-  const ptr1 = passStringToWasm0(ret, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-  const len1 = WASM_VECTOR_LEN;
-  getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-  getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
-}
-function __wbg_static_accessor_GLOBAL_88a902d13a557d07() {
-  const ret = typeof global === "undefined" ? null : global;
-  return isLikeNone(ret) ? 0 : addHeapObject(ret);
-}
-function __wbg_static_accessor_GLOBAL_THIS_56578be7e9f832b0() {
-  const ret = typeof globalThis === "undefined" ? null : globalThis;
-  return isLikeNone(ret) ? 0 : addHeapObject(ret);
-}
-function __wbg_static_accessor_SELF_37c5d418e4bf5819() {
-  const ret = typeof self === "undefined" ? null : self;
-  return isLikeNone(ret) ? 0 : addHeapObject(ret);
-}
-function __wbg_static_accessor_WINDOW_5de37043a91a9c40() {
-  const ret = typeof window === "undefined" ? null : window;
-  return isLikeNone(ret) ? 0 : addHeapObject(ret);
-}
-function __wbg_subarray_aa9065fa9dc5df96(arg0, arg1, arg2) {
-  const ret = getObject(arg0).subarray(arg1 >>> 0, arg2 >>> 0);
-  return addHeapObject(ret);
-}
-function __wbg_then_44b73946d2fb3e7d(arg0, arg1) {
-  const ret = getObject(arg0).then(getObject(arg1));
-  return addHeapObject(ret);
-}
-function __wbg_value_cd1ffa7b1ab794f1(arg0) {
-  const ret = getObject(arg0).value;
-  return addHeapObject(ret);
-}
-function __wbg_versions_c01dfd4722a88165(arg0) {
-  const ret = getObject(arg0).versions;
-  return addHeapObject(ret);
-}
-function __wbg_versionvector_new(arg0) {
-  const ret = VersionVector.__wrap(arg0);
-  return addHeapObject(ret);
-}
-function __wbg_warn_1486397968d91acc(arg0, arg1) {
-  console.warn(getStringFromWasm0(arg0, arg1));
-}
-function __wbindgen_as_number(arg0) {
-  const ret = +getObject(arg0);
-  return ret;
-}
-function __wbindgen_bigint_from_i64(arg0) {
-  const ret = arg0;
-  return addHeapObject(ret);
-}
-function __wbindgen_bigint_from_u64(arg0) {
-  const ret = BigInt.asUintN(64, arg0);
-  return addHeapObject(ret);
-}
-function __wbindgen_bigint_get_as_i64(arg0, arg1) {
-  const v2 = getObject(arg1);
-  const ret = typeof v2 === "bigint" ? v2 : void 0;
-  getDataViewMemory0().setBigInt64(arg0 + 8 * 1, isLikeNone(ret) ? BigInt(0) : ret, true);
-  getDataViewMemory0().setInt32(arg0 + 4 * 0, !isLikeNone(ret), true);
-}
-function __wbindgen_boolean_get(arg0) {
-  const v2 = getObject(arg0);
-  const ret = typeof v2 === "boolean" ? v2 ? 1 : 0 : 2;
-  return ret;
-}
-function __wbindgen_cb_drop(arg0) {
-  const obj = takeObject(arg0).original;
-  if (obj.cnt-- == 1) {
-    obj.a = 0;
-    return true;
-  }
-  const ret = false;
-  return ret;
-}
-function __wbindgen_closure_wrapper331(arg0, arg1, arg2) {
-  const ret = makeMutClosure(arg0, arg1, 9, __wbg_adapter_60);
-  return addHeapObject(ret);
-}
-function __wbindgen_closure_wrapper333(arg0, arg1, arg2) {
-  const ret = makeMutClosure(arg0, arg1, 9, __wbg_adapter_63);
-  return addHeapObject(ret);
-}
-function __wbindgen_debug_string(arg0, arg1) {
-  const ret = debugString(getObject(arg1));
-  const ptr1 = passStringToWasm0(ret, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-  const len1 = WASM_VECTOR_LEN;
-  getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-  getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
-}
-function __wbindgen_error_new(arg0, arg1) {
-  const ret = new Error(getStringFromWasm0(arg0, arg1));
-  return addHeapObject(ret);
-}
-function __wbindgen_in(arg0, arg1) {
-  const ret = getObject(arg0) in getObject(arg1);
-  return ret;
-}
-function __wbindgen_is_array(arg0) {
-  const ret = Array.isArray(getObject(arg0));
-  return ret;
-}
-function __wbindgen_is_bigint(arg0) {
-  const ret = typeof getObject(arg0) === "bigint";
-  return ret;
-}
-function __wbindgen_is_falsy(arg0) {
-  const ret = !getObject(arg0);
-  return ret;
-}
-function __wbindgen_is_function(arg0) {
-  const ret = typeof getObject(arg0) === "function";
-  return ret;
-}
-function __wbindgen_is_null(arg0) {
-  const ret = getObject(arg0) === null;
-  return ret;
-}
-function __wbindgen_is_object(arg0) {
-  const val = getObject(arg0);
-  const ret = typeof val === "object" && val !== null;
-  return ret;
-}
-function __wbindgen_is_string(arg0) {
-  const ret = typeof getObject(arg0) === "string";
-  return ret;
-}
-function __wbindgen_is_undefined(arg0) {
-  const ret = getObject(arg0) === void 0;
-  return ret;
-}
-function __wbindgen_jsval_eq(arg0, arg1) {
-  const ret = getObject(arg0) === getObject(arg1);
-  return ret;
-}
-function __wbindgen_jsval_loose_eq(arg0, arg1) {
-  const ret = getObject(arg0) == getObject(arg1);
-  return ret;
-}
-function __wbindgen_memory() {
-  const ret = wasm$1.memory;
-  return addHeapObject(ret);
-}
-function __wbindgen_number_get(arg0, arg1) {
-  const obj = getObject(arg1);
-  const ret = typeof obj === "number" ? obj : void 0;
-  getDataViewMemory0().setFloat64(arg0 + 8 * 1, isLikeNone(ret) ? 0 : ret, true);
-  getDataViewMemory0().setInt32(arg0 + 4 * 0, !isLikeNone(ret), true);
-}
-function __wbindgen_number_new(arg0) {
-  const ret = arg0;
-  return addHeapObject(ret);
-}
-function __wbindgen_object_clone_ref(arg0) {
-  const ret = getObject(arg0);
-  return addHeapObject(ret);
-}
-function __wbindgen_object_drop_ref(arg0) {
-  takeObject(arg0);
-}
-function __wbindgen_rethrow(arg0) {
-  throw takeObject(arg0);
-}
-function __wbindgen_string_get(arg0, arg1) {
-  const obj = getObject(arg1);
-  const ret = typeof obj === "string" ? obj : void 0;
-  var ptr1 = isLikeNone(ret) ? 0 : passStringToWasm0(ret, wasm$1.__wbindgen_malloc, wasm$1.__wbindgen_realloc);
-  var len1 = WASM_VECTOR_LEN;
-  getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
-  getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
-}
-function __wbindgen_string_new(arg0, arg1) {
-  const ret = getStringFromWasm0(arg0, arg1);
-  return addHeapObject(ret);
-}
-function __wbindgen_throw(arg0, arg1) {
-  throw new Error(getStringFromWasm0(arg0, arg1));
-}
-function __wbindgen_typeof(arg0) {
-  const ret = typeof getObject(arg0);
-  return addHeapObject(ret);
-}
-const imports = {
-  AwarenessWasm,
-  ChangeModifier,
-  Cursor,
-  EphemeralStoreWasm,
-  LORO_VERSION,
-  LoroCounter,
-  LoroDoc,
-  LoroList,
-  LoroMap,
-  LoroMovableList,
-  LoroText,
-  LoroTree,
-  LoroTreeNode,
-  UndoManager,
-  VersionVector,
-  __wbg_String_8f0eb39a4a4c2f66,
-  __wbg_apply_36be6a55257c99bf,
-  __wbg_apply_eb9e9b97497f91e4,
-  __wbg_buffer_609cc3eee51ed158,
-  __wbg_call_672a4d21634d4a24,
-  __wbg_call_7cccdd69e0791ae2,
-  __wbg_call_833bed5770ea2041,
-  __wbg_call_b8adc8b1d0a0d8eb,
-  __wbg_changemodifier_new,
-  __wbg_crypto_574e78ad8b13b65f,
-  __wbg_cursor_new,
-  __wbg_done_769e5ede4b31c67b,
-  __wbg_entries_3265d4158b33e5dc,
-  __wbg_entries_c8a90a7ed73e84ce,
-  __wbg_error_7534b8e9a36f1ab4,
-  __wbg_error_ddc720e1a9bdab2e,
-  __wbg_from_2a5d3e218e67aa85,
-  __wbg_getOwnPropertySymbols_97eebed6fe6e08be,
-  __wbg_getRandomValues_b8f5dbd5f3995a9e,
-  __wbg_get_67b2ba62fc30de12,
-  __wbg_get_b9b93047fe3cf45b,
-  __wbg_getindex_5b00c274b05714aa,
-  __wbg_getwithrefkey_1dc361bd10053bfe,
-  __wbg_instanceof_ArrayBuffer_e14585432e3737fc,
-  __wbg_instanceof_Map_f3469ce2244d2430,
-  __wbg_instanceof_Object_7f2dcef8f78644a4,
-  __wbg_instanceof_Uint8Array_17156bcf118086a9,
-  __wbg_isArray_a1eab7e0d067391b,
-  __wbg_isSafeInteger_343e2beeeece1bb0,
-  __wbg_iterator_9a24c88df860dc65,
-  __wbg_length_a446193dc22c12f8,
-  __wbg_length_e2d2a49132c1b256,
-  __wbg_log_0cc1b7768397bcfe,
-  __wbg_log_475c02f0ae6a02d2,
-  __wbg_log_cb9e190acc5753fb,
-  __wbg_lorocounter_new,
-  __wbg_lorolist_new,
-  __wbg_loromap_new,
-  __wbg_loromovablelist_new,
-  __wbg_lorotext_new,
-  __wbg_lorotree_new,
-  __wbg_lorotreenode_new,
-  __wbg_mark_7438147ce31e9d4b,
-  __wbg_measure_fb7825c11612c823,
-  __wbg_msCrypto_a61aeb35a24c1329,
-  __wbg_new_405e22f390576ce2,
-  __wbg_new_5e0be73521bc8c17,
-  __wbg_new_78feb108b6472713,
-  __wbg_new_8a6f238a6ece86ea,
-  __wbg_new_a12002a7f91c75be,
-  __wbg_newnoargs_105ed471475aaf50,
-  __wbg_newwithbyteoffsetandlength_d97e637ebe145a9a,
-  __wbg_newwithlength_a381634e90c276d4,
-  __wbg_newwithlength_c4c419ef0bc8a1f8,
-  __wbg_next_25feadfc0913fea9,
-  __wbg_next_6574e1a8a62d1055,
-  __wbg_node_905d3e251edff8a2,
-  __wbg_now_d62d4d41f9f53a76,
-  __wbg_ownKeys_3930041068756f1f,
-  __wbg_process_dc0fbacc7c1c06f7,
-  __wbg_push_737cfc8c1432c2c6,
-  __wbg_randomFillSync_ac0988aba3254290,
-  __wbg_require_60cc747a6bc5215a,
-  __wbg_resolve_4851785c9c5f573d,
-  __wbg_set_37837023f3d740e8,
-  __wbg_set_3f1d0b984ed272ed,
-  __wbg_set_65595bdd868b3009,
-  __wbg_set_8fc6bf8a5b1071d1,
-  __wbg_set_bb8cecf6a62b9f46,
-  __wbg_set_wasm,
-  __wbg_setindex_dcd71eabf405bde1,
-  __wbg_stack_0ed75d68575b0f3c,
-  __wbg_static_accessor_GLOBAL_88a902d13a557d07,
-  __wbg_static_accessor_GLOBAL_THIS_56578be7e9f832b0,
-  __wbg_static_accessor_SELF_37c5d418e4bf5819,
-  __wbg_static_accessor_WINDOW_5de37043a91a9c40,
-  __wbg_subarray_aa9065fa9dc5df96,
-  __wbg_then_44b73946d2fb3e7d,
-  __wbg_value_cd1ffa7b1ab794f1,
-  __wbg_versions_c01dfd4722a88165,
-  __wbg_versionvector_new,
-  __wbg_warn_1486397968d91acc,
-  __wbindgen_as_number,
-  __wbindgen_bigint_from_i64,
-  __wbindgen_bigint_from_u64,
-  __wbindgen_bigint_get_as_i64,
-  __wbindgen_boolean_get,
-  __wbindgen_cb_drop,
-  __wbindgen_closure_wrapper331,
-  __wbindgen_closure_wrapper333,
-  __wbindgen_debug_string,
-  __wbindgen_error_new,
-  __wbindgen_in,
-  __wbindgen_is_array,
-  __wbindgen_is_bigint,
-  __wbindgen_is_falsy,
-  __wbindgen_is_function,
-  __wbindgen_is_null,
-  __wbindgen_is_object,
-  __wbindgen_is_string,
-  __wbindgen_is_undefined,
-  __wbindgen_jsval_eq,
-  __wbindgen_jsval_loose_eq,
-  __wbindgen_memory,
-  __wbindgen_number_get,
-  __wbindgen_number_new,
-  __wbindgen_object_clone_ref,
-  __wbindgen_object_drop_ref,
-  __wbindgen_rethrow,
-  __wbindgen_string_get,
-  __wbindgen_string_new,
-  __wbindgen_throw,
-  __wbindgen_typeof,
-  callPendingEvents,
-  decodeFrontiers,
-  decodeImportBlobMeta,
-  encodeFrontiers,
-  redactJsonUpdates,
-  run,
-  setDebug
-};
-const WASM_IMPORTS = {
-  "./loro_wasm_bg.js": imports
-};
-const finalize = (exports) => {
-  imports.__wbg_set_wasm(exports);
-  tryStart(imports);
-};
-function tryStart(imports2) {
-  if (typeof imports2.__wbindgen_start === "function") {
-    imports2.__wbindgen_start();
-  }
-}
-function loadWasmBytesSync(url) {
-  if (typeof XMLHttpRequest !== "function") {
-    throw new Error(
-      "loro-crdt browser build requires XMLHttpRequest for synchronous WASM loading. Use the nodejs, web, base64, or bundler entry for this runtime."
-    );
-  }
-  const request = new XMLHttpRequest();
-  request.open("GET", url, false);
-  request.overrideMimeType("text/plain; charset=x-user-defined");
-  request.send(null);
-  if (request.status !== 0 && (request.status < 200 || request.status >= 300)) {
-    throw new Error(
-      `Failed to load loro-crdt WASM from ${url}: ${request.status} ${request.statusText}`
-    );
-  }
-  const text2 = request.responseText;
-  const bytes = new Uint8Array(text2.length);
-  for (let i = 0; i < text2.length; i++) {
-    bytes[i] = text2.charCodeAt(i) & 255;
-  }
-  return bytes;
-}
-function instantiateSync(bytes, importObject) {
-  const module2 = new WebAssembly.Module(bytes);
-  return new WebAssembly.Instance(module2, importObject);
-}
-const wasmUrl = new URL("" + new URL("loro_wasm_bg-DYe6i_BH.wasm", import.meta.url).href, import.meta.url);
-const instance = instantiateSync(loadWasmBytesSync(wasmUrl.href), WASM_IMPORTS);
-finalize(instance.exports);
-const CONTAINER_TYPES = [
-  "Map",
-  "Text",
-  "List",
-  "Tree",
-  "MovableList",
-  "Counter"
-];
-function isContainerId(s) {
-  return s.startsWith("cid:");
-}
-function isContainer(value) {
-  if (typeof value !== "object" || value == null) {
-    return false;
-  }
-  const p = Object.getPrototypeOf(value);
-  if (p == null || typeof p !== "object" || typeof p["kind"] !== "function") {
-    return false;
-  }
-  return CONTAINER_TYPES.includes(value.kind());
-}
-LoroDoc.prototype.toJsonWithReplacer = function(replacer) {
-  const processed = /* @__PURE__ */ new Set();
-  const doc = this;
-  const m = (key, value) => {
-    if (typeof value === "string") {
-      if (isContainerId(value) && !processed.has(value)) {
-        processed.add(value);
-        const container = doc.getContainerById(value);
-        if (container == null) {
-          throw new Error(`ContainerID not found: ${value}`);
-        }
-        const ans2 = replacer(key, container);
-        if (ans2 === container) {
-          const ans3 = container.getShallowValue();
-          if (typeof ans3 === "object") {
-            return run2(ans3);
-          }
-          return ans3;
-        }
-        if (isContainer(ans2)) {
-          throw new Error("Using new container is not allowed in toJsonWithReplacer");
-        }
-        if (typeof ans2 === "object" && ans2 != null) {
-          return run2(ans2);
-        }
-        return ans2;
-      }
-    }
-    if (typeof value === "object" && value != null) {
-      return run2(value);
-    }
-    const ans = replacer(key, value);
-    if (isContainer(ans)) {
-      throw new Error("Using new container is not allowed in toJsonWithReplacer");
-    }
-    return ans;
-  };
-  const run2 = (layer2) => {
-    if (Array.isArray(layer2)) {
-      return layer2.map((item, index2) => {
-        return m(index2, item);
-      }).filter((item) => item !== void 0);
-    }
-    const result = {};
-    for (const [key, value] of Object.entries(layer2)) {
-      const ans = m(key, value);
-      if (ans !== void 0) {
-        result[key] = ans;
-      }
-    }
-    return result;
-  };
-  const layer = doc.getShallowValue();
-  return run2(layer);
-};
-const CALL_PENDING_EVENTS_WRAPPED = /* @__PURE__ */ Symbol("loro.callPendingEventsWrapped");
-function decorateMethod(prototype2, method) {
-  const descriptor = Object.getOwnPropertyDescriptor(prototype2, method);
-  if (!descriptor || typeof descriptor.value !== "function") {
-    return;
-  }
-  const original = descriptor.value;
-  if (original[CALL_PENDING_EVENTS_WRAPPED]) {
-    return;
-  }
-  const wrapped = function(...args) {
-    let result;
-    try {
-      result = original.apply(this, args);
-      return result;
-    } finally {
-      if (result && typeof result.then === "function") {
-        result.finally(() => {
-          callPendingEvents();
-        });
-      } else {
-        callPendingEvents();
-      }
-    }
-  };
-  wrapped[CALL_PENDING_EVENTS_WRAPPED] = true;
-  Object.defineProperty(prototype2, method, {
-    ...descriptor,
-    value: wrapped
-  });
-}
-function decorateMethods(prototype2, methods) {
-  for (const method of methods) {
-    decorateMethod(prototype2, method);
-  }
-}
-decorateMethods(LoroDoc.prototype, [
-  "setDetachedEditing",
-  "attach",
-  "detach",
-  "fork",
-  "forkAt",
-  "checkoutToLatest",
-  "checkout",
-  "commit",
-  "getCursorPos",
-  "revertTo",
-  "export",
-  "exportJsonUpdates",
-  "exportJsonInIdSpan",
-  "importJsonUpdates",
-  "import",
-  "importUpdateBatch",
-  "importBatch",
-  "travelChangeAncestors",
-  "getChangedContainersIn",
-  "diff",
-  "applyDiff",
-  "setPeerId"
-]);
-decorateMethods(EphemeralStoreWasm.prototype, [
-  "set",
-  "delete",
-  "apply",
-  "removeOutdated"
-]);
-decorateMethods(UndoManager.prototype, ["undo", "redo"]);
-const API_BASE = "/api/v1";
-function wsBaseUrl() {
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  return `${proto}://${location.host}`;
-}
-class KnowledgeSync {
-  entries = /* @__PURE__ */ new Map();
-  /** 确保 docId 副本就绪（幂等；并发调用复用同一 ready）。 */
-  ensureDoc(docId) {
-    const existing = this.entries.get(docId);
-    if (existing) return existing.ready;
-    const entry = this.createEntry(docId);
-    this.entries.set(docId, entry);
-    return entry.ready;
-  }
-  /** 取已就绪副本的 LoroDoc（未就绪抛错；调用方先 await ensureDoc）。 */
-  getDoc(docId) {
-    const e = this.entries.get(docId);
-    if (!e) throw new Error(`knowledge doc "${docId}" 未就绪，请先 await ensureDoc`);
-    return e.doc;
-  }
-  /** 订阅 doc 变化（本地/远程编辑都触发，用于 React 重渲染）。返回取消函数。 */
-  subscribe(docId, cb) {
-    const e = this.entries.get(docId);
-    if (!e) return () => {
-    };
-    e.listeners.add(cb);
-    return () => {
-      e.listeners.delete(cb);
-    };
-  }
-  /** 本地操作后调用：导出增量 update 推 WS。 */
-  flush(docId) {
-    const e = this.entries.get(docId);
-    if (!e?.ws || e.ws.readyState !== WebSocket.OPEN) return;
-    const update2 = e.doc.export({ mode: "update", from: e.lastVersion });
-    e.lastVersion = e.doc.oplogVersion();
-    if (update2.byteLength > 0) e.ws.send(update2);
-  }
-  createEntry(docId) {
-    const doc = new LoroDoc();
-    doc.getTree(treeNameOf(docId)).enableFractionalIndex(0);
-    const entry = {
-      doc,
-      ws: null,
-      lastVersion: doc.oplogVersion(),
-      listeners: /* @__PURE__ */ new Set(),
-      ready: Promise.resolve(),
-      unsub: () => {
-      }
-    };
-    entry.unsub = doc.subscribe(() => {
-      entry.listeners.forEach((cb) => cb());
-    });
-    entry.ready = (async () => {
-      try {
-        const res = await fetch(`${API_BASE}/knowledge/snapshot/${encodeURIComponent(docId)}`);
-        if (res.ok) {
-          const bytes = new Uint8Array(await res.arrayBuffer());
-          if (bytes.byteLength > 0) {
-            doc.import(bytes);
-            entry.lastVersion = doc.oplogVersion();
-          }
-        }
-      } catch (err) {
-        console.warn(`[knowledge] snapshot[${docId}] 拉取失败:`, err);
-      }
-      const ws = new WebSocket(
-        `${wsBaseUrl()}${API_BASE}/knowledge/sync?doc=${encodeURIComponent(docId)}`
-      );
-      ws.binaryType = "arraybuffer";
-      ws.onmessage = (ev) => {
-        if (!(ev.data instanceof ArrayBuffer)) return;
-        try {
-          doc.import(new Uint8Array(ev.data));
-          entry.lastVersion = doc.oplogVersion();
-        } catch (err) {
-          console.warn(`[knowledge] sync[${docId}] import 失败:`, err);
+class RpcError extends Error {
+  /** JSON-RPC 错误码（如 -32601 method_not_found / -32001 not_found） */
+  code;
+  constructor(code2, message) {
+    super(message);
+    this.name = "RpcError";
+    this.code = code2;
+  }
+}
+class WsClient {
+  ws = null;
+  nextId = 1;
+  pending = /* @__PURE__ */ new Map();
+  agentHandlers = /* @__PURE__ */ new Set();
+  url;
+  reconnectDelay = 1e3;
+  shouldReconnect = true;
+  connectPromise = null;
+  constructor(url) {
+    this.url = url;
+  }
+  /** 建立连接（幂等，并发调用复用同一 Promise）。 */
+  connect() {
+    if (this.connectPromise) return this.connectPromise;
+    this.connectPromise = this.doConnect();
+    return this.connectPromise;
+  }
+  doConnect() {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(this.url);
+      this.ws = ws;
+      ws.onopen = () => {
+        this.reconnectDelay = 1e3;
+        this.connectPromise = null;
+        resolve();
+      };
+      ws.onmessage = (e) => {
+        if (typeof e.data === "string") this.handleMessage(e.data);
+      };
+      ws.onclose = () => {
+        this.ws = null;
+        this.connectPromise = null;
+        for (const p of this.pending.values()) p.reject(new Error("连接已关闭"));
+        this.pending.clear();
+        if (this.shouldReconnect) {
+          setTimeout(() => this.connect().catch(() => {
+          }), this.reconnectDelay);
+          this.reconnectDelay = Math.min(this.reconnectDelay * 2, 1e4);
         }
       };
-      ws.onerror = (ev) => console.warn(`[knowledge] sync[${docId}] ws error`, ev);
-      await new Promise((resolve) => {
-        if (ws.readyState === WebSocket.OPEN) resolve();
-        else ws.addEventListener("open", () => resolve(), { once: true });
+      ws.onerror = () => reject(new Error(`WS 连接失败: ${this.url}`));
+    });
+  }
+  handleMessage(data) {
+    let msg;
+    try {
+      msg = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if ("id" in msg && msg.id != null && !("method" in msg)) {
+      const p = this.pending.get(msg.id);
+      if (p) {
+        this.pending.delete(msg.id);
+        if (msg.error) p.reject(new RpcError(msg.error.code, msg.error.message));
+        else p.resolve(msg.result);
+      }
+    } else if ("method" in msg) {
+      this.agentHandlers.forEach((h2) => {
+        try {
+          h2(msg.params, msg.method);
+        } catch {
+        }
       });
-      entry.ws = ws;
-    })();
-    return entry;
+    }
+  }
+  /** 发 JSON-RPC 请求，返回结果。 */
+  rpc(method, params) {
+    return new Promise((resolve, reject) => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        reject(new Error("WS 未连接"));
+        return;
+      }
+      const id = this.nextId++;
+      this.pending.set(id, {
+        resolve: (v2) => resolve(v2),
+        reject
+      });
+      const req = { jsonrpc: "2.0", id, method, params };
+      this.ws.send(JSON.stringify(req));
+    });
+  }
+  /** 订阅 agent 流式事件，返回取消订阅函数。 */
+  onAgentEvent(handler) {
+    this.agentHandlers.add(handler);
+    return () => this.agentHandlers.delete(handler);
   }
 }
-const knowledgeSync = new KnowledgeSync();
-function mapStr(m, key) {
-  const v2 = m.get(key);
-  return typeof v2 === "string" ? v2 : "";
+function buildWsUrl() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  return `${proto}://${location.host}/ws`;
 }
-function mapStrOpt(m, key) {
-  const v2 = m.get(key);
-  return typeof v2 === "string" ? v2 : void 0;
-}
-function mapJsonArr(m, key) {
-  const v2 = m.get(key);
-  if (typeof v2 !== "string") return [];
-  try {
-    const a = JSON.parse(v2);
-    return Array.isArray(a) ? a.filter((x) => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-function nodeToDoc(node2) {
-  const m = node2.data;
-  const docId = mapStr(m, F.docId);
-  if (!docId) return null;
-  const parent = node2.parent();
-  const parentDocId = parent ? mapStrOpt(parent.data, F.docId) : void 0;
-  return {
-    docId,
-    title: mapStr(m, F.title),
-    icon: mapStrOpt(m, F.icon),
-    fileIds: mapJsonArr(m, F.fileIds),
-    tags: mapJsonArr(m, F.tags),
-    parentDocId,
-    created: mapStr(m, F.created),
-    modified: mapStr(m, F.modified),
-    author: mapStr(m, F.author) || "system"
-  };
-}
-function findNode$1(docId) {
-  return knowledgeSync.getDoc(INDEX_DOC_ID).getTree(INDEX_TREE).nodes().find((n) => !n.isDeleted() && mapStr(n.data, F.docId) === docId);
-}
-function readAllDocuments() {
-  return knowledgeSync.getDoc(INDEX_DOC_ID).getTree(INDEX_TREE).nodes().filter((n) => !n.isDeleted()).map(nodeToDoc).filter((d2) => d2 !== null);
-}
-function newId() {
-  return crypto.randomUUID();
-}
-function now() {
-  return (/* @__PURE__ */ new Date()).toISOString();
-}
-async function createDocument(opts) {
-  await knowledgeSync.ensureDoc(INDEX_DOC_ID);
-  const tree = knowledgeSync.getDoc(INDEX_DOC_ID).getTree(INDEX_TREE);
-  const parent = opts.parentDocId ? findNode$1(opts.parentDocId) : void 0;
-  const node2 = parent ? parent.createNode() : tree.createNode();
-  const ts = now();
-  const m = node2.data;
-  const docId = newId();
-  m.set(F.docId, docId);
-  m.set(F.title, opts.title);
-  if (opts.icon) m.set(F.icon, opts.icon);
-  m.set(F.created, ts);
-  m.set(F.modified, ts);
-  m.set(F.author, "user:local");
-  knowledgeSync.flush(INDEX_DOC_ID);
-  return nodeToDoc(node2);
-}
-async function renameDocument(docId, title) {
-  await knowledgeSync.ensureDoc(INDEX_DOC_ID);
-  const node2 = findNode$1(docId);
-  if (!node2) throw new Error(`document not found: ${docId}`);
-  node2.data.set(F.title, title);
-  node2.data.set(F.modified, now());
-  knowledgeSync.flush(INDEX_DOC_ID);
-}
-async function deleteDocument(docId) {
-  await knowledgeSync.ensureDoc(INDEX_DOC_ID);
-  const node2 = findNode$1(docId);
-  if (!node2) throw new Error(`document not found: ${docId}`);
-  knowledgeSync.getDoc(INDEX_DOC_ID).getTree(INDEX_TREE).delete(node2.id);
-  knowledgeSync.flush(INDEX_DOC_ID);
-}
-function ensureIndex() {
-  return knowledgeSync.ensureDoc(INDEX_DOC_ID);
-}
-function subscribeIndex(cb) {
-  return knowledgeSync.subscribe(INDEX_DOC_ID, cb);
-}
+const wsClient = new WsClient(buildWsUrl());
 const useTabStore = create$3()((set) => ({
   tabs: [],
   activeTabId: null,
@@ -20759,30 +13164,28 @@ const useTabStore = create$3()((set) => ({
 }));
 function buildTree(docs2) {
   const byId = /* @__PURE__ */ new Map();
-  for (const d2 of docs2) byId.set(d2.docId, { doc: d2, children: [] });
+  for (const d2 of docs2) byId.set(d2.doc_id, { doc: d2, children: [] });
   const roots = [];
   for (const node2 of byId.values()) {
-    const parent = node2.doc.parentDocId;
-    if (parent && byId.has(parent)) byId.get(parent).children.push(node2);
+    const p = node2.doc.parent_doc_id;
+    if (p && byId.has(p)) byId.get(p).children.push(node2);
     else roots.push(node2);
   }
   return roots;
 }
-function collectIds(tree) {
-  return tree.flatMap((n) => [n.doc.docId, ...collectIds(n.children)]);
-}
+const collectIds = (t) => t.flatMap((n) => [n.doc.doc_id, ...collectIds(n.children)]);
 const DocItem = reactExports.memo(function DocItem2({
   node: node2,
   depth,
   activeId,
   expandedIds,
-  onOpenDoc,
+  onOpen,
   onToggle,
   onCreateChild,
   onDelete
 }) {
-  const isActive = activeId === node2.doc.docId;
-  const isExpanded = expandedIds.has(node2.doc.docId);
+  const isActive = activeId === node2.doc.doc_id;
+  const isExpanded = expandedIds.has(node2.doc.doc_id);
   const title = node2.doc.title || "无标题";
   const icon2 = node2.doc.icon || "📄";
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
@@ -20797,29 +13200,21 @@ const DocItem = reactExports.memo(function DocItem2({
             {
               onClick: (e) => {
                 e.stopPropagation();
-                onToggle(node2.doc.docId);
+                onToggle(node2.doc.doc_id);
               },
               className: "shrink-0 w-5 h-7 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors cursor-pointer",
               children: /* @__PURE__ */ jsxRuntimeExports.jsx(ChevronRight, { className: `h-3 w-3 transition-transform ${isExpanded ? "rotate-90" : ""}` })
             }
           ),
           /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "shrink-0 text-sm mr-1.5", children: icon2 }),
-          /* @__PURE__ */ jsxRuntimeExports.jsx(
-            "button",
-            {
-              onClick: () => onOpenDoc(node2.doc),
-              className: "flex-1 text-left py-1.5 truncate cursor-pointer",
-              title,
-              children: title
-            }
-          ),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => onOpen(node2.doc), className: "flex-1 text-left py-1.5 truncate cursor-pointer", title, children: title }),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "shrink-0 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity", children: [
             /* @__PURE__ */ jsxRuntimeExports.jsx(
               "button",
               {
                 onClick: (e) => {
                   e.stopPropagation();
-                  onCreateChild(node2.doc.docId);
+                  onCreateChild(node2.doc.doc_id);
                 },
                 className: "w-5 h-5 flex items-center justify-center text-muted-foreground hover:text-foreground rounded hover:bg-accent/80 transition-colors cursor-pointer",
                 title: "添加子文档",
@@ -20831,7 +13226,7 @@ const DocItem = reactExports.memo(function DocItem2({
               {
                 onClick: (e) => {
                   e.stopPropagation();
-                  onDelete(node2.doc.docId);
+                  onDelete(node2.doc.doc_id);
                 },
                 className: "w-5 h-5 flex items-center justify-center text-muted-foreground hover:text-red-500 rounded hover:bg-accent/80 transition-colors cursor-pointer",
                 title: "删除文档",
@@ -20842,19 +13237,19 @@ const DocItem = reactExports.memo(function DocItem2({
         ]
       }
     ),
-    isExpanded && node2.children.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { children: node2.children.map((child) => /* @__PURE__ */ jsxRuntimeExports.jsx(
+    isExpanded && node2.children.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { children: node2.children.map((c2) => /* @__PURE__ */ jsxRuntimeExports.jsx(
       DocItem2,
       {
-        node: child,
+        node: c2,
         depth: depth + 1,
         activeId,
         expandedIds,
-        onOpenDoc,
+        onOpen,
         onToggle,
         onCreateChild,
         onDelete
       },
-      child.doc.docId
+      c2.doc.doc_id
     )) })
   ] });
 });
@@ -20865,61 +13260,77 @@ function Sidebar({ activeId, onActiveChange }) {
   const openTab = useTabStore((s) => s.openTab);
   const treeRef = reactExports.useRef(tree);
   treeRef.current = tree;
+  const refresh = reactExports.useCallback(async () => {
+    try {
+      const res = await wsClient.rpc("documents.list");
+      setTree(buildTree(res.documents));
+    } catch (e) {
+      console.error("[sidebar] list 失败", e);
+    }
+  }, []);
   reactExports.useEffect(() => {
-    let off;
     let cancelled = false;
-    const refresh = () => setTree(buildTree(readAllDocuments()));
-    ensureIndex().then(() => {
+    wsClient.connect().then(async () => {
       if (cancelled) return;
-      setReady(true);
-      refresh();
-      off = subscribeIndex(refresh);
-    }).catch((e) => console.error("[sidebar] ensureIndex 失败", e));
+      await refresh();
+      if (!cancelled) setReady(true);
+    });
     return () => {
       cancelled = true;
-      off?.();
     };
-  }, []);
-  const handleToggle = reactExports.useCallback((docId) => {
+  }, [refresh]);
+  const handleToggle = reactExports.useCallback((id) => {
     setExpandedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(docId)) next.delete(docId);
-      else next.add(docId);
-      return next;
+      const n = new Set(prev);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
     });
   }, []);
-  const handleOpenDoc = reactExports.useCallback(
+  const handleOpen = reactExports.useCallback(
     (doc) => {
-      openTab({ id: doc.docId, title: doc.title || "无标题", icon: doc.icon || "📄", type: "document" });
-      onActiveChange(doc.docId);
+      openTab({ id: doc.doc_id, title: doc.title || "无标题", icon: doc.icon || "📄", type: "document" });
+      onActiveChange(doc.doc_id);
     },
     [openTab, onActiveChange]
   );
   const handleCreateRoot = reactExports.useCallback(async () => {
-    const doc = await createDocument({ title: "无标题文档" });
-    handleOpenDoc(doc);
-  }, [handleOpenDoc]);
+    const docId = crypto.randomUUID();
+    const doc = await wsClient.rpc("documents.create", {
+      doc_id: docId,
+      title: "无标题文档"
+    });
+    await refresh();
+    handleOpen(doc);
+  }, [refresh, handleOpen]);
   const handleCreateChild = reactExports.useCallback(
     async (parentId) => {
-      const doc = await createDocument({ title: "无标题文档", parentDocId: parentId });
+      const docId = crypto.randomUUID();
+      const doc = await wsClient.rpc("documents.create", {
+        doc_id: docId,
+        title: "无标题文档",
+        parent: parentId
+      });
       setExpandedIds((prev) => new Set(prev).add(parentId));
-      handleOpenDoc(doc);
+      await refresh();
+      handleOpen(doc);
     },
-    [handleOpenDoc]
+    [refresh, handleOpen]
   );
   const handleDelete2 = reactExports.useCallback(
-    async (docId) => {
+    async (id) => {
       try {
-        await deleteDocument(docId);
-        if (activeId === docId) {
-          const remaining = collectIds(treeRef.current).filter((id) => id !== docId);
+        await wsClient.rpc("documents.delete", { id });
+        await refresh();
+        if (activeId === id) {
+          const remaining = collectIds(treeRef.current).filter((i) => i !== id);
           onActiveChange(remaining.length > 0 ? remaining[0] : null);
         }
-      } catch (err) {
-        console.error("删除文档失败:", err);
+      } catch (e) {
+        console.error("删除失败", e);
       }
     },
-    [activeId, onActiveChange]
+    [activeId, onActiveChange, refresh]
   );
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex flex-col h-full", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center justify-between px-3 h-8 shrink-0", children: [
@@ -20938,14 +13349,7 @@ function Sidebar({ activeId, onActiveChange }) {
       !ready && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-muted-foreground px-2", children: "加载中…" }),
       ready && tree.length === 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "px-2 py-4 text-center", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-muted-foreground mb-2", children: "暂无文档" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx(
-          "button",
-          {
-            onClick: handleCreateRoot,
-            className: "text-sm text-primary hover:underline cursor-pointer",
-            children: "创建第一个文档"
-          }
-        )
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: handleCreateRoot, className: "text-sm text-primary hover:underline cursor-pointer", children: "创建第一个文档" })
       ] }),
       tree.map((node2) => /* @__PURE__ */ jsxRuntimeExports.jsx(
         DocItem,
@@ -20954,12 +13358,12 @@ function Sidebar({ activeId, onActiveChange }) {
           depth: 0,
           activeId,
           expandedIds,
-          onOpenDoc: handleOpenDoc,
+          onOpen: handleOpen,
           onToggle: handleToggle,
           onCreateChild: handleCreateChild,
           onDelete: handleDelete2
         },
-        node2.doc.docId
+        node2.doc.doc_id
       ))
     ] })
   ] });
@@ -20969,11 +13373,11 @@ function bind(fn, thisArg) {
     return fn.apply(thisArg, arguments);
   };
 }
-const { toString: toString$3 } = Object.prototype;
+const { toString: toString$2 } = Object.prototype;
 const { getPrototypeOf } = Object;
 const { iterator, toStringTag } = Symbol;
 const kindOf = /* @__PURE__ */ ((cache2) => (thing) => {
-  const str = toString$3.call(thing);
+  const str = toString$2.call(thing);
   return cache2[str] || (cache2[str] = str.slice(8, -1).toLowerCase());
 })(/* @__PURE__ */ Object.create(null));
 const kindOfTest = (type) => {
@@ -21984,7 +14388,7 @@ const prototype = AxiosURLSearchParams.prototype;
 prototype.append = function append(name2, value) {
   this._pairs.push([name2, value]);
 };
-prototype.toString = function toString2(encoder) {
+prototype.toString = function toString(encoder) {
   const _encode = encoder ? function(value) {
     return encoder.call(this, value, encode$2);
   } : encode$2;
@@ -22352,13 +14756,13 @@ function speedometer(samplesCount, min2) {
   let firstSampleTS;
   min2 = min2 !== void 0 ? min2 : 1e3;
   return function push2(chunkLength) {
-    const now2 = Date.now();
+    const now = Date.now();
     const startedAt = timestamps[tail];
     if (!firstSampleTS) {
-      firstSampleTS = now2;
+      firstSampleTS = now;
     }
     bytes[head] = chunkLength;
-    timestamps[head] = now2;
+    timestamps[head] = now;
     let i = tail;
     let bytesCount = 0;
     while (i !== head) {
@@ -22369,10 +14773,10 @@ function speedometer(samplesCount, min2) {
     if (head === tail) {
       tail = (tail + 1) % samplesCount;
     }
-    if (now2 - firstSampleTS < min2) {
+    if (now - firstSampleTS < min2) {
       return;
     }
-    const passed = startedAt && now2 - startedAt;
+    const passed = startedAt && now - startedAt;
     return passed ? Math.round(bytesCount * 1e3 / passed) : void 0;
   };
 }
@@ -22381,8 +14785,8 @@ function throttle(fn, freq) {
   let threshold = 1e3 / freq;
   let lastArgs;
   let timer;
-  const invoke = (args, now2 = Date.now()) => {
-    timestamp = now2;
+  const invoke = (args, now = Date.now()) => {
+    timestamp = now;
     lastArgs = null;
     if (timer) {
       clearTimeout(timer);
@@ -22391,10 +14795,10 @@ function throttle(fn, freq) {
     fn(...args);
   };
   const throttled = (...args) => {
-    const now2 = Date.now();
-    const passed = now2 - timestamp;
+    const now = Date.now();
+    const passed = now - timestamp;
     if (passed >= threshold) {
-      invoke(args, now2);
+      invoke(args, now);
     } else {
       lastArgs = args;
       if (!timer) {
@@ -22739,7 +15143,7 @@ const xhrAdapter = isXHRAdapterSupported && function(config2) {
       done();
       request = null;
     };
-    request.onerror = function handleError2(event) {
+    request.onerror = function handleError(event) {
       const msg = event && event.message ? event.message : "Network Error";
       const err = new AxiosError$1(msg, AxiosError$1.ERR_NETWORK, config2, request);
       err.event = event || null;
@@ -23010,7 +15414,7 @@ const test = (fn, ...args) => {
 };
 const factory = (env2) => {
   const globalObject = utils$1.global ?? globalThis;
-  const { ReadableStream: ReadableStream2, TextEncoder: TextEncoder2 } = globalObject;
+  const { ReadableStream: ReadableStream2, TextEncoder } = globalObject;
   env2 = utils$1.merge.call(
     {
       skipUndefined: true
@@ -23029,7 +15433,7 @@ const factory = (env2) => {
     return false;
   }
   const isReadableStreamSupported = isFetchSupported && isFunction$1(ReadableStream2);
-  const encodeText = isFetchSupported && (typeof TextEncoder2 === "function" ? /* @__PURE__ */ ((encoder) => (str) => encoder.encode(str))(new TextEncoder2()) : async (str) => new Uint8Array(await new Request(str).arrayBuffer()));
+  const encodeText = isFetchSupported && (typeof TextEncoder === "function" ? /* @__PURE__ */ ((encoder) => (str) => encoder.encode(str))(new TextEncoder()) : async (str) => new Uint8Array(await new Request(str).arrayBuffer()));
   const supportsRequestStream = isRequestSupported && isReadableStreamSupported && test(() => {
     let duplexAccessed = false;
     const request = new Request(platform$2.origin, {
@@ -23244,7 +15648,7 @@ const factory = (env2) => {
           } else if (typeof responseData.size === "number") {
             materializedSize = responseData.size;
           } else if (typeof responseData === "string") {
-            materializedSize = typeof TextEncoder2 === "function" ? new TextEncoder2().encode(responseData).byteLength : responseData.length;
+            materializedSize = typeof TextEncoder === "function" ? new TextEncoder().encode(responseData).byteLength : responseData.length;
           }
         }
         if (typeof materializedSize === "number" && materializedSize > maxContentLength) {
@@ -23864,13 +16268,13 @@ Object.entries(HttpStatusCode$1).forEach(([key, value]) => {
 });
 function createInstance$1(defaultConfig) {
   const context = new Axios$1(defaultConfig);
-  const instance2 = bind(Axios$1.prototype.request, context);
-  utils$1.extend(instance2, Axios$1.prototype, context, { allOwnKeys: true });
-  utils$1.extend(instance2, context, null, { allOwnKeys: true });
-  instance2.create = function create2(instanceConfig) {
+  const instance = bind(Axios$1.prototype.request, context);
+  utils$1.extend(instance, Axios$1.prototype, context, { allOwnKeys: true });
+  utils$1.extend(instance, context, null, { allOwnKeys: true });
+  instance.create = function create2(instanceConfig) {
     return createInstance$1(mergeConfig$1(defaultConfig, instanceConfig));
   };
-  return instance2;
+  return instance;
 }
 const axios = createInstance$1(defaults);
 axios.Axios = Axios$1;
@@ -27112,13 +19516,13 @@ class ApiError extends Error {
 }
 function createApiClient(options = {}) {
   const { timeout = 1e4, unwrap = false } = options;
-  const instance2 = axios.create({
+  const instance = axios.create({
     baseURL: API_BASE_URL,
     headers: { "Content-Type": "application/json" },
     timeout
   });
   if (unwrap) {
-    instance2.interceptors.response.use(
+    instance.interceptors.response.use(
       (res) => {
         const body = res.data;
         if (body.code !== 0) {
@@ -27138,111 +19542,8 @@ function createApiClient(options = {}) {
       }
     );
   }
-  return instance2;
+  return instance;
 }
-class RpcError extends Error {
-  /** JSON-RPC 错误码（如 -32601 method_not_found / -32001 not_found） */
-  code;
-  constructor(code2, message) {
-    super(message);
-    this.name = "RpcError";
-    this.code = code2;
-  }
-}
-class WsClient {
-  ws = null;
-  nextId = 1;
-  pending = /* @__PURE__ */ new Map();
-  agentHandlers = /* @__PURE__ */ new Set();
-  url;
-  reconnectDelay = 1e3;
-  shouldReconnect = true;
-  connectPromise = null;
-  constructor(url) {
-    this.url = url;
-  }
-  /** 建立连接（幂等，并发调用复用同一 Promise）。 */
-  connect() {
-    if (this.connectPromise) return this.connectPromise;
-    this.connectPromise = this.doConnect();
-    return this.connectPromise;
-  }
-  doConnect() {
-    return new Promise((resolve, reject) => {
-      const ws = new WebSocket(this.url);
-      this.ws = ws;
-      ws.onopen = () => {
-        this.reconnectDelay = 1e3;
-        this.connectPromise = null;
-        resolve();
-      };
-      ws.onmessage = (e) => {
-        if (typeof e.data === "string") this.handleMessage(e.data);
-      };
-      ws.onclose = () => {
-        this.ws = null;
-        this.connectPromise = null;
-        for (const p of this.pending.values()) p.reject(new Error("连接已关闭"));
-        this.pending.clear();
-        if (this.shouldReconnect) {
-          setTimeout(() => this.connect().catch(() => {
-          }), this.reconnectDelay);
-          this.reconnectDelay = Math.min(this.reconnectDelay * 2, 1e4);
-        }
-      };
-      ws.onerror = () => reject(new Error(`WS 连接失败: ${this.url}`));
-    });
-  }
-  handleMessage(data) {
-    let msg;
-    try {
-      msg = JSON.parse(data);
-    } catch {
-      return;
-    }
-    if ("id" in msg && msg.id != null && !("method" in msg)) {
-      const p = this.pending.get(msg.id);
-      if (p) {
-        this.pending.delete(msg.id);
-        if (msg.error) p.reject(new RpcError(msg.error.code, msg.error.message));
-        else p.resolve(msg.result);
-      }
-    } else if ("method" in msg) {
-      this.agentHandlers.forEach((h2) => {
-        try {
-          h2(msg.params, msg.method);
-        } catch {
-        }
-      });
-    }
-  }
-  /** 发 JSON-RPC 请求，返回结果。 */
-  rpc(method, params) {
-    return new Promise((resolve, reject) => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        reject(new Error("WS 未连接"));
-        return;
-      }
-      const id = this.nextId++;
-      this.pending.set(id, {
-        resolve: (v2) => resolve(v2),
-        reject
-      });
-      const req = { jsonrpc: "2.0", id, method, params };
-      this.ws.send(JSON.stringify(req));
-    });
-  }
-  /** 订阅 agent 流式事件，返回取消订阅函数。 */
-  onAgentEvent(handler) {
-    this.agentHandlers.add(handler);
-    return () => this.agentHandlers.delete(handler);
-  }
-}
-function buildWsUrl() {
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  return `${proto}://${location.host}/ws`;
-}
-const wsClient = new WsClient(buildWsUrl());
 createApiClient({ timeout: 1e4, unwrap: true });
 function searchDocuments(query) {
   return wsClient.rpc("documents.search", { query });
@@ -27978,12 +20279,12 @@ function update(forkRef, refs) {
     forkRef.callback = null;
     return;
   }
-  forkRef.callback = (instance2) => {
+  forkRef.callback = (instance) => {
     if (forkRef.cleanup) {
       forkRef.cleanup();
       forkRef.cleanup = null;
     }
-    if (instance2 != null) {
+    if (instance != null) {
       const cleanupCallbacks = Array(refs.length).fill(null);
       for (let i = 0; i < refs.length; i += 1) {
         const ref = refs[i];
@@ -27992,14 +20293,14 @@ function update(forkRef, refs) {
         }
         switch (typeof ref) {
           case "function": {
-            const refCleanup = ref(instance2);
+            const refCleanup = ref(instance);
             if (typeof refCleanup === "function") {
               cleanupCallbacks[i] = refCleanup;
             }
             break;
           }
           case "object": {
-            ref.current = instance2;
+            ref.current = instance;
             break;
           }
         }
@@ -33544,18 +25845,18 @@ function register$1(hook) {
 }
 function fastComponent(fn) {
   const FastComponent = (props, forwardedRef) => {
-    const instance2 = useRefWithInit(createInstance).current;
+    const instance = useRefWithInit(createInstance).current;
     let result;
     try {
-      currentInstance = instance2;
+      currentInstance = instance;
       for (const hook of hooks) {
-        hook.before(instance2);
+        hook.before(instance);
       }
       result = fn(props, forwardedRef);
       for (const hook of hooks) {
-        hook.after(instance2);
+        hook.after(instance);
       }
-      instance2.didInitialize = true;
+      instance.didInitialize = true;
     } finally {
       currentInstance = void 0;
     }
@@ -33579,16 +25880,16 @@ function useStoreR19(store, selector, a1, a2, a3) {
   return shimExports.useSyncExternalStore(store.subscribe, getSelection, getSelection);
 }
 register$1({
-  before(instance2) {
-    instance2.syncIndex = 0;
-    if (!instance2.didInitialize) {
-      instance2.syncTick = 1;
-      instance2.syncHooks = [];
-      instance2.didChangeStore = true;
-      instance2.getSnapshot = () => {
+  before(instance) {
+    instance.syncIndex = 0;
+    if (!instance.didInitialize) {
+      instance.syncTick = 1;
+      instance.syncHooks = [];
+      instance.didChangeStore = true;
+      instance.getSnapshot = () => {
         let didChange2 = false;
-        for (let i = 0; i < instance2.syncHooks.length; i += 1) {
-          const hook = instance2.syncHooks[i];
+        for (let i = 0; i < instance.syncHooks.length; i += 1) {
+          const hook = instance.syncHooks[i];
           const value = hook.selector(hook.store.state, hook.a1, hook.a2, hook.a3);
           if (hook.didChange || !Object.is(hook.value, value)) {
             didChange2 = true;
@@ -33597,19 +25898,19 @@ register$1({
           }
         }
         if (didChange2) {
-          instance2.syncTick += 1;
+          instance.syncTick += 1;
         }
-        return instance2.syncTick;
+        return instance.syncTick;
       };
     }
   },
-  after(instance2) {
-    if (instance2.syncHooks.length > 0) {
-      if (instance2.didChangeStore) {
-        instance2.didChangeStore = false;
-        instance2.subscribe = (onStoreChange) => {
+  after(instance) {
+    if (instance.syncHooks.length > 0) {
+      if (instance.didChangeStore) {
+        instance.didChangeStore = false;
+        instance.subscribe = (onStoreChange) => {
           const stores = /* @__PURE__ */ new Set();
-          for (const hook of instance2.syncHooks) {
+          for (const hook of instance.syncHooks) {
             stores.add(hook.store);
           }
           const unsubscribes = [];
@@ -33623,19 +25924,19 @@ register$1({
           };
         };
       }
-      shimExports.useSyncExternalStore(instance2.subscribe, instance2.getSnapshot, instance2.getSnapshot);
+      shimExports.useSyncExternalStore(instance.subscribe, instance.getSnapshot, instance.getSnapshot);
     }
   }
 });
 function useStoreFast(store, selector, a1, a2, a3) {
-  const instance2 = getInstance();
-  if (!instance2) {
+  const instance = getInstance();
+  if (!instance) {
     return useStoreR19(store, selector, a1, a2, a3);
   }
-  const index2 = instance2.syncIndex;
-  instance2.syncIndex += 1;
+  const index2 = instance.syncIndex;
+  instance.syncIndex += 1;
   let hook;
-  if (!instance2.didInitialize) {
+  if (!instance.didInitialize) {
     hook = {
       store,
       selector,
@@ -33645,12 +25946,12 @@ function useStoreFast(store, selector, a1, a2, a3) {
       value: selector(store.getSnapshot(), a1, a2, a3),
       didChange: false
     };
-    instance2.syncHooks.push(hook);
+    instance.syncHooks.push(hook);
   } else {
-    hook = instance2.syncHooks[index2];
+    hook = instance.syncHooks[index2];
     if (hook.store !== store || hook.selector !== selector || !Object.is(hook.a1, a1) || !Object.is(hook.a2, a2) || !Object.is(hook.a3, a3)) {
       if (hook.store !== store) {
-        instance2.didChangeStore = true;
+        instance.didChangeStore = true;
       }
       hook.store = store;
       hook.selector = selector;
@@ -34034,16 +26335,16 @@ function useAnimationsFinished(elementOrRef, waitForStartingStyleRemoved = false
     if (typeof resolvedElement.getAnimations !== "function" || globalThis.BASE_UI_ANIMATIONS_DISABLED) {
       fnToExecute();
     } else {
-      let execWaitForStartingStyleRemoved = function() {
+      let execWaitForStartingStyleRemoved2 = function() {
         const startingStyleAttribute = TransitionStatusDataAttributes.startingStyle;
         if (!resolvedElement.hasAttribute(startingStyleAttribute)) {
-          frame.request(exec);
+          frame.request(exec2);
           return;
         }
         const attributeObserver = new MutationObserver(() => {
           if (!resolvedElement.hasAttribute(startingStyleAttribute)) {
             attributeObserver.disconnect();
-            exec();
+            exec2();
           }
         });
         attributeObserver.observe(resolvedElement, {
@@ -34053,7 +26354,7 @@ function useAnimationsFinished(elementOrRef, waitForStartingStyleRemoved = false
         signal?.addEventListener("abort", () => attributeObserver.disconnect(), {
           once: true
         });
-      }, exec = function() {
+      }, exec2 = function() {
         Promise.all(resolvedElement.getAnimations().map((anim) => anim.finished)).then(() => {
           if (signal?.aborted) {
             return;
@@ -34067,15 +26368,16 @@ function useAnimationsFinished(elementOrRef, waitForStartingStyleRemoved = false
             }
             done();
           } else if (currentAnimations.length > 0 && currentAnimations.some((anim) => anim.pending || anim.playState !== "finished")) {
-            exec();
+            exec2();
           }
         });
       };
+      var execWaitForStartingStyleRemoved = execWaitForStartingStyleRemoved2, exec = exec2;
       if (waitForStartingStyleRemoved) {
-        execWaitForStartingStyleRemoved();
+        execWaitForStartingStyleRemoved2();
         return;
       }
-      frame.request(exec);
+      frame.request(exec2);
     }
   });
 }
@@ -34490,38 +26792,38 @@ class HoverInteraction {
     return this.dispose;
   };
 }
-function clearSafePolygonPointerEventsMutation(instance2) {
-  if (!instance2.performedPointerEventsMutation) {
+function clearSafePolygonPointerEventsMutation(instance) {
+  if (!instance.performedPointerEventsMutation) {
     return;
   }
-  instance2.pointerEventsScopeElement?.style.removeProperty("pointer-events");
-  instance2.pointerEventsReferenceElement?.style.removeProperty("pointer-events");
-  instance2.pointerEventsFloatingElement?.style.removeProperty("pointer-events");
-  instance2.performedPointerEventsMutation = false;
-  instance2.pointerEventsScopeElement = null;
-  instance2.pointerEventsReferenceElement = null;
-  instance2.pointerEventsFloatingElement = null;
+  instance.pointerEventsScopeElement?.style.removeProperty("pointer-events");
+  instance.pointerEventsReferenceElement?.style.removeProperty("pointer-events");
+  instance.pointerEventsFloatingElement?.style.removeProperty("pointer-events");
+  instance.performedPointerEventsMutation = false;
+  instance.pointerEventsScopeElement = null;
+  instance.pointerEventsReferenceElement = null;
+  instance.pointerEventsFloatingElement = null;
 }
-function applySafePolygonPointerEventsMutation(instance2, options) {
+function applySafePolygonPointerEventsMutation(instance, options) {
   const {
     scopeElement,
     referenceElement,
     floatingElement
   } = options;
-  clearSafePolygonPointerEventsMutation(instance2);
-  instance2.performedPointerEventsMutation = true;
-  instance2.pointerEventsScopeElement = scopeElement;
-  instance2.pointerEventsReferenceElement = referenceElement;
-  instance2.pointerEventsFloatingElement = floatingElement;
+  clearSafePolygonPointerEventsMutation(instance);
+  instance.performedPointerEventsMutation = true;
+  instance.pointerEventsScopeElement = scopeElement;
+  instance.pointerEventsReferenceElement = referenceElement;
+  instance.pointerEventsFloatingElement = floatingElement;
   scopeElement.style.pointerEvents = "none";
   referenceElement.style.pointerEvents = "auto";
   floatingElement.style.pointerEvents = "auto";
 }
 function useHoverInteractionSharedState(store) {
-  const instance2 = useRefWithInit(HoverInteraction.create).current;
+  const instance = useRefWithInit(HoverInteraction.create).current;
   const data = store.context.dataRef.current;
   if (!data.hoverInteractionState) {
-    data.hoverInteractionState = instance2;
+    data.hoverInteractionState = instance;
   }
   useOnMount(data.hoverInteractionState.disposeEffect);
   return data.hoverInteractionState;
@@ -34538,11 +26840,11 @@ function useHoverFloatingInteraction(context, parameters = {}) {
     enabled = true,
     closeDelay: closeDelayProp = 0
   } = parameters;
-  const instance2 = useHoverInteractionSharedState(store);
+  const instance = useHoverInteractionSharedState(store);
   const tree = useFloatingTree();
   const parentId = useFloatingParentNodeId();
   const isClickLikeOpenEvent$1 = useStableCallback(() => {
-    return isClickLikeOpenEvent(dataRef.current.openEvent?.type, instance2.interactedInside);
+    return isClickLikeOpenEvent(dataRef.current.openEvent?.type, instance.interactedInside);
   });
   const isHoverOpen = useStableCallback(() => {
     const type = dataRef.current.openEvent?.type;
@@ -34552,37 +26854,37 @@ function useHoverFloatingInteraction(context, parameters = {}) {
     return isTargetInsideEnabledTrigger(target, store.context.triggerElements);
   });
   const closeWithDelay = reactExports.useCallback((event) => {
-    const closeDelay = getDelay(closeDelayProp, "close", instance2.pointerType);
+    const closeDelay = getDelay(closeDelayProp, "close", instance.pointerType);
     const close = () => {
       store.setOpen(false, createChangeEventDetails(triggerHover, event));
       tree?.events.emit("floating.closed", event);
     };
     if (closeDelay) {
-      instance2.openChangeTimeout.start(closeDelay, close);
+      instance.openChangeTimeout.start(closeDelay, close);
     } else {
-      instance2.openChangeTimeout.clear();
+      instance.openChangeTimeout.clear();
       close();
     }
-  }, [closeDelayProp, store, instance2, tree]);
+  }, [closeDelayProp, store, instance, tree]);
   const clearPointerEvents = useStableCallback(() => {
-    clearSafePolygonPointerEventsMutation(instance2);
+    clearSafePolygonPointerEventsMutation(instance);
   });
   const handleInteractInside = useStableCallback((event) => {
     const target = getTarget(event);
     if (!isInteractiveElement(target)) {
-      instance2.interactedInside = false;
+      instance.interactedInside = false;
       return;
     }
-    instance2.interactedInside = target?.closest("[aria-haspopup]") != null;
+    instance.interactedInside = target?.closest("[aria-haspopup]") != null;
   });
   useIsoLayoutEffect(() => {
     if (!open) {
-      instance2.pointerType = void 0;
-      instance2.restTimeoutPending = false;
-      instance2.interactedInside = false;
+      instance.pointerType = void 0;
+      instance.restTimeoutPending = false;
+      instance.interactedInside = false;
       clearPointerEvents();
     }
-  }, [open, instance2, clearPointerEvents]);
+  }, [open, instance, clearPointerEvents]);
   reactExports.useEffect(() => {
     return clearPointerEvents;
   }, [clearPointerEvents]);
@@ -34590,7 +26892,7 @@ function useHoverFloatingInteraction(context, parameters = {}) {
     if (!enabled) {
       return void 0;
     }
-    if (open && instance2.handleCloseOptions?.blockPointerEvents && isHoverOpen() && isElement(domReferenceElement) && floatingElement) {
+    if (open && instance.handleCloseOptions?.blockPointerEvents && isHoverOpen() && isElement(domReferenceElement) && floatingElement) {
       const ref = domReferenceElement;
       const floatingEl = floatingElement;
       const doc = ownerDocument(floatingElement);
@@ -34598,8 +26900,8 @@ function useHoverFloatingInteraction(context, parameters = {}) {
       if (parentFloating) {
         parentFloating.style.pointerEvents = "";
       }
-      const scopeElement = instance2.handleCloseOptions?.getScope?.() ?? instance2.pointerEventsScopeElement ?? parentFloating ?? ref.closest("[data-rootownerid]") ?? doc.body;
-      applySafePolygonPointerEventsMutation(instance2, {
+      const scopeElement = instance.handleCloseOptions?.getScope?.() ?? instance.pointerEventsScopeElement ?? parentFloating ?? ref.closest("[data-rootownerid]") ?? doc.body;
+      applySafePolygonPointerEventsMutation(instance, {
         scopeElement,
         referenceElement: ref,
         floatingElement: floatingEl
@@ -34609,14 +26911,14 @@ function useHoverFloatingInteraction(context, parameters = {}) {
       };
     }
     return void 0;
-  }, [enabled, open, domReferenceElement, floatingElement, instance2, isHoverOpen, tree, parentId, clearPointerEvents]);
+  }, [enabled, open, domReferenceElement, floatingElement, instance, isHoverOpen, tree, parentId, clearPointerEvents]);
   const childClosedTimeout = useTimeout();
   reactExports.useEffect(() => {
     if (!enabled) {
       return void 0;
     }
     function onFloatingMouseEnter() {
-      instance2.openChangeTimeout.clear();
+      instance.openChangeTimeout.clear();
       childClosedTimeout.clear();
       tree?.events.off("floating.closed", onNodeClosed);
       clearPointerEvents();
@@ -34629,8 +26931,8 @@ function useHoverFloatingInteraction(context, parameters = {}) {
       if (isRelatedTargetInsideEnabledTrigger(event.relatedTarget)) {
         return;
       }
-      if (instance2.handler) {
-        instance2.handler(event);
+      if (instance.handler) {
+        instance.handler(event);
         return;
       }
       clearPointerEvents();
@@ -34662,7 +26964,7 @@ function useHoverFloatingInteraction(context, parameters = {}) {
       }
       tree?.events.off("floating.closed", onNodeClosed);
     };
-  }, [enabled, floatingElement, store, dataRef, isClickLikeOpenEvent$1, isRelatedTargetInsideEnabledTrigger, closeWithDelay, clearPointerEvents, handleInteractInside, instance2, tree, parentId, childClosedTimeout]);
+  }, [enabled, floatingElement, store, dataRef, isClickLikeOpenEvent$1, isRelatedTargetInsideEnabledTrigger, closeWithDelay, clearPointerEvents, handleInteractInside, instance, tree, parentId, childClosedTimeout]);
 }
 function useInteractions(propsList = []) {
   const referenceDeps = propsList.map((key) => key?.reference);
@@ -41449,28 +33751,32 @@ function EditorPage({ documentId }) {
       setDoc(null);
       return;
     }
-    let off;
     let cancelled = false;
-    const refresh = () => {
-      const d2 = readAllDocuments().find((x) => x.docId === documentId) ?? null;
-      if (!cancelled) setDoc(d2);
-    };
-    ensureIndex().then(() => {
+    wsClient.connect().then(async () => {
       if (cancelled) return;
-      refresh();
-      off = subscribeIndex(refresh);
-    }).catch((e) => console.error("[editor] ensureIndex 失败", e));
+      try {
+        const res = await wsClient.rpc("documents.get", {
+          id: documentId
+        });
+        if (!cancelled) setDoc(res.document);
+      } catch (e) {
+        console.error("[editor] get 失败", e);
+      }
+    });
     return () => {
       cancelled = true;
-      off?.();
     };
   }, [documentId]);
   const handleTitleBlur = reactExports.useCallback(
-    (e) => {
+    async (e) => {
       const newTitle = e.currentTarget.textContent ?? "";
       if (documentId && doc && newTitle !== doc.title) {
-        renameDocument(documentId, newTitle).catch((err) => console.error("标题保存失败:", err));
-        updateTab(documentId, { title: newTitle });
+        try {
+          await wsClient.rpc("documents.rename", { id: documentId, title: newTitle });
+          updateTab(documentId, { title: newTitle });
+        } catch (e2) {
+          console.error("标题保存失败:", e2);
+        }
       }
     },
     [documentId, doc, updateTab]
@@ -41497,8 +33803,8 @@ function EditorPage({ documentId }) {
       }
     ),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "rounded-lg border border-dashed border-border p-12 text-center text-muted-foreground", children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm", children: "🛠 块编辑器升级中（Loro CRDT 重写）" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs mt-2 opacity-80", children: "文档树已支持创建 / 删除 / 重命名 + 多端实时同步；正文编辑器即将重写" })
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm", children: "🛠 块编辑器升级中" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs mt-2 opacity-80", children: "文档树已支持创建 / 删除 / 重命名；正文编辑器即将重写" })
     ] })
   ] }) }) });
 }
@@ -41994,7 +34300,7 @@ function be(e, r2, n, t) {
 function te(e, r2) {
   return e.Uri.parse(r2);
 }
-function Oe({ original: e, modified: r2, language: n, originalLanguage: t, modifiedLanguage: a, originalModelPath: m, modifiedModelPath: E, keepCurrentOriginalModel: g = false, keepCurrentModifiedModel: N = false, theme: x = "light", loading: P = "Loading...", options: y = {}, height: V = "100%", width: z = "100%", className: F2, wrapperProps: j2 = {}, beforeMount: A = D, onMount: q2 = D }) {
+function Oe({ original: e, modified: r2, language: n, originalLanguage: t, modifiedLanguage: a, originalModelPath: m, modifiedModelPath: E, keepCurrentOriginalModel: g = false, keepCurrentModifiedModel: N = false, theme: x = "light", loading: P = "Loading...", options: y = {}, height: V = "100%", width: z = "100%", className: F, wrapperProps: j2 = {}, beforeMount: A = D, onMount: q2 = D }) {
   let [M, O] = reactExports.useState(false), [T, s] = reactExports.useState(true), u = reactExports.useRef(null), c2 = reactExports.useRef(null), w = reactExports.useRef(null), d2 = reactExports.useRef(q2), o = reactExports.useRef(A), b = reactExports.useRef(false);
   k(() => {
     let i = loader.init();
@@ -42039,7 +34345,7 @@ function Oe({ original: e, modified: r2, language: n, originalLanguage: t, modif
     let i = u.current?.getModel();
     g || i?.original?.dispose(), N || i?.modified?.dispose(), u.current?.dispose();
   }
-  return React.createElement(H, { width: z, height: V, isEditorReady: M, loading: P, _ref: w, className: F2, wrapperProps: j2 });
+  return React.createElement(H, { width: z, height: V, isEditorReady: M, loading: P, _ref: w, className: F, wrapperProps: j2 });
 }
 var ie = Oe;
 reactExports.memo(ie);
@@ -42051,7 +34357,7 @@ function He(e) {
 }
 var se = He;
 var _$1 = /* @__PURE__ */ new Map();
-function Ve({ defaultValue: e, defaultLanguage: r2, defaultPath: n, value: t, language: a, path: m, theme: E = "light", line: g, loading: N = "Loading...", options: x = {}, overrideServices: P = {}, saveViewState: y = true, keepCurrentModel: V = false, width: z = "100%", height: F2 = "100%", className: j2, wrapperProps: A = {}, beforeMount: q2 = D, onMount: M = D, onChange: O, onValidate: T = D }) {
+function Ve({ defaultValue: e, defaultLanguage: r2, defaultPath: n, value: t, language: a, path: m, theme: E = "light", line: g, loading: N = "Loading...", options: x = {}, overrideServices: P = {}, saveViewState: y = true, keepCurrentModel: V = false, width: z = "100%", height: F = "100%", className: j2, wrapperProps: A = {}, beforeMount: q2 = D, onMount: M = D, onChange: O, onValidate: T = D }) {
   let [s, u] = reactExports.useState(false), [c2, w] = reactExports.useState(true), d2 = reactExports.useRef(null), o = reactExports.useRef(null), b = reactExports.useRef(null), L = reactExports.useRef(M), U = reactExports.useRef(q2), I = reactExports.useRef(), i = reactExports.useRef(t), f = se(m), Q = reactExports.useRef(false), B = reactExports.useRef(false);
   k(() => {
     let p = loader.init();
@@ -42105,7 +34411,7 @@ function Ve({ defaultValue: e, defaultLanguage: r2, defaultPath: n, value: t, la
   function pe() {
     I.current?.dispose(), V ? y && _$1.set(m, o.current.saveViewState()) : o.current.getModel()?.dispose(), o.current.dispose();
   }
-  return React.createElement(H, { width: z, height: F2, isEditorReady: s, loading: N, _ref: b, className: j2, wrapperProps: A });
+  return React.createElement(H, { width: z, height: F, isEditorReady: s, loading: N, _ref: b, className: j2, wrapperProps: A });
 }
 var fe = Ve;
 var de = reactExports.memo(fe);
@@ -44258,7 +36564,7 @@ const urlAttributes = {
   ]
 };
 const emptyOptions$2 = {};
-function toString$2(value, options) {
+function toString$1(value, options) {
   const settings = emptyOptions$2;
   const includeImageAlt = typeof settings.includeImageAlt === "boolean" ? settings.includeImageAlt : true;
   const includeHtml = typeof settings.includeHtml === "boolean" ? settings.includeHtml : true;
@@ -47853,7 +40159,7 @@ function createTokenizer(parser2, initialize, from) {
     containerState: {},
     defineSkip,
     events: [],
-    now: now2,
+    now,
     parser: parser2,
     previous: null,
     sliceSerialize,
@@ -47881,7 +40187,7 @@ function createTokenizer(parser2, initialize, from) {
   function sliceStream(token) {
     return sliceChunks(chunks, token);
   }
-  function now2() {
+  function now() {
     const {
       _bufferIndex,
       _index,
@@ -47948,14 +40254,14 @@ function createTokenizer(parser2, initialize, from) {
   function enter(type, fields) {
     const token = fields || {};
     token.type = type;
-    token.start = now2();
+    token.start = now();
     context.events.push(["enter", token, context]);
     stack.push(token);
     return token;
   }
   function exit2(type) {
     const token = stack.pop();
-    token.end = now2();
+    token.end = now();
     context.events.push(["exit", token, context]);
     return token;
   }
@@ -48051,7 +40357,7 @@ function createTokenizer(parser2, initialize, from) {
     }
   }
   function store() {
-    const startPoint = now2();
+    const startPoint = now();
     const startPrevious = context.previous;
     const startCurrentConstruct = context.currentConstruct;
     const startEventsIndex = context.events.length;
@@ -48571,7 +40877,7 @@ function compiler(options) {
     node2.position.end = point(token.end);
   }
   function resume() {
-    return toString$2(this.stack.pop());
+    return toString$1(this.stack.pop());
   }
   function onenterlistordered() {
     this.data.expectingFirstListItemValue = true;
@@ -49553,13 +41859,13 @@ const deserializer = ($2, _2) => {
 };
 const deserialize = (serialized) => deserializer(/* @__PURE__ */ new Map(), serialized)(0);
 const EMPTY = "";
-const { toString: toString$1 } = {};
+const { toString: toString2 } = {};
 const { keys } = Object;
 const typeOf = (value) => {
   const type = typeof value;
   if (type !== "object" || !value)
     return [PRIMITIVE, type];
-  const asString = toString$1.call(value).slice(8, -1);
+  const asString = toString2.call(value).slice(8, -1);
   switch (asString) {
     case "Array":
       return [ARRAY, EMPTY];
@@ -50264,9 +42570,9 @@ function isPlainObject(value) {
 }
 function trough() {
   const fns = [];
-  const pipeline = { run: run2, use };
+  const pipeline = { run, use };
   return pipeline;
-  function run2(...values) {
+  function run(...values) {
     let middlewareIndex = -1;
     const callback = values.pop();
     if (typeof callback !== "function") {
@@ -52711,7 +45017,7 @@ function formatHeadingAsSetext(node2, state) {
     }
   });
   return Boolean(
-    (!node2.depth || node2.depth < 3) && toString$2(node2) && (state.options.setext || literalWithBreak)
+    (!node2.depth || node2.depth < 3) && toString$1(node2) && (state.options.setext || literalWithBreak)
   );
 }
 function heading(node2, _2, state, info) {
@@ -52883,7 +45189,7 @@ function inlineCodePeek() {
   return "`";
 }
 function formatLinkAsAutolink(node2, state) {
-  const raw = toString$2(node2);
+  const raw = toString$1(node2);
   return Boolean(
     !state.options.resourceLink && // If there’s a url…
     node2.url && // And there’s a no title…
@@ -54632,12 +46938,12 @@ function flushCell(map2, context, range, rowKind, rowEnd, previousCell) {
     previousCell.end = Object.assign({}, getPoint(context.events, range[0]));
     map2.add(range[0], 0, [["exit", previousCell, context]]);
   }
-  const now2 = getPoint(context.events, range[1]);
+  const now = getPoint(context.events, range[1]);
   previousCell = {
     type: groupName,
-    start: Object.assign({}, now2),
+    start: Object.assign({}, now),
     // Note: correct end is set later.
-    end: Object.assign({}, now2)
+    end: Object.assign({}, now)
   };
   map2.add(range[1], 0, [["enter", previousCell, context]]);
   if (range[2] !== 0) {
@@ -55708,7 +48014,7 @@ function parseEntities(value, options) {
   }
   let line = (point2 ? point2.line : 0) || 1;
   let column = (point2 ? point2.column : 0) || 1;
-  let previous2 = now2();
+  let previous2 = now();
   let character;
   index2--;
   while (++index2 <= value.length) {
@@ -55832,11 +48138,11 @@ function parseEntities(value, options) {
       }
       if (reference) {
         flush();
-        previous2 = now2();
+        previous2 = now();
         index2 = end - 1;
         column += end - start + 1;
         result.push(reference);
-        const next = now2();
+        const next = now();
         next.offset++;
         if (settings.reference) {
           settings.reference.call(
@@ -55868,7 +48174,7 @@ function parseEntities(value, options) {
     }
   }
   return result.join("");
-  function now2() {
+  function now() {
     return {
       line,
       column,
@@ -55878,7 +48184,7 @@ function parseEntities(value, options) {
   function warning(code2, offset2) {
     let position2;
     if (settings.warning) {
-      position2 = now2();
+      position2 = now();
       position2.column += offset2;
       position2.offset += offset2;
       settings.warning.call(
@@ -55895,7 +48201,7 @@ function parseEntities(value, options) {
       if (settings.text) {
         settings.text.call(settings.textContext || void 0, queue, {
           start: previous2,
-          end: now2()
+          end: now()
         });
       }
       queue = "";

@@ -64,7 +64,7 @@ pub fn build_app(
             get(knowledge_sync::snapshot),
         )
         .route("/api/v1/knowledge/sync", get(knowledge_sync::sync))
-        .with_state(KnowledgeSyncState::new(backend));
+        .with_state(KnowledgeSyncState::new(backend.clone()));
 
     let settings_routes = Router::new()
         .route(
@@ -84,9 +84,10 @@ pub fn build_app(
 
     let ws_routes = Router::new()
         .route("/ws", get(ws::ws_handler))
-        .with_state(ws::WsState { agent: agent_state });
+        .with_state(ws::WsState { agent: agent_state, backend });
 
-    agent_routes
+    Router::new()
+        .merge(agent_routes)
         .merge(knowledge_routes)
         .merge(settings_routes)
         .merge(ws_routes)

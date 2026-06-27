@@ -23,6 +23,8 @@ pub trait DocumentStore: Send + Sync {
     fn create_document(&self, doc: &Document) -> Result<(), StoreError>;
     fn get_document(&self, doc_id: &str) -> Result<Option<Document>, StoreError>;
     fn list_children(&self, parent_doc_id: Option<&str>) -> Result<Vec<Document>, StoreError>;
+    /// 所有文档（扁平，含 parent_doc_id 层级信息；前端 buildTree 组装）
+    fn list_all_documents(&self) -> Result<Vec<Document>, StoreError>;
     fn rename_document(&self, doc_id: &str, title: &str) -> Result<(), StoreError>;
     fn move_document(&self, doc_id: &str, new_parent: Option<&str>) -> Result<(), StoreError>;
     fn delete_document(&self, doc_id: &str) -> Result<(), StoreError>;
