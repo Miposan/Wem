@@ -1,8 +1,8 @@
 //! WebSocket + JSON-RPC 端点（`/ws`）
 //!
 //! 客户端连上后发 JSON-RPC 2.0 请求，server 返回响应；`agent.chat` 走流式
-//! （server→client notification 推送 AgentEvent）。method 复用 wem-core 的 service
-//! 与 runtime，是 HTTP handler 的「协议无关」包装。
+//! （server→client notification 推送 AgentEvent）。method 是 HTTP handler 的
+//! 「协议无关」包装，block/document 操作基于 DocumentService/BlockService。
 //!
 //! 并发收发：axum 0.8 的 WebSocket 是 `Stream + Sink`，用 `futures::StreamExt::split`
 //! 拆成 sink（推送）+ stream（收请求），sink 用 `Arc<Mutex>` 共享给 agent.chat 推送 task。
@@ -22,9 +22,10 @@ use tokio::sync::Mutex;
 use wem_core::agent::permission::ApprovalDecision;
 use wem_core::agent::runtime::AgentRuntime;
 use wem_core::agent::session::{AgentEvent, SessionConfig};
-use wem_core::block_system::service::{batch, block, document, search, tags};
-use wem_core::block_system::ExportDepth;
+use wem_core::knowledge::service::{BlockService, DocumentService};
+use wem_core::knowledge::storage::LoroBackend;
 use wem_core::dto::request;
+use wem_core::dto::response::{BreadcrumbResult, DocumentContentResult};
 use wem_core::error::AppError;
 use wem_core::repo::Db;
 
@@ -34,10 +35,11 @@ use crate::jsonrpc::{self, Id, Notification, Request, Response};
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
 type WsSink = Arc<Mutex<SplitSink<WebSocket, Message>>>;
 
-/// `/ws` 共享状态：block db + agent runtime。
+/// `/ws` 共享状态：block 后端 + db（派生索引 / session）+ agent runtime。
 #[derive(Clone)]
 pub struct WsState {
     pub db: Db,
+    pub backend: Arc<LoroBackend>,
     pub agent: Arc<AgentState>,
 }
 
@@ -76,122 +78,101 @@ async fn handle_text(text: &str, state: &WsState, sink: &WsSink) {
 }
 
 /// method 分发（async block 内用 `?`，外层 match 转 Response）。
+///
+/// block/document 操作每次构造薄包装的 DocumentService/BlockService（Arc clone，
+/// 开销极小）；agent 操作走 runtime。
 async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
     let id = req.id.clone();
-    let db = &state.db;
+    let doc = DocumentService::new(state.backend.clone());
+    let block = BlockService::new(state.backend.clone());
     let runtime = state.agent.runtime.clone();
-    let method_not_found = |m: &str| AppError::BadRequest(format!("未知 method: {m}（METHOD_NOT_FOUND）"));
+    let method_not_found =
+        |m: &str| AppError::BadRequest(format!("未知 method: {m}（METHOD_NOT_FOUND）"));
 
     let result: Result<Value, AppError> = async {
         match req.method.as_str() {
-            // ── block / document（同步）──
-            "blocks.create" => {
-                let r: request::CreateBlockReq = decode(&req.params)?;
-                to_value(block::create_block(db, r)?)
-            }
-            "blocks.get" => {
-                let r: request::GetBlockReq = decode(&req.params)?;
-                to_value(block::get_block(db, &r.id, r.include_deleted)?)
-            }
-            "blocks.update" => {
-                let r: request::UpdateBlockReq = decode(&req.params)?;
-                to_value(block::update_block(db, &r.id.clone(), r)?)
-            }
-            "blocks.delete" => {
-                let r: request::DeleteBlockReq = decode(&req.params)?;
-                to_value(block::delete_block(db, &r.id, r.editor_id)?)
+            // ── documents ──
+            "documents.list" => {
+                let r: request::ListChildrenReq = decode(&req.params)?;
+                to_value(doc.list_children(r.parent_id.as_deref())?)
             }
             "documents.get" => {
                 let r: request::GetDocumentReq = decode(&req.params)?;
-                to_value(document::get_document_content(db, &r.id)?)
+                let document = doc
+                    .get(&r.id)?
+                    .ok_or_else(|| AppError::NotFound(r.id.clone()))?;
+                let blocks = block.list(&r.id)?;
+                to_value(DocumentContentResult { document, blocks })
             }
-            "documents.list" => to_value(document::list_root_documents(db)?),
-
-            // ── block 写操作 ──
-            "blocks.move" => {
-                let r: request::MoveBlockReq = decode(&req.params)?;
-                to_value(block::move_block(db, &r.id.clone(), r)?)
-            }
-            "blocks.deleteTree" => {
-                let r: request::DeleteBlockReq = decode(&req.params)?;
-                to_value(block::delete_tree(db, &r.id, r.editor_id)?)
-            }
-            "blocks.restore" => {
-                let r: request::RestoreReq = decode(&req.params)?;
-                to_value(block::restore_block(db, &r.id, r.editor_id)?)
-            }
-            "blocks.batch" => {
-                let r: request::BatchReq = decode(&req.params)?;
-                to_value(batch::batch_operations(db, r)?)
-            }
-            "blocks.split" => {
-                let r: request::SplitReq = decode(&req.params)?;
-                to_value(block::split_block(db, &r.id.clone(), r)?)
-            }
-            "blocks.merge" => {
-                let r: request::MergeReq = decode(&req.params)?;
-                to_value(block::merge_block(db, &r.id.clone(), r)?)
-            }
-            "blocks.moveTree" => {
-                let r: request::MoveHeadingTreeReq = decode(&req.params)?;
-                to_value(block::move_heading_tree(db, r)?)
-            }
-            "blocks.export" => {
-                let r: request::ExportBlockReq = decode(&req.params)?;
-                let depth = if r.depth == "children" {
-                    ExportDepth::Children
-                } else {
-                    ExportDepth::Descendants
-                };
-                to_value(block::export_block(db, &r.id, &r.format, depth)?)
-            }
-
-            // ── document 写 / 查询 ──
             "documents.create" => {
                 let r: request::CreateDocumentReq = decode(&req.params)?;
-                to_value(document::create_document(
-                    db,
-                    r.title,
-                    r.parent_id,
-                    r.after_id,
-                    r.editor_id,
+                to_value(doc.create(
+                    &r.title,
+                    r.parent_id.as_deref(),
+                    r.icon.as_deref(),
+                    "system",
                 )?)
+            }
+            "documents.rename" => {
+                let r: request::RenameDocumentReq = decode(&req.params)?;
+                doc.rename(&r.id, &r.title)?;
+                to_value(json!({ "ok": true }))
+            }
+            "documents.move" => {
+                let r: request::MoveDocumentReq = decode(&req.params)?;
+                doc.move_to(&r.id, r.target_parent_id.as_deref())?;
+                to_value(json!({ "ok": true }))
             }
             "documents.delete" => {
                 let r: request::DeleteDocumentReq = decode(&req.params)?;
-                to_value(block::delete_block(db, &r.id, r.editor_id)?)
-            }
-            "documents.children" => {
-                let r: request::GetChildrenReq = decode(&req.params)?;
-                to_value(document::get_document_children(db, &r.id)?)
+                doc.delete(&r.id)?;
+                to_value(json!({ "ok": true }))
             }
             "documents.breadcrumb" => {
                 let r: request::GetDocumentReq = decode(&req.params)?;
-                to_value(document::get_breadcrumb(db, &r.id)?)
+                to_value(BreadcrumbResult {
+                    items: doc.breadcrumb(&r.id)?,
+                })
             }
-            "documents.import" => {
-                let r: request::ImportTextReq = decode(&req.params)?;
-                to_value(document::import_text(db, r)?)
-            }
-            "documents.export" => {
-                let r: request::ExportReq = decode(&req.params)?;
-                to_value(document::export_text(db, &r.id, &r.format)?)
-            }
-            "documents.moveTree" => {
-                let r: request::MoveDocumentTreeReq = decode(&req.params)?;
-                to_value(document::move_document_tree(db, r)?)
-            }
-            "documents.search" => {
-                let p: SearchParams = decode(&req.params)?;
-                to_value(search::search(db, &p.query)?)
-            }
-            "documents.searchRebuild" => to_value(search::rebuild_index(db)?),
 
-            // ── tags ──
-            "tags.list" => to_value(tags::list_tags(db)?),
-            "tags.documents" => {
-                let p: TagParams = decode(&req.params)?;
-                to_value(tags::get_documents_by_tag(db, &p.tag)?)
+            // ── blocks ──
+            "blocks.create" => {
+                let r: request::CreateBlockReq = decode(&req.params)?;
+                let b = block.create(&r.doc_id, r.block_type, r.parent_id.as_deref(), "system")?;
+                if let Some(c) = &r.content {
+                    if !c.is_empty() {
+                        block.update_content(&r.doc_id, &b.block_id, c)?;
+                    }
+                }
+                to_value(block.get(&r.doc_id, &b.block_id)?.unwrap_or(b))
+            }
+            "blocks.get" => {
+                let r: request::GetBlockReq = decode(&req.params)?;
+                to_value(block.get(&r.doc_id, &r.id)?.ok_or_else(|| AppError::NotFound(r.id))?)
+            }
+            "blocks.update" => {
+                let r: request::UpdateBlockReq = decode(&req.params)?;
+                if let Some(c) = r.content {
+                    block.update_content(&r.doc_id, &r.id, &c)?;
+                }
+                if let Some(p) = r.properties {
+                    block.update_properties(&r.doc_id, &r.id, &p)?;
+                }
+                to_value(json!({ "ok": true }))
+            }
+            "blocks.move" => {
+                let r: request::MoveBlockReq = decode(&req.params)?;
+                block.move_block(&r.doc_id, &r.id, r.target_parent_id.as_deref())?;
+                to_value(json!({ "ok": true }))
+            }
+            "blocks.delete" => {
+                let r: request::DeleteBlockReq = decode(&req.params)?;
+                block.delete(&r.doc_id, &r.id)?;
+                to_value(json!({ "ok": true }))
+            }
+            "blocks.list" => {
+                let r: request::ListBlocksReq = decode(&req.params)?;
+                to_value(block.list(&r.doc_id)?)
             }
 
             // ── agent ──
@@ -267,16 +248,6 @@ struct ChatParams {
     session_id: String,
     message: String,
     request_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct SearchParams {
-    query: String,
-}
-
-#[derive(Deserialize)]
-struct TagParams {
-    tag: String,
 }
 
 #[derive(Deserialize)]

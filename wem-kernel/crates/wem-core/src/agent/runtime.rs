@@ -284,7 +284,6 @@ impl AgentRuntime {
             event_tx,
             cancel,
             max_ctx,
-            self.db.clone(),
             persist_fn,
             permission,
             self.hooks.clone(),

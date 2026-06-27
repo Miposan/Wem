@@ -21,8 +21,6 @@
 
 pub mod file_ops;
 pub mod shell_ops;
-pub mod doc_ops;
-pub mod memory_ops;
 pub mod search_ops;
 
 use std::collections::{HashMap, HashSet};
@@ -34,7 +32,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::permission::Decision;
 use crate::agent::provider::ToolDef;
-use crate::repo::Db;
 
 /// 工具执行结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,7 +55,6 @@ impl ToolResult {
 pub struct ToolContext {
     pub working_dir: PathBuf,   // 当前工作目录（文件操作的基础路径）
     pub session_id: String,     // 当前会话 ID
-    pub db: Option<Db>,         // 数据库实例（doc/memory 等需要数据库的工具）
     pub cancel: tokio_util::sync::CancellationToken, // 取消令牌（长任务工具可检查响应中断）
     pub progress: tokio::sync::broadcast::Sender<crate::agent::session::AgentEvent>, // 事件广播（工具可发进度）
 }
@@ -165,7 +161,6 @@ impl ToolRegistry {
         reg.register_filesystem_tools();
         reg.register_search_tools();
         reg.register_shell_tools();
-        reg.register_knowledge_tools();
         reg
     }
 
@@ -185,17 +180,6 @@ impl ToolRegistry {
     /// Shell 工具（shell_exec）
     fn register_shell_tools(&mut self) {
         self.register(Arc::new(shell_ops::ShellExec));
-    }
-
-    /// 知识库工具（doc_*/memory_*）
-    fn register_knowledge_tools(&mut self) {
-        self.register(Arc::new(doc_ops::DocList));
-        self.register(Arc::new(doc_ops::DocGet));
-        self.register(Arc::new(doc_ops::DocWrite));
-        self.register(Arc::new(doc_ops::DocSearch));
-        self.register(Arc::new(memory_ops::MemoryGet));
-        self.register(Arc::new(memory_ops::MemorySearch));
-        self.register(Arc::new(memory_ops::MemoryWrite));
     }
 
     pub fn register(&mut self, tool: Arc<dyn Tool>) {

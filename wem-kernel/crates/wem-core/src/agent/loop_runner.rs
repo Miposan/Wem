@@ -54,7 +54,6 @@ use crate::agent::provider::{ContentBlock, Message, Provider, StreamEvent, Token
 use crate::agent::retry::{self, RetryPolicy};
 use crate::agent::session::{AgentEvent, PendingApproval, Phase, Session, SessionState};
 use crate::agent::tools::{ToolContext, ToolRegistry, ToolResult};
-use crate::repo::Db;
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
 const MAX_TOOL_CONCURRENCY: usize = 8;
@@ -75,7 +74,6 @@ pub struct AgentLoop {
     context_manager: ContextManager,                  // 上下文窗口管理器（截断 + 压缩）
     max_context_tokens: u32,                          // 上下文窗口上限（状态栏 context% 显示用）
     retry_policy: RetryPolicy,                        // LLM 调用重试策略
-    db: Option<Db>,                                   // 数据库（供工具使用）
     event_tx: tokio::sync::broadcast::Sender<AgentEvent>, // 事件广播发送端
     cancel: tokio_util::sync::CancellationToken,      // 取消令牌，用于中断循环
     persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>, // 消息持久化回调
@@ -167,7 +165,6 @@ impl AgentLoop {
         event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
         cancel: tokio_util::sync::CancellationToken,
         max_context_tokens: u32,
-        db: Option<Db>,
         persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>,
         permission: Arc<Mutex<PermissionEngine>>,
         hooks: crate::agent::hooks::HookEngine,
@@ -179,7 +176,6 @@ impl AgentLoop {
             context_manager: ContextManager::new(max_context_tokens),
             max_context_tokens,
             retry_policy: RetryPolicy::default(),
-            db,
             event_tx,
             cancel,
             persist_fn,
@@ -297,7 +293,6 @@ impl AgentLoop {
                 &s.config.working_dir,
                 s.config.system_prompt_override.as_deref(),
                 Some(&s.user_context),
-                self.db.as_ref(),
             );
             let tool_defs = self.tools.tool_defs(&s.config.allowed_tools);
             let temperature = s.config.temperature;
@@ -723,7 +718,6 @@ impl AgentLoop {
                 let ctx = ToolContext {
                     working_dir: working_dir.to_path_buf(),
                     session_id: session_id.to_string(),
-                    db: self.db.clone(),
                     cancel: self.cancel.clone(),
                     progress: self.event_tx.clone(),
                 };
@@ -848,7 +842,6 @@ impl AgentLoop {
                 let ctx = ToolContext {
                     working_dir: working_dir.to_path_buf(),
                     session_id: session_id.to_string(),
-                    db: self.db.clone(),
                     cancel: self.cancel.clone(),
                     progress: self.event_tx.clone(),
                 };

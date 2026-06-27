@@ -6,7 +6,6 @@ pub mod tools;
 pub mod permission;
 pub mod prompt;
 pub mod context;
-pub mod workspace;
 pub mod session;
 pub mod loop_runner;
 pub mod runtime;

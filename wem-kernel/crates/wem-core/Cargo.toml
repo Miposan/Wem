@@ -86,3 +86,7 @@ regex = "1.12.3"
 
 # 文本 diff（agent/tools/file_ops 变更预览）
 similar = "2"
+
+# CRDT 协同文档底座（knowledge 重构：树结构 + 富文本 + 事件日志 + 多端同步 + 历史版本）
+# 锁定 minor=1.13：Loro 1.x 仍在快速迭代、minor 间偶有 API 变化，patch 升级安全但跨 minor 需回归验证。
+loro = "1.13"

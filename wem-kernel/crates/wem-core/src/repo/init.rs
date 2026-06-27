@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use rusqlite::Connection;
 
 use crate::error::AppError;
-use crate::block_system::model::ROOT_ID;
+const ROOT_ID: &str = "stub-root"; // TODO 老 root 块逻辑，新 knowledge 待删
 
 use super::schema;
 

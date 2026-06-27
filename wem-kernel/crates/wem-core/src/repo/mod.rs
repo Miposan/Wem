@@ -1,11 +1,10 @@
 //! 数据库运行时基础设施
 //!
 //! 提供 Db 类型别名和锁管理。
-//! 初始化逻辑在 repo/init.rs，持久化操作在 repo/block_repo.rs / repo/oplog_repo.rs。
+//! 初始化逻辑在 repo/init.rs；session 持久化在 session_repo.rs。
+//! （block 数据由 LoroDoc 承载，见 knowledge/storage；本模块只剩 session 基础设施。）
 
-pub mod block_repo;
 pub(crate) mod init;
-pub mod oplog_repo;
 pub mod session_repo;
 mod schema;
 

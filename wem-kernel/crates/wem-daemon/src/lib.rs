@@ -1,10 +1,11 @@
 //! Wem Daemon — HTTP 适配层
 //!
-//! 将 wem-core 的能力暴露为 HTTP API（block_system + agent + settings）。
+//! 将 wem-core 的能力暴露为 HTTP API（knowledge + agent + settings）。
 //! 依赖 wem-core（纯逻辑）+ axum（HTTP）。本 crate 不含业务逻辑。
 
 mod agent_handler;
-mod block_handler;
+mod asset_store;
+mod knowledge_handler;
 mod jsonrpc;
 pub mod ws;
 pub mod server;

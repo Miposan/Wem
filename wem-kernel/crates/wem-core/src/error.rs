@@ -124,3 +124,19 @@ impl From<rusqlite::Error> for AppError {
         AppError::Internal(e.to_string())
     }
 }
+
+/// 存储层（knowledge）错误 → 应用错误。
+///
+/// 「找不到」类（document / block / parent）映射为 404，其余（Loro / Db）映射为 500。
+/// 让 handler / agent 在调用 DocumentService / BlockService 时可直接用 `?`。
+impl From<crate::knowledge::storage::StoreError> for AppError {
+    fn from(e: crate::knowledge::storage::StoreError) -> Self {
+        use crate::knowledge::storage::StoreError as S;
+        match e {
+            S::DocumentNotFound(id) | S::BlockNotFound(id) | S::ParentNotFound(id) => {
+                AppError::NotFound(id)
+            }
+            other => AppError::Internal(other.to_string()),
+        }
+    }
+}

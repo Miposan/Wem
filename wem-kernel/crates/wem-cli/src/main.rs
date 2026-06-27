@@ -147,13 +147,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| ".".to_string());
 
+    // knowledge CRDT 后端：启动从磁盘加载快照，后台定期持久化
+    let backend = Arc::new(wem_core::knowledge::storage::LoroBackend::new(&asset_data_root));
+
+    // 后台定期持久化（每 5s save 文档树索引 + 已加载内容文档；CRDT 快照冷启动兜底）
+    {
+        let b = backend.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                let bb = b.clone();
+                if let Err(e) = tokio::task::spawn_blocking(move || bb.persist_all()).await {
+                    eprintln!("knowledge persist join error: {e}");
+                }
+            }
+        });
+    }
+
     // ─── 根据子命令启动 ──────────────────────────────────
 
     match cli.command.unwrap_or(Commands::Chat) {
         Commands::Serve { host, port } => {
             let addr = format!("{}:{}", host, port);
             let app = wem_daemon::build_app(
-                db, agent_state, asset_data_root, &cfg.server.cors_origin,
+                db, backend.clone(), agent_state, asset_data_root, &cfg.server.cors_origin,
             );
             println!("Wem Kernel serving on {}", addr);
             let listener = tokio::net::TcpListener::bind(&addr).await?;
@@ -164,7 +181,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             match tokio::net::TcpListener::bind(&addr).await {
                 Ok(listener) => {
                     let app = wem_daemon::build_app(
-                        db, agent_state, asset_data_root, &cfg.server.cors_origin,
+                        db, backend.clone(), agent_state, asset_data_root, &cfg.server.cors_origin,
                     );
                     println!("HTTP server on {}", addr);
                     tokio::spawn(async move {

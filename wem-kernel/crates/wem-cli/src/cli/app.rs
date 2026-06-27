@@ -212,11 +212,6 @@ pub struct App {
 
 impl App {
     pub async fn new(runtime: Arc<AgentRuntime>, model: String) -> Self {
-        // 初始化 workspace
-        if let Some(db) = runtime.db() {
-            let _ = wem_core::block_system::service::wem::ensure_workspace(db);
-        }
-
         // 创建默认 session
         let mut config = SessionConfig::default();
         config.model = model.clone();
