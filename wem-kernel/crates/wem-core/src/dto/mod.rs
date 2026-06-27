@@ -1,5 +1,7 @@
-pub mod request;
-pub mod response;
+//! DTO — 统一响应格式。
+//!
+//! 老的 knowledge request/response（REST CRUD 契约）已随 daemon knowledge 暴露层删除。
+//! knowledge 子系统未来走 Loro 同步网关，不再需要 REST CRUD 契约。
 
 use serde::Serialize;
 
@@ -22,5 +24,3 @@ impl<T: Serialize> ApiResponse<T> {
         }
     }
 }
-
-// 注：blocking 辅助（原在此）已随 HTTP 层迁至 wem-daemon。

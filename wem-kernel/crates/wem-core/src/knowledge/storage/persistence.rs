@@ -5,15 +5,17 @@
 //! - 各文档内容 → `<data_root>/knowledge/content/<doc_id>.loro`
 //!
 //! 冷启动：[`load_index`] / [`load_content`] 读快照 import 到 LoroDoc（文件不存在
-//! 视为空新建）；content 按需加载（首次访问该文档时）。
-//! 持久化：[`save_index`] / [`save_content`] 导出快照覆盖写。
+//! 视为空新建）；内容按需加载（首次访问该文档时）。
+//! 持久化：[`save_index_bytes`] / [`save_content_bytes`] 接收**已 export 的字节**
+//! 写盘——export 在 [`super::loro_backend::LoroBackend::persist_all`] 的锁内完成，
+//! 写盘在锁外，避免慢 IO 阻塞读路径。
 //!
 //! 未来多端实时同步走 Loro subscribe（WS 推送 update），快照仅用于冷启动 +
 //! 离线兜底；届时可叠加 append-only update 文件做增量，快照定期 compaction。
 
 use std::path::{Path, PathBuf};
 
-use loro::{ExportMode, LoroDoc};
+use loro::LoroDoc;
 
 use super::StoreError;
 
@@ -34,17 +36,11 @@ fn content_path(data_root: &Path, doc_id: &str) -> PathBuf {
     content_dir(data_root).join(format!("{doc_id}.loro"))
 }
 
-/// 导出 LoroDoc 快照字节
-fn export_snapshot(doc: &LoroDoc) -> Result<Vec<u8>, StoreError> {
-    doc.export(ExportMode::Snapshot).map_err(|e| StoreError::Loro(format!("{e:?}")))
-}
-
-/// 把 LoroDoc 快照写入文件（覆盖；自动建父目录）
-fn write_snapshot(path: &Path, doc: &LoroDoc) -> Result<(), StoreError> {
+/// 把字节写入文件（覆盖；自动建父目录）
+fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| StoreError::Db(e.to_string()))?;
     }
-    let bytes = export_snapshot(doc)?;
     std::fs::write(path, bytes).map_err(|e| StoreError::Db(e.to_string()))
 }
 
@@ -61,18 +57,22 @@ fn read_snapshot(path: &Path, doc: &LoroDoc) -> Result<bool, StoreError> {
 
 // ─── 对外 API ───────────────────────────────────────────────
 
-pub fn save_index(data_root: &Path, doc: &LoroDoc) -> Result<(), StoreError> {
-    write_snapshot(&index_path(data_root), doc)
+/// 写入文档树索引快照（字节由调用方 export）。
+pub fn save_index_bytes(data_root: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    write_bytes(&index_path(data_root), bytes)
 }
 
+/// 写入某文档内容快照（字节由调用方 export）。
+pub fn save_content_bytes(data_root: &Path, doc_id: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    write_bytes(&content_path(data_root, doc_id), bytes)
+}
+
+/// 冷启动：加载文档树索引快照到 LoroDoc。文件不存在返回 `Ok(false)`。
 pub fn load_index(data_root: &Path, doc: &LoroDoc) -> Result<bool, StoreError> {
     read_snapshot(&index_path(data_root), doc)
 }
 
-pub fn save_content(data_root: &Path, doc_id: &str, doc: &LoroDoc) -> Result<(), StoreError> {
-    write_snapshot(&content_path(data_root, doc_id), doc)
-}
-
+/// 按需加载某文档内容快照到 LoroDoc。文件不存在返回 `Ok(false)`。
 pub fn load_content(data_root: &Path, doc_id: &str, doc: &LoroDoc) -> Result<bool, StoreError> {
     read_snapshot(&content_path(data_root, doc_id), doc)
 }

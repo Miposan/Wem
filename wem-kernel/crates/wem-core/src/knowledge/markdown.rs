@@ -137,9 +137,12 @@ pub fn parse_markdown(md: &str, doc_id: &str) -> Vec<Block> {
             continue;
         }
 
-        // ATX heading
+        // ATX heading：1~6 个 # 后必须跟空白（CommonMark），否则视作段落文本
         let hashes = trimmed.chars().take_while(|&c| c == '#').count();
-        if (1..=6).contains(&hashes) {
+        let after_hash = trimmed.chars().nth(hashes);
+        let is_heading =
+            (1..=6).contains(&hashes) && matches!(after_hash, Some(' ') | Some('\t') | None);
+        if is_heading {
             let after: String = trimmed.chars().skip(hashes).collect();
             let text = after.trim().to_string();
             let mut props = serde_json::Map::new();

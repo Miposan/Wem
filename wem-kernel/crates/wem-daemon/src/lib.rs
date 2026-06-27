@@ -1,12 +1,13 @@
 //! Wem Daemon — HTTP 适配层
 //!
-//! 将 wem-core 的能力暴露为 HTTP API（knowledge + agent + settings）。
+//! 将 wem-core 的能力暴露为 HTTP API（agent + settings）。
+//! knowledge 子系统暂未在此暴露（新架构走 Loro 同步网关，待重新设计）。
 //! 依赖 wem-core（纯逻辑）+ axum（HTTP）。本 crate 不含业务逻辑。
 
 mod agent_handler;
 mod asset_store;
-mod knowledge_handler;
 mod jsonrpc;
+mod knowledge_sync;
 pub mod ws;
 pub mod server;
 mod settings;

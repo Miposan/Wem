@@ -1,8 +1,10 @@
 //! WebSocket + JSON-RPC 端点（`/ws`）
 //!
 //! 客户端连上后发 JSON-RPC 2.0 请求，server 返回响应；`agent.chat` 走流式
-//! （server→client notification 推送 AgentEvent）。method 是 HTTP handler 的
-//! 「协议无关」包装，block/document 操作基于 DocumentService/BlockService。
+//! （server→client notification 推送 AgentEvent）。
+//!
+//! knowledge 的文档/块操作**不再在此暴露**（老 REST/JSON-RPC CRUD 已删）；
+//! 新架构走 Loro 同步网关（前端持 LoroDoc 副本，WS 收发 update），待重新设计。
 //!
 //! 并发收发：axum 0.8 的 WebSocket 是 `Stream + Sink`，用 `futures::StreamExt::split`
 //! 拆成 sink（推送）+ stream（收请求），sink 用 `Arc<Mutex>` 共享给 agent.chat 推送 task。
@@ -22,12 +24,7 @@ use tokio::sync::Mutex;
 use wem_core::agent::permission::ApprovalDecision;
 use wem_core::agent::runtime::AgentRuntime;
 use wem_core::agent::session::{AgentEvent, SessionConfig};
-use wem_core::knowledge::service::{BlockService, DocumentService};
-use wem_core::knowledge::storage::LoroBackend;
-use wem_core::dto::request;
-use wem_core::dto::response::{BreadcrumbResult, DocumentContentResult};
 use wem_core::error::AppError;
-use wem_core::repo::Db;
 
 use crate::agent_handler::{AgentState, CreateSessionReq};
 use crate::jsonrpc::{self, Id, Notification, Request, Response};
@@ -35,11 +32,9 @@ use crate::jsonrpc::{self, Id, Notification, Request, Response};
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
 type WsSink = Arc<Mutex<SplitSink<WebSocket, Message>>>;
 
-/// `/ws` 共享状态：block 后端 + db（派生索引 / session）+ agent runtime。
+/// `/ws` 共享状态：agent runtime。
 #[derive(Clone)]
 pub struct WsState {
-    pub db: Db,
-    pub backend: Arc<LoroBackend>,
     pub agent: Arc<AgentState>,
 }
 
@@ -78,104 +73,14 @@ async fn handle_text(text: &str, state: &WsState, sink: &WsSink) {
 }
 
 /// method 分发（async block 内用 `?`，外层 match 转 Response）。
-///
-/// block/document 操作每次构造薄包装的 DocumentService/BlockService（Arc clone，
-/// 开销极小）；agent 操作走 runtime。
 async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
     let id = req.id.clone();
-    let doc = DocumentService::new(state.backend.clone());
-    let block = BlockService::new(state.backend.clone());
     let runtime = state.agent.runtime.clone();
     let method_not_found =
         |m: &str| AppError::BadRequest(format!("未知 method: {m}（METHOD_NOT_FOUND）"));
 
     let result: Result<Value, AppError> = async {
         match req.method.as_str() {
-            // ── documents ──
-            "documents.list" => {
-                let r: request::ListChildrenReq = decode(&req.params)?;
-                to_value(doc.list_children(r.parent_id.as_deref())?)
-            }
-            "documents.get" => {
-                let r: request::GetDocumentReq = decode(&req.params)?;
-                let document = doc
-                    .get(&r.id)?
-                    .ok_or_else(|| AppError::NotFound(r.id.clone()))?;
-                let blocks = block.list(&r.id)?;
-                to_value(DocumentContentResult { document, blocks })
-            }
-            "documents.create" => {
-                let r: request::CreateDocumentReq = decode(&req.params)?;
-                to_value(doc.create(
-                    &r.title,
-                    r.parent_id.as_deref(),
-                    r.icon.as_deref(),
-                    "system",
-                )?)
-            }
-            "documents.rename" => {
-                let r: request::RenameDocumentReq = decode(&req.params)?;
-                doc.rename(&r.id, &r.title)?;
-                to_value(json!({ "ok": true }))
-            }
-            "documents.move" => {
-                let r: request::MoveDocumentReq = decode(&req.params)?;
-                doc.move_to(&r.id, r.target_parent_id.as_deref())?;
-                to_value(json!({ "ok": true }))
-            }
-            "documents.delete" => {
-                let r: request::DeleteDocumentReq = decode(&req.params)?;
-                doc.delete(&r.id)?;
-                to_value(json!({ "ok": true }))
-            }
-            "documents.breadcrumb" => {
-                let r: request::GetDocumentReq = decode(&req.params)?;
-                to_value(BreadcrumbResult {
-                    items: doc.breadcrumb(&r.id)?,
-                })
-            }
-
-            // ── blocks ──
-            "blocks.create" => {
-                let r: request::CreateBlockReq = decode(&req.params)?;
-                let b = block.create(&r.doc_id, r.block_type, r.parent_id.as_deref(), "system")?;
-                if let Some(c) = &r.content {
-                    if !c.is_empty() {
-                        block.update_content(&r.doc_id, &b.block_id, c)?;
-                    }
-                }
-                to_value(block.get(&r.doc_id, &b.block_id)?.unwrap_or(b))
-            }
-            "blocks.get" => {
-                let r: request::GetBlockReq = decode(&req.params)?;
-                to_value(block.get(&r.doc_id, &r.id)?.ok_or_else(|| AppError::NotFound(r.id))?)
-            }
-            "blocks.update" => {
-                let r: request::UpdateBlockReq = decode(&req.params)?;
-                if let Some(c) = r.content {
-                    block.update_content(&r.doc_id, &r.id, &c)?;
-                }
-                if let Some(p) = r.properties {
-                    block.update_properties(&r.doc_id, &r.id, &p)?;
-                }
-                to_value(json!({ "ok": true }))
-            }
-            "blocks.move" => {
-                let r: request::MoveBlockReq = decode(&req.params)?;
-                block.move_block(&r.doc_id, &r.id, r.target_parent_id.as_deref())?;
-                to_value(json!({ "ok": true }))
-            }
-            "blocks.delete" => {
-                let r: request::DeleteBlockReq = decode(&req.params)?;
-                block.delete(&r.doc_id, &r.id)?;
-                to_value(json!({ "ok": true }))
-            }
-            "blocks.list" => {
-                let r: request::ListBlocksReq = decode(&req.params)?;
-                to_value(block.list(&r.doc_id)?)
-            }
-
-            // ── agent ──
             "agent.sessions.create" => {
                 let r: CreateSessionReq = decode(&req.params)?;
                 let sid = runtime.create_session(build_config(r));
