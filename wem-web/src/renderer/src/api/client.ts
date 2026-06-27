@@ -30,10 +30,6 @@ const api = createApiClient({ timeout: 10_000, unwrap: true })
 export { ApiError } from './base'
 export { wsClient } from './ws'
 
-function post<T>(url: string, data?: unknown) {
-  return api.post<T>(url, data).then((r) => r.data as T)
-}
-
 // ---- Document ----
 
 export function listDocuments() {

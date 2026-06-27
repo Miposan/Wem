@@ -1,21 +1,14 @@
 //! Document 领域实体
 //!
-//! Document 是 Wem 文件系统的**通用节点**——兼具三重身份：
-//! - **文件夹**：挂子 document（文档树嵌套）
-//! - **文档**：有自己的内容树（block 树，在外挂的内容 LoroDoc 里）
-//! - **挂载点**：挂载任意文件（pdf/py/md/...，引用资源系统）
+//! Document 是知识库文档树的节点：标题 + 图标 + 层级（parent_doc_id）+ 时间戳/作者。
+//! 自身的内容（正文）由内容 LoroDoc 的 block 树承载（见 [`super::storage`])。
 //!
-//! 这是**领域层视图对象**——由 storage 层从文档树索引 LoroDoc 组装。
-//! 不依赖 Loro。
-//!
-//! 对应文档树索引 LoroDoc 的 document 节点关联 Map 字段（P0-2 schema）。
+//! 这是**领域层视图对象**——由 storage 层从文档树索引 LoroDoc 组装，不依赖 Loro。
 
-/// Document — 文件系统通用节点
+/// Document — 文档树节点
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Document {
-    /// 稳定 document ID
-    ///
-    /// 同时是它的**内容 LoroDoc 的存储 key**（统一寻址，不需单独 ref 字段）。
+    /// 稳定 document ID，同时是它的内容 LoroDoc 的存储 key。
     pub doc_id: String,
 
     /// 标题
@@ -48,10 +41,14 @@ pub struct Document {
 
     /// 创建者（`user:{id}` / `agent:{id}:{name}` / `system`）
     pub author: String,
+
+    /// 权限预留（当前 `None` = 无限制；未来 daemon 仲裁 r/w/删）。schema 占位，不实做逻辑。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<String>,
 }
 
 impl Document {
-    /// 新建一个 document（简化构造；storage 层负责补时间戳/id）
+    /// 新建一个 document（storage 层负责补时间戳/id）
     pub fn new(doc_id: impl Into<String>, title: impl Into<String>, author: impl Into<String>) -> Self {
         Self {
             doc_id: doc_id.into(),
@@ -63,6 +60,7 @@ impl Document {
             created: String::new(),
             modified: String::new(),
             author: author.into(),
+            permission: None,
         }
     }
 }

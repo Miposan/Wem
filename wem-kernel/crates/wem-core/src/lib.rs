@@ -4,7 +4,6 @@
 
 pub mod agent;
 pub mod knowledge;
-pub mod dto;
 pub mod config;
 pub mod error;
 pub mod repo;

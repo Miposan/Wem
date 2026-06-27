@@ -15,10 +15,6 @@ tower-http = { version = "0.6", features = ["cors"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# 资源文件去重（asset_store：sha256 内容寻址）
-sha2 = "0.10"
-hex = "0.4"
-
 # 并发安全 HashMap（knowledge_sync 同步网关的 per-doc 订阅者表）
 dashmap = "6"
 

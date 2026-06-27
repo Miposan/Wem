@@ -11,7 +11,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use tower_http::cors::{Any, CorsLayer};
 
-use wem_core::dto::ApiResponse;
+use crate::dto::ApiResponse;
 use wem_core::knowledge::storage::LoroBackend;
 
 use crate::agent_handler::{self, AgentState};

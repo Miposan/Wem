@@ -12,7 +12,6 @@
 //! 新架构下 knowledge 通过 **Loro 同步网关** 暴露（前端持有 LoroDoc 副本，WS 收发
 //! update），daemon 不再走 REST CRUD。设计见 `Note/block_system_Loro方案-2026-06-26.md`。
 
-pub mod markdown;
 pub mod model;
 pub mod storage;
 
