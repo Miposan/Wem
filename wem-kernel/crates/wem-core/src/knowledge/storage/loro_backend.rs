@@ -82,21 +82,18 @@ impl LoroBackend {
     }
 
     /// 内部版本：调用者已持有 `arc.lock()`（即 doc/tree 锁）时使用。
-    /// 仅查 block_map 缓存 + scan，**不获取任何锁**（避免 Rust 标准 Mutex 不可重入死锁）。
+    /// 仅查 block_map 缓存 + scan，**不获取 arc 锁**（避免 Rust 标准 Mutex 不可重入死锁）。
     fn block_tid_locked(&self, doc_id: &str, block_id: &str, tree: &LoroTree) -> Option<TreeID> {
-        // 缓存快速路径（block_map 与 arc 锁无冲突；锁序 content_docs → block_map 统一）
-        if let Some(tid) = self
-            .block_map
-            .lock()
-            .unwrap()
-            .get(doc_id)
-            .and_then(|m| m.get(block_id))
-            .copied()
-        {
+        // 缓存快速路径：提取值后立即 drop MutexGuard，防止后续 stale-remove 重入死锁
+        let cached = {
+            let map = self.block_map.lock().unwrap();
+            map.get(doc_id).and_then(|m| m.get(block_id)).copied()
+        }; // MutexGuard 在此释放
+        if let Some(tid) = cached {
             if !matches!(tree.parent(tid), Some(TreeParentId::Deleted)) {
                 return Some(tid);
             }
-            // 缓存失效（节点已被删）：移除后走 scan
+            // 缓存失效（节点已被删）：移除 stale entry
             if let Some(m) = self.block_map.lock().unwrap().get_mut(doc_id) {
                 m.remove(block_id);
             }
@@ -109,34 +106,14 @@ impl LoroBackend {
             if let Ok(map) = tree.get_meta(tid) {
                 if let Some(v) = map.get(F_BLOCK_ID) {
                     if v.into_value().ok()?.into_string().ok()?.as_ref() == block_id {
-                        // 缓存
-                        if let Some(m) = self.block_map.lock().unwrap().get_mut(doc_id) {
-                            m.insert(block_id.to_string(), tid);
-                        } else {
-                            self.block_map
-                                .lock()
-                                .unwrap()
-                                .entry(doc_id.to_string())
-                                .or_default()
-                                .insert(block_id.to_string(), tid);
-                        }
+                        // 缓存命中：复用 register_block（已处理 entry.or_default）
+                        self.register_block(doc_id, block_id, tid);
                         return Some(tid);
                     }
                 }
             }
         }
         None
-    }
-
-    /// 获取 block_id 对应的 TreeID（会获取 doc/tree 锁；调用者不得已持有该锁）。
-    fn block_tid(&self, doc_id: &str, block_id: &str) -> Option<TreeID> {
-        // 统一锁顺序（先 content_docs → block_map → LoroDoc），
-        // 避免与 create/register 的 content_docs → block_map 顺序产生死锁。
-        let cache = self.content_docs.lock().unwrap();
-        let arc = cache.get(doc_id)?;
-        let doc = arc.lock().unwrap();
-        let tree = doc.get_tree(CONTENT_TREE);
-        self.block_tid_locked(doc_id, block_id, &tree)
     }
 
     fn register_block(&self, doc_id: &str, block_id: &str, tid: TreeID) {
@@ -335,6 +312,22 @@ fn walk_children(
     }
 }
 
+/// 收集 `root_tid` 的所有子孙 TreeID（含直接子块与后代；不包含 root 自身）。
+/// 用于 delete_block 级联删除子块。
+fn collect_block_descendants(tree: &LoroTree, root_tid: TreeID) -> Vec<TreeID> {
+    let mut out = Vec::new();
+    fn collect(tree: &LoroTree, tid: TreeID, out: &mut Vec<TreeID>) {
+        if let Some(children) = tree.children(TreeParentId::Node(tid)) {
+            for c_tid in children {
+                out.push(c_tid);
+                collect(tree, c_tid, out);
+            }
+        }
+    }
+    collect(tree, root_tid, &mut out);
+    out
+}
+
 // ─── DocumentStore（文档树 = LoroMap，doc_id → 字段子 map）─────────
 
 impl DocumentStore for LoroBackend {
@@ -454,10 +447,12 @@ impl DocumentStore for LoroBackend {
             idx.commit();
             victims
         };
-        // 清理已加载的内容 LoroDoc 副本（磁盘 .loro 清理留待后续）
+        // 清理已加载的内容 LoroDoc 副本与 block_id→TreeID 缓存
         let mut cache = self.content_docs.lock().unwrap();
+        let mut bm = self.block_map.lock().unwrap();
         for id in &descendants {
             cache.remove(id);
+            bm.remove(id);
         }
         Ok(())
     }
@@ -531,6 +526,43 @@ impl BlockStore for LoroBackend {
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
         Ok(self.block_tid_locked(doc_id, block_id, &tree).and_then(|tid| block_from_node(&tree, tid, doc_id)))
+    }
+
+    fn update_block(
+        &self,
+        doc_id: &str,
+        block_id: &str,
+        block_type: Option<BlockType>,
+        content: Option<&str>,
+        properties: Option<&BlockProperties>,
+    ) -> Result<(), StoreError> {
+        let arc = self.content_doc(doc_id)?;
+        let doc = arc.lock().unwrap();
+        let tree = doc.get_tree(CONTENT_TREE);
+        let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
+        let meta = tree.get_meta(tid).map_err(loro_err)?;
+        if let Some(bt) = block_type {
+            meta.insert(F_TYPE, bt.as_str()).map_err(loro_err)?;
+        }
+        if let Some(c) = content {
+            meta.insert(F_CONTENT, c).map_err(loro_err)?;
+        }
+        if let Some(props) = properties {
+            if props.is_empty() {
+                meta.delete(F_PROPERTIES).map_err(loro_err)?;
+            } else {
+                let json = serde_json::to_string(props).map_err(|e| StoreError::Loro(e.to_string()))?;
+                meta.insert(F_PROPERTIES, json.as_str()).map_err(loro_err)?;
+            }
+        }
+        // 更新修改时间
+        let now = format!("{}", std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0));
+        meta.insert(F_MODIFIED, now.as_str()).map_err(loro_err)?;
+        doc.commit();
+        Ok(())
     }
 
     fn update_block_content(&self, doc_id: &str, block_id: &str, content: &str) -> Result<(), StoreError> {
@@ -619,12 +651,25 @@ impl BlockStore for LoroBackend {
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
         let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
+        // 级联删除子块（与 delete_document 一致：删除文件夹语义）
+        let descendants = collect_block_descendants(&tree, tid);
+        let descendant_ids: Vec<String> = descendants
+            .iter()
+            .filter_map(|d_tid| block_from_node(&tree, *d_tid, doc_id).map(|b| b.block_id))
+            .collect();
+        for d_tid in &descendants {
+            tree.delete(*d_tid).map_err(loro_err)?;
+        }
         tree.delete(tid).map_err(loro_err)?;
         doc.commit();
         drop(doc);
-        // 失效 block_id → TreeID 缓存（否则后续 get_block 命中陈旧缓存返回已删块）
-        if let Some(map) = self.block_map.lock().unwrap().get_mut(doc_id) {
-            map.remove(block_id);
+        // 失效 block_id → TreeID 缓存
+        let mut map = self.block_map.lock().unwrap();
+        if let Some(m) = map.get_mut(doc_id) {
+            m.remove(block_id);
+            for id in &descendant_ids {
+                m.remove(id);
+            }
         }
         Ok(())
     }

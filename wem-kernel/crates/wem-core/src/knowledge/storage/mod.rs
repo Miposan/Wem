@@ -42,6 +42,16 @@ pub trait DocumentStore: Send + Sync {
 pub trait BlockStore: Send + Sync {
     fn create_block(&self, block: &Block) -> Result<(), StoreError>;
     fn get_block(&self, doc_id: &str, block_id: &str) -> Result<Option<Block>, StoreError>;
+    /// 组合更新：type / content / properties 任选，一次 commit。
+    /// 单个字段更新（高频内容保存）仍可用 update_block_content / update_block_properties。
+    fn update_block(
+        &self,
+        doc_id: &str,
+        block_id: &str,
+        block_type: Option<crate::knowledge::model::BlockType>,
+        content: Option<&str>,
+        properties: Option<&BlockProperties>,
+    ) -> Result<(), StoreError>;
     fn update_block_type(
         &self,
         doc_id: &str,

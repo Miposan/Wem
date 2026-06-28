@@ -175,17 +175,23 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                 let p: CreateBlockParams = decode(&req.params)?;
                 let after = p.after.clone();
                 let before = p.before.clone();
-                let block = build_block(p);
+                let mut block = build_block(p)?;
                 state.backend.create_block(&block)?;
                 // 定位（create 默认 append 到 parent 末尾；after/before 把它移到指定兄弟旁）
-                if let Some(sibling) = after {
-                    state
-                        .backend
-                        .move_block(&block.doc_id, &block.block_id, MoveTarget::After(sibling))?;
-                } else if let Some(sibling) = before {
-                    state
-                        .backend
-                        .move_block(&block.doc_id, &block.block_id, MoveTarget::Before(sibling))?;
+                if after.is_some() || before.is_some() {
+                    if let Some(sibling) = after {
+                        state
+                            .backend
+                            .move_block(&block.doc_id, &block.block_id, MoveTarget::After(sibling))?;
+                    } else if let Some(sibling) = before {
+                        state
+                            .backend
+                            .move_block(&block.doc_id, &block.block_id, MoveTarget::Before(sibling))?;
+                    }
+                    // 重读以获取 move 后的真实 parent_block_id（避免前端渲染在旧父级下）
+                    if let Some(updated) = state.backend.get_block(&block.doc_id, &block.block_id)? {
+                        block.parent_block_id = updated.parent_block_id;
+                    }
                 }
                 broadcast_all(state, "block.created", json!({ "block": &block })).await;
                 to_value(block)
@@ -197,19 +203,23 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                 to_value(json!({ "ok": true }))
             }
             "blocks.update" => {
-                // 组合更新：type / content / properties 任选（convert 等结构变更一次到位）
                 let p: UpdateBlockParams = decode(&req.params)?;
-                if let Some(bt) = &p.block_type {
-                    let parsed = serde_json::from_str::<BlockType>(&format!("\"{bt}\""))
-                        .map_err(|e| AppError::BadRequest(format!("未知 block_type {bt}: {e}")))?;
-                    state.backend.update_block_type(&p.doc_id, &p.block_id, parsed)?;
-                }
-                if let Some(c) = &p.content {
-                    state.backend.update_block_content(&p.doc_id, &p.block_id, c)?;
-                }
-                if let Some(props) = &p.properties {
-                    state.backend.update_block_properties(&p.doc_id, &p.block_id, props)?;
-                }
+                let block_type: Option<BlockType> = match &p.block_type {
+                    Some(bt) => {
+                        let parsed = serde_json::from_str::<BlockType>(&format!("\"{bt}\""))
+                            .map_err(|e| AppError::BadRequest(format!("未知 block_type {bt}: {e}")))?;
+                        Some(parsed)
+                    }
+                    None => None,
+                };
+                // 一次 commit（原子更新：type/content/properties 同时落盘）
+                state.backend.update_block(
+                    &p.doc_id,
+                    &p.block_id,
+                    block_type,
+                    p.content.as_deref(),
+                    p.properties.as_ref(),
+                )?;
                 broadcast_all(state, "block.updated", json!({ "doc_id": &p.doc_id, "block_id": &p.block_id })).await;
                 to_value(json!({ "ok": true }))
             }
@@ -371,12 +381,14 @@ struct BlockIdParams {
     block_id: String,
 }
 
-fn build_block(p: CreateBlockParams) -> Block {
+fn build_block(p: CreateBlockParams) -> Result<Block, AppError> {
     let now = now_epoch_millis();
     let bt = p.block_type.as_deref().unwrap_or("paragraph");
-    Block {
+    let block_type: BlockType = serde_json::from_str(&format!("\"{bt}\""))
+        .map_err(|e| AppError::BadRequest(format!("未知 block_type {bt}: {e}")))?;
+    Ok(Block {
         block_id: p.block_id,
-        block_type: serde_json::from_str(&format!("\"{bt}\"")).unwrap_or(BlockType::Paragraph),
+        block_type,
         properties: p.properties,
         content: p.content,
         ref_id: None,
@@ -385,7 +397,7 @@ fn build_block(p: CreateBlockParams) -> Block {
         created: now.clone(),
         modified: now,
         author: "user:local".to_string(),
-    }
+    })
 }
 
 /// 组装 Document（时间用 epoch millis 字符串，可比排序；author 默认 user:local）
