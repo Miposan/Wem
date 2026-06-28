@@ -32,7 +32,7 @@ use dashmap::DashMap;
 
 use crate::agent_handler::{AgentState, CreateSessionReq};
 use crate::jsonrpc::{self, Id, Notification, Request, Response};
-use wem_core::knowledge::model::{Block, BlockProperties, BlockType, Document};
+use wem_core::knowledge::model::{Block, BlockProperties, BlockType, Document, MoveTarget};
 use wem_core::knowledge::storage::{BlockStore, DocumentStore, LoroBackend};
 
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
@@ -166,10 +166,27 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                 let blocks = state.backend.list_blocks(&p.doc_id)?;
                 to_value(json!({ "blocks": blocks }))
             }
+            "blocks.get" => {
+                let p: BlockIdParams = decode(&req.params)?;
+                let block = state.backend.get_block(&p.doc_id, &p.block_id)?;
+                to_value(json!({ "block": block }))
+            }
             "blocks.create" => {
                 let p: CreateBlockParams = decode(&req.params)?;
+                let after = p.after.clone();
+                let before = p.before.clone();
                 let block = build_block(p);
                 state.backend.create_block(&block)?;
+                // 定位（create 默认 append 到 parent 末尾；after/before 把它移到指定兄弟旁）
+                if let Some(sibling) = after {
+                    state
+                        .backend
+                        .move_block(&block.doc_id, &block.block_id, MoveTarget::After(sibling))?;
+                } else if let Some(sibling) = before {
+                    state
+                        .backend
+                        .move_block(&block.doc_id, &block.block_id, MoveTarget::Before(sibling))?;
+                }
                 broadcast_all(state, "block.created", json!({ "block": &block })).await;
                 to_value(block)
             }
@@ -177,6 +194,34 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                 let p: UpdateBlockContentParams = decode(&req.params)?;
                 state.backend.update_block_content(&p.doc_id, &p.block_id, &p.content)?;
                 broadcast_all(state, "block.updated", json!({ "doc_id": &p.doc_id, "block_id": &p.block_id, "content": &p.content })).await;
+                to_value(json!({ "ok": true }))
+            }
+            "blocks.update" => {
+                // 组合更新：type / content / properties 任选（convert 等结构变更一次到位）
+                let p: UpdateBlockParams = decode(&req.params)?;
+                if let Some(bt) = &p.block_type {
+                    let parsed = serde_json::from_str::<BlockType>(&format!("\"{bt}\""))
+                        .map_err(|e| AppError::BadRequest(format!("未知 block_type {bt}: {e}")))?;
+                    state.backend.update_block_type(&p.doc_id, &p.block_id, parsed)?;
+                }
+                if let Some(c) = &p.content {
+                    state.backend.update_block_content(&p.doc_id, &p.block_id, c)?;
+                }
+                if let Some(props) = &p.properties {
+                    state.backend.update_block_properties(&p.doc_id, &p.block_id, props)?;
+                }
+                broadcast_all(state, "block.updated", json!({ "doc_id": &p.doc_id, "block_id": &p.block_id })).await;
+                to_value(json!({ "ok": true }))
+            }
+            "blocks.move" => {
+                let p: MoveBlockParams = decode(&req.params)?;
+                let target = match (p.after.as_deref(), p.before.as_deref(), p.parent.as_deref()) {
+                    (Some(after), _, _) => MoveTarget::After(after.to_string()),
+                    (_, Some(before), _) => MoveTarget::Before(before.to_string()),
+                    (_, _, parent) => MoveTarget::Child(parent.map(str::to_string)),
+                };
+                state.backend.move_block(&p.doc_id, &p.block_id, target)?;
+                broadcast_all(state, "block.updated", json!({ "doc_id": &p.doc_id, "block_id": &p.block_id })).await;
                 to_value(json!({ "ok": true }))
             }
             "blocks.delete" => {
@@ -279,7 +324,15 @@ struct CreateBlockParams {
     block_id: String,
     block_type: Option<String>,
     content: Option<String>,
+    /// 类型相关属性（heading.level / code_block.language / list.ordered / ...）
+    #[serde(default)]
+    properties: BlockProperties,
+    /// 父块 ID（None = 文档根）
     parent: Option<String>,
+    /// 排到指定兄弟块之后（优先级高于 before）
+    after: Option<String>,
+    /// 排到指定兄弟块之前
+    before: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -287,6 +340,29 @@ struct UpdateBlockContentParams {
     doc_id: String,
     block_id: String,
     content: String,
+}
+
+/// 组合更新参数（convert / 结构变更用）：三者皆可选，按存在性应用
+#[derive(Deserialize)]
+struct UpdateBlockParams {
+    doc_id: String,
+    block_id: String,
+    block_type: Option<String>,
+    content: Option<String>,
+    #[serde(default)]
+    properties: Option<BlockProperties>,
+}
+
+#[derive(Deserialize)]
+struct MoveBlockParams {
+    doc_id: String,
+    block_id: String,
+    /// 排到指定兄弟块之后（优先级最高）
+    after: Option<String>,
+    /// 排到指定兄弟块之前
+    before: Option<String>,
+    /// 挂到新父块下（None = 提升为文档根；after/before 优先）
+    parent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -301,7 +377,7 @@ fn build_block(p: CreateBlockParams) -> Block {
     Block {
         block_id: p.block_id,
         block_type: serde_json::from_str(&format!("\"{bt}\"")).unwrap_or(BlockType::Paragraph),
-        properties: BlockProperties::new(),
+        properties: p.properties,
         content: p.content,
         ref_id: None,
         parent_block_id: p.parent,

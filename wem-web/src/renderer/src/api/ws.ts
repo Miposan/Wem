@@ -174,7 +174,10 @@ export class WsClient {
     })
   }
 
-  /** 订阅 agent 流式事件，返回取消订阅函数。 */
+  /**
+   * 订阅所有 notification（底层，收所有 method：agent.event / document / block 等）。
+   * 名字历史遗留（原 agent 专用），实际收全部。上层用 onNotification(method, handler) 过滤。
+   */
   onAgentEvent(handler: AgentEventHandler): () => void {
     this.agentHandlers.add(handler)
     return () => this.agentHandlers.delete(handler)

@@ -12,6 +12,6 @@ pub mod block;
 pub mod block_type;
 pub mod document;
 
-pub use block::{Block, BlockProperties};
+pub use block::{Block, BlockProperties, MoveTarget};
 pub use block_type::BlockType;
 pub use document::Document;

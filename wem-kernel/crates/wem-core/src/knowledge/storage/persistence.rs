@@ -33,6 +33,11 @@ fn content_dir(data_root: &Path) -> PathBuf {
 }
 
 fn content_path(data_root: &Path, doc_id: &str) -> PathBuf {
+    // 防 path traversal：doc_id 只允许 [a-zA-Z0-9-]（UUID 格式或 "index"）
+    debug_assert!(
+        !doc_id.is_empty() && doc_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+        "invalid doc_id for content_path: {doc_id}"
+    );
     content_dir(data_root).join(format!("{doc_id}.loro"))
 }
 

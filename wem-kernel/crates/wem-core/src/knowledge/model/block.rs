@@ -80,3 +80,20 @@ impl Block {
         }
     }
 }
+
+/// 块移动目标（覆盖三种语义：reparent / 排到某兄弟之前 / 排到某兄弟之后）
+///
+/// - [`MoveTarget::Child`]：把块挂到 `parent` 下（append 到末尾）。`None` = 提升到文档根。
+/// - [`MoveTarget::Before`] / [`MoveTarget::After`]：排到指定兄弟块的前/后
+///   （Loro `mov_before` / `mov_after`，自动跨父重排）。
+///
+/// 拖拽 before/after、列表缩进/反缩进、heading 嵌套都通过这三者表达。
+#[derive(Debug, Clone)]
+pub enum MoveTarget {
+    /// 挂到 parent 下（append）；None = 文档根
+    Child(Option<String>),
+    /// 排到指定兄弟块之前
+    Before(String),
+    /// 排到指定兄弟块之后
+    After(String),
+}

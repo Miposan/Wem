@@ -5,6 +5,8 @@ wem-kernel/wem.toml
 CLAUDE.md
 Note
 node_modules
+**/out/
+**/wem-data/
 
 # Dependencies
 **/node_modules/

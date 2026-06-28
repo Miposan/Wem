@@ -1,5 +1,11 @@
 //! Knowledge 同步网关 — Loro CRDT 实时同步
 //!
+//! ⚠ **当前无前端消费者**：架构改为"后端权威 + 前端薄客户端"后，前端通过
+//! ws.rs JSON-RPC（documents.*/blocks.*）操作 knowledge，不走 Loro 副本同步。
+//! 此模块的 snapshot/sync 端点保留给**未来多 daemon CRDT 互同步**（桌面/移动/云
+//! 各一个 daemon 时，daemon 间用 Loro snapshot/sync 互相同步）。当前单 daemon 下
+//! 这些端点无消费者。
+//!
 //! 新架构下 knowledge 的**唯一暴露层**（取代老 REST CRUD）：
 //! - `GET /api/v1/knowledge/snapshot/{doc_id}`：冷启动拉全量快照（二进制）
 //! - `WS  /api/v1/knowledge/sync?doc={doc_id}`：双向收发 Loro update（二进制）

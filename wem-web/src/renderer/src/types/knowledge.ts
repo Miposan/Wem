@@ -20,10 +20,29 @@ export interface Document {
   permission?: string
 }
 
-/** BlockType（对齐后端枚举字符串：paragraph/heading/code_block/...） */
-export type BlockType = string
+/** BlockType（对齐后端 BlockType 枚举 snake_case） */
+export type BlockType =
+  | 'paragraph'
+  | 'heading'
+  | 'list'
+  | 'list_item'
+  | 'blockquote'
+  | 'callout'
+  | 'table'
+  | 'code_block'
+  | 'math_block'
+  | 'thematic_break'
+  | 'image'
+  | 'audio'
+  | 'video'
+  | 'iframe'
+  | 'embed'
+  | 'file'
+  | 'document_ref'
+  | 'database_ref'
+  | (string & {}) // 允许未来扩展的未知类型
 
-/** Block —— 内容块（后端 Block 的投影） */
+/** Block —— 内容块（后端 Block 的投影 + 前端组装的物理树子块） */
 export interface Block {
   block_id: string
   block_type: BlockType
@@ -35,4 +54,12 @@ export interface Block {
   created: string
   modified: string
   author: string
+  /**
+   * 前端组装：物理树子块。
+   *
+   * 后端 `blocks.list` 返回扁平数组（仅 `parent_block_id` 表达层级）；
+   * 前端 `buildBlockTree` 按父链组装为物理树后填充此字段。编辑器内部
+   * 的所有树操作（插入/删除/移动/折叠）都基于 `children` 递归进行。
+   */
+  children?: Block[]
 }

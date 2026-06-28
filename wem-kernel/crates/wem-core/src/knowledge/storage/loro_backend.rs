@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use loro::{LoroDoc, LoroMap, LoroTree, TreeID, TreeParentId};
 
-use crate::knowledge::model::{Block, BlockProperties, BlockType, Document};
+use crate::knowledge::model::{Block, BlockProperties, BlockType, Document, MoveTarget};
 
 use super::persistence;
 use super::{BlockStore, DocumentStore, StoreError};
@@ -81,32 +81,62 @@ impl LoroBackend {
         Ok(arc)
     }
 
-    fn block_tid(&self, doc_id: &str, block_id: &str) -> Option<TreeID> {
-        if let Some(tid) = self.block_map.lock().unwrap().get(doc_id)?.get(block_id).copied() {
-            return Some(tid);
+    /// 内部版本：调用者已持有 `arc.lock()`（即 doc/tree 锁）时使用。
+    /// 仅查 block_map 缓存 + scan，**不获取任何锁**（避免 Rust 标准 Mutex 不可重入死锁）。
+    fn block_tid_locked(&self, doc_id: &str, block_id: &str, tree: &LoroTree) -> Option<TreeID> {
+        // 缓存快速路径（block_map 与 arc 锁无冲突；锁序 content_docs → block_map 统一）
+        if let Some(tid) = self
+            .block_map
+            .lock()
+            .unwrap()
+            .get(doc_id)
+            .and_then(|m| m.get(block_id))
+            .copied()
+        {
+            if !matches!(tree.parent(tid), Some(TreeParentId::Deleted)) {
+                return Some(tid);
+            }
+            // 缓存失效（节点已被删）：移除后走 scan
+            if let Some(m) = self.block_map.lock().unwrap().get_mut(doc_id) {
+                m.remove(block_id);
+            }
         }
-        let cache = self.content_docs.lock().unwrap();
-        let arc = cache.get(doc_id)?;
-        let doc = arc.lock().unwrap();
-        let tree = doc.get_tree(CONTENT_TREE);
+        // 扫描 nodes（已跳过已删除节点）
         for tid in tree.nodes() {
+            if matches!(tree.parent(tid), Some(TreeParentId::Deleted)) {
+                continue;
+            }
             if let Ok(map) = tree.get_meta(tid) {
                 if let Some(v) = map.get(F_BLOCK_ID) {
                     if v.into_value().ok()?.into_string().ok()?.as_ref() == block_id {
-                        drop(doc);
-                        drop(cache);
-                        self.block_map
-                            .lock()
-                            .unwrap()
-                            .entry(doc_id.to_string())
-                            .or_default()
-                            .insert(block_id.to_string(), tid);
+                        // 缓存
+                        if let Some(m) = self.block_map.lock().unwrap().get_mut(doc_id) {
+                            m.insert(block_id.to_string(), tid);
+                        } else {
+                            self.block_map
+                                .lock()
+                                .unwrap()
+                                .entry(doc_id.to_string())
+                                .or_default()
+                                .insert(block_id.to_string(), tid);
+                        }
                         return Some(tid);
                     }
                 }
             }
         }
         None
+    }
+
+    /// 获取 block_id 对应的 TreeID（会获取 doc/tree 锁；调用者不得已持有该锁）。
+    fn block_tid(&self, doc_id: &str, block_id: &str) -> Option<TreeID> {
+        // 统一锁顺序（先 content_docs → block_map → LoroDoc），
+        // 避免与 create/register 的 content_docs → block_map 顺序产生死锁。
+        let cache = self.content_docs.lock().unwrap();
+        let arc = cache.get(doc_id)?;
+        let doc = arc.lock().unwrap();
+        let tree = doc.get_tree(CONTENT_TREE);
+        self.block_tid_locked(doc_id, block_id, &tree)
     }
 
     fn register_block(&self, doc_id: &str, block_id: &str, tid: TreeID) {
@@ -285,6 +315,24 @@ fn write_block_meta(map: &LoroMap, b: &Block) -> Result<(), StoreError> {
 
 fn loro_err(e: loro::LoroError) -> StoreError {
     StoreError::Loro(format!("{e:?}"))
+}
+
+/// 按物理树 DFS 前序遍历：从 `parent` 的 children（fractional index 排序）递归。
+/// 用于 `list_blocks` 输出可渲染顺序的扁平块列表。
+fn walk_children(
+    tree: &LoroTree,
+    parent: TreeParentId,
+    doc_id: &str,
+    out: &mut Vec<Block>,
+) {
+    if let Some(children) = tree.children(parent) {
+        for tid in children {
+            if let Some(b) = block_from_node(tree, tid, doc_id) {
+                out.push(b);
+            }
+            walk_children(tree, TreeParentId::Node(tid), doc_id, out);
+        }
+    }
 }
 
 // ─── DocumentStore（文档树 = LoroMap，doc_id → 字段子 map）─────────
@@ -468,7 +516,7 @@ impl BlockStore for LoroBackend {
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
         let parent_tid = match &block.parent_block_id {
-            Some(p) => Some(self.block_tid(&block.doc_id, p).ok_or(StoreError::ParentNotFound(p.clone()))?),
+            Some(p) => Some(self.block_tid_locked(&block.doc_id, p, &tree).ok_or(StoreError::ParentNotFound(p.clone()))?),
             None => None,
         };
         let tid = tree.create(parent_tid).map_err(loro_err)?;
@@ -482,15 +530,33 @@ impl BlockStore for LoroBackend {
         let arc = self.content_doc(doc_id)?;
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
-        Ok(self.block_tid(doc_id, block_id).and_then(|tid| block_from_node(&tree, tid, doc_id)))
+        Ok(self.block_tid_locked(doc_id, block_id, &tree).and_then(|tid| block_from_node(&tree, tid, doc_id)))
     }
 
     fn update_block_content(&self, doc_id: &str, block_id: &str, content: &str) -> Result<(), StoreError> {
         let arc = self.content_doc(doc_id)?;
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
-        let tid = self.block_tid(doc_id, block_id).ok_or(StoreError::BlockNotFound(block_id.into()))?;
+        let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
         tree.get_meta(tid).map_err(loro_err)?.insert(F_CONTENT, content).map_err(loro_err)?;
+        doc.commit();
+        Ok(())
+    }
+
+    fn update_block_type(
+        &self,
+        doc_id: &str,
+        block_id: &str,
+        block_type: BlockType,
+    ) -> Result<(), StoreError> {
+        let arc = self.content_doc(doc_id)?;
+        let doc = arc.lock().unwrap();
+        let tree = doc.get_tree(CONTENT_TREE);
+        let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
+        tree.get_meta(tid)
+            .map_err(loro_err)?
+            .insert(F_TYPE, block_type.as_str())
+            .map_err(loro_err)?;
         doc.commit();
         Ok(())
     }
@@ -504,7 +570,7 @@ impl BlockStore for LoroBackend {
         let arc = self.content_doc(doc_id)?;
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
-        let tid = self.block_tid(doc_id, block_id).ok_or(StoreError::BlockNotFound(block_id.into()))?;
+        let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
         let map = tree.get_meta(tid).map_err(loro_err)?;
         if props.is_empty() {
             map.delete(F_PROPERTIES).map_err(loro_err)?;
@@ -516,16 +582,34 @@ impl BlockStore for LoroBackend {
         Ok(())
     }
 
-    fn move_block(&self, doc_id: &str, block_id: &str, new_parent: Option<&str>) -> Result<(), StoreError> {
+    fn move_block(&self, doc_id: &str, block_id: &str, target: MoveTarget) -> Result<(), StoreError> {
         let arc = self.content_doc(doc_id)?;
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
-        let tid = self.block_tid(doc_id, block_id).ok_or(StoreError::BlockNotFound(block_id.into()))?;
-        let new_parent_tid = match new_parent {
-            Some(p) => Some(self.block_tid(doc_id, p).ok_or(StoreError::ParentNotFound(p.into()))?),
-            None => None,
-        };
-        tree.mov(tid, new_parent_tid).map_err(loro_err)?;
+        let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
+        match target {
+            MoveTarget::Child(parent) => {
+                let parent_tid = match parent.as_deref() {
+                    Some(p) => {
+                        Some(self.block_tid_locked(doc_id, p, &tree).ok_or(StoreError::ParentNotFound(p.into()))?)
+                    }
+                    None => None,
+                };
+                tree.mov(tid, parent_tid).map_err(loro_err)?;
+            }
+            MoveTarget::Before(sibling) => {
+                let sib = self
+                    .block_tid_locked(doc_id, &sibling, &tree)
+                    .ok_or(StoreError::BlockNotFound(sibling.clone()))?;
+                tree.mov_before(tid, sib).map_err(loro_err)?;
+            }
+            MoveTarget::After(sibling) => {
+                let sib = self
+                    .block_tid_locked(doc_id, &sibling, &tree)
+                    .ok_or(StoreError::BlockNotFound(sibling.clone()))?;
+                tree.mov_after(tid, sib).map_err(loro_err)?;
+            }
+        }
         doc.commit();
         Ok(())
     }
@@ -534,9 +618,14 @@ impl BlockStore for LoroBackend {
         let arc = self.content_doc(doc_id)?;
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
-        let tid = self.block_tid(doc_id, block_id).ok_or(StoreError::BlockNotFound(block_id.into()))?;
+        let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
         tree.delete(tid).map_err(loro_err)?;
         doc.commit();
+        drop(doc);
+        // 失效 block_id → TreeID 缓存（否则后续 get_block 命中陈旧缓存返回已删块）
+        if let Some(map) = self.block_map.lock().unwrap().get_mut(doc_id) {
+            map.remove(block_id);
+        }
         Ok(())
     }
 
@@ -544,12 +633,10 @@ impl BlockStore for LoroBackend {
         let arc = self.content_doc(doc_id)?;
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
+        // 按物理树 DFS 前序遍历（children 已按 fractional index 排序，且自动排除
+        // 已删除节点 —— 删除后节点 parent 变为 TreeParentId::Deleted，不在 Root/Node 下）。
         let mut out = Vec::new();
-        for tid in tree.nodes() {
-            if let Some(b) = block_from_node(&tree, tid, doc_id) {
-                out.push(b);
-            }
-        }
+        walk_children(&tree, TreeParentId::Root, doc_id, &mut out);
         Ok(out)
     }
 }

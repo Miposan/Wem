@@ -33,10 +33,10 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_doc_id: Option<String>,
 
-    /// 创建时间（ISO 8601）
+    /// 创建时间（epoch 毫秒字符串，可字符串排序）
     pub created: String,
 
-    /// 最后修改时间（ISO 8601）
+    /// 最后修改时间（epoch 毫秒字符串）
     pub modified: String,
 
     /// 创建者（`user:{id}` / `agent:{id}:{name}` / `system`）

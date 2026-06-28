@@ -12,7 +12,7 @@ pub mod persistence;
 // Loro 后端：构造入口 + 快照导出/导入，对上层（daemon 同步网关）可见。
 pub use loro_backend::LoroBackend;
 
-use crate::knowledge::model::{Block, BlockProperties, Document};
+use crate::knowledge::model::{Block, BlockProperties, Document, MoveTarget};
 
 // ─── 文档树存储接口（文档树索引 LoroDoc 的操作）──────────────────
 
@@ -42,6 +42,12 @@ pub trait DocumentStore: Send + Sync {
 pub trait BlockStore: Send + Sync {
     fn create_block(&self, block: &Block) -> Result<(), StoreError>;
     fn get_block(&self, doc_id: &str, block_id: &str) -> Result<Option<Block>, StoreError>;
+    fn update_block_type(
+        &self,
+        doc_id: &str,
+        block_id: &str,
+        block_type: crate::knowledge::model::BlockType,
+    ) -> Result<(), StoreError>;
     fn update_block_content(&self, doc_id: &str, block_id: &str, content: &str) -> Result<(), StoreError>;
     fn update_block_properties(
         &self,
@@ -49,7 +55,7 @@ pub trait BlockStore: Send + Sync {
         block_id: &str,
         props: &BlockProperties,
     ) -> Result<(), StoreError>;
-    fn move_block(&self, doc_id: &str, block_id: &str, new_parent: Option<&str>) -> Result<(), StoreError>;
+    fn move_block(&self, doc_id: &str, block_id: &str, target: MoveTarget) -> Result<(), StoreError>;
     fn delete_block(&self, doc_id: &str, block_id: &str) -> Result<(), StoreError>;
     fn list_blocks(&self, doc_id: &str) -> Result<Vec<Block>, StoreError>;
 }

@@ -4,7 +4,13 @@
 
 import axios from 'axios'
 import { API_BASE_URL } from '@/lib/utils'
-import type { ApiResponse } from '@/types/api'
+
+/** 统一响应格式（后端 ApiResponse） */
+interface ApiResponse<T = unknown> {
+  code: number
+  msg: string
+  data?: T
+}
 
 // ─── Error ───
 
