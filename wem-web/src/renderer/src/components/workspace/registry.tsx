@@ -11,7 +11,7 @@ import { TabBar } from '@/components/layout/TabBar'
 import { useTabStore } from '@/stores/tabStore'
 import EditorPage from '@/pages/EditorPage'
 import { FileViewer } from '@/components/file-viewer/FileViewer'
-import { CopilotPanel } from '@/components/layout/CopilotPanel'
+import { AgentPanel } from '@/components/AgentPanel'
 
 export interface WorkspacePanelContentProps {
   activeDocId: string | null
@@ -49,11 +49,11 @@ const registryMap: Record<string, WorkspacePanelDef> = {
     title: '文档',
     renderContent: (props) => <DocumentContent {...props} />,
   },
-  copilot: {
-    id: 'copilot',
+  agent: {
+    id: 'agent',
     icon: Bot,
-    title: 'Copilot',
-    renderContent: () => <CopilotPanel />,
+    title: 'Agent',
+    renderContent: () => <AgentPanel />,
   },
   backlinks: {
     id: 'backlinks',

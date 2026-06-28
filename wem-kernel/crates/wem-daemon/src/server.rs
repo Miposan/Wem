@@ -84,7 +84,12 @@ pub fn build_app(
 
     let ws_routes = Router::new()
         .route("/ws", get(ws::ws_handler))
-        .with_state(ws::WsState { agent: agent_state, backend });
+        .with_state(ws::WsState {
+            agent: agent_state,
+            backend,
+            connections: std::sync::Arc::new(dashmap::DashMap::new()),
+            next_conn_id: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
 
     Router::new()
         .merge(agent_routes)

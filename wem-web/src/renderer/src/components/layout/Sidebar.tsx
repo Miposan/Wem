@@ -1,11 +1,12 @@
 /**
  * Sidebar — 文档树（知识库导航）
  *
- * 后端权威架构：薄客户端，调 wsClient.rpc（documents.* JSON-RPC）CRUD。
- * 变更广播（notification）待加（多端实时）；当前 rpc 响应后本地刷新。
+ * 后端权威架构：薄客户端，调 api/knowledge（wsClient.rpc documents.*）CRUD。
+ * 订阅 wsClient.onNotification('document.*') 实时刷新（变更广播后）。
  */
 import { useEffect, useState, useCallback, useRef, memo } from 'react'
 import { ChevronRight, Plus, X } from 'lucide-react'
+import * as knowledgeApi from '@/api/knowledge'
 import { wsClient } from '@/api/ws'
 import { useTabStore } from '@/stores/tabStore'
 import type { Document } from '@/types/knowledge'
@@ -117,8 +118,8 @@ export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
 
   const refresh = useCallback(async () => {
     try {
-      const res = await wsClient.rpc<{ documents: Document[] }>('documents.list')
-      setTree(buildTree(res.documents))
+      const docs = await knowledgeApi.listDocuments()
+      setTree(buildTree(docs))
     } catch (e) {
       console.error('[sidebar] list 失败', e)
     }
@@ -126,13 +127,25 @@ export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
 
   useEffect(() => {
     let cancelled = false
+    let offDocCreated: (() => void) | undefined
+    let offDocUpdated: (() => void) | undefined
+    let offDocDeleted: (() => void) | undefined
+
     wsClient.connect().then(async () => {
       if (cancelled) return
       await refresh()
-      if (!cancelled) setReady(true)
+      if (cancelled) return
+      setReady(true)
+      // 订阅变更广播（多端实时）
+      offDocCreated = wsClient.onNotification('document.created', () => refresh())
+      offDocUpdated = wsClient.onNotification('document.updated', () => refresh())
+      offDocDeleted = wsClient.onNotification('document.deleted', () => refresh())
     })
     return () => {
       cancelled = true
+      offDocCreated?.()
+      offDocUpdated?.()
+      offDocDeleted?.()
     }
   }, [refresh])
 
@@ -154,9 +167,8 @@ export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
   )
 
   const handleCreateRoot = useCallback(async () => {
-    const docId = crypto.randomUUID()
-    const doc = await wsClient.rpc<Document>('documents.create', {
-      doc_id: docId,
+    const doc = await knowledgeApi.createDocument({
+      doc_id: crypto.randomUUID(),
       title: '无标题文档',
     })
     await refresh()
@@ -165,9 +177,8 @@ export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
 
   const handleCreateChild = useCallback(
     async (parentId: string) => {
-      const docId = crypto.randomUUID()
-      const doc = await wsClient.rpc<Document>('documents.create', {
-        doc_id: docId,
+      const doc = await knowledgeApi.createDocument({
+        doc_id: crypto.randomUUID(),
         title: '无标题文档',
         parent: parentId,
       })
@@ -181,7 +192,7 @@ export function Sidebar({ activeId, onActiveChange }: SidebarProps) {
   const handleDelete = useCallback(
     async (id: string) => {
       try {
-        await wsClient.rpc('documents.delete', { id })
+        await knowledgeApi.deleteDocument(id)
         await refresh()
         if (activeId === id) {
           const remaining = collectIds(treeRef.current).filter((i) => i !== id)

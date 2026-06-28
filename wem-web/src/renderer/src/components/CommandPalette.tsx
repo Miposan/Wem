@@ -1,0 +1,157 @@
+/**
+ * CommandPalette — 命令面板（Cmd+K，VS Code/Codex 范式）
+ *
+ * memory `no_url_routing`：Wem 不用 URL 路由，复杂度走 VS Code 命令/视图状态范式。
+ * Cmd+K 打开全局命令面板：搜索命令 + 搜索/打开文档 + 新建文档。
+ */
+import { useState, useEffect, useMemo, useCallback } from 'react'
+import { FilePlus, FileText, Search } from 'lucide-react'
+import * as knowledgeApi from '@/api/knowledge'
+import { useTabStore } from '@/stores/tabStore'
+import type { Document } from '@/types/knowledge'
+
+interface Command {
+  id: string
+  label: string
+  icon: React.ComponentType<{ className?: string }>
+  action: () => void
+  hint?: string
+}
+
+export function CommandPalette({
+  open,
+  onClose,
+  onActiveChange,
+}: {
+  open: boolean
+  onClose: () => void
+  onActiveChange: (id: string | null) => void
+}) {
+  const [query, setQuery] = useState('')
+  const [docs, setDocs] = useState<Document[]>([])
+  const [selectedIndex, setSelectedIndex] = useState(0)
+  const openTab = useTabStore((s) => s.openTab)
+
+  useEffect(() => {
+    if (open) {
+      setQuery('')
+      setSelectedIndex(0)
+      knowledgeApi.listDocuments().then(setDocs).catch(() => {})
+    }
+  }, [open])
+
+  const handleCreateDoc = useCallback(async () => {
+    const doc = await knowledgeApi.createDocument({
+      doc_id: crypto.randomUUID(),
+      title: '无标题文档',
+    })
+    openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document' })
+    onActiveChange(doc.doc_id)
+    onClose()
+  }, [openTab, onActiveChange, onClose])
+
+  const handleOpenDoc = useCallback(
+    (doc: Document) => {
+      openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: doc.icon || '📄', type: 'document' })
+      onActiveChange(doc.doc_id)
+      onClose()
+    },
+    [openTab, onActiveChange, onClose],
+  )
+
+  const commands: Command[] = useMemo(() => {
+    const builtIn: Command[] = [
+      { id: 'new-doc', label: '新建文档', icon: FilePlus, action: handleCreateDoc },
+    ]
+    const docCmds: Command[] = docs.map((d) => ({
+      id: `doc-${d.doc_id}`,
+      label: d.title || '无标题',
+      icon: FileText,
+      action: () => handleOpenDoc(d),
+      hint: '文档',
+    }))
+    return [...builtIn, ...docCmds]
+  }, [docs, handleCreateDoc, handleOpenDoc])
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return commands
+    return commands.filter((c) => c.label.toLowerCase().includes(q))
+  }, [commands, query])
+
+  useEffect(() => {
+    setSelectedIndex(0)
+  }, [query])
+
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        setSelectedIndex((i) => Math.min(i + 1, filtered.length - 1))
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        setSelectedIndex((i) => Math.max(i - 1, 0))
+      } else if (e.key === 'Enter') {
+        e.preventDefault()
+        filtered[selectedIndex]?.action()
+      } else if (e.key === 'Escape') {
+        e.preventDefault()
+        onClose()
+      }
+    },
+    [filtered, selectedIndex, onClose],
+  )
+
+  if (!open) return null
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[15vh] bg-background/40 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg bg-background border border-border rounded-xl shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={handleKeyDown}
+      >
+        {/* 搜索输入 */}
+        <div className="flex items-center gap-2 px-4 py-3 border-b border-border">
+          <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <input
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="输入命令或搜索文档…"
+            className="flex-1 bg-transparent outline-none text-sm text-foreground placeholder:text-muted-foreground"
+          />
+          <kbd className="text-xs text-muted-foreground bg-muted/50 px-1.5 py-0.5 rounded">ESC</kbd>
+        </div>
+
+        {/* 命令列表 */}
+        <div className="max-h-80 overflow-y-auto p-1">
+          {filtered.map((cmd, i) => {
+            const Icon = cmd.icon
+            const isActive = i === selectedIndex
+            return (
+              <button
+                key={cmd.id}
+                onMouseEnter={() => setSelectedIndex(i)}
+                onClick={cmd.action}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-colors text-left cursor-pointer ${
+                  isActive ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/50'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="flex-1 truncate">{cmd.label}</span>
+                {cmd.hint && <span className="text-xs text-muted-foreground/60">{cmd.hint}</span>}
+              </button>
+            )
+          })}
+          {filtered.length === 0 && (
+            <p className="px-3 py-6 text-sm text-muted-foreground text-center">无匹配</p>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

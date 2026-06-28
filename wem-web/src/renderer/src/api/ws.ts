@@ -179,6 +179,14 @@ export class WsClient {
     this.agentHandlers.add(handler)
     return () => this.agentHandlers.delete(handler)
   }
+
+  /** 订阅 notification（method 过滤）。返回取消订阅。用于 knowledge 变更广播。 */
+  onNotification(method: string, handler: (params: unknown) => void): () => void {
+    const h: AgentEventHandler = (_params, m) => {
+      if (m === method) handler(_params)
+    }
+    return this.onAgentEvent(h)
+  }
 }
 
 // ─── 单例（连本地 daemon /ws）──────────────────────────────────

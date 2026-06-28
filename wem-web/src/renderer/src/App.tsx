@@ -1,6 +1,7 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { SidebarSlot } from '@/components/layout/SidebarSlot'
 import { ActivityBar } from '@/components/layout/ActivityBar'
+import { CommandPalette } from '@/components/CommandPalette'
 import { useTabStore } from '@/stores/tabStore'
 import { useLayoutStore } from '@/stores/layoutStore'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -14,6 +15,7 @@ function AppInner() {
   const switchTab = useTabStore(s => s.switchTab)
   const panels = useLayoutStore(s => s.panels)
   const hasLeft = panels.some(p => p.slot === 'left')
+  const [cmdOpen, setCmdOpen] = useState(false)
 
   const handleNavigate = useCallback(
     (id: string, title: string, icon: string) => {
@@ -21,6 +23,18 @@ function AppInner() {
     },
     [openTab],
   )
+
+  // Cmd/Ctrl+K → 命令面板
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+        e.preventDefault()
+        setCmdOpen(v => !v)
+      }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [])
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -35,11 +49,13 @@ function AppInner() {
   const loadRemote = useSettingsStore(s => s.loadRemote)
   useEffect(() => { loadRemote() }, [loadRemote])
 
+  const setActiveDocId = useCallback((id: string | null) => {
+    if (id) switchTab(id)
+  }, [switchTab])
+
   const sidebarContentProps = {
     activeDocId: activeTabId,
-    setActiveDocId: useCallback((id: string | null) => {
-      if (id) switchTab(id)
-    }, [switchTab]),
+    setActiveDocId,
   }
 
   return (
@@ -47,6 +63,11 @@ function AppInner() {
       {hasLeft && <ActivityBar side="left" />}
       {hasLeft && <SidebarSlot side="left" {...sidebarContentProps} />}
       <WorkspaceLayout activeDocId={activeTabId} onNavigate={handleNavigate} />
+      <CommandPalette
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        onActiveChange={setActiveDocId}
+      />
     </div>
   )
 }

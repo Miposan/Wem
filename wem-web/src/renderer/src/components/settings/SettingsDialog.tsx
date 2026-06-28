@@ -4,18 +4,17 @@ import {
   DialogContent,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Settings, Paintbrush, Bot, Info, Keyboard } from 'lucide-react'
+import { Settings, Paintbrush, Bot, Info } from 'lucide-react'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useTheme, type ThemeMode } from '@/theme'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { Slider } from '@/components/ui/slider'
 import { getAgentConfig, type AgentConfigInfo } from '@/api/agent'
-import { ShortcutPanel } from './ShortcutPanel'
 
 // ─── 分类定义 ───
 
-type Category = 'editor' | 'shortcuts' | 'agent' | 'appearance' | 'about'
+type Category = 'editor' | 'agent' | 'appearance' | 'about'
 
 interface CategoryDef {
   id: Category
@@ -25,7 +24,6 @@ interface CategoryDef {
 
 const CATEGORIES: CategoryDef[] = [
   { id: 'editor', label: '编辑器', icon: Settings },
-  { id: 'shortcuts', label: '快捷键', icon: Keyboard },
   { id: 'agent', label: 'Agent', icon: Bot },
   { id: 'appearance', label: '外观', icon: Paintbrush },
   { id: 'about', label: '关于', icon: Info },
@@ -284,7 +282,6 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
 
   const panel = {
     editor: <EditorPanel />,
-    shortcuts: <ShortcutPanel />,
     agent: <AgentPanel />,
     appearance: <AppearancePanel />,
     about: <AboutPanel />,
