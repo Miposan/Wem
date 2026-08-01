@@ -107,6 +107,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
             .min(area.width.saturating_sub(1));
         let visible_rows = area.height.saturating_sub(1).max(1);
         let display_row = row.min(visible_rows.saturating_sub(1));
-        f.set_cursor_position((area.x + col, area.y + 1 + display_row));
+        // 下边框（Borders::BOTTOM）：顶部无边框，内容从 area.y 开始，光标也从此起
+        f.set_cursor_position((area.x + col, area.y + display_row));
     }
 }
