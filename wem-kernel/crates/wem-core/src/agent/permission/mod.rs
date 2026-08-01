@@ -9,7 +9,7 @@
 //! 以下三道防线对 Bypass **免疫**（即使 Bypass 也返回 Ask/Deny）：
 //! - **1d** deny 规则 → Deny
 //! - **1f** content-specific ask 规则 → Ask
-//! - **1g** 危险路径 safetyCheck（.git/.wem/wem.toml/shell config/Windows 可疑模式）→ Ask
+//! - **1g** 危险路径 safetyCheck（.git/.wem/wem.json/shell config/Windows 可疑模式）→ Ask
 //!
 //! # 决策流（check）
 //!
@@ -396,9 +396,9 @@ mod tests {
     #[test]
     fn dangerous_path_bypass_immune() {
         let mut eng = PermissionEngine::with_config(PermissionMode::Bypass, RuleSet::default(), vec![]);
-        // wem.toml 即使 bypass 也 Ask
+        // wem.json 即使 bypass 也 Ask
         assert!(matches!(
-            eng.check(&call_read("wem.toml")),
+            eng.check(&call_read("wem.json")),
             Decision::Ask { .. }
         ));
         // .git/config 同理

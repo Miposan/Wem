@@ -6,6 +6,7 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::text::Line;
@@ -73,6 +74,7 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "/new", desc: "Start a new session" },
     SlashCommand { name: "/resume", desc: "Resume a session" },
     SlashCommand { name: "/model", desc: "Show current model" },
+    SlashCommand { name: "/theme", desc: "Show / switch color theme" },
     SlashCommand { name: "/cost", desc: "Show token usage" },
     SlashCommand { name: "/history", desc: "Show entry count" },
 ];
@@ -86,21 +88,12 @@ pub enum AppPhase {
     Streaming,
     ExecutingTools,
     WaitingPermission,
+    /// 用户 Ctrl+C 取消后、等后端 AgentLoop 确认取消完成前的中间态：
+    /// 阻止再次提交（否则后端 session 仍 Running → "Session is already running"）。
+    Cancelling,
     PickingSession,   // /resume 会话选择浮层
 }
 
-impl AppPhase {
-    pub fn label(&self) -> &str {
-        match self {
-            Self::Idle => "",
-            Self::Thinking => "Thinking",
-            Self::Streaming => "Responding",
-            Self::ExecutingTools => "Running tools",
-            Self::WaitingPermission => "Awaiting approval",
-            Self::PickingSession => "Picking session",
-        }
-    }
-}
 
 // ─── 待审批上下文 ──────────────────────────────────────────────
 
@@ -225,6 +218,10 @@ pub struct App {
     pub tool_expanded: HashSet<usize>,
     /// 本帧工具调用折叠行在终端的 (row, entry_idx) —— 渲染时重建，供鼠标点击命中
     pub tool_click_rows: Vec<(u16, usize)>,
+    /// 鼠标左键按下时的终端 (col, row)—— Up 时据此判定"单击"（容差内）还是拖选
+    pub mouse_down_terminal: Option<(u16, u16)>,
+    /// Cancelling 阶段开始时刻：超时兜底（后端确认取消可能卡在 provider 请求）
+    pub cancel_started: Option<Instant>,
 
     /// 文档视图光标屏幕坐标（draw 后 `set_cursor` 用；None = 不设置）。
     /// 真实终端光标让编辑"无感"（闪烁/跟随/输入法候选框定位）。
@@ -294,6 +291,8 @@ impl App {
             thinking_click_rows: Vec::new(),
             tool_expanded: HashSet::new(),
             tool_click_rows: Vec::new(),
+            mouse_down_terminal: None,
+            cancel_started: None,
             docs_cursor: None,
             chat_visual: Vec::new(),
         }
@@ -412,14 +411,28 @@ impl App {
             self.pending_copy = true;
             return;
         }
-        if self.phase != AppPhase::Idle {
-            self.runtime.abort_session(&self.session_id);
-            self.finalize_streaming();
-            self.phase = AppPhase::Idle;
-            self.agent_rx = None;
-            self.entries.push(ChatEntry::SystemInfo { text: "(cancelled)".into() });
-        } else {
-            self.running = false;
+        match self.phase {
+            // Idle：退出应用
+            AppPhase::Idle => { self.running = false; }
+            // PickingSession：无 agent 在跑，直接回 Idle（不走 Cancelling，否则锁 8s 无意义）
+            AppPhase::PickingSession => { self.phase = AppPhase::Idle; }
+            // 已经在 Cancelling：第二次 Ctrl+C 强制回 Idle（匹配 footer 提示 "⌃C force idle"）
+            AppPhase::Cancelling => {
+                self.phase = AppPhase::Idle;
+                self.agent_rx = None;
+                self.cancel_started = None;
+            }
+            // 正在跑 agent（Thinking/Streaming/ExecutingTools/WaitingPermission）：
+            // 进入 Cancelling，保留 agent_rx 等后端确认取消（Done/Error）再回 Idle。
+            // 若立即设 Idle + 丢弃 agent_rx，后端 session 仍 Running，立刻重发会撞
+            // "Session is already running"（取消信号到 AgentLoop 处理有异步延迟）。
+            _ => {
+                self.runtime.abort_session(&self.session_id);
+                self.finalize_streaming();
+                self.entries.push(ChatEntry::SystemInfo { text: "(cancelled)".into() });
+                self.phase = AppPhase::Cancelling;
+                self.cancel_started = Some(Instant::now());
+            }
         }
     }
 
@@ -743,7 +756,22 @@ impl App {
         self.git_dirty = dirty;
     }
 
+    /// Cancelling 兜底：后端确认取消可能卡在 provider 请求（流式不立即中断）迟迟不达，
+    /// 超时（8s）强制回 Idle，避免永久锁住输入。
+    fn check_cancel_timeout(&mut self) {
+        if self.phase == AppPhase::Cancelling {
+            if let Some(started) = self.cancel_started {
+                if started.elapsed() > Duration::from_secs(8) {
+                    self.phase = AppPhase::Idle;
+                    self.agent_rx = None;
+                    self.cancel_started = None;
+                }
+            }
+        }
+    }
+
     pub fn poll_agent_events(&mut self) {
+        self.check_cancel_timeout();
         let events: Vec<AgentEvent> = {
             let Some(rx) = &mut self.agent_rx else { return };
             let mut collected = Vec::new();
@@ -761,6 +789,26 @@ impl App {
     }
 
     fn handle_agent_event(&mut self, event: AgentEvent) {
+        // Cancelling 阶段：只有 Done/Error 能收尾回 Idle，其余残留事件（broadcast 通道里
+        // Ctrl+C 前的 TextDelta / ToolCallBegin / PhaseChanged）丢弃——否则会把 phase 覆盖
+        // 回 Streaming/ExecutingTools，破坏 Cancelling 状态。
+        if self.phase == AppPhase::Cancelling {
+            match event {
+                AgentEvent::Done => {
+                    self.phase = AppPhase::Idle;
+                    self.agent_rx = None;
+                    self.cancel_started = None;
+                }
+                AgentEvent::Error { message } => {
+                    self.entries.push(ChatEntry::Error { text: message });
+                    self.phase = AppPhase::Idle;
+                    self.agent_rx = None;
+                    self.cancel_started = None;
+                }
+                _ => {} // 丢弃：Cancelling 期间忽略中间态事件
+            }
+            return;
+        }
         match event {
             AgentEvent::TextDelta { text } => {
                 self.streaming_text.push_str(&text);
@@ -827,12 +875,14 @@ impl App {
                 self.finalize_streaming();
                 self.phase = AppPhase::Idle;
                 self.agent_rx = None;
+                self.cancel_started = None;
             }
             AgentEvent::Error { message } => {
                 self.finalize_streaming();
                 self.entries.push(ChatEntry::Error { text: message });
                 self.phase = AppPhase::Idle;
                 self.agent_rx = None;
+                self.cancel_started = None;
             }
         }
     }
@@ -910,6 +960,26 @@ impl App {
                         text: format!("模型 '{name}' 未注册（/model 查看可用）"),
                     });
                 }
+            }
+            // 配色方案：无参列出全部（标星当前），带参切换
+            "/theme" => {
+                let names = crate::tui::ui::theme::Theme::names();
+                let current = crate::tui::ui::theme::current_name();
+                let list: Vec<String> = names
+                    .iter()
+                    .map(|n| if *n == current { format!("★ {n}") } else { format!("  {n}") })
+                    .collect();
+                self.entries.push(ChatEntry::SystemInfo {
+                    text: format!("Theme: {current}\n切换（/theme <名称>）:\n{}", list.join("\n")),
+                });
+            }
+            cmd if cmd.starts_with("/theme ") => {
+                let name = cmd[7..].trim().to_string();
+                crate::tui::ui::theme::set(crate::tui::ui::theme::Theme::from_name(&name));
+                let applied = crate::tui::ui::theme::current_name();
+                self.entries.push(ChatEntry::SystemInfo {
+                    text: format!("配色已切换 → {applied}"),
+                });
             }
             "/cost" => {
                 self.entries.push(ChatEntry::SystemInfo {

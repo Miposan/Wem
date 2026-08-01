@@ -534,39 +534,12 @@ impl DocsState {
         }
     }
 
-    /// 全文档树可视行（保留，供其他用途）
-    pub fn doc_rows(&self) -> Vec<(String, String, usize)> {
-        // 按 parent_doc_id 递归成树，缩进
-        let by_parent: HashMap<Option<&str>, Vec<&Document>> = {
-            let mut m: HashMap<Option<&str>, Vec<&Document>> = HashMap::new();
-            for d in &self.docs {
-                m.entry(d.parent_doc_id.as_deref()).or_default().push(d);
-            }
-            m
-        };
-        let mut rows = Vec::new();
-        fn walk<'a>(
-            parent: Option<&str>,
-            depth: usize,
-            by_parent: &HashMap<Option<&str>, Vec<&'a Document>>,
-            rows: &mut Vec<(String, String, usize)>,
-        ) {
-            if let Some(children) = by_parent.get(&parent) {
-                for d in children {
-                    rows.push((d.doc_id.clone(), d.title.clone(), depth));
-                    walk(Some(&d.doc_id), depth + 1, by_parent, rows);
-                }
-            }
-        }
-        walk(None, 0, &by_parent, &mut rows);
-        rows
-    }
-
     /// 块可视行：(block_id, depth)。
     ///
     /// 平铺语义：块按 `sort` 线性顺序（`self.blocks` 已按 sort 加载）。
     /// depth = 列表缩进（`indent`）；标题/普通块 depth 0（标题用 level 样式区分）。
     /// 树关系由派生索引表达，TUI 显示直接用线性流 + 缩进，无需递归。
+    #[allow(dead_code)]
     pub fn block_rows(&self) -> Vec<(String, usize)> {
         self.blocks
             .iter()

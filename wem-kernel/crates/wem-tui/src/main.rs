@@ -60,24 +60,6 @@ enum Commands {
         /// 文档 ID
         doc_id: String,
     },
-    /// 在文档中创建块（用于快速造数据验证）
-    BlocksCreate {
-        /// 文档 ID
-        doc_id: String,
-        /// 块内容
-        content: String,
-        /// 块类型（默认 paragraph）
-        #[arg(long, default_value = "paragraph")]
-        block_type: String,
-        /// 列表缩进级别（可选，默认 0）
-        #[arg(long)]
-        indent: Option<u32>,
-    },
-    /// 列出文档的块（扁平）
-    BlocksList {
-        /// 文档 ID
-        doc_id: String,
-    },
     /// 全文搜索块内容
     Search {
         /// 搜索关键词
@@ -88,72 +70,6 @@ enum Commands {
     },
 }
 
-/// 构建全部端点 provider（路由层）：遍历 cfg.agent.providers 每个端点构建一个 Provider。
-/// providers 为空时用内置默认端点（default_model 所属的内置 provider）。
-fn build_providers(
-    cfg: &wem_core::config::AgentConfig,
-) -> Result<Vec<(Arc<dyn wem_core::agent::provider::Provider>, wem_core::agent::provider::provider_info::ProviderInfo)>, String> {
-    use wem_core::agent::provider::provider_info::{self, ProviderInfo, WireApi};
-
-    // 端点列表：用户配置的 providers；空 → 内置默认（default_model 所属端点）
-    let infos: Vec<ProviderInfo> = if cfg.providers.is_empty() {
-        let catalog = provider_info::built_in_providers();
-        let hit = catalog
-            .values()
-            .find(|p| p.models.contains(&cfg.default_model))
-            .cloned()
-            .ok_or_else(|| {
-                format!(
-                    "默认模型 '{}' 不在任何内置 provider 的 models 中；\
-                     请在 wem.toml 的 [[agent.providers]] 配置该模型",
-                    cfg.default_model
-                )
-            })?;
-        vec![hit]
-    } else {
-        cfg.providers.clone()
-    };
-
-    let mut providers = Vec::new();
-    for info in infos {
-        let api_key = info.api_key().unwrap_or_default();
-        // headers：ProviderInfo（静态 + env）打底，config.custom_headers 覆盖
-        let mut headers = info.headers_hashmap();
-        for (k, v) in &cfg.custom_headers {
-            headers.insert(k.clone(), v.clone());
-        }
-        // 端点默认模型（Provider 构造 fallback；实际由 session model 经路由覆盖）
-        let endpoint_model = info.models.first().cloned().unwrap_or_else(|| cfg.default_model.clone());
-        let provider: Arc<dyn wem_core::agent::provider::Provider> = match info.wire {
-            WireApi::Chat => Arc::new(
-                wem_core::agent::provider::llm_client::LlmClient::new(
-                    api_key,
-                    info.base_url.clone(),
-                    endpoint_model,
-                    cfg.max_tokens,
-                    &headers,
-                    info.thinking_field,
-                ),
-            ),
-            WireApi::Responses => Arc::new(
-                wem_core::agent::provider::responses_client::ResponsesClient::new(
-                    api_key,
-                    info.base_url.clone(),
-                    endpoint_model,
-                    cfg.max_tokens,
-                    &headers,
-                ),
-            ),
-            WireApi::AnthropicMessages => Arc::new(
-                wem_core::agent::provider::anthropic_compatible::AnthropicProvider::new(api_key)
-                    .with_base_url(info.base_url.clone())
-                    .with_model(endpoint_model),
-            ),
-        };
-        providers.push((provider, info));
-    }
-    Ok(providers)
-}
 
 impl Commands {
     /// 判断是否是知识库 CLI 子命令（轻量路径，不初始化 Agent）
@@ -165,8 +81,6 @@ impl Commands {
                 | Commands::DocsShow { .. }
                 | Commands::DocsRename { .. }
                 | Commands::DocsDelete { .. }
-                | Commands::BlocksCreate { .. }
-                | Commands::BlocksList { .. }
                 | Commands::Search { .. }
         )
     }
@@ -194,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = wem_core::repo::init_db(&cfg.database.path)?;
 
     // 路由层：构建全部端点 provider → 多模型路由表（模型名 → 端点）
-    let model_registry = match build_providers(&cfg.agent) {
+    let model_registry = match wem_core::agent::provider::build_from_config(&cfg.agent) {
         Ok(providers) => wem_core::agent::model_registry::ModelRegistry::from_providers(
             providers,
             cfg.agent.default_model.clone(),
@@ -279,6 +193,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("⚠️  HTTP server 启动失败 ({}): {}，继续启动 CLI", addr, e);
                 }
             }
+            // 从 config 设置 TUI 配色方案（空 = 默认 tokyo-night）
+            if !cfg.theme.is_empty() {
+                tui::ui::theme::set(tui::ui::theme::Theme::from_name(&cfg.theme));
+            }
             tui::run(runtime, model_registry.default_model().to_string(), store.clone()).await?;
         }
 
@@ -347,10 +265,8 @@ fn handle_knowledge_command(command: Commands, db: wem_core::repo::Db) -> Result
             if blocks.is_empty() {
                 println!("（空文档）");
             } else {
-                // 平铺语义：线性顺序 + 列表缩进显示
                 for b in &blocks {
                     let indent = "  ".repeat(b.indent as usize);
-                    let icon = block_type_icon(b.block_type.as_str());
                     let content: String = b
                         .content
                         .as_deref()
@@ -361,7 +277,7 @@ fn handle_knowledge_command(command: Commands, db: wem_core::repo::Db) -> Result
                         .chars()
                         .take(70)
                         .collect();
-                    println!("{indent}{icon} {content}");
+                    println!("{indent}[{}] {content}", b.block_type.as_str());
                 }
             }
         }
@@ -372,75 +288,6 @@ fn handle_knowledge_command(command: Commands, db: wem_core::repo::Db) -> Result
         Commands::DocsDelete { doc_id } => {
             store.delete_document(&doc_id)?;
             println!("✓ 已删除: {}", doc_id);
-        }
-        Commands::BlocksCreate { doc_id, content, block_type, indent } => {
-            use wem_core::knowledge::model::BlockType;
-            // 字符串 → BlockType（未知类型报错，避免写脏数据）
-            let bt = match block_type.as_str() {
-                "heading" => BlockType::Heading,
-                "list" => BlockType::List,
-                "list_item" => BlockType::ListItem,
-                "blockquote" => BlockType::Blockquote,
-                "callout" => BlockType::Callout,
-                "table" => BlockType::Table,
-                "paragraph" => BlockType::Paragraph,
-                "code_block" => BlockType::CodeBlock,
-                "math_block" => BlockType::MathBlock,
-                "thematic_break" => BlockType::ThematicBreak,
-                "image" => BlockType::Image,
-                "audio" => BlockType::Audio,
-                "video" => BlockType::Video,
-                "iframe" => BlockType::Iframe,
-                "embed" => BlockType::Embed,
-                "file" => BlockType::File,
-                "document_ref" => BlockType::DocumentRef,
-                "database_ref" => BlockType::DatabaseRef,
-                other => {
-                    eprintln!("未知块类型: {}（可用: heading/list/paragraph/code_block/...）", other);
-                    return Ok(());
-                }
-            };
-            let now = uuid::Uuid::now_v7().to_string();
-            let block_id = now.clone();
-            let ts = now.clone();
-            // heading 块带默认 level=2，其余空 properties
-            let mut properties = serde_json::Map::new();
-            if bt == BlockType::Heading {
-                properties.insert("level".into(), serde_json::Value::from(2));
-            }
-            let block = Block {
-                block_id: block_id.clone(),
-                block_type: bt,
-                properties,
-                content: Some(content),
-                ref_id: None,
-                indent: indent.unwrap_or(0),
-                doc_id: doc_id.clone(),
-                created: ts.clone(),
-                modified: ts,
-                author: "user:cli".to_string(),
-            };
-            store.create_block(&block)?;
-            println!("✓ 创建块: {} ({})", block.block_id, block.block_type.as_str());
-        }
-        Commands::BlocksList { doc_id } => {
-            let blocks = store.list_blocks(&doc_id)?;
-            if blocks.is_empty() {
-                println!("（无块）");
-            } else {
-                for b in &blocks {
-                    let content_preview: String = b.content.as_deref()
-                        .unwrap_or("")
-                        .chars().take(60).collect();
-                    let indent = if b.indent > 0 {
-                        format!(" indent={}", b.indent)
-                    } else {
-                        String::new()
-                    };
-                    println!("{} [{}]{}{}", b.block_id, b.block_type.as_str(), indent, content_preview);
-                }
-                println!("\n共 {} 个块", blocks.len());
-            }
         }
         Commands::Search { query, doc } => {
             let hits = store.search_blocks(&query, doc.as_deref(), 20)?;
@@ -469,19 +316,3 @@ fn handle_knowledge_command(command: Commands, db: wem_core::repo::Db) -> Result
 
 // ─── 块渲染辅助 ──────────────────────────────────────────────
 
-fn block_type_icon(bt: &str) -> &'static str {
-    match bt {
-        "heading" => "📌",
-        "paragraph" => "📝",
-        "list" => "📋",
-        "list_item" => " •",
-        "code_block" => "💻",
-        "blockquote" => "💬",
-        "callout" => "💡",
-        "table" => "📊",
-        "image" => "🖼️",
-        "math_block" => "Σ",
-        "thematic_break" => "───",
-        _ => "▪",
-    }
-}

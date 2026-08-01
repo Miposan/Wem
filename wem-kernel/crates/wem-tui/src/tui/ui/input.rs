@@ -26,12 +26,12 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
         let line = Line::from(vec![
             Span::styled(
                 " 🔑 审批中 — 请按 y/a/n 回应上方卡片",
-                Style::default().fg(theme::WARNING),
+                Style::default().fg(theme::warning()),
             ),
         ]);
         let block = Block::default()
             .borders(Borders::BOTTOM)
-            .border_style(Style::default().fg(theme::SUBTLE));
+            .border_style(Style::default().fg(theme::subtle()));
         f.render_widget(Paragraph::new(line).block(block), area);
         return;
     }
@@ -44,7 +44,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
             PermissionMode::Bypass => (Span::styled(" »bypass ", bold), 9),
         }
     } else {
-        (Span::styled(" … ", Style::default().fg(theme::SUBTLE)), 3)
+        (Span::styled(" … ", Style::default().fg(theme::subtle())), 3)
     };
 
     // 空输入时显示灰色 placeholder（引导）
@@ -61,19 +61,19 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
                     prompt.clone(),
                     Span::styled(
                         "输入消息，Shift+Enter 换行，/ 查看命令",
-                        Style::default().fg(theme::SUBTLE),
+                        Style::default().fg(theme::subtle()),
                     ),
                 ]));
             } else {
                 all_lines.push(Line::from(vec![
                     prompt.clone(),
-                    Span::styled(line.to_string(), Style::default().fg(theme::TEXT)),
+                    Span::styled(line.to_string(), Style::default().fg(theme::text())),
                 ]));
             }
         } else {
             all_lines.push(Line::from(vec![
                 Span::styled("   ", Style::default()),
-                Span::styled(line.to_string(), Style::default().fg(theme::TEXT)),
+                Span::styled(line.to_string(), Style::default().fg(theme::text())),
             ]));
         }
     }
@@ -85,7 +85,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
     let divider_color = if app.phase == AppPhase::Idle {
         theme::mode_color(app.permission_mode)
     } else {
-        theme::SUBTLE
+        theme::subtle()
     };
     // 只画下边框（Claude Code 风格：输入框下方一条横线，和 footer 分隔）
     let block = Block::default()

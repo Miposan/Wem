@@ -158,8 +158,8 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                         pulldown_cmark::HeadingLevel::H6 => 6,
                     });
                     style_stack.push(Style::default().add_modifier(Modifier::BOLD).fg(match level {
-                        pulldown_cmark::HeadingLevel::H1 | pulldown_cmark::HeadingLevel::H2 => theme::ACCENT,
-                        _ => theme::TEXT,
+                        pulldown_cmark::HeadingLevel::H1 | pulldown_cmark::HeadingLevel::H2 => theme::accent(),
+                        _ => theme::text(),
                     }));
                 }
                 Tag::Strong => style_stack.push(style_stack.last().copied().unwrap_or_default().add_modifier(Modifier::BOLD)),
@@ -172,16 +172,16 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                 }
                 Tag::BlockQuote(_) => {
                     if !spans.is_empty() { blocks.push(MdBlock::Paragraph { spans: std::mem::take(&mut spans) }); }
-                    style_stack.push(Style::default().fg(theme::SUBTLE));
+                    style_stack.push(Style::default().fg(theme::subtle()));
                 }
                 Tag::List(_) => list_depth += 1,
                 Tag::Item => {
                     // 不 flush spans！旧代码在这里只 push bullet，用当前 spans 继续收集
                     let indent = " ".repeat((list_depth.saturating_sub(1)) * 2);
                     let bullet = if list_depth == 1 { "•" } else { "—" };
-                    spans.push(Span::styled(format!("{}{} ", indent, bullet), Style::default().fg(theme::ACCENT)));
+                    spans.push(Span::styled(format!("{}{} ", indent, bullet), Style::default().fg(theme::accent())));
                 }
-                Tag::Link { .. } => style_stack.push(Style::default().fg(theme::ACCENT).add_modifier(Modifier::UNDERLINED)),
+                Tag::Link { .. } => style_stack.push(Style::default().fg(theme::accent()).add_modifier(Modifier::UNDERLINED)),
                 Tag::Table(aligns) => {
                     if !spans.is_empty() { blocks.push(MdBlock::Paragraph { spans: std::mem::take(&mut spans) }); }
                     in_table = true;
@@ -232,7 +232,7 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                     if !part.is_empty() { spans.push(Span::styled(part.to_string(), s)); }
                 }
             }
-            Event::Code(c) => spans.push(Span::styled(c.into_string(), Style::default().fg(theme::WARNING))),
+            Event::Code(c) => spans.push(Span::styled(c.into_string(), Style::default().fg(theme::warning()))),
             Event::SoftBreak => spans.push(Span::raw(" ")),
             Event::HardBreak => {
                 if !spans.is_empty() { blocks.push(MdBlock::Paragraph { spans: std::mem::take(&mut spans) }); }
@@ -262,7 +262,7 @@ pub fn render_parsed(parsed: &ParsedMarkdown, width: u16) -> Vec<Line<'static>> 
                 lines.push(Line::from(spans.clone()));
             }
             MdBlock::HeadingRule => {
-                lines.push(Line::from(Span::styled("─".repeat(w.min(40)), Style::default().fg(theme::BORDER))));
+                lines.push(Line::from(Span::styled("─".repeat(w.min(40)), Style::default().fg(theme::border()))));
             }
             MdBlock::HardBreak => {
                 lines.push(Line::raw(""));
@@ -306,7 +306,7 @@ pub fn render_parsed(parsed: &ParsedMarkdown, width: u16) -> Vec<Line<'static>> 
 // ─── 代码块渲染 ────────────────────────────────────────────────
 
 fn render_code_block(out: &mut Vec<Line<'static>>, lang: &str, highlighted: &[Vec<Span<'static>>], width: usize) {
-    let border = Style::default().fg(theme::INACTIVE);
+    let border = Style::default().fg(theme::inactive());
     let inner = width.saturating_sub(2);
 
     let max_w = highlighted.iter()
@@ -320,7 +320,7 @@ fn render_code_block(out: &mut Vec<Line<'static>>, lang: &str, highlighted: &[Ve
     let bar_w = content_w.saturating_sub(label_w);
     out.push(Line::from(vec![
         Span::styled("┌─", border),
-        Span::styled(label, Style::default().fg(theme::SUBTLE).add_modifier(Modifier::ITALIC)),
+        Span::styled(label, Style::default().fg(theme::subtle()).add_modifier(Modifier::ITALIC)),
         Span::styled(format!("{}┐", "─".repeat(bar_w)), border),
     ]));
 
@@ -366,9 +366,9 @@ fn render_table(rows: &[Vec<String>], aligns: &[Alignment], width: usize) -> Vec
         *w = (*w).min(max_col_w);
     }
 
-    let border = Style::default().fg(theme::INACTIVE);
-    let cell_style = Style::default().fg(theme::TEXT);
-    let head_style = Style::default().fg(theme::TEXT).add_modifier(Modifier::BOLD);
+    let border = Style::default().fg(theme::inactive());
+    let cell_style = Style::default().fg(theme::text());
+    let head_style = Style::default().fg(theme::text()).add_modifier(Modifier::BOLD);
 
     // 水平边框行：left + (─×w+2 + mid)* + right
     let build_border_line = |left: &'static str, mid: &'static str, right: &'static str| -> Line<'static> {

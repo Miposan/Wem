@@ -21,11 +21,11 @@ pub fn render(f: &mut Frame, app: &App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme::ACCENT))
+        .border_style(Style::default().fg(theme::accent()))
         .title(Line::from(vec![
             Span::raw(" "),
-            Span::styled("恢复会话", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
-            Span::styled("  /resume", Style::default().fg(theme::SUBTLE)),
+            Span::styled("恢复会话", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+            Span::styled("  /resume", Style::default().fg(theme::subtle())),
             Span::raw(" "),
         ]));
     let inner = block.inner(area);
@@ -37,7 +37,7 @@ pub fn render(f: &mut Frame, app: &App) {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
             "  没有历史会话",
-            Style::default().fg(theme::SUBTLE),
+            Style::default().fg(theme::subtle()),
         )));
     } else {
         // 标题列宽 = 浮层内宽 - 尾部统计列（约 34）
@@ -49,28 +49,28 @@ pub fn render(f: &mut Frame, app: &App) {
             let count = format!("{}条", item.message_count);
             let time = format_time(&item.updated_at);
             let title_style = if selected {
-                Style::default().fg(theme::TEXT).add_modifier(Modifier::BOLD)
+                Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(theme::INACTIVE)
+                Style::default().fg(theme::inactive())
             };
             lines.push(Line::from(vec![
-                Span::styled(marker, Style::default().fg(theme::ACCENT)),
+                Span::styled(marker, Style::default().fg(theme::accent())),
                 Span::styled(title, title_style),
                 Span::raw("  "),
-                Span::styled(count, Style::default().fg(theme::SUBTLE)),
+                Span::styled(count, Style::default().fg(theme::subtle())),
                 Span::raw("  "),
-                Span::styled(time, Style::default().fg(theme::SUBTLE)),
+                Span::styled(time, Style::default().fg(theme::subtle())),
             ]));
         }
     }
 
     lines.push(Line::raw(""));
     lines.push(Line::from(vec![
-        Span::styled(" ↑↓/jk", Style::default().fg(theme::SUBTLE)),
+        Span::styled(" ↑↓/jk", Style::default().fg(theme::subtle())),
         Span::raw(" 选择 "),
-        Span::styled("Enter", Style::default().fg(theme::SUBTLE)),
+        Span::styled("Enter", Style::default().fg(theme::subtle())),
         Span::raw(" 恢复 "),
-        Span::styled("Esc", Style::default().fg(theme::SUBTLE)),
+        Span::styled("Esc", Style::default().fg(theme::subtle())),
         Span::raw(" 取消"),
     ]));
 
@@ -105,13 +105,13 @@ pub fn render_commands(f: &mut Frame, app: &App, input_area: Rect) {
         let selected = i == sel;
         let (name_style, desc_style) = if selected {
             (
-                Style::default().fg(theme::SELECT_FG).bg(theme::ACCENT).add_modifier(Modifier::BOLD),
-                Style::default().fg(theme::SELECT_FG).bg(theme::ACCENT),
+                Style::default().fg(theme::select_fg()).bg(theme::accent()).add_modifier(Modifier::BOLD),
+                Style::default().fg(theme::select_fg()).bg(theme::accent()),
             )
         } else {
             (
-                Style::default().fg(theme::TEXT),
-                Style::default().fg(theme::SUBTLE),
+                Style::default().fg(theme::text()),
+                Style::default().fg(theme::subtle()),
             )
         };
         let mut spans = vec![

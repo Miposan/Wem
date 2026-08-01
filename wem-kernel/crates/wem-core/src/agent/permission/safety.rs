@@ -6,7 +6,7 @@
 //! 防御层次（检查顺序对应 `checkPathSafetyForAutoEdit`）：
 //! 1. Windows 可疑模式（UNC / 长前缀 / ADS / 8.3 短名 / 尾点尾空格 / DOS 设备 / 三点）
 //! 2. 危险目录段（.git / .vscode / .idea / .wem）
-//! 3. 危险文件名（wem.toml / shell rc / .gitconfig / .mcp.json）
+//! 3. 危险文件名（wem.json / shell rc / .gitconfig / .mcp.json）
 //!
 //! **不变量**：所有路径比较前大小写归一化（防 `.WEM`/`.Git` 绕过 macOS/Windows
 //! 大小写不敏感 FS）；同时检查原始路径与 `canonicalize` 解析路径（防 symlink 绕过）。
@@ -18,9 +18,9 @@ use regex::Regex;
 
 /// 危险文件 — 可用于代码执行或数据外泄，bypass-immune
 ///
-/// `wem.toml` 为 Wem 独有：含 `[agent] api_key`（GLM key），是最高敏感文件。
+/// `wem.json` 为 Wem 独有：含 `[agent] api_key`（GLM key），是最高敏感文件。
 pub const DANGEROUS_FILES: &[&str] = &[
-    "wem.toml", // ⭐ Wem 独有：含 API key
+    "wem.json", // ⭐ Wem 独有：含 API key
     ".gitconfig",
     ".gitmodules",
     ".bashrc",
@@ -177,7 +177,7 @@ pub fn check_path_safety(path: &Path) -> Option<&'static str> {
             return Some("path is inside a sensitive directory (.git/.vscode/.idea/.wem)");
         }
         if is_dangerous_file_name(&p) {
-            return Some("path targets a sensitive file (wem.toml/shell config/.mcp.json)");
+            return Some("path targets a sensitive file (wem.json/shell config/.mcp.json)");
         }
     }
     None

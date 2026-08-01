@@ -9,7 +9,6 @@ pub mod docs;
 pub mod ide_context;
 pub mod markdown_blocks;
 pub mod ui;
-pub mod frame_rate_limiter;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -193,13 +192,27 @@ fn handle_mouse_event(app: &mut app::App, mouse: MouseEvent) {
     match mouse.kind {
         MouseEventKind::ScrollUp => app.wheel_scroll(true),
         MouseEventKind::ScrollDown => app.wheel_scroll(false),
-        MouseEventKind::Down(MouseButton::Left) => app.selection_start(mouse.column, mouse.row),
+        MouseEventKind::Down(MouseButton::Left) => {
+            app.mouse_down_terminal = Some((mouse.column, mouse.row));
+            app.selection_start(mouse.column, mouse.row);
+        }
         MouseEventKind::Drag(MouseButton::Left) => app.selection_update(mouse.column, mouse.row),
         MouseEventKind::Up(MouseButton::Left) => {
-            // 单击（无拖拽选区）→ 尝试命中 thinking / 工具调用折叠行切换展开
-            let was_click = !app.selection.has_selection();
+            // 单击判定：按下与抬起位置接近（容差 2 cell）视为点击，否则视为拖选结束。
+            // 不依赖 selection.has_selection——残留选区 / 点击时微小移动（触发 Drag 设 focus）
+            // 会让旧的"无选区即点击"判定失效，折叠行点了不展开。
+            let down = app.mouse_down_terminal.take();
+            let is_click = down
+                .map(|(dc, dr)| {
+                    (dc as isize - mouse.column as isize).abs() <= 2
+                        && (dr as isize - mouse.row as isize).abs() <= 2
+                })
+                .unwrap_or(false);
+            if is_click {
+                app.selection.clear();
+            }
             app.selection_finish();
-            if was_click {
+            if is_click {
                 app.handle_thinking_click(mouse.row);
                 app.handle_tool_click(mouse.row);
             }

@@ -58,18 +58,18 @@ fn render_doc_list(f: &mut Frame, app: &mut App, area: Rect) {
             format!("{indent}▸ {title}"),
             if selected {
                 Style::default()
-                    .fg(theme::SELECT_FG)
-                    .bg(theme::SELECT_BG)
+                    .fg(theme::select_fg())
+                    .bg(theme::select_bg())
                     .bold()
             } else {
-                Style::default().fg(theme::TEXT)
+                Style::default().fg(theme::text())
             },
         ))));
     }
     if items.is_empty() {
         items.push(ListItem::new(Line::from(Span::styled(
             "  （空目录）→ 返回上级 · n 新建文档",
-            theme::SUBTLE,
+            theme::subtle(),
         ))));
     }
     // 列表滚动跟随选中项（选择不在视口内时调整偏移，写回状态）
@@ -95,9 +95,9 @@ fn render_scroll_list(f: &mut Frame, mut items: Vec<ListItem>, scroll: usize, ti
         .block(
             WidgetBlock::default()
                 .borders(Borders::ALL)
-                .border_style(theme::BORDER)
+                .border_style(theme::border())
                 .title(title)
-                .title_style(theme::INACTIVE),
+                .title_style(theme::inactive()),
         )
         .highlight_symbol("");
     f.render_widget(list, area);
@@ -115,8 +115,8 @@ fn render_title_input(f: &mut Frame, app: &mut App, area: Rect) {
     // 水平偏移：输入超出右边界时左移，让光标始终可见
     let h_scroll = text_w.saturating_sub(avail);
 
-    let widget = Paragraph::new(Line::from(Span::styled(prompt, theme::ACCENT)))
-        .block(WidgetBlock::default().borders(Borders::ALL).border_style(theme::BORDER))
+    let widget = Paragraph::new(Line::from(Span::styled(prompt, theme::accent())))
+        .block(WidgetBlock::default().borders(Borders::ALL).border_style(theme::border()))
         .scroll((0, h_scroll as u16));
     f.render_widget(widget, area);
 
@@ -131,15 +131,15 @@ fn render_status(f: &mut Frame, app: &mut App, area: Rect) {
         .docs
         .status
         .lines()
-        .map(|l| Line::from(Span::styled(l.to_string(), theme::TEXT)))
+        .map(|l| Line::from(Span::styled(l.to_string(), theme::text())))
         .collect();
     let widget = Paragraph::new(lines)
         .block(
             WidgetBlock::default()
                 .borders(Borders::ALL)
-                .border_style(theme::BORDER)
+                .border_style(theme::border())
                 .title(" 命令结果 ")
-                .title_style(theme::INACTIVE),
+                .title_style(theme::inactive()),
         )
         .scroll((app.docs.list_scroll as u16, 0));
     f.render_widget(widget, area);
@@ -151,9 +151,9 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
     let Some(open_id) = app.docs.open_doc.clone() else {
         let hint = Paragraph::new(Line::from(Span::styled(
             "（无打开文档）Esc 回命令态，/ls 打开文档",
-            theme::SUBTLE,
+            theme::subtle(),
         )))
-        .block(WidgetBlock::default().borders(Borders::ALL).border_style(theme::BORDER));
+        .block(WidgetBlock::default().borders(Borders::ALL).border_style(theme::border()));
         f.render_widget(hint, area);
         return;
     };
@@ -174,7 +174,7 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
     // 标题行 + 空行（列表前两项；滚动后可能滚出视口）
     let title_item = ListItem::new(Line::from(Span::styled(
         format!("▸ {title}"),
-        Style::default().fg(theme::ACCENT).bold(),
+        Style::default().fg(theme::accent()).bold(),
     )));
     let blank_item = ListItem::new(Line::from(""));
 
@@ -188,11 +188,11 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
         let mut items = vec![title_item, blank_item];
         items.push(ListItem::new(Line::from(Span::styled(
             "（空文档，直接输入内容）",
-            theme::SUBTLE,
+            theme::subtle(),
         ))));
         let list = List::new(items)
-            .block(WidgetBlock::default().borders(Borders::ALL).border_style(theme::ACCENT)
-                .title(format!(" 编辑: {title} (Esc 保存并返回) ")).title_style(theme::INACTIVE))
+            .block(WidgetBlock::default().borders(Borders::ALL).border_style(theme::accent())
+                .title(format!(" 编辑: {title} (Esc 保存并返回) ")).title_style(theme::inactive()))
             .highlight_symbol("");
         f.render_widget(list, area);
         return;
@@ -247,9 +247,9 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
     let line_end = vis_end.saturating_sub(2).min(total_lines);
 
     // 行样式缓存（避免每行重建 Style）
-    let style_code_open = Style::default().fg(theme::WARNING).bg(theme::DIFF_ADDED_BG).bold();
-    let style_code_in = Style::default().fg(theme::TEXT).bg(theme::DIFF_ADDED_BG);
-    let style_normal = Style::default().fg(theme::TEXT);
+    let style_code_open = Style::default().fg(theme::warning()).bg(theme::diff_added_bg()).bold();
+    let style_code_in = Style::default().fg(theme::text()).bg(theme::diff_added_bg());
+    let style_normal = Style::default().fg(theme::text());
 
     let mut items: Vec<ListItem> = Vec::with_capacity(vis_end - vis_start + 1);
     if vis_start == 0 {
@@ -271,7 +271,7 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
         // 内容按 h_scroll 裁剪显示宽度（行号固定，光标聚焦处可见）
         let shown = skip_width(l, h_scroll);
         items.push(ListItem::new(Line::from(vec![
-            Span::styled(gutter_text, theme::SUBTLE),
+            Span::styled(gutter_text, theme::subtle()),
             Span::styled(shown, style),
         ])));
     }
@@ -293,9 +293,9 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
         .block(
             WidgetBlock::default()
                 .borders(Borders::ALL)
-                .border_style(theme::ACCENT)
+                .border_style(theme::accent())
                 .title(format!(" 编辑: {title} (Esc 保存并返回) "))
-                .title_style(theme::INACTIVE),
+                .title_style(theme::inactive()),
         )
         .highlight_symbol("");
     f.render_widget(list, area);

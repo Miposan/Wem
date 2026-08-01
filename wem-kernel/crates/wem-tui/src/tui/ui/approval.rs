@@ -42,9 +42,9 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::tui::app::App, area: Re
         || ctx.message.contains("exec");
 
     let (border_color, risk_label, risk_color) = if is_destructive {
-        (theme::ERROR, "⚠ Destructive", theme::ERROR)
+        (theme::error(), "⚠ Destructive", theme::error())
     } else {
-        (theme::SUCCESS, "✓ Benign", theme::SUCCESS)
+        (theme::success(), "✓ Benign", theme::success())
     };
 
     let has_always = ctx.allow_rule().is_some();
@@ -66,8 +66,8 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::tui::app::App, area: Re
 
     // 工具名 + 风险标签
     lines.push(Line::from(vec![
-        Span::styled("Tool: ", Style::default().fg(theme::SUBTLE)),
-        Span::styled(tool_name, Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled("Tool: ", Style::default().fg(theme::subtle())),
+        Span::styled(tool_name, Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
         Span::raw("  "),
         Span::styled(risk_label, Style::default().fg(risk_color).add_modifier(Modifier::BOLD)),
     ]));
@@ -77,7 +77,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::tui::app::App, area: Re
     if !action.is_empty() {
         lines.push(Line::from(Span::styled(
             format!("  Action: {}", truncate_line(&action, content_width)),
-            Style::default().fg(theme::TEXT),
+            Style::default().fg(theme::text()),
         )));
         lines.push(Line::raw(""));
     }
@@ -86,12 +86,12 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::tui::app::App, area: Re
     if !details.is_empty() {
         lines.push(Line::from(Span::styled(
             "  Details:",
-            Style::default().fg(theme::SUBTLE),
+            Style::default().fg(theme::subtle()),
         )));
         for line in details.lines().take(6) {
             lines.push(Line::from(Span::styled(
                 format!("    {}", truncate_line(line, content_width.saturating_sub(4))),
-                Style::default().fg(theme::INACTIVE),
+                Style::default().fg(theme::inactive()),
             )));
         }
         lines.push(Line::raw(""));
@@ -99,28 +99,28 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::tui::app::App, area: Re
 
     // 快捷键提示
     lines.push(Line::from(vec![
-        Span::styled(" [y/Enter]", Style::default().fg(theme::SUCCESS).add_modifier(Modifier::BOLD)),
-        Span::styled(" 允许一次  ", Style::default().fg(theme::TEXT)),
+        Span::styled(" [y/Enter]", Style::default().fg(theme::success()).add_modifier(Modifier::BOLD)),
+        Span::styled(" 允许一次  ", Style::default().fg(theme::text())),
     ]));
     if has_always {
         lines.push(Line::from(vec![
-            Span::styled(" [a]", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
-            Span::styled(" 始终允许  ", Style::default().fg(theme::TEXT)),
+            Span::styled(" [a]", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+            Span::styled(" 始终允许  ", Style::default().fg(theme::text())),
         ]));
     }
     lines.push(Line::from(vec![
-        Span::styled(" [n/Esc]", Style::default().fg(theme::ERROR).add_modifier(Modifier::BOLD)),
-        Span::styled(" 拒绝        ", Style::default().fg(theme::TEXT)),
+        Span::styled(" [n/Esc]", Style::default().fg(theme::error()).add_modifier(Modifier::BOLD)),
+        Span::styled(" 拒绝        ", Style::default().fg(theme::text())),
     ]));
     lines.push(Line::from(vec![
-        Span::styled(" [Ctrl+C]", Style::default().fg(theme::SUBTLE).add_modifier(Modifier::BOLD)),
-        Span::styled(" 中止 turn", Style::default().fg(theme::SUBTLE)),
+        Span::styled(" [Ctrl+C]", Style::default().fg(theme::subtle()).add_modifier(Modifier::BOLD)),
+        Span::styled(" 中止 turn", Style::default().fg(theme::subtle())),
     ]));
 
     // 构建 Block（边框卡片）
     let title = Line::from(Span::styled(
         " 🔑 Permission Required ",
-        Style::default().fg(theme::WARNING).add_modifier(Modifier::BOLD),
+        Style::default().fg(theme::warning()).add_modifier(Modifier::BOLD),
     ));
     let block = Block::default()
         .title(title)

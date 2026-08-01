@@ -5,7 +5,7 @@
 //! ## 整体架构
 //!
 //! AgentLoop 是 Wem Agent 的执行引擎。每次用户发消息，`run()` 被调用，
-//! 进入一个最多 max_steps 轮的循环：
+//! 进入一个不限步数的循环（靠模型不再调用工具结束）：
 //!
 //! ```text
 //! run() 循环:
@@ -205,7 +205,7 @@ impl AgentLoop {
 
     /// Agent 循环的入口方法。
     ///
-    /// 将用户消息加入会话历史，然后进入最多 max_steps 轮的循环：
+    /// 将用户消息加入会话历史，然后进入不限步数的循环（靠模型不再调用工具结束）：
     /// 准备轮次 → 调用 LLM → 执行工具 → 如果有工具调用则继续循环，否则完成。
     pub async fn run(&self, session: &Arc<Mutex<Session>>, user_msg: String) -> Result<(), AgentError> {
         let mut phase = LoopPhase::Initializing;
@@ -245,6 +245,13 @@ impl AgentLoop {
             };
 
             self.persist_assistant_message(session, &output).await;
+
+            // 流式被 Ctrl+C 中断（select 分支提前 break）：不再执行工具，直接收尾
+            if self.cancel.is_cancelled() {
+                self.advance_phase(&mut phase, LoopPhase::Cancelled)?;
+                self.finish_completed(session).await;
+                return Ok(());
+            }
 
             // 广播 token 用量（状态栏 context% / 累计 tokens 显示）
             if let Some(u) = &output.usage {
@@ -388,37 +395,47 @@ impl AgentLoop {
         let mut current_tool_call: Option<PendingToolCall> = None;
         let mut usage: Option<TokenUsage> = None;
 
-        while let Some(event_result) = stream.next().await {
-            let event = event_result.map_err(|e| AgentError::StreamError(e.to_string()))?;
-            match event {
-                StreamEvent::TextDelta { text } => {
-                    if !text.is_empty() {
-                        text_response.push_str(&text);
-                        let _ = self.event_tx.send(AgentEvent::TextDelta { text });
+        loop {
+            tokio::select! {
+                // 用户 Ctrl+C：立即中断流式（不等流结束）—— 否则 agent 在 await LLM 流期间
+                // 不响应取消，要等整段生成完才停，看起来像"没真正中断"
+                _ = self.cancel.cancelled() => {
+                    break;
+                }
+                event_result = stream.next() => {
+                    let Some(event_result) = event_result else { break }; // 流结束
+                    let event = event_result.map_err(|e| AgentError::StreamError(e.to_string()))?;
+                    match event {
+                        StreamEvent::TextDelta { text } => {
+                            if !text.is_empty() {
+                                text_response.push_str(&text);
+                                let _ = self.event_tx.send(AgentEvent::TextDelta { text });
+                            }
+                        }
+                        StreamEvent::ToolCallBegin { id, name } => {
+                            current_tool_call = Some(PendingToolCall {
+                                id,
+                                name,
+                                args_json: String::new(),
+                            });
+                        }
+                        StreamEvent::ToolCallDelta { args_json, .. } => {
+                            if let Some(tc) = &mut current_tool_call {
+                                tc.args_json.push_str(&args_json);
+                            }
+                        }
+                        StreamEvent::ToolCallEnd { .. } => {
+                            if let Some(tc) = current_tool_call.take() {
+                                tool_calls.push(tc);
+                            }
+                        }
+                        StreamEvent::Thinking { text } => {
+                            // 扩展思考 delta → 广播（chat 渲染淡色思考块，对标 Claude Code）
+                            let _ = self.event_tx.send(AgentEvent::Thinking { text });
+                        }
+                        StreamEvent::Done { usage: u } => { usage = Some(u); break; }
                     }
                 }
-                StreamEvent::ToolCallBegin { id, name } => {
-                    current_tool_call = Some(PendingToolCall {
-                        id,
-                        name,
-                        args_json: String::new(),
-                    });
-                }
-                StreamEvent::ToolCallDelta { args_json, .. } => {
-                    if let Some(tc) = &mut current_tool_call {
-                        tc.args_json.push_str(&args_json);
-                    }
-                }
-                StreamEvent::ToolCallEnd { .. } => {
-                    if let Some(tc) = current_tool_call.take() {
-                        tool_calls.push(tc);
-                    }
-                }
-                StreamEvent::Thinking { text } => {
-                    // 扩展思考 delta → 广播（chat 渲染淡色思考块，对标 Claude Code）
-                    let _ = self.event_tx.send(AgentEvent::Thinking { text });
-                }
-                StreamEvent::Done { usage: u } => { usage = Some(u); break; }
             }
         }
 

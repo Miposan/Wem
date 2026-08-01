@@ -11,7 +11,7 @@
 //!
 //! 【两层定义，学 Codex】
 //! 1. 内置表（built_in_providers）：主力 provider 开箱即用
-//! 2. 用户配置（wem.toml 的 [providers]）：扩展/覆盖，加任意 OpenAI 兼容 provider
+//! 2. 用户配置（wem.json 的 [providers]）：扩展/覆盖，加任意 OpenAI 兼容 provider
 
 use std::collections::HashMap;
 

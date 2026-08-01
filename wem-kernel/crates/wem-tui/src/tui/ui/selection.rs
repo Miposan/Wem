@@ -40,6 +40,13 @@ impl SelectionState {
         self.is_dragging = false;
     }
 
+    /// 清空选区（单击展开折叠时调用，避免残留选区干扰后续判定）
+    pub fn clear(&mut self) {
+        self.anchor = None;
+        self.focus = None;
+        self.is_dragging = false;
+    }
+
     /// 归一化边界（start ≤ end，先 row 后 col）
     pub fn bounds(&self) -> Option<((usize, u16), (usize, u16))> {
         let a = self.anchor?;
@@ -73,7 +80,7 @@ pub fn apply_highlight(buffer: &mut Buffer, sel: &SelectionState, scroll: usize,
         for col in c_start..=c_end {
             let cell = &mut buffer[(col, screen_row)];
             // 固定选区底色（对标 Claude Code selectionBg），保留原 fg —— 比 swap 反色更清晰统一
-            cell.bg = theme::SELECT_BG;
+            cell.bg = theme::select_bg();
         }
     }
 }

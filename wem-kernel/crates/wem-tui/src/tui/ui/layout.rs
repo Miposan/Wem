@@ -59,9 +59,6 @@ pub fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
 }
 
 /// 把多个逻辑行整体 wrap，返回全部视觉行（空逻辑行保留为单个视觉空行）。
-pub fn wrap_lines(lines: &[Line<'static>], width: usize) -> Vec<Line<'static>> {
-    wrap_lines_with_offsets(lines, width).0
-}
 
 /// 同 wrap_lines，但额外返回每个逻辑行在视觉行数组里的起始下标。
 /// 供点击映射用：logical_idx → visual_row（再 +scroll = 绝对视觉行）。
@@ -117,12 +114,12 @@ mod tests {
         // 单 span 超宽断行，断出的每段都保留原 span 样式
         let line = Line::from(vec![Span::styled(
             "abcdef".to_string(),
-            Style::default().fg(theme::ERROR),
+            Style::default().fg(theme::error()),
         )]);
         let v = wrap_line(&line, 3);
         assert_eq!(v.len(), 2); // abc / def
         for row in &v {
-            assert_eq!(row.spans[0].style.fg, Some(theme::ERROR));
+            assert_eq!(row.spans[0].style.fg, Some(theme::error()));
         }
     }
 }

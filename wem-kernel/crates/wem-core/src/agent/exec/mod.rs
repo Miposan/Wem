@@ -117,14 +117,6 @@ impl ProcChild {
         }
     }
 
-    fn kill(&mut self) -> std::io::Result<()> {
-        match self {
-            #[cfg(not(target_os = "windows"))]
-            ProcChild::Pty(c) => c.kill(),
-            #[cfg(target_os = "windows")]
-            ProcChild::Std(c) => c.kill(),
-        }
-    }
 
     /// 终止**整棵进程树**。Windows：只杀 powershell 包装会让孙进程（如 `npm run dev` 的
     /// node）存活并持有 stdout 管道写端 → 读线程永不 EOF、进程泄漏。用 `taskkill /T /F` 连根杀。

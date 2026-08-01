@@ -1,58 +1,220 @@
-//! UI 配色 —— 对标 Claude Code 的语义化真彩色主题
+//! 配色方案模块 —— 可切换的多主题系统
 //!
-//! Claude Code 用语义命名 + 中等饱和度 RGB（而非鲜艳的 16 色原色），
-//! 视觉克制、信息为主。Wem 跑在深色终端，采用深色友好的真彩色板。
-//! 所有 widget 经此取色，集中管理、整体可调，避免各处散落的 Color:: 硬编码。
+//! 内置 5 套经典终端配色（终端 coding 场景流行方案）：
+//! - **Tokyo Night**（默认）— 深色蓝紫调，对比度高
+//! - **Catppuccin Mocha** — 柔和温暖深色
+//! - **Nord** — 冷色北欧极简
+//! - **Gruvbox Dark** — 复古暖色
+//! - **One Dark** — 经典 IDE 蓝（Atom）
 //!
-//! 色板来源：参考 Claude Code `utils/theme.ts` 的语义结构
-//! （text / inactive / subtle / accent / success / error / warning / border），
-//! 数值按深色背景对比度调整。
+//! 切换方式：wem.json 的 `"theme": "tokyo-night"`（启动时），或 `/theme <名称>` 命令（运行时）。
+//!
+//! 设计：
+//! - [`Theme`] struct 持有全部语义色 + 方案名
+//! - 全局 `OnceLock<RwLock<Theme>>` 激活当前方案（首次访问惰性初始化为默认）
+//! - 渲染层通过 `theme::text()` 等函数取色（读锁，无竞争时纳秒级）
+//! - [`set`] 写新方案（切换主题时调用，不在渲染热路径上）
+
+use std::sync::{OnceLock, RwLock, RwLockReadGuard};
 
 use ratatui::style::Color;
 
-// ── 文字层级（由主到次）──
-pub const TEXT: Color     = Color::Rgb(224, 228, 235); // 正文 / 主信息
-pub const INACTIVE: Color = Color::Rgb(135, 143, 155); // 次要（标签、统计值、边框文字）
-pub const SUBTLE: Color   = Color::Rgb(95, 103, 115);  // 更淡（提示、占位、分隔）
-pub const BORDER: Color   = Color::Rgb(58, 64, 76);    // 边框 / 分隔线
+// ─── Theme 定义 ───────────────────────────────────────────────
 
-// ── 语义强调 ──
-pub const ACCENT: Color   = Color::Rgb(99, 155, 235);  // 标题 / 强调 / 链接（中蓝）
-pub const BRAND: Color    = Color::Rgb(215, 119, 87);  // 品牌橙（宠物 / 标识）
-pub const SUCCESS: Color  = Color::Rgb(130, 200, 130); // 成功（✓）/ 用户消息
-pub const ERROR: Color    = Color::Rgb(224, 108, 117); // 错误 / 危险
-pub const WARNING: Color  = Color::Rgb(229, 192, 123); // 警告 / 代码 / 上下文告警
+/// 一套完整的语义化配色方案
+#[derive(Clone)]
+pub struct Theme {
+    /// 方案标识名（`/theme` 列表标星、config 匹配用）
+    pub name: &'static str,
+    // 文字层级（由主到次）
+    pub text: Color,
+    pub inactive: Color,
+    pub subtle: Color,
+    pub border: Color,
+    // 语义强调
+    pub accent: Color,
+    pub success: Color,
+    pub error: Color,
+    pub warning: Color,
+    // 特殊
+    pub user_msg_bg: Color,
+    pub select_bg: Color,
+    pub select_fg: Color,
+    // Diff 着色
+    pub diff_added_bg: Color,
+    pub diff_deleted_bg: Color,
+}
 
-// ── 内联代码 / 权限蓝（对标 Claude Code permission rgb(177,185,249)）──
-pub const PERMISSION: Color = Color::Rgb(177, 185, 249);
+impl Theme {
+    /// Tokyo Night — 深色蓝紫调，终端 coding 最经典（默认）
+    pub fn tokyo_night() -> Self {
+        Self {
+            name: "tokyo-night",
+            text: Color::Rgb(192, 202, 245),   // fg
+            inactive: Color::Rgb(115, 122, 162), // subtext
+            subtle: Color::Rgb(86, 95, 137),    // comment
+            border: Color::Rgb(41, 46, 66),
+            accent: Color::Rgb(122, 162, 247),  // blue
+            success: Color::Rgb(158, 206, 106), // green
+            error: Color::Rgb(247, 118, 142),   // red
+            warning: Color::Rgb(224, 175, 104), // yellow
+            user_msg_bg: Color::Rgb(26, 27, 38),
+            select_bg: Color::Rgb(36, 40, 71),
+            select_fg: Color::Rgb(192, 202, 245),
+            diff_added_bg: Color::Rgb(26, 37, 32),
+            diff_deleted_bg: Color::Rgb(43, 27, 32),
+        }
+    }
 
-// ── 用户消息背景（对标 Claude Code userMessageBackground，暗灰块区分角色）──
-pub const USER_MSG_BG: Color = Color::Rgb(42, 46, 52);
+    /// Catppuccin Mocha — 柔和温暖深色，低饱和度
+    pub fn catppuccin_mocha() -> Self {
+        Self {
+            name: "catppuccin-mocha",
+            text: Color::Rgb(205, 214, 244),   // text
+            inactive: Color::Rgb(148, 156, 164), // subtext0
+            subtle: Color::Rgb(108, 112, 134),  // overlay0
+            border: Color::Rgb(88, 91, 112),    // surface2
+            accent: Color::Rgb(137, 180, 250),  // blue
+            success: Color::Rgb(166, 227, 161), // green
+            error: Color::Rgb(243, 139, 168),   // red
+            warning: Color::Rgb(249, 226, 175), // yellow
+            user_msg_bg: Color::Rgb(24, 24, 37), // mantle
+            select_bg: Color::Rgb(49, 50, 68),  // surface0
+            select_fg: Color::Rgb(205, 214, 244),
+            diff_added_bg: Color::Rgb(30, 40, 35),
+            diff_deleted_bg: Color::Rgb(45, 30, 38),
+        }
+    }
 
-// ── 选中态（命令补全等反色高亮）──
-pub const SELECT_BG: Color = Color::Rgb(60, 90, 140);
-pub const SELECT_FG: Color = Color::Rgb(235, 240, 248);
+    /// Nord — 冷色北欧极简，冰蓝灰调
+    pub fn nord() -> Self {
+        Self {
+            name: "nord",
+            text: Color::Rgb(216, 222, 233),   // nord4
+            inactive: Color::Rgb(143, 188, 187), // nord7 (frost dim)
+            subtle: Color::Rgb(76, 86, 106),    // nord3
+            border: Color::Rgb(46, 52, 64),     // nord0
+            accent: Color::Rgb(129, 161, 193),  // nord9
+            success: Color::Rgb(163, 190, 140), // nord14
+            error: Color::Rgb(191, 97, 106),    // nord11
+            warning: Color::Rgb(235, 203, 139), // nord13
+            user_msg_bg: Color::Rgb(40, 45, 59),
+            select_bg: Color::Rgb(46, 52, 64),
+            select_fg: Color::Rgb(236, 239, 244),
+            diff_added_bg: Color::Rgb(31, 45, 36),
+            diff_deleted_bg: Color::Rgb(49, 32, 36),
+        }
+    }
 
-// ── Diff 着色（对标 CodeWhale / Claude Code diff_render）──
-pub const DIFF_ADDED_BG: Color = Color::Rgb(30, 60, 40);     // + 行暗绿底
-pub const DIFF_DELETED_BG: Color = Color::Rgb(70, 35, 40);   // - 行暗红底
-// word 级（词级高亮，比底色亮一档，精确标出改动词）
-pub const DIFF_ADDED_WORD: Color = Color::Rgb(56, 166, 96);
-pub const DIFF_DELETED_WORD: Color = Color::Rgb(179, 89, 107);
+    /// Gruvbox Dark — 复古暖色，高对比黄绿调
+    pub fn gruvbox_dark() -> Self {
+        Self {
+            name: "gruvbox-dark",
+            text: Color::Rgb(235, 219, 178),   // fg
+            inactive: Color::Rgb(146, 131, 116), // gray
+            subtle: Color::Rgb(102, 92, 84),    // bg4
+            border: Color::Rgb(60, 56, 54),     // bg1
+            accent: Color::Rgb(131, 165, 152),  // blue
+            success: Color::Rgb(184, 187, 38),  // green
+            error: Color::Rgb(251, 73, 52),     // red
+            warning: Color::Rgb(250, 189, 47),  // yellow
+            user_msg_bg: Color::Rgb(40, 40, 40),
+            select_bg: Color::Rgb(60, 56, 54),
+            select_fg: Color::Rgb(235, 219, 178),
+            diff_added_bg: Color::Rgb(40, 50, 25),
+            diff_deleted_bg: Color::Rgb(50, 30, 28),
+        }
+    }
 
-// ── 权限模式色（footer mode chip / 输入符统一来源）──
-// Wem 只有 bypass（全自动；deny/危险路径仍拦），红色提示"自动模式"
-pub const MODE_BYPASS: Color = ERROR;
+    /// One Dark — 经典 IDE 蓝（Atom 同款），均衡中性
+    pub fn one_dark() -> Self {
+        Self {
+            name: "one-dark",
+            text: Color::Rgb(171, 178, 191),   // fg
+            inactive: Color::Rgb(92, 99, 112),  // comment
+            subtle: Color::Rgb(75, 82, 99),     // gutter
+            border: Color::Rgb(45, 51, 64),
+            accent: Color::Rgb(97, 175, 239),   // blue
+            success: Color::Rgb(152, 195, 121), // green
+            error: Color::Rgb(224, 108, 117),   // red
+            warning: Color::Rgb(229, 192, 122), // yellow
+            user_msg_bg: Color::Rgb(33, 37, 43),
+            select_bg: Color::Rgb(50, 56, 70),
+            select_fg: Color::Rgb(171, 178, 191),
+            diff_added_bg: Color::Rgb(32, 45, 32),
+            diff_deleted_bg: Color::Rgb(45, 30, 35),
+        }
+    }
 
-/// 权限模式 → 对应语义色（footer mode chip / 输入符提示共用）
-pub fn mode_color(mode: wem_core::agent::permission::PermissionMode) -> Color {
-    use wem_core::agent::permission::PermissionMode;
-    match mode {
-        PermissionMode::Bypass => MODE_BYPASS,
+    /// 按名称解析方案；未知名称回退 Tokyo Night（默认）
+    pub fn from_name(name: &str) -> Self {
+        match name.to_lowercase().as_str() {
+            "catppuccin" | "catppuccin-mocha" | "mocha" => Self::catppuccin_mocha(),
+            "nord" => Self::nord(),
+            "gruvbox" | "gruvbox-dark" => Self::gruvbox_dark(),
+            "one-dark" | "onedark" | "atom" => Self::one_dark(),
+            _ => Self::tokyo_night(),
+        }
+    }
+
+    /// 全部内置方案名（`/theme` 列表用，顺序即展示顺序）
+    pub fn names() -> &'static [&'static str] {
+        &["tokyo-night", "catppuccin-mocha", "nord", "gruvbox-dark", "one-dark"]
     }
 }
 
-/// 权限模式 → 短标签（footer chip / header 共用）
+// ─── 全局激活（运行时可切换）──────────────────────────────────
+
+static CURRENT: OnceLock<RwLock<Theme>> = OnceLock::new();
+
+fn current() -> RwLockReadGuard<'static, Theme> {
+    CURRENT
+        .get_or_init(|| RwLock::new(Theme::tokyo_night()))
+        .read()
+        .unwrap()
+}
+
+/// 设置配色方案（启动时从 config 加载，或 `/theme` 命令运行时切换）
+pub fn set(theme: Theme) {
+    *CURRENT
+        .get_or_init(|| RwLock::new(Theme::tokyo_night()))
+        .write()
+        .unwrap() = theme;
+}
+
+/// 当前激活的方案名（`/theme` 列表标星用）
+pub fn current_name() -> String {
+    current().name.to_string()
+}
+
+// ─── 取色函数（渲染层调用，读锁无竞争时纳秒级）──────────────
+
+pub fn text() -> Color { current().text }
+pub fn inactive() -> Color { current().inactive }
+pub fn subtle() -> Color { current().subtle }
+pub fn border() -> Color { current().border }
+pub fn accent() -> Color { current().accent }
+pub fn success() -> Color { current().success }
+pub fn error() -> Color { current().error }
+pub fn warning() -> Color { current().warning }
+pub fn user_msg_bg() -> Color { current().user_msg_bg }
+pub fn select_bg() -> Color { current().select_bg }
+pub fn select_fg() -> Color { current().select_fg }
+pub fn diff_added_bg() -> Color { current().diff_added_bg }
+pub fn diff_deleted_bg() -> Color { current().diff_deleted_bg }
+
+// ── 权限模式色（footer mode chip / 输入符统一来源）──
+// Wem 只有 bypass（全自动；deny/危险路径仍拦），红色提示"自动模式"
+
+/// 权限模式 → 对应语义色（header mode chip / 输入符提示共用）
+pub fn mode_color(mode: wem_core::agent::permission::PermissionMode) -> Color {
+    use wem_core::agent::permission::PermissionMode;
+    match mode {
+        PermissionMode::Bypass => error(),
+    }
+}
+
+/// 权限模式 → 短标签（header chip / 共用）
 pub fn mode_label(mode: wem_core::agent::permission::PermissionMode) -> &'static str {
     use wem_core::agent::permission::PermissionMode;
     match mode {

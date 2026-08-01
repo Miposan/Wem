@@ -2,7 +2,7 @@
 //!
 //! 支持三层配置覆盖（优先级从高到低）：
 //! 1. 环境变量
-//! 2. 配置文件（wem.toml）
+//! 2. 配置文件（wem.json）
 //! 3. 代码默认值
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,9 @@ pub struct Config {
     pub server: ServerConfig,
     pub database: DatabaseConfig,
     pub agent: AgentConfig,
+    /// TUI 配色方案名（tokyo-night / catppuccin-mocha / nord / gruvbox-dark / one-dark）
+    #[serde(default)]
+    pub theme: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -67,6 +70,7 @@ impl Default for Config {
             server: ServerConfig::default(),
             database: DatabaseConfig::default(),
             agent: AgentConfig::default(),
+            theme: String::new(), // 空 = TUI 默认（tokyo-night）
         }
     }
 }

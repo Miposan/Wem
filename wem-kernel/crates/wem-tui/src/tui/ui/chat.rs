@@ -77,7 +77,7 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
     f.render_widget(para, chat_area);
 
     // ④ 滚动指示：上方/下方还有未显示内容时，在对应角落叠淡色箭头
-    let ind_style = Style::default().fg(theme::SUBTLE);
+    let ind_style = Style::default().fg(theme::subtle());
     if scroll > 0 {
         f.render_widget(
             Paragraph::new(Line::from(Span::styled("▲", ind_style))),
@@ -110,8 +110,8 @@ fn build_logical_lines(
             ChatEntry::UserMessage { text } => {
                 // ❯ 提示符 + 首行文本同行，续行缩进 2。
                 // 整块暗背景（USER_MSG_BG）区分用户角色（对标 Claude Code userMessageBackground）。
-                let prompt_style = Style::default().fg(theme::SUCCESS).add_modifier(Modifier::BOLD).bg(theme::USER_MSG_BG);
-                let text_style = Style::default().fg(theme::TEXT).bg(theme::USER_MSG_BG);
+                let prompt_style = Style::default().fg(theme::success()).add_modifier(Modifier::BOLD).bg(theme::user_msg_bg());
+                let text_style = Style::default().fg(theme::text()).bg(theme::user_msg_bg());
                 let mut first = true;
                 for line in text.lines() {
                     if first {
@@ -128,8 +128,7 @@ fn build_logical_lines(
                     // 空消息：仅 ❯
                     lines.push(Line::from(vec![Span::styled("❯ ", prompt_style)]));
                 }
-                // 对话单元间距：2 空行分隔（宽松阅读感，对标 Claude Code 段落间距）
-                lines.push(Line::raw(""));
+                // 对话单元间距：1 空行（全块统一；工具组从无空行拉宽到 1，即"拉宽一点点"）
                 lines.push(Line::raw(""));
             }
             ChatEntry::AssistantText { text, thinking, parsed } => {
@@ -141,33 +140,49 @@ fn build_logical_lines(
                     if expanded {
                         // 展开：淡色斜体全文
                         lines.push(Line::from(vec![
-                            Span::styled("  ∴ ", Style::default().fg(theme::SUBTLE)),
+                            Span::styled("  ∴ ", Style::default().fg(theme::subtle())),
                             Span::styled(
                                 format!("思考（{} 行）▼", t.lines().count()),
-                                Style::default().fg(theme::SUBTLE).add_modifier(Modifier::ITALIC),
+                                Style::default().fg(theme::subtle()).add_modifier(Modifier::ITALIC),
                             ),
                         ]));
                         for line in t.lines() {
                             lines.push(Line::from(Span::styled(
                                 format!("  {}", line),
-                                Style::default().fg(theme::SUBTLE).add_modifier(Modifier::ITALIC),
+                                Style::default().fg(theme::subtle()).add_modifier(Modifier::ITALIC),
                             )));
                         }
                         lines.push(Line::raw(""));
                     } else {
-                        // 折叠：单行摘要
-                        let preview: String = t.lines().next().unwrap_or("").trim().chars().take(60).collect();
-                        let ellipsis = if t.lines().next().unwrap_or("").chars().count() > 60 { "…" } else { "" };
+                        // 折叠：单行摘要。拼前几行（合并空行）到 ~50 字符 —— 只取首行常是
+                        // 标题式开头（如 "13 章核验："）没信息量且多轮重复，拼接后能看到核验了什么。
+                        let mut preview = String::new();
+                        for line in t.lines() {
+                            let l = line.trim();
+                            if l.is_empty() {
+                                continue;
+                            }
+                            if !preview.is_empty() {
+                                preview.push(' ');
+                            }
+                            preview.push_str(l);
+                            if preview.chars().count() >= 50 {
+                                break;
+                            }
+                        }
+                        let total = preview.chars().count();
+                        let ellipsis = if total > 50 { "…" } else { "" };
+                        preview = preview.chars().take(50).collect();
                         lines.push(Line::from(vec![
-                            Span::styled("  ∴ ", Style::default().fg(theme::SUBTLE)),
+                            Span::styled("  ∴ ", Style::default().fg(theme::subtle())),
                             Span::styled(
                                 preview,
-                                Style::default().fg(theme::SUBTLE).add_modifier(Modifier::ITALIC),
+                                Style::default().fg(theme::subtle()).add_modifier(Modifier::ITALIC),
                             ),
-                            Span::styled(ellipsis, Style::default().fg(theme::SUBTLE)),
+                            Span::styled(ellipsis, Style::default().fg(theme::subtle())),
                             Span::styled(
                                 format!("  ({}行 ▶)", t.lines().count()),
-                                Style::default().fg(theme::SUBTLE),
+                                Style::default().fg(theme::subtle()),
                             ),
                         ]));
                     }
@@ -177,11 +192,16 @@ fn build_logical_lines(
                     Arc::new(markdown::parse(text))
                 });
                 let mut md = markdown::render_parsed(parsed_md, (width.saturating_sub(2)).max(20) as u16);
+                // 去掉正文**前导**空行：模型常在 thinking 后换行再写正文（text 以 \n 开头），
+                // markdown 会渲染出前导空行，造成 thinking 折叠行和正文之间出现不该有的空隙。
+                while md.first().is_some_and(|l| l.spans.iter().all(|s| s.content.is_empty())) {
+                    md.remove(0);
+                }
                 // 助手消息：● gutter（首行）+ 2 空格续行，正文统一从第 3 列开始（对标 Claude Code 圆点标尺）
                 for (i, line) in md.iter_mut().enumerate() {
                     let mut spans = std::mem::take(&mut line.spans);
                     let mut prefix = if i == 0 {
-                        vec![Span::styled("● ", Style::default().fg(theme::TEXT))]
+                        vec![Span::styled("● ", Style::default().fg(theme::text()))]
                     } else {
                         vec![Span::styled("  ", Style::default())]
                     };
@@ -189,21 +209,20 @@ fn build_logical_lines(
                     line.spans = prefix;
                 }
                 lines.extend(md);
-                // 对话单元间距：2 空行分隔
-                lines.push(Line::raw(""));
+                // 正文后 1 空行（agent 回复内部统一间距；对话单元由 user 消息 2 空行分隔）
                 lines.push(Line::raw(""));
             }
             ChatEntry::SystemInfo { text } => {
                 lines.push(Line::from(vec![
-                    Span::styled(" ── ", Style::default().fg(theme::SUBTLE)),
-                    Span::styled(text.clone(), Style::default().fg(theme::SUBTLE)),
+                    Span::styled(" ── ", Style::default().fg(theme::subtle())),
+                    Span::styled(text.clone(), Style::default().fg(theme::subtle())),
                 ]));
                 lines.push(Line::raw(""));
             }
             ChatEntry::Error { text } => {
                 lines.push(Line::from(vec![
-                    Span::styled(" ! ", Style::default().fg(theme::ERROR).add_modifier(Modifier::BOLD)),
-                    Span::styled(text.clone(), Style::default().fg(theme::ERROR)),
+                    Span::styled(" ! ", Style::default().fg(theme::error()).add_modifier(Modifier::BOLD)),
+                    Span::styled(text.clone(), Style::default().fg(theme::error())),
                 ]));
                 lines.push(Line::raw(""));
             }
@@ -211,9 +230,9 @@ fn build_logical_lines(
                 // 状态点（2 列，对齐助手 ● gutter）：执行中 spinner 帧 / 完成●绿 / 失败●红
                 // + 粗体工具名 + (参数)（对标 Claude Code 一行式工具调用）
                 let (dot, dot_color) = match status {
-                    ToolCallStatus::Running => (spinner_char(app.tick_frame).to_string(), theme::WARNING),
-                    ToolCallStatus::Done => ("●".to_string(), theme::SUCCESS),
-                    ToolCallStatus::Error => ("●".to_string(), theme::ERROR),
+                    ToolCallStatus::Running => (spinner_char(app.tick_frame).to_string(), theme::warning()),
+                    ToolCallStatus::Done => ("●".to_string(), theme::success()),
+                    ToolCallStatus::Error => ("●".to_string(), theme::error()),
                 };
                 // 标题行可点击 toggle 折叠（有结果才记录点击目标）
                 if result.is_some() {
@@ -222,22 +241,24 @@ fn build_logical_lines(
                 lines.push(Line::from(vec![
                     Span::styled(format!("{dot} "), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
                     Span::styled(name.to_string(), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!(" ({})", truncate_str(args_summary, 60)), Style::default().fg(theme::SUBTLE)),
+                    Span::styled(format!(" ({})", truncate_str(args_summary, 60)), Style::default().fg(theme::subtle())),
                 ]));
                 if let Some(res) = result {
                     // 工具调用默认折叠（对标 Claude Code：点击标题行展开/收起）
                     let expanded = app.tool_expanded.contains(&entry_idx);
                     if !expanded {
-                        // 折叠：单行摘要 "▲ ⎿ <summary>"（▲ = 点击展开）
+                        // 折叠：单行摘要 "▲ ⎿ <summary>"（▲ = 点击展开）。
+                        // 摘要行也登记为点击目标——用户看到 ▲ 点的是摘要行（标题行在它上面）
+                        tool_targets.push((lines.len(), entry_idx));
                         lines.push(Line::from(vec![
-                            Span::styled("▲ ⎿ ", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
-                            Span::styled(tool_summary(res), Style::default().fg(theme::SUBTLE)),
+                            Span::styled("▲ ⎿ ", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+                            Span::styled(tool_summary(name, res), Style::default().fg(theme::subtle())),
                         ]));
                     } else {
                     // 展开：完整结果渲染
                     let res_style = match status {
-                        ToolCallStatus::Error => Style::default().fg(theme::ERROR),
-                        _ => Style::default().fg(theme::SUBTLE),
+                        ToolCallStatus::Error => Style::default().fg(theme::error()),
+                        _ => Style::default().fg(theme::subtle()),
                     };
                     // 仅 file_edit 类工具才做 diff 着色（首行含统计 "+N −M"）
                     let is_diff = name == "file_edit" && res.lines().count() >= 2;
@@ -245,23 +266,23 @@ fn build_logical_lines(
                         // 首行摘要（Replaced N...）
                         if let Some(first) = res.lines().next() {
                             lines.push(Line::from(vec![
-                                Span::styled("  ⎿ ", Style::default().fg(theme::SUBTLE)),
-                                Span::styled(first.to_string(), Style::default().fg(theme::SUBTLE)),
+                                Span::styled("  ⎿ ", Style::default().fg(theme::subtle())),
+                                Span::styled(first.to_string(), Style::default().fg(theme::subtle())),
                             ]));
                         }
                         // 变更行（跳过首行统计 "+N −M"；@@ hunk 头高亮，+/-/空格 行着色）
                         for res_line in res.lines().skip(1).take(8) {
                             let line_style = if res_line.starts_with("@@") {
-                                Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
+                                Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)
                             } else if res_line.starts_with('+') {
-                                Style::default().fg(theme::SUCCESS).bg(theme::DIFF_ADDED_BG)
+                                Style::default().fg(theme::success()).bg(theme::diff_added_bg())
                             } else if res_line.starts_with('-') {
-                                Style::default().fg(theme::ERROR).bg(theme::DIFF_DELETED_BG)
+                                Style::default().fg(theme::error()).bg(theme::diff_deleted_bg())
                             } else {
-                                Style::default().fg(theme::INACTIVE)
+                                Style::default().fg(theme::inactive())
                             };
                             lines.push(Line::from(vec![
-                                Span::styled("  ⎿ ", Style::default().fg(theme::SUBTLE)),
+                                Span::styled("  ⎿ ", Style::default().fg(theme::subtle())),
                                 Span::styled(res_line.to_string(), line_style),
                             ]));
                         }
@@ -270,20 +291,22 @@ fn build_logical_lines(
                         if total > shown {
                             lines.push(Line::from(Span::styled(
                                 format!("  ⎿ ... {} more lines", total - shown),
-                                Style::default().fg(theme::SUBTLE),
+                                Style::default().fg(theme::subtle()),
                             )));
                         }
                     } else {
                         // 普通工具结果：不做 diff 着色，统一用结果样式
                         for res_line in truncate_str(res, 200).lines().take(5) {
                             lines.push(Line::from(vec![
-                                Span::styled("  ⎿ ", Style::default().fg(theme::SUBTLE)),
+                                Span::styled("  ⎿ ", Style::default().fg(theme::subtle())),
                                 Span::styled(res_line.to_string(), res_style),
                             ]));
                         }
                     }
                     }
                 }
+                // 工具调用后 1 空行：与下一块分隔（工具组内也轻分隔，避免与下一轮 thinking 粘连）
+                lines.push(Line::raw(""));
             }
         }
     }
@@ -293,7 +316,7 @@ fn build_logical_lines(
         for line in app.streaming_thinking.lines() {
             lines.push(Line::from(Span::styled(
                 format!("  {}", line),
-                Style::default().fg(theme::SUBTLE).add_modifier(Modifier::ITALIC),
+                Style::default().fg(theme::subtle()).add_modifier(Modifier::ITALIC),
             )));
         }
         lines.push(Line::raw(""));
@@ -305,7 +328,7 @@ fn build_logical_lines(
         for line in markdown::render_parsed(&parsed, (width.saturating_sub(2)).max(20) as u16) {
             lines.push(line);
         }
-        lines.push(Line::from(Span::styled(" ▍", Style::default().fg(theme::ACCENT))));
+        lines.push(Line::from(Span::styled(" ▍", Style::default().fg(theme::accent()))));
     }
 
     // 空状态欢迎界面（首次启动）
@@ -315,17 +338,17 @@ fn build_logical_lines(
         // 品牌标题
         lines.push(Line::from(Span::styled(
             "  wem agent",
-            Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+            Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD),
         )));
         lines.push(Line::raw(""));
         // 引导提示
         lines.push(Line::from(Span::styled(
             "  问我任何问题，或输入命令开始",
-            Style::default().fg(theme::TEXT),
+            Style::default().fg(theme::text()),
         )));
         lines.push(Line::raw(""));
-        let hint_style = Style::default().fg(theme::SUBTLE);
-        let key_style = Style::default().fg(theme::INACTIVE).add_modifier(Modifier::BOLD);
+        let hint_style = Style::default().fg(theme::subtle());
+        let key_style = Style::default().fg(theme::inactive()).add_modifier(Modifier::BOLD);
         lines.push(Line::from(vec![
             Span::styled("  ", hint_style),
             Span::styled("/help", key_style),
@@ -341,18 +364,39 @@ fn build_logical_lines(
     (lines, thinking_targets, tool_targets)
 }
 
-/// 工具折叠摘要：diff 类（file_edit）取统计行（`+N −M`，result 第 2 行），其余取首行。
-fn tool_summary(res: &str) -> String {
-    let mut it = res.lines();
-    let Some(first) = it.next() else { return String::new() };
-    // file_edit result：首行 "Replaced N occurrence(s)...", 第 2 行统计 "+N −M" → 用统计
-    if let Some(second) = it.next() {
-        let stat = second.trim();
-        if stat.starts_with('+') && stat.contains('−') {
-            return stat.to_string();
+/// 工具折叠摘要：按工具语义化（避免拿内容首行当摘要——file_read 首行是带行号的内容，
+/// 又长又没信息量）。file_edit 用 diff 统计（`+N −M`），读/搜类用行数，其余截短首行。
+fn tool_summary(name: &str, res: &str) -> String {
+    match name {
+        "file_edit" => {
+            // diff result：首行 "Replaced N occurrence(s)...", 第 2 行统计 "+N −M" → 用统计
+            let mut it = res.lines();
+            let _first = it.next();
+            if let Some(stat) = it.next() {
+                let s = stat.trim();
+                if s.starts_with('+') && s.contains('−') {
+                    return s.to_string();
+                }
+            }
+            res.lines().next().unwrap_or("").chars().take(40).collect()
         }
+        "file_read" => format!("读取 {} 行", res.lines().count()),
+        "grep" => {
+            if res.lines().count() == 1 && res.contains("No matches") {
+                "无匹配".to_string()
+            } else {
+                format!("{} 个匹配", res.lines().count())
+            }
+        }
+        "glob" => {
+            if res.trim().is_empty() {
+                "无匹配文件".to_string()
+            } else {
+                format!("{} 个文件", res.lines().count())
+            }
+        }
+        _ => res.lines().next().unwrap_or("").chars().take(40).collect(),
     }
-    first.chars().take(60).collect()
 }
 
 fn truncate_str(s: &str, max: usize) -> String {
@@ -360,5 +404,172 @@ fn truncate_str(s: &str, max: usize) -> String {
         format!("{}...", &s[..s.floor_char_boundary(max)])
     } else {
         s.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::app::{App, ChatEntry, ToolCallStatus};
+    use ratatui::layout::Rect;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use wem_core::agent::hooks::HookEngine;
+    use wem_core::agent::provider::llm_client::LlmClient;
+    use wem_core::agent::provider::Provider;
+    use wem_core::agent::runtime::AgentRuntime;
+    use wem_core::agent::session::SessionManager;
+    use wem_core::agent::tools::ToolRegistry;
+    use wem_core::knowledge::storage::SqliteStore;
+    use wem_core::repo::init_memory_db;
+
+    async fn test_app() -> App {
+        let db = init_memory_db();
+        let store = Arc::new(SqliteStore::new(db.clone()));
+        let provider: Arc<dyn Provider> = Arc::new(LlmClient::new(
+            "k".into(),
+            "http://localhost".into(),
+            "test".into(),
+            1000,
+            &HashMap::new(),
+            None,
+        ));
+        let info = wem_core::agent::provider::provider_info::ProviderInfo {
+            id: "test".into(),
+            name: "test".into(),
+            base_url: "http://localhost".into(),
+            wire: wem_core::agent::provider::provider_info::WireApi::Chat,
+            api_key: None,
+            env_key: None,
+            thinking_field: None,
+            http_headers: HashMap::new(),
+            env_http_headers: HashMap::new(),
+            models: vec!["test".into()],
+        };
+        let registry = wem_core::agent::model_registry::ModelRegistry::from_providers(
+            vec![(provider, info)],
+            "test".into(),
+        );
+        let runtime = Arc::new(AgentRuntime::new(
+            Arc::new(SessionManager::with_db(db.clone())),
+            registry,
+            Arc::new(ToolRegistry::new()),
+            200_000,
+            Some(db),
+            HookEngine::new(vec![]),
+        ));
+        App::new(runtime, "test".into(), store).await
+    }
+
+    #[test]
+    fn tool_summary_semantics() {
+        // file_read → 行数；file_edit → diff 统计；其他 → 首行截短
+        assert_eq!(tool_summary("file_read", "  1\thello\n  2\tworld\n"), "读取 2 行");
+        assert_eq!(
+            tool_summary("file_edit", "Replaced 1 occurrence(s) in a.md:\n+1 −1\n@@ -1,2 +1,2 @@"),
+            "+1 −1"
+        );
+        assert_eq!(tool_summary("grep", "a.md:1: x\na.md:2: y"), "2 个匹配");
+        assert_eq!(tool_summary("grep", "No matches."), "无匹配");
+        assert_eq!(tool_summary("shell_exec", "hello"), "hello");
+    }
+
+    #[tokio::test]
+    async fn render_fills_tool_click_rows() {
+        let mut app = test_app().await;
+        app.entries.push(ChatEntry::ToolCard {
+            id: "t1".into(),
+            name: "file_read".into(),
+            args_summary: "a.md".into(),
+            status: ToolCallStatus::Done,
+            result: Some("  1\thello\n".into()),
+        });
+        let backend = ratatui::backend::TestBackend::new(80, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 24)))
+            .unwrap();
+        assert!(!app.tool_click_rows.is_empty(), "真实渲染应填充 tool_click_rows");
+        // 渲染后点击第一行 → 应展开
+        let (row, idx) = app.tool_click_rows[0];
+        assert!(!app.tool_expanded.contains(&idx), "初始应折叠");
+        app.handle_tool_click(row);
+        assert!(app.tool_expanded.contains(&idx), "真实渲染后点击应展开");
+    }
+
+    #[tokio::test]
+    async fn thinking_fold_directly_followed_by_text() {
+        let mut app = test_app().await;
+        // thinking + 正文（默认折叠 thinking）
+        app.entries.push(ChatEntry::AssistantText {
+            text: "16 章核验结果。".into(),
+            thinking: Some("16 章核验结果：\n结论一\n结论二".into()),
+            parsed: std::cell::OnceCell::new(),
+        });
+        let (logical, _, _) = build_logical_lines(&app, 80);
+        // thinking 折叠行后应**直接**是正文（无空行）；正文后 1 空行
+        let rows: Vec<String> = logical.iter().map(|l| l.to_string()).collect();
+        let thinking_idx = rows.iter().position(|r| r.contains("∴")).expect("应有 thinking 折叠行");
+        let text_idx = rows.iter().position(|r| r.contains("16 章核验结果。")).expect("应有正文");
+        assert_eq!(thinking_idx + 1, text_idx, "thinking 折叠行后应直接是正文（无空行）");
+    }
+
+    #[tokio::test]
+    async fn thinking_fold_leading_newline_in_text() {
+        let mut app = test_app().await;
+        // 正文源文本以换行开头（模型常在 thinking 后换行再写正文）→ 不应在 thinking 后产生空行
+        app.entries.push(ChatEntry::AssistantText {
+            text: "\n16 章核验结果。".into(),
+            thinking: Some("16 章核验结果：\n结论一".into()),
+            parsed: std::cell::OnceCell::new(),
+        });
+        let (logical, _, _) = build_logical_lines(&app, 80);
+        let rows: Vec<String> = logical.iter().map(|l| l.to_string()).collect();
+        eprintln!("ROWS2: {rows:?}");
+        let thinking_idx = rows.iter().position(|r| r.contains("∴")).expect("应有 thinking 折叠行");
+        let text_idx = rows.iter().position(|r| r.contains("16 章核验结果。")).expect("应有正文");
+        assert_eq!(thinking_idx + 1, text_idx, "正文前导换行不应在 thinking 后产生空行: {rows:?}");
+    }
+
+    #[tokio::test]
+    async fn tool_fold_click_hits_title_and_summary() {
+        let mut app = test_app().await;
+        // 一个带结果的 ToolCard（默认折叠）
+        app.entries.push(ChatEntry::ToolCard {
+            id: "t1".into(),
+            name: "file_read".into(),
+            args_summary: "a.md".into(),
+            status: ToolCallStatus::Done,
+            result: Some("  1\thello\n  2\tworld\n".into()),
+        });
+        let (logical, _, tool_targets) = build_logical_lines(&app, 80);
+        // 标题行 + 折叠摘要行都应登记为点击目标，且同一 entry
+        assert_eq!(tool_targets.len(), 2, "标题行 + 摘要行都应可点击: {tool_targets:?}");
+        assert_eq!(tool_targets[0].1, 0);
+        assert_eq!(tool_targets[1].1, 0);
+
+        // 模拟 render_in_area 的 tool_click_rows 填充（scroll=0, chat_area 顶部）
+        let (_visual, line_offsets) = layout::wrap_lines_with_offsets(&logical, 80);
+        app.chat_area = Rect::new(0, 0, 80, 24);
+        app.tool_click_rows.clear();
+        for (logical_idx, entry_idx) in &tool_targets {
+            if let Some(&visual_row) = line_offsets.get(*logical_idx) {
+                app.tool_click_rows.push((visual_row as u16, *entry_idx));
+            }
+        }
+        assert_eq!(app.tool_click_rows.len(), 2, "两个可点行都应映射到终端行");
+
+        // 默认折叠
+        assert!(!app.tool_expanded.contains(&0));
+
+        // 点摘要行（▲ ⎿ ...）→ 展开
+        let (summary_row, _) = app.tool_click_rows[1];
+        app.handle_tool_click(summary_row);
+        assert!(app.tool_expanded.contains(&0), "点摘要行应展开");
+
+        // 点标题行（● file_read...）→ 收起
+        let (title_row, _) = app.tool_click_rows[0];
+        app.handle_tool_click(title_row);
+        assert!(!app.tool_expanded.contains(&0), "点标题行应收起");
     }
 }

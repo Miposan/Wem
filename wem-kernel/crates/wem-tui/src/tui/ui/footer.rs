@@ -1,15 +1,15 @@
 //! Footer 状态栏 —— 底部 1 行
 //!
 //! 职责：**你在干嘛 + 能干嘛**
-//! 左侧：mode chip（彩色权限模式）+ status（working/thinking 等动态状态）+ tokens
+//! 左侧：status（working/thinking 等动态状态）+ tokens
 //! 右侧：key hints（快捷键提示，宽度不足时从右截断）
 //!
-//! 环境信息（model/context%/git）在 header，不在此重复。
+//! 环境信息（model/context%/git/权限模式）在 header，不在此重复。
 
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -24,24 +24,12 @@ pub fn render_footer(f: &mut Frame, area: Rect, app: &App) {
     }
     let w = area.width as usize;
 
-    // ── 左侧：mode + status + tokens ──
-    let mode_color = theme::mode_color(app.permission_mode);
-    let mode_label = theme::mode_label(app.permission_mode);
+    // ── 左侧：status + tokens（mode chip 已移至 header）──
+    let mut left: Vec<Span> = Vec::new();
 
-    let mut left: Vec<Span> = vec![
-        // mode chip：彩色背景 + 黑字（最显眼，一眼看出当前权限模式）
-        Span::styled(
-            format!(" {} ", mode_label),
-            Style::default().fg(Color::Black).bg(mode_color).add_modifier(Modifier::BOLD),
-        ),
-    ];
-
-    // status（活跃时显示，idle 不显示）
+    // status（活跃时显示，idle 显示 ready）
     let (status, status_color) = status_label(app);
-    if status != "ready" {
-        left.push(Span::raw(" "));
-        left.push(Span::styled(status, Style::default().fg(status_color)));
-    }
+    left.push(Span::styled(status, Style::default().fg(status_color)));
 
     // tokens（累计 > 0 时显示）
     let total = app.total_input_tokens + app.total_output_tokens;
@@ -49,7 +37,7 @@ pub fn render_footer(f: &mut Frame, area: Rect, app: &App) {
         left.push(Span::styled("  ", Style::default()));
         left.push(Span::styled(
             format!("{} tok", fmt_tokens(total)),
-            Style::default().fg(theme::INACTIVE),
+            Style::default().fg(theme::inactive()),
         ));
     }
 
@@ -78,20 +66,21 @@ pub fn render_footer(f: &mut Frame, area: Rect, app: &App) {
 /// 当前阶段 → status 标签 + 色（footer 左侧第二项）
 fn status_label(app: &App) -> (&'static str, ratatui::style::Color) {
     match app.phase {
-        AppPhase::Idle => ("ready", theme::INACTIVE),
-        AppPhase::Thinking => ("thinking", theme::WARNING),
-        AppPhase::Streaming => ("responding", theme::SUCCESS),
-        AppPhase::ExecutingTools => ("working", theme::ACCENT),
-        AppPhase::WaitingPermission => ("approval", theme::ERROR),
-        AppPhase::PickingSession => ("picking", theme::INACTIVE),
+        AppPhase::Idle => ("ready", theme::inactive()),
+        AppPhase::Thinking => ("thinking", theme::warning()),
+        AppPhase::Streaming => ("responding", theme::success()),
+        AppPhase::ExecutingTools => ("working", theme::accent()),
+        AppPhase::WaitingPermission => ("approval", theme::error()),
+        AppPhase::Cancelling => ("cancelling…", theme::warning()),
+        AppPhase::PickingSession => ("picking", theme::inactive()),
     }
 }
 
 /// 上下文相关的快捷键提示（footer 右侧）
 fn key_hints(app: &App) -> Vec<Span<'static>> {
     let mut hints: Vec<Span<'static>> = Vec::new();
-    let key_style = Style::default().fg(theme::SUBTLE).add_modifier(Modifier::BOLD);
-    let desc_style = Style::default().fg(theme::SUBTLE);
+    let key_style = Style::default().fg(theme::subtle()).add_modifier(Modifier::BOLD);
+    let desc_style = Style::default().fg(theme::subtle());
 
     macro_rules! push {
         ($key:expr, $desc:expr) => {{
@@ -121,6 +110,9 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
             push!("y", "allow");
             push!("a", "always");
             push!("n", "deny");
+        }
+        AppPhase::Cancelling => {
+            push!("⌃C", "force idle");
         }
         AppPhase::PickingSession => {
             push!("↑↓", "select");

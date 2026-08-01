@@ -1,12 +1,13 @@
 //! Header 状态栏（1 行）—— 对标 Claude Code / CodeWhale HeaderWidget
 //!
-//! 职责：**你在哪** — 品牌 + 环境（model / context% / git）
-//! 动态状态（mode / status / tokens / hints）在 footer，不在此重复。
+//! 职责：**你在哪 + 用什么** — 品牌 + 权限模式 + 环境（model / context% / git）。
+//! 权限模式（bypass 等）是环境级常驻信息，放上方一眼可见；
+//! 动态状态（status / tokens / hints）在 footer，不在此重复。
 
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -20,9 +21,17 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     }
     let w = area.width as usize;
 
-    // 左侧：品牌名 wem（锚点）
+    // 左侧：品牌名 wem + 权限模式 chip
+    let mode_color = theme::mode_color(app.permission_mode);
+    let mode_label = theme::mode_label(app.permission_mode);
     let mut spans: Vec<Span> = vec![
-        Span::styled(" wem", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(" wem", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+        Span::raw(" "),
+        // mode chip：彩色背景 + 黑字（最显眼，一眼看出当前权限模式）
+        Span::styled(
+            format!(" {} ", mode_label),
+            Style::default().fg(Color::Black).bg(mode_color).add_modifier(Modifier::BOLD),
+        ),
     ];
 
     // 右侧环境芯片：model / context% / git
@@ -30,14 +39,14 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     let mut right: Vec<Span> = Vec::new();
 
     // model
-    right.push(Span::styled(app.model.clone(), Style::default().fg(theme::ACCENT)));
+    right.push(Span::styled(app.model.clone(), Style::default().fg(theme::accent())));
 
     // context%（≥80% 黄预警，≥95% 红）
     if app.context_max > 0 {
         let pct = app.context_used * 100 / app.context_max;
-        let color = if pct >= 95 { theme::ERROR }
-            else if pct >= 80 { theme::WARNING }
-            else { theme::TEXT };
+        let color = if pct >= 95 { theme::error() }
+            else if pct >= 80 { theme::warning() }
+            else { theme::text() };
         right.push(sep.clone());
         right.push(Span::styled(format!("ctx {}%", pct), Style::default().fg(color)));
     }
@@ -45,9 +54,9 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     // git 分支 + 改动数
     if let Some(ref branch) = app.git_branch {
         right.push(sep.clone());
-        right.push(Span::styled(branch.clone(), Style::default().fg(theme::TEXT)));
+        right.push(Span::styled(branch.clone(), Style::default().fg(theme::text())));
         if app.git_dirty > 0 {
-            right.push(Span::styled(format!(" ✱{}", app.git_dirty), Style::default().fg(theme::WARNING)));
+            right.push(Span::styled(format!(" ✱{}", app.git_dirty), Style::default().fg(theme::warning())));
         }
     }
 

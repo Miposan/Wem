@@ -4,7 +4,6 @@
 //! 这个文件实现了 `Provider` trait，专门对接 Anthropic Claude API。
 //!
 //! 【为什么不直接用 SDK 的 streaming？】
-//! anthropic-ai-sdk 的 `create_message_streaming()` 返回的 stream 借用了 `&self`
 //! 和 `&body`，导致生命周期无法满足 `Provider::stream()` 返回 `'static` stream 的要求。
 //! 所以折中方案：用 SDK 的**类型定义**（反序列化 SSE 事件），
 //! 但 HTTP 层用 reqwest + eventsource-stream 自己管理。
@@ -25,11 +24,7 @@ use eventsource_stream::Eventsource; // 把 reqwest byte stream 解析为 SSE �
 use futures::StreamExt;              // 提供 .map() 等流操作
 use reqwest::Client;                 // HTTP 客户端，手动发请求
 use serde::Serialize;
-
-// 只用 SDK 的类型定义（反序列化用），不用它的 Client
-use anthropic_ai_sdk::types::message::{
-    ContentBlockDelta, StreamEvent as SdkStreamEvent,
-};
+use serde_json::Value;
 
 use super::{Message, Provider, ProviderError, StreamEvent, StreamResult, TokenUsage, ToolDef};
 
@@ -64,24 +59,38 @@ pub struct AnthropicProvider {
 }
 
 impl AnthropicProvider {
-    pub fn new(api_key: String) -> Self {
+    /// 构造（含自定义 headers，和 LlmClient/ResponsesClient 一致）
+    pub fn new(
+        api_key: String,
+        base_url: String,
+        model: String,
+        max_tokens: u32,
+        custom_headers: &std::collections::HashMap<String, String>,
+    ) -> Self {
+        let client = if custom_headers.is_empty() {
+            Client::new()
+        } else {
+            let mut headers = reqwest::header::HeaderMap::new();
+            for (k, v) in custom_headers {
+                if let (Ok(name), Ok(value)) = (
+                    reqwest::header::HeaderName::from_bytes(k.as_bytes()),
+                    reqwest::header::HeaderValue::from_str(v),
+                ) {
+                    headers.insert(name, value);
+                }
+            }
+            Client::builder()
+                .default_headers(headers)
+                .build()
+                .unwrap_or_else(|_| Client::new())
+        };
         Self {
-            client: Client::new(),
+            client,
             api_key,
-            base_url: "https://api.anthropic.com/v1".to_string(),
-            model: "claude-sonnet-4-20250514".to_string(),
-            max_tokens: 16384,
+            base_url,
+            model,
+            max_tokens,
         }
-    }
-
-    pub fn with_base_url(mut self, url: String) -> Self {
-        self.base_url = url;
-        self
-    }
-
-    pub fn with_model(mut self, model: String) -> Self {
-        self.model = model;
-        self
     }
 
     /// 将内部 Message 列表转换为 Anthropic API 要求的 JSON 格式
@@ -210,79 +219,17 @@ impl Provider for AnthropicProvider {
         }
 
         // ── 流式处理管道 ──
-        // byte stream → SSE 事件流 → SDK StreamEvent → 我们的 StreamEvent
+        // ── 流式处理管道 ──
+        // byte stream → SSE → 手动 JSON 解析 → StreamEvent（与 responses_client / llm_client 同风格）
         let stream = resp
             .bytes_stream()
             .eventsource()
-            .map(move |result| {
-                match result {
-                    Ok(event) => {
-                        if event.data == "[DONE]" {
-                            return Ok(StreamEvent::Done {
-                                usage: TokenUsage {
-                                    input_tokens: 0,
-                                    output_tokens: 0,
-                                },
-                            });
-                        }
-                        match serde_json::from_str::<SdkStreamEvent>(&event.data) {
-                            Ok(evt) => match evt {
-                                SdkStreamEvent::ContentBlockStart { content_block, .. } => match content_block {
-                                    anthropic_ai_sdk::types::message::ContentBlock::Text { .. } => {
-                                        Ok(StreamEvent::TextDelta { text: String::new() })
-                                    }
-                                    anthropic_ai_sdk::types::message::ContentBlock::ToolUse { id, name, .. } => {
-                                        Ok(StreamEvent::ToolCallBegin { id, name })
-                                    }
-                                    _ => Ok(StreamEvent::TextDelta { text: String::new() }),
-                                },
-                                SdkStreamEvent::ContentBlockDelta { delta, .. } => match delta {
-                                    ContentBlockDelta::TextDelta { text } => {
-                                        Ok(StreamEvent::TextDelta { text })
-                                    }
-                                    ContentBlockDelta::InputJsonDelta { partial_json } => {
-                                        Ok(StreamEvent::ToolCallDelta {
-                                            id: String::new(),
-                                            args_json: partial_json,
-                                        })
-                                    }
-                                    ContentBlockDelta::ThinkingDelta { thinking } => {
-                                        Ok(StreamEvent::Thinking { text: thinking })
-                                    }
-                                    _ => Ok(StreamEvent::TextDelta { text: String::new() }),
-                                },
-                                SdkStreamEvent::ContentBlockStop { .. } => {
-                                    Ok(StreamEvent::ToolCallEnd { id: String::new() })
-                                }
-                                SdkStreamEvent::MessageDelta { usage, .. } => Ok(StreamEvent::Done {
-                                    usage: TokenUsage {
-                                        input_tokens: 0,
-                                        output_tokens: usage.map(|u| u.output_tokens).unwrap_or(0),
-                                    },
-                                }),
-                                SdkStreamEvent::MessageStart { .. } | SdkStreamEvent::Ping => {
-                                    Ok(StreamEvent::TextDelta { text: String::new() })
-                                }
-                                SdkStreamEvent::MessageStop => Ok(StreamEvent::Done {
-                                    usage: TokenUsage {
-                                        input_tokens: 0,
-                                        output_tokens: 0,
-                                    },
-                                }),
-                                SdkStreamEvent::Error { error } => Err(ProviderError::Api {
-                                    status: 500,
-                                    message: format!("{}: {}", error.type_, error.message),
-                                }),
-                            },
-                            Err(e) => Err(ProviderError::StreamParse(format!(
-                                "Failed to parse SSE data: {} — data: {}",
-                                e,
-                                &event.data[..event.data.len().min(200)]
-                            ))),
-                        }
-                    }
-                    Err(e) => Err(ProviderError::StreamParse(e.to_string())),
-                }
+            .flat_map(move |result| {
+                let events: Vec<Result<StreamEvent, ProviderError>> = match result {
+                    Ok(event) => parse_anthropic_event(&event.data),
+                    Err(e) => vec![Err(ProviderError::StreamParse(e.to_string()))],
+                };
+                futures::stream::iter(events)
             });
 
         Ok(Box::pin(stream))
@@ -352,4 +299,90 @@ impl Provider for AnthropicProvider {
             .unwrap_or("")
             .to_string())
     }
+}
+
+/// 解析 Anthropic Messages API 的 SSE data → StreamEvent 列表。
+///
+/// 手动 JSON 字段匹配（与 responses_client / llm_client 同风格，不依赖 SDK 类型）。
+/// 关键事件：
+/// - `content_block_start`（tool_use）→ ToolCallBegin
+/// - `content_block_delta`（text_delta / input_json_delta / thinking_delta）→ TextDelta / ToolCallDelta / Thinking
+/// - `content_block_stop` → ToolCallEnd
+/// - `message_delta`（usage）→ Done
+/// - `message_stop` / `[DONE]` → Done
+/// - `error` → Err
+fn parse_anthropic_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
+    let mut events = Vec::new();
+    if data.trim() == "[DONE]" {
+        events.push(Ok(StreamEvent::Done {
+            usage: TokenUsage { input_tokens: 0, output_tokens: 0 },
+        }));
+        return events;
+    }
+    let json: Value = match serde_json::from_str(data) {
+        Ok(v) => v,
+        Err(_) => return events, // 非 JSON 的 SSE data 忽略
+    };
+    let kind = json["type"].as_str().unwrap_or("");
+    match kind {
+        "content_block_start" => {
+            if json["content_block"]["type"].as_str() == Some("tool_use") {
+                if let (Some(id), Some(name)) = (
+                    json["content_block"]["id"].as_str(),
+                    json["content_block"]["name"].as_str(),
+                ) {
+                    events.push(Ok(StreamEvent::ToolCallBegin {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                    }));
+                }
+            }
+        }
+        "content_block_delta" => {
+            let delta = &json["delta"];
+            match delta["type"].as_str() {
+                Some("text_delta") => {
+                    if let Some(text) = delta["text"].as_str() {
+                        events.push(Ok(StreamEvent::TextDelta { text: text.to_string() }));
+                    }
+                }
+                Some("input_json_delta") => {
+                    if let Some(partial) = delta["partial_json"].as_str() {
+                        events.push(Ok(StreamEvent::ToolCallDelta {
+                            id: String::new(),
+                            args_json: partial.to_string(),
+                        }));
+                    }
+                }
+                Some("thinking_delta") => {
+                    if let Some(thinking) = delta["thinking"].as_str() {
+                        events.push(Ok(StreamEvent::Thinking { text: thinking.to_string() }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        "content_block_stop" => {
+            events.push(Ok(StreamEvent::ToolCallEnd { id: String::new() }));
+        }
+        "message_delta" => {
+            let output = json["usage"]["output_tokens"].as_u64().unwrap_or(0) as u32;
+            events.push(Ok(StreamEvent::Done {
+                usage: TokenUsage { input_tokens: 0, output_tokens: output },
+            }));
+        }
+        "message_stop" => {
+            events.push(Ok(StreamEvent::Done {
+                usage: TokenUsage { input_tokens: 0, output_tokens: 0 },
+            }));
+        }
+        "error" => {
+            let msg = json["error"]["message"]
+                .as_str()
+                .unwrap_or("Anthropic stream error");
+            events.push(Err(ProviderError::Api { status: 500, message: msg.to_string() }));
+        }
+        _ => {} // message_start / ping 等忽略
+    }
+    events
 }

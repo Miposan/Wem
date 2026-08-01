@@ -1,13 +1,8 @@
-//! LlmClient — 统一的 OpenAI 兼容协议客户端（手动 reqwest + SSE）
+//! LlmClient — 统一的 OpenAI Chat Completions 兼容协议客户端（手动 reqwest + SSE）
 //!
-//! 对标 CodeWhale 的 client/chat.rs：弃用 async-openai SDK 的强类型 delta，
-//! 改手动 SSE 解析，从而能拿到 `reasoning_content`（GLM/DeepSeek/Kimi 的思考链）、
-//! cache 命中等任意字段。
-//!
-//! 【为什么弃用 SDK】
-//! async-openai 的 `ChatCompletionStreamResponseDelta` 没有 `reasoning_content` 字段，
-//! 导致所有走 OpenAI 协议的 provider（GLM/DeepSeek/Kimi/Qwen...）的 thinking 全丢。
-//! 手动 SSE 后，delta 是 `serde_json::Value`，任意字段都能解析。
+//! 手动 SSE 解析（而非 SDK 强类型 delta），从而能拿到 `reasoning_content`
+//! （GLM/DeepSeek/Kimi 的思考链）、cache 命中等任意字段——delta 是 `serde_json::Value`，
+//! 任意字段都能解析。
 //!
 //! 【数据流】
 //! ```text
