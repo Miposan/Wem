@@ -71,22 +71,33 @@ async function main() {
   check('update → content', hGet.content === 'let x = 1', hGet.content)
   check('update → properties.language', hGet.properties?.language === 'rust', JSON.stringify(hGet.properties))
 
-  // 4. move：D → after A（兄弟重排）
+  // 4. move：D → after A（线性重排）
   await rpc('blocks.create', { doc_id: docId, block_id: 'D', block_type: 'paragraph', content: 'D' })
   await rpc('blocks.move', { doc_id: docId, block_id: 'D', after: 'A' })
   list = (await rpc('blocks.list', { doc_id: docId })).blocks
-  const order = list.filter(b => !b.parent_block_id).map(b => b.block_id).join(',')
+  const order = list.map(b => b.block_id).join(',')
   check('move D after A → 顺序 A D ...', order.startsWith('A,D'), order)
 
-  // 5. 物理树：把 B 移为 A 的子块
-  await rpc('blocks.move', { doc_id: docId, block_id: 'B', parent: 'A' })
+  // 5. 列表缩进：把 B 移到 A 后并设为 indent=1（平铺语义，非物理子块）
+  await rpc('blocks.move', { doc_id: docId, block_id: 'B', after: 'A', indent: 1 })
   const bAfter = (await rpc('blocks.get', { doc_id: docId, block_id: 'B' })).block
-  check('move B as child of A', bAfter.parent_block_id === 'A', bAfter.parent_block_id)
+  check('set B indent=1', bAfter.indent === 1, bAfter.indent)
 
   // 6. delete
   await rpc('blocks.delete', { doc_id: docId, block_id: 'C' })
   const cGone = (await rpc('blocks.get', { doc_id: docId, block_id: 'C' })).block
   check('delete C', cGone === null, JSON.stringify(cGone))
+
+  // 7. 全文搜索（FTS5）
+  const searchDoc = 'search-' + Date.now()
+  await rpc('documents.create', { doc_id: searchDoc, title: '搜索测试' })
+  await rpc('blocks.create', { doc_id: searchDoc, block_id: 'S1', block_type: 'paragraph', content: 'Loro 是一个 CRDT 库' })
+  await rpc('blocks.create', { doc_id: searchDoc, block_id: 'S2', block_type: 'paragraph', content: 'SQLite 支持全文搜索' })
+  const hits = (await rpc('blocks.search', { query: 'Loro' })).blocks
+  check('全文搜索命中 Loro', hits.length === 1 && hits[0].block_id === 'S1', JSON.stringify(hits.map(h => h.block_id)))
+  const hits2 = (await rpc('blocks.search', { query: 'SQLite' })).blocks
+  check('全文搜索命中 SQLite', hits2.length === 1 && hits2[0].block_id === 'S2', JSON.stringify(hits2.map(h => h.block_id)))
+  await rpc('documents.delete', { id: searchDoc })
 
   await rpc('documents.delete', { id: docId })
 

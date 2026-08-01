@@ -4,7 +4,7 @@
 //! 而非终端 cell —— 这样虚拟滚动时选区跟随内容（不随 ratatui buffer 重建错位）。
 //! apply_highlight/extract_text 按当前 scroll 把绝对行映射回窗口内的 buffer cell。
 
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::Rect;
 
 use super::theme;
@@ -83,6 +83,19 @@ pub fn apply_highlight(buffer: &mut Buffer, sel: &SelectionState, scroll: usize,
     }
 }
 
+/// 判断 cell 是否为宽字符（CJK / emoji，显示宽度 > 1）：
+/// ratatui 中宽字符占 2 个 cell，后一个占位 cell 的 symbol 是空格，
+/// 复制时据此跳过占位，避免中文复制后字间多出空格。
+fn is_wide_cell(cell: &Cell) -> bool {
+    let s = cell.symbol();
+    if s.chars().count() == 1 {
+        if let Some(c) = s.chars().next() {
+            return unicode_width::UnicodeWidthChar::width(c).map(|w| w > 1).unwrap_or(false);
+        }
+    }
+    false
+}
+
 /// 提取选区文本（仅当前窗口内的部分；mouse-up 时选区全在窗口，提取完整）
 pub fn extract_text(buffer: &Buffer, sel: &SelectionState, scroll: usize, area: Rect) -> String {
     let Some(((sr, sc), (er, ec))) = sel.bounds() else { return String::new(); };
@@ -103,7 +116,13 @@ pub fn extract_text(buffer: &Buffer, sel: &SelectionState, scroll: usize, area: 
         let c_end = area.x + if abs == er { ec.min(w.saturating_sub(1)) } else { w.saturating_sub(1) };
         let mut line = String::new();
         for col in c_start..=c_end {
-            let sym = buffer[(col, screen_row)].symbol();
+            let cell = &buffer[(col, screen_row)];
+            // CJK 宽字符占 2 cell：占位 cell 的 symbol 是空格，复制时应跳过，
+            // 否则中文会变成"权 限 模 式"这种字间空格。
+            if col > area.x && cell.symbol() == " " && is_wide_cell(&buffer[(col - 1, screen_row)]) {
+                continue;
+            }
+            let sym = cell.symbol();
             // 保留 │（表格列分隔/代码块边框，结构清晰），只去行尾 padding
             if !sym.is_empty() {
                 line.push_str(sym);

@@ -226,3 +226,83 @@ pub const CREATE_TAGS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name);",
     "CREATE INDEX IF NOT EXISTS idx_tags_document ON tags(document_id);",
 ];
+
+// ─── knowledge_documents 表（新 knowledge 系统 —— SQLite 主存储）─────
+
+/// 知识库文档索引表（Document 领域实体）
+pub const CREATE_KNOWLEDGE_DOCUMENTS_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS knowledge_documents (
+    doc_id          TEXT PRIMARY KEY,
+    title           TEXT NOT NULL DEFAULT '',
+    icon            TEXT,
+    parent_doc_id   TEXT,
+    file_ids        TEXT NOT NULL DEFAULT '[]',
+    tags            TEXT NOT NULL DEFAULT '[]',
+    created         TEXT NOT NULL,
+    modified        TEXT NOT NULL,
+    author          TEXT NOT NULL DEFAULT 'system',
+    permission      TEXT
+);
+"#;
+
+pub const CREATE_KNOWLEDGE_DOCUMENTS_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS idx_kdocs_parent ON knowledge_documents(parent_doc_id);",
+    "CREATE INDEX IF NOT EXISTS idx_kdocs_modified ON knowledge_documents(modified DESC);",
+];
+
+// ─── knowledge_blocks 表（新 knowledge 系统 —— SQLite 主存储）────────
+
+/// 知识库内容块表（Block 领域实体）
+///
+/// 逻辑平铺存储：块按 `sort` 线性顺序，无物理父子。树关系由派生索引
+/// `block_tree_index` 表达（标题区间/列表缩进推导，写入时物化，可重建）。
+pub const CREATE_KNOWLEDGE_BLOCKS_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS knowledge_blocks (
+    block_id        TEXT PRIMARY KEY,
+    doc_id          TEXT NOT NULL,
+    block_type      TEXT NOT NULL,
+    content         TEXT,
+    properties      TEXT NOT NULL DEFAULT '{}',
+    ref_id          TEXT,
+    sort            TEXT NOT NULL DEFAULT 'a0',
+    indent          INTEGER NOT NULL DEFAULT 0,
+    created         TEXT NOT NULL,
+    modified        TEXT NOT NULL,
+    author          TEXT NOT NULL DEFAULT 'system'
+);
+"#;
+
+pub const CREATE_KNOWLEDGE_BLOCKS_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS idx_kblocks_doc ON knowledge_blocks(doc_id);",
+    "CREATE INDEX IF NOT EXISTS idx_kblocks_doc_sort ON knowledge_blocks(doc_id, sort);",
+    "CREATE INDEX IF NOT EXISTS idx_kblocks_type ON knowledge_blocks(doc_id, block_type);",
+    "CREATE INDEX IF NOT EXISTS idx_kblocks_modified ON knowledge_blocks(modified DESC);",
+];
+
+// ─── block_tree_index 派生索引表（树关系，可重建）────────────────
+
+/// 块树派生索引：标题区间/列表缩进推导的父块与层级。
+///
+/// **纯派生**：任何时候可从 `knowledge_blocks` 全量重建，不是权威数据。
+/// 查询树关系（折叠/大纲/子块）走此表；编辑只改 `knowledge_blocks`。
+pub const CREATE_BLOCK_TREE_INDEX_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS block_tree_index (
+    block_id  TEXT PRIMARY KEY,
+    doc_id    TEXT NOT NULL,
+    parent_id TEXT,
+    level     INTEGER NOT NULL DEFAULT 0,
+    hpath     TEXT NOT NULL DEFAULT ''
+);
+"#;
+
+pub const CREATE_BLOCK_TREE_INDEX_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS idx_tree_parent ON block_tree_index(parent_id);",
+];
+
+/// 知识库全文搜索虚拟表
+pub const CREATE_KNOWLEDGE_FTS_TABLE: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_blocks_fts USING fts5(
+    block_id, doc_id, content,
+    tokenize='unicode61'
+);
+"#;

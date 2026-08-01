@@ -1,7 +1,7 @@
 //! WebSocket + JSON-RPC 验证 client（含 agent 流式）
 //!
 //! 连本地 daemon `/ws`，验证 block/document method + agent.chat 流式 notification。
-//! 先起 daemon：`cargo run -p wem-cli -- serve`，再 `cargo run -p wem-daemon --example ws_client`。
+//! 先起 daemon：`cargo run -p wem-tui -- serve`，再 `cargo run -p wem-daemon --example ws_client`。
 
 use std::time::Duration;
 

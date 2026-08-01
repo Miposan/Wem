@@ -119,7 +119,10 @@ pub fn load() -> &'static Config {
         let mut config: Config = match file_content {
             Some(content) => match toml::from_str(&content) {
                 Ok(c) => {
-                    println!("📋 配置文件已加载: {}", config_path);
+                    // 静默模式（KB CLI 等脚本场景）：不打印启动日志
+                    if std::env::var("WEM_QUIET").is_err() {
+                        println!("📋 配置文件已加载: {}", config_path);
+                    }
                     c
                 }
                 Err(e) => {

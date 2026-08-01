@@ -18,7 +18,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use wem_core::agent::permission::PermissionMode;
-use crate::cli::app::{App, AppPhase};
+use crate::tui::app::{App, AppPhase};
 
 pub fn render(f: &mut Frame, app: &App, area: Rect) {
     // 审批阶段：输入区淡色提示（审批由 modal 覆盖层处理）
@@ -30,7 +30,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
             ),
         ]);
         let block = Block::default()
-            .borders(Borders::TOP)
+            .borders(Borders::BOTTOM)
             .border_style(Style::default().fg(theme::SUBTLE));
         f.render_widget(Paragraph::new(line).block(block), area);
         return;
@@ -90,8 +90,9 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
     } else {
         theme::SUBTLE
     };
+    // 只画下边框（Claude Code 风格：输入框下方一条横线，和 footer 分隔）
     let block = Block::default()
-        .borders(Borders::TOP)
+        .borders(Borders::BOTTOM)
         .border_style(Style::default().fg(divider_color));
 
     f.render_widget(Paragraph::new(all_lines).block(block), area);

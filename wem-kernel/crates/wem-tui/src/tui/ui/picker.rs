@@ -12,7 +12,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
-use crate::cli::app::App;
+use crate::tui::app::App;
 
 /// 渲染 /resume 会话选择浮层（覆盖在正常布局之上）。
 pub fn render(f: &mut Frame, app: &App) {

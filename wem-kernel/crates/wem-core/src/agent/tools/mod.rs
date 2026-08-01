@@ -19,6 +19,7 @@
 //! permission 模块不依赖 Tool（避免循环依赖）。loop_runner 从 Tool 提取信息构造
 //! `ToolCall` 后传入 `PermissionEngine::check`。tools 反向依赖 permission 的 Decision。
 
+pub mod exec_ops;
 pub mod file_ops;
 pub mod shell_ops;
 pub mod search_ops;
@@ -30,6 +31,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use crate::agent::exec::ExecManager;
 use crate::agent::permission::Decision;
 use crate::agent::provider::ToolDef;
 
@@ -52,11 +54,13 @@ impl ToolResult {
 
 /// 工具执行的上下文，每次调用时由 AgentLoop 传入。
 /// cancel / progress 让长任务工具（Glob/Grep/长 shell）能响应取消、广播进度。
+/// exec 是持久进程管理器（exec_command / write_stdin 跨调用存活的进程注册表）。
 pub struct ToolContext {
     pub working_dir: PathBuf,   // 当前工作目录（文件操作的基础路径）
     pub session_id: String,     // 当前会话 ID
     pub cancel: tokio_util::sync::CancellationToken, // 取消令牌（长任务工具可检查响应中断）
     pub progress: tokio::sync::broadcast::Sender<crate::agent::session::AgentEvent>, // 事件广播（工具可发进度）
+    pub exec: Arc<ExecManager>, // 持久进程管理器（任务环境化）
 }
 
 // ─── 工具分类 ──────────────────────────────────────────────────
@@ -151,17 +155,25 @@ pub trait Tool: Send + Sync {
 // ─── ToolRegistry ──────────────────────────────────────────────
 
 /// 工具注册表。按名称查找；按 allowed_tools 过滤生成 ToolDef / prompt。
+/// 持 [`ExecManager`]：exec_command/write_stdin 依赖它跨调用存活进程。
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
+    exec: Arc<ExecManager>,
 }
 
 impl ToolRegistry {
     pub fn new() -> Self {
-        let mut reg = Self { tools: HashMap::new() };
+        let mut reg = Self { tools: HashMap::new(), exec: Arc::new(ExecManager::new()) };
         reg.register_filesystem_tools();
         reg.register_search_tools();
         reg.register_shell_tools();
+        reg.register_exec_tools();
         reg
+    }
+
+    /// 持久进程管理器（AgentLoop 注入每个 ToolContext 用）
+    pub fn exec_manager(&self) -> Arc<ExecManager> {
+        self.exec.clone()
     }
 
     /// 文件系统工具（file_read/write/edit）
@@ -180,6 +192,12 @@ impl ToolRegistry {
     /// Shell 工具（shell_exec）
     fn register_shell_tools(&mut self) {
         self.register(Arc::new(shell_ops::ShellExec));
+    }
+
+    /// 持久进程工具（exec_command / write_stdin，任务环境化）
+    fn register_exec_tools(&mut self) {
+        self.register(Arc::new(exec_ops::ExecCommand));
+        self.register(Arc::new(exec_ops::WriteStdin));
     }
 
     pub fn register(&mut self, tool: Arc<dyn Tool>) {

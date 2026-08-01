@@ -2,6 +2,7 @@
 
 pub mod provider;
 pub mod model_registry;
+pub mod exec;
 pub mod tools;
 pub mod permission;
 pub mod prompt;

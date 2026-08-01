@@ -78,7 +78,7 @@ pub fn wrap_lines_with_offsets(lines: &[Line<'static>], width: usize) -> (Vec<Li
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::ui::theme;
+    use crate::tui::ui::theme;
     use ratatui::style::Style;
     use ratatui::text::Span;
 

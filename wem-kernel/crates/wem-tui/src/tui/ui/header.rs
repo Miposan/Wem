@@ -12,7 +12,7 @@ use ratatui::{
 };
 
 use super::theme;
-use crate::cli::app::App;
+use crate::tui::app::App;
 
 pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     if area.height < 1 || area.width < 20 {

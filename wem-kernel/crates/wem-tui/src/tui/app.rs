@@ -14,6 +14,20 @@ use wem_core::agent::permission::{ApprovalDecision, Behavior, PermissionMode, Ru
 use wem_core::agent::provider::{ContentBlock, Message, Role};
 use wem_core::agent::runtime::AgentRuntime;
 use wem_core::agent::session::{AgentEvent, Phase, SessionConfig, SessionSummary};
+use wem_core::knowledge::storage::{DocumentStore, SqliteStore};
+
+use crate::tui::docs::{DocsAction, DocsMode, DocsState};
+
+// ─── 视图 ──────────────────────────────────────────────────
+
+/// 主界面视图：对话 或 文档浏览
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppView {
+    /// AI 对话（默认）
+    Chat,
+    /// 文档浏览：左栏文档树 + 右栏块树
+    Docs,
+}
 
 // ─── 对话条目 ──────────────────────────────────────────────
 
@@ -27,7 +41,7 @@ pub enum ChatEntry {
         thinking: Option<String>,
         /// 缓存：宽度无关的 markdown 解析结果（resize 时只重排不重解析）
         #[allow(clippy::type_complexity)]
-        parsed: OnceCell<Arc<crate::cli::ui::markdown::ParsedMarkdown>>,
+        parsed: OnceCell<Arc<crate::tui::ui::markdown::ParsedMarkdown>>,
     },
     ToolCard {
         id: String,
@@ -138,20 +152,16 @@ fn format_json_value(v: &serde_json::Value) -> String {
     }
 }
 
-/// 权限模式可读标签（切换时落入聊天日志，告知用户当前模式语义）
-pub fn mode_label(m: PermissionMode) -> &'static str {
-    match m {
-        PermissionMode::Default => "权限模式 → default（每个写操作/Bash 都确认）",
-        PermissionMode::AcceptEdits => "权限模式 → accept-edits（⏵⏵ 工作区内编辑自动批准，Bash 仍确认）",
-        PermissionMode::Bypass => "权限模式 → bypass（⏵⏵⏵ 跳过所有确认，deny/危险路径仍拦）",
-        PermissionMode::Plan => "权限模式 → plan（只读规划：读自动批准，写拒绝，Shift+Tab 切回）",
-    }
-}
-
 // ─── App ───────────────────────────────────────────────────
 
 pub struct App {
     pub model: String,
+
+    /// 当前主视图（对话 / 文档浏览）
+    pub view: AppView,
+    /// 文档浏览状态（view == Docs 时活跃）
+    pub docs: DocsState,
+
     pub entries: Vec<ChatEntry>,
     pub phase: AppPhase,
     pub streaming_text: String,
@@ -179,13 +189,14 @@ pub struct App {
     pub auto_scroll: bool,
 
     // 鼠标选区（自建选择，对标 Claude Code）
-    pub selection: crate::cli::ui::selection::SelectionState,
+    pub selection: crate::tui::ui::selection::SelectionState,
     pub pending_copy: bool,
     pub copied_text: Option<String>,
     pub chat_area: ratatui::layout::Rect, // 聊天区矩形（render 每帧更新，供选区坐标映射）
 
     // Agent
     pub runtime: Arc<AgentRuntime>,
+    pub store: Arc<SqliteStore>,  // 知识库主存储（文档视图直调，不走 HTTP）
     pub session_id: String,
     agent_rx: Option<broadcast::Receiver<AgentEvent>>,
 
@@ -208,10 +219,14 @@ pub struct App {
     pub thinking_expanded: HashSet<usize>,
     /// 本帧 thinking 折叠行在终端的 (row, entry_idx) —— 渲染时重建，供鼠标点击命中
     pub thinking_click_rows: Vec<(u16, usize)>,
+
+    /// 文档视图光标屏幕坐标（draw 后 `set_cursor` 用；None = 不设置）。
+    /// 真实终端光标让编辑"无感"（闪烁/跟随/输入法候选框定位）。
+    pub docs_cursor: Option<(u16, u16)>,
 }
 
 impl App {
-    pub async fn new(runtime: Arc<AgentRuntime>, model: String) -> Self {
+    pub async fn new(runtime: Arc<AgentRuntime>, model: String, store: Arc<SqliteStore>) -> Self {
         // 创建默认 session
         let mut config = SessionConfig::default();
         config.model = model.clone();
@@ -224,8 +239,13 @@ impl App {
         // 初始 git 状态（分支 + 改动数）
         let (git_branch, git_dirty) = read_git_status(&working_dir);
 
+        // 加载文档列表（文档视图初始数据）
+        let docs = store.list_all_documents().unwrap_or_default();
+
         Self {
             model,
+            view: AppView::Chat,
+            docs: DocsState::new(docs),
             entries: Vec::new(),
             phase: AppPhase::Idle,
             streaming_text: String::new(),
@@ -248,6 +268,7 @@ impl App {
             copied_text: None,
             chat_area: ratatui::layout::Rect::default(),
             runtime,
+            store,
             session_id,
             agent_rx: None,
             running: true,
@@ -262,6 +283,7 @@ impl App {
             needs_redraw: true,
             thinking_expanded: HashSet::new(),
             thinking_click_rows: Vec::new(),
+            docs_cursor: None,
         }
     }
 
@@ -277,6 +299,14 @@ impl App {
         // Ctrl+C 始终生效（中止当前请求 / 退出）
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             self.handle_ctrl_c();
+            return true;
+        }
+
+        // 文档视图：委托给 docs 模块处理按键（编辑/导航/块操作全在 docs.rs）
+        if self.view == AppView::Docs {
+            if self.docs.handle_key(key, &self.store) == DocsAction::ExitView {
+                self.view = AppView::Chat;
+            }
             return true;
         }
 
@@ -339,6 +369,14 @@ impl App {
             KeyCode::Char(c) => { self.input.insert(self.byte_pos(self.cursor), c); self.cursor += 1; }
             KeyCode::Tab if self.phase == AppPhase::Idle && self.input.starts_with('/') => {
                 self.complete_command();
+            }
+            // 空闲且不是 /命令时，Tab 切到文档浏览视图（浏览态 = 文档列表，纯键盘操作）
+            KeyCode::Tab if self.phase == AppPhase::Idle && !self.input.starts_with('/') => {
+                self.docs.refresh(&self.store);
+                self.docs.status.clear();
+                self.docs.new_title_active = false;
+                self.docs.mode = crate::tui::docs::DocsMode::Browse;
+                self.view = AppView::Docs;
             }
             KeyCode::Backspace => self.handle_backspace(),
             KeyCode::Delete => self.handle_delete(),
@@ -419,9 +457,38 @@ impl App {
         self.scroll_offset = self.scroll_offset.saturating_add(lines);
     }
 
-    /// 鼠标滚轮滚动聊天历史（每次 3 行）。向上 = 看更老，向下 = 看更新。
-    /// 向上滚停用 auto_scroll（留在历史）；向下滚到底由渲染层自动恢复跟随。
+    /// 鼠标滚轮滚动：文档视图滚块树/编辑文本，对话视图滚聊天历史（每次 3 行）。
     pub fn wheel_scroll(&mut self, up: bool) {
+        if self.view == AppView::Docs {
+            let delta = 3usize;
+            if self.docs.mode == DocsMode::Edit {
+                // 编辑态：滚轮平移视口（不动光标位置，上限由渲染按文本行数截断）。
+                // 光标被平移出视口时渲染会夹到可视边缘；按方向键移动经
+                // clamp_scroll_to_cursor 重新锚定回视口（光标永远是编辑锚点）。
+                if up {
+                    self.docs.block_scroll = self.docs.block_scroll.saturating_sub(delta);
+                } else {
+                    self.docs.block_scroll = self.docs.block_scroll.saturating_add(delta);
+                }
+                return;
+            }
+            // 浏览态：有提示时滚提示内容，否则滚动文档列表（= 移动选中项，列表自动跟随）
+            if !self.docs.status.is_empty() {
+                if up {
+                    self.docs.list_scroll = self.docs.list_scroll.saturating_sub(delta);
+                } else {
+                    self.docs.list_scroll = self.docs.list_scroll.saturating_add(delta);
+                }
+            } else {
+                let n = self.docs.children_docs().len();
+                if up {
+                    self.docs.selected = self.docs.selected.saturating_sub(delta);
+                } else if n > 0 {
+                    self.docs.selected = (self.docs.selected + delta).min(n - 1);
+                }
+            }
+            return;
+        }
         if up {
             self.scroll_up(3);
         } else {
@@ -598,15 +665,13 @@ impl App {
     }
 
     /// 应用待执行的权限模式切换（Shift+Tab 触发，tick 循环异步执行）。
+    /// 切换不写对话历史——权限模式由 footer 的 mode chip + 输入框提示符实时反映，
+    /// 避免反复切换在对话里累积一堆"权限模式 → ..."的记录。
     pub async fn apply_pending_mode_change(&mut self) {
         let Some(mode) = self.pending_mode_change.take() else { return };
         match self.runtime.set_permission_mode(&self.session_id, mode).await {
             Ok(()) => {
                 self.permission_mode = mode;
-                self.entries.push(ChatEntry::SystemInfo {
-                    text: mode_label(mode).to_string(),
-                });
-                self.auto_scroll = true;
             }
             Err(_) => {
                 self.entries.push(ChatEntry::Error {

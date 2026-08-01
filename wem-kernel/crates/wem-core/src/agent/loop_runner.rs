@@ -720,6 +720,7 @@ impl AgentLoop {
                     session_id: session_id.to_string(),
                     cancel: self.cancel.clone(),
                     progress: self.event_tx.clone(),
+                    exec: self.tools.exec_manager(),
                 };
                 t.execute(args, &ctx).await
             }
@@ -844,6 +845,7 @@ impl AgentLoop {
                     session_id: session_id.to_string(),
                     cancel: self.cancel.clone(),
                     progress: self.event_tx.clone(),
+                    exec: self.tools.exec_manager(),
                 };
                 tool.execute(args_val.clone(), &ctx).await
             }

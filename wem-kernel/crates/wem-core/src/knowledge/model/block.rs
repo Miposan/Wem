@@ -1,14 +1,10 @@
 //! Block 领域实体
 //!
-//! Block 是 document **内容树**的结构化单元（段落/标题/列表/代码块/...）。
+//! Block 是 document **内容**的结构化单元（段落/标题/列表/代码块/...）。
 //!
-//! 这是**领域层视图对象**——由 storage 层从 LoroTree 组装出来，供领域层
-//! （service）、前端、agent 操作。**不依赖 Loro**（Loro 被封装在 storage 内部）。
-//!
-//! 对应 LoroTree 节点的关联 Map 字段（见方案文档 P0-2 schema）：
-//! - `block_id` / `block_type` / `properties` / `content` / `ref_id` / 时间戳 / author
-//!   → 存在节点关联 Map
-//! - `parent_block_id` / 兄弟排序 / 软删 / 版本 → LoroTree 管（领域层读出来填充）
+//! **逻辑平铺存储**：块按 `sort` 线性顺序，无物理父子。树关系（标题区间、
+//! 列表嵌套）由派生索引 `block_tree_index` 表达（见 `BlockTreeIndex`），
+//! 写入时物化、可重建。块类型 = Markdown 语法结构；语义标注放 `properties`。
 
 use super::BlockType;
 
@@ -46,11 +42,12 @@ pub struct Block {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<String>,
 
-    /// 父 block ID（内容树层级；文档内容树的根 block 为 `None`）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_block_id: Option<String>,
+    /// 列表缩进级别（Markdown 语义：嵌套列表用缩进表达）。
+    /// 非列表块恒为 0。树关系由派生索引推导，不在此存储。
+    #[serde(default)]
+    pub indent: u32,
 
-    /// 所属 document ID（内容树挂载在哪篇 document）
+    /// 所属 document ID（内容挂载在哪篇 document）
     pub doc_id: String,
 
     /// 创建时间（ISO 8601）
@@ -72,7 +69,7 @@ impl Block {
             properties: BlockProperties::new(),
             content: Some(String::new()),
             ref_id: None,
-            parent_block_id: None,
+            indent: 0,
             doc_id: doc_id.into(),
             created: String::new(),
             modified: String::new(),
@@ -81,19 +78,31 @@ impl Block {
     }
 }
 
-/// 块移动目标（覆盖三种语义：reparent / 排到某兄弟之前 / 排到某兄弟之后）
+/// 块移动目标（平铺语义：线性排序 + 列表缩进）
 ///
-/// - [`MoveTarget::Child`]：把块挂到 `parent` 下（append 到末尾）。`None` = 提升到文档根。
-/// - [`MoveTarget::Before`] / [`MoveTarget::After`]：排到指定兄弟块的前/后
-///   （Loro `mov_before` / `mov_after`，自动跨父重排）。
-///
-/// 拖拽 before/after、列表缩进/反缩进、heading 嵌套都通过这三者表达。
+/// 块树已平铺化，无物理父子。移动只表达**线性位置**（before/after），
+/// 列表嵌套通过 `indent` 调整。
 #[derive(Debug, Clone)]
 pub enum MoveTarget {
-    /// 挂到 parent 下（append）；None = 文档根
-    Child(Option<String>),
-    /// 排到指定兄弟块之前
+    /// 排到指定块之前
     Before(String),
-    /// 排到指定兄弟块之后
+    /// 排到指定块之后
     After(String),
+}
+
+/// 块树派生索引视图（查询/渲染树用，非权威）
+///
+/// 由 storage 从 `knowledge_blocks` 推导物化（标题区间 + 列表缩进），
+/// 任何时刻可全量重建。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BlockTreeIndex {
+    pub block_id: String,
+    /// 所属文档 ID（按文档清索引用）
+    pub doc_id: String,
+    /// 推导的父块 ID（标题子块 → 标题；列表子项 → 上级项；根级为 None）
+    pub parent_id: Option<String>,
+    /// 标题层级（1-6）或列表嵌套深度
+    pub level: u32,
+    /// 人类路径，如 /A/A.1
+    pub hpath: String,
 }

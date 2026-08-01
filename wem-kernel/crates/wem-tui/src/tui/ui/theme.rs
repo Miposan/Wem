@@ -23,13 +23,22 @@ pub const SUCCESS: Color  = Color::Rgb(130, 200, 130); // 成功（✓）/ 用�
 pub const ERROR: Color    = Color::Rgb(224, 108, 117); // 错误 / 危险
 pub const WARNING: Color  = Color::Rgb(229, 192, 123); // 警告 / 代码 / 上下文告警
 
+// ── 内联代码 / 权限蓝（对标 Claude Code permission rgb(177,185,249)）──
+pub const PERMISSION: Color = Color::Rgb(177, 185, 249);
+
+// ── 用户消息背景（对标 Claude Code userMessageBackground，暗灰块区分角色）──
+pub const USER_MSG_BG: Color = Color::Rgb(42, 46, 52);
+
 // ── 选中态（命令补全等反色高亮）──
 pub const SELECT_BG: Color = Color::Rgb(60, 90, 140);
 pub const SELECT_FG: Color = Color::Rgb(235, 240, 248);
 
-// ── Diff 着色（对标 CodeWhale diff_render）──
-pub const DIFF_ADDED_BG: Color = Color::Rgb(30, 60, 40);    // + 行暗绿底
-pub const DIFF_DELETED_BG: Color = Color::Rgb(70, 35, 40);  // - 行暗红底
+// ── Diff 着色（对标 CodeWhale / Claude Code diff_render）──
+pub const DIFF_ADDED_BG: Color = Color::Rgb(30, 60, 40);     // + 行暗绿底
+pub const DIFF_DELETED_BG: Color = Color::Rgb(70, 35, 40);   // - 行暗红底
+// word 级（词级高亮，比底色亮一档，精确标出改动词）
+pub const DIFF_ADDED_WORD: Color = Color::Rgb(56, 166, 96);
+pub const DIFF_DELETED_WORD: Color = Color::Rgb(179, 89, 107);
 
 // ── 权限模式色（header/footer/输入符统一来源）──
 // default=绿（安全）/ acceptEdits=黄（半自动）/ bypass=红（全自动危险）/ plan=蓝（只读）

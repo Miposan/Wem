@@ -8,9 +8,12 @@
 
 pub mod loro_backend;
 pub mod persistence;
+pub mod sqlite_store;
 
 // Loro 后端：构造入口 + 快照导出/导入，对上层（daemon 同步网关）可见。
 pub use loro_backend::LoroBackend;
+// SQLite 主存储（知识库权威数据模型）
+pub use sqlite_store::SqliteStore;
 
 use crate::knowledge::model::{Block, BlockProperties, Document, MoveTarget};
 
@@ -66,6 +69,8 @@ pub trait BlockStore: Send + Sync {
         props: &BlockProperties,
     ) -> Result<(), StoreError>;
     fn move_block(&self, doc_id: &str, block_id: &str, target: MoveTarget) -> Result<(), StoreError>;
+    /// 设置块的列表缩进级别（平铺语义：列表嵌套靠 indent，而非物理父子）
+    fn set_block_indent(&self, doc_id: &str, block_id: &str, indent: u32) -> Result<(), StoreError>;
     fn delete_block(&self, doc_id: &str, block_id: &str) -> Result<(), StoreError>;
     fn list_blocks(&self, doc_id: &str) -> Result<Vec<Block>, StoreError>;
 }

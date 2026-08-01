@@ -33,16 +33,19 @@ use dashmap::DashMap;
 use crate::agent_handler::{AgentState, CreateSessionReq};
 use crate::jsonrpc::{self, Id, Notification, Request, Response};
 use wem_core::knowledge::model::{Block, BlockProperties, BlockType, Document, MoveTarget};
-use wem_core::knowledge::storage::{BlockStore, DocumentStore, LoroBackend};
+use wem_core::knowledge::storage::{BlockStore, DocumentStore, LoroBackend, SqliteStore};
 
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
 type WsSink = Arc<Mutex<SplitSink<WebSocket, Message>>>;
 
-/// `/ws` 共享状态：agent runtime + knowledge backend + 所有活跃连接（变更广播）。
+/// `/ws` 共享状态：agent runtime + knowledge 主存储（SQLite）+ 可选 Loro 同步 + 连接
 #[derive(Clone)]
 pub struct WsState {
     pub agent: Arc<AgentState>,
-    pub backend: Arc<LoroBackend>,
+    /// 知识库主存储（SQLite，权威数据源）
+    pub store: Arc<SqliteStore>,
+    /// Loro 多端同步（None = 单机模式，不启用多端协同）
+    pub sync: Option<Arc<LoroBackend>>,
     pub connections: Arc<DashMap<usize, WsSink>>,
     pub next_conn_id: Arc<AtomicUsize>,
 }
@@ -126,36 +129,36 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
 
             // ─── knowledge documents（CRUD + 变更广播）──────────────────
             "documents.list" => {
-                let docs = state.backend.list_all_documents()?;
+                let docs = state.store.list_all_documents()?;
                 to_value(json!({ "documents": docs }))
             }
             "documents.create" => {
                 let p: CreateDocumentParams = decode(&req.params)?;
                 let doc = build_document(p);
-                state.backend.create_document(&doc)?;
+                state.store.create_document(&doc)?;
                 broadcast_all(state, "document.created", json!({ "document": &doc })).await;
                 to_value(doc)
             }
             "documents.get" => {
                 let p: IdParams = decode(&req.params)?;
-                let doc = state.backend.get_document(&p.id)?;
+                let doc = state.store.get_document(&p.id)?;
                 to_value(json!({ "document": doc }))
             }
             "documents.rename" => {
                 let p: RenameDocumentParams = decode(&req.params)?;
-                state.backend.rename_document(&p.id, &p.title)?;
+                state.store.rename_document(&p.id, &p.title)?;
                 broadcast_all(state, "document.updated", json!({ "doc_id": &p.id, "title": &p.title })).await;
                 to_value(json!({ "ok": true }))
             }
             "documents.move" => {
                 let p: MoveDocumentParams = decode(&req.params)?;
-                state.backend.move_document(&p.id, p.parent.as_deref())?;
+                state.store.move_document(&p.id, p.parent.as_deref())?;
                 broadcast_all(state, "document.updated", json!({ "doc_id": &p.id, "parent_doc_id": &p.parent })).await;
                 to_value(json!({ "ok": true }))
             }
             "documents.delete" => {
                 let p: IdParams = decode(&req.params)?;
-                state.backend.delete_document(&p.id)?;
+                state.store.delete_document(&p.id)?;
                 broadcast_all(state, "document.deleted", json!({ "doc_id": &p.id })).await;
                 to_value(json!({ "ok": true }))
             }
@@ -163,34 +166,46 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
             // ─── knowledge blocks（CRUD + 变更广播）───────────────────
             "blocks.list" => {
                 let p: DocIdParams = decode(&req.params)?;
-                let blocks = state.backend.list_blocks(&p.doc_id)?;
+                let blocks = state.store.list_blocks(&p.doc_id)?;
+                to_value(json!({ "blocks": blocks }))
+            }
+            "blocks.search" => {
+                // 全文搜索：query + 可选 doc_id + 可选 limit
+                let p: SearchParams = decode(&req.params)?;
+                let blocks = state.store.search_blocks(&p.query, p.doc_id.as_deref(), p.limit.unwrap_or(50))?;
                 to_value(json!({ "blocks": blocks }))
             }
             "blocks.get" => {
                 let p: BlockIdParams = decode(&req.params)?;
-                let block = state.backend.get_block(&p.doc_id, &p.block_id)?;
+                let block = state.store.get_block(&p.doc_id, &p.block_id)?;
                 to_value(json!({ "block": block }))
             }
             "blocks.create" => {
                 let p: CreateBlockParams = decode(&req.params)?;
                 let after = p.after.clone();
                 let before = p.before.clone();
+                // 先校验定位目标存在：避免先落库再 move 失败（残留块 + 无广播 + UI 与存储不一致）
+                if let Some(sib) = after.as_deref().or(before.as_deref()) {
+                    if state.store.get_block(&p.doc_id, sib)?.is_none() {
+                        return Err(AppError::BadRequest(format!("定位目标块不存在: {sib}")));
+                    }
+                }
                 let mut block = build_block(p)?;
-                state.backend.create_block(&block)?;
-                // 定位（create 默认 append 到 parent 末尾；after/before 把它移到指定兄弟旁）
+                state.store.create_block(&block)?;
+                // 定位（平铺语义：默认 append 到文档末尾；after/before 重排线性位置）
                 if after.is_some() || before.is_some() {
                     if let Some(sibling) = after {
                         state
-                            .backend
+                            .store
                             .move_block(&block.doc_id, &block.block_id, MoveTarget::After(sibling))?;
                     } else if let Some(sibling) = before {
                         state
-                            .backend
+                            .store
                             .move_block(&block.doc_id, &block.block_id, MoveTarget::Before(sibling))?;
                     }
-                    // 重读以获取 move 后的真实 parent_block_id（避免前端渲染在旧父级下）
-                    if let Some(updated) = state.backend.get_block(&block.doc_id, &block.block_id)? {
-                        block.parent_block_id = updated.parent_block_id;
+                    // 重读获取 move 后的真实 sort（前端按 sort 渲染顺序）
+                    if let Some(updated) = state.store.get_block(&block.doc_id, &block.block_id)? {
+                        block = updated;
                     }
                 }
                 broadcast_all(state, "block.created", json!({ "block": &block })).await;
@@ -198,7 +213,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
             }
             "blocks.update_content" => {
                 let p: UpdateBlockContentParams = decode(&req.params)?;
-                state.backend.update_block_content(&p.doc_id, &p.block_id, &p.content)?;
+                state.store.update_block_content(&p.doc_id, &p.block_id, &p.content)?;
                 broadcast_all(state, "block.updated", json!({ "doc_id": &p.doc_id, "block_id": &p.block_id, "content": &p.content })).await;
                 to_value(json!({ "ok": true }))
             }
@@ -213,7 +228,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                     None => None,
                 };
                 // 一次 commit（原子更新：type/content/properties 同时落盘）
-                state.backend.update_block(
+                state.store.update_block(
                     &p.doc_id,
                     &p.block_id,
                     block_type,
@@ -225,18 +240,24 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
             }
             "blocks.move" => {
                 let p: MoveBlockParams = decode(&req.params)?;
-                let target = match (p.after.as_deref(), p.before.as_deref(), p.parent.as_deref()) {
-                    (Some(after), _, _) => MoveTarget::After(after.to_string()),
-                    (_, Some(before), _) => MoveTarget::Before(before.to_string()),
-                    (_, _, parent) => MoveTarget::Child(parent.map(str::to_string)),
+                // 平铺语义：只重排线性位置（after/before），列表嵌套由 indent 表达
+                let target = match (p.after.as_deref(), p.before.as_deref()) {
+                    (Some(after), _) => MoveTarget::After(after.to_string()),
+                    (_, Some(before)) => MoveTarget::Before(before.to_string()),
+                    _ => return Err(AppError::BadRequest("blocks.move 需要 after 或 before".into())),
                 };
-                state.backend.move_block(&p.doc_id, &p.block_id, target)?;
+                state.store.move_block(&p.doc_id, &p.block_id, target)?;
+                // indent 更新（可选，单独调 update 会重建派生索引）
+                if let Some(indent) = p.indent {
+                    // 更新 indent：读块 → 改 → 写回 properties 路径不合适，直接 SQL 更新 + 重建索引
+                    state.store.set_block_indent(&p.doc_id, &p.block_id, indent)?;
+                }
                 broadcast_all(state, "block.updated", json!({ "doc_id": &p.doc_id, "block_id": &p.block_id })).await;
                 to_value(json!({ "ok": true }))
             }
             "blocks.delete" => {
                 let p: BlockIdParams = decode(&req.params)?;
-                state.backend.delete_block(&p.doc_id, &p.block_id)?;
+                state.store.delete_block(&p.doc_id, &p.block_id)?;
                 broadcast_all(state, "block.deleted", json!({ "doc_id": &p.doc_id, "block_id": &p.block_id })).await;
                 to_value(json!({ "ok": true }))
             }
@@ -328,6 +349,16 @@ struct DocIdParams {
     doc_id: String,
 }
 
+/// 全文搜索参数（blocks.search）
+#[derive(Deserialize)]
+struct SearchParams {
+    query: String,
+    /// 限定文档（None = 跨整个知识库搜索）
+    doc_id: Option<String>,
+    /// 返回数量上限（默认 50）
+    limit: Option<usize>,
+}
+
 #[derive(Deserialize)]
 struct CreateBlockParams {
     doc_id: String,
@@ -337,8 +368,9 @@ struct CreateBlockParams {
     /// 类型相关属性（heading.level / code_block.language / list.ordered / ...）
     #[serde(default)]
     properties: BlockProperties,
-    /// 父块 ID（None = 文档根）
-    parent: Option<String>,
+    /// 列表缩进级别（Markdown 语义；非列表块为 0）
+    #[serde(default)]
+    indent: u32,
     /// 排到指定兄弟块之后（优先级高于 before）
     after: Option<String>,
     /// 排到指定兄弟块之前
@@ -371,8 +403,8 @@ struct MoveBlockParams {
     after: Option<String>,
     /// 排到指定兄弟块之前
     before: Option<String>,
-    /// 挂到新父块下（None = 提升为文档根；after/before 优先）
-    parent: Option<String>,
+    /// 列表缩进级别（可选；重排的同时调整缩进）
+    indent: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -392,7 +424,7 @@ fn build_block(p: CreateBlockParams) -> Result<Block, AppError> {
         properties: p.properties,
         content: p.content,
         ref_id: None,
-        parent_block_id: p.parent,
+        indent: p.indent,
         doc_id: p.doc_id,
         created: now.clone(),
         modified: now,

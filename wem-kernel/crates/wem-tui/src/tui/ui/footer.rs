@@ -15,7 +15,7 @@ use ratatui::{
 };
 
 use super::theme;
-use crate::cli::app::{App, AppPhase, fmt_tokens};
+use crate::tui::app::{App, AppPhase, fmt_tokens};
 
 /// 渲染 footer（函数式，和 chat/input/pet 一致，无 Widget 中转层）
 pub fn render_footer(f: &mut Frame, area: Rect, app: &App) {

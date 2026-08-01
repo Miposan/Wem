@@ -1,7 +1,7 @@
 //! Server — Axum HTTP 应用构建
 //!
-//! 组装 agent + settings + knowledge 同步网关 + ws(JSON-RPC agent) 路由。
-//! knowledge 通过 **Loro 同步网关**（snapshot + WS sync）暴露，不走老 REST CRUD。
+//! 组装 agent + settings + knowledge sync + ws(JSON-RPC) 路由。
+//! knowledge 主存储为 SQLite（SqliteStore），Loro 多端同步为可选插件。
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use axum::{Json, Router};
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::dto::ApiResponse;
-use wem_core::knowledge::storage::LoroBackend;
+use wem_core::knowledge::storage::{LoroBackend, SqliteStore};
 
 use crate::agent_handler::{self, AgentState};
 use crate::knowledge_sync::{self, KnowledgeSyncState};
@@ -21,7 +21,8 @@ use crate::ws;
 
 pub fn build_app(
     agent_state: Arc<AgentState>,
-    backend: Arc<LoroBackend>,
+    store: Arc<SqliteStore>,
+    sync_backend: Option<Arc<LoroBackend>>,
     asset_data_root: String,
     cors_origin: &str,
 ) -> Router {
@@ -57,14 +58,18 @@ pub fn build_app(
         )
         .with_state(agent_state.clone());
 
-    // knowledge 同步网关：snapshot（冷启动）+ WS sync（实时增量）
-    let knowledge_routes = Router::new()
-        .route(
-            "/api/v1/knowledge/snapshot/{doc_id}",
-            get(knowledge_sync::snapshot),
-        )
-        .route("/api/v1/knowledge/sync", get(knowledge_sync::sync))
-        .with_state(KnowledgeSyncState::new(backend.clone()));
+    // knowledge 同步网关：Loro 多端协同（可选，None = 单机模式不注册）
+    let knowledge_routes = if let Some(ref sync_backend) = sync_backend {
+        Router::new()
+            .route(
+                "/api/v1/knowledge/snapshot/{doc_id}",
+                get(knowledge_sync::snapshot),
+            )
+            .route("/api/v1/knowledge/sync", get(knowledge_sync::sync))
+            .with_state(KnowledgeSyncState::new(sync_backend.clone()))
+    } else {
+        Router::new()
+    };
 
     let settings_routes = Router::new()
         .route(
@@ -86,7 +91,8 @@ pub fn build_app(
         .route("/ws", get(ws::ws_handler))
         .with_state(ws::WsState {
             agent: agent_state,
-            backend,
+            store,
+            sync: sync_backend,
             connections: std::sync::Arc::new(dashmap::DashMap::new()),
             next_conn_id: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         });

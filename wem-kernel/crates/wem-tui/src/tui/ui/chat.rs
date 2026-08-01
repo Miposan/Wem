@@ -18,7 +18,7 @@ use ratatui::{
 };
 use ratatui::layout::Rect;
 
-use crate::cli::app::{App, ChatEntry, ToolCallStatus, spinner_char};
+use crate::tui::app::{App, ChatEntry, ToolCallStatus, spinner_char};
 use super::{layout, markdown, theme};
 
 pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
@@ -90,24 +90,25 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
     for (entry_idx, entry) in app.entries.iter().enumerate() {
         match entry {
             ChatEntry::UserMessage { text } => {
-                // ❯ 提示符 + 首行文本同行（对标 Claude Code），续行缩进 2
+                // ❯ 提示符 + 首行文本同行，续行缩进 2。
+                // 整块暗背景（USER_MSG_BG）区分用户角色（对标 Claude Code userMessageBackground）。
+                let prompt_style = Style::default().fg(theme::SUCCESS).add_modifier(Modifier::BOLD).bg(theme::USER_MSG_BG);
+                let text_style = Style::default().fg(theme::TEXT).bg(theme::USER_MSG_BG);
                 let mut first = true;
                 for line in text.lines() {
                     if first {
                         lines.push(Line::from(vec![
-                            Span::styled("❯ ", Style::default().fg(theme::SUCCESS).add_modifier(Modifier::BOLD)),
-                            Span::styled(line.to_string(), Style::default().fg(theme::TEXT)),
+                            Span::styled("❯ ", prompt_style),
+                            Span::styled(line.to_string(), text_style),
                         ]));
                         first = false;
                     } else {
-                        lines.push(Line::from(Span::styled(format!("  {}", line), Style::default().fg(theme::TEXT))));
+                        lines.push(Line::from(Span::styled(format!("  {}", line), text_style)));
                     }
                 }
                 if first {
                     // 空消息：仅 ❯
-                    lines.push(Line::from(vec![
-                        Span::styled("❯ ", Style::default().fg(theme::SUCCESS).add_modifier(Modifier::BOLD)),
-                    ]));
+                    lines.push(Line::from(vec![Span::styled("❯ ", prompt_style)]));
                 }
                 lines.push(Line::raw(""));
             }
@@ -120,7 +121,7 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
                     if expanded {
                         // 展开：淡色斜体全文
                         lines.push(Line::from(vec![
-                            Span::styled("  💭 ", Style::default().fg(theme::SUBTLE)),
+                            Span::styled("  ∴ ", Style::default().fg(theme::SUBTLE)),
                             Span::styled(
                                 format!("思考（{} 行）▼", t.lines().count()),
                                 Style::default().fg(theme::SUBTLE).add_modifier(Modifier::ITALIC),
@@ -138,7 +139,7 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
                         let preview: String = t.lines().next().unwrap_or("").trim().chars().take(60).collect();
                         let ellipsis = if t.lines().next().unwrap_or("").chars().count() > 60 { "…" } else { "" };
                         lines.push(Line::from(vec![
-                            Span::styled("  💭 ", Style::default().fg(theme::SUBTLE)),
+                            Span::styled("  ∴ ", Style::default().fg(theme::SUBTLE)),
                             Span::styled(
                                 preview,
                                 Style::default().fg(theme::SUBTLE).add_modifier(Modifier::ITALIC),
@@ -156,15 +157,16 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
                     Arc::new(markdown::parse(text))
                 });
                 let mut md = markdown::render_parsed(parsed_md, (width.saturating_sub(2)).max(20) as u16);
-                // 助手消息首行加 ⏺ 标记（对标 Claude Code BLACK_CIRCLE）
-                if let Some(first) = md.first_mut() {
-                    let mut spans = std::mem::take(&mut first.spans);
-                    let mut prefix = vec![Span::styled(
-                        "⏺ ",
-                        Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
-                    )];
+                // 助手消息：● gutter（首行）+ 2 空格续行，正文统一从第 3 列开始（对标 Claude Code 圆点标尺）
+                for (i, line) in md.iter_mut().enumerate() {
+                    let mut spans = std::mem::take(&mut line.spans);
+                    let mut prefix = if i == 0 {
+                        vec![Span::styled("● ", Style::default().fg(theme::TEXT))]
+                    } else {
+                        vec![Span::styled("  ", Style::default())]
+                    };
                     prefix.append(&mut spans);
-                    first.spans = prefix;
+                    line.spans = prefix;
                 }
                 lines.extend(md);
                 lines.push(Line::raw(""));
@@ -184,17 +186,17 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
                 lines.push(Line::raw(""));
             }
             ChatEntry::ToolCard { name, args_summary, status, result, .. } => {
-                let (icon, fg) = match status {
-                    ToolCallStatus::Running => (spinner_char(app.tick_frame), theme::WARNING),
-                    ToolCallStatus::Done => ("✓", theme::SUCCESS),
-                    ToolCallStatus::Error => ("✗", theme::ERROR),
+                // 状态点（2 列，对齐助手 ● gutter）：执行中 spinner 帧 / 完成●绿 / 失败●红
+                // + 粗体工具名 + (参数)（对标 Claude Code 一行式工具调用）
+                let (dot, dot_color) = match status {
+                    ToolCallStatus::Running => (spinner_char(app.tick_frame).to_string(), theme::WARNING),
+                    ToolCallStatus::Done => ("●".to_string(), theme::SUCCESS),
+                    ToolCallStatus::Error => ("●".to_string(), theme::ERROR),
                 };
-                // ⏺ 前缀（对标 Claude Code ToolUseLoader）+ 状态 icon + 工具名 + 参数摘要
                 lines.push(Line::from(vec![
-                    Span::styled("  ⏺ ", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!("{} ", icon), Style::default().fg(fg).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!("{}", name), Style::default().fg(fg).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!(" {}", truncate_str(args_summary, 80)), Style::default().fg(theme::SUBTLE)),
+                    Span::styled(format!("{dot} "), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
+                    Span::styled(name.to_string(), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
+                    Span::styled(format!(" ({})", truncate_str(args_summary, 60)), Style::default().fg(theme::SUBTLE)),
                 ]));
                 // 结果默认折叠（对标 Claude Code 默认折叠，点击展开后续）
                 if let Some(res) = result {
@@ -208,13 +210,15 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
                         // 首行摘要（Replaced N...）
                         if let Some(first) = res.lines().next() {
                             lines.push(Line::from(vec![
-                                Span::styled("    ", Style::default()),
+                                Span::styled("  ⎿ ", Style::default().fg(theme::SUBTLE)),
                                 Span::styled(first.to_string(), Style::default().fg(theme::SUBTLE)),
                             ]));
                         }
-                        // 变更行（跳过首行统计 "+N −M"）
+                        // 变更行（跳过首行统计 "+N −M"；@@ hunk 头高亮，+/-/空格 行着色）
                         for res_line in res.lines().skip(1).take(8) {
-                            let line_style = if res_line.starts_with('+') {
+                            let line_style = if res_line.starts_with("@@") {
+                                Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
+                            } else if res_line.starts_with('+') {
                                 Style::default().fg(theme::SUCCESS).bg(theme::DIFF_ADDED_BG)
                             } else if res_line.starts_with('-') {
                                 Style::default().fg(theme::ERROR).bg(theme::DIFF_DELETED_BG)
@@ -222,7 +226,7 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
                                 Style::default().fg(theme::INACTIVE)
                             };
                             lines.push(Line::from(vec![
-                                Span::styled("    ", Style::default()),
+                                Span::styled("  ⎿ ", Style::default().fg(theme::SUBTLE)),
                                 Span::styled(res_line.to_string(), line_style),
                             ]));
                         }
@@ -230,7 +234,7 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
                         let total = res.lines().skip(1).count();
                         if total > shown {
                             lines.push(Line::from(Span::styled(
-                                format!("    ... {} more lines", total - shown),
+                                format!("  ⎿ ... {} more lines", total - shown),
                                 Style::default().fg(theme::SUBTLE),
                             )));
                         }
@@ -238,7 +242,7 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
                         // 普通工具结果：不做 diff 着色，统一用结果样式
                         for res_line in truncate_str(res, 200).lines().take(5) {
                             lines.push(Line::from(vec![
-                                Span::styled("    ", Style::default()),
+                                Span::styled("  ⎿ ", Style::default().fg(theme::SUBTLE)),
                                 Span::styled(res_line.to_string(), res_style),
                             ]));
                         }

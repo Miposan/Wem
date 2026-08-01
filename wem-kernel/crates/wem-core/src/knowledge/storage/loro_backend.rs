@@ -169,15 +169,6 @@ fn str_from(map: &LoroMap, key: &str) -> Option<String> {
     map.get(key)?.into_value().ok()?.into_string().ok().map(|s| s.to_string())
 }
 
-fn parent_block_id_str(tree: &LoroTree, tid: TreeID) -> Option<String> {
-    match tree.parent(tid) {
-        Some(TreeParentId::Node(parent_tid)) => {
-            let map = tree.get_meta(parent_tid).ok()?;
-            str_from(&map, F_BLOCK_ID)
-        }
-        _ => None,
-    }
-}
 
 /// 从字段子 map 组装 Document（标量字段级 + 数组元素级，全 CRDT 结构）。
 fn doc_from_fields(fields: &LoroMap) -> Option<Document> {
@@ -258,7 +249,8 @@ fn block_from_node(tree: &LoroTree, tid: TreeID, doc_id: &str) -> Option<Block> 
         properties: json_from(&map, F_PROPERTIES).unwrap_or_default(),
         content: str_from(&map, F_CONTENT),
         ref_id: str_from(&map, F_REF),
-        parent_block_id: parent_block_id_str(tree, tid),
+        // TODO(平铺重构): Loro 后端尚未存 indent；待按"有序列表 + indent"同步模型重构
+        indent: 0,
         doc_id: doc_id.to_string(),
         created: str_from(&map, F_CREATED).unwrap_or_default(),
         modified: str_from(&map, F_MODIFIED).unwrap_or_default(),
@@ -510,11 +502,9 @@ impl BlockStore for LoroBackend {
         let arc = self.content_doc(&block.doc_id)?;
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
-        let parent_tid = match &block.parent_block_id {
-            Some(p) => Some(self.block_tid_locked(&block.doc_id, p, &tree).ok_or(StoreError::ParentNotFound(p.clone()))?),
-            None => None,
-        };
-        let tid = tree.create(parent_tid).map_err(loro_err)?;
+        // TODO(平铺重构): 块已平铺化（无物理父子），Loro 同步模型需改为
+        // "有序列表承载 sort 顺序 + Map 存元数据"，当前临时挂根级。
+        let tid = tree.create(None).map_err(loro_err)?;
         write_block_meta(&tree.get_meta(tid).map_err(loro_err)?, block)?;
         self.register_block(&block.doc_id, &block.block_id, tid);
         doc.commit();
@@ -620,15 +610,7 @@ impl BlockStore for LoroBackend {
         let tree = doc.get_tree(CONTENT_TREE);
         let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
         match target {
-            MoveTarget::Child(parent) => {
-                let parent_tid = match parent.as_deref() {
-                    Some(p) => {
-                        Some(self.block_tid_locked(doc_id, p, &tree).ok_or(StoreError::ParentNotFound(p.into()))?)
-                    }
-                    None => None,
-                };
-                tree.mov(tid, parent_tid).map_err(loro_err)?;
-            }
+            // TODO(平铺重构): Loro 后端同步模型待按平铺重构，Child 语义已移除
             MoveTarget::Before(sibling) => {
                 let sib = self
                     .block_tid_locked(doc_id, &sibling, &tree)
@@ -643,6 +625,12 @@ impl BlockStore for LoroBackend {
             }
         }
         doc.commit();
+        Ok(())
+    }
+
+    fn set_block_indent(&self, doc_id: &str, block_id: &str, _indent: u32) -> Result<(), StoreError> {
+        // TODO(平铺重构): Loro 后端待按平铺模型重构（indent 需存 map）
+        let _ = (doc_id, block_id);
         Ok(())
     }
 

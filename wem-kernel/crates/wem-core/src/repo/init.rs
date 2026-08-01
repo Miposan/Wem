@@ -41,7 +41,10 @@ pub fn init_db(path: &str) -> Result<Db, AppError> {
 
     init_connection(&conn, true)?;
 
-    println!("📦 数据库初始化完成: {}", path);
+    // 静默模式（KB CLI 等脚本场景）：不打印启动日志
+    if std::env::var("WEM_QUIET").is_err() {
+        println!("📦 数据库初始化完成: {}", path);
+    }
     Ok(Arc::new(Mutex::new(conn)))
 }
 
@@ -124,9 +127,35 @@ fn init_connection(conn: &Connection, enable_pragmas: bool) -> Result<(), AppErr
             .map_err(|e| AppError::Internal(format!("建 tags 索引失败: {}", e)))?;
     }
 
+    // ─── knowledge 系统表（新架构：SQLite 主存储 + Loro 可选同步）────
+
+    conn.execute_batch(schema::CREATE_KNOWLEDGE_DOCUMENTS_TABLE)
+        .map_err(|e| AppError::Internal(format!("建 knowledge_documents 表失败: {}", e)))?;
+    for idx_sql in schema::CREATE_KNOWLEDGE_DOCUMENTS_INDEXES {
+        conn.execute_batch(idx_sql)
+            .map_err(|e| AppError::Internal(format!("建 knowledge_documents 索引失败: {}", e)))?;
+    }
+
+    conn.execute_batch(schema::CREATE_KNOWLEDGE_BLOCKS_TABLE)
+        .map_err(|e| AppError::Internal(format!("建 knowledge_blocks 表失败: {}", e)))?;
+    for idx_sql in schema::CREATE_KNOWLEDGE_BLOCKS_INDEXES {
+        conn.execute_batch(idx_sql)
+            .map_err(|e| AppError::Internal(format!("建 knowledge_blocks 索引失败: {}", e)))?;
+    }
+
+    // 块树派生索引表（标题/缩进推导，可重建；store 首次使用时全量重建）
+    conn.execute_batch(schema::CREATE_BLOCK_TREE_INDEX_TABLE)
+        .map_err(|e| AppError::Internal(format!("建 block_tree_index 表失败: {}", e)))?;
+    for idx_sql in schema::CREATE_BLOCK_TREE_INDEX_INDEXES {
+        conn.execute_batch(idx_sql)
+            .map_err(|e| AppError::Internal(format!("建 block_tree_index 索引失败: {}", e)))?;
+    }
+
     // FTS 全文搜索虚拟表
     conn.execute_batch(schema::CREATE_FTS_TABLE)
         .map_err(|e| AppError::Internal(format!("建 FTS 表失败: {}", e)))?;
+    conn.execute_batch(schema::CREATE_KNOWLEDGE_FTS_TABLE)
+        .map_err(|e| AppError::Internal(format!("建 knowledge FTS 表失败: {}", e)))?;
 
     // agent_sessions 表迁移
     conn.execute_batch("ALTER TABLE agent_sessions ADD COLUMN max_context_tokens INTEGER").ok();
@@ -138,7 +167,17 @@ fn init_connection(conn: &Connection, enable_pragmas: bool) -> Result<(), AppErr
     Ok(())
 }
 
-/// 确保全局根块 "/" 存在（幂等）
+/// 迁移：物理块树（parent_block_id + position）→ 逻辑平铺（sort + indent）
+///
+/// 旧 schema 的 `knowledge_blocks` 有 `parent_block_id` + `position`（per-parent 排序）。
+/// 新 schema 平铺：`sort` 是文档级全局线性序，`indent` 是列表缩进。
+///
+/// 反推规则：
+/// - `sort`：每篇文档内按树的先序遍历生成等宽递增序号（字典序 = 数字序，兼容中点法）
+/// - `indent`：列表块取其树深度，其余为 0
+///
+/// 幂等：新库无 `parent_block_id` 列则跳过。迁移后派生索引表留空，
+/// 由 store 首次使用时全量重建。
 fn ensure_root_block(conn: &Connection) -> Result<(), AppError> {
     let exists: bool = conn
         .query_row(

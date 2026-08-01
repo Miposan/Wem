@@ -1,10 +1,10 @@
 [package]
-name = "wem-cli"
+name = "wem-tui"
 version = "0.1.0"
 edition = "2024"
 
 # binary 名固定 wem-kernel：electron main 托管、serve 命令、文档都按 wem-kernel 找产物。
-# （crate 名 wem-cli 是 workspace 内标识，binary 名对外固定 wem-kernel）
+# （crate 名 wem-tui 是 workspace 内标识，binary 名对外固定 wem-kernel）
 [[bin]]
 name = "wem-kernel"
 path = "src/main.rs"
@@ -25,6 +25,9 @@ tokio = { version = "1", features = ["full"] }
 
 # main.rs 的 serve 子命令启动 HTTP server
 axum = { version = "0.8", features = ["multipart"] }
+
+# 稳定 ID 生成（block/doc 主键，UUID v7 时间有序 + 全局唯一）
+uuid = { version = "1", features = ["v7"] }
 
 # CLI TUI
 ratatui = "0.30"

@@ -9,7 +9,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 
-use crate::cli::app::{App, AppPhase, spinner_char};
+use crate::tui::app::{App, AppPhase, spinner_char};
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let phase_style = match &app.phase {

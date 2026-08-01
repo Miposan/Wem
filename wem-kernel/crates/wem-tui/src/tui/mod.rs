@@ -5,6 +5,8 @@
 //! 鼠标：启用 capture 接收滚轮 + 左键拖拽自建文本选择。
 
 pub mod app;
+pub mod docs;
+pub mod markdown_blocks;
 pub mod ui;
 pub mod frame_rate_limiter;
 
@@ -13,8 +15,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossterm::event::{Event, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use wem_core::agent::runtime::AgentRuntime;
+use wem_core::knowledge::storage::SqliteStore;
 
-pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run(
+    runtime: Arc<AgentRuntime>,
+    model: String,
+    store: Arc<SqliteStore>,
+) -> Result<(), Box<dyn std::error::Error>> {
     crossterm::terminal::enable_raw_mode()?;
     let stdout = std::io::stdout();
     let backend = ratatui::backend::CrosstermBackend::new(stdout);
@@ -27,7 +34,7 @@ pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dy
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableFocusChange)?;
     terminal.clear()?;
 
-    let mut app = app::App::new(runtime, model).await;
+    let mut app = app::App::new(runtime, model, store).await;
 
     // event reader 线程：阻塞 poll + read，把 key/mouse 事件送入 channel
     let running = Arc::new(AtomicBool::new(true));
@@ -64,20 +71,25 @@ pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dy
 
     while app.running {
         // ── 批量 drain 所有待处理输入事件（多个 mouse drag 合并处理）──
+        // had_input：本轮是否有真实输入（文档视图下只按需重绘，避免无动画的 80ms 空转重绘）
+        let mut had_input = false;
         loop {
             let mut drained = false;
             while let Ok(key) = key_rx.try_recv() {
                 app.handle_key(key);
                 drained = true;
+                had_input = true;
             }
             while let Ok(mouse) = mouse_rx.try_recv() {
                 handle_mouse_event(&mut app, mouse);
                 drained = true;
+                had_input = true;
             }
             // FocusGained：重新激活 mouse capture（对标 CodeWhale recover）
             if focus_rx.try_recv().is_ok() {
                 let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
                 drained = true;
+                had_input = true;
             }
             if !drained {
                 break;
@@ -88,13 +100,16 @@ pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dy
         tokio::select! {
             Some(key) = key_rx.recv() => {
                 app.handle_key(key);
+                had_input = true;
             }
             Some(mouse) = mouse_rx.recv() => {
                 handle_mouse_event(&mut app, mouse);
+                had_input = true;
             }
             // 焦点恢复：终端重获焦点时重新激活 mouse capture
             Some(()) = focus_rx.recv() => {
                 let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
+                had_input = true;
             }
             _ = tick.tick() => {}
         }
@@ -119,8 +134,24 @@ pub async fn run(runtime: Arc<AgentRuntime>, model: String) -> Result<(), Box<dy
             app.apply_pending_resume().await;
         }
 
-        // ── 绘制（每轮无条件，drain 已合并同批次事件，不会过快）──
-        terminal.draw(|f| ui::render(f, &mut app))?;
+        // ── 绘制 ──
+        // 对话视图：保持每 tick 无条件（spinner/流式动画需要）；文档视图：仅输入时重绘
+        // （无动画场景，跳过 80ms 空转全屏重绘，编辑不再卡顿）
+        if app.view != app::AppView::Docs || had_input {
+            terminal.draw(|f| ui::render(f, &mut app))?;
+
+            // 文档视图：draw 后把真实终端光标移到编辑位置（编辑器"无感"体验）。
+            // 仅在光标坐标有效时设置；不做 hide（避免误隐藏），坐标 clamp 到可视区。
+            if app.view == app::AppView::Docs {
+                if let Some((x, y)) = app.docs_cursor {
+                    if let Ok(size) = terminal.size() {
+                        let x = x.min(size.width.saturating_sub(1));
+                        let y = y.min(size.height.saturating_sub(1));
+                        let _ = terminal.set_cursor_position((x, y));
+                    }
+                }
+            }
+        }
 
         // OSC 52 复制选区文本（draw 已提取到 app.copied_text）
         if let Some(text) = app.copied_text.take() {

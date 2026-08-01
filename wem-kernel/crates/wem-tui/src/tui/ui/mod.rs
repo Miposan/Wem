@@ -10,6 +10,7 @@
 
 pub mod markdown;
 pub mod chat;
+pub mod docs;
 pub mod input;
 pub mod footer;
 pub mod header;
@@ -20,7 +21,7 @@ pub mod theme;
 pub mod selection;
 
 use ratatui::{Frame, layout::Rect};
-use super::app::{App, AppPhase};
+use super::app::{App, AppPhase, AppView};
 
 /// Header 高度（1 行：猫图标 + 核心状态）
 pub const HEADER_H: u16 = 1;
@@ -70,6 +71,14 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // ── 渲染顺序（从上到下）──
 
     header::render_header(f, header_area, app);
+
+    // 文档视图：中间整块渲染文档浏览（无输入框，Tab/Esc 返回对话）
+    if app.view == AppView::Docs {
+        docs::render(f, app, chat_area);
+        footer::render_footer(f, footer_area, app);
+        return;
+    }
+
     // chat 需回写滚动状态（auto_scroll 到底恢复 / offset clamp），故传 &mut
     chat::render_in_area(f, app, chat_area);
     input::render(f, app, input_area);

@@ -206,13 +206,17 @@ impl Tool for FileEdit {
     }
 }
 
-/// 计算行级 unified diff（含上下文 + 摘要，对标 CodeWhale diff_render）
+/// 计算行级 unified diff（git 风格：`@@` hunk 头 + 行号，含上下文与统计）。
 ///
 /// 输出格式：
-///   +N −M  (摘要行)
-///   上下文行（空格前缀）
-///   +新增行
-///   -删除行
+///   +N −M                          （统计行）
+///   @@ -start,len +start,len @@    （hunk 头，3 行上下文）
+///      行号  内容                  （上下文行）
+///   -行号  内容                    （删除行）
+///   +行号  内容                    （新增行）
+///
+/// 行号来自 similar 的 old_index/new_index（1-based），
+/// 供模型引用"改的是第几行"，也让 UI 渲染更清晰。
 fn compute_diff(old: &str, new: &str) -> String {
     use similar::{ChangeTag, TextDiff};
     let diff = TextDiff::from_lines(old, new);
@@ -231,24 +235,24 @@ fn compute_diff(old: &str, new: &str) -> String {
     let mut out = String::new();
     out.push_str(&format!("+{} −{}", added, deleted));
 
-    // 按 grouped_ops 输出（3 行上下文）
+    // 按 grouped_ops 分 hunk（3 行上下文），每 hunk 输出 git 风格 @@ 头 + 带行号的行
     for group in diff.grouped_ops(3) {
+        let first_old = group[0].old_range();
+        let first_new = group[0].new_range();
+        let old_start = first_old.start + 1;
+        let new_start = first_new.start + 1;
+        let old_len = group.last().unwrap().old_range().end - first_old.start;
+        let new_len = group.last().unwrap().new_range().end - first_new.start;
+        out.push_str(&format!("\n@@ -{old_start},{old_len} +{new_start},{new_len} @@"));
         for op in &group {
             for change in diff.iter_changes(op) {
-                match change.tag() {
-                    ChangeTag::Insert => {
-                        out.push_str("\n+");
-                        out.push_str(change.value().trim_end());
-                    }
-                    ChangeTag::Delete => {
-                        out.push_str("\n-");
-                        out.push_str(change.value().trim_end());
-                    }
-                    ChangeTag::Equal => {
-                        out.push_str("\n ");
-                        out.push_str(change.value().trim_end());
-                    }
-                }
+                // 前缀 + 行号（删除行用旧行号、新增行用新行号、上下文行任取）
+                let (prefix, lineno) = match change.tag() {
+                    ChangeTag::Insert => ('+', change.new_index().map(|i| i + 1).unwrap_or(0)),
+                    ChangeTag::Delete => ('-', change.old_index().map(|i| i + 1).unwrap_or(0)),
+                    ChangeTag::Equal => (' ', change.old_index().map(|i| i + 1).unwrap_or(0)),
+                };
+                out.push_str(&format!("\n{prefix}{lineno:>4} {}", change.value().trim_end()));
             }
         }
     }
