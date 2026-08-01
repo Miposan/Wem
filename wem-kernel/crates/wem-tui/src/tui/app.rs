@@ -6,7 +6,7 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::text::Line;
@@ -15,7 +15,7 @@ use tokio::sync::broadcast;
 use wem_core::agent::permission::{ApprovalDecision, Behavior, PermissionMode, RuleUpdate, RuleValue};
 use wem_core::agent::provider::{ContentBlock, Message, Role};
 use wem_core::agent::runtime::AgentRuntime;
-use wem_core::agent::session::{AgentEvent, Phase, SessionConfig, SessionSummary};
+use wem_core::agent::session::{AgentEvent, SessionConfig, SessionSummary};
 use wem_core::knowledge::storage::{DocumentStore, SqliteStore};
 
 use crate::tui::docs::{DocsAction, DocsMode, DocsState};
@@ -192,7 +192,7 @@ pub struct App {
     pub runtime: Arc<AgentRuntime>,
     pub store: Arc<SqliteStore>,  // 知识库主存储（文档视图直调，不走 HTTP）
     pub session_id: String,
-    agent_rx: Option<broadcast::Receiver<AgentEvent>>,
+    pub(crate) agent_rx: Option<broadcast::Receiver<AgentEvent>>,
 
     pub running: bool,
     pub pending_message: Option<String>,
@@ -302,7 +302,7 @@ impl App {
         self.input.char_indices().nth(char_idx).map(|(i, _)| i).unwrap_or(self.input.len())
     }
 
-    fn char_count(&self) -> usize {
+    pub(crate) fn char_count(&self) -> usize {
         self.input.chars().count()
     }
 
@@ -579,49 +579,6 @@ impl App {
     }
 
     /// 当前 / 命令补全候选（Idle 且 input 以 / 开头时，按前缀过滤 COMMANDS）
-    pub fn cmd_candidates(&self) -> Vec<&'static SlashCommand> {
-        if self.phase != AppPhase::Idle || !self.input.starts_with('/') {
-            return Vec::new();
-        }
-        // 出现空格 = 命令已补全、进入参数态（如 "/color red"），不再提示候选
-        if self.input.contains(' ') {
-            return Vec::new();
-        }
-        COMMANDS.iter().filter(|c| c.name.starts_with(&self.input)).collect()
-    }
-
-    /// 移动命令候选选中项（↑/↓ 在 input 以 / 开头时触发）
-    pub fn move_cmd_selection(&mut self, up: bool) {
-        let n = self.cmd_candidates().len();
-        if n == 0 {
-            return;
-        }
-        self.cmd_selected = if up {
-            self.cmd_selected.saturating_sub(1)
-        } else {
-            (self.cmd_selected + 1).min(n - 1)
-        };
-    }
-
-    /// Tab 补全：单候选直接补全；多候选补全到当前选中项
-    fn complete_command(&mut self) {
-        let cands: Vec<&str> = self.cmd_candidates().iter().map(|c| c.name).collect();
-        match cands.len() {
-            0 => {}
-            1 => {
-                self.input = format!("{} ", cands[0]);
-                self.cursor = self.char_count();
-            }
-            _ => {
-                let chosen = cands[self.cmd_selected.min(cands.len() - 1)];
-                if self.input.trim() != chosen {
-                    self.input = format!("{} ", chosen);
-                    self.cursor = self.char_count();
-                }
-            }
-        }
-    }
-
     fn submit_input(&mut self) {
         let text = self.input.trim().to_string();
         if text.is_empty() { return; }
@@ -707,7 +664,7 @@ impl App {
     }
 
     /// 打开会话选择浮层（/resume）。加载历史摘要，进入 PickingSession。
-    fn open_session_picker(&mut self) {
+    pub(crate) fn open_session_picker(&mut self) {
         self.resume_items = self.runtime.list_session_summaries();
         self.resume_selected = 0;
         if self.resume_items.is_empty() {
@@ -754,245 +711,6 @@ impl App {
             .unwrap_or((None, 0));
         self.git_branch = branch;
         self.git_dirty = dirty;
-    }
-
-    /// Cancelling 兜底：后端确认取消可能卡在 provider 请求（流式不立即中断）迟迟不达，
-    /// 超时（8s）强制回 Idle，避免永久锁住输入。
-    fn check_cancel_timeout(&mut self) {
-        if self.phase == AppPhase::Cancelling {
-            if let Some(started) = self.cancel_started {
-                if started.elapsed() > Duration::from_secs(8) {
-                    self.phase = AppPhase::Idle;
-                    self.agent_rx = None;
-                    self.cancel_started = None;
-                }
-            }
-        }
-    }
-
-    pub fn poll_agent_events(&mut self) {
-        self.check_cancel_timeout();
-        let events: Vec<AgentEvent> = {
-            let Some(rx) = &mut self.agent_rx else { return };
-            let mut collected = Vec::new();
-            loop {
-                match rx.try_recv() {
-                    Ok(event) => collected.push(event),
-                    Err(broadcast::error::TryRecvError::Empty) => break,
-                    Err(broadcast::error::TryRecvError::Closed) => { self.agent_rx = None; break; }
-                    Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
-                }
-            }
-            collected
-        };
-        for event in events { self.handle_agent_event(event); }
-    }
-
-    fn handle_agent_event(&mut self, event: AgentEvent) {
-        // Cancelling 阶段：只有 Done/Error 能收尾回 Idle，其余残留事件（broadcast 通道里
-        // Ctrl+C 前的 TextDelta / ToolCallBegin / PhaseChanged）丢弃——否则会把 phase 覆盖
-        // 回 Streaming/ExecutingTools，破坏 Cancelling 状态。
-        if self.phase == AppPhase::Cancelling {
-            match event {
-                AgentEvent::Done => {
-                    self.phase = AppPhase::Idle;
-                    self.agent_rx = None;
-                    self.cancel_started = None;
-                }
-                AgentEvent::Error { message } => {
-                    self.entries.push(ChatEntry::Error { text: message });
-                    self.phase = AppPhase::Idle;
-                    self.agent_rx = None;
-                    self.cancel_started = None;
-                }
-                _ => {} // 丢弃：Cancelling 期间忽略中间态事件
-            }
-            return;
-        }
-        match event {
-            AgentEvent::TextDelta { text } => {
-                self.streaming_text.push_str(&text);
-                self.phase = AppPhase::Streaming;
-                self.auto_scroll = true;
-            }
-            AgentEvent::Thinking { text } => {
-                self.streaming_thinking.push_str(&text);
-            }
-            AgentEvent::ToolCallBegin { id, name, args } => {
-                let args_str = format_args_json(&args);
-                let summary = if args_str.len() > 80 {
-                    format!("{}...", &args_str[..args_str.floor_char_boundary(80)])
-                } else { args_str };
-                self.finalize_streaming();
-                self.entries.push(ChatEntry::ToolCard {
-                    id, name, args_summary: summary,
-                    status: ToolCallStatus::Running, result: None,
-                });
-                self.phase = AppPhase::ExecutingTools;
-                self.auto_scroll = true;
-            }
-            AgentEvent::ToolCallEnd { id, result_summary } => {
-                let is_error = result_summary.starts_with("Error:");
-                for entry in self.entries.iter_mut().rev() {
-                    if let ChatEntry::ToolCard { id: card_id, status, result, .. } = entry {
-                        if card_id == &id {
-                            *status = if is_error { ToolCallStatus::Error } else { ToolCallStatus::Done };
-                            *result = Some(result_summary);
-                            break;
-                        }
-                    }
-                }
-                self.auto_scroll = true;
-            }
-            AgentEvent::StepProgress { step, max_steps } => { self.step = step; self.max_steps = max_steps; }
-            AgentEvent::PhaseChanged { phase } => {
-                match phase {
-                    Phase::PreparingTurn => self.phase = AppPhase::Thinking,
-                    Phase::StreamingModel => self.phase = AppPhase::Streaming,
-                    Phase::ExecutingTools => self.phase = AppPhase::ExecutingTools,
-                    _ => {}
-                }
-            }
-            AgentEvent::PermissionRequired { message, suggestions, .. } => {
-                self.phase = AppPhase::WaitingPermission;
-                self.pending_approval = None;
-                self.pending_permission_ctx = Some(PendingPermissionCtx {
-                    message: message.clone(),
-                    suggestions,
-                });
-                self.entries.push(ChatEntry::SystemInfo {
-                    text: format!("🔑 {}", message),
-                });
-                self.auto_scroll = true;
-            }
-            AgentEvent::Usage { input_tokens, output_tokens, context_used, context_max } => {
-                self.total_input_tokens += input_tokens as u64;
-                self.total_output_tokens += output_tokens as u64;
-                self.context_used = context_used;
-                self.context_max = context_max;
-            }
-            AgentEvent::Done => {
-                self.finalize_streaming();
-                self.phase = AppPhase::Idle;
-                self.agent_rx = None;
-                self.cancel_started = None;
-            }
-            AgentEvent::Error { message } => {
-                self.finalize_streaming();
-                self.entries.push(ChatEntry::Error { text: message });
-                self.phase = AppPhase::Idle;
-                self.agent_rx = None;
-                self.cancel_started = None;
-            }
-        }
-    }
-
-    fn finalize_streaming(&mut self) {
-        let text = std::mem::take(&mut self.streaming_text);
-        // thinking 归属到同一条 entry，并清空流式缓冲（避免残留显示在新 entry 下方）
-        let thinking = if self.streaming_thinking.is_empty() {
-            None
-        } else {
-            Some(std::mem::take(&mut self.streaming_thinking))
-        };
-        if !text.is_empty() || thinking.is_some() {
-            self.entries.push(ChatEntry::AssistantText { text, thinking, parsed: OnceCell::new() });
-        }
-    }
-
-    fn handle_slash_command(&mut self, cmd: &str) {
-        match cmd {
-            "/quit" | "/exit" => self.running = false,
-            "/help" => {
-                self.entries.push(ChatEntry::SystemInfo { text: "Commands".into() });
-                for c in COMMANDS {
-                    self.entries.push(ChatEntry::SystemInfo {
-                        text: format!("  {:<12} {}", c.name, c.desc),
-                    });
-                }
-                self.entries.push(ChatEntry::SystemInfo { text: "Keys".into() });
-                let keys: &[(&str, &str)] = &[
-                    ("Enter", "Send message"),
-                    ("Shift+Enter", "New line"),
-                    ("Tab", "Complete /command"),
-                    ("Ctrl+C", "Cancel reply / Exit"),
-                    ("Shift+↑/↓", "Scroll chat"),
-                    ("↑/↓", "History / pick command"),
-                ];
-                for (k, d) in keys {
-                    self.entries.push(ChatEntry::SystemInfo {
-                        text: format!("  {:<12} {}", k, d),
-                    });
-                }
-            }
-            "/clear" => {
-                self.entries.clear();
-                self.entries.push(ChatEntry::SystemInfo { text: "Conversation cleared.".into() });
-            }
-            "/resume" => {
-                self.open_session_picker();
-            }
-            "/new" => {
-                let mut config = SessionConfig::default();
-                config.model = self.model.clone();
-                let new_id = self.runtime.create_session(config);
-                self.pending_resume = Some(new_id);
-            }
-            // 无参：列出当前模型 + 全部可用模型（路由层）
-            "/model" => {
-                let models = self.runtime.list_models();
-                self.entries.push(ChatEntry::SystemInfo {
-                    text: format!("Model: {}\n可用（/model <名称> 切换）: {}", self.model, models.join(", ")),
-                });
-            }
-            // 带参：切换模型（pending，tick 异步执行）
-            cmd if cmd.starts_with("/model ") => {
-                let name = cmd[7..].trim().to_string();
-                if name.is_empty() {
-                    let models = self.runtime.list_models();
-                    self.entries.push(ChatEntry::SystemInfo {
-                        text: format!("Model: {}\n可用: {}", self.model, models.join(", ")),
-                    });
-                } else if self.runtime.resolve_model(&name).is_some() {
-                    self.pending_model = Some(name);
-                } else {
-                    self.entries.push(ChatEntry::Error {
-                        text: format!("模型 '{name}' 未注册（/model 查看可用）"),
-                    });
-                }
-            }
-            // 配色方案：无参列出全部（标星当前），带参切换
-            "/theme" => {
-                let names = crate::tui::ui::theme::Theme::names();
-                let current = crate::tui::ui::theme::current_name();
-                let list: Vec<String> = names
-                    .iter()
-                    .map(|n| if *n == current { format!("★ {n}") } else { format!("  {n}") })
-                    .collect();
-                self.entries.push(ChatEntry::SystemInfo {
-                    text: format!("Theme: {current}\n切换（/theme <名称>）:\n{}", list.join("\n")),
-                });
-            }
-            cmd if cmd.starts_with("/theme ") => {
-                let name = cmd[7..].trim().to_string();
-                crate::tui::ui::theme::set(crate::tui::ui::theme::Theme::from_name(&name));
-                let applied = crate::tui::ui::theme::current_name();
-                self.entries.push(ChatEntry::SystemInfo {
-                    text: format!("配色已切换 → {applied}"),
-                });
-            }
-            "/cost" => {
-                self.entries.push(ChatEntry::SystemInfo {
-                    text: format!("Tokens — input: {}, output: {}", self.total_input_tokens, self.total_output_tokens),
-                });
-            }
-            "/history" => {
-                self.entries.push(ChatEntry::SystemInfo { text: format!("{} entries", self.entries.len()) });
-            }
-            _ => {
-                self.entries.push(ChatEntry::Error { text: format!("Unknown command: {}", cmd) });
-            }
-        }
     }
 }
 

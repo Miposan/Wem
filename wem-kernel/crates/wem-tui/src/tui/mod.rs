@@ -5,6 +5,8 @@
 //! 鼠标：启用 capture 接收滚轮 + 左键拖拽自建文本选择。
 
 pub mod app;
+pub mod commands;
+pub mod agent_events;
 pub mod docs;
 pub mod ide_context;
 pub mod markdown_blocks;
