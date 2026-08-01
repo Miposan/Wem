@@ -211,20 +211,7 @@ impl AgentRuntime {
 
     // ─── 权限模式 ─────────────────────────────────────────────────
 
-    /// 切换 session 的权限模式（CLI Shift+Tab / Web 控件触发）。
-    /// 模式存于 session 级 PermissionEngine，跨 chat 持久（进程内，重启重置）。
-    pub async fn set_permission_mode(&self, id: &str, mode: PermissionMode) -> Result<(), SetModeError> {
-        let session = self
-            .session_manager
-            .get_session(id)
-            .ok_or(SetModeError::SessionNotFound)?;
-        // 先 clone 出 Arc 再锁 permission，避免持有 session 锁时嵌套锁 permission
-        let permission = session.lock().await.permission.clone();
-        permission.lock().await.set_mode(mode);
-        Ok(())
-    }
-
-    /// 查询 session 当前权限模式。
+    /// 查询 session 当前权限模式（Wem 固定 Bypass，仅用于展示）。
     pub async fn permission_mode(&self, id: &str) -> Option<PermissionMode> {
         let session = self.session_manager.get_session(id)?;
         let permission = session.lock().await.permission.clone();
@@ -235,6 +222,30 @@ impl AgentRuntime {
 
     pub fn registry(&self) -> &ModelRegistry {
         &self.registry
+    }
+
+    /// 全部可路由模型名（/model 命令列出）
+    pub fn list_models(&self) -> Vec<String> {
+        self.registry.list_models()
+    }
+
+    /// 模型是否已注册（有对应端点）
+    pub fn resolve_model(&self, model: &str) -> Option<&crate::agent::model_registry::ModelEntry> {
+        self.registry.resolve(model)
+    }
+
+    /// 切换会话模型（路由层：下次 turn 起按新模型路由到对应端点）
+    pub async fn set_session_model(&self, id: &str, model: String) -> Result<(), String> {
+        let session = self
+            .session_manager
+            .get_session(id)
+            .ok_or_else(|| "会话不存在".to_string())?;
+        // 校验模型已注册（无对应端点则拒绝）
+        if self.registry.resolve(&model).is_none() {
+            return Err(format!("模型 '{model}' 未注册（无对应 provider 端点）"));
+        }
+        session.lock().await.config.model = model;
+        Ok(())
     }
 
     pub fn db(&self) -> Option<&Db> {
@@ -270,8 +281,6 @@ impl AgentRuntime {
             )
         };
 
-        let (provider, _) = self.registry.get();
-
         let sm = self.session_manager.clone();
         let persist_fn: Arc<dyn Fn(&str, &[crate::agent::provider::Message]) + Send + Sync> =
             Arc::new(move |id: &str, msgs: &[crate::agent::provider::Message]| {
@@ -279,7 +288,7 @@ impl AgentRuntime {
             });
 
         let loop_runner = AgentLoop::new(
-            provider.clone(),
+            Arc::new(self.registry.clone()),
             self.tools.clone(),
             event_tx,
             cancel,
@@ -330,12 +339,6 @@ pub enum ResolvePermissionError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateContextError {
-    #[error("Session not found")]
-    SessionNotFound,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum SetModeError {
     #[error("Session not found")]
     SessionNotFound,
 }

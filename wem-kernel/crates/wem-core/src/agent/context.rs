@@ -68,7 +68,9 @@ impl ContextManager {
                 if let ContentBlock::ToolResult { content, .. } = block {
                     if content.len() > MAX_TOOL_RESULT_CHARS {
                         let original_len = content.len();
-                        content.truncate(MAX_TOOL_RESULT_CHARS);
+                        // 截断必须落在 UTF-8 字符边界（tool result 可能是中文等多字节文本，
+                        // 直接 truncate 会 panic "is_char_boundary"）
+                        content.truncate(content.floor_char_boundary(MAX_TOOL_RESULT_CHARS));
                         content.push_str(&format!("\n[truncated from {} chars]", original_len));
                         count += 1;
                     }

@@ -10,7 +10,7 @@
 //! 但 HTTP 层用 reqwest + eventsource-stream 自己管理。
 //!
 //! 【数据流】
-//! ```
+//! ```text
 //! Provider::stream()
 //!   │
 //!   ├─ 1. 把内部 Message 转成 Anthropic JSON 格式

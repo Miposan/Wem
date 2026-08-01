@@ -15,7 +15,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
+#[cfg(target_os = "windows")]
+use std::process::{Command as StdCommand, Stdio};
+#[cfg(not(target_os = "windows"))]
+use portable_pty::{native_pty_system, Child as PtyChild, CommandBuilder, PtySize};
 use tokio::sync::Notify;
 use tokio::time::Duration;
 
@@ -82,46 +85,213 @@ pub struct ProcessOutput {
     pub exit_code: Option<i32>,
 }
 
+// ─── 子进程抽象（Unix PTY / Windows 管道）─────────────────────
+
+/// 统一子进程句柄：Unix 用 PTY，Windows 用普通管道。
+///
+/// 【为什么 Windows 不用 PTY（ConPTY）】
+/// 实测 portable-pty 的 ConPTY 在本环境有三个致命问题：
+/// 1. 子进程退出后输出 pipe **不返回 EOF**（ConPTY 对象独立于子进程存活，写端不关，
+///    读线程永远阻塞，`running` 恒为 true）；
+/// 2. 初始化产生 `\x1b[6n` DSR 噪音；
+/// 3. `master` 提前 drop 会关闭 ConPTY，生命周期脆弱。
+/// 普通管道（std::process）：stdout EOF 可靠对应进程退出、无噪音、无生命周期陷阱。
+/// Unix 的 PTY 成熟可靠，保留。
+enum ProcChild {
+    /// Unix PTY 子进程
+    #[cfg(not(target_os = "windows"))]
+    Pty(Box<dyn PtyChild + Send + Sync>),
+    /// Windows 管道子进程
+    #[cfg(target_os = "windows")]
+    Std(std::process::Child),
+}
+
+impl ProcChild {
+    /// 尝试取退出码（进程未退出返回 None）
+    fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
+        match self {
+            #[cfg(not(target_os = "windows"))]
+            ProcChild::Pty(c) => Ok(c.try_wait()?.map(|s| s.exit_code() as i32)),
+            #[cfg(target_os = "windows")]
+            ProcChild::Std(c) => Ok(c.try_wait()?.and_then(|s| s.code())),
+        }
+    }
+
+    fn kill(&mut self) -> std::io::Result<()> {
+        match self {
+            #[cfg(not(target_os = "windows"))]
+            ProcChild::Pty(c) => c.kill(),
+            #[cfg(target_os = "windows")]
+            ProcChild::Std(c) => c.kill(),
+        }
+    }
+
+    /// 终止**整棵进程树**。Windows：只杀 powershell 包装会让孙进程（如 `npm run dev` 的
+    /// node）存活并持有 stdout 管道写端 → 读线程永不 EOF、进程泄漏。用 `taskkill /T /F` 连根杀。
+    fn kill_tree(&mut self) -> std::io::Result<()> {
+        match self {
+            #[cfg(not(target_os = "windows"))]
+            ProcChild::Pty(c) => c.kill(),
+            #[cfg(target_os = "windows")]
+            ProcChild::Std(c) => {
+                let pid = c.id();
+                let _ = StdCommand::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .status();
+                c.kill()
+            }
+        }
+    }
+}
+
+/// 进程输出流 EOF 后收退出码：进程句柄 signal 可能比 stdout 关闭晚一瞬，
+/// 短重试（最多 200ms）避免拿到 None（EOF 本身已证进程退出）。
+fn collect_exit_code(child: &Arc<Mutex<Option<ProcChild>>>) -> Option<i32> {
+    for _ in 0..10 {
+        if let Some(code) = child.lock().unwrap().as_mut().and_then(|c| c.try_wait().ok().flatten()) {
+            return Some(code);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
 // ─── ExecProcess ───────────────────────────────────────────────
 
-/// 一个跨工具调用存活的 PTY 进程。
+/// 一个跨工具调用存活的进程（Unix 走 PTY，Windows 走管道）。
 ///
 /// 内部结构：
-/// - `master` 的 reader 在后台任务持续读输出（写入 [`OutputLog`] + `Notify`）
+/// - 子进程的 stdout/输出 reader 在后台任务持续读（写入 [`OutputLog`] + `Notify`）
 /// - `writer` 用于 `write_stdin`
 /// - `closed` 标记进程结束（读线程 EOF 或显式 terminate）
 pub struct ExecProcess {
     id: u64,
-    /// PTY 子进程句柄（后台读线程也要 try_wait 拿退出码，故 Arc 共享）。
-    /// `Child` 是 portable-pty 的 trait，动态分发。
-    child: Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>>,
+    /// 子进程句柄（后台读线程也要 try_wait 拿退出码，故 Arc 共享）
+    child: Arc<Mutex<Option<ProcChild>>>,
     log: Arc<Mutex<OutputLog>>,
     notify: Arc<Notify>,
     closed: Arc<AtomicBool>,
     exit_code: Arc<Mutex<Option<i32>>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    /// Arc 共享：write_stdin 的同步写放进 blocking 线程（子进程不读 stdin 时写会阻塞）
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
 }
 
 impl ExecProcess {
-    /// 用 PTY 起新进程，并启动后台读输出任务。
+    /// 起新进程并启动后台读输出任务。平台分发：Windows 管道 / Unix PTY。
+    #[cfg(target_os = "windows")]
     pub async fn spawn(id: u64, command: &str, workdir: Option<&Path>) -> Result<Arc<Self>, String> {
+        Self::spawn_pipe(id, command, workdir).await
+    }
+
+    /// Unix 版：PTY 起进程。
+    #[cfg(not(target_os = "windows"))]
+    pub async fn spawn(id: u64, command: &str, workdir: Option<&Path>) -> Result<Arc<Self>, String> {
+        Self::spawn_pty(id, command, workdir).await
+    }
+
+    /// Windows：普通管道 + PowerShell 默认 shell。
+    ///
+    /// - 默认 shell 用 PowerShell（现代 Windows 默认；cmd /C 会破坏 `$_.Name` 等
+    ///   PowerShell 语法，实测输出变成命令文本回显）
+    /// - 前置设置 UTF-8 输出编码，保证中文输出按 UTF-8 进入管道（否则 GBK 乱码）
+    /// - stdout + stderr 双读线程，写入同一 [`OutputLog`]
+    #[cfg(target_os = "windows")]
+    async fn spawn_pipe(id: u64, command: &str, workdir: Option<&Path>) -> Result<Arc<Self>, String> {
+        let effective = format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {}", command);
+        let mut cmd = StdCommand::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &effective])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = workdir {
+            cmd.current_dir(dir);
+        }
+        let mut child = cmd.spawn().map_err(|e| format!("spawn 失败: {e}"))?;
+        let stdout = child.stdout.take().ok_or_else(|| "stdout 管道不可用".to_string())?;
+        let stderr = child.stderr.take().ok_or_else(|| "stderr 管道不可用".to_string())?;
+        let stdin = child.stdin.take().ok_or_else(|| "stdin 管道不可用".to_string())?;
+
+        let log = Arc::new(Mutex::new(OutputLog::new(OUTPUT_CAP_BYTES)));
+        let notify = Arc::new(Notify::new());
+        let closed = Arc::new(AtomicBool::new(false));
+        let exit_code = Arc::new(Mutex::new(None));
+        let child = Arc::new(Mutex::new(Some(ProcChild::Std(child))));
+
+        // 读线程：阻塞读 stdout → log + notify；EOF（进程退出）→ 收退出码 + closed
+        {
+            let (log_t, notify_t, closed_t, exit_code_t, child_t) = (
+                Arc::clone(&log),
+                Arc::clone(&notify),
+                Arc::clone(&closed),
+                Arc::clone(&exit_code),
+                Arc::clone(&child),
+            );
+            let mut reader = Box::new(stdout) as Box<dyn Read + Send>;
+            let reader_task = tokio::task::spawn_blocking(move || {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => {
+                            // stdout 管道关闭 = 进程退出；收退出码
+                            if let Some(code) = collect_exit_code(&child_t) {
+                                *exit_code_t.lock().unwrap() = Some(code);
+                            }
+                            closed_t.store(true, Ordering::Release);
+                            notify_t.notify_waiters();
+                            break;
+                        }
+                        Ok(n) => {
+                            log_t.lock().unwrap().push(&buf[..n]);
+                            notify_t.notify_waiters();
+                        }
+                    }
+                }
+            });
+            let _ = reader_task;
+        }
+
+        // stderr 读线程：同样写入 log（进程报错信息合并到输出）
+        {
+            let (log_t, notify_t) = (Arc::clone(&log), Arc::clone(&notify));
+            let mut reader = Box::new(stderr) as Box<dyn Read + Send>;
+            let err_task = tokio::task::spawn_blocking(move || {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            log_t.lock().unwrap().push(&buf[..n]);
+                            notify_t.notify_waiters();
+                        }
+                    }
+                }
+            });
+            let _ = err_task;
+        }
+
+        Ok(Arc::new(Self {
+            id,
+            child,
+            log,
+            notify,
+            closed,
+            exit_code,
+            writer: Arc::new(Mutex::new(Box::new(stdin))),
+        }))
+    }
+
+    /// Unix：PTY 起进程。
+    #[cfg(not(target_os = "windows"))]
+    async fn spawn_pty(id: u64, command: &str, workdir: Option<&Path>) -> Result<Arc<Self>, String> {
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize { rows: 40, cols: 160, pixel_width: 0, pixel_height: 0 })
             .map_err(|e| format!("openpty 失败: {e}"))?;
 
-        // 默认 shell：Windows cmd /C，Unix sh -c（与 shell_exec 一致）
-        let mut cmd: CommandBuilder = if cfg!(target_os = "windows") {
-            let mut c = CommandBuilder::new("cmd");
-            c.arg("/C");
-            c.arg(command);
-            c
-        } else {
-            let mut c = CommandBuilder::new("sh");
-            c.arg("-c");
-            c.arg(command);
-            c
-        };
+        // Unix 默认 shell：sh -c（与 shell_exec 一致）
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.arg("-c");
+        cmd.arg(command);
         if let Some(dir) = workdir {
             cmd.cwd(dir);
         }
@@ -139,25 +309,25 @@ impl ExecProcess {
         let notify = Arc::new(Notify::new());
         let closed = Arc::new(AtomicBool::new(false));
         let exit_code = Arc::new(Mutex::new(None));
-        let child = Arc::new(Mutex::new(Some(child)));
+        let child = Arc::new(Mutex::new(Some(ProcChild::Pty(child))));
 
-        // 后台读：阻塞 read → log + notify；EOF → 查退出码 + closed
+        // 后台读：阻塞 read → log + notify；EOF → 查退出码 + closed。
+        // `master`（持有 PTY 对象）必须一并交给读线程持有——否则 spawn 返回时
+        // master drop 关闭 PTY，读线程若稍后才开始读可能读到 EOF，命令输出全丢。
         {
             let (log_t, notify_t, closed_t, exit_code_t, child_t) =
                 (Arc::clone(&log), Arc::clone(&notify), Arc::clone(&closed), Arc::clone(&exit_code), Arc::clone(&child));
+            // 把 master 从 pair 取出（reader/writer 已克隆，借用已结束）
+            let master = pair.master;
             let reader_task = tokio::task::spawn_blocking(move || {
+                // 保持 PTY 对象存活到读完（EOF 后此处才 drop）
+                let _pty_guard = master;
                 let mut buf = [0u8; 8192];
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) | Err(_) => {
-                            // 进程输出结束：尝试收退出码
-                            let code = child_t
-                                .lock()
-                                .unwrap()
-                                .as_mut()
-                                .and_then(|c| c.try_wait().ok().flatten())
-                                .map(|s| s.exit_code() as i32);
-                            if let Some(code) = code {
+                            // 进程输出结束：收退出码（短重试避免句柄 signal 延迟竞态）
+                            if let Some(code) = collect_exit_code(&child_t) {
                                 *exit_code_t.lock().unwrap() = Some(code);
                             }
                             closed_t.store(true, Ordering::Release);
@@ -182,7 +352,7 @@ impl ExecProcess {
             notify,
             closed,
             exit_code,
-            writer: Mutex::new(writer),
+            writer: Arc::new(Mutex::new(writer)),
         }))
     }
 
@@ -222,18 +392,31 @@ impl ExecProcess {
     /// 向进程写 stdin（交互）。空字符串 = 仅轮询（等效 yield 短超时）。
     pub async fn write_stdin(&self, chars: &str) -> Result<ProcessOutput, String> {
         if !chars.is_empty() {
-            let mut w = self.writer.lock().unwrap();
-            w.write_all(chars.as_bytes()).map_err(|e| format!("write_stdin 失败: {e}"))?;
-            w.flush().map_err(|e| format!("flush 失败: {e}"))?;
+            let bytes: Vec<u8> = chars.as_bytes().to_vec();
+            let writer = Arc::clone(&self.writer);
+            // 同步写放进 blocking 线程 + 5s 超时：子进程不读 stdin 时 write_all 会阻塞在
+            // 满管道上，直接 await 会卡死 tokio worker（且无法被 CancellationToken 中断）。
+            // 逐层解包：timeout(Elapsed) → spawn_blocking(JoinError) → 闭包(Result<(),String>)
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::task::spawn_blocking(move || -> Result<(), String> {
+                    let mut w = writer.lock().unwrap();
+                    w.write_all(&bytes).map_err(|e| format!("write_stdin 失败: {e}"))?;
+                    w.flush().map_err(|e| format!("flush 失败: {e}"))
+                }),
+            )
+            .await
+            .map_err(|_| "write_stdin 超时（子进程未读取 stdin）".to_string())?
+            .map_err(|e| e.to_string())?;
         }
         // 等待一小段让输出返回
         Ok(self.yield_output(Duration::from_millis(200)).await)
     }
 
-    /// 终止进程
+    /// 终止进程（Windows 杀整棵进程树，避免孙进程持有 stdout 管道）
     pub fn terminate(&self) {
         if let Some(child) = self.child.lock().unwrap().as_mut() {
-            let _ = child.kill();
+            let _ = child.kill_tree();
         }
         self.closed.store(true, Ordering::Release);
         self.notify.notify_waiters();
@@ -306,18 +489,16 @@ impl Default for ExecManager {
 mod tests {
     use super::*;
 
-    /// 长命令（约 2-3 秒）：跨平台用 ping/sleep
+    /// 长命令（约 2-3 秒）：Windows 走 PowerShell 语法，Unix 走 sh
     fn slow_cmd() -> &'static str {
         if cfg!(target_os = "windows") {
-            "cmd /C echo hello && ping -n 3 127.0.0.1"
+            "echo hello; Start-Sleep -Seconds 2"
         } else {
             "sh -c 'echo hello; sleep 2'"
         }
     }
 
-    // Windows 无控制台测试进程里 ConPTY 不可靠（读到初始化 null 而非命令输出），
-    // 需真实终端验证 —— 故 Windows 上跳过，Unix 上完整断言。
-    #[cfg_attr(target_os = "windows", ignore = "ConPTY 在无控制台测试环境不可用，需真实终端验证")]
+    // Windows 走普通管道（std::process），Unix 走 PTY，两者在测试环境都可靠。
     #[tokio::test]
     async fn spawn_yields_then_reports_exit() {
         let manager = ExecManager::new();

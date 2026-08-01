@@ -103,14 +103,9 @@ pub fn render(f: &mut Frame, app: &mut App) {
     if app.phase != AppPhase::WaitingPermission {
         selection::apply_highlight(f.buffer_mut(), &app.selection, app.scroll_offset, app.chat_area);
     }
-    // 待复制：提取选区文本（mouse-up 时选区全在窗口）
+    // 待复制：从视觉行数据源提取选区文本（跨窗口选中也能完整复制）
     if app.pending_copy {
-        app.copied_text = Some(selection::extract_text(
-            f.buffer_mut(),
-            &app.selection,
-            app.scroll_offset,
-            app.chat_area,
-        ));
+        app.copied_text = Some(selection::extract_text(&app.chat_visual, &app.selection));
         app.pending_copy = false;
     }
 }

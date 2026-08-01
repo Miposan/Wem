@@ -1,2 +1,5 @@
 /target
 /wem-data
+# 本地配置文件含真实 API key（明文 api_key 字段）——不进版本库，防 key 泄漏。
+# 需要配置模板时参考 wem.json 的结构自行创建。
+/wem.json

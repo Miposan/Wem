@@ -40,7 +40,7 @@
 //! - **事件广播**：循环的每个阶段变化、文本增量、工具调用结果都通过 broadcast channel 发出，
 //!   供 SSE 推送、UI 更新等消费。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,9 +48,10 @@ use futures::StreamExt;
 use tokio::sync::Mutex;
 
 use crate::agent::context::ContextManager;
+use crate::agent::model_registry::ModelRegistry;
 use crate::agent::permission::{ApprovalDecision, Decision, DecisionReason, PermissionEngine, ToolCall};
 use crate::agent::prompt;
-use crate::agent::provider::{ContentBlock, Message, Provider, StreamEvent, TokenUsage, ToolDef};
+use crate::agent::provider::{ContentBlock, Message, Role, StreamEvent, TokenUsage, ToolDef};
 use crate::agent::retry::{self, RetryPolicy};
 use crate::agent::session::{AgentEvent, PendingApproval, Phase, Session, SessionState};
 use crate::agent::tools::{ToolContext, ToolRegistry, ToolResult};
@@ -68,7 +69,7 @@ fn write_tool_output(content: &str) -> std::io::Result<std::path::PathBuf> {
 }
 
 pub struct AgentLoop {
-    provider: Arc<dyn Provider>,                     // LLM 提供商（Anthropic / OpenAI 兼容）
+    registry: Arc<ModelRegistry>,                    // 模型路由表（模型名 → 端点 provider）
     tools: Arc<ToolRegistry>,                         // 工具注册表，按名称查找工具
     permission: Arc<Mutex<PermissionEngine>>,           // 权限引擎（模式 + 规则 + 危险路径保护）
     context_manager: ContextManager,                  // 上下文窗口管理器（截断 + 压缩）
@@ -160,7 +161,7 @@ struct ModelOutput {
 
 impl AgentLoop {
     pub fn new(
-        provider: Arc<dyn Provider>,
+        registry: Arc<ModelRegistry>,
         tools: Arc<ToolRegistry>,
         event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
         cancel: tokio_util::sync::CancellationToken,
@@ -170,7 +171,7 @@ impl AgentLoop {
         hooks: crate::agent::hooks::HookEngine,
     ) -> Self {
         Self {
-            provider,
+            registry,
             tools,
             permission,
             context_manager: ContextManager::new(max_context_tokens),
@@ -209,17 +210,19 @@ impl AgentLoop {
     pub async fn run(&self, session: &Arc<Mutex<Session>>, user_msg: String) -> Result<(), AgentError> {
         let mut phase = LoopPhase::Initializing;
 
-        let (session_id, max_steps) = {
+        let session_id = {
             let mut s = session.lock().await;
             s.push_message(Message::user(user_msg));
             s.set_state(SessionState::Running);
-            (s.id.clone(), s.config.max_steps)
+            s.id.clone()
         };
         self.persist(&session_id, session).await;
 
         self.advance_phase(&mut phase, LoopPhase::PreparingTurn)?;
 
-        for step in 0..max_steps {
+        // 不限执行步数：靠"模型不再调用工具"结束（编码 agent 不设硬上限）
+        let mut step = 0u32;
+        loop {
             if self.cancel.is_cancelled() {
                 self.advance_phase(&mut phase, LoopPhase::Cancelled)?;
                 self.finish_completed(session).await;
@@ -228,7 +231,9 @@ impl AgentLoop {
 
             let turn = self.prepare_turn(session).await;
 
-            let _ = self.event_tx.send(AgentEvent::StepProgress { step, max_steps });
+            // max_steps = 0 表示不限（UI 只显示当前 step）
+            let _ = self.event_tx.send(AgentEvent::StepProgress { step, max_steps: 0 });
+            step += 1;
 
             self.advance_phase(&mut phase, LoopPhase::StreamingModel)?;
             let output = match self.stream_model_response(&turn).await {
@@ -268,15 +273,14 @@ impl AgentLoop {
                     &session_id,
                 )
                 .await;
+            // Anthropic 协议要求 tool_result 与 tool_use **同序**：execute_tools 并发执行
+            // 返回完成序，需按调用序（output.tool_calls）回正，否则 anthropic/deepseek 端点 400。
+            let results = Self::reorder_tool_results(results, &output.tool_calls);
 
             self.persist_tool_results(session, results).await;
             self.persist(&session_id, session).await;
             self.advance_phase(&mut phase, LoopPhase::PreparingTurn)?;
         }
-
-        self.advance_phase(&mut phase, LoopPhase::Completed)?;
-        self.finish_max_steps(session).await;
-        Ok(())
     }
 
     /// 准备一轮 LLM 调用的输入。
@@ -311,18 +315,20 @@ impl AgentLoop {
         // 第一层：截断过长的 tool result（零成本）
         ContextManager::truncate_tool_results(&mut messages);
 
-        // 第二层：LLM 摘要（如果截断后仍超限）
+        // 第二层：LLM 摘要（如果截断后仍超限；按会话 model 路由到对应端点）
         let sys_tokens = ContextManager::estimate_tokens(&[Message::assistant(&system)]);
         if self.context_manager.needs_compression(&messages, sys_tokens) {
-            let _ = self
-                .context_manager
-                .compress(
-                    &mut messages,
-                    &system,
-                    self.provider.as_ref(),
-                    Some(model.as_str()),
-                )
-                .await;
+            if let Some(entry) = self.registry.resolve(&model) {
+                let _ = self
+                    .context_manager
+                    .compress(
+                        &mut messages,
+                        &system,
+                        entry.provider.as_ref(),
+                        Some(model.as_str()),
+                    )
+                    .await;
+            }
             {
                 let mut s = session.lock().await;
                 s.messages = messages;
@@ -346,12 +352,23 @@ impl AgentLoop {
     /// 通过 retry 包装 Provider 调用，失败时自动指数退避重试。
     /// 流式事件被解析为文本增量和工具调用片段，拼接为完整输出。
     async fn stream_model_response(&self, turn: &TurnInput) -> Result<ModelOutput, AgentError> {
-        let provider = self.provider.clone();
+        // 按会话模型路由到对应端点（路由层）。空模型（会话未指定，daemon/WS 创建时省略）
+        // 回退默认模型名 —— 恢复旧实现"未指定用配置默认"的语义，provider 收到非空名。
+        let model_name = if turn.model.is_empty() {
+            self.registry.default_model().to_string()
+        } else {
+            turn.model.clone()
+        };
+        let entry = self
+            .registry
+            .resolve(&model_name)
+            .ok_or_else(|| AgentError::ProviderError(format!("模型 '{}' 未注册（无对应 provider 端点）", model_name)))?;
+        let provider = entry.provider.clone();
         let system = turn.system.clone();
         let messages = turn.messages.clone();
         let tool_defs = turn.tool_defs.clone();
         let temperature = turn.temperature;
-        let model = turn.model.clone();
+        let model = model_name;
 
         let mut stream = retry::retry(&self.retry_policy, || {
             let p = provider.clone();
@@ -443,18 +460,29 @@ impl AgentLoop {
     }
 
     /// 将工具执行结果写入会话历史，并发送结果摘要事件。
+    ///
+    /// **Anthropic 协议**：assistant 消息的多个 `tool_use` 后，必须紧跟**一条**
+    /// user 消息含全部对应 `tool_result`（不能拆成多条）——deepseek-anthropic 端点严格执行。
     async fn persist_tool_results(
         &self,
         session: &Arc<Mutex<Session>>,
         results: Vec<(String, ToolResult)>,
     ) {
-        let mut s = session.lock().await;
+        // 同一轮的全部 tool_result 合并进一条 user 消息（与 assistant 的 tool_use 一一对应相邻）
+        let content: Vec<ContentBlock> = results
+            .iter()
+            .map(|(tc_id, r)| ContentBlock::ToolResult {
+                tool_use_id: tc_id.clone(),
+                content: r.content.clone(),
+                is_error: r.is_error,
+            })
+            .collect();
+        {
+            let mut s = session.lock().await;
+            s.push_message(Message { role: Role::User, content });
+        }
+        // 每个结果发摘要事件（锁外，避免持锁 await）
         for (tc_id, result) in results {
-            s.push_message(Message::tool_result(
-                tc_id.clone(),
-                result.content.clone(),
-                result.is_error,
-            ));
             let cap = result.content.floor_char_boundary(result.content.len().min(200));
             let summary = if result.is_error {
                 format!("Error: {}", &result.content[..cap])
@@ -475,13 +503,24 @@ impl AgentLoop {
         let _ = self.event_tx.send(AgentEvent::Done);
     }
 
-    async fn finish_max_steps(&self, session: &Arc<Mutex<Session>>) {
-        let mut s = session.lock().await;
-        s.push_message(Message::assistant("Reached max steps limit."));
-        s.finish_request();
-        s.set_state(SessionState::Completed);
-        let _ = self.event_tx.send(AgentEvent::Done);
-    }
+/// 按 tool_use 顺序重排工具执行结果（Anthropic 协议：tool_result 必须与 tool_use 同序）。
+/// `execute_tools` 并发执行（buffer_unordered）返回完成序，此处按调用序（tool_calls）回正。
+/// 个别缺失的结果（异常路径）追加在尾部，不丢弃。
+fn reorder_tool_results(
+    mut results: Vec<(String, ToolResult)>,
+    tool_calls: &[PendingToolCall],
+) -> Vec<(String, ToolResult)> {
+    let mut by_id: HashMap<String, (String, ToolResult)> = results
+        .drain(..)
+        .map(|r| (r.0.clone(), r))
+        .collect();
+    let mut ordered: Vec<(String, ToolResult)> = tool_calls
+        .iter()
+        .filter_map(|tc| by_id.remove(&tc.id))
+        .collect();
+    ordered.extend(by_id.into_values());
+    ordered
+}
 
     /// 通过回调函数持久化当前会话的所有消息。
     async fn persist(&self, session_id: &str, session: &Arc<Mutex<Session>>) {

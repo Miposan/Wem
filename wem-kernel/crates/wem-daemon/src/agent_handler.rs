@@ -26,7 +26,7 @@ use axum::Json;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 
-use wem_core::agent::runtime::{AgentRuntime, ResolvePermissionError, SetModeError, StartChatError, UpdateContextError};
+use wem_core::agent::runtime::{AgentRuntime, ResolvePermissionError, StartChatError, UpdateContextError};
 use wem_core::agent::permission::{ApprovalDecision, PermissionMode};
 use wem_core::agent::session::{AgentEvent, SessionConfig, SessionSummary, UserContext};
 
@@ -51,7 +51,6 @@ pub struct AgentConfigInfo {
 pub struct CreateSessionReq {
     pub model: Option<String>,
     pub temperature: Option<f32>,
-    pub max_steps: Option<u32>,
     pub max_context_tokens: Option<u32>,
     pub system_prompt: Option<String>,
     pub working_dir: Option<String>,
@@ -92,9 +91,6 @@ pub async fn create_session(
     }
     if let Some(temp) = req.temperature {
         config.temperature = temp;
-    }
-    if let Some(steps) = req.max_steps {
-        config.max_steps = steps;
     }
     if let Some(ctx) = req.max_context_tokens {
         config.max_context_tokens = Some(ctx);
@@ -183,23 +179,6 @@ pub async fn resolve_permission(
         Err(ResolvePermissionError::SessionNotFound) => Err(axum::http::StatusCode::NOT_FOUND),
         Err(ResolvePermissionError::NoPendingApproval) => Err(axum::http::StatusCode::CONFLICT),
         Err(ResolvePermissionError::ApprovalChannelClosed) => Err(axum::http::StatusCode::CONFLICT),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-pub struct SetModeReq {
-    pub mode: PermissionMode,
-}
-
-/// 切换 session 的权限模式（default / accept_edits / bypass）。
-pub async fn set_permission_mode(
-    State(state): State<Arc<AgentState>>,
-    Path(id): Path<String>,
-    Json(req): Json<SetModeReq>,
-) -> Result<Json<serde_json::Value>, axum::http::StatusCode> {
-    match state.runtime.set_permission_mode(&id, req.mode).await {
-        Ok(()) => Ok(Json(serde_json::json!({ "ok": true }))),
-        Err(SetModeError::SessionNotFound) => Err(axum::http::StatusCode::NOT_FOUND),
     }
 }
 

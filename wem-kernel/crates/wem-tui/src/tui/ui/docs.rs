@@ -329,7 +329,6 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
     use wem_core::agent::hooks::HookEngine;
-    use wem_core::agent::model_registry::ModelRegistry;
     use wem_core::agent::provider::llm_client::LlmClient;
     use wem_core::agent::provider::Provider;
     use wem_core::agent::runtime::AgentRuntime;
@@ -349,9 +348,26 @@ mod tests {
             &HashMap::new(),
             None,
         ));
+        // 路由层：测试用单端点（模型 "test"）
+        let info = wem_core::agent::provider::provider_info::ProviderInfo {
+            id: "test".into(),
+            name: "test".into(),
+            base_url: "http://localhost".into(),
+            wire: wem_core::agent::provider::provider_info::WireApi::Chat,
+            api_key: None,
+            env_key: None,
+            thinking_field: None,
+            http_headers: HashMap::new(),
+            env_http_headers: HashMap::new(),
+            models: vec!["test".into()],
+        };
+        let registry = wem_core::agent::model_registry::ModelRegistry::from_providers(
+            vec![(provider, info)],
+            "test".into(),
+        );
         let runtime = Arc::new(AgentRuntime::new(
             Arc::new(SessionManager::with_db(db.clone())),
-            ModelRegistry::single(provider, "test".into()),
+            registry,
             Arc::new(ToolRegistry::new()),
             200_000,
             Some(db),

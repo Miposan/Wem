@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::header::HeaderValue;
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use tower_http::cors::{Any, CorsLayer};
 
@@ -43,10 +43,6 @@ pub fn build_app(
         .route(
             "/api/v1/agent/sessions/{id}/permission",
             post(agent_handler::resolve_permission),
-        )
-        .route(
-            "/api/v1/agent/sessions/{id}/permission-mode",
-            put(agent_handler::set_permission_mode),
         )
         .route(
             "/api/v1/agent/sessions/{id}/context",

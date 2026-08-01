@@ -467,9 +467,6 @@ fn build_config(r: CreateSessionReq) -> SessionConfig {
     if let Some(t) = r.temperature {
         c.temperature = t;
     }
-    if let Some(s) = r.max_steps {
-        c.max_steps = s;
-    }
     if let Some(ctx) = r.max_context_tokens {
         c.max_context_tokens = Some(ctx);
     }

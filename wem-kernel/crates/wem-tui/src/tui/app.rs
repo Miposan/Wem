@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::text::Line;
 use tokio::sync::broadcast;
 
 use wem_core::agent::permission::{ApprovalDecision, Behavior, PermissionMode, RuleUpdate, RuleValue};
@@ -205,7 +206,8 @@ pub struct App {
     pub pending_approval: Option<ApprovalDecision>,
     pub pending_permission_ctx: Option<PendingPermissionCtx>,
     pub permission_mode: PermissionMode,
-    pub pending_mode_change: Option<PermissionMode>,
+    /// 待切换的模型名（/model <name> 触发，tick 异步执行）
+    pub pending_model: Option<String>,
 
     // /resume 会话选择
     pub resume_items: Vec<SessionSummary>,
@@ -219,10 +221,17 @@ pub struct App {
     pub thinking_expanded: HashSet<usize>,
     /// 本帧 thinking 折叠行在终端的 (row, entry_idx) —— 渲染时重建，供鼠标点击命中
     pub thinking_click_rows: Vec<(u16, usize)>,
+    /// 已展开工具调用的 entry 索引集合（默认全折叠，对标 Claude Code）
+    pub tool_expanded: HashSet<usize>,
+    /// 本帧工具调用折叠行在终端的 (row, entry_idx) —— 渲染时重建，供鼠标点击命中
+    pub tool_click_rows: Vec<(u16, usize)>,
 
     /// 文档视图光标屏幕坐标（draw 后 `set_cursor` 用；None = 不设置）。
     /// 真实终端光标让编辑"无感"（闪烁/跟随/输入法候选框定位）。
     pub docs_cursor: Option<(u16, u16)>,
+    /// 本帧聊天视觉行缓存（渲染时更新）：选区文本提取的数据源。
+    /// buffer 只含可见行，选区跨出窗口时需完整视觉行才能复制全部选中内容。
+    pub chat_visual: Vec<Line<'static>>,
 }
 
 impl App {
@@ -276,14 +285,17 @@ impl App {
             pending_approval: None,
             pending_permission_ctx: None,
             permission_mode,
-            pending_mode_change: None,
+            pending_model: None,
             resume_items: Vec::new(),
             resume_selected: 0,
             pending_resume: None,
             needs_redraw: true,
             thinking_expanded: HashSet::new(),
             thinking_click_rows: Vec::new(),
+            tool_expanded: HashSet::new(),
+            tool_click_rows: Vec::new(),
             docs_cursor: None,
+            chat_visual: Vec::new(),
         }
     }
 
@@ -307,12 +319,6 @@ impl App {
             if self.docs.handle_key(key, &self.store) == DocsAction::ExitView {
                 self.view = AppView::Chat;
             }
-            return true;
-        }
-
-        // Shift+Tab：循环切换权限模式（default → acceptEdits → bypass → default）
-        if key.code == KeyCode::BackTab {
-            self.cycle_permission_mode();
             return true;
         }
 
@@ -417,21 +423,6 @@ impl App {
         }
     }
 
-    /// Shift+Tab 循环切换权限模式（对标 Claude Code）。
-    /// 仅设置 pending，由 tick 循环异步执行（需调 runtime）。
-    fn cycle_permission_mode(&mut self) {
-        if self.pending_mode_change.is_some() {
-            return; // 上一轮切换尚在执行
-        }
-        let next = match self.permission_mode {
-            PermissionMode::Default => PermissionMode::Plan,
-            PermissionMode::Plan => PermissionMode::AcceptEdits,
-            PermissionMode::AcceptEdits => PermissionMode::Bypass,
-            PermissionMode::Bypass => PermissionMode::Default,
-        };
-        self.pending_mode_change = Some(next);
-    }
-
     fn handle_backspace(&mut self) {
         if self.cursor > 0 {
             self.cursor -= 1;
@@ -489,10 +480,13 @@ impl App {
             }
             return;
         }
+        // 对话视图：滚轮滚动聊天历史（复用 Shift+↑↓/PageUp/PageDown 的 scroll_offset 机制）。
+        // 向上滚 = 翻看更老内容（auto_scroll 关闭）；向下滚回底部时渲染层恢复自动跟随。
+        const WHEEL_LINES: usize = 3;
         if up {
-            self.scroll_up(3);
+            self.scroll_up(WHEEL_LINES);
         } else {
-            self.scroll_down(3);
+            self.scroll_down(WHEEL_LINES);
         }
     }
 
@@ -533,6 +527,18 @@ impl App {
                 self.thinking_expanded.remove(&idx);
             } else {
                 self.thinking_expanded.insert(idx);
+            }
+            self.needs_redraw = true;
+        }
+    }
+
+    /// 鼠标单击终端 row → 命中工具调用折叠行则 toggle 展开/收起（与 thinking 同模式）。
+    pub fn handle_tool_click(&mut self, row: u16) {
+        if let Some((_, idx)) = self.tool_click_rows.iter().find(|(r, _)| *r == row).copied() {
+            if self.tool_expanded.contains(&idx) {
+                self.tool_expanded.remove(&idx);
+            } else {
+                self.tool_expanded.insert(idx);
             }
             self.needs_redraw = true;
         }
@@ -635,6 +641,13 @@ impl App {
 
     pub async fn send_pending_message(&mut self) {
         let Some(text) = self.pending_message.take() else { return };
+        // 发消息前拉取 VSCode IDE 上下文（当前文件/光标/选区），渲染成前缀注入。
+        // 降级：扩展未运行（连接失败/超时）→ 原样发送，不阻塞。
+        let text = if let Some(ctx) = crate::tui::ide_context::fetch_ide_context(&self.working_dir.to_string_lossy()).await {
+            crate::tui::ide_context::render_prompt_context(&ctx, &text)
+        } else {
+            text
+        };
         match self.runtime.start_chat_stream(&self.session_id, text, None).await {
             Ok(rx) => self.agent_rx = Some(rx),
             Err(e) => {
@@ -664,19 +677,18 @@ impl App {
         }
     }
 
-    /// 应用待执行的权限模式切换（Shift+Tab 触发，tick 循环异步执行）。
-    /// 切换不写对话历史——权限模式由 footer 的 mode chip + 输入框提示符实时反映，
-    /// 避免反复切换在对话里累积一堆"权限模式 → ..."的记录。
-    pub async fn apply_pending_mode_change(&mut self) {
-        let Some(mode) = self.pending_mode_change.take() else { return };
-        match self.runtime.set_permission_mode(&self.session_id, mode).await {
+    /// 应用待切换的模型（/model <名称> 触发，tick 循环异步执行）。
+    pub async fn apply_pending_model(&mut self) {
+        let Some(model) = self.pending_model.take() else { return };
+        match self.runtime.set_session_model(&self.session_id, model.clone()).await {
             Ok(()) => {
-                self.permission_mode = mode;
-            }
-            Err(_) => {
-                self.entries.push(ChatEntry::Error {
-                    text: "切换权限模式失败".to_string(),
+                self.model = model.clone();
+                self.entries.push(ChatEntry::SystemInfo {
+                    text: format!("✓ 模型切换 → {}", model),
                 });
+            }
+            Err(e) => {
+                self.entries.push(ChatEntry::Error { text: e });
             }
         }
     }
@@ -876,8 +888,28 @@ impl App {
                 let new_id = self.runtime.create_session(config);
                 self.pending_resume = Some(new_id);
             }
+            // 无参：列出当前模型 + 全部可用模型（路由层）
             "/model" => {
-                self.entries.push(ChatEntry::SystemInfo { text: format!("Model: {}", self.model) });
+                let models = self.runtime.list_models();
+                self.entries.push(ChatEntry::SystemInfo {
+                    text: format!("Model: {}\n可用（/model <名称> 切换）: {}", self.model, models.join(", ")),
+                });
+            }
+            // 带参：切换模型（pending，tick 异步执行）
+            cmd if cmd.starts_with("/model ") => {
+                let name = cmd[7..].trim().to_string();
+                if name.is_empty() {
+                    let models = self.runtime.list_models();
+                    self.entries.push(ChatEntry::SystemInfo {
+                        text: format!("Model: {}\n可用: {}", self.model, models.join(", ")),
+                    });
+                } else if self.runtime.resolve_model(&name).is_some() {
+                    self.pending_model = Some(name);
+                } else {
+                    self.entries.push(ChatEntry::Error {
+                        text: format!("模型 '{name}' 未注册（/model 查看可用）"),
+                    });
+                }
             }
             "/cost" => {
                 self.entries.push(ChatEntry::SystemInfo {

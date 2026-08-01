@@ -7,22 +7,17 @@ use serde::{Deserialize, Serialize};
 
 // ─── 权限模式 ──────────────────────────────────────────────────
 
-/// 权限模式 — 对话级状态，决定"多激进地自动批准"。
+/// 权限模式 — 对话级状态。
 ///
-/// 对标 Claude Code 的 default / acceptEdits / bypassPermissions。
-/// 砍掉 plan（P1 再加，枚举预留语义）/ dontAsk / auto / bubble（企业/分类器/内部）。
+/// Wem 只保留 **Bypass** 一种模式：所有操作自动批准，不弹确认。
+/// deny / ask 规则、危险路径 safetyCheck 三道防线对 Bypass 仍生效（bypass-immune）。
+/// （删掉了 Claude Code 的 default / acceptEdits / plan——Wem 个人 coding agent 不需要模式切换）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
-    /// 每个写操作 / Bash 都问（fail-closed 默认）
-    #[default]
-    Default,
-    /// 工作区内文件编辑自动批准；Bash / MCP / 区外写仍问
-    AcceptEdits,
     /// 跳过所有 prompt，但 deny / ask / safetyCheck 三道防线仍生效
+    #[default]
     Bypass,
-    /// 只读规划模式：读自动批准，写拒绝（规划阶段不改文件，对标 Claude Code plan mode）
-    Plan,
 }
 
 // ─── 行为三态 ──────────────────────────────────────────────────
@@ -168,9 +163,9 @@ impl Decision {
 
 // ─── 规则更新 ──────────────────────────────────────────────────
 
-/// 用户在弹窗选"始终允许/始终拒绝"或"切换模式"时产生
+/// 用户在弹窗选"始终允许/始终拒绝"时产生
 ///
-/// 对照 Claude Code `PermissionUpdate`（6 种），Wem 保留 3 种：
+/// 对照 Claude Code `PermissionUpdate`（6 种），Wem 保留 2 种（删 SetMode——只有 Bypass，无模式可切）。
 /// 砍掉 replaceRules / addDirectories / removeDirectories（目录追加走规则，replace 暂不需要）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -184,10 +179,6 @@ pub enum RuleUpdate {
         destination: RuleSource,
         rules: Vec<RuleValue>,
         behavior: Behavior,
-    },
-    SetMode {
-        destination: RuleSource,
-        mode: PermissionMode,
     },
 }
 

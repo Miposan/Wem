@@ -37,6 +37,8 @@ impl Tool for ShellExec {
          **When to use**: Build tools, package managers, git, or other CLI utilities.\n\
          **Tips**:\n\
          - Working directory is the session's working dir.\n\
+         - Default shell: `sh` on Unix, **PowerShell on Windows** — write commands in the\n\
+           corresponding syntax (e.g. on Windows use `$_.Name` in ForEach-Object).\n\
          - Default timeout 30s; use `timeout_secs` for long-running commands.\n\
          - Avoid interactive commands (they hang until timeout).\n\
          - Destructive commands (rm -rf, force push) require confirmation.\n\
@@ -54,17 +56,25 @@ impl Tool for ShellExec {
 
         let timeout = tokio::time::Duration::from_secs(args.timeout_secs.unwrap_or(30));
 
+        // Windows 默认 shell 用 PowerShell（现代 Windows 默认；cmd /C 的引号解析会破坏
+        // `$_.Name` 等 PowerShell 语法——实测 cmd 包装后命令变成文本回显、`$_` 丢失）。
+        // 前置设置 UTF-8 输出编码，保证中文输出按 UTF-8 到管道（否则 GBK 乱码）。
+        let effective_command = if cfg!(target_os = "windows") {
+            format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {}", args.command)
+        } else {
+            args.command.clone()
+        };
         let output = tokio::time::timeout(
             timeout,
             if cfg!(target_os = "windows") {
-                tokio::process::Command::new("cmd")
-                    .args(["/C", &args.command])
+                tokio::process::Command::new("powershell")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &effective_command])
                     .current_dir(&ctx.working_dir)
                     .output()
             } else {
                 tokio::process::Command::new("sh")
                     .arg("-c")
-                    .arg(&args.command)
+                    .arg(&effective_command)
                     .current_dir(&ctx.working_dir)
                     .output()
             },

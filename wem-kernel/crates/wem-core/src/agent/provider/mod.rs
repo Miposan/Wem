@@ -24,6 +24,7 @@
 pub mod anthropic_compatible;
 pub mod llm_client;
 pub mod provider_info;
+pub mod responses_client;
 
 use std::pin::Pin;
 

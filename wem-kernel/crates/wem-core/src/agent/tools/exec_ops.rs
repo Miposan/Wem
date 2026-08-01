@@ -50,9 +50,11 @@ impl Tool for ExecCommand {
     }
     fn input_schema(&self) -> serde_json::Value { schema_for::<ExecCommandArgs>() }
     fn prompt(&self) -> &str {
-        "Run a command in a persistent terminal session (PTY).\n\
-         **When to use**: Commands that need a terminal, long-running processes, or interactive tools.\n\
+        "Run a command in a persistent session (Unix PTY / Windows pipeline).\n\
+         **When to use**: Commands that need a long-running process, or interactive tools.\n\
          **Key behavior**:\n\
+         - Default shell: `sh` on Unix, **PowerShell on Windows** — write commands in the\n\
+           corresponding syntax (e.g. on Windows use `$_.Name` in ForEach-Object).\n\
          - `yield_time_ms` is NOT a timeout — it waits up to that long for output. If the command is still\n\
            running when time is up, the process keeps running in the background.\n\
          - The returned `process_id` lets you continue later: call `exec_command` again with the same\n\

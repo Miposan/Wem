@@ -40,21 +40,15 @@ pub const DIFF_DELETED_BG: Color = Color::Rgb(70, 35, 40);   // - 行暗红底
 pub const DIFF_ADDED_WORD: Color = Color::Rgb(56, 166, 96);
 pub const DIFF_DELETED_WORD: Color = Color::Rgb(179, 89, 107);
 
-// ── 权限模式色（header/footer/输入符统一来源）──
-// default=绿（安全）/ acceptEdits=黄（半自动）/ bypass=红（全自动危险）/ plan=蓝（只读）
-pub const MODE_DEFAULT: Color = SUCCESS;
-pub const MODE_ACCEPT: Color = WARNING;
+// ── 权限模式色（footer mode chip / 输入符统一来源）──
+// Wem 只有 bypass（全自动；deny/危险路径仍拦），红色提示"自动模式"
 pub const MODE_BYPASS: Color = ERROR;
-pub const MODE_PLAN: Color = ACCENT;
 
-/// 权限模式 → 对应语义色（header mode chip / footer / 输入符提示 共用）
+/// 权限模式 → 对应语义色（footer mode chip / 输入符提示共用）
 pub fn mode_color(mode: wem_core::agent::permission::PermissionMode) -> Color {
     use wem_core::agent::permission::PermissionMode;
     match mode {
-        PermissionMode::Default => MODE_DEFAULT,
-        PermissionMode::AcceptEdits => MODE_ACCEPT,
         PermissionMode::Bypass => MODE_BYPASS,
-        PermissionMode::Plan => MODE_PLAN,
     }
 }
 
@@ -62,9 +56,6 @@ pub fn mode_color(mode: wem_core::agent::permission::PermissionMode) -> Color {
 pub fn mode_label(mode: wem_core::agent::permission::PermissionMode) -> &'static str {
     use wem_core::agent::permission::PermissionMode;
     match mode {
-        PermissionMode::Default => "default",
-        PermissionMode::AcceptEdits => "accept",
         PermissionMode::Bypass => "bypass",
-        PermissionMode::Plan => "plan",
     }
 }

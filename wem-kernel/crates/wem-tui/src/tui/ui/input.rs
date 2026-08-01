@@ -41,10 +41,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
         let color = theme::mode_color(app.permission_mode);
         let bold = Style::default().fg(color).add_modifier(Modifier::BOLD);
         match app.permission_mode {
-            PermissionMode::Default => (Span::styled(" > ", bold), 3),
-            PermissionMode::AcceptEdits => (Span::styled(" »auto ", bold), 7),
             PermissionMode::Bypass => (Span::styled(" »bypass ", bold), 9),
-            PermissionMode::Plan => (Span::styled(" »plan ", bold), 7),
         }
     } else {
         (Span::styled(" … ", Style::default().fg(theme::SUBTLE)), 3)

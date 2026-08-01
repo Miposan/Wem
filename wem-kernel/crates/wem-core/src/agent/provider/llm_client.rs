@@ -10,7 +10,7 @@
 //! 手动 SSE 后，delta 是 `serde_json::Value`，任意字段都能解析。
 //!
 //! 【数据流】
-//! ```
+//! ```text
 //! Provider::stream()
 //!   ├─ convert_messages: Message → OpenAI JSON
 //!   ├─ reqwest POST {base_url}/chat/completions (stream:true)

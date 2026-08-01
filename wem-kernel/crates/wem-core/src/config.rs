@@ -46,20 +46,17 @@ pub struct McpServerConfig {
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct AgentConfig {
-    pub provider: String,
-    pub api_key: String,
-    pub base_url: String,
-    pub model: String,
+    /// 默认模型（必须存在于某 provider 的 models 中，路由到对应端点）
+    pub default_model: String,
     pub max_tokens: u32,
     pub temperature: f32,
-    pub max_steps: u32,
     pub custom_headers: HashMap<String, String>,
     #[serde(default)]
     pub mcp_servers: Vec<McpServerConfig>,
     /// 生命周期 hooks（对标 Claude Code）
     #[serde(default)]
     pub hooks: Vec<crate::agent::hooks::HookConfig>,
-    /// 用户自定义 provider 列表（扩展/覆盖内置表，对标 Codex model_providers）
+    /// 多端点 provider 配置（每个含可用模型列表；空 = 用内置默认端点，对标 Codex model_providers）
     #[serde(default)]
     pub providers: Vec<crate::agent::provider::provider_info::ProviderInfo>,
 }
@@ -93,22 +90,19 @@ impl Default for DatabaseConfig {
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
-            provider: "glm".to_string(),
-            api_key: String::new(),
-            base_url: "".to_string(),
-            model: "".to_string(),
+            default_model: "deepseek-v4-flash[1M]".to_string(),
             max_tokens: 16384,
             temperature: 0.3,
-            max_steps: 50,
             custom_headers: HashMap::new(),
             mcp_servers: Vec::new(),
             hooks: Vec::new(),
+            // providers 空 = 启动时用内置默认端点（含 default_model 的）
             providers: Vec::new(),
         }
     }
 }
 
-const DEFAULT_CONFIG_FILE: &str = "wem.toml";
+const DEFAULT_CONFIG_FILE: &str = "wem.json";
 
 pub fn load() -> &'static Config {
     CONFIG.get_or_init(|| {
@@ -117,7 +111,7 @@ pub fn load() -> &'static Config {
         let file_content = std::fs::read_to_string(&config_path).ok();
 
         let mut config: Config = match file_content {
-            Some(content) => match toml::from_str(&content) {
+            Some(content) => match serde_json::from_str(&content) {
                 Ok(c) => {
                     // 静默模式（KB CLI 等脚本场景）：不打印启动日志
                     if std::env::var("WEM_QUIET").is_err() {
@@ -150,17 +144,8 @@ pub fn load() -> &'static Config {
         if let Ok(path) = std::env::var("WEM_DB_PATH") {
             config.database.path = path;
         }
-        if let Ok(provider) = std::env::var("WEM_AGENT_PROVIDER") {
-            config.agent.provider = provider;
-        }
-        if let Ok(key) = std::env::var("WEM_AGENT_API_KEY") {
-            config.agent.api_key = key;
-        }
-        if let Ok(url) = std::env::var("WEM_AGENT_BASE_URL") {
-            config.agent.base_url = url;
-        }
-        if let Ok(model) = std::env::var("WEM_AGENT_MODEL") {
-            config.agent.model = model;
+        if let Ok(model) = std::env::var("WEM_DEFAULT_MODEL") {
+            config.agent.default_model = model;
         }
         config
     })

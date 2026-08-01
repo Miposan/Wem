@@ -27,10 +27,12 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
     let width = chat_area.width.max(1) as usize;
     let visible = chat_area.height.max(1) as usize;
 
-    // ① 逻辑行 + thinking 点击目标（markdown 在已知宽度下预渲染）
-    let (logical, thinking_targets) = build_logical_lines(app, width);
+    // ① 逻辑行 + 折叠点击目标（thinking / 工具调用，markdown 在已知宽度下预渲染）
+    let (logical, thinking_targets, tool_targets) = build_logical_lines(app, width);
     // ② 视觉行 + 每个逻辑行的视觉起始偏移（供点击映射算 abs_row）
     let (visual, line_offsets) = layout::wrap_lines_with_offsets(&logical, width);
+    // 缓存视觉行：选区文本提取的数据源（buffer 只含可见行，跨窗口选中需完整视觉行）
+    app.chat_visual = visual.clone();
     let total = visual.len();
 
     // ③ 滚动偏移：auto_scroll 贴底；手动滚动 clamp 到 [0, max_scroll]
@@ -54,6 +56,17 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
             if abs < scroll + visible {
                 let term_row = chat_area.y + (abs - scroll) as u16;
                 app.thinking_click_rows.push((term_row, *entry_idx));
+            }
+        }
+    }
+    // 工具调用折叠行同理（标题行可点击 toggle）
+    app.tool_click_rows.clear();
+    for (logical_idx, entry_idx) in &tool_targets {
+        if let Some(&visual_row) = line_offsets.get(*logical_idx) {
+            let abs = scroll + visual_row;
+            if abs < scroll + visible {
+                let term_row = chat_area.y + (abs - scroll) as u16;
+                app.tool_click_rows.push((term_row, *entry_idx));
             }
         }
     }
@@ -82,10 +95,15 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
 
 /// 构建逻辑行（entry → 带 styled span 的 Line）。
 /// markdown 块在已知宽度下预渲染（word-wrap + 边框），layout 仅做安全网再折行。
-fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usize, usize)>) {
+fn build_logical_lines(
+    app: &App,
+    width: usize,
+) -> (Vec<Line<'static>>, Vec<(usize, usize)>, Vec<(usize, usize)>) {
     let mut lines: Vec<Line<'static>> = Vec::new();
     // thinking 折叠行的 (logical_idx, entry_idx)，供点击映射
-    let mut targets: Vec<(usize, usize)> = Vec::new();
+    let mut thinking_targets: Vec<(usize, usize)> = Vec::new();
+    // 工具调用折叠行的 (logical_idx, entry_idx)
+    let mut tool_targets: Vec<(usize, usize)> = Vec::new();
 
     for (entry_idx, entry) in app.entries.iter().enumerate() {
         match entry {
@@ -110,6 +128,8 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
                     // 空消息：仅 ❯
                     lines.push(Line::from(vec![Span::styled("❯ ", prompt_style)]));
                 }
+                // 对话单元间距：2 空行分隔（宽松阅读感，对标 Claude Code 段落间距）
+                lines.push(Line::raw(""));
                 lines.push(Line::raw(""));
             }
             ChatEntry::AssistantText { text, thinking, parsed } => {
@@ -117,7 +137,7 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
                 if let Some(t) = thinking.as_ref().filter(|t| !t.is_empty()) {
                     let expanded = app.thinking_expanded.contains(&entry_idx);
                     // 标题行始终可点击：折叠时是摘要行，展开时是 "思考（N行）▼" 标题行
-                    targets.push((lines.len(), entry_idx));
+                    thinking_targets.push((lines.len(), entry_idx));
                     if expanded {
                         // 展开：淡色斜体全文
                         lines.push(Line::from(vec![
@@ -169,6 +189,8 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
                     line.spans = prefix;
                 }
                 lines.extend(md);
+                // 对话单元间距：2 空行分隔
+                lines.push(Line::raw(""));
                 lines.push(Line::raw(""));
             }
             ChatEntry::SystemInfo { text } => {
@@ -193,13 +215,26 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
                     ToolCallStatus::Done => ("●".to_string(), theme::SUCCESS),
                     ToolCallStatus::Error => ("●".to_string(), theme::ERROR),
                 };
+                // 标题行可点击 toggle 折叠（有结果才记录点击目标）
+                if result.is_some() {
+                    tool_targets.push((lines.len(), entry_idx));
+                }
                 lines.push(Line::from(vec![
                     Span::styled(format!("{dot} "), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
                     Span::styled(name.to_string(), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
                     Span::styled(format!(" ({})", truncate_str(args_summary, 60)), Style::default().fg(theme::SUBTLE)),
                 ]));
-                // 结果默认折叠（对标 Claude Code 默认折叠，点击展开后续）
                 if let Some(res) = result {
+                    // 工具调用默认折叠（对标 Claude Code：点击标题行展开/收起）
+                    let expanded = app.tool_expanded.contains(&entry_idx);
+                    if !expanded {
+                        // 折叠：单行摘要 "▲ ⎿ <summary>"（▲ = 点击展开）
+                        lines.push(Line::from(vec![
+                            Span::styled("▲ ⎿ ", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
+                            Span::styled(tool_summary(res), Style::default().fg(theme::SUBTLE)),
+                        ]));
+                    } else {
+                    // 展开：完整结果渲染
                     let res_style = match status {
                         ToolCallStatus::Error => Style::default().fg(theme::ERROR),
                         _ => Style::default().fg(theme::SUBTLE),
@@ -246,6 +281,7 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
                                 Span::styled(res_line.to_string(), res_style),
                             ]));
                         }
+                    }
                     }
                 }
             }
@@ -302,7 +338,21 @@ fn build_logical_lines(app: &App, width: usize) -> (Vec<Line<'static>>, Vec<(usi
         lines.push(Line::raw(""));
     }
 
-    (lines, targets)
+    (lines, thinking_targets, tool_targets)
+}
+
+/// 工具折叠摘要：diff 类（file_edit）取统计行（`+N −M`，result 第 2 行），其余取首行。
+fn tool_summary(res: &str) -> String {
+    let mut it = res.lines();
+    let Some(first) = it.next() else { return String::new() };
+    // file_edit result：首行 "Replaced N occurrence(s)...", 第 2 行统计 "+N −M" → 用统计
+    if let Some(second) = it.next() {
+        let stat = second.trim();
+        if stat.starts_with('+') && stat.contains('−') {
+            return stat.to_string();
+        }
+    }
+    first.chars().take(60).collect()
 }
 
 fn truncate_str(s: &str, max: usize) -> String {

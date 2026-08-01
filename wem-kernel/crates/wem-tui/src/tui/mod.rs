@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod docs;
+pub mod ide_context;
 pub mod markdown_blocks;
 pub mod ui;
 pub mod frame_rate_limiter;
@@ -127,11 +128,11 @@ pub async fn run(
         if app.pending_approval.is_some() {
             app.send_pending_approval().await;
         }
-        if app.pending_mode_change.is_some() {
-            app.apply_pending_mode_change().await;
-        }
         if app.pending_resume.is_some() {
             app.apply_pending_resume().await;
+        }
+        if app.pending_model.is_some() {
+            app.apply_pending_model().await;
         }
 
         // ── 绘制 ──
@@ -195,11 +196,12 @@ fn handle_mouse_event(app: &mut app::App, mouse: MouseEvent) {
         MouseEventKind::Down(MouseButton::Left) => app.selection_start(mouse.column, mouse.row),
         MouseEventKind::Drag(MouseButton::Left) => app.selection_update(mouse.column, mouse.row),
         MouseEventKind::Up(MouseButton::Left) => {
-            // 单击（无拖拽选区）→ 尝试命中 thinking 折叠行切换展开
+            // 单击（无拖拽选区）→ 尝试命中 thinking / 工具调用折叠行切换展开
             let was_click = !app.selection.has_selection();
             app.selection_finish();
             if was_click {
                 app.handle_thinking_click(mouse.row);
+                app.handle_tool_click(mouse.row);
             }
         }
         _ => {}

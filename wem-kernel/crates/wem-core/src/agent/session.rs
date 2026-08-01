@@ -93,7 +93,6 @@ impl Phase {
 pub struct SessionConfig {
     pub model: String,
     pub temperature: f32,
-    pub max_steps: u32,
     pub max_context_tokens: Option<u32>,
     pub allowed_tools: Vec<String>,
     pub system_prompt_override: Option<String>,
@@ -105,7 +104,6 @@ impl Default for SessionConfig {
         Self {
             model: String::new(),
             temperature: 0.3,
-            max_steps: 50,
             max_context_tokens: None,
             allowed_tools: vec![],
             system_prompt_override: None,

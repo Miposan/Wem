@@ -4,8 +4,9 @@
 //! 而非终端 cell —— 这样虚拟滚动时选区跟随内容（不随 ratatui buffer 重建错位）。
 //! apply_highlight/extract_text 按当前 scroll 把绝对行映射回窗口内的 buffer cell。
 
-use ratatui::buffer::{Buffer, Cell};
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::text::Line;
 
 use super::theme;
 
@@ -36,12 +37,6 @@ impl SelectionState {
     }
 
     pub fn finish(&mut self) {
-        self.is_dragging = false;
-    }
-
-    pub fn clear(&mut self) {
-        self.anchor = None;
-        self.focus = None;
         self.is_dragging = false;
     }
 
@@ -83,54 +78,43 @@ pub fn apply_highlight(buffer: &mut Buffer, sel: &SelectionState, scroll: usize,
     }
 }
 
-/// 判断 cell 是否为宽字符（CJK / emoji，显示宽度 > 1）：
-/// ratatui 中宽字符占 2 个 cell，后一个占位 cell 的 symbol 是空格，
-/// 复制时据此跳过占位，避免中文复制后字间多出空格。
-fn is_wide_cell(cell: &Cell) -> bool {
-    let s = cell.symbol();
-    if s.chars().count() == 1 {
-        if let Some(c) = s.chars().next() {
-            return unicode_width::UnicodeWidthChar::width(c).map(|w| w > 1).unwrap_or(false);
-        }
-    }
-    false
-}
-
-/// 提取选区文本（仅当前窗口内的部分；mouse-up 时选区全在窗口，提取完整）
-pub fn extract_text(buffer: &Buffer, sel: &SelectionState, scroll: usize, area: Rect) -> String {
+/// 提取选区文本（从完整视觉行数据源提取，不受滚动窗口限制）。
+///
+/// 选区锚定绝对视觉行 + 相对聊天区列，视觉行缓存里全量存在；
+/// 窗口外的选中行同样能提取（buffer 只含可见行，故改用数据源）。
+pub fn extract_text(lines: &[Line], sel: &SelectionState) -> String {
     let Some(((sr, sc), (er, ec))) = sel.bounds() else { return String::new(); };
-    let visible = area.height as usize;
-    let w = area.width;
     let mut out = String::new();
     let mut first = true;
     for abs in sr..=er {
-        if abs < scroll || abs >= scroll + visible {
-            continue;
-        }
-        let screen_row = area.y + (abs - scroll) as u16;
         if !first {
             out.push('\n');
         }
         first = false;
-        let c_start = area.x + if abs == sr { sc } else { 0 };
-        let c_end = area.x + if abs == er { ec.min(w.saturating_sub(1)) } else { w.saturating_sub(1) };
-        let mut line = String::new();
-        for col in c_start..=c_end {
-            let cell = &buffer[(col, screen_row)];
-            // CJK 宽字符占 2 cell：占位 cell 的 symbol 是空格，复制时应跳过，
-            // 否则中文会变成"权 限 模 式"这种字间空格。
-            if col > area.x && cell.symbol() == " " && is_wide_cell(&buffer[(col - 1, screen_row)]) {
-                continue;
-            }
-            let sym = cell.symbol();
-            // 保留 │（表格列分隔/代码块边框，结构清晰），只去行尾 padding
-            if !sym.is_empty() {
-                line.push_str(sym);
-            } else {
-                line.push(' ');
-            }
+        let line = lines.get(abs).map(|l| l.to_string()).unwrap_or_default();
+        // 选中列区间：首行从 sc、末行到 ec，中间行全取
+        let col_start = if abs == sr { sc as usize } else { 0 };
+        let col_end = if abs == er { ec as usize } else { usize::MAX };
+        out.push_str(slice_by_width(&line, col_start, col_end).trim_end());
+    }
+    out
+}
+
+/// 按显示宽度切片：取 [start_col, end_col) 内的字符（CJK/emoji 显示宽度 2 计）。
+/// 视觉行的列坐标即显示宽度坐标（与 buffer cell 对齐）。
+fn slice_by_width(s: &str, start_col: usize, end_col: usize) -> String {
+    if start_col == 0 && end_col == usize::MAX {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut w = 0usize;
+    for c in s.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        // 字符占显示区间 [w, w+cw)，与选中区间有重叠才保留
+        if w + cw > start_col && w < end_col {
+            out.push(c);
         }
-        out.push_str(line.trim());
+        w += cw;
     }
     out
 }

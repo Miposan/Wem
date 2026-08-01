@@ -88,61 +88,71 @@ enum Commands {
     },
 }
 
-fn build_provider(cfg: &wem_core::config::AgentConfig) -> Result<Arc<dyn wem_core::agent::provider::Provider>, String> {
-    use std::collections::HashMap;
+/// 构建全部端点 provider（路由层）：遍历 cfg.agent.providers 每个端点构建一个 Provider。
+/// providers 为空时用内置默认端点（default_model 所属的内置 provider）。
+fn build_providers(
+    cfg: &wem_core::config::AgentConfig,
+) -> Result<Vec<(Arc<dyn wem_core::agent::provider::Provider>, wem_core::agent::provider::provider_info::ProviderInfo)>, String> {
     use wem_core::agent::provider::provider_info::{self, ProviderInfo, WireApi};
 
-    // 用户自定义 provider 转 HashMap（id → ProviderInfo）
-    let user_providers: HashMap<String, ProviderInfo> = cfg
-        .providers
-        .iter()
-        .map(|p| (p.id.clone(), p.clone()))
-        .collect();
-
-    // resolve：内置表 + 用户配置合并后查找；找不到直接报错（不 fallback）
-    let info = provider_info::resolve(&cfg.provider, &user_providers).ok_or_else(|| {
-        format!(
-            "未知 provider '{}'。内置: glm/deepseek/kimi/qwen/openrouter/claude/ollama；\
-             或在 wem.toml 的 [[providers]] 自定义",
-            cfg.provider
-        )
-    })?;
-
-    // config 显式字段覆盖 ProviderInfo（wem.toml 里直接写的值优先）
-    let api_key = if !cfg.api_key.is_empty() {
-        cfg.api_key.clone()
+    // 端点列表：用户配置的 providers；空 → 内置默认（default_model 所属端点）
+    let infos: Vec<ProviderInfo> = if cfg.providers.is_empty() {
+        let catalog = provider_info::built_in_providers();
+        let hit = catalog
+            .values()
+            .find(|p| p.models.contains(&cfg.default_model))
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "默认模型 '{}' 不在任何内置 provider 的 models 中；\
+                     请在 wem.toml 的 [[agent.providers]] 配置该模型",
+                    cfg.default_model
+                )
+            })?;
+        vec![hit]
     } else {
-        info.api_key().unwrap_or_default()
+        cfg.providers.clone()
     };
-    let base_url = if !cfg.base_url.is_empty() {
-        cfg.base_url.clone()
-    } else {
-        info.base_url.clone()
-    };
-    // headers：ProviderInfo（静态 + env）打底，config.custom_headers 覆盖
-    let mut headers = info.headers_hashmap();
-    for (k, v) in &cfg.custom_headers {
-        headers.insert(k.clone(), v.clone());
+
+    let mut providers = Vec::new();
+    for info in infos {
+        let api_key = info.api_key().unwrap_or_default();
+        // headers：ProviderInfo（静态 + env）打底，config.custom_headers 覆盖
+        let mut headers = info.headers_hashmap();
+        for (k, v) in &cfg.custom_headers {
+            headers.insert(k.clone(), v.clone());
+        }
+        // 端点默认模型（Provider 构造 fallback；实际由 session model 经路由覆盖）
+        let endpoint_model = info.models.first().cloned().unwrap_or_else(|| cfg.default_model.clone());
+        let provider: Arc<dyn wem_core::agent::provider::Provider> = match info.wire {
+            WireApi::Chat => Arc::new(
+                wem_core::agent::provider::llm_client::LlmClient::new(
+                    api_key,
+                    info.base_url.clone(),
+                    endpoint_model,
+                    cfg.max_tokens,
+                    &headers,
+                    info.thinking_field,
+                ),
+            ),
+            WireApi::Responses => Arc::new(
+                wem_core::agent::provider::responses_client::ResponsesClient::new(
+                    api_key,
+                    info.base_url.clone(),
+                    endpoint_model,
+                    cfg.max_tokens,
+                    &headers,
+                ),
+            ),
+            WireApi::AnthropicMessages => Arc::new(
+                wem_core::agent::provider::anthropic_compatible::AnthropicProvider::new(api_key)
+                    .with_base_url(info.base_url.clone())
+                    .with_model(endpoint_model),
+            ),
+        };
+        providers.push((provider, info));
     }
-
-    Ok(match info.wire {
-        WireApi::Chat | WireApi::Responses => {
-            Arc::new(wem_core::agent::provider::llm_client::LlmClient::new(
-                api_key,
-                base_url,
-                cfg.model.clone(),
-                cfg.max_tokens,
-                &headers,
-                info.thinking_field,
-            ))
-        }
-        WireApi::AnthropicMessages => {
-            let p = wem_core::agent::provider::anthropic_compatible::AnthropicProvider::new(api_key)
-                .with_base_url(base_url)
-                .with_model(cfg.model.clone());
-            Arc::new(p)
-        }
-    })
+    Ok(providers)
 }
 
 impl Commands {
@@ -183,18 +193,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = wem_core::config::load();
     let db = wem_core::repo::init_db(&cfg.database.path)?;
 
-    let default_provider = match build_provider(&cfg.agent) {
-        Ok(p) => p,
+    // 路由层：构建全部端点 provider → 多模型路由表（模型名 → 端点）
+    let model_registry = match build_providers(&cfg.agent) {
+        Ok(providers) => wem_core::agent::model_registry::ModelRegistry::from_providers(
+            providers,
+            cfg.agent.default_model.clone(),
+        ),
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(1);
         }
     };
-
-    let model_registry = wem_core::agent::model_registry::ModelRegistry::single(
-        default_provider,
-        cfg.agent.model.clone(),
-    );
 
     let mut registry = wem_core::agent::tools::ToolRegistry::new();
     if !cfg.agent.mcp_servers.is_empty() {
@@ -212,7 +221,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hooks = wem_core::agent::hooks::HookEngine::new(cfg.agent.hooks.clone());
     let runtime = Arc::new(wem_core::agent::runtime::AgentRuntime::new(
         Arc::new(wem_core::agent::session::SessionManager::with_db(db.clone())),
-        model_registry,
+        model_registry.clone(), // clone 保留给 AgentState / tui::run（显示默认模型/端点）
         tools,
         200_000,
         Some(db.clone()),
@@ -222,8 +231,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let agent_state = Arc::new(wem_daemon::AgentState {
         runtime: runtime.clone(),
         config_info: wem_daemon::AgentConfigInfo {
-            provider: cfg.agent.provider.clone(),
-            model: cfg.agent.model.clone(),
+            provider: model_registry.default().info.id.clone(),
+            model: model_registry.default_model().to_string(),
             max_tokens: cfg.agent.max_tokens,
             max_context_tokens: 200_000,
         },
@@ -270,7 +279,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("⚠️  HTTP server 启动失败 ({}): {}，继续启动 CLI", addr, e);
                 }
             }
-            tui::run(runtime, cfg.agent.model.clone(), store.clone()).await?;
+            tui::run(runtime, model_registry.default_model().to_string(), store.clone()).await?;
         }
 
         // 知识库命令已在 main() 开头提前分派，这里不可达

@@ -268,30 +268,6 @@ impl PermissionEngine {
             };
         }
 
-        // 2b. Plan：只读规划 —— 读操作 Allow，写操作 Deny（规划阶段不改文件）
-        if self.mode == PermissionMode::Plan {
-            if call.is_read_only {
-                return Decision::Allow {
-                    reason: DecisionReason::Mode { mode: PermissionMode::Plan },
-                };
-            }
-            return Decision::Deny {
-                message: format!("{} 在 Plan 模式被拒绝（只读规划，退出 Plan 后执行）", call.name),
-                reason: DecisionReason::Mode { mode: PermissionMode::Plan },
-            };
-        }
-
-        // 2b. AcceptEdits + 工作区内写（非只读）→ Allow
-        if self.mode == PermissionMode::AcceptEdits && !call.is_read_only {
-            if let Some(path) = &call.path {
-                if path_in_working_dirs(path, &self.working_dirs) {
-                    return Decision::Allow {
-                        reason: DecisionReason::Mode { mode: PermissionMode::AcceptEdits },
-                    };
-                }
-            }
-        }
-
         // 3. allow 规则 → Allow
         if let Some(rule) = self.rules.find_match(&matcher, Behavior::Allow) {
             return Decision::Allow {
@@ -358,7 +334,6 @@ impl PermissionEngine {
     /// 注：Session 规则即时生效；Global/Project 落盘为 P2（规则管理 UI）
     pub fn apply_rule_update(&mut self, update: &RuleUpdate) {
         match update {
-            RuleUpdate::SetMode { mode, .. } => self.mode = *mode,
             RuleUpdate::AddRules { destination, rules, behavior } => {
                 if *destination == RuleSource::Session {
                     for r in rules {
@@ -434,51 +409,34 @@ mod tests {
     }
 
     #[test]
-    fn default_fail_closed() {
+    fn bypass_allows_unmatched() {
         let mut eng = PermissionEngine::with_config(
-            PermissionMode::Default,
+            PermissionMode::Bypass,
             RuleSet::default(),
             vec![PathBuf::from("/tmp/proj")],
         );
-        // 无规则匹配 → Ask
+        // Bypass：无规则匹配 → 直接 Allow（不弹确认）
         assert!(matches!(
             eng.check(&call_read("/tmp/proj/src/main.rs")),
-            Decision::Ask { .. }
+            Decision::Allow { .. }
         ));
     }
 
     #[test]
-    fn accept_edits_in_working_dir() {
+    fn ask_rules_still_intercept_in_bypass() {
         let mut eng = PermissionEngine::with_config(
-            PermissionMode::AcceptEdits,
+            PermissionMode::Bypass,
             RuleSet::default(),
             vec![PathBuf::from("/tmp/proj")],
         );
-        // 工作区内写 → Allow（FileWrite 模拟）
-        let call = ToolCall {
-            name: "file_write",
-            path: Some(PathBuf::from("/tmp/proj/src/a.rs")),
-            command: None,
-            is_read_only: false,
-            tool_decision: None,
-        };
-        assert!(matches!(eng.check(&call), Decision::Allow { .. }));
-    }
-
-    #[test]
-    fn allow_always_persists() {
-        let mut eng = PermissionEngine::with_config(
-            PermissionMode::Default,
-            RuleSet::default(),
-            vec![PathBuf::from("/tmp/proj")],
-        );
-        // 首次 Ask
-        assert!(matches!(eng.check(&call_bash("npm run dev")), Decision::Ask { .. }));
-        // 用户选"始终允许 shell_exec(npm run:*)"
-        eng.apply_approval(&ApprovalDecision::AllowAlways {
-            rule: RuleValue::with_content("shell_exec", "npm run:*"),
-        });
-        // 再次 → Allow
+        // Bypass：无规则 → Allow
         assert!(matches!(eng.check(&call_bash("npm run dev")), Decision::Allow { .. }));
+        // 加 ask 规则 → 仍 Ask（bypass-immune：Bypass 也不跳过 ask 规则）
+        eng.apply_rule_update(&RuleUpdate::AddRules {
+            destination: RuleSource::Session,
+            rules: vec![RuleValue::with_content("shell_exec", "npm run:*")],
+            behavior: Behavior::Ask,
+        });
+        assert!(matches!(eng.check(&call_bash("npm run dev")), Decision::Ask { .. }));
     }
 }
