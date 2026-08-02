@@ -187,6 +187,10 @@ impl LlmClient {
             // 末尾返回 usage（状态栏 token 统计必需）；glm/deepseek/OpenAI 均支持。
             // 极少数不支持 stream_options 的 provider（部分旧版 vLLM）需后续 capability 驱动降级。
             "stream_options": { "include_usage": true },
+            // 强制串行工具调用：parse_chunk 是单槽 current_tool_call 消费模型（ToolCallBegin
+            // 覆盖前一个），并行多调用会导致除最后一个外的工具调用参数丢失（静默数据丢失）。
+            // 与 Responses 协议的 parallel_tool_calls:false 一致。
+            "parallel_tool_calls": false,
         });
         // tools 仅在非空时插入字段（空时发 `"tools": null` 会被严格 provider 拒绝）
         if !tools.is_empty() {

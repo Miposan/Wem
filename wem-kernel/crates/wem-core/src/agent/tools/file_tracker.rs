@@ -1,0 +1,60 @@
+//! 文件修改追踪——按 session 隔离，记录 agent 最后操作文件时的 mtime。
+//!
+//! file_read/file_write/file_edit 执行后调用 `touch` 记录 mtime；
+//! file_edit/apply_patch 执行前调用 `verify` 检查文件是否被外部改过。
+//! 不一致 = 文件被外部修改 → 拒绝编辑，要求重新读取。
+//!
+//! 按 (session_id, path) 做 key——不同 session 的读取记录互不影响。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+/// 跨工具调用共享的文件 mtime 追踪器（按 session 隔离）。
+/// 存储在 ToolRegistry 中，通过 ToolContext 注入每次工具调用。
+pub struct FileReadTracker {
+    /// (session_id, file_path) → mtime
+    files: Mutex<HashMap<(String, PathBuf), SystemTime>>,
+}
+
+impl FileReadTracker {
+    pub fn new() -> Self {
+        Self {
+            files: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 记录文件在指定 session 中最后一次被 agent 操作时的 mtime。
+    pub fn touch(&self, session_id: &str, path: PathBuf, mtime: SystemTime) {
+        self.files
+            .lock()
+            .unwrap()
+            .insert((session_id.to_string(), path), mtime);
+    }
+
+    /// 验证文件自上次 agent 操作后是否未被外部修改（按 session 隔离）。
+    ///
+    /// 返回 `Ok(())` = 安全，可以编辑。
+    /// 返回 `Err(message)` = 文件被外部改过或从未被读取，应拒绝编辑。
+    pub fn verify(&self, session_id: &str, path: &Path, current_mtime: SystemTime) -> Result<(), String> {
+        let files = self.files.lock().unwrap();
+        match files.get(&(session_id.to_string(), path.to_path_buf())) {
+            None => Err(
+                "File has not been read in this session. Use file_read first to see current content."
+                    .to_string(),
+            ),
+            Some(recorded) if *recorded != current_mtime => Err(format!(
+                "File has been modified since last read (likely by the user). \
+                 Re-read the file with file_read before editing."
+            )),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// 清除指定 session 的所有追踪记录（session 结束时调用，防内存泄漏）。
+    pub fn clear_session(&self, session_id: &str) {
+        let mut files = self.files.lock().unwrap();
+        files.retain(|(sid, _), _| sid != session_id);
+    }
+}

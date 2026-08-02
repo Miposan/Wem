@@ -4,7 +4,8 @@
 //! 1. `build_logical_lines` 把 entries/streaming 转成带样式的逻辑行（保留各 entry 样式逻辑）
 //! 2. `layout::wrap_lines` 按终端宽度 wrap 成视觉行 —— 解决 Paragraph::wrap 拿不到真实行数的问题
 //! 3. 按 scroll 取 `[scroll, scroll+visible)` 虚拟窗口渲染（长对话只绘制可见行）
-//! 4. 边缘 ▲/▼ 指示上方/下方仍有未显示内容（对标 Claude Code）
+//! 4. 边缘 ▲/▼ 指示上方/下方仍有未显示内容；滚动脱离最新内容时，
+//!    底部浮动 Jump to bottom 按钮 + 顶部吸附最近用户消息（对标 Claude Code）
 //!
 //! 配色统一走 `theme`（对标 Claude Code 语义化真彩色）。
 
@@ -14,9 +15,10 @@ use ratatui::{
     Frame,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Paragraph},
+    widgets::{Block, Clear, Paragraph},
 };
 use ratatui::layout::Rect;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::tui::app::{App, ChatEntry, ToolCallStatus, spinner_char};
 use super::{layout, markdown, theme};
@@ -28,7 +30,7 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
     let visible = chat_area.height.max(1) as usize;
 
     // ① 逻辑行 + 折叠点击目标（thinking / 工具调用，markdown 在已知宽度下预渲染）
-    let (logical, thinking_targets, tool_targets) = build_logical_lines(app, width);
+    let (logical, thinking_targets, tool_targets, user_targets) = build_logical_lines(app, width);
     // ② 视觉行 + 每个逻辑行的视觉起始偏移（供点击映射算 abs_row）
     let (visual, line_offsets) = layout::wrap_lines_with_offsets(&logical, width);
     // 缓存视觉行：选区文本提取的数据源（buffer 只含可见行，跨窗口选中需完整视觉行）
@@ -49,12 +51,13 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
     app.scroll_offset = scroll; // 同步 clamp，避免越界
 
     // 记录本帧 thinking 折叠行在终端的位置（供鼠标点击命中）。仅记录可见行。
+    // visual_row 来自 line_offsets，是内容绝对视觉行索引（0 = 内容顶部），无需再加 scroll；
+    // 可见窗口为 [scroll, scroll+visible)，映射到终端行 chat_area.y + (visual_row − scroll)。
     app.thinking_click_rows.clear();
     for (logical_idx, entry_idx) in &thinking_targets {
         if let Some(&visual_row) = line_offsets.get(*logical_idx) {
-            let abs = scroll + visual_row;
-            if abs < scroll + visible {
-                let term_row = chat_area.y + (abs - scroll) as u16;
+            if visual_row >= scroll && visual_row < scroll + visible {
+                let term_row = chat_area.y + (visual_row - scroll) as u16;
                 app.thinking_click_rows.push((term_row, *entry_idx));
             }
         }
@@ -63,9 +66,8 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
     app.tool_click_rows.clear();
     for (logical_idx, entry_idx) in &tool_targets {
         if let Some(&visual_row) = line_offsets.get(*logical_idx) {
-            let abs = scroll + visual_row;
-            if abs < scroll + visible {
-                let term_row = chat_area.y + (abs - scroll) as u16;
+            if visual_row >= scroll && visual_row < scroll + visible {
+                let term_row = chat_area.y + (visual_row - scroll) as u16;
                 app.tool_click_rows.push((term_row, *entry_idx));
             }
         }
@@ -76,20 +78,73 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
     let para = Paragraph::new(shown).block(Block::default());
     f.render_widget(para, chat_area);
 
-    // ④ 滚动指示：上方/下方还有未显示内容时，在对应角落叠淡色箭头
-    let ind_style = Style::default().fg(theme::subtle());
-    if scroll > 0 {
+    // 最近输入动态吸附顶部：找到可视窗口下方第一条用户消息，随滚动更新。
+    // 向上浏览历史时，pin 始终显示"紧接着窗口下方的用户提问"，提供上下文锚点；
+    // 滚到底部（该消息进入可视区）时 pin 自动消失（对标 Claude Code）。
+    // 找到最后一条 visual_row < scroll+visible 的用户消息——即当前可视内容
+    // 对应的提问。若该提问本身已在可视区内（>= scroll）则不显示 pin。
+    let pin_msg: Option<&str> = user_targets.iter()
+        .filter_map(|(li, ei)| {
+            let vr = line_offsets.get(*li).copied()?;
+            if vr < scroll + visible { Some((vr, *ei)) } else { None }
+        })
+        .max_by_key(|(vr, _)| *vr)
+        .and_then(|(vr, ei)| {
+            if vr >= scroll { return None; }
+            match &app.entries[ei] {
+                ChatEntry::UserMessage { text } => {
+                    // strip IDE 上下文前缀（## My request for Wem: 之后才是实际提问）
+                    let q = text.split_once("## My request for Wem:
+")
+                        .map(|(_, rest)| rest)
+                        .unwrap_or(text.as_str());
+                    Some(q)
+                }
+                _ => None,
+            }
+        });
+    if let Some(msg) = pin_msg {
+        let pin_y = chat_area.y;
+        let pin_w = chat_area.width;
+        f.render_widget(Clear, Rect { x: chat_area.x, y: pin_y, width: pin_w, height: 1 });
+        let first_line = msg.lines().next().unwrap_or("");
+        let prefix = "❯ ";
+        let prefix_w = UnicodeWidthStr::width(prefix);
+        let avail = (pin_w as usize).saturating_sub(prefix_w);
+        let truncated = truncate_width(first_line, avail);
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled("▲", ind_style))),
-            Rect { x: chat_area.x, y: chat_area.y, width: 1, height: 1 },
+            Paragraph::new(Line::from(vec![
+                Span::styled(prefix, Style::default().fg(theme::success()).add_modifier(Modifier::BOLD)),
+                Span::styled(truncated, Style::default().fg(theme::inactive())),
+            ])),
+            Rect { x: chat_area.x, y: pin_y, width: pin_w, height: 1 },
         );
     }
-    if scroll + visible < total {
-        let by = chat_area.y + chat_area.height.saturating_sub(1);
+
+    // pin 覆盖了顶部行 → 清除该行的 click targets（避免点击穿透到隐藏的内容）
+    if pin_msg.is_some() {
+        let pin_y = chat_area.y;
+        app.thinking_click_rows.retain(|(r, _)| *r != pin_y);
+        app.tool_click_rows.retain(|(r, _)| *r != pin_y);
+    }
+
+    // Jump to bottom 按钮：底部居中浮动，点击跳回最新（对标 Claude Code）
+    app.jump_to_bottom_btn = None;
+    if !app.auto_scroll && scroll + visible < total {
+        let btn_y = chat_area.y + chat_area.height.saturating_sub(1);
+        let label = " ↓ Jump to bottom ";
+        let label_w = UnicodeWidthStr::width(label) as u16;
+        let btn_x = chat_area.x + (chat_area.width.saturating_sub(label_w)) / 2;
+        let btn_rect = Rect { x: btn_x, y: btn_y, width: label_w, height: 1 };
+        f.render_widget(Clear, btn_rect);
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled("▼", ind_style))),
-            Rect { x: chat_area.x, y: by, width: 1, height: 1 },
+            Paragraph::new(Line::from(Span::styled(
+                label,
+                Style::default().fg(theme::text()).bg(theme::accent()).add_modifier(Modifier::BOLD),
+            ))),
+            btn_rect,
         );
+        app.jump_to_bottom_btn = Some(btn_rect);
     }
 }
 
@@ -98,16 +153,19 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
 fn build_logical_lines(
     app: &App,
     width: usize,
-) -> (Vec<Line<'static>>, Vec<(usize, usize)>, Vec<(usize, usize)>) {
+) -> (Vec<Line<'static>>, Vec<(usize, usize)>, Vec<(usize, usize)>, Vec<(usize, usize)>) {
     let mut lines: Vec<Line<'static>> = Vec::new();
     // thinking 折叠行的 (logical_idx, entry_idx)，供点击映射
     let mut thinking_targets: Vec<(usize, usize)> = Vec::new();
     // 工具调用折叠行的 (logical_idx, entry_idx)
     let mut tool_targets: Vec<(usize, usize)> = Vec::new();
+    // 用户消息首行的 (logical_idx, entry_idx)，供顶部吸附 pin 动态定位
+    let mut user_targets: Vec<(usize, usize)> = Vec::new();
 
     for (entry_idx, entry) in app.entries.iter().enumerate() {
         match entry {
             ChatEntry::UserMessage { text } => {
+                user_targets.push((lines.len(), entry_idx));
                 // ❯ 提示符 + 首行文本同行，续行缩进 2。
                 // 整块暗背景（USER_MSG_BG）区分用户角色（对标 Claude Code userMessageBackground）。
                 let prompt_style = Style::default().fg(theme::success()).add_modifier(Modifier::BOLD).bg(theme::user_msg_bg());
@@ -361,7 +419,7 @@ fn build_logical_lines(
         lines.push(Line::raw(""));
     }
 
-    (lines, thinking_targets, tool_targets)
+    (lines, thinking_targets, tool_targets, user_targets)
 }
 
 /// 工具折叠摘要：按工具语义化（避免拿内容首行当摘要——file_read 首行是带行号的内容，
@@ -407,10 +465,33 @@ fn truncate_str(s: &str, max: usize) -> String {
     }
 }
 
+/// 按显示宽度截断字符串（CJK/emoji 宽度 2 计），超宽追加 …（1 宽度）。
+fn truncate_width(s: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if UnicodeWidthStr::width(s) <= max_width {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut w = 0;
+    for c in s.chars() {
+        let cw = UnicodeWidthChar::width(c).unwrap_or(0);
+        if w + cw + 1 > max_width {
+            out.push('…');
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tui::app::{App, ChatEntry, ToolCallStatus};
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::layout::Rect;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -506,7 +587,7 @@ mod tests {
             thinking: Some("16 章核验结果：\n结论一\n结论二".into()),
             parsed: std::cell::OnceCell::new(),
         });
-        let (logical, _, _) = build_logical_lines(&app, 80);
+        let (logical, _, _, _) = build_logical_lines(&app, 80);
         // thinking 折叠行后应**直接**是正文（无空行）；正文后 1 空行
         let rows: Vec<String> = logical.iter().map(|l| l.to_string()).collect();
         let thinking_idx = rows.iter().position(|r| r.contains("∴")).expect("应有 thinking 折叠行");
@@ -523,7 +604,7 @@ mod tests {
             thinking: Some("16 章核验结果：\n结论一".into()),
             parsed: std::cell::OnceCell::new(),
         });
-        let (logical, _, _) = build_logical_lines(&app, 80);
+        let (logical, _, _, _) = build_logical_lines(&app, 80);
         let rows: Vec<String> = logical.iter().map(|l| l.to_string()).collect();
         eprintln!("ROWS2: {rows:?}");
         let thinking_idx = rows.iter().position(|r| r.contains("∴")).expect("应有 thinking 折叠行");
@@ -542,7 +623,7 @@ mod tests {
             status: ToolCallStatus::Done,
             result: Some("  1\thello\n  2\tworld\n".into()),
         });
-        let (logical, _, tool_targets) = build_logical_lines(&app, 80);
+        let (logical, _, tool_targets, _) = build_logical_lines(&app, 80);
         // 标题行 + 折叠摘要行都应登记为点击目标，且同一 entry
         assert_eq!(tool_targets.len(), 2, "标题行 + 摘要行都应可点击: {tool_targets:?}");
         assert_eq!(tool_targets[0].1, 0);
@@ -571,5 +652,196 @@ mod tests {
         let (title_row, _) = app.tool_click_rows[0];
         app.handle_tool_click(title_row);
         assert!(!app.tool_expanded.contains(&0), "点标题行应收起");
+    }
+
+    /// 回归测试：内容超出可视区（scroll > 0）时，折叠行点击目标必须正确映射到终端行。
+    /// 旧代码误将 line_offsets 的绝对视觉行索引又加了 scroll，导致贴底滚动时
+    /// 底部条目的点击行要么不记录、要么映射到屏幕外——"点了不展开"。
+    #[tokio::test]
+    async fn tool_fold_click_works_when_scrolled() {
+        let mut app = test_app().await;
+        // 撑高滚动区：30 条用户消息（每条 ~2 视觉行），总行数远超可视高度
+        for i in 0..30 {
+            app.entries.push(ChatEntry::UserMessage {
+                text: format!("消息 {i}：填充内容用于撑高滚动区"),
+            });
+        }
+        let tool_entry_idx = app.entries.len();
+        // 最后一条是带结果的工具卡片（默认折叠）
+        app.entries.push(ChatEntry::ToolCard {
+            id: "t1".into(),
+            name: "file_read".into(),
+            args_summary: "a.md".into(),
+            status: ToolCallStatus::Done,
+            result: Some("  1\thello\n".into()),
+        });
+
+        // 小窗口（高度 10）渲染 → auto_scroll 贴底，tool card 在可视区底部附近
+        let backend = ratatui::backend::TestBackend::new(80, 12);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 10)))
+            .unwrap();
+
+        // 前提：内容确实超出可视区，scroll > 0
+        assert!(app.scroll_offset > 0, "内容超出可视区，scroll 应 > 0（实际 {}）", app.scroll_offset);
+
+        // tool_click_rows 应非空——旧 bug 在 scroll > 0 时对底部条目返回空
+        assert!(
+            !app.tool_click_rows.is_empty(),
+            "滚动后 tool_click_rows 不应为空（旧 bug：贴底时底部条目不记录点击目标）"
+        );
+        // 所有点击行必须在 chat_area [0, 10) 内，且指向最后的 tool entry
+        for (row, idx) in &app.tool_click_rows {
+            assert_eq!(*idx, tool_entry_idx, "点击目标应指向最后的 tool entry");
+            assert!(*row < 10, "终端行 {row} 应在 chat_area (0..10) 内");
+        }
+
+        // 点击应能 toggle 展开
+        let (click_row, _) = app.tool_click_rows[0];
+        assert!(!app.tool_expanded.contains(&tool_entry_idx), "初始应折叠");
+        app.handle_tool_click(click_row);
+        assert!(
+            app.tool_expanded.contains(&tool_entry_idx),
+            "滚动状态下点击应展开（旧 bug：行不匹配导致无反应）"
+        );
+    }
+
+    /// 完整事件流测试：模拟真实 Down → Up 鼠标事件，验证 handle_mouse_event
+    /// 的 is_click 判定 → handle_tool_click → toggle 全链路（scroll = 0）。
+    #[tokio::test]
+    async fn mouse_event_flow_toggles_fold() {
+        let mut app = test_app().await;
+        app.entries.push(ChatEntry::ToolCard {
+            id: "t1".into(),
+            name: "file_read".into(),
+            args_summary: "a.md".into(),
+            status: ToolCallStatus::Done,
+            result: Some("  1\thello\n".into()),
+        });
+        let backend = ratatui::backend::TestBackend::new(80, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 24)))
+            .unwrap();
+
+        assert!(!app.tool_click_rows.is_empty());
+        let (click_row, idx) = app.tool_click_rows[0];
+        assert!(!app.tool_expanded.contains(&idx), "初始应折叠");
+
+        // 模拟 Down → Up（同位置 = 单击）
+        crate::tui::handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 5,
+                row: click_row,
+                modifiers: KeyModifiers::empty(),
+            },
+        );
+        crate::tui::handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                column: 5,
+                row: click_row,
+                modifiers: KeyModifiers::empty(),
+            },
+        );
+        assert!(app.tool_expanded.contains(&idx), "Down→Up 事件流应 toggle 展开");
+    }
+
+    /// 完整事件流 + scroll > 0：坐标修复后，贴底滚动状态下 Down→Up 应正确 toggle。
+    #[tokio::test]
+    async fn mouse_event_flow_toggles_fold_when_scrolled() {
+        let mut app = test_app().await;
+        for i in 0..30 {
+            app.entries.push(ChatEntry::UserMessage {
+                text: format!("消息 {i}：填充内容用于撑高滚动区"),
+            });
+        }
+        let tool_idx = app.entries.len();
+        app.entries.push(ChatEntry::ToolCard {
+            id: "t1".into(),
+            name: "file_read".into(),
+            args_summary: "a.md".into(),
+            status: ToolCallStatus::Done,
+            result: Some("  1\thello\n".into()),
+        });
+        let backend = ratatui::backend::TestBackend::new(80, 12);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 10)))
+            .unwrap();
+        assert!(app.scroll_offset > 0, "应处于滚动状态");
+        assert!(!app.tool_click_rows.is_empty());
+
+        let (click_row, _) = app.tool_click_rows[0];
+        crate::tui::handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 5,
+                row: click_row,
+                modifiers: KeyModifiers::empty(),
+            },
+        );
+        crate::tui::handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                column: 5,
+                row: click_row,
+                modifiers: KeyModifiers::empty(),
+            },
+        );
+        assert!(
+            app.tool_expanded.contains(&tool_idx),
+            "scroll>0 时 Down→Up 应 toggle 展开"
+        );
+    }
+
+    /// Jump to bottom 按钮：向上滚动后点击应恢复 auto_scroll。
+    #[tokio::test]
+    async fn jump_to_bottom_button_click() {
+        let mut app = test_app().await;
+        for i in 0..30 {
+            app.entries.push(ChatEntry::UserMessage {
+                text: format!("消息 {i}"),
+            });
+        }
+        let backend = ratatui::backend::TestBackend::new(80, 12);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        // 先贴底渲染
+        terminal
+            .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 10)))
+            .unwrap();
+        // 向上滚动脱离最新
+        app.auto_scroll = false;
+        app.scroll_offset = 0;
+        terminal
+            .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 10)))
+            .unwrap();
+
+        let btn = app.jump_to_bottom_btn.expect("应有 Jump to bottom 按钮");
+        crate::tui::handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: btn.x + 1,
+                row: btn.y,
+                modifiers: KeyModifiers::empty(),
+            },
+        );
+        crate::tui::handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                column: btn.x + 1,
+                row: btn.y,
+                modifiers: KeyModifiers::empty(),
+            },
+        );
+        assert!(app.auto_scroll, "点击 Jump to bottom 应恢复 auto_scroll");
     }
 }

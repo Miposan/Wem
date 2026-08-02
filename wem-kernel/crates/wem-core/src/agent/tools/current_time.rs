@@ -1,0 +1,40 @@
+//! current_time — 当前时间工具（对标 Codex `current_time`）
+//!
+//! agent 处理任务时可能想知道当前时间（写日志、命名文件、判断时序）。
+//! 极轻量、无参数、协议无关。
+
+use async_trait::async_trait;
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
+
+pub struct CurrentTime;
+
+#[derive(Deserialize, JsonSchema)]
+struct CurrentTimeArgs {
+    /// 无参数
+    #[serde(default)]
+    _unused: Option<serde_json::Value>,
+}
+
+#[async_trait]
+impl Tool for CurrentTime {
+    fn name(&self) -> &str { "current_time" }
+    fn description(&self) -> &str {
+        "Get the current date and time (for timestamps, log naming, or time-aware reasoning)"
+    }
+    fn input_schema(&self) -> serde_json::Value { schema_for::<CurrentTimeArgs>() }
+    fn prompt(&self) -> &str {
+        "Get the current date and time.\n\
+         **When to use**: Naming files/logs with timestamps, or when time matters to the task.\n\
+         Returns local time as YYYY-MM-DD HH:MM:SS."
+    }
+    fn category(&self) -> ToolCategory { ToolCategory::AgentControl }
+    fn is_read_only(&self, _: &serde_json::Value) -> bool { true }
+
+    async fn execute(&self, _args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+        let now = chrono::Local::now();
+        ToolResult::ok(now.format("%Y-%m-%d %H:%M:%S").to_string())
+    }
+}

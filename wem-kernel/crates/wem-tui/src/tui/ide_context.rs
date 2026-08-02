@@ -11,6 +11,8 @@
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
 
+use wem_core::agent::context_fragment::ContextFragment;
+
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncReadExt, AsyncWriteExt, ReadBuf};
 use tokio::time::{Duration, timeout};
@@ -73,49 +75,60 @@ const MAX_OPEN_TABS: usize = 100;
 
 /// 把 IDE 上下文渲染成 markdown 前缀，追加用户请求后返回。
 /// `## My request for Wem:` 是 delimiter——回放/显示时可用它 strip 掉上下文。
+/// 渲染 IDE 上下文为 `<wem_context source="ide">` 自描述块 + 用户请求。
+/// 用户请求保持原样（模型能区分"IDE 环境"与"用户任务"）；超限时可按标签裁掉 IDE 块。
 pub fn render_prompt_context(ctx: &IdeContext, user_request: &str) -> String {
-    let mut out = String::from("# Context from my IDE setup:\n\n");
+    format!("{}\n\n{}", ctx.render(), user_request)
+}
 
-    if let Some(active) = &ctx.active_file {
-        out.push_str(&format!("## Active file: {}\n\n", active.descriptor.label));
-        if !active.active_selection_content.is_empty() {
-            out.push_str("## Active selection of the file:\n");
-            let sel = &active.active_selection_content;
-            let shown = if sel.chars().count() > MAX_SELECTION_CHARS {
-                let cut = sel.char_indices().nth(MAX_SELECTION_CHARS).map(|(i, _)| i).unwrap_or(sel.len());
-                format!("{}\n[selection truncated]", &sel[..cut])
+/// IdeContext 实现 ContextFragment：来源 "ide"，正文 = 当前文件/选区/打开的标签。
+/// 对标 Codex ContextualUserFragment——XML 标签自描述，消息流可区分、可裁剪。
+impl wem_core::agent::context_fragment::ContextFragment for IdeContext {
+    fn source(&self) -> &'static str {
+        "ide"
+    }
+
+    fn body(&self) -> String {
+        let mut out = String::new();
+        if let Some(active) = &self.active_file {
+            out.push_str(&format!("active_file: {}\n", active.descriptor.label));
+            if !active.active_selection_content.is_empty() {
+                out.push_str("active_selection:\n");
+                let sel = &active.active_selection_content;
+                let shown = if sel.chars().count() > MAX_SELECTION_CHARS {
+                    let cut = sel.char_indices().nth(MAX_SELECTION_CHARS).map(|(i, _)| i).unwrap_or(sel.len());
+                    format!("{}\n[selection truncated]", &sel[..cut])
+                } else {
+                    sel.clone()
+                };
+                out.push_str(&shown);
+                out.push('\n');
             } else {
-                sel.clone()
-            };
-            out.push_str(&shown);
-            out.push_str("\n\n");
-        } else {
-            // 无选中内容：渲染 1-based 行列
-            let s = &active.selection.start;
-            let e = &active.selection.end;
-            out.push_str(&format!(
-                "- {}: line {}, column {} to line {}, column {}\n\n",
-                active.descriptor.path,
-                s.line + 1, s.character + 1,
-                e.line + 1, e.character + 1,
-            ));
+                // 无选中内容：渲染 1-based 行列
+                let s = &active.selection.start;
+                let e = &active.selection.end;
+                out.push_str(&format!(
+                    "cursor: {} line {}, column {} to line {}, column {}\n",
+                    active.descriptor.path,
+                    s.line + 1, s.character + 1,
+                    e.line + 1, e.character + 1,
+                ));
+            }
         }
+        if !self.open_tabs.is_empty() {
+            out.push_str("open_tabs:\n");
+            for tab in self.open_tabs.iter().take(MAX_OPEN_TABS) {
+                out.push_str(&format!("- {}\n", tab.label));
+            }
+            if self.open_tabs.len() > MAX_OPEN_TABS {
+                out.push_str(&format!(
+                    "[{} open tabs omitted.]\n",
+                    self.open_tabs.len() - MAX_OPEN_TABS
+                ));
+            }
+        }
+        out
     }
-
-    if !ctx.open_tabs.is_empty() {
-        out.push_str("## Open tabs:\n");
-        for tab in ctx.open_tabs.iter().take(MAX_OPEN_TABS) {
-            out.push_str(&format!("- {}: {}\n", tab.label, tab.path));
-        }
-        if ctx.open_tabs.len() > MAX_OPEN_TABS {
-            out.push_str(&format!("[{} open tabs omitted.]\n", ctx.open_tabs.len() - MAX_OPEN_TABS));
-        }
-        out.push('\n');
-    }
-
-    out.push_str("## My request for Wem:\n");
-    out.push_str(user_request);
-    out
 }
 
 // ─── IPC 客户端 ─────────────────────────────────────────────
@@ -280,12 +293,12 @@ mod tests {
             ],
         };
         let rendered = render_prompt_context(&ctx, "帮我看看这里");
-        assert!(rendered.contains("# Context from my IDE setup:"), "应有上下文头");
-        assert!(rendered.contains("## Active file: lib.rs"), "应有激活文件");
+        assert!(rendered.contains("<wem_context source=\"ide\">"), "应有来源标签");
+        assert!(rendered.contains("</wem_context>"), "应有闭合标签");
+        assert!(rendered.contains("active_file: lib.rs"), "应有激活文件");
         assert!(rendered.contains("selected text"), "应有选中内容");
-        assert!(rendered.contains("## Open tabs:"), "应有打开的 tab");
-        assert!(rendered.contains("## My request for Wem:"), "应有 delimiter");
-        assert!(rendered.ends_with("帮我看看这里"), "用户请求应在末尾");
+        assert!(rendered.contains("open_tabs:"), "应有打开的 tab");
+        assert!(rendered.ends_with("帮我看看这里"), "用户请求应在末尾（保持原样）");
     }
 
     #[test]

@@ -190,7 +190,7 @@ pub async fn run(
 }
 
 /// 鼠标事件分发
-fn handle_mouse_event(app: &mut app::App, mouse: MouseEvent) {
+pub(crate) fn handle_mouse_event(app: &mut app::App, mouse: MouseEvent) {
     match mouse.kind {
         MouseEventKind::ScrollUp => app.wheel_scroll(true),
         MouseEventKind::ScrollDown => app.wheel_scroll(false),
@@ -215,8 +215,21 @@ fn handle_mouse_event(app: &mut app::App, mouse: MouseEvent) {
             }
             app.selection_finish();
             if is_click {
-                app.handle_thinking_click(mouse.row);
-                app.handle_tool_click(mouse.row);
+                // Jump to bottom 按钮优先：命中后跳回最新，不继续处理折叠点击
+                // （按钮浮在内容上方，该区域无其他可点目标）
+                let hit_jump = app.jump_to_bottom_btn.is_some_and(|btn| {
+                    mouse.column >= btn.x
+                        && mouse.column < btn.x + btn.width
+                        && mouse.row >= btn.y
+                        && mouse.row < btn.y + btn.height
+                });
+                if hit_jump {
+                    app.auto_scroll = true;
+                    app.needs_redraw = true;
+                } else {
+                    app.handle_thinking_click(mouse.row);
+                    app.handle_tool_click(mouse.row);
+                }
             }
         }
         _ => {}

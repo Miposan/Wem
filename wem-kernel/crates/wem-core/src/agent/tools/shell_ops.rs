@@ -16,6 +16,20 @@ fn extract_command(args: &serde_json::Value) -> Option<String> {
     args.get("command").and_then(|v| v.as_str()).map(String::from)
 }
 
+/// 超时后按 pid 终止进程树（防孤儿进程继续跑）
+#[cfg(target_os = "windows")]
+fn kill_process_tree(pid: u32) {
+    let _ = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .status();
+}
+#[cfg(not(target_os = "windows"))]
+fn kill_process_tree(pid: u32) {
+    let _ = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status();
+}
+
 pub struct ShellExec;
 
 #[derive(Deserialize, JsonSchema)]
@@ -64,40 +78,54 @@ impl Tool for ShellExec {
         } else {
             args.command.clone()
         };
-        let output = tokio::time::timeout(
-            timeout,
-            if cfg!(target_os = "windows") {
-                tokio::process::Command::new("powershell")
-                    .args(["-NoProfile", "-NonInteractive", "-Command", &effective_command])
-                    .current_dir(&ctx.working_dir)
-                    .output()
-            } else {
-                tokio::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(&effective_command)
-                    .current_dir(&ctx.working_dir)
-                    .output()
-            },
-        )
-        .await;
+        let mut cmd = if cfg!(target_os = "windows") {
+            let mut c = tokio::process::Command::new("powershell");
+            c.args(["-NoProfile", "-NonInteractive", "-Command", &effective_command]);
+            c
+        } else {
+            let mut c = tokio::process::Command::new("sh");
+            c.arg("-c").arg(&effective_command);
+            c
+        };
+        cmd.current_dir(&ctx.working_dir)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
 
-        match output {
-            Ok(Ok(output)) => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                if output.status.success() {
-                    ToolResult::ok(stdout.to_string())
-                } else {
-                    ToolResult::error(format!(
-                        "exit code {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
-                        output.status.code().unwrap_or(-1),
-                        stdout,
-                        stderr,
-                    ))
+        // spawn + wait_with_output（而非 Command::output()）：超时后按 pid 杀子进程，
+        // 避免"只放弃等待、子进程成孤儿继续跑"的资源泄漏/脏状态问题。
+        let output = match cmd.spawn() {
+            Ok(mut child) => {
+                // wait_with_output 消耗 child，超时后无法直接 kill——先取 pid
+                let pid = child.id();
+                match tokio::time::timeout(timeout, child.wait_with_output()).await {
+                    Ok(Ok(o)) => o,
+                    Ok(Err(e)) => return ToolResult::error(format!("Failed to wait: {}", e)),
+                    Err(_) => {
+                        // 超时：按 pid 终止进程树（防孤儿，如卡住的 npm install 卡住）
+                        if let Some(pid) = pid {
+                            kill_process_tree(pid);
+                        }
+                        return ToolResult::error(format!(
+                            "Command timed out after {}s (process killed)",
+                            timeout.as_secs()
+                        ));
+                    }
                 }
             }
-            Ok(Err(e)) => ToolResult::error(format!("Failed to execute: {}", e)),
-            Err(_) => ToolResult::error("Command timed out"),
+            Err(e) => return ToolResult::error(format!("Failed to execute: {}", e)),
+        };
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.success() {
+            ToolResult::ok(stdout.to_string())
+        } else {
+            ToolResult::error(format!(
+                "exit code {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+                output.status.code().unwrap_or(-1),
+                stdout,
+                stderr,
+            ))
         }
     }
 }

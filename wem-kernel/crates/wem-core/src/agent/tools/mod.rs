@@ -20,9 +20,13 @@
 //! `ToolCall` 后传入 `PermissionEngine::check`。tools 反向依赖 permission 的 Decision。
 
 pub mod exec_ops;
+pub mod file_tracker;
+pub mod apply_patch;
 pub mod file_ops;
 pub mod shell_ops;
 pub mod search_ops;
+pub mod context_tool;
+pub mod current_time;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -61,6 +65,11 @@ pub struct ToolContext {
     pub cancel: tokio_util::sync::CancellationToken, // 取消令牌（长任务工具可检查响应中断）
     pub progress: tokio::sync::broadcast::Sender<crate::agent::session::AgentEvent>, // 事件广播（工具可发进度）
     pub exec: Arc<ExecManager>, // 持久进程管理器（任务环境化）
+    pub file_tracker: Arc<file_tracker::FileReadTracker>, // 文件修改检测（先读后写）
+    /// 当前会话上下文用量（token）——AgentLoop 每轮更新，`get_context_remaining` 等工具用
+    pub context_used: u32,
+    /// 上下文窗口上限（token）
+    pub context_max: u32,
 }
 
 // ─── 工具分类 ──────────────────────────────────────────────────
@@ -159,15 +168,18 @@ pub trait Tool: Send + Sync {
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
     exec: Arc<ExecManager>,
+    file_tracker: Arc<file_tracker::FileReadTracker>,
 }
 
 impl ToolRegistry {
     pub fn new() -> Self {
-        let mut reg = Self { tools: HashMap::new(), exec: Arc::new(ExecManager::new()) };
+        let mut reg = Self { tools: HashMap::new(), exec: Arc::new(ExecManager::new()), file_tracker: Arc::new(file_tracker::FileReadTracker::new()) };
         reg.register_filesystem_tools();
         reg.register_search_tools();
         reg.register_shell_tools();
         reg.register_exec_tools();
+        reg.register(Arc::new(context_tool::GetContextRemaining));
+        reg.register(Arc::new(current_time::CurrentTime));
         reg
     }
 
@@ -176,11 +188,17 @@ impl ToolRegistry {
         self.exec.clone()
     }
 
+    /// 文件修改追踪器（AgentLoop 注入每个 ToolContext 用）
+    pub fn file_tracker(&self) -> Arc<file_tracker::FileReadTracker> {
+        self.file_tracker.clone()
+    }
+
     /// 文件系统工具（file_read/write/edit）
     fn register_filesystem_tools(&mut self) {
         self.register(Arc::new(file_ops::FileRead));
         self.register(Arc::new(file_ops::FileWrite));
         self.register(Arc::new(file_ops::FileEdit));
+        self.register(Arc::new(apply_patch::ApplyPatch));
     }
 
     /// 搜索工具（glob/grep，ripgrep 内核）

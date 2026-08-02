@@ -11,10 +11,15 @@
 
 use crate::agent::provider::{ContentBlock, Message, Provider};
 
-/// Tool result 内容超过此字符数时截断。
-/// 截断后追加 "[truncated from N chars]" 标记。
-/// TODO: 后续改为两层阈值（50K/200K + 决策冻结），参考 Claude Code
-const MAX_TOOL_RESULT_CHARS: usize = 4000;
+/// Tool result 截断阈值：随上下文窗口动态调整（参考 Claude Code 两层阈值思路）。
+/// 窗口越大，历史消息里保留的 tool result 越长——避免小窗口时信息过剩、
+/// 大窗口时 4K 固定阈值白白丢弃有效内容。
+/// - 窗口 ≤ 50K   → 4K（紧凑，小窗口优先保住对话主线）
+/// - 窗口 ≤ 200K  → 8K（常用：deepseek-v4-flash[1M] 走这个档位偏保守）
+/// - 窗口 > 200K  → 16K（大窗口：长 tool result 有价值）
+const MAX_TOOL_RESULT_CHARS_SMALL: usize = 4000;
+const MAX_TOOL_RESULT_CHARS_MID: usize = 8000;
+const MAX_TOOL_RESULT_CHARS_LARGE: usize = 16_000;
 
 // ─── 上下文管理器 ──────────────────────────────────────────────
 
@@ -60,17 +65,18 @@ impl ContextManager {
     }
 
     /// 截断消息中过长的 tool result 内容块。
-    /// 返回被截断的块数。
-    pub fn truncate_tool_results(messages: &mut [Message]) -> usize {
+    /// 返回被截断的块数。阈值按上下文窗口动态调整（见 [`Self::tool_result_limit`]）。
+    pub fn truncate_tool_results(&self, messages: &mut [Message]) -> usize {
+        let limit = self.tool_result_limit();
         let mut count = 0;
         for msg in messages.iter_mut() {
             for block in msg.content.iter_mut() {
                 if let ContentBlock::ToolResult { content, .. } = block {
-                    if content.len() > MAX_TOOL_RESULT_CHARS {
+                    if content.len() > limit {
                         let original_len = content.len();
                         // 截断必须落在 UTF-8 字符边界（tool result 可能是中文等多字节文本，
                         // 直接 truncate 会 panic "is_char_boundary"）
-                        content.truncate(content.floor_char_boundary(MAX_TOOL_RESULT_CHARS));
+                        content.truncate(content.floor_char_boundary(limit));
                         content.push_str(&format!("\n[truncated from {} chars]", original_len));
                         count += 1;
                     }
@@ -78,6 +84,15 @@ impl ContextManager {
             }
         }
         count
+    }
+
+    /// 按上下文窗口决定 tool result 截断阈值（分档，参考 Claude Code 两层阈值）
+    fn tool_result_limit(&self) -> usize {
+        match self.max_tokens {
+            ..=50_000 => MAX_TOOL_RESULT_CHARS_SMALL,
+            ..=200_000 => MAX_TOOL_RESULT_CHARS_MID,
+            _ => MAX_TOOL_RESULT_CHARS_LARGE,
+        }
     }
 
     // ─── LLM 摘要压缩 ─────────────────────────────────────────

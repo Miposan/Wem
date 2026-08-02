@@ -1,7 +1,8 @@
 //! 配色方案模块 —— 可切换的多主题系统
 //!
 //! 内置 5 套经典终端配色（终端 coding 场景流行方案）：
-//! - **Tokyo Night**（默认）— 深色蓝紫调，对比度高
+//! - **Fresh**（默认）— 清新薄荷青调，明亮活泼
+//! - **Tokyo Night** — 深色蓝紫调，对比度高
 //! - **Catppuccin Mocha** — 柔和温暖深色
 //! - **Nord** — 冷色北欧极简
 //! - **Gruvbox Dark** — 复古暖色
@@ -46,7 +47,27 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// Tokyo Night — 深色蓝紫调，终端 coding 最经典（默认）
+    /// Fresh — 清新薄荷调，明亮活泼（默认）
+    pub fn fresh() -> Self {
+        Self {
+            name: "fresh",
+            text: Color::Rgb(230, 232, 236),       // 纯净近白
+            inactive: Color::Rgb(118, 125, 137),    // 中性灰
+            subtle: Color::Rgb(85, 92, 103),        // 深中性灰
+            border: Color::Rgb(42, 46, 54),         // 深灰
+            accent: Color::Rgb(88, 166, 255),       // 清爽蓝
+            success: Color::Rgb(98, 210, 120),      // 明绿
+            error: Color::Rgb(240, 95, 95),         // 标准红
+            warning: Color::Rgb(232, 176, 78),      // 琥珀黄
+            user_msg_bg: Color::Rgb(26, 28, 35),    // 纯净深灰
+            select_bg: Color::Rgb(56, 56, 56),      // 中性灰
+            select_fg: Color::Rgb(230, 232, 236),
+            diff_added_bg: Color::Rgb(22, 38, 28),
+            diff_deleted_bg: Color::Rgb(42, 24, 26),
+        }
+    }
+
+    /// Tokyo Night — 深色蓝紫调，终端 coding 经典
     pub fn tokyo_night() -> Self {
         Self {
             name: "tokyo-night",
@@ -153,13 +174,13 @@ impl Theme {
             "nord" => Self::nord(),
             "gruvbox" | "gruvbox-dark" => Self::gruvbox_dark(),
             "one-dark" | "onedark" | "atom" => Self::one_dark(),
-            _ => Self::tokyo_night(),
+            _ => Self::fresh(),
         }
     }
 
     /// 全部内置方案名（`/theme` 列表用，顺序即展示顺序）
     pub fn names() -> &'static [&'static str] {
-        &["tokyo-night", "catppuccin-mocha", "nord", "gruvbox-dark", "one-dark"]
+        &["fresh", "tokyo-night", "catppuccin-mocha", "nord", "gruvbox-dark", "one-dark"]
     }
 }
 
@@ -169,7 +190,7 @@ static CURRENT: OnceLock<RwLock<Theme>> = OnceLock::new();
 
 fn current() -> RwLockReadGuard<'static, Theme> {
     CURRENT
-        .get_or_init(|| RwLock::new(Theme::tokyo_night()))
+        .get_or_init(|| RwLock::new(Theme::fresh()))
         .read()
         .unwrap()
 }
@@ -177,7 +198,7 @@ fn current() -> RwLockReadGuard<'static, Theme> {
 /// 设置配色方案（启动时从 config 加载，或 `/theme` 命令运行时切换）
 pub fn set(theme: Theme) {
     *CURRENT
-        .get_or_init(|| RwLock::new(Theme::tokyo_night()))
+        .get_or_init(|| RwLock::new(Theme::fresh()))
         .write()
         .unwrap() = theme;
 }

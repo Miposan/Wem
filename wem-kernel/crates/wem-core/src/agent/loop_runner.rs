@@ -41,6 +41,7 @@
 //!   供 SSE 推送、UI 更新等消费。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,6 +59,9 @@ use crate::agent::tools::{ToolContext, ToolRegistry, ToolResult};
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
 const MAX_TOOL_CONCURRENCY: usize = 8;
+
+/// 连续失败保护阈值：连续 N 轮工具调用全部失败 → 终止循环（防模型死循环烧 token）
+const MAX_CONSECUTIVE_TOOL_FAILURES: u32 = 4;
 
 /// 把超大工具输出写到系统临时文件，返回路径（供结果引用，对标 Claude Code maxResultSizeChars 落盘）
 fn write_tool_output(content: &str) -> std::io::Result<std::path::PathBuf> {
@@ -79,6 +83,7 @@ pub struct AgentLoop {
     cancel: tokio_util::sync::CancellationToken,      // 取消令牌，用于中断循环
     persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>, // 消息持久化回调
     hooks: crate::agent::hooks::HookEngine, // 生命周期 hooks（PreToolUse/PostToolUse/Stop）
+    current_context_used: AtomicU32, // 当前会话上下文用量（token），每轮更新，get_context_remaining 用
 }
 
 /// LLM 返回的待执行工具调用
@@ -181,6 +186,7 @@ impl AgentLoop {
             cancel,
             persist_fn,
             hooks,
+            current_context_used: AtomicU32::new(0),
         }
     }
 
@@ -220,8 +226,11 @@ impl AgentLoop {
 
         self.advance_phase(&mut phase, LoopPhase::PreparingTurn)?;
 
-        // 不限执行步数：靠"模型不再调用工具"结束（编码 agent 不设硬上限）
+        // 不限执行步数：靠"模型不再调用工具"结束（编码 agent 不设硬上限）。
+        // 但加**连续失败保护**：模型持续产生失败工具调用（调错工具/坏参数/路径不存在）
+        // 会无限重试烧 token——连续 N 轮全失败即终止（对标 Codex guardian/rollout 兜底）。
         let mut step = 0u32;
+        let mut consecutive_failures = 0u32;
         loop {
             if self.cancel.is_cancelled() {
                 self.advance_phase(&mut phase, LoopPhase::Cancelled)?;
@@ -230,6 +239,9 @@ impl AgentLoop {
             }
 
             let turn = self.prepare_turn(session).await;
+            // 记录当前上下文用量（get_context_remaining 等工具据此自查剩余预算）
+            self.current_context_used
+                .store(ContextManager::estimate_tokens(&turn.messages), Ordering::Relaxed);
 
             // max_steps = 0 表示不限（UI 只显示当前 step）
             let _ = self.event_tx.send(AgentEvent::StepProgress { step, max_steps: 0 });
@@ -284,6 +296,32 @@ impl AgentLoop {
             // 返回完成序，需按调用序（output.tool_calls）回正，否则 anthropic/deepseek 端点 400。
             let results = Self::reorder_tool_results(results, &output.tool_calls);
 
+            // 连续失败保护：本轮所有工具调用都失败 = 模型可能陷入错误循环（调错工具名/
+            // 参数/路径）。有任一成功则重置；连续 MAX 轮全失败 → 终止，防无限烧 token。
+            // **权限拒绝不计入失败**：用户拒绝审批（或审批超时）是正常的把关，不是模型出错——
+            // 连续拒绝（即使 4 次）不应误杀 agent。
+            let all_failed = !results.is_empty()
+                && results.iter().all(|(_, r)| r.is_error && !Self::is_permission_denied(r));
+            if all_failed {
+                consecutive_failures += 1;
+            } else {
+                consecutive_failures = 0;
+            }
+            if consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES {
+                // 先把失败结果落库（模型能"看到"为什么失败），再终止
+                self.persist_tool_results(session, results).await;
+                self.persist(&session_id, session).await;
+                self.advance_phase(&mut phase, LoopPhase::Failed)?;
+                return Err(self.fail_session(
+                    session,
+                    AgentError::ProviderError(format!(
+                        "已停止：连续 {} 轮工具调用全部失败（模型可能陷入错误循环）",
+                        MAX_CONSECUTIVE_TOOL_FAILURES
+                    )),
+                )
+                .await);
+            }
+
             self.persist_tool_results(session, results).await;
             self.persist(&session_id, session).await;
             self.advance_phase(&mut phase, LoopPhase::PreparingTurn)?;
@@ -319,8 +357,8 @@ impl AgentLoop {
             )
         };
 
-        // 第一层：截断过长的 tool result（零成本）
-        ContextManager::truncate_tool_results(&mut messages);
+        // 第一层：截断过长的 tool result（零成本；阈值随上下文窗口动态调整）
+        self.context_manager.truncate_tool_results(&mut messages);
 
         // 第二层：LLM 摘要（如果截断后仍超限；按会话 model 路由到对应端点）
         let sys_tokens = ContextManager::estimate_tokens(&[Message::assistant(&system)]);
@@ -537,6 +575,12 @@ fn reorder_tool_results(
         .collect();
     ordered.extend(by_id.into_values());
     ordered
+}
+
+/// 判断工具结果是否为"权限拒绝"（工具被 Deny / 审批被拒 / 审批超时）——
+/// 这类是用户把关或环境限制，不是模型出错，不应计入连续失败保护。
+fn is_permission_denied(r: &ToolResult) -> bool {
+    r.content.starts_with("Permission denied")
 }
 
     /// 通过回调函数持久化当前会话的所有消息。
@@ -777,27 +821,30 @@ fn reorder_tool_results(
                     cancel: self.cancel.clone(),
                     progress: self.event_tx.clone(),
                     exec: self.tools.exec_manager(),
+                    file_tracker: self.tools.file_tracker(),
+                    context_used: self.current_context_used.load(Ordering::Relaxed),
+                    context_max: self.max_context_tokens,
                 };
                 t.execute(args, &ctx).await
             }
             None => ToolResult::error(format!("Unknown tool: {}", name)),
         };
-        // 超大输出落盘（对标 Claude Code maxResultSizeChars），避免撑爆上下文窗口
-        if !result.is_error {
-            if let Some(t) = &tool {
-                let max = t.max_result_chars();
-                if result.content.len() > max {
-                    if let Ok(path) = write_tool_output(&result.content) {
-                        let total = result.content.len();
-                        let cut = result.content.floor_char_boundary(max);
-                        let preview = result.content[..cut].to_string();
-                        result.content = format!(
-                            "{}\n\n[... truncated ({} chars), full output saved to: {}]",
-                            preview,
-                            total,
-                            path.display()
-                        );
-                    }
+        // 超大输出落盘（对标 Claude Code maxResultSizeChars），避免撑爆上下文窗口。
+        // 成功与失败结果**都**截断——失败的 shell_exec（编译错误墙/崩溃转储）输出可能上 MB，
+        // 若只截成功，一次失败就能塞满上下文窗口。
+        if let Some(t) = &tool {
+            let max = t.max_result_chars();
+            if result.content.len() > max {
+                if let Ok(path) = write_tool_output(&result.content) {
+                    let total = result.content.len();
+                    let cut = result.content.floor_char_boundary(max);
+                    let preview = result.content[..cut].to_string();
+                    result.content = format!(
+                        "{}\n\n[... truncated ({} chars), full output saved to: {}]",
+                        preview,
+                        total,
+                        path.display()
+                    );
                 }
             }
         }
@@ -902,6 +949,9 @@ fn reorder_tool_results(
                     cancel: self.cancel.clone(),
                     progress: self.event_tx.clone(),
                     exec: self.tools.exec_manager(),
+                    file_tracker: self.tools.file_tracker(),
+                    context_used: self.current_context_used.load(Ordering::Relaxed),
+                    context_max: self.max_context_tokens,
                 };
                 tool.execute(args_val.clone(), &ctx).await
             }

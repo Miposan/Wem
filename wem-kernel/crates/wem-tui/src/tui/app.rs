@@ -220,6 +220,8 @@ pub struct App {
     pub tool_click_rows: Vec<(u16, usize)>,
     /// 鼠标左键按下时的终端 (col, row)—— Up 时据此判定"单击"（容差内）还是拖选
     pub mouse_down_terminal: Option<(u16, u16)>,
+    /// Jump to bottom 按钮的本帧终端矩形（滚动脱离最新内容时底部浮动按钮）
+    pub jump_to_bottom_btn: Option<ratatui::layout::Rect>,
     /// Cancelling 阶段开始时刻：超时兜底（后端确认取消可能卡在 provider 请求）
     pub cancel_started: Option<Instant>,
 
@@ -292,6 +294,7 @@ impl App {
             tool_expanded: HashSet::new(),
             tool_click_rows: Vec::new(),
             mouse_down_terminal: None,
+            jump_to_bottom_btn: None,
             cancel_started: None,
             docs_cursor: None,
             chat_visual: Vec::new(),
@@ -611,13 +614,36 @@ impl App {
 
     pub async fn send_pending_message(&mut self) {
         let Some(text) = self.pending_message.take() else { return };
-        // 发消息前拉取 VSCode IDE 上下文（当前文件/光标/选区），渲染成前缀注入。
-        // 降级：扩展未运行（连接失败/超时）→ 原样发送，不阻塞。
-        let text = if let Some(ctx) = crate::tui::ide_context::fetch_ide_context(&self.working_dir.to_string_lossy()).await {
-            crate::tui::ide_context::render_prompt_context(&ctx, &text)
-        } else {
-            text
-        };
+        // 消息来源注入：把「用户请求」之外的上下文（IDE / 权限 / 环境）渲染成
+        // 各自的 `<wem_context source="...">` 自描述块，拼在用户请求前。
+        // 对标 Codex ContextualUserFragment——模型能区分"环境给的"与"用户说的"，
+        // 超限时可按来源裁剪。用户请求保持原样。
+        use wem_core::agent::context_fragment::ContextFragment;
+        let mut parts: Vec<String> = Vec::new();
+        // 1. IDE 上下文（扩展未运行 → 降级跳过，不阻塞）
+        if let Some(ctx) = crate::tui::ide_context::fetch_ide_context(&self.working_dir.to_string_lossy()).await {
+            parts.push(ctx.render());
+        }
+        // 2. 权限画像（bypass 模式等）
+        parts.push(
+            wem_core::agent::context_fragment::SimpleFragment::new(
+                "permissions",
+                format!("mode: {}", crate::tui::ui::theme::mode_label(self.permission_mode)),
+            )
+            .render(),
+        );
+        // 3. 环境（工作目录 + git）
+        let mut env = format!("working_dir: {}\n", self.working_dir.display());
+        if let Some(branch) = &self.git_branch {
+            env.push_str(&format!("git_branch: {branch}"));
+            if self.git_dirty > 0 {
+                env.push_str(&format!(" ({} uncommitted)", self.git_dirty));
+            }
+            env.push('\n');
+        }
+        parts.push(wem_core::agent::context_fragment::SimpleFragment::new("environment", env).render());
+
+        let text = format!("{}\n\n{}", parts.join("\n\n"), text);
         match self.runtime.start_chat_stream(&self.session_id, text, None).await {
             Ok(rx) => self.agent_rx = Some(rx),
             Err(e) => {
@@ -729,7 +755,13 @@ fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                 for block in &msg.content {
                     match block {
                         ContentBlock::Text { text } => {
-                            entries.push(ChatEntry::UserMessage { text: text.clone() });
+                            // 上下文压缩摘要（context.rs 注入）是系统内容，不是用户提问——
+                            // 归为 SystemInfo，避免 pin 误匹配、也避免按用户消息渲染
+                            if text.starts_with("[Summary of earlier conversation:") {
+                                entries.push(ChatEntry::SystemInfo { text: text.clone() });
+                            } else {
+                                entries.push(ChatEntry::UserMessage { text: text.clone() });
+                            }
                         }
                         ContentBlock::ToolResult { tool_use_id, content, is_error } => {
                             if let Some(&idx) = tool_index.get(tool_use_id) {

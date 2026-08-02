@@ -13,7 +13,7 @@ use serde::Deserialize;
 use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
 
 /// 相对路径解析到 working_dir，绝对路径原样返回
-fn resolve_path(path: &str, working_dir: &Path) -> PathBuf {
+pub fn resolve_path(path: &str, working_dir: &Path) -> PathBuf {
     let p = Path::new(path);
     if p.is_absolute() { p.to_path_buf() } else { working_dir.join(p) }
 }
@@ -78,6 +78,12 @@ impl Tool for FileRead {
         for (i, line) in lines[start..end].iter().enumerate() {
             out.push_str(&format!("{:>4}\t{}\n", start + i + 1, line));
         }
+        // 记录 mtime，供 file_edit 做修改检测
+        if let Ok(meta) = tokio::fs::metadata(&path).await {
+            if let Ok(mtime) = meta.modified() {
+                ctx.file_tracker.touch(&ctx.session_id, path.clone(), mtime);
+            }
+        }
         ToolResult::ok(out)
     }
 }
@@ -123,7 +129,15 @@ impl Tool for FileWrite {
             }
         }
         match tokio::fs::write(&path, &args.content).await {
-            Ok(()) => ToolResult::ok(format!("Written {} bytes to {}", args.content.len(), path.display())),
+            Ok(()) => {
+                // 记录 mtime（agent 刚写了完整内容，知道当前状态）
+                if let Ok(meta) = tokio::fs::metadata(&path).await {
+                    if let Ok(mtime) = meta.modified() {
+                        ctx.file_tracker.touch(&ctx.session_id, path.clone(), mtime);
+                    }
+                }
+                ToolResult::ok(format!("Written {} bytes to {}", args.content.len(), path.display()))
+            }
             Err(e) => ToolResult::error(format!("Failed to write {}: {}", path.display(), e)),
         }
     }
@@ -170,12 +184,37 @@ impl Tool for FileEdit {
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
         let path = resolve_path(&args.path, &ctx.working_dir);
+
+        // 修改检测：文件自上次读取后被外部改过 → 拒绝，要求重新读
+        match tokio::fs::metadata(&path).await {
+            Ok(meta) => match meta.modified() {
+                Ok(mtime) => {
+                    if let Err(msg) = ctx.file_tracker.verify(&ctx.session_id, &path, mtime) {
+                        return ToolResult::error(format!("{}: {}", path.display(), msg));
+                    }
+                }
+                Err(_) => {} // 平台不支持 mtime → 跳过检测
+            },
+            Err(_) => {} // 文件不存在 → 后续 read_to_string 会报错
+        }
+
         let content = match tokio::fs::read_to_string(&path).await {
             Ok(c) => c,
             Err(e) => return ToolResult::error(format!("Failed to read {}: {}", path.display(), e)),
         };
 
-        let count = content.matches(&args.old_text).count();
+        // 空 old_text 校验：空串会匹配每个字符边界，replace 会把 new_text 插满字符之间毁掉文件
+        if args.old_text.trim().is_empty() {
+            return ToolResult::error("old_text must not be empty.");
+        }
+
+        // CRLF 兼容：file_read 输出的行是 LF（剥离 \r），但文件内容可能是 CRLF（Windows）。
+        // 检测到 CRLF 时，把 old_text/new_text 的 \n 转成 \r\n 再匹配/替换，写回保持原格式。
+        let crlf = content.contains("\r\n");
+        let old = if crlf { args.old_text.replace('\n', "\r\n") } else { args.old_text.clone() };
+        let new = if crlf { args.new_text.replace('\n', "\r\n") } else { args.new_text.clone() };
+
+        let count = content.matches(&old).count();
         if count == 0 {
             return ToolResult::error(format!(
                 "old_text not found in {}. Make sure the text matches exactly.",
@@ -191,13 +230,19 @@ impl Tool for FileEdit {
         }
 
         let new_content = if args.replace_all {
-            content.replace(&args.old_text, &args.new_text)
+            content.replace(&old, &new)
         } else {
-            content.replacen(&args.old_text, &args.new_text, 1)
+            content.replacen(&old, &new, 1)
         };
 
         match tokio::fs::write(&path, &new_content).await {
             Ok(()) => {
+                // 编辑改变了文件 → 更新 tracker（新 mtime）
+                if let Ok(meta) = tokio::fs::metadata(&path).await {
+                    if let Ok(mtime) = meta.modified() {
+                        ctx.file_tracker.touch(&ctx.session_id, path.clone(), mtime);
+                    }
+                }
                 let diff = compute_diff(&args.old_text, &args.new_text);
                 ToolResult::ok(format!("Replaced {} occurrence(s) in {}:\n{}", count, path.display(), diff))
             }

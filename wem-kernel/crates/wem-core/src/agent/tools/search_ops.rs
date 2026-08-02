@@ -109,6 +109,9 @@ struct GrepArgs {
     /// 限定子目录，可选
     #[serde(default)]
     path: Option<String>,
+    /// 上下文行数：匹配行前后各带 N 行（默认 0 = 只显示匹配行）
+    #[serde(default)]
+    context: Option<usize>,
 }
 
 #[async_trait]
@@ -122,6 +125,7 @@ impl Tool for Grep {
          **Tips**:\n\
          - `pattern` is a regex (`fn main` literal, `\\bfoo\\b` word boundary).\n\
          - `glob` limits file types (e.g. `*.rs`).\n\
+         - `context` (N) shows N lines before/after each match — use when you need surrounding code.\n\
          - Respects .gitignore.\n\
          - Returns `file:line: match`. For file names, use `glob`."
     }
@@ -151,6 +155,7 @@ impl Tool for Grep {
                 .ok(),
             None => None,
         };
+        let ctx_lines = args.context.unwrap_or(0);
 
         let walker = ignore::WalkBuilder::new(&root)
             .hidden(false)
@@ -170,15 +175,29 @@ impl Tool for Grep {
             }
             // 读文件搜（同步，Grep 通常快；超大文件靠 MAX_RESULTS 截断）
             let Ok(content) = std::fs::read_to_string(entry.path()) else { continue };
-            for (i, line) in content.lines().enumerate() {
+            let lines: Vec<&str> = content.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
                 if re.is_match(line) {
                     let rel_s = rel.to_str().unwrap_or("?");
-                    let snippet = if line.len() > 200 {
-                        format!("{}...", &line[..line.floor_char_boundary(200)])
+                    if ctx_lines == 0 {
+                        // 无上下文：只显示匹配行
+                        let snippet = if line.len() > 200 {
+                            format!("{}...", &line[..line.floor_char_boundary(200)])
+                        } else {
+                            line.to_string()
+                        };
+                        hits.push(format!("{}:{}: {}", rel_s, i + 1, snippet));
                     } else {
-                        line.to_string()
-                    };
-                    hits.push(format!("{}:{}: {}", rel_s, i + 1, snippet));
+                        // 带上下文：匹配行标 `> `，上下文行标 `- `（agent 能区分哪个是命中）
+                        let start = i.saturating_sub(ctx_lines);
+                        let end = (i + ctx_lines + 1).min(lines.len());
+                        let mut block = String::new();
+                        for j in start..end {
+                            let marker = if j == i { ">" } else { "-" };
+                            block.push_str(&format!("{rel_s}:{}: {marker} {}\n", j + 1, lines[j]));
+                        }
+                        hits.push(block.trim_end().to_string());
+                    }
                     if hits.len() >= MAX_RESULTS {
                         break 'outer;
                     }

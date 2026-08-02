@@ -123,7 +123,14 @@ impl ProcChild {
     fn kill_tree(&mut self) -> std::io::Result<()> {
         match self {
             #[cfg(not(target_os = "windows"))]
-            ProcChild::Pty(c) => c.kill(),
+            ProcChild::Pty(c) => {
+                // Unix：sh 经 setsid() 成为进程组 leader（pid == 组 id），`kill -9 -pid`
+                // 杀整个进程组（含孙进程）——否则孙进程持有 PTY slave，读线程永不 EOF。
+                if let Some(pid) = c.process_id() {
+                    let _ = std::process::Command::new("kill").args(["-9", &format!("-{pid}")]).status();
+                }
+                c.kill()
+            }
             #[cfg(target_os = "windows")]
             ProcChild::Std(c) => {
                 let pid = c.id();
@@ -386,6 +393,11 @@ impl ExecProcess {
         if !chars.is_empty() {
             let bytes: Vec<u8> = chars.as_bytes().to_vec();
             let writer = Arc::clone(&self.writer);
+            // try_lock 先拿锁：若上次超时遗留的阻塞线程还占着锁，立即返回错误而非
+            // 继续 spawn_blocking（避免阻塞线程 + 锁持续累积，最终锁死 write_stdin）。
+            if !writer.try_lock().is_ok() {
+                return Err("write_stdin 被占用（上次写入超时未完成），稍后再试".to_string());
+            }
             // 同步写放进 blocking 线程 + 5s 超时：子进程不读 stdin 时 write_all 会阻塞在
             // 满管道上，直接 await 会卡死 tokio worker（且无法被 CancellationToken 中断）。
             // 逐层解包：timeout(Elapsed) → spawn_blocking(JoinError) → 闭包(Result<(),String>)
@@ -438,10 +450,12 @@ impl ExecManager {
 
     /// 起新进程并注册。超上限时拒绝（提示先终止旧进程）。
     pub async fn spawn(&self, command: &str, workdir: Option<&Path>) -> Result<u64, String> {
+        // 先清理已退出进程（防僵尸堆积到上限后，exec_command 永久锁死）
+        self.reap_exited();
         {
             let procs = self.processes.lock().unwrap();
             if procs.len() >= self.max {
-                return Err(format!("并发进程已达上限 {}（可用 exec_command 无 process_id 或先 terminate）", self.max));
+                return Err(format!("并发进程已达上限 {}（可先终止部分进程再重试）", self.max));
             }
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
