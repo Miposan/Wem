@@ -104,11 +104,11 @@ export const useTabStore = create<TabStore>()((set) => ({
         })
         .filter((g) => g.tabs.length > 0)
 
-      // 组数量变了 → 重置 flex
-      const groups = filtered.length !== state.groups.length
-        ? (normalizeFlex(filtered.length === 0 ? [newGroup([], null)] : filtered))
+      // 组数量变了 → 重置 flex；否则保留
+      const groupCountChanged = filtered.length !== state.groups.length
+      const groups = groupCountChanged
+        ? normalizeFlex(filtered.length === 0 ? [newGroup([], null)] : filtered)
         : filtered
-      if (groups.length === 0) groups.push(newGroup([], null))
       return { groups }
     }),
 
@@ -159,6 +159,9 @@ export const useTabStore = create<TabStore>()((set) => ({
       const target = newGroup([tab], tabId)
 
       let groups: TabGroup[]
+      const groupCountChanged = fromTabs.length === 0
+        ? false // 源组仅一个 tab → 新组替换原位，组数不变
+        : true  // 源组有剩余 tab → 新增一组
       if (fromTabs.length === 0) {
         groups = state.groups.map((g) => (g.id === from.id ? target : g))
       } else {
@@ -168,8 +171,11 @@ export const useTabStore = create<TabStore>()((set) => ({
         const newFromIdx = groups.findIndex((g) => g.id === from.id)
         groups.splice(side === 'left' ? newFromIdx : newFromIdx + 1, 0, target)
       }
-      // 新组分栏 → 重置 flex（等宽分配）
-      return { groups: normalizeFlex(groups), activeGroupId: target.id }
+      // 组数变化时重置 flex；组数不变（原地替换）时保留用户的 resize 状态
+      return {
+        groups: groupCountChanged ? normalizeFlex(groups) : groups,
+        activeGroupId: target.id,
+      }
     }),
 
   reorderTab: (groupId, tabId, toIndex) =>

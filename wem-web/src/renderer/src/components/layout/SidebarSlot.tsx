@@ -56,7 +56,7 @@ export function SidebarSlot({ side, ...contentProps }: SidebarSlotProps) {
       style={{ width: `${sidebar.size}px` }}
     >
       {/* 面板标题 */}
-      <div className="flex items-center px-3 h-8 shrink-0 text-xs font-medium text-muted-foreground/70 select-none uppercase tracking-wide">
+      <div className="flex items-center px-2 h-8 shrink-0 text-xs font-medium text-muted-foreground/70 select-none uppercase tracking-wide">
         {def.title}
       </div>
 

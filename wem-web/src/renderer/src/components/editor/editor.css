@@ -151,11 +151,11 @@
   --wem-editor-selected: color-mix(in oklab, var(--primary) 8%, transparent);
   --wem-editor-accent: var(--primary);
   --wem-editor-radius: 6px;
-  --wem-gutter-width: 48px;
+  --wem-gutter-width: 36px;
 
   position: relative;
   min-height: 280px;
-  padding-bottom: 40vh;
+  padding-bottom: 30vh;
   color: var(--wem-editor-text);
   font-size: 16px;
   line-height: 1.6;
@@ -168,7 +168,6 @@
   position: relative;
   margin: 2px 0;
   border-radius: var(--wem-editor-radius);
-  transition: margin 0.2s ease, opacity 0.15s ease;
 }
 
 /* 标题块更大的块间间距 */

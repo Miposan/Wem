@@ -37,7 +37,7 @@ export interface ToolCallInfo {
   status: 'running' | 'done'
 }
 
-// ─── Config API ───
+// ─── Config / Model API ───
 
 export interface AgentConfigInfo {
   provider: string
@@ -48,6 +48,15 @@ export interface AgentConfigInfo {
 
 export async function getAgentConfig(): Promise<AgentConfigInfo> {
   return wsClient.rpc<AgentConfigInfo>('agent.config.get')
+}
+
+export async function listModels(): Promise<string[]> {
+  const r = await wsClient.rpc<{ models: string[] }>('agent.model.list')
+  return r.models ?? []
+}
+
+export async function setSessionModel(sessionId: string, model: string): Promise<void> {
+  await wsClient.rpc('agent.sessions.setModel', { session_id: sessionId, model })
 }
 
 // ─── Session API ───
