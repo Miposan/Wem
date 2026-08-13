@@ -4,6 +4,9 @@
  * 所有「可打开的东西」都是标签页：document / file / agent / backlinks。
  * 标签页分属多个「组」（group），组水平排列 = 左右分栏。
  * 默认单栏；拖 tab 到编辑器边缘 = 新分栏；拖到别的组 = 移动；组空则移除。
+ *
+ * flex 规则：组增减时自动重置为等宽（flex=1），只有拖分割线时才产生非均匀值。
+ * 这样「分栏 → 移回」后不会残留旧宽度，和 VS Code 行为一致。
  */
 
 import { create } from 'zustand'
@@ -11,12 +14,10 @@ import { create } from 'zustand'
 export type TabType = 'document' | 'file' | 'agent' | 'backlinks'
 
 export interface TabInfo {
-  /** 唯一 id：document 用 doc_id，file 用路径，agent/backlinks 用固定 id */
   id: string
   title: string
   icon?: string
   type: TabType
-  /** type=file 时的本地路径 */
   filePath?: string
 }
 
@@ -24,7 +25,6 @@ export interface TabGroup {
   id: string
   tabs: TabInfo[]
   activeTabId: string | null
-  /** 宽度比例（默认 1，分割线拖拽调整） */
   flex: number
 }
 
@@ -35,11 +35,8 @@ interface TabStore {
   openTab: (tab: TabInfo) => void
   closeTab: (tabId: string) => void
   switchTab: (tabId: string) => void
-  /** 拖 tab 到另一组 */
   moveTabToGroup: (tabId: string, groupId: string) => void
-  /** 拖 tab 到编辑器左/右边缘 → 新建分栏 */
   splitTab: (tabId: string, side: 'left' | 'right') => void
-  /** 组内重排：把 tab 移到指定下标 */
   reorderTab: (groupId: string, tabId: string, toIndex: number) => void
   setGroupFlex: (groupId: string, flex: number) => void
   updateTab: (tabId: string, updates: Partial<TabInfo>) => void
@@ -60,11 +57,15 @@ const newGroup = (tabs: TabInfo[], activeTabId: string | null): TabGroup => ({
   flex: 1,
 })
 
-/** 默认：单栏（空） */
 const DEFAULT_GROUPS: TabGroup[] = [{ id: 'g1', tabs: [], activeTabId: null, flex: 1 }]
 
 function findGroup(groups: TabGroup[], tabId: string): TabGroup | undefined {
   return groups.find((g) => g.tabs.some((t) => t.id === tabId))
+}
+
+/** 组数量变化时重置所有 flex 为 1（等宽分配） */
+function normalizeFlex(groups: TabGroup[]): TabGroup[] {
+  return groups.map((g) => ({ ...g, flex: 1 }))
 }
 
 export const useTabStore = create<TabStore>()((set) => ({
@@ -93,7 +94,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 
   closeTab: (tabId) =>
     set((state) => {
-      const groups = state.groups
+      const filtered = state.groups
         .map((g) => {
           if (!g.tabs.some((t) => t.id === tabId)) return g
           const tabs = g.tabs.filter((t) => t.id !== tabId)
@@ -103,6 +104,10 @@ export const useTabStore = create<TabStore>()((set) => ({
         })
         .filter((g) => g.tabs.length > 0)
 
+      // 组数量变了 → 重置 flex
+      const groups = filtered.length !== state.groups.length
+        ? (normalizeFlex(filtered.length === 0 ? [newGroup([], null)] : filtered))
+        : filtered
       if (groups.length === 0) groups.push(newGroup([], null))
       return { groups }
     }),
@@ -123,7 +128,7 @@ export const useTabStore = create<TabStore>()((set) => ({
       if (!from || from.id === groupId) return {}
       const tab = from.tabs.find((t) => t.id === tabId)!
 
-      const groups = state.groups
+      const filtered = state.groups
         .map((g) => {
           if (g.id === from.id) {
             const tabs = g.tabs.filter((t) => t.id !== tabId)
@@ -136,6 +141,8 @@ export const useTabStore = create<TabStore>()((set) => ({
         })
         .filter((g) => g.tabs.length > 0)
 
+      // 组数量变了（from 被移除）→ 重置 flex
+      const groups = filtered.length !== state.groups.length ? normalizeFlex(filtered) : filtered
       return { groups, activeGroupId: groupId }
     }),
 
@@ -161,7 +168,8 @@ export const useTabStore = create<TabStore>()((set) => ({
         const newFromIdx = groups.findIndex((g) => g.id === from.id)
         groups.splice(side === 'left' ? newFromIdx : newFromIdx + 1, 0, target)
       }
-      return { groups, activeGroupId: target.id }
+      // 新组分栏 → 重置 flex（等宽分配）
+      return { groups: normalizeFlex(groups), activeGroupId: target.id }
     }),
 
   reorderTab: (groupId, tabId, toIndex) =>

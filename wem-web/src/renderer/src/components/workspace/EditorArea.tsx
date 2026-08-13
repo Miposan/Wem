@@ -1,15 +1,12 @@
 /**
  * EditorArea — 多组标签页编辑器区域（VS Code 式分栏）
  *
- * 用 pointer events 自建拖拽（不用 HTML5 drag-drop，更可靠可控）：
- *   - 拖 tab 到编辑器左/右边缘 → 新建分栏
- *   - 拖 tab 到别的组 → 移动
- *   - 组间分割线可拖拽调整宽度（flex 比例）
- *
- * 组空则自动移除（tabStore 保证至少保留一个空组）。
+ * 拖拽用 pointer events。性能关键：
+ *   - 拖拽开始缓存 rect + 组元素，过程只做 DOM 操作，不 setState、不重排
+ *   - 拖拽结束才 setState（split/move），避免重渲染 EditorPage/AgentPanel 掉帧
  */
 
-import { Fragment, useCallback, useRef, useState } from 'react'
+import { Fragment, useCallback, useRef } from 'react'
 import { useTabStore, type TabGroup, type TabInfo } from '@/stores/tabStore'
 import { TabBar } from '@/components/layout/TabBar'
 import EditorPage from '@/pages/EditorPage'
@@ -17,12 +14,9 @@ import { FileViewer } from '@/components/file-viewer/FileViewer'
 import { AgentPanel } from '@/components/AgentPanel'
 import { useResize } from '@/hooks/useResize'
 
-/** 拖拽判定阈值（px）：移动超过才算拖拽，否则视为点击 */
 const DRAG_THRESHOLD = 4
-/** 边缘触发分栏的宽度比例 */
-const EDGE_RATIO = 0.18
-
-// ─── tab → 内容 ───
+const EDGE_RATIO = 0.08
+const CLICK_SUPPRESS_MS = 300
 
 function TabContent({ tab }: { tab: TabInfo }) {
   switch (tab.type) {
@@ -42,16 +36,36 @@ function TabContent({ tab }: { tab: TabInfo }) {
   }
 }
 
-// ─── 分割线（拖拽调整相邻组 flex） ───
-
-function GroupSplitHandle({ leftGroup, onFlexChange }: { leftGroup: TabGroup; onFlexChange: (flex: number) => void }) {
+function GroupSplitHandle({
+  leftGroupId,
+  containerRef,
+  onFlexChange,
+}: {
+  leftGroupId: string
+  containerRef: React.RefObject<HTMLDivElement | null>
+  onFlexChange: (flex: number) => void
+}) {
   const handleMouseDown = useResize({
     direction: 'horizontal',
     getInitial: (e) => e.clientX,
-    getSize: () => leftGroup.flex,
-    compute: (flex, dx) => Math.max(0.2, flex + dx * 0.008),
-    onMove: onFlexChange,
-    onEnd: onFlexChange,
+    // 返回左组的实际像素宽度（拖拽开始时读一次）
+    getSize: () => {
+      const el = containerRef.current?.querySelector<HTMLElement>(`[data-group-id="${leftGroupId}"]`)
+      return el?.getBoundingClientRect().width ?? 200
+    },
+    // 像素 1:1 映射：鼠标移多少，宽度变多少
+    compute: (pxWidth, dx) => Math.max(100, pxWidth + dx),
+    // 像素宽度 → flex（右组固定 flex=1，反推左组 flex 使其恰好占 pxWidth）
+    onMove: (pxWidth) => {
+      const cw = containerRef.current?.offsetWidth ?? 1
+      const ratio = Math.min(0.9, Math.max(0.1, pxWidth / cw))
+      onFlexChange(ratio / (1 - ratio))
+    },
+    onEnd: (pxWidth) => {
+      const cw = containerRef.current?.offsetWidth ?? 1
+      const ratio = Math.min(0.9, Math.max(0.1, pxWidth / cw))
+      onFlexChange(ratio / (1 - ratio))
+    },
   })
   return (
     <div
@@ -63,32 +77,24 @@ function GroupSplitHandle({ leftGroup, onFlexChange }: { leftGroup: TabGroup; on
   )
 }
 
-// ─── 拖拽目标类型 ───
-
 type DropTarget = { type: 'split'; side: 'left' | 'right' } | { type: 'move'; groupId: string }
-
-// ─── 单组 ───
 
 function EditorGroup({
   group,
-  dropTarget,
   onTabPointerDown,
   onTabClick,
 }: {
   group: TabGroup
-  dropTarget: DropTarget | null
   onTabPointerDown: (e: React.PointerEvent, tabId: string, groupId: string) => void
   onTabClick: (tabId: string) => void
 }) {
   const closeTab = useTabStore((s) => s.closeTab)
-  const highlighted = dropTarget?.type === 'move' && dropTarget.groupId === group.id
 
   return (
     <div
-      className={`flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden transition-shadow ${
-        highlighted ? 'ring-2 ring-inset ring-primary/40' : ''
-      }`}
-      style={{ flexGrow: group.flex, flexBasis: 0 }}
+      data-group-id={group.id}
+      className="min-w-0 min-h-0 flex flex-col overflow-hidden"
+      style={{ flex: `${group.flex} 1 0%` }}
     >
       <TabBar
         group={group}
@@ -116,8 +122,6 @@ function EditorGroup({
   )
 }
 
-// ─── 主组件 ───
-
 export function EditorArea() {
   const groups = useTabStore((s) => s.groups)
   const switchTab = useTabStore((s) => s.switchTab)
@@ -126,46 +130,56 @@ export function EditorArea() {
   const setGroupFlex = useTabStore((s) => s.setGroupFlex)
 
   const areaRef = useRef<HTMLDivElement>(null)
+  const indicatorRef = useRef<HTMLDivElement>(null)
+  const ghostRef = useRef<HTMLDivElement>(null)
+
   const dragRef = useRef<{
     tabId: string
     sourceGroupId: string
     startX: number
     startY: number
     active: boolean
+    rect: DOMRect | null
+    groupEls: HTMLElement[]
+    groupIds: string[]
+    groupFlex: number[]
   } | null>(null)
-  const suppressClickRef = useRef(false)
-  const [drag, setDrag] = useState<{ x: number; y: number; target: DropTarget | null } | null>(null)
+  const lastDragEndRef = useRef(0)
 
-  // 根据鼠标位置计算 drop 目标
-  const computeTarget = useCallback(
-    (x: number): DropTarget | null => {
-      const rect = areaRef.current?.getBoundingClientRect()
-      if (!rect) return null
-      const relX = (x - rect.left) / rect.width
-      if (relX < EDGE_RATIO) return { type: 'split', side: 'left' }
-      if (relX > 1 - EDGE_RATIO) return { type: 'split', side: 'right' }
-      // 中间 → 按 flex 比例定位落点组
-      const total = groups.reduce((s, g) => s + g.flex, 0) || 1
-      let acc = 0
-      for (const g of groups) {
-        acc += g.flex / total
-        if (relX <= acc) return { type: 'move', groupId: g.id }
-      }
-      return groups.length ? { type: 'move', groupId: groups[groups.length - 1].id } : null
-    },
-    [groups],
-  )
+  /** 根据 x + 拖拽开始缓存的 rect/flex 计算 drop 目标（不触发重排） */
+  const computeTarget = (x: number, d: NonNullable<typeof dragRef.current>): DropTarget | null => {
+    if (!d.rect) return null
+    const relX = (x - d.rect.left) / d.rect.width
+    if (relX < EDGE_RATIO) return { type: 'split', side: 'left' }
+    if (relX > 1 - EDGE_RATIO) return { type: 'split', side: 'right' }
+    const total = d.groupFlex.reduce((s, f) => s + f, 0) || 1
+    let acc = 0
+    for (let i = 0; i < d.groupIds.length; i++) {
+      acc += d.groupFlex[i] / total
+      if (relX <= acc) return { type: 'move', groupId: d.groupIds[i] }
+    }
+    return d.groupIds.length ? { type: 'move', groupId: d.groupIds[d.groupIds.length - 1] } : null
+  }
 
   const handleTabPointerDown = useCallback(
     (e: React.PointerEvent, tabId: string, groupId: string) => {
       if (e.button !== 0) return
       e.preventDefault()
+      const area = areaRef.current
+      const rect = area?.getBoundingClientRect() ?? null
+      const groupEls = area ? Array.from(area.querySelectorAll<HTMLElement>('[data-group-id]')) : []
+      const groupIds = groupEls.map((el) => el.dataset.groupId ?? '')
+
       dragRef.current = {
         tabId,
         sourceGroupId: groupId,
         startX: e.clientX,
         startY: e.clientY,
         active: false,
+        rect,
+        groupEls,
+        groupIds,
+        groupFlex: groups.map((g) => g.flex),
       }
 
       const onMove = (ev: PointerEvent) => {
@@ -174,42 +188,71 @@ export function EditorArea() {
         if (!d.active) {
           if (Math.hypot(ev.clientX - d.startX, ev.clientY - d.startY) < DRAG_THRESHOLD) return
           d.active = true
+          if (ghostRef.current) ghostRef.current.style.display = 'block'
         }
-        setDrag({ x: ev.clientX, y: ev.clientY, target: computeTarget(ev.clientX) })
+        const target = computeTarget(ev.clientX, d)
+
+        // 组高亮
+        for (const el of d.groupEls) el.classList.remove('ring-2', 'ring-inset', 'ring-primary/40')
+        if (target?.type === 'move') {
+          const hit = d.groupEls.find((el) => el.dataset.groupId === target.groupId)
+          hit?.classList.add('ring-2', 'ring-inset', 'ring-primary/40')
+        }
+
+        // 边缘分栏 indicator
+        if (indicatorRef.current) {
+          if (target?.type === 'split') {
+            const side = target.side
+            const ind = indicatorRef.current
+            ind.style.display = 'block'
+            ind.style.left = side === 'left' ? '0' : '75%'
+            ind.style.width = '25%'
+            ind.style.borderLeft = side === 'left' ? '' : '2px solid hsl(var(--primary))'
+            ind.style.borderRight = side === 'left' ? '2px solid hsl(var(--primary))' : ''
+          } else {
+            indicatorRef.current.style.display = 'none'
+          }
+        }
+
+        // 幽灵
+        if (ghostRef.current) {
+          ghostRef.current.style.left = `${ev.clientX + 12}px`
+          ghostRef.current.style.top = `${ev.clientY + 12}px`
+        }
       }
+
       const onUp = (ev: PointerEvent) => {
         document.removeEventListener('pointermove', onMove)
         document.removeEventListener('pointerup', onUp)
         const d = dragRef.current
         dragRef.current = null
         if (!d || !d.active) {
-          setDrag(null)
+          for (const el of d?.groupEls ?? []) el.classList.remove('ring-2', 'ring-inset', 'ring-primary/40')
+          if (indicatorRef.current) indicatorRef.current.style.display = 'none'
+          if (ghostRef.current) ghostRef.current.style.display = 'none'
           return
         }
-        const target = computeTarget(ev.clientX)
+        lastDragEndRef.current = Date.now()
+        const target = computeTarget(ev.clientX, d)
         if (target) {
-          if (target.type === 'split') {
-            splitTab(d.tabId, target.side)
-          } else if (target.type === 'move' && target.groupId !== d.sourceGroupId) {
+          if (target.type === 'split') splitTab(d.tabId, target.side)
+          else if (target.type === 'move' && target.groupId !== d.sourceGroupId)
             moveTabToGroup(d.tabId, target.groupId)
-          }
         }
-        suppressClickRef.current = true
-        setDrag(null)
+        for (const el of d.groupEls) el.classList.remove('ring-2', 'ring-inset', 'ring-primary/40')
+        if (indicatorRef.current) indicatorRef.current.style.display = 'none'
+        if (ghostRef.current) ghostRef.current.style.display = 'none'
       }
 
       document.addEventListener('pointermove', onMove)
       document.addEventListener('pointerup', onUp)
     },
-    [computeTarget, splitTab, moveTabToGroup],
+    [groups, splitTab, moveTabToGroup],
   )
 
   const handleTabClick = useCallback(
     (tabId: string) => {
-      if (suppressClickRef.current) {
-        suppressClickRef.current = false
-        return
-      }
+      if (Date.now() - lastDragEndRef.current < CLICK_SUPPRESS_MS) return
       switchTab(tabId)
     },
     [switchTab],
@@ -221,37 +264,27 @@ export function EditorArea() {
         <Fragment key={g.id}>
           {i > 0 && (
             <GroupSplitHandle
-              leftGroup={groups[i - 1]}
+              leftGroupId={groups[i - 1].id}
+              containerRef={areaRef}
               onFlexChange={(f) => setGroupFlex(groups[i - 1].id, f)}
             />
           )}
-          <EditorGroup
-            group={g}
-            dropTarget={drag?.target ?? null}
-            onTabPointerDown={handleTabPointerDown}
-            onTabClick={handleTabClick}
-          />
+          <EditorGroup group={g} onTabPointerDown={handleTabPointerDown} onTabClick={handleTabClick} />
         </Fragment>
       ))}
 
-      {/* 边缘分栏高亮 */}
-      {drag && drag.target && drag.target.type === 'split' && (
-        <div
-          className={`absolute top-0 bottom-0 w-1/4 z-20 pointer-events-none bg-primary/15 ${
-            drag.target.side === 'left' ? 'left-0 border-r-2 border-primary' : 'right-0 border-l-2 border-primary'
-          }`}
-        />
-      )}
-
-      {/* 拖拽幽灵 */}
-      {drag && (
-        <div
-          className="fixed pointer-events-none z-50 px-2 py-1 rounded-md bg-accent text-foreground text-xs shadow-lg border border-border"
-          style={{ left: drag.x + 12, top: drag.y + 12 }}
-        >
-          <span>移动</span>
-        </div>
-      )}
+      <div
+        ref={indicatorRef}
+        className="absolute top-0 bottom-0 z-20 pointer-events-none bg-primary/15"
+        style={{ display: 'none' }}
+      />
+      <div
+        ref={ghostRef}
+        className="fixed pointer-events-none z-50 px-2 py-1 rounded-md bg-accent text-foreground text-xs shadow-lg border border-border"
+        style={{ display: 'none' }}
+      >
+        移动
+      </div>
     </div>
   )
 }
