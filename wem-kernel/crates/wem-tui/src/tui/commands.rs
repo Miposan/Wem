@@ -1,33 +1,18 @@
-//! Slash 命令分派 + 补全（从 app.rs 拆出，降低 app.rs 复杂度）
+//! Slash 命令分派（从 app.rs 拆出）
 //!
-//! 所有方法都是 `impl App` 的扩展——Rust 允许 impl 块分布在不同文件，
-//! 调用方无需改动（仍然是 `app.handle_slash_command()`）。
+//! 所有方法都是 `impl App` 的扩展。通过子 struct 访问字段。
 
 use crate::tui::app::{App, AppPhase, ChatEntry, SlashCommand, COMMANDS};
 
 impl App {
     pub fn cmd_candidates(&self) -> Vec<&'static SlashCommand> {
-        if self.phase != AppPhase::Idle || !self.input.starts_with('/') {
+        if self.phase != AppPhase::Idle || !self.input.text.starts_with('/') {
             return Vec::new();
         }
-        // 出现空格 = 命令已补全、进入参数态（如 "/color red"），不再提示候选
-        if self.input.contains(' ') {
+        if self.input.text.contains(' ') {
             return Vec::new();
         }
-        COMMANDS.iter().filter(|c| c.name.starts_with(&self.input)).collect()
-    }
-
-    /// 移动命令候选选中项（↑/↓ 在 input 以 / 开头时触发）
-    pub fn move_cmd_selection(&mut self, up: bool) {
-        let n = self.cmd_candidates().len();
-        if n == 0 {
-            return;
-        }
-        self.cmd_selected = if up {
-            self.cmd_selected.saturating_sub(1)
-        } else {
-            (self.cmd_selected + 1).min(n - 1)
-        };
+        COMMANDS.iter().filter(|c| c.name.starts_with(&self.input.text)).collect()
     }
 
     /// Tab 补全：单候选直接补全；多候选补全到当前选中项
@@ -36,30 +21,42 @@ impl App {
         match cands.len() {
             0 => {}
             1 => {
-                self.input = format!("{} ", cands[0]);
-                self.cursor = self.char_count();
+                self.input.text = format!("{} ", cands[0]);
+                self.input.cursor = self.input.char_count();
             }
             _ => {
-                let chosen = cands[self.cmd_selected.min(cands.len() - 1)];
-                if self.input.trim() != chosen {
-                    self.input = format!("{} ", chosen);
-                    self.cursor = self.char_count();
+                let chosen = cands[self.input.cmd_selected.min(cands.len() - 1)];
+                if self.input.text.trim() != chosen {
+                    self.input.text = format!("{} ", chosen);
+                    self.input.cursor = self.input.char_count();
                 }
             }
         }
+    }
+
+    pub(crate) fn move_cmd_selection(&mut self, up: bool) {
+        let n = self.cmd_candidates().len();
+        if n == 0 {
+            return;
+        }
+        self.input.cmd_selected = if up {
+            self.input.cmd_selected.saturating_sub(1)
+        } else {
+            (self.input.cmd_selected + 1).min(n - 1)
+        };
     }
 
     pub(crate) fn handle_slash_command(&mut self, cmd: &str) {
         match cmd {
             "/quit" | "/exit" => self.running = false,
             "/help" => {
-                self.entries.push(ChatEntry::SystemInfo { text: "Commands".into() });
+                self.chat.entries.push(ChatEntry::SystemInfo { text: "Commands".into() });
                 for c in COMMANDS {
-                    self.entries.push(ChatEntry::SystemInfo {
+                    self.chat.entries.push(ChatEntry::SystemInfo {
                         text: format!("  {:<12} {}", c.name, c.desc),
                     });
                 }
-                self.entries.push(ChatEntry::SystemInfo { text: "Keys".into() });
+                self.chat.entries.push(ChatEntry::SystemInfo { text: "Keys".into() });
                 let keys: &[(&str, &str)] = &[
                     ("Enter", "Send message"),
                     ("Shift+Enter", "New line"),
@@ -69,45 +66,42 @@ impl App {
                     ("↑/↓", "History / pick command"),
                 ];
                 for (k, d) in keys {
-                    self.entries.push(ChatEntry::SystemInfo {
+                    self.chat.entries.push(ChatEntry::SystemInfo {
                         text: format!("  {:<12} {}", k, d),
                     });
                 }
             }
             "/clear" => {
-                self.entries.clear();
-                self.entries.push(ChatEntry::SystemInfo { text: "Conversation cleared.".into() });
+                self.chat.clear();
+                self.chat.entries.push(ChatEntry::SystemInfo { text: "Conversation cleared.".into() });
             }
             "/resume" => {
-                self.pending_resume_picker = true;
+                self.picker.pending_resume_picker = true;
             }
             "/new" => {
-                self.pending_new_session = true;
+                self.picker.pending_new_session = true;
             }
-            // 无参：列出当前模型 + 全部可用模型（读缓存，App 启动时预加载）
             "/model" => {
-                let models = self.models.clone();
-                self.entries.push(ChatEntry::SystemInfo {
-                    text: format!("Model: {}\n可用（/model <名称> 切换）: {}", self.model, models.join(", ")),
+                let models = self.agent.models.clone();
+                self.chat.entries.push(ChatEntry::SystemInfo {
+                    text: format!("Model: {}\n可用（/model <名称> 切换）: {}", self.env.model, models.join(", ")),
                 });
             }
-            // 带参：切换模型（pending，tick 异步执行）
             cmd if cmd.starts_with("/model ") => {
                 let name = cmd[7..].trim().to_string();
                 if name.is_empty() {
-                    let models = self.models.clone();
-                    self.entries.push(ChatEntry::SystemInfo {
-                        text: format!("Model: {}\n可用: {}", self.model, models.join(", ")),
+                    let models = self.agent.models.clone();
+                    self.chat.entries.push(ChatEntry::SystemInfo {
+                        text: format!("Model: {}\n可用: {}", self.env.model, models.join(", ")),
                     });
-                } else if self.models.iter().any(|m| m == &name) {
-                    self.pending_model = Some(name);
+                } else if self.agent.models.iter().any(|m| m == &name) {
+                    self.agent.pending_model = Some(name);
                 } else {
-                    self.entries.push(ChatEntry::Error {
+                    self.chat.entries.push(ChatEntry::Error {
                         text: format!("模型 '{name}' 未注册（/model 查看可用）"),
                     });
                 }
             }
-            // 配色方案：无参列出全部（标星当前），带参切换
             "/theme" => {
                 let names = crate::tui::ui::theme::Theme::names();
                 let current = crate::tui::ui::theme::current_name();
@@ -115,7 +109,7 @@ impl App {
                     .iter()
                     .map(|n| if *n == current { format!("★ {n}") } else { format!("  {n}") })
                     .collect();
-                self.entries.push(ChatEntry::SystemInfo {
+                self.chat.entries.push(ChatEntry::SystemInfo {
                     text: format!("Theme: {current}\n切换（/theme <名称>）:\n{}", list.join("\n")),
                 });
             }
@@ -123,24 +117,23 @@ impl App {
                 let name = cmd[7..].trim().to_string();
                 crate::tui::ui::theme::set(crate::tui::ui::theme::Theme::from_name(&name));
                 let applied = crate::tui::ui::theme::current_name();
-                self.entries.push(ChatEntry::SystemInfo {
+                self.chat.entries.push(ChatEntry::SystemInfo {
                     text: format!("配色已切换 → {applied}"),
                 });
             }
             "/cost" => {
-                self.entries.push(ChatEntry::SystemInfo {
-                    text: format!("Tokens — input: {}, output: {}", self.total_input_tokens, self.total_output_tokens),
+                self.chat.entries.push(ChatEntry::SystemInfo {
+                    text: format!("Tokens — input: {}, output: {}", self.env.total_input_tokens, self.env.total_output_tokens),
                 });
             }
             "/history" => {
-                self.entries.push(ChatEntry::SystemInfo { text: format!("{} entries", self.entries.len()) });
+                self.chat.entries.push(ChatEntry::SystemInfo { text: format!("{} entries", self.chat.entries.len()) });
             }
-            // 全局运行统计（可观测性：轮数/token/工具调用/完成出错取消）
             "/stats" => {
-                self.pending_stats = true;
+                self.picker.pending_stats = true;
             }
             _ => {
-                self.entries.push(ChatEntry::Error { text: format!("Unknown command: {}", cmd) });
+                self.chat.entries.push(ChatEntry::Error { text: format!("Unknown command: {}", cmd) });
             }
         }
     }

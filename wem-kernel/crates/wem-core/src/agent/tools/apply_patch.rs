@@ -17,8 +17,6 @@
 //! *** End Patch
 //! ```
 
-use std::path::Path;
-
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;

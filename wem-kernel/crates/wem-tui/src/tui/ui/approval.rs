@@ -26,7 +26,7 @@ use super::theme;
 
 /// 审批覆盖层入口（由 mod.rs 在 WaitingPermission 阶段调用）
 pub fn render_approval_modal(f: &mut Frame, app: &crate::tui::app::App, area: Rect) {
-    let Some(ctx) = app.pending_permission_ctx.as_ref() else {
+    let Some(ctx) = app.agent.pending_permission_ctx.as_ref() else {
         return;
     };
 

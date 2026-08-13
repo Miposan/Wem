@@ -13,9 +13,8 @@
 //!   5. safety_section()       — 安全约束
 //! ```
 //!
-//! 注：workspace 知识注入、选中 block 内容查询已随「agent 与笔记系统分离」移除。
-//! agent 不再直接读知识库；用户上下文由前端通过 `UserContext` 显式传入；
-//! 后续如需 agent 感知知识库，以独立注入层（走 daemon API）接回，而非在 agent 内耦合。
+//! agent 通过 doc_* 工具（knowledge_ops.rs）读写知识库文档块。
+//! 用户上下文由前端通过 `UserContext` 显式传入。
 
 use crate::agent::tools::ToolRegistry;
 

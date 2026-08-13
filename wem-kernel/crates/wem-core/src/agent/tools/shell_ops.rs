@@ -94,7 +94,7 @@ impl Tool for ShellExec {
         // spawn + wait_with_output（而非 Command::output()）：超时后按 pid 杀子进程，
         // 避免"只放弃等待、子进程成孤儿继续跑"的资源泄漏/脏状态问题。
         let output = match cmd.spawn() {
-            Ok(mut child) => {
+            Ok(child) => {
                 // wait_with_output 消耗 child，超时后无法直接 kill——先取 pid
                 let pid = child.id();
                 match tokio::time::timeout(timeout, child.wait_with_output()).await {

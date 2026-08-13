@@ -187,28 +187,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-stream"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b5a71a6f37880a80d1d7f19efd781e4b5de42c88f0722cc13bcb6cc2cfe8476"
-dependencies = [
- "async-stream-impl",
- "futures-core",
- "pin-project-lite",
-]
-
-[[package]]
-name = "async-stream-impl"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7c24de15d275a1ecfd47a380fb4d5ec9bfe0933f309ed5e705b775596a3574d"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
-
-[[package]]
 name = "async-trait"
 version = "0.1.89"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4921,7 +4899,6 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 name = "wem-core"
 version = "0.1.0"
 dependencies = [
- "async-stream",
  "async-trait",
  "axum",
  "chrono",
@@ -4929,11 +4906,9 @@ dependencies = [
  "eventsource-stream",
  "futures",
  "globset",
- "hex",
  "ignore",
  "loro",
  "portable-pty",
- "rand 0.8.5",
  "regex",
  "reqwest",
  "rmcp",
@@ -4941,11 +4916,9 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
- "sha2",
  "similar",
  "thiserror 2.0.18",
  "tokio",
- "tokio-stream",
  "tokio-util",
  "tracing",
  "uuid",
@@ -4955,7 +4928,6 @@ dependencies = [
 name = "wem-daemon"
 version = "0.1.0"
 dependencies = [
- "async-stream",
  "axum",
  "dashmap",
  "futures",
@@ -4963,7 +4935,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tokio-stream",
  "tokio-tungstenite 0.26.2",
  "tower-http",
  "tracing",

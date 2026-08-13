@@ -6,8 +6,6 @@
 //!
 //! 方法集 = App 需要的能力（agent + knowledge），与后端 ws.rs 的 method 一一对应。
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
@@ -18,6 +16,7 @@ use wem_core::agent::stats::StatsSnapshot;
 use wem_core::knowledge::model::{Block, Document};
 
 /// 创建会话的可选参数（对应后端 CreateSessionReq）
+#[derive(Default)]
 pub struct CreateSessionOpts {
     pub model: Option<String>,
     pub temperature: Option<f32>,
@@ -72,6 +71,3 @@ pub trait DaemonApi: Send + Sync {
 
     async fn replace_doc_blocks(&self, doc_id: &str, blocks: &[Block]) -> Result<(), String>;
 }
-
-/// 便捷别名：共享的 trait 对象。
-pub type Daemon = Arc<dyn DaemonApi>;

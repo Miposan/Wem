@@ -68,6 +68,7 @@ impl Theme {
     }
 
     /// Tokyo Night — 深色蓝紫调，终端 coding 经典
+    #[allow(dead_code)] // 通过 from_name("tokyo-night") 字符串查找调用
     pub fn tokyo_night() -> Self {
         Self {
             name: "tokyo-night",

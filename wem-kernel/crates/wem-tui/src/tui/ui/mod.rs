@@ -33,7 +33,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     let area = f.area();
 
     // 输入区高度随输入行数自适应（min 2 = 1行文本+提示符，max 终端的 1/4）
-    let input_lines = app.input.split('\n').count().max(1) as u16;
+    let input_lines = app.input.text.split('\n').count().max(1) as u16;
     let input_h = (input_lines + 1).min(area.height / 4).max(2);
 
     // 审批状态下输入区仅需 2 行（消息+快捷键）
@@ -85,7 +85,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     footer::render_footer(f, footer_area, app);
 
     // `/` 命令补全浮层（贴在输入框上方，仅 Idle 且 input 以 / 开头时显示）
-    if app.phase == AppPhase::Idle && app.input.starts_with('/') {
+    if app.phase == AppPhase::Idle && app.input.text.starts_with('/') {
         picker::render_commands(f, app, input_area);
     }
 
@@ -101,11 +101,11 @@ pub fn render(f: &mut Frame, app: &mut App) {
 
     // 选区高亮（审批 modal 显示时跳过，避免高亮覆盖卡片）
     if app.phase != AppPhase::WaitingPermission {
-        selection::apply_highlight(f.buffer_mut(), &app.selection, app.scroll_offset, app.chat_area);
+        selection::apply_highlight(f.buffer_mut(), &app.scroll.selection, app.scroll.offset, app.scroll.chat_area);
     }
     // 待复制：从视觉行数据源提取选区文本（跨窗口选中也能完整复制）
-    if app.pending_copy {
-        app.copied_text = Some(selection::extract_text(&app.chat_visual, &app.selection));
-        app.pending_copy = false;
+    if app.scroll.pending_copy {
+        app.scroll.copied_text = Some(selection::extract_text(&app.scroll.chat_visual, &app.scroll.selection));
+        app.scroll.pending_copy = false;
     }
 }

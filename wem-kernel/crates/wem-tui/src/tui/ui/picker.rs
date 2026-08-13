@@ -33,7 +33,7 @@ pub fn render(f: &mut Frame, app: &App) {
 
     let mut lines: Vec<Line> = Vec::new();
 
-    if app.resume_items.is_empty() {
+    if app.picker.resume_items.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
             "  没有历史会话",
@@ -42,8 +42,8 @@ pub fn render(f: &mut Frame, app: &App) {
     } else {
         // 标题列宽 = 浮层内宽 - 尾部统计列（约 34）
         let title_w = (inner.width as usize).saturating_sub(34).max(16);
-        for (i, item) in app.resume_items.iter().enumerate() {
-            let selected = i == app.resume_selected;
+        for (i, item) in app.picker.resume_items.iter().enumerate() {
+            let selected = i == app.picker.resume_selected;
             let marker = if selected { "▶ " } else { "  " };
             let title = truncate_display(&item.title, title_w);
             let count = format!("{}条", item.message_count);
@@ -99,7 +99,7 @@ pub fn render_commands(f: &mut Frame, app: &App, input_area: Rect) {
     };
     f.render_widget(Clear, pop);
 
-    let sel = app.cmd_selected.min(cands.len() - 1);
+    let sel = app.input.cmd_selected.min(cands.len() - 1);
     let mut lines: Vec<Line> = Vec::new();
     for (i, c) in cands.iter().enumerate() {
         let selected = i == sel;

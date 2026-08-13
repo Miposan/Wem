@@ -32,7 +32,7 @@ pub fn render_footer(f: &mut Frame, area: Rect, app: &App) {
     left.push(Span::styled(status, Style::default().fg(status_color)));
 
     // tokens（累计 > 0 时显示）
-    let total = app.total_input_tokens + app.total_output_tokens;
+    let total = app.env.total_input_tokens + app.env.total_output_tokens;
     if total > 0 {
         left.push(Span::styled("  ", Style::default()));
         left.push(Span::styled(
@@ -96,7 +96,7 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
 
     match app.phase {
         AppPhase::Idle => {
-            if app.input.is_empty() {
+            if app.input.text.is_empty() {
                 push!("?help", "");
                 push!("/cmd", "");
                 push!("⇧⇥", "mode");

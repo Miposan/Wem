@@ -22,8 +22,8 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     let w = area.width as usize;
 
     // 左侧：品牌名 wem + 权限模式 chip
-    let mode_color = theme::mode_color(app.permission_mode);
-    let mode_label = theme::mode_label(app.permission_mode);
+    let mode_color = theme::mode_color(app.agent.permission_mode);
+    let mode_label = theme::mode_label(app.agent.permission_mode);
     let mut spans: Vec<Span> = vec![
         Span::styled(" wem", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
         Span::raw(" "),
@@ -39,11 +39,11 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     let mut right: Vec<Span> = Vec::new();
 
     // model
-    right.push(Span::styled(app.model.clone(), Style::default().fg(theme::accent())));
+    right.push(Span::styled(app.env.model.clone(), Style::default().fg(theme::accent())));
 
     // context%（≥80% 黄预警，≥95% 红）
-    if app.context_max > 0 {
-        let pct = app.context_used * 100 / app.context_max;
+    if app.env.context_max > 0 {
+        let pct = app.env.context_used * 100 / app.env.context_max;
         let color = if pct >= 95 { theme::error() }
             else if pct >= 80 { theme::warning() }
             else { theme::text() };
@@ -52,11 +52,11 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     }
 
     // git 分支 + 改动数
-    if let Some(ref branch) = app.git_branch {
+    if let Some(ref branch) = app.env.git_branch {
         right.push(sep.clone());
         right.push(Span::styled(branch.clone(), Style::default().fg(theme::text())));
-        if app.git_dirty > 0 {
-            right.push(Span::styled(format!(" ✱{}", app.git_dirty), Style::default().fg(theme::warning())));
+        if app.env.git_dirty > 0 {
+            right.push(Span::styled(format!(" ✱{}", app.env.git_dirty), Style::default().fg(theme::warning())));
         }
     }
 

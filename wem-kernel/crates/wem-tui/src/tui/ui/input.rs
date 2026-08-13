@@ -38,9 +38,9 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
 
     // 提示符：权限模式 → 符号 + 色（统一来源 theme::mode_color）
     let (prompt, prompt_width): (Span, u16) = if app.phase == AppPhase::Idle {
-        let color = theme::mode_color(app.permission_mode);
+        let color = theme::mode_color(app.agent.permission_mode);
         let bold = Style::default().fg(color).add_modifier(Modifier::BOLD);
-        match app.permission_mode {
+        match app.agent.permission_mode {
             PermissionMode::Bypass => (Span::styled(" »bypass ", bold), 9),
         }
     } else {
@@ -48,10 +48,10 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
     };
 
     // 空输入时显示灰色 placeholder（引导）
-    let is_empty = app.input.is_empty();
+    let is_empty = app.input.text.is_empty();
 
     // 多行输入：按换行拆分渲染
-    let input_lines: Vec<&str> = app.input.split('\n').collect();
+    let input_lines: Vec<&str> = app.input.text.split('\n').collect();
     let mut all_lines = Vec::new();
     for (i, line) in input_lines.iter().enumerate() {
         if i == 0 {
@@ -83,7 +83,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
 
     // 顶部分隔线颜色随权限模式（视觉强化当前模式）
     let divider_color = if app.phase == AppPhase::Idle {
-        theme::mode_color(app.permission_mode)
+        theme::mode_color(app.agent.permission_mode)
     } else {
         theme::subtle()
     };
@@ -96,7 +96,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
 
     // 光标位置：按显示宽度定位（中文/emoji 是宽字符）
     if app.phase == AppPhase::Idle {
-        let before: String = app.input.chars().take(app.cursor).collect();
+        let before: String = app.input.text.chars().take(app.input.cursor).collect();
         let row = before.matches('\n').count() as u16;
         let last_line = before.rsplit('\n').next().unwrap_or("");
         let col_in_line = last_line.width() as u16;

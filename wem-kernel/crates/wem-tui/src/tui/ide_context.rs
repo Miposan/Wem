@@ -73,10 +73,8 @@ const MAX_SELECTION_CHARS: usize = 40_000;
 /// Open tabs 渲染上限
 const MAX_OPEN_TABS: usize = 100;
 
-/// 把 IDE 上下文渲染成 markdown 前缀，追加用户请求后返回。
-/// `## My request for Wem:` 是 delimiter——回放/显示时可用它 strip 掉上下文。
-/// 渲染 IDE 上下文为 `<wem_context source="ide">` 自描述块 + 用户请求。
-/// 用户请求保持原样（模型能区分"IDE 环境"与"用户任务"）；超限时可按标签裁掉 IDE 块。
+/// 把 IDE 上下文渲染成 `<wem_context source="ide">` 自描述块 + 用户请求。
+#[allow(dead_code)] // IDE 集成尚未接线
 pub fn render_prompt_context(ctx: &IdeContext, user_request: &str) -> String {
     format!("{}\n\n{}", ctx.render(), user_request)
 }

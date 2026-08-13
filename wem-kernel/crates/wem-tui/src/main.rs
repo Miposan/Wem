@@ -161,16 +161,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| ".".to_string());
 
-    // Loro 多端同步（当前单机模式：None；未来启用时构造 LoroBackend 并注册同步路由）
-    let sync_backend: Option<Arc<wem_core::knowledge::storage::LoroBackend>> = None;
-
     // ─── 根据子命令启动 ──────────────────────────────────
 
     match command {
         Commands::Serve { host, port } => {
             let addr = format!("{}:{}", host, port);
             let app = wem_daemon::build_app(
-                agent_state, store.clone(), sync_backend.clone(), asset_data_root, &cfg.server.cors_origin,
+                agent_state, store.clone(), asset_data_root, &cfg.server.cors_origin,
             );
             println!("Wem daemon serving on {}", addr);
             let listener = tokio::net::TcpListener::bind(&addr).await?;

@@ -25,7 +25,7 @@ use super::{layout, markdown, theme};
 
 pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
     // 记录聊天区矩形，供鼠标选区坐标映射（终端 cell → 绝对视觉行）
-    app.chat_area = chat_area;
+    app.scroll.chat_area = chat_area;
     let width = chat_area.width.max(1) as usize;
     let visible = chat_area.height.max(1) as usize;
 
@@ -34,41 +34,41 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
     // ② 视觉行 + 每个逻辑行的视觉起始偏移（供点击映射算 abs_row）
     let (visual, line_offsets) = layout::wrap_lines_with_offsets(&logical, width);
     // 缓存视觉行：选区文本提取的数据源（buffer 只含可见行，跨窗口选中需完整视觉行）
-    app.chat_visual = visual.clone();
+    app.scroll.chat_visual = visual.clone();
     let total = visual.len();
 
     // ③ 滚动偏移：auto_scroll 贴底；手动滚动 clamp 到 [0, max_scroll]
     let max_scroll = total.saturating_sub(visible);
     // 到底恢复跟随（对标 Claude Code：滚回底部即重新粘最新）
-    if !app.auto_scroll && max_scroll > 0 && app.scroll_offset >= max_scroll {
-        app.auto_scroll = true;
+    if !app.scroll.auto_follow && max_scroll > 0 && app.scroll.offset >= max_scroll {
+        app.scroll.auto_follow = true;
     }
-    let scroll = if app.auto_scroll {
+    let scroll = if app.scroll.auto_follow {
         max_scroll
     } else {
-        app.scroll_offset.min(max_scroll)
+        app.scroll.offset.min(max_scroll)
     };
-    app.scroll_offset = scroll; // 同步 clamp，避免越界
+    app.scroll.offset = scroll; // 同步 clamp，避免越界
 
     // 记录本帧 thinking 折叠行在终端的位置（供鼠标点击命中）。仅记录可见行。
     // visual_row 来自 line_offsets，是内容绝对视觉行索引（0 = 内容顶部），无需再加 scroll；
     // 可见窗口为 [scroll, scroll+visible)，映射到终端行 chat_area.y + (visual_row − scroll)。
-    app.thinking_click_rows.clear();
+    app.chat.thinking_click_rows.clear();
     for (logical_idx, entry_idx) in &thinking_targets {
         if let Some(&visual_row) = line_offsets.get(*logical_idx) {
             if visual_row >= scroll && visual_row < scroll + visible {
                 let term_row = chat_area.y + (visual_row - scroll) as u16;
-                app.thinking_click_rows.push((term_row, *entry_idx));
+                app.chat.thinking_click_rows.push((term_row, *entry_idx));
             }
         }
     }
     // 工具调用折叠行同理（标题行可点击 toggle）
-    app.tool_click_rows.clear();
+    app.chat.tool_click_rows.clear();
     for (logical_idx, entry_idx) in &tool_targets {
         if let Some(&visual_row) = line_offsets.get(*logical_idx) {
             if visual_row >= scroll && visual_row < scroll + visible {
                 let term_row = chat_area.y + (visual_row - scroll) as u16;
-                app.tool_click_rows.push((term_row, *entry_idx));
+                app.chat.tool_click_rows.push((term_row, *entry_idx));
             }
         }
     }
@@ -91,7 +91,7 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
         .max_by_key(|(vr, _)| *vr)
         .and_then(|(vr, ei)| {
             if vr >= scroll { return None; }
-            match &app.entries[ei] {
+            match &app.chat.entries[ei] {
                 ChatEntry::UserMessage { text } => {
                     // strip IDE 上下文前缀（## My request for Wem: 之后才是实际提问）
                     let q = text.split_once("## My request for Wem:
@@ -124,13 +124,13 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
     // pin 覆盖了顶部行 → 清除该行的 click targets（避免点击穿透到隐藏的内容）
     if pin_msg.is_some() {
         let pin_y = chat_area.y;
-        app.thinking_click_rows.retain(|(r, _)| *r != pin_y);
-        app.tool_click_rows.retain(|(r, _)| *r != pin_y);
+        app.chat.thinking_click_rows.retain(|(r, _)| *r != pin_y);
+        app.chat.tool_click_rows.retain(|(r, _)| *r != pin_y);
     }
 
     // Jump to bottom 按钮：底部居中浮动，点击跳回最新（对标 Claude Code）
-    app.jump_to_bottom_btn = None;
-    if !app.auto_scroll && scroll + visible < total {
+    app.scroll.jump_to_bottom_btn = None;
+    if !app.scroll.auto_follow && scroll + visible < total {
         let btn_y = chat_area.y + chat_area.height.saturating_sub(1);
         let label = " ↓ Jump to bottom ";
         let label_w = UnicodeWidthStr::width(label) as u16;
@@ -144,7 +144,7 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
             ))),
             btn_rect,
         );
-        app.jump_to_bottom_btn = Some(btn_rect);
+        app.scroll.jump_to_bottom_btn = Some(btn_rect);
     }
 }
 
@@ -162,7 +162,7 @@ fn build_logical_lines(
     // 用户消息首行的 (logical_idx, entry_idx)，供顶部吸附 pin 动态定位
     let mut user_targets: Vec<(usize, usize)> = Vec::new();
 
-    for (entry_idx, entry) in app.entries.iter().enumerate() {
+    for (entry_idx, entry) in app.chat.entries.iter().enumerate() {
         match entry {
             ChatEntry::UserMessage { text } => {
                 user_targets.push((lines.len(), entry_idx));
@@ -192,7 +192,7 @@ fn build_logical_lines(
             ChatEntry::AssistantText { text, thinking, parsed } => {
                 // 已完成的 thinking（glm reasoning / Claude thinking）：默认折叠摘要，点击展开
                 if let Some(t) = thinking.as_ref().filter(|t| !t.is_empty()) {
-                    let expanded = app.thinking_expanded.contains(&entry_idx);
+                    let expanded = app.chat.thinking_expanded.contains(&entry_idx);
                     // 标题行始终可点击：折叠时是摘要行，展开时是 "思考（N行）▼" 标题行
                     thinking_targets.push((lines.len(), entry_idx));
                     if expanded {
@@ -303,7 +303,7 @@ fn build_logical_lines(
                 ]));
                 if let Some(res) = result {
                     // 工具调用默认折叠（对标 Claude Code：点击标题行展开/收起）
-                    let expanded = app.tool_expanded.contains(&entry_idx);
+                    let expanded = app.chat.tool_expanded.contains(&entry_idx);
                     if !expanded {
                         // 折叠：单行摘要 "▲ ⎿ <summary>"（▲ = 点击展开）。
                         // 摘要行也登记为点击目标——用户看到 ▲ 点的是摘要行（标题行在它上面）
@@ -370,8 +370,8 @@ fn build_logical_lines(
     }
 
     // 扩展思考（淡色斜体，在文本前，对标 Claude Code AssistantThinkingMessage）
-    if !app.streaming_thinking.is_empty() {
-        for line in app.streaming_thinking.lines() {
+    if !app.chat.streaming_thinking.is_empty() {
+        for line in app.chat.streaming_thinking.lines() {
             lines.push(Line::from(Span::styled(
                 format!("  {}", line),
                 Style::default().fg(theme::subtle()).add_modifier(Modifier::ITALIC),
@@ -381,8 +381,8 @@ fn build_logical_lines(
     }
 
     // 流式响应（带光标块）—— 流式文本不缓存（持续变化）
-    if !app.streaming_text.is_empty() {
-        let parsed = markdown::parse(&app.streaming_text);
+    if !app.chat.streaming_text.is_empty() {
+        let parsed = markdown::parse(&app.chat.streaming_text);
         for line in markdown::render_parsed(&parsed, (width.saturating_sub(2)).max(20) as u16) {
             lines.push(line);
         }
@@ -390,7 +390,7 @@ fn build_logical_lines(
     }
 
     // 空状态欢迎界面（首次启动）
-    if app.entries.is_empty() && app.streaming_text.is_empty() {
+    if app.chat.entries.is_empty() && app.chat.streaming_text.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::raw(""));
         // 品牌标题
@@ -550,7 +550,7 @@ mod tests {
     #[tokio::test]
     async fn render_fills_tool_click_rows() {
         let mut app = test_app().await;
-        app.entries.push(ChatEntry::ToolCard {
+        app.chat.entries.push(ChatEntry::ToolCard {
             id: "t1".into(), name: "file_read".into(), args_summary: "a.md".into(),
             status: ToolCallStatus::Done, result: Some("  1\thello\n".into()),
         });
@@ -559,17 +559,17 @@ mod tests {
         terminal
             .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 24)))
             .unwrap();
-        assert!(!app.tool_click_rows.is_empty(), "真实渲染应填充 tool_click_rows");
-        let (row, idx) = app.tool_click_rows[0];
-        assert!(!app.tool_expanded.contains(&idx), "初始应折叠");
+        assert!(!app.chat.tool_click_rows.is_empty(), "真实渲染应填充 tool_click_rows");
+        let (row, idx) = app.chat.tool_click_rows[0];
+        assert!(!app.chat.tool_expanded.contains(&idx), "初始应折叠");
         app.handle_tool_click(row);
-        assert!(app.tool_expanded.contains(&idx), "点击应展开");
+        assert!(app.chat.tool_expanded.contains(&idx), "点击应展开");
     }
 
     #[tokio::test]
     async fn tool_fold_click_hits_title_and_summary() {
         let mut app = test_app().await;
-        app.entries.push(ChatEntry::ToolCard {
+        app.chat.entries.push(ChatEntry::ToolCard {
             id: "t1".into(), name: "file_read".into(), args_summary: "a.md".into(),
             status: ToolCallStatus::Done, result: Some("  1\thello\n  2\tworld\n".into()),
         });
@@ -581,30 +581,30 @@ mod tests {
 
         // 模拟 render_in_area 的 tool_click_rows 填充
         let (_visual, line_offsets) = layout::wrap_lines_with_offsets(&logical, 80);
-        app.chat_area = Rect::new(0, 0, 80, 24);
-        app.tool_click_rows.clear();
+        app.scroll.chat_area = Rect::new(0, 0, 80, 24);
+        app.chat.tool_click_rows.clear();
         for (logical_idx, entry_idx) in &tool_targets {
             if let Some(&visual_row) = line_offsets.get(*logical_idx) {
-                app.tool_click_rows.push((visual_row as u16, *entry_idx));
+                app.chat.tool_click_rows.push((visual_row as u16, *entry_idx));
             }
         }
-        assert_eq!(app.tool_click_rows.len(), 2);
+        assert_eq!(app.chat.tool_click_rows.len(), 2);
 
-        assert!(!app.tool_expanded.contains(&0), "默认折叠");
+        assert!(!app.chat.tool_expanded.contains(&0), "默认折叠");
         // 点摘要行 → 展开
-        let (summary_row, _) = app.tool_click_rows[1];
+        let (summary_row, _) = app.chat.tool_click_rows[1];
         app.handle_tool_click(summary_row);
-        assert!(app.tool_expanded.contains(&0), "点摘要行应展开");
+        assert!(app.chat.tool_expanded.contains(&0), "点摘要行应展开");
         // 点标题行 → 收起
-        let (title_row, _) = app.tool_click_rows[0];
+        let (title_row, _) = app.chat.tool_click_rows[0];
         app.handle_tool_click(title_row);
-        assert!(!app.tool_expanded.contains(&0), "点标题行应收起");
+        assert!(!app.chat.tool_expanded.contains(&0), "点标题行应收起");
     }
 
     #[tokio::test]
     async fn thinking_fold_directly_followed_by_text() {
         let mut app = test_app().await;
-        app.entries.push(ChatEntry::AssistantText {
+        app.chat.entries.push(ChatEntry::AssistantText {
             text: "16 章核验结果。".into(),
             thinking: Some("16 章核验结果：\n结论一\n结论二".into()),
             parsed: std::cell::OnceCell::new(),

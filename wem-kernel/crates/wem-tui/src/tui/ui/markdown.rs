@@ -64,7 +64,7 @@ fn highlight_code(code: &str, lang: &str) -> Vec<Vec<Span<'static>>> {
 
 #[derive(Debug, Clone)]
 pub enum MdBlock {
-    Heading { level: u8, spans: Vec<Span<'static>> },
+    Heading { #[allow(dead_code)] level: u8, spans: Vec<Span<'static>> },
     /// H1 下方细线（宽度由 render 决定）
     HeadingRule,
     /// 强制换行（markdown 行尾 \\ 或两个空格）
@@ -78,7 +78,7 @@ pub enum MdBlock {
     /// 表格
     Table { aligns: Vec<Alignment>, rows: Vec<Vec<String>> },
     /// 列表项，spans[0] 是 bullet（含缩进+bullet符号），后续是正文
-    ListItem { depth: usize, spans: Vec<Span<'static>> },
+    ListItem { #[allow(dead_code)] depth: usize, spans: Vec<Span<'static>> },
     /// 引用块
     BlockQuote { spans: Vec<Span<'static>> },
 }

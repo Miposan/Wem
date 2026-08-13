@@ -33,7 +33,7 @@ use dashmap::DashMap;
 use crate::agent_handler::{AgentState, CreateSessionReq};
 use crate::jsonrpc::{self, Id, Notification, Request, Response};
 use wem_core::knowledge::model::{Block, BlockProperties, BlockType, Document, MoveTarget};
-use wem_core::knowledge::storage::{BlockStore, DocumentStore, LoroBackend, SqliteStore, StoreEvent};
+use wem_core::knowledge::storage::{BlockStore, DocumentStore, SqliteStore, StoreEvent};
 
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
 /// pub：server.rs 需要创建 `Arc<DashMap<usize, WsSink>>` 传给 store 广播器。
@@ -45,8 +45,6 @@ pub struct WsState {
     pub agent: Arc<AgentState>,
     /// 知识库主存储（SQLite，权威数据源）
     pub store: Arc<SqliteStore>,
-    /// Loro 多端同步（None = 单机模式，不启用多端协同）
-    pub sync: Option<Arc<LoroBackend>>,
     pub connections: Arc<DashMap<usize, WsSink>>,
     pub next_conn_id: Arc<AtomicUsize>,
 }

@@ -18,13 +18,11 @@ serde_json = "1"
 # 并发安全 HashMap（knowledge_sync 同步网关的 per-doc 订阅者表）
 dashmap = "6"
 
-# SSE / 异步流
-tokio-stream = "0.1"
-futures = "0.3"
-async-stream = "0.3"
-
 # 日志
 tracing = "0.1"
+
+# 异步流（WebSocket split）
+futures = "0.3"
 
 [dev-dependencies]
 # WS 集成验证 client

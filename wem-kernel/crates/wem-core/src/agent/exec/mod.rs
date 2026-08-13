@@ -401,7 +401,7 @@ impl ExecProcess {
             // 同步写放进 blocking 线程 + 5s 超时：子进程不读 stdin 时 write_all 会阻塞在
             // 满管道上，直接 await 会卡死 tokio worker（且无法被 CancellationToken 中断）。
             // 逐层解包：timeout(Elapsed) → spawn_blocking(JoinError) → 闭包(Result<(),String>)
-            tokio::time::timeout(
+            let _ = tokio::time::timeout(
                 Duration::from_secs(5),
                 tokio::task::spawn_blocking(move || -> Result<(), String> {
                     let mut w = writer.lock().unwrap();
