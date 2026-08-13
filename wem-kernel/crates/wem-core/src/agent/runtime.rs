@@ -37,6 +37,7 @@ pub struct AgentRuntime {
     max_context_tokens: u32,                 // 默认上下文窗口上限
     db: Option<Db>,                          // 数据库实例
     hooks: crate::agent::hooks::HookEngine,  // 生命周期 hooks（from config）
+    stats: Arc<crate::agent::stats::AgentStats>, // 全局运行统计（跨 session）
 }
 
 impl AgentRuntime {
@@ -55,6 +56,7 @@ impl AgentRuntime {
             max_context_tokens,
             db,
             hooks,
+            stats: Arc::new(crate::agent::stats::AgentStats::new()),
         }
     }
 
@@ -234,6 +236,11 @@ impl AgentRuntime {
         self.registry.resolve(model)
     }
 
+    /// 全局运行统计快照（/stats 命令 / daemon HTTP 展示）
+    pub fn stats(&self) -> crate::agent::stats::StatsSnapshot {
+        self.stats.snapshot()
+    }
+
     /// 切换会话模型（路由层：下次 turn 起按新模型路由到对应端点）
     pub async fn set_session_model(&self, id: &str, model: String) -> Result<(), String> {
         let session = self
@@ -296,6 +303,7 @@ impl AgentRuntime {
             persist_fn,
             permission,
             self.hooks.clone(),
+            self.stats.clone(),
         );
 
         let session = session.clone();

@@ -23,7 +23,7 @@ use tokio::sync::Mutex;
 
 use wem_core::agent::permission::ApprovalDecision;
 use wem_core::agent::runtime::AgentRuntime;
-use wem_core::agent::session::{AgentEvent, SessionConfig};
+use wem_core::agent::session::{AgentEvent, SessionConfig, UserContext};
 use wem_core::error::AppError;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,10 +33,11 @@ use dashmap::DashMap;
 use crate::agent_handler::{AgentState, CreateSessionReq};
 use crate::jsonrpc::{self, Id, Notification, Request, Response};
 use wem_core::knowledge::model::{Block, BlockProperties, BlockType, Document, MoveTarget};
-use wem_core::knowledge::storage::{BlockStore, DocumentStore, LoroBackend, SqliteStore};
+use wem_core::knowledge::storage::{BlockStore, DocumentStore, LoroBackend, SqliteStore, StoreEvent};
 
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
-type WsSink = Arc<Mutex<SplitSink<WebSocket, Message>>>;
+/// pub：server.rs 需要创建 `Arc<DashMap<usize, WsSink>>` 传给 store 广播器。
+pub type WsSink = Arc<Mutex<SplitSink<WebSocket, Message>>>;
 
 /// `/ws` 共享状态：agent runtime + knowledge 主存储（SQLite）+ 可选 Loro 同步 + 连接
 #[derive(Clone)]
@@ -126,6 +127,46 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                 runtime.abort_session(&p.session_id);
                 to_value(json!({ "ok": true }))
             }
+            "agent.config.get" => {
+                to_value(&state.agent.config_info)
+            }
+            "agent.sessions.destroy" => {
+                let p: SessionIdParams = decode(&req.params)?;
+                let ok = runtime.destroy_session(&p.session_id);
+                to_value(json!({ "ok": ok }))
+            }
+            "agent.updateContext" => {
+                let p: UpdateContextParams = decode(&req.params)?;
+                runtime
+                    .update_user_context(&p.session_id, p.context)
+                    .await
+                    .map_err(|e| AppError::Internal(format!("{e:?}")))?;
+                to_value(json!({ "ok": true }))
+            }
+            "agent.model.list" => {
+                to_value(json!({ "models": runtime.list_models() }))
+            }
+            "agent.stats" => {
+                to_value(&runtime.stats())
+            }
+            "agent.sessions.get" => {
+                let p: SessionIdParams = decode(&req.params)?;
+                let session = runtime
+                    .get_session(&p.session_id)
+                    .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
+                let s = session.lock().await;
+                let messages = s.messages.clone();
+                let mode = s.permission.lock().await.mode();
+                to_value(json!({ "messages": messages, "mode": mode }))
+            }
+            "agent.sessions.setModel" => {
+                let p: SetModelParams = decode(&req.params)?;
+                runtime
+                    .set_session_model(&p.session_id, p.model)
+                    .await
+                    .map_err(|e| AppError::BadRequest(e))?;
+                to_value(json!({ "ok": true }))
+            }
 
             // ─── knowledge documents（CRUD + 变更广播）──────────────────
             "documents.list" => {
@@ -136,7 +177,6 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                 let p: CreateDocumentParams = decode(&req.params)?;
                 let doc = build_document(p);
                 state.store.create_document(&doc)?;
-                broadcast_all(state, "document.created", json!({ "document": &doc })).await;
                 to_value(doc)
             }
             "documents.get" => {
@@ -147,19 +187,16 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
             "documents.rename" => {
                 let p: RenameDocumentParams = decode(&req.params)?;
                 state.store.rename_document(&p.id, &p.title)?;
-                broadcast_all(state, "document.updated", json!({ "doc_id": &p.id, "title": &p.title })).await;
                 to_value(json!({ "ok": true }))
             }
             "documents.move" => {
                 let p: MoveDocumentParams = decode(&req.params)?;
                 state.store.move_document(&p.id, p.parent.as_deref())?;
-                broadcast_all(state, "document.updated", json!({ "doc_id": &p.id, "parent_doc_id": &p.parent })).await;
                 to_value(json!({ "ok": true }))
             }
             "documents.delete" => {
                 let p: IdParams = decode(&req.params)?;
                 state.store.delete_document(&p.id)?;
-                broadcast_all(state, "document.deleted", json!({ "doc_id": &p.id })).await;
                 to_value(json!({ "ok": true }))
             }
 
@@ -208,13 +245,11 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                         block = updated;
                     }
                 }
-                broadcast_all(state, "block.created", json!({ "block": &block })).await;
                 to_value(block)
             }
             "blocks.update_content" => {
                 let p: UpdateBlockContentParams = decode(&req.params)?;
                 state.store.update_block_content(&p.doc_id, &p.block_id, &p.content)?;
-                broadcast_all(state, "block.updated", json!({ "doc_id": &p.doc_id, "block_id": &p.block_id, "content": &p.content })).await;
                 to_value(json!({ "ok": true }))
             }
             "blocks.update" => {
@@ -235,7 +270,6 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                     p.content.as_deref(),
                     p.properties.as_ref(),
                 )?;
-                broadcast_all(state, "block.updated", json!({ "doc_id": &p.doc_id, "block_id": &p.block_id })).await;
                 to_value(json!({ "ok": true }))
             }
             "blocks.move" => {
@@ -252,13 +286,16 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                     // 更新 indent：读块 → 改 → 写回 properties 路径不合适，直接 SQL 更新 + 重建索引
                     state.store.set_block_indent(&p.doc_id, &p.block_id, indent)?;
                 }
-                broadcast_all(state, "block.updated", json!({ "doc_id": &p.doc_id, "block_id": &p.block_id })).await;
                 to_value(json!({ "ok": true }))
             }
             "blocks.delete" => {
                 let p: BlockIdParams = decode(&req.params)?;
                 state.store.delete_block(&p.doc_id, &p.block_id)?;
-                broadcast_all(state, "block.deleted", json!({ "doc_id": &p.doc_id, "block_id": &p.block_id })).await;
+                to_value(json!({ "ok": true }))
+            }
+            "blocks.replaceAll" => {
+                let p: ReplaceBlocksParams = decode(&req.params)?;
+                state.store.replace_doc_blocks(&p.doc_id, &p.blocks)?;
                 to_value(json!({ "ok": true }))
             }
 
@@ -314,6 +351,24 @@ struct ResolvePermissionParams {
 #[derive(Deserialize)]
 struct SessionIdParams {
     session_id: String,
+}
+
+#[derive(Deserialize)]
+struct UpdateContextParams {
+    session_id: String,
+    context: UserContext,
+}
+
+#[derive(Deserialize)]
+struct SetModelParams {
+    session_id: String,
+    model: String,
+}
+
+#[derive(Deserialize)]
+struct ReplaceBlocksParams {
+    doc_id: String,
+    blocks: Vec<Block>,
 }
 
 // ─── knowledge 参数类型 ────────────────────────────────────────
@@ -519,10 +574,49 @@ async fn notify<T: serde::Serialize>(
     sink.lock().await.send(Message::Text(text.into())).await
 }
 
-/// 广播 notification 给所有活跃 WS 连接（knowledge 变更广播）。
-/// 先 collect sinks clone（释放 DashMap 读锁），再逐个 notify。
-async fn broadcast_all(state: &WsState, method: &str, params: Value) {
-    let sinks: Vec<WsSink> = state.connections.iter().map(|e| e.value().clone()).collect();
+/// 订阅 store 变更并广播给所有活跃 WS 连接（daemon 启动时 spawn 一次）。
+///
+/// store 是知识库单一真相来源：人经 RPC、agent 经 doc_* 工具、未来 Loro 远端
+/// update 都会写入 store 并发出 [`StoreEvent`]。这里统一转发给前端，取代 RPC
+/// handler 里零散的显式广播（单一广播来源，避免重复/遗漏）。
+pub fn spawn_store_broadcaster(
+    store: Arc<SqliteStore>,
+    connections: Arc<DashMap<usize, WsSink>>,
+) {
+    tokio::spawn(async move {
+        let mut rx = store.subscribe();
+        while let Ok(ev) = rx.recv().await {
+            let (method, params) = store_event_to_notification(&ev);
+            broadcast(&connections, method, params).await;
+        }
+    });
+}
+
+/// [`StoreEvent`] → (notification method, params)。前端订阅这些 method（见 WemEditor / Sidebar）。
+fn store_event_to_notification(ev: &StoreEvent) -> (&'static str, serde_json::Value) {
+    match ev {
+        StoreEvent::DocumentCreated { document } => {
+            ("document.created", json!({ "document": document }))
+        }
+        StoreEvent::DocumentUpdated { doc_id } => {
+            ("document.updated", json!({ "doc_id": doc_id }))
+        }
+        StoreEvent::DocumentDeleted { doc_id } => {
+            ("document.deleted", json!({ "doc_id": doc_id }))
+        }
+        StoreEvent::BlockCreated { block } => ("block.created", json!({ "block": block })),
+        StoreEvent::BlockUpdated { doc_id, block_id } => {
+            ("block.updated", json!({ "doc_id": doc_id, "block_id": block_id }))
+        }
+        StoreEvent::BlockDeleted { doc_id, block_id } => {
+            ("block.deleted", json!({ "doc_id": doc_id, "block_id": block_id }))
+        }
+    }
+}
+
+/// 广播 notification 给所有连接（先 collect sinks clone 释放读锁，再逐个 notify）。
+async fn broadcast(connections: &DashMap<usize, WsSink>, method: &str, params: serde_json::Value) {
+    let sinks: Vec<WsSink> = connections.iter().map(|e| e.value().clone()).collect();
     for sink in &sinks {
         let _ = notify(sink, method, &params).await;
     }

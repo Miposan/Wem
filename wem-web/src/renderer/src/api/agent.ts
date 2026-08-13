@@ -1,132 +1,22 @@
 /**
- * Agent API — AI Agent 客户端
+ * Agent API — AI Agent 客户端（统一走 WebSocket + JSON-RPC）
  *
- * Session 模式：每个 Copilot 面板拥有独立 session，消息后端持久化。
- * SSE 流式接口通过 fetch API 直接调用（axios 不支持 streaming）。
- * Agent 端点返回原始 JSON（不经过 ApiResponse 包装），使用独立 axios 实例。
+ * 所有 agent 操作（session / chat / 审批 / abort / config / context）都通过
+ * wsClient.rpc 走 WS 的 JSON-RPC method，不再用 HTTP/SSE 双路径。
+ * 流式事件通过 `wsClient.onNotification('agent.event', handler)` 订阅。
+ *
+ * 协议类型（AgentEvent / 权限）在 api/types.ts，与后端 wem-core 一一对应。
  */
 
-import { createApiClient } from './base'
 import { wsClient } from './ws'
-
-// ─── Axios 实例 ───
-
-const agentApi = createApiClient({ timeout: 30_000 })
-
-// ─── SSE 事件类型（与后端 AgentEvent 一一对应） ───
-
-interface TextDeltaEvent {
-  type: 'text_delta'
-  text: string
-}
-
-interface ToolCallBeginEvent {
-  type: 'tool_call_begin'
-  id: string
-  name: string
-  args: unknown
-}
-
-interface ToolCallEndEvent {
-  type: 'tool_call_end'
-  id: string
-  result_summary: string
-}
-
-// ─── 权限系统类型（与后端 permission/model.rs 一一对应）───
-
-export type PermissionMode = 'default' | 'accept_edits' | 'bypass'
-export type Behavior = 'allow' | 'deny' | 'ask'
-export type RuleSource = 'global' | 'project' | 'session'
-
-export interface RuleValue {
-  tool_name: string
-  rule_content?: string
-}
-
-export interface PermissionRule {
-  source: RuleSource
-  behavior: Behavior
-  value: RuleValue
-}
-
-/** 决策原因 — 后端 #[serde(tag = "type", rename_all = "snake_case")] */
-export type DecisionReason =
-  | { type: 'rule'; rule: PermissionRule }
-  | { type: 'mode'; mode: PermissionMode }
-  | { type: 'working_dir'; reason: string }
-  | { type: 'safety_check'; reason: string }
-  | { type: 'default' }
-
-/** 规则更新 — 后端 #[serde(tag = "type", rename_all = "snake_case")] */
-export type RuleUpdate =
-  | { type: 'add_rules'; destination: RuleSource; rules: RuleValue[]; behavior: Behavior }
-  | { type: 'remove_rules'; destination: RuleSource; rules: RuleValue[]; behavior: Behavior }
-  | { type: 'set_mode'; destination: RuleSource; mode: PermissionMode }
-
-/** 用户审批四态 — 后端 #[serde(tag = "action", rename_all = "snake_case")] */
-export type ApprovalDecision =
-  | { action: 'allow_once' }
-  | { action: 'allow_always'; rule: RuleValue }
-  | { action: 'deny' }
-  | { action: 'deny_always'; rule: RuleValue }
-
-interface PermissionRequiredEvent {
-  type: 'permission_required'
-  tool_name: string
-  args: unknown
-  message: string
-  reason: DecisionReason
-  suggestions: RuleUpdate[]
-}
-
-interface StepProgressEvent {
-  type: 'step_progress'
-  step: number
-  max_steps: number
-}
-
-interface PhaseChangedEvent {
-  type: 'phase_changed'
-  phase: AgentPhase
-}
-
-interface UsageEvent {
-  type: 'usage'
-  input_tokens: number
-  output_tokens: number
-  context_used: number
-  context_max: number
-}
-
-interface DoneEvent {
-  type: 'done'
-}
-
-interface ErrorEvent {
-  type: 'error'
-  message: string
-}
-
-export type AgentEvent =
-  | TextDeltaEvent
-  | ToolCallBeginEvent
-  | ToolCallEndEvent
-  | PermissionRequiredEvent
-  | StepProgressEvent
-  | PhaseChangedEvent
-  | UsageEvent
-  | DoneEvent
-  | ErrorEvent
-
-export type AgentPhase =
-  | 'initializing'
-  | 'preparing_turn'
-  | 'streaming_model'
-  | 'executing_tools'
-  | 'completed'
-  | 'cancelled'
-  | 'failed'
+import type {
+  AgentEvent,
+  ApprovalDecision,
+  PermissionMode,
+  SessionMessage,
+  SessionSummary,
+  UserContextPayload,
+} from './types'
 
 // ─── 聊天消息（本地 UI 状态） ───
 
@@ -157,8 +47,7 @@ export interface AgentConfigInfo {
 }
 
 export async function getAgentConfig(): Promise<AgentConfigInfo> {
-  const res = await agentApi.get('/agent/config')
-  return res.data as AgentConfigInfo
+  return wsClient.rpc<AgentConfigInfo>('agent.config.get')
 }
 
 // ─── Session API ───
@@ -173,23 +62,50 @@ export interface CreateSessionOpts {
   allowedTools?: string[]
 }
 
-export async function createSession(opts?: CreateSessionOpts): Promise<{ sessionId: string; mode: PermissionMode }> {
-  const r = await wsClient.rpc<{ session_id: string; mode?: PermissionMode }>('agent.sessions.create', {
-    model: opts?.model,
-    temperature: opts?.temperature,
-    max_steps: opts?.maxSteps,
-    max_context_tokens: opts?.maxContextTokens,
-    system_prompt: opts?.systemPrompt,
-    working_dir: opts?.workingDir,
-    allowed_tools: opts?.allowedTools,
-  })
-  return { sessionId: r.session_id, mode: r.mode ?? 'default' }
+export async function createSession(
+  opts?: CreateSessionOpts,
+): Promise<{ sessionId: string; mode: PermissionMode }> {
+  const r = await wsClient.rpc<{ session_id: string; mode?: PermissionMode }>(
+    'agent.sessions.create',
+    {
+      model: opts?.model,
+      temperature: opts?.temperature,
+      max_steps: opts?.maxSteps,
+      max_context_tokens: opts?.maxContextTokens,
+      system_prompt: opts?.systemPrompt,
+      working_dir: opts?.workingDir,
+      allowed_tools: opts?.allowedTools,
+    },
+  )
+  return { sessionId: r.session_id, mode: r.mode ?? 'bypass' }
 }
 
 export async function destroySession(id: string): Promise<void> {
-  await agentApi.post(`/agent/sessions/${id}`)
+  await wsClient.rpc('agent.sessions.destroy', { session_id: id })
 }
 
+export async function listSessionSummaries(): Promise<SessionSummary[]> {
+  const r = await wsClient.rpc<{ sessions: SessionSummary[] }>('agent.sessions.list')
+  return r.sessions ?? []
+}
+
+/** 取 session 历史（messages + mode），供切换会话时重建对话 */
+export async function getSession(
+  id: string,
+): Promise<{ messages: SessionMessage[]; mode: PermissionMode }> {
+  return wsClient.rpc<{ messages: SessionMessage[]; mode: PermissionMode }>('agent.sessions.get', {
+    session_id: id,
+  })
+}
+
+// ─── Chat 流式 ───
+
+/**
+ * 发送消息并订阅流式事件。
+ *
+ * 返回 AbortController：调用方 abort() 时取消订阅并发 agent.abort。
+ * onEvent 收 AgentEvent（内部标记 `{"type":"..."}`），done/error 时自动停止。
+ */
 export function chatStream(
   sessionId: string,
   message: string,
@@ -199,15 +115,23 @@ export function chatStream(
   onDone: () => void,
 ): AbortController {
   const controller = new AbortController()
-  const off = wsClient.onAgentEvent((raw) => {
-    const event = raw as unknown as AgentEvent
+  const off = wsClient.onNotification('agent.event', (raw) => {
+    const event = raw as AgentEvent
     onEvent(event)
-    if (event.type === 'done') { off(); onDone() }
-    else if (event.type === 'error') { off(); onError(new Error(event.message)) }
+    if (event.type === 'done') {
+      off()
+      onDone()
+    } else if (event.type === 'error') {
+      off()
+      onError(new Error(event.message))
+    }
   })
   wsClient
     .rpc('agent.chat', { session_id: sessionId, message, request_id: requestId })
-    .catch((e) => { off(); onError(e) })
+    .catch((e) => {
+      off()
+      onError(e)
+    })
   controller.signal.addEventListener('abort', () => {
     off()
     wsClient.rpc('agent.abort', { session_id: sessionId }).catch(() => {})
@@ -226,24 +150,11 @@ export async function resolvePermission(
   await wsClient.rpc('agent.resolvePermission', { session_id: sessionId, decision })
 }
 
-export async function setPermissionMode(
-  sessionId: string,
-  mode: PermissionMode,
-): Promise<void> {
-  await agentApi.put(`/agent/sessions/${sessionId}/permission-mode`, { mode })
-}
-
-export interface UserContextPayload {
-  open_document_id?: string
-  open_document_title?: string
-  selected_blocks?: Array<{ id: string }>
-  selected_text?: string
-  open_file_path?: string
-}
+// ─── 用户上下文 ───
 
 export async function updateUserContext(
   sessionId: string,
   context: UserContextPayload,
 ): Promise<void> {
-  await agentApi.post(`/agent/sessions/${sessionId}/context`, context)
+  await wsClient.rpc('agent.updateContext', { session_id: sessionId, context })
 }

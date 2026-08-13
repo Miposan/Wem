@@ -98,7 +98,7 @@ pub struct PermissionRule {
 /// 对照 Claude Code `PermissionDecisionReason`（11 种），Wem 保留 5 种核心：
 /// 砍掉 subcommandResults / permissionPromptTool / hook / asyncAgent / sandboxOverride /
 /// classifier（Bash 拆分 / 远程 prompt 工具 / hooks / 异步 agent / 沙箱 / ML 分类器）。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DecisionReason {
     /// 命中规则
@@ -185,7 +185,7 @@ pub enum RuleUpdate {
 // ─── 用户审批决定 ──────────────────────────────────────────────
 
 /// 用户在权限弹窗的选择。对照原 `resolve_permission(approved: bool)` 升级为四态。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ApprovalDecision {
     /// 本次允许（不落盘，仅执行这一次）

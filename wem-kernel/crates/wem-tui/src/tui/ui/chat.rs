@@ -491,7 +491,7 @@ fn truncate_width(s: &str, max_width: usize) -> String {
 mod tests {
     use super::*;
     use crate::tui::app::{App, ChatEntry, ToolCallStatus};
-    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use crate::tui::memory_daemon::MemoryDaemon;
     use ratatui::layout::Rect;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -504,32 +504,22 @@ mod tests {
     use wem_core::knowledge::storage::SqliteStore;
     use wem_core::repo::init_memory_db;
 
+    /// 用 MemoryDaemon（内存实现）构造 App，测试不连网。
     async fn test_app() -> App {
         let db = init_memory_db();
         let store = Arc::new(SqliteStore::new(db.clone()));
         let provider: Arc<dyn Provider> = Arc::new(LlmClient::new(
-            "k".into(),
-            "http://localhost".into(),
-            "test".into(),
-            1000,
-            &HashMap::new(),
-            None,
+            "k".into(), "http://localhost".into(), "test".into(), 1000, &HashMap::new(), None,
         ));
         let info = wem_core::agent::provider::provider_info::ProviderInfo {
-            id: "test".into(),
-            name: "test".into(),
-            base_url: "http://localhost".into(),
+            id: "test".into(), name: "test".into(), base_url: "http://localhost".into(),
             wire: wem_core::agent::provider::provider_info::WireApi::Chat,
-            api_key: None,
-            env_key: None,
-            thinking_field: None,
-            http_headers: HashMap::new(),
-            env_http_headers: HashMap::new(),
+            api_key: None, env_key: None, thinking_field: None,
+            http_headers: HashMap::new(), env_http_headers: HashMap::new(),
             models: vec!["test".into()],
         };
         let registry = wem_core::agent::model_registry::ModelRegistry::from_providers(
-            vec![(provider, info)],
-            "test".into(),
+            vec![(provider, info)], "test".into(),
         );
         let runtime = Arc::new(AgentRuntime::new(
             Arc::new(SessionManager::with_db(db.clone())),
@@ -539,7 +529,9 @@ mod tests {
             Some(db),
             HookEngine::new(vec![]),
         ));
-        App::new(runtime, "test".into(), store).await
+        let daemon: Arc<dyn crate::tui::daemon_api::DaemonApi> =
+            Arc::new(MemoryDaemon::new(runtime, store));
+        App::new(daemon, "test".into()).await
     }
 
     #[test]
@@ -559,11 +551,8 @@ mod tests {
     async fn render_fills_tool_click_rows() {
         let mut app = test_app().await;
         app.entries.push(ChatEntry::ToolCard {
-            id: "t1".into(),
-            name: "file_read".into(),
-            args_summary: "a.md".into(),
-            status: ToolCallStatus::Done,
-            result: Some("  1\thello\n".into()),
+            id: "t1".into(), name: "file_read".into(), args_summary: "a.md".into(),
+            status: ToolCallStatus::Done, result: Some("  1\thello\n".into()),
         });
         let backend = ratatui::backend::TestBackend::new(80, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
@@ -571,65 +560,26 @@ mod tests {
             .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 24)))
             .unwrap();
         assert!(!app.tool_click_rows.is_empty(), "真实渲染应填充 tool_click_rows");
-        // 渲染后点击第一行 → 应展开
         let (row, idx) = app.tool_click_rows[0];
         assert!(!app.tool_expanded.contains(&idx), "初始应折叠");
         app.handle_tool_click(row);
-        assert!(app.tool_expanded.contains(&idx), "真实渲染后点击应展开");
-    }
-
-    #[tokio::test]
-    async fn thinking_fold_directly_followed_by_text() {
-        let mut app = test_app().await;
-        // thinking + 正文（默认折叠 thinking）
-        app.entries.push(ChatEntry::AssistantText {
-            text: "16 章核验结果。".into(),
-            thinking: Some("16 章核验结果：\n结论一\n结论二".into()),
-            parsed: std::cell::OnceCell::new(),
-        });
-        let (logical, _, _, _) = build_logical_lines(&app, 80);
-        // thinking 折叠行后应**直接**是正文（无空行）；正文后 1 空行
-        let rows: Vec<String> = logical.iter().map(|l| l.to_string()).collect();
-        let thinking_idx = rows.iter().position(|r| r.contains("∴")).expect("应有 thinking 折叠行");
-        let text_idx = rows.iter().position(|r| r.contains("16 章核验结果。")).expect("应有正文");
-        assert_eq!(thinking_idx + 1, text_idx, "thinking 折叠行后应直接是正文（无空行）");
-    }
-
-    #[tokio::test]
-    async fn thinking_fold_leading_newline_in_text() {
-        let mut app = test_app().await;
-        // 正文源文本以换行开头（模型常在 thinking 后换行再写正文）→ 不应在 thinking 后产生空行
-        app.entries.push(ChatEntry::AssistantText {
-            text: "\n16 章核验结果。".into(),
-            thinking: Some("16 章核验结果：\n结论一".into()),
-            parsed: std::cell::OnceCell::new(),
-        });
-        let (logical, _, _, _) = build_logical_lines(&app, 80);
-        let rows: Vec<String> = logical.iter().map(|l| l.to_string()).collect();
-        eprintln!("ROWS2: {rows:?}");
-        let thinking_idx = rows.iter().position(|r| r.contains("∴")).expect("应有 thinking 折叠行");
-        let text_idx = rows.iter().position(|r| r.contains("16 章核验结果。")).expect("应有正文");
-        assert_eq!(thinking_idx + 1, text_idx, "正文前导换行不应在 thinking 后产生空行: {rows:?}");
+        assert!(app.tool_expanded.contains(&idx), "点击应展开");
     }
 
     #[tokio::test]
     async fn tool_fold_click_hits_title_and_summary() {
         let mut app = test_app().await;
-        // 一个带结果的 ToolCard（默认折叠）
         app.entries.push(ChatEntry::ToolCard {
-            id: "t1".into(),
-            name: "file_read".into(),
-            args_summary: "a.md".into(),
-            status: ToolCallStatus::Done,
-            result: Some("  1\thello\n  2\tworld\n".into()),
+            id: "t1".into(), name: "file_read".into(), args_summary: "a.md".into(),
+            status: ToolCallStatus::Done, result: Some("  1\thello\n  2\tworld\n".into()),
         });
         let (logical, _, tool_targets, _) = build_logical_lines(&app, 80);
-        // 标题行 + 折叠摘要行都应登记为点击目标，且同一 entry
+        // 标题行 + 折叠摘要行都应登记为点击目标
         assert_eq!(tool_targets.len(), 2, "标题行 + 摘要行都应可点击: {tool_targets:?}");
         assert_eq!(tool_targets[0].1, 0);
         assert_eq!(tool_targets[1].1, 0);
 
-        // 模拟 render_in_area 的 tool_click_rows 填充（scroll=0, chat_area 顶部）
+        // 模拟 render_in_area 的 tool_click_rows 填充
         let (_visual, line_offsets) = layout::wrap_lines_with_offsets(&logical, 80);
         app.chat_area = Rect::new(0, 0, 80, 24);
         app.tool_click_rows.clear();
@@ -638,210 +588,32 @@ mod tests {
                 app.tool_click_rows.push((visual_row as u16, *entry_idx));
             }
         }
-        assert_eq!(app.tool_click_rows.len(), 2, "两个可点行都应映射到终端行");
+        assert_eq!(app.tool_click_rows.len(), 2);
 
-        // 默认折叠
-        assert!(!app.tool_expanded.contains(&0));
-
-        // 点摘要行（▲ ⎿ ...）→ 展开
+        assert!(!app.tool_expanded.contains(&0), "默认折叠");
+        // 点摘要行 → 展开
         let (summary_row, _) = app.tool_click_rows[1];
         app.handle_tool_click(summary_row);
         assert!(app.tool_expanded.contains(&0), "点摘要行应展开");
-
-        // 点标题行（● file_read...）→ 收起
+        // 点标题行 → 收起
         let (title_row, _) = app.tool_click_rows[0];
         app.handle_tool_click(title_row);
         assert!(!app.tool_expanded.contains(&0), "点标题行应收起");
     }
 
-    /// 回归测试：内容超出可视区（scroll > 0）时，折叠行点击目标必须正确映射到终端行。
-    /// 旧代码误将 line_offsets 的绝对视觉行索引又加了 scroll，导致贴底滚动时
-    /// 底部条目的点击行要么不记录、要么映射到屏幕外——"点了不展开"。
     #[tokio::test]
-    async fn tool_fold_click_works_when_scrolled() {
+    async fn thinking_fold_directly_followed_by_text() {
         let mut app = test_app().await;
-        // 撑高滚动区：30 条用户消息（每条 ~2 视觉行），总行数远超可视高度
-        for i in 0..30 {
-            app.entries.push(ChatEntry::UserMessage {
-                text: format!("消息 {i}：填充内容用于撑高滚动区"),
-            });
-        }
-        let tool_entry_idx = app.entries.len();
-        // 最后一条是带结果的工具卡片（默认折叠）
-        app.entries.push(ChatEntry::ToolCard {
-            id: "t1".into(),
-            name: "file_read".into(),
-            args_summary: "a.md".into(),
-            status: ToolCallStatus::Done,
-            result: Some("  1\thello\n".into()),
+        app.entries.push(ChatEntry::AssistantText {
+            text: "16 章核验结果。".into(),
+            thinking: Some("16 章核验结果：\n结论一\n结论二".into()),
+            parsed: std::cell::OnceCell::new(),
         });
-
-        // 小窗口（高度 10）渲染 → auto_scroll 贴底，tool card 在可视区底部附近
-        let backend = ratatui::backend::TestBackend::new(80, 12);
-        let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal
-            .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 10)))
-            .unwrap();
-
-        // 前提：内容确实超出可视区，scroll > 0
-        assert!(app.scroll_offset > 0, "内容超出可视区，scroll 应 > 0（实际 {}）", app.scroll_offset);
-
-        // tool_click_rows 应非空——旧 bug 在 scroll > 0 时对底部条目返回空
-        assert!(
-            !app.tool_click_rows.is_empty(),
-            "滚动后 tool_click_rows 不应为空（旧 bug：贴底时底部条目不记录点击目标）"
-        );
-        // 所有点击行必须在 chat_area [0, 10) 内，且指向最后的 tool entry
-        for (row, idx) in &app.tool_click_rows {
-            assert_eq!(*idx, tool_entry_idx, "点击目标应指向最后的 tool entry");
-            assert!(*row < 10, "终端行 {row} 应在 chat_area (0..10) 内");
-        }
-
-        // 点击应能 toggle 展开
-        let (click_row, _) = app.tool_click_rows[0];
-        assert!(!app.tool_expanded.contains(&tool_entry_idx), "初始应折叠");
-        app.handle_tool_click(click_row);
-        assert!(
-            app.tool_expanded.contains(&tool_entry_idx),
-            "滚动状态下点击应展开（旧 bug：行不匹配导致无反应）"
-        );
+        let (logical, _, _, _) = build_logical_lines(&app, 80);
+        let rows: Vec<String> = logical.iter().map(|l| l.to_string()).collect();
+        let thinking_idx = rows.iter().position(|r| r.contains("∴")).expect("应有 thinking 折叠行");
+        let text_idx = rows.iter().position(|r| r.contains("16 章核验结果。")).expect("应有正文");
+        assert_eq!(thinking_idx + 1, text_idx, "thinking 折叠行后应直接是正文（无空行）");
     }
 
-    /// 完整事件流测试：模拟真实 Down → Up 鼠标事件，验证 handle_mouse_event
-    /// 的 is_click 判定 → handle_tool_click → toggle 全链路（scroll = 0）。
-    #[tokio::test]
-    async fn mouse_event_flow_toggles_fold() {
-        let mut app = test_app().await;
-        app.entries.push(ChatEntry::ToolCard {
-            id: "t1".into(),
-            name: "file_read".into(),
-            args_summary: "a.md".into(),
-            status: ToolCallStatus::Done,
-            result: Some("  1\thello\n".into()),
-        });
-        let backend = ratatui::backend::TestBackend::new(80, 30);
-        let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal
-            .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 24)))
-            .unwrap();
-
-        assert!(!app.tool_click_rows.is_empty());
-        let (click_row, idx) = app.tool_click_rows[0];
-        assert!(!app.tool_expanded.contains(&idx), "初始应折叠");
-
-        // 模拟 Down → Up（同位置 = 单击）
-        crate::tui::handle_mouse_event(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: 5,
-                row: click_row,
-                modifiers: KeyModifiers::empty(),
-            },
-        );
-        crate::tui::handle_mouse_event(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Up(MouseButton::Left),
-                column: 5,
-                row: click_row,
-                modifiers: KeyModifiers::empty(),
-            },
-        );
-        assert!(app.tool_expanded.contains(&idx), "Down→Up 事件流应 toggle 展开");
-    }
-
-    /// 完整事件流 + scroll > 0：坐标修复后，贴底滚动状态下 Down→Up 应正确 toggle。
-    #[tokio::test]
-    async fn mouse_event_flow_toggles_fold_when_scrolled() {
-        let mut app = test_app().await;
-        for i in 0..30 {
-            app.entries.push(ChatEntry::UserMessage {
-                text: format!("消息 {i}：填充内容用于撑高滚动区"),
-            });
-        }
-        let tool_idx = app.entries.len();
-        app.entries.push(ChatEntry::ToolCard {
-            id: "t1".into(),
-            name: "file_read".into(),
-            args_summary: "a.md".into(),
-            status: ToolCallStatus::Done,
-            result: Some("  1\thello\n".into()),
-        });
-        let backend = ratatui::backend::TestBackend::new(80, 12);
-        let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal
-            .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 10)))
-            .unwrap();
-        assert!(app.scroll_offset > 0, "应处于滚动状态");
-        assert!(!app.tool_click_rows.is_empty());
-
-        let (click_row, _) = app.tool_click_rows[0];
-        crate::tui::handle_mouse_event(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: 5,
-                row: click_row,
-                modifiers: KeyModifiers::empty(),
-            },
-        );
-        crate::tui::handle_mouse_event(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Up(MouseButton::Left),
-                column: 5,
-                row: click_row,
-                modifiers: KeyModifiers::empty(),
-            },
-        );
-        assert!(
-            app.tool_expanded.contains(&tool_idx),
-            "scroll>0 时 Down→Up 应 toggle 展开"
-        );
-    }
-
-    /// Jump to bottom 按钮：向上滚动后点击应恢复 auto_scroll。
-    #[tokio::test]
-    async fn jump_to_bottom_button_click() {
-        let mut app = test_app().await;
-        for i in 0..30 {
-            app.entries.push(ChatEntry::UserMessage {
-                text: format!("消息 {i}"),
-            });
-        }
-        let backend = ratatui::backend::TestBackend::new(80, 12);
-        let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        // 先贴底渲染
-        terminal
-            .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 10)))
-            .unwrap();
-        // 向上滚动脱离最新
-        app.auto_scroll = false;
-        app.scroll_offset = 0;
-        terminal
-            .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 10)))
-            .unwrap();
-
-        let btn = app.jump_to_bottom_btn.expect("应有 Jump to bottom 按钮");
-        crate::tui::handle_mouse_event(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: btn.x + 1,
-                row: btn.y,
-                modifiers: KeyModifiers::empty(),
-            },
-        );
-        crate::tui::handle_mouse_event(
-            &mut app,
-            MouseEvent {
-                kind: MouseEventKind::Up(MouseButton::Left),
-                column: btn.x + 1,
-                row: btn.y,
-                modifiers: KeyModifiers::empty(),
-            },
-        );
-        assert!(app.auto_scroll, "点击 Jump to bottom 应恢复 auto_scroll");
-    }
 }

@@ -48,32 +48,13 @@ export class RpcError extends Error {
   }
 }
 
-// ─── Agent 流式事件（与后端 AgentEvent 对应，外部标记序列化）──────
+// ─── notification 处理器 ──────────────────────────────────────
 //
-// 后端 AgentEvent 用 serde 外部标记序列化，如 {"TextDelta":{"text":"..."}}。
-// 这里用宽松类型，前端按需 narrow。
+// 后端通过 notification 推送业务事件（agent.event / document.* / block.* 等）。
+// 具体事件结构由业务层（api/types.ts 的 AgentEvent 等）定义，这里只透传 unknown。
+// 注意：AgentEvent 是内部标记序列化 `{"type":"..."}`，见 api/types.ts。
 
-export type AgentEvent = {
-  TextDelta?: { text: string }
-  Thinking?: { text: string }
-  ToolCallBegin?: { id: string; name: string; args: unknown }
-  ToolCallEnd?: { id: string; result_summary: string }
-  PermissionRequired?: {
-    tool_name: string
-    args: unknown
-    message: string
-    reason: unknown
-    suggestions: unknown[]
-  }
-  StepProgress?: { step: number; max_steps: number }
-  PhaseChanged?: { phase: unknown }
-  Usage?: { input_tokens: number; output_tokens: number; context_used: number; context_max: number }
-  Done?: null
-  Error?: { message: string }
-  [key: string]: unknown
-}
-
-type AgentEventHandler = (event: AgentEvent, method: string) => void
+type NotificationHandler = (params: unknown, method: string) => void
 
 // ─── WS client ─────────────────────────────────────────────────
 
@@ -86,7 +67,7 @@ export class WsClient {
   private ws: WebSocket | null = null
   private nextId = 1
   private pending = new Map<RpcId, Pending>()
-  private agentHandlers = new Set<AgentEventHandler>()
+  private agentHandlers = new Set<NotificationHandler>()
   private readonly url: string
   private reconnectDelay = 1000
   private shouldReconnect = true
@@ -149,7 +130,7 @@ export class WsClient {
       // 通知：分发到 agent 处理器
       this.agentHandlers.forEach((h) => {
         try {
-          h(msg.params as AgentEvent, msg.method)
+          h(msg.params, msg.method)
         } catch {
           /* 单个 handler 异常不影响其他 */
         }
@@ -178,14 +159,14 @@ export class WsClient {
    * 订阅所有 notification（底层，收所有 method：agent.event / document / block 等）。
    * 名字历史遗留（原 agent 专用），实际收全部。上层用 onNotification(method, handler) 过滤。
    */
-  onAgentEvent(handler: AgentEventHandler): () => void {
+  onAgentEvent(handler: NotificationHandler): () => void {
     this.agentHandlers.add(handler)
     return () => this.agentHandlers.delete(handler)
   }
 
   /** 订阅 notification（method 过滤）。返回取消订阅。用于 knowledge 变更广播。 */
   onNotification(method: string, handler: (params: unknown) => void): () => void {
-    const h: AgentEventHandler = (_params, m) => {
+    const h: NotificationHandler = (_params, m) => {
       if (m === method) handler(_params)
     }
     return this.onAgentEvent(h)

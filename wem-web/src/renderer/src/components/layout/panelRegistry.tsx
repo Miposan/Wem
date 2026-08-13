@@ -1,14 +1,20 @@
 /**
- * panelRegistry — 面板注册表（只保留 file-tree 文档树）
+ * panelRegistry — 侧边栏面板注册表
+ *
+ * 左侧侧边栏（ActivityBar + SidebarSlot）的面板定义集中在此。
+ * 两个面板：
+ *   - files：工作空间本地目录树（projectStore.dir 为根）
+ *   - documents：知识库文档树（SQLite documents）
  *
  * 老 panel（explorer/search/tags/copilot）已移 _archive/，待按新架构重做。
  */
 
 import type { ComponentType } from 'react'
-import { Files } from 'lucide-react'
+import { FileText, FolderTree } from 'lucide-react'
 import { Sidebar } from './Sidebar'
+import { FileTree } from './FileTree'
 
-export type PanelType = 'file-tree'
+export type PanelType = 'files' | 'documents'
 
 export interface PanelContentProps {
   activeDocId: string | null
@@ -23,16 +29,29 @@ export interface PanelDefinition {
   defaultSlot: 'left' | 'right'
 }
 
-function FileTreeContent(props: PanelContentProps) {
+/** 文件面板：工作空间本地目录（自身读 projectStore，不依赖 contentProps） */
+function FilesContent() {
+  return <FileTree />
+}
+
+/** 文档面板：知识库文档树 */
+function DocumentsContent(props: PanelContentProps) {
   return <Sidebar activeId={props.activeDocId} onActiveChange={props.setActiveDocId} />
 }
 
 const registryMap = {
-  'file-tree': {
-    type: 'file-tree' as const,
+  files: {
+    type: 'files' as const,
+    title: '文件',
+    icon: FolderTree,
+    render: FilesContent,
+    defaultSlot: 'left' as const,
+  },
+  documents: {
+    type: 'documents' as const,
     title: '文档',
-    icon: Files,
-    render: FileTreeContent,
+    icon: FileText,
+    render: DocumentsContent,
     defaultSlot: 'left' as const,
   },
 } satisfies Record<PanelType, PanelDefinition>

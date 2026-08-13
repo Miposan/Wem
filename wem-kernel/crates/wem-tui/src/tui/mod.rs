@@ -9,6 +9,9 @@ pub mod commands;
 pub mod agent_events;
 pub mod docs;
 pub mod ide_context;
+pub mod ws_client;
+pub mod daemon_api;
+pub mod memory_daemon;
 pub mod markdown_blocks;
 pub mod ui;
 
@@ -16,13 +19,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossterm::event::{Event, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
-use wem_core::agent::runtime::AgentRuntime;
-use wem_core::knowledge::storage::SqliteStore;
 
 pub async fn run(
-    runtime: Arc<AgentRuntime>,
+    client: Arc<dyn crate::tui::daemon_api::DaemonApi>,
     model: String,
-    store: Arc<SqliteStore>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     crossterm::terminal::enable_raw_mode()?;
     let stdout = std::io::stdout();
@@ -36,7 +36,7 @@ pub async fn run(
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableFocusChange)?;
     terminal.clear()?;
 
-    let mut app = app::App::new(runtime, model, store).await;
+    let mut app = app::App::new(client, model).await;
 
     // event reader 线程：阻塞 poll + read，把 key/mouse 事件送入 channel
     let running = Arc::new(AtomicBool::new(true));
@@ -134,6 +134,27 @@ pub async fn run(
         }
         if app.pending_model.is_some() {
             app.apply_pending_model().await;
+        }
+        if app.pending_resume_picker {
+            app.pending_resume_picker = false;
+            app.open_session_picker().await;
+        }
+        if app.pending_new_session {
+            app.pending_new_session = false;
+            app.create_new_session().await;
+        }
+        if app.pending_stats {
+            app.pending_stats = false;
+            app.show_stats().await;
+        }
+        if app.pending_docs_refresh {
+            app.pending_docs_refresh = false;
+            app.docs.refresh(app.client.as_ref()).await;
+        }
+        if let Some(key) = app.pending_docs_key.take() {
+            if app.docs.handle_key(key, app.client.as_ref()).await == crate::tui::docs::DocsAction::ExitView {
+                app.view = app::AppView::Chat;
+            }
         }
 
         // ── 绘制 ──

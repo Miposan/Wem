@@ -17,6 +17,24 @@ pub use sqlite_store::SqliteStore;
 
 use crate::knowledge::model::{Block, BlockProperties, Document, MoveTarget};
 
+// ─── 存储变更事件 ─────────────────────────────────────────────
+
+/// 存储层变更事件。
+///
+/// `SqliteStore` 是知识库的单一真相来源，任何写入（人经 RPC、agent 经 doc_* 工具、
+/// 未来 Loro 远端 update）都会发一条 [`StoreEvent`] 到内部 broadcast channel。
+/// daemon 订阅后转发给所有 WS 连接（前端 `block.*`/`document.*` 广播刷新），
+/// 未来 LoroSync 也订阅这里派生 CRDT update。
+#[derive(Debug, Clone)]
+pub enum StoreEvent {
+    DocumentCreated { document: Document },
+    DocumentUpdated { doc_id: String },
+    DocumentDeleted { doc_id: String },
+    BlockCreated { block: Block },
+    BlockUpdated { doc_id: String, block_id: String },
+    BlockDeleted { doc_id: String, block_id: String },
+}
+
 // ─── 文档树存储接口（文档树索引 LoroDoc 的操作）──────────────────
 
 /// 文档树操作接口

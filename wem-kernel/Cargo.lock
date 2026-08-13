@@ -4975,10 +4975,12 @@ name = "wem-tui"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "async-trait",
  "axum",
  "clap",
  "crossterm",
  "eventsource-stream",
+ "futures-util",
  "image",
  "pulldown-cmark",
  "ratatui",
@@ -4988,6 +4990,7 @@ dependencies = [
  "similar",
  "syntect",
  "tokio",
+ "tokio-tungstenite 0.26.2",
  "unicode-width",
  "uuid",
  "wem-core",

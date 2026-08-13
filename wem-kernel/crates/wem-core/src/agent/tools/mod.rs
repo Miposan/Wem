@@ -27,6 +27,7 @@ pub mod shell_ops;
 pub mod search_ops;
 pub mod context_tool;
 pub mod current_time;
+pub mod knowledge_ops;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -70,6 +71,8 @@ pub struct ToolContext {
     pub context_used: u32,
     /// 上下文窗口上限（token）
     pub context_max: u32,
+    /// 知识库存储（knowledge_ops 工具用；daemon 注入，None = 未注入，工具报错）
+    pub store: Option<Arc<crate::knowledge::storage::SqliteStore>>,
 }
 
 // ─── 工具分类 ──────────────────────────────────────────────────
@@ -169,18 +172,36 @@ pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
     exec: Arc<ExecManager>,
     file_tracker: Arc<file_tracker::FileReadTracker>,
+    /// 知识库存储（knowledge_ops 工具用；None = 未注入）
+    store: Option<Arc<crate::knowledge::storage::SqliteStore>>,
 }
 
 impl ToolRegistry {
     pub fn new() -> Self {
-        let mut reg = Self { tools: HashMap::new(), exec: Arc::new(ExecManager::new()), file_tracker: Arc::new(file_tracker::FileReadTracker::new()) };
+        let mut reg = Self {
+            tools: HashMap::new(),
+            exec: Arc::new(ExecManager::new()),
+            file_tracker: Arc::new(file_tracker::FileReadTracker::new()),
+            store: None,
+        };
         reg.register_filesystem_tools();
         reg.register_search_tools();
         reg.register_shell_tools();
         reg.register_exec_tools();
+        reg.register_knowledge_tools();
         reg.register(Arc::new(context_tool::GetContextRemaining));
         reg.register(Arc::new(current_time::CurrentTime));
         reg
+    }
+
+    /// 注入知识库存储（daemon 启动时调用；注入后 knowledge_ops 工具可用）。
+    pub fn set_store(&mut self, store: Arc<crate::knowledge::storage::SqliteStore>) {
+        self.store = Some(store);
+    }
+
+    /// 取知识库存储（AgentLoop 注入每个 ToolContext 用）
+    pub fn store(&self) -> Option<Arc<crate::knowledge::storage::SqliteStore>> {
+        self.store.clone()
     }
 
     /// 持久进程管理器（AgentLoop 注入每个 ToolContext 用）
@@ -216,6 +237,15 @@ impl ToolRegistry {
     fn register_exec_tools(&mut self) {
         self.register(Arc::new(exec_ops::ExecCommand));
         self.register(Arc::new(exec_ops::WriteStdin));
+    }
+
+    /// 知识库工具（doc_*，读写知识库文档块；依赖注入的 store）
+    fn register_knowledge_tools(&mut self) {
+        self.register(Arc::new(knowledge_ops::DocList));
+        self.register(Arc::new(knowledge_ops::DocRead));
+        self.register(Arc::new(knowledge_ops::DocAppendBlock));
+        self.register(Arc::new(knowledge_ops::DocUpdateBlock));
+        self.register(Arc::new(knowledge_ops::DocDeleteBlock));
     }
 
     pub fn register(&mut self, tool: Arc<dyn Tool>) {

@@ -17,19 +17,32 @@ use rusqlite::{params, Connection};
 use crate::knowledge::model::{Block, BlockProperties, BlockType, Document, MoveTarget};
 use crate::repo::init::Db;
 
-use super::{BlockStore, DocumentStore, StoreError};
+use super::{BlockStore, DocumentStore, StoreError, StoreEvent};
 
 /// SQLite 主存储
 pub struct SqliteStore {
     db: Db,
+    /// 变更事件广播（订阅者：daemon → WS 转发给前端；未来 LoroSync → CRDT update）
+    events: tokio::sync::broadcast::Sender<StoreEvent>,
 }
 
 impl SqliteStore {
     pub fn new(db: Db) -> Self {
-        let store = Self { db };
+        let (events, _) = tokio::sync::broadcast::channel(256);
+        let store = Self { db, events };
         // 惰性全量重建派生索引：有块但索引表为空（新库/迁移后）时一次补齐
         store.ensure_tree_indexes();
         store
+    }
+
+    /// 订阅变更事件（daemon 转发给前端 / 未来 LoroSync 派生 update）
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<StoreEvent> {
+        self.events.subscribe()
+    }
+
+    /// 发出变更事件（无订阅者时静默忽略）
+    fn emit(&self, ev: StoreEvent) {
+        let _ = self.events.send(ev);
     }
 
     /// 惰性检查并重建缺失的派生索引（`block_tree_index`）。
@@ -490,6 +503,7 @@ impl DocumentStore for SqliteStore {
             rusqlite::params_from_iter(doc_to_params(doc).iter().map(|p| p.as_ref())),
         )
         .map_err(|e| StoreError::Db(format!("create_document: {e}")))?;
+        self.emit(StoreEvent::DocumentCreated { document: doc.clone() });
         Ok(())
     }
 
@@ -548,6 +562,7 @@ impl DocumentStore for SqliteStore {
             params![doc_id, title, now],
         )
         .map_err(|e| StoreError::Db(e.to_string()))?;
+        self.emit(StoreEvent::DocumentUpdated { doc_id: doc_id.to_string() });
         Ok(())
     }
 
@@ -580,6 +595,7 @@ impl DocumentStore for SqliteStore {
             params![doc_id, new_parent, now],
         )
         .map_err(|e| StoreError::Db(e.to_string()))?;
+        self.emit(StoreEvent::DocumentUpdated { doc_id: doc_id.to_string() });
         Ok(())
     }
 
@@ -599,6 +615,7 @@ impl DocumentStore for SqliteStore {
             conn.execute("DELETE FROM block_tree_index WHERE doc_id = ?1", params![id])
                 .map_err(|e| StoreError::Db(e.to_string()))?;
         }
+        self.emit(StoreEvent::DocumentDeleted { doc_id: doc_id.to_string() });
         Ok(())
     }
 
@@ -620,6 +637,7 @@ impl DocumentStore for SqliteStore {
             )
             .map_err(|e| StoreError::Db(e.to_string()))?;
         }
+        self.emit(StoreEvent::DocumentUpdated { doc_id: doc_id.to_string() });
         Ok(())
     }
 
@@ -639,6 +657,7 @@ impl DocumentStore for SqliteStore {
             params![doc_id, new_json],
         )
         .map_err(|e| StoreError::Db(e.to_string()))?;
+        self.emit(StoreEvent::DocumentUpdated { doc_id: doc_id.to_string() });
         Ok(())
     }
 }
@@ -716,6 +735,8 @@ impl SqliteStore {
         Self::rebuild_tree_index_impl(&*tx, doc_id)?;
         tx.commit()
             .map_err(|e| StoreError::Db(format!("replace_doc_blocks commit: {e}")))?;
+        // 整文档替换：发一条 block 级变更（block_id 空），前端 refetch 整文档
+        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: String::new() });
         Ok(())
     }
 }
@@ -779,6 +800,7 @@ impl BlockStore for SqliteStore {
         }
         // 重建派生索引（标题/缩进可能变化）
         self.rebuild_tree_index(&conn, &block.doc_id)?;
+        self.emit(StoreEvent::BlockCreated { block: block.clone() });
         Ok(())
     }
 
@@ -845,6 +867,7 @@ impl BlockStore for SqliteStore {
         }
         // type/content/properties 变化都可能影响树结构（标题区间/列表嵌套/hpath）→ 重建
         self.rebuild_tree_index(&conn, doc_id)?;
+        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
         Ok(())
     }
 
@@ -898,6 +921,7 @@ impl BlockStore for SqliteStore {
             _ => {} // 同为可索引/不可索引：内容未变，无需维护
         }
         self.rebuild_tree_index(&conn, doc_id)?;
+        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
         Ok(())
     }
 
@@ -930,6 +954,7 @@ impl BlockStore for SqliteStore {
         }
         // 内容变化 → hpath 可能变 → 重建派生索引
         self.rebuild_tree_index(&conn, doc_id)?;
+        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
         Ok(())
     }
 
@@ -945,6 +970,7 @@ impl BlockStore for SqliteStore {
         ).map_err(|e| StoreError::Db(e.to_string()))?;
         // heading level 在 properties → 树结构可能变 → 重建
         self.rebuild_tree_index(&conn, doc_id)?;
+        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
         Ok(())
     }
 
@@ -962,6 +988,7 @@ impl BlockStore for SqliteStore {
             params![doc_id, block_id, new_sort, now],
         ).map_err(|e| StoreError::Db(e.to_string()))?;
         self.rebuild_tree_index(&conn, doc_id)?;
+        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
         Ok(())
     }
 
@@ -975,6 +1002,7 @@ impl BlockStore for SqliteStore {
         .map_err(|e| StoreError::Db(e.to_string()))?;
         // 缩进变化 → 列表树结构变化 → 重建派生索引
         self.rebuild_tree_index(&conn, doc_id)?;
+        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
         Ok(())
     }
 
@@ -990,6 +1018,7 @@ impl BlockStore for SqliteStore {
             params![block_id],
         ).map_err(|e| StoreError::Db(e.to_string()))?;
         self.rebuild_tree_index(&conn, doc_id)?;
+        self.emit(StoreEvent::BlockDeleted { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
         Ok(())
     }
 
@@ -1139,7 +1168,7 @@ mod tests {
     #[test]
     fn move_document_rejects_cycle() {
         let store = SqliteStore::new(init_memory_db());
-        let mut a = doc("a");
+        let a = doc("a");
         let mut b = doc("b");
         b.parent_doc_id = Some("a".into());
         store.create_document(&a).unwrap();

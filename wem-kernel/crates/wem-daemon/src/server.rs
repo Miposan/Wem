@@ -83,13 +83,19 @@ pub fn build_app(
         .allow_methods(Any)
         .allow_headers(Any);
 
+    // WS 连接注册表：store 变更广播器 + ws_handler 共享
+    let connections: std::sync::Arc<dashmap::DashMap<usize, ws::WsSink>> =
+        std::sync::Arc::new(dashmap::DashMap::new());
+    // store 变更 → 广播给所有 WS 连接（人经 RPC / agent 经 doc_* 工具统一走这里）
+    ws::spawn_store_broadcaster(store.clone(), connections.clone());
+
     let ws_routes = Router::new()
         .route("/ws", get(ws::ws_handler))
         .with_state(ws::WsState {
             agent: agent_state,
             store,
             sync: sync_backend,
-            connections: std::sync::Arc::new(dashmap::DashMap::new()),
+            connections,
             next_conn_id: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         });
 

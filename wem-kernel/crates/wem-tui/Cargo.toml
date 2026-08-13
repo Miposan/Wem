@@ -23,6 +23,13 @@ clap = { version = "4", features = ["derive"] }
 # 异步运行时（main + cli 事件循环）
 tokio = { version = "1", features = ["full"] }
 
+# WS 客户端（CLI 连 daemon 的 /ws，JSON-RPC）
+tokio-tungstenite = "0.26"
+futures-util = "0.3"
+
+# async trait（DaemonApi 抽象：WS 客户端 / 内存测试实现）
+async-trait = "0.1"
+
 # main.rs 的 serve 子命令启动 HTTP server
 axum = { version = "0.8", features = ["multipart"] }
 

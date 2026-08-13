@@ -40,31 +40,30 @@
 //! - **事件广播**：循环的每个阶段变化、文本增量、工具调用结果都通过 broadcast channel 发出，
 //!   供 SSE 推送、UI 更新等消费。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures::StreamExt;
 use tokio::sync::Mutex;
 
 use crate::agent::context::ContextManager;
 use crate::agent::model_registry::ModelRegistry;
-use crate::agent::permission::{ApprovalDecision, Decision, DecisionReason, PermissionEngine, ToolCall};
+use crate::agent::permission::PermissionEngine;
 use crate::agent::prompt;
 use crate::agent::provider::{ContentBlock, Message, Role, StreamEvent, TokenUsage, ToolDef};
 use crate::agent::retry::{self, RetryPolicy};
-use crate::agent::session::{AgentEvent, PendingApproval, Phase, Session, SessionState};
-use crate::agent::tools::{ToolContext, ToolRegistry, ToolResult};
+use crate::agent::session::{AgentEvent, Phase, Session, SessionState};
+use crate::agent::tools::{ToolRegistry, ToolResult};
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
-const MAX_TOOL_CONCURRENCY: usize = 8;
+pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
 
 /// 连续失败保护阈值：连续 N 轮工具调用全部失败 → 终止循环（防模型死循环烧 token）
 const MAX_CONSECUTIVE_TOOL_FAILURES: u32 = 4;
 
 /// 把超大工具输出写到系统临时文件，返回路径（供结果引用，对标 Claude Code maxResultSizeChars 落盘）
-fn write_tool_output(content: &str) -> std::io::Result<std::path::PathBuf> {
+pub(crate) fn write_tool_output(content: &str) -> std::io::Result<std::path::PathBuf> {
     let dir = std::env::temp_dir().join("wem-tools");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}.txt", uuid::Uuid::new_v4()));
@@ -74,23 +73,24 @@ fn write_tool_output(content: &str) -> std::io::Result<std::path::PathBuf> {
 
 pub struct AgentLoop {
     registry: Arc<ModelRegistry>,                    // 模型路由表（模型名 → 端点 provider）
-    tools: Arc<ToolRegistry>,                         // 工具注册表，按名称查找工具
-    permission: Arc<Mutex<PermissionEngine>>,           // 权限引擎（模式 + 规则 + 危险路径保护）
+    pub(crate) tools: Arc<ToolRegistry>,                         // 工具注册表，按名称查找工具
+    pub(crate) permission: Arc<Mutex<PermissionEngine>>,           // 权限引擎（模式 + 规则 + 危险路径保护）
     context_manager: ContextManager,                  // 上下文窗口管理器（截断 + 压缩）
-    max_context_tokens: u32,                          // 上下文窗口上限（状态栏 context% 显示用）
+    pub(crate) max_context_tokens: u32,                          // 上下文窗口上限（状态栏 context% 显示用）
     retry_policy: RetryPolicy,                        // LLM 调用重试策略
-    event_tx: tokio::sync::broadcast::Sender<AgentEvent>, // 事件广播发送端
-    cancel: tokio_util::sync::CancellationToken,      // 取消令牌，用于中断循环
+    pub(crate) event_tx: tokio::sync::broadcast::Sender<AgentEvent>, // 事件广播发送端
+    pub(crate) cancel: tokio_util::sync::CancellationToken,      // 取消令牌，用于中断循环
     persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>, // 消息持久化回调
-    hooks: crate::agent::hooks::HookEngine, // 生命周期 hooks（PreToolUse/PostToolUse/Stop）
-    current_context_used: AtomicU32, // 当前会话上下文用量（token），每轮更新，get_context_remaining 用
+    pub(crate) hooks: crate::agent::hooks::HookEngine, // 生命周期 hooks（PreToolUse/PostToolUse/Stop）
+    pub(crate) current_context_used: AtomicU32, // 当前会话上下文用量（token），每轮更新，get_context_remaining 用
+    stats: Arc<crate::agent::stats::AgentStats>, // 全局统计聚合器（跨 session 累计）
 }
 
 /// LLM 返回的待执行工具调用
-struct PendingToolCall {
-    id: String,           // tool_use_id，用于将工具结果与调用配对
-    name: String,         // 工具名称
-    args_json: String,    // 工具参数的 JSON 字符串（可能跨多个 delta 片段拼接）
+pub(crate) struct PendingToolCall {
+    pub(crate) id: String,           // tool_use_id，用于将工具结果与调用配对
+    pub(crate) name: String,         // 工具名称
+    pub(crate) args_json: String,    // 工具参数的 JSON 字符串（可能跨多个 delta 片段拼接）
 }
 
 /// 循环阶段枚举，用于状态机和事件广播。
@@ -174,6 +174,7 @@ impl AgentLoop {
         persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>,
         permission: Arc<Mutex<PermissionEngine>>,
         hooks: crate::agent::hooks::HookEngine,
+        stats: Arc<crate::agent::stats::AgentStats>,
     ) -> Self {
         Self {
             registry,
@@ -187,6 +188,7 @@ impl AgentLoop {
             persist_fn,
             hooks,
             current_context_used: AtomicU32::new(0),
+            stats,
         }
     }
 
@@ -235,6 +237,7 @@ impl AgentLoop {
             if self.cancel.is_cancelled() {
                 self.advance_phase(&mut phase, LoopPhase::Cancelled)?;
                 self.finish_completed(session).await;
+                self.stats.record_cancelled();
                 return Ok(());
             }
 
@@ -246,6 +249,7 @@ impl AgentLoop {
             // max_steps = 0 表示不限（UI 只显示当前 step）
             let _ = self.event_tx.send(AgentEvent::StepProgress { step, max_steps: 0 });
             step += 1;
+            self.stats.record_turn();
 
             self.advance_phase(&mut phase, LoopPhase::StreamingModel)?;
             let output = match self.stream_model_response(&turn).await {
@@ -262,6 +266,7 @@ impl AgentLoop {
             if self.cancel.is_cancelled() {
                 self.advance_phase(&mut phase, LoopPhase::Cancelled)?;
                 self.finish_completed(session).await;
+                self.stats.record_cancelled();
                 return Ok(());
             }
 
@@ -273,12 +278,14 @@ impl AgentLoop {
                     context_used: u.input_tokens,
                     context_max: self.max_context_tokens,
                 });
+                self.stats.record_tokens(u.input_tokens as u64, u.output_tokens as u64);
             }
 
             if output.tool_calls.is_empty() {
                 self.persist(&session_id, session).await;
                 self.advance_phase(&mut phase, LoopPhase::Completed)?;
                 self.finish_completed(session).await;
+                self.stats.record_completed();
                 return Ok(());
             }
 
@@ -295,6 +302,21 @@ impl AgentLoop {
             // Anthropic 协议要求 tool_result 与 tool_use **同序**：execute_tools 并发执行
             // 返回完成序，需按调用序（output.tool_calls）回正，否则 anthropic/deepseek 端点 400。
             let results = Self::reorder_tool_results(results, &output.tool_calls);
+
+            // 统计：把结果按 id 配对回工具名，记录每个工具的调用/失败次数
+            let tool_stats: Vec<(&str, bool)> = results
+                .iter()
+                .map(|(id, r)| {
+                    let name = output
+                        .tool_calls
+                        .iter()
+                        .find(|tc| tc.id == *id)
+                        .map(|tc| tc.name.as_str())
+                        .unwrap_or("unknown");
+                    (name, r.is_error)
+                })
+                .collect();
+            self.stats.record_tools(&tool_stats);
 
             // 连续失败保护：本轮所有工具调用都失败 = 模型可能陷入错误循环（调错工具名/
             // 参数/路径）。有任一成功则重置；连续 MAX 轮全失败 → 终止，防无限烧 token。
@@ -598,365 +620,7 @@ fn is_permission_denied(r: &ToolResult) -> bool {
         let _ = self.event_tx.send(AgentEvent::Error {
             message: err.to_string(),
         });
+        self.stats.record_error();
         err
-    }
-
-    /// 执行工具调用（含权限检查、并发分批、审批）。
-    ///
-    /// 执行分两个阶段：
-    /// 1. **权限检查 + 校验**（顺序）：args 解析 → validate_input → 权限引擎，
-    ///    分为 Auto / Ask / Denied / Blocked / Invalid
-    /// 2. **执行**：
-    ///    - Auto 按 is_concurrency_safe 分批 —— 连续只读并入并发批（上限
-    ///      MAX_TOOL_CONCURRENCY），写类串行（避免并行竞争）
-    ///    - Blocked / Denied / Invalid 即时返回错误（Invalid 错误回灌模型修正）
-    ///    - Ask 顺序等待用户审批
-    async fn execute_tools(
-        &self,
-        session: &Arc<Mutex<Session>>,
-        tool_calls: &[PendingToolCall],
-        allowed_tools: &[String],
-        working_dir: &std::path::Path,
-        session_id: &str,
-    ) -> Vec<(String, ToolResult)> {
-        let allowed_set: HashSet<&str> = allowed_tools.iter().map(String::as_str).collect();
-        let restricted = !allowed_set.is_empty();
-
-        // Phase 1: 权限检查 + 输入校验
-        enum Scheduled<'a> {
-            // Auto(tc, args, concurrency_safe)：可执行，cs 决定并入并发批还是串行
-            Auto(&'a PendingToolCall, serde_json::Value, bool),
-            Ask(&'a PendingToolCall, serde_json::Value, Decision),
-            Denied(&'a PendingToolCall),
-            Blocked(&'a PendingToolCall),
-            Invalid(&'a PendingToolCall, String), // args 解析 / 校验失败，错误回灌模型
-        }
-
-        let mut scheduled = Vec::with_capacity(tool_calls.len());
-        {
-            let mut gate = self.permission.lock().await;
-            for tc in tool_calls {
-                // args 解析：失败直接回灌错误（修早期 unwrap_or(Null) 静默吞）
-                let args_val: serde_json::Value = match serde_json::from_str(&tc.args_json) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let _ = self.event_tx.send(AgentEvent::ToolCallBegin {
-                            id: tc.id.clone(),
-                            name: tc.name.clone(),
-                            args: serde_json::Value::Null,
-                        });
-                        scheduled.push(Scheduled::Invalid(
-                            tc,
-                            format!("Invalid JSON args for {}: {}", tc.name, e),
-                        ));
-                        continue;
-                    }
-                };
-
-                let _ = self.event_tx.send(AgentEvent::ToolCallBegin {
-                    id: tc.id.clone(),
-                    name: tc.name.clone(),
-                    args: args_val.clone(),
-                });
-
-                if restricted && !allowed_set.contains(tc.name.as_str()) {
-                    scheduled.push(Scheduled::Blocked(tc));
-                    continue;
-                }
-
-                let decision = match self.tools.get(&tc.name) {
-                    Some(tool) => {
-                        // validate_input（独立阶段，权限之前；失败回灌模型）
-                        if let Err(msg) = tool.validate_input(&args_val) {
-                            scheduled.push(Scheduled::Invalid(tc, msg));
-                            continue;
-                        }
-                        let call = ToolCall {
-                            name: &tc.name,
-                            path: tool.path_target(&args_val),
-                            command: tool.command_target(&args_val),
-                            is_read_only: tool.is_read_only(&args_val),
-                            tool_decision: tool.check_permissions(&args_val),
-                        };
-                        gate.check(&call)
-                    }
-                    None => Decision::Deny {
-                        message: format!("Unknown tool: {}", tc.name),
-                        reason: DecisionReason::Default,
-                    },
-                };
-                match decision {
-                    Decision::Allow { .. } => {
-                        let cs = self
-                            .tools
-                            .get(&tc.name)
-                            .map(|t| t.is_concurrency_safe(&args_val))
-                            .unwrap_or(false);
-                        scheduled.push(Scheduled::Auto(tc, args_val, cs));
-                    }
-                    Decision::Deny { .. } => scheduled.push(Scheduled::Denied(tc)),
-                    Decision::Ask { .. } => scheduled.push(Scheduled::Ask(tc, args_val, decision)),
-                }
-            }
-        }
-
-        let mut results = Vec::new();
-
-        // Phase 2a: Auto 工具按 is_concurrency_safe 分批
-        //   连续 concurrency_safe 的并入并发批（buffer_unordered 限并发），
-        //   否则各自串行（写类不并行，避免竞争）
-        let auto: Vec<(&PendingToolCall, &serde_json::Value, bool)> = scheduled
-            .iter()
-            .filter_map(|s| match s {
-                Scheduled::Auto(tc, args, cs) => Some((*tc, args, *cs)),
-                _ => None,
-            })
-            .collect();
-
-        let mut i = 0;
-        while i < auto.len() {
-            if auto[i].2 {
-                // 收集连续 concurrency_safe 的为一批，并发执行
-                let mut j = i;
-                while j < auto.len() && auto[j].2 {
-                    j += 1;
-                }
-                let futs: Vec<_> = auto[i..j]
-                    .iter()
-                    .map(|(tc, args, _)| {
-                        self.execute_single_tool(
-                            tc.id.clone(),
-                            tc.name.clone(),
-                            (*args).clone(),
-                            working_dir,
-                            session_id,
-                        )
-                    })
-                    .collect();
-                let batch_results: Vec<(String, ToolResult)> = futures::stream::iter(futs)
-                    .buffer_unordered(MAX_TOOL_CONCURRENCY)
-                    .collect()
-                    .await;
-                results.extend(batch_results);
-                i = j;
-            } else {
-                // 串行执行
-                let (tc, args, _) = auto[i];
-                let r = self
-                    .execute_single_tool(
-                        tc.id.clone(),
-                        tc.name.clone(),
-                        (*args).clone(),
-                        working_dir,
-                        session_id,
-                    )
-                    .await;
-                results.push(r);
-                i += 1;
-            }
-        }
-
-        // Phase 2b: Blocked / Denied / Invalid 即时处理
-        for s in &scheduled {
-            match s {
-                Scheduled::Blocked(tc) => {
-                    results.push((
-                        tc.id.clone(),
-                        ToolResult::error(format!(
-                            "Tool '{}' is not allowed in this session",
-                            tc.name
-                        )),
-                    ));
-                }
-                Scheduled::Denied(tc) => {
-                    results.push((
-                        tc.id.clone(),
-                        ToolResult::error(format!("Permission denied for tool: {}", tc.name)),
-                    ));
-                }
-                Scheduled::Invalid(tc, msg) => {
-                    results.push((tc.id.clone(), ToolResult::error(msg.clone())));
-                }
-                _ => {}
-            }
-        }
-
-        // Phase 2c: 顺序处理 Ask（需要用户交互，无法并行）
-        for s in &scheduled {
-            if let Scheduled::Ask(tc, args_val, decision) = s {
-                let result = self
-                    .handle_ask_permission(session, tc, args_val, working_dir, session_id, decision.clone())
-                    .await;
-                results.push(result);
-            }
-        }
-
-        results
-    }
-
-    /// 执行单个工具调用。
-    /// 从 ToolRegistry 查找工具并执行，传入工作目录和数据库上下文。
-    async fn execute_single_tool(
-        &self,
-        id: String,
-        name: String,
-        args: serde_json::Value,
-        working_dir: &std::path::Path,
-        session_id: &str,
-    ) -> (String, ToolResult) {
-        // PreToolUse hook（对标 Claude Code，工具执行前用户命令可阻止）
-        let pre_payload = serde_json::json!({ "tool": &name });
-        if let crate::agent::hooks::HookOutcome::Block(msg) = self.hooks
-            .run(crate::agent::hooks::HookEvent::PreToolUse, Some(&name), &pre_payload)
-            .await
-        {
-            return (id, ToolResult::error(format!("blocked by PreToolUse hook: {}", msg)));
-        }
-        let tool = self.tools.get(&name);
-        let mut result = match &tool {
-            Some(t) => {
-                let ctx = ToolContext {
-                    working_dir: working_dir.to_path_buf(),
-                    session_id: session_id.to_string(),
-                    cancel: self.cancel.clone(),
-                    progress: self.event_tx.clone(),
-                    exec: self.tools.exec_manager(),
-                    file_tracker: self.tools.file_tracker(),
-                    context_used: self.current_context_used.load(Ordering::Relaxed),
-                    context_max: self.max_context_tokens,
-                };
-                t.execute(args, &ctx).await
-            }
-            None => ToolResult::error(format!("Unknown tool: {}", name)),
-        };
-        // 超大输出落盘（对标 Claude Code maxResultSizeChars），避免撑爆上下文窗口。
-        // 成功与失败结果**都**截断——失败的 shell_exec（编译错误墙/崩溃转储）输出可能上 MB，
-        // 若只截成功，一次失败就能塞满上下文窗口。
-        if let Some(t) = &tool {
-            let max = t.max_result_chars();
-            if result.content.len() > max {
-                if let Ok(path) = write_tool_output(&result.content) {
-                    let total = result.content.len();
-                    let cut = result.content.floor_char_boundary(max);
-                    let preview = result.content[..cut].to_string();
-                    result.content = format!(
-                        "{}\n\n[... truncated ({} chars), full output saved to: {}]",
-                        preview,
-                        total,
-                        path.display()
-                    );
-                }
-            }
-        }
-        // PostToolUse hook（对标 Claude Code，工具执行后通知）
-        let post_payload = serde_json::json!({ "tool": &name, "is_error": result.is_error });
-        let _ = self.hooks
-            .run(crate::agent::hooks::HookEvent::PostToolUse, Some(&name), &post_payload)
-            .await;
-        (id, result)
-    }
-
-    /// 处理 Ask 权限的工具调用。
-    ///
-    /// 流程：
-    /// 1. 将 PendingApproval 存入 Session，状态设为 WaitingApproval
-    /// 2. 广播 PermissionRequired 事件（通知前端弹出审批 UI）
-    /// 3. 通过 oneshot channel 等待用户决定（120s 超时）
-    /// 4. 用户批准 → 落规则到 PermissionEngine + 执行工具
-    /// 5. 用户拒绝 → 返回错误信息
-    async fn handle_ask_permission(
-        &self,
-        session: &Arc<Mutex<Session>>,
-        tc: &PendingToolCall,
-        args_val: &serde_json::Value,
-        working_dir: &std::path::Path,
-        session_id: &str,
-        decision: Decision,
-    ) -> (String, ToolResult) {
-        // 从 Ask 决策提取说明/原因/建议，随事件广播给前端/CLI 呈现
-        let (message, reason, suggestions) = match &decision {
-            Decision::Ask { message, reason, suggestions } => {
-                (message.clone(), reason.clone(), suggestions.clone())
-            }
-            // 非 Ask 决策不应进入此函数，兜底
-            _ => ("需要确认".to_string(), DecisionReason::Default, Vec::new()),
-        };
-
-        let (approval_tx, approval_rx) = tokio::sync::oneshot::channel::<ApprovalDecision>();
-        {
-            let mut s = session.lock().await;
-            if s.pending_approval.is_some() {
-                return (
-                    tc.id.clone(),
-                    ToolResult::error("Another tool approval is already pending"),
-                );
-            }
-            s.pending_approval = Some(PendingApproval {
-                tool_name: tc.name.clone(),
-                args: args_val.clone(),
-                tx: approval_tx,
-            });
-            s.set_state(SessionState::WaitingApproval);
-        }
-
-        let _ = self.event_tx.send(AgentEvent::PermissionRequired {
-            tool_name: tc.name.clone(),
-            args: args_val.clone(),
-            message,
-            reason,
-            suggestions,
-        });
-
-        // 等待用户审批；取消/超时/通道关闭一律视为 Deny（fail-safe）
-        let approval: ApprovalDecision = tokio::select! {
-            _ = self.cancel.cancelled() => ApprovalDecision::Deny,
-            recv = tokio::time::timeout(Duration::from_secs(120), approval_rx) => match recv {
-                Ok(Ok(dec)) => dec,
-                _ => ApprovalDecision::Deny,
-            },
-        };
-
-        {
-            let mut s = session.lock().await;
-            s.pending_approval = None;
-            if s.state == SessionState::WaitingApproval {
-                s.set_state(SessionState::Running);
-            }
-        }
-
-        // 落规则（AllowAlways / DenyAlways 生效，AllowOnce / Deny 无副作用）
-        {
-            let mut gate = self.permission.lock().await;
-            gate.apply_approval(&approval);
-        }
-
-        let allowed = matches!(
-            approval,
-            ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways { .. }
-        );
-        if !allowed {
-            return (
-                tc.id.clone(),
-                ToolResult::error(format!("Permission denied for tool: {}", tc.name)),
-            );
-        }
-
-        let result = match self.tools.get(&tc.name) {
-            Some(tool) => {
-                let ctx = ToolContext {
-                    working_dir: working_dir.to_path_buf(),
-                    session_id: session_id.to_string(),
-                    cancel: self.cancel.clone(),
-                    progress: self.event_tx.clone(),
-                    exec: self.tools.exec_manager(),
-                    file_tracker: self.tools.file_tracker(),
-                    context_used: self.current_context_used.load(Ordering::Relaxed),
-                    context_max: self.max_context_tokens,
-                };
-                tool.execute(args_val.clone(), &ctx).await
-            }
-            None => ToolResult::error(format!("Unknown tool: {}", tc.name)),
-        };
-        (tc.id.clone(), result)
     }
 }

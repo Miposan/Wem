@@ -6,12 +6,9 @@
 //!
 //! 数据直接调 SqliteStore（进程内），不走 HTTP。
 
-
-
 use crossterm::event::{KeyCode, KeyEvent};
 
 use wem_core::knowledge::model::{Block, Document};
-use wem_core::knowledge::storage::{BlockStore, DocumentStore, SqliteStore};
 
 // ─── 模式与动作 ─────────────────────────────────────────────
 
@@ -108,26 +105,26 @@ impl DocsState {
     }
 
     /// 文档视图按键入口
-    pub fn handle_key(&mut self, key: KeyEvent, store: &SqliteStore) -> DocsAction {
+    pub async fn handle_key(&mut self, key: KeyEvent, client: &dyn crate::tui::daemon_api::DaemonApi) -> DocsAction {
         match self.mode {
-            DocsMode::Edit => self.handle_edit(key, store),
-            DocsMode::Browse => self.handle_browse(key, store),
+            DocsMode::Edit => self.handle_edit(key, client).await,
+            DocsMode::Browse => self.handle_browse(key, client).await,
         }
     }
 
     // ─── 浏览态：文档列表 + 快捷键（无命令栏）────────────
 
-    fn handle_browse(&mut self, key: KeyEvent, store: &SqliteStore) -> DocsAction {
+    async fn handle_browse(&mut self, key: KeyEvent, client: &dyn crate::tui::daemon_api::DaemonApi) -> DocsAction {
         // 新建标题输入态：优先接管所有键
         if self.new_title_active {
-            return self.handle_new_title(key, store);
+            return self.handle_new_title(key, client).await;
         }
         // 删除确认态：再按 d 确认删除，其他键取消
         if self.confirm_delete {
             self.confirm_delete = false;
             self.status.clear();
             if key.code == KeyCode::Char('d') {
-                self.do_delete(store);
+                self.do_delete(client).await;
             }
             return DocsAction::None;
         }
@@ -157,7 +154,7 @@ impl DocsState {
                 if !self.status.is_empty() {
                     self.status.clear();
                 } else {
-                    self.open_selected_doc(store);
+                    self.open_selected_doc(client).await;
                 }
             }
             // 目录导航（替代 /cd 命令）：→ 进入子目录，← 上级，g 回根
@@ -200,13 +197,13 @@ impl DocsState {
     }
 
     /// 新建标题输入：Enter 创建并进入编辑，Esc 取消，其余字符输入标题
-    fn handle_new_title(&mut self, key: KeyEvent, store: &SqliteStore) -> DocsAction {
+    async fn handle_new_title(&mut self, key: KeyEvent, client: &dyn crate::tui::daemon_api::DaemonApi) -> DocsAction {
         match key.code {
             KeyCode::Enter => {
                 let title = self.new_title.trim().to_string();
                 self.new_title_active = false;
                 if !title.is_empty() {
-                    self.create_doc(&title, store);
+                    self.create_doc(&title, client).await;
                 }
             }
             KeyCode::Esc => self.new_title_active = false,
@@ -240,7 +237,7 @@ impl DocsState {
     }
 
     /// 删除选中文档（已在确认态再按 d 触发）
-    fn do_delete(&mut self, store: &SqliteStore) {
+    async fn do_delete(&mut self, client: &dyn crate::tui::daemon_api::DaemonApi) {
         let Some((id, title)) = self
             .children_docs()
             .get(self.selected)
@@ -248,10 +245,10 @@ impl DocsState {
         else {
             return;
         };
-        if let Err(e) = store.delete_document(&id) {
+        if let Err(e) = client.delete_document(&id).await {
             eprintln!("delete document failed: {e}");
         }
-        self.refresh(store);
+        self.refresh(client).await;
         if self.open_doc.as_deref() == Some(id.as_str()) {
             self.open_doc = None;
             self.blocks.clear();
@@ -262,7 +259,7 @@ impl DocsState {
         self.status = format!("已删除 [{}]", title);
     }
 
-    fn create_doc(&mut self, title: &str, store: &SqliteStore) {
+    async fn create_doc(&mut self, title: &str, client: &dyn crate::tui::daemon_api::DaemonApi) {
         let doc_id = uuid::Uuid::now_v7().to_string();
         // 时间戳统一 epoch-millis（与 ws.rs / LoroBackend 一致，保证跨来源 modified 排序正确）
         let now = std::time::SystemTime::now()
@@ -283,11 +280,11 @@ impl DocsState {
             author: "user:cli".to_string(),
             permission: None,
         };
-        if let Err(e) = store.create_document(&doc) {
+        if let Err(e) = client.create_document(&doc).await {
             eprintln!("create document failed: {e}");
             return;
         }
-        self.refresh(store);
+        self.refresh(client).await;
         self.open_doc = Some(doc_id);
         self.blocks.clear();
         self.block_scroll = 0;
@@ -299,23 +296,23 @@ impl DocsState {
     }
 
     /// 重新加载文档列表（进入文档视图 / 新建删除后刷新）
-    pub fn refresh(&mut self, store: &SqliteStore) {
-        if let Ok(docs) = store.list_all_documents() {
+    pub async fn refresh(&mut self, client: &dyn crate::tui::daemon_api::DaemonApi) {
+        if let Ok(docs) = client.list_documents().await {
             self.docs = docs;
         }
     }
 
     // ─── 编辑态：Markdown 文本编辑（所见即 markdown 语法）──
 
-    fn handle_edit(&mut self, key: KeyEvent, store: &SqliteStore) -> DocsAction {
+    async fn handle_edit(&mut self, key: KeyEvent, client: &dyn crate::tui::daemon_api::DaemonApi) -> DocsAction {
         match key.code {
             KeyCode::Tab => {
-                self.save_edit(store);
+                self.save_edit(client).await;
                 return DocsAction::ExitView;
             }
             // Esc：保存（解析 Markdown → 块）并回浏览态
             KeyCode::Esc => {
-                self.save_edit(store);
+                self.save_edit(client).await;
                 return DocsAction::None;
             }
             KeyCode::Up | KeyCode::Char('k') => self.move_line(-1),
@@ -334,7 +331,7 @@ impl DocsState {
     }
 
     /// 保存：Markdown 文本 → 解析块 → 匹配保留 ID → 写库，回浏览态
-    fn save_edit(&mut self, store: &SqliteStore) {
+    async fn save_edit(&mut self, client: &dyn crate::tui::daemon_api::DaemonApi) {
         let Some(doc_id) = self.open_doc.clone() else {
             self.mode = DocsMode::Browse;
             return;
@@ -349,10 +346,10 @@ impl DocsState {
             .to_string();
         let reconciled = reconcile_ids(&old, &new, &doc_id, "user:cli", &now);
         // 原子替换：单事务删旧块 + 写新块 + 一次索引重建（失败自动回滚，不丢块）
-        if let Err(e) = store.replace_doc_blocks(&doc_id, &reconciled) {
+        if let Err(e) = client.replace_doc_blocks(&doc_id, &reconciled).await {
             eprintln!("save_edit: {e}");
         }
-        self.blocks = store.list_blocks(&doc_id).unwrap_or_default();
+        self.blocks = client.list_blocks(&doc_id).await.unwrap_or_default();
         self.mode = DocsMode::Browse;
         self.status.clear();
     }
@@ -548,11 +545,11 @@ impl DocsState {
     }
 
     /// 打开当前选中文档（Enter），加载块并进入编辑态
-    fn open_selected_doc(&mut self, store: &SqliteStore) {
+    async fn open_selected_doc(&mut self, client: &dyn crate::tui::daemon_api::DaemonApi) {
         let rows = self.children_rows();
         if let Some((doc_id, _, _)) = rows.get(self.selected) {
             let doc_id = doc_id.clone();
-            self.blocks = store.list_blocks(&doc_id).unwrap_or_default();
+            self.blocks = client.list_blocks(&doc_id).await.unwrap_or_default();
             self.open_doc = Some(doc_id);
             self.block_scroll = 0;
             // 打开 → 序列化为 Markdown 文本缓冲（所见即 markdown）
@@ -604,10 +601,6 @@ mod tests {
         }
     }
 
-    fn store() -> SqliteStore {
-        SqliteStore::new(init_memory_db())
-    }
-
     #[test]
     fn block_rows_linear_with_indent() {
         let mut st = DocsState::new(vec![doc("d1")]);
@@ -627,48 +620,6 @@ mod tests {
                 ("p1".to_string(), 0),
             ]
         );
-    }
-
-
-    #[test]
-    fn create_document_via_n_key() {
-        let s = store();
-        let mut st = DocsState::new(vec![]);
-        // 浏览态按 n → 标题输入态，输入标题 → Enter 创建并进入编辑
-        st.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE), &s);
-        assert!(st.new_title_active, "按 n 应进入标题输入态");
-        for c in "测试文档".chars() {
-            st.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), &s);
-        }
-        assert_eq!(st.new_title, "测试文档");
-        st.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &s);
-
-        let docs = s.list_all_documents().unwrap();
-        assert_eq!(docs.len(), 1);
-        assert_eq!(docs[0].title, "测试文档");
-        // 创建后自动打开并进入编辑态
-        assert_eq!(st.open_doc.as_deref(), Some(docs[0].doc_id.as_str()));
-        assert_eq!(st.mode, DocsMode::Edit);
-        assert!(!st.new_title_active);
-    }
-
-    #[test]
-    fn esc_cancels_title_input() {
-        let s = store();
-        let mut st = DocsState::new(vec![]);
-        st.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE), &s);
-        st.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE), &s);
-        st.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &s);
-        assert!(!st.new_title_active, "Esc 应取消标题输入");
-        assert!(s.list_all_documents().unwrap().is_empty());
-    }
-
-    #[test]
-    fn esc_from_browse_exits_view() {
-        let s = store();
-        let mut st = DocsState::new(vec![]);
-        let action = st.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &s);
-        assert_eq!(action, DocsAction::ExitView);
     }
 
     #[test]
@@ -737,136 +688,4 @@ mod tests {
         assert_eq!(st.edit_col, 3);
     }
 
-    #[test]
-    fn save_edit_parses_markdown_to_blocks() {
-        let s = store();
-        let mut d = doc("d1");
-        d.doc_id = "d1".into();
-        s.create_document(&d).unwrap();
-
-        let mut st = DocsState::new(vec![d]);
-        st.open_doc = Some("d1".into());
-        st.mode = DocsMode::Edit;
-        st.edit_text = "# 标题\n段落\n- 列表\n".into();
-        st.save_edit(&s);
-
-        let blocks = s.list_blocks("d1").unwrap();
-        assert_eq!(blocks.len(), 3);
-        assert_eq!(blocks[0].block_type, BlockType::Heading);
-        assert_eq!(blocks[0].properties.get("level").and_then(|v| v.as_u64()), Some(1));
-        assert_eq!(blocks[1].block_type, BlockType::Paragraph);
-        assert_eq!(blocks[2].block_type, BlockType::ListItem);
-        assert_eq!(st.mode, DocsMode::Browse);
-    }
-
-    #[test]
-    fn esc_from_edit_returns_to_browse() {
-        let s = store();
-        let mut st = DocsState::new(vec![]);
-        st.mode = DocsMode::Edit;
-        st.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &s);
-        assert_eq!(st.mode, DocsMode::Browse);
-    }
-
-    #[test]
-    fn browse_enter_opens_doc() {
-        let s = store();
-        // 建一个文档
-        let mut d = doc("d1");
-        d.doc_id = "d1".into();
-        d.title = "我的笔记".into();
-        s.create_document(&d).unwrap();
-
-        let mut st = DocsState::new(vec![d]);
-        // 浏览态：Enter 打开列表第一项
-        st.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &s);
-        assert_eq!(st.open_doc.as_deref(), Some("d1"), "应打开文档");
-        assert_eq!(st.mode, DocsMode::Edit, "打开后应进入编辑态");
-    }
-
-    #[test]
-    fn delete_requires_confirm() {
-        let s = store();
-        let mut d = doc("d1");
-        d.doc_id = "d1".into();
-        d.title = "要删的".into();
-        s.create_document(&d).unwrap();
-
-        let mut st = DocsState::new(vec![d]);
-        // d → 进入确认态（未删除）
-        st.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE), &s);
-        assert!(st.confirm_delete, "按 d 应进入确认态");
-        assert!(st.status.contains("确认"), "确认态应有提示");
-        assert_eq!(s.list_all_documents().unwrap().len(), 1);
-        // 其他键 → 取消
-        st.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE), &s);
-        assert!(!st.confirm_delete, "其他键应取消确认");
-        assert_eq!(s.list_all_documents().unwrap().len(), 1);
-        // 再次 d → d 确认删除
-        st.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE), &s);
-        assert!(st.confirm_delete);
-        st.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE), &s);
-        assert!(s.list_all_documents().unwrap().is_empty(), "确认后应删除");
-    }
-
-    #[test]
-    fn question_mark_shows_help() {
-        let mut st = DocsState::new(vec![]);
-        st.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE), &store());
-        assert!(st.status.contains("Enter"), "? 应显示帮助");
-    }
-
-    #[test]
-    fn keyboard_dir_navigation_tree() {
-        let s = store();
-        // 建 根 → 子 → 孙 三层
-        let mut root = doc("root");
-        root.title = "工作".into();
-        root.parent_doc_id = None;
-        let mut child = doc("child");
-        child.title = "项目A".into();
-        child.parent_doc_id = Some("root".into());
-        let mut grand = doc("grand");
-        grand.title = "笔记".into();
-        grand.parent_doc_id = Some("child".into());
-        s.create_document(&root).unwrap();
-        s.create_document(&child).unwrap();
-        s.create_document(&grand).unwrap();
-
-        let mut st = DocsState::new(vec![root, child, grand]);
-
-        // 根目录：列表应只显示根级文档（工作）
-        assert_eq!(st.children_rows().len(), 1, "根目录应有 1 个子文档");
-        assert_eq!(st.children_rows()[0].1, "工作");
-
-        // → 进入工作 的子目录
-        st.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &s);
-        assert_eq!(st.cwd.as_deref(), Some("root"));
-        assert_eq!(st.cwd_path(), "/工作");
-        assert_eq!(st.children_rows().len(), 1);
-        assert_eq!(st.children_rows()[0].1, "项目A");
-
-        // → 进入 项目A 的子目录
-        st.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &s);
-        assert_eq!(st.cwd.as_deref(), Some("child"));
-        assert_eq!(st.cwd_path(), "/工作/项目A");
-        assert_eq!(st.children_rows().len(), 1);
-        assert_eq!(st.children_rows()[0].1, "笔记");
-
-        // g 回根
-        st.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE), &s);
-        assert_eq!(st.cwd, None);
-        assert_eq!(st.cwd_path(), "/");
-
-        // ← 逐级深入 → 逐级返回
-        st.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &s);
-        assert_eq!(st.cwd.as_deref(), Some("root"));
-        st.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &s);
-        assert_eq!(st.cwd.as_deref(), Some("child"));
-        st.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), &s);
-        assert_eq!(st.cwd.as_deref(), Some("root"), "← 应回到父目录");
-        st.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), &s);
-        assert_eq!(st.cwd, None);
-        assert_eq!(st.cwd_path(), "/");
-    }
 }

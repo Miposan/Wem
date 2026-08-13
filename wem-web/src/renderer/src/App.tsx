@@ -1,35 +1,34 @@
 import { useCallback, useEffect, useState } from 'react'
 import { SidebarSlot } from '@/components/layout/SidebarSlot'
 import { ActivityBar } from '@/components/layout/ActivityBar'
+import { WorkspaceBar } from '@/components/layout/WorkspaceBar'
 import { CommandPalette } from '@/components/CommandPalette'
 import { useTabStore } from '@/stores/tabStore'
 import { useLayoutStore } from '@/stores/layoutStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/theme'
-import { WorkspaceLayout } from '@/components/workspace'
+import { EditorArea } from '@/components/workspace'
 
 function AppInner() {
-  const activeTabId = useTabStore(s => s.activeTabId)
-  const openTab = useTabStore(s => s.openTab)
-  const switchTab = useTabStore(s => s.switchTab)
-  const panels = useLayoutStore(s => s.panels)
-  const hasLeft = panels.some(p => p.slot === 'left')
+  const groups = useTabStore((s) => s.groups)
+  const activeGroupId = useTabStore((s) => s.activeGroupId)
+  const switchTab = useTabStore((s) => s.switchTab)
+  const panels = useLayoutStore((s) => s.panels)
+  const hasLeft = panels.some((p) => p.slot === 'left')
   const [cmdOpen, setCmdOpen] = useState(false)
 
-  const handleNavigate = useCallback(
-    (id: string, title: string, icon: string) => {
-      openTab({ id, title, icon, type: 'document' })
-    },
-    [openTab],
-  )
+  // 激活的 document tab id（左侧文档树高亮用）
+  const activeGroup = groups.find((g) => g.id === activeGroupId)
+  const activeTab = activeGroup?.tabs.find((t) => t.id === activeGroup?.activeTabId)
+  const activeDocId = activeTab?.type === 'document' ? activeTab.id : null
 
   // Cmd/Ctrl+K → 命令面板
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault()
-        setCmdOpen(v => !v)
+        setCmdOpen((v) => !v)
       }
     }
     window.addEventListener('keydown', handler)
@@ -45,29 +44,29 @@ function AppInner() {
     return () => window.removeEventListener('wem:navigate-doc', handler)
   }, [switchTab])
 
-  // 启动时从后端拉取设置（后端优先 + localStorage 缓存）
-  const loadRemote = useSettingsStore(s => s.loadRemote)
-  useEffect(() => { loadRemote() }, [loadRemote])
+  const loadRemote = useSettingsStore((s) => s.loadRemote)
+  useEffect(() => {
+    loadRemote()
+  }, [loadRemote])
 
-  const setActiveDocId = useCallback((id: string | null) => {
-    if (id) switchTab(id)
-  }, [switchTab])
+  const setActiveDocId = useCallback(
+    (id: string | null) => {
+      if (id) switchTab(id)
+    },
+    [switchTab],
+  )
 
-  const sidebarContentProps = {
-    activeDocId: activeTabId,
-    setActiveDocId,
-  }
+  const sidebarContentProps = { activeDocId, setActiveDocId }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background text-foreground">
-      {hasLeft && <ActivityBar side="left" />}
-      {hasLeft && <SidebarSlot side="left" {...sidebarContentProps} />}
-      <WorkspaceLayout activeDocId={activeTabId} onNavigate={handleNavigate} />
-      <CommandPalette
-        open={cmdOpen}
-        onClose={() => setCmdOpen(false)}
-        onActiveChange={setActiveDocId}
-      />
+    <div className="flex flex-col h-screen overflow-hidden bg-background text-foreground">
+      <WorkspaceBar />
+      <div className="flex flex-1 min-h-0">
+        {hasLeft && <ActivityBar side="left" />}
+        {hasLeft && <SidebarSlot side="left" {...sidebarContentProps} />}
+        <EditorArea />
+      </div>
+      <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
     </div>
   )
 }

@@ -1,6 +1,5 @@
 //! App — TUI 应用状态机
 //!
-//! 使用标准 session 模式，workspace 记忆通过 prompt 自动注入。
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -14,11 +13,9 @@ use tokio::sync::broadcast;
 
 use wem_core::agent::permission::{ApprovalDecision, Behavior, PermissionMode, RuleUpdate, RuleValue};
 use wem_core::agent::provider::{ContentBlock, Message, Role};
-use wem_core::agent::runtime::AgentRuntime;
-use wem_core::agent::session::{AgentEvent, SessionConfig, SessionSummary};
-use wem_core::knowledge::storage::{DocumentStore, SqliteStore};
+use wem_core::agent::session::{AgentEvent, SessionSummary};
 
-use crate::tui::docs::{DocsAction, DocsMode, DocsState};
+use crate::tui::docs::{DocsMode, DocsState};
 
 // ─── 视图 ──────────────────────────────────────────────────
 
@@ -76,6 +73,7 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "/model", desc: "Show current model" },
     SlashCommand { name: "/theme", desc: "Show / switch color theme" },
     SlashCommand { name: "/cost", desc: "Show token usage" },
+    SlashCommand { name: "/stats", desc: "Show agent run stats" },
     SlashCommand { name: "/history", desc: "Show entry count" },
 ];
 
@@ -188,9 +186,10 @@ pub struct App {
     pub copied_text: Option<String>,
     pub chat_area: ratatui::layout::Rect, // 聊天区矩形（render 每帧更新，供选区坐标映射）
 
-    // Agent
-    pub runtime: Arc<AgentRuntime>,
-    pub store: Arc<SqliteStore>,  // 知识库主存储（文档视图直调，不走 HTTP）
+    // Agent（走 WS 连 daemon，不再进程内直连）
+    pub client: Arc<dyn crate::tui::daemon_api::DaemonApi>,
+    /// 缓存：可用模型列表（/model 命令读，避免同步方法里 async 取）
+    pub models: Vec<String>,
     pub session_id: String,
     pub(crate) agent_rx: Option<broadcast::Receiver<AgentEvent>>,
 
@@ -206,6 +205,16 @@ pub struct App {
     pub resume_items: Vec<SessionSummary>,
     pub resume_selected: usize,
     pub pending_resume: Option<String>,
+    /// /resume 触发：加载会话摘要浮层（tick 异步执行）
+    pub pending_resume_picker: bool,
+    /// /new 触发：创建新会话（tick 异步执行）
+    pub pending_new_session: bool,
+    /// /stats 触发：取全局统计（tick 异步执行）
+    pub pending_stats: bool,
+    /// 文档视图待处理按键（handle_key 是 sync，docs.handle_key 是 async，tick 处理）
+    pub pending_docs_key: Option<KeyEvent>,
+    /// Tab 切到文档视图时待刷新（tick 异步刷新文档列表）
+    pub pending_docs_refresh: bool,
 
     /// 是否需要重绘（对标 CodeWhale needs_redraw：状态变更置 true，绘制后置 false）
     pub needs_redraw: bool,
@@ -234,21 +243,27 @@ pub struct App {
 }
 
 impl App {
-    pub async fn new(runtime: Arc<AgentRuntime>, model: String, store: Arc<SqliteStore>) -> Self {
-        // 创建默认 session
-        let mut config = SessionConfig::default();
-        config.model = model.clone();
-        let working_dir = config.working_dir.clone();
-        let session_id = runtime.create_session(config);
+    pub async fn new(client: Arc<dyn crate::tui::daemon_api::DaemonApi>, model: String) -> Self {
+        // 创建默认 session（走 WS）
+        let opts = crate::tui::daemon_api::CreateSessionOpts {
+            model: Some(model.clone()),
+            temperature: None,
+            max_context_tokens: None,
+            system_prompt: None,
+            working_dir: None,
+            allowed_tools: None,
+        };
+        let session_id = client.create_session(Some(opts)).await.unwrap_or_default();
 
-        // 查询初始权限模式（引擎从 .wem/permissions.json 加载，可能非 default）
-        let permission_mode = runtime.permission_mode(&session_id).await.unwrap_or_default();
+        // 预加载可用模型列表（/model 命令缓存读）
+        let models = client.list_models().await.unwrap_or_default();
 
-        // 初始 git 状态（分支 + 改动数）
+        // 初始 git 状态（分支 + 改动数）—— 仍本地读 .git
+        let working_dir = std::env::current_dir().unwrap_or_default();
         let (git_branch, git_dirty) = read_git_status(&working_dir);
 
-        // 加载文档列表（文档视图初始数据）
-        let docs = store.list_all_documents().unwrap_or_default();
+        // 加载文档列表（文档视图初始数据，走 WS）
+        let docs = client.list_documents().await.unwrap_or_default();
 
         Self {
             model,
@@ -275,19 +290,24 @@ impl App {
             pending_copy: false,
             copied_text: None,
             chat_area: ratatui::layout::Rect::default(),
-            runtime,
-            store,
+            client,
+            models,
             session_id,
             agent_rx: None,
             running: true,
             pending_message: None,
             pending_approval: None,
             pending_permission_ctx: None,
-            permission_mode,
+            permission_mode: PermissionMode::Bypass,
             pending_model: None,
             resume_items: Vec::new(),
             resume_selected: 0,
             pending_resume: None,
+            pending_resume_picker: false,
+            pending_new_session: false,
+            pending_stats: false,
+            pending_docs_key: None,
+            pending_docs_refresh: false,
             needs_redraw: true,
             thinking_expanded: HashSet::new(),
             thinking_click_rows: Vec::new(),
@@ -317,10 +337,9 @@ impl App {
         }
 
         // 文档视图：委托给 docs 模块处理按键（编辑/导航/块操作全在 docs.rs）
+        // docs.handle_key 是 async（走 WS），这里存 pending，tick 里异步执行。
         if self.view == AppView::Docs {
-            if self.docs.handle_key(key, &self.store) == DocsAction::ExitView {
-                self.view = AppView::Chat;
-            }
+            self.pending_docs_key = Some(key);
             return true;
         }
 
@@ -380,7 +399,7 @@ impl App {
             }
             // 空闲且不是 /命令时，Tab 切到文档浏览视图（浏览态 = 文档列表，纯键盘操作）
             KeyCode::Tab if self.phase == AppPhase::Idle && !self.input.starts_with('/') => {
-                self.docs.refresh(&self.store);
+                self.pending_docs_refresh = true;
                 self.docs.status.clear();
                 self.docs.new_title_active = false;
                 self.docs.mode = crate::tui::docs::DocsMode::Browse;
@@ -430,7 +449,12 @@ impl App {
             // 若立即设 Idle + 丢弃 agent_rx，后端 session 仍 Running，立刻重发会撞
             // "Session is already running"（取消信号到 AgentLoop 处理有异步延迟）。
             _ => {
-                self.runtime.abort_session(&self.session_id);
+                // abort 走 WS（异步），fire-and-forget：反正进入 Cancelling 等后端 Done
+                let client = self.client.clone();
+                let sid = self.session_id.clone();
+                tokio::spawn(async move {
+                    let _ = client.abort_session(&sid).await;
+                });
                 self.finalize_streaming();
                 self.entries.push(ChatEntry::SystemInfo { text: "(cancelled)".into() });
                 self.phase = AppPhase::Cancelling;
@@ -644,7 +668,7 @@ impl App {
         parts.push(wem_core::agent::context_fragment::SimpleFragment::new("environment", env).render());
 
         let text = format!("{}\n\n{}", parts.join("\n\n"), text);
-        match self.runtime.start_chat_stream(&self.session_id, text, None).await {
+        match self.client.start_chat(&self.session_id, &text, "cli").await {
             Ok(rx) => self.agent_rx = Some(rx),
             Err(e) => {
                 self.entries.push(ChatEntry::Error { text: format!("Failed to start chat: {}", e) });
@@ -665,7 +689,7 @@ impl App {
         self.pending_permission_ctx = None;
         // 乐观过渡到执行态，审批后后端会发 PhaseChanged 校正
         self.phase = AppPhase::ExecutingTools;
-        match self.runtime.resolve_permission(&self.session_id, decision).await {
+        match self.client.resolve_permission(&self.session_id, &decision).await {
             Ok(()) => self.entries.push(ChatEntry::SystemInfo { text: label }),
             Err(e) => self.entries.push(ChatEntry::Error {
                 text: format!("审批失败：{}", e),
@@ -676,7 +700,7 @@ impl App {
     /// 应用待切换的模型（/model <名称> 触发，tick 循环异步执行）。
     pub async fn apply_pending_model(&mut self) {
         let Some(model) = self.pending_model.take() else { return };
-        match self.runtime.set_session_model(&self.session_id, model.clone()).await {
+        match self.client.set_session_model(&self.session_id, &model).await {
             Ok(()) => {
                 self.model = model.clone();
                 self.entries.push(ChatEntry::SystemInfo {
@@ -690,8 +714,8 @@ impl App {
     }
 
     /// 打开会话选择浮层（/resume）。加载历史摘要，进入 PickingSession。
-    pub(crate) fn open_session_picker(&mut self) {
-        self.resume_items = self.runtime.list_session_summaries();
+    pub(crate) async fn open_session_picker(&mut self) {
+        self.resume_items = self.client.list_session_summaries().await.unwrap_or_default();
         self.resume_selected = 0;
         if self.resume_items.is_empty() {
             self.entries.push(ChatEntry::SystemInfo { text: "没有可恢复的会话".into() });
@@ -705,16 +729,15 @@ impl App {
     /// /new 也复用此路径（新建空会话 → 空 entries）。
     pub async fn apply_pending_resume(&mut self) {
         let Some(id) = self.pending_resume.take() else { return };
-        let Some(session) = self.runtime.get_session(&id) else {
-            self.entries.push(ChatEntry::Error { text: "会话不存在".into() });
-            self.phase = AppPhase::Idle;
-            return;
+        let (messages, mode) = match self.client.get_session(&id).await {
+            Ok(v) => v,
+            Err(e) => {
+                self.entries.push(ChatEntry::Error { text: format!("会话不存在: {e}") });
+                self.phase = AppPhase::Idle;
+                return;
+            }
         };
-        let (entries, mode) = {
-            let s = session.lock().await;
-            let mode = s.permission.lock().await.mode();
-            (rebuild_entries(&s.messages), mode)
-        };
+        let entries = rebuild_entries(&messages);
         self.session_id = id;
         self.entries = entries;
         self.permission_mode = mode;
@@ -727,6 +750,43 @@ impl App {
         self.auto_scroll = true;
         self.phase = AppPhase::Idle;
         self.entries.push(ChatEntry::SystemInfo { text: "✓ 会话已恢复".into() });
+    }
+
+    /// 创建新会话（/new 触发，tick 异步执行）。成功后走 pending_resume 恢复路径。
+    pub async fn create_new_session(&mut self) {
+        let opts = crate::tui::daemon_api::CreateSessionOpts {
+            model: Some(self.model.clone()),
+            temperature: None,
+            max_context_tokens: None,
+            system_prompt: None,
+            working_dir: None,
+            allowed_tools: None,
+        };
+        match self.client.create_session(Some(opts)).await {
+            Ok(new_id) => self.pending_resume = Some(new_id),
+            Err(e) => self.entries.push(ChatEntry::Error { text: format!("创建会话失败: {e}") }),
+        }
+    }
+
+    /// 展示全局运行统计（/stats 触发，tick 异步执行）。
+    pub async fn show_stats(&mut self) {
+        match self.client.stats().await {
+            Ok(s) => {
+                let mut lines = vec![
+                    format!("轮数 {} · 完成 {} · 出错 {} · 取消 {}", s.total_turns, s.completed, s.errors, s.cancelled),
+                    format!("Tokens — in {} · out {}", s.total_tokens_in, s.total_tokens_out),
+                ];
+                if !s.tools.is_empty() {
+                    lines.push("工具调用:".to_string());
+                    for (name, calls, errors) in &s.tools {
+                        let err = if *errors > 0 { format!("（{} 失败）", errors) } else { String::new() };
+                        lines.push(format!("  {name} × {calls} {err}"));
+                    }
+                }
+                self.entries.push(ChatEntry::SystemInfo { text: lines.join("\n") });
+            }
+            Err(e) => self.entries.push(ChatEntry::Error { text: format!("stats 失败: {e}") }),
+        }
     }
 
     /// 刷新 git 状态（tick 定期调用；spawn_blocking 避免 IO 阻塞 event loop）。

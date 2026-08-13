@@ -116,7 +116,7 @@ impl Default for SessionConfig {
 
 /// 历史会话摘要 — 供 CLI `/resume`、Web 会话列表展示。
 /// 标题从首条用户消息派生（无独立 title 列，单一信息源）。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: String,
     pub title: String,
@@ -128,7 +128,7 @@ pub struct SessionSummary {
 
 /// 通过 broadcast channel 发出的事件，供 SSE 推送和前端消费。
 /// 使用 serde tag = "type" 序列化为 `{"type": "text_delta", "text": "..."}`
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     TextDelta { text: String },                                       // LLM 输出的文本增量

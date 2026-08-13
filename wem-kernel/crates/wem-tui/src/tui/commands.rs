@@ -4,7 +4,6 @@
 //! 调用方无需改动（仍然是 `app.handle_slash_command()`）。
 
 use crate::tui::app::{App, AppPhase, ChatEntry, SlashCommand, COMMANDS};
-use wem_core::agent::session::SessionConfig;
 
 impl App {
     pub fn cmd_candidates(&self) -> Vec<&'static SlashCommand> {
@@ -80,17 +79,14 @@ impl App {
                 self.entries.push(ChatEntry::SystemInfo { text: "Conversation cleared.".into() });
             }
             "/resume" => {
-                self.open_session_picker();
+                self.pending_resume_picker = true;
             }
             "/new" => {
-                let mut config = SessionConfig::default();
-                config.model = self.model.clone();
-                let new_id = self.runtime.create_session(config);
-                self.pending_resume = Some(new_id);
+                self.pending_new_session = true;
             }
-            // 无参：列出当前模型 + 全部可用模型（路由层）
+            // 无参：列出当前模型 + 全部可用模型（读缓存，App 启动时预加载）
             "/model" => {
-                let models = self.runtime.list_models();
+                let models = self.models.clone();
                 self.entries.push(ChatEntry::SystemInfo {
                     text: format!("Model: {}\n可用（/model <名称> 切换）: {}", self.model, models.join(", ")),
                 });
@@ -99,11 +95,11 @@ impl App {
             cmd if cmd.starts_with("/model ") => {
                 let name = cmd[7..].trim().to_string();
                 if name.is_empty() {
-                    let models = self.runtime.list_models();
+                    let models = self.models.clone();
                     self.entries.push(ChatEntry::SystemInfo {
                         text: format!("Model: {}\n可用: {}", self.model, models.join(", ")),
                     });
-                } else if self.runtime.resolve_model(&name).is_some() {
+                } else if self.models.iter().any(|m| m == &name) {
                     self.pending_model = Some(name);
                 } else {
                     self.entries.push(ChatEntry::Error {
@@ -138,6 +134,10 @@ impl App {
             }
             "/history" => {
                 self.entries.push(ChatEntry::SystemInfo { text: format!("{} entries", self.entries.len()) });
+            }
+            // 全局运行统计（可观测性：轮数/token/工具调用/完成出错取消）
+            "/stats" => {
+                self.pending_stats = true;
             }
             _ => {
                 self.entries.push(ChatEntry::Error { text: format!("Unknown command: {}", cmd) });

@@ -57,12 +57,11 @@ enum Commands {
     },
     /// 删除文档（级联子孙）
     DocsDelete {
-        /// 文档 ID
+
         doc_id: String,
     },
     /// 全文搜索块内容
     Search {
-        /// 搜索关键词
         query: String,
         /// 限定文档 ID（可选）
         #[arg(long)]
@@ -119,7 +118,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    // knowledge 主存储：SQLite（权威数据源）。提前构造——agent 知识库工具（doc_*）
+    // 需要注入 store 才能读写文档块，必须在 tools 被 move 进 runtime 之前 set_store。
+    let store = Arc::new(wem_core::knowledge::storage::SqliteStore::new(db.clone()));
+
     let mut registry = wem_core::agent::tools::ToolRegistry::new();
+    registry.set_store(store.clone()); // 注入知识库存储，供 doc_* 工具访问
     if !cfg.agent.mcp_servers.is_empty() {
         match wem_core::agent::mcp::McpManager::connect_all(&cfg.agent.mcp_servers).await {
             Ok((_manager, mcp_tools)) => {
@@ -157,9 +161,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| ".".to_string());
 
-    // knowledge 主存储：SQLite（权威数据源，查询走索引）
-    let store = Arc::new(wem_core::knowledge::storage::SqliteStore::new(db.clone()));
-
     // Loro 多端同步（当前单机模式：None；未来启用时构造 LoroBackend 并注册同步路由）
     let sync_backend: Option<Arc<wem_core::knowledge::storage::LoroBackend>> = None;
 
@@ -171,33 +172,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let app = wem_daemon::build_app(
                 agent_state, store.clone(), sync_backend.clone(), asset_data_root, &cfg.server.cors_origin,
             );
-            println!("Wem Kernel serving on {}", addr);
+            println!("Wem daemon serving on {}", addr);
             let listener = tokio::net::TcpListener::bind(&addr).await?;
+            // 常驻 daemon：serve 阻塞直到进程被终止，关客户端不影响
             axum::serve(listener, app).await?;
         }
         Commands::Chat => {
-            let addr = format!("{}:{}", cfg.server.host, cfg.server.port);
-            match tokio::net::TcpListener::bind(&addr).await {
-                Ok(listener) => {
-                    let app = wem_daemon::build_app(
-                        agent_state, store.clone(), sync_backend.clone(), asset_data_root, &cfg.server.cors_origin,
-                    );
-                    println!("HTTP server on {}", addr);
-                    tokio::spawn(async move {
-                        if let Err(e) = axum::serve(listener, app).await {
-                            eprintln!("HTTP server error: {}", e);
-                        }
-                    });
-                }
-                Err(e) => {
-                    eprintln!("⚠️  HTTP server 启动失败 ({}): {}，继续启动 CLI", addr, e);
-                }
+            // 确保 daemon 在跑（不在就 spawn `wem-kernel serve` 拉起）
+            let port = cfg.server.port;
+            if let Err(e) = ensure_daemon(port).await {
+                eprintln!("{e}");
+                std::process::exit(1);
             }
             // 从 config 设置 TUI 配色方案（空 = 默认 tokyo-night）
             if !cfg.theme.is_empty() {
                 tui::ui::theme::set(tui::ui::theme::Theme::from_name(&cfg.theme));
             }
-            tui::run(runtime, model_registry.default_model().to_string(), store.clone()).await?;
+            // CLI 走 WS 连 daemon（独立常驻进程，关 CLI 不影响 daemon / 桌面端）
+            let ws_url = format!("ws://127.0.0.1:{port}/ws");
+            let client: Arc<dyn tui::daemon_api::DaemonApi> =
+                match tui::ws_client::AgentClient::connect(&ws_url).await {
+                    Ok(c) => Arc::new(c),
+                    Err(e) => {
+                        eprintln!("连 daemon 失败 ({ws_url}): {e}");
+                        std::process::exit(1);
+                    }
+                };
+            tui::run(client, model_registry.default_model().to_string()).await?;
         }
 
         // 知识库命令已在 main() 开头提前分派，这里不可达
@@ -207,11 +208,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// 探活：TCP 能否连上本地端口（能连上 = daemon 在监听）。
+async fn is_daemon_running(port: u16) -> bool {
+    tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok()
+}
+
+/// 确保 daemon 在跑：探活失败则 spawn `wem-kernel serve` 子进程，轮询等 ready。
+/// daemon 是独立常驻进程，不随 CLI 退出（关 CLI 后桌面端仍可用）。
+async fn ensure_daemon(port: u16) -> Result<(), String> {
+    if is_daemon_running(port).await {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("找不到当前可执行文件: {e}"))?;
+    std::process::Command::new(&exe)
+        .args(["serve", "--port", &port.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("拉起 daemon 失败 ({exe:?}): {e}"))?;
+    // 轮询等 ready（最多 10 秒）
+    for _ in 0..100 {
+        if is_daemon_running(port).await {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    Err(format!("daemon 启动超时（端口 {port} 未就绪）"))
+}
+
 // ─── 知识库 CLI：直接操作 SQLite，不初始化 Agent ────────────────
 
 fn handle_knowledge_command(command: Commands, db: wem_core::repo::Db) -> Result<(), Box<dyn std::error::Error>> {
     use wem_core::knowledge::storage::{BlockStore, DocumentStore};
-    use wem_core::knowledge::model::{Block, Document};
+    use wem_core::knowledge::model::Document;
 
     let store = wem_core::knowledge::storage::SqliteStore::new(db);
 

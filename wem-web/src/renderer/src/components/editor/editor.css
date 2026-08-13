@@ -110,11 +110,11 @@
 }
 
 .wem-doc-menu-item[data-checked] {
-  color: hsl(var(--primary));
+  color: var(--primary);
 }
 
 .wem-doc-menu-item[data-checked] svg {
-  color: hsl(var(--primary));
+  color: var(--primary);
 }
 
 .wem-breadcrumb-current:hover {
@@ -241,8 +241,8 @@
   [data-block-type="paragraph"],
   [data-block-type="heading"],
   [data-block-type="blockquote"],
-  [data-block-type="listItem"],
-  [data-block-type="codeBlock"]
+  [data-block-type="list_item"],
+  [data-block-type="code_block"]
 ):hover > .wem-block-content {
   background: color-mix(in oklab, var(--muted) 14%, transparent);
 }
@@ -448,11 +448,11 @@
 }
 
 /* 列表引导线 — 所有嵌套层级 */
-.wem-block-container[data-block-type="listItem"] > .wem-block-children-wrapper > .wem-block-children {
+.wem-block-container[data-block-type="list_item"] > .wem-block-children-wrapper > .wem-block-children {
   position: relative;
 }
 
-.wem-block-container[data-block-type="listItem"] > .wem-block-children-wrapper > .wem-block-children::before {
+.wem-block-container[data-block-type="list_item"] > .wem-block-children-wrapper > .wem-block-children::before {
   content: '';
   position: absolute;
   left: 0.5em;
@@ -463,7 +463,7 @@
   transition: background-color 0.15s ease;
 }
 
-.wem-block-container[data-block-type="listItem"]:hover > .wem-block-children-wrapper > .wem-block-children::before {
+.wem-block-container[data-block-type="list_item"]:hover > .wem-block-children-wrapper > .wem-block-children::before {
   background: color-mix(in oklab, var(--wem-editor-muted) 40%, transparent);
 }
 
@@ -483,12 +483,12 @@
 }
 
 /* 每个嵌套层级重置计数器 */
-.wem-block-container[data-block-type="list"][data-list-ordered="true"] [data-block-type="listItem"] > .wem-block-children-wrapper > .wem-block-children {
+.wem-block-container[data-block-type="list"][data-list-ordered="true"] [data-block-type="list_item"] > .wem-block-children-wrapper > .wem-block-children {
   counter-reset: wem-list-item;
 }
 
 /* 所有层级的 listItem 都递增计数器 */
-.wem-block-container[data-block-type="list"][data-list-ordered="true"] .wem-block-container[data-block-type="listItem"] {
+.wem-block-container[data-block-type="list"][data-list-ordered="true"] .wem-block-container[data-block-type="list_item"] {
   counter-increment: wem-list-item;
 }
 
@@ -608,7 +608,7 @@
   padding-left: 0;
 }
 
-.wem-block-container[data-block-type="listItem"] > .wem-block-children-wrapper > .wem-block-children {
+.wem-block-container[data-block-type="list_item"] > .wem-block-children-wrapper > .wem-block-children {
   padding-left: 1.65em;
 }
 
@@ -1180,7 +1180,7 @@
   background: color-mix(in oklab, var(--background) 70%, transparent);
 }
 
-.dark .wem-block-container[data-block-type="listItem"] > .wem-block-children-wrapper > .wem-block-children::before {
+.dark .wem-block-container[data-block-type="list_item"] > .wem-block-children-wrapper > .wem-block-children::before {
   background: color-mix(in oklab, var(--border) 50%, transparent);
 }
 
@@ -1383,7 +1383,7 @@
 }
 
 .wem-tableblock-selected {
-  background: color-mix(in oklab, var(--accent-strong, #3370ff) 12%, transparent) !important;
+  background: color-mix(in oklab, var(--primary) 12%, transparent) !important;
 }
 
 .wem-tableblock-selected .wem-tableblock-cell-input {
@@ -1412,7 +1412,7 @@
 }
 
 .wem-tableblock-cell-input::placeholder { color: transparent; }
-.wem-tableblock-cell-input:focus::placeholder { color: var(--color-text-4, #ccc); }
+.wem-tableblock-cell-input:focus::placeholder { color: var(--muted-foreground); }
 .wem-tableblock-header .wem-tableblock-cell-input { font-weight: 500; }
 .wem-tableblock-cell-input[readonly] { cursor: default; }
 
@@ -1455,7 +1455,7 @@
   margin-top: 4px;
   border: none;
   background: transparent;
-  color: var(--color-text-3, #999);
+  color: var(--muted-foreground);
   font-size: 0.8em;
   cursor: pointer;
   padding: 2px 8px;
@@ -1464,7 +1464,7 @@
 
 .wem-tableblock-delete:hover {
   background: var(--accent, rgba(0,0,0,0.06));
-  color: var(--color-text-1, #333);
+  color: var(--foreground);
 }
 
 /* ─── 行列拖拽抓手 ─── */
@@ -1477,7 +1477,7 @@
   justify-content: center;
   border: none;
   background: transparent;
-  color: var(--color-text-4, #ccc);
+  color: var(--muted-foreground);
   cursor: grab;
   padding: 0;
   opacity: 0;
@@ -1498,7 +1498,7 @@
 .wem-tableblock-col-handle:hover {
   opacity: 1;
   background: var(--accent, rgba(0,0,0,0.06));
-  color: var(--color-text-2, #666);
+  color: var(--muted-foreground);
 }
 
 .wem-tableblock-row-handle:active,
@@ -1511,7 +1511,7 @@
 .wem-tableblock-drop-row {
   position: absolute;
   height: 2px;
-  background: var(--accent-strong, #3370ff);
+  background: var(--primary);
   border-radius: 1px;
   z-index: 15;
   pointer-events: none;
@@ -1520,7 +1520,7 @@
 .wem-tableblock-drop-col {
   position: absolute;
   width: 2px;
-  background: var(--accent-strong, #3370ff);
+  background: var(--primary);
   border-radius: 1px;
   z-index: 15;
   pointer-events: none;
@@ -1544,25 +1544,25 @@
 }
 
 .wem-tableblock-insert-left {
-  border-left: 7px solid var(--accent-strong, #3370ff);
+  border-left: 7px solid var(--primary);
   border-top: 5px solid transparent;
   border-bottom: 5px solid transparent;
 }
 
 .wem-tableblock-insert-right {
-  border-right: 7px solid var(--accent-strong, #3370ff);
+  border-right: 7px solid var(--primary);
   border-top: 5px solid transparent;
   border-bottom: 5px solid transparent;
 }
 
 .wem-tableblock-insert-top {
-  border-top: 7px solid var(--accent-strong, #3370ff);
+  border-top: 7px solid var(--primary);
   border-left: 5px solid transparent;
   border-right: 5px solid transparent;
 }
 
 .wem-tableblock-insert-bottom {
-  border-bottom: 7px solid var(--accent-strong, #3370ff);
+  border-bottom: 7px solid var(--primary);
   border-left: 5px solid transparent;
   border-right: 5px solid transparent;
 }
@@ -1572,7 +1572,7 @@
 .wem-tableblock-guide-row {
   position: absolute;
   height: 2px;
-  background: var(--accent-strong, #3370ff);
+  background: var(--primary);
   opacity: 0.5;
   pointer-events: none;
   z-index: 20;
@@ -1581,7 +1581,7 @@
 .wem-tableblock-guide-col {
   position: absolute;
   width: 2px;
-  background: var(--accent-strong, #3370ff);
+  background: var(--primary);
   opacity: 0.5;
   pointer-events: none;
   z-index: 20;
@@ -1611,9 +1611,9 @@
 .wem-dock-bar-right { right: 8px; }
 
 .wem-dock-bar.drop-target {
-  border-color: hsl(var(--primary) / 0.5);
+  border-color: color-mix(in oklab, var(--primary) 50%, transparent);
   background: color-mix(in oklab, var(--background) 85%, transparent);
-  box-shadow: 0 0 16px color-mix(in oklab, hsl(var(--primary)) 15%, transparent);
+  box-shadow: 0 0 16px color-mix(in oklab, var(--primary) 15%, transparent);
 }
 
 .wem-dock-toggle {
@@ -1691,7 +1691,7 @@
 }
 
 .wem-dock-resize-handle:hover {
-  background: hsl(var(--primary) / 0.4);
+  background: color-mix(in oklab, var(--primary) 40%, transparent);
 }
 
 .wem-dock-panel-header {

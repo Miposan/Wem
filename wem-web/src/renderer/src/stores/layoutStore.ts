@@ -140,10 +140,13 @@ export const useLayoutStore = create<LayoutStore>()(
       name: 'wem-layout',
       version: 1,
       partialize: (s) => ({ panels: s.panels, sidebars: s.sidebars }),
-      // 补全：持久化数据中缺失的已注册面板自动追加，保证新增面板类型可见
+      // 补全 + 清理：持久化数据中缺失的已注册面板自动追加；已从 registry 移除的
+      // 幽灵面板（如旧的 'file-tree' → 现在的 'files'/'documents'）过滤掉，
+      // 否则 ActivityBar 出现无图标按钮、侧栏因 getPanelDefinition 返回 undefined 空白。
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<LayoutState>
-        const persistedPanels = p.panels ?? []
+        const validIds = new Set(current.panels.map((x) => x.id))
+        const persistedPanels = (p.panels ?? []).filter((x) => validIds.has(x.id))
         const existing = new Set(persistedPanels.map((x) => x.id))
 
         let nextOrder = persistedPanels.length > 0
@@ -157,10 +160,20 @@ export const useLayoutStore = create<LayoutStore>()(
           }
         }
 
+        // sidebars.activeTab 指向被过滤面板时，回退到该侧第一个有效面板，避免侧栏空白
+        const sidebars = { ...current.sidebars, ...(p.sidebars ?? {}) }
+        for (const slot of ['left', 'right'] as const) {
+          const s = sidebars[slot]
+          if (s?.activeTab && !validIds.has(s.activeTab)) {
+            const first = panels.filter((x) => x.slot === slot).sort((a, b) => a.order - b.order)[0]
+            sidebars[slot] = { ...s, activeTab: first?.id ?? null }
+          }
+        }
+
         return {
           ...current,
           panels,
-          sidebars: p.sidebars ?? current.sidebars,
+          sidebars,
         }
       },
     },

@@ -21,11 +21,9 @@ interface Command {
 export function CommandPalette({
   open,
   onClose,
-  onActiveChange,
 }: {
   open: boolean
   onClose: () => void
-  onActiveChange: (id: string | null) => void
 }) {
   const [query, setQuery] = useState('')
   const [docs, setDocs] = useState<Document[]>([])
@@ -46,17 +44,15 @@ export function CommandPalette({
       title: '无标题文档',
     })
     openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: '📄', type: 'document' })
-    onActiveChange(doc.doc_id)
     onClose()
-  }, [openTab, onActiveChange, onClose])
+  }, [openTab, onClose])
 
   const handleOpenDoc = useCallback(
     (doc: Document) => {
       openTab({ id: doc.doc_id, title: doc.title || '无标题', icon: doc.icon || '📄', type: 'document' })
-      onActiveChange(doc.doc_id)
       onClose()
     },
-    [openTab, onActiveChange, onClose],
+    [openTab, onClose],
   )
 
   const commands: Command[] = useMemo(() => {
