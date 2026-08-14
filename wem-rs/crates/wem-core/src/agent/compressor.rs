@@ -113,7 +113,21 @@ impl ContextManager {
             return Ok(());
         }
 
-        let split_point = messages.len().saturating_sub(4);
+        // 压缩边界必须对齐到 tool 配对的完整边界：保留的第一条消息不能是
+        // tool_result（它依赖前面被裁掉的 assistant tool_use，否则产生孤儿
+        // tool_result，下次请求会触发 Anthropic/DeepSeek 端点 400 "tool use
+        // concurrency issues"）。向后跳过连续的 tool_result 消息，直到遇到
+        // assistant（配对起点）或纯文本 user。
+        let mut split_point = messages.len().saturating_sub(4);
+        while split_point < messages.len()
+            && messages[split_point]
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
+        {
+            split_point += 1;
+        }
+
         let old_messages: Vec<Message> = messages.drain(..split_point).collect();
 
         let summary_text = old_messages

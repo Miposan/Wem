@@ -1,0 +1,19 @@
+# 编译缓存控制：debug 产物瘦身 + 增量缓存限制
+#
+# debug 构建默认不优化符号，中间产物是 release 的 5-10 倍。
+# 此配置把 debug 信息压到行号级（仍可调试，但体积大幅缩小），
+# 并在依赖不变时复用已有的 check 元数据（sccache 风格的共享）。
+
+[profile.dev]
+# 1 = 行号表（够 backtrace 用），0 = 无，2 = 完整（默认，巨大）
+debug = 1
+# 增量编译：开着（日常改代码快），缓存堆积靠定期 cargo clean 或 gc
+incremental = true
+
+[profile.dev.package."*"]
+# 依赖不生成 debug 信息（只有本 workspace 的代码需要调试）
+debug = false
+
+[profile.test]
+# 测试二进制同样瘦身
+debug = 1

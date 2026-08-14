@@ -1,6 +1,6 @@
-//! 初始化序列：config → db → provider → tools → runtime → agent_state
+//! daemon 进程的初始化序列：config → db → provider → tools → runtime → agent_state
 //!
-//! 供 main.rs 的 Serve / Chat 路径共用。
+//! 服务端启动时构建全部 agent 组件。客户端（TUI / 桌面端）不经过这里。
 
 use std::sync::Arc;
 
@@ -13,18 +13,18 @@ use wem_core::config::Config;
 use wem_core::knowledge::storage::SqliteStore;
 use wem_core::repo::Db;
 
-/// 初始化的全部产物，供 Serve / Chat 使用
-pub struct AppContext {
+use crate::{AgentConfigInfo, AgentState};
+
+/// 初始化的全部产物，供 daemon 启动使用
+pub struct DaemonContext {
     pub config: &'static Config,
-    pub agent_state: Arc<wem_daemon::AgentState>,
+    pub agent_state: Arc<AgentState>,
     pub store: Arc<SqliteStore>,
     pub asset_data_root: String,
-    pub default_model: String,
 }
 
-/// 从配置文件初始化全部组件。
-/// 失败时打印错误并 exit(1)。
-pub async fn init() -> AppContext {
+/// 从配置文件初始化全部组件。失败时打印错误并 exit(1)。
+pub async fn init() -> DaemonContext {
     let cfg = wem_core::config::load();
     let db = wem_core::repo::init_db(&cfg.database.path).unwrap_or_else(|e| {
         eprintln!("数据库初始化失败: {e}");
@@ -37,14 +37,12 @@ pub async fn init() -> AppContext {
     let runtime = build_runtime(&cfg, db, model_registry.clone(), tools);
     let agent_state = build_agent_state(&cfg, runtime, &model_registry);
     let asset_data_root = derive_asset_root(&cfg.database.path);
-    let default_model = model_registry.default_model().to_string();
 
-    AppContext {
+    DaemonContext {
         config: cfg,
         agent_state,
         store,
         asset_data_root,
-        default_model,
     }
 }
 
@@ -95,10 +93,10 @@ fn build_agent_state(
     cfg: &Config,
     runtime: Arc<AgentRuntimeHub>,
     model_registry: &ModelRegistry,
-) -> Arc<wem_daemon::AgentState> {
-    Arc::new(wem_daemon::AgentState {
+) -> Arc<AgentState> {
+    Arc::new(AgentState {
         runtime,
-        config_info: wem_daemon::AgentConfigInfo {
+        config_info: AgentConfigInfo {
             provider: model_registry.default().info.id.clone(),
             model: model_registry.default_model().to_string(),
             max_tokens: cfg.agent.max_tokens,

@@ -9,7 +9,6 @@
 //! 并发收发：axum 0.8 的 WebSocket 是 `Stream + Sink`，用 `futures::StreamExt::split`
 //! 拆成 sink（推送）+ stream（收请求），sink 用 `Arc<Mutex>` 共享给 agent.chat 推送 task。
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -17,13 +16,11 @@ use axum::extract::State;
 use axum::response::IntoResponse;
 use futures::sink::SinkExt;
 use futures::stream::{SplitSink, StreamExt};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use wem_core::agent::permission::ApprovalDecision;
 use wem_core::agent::runtime::AgentRuntimeHub;
-use wem_core::agent::session::{AgentEvent, AgentConfig, UserContext};
+use wem_core::agent::session::AgentEvent;
 use wem_core::error::AppError;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,7 +29,8 @@ use dashmap::DashMap;
 
 use crate::agent_handler::{AgentState, CreateSessionReq};
 use crate::jsonrpc::{self, Id, Notification, Request, Response};
-use wem_core::knowledge::model::{Block, BlockProperties, BlockType, Document, MoveTarget};
+use crate::ws_params::*;
+use wem_core::knowledge::model::{BlockType, MoveTarget};
 use wem_core::knowledge::storage::{BlockStore, DocumentStore, SqliteStore, StoreEvent};
 
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
@@ -332,210 +330,6 @@ async fn push_chat(
             let _ = notify(&sink, "agent.error", &json!({ "error": format!("{e:?}") })).await;
         }
     }
-}
-
-// ─── 参数类型 ──────────────────────────────────────────────────
-
-#[derive(Deserialize)]
-struct ChatParams {
-    session_id: String,
-    message: String,
-    request_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ResolvePermissionParams {
-    session_id: String,
-    decision: ApprovalDecision,
-}
-
-#[derive(Deserialize)]
-struct SessionIdParams {
-    session_id: String,
-}
-
-#[derive(Deserialize)]
-struct UpdateContextParams {
-    session_id: String,
-    context: UserContext,
-}
-
-#[derive(Deserialize)]
-struct SetModelParams {
-    session_id: String,
-    model: String,
-}
-
-#[derive(Deserialize)]
-struct ReplaceBlocksParams {
-    doc_id: String,
-    blocks: Vec<Block>,
-}
-
-// ─── knowledge 参数类型 ────────────────────────────────────────
-
-#[derive(Deserialize)]
-struct CreateDocumentParams {
-    /// 前端生成的稳定 ID（uuid）；后端不生成，避免引入 uuid 依赖
-    doc_id: String,
-    title: String,
-    parent: Option<String>,
-    icon: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct IdParams {
-    id: String,
-}
-
-#[derive(Deserialize)]
-struct RenameDocumentParams {
-    id: String,
-    title: String,
-}
-
-#[derive(Deserialize)]
-struct MoveDocumentParams {
-    id: String,
-    parent: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct DocIdParams {
-    doc_id: String,
-}
-
-/// 全文搜索参数（blocks.search）
-#[derive(Deserialize)]
-struct SearchParams {
-    query: String,
-    /// 限定文档（None = 跨整个知识库搜索）
-    doc_id: Option<String>,
-    /// 返回数量上限（默认 50）
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize)]
-struct CreateBlockParams {
-    doc_id: String,
-    block_id: String,
-    block_type: Option<String>,
-    content: Option<String>,
-    /// 类型相关属性（heading.level / code_block.language / list.ordered / ...）
-    #[serde(default)]
-    properties: BlockProperties,
-    /// 列表缩进级别（Markdown 语义；非列表块为 0）
-    #[serde(default)]
-    indent: u32,
-    /// 排到指定兄弟块之后（优先级高于 before）
-    after: Option<String>,
-    /// 排到指定兄弟块之前
-    before: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct UpdateBlockContentParams {
-    doc_id: String,
-    block_id: String,
-    content: String,
-}
-
-/// 组合更新参数（convert / 结构变更用）：三者皆可选，按存在性应用
-#[derive(Deserialize)]
-struct UpdateBlockParams {
-    doc_id: String,
-    block_id: String,
-    block_type: Option<String>,
-    content: Option<String>,
-    #[serde(default)]
-    properties: Option<BlockProperties>,
-}
-
-#[derive(Deserialize)]
-struct MoveBlockParams {
-    doc_id: String,
-    block_id: String,
-    /// 排到指定兄弟块之后（优先级最高）
-    after: Option<String>,
-    /// 排到指定兄弟块之前
-    before: Option<String>,
-    /// 列表缩进级别（可选；重排的同时调整缩进）
-    indent: Option<u32>,
-}
-
-#[derive(Deserialize)]
-struct BlockIdParams {
-    doc_id: String,
-    block_id: String,
-}
-
-fn build_block(p: CreateBlockParams) -> Result<Block, AppError> {
-    let now = now_epoch_millis();
-    let bt = p.block_type.as_deref().unwrap_or("paragraph");
-    let block_type: BlockType = serde_json::from_str(&format!("\"{bt}\""))
-        .map_err(|e| AppError::BadRequest(format!("未知 block_type {bt}: {e}")))?;
-    Ok(Block {
-        block_id: p.block_id,
-        block_type,
-        properties: p.properties,
-        content: p.content,
-        ref_id: None,
-        indent: p.indent,
-        doc_id: p.doc_id,
-        created: now.clone(),
-        modified: now,
-        author: "user:local".to_string(),
-    })
-}
-
-/// 组装 Document（时间用 epoch millis 字符串，可比排序；author 默认 user:local）
-fn build_document(p: CreateDocumentParams) -> Document {
-    let now = now_epoch_millis();
-    Document {
-        doc_id: p.doc_id,
-        title: p.title,
-        icon: p.icon,
-        file_ids: Vec::new(),
-        tags: Vec::new(),
-        parent_doc_id: p.parent,
-        created: now.clone(),
-        modified: now,
-        author: "user:local".to_string(),
-        permission: None,
-    }
-}
-
-fn now_epoch_millis() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis().to_string())
-        .unwrap_or_default()
-}
-
-// ─── 辅助 ──────────────────────────────────────────────────────
-
-fn build_config(r: CreateSessionReq) -> AgentConfig {
-    let mut c = AgentConfig::default();
-    if let Some(m) = r.model {
-        c.model = m;
-    }
-    if let Some(t) = r.temperature {
-        c.temperature = t;
-    }
-    if let Some(ctx) = r.max_context_tokens {
-        c.max_context_tokens = Some(ctx);
-    }
-    if let Some(p) = r.system_prompt {
-        c.system_prompt_override = if p.is_empty() { None } else { Some(p) };
-    }
-    if let Some(d) = r.working_dir {
-        c.working_dir = PathBuf::from(d);
-    }
-    if let Some(t) = r.allowed_tools {
-        c.allowed_tools = t;
-    }
-    c
 }
 
 fn decode<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, AppError> {

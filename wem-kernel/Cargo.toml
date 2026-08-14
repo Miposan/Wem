@@ -1,4 +1,0 @@
-[workspace]
-members = ["crates/wem-core", "crates/wem-tui", "crates/wem-daemon"]
-resolver = "2"
-default-members = ["crates/wem-tui"]

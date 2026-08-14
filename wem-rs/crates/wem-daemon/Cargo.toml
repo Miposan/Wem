@@ -3,8 +3,16 @@ name = "wem-daemon"
 version = "0.1.0"
 edition = "2024"
 
+# 服务端二进制（Electron 托管、TUI ensure_daemon spawn 都按这个名字找产物）
+[[bin]]
+name = "wem-daemon"
+path = "src/main.rs"
+
 [dependencies]
 wem-core = { path = "../wem-core", features = ["http"] }
+
+# 命令行参数解析（--host / --port）
+clap = { version = "4", features = ["derive"] }
 
 # HTTP 框架
 axum = { version = "0.8", features = ["multipart", "ws"] }

@@ -6,8 +6,8 @@
  *
  * daemon 托管采用「检测优先」：
  *   启动先探 127.0.0.1:{port}/api/v1/health
- *     - 已在线（用户手动 `cargo run -- serve`）→ 复用，退出时不 kill
- *     - 未在线 → spawn wem-kernel serve（dev 指 target/release，prod 指 resourcesPath）
+ *     - 已在线（用户手动 `cargo run -p wem-daemon`）→ 复用，退出时不 kill
+ *     - 未在线 → spawn wem-daemon（dev 指 target/release，prod 指 resourcesPath）
  *   dev 改 daemon 无需重启 Electron；prod 自包含。
  */
 
@@ -41,15 +41,15 @@ async function isBackendAlive(): Promise<boolean> {
   }
 }
 
-/** daemon binary 路径：dev 指 wem-kernel 的 release 产物，prod 指 打包的 resourcesPath。 */
+/** daemon binary 路径：dev 指 wem-rs 的 release 产物，prod 指 打包的 resourcesPath。 */
 function resolveBackendBinary(): { path: string; cwd: string } | null {
-  const binaryName = process.platform === 'win32' ? 'wem-kernel.exe' : 'wem-kernel'
+  const binaryName = process.platform === 'win32' ? 'wem-daemon.exe' : 'wem-daemon'
   if (app.isPackaged) {
     const p = path.join(process.resourcesPath, 'backend', binaryName)
     return { path: p, cwd: path.dirname(p) }
   }
-  // dev：../../wem-kernel 相对 wem-web（同级 workspace）
-  const devPath = path.resolve(app.getAppPath(), '../../wem-kernel/target/release', binaryName)
+  // dev：../../wem-rs 相对 wem-web（同级 workspace）
+  const devPath = path.resolve(app.getAppPath(), '../../wem-rs/target/release', binaryName)
   return { path: devPath, cwd: path.dirname(devPath) }
 }
 
@@ -64,7 +64,7 @@ async function ensureBackend(): Promise<void> {
 
   backendProcess = spawn(
     resolved.path,
-    ['serve', '--host', BACKEND_HOST, '--port', String(BACKEND_PORT)],
+    ['--host', BACKEND_HOST, '--port', String(BACKEND_PORT)],
     { cwd: resolved.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info' } },
   )
   spawnedBackend = true

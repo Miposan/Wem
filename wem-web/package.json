@@ -87,8 +87,8 @@
     ],
     "extraResources": [
       {
-        "from": "../wem-kernel/target/release/wem-kernel.exe",
-        "to": "backend/wem-kernel.exe"
+        "from": "../wem-rs/target/release/wem-daemon.exe",
+        "to": "backend/wem-daemon.exe"
       }
     ],
     "win": {

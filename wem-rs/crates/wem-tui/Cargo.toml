@@ -1,0 +1,44 @@
+[package]
+name = "wem-tui"
+version = "0.1.0"
+edition = "2024"
+
+# TUI 客户端二进制（用户敲 `wem` 进终端界面，它 spawn daemon 再连）
+[[bin]]
+name = "wem"
+path = "src/main.rs"
+
+[dependencies]
+wem-core = { path = "../wem-core" }
+
+# JSON（app.rs 处理 tool args）
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# 异步运行时
+tokio = { version = "1", features = ["full"] }
+
+# WS 客户端（连 daemon 的 /ws，JSON-RPC）
+tokio-tungstenite = "0.26"
+futures-util = "0.3"
+
+# async trait（DaemonApi 抽象：WS 客户端 / 内存测试实现）
+async-trait = "0.1"
+
+# 稳定 ID 生成（block/doc 主键）
+uuid = { version = "1", features = ["v7"] }
+
+# CLI TUI
+ratatui = "0.30"
+crossterm = "0.29"
+unicode-width = "0.2"
+pulldown-cmark = "0.11"
+syntect = "5"
+eventsource-stream = "0.2.3"
+regex = "1.12.3"
+
+# 跨平台原生剪贴板（复制选区文本）
+arboard = "3"
+
+# 文本 diff（file_edit 变更预览）
+similar = "2"

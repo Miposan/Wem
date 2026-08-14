@@ -65,3 +65,20 @@ pub fn build_app(
 async fn health() -> Json<ApiResponse<()>> {
     Json(ApiResponse::ok(None))
 }
+
+/// 启动 daemon 服务（阻塞常驻，直到进程被终止）。
+/// 由 wem-kernel 二进制的 `serve` 子命令调用。
+pub async fn run_server(
+    addr: &str,
+    agent_state: Arc<AgentState>,
+    store: Arc<SqliteStore>,
+    asset_data_root: String,
+    cors_origin: &str,
+) -> Result<(), std::io::Error> {
+    let app = build_app(agent_state, store, asset_data_root, cors_origin);
+    println!("Wem daemon serving on {addr}");
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    // 阻塞：daemon 常驻直到进程被 kill，客户端断开不影响
+    axum::serve(listener, app).await?;
+    Ok(())
+}

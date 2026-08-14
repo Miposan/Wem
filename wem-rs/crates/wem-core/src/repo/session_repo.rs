@@ -65,36 +65,57 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<(String, AgentConfig, Stri
     rows.collect()
 }
 
-/// 列出所有会话的摘要（id + 标题 + 时间 + 消息数），按 updated_at DESC。
+/// 列出会话摘要（id + 标题 + 时间 + 消息数 + 工作空间），按 updated_at DESC。
 /// 标题取首条 user 消息的文本；无 user 消息则标"(空会话)"。
-pub fn list_session_summaries(conn: &Connection, _workspace: Option<&str>) -> Result<Vec<SessionSummary>, rusqlite::Error> {
-    let mut stmt = conn.prepare(
-        "SELECT s.id, s.updated_at,
-                (SELECT COUNT(*) FROM agent_messages m WHERE m.session_id = s.id),
-                (SELECT m.content FROM agent_messages m
-                 WHERE m.session_id = s.id AND m.role = 'user' ORDER BY m.seq LIMIT 1)
-         FROM agent_sessions s
-         ORDER BY s.updated_at DESC",
-    )?;
-    let rows = stmt.query_map([], |row| {
+///
+/// `workspace` 过滤：None = 返回全部；Some(path) = 只返回该工作空间的会话
+/// （主 agent 全局 session 的 working_dir 为空，不会被项目级过滤命中）。
+pub fn list_session_summaries(
+    conn: &Connection,
+    workspace: Option<&str>,
+) -> Result<Vec<SessionSummary>, rusqlite::Error> {
+    // 行映射：working_dir 空 = 全局 session（workspace None），非空 = 项目级
+    let map_row = |row: &rusqlite::Row| -> rusqlite::Result<SessionSummary> {
         let id: String = row.get(0)?;
         let updated_at: String = row.get(1)?;
-        let msg_count: i64 = row.get(2)?;
-        let first_user_json: Option<String> = row.get(3)?;
+        let working_dir: String = row.get(2)?;
+        let msg_count: i64 = row.get(3)?;
+        let first_user_json: Option<String> = row.get(4)?;
         let title = first_user_json
             .as_deref()
             .and_then(extract_first_text)
             .unwrap_or_else(|| "(空会话)".to_string());
         Ok(SessionSummary {
-                    workspace: None,
-                    parent_session_id: None,
             id,
             title,
             updated_at,
             message_count: msg_count as u64,
+            workspace: if working_dir.is_empty() { None } else { Some(working_dir) },
+            // TODO 子 agent 落地后从 agent_sessions.parent_session_id 列读取
+            parent_session_id: None,
         })
-    })?;
-    rows.collect()
+    };
+
+    const SELECT: &str = "SELECT s.id, s.updated_at, s.working_dir,
+            (SELECT COUNT(*) FROM agent_messages m WHERE m.session_id = s.id),
+            (SELECT m.content FROM agent_messages m
+             WHERE m.session_id = s.id AND m.role = 'user' ORDER BY m.seq LIMIT 1)
+            FROM agent_sessions s";
+
+    match workspace {
+        Some(w) => {
+            let sql = format!("{SELECT} WHERE s.working_dir = ?1 ORDER BY s.updated_at DESC");
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([w], map_row)?;
+            rows.collect()
+        }
+        None => {
+            let sql = format!("{SELECT} ORDER BY s.updated_at DESC");
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([], map_row)?;
+            rows.collect()
+        }
+    }
 }
 
 /// 从消息 content（Vec<ContentBlock> 的 JSON）提取首个 text block 的纯文本
