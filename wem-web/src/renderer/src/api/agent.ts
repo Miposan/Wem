@@ -12,7 +12,6 @@ import { wsClient } from './ws'
 import type {
   AgentEvent,
   ApprovalDecision,
-  PermissionMode,
   SessionMessage,
   SessionSummary,
   UserContextPayload,
@@ -64,29 +63,23 @@ export async function setSessionModel(sessionId: string, model: string): Promise
 export interface CreateSessionOpts {
   model?: string
   temperature?: number
-  maxSteps?: number
   maxContextTokens?: number
   systemPrompt?: string
   workingDir?: string
   allowedTools?: string[]
 }
 
-export async function createSession(
-  opts?: CreateSessionOpts,
-): Promise<{ sessionId: string; mode: PermissionMode }> {
-  const r = await wsClient.rpc<{ session_id: string; mode?: PermissionMode }>(
-    'agent.sessions.create',
-    {
-      model: opts?.model,
-      temperature: opts?.temperature,
-      max_steps: opts?.maxSteps,
-      max_context_tokens: opts?.maxContextTokens,
-      system_prompt: opts?.systemPrompt,
-      working_dir: opts?.workingDir,
-      allowed_tools: opts?.allowedTools,
-    },
-  )
-  return { sessionId: r.session_id, mode: r.mode ?? 'bypass' }
+/** 创建会话（后端返回 session_id；权限模式恒为 bypass，不再下发） */
+export async function createSession(opts?: CreateSessionOpts): Promise<{ sessionId: string }> {
+  const r = await wsClient.rpc<{ session_id: string }>('agent.sessions.create', {
+    model: opts?.model,
+    temperature: opts?.temperature,
+    max_context_tokens: opts?.maxContextTokens,
+    system_prompt: opts?.systemPrompt,
+    working_dir: opts?.workingDir,
+    allowed_tools: opts?.allowedTools,
+  })
+  return { sessionId: r.session_id }
 }
 
 export async function destroySession(id: string): Promise<void> {
@@ -98,11 +91,9 @@ export async function listSessionSummaries(): Promise<SessionSummary[]> {
   return r.sessions ?? []
 }
 
-/** 取 session 历史（messages + mode），供切换会话时重建对话 */
-export async function getSession(
-  id: string,
-): Promise<{ messages: SessionMessage[]; mode: PermissionMode }> {
-  return wsClient.rpc<{ messages: SessionMessage[]; mode: PermissionMode }>('agent.sessions.get', {
+/** 取 session 历史（messages），供切换会话时重建对话 */
+export async function getSession(id: string): Promise<{ messages: SessionMessage[] }> {
+  return wsClient.rpc<{ messages: SessionMessage[] }>('agent.sessions.get', {
     session_id: id,
   })
 }

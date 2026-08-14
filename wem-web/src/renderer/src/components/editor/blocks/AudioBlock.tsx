@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { Block } from '@/types/knowledge'
 import { mediaUrl } from '../core/blockTree'
 import { Music } from 'lucide-react'
@@ -10,10 +10,12 @@ interface AudioBlockProps {
 export function AudioBlock({ block }: AudioBlockProps) {
   const url = mediaUrl(block)
   const [error, setError] = useState(false)
-
-  useEffect(() => {
+  // url 变化时在渲染期重置错误态（官方模式，无级联渲染）
+  const [loadedUrl, setLoadedUrl] = useState(url)
+  if (loadedUrl !== url) {
+    setLoadedUrl(url)
     setError(false)
-  }, [url])
+  }
 
   if (!url) {
     return (

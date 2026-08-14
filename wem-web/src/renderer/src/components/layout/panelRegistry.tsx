@@ -6,7 +6,7 @@
  *   - files：工作空间本地目录树（projectStore.dir 为根）
  *   - documents：知识库文档树（SQLite documents）
  *
- * 老 panel（explorer/search/tags/copilot）已移 _archive/，待按新架构重做。
+ * 更多面板（explorer/search/tags/copilot）待按新架构重做后再注册。
  */
 
 import type { ComponentType } from 'react'

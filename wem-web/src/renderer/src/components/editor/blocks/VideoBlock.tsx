@@ -5,7 +5,7 @@
  * 支持原生 <video> 和 YouTube/Bilibili 等外链嵌入。
  */
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { Block } from '@/types/knowledge'
 import { mediaUrl } from '../core/blockTree'
 import { VideoIcon } from 'lucide-react'
@@ -34,10 +34,12 @@ function getEmbedUrl(url: string): string | null {
 export function VideoBlock({ block }: VideoBlockProps) {
   const url = mediaUrl(block)
   const [error, setError] = useState(false)
-
-  useEffect(() => {
+  // url 变化时在渲染期重置错误态（官方模式，无级联渲染）
+  const [loadedUrl, setLoadedUrl] = useState(url)
+  if (loadedUrl !== url) {
+    setLoadedUrl(url)
     setError(false)
-  }, [url])
+  }
 
   if (!url) {
     return (

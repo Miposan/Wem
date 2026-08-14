@@ -324,16 +324,16 @@ export async function executeSmartPaste(
   try {
     await updateBlockContent(ctx.documentId, params.blockId, updatedContent)
 
+    // 逐段创建新块：每段追加到上一段之后（after 链式定位）
     let prevId: string | undefined = params.blockId
     prevId = (await createParsedTree(ctx, blocksToCreate, parentId, prevId)) ?? prevId
     if (tailNode) {
-      prevId =
-        (await createParsedTree(
-          ctx,
-          [{ block_type: 'paragraph', content: after }],
-          parentId,
-          prevId,
-        )) ?? prevId
+      void (await createParsedTree(
+        ctx,
+        [{ block_type: 'paragraph', content: after }],
+        parentId,
+        prevId,
+      ))
     }
 
     await ctx.refetchDocument()

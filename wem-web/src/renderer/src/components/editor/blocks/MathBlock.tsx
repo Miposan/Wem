@@ -19,6 +19,8 @@ interface MathBlockProps {
 export function MathBlock({ block, readonly, onContentChange }: MathBlockProps) {
   const [editing, setEditing] = useState(false)
   const [source, setSource] = useState(block.content ?? '')
+  // 记录 source 对应的外部 content（渲染期比较，检测外部变更）
+  const [syncedContent, setSyncedContent] = useState(block.content)
   const renderRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -35,10 +37,11 @@ export function MathBlock({ block, readonly, onContentChange }: MathBlockProps) 
     }
   }, [editing, source])
 
-  // 同步外部 content 变更
-  useEffect(() => {
-    if (!editing) setSource(block.content ?? '')
-  }, [block.content, editing])
+  // 同步外部 content 变更（渲染期调整 state：React 官方模式，无级联渲染）
+  if (!editing && syncedContent !== block.content) {
+    setSyncedContent(block.content)
+    setSource(block.content ?? '')
+  }
 
   const handleFinishEdit = useCallback(() => {
     setEditing(false)

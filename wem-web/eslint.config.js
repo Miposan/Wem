@@ -6,7 +6,8 @@ import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist']),
+  // dist（vite 产物）与 out（electron-builder 产物）都是构建输出，不参与 lint
+  globalIgnores(['dist', 'out']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [

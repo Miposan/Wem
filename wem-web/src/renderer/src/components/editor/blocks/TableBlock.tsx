@@ -622,7 +622,8 @@ export function TableBlock({ block, readonly, onContentChange, onAction }: Table
     }
     wrapper.addEventListener('scroll', onScroll, { passive: true })
     return () => wrapper.removeEventListener('scroll', onScroll)
-  }, [])
+    // 事件订阅只在挂载时建立一次；syncHandleDOM 经闭包读最新 cells（内部走 ref/setState）
+  }, [syncHandleDOM])
 
   const handleReorderMouseDown = useCallback((type: 'row' | 'col', index: number, e: React.MouseEvent) => {
     if (readonly || e.button !== 0) return

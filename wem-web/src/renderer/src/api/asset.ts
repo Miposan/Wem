@@ -7,8 +7,8 @@
  */
 
 /** 上传资源文件，返回可引用的相对路径（如 `assets/xxx.png`）。 */
-export async function uploadAsset(_file: File): Promise<string> {
-  // TODO(backend): 实现 daemon `/api/v1/assets` 上传路由（落盘 + 返回 token/path）
+export async function uploadAsset(file: File): Promise<string> {
+  void file // TODO(backend): 实现 daemon `/api/v1/assets` 上传路由（落盘 + 返回 token/path）
   throw new Error('资源上传尚未实现（后端 assets 服务待落地）')
 }
 

@@ -131,7 +131,8 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
       })
       setTimeout(() => focusBlock(block.block_id, 0), 0)
     },
-    [block.block_id],
+    // slashMenu 是 stable dispatch（useSlashMenuDispatch 保证引用不变），加入 deps 消除警告
+    [block.block_id, slashMenu],
   )
 
   // ── 粘贴 → 智能识别 Markdown ──
@@ -213,7 +214,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         }
       }
     },
-    [block.block_id, onContentChange],
+    [block.block_id, onContentChange, slashMenu],
   )
 
   const handleEmptyBlockAction = useCallback(
@@ -543,7 +544,7 @@ export function useTextBlock({ block, onContentChange, onAction, selectedBlockId
         return
       }
     },
-    [block.block_id, block.block_type, selectedBlockIds, handleSlashSelect, handleEmptyBlockAction, onContentChange],
+    [block.block_id, block.block_type, selectedBlockIds, handleSlashSelect, handleEmptyBlockAction, onContentChange, slashMenu],
   )
 
   return { ref, handleInput, handleKeyDown, handlePaste, handleCompositionStart, handleCompositionEnd }
@@ -557,7 +558,7 @@ export function textBlockEditableProps(
 ) {
   return {
     contentEditable: !readonly as false,
-    suppressContentEditableWarning: true as true,
+    suppressContentEditableWarning: true as const,
     'data-placeholder': placeholder,
     onInput: result.handleInput,
     onKeyDown: result.handleKeyDown,

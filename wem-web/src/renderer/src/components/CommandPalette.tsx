@@ -28,14 +28,23 @@ export function CommandPalette({
   const [query, setQuery] = useState('')
   const [docs, setDocs] = useState<Document[]>([])
   const [selectedIndex, setSelectedIndex] = useState(0)
-  const openTab = useTabStore((s) => s.openTab)
-
-  useEffect(() => {
+  // 记录上次打开状态：open 由 false→true 时在渲染期重置输入态（官方模式，无级联渲染）
+  const [wasOpen, setWasOpen] = useState(open)
+  if (wasOpen !== open) {
+    setWasOpen(open)
     if (open) {
       setQuery('')
       setSelectedIndex(0)
-      knowledgeApi.listDocuments().then(setDocs).catch(() => {})
     }
+  }
+  const openTab = useTabStore((s) => s.openTab)
+
+  // 打开时拉取文档列表（外部系统订阅，setState 在回调里 = 合法）
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    knowledgeApi.listDocuments().then((d) => { if (!cancelled) setDocs(d) }).catch(() => {})
+    return () => { cancelled = true }
   }, [open])
 
   const handleCreateDoc = useCallback(async () => {
@@ -75,9 +84,12 @@ export function CommandPalette({
     return commands.filter((c) => c.label.toLowerCase().includes(q))
   }, [commands, query])
 
-  useEffect(() => {
+  // 输入变化时重置选中项（渲染期调整 state，与 filtered 同步无级联）
+  const [lastQuery, setLastQuery] = useState(query)
+  if (lastQuery !== query) {
+    setLastQuery(query)
     setSelectedIndex(0)
-  }, [query])
+  }
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {

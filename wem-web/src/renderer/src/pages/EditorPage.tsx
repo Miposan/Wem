@@ -19,14 +19,17 @@ interface Props {
 
 export default function EditorPage({ documentId }: Props) {
   const [doc, setDoc] = useState<Document | null>(null)
+  // 记录上次加载的 documentId：切换文档时在渲染期清空旧数据（官方模式，无级联渲染）
+  const [loadedDocId, setLoadedDocId] = useState(documentId)
+  if (loadedDocId !== documentId) {
+    setLoadedDocId(documentId)
+    setDoc(null)
+  }
   const updateTab = useTabStore((s) => s.updateTab)
   const settings = useSettingsStore((s) => s.settings)
 
   useEffect(() => {
-    if (!documentId) {
-      setDoc(null)
-      return
-    }
+    if (!documentId) return
     let cancelled = false
     wsClient
       .connect()

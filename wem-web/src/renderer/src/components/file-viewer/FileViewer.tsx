@@ -6,7 +6,8 @@
  */
 
 import { useState, useEffect, useCallback } from 'react'
-import Editor from '@monaco-editor/react'
+import Editor, { type OnMount } from '@monaco-editor/react'
+import type { editor as MonacoEditor } from 'monaco-editor'
 import { readFileContent, languageFromPath, isBinaryPath, isElectron } from '@/api/fs'
 
 interface FileViewerProps {
@@ -16,33 +17,35 @@ interface FileViewerProps {
 export function FileViewer({ filePath }: FileViewerProps) {
   const [content, setContent] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // 文件性质派生的同步错误（纯函数判断，随 filePath 变化）
+  const staticError = isBinaryPath(filePath)
+    ? '此文件格式不支持预览'
+    : !isElectron() ? '仅在桌面端可用' : null
+  // 渲染期跟随 filePath 重置（React 官方模式，无级联渲染）：
+  // 切换文件清空旧内容；同步错误（二进制/非桌面端）也在此设置
+  const [loadedPath, setLoadedPath] = useState(filePath)
+  const [loadedStaticError, setLoadedStaticError] = useState(staticError)
+  if (loadedPath !== filePath || loadedStaticError !== staticError) {
+    setLoadedPath(filePath)
+    setLoadedStaticError(staticError)
+    setContent(null)
+    setError(staticError)
+  }
 
   const language = languageFromPath(filePath)
   const fileName = filePath.split(/[\\/]/).pop() ?? filePath
 
+  // 异步读文件（回调里的 setState = 订阅外部系统，合法）
   useEffect(() => {
+    if (staticError) return
     let cancelled = false
-    setContent(null)
-    setError(null)
-
-    if (isBinaryPath(filePath)) {
-      setError('此文件格式不支持预览')
-      return
-    }
-
-    if (!isElectron()) {
-      setError('仅在桌面端可用')
-      return
-    }
-
     readFileContent(filePath)
       .then((text) => { if (!cancelled) setContent(text) })
       .catch((err) => { if (!cancelled) setError(String(err)) })
-
     return () => { cancelled = true }
-  }, [filePath])
+  }, [filePath, staticError])
 
-  const handleEditorMount = useCallback((editor: any) => {
+  const handleEditorMount = useCallback<OnMount>((editor: MonacoEditor.IStandaloneCodeEditor) => {
     editor.onDidChangeCursorSelection(() => {
       const selection = editor.getSelection()
       if (!selection || selection.isEmpty()) {

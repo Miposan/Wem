@@ -77,13 +77,21 @@ function TreeNode({ entry, depth }: { entry: DirEntry; depth: number }) {
 export function FileTree() {
   const dir = useProjectStore((s) => s.dir)
   const [roots, setRoots] = useState<DirEntry[] | null>(null)
-
-  useEffect(() => {
+  // 切换目录时在渲染期清空旧树（官方模式，无级联渲染）
+  const [loadedDir, setLoadedDir] = useState(dir)
+  if (loadedDir !== dir) {
+    setLoadedDir(dir)
     setRoots(null)
+  }
+
+  // 异步列目录（回调里的 setState = 订阅外部系统，合法）
+  useEffect(() => {
     if (!dir) return
+    let cancelled = false
     readDir(dir)
-      .then(setRoots)
-      .catch(() => setRoots([]))
+      .then((entries) => { if (!cancelled) setRoots(entries) })
+      .catch(() => { if (!cancelled) setRoots([]) })
+    return () => { cancelled = true }
   }, [dir])
 
   if (!dir) {

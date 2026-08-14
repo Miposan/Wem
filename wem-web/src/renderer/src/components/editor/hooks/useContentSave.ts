@@ -85,12 +85,16 @@ export function useContentSave({
     pendingTimers.current.clear()
   }, [])
 
+  // 卸载时清空全部待写定时器与批处理 raf（防泄漏 + 防卸载后落盘）
   useEffect(() => {
+    // cleanup 执行时 ref 可能已变化，先捕获当前引用
+    const timers = pendingTimers.current
+    const raf = contentBatchRaf
     return () => {
-      pendingTimers.current.forEach((t) => clearTimeout(t))
-      pendingTimers.current.clear()
-      if (contentBatchRaf.current != null) {
-        cancelAnimationFrame(contentBatchRaf.current)
+      timers.forEach((t) => clearTimeout(t))
+      timers.clear()
+      if (raf.current != null) {
+        cancelAnimationFrame(raf.current)
       }
     }
   }, [])

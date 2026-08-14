@@ -44,9 +44,10 @@ export type AgentEvent =
   | { type: 'done' }
   | { type: 'error'; message: string }
 
-// ─── 权限系统类型（后端 permission/model.rs） ─────────────────
+// ─── 权限系统类型（后端 wem-protocol/src/permission.rs） ────────
 
-export type PermissionMode = 'default' | 'accept_edits' | 'bypass'
+/** 权限模式 — 后端枚举当前只有 bypass 单值（全自动；deny/ask 规则与危险路径仍拦截） */
+export type PermissionMode = 'bypass'
 export type Behavior = 'allow' | 'deny' | 'ask'
 export type RuleSource = 'global' | 'project' | 'session'
 
@@ -65,7 +66,6 @@ export interface PermissionRule {
 export type DecisionReason =
   | { type: 'rule'; rule: PermissionRule }
   | { type: 'mode'; mode: PermissionMode }
-  | { type: 'working_dir'; reason: string }
   | { type: 'safety_check'; reason: string }
   | { type: 'default' }
 
@@ -73,7 +73,6 @@ export type DecisionReason =
 export type RuleUpdate =
   | { type: 'add_rules'; destination: RuleSource; rules: RuleValue[]; behavior: Behavior }
   | { type: 'remove_rules'; destination: RuleSource; rules: RuleValue[]; behavior: Behavior }
-  | { type: 'set_mode'; destination: RuleSource; mode: PermissionMode }
 
 /** 用户审批四态 — 后端 #[serde(tag = "action", rename_all = "snake_case")] */
 export type ApprovalDecision =
