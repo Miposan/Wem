@@ -17,10 +17,13 @@ pub use types::*;
 
 use std::sync::Arc;
 
+/// 端点条目：provider 实例 + 它的配置信息（daemon 展示 / 切换用）
+pub type EndpointProvider = (Arc<dyn Provider>, provider_info::ProviderInfo);
+
 /// 从 AgentSettings 构建全部端点 provider（路由层入口）。
 pub fn build_from_config(
     cfg: &crate::config::AgentSettings,
-) -> Result<Vec<(Arc<dyn Provider>, provider_info::ProviderInfo)>, String> {
+) -> Result<Vec<EndpointProvider>, String> {
     use provider_info::{ProviderInfo, WireApi};
 
     let infos: Vec<ProviderInfo> = if cfg.providers.is_empty() {

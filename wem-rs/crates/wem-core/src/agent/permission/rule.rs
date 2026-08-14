@@ -13,7 +13,7 @@ use std::path::Path;
 
 use globset::Glob;
 
-use super::model::RuleValue;
+use wem_protocol::permission::RuleValue;
 
 // ─── 规则字符串解析（对照 permissionRuleValueFromString）────────
 
@@ -74,7 +74,7 @@ fn unescape(s: &str) -> String {
 /// target 为 ASCII，在 UTF-8 中不会出现在多字节序列的续字节位置，字节索引安全。
 fn find_first_unescaped(s: &str, target: u8) -> Option<usize> {
     let bytes = s.as_bytes();
-    (0..bytes.len()).find(|&i| bytes[i] == target && preceding_backslashes(bytes, i) % 2 == 0)
+    (0..bytes.len()).find(|&i| bytes[i] == target && preceding_backslashes(bytes, i).is_multiple_of(2))
 }
 
 /// 找最后一个未转义的目标字符
@@ -82,7 +82,7 @@ fn find_last_unescaped(s: &str, target: u8) -> Option<usize> {
     let bytes = s.as_bytes();
     (0..bytes.len())
         .rev()
-        .find(|&i| bytes[i] == target && preceding_backslashes(bytes, i) % 2 == 0)
+        .find(|&i| bytes[i] == target && preceding_backslashes(bytes, i).is_multiple_of(2))
 }
 
 fn preceding_backslashes(bytes: &[u8], i: usize) -> usize {

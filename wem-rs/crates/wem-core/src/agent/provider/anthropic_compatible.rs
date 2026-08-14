@@ -209,7 +209,7 @@ impl Provider for AnthropicProvider {
             let body_text = resp.text().await.unwrap_or_default();
             // 429 限流：特殊处理，携带建议重试间隔
             if status_code == 429 {
-                let retry_ms = body_text.contains("rate_limit").then(|| 5000u64);
+                let retry_ms = body_text.contains("rate_limit").then_some(5000u64);
                 return Err(ProviderError::RateLimited { retry_after_ms: retry_ms });
             }
             return Err(ProviderError::Api {
@@ -326,8 +326,8 @@ fn parse_anthropic_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> 
     let kind = json["type"].as_str().unwrap_or("");
     match kind {
         "content_block_start" => {
-            if json["content_block"]["type"].as_str() == Some("tool_use") {
-                if let (Some(id), Some(name)) = (
+            if json["content_block"]["type"].as_str() == Some("tool_use")
+                && let (Some(id), Some(name)) = (
                     json["content_block"]["id"].as_str(),
                     json["content_block"]["name"].as_str(),
                 ) {
@@ -336,7 +336,6 @@ fn parse_anthropic_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> 
                         name: name.to_string(),
                     }));
                 }
-            }
         }
         "content_block_delta" => {
             let delta = &json["delta"];

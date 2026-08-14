@@ -48,11 +48,10 @@ impl HookEngine {
             return HookOutcome::Pass;
         };
         for h in hooks {
-            if let (Some(m), Some(tn)) = (&h.matcher, tool_name) {
-                if !glob_match(m, tn) {
+            if let (Some(m), Some(tn)) = (&h.matcher, tool_name)
+                && !glob_match(m, tn) {
                     continue;
                 }
-            }
             match run_hook(&h.command, payload).await {
                 Ok(HookOutcome::Block(msg)) => return HookOutcome::Block(msg),
                 Ok(HookOutcome::Pass) | Err(_) => {} // 放行 / hook 执行失败都不阻断主流程

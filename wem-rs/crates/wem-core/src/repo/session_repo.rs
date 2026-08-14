@@ -6,7 +6,7 @@
 use rusqlite::{params, Connection};
 
 use crate::agent::provider::Message;
-use crate::agent::session::{AgentConfig, SessionSummary};
+use wem_protocol::session::{AgentConfig, SessionSummary};
 
 // ─── Session CRUD ──────────────────────────────────────────────────
 
@@ -122,14 +122,13 @@ pub fn list_session_summaries(
 fn extract_first_text(content_json: &str) -> Option<String> {
     let blocks: Vec<serde_json::Value> = serde_json::from_str(content_json).ok()?;
     for block in &blocks {
-        if block.get("type").and_then(|t| t.as_str()) == Some("text") {
-            if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
+        if block.get("type").and_then(|t| t.as_str()) == Some("text")
+            && let Some(text) = block.get("text").and_then(|t| t.as_str()) {
                 let t = text.trim().replace('\n', " ");
                 if !t.is_empty() {
                     return Some(truncate_chars(&t, 80));
                 }
             }
-        }
     }
     None
 }

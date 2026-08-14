@@ -72,11 +72,10 @@ pub struct ProviderInfo {
 impl ProviderInfo {
     /// 读 API key：优先明文 `api_key` 字段，其次 `env_key` 环境变量
     pub fn api_key(&self) -> Option<String> {
-        if let Some(k) = &self.api_key {
-            if !k.is_empty() {
+        if let Some(k) = &self.api_key
+            && !k.is_empty() {
                 return Some(k.clone());
             }
-        }
         self.env_key
             .as_ref()
             .and_then(|k| std::env::var(k).ok())

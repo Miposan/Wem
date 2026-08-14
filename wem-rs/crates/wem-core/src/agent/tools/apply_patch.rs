@@ -163,11 +163,7 @@ fn parse_update_hunks(lines: &[&str], start: usize) -> (Vec<Hunk>, usize) {
             current_new.push(content.to_string());
         } else {
             // context 行：strip 一个前导空格（diff 格式约定）
-            let content = if line.starts_with(' ') {
-                &line[1..]
-            } else {
-                line
-            };
+            let content = line.strip_prefix(' ').unwrap_or(line);
             current_old.push(content.to_string());
             current_new.push(content.to_string());
         }
@@ -247,20 +243,16 @@ async fn execute_patch(ops: &[FileOp], ctx: &ToolContext) -> Vec<FileResult> {
 async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileResult {
     let full_path = resolve_path(path, &ctx.working_dir);
 
-    // 修改检测：文件被外部改过 → 拒绝
-    match tokio::fs::metadata(&full_path).await {
-        Ok(meta) => {
-            if let Ok(mtime) = meta.modified() {
-                if let Err(msg) = ctx.file_tracker.verify(&ctx.session_id, &full_path, mtime) {
-                    return FileResult {
-                        path: path.to_string(),
-                        success: false,
-                        message: msg,
-                    };
-                }
-            }
-        }
-        Err(_) => {} // 文件不存在 → 后续 read 报错
+    // 修改检测：文件被外部改过 → 拒绝（文件不存在 → 后续 read 报错）
+    if let Ok(meta) = tokio::fs::metadata(&full_path).await
+        && let Ok(mtime) = meta.modified()
+        && let Err(msg) = ctx.file_tracker.verify(&ctx.session_id, &full_path, mtime)
+    {
+        return FileResult {
+            path: path.to_string(),
+            success: false,
+            message: msg,
+        };
     }
 
     // 读取文件内容
@@ -311,11 +303,10 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
     match tokio::fs::write(&full_path, &content).await {
         Ok(()) => {
             // 更新 tracker
-            if let Ok(meta) = tokio::fs::metadata(&full_path).await {
-                if let Ok(mtime) = meta.modified() {
+            if let Ok(meta) = tokio::fs::metadata(&full_path).await
+                && let Ok(mtime) = meta.modified() {
                     ctx.file_tracker.touch(&ctx.session_id, full_path.clone(), mtime);
                 }
-            }
             FileResult {
                 path: path.to_string(),
                 success: true,
@@ -333,15 +324,14 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
 /// 执行 Add：写入新文件
 async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult {
     let full_path = resolve_path(path, &ctx.working_dir);
-    if let Some(parent) = full_path.parent() {
-        if let Err(e) = tokio::fs::create_dir_all(parent).await {
+    if let Some(parent) = full_path.parent()
+        && let Err(e) = tokio::fs::create_dir_all(parent).await {
             return FileResult {
                 path: path.to_string(),
                 success: false,
                 message: format!("Failed to create dirs: {}", e),
             };
         }
-    }
     // 文件已存在 → 拒绝（Add 语义是新建，不是覆盖）
     if tokio::fs::try_exists(&full_path).await.unwrap_or(false) {
         return FileResult {
@@ -352,11 +342,10 @@ async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult
     }
     match tokio::fs::write(&full_path, content).await {
         Ok(()) => {
-            if let Ok(meta) = tokio::fs::metadata(&full_path).await {
-                if let Ok(mtime) = meta.modified() {
+            if let Ok(meta) = tokio::fs::metadata(&full_path).await
+                && let Ok(mtime) = meta.modified() {
                     ctx.file_tracker.touch(&ctx.session_id, full_path.clone(), mtime);
                 }
-            }
             FileResult {
                 path: path.to_string(),
                 success: true,

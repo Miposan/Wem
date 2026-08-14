@@ -13,10 +13,13 @@ use std::sync::Arc;
 
 use tokio::sync::{broadcast, Mutex};
 
-use crate::agent::loop_runner::AgentLoop;
 use crate::agent::model_registry::ModelRegistry;
-use crate::agent::permission::ApprovalDecision;
-use crate::agent::session::{AgentConfig, AgentRuntime, AgentEvent, Session, SessionManager, SessionState, SessionSummary};
+use wem_protocol::event::{AgentEvent, SessionState};
+use wem_protocol::permission::ApprovalDecision;
+use wem_protocol::session::{AgentConfig, SessionSummary};
+
+use crate::agent::loop_runner::{AgentLoop, AgentLoopDeps, PersistFn};
+use crate::agent::session::{AgentRuntime, Session, SessionManager};
 use crate::agent::tools::ToolRegistry;
 
 /// 默认上下文窗口上限（会话未显式配置 max_context_tokens 时使用）。
@@ -163,7 +166,7 @@ impl AgentRuntimeHub {
     pub async fn update_user_context(
         &self,
         id: &str,
-        ctx: crate::agent::session::UserContext,
+        ctx: wem_protocol::session::UserContext,
     ) -> Result<(), UpdateContextError> {
         let runtime = self.session_manager.get_runtime(id)
             .ok_or(UpdateContextError::SessionNotFound)?;
@@ -208,24 +211,24 @@ impl AgentRuntimeHub {
             (max_ctx, rt.permission.clone())
         };
 
+        // 持久化回调：闭包捕获 SessionManager，把消息快照落库
         let sm = self.session_manager.clone();
-        let persist_fn: Arc<dyn Fn(&str, &[crate::agent::provider::Message]) + Send + Sync> =
-            Arc::new(move |id: &str, msgs: &[crate::agent::provider::Message]| {
-                sm.save_messages(id, msgs);
-            });
+        let persist_fn: PersistFn = Arc::new(move |id: &str, msgs: &[crate::agent::provider::Message]| {
+            sm.save_messages(id, msgs);
+        });
 
-        let loop_runner = AgentLoop::new(
-            Arc::new(self.registry.clone()),
-            self.tools.clone(),
+        let loop_runner = AgentLoop::new(AgentLoopDeps {
+            registry: Arc::new(self.registry.clone()),
+            tools: self.tools.clone(),
             event_tx,
             cancel,
-            max_ctx,
+            max_context_tokens: max_ctx,
             persist_fn,
             permission,
-            self.hooks.clone(),
-            self.stats.clone(),
-            runtime.clone(),
-        );
+            hooks: self.hooks.clone(),
+            stats: self.stats.clone(),
+            runtime: runtime.clone(),
+        });
 
         let session = session.clone();
         tokio::spawn(async move {

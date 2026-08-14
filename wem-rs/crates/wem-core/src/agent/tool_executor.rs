@@ -12,8 +12,11 @@ use futures::StreamExt;
 use tokio::sync::Mutex;
 
 use super::loop_runner::{AgentLoop, PendingToolCall, MAX_TOOL_CONCURRENCY, write_tool_output};
-use super::permission::{ApprovalDecision, Decision, DecisionReason, ToolCall};
-use super::session::{AgentEvent, PendingApproval, Session, SessionState};
+use wem_protocol::event::{AgentEvent, SessionState};
+use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason};
+
+use super::permission::ToolCall;
+use super::session::{PendingApproval, Session};
 use super::tools::{ToolContext, ToolResult};
 
 impl AgentLoop {
@@ -231,8 +234,8 @@ impl AgentLoop {
         // 若只截成功，一次失败就能塞满上下文窗口。
         if let Some(t) = &tool {
             let max = t.max_result_chars();
-            if result.content.len() > max {
-                if let Ok(path) = write_tool_output(&result.content) {
+            if result.content.len() > max
+                && let Ok(path) = write_tool_output(&result.content) {
                     let total = result.content.len();
                     let cut = result.content.floor_char_boundary(max);
                     let preview = result.content[..cut].to_string();
@@ -243,7 +246,6 @@ impl AgentLoop {
                         path.display()
                     );
                 }
-            }
         }
         // PostToolUse hook（对标 Claude Code，工具执行后通知）
         let post_payload = serde_json::json!({ "tool": &name, "is_error": result.is_error });

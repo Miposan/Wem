@@ -31,11 +31,11 @@ pub async fn init() -> DaemonContext {
         std::process::exit(1);
     });
 
-    let model_registry = build_model_registry(&cfg);
+    let model_registry = build_model_registry(cfg);
     let store = Arc::new(SqliteStore::new(db.clone()));
-    let tools = build_tools(&cfg, store.clone()).await;
-    let runtime = build_runtime(&cfg, db, model_registry.clone(), tools);
-    let agent_state = build_agent_state(&cfg, runtime, &model_registry);
+    let tools = build_tools(cfg, store.clone()).await;
+    let runtime = build_runtime(cfg, db, model_registry.clone(), tools);
+    let agent_state = build_agent_state(cfg, runtime, &model_registry);
     let asset_data_root = derive_asset_root(&cfg.database.path);
 
     DaemonContext {

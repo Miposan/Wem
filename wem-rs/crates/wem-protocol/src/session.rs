@@ -5,12 +5,14 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 /// Agent 配置（描述「干活的人」的能力：模型/工具/工作目录）
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentConfig {
     pub model: String,
     pub temperature: f32,
     pub max_context_tokens: Option<u32>,
+    #[serde(default)]
     pub allowed_tools: Vec<String>,
+    #[serde(default)]
     pub system_prompt_override: Option<String>,
     pub working_dir: PathBuf,
 }

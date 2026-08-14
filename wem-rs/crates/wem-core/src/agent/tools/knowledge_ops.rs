@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
-use crate::knowledge::model::{Block, BlockProperties, BlockType};
+use wem_protocol::knowledge::{Block, BlockProperties, BlockType};
 use crate::knowledge::storage::{BlockStore, DocumentStore, SqliteStore};
 
 // ─── 参数类型（schemars 生成 input_schema）──────────────────────
@@ -347,7 +347,7 @@ mod tests {
     use super::*;
     use crate::agent::exec::ExecManager;
     use crate::agent::tools::file_tracker::FileReadTracker;
-    use crate::knowledge::model::Document;
+    use wem_protocol::knowledge::Document;
     use crate::repo::init_memory_db;
 
     /// 构造最小 ToolContext（注入 store 或 None）

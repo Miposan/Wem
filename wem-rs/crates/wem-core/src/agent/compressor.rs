@@ -72,8 +72,8 @@ impl ContextManager {
         let mut count = 0;
         for msg in messages.iter_mut() {
             for block in msg.content.iter_mut() {
-                if let ContentBlock::ToolResult { content, .. } = block {
-                    if content.len() > limit {
+                if let ContentBlock::ToolResult { content, .. } = block
+                    && content.len() > limit {
                         let original_len = content.len();
                         // 截断必须落在 UTF-8 字符边界（tool result 可能是中文等多字节文本，
                         // 直接 truncate 会 panic "is_char_boundary"）
@@ -81,7 +81,6 @@ impl ContextManager {
                         content.push_str(&format!("\n[truncated from {} chars]", original_len));
                         count += 1;
                     }
-                }
             }
         }
         count
@@ -90,8 +89,8 @@ impl ContextManager {
     /// 按上下文窗口决定 tool result 截断阈值（分档，参考 Claude Code 两层阈值）
     fn tool_result_limit(&self) -> usize {
         match self.max_tokens {
-            ..=50_000 => MAX_TOOL_RESULT_CHARS_SMALL,
-            ..=200_000 => MAX_TOOL_RESULT_CHARS_MID,
+            0..=50_000 => MAX_TOOL_RESULT_CHARS_SMALL,
+            50_001..=200_000 => MAX_TOOL_RESULT_CHARS_MID,
             _ => MAX_TOOL_RESULT_CHARS_LARGE,
         }
     }

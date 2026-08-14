@@ -78,7 +78,7 @@ impl ExecProcess {
         if !chars.is_empty() {
             let bytes: Vec<u8> = chars.as_bytes().to_vec();
             let writer = Arc::clone(&self.writer);
-            if !writer.try_lock().is_ok() {
+            if writer.try_lock().is_err() {
                 return Err("write_stdin 被占用（上次写入超时未完成），稍后再试".to_string());
             }
             let _ = tokio::time::timeout(
@@ -203,12 +203,15 @@ impl Drop for ExecProcess {
 
 // ─── 辅助 ──────────────────────────────────────────────────
 
-fn shared_state() -> (
+/// 进程运行时共享句柄集：输出环形日志 / 关闭通知 / 已结束标记 / 退出码
+pub(crate) type SharedState = (
     Arc<Mutex<OutputLog>>,
     Arc<Notify>,
     Arc<AtomicBool>,
     Arc<Mutex<Option<i32>>>,
-) {
+);
+
+fn shared_state() -> SharedState {
     (
         Arc::new(Mutex::new(OutputLog::new(OUTPUT_CAP_BYTES))),
         Arc::new(Notify::new()),

@@ -79,11 +79,10 @@ impl Tool for FileRead {
             out.push_str(&format!("{:>4}\t{}\n", start + i + 1, line));
         }
         // 记录 mtime，供 file_edit 做修改检测
-        if let Ok(meta) = tokio::fs::metadata(&path).await {
-            if let Ok(mtime) = meta.modified() {
+        if let Ok(meta) = tokio::fs::metadata(&path).await
+            && let Ok(mtime) = meta.modified() {
                 ctx.file_tracker.touch(&ctx.session_id, path.clone(), mtime);
             }
-        }
         ToolResult::ok(out)
     }
 }
@@ -123,19 +122,17 @@ impl Tool for FileWrite {
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
         let path = resolve_path(&args.path, &ctx.working_dir);
-        if let Some(parent) = path.parent() {
-            if let Err(e) = tokio::fs::create_dir_all(parent).await {
+        if let Some(parent) = path.parent()
+            && let Err(e) = tokio::fs::create_dir_all(parent).await {
                 return ToolResult::error(format!("Failed to create dirs: {}", e));
             }
-        }
         match tokio::fs::write(&path, &args.content).await {
             Ok(()) => {
                 // 记录 mtime（agent 刚写了完整内容，知道当前状态）
-                if let Ok(meta) = tokio::fs::metadata(&path).await {
-                    if let Ok(mtime) = meta.modified() {
+                if let Ok(meta) = tokio::fs::metadata(&path).await
+                    && let Ok(mtime) = meta.modified() {
                         ctx.file_tracker.touch(&ctx.session_id, path.clone(), mtime);
                     }
-                }
                 ToolResult::ok(format!("Written {} bytes to {}", args.content.len(), path.display()))
             }
             Err(e) => ToolResult::error(format!("Failed to write {}: {}", path.display(), e)),
@@ -186,16 +183,12 @@ impl Tool for FileEdit {
         let path = resolve_path(&args.path, &ctx.working_dir);
 
         // 修改检测：文件自上次读取后被外部改过 → 拒绝，要求重新读
-        match tokio::fs::metadata(&path).await {
-            Ok(meta) => match meta.modified() {
-                Ok(mtime) => {
-                    if let Err(msg) = ctx.file_tracker.verify(&ctx.session_id, &path, mtime) {
-                        return ToolResult::error(format!("{}: {}", path.display(), msg));
-                    }
-                }
-                Err(_) => {} // 平台不支持 mtime → 跳过检测
-            },
-            Err(_) => {} // 文件不存在 → 后续 read_to_string 会报错
+        //（文件不存在 → 后续 read_to_string 会报错；平台不支持 mtime → 跳过检测）
+        if let Ok(meta) = tokio::fs::metadata(&path).await
+            && let Ok(mtime) = meta.modified()
+            && let Err(msg) = ctx.file_tracker.verify(&ctx.session_id, &path, mtime)
+        {
+            return ToolResult::error(format!("{}: {}", path.display(), msg));
         }
 
         let content = match tokio::fs::read_to_string(&path).await {
@@ -238,11 +231,10 @@ impl Tool for FileEdit {
         match tokio::fs::write(&path, &new_content).await {
             Ok(()) => {
                 // 编辑改变了文件 → 更新 tracker（新 mtime）
-                if let Ok(meta) = tokio::fs::metadata(&path).await {
-                    if let Ok(mtime) = meta.modified() {
+                if let Ok(meta) = tokio::fs::metadata(&path).await
+                    && let Ok(mtime) = meta.modified() {
                         ctx.file_tracker.touch(&ctx.session_id, path.clone(), mtime);
                     }
-                }
                 let diff = compute_diff(&args.old_text, &args.new_text);
                 ToolResult::ok(format!("Replaced {} occurrence(s) in {}:\n{}", count, path.display(), diff))
             }

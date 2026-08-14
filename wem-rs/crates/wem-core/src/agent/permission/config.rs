@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::model::{Behavior, PermissionMode, RuleSource, RuleValue};
+use wem_protocol::permission::{Behavior, PermissionMode, RuleSource, RuleValue};
+
 use super::rule::parse_rule;
 
 /// 配置文件原始结构（字符串列表，未解析成 RuleValue）

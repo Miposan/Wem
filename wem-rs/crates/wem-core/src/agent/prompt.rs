@@ -27,25 +27,23 @@ pub fn build_system_prompt(
     registry: &ToolRegistry,
     working_dir: &std::path::Path,
     system_prompt_override: Option<&str>,
-    user_context: Option<&crate::agent::session::UserContext>,
+    user_context: Option<&wem_protocol::session::UserContext>,
 ) -> String {
     let mut parts = Vec::new();
 
-    if let Some(override_prompt) = system_prompt_override {
-        if !override_prompt.trim().is_empty() {
+    if let Some(override_prompt) = system_prompt_override
+        && !override_prompt.trim().is_empty() {
             parts.push(override_prompt.trim().to_string());
             let tool_guides = registry.tool_prompts(allowed_tools);
             if !tool_guides.is_empty() {
                 parts.push(tools_section(&tool_guides));
             }
-            if let Some(ctx) = user_context {
-                if let Some(section) = user_context_section(ctx) {
+            if let Some(ctx) = user_context
+                && let Some(section) = user_context_section(ctx) {
                     parts.push(section);
                 }
-            }
             return parts.join("\n\n");
         }
-    }
 
     parts.push(identity_section(working_dir));
 
@@ -56,11 +54,10 @@ pub fn build_system_prompt(
 
     parts.push(rules_section());
 
-    if let Some(ctx) = user_context {
-        if let Some(section) = user_context_section(ctx) {
+    if let Some(ctx) = user_context
+        && let Some(section) = user_context_section(ctx) {
             parts.push(section);
         }
-    }
 
     parts.push(safety_section());
 
@@ -109,7 +106,7 @@ fn safety_section() -> String {
 ///
 /// 选中 block 的内容查询已移除（原依赖笔记系统）；前端如需让 agent 感知选中内容，
 /// 后续通过扩展 `UserContext` 字段直接传入文本，而非 agent 反查知识库。
-fn user_context_section(ctx: &crate::agent::session::UserContext) -> Option<String> {
+fn user_context_section(ctx: &wem_protocol::session::UserContext) -> Option<String> {
     ctx.open_document_title.as_ref().map(|title| {
         let mut s = format!("## Context\nDocument: \"{}\"", title);
         if let Some(ref id) = ctx.open_document_id {

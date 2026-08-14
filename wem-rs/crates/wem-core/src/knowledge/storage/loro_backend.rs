@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use loro::{LoroDoc, LoroMap, LoroTree, TreeID, TreeParentId};
 
-use crate::knowledge::model::{Block, BlockProperties, BlockType, Document, MoveTarget};
+use wem_protocol::knowledge::{Block, BlockProperties, BlockType, Document, MoveTarget};
 
 use super::persistence;
 use super::{BlockStore, DocumentStore, StoreError};

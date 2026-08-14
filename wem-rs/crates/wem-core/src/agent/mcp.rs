@@ -124,6 +124,12 @@ pub struct McpManager {
     servers: Vec<(McpServerConfig, Arc<McpServiceHandle>)>,
 }
 
+impl Default for McpManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl McpManager {
     pub fn new() -> Self {
         Self { servers: Vec::new() }

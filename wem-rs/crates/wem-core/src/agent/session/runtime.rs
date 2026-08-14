@@ -9,10 +9,17 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use crate::agent::permission::PermissionEngine;
-use crate::agent::session::event::SessionState;
-use crate::agent::session::types::{AgentConfig, PendingApproval, UserContext};
+use wem_protocol::event::SessionState;
+use wem_protocol::session::{AgentConfig, UserContext};
 
 const MAX_RECENT_REQUEST_IDS: usize = 128;
+
+/// 等待用户审批的工具调用（运行时状态，oneshot channel 将决定传回 AgentLoop）
+pub struct PendingApproval {
+    pub tool_name: String,
+    pub args: serde_json::Value,
+    pub tx: tokio::sync::oneshot::Sender<wem_protocol::permission::ApprovalDecision>,
+}
 
 /// Agent 运行时状态（每个活跃 agent 一个实例）
 pub struct AgentRuntime {
@@ -58,7 +65,7 @@ impl AgentRuntime {
 
     pub fn finish_request(&mut self) {
         let Some(request_id) = self.active_request_id.take() else { return };
-        if self.recent_request_ids.iter().any(|id| id == &request_id) { return; }
+        if self.recent_request_ids.iter().any(|id| id == &request_id) { return };
         self.recent_request_ids.push_back(request_id);
         while self.recent_request_ids.len() > MAX_RECENT_REQUEST_IDS {
             self.recent_request_ids.pop_front();

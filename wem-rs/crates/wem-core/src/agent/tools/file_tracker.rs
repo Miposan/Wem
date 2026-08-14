@@ -18,6 +18,12 @@ pub struct FileReadTracker {
     files: Mutex<HashMap<(String, PathBuf), SystemTime>>,
 }
 
+impl Default for FileReadTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FileReadTracker {
     pub fn new() -> Self {
         Self {
@@ -44,10 +50,8 @@ impl FileReadTracker {
                 "File has not been read in this session. Use file_read first to see current content."
                     .to_string(),
             ),
-            Some(recorded) if *recorded != current_mtime => Err(format!(
-                "File has been modified since last read (likely by the user). \
-                 Re-read the file with file_read before editing."
-            )),
+            Some(recorded) if *recorded != current_mtime => Err("File has been modified since last read (likely by the user). \
+                 Re-read the file with file_read before editing.".to_string()),
             Some(_) => Ok(()),
         }
     }

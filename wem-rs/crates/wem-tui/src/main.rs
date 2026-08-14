@@ -7,7 +7,7 @@ mod process;
 
 use std::sync::Arc;
 
-use wem_tui::tui::daemon_api::DaemonApi;
+use wem_tui::daemon_api::DaemonApi;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -22,12 +22,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // TUI 配色方案（空 = 默认）
     if !cfg.theme.is_empty() {
-        wem_tui::tui::ui::theme::set(wem_tui::tui::ui::theme::Theme::from_name(&cfg.theme));
+        wem_tui::ui::theme::set(wem_tui::ui::theme::Theme::from_name(&cfg.theme));
     }
 
     // WS 连 daemon（多端共享同一份 agent 状态）
     let ws_url = format!("ws://127.0.0.1:{port}/ws");
-    let client: Arc<dyn DaemonApi> = match wem_tui::tui::ws_client::AgentClient::connect(&ws_url).await {
+    let client: Arc<dyn DaemonApi> = match wem_tui::ws_client::AgentClient::connect(&ws_url).await {
         Ok(c) => Arc::new(c),
         Err(e) => {
             eprintln!("连 daemon 失败 ({ws_url}): {e}");
@@ -36,6 +36,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     // 进入终端 UI 主循环（阻塞直到用户退出）
-    wem_tui::tui::run(client, cfg.agent.default_model.clone()).await?;
+    wem_tui::run(client, cfg.agent.default_model.clone()).await?;
     Ok(())
 }

@@ -1,0 +1,527 @@
+//! Markdown 渲染 —— Parse/Render 分离 + 缓存
+//!
+//! `parse(text)` → `ParsedMarkdown`（宽度无关，含 syntect 高亮），缓存到 ChatEntry。
+//! `render_parsed(parsed, width)` → `Vec<Line>`（宽度感知 word-wrap + 边框）。
+//! resize 时只重走 render，零解析开销。
+
+use std::sync::OnceLock;
+
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use ratatui::{
+    style::{Modifier, Style},
+    text::{Line, Span},
+};
+use syntect::easy::HighlightLines;
+use syntect::highlighting::{Theme as SyntectTheme, ThemeSet};
+use syntect::parsing::SyntaxSet;
+use unicode_width::UnicodeWidthStr;
+
+use super::theme;
+
+// ─── syntect 全局 ──────────────────────────────────────────────
+
+static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
+static SYNTAX_THEME: OnceLock<SyntectTheme> = OnceLock::new();
+
+fn syntax_set() -> &'static SyntaxSet {
+    SYNTAX_SET.get_or_init(SyntaxSet::load_defaults_newlines)
+}
+
+fn syntax_theme() -> &'static SyntectTheme {
+    SYNTAX_THEME.get_or_init(|| {
+        let t = ThemeSet::load_defaults();
+        t.themes
+            .get("base16-ocean.dark")
+            .or_else(|| t.themes.values().next())
+            .cloned()
+            .unwrap_or_default()
+    })
+}
+
+fn to_ratatui_style(s: syntect::highlighting::Style) -> Style {
+    Style::default().fg(ratatui::style::Color::Rgb(s.foreground.r, s.foreground.g, s.foreground.b))
+}
+
+fn highlight_code(code: &str, lang: &str) -> Vec<Vec<Span<'static>>> {
+    let ps = syntax_set();
+    let syntax = ps
+        .find_syntax_by_token(lang)
+        .or_else(|| ps.find_syntax_by_name(lang))
+        .unwrap_or_else(|| ps.find_syntax_plain_text());
+    let mut h = HighlightLines::new(syntax, syntax_theme());
+    let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
+    for line in code.lines() {
+        let regions = h.highlight_line(line, ps).unwrap_or_default();
+        lines.push(regions.into_iter().map(|(s, t)| Span::styled(t.to_string(), to_ratatui_style(s))).collect());
+    }
+    if lines.is_empty() {
+        lines.push(Vec::new());
+    }
+    lines
+}
+
+// ─── 块级 AST（宽度无关）──────────────────────────────────────
+
+#[derive(Debug, Clone)]
+pub enum MdBlock {
+    Heading { #[allow(dead_code)] level: u8, spans: Vec<Span<'static>> },
+    /// H1 下方细线（宽度由 render 决定）
+    HeadingRule,
+    /// 强制换行（markdown 行尾 \\ 或两个空格）
+    HardBreak,
+    /// 普通段落（含行内样式）
+    Paragraph { spans: Vec<Span<'static>> },
+    /// 空行
+    Blank,
+    /// 围栏代码块（已 syntect 高亮，每行一组 spans）
+    CodeBlock { lang: String, lines: Vec<Vec<Span<'static>>> },
+    /// 表格
+    Table { aligns: Vec<Alignment>, rows: Vec<Vec<String>> },
+    /// 列表项，spans[0] 是 bullet（含缩进+bullet符号），后续是正文
+    ListItem { #[allow(dead_code)] depth: usize, spans: Vec<Span<'static>> },
+    /// 引用块
+    BlockQuote { spans: Vec<Span<'static>> },
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedMarkdown {
+    blocks: Vec<MdBlock>,
+}
+
+// ─── Parse ─────────────────────────────────────────────────────
+
+pub fn parse(text: &str) -> ParsedMarkdown {
+    let mut blocks: Vec<MdBlock> = Vec::new();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut style_stack: Vec<Style> = vec![Style::default()];
+    let mut list_depth: usize = 0;
+    let mut heading_level: Option<u8> = None;
+
+    let mut in_codeblock = false;
+    let mut code_lang = String::new();
+    let mut code_buf = String::new();
+
+    let mut in_table = false;
+    let mut table_aligns: Vec<Alignment> = Vec::new();
+    let mut table_rows: Vec<Vec<String>> = Vec::new();
+    let mut cur_row: Vec<String> = Vec::new();
+    let mut cur_cell = String::new();
+
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let parser = Parser::new_ext(text, opts);
+
+    for event in parser {
+        // ── 代码块内 ──
+        if in_codeblock {
+            match event {
+                Event::Text(t) => code_buf.push_str(&t),
+                Event::End(TagEnd::CodeBlock) => {
+                    let highlighted = highlight_code(code_buf.trim_end_matches('\n'), &code_lang);
+                    blocks.push(MdBlock::CodeBlock { lang: std::mem::take(&mut code_lang), lines: highlighted });
+                    in_codeblock = false;
+                    code_buf.clear();
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        // ── 表格内 ──
+        if in_table {
+            match event {
+                Event::Start(Tag::TableCell) => cur_cell.clear(),
+                Event::End(TagEnd::TableCell) => cur_row.push(std::mem::take(&mut cur_cell)),
+                Event::Start(Tag::TableRow | Tag::TableHead) => cur_row.clear(),
+                Event::End(TagEnd::TableRow | TagEnd::TableHead) => table_rows.push(std::mem::take(&mut cur_row)),
+                Event::Text(t) => cur_cell.push_str(&t),
+                Event::Code(c) => cur_cell.push_str(&c),
+                Event::End(TagEnd::Table) => {
+                    blocks.push(MdBlock::Table { aligns: std::mem::take(&mut table_aligns), rows: std::mem::take(&mut table_rows) });
+                    in_table = false;
+                }
+                _ => {}
+            }
+            continue;
+        }
+
+        match event {
+            // ── Start tags ──
+            Event::Start(tag) => match tag {
+                Tag::Heading { level, .. } => {
+                    if !spans.is_empty() { blocks.push(MdBlock::Paragraph { spans: std::mem::take(&mut spans) }); }
+                    heading_level = Some(match level {
+                        pulldown_cmark::HeadingLevel::H1 => 1,
+                        pulldown_cmark::HeadingLevel::H2 => 2,
+                        pulldown_cmark::HeadingLevel::H3 => 3,
+                        pulldown_cmark::HeadingLevel::H4 => 4,
+                        pulldown_cmark::HeadingLevel::H5 => 5,
+                        pulldown_cmark::HeadingLevel::H6 => 6,
+                    });
+                    style_stack.push(Style::default().add_modifier(Modifier::BOLD).fg(match level {
+                        pulldown_cmark::HeadingLevel::H1 | pulldown_cmark::HeadingLevel::H2 => theme::accent(),
+                        _ => theme::text(),
+                    }));
+                }
+                Tag::Strong => style_stack.push(style_stack.last().copied().unwrap_or_default().add_modifier(Modifier::BOLD)),
+                Tag::Emphasis => style_stack.push(style_stack.last().copied().unwrap_or_default().add_modifier(Modifier::ITALIC)),
+                Tag::Strikethrough => style_stack.push(style_stack.last().copied().unwrap_or_default().add_modifier(Modifier::CROSSED_OUT)),
+                Tag::CodeBlock(kind) => {
+                    if !spans.is_empty() { blocks.push(MdBlock::Paragraph { spans: std::mem::take(&mut spans) }); }
+                    in_codeblock = true;
+                    code_lang = match kind { CodeBlockKind::Fenced(l) => l.into_string(), CodeBlockKind::Indented => String::new() };
+                }
+                Tag::BlockQuote(_) => {
+                    if !spans.is_empty() { blocks.push(MdBlock::Paragraph { spans: std::mem::take(&mut spans) }); }
+                    style_stack.push(Style::default().fg(theme::subtle()));
+                }
+                Tag::List(_) => list_depth += 1,
+                Tag::Item => {
+                    // 不 flush spans！旧代码在这里只 push bullet，用当前 spans 继续收集
+                    let indent = " ".repeat((list_depth.saturating_sub(1)) * 2);
+                    let bullet = if list_depth == 1 { "•" } else { "—" };
+                    spans.push(Span::styled(format!("{}{} ", indent, bullet), Style::default().fg(theme::accent())));
+                }
+                Tag::Link { .. } => style_stack.push(Style::default().fg(theme::accent()).add_modifier(Modifier::UNDERLINED)),
+                Tag::Table(aligns) => {
+                    if !spans.is_empty() { blocks.push(MdBlock::Paragraph { spans: std::mem::take(&mut spans) }); }
+                    in_table = true;
+                    table_aligns = aligns.to_vec();
+                }
+                _ => {}
+            },
+
+            // ── End tags ──
+            Event::End(tag) => match tag {
+                TagEnd::Heading(_) => {
+                    let level = heading_level.take().unwrap_or(1);
+                    blocks.push(MdBlock::Heading { level, spans: std::mem::take(&mut spans) });
+                    if level == 1 { blocks.push(MdBlock::HeadingRule); }
+                    style_stack.pop();
+                }
+                TagEnd::Paragraph => {
+                    if !spans.is_empty() {
+                        blocks.push(MdBlock::Paragraph { spans: std::mem::take(&mut spans) });
+                        blocks.push(MdBlock::Blank);
+                    }
+                    style_stack.truncate(1);
+                }
+                TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough => { style_stack.pop(); }
+                TagEnd::BlockQuote => {
+                    if !spans.is_empty() {
+                        blocks.push(MdBlock::BlockQuote { spans: std::mem::take(&mut spans) });
+                        blocks.push(MdBlock::Blank);
+                    }
+                    style_stack.pop();
+                }
+                TagEnd::Link => { style_stack.pop(); }
+                TagEnd::Item => {
+                    // spans 包含 [bullet_span, ...content_spans]
+                    if !spans.is_empty() {
+                        blocks.push(MdBlock::ListItem { depth: list_depth, spans: std::mem::take(&mut spans) });
+                    }
+                }
+                TagEnd::List(_) => list_depth = list_depth.saturating_sub(1),
+                _ => {}
+            },
+
+            // ── Text / Code / Break ──
+            Event::Text(t) => {
+                let s = style_stack.last().copied().unwrap_or_default();
+                for (i, part) in t.split('\n').enumerate() {
+                    if i > 0 { blocks.push(MdBlock::HardBreak); }
+                    if !part.is_empty() { spans.push(Span::styled(part.to_string(), s)); }
+                }
+            }
+            Event::Code(c) => spans.push(Span::styled(c.into_string(), Style::default().fg(theme::warning()))),
+            Event::SoftBreak => spans.push(Span::raw(" ")),
+            Event::HardBreak => {
+                if !spans.is_empty() { blocks.push(MdBlock::Paragraph { spans: std::mem::take(&mut spans) }); }
+                blocks.push(MdBlock::HardBreak);
+            }
+            _ => {}
+        }
+    }
+
+    // 尾部残留
+    if !spans.is_empty() {
+        blocks.push(MdBlock::Paragraph { spans: std::mem::take(&mut spans) });
+    }
+
+    ParsedMarkdown { blocks }
+}
+
+// ─── Render（宽度感知）──────────────────────────────────────────
+
+pub fn render_parsed(parsed: &ParsedMarkdown, width: u16) -> Vec<Line<'static>> {
+    let w = (width.max(1) as usize).max(20);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    for block in &parsed.blocks {
+        match block {
+            MdBlock::Heading { level: _, spans } => {
+                lines.push(Line::from(spans.clone()));
+            }
+            MdBlock::HeadingRule => {
+                lines.push(Line::from(Span::styled("─".repeat(w.min(40)), Style::default().fg(theme::border()))));
+            }
+            MdBlock::HardBreak => {
+                lines.push(Line::raw(""));
+            }
+            MdBlock::Paragraph { spans } => {
+                lines.extend(wrap_spans(spans, w, "", ""));
+            }
+            MdBlock::Blank => {
+                lines.push(Line::raw(""));
+            }
+            MdBlock::CodeBlock { lang, lines: hl_lines } => {
+                render_code_block(&mut lines, lang, hl_lines, w);
+            }
+            MdBlock::Table { aligns, rows } => {
+                lines.extend(render_table(rows, aligns, w));
+            }
+            MdBlock::ListItem { depth: _, spans } => {
+                // spans[0] 是 bullet（含缩进），后续是正文
+                // 计算 bullet 宽度用于续行缩进
+                let bullet_w = spans.first().map(|s| s.width()).unwrap_or(0);
+                let cont_prefix = " ".repeat(bullet_w);
+                lines.extend(wrap_spans(spans, w, "", &cont_prefix));
+            }
+            MdBlock::BlockQuote { spans } => {
+                lines.extend(wrap_spans(spans, w, "", "  "));
+            }
+        }
+    }
+
+    // 去掉末尾连续空行
+    while lines.last().is_some_and(|l| l.spans.is_empty() || l.spans.iter().all(|s| s.content.is_empty())) {
+        lines.pop();
+    }
+    if lines.is_empty() {
+        lines.push(Line::raw(""));
+    }
+
+    lines
+}
+
+// ─── 代码块渲染 ────────────────────────────────────────────────
+
+fn render_code_block(out: &mut Vec<Line<'static>>, lang: &str, highlighted: &[Vec<Span<'static>>], width: usize) {
+    let border = Style::default().fg(theme::inactive());
+    let inner = width.saturating_sub(2);
+
+    let max_w = highlighted.iter()
+        .map(|spans| spans.iter().map(|s| s.width()).sum::<usize>())
+        .max().unwrap_or(0);
+    let content_w = max_w.min(inner.saturating_sub(2)).max(4);
+
+    // 顶框
+    let label = if lang.is_empty() { String::new() } else { format!(" {} ", lang) };
+    let label_w = label.width();
+    let bar_w = content_w.saturating_sub(label_w);
+    out.push(Line::from(vec![
+        Span::styled("┌─", border),
+        Span::styled(label, Style::default().fg(theme::subtle()).add_modifier(Modifier::ITALIC)),
+        Span::styled(format!("{}┐", "─".repeat(bar_w)), border),
+    ]));
+
+    // 代码行
+    for hl_spans in highlighted {
+        let mut line_spans = vec![Span::styled("│ ", border)];
+        let mut line_w = 0usize;
+        for s in hl_spans {
+            let cw = s.width();
+            if line_w + cw > inner { break; }
+            line_w += cw;
+            line_spans.push(s.clone());
+        }
+        if line_w < content_w {
+            line_spans.push(Span::raw(" ".repeat(content_w - line_w)));
+        }
+        line_spans.push(Span::styled(" │", border));
+        out.push(Line::from(line_spans));
+    }
+
+    // 底框
+    out.push(Line::from(Span::styled(format!("└{}┘", "─".repeat(content_w + 2)), border)));
+}
+
+// ─── 表格渲染 ──────────────────────────────────────────────────
+
+fn render_table(rows: &[Vec<String>], aligns: &[Alignment], width: usize) -> Vec<Line<'static>> {
+    if rows.is_empty() { return vec![]; }
+    let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    if cols == 0 { return vec![]; }
+
+    // 每列最大宽度上限：均分可用宽度，min 8（对标 CodeWhale table_col_width）
+    let max_col_w = (width.saturating_sub((cols + 1) * 3) / cols).max(8);
+
+    // 每列实际宽度 = min(内容最宽, max_col_w) —— 自适应但不撑爆
+    let mut widths = vec![0usize; cols];
+    for (ci, w) in widths.iter_mut().enumerate().take(cols) {
+        for row in rows {
+            if let Some(cell) = row.get(ci) {
+                *w = (*w).max(unicode_width::UnicodeWidthStr::width(cell.as_str()));
+            }
+        }
+        *w = (*w).min(max_col_w);
+    }
+
+    let border = Style::default().fg(theme::inactive());
+    let cell_style = Style::default().fg(theme::text());
+    let head_style = Style::default().fg(theme::text()).add_modifier(Modifier::BOLD);
+
+    // 水平边框行：left + (─×w+2 + mid)* + right
+    let build_border_line = |left: &'static str, mid: &'static str, right: &'static str| -> Line<'static> {
+        let mut spans = vec![Span::styled(left, border)];
+        for (ci, w) in widths.iter().enumerate().take(cols) {
+            spans.push(Span::styled("─".repeat(*w + 2), border));
+            if ci < cols - 1 {
+                spans.push(Span::styled(mid, border));
+            }
+        }
+        spans.push(Span::styled(right, border));
+        Line::from(spans)
+    };
+
+    let mut out = Vec::new();
+    // 顶部 ┌─┬─┐
+    out.push(build_border_line("┌", "┬", "┐"));
+
+    let last = rows.len();
+    for (ri, row) in rows.iter().enumerate() {
+        let style = if ri == 0 { head_style } else { cell_style };
+
+        // 每个单元格按列宽 word-wrap（对标 CodeWhale wrap_cell_text）
+        // 超长内容折成多行，行高 = 最高列折行数
+        let wrapped: Vec<Vec<String>> = (0..cols)
+            .map(|ci| wrap_cell(row.get(ci).map(String::as_str).unwrap_or(""), widths[ci]))
+            .collect();
+        let row_height = wrapped.iter().map(Vec::len).max().unwrap_or(1).max(1);
+
+        // 每个视觉行画 │ seg │ seg │，短单元格补空白保持列对齐
+        for vh in 0..row_height {
+            let mut spans = vec![Span::styled("│ ", border)];
+            for (ci, w) in widths.iter().enumerate().take(cols) {
+                let seg = wrapped[ci].get(vh).map(String::as_str).unwrap_or("");
+                let cw = unicode_width::UnicodeWidthStr::width(seg);
+                let pad = w.saturating_sub(cw);
+                // 对齐仅对单行单元格生效；多行 wrap 时左对齐
+                let (l, r) = if row_height == 1 {
+                    let align = aligns.get(ci).copied().unwrap_or(Alignment::None);
+                    match align {
+                        Alignment::Center => (pad / 2, pad - pad / 2),
+                        Alignment::Right => (pad, 0),
+                        _ => (0, pad),
+                    }
+                } else {
+                    (0, pad)
+                };
+                if l > 0 { spans.push(Span::raw(" ".repeat(l))); }
+                spans.push(Span::styled(seg.to_string(), style));
+                if r > 0 { spans.push(Span::raw(" ".repeat(r))); }
+                spans.push(Span::styled(" │ ", border));
+            }
+            out.push(Line::from(spans));
+        }
+
+        // 行间分隔 ├─┼─┤（每行之间都画）
+        if ri + 1 < last {
+            out.push(build_border_line("├", "┼", "┤"));
+        }
+    }
+
+    // 底部 └─┴─┘
+    out.push(build_border_line("└", "┴", "┘"));
+    out
+}
+
+/// 单元格 word-wrap：按显示宽度把文本折成多行（对标 CodeWhale wrap_cell_text）。
+/// 单个超长 word 硬折断（不会让任何行超过 max_w）。
+fn wrap_cell(text: &str, max_w: usize) -> Vec<String> {
+    if text.is_empty() { return vec![String::new()]; }
+    if max_w == 0 { return vec![text.to_string()]; }
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0usize;
+
+    for word in text.split_whitespace() {
+        let ww = unicode_width::UnicodeWidthStr::width(word);
+        // 加这个 word 会超宽 → 先收当前行
+        if cur_w > 0 && cur_w + 1 + ww > max_w {
+            lines.push(std::mem::take(&mut cur));
+            cur_w = 0;
+        }
+        if cur_w > 0 {
+            cur.push(' ');
+            cur_w += 1;
+        }
+        if ww > max_w {
+            // 单个 word 比列宽还长 → 按字符硬折断
+            for ch in word.chars() {
+                let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                if cur_w + cw > max_w && !cur.is_empty() {
+                    lines.push(std::mem::take(&mut cur));
+                    cur_w = 0;
+                }
+                cur.push(ch);
+                cur_w += cw;
+            }
+        } else {
+            cur.push_str(word);
+            cur_w += ww;
+        }
+    }
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+// ─── Word-wrap ─────────────────────────────────────────────────
+
+/// Word-wrap 一组 styled spans。`cont_prefix` 用于续行缩进（列表/引用）。
+fn wrap_spans(spans: &[Span<'static>], max_w: usize, _first_prefix: &str, cont_prefix: &str) -> Vec<Line<'static>> {
+    let _ = _first_prefix; // 预留参数，当前未使用
+    if spans.is_empty() || max_w == 0 { return vec![Line::from("")]; }
+
+    // 展平为单词（保留空白）
+    let words: Vec<(&str, Style)> = spans.iter().flat_map(|s| {
+        let text: &str = &s.content;
+        let st = s.style;
+        let mut parts = Vec::new();
+        let mut start: Option<usize> = None;
+        for (i, ch) in text.char_indices() {
+            if ch.is_whitespace() {
+                if let Some(si) = start { parts.push((&text[si..i], st)); start = None; }
+                parts.push((&text[i..i + ch.len_utf8()], st));
+            } else if start.is_none() { start = Some(i); }
+        }
+        if let Some(si) = start { parts.push((&text[si..], st)); }
+        parts
+    }).collect();
+
+    let cont_w = cont_prefix.width();
+    let mut out: Vec<Line<'static>> = Vec::new();
+    let mut cur: Vec<Span<'static>> = Vec::new();
+    let mut cur_w: usize = 0;
+    let mut first_line = true;
+
+    for (word, word_style) in &words {
+        let ww = word.width();
+        if cur_w + ww > max_w && !cur.is_empty() && word.trim() != "" {
+            out.push(Line::from(std::mem::take(&mut cur)));
+            cur_w = 0;
+            first_line = false;
+        }
+        if cur.is_empty() && !first_line && !cont_prefix.is_empty() {
+            cur.push(Span::raw(cont_prefix.to_string()));
+            cur_w = cont_w;
+        }
+        cur.push(Span::styled((*word).to_string(), *word_style));
+        cur_w += ww;
+    }
+    if !cur.is_empty() { out.push(Line::from(cur)); }
+    if out.is_empty() { out.push(Line::from("")); }
+    out
+}

@@ -19,6 +19,12 @@ pub struct ToolRegistry {
     store: Option<Arc<crate::knowledge::storage::SqliteStore>>,
 }
 
+impl Default for ToolRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ToolRegistry {
     pub fn new() -> Self {
         let mut reg = Self {

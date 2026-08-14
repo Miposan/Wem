@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::exec::ExecManager;
-use crate::agent::permission::Decision;
-use crate::agent::session::AgentEvent;
+use wem_protocol::event::AgentEvent;
+use wem_protocol::permission::Decision;
 
 /// 工具执行结果
 #[derive(Debug, Clone, Serialize, Deserialize)]

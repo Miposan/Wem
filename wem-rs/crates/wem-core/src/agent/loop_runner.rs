@@ -53,7 +53,9 @@ use crate::agent::permission::PermissionEngine;
 use crate::agent::prompt;
 use crate::agent::provider::{ContentBlock, Message, Role, StreamEvent, TokenUsage, ToolDef};
 use crate::agent::retry::{self, RetryPolicy};
-use crate::agent::session::{AgentEvent, Phase, Session, SessionState};
+use wem_protocol::event::{AgentEvent, Phase, SessionState};
+
+use crate::agent::session::Session;
 use crate::agent::tools::{ToolRegistry, ToolResult};
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
@@ -71,19 +73,47 @@ pub(crate) fn write_tool_output(content: &str) -> std::io::Result<std::path::Pat
     Ok(path)
 }
 
+/// 消息持久化回调（SessionManager 注入：session_id + 消息快照 → 落库）
+pub type PersistFn = Arc<dyn Fn(&str, &[Message]) + Send + Sync>;
+
+/// AgentLoop 的外部依赖集（daemon 组装一次，AgentLoop 每次会话消息创建时领取）
+pub struct AgentLoopDeps {
+    /// 模型路由表（模型名 → 端点 provider）
+    pub registry: Arc<ModelRegistry>,
+    /// 工具注册表，按名称查找工具
+    pub tools: Arc<ToolRegistry>,
+    /// 事件广播发送端（流式推给客户端）
+    pub event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
+    /// 取消令牌，用于中断循环
+    pub cancel: tokio_util::sync::CancellationToken,
+    /// 上下文窗口上限（状态栏 context% 显示用）
+    pub max_context_tokens: u32,
+    /// 消息持久化回调
+    pub persist_fn: PersistFn,
+    /// 权限引擎（deny/ask 黑名单 + 危险路径保护）
+    pub permission: Arc<Mutex<PermissionEngine>>,
+    /// 生命周期 hooks（PreToolUse/PostToolUse）
+    pub hooks: crate::agent::hooks::HookEngine,
+    /// 全局统计聚合器（跨 session 累计）
+    pub stats: Arc<crate::agent::stats::AgentStats>,
+    /// 会话运行时状态（审批等待 / 请求去重）
+    pub runtime: Arc<Mutex<crate::agent::session::AgentRuntime>>,
+}
+
 pub struct AgentLoop {
-    registry: Arc<ModelRegistry>,                    // 模型路由表（模型名 → 端点 provider）
-    pub(crate) tools: Arc<ToolRegistry>,                         // 工具注册表，按名称查找工具
-    pub(crate) permission: Arc<Mutex<PermissionEngine>>,           // 权限引擎（模式 + 规则 + 危险路径保护）
-    context_manager: ContextManager,                  // 上下文窗口管理器（截断 + 压缩）
-    pub(crate) max_context_tokens: u32,                          // 上下文窗口上限（状态栏 context% 显示用）
-    retry_policy: RetryPolicy,                        // LLM 调用重试策略
-    pub(crate) event_tx: tokio::sync::broadcast::Sender<AgentEvent>, // 事件广播发送端
-    pub(crate) cancel: tokio_util::sync::CancellationToken,      // 取消令牌，用于中断循环
-    persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>, // 消息持久化回调
-    pub(crate) hooks: crate::agent::hooks::HookEngine, // 生命周期 hooks（PreToolUse/PostToolUse/Stop）
-    pub(crate) current_context_used: AtomicU32, // 当前会话上下文用量（token），每轮更新，get_context_remaining 用
-    stats: Arc<crate::agent::stats::AgentStats>, // 全局统计聚合器（跨 session 累计）
+    registry: Arc<ModelRegistry>,
+    pub(crate) tools: Arc<ToolRegistry>,
+    pub(crate) permission: Arc<Mutex<PermissionEngine>>,
+    context_manager: ContextManager,   // 上下文窗口管理器（截断 + 压缩）
+    pub(crate) max_context_tokens: u32,
+    retry_policy: RetryPolicy,         // LLM 调用重试策略
+    pub(crate) event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
+    pub(crate) cancel: tokio_util::sync::CancellationToken,
+    persist_fn: PersistFn,
+    pub(crate) hooks: crate::agent::hooks::HookEngine,
+    /// 当前会话上下文用量（token），每轮更新，get_context_remaining 用
+    pub(crate) current_context_used: AtomicU32,
+    stats: Arc<crate::agent::stats::AgentStats>,
     pub(crate) runtime: Arc<Mutex<crate::agent::session::AgentRuntime>>,
 }
 
@@ -153,18 +183,19 @@ struct ModelOutput {
 }
 
 impl AgentLoop {
-    pub fn new(
-        registry: Arc<ModelRegistry>,
-        tools: Arc<ToolRegistry>,
-        event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
-        cancel: tokio_util::sync::CancellationToken,
-        max_context_tokens: u32,
-        persist_fn: Arc<dyn Fn(&str, &[Message]) + Send + Sync>,
-        permission: Arc<Mutex<PermissionEngine>>,
-        hooks: crate::agent::hooks::HookEngine,
-        stats: Arc<crate::agent::stats::AgentStats>,
-        runtime: Arc<Mutex<crate::agent::session::AgentRuntime>>,
-    ) -> Self {
+    pub fn new(deps: AgentLoopDeps) -> Self {
+        let AgentLoopDeps {
+            registry,
+            tools,
+            event_tx,
+            cancel,
+            max_context_tokens,
+            persist_fn,
+            permission,
+            hooks,
+            stats,
+            runtime,
+        } = deps;
         Self {
             registry,
             tools,

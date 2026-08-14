@@ -7,11 +7,8 @@
 
 mod agent_handler;
 pub mod init;
-mod jsonrpc;
-pub mod ws;
-mod ws_params;
 pub mod server;
+pub mod ws;
 mod settings;
 
-pub use server::build_app;
 pub use agent_handler::{AgentConfigInfo, AgentState};

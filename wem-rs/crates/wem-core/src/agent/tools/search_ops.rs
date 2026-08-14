@@ -74,11 +74,10 @@ impl Tool for Glob {
                 continue;
             }
             let rel = entry.path().strip_prefix(&root).unwrap_or(entry.path());
-            if glob.is_match(rel) {
-                if let Some(s) = rel.to_str() {
+            if glob.is_match(rel)
+                && let Some(s) = rel.to_str() {
                     hits.push(s.to_string());
                 }
-            }
             if hits.len() >= MAX_RESULTS {
                 break;
             }
@@ -168,11 +167,10 @@ impl Tool for Grep {
                 continue;
             }
             let rel = entry.path().strip_prefix(&root).unwrap_or(entry.path());
-            if let Some(ref fg) = file_glob {
-                if !fg.is_match(rel) {
+            if let Some(ref fg) = file_glob
+                && !fg.is_match(rel) {
                     continue;
                 }
-            }
             // 读文件搜（同步，Grep 通常快；超大文件靠 MAX_RESULTS 截断）
             let Ok(content) = std::fs::read_to_string(entry.path()) else { continue };
             let lines: Vec<&str> = content.lines().collect();
@@ -192,9 +190,9 @@ impl Tool for Grep {
                         let start = i.saturating_sub(ctx_lines);
                         let end = (i + ctx_lines + 1).min(lines.len());
                         let mut block = String::new();
-                        for j in start..end {
+                        for (j, line) in lines.iter().enumerate().take(end).skip(start) {
                             let marker = if j == i { ">" } else { "-" };
-                            block.push_str(&format!("{rel_s}:{}: {marker} {}\n", j + 1, lines[j]));
+                            block.push_str(&format!("{rel_s}:{}: {marker} {}\n", j + 1, line));
                         }
                         hits.push(block.trim_end().to_string());
                     }

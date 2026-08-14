@@ -16,6 +16,7 @@ static CONFIG: OnceLock<Config> = OnceLock::new();
 /// 顶层配置
 #[derive(Debug, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct Config {
     pub server: ServerConfig,
     pub database: DatabaseConfig,
@@ -71,16 +72,6 @@ pub struct AgentSettings {
     pub providers: Vec<ProviderInfo>,
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            server: ServerConfig::default(),
-            database: DatabaseConfig::default(),
-            agent: AgentSettings::default(),
-            theme: String::new(), // 空 = TUI 默认（tokyo-night）
-        }
-    }
-}
 
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -144,11 +135,10 @@ pub fn load() -> &'static Config {
 
         // ─── 环境变量覆盖（最高优先级）───────────────────────
 
-        if let Ok(port) = std::env::var("WEM_PORT") {
-            if let Ok(p) = port.parse::<u16>() {
+        if let Ok(port) = std::env::var("WEM_PORT")
+            && let Ok(p) = port.parse::<u16>() {
                 config.server.port = p;
             }
-        }
         if let Ok(host) = std::env::var("WEM_HOST") {
             config.server.host = host;
         }

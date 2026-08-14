@@ -6,11 +6,12 @@ use dashmap::DashMap;
 use tokio::sync::{broadcast, Mutex};
 use tokio_util::sync::CancellationToken;
 
+use wem_protocol::event::AgentEvent;
+use wem_protocol::session::{AgentConfig, SessionSummary};
+
 use crate::agent::provider::Message;
-use crate::agent::session::event::AgentEvent;
 use crate::agent::session::runtime::AgentRuntime;
-use crate::agent::session::session::Session;
-use crate::agent::session::types::{AgentConfig, SessionSummary};
+use crate::agent::session::history::Session;
 use crate::repo::Db;
 
 /// 活跃 agent 的运行时包装：session（历史）+ runtime（状态）+ 通信管道
@@ -26,6 +27,12 @@ struct ActiveAgent {
 pub struct SessionManager {
     agents: DashMap<String, ActiveAgent>,
     db: Option<Db>,
+}
+
+impl Default for SessionManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SessionManager {
@@ -121,14 +128,13 @@ impl SessionManager {
             entry.cancel.cancel();
         }
         let removed = self.agents.remove(id).is_some();
-        if removed {
-            if let Some(ref db) = self.db {
+        if removed
+            && let Some(ref db) = self.db {
                 let conn = crate::repo::lock_db(db);
                 if let Err(e) = crate::repo::session_repo::delete_session(&conn, id) {
                     tracing::warn!("删除 Agent 会话记录失败: {e}");
                 }
             }
-        }
         removed
     }
 

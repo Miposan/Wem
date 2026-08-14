@@ -102,7 +102,7 @@ fn has_suspicious_windows_pattern(path: &str) -> bool {
     // NTFS 备用数据流（位置 2 后的冒号，跳过盘符 C:）— 仅 Windows 解析冒号语法
     if cfg!(windows) {
         let bytes = path.as_bytes();
-        if bytes.len() > 2 && bytes[2..].iter().any(|&b| b == b':') {
+        if bytes.len() > 2 && bytes[2..].contains(&b':') {
             return true;
         }
     }
@@ -143,8 +143,8 @@ fn is_dangerous_file_name(path: &Path) -> bool {
 /// 对照 `getPathsForPermissionCheck`：canonicalize 失败（文件不存在等）则仅用原始路径。
 fn paths_to_check(path: &Path) -> Vec<PathBuf> {
     let mut v = vec![path.to_path_buf()];
-    if let Ok(resolved) = path.canonicalize() {
-        if resolved != path {
+    if let Ok(resolved) = path.canonicalize()
+        && resolved != path {
             // Windows canonicalize 自动加 \\?\ 长路径前缀（正常行为，非攻击），
             // strip 后再检查（用户手动输入 \\?\ 仍由上面的原始 path 捕获）
             let s = resolved.to_string_lossy().into_owned();
@@ -155,7 +155,6 @@ fn paths_to_check(path: &Path) -> Vec<PathBuf> {
                 .unwrap_or(resolved);
             v.push(stripped);
         }
-    }
     v
 }
 

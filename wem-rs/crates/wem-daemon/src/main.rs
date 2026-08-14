@@ -19,16 +19,7 @@ struct Args {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let ctx = wem_daemon::init::init().await;
-
     let addr = format!("{}:{}", args.host, args.port);
-    wem_daemon::server::run_server(
-        &addr,
-        ctx.agent_state,
-        ctx.store,
-        ctx.asset_data_root,
-        &ctx.config.server.cors_origin,
-    )
-    .await?;
-
+    wem_daemon::server::run_server(&addr, ctx).await?;
     Ok(())
 }

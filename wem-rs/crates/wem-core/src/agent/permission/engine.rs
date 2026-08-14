@@ -5,8 +5,10 @@
 
 use std::path::{Path, PathBuf};
 
+use wem_protocol::permission::{Behavior, PermissionMode, PermissionRule, RuleSource, RuleValue};
+use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason, RuleUpdate};
+
 use super::config::{global_config_path, project_config_path, LoadedRule, PermissionConfig};
-use super::model::*;
 use super::rule::{command_matches, path_matches};
 use super::safety::check_path_safety;
 
@@ -172,11 +174,10 @@ impl PermissionEngine {
         };
 
         // Step 0: 工具自身检查（Bash 命令分类等）。bypass-immune 的 deny/ask 在此穿透。
-        if let Some(d) = &call.tool_decision {
-            if matches!(d.behavior(), Behavior::Deny | Behavior::Ask) {
+        if let Some(d) = &call.tool_decision
+            && matches!(d.behavior(), Behavior::Deny | Behavior::Ask) {
                 return d.clone();
             }
-        }
 
         // ── bypass-immune 三道防线 ──
 
@@ -198,15 +199,14 @@ impl PermissionEngine {
         }
 
         // 1g. 危险路径 safetyCheck → Ask（bypass-immune 核心）
-        if let Some(path) = &call.path {
-            if let Some(reason) = check_path_safety(path) {
+        if let Some(path) = &call.path
+            && let Some(reason) = check_path_safety(path) {
                 return Decision::Ask {
                     message: format!("⚠ 危险路径，需手动确认：{}", reason),
                     reason: DecisionReason::SafetyCheck { reason: reason.to_string() },
                     suggestions: Vec::new(),
                 };
             }
-        }
 
         // ── 未命中任何 bypass-immune 拦截 → 放行（bypass 全自动模式）──
 

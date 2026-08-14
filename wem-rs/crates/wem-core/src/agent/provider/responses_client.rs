@@ -348,26 +348,24 @@ fn parse_stream_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
     match kind {
         // ── 思考链（deepseek 用 reasoning_text.delta；OpenAI 官方用 reasoning_summary_text.delta）──
         "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
-            if let Some(delta) = json["delta"].as_str() {
-                if !delta.is_empty() {
+            if let Some(delta) = json["delta"].as_str()
+                && !delta.is_empty() {
                     events.push(Ok(StreamEvent::Thinking { text: delta.to_string() }));
                 }
-            }
         }
         // ── 正文 ──
         // 注意：正文增量在 `delta` 字段（OpenAI/DeepSeek Responses 协议统一如此，
         // 与 reasoning_text.delta 同构）——不能用 `text`，否则默认 provider 无文本输出。
         "response.output_text.delta" => {
-            if let Some(delta) = json["delta"].as_str() {
-                if !delta.is_empty() {
+            if let Some(delta) = json["delta"].as_str()
+                && !delta.is_empty() {
                     events.push(Ok(StreamEvent::TextDelta { text: delta.to_string() }));
                 }
-            }
         }
         // ── 工具调用开始：output_item.added 且 item.type=function_call ──
         "response.output_item.added" => {
-            if json["item"]["type"].as_str() == Some("function_call") {
-                if let (Some(id), Some(name)) = (
+            if json["item"]["type"].as_str() == Some("function_call")
+                && let (Some(id), Some(name)) = (
                     json["item"]["call_id"].as_str(),
                     json["item"]["name"].as_str(),
                 ) {
@@ -376,26 +374,23 @@ fn parse_stream_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
                         name: name.to_string(),
                     }));
                 }
-            }
         }
         // ── 工具参数增量 ──
         "response.function_call_arguments.delta" => {
-            if let Some(delta) = json["delta"].as_str() {
-                if !delta.is_empty() {
+            if let Some(delta) = json["delta"].as_str()
+                && !delta.is_empty() {
                     events.push(Ok(StreamEvent::ToolCallDelta {
                         id: String::new(),
                         args_json: delta.to_string(),
                     }));
                 }
-            }
         }
         // ── 工具调用结束：output_item.done 且 item.type=function_call ──
         "response.output_item.done" => {
-            if json["item"]["type"].as_str() == Some("function_call") {
-                if let Some(id) = json["item"]["call_id"].as_str() {
+            if json["item"]["type"].as_str() == Some("function_call")
+                && let Some(id) = json["item"]["call_id"].as_str() {
                     events.push(Ok(StreamEvent::ToolCallEnd { id: id.to_string() }));
                 }
-            }
         }
         // ── 响应完成（usage 在 response.usage）──
         "response.completed" => {

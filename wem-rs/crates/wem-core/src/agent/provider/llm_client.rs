@@ -346,57 +346,51 @@ fn parse_chunk(data: &str, thinking_field: Option<ThinkingField>) -> Vec<Result<
             let delta = &choice["delta"];
 
             // 思考链 → Thinking（按 thinking_field 配置的字段名）
-            if let Some(key) = thinking_key {
-                if let Some(t) = delta[key].as_str() {
-                    if !t.is_empty() {
+            if let Some(key) = thinking_key
+                && let Some(t) = delta[key].as_str()
+                    && !t.is_empty() {
                         events.push(Ok(StreamEvent::Thinking { text: t.to_string() }));
                     }
-                }
-            }
 
             // 正文 → TextDelta
-            if let Some(c) = delta["content"].as_str() {
-                if !c.is_empty() {
+            if let Some(c) = delta["content"].as_str()
+                && !c.is_empty() {
                     events.push(Ok(StreamEvent::TextDelta { text: c.to_string() }));
                 }
-            }
 
             // 工具调用增量
             if let Some(tcs) = delta["tool_calls"].as_array() {
                 for tc in tcs {
                     // id + function.name 同时出现 → 工具调用开始
-                    if let Some(id) = tc["id"].as_str() {
-                        if let Some(name) = tc["function"]["name"].as_str() {
+                    if let Some(id) = tc["id"].as_str()
+                        && let Some(name) = tc["function"]["name"].as_str() {
                             events.push(Ok(StreamEvent::ToolCallBegin {
                                 id: id.to_string(),
                                 name: name.to_string(),
                             }));
                         }
-                    }
                     // function.arguments 片段 → ToolCallDelta
-                    if let Some(args) = tc["function"]["arguments"].as_str() {
-                        if !args.is_empty() {
+                    if let Some(args) = tc["function"]["arguments"].as_str()
+                        && !args.is_empty() {
                             events.push(Ok(StreamEvent::ToolCallDelta {
                                 id: String::new(),
                                 args_json: args.to_string(),
                             }));
                         }
-                    }
                 }
             }
 
             // finish_reason
-            if let Some(fr) = choice["finish_reason"].as_str() {
-                if fr == "tool_calls" {
+            if let Some(fr) = choice["finish_reason"].as_str()
+                && fr == "tool_calls" {
                     events.push(Ok(StreamEvent::ToolCallEnd { id: String::new() }));
                 }
-            }
         }
     }
 
     // usage（include_usage 的末尾 chunk，choices 可能为空）
-    if let Some(u) = json.get("usage") {
-        if !u.is_null() {
+    if let Some(u) = json.get("usage")
+        && !u.is_null() {
             events.push(Ok(StreamEvent::Done {
                 usage: TokenUsage {
                     input_tokens: u["prompt_tokens"].as_u64().unwrap_or(0) as u32,
@@ -404,7 +398,6 @@ fn parse_chunk(data: &str, thinking_field: Option<ThinkingField>) -> Vec<Result<
                 },
             }));
         }
-    }
 
     events
 }
