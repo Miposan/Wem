@@ -9,8 +9,3 @@ pub mod session_repo;
 mod schema;
 
 pub use init::{Db, init_db, init_memory_db, lock_db};
-
-#[cfg(test)]
-pub(crate) mod tests {
-    pub use crate::repo::init::tests::init_test_db;
-}

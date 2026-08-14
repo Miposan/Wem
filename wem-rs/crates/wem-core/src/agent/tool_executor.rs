@@ -221,17 +221,7 @@ impl AgentLoop {
         let tool = self.tools.get(&name);
         let mut result = match &tool {
             Some(t) => {
-                let ctx = ToolContext {
-                    working_dir: working_dir.to_path_buf(),
-                    session_id: session_id.to_string(),
-                    cancel: self.cancel.clone(),
-                    progress: self.event_tx.clone(),
-                    exec: self.tools.exec_manager(),
-                    file_tracker: self.tools.file_tracker(),
-                    context_used: self.current_context_used.load(Ordering::Relaxed),
-                    context_max: self.max_context_tokens,
-                    store: self.tools.store(),
-                };
+                let ctx = self.build_tool_context(working_dir, session_id);
                 t.execute(args, &ctx).await
             }
             None => ToolResult::error(format!("Unknown tool: {}", name)),
@@ -343,22 +333,27 @@ impl AgentLoop {
 
         let result = match self.tools.get(&tc.name) {
             Some(tool) => {
-                let ctx = ToolContext {
-                    working_dir: working_dir.to_path_buf(),
-                    session_id: session_id.to_string(),
-                    cancel: self.cancel.clone(),
-                    progress: self.event_tx.clone(),
-                    exec: self.tools.exec_manager(),
-                    file_tracker: self.tools.file_tracker(),
-                    context_used: self.current_context_used.load(Ordering::Relaxed),
-                    context_max: self.max_context_tokens,
-                    store: self.tools.store(),
-                };
+                let ctx = self.build_tool_context(working_dir, session_id);
                 tool.execute(args_val.clone(), &ctx).await
             }
             None => ToolResult::error(format!("Unknown tool: {}", tc.name)),
         };
         (tc.id.clone(), result)
+    }
+
+    /// 构造工具执行上下文（Auto 并发批 + Ask 审批后两条执行路径共用，消除重复构造）
+    fn build_tool_context(&self, working_dir: &std::path::Path, session_id: &str) -> ToolContext {
+        ToolContext {
+            working_dir: working_dir.to_path_buf(),
+            session_id: session_id.to_string(),
+            cancel: self.cancel.clone(),
+            progress: self.event_tx.clone(),
+            exec: self.tools.exec_manager(),
+            file_tracker: self.tools.file_tracker(),
+            context_used: self.current_context_used.load(Ordering::Relaxed),
+            context_max: self.max_context_tokens,
+            store: self.tools.store(),
+        }
     }
 
 }

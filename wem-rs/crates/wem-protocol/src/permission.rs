@@ -70,7 +70,6 @@ pub struct PermissionRule {
 pub enum DecisionReason {
     Rule { rule: PermissionRule },
     Mode { mode: PermissionMode },
-    WorkingDir { reason: String },
     SafetyCheck { reason: String },
     Default,
 }

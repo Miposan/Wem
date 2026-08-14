@@ -11,12 +11,9 @@ use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
 
 pub struct CurrentTime;
 
+/// 无参数工具：空参数结构（schemars 生成 `{"type":"object"}`，LLM 无需传参）
 #[derive(Deserialize, JsonSchema)]
-struct CurrentTimeArgs {
-    /// 无参数
-    #[serde(default)]
-    _unused: Option<serde_json::Value>,
-}
+struct CurrentTimeArgs {}
 
 #[async_trait]
 impl Tool for CurrentTime {

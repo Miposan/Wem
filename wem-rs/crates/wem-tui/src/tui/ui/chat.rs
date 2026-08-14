@@ -522,11 +522,10 @@ mod tests {
             vec![(provider, info)], "test".into(),
         );
         let runtime = Arc::new(AgentRuntimeHub::new(
-            Arc::new(SessionManager::with_db(db.clone())),
+            Arc::new(SessionManager::with_db(db)),
             registry,
             Arc::new(ToolRegistry::new()),
-            200_000,
-            Some(db),
+            wem_core::agent::runtime::DEFAULT_MAX_CONTEXT_TOKENS,
             HookEngine::new(vec![]),
         ));
         let daemon: Arc<dyn crate::tui::daemon_api::DaemonApi> =

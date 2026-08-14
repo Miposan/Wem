@@ -10,7 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 wem-protocol = { path = "../wem-protocol" }
-wem-core = { path = "../wem-core" }
 
 # JSON（app.rs 处理 tool args）
 serde = { version = "1", features = ["derive"] }
@@ -43,3 +42,7 @@ arboard = "3"
 
 # 文本 diff（file_edit 变更预览）
 similar = "2"
+
+[dev-dependencies]
+# 测试用：MemoryDaemon（内存实现）复用内核运行时（AgentRuntimeHub + SqliteStore）
+wem-core = { path = "../wem-core" }

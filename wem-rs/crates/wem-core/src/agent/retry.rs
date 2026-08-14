@@ -30,21 +30,6 @@ impl Default for RetryPolicy {
 }
 
 impl RetryPolicy {
-    pub fn new(max_retries: u32) -> Self {
-        Self {
-            max_retries,
-            ..Default::default()
-        }
-    }
-
-    /// 不可重试的策略（用于跳过重试的场景）
-    pub fn none() -> Self {
-        Self {
-            max_retries: 0,
-            ..Default::default()
-        }
-    }
-
     fn delay_for_attempt(&self, attempt: u32) -> Duration {
         let exp_ms = self.base_delay.as_millis() as u64 * 2u64.pow(attempt);
         let capped = exp_ms.min(self.max_delay.as_millis() as u64);

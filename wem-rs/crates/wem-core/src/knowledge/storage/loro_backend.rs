@@ -238,7 +238,7 @@ fn write_string_list(fields: &LoroMap, key: &str, values: &[String]) -> Result<(
 }
 
 fn block_type_from_str(s: &str) -> BlockType {
-    serde_json::from_str(&format!("\"{s}\"")).unwrap_or(BlockType::Paragraph)
+    BlockType::from_tag(s).unwrap_or(BlockType::Paragraph)
 }
 
 fn block_from_node(tree: &LoroTree, tid: TreeID, doc_id: &str) -> Option<Block> {
@@ -349,28 +349,6 @@ impl DocumentStore for LoroBackend {
         Ok(doc_from_fields(&Self::doc_fields(&docs, doc_id)?))
     }
 
-    fn list_children(&self, parent_doc_id: Option<&str>) -> Result<Vec<Document>, StoreError> {
-        let idx = self.index_doc.lock().unwrap();
-        let docs = Self::documents_map(&idx);
-        let keys: Vec<String> = docs
-            .get_deep_value()
-            .as_map()
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
-        let mut out = Vec::new();
-        for key in &keys {
-            if let Ok(fields) = Self::doc_fields(&docs, key) {
-                if let Some(doc) = doc_from_fields(&fields) {
-                    if doc.parent_doc_id.as_deref() == parent_doc_id {
-                        out.push(doc);
-                    }
-                }
-            }
-        }
-        out.sort_by(|a, b| b.modified.cmp(&a.modified));
-        Ok(out)
-    }
-
     fn list_all_documents(&self) -> Result<Vec<Document>, StoreError> {
         let idx = self.index_doc.lock().unwrap();
         let docs = Self::documents_map(&idx);
@@ -449,50 +427,6 @@ impl DocumentStore for LoroBackend {
         Ok(())
     }
 
-    fn mount_file(&self, doc_id: &str, file_id: &str) -> Result<(), StoreError> {
-        self.toggle_file(doc_id, file_id, true)
-    }
-
-    fn unmount_file(&self, doc_id: &str, file_id: &str) -> Result<(), StoreError> {
-        self.toggle_file(doc_id, file_id, false)
-    }
-}
-
-// ─── 文件挂载（file_ids = ensure_mergeable_list，元素级增删）─────────
-
-impl LoroBackend {
-    fn toggle_file(&self, doc_id: &str, file_id: &str, add: bool) -> Result<(), StoreError> {
-        let idx = self.index_doc.lock().unwrap();
-        let docs = Self::documents_map(&idx);
-        if docs.get(doc_id).is_none() {
-            return Err(StoreError::DocumentNotFound(doc_id.into()));
-        }
-        let fields = Self::doc_fields(&docs, doc_id)?;
-        let list = fields.ensure_mergeable_list(F_FILE_IDS).map_err(loro_err)?;
-        // 找已存在的索引
-        let mut idx_existing: Option<usize> = None;
-        for i in 0..list.len() {
-            if list
-                .get(i)
-                .and_then(|v| v.into_value().ok().and_then(|lv| lv.into_string().ok()))
-                .map(|s| s.to_string())
-                .as_deref()
-                == Some(file_id)
-            {
-                idx_existing = Some(i);
-                break;
-            }
-        }
-        if add {
-            if idx_existing.is_none() {
-                list.insert(list.len(), file_id).map_err(loro_err)?;
-            }
-        } else if let Some(i) = idx_existing {
-            list.delete(i, 1).map_err(loro_err)?;
-        }
-        idx.commit();
-        Ok(())
-    }
 }
 
 // ─── BlockStore（内容树 = LoroTree）─────────────────────────────
@@ -561,45 +495,6 @@ impl BlockStore for LoroBackend {
         let tree = doc.get_tree(CONTENT_TREE);
         let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
         tree.get_meta(tid).map_err(loro_err)?.insert(F_CONTENT, content).map_err(loro_err)?;
-        doc.commit();
-        Ok(())
-    }
-
-    fn update_block_type(
-        &self,
-        doc_id: &str,
-        block_id: &str,
-        block_type: BlockType,
-    ) -> Result<(), StoreError> {
-        let arc = self.content_doc(doc_id)?;
-        let doc = arc.lock().unwrap();
-        let tree = doc.get_tree(CONTENT_TREE);
-        let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
-        tree.get_meta(tid)
-            .map_err(loro_err)?
-            .insert(F_TYPE, block_type.as_str())
-            .map_err(loro_err)?;
-        doc.commit();
-        Ok(())
-    }
-
-    fn update_block_properties(
-        &self,
-        doc_id: &str,
-        block_id: &str,
-        props: &BlockProperties,
-    ) -> Result<(), StoreError> {
-        let arc = self.content_doc(doc_id)?;
-        let doc = arc.lock().unwrap();
-        let tree = doc.get_tree(CONTENT_TREE);
-        let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
-        let map = tree.get_meta(tid).map_err(loro_err)?;
-        if props.is_empty() {
-            map.delete(F_PROPERTIES).map_err(loro_err)?;
-        } else {
-            let json = serde_json::to_string(props).map_err(|e| StoreError::Loro(e.to_string()))?;
-            map.insert(F_PROPERTIES, json.as_str()).map_err(loro_err)?;
-        }
         doc.commit();
         Ok(())
     }

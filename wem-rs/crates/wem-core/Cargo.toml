@@ -4,17 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-# 启用 error::AppError 的 axum IntoResponse（HTTP 边界，孤儿规则要求 impl 在此）。
-# daemon 启用；core 默认不依赖 axum。
-http = ["dep:axum"]
 # Loro CRDT 多端同步（当前未启用：SQLite 是唯一存储，多端同步待后续接入）。
 loro = ["dep:loro"]
 
 [dependencies]
 wem-protocol = { path = "../wem-protocol" }
-
-# axum（optional：仅 `http` feature 启用。用于 error::AppError 的 IntoResponse）
-axum = { version = "0.8", optional = true }
 
 # 异步运行时
 tokio = { version = "1", features = ["full"] }

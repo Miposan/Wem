@@ -12,12 +12,9 @@ use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
 
 pub struct GetContextRemaining;
 
+/// 无参数工具：空参数结构（schemars 生成 `{"type":"object"}`，LLM 无需传参）
 #[derive(Deserialize, JsonSchema)]
-struct GetContextRemainingArgs {
-    /// 无参数；查询当前会话上下文用量
-    #[serde(default)]
-    _unused: Option<serde_json::Value>,
-}
+struct GetContextRemainingArgs {}
 
 #[async_trait]
 impl Tool for GetContextRemaining {
@@ -54,8 +51,6 @@ impl Tool for GetContextRemaining {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn renders_token_budget_fragment() {
         // 直接测输出逻辑（不依赖 ToolContext，用字段模拟）

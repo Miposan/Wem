@@ -23,13 +23,10 @@ use crate::knowledge::model::{Block, BlockProperties, Document, MoveTarget};
 pub trait DocumentStore: Send + Sync {
     fn create_document(&self, doc: &Document) -> Result<(), StoreError>;
     fn get_document(&self, doc_id: &str) -> Result<Option<Document>, StoreError>;
-    fn list_children(&self, parent_doc_id: Option<&str>) -> Result<Vec<Document>, StoreError>;
     fn list_all_documents(&self) -> Result<Vec<Document>, StoreError>;
     fn rename_document(&self, doc_id: &str, title: &str) -> Result<(), StoreError>;
     fn move_document(&self, doc_id: &str, new_parent: Option<&str>) -> Result<(), StoreError>;
     fn delete_document(&self, doc_id: &str) -> Result<(), StoreError>;
-    fn mount_file(&self, doc_id: &str, file_id: &str) -> Result<(), StoreError>;
-    fn unmount_file(&self, doc_id: &str, file_id: &str) -> Result<(), StoreError>;
 }
 
 // ─── 内容树存储接口 ───────────────────────────────────────────
@@ -45,19 +42,7 @@ pub trait BlockStore: Send + Sync {
         content: Option<&str>,
         properties: Option<&BlockProperties>,
     ) -> Result<(), StoreError>;
-    fn update_block_type(
-        &self,
-        doc_id: &str,
-        block_id: &str,
-        block_type: crate::knowledge::model::BlockType,
-    ) -> Result<(), StoreError>;
     fn update_block_content(&self, doc_id: &str, block_id: &str, content: &str) -> Result<(), StoreError>;
-    fn update_block_properties(
-        &self,
-        doc_id: &str,
-        block_id: &str,
-        props: &BlockProperties,
-    ) -> Result<(), StoreError>;
     fn move_block(&self, doc_id: &str, block_id: &str, target: MoveTarget) -> Result<(), StoreError>;
     fn set_block_indent(&self, doc_id: &str, block_id: &str, indent: u32) -> Result<(), StoreError>;
     fn delete_block(&self, doc_id: &str, block_id: &str) -> Result<(), StoreError>;

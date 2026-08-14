@@ -20,4 +20,4 @@ pub use config::{global_config_path, home_dir, project_config_path, LoadedRule, 
 pub use engine::{PermissionEngine, ToolCall};
 pub use model::*;
 pub use rule::{command_matches, parse_rule, path_matches, rule_to_string};
-pub use safety::{check_path_safety, contains_path_traversal, path_in_working_dirs};
+pub use safety::{check_path_safety, contains_path_traversal};

@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-use super::*;
 use super::config::{global_config_path, project_config_path, LoadedRule, PermissionConfig};
 use super::model::*;
 use super::rule::{command_matches, path_matches};
@@ -54,58 +53,56 @@ impl<'a> RuleMatcher<'a> {
     }
 }
 
-/// 规则集 — 分 behavior 存储，组内按 source 优先级降序（Session 在前）
+/// 规则集 — 只维护 deny/ask 两组（bypass 模式下 allow 规则无增量，不存储）。
+/// 组内按 source 优先级降序（Session 在前）。
 #[derive(Default)]
 pub struct RuleSet {
-    allow: Vec<PermissionRule>,
     deny: Vec<PermissionRule>,
     ask: Vec<PermissionRule>,
 }
 
 impl RuleSet {
-    /// 从已加载规则构造（按 source 优先级排序）
+    /// 从已加载规则构造（按 source 优先级排序）。
+    /// allow 规则在 bypass 模型下无增量效果（默认已全放行），加载时直接丢弃。
     pub fn from_loaded(rules: Vec<LoadedRule>) -> Self {
         let mut set = Self::default();
         for r in rules {
-            let behavior = r.behavior;
             let rule = PermissionRule {
                 source: r.source,
-                behavior,
+                behavior: r.behavior,
                 value: r.value,
             };
-            set.group_mut(behavior).push(rule);
+            match r.behavior {
+                Behavior::Deny => set.deny.push(rule),
+                Behavior::Ask => set.ask.push(rule),
+                Behavior::Allow => {} // bypass 默认放行，allow 规则无增量
+            }
         }
         // 各组按优先级降序（Session > Project > Global）
-        for g in [&mut set.allow, &mut set.deny, &mut set.ask] {
+        for g in [&mut set.deny, &mut set.ask] {
             g.sort_by(|a, b| b.source.priority().cmp(&a.source.priority()));
         }
         set
     }
 
-    fn group(&self, b: Behavior) -> &Vec<PermissionRule> {
-        match b {
-            Behavior::Allow => &self.allow,
+    /// 找匹配的最高优先级规则（组内已排序，第一个匹配即最高优先级）。
+    /// allow 规则不查询（bypass 默认放行）。
+    fn find_match(&self, m: &RuleMatcher<'_>, behavior: Behavior) -> Option<&PermissionRule> {
+        let group = match behavior {
             Behavior::Deny => &self.deny,
             Behavior::Ask => &self.ask,
-        }
+            Behavior::Allow => return None,
+        };
+        group.iter().find(|r| m.matches(r))
     }
 
-    fn group_mut(&mut self, b: Behavior) -> &mut Vec<PermissionRule> {
-        match b {
-            Behavior::Allow => &mut self.allow,
+    /// 追加 Session 规则（最高优先级，插组首；去重）。allow 规则忽略。
+    pub fn add_session(&mut self, value: RuleValue, behavior: Behavior) {
+        let group = match behavior {
             Behavior::Deny => &mut self.deny,
             Behavior::Ask => &mut self.ask,
-        }
-    }
-
-    /// 找匹配的最高优先级规则（组内已排序，第一个匹配即最高优先级）
-    fn find_match(&self, m: &RuleMatcher<'_>, behavior: Behavior) -> Option<&PermissionRule> {
-        self.group(behavior).iter().find(|r| m.matches(r))
-    }
-
-    /// 追加 Session 规则（最高优先级，插组首；去重）
-    pub fn add_session(&mut self, value: RuleValue, behavior: Behavior) {
-        let group = self.group_mut(behavior);
+            Behavior::Allow => return,
+        };
         group.retain(|r| r.value != value);
         group.insert(
             0,
@@ -117,20 +114,23 @@ impl RuleSet {
         );
     }
 
-    /// 移除指定 source 的规则
+    /// 移除指定 source 的规则。allow 规则忽略。
     pub fn remove(&mut self, source: RuleSource, value: &RuleValue, behavior: Behavior) {
-        self.group_mut(behavior)
-            .retain(|r| !(r.source == source && r.value == *value));
+        match behavior {
+            Behavior::Deny => &mut self.deny,
+            Behavior::Ask => &mut self.ask,
+            Behavior::Allow => return,
+        }
+        .retain(|r| !(r.source == source && r.value == *value));
     }
 }
 
 // ─── PermissionEngine ──────────────────────────────────────────
 
-/// 权限引擎 — 替代旧 `PermissionGate`，持有模式、规则集与工作目录
+/// 权限引擎 — 持有模式与规则集（bypass 模型：deny/ask 黑名单 + 危险路径拦截）
 pub struct PermissionEngine {
     mode: PermissionMode,
     rules: RuleSet,
-    working_dirs: Vec<PathBuf>,
 }
 
 impl PermissionEngine {
@@ -145,36 +145,22 @@ impl PermissionEngine {
         loaded.extend(global.to_rules(RuleSource::Global));
         loaded.extend(project.to_rules(RuleSource::Project));
 
-        // 工作目录：当前目录 + 配置追加目录，全部 canonicalize（与 safety 层 starts_with 对齐）
-        let mut dirs = vec![working_dir.to_path_buf()];
-        dirs.extend(global.additional_dirs());
-        dirs.extend(project.additional_dirs());
-        let working_dirs: Vec<PathBuf> = dirs
-            .into_iter()
-            .filter_map(|d| d.canonicalize().ok())
-            .collect();
-
-        // 模式：Project 覆盖 Global，默认 Default
+        // 模式：Project 覆盖 Global，默认 Bypass
         let mode = project.mode.or(global.mode).unwrap_or_default();
 
         Self {
             mode,
             rules: RuleSet::from_loaded(loaded),
-            working_dirs,
         }
     }
 
     /// 用显式配置构造（测试 / 注入用）
-    pub fn with_config(mode: PermissionMode, rules: RuleSet, working_dirs: Vec<PathBuf>) -> Self {
-        Self { mode, rules, working_dirs }
+    pub fn with_config(mode: PermissionMode, rules: RuleSet) -> Self {
+        Self { mode, rules }
     }
 
     pub fn mode(&self) -> PermissionMode {
         self.mode
-    }
-
-    pub fn set_mode(&mut self, mode: PermissionMode) {
-        self.mode = mode;
     }
 
     /// 核心决策入口 — 对照 `hasPermissionsToUseToolInner`
@@ -222,74 +208,23 @@ impl PermissionEngine {
             }
         }
 
-        // ── 以下 Bypass 模式才跳过（在 2a 处直接 Allow）──
+        // ── 未命中任何 bypass-immune 拦截 → 放行（bypass 全自动模式）──
 
-        // 2a. Bypass → Allow
-        if self.mode == PermissionMode::Bypass {
-            return Decision::Allow {
-                reason: DecisionReason::Mode { mode: PermissionMode::Bypass },
-            };
+        Decision::Allow {
+            reason: DecisionReason::Mode { mode: PermissionMode::Bypass },
         }
-
-        // 3. allow 规则 → Allow
-        if let Some(rule) = self.rules.find_match(&matcher, Behavior::Allow) {
-            return Decision::Allow {
-                reason: DecisionReason::Rule { rule: rule.clone() },
-            };
-        }
-
-        // 4. 默认 fail-closed → Ask
-        let suggestions = self.generate_suggestions(call);
-        Decision::Ask {
-            message: format!("Wem 请求使用 {}，尚未授权", call.name),
-            reason: if self.is_outside_working_dir(call) {
-                DecisionReason::WorkingDir {
-                    reason: "路径在允许的工作目录之外".to_string(),
-                }
-            } else {
-                DecisionReason::Default
-            },
-            suggestions,
-        }
-    }
-
-    /// 是否在工作目录外（用于 DecisionReason::WorkingDir）
-    fn is_outside_working_dir(&self, call: &ToolCall<'_>) -> bool {
-        if let Some(path) = &call.path {
-            return !path_in_working_dirs(path, &self.working_dirs);
-        }
-        false
-    }
-
-    /// 生成"始终允许"的快捷建议（UI 据此提供选项）
-    fn generate_suggestions(&self, call: &ToolCall<'_>) -> Vec<RuleUpdate> {
-        let mut out = Vec::new();
-        // 建议精确规则（路径工具建议精确路径，命令工具建议精确命令，其余 tool-wide）
-        let rule_value = if let Some(path) = &call.path {
-            RuleValue::with_content(call.name, path.to_string_lossy())
-        } else if let Some(cmd) = &call.command {
-            RuleValue::with_content(call.name, cmd)
-        } else {
-            RuleValue::tool(call.name)
-        };
-        out.push(RuleUpdate::AddRules {
-            destination: RuleSource::Session,
-            rules: vec![rule_value],
-            behavior: Behavior::Allow,
-        });
-        out
     }
 
     /// 应用用户审批决定（弹窗选择）
     pub fn apply_approval(&mut self, dec: &ApprovalDecision) {
         match dec {
-            ApprovalDecision::AllowAlways { rule } => {
-                self.rules.add_session(rule.clone(), Behavior::Allow);
-            }
+            // AllowAlways 在 bypass 模型下无增量（默认已放行），等价 AllowOnce：不落规则
             ApprovalDecision::DenyAlways { rule } => {
                 self.rules.add_session(rule.clone(), Behavior::Deny);
             }
-            ApprovalDecision::AllowOnce | ApprovalDecision::Deny => { /* 不落规则 */ }
+            ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways { .. } | ApprovalDecision::Deny => {
+                /* 不落规则 */
+            }
         }
     }
 
@@ -348,7 +283,7 @@ mod tests {
             RuleValue::with_content("shell_exec", "rm -rf:*"),
             Behavior::Deny,
         );
-        let mut eng = PermissionEngine::with_config(PermissionMode::Bypass, rules, vec![]);
+        let mut eng = PermissionEngine::with_config(PermissionMode::Bypass, rules);
         // rm -rf 被 deny，即使 bypass 也 Deny
         assert!(matches!(
             eng.check(&call_bash("rm -rf /tmp/x")),
@@ -360,7 +295,7 @@ mod tests {
 
     #[test]
     fn dangerous_path_bypass_immune() {
-        let mut eng = PermissionEngine::with_config(PermissionMode::Bypass, RuleSet::default(), vec![]);
+        let mut eng = PermissionEngine::with_config(PermissionMode::Bypass, RuleSet::default());
         // wem.json 即使 bypass 也 Ask
         assert!(matches!(
             eng.check(&call_read("wem.json")),
@@ -378,7 +313,6 @@ mod tests {
         let mut eng = PermissionEngine::with_config(
             PermissionMode::Bypass,
             RuleSet::default(),
-            vec![PathBuf::from("/tmp/proj")],
         );
         // Bypass：无规则匹配 → 直接 Allow（不弹确认）
         assert!(matches!(
@@ -392,7 +326,6 @@ mod tests {
         let mut eng = PermissionEngine::with_config(
             PermissionMode::Bypass,
             RuleSet::default(),
-            vec![PathBuf::from("/tmp/proj")],
         );
         // Bypass：无规则 → Allow
         assert!(matches!(eng.check(&call_bash("npm run dev")), Decision::Allow { .. }));

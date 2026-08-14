@@ -15,10 +15,13 @@ use tokio::sync::{broadcast, Mutex};
 
 use crate::agent::loop_runner::AgentLoop;
 use crate::agent::model_registry::ModelRegistry;
-use crate::agent::permission::{ApprovalDecision, PermissionMode};
+use crate::agent::permission::ApprovalDecision;
 use crate::agent::session::{AgentConfig, AgentRuntime, AgentEvent, Session, SessionManager, SessionState, SessionSummary};
 use crate::agent::tools::ToolRegistry;
-use crate::repo::Db;
+
+/// 默认上下文窗口上限（会话未显式配置 max_context_tokens 时使用）。
+/// 单一信息源：daemon 初始化 + 客户端测试共用此常量。
+pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;
 
 /// 顶层编排器（daemon 持有一个实例）
 pub struct AgentRuntimeHub {
@@ -26,7 +29,6 @@ pub struct AgentRuntimeHub {
     registry: ModelRegistry,
     tools: Arc<ToolRegistry>,
     max_context_tokens: u32,
-    db: Option<Db>,
     hooks: crate::agent::hooks::HookEngine,
     stats: Arc<crate::agent::stats::AgentStats>,
 }
@@ -37,7 +39,6 @@ impl AgentRuntimeHub {
         registry: ModelRegistry,
         tools: Arc<ToolRegistry>,
         max_context_tokens: u32,
-        db: Option<Db>,
         hooks: crate::agent::hooks::HookEngine,
     ) -> Self {
         Self {
@@ -45,7 +46,6 @@ impl AgentRuntimeHub {
             registry,
             tools,
             max_context_tokens,
-            db,
             hooks,
             stats: Arc::new(crate::agent::stats::AgentStats::new()),
         }
@@ -61,10 +61,6 @@ impl AgentRuntimeHub {
             config.allowed_tools.retain(|name| seen.insert(name.clone()));
         }
         self.session_manager.create_session(config)
-    }
-
-    pub fn list_sessions(&self) -> Vec<String> {
-        self.session_manager.list_sessions()
     }
 
     pub fn list_session_summaries(&self, workspace: Option<&str>) -> Vec<SessionSummary> {
@@ -142,10 +138,6 @@ impl AgentRuntimeHub {
         }
     }
 
-    pub fn subscribe_events(&self, id: &str) -> Option<broadcast::Receiver<AgentEvent>> {
-        self.session_manager.get_event_sender(id).map(|tx| tx.subscribe())
-    }
-
     pub async fn resolve_permission(
         &self,
         id: &str,
@@ -179,20 +171,9 @@ impl AgentRuntimeHub {
         Ok(())
     }
 
-    pub async fn permission_mode(&self, id: &str) -> Option<PermissionMode> {
-        let runtime = self.session_manager.get_runtime(id)?;
-        let permission = runtime.lock().await.permission.clone();
-        Some(permission.lock().await.mode())
-    }
-
     // ─── 信息查询 ────────────────────────────────────────────
 
-    pub fn registry(&self) -> &ModelRegistry { &self.registry }
     pub fn list_models(&self) -> Vec<String> { self.registry.list_models() }
-
-    pub fn resolve_model(&self, model: &str) -> Option<&crate::agent::model_registry::ModelEntry> {
-        self.registry.resolve(model)
-    }
 
     pub fn stats(&self) -> crate::agent::stats::StatsSnapshot { self.stats.snapshot() }
 
@@ -205,8 +186,6 @@ impl AgentRuntimeHub {
         runtime.lock().await.config.model = model;
         Ok(())
     }
-
-    pub fn db(&self) -> Option<&Db> { self.db.as_ref() }
 
     // ─── 内部 ────────────────────────────────────────────────
 

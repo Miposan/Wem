@@ -80,11 +80,10 @@ fn build_runtime(
 ) -> Arc<AgentRuntimeHub> {
     let hooks = HookEngine::new(cfg.agent.hooks.clone());
     Arc::new(AgentRuntimeHub::new(
-        Arc::new(SessionManager::with_db(db.clone())),
+        Arc::new(SessionManager::with_db(db)),
         model_registry,
         tools,
-        200_000,
-        Some(db),
+        wem_core::agent::runtime::DEFAULT_MAX_CONTEXT_TOKENS,
         hooks,
     ))
 }
@@ -100,7 +99,7 @@ fn build_agent_state(
             provider: model_registry.default().info.id.clone(),
             model: model_registry.default_model().to_string(),
             max_tokens: cfg.agent.max_tokens,
-            max_context_tokens: 200_000,
+            max_context_tokens: wem_core::agent::runtime::DEFAULT_MAX_CONTEXT_TOKENS,
         },
     })
 }

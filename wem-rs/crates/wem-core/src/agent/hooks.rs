@@ -1,26 +1,12 @@
 //! 生命周期 Hooks —— 对标 Claude Code 的 registeredHooks
 //!
-//! 在 agent 生命周期点（工具调用前/后、停止、用户提交）执行用户配置的命令，
-//! 支持阻止 / 批准 / 透传。命令经 stdin 收 JSON payload，exit code 2 = Block，
-//! 其余 = Pass（stdout JSON 解析后续扩展）。本模块为框架，执行点由 loop_runner 接入。
+//! 在工具执行前/后执行用户配置的命令，支持阻止 / 透传。
+//! 命令经 stdin 收 JSON payload，exit code 2 = Block，其余 = Pass。
+//! `HookEvent` / `HookConfig` 类型已下沉到 `wem-protocol`（配置契约），这里 re-export。
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
-
-/// Hook 事件类型（对标 Claude Code HookEvent）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HookEvent {
-    /// 工具执行前（可阻止 / 批准跳过权限）
-    PreToolUse,
-    /// 工具执行后
-    PostToolUse,
-    /// agent 停止（完成 / 取消）
-    Stop,
-    /// 用户提交消息
-    UserPromptSubmit,
-}
+pub use wem_protocol::hooks::{HookConfig, HookEvent};
 
 /// Hook 执行结果
 #[derive(Debug, Clone)]
@@ -29,19 +15,6 @@ pub enum HookOutcome {
     Pass,
     /// 阻止（带原因，回灌模型/用户）
     Block(String),
-    /// 批准（PreToolUse 时跳过权限询问）
-    Approve,
-}
-
-/// 单条 Hook 配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HookConfig {
-    pub event: HookEvent,
-    /// 要执行的命令（stdin 收 JSON payload）
-    pub command: String,
-    /// 工具名匹配（PreToolUse/PostToolUse 用，如 "shell_exec"、"file_*"），None = 全部
-    #[serde(default)]
-    pub matcher: Option<String>,
 }
 
 /// Hook 引擎（按事件分组）
@@ -63,7 +36,7 @@ impl HookEngine {
         Self { by_event: HashMap::new() }
     }
 
-    /// 运行某事件的所有 hook：任一 Block → Block；任一 Approve → Approve；否则 Pass。
+    /// 运行某事件的所有 hook：任一 Block → Block；否则 Pass。
     /// tool_name 用于 PreToolUse/PostToolUse 的 matcher 过滤。
     pub async fn run(
         &self,
@@ -74,7 +47,6 @@ impl HookEngine {
         let Some(hooks) = self.by_event.get(&event) else {
             return HookOutcome::Pass;
         };
-        let mut outcome = HookOutcome::Pass;
         for h in hooks {
             if let (Some(m), Some(tn)) = (&h.matcher, tool_name) {
                 if !glob_match(m, tn) {
@@ -83,16 +55,14 @@ impl HookEngine {
             }
             match run_hook(&h.command, payload).await {
                 Ok(HookOutcome::Block(msg)) => return HookOutcome::Block(msg),
-                Ok(HookOutcome::Approve) => outcome = HookOutcome::Approve,
-                Ok(HookOutcome::Pass) => {}
-                Err(_) => {} // hook 执行失败不阻断主流程
+                Ok(HookOutcome::Pass) | Err(_) => {} // 放行 / hook 执行失败都不阻断主流程
             }
         }
-        outcome
+        HookOutcome::Pass
     }
 }
 
-/// 执行单个 hook 命令：stdin 喂 JSON payload，exit code 2 = Block，0 = Pass，3 = Approve。
+/// 执行单个 hook 命令：stdin 喂 JSON payload，exit code 2 = Block，其余 = Pass。
 async fn run_hook(command: &str, payload: &serde_json::Value) -> std::io::Result<HookOutcome> {
     use tokio::io::AsyncWriteExt;
     let json = serde_json::to_string(payload).unwrap_or_default();
@@ -119,7 +89,6 @@ async fn run_hook(command: &str, payload: &serde_json::Value) -> std::io::Result
 
     Ok(match output.status.code() {
         Some(2) => HookOutcome::Block(String::from_utf8_lossy(&output.stdout).to_string()),
-        Some(3) => HookOutcome::Approve,
         _ => HookOutcome::Pass,
     })
 }

@@ -11,7 +11,7 @@ use wem_tui::tui::daemon_api::DaemonApi;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cfg = wem_core::config::load();
+    let cfg = wem_protocol::config::load();
     let port = cfg.server.port;
 
     // 确保 daemon 在跑（不在就自动 spawn `wem-daemon` 子进程拉起）

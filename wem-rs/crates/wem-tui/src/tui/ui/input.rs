@@ -1,10 +1,6 @@
 //! 输入区渲染 — 多行输入框 + 光标定位 + 权限模式提示符
 //!
-//! 提示符颜色统一走 theme::mode_color（和 footer/header 一致）：
-//!   >       default（绿）
-//!   »auto   accept-edits（黄）
-//!   »bypass bypass（红）
-//!   »plan   plan（蓝）
+//! 提示符颜色统一走 theme::mode_color（和 footer/header 一致，bypass 模式显示红色）。
 //! 空输入时显示灰色 placeholder（引导用户）。
 
 use super::theme;

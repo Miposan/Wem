@@ -69,6 +69,11 @@ pub const PARSE_ERROR: i32 = -32700;
 pub const INVALID_PARAMS: i32 = -32602;
 pub const INTERNAL_ERROR: i32 = -32603;
 
+// ─── 实现自定义错误码（-32000..=-32099，spec §5.1 保留范围）────────
+pub const NOT_FOUND: i32 = -32001;
+pub const VERSION_CONFLICT: i32 = -32002;
+pub const CYCLE_REFERENCE: i32 = -32003;
+
 impl Response {
     pub fn success(id: Id, result: Value) -> Self {
         Self {

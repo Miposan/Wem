@@ -12,7 +12,6 @@ use axum::routing::get;
 use axum::{Json, Router};
 use tower_http::cors::{Any, CorsLayer};
 
-use crate::dto::ApiResponse;
 use wem_core::knowledge::storage::SqliteStore;
 
 use crate::agent_handler::AgentState;
@@ -61,13 +60,13 @@ pub fn build_app(
         .layer(cors_layer)
 }
 
-/// GET /api/v1/health — 通用健康检查（Electron main 探活用）。
-async fn health() -> Json<ApiResponse<()>> {
-    Json(ApiResponse::ok(None))
+/// GET /api/v1/health — 健康检查（Electron main 探活用，只看 HTTP 200）。
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "status": "ok" }))
 }
 
 /// 启动 daemon 服务（阻塞常驻，直到进程被终止）。
-/// 由 wem-kernel 二进制的 `serve` 子命令调用。
+/// 由 wem-daemon 二进制入口调用。
 pub async fn run_server(
     addr: &str,
     agent_state: Arc<AgentState>,

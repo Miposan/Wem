@@ -90,8 +90,7 @@ fn block_line(b: &Block) -> String {
 
 /// 解析可选 block_type 字符串（非法值返回明确错误）
 fn parse_block_type(s: &str) -> Result<BlockType, String> {
-    serde_json::from_str::<BlockType>(&format!("\"{s}\""))
-        .map_err(|e| format!("未知 block_type '{s}': {e}"))
+    BlockType::from_tag(s).ok_or_else(|| format!("未知 block_type '{s}'"))
 }
 
 /// 解析可选 block_type（None = paragraph）
@@ -323,9 +322,6 @@ impl Tool for DocumentDeleteBlock {
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Knowledge
-    }
-    fn is_destructive(&self, _args: &Value) -> bool {
-        true
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {

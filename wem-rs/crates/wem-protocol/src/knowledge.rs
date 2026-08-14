@@ -120,6 +120,11 @@ impl BlockType {
             Self::DatabaseRef => "database_ref",
         }
     }
+
+    /// 从序列化标识字符串解析（`as_str` 的逆操作）。未知标识返回 None。
+    pub fn from_tag(s: &str) -> Option<Self> {
+        serde_json::from_str(&format!("\"{s}\"")).ok()
+    }
 }
 
 /// Block — document 内容树的一个节点

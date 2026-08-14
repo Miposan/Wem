@@ -518,27 +518,6 @@ impl DocumentStore for SqliteStore {
         Ok(rows.next().transpose().map_err(|e| StoreError::Db(e.to_string()))?)
     }
 
-    fn list_children(&self, parent_doc_id: Option<&str>) -> Result<Vec<Document>, StoreError> {
-        let conn = self.conn();
-        let sql = match parent_doc_id {
-            Some(_) => "SELECT * FROM knowledge_documents WHERE parent_doc_id = ?1 ORDER BY modified DESC",
-            None => "SELECT * FROM knowledge_documents WHERE parent_doc_id IS NULL ORDER BY modified DESC",
-        };
-        let mut stmt = conn.prepare(sql).map_err(|e| StoreError::Db(e.to_string()))?;
-        // None（列根文档）的 SQL 无占位符，不能绑定参数；Some 才绑定 ?1
-        let rows = if parent_doc_id.is_some() {
-            stmt.query_map(params![parent_doc_id], row_to_doc)
-        } else {
-            stmt.query_map([], row_to_doc)
-        }
-        .map_err(|e| StoreError::Db(e.to_string()))?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.map_err(|e| StoreError::Db(e.to_string()))?);
-        }
-        Ok(out)
-    }
-
     fn list_all_documents(&self) -> Result<Vec<Document>, StoreError> {
         let conn = self.conn();
         let mut stmt = conn
@@ -616,48 +595,6 @@ impl DocumentStore for SqliteStore {
                 .map_err(|e| StoreError::Db(e.to_string()))?;
         }
         self.emit(StoreEvent::DocumentDeleted { doc_id: doc_id.to_string() });
-        Ok(())
-    }
-
-    fn mount_file(&self, doc_id: &str, file_id: &str) -> Result<(), StoreError> {
-        let conn = self.conn();
-        let mut stmt = conn
-            .prepare("SELECT file_ids FROM knowledge_documents WHERE doc_id = ?1")
-            .map_err(|e| StoreError::Db(e.to_string()))?;
-        let file_ids_str: String = stmt
-            .query_row(params![doc_id], |row| row.get(0))
-            .map_err(|_| StoreError::DocumentNotFound(doc_id.into()))?;
-        let mut file_ids: Vec<String> = serde_json::from_str(&file_ids_str).unwrap_or_default();
-        if !file_ids.contains(&file_id.to_string()) {
-            file_ids.push(file_id.to_string());
-            let new_json = serde_json::to_string(&file_ids).unwrap_or_else(|_| "[]".into());
-            conn.execute(
-                "UPDATE knowledge_documents SET file_ids = ?2 WHERE doc_id = ?1",
-                params![doc_id, new_json],
-            )
-            .map_err(|e| StoreError::Db(e.to_string()))?;
-        }
-        self.emit(StoreEvent::DocumentUpdated { doc_id: doc_id.to_string() });
-        Ok(())
-    }
-
-    fn unmount_file(&self, doc_id: &str, file_id: &str) -> Result<(), StoreError> {
-        let conn = self.conn();
-        let mut stmt = conn
-            .prepare("SELECT file_ids FROM knowledge_documents WHERE doc_id = ?1")
-            .map_err(|e| StoreError::Db(e.to_string()))?;
-        let file_ids_str: String = stmt
-            .query_row(params![doc_id], |row| row.get(0))
-            .map_err(|_| StoreError::DocumentNotFound(doc_id.into()))?;
-        let mut file_ids: Vec<String> = serde_json::from_str(&file_ids_str).unwrap_or_default();
-        file_ids.retain(|f| f != file_id);
-        let new_json = serde_json::to_string(&file_ids).unwrap_or_else(|_| "[]".into());
-        conn.execute(
-            "UPDATE knowledge_documents SET file_ids = ?2 WHERE doc_id = ?1",
-            params![doc_id, new_json],
-        )
-        .map_err(|e| StoreError::Db(e.to_string()))?;
-        self.emit(StoreEvent::DocumentUpdated { doc_id: doc_id.to_string() });
         Ok(())
     }
 }
@@ -766,7 +703,7 @@ fn row_to_block(row: &rusqlite::Row) -> rusqlite::Result<Block> {
     Ok(Block {
         block_id: row.get("block_id")?,
         doc_id: row.get("doc_id")?,
-        block_type: serde_json::from_str(&format!("\"{}\"", bt_str)).unwrap_or(BlockType::Paragraph),
+        block_type: BlockType::from_tag(&bt_str).unwrap_or(BlockType::Paragraph),
         content: row.get("content")?,
         properties: serde_json::from_str(&properties_str).unwrap_or_default(),
         ref_id: row.get("ref_id")?,
@@ -849,7 +786,7 @@ impl BlockStore for SqliteStore {
                     |row| row.get(0),
                 )
                 .map_err(|e| StoreError::Db(e.to_string()))?;
-            let bt: BlockType = serde_json::from_str(&format!("\"{}\"", bt_str))
+            let bt: BlockType = BlockType::from_tag(&bt_str)
                 .unwrap_or(BlockType::Paragraph);
             if Self::is_indexable(&bt) {
                 conn.execute(
@@ -866,60 +803,6 @@ impl BlockStore for SqliteStore {
             ).map_err(|e| StoreError::Db(e.to_string()))?;
         }
         // type/content/properties 变化都可能影响树结构（标题区间/列表嵌套/hpath）→ 重建
-        self.rebuild_tree_index(&conn, doc_id)?;
-        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
-        Ok(())
-    }
-
-    fn update_block_type(
-        &self, doc_id: &str, block_id: &str, block_type: BlockType,
-    ) -> Result<(), StoreError> {
-        let conn = self.conn();
-        // 查旧类型：决定 FTS 行维护方向（可索引类型 ↔ 不可索引类型转换时增删）
-        let old_type: Option<String> = conn
-            .query_row(
-                "SELECT block_type FROM knowledge_blocks WHERE doc_id = ?1 AND block_id = ?2",
-                params![doc_id, block_id],
-                |row| row.get::<_, String>(0),
-            )
-            .map_err(|e| StoreError::Db(e.to_string()))
-            .ok();
-        let now = now_epoch_millis();
-        conn.execute(
-            "UPDATE knowledge_blocks SET block_type = ?3, modified = ?4 WHERE doc_id = ?1 AND block_id = ?2",
-            params![doc_id, block_id, block_type.as_str(), now],
-        ).map_err(|e| StoreError::Db(e.to_string()))?;
-        // FTS 同步：类型进出全文索引时增删行，避免残留旧索引 / 转换后不可搜
-        let old_bt: BlockType = old_type
-            .as_deref()
-            .and_then(|s| serde_json::from_str(&format!("\"{s}\"")).ok())
-            .unwrap_or(BlockType::Paragraph);
-        match (Self::is_indexable(&old_bt), Self::is_indexable(&block_type)) {
-            // 可索引 → 不可索引：删残留索引行
-            (true, false) => {
-                conn.execute(
-                    "DELETE FROM knowledge_blocks_fts WHERE block_id = ?1",
-                    params![block_id],
-                )
-                .map_err(|e| StoreError::Db(e.to_string()))?;
-            }
-            // 不可索引 → 可索引：补索引行
-            (false, true) => {
-                let content: Option<String> = conn
-                    .query_row(
-                        "SELECT content FROM knowledge_blocks WHERE doc_id = ?1 AND block_id = ?2",
-                        params![doc_id, block_id],
-                        |row| row.get(0),
-                    )
-                    .map_err(|e| StoreError::Db(e.to_string()))?;
-                conn.execute(
-                    "INSERT INTO knowledge_blocks_fts (block_id, doc_id, content) VALUES (?1, ?2, ?3)",
-                    params![block_id, doc_id, content.unwrap_or_default()],
-                )
-                .map_err(|e| StoreError::Db(e.to_string()))?;
-            }
-            _ => {} // 同为可索引/不可索引：内容未变，无需维护
-        }
         self.rebuild_tree_index(&conn, doc_id)?;
         self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
         Ok(())
@@ -944,7 +827,7 @@ impl BlockStore for SqliteStore {
                 |row| row.get(0),
             )
             .map_err(|e| StoreError::Db(e.to_string()))?;
-        let bt: BlockType = serde_json::from_str(&format!("\"{}\"", bt_str))
+        let bt: BlockType = BlockType::from_tag(&bt_str)
             .unwrap_or(BlockType::Paragraph);
         if Self::is_indexable(&bt) {
             conn.execute(
@@ -953,22 +836,6 @@ impl BlockStore for SqliteStore {
             ).map_err(|e| StoreError::Db(e.to_string()))?;
         }
         // 内容变化 → hpath 可能变 → 重建派生索引
-        self.rebuild_tree_index(&conn, doc_id)?;
-        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
-        Ok(())
-    }
-
-    fn update_block_properties(
-        &self, doc_id: &str, block_id: &str, props: &BlockProperties,
-    ) -> Result<(), StoreError> {
-        let conn = self.conn();
-        let now = now_epoch_millis();
-        let json = serde_json::to_string(props).map_err(|e| StoreError::Loro(e.to_string()))?;
-        conn.execute(
-            "UPDATE knowledge_blocks SET properties = ?3, modified = ?4 WHERE doc_id = ?1 AND block_id = ?2",
-            params![doc_id, block_id, json, now],
-        ).map_err(|e| StoreError::Db(e.to_string()))?;
-        // heading level 在 properties → 树结构可能变 → 重建
         self.rebuild_tree_index(&conn, doc_id)?;
         self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
         Ok(())
@@ -1152,16 +1019,6 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].block_id, "b4");
         assert_eq!(got[0].content.as_deref(), Some("新"));
-    }
-
-    /// list_children(None) 列根文档（#7 修复：None 分支 SQL 无占位符）
-    #[test]
-    fn list_children_none_lists_roots() {
-        let store = SqliteStore::new(init_memory_db());
-        store.create_document(&doc("root")).unwrap();
-        let roots = store.list_children(None).unwrap();
-        assert_eq!(roots.len(), 1, "根文档应能列出");
-        assert_eq!(roots[0].doc_id, "root");
     }
 
     /// move_document 防环（#13/#6 修复）

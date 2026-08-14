@@ -79,7 +79,6 @@ pub trait Tool: Send + Sync {
     fn is_read_only(&self, _args: &serde_json::Value) -> bool {
         self.category().default_read_only()
     }
-    fn is_destructive(&self, _args: &serde_json::Value) -> bool { false }
     fn is_concurrency_safe(&self, args: &serde_json::Value) -> bool {
         self.is_read_only(args)
     }

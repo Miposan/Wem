@@ -16,11 +16,9 @@ use super::rule::parse_rule;
 ///
 /// ```json
 /// {
-///   "mode": "default",
-///   "allow": ["Read", "Edit(src/**)", "Bash(npm run:*)"],
+///   "mode": "bypass",
 ///   "deny":  ["Bash(rm -rf:*)", "Read(.env)"],
-///   "ask":   ["Bash(npm publish:*)"],
-///   "additional_working_dirs": ["../shared-lib"]
+///   "ask":   ["Bash(npm publish:*)"]
 /// }
 /// ```
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -28,13 +26,9 @@ pub struct PermissionConfig {
     #[serde(default)]
     pub mode: Option<PermissionMode>,
     #[serde(default)]
-    pub allow: Vec<String>,
-    #[serde(default)]
     pub deny: Vec<String>,
     #[serde(default)]
     pub ask: Vec<String>,
-    #[serde(default)]
-    pub additional_working_dirs: Vec<String>,
 }
 
 /// 一条已解析的本地规则（绑定来源）
@@ -53,12 +47,9 @@ impl PermissionConfig {
         }
     }
 
-    /// 将字符串规则列表解析成 `(RuleValue, Behavior)` 对
+    /// 将字符串规则列表解析成 `(RuleValue, Behavior)` 对（仅 deny/ask，bypass 模型下无 allow）
     pub fn to_rules(&self, source: RuleSource) -> Vec<LoadedRule> {
         let mut out = Vec::new();
-        for s in &self.allow {
-            out.push(LoadedRule { value: parse_rule(s), behavior: Behavior::Allow, source });
-        }
         for s in &self.deny {
             out.push(LoadedRule { value: parse_rule(s), behavior: Behavior::Deny, source });
         }
@@ -66,11 +57,6 @@ impl PermissionConfig {
             out.push(LoadedRule { value: parse_rule(s), behavior: Behavior::Ask, source });
         }
         out
-    }
-
-    /// 追加的工作目录（解析为 PathBuf）
-    pub fn additional_dirs(&self) -> Vec<PathBuf> {
-        self.additional_working_dirs.iter().map(PathBuf::from).collect()
     }
 }
 

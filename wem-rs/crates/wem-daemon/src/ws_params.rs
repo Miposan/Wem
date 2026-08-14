@@ -80,13 +80,16 @@ pub struct DocIdParams {
     pub doc_id: String,
 }
 
+/// 全文搜索默认返回数量上限（limit 未指定时使用）
+pub const DEFAULT_SEARCH_LIMIT: usize = 50;
+
 /// 全文搜索参数（blocks.search）
 #[derive(Deserialize)]
 pub struct SearchParams {
     pub query: String,
     /// 限定文档（None = 跨整个知识库搜索）
     pub doc_id: Option<String>,
-    /// 返回数量上限（默认 50）
+    /// 返回数量上限（默认 [`DEFAULT_SEARCH_LIMIT`]）
     pub limit: Option<usize>,
 }
 
@@ -149,8 +152,8 @@ pub struct BlockIdParams {
 pub fn build_block(p: CreateBlockParams) -> Result<Block, AppError> {
     let now = now_epoch_millis();
     let bt = p.block_type.as_deref().unwrap_or("paragraph");
-    let block_type: BlockType = serde_json::from_str(&format!("\"{bt}\""))
-        .map_err(|e| AppError::BadRequest(format!("未知 block_type {bt}: {e}")))?;
+    let block_type: BlockType = BlockType::from_tag(bt)
+        .ok_or_else(|| AppError::BadRequest(format!("未知 block_type {bt}")))?;
     Ok(Block {
         block_id: p.block_id,
         block_type,

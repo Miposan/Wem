@@ -2,7 +2,8 @@
 //!
 //! 当对话历史接近上下文窗口上限时，通过分层策略压缩：
 //!
-//! 1. **截断**：将过长的 tool result 截断到 MAX_TOOL_RESULT_CHARS（默认 4000 字符）。
+//! 1. **截断**：将过长的 tool result 截断到动态阈值（随上下文窗口分档，见
+//!    [`MAX_TOOL_RESULT_CHARS_SMALL`] / [`MAX_TOOL_RESULT_CHARS_MID`] / [`MAX_TOOL_RESULT_CHARS_LARGE`]）。
 //!    这是零成本操作，不需要 LLM 调用。
 //!
 //! 2. **摘要**：如果截断后仍超限（85% 阈值），用 LLM 对早期对话生成摘要，

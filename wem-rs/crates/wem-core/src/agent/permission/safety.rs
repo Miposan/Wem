@@ -183,25 +183,6 @@ pub fn check_path_safety(path: &Path) -> Option<&'static str> {
     None
 }
 
-/// 路径是否在所有允许的工作目录内
-///
-/// 对照 `pathInAllowedWorkingPath`：检查原始 + 解析两个形式，
-/// 任一解析路径在工作目录外即拒绝（all-vs-any 语义）。
-pub fn path_in_working_dirs(path: &Path, working_dirs: &[PathBuf]) -> bool {
-    let targets = paths_to_check(path);
-    targets
-        .iter()
-        .all(|target| working_dirs.iter().any(|wd| is_within(target, wd)))
-}
-
-/// target 是否在 base 目录内（或等于 base）
-///
-/// 用 `Path::starts_with`（按组件匹配，非字符串前缀，更安全）。
-/// 工作目录建议在引擎构造时 canonicalize，以规避大小写不敏感 FS 的归一化问题。
-fn is_within(target: &Path, base: &Path) -> bool {
-    target.starts_with(base)
-}
-
 /// 路径是否含遍历序列（`..`）— 对照 `containsPathTraversal`
 pub fn contains_path_traversal(path: &str) -> bool {
     Path::new(path)

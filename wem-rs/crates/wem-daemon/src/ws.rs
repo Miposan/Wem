@@ -209,7 +209,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
             "blocks.search" => {
                 // 全文搜索：query + 可选 doc_id + 可选 limit
                 let p: SearchParams = decode(&req.params)?;
-                let blocks = state.store.search_blocks(&p.query, p.doc_id.as_deref(), p.limit.unwrap_or(50))?;
+                let blocks = state.store.search_blocks(&p.query, p.doc_id.as_deref(), p.limit.unwrap_or(DEFAULT_SEARCH_LIMIT))?;
                 to_value(json!({ "blocks": blocks }))
             }
             "blocks.get" => {
@@ -255,11 +255,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
             "blocks.update" => {
                 let p: UpdateBlockParams = decode(&req.params)?;
                 let block_type: Option<BlockType> = match &p.block_type {
-                    Some(bt) => {
-                        let parsed = serde_json::from_str::<BlockType>(&format!("\"{bt}\""))
-                            .map_err(|e| AppError::BadRequest(format!("未知 block_type {bt}: {e}")))?;
-                        Some(parsed)
-                    }
+                    Some(bt) => Some(BlockType::from_tag(bt).ok_or_else(|| AppError::BadRequest(format!("未知 block_type {bt}")))?),
                     None => None,
                 };
                 // 一次 commit（原子更新：type/content/properties 同时落盘）
@@ -345,9 +341,9 @@ fn to_value<T: serde::Serialize>(v: T) -> Result<Value, AppError> {
 fn app_error_to_response(id: Id, e: AppError) -> Response {
     let (code, msg) = match &e {
         AppError::BadRequest(m) => (jsonrpc::INVALID_PARAMS, m.clone()),
-        AppError::NotFound(m) => (-32001, format!("未找到: {m}")),
-        AppError::VersionConflict(m) => (-32002, format!("版本冲突: {m}")),
-        AppError::CycleReference => (-32003, "循环引用".to_string()),
+        AppError::NotFound(m) => (jsonrpc::NOT_FOUND, format!("未找到: {m}")),
+        AppError::VersionConflict(m) => (jsonrpc::VERSION_CONFLICT, format!("版本冲突: {m}")),
+        AppError::CycleReference => (jsonrpc::CYCLE_REFERENCE, "循环引用".to_string()),
         AppError::Internal(m) => (jsonrpc::INTERNAL_ERROR, m.clone()),
     };
     Response::error(id, code, msg)

@@ -12,124 +12,13 @@
 //! 【两层定义，学 Codex】
 //! 1. 内置表（built_in_providers）：主力 provider 开箱即用
 //! 2. 用户配置（wem.json 的 [providers]）：扩展/覆盖，加任意 OpenAI 兼容 provider
+//!
+//! `ProviderInfo` / `WireApi` / `ThinkingField` 类型已下沉到 `wem-protocol`（配置契约），
+//! 这里 re-export 并保留内置 provider 表（内核专属）。
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
-
-// ─── 协议族 ───────────────────────────────────────────────────
-
-/// Provider 使用的 wire 协议。Wem 多协议（非 Codex 的单协议收敛）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WireApi {
-    /// OpenAI Chat Completions（`/chat/completions`）—— glm/deepseek/kimi/qwen/openrouter/ollama
-    Chat,
-    /// Anthropic Messages（`/v1/messages`）—— Claude
-    AnthropicMessages,
-    /// OpenAI Responses（`/responses`）—— 后续
-    Responses,
-}
-
-// ─── thinking 字段（Wem 特有）─────────────────────────────────
-
-/// 各 provider 思考链的流式字段名。决定 parse_chunk 解析哪个字段。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThinkingField {
-    /// `delta.reasoning_content` —— glm/deepseek/kimi/qwen3
-    ReasoningContent,
-    /// `delta.thinking` / thinking delta —— Claude
-    Thinking,
-    /// `delta.reasoning` —— 部分兼容实现别名
-    Reasoning,
-}
-
-// ─── ProviderInfo（纯数据，serde 可序列化）─────────────────────
-
-/// Provider 定义。对标 Codex `ModelProviderInfo`，裁剪 OpenAI 特有字段（requires_openai_auth 等），
-/// 增加 Wem 特有的 `thinking_field`。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ProviderInfo {
-    /// provider id（"glm"/"deepseek"/...），config 与切换命令用
-    pub id: String,
-    /// 显示名
-    pub name: String,
-    /// API base URL
-    pub base_url: String,
-    /// 协议族
-    pub wire: WireApi,
-    /// 明文 API key（config 里直接写；个人本地用方便，优先级高于 env_key）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub api_key: Option<String>,
-    /// API key 的环境变量名（不直接存 key，学 Codex `env_key`，敏感信息不进 config）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub env_key: Option<String>,
-    /// thinking 字段名（解析思考链；None 表示该 provider 不解析 thinking）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking_field: Option<ThinkingField>,
-    /// 额外静态 HTTP headers
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub http_headers: HashMap<String, String>,
-    /// header 值来自环境变量（key = header 名，value = 环境变量名）—— 敏感 header 不进 config
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub env_http_headers: HashMap<String, String>,
-    /// 该端点可用模型（路由表依据；空 = 模型由用户配置/运行时指定）
-    #[serde(default)]
-    pub models: Vec<String>,
-}
-
-impl ProviderInfo {
-    /// 读 API key：优先明文 `api_key` 字段，其次 `env_key` 环境变量
-    pub fn api_key(&self) -> Option<String> {
-        if let Some(k) = &self.api_key {
-            if !k.is_empty() {
-                return Some(k.clone());
-            }
-        }
-        self.env_key
-            .as_ref()
-            .and_then(|k| std::env::var(k).ok())
-            .filter(|v| !v.trim().is_empty())
-    }
-
-    /// headers 合并为 HashMap（静态 http_headers + 解析 env_http_headers）。
-    /// 供 LlmClient::new 接收（它收 &HashMap）。
-    pub fn headers_hashmap(&self) -> HashMap<String, String> {
-        let mut m = self.http_headers.clone();
-        for (header, env_var) in &self.env_http_headers {
-            if let Ok(val) = std::env::var(env_var)
-                && !val.trim().is_empty()
-            {
-                m.insert(header.clone(), val);
-            }
-        }
-        m
-    }
-
-    /// 构建额外 HTTP headers（静态 http_headers + env_http_headers 解析环境变量）
-    pub fn build_extra_headers(&self) -> reqwest::header::HeaderMap {
-        use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-        let mut headers = HeaderMap::new();
-        for (k, v) in &self.http_headers {
-            if let (Ok(name), Ok(value)) =
-                (HeaderName::try_from(k.as_str()), HeaderValue::from_str(v))
-            {
-                headers.insert(name, value);
-            }
-        }
-        for (header, env_var) in &self.env_http_headers {
-            if let Ok(val) = std::env::var(env_var)
-                && !val.trim().is_empty()
-                && let (Ok(name), Ok(value)) =
-                    (HeaderName::try_from(header.as_str()), HeaderValue::from_str(&val))
-            {
-                headers.insert(name, value);
-            }
-        }
-        headers
-    }
-}
+pub use wem_protocol::provider::{ProviderInfo, ThinkingField, WireApi};
 
 // ─── 内置 provider 表（Wem 定位国内，主力内置）─────────────────
 
@@ -229,28 +118,6 @@ pub fn built_in_providers() -> HashMap<String, ProviderInfo> {
     .collect()
 }
 
-// ─── 配置合并 + 解析（对标 Codex merge_configured_model_providers）────────
-
-/// 合并用户配置的 provider 到内置表（同名覆盖，新名扩展）。
-pub fn merge_configured(
-    mut catalog: HashMap<String, ProviderInfo>,
-    configured: HashMap<String, ProviderInfo>,
-) -> HashMap<String, ProviderInfo> {
-    for (k, v) in configured {
-        catalog.insert(k, v);
-    }
-    catalog
-}
-
-/// 按 id 解析 provider：内置表 + 用户配置合并后查找。
-pub fn resolve(
-    id: &str,
-    configured: &HashMap<String, ProviderInfo>,
-) -> Option<ProviderInfo> {
-    let catalog = merge_configured(built_in_providers(), configured.clone());
-    catalog.get(id).cloned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,76 +158,6 @@ mod tests {
     fn ollama_has_no_env_key() {
         // 本地 provider 不需要 key
         assert!(p("ollama").env_key.is_none());
-    }
-
-    #[test]
-    fn merge_overrides_and_extends() {
-        let built_in = built_in_providers();
-        let orig_base = built_in["glm"].base_url.clone();
-        let mut user = HashMap::new();
-        // 覆盖 glm 的 base_url（走代理）
-        user.insert(
-            "glm".into(),
-            ProviderInfo {
-                id: "glm".into(),
-                name: "GLM 代理".into(),
-                base_url: "http://my-proxy/v1".into(),
-                wire: WireApi::Chat,
-                api_key: None,
-                env_key: Some("MY_GLM_KEY".into()),
-                thinking_field: Some(ThinkingField::ReasoningContent),
-                http_headers: HashMap::new(),
-                env_http_headers: HashMap::new(),
-                models: vec![],
-            },
-        );
-        // 新增自定义 provider
-        user.insert(
-            "custom".into(),
-            ProviderInfo {
-                id: "custom".into(),
-                name: "自建".into(),
-                base_url: "http://x/v1".into(),
-                wire: WireApi::Chat,
-                api_key: None,
-                env_key: None,
-                thinking_field: None,
-                http_headers: HashMap::new(),
-                env_http_headers: HashMap::new(),
-                models: vec![],
-            },
-        );
-        let merged = merge_configured(built_in, user);
-        assert_eq!(merged["glm"].base_url, "http://my-proxy/v1");
-        assert_ne!(merged["glm"].base_url, orig_base);
-        assert!(merged.contains_key("custom"));
-    }
-
-    #[test]
-    fn resolve_finds_built_in() {
-        let configured = HashMap::new();
-        let glm = resolve("glm", &configured).unwrap();
-        assert_eq!(glm.wire, WireApi::Chat);
-        // 不存在
-        assert!(resolve("nonexistent", &configured).is_none());
-    }
-
-    #[test]
-    fn build_extra_headers_static() {
-        let info = ProviderInfo {
-            id: "x".into(),
-            name: "x".into(),
-            base_url: "x".into(),
-            wire: WireApi::Chat,
-            api_key: None,
-            env_key: None,
-            thinking_field: None,
-            http_headers: [("X-Test", "val")].into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
-            env_http_headers: HashMap::new(),
-            models: vec![],
-        };
-        let h = info.build_extra_headers();
-        assert_eq!(h.get("x-test").unwrap(), "val");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! 独立模块便于维护与复用：所有文档树/块树的组织、按键分派、块编辑
 //! 都在这里，App 仅通过 `handle_key` 委托 + `DocsAction` 收动作。
 //!
-//! 数据直接调 SqliteStore（进程内），不走 HTTP。
+//! 数据通过 DaemonApi（WS 连 daemon）操作，不走本地 SQLite。
 
 use crossterm::event::{KeyCode, KeyEvent};
 

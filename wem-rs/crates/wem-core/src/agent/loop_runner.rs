@@ -53,7 +53,7 @@ use crate::agent::permission::PermissionEngine;
 use crate::agent::prompt;
 use crate::agent::provider::{ContentBlock, Message, Role, StreamEvent, TokenUsage, ToolDef};
 use crate::agent::retry::{self, RetryPolicy};
-use crate::agent::session::{AgentEvent, Session, SessionState};
+use crate::agent::session::{AgentEvent, Phase, Session, SessionState};
 use crate::agent::tools::{ToolRegistry, ToolResult};
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
@@ -94,59 +94,32 @@ pub(crate) struct PendingToolCall {
     pub(crate) args_json: String,    // 工具参数的 JSON 字符串（可能跨多个 delta 片段拼接）
 }
 
-/// 循环阶段枚举，用于状态机和事件广播。
-/// 阶段转换必须遵循 can_transition_to() 中定义的有向图，防止非法跳转。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoopPhase {
-    Initializing,       // 初始化，尚未进入循环
-    PreparingTurn,      // 准备当前轮次（构建 prompt、压缩上下文）
-    StreamingModel,     // 正在接收 LLM 流式响应
-    ExecutingTools,     // 正在执行工具调用
-    Completed,          // 正常完成（LLM 不再调用工具）
-    Cancelled,          // 用户取消
-    Failed,             // 出错
-}
+/// 内核阶段状态机：转换必须遵循有向图，防止非法跳转。
+/// 直接用协议层 [`Phase`]（不设独立内核枚举，避免重复类型 + 样板转换）。
+fn can_transition(from: Phase, to: Phase) -> bool {
+    use Phase::*;
 
-impl LoopPhase {
-    fn can_transition_to(self, next: LoopPhase) -> bool {
-        use LoopPhase::*;
-
-        if self == next {
-            return true;
-        }
-
-        matches!(
-            (self, next),
-            (Initializing, PreparingTurn)
-                | (Initializing, Cancelled)
-                | (Initializing, Failed)
-                | (PreparingTurn, StreamingModel)
-                | (PreparingTurn, Completed)
-                | (PreparingTurn, Cancelled)
-                | (PreparingTurn, Failed)
-                | (StreamingModel, ExecutingTools)
-                | (StreamingModel, Completed)
-                | (StreamingModel, Cancelled)
-                | (StreamingModel, Failed)
-                | (ExecutingTools, PreparingTurn)
-                | (ExecutingTools, Cancelled)
-                | (ExecutingTools, Failed)
-        )
+    if from == to {
+        return true;
     }
-}
 
-/// 内核 LoopPhase → 协议 Phase（原 `Phase::from_loop_phase`，因协议类型移到 wem-protocol 而移此）
-fn to_protocol_phase(lp: LoopPhase) -> crate::agent::session::Phase {
-    use crate::agent::session::Phase;
-    match lp {
-        LoopPhase::Initializing => Phase::Initializing,
-        LoopPhase::PreparingTurn => Phase::PreparingTurn,
-        LoopPhase::StreamingModel => Phase::StreamingModel,
-        LoopPhase::ExecutingTools => Phase::ExecutingTools,
-        LoopPhase::Completed => Phase::Completed,
-        LoopPhase::Cancelled => Phase::Cancelled,
-        LoopPhase::Failed => Phase::Failed,
-    }
+    matches!(
+        (from, to),
+        (Initializing, PreparingTurn)
+            | (Initializing, Cancelled)
+            | (Initializing, Failed)
+            | (PreparingTurn, StreamingModel)
+            | (PreparingTurn, Completed)
+            | (PreparingTurn, Cancelled)
+            | (PreparingTurn, Failed)
+            | (StreamingModel, ExecutingTools)
+            | (StreamingModel, Completed)
+            | (StreamingModel, Cancelled)
+            | (StreamingModel, Failed)
+            | (ExecutingTools, PreparingTurn)
+            | (ExecutingTools, Cancelled)
+            | (ExecutingTools, Failed)
+    )
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -209,15 +182,9 @@ impl AgentLoop {
         }
     }
 
-    fn advance_phase(
-        &self,
-        current: &mut LoopPhase,
-        next: LoopPhase,
-    ) -> Result<(), AgentError> {
-        if current.can_transition_to(next) {
-            let _ = self.event_tx.send(AgentEvent::PhaseChanged {
-                phase: to_protocol_phase(next),
-            });
+    fn advance_phase(&self, current: &mut Phase, next: Phase) -> Result<(), AgentError> {
+        if can_transition(*current, next) {
+            let _ = self.event_tx.send(AgentEvent::PhaseChanged { phase: next });
             *current = next;
             Ok(())
         } else {
@@ -233,7 +200,7 @@ impl AgentLoop {
     /// 将用户消息加入会话历史，然后进入不限步数的循环（靠模型不再调用工具结束）：
     /// 准备轮次 → 调用 LLM → 执行工具 → 如果有工具调用则继续循环，否则完成。
     pub async fn run(&self, session: &Arc<Mutex<Session>>, user_msg: String) -> Result<(), AgentError> {
-        let mut phase = LoopPhase::Initializing;
+        let mut phase = Phase::Initializing;
 
         let session_id = {
             let mut s = session.lock().await;
@@ -243,7 +210,7 @@ impl AgentLoop {
         };
         self.persist(&session_id, session).await;
 
-        self.advance_phase(&mut phase, LoopPhase::PreparingTurn)?;
+        self.advance_phase(&mut phase, Phase::PreparingTurn)?;
 
         // 不限执行步数：靠"模型不再调用工具"结束（编码 agent 不设硬上限）。
         // 但加**连续失败保护**：模型持续产生失败工具调用（调错工具/坏参数/路径不存在）
@@ -252,7 +219,7 @@ impl AgentLoop {
         let mut consecutive_failures = 0u32;
         loop {
             if self.cancel.is_cancelled() {
-                self.advance_phase(&mut phase, LoopPhase::Cancelled)?;
+                self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
                 self.stats.record_cancelled();
                 return Ok(());
@@ -268,11 +235,11 @@ impl AgentLoop {
             step += 1;
             self.stats.record_turn();
 
-            self.advance_phase(&mut phase, LoopPhase::StreamingModel)?;
+            self.advance_phase(&mut phase, Phase::StreamingModel)?;
             let output = match self.stream_model_response(&turn).await {
                 Ok(output) => output,
                 Err(e) => {
-                    self.advance_phase(&mut phase, LoopPhase::Failed)?;
+                    self.advance_phase(&mut phase, Phase::Failed)?;
                     return Err(self.fail_session(session, e).await);
                 }
             };
@@ -281,7 +248,7 @@ impl AgentLoop {
 
             // 流式被 Ctrl+C 中断（select 分支提前 break）：不再执行工具，直接收尾
             if self.cancel.is_cancelled() {
-                self.advance_phase(&mut phase, LoopPhase::Cancelled)?;
+                self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
                 self.stats.record_cancelled();
                 return Ok(());
@@ -300,13 +267,13 @@ impl AgentLoop {
 
             if output.tool_calls.is_empty() {
                 self.persist(&session_id, session).await;
-                self.advance_phase(&mut phase, LoopPhase::Completed)?;
+                self.advance_phase(&mut phase, Phase::Completed)?;
                 self.finish_completed().await;
                 self.stats.record_completed();
                 return Ok(());
             }
 
-            self.advance_phase(&mut phase, LoopPhase::ExecutingTools)?;
+            self.advance_phase(&mut phase, Phase::ExecutingTools)?;
             let results = self
                 .execute_tools(
                     session,
@@ -350,7 +317,7 @@ impl AgentLoop {
                 // 先把失败结果落库（模型能"看到"为什么失败），再终止
                 self.persist_tool_results(session, results).await;
                 self.persist(&session_id, session).await;
-                self.advance_phase(&mut phase, LoopPhase::Failed)?;
+                self.advance_phase(&mut phase, Phase::Failed)?;
                 return Err(self.fail_session(
                     session,
                     AgentError::ProviderError(format!(
@@ -363,7 +330,7 @@ impl AgentLoop {
 
             self.persist_tool_results(session, results).await;
             self.persist(&session_id, session).await;
-            self.advance_phase(&mut phase, LoopPhase::PreparingTurn)?;
+            self.advance_phase(&mut phase, Phase::PreparingTurn)?;
         }
     }
 
@@ -596,30 +563,30 @@ impl AgentLoop {
         let _ = self.event_tx.send(AgentEvent::Done);
     }
 
-/// 按 tool_use 顺序重排工具执行结果（Anthropic 协议：tool_result 必须与 tool_use 同序）。
-/// `execute_tools` 并发执行（buffer_unordered）返回完成序，此处按调用序（tool_calls）回正。
-/// 个别缺失的结果（异常路径）追加在尾部，不丢弃。
-fn reorder_tool_results(
-    mut results: Vec<(String, ToolResult)>,
-    tool_calls: &[PendingToolCall],
-) -> Vec<(String, ToolResult)> {
-    let mut by_id: HashMap<String, (String, ToolResult)> = results
-        .drain(..)
-        .map(|r| (r.0.clone(), r))
-        .collect();
-    let mut ordered: Vec<(String, ToolResult)> = tool_calls
-        .iter()
-        .filter_map(|tc| by_id.remove(&tc.id))
-        .collect();
-    ordered.extend(by_id.into_values());
-    ordered
-}
+    /// 按 tool_use 顺序重排工具执行结果（Anthropic 协议：tool_result 必须与 tool_use 同序）。
+    /// `execute_tools` 并发执行（buffer_unordered）返回完成序，此处按调用序（tool_calls）回正。
+    /// 个别缺失的结果（异常路径）追加在尾部，不丢弃。
+    fn reorder_tool_results(
+        mut results: Vec<(String, ToolResult)>,
+        tool_calls: &[PendingToolCall],
+    ) -> Vec<(String, ToolResult)> {
+        let mut by_id: HashMap<String, (String, ToolResult)> = results
+            .drain(..)
+            .map(|r| (r.0.clone(), r))
+            .collect();
+        let mut ordered: Vec<(String, ToolResult)> = tool_calls
+            .iter()
+            .filter_map(|tc| by_id.remove(&tc.id))
+            .collect();
+        ordered.extend(by_id.into_values());
+        ordered
+    }
 
-/// 判断工具结果是否为"权限拒绝"（工具被 Deny / 审批被拒 / 审批超时）——
-/// 这类是用户把关或环境限制，不是模型出错，不应计入连续失败保护。
-fn is_permission_denied(r: &ToolResult) -> bool {
-    r.content.starts_with("Permission denied")
-}
+    /// 判断工具结果是否为"权限拒绝"（工具被 Deny / 审批被拒 / 审批超时）——
+    /// 这类是用户把关或环境限制，不是模型出错，不应计入连续失败保护。
+    fn is_permission_denied(r: &ToolResult) -> bool {
+        r.content.starts_with("Permission denied")
+    }
 
     /// 通过回调函数持久化当前会话的所有消息。
     async fn persist(&self, session_id: &str, session: &Arc<Mutex<Session>>) {
