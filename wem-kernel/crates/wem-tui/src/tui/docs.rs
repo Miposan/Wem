@@ -567,9 +567,7 @@ impl DocsState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::KeyModifiers;
     use wem_core::knowledge::model::BlockType;
-    use wem_core::repo::init_memory_db;
 
     fn doc(id: &str) -> Document {
         Document {

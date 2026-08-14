@@ -1,0 +1,250 @@
+//! ExecProcess — 跨工具调用存活的进程（Unix PTY / Windows 管道）
+//!
+//! 内部：后台读线程持续读 stdout → OutputLog + Notify；
+//! writer 用于 write_stdin；closed 标记进程结束。
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::Notify;
+
+use super::child::{ProcChild, collect_exit_code};
+use super::output_log::OutputLog;
+
+/// 输出缓冲上限（字节）
+const OUTPUT_CAP_BYTES: usize = 512 * 1024;
+
+/// yield_output 的结果
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProcessOutput {
+    pub process_id: u64,
+    pub output: String,
+    pub running: bool,
+    pub exit_code: Option<i32>,
+}
+
+/// 一个跨工具调用存活的进程
+pub struct ExecProcess {
+    id: u64,
+    child: Arc<Mutex<Option<ProcChild>>>,
+    log: Arc<Mutex<OutputLog>>,
+    notify: Arc<Notify>,
+    closed: Arc<AtomicBool>,
+    exit_code: Arc<Mutex<Option<i32>>>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+}
+
+impl ExecProcess {
+    #[cfg(target_os = "windows")]
+    pub async fn spawn(id: u64, command: &str, workdir: Option<&Path>) -> Result<Arc<Self>, String> {
+        Self::spawn_pipe(id, command, workdir).await
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub async fn spawn(id: u64, command: &str, workdir: Option<&Path>) -> Result<Arc<Self>, String> {
+        Self::spawn_pty(id, command, workdir).await
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn has_exited(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// 收集输出直到超时或进程结束
+    pub async fn yield_output(&self, yield_time: Duration) -> ProcessOutput {
+        let deadline = tokio::time::Instant::now() + yield_time;
+        loop {
+            if self.has_exited() { break; }
+            let notified = tokio::time::timeout_at(deadline, self.notify.notified()).await;
+            if notified.is_err() { break; }
+        }
+        let output = self.log.lock().unwrap().drain_increment();
+        ProcessOutput {
+            process_id: self.id,
+            output,
+            running: !self.has_exited(),
+            exit_code: *self.exit_code.lock().unwrap(),
+        }
+    }
+
+    /// 向进程写 stdin
+    pub async fn write_stdin(&self, chars: &str) -> Result<ProcessOutput, String> {
+        if !chars.is_empty() {
+            let bytes: Vec<u8> = chars.as_bytes().to_vec();
+            let writer = Arc::clone(&self.writer);
+            if !writer.try_lock().is_ok() {
+                return Err("write_stdin 被占用（上次写入超时未完成），稍后再试".to_string());
+            }
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::task::spawn_blocking(move || -> Result<(), String> {
+                    let mut w = writer.lock().unwrap();
+                    w.write_all(&bytes).map_err(|e| format!("write_stdin 失败: {e}"))?;
+                    w.flush().map_err(|e| format!("flush 失败: {e}"))
+                }),
+            )
+            .await
+            .map_err(|_| "write_stdin 超时（子进程未读取 stdin）".to_string())?
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(self.yield_output(Duration::from_millis(200)).await)
+    }
+
+    /// 终止进程
+    pub fn terminate(&self) {
+        if let Some(child) = self.child.lock().unwrap().as_mut() {
+            let _ = child.kill_tree();
+        }
+        self.closed.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    // ─── Windows 管道实现 ──────────────────────────────────────
+
+    #[cfg(target_os = "windows")]
+    async fn spawn_pipe(id: u64, command: &str, workdir: Option<&Path>) -> Result<Arc<Self>, String> {
+        use std::process::{Command as StdCommand, Stdio};
+
+        let effective = format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {}", command);
+        let mut cmd = StdCommand::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &effective])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = workdir { cmd.current_dir(dir); }
+
+        let mut child = cmd.spawn().map_err(|e| format!("spawn 失败: {e}"))?;
+        let stdout = child.stdout.take().ok_or("stdout 管道不可用")?;
+        let stderr = child.stderr.take().ok_or("stderr 管道不可用")?;
+        let stdin = child.stdin.take().ok_or("stdin 管道不可用")?;
+
+        let (log, notify, closed, exit_code) = shared_state();
+        let child = Arc::new(Mutex::new(Some(ProcChild::Std(child))));
+
+        // stdout 读线程
+        spawn_reader(stdout, Arc::clone(&log), Arc::clone(&notify),
+            Arc::clone(&closed), Arc::clone(&exit_code), Arc::clone(&child));
+        // stderr 读线程
+        spawn_reader(stderr, log.clone(), notify.clone(), closed.clone(),
+            exit_code.clone(), child.clone());
+
+        Ok(Arc::new(Self { id, child, log, notify, closed, exit_code,
+            writer: Arc::new(Mutex::new(Box::new(stdin))) }))
+    }
+
+    // ─── Unix PTY 实现 ────────────────────────────────────────
+
+    #[cfg(not(target_os = "windows"))]
+    async fn spawn_pty(id: u64, command: &str, workdir: Option<&Path>) -> Result<Arc<Self>, String> {
+        use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize { rows: 40, cols: 160, pixel_width: 0, pixel_height: 0 })
+            .map_err(|e| format!("openpty 失败: {e}"))?;
+
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.arg("-c");
+        cmd.arg(command);
+        if let Some(dir) = workdir { cmd.cwd(dir); }
+
+        let child = pair.slave.spawn_command(cmd).map_err(|e| format!("spawn 失败: {e}"))?;
+        drop(pair.slave);
+
+        let mut reader = pair.master.try_clone_reader().map_err(|e| format!("reader: {e}"))?;
+        let writer = pair.master.take_writer().map_err(|e| format!("writer: {e}"))?;
+
+        let (log, notify, closed, exit_code) = shared_state();
+        let child = Arc::new(Mutex::new(Some(ProcChild::Pty(child))));
+
+        // master 必须随读线程存活（否则 drop 关闭 PTY，输出全丢）
+        let master = pair.master;
+        let (log_t, notify_t, closed_t, exit_code_t, child_t) = (
+            Arc::clone(&log), Arc::clone(&notify), Arc::clone(&closed),
+            Arc::clone(&exit_code), Arc::clone(&child),
+        );
+        tokio::task::spawn_blocking(move || {
+            let _pty_guard = master;
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => {
+                        if let Some(code) = collect_exit_code(&child_t) {
+                            *exit_code_t.lock().unwrap() = Some(code);
+                        }
+                        closed_t.store(true, Ordering::Release);
+                        notify_t.notify_waiters();
+                        break;
+                    }
+                    Ok(n) => {
+                        log_t.lock().unwrap().push(&buf[..n]);
+                        notify_t.notify_waiters();
+                    }
+                }
+            }
+        });
+
+        Ok(Arc::new(Self { id, child, log, notify, closed, exit_code,
+            writer: Arc::new(Mutex::new(writer)) }))
+    }
+}
+
+impl Drop for ExecProcess {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+// ─── 辅助 ──────────────────────────────────────────────────
+
+fn shared_state() -> (
+    Arc<Mutex<OutputLog>>,
+    Arc<Notify>,
+    Arc<AtomicBool>,
+    Arc<Mutex<Option<i32>>>,
+) {
+    (
+        Arc::new(Mutex::new(OutputLog::new(OUTPUT_CAP_BYTES))),
+        Arc::new(Notify::new()),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(Mutex::new(None)),
+    )
+}
+
+/// 起 stdout/stderr 读线程（Windows 管道版）
+#[cfg(target_os = "windows")]
+fn spawn_reader(
+    stream: impl Read + Send + 'static,
+    log: Arc<Mutex<OutputLog>>,
+    notify: Arc<Notify>,
+    closed: Arc<AtomicBool>,
+    exit_code: Arc<Mutex<Option<i32>>>,
+    child: Arc<Mutex<Option<ProcChild>>>,
+) {
+    tokio::task::spawn_blocking(move || {
+        let mut reader = Box::new(stream) as Box<dyn Read + Send>;
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => {
+                    if let Some(code) = collect_exit_code(&child) {
+                        *exit_code.lock().unwrap() = Some(code);
+                    }
+                    closed.store(true, Ordering::Release);
+                    notify.notify_waiters();
+                    break;
+                }
+                Ok(n) => {
+                    log.lock().unwrap().push(&buf[..n]);
+                    notify.notify_waiters();
+                }
+            }
+        }
+    });
+}

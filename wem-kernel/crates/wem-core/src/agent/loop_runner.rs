@@ -47,7 +47,7 @@ use std::sync::Arc;
 use futures::StreamExt;
 use tokio::sync::Mutex;
 
-use crate::agent::context::ContextManager;
+use crate::agent::compressor::ContextManager;
 use crate::agent::model_registry::ModelRegistry;
 use crate::agent::permission::PermissionEngine;
 use crate::agent::prompt;

@@ -56,7 +56,7 @@ export async function listModels(): Promise<string[]> {
 }
 
 export async function setSessionModel(sessionId: string, model: string): Promise<void> {
-  await wsClient.rpc('agent.sessions.setModel', { session_id: sessionId, model })
+  await wsClient.rpc('agent.sessions.set_model', { session_id: sessionId, model })
 }
 
 // ─── Session API ───
@@ -156,7 +156,7 @@ export async function resolvePermission(
   sessionId: string,
   decision: ApprovalDecision,
 ): Promise<void> {
-  await wsClient.rpc('agent.resolvePermission', { session_id: sessionId, decision })
+  await wsClient.rpc('agent.resolve_permission', { session_id: sessionId, decision })
 }
 
 // ─── 用户上下文 ───
@@ -165,5 +165,5 @@ export async function updateUserContext(
   sessionId: string,
   context: UserContextPayload,
 ): Promise<void> {
-  await wsClient.rpc('agent.updateContext', { session_id: sessionId, context })
+  await wsClient.rpc('agent.update_context', { session_id: sessionId, context })
 }

@@ -175,7 +175,7 @@ impl DaemonApi for AgentClient {
         decision: &ApprovalDecision,
     ) -> Result<(), String> {
         self.rpc::<Value>(
-            "agent.resolvePermission",
+            "agent.resolve_permission",
             json!({ "session_id": session_id, "decision": decision }),
         )
         .await
@@ -213,7 +213,7 @@ impl DaemonApi for AgentClient {
 
     async fn set_session_model(&self, session_id: &str, model: &str) -> Result<(), String> {
         self.rpc::<Value>(
-            "agent.sessions.setModel",
+            "agent.sessions.set_model",
             json!({ "session_id": session_id, "model": model }),
         )
         .await
@@ -252,7 +252,7 @@ impl DaemonApi for AgentClient {
 
     async fn replace_doc_blocks(&self, doc_id: &str, blocks: &[Block]) -> Result<(), String> {
         self.rpc::<Value>(
-            "blocks.replaceAll",
+            "blocks.replace_all",
             json!({ "doc_id": doc_id, "blocks": blocks }),
         )
         .await

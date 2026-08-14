@@ -6,17 +6,17 @@
 //!
 //! ## 工具集
 //!
-//! - `doc_list`        — 列出所有文档（id + 标题），只读
-//! - `doc_read`        — 读一篇文档的块（按线性序），只读
-//! - `doc_append_block`— 在文档末尾追加一个块（默认段落）
-//! - `doc_update_block`— 更新块内容
-//! - `doc_delete_block`— 删除块
+//! - `document_list`        — 列出所有文档（id + 标题），只读
+//! - `document_read`        — 读一篇文档的块（按线性序），只读
+//! - `document_append_block`— 在文档末尾追加一个块（默认段落）
+//! - `document_update_block`— 更新块内容
+//! - `document_delete_block`— 删除块
 //!
 //! 块级（而非 markdown 级）操作：markdown 序列化层尚未实现（knowledge/mod.rs
 //! 注释预留了 `markdown` 模块），当前 agent 直接读写结构化块，前端编辑器通过
 //! `block.*` 广播实时反映改动（见 task #10）。
 //!
-//! 只读/写判定：`doc_list`/`doc_read` 只读（可并发批）；其余写操作默认串行。
+//! 只读/写判定：`document_list`/`document_read` 只读（可并发批）；其余写操作默认串行。
 
 use std::sync::Arc;
 
@@ -36,7 +36,7 @@ pub struct DocListArgs {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DocReadArgs {
-    /// 文档 ID（`doc_list` 返回）
+    /// 文档 ID（`document_list` 返回）
     pub doc_id: String,
 }
 
@@ -104,13 +104,13 @@ fn parse_opt_block_type(s: Option<&str>) -> Result<BlockType, String> {
 
 // ─── 工具实现 ──────────────────────────────────────────────────
 
-/// `doc_list` — 列出知识库所有文档（只读）
-pub struct DocList;
+/// `document_list` — 列出知识库所有文档（只读）
+pub struct DocumentList;
 
 #[async_trait]
-impl Tool for DocList {
+impl Tool for DocumentList {
     fn name(&self) -> &str {
-        "doc_list"
+        "document_list"
     }
     fn description(&self) -> &str {
         "列出知识库所有文档（id + 标题），用于定位要读/写的文档"
@@ -119,7 +119,7 @@ impl Tool for DocList {
         schema_for::<DocListArgs>()
     }
     fn prompt(&self) -> &str {
-        "编辑知识库前先用 doc_list 找到目标文档的 id。"
+        "编辑知识库前先用 document_list 找到目标文档的 id。"
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Knowledge
@@ -150,18 +150,18 @@ impl Tool for DocList {
                 }
                 ToolResult::ok(out)
             }
-            Err(e) => ToolResult::error(format!("doc_list 失败: {e}")),
+            Err(e) => ToolResult::error(format!("document_list 失败: {e}")),
         }
     }
 }
 
-/// `doc_read` — 读一篇文档的所有块（只读，按线性序）
-pub struct DocRead;
+/// `document_read` — 读一篇文档的所有块（只读，按线性序）
+pub struct DocumentRead;
 
 #[async_trait]
-impl Tool for DocRead {
+impl Tool for DocumentRead {
     fn name(&self) -> &str {
-        "doc_read"
+        "document_read"
     }
     fn description(&self) -> &str {
         "读取一篇知识库文档的全部块（含 block_id 和块类型），编辑前先读"
@@ -170,7 +170,7 @@ impl Tool for DocRead {
         schema_for::<DocReadArgs>()
     }
     fn prompt(&self) -> &str {
-        "编辑文档前先用 doc_read 读现状，拿到 block_id 再 doc_update_block / doc_delete_block。"
+        "编辑文档前先用 document_read 读现状，拿到 block_id 再 document_update_block / document_delete_block。"
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Knowledge
@@ -202,18 +202,18 @@ impl Tool for DocRead {
                 }
                 ToolResult::ok(out)
             }
-            Err(e) => ToolResult::error(format!("doc_read 失败: {e}")),
+            Err(e) => ToolResult::error(format!("document_read 失败: {e}")),
         }
     }
 }
 
-/// `doc_append_block` — 在文档末尾追加块
-pub struct DocAppendBlock;
+/// `document_append_block` — 在文档末尾追加块
+pub struct DocumentAppendBlock;
 
 #[async_trait]
-impl Tool for DocAppendBlock {
+impl Tool for DocumentAppendBlock {
     fn name(&self) -> &str {
-        "doc_append_block"
+        "document_append_block"
     }
     fn description(&self) -> &str {
         "在知识库文档末尾追加一个块（段落/标题/列表/代码块等），返回新块 id"
@@ -222,7 +222,7 @@ impl Tool for DocAppendBlock {
         schema_for::<DocAppendBlockArgs>()
     }
     fn prompt(&self) -> &str {
-        "往文档追加内容用 doc_append_block（默认段落；标题/列表等用 block_type 指定）。"
+        "往文档追加内容用 document_append_block（默认段落；标题/列表等用 block_type 指定）。"
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Knowledge
@@ -241,7 +241,7 @@ impl Tool for DocAppendBlock {
         match store.get_document(&a.doc_id) {
             Ok(None) => return ToolResult::error(format!("文档不存在: {}", a.doc_id)),
             Ok(Some(_)) => {}
-            Err(e) => return ToolResult::error(format!("doc_append_block 失败: {e}")),
+            Err(e) => return ToolResult::error(format!("document_append_block 失败: {e}")),
         }
         let block_type = match parse_opt_block_type(a.block_type.as_deref()) {
             Ok(t) => t,
@@ -262,27 +262,27 @@ impl Tool for DocAppendBlock {
         };
         match store.create_block(&block) {
             Ok(()) => ToolResult::ok(format!("已追加块 [{}]", block.block_id)),
-            Err(e) => ToolResult::error(format!("doc_append_block 失败: {e}")),
+            Err(e) => ToolResult::error(format!("document_append_block 失败: {e}")),
         }
     }
 }
 
-/// `doc_update_block` — 更新块内容
-pub struct DocUpdateBlock;
+/// `document_update_block` — 更新块内容
+pub struct DocumentUpdateBlock;
 
 #[async_trait]
-impl Tool for DocUpdateBlock {
+impl Tool for DocumentUpdateBlock {
     fn name(&self) -> &str {
-        "doc_update_block"
+        "document_update_block"
     }
     fn description(&self) -> &str {
-        "更新知识库文档中某个块的内容（block_id 来自 doc_read）"
+        "更新知识库文档中某个块的内容（block_id 来自 document_read）"
     }
     fn input_schema(&self) -> Value {
         schema_for::<DocUpdateBlockArgs>()
     }
     fn prompt(&self) -> &str {
-        "改已有块的内容用 doc_update_block；block_id 从 doc_read 的 `[id]` 前缀取。"
+        "改已有块的内容用 document_update_block；block_id 从 document_read 的 `[id]` 前缀取。"
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Knowledge
@@ -299,27 +299,27 @@ impl Tool for DocUpdateBlock {
         };
         match store.update_block_content(&a.doc_id, &a.block_id, &a.content) {
             Ok(()) => ToolResult::ok(format!("已更新块 [{}]", a.block_id)),
-            Err(e) => ToolResult::error(format!("doc_update_block 失败: {e}")),
+            Err(e) => ToolResult::error(format!("document_update_block 失败: {e}")),
         }
     }
 }
 
-/// `doc_delete_block` — 删除块
-pub struct DocDeleteBlock;
+/// `document_delete_block` — 删除块
+pub struct DocumentDeleteBlock;
 
 #[async_trait]
-impl Tool for DocDeleteBlock {
+impl Tool for DocumentDeleteBlock {
     fn name(&self) -> &str {
-        "doc_delete_block"
+        "document_delete_block"
     }
     fn description(&self) -> &str {
-        "删除知识库文档中的某个块（block_id 来自 doc_read）"
+        "删除知识库文档中的某个块（block_id 来自 document_read）"
     }
     fn input_schema(&self) -> Value {
         schema_for::<DocDeleteBlockArgs>()
     }
     fn prompt(&self) -> &str {
-        "删除块用 doc_delete_block；block_id 从 doc_read 的 `[id]` 前缀取。"
+        "删除块用 document_delete_block；block_id 从 document_read 的 `[id]` 前缀取。"
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Knowledge
@@ -339,7 +339,7 @@ impl Tool for DocDeleteBlock {
         };
         match store.delete_block(&a.doc_id, &a.block_id) {
             Ok(()) => ToolResult::ok(format!("已删除块 [{}]", a.block_id)),
-            Err(e) => ToolResult::error(format!("doc_delete_block 失败: {e}")),
+            Err(e) => ToolResult::error(format!("document_delete_block 失败: {e}")),
         }
     }
 }
@@ -389,18 +389,18 @@ mod tests {
         (store, "d1".to_string())
     }
 
-    /// append → read 往返：追加的块能在 doc_read 里读回
+    /// append → read 往返：追加的块能在 document_read 里读回
     #[tokio::test]
     async fn append_then_read_roundtrip() {
         let (store, doc_id) = test_store_with_doc();
         let ctx = test_ctx(Some(store.clone()));
 
-        let r = DocAppendBlock
+        let r = DocumentAppendBlock
             .execute(serde_json::json!({ "doc_id": doc_id, "content": "第一段" }), &ctx)
             .await;
         assert!(!r.is_error, "append 应成功: {}", r.content);
 
-        let r = DocRead.execute(serde_json::json!({ "doc_id": doc_id }), &ctx).await;
+        let r = DocumentRead.execute(serde_json::json!({ "doc_id": doc_id }), &ctx).await;
         assert!(!r.is_error, "read 应成功: {}", r.content);
         assert!(r.content.contains("第一段"), "read 应包含追加内容: {}", r.content);
         assert!(r.content.contains("paragraph"), "默认块类型应为 paragraph: {}", r.content);
@@ -413,7 +413,7 @@ mod tests {
         let ctx = test_ctx(Some(store.clone()));
 
         // 追加拿到 block_id
-        let r = DocAppendBlock
+        let r = DocumentAppendBlock
             .execute(serde_json::json!({ "doc_id": doc_id, "content": "旧内容" }), &ctx)
             .await;
         assert!(!r.is_error);
@@ -426,7 +426,7 @@ mod tests {
         assert!(!block_id.is_empty());
 
         // 更新
-        let r = DocUpdateBlock
+        let r = DocumentUpdateBlock
             .execute(
                 serde_json::json!({ "doc_id": doc_id, "block_id": block_id, "content": "新内容" }),
                 &ctx,
@@ -435,7 +435,7 @@ mod tests {
         assert!(!r.is_error, "update 应成功: {}", r.content);
 
         // 读回验证
-        let r = DocRead.execute(serde_json::json!({ "doc_id": doc_id }), &ctx).await;
+        let r = DocumentRead.execute(serde_json::json!({ "doc_id": doc_id }), &ctx).await;
         assert!(r.content.contains("新内容"), "read 应包含新内容: {}", r.content);
         assert!(!r.content.contains("旧内容"), "旧内容应被覆盖: {}", r.content);
     }
@@ -446,7 +446,7 @@ mod tests {
         let (store, doc_id) = test_store_with_doc();
         let ctx = test_ctx(Some(store.clone()));
 
-        let r = DocAppendBlock
+        let r = DocumentAppendBlock
             .execute(serde_json::json!({ "doc_id": doc_id, "content": "待删除" }), &ctx)
             .await;
         let block_id = r
@@ -455,12 +455,12 @@ mod tests {
             .trim_end_matches(']')
             .to_string();
 
-        let r = DocDeleteBlock
+        let r = DocumentDeleteBlock
             .execute(serde_json::json!({ "doc_id": doc_id, "block_id": block_id }), &ctx)
             .await;
         assert!(!r.is_error, "delete 应成功: {}", r.content);
 
-        let r = DocRead.execute(serde_json::json!({ "doc_id": doc_id }), &ctx).await;
+        let r = DocumentRead.execute(serde_json::json!({ "doc_id": doc_id }), &ctx).await;
         assert!(!r.content.contains("待删除"), "删除后不应再读到: {}", r.content);
     }
 
@@ -468,19 +468,19 @@ mod tests {
     #[tokio::test]
     async fn missing_store_returns_error() {
         let ctx = test_ctx(None);
-        let r = DocRead.execute(serde_json::json!({ "doc_id": "d1" }), &ctx).await;
+        let r = DocumentRead.execute(serde_json::json!({ "doc_id": "d1" }), &ctx).await;
         assert!(r.is_error, "store 未注入应返回错误");
         assert!(r.content.contains("未注入"), "错误信息应提示未注入: {}", r.content);
     }
 
-    /// doc_list 只读：列出刚建的文档
+    /// document_list 只读：列出刚建的文档
     #[tokio::test]
-    async fn doc_list_lists_documents() {
+    async fn document_list_lists_documents() {
         let (store, _doc_id) = test_store_with_doc();
         let ctx = test_ctx(Some(store.clone()));
 
-        let r = DocList.execute(serde_json::json!({}), &ctx).await;
-        assert!(!r.is_error, "doc_list 应成功: {}", r.content);
+        let r = DocumentList.execute(serde_json::json!({}), &ctx).await;
+        assert!(!r.is_error, "document_list 应成功: {}", r.content);
         assert!(r.content.contains("测试文档"), "应列出文档标题: {}", r.content);
     }
 }

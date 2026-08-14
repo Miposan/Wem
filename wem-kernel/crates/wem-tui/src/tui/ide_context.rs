@@ -11,7 +11,7 @@
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
 
-use wem_core::agent::context_fragment::ContextFragment;
+use wem_core::agent::injection::ContextFragment;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncReadExt, AsyncWriteExt, ReadBuf};
@@ -81,7 +81,7 @@ pub fn render_prompt_context(ctx: &IdeContext, user_request: &str) -> String {
 
 /// IdeContext 实现 ContextFragment：来源 "ide"，正文 = 当前文件/选区/打开的标签。
 /// 对标 Codex ContextualUserFragment——XML 标签自描述，消息流可区分、可裁剪。
-impl wem_core::agent::context_fragment::ContextFragment for IdeContext {
+impl wem_core::agent::injection::ContextFragment for IdeContext {
     fn source(&self) -> &'static str {
         "ide"
     }

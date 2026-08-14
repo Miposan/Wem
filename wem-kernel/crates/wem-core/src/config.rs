@@ -124,7 +124,7 @@ pub fn load() -> &'static Config {
                     c
                 }
                 Err(e) => {
-                    eprintln!("⚠️  配置文件解析失败 ({}): {}，使用默认配置", config_path, e);
+                    tracing::warn!("  配置文件解析失败 ({}): {}，使用默认配置", config_path, e);
                     Config::default()
                 }
             },

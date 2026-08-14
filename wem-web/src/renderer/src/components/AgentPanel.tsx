@@ -244,7 +244,7 @@ export function AgentPanel() {
     if (!sessionId) return
     setPendingApproval(null)
     try {
-      await wsClient.rpc('agent.resolvePermission', { session_id: sessionId, decision })
+      await wsClient.rpc('agent.resolve_permission', { session_id: sessionId, decision })
     } catch (e) {
       console.error('[agent] resolvePermission', e)
     }

@@ -112,7 +112,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                 });
                 to_value(json!({ "ok": true }))
             }
-            "agent.resolvePermission" => {
+            "agent.resolve_permission" => {
                 let p: ResolvePermissionParams = decode(&req.params)?;
                 runtime
                     .resolve_permission(&p.session_id, p.decision)
@@ -133,7 +133,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                 let ok = runtime.destroy_session(&p.session_id);
                 to_value(json!({ "ok": ok }))
             }
-            "agent.updateContext" => {
+            "agent.update_context" => {
                 let p: UpdateContextParams = decode(&req.params)?;
                 runtime
                     .update_user_context(&p.session_id, p.context)
@@ -157,7 +157,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                 let mode = s.permission.lock().await.mode();
                 to_value(json!({ "messages": messages, "mode": mode }))
             }
-            "agent.sessions.setModel" => {
+            "agent.sessions.set_model" => {
                 let p: SetModelParams = decode(&req.params)?;
                 runtime
                     .set_session_model(&p.session_id, p.model)
@@ -291,7 +291,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                 state.store.delete_block(&p.doc_id, &p.block_id)?;
                 to_value(json!({ "ok": true }))
             }
-            "blocks.replaceAll" => {
+            "blocks.replace_all" => {
                 let p: ReplaceBlocksParams = decode(&req.params)?;
                 state.store.replace_doc_blocks(&p.doc_id, &p.blocks)?;
                 to_value(json!({ "ok": true }))

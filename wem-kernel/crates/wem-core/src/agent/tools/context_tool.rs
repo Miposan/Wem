@@ -45,8 +45,8 @@ impl Tool for GetContextRemaining {
         let pct = used * 100 / max;
         // 渲染成 token_budget 来源的上下文片段（与其它 ContextFragment 一致）
         let body = format!("tokens used: {used}, max: {max}, remaining: {remaining} ({pct}% used)");
-        let fragment = crate::agent::context_fragment::ContextFragment::render(
-            &crate::agent::context_fragment::SimpleFragment::new("token_budget", body),
+        let fragment = crate::agent::injection::ContextFragment::render(
+            &crate::agent::injection::SimpleFragment::new("token_budget", body),
         );
         ToolResult::ok(fragment)
     }
@@ -64,8 +64,8 @@ mod tests {
         let remaining = max.saturating_sub(used);
         let pct = used * 100 / max;
         let body = format!("tokens used: {used}, max: {max}, remaining: {remaining} ({pct}% used)");
-        let fragment = crate::agent::context_fragment::ContextFragment::render(
-            &crate::agent::context_fragment::SimpleFragment::new("token_budget", body),
+        let fragment = crate::agent::injection::ContextFragment::render(
+            &crate::agent::injection::SimpleFragment::new("token_budget", body),
         );
         assert!(fragment.contains("<wem_context source=\"token_budget\">"));
         assert!(fragment.contains("remaining: 150000"));
