@@ -11,6 +11,8 @@ http = ["dep:axum"]
 loro = ["dep:loro"]
 
 [dependencies]
+wem-protocol = { path = "../wem-protocol" }
+
 # axum（optional：仅 `http` feature 启用。用于 error::AppError 的 IntoResponse）
 axum = { version = "0.8", optional = true }
 

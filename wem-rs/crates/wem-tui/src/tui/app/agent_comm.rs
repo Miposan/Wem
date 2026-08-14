@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use tokio::sync::broadcast;
 
-use wem_core::agent::permission::{ApprovalDecision, PermissionMode};
-use wem_core::agent::session::AgentEvent;
+use wem_protocol::permission::{ApprovalDecision, PermissionMode};
+use wem_protocol::event::AgentEvent;
 
 use crate::tui::daemon_api::DaemonApi;
 
@@ -17,13 +17,13 @@ use crate::tui::daemon_api::DaemonApi;
 #[derive(Debug, Clone)]
 pub struct PendingPermissionCtx {
     pub message: String,
-    pub suggestions: Vec<wem_core::agent::permission::RuleUpdate>,
+    pub suggestions: Vec<wem_protocol::permission::RuleUpdate>,
 }
 
 impl PendingPermissionCtx {
     /// 提取"始终允许"的建议规则
-    pub fn allow_rule(&self) -> Option<wem_core::agent::permission::RuleValue> {
-        use wem_core::agent::permission::{Behavior, RuleUpdate};
+    pub fn allow_rule(&self) -> Option<wem_protocol::permission::RuleValue> {
+        use wem_protocol::permission::{Behavior, RuleUpdate};
         for s in &self.suggestions {
             if let RuleUpdate::AddRules { behavior, rules, .. } = s {
                 if *behavior == Behavior::Allow && !rules.is_empty() {

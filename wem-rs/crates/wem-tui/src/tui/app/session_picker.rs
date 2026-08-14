@@ -2,7 +2,7 @@
 //!
 //! /resume 会话列表选择 + /new /stats 的 pending 标记。
 
-use wem_core::agent::session::SessionSummary;
+use wem_protocol::session::SessionSummary;
 
 pub struct SessionPicker {
     pub resume_items: Vec<SessionSummary>,

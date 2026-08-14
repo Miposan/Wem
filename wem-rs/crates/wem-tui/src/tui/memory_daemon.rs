@@ -8,13 +8,14 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
-use super::daemon_api::{CreateSessionOpts, DaemonApi};
-use wem_core::agent::permission::{ApprovalDecision, PermissionMode};
-use wem_core::agent::provider::Message;
+use super::daemon_api::DaemonApi;
+use wem_protocol::permission::{ApprovalDecision, PermissionMode};
+use wem_protocol::message::Message;
 use wem_core::agent::runtime::AgentRuntimeHub;
-use wem_core::agent::session::{AgentEvent, AgentConfig, SessionSummary};
-use wem_core::agent::stats::StatsSnapshot;
-use wem_core::knowledge::model::{Block, Document};
+use wem_protocol::event::AgentEvent;
+use wem_protocol::session::{CreateSessionRequest, SessionSummary};
+use wem_protocol::stats::StatsSnapshot;
+use wem_protocol::knowledge::{Block, Document};
 use wem_core::knowledge::storage::{BlockStore, DocumentStore, SqliteStore};
 
 /// DaemonApi 的内存实现（AgentRuntime + 内存 SqliteStore）
@@ -29,34 +30,10 @@ impl MemoryDaemon {
     }
 }
 
-/// CreateSessionOpts → AgentConfig（与后端 ws.rs build_config 同构）
-fn to_agent_config(opts: &CreateSessionOpts) -> AgentConfig {
-    let mut config = AgentConfig::default();
-    if let Some(model) = &opts.model {
-        config.model = model.clone();
-    }
-    if let Some(temp) = opts.temperature {
-        config.temperature = temp;
-    }
-    if let Some(ctx) = opts.max_context_tokens {
-        config.max_context_tokens = Some(ctx);
-    }
-    if let Some(prompt) = &opts.system_prompt {
-        config.system_prompt_override = if prompt.is_empty() { None } else { Some(prompt.clone()) };
-    }
-    if let Some(dir) = &opts.working_dir {
-        config.working_dir = std::path::PathBuf::from(dir);
-    }
-    if let Some(tools) = &opts.allowed_tools {
-        config.allowed_tools = tools.clone();
-    }
-    config
-}
-
 #[async_trait]
 impl DaemonApi for MemoryDaemon {
-    async fn create_session(&self, opts: Option<CreateSessionOpts>) -> Result<String, String> {
-        let config = opts.map(|o| to_agent_config(&o)).unwrap_or_default();
+    async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String> {
+        let config = opts.map(Into::into).unwrap_or_default();
         Ok(self.runtime.create_session(config))
     }
 

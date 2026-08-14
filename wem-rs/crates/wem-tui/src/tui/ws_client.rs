@@ -23,12 +23,13 @@ use tokio::sync::{broadcast, oneshot, Mutex};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-use super::daemon_api::{CreateSessionOpts, DaemonApi};
-use wem_core::agent::permission::{ApprovalDecision, PermissionMode};
-use wem_core::agent::provider::Message;
-use wem_core::agent::session::{AgentEvent, SessionSummary};
-use wem_core::agent::stats::StatsSnapshot;
-use wem_core::knowledge::model::{Block, Document};
+use super::daemon_api::DaemonApi;
+use wem_protocol::permission::{ApprovalDecision, PermissionMode};
+use wem_protocol::message::Message;
+use wem_protocol::event::AgentEvent;
+use wem_protocol::session::{CreateSessionRequest, SessionSummary};
+use wem_protocol::stats::StatsSnapshot;
+use wem_protocol::knowledge::{Block, Document};
 
 /// 写端类型（split 出的 sink 半边，Mutex 共享给并发 rpc）。
 type WsWrite = futures_util::stream::SplitSink<
@@ -133,7 +134,7 @@ impl AgentClient {
 impl DaemonApi for AgentClient {
     // ─── agent 业务 ──────────────────────────────────────────
 
-    async fn create_session(&self, opts: Option<CreateSessionOpts>) -> Result<String, String> {
+    async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String> {
         let params = opts.map(|o| {
             json!({
                 "model": o.model,

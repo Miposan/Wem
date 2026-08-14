@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 wem-core = { path = "../wem-core", features = ["http"] }
+wem-protocol = { path = "../wem-protocol" }
 
 # 命令行参数解析（--host / --port）
 clap = { version = "4", features = ["derive"] }

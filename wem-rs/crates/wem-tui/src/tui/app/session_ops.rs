@@ -40,7 +40,7 @@ impl App {
     }
 
     pub async fn create_new_session(&mut self) {
-        let opts = crate::tui::daemon_api::CreateSessionOpts {
+        let opts = wem_protocol::session::CreateSessionRequest {
             model: Some(self.env.model.clone()),
             ..Default::default()
         };

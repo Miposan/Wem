@@ -9,6 +9,7 @@ name = "wem"
 path = "src/main.rs"
 
 [dependencies]
+wem-protocol = { path = "../wem-protocol" }
 wem-core = { path = "../wem-core" }
 
 # JSON（app.rs 处理 tool args）

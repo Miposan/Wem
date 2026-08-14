@@ -1,0 +1,23 @@
+//! wem-protocol — 客户端↔服务端通信的协议层（契约）
+//!
+//! 纯数据类型，零执行逻辑。客户端（wem-tui）和服务端（wem-daemon）都依赖它，
+//! 但双方互不依赖。这是「协议独立」的解耦关键：改内核不影响客户端编译。
+
+pub mod event;
+pub mod injection;
+pub mod knowledge;
+pub mod message;
+pub mod permission;
+pub mod session;
+pub mod stats;
+
+pub use event::{AgentEvent, Phase, SessionState};
+pub use injection::{ContextFragment, SimpleFragment};
+pub use knowledge::{Block, BlockProperties, BlockTreeIndex, BlockType, Document, MoveTarget};
+pub use message::{ContentBlock, Message, Role};
+pub use permission::{
+    ApprovalDecision, Behavior, Decision, DecisionReason, PermissionMode, PermissionRule,
+    RuleSource, RuleUpdate, RuleValue,
+};
+pub use session::{AgentConfig, BlockPreview, CreateSessionRequest, SessionSummary, UserContext};
+pub use stats::{StatsSnapshot, ToolStat};

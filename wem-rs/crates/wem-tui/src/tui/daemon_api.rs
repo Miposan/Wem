@@ -9,29 +9,19 @@
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
-use wem_core::agent::permission::{ApprovalDecision, PermissionMode};
-use wem_core::agent::provider::Message;
-use wem_core::agent::session::{AgentEvent, SessionSummary};
-use wem_core::agent::stats::StatsSnapshot;
-use wem_core::knowledge::model::{Block, Document};
-
-/// 创建会话的可选参数（对应后端 CreateSessionReq）
-#[derive(Default)]
-pub struct CreateSessionOpts {
-    pub model: Option<String>,
-    pub temperature: Option<f32>,
-    pub max_context_tokens: Option<u32>,
-    pub system_prompt: Option<String>,
-    pub working_dir: Option<String>,
-    pub allowed_tools: Option<Vec<String>>,
-}
+use wem_protocol::permission::{ApprovalDecision, PermissionMode};
+use wem_protocol::message::Message;
+use wem_protocol::event::AgentEvent;
+use wem_protocol::session::{CreateSessionRequest, SessionSummary};
+use wem_protocol::stats::StatsSnapshot;
+use wem_protocol::knowledge::{Block, Document};
 
 /// CLI 连接后端的抽象接口（WS daemon / 内存测试双实现）
 #[async_trait]
 pub trait DaemonApi: Send + Sync {
     // ─── agent ─────────────────────────────────────────────
 
-    async fn create_session(&self, opts: Option<CreateSessionOpts>) -> Result<String, String>;
+    async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String>;
 
     /// 发消息并订阅流式事件。先订阅再发（避免漏事件）。
     async fn start_chat(

@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use tokio::sync::broadcast;
 
-use wem_core::agent::permission::ApprovalDecision;
-use wem_core::agent::session::{AgentEvent, Phase};
+use wem_protocol::permission::ApprovalDecision;
+use wem_protocol::event::{AgentEvent, Phase};
 
 use crate::tui::app::{App, AppPhase, ChatEntry, ToolCallStatus, format_args_json};
 
@@ -100,19 +100,19 @@ impl App {
 
     pub async fn send_pending_message(&mut self) {
         let Some(text) = self.agent.pending_message.take() else { return };
-        use wem_core::agent::injection::ContextFragment;
+        use wem_protocol::injection::ContextFragment;
         let mut parts: Vec<String> = Vec::new();
         if let Some(ctx) = crate::tui::ide_context::fetch_ide_context(&self.env.working_dir.to_string_lossy()).await {
             parts.push(ctx.render());
         }
-        parts.push(wem_core::agent::injection::SimpleFragment::new("permissions", format!("mode: {}", crate::tui::ui::theme::mode_label(self.agent.permission_mode))).render());
+        parts.push(wem_protocol::injection::SimpleFragment::new("permissions", format!("mode: {}", crate::tui::ui::theme::mode_label(self.agent.permission_mode))).render());
         let mut env_str = format!("working_dir: {}\n", self.env.working_dir.display());
         if let Some(branch) = &self.env.git_branch {
             env_str.push_str(&format!("git_branch: {branch}"));
             if self.env.git_dirty > 0 { env_str.push_str(&format!(" ({} uncommitted)", self.env.git_dirty)); }
             env_str.push('\n');
         }
-        parts.push(wem_core::agent::injection::SimpleFragment::new("environment", env_str).render());
+        parts.push(wem_protocol::injection::SimpleFragment::new("environment", env_str).render());
 
         let text = format!("{}\n\n{}", parts.join("\n\n"), text);
         match self.agent.client.start_chat(&self.agent.session_id, &text, "cli").await {

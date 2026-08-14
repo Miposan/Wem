@@ -17,7 +17,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use wem_core::agent::permission::PermissionMode;
+use wem_protocol::permission::PermissionMode;
 use crate::tui::app::{App, AppPhase};
 
 pub fn render(f: &mut Frame, app: &App, area: Rect) {

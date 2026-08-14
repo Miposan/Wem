@@ -1,0 +1,10 @@
+[package]
+name = "wem-protocol"
+version = "0.1.0"
+edition = "2024"
+
+# 协议层：客户端↔服务端通信的纯类型（契约）。零执行逻辑，只依赖序列化。
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

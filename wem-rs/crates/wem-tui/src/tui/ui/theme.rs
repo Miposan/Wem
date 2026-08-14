@@ -229,16 +229,16 @@ pub fn diff_deleted_bg() -> Color { current().diff_deleted_bg }
 // Wem 只有 bypass（全自动；deny/危险路径仍拦），红色提示"自动模式"
 
 /// 权限模式 → 对应语义色（header mode chip / 输入符提示共用）
-pub fn mode_color(mode: wem_core::agent::permission::PermissionMode) -> Color {
-    use wem_core::agent::permission::PermissionMode;
+pub fn mode_color(mode: wem_protocol::permission::PermissionMode) -> Color {
+    use wem_protocol::permission::PermissionMode;
     match mode {
         PermissionMode::Bypass => error(),
     }
 }
 
 /// 权限模式 → 短标签（header chip / 共用）
-pub fn mode_label(mode: wem_core::agent::permission::PermissionMode) -> &'static str {
-    use wem_core::agent::permission::PermissionMode;
+pub fn mode_label(mode: wem_protocol::permission::PermissionMode) -> &'static str {
+    use wem_protocol::permission::PermissionMode;
     match mode {
         PermissionMode::Bypass => "bypass",
     }

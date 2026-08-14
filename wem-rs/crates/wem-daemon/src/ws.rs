@@ -20,17 +20,18 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 use wem_core::agent::runtime::AgentRuntimeHub;
-use wem_core::agent::session::AgentEvent;
+use wem_protocol::event::AgentEvent;
 use wem_core::error::AppError;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dashmap::DashMap;
 
-use crate::agent_handler::{AgentState, CreateSessionReq};
+use crate::agent_handler::AgentState;
 use crate::jsonrpc::{self, Id, Notification, Request, Response};
 use crate::ws_params::*;
-use wem_core::knowledge::model::{BlockType, MoveTarget};
+use wem_protocol::knowledge::{BlockType, MoveTarget};
+use wem_protocol::session::CreateSessionRequest;
 use wem_core::knowledge::storage::{BlockStore, DocumentStore, SqliteStore, StoreEvent};
 
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
@@ -94,8 +95,8 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
     let result: Result<Value, AppError> = async {
         match req.method.as_str() {
             "agent.sessions.create" => {
-                let r: CreateSessionReq = decode(&req.params)?;
-                let sid = runtime.create_session(build_config(r));
+                let r: CreateSessionRequest = decode(&req.params)?;
+                let sid = runtime.create_session(r.into());
                 to_value(json!({ "session_id": sid }))
             }
             "agent.sessions.list" => {

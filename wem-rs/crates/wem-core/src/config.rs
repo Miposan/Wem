@@ -16,7 +16,7 @@ static CONFIG: OnceLock<Config> = OnceLock::new();
 pub struct Config {
     pub server: ServerConfig,
     pub database: DatabaseConfig,
-    pub agent: AgentConfig,
+    pub agent: AgentSettings,
     /// TUI 配色方案名（tokyo-night / catppuccin-mocha / nord / gruvbox-dark / one-dark）
     #[serde(default)]
     pub theme: String,
@@ -48,7 +48,7 @@ pub struct McpServerConfig {
 
 #[derive(Debug, Deserialize)]
 #[serde(default)]
-pub struct AgentConfig {
+pub struct AgentSettings {
     /// 默认模型（必须存在于某 provider 的 models 中，路由到对应端点）
     pub default_model: String,
     pub max_tokens: u32,
@@ -69,7 +69,7 @@ impl Default for Config {
         Self {
             server: ServerConfig::default(),
             database: DatabaseConfig::default(),
-            agent: AgentConfig::default(),
+            agent: AgentSettings::default(),
             theme: String::new(), // 空 = TUI 默认（tokyo-night）
         }
     }
@@ -91,7 +91,7 @@ impl Default for DatabaseConfig {
     }
 }
 
-impl Default for AgentConfig {
+impl Default for AgentSettings {
     fn default() -> Self {
         Self {
             default_model: "deepseek-v4-flash[1M]".to_string(),

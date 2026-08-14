@@ -8,7 +8,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent};
 
-use wem_core::knowledge::model::{Block, Document};
+use wem_protocol::knowledge::{Block, Document};
 
 // ─── 模式与动作 ─────────────────────────────────────────────
 
@@ -567,7 +567,7 @@ impl DocsState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_core::knowledge::model::BlockType;
+    use wem_protocol::knowledge::BlockType;
 
     fn doc(id: &str) -> Document {
         Document {

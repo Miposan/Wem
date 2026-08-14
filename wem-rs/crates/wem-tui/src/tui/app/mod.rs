@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use crossterm::event::KeyEvent;
 
-use wem_core::agent::provider::{ContentBlock, Message, Role};
+use wem_protocol::message::{ContentBlock, Message, Role};
 
 use crate::tui::docs::DocsState;
 
@@ -101,7 +101,7 @@ pub struct App {
 
 impl App {
     pub async fn new(client: Arc<dyn crate::tui::daemon_api::DaemonApi>, model: String) -> Self {
-        let opts = crate::tui::daemon_api::CreateSessionOpts {
+        let opts = wem_protocol::session::CreateSessionRequest {
             model: Some(model.clone()),
             ..Default::default()
         };

@@ -4536,6 +4536,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+ "wem-protocol",
 ]
 
 [[package]]
@@ -4554,6 +4555,15 @@ dependencies = [
  "tower-http",
  "tracing",
  "wem-core",
+ "wem-protocol",
+]
+
+[[package]]
+name = "wem-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4577,6 +4587,7 @@ dependencies = [
  "unicode-width",
  "uuid",
  "wem-core",
+ "wem-protocol",
 ]
 
 [[package]]

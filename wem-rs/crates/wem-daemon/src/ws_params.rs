@@ -4,9 +4,9 @@
 
 use serde::Deserialize;
 
-use wem_core::agent::permission::ApprovalDecision;
-use wem_core::agent::session::{AgentConfig, UserContext};
-use wem_core::knowledge::model::{Block, BlockProperties, BlockType, Document};
+use wem_protocol::permission::ApprovalDecision;
+use wem_protocol::session::UserContext;
+use wem_protocol::knowledge::{Block, BlockProperties, BlockType, Document};
 use wem_core::error::AppError;
 
 // ─── agent 参数 ────────────────────────────────────────────
@@ -180,18 +180,6 @@ pub fn build_document(p: CreateDocumentParams) -> Document {
         author: "user:local".to_string(),
         permission: None,
     }
-}
-
-/// CreateSessionReq → AgentConfig（ws.rs 的 agent.sessions.create 用）
-pub fn build_config(r: crate::agent_handler::CreateSessionReq) -> AgentConfig {
-    let mut c = AgentConfig::default();
-    if let Some(m) = r.model { c.model = m; }
-    if let Some(t) = r.temperature { c.temperature = t; }
-    if let Some(ctx) = r.max_context_tokens { c.max_context_tokens = Some(ctx); }
-    if let Some(p) = r.system_prompt { c.system_prompt_override = if p.is_empty() { None } else { Some(p) }; }
-    if let Some(d) = r.working_dir { c.working_dir = std::path::PathBuf::from(d); }
-    if let Some(t) = r.allowed_tools { c.allowed_tools = t; }
-    c
 }
 
 fn now_epoch_millis() -> String {

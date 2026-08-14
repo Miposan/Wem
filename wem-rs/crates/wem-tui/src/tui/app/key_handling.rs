@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use wem_core::agent::permission::ApprovalDecision;
+use wem_protocol::permission::ApprovalDecision;
 
 use crate::tui::app::{App, AppPhase, AppView, ChatEntry};
 use crate::tui::docs::DocsMode;

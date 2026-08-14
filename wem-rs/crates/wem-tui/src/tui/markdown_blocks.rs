@@ -8,7 +8,7 @@
 //! 块类型 = Markdown 语法结构：`# ` → heading、`- ` → list_item（缩进→indent）、
 //! ` ``` ` → code_block、`> ` → blockquote、`---` → thematic_break、其他 → paragraph。
 
-use wem_core::knowledge::model::{Block, BlockProperties, BlockType};
+use wem_protocol::knowledge::{Block, BlockProperties, BlockType};
 
 /// 解析产物（未分配 ID，保存时 reconcile）
 pub struct NewBlock {

@@ -17,9 +17,9 @@ pub use types::*;
 
 use std::sync::Arc;
 
-/// 从 AgentConfig 构建全部端点 provider（路由层入口）。
+/// 从 AgentSettings 构建全部端点 provider（路由层入口）。
 pub fn build_from_config(
-    cfg: &crate::config::AgentConfig,
+    cfg: &crate::config::AgentSettings,
 ) -> Result<Vec<(Arc<dyn Provider>, provider_info::ProviderInfo)>, String> {
     use provider_info::{ProviderInfo, WireApi};
 

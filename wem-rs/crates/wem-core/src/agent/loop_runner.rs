@@ -53,7 +53,7 @@ use crate::agent::permission::PermissionEngine;
 use crate::agent::prompt;
 use crate::agent::provider::{ContentBlock, Message, Role, StreamEvent, TokenUsage, ToolDef};
 use crate::agent::retry::{self, RetryPolicy};
-use crate::agent::session::{AgentEvent, Phase, Session, SessionState};
+use crate::agent::session::{AgentEvent, Session, SessionState};
 use crate::agent::tools::{ToolRegistry, ToolResult};
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
@@ -135,6 +135,20 @@ impl LoopPhase {
     }
 }
 
+/// 内核 LoopPhase → 协议 Phase（原 `Phase::from_loop_phase`，因协议类型移到 wem-protocol 而移此）
+fn to_protocol_phase(lp: LoopPhase) -> crate::agent::session::Phase {
+    use crate::agent::session::Phase;
+    match lp {
+        LoopPhase::Initializing => Phase::Initializing,
+        LoopPhase::PreparingTurn => Phase::PreparingTurn,
+        LoopPhase::StreamingModel => Phase::StreamingModel,
+        LoopPhase::ExecutingTools => Phase::ExecutingTools,
+        LoopPhase::Completed => Phase::Completed,
+        LoopPhase::Cancelled => Phase::Cancelled,
+        LoopPhase::Failed => Phase::Failed,
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
     #[error("Invalid loop phase transition: {0}")]
@@ -202,7 +216,7 @@ impl AgentLoop {
     ) -> Result<(), AgentError> {
         if current.can_transition_to(next) {
             let _ = self.event_tx.send(AgentEvent::PhaseChanged {
-                phase: Phase::from_loop_phase(next),
+                phase: to_protocol_phase(next),
             });
             *current = next;
             Ok(())
