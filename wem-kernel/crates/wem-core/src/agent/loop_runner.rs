@@ -84,6 +84,7 @@ pub struct AgentLoop {
     pub(crate) hooks: crate::agent::hooks::HookEngine, // 生命周期 hooks（PreToolUse/PostToolUse/Stop）
     pub(crate) current_context_used: AtomicU32, // 当前会话上下文用量（token），每轮更新，get_context_remaining 用
     stats: Arc<crate::agent::stats::AgentStats>, // 全局统计聚合器（跨 session 累计）
+    pub(crate) runtime: Arc<Mutex<crate::agent::session::AgentRuntime>>,
 }
 
 /// LLM 返回的待执行工具调用
@@ -175,6 +176,7 @@ impl AgentLoop {
         permission: Arc<Mutex<PermissionEngine>>,
         hooks: crate::agent::hooks::HookEngine,
         stats: Arc<crate::agent::stats::AgentStats>,
+        runtime: Arc<Mutex<crate::agent::session::AgentRuntime>>,
     ) -> Self {
         Self {
             registry,
@@ -189,6 +191,7 @@ impl AgentLoop {
             hooks,
             current_context_used: AtomicU32::new(0),
             stats,
+            runtime,
         }
     }
 
@@ -221,7 +224,7 @@ impl AgentLoop {
         let session_id = {
             let mut s = session.lock().await;
             s.push_message(Message::user(user_msg));
-            s.set_state(SessionState::Running);
+            self.runtime.lock().await.set_state(SessionState::Running);
             s.id.clone()
         };
         self.persist(&session_id, session).await;
@@ -236,7 +239,7 @@ impl AgentLoop {
         loop {
             if self.cancel.is_cancelled() {
                 self.advance_phase(&mut phase, LoopPhase::Cancelled)?;
-                self.finish_completed(session).await;
+                self.finish_completed().await;
                 self.stats.record_cancelled();
                 return Ok(());
             }
@@ -265,7 +268,7 @@ impl AgentLoop {
             // 流式被 Ctrl+C 中断（select 分支提前 break）：不再执行工具，直接收尾
             if self.cancel.is_cancelled() {
                 self.advance_phase(&mut phase, LoopPhase::Cancelled)?;
-                self.finish_completed(session).await;
+                self.finish_completed().await;
                 self.stats.record_cancelled();
                 return Ok(());
             }
@@ -284,7 +287,7 @@ impl AgentLoop {
             if output.tool_calls.is_empty() {
                 self.persist(&session_id, session).await;
                 self.advance_phase(&mut phase, LoopPhase::Completed)?;
-                self.finish_completed(session).await;
+                self.finish_completed().await;
                 self.stats.record_completed();
                 return Ok(());
             }
@@ -359,21 +362,21 @@ impl AgentLoop {
         let (model, system, tool_defs, allowed_tools, working_dir, mut messages, temperature) = {
             let s = session.lock().await;
             let system = prompt::build_system_prompt(
-                &s.config.allowed_tools,
+                &self.runtime.lock().await.config.allowed_tools,
                 &self.tools,
-                &s.config.working_dir,
-                s.config.system_prompt_override.as_deref(),
-                Some(&s.user_context),
+                &self.runtime.lock().await.config.working_dir,
+                self.runtime.lock().await.config.system_prompt_override.as_deref(),
+                Some(&self.runtime.lock().await.user_context),
             );
-            let tool_defs = self.tools.tool_defs(&s.config.allowed_tools);
-            let temperature = s.config.temperature;
+            let tool_defs = self.tools.tool_defs(&self.runtime.lock().await.config.allowed_tools);
+            let temperature = self.runtime.lock().await.config.temperature;
             let messages = s.messages.clone();
             (
-                s.config.model.clone(),
+                self.runtime.lock().await.config.model.clone(),
                 system,
                 tool_defs,
-                s.config.allowed_tools.clone(),
-                s.config.working_dir.clone(),
+                self.runtime.lock().await.config.allowed_tools.clone(),
+                self.runtime.lock().await.config.working_dir.clone(),
                 messages,
                 temperature,
             )
@@ -573,10 +576,9 @@ impl AgentLoop {
         }
     }
 
-    async fn finish_completed(&self, session: &Arc<Mutex<Session>>) {
-        let mut s = session.lock().await;
-        s.finish_request();
-        s.set_state(SessionState::Completed);
+    async fn finish_completed(&self) {
+        self.runtime.lock().await.finish_request();
+        self.runtime.lock().await.set_state(SessionState::Completed);
         let _ = self.event_tx.send(AgentEvent::Done);
     }
 
@@ -611,11 +613,10 @@ fn is_permission_denied(r: &ToolResult) -> bool {
         (self.persist_fn)(session_id, &msgs);
     }
 
-    async fn fail_session(&self, session: &Arc<Mutex<Session>>, err: AgentError) -> AgentError {
+    async fn fail_session(&self, _session: &Arc<Mutex<Session>>, err: AgentError) -> AgentError {
         {
-            let mut s = session.lock().await;
-            s.finish_request();
-            s.set_state(SessionState::Error);
+            self.runtime.lock().await.finish_request();
+            self.runtime.lock().await.set_state(SessionState::Error);
         }
         let _ = self.event_tx.send(AgentEvent::Error {
             message: err.to_string(),

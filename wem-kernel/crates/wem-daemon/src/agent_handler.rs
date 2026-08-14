@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use wem_core::agent::runtime::AgentRuntime;
+use wem_core::agent::runtime::AgentRuntimeHub;
 
 /// WS 共享状态，持有 AgentRuntime 和配置信息
 pub struct AgentState {
-    pub runtime: Arc<AgentRuntime>,
+    pub runtime: Arc<AgentRuntimeHub>,
     pub config_info: AgentConfigInfo,
 }
 

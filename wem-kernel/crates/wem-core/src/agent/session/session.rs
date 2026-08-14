@@ -1,66 +1,44 @@
-//! Session — 单个会话的完整状态
+//! Session — 纯对话历史（数据，持久化在 SQLite）
+//!
+//! Session 只存历史记录和元数据，不持有任何运行时状态。
+//! 运行时状态（权限、审批、取消令牌等）在 AgentRuntime 里。
+//! 一个 Session 可以被不同的 AgentRuntime 反复读取——换模型/换工具不改 Session。
 
-use std::collections::VecDeque;
-use std::sync::Arc;
-
-use tokio::sync::Mutex;
-
-use crate::agent::permission::PermissionEngine;
 use crate::agent::provider::Message;
-use crate::agent::session::event::SessionState;
-use crate::agent::session::types::{PendingApproval, SessionConfig, UserContext};
 
-/// 单个会话的完整状态
+/// 对话历史（纯数据）
+///
+/// 生命周期：用户说第一句话时创建，后续每轮追加消息，压缩时被改写。
+/// 不持有 model/tools/permission —— 那些是 agent 的事。
 pub struct Session {
     pub id: String,
-    pub state: SessionState,
+    /// 工作空间路径（None = 全局 session；Some = 项目级）
+    pub workspace: Option<std::path::PathBuf>,
+    /// 父 session ID（None = 顶层；Some = 子 agent 创建的 session）
+    pub parent_session_id: Option<String>,
+    /// 对话消息历史
     pub messages: Vec<Message>,
-    pub config: SessionConfig,
-    pub permission: Arc<Mutex<PermissionEngine>>,
-    pub pending_approval: Option<PendingApproval>,
-    pub user_context: UserContext,
-    active_request_id: Option<String>,
-    recent_request_ids: VecDeque<String>,
+    /// 会话标题（从首条用户消息派生）
+    pub title: String,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
-const MAX_RECENT_REQUEST_IDS: usize = 128;
-
 impl Session {
-    pub fn new(config: SessionConfig) -> Self {
-        Self::with_id(uuid::Uuid::new_v4().to_string(), config)
-    }
-
-    pub fn with_id(id: String, config: SessionConfig) -> Self {
-        let permission = Arc::new(Mutex::new(PermissionEngine::new(&config.working_dir)));
+    pub fn new(id: String, workspace: Option<std::path::PathBuf>) -> Self {
+        let now = crate::util::now_iso();
         Self {
             id,
-            state: SessionState::Idle,
+            workspace,
+            parent_session_id: None,
             messages: Vec::new(),
-            config,
-            permission,
-            pending_approval: None,
-            user_context: UserContext::default(),
-            active_request_id: None,
-            recent_request_ids: VecDeque::new(),
+            title: String::new(),
+            created_at: now.clone(),
+            updated_at: now,
         }
     }
 
-    pub fn push_message(&mut self, msg: Message) { self.messages.push(msg); }
-    pub fn set_state(&mut self, state: SessionState) { self.state = state; }
-
-    pub fn begin_request(&mut self, request_id: Option<String>) { self.active_request_id = request_id; }
-    pub fn active_request_id(&self) -> Option<&str> { self.active_request_id.as_deref() }
-
-    pub fn is_request_processed(&self, request_id: &str) -> bool {
-        self.recent_request_ids.iter().any(|id| id == request_id)
-    }
-
-    pub fn finish_request(&mut self) {
-        let Some(request_id) = self.active_request_id.take() else { return };
-        if self.recent_request_ids.iter().any(|id| id == &request_id) { return; }
-        self.recent_request_ids.push_back(request_id);
-        while self.recent_request_ids.len() > MAX_RECENT_REQUEST_IDS {
-            self.recent_request_ids.pop_front();
-        }
+    pub fn push_message(&mut self, msg: Message) {
+        self.messages.push(msg);
     }
 }

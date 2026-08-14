@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use wem_core::agent::hooks::HookEngine;
 use wem_core::agent::model_registry::ModelRegistry;
-use wem_core::agent::runtime::AgentRuntime;
+use wem_core::agent::runtime::AgentRuntimeHub;
 use wem_core::agent::session::SessionManager;
 use wem_core::agent::tools::ToolRegistry;
 use wem_core::config::Config;
@@ -79,9 +79,9 @@ fn build_runtime(
     db: Db,
     model_registry: ModelRegistry,
     tools: Arc<ToolRegistry>,
-) -> Arc<AgentRuntime> {
+) -> Arc<AgentRuntimeHub> {
     let hooks = HookEngine::new(cfg.agent.hooks.clone());
-    Arc::new(AgentRuntime::new(
+    Arc::new(AgentRuntimeHub::new(
         Arc::new(SessionManager::with_db(db.clone())),
         model_registry,
         tools,
@@ -93,7 +93,7 @@ fn build_runtime(
 
 fn build_agent_state(
     cfg: &Config,
-    runtime: Arc<AgentRuntime>,
+    runtime: Arc<AgentRuntimeHub>,
     model_registry: &ModelRegistry,
 ) -> Arc<wem_daemon::AgentState> {
     Arc::new(wem_daemon::AgentState {

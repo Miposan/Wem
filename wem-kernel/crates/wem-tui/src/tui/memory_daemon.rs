@@ -11,27 +11,27 @@ use tokio::sync::broadcast;
 use super::daemon_api::{CreateSessionOpts, DaemonApi};
 use wem_core::agent::permission::{ApprovalDecision, PermissionMode};
 use wem_core::agent::provider::Message;
-use wem_core::agent::runtime::AgentRuntime;
-use wem_core::agent::session::{AgentEvent, SessionConfig, SessionSummary};
+use wem_core::agent::runtime::AgentRuntimeHub;
+use wem_core::agent::session::{AgentEvent, AgentConfig, SessionSummary};
 use wem_core::agent::stats::StatsSnapshot;
 use wem_core::knowledge::model::{Block, Document};
 use wem_core::knowledge::storage::{BlockStore, DocumentStore, SqliteStore};
 
 /// DaemonApi 的内存实现（AgentRuntime + 内存 SqliteStore）
 pub struct MemoryDaemon {
-    runtime: Arc<AgentRuntime>,
+    runtime: Arc<AgentRuntimeHub>,
     store: Arc<SqliteStore>,
 }
 
 impl MemoryDaemon {
-    pub fn new(runtime: Arc<AgentRuntime>, store: Arc<SqliteStore>) -> Self {
+    pub fn new(runtime: Arc<AgentRuntimeHub>, store: Arc<SqliteStore>) -> Self {
         Self { runtime, store }
     }
 }
 
-/// CreateSessionOpts → SessionConfig（与后端 ws.rs build_config 同构）
-fn to_session_config(opts: &CreateSessionOpts) -> SessionConfig {
-    let mut config = SessionConfig::default();
+/// CreateSessionOpts → AgentConfig（与后端 ws.rs build_config 同构）
+fn to_agent_config(opts: &CreateSessionOpts) -> AgentConfig {
+    let mut config = AgentConfig::default();
     if let Some(model) = &opts.model {
         config.model = model.clone();
     }
@@ -56,7 +56,7 @@ fn to_session_config(opts: &CreateSessionOpts) -> SessionConfig {
 #[async_trait]
 impl DaemonApi for MemoryDaemon {
     async fn create_session(&self, opts: Option<CreateSessionOpts>) -> Result<String, String> {
-        let config = opts.map(|o| to_session_config(&o)).unwrap_or_default();
+        let config = opts.map(|o| to_agent_config(&o)).unwrap_or_default();
         Ok(self.runtime.create_session(config))
     }
 
@@ -93,7 +93,7 @@ impl DaemonApi for MemoryDaemon {
     }
 
     async fn list_session_summaries(&self) -> Result<Vec<SessionSummary>, String> {
-        Ok(self.runtime.list_session_summaries())
+        Ok(self.runtime.list_session_summaries(None))
     }
 
     async fn get_session(&self, session_id: &str) -> Result<(Vec<Message>, PermissionMode), String> {
@@ -101,9 +101,13 @@ impl DaemonApi for MemoryDaemon {
             .runtime
             .get_session(session_id)
             .ok_or_else(|| format!("session {session_id} 不存在"))?;
+        let rt = self
+            .runtime
+            .get_runtime(session_id)
+            .ok_or_else(|| format!("runtime {session_id} 不存在"))?;
         let s = session.lock().await;
         let messages = s.messages.clone();
-        let mode = s.permission.lock().await.mode();
+        let mode = rt.lock().await.permission.lock().await.mode();
         Ok((messages, mode))
     }
 

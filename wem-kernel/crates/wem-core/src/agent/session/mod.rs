@@ -1,17 +1,20 @@
-//! Session — 会话生命周期管理
+//! Session — 对话历史 + Agent 运行时
 //!
-//! 模块组织：
-//! - [`types`] — SessionConfig / SessionState / SessionSummary / UserContext / PendingApproval
-//! - [`event`] — AgentEvent / Phase（流式事件 + 阶段枚举）
-//! - [`session`] — Session struct（单会话状态）
-//! - [`manager`] — SessionManager（创建/查找/持久化/恢复）
+//! 三层分离：
+//! - [`session`] — Session（纯对话历史，持久化数据）
+//! - [`types`] — AgentConfig（agent 能力配置）+ 辅助类型
+//! - [`runtime`] — AgentRuntime（运行时状态，内存临时）
+//! - [`manager`] — SessionManager（数据 CRUD + 运行时生命周期）
+//! - [`event`] — AgentEvent / Phase / SessionState（流式事件 + 状态枚举）
 
 pub mod event;
 pub mod manager;
+pub mod runtime;
 pub mod session;
 pub mod types;
 
 pub use event::{AgentEvent, Phase, SessionState};
 pub use manager::SessionManager;
+pub use runtime::AgentRuntime;
 pub use session::Session;
-pub use types::{BlockPreview, PendingApproval, SessionConfig, SessionSummary, UserContext};
+pub use types::{AgentConfig, BlockPreview, PendingApproval, SessionSummary, UserContext};

@@ -20,7 +20,7 @@ impl AgentLoop {
     /// 执行工具调用（含权限检查、并发分批、审批）。
     pub(crate) async fn execute_tools(
         &self,
-        session: &Arc<Mutex<Session>>,
+        _session: &Arc<Mutex<Session>>,
         tool_calls: &[PendingToolCall],
         allowed_tools: &[String],
         working_dir: &std::path::Path,
@@ -192,7 +192,7 @@ impl AgentLoop {
         for s in &scheduled {
             if let Scheduled::Ask(tc, args_val, decision) = s {
                 let result = self
-                    .handle_ask_permission(session, tc, args_val, working_dir, session_id, decision.clone())
+                    .handle_ask_permission(_session, tc, args_val, working_dir, session_id, decision.clone())
                     .await;
                 results.push(result);
             }
@@ -266,7 +266,7 @@ impl AgentLoop {
     /// 处理 Ask 权限的工具调用（审批 UI 等待 → 落规则 → 执行）。
     async fn handle_ask_permission(
         &self,
-        session: &Arc<Mutex<Session>>,
+        _session: &Arc<Mutex<Session>>,
         tc: &PendingToolCall,
         args_val: &serde_json::Value,
         working_dir: &std::path::Path,
@@ -284,19 +284,19 @@ impl AgentLoop {
 
         let (approval_tx, approval_rx) = tokio::sync::oneshot::channel::<ApprovalDecision>();
         {
-            let mut s = session.lock().await;
-            if s.pending_approval.is_some() {
+            let mut rt = self.runtime.lock().await;
+            if rt.pending_approval.is_some() {
                 return (
                     tc.id.clone(),
                     ToolResult::error("Another tool approval is already pending"),
                 );
             }
-            s.pending_approval = Some(PendingApproval {
+            rt.pending_approval = Some(PendingApproval {
                 tool_name: tc.name.clone(),
                 args: args_val.clone(),
                 tx: approval_tx,
             });
-            s.set_state(SessionState::WaitingApproval);
+            rt.set_state(SessionState::WaitingApproval);
         }
 
         let _ = self.event_tx.send(AgentEvent::PermissionRequired {
@@ -317,10 +317,10 @@ impl AgentLoop {
         };
 
         {
-            let mut s = session.lock().await;
-            s.pending_approval = None;
-            if s.state == SessionState::WaitingApproval {
-                s.set_state(SessionState::Running);
+            let mut rt = self.runtime.lock().await;
+            rt.pending_approval = None;
+            if rt.state == SessionState::WaitingApproval {
+                rt.set_state(SessionState::Running);
             }
         }
 

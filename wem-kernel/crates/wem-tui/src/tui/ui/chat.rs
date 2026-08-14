@@ -498,7 +498,7 @@ mod tests {
     use wem_core::agent::hooks::HookEngine;
     use wem_core::agent::provider::llm_client::LlmClient;
     use wem_core::agent::provider::Provider;
-    use wem_core::agent::runtime::AgentRuntime;
+    use wem_core::agent::runtime::AgentRuntimeHub;
     use wem_core::agent::session::SessionManager;
     use wem_core::agent::tools::ToolRegistry;
     use wem_core::knowledge::storage::SqliteStore;
@@ -521,7 +521,7 @@ mod tests {
         let registry = wem_core::agent::model_registry::ModelRegistry::from_providers(
             vec![(provider, info)], "test".into(),
         );
-        let runtime = Arc::new(AgentRuntime::new(
+        let runtime = Arc::new(AgentRuntimeHub::new(
             Arc::new(SessionManager::with_db(db.clone())),
             registry,
             Arc::new(ToolRegistry::new()),

@@ -22,8 +22,8 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 use wem_core::agent::permission::ApprovalDecision;
-use wem_core::agent::runtime::AgentRuntime;
-use wem_core::agent::session::{AgentEvent, SessionConfig, UserContext};
+use wem_core::agent::runtime::AgentRuntimeHub;
+use wem_core::agent::session::{AgentEvent, AgentConfig, UserContext};
 use wem_core::error::AppError;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -101,7 +101,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                 to_value(json!({ "session_id": sid }))
             }
             "agent.sessions.list" => {
-                to_value(json!({ "sessions": runtime.list_session_summaries() }))
+                to_value(json!({ "sessions": runtime.list_session_summaries(None) }))
             }
             "agent.chat" => {
                 let p: ChatParams = decode(&req.params)?;
@@ -152,9 +152,12 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
                 let session = runtime
                     .get_session(&p.session_id)
                     .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
+                let rt = runtime
+                    .get_runtime(&p.session_id)
+                    .ok_or_else(|| AppError::NotFound(format!("runtime {}", p.session_id)))?;
                 let s = session.lock().await;
                 let messages = s.messages.clone();
-                let mode = s.permission.lock().await.mode();
+                let mode = rt.lock().await.permission.lock().await.mode();
                 to_value(json!({ "messages": messages, "mode": mode }))
             }
             "agent.sessions.set_model" => {
@@ -310,7 +313,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
 
 /// `agent.chat` 流式推送：runtime 事件 → `agent.event` notification。
 async fn push_chat(
-    runtime: Arc<AgentRuntime>,
+    runtime: Arc<AgentRuntimeHub>,
     session_id: &str,
     message: String,
     request_id: Option<String>,
@@ -512,8 +515,8 @@ fn now_epoch_millis() -> String {
 
 // ─── 辅助 ──────────────────────────────────────────────────────
 
-fn build_config(r: CreateSessionReq) -> SessionConfig {
-    let mut c = SessionConfig::default();
+fn build_config(r: CreateSessionReq) -> AgentConfig {
+    let mut c = AgentConfig::default();
     if let Some(m) = r.model {
         c.model = m;
     }

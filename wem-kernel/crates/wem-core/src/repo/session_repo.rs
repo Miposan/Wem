@@ -6,7 +6,7 @@
 use rusqlite::{params, Connection};
 
 use crate::agent::provider::Message;
-use crate::agent::session::{SessionConfig, SessionSummary};
+use crate::agent::session::{AgentConfig, SessionSummary};
 
 // ─── Session CRUD ──────────────────────────────────────────────────
 
@@ -14,7 +14,7 @@ use crate::agent::session::{SessionConfig, SessionSummary};
 pub fn insert_session(
     conn: &Connection,
     id: &str,
-    config: &SessionConfig,
+    config: &AgentConfig,
     created_at: &str,
 ) -> Result<(), rusqlite::Error> {
     conn.execute(
@@ -40,7 +40,7 @@ pub fn delete_session(conn: &Connection, id: &str) -> Result<(), rusqlite::Error
 }
 
 /// 加载所有会话的 (id, config, created_at)
-pub fn list_sessions(conn: &Connection) -> Result<Vec<(String, SessionConfig, String)>, rusqlite::Error> {
+pub fn list_sessions(conn: &Connection) -> Result<Vec<(String, AgentConfig, String)>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT id, model, temperature, max_context_tokens, system_prompt, working_dir, created_at FROM agent_sessions ORDER BY updated_at DESC",
     )?;
@@ -52,7 +52,7 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<(String, SessionConfig, St
         let system_prompt: Option<String> = row.get(4)?;
         let working_dir: String = row.get(5)?;
         let created_at: String = row.get(6)?;
-        let config = SessionConfig {
+        let config = AgentConfig {
             model,
             temperature,
             max_context_tokens,
@@ -67,7 +67,7 @@ pub fn list_sessions(conn: &Connection) -> Result<Vec<(String, SessionConfig, St
 
 /// 列出所有会话的摘要（id + 标题 + 时间 + 消息数），按 updated_at DESC。
 /// 标题取首条 user 消息的文本；无 user 消息则标"(空会话)"。
-pub fn list_session_summaries(conn: &Connection) -> Result<Vec<SessionSummary>, rusqlite::Error> {
+pub fn list_session_summaries(conn: &Connection, _workspace: Option<&str>) -> Result<Vec<SessionSummary>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT s.id, s.updated_at,
                 (SELECT COUNT(*) FROM agent_messages m WHERE m.session_id = s.id),
@@ -86,6 +86,8 @@ pub fn list_session_summaries(conn: &Connection) -> Result<Vec<SessionSummary>, 
             .and_then(extract_first_text)
             .unwrap_or_else(|| "(空会话)".to_string());
         Ok(SessionSummary {
+                    workspace: None,
+                    parent_session_id: None,
             id,
             title,
             updated_at,
