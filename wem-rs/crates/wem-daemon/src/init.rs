@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
+use wem_core::agent::chat_room::ChatRoomManager;
 use wem_core::agent::hooks::HookEngine;
+use wem_core::agent::hub::{AgentHub, DEFAULT_MAX_CONTEXT_TOKENS};
 use wem_core::agent::model_registry::ModelRegistry;
-use wem_core::agent::runtime::AgentRuntimeHub;
-use wem_core::agent::session::SessionManager;
 use wem_core::agent::tools::ToolRegistry;
 use wem_core::config::Config;
 use wem_core::knowledge::storage::SqliteStore;
@@ -77,20 +77,20 @@ fn build_runtime(
     db: Db,
     model_registry: ModelRegistry,
     tools: Arc<ToolRegistry>,
-) -> Arc<AgentRuntimeHub> {
+) -> Arc<AgentHub> {
     let hooks = HookEngine::new(cfg.agent.hooks.clone());
-    Arc::new(AgentRuntimeHub::new(
-        Arc::new(SessionManager::with_db(db)),
+    Arc::new(AgentHub::new(
+        Arc::new(ChatRoomManager::with_db(db)),
         model_registry,
         tools,
-        wem_core::agent::runtime::DEFAULT_MAX_CONTEXT_TOKENS,
+        DEFAULT_MAX_CONTEXT_TOKENS,
         hooks,
     ))
 }
 
 fn build_agent_state(
     cfg: &Config,
-    runtime: Arc<AgentRuntimeHub>,
+    runtime: Arc<AgentHub>,
     model_registry: &ModelRegistry,
 ) -> Arc<AgentState> {
     Arc::new(AgentState {
@@ -99,7 +99,7 @@ fn build_agent_state(
             provider: model_registry.default().info.id.clone(),
             model: model_registry.default_model().to_string(),
             max_tokens: cfg.agent.max_tokens,
-            max_context_tokens: wem_core::agent::runtime::DEFAULT_MAX_CONTEXT_TOKENS,
+            max_context_tokens: DEFAULT_MAX_CONTEXT_TOKENS,
         },
     })
 }

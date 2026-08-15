@@ -97,20 +97,19 @@ impl ContextManager {
 
     // ─── LLM 摘要压缩 ─────────────────────────────────────────
 
-    /// 压缩对话历史。
+    /// 压缩对话历史（不改写传入数据，返回压缩结果）。
     ///
-    /// 保留最近 4 条消息，对其余消息用 LLM 生成一段摘要，
-    /// 将摘要作为一条 user 消息插入到历史头部。
-    /// 如果摘要生成失败，静默丢弃最早的消息（保留的已在 messages 里）。
+    /// 保留最近 4 条消息，对其余消息用 LLM 生成一段摘要。
+    /// 摘要生成失败返回 None（历史保持原样，下轮再试）。
     pub async fn compress(
         &self,
-        messages: &mut Vec<Message>,
+        messages: &[Message],
         system: &str,
         provider: &dyn Provider,
         model: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Option<CompactOutcome> {
         if messages.len() <= 4 {
-            return Ok(());
+            return None;
         }
 
         // 压缩边界必须对齐到 tool 配对的完整边界：保留的第一条消息不能是
@@ -128,7 +127,8 @@ impl ContextManager {
             split_point += 1;
         }
 
-        let old_messages: Vec<Message> = messages.drain(..split_point).collect();
+        let old_messages: &[Message] = &messages[..split_point];
+        let retained_tail: Vec<Message> = messages[split_point..].to_vec();
 
         let summary_text = old_messages
             .iter()
@@ -142,21 +142,29 @@ impl ContextManager {
             summary_text
         ))];
 
-        match provider
+        let summary = provider
             .complete(system, &summary_prompt, 0.3, model)
             .await
-        {
-            Ok(summary) => {
-                let summary_msg = Message::user(format!("[Summary of earlier conversation: {}]", summary));
-                messages.insert(0, summary_msg);
-            }
-            Err(_) => {
-                // 摘要失败，丢弃最早的消息（保留的已在 messages 里）
-            }
-        }
+            .ok()?;
+        let summary_msg = Message::user(format!("[Summary of earlier conversation: {summary}]"));
 
-        Ok(())
+        let mut derived = Vec::with_capacity(retained_tail.len() + 1);
+        derived.push(summary_msg.clone());
+        derived.extend(retained_tail);
+        Some(CompactOutcome { summary: summary_msg, derived })
     }
+}
+
+// ─── 压缩结果 ──────────────────────────────────────────────────
+
+/// 压缩结果：摘要消息 + 压缩后的派生视图（摘要 + 保留尾部）。
+/// 调用方负责把摘要作为 CompactBoundary 事件追加进事件流并刷新内存缓存。
+#[derive(Debug, Clone)]
+pub struct CompactOutcome {
+    /// 摘要消息（事件流 CompactBoundary 的载荷，派生时作为历史头部）
+    pub summary: Message,
+    /// 压缩后的完整派生视图 = [summary] + retained_tail
+    pub derived: Vec<Message>,
 }
 
 // ─── Token 估算 ──────────────────────────────────────────────

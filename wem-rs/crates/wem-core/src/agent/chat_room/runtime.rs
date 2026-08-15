@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 
 use crate::agent::permission::PermissionEngine;
 use wem_protocol::event::SessionState;
-use wem_protocol::session::{AgentConfig, UserContext};
+use wem_protocol::room::{AgentConfig, UserContext};
 
 const MAX_RECENT_REQUEST_IDS: usize = 128;
 

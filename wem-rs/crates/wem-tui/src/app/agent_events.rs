@@ -115,7 +115,7 @@ impl App {
         parts.push(wem_protocol::injection::SimpleFragment::new("environment", env_str).render());
 
         let text = format!("{}\n\n{}", parts.join("\n\n"), text);
-        match self.agent.client.start_chat(&self.agent.session_id, &text, "cli").await {
+        match self.agent.client.start_chat(&self.agent.chat_room_id, &text, "cli").await {
             Ok(rx) => self.agent.rx = Some(rx),
             Err(e) => {
                 self.chat.entries.push(ChatEntry::Error { text: format!("Failed to start chat: {}", e) });
@@ -134,7 +134,7 @@ impl App {
         };
         self.agent.pending_permission_ctx = None;
         self.phase = AppPhase::ExecutingTools;
-        match self.agent.client.resolve_permission(&self.agent.session_id, &decision).await {
+        match self.agent.client.resolve_permission(&self.agent.chat_room_id, &decision).await {
             Ok(()) => self.chat.entries.push(ChatEntry::SystemInfo { text: label }),
             Err(e) => self.chat.entries.push(ChatEntry::Error { text: format!("审批失败：{}", e) }),
         }
@@ -142,7 +142,7 @@ impl App {
 
     pub async fn apply_pending_model(&mut self) {
         let Some(model) = self.agent.pending_model.take() else { return };
-        match self.agent.client.set_session_model(&self.agent.session_id, &model).await {
+        match self.agent.client.set_chat_room_model(&self.agent.chat_room_id, &model).await {
             Ok(()) => {
                 self.env.model = model.clone();
                 self.chat.entries.push(ChatEntry::SystemInfo { text: format!("✓ 模型切换 → {}", model) });

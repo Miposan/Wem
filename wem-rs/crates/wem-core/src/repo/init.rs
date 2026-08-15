@@ -66,21 +66,31 @@ fn init_connection(conn: &Connection, enable_pragmas: bool) -> Result<(), AppErr
             .map_err(|e| AppError::Internal(format!("设置 PRAGMA 失败: {}", e)))?;
     }
 
-    // ─── agent session 持久化表 ──────────────────────────────
+    // ─── ChatRoom 会话模型表（索引 + 事件流本体 + 成员）──────
 
-    conn.execute_batch(schema::CREATE_AGENT_SESSIONS_TABLE)
-        .map_err(|e| AppError::Internal(format!("建 agent_sessions 表失败: {}", e)))?;
-    for idx_sql in schema::CREATE_AGENT_SESSIONS_INDEXES {
+    conn.execute_batch(schema::CREATE_CHAT_ROOMS_TABLE)
+        .map_err(|e| AppError::Internal(format!("建 chat_rooms 表失败: {}", e)))?;
+    for idx_sql in schema::CREATE_CHAT_ROOMS_INDEXES {
         conn.execute_batch(idx_sql)
-            .map_err(|e| AppError::Internal(format!("建 agent_sessions 索引失败: {}", e)))?;
+            .map_err(|e| AppError::Internal(format!("建 chat_rooms 索引失败: {}", e)))?;
     }
 
-    conn.execute_batch(schema::CREATE_AGENT_MESSAGES_TABLE)
-        .map_err(|e| AppError::Internal(format!("建 agent_messages 表失败: {}", e)))?;
-    for idx_sql in schema::CREATE_AGENT_MESSAGES_INDEXES {
+    conn.execute_batch(schema::CREATE_CHAT_ROOM_EVENTS_TABLE)
+        .map_err(|e| AppError::Internal(format!("建 chat_room_events 表失败: {}", e)))?;
+    for idx_sql in schema::CREATE_CHAT_ROOM_EVENTS_INDEXES {
         conn.execute_batch(idx_sql)
-            .map_err(|e| AppError::Internal(format!("建 agent_messages 索引失败: {}", e)))?;
+            .map_err(|e| AppError::Internal(format!("建 chat_room_events 索引失败: {}", e)))?;
     }
+
+    conn.execute_batch(schema::CREATE_CHAT_ROOM_PARTICIPANTS_TABLE)
+        .map_err(|e| AppError::Internal(format!("建 chat_room_participants 表失败: {}", e)))?;
+
+    // 老 agent_sessions / agent_messages 已随 ChatRoom 模型重构退役；
+    // 旧库中的遗留表不迁移（会话历史重新开始），drop 旧表避免误解为在用
+    conn.execute_batch("DROP TABLE IF EXISTS agent_messages;")
+        .map_err(|e| AppError::Internal(format!("清理 agent_messages 旧表失败: {}", e)))?;
+    conn.execute_batch("DROP TABLE IF EXISTS agent_sessions;")
+        .map_err(|e| AppError::Internal(format!("清理 agent_sessions 旧表失败: {}", e)))?;
 
     // ─── knowledge 系统表（SQLite 主存储）────────────────────
 

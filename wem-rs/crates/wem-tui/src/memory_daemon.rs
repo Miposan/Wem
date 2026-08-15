@@ -11,57 +11,57 @@ use tokio::sync::broadcast;
 use super::daemon_api::DaemonApi;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::message::Message;
-use wem_core::agent::runtime::AgentRuntimeHub;
+use wem_core::agent::hub::AgentHub;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::session::{CreateSessionRequest, SessionSummary};
+use wem_protocol::room::{CreateChatRoomRequest, ChatRoomSummary};
 use wem_protocol::stats::StatsSnapshot;
 use wem_protocol::knowledge::{Block, Document};
 use wem_core::knowledge::storage::{BlockStore, DocumentStore, SqliteStore};
 
 /// DaemonApi 的内存实现（AgentRuntime + 内存 SqliteStore）
 pub struct MemoryDaemon {
-    runtime: Arc<AgentRuntimeHub>,
+    runtime: Arc<AgentHub>,
     store: Arc<SqliteStore>,
 }
 
 impl MemoryDaemon {
-    pub fn new(runtime: Arc<AgentRuntimeHub>, store: Arc<SqliteStore>) -> Self {
+    pub fn new(runtime: Arc<AgentHub>, store: Arc<SqliteStore>) -> Self {
         Self { runtime, store }
     }
 }
 
 #[async_trait]
 impl DaemonApi for MemoryDaemon {
-    async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String> {
+    async fn create_chat_room(&self, opts: Option<CreateChatRoomRequest>) -> Result<String, String> {
         let config = opts.map(Into::into).unwrap_or_default();
-        Ok(self.runtime.create_session(config))
+        Ok(self.runtime.create_chat_room(config))
     }
 
     async fn start_chat(
         &self,
-        session_id: &str,
+        chat_room_id: &str,
         message: &str,
         request_id: &str,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
         self.runtime
-            .start_chat_stream(session_id, message.to_string(), Some(request_id.to_string()))
+            .start_chat_stream(chat_room_id, message.to_string(), Some(request_id.to_string()))
             .await
             .map_err(|e| format!("{e:?}"))
     }
 
     async fn resolve_permission(
         &self,
-        session_id: &str,
+        chat_room_id: &str,
         decision: &ApprovalDecision,
     ) -> Result<(), String> {
         self.runtime
-            .resolve_permission(session_id, decision.clone())
+            .resolve_permission(chat_room_id, decision.clone())
             .await
             .map_err(|e| format!("{e:?}"))
     }
 
-    async fn abort_session(&self, session_id: &str) -> Result<(), String> {
-        self.runtime.abort_session(session_id);
+    async fn abort_chat_room(&self, chat_room_id: &str) -> Result<(), String> {
+        self.runtime.abort_chat_room(chat_room_id);
         Ok(())
     }
 
@@ -69,21 +69,21 @@ impl DaemonApi for MemoryDaemon {
         Ok(self.runtime.list_models())
     }
 
-    async fn list_session_summaries(&self) -> Result<Vec<SessionSummary>, String> {
-        Ok(self.runtime.list_session_summaries(None))
+    async fn list_chat_room_summaries(&self) -> Result<Vec<ChatRoomSummary>, String> {
+        Ok(self.runtime.list_chat_room_summaries(None))
     }
 
-    async fn get_session(&self, session_id: &str) -> Result<Vec<Message>, String> {
+    async fn get_chat_room(&self, chat_room_id: &str) -> Result<Vec<Message>, String> {
         let session = self
             .runtime
-            .get_session(session_id)
-            .ok_or_else(|| format!("session {session_id} 不存在"))?;
+            .get_chat_room(chat_room_id)
+            .ok_or_else(|| format!("chat_room {chat_room_id} 不存在"))?;
         let s = session.lock().await;
         Ok(s.messages.clone())
     }
 
-    async fn set_session_model(&self, session_id: &str, model: &str) -> Result<(), String> {
-        self.runtime.set_session_model(session_id, model.to_string()).await
+    async fn set_chat_room_model(&self, chat_room_id: &str, model: &str) -> Result<(), String> {
+        self.runtime.set_chat_room_model(chat_room_id, model.to_string()).await
     }
 
     async fn stats(&self) -> Result<StatsSnapshot, String> {

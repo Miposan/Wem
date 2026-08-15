@@ -27,7 +27,7 @@ pub fn build_system_prompt(
     registry: &ToolRegistry,
     working_dir: &std::path::Path,
     system_prompt_override: Option<&str>,
-    user_context: Option<&wem_protocol::session::UserContext>,
+    user_context: Option<&wem_protocol::room::UserContext>,
 ) -> String {
     let mut parts = Vec::new();
 
@@ -106,7 +106,7 @@ fn safety_section() -> String {
 ///
 /// 选中 block 的内容查询已移除（原依赖笔记系统）；前端如需让 agent 感知选中内容，
 /// 后续通过扩展 `UserContext` 字段直接传入文本，而非 agent 反查知识库。
-fn user_context_section(ctx: &wem_protocol::session::UserContext) -> Option<String> {
+fn user_context_section(ctx: &wem_protocol::room::UserContext) -> Option<String> {
     ctx.open_document_title.as_ref().map(|title| {
         let mut s = format!("## Context\nDocument: \"{}\"", title);
         if let Some(ref id) = ctx.open_document_id {

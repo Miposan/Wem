@@ -16,18 +16,18 @@ use wem_protocol::event::{AgentEvent, SessionState};
 use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason};
 
 use super::permission::ToolCall;
-use super::session::{PendingApproval, Session};
+use super::chat_room::{PendingApproval, ChatRoom};
 use super::tools::{ToolContext, ToolResult};
 
 impl AgentLoop {
     /// 执行工具调用（含权限检查、并发分批、审批）。
     pub(crate) async fn execute_tools(
         &self,
-        _session: &Arc<Mutex<Session>>,
+        _room: &Arc<Mutex<ChatRoom>>,
         tool_calls: &[PendingToolCall],
         allowed_tools: &[String],
         working_dir: &std::path::Path,
-        session_id: &str,
+        room_id: &str,
     ) -> Vec<(String, ToolResult)> {
         let allowed_set: HashSet<&str> = allowed_tools.iter().map(String::as_str).collect();
         let restricted = !allowed_set.is_empty();
@@ -139,7 +139,7 @@ impl AgentLoop {
                             tc.name.clone(),
                             (*args).clone(),
                             working_dir,
-                            session_id,
+                            room_id,
                         )
                     })
                     .collect();
@@ -158,7 +158,7 @@ impl AgentLoop {
                         tc.name.clone(),
                         (*args).clone(),
                         working_dir,
-                        session_id,
+                        room_id,
                     )
                     .await;
                 results.push(r);
@@ -195,7 +195,7 @@ impl AgentLoop {
         for s in &scheduled {
             if let Scheduled::Ask(tc, args_val, decision) = s {
                 let result = self
-                    .handle_ask_permission(_session, tc, args_val, working_dir, session_id, decision.clone())
+                    .handle_ask_permission(_room, tc, args_val, working_dir, room_id, decision.clone())
                     .await;
                 results.push(result);
             }
@@ -211,7 +211,7 @@ impl AgentLoop {
         name: String,
         args: serde_json::Value,
         working_dir: &std::path::Path,
-        session_id: &str,
+        room_id: &str,
     ) -> (String, ToolResult) {
         // PreToolUse hook（对标 Claude Code，工具执行前用户命令可阻止）
         let pre_payload = serde_json::json!({ "tool": &name });
@@ -224,7 +224,7 @@ impl AgentLoop {
         let tool = self.tools.get(&name);
         let mut result = match &tool {
             Some(t) => {
-                let ctx = self.build_tool_context(working_dir, session_id);
+                let ctx = self.build_tool_context(working_dir, room_id);
                 t.execute(args, &ctx).await
             }
             None => ToolResult::error(format!("Unknown tool: {}", name)),
@@ -258,11 +258,11 @@ impl AgentLoop {
     /// 处理 Ask 权限的工具调用（审批 UI 等待 → 落规则 → 执行）。
     async fn handle_ask_permission(
         &self,
-        _session: &Arc<Mutex<Session>>,
+        _room: &Arc<Mutex<ChatRoom>>,
         tc: &PendingToolCall,
         args_val: &serde_json::Value,
         working_dir: &std::path::Path,
-        session_id: &str,
+        room_id: &str,
         decision: Decision,
     ) -> (String, ToolResult) {
         // 从 Ask 决策提取说明/原因/建议，随事件广播给前端/CLI 呈现
@@ -335,7 +335,7 @@ impl AgentLoop {
 
         let result = match self.tools.get(&tc.name) {
             Some(tool) => {
-                let ctx = self.build_tool_context(working_dir, session_id);
+                let ctx = self.build_tool_context(working_dir, room_id);
                 tool.execute(args_val.clone(), &ctx).await
             }
             None => ToolResult::error(format!("Unknown tool: {}", tc.name)),

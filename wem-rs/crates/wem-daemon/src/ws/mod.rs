@@ -27,7 +27,7 @@ use futures::stream::{SplitSink, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use wem_core::agent::runtime::AgentRuntimeHub;
+use wem_core::agent::hub::AgentHub;
 use wem_core::error::AppError;
 use wem_core::knowledge::storage::{SqliteStore, StoreEvent};
 use wem_protocol::event::AgentEvent;
@@ -90,11 +90,14 @@ async fn handle_text(text: &str, state: &WsState, sink: &WsSink) {
     reply(sink, resp).await;
 }
 
-/// method 总路由：按命名空间分发到 agent_rpc / knowledge_rpc。
+/// method 总路由：聊天室命名空间（agent_rpc 内部再分 chat_rooms/chat_room/agent）
+/// 与 knowledge 命名空间。
 async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
     let id = req.id.clone();
-    let result = if let Some(method) = req.method.strip_prefix("agent.") {
-        agent_rpc::handle(method, &req.params, state, sink).await
+    let result = if req.method.starts_with("chat_room")
+        || req.method.starts_with("agent.")
+    {
+        agent_rpc::handle(&req.method, &req.params, state, sink).await
     } else if let Some(method) = req.method.strip_prefix("documents.") {
         knowledge_rpc::handle_document(method, &req.params, state).await
     } else if let Some(method) = req.method.strip_prefix("blocks.") {
@@ -150,15 +153,15 @@ async fn notify<T: serde::Serialize>(
 
 // ─── 流式推送 ────────────────────────────────────────────────────
 
-/// `agent.chat` 流式推送：runtime 事件 → `agent.event` notification。
+/// `chat_room.send` 流式推送：runtime 事件 → `agent.event` notification。
 pub(super) async fn push_chat(
-    runtime: Arc<AgentRuntimeHub>,
-    session_id: &str,
+    runtime: Arc<AgentHub>,
+    chat_room_id: &str,
     message: String,
     request_id: Option<String>,
     sink: WsSink,
 ) {
-    match runtime.start_chat_stream(session_id, message, request_id).await {
+    match runtime.start_chat_stream(chat_room_id, message, request_id).await {
         Ok(mut rx) => {
             while let Ok(ev) = rx.recv().await {
                 let _ = notify(&sink, "agent.event", &ev).await;

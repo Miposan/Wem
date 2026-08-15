@@ -102,11 +102,11 @@ pub struct App {
 
 impl App {
     pub async fn new(client: Arc<dyn crate::daemon_api::DaemonApi>, model: String) -> Self {
-        let opts = wem_protocol::session::CreateSessionRequest {
+        let opts = wem_protocol::room::CreateChatRoomRequest {
             model: Some(model.clone()),
             ..Default::default()
         };
-        let session_id = client.create_session(Some(opts)).await.unwrap_or_default();
+        let chat_room_id = client.create_chat_room(Some(opts)).await.unwrap_or_default();
         let models = client.list_models().await.unwrap_or_default();
         let working_dir = std::env::current_dir().unwrap_or_default();
         let (git_branch, git_dirty) = read_git_status(&working_dir);
@@ -116,7 +116,7 @@ impl App {
             input: InputState::new(),
             chat: ChatState::new(),
             scroll: ScrollState::new(),
-            agent: AgentComm::new(client, models, session_id),
+            agent: AgentComm::new(client, models, chat_room_id),
             picker: SessionPicker::new(),
             env: EnvInfo::new(model, working_dir, git_branch, git_dirty),
             view: AppView::Chat,

@@ -504,8 +504,8 @@ mod tests {
     use wem_core::agent::hooks::HookEngine;
     use wem_core::agent::provider::llm_client::LlmClient;
     use wem_core::agent::provider::Provider;
-    use wem_core::agent::runtime::AgentRuntimeHub;
-    use wem_core::agent::session::SessionManager;
+    use wem_core::agent::chat_room::ChatRoomManager;
+    use wem_core::agent::hub::{AgentHub, DEFAULT_MAX_CONTEXT_TOKENS};
     use wem_core::agent::tools::ToolRegistry;
     use wem_core::knowledge::storage::SqliteStore;
     use wem_core::repo::init_memory_db;
@@ -527,11 +527,11 @@ mod tests {
         let registry = wem_core::agent::model_registry::ModelRegistry::from_providers(
             vec![(provider, info)], "test".into(),
         );
-        let runtime = Arc::new(AgentRuntimeHub::new(
-            Arc::new(SessionManager::with_db(db)),
+        let runtime = Arc::new(AgentHub::new(
+            Arc::new(ChatRoomManager::with_db(db)),
             registry,
             Arc::new(ToolRegistry::new()),
-            wem_core::agent::runtime::DEFAULT_MAX_CONTEXT_TOKENS,
+            DEFAULT_MAX_CONTEXT_TOKENS,
             HookEngine::new(vec![]),
         ));
         let daemon: Arc<dyn crate::daemon_api::DaemonApi> =

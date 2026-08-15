@@ -90,10 +90,10 @@ export interface UserContextPayload {
   selected_blocks?: Array<{ id: string }>
 }
 
-// ─── 会话（后端 session.rs Session / SessionSummary） ──────────
+// ─── 聊天室（后端 wem-protocol room.rs ChatRoomSummary） ─────
 
-/** 历史会话摘要（agent.sessions.list 返回） */
-export interface SessionSummary {
+/** 聊天室摘要（chat_rooms.list 返回） */
+export interface ChatRoomSummary {
   id: string
   title: string
   updated_at: string
@@ -109,7 +109,7 @@ export type ContentBlock =
   | { type: 'tool_use'; id: string; name: string; input: unknown }
   | { type: 'tool_result'; tool_use_id: string; content: string; is_error: boolean }
 
-/** 会话消息（agent.sessions.get 返回） */
+/** 聊天室消息（chat_rooms.get 返回） */
 export interface SessionMessage {
   role: MessageRole
   content: ContentBlock[]

@@ -1,34 +1,33 @@
-//! AgentRuntime — 传输层无关的运行时内核
+//! AgentHub — daemon 顶层的 agent 执行中枢
 //!
-//! 编排器：管理 session 生命周期、权限审批、事件订阅、AgentLoop 启动。
+//! 编排器：管理房间（ChatRoom）生命周期、权限审批、事件订阅、AgentLoop 启动。
 //! 不关心上层是 WS、HTTP 还是 CLI。
 //!
-//! 三层分离：
-//! - Session（纯对话历史）— 从 SessionManager 按需加载
-//! - AgentConfig（agent 能力）— 在 AgentRuntime 上
-//! - AgentRuntime（运行时状态）— 在 SessionManager 的 ActiveAgent 里
+//! 命名：AgentRuntime 管单房间的运行时状态；AgentHub 管 daemon 全局编排
+//! （ChatRoomManager + 模型注册表 + 工具注册表 + hooks + 统计）。
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use tokio::sync::{broadcast, Mutex};
 
-use crate::agent::model_registry::ModelRegistry;
 use wem_protocol::event::{AgentEvent, SessionState};
 use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::{AgentConfig, SessionSummary};
+use wem_protocol::room::AgentConfig;
 
 use crate::agent::loop_runner::{AgentLoop, AgentLoopDeps, PersistFn};
-use crate::agent::session::{AgentRuntime, Session, SessionManager};
+use crate::agent::model_registry::ModelRegistry;
+use crate::agent::chat_room::events::ChatRoomEvent;
+use crate::agent::chat_room::{AgentRuntime, ChatRoom, ChatRoomManager};
 use crate::agent::tools::ToolRegistry;
 
-/// 默认上下文窗口上限（会话未显式配置 max_context_tokens 时使用）。
+/// 默认上下文窗口上限（房间未显式配置 max_context_tokens 时使用）。
 /// 单一信息源：daemon 初始化 + 客户端测试共用此常量。
 pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;
 
 /// 顶层编排器（daemon 持有一个实例）
-pub struct AgentRuntimeHub {
-    session_manager: Arc<SessionManager>,
+pub struct AgentHub {
+    chat_room_manager: Arc<ChatRoomManager>,
     registry: ModelRegistry,
     tools: Arc<ToolRegistry>,
     max_context_tokens: u32,
@@ -36,16 +35,16 @@ pub struct AgentRuntimeHub {
     stats: Arc<crate::agent::stats::AgentStats>,
 }
 
-impl AgentRuntimeHub {
+impl AgentHub {
     pub fn new(
-        session_manager: Arc<SessionManager>,
+        chat_room_manager: Arc<ChatRoomManager>,
         registry: ModelRegistry,
         tools: Arc<ToolRegistry>,
         max_context_tokens: u32,
         hooks: crate::agent::hooks::HookEngine,
     ) -> Self {
         Self {
-            session_manager,
+            chat_room_manager,
             registry,
             tools,
             max_context_tokens,
@@ -54,32 +53,37 @@ impl AgentRuntimeHub {
         }
     }
 
-    // ─── Session 管理 ─────────────────────────────────────────
+    // ─── 房间管理 ─────────────────────────────────────────────
 
-    pub fn create_session(&self, mut config: AgentConfig) -> String {
+    pub fn create_chat_room(&self, mut config: AgentConfig) -> String {
         if config.allowed_tools.is_empty() {
             config.allowed_tools = self.tools.all_names();
         } else {
             let mut seen = HashSet::new();
             config.allowed_tools.retain(|name| seen.insert(name.clone()));
         }
-        self.session_manager.create_session(config)
+        self.chat_room_manager.create_chat_room(config)
     }
 
-    pub fn list_session_summaries(&self, workspace: Option<&str>) -> Vec<SessionSummary> {
-        self.session_manager.list_session_summaries(workspace)
+    /// 惰性装载房间（resume：不在内存则从事件流派生）
+    pub fn load_chat_room(&self, id: &str) -> bool {
+        self.chat_room_manager.load_chat_room(id).is_some()
     }
 
-    pub fn destroy_session(&self, id: &str) -> bool {
-        self.session_manager.destroy_session(id)
+    pub fn list_chat_room_summaries(&self, workspace: Option<&str>) -> Vec<wem_protocol::room::ChatRoomSummary> {
+        self.chat_room_manager.list_chat_room_summaries(workspace)
     }
 
-    pub fn get_session(&self, id: &str) -> Option<Arc<Mutex<Session>>> {
-        self.session_manager.get_session(id)
+    pub fn destroy_chat_room(&self, id: &str) -> bool {
+        self.chat_room_manager.destroy_chat_room(id)
+    }
+
+    pub fn get_chat_room(&self, id: &str) -> Option<Arc<Mutex<ChatRoom>>> {
+        self.chat_room_manager.get_chat_room(id)
     }
 
     pub fn get_runtime(&self, id: &str) -> Option<Arc<Mutex<AgentRuntime>>> {
-        self.session_manager.get_runtime(id)
+        self.chat_room_manager.get_runtime(id)
     }
 
     // ─── Chat ─────────────────────────────────────────────────
@@ -90,10 +94,13 @@ impl AgentRuntimeHub {
         user_msg: String,
         request_id: Option<String>,
     ) -> Result<broadcast::Receiver<AgentEvent>, StartChatError> {
-        let session = self.session_manager.get_session(id)
-            .ok_or(StartChatError::SessionNotFound)?;
-        let runtime = self.session_manager.get_runtime(id)
-            .ok_or(StartChatError::SessionNotFound)?;
+        // 惰性装载（resume 后首次发言直达；不存在返回 ChatRoomNotFound）
+        let room = self
+            .chat_room_manager
+            .load_chat_room(id)
+            .ok_or(StartChatError::ChatRoomNotFound)?;
+        let runtime = self.chat_room_manager.get_runtime(id)
+            .ok_or(StartChatError::ChatRoomNotFound)?;
 
         let normalized_request_id = normalize_request_id(request_id);
         let mut idempotent_retry = false;
@@ -108,7 +115,7 @@ impl AgentRuntimeHub {
                     if rt.active_request_id() == Some(req_id) {
                         idempotent_retry = true;
                     } else {
-                        return Err(StartChatError::SessionBusy);
+                        return Err(StartChatError::ChatRoomBusy);
                     }
                 } else {
                     rt.set_state(SessionState::Running);
@@ -116,7 +123,7 @@ impl AgentRuntimeHub {
                 }
             } else {
                 if matches!(rt.state, SessionState::Running | SessionState::WaitingApproval) {
-                    return Err(StartChatError::SessionBusy);
+                    return Err(StartChatError::ChatRoomBusy);
                 }
                 rt.set_state(SessionState::Running);
                 rt.begin_request(None);
@@ -124,19 +131,19 @@ impl AgentRuntimeHub {
         }
 
         if idempotent_retry {
-            let tx = self.session_manager.get_event_sender(id)
-                .ok_or(StartChatError::SessionNotFound)?;
+            let tx = self.chat_room_manager.get_event_sender(id)
+                .ok_or(StartChatError::ChatRoomNotFound)?;
             return Ok(tx.subscribe());
         }
 
-        self.spawn_loop(id, &session, &runtime, user_msg).await
-            .map_err(|_| StartChatError::SessionBusy)
+        self.spawn_loop(id, &room, &runtime, user_msg).await
+            .map_err(|_| StartChatError::ChatRoomBusy)
     }
 
     // ─── 控制 ────────────────────────────────────────────────
 
-    pub fn abort_session(&self, id: &str) {
-        if let Some(cancel) = self.session_manager.get_cancel_token(id) {
+    pub fn abort_chat_room(&self, id: &str) {
+        if let Some(cancel) = self.chat_room_manager.get_cancel_token(id) {
             cancel.cancel();
         }
     }
@@ -146,8 +153,8 @@ impl AgentRuntimeHub {
         id: &str,
         decision: ApprovalDecision,
     ) -> Result<(), ResolvePermissionError> {
-        let runtime = self.session_manager.get_runtime(id)
-            .ok_or(ResolvePermissionError::SessionNotFound)?;
+        let runtime = self.chat_room_manager.get_runtime(id)
+            .ok_or(ResolvePermissionError::ChatRoomNotFound)?;
 
         let pending = {
             let mut rt = runtime.lock().await;
@@ -166,10 +173,10 @@ impl AgentRuntimeHub {
     pub async fn update_user_context(
         &self,
         id: &str,
-        ctx: wem_protocol::session::UserContext,
+        ctx: wem_protocol::room::UserContext,
     ) -> Result<(), UpdateContextError> {
-        let runtime = self.session_manager.get_runtime(id)
-            .ok_or(UpdateContextError::SessionNotFound)?;
+        let runtime = self.chat_room_manager.get_runtime(id)
+            .ok_or(UpdateContextError::ChatRoomNotFound)?;
         runtime.lock().await.user_context = ctx;
         Ok(())
     }
@@ -180,9 +187,9 @@ impl AgentRuntimeHub {
 
     pub fn stats(&self) -> crate::agent::stats::StatsSnapshot { self.stats.snapshot() }
 
-    pub async fn set_session_model(&self, id: &str, model: String) -> Result<(), String> {
-        let runtime = self.session_manager.get_runtime(id)
-            .ok_or_else(|| "会话不存在".to_string())?;
+    pub async fn set_chat_room_model(&self, id: &str, model: String) -> Result<(), String> {
+        let runtime = self.chat_room_manager.get_runtime(id)
+            .ok_or_else(|| "房间不存在".to_string())?;
         if self.registry.resolve(&model).is_none() {
             return Err(format!("模型 '{model}' 未注册（无对应 provider 端点）"));
         }
@@ -194,14 +201,14 @@ impl AgentRuntimeHub {
 
     async fn spawn_loop(
         &self,
-        _session_id: &str,
-        session: &Arc<Mutex<Session>>,
+        chat_room_id: &str,
+        room: &Arc<Mutex<ChatRoom>>,
         runtime: &Arc<Mutex<AgentRuntime>>,
         user_msg: String,
     ) -> Result<broadcast::Receiver<AgentEvent>, ChatError> {
-        let event_tx = self.session_manager.get_event_sender(_session_id)
+        let event_tx = self.chat_room_manager.get_event_sender(chat_room_id)
             .ok_or(ChatError::Internal)?;
-        let cancel = self.session_manager.get_cancel_token(_session_id)
+        let cancel = self.chat_room_manager.get_cancel_token(chat_room_id)
             .ok_or(ChatError::Internal)?;
         let rx = event_tx.subscribe();
 
@@ -211,10 +218,10 @@ impl AgentRuntimeHub {
             (max_ctx, rt.permission.clone())
         };
 
-        // 持久化回调：闭包捕获 SessionManager，把消息快照落库
-        let sm = self.session_manager.clone();
-        let persist_fn: PersistFn = Arc::new(move |id: &str, msgs: &[crate::agent::provider::Message]| {
-            sm.save_messages(id, msgs);
+        // 事件写入回调：ChatRoomManager 的 append_event（唯一写入路径，内部处理物化）
+        let rm = self.chat_room_manager.clone();
+        let persist_fn: PersistFn = Arc::new(move |id: &str, actor: &str, event: ChatRoomEvent| {
+            rm.append_chat_room_event(id, actor, event);
         });
 
         let loop_runner = AgentLoop::new(AgentLoopDeps {
@@ -230,9 +237,9 @@ impl AgentRuntimeHub {
             runtime: runtime.clone(),
         });
 
-        let session = session.clone();
+        let room = room.clone();
         tokio::spawn(async move {
-            if let Err(e) = loop_runner.run(&session, user_msg).await {
+            if let Err(e) = loop_runner.run(&room, user_msg).await {
                 tracing::error!("Agent loop error: {e}");
             }
         });
@@ -251,18 +258,18 @@ pub enum ChatError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartChatError {
-    #[error("Session not found")]
-    SessionNotFound,
-    #[error("Session is already running")]
-    SessionBusy,
+    #[error("Room not found")]
+    ChatRoomNotFound,
+    #[error("Room is already running")]
+    ChatRoomBusy,
     #[error("Duplicate request")]
     DuplicateRequestId,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResolvePermissionError {
-    #[error("Session not found")]
-    SessionNotFound,
+    #[error("Room not found")]
+    ChatRoomNotFound,
     #[error("No pending approval")]
     NoPendingApproval,
     #[error("Approval channel closed")]
@@ -271,8 +278,8 @@ pub enum ResolvePermissionError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateContextError {
-    #[error("Session not found")]
-    SessionNotFound,
+    #[error("Room not found")]
+    ChatRoomNotFound,
 }
 
 fn normalize_request_id(request_id: Option<String>) -> Option<String> {

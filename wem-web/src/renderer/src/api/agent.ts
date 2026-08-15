@@ -13,7 +13,7 @@ import type {
   AgentEvent,
   ApprovalDecision,
   SessionMessage,
-  SessionSummary,
+  ChatRoomSummary,
   UserContextPayload,
 } from './types'
 
@@ -55,7 +55,7 @@ export async function listModels(): Promise<string[]> {
 }
 
 export async function setSessionModel(sessionId: string, model: string): Promise<void> {
-  await wsClient.rpc('agent.sessions.set_model', { session_id: sessionId, model })
+  await wsClient.rpc('chat_rooms.set_model', { chat_room_id: sessionId, model })
 }
 
 // ─── Session API ───
@@ -69,9 +69,9 @@ export interface CreateSessionOpts {
   allowedTools?: string[]
 }
 
-/** 创建会话（后端返回 session_id；权限模式恒为 bypass，不再下发） */
+/** 创建聊天室（后端返回 chat_room_id；权限模式恒为 bypass，不再下发） */
 export async function createSession(opts?: CreateSessionOpts): Promise<{ sessionId: string }> {
-  const r = await wsClient.rpc<{ session_id: string }>('agent.sessions.create', {
+  const r = await wsClient.rpc<{ chat_room_id: string }>('chat_rooms.create', {
     model: opts?.model,
     temperature: opts?.temperature,
     max_context_tokens: opts?.maxContextTokens,
@@ -79,22 +79,22 @@ export async function createSession(opts?: CreateSessionOpts): Promise<{ session
     working_dir: opts?.workingDir,
     allowed_tools: opts?.allowedTools,
   })
-  return { sessionId: r.session_id }
+  return { sessionId: r.chat_room_id }
 }
 
 export async function destroySession(id: string): Promise<void> {
-  await wsClient.rpc('agent.sessions.destroy', { session_id: id })
+  await wsClient.rpc('chat_rooms.destroy', { chat_room_id: id })
 }
 
-export async function listSessionSummaries(): Promise<SessionSummary[]> {
-  const r = await wsClient.rpc<{ sessions: SessionSummary[] }>('agent.sessions.list')
-  return r.sessions ?? []
+export async function listChatRoomSummaries(): Promise<ChatRoomSummary[]> {
+  const r = await wsClient.rpc<{ chat_rooms: ChatRoomSummary[] }>('chat_rooms.list')
+  return r.chat_rooms ?? []
 }
 
 /** 取 session 历史（messages），供切换会话时重建对话 */
 export async function getSession(id: string): Promise<{ messages: SessionMessage[] }> {
-  return wsClient.rpc<{ messages: SessionMessage[] }>('agent.sessions.get', {
-    session_id: id,
+  return wsClient.rpc<{ messages: SessionMessage[] }>('chat_rooms.get', {
+    chat_room_id: id,
   })
 }
 
@@ -103,7 +103,7 @@ export async function getSession(id: string): Promise<{ messages: SessionMessage
 /**
  * 发送消息并订阅流式事件。
  *
- * 返回 AbortController：调用方 abort() 时取消订阅并发 agent.abort。
+ * 返回 AbortController：调用方 abort() 时取消订阅并发 chat_room.abort。
  * onEvent 收 AgentEvent（内部标记 `{"type":"..."}`），done/error 时自动停止。
  */
 export function chatStream(
@@ -127,27 +127,27 @@ export function chatStream(
     }
   })
   wsClient
-    .rpc('agent.chat', { session_id: sessionId, message, request_id: requestId })
+    .rpc('chat_room.send', { chat_room_id: sessionId, message, request_id: requestId })
     .catch((e) => {
       off()
       onError(e)
     })
   controller.signal.addEventListener('abort', () => {
     off()
-    wsClient.rpc('agent.abort', { session_id: sessionId }).catch(() => {})
+    wsClient.rpc('chat_room.abort', { chat_room_id: sessionId }).catch(() => {})
   })
   return controller
 }
 
 export async function abortSession(sessionId: string): Promise<void> {
-  await wsClient.rpc('agent.abort', { session_id: sessionId })
+  await wsClient.rpc('chat_room.abort', { chat_room_id: sessionId })
 }
 
 export async function resolvePermission(
   sessionId: string,
   decision: ApprovalDecision,
 ): Promise<void> {
-  await wsClient.rpc('agent.resolve_permission', { session_id: sessionId, decision })
+  await wsClient.rpc('chat_room.resolve_permission', { chat_room_id: sessionId, decision })
 }
 
 // ─── 用户上下文 ───
@@ -156,5 +156,5 @@ export async function updateUserContext(
   sessionId: string,
   context: UserContextPayload,
 ): Promise<void> {
-  await wsClient.rpc('agent.update_context', { session_id: sessionId, context })
+  await wsClient.rpc('chat_room.update_context', { chat_room_id: sessionId, context })
 }

@@ -6,7 +6,7 @@ use crate::app::{App, AppPhase, ChatEntry, rebuild_entries};
 
 impl App {
     pub(crate) async fn open_session_picker(&mut self) {
-        self.picker.resume_items = self.agent.client.list_session_summaries().await.unwrap_or_default();
+        self.picker.resume_items = self.agent.client.list_chat_room_summaries().await.unwrap_or_default();
         self.picker.resume_selected = 0;
         if self.picker.resume_items.is_empty() {
             self.chat.entries.push(ChatEntry::SystemInfo { text: "没有可恢复的会话".into() });
@@ -17,7 +17,7 @@ impl App {
 
     pub async fn apply_pending_resume(&mut self) {
         let Some(id) = self.picker.pending_resume.take() else { return };
-        let messages = match self.agent.client.get_session(&id).await {
+        let messages = match self.agent.client.get_chat_room(&id).await {
             Ok(v) => v,
             Err(e) => {
                 self.chat.entries.push(ChatEntry::Error { text: format!("会话不存在: {e}") });
@@ -26,7 +26,7 @@ impl App {
             }
         };
         let entries = rebuild_entries(&messages);
-        self.agent.session_id = id;
+        self.agent.chat_room_id = id;
         self.chat.entries = entries;
         self.chat.streaming_text.clear();
         self.chat.streaming_thinking.clear();
@@ -39,11 +39,11 @@ impl App {
     }
 
     pub async fn create_new_session(&mut self) {
-        let opts = wem_protocol::session::CreateSessionRequest {
+        let opts = wem_protocol::room::CreateChatRoomRequest {
             model: Some(self.env.model.clone()),
             ..Default::default()
         };
-        match self.agent.client.create_session(Some(opts)).await {
+        match self.agent.client.create_chat_room(Some(opts)).await {
             Ok(new_id) => self.picker.pending_resume = Some(new_id),
             Err(e) => self.chat.entries.push(ChatEntry::Error { text: format!("创建会话失败: {e}") }),
         }

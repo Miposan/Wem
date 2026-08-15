@@ -14,9 +14,9 @@ import { Send, ChevronRight, ChevronDown, Check, X, Plus, Bot, Loader2, Wrench, 
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { wsClient } from '@/api/ws'
-import { createSession, listSessionSummaries, getSession, listModels, setSessionModel, abortSession } from '@/api/agent'
+import { createSession, listChatRoomSummaries, getSession, listModels, setSessionModel, abortSession } from '@/api/agent'
 import { useProjectStore } from '@/stores/projectStore'
-import type { AgentEvent, ApprovalDecision, SessionMessage, SessionSummary } from '@/api/types'
+import type { AgentEvent, ApprovalDecision, SessionMessage, ChatRoomSummary } from '@/api/types'
 
 // ─── 类型 ───
 
@@ -77,7 +77,7 @@ function rebuildEntries(messages: SessionMessage[]): Entry[] {
 export function AgentPanel() {
   const [entries, setEntries] = useState<Entry[]>([])
   const [input, setInput] = useState('')
-  const [sessions, setSessions] = useState<SessionSummary[]>([])
+  const [sessions, setSessions] = useState<ChatRoomSummary[]>([])
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [streaming, setStreaming] = useState(false)
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null)
@@ -97,7 +97,7 @@ export function AgentPanel() {
     wsClient.connect().then(async () => {
       if (cancelled) return
       try {
-        const list = await listSessionSummaries()
+        const list = await listChatRoomSummaries()
         if (cancelled) return
         setSessions(list)
         if (list.length > 0) {
@@ -120,7 +120,7 @@ export function AgentPanel() {
       if (cancelled) return
       setSessionId(id)
       setEntries([])
-      const list = await listSessionSummaries()
+      const list = await listChatRoomSummaries()
       if (!cancelled) setSessions(list)
     } catch (e) {
       console.error('[agent] new session', e)

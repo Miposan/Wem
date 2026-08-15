@@ -11,7 +11,7 @@ pub mod knowledge;
 pub mod message;
 pub mod permission;
 pub mod provider;
-pub mod session;
+pub mod room;
 pub mod stats;
 
 pub use config::{
@@ -27,5 +27,5 @@ pub use permission::{
     RuleSource, RuleUpdate, RuleValue,
 };
 pub use provider::{ProviderInfo, ThinkingField, WireApi};
-pub use session::{AgentConfig, BlockPreview, CreateSessionRequest, SessionSummary, UserContext};
+pub use room::{AgentConfig, BlockPreview, CreateChatRoomRequest, ChatRoomSummary, ParticipantKind, UserContext};
 pub use stats::{StatsSnapshot, ToolStat};

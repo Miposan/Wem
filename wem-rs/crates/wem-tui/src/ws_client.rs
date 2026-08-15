@@ -27,7 +27,7 @@ use super::daemon_api::DaemonApi;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::message::Message;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::session::{CreateSessionRequest, SessionSummary};
+use wem_protocol::room::{CreateChatRoomRequest, ChatRoomSummary};
 use wem_protocol::stats::StatsSnapshot;
 use wem_protocol::knowledge::{Block, Document};
 
@@ -133,7 +133,7 @@ impl AgentClient {
 impl DaemonApi for AgentClient {
     // ─── agent 业务 ──────────────────────────────────────────
 
-    async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String> {
+    async fn create_chat_room(&self, opts: Option<CreateChatRoomRequest>) -> Result<String, String> {
         let params = opts.map(|o| {
             json!({
                 "model": o.model,
@@ -145,25 +145,25 @@ impl DaemonApi for AgentClient {
             })
         });
         let r = self
-            .rpc::<Value>("agent.sessions.create", params.unwrap_or(Value::Null))
+            .rpc::<Value>("chat_rooms.create", params.unwrap_or(Value::Null))
             .await?;
-        r["session_id"]
+        r["chat_room_id"]
             .as_str()
             .map(String::from)
-            .ok_or_else(|| format!("create_session 响应缺 session_id: {r}"))
+            .ok_or_else(|| format!("create_chat_room 响应缺 chat_room_id: {r}"))
     }
 
     /// 发消息并订阅流式事件。先订阅再 rpc（避免漏事件）。
     async fn start_chat(
         &self,
-        session_id: &str,
+        chat_room_id: &str,
         message: &str,
         request_id: &str,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
         let rx = self.subscribe_events();
         self.rpc::<Value>(
-            "agent.chat",
-            json!({ "session_id": session_id, "message": message, "request_id": request_id }),
+            "chat_room.send",
+            json!({ "chat_room_id": chat_room_id, "message": message, "request_id": request_id }),
         )
         .await?;
         Ok(rx)
@@ -171,19 +171,19 @@ impl DaemonApi for AgentClient {
 
     async fn resolve_permission(
         &self,
-        session_id: &str,
+        chat_room_id: &str,
         decision: &ApprovalDecision,
     ) -> Result<(), String> {
         self.rpc::<Value>(
-            "agent.resolve_permission",
-            json!({ "session_id": session_id, "decision": decision }),
+            "chat_room.resolve_permission",
+            json!({ "chat_room_id": chat_room_id, "decision": decision }),
         )
         .await
         .map(|_| ())
     }
 
-    async fn abort_session(&self, session_id: &str) -> Result<(), String> {
-        self.rpc::<Value>("agent.abort", json!({ "session_id": session_id }))
+    async fn abort_chat_room(&self, chat_room_id: &str) -> Result<(), String> {
+        self.rpc::<Value>("chat_room.abort", json!({ "chat_room_id": chat_room_id }))
             .await
             .map(|_| ())
     }
@@ -196,23 +196,23 @@ impl DaemonApi for AgentClient {
             .ok_or_else(|| format!("list_models 响应缺 models: {r}"))
     }
 
-    async fn list_session_summaries(&self) -> Result<Vec<SessionSummary>, String> {
-        let r = self.rpc::<Value>("agent.sessions.list", Value::Null).await?;
-        serde_json::from_value(r["sessions"].clone()).map_err(|e| e.to_string())
+    async fn list_chat_room_summaries(&self) -> Result<Vec<ChatRoomSummary>, String> {
+        let r = self.rpc::<Value>("chat_rooms.list", Value::Null).await?;
+        serde_json::from_value(r["chat_rooms"].clone()).map_err(|e| e.to_string())
     }
 
     /// 取 session 历史（供 /resume 重建消息）。
-    async fn get_session(&self, session_id: &str) -> Result<Vec<Message>, String> {
+    async fn get_chat_room(&self, chat_room_id: &str) -> Result<Vec<Message>, String> {
         let r = self
-            .rpc::<Value>("agent.sessions.get", json!({ "session_id": session_id }))
+            .rpc::<Value>("chat_rooms.get", json!({ "chat_room_id": chat_room_id }))
             .await?;
         serde_json::from_value(r["messages"].clone()).map_err(|e| e.to_string())
     }
 
-    async fn set_session_model(&self, session_id: &str, model: &str) -> Result<(), String> {
+    async fn set_chat_room_model(&self, chat_room_id: &str, model: &str) -> Result<(), String> {
         self.rpc::<Value>(
-            "agent.sessions.set_model",
-            json!({ "session_id": session_id, "model": model }),
+            "chat_rooms.set_model",
+            json!({ "chat_room_id": chat_room_id, "model": model }),
         )
         .await
         .map(|_| ())

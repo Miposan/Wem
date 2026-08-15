@@ -1,0 +1,219 @@
+//! ChatRoomManager — 聊天室装载/卸载 + 事件追加 + AgentRuntime 生命周期
+//!
+//! 设计要点（见 docs/chat-room-model.md）：
+//! - **惰性物化**：create_chat_room 只建内存态；首条用户消息 append 时才落盘
+//!   （物化配置从 ActiveRoom 的无锁快照读——append 回调是 sync 的，不能碰 tokio Mutex）
+//! - **冷启动**：daemon 重启后不预装载任何房间；load_chat_room 按需从事件流派生
+//! - **事件追加**：append_chat_room_event 纯 DB 操作（唯一写入路径），内存派生缓存由
+//!   AgentLoop（async 侧）自行维护
+//! - **崩溃修复**：with_db 时合成未闭合的 turn_end(interrupted)
+
+use std::sync::Arc;
+
+use dashmap::DashMap;
+use tokio::sync::{broadcast, Mutex};
+use tokio_util::sync::CancellationToken;
+
+use wem_protocol::event::AgentEvent;
+use wem_protocol::room::{AgentConfig, ParticipantKind, ChatRoomSummary};
+
+use super::events::ChatRoomEvent;
+use super::ChatRoom;
+use super::runtime::AgentRuntime;
+use crate::repo::Db;
+
+/// MVP 主 agent 的固定 actor 标识（多 agent 落地后换真实 agent id）
+pub const MAIN_ACTOR: &str = "main";
+/// 用户参与者的固定 actor 标识
+pub const USER_ACTOR: &str = "user";
+
+/// 活跃房间的运行时包装：room（派生视图）+ runtime（状态）+ 通信管道
+struct ActiveRoom {
+    room: Arc<Mutex<ChatRoom>>,
+    runtime: Arc<Mutex<AgentRuntime>>,
+    /// 物化时的主 agent 配置快照（无锁读：sync 的 append 回调要用来落盘成员表）
+    config_snapshot: AgentConfig,
+    /// 取消令牌：直接访问，无需锁（abort/destroy 需要同步触发）
+    cancel: CancellationToken,
+    /// 事件广播：直接访问，无需锁（subscribe 不该阻塞）
+    event_tx: broadcast::Sender<AgentEvent>,
+}
+
+pub struct ChatRoomManager {
+    rooms: DashMap<String, ActiveRoom>,
+    db: Option<Db>,
+}
+
+impl ChatRoomManager {
+    pub fn new() -> Self {
+        Self { rooms: DashMap::new(), db: None }
+    }
+
+    /// 带 DB 构造（daemon）：启动时修复未闭合 turn，不做任何预装载（冷启动）
+    pub fn with_db(db: Db) -> Self {
+        crate::repo::chat_room_repo::repair_unclosed_turns(&db);
+        Self { rooms: DashMap::new(), db: Some(db) }
+    }
+
+    /// 新建房间：纯内存 + 预留 id（**不落盘**；首条用户消息才物化）。
+    /// 默认成员：user + 一个主 agent（带能力配置，随事件流持久化）。
+    pub fn create_chat_room(&self, config: AgentConfig) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        let workspace = if config.working_dir.as_os_str().is_empty() {
+            None
+        } else {
+            Some(config.working_dir.clone())
+        };
+        let room = ChatRoom::new(id.clone(), workspace);
+        let runtime = AgentRuntime::new(id.clone(), config.clone());
+        let (event_tx, _) = broadcast::channel(256);
+        self.rooms.insert(id.clone(), ActiveRoom {
+            room: Arc::new(Mutex::new(room)),
+            runtime: Arc::new(Mutex::new(runtime)),
+            config_snapshot: config,
+            cancel: CancellationToken::new(),
+            event_tx,
+        });
+        id
+    }
+
+    /// 取活跃房间（仅在内存中的）；不存在返回 None（调用方决定是否 load_room）
+    pub fn get_chat_room(&self, id: &str) -> Option<Arc<Mutex<ChatRoom>>> {
+        self.rooms.get(id).map(|e| e.room.clone())
+    }
+
+    /// 惰性装载：DB 有此房间且不在内存 → 读事件流派生 + 恢复主 agent 配置 → 驻留。
+    /// 已活跃直接返回；DB 无此房间返回 None。
+    pub fn load_chat_room(&self, id: &str) -> Option<Arc<Mutex<ChatRoom>>> {
+        if let Some(e) = self.rooms.get(id) {
+            return Some(e.room.clone());
+        }
+        let db = self.db.as_ref()?;
+        let conn = crate::repo::init::lock_db(db);
+        if !crate::repo::chat_room_repo::exists(&conn, id).unwrap_or(false) {
+            return None;
+        }
+        let events = crate::repo::chat_room_repo::load_events(&conn, id).ok()?;
+        // 从事件流恢复：workspace（meta）+ 主 agent 配置（agent_joined）+ 派生消息
+        let mut workspace: Option<std::path::PathBuf> = None;
+        let mut main_config: Option<AgentConfig> = None;
+        for r in &events {
+            match &r.event {
+                ChatRoomEvent::Meta { workspace: ws } => {
+                    workspace = ws.as_ref().map(std::path::PathBuf::from);
+                }
+                ChatRoomEvent::AgentJoined { kind: ParticipantKind::Main, config, .. } => {
+                    main_config = config.clone();
+                }
+                _ => {}
+            }
+        }
+        let messages = crate::repo::chat_room_repo::derive_messages(&conn, id).ok()?;
+        drop(conn);
+
+        let config = main_config.unwrap_or_default();
+        let room = ChatRoom::from_derived(id.to_string(), workspace, messages);
+        let runtime = AgentRuntime::new(id.to_string(), config.clone());
+        let (event_tx, _) = broadcast::channel(256);
+        self.rooms.insert(id.to_string(), ActiveRoom {
+            room: Arc::new(Mutex::new(room)),
+            runtime: Arc::new(Mutex::new(runtime)),
+            config_snapshot: config,
+            cancel: CancellationToken::new(),
+            event_tx,
+        });
+        tracing::info!("房间 {id} 惰性装载完成");
+        self.rooms.get(id).map(|e| e.room.clone())
+    }
+
+    pub fn get_runtime(&self, id: &str) -> Option<Arc<Mutex<AgentRuntime>>> {
+        self.rooms.get(id).map(|e| e.runtime.clone())
+    }
+
+    pub fn get_cancel_token(&self, id: &str) -> Option<CancellationToken> {
+        self.rooms.get(id).map(|e| e.cancel.clone())
+    }
+
+    pub fn get_event_sender(&self, id: &str) -> Option<broadcast::Sender<AgentEvent>> {
+        self.rooms.get(id).map(|e| e.event_tx.clone())
+    }
+
+    /// 追加事件（唯一写入路径，纯 DB 操作；内存派生缓存由 AgentLoop async 侧维护）：
+    /// - 房间未物化（DB 无索引行）且事件为用户消息 → 先物化（索引行 + 成员 + meta）
+    /// - message 事件同步维护索引行计数与 title
+    pub fn append_chat_room_event(&self, chat_room_id: &str, actor: &str, event: ChatRoomEvent) {
+        let Some(ref db) = self.db else { return };
+        let now = crate::util::now_iso();
+        let conn = crate::repo::init::lock_db(db);
+
+        let is_user_message = matches!(
+            (&event, actor),
+            (ChatRoomEvent::Message { message }, USER_ACTOR) if message.role == wem_protocol::message::Role::User
+        );
+        if is_user_message
+            && !crate::repo::chat_room_repo::exists(&conn, chat_room_id).unwrap_or(false)
+        {
+            // 物化配置从无锁快照读（sync 上下文不能碰 tokio Mutex）
+            let entry = self.rooms.get(chat_room_id);
+            let Some(active) = entry else { return };
+            let workspace = active
+                .config_snapshot
+                .working_dir
+                .to_string_lossy()
+                .into_owned();
+            let workspace = if workspace.is_empty() { None } else { Some(workspace) };
+            let participants = vec![
+                crate::repo::chat_room_repo::ParticipantRow {
+                    actor_id: USER_ACTOR.to_string(),
+                    kind: ParticipantKind::User,
+                    parent_actor: None,
+                    config: None,
+                },
+                crate::repo::chat_room_repo::ParticipantRow {
+                    actor_id: MAIN_ACTOR.to_string(),
+                    kind: ParticipantKind::Main,
+                    parent_actor: None,
+                    config: Some(active.config_snapshot.clone()),
+                },
+            ];
+            if let Err(e) = crate::repo::chat_room_repo::materialize(
+                &conn, chat_room_id, workspace.as_deref(), &participants, &now,
+            ) {
+                tracing::warn!("物化房间失败: {e}");
+                return;
+            }
+        }
+        if let Err(e) = crate::repo::chat_room_repo::append(&conn, chat_room_id, Some(actor), None, &event, &now) {
+            tracing::warn!("追加房间事件失败: {e}");
+        }
+    }
+
+    /// 销毁房间：先取消运行中的 turn，再卸载内存 + 删 DB（事件 + 索引 + 成员）
+    pub fn destroy_chat_room(&self, id: &str) -> bool {
+        if let Some(entry) = self.rooms.get(id) {
+            entry.cancel.cancel();
+        }
+        let removed = self.rooms.remove(id).is_some();
+        if removed
+            && let Some(ref db) = self.db {
+                let conn = crate::repo::init::lock_db(db);
+                if let Err(e) = crate::repo::chat_room_repo::delete_chat_room(&conn, id) {
+                    tracing::warn!("删除房间记录失败: {e}");
+                }
+            }
+        removed
+    }
+
+    /// 房间摘要列表（DB 索引行；workspace 过滤：None=全部）
+    pub fn list_chat_room_summaries(&self, workspace: Option<&str>) -> Vec<ChatRoomSummary> {
+        let Some(ref db) = self.db else { return Vec::new() };
+        let conn = crate::repo::init::lock_db(db);
+        crate::repo::chat_room_repo::list_chat_room_summaries(&conn, workspace).unwrap_or_default()
+    }
+}
+
+impl Default for ChatRoomManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}

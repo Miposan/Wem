@@ -110,8 +110,8 @@ impl App {
             }
             _ => {
                 let client = self.agent.client.clone();
-                let sid = self.agent.session_id.clone();
-                tokio::spawn(async move { let _ = client.abort_session(&sid).await; });
+                let sid = self.agent.chat_room_id.clone();
+                tokio::spawn(async move { let _ = client.abort_chat_room(&sid).await; });
                 self.chat.finalize_streaming();
                 self.chat.entries.push(ChatEntry::SystemInfo { text: "(cancelled)".into() });
                 self.phase = AppPhase::Cancelling;
