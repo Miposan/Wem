@@ -1,12 +1,12 @@
 //! 块 ↔ Markdown 双向转换
 //!
 //! 编辑/显示用 Markdown 源码，存储用结构化块（类型从语法推导）：
-//! - `blocks_to_markdown`：块 → Markdown（打开文档时）
-//! - `markdown_to_blocks`：Markdown → 块（保存时，类型从语法推导）
-//! - `reconcile_ids`：新旧块按顺序匹配，相同 type+content 保留原块 ID（引用不断）
+//! - blocks_to_markdown：块 → Markdown（打开文档时）
+//! - markdown_to_blocks：Markdown → 块（保存时，类型从语法推导）
+//! - reconcile_ids：新旧块按顺序匹配，相同 type+content 保留原块 ID（引用不断）
 //!
-//! 块类型 = Markdown 语法结构：`# ` → heading、`- ` → list_item（缩进→indent）、
-//! ` ``` ` → code_block、`> ` → blockquote、`---` → thematic_break、其他 → paragraph。
+//! 块类型 = Markdown 语法结构：#  → heading、-  → list_item（缩进→indent）、
+//!  `  → code_block、>  → blockquote、--- → thematic_break、其他 → paragraph。
 
 use wem_protocol::knowledge::{Block, BlockProperties, BlockType};
 
@@ -99,7 +99,7 @@ pub fn markdown_to_blocks(text: &str) -> Vec<NewBlock> {
     while i < lines.len() {
         let line = lines[i];
 
-        // 代码块（``` 到闭合 ```）
+        // 代码块（`` 到闭合 ``）
         if let Some(rest) = line.trim_start().strip_prefix("```") {
             let lang = rest.trim().to_string();
             let mut code = String::new();

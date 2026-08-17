@@ -1,7 +1,7 @@
-//! 压缩 — 截断 + LLM 摘要 + boundary 追加（吸收原 compressor.rs）
+//! 压缩 — 截断 + LLM 摘要 + boundary 追加
 //!
-//! 行动前组装时预判触发（阈值见 ContextPolicy.compact_threshold）：
-//! 摘要作为 `compact_boundary` 事件追加（历史永不改写），房间派生视图刷新为
+//! 行动前组装时预判触发：
+//! 摘要作为 compact_boundary 事件追加（历史永不改写），房间派生视图刷新为
 //! 「摘要 + 保留尾部」。配对不变量：boundary 只落在 tool_use↔tool_result 配对完整边界。
 
 use std::sync::Arc;
@@ -32,16 +32,28 @@ fn tool_result_limit(max_tokens: u32) -> usize {
 }
 
 /// 第一层：截断过长的 tool result（零成本；UTF-8 字符边界安全）
+///
+/// 预算按整个工具结果算（不是单个 Text 子块）——多个子块各自贴线会合计超标。
+/// 只截 Text 子块；Image 子块不截（大小防线在产出侧，file_read 限 3.75MB）。
 pub(crate) fn truncate_tool_results(messages: &mut [Message], max_tokens: u32) {
     let limit = tool_result_limit(max_tokens);
     for msg in messages.iter_mut() {
         for block in msg.content.iter_mut() {
-            if let ContentBlock::ToolResult { content, .. } = block
-                && content.len() > limit
-            {
-                let original_len = content.len();
-                content.truncate(content.floor_char_boundary(limit));
-                content.push_str(&format!("\n[truncated from {original_len} chars]"));
+            if let ContentBlock::ToolResult { content, .. } = block {
+                let mut used = 0usize;
+                for sub in content.iter_mut() {
+                    if let ContentBlock::Text { text } = sub {
+                        let remaining = limit.saturating_sub(used);
+                        if text.len() > remaining {
+                            let original_len = text.len();
+                            text.truncate(text.floor_char_boundary(remaining));
+                            text.push_str(&format!("\n[truncated from {original_len} chars]"));
+                            used = limit; // 预算耗尽，后续 Text 子块清空
+                        } else {
+                            used += text.len();
+                        }
+                    }
+                }
             }
         }
     }

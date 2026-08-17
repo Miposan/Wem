@@ -1,7 +1,7 @@
-//! ContextFragment — 消息来源标注（对标 Codex `ContextualUserFragment`）
+//! ContextFragment — 消息来源标注（对标 Codex ContextualUserFragment）
 //!
 //! 不同来源注入的上下文（IDE 环境 / 权限画像 / token 预算 / 当前时间…）统一实现此 trait，
-//! 渲染成 XML 标签自描述的文本块：`<wem_context source="X">body</wem_context>`。
+//! 渲染成 XML 标签自描述的文本块：<wem_context source="X">body</wem_context>。
 //! 这是「消息注入协议」——客户端构造注入内容、服务端识别标签裁剪，双方共享同一约定。
 
 use std::fmt::Write as _;

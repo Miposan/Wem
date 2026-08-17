@@ -6,24 +6,24 @@
 //!
 //! | 表 | 用途 |
 //! |----|------|
-//! | `chat_rooms` / `chat_room_events` / `chat_room_participants` | 聊天室（群聊式任务容器）：索引 + append-only 事件流本体 + 成员表 |
-//! | `knowledge_documents` | 知识库文档树（Document 领域实体） |
-//! | `knowledge_blocks` | 文档内容块（Block，逻辑平铺存储） |
-//! | `block_tree_index` | 块树派生索引（可重建，非权威） |
-//! | `knowledge_blocks_fts` | 全文搜索虚拟表 |
+//! | chat_rooms / chat_room_events / chat_room_participants | 聊天室（群聊式任务容器）：索引 + append-only 事件流本体 + 成员表 |
+//! | knowledge_documents | 知识库文档树（Document 领域实体） |
+//! | knowledge_blocks | 文档内容块（Block，逻辑平铺存储） |
+//! | block_tree_index | 块树派生索引（可重建，非权威） |
+//! | knowledge_blocks_fts | 全文搜索虚拟表 |
 //!
-//! 会话模型：事件流（`chat_room_events`）是唯一真相，消息/摘要/内存态全是投影
-//! （见 docs/chat-room-model.md）。老 `agent_sessions`/`agent_messages` 已退役。
+//! 会话模型：事件流（chat_room_events）是唯一真相，消息/摘要/内存态全是投影
+//! （见 docs/chat-room-model.md）。老 agent_sessions/agent_messages 已退役。
 
 // ─── PRAGMA 配置 ────────────────────────────────────────────────
 
 /// SQLite 连接时执行的 PRAGMA 语句
 ///
-/// - `journal_mode = WAL`：写前日志，支持并发读写
-/// - `foreign_keys = ON`：启用外键约束
-/// - `busy_timeout = 5000`：锁等待 5 秒
-/// - `cache_size = -64000`：64MB 缓存
-/// - `synchronous = NORMAL`：WAL 模式下足够安全
+/// - journal_mode = WAL：写前日志，支持并发读写
+/// - foreign_keys = ON：启用外键约束
+/// - busy_timeout = 5000：锁等待 5 秒
+/// - cache_size = -64000：64MB 缓存
+/// - synchronous = NORMAL：WAL 模式下足够安全
 pub const PRAGMAS: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -114,8 +114,8 @@ pub const CREATE_KNOWLEDGE_DOCUMENTS_INDEXES: &[&str] = &[
 
 /// 知识库内容块表（Block 领域实体）
 ///
-/// 逻辑平铺存储：块按 `sort` 线性顺序，无物理父子。树关系由派生索引
-/// `block_tree_index` 表达（标题区间/列表缩进推导，写入时物化，可重建）。
+/// 逻辑平铺存储：块按 sort 线性顺序，无物理父子。树关系由派生索引
+/// block_tree_index 表达（标题区间/列表缩进推导，写入时物化，可重建）。
 pub const CREATE_KNOWLEDGE_BLOCKS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS knowledge_blocks (
     block_id        TEXT PRIMARY KEY,
@@ -143,8 +143,8 @@ pub const CREATE_KNOWLEDGE_BLOCKS_INDEXES: &[&str] = &[
 
 /// 块树派生索引：标题区间/列表缩进推导的父块与层级。
 ///
-/// **纯派生**：任何时候可从 `knowledge_blocks` 全量重建，不是权威数据。
-/// 查询树关系（折叠/大纲/子块）走此表；编辑只改 `knowledge_blocks`。
+/// 纯派生：任何时候可从 knowledge_blocks 全量重建，不是权威数据。
+/// 查询树关系（折叠/大纲/子块）走此表；编辑只改 knowledge_blocks。
 pub const CREATE_BLOCK_TREE_INDEX_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS block_tree_index (
     block_id  TEXT PRIMARY KEY,

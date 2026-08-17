@@ -1,6 +1,6 @@
 //! Header 状态栏（1 行）—— 对标 Claude Code / CodeWhale HeaderWidget
 //!
-//! 职责：**你在哪 + 用什么** — 品牌 + 权限模式 + 环境（model / context% / git）。
+//! 职责：你在哪 + 用什么 — 品牌 + 权限模式 + 环境（model / context% / git）。
 //! 权限模式（bypass 等）是环境级常驻信息，放上方一眼可见；
 //! 动态状态（status / tokens / hints）在 footer，不在此重复。
 

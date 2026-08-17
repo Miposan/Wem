@@ -1,7 +1,7 @@
 //! 工具执行（从 loop_runner.rs 拆出）
 //!
 //! 权限检查 → 并发分批 → 审批 → 执行单工具（含 Pre/PostToolUse hooks、超大输出落盘）。
-//! 所有方法都是 `impl AgentLoop` 的扩展——调用方零改动（仍是 `self.execute_tools(...)`）。
+//! 所有方法都是 impl AgentLoop 的扩展——调用方零改动（仍是 self.execute_tools(...)）。
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -229,7 +229,7 @@ impl AgentLoop {
             None => ToolResult::error(format!("Unknown tool: {}", name)),
         };
         // 超大输出落盘（对标 Claude Code maxResultSizeChars），避免撑爆上下文窗口。
-        // 成功与失败结果**都**截断——失败的 shell_exec（编译错误墙/崩溃转储）输出可能上 MB，
+        // 成功与失败结果都截断——失败的 shell_exec（编译错误墙/崩溃转储）输出可能上 MB，
         // 若只截成功，一次失败就能塞满上下文窗口。
         if let Some(t) = &tool {
             let max = t.max_result_chars();

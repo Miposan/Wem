@@ -165,7 +165,7 @@ impl PermissionEngine {
         self.mode
     }
 
-    /// 核心决策入口 — 对照 `hasPermissionsToUseToolInner`
+    /// 核心决策入口 — 对照 hasPermissionsToUseToolInner
     pub fn check(&mut self, call: &ToolCall<'_>) -> Decision {
         let matcher = RuleMatcher {
             tool_name: call.name,

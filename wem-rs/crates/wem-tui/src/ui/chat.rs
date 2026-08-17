@@ -1,13 +1,13 @@
 //! 聊天区渲染 —— 对话条目、流式文本、工具卡片
 //!
 //! 渲染流程（方向 2/3 合并方案）：
-//! 1. `build_logical_lines` 把 entries/streaming 转成带样式的逻辑行（保留各 entry 样式逻辑）
-//! 2. `layout::wrap_lines` 按终端宽度 wrap 成视觉行 —— 解决 Paragraph::wrap 拿不到真实行数的问题
-//! 3. 按 scroll 取 `[scroll, scroll+visible)` 虚拟窗口渲染（长对话只绘制可见行）
+//! 1. build_logical_lines 把 entries/streaming 转成带样式的逻辑行（保留各 entry 样式逻辑）
+//! 2. layout::wrap_lines 按终端宽度 wrap 成视觉行 —— 解决 Paragraph::wrap 拿不到真实行数的问题
+//! 3. 按 scroll 取 [scroll, scroll+visible) 虚拟窗口渲染（长对话只绘制可见行）
 //! 4. 边缘 ▲/▼ 指示上方/下方仍有未显示内容；滚动脱离最新内容时，
 //!    底部浮动 Jump to bottom 按钮 + 顶部吸附最近用户消息（对标 Claude Code）
 //!
-//! 配色统一走 `theme`（对标 Claude Code 语义化真彩色）。
+//! 配色统一走 theme（对标 Claude Code 语义化真彩色）。
 
 use std::sync::Arc;
 
@@ -256,7 +256,7 @@ fn build_logical_lines(app: &App, width: usize) -> LogicalLines {
                     Arc::new(markdown::parse(text))
                 });
                 let mut md = markdown::render_parsed(parsed_md, (width.saturating_sub(2)).max(20) as u16);
-                // 去掉正文**前导**空行：模型常在 thinking 后换行再写正文（text 以 \n 开头），
+                // 去掉正文前导空行：模型常在 thinking 后换行再写正文（text 以 \n 开头），
                 // markdown 会渲染出前导空行，造成 thinking 折叠行和正文之间出现不该有的空隙。
                 while md.first().is_some_and(|l| l.spans.iter().all(|s| s.content.is_empty())) {
                     md.remove(0);
@@ -429,7 +429,7 @@ fn build_logical_lines(app: &App, width: usize) -> LogicalLines {
 }
 
 /// 工具折叠摘要：按工具语义化（避免拿内容首行当摘要——file_read 首行是带行号的内容，
-/// 又长又没信息量）。file_edit 用 diff 统计（`+N −M`），读/搜类用行数，其余截短首行。
+/// 又长又没信息量）。file_edit 用 diff 统计（+N −M），读/搜类用行数，其余截短首行。
 fn tool_summary(name: &str, res: &str) -> String {
     match name {
         "file_edit" => {
@@ -515,8 +515,16 @@ mod tests {
         let db = init_memory_db();
         let store = Arc::new(SqliteStore::new(db.clone()));
         let provider: Arc<dyn Provider> = Arc::new(ChatClient::new(
-            "k".into(), "http://localhost".into(), "test".into(), 1000, &HashMap::new(), None,
-            wem_protocol::provider::RequestOptions::default(),
+            wem_core::agent::provider::ClientConfig {
+                api_key: "k".into(),
+                base_url: "http://localhost".into(),
+                model: "test".into(),
+                max_tokens: 1000,
+                headers: HashMap::new(),
+                options: Default::default(),
+                vision_models: Default::default(),
+            },
+            None,
         ));
         let info = wem_protocol::provider::ProviderInfo {
             id: "test".into(), name: "test".into(), base_url: "http://localhost".into(),
@@ -524,7 +532,7 @@ mod tests {
             api_key: None, env_key: None, thinking_field: None, reasoning_effort: None,
             thinking_enabled: None, thinking_budget: None, max_tokens: None, temperature: None,
             http_headers: HashMap::new(), env_http_headers: HashMap::new(),
-            models: vec!["test".into()],
+            models: vec![wem_protocol::provider::ModelInfo::Id("test".into())],
         };
         let registry = wem_core::agent::model_registry::ModelRegistry::from_providers(
             vec![(provider, info)], "test".into(),

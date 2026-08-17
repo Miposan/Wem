@@ -1,9 +1,9 @@
 //! 权限配置加载
 //!
-//! 加载 `.wem/permissions.json`（Project）与 `~/.wem/permissions.json`（Global）。
+//! 加载 .wem/permissions.json（Project）与 ~/.wem/permissions.json（Global）。
 //!
-//! 与 `settings.rs` 的区别：settings 是前端管 schema、后端仅做文件 I/O 的用户设置；
-//! **权限配置是后端安全核心，schema 由后端定义与校验**——绝不允许前端随意写入绕过。
+//! 与 settings.rs 的区别：settings 是前端管 schema、后端仅做文件 I/O 的用户设置；
+//! 权限配置是后端安全核心，schema 由后端定义与校验——绝不允许前端随意写入绕过。
 
 use std::path::{Path, PathBuf};
 
@@ -48,7 +48,7 @@ impl PermissionConfig {
         }
     }
 
-    /// 将字符串规则列表解析成 `(RuleValue, Behavior)` 对（仅 deny/ask，bypass 模型下无 allow）
+    /// 将字符串规则列表解析成 (RuleValue, Behavior) 对（仅 deny/ask，bypass 模型下无 allow）
     pub fn to_rules(&self, source: RuleSource) -> Vec<LoadedRule> {
         let mut out = Vec::new();
         for s in &self.deny {
@@ -63,17 +63,17 @@ impl PermissionConfig {
 
 // ─── 配置路径 ──────────────────────────────────────────────────
 
-/// 全局配置路径 `~/.wem/permissions.json`
+/// 全局配置路径 ~/.wem/permissions.json
 pub fn global_config_path() -> Option<PathBuf> {
     home_dir().map(|h| h.join(".wem").join("permissions.json"))
 }
 
-/// 项目配置路径 `<working_dir>/.wem/permissions.json`
+/// 项目配置路径 <working_dir>/.wem/permissions.json
 pub fn project_config_path(working_dir: &Path) -> PathBuf {
     working_dir.join(".wem").join("permissions.json")
 }
 
-/// 家目录：Unix 取 `$HOME`，Windows 取 `$USERPROFILE`
+/// 家目录：Unix 取 $HOME，Windows 取 $USERPROFILE
 pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))

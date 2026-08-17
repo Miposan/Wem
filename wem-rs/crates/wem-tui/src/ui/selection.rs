@@ -1,6 +1,6 @@
 //! 自建鼠标文本选择（对标 Claude Code）
 //!
-//! 选区锚定**绝对视觉行**（聊天内容中的行索引）+ 列（相对聊天区 x），
+//! 选区锚定绝对视觉行（聊天内容中的行索引）+ 列（相对聊天区 x），
 //! 而非终端 cell —— 这样虚拟滚动时选区跟随内容（不随 ratatui buffer 重建错位）。
 //! apply_highlight/extract_text 按当前 scroll 把绝对行映射回窗口内的 buffer cell。
 

@@ -1,6 +1,6 @@
 //! 分数排序（fractional index）—— 块的文档内线性序生成算法
 //!
-//! 平铺语义：块无物理父子，`sort` 是文档内全局线性序（字符串，按字节序比较）。
+//! 平铺语义：块无物理父子，sort 是文档内全局线性序（字符串，按字节序比较）。
 //! 中点法保证任意两相邻块之间总能插入新值，无需重排后续块。
 
 use rusqlite::{params, Connection};
@@ -9,7 +9,7 @@ use super::super::StoreError;
 
 /// 计算文档级线性 sort（中点法）。
 ///
-/// - `after`/`before`：插到指定块的前/后（取目标 sort 与相邻 sort 的中点）
+/// - after/before：插到指定块的前/后（取目标 sort 与相邻 sort 的中点）
 /// - 都不给：append 到文档末尾（最大 sort 追加）
 pub(super) fn compute_position(
     conn: &Connection,
@@ -110,7 +110,7 @@ pub(super) fn mid_position(lo: &str, hi: Option<&str>) -> String {
     }
 }
 
-/// 生成严格小于 `h` 的位置字节（h 为位置串字符，正常 >= '0'=0x30）
+/// 生成严格小于 h 的位置字节（h 为位置串字符，正常 >= '0'=0x30）
 fn small_below(h: u8) -> char {
     // 在可打印下限(0x20)与 h 之间取中点；h 接近下限时退到 h-1
     let b = if h > 0x22 { (0x20 + h) / 2 } else { h.saturating_sub(1) };

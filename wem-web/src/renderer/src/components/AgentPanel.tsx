@@ -63,7 +63,15 @@ function rebuildEntries(messages: SessionMessage[]): Entry[] {
           const e = entries[idx]
           if (e.kind === 'tool') {
             e.status = block.is_error ? 'error' : 'done'
+            // 文字子块拼结果文本；图片子块先标注路径（缩略图渲染后续）
             e.result = block.content
+              .map((sub) => {
+                if (sub.type === 'text') return sub.text
+                if (sub.type === 'image') return `[image] ${sub.path}`
+                return ''
+              })
+              .filter(Boolean)
+              .join('\n')
           }
         }
       }

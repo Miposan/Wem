@@ -1,7 +1,7 @@
 //! ChatRoom 数据访问层
 //!
-//! 事件流（`chat_room_events`）是唯一真相：本模块负责事件的追加、
-//! 消息视图的折叠派生、索引行（`chat_rooms`）维护与崩溃修复。
+//! 事件流（chat_room_events）是唯一真相：本模块负责事件的追加、
+//! 消息视图的折叠派生、索引行（chat_rooms）维护与崩溃修复。
 //! 老的 agent_sessions/agent_messages 全量重写模式已随 ChatRoom 模型退役。
 
 use rusqlite::{params, Connection};
@@ -162,16 +162,18 @@ pub fn load_events(conn: &Connection, chat_room_id: &str) -> Result<Vec<EventRow
     let mut out = Vec::new();
     for r in rows {
         let (seq, actor, audience, data) = r?;
-        // 未知事件类型跳过（前向兼容：新版本写入的事件旧版本读取不炸）
-        if let Ok(event) = serde_json::from_str::<ChatRoomEvent>(&data) {
-            out.push(EventRow { seq, actor, audience, event });
+        // 未知事件类型跳过（前向兼容：新版本写入的事件旧版本读取不炸）。
+        // 反序列化失败要告警——静默跳过会留下孤儿 tool_use（协议 400）且无从排查
+        match serde_json::from_str::<ChatRoomEvent>(&data) {
+            Ok(event) => out.push(EventRow { seq, actor, audience, event }),
+            Err(e) => tracing::warn!(seq, error = %e, "chat_room 事件反序列化失败，已跳过（schema 变更前的旧数据或损坏行）"),
         }
     }
     Ok(out)
 }
 
 /// 折叠派生消息视图（全房间视角）：
-/// 取**最新** compact_boundary，其摘要作为头部，之前的消息全部跳过，
+/// 取最新 compact_boundary，其摘要作为头部，之前的消息全部跳过，
 /// 之后的消息原样输出。tool 配对不变量由写入侧保证（boundary 只落在配对完整边界）。
 pub fn derive_messages(conn: &Connection, chat_room_id: &str) -> Result<Vec<Message>, rusqlite::Error> {
     let events = load_events(conn, chat_room_id)?;

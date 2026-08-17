@@ -2,9 +2,9 @@
 //!
 //! 全局跨 session 累计 agent 的关键指标：轮数、token、工具调用、完成/出错/取消。
 //! 由 AgentLoop 在 run() 循环里更新（原子操作 + 短临界区），
-//! 通过 [`AgentStats::snapshot`] 查询（供 `/stats` 命令 / daemon HTTP 展示）。
+//! 通过 AgentStats::snapshot 查询（供 /stats 命令 / daemon HTTP 展示）。
 //!
-//! 快照类型 [`StatsSnapshot`] / [`ToolStat`] 是协议类型（在 wem-protocol），
+//! 快照类型 StatsSnapshot / ToolStat 是协议类型（在 wem-protocol），
 //! 客户端展示统计用同一份定义。
 
 use std::collections::HashMap;

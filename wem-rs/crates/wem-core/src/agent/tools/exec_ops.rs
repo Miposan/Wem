@@ -1,11 +1,11 @@
 //! ExecOps — 持久进程工具（exec_command / write_stdin）
 //!
-//! 对齐 Codex unified_exec：进程用 PTY 起、跨工具调用存活，`process_id` 接管。
-//! - `exec_command`：起新进程或接管已有进程，yield 收集输出（非杀进程超时）
-//! - `write_stdin`：向运行中的进程写输入（交互）/ 轮询新输出
+//! 对齐 Codex unified_exec：进程用 PTY 起、跨工具调用存活，process_id 接管。
+//! - exec_command：起新进程或接管已有进程，yield 收集输出（非杀进程超时）
+//! - write_stdin：向运行中的进程写输入（交互）/ 轮询新输出
 //!
 //! category = Shell（非只读：命令可能改状态，接受现有 shell 权限判定）。
-//! 复用 shell_exec 的 `command_target`（供权限引擎做命令规则匹配）。
+//! 复用 shell_exec 的 command_target（供权限引擎做命令规则匹配）。
 
 use std::path::PathBuf;
 use std::time::Duration;

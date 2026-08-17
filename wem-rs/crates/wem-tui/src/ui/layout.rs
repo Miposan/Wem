@@ -1,13 +1,13 @@
 //! 聊天区视觉行测量 —— 按终端宽度把逻辑行 wrap 成视觉行。
 //!
-//! 为什么自建而不依赖 ratatui `Paragraph::wrap`：后者内部折叠超长行，
+//! 为什么自建而不依赖 ratatui Paragraph::wrap：后者内部折叠超长行，
 //! 但调用方拿不到折叠后的真实行数，导致 auto_scroll 到底不准、
 //! 滚动指示无法判断真实溢出。这里显式测量，让虚拟滚动与滚动指示共用同一份精确数据。
 
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
-/// 把单个逻辑 `Line` 按显示宽度 `width` wrap 成若干视觉行。
+/// 把单个逻辑 Line 按显示宽度 width wrap 成若干视觉行。
 ///
 /// 逐字符按 unicode 显示宽度累加，超出宽度即断行；保留各 Span 样式。
 /// 字符级断行（中文无词边界，词级 wrap 不通用），对标终端通用换行行为。

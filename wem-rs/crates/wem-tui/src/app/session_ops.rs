@@ -120,8 +120,24 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                             if let Some(&idx) = tool_index.get(tool_use_id)
                                 && let ChatEntry::ToolCard { status, result, .. } = &mut entries[idx] {
                                     *status = if *is_error { ToolCallStatus::Error } else { ToolCallStatus::Done };
-                                    *result = Some(content.clone());
+                                    // 文字子块拼结果文本；图片子块附路径标注
+                                    //（终端内嵌图片渲染是后续课题，先占位）
+                                    let mut text = String::new();
+                                    for sub in content {
+                                        match sub {
+                                            ContentBlock::Text { text: t } => text.push_str(t),
+                                            ContentBlock::Image { path } => {
+                                                text.push_str(&format!("\n[image] {path}"));
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    *result = Some(text);
                                 }
+                        }
+                        ContentBlock::Image { path } => {
+                            // 用户贴图入口（第二刀）暂无，兜底占位防漏渲染
+                            entries.push(ChatEntry::SystemInfo { text: format!("[image] {path}") });
                         }
                         ContentBlock::ToolUse { .. } => {}
                         ContentBlock::Thinking { .. } => {}
@@ -145,6 +161,8 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                             tool_index.insert(id.clone(), entries.len());
                             entries.push(ChatEntry::ToolCard { id: id.clone(), name: name.clone(), args_summary: summarize_args(input), status: ToolCallStatus::Running, result: None });
                         }
+                        // Image 只出现在 user 侧（工具结果 / 贴图），assistant 忽略
+                        ContentBlock::Image { .. } => {}
                         ContentBlock::ToolResult { .. } => {}
                     }
                 }

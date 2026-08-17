@@ -10,19 +10,31 @@ use crate::agent::exec::ExecManager;
 use wem_protocol::event::AgentEvent;
 use wem_protocol::permission::Decision;
 
-/// 工具执行结果
+/// 工具执行结果（工具视角：文字输出 + 附带图片路径）
+///
+/// content 是给模型看的文字；images 是产出的图片文件路径（file_read 读图片、
+/// 截图类工具）。executor 组装成协议层 ContentBlock::ToolResult 时，文字成
+/// Text 子块、图片成 Image 子块。图片不走 40k 字符截断——大小防线在产出侧
+/// （file_read 限 5MB）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResult {
     pub content: String,
+    /// 附带图片的本地路径（空 = 纯文字结果，绝大多数工具）
+    #[serde(default)]
+    pub images: Vec<String>,
     pub is_error: bool,
 }
 
 impl ToolResult {
     pub fn ok(content: impl Into<String>) -> Self {
-        Self { content: content.into(), is_error: false }
+        Self { content: content.into(), images: Vec::new(), is_error: false }
     }
     pub fn error(content: impl Into<String>) -> Self {
-        Self { content: content.into(), is_error: true }
+        Self { content: content.into(), images: Vec::new(), is_error: true }
+    }
+    /// 文字 + 图片的成功结果（图片路径相对/绝对均可，投影时按绝对路径读）
+    pub fn ok_with_images(content: impl Into<String>, images: Vec<String>) -> Self {
+        Self { content: content.into(), images, is_error: false }
     }
 }
 
@@ -59,7 +71,7 @@ impl ToolCategory {
 
 // ─── schema 生成 helper ────────────────────────────────────
 
-/// 从 `#[derive(JsonSchema)]` 的 Args struct 自动生成 input_schema
+/// 从 #[derive(JsonSchema)] 的 Args struct 自动生成 input_schema
 pub fn schema_for<T: schemars::JsonSchema>() -> serde_json::Value {
     let generator = schemars::r#gen::SchemaGenerator::default();
     let root = generator.into_root_schema_for::<T>();

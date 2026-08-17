@@ -2,7 +2,7 @@
 //!
 //! 从 app.rs 拆出，保持 App 核心（对话循环/权限/渲染）与文档浏览解耦。
 //! 独立模块便于维护与复用：所有文档树/块树的组织、按键分派、块编辑
-//! 都在这里，App 仅通过 `handle_key` 委托 + `DocsAction` 收动作。
+//! 都在这里，App 仅通过 handle_key 委托 + DocsAction 收动作。
 //!
 //! 数据通过 DaemonApi（WS 连 daemon）操作，不走本地 SQLite。
 
@@ -21,7 +21,7 @@ pub enum DocsMode {
     Edit,
 }
 
-/// 浏览态帮助（`?` 显示）
+/// 浏览态帮助（? 显示）
 const HELP: &str = concat!(
     "浏览态（文档列表）:\n",
     "  ↑↓ / j k       选择文档\n",
@@ -66,11 +66,11 @@ pub struct DocsState {
     pub status: String,
     /// 列表滚动偏移（渲染时按选中项保持可见）
     pub list_scroll: usize,
-    /// 新建标题输入态：`n` 触发，底部显示标题输入行
+    /// 新建标题输入态：n 触发，底部显示标题输入行
     pub new_title_active: bool,
     /// 标题输入缓冲（Enter 创建，Esc 取消）
     pub new_title: String,
-    /// 删除确认态：`d` 触发，再按 `d` 确认删除，其他键取消
+    /// 删除确认态：d 触发，再按 d 确认删除，其他键取消
     pub confirm_delete: bool,
     /// 编辑态：整个文档的 Markdown 文本缓冲（所见即 markdown 语法）
     pub edit_text: String,
@@ -533,8 +533,8 @@ impl DocsState {
 
     /// 块可视行：(block_id, depth)。
     ///
-    /// 平铺语义：块按 `sort` 线性顺序（`self.blocks` 已按 sort 加载）。
-    /// depth = 列表缩进（`indent`）；标题/普通块 depth 0（标题用 level 样式区分）。
+    /// 平铺语义：块按 sort 线性顺序（self.blocks 已按 sort 加载）。
+    /// depth = 列表缩进（indent）；标题/普通块 depth 0（标题用 level 样式区分）。
     /// 树关系由派生索引表达，TUI 显示直接用线性流 + 缩进，无需递归。
     #[allow(dead_code)]
     pub fn block_rows(&self) -> Vec<(String, usize)> {

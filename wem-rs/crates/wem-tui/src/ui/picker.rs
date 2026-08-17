@@ -77,7 +77,7 @@ pub fn render(f: &mut Frame, app: &App) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-/// 渲染 `/` 命令补全浮层（贴在输入框正上方，实时按前缀过滤 COMMANDS）。
+/// 渲染 / 命令补全浮层（贴在输入框正上方，实时按前缀过滤 COMMANDS）。
 /// 选中项整行反色高亮；↑/jk 导航、Tab 补全到选中项、Enter 执行。
 pub fn render_commands(f: &mut Frame, app: &App, input_area: Rect) {
     let cands = app.cmd_candidates();

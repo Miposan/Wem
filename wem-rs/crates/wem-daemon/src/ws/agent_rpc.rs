@@ -1,4 +1,4 @@
-//! `chat_rooms.*` / `chat_room.*` / `agent.*` RPC handler —— 聊天室 / 聊天 / 权限 / 模型 / 统计
+//! chat_rooms.* / chat_room.* / agent.* RPC handler —— 聊天室 / 聊天 / 权限 / 模型 / 统计
 //!
 //! 一个 method 一个 arm，参数 struct 就近定义（与 handler 同文件，改协议时不用跨文件跳）。
 
@@ -46,8 +46,8 @@ struct SetModelParams {
 // ─── 分发 ────────────────────────────────────────────────────────
 
 /// method 总入口（dispatch 已剥掉各命名空间前缀）。
-/// `agent.` 段在本文件处理（模型/统计等 agent 级信息），
-/// `chat_rooms.` / `chat_room.` 段是房间生命周期与聊天。
+/// agent. 段在本文件处理（模型/统计等 agent 级信息），
+/// chat_rooms. / chat_room. 段是房间生命周期与聊天。
 pub(super) async fn handle(
     method: &str,
     params: &Value,
@@ -72,7 +72,7 @@ pub(super) async fn handle(
     }
 }
 
-/// `chat_rooms.<method>`（房间生命周期）
+/// chat_rooms.<method>（房间生命周期）
 async fn handle_chat_rooms(
     method: &str,
     params: &Value,
@@ -113,7 +113,7 @@ async fn handle_chat_rooms(
     }
 }
 
-/// `chat_room.<method>`（房间内操作：聊天 / 控制）
+/// chat_room.<method>（房间内操作：聊天 / 控制）
 async fn handle_chat_room(
     method: &str,
     params: &Value,

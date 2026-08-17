@@ -1,7 +1,7 @@
 //! Server — Axum HTTP 应用构建
 //!
 //! 组装 settings + ws(JSON-RPC) 路由。
-//! agent 操作统一走 WS `/ws`（`ws` 模块）。knowledge 操作也走 WS。
+//! agent 操作统一走 WS /ws（ws 模块）。knowledge 操作也走 WS。
 //! Loro 多端同步网关待 feature = "loro" 启用时再注册。
 
 use std::sync::Arc;

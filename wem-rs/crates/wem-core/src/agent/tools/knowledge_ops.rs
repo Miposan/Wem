@@ -1,22 +1,22 @@
 //! 知识库工具 — agent 读写知识库文档块（"AI 共同编辑知识库"的后端底座）
 //!
-//! 工具通过 [`ToolContext::store`]（`Arc<SqliteStore>`）访问知识库权威存储，
-//! 直接映射 [`BlockStore`] / [`DocumentStore`] trait。daemon 启动时把 store
-//! 注入 ToolRegistry（`set_store`），未注入时这些工具返回明确错误（不 panic）。
+//! 工具通过 ToolContext::store（Arc<SqliteStore>）访问知识库权威存储，
+//! 直接映射 BlockStore / DocumentStore trait。daemon 启动时把 store
+//! 注入 ToolRegistry（set_store），未注入时这些工具返回明确错误（不 panic）。
 //!
 //! ## 工具集
 //!
-//! - `document_list`        — 列出所有文档（id + 标题），只读
-//! - `document_read`        — 读一篇文档的块（按线性序），只读
-//! - `document_append_block`— 在文档末尾追加一个块（默认段落）
-//! - `document_update_block`— 更新块内容
-//! - `document_delete_block`— 删除块
+//! - document_list        — 列出所有文档（id + 标题），只读
+//! - document_read        — 读一篇文档的块（按线性序），只读
+//! - document_append_block— 在文档末尾追加一个块（默认段落）
+//! - document_update_block— 更新块内容
+//! - document_delete_block— 删除块
 //!
 //! 块级（而非 markdown 级）操作：markdown 序列化层尚未实现（knowledge/mod.rs
-//! 注释预留了 `markdown` 模块），当前 agent 直接读写结构化块，前端编辑器通过
-//! `block.*` 广播实时反映改动（见 task #10）。
+//! 注释预留了 markdown 模块），当前 agent 直接读写结构化块，前端编辑器通过
+//! block.* 广播实时反映改动（见 task #10）。
 //!
-//! 只读/写判定：`document_list`/`document_read` 只读（可并发批）；其余写操作默认串行。
+//! 只读/写判定：document_list/document_read 只读（可并发批）；其余写操作默认串行。
 
 use std::sync::Arc;
 
@@ -36,7 +36,7 @@ pub struct DocListArgs {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DocReadArgs {
-    /// 文档 ID（`document_list` 返回）
+    /// 文档 ID（document_list 返回）
     pub doc_id: String,
 }
 
@@ -46,7 +46,7 @@ pub struct DocAppendBlockArgs {
     pub doc_id: String,
     /// 块文本内容
     pub content: String,
-    /// 块类型（默认 `paragraph`；可用 heading/list/code_block/blockquote/callout 等）
+    /// 块类型（默认 paragraph；可用 heading/list/code_block/blockquote/callout 等）
     #[serde(default)]
     pub block_type: Option<String>,
 }
@@ -81,7 +81,7 @@ fn now_millis() -> String {
         .unwrap_or_else(|_| "0".to_string())
 }
 
-/// 块 → 单行文本（`[block_id] type: content`，agent 据此定位 block_id 再编辑）
+/// 块 → 单行文本（[block_id] type: content，agent 据此定位 block_id 再编辑）
 fn block_line(b: &Block) -> String {
     let indent = "  ".repeat(b.indent as usize);
     let content = b.content.as_deref().unwrap_or("");
@@ -103,7 +103,7 @@ fn parse_opt_block_type(s: Option<&str>) -> Result<BlockType, String> {
 
 // ─── 工具实现 ──────────────────────────────────────────────────
 
-/// `document_list` — 列出知识库所有文档（只读）
+/// document_list — 列出知识库所有文档（只读）
 pub struct DocumentList;
 
 #[async_trait]
@@ -154,7 +154,7 @@ impl Tool for DocumentList {
     }
 }
 
-/// `document_read` — 读一篇文档的所有块（只读，按线性序）
+/// document_read — 读一篇文档的所有块（只读，按线性序）
 pub struct DocumentRead;
 
 #[async_trait]
@@ -206,7 +206,7 @@ impl Tool for DocumentRead {
     }
 }
 
-/// `document_append_block` — 在文档末尾追加块
+/// document_append_block — 在文档末尾追加块
 pub struct DocumentAppendBlock;
 
 #[async_trait]
@@ -266,7 +266,7 @@ impl Tool for DocumentAppendBlock {
     }
 }
 
-/// `document_update_block` — 更新块内容
+/// document_update_block — 更新块内容
 pub struct DocumentUpdateBlock;
 
 #[async_trait]
@@ -303,7 +303,7 @@ impl Tool for DocumentUpdateBlock {
     }
 }
 
-/// `document_delete_block` — 删除块
+/// document_delete_block — 删除块
 pub struct DocumentDeleteBlock;
 
 #[async_trait]

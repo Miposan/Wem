@@ -1,7 +1,7 @@
 //! 搜索工具 —— Glob（文件名匹配）+ Grep（内容搜索）
 //!
-//! 用 `ignore` crate（ripgrep 内核）做 gitignore 感知遍历，
-//! `globset` 做文件名模式匹配，`regex` 做内容搜索。
+//! 用 ignore crate（ripgrep 内核）做 gitignore 感知遍历，
+//! globset 做文件名模式匹配，regex 做内容搜索。
 //! 对标 Claude Code 的 Glob/Grep：agent 探索代码库的基石，比 shell_exec rg 更可靠。
 
 use async_trait::async_trait;
@@ -19,7 +19,7 @@ pub struct Glob;
 
 #[derive(Deserialize, JsonSchema)]
 struct GlobArgs {
-    /// Glob 模式，如 `**/*.rs`、`src/**/*.ts`、`**/test_*.py`
+    /// Glob 模式，如 **/*.rs、src/**/*.ts、**/test_*.py
     pattern: String,
     /// 限定子目录（相对 working dir），可选
     #[serde(default)]
@@ -100,9 +100,9 @@ pub struct Grep;
 
 #[derive(Deserialize, JsonSchema)]
 struct GrepArgs {
-    /// 正则模式（如 `fn main` 字面量，`\bfoo\b` 词边界）
+    /// 正则模式（如 fn main 字面量，\bfoo\b 词边界）
     pattern: String,
-    /// 限定文件 glob（如 `*.rs`），可选
+    /// 限定文件 glob（如 *.rs），可选
     #[serde(default)]
     glob: Option<String>,
     /// 限定子目录，可选
@@ -186,7 +186,7 @@ impl Tool for Grep {
                         };
                         hits.push(format!("{}:{}: {}", rel_s, i + 1, snippet));
                     } else {
-                        // 带上下文：匹配行标 `> `，上下文行标 `- `（agent 能区分哪个是命中）
+                        // 带上下文：匹配行标 > ，上下文行标 - （agent 能区分哪个是命中）
                         let start = i.saturating_sub(ctx_lines);
                         let end = (i + ctx_lines + 1).min(lines.len());
                         let mut block = String::new();

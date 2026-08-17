@@ -1,8 +1,8 @@
 //! ChatRoomEvent — 聊天室事件类型（事件流本体的载荷模型）
 //!
-//! 存储层按行存 `chat_room_events`（room_id + seq + type + actor + audience + data），
+//! 存储层按行存 chat_room_events（room_id + seq + type + actor + audience + data），
 //! 本文件定义 Rust 侧的事件枚举与序列化。事件流是唯一真相（append-only），
-//! 消息视图由 `room_repo::derive_messages` 折叠派生。
+//! 消息视图由 room_repo::derive_messages 折叠派生。
 
 use serde::{Deserialize, Serialize};
 
@@ -53,7 +53,7 @@ pub enum ChatRoomEvent {
         message: Message,
     },
     /// 压缩投影标记：此前（该 agent 视角的）全部消息被摘要遮蔽。
-    /// **不改写历史**——原始事件永在盘上，派生时跳过被遮蔽段。
+    /// 不改写历史——原始事件永在盘上，派生时跳过被遮蔽段。
     /// 只落在 tool_use↔tool_result 配对完整边界。
     CompactBoundary {
         /// 视角 agent（None = 房间级通用视角；多 agent 各自压缩用）
@@ -64,7 +64,7 @@ pub enum ChatRoomEvent {
 }
 
 impl ChatRoomEvent {
-    /// 事件类型标识（存 type 列；`Self::type_name` 的逆）
+    /// 事件类型标识（存 type 列；Self::type_name 的逆）
     pub fn type_name(&self) -> &'static str {
         match self {
             Self::Meta { .. } => "room_meta",

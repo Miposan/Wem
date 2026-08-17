@@ -1,7 +1,7 @@
 //! FileOps — 文件系统工具
 //!
-//! 三个工具 override `path_target`（供权限引擎做危险路径检查 + 路径规则匹配）。
-//! FileRead override `is_read_only = true`；FileWrite/FileEdit 用分类默认（写）。
+//! 三个工具 override path_target（供权限引擎做危险路径检查 + 路径规则匹配）。
+//! FileRead override is_read_only = true；FileWrite/FileEdit 用分类默认（写）。
 //! 所有路径相对 working_dir 解析（修复早期直接用进程 cwd 的 bug）。
 
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
+use wem_protocol::message::ContentBlock;
 
 /// 相对路径解析到 working_dir，绝对路径原样返回
 pub fn resolve_path(path: &str, working_dir: &Path) -> PathBuf {
@@ -51,6 +52,8 @@ impl Tool for FileRead {
          - Paths are relative to the working dir, or absolute.\n\
          - Use `offset` and `limit` to read specific line ranges for large files.\n\
          - Output format: `<line_no>\\t<content>` (1-based). Reference line numbers when using file_edit.\n\
+         - Image files (png/jpg/jpeg/gif/webp) are returned as images (max 3.75 MB),\n\
+           viewable by multimodal models; offset/limit do not apply to them.\n\
          - Always read before editing to ensure accurate changes."
     }
     fn category(&self) -> ToolCategory { ToolCategory::Filesystem }
@@ -63,6 +66,11 @@ impl Tool for FileRead {
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
         let path = resolve_path(&args.path, &ctx.working_dir);
+        // 图片文件走多模态通道：不读文本（会 invalid utf-8 报错），返回摘要 + 图片块，
+        // 多模态模型直接看图、纯文本模型至少拿到文件信息
+        if ContentBlock::image_media_type(&path.to_string_lossy()).is_some() {
+            return read_image(&path).await;
+        }
         let content = match tokio::fs::read_to_string(&path).await {
             Ok(c) => c,
             Err(e) => return ToolResult::error(format!("Failed to read {}: {}", path.display(), e)),
@@ -243,7 +251,31 @@ impl Tool for FileEdit {
     }
 }
 
-/// 计算行级 unified diff（git 风格：`@@` hunk 头 + 行号，含上下文与统计）。
+/// 图片读取上限。按 base64 后 payload 算（Anthropic 的 5MB 限制指请求载荷，
+/// 原始字节 ×4/3 膨胀，3.75MB 原始字节 ≈ 5MB base64，三协议都安全）；
+/// 压缩/缩放是第二刀
+const MAX_IMAGE_BYTES: u64 = 3_932_160; // 3.75 MB
+
+/// 读图片文件：大小检查 + 摘要文字 + 图片路径（协议层组装成 Image 块发给多模态模型）
+async fn read_image(path: &Path) -> ToolResult {
+    let meta = match tokio::fs::metadata(path).await {
+        Ok(m) => m,
+        Err(e) => return ToolResult::error(format!("Failed to read {}: {}", path.display(), e)),
+    };
+    if meta.len() > MAX_IMAGE_BYTES {
+        return ToolResult::error(format!(
+            "{} is {:.1} MB, exceeds the 5 MB image limit; resize or compress it first",
+            path.display(),
+            meta.len() as f64 / 1024.0 / 1024.0
+        ));
+    }
+    ToolResult::ok_with_images(
+        format!("(image: {}, {:.1} KB)", path.display(), meta.len() as f64 / 1024.0),
+        vec![path.to_string_lossy().into_owned()],
+    )
+}
+
+/// 计算行级 unified diff（git 风格：@@ hunk 头 + 行号，含上下文与统计）。
 ///
 /// 输出格式：
 ///   +N −M                          （统计行）
@@ -295,3 +327,7 @@ fn compute_diff(old: &str, new: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "file_ops_tests.rs"]
+mod file_ops_tests;

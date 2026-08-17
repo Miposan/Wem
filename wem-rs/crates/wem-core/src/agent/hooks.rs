@@ -1,8 +1,7 @@
 //! 生命周期 Hooks —— 对标 Claude Code 的 registeredHooks
 //!
 //! 在工具执行前/后执行用户配置的命令，支持阻止 / 透传。
-//! 命令经 stdin 收 JSON payload，exit code 2 = Block，其余 = Pass。
-//! `HookEvent` / `HookConfig` 类型已下沉到 `wem-protocol`（配置契约），这里 re-export。
+
 
 use std::collections::HashMap;
 

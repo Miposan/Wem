@@ -49,7 +49,7 @@ pub(super) fn row_to_block(row: &rusqlite::Row) -> rusqlite::Result<Block> {
 
 impl super::SqliteStore {
     /// 创建块并定位（平铺语义）：
-    /// - `after`/`before` 给出时插到指定块的后/前（中点法 sort）
+    /// - after/before 给出时插到指定块的后/前（中点法 sort）
     /// - 都不给：append 到文档末尾
     ///
     /// 编排「校验定位目标 → create_block → move_block → 回读最终 sort」，

@@ -1,13 +1,13 @@
 //! 持久化 — LoroDoc snapshot 落盘（文件系统）
 //!
-//! 设计：每个 LoroDoc 一个 `.loro` 快照文件（CRDT 自包含二进制）。
-//! - 文档树索引 → `<data_root>/knowledge/index.loro`
-//! - 各文档内容 → `<data_root>/knowledge/content/<doc_id>.loro`
+//! 设计：每个 LoroDoc 一个 .loro 快照文件（CRDT 自包含二进制）。
+//! - 文档树索引 → <data_root>/knowledge/index.loro
+//! - 各文档内容 → <data_root>/knowledge/content/<doc_id>.loro
 //!
-//! 冷启动：[`load_index`] / [`load_content`] 读快照 import 到 LoroDoc（文件不存在
+//! 冷启动：load_index / load_content 读快照 import 到 LoroDoc（文件不存在
 //! 视为空新建）；内容按需加载（首次访问该文档时）。
-//! 持久化：[`save_index_bytes`] / [`save_content_bytes`] 接收**已 export 的字节**
-//! 写盘——export 在 [`super::loro_backend::LoroBackend::persist_all`] 的锁内完成，
+//! 持久化：save_index_bytes / save_content_bytes 接收已 export 的字节
+//! 写盘——export 在 super::loro_backend::LoroBackend::persist_all 的锁内完成，
 //! 写盘在锁外，避免慢 IO 阻塞读路径。
 //!
 //! 未来多端实时同步走 Loro subscribe（WS 推送 update），快照仅用于冷启动 +
@@ -49,7 +49,7 @@ fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     std::fs::write(path, bytes).map_err(|e| StoreError::Db(e.to_string()))
 }
 
-/// 从文件读快照并 import 到 LoroDoc。文件不存在返回 `Ok(false)`（视为空文档）。
+/// 从文件读快照并 import 到 LoroDoc。文件不存在返回 Ok(false)（视为空文档）。
 fn read_snapshot(path: &Path, doc: &LoroDoc) -> Result<bool, StoreError> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
@@ -72,12 +72,12 @@ pub fn save_content_bytes(data_root: &Path, doc_id: &str, bytes: &[u8]) -> Resul
     write_bytes(&content_path(data_root, doc_id), bytes)
 }
 
-/// 冷启动：加载文档树索引快照到 LoroDoc。文件不存在返回 `Ok(false)`。
+/// 冷启动：加载文档树索引快照到 LoroDoc。文件不存在返回 Ok(false)。
 pub fn load_index(data_root: &Path, doc: &LoroDoc) -> Result<bool, StoreError> {
     read_snapshot(&index_path(data_root), doc)
 }
 
-/// 按需加载某文档内容快照到 LoroDoc。文件不存在返回 `Ok(false)`。
+/// 按需加载某文档内容快照到 LoroDoc。文件不存在返回 Ok(false)。
 pub fn load_content(data_root: &Path, doc_id: &str, doc: &LoroDoc) -> Result<bool, StoreError> {
     read_snapshot(&content_path(data_root, doc_id), doc)
 }

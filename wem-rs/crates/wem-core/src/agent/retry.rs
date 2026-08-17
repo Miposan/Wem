@@ -1,7 +1,7 @@
 //! Retry — 通用重试策略
 //!
 //! 提供指数退避重试，供 Provider 调用和工具执行复用。
-//! 调用方通过 `Retryable` trait 声明哪些错误可重试。
+//! 调用方通过 Retryable trait 声明哪些错误可重试。
 
 use std::time::Duration;
 

@@ -19,7 +19,7 @@ pub enum Behavior {
     Ask,
 }
 
-/// 规则值 — `ToolName` 或 `ToolName(content)`
+/// 规则值 — ToolName 或 ToolName(content)
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RuleValue {
     pub tool_name: String,

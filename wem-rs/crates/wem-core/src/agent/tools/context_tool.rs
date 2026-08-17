@@ -1,8 +1,8 @@
-//! get_context_remaining — 上下文剩余查询工具（对标 Codex `get_context_remaining`）
+//! get_context_remaining — 上下文剩余查询工具（对标 Codex get_context_remaining）
 //!
 //! agent 在长任务中自查上下文用量，避免超限前措手不及（超限会被迫压缩，丢失细节）。
-//! 输出复用 [`ContextFragment`] 系统：渲染成 `<wem_context source="token_budget">` 自描述块，
-//! 与 IDE 上下文等其它来源一致、可裁剪（对标 Codex `TokenBudgetRemainingContext`）。
+//! 输出复用 ContextFragment 系统：渲染成 <wem_context source="token_budget"> 自描述块，
+//! 与 IDE 上下文等其它来源一致、可裁剪（对标 Codex TokenBudgetRemainingContext）。
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -12,7 +12,7 @@ use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
 
 pub struct GetContextRemaining;
 
-/// 无参数工具：空参数结构（schemars 生成 `{"type":"object"}`，LLM 无需传参）
+/// 无参数工具：空参数结构（schemars 生成 {"type":"object"}，LLM 无需传参）
 #[derive(Deserialize, JsonSchema)]
 struct GetContextRemainingArgs {}
 

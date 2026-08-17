@@ -7,24 +7,24 @@ use serde::{Deserialize, Serialize};
 
 /// Block properties（类型相关属性的动态 map）
 ///
-/// 不同 `block_type` 的属性举例：
-/// - `heading`: `{ "level": 2 }`
-/// - `code_block`: `{ "language": "rust" }`
-/// - `list`: `{ "ordered": true }`
-/// - `image`: `{ "alt": "...", "width": 480, "caption": "..." }`
-/// - `callout`: `{ "emoji": "💡" }`
+/// 不同 block_type 的属性举例：
+/// - heading: { "level": 2 }
+/// - code_block: { "language": "rust" }
+/// - list: { "ordered": true }
+/// - image: { "alt": "...", "width": 480, "caption": "..." }
+/// - callout: { "emoji": "💡" }
 pub type BlockProperties = serde_json::Map<String, serde_json::Value>;
 
 /// Block 类型（三族：结构 / 叶子 / 资源引用）
 ///
-/// block_type 是**纯枚举**，变体数据（heading.level / codeblock.language / list.ordered / ...）
-/// 放在 `Block.properties` 里。类型标识与类型参数解耦的好处：
+/// block_type 是纯枚举，变体数据（heading.level / codeblock.language / list.ordered / ...）
+/// 放在 Block.properties 里。类型标识与类型参数解耦的好处：
 /// - 序列化简单（枚举是字符串，参数是动态 map）
 /// - 转换（Turn into）容易——改 type 不动 properties
 /// - 前端 / agent 处理统一
 ///
-/// 注意：`Document` 不在这里——document 是文档树的通用节点（独立实体），
-/// 不是 block。内容里引用别的 document 用 `DocumentRef` 块。
+/// 注意：Document 不在这里——document 是文档树的通用节点（独立实体），
+/// 不是 block。内容里引用别的 document 用 DocumentRef 块。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockType {
@@ -97,7 +97,7 @@ impl BlockType {
         )
     }
 
-    /// 序列化标识（存进 LoroMap 的 `block_type` 字段、传输用）
+    /// 序列化标识（存进 LoroMap 的 block_type 字段、传输用）
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Heading => "heading",
@@ -121,7 +121,7 @@ impl BlockType {
         }
     }
 
-    /// 从序列化标识字符串解析（`as_str` 的逆操作）。未知标识返回 None。
+    /// 从序列化标识字符串解析（as_str 的逆操作）。未知标识返回 None。
     pub fn from_tag(s: &str) -> Option<Self> {
         serde_json::from_str(&format!("\"{s}\"")).ok()
     }
@@ -129,14 +129,14 @@ impl BlockType {
 
 /// Block — document 内容树的一个节点
 ///
-/// **逻辑平铺存储**：块按 `sort` 线性顺序，无物理父子。树关系（标题区间、
-/// 列表嵌套）由派生索引 `block_tree_index` 表达，写入时物化、可重建。
+/// 逻辑平铺存储：块按 sort 线性顺序，无物理父子。树关系（标题区间、
+/// 列表嵌套）由派生索引 block_tree_index 表达，写入时物化、可重建。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Block {
     /// 稳定 block ID（对外；与 LoroTree 的 TreeID 解耦，由 storage 层维护映射）
     pub block_id: String,
 
-    /// 块类型（纯枚举；变体数据在 `properties`）
+    /// 块类型（纯枚举；变体数据在 properties）
     pub block_type: BlockType,
 
     /// 类型相关属性
@@ -144,12 +144,12 @@ pub struct Block {
     pub properties: BlockProperties,
 
     /// 叶子文本内容（阶段1: Markdown 字符串；阶段2: 升级 LoroText 富文本）
-    /// 结构块 / 资源引用块通常为 `None`。
+    /// 结构块 / 资源引用块通常为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
 
     /// 资源引用（资源引用块用）
-    /// 取值由 `block_type` 决定：image/audio/video → asset_token；
+    /// 取值由 block_type 决定：image/audio/video → asset_token；
     /// iframe/embed → url；file → file_id；document_ref → doc_id；database_ref → bitable_token。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ref_id: Option<String>,
@@ -168,7 +168,7 @@ pub struct Block {
     /// 最后修改时间（ISO 8601）
     pub modified: String,
 
-    /// 创建者（`user:{id}` / `agent:{id}:{name}` / `system`）
+    /// 创建者（user:{id} / agent:{id}:{name} / system）
     pub author: String,
 }
 
@@ -192,8 +192,8 @@ impl Block {
 
 /// 块移动目标（平铺语义：线性排序 + 列表缩进）
 ///
-/// 块树已平铺化，无物理父子。移动只表达**线性位置**（before/after），
-/// 列表嵌套通过 `indent` 调整。
+/// 块树已平铺化，无物理父子。移动只表达线性位置（before/after），
+/// 列表嵌套通过 indent 调整。
 #[derive(Debug, Clone)]
 pub enum MoveTarget {
     /// 排到指定块之前
@@ -204,7 +204,7 @@ pub enum MoveTarget {
 
 /// 块树派生索引视图（查询/渲染树用，非权威）
 ///
-/// 由 storage 从 `knowledge_blocks` 推导物化（标题区间 + 列表缩进），
+/// 由 storage 从 knowledge_blocks 推导物化（标题区间 + 列表缩进），
 /// 任何时刻可全量重建。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BlockTreeIndex {
@@ -232,10 +232,10 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
 
-    /// 文件夹式挂载文件列表（`file_id` 引用资源系统）
+    /// 文件夹式挂载文件列表（file_id 引用资源系统）
     ///
     /// document 作为"文件夹/挂载点"时挂的文件；和子 document 一起构成
-    /// document 的"文件夹子项"。正文流里插文件则用 `file` block（另一种机制）。
+    /// document 的"文件夹子项"。正文流里插文件则用 file block（另一种机制）。
     #[serde(default)]
     pub file_ids: Vec<String>,
 
@@ -243,7 +243,7 @@ pub struct Document {
     #[serde(default)]
     pub tags: Vec<String>,
 
-    /// 父 document ID（文档树层级；workspace 根为 `None`）
+    /// 父 document ID（文档树层级；workspace 根为 None）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_doc_id: Option<String>,
 
@@ -253,10 +253,10 @@ pub struct Document {
     /// 最后修改时间（epoch 毫秒字符串）
     pub modified: String,
 
-    /// 创建者（`user:{id}` / `agent:{id}:{name}` / `system`）
+    /// 创建者（user:{id} / agent:{id}:{name} / system）
     pub author: String,
 
-    /// 权限预留（当前 `None` = 无限制；未来 daemon 仲裁 r/w/删）。schema 占位，不实做逻辑。
+    /// 权限预留（当前 None = 无限制；未来 daemon 仲裁 r/w/删）。schema 占位，不实做逻辑。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission: Option<String>,
 }

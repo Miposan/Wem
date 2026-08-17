@@ -76,7 +76,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     input::render(f, app, input_area);
     footer::render_footer(f, footer_area, app);
 
-    // `/` 命令补全浮层（贴在输入框上方，仅 Idle 且 input 以 / 开头时显示）
+    // / 命令补全浮层（贴在输入框上方，仅 Idle 且 input 以 / 开头时显示）
     if app.phase == AppPhase::Idle && app.input.text.starts_with('/') {
         picker::render_commands(f, app, input_area);
     }

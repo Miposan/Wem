@@ -2,7 +2,7 @@
 //!
 //! 注入规则（docs/context-manager.md §四，频率 × 时效敏感性两维）：
 //! - 首次组装：低频项快照进 system 静态段（缓存友好）
-//! - 变化时：`<environment-update>` 消息注入房间流（actor=system，受控追加）
+//! - 变化时：<environment-update> 消息注入房间流（actor=system，受控追加）
 //! - 时间：不注入（current_time 工具自查）
 
 use wem_protocol::chat_room::UserContext;

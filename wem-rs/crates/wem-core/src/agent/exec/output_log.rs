@@ -1,6 +1,6 @@
 //! OutputLog — 进程输出累积日志（带容量上限 + 读偏移）
 
-/// 进程输出累积日志。增量读取：每次 `drain_increment()` 返回自上次以来的新输出。
+/// 进程输出累积日志。增量读取：每次 drain_increment() 返回自上次以来的新输出。
 /// 超容量时丢弃最旧字节并打省略标记。
 #[derive(Default)]
 pub(crate) struct OutputLog {

@@ -1,11 +1,11 @@
-//! WS 连接处理 —— `/ws` 入口、消息循环、method 总路由与应答辅助
+//! WS 连接处理 —— /ws 入口、消息循环、method 总路由与应答辅助
 //!
-//! 【数据流】客户端连上 → [`ws_handler`] upgrade → [`handle_socket`] 消息循环
-//! （split 出 sink 共享给推送 task）→ 每条文本按 JSON-RPC 解析 → [`dispatch`]
+//! 【数据流】客户端连上 → ws_handler upgrade → handle_socket 消息循环
+//! （split 出 sink 共享给推送 task）→ 每条文本按 JSON-RPC 解析 → dispatch
 //! 按 method 前缀路由到 agent_rpc / knowledge_rpc → 应答/错误映射。
 //!
-//! 并发收发：axum 0.8 的 WebSocket 是 `Stream + Sink`，用 split 拆成
-//! sink（推送）+ stream（收请求），sink 用 `Arc<Mutex>` 共享给 agent.chat 推送 task。
+//! 并发收发：axum 0.8 的 WebSocket 是 Stream + Sink，用 split 拆成
+//! sink（推送）+ stream（收请求），sink 用 Arc<Mutex> 共享给 agent.chat 推送 task。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -29,10 +29,10 @@ use super::{agent_rpc, knowledge_rpc};
 use crate::agent_handler::AgentState;
 
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
-/// pub：server.rs 需要创建 `Arc<DashMap<usize, WsSink>>` 传给 store 广播器。
+/// pub：server.rs 需要创建 Arc<DashMap<usize, WsSink>> 传给 store 广播器。
 pub type WsSink = Arc<Mutex<SplitSink<WebSocket, Message>>>;
 
-/// `/ws` 共享状态：agent runtime + knowledge 主存储（SQLite）+ 活跃连接注册表
+/// /ws 共享状态：agent runtime + knowledge 主存储（SQLite）+ 活跃连接注册表
 #[derive(Clone)]
 pub struct WsState {
     pub agent: Arc<AgentState>,
@@ -44,7 +44,7 @@ pub struct WsState {
 
 // ─── socket 生命周期 ─────────────────────────────────────────────
 
-/// `/ws` 入口。
+/// /ws 入口。
 pub async fn ws_handler(ws: WebSocketUpgrade, State(state): State<WsState>) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
@@ -144,7 +144,7 @@ pub(crate) async fn notify<T: serde::Serialize>(
 
 // ─── 流式推送 ────────────────────────────────────────────────────
 
-/// `chat_room.send` 流式推送：runtime 事件 → `agent.event` notification。
+/// chat_room.send 流式推送：runtime 事件 → agent.event notification。
 pub(crate) async fn push_chat(
     runtime: Arc<AgentHub>,
     chat_room_id: &str,

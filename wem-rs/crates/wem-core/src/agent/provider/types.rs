@@ -4,6 +4,7 @@
 //! 消息模型（Role/ContentBlock/Message）是客户端↔服务端协议，在 wem-protocol。
 
 use async_trait::async_trait;
+use wem_protocol::provider::RequestOptions;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
@@ -39,6 +40,30 @@ pub enum StreamEvent {
 pub struct TokenUsage {
     pub input_tokens: u32,
     pub output_tokens: u32,
+}
+
+// ─── 客户端构造参数 ─────────────────────────────────────────
+
+/// 端点客户端的构造参数（factory 组装一次，三个 client 共用）。
+/// 集中成 struct 的原因：配置项只会越加越多，平铺参数会让构造函数膨胀
+/// （RequestOptions 已经是第一次收敛，vision 是第二次）。
+/// Chat 协议多一个 thinking_field 参数（它特有的解析开关），单独传。
+#[derive(Debug, Clone, Default)]
+pub struct ClientConfig {
+    /// API key（空 = ollama/vLLM 等本地 provider 无鉴权）
+    pub api_key: String,
+    /// API base URL
+    pub base_url: String,
+    /// 端点默认模型
+    pub model: String,
+    /// 最大输出 token（两级配置合流后的值）
+    pub max_tokens: u32,
+    /// 额外 HTTP headers（env 解析后；含 Authorization = 用户接管鉴权）
+    pub headers: std::collections::HashMap<String, String>,
+    /// 请求选项（两级配置合流产物）
+    pub options: RequestOptions,
+    /// vision 模型 id 集合（normalize 后；不在集合内的模型投影时图片降级文字）
+    pub vision_models: std::collections::HashSet<String>,
 }
 
 // ─── Provider trait + 错误 ─────────────────────────────────
@@ -94,27 +119,83 @@ pub trait Provider: Send + Sync {
 
 // ─── 模型名规范化 ──────────────────────────────────────────
 
-/// 规范化模型名：剥离 Claude Code 风格上下文标注后缀（`[1M]`/`[200k]` 等）。
+// normalize_model 定义在 wem-protocol::provider（模型名规范跟着模型条目定义走），
+// 此处经 provider/mod.rs re-export，clients 沿用 super::normalize_model 引用。
+
+// ─── 图片块物化（多模态投影共用）───────────────────────────
+
+/// Image 块物化结果：(MIME 类型, base64 数据)。三协议投影各取所需：
+/// - Chat：data URL 内嵌 → {"type":"image_url","image_url":{"url":"data:{mime};base64,{data}"}}
+/// - Responses：input_image → {"type":"input_image","image_url":"data:{mime};base64,{data}"}
+/// - Anthropic：base64 source → {"type":"image","source":{"type":"base64","media_type":{mime},"data":{data}}}
 ///
-/// 这些标注是模型 ID 的展示约定（`deepseek-v4-flash[1M]` 标示长上下文变体），
-/// 仅用于 UI/配置层；API 只认纯名（deepseek Responses 端点带标注直接 400）。
-/// 三协议统一在请求前剥离。
-pub fn normalize_model(name: &str) -> String {
-    match name.find('[') {
-        Some(idx) if name.ends_with(']') => name[..idx].to_string(),
-        _ => name.to_string(),
+/// 内部模型只存路径（见 message.rs 头注释「多模态规矩」），物化发生在投影时。
+pub(super) struct ImageData {
+    pub mime: &'static str,
+    pub base64: std::sync::Arc<String>,
+}
+
+impl ImageData {
+    /// data URL 形态（Chat 与 Responses 共用；Anthropic 用 source 三字段，不走这里）
+    pub(super) fn data_url(&self) -> String {
+        format!("data:{};base64,{}", self.mime, self.base64)
     }
+}
+
+/// 图片物化缓存：(路径, mtime) → base64。历史里的图每轮请求全量重发，
+/// 不缓存则每轮重复磁盘 IO + MB 级编码（daemon 多客户端共享 runtime，是停顿源）。
+/// mtime 进键防文件被替换后读到旧缓存；条目上限 64，超限全清（防内存无界）。
+type ImageCache = std::sync::Mutex<
+    std::collections::HashMap<(String, std::time::SystemTime), std::sync::Arc<String>>,
+>;
+static IMAGE_CACHE: std::sync::OnceLock<ImageCache> = std::sync::OnceLock::new();
+
+/// 读图片文件并 base64 编码（带缓存）；失败（文件被删/移动/扩展名变了）返回错误
+/// 文案，调用方降级成 text 块提示模型，不静默丢图。
+pub(super) fn read_image_data(path: &str) -> Result<ImageData, String> {
+    let mime = ContentBlock::image_media_type(path)
+        .ok_or_else(|| "not a recognized image extension".to_string())?;
+    use base64::Engine as _;
+
+    let cache = IMAGE_CACHE.get_or_init(Default::default);
+    // mtime 可得才走缓存（平台不支持 mtime 时直接读）
+    if let Ok(meta) = std::fs::metadata(path)
+        && let Ok(mtime) = meta.modified() {
+            let key = (path.to_string(), mtime);
+            if let Ok(c) = cache.lock()
+                && let Some(hit) = c.get(&key) {
+                    return Ok(ImageData { mime, base64: hit.clone() });
+                }
+            let encoded = std::sync::Arc::new(
+                base64::engine::general_purpose::STANDARD.encode(
+                    std::fs::read(path).map_err(|e| format!("{e}"))?,
+                ),
+            );
+            if let Ok(mut c) = cache.lock() {
+                if c.len() >= 64 {
+                    c.clear();
+                }
+                c.insert(key, encoded.clone());
+            }
+            return Ok(ImageData { mime, base64: encoded });
+        }
+    let bytes = std::fs::read(path).map_err(|e| format!("{e}"))?;
+    Ok(ImageData {
+        mime,
+        base64: std::sync::Arc::new(base64::engine::general_purpose::STANDARD.encode(bytes)),
+    })
+}
+
+/// 图片物化失败的降级文案（各协议自行包进自己的 text 块形状）
+pub(super) fn image_unavailable_text(path: &str, err: &str) -> String {
+    format!("[image unavailable: {path} ({err})]")
+}
+
+/// 非 vision 模型的图片降级文案（模型收到的文字占位；发图会 400，宁可降级）
+pub(super) fn no_vision_text() -> String {
+    "[image omitted: this model has no vision support]".into()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalize_model_strips_context_suffix() {
-        assert_eq!(normalize_model("deepseek-v4-flash[1M]"), "deepseek-v4-flash");
-        assert_eq!(normalize_model("claude-sonnet-4-5[200k]"), "claude-sonnet-4-5");
-        // 无标注的原样返回
-        assert_eq!(normalize_model("deepseek-v4-flash"), "deepseek-v4-flash");
-    }
-}
+#[path = "types_tests.rs"]
+mod types_tests;

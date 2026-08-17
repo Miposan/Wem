@@ -1,7 +1,7 @@
 //! 文档视图渲染（浏览态 + 全屏编辑态）
 //!
-//! - **浏览态**（默认）：文档列表 + 提示区，纯键盘操作（Enter 打开 / n 新建 / d 删除）
-//! - **编辑态**（全屏）：Markdown 文本编辑器，真实终端光标跟随
+//! - 浏览态（默认）：文档列表 + 提示区，纯键盘操作（Enter 打开 / n 新建 / d 删除）
+//! - 编辑态（全屏）：Markdown 文本编辑器，真实终端光标跟随
 //!
 //! 无左栏文档树——文档树用目录导航（→/←/g）+ 列表选择表达。
 
@@ -103,7 +103,7 @@ fn render_scroll_list(f: &mut Frame, mut items: Vec<ListItem>, scroll: usize, ti
     f.render_widget(list, area);
 }
 
-/// 新建标题输入行（底部 1 行，仅 `n` 触发时显示）：输入超宽时水平滚动聚焦
+/// 新建标题输入行（底部 1 行，仅 n 触发时显示）：输入超宽时水平滚动聚焦
 fn render_title_input(f: &mut Frame, app: &mut App, area: Rect) {
     const PREFIX: &str = "标题: ";
     let prompt = format!("{PREFIX}{}", app.docs.new_title);
@@ -301,7 +301,7 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(list, area);
 }
 
-/// 水平滚动裁剪：从字符串开头跳过 `n` 列显示宽度，返回剩余部分。
+/// 水平滚动裁剪：从字符串开头跳过 n 列显示宽度，返回剩余部分。
 /// 光标行聚焦处必然有内容（h_scroll = 光标列 - 可视宽），其余行短于偏移则返回空。
 /// 中文字符按显示宽度 2 计（与 unicode_width 一致）。
 fn skip_width(s: &str, n: usize) -> String {

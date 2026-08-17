@@ -1,8 +1,8 @@
 //! 全文搜索 + 类型查询 —— FTS5 主通道 + LIKE 子串兜底
 //!
-//! 双通道设计：`unicode61` 分词器对中文按整串 token 切分，子串搜索
+//! 双通道设计：unicode61 分词器对中文按整串 token 切分，子串搜索
 //! （如搜"记忆"命中"记忆系统…"）走 FTS 会漏。因此 FTS 精确命中在前，
-//! `LIKE %kw%` 子串兜底在后，按 block_id 去重合并。
+//! LIKE %kw% 子串兜底在后，按 block_id 去重合并。
 
 use rusqlite::params;
 
@@ -24,9 +24,9 @@ impl super::SqliteStore {
 
     /// 全文搜索块内容（FTS5 + LIKE 兜底）。返回匹配的 Block 列表（按相关度降序）。
     ///
-    /// - 跨文档搜索：`doc_id = None` 时搜整个知识库
-    /// - 限定文档：`doc_id = Some(id)` 时只搜该文档
-    /// - `limit` 控制返回数量上限
+    /// - 跨文档搜索：doc_id = None 时搜整个知识库
+    /// - 限定文档：doc_id = Some(id) 时只搜该文档
+    /// - limit 控制返回数量上限
     pub fn search_blocks(
         &self,
         query: &str,

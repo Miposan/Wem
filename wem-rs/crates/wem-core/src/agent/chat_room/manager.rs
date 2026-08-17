@@ -1,12 +1,12 @@
 //! ChatRoomManager — 聊天室装载/卸载 + 事件追加 + AgentRuntime 生命周期
 //!
 //! 设计要点（见 docs/chat-room-model.md）：
-//! - **惰性物化**：create_chat_room 只建内存态；首条用户消息 append 时才落盘
+//! - 惰性物化：create_chat_room 只建内存态；首条用户消息 append 时才落盘
 //!   （物化配置从 ActiveRoom 的无锁快照读——append 回调是 sync 的，不能碰 tokio Mutex）
-//! - **冷启动**：daemon 重启后不预装载任何房间；load_chat_room 按需从事件流派生
-//! - **事件追加**：append_chat_room_event 纯 DB 操作（唯一写入路径），内存派生缓存由
+//! - 冷启动：daemon 重启后不预装载任何房间；load_chat_room 按需从事件流派生
+//! - 事件追加：append_chat_room_event 纯 DB 操作（唯一写入路径），内存派生缓存由
 //!   AgentLoop（async 侧）自行维护
-//! - **崩溃修复**：with_db 时合成未闭合的 turn_end(interrupted)
+//! - 崩溃修复：with_db 时合成未闭合的 turn_end(interrupted)
 
 use std::sync::Arc;
 
@@ -62,7 +62,7 @@ impl ChatRoomManager {
         Self { rooms: DashMap::new(), db: Some(db), global_policy }
     }
 
-    /// 新建房间：纯内存 + 预留 id（**不落盘**；首条用户消息才物化）。
+    /// 新建房间：纯内存 + 预留 id（不落盘；首条用户消息才物化）。
     /// 默认成员：user + 一个主 agent（带能力配置，随事件流持久化）。
     pub fn create_chat_room(&self, config: AgentConfig) -> String {
         let id = uuid::Uuid::new_v4().to_string();

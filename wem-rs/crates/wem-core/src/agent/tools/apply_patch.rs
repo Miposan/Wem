@@ -115,7 +115,7 @@ fn parse_patch(patch: &str) -> Result<Vec<FileOp>, String> {
     Ok(ops)
 }
 
-/// 从 `*** Header: path` 行提取 path
+/// 从 *** Header: path 行提取 path
 fn parse_header(line: &str, header: &str) -> Option<String> {
     let trimmed = line.trim_start();
     trimmed.strip_prefix(header).map(|rest| rest.trim().to_string())
@@ -128,7 +128,7 @@ fn parse_update_hunks(lines: &[&str], start: usize) -> (Vec<Hunk>, usize) {
     let mut current_old: Vec<String> = Vec::new();
     let mut current_new: Vec<String> = Vec::new();
 
-    // 原始行序遍历：context → 两个列表都加；`-` → 只加 old；`+` → 只加 new
+    // 原始行序遍历：context → 两个列表都加；- → 只加 old；+ → 只加 new
     while i < lines.len() {
         let line = lines[i];
 
@@ -384,7 +384,7 @@ pub struct ApplyPatch;
 #[derive(Deserialize, JsonSchema)]
 struct ApplyPatchArgs {
     /// The patch text in Codex apply_patch format:
-    /// `*** Begin Patch` / `*** Update File:` / `*** Add File:` / `*** Delete File:` / `*** End Patch`
+    /// * Begin Patch / * Update File: / * Add File: / * Delete File: / *** End Patch
     patch: String,
 }
 
@@ -429,8 +429,8 @@ impl Tool for ApplyPatch {
         };
 
         // 路径安全检查：所有文件路径必须在 working_dir 内。
-        // 注意：`starts_with` 按组件前缀匹配，`<wd>/../outside` 会被 `..` 绕过（组件序列
-        // [wd, .., outside] 前缀匹配 [wd]）——必须先拒绝任何含 `..` 组件的路径。
+        // 注意：starts_with 按组件前缀匹配，<wd>/../outside 会被 .. 绕过（组件序列
+        // [wd, .., outside] 前缀匹配 [wd]）——必须先拒绝任何含 .. 组件的路径。
         for op in &ops {
             let p = match op {
                 FileOp::Update { path, .. } | FileOp::Add { path, .. } | FileOp::Delete { path } => path,

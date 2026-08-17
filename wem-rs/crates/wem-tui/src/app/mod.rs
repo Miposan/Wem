@@ -5,8 +5,8 @@
 //! - impl 块（逻辑）：key_handling / agent_events / session_ops / mouse_ops
 //!
 //! 本文件只含 App struct 定义、构造函数和共享小类型（AppView/AppPhase/spinner 辅助）。
-//! 命令表在 tui 根 `commands.rs`；会话恢复重建在 `session_ops.rs`；
-//! git 状态采集在 `env.rs`。
+//! 命令表在 tui 根 commands.rs；会话恢复重建在 session_ops.rs；
+//! git 状态采集在 env.rs。
 
 pub mod docs_state;
 pub mod input;

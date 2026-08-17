@@ -1,7 +1,7 @@
 //! 文件修改追踪——按 session 隔离，记录 agent 最后操作文件时的 mtime。
 //!
-//! file_read/file_write/file_edit 执行后调用 `touch` 记录 mtime；
-//! file_edit/apply_patch 执行前调用 `verify` 检查文件是否被外部改过。
+//! file_read/file_write/file_edit 执行后调用 touch 记录 mtime；
+//! file_edit/apply_patch 执行前调用 verify 检查文件是否被外部改过。
 //! 不一致 = 文件被外部修改 → 拒绝编辑，要求重新读取。
 //!
 //! 按 (session_id, path) 做 key——不同 session 的读取记录互不影响。
@@ -41,8 +41,8 @@ impl FileReadTracker {
 
     /// 验证文件自上次 agent 操作后是否未被外部修改（按 session 隔离）。
     ///
-    /// 返回 `Ok(())` = 安全，可以编辑。
-    /// 返回 `Err(message)` = 文件被外部改过或从未被读取，应拒绝编辑。
+    /// 返回 Ok(()) = 安全，可以编辑。
+    /// 返回 Err(message) = 文件被外部改过或从未被读取，应拒绝编辑。
     pub fn verify(&self, session_id: &str, path: &Path, current_mtime: SystemTime) -> Result<(), String> {
         let files = self.files.lock().unwrap();
         match files.get(&(session_id.to_string(), path.to_path_buf())) {

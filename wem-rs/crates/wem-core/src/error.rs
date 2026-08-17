@@ -1,7 +1,7 @@
 //! 统一错误处理
 //!
-//! 提供应用级错误枚举 `AppError`。daemon 经 WS JSON-RPC，错误由
-//! `ws.rs` 的 `app_error_to_response` 映射为 JSON-RPC 错误码（不走 HTTP）。
+//! 提供应用级错误枚举 AppError。daemon 经 WS JSON-RPC，错误由
+//! ws.rs 的 app_error_to_response 映射为 JSON-RPC 错误码（不走 HTTP）。
 
 // ─── 应用错误枚举 ───────────────────────────────────────────────
 
@@ -31,7 +31,7 @@ pub enum AppError {
 
 // ─── 第三方错误自动转换 ─────────────────────────────────────────
 
-/// rusqlite 的错误自动转为 Internal 错误（数据库操作时可直接用 `?`）
+/// rusqlite 的错误自动转为 Internal 错误（数据库操作时可直接用 ?）
 impl From<rusqlite::Error> for AppError {
     fn from(e: rusqlite::Error) -> Self {
         AppError::Internal(e.to_string())

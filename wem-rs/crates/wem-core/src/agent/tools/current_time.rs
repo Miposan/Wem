@@ -1,4 +1,4 @@
-//! current_time — 当前时间工具（对标 Codex `current_time`）
+//! current_time — 当前时间工具（对标 Codex current_time）
 //!
 //! agent 处理任务时可能想知道当前时间（写日志、命名文件、判断时序）。
 //! 极轻量、无参数、协议无关。
@@ -11,7 +11,7 @@ use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
 
 pub struct CurrentTime;
 
-/// 无参数工具：空参数结构（schemars 生成 `{"type":"object"}`，LLM 无需传参）
+/// 无参数工具：空参数结构（schemars 生成 {"type":"object"}，LLM 无需传参）
 #[derive(Deserialize, JsonSchema)]
 struct CurrentTimeArgs {}
 

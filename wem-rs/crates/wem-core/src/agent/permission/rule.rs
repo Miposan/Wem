@@ -1,10 +1,10 @@
 //! 规则解析与匹配
 //!
-//! 照搬 Claude Code `permissionRuleParser.ts`（解析）+ `filesystem.ts matchingRuleForInput`（匹配）。
+//! 照搬 Claude Code permissionRuleParser.ts（解析）+ filesystem.ts matchingRuleForInput（匹配）。
 //!
-//! 两类匹配语义（按工具性质区分，由调用方 `match_rule` 选择）：
-//! - **路径匹配**（file_read/write/edit）：rule_content 是路径模式 → globset glob 匹配
-//! - **命令匹配**（shell_exec）：rule_content 是命令模式 → 前缀语义（`prefix:*`）或精确
+//! 两类匹配语义（按工具性质区分，由调用方 match_rule 选择）：
+//! - 路径匹配（file_read/write/edit）：rule_content 是路径模式 → globset glob 匹配
+//! - 命令匹配（shell_exec）：rule_content 是命令模式 → 前缀语义（prefix:*）或精确
 //!
 //! globset（ripgrep 同源）负责路径模式的高性能编译式匹配；
 //! 命令前缀语义不适用 glob，用专门的 token 边界检查实现。
@@ -17,13 +17,13 @@ use wem_protocol::permission::RuleValue;
 
 // ─── 规则字符串解析（对照 permissionRuleValueFromString）────────
 
-/// 解析 `"ToolName"` 或 `"ToolName(content)"` → `RuleValue`
+/// 解析 "ToolName" 或 "ToolName(content)" → RuleValue
 ///
 /// - 无括号 / 括号不闭合 / 畸形 → tool-wide
-/// - 空内容 `Tool()` 或单独通配 `Tool(*)` → tool-wide
-/// - content 中的括号需转义（`\(` `\)`），反斜杠先转（`\\`）
+/// - 空内容 Tool() 或单独通配 Tool(*) → tool-wide
+/// - content 中的括号需转义（\( \)），反斜杠先转（\\）
 ///
-/// 对照 `permissionRuleValueFromString`。
+/// 对照 permissionRuleValueFromString。
 pub fn parse_rule(s: &str) -> RuleValue {
     let s = s.trim();
     match find_first_unescaped(s, b'(') {
@@ -51,7 +51,7 @@ pub fn parse_rule(s: &str) -> RuleValue {
     }
 }
 
-/// `RuleValue` → 字符串（转义括号）。对照 `permissionRuleValueToString`。
+/// RuleValue → 字符串（转义括号）。对照 permissionRuleValueToString。
 pub fn rule_to_string(v: &RuleValue) -> String {
     match &v.rule_content {
         None => v.tool_name.clone(),
@@ -97,9 +97,9 @@ fn preceding_backslashes(bytes: &[u8], i: usize) -> usize {
 
 // ─── 路径匹配（globset）──────────────────────────────────────
 
-/// 路径模式匹配 — 对照 `matchingRuleForInput`
+/// 路径模式匹配 — 对照 matchingRuleForInput
 ///
-/// pattern 支持 glob：`src/**`、`*.ts`、`/abs/path`、`~/.wem/**`。
+/// pattern 支持 glob：src/**、*.ts、/abs/path、~/.wem/**。
 /// 无效模式返回 false（fail-closed：匹配失败 → 走默认 Ask，不会误放行）。
 pub fn path_matches(pattern: &str, path: &Path) -> bool {
     let matcher = match Glob::new(pattern) {
@@ -111,11 +111,11 @@ pub fn path_matches(pattern: &str, path: &Path) -> bool {
 
 // ─── 命令匹配（前缀语义 + token 边界）─────────────────────────
 
-/// 命令模式匹配 — 对照 Claude Code `shellRuleMatching`
+/// 命令模式匹配 — 对照 Claude Code shellRuleMatching
 ///
 /// 两种形式：
-/// - `prefix:*` → 命令以 prefix 开头且 prefix 后为 token 边界（空格/Tab/行尾）
-///   例：`npm run:*` 匹配 `npm run dev`，**不**匹配 `npm runtime`
+/// - prefix:* → 命令以 prefix 开头且 prefix 后为 token 边界（空格/Tab/行尾）
+///   例：npm run:* 匹配 npm run dev，不匹配 npm runtime
 /// - 其余 → 精确相等（忽略首尾空白）
 pub fn command_matches(pattern: &str, command: &str) -> bool {
     if let Some(prefix) = pattern.strip_suffix(":*") {
@@ -123,7 +123,7 @@ pub fn command_matches(pattern: &str, command: &str) -> bool {
             return true;
         }
         if let Some(rest) = command.strip_prefix(prefix) {
-            // prefix 后须为空白分隔符（token 边界），防止 `npm run` 误匹配 `npm runtime`
+            // prefix 后须为空白分隔符（token 边界），防止 npm run 误匹配 npm runtime
             return rest.starts_with(' ') || rest.starts_with('\t');
         }
         false

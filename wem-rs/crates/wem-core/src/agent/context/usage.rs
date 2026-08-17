@@ -5,6 +5,10 @@
 
 use wem_protocol::message::{ContentBlock, Message};
 
+/// 单张图片的 token 粗估值（预算预判用；Anthropic (宽×高)/750、OpenAI 512px
+/// tile 制，典型截图 1000+ token）
+const IMAGE_TOKENS: u32 = 1000;
+
 /// 用量快照（get_context_remaining 工具 + TUI ctx% + AgentEvent::Usage 的单一来源）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsageSnapshot {
@@ -84,7 +88,18 @@ pub fn estimate_tokens(messages: &[Message]) -> u32 {
                     total += estimate_text_tokens(name);
                     total += estimate_text_tokens(&input.to_string());
                 }
-                ContentBlock::ToolResult { content, .. } => total += estimate_text_tokens(content),
+                ContentBlock::ToolResult { content, .. } => {
+                    for sub in content {
+                        match sub {
+                            ContentBlock::Text { text } => total += estimate_text_tokens(text),
+                            ContentBlock::Image { .. } => total += IMAGE_TOKENS,
+                            _ => {}
+                        }
+                    }
+                }
+                // 图片按张粗估：Anthropic (宽×高)/750、OpenAI 512px tile 制，
+                // 典型截图量级 1000+ token；此处只做预算预判，不做计费
+                ContentBlock::Image { .. } => total += IMAGE_TOKENS,
             }
         }
     }

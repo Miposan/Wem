@@ -1,6 +1,6 @@
 //! Slash 命令分派（从 app.rs 拆出）
 //!
-//! 所有方法都是 `impl App` 的扩展。通过子 struct 访问字段。
+//! 所有方法都是 impl App 的扩展。通过子 struct 访问字段。
 
 use crate::app::{App, AppPhase, ChatEntry};
 

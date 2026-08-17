@@ -1,7 +1,7 @@
 //! wem-daemon 二进制入口（服务端进程）
 //!
 //! 常驻进程：持有 AgentRuntime + SQLite + 工具注册表，是唯一的状态权威。
-//! TUI（`wem`）和桌面端（Electron）都是它的客户端，通过 WebSocket 连接。
+//! TUI（wem）和桌面端（Electron）都是它的客户端，通过 WebSocket 连接。
 //! 启动后阻塞常驻，直到进程被 kill。
 
 use clap::Parser;

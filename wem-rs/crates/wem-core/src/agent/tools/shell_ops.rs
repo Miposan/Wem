@@ -2,7 +2,7 @@
 //!
 //! category = Shell（default_read_only = false），故 is_read_only 用默认 false：
 //! 所有 shell 命令按写操作对待，acceptEdits 不自动批准，始终单独判定。
-//! override `command_target`（供权限引擎做命令规则匹配）。
+//! override command_target（供权限引擎做命令规则匹配）。
 //! check_permissions（命令分类 / 注入检测）为后续阶段实现，当前 passthrough。
 
 use async_trait::async_trait;
@@ -71,7 +71,7 @@ impl Tool for ShellExec {
         let timeout = tokio::time::Duration::from_secs(args.timeout_secs.unwrap_or(30));
 
         // Windows 默认 shell 用 PowerShell（现代 Windows 默认；cmd /C 的引号解析会破坏
-        // `$_.Name` 等 PowerShell 语法——实测 cmd 包装后命令变成文本回显、`$_` 丢失）。
+        // $_.Name 等 PowerShell 语法——实测 cmd 包装后命令变成文本回显、$_ 丢失）。
         // 前置设置 UTF-8 输出编码，保证中文输出按 UTF-8 到管道（否则 GBK 乱码）。
         let effective_command = if cfg!(target_os = "windows") {
             format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {}", args.command)

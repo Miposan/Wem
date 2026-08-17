@@ -1,11 +1,11 @@
 //! AnthropicClient — Claude / 兼容 API 的流式实现
 //!
 //! 【整体思路】
-//! 这个文件实现了 `Provider` trait，专门对接 Anthropic Claude API。
+//! 这个文件实现了 Provider trait，专门对接 Anthropic Claude API。
 //!
 //! 【为什么不直接用 SDK 的 streaming？】
-//! 和 `&body`，导致生命周期无法满足 `Provider::stream()` 返回 `'static` stream 的要求。
-//! 所以折中方案：用 SDK 的**类型定义**（反序列化 SSE 事件），
+//! 和 &body，导致生命周期无法满足 Provider::stream() 返回 'static stream 的要求。
+//! 所以折中方案：用 SDK 的类型定义（反序列化 SSE 事件），
 //! 但 HTTP 层用 reqwest + eventsource-stream 自己管理。
 //!
 //! 【数据流】
@@ -20,12 +20,12 @@
 //! ```
 
 //! 【deepseek Anthropic 端点（官方文档，2026-08）】
-//! base_url `https://api.deepseek.com/anthropic`（endpoint 拼接后 `/anthropic/messages`），
+//! base_url https://api.deepseek.com/anthropic（endpoint 拼接后 /anthropic/messages），
 //! 模型名自动映射：claude-opus* → deepseek-v4-pro，claude-haiku/sonnet* → deepseek-v4-flash，
 //! 未知模型名 → v4-flash。x-api-key 全支持；anthropic-version/beta header 忽略；
-//! thinking 参数支持（budget_tokens 忽略）；thinking 块回传 Supported（Wem 因未存
-//! signature 统一剥离，见 convert_messages）；redacted_thinking 不支持；
-//! tool_result.is_error / cache_control 忽略；图片与 document 输入不支持。
+//! thinking 参数支持（budget_tokens 忽略）；thinking 块回传 Supported（Wem 因未存signature 统一剥离，见 convert_messages）；redacted_thinking 不支持；
+//! tool_result.is_error / cache_control 忽略；图片与 document 输入不支持（deepseek 端点
+//! 能力限制——Wem 侧投影已支持 image 块，接真 Anthropic / 声明了 vision 的端点即用）。
 
 use async_trait::async_trait;
 use eventsource_stream::Eventsource; // 把 reqwest byte stream 解析为 SSE 事件
@@ -34,7 +34,7 @@ use reqwest::Client;                 // HTTP 客户端，手动发请求
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{Message, Provider, ProviderError, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
+use super::{ClientConfig, Message, Provider, ProviderError, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
 use wem_protocol::provider::RequestOptions;
 
 // ─── Anthropic API 请求结构 ───────────────────────────────────────
@@ -68,23 +68,19 @@ pub struct AnthropicClient {
     model: String,        // 默认模型
     max_tokens: u32,      // 默认最大输出 token
     options: RequestOptions, // 请求选项（thinking 开关/预算/思考强度）
+    // vision 模型 id 集合（normalize 后）——不在集合内的模型投影时图片降级为文字（防 400）
+    vision_models: std::collections::HashSet<String>,
 }
 
 impl AnthropicClient {
-    /// 构造（含自定义 headers、请求选项，和其他 client 一致）
-    pub fn new(
-        api_key: String,
-        base_url: String,
-        model: String,
-        max_tokens: u32,
-        custom_headers: &std::collections::HashMap<String, String>,
-        options: RequestOptions,
-    ) -> Self {
+    /// 构造：ClientConfig（端点参数）
+    pub fn new(cfg: ClientConfig) -> Self {
+        let ClientConfig { api_key, base_url, model, max_tokens, headers: custom_headers, options, vision_models } = cfg;
         let client = if custom_headers.is_empty() {
             Client::new()
         } else {
             let mut headers = reqwest::header::HeaderMap::new();
-            for (k, v) in custom_headers {
+            for (k, v) in &custom_headers {
                 if let (Ok(name), Ok(value)) = (
                     reqwest::header::HeaderName::from_bytes(k.as_bytes()),
                     reqwest::header::HeaderValue::from_str(v),
@@ -104,6 +100,7 @@ impl AnthropicClient {
             model,
             max_tokens,
             options,
+            vision_models,
         }
     }
 
@@ -113,10 +110,11 @@ impl AnthropicClient {
     /// - Anthropic 的 system prompt 不在 messages 里（放在请求体的顶层 system 字段）
     /// - Anthropic 只认 "user" / "assistant" 两种 role
     /// - content 可以是纯字符串，也可以是 content block 数组
-    /// - Thinking 块剥离：thinking 回传需带原始 `signature` 加密签名，Wem 未存
+    /// - Thinking 块剥离：thinking 回传需带原始 signature 加密签名，Wem 未存
     ///   签名（deepseek Anthropic 端点支持明文 thinking，但保持统一策略——
     ///   真 Anthropic 会拒无签名块，剥离最稳，代价是思考不延续）
-    fn convert_messages(messages: &[Message]) -> Vec<serde_json::Value> {
+    /// - 图片（含工具结果里的）：tool_result.content 原生支持 image 块，子块直投影
+    fn convert_messages(messages: &[Message], vision: bool) -> Vec<serde_json::Value> {
         messages
             .iter()
             // 过滤掉 System 角色消息（system prompt 已在请求体顶层）
@@ -138,12 +136,25 @@ impl AnthropicClient {
                         "name": name,
                         "input": input,
                     })),
-                    super::ContentBlock::ToolResult { tool_use_id, content, is_error } => Some(serde_json::json!({
-                        "type": "tool_result",
-                        "tool_use_id": tool_use_id,
-                        "content": content,
-                        "is_error": is_error,
-                    })),
+                    super::ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+                        // 子块投影：Text 形状同构直出，Image 物化成 Anthropic image 块
+                        //（executor 恒产 Text 块，subs 不会为空）
+                        let subs: Vec<serde_json::Value> = content.iter().filter_map(|b| match b {
+                            super::ContentBlock::Text { text } => Some(serde_json::json!({
+                                "type": "text",
+                                "text": text,
+                            })),
+                            super::ContentBlock::Image { path } => Some(anthropic_image_block(path, vision)),
+                            _ => None,
+                        }).collect();
+                        Some(serde_json::json!({
+                            "type": "tool_result",
+                            "tool_use_id": tool_use_id,
+                            "content": subs,
+                            "is_error": is_error,
+                        }))
+                    }
+                    super::ContentBlock::Image { path } => Some(anthropic_image_block(path, vision)),
                 }).collect();
                 if blocks.is_empty() {
                     // 剥离后空消息（纯思考轮）：整条跳过——空 content 会被 Anthropic 400
@@ -162,6 +173,28 @@ impl AnthropicClient {
     }
 }
 
+/// Image 块 → Anthropic image 块（base64 source）；物化失败降级 text 块。
+/// user 消息和 tool_result.content 里通用（两处 wire 形状相同）。
+fn anthropic_image_block(path: &str, vision: bool) -> serde_json::Value {
+    // 非 vision 模型发图会被 400，降级为 text 块占位
+    if !vision {
+        return serde_json::json!({
+            "type": "text",
+            "text": super::no_vision_text(),
+        });
+    }
+    match super::read_image_data(path) {
+        Ok(img) => serde_json::json!({
+            "type": "image",
+            "source": { "type": "base64", "media_type": img.mime, "data": img.base64 },
+        }),
+        Err(e) => serde_json::json!({
+            "type": "text",
+            "text": super::image_unavailable_text(path, &e),
+        }),
+    }
+}
+
 #[async_trait]
 impl Provider for AnthropicClient {
     async fn stream(
@@ -176,6 +209,7 @@ impl Provider for AnthropicClient {
         let selected_model = normalize_model(
             model.filter(|m| !m.trim().is_empty()).unwrap_or(&self.model),
         );
+        let vision = self.vision_models.contains(&selected_model);
 
         // 把内部 ToolDef 转为 Anthropic 工具 JSON 格式
         let sdk_tools: Vec<serde_json::Value> = tools
@@ -191,7 +225,7 @@ impl Provider for AnthropicClient {
             model: selected_model.to_string(),
             max_tokens: self.max_tokens,
             system: system.to_string(),
-            messages: Self::convert_messages(messages),
+            messages: Self::convert_messages(messages, vision),
             tools: sdk_tools,
             temperature: (self.options.temperature.unwrap_or(temperature) != 0.0)
                 .then(|| self.options.temperature.unwrap_or(temperature)),
@@ -265,12 +299,13 @@ impl Provider for AnthropicClient {
         let selected_model = normalize_model(
             model.filter(|m| !m.trim().is_empty()).unwrap_or(&self.model),
         );
+        let vision = self.vision_models.contains(&selected_model);
 
         let body = MessagesRequest {
             model: selected_model.to_string(),
             max_tokens: self.max_tokens,
             system: system.to_string(),
-            messages: Self::convert_messages(messages),
+            messages: Self::convert_messages(messages, vision),
             tools: vec![],
             temperature: (self.options.temperature.unwrap_or(temperature) != 0.0)
                 .then(|| self.options.temperature.unwrap_or(temperature)),
@@ -321,20 +356,20 @@ impl Provider for AnthropicClient {
     }
 }
 
-/// Anthropic 流式解析器（**跨事件有状态**）
+/// Anthropic 流式解析器（跨事件有状态）
 ///
-/// 状态的由来：Anthropic 按顶层 `index` 标识 content block，`content_block_start`
-/// （tool_use）带 id + name，后续 `input_json_delta` 只带 index——并行多个
+/// 状态的由来：Anthropic 按顶层 index 标识 content block，content_block_start
+/// （tool_use）带 id + name，后续 input_json_delta 只带 index——并行多个
 /// tool_use 块时（Claude 单条消息可含多个工具调用），必须记住 index→id 映射，
 /// Delta 事件才能带上正确 id（AgentLoop 按 id 分槽拼参数）。
 ///
 /// 关键事件：
-/// - `content_block_start`（tool_use）→ ToolCallBegin
-/// - `content_block_delta`（text_delta / input_json_delta / thinking_delta）→ TextDelta / ToolCallDelta / Thinking
-/// - `content_block_stop` → ToolCallEnd
-/// - `message_delta`（usage）→ Done
-/// - `message_stop` / `[DONE]` → Done
-/// - `error` → Err
+/// - content_block_start（tool_use）→ ToolCallBegin
+/// - content_block_delta（text_delta / input_json_delta / thinking_delta）→ TextDelta / ToolCallDelta / Thinking
+/// - content_block_stop → ToolCallEnd
+/// - message_delta（usage）→ Done
+/// - message_stop / [DONE] → Done
+/// - error → Err
 struct AnthropicStreamParser {
     /// content block index → tool_use id（content_block_start 学到）
     tool_ids: std::collections::HashMap<u32, String>,
@@ -424,3 +459,7 @@ impl AnthropicStreamParser {
             events
         }
     }
+
+#[cfg(test)]
+#[path = "anthropic_client_tests.rs"]
+mod anthropic_client_tests;

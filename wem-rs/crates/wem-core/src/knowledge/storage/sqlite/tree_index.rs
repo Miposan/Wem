@@ -1,6 +1,6 @@
 //! 派生索引重建 —— 标题区间/列表缩进推导树结构（parent/level/hpath）
 //!
-//! `block_tree_index` 是从块数据派生的可重建索引：标题块划分区间、列表块按缩进
+//! block_tree_index 是从块数据派生的可重建索引：标题块划分区间、列表块按缩进
 //! 嵌套，普通块打断列表。写入路径（create/update/move/delete）调用方重建。
 
 use rusqlite::{params, Connection};
@@ -11,7 +11,7 @@ use super::blocks::row_to_block;
 use super::super::StoreError;
 
 impl super::SqliteStore {
-    /// 惰性检查并重建缺失的派生索引（`block_tree_index`）。
+    /// 惰性检查并重建缺失的派生索引（block_tree_index）。
     /// 按文档粒度检测"有块但缺索引"（含部分缺失），只重建缺的文档，避免每次启动全扫。
     pub(super) fn ensure_tree_indexes(&self) {
         let conn = self.conn();
@@ -41,13 +41,13 @@ impl super::SqliteStore {
 /// 重建单篇文档的派生索引（标题区间 + 列表缩进 → parent/level/hpath）。
 ///
 /// 算法：
-/// - `heading_stack`：同级/更高级标题弹出；区间内后续块挂到栈顶标题
-/// - `list_stack`：缩进推导嵌套；普通块清空列表栈（打断列表）
+/// - heading_stack：同级/更高级标题弹出；区间内后续块挂到栈顶标题
+/// - list_stack：缩进推导嵌套；普通块清空列表栈（打断列表）
 ///
-/// 写入 `block_tree_index`，幂等（先清该文档旧索引）。
+/// 写入 block_tree_index，幂等（先清该文档旧索引）。
 ///
-/// **必须接收调用方持有的 conn**（不内部加锁）——写入操作先拿锁后
-/// 调用本函数，内部再 `self.conn()` 会对同一 Mutex 二次加锁死锁。
+/// 必须接收调用方持有的 conn（不内部加锁）——写入操作先拿锁后
+/// 调用本函数，内部再 self.conn() 会对同一 Mutex 二次加锁死锁。
 pub(super) fn rebuild_tree_index(conn: &Connection, doc_id: &str) -> Result<(), StoreError> {
     // 整个重建包在一个事务里：整篇文档一次提交，避免逐条 INSERT 的 fsync 开销
     conn.execute("BEGIN TRANSACTION", [])
@@ -70,7 +70,7 @@ pub(super) fn rebuild_tree_index(conn: &Connection, doc_id: &str) -> Result<(), 
 }
 
 /// 重建派生索引的事务体（不含事务控制）：调用方负责 BEGIN/COMMIT。
-/// 供 `rebuild_tree_index` 与 `replace_doc_blocks`（已在事务中）共用。
+/// 供 rebuild_tree_index 与 replace_doc_blocks（已在事务中）共用。
 pub(super) fn rebuild_tree_index_impl(conn: &Connection, doc_id: &str) -> Result<(), StoreError> {
     let blocks: Vec<Block> = {
         let mut stmt = conn

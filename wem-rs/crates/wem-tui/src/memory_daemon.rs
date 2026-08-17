@@ -1,7 +1,7 @@
 //! MemoryDaemon — DaemonApi 的内存实现（测试用，不连网）
 //!
 //! 包装 AgentRuntime + SqliteStore（内存库），让 App 的单测不依赖真实 daemon。
-//! 与 [`crate::ws_client::AgentClient`]（WS 实现）共享同一 [`DaemonApi`] 契约。
+//! 与 crate::ws_client::AgentClient（WS 实现）共享同一 DaemonApi 契约。
 
 use std::sync::Arc;
 

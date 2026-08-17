@@ -1,15 +1,15 @@
 //! AgentClient — CLI 连 daemon 的 WebSocket JSON-RPC 客户端
 //!
-//! CLI（wem-tui）走这里连 daemon 的 `/ws`，**不再进程内直连 wem-core**。
+//! CLI（wem-tui）走这里连 daemon 的 /ws，不再进程内直连 wem-core。
 //! 与桌面端（wem-web 的 ws.ts）走同一条协议，共享同一个 daemon 的运行态。
 //!
 //! 结构：
-//! - 通用 [`AgentClient::rpc`]：发 JSON-RPC 请求，按 id 匹配响应
-//! - [`AgentClient::subscribe_events`]：订阅 `agent.event` notification（转成 broadcast）
+//! - 通用 AgentClient::rpc：发 JSON-RPC 请求，按 id 匹配响应
+//! - AgentClient::subscribe_events：订阅 agent.event notification（转成 broadcast）
 //! - 业务方法：agent（session/chat/model/stats）+ knowledge（documents/blocks）
 //!
-//! 事件流：后端 `agent.chat` 立即返回 ok，随后每个 AgentEvent 通过 `agent.event`
-//! notification 推送，这里转成 `broadcast::Sender<AgentEvent>`，App 的 `agent_rx` 逻辑复用。
+//! 事件流：后端 agent.chat 立即返回 ok，随后每个 AgentEvent 通过 agent.event
+//! notification 推送，这里转成 broadcast::Sender<AgentEvent>，App 的 agent_rx 逻辑复用。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,7 +37,7 @@ type WsWrite = futures_util::stream::SplitSink<
     WsMessage,
 >;
 
-/// daemon 的 JSON-RPC 客户端（连 `/ws`）
+/// daemon 的 JSON-RPC 客户端（连 /ws）
 /// rpc 响应通道（后台读 task resolve pending 时用）
 type PendingRpc = oneshot::Sender<Result<Value, String>>;
 

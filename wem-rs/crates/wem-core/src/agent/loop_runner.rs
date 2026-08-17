@@ -4,7 +4,7 @@
 //!
 //! ## 整体架构
 //!
-//! AgentLoop 是 Wem Agent 的执行引擎。每次用户发消息，`run()` 被调用，
+//! AgentLoop 是 Wem Agent 的执行引擎。每次用户发消息，run() 被调用，
 //! 进入一个不限步数的循环（靠模型不再调用工具结束）：
 //!
 //! ```text
@@ -30,14 +30,14 @@
 //!
 //! ## 设计要点
 //!
-//! - **工具并行执行**：同一轮中 LLM 可能返回多个 tool_call（比如同时读几个文件），
-//!   它们之间没有数据依赖，用 `join_all` 并行执行。
-//! - **Provider 重试**：LLM 调用失败时自动重试（指数退避），详见 `retry` 模块。
-//! - **分层上下文管理**：先截断过长的 tool result（零成本），再 LLM 摘要（兜底）。
-//! - **权限四态决策**：见 `permission` 模块。引擎按纵深防御返回 Allow/Deny/Ask，
-//!   用户审批结果（AllowOnce/AllowAlways/Deny/DenyAlways）经 `apply_approval` 落规则。
-//! - **取消支持**：通过 CancellationToken 随时中断循环。
-//! - **事件广播**：循环的每个阶段变化、文本增量、工具调用结果都通过 broadcast channel 发出，
+//! - 工具并行执行：同一轮中 LLM 可能返回多个 tool_call（比如同时读几个文件），
+//!   它们之间没有数据依赖，用 join_all 并行执行。
+//! - Provider 重试：LLM 调用失败时自动重试（指数退避），详见 retry 模块。
+//! - 分层上下文管理：先截断过长的 tool result（零成本），再 LLM 摘要（兜底）。
+//! - 权限四态决策：见 permission 模块。引擎按纵深防御返回 Allow/Deny/Ask，
+//!   用户审批结果（AllowOnce/AllowAlways/Deny/DenyAlways）经 apply_approval 落规则。
+//! - 取消支持：通过 CancellationToken 随时中断循环。
+//! - 事件广播：循环的每个阶段变化、文本增量、工具调用结果都通过 broadcast channel 发出，
 //!   供 SSE 推送、UI 更新等消费。
 
 use std::collections::HashMap;
@@ -123,7 +123,7 @@ pub(crate) struct PendingToolCall {
 }
 
 /// 内核阶段状态机：转换必须遵循有向图，防止非法跳转。
-/// 直接用协议层 [`Phase`]（不设独立内核枚举，避免重复类型 + 样板转换）。
+/// 直接用协议层 Phase（不设独立内核枚举，避免重复类型 + 样板转换）。
 fn can_transition(from: Phase, to: Phase) -> bool {
     use Phase::*;
 
@@ -244,7 +244,7 @@ impl AgentLoop {
         self.advance_phase(&mut phase, Phase::PreparingTurn)?;
 
         // 不限执行步数：靠"模型不再调用工具"结束（编码 agent 不设硬上限）。
-        // 但加**连续失败保护**：模型持续产生失败工具调用（调错工具/坏参数/路径不存在）
+        // 但加连续失败保护：模型持续产生失败工具调用（调错工具/坏参数/路径不存在）
         // 会无限重试烧 token——连续 N 轮全失败即终止（对标 Codex guardian/rollout 兜底）。
         let mut step = 0u32;
         let mut consecutive_failures = 0u32;
@@ -316,7 +316,7 @@ impl AgentLoop {
                     &room_id,
                 )
                 .await;
-            // Anthropic 协议要求 tool_result 与 tool_use **同序**：execute_tools 并发执行
+            // Anthropic 协议要求 tool_result 与 tool_use 同序：execute_tools 并发执行
             // 返回完成序，需按调用序（output.tool_calls）回正，否则 anthropic/deepseek 端点 400。
             let results = Self::reorder_tool_results(results, &output.tool_calls);
 
@@ -337,7 +337,7 @@ impl AgentLoop {
 
             // 连续失败保护：本轮所有工具调用都失败 = 模型可能陷入错误循环（调错工具名/
             // 参数/路径）。有任一成功则重置；连续 MAX 轮全失败 → 终止，防无限烧 token。
-            // **权限拒绝不计入失败**：用户拒绝审批（或审批超时）是正常的把关，不是模型出错——
+            // 权限拒绝不计入失败：用户拒绝审批（或审批超时）是正常的把关，不是模型出错——
             // 连续拒绝（即使 4 次）不应误杀 agent。
             let all_failed = !results.is_empty()
                 && results.iter().all(|(_, r)| r.is_error && !Self::is_permission_denied(r));
@@ -581,8 +581,8 @@ impl AgentLoop {
 
     /// 将工具执行结果写入房间历史（事件追加 + 内存缓存），并发送结果摘要事件。
     ///
-    /// **Anthropic 协议**：assistant 消息的多个 `tool_use` 后，必须紧跟**一条**
-    /// user 消息含全部对应 `tool_result`（不能拆成多条）——deepseek-anthropic 端点严格执行。
+    /// Anthropic 协议：assistant 消息的多个 tool_use 后，必须紧跟一条
+    /// user 消息含全部对应 tool_result（不能拆成多条）——deepseek-anthropic 端点严格执行。
     /// tool_result 是 agent 干活的产物，actor 记 main。
     async fn persist_tool_results(
         &self,
@@ -590,13 +590,18 @@ impl AgentLoop {
         room_id: &str,
         results: Vec<(String, ToolResult)>,
     ) {
-        // 同一轮的全部 tool_result 合并进一条 user 消息（与 assistant 的 tool_use 一一对应相邻）
+        // 同一轮的全部 tool_result 合并进一条 user 消息（与 assistant 的 tool_use 一一对应相邻）；
+        // 工具层 ToolResult（文字 + 图片路径）在此组装成协议层块列表（Text + Image 子块）
         let content: Vec<ContentBlock> = results
             .iter()
-            .map(|(tc_id, r)| ContentBlock::ToolResult {
-                tool_use_id: tc_id.clone(),
-                content: r.content.clone(),
-                is_error: r.is_error,
+            .map(|(tc_id, r)| {
+                let mut blocks = vec![ContentBlock::Text { text: r.content.clone() }];
+                blocks.extend(r.images.iter().map(|p| ContentBlock::Image { path: p.clone() }));
+                ContentBlock::ToolResult {
+                    tool_use_id: tc_id.clone(),
+                    content: blocks,
+                    is_error: r.is_error,
+                }
             })
             .collect();
         {
@@ -626,7 +631,7 @@ impl AgentLoop {
     }
 
     /// 按 tool_use 顺序重排工具执行结果（Anthropic 协议：tool_result 必须与 tool_use 同序）。
-    /// `execute_tools` 并发执行（buffer_unordered）返回完成序，此处按调用序（tool_calls）回正。
+    /// execute_tools 并发执行（buffer_unordered）返回完成序，此处按调用序（tool_calls）回正。
     /// 个别缺失的结果（异常路径）追加在尾部，不丢弃。
     fn reorder_tool_results(
         mut results: Vec<(String, ToolResult)>,

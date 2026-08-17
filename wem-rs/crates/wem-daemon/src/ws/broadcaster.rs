@@ -1,7 +1,7 @@
 //! Store 变更广播 —— 知识库事件 → 全部 WS 连接的 notification
 //!
 //! store 是知识库单一真相来源：人经 RPC、agent 经 doc_* 工具、未来 Loro 远端
-//! update 都会写入 store 并发出 [`StoreEvent`]。这里统一转发给前端，取代 RPC
+//! update 都会写入 store 并发出 StoreEvent。这里统一转发给前端，取代 RPC
 //! handler 里零散的显式广播（单一广播来源，避免重复/遗漏）。
 
 use std::sync::Arc;
@@ -27,7 +27,7 @@ pub fn spawn_store_broadcaster(
     });
 }
 
-/// [`StoreEvent`] → (notification method, params)。前端订阅这些 method（见 WemEditor / Sidebar）。
+/// StoreEvent → (notification method, params)。前端订阅这些 method（见 WemEditor / Sidebar）。
 fn store_event_to_notification(ev: &StoreEvent) -> (&'static str, serde_json::Value) {
     match ev {
         StoreEvent::DocumentCreated { document } => {

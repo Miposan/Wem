@@ -14,7 +14,7 @@
 //! ```
 //!
 //! agent 通过 doc_* 工具（knowledge_ops.rs）读写知识库文档块。
-//! 用户上下文由前端通过 `UserContext` 显式传入。
+//! 用户上下文由前端通过 UserContext 显式传入。
 
 use crate::agent::tools::ToolRegistry;
 
@@ -102,10 +102,10 @@ fn safety_section() -> String {
      - Report errors clearly with full context.".to_string()
 }
 
-/// 用户上下文段落：当前打开的文档标题（由前端经 `UserContext` 注入）。
+/// 用户上下文段落：当前打开的文档标题（由前端经 UserContext 注入）。
 ///
 /// 选中 block 的内容查询已移除（原依赖笔记系统）；前端如需让 agent 感知选中内容，
-/// 后续通过扩展 `UserContext` 字段直接传入文本，而非 agent 反查知识库。
+/// 后续通过扩展 UserContext 字段直接传入文本，而非 agent 反查知识库。
 fn user_context_section(ctx: &wem_protocol::chat_room::UserContext) -> Option<String> {
     ctx.open_document_title.as_ref().map(|title| {
         let mut s = format!("## Context\nDocument: \"{}\"", title);

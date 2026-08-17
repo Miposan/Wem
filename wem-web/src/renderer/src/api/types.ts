@@ -103,11 +103,15 @@ export interface ChatRoomSummary {
 /** 消息角色（后端 provider/mod.rs Role，lowercase 序列化） */
 export type MessageRole = 'system' | 'user' | 'assistant'
 
-/** 内容块（后端 provider/mod.rs ContentBlock，tag="type" 内部标记） */
+/** 内容块（后端 wem-protocol message.rs ContentBlock，tag="type" 内部标记） */
 export type ContentBlock =
   | { type: 'text'; text: string }
+  | { type: 'thinking'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
-  | { type: 'tool_result'; tool_use_id: string; content: string; is_error: boolean }
+  /** 合法子块：text / image（与 Anthropic tool_result.content 同构） */
+  | { type: 'tool_result'; tool_use_id: string; content: ContentBlock[]; is_error: boolean }
+  /** 图片输入（本地路径，daemon 同机可直接渲染） */
+  | { type: 'image'; path: string }
 
 /** 聊天室消息（chat_rooms.get 返回） */
 export interface SessionMessage {

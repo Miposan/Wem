@@ -2,9 +2,9 @@
 //!
 //! 模块组织：
 //! - 本文件 — ChatRoom（容器实体 + 内存派生消息视图，非权威）
-//! - [`events`] — ChatRoomEvent（事件流载荷模型；权威数据在 chat_room_events 表）
-//! - [`runtime`] — AgentRuntime（运行时状态：权限/审批/请求去重）+ PendingApproval
-//! - [`manager`] — ChatRoomManager（装载/卸载 + 事件追加 + 惰性物化/惰性 resume）
+//! - events — ChatRoomEvent（事件流载荷模型；权威数据在 chat_room_events 表）
+//! - runtime — AgentRuntime（运行时状态：权限/审批/请求去重）+ PendingApproval
+//! - manager — ChatRoomManager（装载/卸载 + 事件追加 + 惰性物化/惰性 resume）
 //!
 //! AgentConfig / ChatRoomSummary / UserContext 等协议类型在 wem-protocol::room。
 

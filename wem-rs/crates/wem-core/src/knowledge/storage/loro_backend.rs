@@ -1,8 +1,8 @@
-//! Loro 后端 — 用 Loro 实现 [`DocumentStore`] / [`BlockStore`]
+//! Loro 后端 — 用 Loro 实现 DocumentStore / BlockStore
 //!
-//! - **文档树索引 Doc**：`LoroMap "documents"`，key = doc_id → `ensure_mergeable_map`
-//!   （字段子 map，字段级 LWW；file_ids/tags 为 `ensure_mergeable_list` 元素级 CRDT）
-//! - **各内容 Doc**：`LoroTree "blocks"`，节点 = block（按 doc_id 缓存）
+//! - 文档树索引 Doc：LoroMap "documents"，key = doc_id → ensure_mergeable_map
+//!   （字段子 map，字段级 LWW；file_ids/tags 为 ensure_mergeable_list 元素级 CRDT）
+//! - 各内容 Doc：LoroTree "blocks"，节点 = block（按 doc_id 缓存）
 //!
 //! 文档树用 LoroMap（ensure_mergeable）而非 LoroTree：层级浅、移动低频，Movable Tree 的
 //! Kleppmann 算法/fractional index 过度。但「个人 + agent + 多端」下 agent 是并发源——
@@ -10,7 +10,7 @@
 //! 用元素级 CRDT（两端各挂不同文件/标签都保留）。内容树（block 频繁移动/嵌套/排序）才用 LoroTree。
 //!
 //! 文件夹语义：parent_doc_id 字段引用组装层级；移动 = 改字段（LWW 收敛无环）；删除 = 级联子孙。
-//! Loro 被封装在本文件内部，领域层只依赖 trait。持久化见 [`persistence`]。
+//! Loro 被封装在本文件内部，领域层只依赖 trait。持久化见 persistence。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -81,8 +81,8 @@ impl LoroBackend {
         Ok(arc)
     }
 
-    /// 内部版本：调用者已持有 `arc.lock()`（即 doc/tree 锁）时使用。
-    /// 仅查 block_map 缓存 + scan，**不获取 arc 锁**（避免 Rust 标准 Mutex 不可重入死锁）。
+    /// 内部版本：调用者已持有 arc.lock()（即 doc/tree 锁）时使用。
+    /// 仅查 block_map 缓存 + scan，不获取 arc 锁（避免 Rust 标准 Mutex 不可重入死锁）。
     fn block_tid_locked(&self, doc_id: &str, block_id: &str, tree: &LoroTree) -> Option<TreeID> {
         // 缓存快速路径：提取值后立即 drop MutexGuard，防止后续 stale-remove 重入死锁
         let cached = {
@@ -286,8 +286,8 @@ fn loro_err(e: loro::LoroError) -> StoreError {
     StoreError::Loro(format!("{e:?}"))
 }
 
-/// 按物理树 DFS 前序遍历：从 `parent` 的 children（fractional index 排序）递归。
-/// 用于 `list_blocks` 输出可渲染顺序的扁平块列表。
+/// 按物理树 DFS 前序遍历：从 parent 的 children（fractional index 排序）递归。
+/// 用于 list_blocks 输出可渲染顺序的扁平块列表。
 fn walk_children(
     tree: &LoroTree,
     parent: TreeParentId,
@@ -304,7 +304,7 @@ fn walk_children(
     }
 }
 
-/// 收集 `root_tid` 的所有子孙 TreeID（含直接子块与后代；不包含 root 自身）。
+/// 收集 root_tid 的所有子孙 TreeID（含直接子块与后代；不包含 root 自身）。
 /// 用于 delete_block 级联删除子块。
 fn collect_block_descendants(tree: &LoroTree, root_tid: TreeID) -> Vec<TreeID> {
     let mut out = Vec::new();

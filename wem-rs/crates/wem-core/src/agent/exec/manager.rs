@@ -1,7 +1,7 @@
 //! ExecManager — 持久进程注册表（跨工具调用存活）
 //!
-//! 由 AgentLoop 持有，注入每个 `crate::agent::tools::ToolContext`；
-//! `process_id → 进程` 映射（上限 [`MAX_PROCESSES`]）。
+//! 由 AgentLoop 持有，注入每个 crate::agent::tools::ToolContext；
+//! process_id → 进程 映射（上限 MAX_PROCESSES）。
 
 use std::collections::HashMap;
 use std::path::Path;

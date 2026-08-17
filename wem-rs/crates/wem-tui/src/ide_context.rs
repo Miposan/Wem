@@ -1,12 +1,12 @@
-//! IDE 上下文集成（抄 Codex `ide_context` 协议）——让 TUI 感知用户在 VSCode 打开的文件/光标/选区
+//! IDE 上下文集成（抄 Codex ide_context 协议）——让 TUI 感知用户在 VSCode 打开的文件/光标/选区
 //!
 //! 架构（对齐 Codex 双通道）：
-//! - **VSCode 扩展**监听命名管道 / Unix socket（IPC server），响应 `ide-context` 请求
-//! - **wem TUI** 每次发消息前 connect 拉取 IDE 上下文，渲染成 markdown 前缀 + delimiter
-//!   拼进用户消息（`## My request for Wem:` 之后才是用户真正请求）
-//! - **降级**：扩展未运行（连接失败）/超时/协议错误 → 返回 None，不阻塞发消息
+//! - VSCode 扩展监听命名管道 / Unix socket（IPC server），响应 ide-context 请求
+//! - wem TUI 每次发消息前 connect 拉取 IDE 上下文，渲染成 markdown 前缀 + delimiter
+//!   拼进用户消息（## My request for Wem: 之后才是用户真正请求）
+//! - 降级：扩展未运行（连接失败）/超时/协议错误 → 返回 None，不阻塞发消息
 //!
-//! 帧协议：`u32 LE 长度 + JSON`（照抄 Codex `ide_context/ipc.rs`）。
+//! 帧协议：u32 LE 长度 + JSON（照抄 Codex ide_context/ipc.rs）。
 
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncReadExt, AsyncWriteExt, ReadBuf};
 use tokio::time::{Duration, timeout};
 
-// ─── 数据模型（照抄 Codex `tui/src/ide_context.rs` 的 JSON shape）──
+// ─── 数据模型（照抄 Codex tui/src/ide_context.rs 的 JSON shape）──
 
 /// 位置（0-based，与 VSCode 一致）
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,14 +66,14 @@ pub struct IdeContext {
     pub open_tabs: Vec<FileDescriptor>,
 }
 
-// ─── 渲染（照抄 Codex `ide_context/prompt.rs` 格式）────────────
+// ─── 渲染（照抄 Codex ide_context/prompt.rs 格式）────────────
 
 /// 选中文本渲染上限
 const MAX_SELECTION_CHARS: usize = 40_000;
 /// Open tabs 渲染上限
 const MAX_OPEN_TABS: usize = 100;
 
-/// 把 IDE 上下文渲染成 `<wem_context source="ide">` 自描述块 + 用户请求。
+/// 把 IDE 上下文渲染成 <wem_context source="ide"> 自描述块 + 用户请求。
 #[allow(dead_code)] // IDE 集成尚未接线
 pub fn render_prompt_context(ctx: &IdeContext, user_request: &str) -> String {
     format!("{}\n\n{}", ctx.render(), user_request)
@@ -178,10 +178,10 @@ impl AsyncWrite for IoStream {
 }
 
 /// IPC 候选路径（按优先级逐个尝试）：
-/// 1. `WEM_IDE_IPC_PATH` 环境变量（测试 / 自定义）
-/// 2. Wem 自己的（`~/.wem/ipc/` 或 `\\.\pipe\wem-ide-ipc`）
-/// 3. **Codex 的**（`~/.codex/ipc/` 或 `\\.\pipe\codex-ipc`）——借道已装的 Codex/ChatGPT 扩展：
-///    Codex 的 `ide-context` IPC 协议是公开的（扩展作为 server 不校验客户端），
+/// 1. WEM_IDE_IPC_PATH 环境变量（测试 / 自定义）
+/// 2. Wem 自己的（~/.wem/ipc/ 或 \\.\pipe\wem-ide-ipc）
+/// 3. Codex 的（~/.codex/ipc/ 或 \\.\pipe\codex-ipc）——借道已装的 Codex/ChatGPT 扩展：
+///    Codex 的 ide-context IPC 协议是公开的（扩展作为 server 不校验客户端），
 ///    装了扩展就能直接拉 VSCode 上下文，无需自己写扩展。
 fn candidate_paths() -> Vec<String> {
     let mut paths = Vec::new();
@@ -215,7 +215,7 @@ async fn connect_stream(path: &str) -> Option<IoStream> {
     Some(IoStream::Unix(s))
 }
 
-/// 拉取 IDE 上下文。**并行**探测所有候选路径，取第一个成功；全部失败/超时 → None。
+/// 拉取 IDE 上下文。并行探测所有候选路径，取第一个成功；全部失败/超时 → None。
 ///
 /// 原实现串行逐个尝试（最坏 N×5s，挂起的 IPC server 会让发消息卡死 TUI）；并行后总耗时
 /// = 最慢候选的 5s，且不阻塞发消息（降级路径返回 None）。用 JoinSet 零新依赖。

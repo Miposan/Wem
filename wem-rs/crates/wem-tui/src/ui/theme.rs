@@ -1,20 +1,20 @@
 //! 配色方案模块 —— 可切换的多主题系统
 //!
 //! 内置 5 套经典终端配色（终端 coding 场景流行方案）：
-//! - **Fresh**（默认）— 清新薄荷青调，明亮活泼
-//! - **Tokyo Night** — 深色蓝紫调，对比度高
-//! - **Catppuccin Mocha** — 柔和温暖深色
-//! - **Nord** — 冷色北欧极简
-//! - **Gruvbox Dark** — 复古暖色
-//! - **One Dark** — 经典 IDE 蓝（Atom）
+//! - Fresh（默认）— 清新薄荷青调，明亮活泼
+//! - Tokyo Night — 深色蓝紫调，对比度高
+//! - Catppuccin Mocha — 柔和温暖深色
+//! - Nord — 冷色北欧极简
+//! - Gruvbox Dark — 复古暖色
+//! - One Dark — 经典 IDE 蓝（Atom）
 //!
-//! 切换方式：wem.json 的 `"theme": "tokyo-night"`（启动时），或 `/theme <名称>` 命令（运行时）。
+//! 切换方式：wem.json 的 "theme": "tokyo-night"（启动时），或 /theme <名称> 命令（运行时）。
 //!
 //! 设计：
-//! - [`Theme`] struct 持有全部语义色 + 方案名
-//! - 全局 `OnceLock<RwLock<Theme>>` 激活当前方案（首次访问惰性初始化为默认）
-//! - 渲染层通过 `theme::text()` 等函数取色（读锁，无竞争时纳秒级）
-//! - [`set`] 写新方案（切换主题时调用，不在渲染热路径上）
+//! - Theme struct 持有全部语义色 + 方案名
+//! - 全局 OnceLock<RwLock<Theme>> 激活当前方案（首次访问惰性初始化为默认）
+//! - 渲染层通过 theme::text() 等函数取色（读锁，无竞争时纳秒级）
+//! - set 写新方案（切换主题时调用，不在渲染热路径上）
 
 use std::sync::{OnceLock, RwLock, RwLockReadGuard};
 
@@ -25,7 +25,7 @@ use ratatui::style::Color;
 /// 一套完整的语义化配色方案
 #[derive(Clone)]
 pub struct Theme {
-    /// 方案标识名（`/theme` 列表标星、config 匹配用）
+    /// 方案标识名（/theme 列表标星、config 匹配用）
     pub name: &'static str,
     // 文字层级（由主到次）
     pub text: Color,
@@ -179,7 +179,7 @@ impl Theme {
         }
     }
 
-    /// 全部内置方案名（`/theme` 列表用，顺序即展示顺序）
+    /// 全部内置方案名（/theme 列表用，顺序即展示顺序）
     pub fn names() -> &'static [&'static str] {
         &["fresh", "tokyo-night", "catppuccin-mocha", "nord", "gruvbox-dark", "one-dark"]
     }
@@ -196,7 +196,7 @@ fn current() -> RwLockReadGuard<'static, Theme> {
         .unwrap()
 }
 
-/// 设置配色方案（启动时从 config 加载，或 `/theme` 命令运行时切换）
+/// 设置配色方案（启动时从 config 加载，或 /theme 命令运行时切换）
 pub fn set(theme: Theme) {
     *CURRENT
         .get_or_init(|| RwLock::new(Theme::fresh()))
@@ -204,7 +204,7 @@ pub fn set(theme: Theme) {
         .unwrap() = theme;
 }
 
-/// 当前激活的方案名（`/theme` 列表标星用）
+/// 当前激活的方案名（/theme 列表标星用）
 pub fn current_name() -> String {
     current().name.to_string()
 }

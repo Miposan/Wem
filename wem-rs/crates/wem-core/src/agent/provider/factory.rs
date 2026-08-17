@@ -1,6 +1,6 @@
 //! Provider 装配 —— 配置到客户端实例的构建入口
 //!
-//! 【职责】读 `wem.json` 的 agent 配置（全局层）+ providers 条目（局域层），
+//! 【职责】读 wem.json 的 agent 配置（全局层）+ providers 条目（局域层），
 //! 做两级合流（局域优先），按 wire 协议分发出具体客户端实例。
 //! provider 定义全在用户配置（无内置表）：providers 未配置时直接报错。
 //!
@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use wem_protocol::provider::RequestOptions;
 
-use super::types::Provider;
+use super::types::{ClientConfig, Provider};
 use wem_protocol::provider::{ProviderInfo, WireApi};
 use super::{anthropic_client, chat_client, responses_client};
 
@@ -29,29 +29,29 @@ pub fn build_from_config(
 
     let mut providers = Vec::new();
     for info in infos {
-        let api_key = info.api_key().unwrap_or_default();
-        let headers = merge_headers(cfg, &info);
         let endpoint_model = info
             .models
             .first()
-            .cloned()
+            .map(|m| m.id().to_string())
             .unwrap_or_else(|| cfg.default_model.clone());
-        let max_tokens = info.max_tokens.unwrap_or(cfg.max_tokens);
-        let options = merge_options(cfg, &info);
+        // 两级配置合流成端点构造参数（局域优先，见文件头「合流规则」）
+        let client_cfg = ClientConfig {
+            api_key: info.api_key().unwrap_or_default(),
+            base_url: info.base_url.clone(),
+            model: endpoint_model,
+            max_tokens: info.max_tokens.unwrap_or(cfg.max_tokens),
+            headers: merge_headers(cfg, &info),
+            options: merge_options(cfg, &info),
+            // vision 声明随模型条目（未声明 = 纯文本模型，图片投影降级为文字）
+            vision_models: info.vision_models(),
+        };
 
         let provider: Arc<dyn Provider> = match info.wire {
             WireApi::Chat => Arc::new(chat_client::ChatClient::new(
-                api_key, info.base_url.clone(), endpoint_model,
-                max_tokens, &headers, info.thinking_field, options,
+                client_cfg.clone(), info.thinking_field,
             )),
-            WireApi::Responses => Arc::new(responses_client::ResponsesClient::new(
-                api_key, info.base_url.clone(), endpoint_model,
-                max_tokens, &headers, options,
-            )),
-            WireApi::AnthropicMessages => Arc::new(anthropic_client::AnthropicClient::new(
-                api_key, info.base_url.clone(), endpoint_model,
-                max_tokens, &headers, options,
-            )),
+            WireApi::Responses => Arc::new(responses_client::ResponsesClient::new(client_cfg.clone())),
+            WireApi::AnthropicMessages => Arc::new(anthropic_client::AnthropicClient::new(client_cfg)),
         };
         providers.push((provider, info));
     }
@@ -91,68 +91,5 @@ fn merge_options(cfg: &crate::config::AgentSettings, info: &ProviderInfo) -> Req
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn settings() -> crate::config::AgentSettings {
-        crate::config::AgentSettings::default()
-    }
-
-    fn deepseek_like() -> ProviderInfo {
-        ProviderInfo {
-            id: "deepseek".into(),
-            name: "DeepSeek".into(),
-            base_url: "https://api.deepseek.com".into(),
-            wire: WireApi::Responses,
-            api_key: None,
-            env_key: Some("DEEPSEEK_API_KEY".into()),
-            thinking_field: None,
-            reasoning_effort: None,
-            thinking_enabled: None,
-            thinking_budget: None,
-            max_tokens: None,
-            temperature: None,
-            http_headers: Default::default(),
-            env_http_headers: Default::default(),
-            models: vec!["deepseek-v4-flash".into()],
-        }
-    }
-
-    #[test]
-    fn empty_providers_is_config_error() {
-        // 无内置表：providers 空 → 报错（端点定义必须在 wem.json）
-        assert!(resolve_infos(&settings()).is_err());
-        let mut cfg = settings();
-        cfg.providers = vec![deepseek_like()];
-        assert_eq!(resolve_infos(&cfg).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn local_headers_win_over_global() {
-        // 同名 header：局域优先，全局只补缺（两级配置原则）
-        let mut cfg = settings();
-        cfg.custom_headers.insert("X-Sign".into(), "global".into());
-        cfg.custom_headers.insert("X-Extra".into(), "yes".into());
-        let mut info = deepseek_like();
-        info.http_headers.insert("X-Sign".into(), "local".into());
-
-        let headers = merge_headers(&cfg, &info);
-        assert_eq!(headers.get("X-Sign").map(String::as_str), Some("local"));
-        assert_eq!(headers.get("X-Extra").map(String::as_str), Some("yes"));
-    }
-
-    #[test]
-    fn options_local_overrides_global() {
-        let mut cfg = settings();
-        cfg.reasoning_effort = Some("high".into());
-        cfg.thinking_budget = Some(2048);
-        let mut info = deepseek_like();
-        info.reasoning_effort = Some("max".into());
-
-        let o = merge_options(&cfg, &info);
-        // 局域有值 → 局域赢
-        assert_eq!(o.reasoning_effort.as_deref(), Some("max"));
-        // 局域 None → 全局兜底
-        assert_eq!(o.thinking_budget, Some(2048));
-    }
-}
+#[path = "factory_tests.rs"]
+mod factory_tests;

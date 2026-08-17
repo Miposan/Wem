@@ -1,23 +1,23 @@
 //! SQLite 主存储 —— 知识库的本地权威数据模型。
 //!
-//! `SqliteStore` 直接实现 [`super::DocumentStore`] + [`super::BlockStore`] trait，
-//! 是知识库的 **单一真相来源**。Loro 同步（见 [`super::loro_backend`]）
+//! SqliteStore 直接实现 super::DocumentStore + super::BlockStore trait，
+//! 是知识库的 单一真相来源。Loro 同步（见 super::loro_backend）
 //! 是可选的多端协同插件，从本 store 的事件流派生 CRDT 状态。
 //!
 //! ## 模块组织（一概念一文件）
 //!
-//! - [`documents`] — DocumentStore impl（文档树 CRUD + 级联删除）
-//! - [`blocks`] — BlockStore impl（块 CRUD + 定位创建 + 整文档替换）
-//! - [`position`] — 分数排序算法（fractional index，中点法）
-//! - [`tree_index`] — 派生索引重建（标题区间/列表嵌套 → parent/level/hpath）
-//! - [`search`] — 全文搜索（FTS5 + LIKE 兜底）
+//! - documents — DocumentStore impl（文档树 CRUD + 级联删除）
+//! - blocks — BlockStore impl（块 CRUD + 定位创建 + 整文档替换）
+//! - position — 分数排序算法（fractional index，中点法）
+//! - tree_index — 派生索引重建（标题区间/列表嵌套 → parent/level/hpath）
+//! - search — 全文搜索（FTS5 + LIKE 兜底）
 //!
 //! ## 设计原则
 //!
-//! - **本地操作直写 SQLite**：不经过 Loro
-//! - **查询走 SQL 索引**：O(log n) 而非 O(n) 遍历
-//! - **全文搜索走 FTS5**：`knowledge_blocks_fts` 虚拟表
-//! - **多端协同时**：LoroSync 订阅本 store 的变更 → 生成 CRDT update → 发给远端
+//! - 本地操作直写 SQLite：不经过 Loro
+//! - 查询走 SQL 索引：O(log n) 而非 O(n) 遍历
+//! - 全文搜索走 FTS5：knowledge_blocks_fts 虚拟表
+//! - 多端协同时：LoroSync 订阅本 store 的变更 → 生成 CRDT update → 发给远端
 //!   → 收到远端 update → 解析 → 写回本 store
 
 #[cfg(test)]

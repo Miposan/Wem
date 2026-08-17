@@ -1,11 +1,11 @@
-//! 生命周期 Hook 配置契约（对标 Claude Code `registeredHooks`）
+//! 生命周期 Hook 配置契约（对标 Claude Code registeredHooks）
 //!
-//! 客户端/服务端共享的纯数据定义。Hook 的执行引擎（`HookEngine`）在内核 `wem-core`，
-//! 这里只放可序列化的配置类型（`wem.json` 的 `[agent] hooks` 字段）。
+//! 客户端/服务端共享的纯数据定义。Hook 的执行引擎（HookEngine）在内核 wem-core，
+//! 这里只放可序列化的配置类型（wem.json 的 [agent] hooks 字段）。
 
 use serde::{Deserialize, Serialize};
 
-/// Hook 事件类型（对标 Claude Code `HookEvent`）
+/// Hook 事件类型（对标 Claude Code HookEvent）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookEvent {

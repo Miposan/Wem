@@ -1,7 +1,7 @@
 //! 存储层共享类型 — 接口契约 + 错误 + 变更事件
 //!
-//! [`DocumentStore`] / [`BlockStore`] 是存储层的对外契约（SqliteStore 实现，
-//! 未来其他后端也走这两个接口）；[`StoreError`] / [`StoreEvent`] 随契约走。
+//! DocumentStore / BlockStore 是存储层的对外契约（SqliteStore 实现，
+//! 未来其他后端也走这两个接口）；StoreError / StoreEvent 随契约走。
 
 use wem_protocol::knowledge::{Block, BlockProperties, BlockType, Document, MoveTarget};
 

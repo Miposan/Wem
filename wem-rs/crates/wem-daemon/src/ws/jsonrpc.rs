@@ -1,6 +1,6 @@
 //! JSON-RPC 2.0 协议类型
 //!
-//! 参考 https://www.jsonrpc.org/specification 与 codex `app-server-protocol` 的设计理念：
+//! 参考 https://www.jsonrpc.org/specification 与 codex app-server-protocol 的设计理念：
 //! 一个请求带 id 要响应；通知（notification）无 id 用于 server→client 的流式推送。
 //! 这是 Wem 多端统一接入协议（替代裸 HTTP REST），跑在 WebSocket 之上。
 

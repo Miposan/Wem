@@ -5,10 +5,10 @@
 //!
 //! ## 工作流程
 //!
-//! 1. `McpManager::connect_all()` 接收配置列表，逐个连接 MCP 服务器
+//! 1. McpManager::connect_all() 接收配置列表，逐个连接 MCP 服务器
 //! 2. 每个服务器通过子进程（stdin/stdout）通信，使用 MCP 协议握手
-//! 3. 连接成功后调用 `list_all_tools()` 发现可用工具
-//! 4. 每个发现的工具被包装为 `McpTool`，名称加上 `mcp__{server}__` 前缀避免冲突
+//! 3. 连接成功后调用 list_all_tools() 发现可用工具
+//! 4. 每个发现的工具被包装为 McpTool，名称加上 mcp__{server}__ 前缀避免冲突
 //!
 //! ## 使用方式
 //!

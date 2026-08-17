@@ -1,10 +1,10 @@
 //! ModelRegistry — 模型路由表
 //!
-//! 从多个 provider（端点）的模型列表构建路由表：`model_name → (provider, 端点信息)`。
+//! 从多个 provider（端点）的模型列表构建路由表：model_name → (provider, 端点信息)。
 //! Agent 按会话选定的模型名路由到对应端点（对标 Codex：模型选择 → 路由到 provider）。
 //!
-//! 注册依据：每个 provider 的 `ProviderInfo.models`（该端点可用模型）；
-//! `default_model` 必须存在于某 provider 的 models 中。
+//! 注册依据：每个 provider 的 ProviderInfo.models（该端点可用模型）；
+//! default_model 必须存在于某 provider 的 models 中。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,7 +28,7 @@ pub struct ModelRegistry {
 
 impl ModelRegistry {
     /// 从多个已构建的 provider（+ 端点信息）构建路由表。
-    /// 每个 provider 的 `info.models` 里的模型注册到该端点。
+    /// 每个 provider 的 info.models 里的模型注册到该端点。
     pub fn from_providers(
         providers: Vec<(Arc<dyn Provider>, ProviderInfo)>,
         default_model: String,
@@ -37,7 +37,7 @@ impl ModelRegistry {
         for (provider, info) in providers {
             for m in &info.models {
                 entries.insert(
-                    m.clone(),
+                    m.id().to_string(),
                     ModelEntry { provider: Arc::clone(&provider), info: info.clone() },
                 );
             }

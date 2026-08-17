@@ -1,7 +1,7 @@
 //! Markdown 渲染 —— Parse/Render 分离 + 缓存
 //!
-//! `parse(text)` → `ParsedMarkdown`（宽度无关，含 syntect 高亮），缓存到 ChatEntry。
-//! `render_parsed(parsed, width)` → `Vec<Line>`（宽度感知 word-wrap + 边框）。
+//! parse(text) → ParsedMarkdown（宽度无关，含 syntect 高亮），缓存到 ChatEntry。
+//! render_parsed(parsed, width) → Vec<Line>（宽度感知 word-wrap + 边框）。
 //! resize 时只重走 render，零解析开销。
 
 use std::sync::OnceLock;
@@ -480,7 +480,7 @@ fn wrap_cell(text: &str, max_w: usize) -> Vec<String> {
 
 // ─── Word-wrap ─────────────────────────────────────────────────
 
-/// Word-wrap 一组 styled spans。`cont_prefix` 用于续行缩进（列表/引用）。
+/// Word-wrap 一组 styled spans。cont_prefix 用于续行缩进（列表/引用）。
 fn wrap_spans(spans: &[Span<'static>], max_w: usize, _first_prefix: &str, cont_prefix: &str) -> Vec<Line<'static>> {
     let _ = _first_prefix; // 预留参数，当前未使用
     if spans.is_empty() || max_w == 0 { return vec![Line::from("")]; }

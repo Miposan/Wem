@@ -1,7 +1,7 @@
-//! `documents.*` / `blocks.*` RPC handler —— 知识库 CRUD
+//! documents.* / blocks.* RPC handler —— 知识库 CRUD
 //!
 //! 纯适配层：参数解码 → store 调用 → 结果序列化。定位/级联等业务语义
-//! 在 store 层（`SqliteStore::create_block_at` 等），这里不含业务逻辑。
+//! 在 store 层（SqliteStore::create_block_at 等），这里不含业务逻辑。
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -56,7 +56,7 @@ struct SearchParams {
     query: String,
     /// 限定文档（None = 跨整个知识库搜索）
     doc_id: Option<String>,
-    /// 返回数量上限（默认 [`DEFAULT_SEARCH_LIMIT`]）
+    /// 返回数量上限（默认 DEFAULT_SEARCH_LIMIT）
     limit: Option<usize>,
 }
 
@@ -122,7 +122,7 @@ struct ReplaceBlocksParams {
 
 // ─── documents 分发 ──────────────────────────────────────────────
 
-/// `documents.<method>` 的 handler 入口（dispatch 已剥掉 `documents.` 前缀）。
+/// documents.<method> 的 handler 入口（dispatch 已剥掉 documents. 前缀）。
 pub(super) async fn handle_document(
     method: &str,
     params: &Value,
@@ -164,7 +164,7 @@ pub(super) async fn handle_document(
 
 // ─── blocks 分发 ─────────────────────────────────────────────────
 
-/// `blocks.<method>` 的 handler 入口（dispatch 已剥掉 `blocks.` 前缀）。
+/// blocks.<method> 的 handler 入口（dispatch 已剥掉 blocks. 前缀）。
 pub(super) async fn handle_block(
     method: &str,
     params: &Value,

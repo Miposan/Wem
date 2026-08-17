@@ -18,7 +18,7 @@ pub type Db = Arc<Mutex<Connection>>;
 /// 获取数据库锁，自动恢复被毒化的 Mutex
 ///
 /// 如果某个线程在持有锁期间 panic，Mutex 会被标记为"毒化"，
-/// 后续 `.lock().unwrap()` 会 panic。这里恢复毒化锁以保证服务可用。
+/// 后续 .lock().unwrap() 会 panic。这里恢复毒化锁以保证服务可用。
 pub fn lock_db(db: &Db) -> std::sync::MutexGuard<'_, Connection> {
     match db.lock() {
         Ok(guard) => guard,
@@ -59,7 +59,7 @@ pub fn init_memory_db() -> Db {
 }
 
 /// 对单个连接执行完整的初始化流程：PRAGMA → 建表 → 建索引 → 迁移。
-/// `enable_pragmas`: 文件数据库开启 WAL 等优化，内存数据库跳过。
+/// enable_pragmas: 文件数据库开启 WAL 等优化，内存数据库跳过。
 fn init_connection(conn: &Connection, enable_pragmas: bool) -> Result<(), AppError> {
     if enable_pragmas {
         conn.execute_batch(schema::PRAGMAS)

@@ -1,8 +1,8 @@
 //! Tools — Agent 能力层
 //!
 //! 模块组织：
-//! - [`context`] — Tool trait + ToolContext + ToolResult + ToolCategory
-//! - [`registry`] — ToolRegistry（注册表 + 过滤 + 持久进程/文件追踪/store）
+//! - context — Tool trait + ToolContext + ToolResult + ToolCategory
+//! - registry — ToolRegistry（注册表 + 过滤 + 持久进程/文件追踪/store）
 //! - 各工具实现文件（file_ops / shell_ops / search_ops / exec_ops / knowledge_ops / ...）
 
 pub mod context;

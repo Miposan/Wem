@@ -14,7 +14,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = wem_protocol::config::load();
     let port = cfg.server.port;
 
-    // 确保 daemon 在跑（不在就自动 spawn `wem-daemon` 子进程拉起）
+    // 确保 daemon 在跑（不在就自动 spawn wem-daemon 子进程拉起）
     if let Err(e) = process::ensure_daemon(port).await {
         eprintln!("{e}");
         std::process::exit(1);
