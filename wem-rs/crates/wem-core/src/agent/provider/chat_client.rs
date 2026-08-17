@@ -19,9 +19,12 @@ use futures::StreamExt;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use wem_protocol::provider::ThinkingField;
 use wem_protocol::provider::RequestOptions;
 use super::{ClientConfig, Message, Provider, ProviderError, Role, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
+
+/// Chat 兼容端点思考链的字段名（delta 解析与 assistant 回传共用）。
+/// deepseek/glm/kimi/qwen3 一致的事实标准——内建常量而非配置项，出现别名实现再加配置
+const CHAT_THINKING_FIELD: &str = "reasoning_content";
 
 /// 统一的 OpenAI 兼容协议客户端
 pub struct ChatClient {
@@ -32,8 +35,6 @@ pub struct ChatClient {
     max_tokens: u32,
     /// custom_headers 是否已含 Authorization —— 有则不再自动加 Bearer（Azure 等自定义鉴权）
     has_custom_auth: bool,
-    /// 思考链字段名（驱动解析 reasoning_content/thinking/reasoning）
-    thinking_field: Option<ThinkingField>,
     /// 请求选项（思考强度/思考开关；三协议各取所需）
     options: RequestOptions,
     /// vision 模型 id 集合（normalize 后）——不在集合内的模型投影时图片降级为文字（防 400）
@@ -41,8 +42,8 @@ pub struct ChatClient {
 }
 
 impl ChatClient {
-    /// 构造：ClientConfig（端点参数）+ thinking_field（Chat 特有的思考链解析开关）
-    pub fn new(cfg: ClientConfig, thinking_field: Option<ThinkingField>) -> Self {
+    /// 构造：ClientConfig（端点参数）
+    pub fn new(cfg: ClientConfig) -> Self {
         let ClientConfig { api_key, base_url, model, max_tokens, headers: custom_headers, options, vision_models } = cfg;
         // headers 若含 Authorization，视为用户接管鉴权（Azure api-key 等），不再自动加 Bearer
         let has_custom_auth = custom_headers
@@ -65,7 +66,7 @@ impl ChatClient {
                 .build()
                 .unwrap_or_else(|_| Client::new())
         };
-        Self { http, api_key, base_url, model, max_tokens, has_custom_auth, thinking_field, options, vision_models }
+        Self { http, api_key, base_url, model, max_tokens, has_custom_auth, options, vision_models }
     }
 
     /// 给请求加 Authorization Bearer，除非：
@@ -82,14 +83,9 @@ impl ChatClient {
     /// 内部 Message → OpenAI Chat messages JSON
     ///
     /// OpenAI 约定：system 作为 messages 第一条；tool 结果用 role="tool"；
-    /// assistant 工具调用用 tool_calls 数组；思考链按 thinking_field 回传到
+    /// assistant 工具调用用 tool_calls 数组；思考链按 CHAT_THINKING_FIELD 回传到
     /// assistant 消息顶层字段（工具轮不回传会被 400，见 message.rs 头注释）。
-    fn convert_messages(
-        system: &str,
-        messages: &[Message],
-        thinking_field: Option<ThinkingField>,
-        vision: bool,
-    ) -> Vec<Value> {
+    fn convert_messages(system: &str, messages: &[Message], vision: bool) -> Vec<Value> {
         let mut out = vec![json!({ "role": "system", "content": system })];
         for msg in messages {
             match msg.role {
@@ -143,16 +139,13 @@ impl ChatClient {
                 }
                 Role::Assistant => {
                     let has_tool = msg.content.iter().any(|b| matches!(b, super::ContentBlock::ToolUse { .. }));
-                    // 思考链回传：字段名随 thinking_field；未配置思考字段的 provider
-                    // 不认识该字段，剥离
+                    // 思考链回传（deepseek 官方规矩，见 message.rs 头注释）
                     let thinking_text: String = msg.content.iter().filter_map(|b| match b {
                         super::ContentBlock::Thinking { text } => Some(text.as_str()),
                         _ => None,
                     }).collect::<Vec<_>>().join("");
-                    let thinking_kv = match (thinking_field, thinking_text.is_empty()) {
-                        (Some(f), false) => Some((f.field_name(), json!(thinking_text))),
-                        _ => None,
-                    };
+                    let thinking_kv = (!thinking_text.is_empty())
+                        .then(|| (CHAT_THINKING_FIELD, json!(thinking_text)));
                     if has_tool {
                         let mut text_parts: Vec<&str> = Vec::new();
                         let mut tool_calls: Vec<Value> = Vec::new();
@@ -232,7 +225,7 @@ impl ChatClient {
         let temperature = self.options.temperature.unwrap_or(temperature);
         let mut body = json!({
             "model": selected_model,
-            "messages": Self::convert_messages(system, messages, self.thinking_field, vision),
+            "messages": Self::convert_messages(system, messages, vision),
             "temperature": if temperature > 0.0 { Some(temperature) } else { None },
             "max_tokens": self.max_tokens,
             "max_completion_tokens": self.max_tokens,
@@ -281,7 +274,7 @@ impl ChatClient {
 
         // byte stream → SSE → 解析每个 chunk → StreamEvent（一个 chunk 可产出多个事件）。
         // 解析器跨 chunk 有状态（tool_calls 的 index→id 映射），用 Mutex 持有
-        let parser = std::sync::Mutex::new(ChatStreamParser::new(self.thinking_field));
+        let parser = std::sync::Mutex::new(ChatStreamParser::new());
         let stream = resp
             .bytes_stream()
             .eventsource()
@@ -312,7 +305,7 @@ impl ChatClient {
         let temperature = self.options.temperature.unwrap_or(temperature);
         let body = json!({
             "model": selected_model,
-            "messages": Self::convert_messages(system, messages, self.thinking_field, vision),
+            "messages": Self::convert_messages(system, messages, vision),
             "temperature": if temperature > 0.0 { Some(temperature) } else { None },
             "max_tokens": self.max_tokens,
             "max_completion_tokens": self.max_tokens,
@@ -401,22 +394,21 @@ fn chat_image_message(path: &str, vision: bool) -> Value {
 /// AgentLoop 才能按 id 分槽拼参数（否则参数会串到别的调用上）。
 ///
 /// 关键字段：
-/// - choices[].delta.<thinking_field> → Thinking（按 provider 配置的字段名解析）
+/// - choices[].delta.reasoning_content → Thinking（CHAT_THINKING_FIELD）
 /// - choices[].delta.content → TextDelta
 /// - choices[].delta.tool_calls[] → ToolCallBegin/Delta（Delta 带 id）
 /// - choices[].finish_reason == "tool_calls" → ToolCallEnd（id 空 = 全部收口）
 /// - usage（include_usage 的末尾 chunk）→ Done
 struct ChatStreamParser {
-    /// 思考链字段名（None 则不解析思考链）
-    thinking_key: Option<&'static str>,
+    /// 思考链字段名（CHAT_THINKING_FIELD）
+    thinking_key: &'static str,
     /// tool_calls[index] → call id（各调用的首个 chunk 学到）
     tool_ids: std::collections::HashMap<u32, String>,
 }
 
 impl ChatStreamParser {
-    fn new(thinking_field: Option<ThinkingField>) -> Self {
-        let thinking_key = thinking_field.map(|f| f.field_name());
-        Self { thinking_key, tool_ids: std::collections::HashMap::new() }
+    fn new() -> Self {
+        Self { thinking_key: CHAT_THINKING_FIELD, tool_ids: std::collections::HashMap::new() }
     }
 
     /// 解析一个 SSE data payload（OpenAI Chat chunk JSON 或 "[DONE]"）→ StreamEvent 列表
@@ -446,10 +438,9 @@ impl ChatStreamParser {
             for choice in choices {
                 let delta = &choice["delta"];
 
-                // 思考链 → Thinking（按 thinking_field 配置的字段名）
-                if let Some(key) = self.thinking_key
-                    && let Some(t) = delta[key].as_str()
-                        && !t.is_empty() {
+                // 思考链 → Thinking
+                if let Some(t) = delta[self.thinking_key].as_str()
+                    && !t.is_empty() {
                             events.push(Ok(StreamEvent::Thinking { text: t.to_string() }));
                         }
 
@@ -507,5 +498,159 @@ impl ChatStreamParser {
 }
 
 #[cfg(test)]
-#[path = "chat_client_tests.rs"]
-mod chat_client_tests;
+mod tests {
+    use super::*;
+    use crate::agent::provider::ContentBlock;
+
+    #[test]
+    fn parse_text_delta() {
+        let data = r#"{"choices":[{"delta":{"content":"hello"}}]}"#;
+        let events = ChatStreamParser::new().parse_event(data);
+        assert!(matches!(events[0], Ok(StreamEvent::TextDelta { .. })));
+    }
+
+    #[test]
+    fn parse_reasoning_content() {
+        // GLM/DeepSeek 思考链：reasoning_content（事实标准字段名）
+        let data = r#"{"choices":[{"delta":{"reasoning_content":"思考中..."}}]}"#;
+        let events = ChatStreamParser::new().parse_event(data);
+        assert!(matches!(events[0], Ok(StreamEvent::Thinking { .. })));
+    }
+
+    #[test]
+    fn parse_tool_call_begin() {
+        let data = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"name":"file_read"}}]}}]}"#;
+        let events = ChatStreamParser::new().parse_event(data);
+        assert!(matches!(events[0], Ok(StreamEvent::ToolCallBegin { .. })));
+    }
+
+    #[test]
+    fn parse_usage_done() {
+        let data = r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":50}}"#;
+        let events = ChatStreamParser::new().parse_event(data);
+        assert!(matches!(events[0], Ok(StreamEvent::Done { .. })));
+    }
+
+    #[test]
+    fn parse_done_marker() {
+        let events = ChatStreamParser::new().parse_event("[DONE]");
+        assert!(matches!(events[0], Ok(StreamEvent::Done { .. })));
+    }
+
+    #[test]
+    fn parallel_tool_calls_routed_by_index() {
+        // 并行两调用（deepseek 恒并行场景）：id 只在首 chunk 出现，
+        // 后续 arguments 片段按 index 路由到正确 id，不串槽
+        let mut p = ChatStreamParser::new();
+        let begin = p.parse_event(
+            r#"{"choices":[{"delta":{"tool_calls":[
+                {"index":0,"id":"call_a","function":{"name":"file_read","arguments":""}},
+                {"index":1,"id":"call_b","function":{"name":"grep","arguments":""}}
+            ]}}]}"#,
+        );
+        assert_eq!(begin.len(), 2);
+        // 两调用的参数片段交错到达
+        let d1 = p.parse_event(
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pa"}}]}}]}"#,
+        );
+        let d2 = p.parse_event(
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"q\""}}]}}]}"#,
+        );
+        let d3 = p.parse_event(
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\":\"a.rs\"}"}}]}}]}"#,
+        );
+        let delta_id = |e: &Result<StreamEvent, ProviderError>| match e {
+            Ok(StreamEvent::ToolCallDelta { id, .. }) => id.clone(),
+            _ => String::new(),
+        };
+        assert_eq!(delta_id(&d1[0]), "call_a");
+        assert_eq!(delta_id(&d2[0]), "call_b");
+        assert_eq!(delta_id(&d3[0]), "call_a");
+    }
+
+    #[test]
+    fn convert_thinking_roundtrip() {
+        // 工具轮 assistant（含思考）→ 回传 reasoning_content 顶层字段（deepseek 官方规矩）
+        use crate::agent::provider::ContentBlock;
+        let msgs = vec![Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::Thinking { text: "需要先读文件".into() },
+                ContentBlock::ToolUse { id: "call_1".into(), name: "file_read".into(), input: serde_json::json!({"path":"a.rs"}) },
+            ],
+        }];
+        let out = ChatClient::convert_messages("sys", &msgs, false);
+        assert_eq!(out[1]["reasoning_content"], "需要先读文件");
+        assert_eq!(out[1]["tool_calls"][0]["id"], "call_1");
+    }
+
+    #[test]
+    fn image_projection_vision_on_off() {
+        let path = crate::agent::provider::test_support::write_test_png("wem_test_chat.png");
+        let msgs = vec![Message {
+            role: Role::User,
+            content: vec![crate::agent::provider::ContentBlock::Image { path: path.clone() }],
+        }];
+        // vision=true：content 数组 + image_url 块（data URL 内嵌 base64）
+        let on = ChatClient::convert_messages("sys", &msgs, true);
+        assert_eq!(on[1]["content"][0]["type"], "image_url");
+        assert!(on[1]["content"][0]["image_url"]["url"]
+            .as_str().unwrap()
+            .starts_with("data:image/png;base64,"));
+        // vision=false：降级文字占位（纯文本模型收图会 400）
+        let off = ChatClient::convert_messages("sys", &msgs, false);
+        assert_eq!(off[1]["content"].as_str().unwrap(), "[image omitted: this model has no vision support]");
+    }
+
+    #[test]
+    fn tool_result_image_split_to_user_message() {
+        // 工具结果里的图片：文字进 role:tool（字符串），图拆相邻 user 消息发
+        let path = crate::agent::provider::test_support::write_test_png("wem_test_chat_tool.png");
+        let msgs = vec![Message::tool_result_blocks(
+            "call_1",
+            vec![
+                crate::agent::provider::ContentBlock::Text { text: "(image: a.png, 0.1 KB)".into() },
+                crate::agent::provider::ContentBlock::Image { path: path.clone() },
+            ],
+            false,
+        )];
+        let out = ChatClient::convert_messages("sys", &msgs, true);
+        assert_eq!(out[1]["role"], "tool");
+        assert_eq!(out[1]["tool_call_id"], "call_1");
+        assert_eq!(out[1]["content"].as_str().unwrap(), "(image: a.png, 0.1 KB)");
+        assert_eq!(out[2]["content"][0]["type"], "image_url");
+    }
+
+    #[test]
+    fn multi_tool_round_images_flush_after_all_tools() {
+        // 同一轮双工具结果（配对铁律：合并在一条 user 消息），第一个带图：
+        // 图片消息必须排在全部 tool 消息之后——OpenAI 严格校验 assistant(tool_calls)
+        // 后紧跟 tool 消息，中间插 user 会 400
+        let path = crate::agent::provider::test_support::write_test_png("wem_test_chat_multi.png");
+        let msgs = vec![Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::ToolResult {
+                    tool_use_id: "call_a".into(),
+                    content: vec![
+                        ContentBlock::Text { text: "read image".into() },
+                        ContentBlock::Image { path },
+                    ],
+                    is_error: false,
+                },
+                ContentBlock::ToolResult {
+                    tool_use_id: "call_b".into(),
+                    content: vec![ContentBlock::Text { text: "plain".into() }],
+                    is_error: false,
+                },
+            ],
+        }];
+        let out = ChatClient::convert_messages("sys", &msgs, true);
+        assert_eq!(out[1]["role"], "tool");
+        assert_eq!(out[1]["tool_call_id"], "call_a");
+        assert_eq!(out[2]["role"], "tool");
+        assert_eq!(out[2]["tool_call_id"], "call_b");
+        assert_eq!(out[3]["role"], "user");
+        assert_eq!(out[3]["content"][0]["type"], "image_url");
+    }
+}

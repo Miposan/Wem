@@ -524,12 +524,11 @@ mod tests {
                 options: Default::default(),
                 vision_models: Default::default(),
             },
-            None,
         ));
         let info = wem_protocol::provider::ProviderInfo {
             id: "test".into(), name: "test".into(), base_url: "http://localhost".into(),
             wire: wem_protocol::provider::WireApi::Chat,
-            api_key: None, env_key: None, thinking_field: None, reasoning_effort: None,
+            api_key: None, env_key: None, reasoning_effort: None,
             thinking_enabled: None, thinking_budget: None, max_tokens: None, temperature: None,
             http_headers: HashMap::new(), env_http_headers: HashMap::new(),
             models: vec![wem_protocol::provider::ModelInfo::Id("test".into())],

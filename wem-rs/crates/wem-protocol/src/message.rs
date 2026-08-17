@@ -27,10 +27,11 @@
 //! 模型在回答前的思考过程落在 ContentBlock::Thinking，随 assistant 消息进历史。
 //! 三种 wire 协议对「旧思考要不要发回模型」规矩不同，convert 层负责投影：
 //!
-//! - Chat：带工具调用的 assistant 轮次，思考必须以 reasoning_content
-//!   （字段名随 provider：reasoning_content / thinking / reasoning）回传，
-//!   不发回直接 400（deepseek 官方明说；glm 同规矩）。
-//!   无工具轮次的思考回传会被忽略，统一全量回传最简单
+//! - Chat：带工具调用的 assistant 轮次，思考必须以 reasoning_content 字段
+//!   回传，不发回直接 400（deepseek 官方明说；glm 同规矩）。
+//!   无工具轮次的思考回传会被忽略，统一全量回传最简单。
+//!   reasoning_content 是 deepseek/glm/kimi/qwen3 一致的事实标准，内建在
+//!   ChatClient（CHAT_THINKING_FIELD），非配置项
 //! - Responses：转成扁平 {type:"reasoning", content:[{type:"reasoning_text"}]}
 //!   item 明文回传（deepseek 支持；Codex 每轮都这么做，让模型延续上一轮思考）
 //! - Anthropic：thinking 块回传需带原始 signature 加密签名，Wem 未存签名，
@@ -151,5 +152,17 @@ impl Message {
 }
 
 #[cfg(test)]
-#[path = "message_tests.rs"]
-mod message_tests;
+mod tests {
+    use super::ContentBlock;
+
+    #[test]
+    fn image_media_type_cases() {
+        assert_eq!(ContentBlock::image_media_type("a/b/c.PNG"), Some("image/png")); // 大写
+        assert_eq!(ContentBlock::image_media_type("photo.Jpg"), Some("image/jpeg"));
+        assert_eq!(ContentBlock::image_media_type("anim.webp"), Some("image/webp"));
+        assert_eq!(ContentBlock::image_media_type("doc.pdf"), None);
+        assert_eq!(ContentBlock::image_media_type("noext"), None);
+        // bmp 不在协议通吃清单（Anthropic 400），明确不识别
+        assert_eq!(ContentBlock::image_media_type("old.bmp"), None);
+    }
+}

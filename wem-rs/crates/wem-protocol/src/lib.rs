@@ -28,6 +28,6 @@ pub use permission::{
     ApprovalDecision, Behavior, Decision, DecisionReason, PermissionMode, PermissionRule,
     RuleSource, RuleUpdate, RuleValue,
 };
-pub use provider::{ProviderInfo, ThinkingField, WireApi};
+pub use provider::{ModelInfo, ProviderInfo, WireApi, normalize_model};
 pub use chat_room::{AgentConfig, BlockPreview, CreateChatRoomRequest, ChatRoomSummary, ParticipantKind, UserContext};
 pub use stats::{StatsSnapshot, ToolStat};

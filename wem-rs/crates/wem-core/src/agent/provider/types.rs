@@ -47,7 +47,6 @@ pub struct TokenUsage {
 /// 端点客户端的构造参数（factory 组装一次，三个 client 共用）。
 /// 集中成 struct 的原因：配置项只会越加越多，平铺参数会让构造函数膨胀
 /// （RequestOptions 已经是第一次收敛，vision 是第二次）。
-/// Chat 协议多一个 thinking_field 参数（它特有的解析开关），单独传。
 #[derive(Debug, Clone, Default)]
 pub struct ClientConfig {
     /// API key（空 = ollama/vLLM 等本地 provider 无鉴权）
@@ -197,5 +196,18 @@ pub(super) fn no_vision_text() -> String {
 }
 
 #[cfg(test)]
-#[path = "types_tests.rs"]
-mod types_tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_image_data_missing_file_is_error() {
+        // 缺文件返回 Err（调用方降级 text 块），不 panic
+        assert!(read_image_data("definitely/missing/img.png").is_err());
+    }
+
+    #[test]
+    fn image_data_url_format() {
+        let img = ImageData { mime: "image/png", base64: std::sync::Arc::new("QUJD".to_string()) };
+        assert_eq!(img.data_url(), "data:image/png;base64,QUJD");
+    }
+}
