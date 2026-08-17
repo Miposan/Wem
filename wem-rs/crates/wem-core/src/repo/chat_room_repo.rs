@@ -7,7 +7,7 @@
 use rusqlite::{params, Connection};
 
 use wem_protocol::message::{ContentBlock, Message};
-use wem_protocol::room::{AgentConfig, ChatRoomSummary, ParticipantKind};
+use wem_protocol::chat_room::{AgentConfig, ChatRoomSummary, ParticipantKind};
 
 use crate::agent::chat_room::events::{ChatRoomEvent, TurnEndReason};
 use crate::repo::Db;

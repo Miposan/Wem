@@ -13,7 +13,7 @@ use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::message::Message;
 use wem_core::agent::hub::AgentHub;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::room::{CreateChatRoomRequest, ChatRoomSummary};
+use wem_protocol::chat_room::{CreateChatRoomRequest, ChatRoomSummary};
 use wem_protocol::stats::StatsSnapshot;
 use wem_protocol::knowledge::{Block, Document};
 use wem_core::knowledge::storage::{BlockStore, DocumentStore, SqliteStore};
@@ -80,6 +80,17 @@ impl DaemonApi for MemoryDaemon {
             .ok_or_else(|| format!("chat_room {chat_room_id} 不存在"))?;
         let s = session.lock().await;
         Ok(s.messages.clone())
+    }
+
+    async fn update_context(
+        &self,
+        chat_room_id: &str,
+        context: &wem_protocol::chat_room::UserContext,
+    ) -> Result<(), String> {
+        self.runtime
+            .update_user_context(chat_room_id, context.clone())
+            .await
+            .map_err(|e| format!("{e:?}"))
     }
 
     async fn set_chat_room_model(&self, chat_room_id: &str, model: &str) -> Result<(), String> {

@@ -91,3 +91,30 @@ pub trait Provider: Send + Sync {
         model: Option<&str>,
     ) -> Result<String, ProviderError>;
 }
+
+// ─── 模型名规范化 ──────────────────────────────────────────
+
+/// 规范化模型名：剥离 Claude Code 风格上下文标注后缀（`[1M]`/`[200k]` 等）。
+///
+/// 这些标注是模型 ID 的展示约定（`deepseek-v4-flash[1M]` 标示长上下文变体），
+/// 仅用于 UI/配置层；API 只认纯名（deepseek Responses 端点带标注直接 400）。
+/// 三协议统一在请求前剥离。
+pub fn normalize_model(name: &str) -> String {
+    match name.find('[') {
+        Some(idx) if name.ends_with(']') => name[..idx].to_string(),
+        _ => name.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_model_strips_context_suffix() {
+        assert_eq!(normalize_model("deepseek-v4-flash[1M]"), "deepseek-v4-flash");
+        assert_eq!(normalize_model("claude-sonnet-4-5[200k]"), "claude-sonnet-4-5");
+        // 无标注的原样返回
+        assert_eq!(normalize_model("deepseek-v4-flash"), "deepseek-v4-flash");
+    }
+}

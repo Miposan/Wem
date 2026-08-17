@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use wem_protocol::message::Message;
-use wem_protocol::room::{AgentConfig, ParticipantKind};
+use wem_protocol::chat_room::{AgentConfig, ParticipantKind};
 
 /// turn 结束原因（崩溃恢复时合成 interrupted 闭合）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

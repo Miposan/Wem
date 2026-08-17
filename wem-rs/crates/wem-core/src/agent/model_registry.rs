@@ -9,8 +9,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::provider::provider_info::ProviderInfo;
 use super::provider::Provider;
+use wem_protocol::provider::ProviderInfo;
 
 /// 一个已注册模型对应的执行端点
 #[derive(Clone)]

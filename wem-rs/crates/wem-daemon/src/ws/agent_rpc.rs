@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use wem_core::error::AppError;
 use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::room::{CreateChatRoomRequest, UserContext};
+use wem_protocol::chat_room::{CreateChatRoomRequest, UserContext};
 
 use super::{decode, push_chat, to_value, WsSink, WsState};
 

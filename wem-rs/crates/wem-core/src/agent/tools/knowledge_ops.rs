@@ -257,7 +257,7 @@ impl Tool for DocumentAppendBlock {
             doc_id: a.doc_id,
             created: now.clone(),
             modified: now,
-            author: format!("agent:{}", ctx.session_id),
+            author: format!("agent:{}", ctx.chat_room_id),
         };
         match store.create_block(&block) {
             Ok(()) => ToolResult::ok(format!("已追加块 [{}]", block.block_id)),
@@ -355,7 +355,7 @@ mod tests {
         let (progress, _) = tokio::sync::broadcast::channel(1);
         ToolContext {
             working_dir: std::path::PathBuf::from("."),
-            session_id: "test".to_string(),
+            chat_room_id: "test".to_string(),
             cancel: tokio_util::sync::CancellationToken::new(),
             progress,
             exec: Arc::new(ExecManager::new()),

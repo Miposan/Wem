@@ -1,8 +1,7 @@
 //! Room 协议 — 聊天室（群聊式任务容器）的客户端↔服务端契约
 //!
 //! ChatRoom 是围绕一个任务/话题的共享工作空间：用户 + 多个平级主 agent +
-//! 各自从属的子 agent 共写一条 append-only 事件流（@ 语义见 actor/audience）。
-//! 完整设计见 docs/chat-room-model.md。
+//! 各自从属的子 agent 共写一条 append-only 事件流。
 
 use std::path::PathBuf;
 
@@ -19,6 +18,9 @@ pub struct AgentConfig {
     #[serde(default)]
     pub system_prompt_override: Option<String>,
     pub working_dir: PathBuf,
+    /// 上下文策略（None = 用全局默认；见 docs/context-manager.md）
+    #[serde(default)]
+    pub context_policy: Option<crate::context::ContextPolicy>,
 }
 
 impl Default for AgentConfig {
@@ -30,6 +32,7 @@ impl Default for AgentConfig {
             allowed_tools: vec![],
             system_prompt_override: None,
             working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            context_policy: None,
         }
     }
 }
@@ -111,6 +114,9 @@ pub struct UserContext {
     pub open_document_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_blocks: Option<Vec<BlockPreview>>,
+    /// IDE 集成上下文（客户端采集的原始终端/编辑器状态文本，进环境层）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ide_context: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

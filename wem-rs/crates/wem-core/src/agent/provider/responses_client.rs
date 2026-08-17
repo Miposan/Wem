@@ -9,7 +9,18 @@
 //! - 工具调用：流式 `response.function_call_arguments.delta`；完整参数在 `response.output_item.done` 里。
 //! - reasoning：`response.reasoning_text.delta`（deepseek）或 `response.reasoning_summary_text.delta`（OpenAI 官方）——
 //!   统一解析为 `StreamEvent::Thinking`，无需 thinking_field 配置（Responses 协议标准化了 reasoning 事件）。
-//! - usage：`response.completed` 事件里的 `response.usage`。
+//! - usage：`response.completed` / `response.incomplete` 事件里的 `response.usage`（两者都带完整对象）。
+//!
+//! 【deepseek Responses 兼容性（官方文档，2026-08）】
+//! - **无状态**：`previous_response_id` / `conversation` / `store` / `truncation` 全不支持；
+//!   输入超窗直接 400（无服务端截断）——**压缩预判（ContextManager 85% 阈值）是唯一防线**
+//! - `parallel_tool_calls` 被忽略，**恒并行**——并行多调用必须按 `item_id` 分槽累积
+//! - 思考链回传：`{type:"reasoning", content:[{type:"reasoning_text"}]}` 明文支持
+//!   （`summary` / `encrypted_content` 不支持）；`reasoning.effort` 支持
+//! - 流以 `response.completed` / `incomplete` / `failed` 结束，**无 `data: [DONE]`**
+//! - `instructions` 支持（作为第一条 system 消息）——Wem 直接在 input 首条发 system，等价
+//! - 模型：仅 `deepseek-v4-flash`（v4-pro 官方称 2026-08 初支持）
+//! - 不支持的参数静默忽略，不报错
 //!
 //! 【协议屏蔽】
 //! 上层（AgentLoop / Session / TUI）只依赖 `Provider` trait + `StreamEvent`，完全无感底层是
@@ -21,7 +32,8 @@ use futures::StreamExt;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use super::{ContentBlock, Message, Provider, ProviderError, Role, StreamEvent, StreamResult, TokenUsage, ToolDef};
+use super::{ContentBlock, Message, Provider, ProviderError, Role, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
+use wem_protocol::provider::RequestOptions;
 
 /// OpenAI Responses API 客户端
 pub struct ResponsesClient {
@@ -34,16 +46,19 @@ pub struct ResponsesClient {
     max_tokens: u32,
     /// custom_headers 是否已含 Authorization —— 有则不再自动加 Bearer（Azure 等自定义鉴权）
     has_custom_auth: bool,
+    /// 请求选项（Responses 只用 reasoning_effort；无思考开关，由 effort 控制）
+    options: RequestOptions,
 }
 
 impl ResponsesClient {
-    /// 构造：api_key + base_url + model + 自定义 headers
+    /// 构造：api_key + base_url + model + 自定义 headers + 请求选项
     pub fn new(
         api_key: String,
         base_url: String,
         model: String,
         max_tokens: u32,
         custom_headers: &std::collections::HashMap<String, String>,
+        options: RequestOptions,
     ) -> Self {
         let has_custom_auth = custom_headers
             .keys()
@@ -65,7 +80,7 @@ impl ResponsesClient {
                 .build()
                 .unwrap_or_else(|_| Client::new())
         };
-        Self { http, api_key, base_url, model, max_tokens, has_custom_auth }
+        Self { http, api_key, base_url, model, max_tokens, has_custom_auth, options }
     }
 
     /// 加 Authorization Bearer（api_key 为空 / custom_headers 已接管鉴权时不加）
@@ -81,6 +96,8 @@ impl ResponsesClient {
     ///
     /// 关键约定：
     /// - system 作为 input 第一条
+    /// - 思考链是独立顶层 item `{"type":"reasoning", ...}`，明文回传
+    ///   （deepseek 官方支持；Codex 每轮回传，让模型延续上一轮思考）
     /// - 工具调用是独立顶层 item `{"type":"function_call", ...}`（无 role）
     /// - 工具结果是独立顶层 item `{"type":"function_call_output", "call_id":..., ...}`（无 role），
     ///   必须紧跟对应的 function_call（消息序列天然保证）；is_error 时 output 加 `Error: ` 前缀
@@ -123,6 +140,14 @@ impl ResponsesClient {
                 Role::Assistant => {
                     for block in &msg.content {
                         match block {
+                            // 思考链 item 在正文/function_call 之前（模型输出顺序），
+                            // 服务端归并到相邻 assistant 消息
+                            ContentBlock::Thinking { text } => {
+                                out.push(json!({
+                                    "type": "reasoning",
+                                    "content": [{ "type": "reasoning_text", "text": text }],
+                                }));
+                            }
                             ContentBlock::Text { text } => {
                                 out.push(json!({
                                     "role": "assistant",
@@ -178,14 +203,18 @@ impl ResponsesClient {
         let mut body = json!({
             "model": selected_model,
             "input": Self::convert_messages(system, messages),
-            "temperature": if temperature > 0.0 { Some(temperature) } else { None },
+            "temperature": effective_temperature(temperature, &self.options),
             // Responses API 的 token 上限字段（非 Chat 的 max_tokens）
             "max_output_tokens": self.max_tokens,
             "stream": true,
-            // AgentLoop 当前为顺序单工具消费模型（ToolCallBegin 覆盖前一个），
-            // 显式关掉并行工具调用，保证事件串行、与消费端一致
+            // 请求串行工具调用（对支持该参数的 provider 生效）。deepseek 官方明说
+            // 此参数被忽略、恒并行——真正的防线在累积端按 item_id 分槽
             "parallel_tool_calls": false,
         });
+        // 思考强度投影为 reasoning.effort（deepseek 支持 effort；summary 不支持不生成）
+        if let Some(effort) = &self.options.reasoning_effort {
+            body["reasoning"] = json!({ "effort": effort });
+        }
         if !tools.is_empty() {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
@@ -238,7 +267,7 @@ impl ResponsesClient {
         let body = json!({
             "model": selected_model,
             "input": Self::convert_messages(system, messages),
-            "temperature": if temperature > 0.0 { Some(temperature) } else { None },
+            "temperature": effective_temperature(temperature, &self.options),
             "max_output_tokens": self.max_tokens,
             "stream": false,
         });
@@ -310,16 +339,10 @@ impl Provider for ResponsesClient {
     }
 }
 
-/// 规范化模型名：剥离 Claude Code 风格上下文标注后缀（`[1M]`/`[200k]` 等）。
-///
-/// 这些标注是 Claude Code 的模型 ID 约定（`deepseek-v4-flash[1M]`），anthropic 兼容端点接受，
-/// 但 OpenAI Responses 端点（deepseek 实测）**只认纯名**（`deepseek-v4-flash`），
-/// 带标注会被 400 拒绝。故 Responses 协议统一剥离。
-fn normalize_model(name: &str) -> String {
-    match name.find('[') {
-        Some(idx) if name.ends_with(']') => name[..idx].to_string(),
-        _ => name.to_string(),
-    }
+/// 局域温度覆盖：provider 配置（RequestOptions.temperature）优先于 agent 层全局温度
+fn effective_temperature(agent_value: f32, options: &RequestOptions) -> Option<f32> {
+    let t = options.temperature.unwrap_or(agent_value);
+    (t > 0.0).then_some(t)
 }
 
 /// 解析一个 SSE data（Responses API 流式事件 JSON）→ StreamEvent 列表
@@ -375,12 +398,12 @@ fn parse_stream_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
                     }));
                 }
         }
-        // ── 工具参数增量 ──
+        // ── 工具参数增量（item_id 标识归属的 function_call，并行多调用靠它分槽）──
         "response.function_call_arguments.delta" => {
             if let Some(delta) = json["delta"].as_str()
                 && !delta.is_empty() {
                     events.push(Ok(StreamEvent::ToolCallDelta {
-                        id: String::new(),
+                        id: json["item_id"].as_str().unwrap_or_default().to_string(),
                         args_json: delta.to_string(),
                     }));
                 }
@@ -402,10 +425,15 @@ fn parse_stream_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
                 },
             }));
         }
-        // ── 响应被截断（max_output_tokens 等）：正常结束，避免循环挂起 ──
+        // ── 响应被截断（max_output_tokens 等）：正常结束，避免循环挂起。
+        //    incomplete 同样携带完整 response 对象（deepseek 官方文档），usage 照常解析 ──
         "response.incomplete" => {
+            let usage = &json["response"]["usage"];
             events.push(Ok(StreamEvent::Done {
-                usage: TokenUsage { input_tokens: 0, output_tokens: 0 },
+                usage: TokenUsage {
+                    input_tokens: usage["input_tokens"].as_u64().unwrap_or(0) as u32,
+                    output_tokens: usage["output_tokens"].as_u64().unwrap_or(0) as u32,
+                },
             }));
         }
         // ── 失败 ──
@@ -424,14 +452,6 @@ fn parse_stream_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn normalize_model_strips_context_suffix() {
-        assert_eq!(normalize_model("deepseek-v4-flash[1M]"), "deepseek-v4-flash");
-        assert_eq!(normalize_model("claude-sonnet-4-5[200k]"), "claude-sonnet-4-5");
-        // 无标注的原样返回
-        assert_eq!(normalize_model("deepseek-v4-flash"), "deepseek-v4-flash");
-    }
 
     #[test]
     fn convert_user_and_system() {
@@ -535,6 +555,41 @@ mod tests {
         let events = parse_stream_event(data);
         assert!(matches!(&events[0], Ok(StreamEvent::Done { usage })
             if usage.input_tokens == 100 && usage.output_tokens == 50));
+    }
+
+    #[test]
+    fn parse_incomplete_usage() {
+        // incomplete（max_output_tokens 截断）同样带 usage（deepseek 官方文档）
+        let data = r#"{"type":"response.incomplete","response":{"usage":{"input_tokens":80,"output_tokens":40}}}"#;
+        let events = parse_stream_event(data);
+        assert!(matches!(&events[0], Ok(StreamEvent::Done { usage })
+            if usage.input_tokens == 80 && usage.output_tokens == 40));
+    }
+
+    #[test]
+    fn parse_args_delta_routes_by_item_id() {
+        // 并行多调用：arguments.delta 靠 item_id 标识归属（deepseek 恒并行场景）
+        let data = r#"{"type":"response.function_call_arguments.delta","item_id":"fc_2","delta":"{\"pa"}"#;
+        let events = parse_stream_event(data);
+        assert!(matches!(&events[0], Ok(StreamEvent::ToolCallDelta { id, args_json })
+            if id == "fc_2" && args_json == "{\"pa"));
+    }
+
+    #[test]
+    fn convert_thinking_to_reasoning_item() {
+        // 思考链 → 独立 reasoning item 明文回传（deepseek 支持，Codex 同款格式）
+        let msgs = vec![Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::Thinking { text: "需要先读文件".into() },
+                ContentBlock::ToolUse { id: "call_1".into(), name: "file_read".into(), input: serde_json::json!({"path":"a.rs"}) },
+            ],
+        }];
+        let out = ResponsesClient::convert_messages("sys", &msgs);
+        assert_eq!(out[1]["type"], "reasoning");
+        assert_eq!(out[1]["content"][0]["type"], "reasoning_text");
+        assert_eq!(out[1]["content"][0]["text"], "需要先读文件");
+        assert_eq!(out[2]["type"], "function_call");
     }
 
     #[test]

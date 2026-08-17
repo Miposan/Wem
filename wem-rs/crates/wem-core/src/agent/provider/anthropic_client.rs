@@ -1,4 +1,4 @@
-//! Anthropic Compatible Provider — Claude / 兼容 API 的流式实现
+//! AnthropicClient — Claude / 兼容 API 的流式实现
 //!
 //! 【整体思路】
 //! 这个文件实现了 `Provider` trait，专门对接 Anthropic Claude API。
@@ -19,6 +19,14 @@
 //!   └─ 5. SDK StreamEvent → 我们的 StreamEvent (统一输出)
 //! ```
 
+//! 【deepseek Anthropic 端点（官方文档，2026-08）】
+//! base_url `https://api.deepseek.com/anthropic`（endpoint 拼接后 `/anthropic/messages`），
+//! 模型名自动映射：claude-opus* → deepseek-v4-pro，claude-haiku/sonnet* → deepseek-v4-flash，
+//! 未知模型名 → v4-flash。x-api-key 全支持；anthropic-version/beta header 忽略；
+//! thinking 参数支持（budget_tokens 忽略）；thinking 块回传 Supported（Wem 因未存
+//! signature 统一剥离，见 convert_messages）；redacted_thinking 不支持；
+//! tool_result.is_error / cache_control 忽略；图片与 document 输入不支持。
+
 use async_trait::async_trait;
 use eventsource_stream::Eventsource; // 把 reqwest byte stream 解析为 SSE 事件
 use futures::StreamExt;              // 提供 .map() 等流操作
@@ -26,7 +34,8 @@ use reqwest::Client;                 // HTTP 客户端，手动发请求
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{Message, Provider, ProviderError, StreamEvent, StreamResult, TokenUsage, ToolDef};
+use super::{Message, Provider, ProviderError, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
+use wem_protocol::provider::RequestOptions;
 
 // ─── Anthropic API 请求结构 ───────────────────────────────────────
 // 对应 POST /v1/messages 的请求体
@@ -45,27 +54,31 @@ struct MessagesRequest {
     stream: bool,                    // true = SSE 流式返回，false = 一次性返回
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<serde_json::Value>, // 扩展思考（{"type":"enabled","budget_tokens":N}）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_config: Option<serde_json::Value>, // 思考强度（{"effort":"high"/"max"}，deepseek 档位）
 }
 
 // ─── AnthropicProvider ─────────────────────────────────────────
 // 持有 HTTP 客户端和 API 配置，实现 Provider trait
 
-pub struct AnthropicProvider {
+pub struct AnthropicClient {
     client: Client,       // reqwest HTTP 客户端（可复用连接池）
     api_key: String,      // Anthropic API Key
     base_url: String,     // API 基地址，默认 https://api.anthropic.com/v1
     model: String,        // 默认模型
     max_tokens: u32,      // 默认最大输出 token
+    options: RequestOptions, // 请求选项（thinking 开关/预算/思考强度）
 }
 
-impl AnthropicProvider {
-    /// 构造（含自定义 headers，和 LlmClient/ResponsesClient 一致）
+impl AnthropicClient {
+    /// 构造（含自定义 headers、请求选项，和其他 client 一致）
     pub fn new(
         api_key: String,
         base_url: String,
         model: String,
         max_tokens: u32,
         custom_headers: &std::collections::HashMap<String, String>,
+        options: RequestOptions,
     ) -> Self {
         let client = if custom_headers.is_empty() {
             Client::new()
@@ -90,6 +103,7 @@ impl AnthropicProvider {
             base_url,
             model,
             max_tokens,
+            options,
         }
     }
 
@@ -99,63 +113,57 @@ impl AnthropicProvider {
     /// - Anthropic 的 system prompt 不在 messages 里（放在请求体的顶层 system 字段）
     /// - Anthropic 只认 "user" / "assistant" 两种 role
     /// - content 可以是纯字符串，也可以是 content block 数组
+    /// - Thinking 块剥离：thinking 回传需带原始 `signature` 加密签名，Wem 未存
+    ///   签名（deepseek Anthropic 端点支持明文 thinking，但保持统一策略——
+    ///   真 Anthropic 会拒无签名块，剥离最稳，代价是思考不延续）
     fn convert_messages(messages: &[Message]) -> Vec<serde_json::Value> {
         messages
             .iter()
             // 过滤掉 System 角色消息（system prompt 已在请求体顶层）
             .filter(|m| m.role != super::Role::System)
-            .map(|m| {
+            .filter_map(|m| {
                 let role = match m.role {
                     super::Role::User | super::Role::System => "user",
                     super::Role::Assistant => "assistant",
                 };
-                let content = match m.content.len() {
-                    0 => serde_json::Value::String(String::new()),
-                    1 => match &m.content[0] {
-                        super::ContentBlock::Text { text } => serde_json::Value::String(text.clone()),
-                        super::ContentBlock::ToolUse { id, name, input } => serde_json::json!([{
-                            "type": "tool_use",
-                            "id": id,
-                            "name": name,
-                            "input": input,
-                        }]),
-                        super::ContentBlock::ToolResult { tool_use_id, content, is_error } => serde_json::json!([{
-                            "type": "tool_result",
-                            "tool_use_id": tool_use_id,
-                            "content": content,
-                            "is_error": is_error,
-                        }]),
-                    },
-                    _ => {
-                        let blocks: Vec<serde_json::Value> = m.content.iter().map(|b| match b {
-                            super::ContentBlock::Text { text } => serde_json::json!({
-                                "type": "text",
-                                "text": text,
-                            }),
-                            super::ContentBlock::ToolUse { id, name, input } => serde_json::json!({
-                                "type": "tool_use",
-                                "id": id,
-                                "name": name,
-                                "input": input,
-                            }),
-                            super::ContentBlock::ToolResult { tool_use_id, content, is_error } => serde_json::json!({
-                                "type": "tool_result",
-                                "tool_use_id": tool_use_id,
-                                "content": content,
-                                "is_error": is_error,
-                            }),
-                        }).collect();
-                        serde_json::Value::Array(blocks)
-                    }
+                let blocks: Vec<serde_json::Value> = m.content.iter().filter_map(|b| match b {
+                    super::ContentBlock::Thinking { .. } => None, // 剥离，见函数注释
+                    super::ContentBlock::Text { text } => Some(serde_json::json!({
+                        "type": "text",
+                        "text": text,
+                    })),
+                    super::ContentBlock::ToolUse { id, name, input } => Some(serde_json::json!({
+                        "type": "tool_use",
+                        "id": id,
+                        "name": name,
+                        "input": input,
+                    })),
+                    super::ContentBlock::ToolResult { tool_use_id, content, is_error } => Some(serde_json::json!({
+                        "type": "tool_result",
+                        "tool_use_id": tool_use_id,
+                        "content": content,
+                        "is_error": is_error,
+                    })),
+                }).collect();
+                if blocks.is_empty() {
+                    // 剥离后空消息（纯思考轮）：整条跳过——空 content 会被 Anthropic 400
+                    return None;
+                }
+                // 单 text 块简化为纯字符串（Anthropic 两种形态等价，字符串更省字节）
+                let content = if blocks.len() == 1
+                    && blocks[0]["type"].as_str() == Some("text") {
+                    blocks[0]["text"].clone()
+                } else {
+                    serde_json::Value::Array(blocks)
                 };
-                serde_json::json!({ "role": role, "content": content })
+                Some(serde_json::json!({ "role": role, "content": content }))
             })
             .collect()
     }
 }
 
 #[async_trait]
-impl Provider for AnthropicProvider {
+impl Provider for AnthropicClient {
     async fn stream(
         &self,
         system: &str,
@@ -165,9 +173,9 @@ impl Provider for AnthropicProvider {
         model: Option<&str>,
     ) -> Result<StreamResult, ProviderError> {
         // 如果调用方指定了 model 且非空，用它；否则用实例默认模型
-        let selected_model = model
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or(&self.model);
+        let selected_model = normalize_model(
+            model.filter(|m| !m.trim().is_empty()).unwrap_or(&self.model),
+        );
 
         // 把内部 ToolDef 转为 Anthropic 工具 JSON 格式
         let sdk_tools: Vec<serde_json::Value> = tools
@@ -185,9 +193,15 @@ impl Provider for AnthropicProvider {
             system: system.to_string(),
             messages: Self::convert_messages(messages),
             tools: sdk_tools,
-            temperature: if temperature != 0.0 { Some(temperature) } else { None },
+            temperature: (self.options.temperature.unwrap_or(temperature) != 0.0)
+                .then(|| self.options.temperature.unwrap_or(temperature)),
             stream: true, // 流式模式
-            thinking: Some(serde_json::json!({ "type": "enabled", "budget_tokens": 4096 })),
+            // 扩展思考：开关未显式关闭就开（Some(false) 才关）；预算可配，默认 4096
+            thinking: (self.options.thinking_enabled != Some(false)).then(|| {
+                let budget = self.options.thinking_budget.unwrap_or(4096);
+                serde_json::json!({ "type": "enabled", "budget_tokens": budget })
+            }),
+            output_config: self.options.reasoning_effort.as_ref().map(|e| serde_json::json!({ "effort": e })),
         };
 
         // ── 发送 HTTP 请求 ──
@@ -219,14 +233,18 @@ impl Provider for AnthropicProvider {
         }
 
         // ── 流式处理管道 ──
-        // ── 流式处理管道 ──
-        // byte stream → SSE → 手动 JSON 解析 → StreamEvent（与 responses_client / llm_client 同风格）
+        // byte stream → SSE → 手动 JSON 解析 → StreamEvent（与 responses_client / chat_client 同风格）。
+        // 解析器跨事件有状态（content block index → tool_use id 映射），用 Mutex 持有
+        let parser = std::sync::Mutex::new(AnthropicStreamParser::new());
         let stream = resp
             .bytes_stream()
             .eventsource()
             .flat_map(move |result| {
                 let events: Vec<Result<StreamEvent, ProviderError>> = match result {
-                    Ok(event) => parse_anthropic_event(&event.data),
+                    Ok(event) => match parser.lock() {
+                        Ok(mut p) => p.parse_event(&event.data),
+                        Err(_) => vec![Err(ProviderError::StreamParse("parser poisoned".into()))],
+                    },
                     Err(e) => vec![Err(ProviderError::StreamParse(e.to_string()))],
                 };
                 futures::stream::iter(events)
@@ -244,9 +262,9 @@ impl Provider for AnthropicProvider {
         temperature: f32,
         model: Option<&str>,
     ) -> Result<String, ProviderError> {
-        let selected_model = model
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or(&self.model);
+        let selected_model = normalize_model(
+            model.filter(|m| !m.trim().is_empty()).unwrap_or(&self.model),
+        );
 
         let body = MessagesRequest {
             model: selected_model.to_string(),
@@ -254,9 +272,11 @@ impl Provider for AnthropicProvider {
             system: system.to_string(),
             messages: Self::convert_messages(messages),
             tools: vec![],
-            temperature: if temperature != 0.0 { Some(temperature) } else { None },
+            temperature: (self.options.temperature.unwrap_or(temperature) != 0.0)
+                .then(|| self.options.temperature.unwrap_or(temperature)),
             stream: false,
             thinking: None, // 非流式（摘要用）不开 thinking
+            output_config: None,
         };
 
         let resp = self
@@ -301,9 +321,13 @@ impl Provider for AnthropicProvider {
     }
 }
 
-/// 解析 Anthropic Messages API 的 SSE data → StreamEvent 列表。
+/// Anthropic 流式解析器（**跨事件有状态**）
 ///
-/// 手动 JSON 字段匹配（与 responses_client / llm_client 同风格，不依赖 SDK 类型）。
+/// 状态的由来：Anthropic 按顶层 `index` 标识 content block，`content_block_start`
+/// （tool_use）带 id + name，后续 `input_json_delta` 只带 index——并行多个
+/// tool_use 块时（Claude 单条消息可含多个工具调用），必须记住 index→id 映射，
+/// Delta 事件才能带上正确 id（AgentLoop 按 id 分槽拼参数）。
+///
 /// 关键事件：
 /// - `content_block_start`（tool_use）→ ToolCallBegin
 /// - `content_block_delta`（text_delta / input_json_delta / thinking_delta）→ TextDelta / ToolCallDelta / Thinking
@@ -311,77 +335,92 @@ impl Provider for AnthropicProvider {
 /// - `message_delta`（usage）→ Done
 /// - `message_stop` / `[DONE]` → Done
 /// - `error` → Err
-fn parse_anthropic_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
-    let mut events = Vec::new();
-    if data.trim() == "[DONE]" {
-        events.push(Ok(StreamEvent::Done {
-            usage: TokenUsage { input_tokens: 0, output_tokens: 0 },
-        }));
-        return events;
+struct AnthropicStreamParser {
+    /// content block index → tool_use id（content_block_start 学到）
+    tool_ids: std::collections::HashMap<u32, String>,
+}
+
+impl AnthropicStreamParser {
+    fn new() -> Self {
+        Self { tool_ids: std::collections::HashMap::new() }
     }
-    let json: Value = match serde_json::from_str(data) {
-        Ok(v) => v,
-        Err(_) => return events, // 非 JSON 的 SSE data 忽略
-    };
-    let kind = json["type"].as_str().unwrap_or("");
-    match kind {
-        "content_block_start" => {
-            if json["content_block"]["type"].as_str() == Some("tool_use")
-                && let (Some(id), Some(name)) = (
-                    json["content_block"]["id"].as_str(),
-                    json["content_block"]["name"].as_str(),
-                ) {
+
+    /// 解析一个 SSE data（Anthropic Messages 事件 JSON 或 "[DONE]"）→ StreamEvent 列表
+    fn parse_event(&mut self, data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
+        let mut events = Vec::new();
+        if data.trim() == "[DONE]" {
+            events.push(Ok(StreamEvent::Done {
+                usage: TokenUsage { input_tokens: 0, output_tokens: 0 },
+            }));
+            return events;
+        }
+        let json: Value = match serde_json::from_str(data) {
+            Ok(v) => v,
+            Err(_) => return events, // 非 JSON 的 SSE data 忽略
+        };
+        let index = json["index"].as_u64().unwrap_or(0) as u32;
+        let kind = json["type"].as_str().unwrap_or("");
+        match kind {
+            "content_block_start" => {
+                if json["content_block"]["type"].as_str() == Some("tool_use")
+                    && let (Some(id), Some(name)) = (
+                        json["content_block"]["id"].as_str(),
+                        json["content_block"]["name"].as_str(),
+                    ) {
+                    self.tool_ids.insert(index, id.to_string());
                     events.push(Ok(StreamEvent::ToolCallBegin {
                         id: id.to_string(),
                         name: name.to_string(),
                     }));
                 }
-        }
-        "content_block_delta" => {
-            let delta = &json["delta"];
-            match delta["type"].as_str() {
-                Some("text_delta") => {
-                    if let Some(text) = delta["text"].as_str() {
-                        events.push(Ok(StreamEvent::TextDelta { text: text.to_string() }));
-                    }
-                }
-                Some("input_json_delta") => {
-                    if let Some(partial) = delta["partial_json"].as_str() {
-                        events.push(Ok(StreamEvent::ToolCallDelta {
-                            id: String::new(),
-                            args_json: partial.to_string(),
-                        }));
-                    }
-                }
-                Some("thinking_delta") => {
-                    if let Some(thinking) = delta["thinking"].as_str() {
-                        events.push(Ok(StreamEvent::Thinking { text: thinking.to_string() }));
-                    }
-                }
-                _ => {}
             }
+            "content_block_delta" => {
+                let delta = &json["delta"];
+                match delta["type"].as_str() {
+                    Some("text_delta") => {
+                        if let Some(text) = delta["text"].as_str() {
+                            events.push(Ok(StreamEvent::TextDelta { text: text.to_string() }));
+                        }
+                    }
+                    Some("input_json_delta") => {
+                        if let Some(partial) = delta["partial_json"].as_str() {
+                            events.push(Ok(StreamEvent::ToolCallDelta {
+                                id: self.tool_ids.get(&index).cloned().unwrap_or_default(),
+                                args_json: partial.to_string(),
+                            }));
+                        }
+                    }
+                    Some("thinking_delta") => {
+                        if let Some(thinking) = delta["thinking"].as_str() {
+                            events.push(Ok(StreamEvent::Thinking { text: thinking.to_string() }));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "content_block_stop" => {
+                let id = self.tool_ids.get(&index).cloned().unwrap_or_default();
+                events.push(Ok(StreamEvent::ToolCallEnd { id }));
+            }
+            "message_delta" => {
+                let output = json["usage"]["output_tokens"].as_u64().unwrap_or(0) as u32;
+                events.push(Ok(StreamEvent::Done {
+                    usage: TokenUsage { input_tokens: 0, output_tokens: output },
+                }));
+            }
+            "message_stop" => {
+                events.push(Ok(StreamEvent::Done {
+                    usage: TokenUsage { input_tokens: 0, output_tokens: 0 },
+                }));
+            }
+            "error" => {
+                let msg = json["error"]["message"]
+                    .as_str()
+                        .unwrap_or("Anthropic stream error");
+                    events.push(Err(ProviderError::Api { status: 500, message: msg.to_string() }));
+                }
+                _ => {} // message_start / ping 等忽略
+            }
+            events
         }
-        "content_block_stop" => {
-            events.push(Ok(StreamEvent::ToolCallEnd { id: String::new() }));
-        }
-        "message_delta" => {
-            let output = json["usage"]["output_tokens"].as_u64().unwrap_or(0) as u32;
-            events.push(Ok(StreamEvent::Done {
-                usage: TokenUsage { input_tokens: 0, output_tokens: output },
-            }));
-        }
-        "message_stop" => {
-            events.push(Ok(StreamEvent::Done {
-                usage: TokenUsage { input_tokens: 0, output_tokens: 0 },
-            }));
-        }
-        "error" => {
-            let msg = json["error"]["message"]
-                .as_str()
-                .unwrap_or("Anthropic stream error");
-            events.push(Err(ProviderError::Api { status: 500, message: msg.to_string() }));
-        }
-        _ => {} // message_start / ping 等忽略
     }
-    events
-}

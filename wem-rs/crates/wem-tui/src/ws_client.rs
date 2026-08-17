@@ -27,7 +27,7 @@ use super::daemon_api::DaemonApi;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::message::Message;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::room::{CreateChatRoomRequest, ChatRoomSummary};
+use wem_protocol::chat_room::{CreateChatRoomRequest, ChatRoomSummary};
 use wem_protocol::stats::StatsSnapshot;
 use wem_protocol::knowledge::{Block, Document};
 
@@ -207,6 +207,19 @@ impl DaemonApi for AgentClient {
             .rpc::<Value>("chat_rooms.get", json!({ "chat_room_id": chat_room_id }))
             .await?;
         serde_json::from_value(r["messages"].clone()).map_err(|e| e.to_string())
+    }
+
+    async fn update_context(
+        &self,
+        chat_room_id: &str,
+        context: &wem_protocol::chat_room::UserContext,
+    ) -> Result<(), String> {
+        self.rpc::<Value>(
+            "chat_room.update_context",
+            json!({ "chat_room_id": chat_room_id, "context": context }),
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn set_chat_room_model(&self, chat_room_id: &str, model: &str) -> Result<(), String> {

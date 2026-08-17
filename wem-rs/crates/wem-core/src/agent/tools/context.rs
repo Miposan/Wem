@@ -29,7 +29,8 @@ impl ToolResult {
 /// 工具执行的上下文，每次调用时由 AgentLoop 传入。
 pub struct ToolContext {
     pub working_dir: PathBuf,
-    pub session_id: String,
+    /// 房间 ID（工具结果回写定位）
+    pub chat_room_id: String,
     pub cancel: tokio_util::sync::CancellationToken,
     pub progress: tokio::sync::broadcast::Sender<AgentEvent>,
     pub exec: Arc<ExecManager>,

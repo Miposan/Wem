@@ -4,7 +4,9 @@
 //! - 子 struct（数据）：input / chat / scroll / agent_comm / session_picker / env
 //! - impl 块（逻辑）：key_handling / agent_events / session_ops / mouse_ops
 //!
-//! 本文件只含 struct 定义、构造函数、类型导出和辅助函数。
+//! 本文件只含 App struct 定义、构造函数和共享小类型（AppView/AppPhase/spinner 辅助）。
+//! 命令表在 tui 根 `commands.rs`；会话恢复重建在 `session_ops.rs`；
+//! git 状态采集在 `env.rs`。
 
 pub mod docs_state;
 pub mod input;
@@ -26,12 +28,9 @@ pub use agent_comm::{AgentComm, PendingPermissionCtx};
 pub use session_picker::SessionPicker;
 pub use env::EnvInfo;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crossterm::event::KeyEvent;
-
-use wem_protocol::message::{ContentBlock, Message, Role};
 
 use crate::app::docs_state::DocsState;
 
@@ -39,22 +38,6 @@ use crate::app::docs_state::DocsState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppView { Chat, Docs }
-
-pub struct SlashCommand { pub name: &'static str, pub desc: &'static str }
-
-pub const COMMANDS: &[SlashCommand] = &[
-    SlashCommand { name: "/help", desc: "Show commands & keys" },
-    SlashCommand { name: "/quit", desc: "Exit" },
-    SlashCommand { name: "/exit", desc: "Exit" },
-    SlashCommand { name: "/clear", desc: "Clear conversation" },
-    SlashCommand { name: "/new", desc: "Start a new session" },
-    SlashCommand { name: "/resume", desc: "Resume a session" },
-    SlashCommand { name: "/model", desc: "Show current model" },
-    SlashCommand { name: "/theme", desc: "Show / switch color theme" },
-    SlashCommand { name: "/cost", desc: "Show token usage" },
-    SlashCommand { name: "/stats", desc: "Show agent run stats" },
-    SlashCommand { name: "/history", desc: "Show entry count" },
-];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppPhase {
@@ -102,14 +85,14 @@ pub struct App {
 
 impl App {
     pub async fn new(client: Arc<dyn crate::daemon_api::DaemonApi>, model: String) -> Self {
-        let opts = wem_protocol::room::CreateChatRoomRequest {
+        let opts = wem_protocol::chat_room::CreateChatRoomRequest {
             model: Some(model.clone()),
             ..Default::default()
         };
         let chat_room_id = client.create_chat_room(Some(opts)).await.unwrap_or_default();
         let models = client.list_models().await.unwrap_or_default();
         let working_dir = std::env::current_dir().unwrap_or_default();
-        let (git_branch, git_dirty) = read_git_status(&working_dir);
+        let (git_branch, git_dirty) = env::read_git_status(&working_dir);
         let docs = client.list_documents().await.unwrap_or_default();
 
         Self {
@@ -130,90 +113,4 @@ impl App {
             docs_cursor: None,
         }
     }
-}
-
-// ─── 会话恢复辅助 ──────────────────────────────────────────
-
-pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
-    let mut entries = Vec::new();
-    let mut tool_index: HashMap<String, usize> = HashMap::new();
-    for msg in messages {
-        match msg.role {
-            Role::System => {}
-            Role::User => {
-                for block in &msg.content {
-                    match block {
-                        ContentBlock::Text { text } => {
-                            if text.starts_with("[Summary of earlier conversation:") {
-                                entries.push(ChatEntry::SystemInfo { text: text.clone() });
-                            } else {
-                                entries.push(ChatEntry::UserMessage { text: text.clone() });
-                            }
-                        }
-                        ContentBlock::ToolResult { tool_use_id, content, is_error } => {
-                            if let Some(&idx) = tool_index.get(tool_use_id)
-                                && let ChatEntry::ToolCard { status, result, .. } = &mut entries[idx] {
-                                    *status = if *is_error { ToolCallStatus::Error } else { ToolCallStatus::Done };
-                                    *result = Some(content.clone());
-                                }
-                        }
-                        ContentBlock::ToolUse { .. } => {}
-                    }
-                }
-            }
-            Role::Assistant => {
-                for block in &msg.content {
-                    match block {
-                        ContentBlock::Text { text } => {
-                            if !text.trim().is_empty() {
-                                entries.push(ChatEntry::AssistantText { text: text.clone(), thinking: None, parsed: std::cell::OnceCell::new() });
-                            }
-                        }
-                        ContentBlock::ToolUse { id, name, input } => {
-                            tool_index.insert(id.clone(), entries.len());
-                            entries.push(ChatEntry::ToolCard { id: id.clone(), name: name.clone(), args_summary: summarize_args(input), status: ToolCallStatus::Running, result: None });
-                        }
-                        ContentBlock::ToolResult { .. } => {}
-                    }
-                }
-            }
-        }
-    }
-    entries
-}
-
-fn summarize_args(input: &serde_json::Value) -> String {
-    if let Some(obj) = input.as_object() {
-        for key in &["command", "path", "file_path", "query", "pattern", "url"] {
-            if let Some(v) = obj.get(*key).and_then(|v| v.as_str()) {
-                return truncate_display(v, 60);
-            }
-        }
-    }
-    truncate_display(&input.to_string(), 60)
-}
-
-fn truncate_display(s: &str, max: usize) -> String {
-    if s.chars().count() <= max { return s.to_string(); }
-    let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
-    t.push('…');
-    t
-}
-
-fn read_git_status(dir: &std::path::Path) -> (Option<String>, u32) {
-    use std::process::Command;
-    let out = match Command::new("git").args(["status", "-b", "--porcelain"]).current_dir(dir).output() {
-        Ok(o) if o.status.success() => o,
-        _ => return (None, 0),
-    };
-    let s = String::from_utf8_lossy(&out.stdout);
-    let mut lines = s.lines();
-    let branch = lines.next().and_then(|h| {
-        h.strip_prefix("## ").map(|r| {
-            let name = r.split("...").next().unwrap_or(r);
-            name.split_whitespace().next().unwrap_or(name).to_string()
-        })
-    });
-    let dirty = lines.filter(|l| !l.is_empty()).count() as u32;
-    (branch, dirty)
 }

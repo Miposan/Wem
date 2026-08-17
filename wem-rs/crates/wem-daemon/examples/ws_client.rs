@@ -62,11 +62,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 events += 1;
                 let ev = &v["params"];
                 let etype = ev.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                if etype == "text_delta" {
-                    if let Some(text) = ev.get("text").and_then(|t| t.as_str()) {
+                if etype == "text_delta"
+                    && let Some(text) = ev.get("text").and_then(|t| t.as_str()) {
                         agent_text.push_str(text);
                     }
-                }
                 if etype == "done" || etype == "error" {
                     println!("← 收到终止事件 ({}): {}", etype, t.chars().take(100).collect::<String>());
                     break;

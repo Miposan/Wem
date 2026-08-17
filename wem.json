@@ -1,0 +1,15 @@
+{
+  "agent": {
+    "default_model": "deepseek-v4-flash[1M]",
+    "providers": [
+      {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "base_url": "https://api.deepseek.com",
+        "wire": "responses",
+        "env_key": "DEEPSEEK_API_KEY",
+        "models": ["deepseek-v4-flash", "deepseek-v4-flash[1M]", "deepseek-v4-pro"]
+      }
+    ]
+  }
+}

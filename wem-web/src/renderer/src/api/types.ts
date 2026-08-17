@@ -90,7 +90,7 @@ export interface UserContextPayload {
   selected_blocks?: Array<{ id: string }>
 }
 
-// ─── 聊天室（后端 wem-protocol room.rs ChatRoomSummary） ─────
+// ─── 聊天室（后端 wem-protocol chat_room.rs ChatRoomSummary） ─
 
 /** 聊天室摘要（chat_rooms.list 返回） */
 export interface ChatRoomSummary {

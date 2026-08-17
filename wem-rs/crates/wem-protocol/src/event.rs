@@ -1,4 +1,31 @@
-//! 事件协议 — daemon 通过 broadcast 推给客户端的流式事件
+//! 事件协议 — daemon 推给客户端的实时事件包
+//!
+//! message（message.rs）存的是已经完成的对话记录；本文件描述的是
+//! 「正在发生的事」：内核把过程切成一个个小包发出，界面收到一个显示一个。
+//! 典型一幕：AI 回复的每个字是一个 [`AgentEvent::TextDelta`]，
+//! 终端上文字一个个蹦出来，就是界面在逐包渲染。
+//!
+//! ## 传递方式
+//!
+//! 内核把事件扔进广播频道，所有连接着的客户端（TUI / 桌面端 / 网页端）
+//! 各收各的副本，多端同时看同一个房间时画面保持一致。
+//!
+//! ## 一次对话的事件流（按发生顺序）
+//!
+//! ```text
+//! PhaseChanged(准备) → Thinking(思考文字)* → TextDelta(回复片段)*
+//!   → ToolCallBegin(要求用工具) → [PermissionRequired(等你批准)?]
+//!   → ToolCallEnd(结果摘要) → PhaseChanged(回到准备) → …（循环）
+//!   → Usage(本轮 token) → Done
+//! ```
+//!
+//! ToolCallBegin.id ↔ ToolCallEnd.id 靠 id 对应，思路与
+//! ToolUse/ToolResult 配对一致。
+//!
+//! ## 两个状态枚举的层次
+//!
+//! - [`SessionState`]：整个房间的粗粒度状态（闲着/干活/等批准/出错）
+//! - [`Phase`]：一轮之内的细粒度阶段（准备/等模型/执行工具/完成）
 
 use serde::{Deserialize, Serialize};
 

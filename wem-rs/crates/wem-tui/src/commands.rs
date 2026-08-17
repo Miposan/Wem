@@ -2,7 +2,24 @@
 //!
 //! 所有方法都是 `impl App` 的扩展。通过子 struct 访问字段。
 
-use crate::app::{App, AppPhase, ChatEntry, SlashCommand, COMMANDS};
+use crate::app::{App, AppPhase, ChatEntry};
+
+/// Slash 命令描述条目（命令表 + 分派同源，供输入补全与 /help 展示）
+pub struct SlashCommand { pub name: &'static str, pub desc: &'static str }
+
+pub const COMMANDS: &[SlashCommand] = &[
+    SlashCommand { name: "/help", desc: "Show commands & keys" },
+    SlashCommand { name: "/quit", desc: "Exit" },
+    SlashCommand { name: "/exit", desc: "Exit" },
+    SlashCommand { name: "/clear", desc: "Clear conversation" },
+    SlashCommand { name: "/new", desc: "Start a new session" },
+    SlashCommand { name: "/resume", desc: "Resume a session" },
+    SlashCommand { name: "/model", desc: "Show current model" },
+    SlashCommand { name: "/theme", desc: "Show / switch color theme" },
+    SlashCommand { name: "/cost", desc: "Show token usage" },
+    SlashCommand { name: "/stats", desc: "Show agent run stats" },
+    SlashCommand { name: "/history", desc: "Show entry count" },
+];
 
 impl App {
     pub fn cmd_candidates(&self) -> Vec<&'static SlashCommand> {

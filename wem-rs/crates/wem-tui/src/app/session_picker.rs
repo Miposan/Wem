@@ -2,7 +2,7 @@
 //!
 //! /resume 会话列表选择 + /new /stats 的 pending 标记。
 
-use wem_protocol::room::ChatRoomSummary;
+use wem_protocol::chat_room::ChatRoomSummary;
 
 pub struct SessionPicker {
     pub resume_items: Vec<ChatRoomSummary>,

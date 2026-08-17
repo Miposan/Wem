@@ -4,7 +4,6 @@
 //! 所有方法都是 `impl AgentLoop` 的扩展——调用方零改动（仍是 `self.execute_tools(...)`）。
 
 use std::collections::HashSet;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -224,7 +223,7 @@ impl AgentLoop {
         let tool = self.tools.get(&name);
         let mut result = match &tool {
             Some(t) => {
-                let ctx = self.build_tool_context(working_dir, room_id);
+                let ctx = self.build_tool_context(working_dir, room_id).await;
                 t.execute(args, &ctx).await
             }
             None => ToolResult::error(format!("Unknown tool: {}", name)),
@@ -335,7 +334,7 @@ impl AgentLoop {
 
         let result = match self.tools.get(&tc.name) {
             Some(tool) => {
-                let ctx = self.build_tool_context(working_dir, room_id);
+                let ctx = self.build_tool_context(working_dir, room_id).await;
                 tool.execute(args_val.clone(), &ctx).await
             }
             None => ToolResult::error(format!("Unknown tool: {}", tc.name)),
@@ -343,17 +342,19 @@ impl AgentLoop {
         (tc.id.clone(), result)
     }
 
-    /// 构造工具执行上下文（Auto 并发批 + Ask 审批后两条执行路径共用，消除重复构造）
-    fn build_tool_context(&self, working_dir: &std::path::Path, session_id: &str) -> ToolContext {
+    /// 构造工具执行上下文（Auto 并发批 + Ask 审批后两条执行路径共用，消除重复构造）。
+    /// context 用量从 ContextManager 快照取（单一真数）。
+    async fn build_tool_context(&self, working_dir: &std::path::Path, room_id: &str) -> ToolContext {
+        let snap = self.context_manager.lock().await.snapshot();
         ToolContext {
             working_dir: working_dir.to_path_buf(),
-            session_id: session_id.to_string(),
+            chat_room_id: room_id.to_string(),
             cancel: self.cancel.clone(),
             progress: self.event_tx.clone(),
             exec: self.tools.exec_manager(),
             file_tracker: self.tools.file_tracker(),
-            context_used: self.current_context_used.load(Ordering::Relaxed),
-            context_max: self.max_context_tokens,
+            context_used: snap.used,
+            context_max: snap.max,
             store: self.tools.store(),
         }
     }

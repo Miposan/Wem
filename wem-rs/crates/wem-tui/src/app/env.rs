@@ -32,3 +32,23 @@ impl EnvInfo {
         }
     }
 }
+
+/// 采集 git 状态（分支 + 脏文件数）；不在 git 仓库时返回 (None, 0)。
+/// App 构造时调用，产出喂给 EnvInfo。
+pub(crate) fn read_git_status(dir: &std::path::Path) -> (Option<String>, u32) {
+    use std::process::Command;
+    let out = match Command::new("git").args(["status", "-b", "--porcelain"]).current_dir(dir).output() {
+        Ok(o) if o.status.success() => o,
+        _ => return (None, 0),
+    };
+    let s = String::from_utf8_lossy(&out.stdout);
+    let mut lines = s.lines();
+    let branch = lines.next().and_then(|h| {
+        h.strip_prefix("## ").map(|r| {
+            let name = r.split("...").next().unwrap_or(r);
+            name.split_whitespace().next().unwrap_or(name).to_string()
+        })
+    });
+    let dirty = lines.filter(|l| !l.is_empty()).count() as u32;
+    (branch, dirty)
+}

@@ -97,24 +97,17 @@ impl App {
 
     pub async fn send_pending_message(&mut self) {
         let Some(text) = self.agent.pending_message.take() else { return };
-        use wem_protocol::injection::ContextFragment;
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(ctx) = crate::ide_context::fetch_ide_context(&self.env.working_dir.to_string_lossy()).await {
-            parts.push(ctx.render());
+        // 环境信息（IDE/权限模式/git/工作目录）不再拼进消息文本——历史污染。
+        // IDE 上下文经 update_context 进 ContextManager 环境层；其余由服务端采集
+        // （初始快照进 system，变化走 <environment-update> 消息注入）。
+        let ide_context = crate::ide_context::fetch_ide_context(&self.env.working_dir.to_string_lossy()).await;
+        if let Some(ide) = &ide_context {
+            use wem_protocol::injection::ContextFragment as _;
+            let _ = self.agent.client.update_context(
+                &self.agent.chat_room_id,
+                &wem_protocol::chat_room::UserContext { ide_context: Some(ide.render()), ..Default::default() },
+            ).await;
         }
-        parts.push(wem_protocol::injection::SimpleFragment::new(
-            "permissions",
-            "mode: bypass（全自动执行；deny 规则与危险路径仍会被拦截确认）".to_string(),
-        ).render());
-        let mut env_str = format!("working_dir: {}\n", self.env.working_dir.display());
-        if let Some(branch) = &self.env.git_branch {
-            env_str.push_str(&format!("git_branch: {branch}"));
-            if self.env.git_dirty > 0 { env_str.push_str(&format!(" ({} uncommitted)", self.env.git_dirty)); }
-            env_str.push('\n');
-        }
-        parts.push(wem_protocol::injection::SimpleFragment::new("environment", env_str).render());
-
-        let text = format!("{}\n\n{}", parts.join("\n\n"), text);
         match self.agent.client.start_chat(&self.agent.chat_room_id, &text, "cli").await {
             Ok(rx) => self.agent.rx = Some(rx),
             Err(e) => {

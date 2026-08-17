@@ -1,0 +1,21 @@
+//! Context — 上下文管理器（组装 / 压缩 / 计量三合一）
+//!
+//! 为 agent 服务的特殊实体：每次 agent 行动（turn）前的上下文由它全权处理。
+//! 设计蓝图见 docs/context-manager.md。
+//!
+//! 模块组织：
+//! - [`manager`] — ContextManager 实体 + 组装请求/产物类型（门面方法转发到管线）
+//! - [`pipeline`] — assemble 组装管线（基底/环境/历史分层 + 预算仲裁）
+//! - [`compact`] — 压缩（截断 + LLM 摘要 + boundary 追加；吸收原 compressor.rs）
+//! - [`usage`] — 计量（字符估算 + provider 真实 usage 校准）
+//! - [`environment`] — 环境采集（git/文档/IDE）+ 初始快照 + 变化 update 注入
+
+mod compact;
+mod environment;
+mod manager;
+mod pipeline;
+mod usage;
+
+pub use environment::{EnvironmentSnapshot, collect_environment};
+pub use manager::{AssembledContext, AssembleRequest, ContextManager};
+pub use usage::{UsageSnapshot, estimate_tokens};

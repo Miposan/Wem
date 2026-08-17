@@ -12,7 +12,7 @@ use tokio::sync::broadcast;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::message::Message;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::room::{CreateChatRoomRequest, ChatRoomSummary};
+use wem_protocol::chat_room::{CreateChatRoomRequest, ChatRoomSummary};
 use wem_protocol::stats::StatsSnapshot;
 use wem_protocol::knowledge::{Block, Document};
 
@@ -46,6 +46,13 @@ pub trait DaemonApi: Send + Sync {
     async fn get_chat_room(&self, chat_room_id: &str) -> Result<Vec<Message>, String>;
 
     async fn set_chat_room_model(&self, chat_room_id: &str, model: &str) -> Result<(), String>;
+
+    /// 更新用户上下文（打开的文档 / IDE 状态；ContextManager 环境层消费）
+    async fn update_context(
+        &self,
+        chat_room_id: &str,
+        context: &wem_protocol::chat_room::UserContext,
+    ) -> Result<(), String>;
 
     async fn stats(&self) -> Result<StatsSnapshot, String>;
 

@@ -80,10 +80,9 @@ fn build_runtime(
 ) -> Arc<AgentHub> {
     let hooks = HookEngine::new(cfg.agent.hooks.clone());
     Arc::new(AgentHub::new(
-        Arc::new(ChatRoomManager::with_db(db)),
+        Arc::new(ChatRoomManager::with_db(db, cfg.agent.context_policy.clone())),
         model_registry,
         tools,
-        DEFAULT_MAX_CONTEXT_TOKENS,
         hooks,
     ))
 }

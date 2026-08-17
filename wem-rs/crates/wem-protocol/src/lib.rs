@@ -4,6 +4,7 @@
 //! 但双方互不依赖。这是「协议独立」的解耦关键：改内核不影响客户端编译。
 
 pub mod config;
+pub mod context;
 pub mod event;
 pub mod hooks;
 pub mod injection;
@@ -11,9 +12,10 @@ pub mod knowledge;
 pub mod message;
 pub mod permission;
 pub mod provider;
-pub mod room;
+pub mod chat_room;
 pub mod stats;
 
+pub use context::ContextPolicy;
 pub use config::{
     AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig, load,
 };
@@ -27,5 +29,5 @@ pub use permission::{
     RuleSource, RuleUpdate, RuleValue,
 };
 pub use provider::{ProviderInfo, ThinkingField, WireApi};
-pub use room::{AgentConfig, BlockPreview, CreateChatRoomRequest, ChatRoomSummary, ParticipantKind, UserContext};
+pub use chat_room::{AgentConfig, BlockPreview, CreateChatRoomRequest, ChatRoomSummary, ParticipantKind, UserContext};
 pub use stats::{StatsSnapshot, ToolStat};

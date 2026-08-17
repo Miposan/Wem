@@ -41,13 +41,12 @@
 //!   供 SSE 推送、UI 更新等消费。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use futures::StreamExt;
 use tokio::sync::Mutex;
 
-use crate::agent::compressor::ContextManager;
+use crate::agent::context::{AssembleRequest, ContextManager};
 use crate::agent::model_registry::ModelRegistry;
 use crate::agent::permission::PermissionEngine;
 use crate::agent::prompt;
@@ -88,10 +87,10 @@ pub struct AgentLoopDeps {
     pub event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
     /// 取消令牌，用于中断循环
     pub cancel: tokio_util::sync::CancellationToken,
-    /// 上下文窗口上限（状态栏 context% 显示用）
-    pub max_context_tokens: u32,
     /// 房间事件写入回调（append-only）
     pub persist_fn: PersistFn,
+    /// 上下文管理器（组装/压缩/计量；ActiveRoom 持有，跨 turn 状态）
+    pub context_manager: Arc<Mutex<ContextManager>>,
     /// 权限引擎（deny/ask 黑名单 + 危险路径保护）
     pub permission: Arc<Mutex<PermissionEngine>>,
     /// 生命周期 hooks（PreToolUse/PostToolUse）
@@ -106,15 +105,12 @@ pub struct AgentLoop {
     registry: Arc<ModelRegistry>,
     pub(crate) tools: Arc<ToolRegistry>,
     pub(crate) permission: Arc<Mutex<PermissionEngine>>,
-    context_manager: ContextManager,   // 上下文窗口管理器（截断 + 压缩）
-    pub(crate) max_context_tokens: u32,
-    retry_policy: RetryPolicy,         // LLM 调用重试策略
+    pub(crate) context_manager: Arc<Mutex<ContextManager>>, // 组装/压缩/计量（窗口上限从 snapshot 拿）
+    retry_policy: RetryPolicy,                              // LLM 调用重试策略
     pub(crate) event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
     pub(crate) cancel: tokio_util::sync::CancellationToken,
     persist_fn: PersistFn,
     pub(crate) hooks: crate::agent::hooks::HookEngine,
-    /// 当前会话上下文用量（token），每轮更新，get_context_remaining 用
-    pub(crate) current_context_used: AtomicU32,
     stats: Arc<crate::agent::stats::AgentStats>,
     pub(crate) runtime: Arc<Mutex<crate::agent::chat_room::AgentRuntime>>,
 }
@@ -180,6 +176,7 @@ struct TurnInput {
 /// LLM 单轮响应的解析结果
 struct ModelOutput {
     text_response: String,                  // LLM 的文本回复
+    thinking: String,                       // 思考链全文（工具轮必须回传，见 message.rs 头注释）
     tool_calls: Vec<PendingToolCall>,       // LLM 请求的工具调用列表
     usage: Option<TokenUsage>,              // 本次调用的 token 用量（供状态栏显示）
 }
@@ -191,8 +188,8 @@ impl AgentLoop {
             tools,
             event_tx,
             cancel,
-            max_context_tokens,
             persist_fn,
+            context_manager,
             permission,
             hooks,
             stats,
@@ -202,14 +199,12 @@ impl AgentLoop {
             registry,
             tools,
             permission,
-            context_manager: ContextManager::new(max_context_tokens),
-            max_context_tokens,
+            context_manager,
             retry_policy: RetryPolicy::default(),
             event_tx,
             cancel,
             persist_fn,
             hooks,
-            current_context_used: AtomicU32::new(0),
             stats,
             runtime,
         }
@@ -263,9 +258,6 @@ impl AgentLoop {
             }
 
             let turn = self.prepare_turn(room).await;
-            // 记录当前上下文用量（get_context_remaining 等工具据此自查剩余预算）
-            self.current_context_used
-                .store(ContextManager::estimate_tokens(&turn.messages), Ordering::Relaxed);
 
             // max_steps = 0 表示不限（UI 只显示当前 step）
             let _ = self.event_tx.send(AgentEvent::StepProgress { step, max_steps: 0 });
@@ -293,13 +285,15 @@ impl AgentLoop {
                 return Ok(());
             }
 
-            // 广播 token 用量（状态栏 context% / 累计 tokens 显示）
+            // 广播 token 用量：先校准（provider 真实 usage 对账），快照为单一真数
             if let Some(u) = &output.usage {
+                self.context_manager.lock().await.calibrate(u.input_tokens, u.output_tokens);
+                let snap = self.context_manager.lock().await.snapshot();
                 let _ = self.event_tx.send(AgentEvent::Usage {
                     input_tokens: u.input_tokens,
                     output_tokens: u.output_tokens,
-                    context_used: u.input_tokens,
-                    context_max: self.max_context_tokens,
+                    context_used: snap.used,
+                    context_max: snap.max,
                 });
                 self.stats.record_tokens(u.input_tokens as u64, u.output_tokens as u64);
             }
@@ -371,68 +365,63 @@ impl AgentLoop {
         }
     }
 
-    /// 准备一轮 LLM 调用的输入。
-    ///
-    /// 1. 锁定 room，构建 system prompt（含 workspace 注入）
-    /// 2. 第一层压缩：截断过长的 tool result（零成本）
-    /// 3. 第二层压缩：如果截断后仍超限，用 LLM 生成摘要（追加 boundary，不改写历史）
+    /// 准备一轮 LLM 调用的输入——全部委托 ContextManager 组装（预算预判 +
+    /// 分层组装 + 计量），loop 只做路由解析和产物转译。
     async fn prepare_turn(&self, room: &Arc<Mutex<ChatRoom>>) -> TurnInput {
-        let (model, system, tool_defs, allowed_tools, working_dir, mut messages, temperature) = {
-            let s = room.lock().await;
-            let system = prompt::build_system_prompt(
-                &self.runtime.lock().await.config.allowed_tools,
-                &self.tools,
-                &self.runtime.lock().await.config.working_dir,
-                self.runtime.lock().await.config.system_prompt_override.as_deref(),
-                Some(&self.runtime.lock().await.user_context),
-            );
-            let tool_defs = self.tools.tool_defs(&self.runtime.lock().await.config.allowed_tools);
-            let temperature = self.runtime.lock().await.config.temperature;
-            let messages = s.messages.clone();
-            (
-                self.runtime.lock().await.config.model.clone(),
-                system,
-                tool_defs,
-                self.runtime.lock().await.config.allowed_tools.clone(),
-                self.runtime.lock().await.config.working_dir.clone(),
-                messages,
-                temperature,
-            )
+        // 模型路由（空模型回退默认）
+        let (agent_config, user_context) = {
+            let rt = self.runtime.lock().await;
+            (rt.config.clone(), rt.user_context.clone())
         };
+        let model = if agent_config.model.is_empty() {
+            self.registry.default_model().to_string()
+        } else {
+            agent_config.model.clone()
+        };
+        let provider = self
+            .registry
+            .resolve(&model)
+            .map(|e| e.provider.clone());
 
-        // 第一层：截断过长的 tool result（零成本；阈值随上下文窗口动态调整）
-        self.context_manager.truncate_tool_results(&mut messages);
-
-        // 第二层：LLM 摘要（如果截断后仍超限；按房间 model 路由到对应端点）。
-        // 压缩不改写历史：摘要作为 CompactBoundary 事件追加（事件流真相），
-        // 内存派生缓存刷新为「摘要 + 保留尾部」。
-        let sys_tokens = ContextManager::estimate_tokens(&[Message::assistant(&system)]);
-        if self.context_manager.needs_compression(&messages, sys_tokens)
-            && let Some(entry) = self.registry.resolve(&model)
-                && let Some(outcome) = self
-                    .context_manager
-                    .compress(&messages, &system, entry.provider.as_ref(), Some(model.as_str()))
-                    .await
-            {
-                let room_id = room.lock().await.id.clone();
-                (self.persist_fn)(&room_id, MAIN_ACTOR, ChatRoomEvent::CompactBoundary {
-                    agent_id: None,
-                    summary: outcome.summary.clone(),
-                });
-                let retained_tail = outcome.derived[1..].to_vec();
-                let mut r = room.lock().await;
-                r.apply_compact(outcome.summary, retained_tail);
-                messages = r.messages.clone();
-            }
+        let assembled = if let Some(provider) = provider {
+            self.context_manager.lock().await.assemble(AssembleRequest {
+                room: room.clone(),
+                user_msg: Message::user(String::new()), // 触发消息已在房间流/缓存中
+                actor: MAIN_ACTOR,
+                user_context,
+                agent_config: agent_config.clone(),
+                tools: self.tools.clone(),
+                provider,
+                model: model.clone(),
+                persist: self.persist_fn.clone(),
+            }).await
+        } else {
+            // 模型未注册：带空上下文走，stream_model_response 会报错
+            return TurnInput {
+                model,
+                system: prompt::build_system_prompt(
+                    &agent_config.allowed_tools,
+                    &self.tools,
+                    &agent_config.working_dir,
+                    agent_config.system_prompt_override.as_deref(),
+                    None,
+                ),
+                tool_defs: self.tools.tool_defs(&agent_config.allowed_tools),
+                allowed_tools: agent_config.allowed_tools.clone(),
+                working_dir: agent_config.working_dir.clone(),
+                messages: room.lock().await.messages.clone(),
+                temperature: agent_config.temperature,
+            };
+        };
 
         TurnInput {
             model,
-            system,
-            tool_defs,
-            allowed_tools,
-            working_dir,
-            messages,
-            temperature,
+            system: assembled.system,
+            tool_defs: assembled.tool_defs,
+            allowed_tools: agent_config.allowed_tools.clone(),
+            working_dir: agent_config.working_dir.clone(),
+            messages: assembled.messages,
+            temperature: agent_config.temperature,
         }
     }
 
@@ -473,8 +462,12 @@ impl AgentLoop {
         .map_err(|e| AgentError::ProviderError(e.to_string()))?;
 
         let mut text_response = String::new();
+        let mut thinking_response = String::new();
         let mut tool_calls: Vec<PendingToolCall> = Vec::new();
-        let mut current_tool_call: Option<PendingToolCall> = None;
+        // 工具调用分槽累积：一轮可能并发多个调用（deepseek Responses 恒并行，
+        // 官方文档明说 parallel_tool_calls 参数被忽略），Begin 开槽、Delta 按 id 找槽
+        // 拼参、End 收槽——单槽会在并行流下把前一个调用的参数静默丢弃
+        let mut pending_calls: Vec<PendingToolCall> = Vec::new();
         let mut usage: Option<TokenUsage> = None;
 
         loop {
@@ -495,24 +488,39 @@ impl AgentLoop {
                             }
                         }
                         StreamEvent::ToolCallBegin { id, name } => {
-                            current_tool_call = Some(PendingToolCall {
+                            pending_calls.push(PendingToolCall {
                                 id,
                                 name,
                                 args_json: String::new(),
                             });
                         }
-                        StreamEvent::ToolCallDelta { args_json, .. } => {
-                            if let Some(tc) = &mut current_tool_call {
+                        StreamEvent::ToolCallDelta { id, args_json } => {
+                            // id 匹配优先；空 id（个别 provider 不带）兜底拼到最后开的槽
+                            let slot = if id.is_empty() {
+                                pending_calls.last_mut()
+                            } else {
+                                pending_calls.iter_mut().rev().find(|tc| tc.id == id)
+                            };
+                            if let Some(tc) = slot {
                                 tc.args_json.push_str(&args_json);
                             }
                         }
-                        StreamEvent::ToolCallEnd { .. } => {
-                            if let Some(tc) = current_tool_call.take() {
-                                tool_calls.push(tc);
+                        StreamEvent::ToolCallEnd { id } => {
+                            // 空 id = 全部收口（Chat 协议 finish_reason 语义）；非空按 id 收。
+                            // 收出的顺序 = Begin 序，与请求回传顺序一致
+                            let mut i = 0;
+                            while i < pending_calls.len() {
+                                if id.is_empty() || pending_calls[i].id == id {
+                                    tool_calls.push(pending_calls.remove(i));
+                                } else {
+                                    i += 1;
+                                }
                             }
                         }
                         StreamEvent::Thinking { text } => {
-                            // 扩展思考 delta → 广播（chat 渲染淡色思考块，对标 Claude Code）
+                            // 扩展思考：累积全文（落历史，工具轮必须回传）+ 实时广播
+                            // （chat 渲染淡色思考块，对标 Claude Code）
+                            thinking_response.push_str(&text);
                             let _ = self.event_tx.send(AgentEvent::Thinking { text });
                         }
                         StreamEvent::Done { usage: u } => { usage = Some(u); break; }
@@ -521,8 +529,12 @@ impl AgentLoop {
             }
         }
 
+        // 收口：残槽（End 事件缺失——流被取消或异常中断时）也计入本轮，避免静默丢失
+        tool_calls.append(&mut pending_calls);
+
         Ok(ModelOutput {
             text_response,
+            thinking: thinking_response,
             tool_calls,
             usage,
         })
@@ -530,11 +542,18 @@ impl AgentLoop {
 
     /// 将 LLM 的回复（文本 + 工具调用）写入房间历史（事件追加 + 内存缓存）。
     async fn persist_assistant_message(&self, room: &Arc<Mutex<ChatRoom>>, output: &ModelOutput) {
-        if output.text_response.is_empty() && output.tool_calls.is_empty() {
+        if output.text_response.is_empty() && output.thinking.is_empty() && output.tool_calls.is_empty() {
             return;
         }
 
         let mut content_blocks = Vec::new();
+        // 思考块放最前：模型输出顺序就是「思考 → 正文/工具调用」，
+        // 回传时各协议按此顺序投影（Chat→reasoning_content 字段、Responses→reasoning item）
+        if !output.thinking.is_empty() {
+            content_blocks.push(ContentBlock::Thinking {
+                text: output.thinking.clone(),
+            });
+        }
         if !output.text_response.is_empty() {
             content_blocks.push(ContentBlock::Text {
                 text: output.text_response.clone(),

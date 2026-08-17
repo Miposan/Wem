@@ -14,12 +14,14 @@ use dashmap::DashMap;
 use tokio::sync::{broadcast, Mutex};
 use tokio_util::sync::CancellationToken;
 
+use wem_protocol::context::ContextPolicy;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::room::{AgentConfig, ParticipantKind, ChatRoomSummary};
+use wem_protocol::chat_room::{AgentConfig, ParticipantKind, ChatRoomSummary};
 
 use super::events::ChatRoomEvent;
 use super::ChatRoom;
 use super::runtime::AgentRuntime;
+use crate::agent::context::ContextManager;
 use crate::repo::Db;
 
 /// MVP 主 agent 的固定 actor 标识（多 agent 落地后换真实 agent id）
@@ -31,6 +33,8 @@ pub const USER_ACTOR: &str = "user";
 struct ActiveRoom {
     room: Arc<Mutex<ChatRoom>>,
     runtime: Arc<Mutex<AgentRuntime>>,
+    /// 上下文管理器（per-agent；独立锁——assemble 含长 await，不能持 runtime 锁）
+    context_manager: Arc<Mutex<ContextManager>>,
     /// 物化时的主 agent 配置快照（无锁读：sync 的 append 回调要用来落盘成员表）
     config_snapshot: AgentConfig,
     /// 取消令牌：直接访问，无需锁（abort/destroy 需要同步触发）
@@ -42,17 +46,20 @@ struct ActiveRoom {
 pub struct ChatRoomManager {
     rooms: DashMap<String, ActiveRoom>,
     db: Option<Db>,
+    /// 上下文策略全局默认（AgentConfig.context_policy 按 agent 覆盖）
+    global_policy: ContextPolicy,
 }
 
 impl ChatRoomManager {
     pub fn new() -> Self {
-        Self { rooms: DashMap::new(), db: None }
+        Self { rooms: DashMap::new(), db: None, global_policy: ContextPolicy::default() }
     }
 
-    /// 带 DB 构造（daemon）：启动时修复未闭合 turn，不做任何预装载（冷启动）
-    pub fn with_db(db: Db) -> Self {
+    /// 带 DB 构造（daemon）：启动时修复未闭合 turn，不做任何预装载（冷启动）。
+    /// global_policy 来自 wem.json [agent].context_policy（全局默认，AgentConfig 可覆盖）。
+    pub fn with_db(db: Db, global_policy: ContextPolicy) -> Self {
         crate::repo::chat_room_repo::repair_unclosed_turns(&db);
-        Self { rooms: DashMap::new(), db: Some(db) }
+        Self { rooms: DashMap::new(), db: Some(db), global_policy }
     }
 
     /// 新建房间：纯内存 + 预留 id（**不落盘**；首条用户消息才物化）。
@@ -66,10 +73,12 @@ impl ChatRoomManager {
         };
         let room = ChatRoom::new(id.clone(), workspace);
         let runtime = AgentRuntime::new(id.clone(), config.clone());
+        let context_manager = build_context_manager(&config, &self.global_policy);
         let (event_tx, _) = broadcast::channel(256);
         self.rooms.insert(id.clone(), ActiveRoom {
             room: Arc::new(Mutex::new(room)),
             runtime: Arc::new(Mutex::new(runtime)),
+            context_manager: Arc::new(Mutex::new(context_manager)),
             config_snapshot: config,
             cancel: CancellationToken::new(),
             event_tx,
@@ -114,10 +123,12 @@ impl ChatRoomManager {
         let config = main_config.unwrap_or_default();
         let room = ChatRoom::from_derived(id.to_string(), workspace, messages);
         let runtime = AgentRuntime::new(id.to_string(), config.clone());
+        let context_manager = build_context_manager(&config, &self.global_policy);
         let (event_tx, _) = broadcast::channel(256);
         self.rooms.insert(id.to_string(), ActiveRoom {
             room: Arc::new(Mutex::new(room)),
             runtime: Arc::new(Mutex::new(runtime)),
+            context_manager: Arc::new(Mutex::new(context_manager)),
             config_snapshot: config,
             cancel: CancellationToken::new(),
             event_tx,
@@ -128,6 +139,11 @@ impl ChatRoomManager {
 
     pub fn get_runtime(&self, id: &str) -> Option<Arc<Mutex<AgentRuntime>>> {
         self.rooms.get(id).map(|e| e.runtime.clone())
+    }
+
+    /// 取上下文管理器（AgentLoop 每次行动组装用）
+    pub fn get_context_manager(&self, id: &str) -> Option<Arc<Mutex<ContextManager>>> {
+        self.rooms.get(id).map(|e| e.context_manager.clone())
     }
 
     pub fn get_cancel_token(&self, id: &str) -> Option<CancellationToken> {
@@ -216,4 +232,16 @@ impl Default for ChatRoomManager {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// 按 AgentConfig 解析上下文管理器（policy 三级覆盖 + 窗口上限解析）
+fn build_context_manager(config: &AgentConfig, global_policy: &ContextPolicy) -> ContextManager {
+    let policy = config
+        .context_policy
+        .clone()
+        .unwrap_or_else(|| global_policy.clone());
+    let max = config
+        .max_context_tokens
+        .unwrap_or(crate::agent::hub::DEFAULT_MAX_CONTEXT_TOKENS);
+    ContextManager::new(policy, max)
 }

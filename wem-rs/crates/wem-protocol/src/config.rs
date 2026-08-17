@@ -53,23 +53,42 @@ pub struct McpServerConfig {
     pub env: HashMap<String, String>,
 }
 
-/// Agent 子系统配置（模型路由 + 工具 + hooks + MCP）
+/// Agent 子系统配置（模型路由 + 工具 + hooks + MCP）——**全局层**。
+///
+/// 【两级配置模型】全局（本 struct，wem.json `agent` 段）给默认值，
+/// 局域（`providers[]` 的 [`ProviderInfo`]）同名字段**优先覆盖**。
+/// 合并点在 `wem-core` 的 provider 构造处（`provider/mod.rs`），一眼可查。
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct AgentSettings {
     /// 默认模型（必须存在于某 provider 的 models 中，路由到对应端点）
     pub default_model: String,
+    /// 最大输出 token（全局默认；provider 可用 `max_tokens` 覆盖——不同模型上限差异大）
     pub max_tokens: u32,
+    /// 采样温度（全局默认；provider 可用 `temperature` 覆盖）
     pub temperature: f32,
+    /// 思考强度全局默认（"high"/"max"；provider 同名字段优先）
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    /// 思考模式开关全局默认（provider 同名字段优先）
+    #[serde(default)]
+    pub thinking_enabled: Option<bool>,
+    /// 思考预算全局默认（provider 同名字段优先）
+    #[serde(default)]
+    pub thinking_budget: Option<u32>,
+    /// 全局 HTTP headers（provider 的 `http_headers` 同名字段优先）
     pub custom_headers: HashMap<String, String>,
     #[serde(default)]
     pub mcp_servers: Vec<McpServerConfig>,
     /// 生命周期 hooks（对标 Claude Code）
     #[serde(default)]
     pub hooks: Vec<HookConfig>,
-    /// 多端点 provider 配置（每个含可用模型列表；空 = 用内置默认端点，对标 Codex model_providers）
+    /// 多端点 provider 配置（每个含可用模型列表；空 = 启动报错，端点定义必须在配置文件）
     #[serde(default)]
     pub providers: Vec<ProviderInfo>,
+    /// 上下文策略全局默认（AgentConfig.context_policy 可按 agent 覆盖）
+    #[serde(default)]
+    pub context_policy: crate::context::ContextPolicy,
 }
 
 
@@ -95,11 +114,16 @@ impl Default for AgentSettings {
             default_model: "deepseek-v4-flash[1M]".to_string(),
             max_tokens: 16384,
             temperature: 0.3,
+            // thinking 类参数默认不干预（None = 不发参数，用各服务端默认行为）
+            reasoning_effort: None,
+            thinking_enabled: None,
+            thinking_budget: None,
             custom_headers: HashMap::new(),
             mcp_servers: Vec::new(),
             hooks: Vec::new(),
-            // providers 空 = 启动时用内置默认端点（含 default_model 的）
+            // providers 空 = 启动报错（无内置表，端点定义必须在 wem.json）
             providers: Vec::new(),
+            context_policy: crate::context::ContextPolicy::default(),
         }
     }
 }

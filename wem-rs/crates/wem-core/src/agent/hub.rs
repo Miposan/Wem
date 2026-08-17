@@ -13,7 +13,7 @@ use tokio::sync::{broadcast, Mutex};
 
 use wem_protocol::event::{AgentEvent, SessionState};
 use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::room::AgentConfig;
+use wem_protocol::chat_room::AgentConfig;
 
 use crate::agent::loop_runner::{AgentLoop, AgentLoopDeps, PersistFn};
 use crate::agent::model_registry::ModelRegistry;
@@ -30,7 +30,6 @@ pub struct AgentHub {
     chat_room_manager: Arc<ChatRoomManager>,
     registry: ModelRegistry,
     tools: Arc<ToolRegistry>,
-    max_context_tokens: u32,
     hooks: crate::agent::hooks::HookEngine,
     stats: Arc<crate::agent::stats::AgentStats>,
 }
@@ -40,14 +39,12 @@ impl AgentHub {
         chat_room_manager: Arc<ChatRoomManager>,
         registry: ModelRegistry,
         tools: Arc<ToolRegistry>,
-        max_context_tokens: u32,
         hooks: crate::agent::hooks::HookEngine,
     ) -> Self {
         Self {
             chat_room_manager,
             registry,
             tools,
-            max_context_tokens,
             hooks,
             stats: Arc::new(crate::agent::stats::AgentStats::new()),
         }
@@ -70,7 +67,7 @@ impl AgentHub {
         self.chat_room_manager.load_chat_room(id).is_some()
     }
 
-    pub fn list_chat_room_summaries(&self, workspace: Option<&str>) -> Vec<wem_protocol::room::ChatRoomSummary> {
+    pub fn list_chat_room_summaries(&self, workspace: Option<&str>) -> Vec<wem_protocol::chat_room::ChatRoomSummary> {
         self.chat_room_manager.list_chat_room_summaries(workspace)
     }
 
@@ -173,7 +170,7 @@ impl AgentHub {
     pub async fn update_user_context(
         &self,
         id: &str,
-        ctx: wem_protocol::room::UserContext,
+        ctx: wem_protocol::chat_room::UserContext,
     ) -> Result<(), UpdateContextError> {
         let runtime = self.chat_room_manager.get_runtime(id)
             .ok_or(UpdateContextError::ChatRoomNotFound)?;
@@ -212,11 +209,10 @@ impl AgentHub {
             .ok_or(ChatError::Internal)?;
         let rx = event_tx.subscribe();
 
-        let (max_ctx, permission) = {
-            let rt = runtime.lock().await;
-            let max_ctx = rt.config.max_context_tokens.unwrap_or(self.max_context_tokens);
-            (max_ctx, rt.permission.clone())
-        };
+        let permission = runtime.lock().await.permission.clone();
+        let context_manager = self.chat_room_manager
+            .get_context_manager(chat_room_id)
+            .ok_or(ChatError::Internal)?;
 
         // 事件写入回调：ChatRoomManager 的 append_event（唯一写入路径，内部处理物化）
         let rm = self.chat_room_manager.clone();
@@ -229,8 +225,8 @@ impl AgentHub {
             tools: self.tools.clone(),
             event_tx,
             cancel,
-            max_context_tokens: max_ctx,
             persist_fn,
+            context_manager,
             permission,
             hooks: self.hooks.clone(),
             stats: self.stats.clone(),

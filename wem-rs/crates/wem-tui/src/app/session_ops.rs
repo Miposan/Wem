@@ -2,7 +2,11 @@
 //!
 //! /resume 列表加载、会话恢复/创建、统计展示、git 刷新。
 
-use crate::app::{App, AppPhase, ChatEntry, rebuild_entries};
+use std::collections::HashMap;
+
+use wem_protocol::message::{ContentBlock, Message, Role};
+
+use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus};
 
 impl App {
     pub(crate) async fn open_session_picker(&mut self) {
@@ -39,7 +43,7 @@ impl App {
     }
 
     pub async fn create_new_session(&mut self) {
-        let opts = wem_protocol::room::CreateChatRoomRequest {
+        let opts = wem_protocol::chat_room::CreateChatRoomRequest {
             model: Some(self.env.model.clone()),
             ..Default::default()
         };
@@ -91,4 +95,83 @@ impl App {
         self.env.git_branch = branch;
         self.env.git_dirty = dirty;
     }
+}
+
+// ─── 会话恢复重建（从 mod.rs 迁入）─────────────────────────
+
+/// 把房间历史消息重建为 UI 条目（/resume 恢复会话时的画面重建）
+pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
+    let mut entries = Vec::new();
+    let mut tool_index: HashMap<String, usize> = HashMap::new();
+    for msg in messages {
+        match msg.role {
+            Role::System => {}
+            Role::User => {
+                for block in &msg.content {
+                    match block {
+                        ContentBlock::Text { text } => {
+                            if text.starts_with("[Summary of earlier conversation:") {
+                                entries.push(ChatEntry::SystemInfo { text: text.clone() });
+                            } else {
+                                entries.push(ChatEntry::UserMessage { text: text.clone() });
+                            }
+                        }
+                        ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+                            if let Some(&idx) = tool_index.get(tool_use_id)
+                                && let ChatEntry::ToolCard { status, result, .. } = &mut entries[idx] {
+                                    *status = if *is_error { ToolCallStatus::Error } else { ToolCallStatus::Done };
+                                    *result = Some(content.clone());
+                                }
+                        }
+                        ContentBlock::ToolUse { .. } => {}
+                        ContentBlock::Thinking { .. } => {}
+                    }
+                }
+            }
+            Role::Assistant => {
+                // 思考链挂到下一条正文上（历史顺序：Thinking 在 Text/ToolUse 之前）
+                let mut pending_thinking: Option<String> = None;
+                for block in &msg.content {
+                    match block {
+                        ContentBlock::Thinking { text } => {
+                            pending_thinking = Some(text.clone());
+                        }
+                        ContentBlock::Text { text } => {
+                            if !text.trim().is_empty() {
+                                entries.push(ChatEntry::AssistantText { text: text.clone(), thinking: pending_thinking.take(), parsed: std::cell::OnceCell::new() });
+                            }
+                        }
+                        ContentBlock::ToolUse { id, name, input } => {
+                            tool_index.insert(id.clone(), entries.len());
+                            entries.push(ChatEntry::ToolCard { id: id.clone(), name: name.clone(), args_summary: summarize_args(input), status: ToolCallStatus::Running, result: None });
+                        }
+                        ContentBlock::ToolResult { .. } => {}
+                    }
+                }
+                // 纯思考轮（无正文无工具，流截断时出现）：思考独立成条，不丢显示
+                if let Some(t) = pending_thinking {
+                    entries.push(ChatEntry::AssistantText { text: String::new(), thinking: Some(t), parsed: std::cell::OnceCell::new() });
+                }
+            }
+        }
+    }
+    entries
+}
+
+fn summarize_args(input: &serde_json::Value) -> String {
+    if let Some(obj) = input.as_object() {
+        for key in &["command", "path", "file_path", "query", "pattern", "url"] {
+            if let Some(v) = obj.get(*key).and_then(|v| v.as_str()) {
+                return truncate_display(v, 60);
+            }
+        }
+    }
+    truncate_display(&input.to_string(), 60)
+}
+
+fn truncate_display(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { return s.to_string(); }
+    let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
+    t.push('…');
+    t
 }

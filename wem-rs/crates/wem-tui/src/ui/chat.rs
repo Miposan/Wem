@@ -502,10 +502,10 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
     use wem_core::agent::hooks::HookEngine;
-    use wem_core::agent::provider::llm_client::LlmClient;
+    use wem_core::agent::provider::chat_client::ChatClient;
     use wem_core::agent::provider::Provider;
     use wem_core::agent::chat_room::ChatRoomManager;
-    use wem_core::agent::hub::{AgentHub, DEFAULT_MAX_CONTEXT_TOKENS};
+    use wem_core::agent::hub::AgentHub;
     use wem_core::agent::tools::ToolRegistry;
     use wem_core::knowledge::storage::SqliteStore;
     use wem_core::repo::init_memory_db;
@@ -514,13 +514,15 @@ mod tests {
     async fn test_app() -> App {
         let db = init_memory_db();
         let store = Arc::new(SqliteStore::new(db.clone()));
-        let provider: Arc<dyn Provider> = Arc::new(LlmClient::new(
+        let provider: Arc<dyn Provider> = Arc::new(ChatClient::new(
             "k".into(), "http://localhost".into(), "test".into(), 1000, &HashMap::new(), None,
+            wem_protocol::provider::RequestOptions::default(),
         ));
-        let info = wem_core::agent::provider::provider_info::ProviderInfo {
+        let info = wem_protocol::provider::ProviderInfo {
             id: "test".into(), name: "test".into(), base_url: "http://localhost".into(),
-            wire: wem_core::agent::provider::provider_info::WireApi::Chat,
-            api_key: None, env_key: None, thinking_field: None,
+            wire: wem_protocol::provider::WireApi::Chat,
+            api_key: None, env_key: None, thinking_field: None, reasoning_effort: None,
+            thinking_enabled: None, thinking_budget: None, max_tokens: None, temperature: None,
             http_headers: HashMap::new(), env_http_headers: HashMap::new(),
             models: vec!["test".into()],
         };
@@ -528,10 +530,9 @@ mod tests {
             vec![(provider, info)], "test".into(),
         );
         let runtime = Arc::new(AgentHub::new(
-            Arc::new(ChatRoomManager::with_db(db)),
+            Arc::new(ChatRoomManager::with_db(db, wem_protocol::context::ContextPolicy::default())),
             registry,
             Arc::new(ToolRegistry::new()),
-            DEFAULT_MAX_CONTEXT_TOKENS,
             HookEngine::new(vec![]),
         ));
         let daemon: Arc<dyn crate::daemon_api::DaemonApi> =
