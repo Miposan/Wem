@@ -22,6 +22,8 @@ pub async fn run(
     crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableFocusChange)?;
+    // bracketed paste：多行粘贴作为整块 Event::Paste 事件（否则逐字符进输入框碎裂）
+    crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
     terminal.clear()?;
 
     let mut app = App::new(client, model).await;
@@ -31,6 +33,7 @@ pub async fn run(
     let (key_tx, mut key_rx) = tokio::sync::mpsc::channel::<crossterm::event::KeyEvent>(100);
     let (mouse_tx, mut mouse_rx) = tokio::sync::mpsc::channel::<MouseEvent>(100);
     let (focus_tx, mut focus_rx) = tokio::sync::mpsc::channel::<()>(16);
+    let (paste_tx, mut paste_rx) = tokio::sync::mpsc::channel::<String>(16);
     let _event_thread = tokio::task::spawn_blocking(move || {
         while running_clone.load(Ordering::Relaxed) {
             if crossterm::event::poll(std::time::Duration::from_millis(50)).unwrap_or(false) {
@@ -39,6 +42,7 @@ pub async fn run(
                         let _ = key_tx.blocking_send(key);
                     }
                     Ok(Event::Mouse(mouse)) => { let _ = mouse_tx.blocking_send(mouse); }
+                    Ok(Event::Paste(text)) => { let _ = paste_tx.blocking_send(text); }
                     Ok(Event::FocusGained) => { let _ = focus_tx.blocking_send(()); }
                     _ => {}
                 }
@@ -57,6 +61,7 @@ pub async fn run(
             let mut drained = false;
             while let Ok(key) = key_rx.try_recv() { app.handle_key(key); drained = true; had_input = true; }
             while let Ok(mouse) = mouse_rx.try_recv() { handle_mouse_event(&mut app, mouse); drained = true; had_input = true; }
+            while let Ok(text) = paste_rx.try_recv() { app.handle_paste(&text); drained = true; had_input = true; }
             if focus_rx.try_recv().is_ok() {
                 let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
                 drained = true; had_input = true;
@@ -67,6 +72,7 @@ pub async fn run(
         tokio::select! {
             Some(key) = key_rx.recv() => { app.handle_key(key); had_input = true; }
             Some(mouse) = mouse_rx.recv() => { handle_mouse_event(&mut app, mouse); had_input = true; }
+            Some(text) = paste_rx.recv() => { app.handle_paste(&text); had_input = true; }
             Some(()) = focus_rx.recv() => {
                 let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
                 had_input = true;
@@ -82,6 +88,7 @@ pub async fn run(
         if app.agent.pending_message.is_some() { app.send_pending_message().await; }
         if app.agent.pending_approval.is_some() { app.send_pending_approval().await; }
         if app.picker.pending_resume.is_some() { app.apply_pending_resume().await; }
+        if app.picker.pending_destroy.is_some() { app.destroy_pending_session().await; }
         if app.agent.pending_model.is_some() { app.apply_pending_model().await; }
         if app.picker.pending_resume_picker { app.picker.pending_resume_picker = false; app.open_session_picker().await; }
         if app.picker.pending_new_session { app.picker.pending_new_session = false; app.create_new_session().await; }
@@ -124,6 +131,7 @@ pub async fn run(
     running.store(false, Ordering::Relaxed);
     crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture)?;
     crossterm::execute!(std::io::stdout(), crossterm::event::DisableFocusChange)?;
+    crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste)?;
     crossterm::terminal::disable_raw_mode()?;
     crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen)?;
     terminal.show_cursor()?;

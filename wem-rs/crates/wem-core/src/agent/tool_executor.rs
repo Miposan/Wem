@@ -356,6 +356,7 @@ impl AgentLoop {
             cancel: self.cancel.clone(),
             progress: self.event_tx.clone(),
             exec: self.tools.exec_manager(),
+            background: self.tools.background_manager(),
             file_tracker: self.tools.file_tracker(),
             context_used: snap.used,
             context_max: snap.max,

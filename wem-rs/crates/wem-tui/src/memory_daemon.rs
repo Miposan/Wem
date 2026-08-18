@@ -43,10 +43,14 @@ impl DaemonApi for MemoryDaemon {
         message: &str,
         request_id: &str,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
+        // 内存直连：启动 + per-room 直订（不经全局汇聚通道，天然按房间过滤）
         self.runtime
             .start_chat_stream(chat_room_id, message.to_string(), Some(request_id.to_string()))
             .await
-            .map_err(|e| format!("{e:?}"))
+            .map_err(|e| format!("{e:?}"))?;
+        self.runtime
+            .subscribe_room_events(chat_room_id)
+            .ok_or_else(|| "房间不存在".to_string())
     }
 
     async fn resolve_permission(
@@ -58,6 +62,11 @@ impl DaemonApi for MemoryDaemon {
             .resolve_permission(chat_room_id, decision.clone())
             .await
             .map_err(|e| format!("{e:?}"))
+    }
+
+    async fn destroy_chat_room(&self, chat_room_id: &str) -> Result<(), String> {
+        self.runtime.destroy_chat_room(chat_room_id);
+        Ok(())
     }
 
     async fn abort_chat_room(&self, chat_room_id: &str) -> Result<(), String> {

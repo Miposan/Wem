@@ -19,7 +19,7 @@ pub use context::ContextPolicy;
 pub use config::{
     AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig, load,
 };
-pub use event::{AgentEvent, Phase, SessionState};
+pub use event::{AgentEvent, AgentEventNotification, Phase, SessionState};
 pub use hooks::{HookConfig, HookEvent};
 pub use injection::{ContextFragment, SimpleFragment};
 pub use knowledge::{Block, BlockProperties, BlockTreeIndex, BlockType, Document, MoveTarget};

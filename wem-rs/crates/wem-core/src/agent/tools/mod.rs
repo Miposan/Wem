@@ -16,6 +16,7 @@ pub mod search_ops;
 pub mod context_tool;
 pub mod current_time;
 pub mod knowledge_ops;
+pub mod web_ops;
 
 pub use context::{Tool, ToolContext, ToolResult, ToolCategory, schema_for};
 pub use registry::ToolRegistry;

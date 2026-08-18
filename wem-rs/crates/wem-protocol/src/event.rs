@@ -72,8 +72,7 @@ impl std::fmt::Display for Phase {
 /// 通过 broadcast channel 发出的事件
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum AgentEvent {
-    TextDelta { text: String },
+pub enum AgentEvent {    TextDelta { text: String },
     Thinking { text: String },
     ToolCallBegin { id: String, name: String, args: serde_json::Value },
     ToolCallEnd { id: String, result_summary: String },
@@ -87,6 +86,17 @@ pub enum AgentEvent {
     StepProgress { step: u32, max_steps: u32 },
     PhaseChanged { phase: Phase },
     Usage { input_tokens: u32, output_tokens: u32, context_used: u32, context_max: u32 },
+    /// 系统提示（后台任务完成通知等非对话方来源的可见信息；客户端按提示条渲染）
+    SystemNotice { text: String },
     Done,
     Error { message: String },
+}
+
+/// agent.event notification 的通知体（WS 推送层 = 房间 + 事件）。
+/// 事件推送与连接解耦后，所有活跃连接收到所有房间的通知，客户端按
+/// 自己当前观察的房间过滤。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentEventNotification {
+    pub chat_room_id: String,
+    pub event: AgentEvent,
 }

@@ -72,7 +72,7 @@ fn status_label(app: &App) -> (&'static str, ratatui::style::Color) {
         AppPhase::ExecutingTools => ("working", theme::accent()),
         AppPhase::WaitingPermission => ("approval", theme::error()),
         AppPhase::Cancelling => ("cancelling…", theme::warning()),
-        AppPhase::PickingSession => ("picking", theme::inactive()),
+        AppPhase::Picking => ("picking", theme::inactive()),
     }
 }
 
@@ -97,9 +97,9 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
     match app.phase {
         AppPhase::Idle => {
             if app.input.text.is_empty() {
-                push!("?help", "");
-                push!("/cmd", "");
-                push!("⇧⇥", "mode");
+                push!("?", "help");
+                push!("/cmd", "命令");
+                push!("⇥", "docs");
                 push!("⇧↑↓", "scroll");
             }
         }
@@ -114,10 +114,21 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
         AppPhase::Cancelling => {
             push!("⌃C", "force idle");
         }
-        AppPhase::PickingSession => {
-            push!("↑↓", "select");
-            push!("⏎", "resume");
-        }
+        AppPhase::Picking => match app.picker.kind {
+            crate::app::OverlayKind::Session => {
+                push!("↑↓", "选择");
+                push!("⏎", "恢复");
+                push!("d", "删除");
+                push!("字符", "过滤");
+            }
+            crate::app::OverlayKind::Model => {
+                push!("↑↓", "选择");
+                push!("⏎", "切换");
+            }
+            crate::app::OverlayKind::Help => {
+                push!("Esc", "关闭");
+            }
+        },
     }
 
     hints

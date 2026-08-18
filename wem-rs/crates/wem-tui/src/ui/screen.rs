@@ -82,7 +82,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     }
 
     // 会话选择浮层覆盖在最上层
-    if app.phase == AppPhase::PickingSession {
+    if app.phase == AppPhase::Picking {
         picker::render(f, app);
     }
 

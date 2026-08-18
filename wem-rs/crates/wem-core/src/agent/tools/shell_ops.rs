@@ -39,6 +39,36 @@ struct ShellExecArgs {
     /// Timeout in seconds (default 30)
     #[serde(default)]
     timeout_secs: Option<u64>,
+    /// Run in background and return immediately with a task id.
+    /// A completion notice with output tail arrives when the command finishes.
+    #[serde(default)]
+    run_in_background: bool,
+}
+
+/// 构造跨平台 shell 命令（前台 shell_exec 与后台任务共用）。
+/// Windows 默认 shell 用 PowerShell（现代 Windows 默认；cmd /C 的引号解析会破坏
+/// $_.Name 等 PowerShell 语法——实测 cmd 包装后命令变成文本回显、$_ 丢失）。
+/// 前置设置 UTF-8 输出编码，保证中文输出按 UTF-8 到管道（否则 GBK 乱码）。
+pub(crate) fn build_shell_command(
+    command: &str,
+    working_dir: &std::path::Path,
+) -> tokio::process::Command {
+    let effective_command = if cfg!(target_os = "windows") {
+        format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {}", command)
+    } else {
+        command.to_string()
+    };
+    let mut cmd = if cfg!(target_os = "windows") {
+        let mut c = tokio::process::Command::new("powershell");
+        c.args(["-NoProfile", "-NonInteractive", "-Command", &effective_command]);
+        c
+    } else {
+        let mut c = tokio::process::Command::new("sh");
+        c.arg("-c").arg(&effective_command);
+        c
+    };
+    cmd.current_dir(working_dir);
+    cmd
 }
 
 #[async_trait]
@@ -54,6 +84,8 @@ impl Tool for ShellExec {
          - Default shell: `sh` on Unix, **PowerShell on Windows** — write commands in the\n\
            corresponding syntax (e.g. on Windows use `$_.Name` in ForEach-Object).\n\
          - Default timeout 30s; use `timeout_secs` for long-running commands.\n\
+         - Long builds/tests: set `run_in_background: true` to get a task id immediately;\n\
+           a completion notice (with output tail) arrives when it finishes.\n\
          - Avoid interactive commands (they hang until timeout).\n\
          - Destructive commands (rm -rf, force push) require confirmation.\n\
          - For searching files by content use `grep`; by name use `glob` — more reliable than shelling out."
@@ -68,27 +100,22 @@ impl Tool for ShellExec {
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
 
-        let timeout = tokio::time::Duration::from_secs(args.timeout_secs.unwrap_or(30));
+        // 后台模式：spawn 后立即返回 task_id，完成时通知（输出经 background_task_list 查）
+        if args.run_in_background {
+            let task_id = ctx.background.spawn(
+                args.command.clone(),
+                ctx.chat_room_id.clone(),
+                &ctx.working_dir,
+                ctx.cancel.clone(),
+            );
+            return ToolResult::ok(format!(
+                "Started background task {task_id}. Use background_task_list to check status and output."
+            ));
+        }
 
-        // Windows 默认 shell 用 PowerShell（现代 Windows 默认；cmd /C 的引号解析会破坏
-        // $_.Name 等 PowerShell 语法——实测 cmd 包装后命令变成文本回显、$_ 丢失）。
-        // 前置设置 UTF-8 输出编码，保证中文输出按 UTF-8 到管道（否则 GBK 乱码）。
-        let effective_command = if cfg!(target_os = "windows") {
-            format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {}", args.command)
-        } else {
-            args.command.clone()
-        };
-        let mut cmd = if cfg!(target_os = "windows") {
-            let mut c = tokio::process::Command::new("powershell");
-            c.args(["-NoProfile", "-NonInteractive", "-Command", &effective_command]);
-            c
-        } else {
-            let mut c = tokio::process::Command::new("sh");
-            c.arg("-c").arg(&effective_command);
-            c
-        };
-        cmd.current_dir(&ctx.working_dir)
-            .stdout(std::process::Stdio::piped())
+        let timeout = tokio::time::Duration::from_secs(args.timeout_secs.unwrap_or(30));
+        let mut cmd = build_shell_command(&args.command, &ctx.working_dir);
+        cmd.stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
 
         // spawn + wait_with_output（而非 Command::output()）：超时后按 pid 杀子进程，

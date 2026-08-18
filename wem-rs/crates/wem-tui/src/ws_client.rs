@@ -12,8 +12,9 @@
 //! notification 推送，这里转成 broadcast::Sender<AgentEvent>，App 的 agent_rx 逻辑复用。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
@@ -26,7 +27,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use super::daemon_api::DaemonApi;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::message::Message;
-use wem_protocol::event::AgentEvent;
+use wem_protocol::event::{AgentEvent, AgentEventNotification};
 use wem_protocol::chat_room::{CreateChatRoomRequest, ChatRoomSummary};
 use wem_protocol::stats::StatsSnapshot;
 use wem_protocol::knowledge::{Block, Document};
@@ -36,84 +37,94 @@ type WsWrite = futures_util::stream::SplitSink<
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
     WsMessage,
 >;
+/// 读端类型（每次连接产生一个，读 task 独占）
+type WsRead = futures_util::stream::SplitStream<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+>;
 
-/// daemon 的 JSON-RPC 客户端（连 /ws）
+/// daemon 的 JSON-RPC 客户端（连 /ws，断线自动重连）
 /// rpc 响应通道（后台读 task resolve pending 时用）
 type PendingRpc = oneshot::Sender<Result<Value, String>>;
 
-pub struct AgentClient {
-    write: Arc<Mutex<WsWrite>>,
+/// 断线重连退避区间（1s 起步、翻倍增长、10s 封顶；重连成功重置）
+const RECONNECT_BASE: Duration = Duration::from_secs(1);
+const RECONNECT_MAX: Duration = Duration::from_secs(10);
+/// 读空闲判定窗口（连续 2 个窗口无任何消息 = 连接判死，主动断开重连；
+/// 正常时 keepalive 的 ping/pong 会让每个窗口都有流量）
+const IDLE_WINDOW: Duration = Duration::from_secs(30);
+/// 单帧发送超时：写锁跨网络 await 持有，对端不读时 TCP 重试可达分钟级——
+/// 超时即放弃本帧，避免一个卡死的发送阻塞所有并发 rpc
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 连接共享态（跨重连存活：事件 broadcast 不断流重建，App 的 rx 不失效）
+struct ConnState {
+    url: String,
+    write: Arc<Mutex<Option<WsWrite>>>,
     /// rpc 进行中：id → oneshot（后台读 task 收到响应时 resolve）
     pending: Arc<Mutex<HashMap<u64, PendingRpc>>>,
     next_id: AtomicU64,
     /// agent.event notification → broadcast（App 的 agent_rx 数据源）
     events_tx: broadcast::Sender<AgentEvent>,
+    /// 当前观察的房间（daemon 广播所有房间的事件，TUI 单房间视角按此过滤；
+    /// start_chat 发起时设置。同步锁：读路径在 async 读 task 里但无 await）
+    focus: std::sync::RwLock<Option<String>>,
+    /// 连接健康标志（header 状态点数据源）
+    connected: AtomicBool,
+}
+
+pub struct AgentClient {
+    state: Arc<ConnState>,
 }
 
 impl AgentClient {
-    /// 连 daemon 的 /ws，启动后台读 task。
+    /// 连 daemon 的 /ws，启动监督循环（读分发 + 断线重连 + keepalive）。
     pub async fn connect(url: &str) -> Result<Self, String> {
         let (ws, _) = connect_async(url).await.map_err(|e| e.to_string())?;
-        let (write, mut read) = ws.split();
+        let (write, read) = ws.split();
 
-        let pending: Arc<Mutex<HashMap<u64, PendingRpc>>> = Arc::new(Mutex::new(HashMap::new()));
-        let (events_tx, _) = broadcast::channel::<AgentEvent>(256);
-
-        // 后台读：response（有 id 无 method）→ 匹配 pending；notification（有 method）→ 转事件
-        let pending_clone = Arc::clone(&pending);
-        let events_tx_clone = events_tx.clone();
-        tokio::spawn(async move {
-            while let Some(msg) = read.next().await {
-                let text = match msg {
-                    Ok(WsMessage::Text(t)) => t,
-                    Ok(WsMessage::Close(_)) | Err(_) => break,
-                    _ => continue,
-                };
-                let v: Value = match serde_json::from_str(&text) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-                // 响应：有 id 且无 method
-                if let Some(id) = v.get("id").and_then(|i| i.as_u64()) {
-                    if v.get("method").is_none()
-                        && let Some(tx) = pending_clone.lock().await.remove(&id) {
-                            if let Some(err) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
-                                let _ = tx.send(Err(err.to_string()));
-                            } else {
-                                let _ = tx.send(Ok(v.get("result").cloned().unwrap_or(Value::Null)));
-                            }
-                        }
-                }
-                // notification：有 method
-                else if v.get("method").and_then(|m| m.as_str()) == Some("agent.event")
-                    && let Some(params) = v.get("params")
-                        && let Ok(ev) = serde_json::from_value::<AgentEvent>(params.clone()) {
-                            let _ = events_tx_clone.send(ev);
-                        }
-            }
+        let state = Arc::new(ConnState {
+            url: url.to_string(),
+            write: Arc::new(Mutex::new(Some(write))),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            next_id: AtomicU64::new(1),
+            events_tx: broadcast::channel::<AgentEvent>(256).0,
+            focus: std::sync::RwLock::new(None),
+            connected: AtomicBool::new(true),
         });
 
-        Ok(Self {
-            write: Arc::new(Mutex::new(write)),
-            pending,
-            next_id: AtomicU64::new(1),
-            events_tx,
-        })
+        tokio::spawn(supervise(state.clone(), read));
+        tokio::spawn(keepalive(state.clone()));
+
+        Ok(Self { state })
     }
 
     /// 发 JSON-RPC 请求，返回反序列化后的结果。
     async fn rpc<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T, String> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.state.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
+        self.state.pending.lock().await.insert(id, tx);
 
         let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        self.write
-            .lock()
-            .await
-            .send(WsMessage::Text(req.to_string().into()))
-            .await
-            .map_err(|e| e.to_string())?;
+        {
+            let mut write = self.state.write.lock().await;
+            let Some(w) = write.as_mut() else {
+                self.state.pending.lock().await.remove(&id);
+                return Err("未连接 daemon（重连中）".to_string());
+            };
+            // 发送同样受 SEND_TIMEOUT 保护：写锁是全局串行点，一个卡死的
+            // 发送会冻结所有后续 rpc（见 keepalive 注释）
+            match tokio::time::timeout(SEND_TIMEOUT, w.send(WsMessage::Text(req.to_string().into()))).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    self.state.pending.lock().await.remove(&id);
+                    return Err(format!("rpc 发送失败: {e}"));
+                }
+                Err(_) => {
+                    self.state.pending.lock().await.remove(&id);
+                    return Err("rpc 发送超时".to_string());
+                }
+            }
+        }
 
         match rx.await {
             Ok(Ok(v)) => serde_json::from_value(v).map_err(|e| e.to_string()),
@@ -124,9 +135,124 @@ impl AgentClient {
 
     /// 订阅 agent 事件流（broadcast::Receiver，App 的 agent_rx 用）。
     pub fn subscribe_events(&self) -> broadcast::Receiver<AgentEvent> {
-        self.events_tx.subscribe()
+        self.state.events_tx.subscribe()
     }
 
+    /// 当前连接是否健康（header 状态点；false = 断线重连中）
+    pub fn connected(&self) -> bool {
+        self.state.connected.load(Ordering::Relaxed)
+    }
+}
+
+// ─── 连接监督（读分发 + 断线重连）────────────────────────────
+
+/// 监督循环：读当前连接 → 断开后指数退避重连 → 再读。连接态与 pending 的
+/// 生命周期转换都在这里（断开 = 失败全部 pending + 标记失联）。
+async fn supervise(state: Arc<ConnState>, first_read: WsRead) {
+    let mut read = Some(first_read);
+    loop {
+        if let Some(r) = read.take() {
+            run_read(&state, r).await; // 返回 = 连接断
+        }
+        // ── 断开处理 ──
+        state.connected.store(false, Ordering::Relaxed);
+        let mut pending = state.pending.lock().await;
+        for (_, tx) in pending.drain() {
+            let _ = tx.send(Err("连接已断开".to_string()));
+        }
+        drop(pending);
+
+        // ── 重连（退避）──
+        let mut delay = RECONNECT_BASE;
+        loop {
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(RECONNECT_MAX);
+            if let Ok((ws, _)) = connect_async(state.url.as_str()).await {
+                let (write, r) = ws.split();
+                *state.write.lock().await = Some(write);
+                state.connected.store(true, Ordering::Relaxed);
+                read = Some(r);
+                break;
+            }
+        }
+    }
+}
+
+/// 单次连接的读循环：response 匹配 pending、notification 转事件。
+/// 空闲窗口计数：连续 IDLE_WINDOW×2 无消息（含 pong）判死退出，触发重连。
+async fn run_read(state: &ConnState, mut read: WsRead) {
+    let mut idle_rounds = 0u32;
+    loop {
+        let msg = match tokio::time::timeout(IDLE_WINDOW, read.next()).await {
+            Err(_) => {
+                idle_rounds += 1;
+                if idle_rounds >= 2 {
+                    return; // keepalive 的 ping 也没唤起响应：连接判死
+                }
+                continue;
+            }
+            Ok(None) | Ok(Some(Err(_))) => return,
+            Ok(Some(Ok(m))) => m,
+        };
+        idle_rounds = 0;
+
+        let text = match msg {
+            WsMessage::Text(t) => t,
+            WsMessage::Close(_) => return,
+            _ => continue,
+        };
+        let v: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        // 响应：有 id 且无 method
+        if let Some(id) = v.get("id").and_then(|i| i.as_u64()) {
+            if v.get("method").is_none()
+                && let Some(tx) = state.pending.lock().await.remove(&id) {
+                    if let Some(err) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
+                        let _ = tx.send(Err(err.to_string()));
+                    } else {
+                        let _ = tx.send(Ok(v.get("result").cloned().unwrap_or(Value::Null)));
+                    }
+                }
+        }
+        // notification：有 method
+        else if let Some(method) = v.get("method").and_then(|m| m.as_str())
+            && let Some(params) = v.get("params") {
+                // daemon 广播所有房间的事件，TUI 单房间视角按 focus 过滤。
+                // agent.error 是 chat 启动失败的异步通知（rpc 本身已返回 ok，
+                // 不消费它会永久卡在等待态）
+                let focused = |room: Option<&str>| match room {
+                    Some(r) => state.focus.read().map(|f| f.as_deref() == Some(r)).unwrap_or(false),
+                    None => false,
+                };
+                if method == "agent.event"
+                    && let Ok(n) = serde_json::from_value::<AgentEventNotification>(params.clone())
+                    && focused(Some(&n.chat_room_id)) {
+                    let _ = state.events_tx.send(n.event);
+                } else if method == "agent.error"
+                    && focused(params.get("chat_room_id").and_then(|r| r.as_str()))
+                    && let Some(msg) = params.get("error").and_then(|e| e.as_str()) {
+                    let _ = state.events_tx.send(AgentEvent::Error { message: msg.to_string() });
+                }
+            }
+    }
+}
+
+/// keepalive：每 IDLE_WINDOW 发 ping（服务端协议层自动回 pong，读循环借此
+/// 保持空闲窗口内有流量）。发送失败/超时只跳过本帧继续循环——断线时写半边
+/// 已死属预期，重连后 supervise 换上新 write 即恢复；若在此退出，重连后的
+/// 连接再无 ping，空闲判死逻辑会把健康连接反复踢进重连循环。
+async fn keepalive(state: Arc<ConnState>) {
+    let mut tick = tokio::time::interval(IDLE_WINDOW);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let mut write = state.write.lock().await;
+        if let Some(w) = write.as_mut() {
+            let _ = tokio::time::timeout(SEND_TIMEOUT, w.send(WsMessage::Ping(Vec::new().into()))).await;
+        }
+    }
 }
 
 #[async_trait]
@@ -153,13 +279,15 @@ impl DaemonApi for AgentClient {
             .ok_or_else(|| format!("create_chat_room 响应缺 chat_room_id: {r}"))
     }
 
-    /// 发消息并订阅流式事件。先订阅再 rpc（避免漏事件）。
+    /// 发消息并订阅流式事件。先订阅再 rpc（避免漏事件）；focus 同步切到
+    /// 目标房间（daemon 广播全房间事件，转发层按 focus 过滤）。
     async fn start_chat(
         &self,
         chat_room_id: &str,
         message: &str,
         request_id: &str,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
+        *self.state.focus.write().expect("focus lock poisoned") = Some(chat_room_id.to_string());
         let rx = self.subscribe_events();
         self.rpc::<Value>(
             "chat_room.send",
@@ -184,6 +312,12 @@ impl DaemonApi for AgentClient {
 
     async fn abort_chat_room(&self, chat_room_id: &str) -> Result<(), String> {
         self.rpc::<Value>("chat_room.abort", json!({ "chat_room_id": chat_room_id }))
+            .await
+            .map(|_| ())
+    }
+
+    async fn destroy_chat_room(&self, chat_room_id: &str) -> Result<(), String> {
+        self.rpc::<Value>("chat_rooms.destroy", json!({ "chat_room_id": chat_room_id }))
             .await
             .map(|_| ())
     }

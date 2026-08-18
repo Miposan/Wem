@@ -1,7 +1,7 @@
 //! App — TUI 应用状态机（子模块入口）
 //!
 //! App struct 按职责拆分为子 struct + 分文件 impl 块：
-//! - 子 struct（数据）：input / chat / scroll / agent_comm / session_picker / env
+//! - 子 struct（数据）：input / chat / scroll / agent_comm / overlay / env
 //! - impl 块（逻辑）：key_handling / agent_events / session_ops / mouse_ops
 //!
 //! 本文件只含 App struct 定义、构造函数和共享小类型（AppView/AppPhase/spinner 辅助）。
@@ -13,7 +13,7 @@ pub mod input;
 pub mod chat;
 pub mod scroll;
 pub mod agent_comm;
-pub mod session_picker;
+pub mod overlay;
 pub mod env;
 pub mod key_handling;
 pub mod agent_events;
@@ -25,7 +25,7 @@ pub use input::InputState;
 pub use chat::{ChatState, ChatEntry, ToolCallStatus, format_args_json};
 pub use scroll::ScrollState;
 pub use agent_comm::{AgentComm, PendingPermissionCtx};
-pub use session_picker::SessionPicker;
+pub use overlay::{OverlayKind, OverlayState};
 pub use env::EnvInfo;
 
 use std::sync::Arc;
@@ -47,7 +47,8 @@ pub enum AppPhase {
     ExecutingTools,
     WaitingPermission,
     Cancelling,
-    PickingSession,
+    /// 浮层打开（会话恢复 / 模型选择 / 帮助；kind 见 picker）
+    Picking,
 }
 
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -68,8 +69,11 @@ pub struct App {
     pub chat: ChatState,
     pub scroll: ScrollState,
     pub agent: AgentComm,
-    pub picker: SessionPicker,
+    pub picker: OverlayState,
     pub env: EnvInfo,
+    /// 自定义斜杠命令（.wem/commands/*.md；命令输入期间按 mtime 签名懒重读）
+    pub custom_commands: Vec<crate::commands::CustomCommand>,
+    pub custom_cmds_sig: Vec<(std::path::PathBuf, Option<std::time::SystemTime>)>,
 
     // 跨域
     pub view: AppView,
@@ -85,23 +89,48 @@ pub struct App {
 
 impl App {
     pub async fn new(client: Arc<dyn crate::daemon_api::DaemonApi>, model: String) -> Self {
-        let opts = wem_protocol::chat_room::CreateChatRoomRequest {
-            model: Some(model.clone()),
-            ..Default::default()
-        };
-        let chat_room_id = client.create_chat_room(Some(opts)).await.unwrap_or_default();
         let models = client.list_models().await.unwrap_or_default();
         let working_dir = std::env::current_dir().unwrap_or_default();
         let (git_branch, git_dirty) = env::read_git_status(&working_dir);
         let docs = client.list_documents().await.unwrap_or_default();
 
+        // 接续上次会话：本地状态文件记录 last_chat_room_id，仍存在则恢复
+        // （否则新建空房间）。历史消息重建复用 /resume 的管线。
+        let summaries = client.list_chat_room_summaries().await.unwrap_or_default();
+        let last = session_ops::load_last_room_id();
+        let resume_id = last.filter(|id| summaries.iter().any(|s| &s.id == id));
+        let (chat_room_id, resumed_entries) = match resume_id {
+            Some(id) => {
+                let messages = client.get_chat_room(&id).await.unwrap_or_default();
+                session_ops::save_last_room_id(&id);
+                (id, session_ops::rebuild_entries(&messages))
+            }
+            None => {
+                let opts = wem_protocol::chat_room::CreateChatRoomRequest {
+                    model: Some(model.clone()),
+                    ..Default::default()
+                };
+                let id = client.create_chat_room(Some(opts)).await.unwrap_or_default();
+                session_ops::save_last_room_id(&id);
+                (id, Vec::new())
+            }
+        };
+
+        let mut chat = ChatState::new();
+        chat.entries = resumed_entries;
+        if !chat.entries.is_empty() {
+            chat.entries.push(ChatEntry::SystemInfo { text: "✓ 已接续上次会话（/new 开新会话）".into() });
+        }
+
         Self {
             input: InputState::new(),
-            chat: ChatState::new(),
+            chat,
             scroll: ScrollState::new(),
             agent: AgentComm::new(client, models, chat_room_id),
-            picker: SessionPicker::new(),
+            picker: OverlayState::new(),
             env: EnvInfo::new(model, working_dir, git_branch, git_dirty),
+            custom_commands: Vec::new(),
+            custom_cmds_sig: Vec::new(),
             view: AppView::Chat,
             docs: DocsState::new(docs),
             phase: AppPhase::Idle,

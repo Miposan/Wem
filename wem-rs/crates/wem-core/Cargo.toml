@@ -43,6 +43,9 @@ tracing = "0.1"
 # HTTP 客户端（OpenAI Provider 等）
 reqwest = { version = "0.12", features = ["stream", "json"] }
 
+# URL 解析（web_fetch 的 SSRF 防护：scheme/host 校验；reqwest 同源依赖）
+url = "2"
+
 # async trait 支持
 async-trait = "0.1"
 
@@ -75,3 +78,4 @@ similar = "2"
 # CRDT 协同文档底座（feature = "loro" 时启用，当前未启用）
 loro = { version = "1.13", optional = true }
 portable-pty = "0.9"
+htmd = "0.5.5"

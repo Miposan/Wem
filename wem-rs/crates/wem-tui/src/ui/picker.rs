@@ -1,7 +1,8 @@
-//! Session 选择浮层 — /resume 时渲染历史会话列表（居中弹窗）。
+//! 居中浮层 — 会话恢复 / 模型选择 / 帮助速查（kind 分发渲染）。
 //!
 //! 设计对标 Claude Code 的 /resume：标题（首条用户消息）+ 消息数 + 时间，
-//! ↑↓/jk 导航，Enter 恢复，Esc 取消。覆盖在正常布局之上。
+//! ↑↓/jk 导航，Enter 确认，Esc 取消。覆盖在正常布局之上。
+//! Session 支持 title 过滤输入与 d 删除；Help 只读。
 
 use super::theme;
 use ratatui::{
@@ -12,10 +13,19 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
-use crate::app::App;
+use crate::app::{App, OverlayKind};
 
-/// 渲染 /resume 会话选择浮层（覆盖在正常布局之上）。
+/// 渲染浮层（覆盖在正常布局之上；kind 决定内容）
 pub fn render(f: &mut Frame, app: &App) {
+    match app.picker.kind {
+        OverlayKind::Session => render_session(f, app),
+        OverlayKind::Model => render_model(f, app),
+        OverlayKind::Help => render_help(f),
+    }
+}
+
+/// Session：过滤行 + 会话列表
+fn render_session(f: &mut Frame, app: &App) {
     let area = centered_rect(70, 70, f.area());
     f.render_widget(Clear, area);
 
@@ -33,17 +43,28 @@ pub fn render(f: &mut Frame, app: &App) {
 
     let mut lines: Vec<Line> = Vec::new();
 
-    if app.picker.resume_items.is_empty() {
+    // 过滤行（有会话数据才显示，避免空列表场景误导输入）
+    if !app.picker.resume_items.is_empty() {
+        lines.push(Line::from(vec![
+            Span::styled(" /", Style::default().fg(theme::subtle())),
+            Span::styled(app.picker.filter.clone(), Style::default().fg(theme::accent())),
+            Span::styled("  过滤…", Style::default().fg(theme::subtle())),
+        ]));
+        lines.push(Line::raw(""));
+    }
+
+    let visible = app.picker.filtered_sessions();
+    if visible.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
-            "  没有历史会话",
+            if app.picker.resume_items.is_empty() { "  没有历史会话" } else { "  无匹配会话" },
             Style::default().fg(theme::subtle()),
         )));
     } else {
         // 标题列宽 = 浮层内宽 - 尾部统计列（约 34）
         let title_w = (inner.width as usize).saturating_sub(34).max(16);
-        for (i, item) in app.picker.resume_items.iter().enumerate() {
-            let selected = i == app.picker.resume_selected;
+        for (i, item) in visible.iter().enumerate() {
+            let selected = i == app.picker.selected;
             let marker = if selected { "▶ " } else { "  " };
             let title = super::text::truncate_display(&item.title, title_w);
             let count = format!("{}条", item.message_count);
@@ -66,12 +87,136 @@ pub fn render(f: &mut Frame, app: &App) {
 
     lines.push(Line::raw(""));
     lines.push(Line::from(vec![
-        Span::styled(" ↑↓/jk", Style::default().fg(theme::subtle())),
+        Span::styled(" ↑↓", Style::default().fg(theme::subtle())),
         Span::raw(" 选择 "),
         Span::styled("Enter", Style::default().fg(theme::subtle())),
         Span::raw(" 恢复 "),
+        Span::styled("d", Style::default().fg(theme::subtle())),
+        Span::raw(" 删除（输入过滤时为普通字符） "),
         Span::styled("Esc", Style::default().fg(theme::subtle())),
         Span::raw(" 取消"),
+    ]));
+
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Model：模型列表（当前模型行标注）
+fn render_model(f: &mut Frame, app: &App) {
+    let area = centered_rect(50, 60, f.area());
+    f.render_widget(Clear, area);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::accent()))
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("切换模型", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+            Span::styled("  /model", Style::default().fg(theme::subtle())),
+            Span::raw(" "),
+        ]));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let mut lines: Vec<Line> = Vec::new();
+    for (i, model) in app.agent.models.iter().enumerate() {
+        let selected = i == app.picker.selected;
+        let current = *model == app.env.model;
+        let marker = if selected { "▶ " } else { "  " };
+        let style = if selected {
+            Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::inactive())
+        };
+        let mut spans = vec![
+            Span::styled(marker, Style::default().fg(theme::accent())),
+            Span::styled(model.clone(), style),
+        ];
+        if current {
+            spans.push(Span::styled("  ● 当前", Style::default().fg(theme::subtle())));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    lines.push(Line::raw(""));
+    lines.push(Line::from(vec![
+        Span::styled(" ↑↓/jk", Style::default().fg(theme::subtle())),
+        Span::raw(" 选择 "),
+        Span::styled("Enter", Style::default().fg(theme::subtle())),
+        Span::raw(" 切换 "),
+        Span::styled("Esc", Style::default().fg(theme::subtle())),
+        Span::raw(" 取消"),
+    ]));
+
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Help：按键速查 + 命令列表（只读；与 footer 的 hints 同源对齐）
+fn render_help(f: &mut Frame) {
+    let area = centered_rect(66, 78, f.area());
+    f.render_widget(Clear, area);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::accent()))
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("帮助", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+            Span::styled("  ? / /help", Style::default().fg(theme::subtle())),
+            Span::raw(" "),
+        ]));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let subtle = Style::default().fg(theme::subtle());
+    let key = Style::default().fg(theme::text()).add_modifier(Modifier::BOLD);
+    let section = Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD);
+
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(Span::styled("输入", section)));
+    for (k, d) in [
+        ("Enter", "发送（⇧Enter 换行；多行可直接粘贴）"),
+        ("Ctrl+A/E", "行首 / 行尾（Ctrl+Home/End 整框首尾）"),
+        ("Ctrl+U/K", "删至行首 / 行尾"),
+        ("Ctrl+W", "删前一个词（Alt+B/F 按词移动）"),
+        ("↑/↓", "多行内移动光标；首末行翻输入历史"),
+    ] {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(format!("{:<12}", k), key),
+            Span::styled(d, subtle),
+        ]));
+    }
+
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled("界面", section)));
+    for (k, d) in [
+        ("Tab", "命令补全 / 切换知识库视图"),
+        ("?", "打开本帮助"),
+        ("⇧↑/↓ PgUp/Dn", "滚动聊天流"),
+        ("鼠标拖选", "松开自动复制（OSC52 兜底）"),
+        ("Ctrl+C", "复制选区 → 中止回复 → 退出"),
+    ] {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(format!("{:<12}", k), key),
+            Span::styled(d, subtle),
+        ]));
+    }
+
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled("命令", section)));
+    for c in super::super::commands::COMMANDS {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(format!("{:<13}", c.name), key),
+            Span::styled(c.desc, subtle),
+        ]));
+    }
+
+    lines.push(Line::raw(""));
+    lines.push(Line::from(vec![
+        Span::styled(" Esc/Enter/?", subtle),
+        Span::raw(" 关闭"),
     ]));
 
     f.render_widget(Paragraph::new(lines), inner);
@@ -122,7 +267,7 @@ pub fn render_commands(f: &mut Frame, app: &App, input_area: Rect) {
         };
         // 描述截断到统一列宽（按字符截，加省略号）
         let desc: String = if c.desc.chars().count() > desc_w {
-            super::text::truncate_display(c.desc, desc_w)
+            super::text::truncate_display(&c.desc, desc_w)
         } else {
             format!("{:<width$}", c.desc, width = desc_w)
         };

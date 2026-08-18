@@ -48,18 +48,47 @@ pub struct ChatRoomManager {
     db: Option<Db>,
     /// 上下文策略全局默认（AgentConfig.context_policy 按 agent 覆盖）
     global_policy: ContextPolicy,
+    /// 全局事件汇聚通道：各房间的泵把 per-room 事件带 room_id 转发进来。
+    /// daemon 每连接一个转发任务订阅它——事件推送与连接解耦，客户端断线
+    /// 重连后新连接自动接上流（per-room 通道本身不动，AgentLoop 无感知）
+    all_events_tx: broadcast::Sender<(String, AgentEvent)>,
 }
 
 impl ChatRoomManager {
     pub fn new() -> Self {
-        Self { rooms: DashMap::new(), db: None, global_policy: ContextPolicy::default() }
+        let (all_events_tx, _) = broadcast::channel(1024);
+        Self { rooms: DashMap::new(), db: None, global_policy: ContextPolicy::default(), all_events_tx }
     }
 
     /// 带 DB 构造（daemon）：启动时修复未闭合 turn，不做任何预装载（冷启动）。
     /// global_policy 来自 wem.json [agent].context_policy（全局默认，AgentConfig 可覆盖）。
     pub fn with_db(db: Db, global_policy: ContextPolicy) -> Self {
         crate::repo::chat_room_repo::repair_unclosed_turns(&db);
-        Self { rooms: DashMap::new(), db: Some(db), global_policy }
+        let (all_events_tx, _) = broadcast::channel(1024);
+        Self { rooms: DashMap::new(), db: Some(db), global_policy, all_events_tx }
+    }
+
+    /// 订阅全部房间的事件流（daemon 每连接转发任务用；元素 = room_id + 事件）
+    pub fn subscribe_all_events(&self) -> broadcast::Receiver<(String, AgentEvent)> {
+        self.all_events_tx.subscribe()
+    }
+
+    /// 房间事件泵：per-room 通道 → 全局汇聚通道（带 room_id）。
+    /// 房间销毁后 per-room sender 逐一 drop（loop_runner 随 cancel 退出），
+    /// 通道关闭时泵自行结束，无需显式管理生命周期。
+    fn spawn_event_pump(&self, room_id: &str, room_tx: &broadcast::Sender<AgentEvent>) {
+        let mut rx = room_tx.subscribe();
+        let global = self.all_events_tx.clone();
+        let room_id = room_id.to_string();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => { let _ = global.send((room_id.clone(), ev)); }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
     }
 
     /// 新建房间：纯内存 + 预留 id（不落盘；首条用户消息才物化）。
@@ -75,6 +104,7 @@ impl ChatRoomManager {
         let runtime = AgentRuntime::new(id.clone(), config.clone());
         let context_manager = build_context_manager(&config, &self.global_policy);
         let (event_tx, _) = broadcast::channel(256);
+        self.spawn_event_pump(&id, &event_tx);
         self.rooms.insert(id.clone(), ActiveRoom {
             room: Arc::new(Mutex::new(room)),
             runtime: Arc::new(Mutex::new(runtime)),
@@ -125,6 +155,7 @@ impl ChatRoomManager {
         let runtime = AgentRuntime::new(id.to_string(), config.clone());
         let context_manager = build_context_manager(&config, &self.global_policy);
         let (event_tx, _) = broadcast::channel(256);
+        self.spawn_event_pump(id, &event_tx);
         self.rooms.insert(id.to_string(), ActiveRoom {
             room: Arc::new(Mutex::new(room)),
             runtime: Arc::new(Mutex::new(runtime)),
@@ -244,4 +275,38 @@ fn build_context_manager(config: &AgentConfig, global_policy: &ContextPolicy) ->
         .max_context_tokens
         .unwrap_or(crate::agent::hub::DEFAULT_MAX_CONTEXT_TOKENS);
     ContextManager::new(policy, max)
+}
+
+// Tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 房间泵把 per-room 事件带 room_id 汇入全局通道；销毁房间（drop 全部
+    /// sender）后泵自行退出，不再投递
+    #[tokio::test]
+    async fn event_pump_aggregates_and_exits_with_room() {
+        let mgr = ChatRoomManager::new();
+        let a = mgr.create_chat_room(AgentConfig::default());
+        let b = mgr.create_chat_room(AgentConfig::default());
+        let mut all = mgr.subscribe_all_events();
+
+        mgr.get_event_sender(&a).unwrap().send(AgentEvent::Done).unwrap();
+        mgr.get_event_sender(&b).unwrap().send(AgentEvent::TextDelta { text: "x".into() }).unwrap();
+
+        let (room_a, _) = all.recv().await.unwrap();
+        let (room_b, _) = all.recv().await.unwrap();
+        assert!(room_a == a || room_a == b);
+        assert_ne!(room_a, room_b);
+
+        // 销毁 a：per-room 通道关闭，泵退出（用事件探针验证 a 不再投递）
+        mgr.destroy_chat_room(&a);
+        mgr.get_event_sender(&b).unwrap().send(AgentEvent::Done).unwrap();
+        let (room, _) = tokio::time::timeout(std::time::Duration::from_secs(1), all.recv())
+            .await
+            .expect("b 的泵仍在投递")
+            .unwrap();
+        assert_eq!(room, b);
+    }
 }

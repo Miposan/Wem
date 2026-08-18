@@ -45,8 +45,44 @@ pub struct McpTool {
     service: Arc<McpServiceHandle>,
 }
 
+/// 单个 server 的连接态：config 自持（断线后按需重连），None = 未连接
 struct McpServiceHandle {
-    inner: Mutex<rmcp::service::RunningService<rmcp::RoleClient, ()>>,
+    config: McpServerConfig,
+    inner: Mutex<Option<rmcp::service::RunningService<rmcp::RoleClient, ()>>>,
+}
+
+impl McpServiceHandle {
+    /// 建立连接（spawn 子进程 + MCP 握手；重连与首次连接共用）
+    async fn connect(
+        cfg: &McpServerConfig,
+    ) -> Result<rmcp::service::RunningService<rmcp::RoleClient, ()>, String> {
+        let mut cmd = tokio::process::Command::new(&cfg.command);
+        cmd.args(&cfg.args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit());
+        for (k, v) in &cfg.env {
+            cmd.env(k, v);
+        }
+        let transport = rmcp::transport::child_process::TokioChildProcess::new(cmd)
+            .map_err(|e| format!("spawn '{}' failed: {}", cfg.command, e))?;
+        ().serve(transport).await.map_err(|e| {
+            format!("initialize MCP connection to '{}' failed: {}", cfg.name, e)
+        })
+    }
+
+    /// 确保连接可用：未连接则重连（重连期间持锁，并发调用自然串行等待）
+    async fn ensure_connected(&self) -> Result<(), String> {
+        let mut guard = self.inner.lock().await;
+        if guard.is_some() {
+            return Ok(());
+        }
+        tracing::info!("MCP server '{}' 重连中…", self.config.name);
+        let service = Self::connect(&self.config).await?;
+        *guard = Some(service);
+        tracing::info!("MCP server '{}' 重连成功", self.config.name);
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -83,14 +119,33 @@ impl Tool for McpTool {
             }
         };
 
-        let service = self.service.inner.lock().await;
+        let request = rmcp::model::CallToolRequestParam {
+            name: Cow::Owned(self.info.original_name.clone()),
+            arguments,
+        };
 
-        let result = service
-            .call_tool(rmcp::model::CallToolRequestParam {
-                name: Cow::Owned(self.info.original_name.clone()),
-                arguments,
-            })
-            .await;
+        // 调用失败（传输/连接层错误）时重连一次再试——工具自身的执行错误
+        // 走 Ok(call_result.is_error)，不会进这里
+        let result = self.call_with_service(&request).await;
+        let result = match result {
+            Ok(r) => Ok(r),
+            Err(first_err) => {
+                tracing::warn!(
+                    "MCP call '{}' failed ({}), reconnecting once…",
+                    self.prefixed_name,
+                    first_err
+                );
+                // 丢弃失效连接，重连后重试
+                {
+                    let mut guard = self.service.inner.lock().await;
+                    *guard = None;
+                }
+                match self.service.ensure_connected().await {
+                    Ok(()) => self.call_with_service(&request).await,
+                    Err(e) => Err(format!("reconnect failed: {e}")),
+                }
+            }
+        };
 
         match result {
             Ok(call_result) => {
@@ -118,6 +173,21 @@ impl Tool for McpTool {
     }
 }
 
+impl McpTool {
+    /// 在当前连接上执行调用（连接须已建立；锁内取引用、锁外不持有）
+    async fn call_with_service(
+        &self,
+        request: &rmcp::model::CallToolRequestParam,
+    ) -> Result<rmcp::model::CallToolResult, String> {
+        self.service.ensure_connected().await?;
+        let service = self.service.inner.lock().await;
+        let Some(ref service) = *service else {
+            return Err("service not connected".to_string());
+        };
+        service.call_tool(request.clone()).await.map_err(|e| e.to_string())
+    }
+}
+
 // ─── McpManager — Manages MCP server connections ───────────────────
 
 pub struct McpManager {
@@ -135,10 +205,10 @@ impl McpManager {
         Self { servers: Vec::new() }
     }
 
-    /// Connect to all configured MCP servers, discover tools, and return McpTool instances.
-    pub async fn connect_all(
-        configs: &[McpServerConfig],
-    ) -> Result<(Self, Vec<Arc<dyn Tool>>), String> {
+    /// 连接全部配置的 MCP server（容错：单个失败记 warn 跳过，不拖垮其他
+    /// server；全部失败也正常返回——只是没有 MCP 工具可用）。
+    /// 工具集只在启动时固定；运行期断线由 McpTool 按需重连恢复。
+    pub async fn connect_all(configs: &[McpServerConfig]) -> (Self, Vec<Arc<dyn Tool>>) {
         let mut manager = Self::new();
         let mut tools = Vec::new();
 
@@ -164,42 +234,24 @@ impl McpManager {
                     manager.servers.push((cfg.clone(), handle));
                 }
                 Err(e) => {
-                    tracing::error!("Failed to connect MCP server '{}': {}", cfg.name, e);
-                    return Err(format!(
-                        "MCP server '{}' connection failed: {}",
-                        cfg.name, e
-                    ));
+                    // 容错：跳过该 server，其余继续（错误已记日志，daemon 正常启动）
+                    tracing::warn!(
+                        "MCP server '{}' connection failed, skipped: {}",
+                        cfg.name,
+                        e
+                    );
                 }
             }
         }
 
-        Ok((manager, tools))
+        (manager, tools)
     }
 
+    /// 首次连接：握手 + 工具发现（重连路径不走这里——工具签名已固定）
     async fn connect_server(
         cfg: &McpServerConfig,
     ) -> Result<(Arc<McpServiceHandle>, Vec<DiscoveredTool>), String> {
-        let mut cmd = tokio::process::Command::new(&cfg.command);
-
-        cmd.args(&cfg.args)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::inherit());
-
-        for (k, v) in &cfg.env {
-            cmd.env(k, v);
-        }
-
-        let transport = rmcp::transport::child_process::TokioChildProcess::new(cmd)
-            .map_err(|e| format!("spawn '{}' failed: {}", cfg.command, e))?;
-
-        let service: rmcp::service::RunningService<rmcp::RoleClient, ()> =
-            ().serve(transport).await.map_err(|e| {
-            format!(
-                "initialize MCP connection to '{}' failed: {}",
-                cfg.name, e
-            )
-        })?;
+        let service = McpServiceHandle::connect(cfg).await?;
 
         let mcp_tools = service
             .list_all_tools()
@@ -220,8 +272,12 @@ impl McpManager {
             })
             .collect();
 
-        Ok((Arc::new(McpServiceHandle {
-            inner: Mutex::new(service),
-        }), discovered))
+        Ok((
+            Arc::new(McpServiceHandle {
+                config: cfg.clone(),
+                inner: Mutex::new(Some(service)),
+            }),
+            discovered,
+        ))
     }
 }

@@ -21,10 +21,16 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     }
     let w = area.width as usize;
 
-    // 左侧：品牌名 wem + 权限模式 chip
+    // 左侧：品牌名 wem + 连接状态点 + 权限模式 chip
     // Wem 只有 bypass 模式（全自动；deny 规则/危险路径仍拦），红色 chip 提示"自动模式"
+    let (dot, dot_color) = if app.agent.client.connected() {
+        ("●", theme::success())
+    } else {
+        ("○", theme::error())
+    };
     let mut spans: Vec<Span> = vec![
         Span::styled(" wem", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+        Span::styled(dot, Style::default().fg(dot_color)),
         Span::raw(" "),
         // mode chip：彩色背景 + 黑字（最显眼，一眼看出当前权限模式）
         Span::styled(
@@ -32,6 +38,10 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(Color::Black).bg(theme::error()).add_modifier(Modifier::BOLD),
         ),
     ];
+    // 断线时给明确文案（状态点 + reconnecting 提示）
+    if !app.agent.client.connected() {
+        spans.push(Span::styled(" reconnecting…", Style::default().fg(theme::error())));
+    }
 
     // 右侧环境芯片：model / context% / git
     let sep = Span::raw("  ");

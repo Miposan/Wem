@@ -1,0 +1,74 @@
+//! Overlay — 居中浮层状态（会话恢复 / 模型选择 / 帮助）
+//!
+//! 一个浮层容器三种内容（kind 决定按键路由与渲染）：
+//! - Session：/resume 会话列表（支持过滤输入与 d 删除）
+//! - Model：/model 模型选择（数据源 agent.models）
+//! - Help：? / /help 按键速查（只读）
+//!
+//! 数据留在原处（resume_items / agent.models），浮层只持选中索引与过滤词。
+
+use wem_protocol::chat_room::ChatRoomSummary;
+
+/// 浮层内容类型
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayKind {
+    /// /resume 会话列表
+    Session,
+    /// /model 模型选择
+    Model,
+    /// ? /help 按键速查
+    Help,
+}
+
+pub struct OverlayState {
+    pub kind: OverlayKind,
+    /// Session 数据源（拉取后常驻；过滤视图按 title 即时计算）
+    pub resume_items: Vec<ChatRoomSummary>,
+    /// 选中索引（基于过滤后的可见列表）
+    pub selected: usize,
+    /// Session 过滤词（title 子串匹配，大小写不敏感）
+    pub filter: String,
+    pub pending_resume: Option<String>,
+    /// Session 浮层中按 d 删除的房间（tick 异步消费）
+    pub pending_destroy: Option<String>,
+    pub pending_resume_picker: bool,
+    pub pending_new_session: bool,
+    pub pending_stats: bool,
+    pub pending_permissions: bool,
+    pub pending_compact: bool,
+    pub pending_diff: bool,
+}
+
+impl OverlayState {
+    pub fn new() -> Self {
+        Self {
+            kind: OverlayKind::Session,
+            resume_items: Vec::new(),
+            selected: 0,
+            filter: String::new(),
+            pending_resume: None,
+            pending_destroy: None,
+            pending_resume_picker: false,
+            pending_new_session: false,
+            pending_stats: false,
+            pending_permissions: false,
+            pending_compact: false,
+            pending_diff: false,
+        }
+    }
+
+    /// 过滤后的会话可见列表（filter 空 = 全部）
+    pub fn filtered_sessions(&self) -> Vec<&ChatRoomSummary> {
+        let needle = self.filter.to_lowercase();
+        self.resume_items
+            .iter()
+            .filter(|s| needle.is_empty() || s.title.to_lowercase().contains(&needle))
+            .collect()
+    }
+}
+
+impl Default for OverlayState {
+    fn default() -> Self {
+        Self::new()
+    }
+}

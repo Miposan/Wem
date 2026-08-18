@@ -14,6 +14,8 @@ use crate::agent::tools::file_tracker::FileReadTracker;
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
     exec: Arc<ExecManager>,
+    /// 后台任务管理器（shell_exec run_in_background；hub 经此拿完成通知通道）
+    background: Arc<crate::agent::exec::BackgroundTaskManager>,
     file_tracker: Arc<FileReadTracker>,
     /// 知识库存储（knowledge_ops 工具用；None = 未注入）
     store: Option<Arc<crate::knowledge::storage::SqliteStore>>,
@@ -30,6 +32,7 @@ impl ToolRegistry {
         let mut reg = Self {
             tools: HashMap::new(),
             exec: Arc::new(ExecManager::new()),
+            background: Arc::new(crate::agent::exec::BackgroundTaskManager::new()),
             file_tracker: Arc::new(FileReadTracker::new()),
             store: None,
         };
@@ -40,6 +43,8 @@ impl ToolRegistry {
         reg.register_knowledge_tools();
         reg.register(Arc::new(super::context_tool::GetContextRemaining));
         reg.register(Arc::new(super::current_time::CurrentTime));
+        reg.register(Arc::new(crate::agent::exec::BackgroundTaskList));
+        super::web_ops::register_web_tools(&mut reg);
         reg
     }
 
@@ -52,6 +57,9 @@ impl ToolRegistry {
     }
 
     pub fn exec_manager(&self) -> Arc<ExecManager> { self.exec.clone() }
+    pub fn background_manager(&self) -> Arc<crate::agent::exec::BackgroundTaskManager> {
+        self.background.clone()
+    }
     pub fn file_tracker(&self) -> Arc<FileReadTracker> { self.file_tracker.clone() }
 
     fn register_filesystem_tools(&mut self) {

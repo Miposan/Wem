@@ -19,6 +19,11 @@ use wem_protocol::knowledge::{Block, Document};
 /// CLI 连接后端的抽象接口（WS daemon / 内存测试双实现）
 #[async_trait]
 pub trait DaemonApi: Send + Sync {
+    // ─── 连接态 ─────────────────────────────────────────────
+
+    /// 连接是否健康（header 状态点；内存实现恒 true，WS 实现反映断线重连状态）
+    fn connected(&self) -> bool { true }
+
     // ─── agent ─────────────────────────────────────────────
 
     async fn create_chat_room(&self, opts: Option<CreateChatRoomRequest>) -> Result<String, String>;
@@ -38,6 +43,9 @@ pub trait DaemonApi: Send + Sync {
     ) -> Result<(), String>;
 
     async fn abort_chat_room(&self, chat_room_id: &str) -> Result<(), String>;
+
+    /// 删除房间（会话选择器的 d 键）
+    async fn destroy_chat_room(&self, chat_room_id: &str) -> Result<(), String>;
 
     async fn list_models(&self) -> Result<Vec<String>, String>;
 

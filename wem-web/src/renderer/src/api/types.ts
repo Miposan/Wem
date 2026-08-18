@@ -41,8 +41,25 @@ export type AgentEvent =
       context_used: number
       context_max: number
     }
+  /** 系统提示（后台任务完成通知等；客户端按提示条渲染，未适配端忽略） */
+  | { type: 'system_notice'; text: string }
   | { type: 'done' }
   | { type: 'error'; message: string }
+
+/** agent.event notification 的通知体（WS 推送层 = 房间 + 事件）。
+ *  daemon 广播所有房间的事件，客户端按自己当前观察的房间过滤。
+ *  对应后端 wem_protocol::event::AgentEventNotification */
+export interface AgentEventNotification {
+  chat_room_id: string
+  event: AgentEvent
+}
+
+/** agent.error notification 的通知体（chat_room.send 启动失败的异步回执；
+ *  rpc 本身已返回 ok，不消费会永久停在 streaming 态） */
+export interface AgentErrorNotification {
+  chat_room_id: string
+  error: string
+}
 
 // ─── 权限系统类型（后端 wem-protocol/src/permission.rs） ────────
 

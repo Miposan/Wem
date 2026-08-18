@@ -2,7 +2,7 @@
 //!
 //! 消费 broadcast 通道的 AgentEvent，更新对话状态；处理 pending 的异步操作。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
 
@@ -14,6 +14,7 @@ use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, format_args_json};
 impl App {
     pub(crate) fn poll_agent_events(&mut self) {
         self.check_cancel_timeout();
+        self.check_connection_lost();
         let events: Vec<AgentEvent> = {
             let Some(rx) = &mut self.agent.rx else { return };
             let mut collected = Vec::new();
@@ -38,6 +39,31 @@ impl App {
                     self.agent.rx = None;
                     self.agent.cancel_started = None;
                 }
+    }
+
+    /// turn 进行中断联兜底：事件推送与连接解耦后，重连成功即接上事件流
+    /// （Done 能到，UI 自然恢复）；断联超过 15s（覆盖 1-10s 重连退避）说明
+    /// 连接长时间未恢复——放弃本 turn，否则 UI 永久停在等待态。
+    /// 健康连接下此检查零副作用。
+    fn check_connection_lost(&mut self) {
+        let waiting = matches!(
+            self.phase,
+            AppPhase::Thinking | AppPhase::Streaming | AppPhase::ExecutingTools | AppPhase::WaitingPermission
+        );
+        if !waiting || self.agent.client.connected() {
+            self.agent.disconnected_since = None;
+            return;
+        }
+        let started = *self.agent.disconnected_since.get_or_insert_with(Instant::now);
+        if started.elapsed() > Duration::from_secs(15) {
+            self.chat.finalize_streaming();
+            self.chat.entries.push(ChatEntry::Error {
+                text: "连接中断，回复已停止（重连后可继续对话）".into(),
+            });
+            self.agent.rx = None;
+            self.agent.disconnected_since = None;
+            self.phase = AppPhase::Idle;
+        }
     }
 
     fn handle_agent_event(&mut self, event: AgentEvent) {
@@ -90,6 +116,15 @@ impl App {
                 self.env.context_used = context_used;
                 self.env.context_max = context_max;
             }
+            AgentEvent::SystemNotice { text } => {
+                // 系统提示（后台任务完成等）即时显示。流式缓冲非空时不 finalize——
+                // 通知插在消息流中间即可，回复继续在缓冲里流（否则被切成两段）
+                if self.chat.streaming_text.is_empty() && self.chat.streaming_thinking.is_empty() {
+                    self.chat.finalize_streaming();
+                }
+                self.chat.entries.push(ChatEntry::SystemInfo { text: format!("ℹ {text}") });
+                self.scroll.auto_follow = true;
+            }
             AgentEvent::Done => { self.chat.finalize_streaming(); self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; }
             AgentEvent::Error { message } => { self.chat.finalize_streaming(); self.chat.entries.push(ChatEntry::Error { text: message }); self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; }
         }
@@ -108,7 +143,11 @@ impl App {
                 &wem_protocol::chat_room::UserContext { ide_context: Some(ide.render()), ..Default::default() },
             ).await;
         }
-        match self.agent.client.start_chat(&self.agent.chat_room_id, &text, "cli").await {
+        // 唯一 request_id：daemon 按它做幂等去重（重发同 id 幂等重试），
+        // 每条消息必须换新 id——复用常量会让第二条消息起全部被判重复拒绝
+        self.agent.request_seq += 1;
+        let request_id = format!("cli-{}", self.agent.request_seq);
+        match self.agent.client.start_chat(&self.agent.chat_room_id, &text, &request_id).await {
             Ok(rx) => self.agent.rx = Some(rx),
             Err(e) => {
                 self.chat.entries.push(ChatEntry::Error { text: format!("Failed to start chat: {}", e) });

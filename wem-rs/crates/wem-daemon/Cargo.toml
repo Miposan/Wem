@@ -18,6 +18,8 @@ clap = { version = "4", features = ["derive"] }
 # HTTP 框架
 axum = { version = "0.8", features = ["multipart", "ws"] }
 tokio = { version = "1", features = ["full"] }
+# 取消令牌（每连接事件转发任务的终止信号）
+tokio-util = "0.7"
 tower-http = { version = "0.6", features = ["cors"] }
 
 # 序列化

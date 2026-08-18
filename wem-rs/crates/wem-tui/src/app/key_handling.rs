@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use wem_protocol::permission::ApprovalDecision;
 
-use crate::app::{App, AppPhase, AppView, ChatEntry};
+use crate::app::{App, AppPhase, AppView, ChatEntry, OverlayKind};
 use crate::app::docs_state::DocsMode;
 
 impl App {
@@ -21,7 +21,7 @@ impl App {
             self.pending_docs_key = Some(key);
             return true;
         }
-        if self.phase == AppPhase::PickingSession {
+        if self.phase == AppPhase::Picking {
             self.handle_picker_key(key);
             return true;
         }
@@ -30,9 +30,43 @@ impl App {
             return true;
         }
 
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+
+        // 命令输入期间：懒刷新自定义命令（mtime 签名一致时零读盘）
+        if self.phase == AppPhase::Idle && self.input.text.starts_with('/') {
+            self.refresh_custom_commands();
+        }
+
+        // ── 行编辑快捷键（Ctrl/Alt 组合优先于字符插入）──
+        if ctrl && !alt {
+            match key.code {
+                KeyCode::Char('a') => { self.input.move_home(); return true; }
+                KeyCode::Char('e') => { self.input.move_end(); return true; }
+                KeyCode::Char('u') => { self.input.delete_to_line_start(); return true; }
+                KeyCode::Char('k') => { self.input.delete_to_line_end(); return true; }
+                KeyCode::Char('w') => { self.input.delete_word_back(); return true; }
+                KeyCode::Home => { self.input.move_box_home(); return true; }
+                KeyCode::End => { self.input.move_box_end(); return true; }
+                _ => {}
+            }
+        }
+        if alt && !ctrl {
+            match key.code {
+                KeyCode::Char('b') => { self.input.move_word_left(); return true; }
+                KeyCode::Char('f') => { self.input.move_word_right(); return true; }
+                KeyCode::Backspace => { self.input.delete_word_back(); return true; }
+                _ => {}
+            }
+        }
+
         match key.code {
             KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => self.input.insert_newline(),
             KeyCode::Enter => self.submit_input(),
+            // ?：输入为空时打开帮助浮层；输入中是普通字符
+            KeyCode::Char('?') if self.phase == AppPhase::Idle && self.input.text.is_empty() => {
+                self.open_help_overlay();
+            }
             KeyCode::Char(c) => self.input.insert_char(c),
             KeyCode::Tab if self.phase == AppPhase::Idle && self.input.text.starts_with('/') => self.complete_command(),
             KeyCode::Tab if self.phase == AppPhase::Idle && !self.input.text.starts_with('/') => {
@@ -52,28 +86,103 @@ impl App {
             KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => self.scroll.scroll_down(1),
             KeyCode::PageUp => self.scroll.scroll_up(10),
             KeyCode::PageDown => self.scroll.scroll_down(10),
+            // ↑：多行输入内先跨行移动；首行才转命令菜单/历史（对齐 Claude Code）
             KeyCode::Up if self.phase == AppPhase::Idle => {
-                if self.input.text.starts_with('/') { self.move_cmd_selection(true) } else { self.input.history_prev() }
+                if !self.input.move_up() {
+                    if self.input.text.starts_with('/') { self.move_cmd_selection(true) } else { self.input.history_prev() }
+                }
             }
+            // ↓：同上（末行才转）
             KeyCode::Down if self.phase == AppPhase::Idle => {
-                if self.input.text.starts_with('/') { self.move_cmd_selection(false) } else { self.input.history_next() }
+                if !self.input.move_down() {
+                    if self.input.text.starts_with('/') { self.move_cmd_selection(false) } else { self.input.history_next() }
+                }
             }
             _ => {}
         }
         true
     }
 
+    /// 粘贴事件（bracketed paste 整块到达；多行原样进输入框，不自动执行）
+    pub fn handle_paste(&mut self, text: &str) {
+        self.input.insert_text(text);
+    }
+
+    /// 浮层按键路由（kind 决定行为）
     fn handle_picker_key(&mut self, key: KeyEvent) {
+        match self.picker.kind {
+            OverlayKind::Session => self.handle_session_picker_key(key),
+            OverlayKind::Model => self.handle_model_picker_key(key),
+            OverlayKind::Help => {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') | KeyCode::Char('q')) {
+                    self.phase = AppPhase::Idle;
+                }
+            }
+        }
+    }
+
+    /// Session 浮层：过滤输入 + 导航 + 恢复/删除。
+    /// vim 键 j/k/d 只在未输入过滤时生效——过滤中它们是普通字符，
+    /// 否则含这三个字母的标题永远无法输入。
+    fn handle_session_picker_key(&mut self, key: KeyEvent) {
+        let visible = self.picker.filtered_sessions();
+        let typing = !self.picker.filter.is_empty();
         match key.code {
-            KeyCode::Up | KeyCode::Char('k') => self.picker.resume_selected = self.picker.resume_selected.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => {
-                if self.picker.resume_selected + 1 < self.picker.resume_items.len() {
-                    self.picker.resume_selected += 1;
+            KeyCode::Up => {
+                self.picker.selected = self.picker.selected.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                if self.picker.selected + 1 < visible.len() {
+                    self.picker.selected += 1;
+                }
+            }
+            KeyCode::Char('k') if !typing => {
+                self.picker.selected = self.picker.selected.saturating_sub(1);
+            }
+            KeyCode::Char('j') if !typing => {
+                if self.picker.selected + 1 < visible.len() {
+                    self.picker.selected += 1;
                 }
             }
             KeyCode::Enter => {
-                if let Some(item) = self.picker.resume_items.get(self.picker.resume_selected) {
+                if let Some(item) = visible.get(self.picker.selected) {
                     self.picker.pending_resume = Some(item.id.clone());
+                }
+            }
+            // d：删除选中房间（tick 异步 destroy 后从列表移除）
+            KeyCode::Char('d') if !typing => {
+                if let Some(item) = visible.get(self.picker.selected) {
+                    self.picker.pending_destroy = Some(item.id.clone());
+                }
+            }
+            KeyCode::Backspace => {
+                self.picker.filter.pop();
+                self.picker.selected = 0;
+            }
+            KeyCode::Esc => self.phase = AppPhase::Idle,
+            KeyCode::Char(c) => {
+                self.picker.filter.push(c);
+                self.picker.selected = 0;
+            }
+            _ => {}
+        }
+    }
+
+    /// Model 浮层：导航 + 切换（选中项走既有 pending_model 管线）
+    fn handle_model_picker_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.picker.selected = self.picker.selected.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.picker.selected + 1 < self.agent.models.len() {
+                    self.picker.selected += 1;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(model) = self.agent.models.get(self.picker.selected) {
+                    self.agent.pending_model = Some(model.clone());
+                    self.phase = AppPhase::Idle;
                 }
             }
             KeyCode::Esc => self.phase = AppPhase::Idle,
@@ -102,7 +211,7 @@ impl App {
         }
         match self.phase {
             AppPhase::Idle => self.running = false,
-            AppPhase::PickingSession => self.phase = AppPhase::Idle,
+            AppPhase::Picking => self.phase = AppPhase::Idle,
             AppPhase::Cancelling => {
                 self.phase = AppPhase::Idle;
                 self.agent.rx = None;
@@ -133,8 +242,10 @@ impl App {
                 text == c.name || text.starts_with(&format!("{} ", c.name))
             });
             if !known {
-                let sel = self.input.cmd_selected;
-                if let Some(cand) = self.cmd_candidates().get(sel) {
+                let cands = self.cmd_candidates();
+                // 候选缩减后 cmd_selected 可能过期（如 ↓↓ 后删字符），执行前钳位
+                let sel = self.input.cmd_selected.min(cands.len().saturating_sub(1));
+                if let Some(cand) = cands.get(sel) {
                     text = cand.name.to_string();
                 }
             }

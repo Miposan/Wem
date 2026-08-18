@@ -11,11 +11,55 @@ use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus};
 impl App {
     pub(crate) async fn open_session_picker(&mut self) {
         self.picker.resume_items = self.agent.client.list_chat_room_summaries().await.unwrap_or_default();
-        self.picker.resume_selected = 0;
+        self.picker.kind = crate::app::OverlayKind::Session;
+        self.picker.selected = 0;
+        self.picker.filter.clear();
         if self.picker.resume_items.is_empty() {
             self.chat.entries.push(ChatEntry::SystemInfo { text: "没有可恢复的会话".into() });
         } else {
-            self.phase = AppPhase::PickingSession;
+            self.phase = AppPhase::Picking;
+        }
+    }
+
+    /// /model 无参：模型选择浮层（选中项定位到当前模型）
+    pub(crate) fn open_model_picker(&mut self) {
+        if self.agent.models.is_empty() {
+            self.chat.entries.push(ChatEntry::SystemInfo { text: "没有可用模型（检查 wem.json providers）".into() });
+            return;
+        }
+        self.picker.kind = crate::app::OverlayKind::Model;
+        self.picker.selected = self
+            .agent
+            .models
+            .iter()
+            .position(|m| *m == self.env.model)
+            .unwrap_or(0);
+        self.phase = AppPhase::Picking;
+    }
+
+    /// ? / /help：帮助浮层（按键速查 + 命令列表）
+    pub(crate) fn open_help_overlay(&mut self) {
+        self.picker.kind = crate::app::OverlayKind::Help;
+        self.picker.selected = 0;
+        self.phase = AppPhase::Picking;
+    }
+
+    /// Session 浮层的 d 删除（tick 消费）：destroy + 本地列表移除 + 索引钳位。
+    /// 删的是当前房间时立即走新建管线（chat_room_id 不留悬空值——发送路径
+    /// 不做「死了再自动开新」的隐式恢复，显式管线的状态永远一致）
+    pub(crate) async fn destroy_pending_session(&mut self) {
+        let Some(id) = self.picker.pending_destroy.take() else { return };
+        let _ = self.agent.client.destroy_chat_room(&id).await;
+        self.picker.resume_items.retain(|s| s.id != id);
+        if self.agent.chat_room_id == id {
+            self.picker.pending_new_session = true;
+            self.chat.entries.push(ChatEntry::SystemInfo { text: "当前会话已删除，正在开启新会话…".into() });
+        }
+        let n = self.picker.filtered_sessions().len();
+        if n == 0 {
+            self.phase = AppPhase::Idle;
+        } else if self.picker.selected >= n {
+            self.picker.selected = n - 1;
         }
     }
 
@@ -30,7 +74,8 @@ impl App {
             }
         };
         let entries = rebuild_entries(&messages);
-        self.agent.chat_room_id = id;
+        self.agent.chat_room_id = id.clone();
+        save_last_room_id(&id);
         self.chat.entries = entries;
         self.chat.streaming_text.clear();
         self.chat.streaming_thinking.clear();
@@ -39,7 +84,7 @@ impl App {
         self.scroll.offset = 0;
         self.scroll.auto_follow = true;
         self.phase = AppPhase::Idle;
-        self.chat.entries.push(ChatEntry::SystemInfo { text: "✓ 会话已恢复".into() });
+        self.chat.entries.push(ChatEntry::SystemInfo { text: "✓ 会话已就绪".into() });
     }
 
     pub async fn create_new_session(&mut self) {
@@ -95,6 +140,34 @@ impl App {
         self.env.git_branch = branch;
         self.env.git_dirty = dirty;
     }
+}
+
+// ─── TUI 本地状态（上次房间记忆）────────────────────────────
+
+/// 状态文件路径：~/.wem/tui-state.json（跨启动记忆 last_chat_room_id）
+fn state_file_path() -> std::path::PathBuf {
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    home.join(".wem").join("tui-state.json")
+}
+
+pub(crate) fn save_last_room_id(id: &str) {
+    let path = state_file_path();
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
+    let body = serde_json::json!({ "last_chat_room_id": id });
+    let _ = std::fs::write(&path, body.to_string());
+}
+
+pub(crate) fn load_last_room_id() -> Option<String> {
+    let content = std::fs::read_to_string(state_file_path()).ok()?;
+    serde_json::from_str::<serde_json::Value>(&content)
+        .ok()?
+        .get("last_chat_room_id")?
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from)
 }
 
 // ─── 会话恢复重建（从 mod.rs 迁入）─────────────────────────

@@ -111,12 +111,15 @@ impl AgentHub {
 
     // ─── Chat ─────────────────────────────────────────────────
 
+    /// 启动一轮对话。事件不随返回值交给调用方——所有房间的 AgentEvent 经
+    /// manager 的全局汇聚通道广播（subscribe_all_events），daemon 每连接
+    /// 一个转发任务推给客户端，与发起连接解耦。
     pub async fn start_chat_stream(
         &self,
         id: &str,
         user_msg: String,
         request_id: Option<String>,
-    ) -> Result<broadcast::Receiver<AgentEvent>, StartChatError> {
+    ) -> Result<(), StartChatError> {
         // 惰性装载（resume 后首次发言直达；不存在返回 ChatRoomNotFound）
         let room = self
             .chat_room_manager
@@ -154,13 +157,21 @@ impl AgentHub {
         }
 
         if idempotent_retry {
-            let tx = self.chat_room_manager.get_event_sender(id)
-                .ok_or(StartChatError::ChatRoomNotFound)?;
-            return Ok(tx.subscribe());
+            return Ok(()); // 事件经全局通道广播，重试方订阅即可收到
         }
 
         self.spawn_loop(id, &room, &runtime, user_msg).await
             .map_err(|_| StartChatError::ChatRoomBusy)
+    }
+
+    /// 订阅全部房间的事件流（daemon 每连接转发任务用）
+    pub fn subscribe_all_events(&self) -> broadcast::Receiver<(String, AgentEvent)> {
+        self.chat_room_manager.subscribe_all_events()
+    }
+
+    /// 订阅单个房间的事件流（per-room 通道直订；内存直连实现用）
+    pub fn subscribe_room_events(&self, id: &str) -> Option<broadcast::Receiver<AgentEvent>> {
+        self.chat_room_manager.get_event_sender(id).map(|tx| tx.subscribe())
     }
 
     // ─── 控制 ────────────────────────────────────────────────
@@ -277,18 +288,43 @@ impl AgentHub {
 
     // ─── 内部 ────────────────────────────────────────────────
 
+    /// 消费后台任务完成通知：触发新 turn 让模型消化结果 + 广播 SystemNotice
+    /// （客户端提示条）。通知只在 turn 成功启动时广播一次——先广播再启动的话，
+    /// 房间忙时回队重试会每 500ms 重复广播同一条通知刷屏。房间不存在
+    /// （已销毁）则丢弃。daemon 启动时 spawn 此循环。
+    pub async fn watch_background_tasks(self: Arc<Self>) {
+        let Some(mut rx) = self.tools.background_manager().take_receiver().await else {
+            return;
+        };
+        while let Some(done) = rx.recv().await {
+            match self.start_chat_stream(&done.room_id, done.notice.clone(), None).await {
+                Ok(_) => {
+                    if let Some(tx) = self.chat_room_manager.get_event_sender(&done.room_id) {
+                        let _ = tx.send(AgentEvent::SystemNotice { text: done.notice });
+                    }
+                }
+                Err(StartChatError::ChatRoomBusy) => {
+                    // 忙：回队尾 + 小延迟防自旋（下一次循环重试）
+                    let tx = self.tools.background_manager().resend_channel();
+                    let _ = tx.send(done).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                Err(_) => {} // 房间不存在：通知无处可去，丢弃
+            }
+        }
+    }
+
     async fn spawn_loop(
         &self,
         chat_room_id: &str,
         room: &Arc<Mutex<ChatRoom>>,
         runtime: &Arc<Mutex<AgentRuntime>>,
         user_msg: String,
-    ) -> Result<broadcast::Receiver<AgentEvent>, ChatError> {
+    ) -> Result<(), ChatError> {
         let event_tx = self.chat_room_manager.get_event_sender(chat_room_id)
             .ok_or(ChatError::Internal)?;
         let cancel = self.chat_room_manager.get_cancel_token(chat_room_id)
             .ok_or(ChatError::Internal)?;
-        let rx = event_tx.subscribe();
 
         let permission = runtime.lock().await.permission.clone();
         let context_manager = self.chat_room_manager
@@ -321,7 +357,7 @@ impl AgentHub {
             }
         });
 
-        Ok(rx)
+        Ok(())
     }
 }
 

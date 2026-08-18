@@ -35,6 +35,8 @@ pub async fn init() -> DaemonContext {
     let store = Arc::new(SqliteStore::new(db.clone()));
     let tools = build_tools(&cfg, store.clone()).await;
     let runtime = build_runtime(&cfg, db, model_registry.clone(), tools);
+    // 后台任务完成通知消费循环（广播 SystemNotice + 触发新 turn）
+    tokio::spawn(runtime.clone().watch_background_tasks());
     let agent_state = build_agent_state(&cfg, runtime, &model_registry);
     let asset_data_root = derive_asset_root(&cfg.database.path);
 
@@ -60,13 +62,11 @@ async fn build_tools(cfg: &Config, store: Arc<SqliteStore>) -> Arc<ToolRegistry>
     let mut registry = ToolRegistry::new();
     registry.set_store(store);
     if !cfg.agent.mcp_servers.is_empty() {
-        match wem_core::agent::mcp::McpManager::connect_all(&cfg.agent.mcp_servers).await {
-            Ok((_manager, mcp_tools)) => {
-                for tool in mcp_tools {
-                    registry.register(tool);
-                }
-            }
-            Err(e) => eprintln!("MCP connection failed: {}", e),
+        // connect_all 自带容错：单个 server 失败只跳过该 server（warn 日志）
+        let (_manager, mcp_tools) =
+            wem_core::agent::mcp::McpManager::connect_all(&cfg.agent.mcp_servers).await;
+        for tool in mcp_tools {
+            registry.register(tool);
         }
     }
     Arc::new(registry)

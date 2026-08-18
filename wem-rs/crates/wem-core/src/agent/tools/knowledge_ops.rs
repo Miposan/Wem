@@ -359,6 +359,7 @@ mod tests {
             cancel: tokio_util::sync::CancellationToken::new(),
             progress,
             exec: Arc::new(ExecManager::new()),
+            background: Arc::new(crate::agent::exec::BackgroundTaskManager::new()),
             file_tracker: Arc::new(FileReadTracker::new()),
             context_used: 0,
             context_max: 0,

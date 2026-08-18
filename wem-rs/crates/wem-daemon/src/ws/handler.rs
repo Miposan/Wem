@@ -17,12 +17,13 @@ use dashmap::DashMap;
 use futures::sink::SinkExt;
 use futures::stream::{SplitSink, StreamExt};
 use serde_json::{json, Value};
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, Mutex};
+use tokio_util::sync::CancellationToken;
 
 use wem_core::agent::hub::AgentHub;
 use wem_core::error::AppError;
 use wem_core::knowledge::storage::SqliteStore;
-use wem_protocol::event::AgentEvent;
+use wem_protocol::event::{AgentEvent, AgentEventNotification};
 
 use super::jsonrpc::{Id, Notification, Request, Response};
 use super::{agent_rpc, knowledge_rpc};
@@ -50,11 +51,21 @@ pub async fn ws_handler(ws: WebSocketUpgrade, State(state): State<WsState>) -> i
 }
 
 /// 消息循环：split 出 sink 和 stream，sink 共享给推送 task。
+/// 每连接一个 agent 事件转发任务（订阅 hub 全局事件流 → 本连接 sink），
+/// 推送与发起连接解耦：断线重连后新连接自动接上流。
 async fn handle_socket(socket: WebSocket, state: WsState) {
     let (sink, mut stream) = socket.split();
     let sink: WsSink = Arc::new(Mutex::new(sink));
     let conn_id = state.next_conn_id.fetch_add(1, Ordering::Relaxed);
     state.connections.insert(conn_id, sink.clone());
+
+    let closed = CancellationToken::new();
+    tokio::spawn(forward_agent_events(
+        state.agent.runtime.subscribe_all_events(),
+        sink.clone(),
+        closed.clone(),
+    ));
+
     while let Some(msg) = stream.next().await {
         match msg {
             Ok(Message::Text(t)) => handle_text(&t, &state, &sink).await,
@@ -62,7 +73,33 @@ async fn handle_socket(socket: WebSocket, state: WsState) {
             _ => continue,
         }
     }
+    closed.cancel();
     state.connections.remove(&conn_id);
+}
+
+/// agent 事件转发任务：全局事件流 → 本连接的 agent.event notification。
+/// lagged 只丢自己（消费太慢），不拖累其他连接；连接关闭（token）或
+/// sink 写死时退出。
+async fn forward_agent_events(
+    mut events: broadcast::Receiver<(String, AgentEvent)>,
+    sink: WsSink,
+    closed: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            received = events.recv() => match received {
+                Ok((chat_room_id, event)) => {
+                    let n = AgentEventNotification { chat_room_id, event };
+                    if notify(&sink, "agent.event", &n).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            },
+            _ = closed.cancelled() => break,
+        }
+    }
 }
 
 async fn handle_text(text: &str, state: &WsState, sink: &WsSink) {
@@ -144,7 +181,8 @@ pub(crate) async fn notify<T: serde::Serialize>(
 
 // ─── 流式推送 ────────────────────────────────────────────────────
 
-/// chat_room.send 流式推送：runtime 事件 → agent.event notification。
+/// chat_room.send 启动 turn：成功即返回（事件经每连接的转发任务推送）；
+/// 启动失败（busy/重复请求等）以 agent.error 通知回发起连接。
 pub(crate) async fn push_chat(
     runtime: Arc<AgentHub>,
     chat_room_id: &str,
@@ -152,17 +190,12 @@ pub(crate) async fn push_chat(
     request_id: Option<String>,
     sink: WsSink,
 ) {
-    match runtime.start_chat_stream(chat_room_id, message, request_id).await {
-        Ok(mut rx) => {
-            while let Ok(ev) = rx.recv().await {
-                let _ = notify(&sink, "agent.event", &ev).await;
-                if matches!(ev, AgentEvent::Done | AgentEvent::Error { .. }) {
-                    break;
-                }
-            }
-        }
-        Err(e) => {
-            let _ = notify(&sink, "agent.error", &json!({ "error": format!("{e:?}") })).await;
-        }
+    if let Err(e) = runtime.start_chat_stream(chat_room_id, message, request_id).await {
+        let _ = notify(
+            &sink,
+            "agent.error",
+            &json!({ "chat_room_id": chat_room_id, "error": format!("{e:?}") }),
+        )
+        .await;
     }
 }

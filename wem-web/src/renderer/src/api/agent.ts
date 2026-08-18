@@ -10,7 +10,6 @@
 
 import { wsClient } from './ws'
 import type {
-  AgentEvent,
   ApprovalDecision,
   SessionMessage,
   ChatRoomSummary,
@@ -98,49 +97,31 @@ export async function getSession(id: string): Promise<{ messages: SessionMessage
   })
 }
 
-// ─── Chat 流式 ───
-
-/**
- * 发送消息并订阅流式事件。
- *
- * 返回 AbortController：调用方 abort() 时取消订阅并发 chat_room.abort。
- * onEvent 收 AgentEvent（内部标记 `{"type":"..."}`），done/error 时自动停止。
- */
-export function chatStream(
-  sessionId: string,
-  message: string,
-  requestId: string,
-  onEvent: (event: AgentEvent) => void,
-  onError: (error: Error) => void,
-  onDone: () => void,
-): AbortController {
-  const controller = new AbortController()
-  const off = wsClient.onNotification('agent.event', (raw) => {
-    const event = raw as AgentEvent
-    onEvent(event)
-    if (event.type === 'done') {
-      off()
-      onDone()
-    } else if (event.type === 'error') {
-      off()
-      onError(new Error(event.message))
-    }
-  })
-  wsClient
-    .rpc('chat_room.send', { chat_room_id: sessionId, message, request_id: requestId })
-    .catch((e) => {
-      off()
-      onError(e)
-    })
-  controller.signal.addEventListener('abort', () => {
-    off()
-    wsClient.rpc('chat_room.abort', { chat_room_id: sessionId }).catch(() => {})
-  })
-  return controller
-}
+// ─── Chat ───
 
 export async function abortSession(sessionId: string): Promise<void> {
   await wsClient.rpc('chat_room.abort', { chat_room_id: sessionId })
+}
+
+/** 发消息（事件经常驻 agent.event 订阅消费；request_id 缺省走无幂等路径） */
+export async function sendMessage(sessionId: string, message: string): Promise<void> {
+  await wsClient.rpc('chat_room.send', { chat_room_id: sessionId, message })
+}
+
+/** 手动压缩上下文（/compact） */
+export async function compactSession(sessionId: string): Promise<void> {
+  await wsClient.rpc('chat_room.compact', { chat_room_id: sessionId })
+}
+
+/** 权限规则快照（/permissions） */
+export async function listPermissions(
+  sessionId: string,
+): Promise<Array<import('./types').PermissionRule>> {
+  const r = await wsClient.rpc<{ rules: Array<import('./types').PermissionRule> }>(
+    'chat_room.permissions',
+    { chat_room_id: sessionId },
+  )
+  return r.rules ?? []
 }
 
 export async function resolvePermission(

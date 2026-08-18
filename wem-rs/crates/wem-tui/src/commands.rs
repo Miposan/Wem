@@ -7,6 +7,12 @@ use crate::app::{App, AppPhase, ChatEntry};
 /// Slash 命令描述条目（命令表 + 分派同源，供输入补全与 /help 展示）
 pub struct SlashCommand { pub name: &'static str, pub desc: &'static str }
 
+/// 补全候选（内置 + 自定义统一后的展示单元）
+pub struct CmdCandidate {
+    pub name: String,
+    pub desc: String,
+}
+
 pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "/help", desc: "Show commands & keys" },
     SlashCommand { name: "/quit", desc: "Exit" },
@@ -27,19 +33,49 @@ pub const COMMANDS: &[SlashCommand] = &[
 ];
 
 impl App {
-    pub fn cmd_candidates(&self) -> Vec<&'static SlashCommand> {
+    /// 命令补全候选（内置 + 自定义合并；纯读，刷新在按键侧 refresh_custom_commands）
+    pub fn cmd_candidates(&self) -> Vec<CmdCandidate> {
         if self.phase != AppPhase::Idle || !self.input.text.starts_with('/') {
             return Vec::new();
         }
         if self.input.text.contains(' ') {
             return Vec::new();
         }
-        COMMANDS.iter().filter(|c| c.name.starts_with(&self.input.text)).collect()
+        let prefix = self.input.text.as_str();
+        COMMANDS
+            .iter()
+            .map(|c| (c.name, c.desc))
+            .chain(self.custom_commands.iter().map(|c| (c.name.as_str(), c.desc.as_str())))
+            .filter(|(n, _)| n.starts_with(prefix))
+            .map(|(n, d)| CmdCandidate { name: n.to_string(), desc: d.to_string() })
+            .collect()
+    }
+
+    /// 自定义命令刷新（命令输入期间每次按键检查；mtime 签名一致时零读盘，
+    /// 改完命令文件下一次按键即生效）
+    pub(crate) fn refresh_custom_commands(&mut self) {
+        let mut sig: Vec<(std::path::PathBuf, Option<std::time::SystemTime>)> = Vec::new();
+        for dir in custom_command_dirs() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().is_some_and(|e| e == "md") {
+                        let mtime = entry.metadata().and_then(|m| m.modified()).ok();
+                        sig.push((path, mtime));
+                    }
+                }
+            }
+        }
+        if sig == self.custom_cmds_sig {
+            return;
+        }
+        self.custom_cmds_sig = sig;
+        self.custom_commands = load_custom_commands();
     }
 
     /// Tab 补全：单候选直接补全；多候选补全到当前选中项
     pub(crate) fn complete_command(&mut self) {
-        let cands: Vec<&str> = self.cmd_candidates().iter().map(|c| c.name).collect();
+        let cands: Vec<String> = self.cmd_candidates().iter().map(|c| c.name.clone()).collect();
         match cands.len() {
             0 => {}
             1 => {
@@ -47,7 +83,7 @@ impl App {
                 self.input.cursor = self.input.char_count();
             }
             _ => {
-                let chosen = cands[self.input.cmd_selected.min(cands.len() - 1)];
+                let chosen = cands[self.input.cmd_selected.min(cands.len() - 1)].clone();
                 if self.input.text.trim() != chosen {
                     self.input.text = format!("{} ", chosen);
                     self.input.cursor = self.input.char_count();
@@ -71,28 +107,8 @@ impl App {
     pub(crate) fn handle_slash_command(&mut self, cmd: &str) {
         match cmd {
             "/quit" | "/exit" => self.running = false,
-            "/help" => {
-                self.chat.entries.push(ChatEntry::SystemInfo { text: "Commands".into() });
-                for c in COMMANDS {
-                    self.chat.entries.push(ChatEntry::SystemInfo {
-                        text: format!("  {:<12} {}", c.name, c.desc),
-                    });
-                }
-                self.chat.entries.push(ChatEntry::SystemInfo { text: "Keys".into() });
-                let keys: &[(&str, &str)] = &[
-                    ("Enter", "Send message"),
-                    ("Shift+Enter", "New line"),
-                    ("Tab", "Complete /command"),
-                    ("Ctrl+C", "Cancel reply / Exit"),
-                    ("Shift+↑/↓", "Scroll chat"),
-                    ("↑/↓", "History / pick command"),
-                ];
-                for (k, d) in keys {
-                    self.chat.entries.push(ChatEntry::SystemInfo {
-                        text: format!("  {:<12} {}", k, d),
-                    });
-                }
-            }
+            // /help 与 ? 键共用帮助浮层（按键速查 + 命令列表）
+            "/help" => self.open_help_overlay(),
             "/clear" => {
                 self.chat.clear();
                 self.chat.entries.push(ChatEntry::SystemInfo { text: "Conversation cleared.".into() });
@@ -103,12 +119,8 @@ impl App {
             "/new" => {
                 self.picker.pending_new_session = true;
             }
-            "/model" => {
-                let models = self.agent.models.clone();
-                self.chat.entries.push(ChatEntry::SystemInfo {
-                    text: format!("Model: {}\n可用（/model <名称> 切换）: {}", self.env.model, models.join(", ")),
-                });
-            }
+            // 无参弹模型选择浮层（↑↓ 选、Enter 切换）
+            "/model" => self.open_model_picker(),
             cmd if cmd.starts_with("/model ") => {
                 let name = cmd[7..].trim().to_string();
                 if name.is_empty() {
@@ -202,8 +214,131 @@ entries  {}",
                 );
             }
             _ => {
-                self.chat.entries.push(ChatEntry::Error { text: format!("Unknown command: {}", cmd) });
+                // 自定义斜杠命令（.wem/commands/*.md）：模板展开 $ARGUMENTS 后走消息链路
+                if let Some(text) = self.try_custom_command(cmd) {
+                    self.chat.entries.push(ChatEntry::UserMessage { text: text.clone() });
+                    self.input.history.push(text.clone());
+                    self.input.history_index = 0;
+                    self.phase = crate::app::AppPhase::Thinking;
+                    self.chat.streaming_text.clear();
+                    self.chat.streaming_thinking.clear();
+                    self.scroll.auto_follow = true;
+                    self.agent.pending_message = Some(text);
+                } else {
+                    self.chat.entries.push(ChatEntry::Error { text: format!("Unknown command: {}", cmd) });
+                }
             }
         }
+    }
+
+    /// 自定义命令命中：/name args → 模板 $ARGUMENTS 展开。未命中返回 None。
+    /// （cmd 形如 "/foo bar baz"，与内置命令互斥——命中即不落内置 Unknown 分支）
+    fn try_custom_command(&self, cmd: &str) -> Option<String> {
+        let (name, args) = match cmd.split_once(' ') {
+            Some((n, rest)) => (n, rest.trim()),
+            None => (cmd, ""),
+        };
+        let custom = self.custom_commands.iter().find(|c| c.name == name)?;
+        Some(custom.template.replace("$ARGUMENTS", args))
+    }
+}
+
+// ─── 自定义命令（.wem/commands）───────────────────────────────
+
+/// 自定义斜杠命令（markdown 文件：可选 frontmatter + 模板正文）
+pub struct CustomCommand {
+    pub name: String,
+    pub desc: String,
+    pub template: String,
+}
+
+/// 自定义命令目录：项目级 + 用户级（同名时项目级优先——离任务更近的定义赢）
+fn custom_command_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![std::env::current_dir().unwrap_or_default().join(".wem").join("commands")];
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    dirs.push(home.join(".wem").join("commands"));
+    dirs
+}
+
+/// 解析一个命令文件：frontmatter（description / argument-hint）+ 正文模板。
+/// name = 文件名去扩展；正文空返回 None（空模板命令无意义）。
+fn parse_custom_command(path: &std::path::Path) -> Option<CustomCommand> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    // Windows 编辑器默认 CRLF：统一 LF，否则 frontmatter 首行 "---\r\n" 匹配不上，
+    // 整块 frontmatter 会被当正文发给模型
+    let raw = raw.replace("\r\n", "\n");
+    let name = path.file_stem()?.to_string_lossy().into_owned();
+    let (front, body) = match raw.strip_prefix("---\n") {
+        Some(rest) => match rest.find("\n---") {
+            Some(end) => (&rest[..end], rest[end + 4..].trim_start_matches('\n').to_string()),
+            None => ("", raw.clone()),
+        },
+        None => ("", raw.clone()),
+    };
+    if body.trim().is_empty() {
+        return None;
+    }
+    // frontmatter 只支持单行 key: value（description / argument-hint 两个键够用，
+    // 不引 yaml 依赖）
+    let mut desc = String::new();
+    for line in front.lines() {
+        if let Some(v) = line.strip_prefix("description:") {
+            desc = v.trim().to_string();
+        }
+    }
+    Some(CustomCommand { name: format!("/{name}"), desc, template: body })
+}
+
+/// 读全部自定义命令（项目级覆盖用户级同名；目录不存在 = 空贡献）
+pub fn load_custom_commands() -> Vec<CustomCommand> {
+    let mut out: Vec<CustomCommand> = Vec::new();
+    for dir in custom_command_dirs().into_iter().rev() {
+        // 用户级先入列（rev 后项目级后入，同名列内去重保留后者 = 项目级优先）
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "md")
+                && let Some(cmd) = parse_custom_command(&path) {
+                    out.retain(|c| c.name != cmd.name);
+                    out.push(cmd);
+                }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_frontmatter_and_body() {
+        let dir = std::env::temp_dir().join("wem_cmd_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("review.md");
+        std::fs::write(&p, "---\ndescription: 审查改动\n---\n请审查 $ARGUMENTS").unwrap();
+        let c = parse_custom_command(&p).unwrap();
+        assert_eq!(c.name, "/review");
+        assert_eq!(c.desc, "审查改动");
+        assert_eq!(c.template, "请审查 $ARGUMENTS");
+
+        // 无 frontmatter
+        std::fs::write(&p, "直接正文").unwrap();
+        let c = parse_custom_command(&p).unwrap();
+        assert_eq!(c.desc, "");
+        assert_eq!(c.template, "直接正文");
+
+        // CRLF 行尾（Windows 编辑器默认）：frontmatter 照常识别，正文不带 \r
+        std::fs::write(&p, "---\r\ndescription: 审查改动\r\n---\r\n请审查 $ARGUMENTS").unwrap();
+        let c = parse_custom_command(&p).unwrap();
+        assert_eq!(c.desc, "审查改动");
+        assert_eq!(c.template, "请审查 $ARGUMENTS");
+
+        // 空正文：不成为命令
+        std::fs::write(&p, "---\ndescription: x\n---\n").unwrap();
+        assert!(parse_custom_command(&p).is_none());
     }
 }

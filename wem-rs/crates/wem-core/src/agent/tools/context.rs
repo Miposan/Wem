@@ -46,6 +46,8 @@ pub struct ToolContext {
     pub cancel: tokio_util::sync::CancellationToken,
     pub progress: tokio::sync::broadcast::Sender<AgentEvent>,
     pub exec: Arc<ExecManager>,
+    /// 后台任务管理（shell_exec 的 run_in_background 用）
+    pub background: Arc<crate::agent::exec::BackgroundTaskManager>,
     pub file_tracker: Arc<super::file_tracker::FileReadTracker>,
     pub context_used: u32,
     pub context_max: u32,
