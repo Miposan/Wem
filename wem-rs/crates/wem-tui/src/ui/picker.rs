@@ -45,7 +45,7 @@ pub fn render(f: &mut Frame, app: &App) {
         for (i, item) in app.picker.resume_items.iter().enumerate() {
             let selected = i == app.picker.resume_selected;
             let marker = if selected { "▶ " } else { "  " };
-            let title = truncate_display(&item.title, title_w);
+            let title = super::text::truncate_display(&item.title, title_w);
             let count = format!("{}条", item.message_count);
             let time = format_time(&item.updated_at);
             let title_style = if selected {
@@ -86,7 +86,13 @@ pub fn render_commands(f: &mut Frame, app: &App, input_area: Rect) {
     }
 
     let name_w = cands.iter().map(|c| c.name.len()).max().unwrap_or(0);
-    let desc_w = cands.iter().map(|c| c.desc.len()).max().unwrap_or(0);
+    // desc 可用宽：浮层不超过输入框宽（长描述截断加省略号，防止浮层撑爆窄终端）
+    let avail = (input_area.width as usize).saturating_sub(name_w + 5);
+    let desc_w = cands
+        .iter()
+        .map(|c| c.desc.chars().count().min(avail))
+        .max()
+        .unwrap_or(0);
     // 浮层内宽 = 前导空格 + 命令名列 + 间距 + 描述列 + 尾留白
     let inner_w = name_w + 2 + desc_w + 2;
     // 全部候选显示，但不超过输入框上方的可用行数（避免浮层溢出顶部）
@@ -114,11 +120,17 @@ pub fn render_commands(f: &mut Frame, app: &App, input_area: Rect) {
                 Style::default().fg(theme::subtle()),
             )
         };
+        // 描述截断到统一列宽（按字符截，加省略号）
+        let desc: String = if c.desc.chars().count() > desc_w {
+            super::text::truncate_display(c.desc, desc_w)
+        } else {
+            format!("{:<width$}", c.desc, width = desc_w)
+        };
         let mut spans = vec![
             Span::raw(" "),
             Span::styled(format!("{:<width$}", c.name, width = name_w), name_style),
             Span::raw("  "),
-            Span::styled(c.desc.to_string(), desc_style),
+            Span::styled(desc, desc_style),
         ];
         // 选中行尾留白也反色，整行铺满高亮（与非选中行的默认背景形成对比）
         if selected {
@@ -138,15 +150,6 @@ fn format_time(iso: &str) -> String {
     } else {
         iso.to_string()
     }
-}
-
-fn truncate_display(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
-    t.push('…');
-    t
 }
 
 /// 居中弹窗区域（标准 ratatui 配方）

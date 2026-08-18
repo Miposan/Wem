@@ -67,7 +67,7 @@ pub(super) async fn handle(
     match method {
         "agent.model.list" => to_value(json!({ "models": runtime.list_models() })),
         "agent.stats" => to_value(runtime.stats()),
-        "agent.config.get" => to_value(&state.agent.config_info),
+        "agent.config.get" => to_value(&*state.agent.config_info.read().expect("config_info lock poisoned")),
         _ => Err(AppError::BadRequest(format!("未知 method: {method}（METHOD_NOT_FOUND）"))),
     }
 }
@@ -129,6 +129,24 @@ async fn handle_chat_room(
             tokio::spawn(async move {
                 push_chat(runtime, &p.chat_room_id, p.message, p.request_id, sink).await;
             });
+            to_value(json!({ "ok": true }))
+        }
+        // 权限规则快照（/permissions：deny 组在前，组内按来源优先级）
+        "permissions" => {
+            let p: ChatRoomIdParams = decode(params)?;
+            let rules = runtime
+                .list_permissions(&p.chat_room_id)
+                .await
+                .map_err(AppError::BadRequest)?;
+            to_value(json!({ "rules": rules }))
+        }
+        // 手动压缩（/compact：与自动压缩同一条管线）
+        "compact" => {
+            let p: ChatRoomIdParams = decode(params)?;
+            runtime
+                .force_compact(&p.chat_room_id)
+                .await
+                .map_err(AppError::BadRequest)?;
             to_value(json!({ "ok": true }))
         }
         "resolve_permission" => {

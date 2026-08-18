@@ -55,6 +55,16 @@ impl ModelRegistry {
         self.entries.get(model)
     }
 
+    /// 路由解析（空名回退默认模型），返回（实际模型名, provider）。
+    /// 统一错误文案；loop/手动压缩/切模型共这一处（原来三处各写一份已开始漂移）
+    pub fn resolve_route(&self, model: &str) -> Result<(String, Arc<dyn crate::agent::provider::Provider>), String> {
+        let name = if model.is_empty() { self.default_model().to_string() } else { model.to_string() };
+        let entry = self
+            .resolve(&name)
+            .ok_or_else(|| format!("模型 '{name}' 未注册（无对应 provider 端点）"))?;
+        Ok((name, entry.provider.clone()))
+    }
+
     /// 回退链：default_model 命中 → 否则第一个已注册模型（配置不一致时不 panic）
     fn resolve_default(&self) -> Option<&ModelEntry> {
         self.entries
@@ -77,5 +87,14 @@ impl ModelRegistry {
         let mut names: Vec<String> = self.entries.keys().cloned().collect();
         names.sort();
         names
+    }
+
+    /// 端点数量（reload 摘要用；按 provider id 去重）
+    pub fn provider_count(&self) -> usize {
+        self.entries
+            .values()
+            .map(|e| e.info.id.as_str())
+            .collect::<std::collections::HashSet<_>>()
+            .len()
     }
 }

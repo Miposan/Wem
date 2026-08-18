@@ -56,6 +56,15 @@ pub trait DaemonApi: Send + Sync {
 
     async fn stats(&self) -> Result<StatsSnapshot, String>;
 
+    /// 房间权限规则快照（/permissions 展示）
+    async fn list_permissions(
+        &self,
+        chat_room_id: &str,
+    ) -> Result<Vec<wem_protocol::permission::PermissionRule>, String>;
+
+    /// 手动触发压缩（/compact）
+    async fn compact(&self, chat_room_id: &str) -> Result<(), String>;
+
     // ─── knowledge（docs 视图）────────────────────────────
 
     async fn list_documents(&self) -> Result<Vec<Document>, String>;

@@ -57,7 +57,7 @@ impl RuleSource {
 }
 
 /// 一条完整规则
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PermissionRule {
     pub source: RuleSource,
     pub behavior: Behavior,

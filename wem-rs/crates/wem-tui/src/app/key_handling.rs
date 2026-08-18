@@ -121,12 +121,22 @@ impl App {
     }
 
     fn submit_input(&mut self) {
-        let text = self.input.text.trim().to_string();
+        let mut text = self.input.text.trim().to_string();
         if text.is_empty() { return; }
         if text.starts_with('/') {
             if text == "/" {
                 self.chat.entries.push(ChatEntry::SystemInfo { text: "输入命令名，或按 Tab 补全（/help 查看全部）".into() });
                 return;
+            }
+            // 非完整命令名（前缀）且浮层有候选 → 执行浮层选中项（对标 CC/Codex 的命令菜单行为）
+            let known = crate::commands::COMMANDS.iter().any(|c| {
+                text == c.name || text.starts_with(&format!("{} ", c.name))
+            });
+            if !known {
+                let sel = self.input.cmd_selected;
+                if let Some(cand) = self.cmd_candidates().get(sel) {
+                    text = cand.name.to_string();
+                }
             }
             self.handle_slash_command(&text);
             self.input.clear();

@@ -11,6 +11,9 @@ pub struct SessionPicker {
     pub pending_resume_picker: bool,
     pub pending_new_session: bool,
     pub pending_stats: bool,
+    pub pending_permissions: bool,
+    pub pending_compact: bool,
+    pub pending_diff: bool,
 }
 
 impl SessionPicker {
@@ -22,6 +25,9 @@ impl SessionPicker {
             pending_resume_picker: false,
             pending_new_session: false,
             pending_stats: false,
+            pending_permissions: false,
+            pending_compact: false,
+            pending_diff: false,
         }
     }
 }

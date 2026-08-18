@@ -235,6 +235,27 @@ impl DaemonApi for AgentClient {
         self.rpc::<StatsSnapshot>("agent.stats", Value::Null).await
     }
 
+    async fn list_permissions(
+        &self,
+        chat_room_id: &str,
+    ) -> Result<Vec<wem_protocol::permission::PermissionRule>, String> {
+        #[derive(serde::Deserialize)]
+        struct R { rules: Vec<wem_protocol::permission::PermissionRule> }
+        let r: R = self
+            .rpc::<R>("chat_room.permissions", serde_json::json!({ "chat_room_id": chat_room_id }))
+            .await?;
+        Ok(r.rules)
+    }
+
+    async fn compact(&self, chat_room_id: &str) -> Result<(), String> {
+        self.rpc::<serde_json::Value>(
+            "chat_room.compact",
+            serde_json::json!({ "chat_room_id": chat_room_id }),
+        )
+        .await
+        .map(|_| ())
+    }
+
     // ─── knowledge 业务（docs 视图）──────────────────────────
 
     async fn list_documents(&self) -> Result<Vec<Document>, String> {

@@ -7,7 +7,7 @@
 //! （ChatRoomManager + 模型注册表 + 工具注册表 + hooks + 统计）。
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use tokio::sync::{broadcast, Mutex};
 
@@ -26,11 +26,14 @@ use crate::agent::tools::ToolRegistry;
 pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;
 
 /// 顶层编排器（daemon 持有一个实例）
+///
+/// registry 与 hooks 是共享可替换状态（RwLock）：reload_config 原地换新，
+/// AgentLoop 持同一 Arc，正在跑的 loop 下一轮 turn 即用新配置（当前轮不中断）。
 pub struct AgentHub {
     chat_room_manager: Arc<ChatRoomManager>,
-    registry: ModelRegistry,
+    registry: Arc<RwLock<ModelRegistry>>,
     tools: Arc<ToolRegistry>,
-    hooks: crate::agent::hooks::HookEngine,
+    hooks: Arc<RwLock<crate::agent::hooks::HookEngine>>,
     stats: Arc<crate::agent::stats::AgentStats>,
 }
 
@@ -43,11 +46,34 @@ impl AgentHub {
     ) -> Self {
         Self {
             chat_room_manager,
-            registry,
+            registry: Arc::new(RwLock::new(registry)),
             tools,
-            hooks,
+            hooks: Arc::new(RwLock::new(hooks)),
             stats: Arc::new(crate::agent::stats::AgentStats::new()),
         }
+    }
+
+    /// 热重载 agent 配置：读配置 → 重建 providers/registry/hooks → 全部成功才提交。
+    /// 两阶段提交：全局配置快照与 registry/hooks 同批替换——任一步失败全部保留旧态
+    /// （避免「全局新配置 + 运行时旧状态」的分裂）。
+    /// 生效语义：下一轮 turn（正在跑的 turn 不中断）。
+    /// 不在热更范围（重启生效）：MCP 连接与工具集、server 绑定、数据库路径。
+    pub fn reload_config(&self) -> Result<ReloadSummary, String> {
+        let cfg = wem_protocol::config::read_config()?;
+        let providers = crate::agent::provider::build_from_config(&cfg.agent)?;
+        let registry = ModelRegistry::from_providers(providers, cfg.agent.default_model.clone());
+        let summary = ReloadSummary {
+            default_model: registry.default_model().to_string(),
+            default_provider: registry.default().info.id.clone(),
+            provider_count: registry.provider_count(),
+            max_tokens: cfg.agent.max_tokens,
+        };
+        let hooks = crate::agent::hooks::HookEngine::new(cfg.agent.hooks.clone());
+        // 提交阶段（构建全成之后才开始动状态）
+        wem_protocol::config::commit_config(cfg);
+        *self.registry.write().expect("registry lock poisoned") = registry;
+        *self.hooks.write().expect("hooks lock poisoned") = hooks;
+        Ok(summary)
     }
 
     // ─── 房间管理 ─────────────────────────────────────────────
@@ -180,16 +206,71 @@ impl AgentHub {
 
     // ─── 信息查询 ────────────────────────────────────────────
 
-    pub fn list_models(&self) -> Vec<String> { self.registry.list_models() }
+    pub fn list_models(&self) -> Vec<String> {
+        self.registry.read().expect("registry lock poisoned").list_models()
+    }
 
     pub fn stats(&self) -> crate::agent::stats::StatsSnapshot { self.stats.snapshot() }
+
+    /// 房间权限规则快照（/permissions 命令用；deny 组在前、组内按来源优先级）
+    pub async fn list_permissions(&self, id: &str) -> Result<Vec<wem_protocol::permission::PermissionRule>, String> {
+        let runtime = self.chat_room_manager.get_runtime(id)
+            .ok_or_else(|| "房间不存在".to_string())?;
+        let permission = runtime.lock().await.permission.clone();
+        let p = permission.lock().await;
+        Ok(p.list_rules())
+    }
+
+    /// 手动触发压缩（/compact 命令用）。走与自动压缩同一条 compact 管线：
+    /// 追加 boundary + LLM 摘要 + 刷新派生视图。
+    ///
+    /// 与 turn 互斥：自动压缩在 loop 的 turn 间隙执行，手动压缩必须避开进行中的
+    /// turn——压缩把旧事件收进摘要，而 turn 的工具结果随后才落流，会产生孤儿
+    /// tool_result（协议 400）。检查与占位在同一把 runtime 锁内完成（start_chat
+    /// 的检查+置 Running 也在锁内），压缩期间新 turn 被 ChatRoomBusy 拒绝。
+    pub async fn force_compact(&self, id: &str) -> Result<(), String> {
+        let room = self.chat_room_manager.get_chat_room(id)
+            .ok_or_else(|| "房间不存在".to_string())?;
+        let cm = self.chat_room_manager.get_context_manager(id)
+            .ok_or_else(|| "房间不存在".to_string())?;
+        let runtime = self.chat_room_manager.get_runtime(id)
+            .ok_or_else(|| "房间不存在".to_string())?;
+        {
+            let mut rt = runtime.lock().await;
+            if matches!(rt.state, wem_protocol::event::SessionState::Running
+                | wem_protocol::event::SessionState::WaitingApproval) {
+                return Err("会话进行中，完成当前回复后再压缩".to_string());
+            }
+            // 占位（不发事件）：压缩期间 start_chat 因 Running 拒绝新 turn
+            rt.set_state(wem_protocol::event::SessionState::Running);
+        }
+
+        // 路由（空 → 默认模型；热重载后 read 到最新 registry）
+        let model = runtime.lock().await.config.model.clone();
+        let route = {
+            let registry = self.registry.read().expect("registry lock poisoned");
+            registry.resolve_route(&model)
+        };
+        let result = match route {
+            Ok((model, provider)) => {
+                let rm = self.chat_room_manager.clone();
+                let persist: PersistFn = Arc::new(move |id: &str, actor: &str, event: ChatRoomEvent| {
+                    rm.append_chat_room_event(id, actor, event);
+                });
+                cm.lock().await.compact(&room, id, crate::agent::chat_room::MAIN_ACTOR, provider.as_ref(), &model, &persist).await;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        };
+        // 恢复空闲（成功失败都恢复——占位只为了压缩期间的互斥）
+        runtime.lock().await.set_state(wem_protocol::event::SessionState::Idle);
+        result
+    }
 
     pub async fn set_chat_room_model(&self, id: &str, model: String) -> Result<(), String> {
         let runtime = self.chat_room_manager.get_runtime(id)
             .ok_or_else(|| "房间不存在".to_string())?;
-        if self.registry.resolve(&model).is_none() {
-            return Err(format!("模型 '{model}' 未注册（无对应 provider 端点）"));
-        }
+        self.registry.read().expect("registry lock poisoned").resolve_route(&model)?;
         runtime.lock().await.config.model = model;
         Ok(())
     }
@@ -221,7 +302,7 @@ impl AgentHub {
         });
 
         let loop_runner = AgentLoop::new(AgentLoopDeps {
-            registry: Arc::new(self.registry.clone()),
+            registry: self.registry.clone(),
             tools: self.tools.clone(),
             event_tx,
             cancel,
@@ -242,6 +323,15 @@ impl AgentHub {
 
         Ok(rx)
     }
+}
+
+/// reload 结果摘要（RPC 应答 + config_info 更新的数据源）
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ReloadSummary {
+    pub default_model: String,
+    pub default_provider: String,
+    pub provider_count: usize,
+    pub max_tokens: u32,
 }
 
 // ─── 错误类型 ──────────────────────────────────────────────────

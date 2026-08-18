@@ -33,6 +33,9 @@ tracing = "0.1"
 # 异步流（WebSocket split）
 futures = "0.3"
 
+# 配置文件监听（wem.json 热重载：变更自动生效，无感更新）
+notify = "8"
+
 [dev-dependencies]
 # WS 集成验证 client
 tokio-tungstenite = "0.26"

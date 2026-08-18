@@ -80,7 +80,7 @@ pub type PersistFn = Arc<dyn Fn(&str, &str, ChatRoomEvent) + Send + Sync>;
 /// AgentLoop 的外部依赖集（daemon 组装一次，AgentLoop 每次会话消息创建时领取）
 pub struct AgentLoopDeps {
     /// 模型路由表（模型名 → 端点 provider）
-    pub registry: Arc<ModelRegistry>,
+    pub registry: Arc<std::sync::RwLock<ModelRegistry>>,
     /// 工具注册表，按名称查找工具
     pub tools: Arc<ToolRegistry>,
     /// 事件广播发送端（流式推给客户端）
@@ -93,8 +93,8 @@ pub struct AgentLoopDeps {
     pub context_manager: Arc<Mutex<ContextManager>>,
     /// 权限引擎（deny/ask 黑名单 + 危险路径保护）
     pub permission: Arc<Mutex<PermissionEngine>>,
-    /// 生命周期 hooks（PreToolUse/PostToolUse）
-    pub hooks: crate::agent::hooks::HookEngine,
+    /// 生命周期 hooks（PreToolUse/PostToolUse；共享可替换，热重载生效）
+    pub hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
     /// 全局统计聚合器（跨 session 累计）
     pub stats: Arc<crate::agent::stats::AgentStats>,
     /// 会话运行时状态（审批等待 / 请求去重）
@@ -102,7 +102,7 @@ pub struct AgentLoopDeps {
 }
 
 pub struct AgentLoop {
-    registry: Arc<ModelRegistry>,
+    registry: Arc<std::sync::RwLock<ModelRegistry>>,
     pub(crate) tools: Arc<ToolRegistry>,
     pub(crate) permission: Arc<Mutex<PermissionEngine>>,
     pub(crate) context_manager: Arc<Mutex<ContextManager>>, // 组装/压缩/计量（窗口上限从 snapshot 拿）
@@ -110,7 +110,7 @@ pub struct AgentLoop {
     pub(crate) event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
     pub(crate) cancel: tokio_util::sync::CancellationToken,
     persist_fn: PersistFn,
-    pub(crate) hooks: crate::agent::hooks::HookEngine,
+    pub(crate) hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
     stats: Arc<crate::agent::stats::AgentStats>,
     pub(crate) runtime: Arc<Mutex<crate::agent::chat_room::AgentRuntime>>,
 }
@@ -164,7 +164,11 @@ pub enum AgentError {
 
 /// 每一轮 LLM 调用的输入参数
 struct TurnInput {
-    model: String,                          // 本次使用的模型
+    model: String,                          // 本次使用的模型（空名已在 prepare 回退默认）
+    /// 路由结果（turn 开始时解析一次；None = 未注册，stream 阶段报错）。
+    /// 不二次解析的原因：热重载落在 turn 中途时，同一 turn 的组装计量与
+    /// 实际请求会错位到不同 provider
+    provider: Option<Arc<dyn crate::agent::provider::Provider>>,
     system: String,                         // system prompt
     tool_defs: Vec<ToolDef>,                // 工具定义（发给 LLM 的格式）
     allowed_tools: Vec<String>,             // 允许使用的工具名列表
@@ -373,17 +377,19 @@ impl AgentLoop {
             let rt = self.runtime.lock().await;
             (rt.config.clone(), rt.user_context.clone())
         };
-        let model = if agent_config.model.is_empty() {
-            self.registry.default_model().to_string()
-        } else {
-            agent_config.model.clone()
+        // 块作用域持锁取路由（guard 不跨 await；热重载后下一轮 read 到新 registry）
+        let (model, provider) = {
+            let registry = self.registry.read().expect("registry lock poisoned");
+            let model = if agent_config.model.is_empty() {
+                registry.default_model().to_string()
+            } else {
+                agent_config.model.clone()
+            };
+            let provider = registry.resolve(&model).map(|e| e.provider.clone());
+            (model, provider)
         };
-        let provider = self
-            .registry
-            .resolve(&model)
-            .map(|e| e.provider.clone());
 
-        let assembled = if let Some(provider) = provider {
+        let assembled = if let Some(route_provider) = provider.as_ref() {
             self.context_manager.lock().await.assemble(AssembleRequest {
                 room: room.clone(),
                 user_msg: Message::user(String::new()), // 触发消息已在房间流/缓存中
@@ -391,7 +397,7 @@ impl AgentLoop {
                 user_context,
                 agent_config: agent_config.clone(),
                 tools: self.tools.clone(),
-                provider,
+                provider: route_provider.clone(),
                 model: model.clone(),
                 persist: self.persist_fn.clone(),
             }).await
@@ -399,6 +405,7 @@ impl AgentLoop {
             // 模型未注册：带空上下文走，stream_model_response 会报错
             return TurnInput {
                 model,
+                provider: None,
                 system: prompt::build_system_prompt(
                     &agent_config.allowed_tools,
                     &self.tools,
@@ -416,6 +423,7 @@ impl AgentLoop {
 
         TurnInput {
             model,
+            provider,
             system: assembled.system,
             tool_defs: assembled.tool_defs,
             allowed_tools: agent_config.allowed_tools.clone(),
@@ -430,18 +438,15 @@ impl AgentLoop {
     /// 通过 retry 包装 Provider 调用，失败时自动指数退避重试。
     /// 流式事件被解析为文本增量和工具调用片段，拼接为完整输出。
     async fn stream_model_response(&self, turn: &TurnInput) -> Result<ModelOutput, AgentError> {
-        // 按会话模型路由到对应端点（路由层）。空模型（会话未指定，daemon/WS 创建时省略）
-        // 回退默认模型名 —— 恢复旧实现"未指定用配置默认"的语义，provider 收到非空名。
-        let model_name = if turn.model.is_empty() {
-            self.registry.default_model().to_string()
-        } else {
-            turn.model.clone()
-        };
-        let entry = self
-            .registry
-            .resolve(&model_name)
-            .ok_or_else(|| AgentError::ProviderError(format!("模型 '{}' 未注册（无对应 provider 端点）", model_name)))?;
-        let provider = entry.provider.clone();
+        // 路由结果由 prepare_turn 解析一次后随 TurnInput 携带（turn 内一致性；
+        // None = 模型未注册，此处报错）
+        let model_name = turn.model.clone();
+        let provider = turn.provider.clone().ok_or_else(|| {
+            AgentError::ProviderError(format!(
+                "模型 '{}' 未注册（无对应 provider 端点）",
+                model_name
+            ))
+        })?;
         let system = turn.system.clone();
         let messages = turn.messages.clone();
         let tool_defs = turn.tool_defs.clone();

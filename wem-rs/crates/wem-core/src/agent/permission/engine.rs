@@ -125,6 +125,12 @@ impl RuleSet {
         }
         .retain(|r| !(r.source == source && r.value == *value));
     }
+
+    /// 全部规则快照（deny 组在前、ask 组在后；组内 source 优先级降序）。
+    /// /permissions 命令经 RPC 透传给前端展示。
+    pub fn list(&self) -> Vec<PermissionRule> {
+        self.deny.iter().chain(self.ask.iter()).cloned().collect()
+    }
 }
 
 // ─── PermissionEngine ──────────────────────────────────────────
@@ -163,6 +169,11 @@ impl PermissionEngine {
 
     pub fn mode(&self) -> PermissionMode {
         self.mode
+    }
+
+    /// 规则快照（/permissions 展示用；deny 组在前）
+    pub fn list_rules(&self) -> Vec<PermissionRule> {
+        self.rules.list()
     }
 
     /// 核心决策入口 — 对照 hasPermissionsToUseToolInner
@@ -255,6 +266,25 @@ impl PermissionEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_rules_deny_first_then_ask_session_priority() {
+        // list 输出：deny 组在前、ask 组在后；组内 Session > Project > Global
+        let mut set = RuleSet::from_loaded(vec![
+            LoadedRule { source: RuleSource::Global, behavior: Behavior::Ask, value: RuleValue::tool("shell_exec") },
+            LoadedRule { source: RuleSource::Project, behavior: Behavior::Deny, value: RuleValue::tool("file_write") },
+        ]);
+        // 会话内落一条 deny（应插 deny 组首）
+        set.add_session(RuleValue::with_content("shell_exec", "rm -rf:*"), Behavior::Deny);
+        let engine = PermissionEngine::with_config(Default::default(), set);
+
+        let rules = engine.list_rules();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0].value.tool_name, "shell_exec"); // Session deny 最前
+        assert_eq!(rules[0].source, RuleSource::Session);
+        assert_eq!(rules[1].value.tool_name, "file_write"); // Project deny
+        assert_eq!(rules[2].behavior, Behavior::Ask); // ask 组在后
+    }
 
     fn call_read(path: &str) -> ToolCall<'_> {
         ToolCall {

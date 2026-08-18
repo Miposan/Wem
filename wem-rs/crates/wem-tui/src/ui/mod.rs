@@ -22,6 +22,7 @@ pub mod markdown;
 pub mod picker;
 pub mod screen;
 pub mod selection;
+pub mod text;
 pub mod theme;
 
 pub use screen::render;

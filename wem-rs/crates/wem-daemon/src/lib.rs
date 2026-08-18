@@ -6,6 +6,7 @@
 //! 服务端二进制入口在 main.rs（wem-daemon）；库供初始化/测试复用。
 
 mod agent_handler;
+pub mod config_watcher;
 pub mod init;
 pub mod server;
 pub mod ws;

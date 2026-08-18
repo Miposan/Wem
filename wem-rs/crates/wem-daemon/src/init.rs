@@ -17,7 +17,7 @@ use crate::{AgentConfigInfo, AgentState};
 
 /// 初始化的全部产物，供 daemon 启动使用
 pub struct DaemonContext {
-    pub config: &'static Config,
+    pub config: Arc<Config>,
     pub agent_state: Arc<AgentState>,
     pub store: Arc<SqliteStore>,
     pub asset_data_root: String,
@@ -31,11 +31,11 @@ pub async fn init() -> DaemonContext {
         std::process::exit(1);
     });
 
-    let model_registry = build_model_registry(cfg);
+    let model_registry = build_model_registry(&cfg);
     let store = Arc::new(SqliteStore::new(db.clone()));
-    let tools = build_tools(cfg, store.clone()).await;
-    let runtime = build_runtime(cfg, db, model_registry.clone(), tools);
-    let agent_state = build_agent_state(cfg, runtime, &model_registry);
+    let tools = build_tools(&cfg, store.clone()).await;
+    let runtime = build_runtime(&cfg, db, model_registry.clone(), tools);
+    let agent_state = build_agent_state(&cfg, runtime, &model_registry);
     let asset_data_root = derive_asset_root(&cfg.database.path);
 
     DaemonContext {
@@ -94,12 +94,12 @@ fn build_agent_state(
 ) -> Arc<AgentState> {
     Arc::new(AgentState {
         runtime,
-        config_info: AgentConfigInfo {
+        config_info: std::sync::RwLock::new(AgentConfigInfo {
             provider: model_registry.default().info.id.clone(),
             model: model_registry.default_model().to_string(),
             max_tokens: cfg.agent.max_tokens,
             max_context_tokens: DEFAULT_MAX_CONTEXT_TOKENS,
-        },
+        }),
     })
 }
 

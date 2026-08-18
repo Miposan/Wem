@@ -180,16 +180,97 @@ fn summarize_args(input: &serde_json::Value) -> String {
     if let Some(obj) = input.as_object() {
         for key in &["command", "path", "file_path", "query", "pattern", "url"] {
             if let Some(v) = obj.get(*key).and_then(|v| v.as_str()) {
-                return truncate_display(v, 60);
+                return crate::ui::text::truncate_display(v, 60);
             }
         }
     }
-    truncate_display(&input.to_string(), 60)
+    crate::ui::text::truncate_display(&input.to_string(), 60)
 }
 
-fn truncate_display(s: &str, max: usize) -> String {
-    if s.chars().count() <= max { return s.to_string(); }
-    let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
-    t.push('…');
-    t
+
+// ─── 命令后台执行（/permissions /compact /diff）────────────
+
+impl App {
+    /// /permissions：房间权限规则快照（deny 组在前；bypass 模型下 allow 无增量不存）
+    pub async fn show_permissions(&mut self) {
+        let id = self.agent.chat_room_id.clone();
+        match self.agent.client.list_permissions(&id).await {
+            Ok(rules) => {
+                let mut lines = vec!["Permission rules（deny 组在前，组内 Session > Project > Global）".to_string()];
+                if rules.is_empty() {
+                    lines.push("  （无 deny/ask 规则 — bypass 默认放行 + 危险路径硬拦截）".into());
+                }
+                for r in &rules {
+                    let behavior = match r.behavior {
+                        wem_protocol::permission::Behavior::Deny => "deny",
+                        wem_protocol::permission::Behavior::Ask => "ask",
+                        wem_protocol::permission::Behavior::Allow => "allow",
+                    };
+                    let source = match r.source {
+                        wem_protocol::permission::RuleSource::Global => "global",
+                        wem_protocol::permission::RuleSource::Project => "project",
+                        wem_protocol::permission::RuleSource::Session => "session",
+                    };
+                    let content = r.value.rule_content.as_deref()
+                        .map(|c| format!("({c})"))
+                        .unwrap_or_default();
+                    lines.push(format!("  {:<5} {:<8} {}{}", behavior, source, r.value.tool_name, content));
+                }
+                self.chat.entries.push(ChatEntry::SystemInfo { text: lines.join("\n") });
+            }
+            Err(e) => self.chat.entries.push(ChatEntry::Error { text: format!("permissions 失败: {e}") }),
+        }
+    }
+
+    /// /compact：手动触发压缩（与自动压缩同一条管线）
+    pub async fn do_compact(&mut self) {
+        let id = self.agent.chat_room_id.clone();
+        match self.agent.client.compact(&id).await {
+            Ok(()) => self.chat.entries.push(ChatEntry::SystemInfo {
+                text: "✓ 上下文已压缩：旧对话收进摘要，窗口已释放".into(),
+            }),
+            Err(e) => self.chat.entries.push(ChatEntry::Error { text: format!("compact 失败: {e}") }),
+        }
+    }
+
+    /// /diff：working_dir 的未提交改动（git diff --stat + 未跟踪文件）
+    pub async fn show_diff(&mut self) {
+        let dir = self.env.working_dir.clone();
+        let out = tokio::task::spawn_blocking(move || {
+            let stat = std::process::Command::new("git")
+                .args(["diff", "--stat", "HEAD"])
+                .current_dir(&dir)
+                .output()
+                .ok()?;
+            let untracked = std::process::Command::new("git")
+                .args(["status", "--porcelain"])
+                .current_dir(&dir)
+                .output()
+                .ok()?;
+            let stat_s = String::from_utf8_lossy(&stat.stdout).trim().to_string();
+            let untracked_s = String::from_utf8_lossy(&untracked.stdout)
+                .lines()
+                .filter(|l| l.starts_with("??"))
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut parts = Vec::new();
+            if !stat_s.is_empty() {
+                parts.push(stat_s);
+            }
+            if !untracked_s.is_empty() {
+                parts.push(format!("untracked:\n{}", untracked_s));
+            }
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        })
+        .await
+        .unwrap_or(None);
+
+        match out {
+            Some(text) => self.chat.entries.push(ChatEntry::SystemInfo { text }),
+            None => self.chat.entries.push(ChatEntry::SystemInfo {
+                text: "无未提交改动（或非 git 仓库）".into(),
+            }),
+        }
+    }
 }

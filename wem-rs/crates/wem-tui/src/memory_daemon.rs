@@ -101,6 +101,17 @@ impl DaemonApi for MemoryDaemon {
         Ok(self.runtime.stats())
     }
 
+    async fn list_permissions(
+        &self,
+        chat_room_id: &str,
+    ) -> Result<Vec<wem_protocol::permission::PermissionRule>, String> {
+        self.runtime.list_permissions(chat_room_id).await
+    }
+
+    async fn compact(&self, chat_room_id: &str) -> Result<(), String> {
+        self.runtime.force_compact(chat_room_id).await
+    }
+
     async fn list_documents(&self) -> Result<Vec<Document>, String> {
         self.store.list_all_documents().map_err(|e| format!("{e:?}"))
     }

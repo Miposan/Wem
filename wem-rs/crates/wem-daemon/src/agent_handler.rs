@@ -10,9 +10,11 @@ use serde::Serialize;
 use wem_core::agent::hub::AgentHub;
 
 /// WS 共享状态，持有 AgentHub 和配置信息
+///
+/// config_info 是给前端展示的快照（agent.config.get），热重载时由 reload RPC 原地更新
 pub struct AgentState {
     pub runtime: Arc<AgentHub>,
-    pub config_info: AgentConfigInfo,
+    pub config_info: std::sync::RwLock<AgentConfigInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]

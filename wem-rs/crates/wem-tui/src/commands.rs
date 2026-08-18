@@ -18,6 +18,11 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "/theme", desc: "Show / switch color theme" },
     SlashCommand { name: "/cost", desc: "Show token usage" },
     SlashCommand { name: "/stats", desc: "Show agent run stats" },
+    SlashCommand { name: "/status", desc: "Session status summary" },
+    SlashCommand { name: "/compact", desc: "Compact context now" },
+    SlashCommand { name: "/permissions", desc: "Show permission rules" },
+    SlashCommand { name: "/diff", desc: "Show working-dir changes" },
+    SlashCommand { name: "/init", desc: "Generate AGENTS.md for this project" },
     SlashCommand { name: "/history", desc: "Show entry count" },
 ];
 
@@ -148,6 +153,53 @@ impl App {
             }
             "/stats" => {
                 self.picker.pending_stats = true;
+            }
+            "/status" => {
+                // 会话状态汇总（数据全在 env：模型/上下文/token/git，纯同步展示）
+                let ctx = if self.env.context_max > 0 {
+                    format!("{} / {} ({}%)", self.env.context_used, self.env.context_max,
+                        self.env.context_used * 100 / self.env.context_max)
+                } else {
+                    "-".to_string()
+                };
+                let branch = self.env.git_branch.clone().unwrap_or_else(|| "-".into());
+                self.chat.entries.push(ChatEntry::SystemInfo { text: format!(
+                    "room     {}
+model    {}
+context  {}
+tokens   in {} · out {}
+git      {} · {} dirty
+entries  {}",
+                    self.agent.chat_room_id,
+                    self.env.model,
+                    ctx,
+                    self.env.total_input_tokens,
+                    self.env.total_output_tokens,
+                    branch,
+                    self.env.git_dirty,
+                    self.chat.entries.len(),
+                )});
+            }
+            "/compact" => {
+                self.picker.pending_compact = true;
+            }
+            "/permissions" => {
+                self.picker.pending_permissions = true;
+            }
+            "/diff" => {
+                self.picker.pending_diff = true;
+            }
+            "/init" => {
+                // 学 Claude Code /init：让 agent 分析项目生成 AGENTS.md（走普通消息链路，
+                // 工具/权限/上下文全套享受；已存在则先读再改进）
+                self.agent.pending_message = Some(
+                    "Analyze this codebase and create an AGENTS.md file at the working directory root. \
+                     It should briefly cover: (1) build and test commands, (2) architecture overview \
+                     (key modules and how they connect), (3) code conventions worth following. \
+                     If AGENTS.md already exists, read it first and improve it in place. \
+                     Keep it under 60 lines — concise, factual, no filler."
+                        .into(),
+                );
             }
             _ => {
                 self.chat.entries.push(ChatEntry::Error { text: format!("Unknown command: {}", cmd) });

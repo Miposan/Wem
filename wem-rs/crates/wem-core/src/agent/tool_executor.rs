@@ -214,7 +214,11 @@ impl AgentLoop {
     ) -> (String, ToolResult) {
         // PreToolUse hook（对标 Claude Code，工具执行前用户命令可阻止）
         let pre_payload = serde_json::json!({ "tool": &name });
-        if let crate::agent::hooks::HookOutcome::Block(msg) = self.hooks
+        // hook 集合热重载：调用前克隆当前快照。clone-on-read 是有意设计——
+        // 同一工具的 Pre/Post 判定用同一份 hook 集合（中途 reload 不影响进行中的
+        // 工具），且 std RwLock guard 不能跨 await
+        let hooks = self.hooks.read().expect("hooks lock poisoned").clone();
+        if let crate::agent::hooks::HookOutcome::Block(msg) = hooks
             .run(crate::agent::hooks::HookEvent::PreToolUse, Some(&name), &pre_payload)
             .await
         {
@@ -248,7 +252,7 @@ impl AgentLoop {
         }
         // PostToolUse hook（对标 Claude Code，工具执行后通知）
         let post_payload = serde_json::json!({ "tool": &name, "is_error": result.is_error });
-        let _ = self.hooks
+        let _ = hooks
             .run(crate::agent::hooks::HookEvent::PostToolUse, Some(&name), &post_payload)
             .await;
         (id, result)

@@ -86,6 +86,9 @@ pub async fn run(
         if app.picker.pending_resume_picker { app.picker.pending_resume_picker = false; app.open_session_picker().await; }
         if app.picker.pending_new_session { app.picker.pending_new_session = false; app.create_new_session().await; }
         if app.picker.pending_stats { app.picker.pending_stats = false; app.show_stats().await; }
+        if app.picker.pending_permissions { app.picker.pending_permissions = false; app.show_permissions().await; }
+        if app.picker.pending_compact { app.picker.pending_compact = false; app.do_compact().await; }
+        if app.picker.pending_diff { app.picker.pending_diff = false; app.show_diff().await; }
         if app.pending_docs_refresh {
             app.pending_docs_refresh = false;
             app.docs.refresh(app.agent.client.as_ref()).await;
