@@ -2,9 +2,26 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
+import { execSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+// git 版本标识（与 Rust 侧 wem-protocol build.rs 同规则：短哈希 + dirty）。
+// 注入 main 进程，用于和 daemon 的 /api/v1/health 版本对比（旧 daemon 提醒）。
+function gitVersion(): string {
+  try {
+    const hash = execSync('git rev-parse --short HEAD').toString().trim()
+    try {
+      execSync('git diff --quiet')
+      return hash
+    } catch {
+      return `${hash}-dirty`
+    }
+  } catch {
+    return 'unknown'
+  }
+}
 
 // electron-vite 三进程统一配置：
 //   main    — Node 主进程：daemon 托管、窗口、系统 IPC（dialog/fs）
@@ -16,6 +33,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
+    define: {
+      __WEM_GIT_VERSION__: JSON.stringify(gitVersion()),
+    },
     build: {
       rollupOptions: { input: { index: 'src/main/index.ts' } },
     },

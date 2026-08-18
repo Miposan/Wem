@@ -55,9 +55,6 @@ pub trait DaemonApi: Send + Sync {
         workspace: Option<&str>,
     ) -> Result<Vec<ChatRoomSummary>, String>;
 
-    /// 项目聚合列表（projects.list：按最近活跃倒序）
-    async fn list_projects(&self) -> Result<Vec<wem_protocol::project::ProjectSummary>, String>;
-
     async fn get_chat_room(&self, chat_room_id: &str) -> Result<Vec<Message>, String>;
 
     async fn set_chat_room_model(&self, chat_room_id: &str, model: &str) -> Result<(), String>;
@@ -70,6 +67,12 @@ pub trait DaemonApi: Send + Sync {
     ) -> Result<(), String>;
 
     async fn stats(&self) -> Result<StatsSnapshot, String>;
+
+    /// daemon 版本标识（连接后对比自己编译的版本，不一致 = 旧 daemon 未重启）。
+    /// 默认实现不支持（内存实现等测试替身无需关心）。
+    async fn server_version(&self) -> Result<String, String> {
+        Err("server_version 不支持".to_string())
+    }
 
     /// 房间权限规则快照（/permissions 展示）
     async fn list_permissions(

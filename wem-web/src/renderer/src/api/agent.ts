@@ -48,6 +48,44 @@ export async function getAgentConfig(): Promise<AgentConfigInfo> {
   return wsClient.rpc<AgentConfigInfo>('agent.config.get')
 }
 
+// ─── 模型配置读写（设置界面表单） ───
+
+/** 单个模型条目：字符串形态或带 vision 开关的对象形态（与后端 ModelInfo 同构） */
+export type ModelEntry = string | { id: string; vision?: boolean }
+
+export interface ProviderConfig {
+  id: string
+  name?: string
+  base_url?: string
+  wire?: 'chat' | 'anthropic_messages' | 'responses'
+  /** 打码值（***尾4）表示「已设置，未修改」；空串 = 清除；其他 = 新 key */
+  api_key?: string
+  /** 环境变量名（高级用法：key 不落盘，从环境变量读） */
+  env_key?: string
+  models?: ModelEntry[]
+}
+
+export interface AgentSettingsForm {
+  default_model?: string
+  max_tokens?: number
+  providers: ProviderConfig[]
+}
+
+/** 读模型配置（api_key 已打码） */
+export async function readAgentSettings(): Promise<AgentSettingsForm> {
+  const r = await wsClient.rpc<{ agent: AgentSettingsForm }>('agent.config.read')
+  return r.agent ?? { providers: [] }
+}
+
+/**
+ * 保存模型配置（合并语义：只写 providers / default_model / max_tokens，
+ * wem.json 里其他内容不动）。保存即热重载，下一轮对话生效；
+ * 配置错误在这里直接抛出（表单当场显示）。
+ */
+export async function writeAgentSettings(agent: AgentSettingsForm): Promise<void> {
+  await wsClient.rpc('agent.config.write', { agent })
+}
+
 export async function listModels(): Promise<string[]> {
   const r = await wsClient.rpc<{ models: string[] }>('agent.model.list')
   return r.models ?? []

@@ -83,6 +83,22 @@ pub enum ProviderError {
 
 pub type StreamResult = Pin<Box<dyn Stream<Item = Result<StreamEvent, ProviderError>> + Send>>;
 
+/// 构造 API 错误的统一入口。401/403 说明 key 配错了（不会自己好），在原始
+/// 报错后面补一句怎么修，免得用户对着 "Authentication Fails" 猜半天。
+pub fn api_error(status: u16, message: String) -> ProviderError {
+    if status == 401 || status == 403 {
+        ProviderError::Api {
+            status,
+            message: format!(
+                "{message}（认证失败：检查 API key——wem.json 的 api_key 字段，\
+                 或 provider 的 env_key 指向的环境变量是否设置且有效）"
+            ),
+        }
+    } else {
+        ProviderError::Api { status, message }
+    }
+}
+
 impl crate::agent::retry::Retryable for ProviderError {
     fn is_retryable(&self) -> bool {
         match self {

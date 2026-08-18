@@ -129,10 +129,6 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
             crate::app::OverlayKind::Help => {
                 push!("Esc", "关闭");
             }
-            crate::app::OverlayKind::Project => {
-                push!("↑↓", "选择");
-                push!("⏎", "切换项目");
-            }
         },
     }
 

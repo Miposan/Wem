@@ -11,12 +11,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use dashmap::DashMap;
 use futures::sink::SinkExt;
 use futures::stream::{SplitSink, StreamExt};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tokio::sync::{broadcast, Mutex};
 use tokio_util::sync::CancellationToken;
 
@@ -41,13 +43,28 @@ pub struct WsState {
     pub store: Arc<SqliteStore>,
     pub connections: Arc<DashMap<usize, WsSink>>,
     pub next_conn_id: Arc<AtomicUsize>,
+    /// 连接钥匙（握手校验；见 wem_protocol::auth）
+    pub token: Arc<String>,
 }
 
 // ─── socket 生命周期 ─────────────────────────────────────────────
 
-/// /ws 入口。
-pub async fn ws_handler(ws: WebSocketUpgrade, State(state): State<WsState>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+/// /ws 入口。握手必须带钥匙（query 参数 ?token=xxx，浏览器原生 WebSocket
+/// 无法自定义 header 所以用 query）；对不上 401 拒绝——浏览器网页拿不到
+/// 钥匙文件，就进不来。
+pub async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<WsState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> axum::response::Response {
+    let authorized = params
+        .get("token")
+        .map(|t| wem_protocol::auth::token_matches(t, &state.token))
+        .unwrap_or(false);
+    if !authorized {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    ws.on_upgrade(move |socket| handle_socket(socket, state)).into_response()
 }
 
 /// 消息循环：split 出 sink 和 stream，sink 共享给推送 task。

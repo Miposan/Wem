@@ -50,6 +50,43 @@ struct ListChatRoomsParams {
     workspace: Option<String>,
 }
 
+// ─── 模型配置读写的辅助（api_key 打码与还原）────────────────────
+
+/// api_key 打码：非空则换成 *** + 尾 4 位（原文不发给任何客户端）
+fn mask_api_key(v: &mut Value) {
+    if let Some(k) = v.as_str()
+        && !k.is_empty() {
+        let tail: String = k.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+        *v = Value::String(format!("***{tail}"));
+    }
+}
+
+/// 表单传回的 api_key 还原：*** 开头 = 没改（用旧文件里同 id provider 的
+/// 原 key，旧文件也没有则移除字段）；空串 = 清除；其他 = 新 key 原样
+fn restore_api_keys(new_providers: &mut [Value], old_agent: &Value) {
+    let old_list = old_agent.get("providers").and_then(|p| p.as_array());
+    for p in new_providers.iter_mut() {
+        let Some(id) = p.get("id").and_then(|i| i.as_str()).map(str::to_string) else {
+            continue;
+        };
+        match p.get("api_key").and_then(|k| k.as_str()) {
+            Some(k) if k.starts_with("***") => {
+                let old_key = old_list
+                    .and_then(|arr| {
+                        arr.iter().find(|op| op.get("id").and_then(|i| i.as_str()) == Some(id.as_str()))
+                    })
+                    .and_then(|op| op.get("api_key").cloned())
+                    .unwrap_or(Value::Null);
+                p["api_key"] = old_key;
+            }
+            Some("") => {
+                p["api_key"] = Value::Null;
+            }
+            _ => {}
+        }
+    }
+}
+
 // ─── 分发 ────────────────────────────────────────────────────────
 
 /// method 总入口（dispatch 已剥掉各命名空间前缀）。
@@ -75,6 +112,61 @@ pub(super) async fn handle(
         "agent.model.list" => to_value(json!({ "models": runtime.list_models() })),
         "agent.stats" => to_value(runtime.stats()),
         "agent.config.get" => to_value(&*state.agent.config_info.read().expect("config_info lock poisoned")),
+        // 模型配置读（配置界面表单数据源；api_key 打码成 ***尾4，原文不外泄）
+        "agent.config.read" => {
+            let mut value = wem_protocol::config::read_config_value().map_err(AppError::BadRequest)?;
+            if let Some(providers) = value
+                .get_mut("agent")
+                .and_then(|a| a.get_mut("providers"))
+                .and_then(|p| p.as_array_mut())
+            {
+                for p in providers.iter_mut() {
+                    if let Some(k) = p.get_mut("api_key") {
+                        mask_api_key(k);
+                    }
+                }
+            }
+            to_value(json!({ "agent": value.get("agent").cloned().unwrap_or(json!({})) }))
+        }
+        // 模型配置写（表单语义）：只覆盖 providers / default_model / max_tokens
+        // 三个字段，文件里其余内容（hooks、mcp_servers 等手写配置）原样保留。
+        // api_key 打码值（*** 开头）还原成旧值后原子落盘，主动热重载——
+        // 配置错误当场回报给表单，不用等 watcher 防抖
+        "agent.config.write" => {
+            #[derive(Deserialize)]
+            struct WriteParams { agent: Value }
+            let p: WriteParams = decode(params)?;
+            let mut full = wem_protocol::config::read_config_value().map_err(AppError::BadRequest)?;
+            if !full.is_object() {
+                return Err(AppError::BadRequest("配置文件根必须是 JSON 对象".into()));
+            }
+            let old_agent = full.get("agent").cloned().unwrap_or(json!({}));
+            let mut new_agent = old_agent.clone();
+            if let Some(providers) = p.agent.get("providers").cloned() {
+                let mut providers = providers;
+                if let Some(arr) = providers.as_array_mut() {
+                    restore_api_keys(arr, &old_agent);
+                }
+                new_agent["providers"] = providers;
+            }
+            if let Some(m) = p.agent.get("default_model") {
+                new_agent["default_model"] = m.clone();
+            }
+            if let Some(t) = p.agent.get("max_tokens") {
+                new_agent["max_tokens"] = t.clone();
+            }
+            full.as_object_mut().expect("已确认是对象").insert("agent".into(), new_agent);
+            wem_protocol::config::write_config_value(&full).map_err(AppError::BadRequest)?;
+            let summary = runtime.reload_config().map_err(AppError::BadRequest)?;
+            to_value(json!({
+                "ok": true,
+                "default_model": summary.default_model,
+                "provider_count": summary.provider_count,
+            }))
+        }
+        // daemon 版本（git 短哈希 + dirty 标记）；客户端连接时对比自己的，
+        // 不一致说明 daemon 是没重启的旧版
+        "server.info" => to_value(json!({ "version": wem_protocol::GIT_VERSION })),
         // ─── 项目聚合（projects.*）─────────────────────────────
         "projects.list" => to_value(json!({ "projects": runtime.list_projects() })),
         _ => Err(AppError::BadRequest(format!("未知 method: {method}（METHOD_NOT_FOUND）"))),
@@ -186,5 +278,41 @@ async fn handle_chat_room(
         _ => Err(AppError::BadRequest(format!(
             "未知 method: chat_room.{method}（METHOD_NOT_FOUND）"
         ))),
+    }
+}
+
+// Tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mask_and_restore_roundtrip() {
+        let mut v = json!("sk-abcdef123456");
+        mask_api_key(&mut v);
+        assert_eq!(v, json!("***3456"));
+
+        let old = json!({ "providers": [ { "id": "p1", "api_key": "sk-real" } ] });
+
+        // 没改（打码值传回）→ 还原成旧 key
+        let mut ps = vec![json!({ "id": "p1", "api_key": "***real" })];
+        restore_api_keys(&mut ps, &old);
+        assert_eq!(ps[0]["api_key"], json!("sk-real"));
+
+        // 清空 → null（改用 env_key）
+        let mut ps = vec![json!({ "id": "p1", "api_key": "" })];
+        restore_api_keys(&mut ps, &old);
+        assert!(ps[0]["api_key"].is_null());
+
+        // 新 key 原样保留
+        let mut ps = vec![json!({ "id": "p1", "api_key": "sk-new" })];
+        restore_api_keys(&mut ps, &old);
+        assert_eq!(ps[0]["api_key"], json!("sk-new"));
+
+        // 旧文件里没有该 provider：打码值 → 移除字段
+        let mut ps = vec![json!({ "id": "p2", "api_key": "***xxxx" })];
+        restore_api_keys(&mut ps, &old);
+        assert!(ps[0]["api_key"].is_null());
     }
 }

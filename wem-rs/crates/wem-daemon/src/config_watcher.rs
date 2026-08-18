@@ -23,9 +23,7 @@ const DEBOUNCE_MS: u64 = 300;
 
 /// 启动配置监听（daemon 启动时调用一次）。文件缺失/监听失败只记日志，不影响 daemon 运行
 pub fn spawn(state: Arc<AgentState>) {
-    let config_path: PathBuf = std::env::var("WEM_CONFIG")
-        .unwrap_or_else(|_| "wem.json".to_string())
-        .into();
+    let config_path = wem_protocol::paths::config_path();
 
     // 监听目录 + 目标文件名（原子保存 rename 后目录监听依然有效）。
     // 相对路径（默认 "wem.json"）的 parent 是空串——回退当前目录，否则默认配置下热重载不启动

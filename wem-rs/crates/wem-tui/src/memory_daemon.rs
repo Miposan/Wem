@@ -85,10 +85,6 @@ impl DaemonApi for MemoryDaemon {
         Ok(self.runtime.list_chat_room_summaries(workspace))
     }
 
-    async fn list_projects(&self) -> Result<Vec<wem_protocol::project::ProjectSummary>, String> {
-        Ok(self.runtime.list_projects())
-    }
-
     async fn get_chat_room(&self, chat_room_id: &str) -> Result<Vec<Message>, String> {
         let session = self
             .runtime

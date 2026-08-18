@@ -269,7 +269,7 @@ impl ChatClient {
             if code == 429 {
                 return Err(ProviderError::RateLimited { retry_after_ms: Some(5000) });
             }
-            return Err(ProviderError::Api { status: code, message: body_text });
+            return Err(super::api_error(code, body_text));
         }
 
         // byte stream → SSE → 解析每个 chunk → StreamEvent（一个 chunk 可产出多个事件）。
@@ -327,7 +327,7 @@ impl ChatClient {
         if !status.is_success() {
             let code = status.as_u16();
             let body_text = resp.text().await.unwrap_or_default();
-            return Err(ProviderError::Api { status: code, message: body_text });
+            return Err(super::api_error(code, body_text));
         }
 
         let json: Value = resp.json().await.map_err(|e| ProviderError::Serialization(e.to_string()))?;

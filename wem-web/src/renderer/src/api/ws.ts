@@ -10,6 +10,8 @@
  * 对应后端 `wem-daemon/src/ws.rs` + `jsonrpc.rs`。
  */
 
+import { getDaemonToken } from './auth'
+
 // ─── JSON-RPC 2.0 协议类型 ─────────────────────────────────────
 
 type RpcId = number | string
@@ -85,8 +87,18 @@ export class WsClient {
   }
 
   private doConnect(): Promise<void> {
+    // 连接钥匙经主进程拿（网页读不到本地文件）；拿不到就空钥匙——
+    // daemon 会拒绝，客户端表现为连接失败（重连循环直到钥匙可用）
+    return getDaemonToken().then((token) => {
+      const url = token ? `${this.url}?token=${token}` : this.url
+      this.openSocket(url)
+    })
+  }
+
+  /** 建立实际连接并挂事件（resolve 在 onopen，reject 在 onerror） */
+  private openSocket(url: string): Promise<void> {
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(this.url)
+      const ws = new WebSocket(url)
       this.ws = ws
       ws.onopen = () => {
         this.reconnectDelay = 1000
@@ -107,7 +119,7 @@ export class WsClient {
           this.reconnectDelay = Math.min(this.reconnectDelay * 2, 10_000)
         }
       }
-      ws.onerror = () => reject(new Error(`WS 连接失败: ${this.url}`))
+      ws.onerror = () => reject(new Error(`WS 连接失败: ${url}`))
     })
   }
 

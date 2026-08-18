@@ -8,6 +8,7 @@
 mod agent_handler;
 pub mod config_watcher;
 pub mod init;
+pub mod logging;
 pub mod server;
 pub mod ws;
 mod settings;

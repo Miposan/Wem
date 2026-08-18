@@ -20,7 +20,6 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "/clear", desc: "Clear conversation" },
     SlashCommand { name: "/new", desc: "Start a new session" },
     SlashCommand { name: "/resume", desc: "Resume a session" },
-    SlashCommand { name: "/projects", desc: "Switch project" },
     SlashCommand { name: "/model", desc: "Show current model" },
     SlashCommand { name: "/theme", desc: "Show / switch color theme" },
     SlashCommand { name: "/cost", desc: "Show token usage" },
@@ -116,9 +115,6 @@ impl App {
             }
             "/resume" => {
                 self.picker.pending_resume_picker = true;
-            }
-            "/projects" => {
-                self.picker.pending_project_picker = true;
             }
             "/new" => {
                 self.picker.pending_new_session = true;

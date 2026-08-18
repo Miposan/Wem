@@ -21,13 +21,17 @@ pub struct DaemonContext {
     pub agent_state: Arc<AgentState>,
     pub store: Arc<SqliteStore>,
     pub asset_data_root: String,
+    /// 连接钥匙（读不到就生成新文件；所有连接入口用它校验客户端）
+    pub token: String,
 }
 
 /// 从配置文件初始化全部组件。失败时打印错误并 exit(1)。
 pub async fn init() -> DaemonContext {
     let cfg = wem_core::config::load();
+    warn_legacy_db(&cfg);
+    let token = wem_protocol::auth::ensure_token();
     let db = wem_core::repo::init_db(&cfg.database.path).unwrap_or_else(|e| {
-        eprintln!("数据库初始化失败: {e}");
+        tracing::error!("数据库初始化失败: {e}");
         std::process::exit(1);
     });
 
@@ -45,6 +49,7 @@ pub async fn init() -> DaemonContext {
         agent_state,
         store,
         asset_data_root,
+        token,
     }
 }
 
@@ -52,9 +57,27 @@ fn build_model_registry(cfg: &Config) -> ModelRegistry {
     match wem_core::agent::provider::build_from_config(&cfg.agent) {
         Ok(providers) => ModelRegistry::from_providers(providers, cfg.agent.default_model.clone()),
         Err(e) => {
-            eprintln!("{e}");
+            tracing::error!("{e}");
             std::process::exit(1);
         }
+    }
+}
+
+/// 旧版数据提示：旧版本的数据库默认建在「启动目录/wem-data/」下面。启动时
+/// 如果发现那里有旧库、而新路径（~/.wem/wem.db）还没有库，就在日志里提醒
+/// 用户搬移。只提醒，不自动搬——不替用户动文件。
+fn warn_legacy_db(cfg: &Config) {
+    let legacy = std::path::Path::new("wem-data").join("wem.db");
+    let current = std::path::Path::new(&cfg.database.path);
+    if legacy.is_file()
+        && !current.exists()
+        && cfg.database.path == wem_protocol::paths::default_db_path().to_string_lossy() {
+        tracing::warn!(
+            legacy = %legacy.canonicalize().map(|p| p.display().to_string()).unwrap_or_default(),
+            current = %current.display(),
+            "检测到旧版 cwd 相对路径的数据库；历史会话在旧库中。\
+             需要保留请手动搬移，或设 WEM_DB_PATH 指向旧库（不自动迁移）"
+        );
     }
 }
 

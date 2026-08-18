@@ -21,7 +21,6 @@ pub fn render(f: &mut Frame, app: &App) {
         OverlayKind::Session => render_session(f, app),
         OverlayKind::Model => render_model(f, app),
         OverlayKind::Help => render_help(f),
-        OverlayKind::Project => render_project(f, app),
     }
 }
 
@@ -106,69 +105,6 @@ fn render_session(f: &mut Frame, app: &App) {
         Span::styled("Tab", Style::default().fg(theme::subtle())),
         Span::raw(" 切范围 "),
         Span::styled("Esc", Style::default().fg(theme::subtle())),
-        Span::raw(" 取消"),
-    ]));
-
-    f.render_widget(Paragraph::new(lines), inner);
-}
-
-/// Project：项目聚合列表（项目名 + 全路径 + 统计；当前项目标注）
-fn render_project(f: &mut Frame, app: &App) {
-    let area = centered_rect(70, 60, f.area());
-    f.render_widget(Clear, area);
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme::accent()))
-        .title(Line::from(vec![
-            Span::raw(" "),
-            Span::styled("切换项目", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
-            Span::styled("  /projects", Style::default().fg(theme::subtle())),
-            Span::raw(" "),
-        ]));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    let subtle = Style::default().fg(theme::subtle());
-    let mut lines: Vec<Line> = Vec::new();
-    let cur = app.env.working_dir.to_string_lossy().into_owned();
-    for (i, p) in app.picker.projects.iter().enumerate() {
-        let selected = i == app.picker.selected;
-        let current = p.workspace == cur;
-        let path = std::path::Path::new(&p.workspace);
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| p.workspace.clone());
-        let marker = if selected { "▶ " } else { "  " };
-        let style = if selected {
-            Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme::inactive())
-        };
-        let mut spans = vec![
-            Span::styled(marker, Style::default().fg(theme::accent())),
-            Span::styled(name, style),
-            Span::styled(format!("  {}房间", p.room_count), subtle),
-        ];
-        if current {
-            spans.push(Span::styled("  ● 当前", subtle));
-        }
-        lines.push(Line::from(spans));
-        // 第二行：全路径（缩进对齐，inactive）
-        lines.push(Line::from(Span::styled(
-            format!("    {}", p.workspace),
-            Style::default().fg(theme::inactive()),
-        )));
-    }
-
-    lines.push(Line::raw(""));
-    lines.push(Line::from(vec![
-        Span::styled(" ↑↓/jk", subtle),
-        Span::raw(" 选择 "),
-        Span::styled("Enter", subtle),
-        Span::raw(" 切换 "),
-        Span::styled("Esc", subtle),
         Span::raw(" 取消"),
     ]));
 

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -10,7 +10,7 @@ import { useTheme, type ThemeMode } from '@/theme'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { Slider } from '@/components/ui/slider'
-import { getAgentConfig, type AgentConfigInfo } from '@/api/agent'
+import { ModelSettings } from './ModelSettings'
 
 // ─── 分类定义 ───
 
@@ -90,96 +90,10 @@ function EditorPanel() {
   )
 }
 
+/** Agent 分类 = 模型管理（读写 wem.json 的 providers，保存即热重载）。
+ *  旧的温度/步数/系统提示表单没有消费方（存了没人读），已撤。 */
 function AgentPanel() {
-  const settings = useSettingsStore(s => s.settings)
-  const updateAgent = useSettingsStore(s => s.updateAgent)
-  const resetAgent = useSettingsStore(s => s.resetAgent)
-  const agent = settings.agent
-  const [serverConfig, setServerConfig] = useState<AgentConfigInfo | null>(null)
-
-  useEffect(() => {
-    getAgentConfig().then(setServerConfig).catch(() => {})
-  }, [])
-
-  return (
-    <div className="space-y-6">
-      <SettingSection title="模型">
-        <SettingRow label="模型名称" description="留空则使用服务端默认模型">
-          <input
-            type="text"
-            value={agent.model}
-            onChange={(e) => updateAgent('model', e.target.value)}
-            placeholder={serverConfig?.model || '自动'}
-            className="w-48 px-2 py-1 text-sm rounded border border-border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
-          />
-        </SettingRow>
-      </SettingSection>
-
-      <SettingSection title="生成参数">
-        <SettingRow label={`温度：${agent.temperature.toFixed(1)}`} description="越低越确定，越高越随机">
-          <Slider
-            value={[agent.temperature]}
-            onValueChange={(v) => updateAgent('temperature', Math.round((v as number[])[0] * 10) / 10)}
-            min={0}
-            max={1}
-            step={0.1}
-            className="w-40"
-          />
-        </SettingRow>
-        <SettingRow label={`最大步数：${agent.maxSteps}`} description="Agent 单次对话的最大工具调用轮数">
-          <Slider
-            value={[agent.maxSteps]}
-            onValueChange={(v) => updateAgent('maxSteps', (v as number[])[0])}
-            min={5}
-            max={200}
-            step={5}
-            className="w-40"
-          />
-        </SettingRow>
-        <SettingRow label={`上下文长度：${(agent.maxContextTokens / 1000).toFixed(0)}K`} description="发送给 LLM 的最大 token 数">
-          <Slider
-            value={[agent.maxContextTokens]}
-            onValueChange={(v) => updateAgent('maxContextTokens', (v as number[])[0])}
-            min={4000}
-            max={1000000}
-            step={4000}
-            className="w-40"
-          />
-        </SettingRow>
-      </SettingSection>
-
-      <SettingSection title="系统提示">
-        <textarea
-          value={agent.systemPrompt}
-          onChange={(e) => updateAgent('systemPrompt', e.target.value)}
-          placeholder="自定义系统提示（留空使用默认）"
-          rows={4}
-          className="w-full px-3 py-2 text-sm rounded-md border border-border bg-background resize-none focus:outline-none focus:ring-1 focus:ring-ring"
-        />
-      </SettingSection>
-
-      {serverConfig && (
-        <SettingSection title="服务端信息">
-          <div className="space-y-1 text-xs text-muted-foreground">
-            <p>Provider: <span className="text-foreground">{serverConfig.provider}</span></p>
-            <p>默认模型: <span className="text-foreground">{serverConfig.model}</span></p>
-            <p>最大输出: <span className="text-foreground">{serverConfig.max_tokens} tokens</span></p>
-            <p>上下文上限: <span className="text-foreground">{(serverConfig.max_context_tokens / 1000).toFixed(0)}K tokens</span></p>
-          </div>
-        </SettingSection>
-      )}
-
-      <div className="pt-2">
-        <button
-          type="button"
-          onClick={resetAgent}
-          className="text-xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-        >
-          恢复默认设置
-        </button>
-      </div>
-    </div>
-  )
+  return <ModelSettings />
 }
 
 function AppearancePanel() {

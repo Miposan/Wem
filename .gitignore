@@ -7,6 +7,7 @@ Note
 node_modules
 **/out/
 **/wem-data/
+.wem_develop/
 
 # Dependencies
 **/node_modules/
@@ -26,3 +27,5 @@ wem-mobile/*.keystore
 # OS
 .DS_Store
 Thumbs.db
+
+.zcode

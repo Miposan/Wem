@@ -3,8 +3,16 @@ name = "wem-protocol"
 version = "0.1.0"
 edition = "2024"
 
-# 协议层：客户端↔服务端通信的纯类型（契约）。零执行逻辑，只依赖序列化。
+# 协议层：客户端↔服务端通信的类型契约 + 三端共享的基础件（配置加载、
+# 路径策略、连接钥匙、git 版本号）。TUI / daemon / Electron 各自的适配层
+# 不进这里，但它们都要用的东西放这里——一份实现，三端一致。
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# 结构化日志（config 加载等库层事件；客户端进程无 subscriber 时天然静默）
+tracing = "0.1"
+
+# 随机 ID（连接钥匙生成；会话 ID 等场景共用）
+uuid = { version = "1", features = ["v4"] }

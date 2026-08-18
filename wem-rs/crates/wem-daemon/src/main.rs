@@ -18,6 +18,7 @@ struct Args {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    wem_daemon::logging::init();
     let ctx = wem_daemon::init::init().await;
     // wem.json 变更自动热重载（providers/hooks 下一轮 turn 生效，无感）
     wem_daemon::config_watcher::spawn(ctx.agent_state.clone());

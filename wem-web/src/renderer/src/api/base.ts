@@ -4,6 +4,7 @@
 
 import axios from 'axios'
 import { API_BASE_URL } from '@/lib/utils'
+import { getDaemonToken } from './auth'
 
 /** 统一响应格式（后端 ApiResponse） */
 interface ApiResponse<T = unknown> {
@@ -42,6 +43,13 @@ export function createApiClient(options: ClientOptions = {}) {
     baseURL: API_BASE_URL,
     headers: { 'Content-Type': 'application/json' },
     timeout,
+  })
+
+  // 所有 HTTP 接口都要求带连接钥匙（health 除外，但走这里的没有 health）
+  instance.interceptors.request.use(async (config) => {
+    const token = await getDaemonToken()
+    if (token) config.headers.Authorization = `Bearer ${token}`
+    return config
   })
 
   if (unwrap) {

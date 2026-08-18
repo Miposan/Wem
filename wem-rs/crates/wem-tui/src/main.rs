@@ -43,8 +43,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         wem_tui::ui::theme::set(wem_tui::ui::theme::Theme::from_name(&cfg.theme));
     }
 
-    // WS 连 daemon（多端共享同一份 agent 状态）
-    let ws_url = format!("ws://127.0.0.1:{port}/ws");
+    // WS 连 daemon（多端共享同一份 agent 状态）。URL 带连接钥匙——
+    // daemon 握手时校验，防止浏览器网页直连本机端口借 agent 执行命令
+    let token = wem_protocol::auth::read_token();
+    let ws_url = format!("ws://127.0.0.1:{port}/ws?token={token}");
     let client: Arc<dyn DaemonApi> = match wem_tui::ws_client::AgentClient::connect(&ws_url).await {
         Ok(c) => Arc::new(c),
         Err(e) => {
@@ -52,6 +54,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(1);
         }
     };
+
+    // 版本对比：daemon 是常驻进程，改完代码不重启就会连上旧版——提前点破
+    if let Ok(v) = client.server_version().await
+        && v != wem_protocol::GIT_VERSION {
+        eprintln!(
+            "⚠ daemon 版本 {v} 与客户端 {} 不一致（旧 daemon 没重启），\
+             建议 taskkill /IM wem-daemon.exe /F 后重开",
+            wem_protocol::GIT_VERSION
+        );
+    }
 
     // 进入终端 UI 主循环（阻塞直到用户退出）
     wem_tui::run(client, cfg.agent.default_model.clone(), working_dir).await?;

@@ -124,7 +124,9 @@ impl Default for ServerConfig {
 
 impl Default for DatabaseConfig {
     fn default() -> Self {
-        Self { path: "wem-data/wem.db".to_string() }
+        // 固定放 ~/.wem/wem.db：不管 daemon 从哪个目录被启动，都读写同一个库。
+        // （否则 TUI 启动的 daemon 和桌面端启动的 daemon 会各建各的库，数据对不上）
+        Self { path: crate::paths::default_db_path().to_string_lossy().into_owned() }
     }
 }
 
@@ -149,8 +151,6 @@ impl Default for AgentSettings {
     }
 }
 
-const DEFAULT_CONFIG_FILE: &str = "wem.json";
-
 /// 读当前配置快照（首次调用从文件加载；之后返回 reload 后的最新值）
 pub fn load() -> Arc<Config> {
     let cell = CONFIG.get_or_init(|| RwLock::new(Arc::new(load_initial())));
@@ -163,14 +163,50 @@ pub fn load() -> Arc<Config> {
 /// 必须等全部构建成功后再 commit。
 pub fn read_config() -> Result<Arc<Config>, String> {
     CONFIG.get_or_init(|| RwLock::new(Arc::new(load_initial())));
-    let config_path =
-        std::env::var("WEM_CONFIG").unwrap_or_else(|_| DEFAULT_CONFIG_FILE.to_string());
+    let config_path = crate::paths::config_path();
     let content = std::fs::read_to_string(&config_path)
-        .map_err(|e| format!("读取 {config_path} 失败: {e}"))?;
+        .map_err(|e| format!("读取 {} 失败: {e}", config_path.display()))?;
     let mut config: Config = serde_json::from_str(&content)
-        .map_err(|e| format!("解析 {config_path} 失败: {e}"))?;
+        .map_err(|e| format!("解析 {} 失败: {e}", config_path.display()))?;
     apply_env_overrides(&mut config);
     Ok(Arc::new(config))
+}
+
+/// 读配置文件原文为 JSON（配置界面用：保留文件里的全部字段，包括
+/// Config 结构体还没建模的未知字段——界面编辑不应丢用户手写的内容）
+pub fn read_config_value() -> Result<serde_json::Value, String> {
+    let path = crate::paths::config_path();
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
+    serde_json::from_str(&content)
+        .map_err(|e| format!("解析 {} 失败: {e}", path.display()))
+}
+
+/// 写回配置文件：先按 Config 校验（保证写完 daemon 还能起来），临时文件 +
+/// rename 原子落盘（写一半崩了也不会毁掉原配置）
+pub fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
+    serde_json::from_value::<Config>(v.clone())
+        .map_err(|e| format!("配置校验失败（未写入）: {e}"))?;
+    // providers 空能通过反序列化（serde default），但 daemon 起不来——提前拦
+    let providers_empty = v
+        .get("agent")
+        .and_then(|a| a.get("providers"))
+        .and_then(|p| p.as_array())
+        .map(|a| a.is_empty())
+        .unwrap_or(false);
+    if providers_empty {
+        return Err("providers 不能为空（至少配置一个模型端点）".to_string());
+    }
+    let path = crate::paths::config_path();
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let pretty = serde_json::to_string_pretty(v).map_err(|e| format!("序列化失败: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, pretty).map_err(|e| format!("写入临时文件失败: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("落盘失败: {e}"))?;
+    Ok(())
 }
 
 /// 热更新落盘阶段：替换进程内快照（read_config 全链路成功后调用）
@@ -182,24 +218,20 @@ pub fn commit_config(cfg: Arc<Config>) {
 /// 首次加载：宽松策略——文件缺失/解析失败回退默认值（保进程可启动）。
 /// 环境变量覆盖与 reload 同路径（首次加载也要吃 WEM_PORT/WEM_DB_PATH 等）
 fn load_initial() -> Config {
-    let config_path =
-        std::env::var("WEM_CONFIG").unwrap_or_else(|_| DEFAULT_CONFIG_FILE.to_string());
+    let config_path = crate::paths::config_path();
     let mut config = match std::fs::read_to_string(&config_path) {
         Ok(content) => match serde_json::from_str(&content) {
             Ok(c) => {
-                // 静默模式（KB CLI 等脚本场景）：不打印启动日志
-                if std::env::var("WEM_QUIET").is_err() {
-                    println!("📋 配置文件已加载: {}", config_path);
-                }
+                tracing::info!(path = %config_path.display(), "配置文件已加载");
                 c
             }
             Err(e) => {
-                eprintln!("配置文件解析失败 ({config_path}): {e}，使用默认配置");
+                tracing::warn!(path = %config_path.display(), error = %e, "配置文件解析失败，使用默认配置");
                 Config::default()
             }
         },
         Err(_) => {
-            println!("📋 未找到配置文件 ({config_path}), 使用默认配置");
+            tracing::info!(path = %config_path.display(), "未找到配置文件，使用默认配置");
             Config::default()
         }
     };

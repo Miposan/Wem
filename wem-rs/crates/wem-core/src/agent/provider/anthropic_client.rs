@@ -260,10 +260,7 @@ impl Provider for AnthropicClient {
                 let retry_ms = body_text.contains("rate_limit").then_some(5000u64);
                 return Err(ProviderError::RateLimited { retry_after_ms: retry_ms });
             }
-            return Err(ProviderError::Api {
-                status: status_code,
-                message: body_text,
-            });
+            return Err(super::api_error(status_code, body_text));
         }
 
         // ── 流式处理管道 ──
@@ -329,10 +326,7 @@ impl Provider for AnthropicClient {
         if !status.is_success() {
             let status_code = status.as_u16();
             let body_text = resp.text().await.unwrap_or_default();
-            return Err(ProviderError::Api {
-                status: status_code,
-                message: body_text,
-            });
+            return Err(super::api_error(status_code, body_text));
         }
 
         let json: serde_json::Value = resp
@@ -452,7 +446,7 @@ impl AnthropicStreamParser {
                 let msg = json["error"]["message"]
                     .as_str()
                         .unwrap_or("Anthropic stream error");
-                    events.push(Err(ProviderError::Api { status: 500, message: msg.to_string() }));
+                    events.push(Err(super::api_error(500, msg.to_string())));
                 }
                 _ => {} // message_start / ping 等忽略
             }

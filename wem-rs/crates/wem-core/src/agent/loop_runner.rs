@@ -155,7 +155,7 @@ pub enum AgentError {
     #[error("Invalid loop phase transition: {0}")]
     InvalidPhaseTransition(String),
 
-    #[error("Provider request failed after retries: {0}")]
+    #[error("Provider request failed: {0}")]
     ProviderError(String),
 
     #[error("Stream processing failed: {0}")]

@@ -39,60 +39,6 @@ impl App {
         self.picker.filter.clear();
     }
 
-    /// /projects：项目聚合浮层（当前项目高亮定位）
-    pub(crate) async fn open_project_picker(&mut self) {
-        self.picker.projects = self.agent.client.list_projects().await.unwrap_or_default();
-        self.picker.kind = crate::app::OverlayKind::Project;
-        let cur = self.env.working_dir.to_string_lossy().into_owned();
-        self.picker.selected = self
-            .picker
-            .projects
-            .iter()
-            .position(|p| p.workspace == cur)
-            .unwrap_or(0);
-        if self.picker.projects.is_empty() {
-            self.chat.entries.push(ChatEntry::SystemInfo {
-                text: "还没有项目会话——发一条消息后当前目录就会成为项目".into(),
-            });
-        } else {
-            self.phase = AppPhase::Picking;
-        }
-    }
-
-    /// Project 浮层 Enter（tick 消费）：切换项目 = 换 working_dir + 接续该项目
-    /// 最近房间（无则新建绑定新目录）。git 状态随目录刷新。
-    pub(crate) async fn switch_pending_project(&mut self) {
-        let Some(dir) = self.picker.pending_switch_project.take() else { return };
-        let dir = wem_protocol::project::normalize_workspace(std::path::Path::new(&dir));
-        self.env.working_dir = dir.clone();
-        let (branch, dirty) = super::env::read_git_status(&dir);
-        self.env.git_branch = branch;
-        self.env.git_dirty = dirty;
-        self.phase = AppPhase::Idle;
-
-        let ws = dir.to_string_lossy().into_owned();
-        let summaries = self
-            .agent
-            .client
-            .list_chat_room_summaries(Some(&ws))
-            .await
-            .unwrap_or_default();
-        if let Some(first) = summaries.first() {
-            // 走既有 resume 恢复管线（含状态落盘）
-            self.picker.pending_resume = Some(first.id.clone());
-        } else {
-            let opts = wem_protocol::chat_room::CreateChatRoomRequest {
-                model: Some(self.env.model.clone()),
-                working_dir: Some(ws),
-                ..Default::default()
-            };
-            match self.agent.client.create_chat_room(Some(opts)).await {
-                Ok(id) => self.picker.pending_resume = Some(id),
-                Err(e) => self.chat.entries.push(ChatEntry::Error { text: format!("创建会话失败: {e}") }),
-            }
-        }
-    }
-
     /// /model 无参：模型选择浮层（选中项定位到当前模型）
     pub(crate) fn open_model_picker(&mut self) {
         if self.agent.models.is_empty() {
@@ -162,6 +108,8 @@ impl App {
     pub async fn create_new_session(&mut self) {
         let opts = wem_protocol::chat_room::CreateChatRoomRequest {
             model: Some(self.env.model.clone()),
+            // 绑定当前目录：房间归属项目（列表过滤 / 多端可见性都依赖它）
+            working_dir: Some(self.env.working_dir.to_string_lossy().into_owned()),
             ..Default::default()
         };
         match self.agent.client.create_chat_room(Some(opts)).await {
@@ -216,13 +164,10 @@ impl App {
 
 // ─── TUI 本地状态（上次房间记忆）────────────────────────────
 
-/// 状态文件路径：~/.wem/tui-state.json（跨启动记忆 last_chat_room_id）
+/// 状态文件路径：~/.wem/tui-state.json（跨启动记忆 last_chat_room_id；
+/// 与 daemon 数据同根，统一走 paths::data_root）
 fn state_file_path() -> std::path::PathBuf {
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default();
-    home.join(".wem").join("tui-state.json")
+    wem_protocol::paths::data_root().join("tui-state.json")
 }
 
 pub(crate) fn save_tui_state(id: &str, workspace: &str) {

@@ -341,11 +341,6 @@ impl DaemonApi for AgentClient {
         serde_json::from_value(r["chat_rooms"].clone()).map_err(|e| e.to_string())
     }
 
-    async fn list_projects(&self) -> Result<Vec<wem_protocol::project::ProjectSummary>, String> {
-        let r = self.rpc::<Value>("projects.list", Value::Null).await?;
-        serde_json::from_value(r["projects"].clone()).map_err(|e| e.to_string())
-    }
-
     /// 取 session 历史（供 /resume 重建消息）。
     async fn get_chat_room(&self, chat_room_id: &str) -> Result<Vec<Message>, String> {
         let r = self
@@ -378,6 +373,14 @@ impl DaemonApi for AgentClient {
 
     async fn stats(&self) -> Result<StatsSnapshot, String> {
         self.rpc::<StatsSnapshot>("agent.stats", Value::Null).await
+    }
+
+    async fn server_version(&self) -> Result<String, String> {
+        let r = self.rpc::<Value>("server.info", Value::Null).await?;
+        r["version"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| format!("server.info 响应缺 version: {r}"))
     }
 
     async fn list_permissions(

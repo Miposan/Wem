@@ -257,7 +257,7 @@ impl ResponsesClient {
             if code == 429 {
                 return Err(ProviderError::RateLimited { retry_after_ms: Some(5000) });
             }
-            return Err(ProviderError::Api { status: code, message: body_text });
+            return Err(super::api_error(code, body_text));
         }
 
         // byte stream → SSE → 每个 data 解析成 StreamEvent（一个事件可产出多个事件）
@@ -311,7 +311,7 @@ impl ResponsesClient {
             if code == 429 {
                 return Err(ProviderError::RateLimited { retry_after_ms: Some(5000) });
             }
-            return Err(ProviderError::Api { status: code, message: body_text });
+            return Err(super::api_error(code, body_text));
         }
 
         let json: Value = resp.json().await.map_err(|e| ProviderError::Serialization(e.to_string()))?;
@@ -491,7 +491,7 @@ fn parse_stream_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
             let message = json["response"]["error"]["message"]
                 .as_str()
                 .unwrap_or("response.failed");
-            events.push(Err(ProviderError::Api { status: 0, message: message.to_string() }));
+            events.push(Err(super::api_error(0, message.to_string())));
         }
         _ => {} // 忽略创建/进行中/内容块等事件
     }

@@ -14,6 +14,7 @@
 import { app, BrowserWindow, ipcMain, dialog } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
+import os from 'node:os'
 import fs from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
@@ -24,6 +25,8 @@ const RENDERER_URL = process.env['ELECTRON_RENDERER_URL']
 const BACKEND_HOST = '127.0.0.1'
 const BACKEND_PORT = 6809
 const BACKEND_ORIGIN = `http://${BACKEND_HOST}:${BACKEND_PORT}`
+// electron.vite.config 构建期注入的 git 版本（与 daemon 的 GIT_VERSION 同源）
+declare const __WEM_GIT_VERSION__: string
 
 let mainWindow: BrowserWindow | null = null
 let backendProcess: ChildProcess | null = null
@@ -32,31 +35,63 @@ let spawnedBackend = false
 
 // ─── daemon 托管 ────────────────────────────────────────────
 
-async function isBackendAlive(): Promise<boolean> {
+/** 数据根目录（与 Rust 侧 wem_protocol::paths 的规则一致）：
+ *  WEM_DATA_ROOT 显式搬家 > 开发模式用仓库根的 .wem_develop > 用户主目录的 .wem */
+function dataRoot(): string {
+  const override = process.env['WEM_DATA_ROOT']
+  if (override) return override
+  const workspaceRoot = path.resolve(app.getAppPath(), '../..')
+  const dev = process.env['WEM_ENV'] === 'dev' || process.env['WEM_ENV'] !== 'prod' && !app.isPackaged
+  return dev ? path.join(workspaceRoot, '.wem_develop') : path.join(os.homedir(), '.wem')
+}
+
+/** 探活并顺带拿 daemon 版本；不在线返回 null */
+async function probeBackend(): Promise<{ version: string } | null> {
   try {
     const res = await fetch(`${BACKEND_ORIGIN}/api/v1/health`)
-    return res.ok
+    if (!res.ok) return null
+    const body = (await res.json()) as { version?: string }
+    return { version: body.version ?? '' }
   } catch {
-    return false
+    return null
   }
 }
 
-/** daemon binary 路径：dev 指 wem-rs 的 release 产物，prod 指 打包的 resourcesPath。 */
+async function isBackendAlive(): Promise<boolean> {
+  return (await probeBackend()) !== null
+}
+
+/** daemon 可执行文件在哪：
+ *  - 打包后的正式版：安装目录里的 resources/backend
+ *  - 开发模式：wem-rs/target/debug（改完 Rust 代码 cargo build 就更新这里）
+ *  - 设了 WEM_DAEMON_BIN 环境变量就用指定的路径
+ *  启动目录统一设为仓库根：daemon 找 wem.json 时优先看当前目录，
+ *  这样开发模式下它能读到仓库根的 wem.json。 */
 function resolveBackendBinary(): { path: string; cwd: string } | null {
   const binaryName = process.platform === 'win32' ? 'wem-daemon.exe' : 'wem-daemon'
+  const workspaceRoot = path.resolve(app.getAppPath(), '../..')
   if (app.isPackaged) {
     const p = path.join(process.resourcesPath, 'backend', binaryName)
     return { path: p, cwd: path.dirname(p) }
   }
-  // dev：../../wem-rs 相对 wem-web（同级 workspace）
-  const devPath = path.resolve(app.getAppPath(), '../../wem-rs/target/release', binaryName)
-  return { path: devPath, cwd: path.dirname(devPath) }
+  const override = process.env['WEM_DAEMON_BIN']
+  if (override) return { path: override, cwd: workspaceRoot }
+  const devPath = path.resolve(workspaceRoot, 'wem-rs/target/debug', binaryName)
+  return { path: devPath, cwd: workspaceRoot }
 }
 
 /** 拉起 daemon（若未在线），并轮询 health 等待就绪。 */
 async function ensureBackend(): Promise<void> {
-  if (await isBackendAlive()) {
+  const running = await probeBackend()
+  if (running) {
     console.log('[backend] 检测到已运行的 daemon，复用')
+    // 版本对比：daemon 常驻，改完 Rust 代码不重启就会连上旧版——提前点破
+    if (running.version !== __WEM_GIT_VERSION__) {
+      console.warn(
+        `[backend] daemon 版本 ${running.version || '未知'} 与本程序 ${__WEM_GIT_VERSION__} 不一致（旧 daemon 没重启？），` +
+          '建议 taskkill /IM wem-daemon.exe /F 后重开',
+      )
+    }
     return
   }
   const resolved = resolveBackendBinary()
@@ -124,6 +159,11 @@ function createWindow(): void {
 // ─── 系统 IPC（preload 暴露给 renderer 的受限能力）──────────
 
 function registerIpc(): void {
+  // daemon 连接钥匙：渲染进程的网页环境读不到磁盘文件，只能经这里转发
+  ipcMain.handle('daemon:token', async () => {
+    return fs.readFile(path.join(dataRoot(), 'token'), 'utf-8').catch(() => '')
+  })
+
   ipcMain.handle('dialog:openDirectory', async () => {
     const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
     return result.filePaths[0] ?? null
