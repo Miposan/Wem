@@ -20,6 +20,7 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "/clear", desc: "Clear conversation" },
     SlashCommand { name: "/new", desc: "Start a new session" },
     SlashCommand { name: "/resume", desc: "Resume a session" },
+    SlashCommand { name: "/projects", desc: "Switch project" },
     SlashCommand { name: "/model", desc: "Show current model" },
     SlashCommand { name: "/theme", desc: "Show / switch color theme" },
     SlashCommand { name: "/cost", desc: "Show token usage" },
@@ -116,6 +117,9 @@ impl App {
             "/resume" => {
                 self.picker.pending_resume_picker = true;
             }
+            "/projects" => {
+                self.picker.pending_project_picker = true;
+            }
             "/new" => {
                 self.picker.pending_new_session = true;
             }
@@ -176,12 +180,14 @@ impl App {
                 };
                 let branch = self.env.git_branch.clone().unwrap_or_else(|| "-".into());
                 self.chat.entries.push(ChatEntry::SystemInfo { text: format!(
-                    "room     {}
+                    "project  {}
+room     {}
 model    {}
 context  {}
 tokens   in {} · out {}
 git      {} · {} dirty
 entries  {}",
+                    wem_protocol::project::project_name(&self.env.working_dir),
                     self.agent.chat_room_id,
                     self.env.model,
                     ctx,

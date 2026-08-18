@@ -11,6 +11,7 @@ pub mod injection;
 pub mod knowledge;
 pub mod message;
 pub mod permission;
+pub mod project;
 pub mod provider;
 pub mod chat_room;
 pub mod stats;

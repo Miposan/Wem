@@ -85,9 +85,22 @@ export async function destroySession(id: string): Promise<void> {
   await wsClient.rpc('chat_rooms.destroy', { chat_room_id: id })
 }
 
-export async function listChatRoomSummaries(): Promise<ChatRoomSummary[]> {
-  const r = await wsClient.rpc<{ chat_rooms: ChatRoomSummary[] }>('chat_rooms.list')
+/** 房间摘要列表（workspace 过滤：传项目目录只看该项目；缺省全部） */
+export async function listChatRoomSummaries(workspace?: string): Promise<ChatRoomSummary[]> {
+  const r = await wsClient.rpc<{ chat_rooms: ChatRoomSummary[] }>('chat_rooms.list', {
+    workspace: workspace || undefined,
+  })
   return r.chat_rooms ?? []
+}
+
+/** 项目聚合列表（projects.list：按最近活跃倒序） */
+export async function listProjects(): Promise<
+  Array<import('./types').ProjectSummary>
+> {
+  const r = await wsClient.rpc<{ projects: Array<import('./types').ProjectSummary> }>(
+    'projects.list',
+  )
+  return r.projects ?? []
 }
 
 /** 取 session 历史（messages），供切换会话时重建对话 */

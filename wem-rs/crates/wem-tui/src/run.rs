@@ -14,6 +14,7 @@ use crate::ui;
 pub async fn run(
     client: Arc<dyn crate::daemon_api::DaemonApi>,
     model: String,
+    working_dir: std::path::PathBuf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     crossterm::terminal::enable_raw_mode()?;
     let stdout = std::io::stdout();
@@ -26,7 +27,7 @@ pub async fn run(
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
     terminal.clear()?;
 
-    let mut app = App::new(client, model).await;
+    let mut app = App::new(client, model, working_dir).await;
 
     let running = Arc::new(AtomicBool::new(true));
     let running_clone = running.clone();
@@ -89,6 +90,9 @@ pub async fn run(
         if app.agent.pending_approval.is_some() { app.send_pending_approval().await; }
         if app.picker.pending_resume.is_some() { app.apply_pending_resume().await; }
         if app.picker.pending_destroy.is_some() { app.destroy_pending_session().await; }
+        if app.picker.pending_project_picker { app.picker.pending_project_picker = false; app.open_project_picker().await; }
+        if app.picker.pending_scope_reload { app.picker.pending_scope_reload = false; app.reload_session_list().await; }
+        if app.picker.pending_switch_project.is_some() { app.switch_pending_project().await; }
         if app.agent.pending_model.is_some() { app.apply_pending_model().await; }
         if app.picker.pending_resume_picker { app.picker.pending_resume_picker = false; app.open_session_picker().await; }
         if app.picker.pending_new_session { app.picker.pending_new_session = false; app.create_new_session().await; }

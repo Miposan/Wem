@@ -22,7 +22,9 @@ import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
 import 'highlight.js/styles/github-dark.css'
 import { useAgentStore, type Entry } from '@/stores/agentStore'
+import { useProjectStore } from '@/stores/projectStore'
 import type { ApprovalDecision } from '@/api/types'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 // ─── 主组件 ───
 
@@ -30,6 +32,7 @@ export function AgentPanel() {
   const [input, setInput] = useState('')
   const [modelOpen, setModelOpen] = useState(false)
   const [sessionOpen, setSessionOpen] = useState(false)
+  const [scopeAll, setScopeAll] = useState(false)
   const store = useAgentStore()
   const {
     sessionId, entries, streaming, pendingApproval,
@@ -140,19 +143,38 @@ export function AgentPanel() {
     <div className="flex flex-col h-full bg-background">
       {/* 会话栏（W8：Popover 列表） */}
       <div className="shrink-0 flex items-center gap-1.5 px-2 py-1.5 border-b border-border">
-        <button
-          onClick={() => setSessionOpen((v) => !v)}
-          className="flex-1 flex items-center gap-1.5 text-sm px-2 py-1 rounded-md hover:bg-accent/40 cursor-pointer text-left min-w-0"
-          title={sessionId ?? ''}
-        >
-          <History className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          <span className="truncate">
-            {currentSession?.title || sessionId?.slice(0, 8) || '新会话'}
-          </span>
-          {currentSession && (
-            <span className="text-[11px] text-muted-foreground shrink-0">（{currentSession.message_count}）</span>
-          )}
-        </button>
+        <Popover open={sessionOpen} onOpenChange={setSessionOpen}>
+          <PopoverTrigger
+            render={
+              <button
+                className="flex-1 flex items-center gap-1.5 text-sm px-2 py-1 rounded-md hover:bg-accent/40 cursor-pointer text-left min-w-0"
+                title={sessionId ?? ''}
+              />
+            }
+          >
+            <History className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">
+              {currentSession?.title || sessionId?.slice(0, 8) || '新会话'}
+            </span>
+            {currentSession && (
+              <span className="text-[11px] text-muted-foreground shrink-0">（{currentSession.message_count}）</span>
+            )}
+          </PopoverTrigger>
+          <PopoverContent align="start" className="p-0">
+            <SessionList
+              sessions={sessions}
+              currentId={sessionId}
+              scopeAll={scopeAll}
+              onPick={async (id) => { setSessionOpen(false); await store.switchSession(id) }}
+              onDelete={async (id) => { await store.destroySession(id) }}
+              onToggleScope={() => {
+                const next = !scopeAll
+                setScopeAll(next)
+                void store.refreshSessions(next ? 'all' : 'project')
+              }}
+            />
+          </PopoverContent>
+        </Popover>
         <button
           onClick={() => void store.newSession()}
           title="新建会话"
@@ -160,16 +182,6 @@ export function AgentPanel() {
         >
           <Plus className="h-4 w-4" />
         </button>
-
-        {sessionOpen && (
-          <SessionPopover
-            sessions={sessions}
-            currentId={sessionId}
-            onPick={async (id) => { setSessionOpen(false); await store.switchSession(id) }}
-            onDelete={async (id) => { await store.destroySession(id) }}
-            onClose={() => setSessionOpen(false)}
-          />
-        )}
       </div>
 
       {/* 消息列表 */}
@@ -240,26 +252,29 @@ export function AgentPanel() {
         {/* 工具栏：模型 + 工作空间 */}
         <div className="flex items-center gap-1.5 px-1">
           {models.length > 0 && (
-            <button
-              onClick={() => setModelOpen((v) => !v)}
-              className="text-[11px] bg-muted/40 rounded-md px-1.5 py-0.5 outline-none cursor-pointer hover:bg-muted/60 transition-colors max-w-[140px] truncate"
-              title="切换模型"
-            >
-              {currentModel || '选择模型'}
-            </button>
-          )}
-          {modelOpen && (
-            <div className="absolute z-10 mt-1 w-56 rounded-md border border-border bg-background shadow-lg p-1 max-h-48 overflow-y-auto" style={{ position: 'absolute' }}>
-              {models.map((m) => (
-                <button
-                  key={m}
-                  onClick={() => { setModelOpen(false); void store.setModel(m) }}
-                  className={`w-full text-left text-xs px-2 py-1.5 rounded cursor-pointer hover:bg-accent/40 ${m === currentModel ? 'text-primary font-medium' : 'text-foreground'}`}
-                >
-                  {m}
-                </button>
-              ))}
-            </div>
+            <Popover open={modelOpen} onOpenChange={setModelOpen}>
+              <PopoverTrigger
+                render={
+                  <button
+                    className="text-[11px] bg-muted/40 rounded-md px-1.5 py-0.5 outline-none cursor-pointer hover:bg-muted/60 transition-colors max-w-[140px] truncate"
+                    title="切换模型"
+                  />
+                }
+              >
+                {currentModel || '选择模型'}
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-56 p-1 max-h-48 overflow-y-auto">
+                {models.map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => { setModelOpen(false); void store.setModel(m) }}
+                    className={`w-full text-left text-xs px-2 py-1.5 rounded cursor-pointer hover:bg-accent/40 ${m === currentModel ? 'text-primary font-medium' : 'text-foreground'}`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </PopoverContent>
+            </Popover>
           )}
         </div>
 
@@ -328,34 +343,38 @@ const COMMANDS: Array<{ name: string; desc: string }> = [
 
 // ─── 会话列表浮层（W8） ───
 
-function SessionPopover({
-  sessions, currentId, onPick, onDelete, onClose,
+/** 会话列表内容（shadcn Popover 内渲染；头部过滤状态 + 列表 + 范围切换） */
+function SessionList({
+  sessions, currentId, onPick, onDelete, onToggleScope, scopeAll,
 }: {
   sessions: ReturnType<typeof useAgentStore.getState>['sessions']
   currentId: string | null
   onPick: (id: string) => void
   onDelete: (id: string) => void
-  onClose: () => void
+  onToggleScope: () => void
+  scopeAll: boolean
 }) {
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose()
-    }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
-  }, [onClose])
+  const dir = useProjectStore((s) => s.dir)
+  const sep = /[\\/]/
+  const projectName = dir ? dir.split(sep).filter(Boolean).pop() ?? dir : null
 
   // 按 updated_at 倒序（最近活跃在前）
   const sorted = [...sessions].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
 
   return (
-    <div
-      ref={ref}
-      className="absolute z-20 mt-1 w-72 rounded-md border border-border bg-background shadow-lg overflow-hidden"
-      style={{ position: 'absolute', left: 8, top: 40 }}
-    >
-      <div className="max-h-72 overflow-y-auto p-1">
+    <div className="w-80 p-1">
+      <div className="flex items-center justify-between px-2 pt-1 pb-1.5">
+        <p className="text-[11px] font-medium text-muted-foreground">
+          {scopeAll ? '全部项目的会话' : `项目：${projectName ?? '—'}（${sorted.length}）`}
+        </p>
+        <button
+          onClick={onToggleScope}
+          className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+        >
+          {scopeAll ? '只看本项目' : '显示全部项目'}
+        </button>
+      </div>
+      <div className="max-h-72 overflow-y-auto">
         {sorted.length === 0 && (
           <p className="text-xs text-muted-foreground px-2 py-3 text-center">没有会话</p>
         )}
@@ -369,7 +388,8 @@ function SessionPopover({
           >
             <div className="flex-1 min-w-0">
               <p className="text-xs truncate text-foreground">{s.title || s.id.slice(0, 12)}</p>
-              <p className="text-[10px] text-muted-foreground">
+              <p className="text-[10px] text-muted-foreground truncate">
+                {scopeAll && s.workspace ? `${s.workspace.split(sep).pop()} · ` : ''}
                 {s.message_count} 条 · {s.updated_at.slice(5, 16).replace('T', ' ')}
               </p>
             </div>

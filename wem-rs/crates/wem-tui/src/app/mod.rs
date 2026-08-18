@@ -25,7 +25,7 @@ pub use input::InputState;
 pub use chat::{ChatState, ChatEntry, ToolCallStatus, format_args_json};
 pub use scroll::ScrollState;
 pub use agent_comm::{AgentComm, PendingPermissionCtx};
-pub use overlay::{OverlayKind, OverlayState};
+pub use overlay::{OverlayKind, OverlayScope, OverlayState};
 pub use env::EnvInfo;
 
 use std::sync::Arc;
@@ -88,30 +88,46 @@ pub struct App {
 }
 
 impl App {
-    pub async fn new(client: Arc<dyn crate::daemon_api::DaemonApi>, model: String) -> Self {
+    pub async fn new(
+        client: Arc<dyn crate::daemon_api::DaemonApi>,
+        model: String,
+        working_dir: std::path::PathBuf,
+    ) -> Self {
         let models = client.list_models().await.unwrap_or_default();
-        let working_dir = std::env::current_dir().unwrap_or_default();
         let (git_branch, git_dirty) = env::read_git_status(&working_dir);
         let docs = client.list_documents().await.unwrap_or_default();
 
-        // 接续上次会话：本地状态文件记录 last_chat_room_id，仍存在则恢复
-        // （否则新建空房间）。历史消息重建复用 /resume 的管线。
-        let summaries = client.list_chat_room_summaries().await.unwrap_or_default();
-        let last = session_ops::load_last_room_id();
-        let resume_id = last.filter(|id| summaries.iter().any(|s| &s.id == id));
+        // 接续校验（项目锚定，对齐 Codex resume 语义）：
+        // ① 同项目且上次房间仍在 → 接续；② 否则该项目最近房间；③ 都没有 → 新建（绑定目录）。
+        // 换目录启动不再串到别的项目的会话。
+        let ws_str = working_dir.to_string_lossy().into_owned();
+        let all = client.list_chat_room_summaries(None).await.unwrap_or_default();
+        let state = session_ops::load_tui_state();
+        let resume_id = if state.workspace.as_deref() == Some(ws_str.as_str()) {
+            all.iter().find(|s| s.id == state.last_chat_room_id).map(|s| s.id.clone())
+        } else {
+            None
+        }
+        .or_else(|| {
+            all.iter()
+                .find(|s| s.workspace.as_deref() == Some(ws_str.as_str()))
+                .map(|s| s.id.clone())
+        });
+
         let (chat_room_id, resumed_entries) = match resume_id {
             Some(id) => {
                 let messages = client.get_chat_room(&id).await.unwrap_or_default();
-                session_ops::save_last_room_id(&id);
+                session_ops::save_tui_state(&id, &ws_str);
                 (id, session_ops::rebuild_entries(&messages))
             }
             None => {
                 let opts = wem_protocol::chat_room::CreateChatRoomRequest {
                     model: Some(model.clone()),
+                    working_dir: Some(ws_str.clone()),
                     ..Default::default()
                 };
                 let id = client.create_chat_room(Some(opts)).await.unwrap_or_default();
-                session_ops::save_last_room_id(&id);
+                session_ops::save_tui_state(&id, &ws_str);
                 (id, Vec::new())
             }
         };
@@ -129,8 +145,6 @@ impl App {
             agent: AgentComm::new(client, models, chat_room_id),
             picker: OverlayState::new(),
             env: EnvInfo::new(model, working_dir, git_branch, git_dirty),
-            custom_commands: Vec::new(),
-            custom_cmds_sig: Vec::new(),
             view: AppView::Chat,
             docs: DocsState::new(docs),
             phase: AppPhase::Idle,
@@ -140,6 +154,8 @@ impl App {
             pending_docs_key: None,
             pending_docs_refresh: false,
             docs_cursor: None,
+            custom_commands: Vec::new(),
+            custom_cmds_sig: Vec::new(),
         }
     }
 }

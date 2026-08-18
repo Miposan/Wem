@@ -120,6 +120,7 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
                 push!("⏎", "恢复");
                 push!("d", "删除");
                 push!("字符", "过滤");
+                push!("Tab", "切范围");
             }
             crate::app::OverlayKind::Model => {
                 push!("↑↓", "选择");
@@ -127,6 +128,10 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
             }
             crate::app::OverlayKind::Help => {
                 push!("Esc", "关闭");
+            }
+            crate::app::OverlayKind::Project => {
+                push!("↑↓", "选择");
+                push!("⏎", "切换项目");
             }
         },
     }

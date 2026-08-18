@@ -142,6 +142,8 @@ interface AgentStore {
 
   init(): Promise<void>
   newSession(): Promise<void>
+  refreshSessions(scope?: 'project' | 'all'): Promise<void>
+  switchProject(dir: string | null | undefined, opts?: { force?: boolean }): Promise<void>
   switchSession(id: string): Promise<void>
   destroySession(id: string): Promise<void>
   send(text: string): Promise<void>
@@ -182,13 +184,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     })
     const models = await listModels().catch(() => [])
     set({ models, currentModel: models[0] ?? '' })
-    const sessions = await listChatRoomSummaries().catch(() => [])
-    set({ sessions })
-    if (sessions.length > 0) {
-      await get().switchSession(sessions[0].id)
-    } else {
-      await get().newSession()
-    }
+    await get().switchProject(projectDir(), { force: true })
   },
 
   async newSession() {
@@ -198,8 +194,31 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     })
     entrySeq = 0
     set({ sessionId, entries: [], streaming: false, pendingApproval: null })
-    const sessions = await listChatRoomSummaries().catch(() => get().sessions)
+    await get().refreshSessions()
+  },
+
+  /** 重拉会话列表（scope：project = 当前项目过滤；all = 全部；dir 空 = 全部） */
+  async refreshSessions(scope: 'project' | 'all' = 'project') {
+    const ws = scope === 'all' ? undefined : projectDir()
+    const sessions = await listChatRoomSummaries(ws).catch(() => get().sessions)
     set({ sessions })
+  },
+
+  /**
+   * 切换项目（目录）：setDir + 按新目录过滤会话 + 接续该项目最近会话
+   * （无则新建绑定新目录）。force 用于 init（目录未变也要走一遍恢复）。
+   */
+  async switchProject(dir: string | null | undefined, opts?: { force?: boolean }) {
+    const prev = projectDir()
+    useProjectStore.getState().setDir(dir ?? null)
+    if (!opts?.force && prev === dir) return
+    const sessions = await listChatRoomSummaries(dir ?? undefined).catch(() => [])
+    set({ sessions })
+    if (sessions.length > 0) {
+      await get().switchSession(sessions[0].id)
+    } else {
+      await get().newSession()
+    }
   },
 
   async switchSession(id) {

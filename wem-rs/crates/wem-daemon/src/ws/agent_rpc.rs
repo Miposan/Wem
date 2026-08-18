@@ -1,4 +1,4 @@
-//! chat_rooms.* / chat_room.* / agent.* RPC handler —— 聊天室 / 聊天 / 权限 / 模型 / 统计
+//! chat_rooms.* / chat_room.* / agent.* / projects.* RPC handler —— 聊天室 / 聊天 / 权限 / 模型 / 统计 / 项目聚合
 //!
 //! 一个 method 一个 arm，参数 struct 就近定义（与 handler 同文件，改协议时不用跨文件跳）。
 
@@ -43,6 +43,13 @@ struct SetModelParams {
     model: String,
 }
 
+#[derive(Deserialize, Default)]
+struct ListChatRoomsParams {
+    /// workspace 过滤（项目目录绝对路径；None/空 = 全部房间）
+    #[serde(default)]
+    workspace: Option<String>,
+}
+
 // ─── 分发 ────────────────────────────────────────────────────────
 
 /// method 总入口（dispatch 已剥掉各命名空间前缀）。
@@ -68,6 +75,8 @@ pub(super) async fn handle(
         "agent.model.list" => to_value(json!({ "models": runtime.list_models() })),
         "agent.stats" => to_value(runtime.stats()),
         "agent.config.get" => to_value(&*state.agent.config_info.read().expect("config_info lock poisoned")),
+        // ─── 项目聚合（projects.*）─────────────────────────────
+        "projects.list" => to_value(json!({ "projects": runtime.list_projects() })),
         _ => Err(AppError::BadRequest(format!("未知 method: {method}（METHOD_NOT_FOUND）"))),
     }
 }
@@ -85,7 +94,11 @@ async fn handle_chat_rooms(
             let id = runtime.create_chat_room(r.into());
             to_value(json!({ "chat_room_id": id }))
         }
-        "list" => to_value(json!({ "chat_rooms": runtime.list_chat_room_summaries(None) })),
+        "list" => {
+            let p: ListChatRoomsParams = decode(params).unwrap_or_default();
+            let ws = p.workspace.as_deref().filter(|w| !w.is_empty());
+            to_value(json!({ "chat_rooms": runtime.list_chat_room_summaries(ws) }))
+        }
         "get" => {
             let p: ChatRoomIdParams = decode(params)?;
             runtime.load_chat_room(&p.chat_room_id);

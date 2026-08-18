@@ -330,9 +330,20 @@ impl DaemonApi for AgentClient {
             .ok_or_else(|| format!("list_models 响应缺 models: {r}"))
     }
 
-    async fn list_chat_room_summaries(&self) -> Result<Vec<ChatRoomSummary>, String> {
-        let r = self.rpc::<Value>("chat_rooms.list", Value::Null).await?;
+    async fn list_chat_room_summaries(
+        &self,
+        workspace: Option<&str>,
+    ) -> Result<Vec<ChatRoomSummary>, String> {
+        let ws = workspace.filter(|w| !w.is_empty());
+        let r = self
+            .rpc::<Value>("chat_rooms.list", json!({ "workspace": ws }))
+            .await?;
         serde_json::from_value(r["chat_rooms"].clone()).map_err(|e| e.to_string())
+    }
+
+    async fn list_projects(&self) -> Result<Vec<wem_protocol::project::ProjectSummary>, String> {
+        let r = self.rpc::<Value>("projects.list", Value::Null).await?;
+        serde_json::from_value(r["projects"].clone()).map_err(|e| e.to_string())
     }
 
     /// 取 session 历史（供 /resume 重建消息）。

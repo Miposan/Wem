@@ -95,10 +95,11 @@ impl ChatRoomManager {
     /// 默认成员：user + 一个主 agent（带能力配置，随事件流持久化）。
     pub fn create_chat_room(&self, config: AgentConfig) -> String {
         let id = uuid::Uuid::new_v4().to_string();
+        // workspace 规范化写入（UNC 前缀/尾差异在此归一——比对取单一形态）
         let workspace = if config.working_dir.as_os_str().is_empty() {
             None
         } else {
-            Some(config.working_dir.clone())
+            Some(wem_protocol::project::normalize_workspace(&config.working_dir))
         };
         let room = ChatRoom::new(id.clone(), workspace);
         let runtime = AgentRuntime::new(id.clone(), config.clone());
@@ -256,6 +257,13 @@ impl ChatRoomManager {
         let Some(ref db) = self.db else { return Vec::new() };
         let conn = crate::repo::init::lock_db(db);
         crate::repo::chat_room_repo::list_chat_room_summaries(&conn, workspace).unwrap_or_default()
+    }
+
+    /// 项目聚合列表（projects.list）
+    pub fn list_projects(&self) -> Vec<wem_protocol::project::ProjectSummary> {
+        let Some(ref db) = self.db else { return Vec::new() };
+        let conn = crate::repo::init::lock_db(db);
+        crate::repo::chat_room_repo::list_projects(&conn).unwrap_or_default()
     }
 }
 

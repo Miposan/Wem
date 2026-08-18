@@ -124,6 +124,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
     let id = req.id.clone();
     let result = if req.method.starts_with("chat_room")
         || req.method.starts_with("agent.")
+        || req.method.starts_with("projects.")
     {
         agent_rpc::handle(&req.method, &req.params, state, sink).await
     } else if let Some(method) = req.method.strip_prefix("documents.") {

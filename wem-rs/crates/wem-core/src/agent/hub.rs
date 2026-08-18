@@ -97,6 +97,11 @@ impl AgentHub {
         self.chat_room_manager.list_chat_room_summaries(workspace)
     }
 
+    /// 项目聚合列表（projects.list：distinct workspace 按最近活跃倒序）
+    pub fn list_projects(&self) -> Vec<wem_protocol::project::ProjectSummary> {
+        self.chat_room_manager.list_projects()
+    }
+
     pub fn destroy_chat_room(&self, id: &str) -> bool {
         self.chat_room_manager.destroy_chat_room(id)
     }

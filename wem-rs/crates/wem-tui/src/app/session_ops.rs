@@ -10,7 +10,7 @@ use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus};
 
 impl App {
     pub(crate) async fn open_session_picker(&mut self) {
-        self.picker.resume_items = self.agent.client.list_chat_room_summaries().await.unwrap_or_default();
+        self.reload_session_list().await;
         self.picker.kind = crate::app::OverlayKind::Session;
         self.picker.selected = 0;
         self.picker.filter.clear();
@@ -18,6 +18,78 @@ impl App {
             self.chat.entries.push(ChatEntry::SystemInfo { text: "没有可恢复的会话".into() });
         } else {
             self.phase = AppPhase::Picking;
+        }
+    }
+
+    /// 按 scope 重新拉会话列表（本项目 = working_dir 过滤；全部 = 不过滤）
+    pub(crate) async fn reload_session_list(&mut self) {
+        let ws = match self.picker.scope {
+            crate::app::OverlayScope::Project => {
+                Some(self.env.working_dir.to_string_lossy().into_owned())
+            }
+            crate::app::OverlayScope::All => None,
+        };
+        self.picker.resume_items = self
+            .agent
+            .client
+            .list_chat_room_summaries(ws.as_deref())
+            .await
+            .unwrap_or_default();
+        self.picker.selected = 0;
+        self.picker.filter.clear();
+    }
+
+    /// /projects：项目聚合浮层（当前项目高亮定位）
+    pub(crate) async fn open_project_picker(&mut self) {
+        self.picker.projects = self.agent.client.list_projects().await.unwrap_or_default();
+        self.picker.kind = crate::app::OverlayKind::Project;
+        let cur = self.env.working_dir.to_string_lossy().into_owned();
+        self.picker.selected = self
+            .picker
+            .projects
+            .iter()
+            .position(|p| p.workspace == cur)
+            .unwrap_or(0);
+        if self.picker.projects.is_empty() {
+            self.chat.entries.push(ChatEntry::SystemInfo {
+                text: "还没有项目会话——发一条消息后当前目录就会成为项目".into(),
+            });
+        } else {
+            self.phase = AppPhase::Picking;
+        }
+    }
+
+    /// Project 浮层 Enter（tick 消费）：切换项目 = 换 working_dir + 接续该项目
+    /// 最近房间（无则新建绑定新目录）。git 状态随目录刷新。
+    pub(crate) async fn switch_pending_project(&mut self) {
+        let Some(dir) = self.picker.pending_switch_project.take() else { return };
+        let dir = wem_protocol::project::normalize_workspace(std::path::Path::new(&dir));
+        self.env.working_dir = dir.clone();
+        let (branch, dirty) = super::env::read_git_status(&dir);
+        self.env.git_branch = branch;
+        self.env.git_dirty = dirty;
+        self.phase = AppPhase::Idle;
+
+        let ws = dir.to_string_lossy().into_owned();
+        let summaries = self
+            .agent
+            .client
+            .list_chat_room_summaries(Some(&ws))
+            .await
+            .unwrap_or_default();
+        if let Some(first) = summaries.first() {
+            // 走既有 resume 恢复管线（含状态落盘）
+            self.picker.pending_resume = Some(first.id.clone());
+        } else {
+            let opts = wem_protocol::chat_room::CreateChatRoomRequest {
+                model: Some(self.env.model.clone()),
+                working_dir: Some(ws),
+                ..Default::default()
+            };
+            match self.agent.client.create_chat_room(Some(opts)).await {
+                Ok(id) => self.picker.pending_resume = Some(id),
+                Err(e) => self.chat.entries.push(ChatEntry::Error { text: format!("创建会话失败: {e}") }),
+            }
         }
     }
 
@@ -75,7 +147,7 @@ impl App {
         };
         let entries = rebuild_entries(&messages);
         self.agent.chat_room_id = id.clone();
-        save_last_room_id(&id);
+        save_tui_state(&id, &self.env.working_dir.to_string_lossy());
         self.chat.entries = entries;
         self.chat.streaming_text.clear();
         self.chat.streaming_thinking.clear();
@@ -153,21 +225,35 @@ fn state_file_path() -> std::path::PathBuf {
     home.join(".wem").join("tui-state.json")
 }
 
-pub(crate) fn save_last_room_id(id: &str) {
+pub(crate) fn save_tui_state(id: &str, workspace: &str) {
     let path = state_file_path();
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
-    let body = serde_json::json!({ "last_chat_room_id": id });
+    let body = serde_json::json!({ "last_chat_room_id": id, "workspace": workspace });
     let _ = std::fs::write(&path, body.to_string());
 }
 
-pub(crate) fn load_last_room_id() -> Option<String> {
-    let content = std::fs::read_to_string(state_file_path()).ok()?;
-    serde_json::from_str::<serde_json::Value>(&content)
-        .ok()?
-        .get("last_chat_room_id")?
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(String::from)
+/// TUI 本地状态（接续校验要同时匹配房间存在与项目一致）
+pub(crate) struct TuiState {
+    pub last_chat_room_id: String,
+    pub workspace: Option<String>,
+}
+
+pub(crate) fn load_tui_state() -> TuiState {
+    let parsed = std::fs::read_to_string(state_file_path())
+        .ok()
+        .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok());
+    let get = |k: &str| {
+        parsed
+            .as_ref()
+            .and_then(|v| v.get(k))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    TuiState {
+        last_chat_room_id: get("last_chat_room_id").unwrap_or_default(),
+        workspace: get("workspace"),
+    }
 }
 
 // ─── 会话恢复重建（从 mod.rs 迁入）─────────────────────────

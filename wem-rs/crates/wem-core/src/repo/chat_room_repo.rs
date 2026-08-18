@@ -247,6 +247,25 @@ pub fn list_chat_room_summaries(
     }
 }
 
+// ─── 项目聚合 ────────────────────────────────────────────────────
+
+/// 项目聚合（projects.list）：distinct workspace + 房间数 + 最近活跃，按活跃倒序。
+/// 全局房间（workspace 为空串）不参与——项目 = 有归属目录的会话活动。
+pub fn list_projects(conn: &Connection) -> Result<Vec<wem_protocol::project::ProjectSummary>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT workspace, COUNT(*), MAX(updated_at) FROM chat_rooms \
+         WHERE workspace != '' GROUP BY workspace ORDER BY MAX(updated_at) DESC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(wem_protocol::project::ProjectSummary {
+            workspace: row.get(0)?,
+            room_count: row.get::<_, i64>(1)? as u64,
+            last_active: row.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
 /// 删除房间（事件 + 成员 + 索引行）
 pub fn delete_chat_room(conn: &Connection, chat_room_id: &str) -> Result<(), rusqlite::Error> {
     conn.execute("DELETE FROM chat_room_events WHERE chat_room_id = ?1", params![chat_room_id])?;

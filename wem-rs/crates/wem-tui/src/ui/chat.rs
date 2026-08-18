@@ -544,7 +544,7 @@ mod tests {
         ));
         let daemon: Arc<dyn crate::daemon_api::DaemonApi> =
             Arc::new(MemoryDaemon::new(runtime, store));
-        App::new(daemon, "test".into()).await
+        App::new(daemon, "test".into(), std::env::temp_dir()).await
     }
 
     #[test]

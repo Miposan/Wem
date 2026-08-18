@@ -109,12 +109,22 @@ export interface UserContextPayload {
 
 // ─── 聊天室（后端 wem-protocol chat_room.rs ChatRoomSummary） ─
 
-/** 聊天室摘要（chat_rooms.list 返回） */
+/** 聊天室摘要（chat_rooms.list 返回；workspace = 归属项目目录，null = 全局房间） */
 export interface ChatRoomSummary {
   id: string
+  workspace: string | null
   title: string
   updated_at: string
   message_count: number
+}
+
+// ─── 项目聚合（后端 wem-protocol/src/project.rs ProjectSummary）───
+
+/** projects.list 返回：按 workspace 分组的会话统计（最近活跃倒序） */
+export interface ProjectSummary {
+  workspace: string
+  room_count: number
+  last_active: string
 }
 
 /** 消息角色（后端 provider/mod.rs Role，lowercase 序列化） */

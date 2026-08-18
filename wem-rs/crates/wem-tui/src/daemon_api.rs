@@ -49,7 +49,14 @@ pub trait DaemonApi: Send + Sync {
 
     async fn list_models(&self) -> Result<Vec<String>, String>;
 
-    async fn list_chat_room_summaries(&self) -> Result<Vec<ChatRoomSummary>, String>;
+    /// 房间摘要列表（workspace 过滤：None = 全部；Some = 项目目录）
+    async fn list_chat_room_summaries(
+        &self,
+        workspace: Option<&str>,
+    ) -> Result<Vec<ChatRoomSummary>, String>;
+
+    /// 项目聚合列表（projects.list：按最近活跃倒序）
+    async fn list_projects(&self) -> Result<Vec<wem_protocol::project::ProjectSummary>, String>;
 
     async fn get_chat_room(&self, chat_room_id: &str) -> Result<Vec<Message>, String>;
 

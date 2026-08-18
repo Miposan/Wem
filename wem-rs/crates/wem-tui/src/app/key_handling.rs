@@ -118,6 +118,7 @@ impl App {
                     self.phase = AppPhase::Idle;
                 }
             }
+            OverlayKind::Project => self.handle_project_picker_key(key),
         }
     }
 
@@ -160,10 +161,39 @@ impl App {
                 self.picker.selected = 0;
             }
             KeyCode::Esc => self.phase = AppPhase::Idle,
+            // Tab：本项目 ↔ 全部（对齐 Codex 的 Cwd/All 过滤切换）
+            KeyCode::Tab => {
+                self.picker.scope = match self.picker.scope {
+                    crate::app::OverlayScope::Project => crate::app::OverlayScope::All,
+                    crate::app::OverlayScope::All => crate::app::OverlayScope::Project,
+                };
+                self.picker.pending_scope_reload = true;
+            }
             KeyCode::Char(c) => {
                 self.picker.filter.push(c);
                 self.picker.selected = 0;
             }
+            _ => {}
+        }
+    }
+
+    /// Project 浮层：导航 + 确认切换
+    fn handle_project_picker_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.picker.selected = self.picker.selected.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.picker.selected + 1 < self.picker.projects.len() {
+                    self.picker.selected += 1;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(p) = self.picker.projects.get(self.picker.selected) {
+                    self.picker.pending_switch_project = Some(p.workspace.clone());
+                }
+            }
+            KeyCode::Esc => self.phase = AppPhase::Idle,
             _ => {}
         }
     }

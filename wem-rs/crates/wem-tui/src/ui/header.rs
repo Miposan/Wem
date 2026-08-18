@@ -32,6 +32,12 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         Span::styled(" wem", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
         Span::styled(dot, Style::default().fg(dot_color)),
         Span::raw(" "),
+        // 项目名 chip（项目根 basename；Codex project-name 同款）
+        Span::styled(
+            format!(" {} ", wem_protocol::project::project_name(&app.env.working_dir)),
+            Style::default().fg(theme::select_fg()).bg(theme::accent()),
+        ),
+        Span::raw(" "),
         // mode chip：彩色背景 + 黑字（最显眼，一眼看出当前权限模式）
         Span::styled(
             " bypass ",
