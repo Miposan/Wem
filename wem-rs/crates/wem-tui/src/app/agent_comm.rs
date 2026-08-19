@@ -42,6 +42,8 @@ pub struct AgentComm {
 
     // pending（sync handle_key 设，async tick 消耗）
     pub pending_message: Option<String>,
+    /// 回复进行中提交的消息（排队；当前回复结束的 Done 事件转入 pending 自动发出）
+    pub queued_message: Option<String>,
     pub pending_approval: Option<ApprovalDecision>,
     pub pending_permission_ctx: Option<PendingPermissionCtx>,
     pub pending_model: Option<String>,
@@ -65,6 +67,7 @@ impl AgentComm {
             chat_room_id,
             rx: None,
             pending_message: None,
+            queued_message: None,
             pending_approval: None,
             pending_permission_ctx: None,
             pending_model: None,

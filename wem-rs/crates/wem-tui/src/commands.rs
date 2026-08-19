@@ -11,6 +11,8 @@ pub struct SlashCommand { pub name: &'static str, pub desc: &'static str }
 pub struct CmdCandidate {
     pub name: String,
     pub desc: String,
+    /// 历史使用次数（排序用，不渲染）
+    pub uses: u64,
 }
 
 pub const COMMANDS: &[SlashCommand] = &[
@@ -21,6 +23,7 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "/new", desc: "Start a new session" },
     SlashCommand { name: "/resume", desc: "Resume a session" },
     SlashCommand { name: "/model", desc: "Show current model" },
+    SlashCommand { name: "/config", desc: "Model settings" },
     SlashCommand { name: "/theme", desc: "Show / switch color theme" },
     SlashCommand { name: "/cost", desc: "Show token usage" },
     SlashCommand { name: "/stats", desc: "Show agent run stats" },
@@ -33,7 +36,8 @@ pub const COMMANDS: &[SlashCommand] = &[
 ];
 
 impl App {
-    /// 命令补全候选（内置 + 自定义合并；纯读，刷新在按键侧 refresh_custom_commands）
+    /// 命令补全候选（内置 + 自定义合并；按使用频率降序——常用命令浮在
+    /// 最前，没记过的保持表序；刷新在按键侧 refresh_custom_commands）
     pub fn cmd_candidates(&self) -> Vec<CmdCandidate> {
         if self.phase != AppPhase::Idle || !self.input.text.starts_with('/') {
             return Vec::new();
@@ -42,13 +46,28 @@ impl App {
             return Vec::new();
         }
         let prefix = self.input.text.as_str();
-        COMMANDS
+        let mut cands: Vec<CmdCandidate> = COMMANDS
             .iter()
             .map(|c| (c.name, c.desc))
             .chain(self.custom_commands.iter().map(|c| (c.name.as_str(), c.desc.as_str())))
             .filter(|(n, _)| n.starts_with(prefix))
-            .map(|(n, d)| CmdCandidate { name: n.to_string(), desc: d.to_string() })
-            .collect()
+            .map(|(n, d)| CmdCandidate { name: n.to_string(), desc: d.to_string(), uses: 0 })
+            .collect();
+        for c in &mut cands {
+            c.uses = self.command_stats.get(&c.name).copied().unwrap_or(0);
+        }
+        // 稳定排序：次数相同保持原表序（sort_by_key 升序 + Reverse 会打乱
+        // 稳定性——用 sort_by 显式降序，相等时保留原序即 Rust 稳定排序语义）
+        cands.sort_by(|a, b| b.uses.cmp(&a.uses));
+        cands
+    }
+
+    /// 记录命令使用（计数 +1 并落盘 tui-state.json，驱动补全排序）
+    fn record_command_use(&mut self, cmd: &str) {
+        let Some(name) = cmd.split_whitespace().next() else { return };
+        *self.command_stats.entry(name.to_string()).or_insert(0) += 1;
+        let ws = self.env.working_dir.to_string_lossy().into_owned();
+        crate::app::session_ops::save_tui_state(&self.agent.chat_room_id, &ws, &self.command_stats);
     }
 
     /// 自定义命令刷新（命令输入期间每次按键检查；mtime 签名一致时零读盘，
@@ -105,6 +124,7 @@ impl App {
     }
 
     pub(crate) fn handle_slash_command(&mut self, cmd: &str) {
+        self.record_command_use(cmd);
         match cmd {
             "/quit" | "/exit" => self.running = false,
             // /help 与 ? 键共用帮助浮层（按键速查 + 命令列表）
@@ -121,6 +141,10 @@ impl App {
             }
             // 无参弹模型选择浮层（↑↓ 选、Enter 切换）
             "/model" => self.open_model_picker(),
+            // 模型配置表单（懒打开：tick 异步拉 agent.config.read）
+            "/config" => {
+                self.config_form.pending_open = true;
+            }
             cmd if cmd.starts_with("/model ") => {
                 let name = cmd[7..].trim().to_string();
                 if name.is_empty() {

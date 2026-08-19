@@ -131,6 +131,26 @@ pub struct ProviderInfo {
 }
 
 impl ProviderInfo {
+    /// 空白端点（仅 id）——模型拉取探测等场景的构造基座
+    pub fn blank(id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            name: String::new(),
+            base_url: String::new(),
+            wire: WireApi::Chat,
+            api_key: None,
+            env_key: None,
+            reasoning_effort: None,
+            thinking_enabled: None,
+            thinking_budget: None,
+            max_tokens: None,
+            temperature: None,
+            http_headers: HashMap::new(),
+            env_http_headers: HashMap::new(),
+            models: Vec::new(),
+        }
+    }
+
     /// 该端点全部 vision 模型的 id 集合（normalize 后；构造 client 时传入，
     /// 投影层据此决定发图还是降级文字）
     pub fn vision_models(&self) -> std::collections::HashSet<String> {

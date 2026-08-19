@@ -64,7 +64,8 @@ fn dev_data_root() -> PathBuf {
         .and_then(|exe| {
             exe.ancestors()
                 .skip(1)
-                .find(|d| d.join(".git").is_file())
+                // .git 是普通仓库是目录、worktree 是文件，两种都认
+                .find(|d| d.join(".git").exists())
                 .map(|d| d.to_path_buf())
         })
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());

@@ -93,7 +93,7 @@ impl App {
         };
         let entries = rebuild_entries(&messages);
         self.agent.chat_room_id = id.clone();
-        save_tui_state(&id, &self.env.working_dir.to_string_lossy());
+        save_tui_state(&id, &self.env.working_dir.to_string_lossy(), &self.command_stats);
         self.chat.entries = entries;
         self.chat.streaming_text.clear();
         self.chat.streaming_thinking.clear();
@@ -170,17 +170,28 @@ fn state_file_path() -> std::path::PathBuf {
     wem_protocol::paths::data_root().join("tui-state.json")
 }
 
-pub(crate) fn save_tui_state(id: &str, workspace: &str) {
+/// 全量落盘（id/workspace/命令使用计数一起写，防互相覆盖）
+pub(crate) fn save_tui_state(
+    id: &str,
+    workspace: &str,
+    command_stats: &std::collections::HashMap<String, u64>,
+) {
     let path = state_file_path();
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
-    let body = serde_json::json!({ "last_chat_room_id": id, "workspace": workspace });
+    let body = serde_json::json!({
+        "last_chat_room_id": id,
+        "workspace": workspace,
+        "command_stats": command_stats,
+    });
     let _ = std::fs::write(&path, body.to_string());
 }
 
-/// TUI 本地状态（接续校验要同时匹配房间存在与项目一致）
+/// TUI 本地状态（接续校验要同时匹配房间存在与项目一致；
+/// command_stats 驱动命令补全按使用频率排序）
 pub(crate) struct TuiState {
     pub last_chat_room_id: String,
     pub workspace: Option<String>,
+    pub command_stats: std::collections::HashMap<String, u64>,
 }
 
 pub(crate) fn load_tui_state() -> TuiState {
@@ -195,9 +206,15 @@ pub(crate) fn load_tui_state() -> TuiState {
             .filter(|s| !s.is_empty())
             .map(String::from)
     };
+    let command_stats = parsed
+        .as_ref()
+        .and_then(|v| v.get("command_stats"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
     TuiState {
         last_chat_room_id: get("last_chat_room_id").unwrap_or_default(),
         workspace: get("workspace"),
+        command_stats,
     }
 }
 
@@ -263,7 +280,9 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                         }
                         ContentBlock::ToolUse { id, name, input } => {
                             tool_index.insert(id.clone(), entries.len());
-                            entries.push(ChatEntry::ToolCard { id: id.clone(), name: name.clone(), args_summary: summarize_args(input), status: ToolCallStatus::Running, result: None });
+                            // 历史重建的卡片无真实开始时刻；状态随后被配对的
+                            // tool_result 回填为 Done/Error，占位值不会被显示
+                            entries.push(ChatEntry::ToolCard { id: id.clone(), name: name.clone(), args_summary: summarize_args(input), status: ToolCallStatus::Running, result: None, started: std::time::Instant::now() });
                         }
                         // Image 只出现在 user 侧（工具结果 / 贴图），assistant 忽略
                         ContentBlock::Image { .. } => {}

@@ -20,6 +20,7 @@ pub mod input;
 pub mod layout;
 pub mod markdown;
 pub mod picker;
+pub mod config_form;
 pub mod screen;
 pub mod selection;
 pub mod text;

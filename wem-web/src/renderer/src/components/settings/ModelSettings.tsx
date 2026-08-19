@@ -10,13 +10,13 @@
  */
 
 import { useCallback, useEffect, useState } from 'react'
-import { Plus, Trash2, Save, Loader2 } from 'lucide-react'
+import { Plus, Trash2, Save, Loader2, CloudDownload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import {
-  readAgentSettings, writeAgentSettings,
+  readAgentSettings, writeAgentSettings, listProviderModels,
   type AgentSettingsForm, type ProviderConfig,
 } from '@/api/agent'
 
@@ -188,6 +188,35 @@ function ProviderCard({
   const rows: ModelRow[] = (provider.models ?? []).map((m) =>
     typeof m === 'string' ? { id: m, vision: false } : { id: m.id, vision: m.vision === true },
   )
+  const [fetching, setFetching] = useState(false)
+  const [fetchMsg, setFetchMsg] = useState<{ ok: boolean; text: string } | null>(null)
+
+  /** 从服务商拉取模型列表（用表单当前的地址和 key 探测；成功兼作连接测试） */
+  const handleFetch = async () => {
+    setFetching(true)
+    setFetchMsg(null)
+    try {
+      const models = await listProviderModels({
+        id: provider.id,
+        wire: provider.wire,
+        base_url: provider.base_url,
+        api_key: provider.api_key,
+      })
+      const known = new Set(rows.map((r) => r.id))
+      const fresh = models.filter((m) => !known.has(m)).map((id) => ({ id, vision: false }))
+      onModels([...rows, ...fresh])
+      setFetchMsg({
+        ok: true,
+        text: fresh.length < models.length
+          ? `拉取到 ${models.length} 个模型（新增 ${fresh.length}）`
+          : `已添加 ${models.length} 个模型`,
+      })
+    } catch (e) {
+      setFetchMsg({ ok: false, text: `拉取失败: ${e}` })
+    } finally {
+      setFetching(false)
+    }
+  }
 
   return (
     <div className="rounded-md border border-border p-3 space-y-3 group">
@@ -260,7 +289,25 @@ function ProviderCard({
 
       {/* 模型列表 */}
       <div className="space-y-1.5">
-        <Label className="text-xs">模型列表</Label>
+        <div className="flex items-center justify-between">
+          <Label className="text-xs">模型列表</Label>
+          <button
+            onClick={() => void handleFetch()}
+            disabled={fetching || !provider.id || !provider.base_url}
+            title="调服务商的模型列表接口自动填充（同时验证地址和 key）"
+            className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-40 transition-colors cursor-pointer"
+          >
+            {fetching
+              ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              : <CloudDownload className="h-3.5 w-3.5" />}
+            从服务商拉取
+          </button>
+        </div>
+        {fetchMsg && (
+          <p className={`text-[11px] ${fetchMsg.ok ? 'text-green-600' : 'text-destructive'}`}>
+            {fetchMsg.text}
+          </p>
+        )}
         {rows.map((row, i) => (
           <div key={i} className="flex items-center gap-2">
             <Input

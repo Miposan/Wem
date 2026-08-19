@@ -91,6 +91,18 @@ export async function listModels(): Promise<string[]> {
   return r.models ?? []
 }
 
+/**
+ * 从服务商拉取可用模型列表（服务端用表单当前的地址/协议探测，key 的
+ * 打码值还原成已保存真值）。拉取成功 = 地址和 key 都配对了（兼作连接
+ * 测试），失败抛人话错误给表单显示。
+ */
+export async function listProviderModels(
+  provider: Pick<ProviderConfig, 'id' | 'wire' | 'base_url' | 'api_key'>,
+): Promise<string[]> {
+  const r = await wsClient.rpc<{ models: string[] }>('agent.provider.models', { provider })
+  return r.models ?? []
+}
+
 export async function setSessionModel(sessionId: string, model: string): Promise<void> {
   await wsClient.rpc('chat_rooms.set_model', { chat_room_id: sessionId, model })
 }

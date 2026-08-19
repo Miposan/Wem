@@ -383,6 +383,26 @@ impl DaemonApi for AgentClient {
             .ok_or_else(|| format!("server.info 响应缺 version: {r}"))
     }
 
+    async fn read_agent_settings(&self) -> Result<serde_json::Value, String> {
+        let r = self.rpc::<Value>("agent.config.read", Value::Null).await?;
+        Ok(r["agent"].clone())
+    }
+
+    async fn write_agent_settings(&self, agent: &serde_json::Value) -> Result<(), String> {
+        self.rpc::<Value>("agent.config.write", json!({ "agent": agent }))
+            .await
+            .map(|_| ())
+    }
+
+    async fn list_provider_models(&self, provider: &serde_json::Value) -> Result<Vec<String>, String> {
+        #[derive(serde::Deserialize)]
+        struct R { models: Vec<String> }
+        let r: R = self
+            .rpc::<R>("agent.provider.models", json!({ "provider": provider }))
+            .await?;
+        Ok(r.models)
+    }
+
     async fn list_permissions(
         &self,
         chat_room_id: &str,

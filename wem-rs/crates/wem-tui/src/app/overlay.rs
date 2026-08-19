@@ -18,6 +18,8 @@ pub enum OverlayKind {
     Model,
     /// ? / /help 按键速查
     Help,
+    /// /config 模型配置表单（状态在 App.config_form，本枚举只管路由）
+    Config,
 }
 
 /// Session 浮层的列表范围（对齐 Codex 的 Cwd ↔ All；Tab 切换）

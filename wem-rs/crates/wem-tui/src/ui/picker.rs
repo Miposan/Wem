@@ -21,6 +21,7 @@ pub fn render(f: &mut Frame, app: &App) {
         OverlayKind::Session => render_session(f, app),
         OverlayKind::Model => render_model(f, app),
         OverlayKind::Help => render_help(f),
+        OverlayKind::Config => super::config_form::render(f, app),
     }
 }
 

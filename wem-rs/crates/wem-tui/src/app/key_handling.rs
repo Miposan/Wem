@@ -67,7 +67,12 @@ impl App {
             KeyCode::Char('?') if self.phase == AppPhase::Idle && self.input.text.is_empty() => {
                 self.open_help_overlay();
             }
-            KeyCode::Char(c) => self.input.insert_char(c),
+            // 字符插入 / 删除：输入变了，命令浮层选中重置回第一项（用户
+            // 重新打字时视线预期在顶部——选中位置保留会执行「不是看着的那条」）
+            KeyCode::Char(c) => {
+                self.input.insert_char(c);
+                self.input.cmd_selected = 0;
+            }
             KeyCode::Tab if self.phase == AppPhase::Idle && self.input.text.starts_with('/') => self.complete_command(),
             KeyCode::Tab if self.phase == AppPhase::Idle && !self.input.text.starts_with('/') => {
                 self.pending_docs_refresh = true;
@@ -76,8 +81,14 @@ impl App {
                 self.docs.mode = DocsMode::Browse;
                 self.view = AppView::Docs;
             }
-            KeyCode::Backspace => self.input.backspace(),
-            KeyCode::Delete => self.input.delete(),
+            KeyCode::Backspace => {
+                self.input.backspace();
+                self.input.cmd_selected = 0;
+            }
+            KeyCode::Delete => {
+                self.input.delete();
+                self.input.cmd_selected = 0;
+            }
             KeyCode::Left => self.input.move_left(),
             KeyCode::Right => self.input.move_right(),
             KeyCode::Home => self.input.move_home(),
@@ -118,6 +129,7 @@ impl App {
                     self.phase = AppPhase::Idle;
                 }
             }
+            OverlayKind::Config => self.handle_config_key(key),
         }
     }
 
@@ -224,6 +236,20 @@ impl App {
                 self.phase = AppPhase::Idle;
                 self.agent.rx = None;
                 self.agent.cancel_started = None;
+                // 强制放弃：排队消息一并丢弃（连按 Ctrl+C = 全部不要了）
+                self.agent.queued_message = None;
+            }
+            AppPhase::WaitingPermission => {
+                // 审批等待中止：审批一并作废（Deny 闭合权限通道）+ 中止回复，
+                // 不留半悬状态
+                self.agent.pending_approval = Some(ApprovalDecision::Deny);
+                let client = self.agent.client.clone();
+                let sid = self.agent.chat_room_id.clone();
+                tokio::spawn(async move { let _ = client.abort_chat_room(&sid).await; });
+                self.chat.finalize_streaming();
+                self.chat.entries.push(ChatEntry::SystemInfo { text: "(cancelled)".into() });
+                self.phase = AppPhase::Cancelling;
+                self.agent.cancel_started = Some(Instant::now());
             }
             _ => {
                 let client = self.agent.client.clone();
@@ -241,17 +267,15 @@ impl App {
         let mut text = self.input.text.trim().to_string();
         if text.is_empty() { return; }
         if text.starts_with('/') {
-            if text == "/" {
-                self.chat.entries.push(ChatEntry::SystemInfo { text: "输入命令名，或按 Tab 补全（/help 查看全部）".into() });
-                return;
-            }
-            // 非完整命令名（前缀）且浮层有候选 → 执行浮层选中项（对标 CC/Codex 的命令菜单行为）
+            // 完整命令（含带参数）直接执行；前缀（包括只输入 "/"）一律执行
+            // 浮层选中项——回车 = Tab 补全 + 回车，选中什么就执行什么
             let known = crate::commands::COMMANDS.iter().any(|c| {
                 text == c.name || text.starts_with(&format!("{} ", c.name))
             });
             if !known {
                 let cands = self.cmd_candidates();
-                // 候选缩减后 cmd_selected 可能过期（如 ↓↓ 后删字符），执行前钳位
+                // 候选缩减后 cmd_selected 可能过期（如 ↓↓ 后删字符），执行前钳位；
+                // 没有候选（拼错的命令名）→ text 保持原样走 Unknown 分支提示
                 let sel = self.input.cmd_selected.min(cands.len().saturating_sub(1));
                 if let Some(cand) = cands.get(sel) {
                     text = cand.name.to_string();
@@ -261,7 +285,16 @@ impl App {
             self.input.clear();
             return;
         }
-        if self.phase != AppPhase::Idle { return; }
+        if self.phase != AppPhase::Idle {
+            // 回复进行中：排队（当前回复结束自动发出），输入不丢、有反馈
+            self.agent.queued_message = Some(text.clone());
+            self.input.history.push(text);
+            self.input.history_index = 0;
+            self.input.text.clear();
+            self.input.cursor = 0;
+            self.chat.entries.push(ChatEntry::SystemInfo { text: "⏳ 已排队，当前回复结束后自动发送".into() });
+            return;
+        }
 
         self.chat.entries.push(ChatEntry::UserMessage { text: text.clone() });
         self.input.history.push(text.clone());

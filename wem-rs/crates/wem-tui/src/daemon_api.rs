@@ -74,6 +74,25 @@ pub trait DaemonApi: Send + Sync {
         Err("server_version 不支持".to_string())
     }
 
+    /// 模型配置读（agent.config.read；api_key 已打码 ***尾4）
+    async fn read_agent_settings(&self) -> Result<serde_json::Value, String> {
+        Err("read_agent_settings 不支持".to_string())
+    }
+
+    /// 模型配置写（agent.config.write；合并语义，保存即热重载）
+    async fn write_agent_settings(&self, _agent: &serde_json::Value) -> Result<(), String> {
+        Err("write_agent_settings 不支持".to_string())
+    }
+
+    /// 从服务商拉取模型列表（agent.provider.models；参数 = 表单当前值，
+    /// key 传打码值由 daemon 还原真值。拉取成功兼作连接测试）
+    async fn list_provider_models(
+        &self,
+        _provider: &serde_json::Value,
+    ) -> Result<Vec<String>, String> {
+        Err("list_provider_models 不支持".to_string())
+    }
+
     /// 房间权限规则快照（/permissions 展示）
     async fn list_permissions(
         &self,

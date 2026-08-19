@@ -290,13 +290,19 @@ fn build_logical_lines(app: &App, width: usize) -> LogicalLines {
                 ]));
                 lines.push(Line::raw(""));
             }
-            ChatEntry::ToolCard { name, args_summary, status, result, .. } => {
-                // 状态点（2 列，对齐助手 ● gutter）：执行中 spinner 帧 / 完成●绿 / 失败●红
+            ChatEntry::ToolCard { name, args_summary, status, result, started, .. } => {
+                // 状态点（2 列，对齐助手 ● gutter）：执行中 spinner 帧 + 已耗时 / 完成●绿 / 失败●红
                 // + 粗体工具名 + (参数)（对标 Claude Code 一行式工具调用）
                 let (dot, dot_color) = match status {
                     ToolCallStatus::Running => (spinner_char(app.tick_frame).to_string(), theme::warning()),
                     ToolCallStatus::Done => ("●".to_string(), theme::success()),
                     ToolCallStatus::Error => ("●".to_string(), theme::error()),
+                };
+                // 执行中显示已耗时（长命令一眼看出卡没卡；随 tick 每帧刷新）
+                let elapsed_span = if matches!(status, ToolCallStatus::Running) {
+                    Span::styled(format!(" {}", super::text::fmt_elapsed(started.elapsed())), Style::default().fg(theme::subtle()))
+                } else {
+                    Span::raw("")
                 };
                 // 标题行可点击 toggle 折叠（有结果才记录点击目标）
                 if result.is_some() {
@@ -306,6 +312,7 @@ fn build_logical_lines(app: &App, width: usize) -> LogicalLines {
                     Span::styled(format!("{dot} "), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
                     Span::styled(name.to_string(), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
                     Span::styled(format!(" ({})", truncate_str(args_summary, 60)), Style::default().fg(theme::subtle())),
+                    elapsed_span,
                 ]));
                 if let Some(res) = result {
                     // 工具调用默认折叠（对标 Claude Code：点击标题行展开/收起）
@@ -324,8 +331,9 @@ fn build_logical_lines(app: &App, width: usize) -> LogicalLines {
                         ToolCallStatus::Error => Style::default().fg(theme::error()),
                         _ => Style::default().fg(theme::subtle()),
                     };
-                    // 仅 file_edit 类工具才做 diff 着色（首行含统计 "+N −M"）
-                    let is_diff = name == "file_edit" && res.lines().count() >= 2;
+                    // 仅编辑类工具做 diff 着色（file_edit 首行含统计 "+N −M"；
+                    // apply_patch 的结果整块就是 unified diff）
+                    let is_diff = matches!(name.as_str(), "file_edit" | "apply_patch") && res.lines().count() >= 2;
                     if is_diff {
                         // 首行摘要（Replaced N...）
                         if let Some(first) = res.lines().next() {
@@ -566,6 +574,7 @@ mod tests {
         app.chat.entries.push(ChatEntry::ToolCard {
             id: "t1".into(), name: "file_read".into(), args_summary: "a.md".into(),
             status: ToolCallStatus::Done, result: Some("  1\thello\n".into()),
+            started: std::time::Instant::now(),
         });
         let backend = ratatui::backend::TestBackend::new(80, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
@@ -585,6 +594,7 @@ mod tests {
         app.chat.entries.push(ChatEntry::ToolCard {
             id: "t1".into(), name: "file_read".into(), args_summary: "a.md".into(),
             status: ToolCallStatus::Done, result: Some("  1\thello\n  2\tworld\n".into()),
+            started: std::time::Instant::now(),
         });
         let LogicalLines { lines: logical, tool_targets, .. } = build_logical_lines(&app, 80);
         // 标题行 + 折叠摘要行都应登记为点击目标

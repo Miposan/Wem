@@ -1,0 +1,722 @@
+//! ConfigForm — /config 模型配置表单状态（四层：列表 → 编辑 / 模型选择）
+//!
+//! 对齐 Cherry Studio 的配置流：先配 provider（连接），再从服务商拉取模型
+//! 列表（拉取成功 = 地址和 key 都对，兼作连接测试），最后选定默认模型。
+//!
+//! 交互模型（对标 Claude Code 的终端表单习惯）：
+//! - 列表页：默认模型行 + provider 列表一路 ↑↓ 导航；Enter 按行类型分发
+//!   （默认模型行 → 选模型层，provider 行 → 编辑页）；a 新增、d 删除、s 保存
+//! - 编辑页：↑↓ 选字段；文本字段 Enter 进编辑态（字符输入 / Backspace /
+//!   Enter 确认 / Esc 取消）；协议用 ←→ 切换；模型行 Enter 改名、空格切
+//!   视觉开关、d 删除；r 从服务商拉取模型（进拉取结果层）；Esc 回列表
+//! - 拉取结果层（PickModel）：远端模型列表，Enter 添加进表单（可连续加），
+//!   Esc 回编辑页
+//! - 默认模型层（PickDefault）：全部已配模型中选一个，Enter 选定回列表
+
+use serde_json::{json, Value};
+
+use crate::app::App;
+
+/// 协议选项（与后端 WireApi 一一对应，循环切换用）
+pub const WIRES: [&str; 3] = ["chat", "responses", "anthropic_messages"];
+
+// ─── 表单数据 ──────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelForm {
+    pub id: String,
+    pub vision: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderForm {
+    pub id: String,
+    pub name: String,
+    pub wire: String,
+    pub base_url: String,
+    /// 打码值（***尾4）= 未修改原样传回；空串 = 清除；其他 = 新 key
+    pub api_key: String,
+    pub env_key: String,
+    pub models: Vec<ModelForm>,
+    /// 已存在的 provider 锁定 id（改 id 会导致旧 key 还原匹配失败）
+    pub id_locked: bool,
+}
+
+/// 编辑页的字段行（纵向导航的目标）。env_key 不在表单里（进阶用法手改
+/// wem.json；表单保存时数据原样透传，不会被抹掉）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldRow {
+    Id,
+    Name,
+    Wire,
+    BaseUrl,
+    ApiKey,
+    Model(usize),
+    AddModel,
+}
+
+impl FieldRow {
+    fn next(&self, model_count: usize) -> FieldRow {
+        match self {
+            Self::Id => Self::Name,
+            Self::Name => Self::Wire,
+            Self::Wire => Self::BaseUrl,
+            Self::BaseUrl => Self::ApiKey,
+            Self::ApiKey => {
+                if model_count > 0 { Self::Model(0) } else { Self::AddModel }
+            }
+            Self::Model(i) => {
+                if i + 1 < model_count { Self::Model(i + 1) } else { Self::AddModel }
+            }
+            Self::AddModel => Self::AddModel,
+        }
+    }
+
+    fn prev(&self) -> FieldRow {
+        match self {
+            Self::Id => Self::Id,
+            Self::Name => Self::Id,
+            Self::Wire => Self::Name,
+            Self::BaseUrl => Self::Wire,
+            Self::ApiKey => Self::BaseUrl,
+            Self::Model(i) => {
+                if *i == 0 { Self::ApiKey } else { Self::Model(i - 1) }
+            }
+            Self::AddModel => Self::Model(usize::MAX),
+        }
+    }
+}
+
+/// 列表页的导航行。「默认模型」是列表第一项——选默认模型和配 provider
+/// 同级（最终使用的正是一个具体模型），一路 ↑↓，Enter 按行类型分发
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListRow {
+    DefaultModel,
+    Provider(usize),
+}
+
+impl ListRow {
+    fn next(self, provider_count: usize) -> Self {
+        match self {
+            Self::DefaultModel if provider_count > 0 => Self::Provider(0),
+            Self::Provider(i) if i + 1 < provider_count => Self::Provider(i + 1),
+            row => row,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::DefaultModel => Self::DefaultModel,
+            Self::Provider(0) => Self::DefaultModel,
+            Self::Provider(i) => Self::Provider(i - 1),
+        }
+    }
+}
+
+// ─── 状态 ─────────────────────────────────────────────────────
+
+/// 表单所在层
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigStage {
+    /// provider 列表（含顶部默认模型行）
+    List,
+    /// 单个 provider 的字段编辑
+    Edit,
+    /// 远端模型列表（编辑页 r 拉取的结果；Enter 添加进表单）
+    PickModel,
+    /// 默认模型选择（全部已配模型中选一个）
+    PickDefault,
+}
+
+pub struct ConfigFormState {
+    pub stage: ConfigStage,
+    pub providers: Vec<ProviderForm>,
+    pub default_model: String,
+    /// 列表页选中行
+    pub list_row: ListRow,
+    /// 编辑页当前字段
+    pub field: FieldRow,
+    /// 行内编辑缓冲（Some = 编辑态；None = 字段导航态）
+    pub editing: Option<String>,
+    /// 选择层（PickModel/PickDefault）的候选与选中索引
+    pub pick_items: Vec<String>,
+    pub pick_selected: usize,
+    /// 保存反馈（成功/失败消息，下一次操作清除）
+    pub message: Option<String>,
+    /// 保存动作的 pending 标记（tick 异步执行 RPC）
+    pub pending_save: bool,
+    /// 打开表单的懒加载标记（tick 异步拉配置）
+    pub pending_open: bool,
+    /// 拉取模型列表的 pending 标记（tick 异步执行 RPC）
+    pub pending_fetch: bool,
+}
+
+impl ConfigFormState {
+    pub fn new() -> Self {
+        Self {
+            stage: ConfigStage::List,
+            providers: Vec::new(),
+            default_model: String::new(),
+            list_row: ListRow::DefaultModel,
+            field: FieldRow::Id,
+            editing: None,
+            pick_items: Vec::new(),
+            pick_selected: 0,
+            message: None,
+            pending_save: false,
+            pending_open: false,
+            pending_fetch: false,
+        }
+    }
+
+    /// 全部模型候选（默认模型选择层的范围）
+    pub fn all_models(&self) -> Vec<String> {
+        self.providers
+            .iter()
+            .flat_map(|p| p.models.iter().map(|m| m.id.clone()))
+            .collect()
+    }
+
+    /// 当前编辑的 provider（编辑页/拉取层必然停在某个 provider 行上）
+    fn current(&self) -> Option<&ProviderForm> {
+        match self.list_row {
+            ListRow::Provider(i) => self.providers.get(i),
+            ListRow::DefaultModel => None,
+        }
+    }
+
+    /// 当前字段的显示值（编辑态显示缓冲；导航态显示存储值）
+    fn field_value(&self) -> String {
+        let Some(p) = self.current() else { return String::new() };
+        if let Some(buf) = &self.editing {
+            return buf.clone();
+        }
+        match self.field {
+            FieldRow::Id => p.id.clone(),
+            FieldRow::Name => p.name.clone(),
+            FieldRow::BaseUrl => p.base_url.clone(),
+            FieldRow::ApiKey => p.api_key.clone(),
+            FieldRow::Wire => p.wire.clone(),
+            FieldRow::Model(i) => p.models.get(i).map(|m| m.id.clone()).unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
+    /// 确认编辑：把缓冲写回字段
+    fn commit_edit(&mut self) {
+        let Some(buf) = self.editing.take() else { return };
+        let field = self.field;
+        let Some(p) = self.current_mut() else { return };
+        match field {
+            FieldRow::Id => p.id = buf,
+            FieldRow::Name => p.name = buf,
+            FieldRow::BaseUrl => p.base_url = buf,
+            FieldRow::ApiKey => p.api_key = buf,
+            FieldRow::Model(i) => {
+                if let Some(m) = p.models.get_mut(i) {
+                    m.id = buf;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn current_mut(&mut self) -> Option<&mut ProviderForm> {
+        match self.list_row {
+            ListRow::Provider(i) => self.providers.get_mut(i),
+            ListRow::DefaultModel => None,
+        }
+    }
+}
+
+impl Default for ConfigFormState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ─── JSON ↔ 表单转换 ──────────────────────────────────────────
+
+/// agent.config.read 的 JSON（api_key 打码）→ 表单
+pub fn from_json(agent: &Value) -> ConfigFormState {
+    let mut form = ConfigFormState::new();
+    form.default_model = agent
+        .get("default_model")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if let Some(arr) = agent.get("providers").and_then(|v| v.as_array()) {
+        for p in arr {
+            let models = p
+                .get("models")
+                .and_then(|v| v.as_array())
+                .map(|ms| {
+                    ms.iter()
+                        .map(|m| match m {
+                            Value::String(s) => ModelForm { id: s.clone(), vision: false },
+                            obj => ModelForm {
+                                id: obj.get("id").and_then(|i| i.as_str()).unwrap_or_default().to_string(),
+                                vision: obj.get("vision").and_then(|v| v.as_bool()).unwrap_or(false),
+                            },
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            form.providers.push(ProviderForm {
+                id: p.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                name: p.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                wire: p.get("wire").and_then(|v| v.as_str()).unwrap_or("chat").to_string(),
+                base_url: p.get("base_url").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                api_key: p.get("api_key").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                env_key: p.get("env_key").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                models,
+                id_locked: true,
+            });
+        }
+    }
+    form
+}
+
+/// 表单 → agent.config.write 的 JSON（只带表单管的三个字段；key 的
+/// ***打码值原样传回，daemon 端还原成旧值）
+pub fn to_json(form: &ConfigFormState) -> Value {
+    let providers: Vec<Value> = form
+        .providers
+        .iter()
+        .map(|p| {
+            let models: Vec<Value> = p
+                .models
+                .iter()
+                .map(|m| {
+                    if m.vision {
+                        json!({ "id": m.id, "vision": true })
+                    } else {
+                        json!(m.id)
+                    }
+                })
+                .collect();
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "wire": p.wire,
+                "base_url": p.base_url,
+                "api_key": p.api_key,
+                "env_key": p.env_key,
+                "models": models,
+            })
+        })
+        .collect();
+    json!({
+        "default_model": form.default_model,
+        "providers": providers,
+    })
+}
+
+// ─── 按键处理（impl App；纯状态操作，渲染与 IO 在别处）────────
+
+impl App {
+    /// /config 浮层按键总入口
+    pub(crate) fn handle_config_key(&mut self, key: crossterm::event::KeyEvent) {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        // 编辑态优先：Esc 取消、Enter 确认（都不借缓冲），其余进缓冲编辑
+        if self.config_form.editing.is_some() {
+            match key.code {
+                KeyCode::Esc => self.config_form.editing = None,
+                KeyCode::Enter => self.config_form.commit_edit(),
+                _ => {
+                    let Some(buf) = self.config_form.editing.as_mut() else { return };
+                    match key.code {
+                        KeyCode::Backspace => {
+                            buf.pop();
+                        }
+                        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            buf.clear();
+                        }
+                        KeyCode::Char(c) => buf.push(c),
+                        _ => {}
+                    }
+                }
+            }
+            return;
+        }
+
+        match self.config_form.stage {
+            ConfigStage::List => self.handle_config_list_key(key),
+            ConfigStage::Edit => self.handle_config_edit_key(key),
+            ConfigStage::PickModel | ConfigStage::PickDefault => self.handle_config_pick_key(key),
+        }
+    }
+
+    /// 列表页：↑↓ 导航（默认模型行 + providers 一路走）、Enter 按行分发、
+    /// a 新增、d 删除、s 保存
+    fn handle_config_list_key(&mut self, key: crossterm::event::KeyEvent) {
+        use crossterm::event::KeyCode;
+        let n = self.config_form.providers.len();
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.config_form.list_row = self.config_form.list_row.prev();
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.config_form.list_row = self.config_form.list_row.next(n);
+            }
+            KeyCode::Enter => match self.config_form.list_row {
+                // 默认模型行 → 选模型层（选模型是一等动作，不藏在循环切换里）
+                ListRow::DefaultModel => {
+                    let models = self.config_form.all_models();
+                    if models.is_empty() {
+                        self.config_form.message = Some("还没有可选的模型（先在 provider 里添加）".into());
+                    } else {
+                        self.config_form.pick_selected = models
+                            .iter()
+                            .position(|m| *m == self.config_form.default_model)
+                            .unwrap_or(0);
+                        self.config_form.pick_items = models;
+                        self.config_form.stage = ConfigStage::PickDefault;
+                    }
+                }
+                ListRow::Provider(i) => {
+                    if self.config_form.providers.get(i).is_some() {
+                        self.config_form.stage = ConfigStage::Edit;
+                        self.config_form.field = FieldRow::Id;
+                        self.config_form.message = None;
+                    }
+                }
+            },
+            // a 新增 provider（id 待填，唯一可编辑 id 的时机）
+            KeyCode::Char('a') => {
+                self.config_form.providers.push(ProviderForm {
+                    id: String::new(),
+                    name: String::new(),
+                    wire: "chat".into(),
+                    base_url: String::new(),
+                    api_key: String::new(),
+                    env_key: String::new(),
+                    models: vec![],
+                    id_locked: false,
+                });
+                self.config_form.list_row = ListRow::Provider(self.config_form.providers.len() - 1);
+                self.config_form.stage = ConfigStage::Edit;
+                self.config_form.field = FieldRow::Id;
+                self.config_form.editing = Some(String::new());
+            }
+            // d 删除选中 provider（至少留一个，保存校验也要求非空）
+            KeyCode::Char('d') => {
+                if let ListRow::Provider(i) = self.config_form.list_row {
+                    if self.config_form.providers.len() > 1 {
+                        self.config_form.providers.remove(i);
+                        let n = self.config_form.providers.len();
+                        self.config_form.list_row = ListRow::Provider(i.min(n - 1));
+                    } else {
+                        self.config_form.message = Some("至少保留一个 provider".into());
+                    }
+                }
+            }
+            KeyCode::Char('s') => {
+                self.config_form.pending_save = true;
+            }
+            KeyCode::Esc => self.phase = crate::app::AppPhase::Idle,
+            _ => {}
+        }
+    }
+
+    /// 编辑页：↑↓ 字段导航、Enter 编辑/新增模型、←→ 切协议、空格切视觉、
+    /// d 删模型、r 拉取模型列表
+    fn handle_config_edit_key(&mut self, key: crossterm::event::KeyEvent) {
+        use crossterm::event::KeyCode;
+        // 编辑页必然停在某个 provider 行上
+        let pi = match self.config_form.list_row {
+            ListRow::Provider(i) => i,
+            ListRow::DefaultModel => return,
+        };
+        let models_len = self
+            .config_form
+            .providers
+            .get(pi)
+            .map(|p| p.models.len())
+            .unwrap_or(0);
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                let prev = self.config_form.field.prev();
+                // AddModel 的 prev 依赖模型数（最后一个模型行）
+                self.config_form.field = if prev == FieldRow::Model(usize::MAX) {
+                    if models_len > 0 { FieldRow::Model(models_len - 1) } else { FieldRow::ApiKey }
+                } else {
+                    prev
+                };
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.config_form.field = self.config_form.field.next(models_len);
+            }
+            KeyCode::Left | KeyCode::Right
+                // 协议循环切换（只在协议字段上生效）
+                if self.config_form.field == FieldRow::Wire =>
+            {
+                let step = if key.code == KeyCode::Left { WIRES.len() - 1 } else { 1 };
+                if let Some(p) = self.config_form.providers.get_mut(pi) {
+                    let idx = WIRES
+                        .iter()
+                        .position(|w| *w == p.wire)
+                        .map(|i| (i + step) % WIRES.len())
+                        .unwrap_or(0);
+                    p.wire = WIRES[idx].to_string();
+                }
+            }
+            KeyCode::Enter => match self.config_form.field {
+                // id 锁定的字段不给编辑（旧 key 还原按 id 匹配）
+                FieldRow::Id if self
+                    .config_form
+                    .providers
+                    .get(pi)
+                    .is_some_and(|p| p.id_locked) => {}
+                FieldRow::Wire | FieldRow::AddModel => {
+                    // 协议不用文本编辑（←→ 切）；添加模型：新增空行并直接进编辑
+                    if self.config_form.field == FieldRow::AddModel
+                        && let Some(p) = self.config_form.providers.get_mut(pi) {
+                        p.models.push(ModelForm { id: String::new(), vision: false });
+                        self.config_form.field = FieldRow::Model(p.models.len() - 1);
+                        self.config_form.editing = Some(String::new());
+                    }
+                }
+                _ => {
+                    self.config_form.editing = Some(self.config_form.field_value());
+                }
+            },
+            // 空格：模型行切换视觉开关
+            KeyCode::Char(' ') => {
+                if let FieldRow::Model(i) = self.config_form.field
+                    && let Some(p) = self.config_form.providers.get_mut(pi)
+                    && let Some(m) = p.models.get_mut(i) {
+                    m.vision = !m.vision;
+                }
+            }
+            // d：删除模型行
+            KeyCode::Char('d')
+                if matches!(self.config_form.field, FieldRow::Model(_)) => {
+                if let FieldRow::Model(i) = self.config_form.field
+                    && let Some(p) = self.config_form.providers.get_mut(pi) {
+                    p.models.remove(i);
+                    let n = p.models.len();
+                    self.config_form.field = if n == 0 {
+                        FieldRow::ApiKey
+                    } else {
+                        FieldRow::Model(i.min(n - 1))
+                    };
+                }
+            }
+            // r：从服务商拉取模型列表（参数齐了才拉；结果进 PickModel 层）
+            KeyCode::Char('r') => {
+                let ready = self
+                    .config_form
+                    .providers
+                    .get(pi)
+                    .is_some_and(|p| !p.id.trim().is_empty() && !p.base_url.trim().is_empty());
+                if ready {
+                    self.config_form.pending_fetch = true;
+                    self.config_form.message = Some("⏳ 正在从服务商拉取模型列表…".into());
+                } else {
+                    self.config_form.message = Some("先填好标识和接口地址再拉取".into());
+                }
+            }
+            KeyCode::Esc => {
+                self.config_form.stage = ConfigStage::List;
+            }
+            _ => {}
+        }
+    }
+
+    /// 选择层（PickModel / PickDefault）：↑↓ 导航、Enter 执行、Esc 返回
+    fn handle_config_pick_key(&mut self, key: crossterm::event::KeyEvent) {
+        use crossterm::event::KeyCode;
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.config_form.pick_selected = self.config_form.pick_selected.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.config_form.pick_selected + 1 < self.config_form.pick_items.len() {
+                    self.config_form.pick_selected += 1;
+                }
+            }
+            KeyCode::Enter => match self.config_form.stage {
+                // 添加选中模型进当前 provider（去重；可连续加，已添加的标 ✓）
+                ConfigStage::PickModel => {
+                    if let ListRow::Provider(pi) = self.config_form.list_row
+                        && let Some(id) = self.config_form.pick_items.get(self.config_form.pick_selected)
+                        && let Some(p) = self.config_form.providers.get_mut(pi)
+                        && !p.models.iter().any(|m| m.id == *id) {
+                        p.models.push(ModelForm { id: id.clone(), vision: false });
+                    }
+                }
+                // 选定默认模型回列表
+                ConfigStage::PickDefault => {
+                    if let Some(m) = self.config_form.pick_items.get(self.config_form.pick_selected) {
+                        self.config_form.default_model = m.clone();
+                        self.config_form.stage = ConfigStage::List;
+                    }
+                }
+                _ => {}
+            },
+            KeyCode::Esc => {
+                self.config_form.stage = match self.config_form.stage {
+                    ConfigStage::PickModel => ConfigStage::Edit,
+                    _ => ConfigStage::List,
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
+// ─── 异步管线（impl App；tick 消费 pending 标记）──────────────
+
+impl App {
+    /// /config 打开（tick 消费）：拉配置填表单，进浮层
+    pub(crate) async fn open_config_form(&mut self) {
+        match self.agent.client.read_agent_settings().await {
+            Ok(agent) => {
+                self.config_form = from_json(&agent);
+                self.picker.kind = crate::app::OverlayKind::Config;
+                self.phase = crate::app::AppPhase::Picking;
+            }
+            Err(e) => {
+                self.chat.entries.push(crate::app::ChatEntry::Error {
+                    text: format!("读取模型配置失败: {e}"),
+                });
+            }
+        }
+    }
+
+    /// 保存（tick 消费）：表单 → 服务端；成功后重拉（刷新打码 key），
+    /// 失败把服务端的校验错误显示在表单里
+    pub(crate) async fn save_config_form(&mut self) {
+        let payload = to_json(&self.config_form);
+        match self.agent.client.write_agent_settings(&payload).await {
+            Ok(()) => {
+                self.config_form.message = Some("✓ 已保存，下一轮对话生效".into());
+                if let Ok(agent) = self.agent.client.read_agent_settings().await {
+                    let stage = self.config_form.stage;
+                    let list_row = self.config_form.list_row;
+                    let field = self.config_form.field;
+                    self.config_form = from_json(&agent);
+                    self.config_form.stage = stage;
+                    // 行位置恢复（providers 数量未变，钳位只是防御）
+                    self.config_form.list_row = match list_row {
+                        row @ ListRow::DefaultModel => row,
+                        ListRow::Provider(i) => ListRow::Provider(
+                            i.min(self.config_form.providers.len().saturating_sub(1)),
+                        ),
+                    };
+                    self.config_form.field = field;
+                }
+            }
+            Err(e) => {
+                self.config_form.message = Some(format!("保存失败: {e}"));
+            }
+        }
+    }
+
+    /// 拉取模型列表（tick 消费）：表单当前 provider 的地址/协议/打码 key →
+    /// 服务端探测（key 还原成真值，不出 daemon）。成功进拉取结果层，
+    /// 失败把人话错误显示在表单里
+    pub(crate) async fn fetch_provider_models(&mut self) {
+        let pi = match self.config_form.list_row {
+            ListRow::Provider(i) => i,
+            ListRow::DefaultModel => return,
+        };
+        let Some(p) = self.config_form.providers.get(pi) else {
+            return;
+        };
+        if p.id.trim().is_empty() || p.base_url.trim().is_empty() {
+            self.config_form.message = Some("先填好标识和接口地址再拉取".into());
+            return;
+        }
+        let payload = json!({
+            "id": p.id,
+            "wire": p.wire,
+            "base_url": p.base_url,
+            "api_key": p.api_key,
+        });
+        match self.agent.client.list_provider_models(&payload).await {
+            Ok(models) => {
+                self.config_form.pick_items = models;
+                self.config_form.pick_selected = 0;
+                self.config_form.stage = ConfigStage::PickModel;
+                self.config_form.message = None;
+            }
+            Err(e) => {
+                self.config_form.message = Some(format!("拉取失败: {e}"));
+            }
+        }
+    }
+}
+
+// Tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Value {
+        json!({
+            "default_model": "m1",
+            "providers": [
+                {
+                    "id": "deepseek", "name": "DeepSeek", "wire": "responses",
+                    "base_url": "https://api.deepseek.com", "api_key": "***3456",
+                    "env_key": "DEEPSEEK_API_KEY",
+                    "models": ["m1", { "id": "mv", "vision": true }]
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn json_roundtrip_preserves_form_fields() {
+        let form = from_json(&sample());
+        assert_eq!(form.providers.len(), 1);
+        let p = &form.providers[0];
+        assert_eq!(p.id, "deepseek");
+        assert_eq!(p.wire, "responses");
+        assert_eq!(p.api_key, "***3456");
+        assert_eq!(p.models.len(), 2);
+        assert!(p.models[1].vision);
+
+        // 回转：vision=false 是字符串、true 是对象；打码 key 原样传回
+        let out = to_json(&form);
+        let ps = out["providers"].as_array().unwrap();
+        assert_eq!(ps[0]["api_key"], json!("***3456"));
+        let models = ps[0]["models"].as_array().unwrap();
+        assert_eq!(models[0], json!("m1"));
+        assert_eq!(models[1], json!({ "id": "mv", "vision": true }));
+    }
+
+    #[test]
+    fn field_row_navigation_covers_all_rows() {
+        // 无模型：ApiKey → AddModel；有模型：ApiKey → Model(0) → … → AddModel
+        assert_eq!(FieldRow::ApiKey.next(0), FieldRow::AddModel);
+        assert_eq!(FieldRow::ApiKey.next(2), FieldRow::Model(0));
+        assert_eq!(FieldRow::Model(0).next(2), FieldRow::Model(1));
+        assert_eq!(FieldRow::Model(1).next(2), FieldRow::AddModel);
+        assert_eq!(FieldRow::Model(0).prev(), FieldRow::ApiKey);
+        assert_eq!(FieldRow::Model(1).prev(), FieldRow::Model(0));
+    }
+
+    #[test]
+    fn list_row_navigation_covers_default_model_and_providers() {
+        // 默认模型行是列表第一项：↓ 进 providers，Provider(0) ↑ 回默认模型行
+        assert_eq!(ListRow::DefaultModel.next(2), ListRow::Provider(0));
+        assert_eq!(ListRow::Provider(0).next(2), ListRow::Provider(1));
+        assert_eq!(ListRow::Provider(1).next(2), ListRow::Provider(1));
+        assert_eq!(ListRow::Provider(0).prev(), ListRow::DefaultModel);
+        assert_eq!(ListRow::Provider(1).prev(), ListRow::Provider(0));
+        assert_eq!(ListRow::DefaultModel.prev(), ListRow::DefaultModel);
+        // 没有 provider 时默认模型行不动
+        assert_eq!(ListRow::DefaultModel.next(0), ListRow::DefaultModel);
+    }
+
+    #[test]
+    fn all_models_flattens_across_providers() {
+        let form = from_json(&sample());
+        assert_eq!(form.all_models(), vec!["m1".to_string(), "mv".to_string()]);
+    }
+}

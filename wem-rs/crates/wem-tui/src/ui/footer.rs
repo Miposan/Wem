@@ -63,16 +63,25 @@ pub fn render_footer(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(Line::from(all)), area);
 }
 
-/// 当前阶段 → status 标签 + 色（footer 左侧第二项）
-fn status_label(app: &App) -> (&'static str, ratatui::style::Color) {
+/// 当前阶段 → status 标签 + 色（footer 左侧第二项）。
+/// working 带步数（第 N 轮工具调用，来自 StepProgress 事件）——
+/// 走长的多轮任务时能看出进度，不用干等。
+fn status_label(app: &App) -> (String, ratatui::style::Color) {
     match app.phase {
-        AppPhase::Idle => ("ready", theme::inactive()),
-        AppPhase::Thinking => ("thinking", theme::warning()),
-        AppPhase::Streaming => ("responding", theme::success()),
-        AppPhase::ExecutingTools => ("working", theme::accent()),
-        AppPhase::WaitingPermission => ("approval", theme::error()),
-        AppPhase::Cancelling => ("cancelling…", theme::warning()),
-        AppPhase::Picking => ("picking", theme::inactive()),
+        AppPhase::Idle => ("ready".into(), theme::inactive()),
+        AppPhase::Thinking => ("thinking".into(), theme::warning()),
+        AppPhase::Streaming => ("responding".into(), theme::success()),
+        AppPhase::ExecutingTools => {
+            let label = if app.chat.step > 0 {
+                format!("working {}/{}", app.chat.step, app.chat.max_steps)
+            } else {
+                "working".into()
+            };
+            (label, theme::accent())
+        }
+        AppPhase::WaitingPermission => ("approval".into(), theme::error()),
+        AppPhase::Cancelling => ("cancelling…".into(), theme::warning()),
+        AppPhase::Picking => ("picking".into(), theme::inactive()),
     }
 }
 
@@ -129,6 +138,26 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
             crate::app::OverlayKind::Help => {
                 push!("Esc", "关闭");
             }
+            crate::app::OverlayKind::Config => match app.config_form.stage {
+                crate::app::config_form::ConfigStage::List => {
+                    push!("↑↓", "选择");
+                    push!("Enter", "进入");
+                    push!("a", "新增");
+                    push!("s", "保存");
+                }
+                crate::app::config_form::ConfigStage::Edit => {
+                    push!("↑↓", "字段");
+                    push!("Enter", "编辑");
+                    push!("r", "拉取");
+                    push!("Esc", "返回");
+                }
+                crate::app::config_form::ConfigStage::PickModel
+                | crate::app::config_form::ConfigStage::PickDefault => {
+                    push!("↑↓", "选择");
+                    push!("Enter", "确定");
+                    push!("Esc", "返回");
+                }
+            },
         },
     }
 

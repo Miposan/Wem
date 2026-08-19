@@ -61,6 +61,55 @@ fn mask_api_key(v: &mut Value) {
     }
 }
 
+/// 从服务商拉取模型列表的探测参数（表单当前值；key 是打码值或新值）
+#[derive(Deserialize)]
+struct ProbeProvider {
+    id: String,
+    wire: wem_protocol::provider::WireApi,
+    base_url: String,
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+/// 已保存的 providers（读 wem.json；读不到按空列表处理）
+fn saved_provider_infos() -> Vec<wem_protocol::provider::ProviderInfo> {
+    let Ok(cfg) = wem_protocol::config::read_config_value() else {
+        return Vec::new();
+    };
+    let Some(providers) = cfg
+        .get("agent")
+        .and_then(|a| a.get("providers"))
+        .cloned()
+    else {
+        return Vec::new();
+    };
+    serde_json::from_value(providers).unwrap_or_default()
+}
+
+/// 表单值 + 已保存基底 → 实际探测用的 ProviderInfo。地址和协议用表单当前值
+/// （所见即所测）；key 沿用打码还原语义：*** = 没改动（基底真 key 原样
+/// 保留，fetch 时 api_key() 再做环境变量兜底）、空串 = 清除明文、其他 =
+/// 新 key；自定义 headers 一律用基底的（表单不管 headers）。
+fn resolve_probe_provider(
+    form: &ProbeProvider,
+    saved: &[wem_protocol::provider::ProviderInfo],
+) -> wem_protocol::provider::ProviderInfo {
+    let mut info = saved
+        .iter()
+        .find(|i| i.id == form.id)
+        .cloned()
+        .unwrap_or_else(|| wem_protocol::provider::ProviderInfo::blank(&form.id));
+    info.id = form.id.clone();
+    info.base_url = form.base_url.clone();
+    info.wire = form.wire;
+    match form.api_key.as_deref() {
+        Some(k) if k.starts_with("***") => {}
+        Some(k) if !k.is_empty() => info.api_key = Some(k.to_string()),
+        _ => info.api_key = None,
+    }
+    info
+}
+
 /// 表单传回的 api_key 还原：*** 开头 = 没改（用旧文件里同 id provider 的
 /// 原 key，旧文件也没有则移除字段）；空串 = 清除；其他 = 新 key 原样
 fn restore_api_keys(new_providers: &mut [Value], old_agent: &Value) {
@@ -163,6 +212,19 @@ pub(super) async fn handle(
                 "default_model": summary.default_model,
                 "provider_count": summary.provider_count,
             }))
+        }
+        // 从服务商拉取模型列表（配置界面的「拉取」按钮）：用表单当前地址和
+        // 协议探测（所见即所测），key 的打码值还原成已保存真值。拉取成功 =
+        // 地址和 key 都配对了（兼作连接测试），失败人话错误带回表单
+        "agent.provider.models" => {
+            #[derive(Deserialize)]
+            struct ProbeParams { provider: ProbeProvider }
+            let p: ProbeParams = decode(params)?;
+            let info = resolve_probe_provider(&p.provider, &saved_provider_infos());
+            let models = wem_core::agent::provider::discovery::fetch_model_list(&info)
+                .await
+                .map_err(AppError::BadRequest)?;
+            to_value(json!({ "models": models }))
         }
         // daemon 版本（git 短哈希 + dirty 标记）；客户端连接时对比自己的，
         // 不一致说明 daemon 是没重启的旧版
@@ -314,5 +376,51 @@ mod tests {
         let mut ps = vec![json!({ "id": "p2", "api_key": "***xxxx" })];
         restore_api_keys(&mut ps, &old);
         assert!(ps[0]["api_key"].is_null());
+    }
+
+    fn probe(id: &str, key: &str) -> ProbeProvider {
+        serde_json::from_value(json!({
+            "id": id, "wire": "responses",
+            "base_url": "https://form.example.com", "api_key": key
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn resolve_probe_provider_merges_form_and_saved() {
+        use wem_protocol::provider::ProviderInfo;
+        let saved = vec![ProviderInfo {
+            base_url: "https://saved.example.com".into(),
+            api_key: Some("sk-real".into()),
+            env_key: Some("SOME_KEY".into()),
+            ..ProviderInfo::blank("deepseek")
+        }];
+
+        // 打码 key（未修改）→ 基底真 key；地址/协议用表单值
+        let info = resolve_probe_provider(&probe("deepseek", "***real"), &saved);
+        assert_eq!(info.api_key, Some("sk-real".into()));
+        assert_eq!(info.env_key, Some("SOME_KEY".into()));
+        assert_eq!(info.base_url, "https://form.example.com");
+
+        // 新 key → 明文覆盖（env_key 兜底链保留）
+        let info = resolve_probe_provider(&probe("deepseek", "sk-new"), &saved);
+        assert_eq!(info.api_key, Some("sk-new".into()));
+
+        // 空串 → 清明文，env_key 兜底仍生效
+        let info = resolve_probe_provider(&probe("deepseek", ""), &saved);
+        assert_eq!(info.api_key, None);
+        assert_eq!(info.env_key, Some("SOME_KEY".into()));
+
+        // 表单里没传 api_key（None）→ 同空串语义
+        let mut p = probe("deepseek", "x");
+        p.api_key = None;
+        let info = resolve_probe_provider(&p, &saved);
+        assert_eq!(info.api_key, None);
+
+        // 未保存过的新 provider → 零值基底，key 原样
+        let info = resolve_probe_provider(&probe("brand-new", "sk-1"), &saved);
+        assert_eq!(info.id, "brand-new");
+        assert_eq!(info.api_key, Some("sk-1".into()));
+        assert_eq!(info.env_key, None);
     }
 }

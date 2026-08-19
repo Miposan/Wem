@@ -13,6 +13,7 @@ pub mod input;
 pub mod chat;
 pub mod scroll;
 pub mod agent_comm;
+pub mod config_form;
 pub mod overlay;
 pub mod env;
 pub mod key_handling;
@@ -70,6 +71,9 @@ pub struct App {
     pub scroll: ScrollState,
     pub agent: AgentComm,
     pub picker: OverlayState,
+    pub config_form: config_form::ConfigFormState,
+    /// 命令使用计数（tui-state.json 持久；驱动补全列表按频率排序）
+    pub command_stats: std::collections::HashMap<String, u64>,
     pub env: EnvInfo,
     /// 自定义斜杠命令（.wem/commands/*.md；命令输入期间按 mtime 签名懒重读）
     pub custom_commands: Vec<crate::commands::CustomCommand>,
@@ -117,7 +121,7 @@ impl App {
         let (chat_room_id, resumed_entries) = match resume_id {
             Some(id) => {
                 let messages = client.get_chat_room(&id).await.unwrap_or_default();
-                session_ops::save_tui_state(&id, &ws_str);
+                session_ops::save_tui_state(&id, &ws_str, &state.command_stats);
                 (id, session_ops::rebuild_entries(&messages))
             }
             None => {
@@ -127,7 +131,7 @@ impl App {
                     ..Default::default()
                 };
                 let id = client.create_chat_room(Some(opts)).await.unwrap_or_default();
-                session_ops::save_tui_state(&id, &ws_str);
+                session_ops::save_tui_state(&id, &ws_str, &state.command_stats);
                 (id, Vec::new())
             }
         };
@@ -144,6 +148,8 @@ impl App {
             scroll: ScrollState::new(),
             agent: AgentComm::new(client, models, chat_room_id),
             picker: OverlayState::new(),
+            config_form: config_form::ConfigFormState::new(),
+            command_stats: state.command_stats,
             env: EnvInfo::new(model, working_dir, git_branch, git_dirty),
             view: AppView::Chat,
             docs: DocsState::new(docs),

@@ -94,6 +94,9 @@ pub async fn run(
         if app.agent.pending_model.is_some() { app.apply_pending_model().await; }
         if app.picker.pending_resume_picker { app.picker.pending_resume_picker = false; app.open_session_picker().await; }
         if app.picker.pending_new_session { app.picker.pending_new_session = false; app.create_new_session().await; }
+        if app.config_form.pending_open { app.config_form.pending_open = false; app.open_config_form().await; }
+        if app.config_form.pending_save { app.config_form.pending_save = false; app.save_config_form().await; }
+        if app.config_form.pending_fetch { app.config_form.pending_fetch = false; app.fetch_provider_models().await; }
         if app.picker.pending_stats { app.picker.pending_stats = false; app.show_stats().await; }
         if app.picker.pending_permissions { app.picker.pending_permissions = false; app.show_permissions().await; }
         if app.picker.pending_compact { app.picker.pending_compact = false; app.do_compact().await; }

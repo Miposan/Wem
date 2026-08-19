@@ -92,14 +92,17 @@ export function AgentPanel() {
     const text = input.trim()
     if (!text || streaming) return
     if (text.startsWith('/')) {
-      // 完整命令直接执行；前缀则执行浮层选中项
+      // 已识别的命令（完整名 / 前缀选中项）直接执行；
+      // 识别不了的 / 开头文本不当命令——落穿当普通消息发给 agent
       const known = COMMANDS.some((c) => c.name === text)
       if (known) {
         runCommand(text)
-      } else if (cmdCandidates.length > 0) {
-        runCommand(cmdCandidates[Math.min(cmdSelected, cmdCandidates.length - 1)].name)
+        return
       }
-      return
+      if (cmdCandidates.length > 0) {
+        runCommand(cmdCandidates[Math.min(cmdSelected, cmdCandidates.length - 1)].name)
+        return
+      }
     }
     setInput('')
     await store.send(text)

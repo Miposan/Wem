@@ -31,6 +31,16 @@ impl App {
         for event in events { self.handle_agent_event(event); }
     }
 
+    /// 排队消息转正：回复结束（Done/Error）后把 queued 转入 pending 管线，
+    /// tick 自动发出（对齐 Claude Code 的排队发送语义）
+    fn release_queued(&mut self) {
+        if let Some(q) = self.agent.queued_message.take() {
+            self.chat.entries.push(ChatEntry::UserMessage { text: q.clone() });
+            self.agent.pending_message = Some(q);
+            self.phase = AppPhase::Thinking;
+        }
+    }
+
     fn check_cancel_timeout(&mut self) {
         if self.phase == AppPhase::Cancelling
             && let Some(started) = self.agent.cancel_started
@@ -69,8 +79,8 @@ impl App {
     fn handle_agent_event(&mut self, event: AgentEvent) {
         if self.phase == AppPhase::Cancelling {
             match event {
-                AgentEvent::Done => { self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; }
-                AgentEvent::Error { message } => { self.chat.entries.push(ChatEntry::Error { text: message }); self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; }
+                AgentEvent::Done => { self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; self.release_queued(); }
+                AgentEvent::Error { message } => { self.chat.entries.push(ChatEntry::Error { text: message }); self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; self.release_queued(); }
                 _ => {}
             }
             return;
@@ -82,7 +92,11 @@ impl App {
                 let args_str = format_args_json(&args);
                 let summary = if args_str.len() > 80 { format!("{}...", &args_str[..args_str.floor_char_boundary(80)]) } else { args_str };
                 self.chat.finalize_streaming();
-                self.chat.entries.push(ChatEntry::ToolCard { id, name, args_summary: summary, status: ToolCallStatus::Running, result: None });
+                self.chat.entries.push(ChatEntry::ToolCard {
+                    id, name, args_summary: summary,
+                    status: ToolCallStatus::Running, result: None,
+                    started: std::time::Instant::now(),
+                });
                 self.phase = AppPhase::ExecutingTools;
                 self.scroll.auto_follow = true;
             }
@@ -125,13 +139,31 @@ impl App {
                 self.chat.entries.push(ChatEntry::SystemInfo { text: format!("ℹ {text}") });
                 self.scroll.auto_follow = true;
             }
-            AgentEvent::Done => { self.chat.finalize_streaming(); self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; }
-            AgentEvent::Error { message } => { self.chat.finalize_streaming(); self.chat.entries.push(ChatEntry::Error { text: message }); self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; }
+            AgentEvent::Done => {
+                self.chat.finalize_streaming();
+                self.phase = AppPhase::Idle;
+                self.agent.rx = None;
+                self.agent.cancel_started = None;
+                self.release_queued();
+            }
+            AgentEvent::Error { message } => {
+                self.chat.finalize_streaming();
+                self.chat.entries.push(ChatEntry::Error { text: message });
+                self.phase = AppPhase::Idle;
+                self.agent.rx = None;
+                self.agent.cancel_started = None;
+                self.release_queued();
+            }
         }
     }
 
     pub async fn send_pending_message(&mut self) {
         let Some(text) = self.agent.pending_message.take() else { return };
+        // 空内容不允许发出（UI 已拦，这里兜底防内部路径把空消息送进 turn）
+        if text.trim().is_empty() {
+            self.phase = crate::app::AppPhase::Idle;
+            return;
+        }
         // 环境信息（IDE/权限模式/git/工作目录）不再拼进消息文本——历史污染。
         // IDE 上下文经 update_context 进 ContextManager 环境层；其余由服务端采集
         // （初始快照进 system，变化走 <environment-update> 消息注入）。

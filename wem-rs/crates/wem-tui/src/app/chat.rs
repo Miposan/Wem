@@ -24,6 +24,8 @@ pub enum ChatEntry {
         args_summary: String,
         status: ToolCallStatus,
         result: Option<String>,
+        /// 开始时刻（执行中的卡片显示已耗时；历史重建的卡片用占位值，不显示）
+        started: std::time::Instant,
     },
     SystemInfo { text: String },
     Error { text: String },

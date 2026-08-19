@@ -10,6 +10,7 @@
 
 pub mod anthropic_client;
 pub mod chat_client;
+pub mod discovery;
 pub mod factory;
 pub mod responses_client;
 #[cfg(test)]
