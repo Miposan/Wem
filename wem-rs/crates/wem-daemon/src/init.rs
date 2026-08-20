@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use wem_core::agent::chat_room::ChatRoomManager;
 use wem_core::agent::hooks::HookEngine;
-use wem_core::agent::hub::{AgentHub, DEFAULT_MAX_CONTEXT_TOKENS};
+use wem_core::agent::hub::AgentHub;
 use wem_core::agent::model_registry::ModelRegistry;
 use wem_core::agent::tools::ToolRegistry;
 use wem_core::config::Config;
@@ -121,7 +121,6 @@ fn build_agent_state(
             provider: model_registry.default().info.id.clone(),
             model: model_registry.default_model().to_string(),
             max_tokens: cfg.agent.max_tokens,
-            max_context_tokens: DEFAULT_MAX_CONTEXT_TOKENS,
         }),
     })
 }

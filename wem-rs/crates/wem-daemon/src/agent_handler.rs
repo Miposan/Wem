@@ -22,5 +22,4 @@ pub struct AgentConfigInfo {
     pub provider: String,
     pub model: String,
     pub max_tokens: u32,
-    pub max_context_tokens: u32,
 }

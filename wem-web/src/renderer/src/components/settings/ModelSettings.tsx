@@ -28,7 +28,7 @@ const WIRE_OPTIONS: Array<{ value: NonNullable<ProviderConfig['wire']>; label: s
 ]
 
 /** 表单内的模型行（把后端双形态统一成结构化） */
-interface ModelRow { id: string; vision: boolean }
+interface ModelRow { id: string; vision: boolean; ctx?: number }
 
 export function ModelSettings() {
   const [form, setForm] = useState<AgentSettingsForm>({ providers: [] })
@@ -186,7 +186,9 @@ function ProviderCard({
   onRemove: () => void
 }) {
   const rows: ModelRow[] = (provider.models ?? []).map((m) =>
-    typeof m === 'string' ? { id: m, vision: false } : { id: m.id, vision: m.vision === true },
+    typeof m === 'string'
+      ? { id: m, vision: false }
+      : { id: m.id, vision: m.vision === true, ctx: m.ctx },
   )
   const [fetching, setFetching] = useState(false)
   const [fetchMsg, setFetchMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -327,6 +329,19 @@ function ProviderCard({
               />
               视觉
             </label>
+            <Input
+              value={row.ctx ?? ''}
+              type="number"
+              placeholder="上下文窗口"
+              title="上下文窗口 token 数；留空用默认"
+              onChange={(e) => {
+                const v = e.target.value
+                onModels(rows.map((r, j) =>
+                  j === i ? { ...r, ctx: v === '' ? undefined : Number(v) } : r,
+                ))
+              }}
+              className="w-24 font-mono text-xs"
+            />
             <button
               onClick={() => onModels(rows.filter((_, j) => j !== i))}
               title="删除模型"

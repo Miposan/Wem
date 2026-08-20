@@ -89,6 +89,17 @@ impl ModelRegistry {
         names
     }
 
+    /// 模型声明的上下文窗口（配置里没写返回 None，调用方用全局默认）。
+    /// 名字按 normalize 后形态匹配（[1M] 标注不影响查找）
+    pub fn context_window(&self, model: &str) -> Option<u32> {
+        let name = super::provider::normalize_model(model);
+        self.entries.get(&name)?.info.models.iter().find_map(|m| {
+            (super::provider::normalize_model(m.id()) == name)
+                .then(|| m.context_window())
+                .flatten()
+        })
+    }
+
     /// 端点数量（reload 摘要用；按 provider id 去重）
     pub fn provider_count(&self) -> usize {
         self.entries

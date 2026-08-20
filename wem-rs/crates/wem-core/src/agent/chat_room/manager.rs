@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 use tokio::sync::{broadcast, Mutex};
-use tokio_util::sync::CancellationToken;
 
 use wem_protocol::context::ContextPolicy;
 use wem_protocol::event::{AgentEvent, SessionState};
@@ -37,8 +36,6 @@ struct ActiveRoom {
     context_manager: Arc<Mutex<ContextManager>>,
     /// 物化时的主 agent 配置快照（无锁读：sync 的 append 回调要用来落盘成员表）
     config_snapshot: AgentConfig,
-    /// 取消令牌：直接访问，无需锁（abort/destroy 需要同步触发）
-    cancel: CancellationToken,
     /// 事件广播：直接访问，无需锁（subscribe 不该阻塞）
     event_tx: broadcast::Sender<AgentEvent>,
 }
@@ -111,7 +108,6 @@ impl ChatRoomManager {
             runtime: Arc::new(Mutex::new(runtime)),
             context_manager: Arc::new(Mutex::new(context_manager)),
             config_snapshot: config,
-            cancel: CancellationToken::new(),
             event_tx,
         });
         id
@@ -162,7 +158,6 @@ impl ChatRoomManager {
             runtime: Arc::new(Mutex::new(runtime)),
             context_manager: Arc::new(Mutex::new(context_manager)),
             config_snapshot: config,
-            cancel: CancellationToken::new(),
             event_tx,
         });
         tracing::info!("房间 {id} 惰性装载完成");
@@ -193,10 +188,6 @@ impl ChatRoomManager {
     /// 取上下文管理器（AgentLoop 每次行动组装用）
     pub fn get_context_manager(&self, id: &str) -> Option<Arc<Mutex<ContextManager>>> {
         self.rooms.get(id).map(|e| e.context_manager.clone())
-    }
-
-    pub fn get_cancel_token(&self, id: &str) -> Option<CancellationToken> {
-        self.rooms.get(id).map(|e| e.cancel.clone())
     }
 
     pub fn get_event_sender(&self, id: &str) -> Option<broadcast::Sender<AgentEvent>> {
@@ -255,9 +246,10 @@ impl ChatRoomManager {
 
     /// 销毁房间：先取消运行中的 turn，再卸载内存 + 删 DB（事件 + 索引 + 成员）
     pub fn destroy_chat_room(&self, id: &str) -> bool {
-        if let Some(entry) = self.rooms.get(id) {
-            entry.cancel.cancel();
-        }
+        if let Some(entry) = self.rooms.get(id)
+            && let Ok(rt) = entry.runtime.try_lock() {
+                rt.cancel.cancel();
+            }
         let removed = self.rooms.remove(id).is_some();
         if removed
             && let Some(ref db) = self.db {
@@ -290,16 +282,14 @@ impl Default for ChatRoomManager {
     }
 }
 
-/// 按 AgentConfig 解析上下文管理器（policy 三级覆盖 + 窗口上限解析）
+/// 按 AgentConfig 解析上下文管理器（policy 三级覆盖）。窗口上限不在房间
+/// 配置里——每轮组装前由 loop_runner 按「模型声明 > 全局默认」动态设置
 fn build_context_manager(config: &AgentConfig, global_policy: &ContextPolicy) -> ContextManager {
     let policy = config
         .context_policy
         .clone()
         .unwrap_or_else(|| global_policy.clone());
-    let max = config
-        .max_context_tokens
-        .unwrap_or(crate::agent::hub::DEFAULT_MAX_CONTEXT_TOKENS);
-    ContextManager::new(policy, max)
+    ContextManager::new(policy)
 }
 
 // Tests

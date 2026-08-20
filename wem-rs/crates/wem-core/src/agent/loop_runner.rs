@@ -378,7 +378,7 @@ impl AgentLoop {
             (rt.config.clone(), rt.user_context.clone())
         };
         // 块作用域持锁取路由（guard 不跨 await；热重载后下一轮 read 到新 registry）
-        let (model, provider) = {
+        let (model, provider, model_ctx) = {
             let registry = self.registry.read().expect("registry lock poisoned");
             let model = if agent_config.model.is_empty() {
                 registry.default_model().to_string()
@@ -386,8 +386,17 @@ impl AgentLoop {
                 agent_config.model.clone()
             };
             let provider = registry.resolve(&model).map(|e| e.provider.clone());
-            (model, provider)
+            let model_ctx = registry.context_window(&model);
+            (model, provider, model_ctx)
         };
+        // 窗口上限每轮按当前模型重算：模型声明（models 条目的 ctx）> 全局
+        // 默认——窗口是模型属性不是房间属性，切模型后窗口跟着走，压缩
+        // 阈值与结果截断按它算
+        {
+            let effective = model_ctx
+                .unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS);
+            self.context_manager.lock().await.set_max_context_tokens(effective);
+        }
 
         let assembled = if let Some(route_provider) = provider.as_ref() {
             self.context_manager.lock().await.assemble(AssembleRequest {
@@ -614,9 +623,12 @@ impl AgentLoop {
             (self.persist_fn)(room_id, MAIN_ACTOR, ChatRoomEvent::Message { message: msg.clone() });
             room.lock().await.push_message(msg);
         }
-        // 每个结果发摘要事件（锁外，避免持锁 await）
+        // 每个结果发摘要事件（锁外，避免持锁 await）。上限 16KB：覆盖
+        // file_edit/apply_patch 的完整 diff（截断会让 UI 看不全改动），
+        // 超大结果（整文件读取）仍截断——那是给模型看的，UI 只要摘要，
+        // 恢复会话时 UI 侧另从持久化消息取全量
         for (tc_id, result) in results {
-            let cap = result.content.floor_char_boundary(result.content.len().min(200));
+            let cap = result.content.floor_char_boundary(result.content.len().min(16_000));
             let summary = if result.is_error {
                 format!("Error: {}", &result.content[..cap])
             } else {

@@ -264,7 +264,6 @@ impl DaemonApi for AgentClient {
             json!({
                 "model": o.model,
                 "temperature": o.temperature,
-                "max_context_tokens": o.max_context_tokens,
                 "system_prompt": o.system_prompt,
                 "working_dir": o.working_dir,
                 "allowed_tools": o.allowed_tools,

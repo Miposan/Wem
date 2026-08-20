@@ -255,7 +255,7 @@ impl App {
                 let sid = self.agent.chat_room_id.clone();
                 tokio::spawn(async move { let _ = client.abort_chat_room(&sid).await; });
                 self.chat.finalize_streaming();
-                self.chat.entries.push(ChatEntry::SystemInfo { text: "(cancelled)".into() });
+                self.chat.push_entry(ChatEntry::SystemInfo { text: "(cancelled)".into() });
                 self.phase = AppPhase::Cancelling;
                 self.agent.cancel_started = Some(Instant::now());
             }
@@ -264,7 +264,7 @@ impl App {
                 let sid = self.agent.chat_room_id.clone();
                 tokio::spawn(async move { let _ = client.abort_chat_room(&sid).await; });
                 self.chat.finalize_streaming();
-                self.chat.entries.push(ChatEntry::SystemInfo { text: "(cancelled)".into() });
+                self.chat.push_entry(ChatEntry::SystemInfo { text: "(cancelled)".into() });
                 self.phase = AppPhase::Cancelling;
                 self.agent.cancel_started = Some(Instant::now());
             }
@@ -300,11 +300,11 @@ impl App {
             self.input.history_index = 0;
             self.input.text.clear();
             self.input.cursor = 0;
-            self.chat.entries.push(ChatEntry::SystemInfo { text: "⏳ 已排队，当前回复结束后自动发送".into() });
+            self.chat.push_entry(ChatEntry::SystemInfo { text: "⏳ 已排队，当前回复结束后自动发送".into() });
             return;
         }
 
-        self.chat.entries.push(ChatEntry::UserMessage { text: text.clone() });
+        self.chat.push_entry(ChatEntry::UserMessage { text: text.clone() });
         self.input.history.push(text.clone());
         self.input.history_index = 0;
         self.input.text.clear();

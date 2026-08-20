@@ -144,9 +144,9 @@ impl App {
         };
 
         let mut chat = ChatState::new();
-        chat.entries = resumed_entries;
+        chat.set_entries(resumed_entries);
         if !chat.entries.is_empty() {
-            chat.entries.push(ChatEntry::SystemInfo { text: "✓ 已接续上次会话（/new 开新会话）".into() });
+            chat.push_entry(ChatEntry::SystemInfo { text: "✓ 已接续上次会话（/new 开新会话）".into() });
         }
 
         Self {

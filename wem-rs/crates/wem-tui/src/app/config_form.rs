@@ -26,6 +26,8 @@ pub const WIRES: [&str; 3] = ["chat", "responses", "anthropic_messages"];
 pub struct ModelForm {
     pub id: String,
     pub vision: bool,
+    /// 上下文窗口（token 数）。None = 未声明，用全局默认
+    pub ctx: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,7 +53,10 @@ pub enum FieldRow {
     Wire,
     BaseUrl,
     ApiKey,
+    /// 模型行：id 编辑 + 视觉开关
     Model(usize),
+    /// 模型行附带的上下文窗口编辑（数字；每个模型占两个导航位）
+    ModelCtx(usize),
     AddModel,
 }
 
@@ -65,7 +70,8 @@ impl FieldRow {
             Self::ApiKey => {
                 if model_count > 0 { Self::Model(0) } else { Self::AddModel }
             }
-            Self::Model(i) => {
+            Self::Model(i) => Self::ModelCtx(*i),
+            Self::ModelCtx(i) => {
                 if i + 1 < model_count { Self::Model(i + 1) } else { Self::AddModel }
             }
             Self::AddModel => Self::AddModel,
@@ -80,9 +86,10 @@ impl FieldRow {
             Self::BaseUrl => Self::Wire,
             Self::ApiKey => Self::BaseUrl,
             Self::Model(i) => {
-                if *i == 0 { Self::ApiKey } else { Self::Model(i - 1) }
+                if *i == 0 { Self::ApiKey } else { Self::ModelCtx(i - 1) }
             }
-            Self::AddModel => Self::Model(usize::MAX),
+            Self::ModelCtx(i) => Self::Model(*i),
+            Self::AddModel => Self::ModelCtx(usize::MAX),
         }
     }
 }
@@ -223,6 +230,11 @@ impl ConfigFormState {
             FieldRow::ApiKey => p.api_key.clone(),
             FieldRow::Wire => p.wire.clone(),
             FieldRow::Model(i) => p.models.get(i).map(|m| m.id.clone()).unwrap_or_default(),
+            FieldRow::ModelCtx(i) => p
+                .models
+                .get(i)
+                .map(|m| m.ctx.map(|c| c.to_string()).unwrap_or_default())
+                .unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -252,6 +264,17 @@ impl ConfigFormState {
             FieldRow::Model(i) => {
                 if let Some(m) = p.models.get_mut(i) {
                     m.id = buf;
+                }
+            }
+            FieldRow::ModelCtx(i) => {
+                if let Some(m) = p.models.get_mut(i) {
+                    // 空串 = 未声明（用全局默认）；非数字 = 不动（留原值）
+                    let trimmed = buf.trim();
+                    if trimmed.is_empty() {
+                        m.ctx = None;
+                    } else if let Ok(n) = trimmed.parse::<u32>() {
+                        m.ctx = Some(n);
+                    }
                 }
             }
             _ => {}
@@ -291,10 +314,11 @@ pub fn from_json(agent: &Value) -> ConfigFormState {
                 .map(|ms| {
                     ms.iter()
                         .map(|m| match m {
-                            Value::String(s) => ModelForm { id: s.clone(), vision: false },
+                            Value::String(s) => ModelForm { id: s.clone(), vision: false, ctx: None },
                             obj => ModelForm {
                                 id: obj.get("id").and_then(|i| i.as_str()).unwrap_or_default().to_string(),
                                 vision: obj.get("vision").and_then(|v| v.as_bool()).unwrap_or(false),
+                                ctx: obj.get("ctx").and_then(|v| v.as_u64()).map(|n| n as u32),
                             },
                         })
                         .collect()
@@ -326,10 +350,21 @@ pub fn to_json(form: &ConfigFormState) -> Value {
                 .models
                 .iter()
                 .map(|m| {
-                    if m.vision {
-                        json!({ "id": m.id, "vision": true })
-                    } else {
-                        json!(m.id)
+                    // 无能力声明 = 纯字符串；有任一能力才用对象形态，且只写非默认
+                    // 字段（vision=false / ctx=None 不落盘，避免 wem.json 噪音）
+                    match (m.vision, m.ctx) {
+                        (false, None) => json!(m.id),
+                        (vision, ctx) => {
+                            let mut obj = serde_json::Map::new();
+                            obj.insert("id".into(), json!(m.id));
+                            if vision {
+                                obj.insert("vision".into(), json!(true));
+                            }
+                            if let Some(c) = ctx {
+                                obj.insert("ctx".into(), json!(c));
+                            }
+                            Value::Object(obj)
+                        }
                     }
                 })
                 .collect();
@@ -514,9 +549,9 @@ impl App {
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
                 let prev = self.config_form.field.prev();
-                // AddModel 的 prev 依赖模型数（最后一个模型行）
-                self.config_form.field = if prev == FieldRow::Model(usize::MAX) {
-                    if models_len > 0 { FieldRow::Model(models_len - 1) } else { FieldRow::ApiKey }
+                // AddModel 的 prev 依赖模型数（最后一个模型的上下文行）
+                self.config_form.field = if prev == FieldRow::ModelCtx(usize::MAX) {
+                    if models_len > 0 { FieldRow::ModelCtx(models_len - 1) } else { FieldRow::ApiKey }
                 } else {
                     prev
                 };
@@ -552,7 +587,7 @@ impl App {
                     // 协议不用文本编辑（←→ 切）；添加模型：新增空行并直接进编辑
                     if self.config_form.field == FieldRow::AddModel
                         && let Some(p) = self.config_form.providers.get_mut(pi) {
-                        p.models.push(ModelForm { id: String::new(), vision: false });
+                        p.models.push(ModelForm { id: String::new(), vision: false, ctx: None });
                         self.config_form.field = FieldRow::Model(p.models.len() - 1);
                         self.config_form.editing = Some(String::new());
                         self.config_form.dirty = true;
@@ -582,11 +617,14 @@ impl App {
                     self.config_form.dirty = true;
                 }
             }
-            // d：删除模型行
+            // d：删除模型行（id 行或上下文行都算「当前模型」，一并删除）
             KeyCode::Char('d')
-                if matches!(self.config_form.field, FieldRow::Model(_)) => {
-                if let FieldRow::Model(i) = self.config_form.field
-                    && let Some(p) = self.config_form.providers.get_mut(pi) {
+                if matches!(self.config_form.field, FieldRow::Model(_) | FieldRow::ModelCtx(_)) => {
+                let i = match self.config_form.field {
+                    FieldRow::Model(i) | FieldRow::ModelCtx(i) => i,
+                    _ => unreachable!(),
+                };
+                if let Some(p) = self.config_form.providers.get_mut(pi) {
                     p.models.remove(i);
                     let n = p.models.len();
                     self.config_form.field = if n == 0 {
@@ -641,7 +679,7 @@ impl App {
                         && let Some(id) = self.config_form.pick_items.get(self.config_form.pick_selected).cloned()
                         && let Some(p) = self.config_form.providers.get_mut(pi)
                         && !p.models.iter().any(|m| m.id == id) {
-                        p.models.push(ModelForm { id: id.clone(), vision: false });
+                        p.models.push(ModelForm { id: id.clone(), vision: false, ctx: None });
                         // 光标挪到刚加的行：回编辑页直接就能改视觉开关
                         self.config_form.field = FieldRow::Model(p.models.len() - 1);
                         self.config_form.dirty = true;
@@ -680,7 +718,7 @@ impl App {
                 self.phase = crate::app::AppPhase::Picking;
             }
             Err(e) => {
-                self.chat.entries.push(crate::app::ChatEntry::Error {
+                self.chat.push_entry(crate::app::ChatEntry::Error {
                     text: format!("读取模型配置失败: {e}"),
                 });
             }
@@ -771,7 +809,7 @@ mod tests {
                     "id": "deepseek", "name": "DeepSeek", "wire": "responses",
                     "base_url": "https://api.deepseek.com", "api_key": "***3456",
                     "env_key": "DEEPSEEK_API_KEY",
-                    "models": ["m1", { "id": "mv", "vision": true }]
+                    "models": ["m1", { "id": "mv", "vision": true, "ctx": 128000 }]
                 }
             ]
         })
@@ -787,25 +825,32 @@ mod tests {
         assert_eq!(p.api_key, "***3456");
         assert_eq!(p.models.len(), 2);
         assert!(p.models[1].vision);
+        assert_eq!(p.models[1].ctx, Some(128000));
+        assert_eq!(p.models[0].ctx, None);
 
-        // 回转：vision=false 是字符串、true 是对象；打码 key 原样传回
+        // 回转：纯字符串无能力声明；有 vision/ctx 用对象形态；打码 key 原样传回
         let out = to_json(&form);
         let ps = out["providers"].as_array().unwrap();
         assert_eq!(ps[0]["api_key"], json!("***3456"));
         let models = ps[0]["models"].as_array().unwrap();
         assert_eq!(models[0], json!("m1"));
-        assert_eq!(models[1], json!({ "id": "mv", "vision": true }));
+        assert_eq!(models[1], json!({ "id": "mv", "vision": true, "ctx": 128000 }));
     }
 
     #[test]
     fn field_row_navigation_covers_all_rows() {
-        // 无模型：ApiKey → AddModel；有模型：ApiKey → Model(0) → … → AddModel
+        // 无模型：ApiKey → AddModel；有模型：ApiKey → Model(0) → ModelCtx(0) → …
         assert_eq!(FieldRow::ApiKey.next(0), FieldRow::AddModel);
         assert_eq!(FieldRow::ApiKey.next(2), FieldRow::Model(0));
-        assert_eq!(FieldRow::Model(0).next(2), FieldRow::Model(1));
-        assert_eq!(FieldRow::Model(1).next(2), FieldRow::AddModel);
+        // 每个模型占两个导航位：Model(i) → ModelCtx(i) → Model(i+1)
+        assert_eq!(FieldRow::Model(0).next(2), FieldRow::ModelCtx(0));
+        assert_eq!(FieldRow::ModelCtx(0).next(2), FieldRow::Model(1));
+        assert_eq!(FieldRow::Model(1).next(2), FieldRow::ModelCtx(1));
+        assert_eq!(FieldRow::ModelCtx(1).next(2), FieldRow::AddModel);
         assert_eq!(FieldRow::Model(0).prev(), FieldRow::ApiKey);
-        assert_eq!(FieldRow::Model(1).prev(), FieldRow::Model(0));
+        assert_eq!(FieldRow::Model(1).prev(), FieldRow::ModelCtx(0));
+        assert_eq!(FieldRow::ModelCtx(0).prev(), FieldRow::Model(0));
+        assert_eq!(FieldRow::AddModel.prev(), FieldRow::ModelCtx(usize::MAX));
     }
 
     #[test]

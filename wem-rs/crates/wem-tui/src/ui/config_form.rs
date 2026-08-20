@@ -219,6 +219,25 @@ fn render_edit(f: &mut Frame, app: &App) {
             parts.push(Span::styled("  ○视觉", subtle));
         }
         lines.push(row_line(parts, selected, editing));
+
+        // 上下文窗口行（模型能力声明，第二个导航位）
+        let ctx_selected = app.config_form.field == FieldRow::ModelCtx(i);
+        let ctx_editing = ctx_selected && app.config_form.editing.is_some();
+        let ctx_display = if ctx_editing {
+            format!("{}▏", app.config_form.editing.clone().unwrap_or_default())
+        } else {
+            m.ctx.map(|c| c.to_string()).unwrap_or_else(|| "默认".into())
+        };
+        lines.push(row_line(
+            vec![
+                Span::raw(" "),
+                Span::styled(format!("{:<width$}", "上下文", width = label_w), Style::default().fg(theme::subtle())),
+                Span::styled(truncate_display(&ctx_display, value_w), Style::default().fg(theme::text())),
+                Span::styled("  Enter 输入 token 数，留空=默认", subtle),
+            ],
+            ctx_selected,
+            ctx_editing,
+        ));
     }
     let add_sel = app.config_form.field == FieldRow::AddModel;
     lines.push(row_line(

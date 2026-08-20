@@ -39,7 +39,7 @@ impl App {
     /// tick 自动发出（对齐 Claude Code 的排队发送语义）
     fn release_queued(&mut self) {
         if let Some(q) = self.agent.queued_message.take() {
-            self.chat.entries.push(ChatEntry::UserMessage { text: q.clone() });
+            self.chat.push_entry(ChatEntry::UserMessage { text: q.clone() });
             self.agent.pending_message = Some(q);
             self.phase = AppPhase::Thinking;
         }
@@ -71,7 +71,7 @@ impl App {
         let started = *self.agent.disconnected_since.get_or_insert_with(Instant::now);
         if started.elapsed() > Duration::from_secs(15) {
             self.chat.finalize_streaming();
-            self.chat.entries.push(ChatEntry::Error {
+            self.chat.push_entry(ChatEntry::Error {
                 text: "连接中断，回复已停止（重连后可继续对话）".into(),
             });
             self.agent.rx = None;
@@ -84,7 +84,7 @@ impl App {
         if self.phase == AppPhase::Cancelling {
             match event {
                 AgentEvent::Done => { self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; self.release_queued(); }
-                AgentEvent::Error { message } => { self.chat.entries.push(ChatEntry::Error { text: message }); self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; self.release_queued(); }
+                AgentEvent::Error { message } => { self.chat.push_entry(ChatEntry::Error { text: message }); self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; self.release_queued(); }
                 _ => {}
             }
             return;
@@ -96,7 +96,7 @@ impl App {
                 let args_str = format_args_json(&args);
                 let summary = if args_str.len() > 80 { format!("{}...", &args_str[..args_str.floor_char_boundary(80)]) } else { args_str };
                 self.chat.finalize_streaming();
-                self.chat.entries.push(ChatEntry::ToolCard {
+                self.chat.push_entry(ChatEntry::ToolCard {
                     id, name, args_summary: summary,
                     status: ToolCallStatus::Running, result: None,
                     started: std::time::Instant::now(),
@@ -105,11 +105,7 @@ impl App {
                 self.scroll.auto_follow = true;
             }
             AgentEvent::ToolCallEnd { id, result_summary } => {
-                let is_error = result_summary.starts_with("Error:");
-                for entry in self.chat.entries.iter_mut().rev() {
-                    if let ChatEntry::ToolCard { id: card_id, status, result, .. } = entry
-                        && card_id == &id { *status = if is_error { ToolCallStatus::Error } else { ToolCallStatus::Done }; *result = Some(result_summary); break; }
-                }
+                self.chat.finish_tool(&id, result_summary);
                 self.scroll.auto_follow = true;
             }
             AgentEvent::StepProgress { step, max_steps } => { self.chat.step = step; self.chat.max_steps = max_steps; }
@@ -125,7 +121,7 @@ impl App {
                 self.phase = AppPhase::WaitingPermission;
                 self.agent.pending_approval = None;
                 self.agent.pending_permission_ctx = Some(super::PendingPermissionCtx { message: message.clone(), suggestions });
-                self.chat.entries.push(ChatEntry::SystemInfo { text: format!("🔑 {}", message) });
+                self.chat.push_entry(ChatEntry::SystemInfo { text: format!("🔑 {}", message) });
                 self.scroll.auto_follow = true;
             }
             AgentEvent::Usage { input_tokens, output_tokens, context_used, context_max } => {
@@ -140,7 +136,7 @@ impl App {
                 if self.chat.streaming_text.is_empty() && self.chat.streaming_thinking.is_empty() {
                     self.chat.finalize_streaming();
                 }
-                self.chat.entries.push(ChatEntry::SystemInfo { text: format!("ℹ {text}") });
+                self.chat.push_entry(ChatEntry::SystemInfo { text: format!("ℹ {text}") });
                 self.scroll.auto_follow = true;
             }
             AgentEvent::Done => {
@@ -152,7 +148,7 @@ impl App {
             }
             AgentEvent::Error { message } => {
                 self.chat.finalize_streaming();
-                self.chat.entries.push(ChatEntry::Error { text: message });
+                self.chat.push_entry(ChatEntry::Error { text: message });
                 self.phase = AppPhase::Idle;
                 self.agent.rx = None;
                 self.agent.cancel_started = None;
@@ -186,7 +182,7 @@ impl App {
         match self.agent.client.start_chat(&self.agent.chat_room_id, &text, &request_id).await {
             Ok(rx) => self.agent.rx = Some(rx),
             Err(e) => {
-                self.chat.entries.push(ChatEntry::Error { text: format!("Failed to start chat: {}", e) });
+                self.chat.push_entry(ChatEntry::Error { text: format!("Failed to start chat: {}", e) });
                 self.phase = AppPhase::Idle;
             }
         }
@@ -203,8 +199,8 @@ impl App {
         self.agent.pending_permission_ctx = None;
         self.phase = AppPhase::ExecutingTools;
         match self.agent.client.resolve_permission(&self.agent.chat_room_id, &decision).await {
-            Ok(()) => self.chat.entries.push(ChatEntry::SystemInfo { text: label }),
-            Err(e) => self.chat.entries.push(ChatEntry::Error { text: format!("审批失败：{}", e) }),
+            Ok(()) => self.chat.push_entry(ChatEntry::SystemInfo { text: label }),
+            Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("审批失败：{}", e) }),
         }
     }
 
@@ -213,9 +209,9 @@ impl App {
         match self.agent.client.set_chat_room_model(&self.agent.chat_room_id, &model).await {
             Ok(()) => {
                 self.env.model = model.clone();
-                self.chat.entries.push(ChatEntry::SystemInfo { text: format!("✓ 模型切换 → {}", model) });
+                self.chat.push_entry(ChatEntry::SystemInfo { text: format!("✓ 模型切换 → {}", model) });
             }
-            Err(e) => self.chat.entries.push(ChatEntry::Error { text: e }),
+            Err(e) => self.chat.push_entry(ChatEntry::Error { text: e }),
         }
     }
 }

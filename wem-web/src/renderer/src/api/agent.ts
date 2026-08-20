@@ -50,8 +50,8 @@ export async function getAgentConfig(): Promise<AgentConfigInfo> {
 
 // ─── 模型配置读写（设置界面表单） ───
 
-/** 单个模型条目：字符串形态或带 vision 开关的对象形态（与后端 ModelInfo 同构） */
-export type ModelEntry = string | { id: string; vision?: boolean }
+/** 单个模型条目：字符串形态或带 vision/ctx 声明的对象形态（与后端 ModelInfo 同构） */
+export type ModelEntry = string | { id: string; vision?: boolean; ctx?: number }
 
 export interface ProviderConfig {
   id: string

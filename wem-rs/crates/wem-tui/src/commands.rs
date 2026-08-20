@@ -131,7 +131,7 @@ impl App {
             "/help" => self.open_help_overlay(),
             "/clear" => {
                 self.chat.clear();
-                self.chat.entries.push(ChatEntry::SystemInfo { text: "Conversation cleared.".into() });
+                self.chat.push_entry(ChatEntry::SystemInfo { text: "Conversation cleared.".into() });
             }
             "/resume" => {
                 self.picker.pending_resume_picker = true;
@@ -149,13 +149,13 @@ impl App {
                 let name = cmd[7..].trim().to_string();
                 if name.is_empty() {
                     let models = self.agent.models.clone();
-                    self.chat.entries.push(ChatEntry::SystemInfo {
+                    self.chat.push_entry(ChatEntry::SystemInfo {
                         text: format!("Model: {}\n可用: {}", self.env.model, models.join(", ")),
                     });
                 } else if self.agent.models.iter().any(|m| m == &name) {
                     self.agent.pending_model = Some(name);
                 } else {
-                    self.chat.entries.push(ChatEntry::Error {
+                    self.chat.push_entry(ChatEntry::Error {
                         text: format!("模型 '{name}' 未注册（/model 查看可用）"),
                     });
                 }
@@ -167,7 +167,7 @@ impl App {
                     .iter()
                     .map(|n| if *n == current { format!("★ {n}") } else { format!("  {n}") })
                     .collect();
-                self.chat.entries.push(ChatEntry::SystemInfo {
+                self.chat.push_entry(ChatEntry::SystemInfo {
                     text: format!("Theme: {current}\n切换（/theme <名称>）:\n{}", list.join("\n")),
                 });
             }
@@ -175,17 +175,17 @@ impl App {
                 let name = cmd[7..].trim().to_string();
                 crate::ui::theme::set(crate::ui::theme::Theme::from_name(&name));
                 let applied = crate::ui::theme::current_name();
-                self.chat.entries.push(ChatEntry::SystemInfo {
+                self.chat.push_entry(ChatEntry::SystemInfo {
                     text: format!("配色已切换 → {applied}"),
                 });
             }
             "/cost" => {
-                self.chat.entries.push(ChatEntry::SystemInfo {
+                self.chat.push_entry(ChatEntry::SystemInfo {
                     text: format!("Tokens — input: {}, output: {}", self.env.total_input_tokens, self.env.total_output_tokens),
                 });
             }
             "/history" => {
-                self.chat.entries.push(ChatEntry::SystemInfo { text: format!("{} entries", self.chat.entries.len()) });
+                self.chat.push_entry(ChatEntry::SystemInfo { text: format!("{} entries", self.chat.entries.len()) });
             }
             "/stats" => {
                 self.picker.pending_stats = true;
@@ -199,7 +199,7 @@ impl App {
                     "-".to_string()
                 };
                 let branch = self.env.git_branch.clone().unwrap_or_else(|| "-".into());
-                self.chat.entries.push(ChatEntry::SystemInfo { text: format!(
+                self.chat.push_entry(ChatEntry::SystemInfo { text: format!(
                     "project  {}
 room     {}
 model    {}
@@ -242,7 +242,7 @@ entries  {}",
             _ => {
                 // 自定义斜杠命令（.wem/commands/*.md）：模板展开 $ARGUMENTS 后走消息链路
                 if let Some(text) = self.try_custom_command(cmd) {
-                    self.chat.entries.push(ChatEntry::UserMessage { text: text.clone() });
+                    self.chat.push_entry(ChatEntry::UserMessage { text: text.clone() });
                     self.input.history.push(text.clone());
                     self.input.history_index = 0;
                     self.phase = crate::app::AppPhase::Thinking;
@@ -251,7 +251,7 @@ entries  {}",
                     self.scroll.auto_follow = true;
                     self.agent.pending_message = Some(text);
                 } else {
-                    self.chat.entries.push(ChatEntry::Error { text: format!("Unknown command: {}", cmd) });
+                    self.chat.push_entry(ChatEntry::Error { text: format!("Unknown command: {}", cmd) });
                 }
             }
         }

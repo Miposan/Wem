@@ -1,7 +1,6 @@
 //! ScrollState — 滚动 + 鼠标选区状态
 
 use ratatui::layout::Rect;
-use ratatui::text::Line;
 
 use crate::ui::selection::SelectionState;
 
@@ -14,7 +13,6 @@ pub struct ScrollState {
     pub pending_copy: bool,
     pub copied_text: Option<String>,
     pub chat_area: Rect,
-    pub chat_visual: Vec<Line<'static>>,
     pub mouse_down: Option<(u16, u16)>,
     pub jump_to_bottom_btn: Option<Rect>,
 }
@@ -28,7 +26,6 @@ impl ScrollState {
             pending_copy: false,
             copied_text: None,
             chat_area: Rect::default(),
-            chat_visual: Vec::new(),
             mouse_down: None,
             jump_to_bottom_btn: None,
         }

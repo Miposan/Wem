@@ -25,12 +25,12 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
             theme::warning(),
         ),
         AppPhase::Idle => (
-            " ⏵ bypass ",
+            " ● bypass ",
             Style::default().fg(theme::error()).add_modifier(Modifier::BOLD),
             theme::error(),
         ),
         _ => (
-            " ⏵ bypass ",
+            " ● bypass ",
             Style::default().fg(theme::subtle()),
             theme::subtle(),
         ),

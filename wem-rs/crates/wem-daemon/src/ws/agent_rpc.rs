@@ -326,7 +326,7 @@ async fn handle_chat_room(
         }
         "abort" => {
             let p: ChatRoomIdParams = decode(params)?;
-            runtime.abort_chat_room(&p.chat_room_id);
+            runtime.abort_chat_room(&p.chat_room_id).await;
             to_value(json!({ "ok": true }))
         }
         "update_context" => {

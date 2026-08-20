@@ -15,7 +15,7 @@ impl App {
         self.picker.selected = 0;
         self.picker.filter.clear();
         if self.picker.resume_items.is_empty() {
-            self.chat.entries.push(ChatEntry::SystemInfo { text: "没有可恢复的会话".into() });
+            self.chat.push_entry(ChatEntry::SystemInfo { text: "没有可恢复的会话".into() });
         } else {
             self.phase = AppPhase::Picking;
         }
@@ -42,7 +42,7 @@ impl App {
     /// /model 无参：模型选择浮层（选中项定位到当前模型）
     pub(crate) fn open_model_picker(&mut self) {
         if self.agent.models.is_empty() {
-            self.chat.entries.push(ChatEntry::SystemInfo { text: "没有可用模型（检查 wem.json providers）".into() });
+            self.chat.push_entry(ChatEntry::SystemInfo { text: "没有可用模型（检查 wem.json providers）".into() });
             return;
         }
         self.picker.kind = crate::app::OverlayKind::Model;
@@ -71,7 +71,7 @@ impl App {
         self.picker.resume_items.retain(|s| s.id != id);
         if self.agent.chat_room_id == id {
             self.picker.pending_new_session = true;
-            self.chat.entries.push(ChatEntry::SystemInfo { text: "当前会话已删除，正在开启新会话…".into() });
+            self.chat.push_entry(ChatEntry::SystemInfo { text: "当前会话已删除，正在开启新会话…".into() });
         }
         let n = self.picker.filtered_sessions().len();
         if n == 0 {
@@ -86,7 +86,7 @@ impl App {
         let messages = match self.agent.client.get_chat_room(&id).await {
             Ok(v) => v,
             Err(e) => {
-                self.chat.entries.push(ChatEntry::Error { text: format!("会话不存在: {e}") });
+                self.chat.push_entry(ChatEntry::Error { text: format!("会话不存在: {e}") });
                 self.phase = AppPhase::Idle;
                 return;
             }
@@ -94,7 +94,7 @@ impl App {
         let entries = rebuild_entries(&messages);
         self.agent.chat_room_id = id.clone();
         save_tui_state(&id, &self.env.working_dir.to_string_lossy(), &self.command_stats);
-        self.chat.entries = entries;
+        self.chat.set_entries(entries);
         self.chat.streaming_text.clear();
         self.chat.streaming_thinking.clear();
         self.agent.rx = None;
@@ -102,7 +102,7 @@ impl App {
         self.scroll.offset = 0;
         self.scroll.auto_follow = true;
         self.phase = AppPhase::Idle;
-        self.chat.entries.push(ChatEntry::SystemInfo { text: "✓ 会话已就绪".into() });
+        self.chat.push_entry(ChatEntry::SystemInfo { text: "✓ 会话已就绪".into() });
     }
 
     pub async fn create_new_session(&mut self) {
@@ -114,7 +114,7 @@ impl App {
         };
         match self.agent.client.create_chat_room(Some(opts)).await {
             Ok(new_id) => self.picker.pending_resume = Some(new_id),
-            Err(e) => self.chat.entries.push(ChatEntry::Error { text: format!("创建会话失败: {e}") }),
+            Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("创建会话失败: {e}") }),
         }
     }
 
@@ -132,9 +132,9 @@ impl App {
                         lines.push(format!("  {name} × {calls} {err}"));
                     }
                 }
-                self.chat.entries.push(ChatEntry::SystemInfo { text: lines.join("\n") });
+                self.chat.push_entry(ChatEntry::SystemInfo { text: lines.join("\n") });
             }
-            Err(e) => self.chat.entries.push(ChatEntry::Error { text: format!("stats 失败: {e}") }),
+            Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("stats 失败: {e}") }),
         }
     }
 
@@ -339,9 +339,9 @@ impl App {
                         .unwrap_or_default();
                     lines.push(format!("  {:<5} {:<8} {}{}", behavior, source, r.value.tool_name, content));
                 }
-                self.chat.entries.push(ChatEntry::SystemInfo { text: lines.join("\n") });
+                self.chat.push_entry(ChatEntry::SystemInfo { text: lines.join("\n") });
             }
-            Err(e) => self.chat.entries.push(ChatEntry::Error { text: format!("permissions 失败: {e}") }),
+            Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("permissions 失败: {e}") }),
         }
     }
 
@@ -349,10 +349,10 @@ impl App {
     pub async fn do_compact(&mut self) {
         let id = self.agent.chat_room_id.clone();
         match self.agent.client.compact(&id).await {
-            Ok(()) => self.chat.entries.push(ChatEntry::SystemInfo {
+            Ok(()) => self.chat.push_entry(ChatEntry::SystemInfo {
                 text: "✓ 上下文已压缩：旧对话收进摘要，窗口已释放".into(),
             }),
-            Err(e) => self.chat.entries.push(ChatEntry::Error { text: format!("compact 失败: {e}") }),
+            Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("compact 失败: {e}") }),
         }
     }
 
@@ -390,8 +390,8 @@ impl App {
         .unwrap_or(None);
 
         match out {
-            Some(text) => self.chat.entries.push(ChatEntry::SystemInfo { text }),
-            None => self.chat.entries.push(ChatEntry::SystemInfo {
+            Some(text) => self.chat.push_entry(ChatEntry::SystemInfo { text }),
+            None => self.chat.push_entry(ChatEntry::SystemInfo {
                 text: "无未提交改动（或非 git 仓库）".into(),
             }),
         }

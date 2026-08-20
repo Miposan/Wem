@@ -14,6 +14,7 @@ use ratatui::{Frame, layout::Rect};
 
 use crate::app::{App, AppPhase, AppView};
 use super::{approval, chat, docs, footer, header, input, picker, selection};
+use super::chat::full_visual;
 
 /// Header 高度（1 行：猫图标 + 核心状态）
 pub const HEADER_H: u16 = 1;
@@ -94,9 +95,10 @@ pub fn render(f: &mut Frame, app: &mut App) {
     if app.phase != AppPhase::WaitingPermission {
         selection::apply_highlight(f.buffer_mut(), &app.scroll.selection, app.scroll.offset, app.scroll.chat_area);
     }
-    // 待复制：从视觉行数据源提取选区文本（跨窗口选中也能完整复制）
+    // 待复制：从完整视觉行提取选区文本（低频操作，现场重建全量；跨窗口
+    // 选中也能完整复制）
     if app.scroll.pending_copy {
-        app.scroll.copied_text = Some(selection::extract_text(&app.scroll.chat_visual, &app.scroll.selection));
+        app.scroll.copied_text = Some(selection::extract_text(&full_visual(app), &app.scroll.selection));
         app.scroll.pending_copy = false;
     }
 }

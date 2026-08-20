@@ -25,7 +25,7 @@ pub enum WireApi {
 
 /// 端点可用模型的配置条目。两种写法（serde untagged）：
 /// - 纯字符串（"gpt-4o"）：无能力声明，vision 等能力取默认 false
-/// - 对象（{"id":"gpt-4o","vision":true}）：带能力声明
+/// - 对象（{"id":"gpt-4o","vision":true,"ctx":128000}）：带能力声明
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
 pub enum ModelInfo {
@@ -35,6 +35,10 @@ pub enum ModelInfo {
         /// 是否支持图片输入（多模态）。false 的模型投影时图片块降级为文字（防 400）
         #[serde(default)]
         vision: bool,
+        /// 上下文窗口（token 数）。缺省用全局默认（DEFAULT_MAX_CONTEXT_TOKENS）；
+        /// 压缩阈值和截断按它计算——各模型窗口差异大，按模型声明更准
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ctx: Option<u32>,
     },
 }
 
@@ -48,6 +52,14 @@ impl ModelInfo {
 
     pub fn vision(&self) -> bool {
         matches!(self, ModelInfo::Info { vision: true, .. })
+    }
+
+    /// 声明的上下文窗口（未声明返回 None，用全局默认）
+    pub fn context_window(&self) -> Option<u32> {
+        match self {
+            ModelInfo::Id(_) => None,
+            ModelInfo::Info { ctx, .. } => *ctx,
+        }
     }
 }
 
@@ -250,7 +262,7 @@ mod tests {
         // 声明按 normalize 后形态进集合（[1M] 标注不影响能力判断）
         let mut p = info();
         p.models = vec![
-            ModelInfo::Info { id: "gpt-4o[1M]".into(), vision: true },
+            ModelInfo::Info { id: "gpt-4o[1M]".into(), vision: true, ctx: None },
             ModelInfo::Id("deepseek-v4-flash".into()),
         ];
         let vision_set = p.vision_models();

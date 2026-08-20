@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 pub struct AgentConfig {
     pub model: String,
     pub temperature: f32,
-    pub max_context_tokens: Option<u32>,
     #[serde(default)]
     pub allowed_tools: Vec<String>,
     #[serde(default)]
@@ -28,7 +27,6 @@ impl Default for AgentConfig {
         Self {
             model: String::new(),
             temperature: 0.3,
-            max_context_tokens: None,
             allowed_tools: vec![],
             system_prompt_override: None,
             working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -74,7 +72,6 @@ pub struct ChatRoomSummary {
 pub struct CreateChatRoomRequest {
     pub model: Option<String>,
     pub temperature: Option<f32>,
-    pub max_context_tokens: Option<u32>,
     pub system_prompt: Option<String>,
     pub working_dir: Option<String>,
     pub allowed_tools: Option<Vec<String>>,
@@ -88,9 +85,6 @@ impl From<CreateChatRoomRequest> for AgentConfig {
         }
         if let Some(t) = r.temperature {
             c.temperature = t;
-        }
-        if let Some(ctx) = r.max_context_tokens {
-            c.max_context_tokens = Some(ctx);
         }
         if let Some(p) = r.system_prompt {
             c.system_prompt_override = if p.is_empty() { None } else { Some(p) };

@@ -62,7 +62,13 @@ pub struct ContextManager {
 }
 
 impl ContextManager {
-    pub fn new(policy: ContextPolicy, max_context_tokens: u32) -> Self {
+    /// 窗口上限初始为全局默认；loop_runner 每轮组装前按当前模型声明
+    /// 重设（set_max_context_tokens）——窗口是模型属性，不是房间属性
+    pub fn new(policy: ContextPolicy) -> Self {
+        Self::with_max(policy, wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS)
+    }
+
+    pub fn with_max(policy: ContextPolicy, max_context_tokens: u32) -> Self {
         Self {
             policy,
             max_context_tokens,
@@ -98,6 +104,12 @@ impl ContextManager {
 
     pub fn max_context_tokens(&self) -> u32 {
         self.max_context_tokens
+    }
+
+    /// 更新窗口上限（每轮 turn 前按「房间配置 > 模型声明 > 全局默认」
+    /// 重算——切模型后窗口跟着走）
+    pub fn set_max_context_tokens(&mut self, max: u32) {
+        self.max_context_tokens = max;
     }
 
     /// 环境变化检测（pipeline 内部用）：对比上轮快照，变了返回（新快照, update 文本）

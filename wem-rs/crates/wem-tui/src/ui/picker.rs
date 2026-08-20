@@ -75,7 +75,7 @@ fn render_session(f: &mut Frame, app: &App) {
         let title_w = (inner.width as usize).saturating_sub(34).max(16);
         for (i, item) in visible.iter().enumerate() {
             let selected = i == app.picker.selected;
-            let marker = if selected { "▶ " } else { "  " };
+            let marker = if selected { "● " } else { "  " };
             let title = super::text::truncate_display(&item.title, title_w);
             let count = format!("{}条", item.message_count);
             let time = format_time(&item.updated_at);
@@ -133,7 +133,7 @@ fn render_model(f: &mut Frame, app: &App) {
     for (i, model) in app.agent.models.iter().enumerate() {
         let selected = i == app.picker.selected;
         let current = *model == app.env.model;
-        let marker = if selected { "▶ " } else { "  " };
+        let marker = if selected { "● " } else { "  " };
         let style = if selected {
             Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)
         } else {

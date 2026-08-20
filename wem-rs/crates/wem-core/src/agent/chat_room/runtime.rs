@@ -1,12 +1,16 @@
 //! AgentRuntime — agent 运行时状态（内存临时，对话结束可释放）
 //!
-//! 持有 config（能力）、permission（权限）、pending_approval（审批等待）等运行时状态。
-//! 注意：cancel 和 event_tx 不在这里——它们是通信管道，放在 ActiveAgent 上直接访问。
+//! 持有 config（能力）、permission（权限）、pending_approval（审批等待）、
+//! cancel（当前轮的取消令牌）等运行时状态。
+//! 取消令牌是「一轮 turn」的生命周期信号（CancellationToken 一次取消即永久
+//! 生效），跟随当前轮走：每轮 start 时替换新令牌，abort 取消的只是当前轮，
+//! 下一轮拿到全新令牌——与 state / active_request_id 同为「这一轮」的状态。
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use crate::agent::permission::PermissionEngine;
 use wem_protocol::event::SessionState;
@@ -35,6 +39,8 @@ pub struct AgentRuntime {
     pub state: SessionState,
     /// 当前等待审批的工具调用
     pub pending_approval: Option<PendingApproval>,
+    /// 当前轮的取消令牌（每轮 start 时替换；abort 只取消当前轮）
+    pub cancel: CancellationToken,
     active_request_id: Option<String>,
     recent_request_ids: VecDeque<String>,
 }
@@ -49,6 +55,7 @@ impl AgentRuntime {
             user_context: UserContext::default(),
             state: SessionState::Idle,
             pending_approval: None,
+            cancel: CancellationToken::new(),
             active_request_id: None,
             recent_request_ids: VecDeque::new(),
         }

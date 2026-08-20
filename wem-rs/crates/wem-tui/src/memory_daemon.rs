@@ -70,7 +70,7 @@ impl DaemonApi for MemoryDaemon {
     }
 
     async fn abort_chat_room(&self, chat_room_id: &str) -> Result<(), String> {
-        self.runtime.abort_chat_room(chat_room_id);
+        self.runtime.abort_chat_room(chat_room_id).await;
         Ok(())
     }
 

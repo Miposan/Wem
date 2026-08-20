@@ -21,9 +21,8 @@ use crate::agent::chat_room::events::ChatRoomEvent;
 use crate::agent::chat_room::{AgentRuntime, ChatRoom, ChatRoomManager};
 use crate::agent::tools::ToolRegistry;
 
-/// 默认上下文窗口上限（房间未显式配置 max_context_tokens 时使用）。
-/// 单一信息源：daemon 初始化 + 客户端测试共用此常量。
-pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;
+// 默认上下文窗口上限在 wem-protocol::context（窗口是模型属性，
+// 房间不持有；每轮按「模型声明 > 默认」解析，见 loop_runner）
 
 /// 顶层编排器（daemon 持有一个实例）
 ///
@@ -156,6 +155,9 @@ impl AgentHub {
                 } else {
                     rt.set_state(SessionState::Running);
                     rt.begin_request(Some(req_id.to_string()));
+                    // 新一轮：换全新取消令牌（CancellationToken 一次取消即永久，
+                    // 不换则上一轮 abort 的旧令牌会让本轮 loop 一起步就退出）
+                    rt.cancel = tokio_util::sync::CancellationToken::new();
                 }
             } else {
                 if matches!(rt.state, SessionState::Running | SessionState::WaitingApproval) {
@@ -163,6 +165,7 @@ impl AgentHub {
                 }
                 rt.set_state(SessionState::Running);
                 rt.begin_request(None);
+                rt.cancel = tokio_util::sync::CancellationToken::new();
             }
         }
 
@@ -186,9 +189,11 @@ impl AgentHub {
 
     // ─── 控制 ────────────────────────────────────────────────
 
-    pub fn abort_chat_room(&self, id: &str) {
-        if let Some(cancel) = self.chat_room_manager.get_cancel_token(id) {
-            cancel.cancel();
+    /// 中止当前正在进行的轮次：取消的是 runtime 里「这一轮」的令牌，不是
+    /// 房间本身——下一轮 start 会换新令牌，房间可继续用
+    pub async fn abort_chat_room(&self, id: &str) {
+        if let Some(runtime) = self.chat_room_manager.get_runtime(id) {
+            runtime.lock().await.cancel.cancel();
         }
     }
 
@@ -333,8 +338,8 @@ impl AgentHub {
     ) -> Result<(), ChatError> {
         let event_tx = self.chat_room_manager.get_event_sender(chat_room_id)
             .ok_or(ChatError::Internal)?;
-        let cancel = self.chat_room_manager.get_cancel_token(chat_room_id)
-            .ok_or(ChatError::Internal)?;
+        // 取消令牌跟随「这一轮」：start_chat_stream 已换新令牌并写入 runtime
+        let cancel = runtime.lock().await.cancel.clone();
 
         let permission = runtime.lock().await.permission.clone();
         let context_manager = self.chat_room_manager
