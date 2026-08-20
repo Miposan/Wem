@@ -20,6 +20,8 @@ pub enum OverlayKind {
     Help,
     /// /config 模型配置表单（状态在 App.config_form，本枚举只管路由）
     Config,
+    /// Ctrl+R 历史搜索（数据源 input.history）
+    History,
 }
 
 /// Session 浮层的列表范围（对齐 Codex 的 Cwd ↔ All；Tab 切换）
@@ -41,6 +43,8 @@ pub struct OverlayState {
     pub selected: usize,
     /// Session 过滤词（title 子串匹配，大小写不敏感）
     pub filter: String,
+    /// History 浮层过滤词（Ctrl+R；子串匹配，大小写不敏感）
+    pub history_filter: String,
     pub pending_resume: Option<String>,
     /// Session 浮层中按 d 删除的房间（tick 异步消费）
     pub pending_destroy: Option<String>,
@@ -62,6 +66,7 @@ impl OverlayState {
             resume_items: Vec::new(),
             selected: 0,
             filter: String::new(),
+            history_filter: String::new(),
             pending_resume: None,
             pending_destroy: None,
             pending_resume_picker: false,
@@ -80,6 +85,18 @@ impl OverlayState {
         self.resume_items
             .iter()
             .filter(|s| needle.is_empty() || s.title.to_lowercase().contains(&needle))
+            .collect()
+    }
+
+    /// 历史搜索可见列表（原历史索引，逆序 = 最近优先；filter 空 = 全部）
+    pub fn filtered_history(&self, history: &[String]) -> Vec<usize> {
+        let needle = self.history_filter.to_lowercase();
+        history
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, h)| needle.is_empty() || h.to_lowercase().contains(&needle))
+            .map(|(i, _)| i)
             .collect()
     }
 }

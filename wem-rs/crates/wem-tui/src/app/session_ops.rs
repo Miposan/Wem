@@ -93,7 +93,7 @@ impl App {
         };
         let entries = rebuild_entries(&messages);
         self.agent.chat_room_id = id.clone();
-        save_tui_state(&id, &self.env.working_dir.to_string_lossy(), &self.command_stats);
+        save_tui_state(&id, &self.env.working_dir.to_string_lossy(), &self.command_stats, &self.input.history);
         self.chat.set_entries(entries);
         self.chat.streaming_text.clear();
         self.chat.streaming_thinking.clear();
@@ -170,11 +170,12 @@ fn state_file_path() -> std::path::PathBuf {
     wem_protocol::paths::data_root().join("tui-state.json")
 }
 
-/// 全量落盘（id/workspace/命令使用计数一起写，防互相覆盖）
+/// 全量落盘（id/workspace/命令使用计数/输入历史一起写，防互相覆盖）
 pub(crate) fn save_tui_state(
     id: &str,
     workspace: &str,
     command_stats: &std::collections::HashMap<String, u64>,
+    history: &[String],
 ) {
     let path = state_file_path();
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
@@ -182,16 +183,19 @@ pub(crate) fn save_tui_state(
         "last_chat_room_id": id,
         "workspace": workspace,
         "command_stats": command_stats,
+        "history": history,
     });
     let _ = std::fs::write(&path, body.to_string());
 }
 
 /// TUI 本地状态（接续校验要同时匹配房间存在与项目一致；
-/// command_stats 驱动命令补全按使用频率排序）
+/// command_stats 驱动命令补全按使用频率排序；
+/// history 供 Ctrl+R 历史搜索跨启动使用）
 pub(crate) struct TuiState {
     pub last_chat_room_id: String,
     pub workspace: Option<String>,
     pub command_stats: std::collections::HashMap<String, u64>,
+    pub history: Vec<String>,
 }
 
 pub(crate) fn load_tui_state() -> TuiState {
@@ -211,10 +215,21 @@ pub(crate) fn load_tui_state() -> TuiState {
         .and_then(|v| v.get("command_stats"))
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
+    let history = parsed
+        .as_ref()
+        .and_then(|v| v.get("history"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
     TuiState {
         last_chat_room_id: get("last_chat_room_id").unwrap_or_default(),
         workspace: get("workspace"),
         command_stats,
+        history,
     }
 }
 

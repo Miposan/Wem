@@ -67,7 +67,7 @@ impl App {
         let Some(name) = cmd.split_whitespace().next() else { return };
         *self.command_stats.entry(name.to_string()).or_insert(0) += 1;
         let ws = self.env.working_dir.to_string_lossy().into_owned();
-        crate::app::session_ops::save_tui_state(&self.agent.chat_room_id, &ws, &self.command_stats);
+        crate::app::session_ops::save_tui_state(&self.agent.chat_room_id, &ws, &self.command_stats, &self.input.history);
     }
 
     /// 自定义命令刷新（命令输入期间每次按键检查；mtime 签名一致时零读盘，

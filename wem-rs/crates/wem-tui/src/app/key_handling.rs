@@ -46,6 +46,7 @@ impl App {
                 KeyCode::Char('u') => { self.input.delete_to_line_start(); return true; }
                 KeyCode::Char('k') => { self.input.delete_to_line_end(); return true; }
                 KeyCode::Char('w') => { self.input.delete_word_back(); return true; }
+                KeyCode::Char('r') => { self.open_history_search(); return true; }
                 KeyCode::Home => { self.input.move_box_home(); return true; }
                 KeyCode::End => { self.input.move_box_end(); return true; }
                 _ => {}
@@ -138,6 +139,63 @@ impl App {
                 }
             }
             OverlayKind::Config => self.handle_config_key(key),
+            OverlayKind::History => self.handle_history_picker_key(key),
+        }
+    }
+
+    /// Ctrl+R 打开历史搜索（仅空闲且有历史时；回复进行中忽略，避免打断流式）
+    fn open_history_search(&mut self) {
+        if self.phase != AppPhase::Idle || self.input.history.is_empty() {
+            return;
+        }
+        self.picker.kind = OverlayKind::History;
+        self.picker.history_filter.clear();
+        self.picker.selected = 0;
+        self.phase = AppPhase::Picking;
+    }
+
+    /// 历史搜索浮层：过滤输入 + 导航 + Enter 填入输入框。
+    /// vim 键 j/k 只在未输入过滤时生效（同 Session 浮层的设计）
+    fn handle_history_picker_key(&mut self, key: KeyEvent) {
+        let visible_len = self.picker.filtered_history(&self.input.history).len();
+        let typing = !self.picker.history_filter.is_empty();
+        match key.code {
+            KeyCode::Up => {
+                self.picker.selected = self.picker.selected.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                if self.picker.selected + 1 < visible_len {
+                    self.picker.selected += 1;
+                }
+            }
+            KeyCode::Char('k') if !typing => {
+                self.picker.selected = self.picker.selected.saturating_sub(1);
+            }
+            KeyCode::Char('j') if !typing => {
+                if self.picker.selected + 1 < visible_len {
+                    self.picker.selected += 1;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(idx) = self.picker.filtered_history(&self.input.history).get(self.picker.selected).copied()
+                    && let Some(text) = self.input.history.get(idx)
+                {
+                    self.input.text = text.clone();
+                    self.input.cursor = self.input.char_count();
+                    self.input.history_index = 0;
+                    self.phase = AppPhase::Idle;
+                }
+            }
+            KeyCode::Backspace => {
+                self.picker.history_filter.pop();
+                self.picker.selected = 0;
+            }
+            KeyCode::Esc => self.phase = AppPhase::Idle,
+            KeyCode::Char(c) => {
+                self.picker.history_filter.push(c);
+                self.picker.selected = 0;
+            }
+            _ => {}
         }
     }
 
@@ -296,7 +354,7 @@ impl App {
         if self.phase != AppPhase::Idle {
             // 回复进行中：排队（当前回复结束自动发出），输入不丢、有反馈
             self.agent.queued_message = Some(text.clone());
-            self.input.history.push(text);
+            self.input.push_history(&text);
             self.input.history_index = 0;
             self.input.text.clear();
             self.input.cursor = 0;
@@ -305,7 +363,7 @@ impl App {
         }
 
         self.chat.push_entry(ChatEntry::UserMessage { text: text.clone() });
-        self.input.history.push(text.clone());
+        self.input.push_history(&text);
         self.input.history_index = 0;
         self.input.text.clear();
         self.input.cursor = 0;

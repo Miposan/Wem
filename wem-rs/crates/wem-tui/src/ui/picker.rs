@@ -22,7 +22,74 @@ pub fn render(f: &mut Frame, app: &App) {
         OverlayKind::Model => render_model(f, app),
         OverlayKind::Help => render_help(f),
         OverlayKind::Config => super::config_form::render(f, app),
+        OverlayKind::History => render_history(f, app),
     }
+}
+
+/// History：过滤行 + 历史列表（最近优先；Enter 填入输入框）
+fn render_history(f: &mut Frame, app: &App) {
+    let area = centered_rect(70, 60, f.area());
+    f.render_widget(Clear, area);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::accent()))
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("历史搜索", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+            Span::styled("  ⌃R", Style::default().fg(theme::subtle())),
+            Span::raw(" "),
+        ]));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let mut lines: Vec<Line> = Vec::new();
+    // 过滤行
+    lines.push(Line::from(vec![
+        Span::styled(" /", Style::default().fg(theme::subtle())),
+        Span::styled(app.picker.history_filter.clone(), Style::default().fg(theme::accent())),
+        Span::styled("  过滤历史…", Style::default().fg(theme::subtle())),
+    ]));
+    lines.push(Line::raw(""));
+
+    let visible = app.picker.filtered_history(&app.input.history);
+    if visible.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(
+            if app.input.history.is_empty() { "  还没有历史记录" } else { "  无匹配历史" },
+            Style::default().fg(theme::subtle()),
+        )));
+    } else {
+        let max_w = (inner.width as usize).saturating_sub(6).max(16);
+        // 浮层高度内放得下的行数（过滤行 + 空行 + 底部提示行共占 4）
+        let max_rows = inner.height.saturating_sub(4).max(1) as usize;
+        for (i, &idx) in visible.iter().take(max_rows).enumerate() {
+            let selected = i == app.picker.selected;
+            let marker = if selected { "● " } else { "  " };
+            let text = super::text::truncate_display(&app.input.history[idx], max_w);
+            let style = if selected {
+                Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::inactive())
+            };
+            lines.push(Line::from(vec![
+                Span::styled(marker, Style::default().fg(theme::accent())),
+                Span::styled(text, style),
+            ]));
+        }
+    }
+
+    lines.push(Line::raw(""));
+    lines.push(Line::from(vec![
+        Span::styled(" ↑↓/jk", Style::default().fg(theme::subtle())),
+        Span::raw(" 选择 "),
+        Span::styled("Enter", Style::default().fg(theme::subtle())),
+        Span::raw(" 填入 "),
+        Span::styled("Esc", Style::default().fg(theme::subtle())),
+        Span::raw(" 取消"),
+    ]));
+
+    f.render_widget(Paragraph::new(lines), inner);
 }
 
 /// Session：过滤行 + 会话列表
@@ -190,6 +257,7 @@ fn render_help(f: &mut Frame) {
         ("Ctrl+A/E", "行首 / 行尾（Ctrl+Home/End 整框首尾）"),
         ("Ctrl+U/K", "删至行首 / 行尾"),
         ("Ctrl+W", "删前一个词（Alt+B/F 按词移动）"),
+        ("Ctrl+R", "历史搜索（过滤 + 选择填入）"),
         ("↑/↓", "多行内移动光标；首末行翻输入历史"),
     ] {
         lines.push(Line::from(vec![

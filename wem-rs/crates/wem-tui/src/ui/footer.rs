@@ -108,6 +108,7 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
             if app.input.text.is_empty() {
                 push!("?", "help");
                 push!("/cmd", "命令");
+                push!("⌃R", "历史");
                 push!("⇥", "docs");
                 push!("⇧↑↓", "scroll");
             }
@@ -136,6 +137,11 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
                 push!("⏎", "切换");
             }
             crate::app::OverlayKind::Help => {
+                push!("Esc", "关闭");
+            }
+            crate::app::OverlayKind::History => {
+                push!("↑↓", "选择");
+                push!("⏎", "填入");
                 push!("Esc", "关闭");
             }
             crate::app::OverlayKind::Config => match app.config_form.stage {

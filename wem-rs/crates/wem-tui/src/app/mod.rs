@@ -128,7 +128,7 @@ impl App {
         let (chat_room_id, resumed_entries) = match resume_id {
             Some(id) => {
                 let messages = client.get_chat_room(&id).await.unwrap_or_default();
-                session_ops::save_tui_state(&id, &ws_str, &state.command_stats);
+                session_ops::save_tui_state(&id, &ws_str, &state.command_stats, &state.history);
                 (id, session_ops::rebuild_entries(&messages))
             }
             None => {
@@ -138,7 +138,7 @@ impl App {
                     ..Default::default()
                 };
                 let id = client.create_chat_room(Some(opts)).await.unwrap_or_default();
-                session_ops::save_tui_state(&id, &ws_str, &state.command_stats);
+                session_ops::save_tui_state(&id, &ws_str, &state.command_stats, &state.history);
                 (id, Vec::new())
             }
         };
@@ -149,8 +149,12 @@ impl App {
             chat.push_entry(ChatEntry::SystemInfo { text: "✓ 已接续上次会话（/new 开新会话）".into() });
         }
 
+        // 输入历史从本地状态恢复（Ctrl+R 历史搜索跨启动可用）
+        let mut input = InputState::new();
+        input.history = state.history;
+
         Self {
-            input: InputState::new(),
+            input,
             chat,
             scroll: ScrollState::new(),
             agent: AgentComm::new(client, models, chat_room_id),

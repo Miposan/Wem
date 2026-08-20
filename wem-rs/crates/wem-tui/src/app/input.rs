@@ -240,6 +240,18 @@ impl InputState {
 
     // ─── 历史 ────────────────────────────────────────────────
 
+    /// 记录历史（Ctrl+R 搜索数据源）：相邻去重（连发同一条只记一次）+
+    /// 上限 500 条（防无限增长；搜索列表随之收敛）
+    pub fn push_history(&mut self, text: &str) {
+        if self.history.last().map(String::as_str) == Some(text) {
+            return;
+        }
+        self.history.push(text.to_string());
+        if self.history.len() > 500 {
+            self.history.remove(0);
+        }
+    }
+
     /// 历史上翻（↑）
     pub fn history_prev(&mut self) {
         if self.history.is_empty() {
@@ -370,5 +382,26 @@ mod tests {
         s.insert_text("x\r\ny");
         assert_eq!(s.text, "abx\ny");
         assert_eq!(s.cursor, 5, "光标随粘贴内容推进");
+    }
+
+    #[test]
+    fn push_history_dedupes_adjacent_and_caps() {
+        let mut s = InputState::new();
+        // 相邻重复只记一次
+        s.push_history("hi");
+        s.push_history("hi");
+        s.push_history("world");
+        assert_eq!(s.history, vec!["hi", "world"]);
+        // 不相邻重复保留（搜索时两条都可见，符合 shell 历史语义）
+        s.push_history("hi");
+        assert_eq!(s.history, vec!["hi", "world", "hi"]);
+        // 上限 500：超出后从头部淘汰
+        let mut s = InputState::new();
+        for i in 0..520 {
+            s.push_history(&format!("cmd-{i}"));
+        }
+        assert_eq!(s.history.len(), 500);
+        assert_eq!(s.history.first().map(String::as_str), Some("cmd-20"));
+        assert_eq!(s.history.last().map(String::as_str), Some("cmd-519"));
     }
 }
