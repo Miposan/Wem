@@ -1,13 +1,12 @@
 //! Header 状态栏（1 行）—— 对标 Claude Code / CodeWhale HeaderWidget
 //!
-//! 职责：你在哪 + 用什么 — 品牌 + 权限模式 + 环境（model / context% / git）。
-//! 权限模式（bypass 等）是环境级常驻信息，放上方一眼可见；
+//! 职责：你在哪 + 用什么 — 品牌 + 项目名 + 环境（model / context% / git）。
 //! 动态状态（status / tokens / hints）在 footer，不在此重复。
 
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -21,8 +20,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     }
     let w = area.width as usize;
 
-    // 左侧：品牌名 wem + 连接状态点 + 权限模式 chip
-    // Wem 只有 bypass 模式（全自动；deny 规则/危险路径仍拦），红色 chip 提示"自动模式"
+    // 左侧：品牌名 wem + 连接状态点 + 项目名
     let (dot, dot_color) = if app.agent.client.connected() {
         ("●", theme::success())
     } else {
@@ -36,12 +34,6 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         Span::styled(
             format!(" {} ", wem_protocol::project::project_name(&app.env.working_dir)),
             Style::default().fg(theme::select_fg()).bg(theme::accent()),
-        ),
-        Span::raw(" "),
-        // mode chip：彩色背景 + 黑字（最显眼，一眼看出当前权限模式）
-        Span::styled(
-            " bypass ",
-            Style::default().fg(Color::Black).bg(theme::error()).add_modifier(Modifier::BOLD),
         ),
     ];
     // 断线时给明确文案（状态点 + reconnecting 提示）

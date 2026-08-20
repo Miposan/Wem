@@ -1,9 +1,12 @@
-//! wem 二进制入口（TUI 客户端）
+//! wem 二进制入口 — CLI 定义 + 命令分发（终端客户端 / 服务模式同一份 exe）
 //!
-//! 纯客户端：只读 config（端口/配色/默认模型名），确保 daemon 在跑，然后 WS 连上去进 TUI。
-//! 不初始化任何服务端组件（provider/tools/MCP）——那是 daemon 进程的事。
+//! 默认是终端客户端（TUI）：只读 config（端口/配色/默认模型名），确保后台
+//! 在跑（不在就 spawn 自己加 daemon 子命令），然后 WS 连上去进界面。
+//! 不初始化任何服务端组件（provider/tools/MCP）——那是服务模式的事。
 //!
-//! 用法：wem [-C <dir> | --cd <dir>]
+//! 用法：wem [-C <dir>]                      终端客户端
+//!       wem daemon [--host H] [--port P] [--managed]   服务模式（常驻后台）
+//!
 //! 工作目录是项目的锚点（对齐 Codex -C/--cd）：会话归属、列表过滤、接续校验都基于它。
 
 mod process;
@@ -11,16 +14,54 @@ mod process;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use clap::{Parser, Subcommand};
 use wem_tui::daemon_api::DaemonApi;
+
+#[derive(Parser)]
+#[command(name = "wem", about = "Wem — 终端客户端 + 常驻后台（daemon 子命令）")]
+struct Args {
+    /// 指定工作目录（项目锚点：会话归属/列表过滤基于它）
+    #[arg(short = 'C', long = "cd", value_name = "DIR")]
+    cd: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// 服务模式：常驻后台（HTTP/WS），终端与桌面端的共用内核
+    Daemon {
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 6809)]
+        port: u16,
+        /// 被前端拉起的模式：客户端全断且空闲满 60 秒自动退出（手动启动不带）
+        #[arg(long)]
+        managed: bool,
+    },
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = Args::parse();
+    match args.command {
+        Some(Command::Daemon { host, port, managed }) => {
+            wem_daemon::daemon_main::run_daemon(&host, port, managed).await?
+        }
+        None => run_tui(args.cd).await?,
+    }
+    Ok(())
+}
+
+/// 终端客户端主流程：确保后台在跑 → 连接 → 进 TUI 主循环
+async fn run_tui(cd: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
     let cfg = wem_protocol::config::load();
     let port = cfg.server.port;
 
     // 工作目录：-C/--cd 指定（相对路径以 current_dir 解析），缺省 current_dir。
     // 统一 canonicalize + 去 Windows UNC 前缀——保证与 DB 的 workspace 字符串可比。
-    let working_dir = match parse_cwd_arg() {
+    let working_dir = match cd {
         Some(p) => {
             let abs = if p.is_absolute() { p } else { std::env::current_dir()?.join(p) };
             if !abs.is_dir() {
@@ -32,7 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => std::env::current_dir()?,
     };
 
-    // 确保 daemon 在跑（不在就自动 spawn wem-daemon 子进程拉起）
+    // 确保后台在跑（不在就 spawn 自己的 daemon 子模式拉起）
     if let Err(e) = process::ensure_daemon(port).await {
         eprintln!("{e}");
         std::process::exit(1);
@@ -60,7 +101,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         && v != wem_protocol::GIT_VERSION {
         eprintln!(
             "⚠ daemon 版本 {v} 与客户端 {} 不一致（旧 daemon 没重启），\
-             建议 taskkill /IM wem-daemon.exe /F 后重开",
+             建议 taskkill /IM wem.exe /F 后重开",
             wem_protocol::GIT_VERSION
         );
     }
@@ -69,21 +110,3 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     wem_tui::run(client, cfg.agent.default_model.clone(), working_dir).await?;
     Ok(())
 }
-
-/// 解析 -C <dir> / --cd <dir> / --cd=<dir>（None = 未指定）
-fn parse_cwd_arg() -> Option<PathBuf> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut i = 0;
-    while i < args.len() {
-        let a = &args[i];
-        if a == "-C" || a == "--cd" {
-            return args.get(i + 1).map(PathBuf::from);
-        }
-        if let Some(v) = a.strip_prefix("--cd=") {
-            return Some(PathBuf::from(v));
-        }
-        i += 1;
-    }
-    None
-}
-

@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 wem-protocol = { path = "../wem-protocol" }
+# 服务模式（wem daemon 子命令）——与终端客户端同一份 exe
+wem-daemon = { path = "../wem-daemon" }
 
 # JSON（app.rs 处理 tool args）
 serde = { version = "1", features = ["derive"] }
@@ -17,6 +19,9 @@ serde_json = "1"
 
 # 异步运行时
 tokio = { version = "1", features = ["full"] }
+
+# CLI 解析（wem 主入口的命令分发：默认 TUI / daemon 子命令）
+clap = { version = "4", features = ["derive"] }
 
 # WS 客户端（连 daemon 的 /ws，JSON-RPC）
 tokio-tungstenite = "0.26"

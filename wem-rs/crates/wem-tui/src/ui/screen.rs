@@ -8,7 +8,7 @@
 //!
 //! 与 layout.rs 的分工：那边管「行级」（逻辑行 wrap 成视觉行），这边管
 //! 「屏级」（终端怎么切成四块 + 各块渲染顺序 + 浮层叠加）。
-//! 配色统一走 theme（mode_color/mode_label 是权限模式色的单一来源）。
+//! 配色统一走 theme。
 
 use ratatui::{Frame, layout::Rect};
 

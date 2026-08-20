@@ -15,7 +15,7 @@ use ratatui::{
     Frame,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Block, Borders, Clear, Padding, Paragraph},
 };
 use ratatui::layout::Rect;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -24,7 +24,15 @@ use crate::app::{App, ChatEntry, ToolCallStatus, spinner_char};
 use super::{layout, markdown, theme};
 
 pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
-    // 记录聊天区矩形，供鼠标选区坐标映射（终端 cell → 绝对视觉行）
+    // 空对话的欢迎卡（新会话首屏引导；不进消息流，第一条消息发出即消失。
+    // 恢复的会话有历史消息，不走这里）
+    if app.chat.entries.is_empty()
+        && app.chat.streaming_text.is_empty()
+        && app.chat.streaming_thinking.is_empty()
+    {
+        render_welcome(f, app, chat_area);
+        return;
+    }
     app.scroll.chat_area = chat_area;
     let width = chat_area.width.max(1) as usize;
     let visible = chat_area.height.max(1) as usize;
@@ -160,6 +168,65 @@ struct LogicalLines {
     tool_targets: Vec<LineTarget>,
     /// 用户消息首行目标（顶部吸附 pin 动态定位）
     user_targets: Vec<LineTarget>,
+}
+
+// ─── 空对话欢迎卡（新会话首屏引导）────────────────────────────
+
+/// 欢迎卡回答三个问题：我在哪（目录/模型）、能干嘛（直接说话 + 命令 +
+/// 知识库）、怎么开始（示例提问）。学 CodeWhale 的居中面板范式（边框 +
+/// 标题 + 内衬留白）。纯空状态视图——不进消息流，第一条消息发出即被
+/// 真实对话替代。
+fn render_welcome(f: &mut Frame, app: &App, area: Rect) {
+    if area.height < 12 || area.width < 40 {
+        return;
+    }
+    let accent = Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD);
+    let text = Style::default().fg(theme::text());
+    let subtle = Style::default().fg(theme::subtle());
+    let key = Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD);
+
+    let lines = vec![
+        Line::from(Span::styled("✦ 欢迎使用 Wem", accent)),
+        Line::from(Span::styled("终端里的 AI 工作台", subtle)),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled("  目录  ", subtle),
+            Span::styled(app.env.working_dir.to_string_lossy().to_string(), text),
+        ]),
+        Line::from(vec![
+            Span::styled("  模型  ", subtle),
+            Span::styled(app.env.model.clone(), text),
+        ]),
+        Line::raw(""),
+        Line::from(Span::styled("直接输入对话即可开始，比如：", text)),
+        Line::from(Span::styled("  解释这个项目的结构", subtle)),
+        Line::from(Span::styled("  帮我找到失败的测试并修复", subtle)),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled("/help", key),
+            Span::styled(" 命令   ", subtle),
+            Span::styled("⇥", key),
+            Span::styled(" 知识库   ", subtle),
+            Span::styled("/config", key),
+            Span::styled(" 模型配置", subtle),
+        ]),
+    ];
+
+    // 居中面板（宽高不够时缩到可用空间），垂直位置居中偏上
+    let panel_w = 52.min(area.width.saturating_sub(4));
+    let panel_h = (lines.len() as u16 + 4).min(area.height.saturating_sub(2)); // 4 = 上下边框+内衬
+    let panel = Rect {
+        x: area.x + (area.width.saturating_sub(panel_w)) / 2,
+        y: area.y + (area.height.saturating_sub(panel_h)) / 4,
+        width: panel_w,
+        height: panel_h,
+    };
+    let block = Block::default()
+        .title(Line::from(Span::styled(" Wem ", accent)))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::inactive()))
+        .padding(Padding::new(3, 3, 1, 1));
+    f.render_widget(Paragraph::new(lines).block(block), panel);
 }
 
 fn build_logical_lines(app: &App, width: usize) -> LogicalLines {

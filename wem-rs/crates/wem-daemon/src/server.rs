@@ -26,8 +26,9 @@ struct TokenState {
     token: Arc<String>,
 }
 
-/// 构建 Axum 应用（路由 + 状态 + 中间件）。
-pub fn build_app(ctx: &DaemonContext) -> Router {
+/// 构建 Axum 应用（路由 + 状态 + 中间件）。connections 由 run_server 创建
+/// 传入（退休监控也要看它——活跃连接数就是客户端计数）。
+pub fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsSink>>) -> Router {
     let data_dir = std::path::PathBuf::from(&ctx.asset_data_root);
     let token = Arc::new(ctx.token.clone());
 
@@ -50,8 +51,6 @@ pub fn build_app(ctx: &DaemonContext) -> Router {
         .allow_methods(Any)
         .allow_headers(Any);
 
-    // WS 连接注册表（store 变更广播 + ws_handler 共享）
-    let connections: Arc<DashMap<usize, WsSink>> = Arc::new(DashMap::new());
     ws::spawn_store_broadcaster(ctx.store.clone(), connections.clone());
 
     let ws_routes = Router::new()
@@ -102,13 +101,67 @@ async fn require_token(
     }
 }
 
-/// 启动 daemon 服务（阻塞常驻，直到进程被终止）。
-/// 由 wem-daemon 二进制入口调用。
-pub async fn run_server(addr: &str, ctx: DaemonContext) -> Result<(), std::io::Error> {
-    let app = build_app(&ctx);
+/// 启动 daemon 服务。手动启动（managed=false）常驻直到进程被 kill；
+/// 被前端拉起（managed=true）时启用退休监控——客户端全断且空闲满宽限期
+/// 后优雅退出，不留孤儿进程。
+pub async fn run_server(addr: &str, ctx: DaemonContext, managed: bool) -> Result<(), std::io::Error> {
+    // WS 连接注册表（store 变更广播 + ws_handler 共享 + 退休监控的客户端计数）
+    let connections: Arc<DashMap<usize, WsSink>> = Arc::new(DashMap::new());
+    let app = build_app(&ctx, connections.clone());
     println!("Wem daemon serving on {addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    // 阻塞：daemon 常驻直到进程被 kill，客户端断开不影响
-    axum::serve(listener, app).await?;
+    if !managed {
+        // 阻塞：daemon 常驻直到进程被 kill，客户端断开不影响
+        axum::serve(listener, app).await?;
+        return Ok(());
+    }
+    // managed：退休监控触发 watch 通道 → axum 优雅关停（在途请求处理完）
+    let (retire_tx, mut retire_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(retire_when_idle(
+        connections,
+        ctx.agent_state.runtime.clone(),
+        retire_tx,
+    ));
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let _ = retire_rx.changed().await;
+            println!("正在退出：客户端全断且空闲满 60 秒（--managed）");
+        })
+        .await?;
     Ok(())
+}
+
+// ─── 退休监控（--managed）────────────────────────────────────
+
+/// 客户端全断后自动退出：连接归零且没有任何回复在进行中，连续
+/// RETIRE_AFTER 无人回连就触发关停。连接断开是操作系统保证可见的信号，
+/// 客户端正常退出、崩溃、被杀全覆盖，不需要客户端配合通知。
+/// 宽限期挡住正常重启的间隙（TUI 关了再开、桌面端热重载）。
+async fn retire_when_idle(
+    connections: Arc<DashMap<usize, WsSink>>,
+    hub: std::sync::Arc<wem_core::agent::hub::AgentHub>,
+    shutdown: tokio::sync::watch::Sender<bool>,
+) {
+    const RETIRE_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+    let mut idle_since: Option<std::time::Instant> = None;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        if !connections.is_empty() || hub.has_active_work() {
+            idle_since = None;
+            continue;
+        }
+        let started = match idle_since {
+            None => {
+                tracing::info!("客户端已全部断开，60 秒内无人回连将自动退出");
+                idle_since = Some(std::time::Instant::now());
+                continue;
+            }
+            Some(t) => t,
+        };
+        if started.elapsed() >= RETIRE_AFTER {
+            tracing::info!("持续 60 秒无客户端且无进行中的回复，自动退出");
+            let _ = shutdown.send(true);
+            return;
+        }
+    }
 }

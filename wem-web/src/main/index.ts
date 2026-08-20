@@ -61,14 +61,14 @@ async function isBackendAlive(): Promise<boolean> {
   return (await probeBackend()) !== null
 }
 
-/** daemon 可执行文件在哪：
+/** daemon 可执行文件在哪（单二进制 wem 的 daemon 子命令）：
  *  - 打包后的正式版：安装目录里的 resources/backend
  *  - 开发模式：wem-rs/target/debug（改完 Rust 代码 cargo build 就更新这里）
  *  - 设了 WEM_DAEMON_BIN 环境变量就用指定的路径
  *  启动目录统一设为仓库根：daemon 找 wem.json 时优先看当前目录，
  *  这样开发模式下它能读到仓库根的 wem.json。 */
 function resolveBackendBinary(): { path: string; cwd: string } | null {
-  const binaryName = process.platform === 'win32' ? 'wem-daemon.exe' : 'wem-daemon'
+  const binaryName = process.platform === 'win32' ? 'wem.exe' : 'wem'
   const workspaceRoot = path.resolve(app.getAppPath(), '../..')
   if (app.isPackaged) {
     const p = path.join(process.resourcesPath, 'backend', binaryName)
@@ -99,7 +99,8 @@ async function ensureBackend(): Promise<void> {
 
   backendProcess = spawn(
     resolved.path,
-    ['--host', BACKEND_HOST, '--port', String(BACKEND_PORT)],
+    // daemon 子命令（单二进制）；--managed：客户端全断且空闲满 60 秒自动退出
+    ['daemon', '--host', BACKEND_HOST, '--port', String(BACKEND_PORT), '--managed'],
     { cwd: resolved.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info' } },
   )
   spawnedBackend = true

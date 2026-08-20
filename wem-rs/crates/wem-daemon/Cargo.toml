@@ -3,10 +3,9 @@ name = "wem-daemon"
 version = "0.1.0"
 edition = "2024"
 
-# 服务端二进制（Electron 托管、TUI ensure_daemon spawn 都按这个名字找产物）
-[[bin]]
-name = "wem-daemon"
-path = "src/main.rs"
+# 纯库：服务模式（wem daemon 子命令）的实现，由 wem 主二进制链接
+[lib]
+name = "wem_daemon"
 
 [dependencies]
 wem-core = { path = "../wem-core" }

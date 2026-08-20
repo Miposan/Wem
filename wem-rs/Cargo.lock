@@ -4839,6 +4839,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "async-trait",
+ "clap",
  "crossterm",
  "eventsource-stream",
  "futures-util",
@@ -4854,6 +4855,7 @@ dependencies = [
  "unicode-width",
  "uuid",
  "wem-core",
+ "wem-daemon",
  "wem-protocol",
 ]
 

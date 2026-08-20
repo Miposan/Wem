@@ -9,7 +9,7 @@
 //! - selection — 鼠标选区高亮与文本提取
 //! - layout — 行级测量（逻辑行 wrap 成视觉行，虚拟滚动数据源）
 //! - markdown — markdown 渲染（pulldown-cmark + syntect）
-//! - theme — 配色（mode_color/mode_label 是权限模式色的单一来源）
+//! - theme — 配色
 
 pub mod approval;
 pub mod chat;

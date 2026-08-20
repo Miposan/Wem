@@ -24,7 +24,7 @@ pub fn render_footer(f: &mut Frame, area: Rect, app: &App) {
     }
     let w = area.width as usize;
 
-    // ── 左侧：status + tokens（mode chip 已移至 header）──
+    // ── 左侧：status + tokens ──
     let mut left: Vec<Span> = Vec::new();
 
     // status（活跃时显示，idle 显示 ready）
