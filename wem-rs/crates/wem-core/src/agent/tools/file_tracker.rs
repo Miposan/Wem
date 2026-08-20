@@ -1,7 +1,7 @@
 //! 文件修改追踪——按 session 隔离，记录 agent 最后操作文件时的 mtime。
 //!
-//! file_read/file_write/file_edit 执行后调用 touch 记录 mtime；
-//! file_edit/apply_patch 执行前调用 verify 检查文件是否被外部改过。
+//! file_read/file_write 执行后调用 touch 记录 mtime；
+//! apply_patch 执行前调用 verify 检查文件是否被外部改过。
 //! 不一致 = 文件被外部修改 → 拒绝编辑，要求重新读取。
 //!
 //! 按 (session_id, path) 做 key——不同 session 的读取记录互不影响。

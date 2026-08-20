@@ -394,7 +394,7 @@ fn build_entries_lines(app: &App, width: usize) -> LogicalLines {
                 // Claude Code——长任务的连续读文件/搜索不再刷屏）
                 if let Some((start, len)) = crate::app::chat::tool_group_at(&app.chat.entries, entry_idx) {
                     if entry_idx == start {
-                        // 编辑类工具组（file_edit/apply_patch）默认展开逐卡显示 diff；
+                        // 编辑类工具组（apply_patch）默认展开逐卡显示 diff；
                         // 其他组默认折叠成组行（点击组行展开）
                         let edit = is_edit_tool(
                             match &app.chat.entries[start] {
@@ -554,7 +554,7 @@ fn push_tool_card(
         elapsed_span,
     ]));
     if let Some(res) = result {
-        // 编辑类工具默认展开显示 diff（file_edit/apply_patch）；其他默认折叠
+        // 编辑类工具默认展开显示 diff（apply_patch）；其他默认折叠
         // （对标 Claude Code：点击标题行展开/收起）
         let expanded = if is_edit_tool(name) {
             !app.chat.tool_collapsed.contains(&entry_idx)
@@ -575,9 +575,9 @@ fn push_tool_card(
                 ToolCallStatus::Error => Style::default().fg(theme::error()),
                 _ => Style::default().fg(theme::subtle()),
             };
-            // 仅编辑类工具做 diff 着色（file_edit 首行含统计 "+N −M"；
-            // apply_patch 的结果整块就是 unified diff）
-            let is_diff = matches!(name.as_str(), "file_edit" | "apply_patch") && res.lines().count() >= 2;
+            // 仅编辑类工具做 diff 着色（apply_patch 的结果首行含统计 "+N −M"，
+            // 后续是 unified diff）
+            let is_diff = name == "apply_patch" && res.lines().count() >= 2;
             if is_diff {
                 // 首行摘要（Replaced N...）
                 if let Some(first) = res.lines().next() {
@@ -620,11 +620,12 @@ fn push_tool_card(
 }
 
 /// 工具折叠摘要：按工具语义化（避免拿内容首行当摘要——file_read 首行是带行号的内容，
-/// 又长又没信息量）。file_edit 用 diff 统计（+N −M），读/搜类用行数，其余截短首行。
+/// 又长又没信息量）。apply_patch 用 diff 统计（+N −M），读/搜类用行数，其余截短首行。
 fn tool_summary(name: &str, res: &str) -> String {
     match name {
-        "file_edit" => {
-            // diff result：首行 "Replaced N occurrence(s)...", 第 2 行统计 "+N −M" → 用统计
+        "apply_patch" => {
+            // diff result：首行说明（"Replaced N occurrence(s)..." / "Applied N hunk(s) in ..."），
+            // 第 2 行统计 "+N −M" → 用统计（更短更有信息量）
             let mut it = res.lines();
             let _first = it.next();
             if let Some(stat) = it.next() {
@@ -740,11 +741,11 @@ mod tests {
 
     #[test]
     fn tool_summary_semantics() {
-        // file_read → 行数；file_edit → diff 统计；其他 → 首行截短
+        // file_read → 行数；编辑类（apply_patch）→ diff 统计；其他 → 首行截短
         assert_eq!(tool_summary("file_read", "  1\thello\n  2\tworld\n"), "读取 2 行");
         assert_eq!(
-            tool_summary("file_edit", "Replaced 1 occurrence(s) in a.md:\n+1 −1\n@@ -1,2 +1,2 @@"),
-            "+1 −1"
+            tool_summary("apply_patch", "Applied 2 hunk(s) in src/main.rs:\n+3 −1\n@@ -1,5 +1,7 @@"),
+            "+3 −1"
         );
         assert_eq!(tool_summary("grep", "a.md:1: x\na.md:2: y"), "2 个匹配");
         assert_eq!(tool_summary("grep", "No matches."), "无匹配");

@@ -45,7 +45,7 @@ regex = "1.12.3"
 # 跨平台原生剪贴板（复制选区文本）
 arboard = "3"
 
-# 文本 diff（file_edit 变更预览）
+# 文本 diff（apply_patch 变更预览）
 similar = "2"
 
 [dev-dependencies]

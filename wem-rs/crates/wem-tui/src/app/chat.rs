@@ -42,7 +42,7 @@ pub enum ToolCallStatus {
 
 /// 编辑类工具：结果含 diff，默认展开显示（对标 Claude Code 编辑调用直接展示变更）
 pub fn is_edit_tool(name: &str) -> bool {
-    matches!(name, "file_edit" | "apply_patch")
+    name == "apply_patch"
 }
 
 /// idx 处的卡所属的「同类工具组」：相邻（中间无其他条目）、同名、数量 ≥2
@@ -78,11 +78,11 @@ pub struct ChatState {
     pub thinking_expanded: HashSet<usize>,
     /// 已展开工具调用的 entry 索引集合（默认全折叠）
     pub tool_expanded: HashSet<usize>,
-    /// 用户手动折叠的「编辑类工具卡」（file_edit/apply_patch 默认展开，手动点折叠后记这里）
+    /// 用户手动折叠的「编辑类工具卡」（apply_patch 默认展开，手动点折叠后记这里）
     pub tool_collapsed: HashSet<usize>,
     /// 已展开「同类工具组」的组首索引集合（默认全折叠成一行 name ×N）
     pub tool_groups_open: HashSet<usize>,
-    /// 用户手动折叠的「编辑类工具组」（file_edit/apply_patch 组默认展开）
+    /// 用户手动折叠的「编辑类工具组」（apply_patch 组默认展开）
     pub tool_groups_collapsed: HashSet<usize>,
     /// 本帧 thinking 折叠行的 (row, entry_idx)，渲染时重建，供鼠标点击命中
     pub thinking_click_rows: Vec<(u16, usize)>,
@@ -211,7 +211,7 @@ impl ChatState {
     }
 
     /// 鼠标单击工具卡片折叠行 → toggle 展开。组首行 toggle 整组，
-    /// 组内卡行 toggle 单卡。编辑类工具（file_edit/apply_patch）默认展开，
+    /// 组内卡行 toggle 单卡。编辑类工具（apply_patch）默认展开，
     /// 点击切换的是「手动折叠」集合；其他工具仍是默认折叠切换「展开」集合
     pub fn toggle_tool_at_row(&mut self, row: u16) -> bool {
         if let Some((_, idx)) = self.tool_click_rows.iter().find(|(r, _)| *r == row).copied() {

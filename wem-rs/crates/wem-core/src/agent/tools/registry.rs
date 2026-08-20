@@ -65,7 +65,6 @@ impl ToolRegistry {
     fn register_filesystem_tools(&mut self) {
         self.register(Arc::new(super::file_ops::FileRead));
         self.register(Arc::new(super::file_ops::FileWrite));
-        self.register(Arc::new(super::file_ops::FileEdit));
         self.register(Arc::new(super::apply_patch::ApplyPatch));
     }
 

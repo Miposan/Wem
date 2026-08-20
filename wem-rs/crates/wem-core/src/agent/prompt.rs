@@ -88,7 +88,7 @@ fn rules_section() -> String {
     "## Behavior Rules\n\
      1. **Use tools proactively** — when a task involves file access or command execution, use tools rather than guessing.\n\
      2. **Read before write** — always read a file before editing to understand current content.\n\
-     3. **Minimal edits** — prefer `file_edit` over `file_write` for modifications; change only what needs changing.\n\
+     3. **Minimal edits** — prefer `apply_patch` over `file_write` for modifications; change only what needs changing.\n\
      4. **Concise responses** — be brief and direct. Do not explain what you did unless asked.\n\
      5. **Error recovery** — if a tool fails, explain the error and suggest alternatives. Do not retry without changing your approach.\n\
      6. **Step by step** — for complex tasks, break them into clear sequential steps and execute one at a time.\n\
