@@ -30,13 +30,17 @@ fn kill_process_tree(pid: u32) {
         .status();
 }
 
+/// 前台命令超时上限（模型设 timeout_secs 也钳到这一档——无限时/超长超时会
+/// 让一个卡死命令把整个 agent turn 锁死，用户只能靠 Ctrl+C 硬杀）
+const MAX_TIMEOUT_SECS: u64 = 300;
+
 pub struct ShellExec;
 
 #[derive(Deserialize, JsonSchema)]
 struct ShellExecArgs {
     /// Shell command to execute
     command: String,
-    /// Timeout in seconds (default 30)
+    /// Timeout in seconds (default 30, capped at 300)
     #[serde(default)]
     timeout_secs: Option<u64>,
     /// Run in background and return immediately with a task id.
@@ -113,21 +117,31 @@ impl Tool for ShellExec {
             ));
         }
 
-        let timeout = tokio::time::Duration::from_secs(args.timeout_secs.unwrap_or(30));
+        // 超时钳制到上限：模型设超长 timeout_secs 不再合法（见 MAX_TIMEOUT_SECS）
+        let timeout = tokio::time::Duration::from_secs(args.timeout_secs.unwrap_or(30).min(MAX_TIMEOUT_SECS));
         let mut cmd = build_shell_command(&args.command, &ctx.working_dir);
         cmd.stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
 
-        // spawn + wait_with_output（而非 Command::output()）：超时后按 pid 杀子进程，
-        // 避免"只放弃等待、子进程成孤儿继续跑"的资源泄漏/脏状态问题。
+        // spawn + wait_with_output（而非 Command::output()）：超时/cancel 后按 pid 杀
+        // 子进程，避免"只放弃等待、子进程成孤儿继续跑"的资源泄漏/脏状态问题。
+        // select 三路：命令完成 / 用户 cancel（Ctrl+C）/ 超时——cancel 也必须能
+        // 杀掉 shell（此前只等 timeout，用户中断后命令继续跑到超时才返回）。
         let output = match cmd.spawn() {
             Ok(child) => {
-                // wait_with_output 消耗 child，超时后无法直接 kill——先取 pid
                 let pid = child.id();
-                match tokio::time::timeout(timeout, child.wait_with_output()).await {
-                    Ok(Ok(o)) => o,
-                    Ok(Err(e)) => return ToolResult::error(format!("Failed to wait: {}", e)),
-                    Err(_) => {
+                tokio::select! {
+                    r = child.wait_with_output() => match r {
+                        Ok(o) => o,
+                        Err(e) => return ToolResult::error(format!("Failed to wait: {}", e)),
+                    },
+                    _ = ctx.cancel.cancelled() => {
+                        if let Some(pid) = pid {
+                            kill_process_tree(pid);
+                        }
+                        return ToolResult::error("Command cancelled".to_string());
+                    }
+                    _ = tokio::time::sleep(timeout) => {
                         // 超时：按 pid 终止进程树（防孤儿，如卡住的 npm install 卡住）
                         if let Some(pid) = pid {
                             kill_process_tree(pid);
