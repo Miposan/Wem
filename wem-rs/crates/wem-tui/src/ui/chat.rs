@@ -303,7 +303,7 @@ fn build_entries_lines(app: &App, width: usize) -> LogicalLines {
                     if expanded {
                         // 展开：淡色斜体全文
                         lines.push(Line::from(vec![
-                            Span::styled("  ∴ ", Style::default().fg(theme::subtle())),
+                            Span::styled("∴ ", Style::default().fg(theme::subtle())),
                             Span::styled(
                                 format!("思考（{} 行）▾", t.lines().count()),
                                 Style::default().fg(theme::subtle()).add_modifier(Modifier::ITALIC),
@@ -337,7 +337,7 @@ fn build_entries_lines(app: &App, width: usize) -> LogicalLines {
                         let ellipsis = if total > 50 { "…" } else { "" };
                         preview = preview.chars().take(50).collect();
                         lines.push(Line::from(vec![
-                            Span::styled("  ∴ ", Style::default().fg(theme::subtle())),
+                            Span::styled("∴ ", Style::default().fg(theme::subtle())),
                             Span::styled(
                                 preview,
                                 Style::default().fg(theme::subtle()).add_modifier(Modifier::ITALIC),
@@ -376,15 +376,17 @@ fn build_entries_lines(app: &App, width: usize) -> LogicalLines {
                 lines.push(Line::raw(""));
             }
             ChatEntry::SystemInfo { text } => {
+                // 系统提示：── 前缀弱化（分隔线角色），内容与正文同列
                 lines.push(Line::from(vec![
-                    Span::styled(" ── ", Style::default().fg(theme::subtle())),
+                    Span::styled("── ", Style::default().fg(theme::subtle())),
                     Span::styled(text.clone(), Style::default().fg(theme::subtle())),
                 ]));
                 lines.push(Line::raw(""));
             }
             ChatEntry::Error { text } => {
+                // 错误：! 前缀 + 内容与正文同列（对齐其它消息类型）
                 lines.push(Line::from(vec![
-                    Span::styled(" ! ", Style::default().fg(theme::error()).add_modifier(Modifier::BOLD)),
+                    Span::styled("! ", Style::default().fg(theme::error()).add_modifier(Modifier::BOLD)),
                     Span::styled(text.clone(), Style::default().fg(theme::error())),
                 ]));
                 lines.push(Line::raw(""));
@@ -562,11 +564,11 @@ fn push_tool_card(
             app.chat.tool_expanded.contains(&entry_idx)
         };
         if !expanded {
-            // 折叠：单行摘要 "▲ ⎿ <summary>"（▲ = 点击展开）。
+            // 折叠：单行摘要 "  ▲ <summary>"（▲ = 点击展开；缩进与标题区分层级）。
             // 摘要行也登记为点击目标——用户看到 ▲ 点的是摘要行（标题行在它上面）
             tool_targets.push((lines.len(), entry_idx));
             lines.push(Line::from(vec![
-                Span::styled("▲ ⎿ ", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+                Span::styled("  ▲ ", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
                 Span::styled(tool_summary(name, res), Style::default().fg(theme::subtle())),
             ]));
         } else {
@@ -587,8 +589,8 @@ fn push_tool_card(
                     ]));
                 }
                 // 变更行全量显示（跳过首行统计 "+N −M"；@@ hunk 头高亮，
-                // +/-/空格 行着色）。diff 本身就是节选、行数可控，再截断会
-                // 看不全改了什么；长了靠对话区滚动浏览（对齐 Claude Code）
+                // +/-/空格 行着色）。低饱和暗色背景标出变更区（新增/删除一眼
+                // 可辨），背景色值克制不与 user 消息暗背景打架
                 for res_line in res.lines().skip(1) {
                     let line_style = if res_line.starts_with("@@") {
                         Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)

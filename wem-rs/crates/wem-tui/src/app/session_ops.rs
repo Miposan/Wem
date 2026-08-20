@@ -311,10 +311,24 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
             }
         }
     }
+    // 收尾：仍为 Running 的 ToolCard = 历史里没有对应 tool_result（turn 中断/
+    // 崩溃残留，如被 kill 的 shell 命令）。标记为中断，不显示假 spinner——
+    // 否则恢复会话后看到「永不结束」的旋转图标和计时
+    for entry in entries.iter_mut() {
+        if let ChatEntry::ToolCard { status, result, .. } = entry
+            && *status == ToolCallStatus::Running {
+            *status = ToolCallStatus::Error;
+            *result = Some("（未完成，进程中断）".to_string());
+        }
+    }
     entries
 }
 
 fn summarize_args(input: &serde_json::Value) -> String {
+    // 模型偶发发 null args（协议异常）：摘要显示空，不让 "(null)" 上屏
+    if input.is_null() {
+        return String::new();
+    }
     if let Some(obj) = input.as_object() {
         for key in &["command", "path", "file_path", "query", "pattern", "url"] {
             if let Some(v) = obj.get(*key).and_then(|v| v.as_str()) {
