@@ -7,12 +7,13 @@
 
 **ContextManager 是为 agent 服务的特殊实体：每次 agent 行动（turn）前的上下文，由它全权处理。**
 
-三职责合一（数据耦合决定不可拆：压缩需要计量、压缩改写组装输出、统计计量组装产物）：
+四职责合一（数据耦合决定不可拆：压缩需要计量、压缩改写组装输出、统计计量组装产物）：
 
 | 职责 | 吸收自 | 说明 |
 |---|---|---|
 | 组装 | prompt.rs 组装段 + loop 的 prepare_turn | 来源分层管线 + 预算仲裁 |
-| 压缩 | compressor.rs 整体 | 截断 + 摘要 + boundary 追加（自身的预算手段） |
+| 验证 | （2026-08-20 新增）组装出口产物质检 | tool_use↔tool_result 配对、超长 tool_result 截断修正；未来 hook/记忆注入后的结构校验也归这里 |
+| 压缩 | compressor.rs 整体 | LLM 摘要 + boundary 追加（自身的预算手段） |
 | 计量 | loop 的 `current_context_used` + Usage 事件 | 估算 + provider 真实 usage 校准，快照单一来源 |
 
 **实例粒度：per-agent**（群聊下每个 agent 各自的预算 / 压缩状态；boundary 事件已带 agent_id）。
@@ -100,7 +101,8 @@ pub struct AssembledContext {
 
 - **触发**：行动前组装时预判（估算用量 > 窗口 × compact_threshold）→ 先压再组装
 - **动作**：追加 `compact_boundary` 事件（含摘要 Message），**历史永不改写**（ChatRoom 模型 §三）
-- **配对不变量**：boundary 只落在 tool_use↔tool_result 配对完整边界
+- **配对不变量**：boundary 只落在 tool_use↔tool_result 配对完整边界（压缩侧的边界保证）；
+  组装出口的配对保证（移除孤儿 tool_use）在 validate 模块——两道关各管一段
 - **计量**：字符估算（现状算法）+ provider 真实 usage 每轮对账校准；
   snapshot 是 context% 显示的唯一真数
 

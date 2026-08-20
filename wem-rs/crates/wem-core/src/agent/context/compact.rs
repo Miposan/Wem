@@ -1,8 +1,9 @@
-//! 压缩 — 截断 + LLM 摘要 + boundary 追加
+//! 压缩 — LLM 摘要 + boundary 追加
 //!
 //! 行动前组装时预判触发：
 //! 摘要作为 compact_boundary 事件追加（历史永不改写），房间派生视图刷新为
 //! 「摘要 + 保留尾部」。配对不变量：boundary 只落在 tool_use↔tool_result 配对完整边界。
+//! （组装出口的配对保证在 validate.rs，与压缩解耦）
 
 use std::sync::Arc;
 
@@ -22,44 +23,7 @@ pub(crate) struct CompactOutcome {
     pub retained_tail: Vec<Message>,
 }
 
-/// Tool result 截断阈值：随上下文窗口分档（窗口大小的派生函数，不暴露配置）
-fn tool_result_limit(max_tokens: u32) -> usize {
-    match max_tokens {
-        0..=50_000 => 4_000,
-        50_001..=200_000 => 8_000,
-        _ => 16_000,
-    }
-}
-
-/// 第一层：截断过长的 tool result（零成本；UTF-8 字符边界安全）
-///
-/// 预算按整个工具结果算（不是单个 Text 子块）——多个子块各自贴线会合计超标。
-/// 只截 Text 子块；Image 子块不截（大小防线在产出侧，file_read 限 3.75MB）。
-pub(crate) fn truncate_tool_results(messages: &mut [Message], max_tokens: u32) {
-    let limit = tool_result_limit(max_tokens);
-    for msg in messages.iter_mut() {
-        for block in msg.content.iter_mut() {
-            if let ContentBlock::ToolResult { content, .. } = block {
-                let mut used = 0usize;
-                for sub in content.iter_mut() {
-                    if let ContentBlock::Text { text } = sub {
-                        let remaining = limit.saturating_sub(used);
-                        if text.len() > remaining {
-                            let original_len = text.len();
-                            text.truncate(text.floor_char_boundary(remaining));
-                            text.push_str(&format!("\n[truncated from {original_len} chars]"));
-                            used = limit; // 预算耗尽，后续 Text 子块清空
-                        } else {
-                            used += text.len();
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// 第二层：LLM 摘要（生成失败返回 None，历史保持原样下轮再试）
+/// LLM 摘要（生成失败返回 None，历史保持原样下轮再试）
 pub(crate) async fn summarize(
     messages: &[Message],
     system: &str,

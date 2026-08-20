@@ -66,8 +66,10 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest<'_>) 
         messages.push(update);
     }
 
-    // 第一层截断（零成本；作用于发送视图，不改派生缓存——截断是请求组装行为）
-    super::compact::truncate_tool_results(&mut messages, cm.max_context_tokens());
+    // 组装出口验证（作用于发送视图，不改派生缓存）：截断超长 tool_result +
+    // 配对保证（孤儿 tool_use 一律移除，不组装出 Anthropic 端点 400 的请求）
+    super::validate::truncate_tool_results(&mut messages, cm.max_context_tokens());
+    super::validate::ensure_tool_pairing(&mut messages);
 
     // system：静态模板（override 或默认结构）+ 初始环境段
     // （user_context 的文档部分已并入环境层，不再单独拼段）

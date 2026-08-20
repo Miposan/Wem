@@ -28,7 +28,9 @@ impl EnvInfo {
             total_input_tokens: 0,
             total_output_tokens: 0,
             context_used: 0,
-            context_max: 0,
+            // 初始用全局默认窗口：新会话首帧就能显示 ctx%（后续 Usage 事件
+            // 校准为模型真实窗口——loop_runner 每轮按模型声明重算后广播）
+            context_max: wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS,
         }
     }
 }

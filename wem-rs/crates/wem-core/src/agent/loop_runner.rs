@@ -280,8 +280,13 @@ impl AgentLoop {
 
             self.persist_assistant_message(room, &output).await;
 
-            // 流式被 Ctrl+C 中断（select 分支提前 break）：不再执行工具，直接收尾
+            // 流式被 Ctrl+C 中断（select 分支提前 break）：不再执行工具，直接收尾。
+            // 但 assistant 可能已带 tool_use 落盘——补落「已取消」的 tool_result，
+            // 守住 tool_use↔tool_result 配对（否则下次组装出现孤儿 tool_use，Anthropic 端点 400）
             if self.cancel.is_cancelled() {
+                if !output.tool_calls.is_empty() {
+                    self.persist_cancelled_tool_results(room, &room_id, &output.tool_calls).await;
+                }
                 (self.persist_fn)(&room_id, MAIN_ACTOR, ChatRoomEvent::TurnEnd { reason: TurnEndReason::Aborted });
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
@@ -289,18 +294,24 @@ impl AgentLoop {
                 return Ok(());
             }
 
-            // 广播 token 用量：先校准（provider 真实 usage 对账），快照为单一真数
-            if let Some(u) = &output.usage {
+            // 广播 token 用量：先校准（provider 真实 usage 对账），快照为单一真数。
+            // usage 缺失（provider 不返回 / 流中断）也广播——context_used/context_max
+            // 来自估算快照（assemble 已 reestimate），TUI 的 ctx% 不依赖 provider
+            // 返回 usage（否则新会话永远看不到上下文占用）
+            let (in_tok, out_tok) = if let Some(u) = &output.usage {
                 self.context_manager.lock().await.calibrate(u.input_tokens, u.output_tokens);
-                let snap = self.context_manager.lock().await.snapshot();
-                let _ = self.event_tx.send(AgentEvent::Usage {
-                    input_tokens: u.input_tokens,
-                    output_tokens: u.output_tokens,
-                    context_used: snap.used,
-                    context_max: snap.max,
-                });
                 self.stats.record_tokens(u.input_tokens as u64, u.output_tokens as u64);
-            }
+                (u.input_tokens, u.output_tokens)
+            } else {
+                (0, 0)
+            };
+            let snap = self.context_manager.lock().await.snapshot();
+            let _ = self.event_tx.send(AgentEvent::Usage {
+                input_tokens: in_tok,
+                output_tokens: out_tok,
+                context_used: snap.used,
+                context_max: snap.max,
+            });
 
             if output.tool_calls.is_empty() {
                 (self.persist_fn)(&room_id, MAIN_ACTOR, ChatRoomEvent::TurnEnd { reason: TurnEndReason::Completed });
@@ -598,6 +609,28 @@ impl AgentLoop {
     /// Anthropic 协议：assistant 消息的多个 tool_use 后，必须紧跟一条
     /// user 消息含全部对应 tool_result（不能拆成多条）——deepseek-anthropic 端点严格执行。
     /// tool_result 是 agent 干活的产物，actor 记 main。
+    /// 中断时补落 tool_result：assistant 的 tool_use 已落盘但工具未执行，不补则
+    /// 下次组装出现孤儿 tool_use（Anthropic 端点 400）。补「已取消」的错误
+    /// tool_result 与 tool_use 一一对应，守住 tool_use↔tool_result 配对不变量。
+    async fn persist_cancelled_tool_results(
+        &self,
+        room: &Arc<Mutex<ChatRoom>>,
+        room_id: &str,
+        tool_calls: &[PendingToolCall],
+    ) {
+        let content: Vec<ContentBlock> = tool_calls
+            .iter()
+            .map(|tc| ContentBlock::ToolResult {
+                tool_use_id: tc.id.clone(),
+                content: vec![ContentBlock::Text { text: "已取消".to_string() }],
+                is_error: true,
+            })
+            .collect();
+        let msg = Message { role: Role::User, content };
+        (self.persist_fn)(room_id, MAIN_ACTOR, ChatRoomEvent::Message { message: msg.clone() });
+        room.lock().await.push_message(msg);
+    }
+
     async fn persist_tool_results(
         &self,
         room: &Arc<Mutex<ChatRoom>>,
@@ -624,7 +657,7 @@ impl AgentLoop {
             room.lock().await.push_message(msg);
         }
         // 每个结果发摘要事件（锁外，避免持锁 await）。上限 16KB：覆盖
-        // file_edit/apply_patch 的完整 diff（截断会让 UI 看不全改动），
+        // apply_patch 的完整 diff（截断会让 UI 看不全改动），
         // 超大结果（整文件读取）仍截断——那是给模型看的，UI 只要摘要，
         // 恢复会话时 UI 侧另从持久化消息取全量
         for (tc_id, result) in results {
