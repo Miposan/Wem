@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crossterm::event::{Event, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use crate::app::{App, AppPhase, AppView};
 use crate::ui;
@@ -36,10 +36,24 @@ pub async fn run(
     let (focus_tx, mut focus_rx) = tokio::sync::mpsc::channel::<()>(16);
     let (paste_tx, mut paste_rx) = tokio::sync::mpsc::channel::<String>(16);
     let _event_thread = tokio::task::spawn_blocking(move || {
+        // 粘贴兜底：bracketed paste 失效时（如 mintty/Git Bash 支持不完整），
+        // 粘贴的多行 \n 变成 Enter 键，每按一次就触发一次 submit（回复中即
+        // 「多次排队」）。检测「快速连续到达」的 Enter（粘贴特征：<30ms），
+        // 降级为换行（伪装 Shift+Enter），保住「多行 = 一条消息」。
+        // 人工按 Enter 距上一键 >100ms，不受影响。
+        let mut last_key_at: Option<std::time::Instant> = None;
         while running_clone.load(Ordering::Relaxed) {
             if crossterm::event::poll(std::time::Duration::from_millis(50)).unwrap_or(false) {
                 match crossterm::event::read() {
-                    Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => {
+                    Ok(Event::Key(mut key)) if key.kind == KeyEventKind::Press => {
+                        let now = std::time::Instant::now();
+                        let rapid = last_key_at
+                            .map(|t| now.duration_since(t) < std::time::Duration::from_millis(30))
+                            .unwrap_or(false);
+                        last_key_at = Some(now);
+                        if key.code == KeyCode::Enter && rapid {
+                            key.modifiers.insert(KeyModifiers::SHIFT);
+                        }
                         let _ = key_tx.blocking_send(key);
                     }
                     Ok(Event::Mouse(mouse)) => { let _ = mouse_tx.blocking_send(mouse); }
@@ -152,6 +166,13 @@ pub async fn run(
     }
 
     running.store(false, Ordering::Relaxed);
+    // 退出前落盘（房间 id + 命令统计 + 输入历史；Ctrl+R 历史跨启动可用）
+    crate::app::session_ops::save_tui_state(
+        &app.agent.chat_room_id,
+        &app.env.working_dir.to_string_lossy(),
+        &app.command_stats,
+        &app.input.history,
+    );
     crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture)?;
     crossterm::execute!(std::io::stdout(), crossterm::event::DisableFocusChange)?;
     crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste)?;
