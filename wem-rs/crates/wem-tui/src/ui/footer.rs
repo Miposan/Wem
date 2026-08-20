@@ -149,6 +149,7 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
                     push!("↑↓", "字段");
                     push!("Enter", "编辑");
                     push!("r", "拉取");
+                    push!("s", "保存");
                     push!("Esc", "返回");
                 }
                 crate::app::config_form::ConfigStage::PickModel

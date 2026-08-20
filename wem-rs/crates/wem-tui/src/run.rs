@@ -51,8 +51,15 @@ pub async fn run(
         }
     });
 
-    let tick = tokio::time::interval(std::time::Duration::from_millis(80));
-    tokio::pin!(tick);
+    // 双速 tick：活跃（流式/工具执行中）80ms 保动画流畅；空闲降到 500ms
+    // ——空闲时只做事件轮询和保底刷新，不再每秒 12 次全量重绘（长对话的
+    // 渲染管线 O(n)，空闲空转是纯浪费）。Delay 策略：切换回来不补发积压 tick
+    let mut fast_tick = tokio::time::interval(std::time::Duration::from_millis(80));
+    fast_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tokio::pin!(fast_tick);
+    let mut idle_tick = tokio::time::interval(std::time::Duration::from_millis(500));
+    idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tokio::pin!(idle_tick);
 
     let mut cursor_visible = false;
 
@@ -70,6 +77,9 @@ pub async fn run(
             if !drained { break; }
         }
 
+        // 空闲判定：无回复在进行且无事件订阅（SystemNotice 等推送经 rx 到达，
+        // rx 存在时保持快 tick 及时拉取）
+        let idle = app.phase == AppPhase::Idle && app.agent.rx.is_none();
         tokio::select! {
             Some(key) = key_rx.recv() => { app.handle_key(key); had_input = true; }
             Some(mouse) = mouse_rx.recv() => { handle_mouse_event(&mut app, mouse); had_input = true; }
@@ -78,7 +88,8 @@ pub async fn run(
                 let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
                 had_input = true;
             }
-            _ = tick.tick() => {}
+            _ = fast_tick.tick(), if !idle => {}
+            _ = idle_tick.tick(), if idle => {}
         }
 
         // ── Tick ──
@@ -110,8 +121,15 @@ pub async fn run(
                 app.view = AppView::Chat;
             }
 
-        // ── 绘制 ──
-        if app.view != AppView::Docs || had_input {
+        // ── 绘制 ──（有输入 / 有人标记了 needs_redraw / 活跃中必画；
+        // Docs 视图维持「只输入时画」的原语义；空闲 tick 只做轮询不重绘）
+        let should_draw = if app.view == AppView::Docs {
+            had_input
+        } else {
+            had_input || app.needs_redraw || !idle
+        };
+        if should_draw {
+            app.needs_redraw = false;
             terminal.draw(|f| ui::render(f, &mut app))?;
             if app.view == AppView::Docs
                 && let Some((x, y)) = app.docs_cursor

@@ -70,10 +70,10 @@ pub fn apply_highlight(buffer: &mut Buffer, sel: &SelectionState, scroll: usize,
     let Some(((sr, sc), (er, ec))) = sel.bounds() else { return; };
     let visible = area.height as usize;
     let w = area.width;
-    for abs in sr..=er {
-        if abs < scroll || abs >= scroll + visible {
-            continue; // 窗口外
-        }
+    // 直接算选区与窗口的交集（大段选中时跳过窗外行的空转比较）
+    let first = sr.max(scroll);
+    let last = er.min(scroll + visible - 1);
+    for abs in first..=last {
         let screen_row = area.y + (abs - scroll) as u16;
         let c_start = area.x + if abs == sr { sc } else { 0 };
         let c_end = area.x + if abs == er { ec.min(w.saturating_sub(1)) } else { w.saturating_sub(1) };

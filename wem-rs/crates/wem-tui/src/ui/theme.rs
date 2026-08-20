@@ -41,6 +41,8 @@ pub struct Theme {
     pub user_msg_bg: Color,
     pub select_bg: Color,
     pub select_fg: Color,
+    /// header 面板背景（比终端背景亮一档，把状态栏从内容区浮出来）
+    pub header_bg: Color,
     // Diff 着色
     pub diff_added_bg: Color,
     pub diff_deleted_bg: Color,
@@ -62,6 +64,7 @@ impl Theme {
             user_msg_bg: Color::Rgb(26, 28, 35),    // 纯净深灰
             select_bg: Color::Rgb(56, 56, 56),      // 中性灰
             select_fg: Color::Rgb(230, 232, 236),
+            header_bg: Color::Rgb(30, 34, 44),
             diff_added_bg: Color::Rgb(22, 38, 28),
             diff_deleted_bg: Color::Rgb(42, 24, 26),
         }
@@ -83,6 +86,7 @@ impl Theme {
             user_msg_bg: Color::Rgb(26, 27, 38),
             select_bg: Color::Rgb(36, 40, 71),
             select_fg: Color::Rgb(192, 202, 245),
+            header_bg: Color::Rgb(36, 40, 59),
             diff_added_bg: Color::Rgb(26, 37, 32),
             diff_deleted_bg: Color::Rgb(43, 27, 32),
         }
@@ -103,6 +107,7 @@ impl Theme {
             user_msg_bg: Color::Rgb(24, 24, 37), // mantle
             select_bg: Color::Rgb(49, 50, 68),  // surface0
             select_fg: Color::Rgb(205, 214, 244),
+            header_bg: Color::Rgb(36, 37, 54),
             diff_added_bg: Color::Rgb(30, 40, 35),
             diff_deleted_bg: Color::Rgb(45, 30, 38),
         }
@@ -123,6 +128,7 @@ impl Theme {
             user_msg_bg: Color::Rgb(40, 45, 59),
             select_bg: Color::Rgb(46, 52, 64),
             select_fg: Color::Rgb(236, 239, 244),
+            header_bg: Color::Rgb(59, 66, 82),
             diff_added_bg: Color::Rgb(31, 45, 36),
             diff_deleted_bg: Color::Rgb(49, 32, 36),
         }
@@ -143,6 +149,7 @@ impl Theme {
             user_msg_bg: Color::Rgb(40, 40, 40),
             select_bg: Color::Rgb(60, 56, 54),
             select_fg: Color::Rgb(235, 219, 178),
+            header_bg: Color::Rgb(52, 49, 47),
             diff_added_bg: Color::Rgb(40, 50, 25),
             diff_deleted_bg: Color::Rgb(50, 30, 28),
         }
@@ -163,6 +170,7 @@ impl Theme {
             user_msg_bg: Color::Rgb(33, 37, 43),
             select_bg: Color::Rgb(50, 56, 70),
             select_fg: Color::Rgb(171, 178, 191),
+            header_bg: Color::Rgb(40, 45, 56),
             diff_added_bg: Color::Rgb(32, 45, 32),
             diff_deleted_bg: Color::Rgb(45, 30, 35),
         }
@@ -222,5 +230,6 @@ pub fn warning() -> Color { current().warning }
 pub fn user_msg_bg() -> Color { current().user_msg_bg }
 pub fn select_bg() -> Color { current().select_bg }
 pub fn select_fg() -> Color { current().select_fg }
+pub fn header_bg() -> Color { current().header_bg }
 pub fn diff_added_bg() -> Color { current().diff_added_bg }
 pub fn diff_deleted_bg() -> Color { current().diff_deleted_bg }

@@ -100,8 +100,8 @@ impl InputState {
         self.text.chars().take(self.cursor).filter(|c| *c == '\n').count()
     }
 
-    /// 总行数
-    fn line_count(&self) -> usize {
+    /// 总行数（布局计算输入框高度用）
+    pub fn line_count(&self) -> usize {
         if self.text.is_empty() {
             1
         } else {

@@ -28,6 +28,10 @@ impl App {
             }
             collected
         };
+        if events.is_empty() { return; }
+        // 事件到达必重绘（空闲态的 SystemNotice 推送也要显示出来——
+        // 空闲 tick 不重绘，靠这个标记唤醒绘制）
+        self.needs_redraw = true;
         for event in events { self.handle_agent_event(event); }
     }
 

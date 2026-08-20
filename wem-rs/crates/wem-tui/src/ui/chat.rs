@@ -42,9 +42,10 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
         build_logical_lines(app, width);
     // ② 视觉行 + 每个逻辑行的视觉起始偏移（供点击映射算 abs_row）
     let (visual, line_offsets) = layout::wrap_lines_with_offsets(&logical, width);
-    // 缓存视觉行：选区文本提取的数据源（buffer 只含可见行，跨窗口选中需完整视觉行）
-    app.scroll.chat_visual = visual.clone();
-    let total = visual.len();
+    // 缓存视觉行（move 进去，不 clone——全量 clone 每帧几千行分配是滚动卡顿的
+    // 元凶）；渲染只 clone 可见的几十行。选区文本提取用完整缓存（跨窗口选中）
+    app.scroll.chat_visual = visual;
+    let total = app.scroll.chat_visual.len();
 
     // ③ 滚动偏移：auto_scroll 贴底；手动滚动 clamp 到 [0, max_scroll]
     let max_scroll = total.saturating_sub(visible);
@@ -80,8 +81,14 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
             }
     }
 
-    // 虚拟窗口：只取可见行
-    let shown: Vec<Line> = visual.into_iter().skip(scroll).take(visible).collect();
+    // 虚拟窗口：只取可见行（从缓存 clone 可见的几十行，而非全量）
+    let shown: Vec<Line> = app.scroll
+        .chat_visual
+        .iter()
+        .skip(scroll)
+        .take(visible)
+        .cloned()
+        .collect();
     let para = Paragraph::new(shown).block(Block::default());
     f.render_widget(para, chat_area);
 
@@ -357,95 +364,28 @@ fn build_logical_lines(app: &App, width: usize) -> LogicalLines {
                 ]));
                 lines.push(Line::raw(""));
             }
-            ChatEntry::ToolCard { name, args_summary, status, result, started, .. } => {
-                // 状态点（2 列，对齐助手 ● gutter）：执行中 spinner 帧 + 已耗时 / 完成●绿 / 失败●红
-                // + 粗体工具名 + (参数)（对标 Claude Code 一行式工具调用）
-                let (dot, dot_color) = match status {
-                    ToolCallStatus::Running => (spinner_char(app.tick_frame).to_string(), theme::warning()),
-                    ToolCallStatus::Done => ("●".to_string(), theme::success()),
-                    ToolCallStatus::Error => ("●".to_string(), theme::error()),
-                };
-                // 执行中显示已耗时（长命令一眼看出卡没卡；随 tick 每帧刷新）
-                let elapsed_span = if matches!(status, ToolCallStatus::Running) {
-                    Span::styled(format!(" {}", super::text::fmt_elapsed(started.elapsed())), Style::default().fg(theme::subtle()))
+            ChatEntry::ToolCard { .. } => {
+                // 同类工具组：相邻 ≥2 张同名卡折成一行（点击组行展开逐卡；对齐
+                // Claude Code——长任务的连续读文件/搜索不再刷屏）
+                if let Some((start, len)) = crate::app::chat::tool_group_at(&app.chat.entries, entry_idx) {
+                    if entry_idx == start {
+                        let open = app.chat.tool_groups_open.contains(&start);
+                        tool_targets.push((lines.len(), start));
+                        push_tool_group_header(&mut lines, app, start, len, open);
+                        if open {
+                            // 展开态：逐卡渲染（各卡自带各自的折叠摘要）
+                            for i in start..start + len {
+                                push_tool_card(&mut lines, &mut tool_targets, app, i, &app.chat.entries[i]);
+                            }
+                        }
+                        lines.push(Line::raw(""));
+                    }
+                    // 组员卡：组首已统一渲染整组，跳过
                 } else {
-                    Span::raw("")
-                };
-                // 标题行可点击 toggle 折叠（有结果才记录点击目标）
-                if result.is_some() {
-                    tool_targets.push((lines.len(), entry_idx));
+                    push_tool_card(&mut lines, &mut tool_targets, app, entry_idx, entry);
+                    // 工具调用后 1 空行：与下一块分隔
+                    lines.push(Line::raw(""));
                 }
-                lines.push(Line::from(vec![
-                    Span::styled(format!("{dot} "), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
-                    Span::styled(name.to_string(), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!(" ({})", truncate_str(args_summary, 60)), Style::default().fg(theme::subtle())),
-                    elapsed_span,
-                ]));
-                if let Some(res) = result {
-                    // 工具调用默认折叠（对标 Claude Code：点击标题行展开/收起）
-                    let expanded = app.chat.tool_expanded.contains(&entry_idx);
-                    if !expanded {
-                        // 折叠：单行摘要 "▲ ⎿ <summary>"（▲ = 点击展开）。
-                        // 摘要行也登记为点击目标——用户看到 ▲ 点的是摘要行（标题行在它上面）
-                        tool_targets.push((lines.len(), entry_idx));
-                        lines.push(Line::from(vec![
-                            Span::styled("▲ ⎿ ", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
-                            Span::styled(tool_summary(name, res), Style::default().fg(theme::subtle())),
-                        ]));
-                    } else {
-                    // 展开：完整结果渲染
-                    let res_style = match status {
-                        ToolCallStatus::Error => Style::default().fg(theme::error()),
-                        _ => Style::default().fg(theme::subtle()),
-                    };
-                    // 仅编辑类工具做 diff 着色（file_edit 首行含统计 "+N −M"；
-                    // apply_patch 的结果整块就是 unified diff）
-                    let is_diff = matches!(name.as_str(), "file_edit" | "apply_patch") && res.lines().count() >= 2;
-                    if is_diff {
-                        // 首行摘要（Replaced N...）
-                        if let Some(first) = res.lines().next() {
-                            lines.push(Line::from(vec![
-                                Span::styled("  ⎿ ", Style::default().fg(theme::subtle())),
-                                Span::styled(first.to_string(), Style::default().fg(theme::subtle())),
-                            ]));
-                        }
-                        // 变更行（跳过首行统计 "+N −M"；@@ hunk 头高亮，+/-/空格 行着色）
-                        for res_line in res.lines().skip(1).take(8) {
-                            let line_style = if res_line.starts_with("@@") {
-                                Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)
-                            } else if res_line.starts_with('+') {
-                                Style::default().fg(theme::success()).bg(theme::diff_added_bg())
-                            } else if res_line.starts_with('-') {
-                                Style::default().fg(theme::error()).bg(theme::diff_deleted_bg())
-                            } else {
-                                Style::default().fg(theme::inactive())
-                            };
-                            lines.push(Line::from(vec![
-                                Span::styled("  ⎿ ", Style::default().fg(theme::subtle())),
-                                Span::styled(res_line.to_string(), line_style),
-                            ]));
-                        }
-                        let shown = res.lines().skip(1).take(8).count();
-                        let total = res.lines().skip(1).count();
-                        if total > shown {
-                            lines.push(Line::from(Span::styled(
-                                format!("  ⎿ ... {} more lines", total - shown),
-                                Style::default().fg(theme::subtle()),
-                            )));
-                        }
-                    } else {
-                        // 普通工具结果：不做 diff 着色，统一用结果样式
-                        for res_line in truncate_str(res, 200).lines().take(5) {
-                            lines.push(Line::from(vec![
-                                Span::styled("  ⎿ ", Style::default().fg(theme::subtle())),
-                                Span::styled(res_line.to_string(), res_style),
-                            ]));
-                        }
-                    }
-                    }
-                }
-                // 工具调用后 1 空行：与下一块分隔（工具组内也轻分隔，避免与下一轮 thinking 粘连）
-                lines.push(Line::raw(""));
             }
         }
     }
@@ -501,6 +441,155 @@ fn build_logical_lines(app: &App, width: usize) -> LogicalLines {
     }
 
     LogicalLines { lines, thinking_targets, tool_targets, user_targets }
+}
+
+// ─── 工具卡渲染（单卡 + 同类组）────────────────────────────────
+
+/// 同类工具组的组行：状态点 + ▶/▼ + name ×N（+ 失败数 / 进行中耗时）。
+/// 点击组行 toggle 整组（target 在调用处登记）
+fn push_tool_group_header(lines: &mut Vec<Line<'static>>, app: &App, start: usize, len: usize, open: bool) {
+    let mut running = false;
+    let mut errors = 0u32;
+    let mut name = "";
+    for e in &app.chat.entries[start..start + len] {
+        if let ChatEntry::ToolCard { name: n, status, .. } = e {
+            name = n;
+            match status {
+                ToolCallStatus::Running => running = true,
+                ToolCallStatus::Error => errors += 1,
+                ToolCallStatus::Done => {}
+            }
+        }
+    }
+    let (dot, color) = if running {
+        (spinner_char(app.tick_frame).to_string(), theme::warning())
+    } else if errors > 0 {
+        ("●".to_string(), theme::error())
+    } else {
+        ("●".to_string(), theme::success())
+    };
+    let arrow = if open { "▼" } else { "▶" };
+    let bold = Style::default().fg(color).add_modifier(Modifier::BOLD);
+    let mut spans = vec![
+        Span::styled(format!("{dot} "), bold),
+        Span::styled(format!("{arrow} {name} ×{len}"), bold),
+    ];
+    // 进行中显示组内最早一张的耗时（整组跑了多久）
+    if running
+        && let Some(earliest) = app.chat.entries[start..start + len].iter().filter_map(|e| {
+            if let ChatEntry::ToolCard { started, .. } = e { Some(*started) } else { None }
+        }).min() {
+            spans.push(Span::styled(
+                format!(" {}", super::text::fmt_elapsed(earliest.elapsed())),
+                Style::default().fg(theme::subtle()),
+            ));
+        }
+    if errors > 0 {
+        spans.push(Span::styled(format!("  ✗{errors}"), Style::default().fg(theme::error())));
+    }
+    lines.push(Line::from(spans));
+}
+
+/// 单张工具卡：标题行（状态点 + 工具名 + 参数摘要，点击折叠/展开）+
+/// 结果区（折叠 = 单行摘要 ▲⎿；展开 = diff 着色或前几行）+ 尾部空行
+fn push_tool_card(
+    lines: &mut Vec<Line<'static>>,
+    tool_targets: &mut Vec<LineTarget>,
+    app: &App,
+    entry_idx: usize,
+    card: &ChatEntry,
+) {
+    let ChatEntry::ToolCard { name, args_summary, status, result, started, .. } = card else {
+        return;
+    };
+    // 状态点（2 列，对齐助手 ● gutter）：执行中 spinner 帧 + 已耗时 / 完成●绿 / 失败●红
+    // + 粗体工具名 + (参数)（对标 Claude Code 一行式工具调用）
+    let (dot, dot_color) = match status {
+        ToolCallStatus::Running => (spinner_char(app.tick_frame).to_string(), theme::warning()),
+        ToolCallStatus::Done => ("●".to_string(), theme::success()),
+        ToolCallStatus::Error => ("●".to_string(), theme::error()),
+    };
+    // 执行中显示已耗时（长命令一眼看出卡没卡；随 tick 每帧刷新）
+    let elapsed_span = if matches!(status, ToolCallStatus::Running) {
+        Span::styled(format!(" {}", super::text::fmt_elapsed(started.elapsed())), Style::default().fg(theme::subtle()))
+    } else {
+        Span::raw("")
+    };
+    // 标题行可点击 toggle 折叠（有结果才记录点击目标）
+    if result.is_some() {
+        tool_targets.push((lines.len(), entry_idx));
+    }
+    lines.push(Line::from(vec![
+        Span::styled(format!("{dot} "), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
+        Span::styled(name.to_string(), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
+        Span::styled(format!(" ({})", truncate_str(args_summary, 60)), Style::default().fg(theme::subtle())),
+        elapsed_span,
+    ]));
+    if let Some(res) = result {
+        // 工具调用默认折叠（对标 Claude Code：点击标题行展开/收起）
+        let expanded = app.chat.tool_expanded.contains(&entry_idx);
+        if !expanded {
+            // 折叠：单行摘要 "▲ ⎿ <summary>"（▲ = 点击展开）。
+            // 摘要行也登记为点击目标——用户看到 ▲ 点的是摘要行（标题行在它上面）
+            tool_targets.push((lines.len(), entry_idx));
+            lines.push(Line::from(vec![
+                Span::styled("▲ ⎿ ", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+                Span::styled(tool_summary(name, res), Style::default().fg(theme::subtle())),
+            ]));
+        } else {
+            // 展开：完整结果渲染
+            let res_style = match status {
+                ToolCallStatus::Error => Style::default().fg(theme::error()),
+                _ => Style::default().fg(theme::subtle()),
+            };
+            // 仅编辑类工具做 diff 着色（file_edit 首行含统计 "+N −M"；
+            // apply_patch 的结果整块就是 unified diff）
+            let is_diff = matches!(name.as_str(), "file_edit" | "apply_patch") && res.lines().count() >= 2;
+            if is_diff {
+                // 首行摘要（Replaced N...）
+                if let Some(first) = res.lines().next() {
+                    lines.push(Line::from(vec![
+                        Span::styled("  ⎿ ", Style::default().fg(theme::subtle())),
+                        Span::styled(first.to_string(), Style::default().fg(theme::subtle())),
+                    ]));
+                }
+                // 变更行（跳过首行统计 "+N −M"；@@ hunk 头高亮，+/-/空格 行着色）
+                for res_line in res.lines().skip(1).take(8) {
+                    let line_style = if res_line.starts_with("@@") {
+                        Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)
+                    } else if res_line.starts_with('+') {
+                        Style::default().fg(theme::success()).bg(theme::diff_added_bg())
+                    } else if res_line.starts_with('-') {
+                        Style::default().fg(theme::error()).bg(theme::diff_deleted_bg())
+                    } else {
+                        Style::default().fg(theme::inactive())
+                    };
+                    lines.push(Line::from(vec![
+                        Span::styled("  ⎿ ", Style::default().fg(theme::subtle())),
+                        Span::styled(res_line.to_string(), line_style),
+                    ]));
+                }
+                let shown = res.lines().skip(1).take(8).count();
+                let total = res.lines().skip(1).count();
+                if total > shown {
+                    lines.push(Line::from(Span::styled(
+                        format!("  ⎿ ... {} more lines", total - shown),
+                        Style::default().fg(theme::subtle()),
+                    )));
+                }
+            } else {
+                // 普通工具结果：不做 diff 着色，统一用结果样式
+                for res_line in truncate_str(res, 200).lines().take(5) {
+                    lines.push(Line::from(vec![
+                        Span::styled("  ⎿ ", Style::default().fg(theme::subtle())),
+                        Span::styled(res_line.to_string(), res_style),
+                    ]));
+                }
+            }
+        }
+    }
+    // 工具调用后 1 空行：与下一块分隔
+    lines.push(Line::raw(""));
 }
 
 /// 工具折叠摘要：按工具语义化（避免拿内容首行当摘要——file_read 首行是带行号的内容，
@@ -689,6 +778,30 @@ mod tests {
         let (title_row, _) = app.chat.tool_click_rows[0];
         app.handle_tool_click(title_row);
         assert!(!app.chat.tool_expanded.contains(&0), "点标题行应收起");
+    }
+
+    #[tokio::test]
+    async fn same_name_tools_collapse_into_group_row() {
+        let mut app = test_app().await;
+        for (i, file) in ["a.md", "b.md", "c.md"].iter().enumerate() {
+            app.chat.entries.push(ChatEntry::ToolCard {
+                id: format!("t{i}"), name: "file_read".into(), args_summary: file.to_string(),
+                status: ToolCallStatus::Done, result: Some("  1\thello\n".into()),
+                started: std::time::Instant::now(),
+            });
+        }
+        // 默认折叠：一行组头（×3），唯一 target 指向组首
+        let LogicalLines { lines, tool_targets, .. } = build_logical_lines(&app, 80);
+        let group_line = lines.iter().find(|l| l.spans.iter().any(|s| s.content.contains("×3")))
+            .expect("应渲染组行 ×3");
+        assert!(group_line.spans.iter().any(|s| s.content.contains("file_read")));
+        assert_eq!(tool_targets.len(), 1, "折叠时只有组行可点击: {tool_targets:?}");
+        assert_eq!(tool_targets[0].1, 0);
+
+        // toggle 组 → 展开逐卡（组头 + 3 张卡各自的标题/摘要 target）
+        app.chat.tool_groups_open.insert(0);
+        let LogicalLines { tool_targets, .. } = build_logical_lines(&app, 80);
+        assert_eq!(tool_targets.len(), 7, "组头 1 + 每卡 2（标题+摘要）: {tool_targets:?}");
     }
 
     #[tokio::test]

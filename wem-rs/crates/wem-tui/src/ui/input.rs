@@ -1,7 +1,7 @@
-//! 输入区渲染 — 多行输入框 + 光标定位 + 权限模式提示符
+//! 输入区渲染 — 双横线输入框（上线左角带状态标签）+ 光标定位
 //!
-//! 提示符用 bypass 色（红色，与 header mode chip 一致——Wem 只有 bypass 模式）。
-//! 空输入时显示灰色 placeholder（引导用户）。
+//! Claude Code 风格：上下两条横线夹住输入内容，上线左角是状态标签
+//! （bypass 权限模式常驻；审批时换成审批提示），行内全部留给输入内容。
 
 use super::theme;
 use ratatui::{
@@ -16,87 +16,61 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{App, AppPhase};
 
 pub fn render(f: &mut Frame, app: &App, area: Rect) {
-    // 审批阶段：输入区淡色提示（审批由 modal 覆盖层处理）
-    if app.phase == AppPhase::WaitingPermission {
-        let line = Line::from(vec![
-            Span::styled(
-                " 🔑 审批中 — 请按 y/a/n 回应上方卡片",
-                Style::default().fg(theme::warning()),
-            ),
-        ]);
-        let block = Block::default()
-            .borders(Borders::BOTTOM)
-            .border_style(Style::default().fg(theme::subtle()));
-        f.render_widget(Paragraph::new(line).block(block), area);
-        return;
-    }
-
-    // 提示符：bypass 模式红色（与 header mode chip 同色）
-    let (prompt, prompt_width): (Span, u16) = if app.phase == AppPhase::Idle {
-        let bold = Style::default().fg(theme::error()).add_modifier(Modifier::BOLD);
-        (Span::styled(" »bypass ", bold), 9)
-    } else {
-        (Span::styled(" … ", Style::default().fg(theme::subtle())), 3)
+    // 上线左角的状态标签：权限模式常驻；审批时换成审批提示；
+    // 运行中边线淡色（视觉上「锁定」），空闲时 bypass 红色
+    let (title, title_style, border_color) = match app.phase {
+        AppPhase::WaitingPermission => (
+            " 🔑 审批中 — y 允许 / a 始终 / n 拒绝 ",
+            Style::default().fg(theme::warning()).add_modifier(Modifier::BOLD),
+            theme::warning(),
+        ),
+        AppPhase::Idle => (
+            " ⏵ bypass ",
+            Style::default().fg(theme::error()).add_modifier(Modifier::BOLD),
+            theme::error(),
+        ),
+        _ => (
+            " ⏵ bypass ",
+            Style::default().fg(theme::subtle()),
+            theme::subtle(),
+        ),
     };
+    let block = Block::default()
+        .borders(Borders::TOP | Borders::BOTTOM)
+        .border_style(Style::default().fg(border_color))
+        .title(Line::from(Span::styled(title, title_style)));
 
-    // 空输入时显示灰色 placeholder（引导）
-    let is_empty = app.input.text.is_empty();
-
-    // 多行输入：按换行拆分渲染
-    let input_lines: Vec<&str> = app.input.text.split('\n').collect();
-    let mut all_lines = Vec::new();
-    for (i, line) in input_lines.iter().enumerate() {
-        if i == 0 {
-            if is_empty && app.phase == AppPhase::Idle {
-                // placeholder：提示符 + 灰色引导文字
-                all_lines.push(Line::from(vec![
-                    prompt.clone(),
-                    Span::styled(
-                        "输入消息，Shift+Enter 换行，/ 查看命令",
-                        Style::default().fg(theme::subtle()),
-                    ),
-                ]));
-            } else {
-                all_lines.push(Line::from(vec![
-                    prompt.clone(),
-                    Span::styled(line.to_string(), Style::default().fg(theme::text())),
-                ]));
-            }
-        } else {
+    // 内容行（行首 1 空格缩进；空输入显示 placeholder 引导）
+    let mut all_lines: Vec<Line> = Vec::new();
+    if app.phase == AppPhase::WaitingPermission {
+        all_lines.push(Line::from(Span::styled(
+            " 等待审批回应…",
+            Style::default().fg(theme::subtle()),
+        )));
+    } else if app.input.text.is_empty() && app.phase == AppPhase::Idle {
+        all_lines.push(Line::from(Span::styled(
+            " 输入消息，Shift+Enter 换行，/ 查看命令",
+            Style::default().fg(theme::subtle()),
+        )));
+    } else {
+        for line in app.input.text.split('\n') {
             all_lines.push(Line::from(vec![
-                Span::styled("   ", Style::default()),
+                Span::raw(" "),
                 Span::styled(line.to_string(), Style::default().fg(theme::text())),
             ]));
         }
     }
-    if all_lines.is_empty() {
-        all_lines.push(Line::from(prompt));
-    }
-
-    // 顶部分隔线颜色随模式（视觉强化当前模式）
-    let divider_color = if app.phase == AppPhase::Idle {
-        theme::error()
-    } else {
-        theme::subtle()
-    };
-    // 只画下边框（Claude Code 风格：输入框下方一条横线，和 footer 分隔）
-    let block = Block::default()
-        .borders(Borders::BOTTOM)
-        .border_style(Style::default().fg(divider_color));
-
     f.render_widget(Paragraph::new(all_lines).block(block), area);
 
-    // 光标位置：按显示宽度定位（中文/emoji 是宽字符）
+    // 光标定位（仅空闲可编辑；顶部有边框 → 内容从 y+1 起，行首缩进 1 列；
+    // 按显示宽度算列——中文/emoji 是宽字符）
     if app.phase == AppPhase::Idle {
         let before: String = app.input.text.chars().take(app.input.cursor).collect();
         let row = before.matches('\n').count() as u16;
         let last_line = before.rsplit('\n').next().unwrap_or("");
-        let col_in_line = last_line.width() as u16;
-        let col = (if row == 0 { prompt_width + col_in_line } else { 3 + col_in_line })
-            .min(area.width.saturating_sub(1));
-        let visible_rows = area.height.saturating_sub(1).max(1);
+        let col = (1 + last_line.width() as u16).min(area.width.saturating_sub(1));
+        let visible_rows = area.height.saturating_sub(2).max(1);
         let display_row = row.min(visible_rows.saturating_sub(1));
-        // 下边框（Borders::BOTTOM）：顶部无边框，内容从 area.y 开始，光标也从此起
-        f.set_cursor_position((area.x + col, area.y + display_row));
+        f.set_cursor_position((area.x + col, area.y + 1 + display_row));
     }
 }

@@ -154,14 +154,21 @@ fn render_edit(f: &mut Frame, app: &App) {
     let value_w = inner.width as usize - label_w - 4;
     let mut lines: Vec<Line> = Vec::new();
 
-    // ── 字段区（标签固定宽，值右对齐区域；选中整行高亮）──
+    // ── 字段区（标签固定显示宽度，值左对齐；选中整行高亮）──
+    // 编辑态显示编辑缓冲（打字即时可见），导航态显示存储值。
+    // 标签补空格按显示宽度算（中文一字两列，按字符数补会参差不齐）
     let field = |row: FieldRow, label: &str, value: &str, note: Option<&str>, lines: &mut Vec<Line>| {
         let selected = app.config_form.field == row;
         let editing = selected && app.config_form.editing.is_some();
-        let display = if editing { format!("{value}▏") } else { value.to_string() };
+        let display = if editing {
+            format!("{}▏", app.config_form.editing.clone().unwrap_or_default())
+        } else {
+            value.to_string()
+        };
+        let pad = label_w.saturating_sub(unicode_width::UnicodeWidthStr::width(label));
         let mut parts = vec![
             Span::raw(" "),
-            Span::styled(format!("{:<width$}", label, width = label_w), Style::default().fg(theme::subtle())),
+            Span::styled(format!("{label}{}", " ".repeat(pad)), Style::default().fg(theme::subtle())),
             Span::styled(truncate_display(&display, value_w), Style::default().fg(theme::text())),
         ];
         if let Some(n) = note {
@@ -175,7 +182,7 @@ fn render_edit(f: &mut Frame, app: &App) {
     field(FieldRow::Wire, "协议", &p.wire, Some("←→ 切换"), &mut lines);
     field(FieldRow::BaseUrl, "接口地址", &p.base_url, None, &mut lines);
     let key_note = if p.api_key.starts_with("***") {
-        Some("已保存")
+        Some("已保存（Enter 输入新值）")
     } else if p.api_key.is_empty() {
         Some("未设置（清空=用环境变量）")
     } else {
@@ -195,7 +202,12 @@ fn render_edit(f: &mut Frame, app: &App) {
     for (i, m) in p.models.iter().enumerate() {
         let selected = app.config_form.field == FieldRow::Model(i);
         let editing = selected && app.config_form.editing.is_some();
-        let display = if editing { format!("{}▏", m.id) } else { m.id.clone() };
+        // 编辑态显示编辑缓冲（打字即时可见），导航态显示存储值
+        let display = if editing {
+            format!("{}▏", app.config_form.editing.clone().unwrap_or_default())
+        } else {
+            m.id.clone()
+        };
         let mut parts = vec![
             Span::raw(" "),
             Span::styled(truncate_display(&display, value_w), Style::default().fg(theme::text())),
@@ -222,8 +234,8 @@ fn render_edit(f: &mut Frame, app: &App) {
         lines.push(Line::raw(""));
     }
     lines.push(hints_line(&[
-        ("↑↓", "字段"), ("Enter", "编辑"), ("←→", "切协议"),
-        ("空格", "视觉"), ("r", "拉取"), ("d", "删模型"),
+        ("Enter", "编辑"), ("←→", "切协议"), ("r", "拉取"),
+        ("d", "删模型"), ("s", "保存"), ("Esc", "返回"),
     ]));
     f.render_widget(Paragraph::new(lines), inner);
 }

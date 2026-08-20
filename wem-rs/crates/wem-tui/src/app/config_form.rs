@@ -143,6 +143,10 @@ pub struct ConfigFormState {
     pub pick_selected: usize,
     /// 保存反馈（成功/失败消息，下一次操作清除）
     pub message: Option<String>,
+    /// 有未保存改动（编辑/增删后置位，保存成功清零；据此做退出二次确认）
+    pub dirty: bool,
+    /// 退出确认已解锁（有未保存改动时第二次 Esc 才真退出）
+    exit_armed: bool,
     /// 保存动作的 pending 标记（tick 异步执行 RPC）
     pub pending_save: bool,
     /// 打开表单的懒加载标记（tick 异步拉配置）
@@ -163,6 +167,8 @@ impl ConfigFormState {
             pick_items: Vec::new(),
             pick_selected: 0,
             message: None,
+            dirty: false,
+            exit_armed: false,
             pending_save: false,
             pending_open: false,
             pending_fetch: false,
@@ -175,6 +181,25 @@ impl ConfigFormState {
             .iter()
             .flat_map(|p| p.models.iter().map(|m| m.id.clone()))
             .collect()
+    }
+
+    /// 保存前本地校验：返回 Some(人话错误) = 有必填字段没填好，不发请求
+    /// （省得打到服务端再弹一个笼统的参数错误）
+    pub fn validate(&self) -> Option<String> {
+        for (i, p) in self.providers.iter().enumerate() {
+            let which = if p.name.is_empty() {
+                format!("#{}", i + 1)
+            } else {
+                format!("{}（#{}）", p.name, i + 1)
+            };
+            if p.id.trim().is_empty() {
+                return Some(format!("provider {which} 的标识（id）为空"));
+            }
+            if p.base_url.trim().is_empty() {
+                return Some(format!("provider {which} 的接口地址为空"));
+            }
+        }
+        None
     }
 
     /// 当前编辑的 provider（编辑页/拉取层必然停在某个 provider 行上）
@@ -202,7 +227,19 @@ impl ConfigFormState {
         }
     }
 
-    /// 确认编辑：把缓冲写回字段
+    /// 确认编辑（Enter）。api_key 例外：空缓冲 = 取消——没输入就是没改动，
+    /// 不让「看一眼」变成「清掉 key」（真要清除用编辑态 Ctrl+K）
+    fn commit_or_cancel_edit(&mut self) {
+        if self.field == FieldRow::ApiKey
+            && self.editing.as_deref().is_some_and(str::is_empty)
+        {
+            self.editing = None;
+            return;
+        }
+        self.commit_edit();
+    }
+
+    /// 确认编辑：把缓冲写回字段（写入即视为有未保存改动）
     fn commit_edit(&mut self) {
         let Some(buf) = self.editing.take() else { return };
         let field = self.field;
@@ -219,6 +256,7 @@ impl ConfigFormState {
             }
             _ => {}
         }
+        self.dirty = true;
     }
 
     fn current_mut(&mut self) -> Option<&mut ProviderForm> {
@@ -323,7 +361,26 @@ impl App {
         if self.config_form.editing.is_some() {
             match key.code {
                 KeyCode::Esc => self.config_form.editing = None,
-                KeyCode::Enter => self.config_form.commit_edit(),
+                // 确认（api_key 空缓冲 = 取消，见 commit_or_cancel_edit）
+                KeyCode::Enter => self.config_form.commit_or_cancel_edit(),
+                // Tab：确认并跳下一字段（表单流转惯例，整张表单一路 Tab 填完）
+                KeyCode::Tab => {
+                    self.config_form.commit_or_cancel_edit();
+                    let n = self
+                        .config_form
+                        .current()
+                        .map(|p| p.models.len())
+                        .unwrap_or(0);
+                    self.config_form.field = self.config_form.field.next(n);
+                }
+                // Ctrl+K：api_key 专用「清除」（置空确认）——空缓冲 Enter 是
+                // 取消，真想清掉 key 走这里
+                KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if self.config_form.field == FieldRow::ApiKey {
+                        self.config_form.editing = Some(String::new());
+                        self.config_form.commit_edit();
+                    }
+                }
                 _ => {
                     let Some(buf) = self.config_form.editing.as_mut() else { return };
                     match key.code {
@@ -352,6 +409,9 @@ impl App {
     /// a 新增、d 删除、s 保存
     fn handle_config_list_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::KeyCode;
+        // 除 Esc 外的任何操作都重置退出确认（解锁后又改了东西，重新确认）
+        let armed = self.config_form.exit_armed;
+        self.config_form.exit_armed = false;
         let n = self.config_form.providers.len();
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
@@ -399,6 +459,7 @@ impl App {
                 self.config_form.stage = ConfigStage::Edit;
                 self.config_form.field = FieldRow::Id;
                 self.config_form.editing = Some(String::new());
+                self.config_form.dirty = true;
             }
             // d 删除选中 provider（至少留一个，保存校验也要求非空）
             KeyCode::Char('d') => {
@@ -407,6 +468,8 @@ impl App {
                         self.config_form.providers.remove(i);
                         let n = self.config_form.providers.len();
                         self.config_form.list_row = ListRow::Provider(i.min(n - 1));
+                        self.config_form.dirty = true;
+                        self.config_form.message = Some("已删除（s 保存生效，退出则放弃）".into());
                     } else {
                         self.config_form.message = Some("至少保留一个 provider".into());
                     }
@@ -415,13 +478,26 @@ impl App {
             KeyCode::Char('s') => {
                 self.config_form.pending_save = true;
             }
-            KeyCode::Esc => self.phase = crate::app::AppPhase::Idle,
+            // 有未保存改动时二次确认（第二次 Esc 才真退出）
+            KeyCode::Esc => {
+                if self.config_form.dirty {
+                    if armed {
+                        self.phase = crate::app::AppPhase::Idle;
+                    } else {
+                        self.config_form.exit_armed = true;
+                        self.config_form.message =
+                            Some("有未保存改动：再按 Esc 放弃，s 保存".into());
+                    }
+                } else {
+                    self.phase = crate::app::AppPhase::Idle;
+                }
+            }
             _ => {}
         }
     }
 
     /// 编辑页：↑↓ 字段导航、Enter 编辑/新增模型、←→ 切协议、空格切视觉、
-    /// d 删模型、r 拉取模型列表
+    /// d 删模型、r 拉取模型列表、s 保存
     fn handle_config_edit_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::KeyCode;
         // 编辑页必然停在某个 provider 行上
@@ -460,6 +536,9 @@ impl App {
                         .map(|i| (i + step) % WIRES.len())
                         .unwrap_or(0);
                     p.wire = WIRES[idx].to_string();
+                    self.config_form.dirty = true;
+                    // 切换即反馈（协议选错是 404 的头号来源，让用户看见切成了什么）
+                    self.config_form.message = Some(format!("协议 → {}", p.wire));
                 }
             }
             KeyCode::Enter => match self.config_form.field {
@@ -476,10 +555,22 @@ impl App {
                         p.models.push(ModelForm { id: String::new(), vision: false });
                         self.config_form.field = FieldRow::Model(p.models.len() - 1);
                         self.config_form.editing = Some(String::new());
+                        self.config_form.dirty = true;
                     }
                 }
                 _ => {
-                    self.config_form.editing = Some(self.config_form.field_value());
+                    // api_key 从空开始输：打码值不可编辑（*** 开头保存时会被
+                    // daemon 还原成旧值，追加在打码值上的新输入会整个丢掉）
+                    let initial = if self.config_form.field == FieldRow::ApiKey {
+                        String::new()
+                    } else {
+                        self.config_form.field_value()
+                    };
+                    if self.config_form.field == FieldRow::ApiKey {
+                        self.config_form.message =
+                            Some("留空 Enter=不改 · Ctrl+K=清除".into());
+                    }
+                    self.config_form.editing = Some(initial);
                 }
             },
             // 空格：模型行切换视觉开关
@@ -488,6 +579,7 @@ impl App {
                     && let Some(p) = self.config_form.providers.get_mut(pi)
                     && let Some(m) = p.models.get_mut(i) {
                     m.vision = !m.vision;
+                    self.config_form.dirty = true;
                 }
             }
             // d：删除模型行
@@ -502,6 +594,7 @@ impl App {
                     } else {
                         FieldRow::Model(i.min(n - 1))
                     };
+                    self.config_form.dirty = true;
                 }
             }
             // r：从服务商拉取模型列表（参数齐了才拉；结果进 PickModel 层）
@@ -517,6 +610,10 @@ impl App {
                 } else {
                     self.config_form.message = Some("先填好标识和接口地址再拉取".into());
                 }
+            }
+            // s：保存（与列表页同一动作；编辑态下 s 是普通字符，走不到这里）
+            KeyCode::Char('s') => {
+                self.config_form.pending_save = true;
             }
             KeyCode::Esc => {
                 self.config_form.stage = ConfigStage::List;
@@ -541,10 +638,13 @@ impl App {
                 // 添加选中模型进当前 provider（去重；可连续加，已添加的标 ✓）
                 ConfigStage::PickModel => {
                     if let ListRow::Provider(pi) = self.config_form.list_row
-                        && let Some(id) = self.config_form.pick_items.get(self.config_form.pick_selected)
+                        && let Some(id) = self.config_form.pick_items.get(self.config_form.pick_selected).cloned()
                         && let Some(p) = self.config_form.providers.get_mut(pi)
-                        && !p.models.iter().any(|m| m.id == *id) {
+                        && !p.models.iter().any(|m| m.id == id) {
                         p.models.push(ModelForm { id: id.clone(), vision: false });
+                        // 光标挪到刚加的行：回编辑页直接就能改视觉开关
+                        self.config_form.field = FieldRow::Model(p.models.len() - 1);
+                        self.config_form.dirty = true;
                     }
                 }
                 // 选定默认模型回列表
@@ -552,6 +652,7 @@ impl App {
                     if let Some(m) = self.config_form.pick_items.get(self.config_form.pick_selected) {
                         self.config_form.default_model = m.clone();
                         self.config_form.stage = ConfigStage::List;
+                        self.config_form.dirty = true;
                     }
                 }
                 _ => {}
@@ -586,12 +687,18 @@ impl App {
         }
     }
 
-    /// 保存（tick 消费）：表单 → 服务端；成功后重拉（刷新打码 key），
-    /// 失败把服务端的校验错误显示在表单里
+    /// 保存（tick 消费）：先本地校验，再表单 → 服务端；成功后重拉（刷新
+    /// 打码 key）并清未保存标记，失败把错误显示在表单里
     pub(crate) async fn save_config_form(&mut self) {
+        if let Some(e) = self.config_form.validate() {
+            self.config_form.message = Some(format!("保存失败: {e}"));
+            return;
+        }
         let payload = to_json(&self.config_form);
         match self.agent.client.write_agent_settings(&payload).await {
             Ok(()) => {
+                self.config_form.dirty = false;
+                self.config_form.exit_armed = false;
                 self.config_form.message = Some("✓ 已保存，下一轮对话生效".into());
                 if let Ok(agent) = self.agent.client.read_agent_settings().await {
                     let stage = self.config_form.stage;
@@ -718,5 +825,32 @@ mod tests {
     fn all_models_flattens_across_providers() {
         let form = from_json(&sample());
         assert_eq!(form.all_models(), vec!["m1".to_string(), "mv".to_string()]);
+    }
+
+    #[test]
+    fn validate_reports_which_provider_is_incomplete() {
+        let mut form = from_json(&sample());
+        assert!(form.validate().is_none());
+        form.providers[0].base_url = "  ".into();
+        let err = form.validate().unwrap();
+        assert!(err.contains("DeepSeek"), "错误里指名道姓: {err}");
+        assert!(err.contains("接口地址"));
+    }
+
+    #[test]
+    fn api_key_empty_buffer_enter_cancels_instead_of_clearing() {
+        let mut form = from_json(&sample());
+        form.list_row = ListRow::Provider(0);
+        // 空缓冲 Enter = 取消：key 保持打码值，不算有改动
+        form.field = FieldRow::ApiKey;
+        form.editing = Some(String::new());
+        form.commit_or_cancel_edit();
+        assert_eq!(form.providers[0].api_key, "***3456");
+        assert!(!form.dirty);
+        // 有输入 = 正常提交（dirty 置位）
+        form.editing = Some("sk-new".into());
+        form.commit_or_cancel_edit();
+        assert_eq!(form.providers[0].api_key, "sk-new");
+        assert!(form.dirty);
     }
 }

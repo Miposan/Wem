@@ -97,15 +97,22 @@ impl App {
         model: String,
         working_dir: std::path::PathBuf,
     ) -> Self {
-        let models = client.list_models().await.unwrap_or_default();
+        // 互不依赖的启动 RPC 并行（串行是 RTT×3，并行 ≈ 1 RTT）；
+        // git 状态是本地读盘，混在一起零成本
+        let (models, docs, summaries) = tokio::join!(
+            client.list_models(),
+            client.list_documents(),
+            client.list_chat_room_summaries(None),
+        );
+        let models = models.unwrap_or_default();
+        let docs = docs.unwrap_or_default();
+        let all = summaries.unwrap_or_default();
         let (git_branch, git_dirty) = env::read_git_status(&working_dir);
-        let docs = client.list_documents().await.unwrap_or_default();
 
         // 接续校验（项目锚定，对齐 Codex resume 语义）：
         // ① 同项目且上次房间仍在 → 接续；② 否则该项目最近房间；③ 都没有 → 新建（绑定目录）。
         // 换目录启动不再串到别的项目的会话。
         let ws_str = working_dir.to_string_lossy().into_owned();
-        let all = client.list_chat_room_summaries(None).await.unwrap_or_default();
         let state = session_ops::load_tui_state();
         let resume_id = if state.workspace.as_deref() == Some(ws_str.as_str()) {
             all.iter().find(|s| s.id == state.last_chat_room_id).map(|s| s.id.clone())

@@ -24,13 +24,12 @@ pub const FOOTER_H: u16 = 1;
 pub fn render(f: &mut Frame, app: &mut App) {
     let area = f.area();
 
-    // 输入区高度随输入行数自适应（min 2 = 1行文本+提示符，max 终端的 1/4）
-    let input_lines = app.input.text.split('\n').count().max(1) as u16;
-    let input_h = (input_lines + 1).min(area.height / 4).max(2);
+    // 输入区高度随输入行数自适应（+2 = 上下两条横线，max 终端的 1/4）
+    let input_h = (app.input.line_count() as u16 + 2).min(area.height / 4).max(3);
 
-    // 审批状态下输入区仅需 2 行（消息+快捷键）
+    // 审批状态下输入区固定 3 行（两条横线 + 等待提示）
     let input_h = if app.phase == AppPhase::WaitingPermission {
-        2
+        3
     } else {
         input_h
     };

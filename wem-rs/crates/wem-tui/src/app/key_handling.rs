@@ -114,8 +114,16 @@ impl App {
         true
     }
 
-    /// 粘贴事件（bracketed paste 整块到达；多行原样进输入框，不自动执行）
+    /// 粘贴事件（bracketed paste 整块到达；多行原样进输入框，不自动执行）。
+    /// /config 编辑态例外：粘进当前编辑缓冲（换行替换成空格，字段值单行）
     pub fn handle_paste(&mut self, text: &str) {
+        if self.phase == AppPhase::Picking
+            && self.picker.kind == OverlayKind::Config
+            && let Some(buf) = self.config_form.editing.as_mut()
+        {
+            buf.push_str(&text.replace("\r\n", " ").replace('\n', " "));
+            return;
+        }
         self.input.insert_text(text);
     }
 
