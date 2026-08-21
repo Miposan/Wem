@@ -112,7 +112,6 @@ export async function setSessionModel(sessionId: string, model: string): Promise
 export interface CreateSessionOpts {
   model?: string
   temperature?: number
-  maxContextTokens?: number
   systemPrompt?: string
   workingDir?: string
   allowedTools?: string[]
@@ -123,7 +122,6 @@ export async function createSession(opts?: CreateSessionOpts): Promise<{ session
   const r = await wsClient.rpc<{ chat_room_id: string }>('chat_rooms.create', {
     model: opts?.model,
     temperature: opts?.temperature,
-    max_context_tokens: opts?.maxContextTokens,
     system_prompt: opts?.systemPrompt,
     working_dir: opts?.workingDir,
     allowed_tools: opts?.allowedTools,

@@ -334,7 +334,9 @@ export function AgentPanel() {
   )
 }
 
-// ─── Web 端命令清单（与 TUI 命令同源同名；TUI 专属命令不列） ───
+// ─── Web 端命令清单 ───
+// 与 TUI 的 wem-tui/src/commands.rs COMMANDS 保持同源同名（改一边记得同步
+// 另一边；后续应由协议下发命令表消除双份）
 
 const COMMANDS: Array<{ name: string; desc: string }> = [
   { name: '/new', desc: '新建会话' },
