@@ -49,7 +49,7 @@ use tokio::sync::Mutex;
 use crate::agent::context::{AssembleRequest, ContextManager};
 use crate::agent::model_registry::ModelRegistry;
 use crate::agent::permission::PermissionEngine;
-use crate::agent::prompt;
+
 use crate::agent::provider::{ContentBlock, Message, Role, StreamEvent, TokenUsage, ToolDef};
 use crate::agent::retry::{self, RetryPolicy};
 use wem_protocol::event::{AgentEvent, Phase, SessionState};
@@ -400,14 +400,8 @@ impl AgentLoop {
             let model_ctx = registry.context_window(&model);
             (model, provider, model_ctx)
         };
-        // 窗口上限每轮按当前模型重算：模型声明（models 条目的 ctx）> 全局
-        // 默认——窗口是模型属性不是房间属性，切模型后窗口跟着走，压缩
-        // 阈值与结果截断按它算
-        {
-            let effective = model_ctx
-                .unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS);
-            self.context_manager.lock().await.set_max_context_tokens(effective);
-        }
+        // 窗口按当前模型重设：解析规则（模型声明 > 全局默认）在 ContextManager
+        self.context_manager.lock().await.set_window_for_model(model_ctx);
 
         let assembled = if let Some(route_provider) = provider.as_ref() {
             self.context_manager.lock().await.assemble(AssembleRequest {
@@ -426,12 +420,11 @@ impl AgentLoop {
             return TurnInput {
                 model,
                 provider: None,
-                system: prompt::build_system_prompt(
+                system: crate::agent::context::system_fallback(
                     &agent_config.allowed_tools,
                     &self.tools,
                     &agent_config.working_dir,
                     agent_config.system_prompt_override.as_deref(),
-                    None,
                 ),
                 tool_defs: self.tools.tool_defs(&agent_config.allowed_tools),
                 allowed_tools: agent_config.allowed_tools.clone(),
