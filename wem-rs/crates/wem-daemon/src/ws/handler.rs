@@ -29,7 +29,7 @@ use wem_protocol::event::{AgentEvent, AgentEventNotification};
 
 use super::jsonrpc::{Id, Notification, Request, Response};
 use super::{agent_rpc, knowledge_rpc};
-use crate::agent_handler::AgentState;
+use crate::AgentState;
 
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
 /// pub：server.rs 需要创建 Arc<DashMap<usize, WsSink>> 传给 store 广播器。
@@ -45,6 +45,8 @@ pub struct WsState {
     pub next_conn_id: Arc<AtomicUsize>,
     /// 连接钥匙（握手校验；见 wem_protocol::auth）
     pub token: Arc<String>,
+    /// 用户设置持久化（settings.get/set RPC；settings.json 在数据目录）
+    pub settings: crate::settings::SettingsState,
 }
 
 // ─── socket 生命周期 ─────────────────────────────────────────────
@@ -139,7 +141,9 @@ async fn handle_text(text: &str, state: &WsState, sink: &WsSink) {
 /// 与 knowledge 命名空间。
 async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
     let id = req.id.clone();
-    let result = if req.method.starts_with("chat_room")
+    let result = if let Some(method) = req.method.strip_prefix("settings.") {
+        crate::settings::handle(method, &req.params, &state.settings)
+    } else if req.method.starts_with("chat_room")
         || req.method.starts_with("agent.")
         || req.method.starts_with("projects.")
     {

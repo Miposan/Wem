@@ -98,7 +98,7 @@ impl App {
         let models = models.unwrap_or_default();
         let docs = docs.unwrap_or_default();
         let all = summaries.unwrap_or_default();
-        let (git_branch, git_dirty) = env::read_git_status(&working_dir);
+        let (git_branch, git_dirty) = wem_protocol::project::git_status(&working_dir);
 
         // 接续校验（项目锚定，对齐 Codex resume 语义）：
         // ① 同项目且上次房间仍在 → 接续；② 否则该项目最近房间；③ 都没有 → 新建（绑定目录）。

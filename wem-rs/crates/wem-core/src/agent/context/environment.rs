@@ -26,7 +26,11 @@ pub struct EnvironmentSnapshot {
 
 /// 采集环境快照（git 状态 + 工作目录；文档/IDE 部分由调用方从 UserContext 填充）
 pub async fn collect_environment(working_dir: &std::path::Path, user_context: &UserContext) -> EnvironmentSnapshot {
-    let (git_branch, git_dirty) = git_status(working_dir).await;
+    // 解析在 wem_protocol::project::git_status（与 TUI header 同源）；
+    // 这里只做异步包装（子进程调用不占 runtime 线程）
+    let dir = working_dir.to_path_buf();
+    let (git_branch, git_dirty) =
+        tokio::task::spawn_blocking(move || wem_protocol::project::git_status(&dir)).await.unwrap_or((None, 0));
     EnvironmentSnapshot {
         working_dir: working_dir.to_string_lossy().into_owned(),
         git_branch,
@@ -35,33 +39,6 @@ pub async fn collect_environment(working_dir: &std::path::Path, user_context: &U
         open_document: user_context.open_document_title.clone(),
         ide_context: user_context.ide_context.clone(),
     }
-}
-
-/// git status 采集（spawn git；失败 = 非仓库，返回 None）
-async fn git_status(dir: &std::path::Path) -> (Option<String>, u32) {
-    let dir = dir.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let out = std::process::Command::new("git")
-            .args(["status", "-b", "--porcelain"])
-            .current_dir(&dir)
-            .output();
-        let Ok(o) = out else { return (None, 0) };
-        if !o.status.success() {
-            return (None, 0);
-        }
-        let s = String::from_utf8_lossy(&o.stdout);
-        let mut lines = s.lines();
-        let branch = lines.next().and_then(|h| {
-            h.strip_prefix("## ").map(|r| {
-                let name = r.split("...").next().unwrap_or(r);
-                name.split_whitespace().next().unwrap_or(name).to_string()
-            })
-        });
-        let dirty = lines.filter(|l| !l.is_empty()).count() as u32;
-        (branch, dirty)
-    })
-    .await
-    .unwrap_or((None, 0))
 }
 
 impl EnvironmentSnapshot {

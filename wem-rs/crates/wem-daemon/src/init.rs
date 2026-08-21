@@ -13,7 +13,7 @@ use wem_core::config::Config;
 use wem_core::knowledge::storage::SqliteStore;
 use wem_core::repo::Db;
 
-use crate::{AgentConfigInfo, AgentState};
+use crate::AgentState;
 
 /// 初始化的全部产物，供 daemon 启动使用
 pub struct DaemonContext {
@@ -41,7 +41,7 @@ pub async fn init() -> DaemonContext {
     let runtime = build_runtime(&cfg, db, model_registry.clone(), tools);
     // 后台任务完成通知消费循环（广播 SystemNotice + 触发新 turn）
     tokio::spawn(runtime.clone().watch_background_tasks());
-    let agent_state = build_agent_state(&cfg, runtime, &model_registry);
+    let agent_state = build_agent_state(runtime);
     let asset_data_root = derive_asset_root(&cfg.database.path);
 
     DaemonContext {
@@ -110,19 +110,8 @@ fn build_runtime(
     ))
 }
 
-fn build_agent_state(
-    cfg: &Config,
-    runtime: Arc<AgentHub>,
-    model_registry: &ModelRegistry,
-) -> Arc<AgentState> {
-    Arc::new(AgentState {
-        runtime,
-        config_info: std::sync::RwLock::new(AgentConfigInfo {
-            provider: model_registry.default().info.id.clone(),
-            model: model_registry.default_model().to_string(),
-            max_tokens: cfg.agent.max_tokens,
-        }),
-    })
+fn build_agent_state(runtime: Arc<AgentHub>) -> Arc<AgentState> {
+    Arc::new(AgentState { runtime })
 }
 
 fn derive_asset_root(db_path: &str) -> String {

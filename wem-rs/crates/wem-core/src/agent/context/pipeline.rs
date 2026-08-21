@@ -75,13 +75,13 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest<'_>) 
 
     // system：静态模板（override 或默认结构）+ 初始环境段
     // （user_context 的文档部分已并入环境层，不再单独拼段）
-    let system = crate::agent::prompt::build_system_prompt(
+    let system = super::system::assemble(
         &agent_config.allowed_tools,
         &tools,
         &agent_config.working_dir,
         agent_config.system_prompt_override.as_deref(),
-        None,
-    ) + &environment_section;
+        &environment_section,
+    );
 
     // 工具定义（能力随白名单；token 上与上下文同窗口结算）
     let tool_defs = tools.tool_defs(&agent_config.allowed_tools);

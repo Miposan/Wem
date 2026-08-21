@@ -160,7 +160,6 @@ pub(super) async fn handle(
     match method {
         "agent.model.list" => to_value(json!({ "models": runtime.list_models() })),
         "agent.stats" => to_value(runtime.stats()),
-        "agent.config.get" => to_value(&*state.agent.config_info.read().expect("config_info lock poisoned")),
         // 模型配置读（配置界面表单数据源；api_key 打码成 ***尾4，原文不外泄）
         "agent.config.read" => {
             let mut value = wem_protocol::config::read_config_value().map_err(AppError::BadRequest)?;

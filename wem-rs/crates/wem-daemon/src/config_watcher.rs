@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use notify::Watcher;
 
-use crate::agent_handler::AgentState;
+use crate::AgentState;
 
 /// 防抖静默窗口：最后一次事件后等这么多毫秒才重载
 const DEBOUNCE_MS: u64 = 300;
@@ -79,12 +79,6 @@ pub fn spawn(state: Arc<AgentState>) {
             }
             match state.runtime.reload_config() {
                 Ok(summary) => {
-                    // 同步前端展示快照（agent.config.get 读到新值）
-                    let mut info = state.config_info.write().expect("config_info lock poisoned");
-                    info.provider = summary.default_provider;
-                    info.model = summary.default_model.clone();
-                    info.max_tokens = summary.max_tokens;
-                    drop(info);
                     tracing::info!(
                         "配置热重载完成：default_model={} providers={}",
                         summary.default_model,
