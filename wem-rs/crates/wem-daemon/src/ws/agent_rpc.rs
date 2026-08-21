@@ -103,7 +103,7 @@ fn resolve_probe_provider(
     info.base_url = form.base_url.clone();
     info.wire = form.wire;
     match form.api_key.as_deref() {
-        Some(k) if k.starts_with("***") => {}
+        Some(k) if wem_protocol::config::is_masked_key(k) => {}
         Some(k) if !k.is_empty() => info.api_key = Some(k.to_string()),
         _ => info.api_key = None,
     }
@@ -119,7 +119,7 @@ fn restore_api_keys(new_providers: &mut [Value], old_agent: &Value) {
             continue;
         };
         match p.get("api_key").and_then(|k| k.as_str()) {
-            Some(k) if k.starts_with("***") => {
+            Some(k) if wem_protocol::config::is_masked_key(k) => {
                 let old_key = old_list
                     .and_then(|arr| {
                         arr.iter().find(|op| op.get("id").and_then(|i| i.as_str()) == Some(id.as_str()))

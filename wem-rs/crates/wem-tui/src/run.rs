@@ -11,6 +11,13 @@ use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, 
 use crate::app::{App, AppPhase, AppView};
 use crate::ui;
 
+/// 事件线程轮询间隔（crossterm poll 的等待窗；事件到达即返回，非忙等）
+const EVENT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+/// 活跃帧间隔（流式/工具执行的动画刷新）
+const TICK_ACTIVE: std::time::Duration = std::time::Duration::from_millis(80);
+/// 空闲帧间隔（只做事件轮询和保底刷新，不重绘）
+const TICK_IDLE: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub async fn run(
     client: Arc<dyn crate::daemon_api::DaemonApi>,
     model: String,
@@ -43,7 +50,7 @@ pub async fn run(
         // 人工按 Enter 距上一键 >100ms，不受影响。
         let mut last_key_at: Option<std::time::Instant> = None;
         while running_clone.load(Ordering::Relaxed) {
-            if crossterm::event::poll(std::time::Duration::from_millis(50)).unwrap_or(false) {
+            if crossterm::event::poll(EVENT_POLL).unwrap_or(false) {
                 match crossterm::event::read() {
                     Ok(Event::Key(mut key)) if key.kind == KeyEventKind::Press => {
                         let now = std::time::Instant::now();
@@ -68,10 +75,10 @@ pub async fn run(
     // 双速 tick：活跃（流式/工具执行中）80ms 保动画流畅；空闲降到 500ms
     // ——空闲时只做事件轮询和保底刷新，不再每秒 12 次全量重绘（长对话的
     // 渲染管线 O(n)，空闲空转是纯浪费）。Delay 策略：切换回来不补发积压 tick
-    let mut fast_tick = tokio::time::interval(std::time::Duration::from_millis(80));
+    let mut fast_tick = tokio::time::interval(TICK_ACTIVE);
     fast_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::pin!(fast_tick);
-    let mut idle_tick = tokio::time::interval(std::time::Duration::from_millis(500));
+    let mut idle_tick = tokio::time::interval(TICK_IDLE);
     idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::pin!(idle_tick);
 
@@ -108,6 +115,7 @@ pub async fn run(
 
         // ── Tick ──
         app.poll_agent_events();
+        app.consume_compact_result();
         if !app.running { break; }
         app.tick_frame = app.tick_frame.wrapping_add(1);
         if app.tick_frame % 25 == 0 { app.refresh_git().await; }
@@ -124,7 +132,7 @@ pub async fn run(
         if app.config_form.pending_fetch { app.config_form.pending_fetch = false; app.fetch_provider_models().await; }
         if app.picker.pending_stats { app.picker.pending_stats = false; app.show_stats().await; }
         if app.picker.pending_permissions { app.picker.pending_permissions = false; app.show_permissions().await; }
-        if app.picker.pending_compact { app.picker.pending_compact = false; app.do_compact().await; }
+        if app.picker.pending_compact { app.picker.pending_compact = false; app.do_compact(); }
         if app.picker.pending_diff { app.picker.pending_diff = false; app.show_diff().await; }
         if app.pending_docs_refresh {
             app.pending_docs_refresh = false;
@@ -167,12 +175,7 @@ pub async fn run(
 
     running.store(false, Ordering::Relaxed);
     // 退出前落盘（房间 id + 命令统计 + 输入历史；Ctrl+R 历史跨启动可用）
-    crate::app::session_ops::save_tui_state(
-        &app.agent.chat_room_id,
-        &app.env.working_dir.to_string_lossy(),
-        &app.command_stats,
-        &app.input.history,
-    );
+    app.save_state();
     crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture)?;
     crossterm::execute!(std::io::stdout(), crossterm::event::DisableFocusChange)?;
     crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste)?;

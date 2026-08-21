@@ -18,9 +18,9 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Padding, Paragraph},
 };
 use ratatui::layout::Rect;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, ChatEntry, ToolCallStatus, spinner_char};
+use crate::app::{App, ChatEntry, ToolCallStatus};
 use crate::app::chat::{LayoutCache, LayoutKey, is_edit_tool};
 use super::{layout, markdown, theme};
 
@@ -150,7 +150,7 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
         let prefix = "❯ ";
         let prefix_w = UnicodeWidthStr::width(prefix);
         let avail = (pin_w as usize).saturating_sub(prefix_w);
-        let truncated = truncate_width(first_line, avail);
+        let truncated = super::text::truncate_width(first_line, avail);
         f.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::styled(prefix, Style::default().fg(theme::success()).add_modifier(Modifier::BOLD)),
@@ -492,7 +492,7 @@ fn push_tool_group_header(lines: &mut Vec<Line<'static>>, app: &App, start: usiz
         }
     }
     let (dot, color) = if running {
-        (spinner_char(app.tick_frame).to_string(), theme::warning())
+        (super::text::spinner_char(app.tick_frame).to_string(), theme::warning())
     } else if errors > 0 {
         ("●".to_string(), theme::error())
     } else {
@@ -535,7 +535,7 @@ fn push_tool_card(
     // 状态点（2 列，对齐助手 ● gutter）：执行中 spinner 帧 + 已耗时 / 完成●绿 / 失败●红
     // + 粗体工具名 + (参数)（对标 Claude Code 一行式工具调用）
     let (dot, dot_color) = match status {
-        ToolCallStatus::Running => (spinner_char(app.tick_frame).to_string(), theme::warning()),
+        ToolCallStatus::Running => (super::text::spinner_char(app.tick_frame).to_string(), theme::warning()),
         ToolCallStatus::Done => ("●".to_string(), theme::success()),
         ToolCallStatus::Error => ("●".to_string(), theme::error()),
     };
@@ -552,7 +552,7 @@ fn push_tool_card(
     lines.push(Line::from(vec![
         Span::styled(format!("{dot} "), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
         Span::styled(name.to_string(), Style::default().fg(dot_color).add_modifier(Modifier::BOLD)),
-        Span::styled(format!(" ({})", truncate_str(args_summary, 60)), Style::default().fg(theme::subtle())),
+        Span::styled(format!(" ({})", super::text::truncate_bytes(args_summary, 60)), Style::default().fg(theme::subtle())),
         elapsed_span,
     ]));
     if let Some(res) = result {
@@ -608,7 +608,7 @@ fn push_tool_card(
                 }
             } else {
                 // 普通工具结果：不做 diff 着色，统一用结果样式
-                for res_line in truncate_str(res, 200).lines().take(5) {
+                for res_line in super::text::truncate_bytes(res, 200).lines().take(5) {
                     lines.push(Line::from(vec![
                         Span::styled("  ⎿ ", Style::default().fg(theme::subtle())),
                         Span::styled(res_line.to_string(), res_style),
@@ -655,36 +655,6 @@ fn tool_summary(name: &str, res: &str) -> String {
         }
         _ => res.lines().next().unwrap_or("").chars().take(40).collect(),
     }
-}
-
-fn truncate_str(s: &str, max: usize) -> String {
-    if s.len() > max {
-        format!("{}...", &s[..s.floor_char_boundary(max)])
-    } else {
-        s.to_string()
-    }
-}
-
-/// 按显示宽度截断字符串（CJK/emoji 宽度 2 计），超宽追加 …（1 宽度）。
-fn truncate_width(s: &str, max_width: usize) -> String {
-    if max_width == 0 {
-        return String::new();
-    }
-    if UnicodeWidthStr::width(s) <= max_width {
-        return s.to_string();
-    }
-    let mut out = String::new();
-    let mut w = 0;
-    for c in s.chars() {
-        let cw = UnicodeWidthChar::width(c).unwrap_or(0);
-        if w + cw + 1 > max_width {
-            out.push('…');
-            break;
-        }
-        out.push(c);
-        w += cw;
-    }
-    out
 }
 
 #[cfg(test)]
@@ -865,6 +835,56 @@ mod tests {
         let thinking_idx = rows.iter().position(|r| r.contains("∴")).expect("应有 thinking 折叠行");
         let text_idx = rows.iter().position(|r| r.contains("16 章核验结果。")).expect("应有正文");
         assert_eq!(thinking_idx + 1, text_idx, "thinking 折叠行后应直接是正文（无空行）");
+    }
+
+    /// /compact 不得阻塞主循环：后台执行 + 结果回传 + 重复触发保护。
+    /// 新会话无消息 → daemon 报「消息太少」→ 展示 compact 失败原因
+    /// （回归：旧实现主循环同步 await LLM 摘要，画面冻结变白）。
+    #[tokio::test]
+    async fn compact_runs_in_background_and_reports_result() {
+        let mut app = test_app().await;
+
+        app.do_compact();
+        assert!(app.compact_result_rx.is_some(), "后台任务应挂起结果通道");
+        assert!(
+            app.chat.entries.iter().any(|e| matches!(
+                e,
+                ChatEntry::SystemInfo { text } if text.contains("正在压缩")
+            )),
+            "应入列压缩中提示"
+        );
+
+        // 重复触发：不叠任务，提示已在后台
+        app.do_compact();
+        assert!(
+            app.chat.entries.iter().any(|e| matches!(
+                e,
+                ChatEntry::SystemInfo { text } if text.contains("已在后台")
+            )),
+            "压缩进行中重复触发应提示"
+        );
+
+        // 轮询消费后台结果（新会话消息数 ≤ keep_tail → daemon 返回 Err）
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                app.consume_compact_result();
+                if app.compact_result_rx.is_none() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("compact 后台结果应在 5s 内到达");
+
+        assert!(app.compact_result_rx.is_none(), "结果消费后通道应清空");
+        assert!(
+            app.chat.entries.iter().any(|e| matches!(
+                e,
+                ChatEntry::Error { text } if text.starts_with("compact 失败")
+            )),
+            "压缩失败原因应展示（不再静默假成功）"
+        );
     }
 
 }

@@ -127,20 +127,11 @@ fn first_text(msg: &Message) -> String {
         if let ContentBlock::Text { text } = block {
             let t = text.trim().replace('\n', " ");
             if !t.is_empty() {
-                return truncate_chars(&t, 80);
+                return crate::util::truncate_chars(&t, 80);
             }
         }
     }
     String::new()
-}
-
-fn truncate_chars(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
-    t.push('…');
-    t
 }
 
 // ─── 读取与派生 ──────────────────────────────────────────────────

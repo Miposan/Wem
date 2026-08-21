@@ -9,6 +9,17 @@ use wem_protocol::message::{ContentBlock, Message, Role};
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus};
 
 impl App {
+    /// 落盘 TUI 本地状态（当前房间 + 命令统计 + 输入历史）。
+    /// 调用方一律走这里——参数组装只写一处
+    pub(crate) fn save_state(&self) {
+        save_tui_state(
+            &self.agent.chat_room_id,
+            &self.env.working_dir.to_string_lossy(),
+            &self.command_stats,
+            &self.input.history,
+        );
+    }
+
     pub(crate) async fn open_session_picker(&mut self) {
         self.reload_session_list().await;
         self.picker.kind = crate::app::OverlayKind::Session;
@@ -93,7 +104,7 @@ impl App {
         };
         let entries = rebuild_entries(&messages);
         self.agent.chat_room_id = id.clone();
-        save_tui_state(&id, &self.env.working_dir.to_string_lossy(), &self.command_stats, &self.input.history);
+        self.save_state();
         self.chat.set_entries(entries);
         self.chat.streaming_text.clear();
         self.chat.streaming_thinking.clear();
@@ -374,15 +385,41 @@ impl App {
         }
     }
 
-    /// /compact：手动触发压缩（与自动压缩同一条管线）
-    pub async fn do_compact(&mut self) {
+    /// /compact：手动触发压缩（与自动压缩同一条管线）。
+    /// LLM 摘要耗时不定（网络调用可达数十秒），同步 await 会冻结整个
+    /// 主循环（画面卡住无响应）——改成后台 task 执行，结果经 channel
+    /// 回传，tick 消费（consume_compact_result）。期间可再次输入命令。
+    pub fn do_compact(&mut self) {
+        if self.compact_result_rx.is_some() {
+            self.chat.push_entry(ChatEntry::SystemInfo { text: "⏳ 压缩已在后台进行，请稍候".into() });
+            return;
+        }
         let id = self.agent.chat_room_id.clone();
-        match self.agent.client.compact(&id).await {
+        let client = self.agent.client.clone();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.compact_result_rx = Some(rx);
+        tokio::spawn(async move {
+            let res = client.compact(&id).await;
+            let _ = tx.send(res);
+        });
+        self.chat.push_entry(ChatEntry::SystemInfo {
+            text: "⏳ 正在压缩上下文（LLM 摘要，可能耗时数十秒）…".into(),
+        });
+        self.needs_redraw = true;
+    }
+
+    /// tick 消费 /compact 后台结果（run.rs 每轮调用；结果到达即展示）
+    pub fn consume_compact_result(&mut self) {
+        let Some(rx) = &mut self.compact_result_rx else { return };
+        let Ok(res) = rx.try_recv() else { return };
+        self.compact_result_rx = None;
+        match res {
             Ok(()) => self.chat.push_entry(ChatEntry::SystemInfo {
                 text: "✓ 上下文已压缩：旧对话收进摘要，窗口已释放".into(),
             }),
             Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("compact 失败: {e}") }),
         }
+        self.needs_redraw = true;
     }
 
     /// /diff：working_dir 的未提交改动（git diff --stat + 未跟踪文件）

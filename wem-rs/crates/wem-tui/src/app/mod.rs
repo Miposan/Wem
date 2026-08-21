@@ -4,7 +4,7 @@
 //! - 子 struct（数据）：input / chat / scroll / agent_comm / overlay / env
 //! - impl 块（逻辑）：key_handling / agent_events / session_ops / mouse_ops
 //!
-//! 本文件只含 App struct 定义、构造函数和共享小类型（AppView/AppPhase/spinner 辅助）。
+//! 本文件只含 App struct 定义、构造函数和共享类型（AppView/AppPhase）。
 //! 命令表在 tui 根 commands.rs；会话恢复重建在 session_ops.rs；
 //! git 状态采集在 env.rs。
 
@@ -52,17 +52,6 @@ pub enum AppPhase {
     Picking,
 }
 
-const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-pub fn spinner_char(frame: u32) -> &'static str {
-    SPINNER_FRAMES[frame as usize % SPINNER_FRAMES.len()]
-}
-
-pub fn fmt_tokens(n: u64) -> String {
-    if n >= 1_000_000 { format!("{:.1}M", n as f64 / 1_000_000.0) }
-    else if n >= 1_000 { format!("{:.1}k", n as f64 / 1_000.0) }
-    else { n.to_string() }
-}
-
 // ─── App ───────────────────────────────────────────────────
 
 pub struct App {
@@ -89,6 +78,8 @@ pub struct App {
     pub pending_docs_key: Option<KeyEvent>,
     pub pending_docs_refresh: bool,
     pub docs_cursor: Option<(u16, u16)>,
+    /// /compact 后台任务结果通道（LLM 摘要耗时不定，不能阻塞主循环）
+    pub compact_result_rx: Option<tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>>,
 }
 
 impl App {
@@ -128,7 +119,7 @@ impl App {
         let (chat_room_id, resumed_entries) = match resume_id {
             Some(id) => {
                 let messages = client.get_chat_room(&id).await.unwrap_or_default();
-                session_ops::save_tui_state(&id, &ws_str, &state.command_stats, &state.history);
+                session_ops::save_tui_state(&id, &ws_str, &state.command_stats, &state.history); // 启动路径：state 尚未挂到 App，直接调函数
                 (id, session_ops::rebuild_entries(&messages))
             }
             None => {
@@ -138,6 +129,10 @@ impl App {
                     ..Default::default()
                 };
                 let id = client.create_chat_room(Some(opts)).await.unwrap_or_default();
+                if id.is_empty() {
+                    // 创建失败静默空 id 会把后续所有请求打到无效房间——显式提示
+                    eprintln!("创建会话失败（daemon 是否在线？稍后重试）");
+                }
                 session_ops::save_tui_state(&id, &ws_str, &state.command_stats, &state.history);
                 (id, Vec::new())
             }
@@ -171,6 +166,7 @@ impl App {
             pending_docs_key: None,
             pending_docs_refresh: false,
             docs_cursor: None,
+            compact_result_rx: None,
             custom_commands: Vec::new(),
             custom_cmds_sig: Vec::new(),
         }

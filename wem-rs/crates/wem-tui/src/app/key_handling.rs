@@ -352,13 +352,20 @@ impl App {
             return;
         }
         if self.phase != AppPhase::Idle {
-            // 回复进行中：排队（当前回复结束自动发出），输入不丢、有反馈
+            // 回复进行中：排队（当前回复结束自动发出）。单槽：已有排队消息时
+            // 新消息替换旧的——替换必须明说（静默丢消息是不可接受的）
+            let replaced = self.agent.queued_message.is_some();
             self.agent.queued_message = Some(text.clone());
             self.input.push_history(&text);
             self.input.history_index = 0;
             self.input.text.clear();
             self.input.cursor = 0;
-            self.chat.push_entry(ChatEntry::SystemInfo { text: "⏳ 已排队，当前回复结束后自动发送".into() });
+            let notice = if replaced {
+                "⏳ 已替换之前的排队消息（排队只保留最后一条）"
+            } else {
+                "⏳ 已排队，当前回复结束后自动发送"
+            };
+            self.chat.push_entry(ChatEntry::SystemInfo { text: notice.into() });
             return;
         }
 

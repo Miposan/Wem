@@ -15,7 +15,7 @@ use ratatui::{
 };
 
 use super::theme;
-use crate::app::{App, AppPhase, fmt_tokens};
+use crate::app::{App, AppPhase};
 
 /// 渲染 footer（函数式，和 chat/input/pet 一致，无 Widget 中转层）
 pub fn render_footer(f: &mut Frame, area: Rect, app: &App) {
@@ -36,7 +36,7 @@ pub fn render_footer(f: &mut Frame, area: Rect, app: &App) {
     if total > 0 {
         left.push(Span::styled("  ", Style::default()));
         left.push(Span::styled(
-            format!("{} tok", fmt_tokens(total)),
+            format!("{} tok", super::text::fmt_tokens(total)),
             Style::default().fg(theme::inactive()),
         ));
     }

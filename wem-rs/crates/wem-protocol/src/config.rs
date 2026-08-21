@@ -259,6 +259,18 @@ fn apply_env_overrides(config: &mut Config) {
     }
 }
 
+// ─── API key 打码契约 ─────────────────────────────────────────
+
+/// 打码 key 的前缀标记。配置读出时 api_key 被换成 *** + 尾 4 位（原文不出
+/// daemon）；表单原样传回 = 未修改，daemon 按此还原旧值。三处判断共用：
+/// daemon 的还原逻辑（agent_rpc）和 TUI 表单的「已保存」提示
+pub const MASKED_KEY_PREFIX: &str = "***";
+
+/// 是否为打码值（未修改的回传形态）
+pub fn is_masked_key(key: &str) -> bool {
+    key.starts_with(MASKED_KEY_PREFIX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

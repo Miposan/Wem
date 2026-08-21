@@ -5,7 +5,6 @@
 
 use ratatui::{
     Frame,
-    layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
@@ -57,8 +56,14 @@ fn row_line<'a>(parts: Vec<Span<'a>>, selected: bool, editing: bool) -> Line<'a>
 // ─── 列表页 ───────────────────────────────────────────────────
 
 fn render_list(f: &mut Frame, app: &App) {
-    let area = centered(64, 62, f.area());
+    let area = super::layout::centered_rect(64, 62, f.area());
     f.render_widget(Clear, area);
+    // 标题带 dirty 标记：有未保存改动时显式提示（比右下角消息更醒目）
+    let dirty_mark = if app.config_form.dirty {
+        Span::styled("  ●未保存", Style::default().fg(theme::warning()).add_modifier(Modifier::BOLD))
+    } else {
+        Span::styled("", Style::default())
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::accent()))
@@ -66,6 +71,7 @@ fn render_list(f: &mut Frame, app: &App) {
             Span::raw(" "),
             Span::styled("模型配置", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
             Span::styled("  /config", Style::default().fg(theme::subtle())),
+            dirty_mark,
             Span::raw(" "),
         ]));
     let inner = block.inner(area);
@@ -99,14 +105,17 @@ fn render_list(f: &mut Frame, app: &App) {
     for (i, p) in app.config_form.providers.iter().enumerate() {
         let selected = app.config_form.list_row == ListRow::Provider(i);
         let mut parts = vec![Span::raw(" ")];
-        if p.name.is_empty() {
-            parts.push(Span::styled(p.id.clone(), Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)));
-        } else {
-            parts.push(Span::styled(p.id.clone(), Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)));
+        // id 粗体 + name 弱色；无 name 只显示 id
+        parts.push(Span::styled(
+            p.id.clone(),
+            Style::default().fg(theme::text()).add_modifier(Modifier::BOLD),
+        ));
+        if !p.name.is_empty() && p.name != p.id {
             parts.push(Span::styled(format!("  {}", p.name), Style::default().fg(theme::subtle())));
         }
+        // 右侧信息列（模型数 + 协议），弱色右对齐靠间距撑开
         parts.push(Span::styled(
-            format!("   {} 模型 · {}", p.models.len(), p.wire),
+            format!("  {} 模型 · {}", p.models.len(), p.wire),
             Style::default().fg(theme::subtle()),
         ));
         lines.push(row_line(parts, selected, false));
@@ -129,7 +138,7 @@ fn render_list(f: &mut Frame, app: &App) {
 // ─── 编辑页 ───────────────────────────────────────────────────
 
 fn render_edit(f: &mut Frame, app: &App) {
-    let area = centered(70, 70, f.area());
+    let area = super::layout::centered_rect(70, 70, f.area());
     f.render_widget(Clear, area);
     let pi = match app.config_form.list_row {
         ListRow::Provider(i) => i,
@@ -137,6 +146,11 @@ fn render_edit(f: &mut Frame, app: &App) {
     };
     let Some(p) = app.config_form.providers.get(pi) else { return };
     let title = if p.id.is_empty() { "新 provider".to_string() } else { p.id.clone() };
+    let dirty_mark = if app.config_form.dirty {
+        Span::styled("  ●未保存", Style::default().fg(theme::warning()).add_modifier(Modifier::BOLD))
+    } else {
+        Span::styled("", Style::default())
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::accent()))
@@ -144,6 +158,7 @@ fn render_edit(f: &mut Frame, app: &App) {
             Span::raw(" "),
             Span::styled(format!("配置 {title}"), Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
             Span::styled("  Esc 返回列表", Style::default().fg(theme::subtle())),
+            dirty_mark,
             Span::raw(" "),
         ]));
     let inner = block.inner(area);
@@ -181,7 +196,7 @@ fn render_edit(f: &mut Frame, app: &App) {
     field(FieldRow::Name, "显示名", &p.name, None, &mut lines);
     field(FieldRow::Wire, "协议", &p.wire, Some("←→ 切换"), &mut lines);
     field(FieldRow::BaseUrl, "接口地址", &p.base_url, None, &mut lines);
-    let key_note = if p.api_key.starts_with("***") {
+    let key_note = if wem_protocol::config::is_masked_key(&p.api_key) {
         Some("已保存（Enter 输入新值）")
     } else if p.api_key.is_empty() {
         Some("未设置（清空=用环境变量）")
@@ -192,12 +207,13 @@ fn render_edit(f: &mut Frame, app: &App) {
 
     // ── 模型区 ──
     lines.push(separator(inner.width));
+    lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled(
-        " 模型列表",
+        "  模型列表",
         Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD),
     )));
     if p.models.is_empty() {
-        lines.push(Line::from(Span::styled("   （空）按 r 从服务商拉取", subtle)));
+        lines.push(Line::from(Span::styled("    （空）按 r 从服务商拉取", subtle)));
     }
     for (i, m) in p.models.iter().enumerate() {
         let selected = app.config_form.field == FieldRow::Model(i);
@@ -209,7 +225,7 @@ fn render_edit(f: &mut Frame, app: &App) {
             m.id.clone()
         };
         let mut parts = vec![
-            Span::raw(" "),
+            Span::raw("  "),
             Span::styled(truncate_display(&display, value_w), Style::default().fg(theme::text())),
         ];
         // 视觉开关徽标（开启 = 绿底反差；空格切换）
@@ -230,7 +246,7 @@ fn render_edit(f: &mut Frame, app: &App) {
         };
         lines.push(row_line(
             vec![
-                Span::raw(" "),
+                Span::raw("    "),
                 Span::styled(format!("{:<width$}", "上下文", width = label_w), Style::default().fg(theme::subtle())),
                 Span::styled(truncate_display(&ctx_display, value_w), Style::default().fg(theme::text())),
                 Span::styled("  Enter 输入 token 数，留空=默认", subtle),
@@ -241,28 +257,46 @@ fn render_edit(f: &mut Frame, app: &App) {
     }
     let add_sel = app.config_form.field == FieldRow::AddModel;
     lines.push(row_line(
-        vec![Span::raw(" "), Span::styled("＋ 添加模型", subtle)],
+        vec![Span::raw("  "), Span::styled("＋ 添加模型", subtle)],
         add_sel,
         false,
     ));
 
     lines.push(separator(inner.width));
+    lines.push(Line::raw(""));
     if let Some(msg) = &app.config_form.message {
         let color = if msg.starts_with("✓") { theme::success() } else { theme::error() };
         lines.push(Line::from(Span::styled(format!(" {msg}"), Style::default().fg(color))));
         lines.push(Line::raw(""));
     }
-    lines.push(hints_line(&[
-        ("Enter", "编辑"), ("←→", "切协议"), ("r", "拉取"),
-        ("d", "删模型"), ("s", "保存"), ("Esc", "返回"),
-    ]));
+    // 操作提示分层：主操作（保存/拉取）粗体强调，次操作弱化
+    let mut hint_spans: Vec<Span> = vec![Span::raw(" ")];
+    let mut push_hint = |key: &'static str, desc: &'static str, primary: bool| {
+        if !hint_spans.is_empty() && hint_spans.len() > 1 {
+            hint_spans.push(Span::raw("  "));
+        }
+        let style = if primary {
+            Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::subtle())
+        };
+        hint_spans.push(Span::styled(key, style));
+        hint_spans.push(Span::styled(format!(" {desc}"), Style::default().fg(theme::subtle())));
+    };
+    push_hint("s", "保存", true);
+    push_hint("r", "拉取", true);
+    push_hint("Enter", "编辑", false);
+    push_hint("←→", "协议", false);
+    push_hint("d", "删模型", false);
+    push_hint("Esc", "返回", false);
+    lines.push(Line::from(hint_spans));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
 // ─── 选择层（拉取结果 / 默认模型）─────────────────────────────
 
 fn render_pick(f: &mut Frame, app: &App, title: &str) {
-    let area = centered(58, 58, f.area());
+    let area = super::layout::centered_rect(58, 58, f.area());
     f.render_widget(Clear, area);
     let is_pick_model = app.config_form.stage == ConfigStage::PickModel;
     // 拉取结果层带上 provider 名（知道往哪个 provider 里加）
@@ -272,7 +306,9 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
                 .config_form
                 .providers
                 .get(i)
-                .map(|p| p.id.clone())
+                .map(|p| {
+                    format!("{}（已有 {} 模型）", p.id, p.models.len())
+                })
                 .unwrap_or_default(),
             _ => String::new(),
         }
@@ -305,10 +341,23 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
         _ => Vec::new(),
     };
 
+    // 过滤行（对齐 Session 浮层：字符输入即时过滤；空 = 全部）
+    let visible = app.config_form.filtered_pick_items();
     if app.config_form.pick_items.is_empty() {
         lines.push(Line::from(Span::styled("  （空）", subtle)));
+    } else {
+        lines.push(Line::from(vec![
+            Span::styled(" /", Style::default().fg(theme::subtle())),
+            Span::styled(app.config_form.pick_filter.clone(), Style::default().fg(theme::accent())),
+            Span::styled(format!("  过滤（{} 项）", visible.len()), Style::default().fg(theme::subtle())),
+        ]));
+        lines.push(Line::raw(""));
     }
-    for (i, id) in app.config_form.pick_items.iter().enumerate() {
+
+    if visible.is_empty() && !app.config_form.pick_items.is_empty() {
+        lines.push(Line::from(Span::styled("  无匹配", subtle)));
+    }
+    for (i, id) in visible.iter().enumerate() {
         let selected = i == app.config_form.pick_selected;
         let mut parts = vec![
             Span::raw(" "),
@@ -318,9 +367,9 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
             } else {
                 Span::raw("  ")
             },
-            Span::styled(id.clone(), Style::default().fg(theme::text())),
+            Span::styled(id.to_string(), Style::default().fg(theme::text())),
         ];
-        if is_pick_model && added.contains(id) {
+        if is_pick_model && added.contains(&id.to_string()) {
             parts.push(Span::styled("  ✓ 已添加", Style::default().fg(theme::success())));
         }
         lines.push(row_line(parts, selected, false));
@@ -332,7 +381,7 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
     } else {
         ("Enter", "选定")
     };
-    lines.push(hints_line(&[hint, ("Esc", "返回")]));
+    lines.push(hints_line(&[hint, ("字符", "过滤"), ("Esc", "返回")]));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -362,17 +411,3 @@ fn hints_line(items: &[(&str, &str)]) -> Line<'static> {
     Line::from(spans)
 }
 
-fn centered(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let v = ratatui::layout::Layout::vertical([
-        ratatui::layout::Constraint::Percentage((100 - percent_y) / 2),
-        ratatui::layout::Constraint::Percentage(percent_y),
-        ratatui::layout::Constraint::Percentage((100 - percent_y) / 2),
-    ])
-    .split(area);
-    ratatui::layout::Layout::horizontal([
-        ratatui::layout::Constraint::Percentage((100 - percent_x) / 2),
-        ratatui::layout::Constraint::Percentage(percent_x),
-        ratatui::layout::Constraint::Percentage((100 - percent_x) / 2),
-    ])
-    .split(v[1])[1]
-}

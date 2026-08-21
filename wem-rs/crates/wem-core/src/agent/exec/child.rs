@@ -61,7 +61,7 @@ pub(crate) fn collect_exit_code(
     for _ in 0..10 {
         if let Some(code) = child
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner()) // 锁毒化不放大：恢复数据继续
             .as_mut()
             .and_then(|c| c.try_wait().ok().flatten())
         {

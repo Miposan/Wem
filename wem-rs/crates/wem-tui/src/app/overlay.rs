@@ -84,7 +84,7 @@ impl OverlayState {
         let needle = self.filter.to_lowercase();
         self.resume_items
             .iter()
-            .filter(|s| needle.is_empty() || s.title.to_lowercase().contains(&needle))
+            .filter(|s| fuzzy_contains(&s.title, &needle))
             .collect()
     }
 
@@ -95,7 +95,7 @@ impl OverlayState {
             .iter()
             .enumerate()
             .rev()
-            .filter(|(_, h)| needle.is_empty() || h.to_lowercase().contains(&needle))
+            .filter(|(_, h)| fuzzy_contains(h, &needle))
             .map(|(i, _)| i)
             .collect()
     }
@@ -104,5 +104,24 @@ impl OverlayState {
 impl Default for OverlayState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// 子串匹配（大小写不敏感；needle 为空 = 恒真）。浮层过滤共用谓词：
+/// 会话过滤 / 历史搜索 / config 选择层（filtered_pick_items）
+pub(crate) fn fuzzy_contains(haystack: &str, needle_lower: &str) -> bool {
+    needle_lower.is_empty() || haystack.to_lowercase().contains(needle_lower)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fuzzy_contains;
+
+    #[test]
+    fn fuzzy_contains_case_insensitive_and_empty() {
+        assert!(fuzzy_contains("Hello Wem", ""));
+        assert!(fuzzy_contains("Hello Wem", "hello"));
+        assert!(fuzzy_contains("你好世界", "好世"));
+        assert!(!fuzzy_contains("Hello", "xyz"));
     }
 }

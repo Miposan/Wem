@@ -33,7 +33,7 @@ impl ExecManager {
     pub async fn spawn(&self, command: &str, workdir: Option<&Path>) -> Result<u64, String> {
         self.reap_exited();
         {
-            let procs = self.processes.lock().unwrap();
+            let procs = self.processes.lock().unwrap_or_else(|e| e.into_inner()); // 锁毒化不放大：恢复数据继续
             if procs.len() >= self.max {
                 return Err(format!("并发进程已达上限 {}（可先终止部分进程再重试）", self.max));
             }

@@ -70,6 +70,23 @@ pub fn wrap_lines_with_offsets(lines: &[Line<'static>], width: usize) -> (Vec<Li
     (out, offsets)
 }
 
+/// 居中弹窗区域（标准 ratatui 配方；config_form / picker 共用）
+pub(crate) fn centered_rect(percent_x: u16, percent_y: u16, area: ratatui::layout::Rect) -> ratatui::layout::Rect {
+    use ratatui::layout::{Constraint, Layout};
+    let v = Layout::vertical([
+        Constraint::Percentage((100 - percent_y) / 2),
+        Constraint::Percentage(percent_y),
+        Constraint::Percentage((100 - percent_y) / 2),
+    ])
+    .split(area);
+    Layout::horizontal([
+        Constraint::Percentage((100 - percent_x) / 2),
+        Constraint::Percentage(percent_x),
+        Constraint::Percentage((100 - percent_x) / 2),
+    ])
+    .split(v[1])[1]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,3 +138,4 @@ mod tests {
         }
     }
 }
+

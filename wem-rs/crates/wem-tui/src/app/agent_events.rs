@@ -11,6 +11,13 @@ use wem_protocol::event::{AgentEvent, Phase};
 
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, format_args_json};
 
+/// 取消硬超时：Cancelling 超过此时长仍未收到 Done/Error，强制回 Idle
+/// （abort RPC 可能丢失，不能让 UI 永远停在 Cancelling）
+const CANCEL_FORCE_IDLE: Duration = Duration::from_secs(8);
+/// 断联放弃阈值：覆盖 WS 客户端的 1-10s 重连退避；超过说明连接长时间
+/// 未恢复——放弃本 turn（否则 UI 永久停在等待态）
+const DISCONNECT_GIVEUP: Duration = Duration::from_secs(15);
+
 impl App {
     pub(crate) fn poll_agent_events(&mut self) {
         self.check_cancel_timeout();
@@ -48,7 +55,7 @@ impl App {
     fn check_cancel_timeout(&mut self) {
         if self.phase == AppPhase::Cancelling
             && let Some(started) = self.agent.cancel_started
-                && started.elapsed() > Duration::from_secs(8) {
+                && started.elapsed() > CANCEL_FORCE_IDLE {
                     self.phase = AppPhase::Idle;
                     self.agent.rx = None;
                     self.agent.cancel_started = None;
@@ -56,8 +63,8 @@ impl App {
     }
 
     /// turn 进行中断联兜底：事件推送与连接解耦后，重连成功即接上事件流
-    /// （Done 能到，UI 自然恢复）；断联超过 15s（覆盖 1-10s 重连退避）说明
-    /// 连接长时间未恢复——放弃本 turn，否则 UI 永久停在等待态。
+    /// （Done 能到，UI 自然恢复）；断联超过 DISCONNECT_GIVEUP 说明连接
+    /// 长时间未恢复——放弃本 turn，否则 UI 永久停在等待态。
     /// 健康连接下此检查零副作用。
     fn check_connection_lost(&mut self) {
         let waiting = matches!(
@@ -69,7 +76,7 @@ impl App {
             return;
         }
         let started = *self.agent.disconnected_since.get_or_insert_with(Instant::now);
-        if started.elapsed() > Duration::from_secs(15) {
+        if started.elapsed() > DISCONNECT_GIVEUP {
             self.chat.finalize_streaming();
             self.chat.push_entry(ChatEntry::Error {
                 text: "连接中断，回复已停止（重连后可继续对话）".into(),
@@ -90,7 +97,9 @@ impl App {
             return;
         }
         match event {
-            AgentEvent::TextDelta { text } => { self.chat.streaming_text.push_str(&text); self.phase = AppPhase::Streaming; self.scroll.auto_follow = true; }
+            // 流式输出不再强制跳底：用户翻看过历史时，新内容从底部增长、
+            // 视图保持原位（已在底部则渲染层继续贴底跟随）
+            AgentEvent::TextDelta { text } => { self.chat.streaming_text.push_str(&text); self.phase = AppPhase::Streaming; }
             AgentEvent::Thinking { text } => { self.chat.streaming_thinking.push_str(&text); }
             AgentEvent::ToolCallBegin { id, name, args } => {
                 let args_str = format_args_json(&args);
@@ -102,11 +111,9 @@ impl App {
                     started: std::time::Instant::now(),
                 });
                 self.phase = AppPhase::ExecutingTools;
-                self.scroll.auto_follow = true;
             }
             AgentEvent::ToolCallEnd { id, result_summary } => {
                 self.chat.finish_tool(&id, result_summary);
-                self.scroll.auto_follow = true;
             }
             AgentEvent::StepProgress { step, max_steps } => { self.chat.step = step; self.chat.max_steps = max_steps; }
             AgentEvent::PhaseChanged { phase } => {
@@ -117,6 +124,8 @@ impl App {
                     _ => {}
                 }
             }
+            // 权限审批必须强制跳底：不跳用户看不到审批提示，
+            // 对话会卡在 WaitingPermission 无法继续
             AgentEvent::PermissionRequired { message, suggestions, .. } => {
                 self.phase = AppPhase::WaitingPermission;
                 self.agent.pending_approval = None;
@@ -137,7 +146,6 @@ impl App {
                     self.chat.finalize_streaming();
                 }
                 self.chat.push_entry(ChatEntry::SystemInfo { text: format!("ℹ {text}") });
-                self.scroll.auto_follow = true;
             }
             AgentEvent::Done => {
                 self.chat.finalize_streaming();
@@ -159,6 +167,8 @@ impl App {
 
     pub async fn send_pending_message(&mut self) {
         let Some(text) = self.agent.pending_message.take() else { return };
+        // 用户主动发送自己的消息：跟随到自己的消息（区别于"新内容被动到达"）
+        self.scroll.auto_follow = true;
         // 空内容不允许发出（UI 已拦，这里兜底防内部路径把空消息送进 turn）
         if text.trim().is_empty() {
             self.phase = crate::app::AppPhase::Idle;

@@ -7,7 +7,7 @@
 use super::theme;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
@@ -28,7 +28,7 @@ pub fn render(f: &mut Frame, app: &App) {
 
 /// History：过滤行 + 历史列表（最近优先；Enter 填入输入框）
 fn render_history(f: &mut Frame, app: &App) {
-    let area = centered_rect(70, 60, f.area());
+    let area = super::layout::centered_rect(70, 60, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -94,7 +94,7 @@ fn render_history(f: &mut Frame, app: &App) {
 
 /// Session：过滤行 + 会话列表
 fn render_session(f: &mut Frame, app: &App) {
-    let area = centered_rect(70, 70, f.area());
+    let area = super::layout::centered_rect(70, 70, f.area());
     f.render_widget(Clear, area);
 
     // scope 徽标：● 本项目（accent）/ ◇ 全部（subtle）——Tab 切换
@@ -181,7 +181,7 @@ fn render_session(f: &mut Frame, app: &App) {
 
 /// Model：模型列表（当前模型行标注）
 fn render_model(f: &mut Frame, app: &App) {
-    let area = centered_rect(50, 60, f.area());
+    let area = super::layout::centered_rect(50, 60, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -231,7 +231,7 @@ fn render_model(f: &mut Frame, app: &App) {
 
 /// Help：按键速查 + 命令列表（只读；与 footer 的 hints 同源对齐）
 fn render_help(f: &mut Frame) {
-    let area = centered_rect(66, 78, f.area());
+    let area = super::layout::centered_rect(66, 78, f.area());
     f.render_widget(Clear, area);
 
     let block = Block::default()
@@ -377,18 +377,3 @@ fn format_time(iso: &str) -> String {
     }
 }
 
-/// 居中弹窗区域（标准 ratatui 配方）
-fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let v = Layout::vertical([
-        Constraint::Percentage((100 - percent_y) / 2),
-        Constraint::Percentage(percent_y),
-        Constraint::Percentage((100 - percent_y) / 2),
-    ])
-    .split(area);
-    Layout::horizontal([
-        Constraint::Percentage((100 - percent_x) / 2),
-        Constraint::Percentage(percent_x),
-        Constraint::Percentage((100 - percent_x) / 2),
-    ])
-    .split(v[1])[1]
-}
