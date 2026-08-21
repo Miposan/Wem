@@ -35,7 +35,9 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest<'_>) 
             let r = room.lock().await;
             (r.id.clone(), r.messages.len())
         };
-        cm.compact(&room, &chat_room_id, crate::agent::chat_room::MAIN_ACTOR, provider.as_ref(), &model, &persist).await;
+        // 自动压缩失败（消息太少/摘要失败/超时）：保持现状，带现状走——
+        // 下面的 after >= before 检查兜底防死循环
+        let _ = cm.compact(&room, &chat_room_id, crate::agent::chat_room::MAIN_ACTOR, provider.as_ref(), &model, &persist).await;
         let after = room.lock().await.messages.len();
         if after >= before {
             break; // 压缩无进展（消息太少/摘要失败）：带现状走，避免死循环

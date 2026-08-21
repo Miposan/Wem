@@ -104,6 +104,55 @@ impl AnthropicClient {
         }
     }
 
+    /// 消息端点候选（anthropic 兼容端点两种 base_url 形态）：
+    /// - 带 /v1（官方形态 https://api.anthropic.com/v1）→ {base}/messages
+    /// - 不带 /v1（deepseek/智谱兼容形态 https://.../anthropic）→
+    ///   先 {base}/messages（deepseek 认），404 壳再 {base}/v1/messages（智谱认）
+    fn messages_endpoints(base_url: &str) -> Vec<String> {
+        let base = base_url.trim_end_matches('/');
+        if base.ends_with("/v1") {
+            vec![format!("{base}/messages")]
+        } else {
+            vec![format!("{base}/messages"), format!("{base}/v1/messages")]
+        }
+    }
+
+    /// 发送消息请求（带端点候选；成功端点由调用方按响应特征判定后决定是否
+    /// 换下一个候选——stream 看 content-type，complete 看 body 404 壳）
+    async fn post_messages(
+        &self,
+        url: &str,
+        body: &MessagesRequest,
+    ) -> Result<reqwest::Response, ProviderError> {
+        self.client
+            .post(url)
+            .header("x-api-key", &self.api_key)
+            .header("anthropic-version", "2023-06-01")
+            .header("content-type", "application/json")
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| ProviderError::Network(e.to_string()))
+    }
+
+    /// 发送消息请求并读取完整响应体（非流式用）。非 2xx 报错；
+    /// 2xx 返回 body 文本（调用方判断 404 壳后决定是否换端点）
+    async fn send_and_read(
+        &self,
+        url: &str,
+        body: &MessagesRequest,
+    ) -> Result<String, ProviderError> {
+        let resp = self.post_messages(url, body).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body_text = resp.text().await.unwrap_or_default();
+            return Err(super::api_error(status.as_u16(), body_text));
+        }
+        resp.text()
+            .await
+            .map_err(|e| ProviderError::Network(e.to_string()))
+    }
+
     /// 将内部 Message 列表转换为 Anthropic API 要求的 JSON 格式
     ///
     /// 关键差异：
@@ -238,17 +287,15 @@ impl Provider for AnthropicClient {
             output_config: self.options.reasoning_effort.as_ref().map(|e| serde_json::json!({ "effort": e })),
         };
 
-        // ── 发送 HTTP 请求 ──
-        let resp = self
-            .client
-            .post(format!("{}/messages", self.base_url))
-            .header("x-api-key", &self.api_key)          // Anthropic 用这个 header 传 API Key
-            .header("anthropic-version", "2023-06-01")    // 必须，指定 API 版本
-            .header("content-type", "application/json")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| ProviderError::Network(e.to_string()))?;
+        // ── 发送 HTTP 请求（anthropic 兼容端点候选：不带 /v1 时先试
+        // {base}/messages，返回 404 壳（智谱）再切 {base}/v1/messages）──
+        let endpoints = Self::messages_endpoints(&self.base_url);
+        let mut resp = self.post_messages(&endpoints[0], &body).await?;
+        if endpoints.len() > 1 && looks_like_404_shell_response(&resp) {
+            // 第一个端点返回的是 404 壳（HTTP 200 但 body 是错误 JSON，
+            // 非 SSE 流）——切下一个候选（带 /v1 的端点）
+            resp = self.post_messages(&endpoints[1], &body).await?;
+        }
 
         // ── 处理非 2xx 错误 ──
         let status = resp.status();
@@ -311,27 +358,15 @@ impl Provider for AnthropicClient {
             output_config: None,
         };
 
-        let resp = self
-            .client
-            .post(format!("{}/messages", self.base_url))
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", "2023-06-01")
-            .header("content-type", "application/json")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| ProviderError::Network(e.to_string()))?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let status_code = status.as_u16();
-            let body_text = resp.text().await.unwrap_or_default();
-            return Err(super::api_error(status_code, body_text));
+        // ── 发送 HTTP 请求（anthropic 兼容端点候选）──
+        // 非流式成功响应也是 application/json，不能像 stream 那样看 content-type
+        // 判断 404 壳；只能读 body：{"code":500,"msg":"404 NOT_FOUND"} 即壳
+        let endpoints = Self::messages_endpoints(&self.base_url);
+        let mut body_text = self.send_and_read(&endpoints[0], &body).await?;
+        if endpoints.len() > 1 && is_404_shell_body(&body_text) {
+            body_text = self.send_and_read(&endpoints[1], &body).await?;
         }
-
-        let json: serde_json::Value = resp
-            .json()
-            .await
+        let json: serde_json::Value = serde_json::from_str(&body_text)
             .map_err(|e| ProviderError::Serialization(e.to_string()))?;
 
         Ok(json["content"]
@@ -348,6 +383,31 @@ impl Provider for AnthropicClient {
             .unwrap_or("")
             .to_string())
     }
+}
+
+/// 判断响应是否为「404 壳」：部分 anthropic 兼容端点（智谱）把路由 404 包在
+/// HTTP 200 响应体里（{"code":500,"msg":"404 NOT_FOUND"}），content-type 是
+/// application/json 而非正常的 text/event-stream。正常流式响应不会被误判
+/// （SSE content-type 不含 json）。判断只看 header 不读 body——读了会消费流。
+fn looks_like_404_shell_response(resp: &reqwest::Response) -> bool {
+    if !resp.status().is_success() {
+        return false;
+    }
+    resp.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|ct| ct.contains("application/json"))
+        .unwrap_or(false)
+}
+
+/// 判断 body 是否为 404 壳（非流式响应用，需读 body）：
+/// 智谱把路由 404 包成 {"code":500,"msg":"404 NOT_FOUND","success":false}。
+/// 正常响应（有 content 数组）不会被误判。
+fn is_404_shell_body(body: &str) -> bool {
+    let t = body.trim_start();
+    t.starts_with('{')
+        && (t.contains("\"404\"") || t.contains("NOT_FOUND") || t.contains("404 NOT_FOUND"))
+        && !t.contains("\"content\"")
 }
 
 /// Anthropic 流式解析器（跨事件有状态）
@@ -495,5 +555,39 @@ mod tests {
         assert_eq!(tr["tool_use_id"], "t1");
         assert_eq!(tr["content"][0]["type"], "text");
         assert_eq!(tr["content"][1]["type"], "image");
+    }
+
+    #[test]
+    fn messages_endpoints_covers_plain_and_v1_forms() {
+        // 官方形态（带 /v1）→ 单候选
+        assert_eq!(
+            AnthropicClient::messages_endpoints("https://api.anthropic.com/v1"),
+            vec!["https://api.anthropic.com/v1/messages"]
+        );
+        // deepseek/智谱兼容形态（不带 /v1）→ 双候选，/v1 变体兜底
+        assert_eq!(
+            AnthropicClient::messages_endpoints("https://open.bigmodel.cn/api/anthropic"),
+            vec![
+                "https://open.bigmodel.cn/api/anthropic/messages",
+                "https://open.bigmodel.cn/api/anthropic/v1/messages"
+            ]
+        );
+        assert_eq!(
+            AnthropicClient::messages_endpoints("https://api.deepseek.com/anthropic/"),
+            vec![
+                "https://api.deepseek.com/anthropic/messages",
+                "https://api.deepseek.com/anthropic/v1/messages"
+            ]
+        );
+    }
+
+    #[test]
+    fn is_404_shell_detects_zhipu_wrapped_404() {
+        // 智谱 404 壳：HTTP 200 但 body 是错误 JSON
+        assert!(is_404_shell_body(r#"{"code":500,"msg":"404 NOT_FOUND","success":false}"#));
+        // 正常响应：有 content 数组，不算壳
+        assert!(!is_404_shell_body(r#"{"id":"m1","content":[{"type":"text","text":"hi"}]}"#));
+        // 非 JSON body 不算壳
+        assert!(!is_404_shell_body("Internal Server Error"));
     }
 }

@@ -141,8 +141,8 @@ impl ContextManager {
         provider: &dyn Provider,
         model: &str,
         persist: &PersistFn,
-    ) {
-        compact::compact(self, room, chat_room_id, actor, provider, model, persist).await;
+    ) -> Result<(), String> {
+        compact::compact(self, room, chat_room_id, actor, provider, model, persist).await
     }
 
     /// 计量全量重估（pipeline 组装末尾调用）

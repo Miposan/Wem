@@ -174,7 +174,6 @@ impl AgentHub {
         }
 
         self.spawn_loop(id, &room, &runtime, user_msg).await
-            .map_err(|_| StartChatError::ChatRoomBusy)
     }
 
     /// 订阅全部房间的事件流（daemon 每连接转发任务用）
@@ -283,8 +282,7 @@ impl AgentHub {
                 let persist: PersistFn = Arc::new(move |id: &str, actor: &str, event: ChatRoomEvent| {
                     rm.append_chat_room_event(id, actor, event);
                 });
-                cm.lock().await.compact(&room, id, crate::agent::chat_room::MAIN_ACTOR, provider.as_ref(), &model, &persist).await;
-                Ok(())
+                cm.lock().await.compact(&room, id, crate::agent::chat_room::MAIN_ACTOR, provider.as_ref(), &model, &persist).await
             }
             Err(e) => Err(e),
         };
@@ -335,16 +333,17 @@ impl AgentHub {
         room: &Arc<Mutex<ChatRoom>>,
         runtime: &Arc<Mutex<AgentRuntime>>,
         user_msg: String,
-    ) -> Result<(), ChatError> {
+    ) -> Result<(), StartChatError> {
         let event_tx = self.chat_room_manager.get_event_sender(chat_room_id)
-            .ok_or(ChatError::Internal)?;
+            .ok_or(StartChatError::ChatRoomNotFound)?;
+        // 取消令牌跟随「这一轮」：start_chat_stream 已换新令牌并写入 runtime
         // 取消令牌跟随「这一轮」：start_chat_stream 已换新令牌并写入 runtime
         let cancel = runtime.lock().await.cancel.clone();
 
         let permission = runtime.lock().await.permission.clone();
         let context_manager = self.chat_room_manager
             .get_context_manager(chat_room_id)
-            .ok_or(ChatError::Internal)?;
+            .ok_or(StartChatError::ChatRoomNotFound)?;
 
         // 事件写入回调：ChatRoomManager 的 append_event（唯一写入路径，内部处理物化）
         let rm = self.chat_room_manager.clone();
@@ -386,12 +385,6 @@ pub struct ReloadSummary {
 }
 
 // ─── 错误类型 ──────────────────────────────────────────────────
-
-#[derive(Debug, thiserror::Error)]
-pub enum ChatError {
-    #[error("Internal error")]
-    Internal,
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartChatError {

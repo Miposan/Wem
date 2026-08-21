@@ -148,6 +148,8 @@ pub struct ConfigFormState {
     /// 选择层（PickModel/PickDefault）的候选与选中索引
     pub pick_items: Vec<String>,
     pub pick_selected: usize,
+    /// 选择层的过滤词（字符输入过滤候选，同 Session 浮层；空 = 全部）
+    pub pick_filter: String,
     /// 保存反馈（成功/失败消息，下一次操作清除）
     pub message: Option<String>,
     /// 有未保存改动（编辑/增删后置位，保存成功清零；据此做退出二次确认）
@@ -173,6 +175,7 @@ impl ConfigFormState {
             editing: None,
             pick_items: Vec::new(),
             pick_selected: 0,
+            pick_filter: String::new(),
             message: None,
             dirty: false,
             exit_armed: false,
@@ -187,6 +190,16 @@ impl ConfigFormState {
         self.providers
             .iter()
             .flat_map(|p| p.models.iter().map(|m| m.id.clone()))
+            .collect()
+    }
+
+    /// 选择层过滤后的候选（子串匹配，大小写不敏感；filter 空 = 全部）
+    pub fn filtered_pick_items(&self) -> Vec<&str> {
+        let needle = self.pick_filter.to_lowercase();
+        self.pick_items
+            .iter()
+            .filter(|m| super::overlay::fuzzy_contains(m, &needle))
+            .map(String::as_str)
             .collect()
     }
 
@@ -467,6 +480,7 @@ impl App {
                             .position(|m| *m == self.config_form.default_model)
                             .unwrap_or(0);
                         self.config_form.pick_items = models;
+                        self.config_form.pick_filter.clear();
                         self.config_form.stage = ConfigStage::PickDefault;
                     }
                 }
@@ -663,12 +677,18 @@ impl App {
     /// 选择层（PickModel / PickDefault）：↑↓ 导航、Enter 执行、Esc 返回
     fn handle_config_pick_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::KeyCode;
+        // 过滤输入中（有过滤词）→ j/k 让位为普通字符（对齐 Session 浮层：
+        // 否则含 j/k 的模型名永远无法输入）
+        let visible = self.config_form.filtered_pick_items();
+        let typing = !self.config_form.pick_filter.is_empty();
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
-                self.config_form.pick_selected = self.config_form.pick_selected.saturating_sub(1);
+                if !typing {
+                    self.config_form.pick_selected = self.config_form.pick_selected.saturating_sub(1);
+                }
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                if self.config_form.pick_selected + 1 < self.config_form.pick_items.len() {
+                if !typing && self.config_form.pick_selected + 1 < visible.len() {
                     self.config_form.pick_selected += 1;
                 }
             }
@@ -676,7 +696,7 @@ impl App {
                 // 添加选中模型进当前 provider（去重；可连续加，已添加的标 ✓）
                 ConfigStage::PickModel => {
                     if let ListRow::Provider(pi) = self.config_form.list_row
-                        && let Some(id) = self.config_form.pick_items.get(self.config_form.pick_selected).cloned()
+                        && let Some(id) = visible.get(self.config_form.pick_selected).map(|s| s.to_string())
                         && let Some(p) = self.config_form.providers.get_mut(pi)
                         && !p.models.iter().any(|m| m.id == id) {
                         p.models.push(ModelForm { id: id.clone(), vision: false, ctx: None });
@@ -687,14 +707,23 @@ impl App {
                 }
                 // 选定默认模型回列表
                 ConfigStage::PickDefault => {
-                    if let Some(m) = self.config_form.pick_items.get(self.config_form.pick_selected) {
-                        self.config_form.default_model = m.clone();
+                    if let Some(m) = visible.get(self.config_form.pick_selected) {
+                        self.config_form.default_model = m.to_string();
                         self.config_form.stage = ConfigStage::List;
                         self.config_form.dirty = true;
                     }
                 }
                 _ => {}
             },
+            // 过滤输入（同 Session 浮层：字符进 filter，Backspace 删）
+            KeyCode::Backspace => {
+                self.config_form.pick_filter.pop();
+                self.config_form.pick_selected = 0;
+            }
+            KeyCode::Char(c) => {
+                self.config_form.pick_filter.push(c);
+                self.config_form.pick_selected = 0;
+            }
             KeyCode::Esc => {
                 self.config_form.stage = match self.config_form.stage {
                     ConfigStage::PickModel => ConfigStage::Edit,
@@ -733,6 +762,9 @@ impl App {
             return;
         }
         let payload = to_json(&self.config_form);
+        // 保存前记录旧默认模型——default_model 变了才自动切换当前会话
+        // （用户改了默认模型通常是想立即用上；其他字段变更不误切）
+        let old_default = self.config_form.default_model.clone();
         match self.agent.client.write_agent_settings(&payload).await {
             Ok(()) => {
                 self.config_form.dirty = false;
@@ -752,6 +784,32 @@ impl App {
                         ),
                     };
                     self.config_form.field = field;
+                }
+                // 重拉模型列表（provider 可能新增/删减；/model 列表与
+                // 自动切换都依赖它是最新的）
+                if let Ok(models) = self.agent.client.list_models().await
+                    && !models.is_empty()
+                {
+                    self.agent.models = models;
+                }
+                // default_model 变了且新默认可用 → 自动切换当前会话模型，
+                // 右上角（env.model）立即更新，不必等新会话
+                let new_default = self.config_form.default_model.clone();
+                if old_default != new_default
+                    && !new_default.is_empty()
+                    && self.agent.models.contains(&new_default)
+                {
+                    match self.agent.client.set_chat_room_model(&self.agent.chat_room_id, &new_default).await {
+                        Ok(()) => {
+                            self.env.model = new_default.clone();
+                            self.config_form.message =
+                                Some(format!("✓ 已保存，模型已切换 → {new_default}"));
+                        }
+                        Err(e) => {
+                            self.config_form.message =
+                                Some(format!("✓ 已保存（但切换会话模型失败：{e}）"));
+                        }
+                    }
                 }
             }
             Err(e) => {
@@ -785,6 +843,7 @@ impl App {
             Ok(models) => {
                 self.config_form.pick_items = models;
                 self.config_form.pick_selected = 0;
+                self.config_form.pick_filter.clear();
                 self.config_form.stage = ConfigStage::PickModel;
                 self.config_form.message = None;
             }

@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
+use tokio::time::{Duration, timeout};
 
 use wem_protocol::message::{ContentBlock, Message};
 
@@ -16,6 +17,10 @@ use crate::agent::chat_room::ChatRoom;
 use crate::agent::loop_runner::PersistFn;
 use crate::agent::provider::Provider;
 
+/// 摘要生成超时：LLM 网络调用可能长时间无响应，不能永久挂起——
+/// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。
+const COMPACT_SUMMARIZE_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// 压缩结果：摘要消息 + 保留尾部（调用方组装派生视图）
 #[derive(Debug, Clone)]
 pub(crate) struct CompactOutcome {
@@ -23,16 +28,16 @@ pub(crate) struct CompactOutcome {
     pub retained_tail: Vec<Message>,
 }
 
-/// LLM 摘要（生成失败返回 None，历史保持原样下轮再试）
+/// LLM 摘要（生成失败返回 Err 带原因；历史保持原样）
 pub(crate) async fn summarize(
     messages: &[Message],
     system: &str,
     provider: &dyn Provider,
     model: &str,
     keep_tail: usize,
-) -> Option<CompactOutcome> {
+) -> Result<CompactOutcome, String> {
     if messages.len() <= keep_tail {
-        return None;
+        return Err("消息太少，无需压缩".to_string());
     }
 
     // 压缩边界对齐 tool 配对：保留的首条不能是 tool_result（孤儿 tool_result
@@ -60,13 +65,21 @@ pub(crate) async fn summarize(
         "Summarize the following conversation in a concise paragraph. \
          Keep key facts, decisions, and results.\n\n{summary_text}"
     ))];
-    let summary = provider.complete(system, &summary_prompt, 0.3, Some(model)).await.ok()?;
+    let summary = timeout(
+        COMPACT_SUMMARIZE_TIMEOUT,
+        provider.complete(system, &summary_prompt, 0.3, Some(model)),
+    )
+    .await
+    .map_err(|_| format!("摘要生成超时（{}s）", COMPACT_SUMMARIZE_TIMEOUT.as_secs()))?
+    .map_err(|e| format!("摘要生成失败: {e}"))?;
     let summary_msg = Message::user(format!("[Summary of earlier conversation: {summary}]"));
 
-    Some(CompactOutcome { summary: summary_msg, retained_tail })
+    Ok(CompactOutcome { summary: summary_msg, retained_tail })
 }
 
-/// 压缩入口：摘要 → 追加 boundary 事件 → 刷新房间派生视图
+/// 压缩入口：摘要 → 追加 boundary 事件 → 刷新房间派生视图。
+/// 失败返回 Err（历史保持原样）：自动压缩调用方忽略（下轮再试），
+/// 手动压缩（/compact）把原因展示给用户。
 pub(crate) async fn compact(
     cm: &mut ContextManager,
     room: &Arc<Mutex<ChatRoom>>,
@@ -75,12 +88,10 @@ pub(crate) async fn compact(
     provider: &dyn Provider,
     model: &str,
     persist: &PersistFn,
-) {
+) -> Result<(), String> {
     let messages = room.lock().await.messages.clone();
     let keep_tail = cm.policy().compact_keep_tail;
-    let Some(outcome) = summarize(&messages, "", provider, model, keep_tail).await else {
-        return; // 摘要失败：历史保持原样，下轮再试
-    };
+    let outcome = summarize(&messages, "", provider, model, keep_tail).await?;
     // boundary 追加进事件流（历史不改写；agent_id 字段为多视角压缩预留）
     persist(chat_room_id, actor, crate::agent::chat_room::events::ChatRoomEvent::CompactBoundary {
         agent_id: None,
@@ -88,4 +99,5 @@ pub(crate) async fn compact(
     });
     // 房间派生视图刷新：摘要 + 保留尾部
     room.lock().await.apply_compact(outcome.summary, outcome.retained_tail);
+    Ok(())
 }

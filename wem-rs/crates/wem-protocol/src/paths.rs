@@ -127,6 +127,10 @@ mod tests {
         // SAFETY: 环境变量只在本测试内摆弄，结束前还原
         unsafe { std::env::remove_var("WEM_DATA_ROOT") };
         unsafe { std::env::remove_var("WEM_ENV") };
+        // config_path_respects_env_override 并行时会设 WEM_CONFIG——
+        // 本测试断言 config_path() 落在 dev 数据根下，必须清掉避免读到
+        // 别的测试临时设置的 WEM_CONFIG（并行 env 污染的既有竞态）
+        unsafe { std::env::remove_var("WEM_CONFIG") };
 
         // dev（debug 编译默认）：项目根（.git 所在处）的 .wem_develop
         let dev_root = data_root();
