@@ -326,7 +326,7 @@ mod tests {
         let b = mgr.create_chat_room(AgentConfig::default());
         let mut all = mgr.subscribe_all_events();
 
-        mgr.get_event_sender(&a).unwrap().send(AgentEvent::Done).unwrap();
+        mgr.get_event_sender(&a).unwrap().send(AgentEvent::RunSettled).unwrap();
         mgr.get_event_sender(&b).unwrap().send(AgentEvent::TextDelta { text: "x".into() }).unwrap();
 
         let (room_a, _) = all.recv().await.unwrap();
@@ -336,7 +336,7 @@ mod tests {
 
         // 销毁 a：per-room 通道关闭，泵退出（用事件探针验证 a 不再投递）
         mgr.destroy_chat_room(&a);
-        mgr.get_event_sender(&b).unwrap().send(AgentEvent::Done).unwrap();
+        mgr.get_event_sender(&b).unwrap().send(AgentEvent::RunSettled).unwrap();
         let (room, _) = tokio::time::timeout(std::time::Duration::from_secs(1), all.recv())
             .await
             .expect("b 的泵仍在投递")
