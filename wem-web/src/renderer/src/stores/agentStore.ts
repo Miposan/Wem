@@ -393,7 +393,9 @@ function handleAgentEvent(ev: AgentEvent, set: SetFn, get: GetFn) {
       // 后台任务完成等提示：走提示条而非消息流（见 lastNotice 字段注释）
       set({ lastNotice: `ℹ ${ev.text}` })
       break
-    case 'done':
+    case 'turn_end':
+      break // turn 边界（hook 用；UI 无动作）
+    case 'run_settled':
       set({ streaming: false })
       break
     case 'error':
