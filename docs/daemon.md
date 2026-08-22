@@ -1,63 +1,80 @@
 # Daemon 服务形态（wem-daemon）
 
-> 状态：定稿。2026-08-22 首次成文。
-> 本文档是服务层的实施蓝图；实现与本文冲突时，要么改实现要么改文档并注明原因。
+> 状态：定稿。2026-08-22 首次成文，同日重写为完整版。
+> 本文档是服务层的实施蓝图；实现与文档冲突时，要么改实现要么改文档并注明原因。
 
-## 进程模型
+## 这份文档管什么
 
-编译产物只有一个 wem.exe。默认进终端界面；wem daemon 子命令进服务模式。终端界面启动时探测端口，没发现服务就 spawn 自己加 daemon 参数把它拉起来。
+wem-daemon（约 1800 行）：进程形态、生命周期、鉴权、接口面。它是个薄壳——业务逻辑全在 wem-core，这里只有初始化编排、连接管理和文件监视。打开 ws/ 目录应该只看到转发和投影，看到业务逻辑就是放错了地方（有一个例外：agent.config.read 的 key 打码是服务边界的投影行为，算转发的一部分）。
 
-服务模式包含完整的内核（wem-core 的 AgentHub：房间管理、模型路由、工具注册表、hook 引擎），是唯一的状态权威。桌面端（Electron）也连它——找 wem.exe、以 daemon 参数拉起、走同一条 WS 协议。
+## 进程模型：一个 exe，两种模式
 
-这是参考 Codex 的单二进制形态（一个 codex 二进制多子命令）之后拍板的（2026-08-20，binary_composition_root 记录）：进程身份单一、文件入口可以多个。
+编译产物只有 wem.exe。两个入口：
 
-## 生命周期：常驻和退休
+- `wem`（默认）：终端界面。启动时探测端口，daemon 没在跑就 spawn 自己加 daemon 参数拉起来
+- `wem daemon`：服务模式。完整内核（AgentHub：房间管理、模型路由、工具注册表、hook 引擎）加 HTTP/WS 接口
 
-服务有两种启动方式，行为不同：
+走到这个形态的路（2026-08-20 拍板）：最初是 wem 和 wem-daemon 两个 exe——TUI 启动要先编译 daemon 再跑 TUI 两步，分发拷两个文件。考虑过单二进制硬链接双名（busybox 模式）和维持双 exe，最后选了子命令（Codex 同款：一个 codex 二进制多子命令）。当时记录的教训：2026-08-14 曾立规矩「一个二进制两种模式是偷懒」，后来认识到那否定的其实是「一个进程身份混杂」（既是服务又是客户端），子命令模式进程身份依然单一——文件入口多和身份单一不冲突。
 
-**手动启动**（直接跑 wem daemon）常驻，直到进程被杀。调试看日志、以后放服务器都用这种。
+**服务是唯一的状态权威。** 所有会话、所有 agent 状态在 daemon 里。TUI 和桌面端随时可以崩掉重开——状态不丢，重连接上流。这是多端架构的地基（完整调研见 multi-client-architecture.md）。
 
-**被前端拉起**（--managed 标志，TUI 和 Electron 拉起时都带）有退休机制：客户端全部断开、没有任何回复在进行中，连续 60 秒无人回连，就优雅退出。宽限期挡住正常重启的间隙（TUI 关了再开、桌面端热重载）。
+## 生命周期：常驻与退休
 
-为什么需要退休：TUI 退出后服务不再被任何东西需要，留着就是孤儿进程——占端口（下次编译的新版起不来）、占内存。这个问题的调研记录在 multi-client-architecture.md 第五节。
+两种启动方式行为不同：
 
-实现要点：daemon 自己数 WS 连接（连接注册表）加查 hub.has_active_work（房间在干活就不算空闲），不依赖客户端退出时通知——连接断开在操作系统层面必然可见，客户端崩溃、被杀、断电全覆盖。
+**手动启动**（直接 wem daemon）常驻到被杀。使用场景：调试看日志（前台跑）、未来放服务器。显式启动显式管理，尊重用户意图。
 
-## 鉴权
+**被前端拉起**（--managed，TUI 和 Electron 拉起时都带）有退休机制：全部客户端断开、没有任何回复在进行中，连续 60 秒无人回连，优雅退出（axum graceful shutdown，在途请求处理完再走）。
 
-一条 64 位十六进制 token（两个 UUID 拼接），存在数据目录的 token 文件里，daemon 首次启动时生成。WS 握手带 ?token= 参数（浏览器 WebSocket 不能自定义 header，所以用 query），对不上回 401。设计目的：浏览器网页拿不到磁盘上的 token 文件，就进不来本机端口借 agent 执行命令。
+为什么需要退休（这个问题真实踩过）：TUI 退出后 daemon 不再被任何东西需要，但进程还活着——占着 6809 端口（下次编译的新版起不来，编译时「拒绝访问」就是它）、占内存、旧代码的行为还在服务。调研了三家（multi-client-architecture.md 第五节）：Codex 和 Claude Code 靠架构回避（内核在客户端里或云端），只有我们把常驻 daemon 当主路径，所以只有我们需要这个机制。
 
-## 版本协商
+实现要点：
 
-两个标识配合用：
+- **计数靠连接注册表**（WS 连接的 DashMap）加 hub.has_active_work（房间在干活就不算空闲——先把活干完再退）。不依赖客户端「退出时通知」——崩溃、被杀、断电时没人通知，连接断开在操作系统层面必然可见，这是唯一全覆盖的信号
+- **60 秒宽限**挡正常重启的间隙：TUI 关了马上重开、桌面端热重载，几秒的断连不该杀 daemon。宽限期里有人回连就重置
+- **has_active_work 的 try_lock 技巧**：runtime 锁被 turn 主流程占着本身就说明在干活，锁拿不到直接算活跃
 
-- GIT_VERSION：git 短哈希加 dirty 标记，build.rs 编译期生成。标识构建。客户端启动时和 server.info 对比，不一致说明 daemon 是没重启的旧版（服务是常驻进程，改完代码不重启就连着旧的）
-- PROTOCOL_VERSION：手维护的常量（当前 1）。标识协议语义。做不兼容的协议变更时 +1
+## 鉴权：一条 token
+
+64 位十六进制 token（两个 UUID 拼接），daemon 首次启动生成，存数据目录的 token 文件。WS 握手带 ?token= 参数——为什么用 query 不用 header：浏览器原生 WebSocket 不能自定义 header。对不上回 401。
+
+防的威胁模型：本机浏览器里打开的网页（被恶意页面诱导访问 127.0.0.1:6809）借你的 agent 执行命令。网页拿不到磁盘上的 token 文件，所以进不来。对比信任边界：Electron renderer 经 IPC 找 main 要 token——它是本机应用的一部分，有资格拿。
+
+恒时比较（token_matches）防时序攻击——个人工具上属于顺手做对的级别。
+
+## 版本协商：两个标识各管一件事
+
+- **GIT_VERSION**：build.rs 编译期取 git 短哈希加 dirty 标记。标识构建。客户端启动时和 server.info 对比——不一致说明 daemon 是没重启的旧构建（常驻进程的经典坑：改了代码、cargo build 了，但连着的还是旧的）。TUI 连接时警告，Electron main 同样比对
+- **PROTOCOL_VERSION**：手维护常量（当前 1）。标识协议语义。做不兼容协议变更时 +1。个人开发期靠 git 版本就够；发布后客户端和 daemon 各自升级漂移，语义版本才是判断「两端能不能对话」的依据
 
 ## 热重载
 
-wem.json 变更时自动重载（config_watcher.rs），300ms 防抖（保存后静默窗口，事件风暴归并为一次）。重载内容：providers、模型注册表、hook 引擎。生效语义：下一轮对话（正在跑的 turn 不中断）。不在热更范围（要重启）：MCP 连接、数据库路径。
+wem.json 变更自动重载（config_watcher.rs）：文件监视事件 300ms 防抖（保存触发的多个事件归并为一次重载；用户写到一半保存是常见形态，保留旧配置下次保存再试，不报错刷屏）。重载内容：providers、模型注册表、hook 引擎。生效语义：下一轮对话——正在跑的 turn 不中断，跑完自然切换。
 
-reload 走两阶段提交（hub.reload_config）：先构建全部新配置，全部成功才替换状态，任一步失败保留旧态——避免「全局新配置配运行时旧状态」的分裂。
+两阶段提交（hub.reload_config）：先构建全部新配置（providers 构建成功、注册表构建成功），全部成功才替换全局状态。任一步失败保留旧态——避免「全局配置是新的一半、运行时是旧的一半」的分裂状态。
+
+不在热更范围（要重启）：MCP 连接（重连的副作用大）、数据库路径、端口绑定。
 
 ## 接口面
 
-HTTP 只剩一个：GET /api/v1/health（返回 status 和两个版本号，免鉴权——探活发生在拿到 token 之前，且只回状态无敏感数据）。历史上 HTTP 还承载过 settings 端点，2026-08-22 迁到 WS 后删除（settings.get / settings.set 两个 RPC），require_token 中间件和 CORS 配置随之退役。
+**HTTP 只剩一个：GET /api/v1/health**，返回 status 加两个版本号，免鉴权（探活发生在拿到 token 之前，且只回状态无敏感数据）。Electron main 的 daemon 探活用。
 
-其余全部走 WS（/ws）上的 JSON-RPC，命名空间目录见 protocol.md。服务模块本身不含业务逻辑——只有转发和投影（例如 agent.config.read 的 api_key 打码是服务边界的投影行为）。
+历史上 HTTP 还承载过 /api/v1/settings（Electron 时代的遗留，Bearer 鉴权中间件加 CORS 一整套就是为它服务的）。2026-08-22 迁到 WS（settings.get / settings.set 两个 RPC，settings.json 的 KV 读写），HTTP 面收缩到只剩 health，require_token 中间件和 CORS 配置随之删除——web 端的 axios 基座也退役了，renderer 全走 WS。
+
+**WS（/ws）承载其余一切**：JSON-RPC 命名空间见 protocol.md。每连接一个 agent 事件转发任务（订阅 hub 的全局事件流，按连接推送）——事件推送与连接解耦，客户端断线重连后新连接自动接上流。
 
 ## 模块清单
 
 | 模块 | 职责 |
 |---|---|
-| daemon_main | wem daemon 子命令入口（日志、初始化、run_server） |
-| init | 初始化序列：config → db → provider → tools → runtime |
-| server | axum 应用（health 路由 + WS 路由 + 退休监控） |
-| state | AgentState（AgentHub 的容器） |
-| ws/handler | 连接生命周期 + method 总路由 |
-| ws/agent_rpc | chat_rooms/chat_room/agent/projects 命名空间 |
-| ws/knowledge_rpc | documents/blocks 命名空间 |
-| ws/broadcaster | 知识库变更 → 全部连接的 notification 广播 |
-| settings | settings.json 读写（KV 存储，前端管 schema） |
-| config_watcher | 文件监视 + 防抖 + 热重载 |
-| logging | 文件常驻日志（daily 滚动）+ dev 控制台 |
+| daemon_main | wem daemon 子命令入口（日志、init、run_server） |
+| init | 初始化序列：config → db → providers → tools → runtime（组件构建的单一入口） |
+| server | axum 应用（health 路由 + WS 路由）加退休监控（retire_when_idle） |
+| state | AgentState（AgentHub 的薄容器） |
+| ws/handler | 连接生命周期、握手鉴权、method 总路由 |
+| ws/agent_rpc | chat_rooms / chat_room / agent / projects 命名空间 |
+| ws/knowledge_rpc | documents / blocks 命名空间 |
+| ws/broadcaster | 知识库变更（StoreEvent）→ 全部连接的 notification 广播 |
+| settings | settings.json 读写（后端不关心 schema，前端管校验） |
+| config_watcher | 文件监视、防抖、调 hub.reload_config |
+| logging | 文件日志（daily 滚动）加 dev 模式控制台输出 |
