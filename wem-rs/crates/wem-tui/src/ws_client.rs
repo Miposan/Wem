@@ -104,7 +104,7 @@ impl AgentClient {
         let (tx, rx) = oneshot::channel();
         self.state.pending.lock().await.insert(id, tx);
 
-        let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let req = wem_protocol::jsonrpc::Request::new(wem_protocol::jsonrpc::Id::Num(id as i64), method, params);
         {
             let mut write = self.state.write.lock().await;
             let Some(w) = write.as_mut() else {
@@ -113,7 +113,7 @@ impl AgentClient {
             };
             // 发送同样受 SEND_TIMEOUT 保护：写锁是全局串行点，一个卡死的
             // 发送会冻结所有后续 rpc（见 keepalive 注释）
-            match tokio::time::timeout(SEND_TIMEOUT, w.send(WsMessage::Text(req.to_string().into()))).await {
+            match tokio::time::timeout(SEND_TIMEOUT, w.send(WsMessage::Text(serde_json::to_string(&req).unwrap_or_default().into()))).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {
                     self.state.pending.lock().await.remove(&id);

@@ -61,9 +61,60 @@ pub(crate) async fn summarize(
         .filter_map(|m| m.text_content())
         .collect::<Vec<_>>()
         .join("\n");
+    // 文件操作史：从被压缩段提取工具调用里的文件路径（file_read/file_write/
+    // apply_patch/grep/glob 的 path 参数），跨次压缩累计去重——多轮压缩后
+    // 模型仍知道这个会话碰过哪些文件（Pi 的 CompactionDetails 继承语义）
+    let files = extract_file_paths(&messages[..split_point]);
+    // 结构化 checkpoint（对齐 Pi：给「下一个接手的 LLM」用，固定节结构
+    // 保证压缩产出可预期；二次压缩走同一格式自然形成增量更新）
     let summary_prompt = vec![Message::user(format!(
-        "Summarize the following conversation in a concise paragraph. \
-         Keep key facts, decisions, and results.\n\n{summary_text}"
+        concat!(
+            "The messages above are a conversation to summarize. ",
+            "Create a structured context checkpoint summary that another LLM will use to continue the work.
+
+",
+            "Use this EXACT format:
+
+",
+            "## Goal
+[What the user is trying to accomplish]
+
+",
+            "## Constraints & Preferences
+- [Constraints/preferences/requirements from user, or (none)]
+
+",
+            "## Progress
+### Done
+- [x] [Completed tasks/changes]
+### In Progress
+- [ ] [Current work]
+### Blocked
+- [Issues preventing progress, or (none)]
+
+",
+            "## Key Decisions
+- **[Decision]**: [Brief rationale]
+
+",
+            "## Next Steps
+1. [Ordered list of what should happen next]
+
+",
+            "## Critical Context
+- [Data, examples, file paths, error messages needed to continue]
+
+",
+            "Files touched in this conversation: {files}
+
+",
+            "Keep each section concise. Preserve exact file paths, function names, and error messages.
+
+",
+            "{summary_text}"
+        ),
+        files = files,
+        summary_text = summary_text,
     ))];
     let summary = timeout(
         COMPACT_SUMMARIZE_TIMEOUT,
@@ -100,4 +151,22 @@ pub(crate) async fn compact(
     // 房间派生视图刷新：摘要 + 保留尾部
     room.lock().await.apply_compact(outcome.summary, outcome.retained_tail);
     Ok(())
+}
+
+/// 从消息段提取工具调用涉及的文件路径（去重排序；供摘要的 Files touched 段）
+fn extract_file_paths(messages: &[Message]) -> String {
+    use std::collections::BTreeSet;
+    let mut paths = BTreeSet::new();
+    for msg in messages {
+        for block in &msg.content {
+            if let ContentBlock::ToolUse { input, .. } = block
+                && let Some(p) = input.get("path").and_then(|v| v.as_str()) {
+                    paths.insert(p.to_string());
+                }
+        }
+    }
+    if paths.is_empty() {
+        return "(none)".to_string();
+    }
+    paths.into_iter().collect::<Vec<_>>().join(", ")
 }

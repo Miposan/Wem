@@ -227,7 +227,10 @@ pub(super) async fn handle(
         }
         // daemon 版本（git 短哈希 + dirty 标记）；客户端连接时对比自己的，
         // 不一致说明 daemon 是没重启的旧版
-        "server.info" => to_value(json!({ "version": wem_protocol::GIT_VERSION })),
+        "server.info" => to_value(json!({
+            "version": wem_protocol::GIT_VERSION,
+            "protocol_version": wem_protocol::jsonrpc::PROTOCOL_VERSION,
+        })),
         // ─── 项目聚合（projects.*）─────────────────────────────
         "projects.list" => to_value(json!({ "projects": runtime.list_projects() })),
         _ => Err(AppError::BadRequest(format!("未知 method: {method}（METHOD_NOT_FOUND）"))),

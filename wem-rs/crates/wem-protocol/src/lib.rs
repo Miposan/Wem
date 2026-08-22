@@ -13,6 +13,7 @@ pub mod paths;
 include!(concat!(env!("OUT_DIR"), "/git_version.rs"));
 pub mod hooks;
 pub mod injection;
+pub mod jsonrpc;
 pub mod knowledge;
 pub mod message;
 pub mod permission;

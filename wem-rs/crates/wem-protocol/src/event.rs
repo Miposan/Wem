@@ -88,7 +88,12 @@ pub enum AgentEvent {    TextDelta { text: String },
     Usage { input_tokens: u32, output_tokens: u32, context_used: u32, context_max: u32 },
     /// 系统提示（后台任务完成通知等非对话方来源的可见信息；客户端按提示条渲染）
     SystemNotice { text: String },
-    Done,
+    /// 单个 turn 结束（一次模型调用 + 工具执行批次完成；后面可能还有
+    /// 自动续跑——压缩、排队 followUp 都会让 loop 再转起来）
+    TurnEnd,
+    /// 整个运行尘埃落定：自动重试、压缩、排队续跑都不会再发生。
+    /// UI 恢复可输入用这个（对齐 Pi 的 agent_settled 语义）
+    RunSettled,
     Error { message: String },
 }
 

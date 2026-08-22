@@ -23,7 +23,7 @@ impl AgentLoop {
     pub(crate) async fn execute_tools(
         &self,
         _room: &Arc<Mutex<ChatRoom>>,
-        tool_calls: &[PendingToolCall],
+        tool_calls: &[&PendingToolCall],
         allowed_tools: &[String],
         working_dir: &std::path::Path,
         room_id: &str,

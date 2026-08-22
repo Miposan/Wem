@@ -322,15 +322,37 @@ impl AgentLoop {
             }
 
             self.advance_phase(&mut phase, Phase::ExecutingTools)?;
-            let results = self
+            // 截断防御：args 解析失败的调用不执行，直接产出错误 tool_result
+            // （输出被 token 上限截断时参数是半截 JSON，执行结果不可预期；
+            // 判错结果回传模型让它重发，且配对不变量不破——每个 tool_use
+            // 都有对应 tool_result）
+            let mut results: Vec<(String, ToolResult)> = Vec::new();
+            let mut runnable: Vec<&PendingToolCall> = Vec::new();
+            for tc in &output.tool_calls {
+                if serde_json::from_str::<serde_json::Value>(&tc.args_json).is_ok() {
+                    runnable.push(tc);
+                } else {
+                    tracing::warn!(tool = %tc.name, "tool_call 参数不是合法 JSON（疑似截断），跳过执行");
+                    results.push((
+                        tc.id.clone(),
+                        ToolResult {
+                            content: "参数无效（疑似输出被截断），请重新发起该调用".to_string(),
+                            images: Vec::new(),
+                            is_error: true,
+                        },
+                    ));
+                }
+            }
+            let executed = self
                 .execute_tools(
                     room,
-                    &output.tool_calls,
+                    &runnable,
                     &turn.allowed_tools,
                     &turn.working_dir,
                     &room_id,
                 )
                 .await;
+            results.extend(executed);
             // Anthropic 协议要求 tool_result 与 tool_use 同序：execute_tools 并发执行
             // 返回完成序，需按调用序（output.tool_calls）回正，否则 anthropic/deepseek 端点 400。
             let results = Self::reorder_tool_results(results, &output.tool_calls);
@@ -376,6 +398,8 @@ impl AgentLoop {
             }
 
             self.persist_tool_results(room, &room_id, results).await;
+            // turn 边界信号（hook/扩展消费；UI 忽略）
+            let _ = self.event_tx.send(AgentEvent::TurnEnd);
             self.advance_phase(&mut phase, Phase::PreparingTurn)?;
         }
     }
@@ -670,7 +694,7 @@ impl AgentLoop {
     async fn finish_completed(&self) {
         self.runtime.lock().await.finish_request();
         self.runtime.lock().await.set_state(SessionState::Completed);
-        let _ = self.event_tx.send(AgentEvent::Done);
+        let _ = self.event_tx.send(AgentEvent::RunSettled);
     }
 
     /// 按 tool_use 顺序重排工具执行结果（Anthropic 协议：tool_result 必须与 tool_use 同序）。

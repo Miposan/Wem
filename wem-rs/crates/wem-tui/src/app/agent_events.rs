@@ -90,7 +90,7 @@ impl App {
     fn handle_agent_event(&mut self, event: AgentEvent) {
         if self.phase == AppPhase::Cancelling {
             match event {
-                AgentEvent::Done => { self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; self.release_queued(); }
+                AgentEvent::RunSettled => { self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; self.release_queued(); }
                 AgentEvent::Error { message } => { self.chat.push_entry(ChatEntry::Error { text: message }); self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; self.release_queued(); }
                 _ => {}
             }
@@ -115,6 +115,8 @@ impl App {
             AgentEvent::ToolCallEnd { id, result_summary } => {
                 self.chat.finish_tool(&id, result_summary);
             }
+            // 单 turn 结束：UI 无动作；事件为 hook/扩展提供 turn 边界信号
+            AgentEvent::TurnEnd => {}
             AgentEvent::StepProgress { step, max_steps } => { self.chat.step = step; self.chat.max_steps = max_steps; }
             AgentEvent::PhaseChanged { phase } => {
                 match phase {
@@ -147,7 +149,7 @@ impl App {
                 }
                 self.chat.push_entry(ChatEntry::SystemInfo { text: format!("ℹ {text}") });
             }
-            AgentEvent::Done => {
+            AgentEvent::RunSettled => {
                 self.chat.finalize_streaming();
                 self.phase = AppPhase::Idle;
                 self.agent.rx = None;
