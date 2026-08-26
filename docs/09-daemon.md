@@ -55,6 +55,8 @@ wem.json 变更自动重载（config_watcher.rs）：文件监视事件 300ms �
 
 不在热更范围（要重启）：MCP 连接（重连的副作用大）、数据库路径、端口绑定。
 
+MCP 连接策略：启动时逐 server 独立连接，单个失败记 warn 跳过（不拖垮其他 server，全部失败也正常启动只是没有 MCP 工具）；运行期断线由 McpTool 调用时按需重连（重新 spawn + 握手）重试一次，工具集签名不变——重连只恢复可用性，列表变更仍要重启。
+
 ## 接口面
 
 **HTTP 只剩一个：GET /api/v1/health**，返回 status 加两个版本号，免鉴权（探活发生在拿到 token 之前，且只回状态无敏感数据）。Electron main 的 daemon 探活用。

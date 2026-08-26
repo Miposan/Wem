@@ -3,9 +3,9 @@
 > 状态：定稿。2026-08-22 首次成文，同日重写为完整版。
 > 本文档是工具和权限的实施蓝图；实现与文档冲突时，要么改实现要么改文档并注明原因。
 
-# 工具系统
+## 工具系统
 
-## Tool trait：一个工具长什么样
+### Tool trait：一个工具长什么样
 
 每个工具实现 tools/context.rs 的 Tool trait。必须实现的：name、description（给模型的一句话）、input_schema（参数的 JSON Schema）、prompt（给模型的用法说明，进 system prompt 的工具指南段）、category、execute。
 
@@ -19,7 +19,7 @@
 
 **注册表**（registry.rs）：名字 → 实例的表，附带 tool_defs（发模型的 schema 列表，按白名单过滤）和 tool_prompts（system prompt 的工具指南段）。每个房间的 AgentConfig.allowed_tools 白名单决定模型可见的工具集（空 = 全部——默认给全量，白名单是子 agent 精简策略的预留）。
 
-## 工具清单与选型
+### 工具清单与选型
 
 | 工具 | 来源 | 说明 |
 |---|---|---|
@@ -34,7 +34,7 @@
 | get_context_remaining / current_time / background_task_list | 内置 | 模型自省用 |
 | MCP 工具 | 配置 | wem.json 的 mcp_servers 连接的外部工具，经统一注册表进同一白名单体系 |
 
-## shell_exec 的防挂死
+### shell_exec 的防挂死
 
 场景：模型跑 cargo test，预计 10 分钟。或者跑了一个等 stdin 的命令，永远不会结束。
 
@@ -44,7 +44,7 @@
 
 长任务的正道是 run_in_background：立即返回任务 id，完成后 SystemNotice 通知加新 turn（见 agent-loop.md 的后台任务节）。
 
-## web_fetch 的 SSRF 防线
+### web_fetch 的 SSRF 防线
 
 web_fetch 按只读工具放行（无逐次审批），代价是必须防模型被网页内容诱导攻击内网。防线在 discovery 同级的 web_ops.rs：
 
@@ -58,7 +58,7 @@ web_fetch 按只读工具放行（无逐次审批），代价是必须防模型�
 
 web_search（Tavily）按配置注册：wem.json 配了 [agent].web_search.env_key 且环境变量非空才注册——没配 key 模型看不到这个工具，避免无效调用（模型调了必失败的工具是浪费一轮）。
 
-# 权限引擎
+## 权限引擎
 
 ## bypass 模型：全自动不等于无条件放行
 

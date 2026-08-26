@@ -1,90 +1,126 @@
 # 协议层设计（wem-protocol）
 
-> 状态：定稿。2026-08-22 首次成文，同日重写为完整版。
-> 本文档是协议层的实施蓝图；实现与文档冲突时，要么改实现要么改文档并注明原因。
 
-## 这层是什么，为什么独立成 crate
+## 这层是什么
 
-wem-protocol 是客户端和服务端之间的契约：纯数据类型加少量编解码，约 2000 行。wem-daemon 和 wem-tui 都依赖它，但两个客户端方向不依赖内核——wem-tui 的 [dependencies] 里没有 wem-core（dev-dependencies 里有，测试替身 MemoryDaemon 用）。
+wem-protocol 大约 2000 行，放的是客户端和内核之间的约定：消息长什么样、有哪些事件、RPC 怎么编解码、配置怎么读写。TUI 和桌面端都依赖它，但都不依赖 wem-core——TUI 的依赖清单里只有 wem-protocol。
 
-这条规矩的来源：客户端的代码（TUI、未来的移动端、第三方）只需要知道「怎么和内核对话」。协议独立成 crate 后，改内核不碰客户端编译；改协议，两端同时出编译错误——错误在编译期出现好过运行期的行为漂移。参考对象是 Codex 的 app-server-protocol（Pi 同构，见 pi 笔记第 6 节的依赖图对照）。
+为什么这样分：TUI 要跟内核说话，但不该把内核的代码也编译进去。分成独立的 crate 之后，内核怎么改，客户端不用重编；协议一变，daemon 和客户端编译时立刻报错，不用等跑起来才发现对不上。
 
-**「纯数据」的唯一例外**是 config.rs 的读写函数：配置文件解析逻辑复杂（查找链、环境变量覆盖、快照提交），两端都要用，放协议层比复制一份强。
+这层只放数据类型和两个常量。DEFAULT_PORT 是两端共用的连接端口——daemon 在 wem.json 或 --port 参数里改，客户端在 WEM_PORT 环境变量里改。打码契约（config.rs 的 is_masked_key）是 API key 的往返约定：daemon 读配置时把 key 打码成「***加尾四位」，表单写回时按这个标记还原。
 
-## 消息模型：从一条消息的一生说起
+配置文件的查找和读写曾经也在这层，2026-08-27 下沉到了 daemon 的 config_file。配置文件是 daemon 的资产，TUI 现在完全不读它——连接端口用常量，主题用自己的状态文件。
 
-协议的核心是 message.rs 的 Message（角色 + 内容块列表）。看一条消息的完整旅程，顺便把规矩过一遍：
+## 消息模型
 
-你在 TUI 输入「修一下测试」。这变成一条 user 消息（Role::User，一个 Text 块），经 chat_room.send 落进事件流。loop 组装上下文时把它和历史一起交给 provider client，client 投影成各家协议的格式（Chat 的 messages 数组、Anthropic 的 user turn）。模型回复是 assistant 消息，可能带三种块：Thinking（思考链）、Text（正文）、ToolUse（工具调用，带 id）。工具结果回来是 user 消息带 ToolResult 块（tool_use_id 指回调用）。
+先看一条消息从输入到模型的全过程，规矩在过程里自然出现。
 
-这个模型上立着三条跨协议规矩（头注释是权威说明，这里讲为什么）：
+你在 TUI 输入「修一下测试」按回车。这句话变成一条 user 消息：角色是 User，内容是一个 Text 块。它经过 chat_room.send 存进事件流。
 
-**ToolUse 和 ToolResult 必须配对。** Anthropic 端点严格执行：assistant 的每个 tool_use 必须在下一条 user 消息里有同 id 的 tool_result，孤儿任何一边直接 400（deepseek 的 anthropic 端点同样严格——实测踩过）。守这条不变量的防线有三道，各守一段：
+loop 拿到这轮要发的消息，交给 provider。provider 负责把它翻译成各家 API 要的格式，翻译细节在 provider 文档里讲。
 
-- 正常路径（loop_runner）：工具批次执行完，按调用顺序回填——并发执行返回完成序，必须 reorder
-- 中断路径（loop_runner）：用户 Ctrl+C 时 assistant 可能已带 ToolUse 落盘，loop 补「已取消」的 ToolResult
-- 组装出口（context/validate.rs 的 ensure_tool_pairing）：前两道之外的漏网（历史遗留的坏数据、未来新路径的 bug）在组装发送视图时兜底——孤儿 ToolUse 从发送视图移除，不伪造结果，历史本身不改
+模型回复是一条 assistant 消息，里面可能有三种块：
 
-三道的分工哲学：前两道保证数据源头干净（落库的历史是对的），第三道保证无论历史怎么样，发出去的请求合法。改写历史的路径都要过这三关（压缩的 boundary 也只落在配对完整边界）。
+- Thinking，思考过程。deepseek 和 glm 的思考链在 Chat 协议里走 reasoning_content 字段，Anthropic 用 thinking 块。工具轮的思考链必须回传——模型要看自己上一步想了什么，推理才接得上。完整的回传规矩写在 message.rs 的头注释里，三个 provider 各自遵守
+- Text，正文
+- ToolUse，模型想调工具。带一个 id，后面靠这个 id 配对
 
-**Thinking 只在 assistant 消息里，回传有各协议的规矩。** deepseek/glm 的思考链经 Chat 协议的 reasoning_content 往返；Anthropic 用 thinking 块。哪些轮次的 thinking 要回传（工具轮必须带，否则模型看不到自己上一步的推理）、怎么投影，规矩在 message.rs 头注释，三个 client 各自遵守。
+工具执行完，结果包装成 user 消息里的 ToolResult 块，tool_use_id 指回发起的调用。
 
-**Image 存路径不存字节。** 内部模型里图片是路径引用；物化（读文件、base64）发生在投影时，带 mtime 缓存（历史里的图每轮请求全量重发，不缓存每轮都是磁盘 IO 加 MB 级编码）。vision: false 的模型收到图片降级成文字占位——发图必 400，降级是唯一可行解。
+### 规矩一：ToolUse 和 ToolResult 必须配对
 
-## 事件流：daemon 说什么，客户端听什么
+Anthropic 的接口严格要求：assistant 消息里的每个 tool_use，必须紧跟着一条 user 消息，里面有相同 id 的 tool_result。少一个、多一个、顺序不对，接口都返回 400。deepseek 的 Anthropic 兼容端点同样严格，我们实测踩过。
 
-daemon 通过 WS 推 AgentEvent（包一层 AgentEventNotification 带上 chat_room_id，客户端按当前观察的房间过滤）。事件目录（event.rs）：
+守这条规矩的防线有三道，各管一段。
 
-| 类别 | 事件 | 消费者 |
+第一道在正常流程里。工具批次执行完，结果按模型发起的顺序回填。这里有个坑：工具是并发执行的，返回顺序是完成顺序，和发起顺序不一样，而 Anthropic 要求 tool_result 跟 tool_use 同序。所以执行完要按发起顺序重排一遍，重排的代码是 loop_runner 里的 reorder_tool_results。
+
+第二道在中断时。你按 Ctrl+C，模型已经发起的工具调用可能刚落库、还没执行。loop 补一条「已取消」的 ToolResult，让配对完整。不补的话，下次组装上下文，历史里就有一个没有结果的调用，发出去就是 400。
+
+第三道在组装出口，代码是 context/validate.rs 的 ensure_tool_pairing。前两道保证新产生的数据是干净的，但历史里可能存着以前出错时留下的坏数据。第三道在每次组装发送内容时检查一遍，把没有配对的 ToolUse 从发送内容里删掉。只删发送内容，历史本身不动。
+
+三道的分工：前两道让落库的数据是对的，第三道保证不管历史里有什么，发出去的请求合法。
+
+### 规矩二：Thinking 只出现在 assistant 消息里
+
+回传时各协议有各家的格式，投影规则在 message.rs 头注释里。容易出错的一点：工具轮的思考链必须回传，否则模型看不到自己上一步想了什么，下一步的推理会断。
+
+### 规矩三：图片存路径不存字节
+
+内部模型里 Image 块存的是文件路径。真要发给模型时才读文件、编码成 base64，翻译成各家要的格式。编码结果有缓存——历史里的图片每轮请求都会重发，不缓存的话每轮都要读一次磁盘加一次编码。
+
+没声明 vision 能力的模型收到图片时，图片降级成一句文字说明。给不支持图片的模型发图，接口直接 400，降级是唯一可行的处理。
+
+## 事件流
+
+daemon 通过 WebSocket 推 AgentEvent。每条事件带上 chat_room_id——daemon 广播所有房间的事件，客户端按自己正在看的房间过滤。
+
+事件清单：
+
+| 类别 | 事件 | 谁消费 |
 |---|---|---|
 | 流式 | TextDelta、Thinking | 聊天区实时渲染 |
-| 工具 | ToolCallBegin、ToolCallEnd、StepProgress | 工具卡状态 |
-| 状态 | PhaseChanged、Usage | header 的 ctx%、footer 的 working N/M |
+| 工具 | ToolCallBegin、ToolCallEnd、StepProgress | 工具卡 |
+| 状态 | PhaseChanged、Usage | 状态栏的上下文占用百分比 |
 | 交互 | PermissionRequired、SystemNotice | 审批浮层、提示条 |
-| 边界 | TurnEnd、RunSettled、Error | UI 恢复输入态；hook（未来） |
+| 边界 | TurnEnd、RunSettled、Error | 界面恢复输入 |
 
-**TurnEnd 和 RunSettled 的区分**（2026-08-22 拆分，此前只有一个 Done）：TurnEnd 在每个工具批次完成时发——一次模型调用加工具执行结束，但自动压缩、未来的排队消息都可能让 loop 再转起来。RunSettled 只在一切真正结束后发。UI 恢复「可输入」用 RunSettled；TurnEnd 是留给 hook 系统的 turn 边界信号。这个区分照搬 Pi 的 agent_end / agent_settled——它多做了两年，这个坑它先踩过。
+TurnEnd 和 RunSettled 是两个不同的时机，容易搞混。TurnEnd 在每个工具批次做完时发：一次模型调用加一轮工具执行结束了，但后面可能还有——自动压缩触发后 loop 会继续转，排队的消息也会让它继续转。RunSettled 只在一切都结束之后发：不会再有自动重试、不会再压缩、没有排队的消息了。
 
-## RPC：jsonrpc.rs
+界面上「恢复可以输入的状态」要用 RunSettled。TurnEnd 现在没有界面消费者，它是留给以后 hook 系统的：hook 需要知道每个 turn 的边界。这个区分学自 Pi，调研记录在 pi 笔记里。
 
-传输是 WS 上的 JSON-RPC 2.0。编解码单一实现在 jsonrpc.rs（2026-08-22 下沉到协议层，此前 daemon 和 TUI 各拼各的 JSON）：
+## RPC
 
-- Request（带 id，必须应答）、Response（result/error 互斥，serde skip 掉空侧）、Notification（无 id，事件推送）
-- parse_frame 把文本帧解析成三种形态之一，不符合形状返回 None（调用方回 PARSE_ERROR）
-- 错误码：JSON-RPC 标准码（-32700/-32602/-32603）加三个 wem 扩展——-32001 资源不存在、-32002 版本冲突、-32003 循环引用
+传输层是 WebSocket 上的 JSON-RPC 2.0。编解码在 jsonrpc.rs，daemon 和客户端共用这一份实现。2026-08 之前 daemon 和 TUI 各自拼 JSON，同一个协议两份代码，后来下沉到协议层，两边只剩各自的连接管理。
 
-**PROTOCOL_VERSION**（当前 1）：手维护的语义版本，标识协议结构。和 GIT_VERSION（build.rs 编译期生成的 git 哈希，标识构建）配合：git 版本不一致说明 daemon 是没重启的旧构建，协议版本不一致说明两端协议结构对不上——后者是发布后客户端和 daemon 各版本漂移时的判断依据（桌面端复杂化后的真问题，最小答案就是一个常量，Pi 同款）。
+三种消息。Request 带 id，必须有应答。Response 的 result 和 error 只会出现其中一个。Notification 没有 id，用来推事件。parse_frame 把一段文本解析成这三种之一，形状不对返回 None，调用方回解析错误。
 
-**命名空间目录**：chat_rooms.*（房间生命周期）、chat_room.*（房间内操作）、agent.*（模型/统计/配置）、settings.*（用户设置 KV）、documents.* / blocks.*（知识库）、projects.list、server.info。method 字符串路由在 daemon 的 handler，但每个 method 的参数类型定义在协议层（客户端调用有类型检查）。
+错误码用了 JSON-RPC 标准的三个：解析错误、参数错、内部错误。另外加了三个自己的：-32001 是要找的东西不存在，-32002 是版本冲突，-32003 是知识块的循环引用。
 
-## 配置契约：一次表单保存的往返
+PROTOCOL_VERSION 是一个手写的数字，当前是 1。它和 GIT_VERSION 分工不同。GIT_VERSION 是编译时取的 git 哈希，标识「这是哪次构建」——daemon 是常驻进程，改了代码不重启的话，连着的还是旧的，客户端靠对比这个发现。PROTOCOL_VERSION 标识「协议本身改了没有」——以后发布出去了，客户端和 daemon 各自升级，版本可能差很远，这时候靠这个数字判断两边还能不能对话。协议做了不兼容的改动就把它加一。
 
-场景：你在 /config 改了 API key 按保存。链路上的规矩：
+method 的命名空间：
 
-**读出打码。** agent.config.read 返回的 api_key 是 *** 加尾四位——原文不出 daemon。为什么在服务边界打码而不是不返回：表单需要显示「已设置」的状态（尾四位让人认出是哪个 key）。
+- chat_rooms.*：房间的增删查、切模型
+- chat_room.*：发消息、审批、中止、压缩
+- agent.*：模型列表、统计、配置读写、从服务商拉模型
+- settings.*：用户设置的读和写
+- documents.* / blocks.*：知识库
+- projects.list：项目列表
+- server.info：版本
 
-**写回还原。** 表单把打码值原样传回表示「没改」；daemon 按 provider id 匹配旧配置还原成真值。空串表示清除（改用环境变量），其他值是新的 key。is_masked_key 是判断的单一来源（wem-protocol 的 config.rs，常量 MASKED_KEY_PREFIX）——这个判断散在 daemon 和 TUI 四处时曾各写各的，统一后改前缀只动一处。
+## 配置契约
 
-**写是合并语义。** agent.config.write 只覆盖表单管的字段（providers、default_model、max_tokens），wem.json 里手写的 hooks、mcp_servers 原样保留——配置文件是人的资产，表单只改它管的。写入原子操作（临时文件加 rename），成功后 daemon 主动热重载（当场报配置错误，不用等 watcher 防抖）。
+配置读写有两套规矩，都跟 API key 有关。
 
-## 上下文策略与窗口默认值
+第一套：读出来的是打码的。agent.config.read 返回的 api_key 是「***」加最后四位，完整的 key 不出 daemon。为什么要显示成这样而不是不显示：表单需要告诉用户「已经设置过 key 了」，尾四位让用户认出是哪一个。
 
-context.rs 的 ContextPolicy（压缩阈值 0.85、保留尾部 4 条、环境层开关、记忆检索预留）三级配置：wem.json [agent].context_policy 全局 < AgentConfig.context_policy 每 agent < 代码默认值。DEFAULT_MAX_CONTEXT_TOKENS（200k）也在这——它是模型未声明 ctx 时的兜底，模型条目的声明优先（每轮解析，见 provider.md）。
+第二套：写回去的时候打码值等于「没改」。用户在表单里没动 key，表单就把打码值原样传回来；动了就传新值；清空了就传空串。daemon 收到后按 provider 的 id 找到旧配置来还原：打码值换回旧 key，空串删掉明文、改用环境变量，其他值当新 key。判断「是不是打码值」的逻辑只有一份，就是 config.rs 里的 is_masked_key，改前缀格式只动一个地方。
 
-窗口常量放协议层的原因：daemon（loop 解析）、TUI（header 初始显示）都用，放 core 会让 TUI 依赖内核。
+写是合并式的。agent.config.write 只改表单管的三个字段：providers、default_model、max_tokens。配置文件里用户手写的其他内容，比如 hooks、mcp_servers，原样保留。写文件用原子操作：先写临时文件，再改名替换，中间不会出现半个文件。
+
+## 上下文策略和窗口默认值
+
+ContextPolicy 放在这层，是因为里面三个数字 daemon 和客户端都要用：压缩阈值默认 0.85，上下文用到 85% 触发压缩；压缩时保留最近 4 条消息；要不要注入环境信息。配置可以三级覆盖，从宽到严是：wem.json 的全局设置、每个 agent 的设置、代码里的默认值。
+
+DEFAULT_MAX_CONTEXT_TOKENS 也在这，值是 20 万 token，是模型没声明窗口大小时的兜底。窗口是模型的属性——deepseek 12.8 万，有的模型 100 万——所以优先用模型自己声明的值，在配置的模型条目里写 ctx 字段就行，没声明才用这个兜底。每次组装上下文前都重新取一遍，切换模型后窗口跟着变。
 
 ## 模块清单
 
-| 模块 | 内容 | 一句话 |
-|---|---|---|
-| message | Message/Role/ContentBlock | 消息模型与投影规矩（头注释是权威） |
-| event | AgentEvent 目录、Phase、SessionState | 事件流 |
-| jsonrpc | RPC 编解码、错误码、PROTOCOL_VERSION | 两端共享的传输层 |
-| config | Config 类型、读写、打码契约、快照提交 | 配置文件契约 |
-| provider | ProviderInfo/ModelInfo/WireApi、normalize_model | 模型端点声明 |
-| chat_room | AgentConfig、CreateChatRoomRequest、ChatRoomSummary | 会话契约 |
-| context | ContextPolicy、窗口默认值 | 策略参数 |
-| permission | 规则类型、四态决策 | 权限契约 |
-| knowledge | Block/Document | 知识库契约 |
-| paths / auth / project | 数据路径、token、项目锚定（含 git_status） | 三端共用计算 |
-| injection / hooks / stats | 注入片段、hook 配置、统计 | 辅助契约 |
+| 模块 | 放什么 |
+|---|---|
+| message | 消息和内容块的定义，投影规矩在头注释 |
+| event | 事件目录、通知包装、会话状态 |
+| jsonrpc | RPC 编解码、错误码、协议版本号 |
+| config | 配置类型、读写、打码、快照 |
+| provider | ProviderInfo、ModelInfo、WireApi |
+| chat_room | AgentConfig、建房请求、房间摘要 |
+| context | ContextPolicy、默认窗口 |
+| permission | 权限规则、决策四态 |
+| knowledge | Block、Document |
+| paths | 数据在哪、配置在哪、日志在哪 |
+| auth | 连接钥匙的生成和校验 |
+| project | 项目锚定：项目根、项目名、git 状态 |
+| injection | 注入上下文的片段格式 |
+| hooks | hook 配置 |
+| stats | 统计快照 |

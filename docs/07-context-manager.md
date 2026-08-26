@@ -1,9 +1,9 @@
 # ContextManager 设计（上下文管理器）
 
-> 2026-08-15 定稿。承接 ChatRoom 模型（docs/chat-room-model.md）的「材料 / 组装 / 执行」三层——本文定义组装层。
+> 状态：定稿。2026-08-15 成文。承接 ChatRoom 模型（02-chat-room-model.md）的「材料 / 组装 / 执行」三层——本文定义组装层。
 > 实现与本文冲突时，要么改实现要么改文档并注明原因。
 
-## 一、定位与职责
+## 定位与职责：四合一
 
 **ContextManager 是为 agent 服务的特殊实体：每次 agent 行动（turn）前的上下文，由它全权处理。**
 
@@ -26,7 +26,7 @@ provider 长 await，必须与 runtime 锁分离，避免阻塞审批/去重等�
 **抽 trait 的触发条件**（写死，防摇摆）：组装流程出现结构性分叉且 policy 开关表达不了
 （如第三方组装策略插件化）时再抽。
 
-## 二、接口
+## 接口
 
 ```rust
 /// 上下文管理器（组装 + 压缩 + 计量；per-agent 实例）
@@ -70,7 +70,11 @@ pub struct AssembledContext {
 
 **重组频率：每 turn 组装一次**；turn 内多步（工具循环）只增量追加结果，不重组。
 
-## 三、组装管线（来源分层）
+实现注记（2026-08-22 校对）：`append_tool_result` 与 `calibrate` 当前是简化实现——
+估算在每次 assemble 时全量重算（无增量状态），calibrate 只记录 provider 真实值作
+snapshot 的下限锚点。接口形状不变，增量计量在预算吃紧成为实际问题时再补。
+
+## 组装管线：来源分层
 
 ```
 ① 基底     静态角色 + 工具说明（随白名单重建）
@@ -81,7 +85,7 @@ pub struct AssembledContext {
            近期对话 > 任务记忆 > 环境更新 > 远期摘要
 ```
 
-## 四、环境注入规则
+## 环境注入规则：频率 × 时效
 
 按两个维度分类：**变化频率 × 时效敏感性**（变化是否必须立即被模型感知）：
 
@@ -97,7 +101,7 @@ pub struct AssembledContext {
 反面模式（禁止回归）：把环境信息拼进用户消息文本——永久进历史、旧值烧 token、
 变化延迟生效（Wem 旧实现的坑，已列入退役清单）。
 
-## 五、压缩与计量
+## 压缩与计量
 
 - **触发**：行动前组装时预判（估算用量 > 窗口 × compact_threshold）→ 先压再组装
 - **动作**：追加 `compact_boundary` 事件（含摘要 Message），**历史永不改写**（ChatRoom 模型 §三）
@@ -106,7 +110,7 @@ pub struct AssembledContext {
 - **计量**：字符估算（现状算法）+ provider 真实 usage 每轮对账校准；
   snapshot 是 context% 显示的唯一真数
 
-## 六、ContextPolicy（三级配置）
+## ContextPolicy：三级配置
 
 ```rust
 pub struct ContextPolicy {
@@ -125,7 +129,7 @@ pub struct ContextPolicy {
 覆盖）< 代码默认值。tool result 截断分档（4K/8K/16K）**不**暴露——它是窗口大小的派生函数，
 暴露给了配错的自由度。
 
-## 七、记忆层（预留，未来功能）
+## 记忆层（预留）
 
 两个通道（未来再进一步开发，MVP 只留接口位）：
 1. **自动附着**：组装管线的记忆 provider——按触发消息检索知识库相关块注入。
@@ -133,7 +137,7 @@ pub struct ContextPolicy {
 2. **工具主动检索**：agent 显式调用知识库工具（document_list / document_read /
    document_search——现有 knowledge_ops 即雏形）
 
-## 八、实施映射
+## 实施映射
 
 | 现状 | 去向 |
 |---|---|
@@ -146,7 +150,7 @@ pub struct ContextPolicy {
 | TUI send_pending_message 的环境拼接 | **删除**；环境经 update_context 通道进组装器 |
 | web 端同类拼接 | 同上（若存在） |
 
-## 九、本轮实施边界
+## 实施边界
 
 落地：三职责实体、组装管线（基底/环境/历史三层）、压缩预判 + boundary、计量校准 +
 snapshot、ContextPolicy 三级配置、环境注入规则（初始快照 + update 通道）、

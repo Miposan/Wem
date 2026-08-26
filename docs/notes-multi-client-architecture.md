@@ -77,7 +77,7 @@ UI 不在本地，两条路（bridge/bridgeEnabled.ts、server/directConnectMana
 
 ## 四、DeepSeek Harness（dsh）：agent 核心是插件，不同配方组合出不同形态
 
-### 分层（docs/architecture.md）
+### 分层（dsh 仓库 docs/architecture.md，非本文档集）
 
 - dsh-base：所有形态共用的 agent 核心（模型适配、工具、持久化、沙箱、审批）
 - dsh-web-app：往上叠浏览器界面 → dsh web（一个前台进程：内核 + HTTP 服务 + 网页，浏览器是客户端）
