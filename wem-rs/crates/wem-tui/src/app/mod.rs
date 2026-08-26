@@ -119,7 +119,7 @@ impl App {
         let (chat_room_id, resumed_entries) = match resume_id {
             Some(id) => {
                 let messages = client.get_chat_room(&id).await.unwrap_or_default();
-                session_ops::save_tui_state(&id, &ws_str, &state.command_stats, &state.history); // 启动路径：state 尚未挂到 App，直接调函数
+                session_ops::save_tui_state(&id, &ws_str, &state.command_stats, &state.history, &state.theme); // 启动路径：state 尚未挂到 App，直接调函数
                 (id, session_ops::rebuild_entries(&messages))
             }
             None => {
@@ -133,7 +133,7 @@ impl App {
                     // 创建失败静默空 id 会把后续所有请求打到无效房间——显式提示
                     eprintln!("创建会话失败（daemon 是否在线？稍后重试）");
                 }
-                session_ops::save_tui_state(&id, &ws_str, &state.command_stats, &state.history);
+                session_ops::save_tui_state(&id, &ws_str, &state.command_stats, &state.history, &state.theme);
                 (id, Vec::new())
             }
         };
@@ -156,7 +156,7 @@ impl App {
             picker: OverlayState::new(),
             config_form: config_form::ConfigFormState::new(),
             command_stats: state.command_stats,
-            env: EnvInfo::new(model, working_dir, git_branch, git_dirty),
+            env: EnvInfo::new(model, working_dir, git_branch, git_dirty, state.theme),
             view: AppView::Chat,
             docs: DocsState::new(docs),
             phase: AppPhase::Idle,

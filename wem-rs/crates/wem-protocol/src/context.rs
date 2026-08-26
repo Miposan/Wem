@@ -2,7 +2,7 @@
 //!
 //! 三级配置：wem.json [agent].context_policy（全局默认）<
 //! AgentConfig.context_policy（per-agent 覆盖）< 代码默认值（ContextPolicy::default）。
-//! 设计见 docs/context-manager.md。
+//! 设计见 docs/07-context-manager.md。
 
 use serde::{Deserialize, Serialize};
 

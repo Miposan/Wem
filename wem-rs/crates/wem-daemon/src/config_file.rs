@@ -1,0 +1,107 @@
+//! 配置文件执行层 — wem.json 的查找、解析、快照、原子写
+//!
+//! 从 wem-protocol 下沉（2026-08-27）：配置文件是 daemon 的资产，客户端不读它
+//! （TUI 的连接端口走 DEFAULT_PORT 常量，主题走自己的 tui-state.json）。
+//! protocol 层只留类型定义和打码契约。
+
+use std::sync::{Arc, OnceLock, RwLock};
+
+use wem_protocol::config::Config;
+
+static CONFIG: OnceLock<RwLock<Arc<Config>>> = OnceLock::new();
+
+/// 读当前配置快照（首次调用从文件加载；之后返回 reload 后的最新值）
+pub fn load() -> Arc<Config> {
+    let cell = CONFIG.get_or_init(|| RwLock::new(Arc::new(load_initial())));
+    cell.read().expect("config lock poisoned").clone()
+}
+
+/// 热更新构建阶段：重读配置文件并解析（不动进程内快照）。
+/// 两阶段提交：read_config 成功 + reload_config 构建成功后 commit_config。
+pub fn read_config() -> Result<Arc<Config>, String> {
+    CONFIG.get_or_init(|| RwLock::new(Arc::new(load_initial())));
+    let config_path = wem_protocol::paths::config_path();
+    let content = std::fs::read_to_string(&config_path)
+        .map_err(|e| format!("读取 {} 失败: {e}", config_path.display()))?;
+    let mut config: Config = serde_json::from_str(&content)
+        .map_err(|e| format!("解析 {} 失败: {e}", config_path.display()))?;
+    apply_env_overrides(&mut config);
+    Ok(Arc::new(config))
+}
+
+/// 读配置文件原文为 JSON（配置界面用：保留未知字段，编辑不丢用户手写内容）
+pub fn read_config_value() -> Result<serde_json::Value, String> {
+    let path = wem_protocol::paths::config_path();
+    let content = std::fs::read_to_string(&path)
+        .map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
+    serde_json::from_str(&content)
+        .map_err(|e| format!("解析 {} 失败: {e}", path.display()))
+}
+
+/// 写回配置文件：先按 Config 校验，临时文件 + rename 原子落盘
+pub fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
+    serde_json::from_value::<Config>(v.clone())
+        .map_err(|e| format!("配置校验失败（未写入）: {e}"))?;
+    let providers_empty = v
+        .get("agent")
+        .and_then(|a| a.get("providers"))
+        .and_then(|p| p.as_array())
+        .map(|a| a.is_empty())
+        .unwrap_or(false);
+    if providers_empty {
+        return Err("providers 不能为空（至少配置一个模型端点）".to_string());
+    }
+    let path = wem_protocol::paths::config_path();
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let pretty = serde_json::to_string_pretty(v).map_err(|e| format!("序列化失败: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, pretty).map_err(|e| format!("写入临时文件失败: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("落盘失败: {e}"))?;
+    Ok(())
+}
+
+/// 热更新落盘阶段：替换进程内快照
+pub fn commit_config(cfg: Arc<Config>) {
+    let cell = CONFIG.get_or_init(|| RwLock::new(Arc::new(load_initial())));
+    *cell.write().expect("config lock poisoned") = cfg;
+}
+
+/// 首次加载：宽松策略——失败回退默认值（保进程可启动）
+fn load_initial() -> Config {
+    let config_path = wem_protocol::paths::config_path();
+    let mut config = match std::fs::read_to_string(&config_path) {
+        Ok(content) => match serde_json::from_str(&content) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!("配置解析失败，使用默认值: {e}");
+                Config::default()
+            }
+        },
+        Err(_) => Config::default(),
+    };
+    apply_env_overrides(&mut config);
+    config
+}
+
+/// 环境变量覆盖（优先级最高）
+fn apply_env_overrides(config: &mut Config) {
+    if let Ok(host) = std::env::var("WEM_HOST") {
+        config.server.host = host;
+    }
+    if let Ok(origin) = std::env::var("WEM_CORS_ORIGIN") {
+        config.server.cors_origin = origin;
+    }
+    if let Ok(path) = std::env::var("WEM_DB_PATH") {
+        config.database.path = path;
+    }
+    if let Ok(model) = std::env::var("WEM_DEFAULT_MODEL") {
+        config.agent.default_model = model;
+    }
+    if let Ok(port) = std::env::var("WEM_PORT")
+        && let Ok(p) = port.parse::<u16>() {
+            config.server.port = p;
+        }
+}

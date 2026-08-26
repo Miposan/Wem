@@ -7,6 +7,7 @@
 //! `wem daemon` 子命令调用，与终端客户端同一份 exe）。
 
 mod state;
+pub mod config_file;
 pub mod config_watcher;
 pub mod daemon_main;
 pub mod init;

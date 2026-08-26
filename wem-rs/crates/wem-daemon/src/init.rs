@@ -27,7 +27,7 @@ pub struct DaemonContext {
 
 /// 从配置文件初始化全部组件。失败时打印错误并 exit(1)。
 pub async fn init() -> DaemonContext {
-    let cfg = wem_core::config::load();
+    let cfg = crate::config_file::load();
     warn_legacy_db(&cfg);
     let token = wem_protocol::auth::ensure_token();
     let db = wem_core::repo::init_db(&cfg.database.path).unwrap_or_else(|e| {
@@ -84,6 +84,9 @@ fn warn_legacy_db(cfg: &Config) {
 async fn build_tools(cfg: &Config, store: Arc<SqliteStore>) -> Arc<ToolRegistry> {
     let mut registry = ToolRegistry::new();
     registry.set_store(store);
+    if let Some(ws) = &cfg.agent.web_search {
+        registry.set_web_search_config(ws.clone());
+    }
     if !cfg.agent.mcp_servers.is_empty() {
         // connect_all 自带容错：单个 server 失败只跳过该 server（warn 日志）
         let (_manager, mcp_tools) =

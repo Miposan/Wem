@@ -11,6 +11,8 @@ pub struct EnvInfo {
     pub total_output_tokens: u64,
     pub context_used: u32,
     pub context_max: u32,
+    /// 界面主题名（tui-state.json 持久；空 = 默认）
+    pub theme_name: String,
 }
 
 impl EnvInfo {
@@ -19,6 +21,7 @@ impl EnvInfo {
         working_dir: PathBuf,
         git_branch: Option<String>,
         git_dirty: u32,
+        theme_name: String,
     ) -> Self {
         Self {
             model,
@@ -28,6 +31,7 @@ impl EnvInfo {
             total_input_tokens: 0,
             total_output_tokens: 0,
             context_used: 0,
+            theme_name,
             // 初始用全局默认窗口：新会话首帧就能显示 ctx%（后续 Usage 事件
             // 校准为模型真实窗口——loop_runner 每轮按模型声明重算后广播）
             context_max: wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS,

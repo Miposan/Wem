@@ -73,7 +73,7 @@ struct ProbeProvider {
 
 /// 已保存的 providers（读 wem.json；读不到按空列表处理）
 fn saved_provider_infos() -> Vec<wem_protocol::provider::ProviderInfo> {
-    let Ok(cfg) = wem_protocol::config::read_config_value() else {
+    let Ok(cfg) = crate::config_file::read_config_value() else {
         return Vec::new();
     };
     let Some(providers) = cfg
@@ -162,7 +162,7 @@ pub(super) async fn handle(
         "agent.stats" => to_value(runtime.stats()),
         // 模型配置读（配置界面表单数据源；api_key 打码成 ***尾4，原文不外泄）
         "agent.config.read" => {
-            let mut value = wem_protocol::config::read_config_value().map_err(AppError::BadRequest)?;
+            let mut value = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
             if let Some(providers) = value
                 .get_mut("agent")
                 .and_then(|a| a.get_mut("providers"))
@@ -184,7 +184,7 @@ pub(super) async fn handle(
             #[derive(Deserialize)]
             struct WriteParams { agent: Value }
             let p: WriteParams = decode(params)?;
-            let mut full = wem_protocol::config::read_config_value().map_err(AppError::BadRequest)?;
+            let mut full = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
             if !full.is_object() {
                 return Err(AppError::BadRequest("配置文件根必须是 JSON 对象".into()));
             }
@@ -204,8 +204,10 @@ pub(super) async fn handle(
                 new_agent["max_tokens"] = t.clone();
             }
             full.as_object_mut().expect("已确认是对象").insert("agent".into(), new_agent);
-            wem_protocol::config::write_config_value(&full).map_err(AppError::BadRequest)?;
-            let summary = runtime.reload_config().map_err(AppError::BadRequest)?;
+            crate::config_file::write_config_value(&full).map_err(AppError::BadRequest)?;
+            let cfg = crate::config_file::read_config().map_err(AppError::BadRequest)?;
+            let summary = runtime.reload_config(&cfg).map_err(AppError::BadRequest)?;
+            crate::config_file::commit_config(cfg);
             to_value(json!({
                 "ok": true,
                 "default_model": summary.default_model,

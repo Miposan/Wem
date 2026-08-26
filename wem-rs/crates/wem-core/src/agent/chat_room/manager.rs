@@ -1,6 +1,6 @@
 //! ChatRoomManager — 聊天室装载/卸载 + 事件追加 + AgentRuntime 生命周期
 //!
-//! 设计要点（见 docs/chat-room-model.md）：
+//! 设计要点（见 docs/02-chat-room-model.md）：
 //! - 惰性物化：create_chat_room 只建内存态；首条用户消息 append 时才落盘
 //!   （物化配置从 ActiveRoom 的无锁快照读——append 回调是 sync 的，不能碰 tokio Mutex）
 //! - 冷启动：daemon 重启后不预装载任何房间；load_chat_room 按需从事件流派生

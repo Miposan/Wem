@@ -24,7 +24,7 @@ pub mod stats;
 
 pub use context::ContextPolicy;
 pub use config::{
-    AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig, load,
+    AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig,
 };
 pub use event::{AgentEvent, AgentEventNotification, Phase, SessionState};
 pub use hooks::{HookConfig, HookEvent};

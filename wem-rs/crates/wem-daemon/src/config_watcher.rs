@@ -77,7 +77,16 @@ pub fn spawn(state: Arc<AgentState>) {
                 }
                 // 窗口期内还有事件：继续等（防抖重置）
             }
-            match state.runtime.reload_config() {
+            let reload_result = crate::config_file::read_config()
+                .and_then(|cfg| {
+                    let result = state.runtime.reload_config(&cfg);
+                    // 构建成功才提交快照（两阶段提交收尾）
+                    if result.is_ok() {
+                        crate::config_file::commit_config(cfg);
+                    }
+                    result
+                });
+            match reload_result {
                 Ok(summary) => {
                     tracing::info!(
                         "配置热重载完成：default_model={} providers={}",

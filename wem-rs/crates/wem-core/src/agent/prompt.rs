@@ -2,7 +2,7 @@
 //!
 //! 只放文案模板（identity / tools / rules / safety），不放编排——
 //! 组合规则（模板 + 工具指南 + 环境段 + override）在 context::system
-//! （上下文管理域），见 docs/context-manager.md §八实施映射。
+//! （上下文管理域），见 docs/07-context-manager.md §八实施映射。
 
 /// Agent 身份段：角色定义 + 工作目录 + 当前时间
 pub(crate) fn identity_section(working_dir: &std::path::Path) -> String {

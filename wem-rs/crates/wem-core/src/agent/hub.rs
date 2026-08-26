@@ -12,6 +12,7 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::{broadcast, Mutex};
 
 use wem_protocol::event::{AgentEvent, SessionState};
+use wem_protocol::config::Config;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::chat_room::AgentConfig;
 
@@ -57,8 +58,9 @@ impl AgentHub {
     /// （避免「全局新配置 + 运行时旧状态」的分裂）。
     /// 生效语义：下一轮 turn（正在跑的 turn 不中断）。
     /// 不在热更范围（重启生效）：MCP 连接与工具集、server 绑定、数据库路径。
-    pub fn reload_config(&self) -> Result<ReloadSummary, String> {
-        let cfg = wem_protocol::config::read_config()?;
+    /// 热重载：调用方（daemon 的 config_watcher / 配置写 RPC）读好配置传入，
+    /// core 不自己读文件——配置文件的读取是 daemon 的职责
+    pub fn reload_config(&self, cfg: &Config) -> Result<ReloadSummary, String> {
         let providers = crate::agent::provider::build_from_config(&cfg.agent)?;
         let registry = ModelRegistry::from_providers(providers, cfg.agent.default_model.clone());
         let summary = ReloadSummary {
@@ -69,7 +71,6 @@ impl AgentHub {
         };
         let hooks = crate::agent::hooks::HookEngine::new(cfg.agent.hooks.clone());
         // 提交阶段（构建全成之后才开始动状态）
-        wem_protocol::config::commit_config(cfg);
         *self.registry.write().expect("registry lock poisoned") = registry;
         *self.hooks.write().expect("hooks lock poisoned") = hooks;
         Ok(summary)

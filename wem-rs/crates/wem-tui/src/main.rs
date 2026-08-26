@@ -56,8 +56,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// 终端客户端主流程：确保后台在跑 → 连接 → 进 TUI 主循环
 async fn run_tui(cd: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
-    let cfg = wem_protocol::config::load();
-    let port = cfg.server.port;
+    // 连接端口：WEM_PORT 覆盖，否则默认。TUI 不读 wem.json——那是 daemon 的
+    // 配置（providers/hooks）；客户端只管连接参数（协议常量 DEFAULT_PORT）
+    let port = std::env::var("WEM_PORT")
+        .ok()
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(wem_protocol::config::DEFAULT_PORT);
 
     // 工作目录：-C/--cd 指定（相对路径以 current_dir 解析），缺省 current_dir。
     // 统一 canonicalize + 去 Windows UNC 前缀——保证与 DB 的 workspace 字符串可比。
@@ -79,9 +83,10 @@ async fn run_tui(cd: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> 
         std::process::exit(1);
     }
 
-    // TUI 配色方案（空 = 默认）
-    if !cfg.theme.is_empty() {
-        wem_tui::ui::theme::set(wem_tui::ui::theme::Theme::from_name(&cfg.theme));
+    // TUI 配色：主题是客户端自己的偏好（tui-state.json），不进 wem.json
+    let tui_state = wem_tui::load_theme_preference();
+    if !tui_state.is_empty() {
+        wem_tui::ui::theme::set(wem_tui::ui::theme::Theme::from_name(&tui_state));
     }
 
     // WS 连 daemon（多端共享同一份 agent 状态）。URL 带连接钥匙——
@@ -107,6 +112,6 @@ async fn run_tui(cd: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> 
     }
 
     // 进入终端 UI 主循环（阻塞直到用户退出）
-    wem_tui::run(client, cfg.agent.default_model.clone(), working_dir).await?;
+    wem_tui::run(client, String::new(), working_dir).await?;
     Ok(())
 }

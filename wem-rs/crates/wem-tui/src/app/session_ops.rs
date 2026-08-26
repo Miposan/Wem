@@ -17,6 +17,7 @@ impl App {
             &self.env.working_dir.to_string_lossy(),
             &self.command_stats,
             &self.input.history,
+            &self.env.theme_name,
         );
     }
 
@@ -187,6 +188,7 @@ pub(crate) fn save_tui_state(
     workspace: &str,
     command_stats: &std::collections::HashMap<String, u64>,
     history: &[String],
+    theme: &str,
 ) {
     let path = state_file_path();
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
@@ -195,6 +197,7 @@ pub(crate) fn save_tui_state(
         "workspace": workspace,
         "command_stats": command_stats,
         "history": history,
+        "theme": theme,
     });
     let _ = std::fs::write(&path, body.to_string());
 }
@@ -207,6 +210,8 @@ pub(crate) struct TuiState {
     pub workspace: Option<String>,
     pub command_stats: std::collections::HashMap<String, u64>,
     pub history: Vec<String>,
+    /// 界面主题名（空 = 默认）。TUI 自己的偏好，不进 wem.json
+    pub theme: String,
 }
 
 pub(crate) fn load_tui_state() -> TuiState {
@@ -241,6 +246,7 @@ pub(crate) fn load_tui_state() -> TuiState {
         workspace: get("workspace"),
         command_stats,
         history,
+        theme: get("theme").unwrap_or_default(),
     }
 }
 

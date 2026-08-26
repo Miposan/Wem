@@ -13,7 +13,7 @@
 //! | knowledge_blocks_fts | 全文搜索虚拟表 |
 //!
 //! 会话模型：事件流（chat_room_events）是唯一真相，消息/摘要/内存态全是投影
-//! （见 docs/chat-room-model.md）。老 agent_sessions/agent_messages 已退役。
+//! （见 docs/02-chat-room-model.md）。老 agent_sessions/agent_messages 已退役。
 
 // ─── PRAGMA 配置 ────────────────────────────────────────────────
 

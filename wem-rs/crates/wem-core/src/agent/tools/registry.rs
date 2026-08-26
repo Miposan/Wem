@@ -17,6 +17,8 @@ pub struct ToolRegistry {
     /// 后台任务管理器（shell_exec run_in_background；hub 经此拿完成通知通道）
     background: Arc<crate::agent::exec::BackgroundTaskManager>,
     file_tracker: Arc<FileReadTracker>,
+    /// web_search 配置（daemon 注入；None = 不注册 web_search，web_fetch 不受影响）
+    web_search_config: Option<wem_protocol::config::WebSearchConfig>,
     /// 知识库存储（knowledge_ops 工具用；None = 未注入）
     store: Option<Arc<crate::knowledge::storage::SqliteStore>>,
 }
@@ -34,6 +36,7 @@ impl ToolRegistry {
             exec: Arc::new(ExecManager::new()),
             background: Arc::new(crate::agent::exec::BackgroundTaskManager::new()),
             file_tracker: Arc::new(FileReadTracker::new()),
+            web_search_config: None,
             store: None,
         };
         reg.register_filesystem_tools();
@@ -44,8 +47,16 @@ impl ToolRegistry {
         reg.register(Arc::new(super::context_tool::GetContextRemaining));
         reg.register(Arc::new(super::current_time::CurrentTime));
         reg.register(Arc::new(crate::agent::exec::BackgroundTaskList));
-        super::web_ops::register_web_tools(&mut reg);
+        // web_fetch 恒注册；web_search 的注册在 set_web_search_config（daemon 注入配置时）
+        super::web_ops::register_web_fetch(&mut reg);
         reg
+    }
+
+    pub fn set_web_search_config(&mut self, cfg: wem_protocol::config::WebSearchConfig) {
+        if let Some(tool) = super::web_ops::WebSearch::from_search_config(&cfg) {
+            self.register(Arc::new(tool));
+        }
+        self.web_search_config = Some(cfg);
     }
 
     pub fn set_store(&mut self, store: Arc<crate::knowledge::storage::SqliteStore>) {
