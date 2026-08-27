@@ -5,7 +5,7 @@
 
 ## 这份文档管什么
 
-wem-daemon（约 1800 行）：进程形态、生命周期、鉴权、接口面。它是个薄壳——业务逻辑全在 wem-core，这里只有初始化编排、连接管理和文件监视。打开 ws/ 目录应该只看到转发和投影，看到业务逻辑就是放错了地方（有一个例外：agent.config.read 的 key 打码是服务边界的投影行为，算转发的一部分）。
+wem-daemon（约 NaN 行）：进程形态、生命周期、鉴权、接口面。它是个薄壳——业务逻辑全在 wem-core，这里只有初始化编排、连接管理和文件监视。打开 ws/ 目录应该只看到转发和投影，看到业务逻辑就是放错了地方（有一个例外：agent.config.read 的 key 打码是服务边界的投影行为，算转发的一部分）。
 
 ## 进程模型：一个 exe，两种模式
 
@@ -51,7 +51,7 @@ wem-daemon（约 1800 行）：进程形态、生命周期、鉴权、接口面�
 
 wem.json 变更自动重载（config_watcher.rs）：文件监视事件 300ms 防抖（保存触发的多个事件归并为一次重载；用户写到一半保存是常见形态，保留旧配置下次保存再试，不报错刷屏）。重载内容：providers、模型注册表、hook 引擎。生效语义：下一轮对话——正在跑的 turn 不中断，跑完自然切换。
 
-两阶段提交（hub.reload_config）：先构建全部新配置（providers 构建成功、注册表构建成功），全部成功才替换全局状态。任一步失败保留旧态——避免「全局配置是新的一半、运行时是旧的一半」的分裂状态。
+两阶段提交：daemon 的 config_watcher 读好新配置（config_file.read_config），把它传给 hub.reload_config 构建新注册表和 hook 引擎，全部成功才替换全局状态和配置快照（config_file.commit_config）。任一步失败保留旧态——避免「全局配置是新的一半、运行时是旧的一半」的分裂状态。core 不碰文件系统，读什么、什么时候读都是 daemon 决定。
 
 不在热更范围（要重启）：MCP 连接（重连的副作用大）、数据库路径、端口绑定。
 
@@ -78,5 +78,6 @@ MCP 连接策略：启动时逐 server 独立连接，单个失败记 warn 跳�
 | ws/knowledge_rpc | documents / blocks 命名空间 |
 | ws/broadcaster | 知识库变更（StoreEvent）→ 全部连接的 notification 广播 |
 | settings | settings.json 读写（后端不关心 schema，前端管校验） |
-| config_watcher | 文件监视、防抖、调 hub.reload_config |
+| config_file | wem.json 的查找、解析、快照、原子写（2026-08-27 从 protocol 下沉） |
+| config_watcher | 文件监视、防抖、读新配置传给 hub.reload_config |
 | logging | 文件日志（daily 滚动）加 dev 模式控制台输出 |

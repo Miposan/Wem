@@ -9,7 +9,7 @@ wem-tui（约 10000 行）：终端界面的一切——事件循环、状态机
 
 ## 架构：三层分离
 
-代码按「谁管什么」分三层，依赖单向（ui 读 app，app 不知道 ui）：
+代码按「谁管什么」分三层，依赖单向（ui 读 app，app 不知道 ui）。TUI 不读 wem.json——连接端口用协议常量 DEFAULT_PORT（WEM_PORT 环境变量可覆盖），主题在自己的状态文件里：
 
 - **app/**：状态机。App struct 按职责拆子 struct（input 输入框、chat 对话条目、scroll 滚动与选区、agent 通信、picker 浮层、config_form 配置表单、env 环境信息），行为按操作类型拆 impl 文件（key_handling 键盘、mouse_ops 鼠标、agent_events 服务端事件、session_ops 会话操作）。纯逻辑，不画图
 - **ui/**：渲染。每个区块一个文件（header / chat / input / footer / picker / config_form / docs），全部函数式（render_footer(f, area, app)），读状态画帧，无副作用。共享的展示工具在 text.rs（截断、耗时格式化、spinner、token 格式化）、布局工具在 layout.rs（wrap、居中矩形）
@@ -47,7 +47,7 @@ wem-tui（约 10000 行）：终端界面的一切——事件循环、状态机
 
 **接续逻辑（App::new）。** 启动时三步：上次房间 id 和 workspace 匹配（tui-state.json）→ 接续该房间；不匹配 → 该项目最近的房间；都没有 → 新建（绑定工作目录）。换目录启动不会串到别的项目的会话。恢复的房间从事件流重建 UI 条目（rebuild_entries）——历史里没有 tool_result 回填的卡标「未完成，进程中断」，不再显示假 spinner（曾经显示永不结束的 spinner 加计时，误导）。
 
-**tui-state.json**（数据目录）记三样：房间 id 加 workspace（接续）、命令使用计数（/ 命令补全按频率排序——常用的排前面）、输入历史（Ctrl+R 搜索跨启动可用）。保存统一走 App::save_state，参数组装只写一处。
+**tui-state.json**（数据目录）记四样（主题也是其中之一——TUI 自己的偏好不进 wem.json）：房间 id 加 workspace（接续）、命令使用计数（/ 命令补全按频率排序——常用的排前面）、输入历史（Ctrl+R 搜索跨启动可用）。保存统一走 App::save_state，参数组装只写一处。
 
 ## 交互约定
 
