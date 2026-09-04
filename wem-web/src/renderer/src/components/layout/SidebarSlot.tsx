@@ -7,9 +7,11 @@
 
 import { useCallback, useRef } from 'react'
 import { useLayoutStore, type SlotPosition } from '@/stores/layoutStore'
+import { usePluginStore } from '@/stores/pluginStore'
 import { getPanelDefinition } from './panelRegistry'
 import type { PanelContentProps } from './panelRegistry'
 import { useResize } from '@/hooks/useResize'
+import { PluginPanel } from '@/plugins/PluginPanel'
 
 interface SidebarSlotProps extends PanelContentProps {
   side: SlotPosition
@@ -20,8 +22,6 @@ export function SidebarSlot({ side, ...contentProps }: SidebarSlotProps) {
   const sidebar = useLayoutStore(s => s.sidebars[side])
   const setSidebarSize = useLayoutStore(s => s.setSidebarSize)
   const slotRef = useRef<HTMLDivElement>(null)
-
-  const activePanel = panels.filter(p => p.slot === side).sort((a, b) => a.order - b.order).find(p => p.id === sidebar.activeTab)
 
   const handleResizeStart = useResize({
     direction: 'horizontal',
@@ -40,9 +40,42 @@ export function SidebarSlot({ side, ...contentProps }: SidebarSlotProps) {
   })
 
   // 折叠状态 — 不渲染
-  if (sidebar.collapsed || !activePanel) {
+  if (sidebar.collapsed || !sidebar.activeTab) {
     return null
   }
+
+  // 插件面板：activeTab 是 plugin:xxx 形态
+  if (sidebar.activeTab.startsWith('plugin:')) {
+    const pluginPanel = usePluginStore.getState().panels.find(
+      (p) => p.panelId === sidebar.activeTab,
+    )
+    if (!pluginPanel) return null
+    return (
+      <div
+        ref={slotRef}
+        className="relative h-full shrink-0 bg-sidebar flex flex-col border-border/30"
+        style={{ width: `${sidebar.size}px` }}
+      >
+        <div className="flex items-center px-2 h-8 shrink-0 text-xs font-medium text-muted-foreground/70 select-none uppercase tracking-wide">
+          {pluginPanel.config.title}
+        </div>
+        <div className="flex-1 overflow-y-auto overflow-x-hidden">
+          <PluginPanel
+            config={pluginPanel.config}
+            pluginName={pluginPanel.pluginName}
+          />
+        </div>
+        <div
+          className={`absolute top-0 bottom-0 w-1 cursor-col-resize hover:bg-primary/30 transition-colors z-10 ${side === 'left' ? 'right-0' : 'left-0'}`}
+          onMouseDown={handleResizeStart}
+        />
+      </div>
+    )
+  }
+
+  // 内置面板
+  const activePanel = panels.filter(p => p.slot === side).sort((a, b) => a.order - b.order).find(p => p.id === sidebar.activeTab)
+  if (!activePanel) return null
 
   const def = getPanelDefinition(activePanel.type)
   if (!def) return null

@@ -17,6 +17,7 @@ import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
+import { initPlugins } from './plugins'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -211,6 +212,7 @@ app.whenReady().then(async () => {
   await ensureBackend()
   registerIpc()
   createWindow()
+  initPlugins()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

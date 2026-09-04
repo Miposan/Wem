@@ -10,6 +10,7 @@
 import { useState, useCallback } from 'react'
 import { Settings } from 'lucide-react'
 import { useLayoutStore, type SlotPosition } from '@/stores/layoutStore'
+import { usePluginStore } from '@/stores/pluginStore'
 import { getPanelDefinition } from './panelRegistry'
 import { SettingsDialog } from '@/components/settings/SettingsDialog'
 
@@ -99,6 +100,8 @@ export function ActivityBar({ side }: ActivityBarProps) {
   const setSidebarActiveTab = useLayoutStore(s => s.setSidebarActiveTab)
   const movePanel = useLayoutStore(s => s.movePanel)
   const sidePanels = panels.filter(p => p.slot === side).sort((a, b) => a.order - b.order)
+  // 插件面板（始终左侧，不参与拖拽和持久化——MVP 简化）
+  const pluginPanels = usePluginStore(s => s.panels)
   const [dragOver, setDragOver] = useState(false)
   const [draggingPanelId, setDraggingPanelId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -165,6 +168,31 @@ export function ActivityBar({ side }: ActivityBarProps) {
           />
         ))}
       </div>
+
+      {/* 插件面板图标（仅左侧；点击激活，再点折叠） */}
+      {side === 'left' && pluginPanels.map((pp) => {
+        const isActive = sidebar.activeTab === pp.panelId && !sidebar.collapsed
+        return (
+          <button
+            key={pp.panelId}
+            type="button"
+            title={pp.config.title}
+            onClick={() => setSidebarActiveTab(side, isActive ? null : pp.panelId)}
+            className={`
+              flex items-center justify-center h-10 w-10 rounded-lg border-none bg-transparent
+              cursor-pointer outline-none transition-[background-color,color] duration-150
+              focus-visible:ring-2 focus-visible:ring-ring
+              ${isActive
+                ? 'text-foreground bg-accent/60'
+                : 'text-muted-foreground/50 hover:text-muted-foreground hover:bg-accent/40'}
+            `}
+          >
+            <span className="text-sm font-medium">
+              {pp.config.title.slice(0, 2)}
+            </span>
+          </button>
+        )
+      })}
 
       {/* 空侧占位 */}
       {sidePanels.length === 0 && (

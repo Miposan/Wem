@@ -28,8 +28,27 @@ declare global {
       showOpenDialog(): Promise<string | null>
       /** daemon 连接钥匙（经主进程读本地文件；非 Electron 环境没有） */
       getDaemonToken(): Promise<string>
+      // ── 插件系统（preload 暴露；非 Electron 环境没有）──
+      pluginStorageGet(key: string): Promise<string | null>
+      pluginStorageSet(key: string, value: string): Promise<void>
+      pluginStorageRemove(key: string): Promise<void>
+      getPlugins(): Promise<PluginPayloadData[] | undefined>
     }
   }
+}
+
+/** IPC 送来的插件数据形态（与 main/plugins.ts 的 PluginPayload 同构） */
+interface PluginManifestData {
+  name: string
+  version: string
+  title: string
+  description?: string
+  entry?: string
+}
+
+interface PluginPayloadData {
+  manifest: PluginManifestData
+  code: string
 }
 
 export function isElectron(): boolean {

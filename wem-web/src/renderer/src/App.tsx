@@ -9,6 +9,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from '@/theme'
 import { EditorArea } from '@/components/workspace'
+import { loadPluginsFromMain } from '@/plugins'
 
 function AppInner() {
   const groups = useTabStore((s) => s.groups)
@@ -47,6 +48,14 @@ function AppInner() {
   const loadRemote = useSettingsStore((s) => s.loadRemote)
   useEffect(() => {
     loadRemote()
+    // 加载桌面端插件（Electron main 扫描 ~/.wem/plugins/ 后送来）
+    const load = async () => {
+      const plugins = await window.electronFS?.getPlugins?.()
+      if (plugins && plugins.length > 0) {
+        await loadPluginsFromMain(plugins)
+      }
+    }
+    void load()
   }, [loadRemote])
 
   const setActiveDocId = useCallback(

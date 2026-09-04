@@ -15,4 +15,10 @@ contextBridge.exposeInMainWorld('electronFS', {
   showOpenDialog: () => ipcRenderer.invoke('dialog:openDirectory'),
   // daemon 连接钥匙（网页读不到磁盘文件，所以渲染进程只能经主进程转发拿）
   getDaemonToken: () => ipcRenderer.invoke('daemon:token'),
+  // 插件系统（PluginHost 的 storage 经此读写）
+  pluginStorageGet: (key: string) => ipcRenderer.invoke('plugins:storage:get', key),
+  pluginStorageSet: (key: string, value: string) => ipcRenderer.invoke('plugins:storage:set', key, value),
+  pluginStorageRemove: (key: string) => ipcRenderer.invoke('plugins:storage:remove', key),
+  // 插件列表（renderer 启动时主动拉）
+  getPlugins: () => ipcRenderer.invoke('plugins:getAll'),
 })
