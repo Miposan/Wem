@@ -11,7 +11,7 @@
  *   dev 改 daemon 无需重启 Electron；prod 自包含。
  */
 
-import { app, BrowserWindow, ipcMain, dialog } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, session } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
 import os from 'node:os'
@@ -108,6 +108,9 @@ async function ensureBackend(): Promise<void> {
   backendProcess.stdout?.on('data', (d) => process.stdout.write(`[backend] ${d}`))
   backendProcess.stderr?.on('data', (d) => process.stderr.write(`[backend] ${d}`))
   backendProcess.on('exit', (code) => console.log(`[backend] exited with code ${code}`))
+  // spawn 失败必须报出来（exe 正被 cargo build 写入/路径错都会走这里），
+  // 不监听则静默失败，只会看到 vite proxy 一路 ECONNREFUSED
+  backendProcess.on('error', (e) => console.error('[backend] spawn 失败:', e))
 
   // 轮询 health，最多等待 ~10s
   for (let i = 0; i < 50; i++) {
@@ -209,6 +212,11 @@ function registerIpc(): void {
 // ─── 生命周期 ───────────────────────────────────────────────
 
 app.whenReady().then(async () => {
+  // 麦克风权限：无 handler 时 Electron 默认拒绝 getUserMedia（语音输入
+  // 静默失败）。本地单用户应用，媒体权限直接放行，其余保守拒绝
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(permission === 'media')
+  })
   await ensureBackend()
   registerIpc()
   createWindow()

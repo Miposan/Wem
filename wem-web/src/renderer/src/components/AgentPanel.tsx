@@ -34,8 +34,18 @@ export function AgentPanel() {
   const [modelOpen, setModelOpen] = useState(false)
   const [sessionOpen, setSessionOpen] = useState(false)
   const [scopeAll, setScopeAll] = useState(false)
-  // 语音输入：点击开始/再点结束，转写文本进输入框可编辑（不自动发送）
-  const voice = useVoiceInput()
+  // 实时语音输入：边说边按句追加进输入框（可编辑，不自动发送）。
+  // 拼接时中英文边界补空格，避免英文单词粘连
+  const appendVoiceText = useCallback((text: string) => {
+    setInput((prev) => {
+      if (!prev) return text
+      const last = prev[prev.length - 1]
+      const first = text[0]
+      const boundary = /[\w]/.test(last) && /[\w]/.test(first)
+      return prev + (boundary ? ' ' : '') + text
+    })
+  }, [])
+  const voice = useVoiceInput(appendVoiceText)
   const store = useAgentStore()
   const {
     sessionId, entries, streaming, pendingApproval,
@@ -314,21 +324,15 @@ export function AgentPanel() {
             rows={1}
             className="flex-1 bg-transparent text-sm outline-none resize-none placeholder:text-muted-foreground/60 max-h-40"
           />
-          {/* 语音输入：录完转写进输入框，可编辑后手动发送 */}
+          {/* 实时语音输入：说话停顿即出一句，点击结束 */}
           <button
             onClick={() => {
-              if (voice.recording) {
-                void voice.stop().then((text) => {
-                  if (text) setInput((prev) => (prev ? prev + text : text))
-                })
-              } else {
-                void voice.start()
-              }
+              if (voice.recording) void voice.stop()
+              else void voice.start()
             }}
-            disabled={voice.transcribing || streaming}
+            disabled={streaming}
             title={
-              voice.recording ? '结束并转写'
-              : voice.transcribing ? '转写中…'
+              voice.recording ? (voice.busy ? '识别中…点击结束' : '点击结束')
               : voice.error ?? '语音输入'
             }
             className={`
