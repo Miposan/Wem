@@ -222,6 +222,11 @@ app.whenReady().then(async () => {
   createWindow()
   initPlugins()
 
+  // daemon 自愈：ensureBackend 只在启动跑一次，daemon 死掉（崩溃、被
+  // Ctrl+C 连带、--managed 退休）后 renderer 刷新不会重新拉起。定期探活，
+  // 离线即重拉（ensureBackend 幂等：在线则复用）
+  setInterval(() => { void ensureBackend() }, 10_000)
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
