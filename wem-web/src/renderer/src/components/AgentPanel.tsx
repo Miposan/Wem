@@ -15,9 +15,10 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import {
   Send, ChevronRight, ChevronDown, Check, X, Plus, Bot, Loader2, Wrench,
-  Square, Copy, Trash2, History,
+  Square, Copy, Trash2, History, Mic, MicOff,
 } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
+import { useVoiceInput } from '@/hooks/useVoiceInput'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
 import 'highlight.js/styles/github-dark.css'
@@ -33,6 +34,8 @@ export function AgentPanel() {
   const [modelOpen, setModelOpen] = useState(false)
   const [sessionOpen, setSessionOpen] = useState(false)
   const [scopeAll, setScopeAll] = useState(false)
+  // 语音输入：点击开始/再点结束，转写文本进输入框可编辑（不自动发送）
+  const voice = useVoiceInput()
   const store = useAgentStore()
   const {
     sessionId, entries, streaming, pendingApproval,
@@ -311,6 +314,33 @@ export function AgentPanel() {
             rows={1}
             className="flex-1 bg-transparent text-sm outline-none resize-none placeholder:text-muted-foreground/60 max-h-40"
           />
+          {/* 语音输入：录完转写进输入框，可编辑后手动发送 */}
+          <button
+            onClick={() => {
+              if (voice.recording) {
+                void voice.stop().then((text) => {
+                  if (text) setInput((prev) => (prev ? prev + text : text))
+                })
+              } else {
+                void voice.start()
+              }
+            }}
+            disabled={voice.transcribing || streaming}
+            title={
+              voice.recording ? '结束并转写'
+              : voice.transcribing ? '转写中…'
+              : voice.error ?? '语音输入'
+            }
+            className={`
+              shrink-0 w-7 h-7 flex items-center justify-center rounded-lg cursor-pointer
+              transition-colors disabled:opacity-40 disabled:cursor-not-allowed
+              ${voice.recording
+                ? 'bg-destructive/15 text-destructive animate-pulse'
+                : 'text-muted-foreground hover:text-foreground hover:bg-accent'}
+            `}
+          >
+            {voice.recording ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+          </button>
           {streaming ? (
             <button
               onClick={() => void store.abort()}

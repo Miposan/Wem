@@ -11,6 +11,7 @@
 //! - broadcaster — store 变更 → 全部连接的 notification 广播
 
 mod agent_rpc;
+mod audio_rpc;
 pub(crate) mod broadcaster;
 mod handler;
 pub(crate) mod knowledge_rpc;

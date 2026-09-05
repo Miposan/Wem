@@ -4,17 +4,19 @@ import {
   DialogContent,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Settings, Paintbrush, Bot, Info } from 'lucide-react'
+import { Settings, Paintbrush, Bot, Puzzle, Mic, Info } from 'lucide-react'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useTheme, type ThemeMode } from '@/theme'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { Slider } from '@/components/ui/slider'
 import { ModelSettings } from './ModelSettings'
+import { PluginSettings } from './PluginSettings'
+import { AudioSettings } from './AudioSettings'
 
 // ─── 分类定义 ───
 
-type Category = 'editor' | 'agent' | 'appearance' | 'about'
+type Category = 'editor' | 'agent' | 'audio' | 'appearance' | 'plugins' | 'about'
 
 interface CategoryDef {
   id: Category
@@ -25,7 +27,9 @@ interface CategoryDef {
 const CATEGORIES: CategoryDef[] = [
   { id: 'editor', label: '编辑器', icon: Settings },
   { id: 'agent', label: 'Agent', icon: Bot },
+  { id: 'audio', label: '语音', icon: Mic },
   { id: 'appearance', label: '外观', icon: Paintbrush },
+  { id: 'plugins', label: '插件', icon: Puzzle },
   { id: 'about', label: '关于', icon: Info },
 ]
 
@@ -197,7 +201,9 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
   const panel = {
     editor: <EditorPanel />,
     agent: <AgentPanel />,
+    audio: <AudioSettings />,
     appearance: <AppearancePanel />,
+    plugins: <PluginSettings />,
     about: <AboutPanel />,
   }[active]
 

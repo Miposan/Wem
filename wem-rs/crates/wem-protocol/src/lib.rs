@@ -4,6 +4,7 @@
 //! 但双方互不依赖。这是「协议独立」的解耦关键：改内核不影响客户端编译。
 
 pub mod auth;
+pub mod audio;
 pub mod config;
 pub mod context;
 pub mod event;
@@ -26,6 +27,7 @@ pub use context::ContextPolicy;
 pub use config::{
     AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig,
 };
+pub use audio::{AudioConfig, AudioProvider, AudioWire, TranscribeParams, TranscribeResponse};
 pub use event::{AgentEvent, AgentEventNotification, Phase, SessionState};
 pub use hooks::{HookConfig, HookEvent};
 pub use injection::{ContextFragment, SimpleFragment};

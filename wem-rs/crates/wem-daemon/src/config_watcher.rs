@@ -80,6 +80,12 @@ pub fn spawn(state: Arc<AgentState>) {
             let reload_result = crate::config_file::read_config()
                 .and_then(|cfg| {
                     let result = state.runtime.reload_config(&cfg);
+                    // ASR 配置跟随同一热重载（audio 段没有两阶段问题，直接换）
+                    state
+                        .audio
+                        .write()
+                        .expect("audio 配置锁中毒")
+                        .clone_from(&cfg.audio);
                     // 构建成功才提交快照（两阶段提交收尾）
                     if result.is_ok() {
                         crate::config_file::commit_config(cfg);

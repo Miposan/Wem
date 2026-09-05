@@ -41,7 +41,7 @@ pub async fn init() -> DaemonContext {
     let runtime = build_runtime(&cfg, db, model_registry.clone(), tools);
     // 后台任务完成通知消费循环（广播 SystemNotice + 触发新 turn）
     tokio::spawn(runtime.clone().watch_background_tasks());
-    let agent_state = build_agent_state(runtime);
+    let agent_state = build_agent_state(runtime, &cfg);
     let asset_data_root = derive_asset_root(&cfg.database.path);
 
     DaemonContext {
@@ -113,8 +113,11 @@ fn build_runtime(
     ))
 }
 
-fn build_agent_state(runtime: Arc<AgentHub>) -> Arc<AgentState> {
-    Arc::new(AgentState { runtime })
+fn build_agent_state(runtime: Arc<AgentHub>, cfg: &Config) -> Arc<AgentState> {
+    Arc::new(AgentState {
+        runtime,
+        audio: std::sync::Arc::new(std::sync::RwLock::new(cfg.audio.clone())),
+    })
 }
 
 fn derive_asset_root(db_path: &str) -> String {

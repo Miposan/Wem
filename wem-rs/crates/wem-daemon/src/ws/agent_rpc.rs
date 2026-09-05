@@ -5,6 +5,8 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::handler::{mask_api_key, restore_api_keys};
+
 use wem_core::error::AppError;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::chat_room::{CreateChatRoomRequest, UserContext};
@@ -50,16 +52,10 @@ struct ListChatRoomsParams {
     workspace: Option<String>,
 }
 
-// ─── 模型配置读写的辅助（api_key 打码与还原）────────────────────
+// ─── 模型配置读写的辅助 ────────────────────────────────────────
 
-/// api_key 打码：非空则换成 *** + 尾 4 位（原文不发给任何客户端）
-fn mask_api_key(v: &mut Value) {
-    if let Some(k) = v.as_str()
-        && !k.is_empty() {
-        let tail: String = k.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
-        *v = Value::String(format!("***{tail}"));
-    }
-}
+// api_key 打码与还原（mask_api_key / restore_api_keys）已提升到 handler.rs，
+// 与 audio_rpc 共用；表单语义见那边文档。
 
 /// 从服务商拉取模型列表的探测参数（表单当前值；key 是打码值或新值）
 #[derive(Deserialize)]
@@ -108,32 +104,6 @@ fn resolve_probe_provider(
         _ => info.api_key = None,
     }
     info
-}
-
-/// 表单传回的 api_key 还原：*** 开头 = 没改（用旧文件里同 id provider 的
-/// 原 key，旧文件也没有则移除字段）；空串 = 清除；其他 = 新 key 原样
-fn restore_api_keys(new_providers: &mut [Value], old_agent: &Value) {
-    let old_list = old_agent.get("providers").and_then(|p| p.as_array());
-    for p in new_providers.iter_mut() {
-        let Some(id) = p.get("id").and_then(|i| i.as_str()).map(str::to_string) else {
-            continue;
-        };
-        match p.get("api_key").and_then(|k| k.as_str()) {
-            Some(k) if wem_protocol::config::is_masked_key(k) => {
-                let old_key = old_list
-                    .and_then(|arr| {
-                        arr.iter().find(|op| op.get("id").and_then(|i| i.as_str()) == Some(id.as_str()))
-                    })
-                    .and_then(|op| op.get("api_key").cloned())
-                    .unwrap_or(Value::Null);
-                p["api_key"] = old_key;
-            }
-            Some("") => {
-                p["api_key"] = Value::Null;
-            }
-            _ => {}
-        }
-    }
 }
 
 // ─── 分发 ────────────────────────────────────────────────────────

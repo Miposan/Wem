@@ -3,6 +3,7 @@
 //! CLI 和集成测试通过此文件访问内核模块。
 
 pub mod agent;
+pub mod audio;
 pub mod knowledge;
 pub mod config;
 pub mod error;

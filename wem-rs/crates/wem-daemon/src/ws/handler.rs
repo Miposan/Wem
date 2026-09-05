@@ -28,7 +28,7 @@ use wem_core::knowledge::storage::SqliteStore;
 use wem_protocol::event::{AgentEvent, AgentEventNotification};
 
 use wem_protocol::jsonrpc::{Id, Notification, Request, Response};
-use super::{agent_rpc, knowledge_rpc};
+use super::{agent_rpc, audio_rpc, knowledge_rpc};
 use crate::AgentState;
 
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
@@ -143,6 +143,8 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
     let id = req.id.clone();
     let result = if let Some(method) = req.method.strip_prefix("settings.") {
         crate::settings::handle(method, &req.params, &state.settings)
+    } else if let Some(method) = req.method.strip_prefix("audio.") {
+        audio_rpc::handle(method, &req.params, &state.agent).await
     } else if req.method.starts_with("chat_room")
         || req.method.starts_with("agent.")
         || req.method.starts_with("projects.")
@@ -159,6 +161,43 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
     match result {
         Ok(v) => Response::success(id, v),
         Err(e) => app_error_to_response(id, e),
+    }
+}
+
+// ─── 配置 api_key 打码与还原（agent.config / audio.config 共用）──
+
+/// api_key 打码：非空则换成 *** + 尾 4 位（原文不发给任何客户端）
+pub(crate) fn mask_api_key(v: &mut Value) {
+    if let Some(k) = v.as_str()
+        && !k.is_empty() {
+            let tail: String = k.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+            *v = Value::String(format!("***{tail}"));
+        }
+}
+
+/// 写回时还原：打码值（*** 开头）换回旧值，空串清掉（表单清空语义）。
+/// old_section 是保存前的配置段（agent 或 audio），内部取其 providers
+pub(crate) fn restore_api_keys(new_providers: &mut [Value], old_section: &Value) {
+    let old_list = old_section.get("providers").and_then(|p| p.as_array());
+    for p in new_providers.iter_mut() {
+        let Some(id) = p.get("id").and_then(|i| i.as_str()).map(str::to_string) else {
+            continue;
+        };
+        match p.get("api_key").and_then(|k| k.as_str()) {
+            Some(k) if wem_protocol::config::is_masked_key(k) => {
+                let old_key = old_list
+                    .and_then(|arr| {
+                        arr.iter().find(|op| op.get("id").and_then(|i| i.as_str()) == Some(id.as_str()))
+                    })
+                    .and_then(|op| op.get("api_key").cloned())
+                    .unwrap_or(Value::Null);
+                p["api_key"] = old_key;
+            }
+            Some("") => {
+                p["api_key"] = Value::Null;
+            }
+            _ => {}
+        }
     }
 }
 

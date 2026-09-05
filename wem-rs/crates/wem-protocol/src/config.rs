@@ -22,6 +22,8 @@ pub struct Config {
     pub server: ServerConfig,
     pub database: DatabaseConfig,
     pub agent: AgentSettings,
+    /// 语音识别（ASR）provider 配置（audio 段；缺省无语音能力）
+    pub audio: crate::audio::AudioConfig,
 }
 
 /// 服务端监听配置

@@ -11,6 +11,9 @@ name = "wem_daemon"
 wem-core = { path = "../wem-core" }
 wem-protocol = { path = "../wem-protocol" }
 
+# 音频 base64 解码（audio.transcribe 直传）
+base64 = "0.22"
+
 # 命令行参数解析（--host / --port）
 clap = { version = "4", features = ["derive"] }
 

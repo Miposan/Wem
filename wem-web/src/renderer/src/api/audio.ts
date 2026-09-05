@@ -1,0 +1,73 @@
+/**
+ * audio API — 语音识别（ASR）封装
+ *
+ * 读 audio.config.* RPC（与 agent.config.* 同一表单语义：api_key 打码
+ * 外泄、写回打码值由 daemon 还原）。transcribe 收 16k mono WAV
+ * （客户端 WebAudio 解码后的形态，daemon 零解码器依赖）。
+ */
+import { wsClient } from './ws'
+
+// ─── 配置（wem.json 的 audio 段）───────────────────────────────
+
+export interface AudioProviderConfig {
+  id: string
+  name?: string
+  wire: 'openai' | 'local'
+  base_url: string
+  api_key?: string | null
+  env_key?: string | null
+  model: string
+}
+
+export interface AudioSettingsForm {
+  default?: string | null
+  providers: AudioProviderConfig[]
+}
+
+export async function readAudioSettings(): Promise<AudioSettingsForm> {
+  const r = await wsClient.rpc<{ audio: AudioSettingsForm }>('audio.config.read', {})
+  return r.audio ?? { providers: [] }
+}
+
+export async function writeAudioSettings(form: AudioSettingsForm): Promise<void> {
+  await wsClient.rpc('audio.config.write', { audio: form })
+}
+
+// ─── 状态 ─────────────────────────────────────────────────────
+
+export interface AudioStatus {
+  /** 当前生效后端（null = 未配置任何 provider） */
+  active: { id: string; wire: 'openai' | 'local' } | null
+  /** 本地模型文件是否就绪（只查文件不加载） */
+  local_ready: boolean
+  /** 本地模型目录名 */
+  local_model: string
+}
+
+export async function getAudioStatus(): Promise<AudioStatus> {
+  return wsClient.rpc<AudioStatus>('audio.status', {})
+}
+
+// ─── 转写 ─────────────────────────────────────────────────────
+
+export async function transcribeAudio(
+  wav: Uint8Array,
+  opts?: { language?: string },
+): Promise<string> {
+  const r = await wsClient.rpc<{ text: string }>('audio.transcribe', {
+    audio_b64: bytesToBase64(wav),
+    mime: 'audio/wav',
+    language: opts?.language,
+  })
+  return r.text
+}
+
+/** Uint8Array → base64（分块编码，避免大数组展开爆栈） */
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const CHUNK = 0x8000
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK))
+  }
+  return btoa(binary)
+}
