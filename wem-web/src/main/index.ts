@@ -81,16 +81,20 @@ function resolveBackendBinary(): { path: string; cwd: string } | null {
   return { path: devPath, cwd: workspaceRoot }
 }
 
-/** 拉起 daemon（若未在线），并轮询 health 等待就绪。 */
+/** 版本不一致提醒只打一次（探活定时器每 10s 走一遍复用分支，防刷屏） */
+let versionWarned = false
+
+/** 拉起 daemon（若未在线），并轮询 health 等待就绪。幂等，可重复调用。 */
 async function ensureBackend(): Promise<void> {
   const running = await probeBackend()
   if (running) {
     console.log('[backend] 检测到已运行的 daemon，复用')
     // 版本对比：daemon 常驻，改完 Rust 代码不重启就会连上旧版——提前点破
-    if (running.version !== __WEM_GIT_VERSION__) {
+    if (running.version !== __WEM_GIT_VERSION__ && !versionWarned) {
+      versionWarned = true
       console.warn(
         `[backend] daemon 版本 ${running.version || '未知'} 与本程序 ${__WEM_GIT_VERSION__} 不一致（旧 daemon 没重启？），` +
-          '建议 taskkill /IM wem-daemon.exe /F 后重开',
+          '建议 taskkill /IM wem.exe /F 后重开',
       )
     }
     return
