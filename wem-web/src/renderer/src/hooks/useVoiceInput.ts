@@ -121,7 +121,9 @@ export function useVoiceInput() {
     setTranscribing(true)
     try {
       const wav = await blobToWav16k(blob)
-      const text = await transcribeAudio(wav, { language: 'zh' })
+      // 不指定 language：两端 auto 检测（中英混合无惩罚；强制 zh 会让
+      // 云端把英文术语音译成汉字）
+      const text = await transcribeAudio(wav)
       if (!text) {
         setError('转写结果为空')
         return null

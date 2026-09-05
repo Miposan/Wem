@@ -138,21 +138,27 @@ fn parse_wav_pcm16(bytes: &[u8]) -> Result<Vec<f32>, String> {
 // ─── 转写管线 ──────────────────────────────────────────────────
 
 /// 本地转写：WAV 字节 → VAD 分段 → 逐段 SenseVoice → 拼接文本。
-/// language 由上层透传（"zh"/"en"/…，缺省 auto；当前在 recognizer 级
-/// 固定 auto——段级语言切换暂无需求，预留）
+/// 语言由 recognizer 内部 auto 检测（中英混合无惩罚），无需调用方指定。
 pub async fn transcribe(provider: &AudioProvider, wav: &[u8]) -> Result<String, String> {
     let (model, tokens, vad_path) = resolve_model_files(provider)?;
-    let recognizer = get_recognizer(model, tokens)?;
-    let samples = parse_wav_pcm16(wav)?;
-    if samples.is_empty() {
-        return Err("音频内容为空".to_string());
-    }
+    let wav_owned = wav.to_vec();
 
-    // 推理（VAD 切段 + 解码）全在阻塞线程跑；一段一小时录音要算几分钟
+    // 模型加载（首次秒级）、WAV 解析（长音频几百毫秒）、VAD 切段、解码
+    // 全部在阻塞线程——async 部分只剩文件存在性检查
     tokio::task::spawn_blocking(move || -> Result<String, String> {
-        // VAD 实例每次新建（模型小、带分段状态）
+        let recognizer = get_recognizer(model, tokens)?;
+        let samples = parse_wav_pcm16(&wav_owned)?;
+        if samples.is_empty() {
+            return Err("音频内容为空".to_string());
+        }
+
+        // VAD 实例每次新建（模型小、带分段状态）。
+        // max_speech 20s：SenseVoice 30s 能力内，长句不拦腰切断；
+        // min_silence 0.5s：换气不切段，静音才切（0.25 过敏）
         let mut silero = SileroVadModelConfig::default();
         silero.model = Some(vad_path.display().to_string());
+        silero.min_silence_duration = 0.5;
+        silero.max_speech_duration = 20.0;
         let vad_config = VadModelConfig {
             silero_vad: silero,
             ten_vad: Default::default(),
@@ -199,11 +205,10 @@ pub async fn transcribe(provider: &AudioProvider, wav: &[u8]) -> Result<String, 
     .map_err(|e| format!("本地转写任务失败: {e}"))?
 }
 
-// ─── 状态查询（设置界面展示用）─────────────────────────────────
+// ─── 状态查询与预热 ────────────────────────────────────────────
 
-/// 本地模型是否就绪（不加载，只查文件）
-pub fn is_model_ready(model_name: &str) -> bool {
-    resolve_model_files(&AudioProvider {
+fn local_provider(model_name: &str) -> AudioProvider {
+    AudioProvider {
         id: String::new(),
         name: None,
         wire: wem_protocol::audio::AudioWire::Local,
@@ -211,8 +216,21 @@ pub fn is_model_ready(model_name: &str) -> bool {
         api_key: None,
         env_key: None,
         model: model_name.to_string(),
-    })
-    .is_ok()
+    }
+}
+
+/// 本地模型是否就绪（不加载，只查文件）
+pub fn is_model_ready(model_name: &str) -> bool {
+    resolve_model_files(&local_provider(model_name)).is_ok()
+}
+
+/// 预热：提前加载 recognizer 进常驻缓存。daemon 启动时对已就绪的模型
+/// 调用（模型没放返回 Err，调用方静默），把懒加载的秒级成本挪到启动期
+pub async fn warmup(model_name: &str) -> Result<(), String> {
+    let (model, tokens, _vad) = resolve_model_files(&local_provider(model_name))?;
+    tokio::task::spawn_blocking(move || get_recognizer(model, tokens).map(|_| ()))
+        .await
+        .map_err(|e| format!("预热任务失败: {e}"))?
 }
 
 // ─── 测试 ──────────────────────────────────────────────────────

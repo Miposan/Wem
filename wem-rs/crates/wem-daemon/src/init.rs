@@ -42,6 +42,17 @@ pub async fn init() -> DaemonContext {
     // 后台任务完成通知消费循环（广播 SystemNotice + 触发新 turn）
     tokio::spawn(runtime.clone().watch_background_tasks());
     let agent_state = build_agent_state(runtime, &cfg);
+
+    // 本地 ASR 模型后台预热（已放置时）：把 recognizer 懒加载的秒级成本
+    // 挪到启动期，首次语音输入不再等待；模型未放置时静默跳过
+    {
+        let model_name = cfg.audio.local_model_name().to_string();
+        tokio::spawn(async move {
+            if let Err(e) = wem_core::audio::warmup_local(&model_name).await {
+                tracing::debug!("本地语音模型未预热: {e}");
+            }
+        });
+    }
     let asset_data_root = derive_asset_root(&cfg.database.path);
 
     DaemonContext {

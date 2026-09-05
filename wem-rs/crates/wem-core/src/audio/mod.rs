@@ -32,6 +32,11 @@ pub fn local_model_ready(model_name: &str) -> bool {
     local::is_model_ready(model_name)
 }
 
+/// 预热本地 recognizer（daemon 启动时对就绪模型调用，秒级加载挪出首次转写）
+pub async fn warmup_local(model_name: &str) -> Result<(), String> {
+    local::warmup(model_name).await
+}
+
 /// 解析 provider 的 API key：明文 api_key 优先，否则读 env_key 环境变量。
 /// 两者都没有返回 None（调用方报"未配置"）
 pub fn resolve_api_key(provider: &AudioProvider) -> Option<String> {

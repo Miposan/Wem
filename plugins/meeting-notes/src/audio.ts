@@ -75,10 +75,10 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 async function transcribeSegment(ctx: PluginContext, wav: Uint8Array): Promise<string> {
+  // 不指定 language：两端 auto 检测（中英混合场景不被强制中文）
   const r = await ctx.rpc.call<{ text: string }>('audio.transcribe', {
     audio_b64: bytesToBase64(wav),
     mime: 'audio/wav',
-    language: 'zh',
   })
   return r.text
 }
