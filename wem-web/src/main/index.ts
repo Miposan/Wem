@@ -12,11 +12,12 @@
  */
 
 import { app, BrowserWindow, ipcMain, dialog, session } from 'electron'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
+import iconv from 'iconv-lite'
 import { initPlugins } from './plugins'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -33,6 +34,37 @@ let mainWindow: BrowserWindow | null = null
 let backendProcess: ChildProcess | null = null
 /** 本次 Electron 是否自己拉起了 daemon（复用外部 daemon 时为 false，退出不 kill） */
 let spawnedBackend = false
+
+// ─── 控制台输出编码（Windows 中文终端）──────────────────────
+
+/** 终端期望的输出编码。daemon/Node 全是 UTF-8 字符串，但 dev 链路
+ *  （electron → electron-vite → npm → 终端）对 stdout 是字节透传，
+ *  GBK 代码页（936）的终端显示 UTF-8 中文会乱码——按活动代码页转码 */
+let consoleEncoding = 'utf8'
+
+/** 启动时检测一次活动代码页（chcp）。TTY 场景 Node 走宽字符 API
+ *  本来就正确；管道场景按代码页决定是否转 GBK */
+async function initConsoleEncoding(): Promise<void> {
+  if (process.platform !== 'win32' || process.stdout.isTTY) return
+  try {
+    const out = await new Promise<string>((resolve, reject) => {
+      execFile('chcp.com', [], { timeout: 2000 }, (e, stdout) =>
+        e ? reject(e) : resolve(String(stdout)),
+      )
+    })
+    const m = /:\s*(\d+)/.exec(out)
+    if (m && m[1] === '936') consoleEncoding = 'gbk'
+  } catch {
+    // 检测失败按 UTF-8 直写（UTF-8 终端不受影响）
+  }
+}
+
+/** 中文日志统一出口：GBK 终端转码后写，其余原样 */
+function writeConsole(text: string, err = false): void {
+  const data =
+    consoleEncoding === 'utf8' ? text : iconv.encode(text, consoleEncoding)
+  ;(err ? process.stderr : process.stdout).write(data)
+}
 
 // ─── daemon 托管 ────────────────────────────────────────────
 
@@ -94,13 +126,14 @@ let versionWarned = false
 async function ensureBackend(): Promise<void> {
   const running = await probeBackend()
   if (running) {
-    console.log('[backend] 检测到已运行的 daemon，复用')
+    writeConsole('[backend] 检测到已运行的 daemon，复用\n')
     // 版本对比：daemon 常驻，改完 Rust 代码不重启就会连上旧版——提前点破
     if (running.version !== __WEM_GIT_VERSION__ && !versionWarned) {
       versionWarned = true
-      console.warn(
+      writeConsole(
         `[backend] daemon 版本 ${running.version || '未知'} 与本程序 ${__WEM_GIT_VERSION__} 不一致（旧 daemon 没重启？），` +
-          '建议 taskkill /IM wem.exe /F 后重开',
+          '建议 taskkill /IM wem.exe /F 后重开\n',
+        true,
       )
     }
     return
@@ -115,22 +148,24 @@ async function ensureBackend(): Promise<void> {
     { cwd: resolved.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info' } },
   )
   spawnedBackend = true
-  backendProcess.stdout?.on('data', (d) => process.stdout.write(`[backend] ${d}`))
-  backendProcess.stderr?.on('data', (d) => process.stderr.write(`[backend] ${d}`))
-  backendProcess.on('exit', (code) => console.log(`[backend] exited with code ${code}`))
+  backendProcess.stdout?.on('data', (d) => writeConsole(`[backend] ${d}`))
+  backendProcess.stderr?.on('data', (d) => writeConsole(`[backend] ${d}`, true))
+  backendProcess.on('exit', (code) => writeConsole(`[backend] exited with code ${code}
+`))
   // spawn 失败必须报出来（exe 正被 cargo build 写入/路径错都会走这里），
   // 不监听则静默失败，只会看到 vite proxy 一路 ECONNREFUSED
-  backendProcess.on('error', (e) => console.error('[backend] spawn 失败:', e))
+  backendProcess.on('error', (e) => writeConsole(`[backend] spawn 失败: ${e}
+`, true))
 
   // 轮询 health，最多等待 ~10s
   for (let i = 0; i < 50; i++) {
     await new Promise((r) => setTimeout(r, 200))
     if (await isBackendAlive()) {
-      console.log('[backend] daemon 就绪')
+      writeConsole('[backend] daemon 就绪\n')
       return
     }
   }
-  console.error('[backend] daemon 启动超时')
+  writeConsole('[backend] daemon 启动超时\n', true)
 }
 
 function killBackend(): void {
@@ -222,6 +257,8 @@ function registerIpc(): void {
 // ─── 生命周期 ───────────────────────────────────────────────
 
 app.whenReady().then(async () => {
+  // 控制台编码检测先于一切 [backend] 输出（GBK 终端中文转码依赖它）
+  await initConsoleEncoding()
   // 麦克风权限：无 handler 时 Electron 默认拒绝 getUserMedia（语音输入
   // 静默失败）。本地单用户应用，媒体权限直接放行，其余保守拒绝
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
