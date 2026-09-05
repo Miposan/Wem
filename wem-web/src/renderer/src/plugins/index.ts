@@ -1,11 +1,18 @@
 /**
  * Plugins — 插件系统入口
  *
- * 导出 PluginHost 的公开 API 和 PluginPanel 组件。
- * Electron main 在 App 启动时送插件列表过来，renderer 的 App.tsx 调
- * loadPluginsFromMain 加载全部插件。
+ * 导出 PluginHost 的公开 API 和挂载点组件。
+ * App 启动时调 initPlugins：拉 manifest 列表注册入口（插件代码零执行），
+ * 点击入口时按需加载。页面挂载点 PluginPage 由 EditorArea 渲染。
  */
 
-export { loadPluginsFromMain, unloadPlugin, getPluginPanels, getPluginCommands, getLoadedPlugins, emitPluginEvent } from './host'
+export {
+  setManifests, ensurePluginLoaded, unloadPlugin, openPluginPage, pluginPageTabId,
+  isPluginLoaded, getLoadedPlugins, emitPluginEvent,
+} from './host'
 export { PluginPanel } from './PluginPanel'
-export type { PluginManifest, PluginContext, PanelConfig, CommandConfig, Disposable, PluginRpc, PluginStorage, PluginEvent, LoadedPlugin } from './types'
+export { PluginPage } from './PluginPage'
+export type {
+  PluginManifest, PluginContext, PanelConfig, PageConfig, CommandConfig, Disposable,
+  PluginRpc, PluginStorage, PluginFs, PluginEvent, LoadedPlugin, ManifestPage, ManifestPanel, ManifestSetting,
+} from './types'

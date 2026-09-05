@@ -19,6 +19,21 @@ contextBridge.exposeInMainWorld('electronFS', {
   pluginStorageGet: (key: string) => ipcRenderer.invoke('plugins:storage:get', key),
   pluginStorageSet: (key: string, value: string) => ipcRenderer.invoke('plugins:storage:set', key, value),
   pluginStorageRemove: (key: string) => ipcRenderer.invoke('plugins:storage:remove', key),
-  // 插件列表（renderer 启动时主动拉）
+  // 插件 manifest 列表（renderer 启动时主动拉，只含声明不含代码）
   getPlugins: () => ipcRenderer.invoke('plugins:getAll'),
+  // 热加载推送（~/.wem/plugins/ 目录变化时 main 重扫后推送）
+  onPluginList: (cb: (manifests: unknown[]) => void) => {
+    const handler = (_e: unknown, manifests: unknown[]) => cb(manifests)
+    ipcRenderer.on('plugins:list', handler)
+    return () => ipcRenderer.removeListener('plugins:list', handler)
+  },
+  // 按需取入口代码（点击入口时才加载插件代码）
+  getPluginCode: (name: string) => ipcRenderer.invoke('plugins:getCode', name),
+  // 插件数据目录（二进制大文件；路径限插件专属目录内，main 侧校验越界）
+  pluginFsWrite: (name: string, path: string, data: Uint8Array | string) =>
+    ipcRenderer.invoke('plugins:fs:write', name, path, data),
+  pluginFsRead: (name: string, path: string) => ipcRenderer.invoke('plugins:fs:read', name, path),
+  pluginFsReadDir: (name: string, path: string) => ipcRenderer.invoke('plugins:fs:readdir', name, path),
+  pluginFsRemove: (name: string, path: string) => ipcRenderer.invoke('plugins:fs:remove', name, path),
+  pluginFsExists: (name: string, path: string) => ipcRenderer.invoke('plugins:fs:exists', name, path),
 })

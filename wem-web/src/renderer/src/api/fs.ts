@@ -32,23 +32,35 @@ declare global {
       pluginStorageGet(key: string): Promise<string | null>
       pluginStorageSet(key: string, value: string): Promise<void>
       pluginStorageRemove(key: string): Promise<void>
-      getPlugins(): Promise<PluginPayloadData[] | undefined>
+      getPlugins(): Promise<PluginManifestData[] | undefined>
+      onPluginList(cb: (manifests: PluginManifestData[]) => void): () => void
+      getPluginCode(name: string): Promise<string>
+      pluginFsWrite(name: string, path: string, data: Uint8Array | string): Promise<void>
+      pluginFsRead(name: string, path: string): Promise<Uint8Array>
+      pluginFsReadDir(name: string, path: string): Promise<Array<{ name: string; isDirectory: boolean }>>
+      pluginFsRemove(name: string, path: string): Promise<void>
+      pluginFsExists(name: string, path: string): Promise<boolean>
     }
   }
 }
 
-/** IPC 送来的插件数据形态（与 main/plugins.ts 的 PluginPayload 同构） */
+/** IPC 送来的插件 manifest 形态（与 plugins/types.ts 的 PluginManifest 同构） */
 interface PluginManifestData {
   name: string
   version: string
   title: string
   description?: string
   entry?: string
-}
-
-interface PluginPayloadData {
-  manifest: PluginManifestData
-  code: string
+  panels?: Array<{ id: string; title: string; icon?: string }>
+  pages?: Array<{ id: string; title: string; icon?: string }>
+  settings?: Array<{
+    key: string
+    label: string
+    type: 'string' | 'password' | 'number' | 'boolean' | 'select'
+    default?: string | number | boolean
+    options?: Array<{ label: string; value: string }>
+    placeholder?: string
+  }>
 }
 
 export function isElectron(): boolean {

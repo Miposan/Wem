@@ -18,7 +18,7 @@ interface ErrorBoundaryState {
   error: Error | null
 }
 
-class PluginErrorBoundary extends Component<
+export class PluginErrorBoundary extends Component<
   { pluginName: string; children: ReactNode },
   ErrorBoundaryState
 > {

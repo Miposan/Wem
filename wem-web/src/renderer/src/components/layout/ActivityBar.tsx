@@ -2,15 +2,19 @@
  * ActivityBar — VS Code 风格活动栏
  *
  * 固定在侧边的窄栏（48px），永远可见。
- * - 显示属于该侧的面板图标，点击切换侧边栏的 activeTab（再次点击折叠）
- * - 图标可拖拽到对侧 ActivityBar 来移动面板
+ * - 内置面板：显示属于该侧的图标，点击切换侧边栏 activeTab（再次点击折叠）
+ * - 插件入口：来自 manifest 贡献点（panels 侧边栏面板 / pages 主区域页面），
+ *   未加载也显示图标；点击时按需加载插件，面板切侧栏、页面开主区域 tab
+ * - 图标可拖拽到对侧 ActivityBar 来移动面板（内置面板）
  * - 左侧底部显示设置按钮
  */
 
 import { useState, useCallback } from 'react'
 import { Settings } from 'lucide-react'
 import { useLayoutStore, type SlotPosition } from '@/stores/layoutStore'
+import { useTabStore } from '@/stores/tabStore'
 import { usePluginStore } from '@/stores/pluginStore'
+import { ensurePluginLoaded, openPluginPage, pluginPageTabId } from '@/plugins/host'
 import { getPanelDefinition } from './panelRegistry'
 import { SettingsDialog } from '@/components/settings/SettingsDialog'
 
@@ -92,6 +96,47 @@ function ActivityIcon({
   )
 }
 
+// ─── 插件入口图标（面板 + 页面，manifest 声明，点击按需加载） ───
+
+function PluginEntryIcon({
+  title,
+  icon,
+  isActive,
+  onClick,
+}: {
+  title: string
+  icon?: string
+  isActive: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      aria-pressed={isActive}
+      onClick={onClick}
+      className={`
+        flex items-center justify-center h-10 w-10 rounded-lg border-none bg-transparent
+        cursor-pointer outline-none transition-[background-color,color] duration-150
+        focus-visible:ring-2 focus-visible:ring-ring
+        ${isActive
+          ? 'text-foreground bg-accent/60'
+          : 'text-muted-foreground/50 hover:text-muted-foreground hover:bg-accent/40'}
+      `}
+    >
+      <span className="text-sm font-medium">{icon ?? title.slice(0, 2)}</span>
+    </button>
+  )
+}
+
+// ─── 当前激活 tab id（插件页面入口的 active 判断用）────────────
+
+function useActiveTabId(): string | null {
+  const activeGroupId = useTabStore(s => s.activeGroupId)
+  return useTabStore(s => s.groups.find(g => g.id === activeGroupId)?.activeTabId ?? null)
+}
+
 // ─── 活动栏组件（drop 目标） ───
 
 export function ActivityBar({ side }: ActivityBarProps) {
@@ -100,8 +145,9 @@ export function ActivityBar({ side }: ActivityBarProps) {
   const setSidebarActiveTab = useLayoutStore(s => s.setSidebarActiveTab)
   const movePanel = useLayoutStore(s => s.movePanel)
   const sidePanels = panels.filter(p => p.slot === side).sort((a, b) => a.order - b.order)
-  // 插件面板（始终左侧，不参与拖拽和持久化——MVP 简化）
-  const pluginPanels = usePluginStore(s => s.panels)
+  // 插件入口：manifest 贡献点（未加载也显示；面板进侧栏、页面开主区域 tab）
+  const manifests = usePluginStore(s => s.manifests)
+  const activeTabId = useActiveTabId()
   const [dragOver, setDragOver] = useState(false)
   const [draggingPanelId, setDraggingPanelId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -137,6 +183,30 @@ export function ActivityBar({ side }: ActivityBarProps) {
     [movePanel, side],
   )
 
+  // 插件面板入口点击：加载插件 + 切侧栏 tab（再点折叠）
+  const handlePluginPanelClick = useCallback(
+    (pluginName: string, pageId: string) => {
+      const panelId = `plugin:${pluginName}:${pageId}`
+      const active = sidebar.activeTab === panelId && !sidebar.collapsed
+      if (active) {
+        setSidebarActiveTab(side, null)
+      } else {
+        void ensurePluginLoaded(pluginName).then(() => {
+          setSidebarActiveTab(side, panelId)
+        })
+      }
+    },
+    [sidebar.activeTab, sidebar.collapsed, setSidebarActiveTab, side],
+  )
+
+  // 插件页面入口点击：加载插件 + 打开主区域 tab
+  const handlePluginPageClick = useCallback(
+    (pluginName: string, pageId: string) => {
+      void openPluginPage(pluginName, pageId)
+    },
+    [],
+  )
+
   return (
     <div
       className={`
@@ -149,7 +219,7 @@ export function ActivityBar({ side }: ActivityBarProps) {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {/* 面板图标列表 */}
+      {/* 内置面板图标列表 */}
       <div className="flex flex-col items-center gap-0.5 pt-1">
         {sidePanels.map((panel) => (
           <ActivityIcon
@@ -169,30 +239,29 @@ export function ActivityBar({ side }: ActivityBarProps) {
         ))}
       </div>
 
-      {/* 插件面板图标（仅左侧；点击激活，再点折叠） */}
-      {side === 'left' && pluginPanels.map((pp) => {
-        const isActive = sidebar.activeTab === pp.panelId && !sidebar.collapsed
-        return (
-          <button
-            key={pp.panelId}
-            type="button"
-            title={pp.config.title}
-            onClick={() => setSidebarActiveTab(side, isActive ? null : pp.panelId)}
-            className={`
-              flex items-center justify-center h-10 w-10 rounded-lg border-none bg-transparent
-              cursor-pointer outline-none transition-[background-color,color] duration-150
-              focus-visible:ring-2 focus-visible:ring-ring
-              ${isActive
-                ? 'text-foreground bg-accent/60'
-                : 'text-muted-foreground/50 hover:text-muted-foreground hover:bg-accent/40'}
-            `}
-          >
-            <span className="text-sm font-medium">
-              {pp.config.title.slice(0, 2)}
-            </span>
-          </button>
-        )
-      })}
+      {/* 插件入口（仅左侧；manifest 声明，点击才加载） */}
+      {side === 'left' && manifests.map((m) => (
+        <div key={m.name} className="flex flex-col items-center gap-0.5 pt-1">
+          {m.panels?.map((p) => (
+            <PluginEntryIcon
+              key={p.id}
+              title={p.title}
+              icon={p.icon}
+              isActive={sidebar.activeTab === `plugin:${m.name}:${p.id}` && !sidebar.collapsed}
+              onClick={() => handlePluginPanelClick(m.name, p.id)}
+            />
+          ))}
+          {m.pages?.map((p) => (
+            <PluginEntryIcon
+              key={p.id}
+              title={p.title}
+              icon={p.icon}
+              isActive={activeTabId === pluginPageTabId(m.name, p.id)}
+              onClick={() => handlePluginPageClick(m.name, p.id)}
+            />
+          ))}
+        </div>
+      ))}
 
       {/* 空侧占位 */}
       {sidePanels.length === 0 && (

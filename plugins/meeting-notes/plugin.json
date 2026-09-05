@@ -1,0 +1,14 @@
+{
+  "name": "meeting-notes",
+  "version": "0.2.0",
+  "title": "会议纪要",
+  "entry": "./dist/index.js",
+  "description": "录音、转写、AI 整理成结构化纪要，数据由插件自持",
+  "pages": [
+    {
+      "id": "meeting-notes",
+      "title": "会议纪要",
+      "icon": "🎙"
+    }
+  ]
+}

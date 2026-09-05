@@ -44,12 +44,15 @@ export function SidebarSlot({ side, ...contentProps }: SidebarSlotProps) {
     return null
   }
 
-  // 插件面板：activeTab 是 plugin:xxx 形态
+  // 插件面板：activeTab 是 plugin:<name>:<panelId> 形态
   if (sidebar.activeTab.startsWith('plugin:')) {
-    const pluginPanel = usePluginStore.getState().panels.find(
-      (p) => p.panelId === sidebar.activeTab,
-    )
-    if (!pluginPanel) return null
+    const panelId = sidebar.activeTab
+    const pluginPanel = usePluginStore.getState().panels.find((p) => p.panelId === panelId)
+    // 标题从 manifest 声明读（面板实现未注册时也有标题）
+    const segs = panelId.split(':')
+    const manifest = usePluginStore.getState().manifests.find((m) => m.name === segs[1])
+    const title =
+      pluginPanel?.config.title ?? manifest?.panels?.find((p) => `plugin:${manifest.name}:${p.id}` === panelId)?.title ?? panelId
     return (
       <div
         ref={slotRef}
@@ -57,13 +60,12 @@ export function SidebarSlot({ side, ...contentProps }: SidebarSlotProps) {
         style={{ width: `${sidebar.size}px` }}
       >
         <div className="flex items-center px-2 h-8 shrink-0 text-xs font-medium text-muted-foreground/70 select-none uppercase tracking-wide">
-          {pluginPanel.config.title}
+          {title}
         </div>
         <div className="flex-1 overflow-y-auto overflow-x-hidden">
-          <PluginPanel
-            config={pluginPanel.config}
-            pluginName={pluginPanel.pluginName}
-          />
+          {pluginPanel
+            ? <PluginPanel config={pluginPanel.config} pluginName={pluginPanel.pluginName} />
+            : <div className="p-3 text-xs text-muted-foreground">面板加载中…</div>}
         </div>
         <div
           className={`absolute top-0 bottom-0 w-1 cursor-col-resize hover:bg-primary/30 transition-colors z-10 ${side === 'left' ? 'right-0' : 'left-0'}`}

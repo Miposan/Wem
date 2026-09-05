@@ -5,9 +5,11 @@
  * Cmd+K 打开全局命令面板：搜索命令 + 搜索/打开文档 + 新建文档。
  */
 import { useState, useEffect, useMemo, useCallback } from 'react'
-import { FilePlus, FileText, Search } from 'lucide-react'
+import { FilePlus, FileText, Puzzle, Search } from 'lucide-react'
 import * as knowledgeApi from '@/api/knowledge'
 import { useTabStore } from '@/stores/tabStore'
+import { usePluginStore } from '@/stores/pluginStore'
+import { ensurePluginLoaded, openPluginPage } from '@/plugins/host'
 import type { Document } from '@/types/knowledge'
 
 interface Command {
@@ -38,6 +40,32 @@ export function CommandPalette({
     }
   }
   const openTab = useTabStore((s) => s.openTab)
+
+  // 插件命令：manifest 声明的页面（未加载也可打开）+ 已注册命令（已加载插件）
+  const pluginManifests = usePluginStore((s) => s.manifests)
+  const pluginCommands = usePluginStore((s) => s.commands)
+  const pluginCmds: Command[] = useMemo(() => {
+    const pageCmds: Command[] = pluginManifests.flatMap((m) =>
+      (m.pages ?? []).map((p) => ({
+        id: `plugin-page-${m.name}-${p.id}`,
+        label: `打开${p.title}`,
+        icon: Puzzle,
+        hint: '插件',
+        action: () => { void openPluginPage(m.name, p.id); onClose() },
+      })),
+    )
+    const regCmds: Command[] = pluginCommands.map((c) => ({
+      id: `plugin-cmd-${c.config.name}`,
+      label: c.config.name,
+      icon: Puzzle,
+      hint: c.config.description,
+      action: () => {
+        void ensurePluginLoaded(c.pluginName).then(() => c.config.handler())
+        onClose()
+      },
+    }))
+    return [...pageCmds, ...regCmds]
+  }, [pluginManifests, pluginCommands, onClose])
 
   // 打开时拉取文档列表（外部系统订阅，setState 在回调里 = 合法）
   useEffect(() => {
@@ -75,8 +103,8 @@ export function CommandPalette({
       action: () => handleOpenDoc(d),
       hint: '文档',
     }))
-    return [...builtIn, ...docCmds]
-  }, [docs, handleCreateDoc, handleOpenDoc])
+    return [...builtIn, ...docCmds, ...pluginCmds]
+  }, [docs, handleCreateDoc, handleOpenDoc, pluginCmds])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()

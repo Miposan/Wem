@@ -1,0 +1,177 @@
+/**
+ * 会议纪要页面样式
+ *
+ * 颜色全部走宿主的 CSS 变量（--background/--foreground/--border/
+ * --muted/--accent/--primary/--primary-foreground/--destructive），
+ * 主题自动跟随宿主，插件不自带配色。视觉语言对齐宿主：6px 圆角、
+ * 系统字体、13-14px 正文。
+ */
+
+.mn-root {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  font-size: 14px;
+  color: var(--foreground);
+  background: var(--background);
+}
+
+/* ── 左列：会议列表 ── */
+.mn-list {
+  width: 264px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+.mn-list-head {
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mn-list-title { font-weight: 600; }
+.mn-list-body { flex: 1; overflow-y: auto; }
+.mn-list-empty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 12px;
+  opacity: 0.55;
+}
+
+.mn-item {
+  padding: 8px 12px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+}
+.mn-item:hover { background: var(--accent); }
+.mn-item.active { background: var(--accent); }
+.mn-item-title {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mn-item-meta {
+  font-size: 12px;
+  opacity: 0.65;
+  margin-top: 2px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.mn-badge {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--muted);
+}
+.mn-badge.busy { background: var(--primary); color: var(--primary-foreground); }
+.mn-badge.err { background: var(--destructive); color: #fff; }
+
+/* ── 右列：主区 ── */
+.mn-main {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.mn-rec-card {
+  max-width: 420px;
+  margin: 10vh auto 0;
+  text-align: center;
+  padding: 0 16px;
+}
+.mn-rec-status {
+  color: var(--destructive);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.mn-rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--destructive);
+  animation: mn-pulse 1.2s infinite;
+}
+@keyframes mn-pulse { 50% { opacity: 0.3; } }
+.mn-timer {
+  font-size: 48px;
+  font-variant-numeric: tabular-nums;
+  margin: 16px 0;
+}
+.mn-rec-start { margin-top: 8px; }
+
+.mn-empty {
+  text-align: center;
+  opacity: 0.55;
+  margin-top: 14vh;
+}
+
+/* ── 详情 ── */
+.mn-detail { padding: 20px 28px; max-width: 760px; }
+.mn-detail-title { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
+.mn-status { font-size: 13px; opacity: 0.7; margin: 4px 0 0; }
+.mn-hint { font-size: 13px; opacity: 0.7; }
+.mn-error { color: var(--destructive); font-size: 13px; margin: 8px 0; }
+
+.mn-actions { display: flex; gap: 8px; margin: 14px 0; }
+
+.mn-btn {
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  cursor: pointer;
+  font-size: 13px;
+  transition: background-color 0.12s;
+}
+.mn-btn:hover:not(:disabled) { background: var(--accent); }
+.mn-btn.primary {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: var(--primary);
+}
+.mn-btn.danger { color: var(--destructive); }
+.mn-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.mn-sec { margin: 18px 0; }
+.mn-sec h3 {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.55;
+  margin-bottom: 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.mn-transcript {
+  white-space: pre-wrap;
+  font-size: 13px;
+  opacity: 0.85;
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--muted);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+/* ── markdown 输出 ── */
+.mn-md h1, .mn-md h2, .mn-md h3 { margin: 14px 0 6px; font-size: 15px; }
+.mn-md h1 { font-size: 17px; }
+.mn-md p { margin: 6px 0; line-height: 1.7; }
+.mn-md ul, .mn-md ol { margin: 6px 0; padding-left: 22px; }
+.mn-md li { margin: 3px 0; line-height: 1.6; }
+.mn-md code {
+  background: var(--muted);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 12.5px;
+}
+.mn-md hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+.mn-md strong { font-weight: 600; }

@@ -1,0 +1,14 @@
+{
+  "name": "hello-world",
+  "version": "0.1.0",
+  "title": "示例插件",
+  "description": "验证插件系统加载管线的最小插件",
+  "entry": "./index.js",
+  "panels": [
+    {
+      "id": "hello",
+      "title": "示例",
+      "icon": "👋"
+    }
+  ]
+}

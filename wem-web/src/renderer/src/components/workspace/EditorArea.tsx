@@ -13,6 +13,7 @@ import { TabBar } from '@/components/layout/TabBar'
 import EditorPage from '@/pages/EditorPage'
 import { FileViewer } from '@/components/file-viewer/FileViewer'
 import { AgentPanel } from '@/components/AgentPanel'
+import { PluginPage } from '@/plugins/PluginPage'
 
 const EDGE_RATIO = 0.08
 const CLICK_SUPPRESS_MS = 300
@@ -25,6 +26,9 @@ function TabContent({ tab }: { tab: TabInfo }) {
       return tab.filePath ? <FileViewer filePath={tab.filePath} /> : null
     case 'agent':
       return <AgentPanel />
+    case 'plugin':
+      // tab.id 即页面全局 ID（plugin:<name>:<pageId>）
+      return <PluginPage pageId={tab.id} />
     case 'backlinks':
       return (
         <div className="p-4 text-sm text-muted-foreground">

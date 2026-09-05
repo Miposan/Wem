@@ -11,7 +11,7 @@
 
 import { create } from 'zustand'
 
-export type TabType = 'document' | 'file' | 'agent' | 'backlinks'
+export type TabType = 'document' | 'file' | 'agent' | 'backlinks' | 'plugin'
 
 export interface TabInfo {
   id: string
