@@ -36,14 +36,21 @@ let spawnedBackend = false
 
 // ─── daemon 托管 ────────────────────────────────────────────
 
+/** 仓库根（dev 计算；packaged 不用）。锚定 main 脚本自身位置：
+ *  out/main/index.js 向上三级 = 仓库根。不依赖 app.getAppPath()——
+ *  它随启动方式（从 wem-web 内 or 仓库根/IDE 启动）返回不同深度，
+ *  曾把仓库根算成上级目录导致 spawn 的 exe 路径少一层而 ENOENT */
+function repoRoot(): string {
+  return path.resolve(__dirname, '../../..')
+}
+
 /** 数据根目录（与 Rust 侧 wem_protocol::paths 的规则一致）：
  *  WEM_DATA_ROOT 显式搬家 > 开发模式用仓库根的 .wem_develop > 用户主目录的 .wem */
 function dataRoot(): string {
   const override = process.env['WEM_DATA_ROOT']
   if (override) return override
-  const workspaceRoot = path.resolve(app.getAppPath(), '../..')
   const dev = process.env['WEM_ENV'] === 'dev' || process.env['WEM_ENV'] !== 'prod' && !app.isPackaged
-  return dev ? path.join(workspaceRoot, '.wem_develop') : path.join(os.homedir(), '.wem')
+  return dev ? path.join(repoRoot(), '.wem_develop') : path.join(os.homedir(), '.wem')
 }
 
 /** 探活并顺带拿 daemon 版本；不在线返回 null */
@@ -70,15 +77,14 @@ async function isBackendAlive(): Promise<boolean> {
  *  这样开发模式下它能读到仓库根的 wem.json。 */
 function resolveBackendBinary(): { path: string; cwd: string } | null {
   const binaryName = process.platform === 'win32' ? 'wem.exe' : 'wem'
-  const workspaceRoot = path.resolve(app.getAppPath(), '../..')
   if (app.isPackaged) {
     const p = path.join(process.resourcesPath, 'backend', binaryName)
     return { path: p, cwd: path.dirname(p) }
   }
+  const root = repoRoot()
   const override = process.env['WEM_DAEMON_BIN']
-  if (override) return { path: override, cwd: workspaceRoot }
-  const devPath = path.resolve(workspaceRoot, 'wem-rs/target/debug', binaryName)
-  return { path: devPath, cwd: workspaceRoot }
+  if (override) return { path: override, cwd: root }
+  return { path: path.resolve(root, 'wem-rs/target/debug', binaryName), cwd: root }
 }
 
 /** 版本不一致提醒只打一次（探活定时器每 10s 走一遍复用分支，防刷屏） */
