@@ -295,6 +295,15 @@ impl AgentHub {
         Ok(())
     }
 
+    /// 会话级思考档位（运行时覆盖，语义同 set_session_model：不落事件流，
+    /// daemon 重启后回到 agent_joined 快照值）。取值合法性在 RPC 层校验。
+    pub async fn set_session_thinking(&self, id: &str, thinking: Option<String>) -> Result<(), String> {
+        let runtime = self.session_manager.get_runtime(id)
+            .ok_or_else(|| "会话不存在".to_string())?;
+        runtime.lock().await.config.thinking = thinking;
+        Ok(())
+    }
+
     // ─── 内部 ────────────────────────────────────────────────
 
     /// 消费后台任务完成通知：触发新 turn 让模型消化结果 + 广播 SystemNotice

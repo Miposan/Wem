@@ -12,8 +12,6 @@ use crate::ws::{self, WsSink};
 /// 构建 Axum 应用（路由 + 状态 + 中间件）。connections 由 run_server 创建
 /// 传入（store 变更广播 + ws_handler 共享）。
 pub fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsSink>>) -> Router {
-    let token = Arc::new(ctx.token.clone());
-
     ws::spawn_store_broadcaster(ctx.store.clone(), connections.clone());
 
     let ws_routes = Router::new()
@@ -23,7 +21,6 @@ pub fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsSink>>) 
             store: ctx.store.clone(),
             connections,
             next_conn_id: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            token,
             settings: settings::SettingsState {
                 data_dir: std::path::PathBuf::from(&ctx.asset_data_root),
             },

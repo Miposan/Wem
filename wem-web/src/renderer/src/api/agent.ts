@@ -92,8 +92,16 @@ export async function listProviderModels(
   return r.models ?? []
 }
 
-export async function setSessionModel(sessionId: string, model: string): Promise<void> {
-  await wsClient.rpc('sessions.set_model', { session_id: sessionId, model })
+/**
+ * 更新会话模型设置（一个 RPC 两个可选维度：模型与思考档位，
+ * 至少传一个）。thinking 传 null = 恢复端点默认。运行时覆盖，
+ * daemon 重启后回到会话创建快照。
+ */
+export async function setSessionModel(
+  sessionId: string,
+  settings: { model?: string; thinking?: string | null },
+): Promise<void> {
+  await wsClient.rpc('sessions.set_model', { session_id: sessionId, ...settings })
 }
 
 // ─── Session API ───
@@ -104,6 +112,10 @@ export interface CreateSessionOpts {
   systemPrompt?: string
   workingDir?: string
   allowedTools?: string[]
+  /** true = 全局助手会话（workspace 归 NULL；锚点由 daemon 填 ~/.wem/workspace） */
+  global?: boolean
+  /** 思考档位（off/low/medium/high；缺省 = 端点默认） */
+  thinking?: string
 }
 
 /** 创建会话（后端返回 session_id；权限模式恒为 bypass，不再下发） */
@@ -114,6 +126,8 @@ export async function createSession(opts?: CreateSessionOpts): Promise<{ session
     system_prompt: opts?.systemPrompt,
     working_dir: opts?.workingDir,
     allowed_tools: opts?.allowedTools,
+    global: opts?.global,
+    thinking: opts?.thinking,
   })
   return { sessionId: r.session_id }
 }

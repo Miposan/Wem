@@ -112,6 +112,10 @@ impl crate::agent::retry::Retryable for ProviderError {
 }
 
 /// Provider 必须实现的接口
+///
+/// temperature / model / overrides 都是「会话级」调用参数（覆盖端点默认），
+/// 与构造时烘焙进 client 的端点配置（ClientConfig）相对——三级配置
+/// （会话 > provider > 全局）的会话一极全部经参数传递，client 不持有会话状态。
 #[async_trait]
 pub trait Provider: Send + Sync {
     async fn stream(
@@ -121,6 +125,7 @@ pub trait Provider: Send + Sync {
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
+        overrides: Option<&RequestOptions>,
     ) -> Result<StreamResult, ProviderError>;
 
     async fn complete(
@@ -129,6 +134,7 @@ pub trait Provider: Send + Sync {
         messages: &[Message],
         temperature: f32,
         model: Option<&str>,
+        overrides: Option<&RequestOptions>,
     ) -> Result<String, ProviderError>;
 }
 

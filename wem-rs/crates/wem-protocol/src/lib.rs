@@ -3,7 +3,6 @@
 //! 纯数据类型，零执行逻辑。客户端（wem-tui）和服务端（wem-daemon）都依赖它，
 //! 但双方互不依赖。这是「协议独立」的解耦关键：改内核不影响客户端编译。
 
-pub mod auth;
 pub mod audio;
 pub mod config;
 pub mod context;

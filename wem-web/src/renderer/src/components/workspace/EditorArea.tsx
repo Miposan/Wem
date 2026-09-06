@@ -12,7 +12,8 @@ import { useTabStore, type TabGroup, type TabInfo } from '@/stores/tabStore'
 import { TabBar } from '@/components/layout/TabBar'
 import EditorPage from '@/pages/EditorPage'
 import { FileViewer } from '@/components/file-viewer/FileViewer'
-import { AgentPanel } from '@/components/AgentPanel'
+import { AssistantPanel } from '@/components/agent/AssistantPanel'
+import { ProjectChatPanel } from '@/components/agent/ProjectChatPanel'
 import { PluginPage } from '@/plugins/PluginPage'
 
 const EDGE_RATIO = 0.08
@@ -25,7 +26,9 @@ function TabContent({ tab }: { tab: TabInfo }) {
     case 'file':
       return tab.filePath ? <FileViewer filePath={tab.filePath} /> : null
     case 'agent':
-      return <AgentPanel />
+      return <ProjectChatPanel />
+    case 'assistant':
+      return <AssistantPanel />
     case 'plugin':
       // tab.id 即页面全局 ID（plugin:<name>:<pageId>）
       return <PluginPage pageId={tab.id} />

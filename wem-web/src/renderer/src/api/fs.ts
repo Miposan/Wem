@@ -26,8 +26,6 @@ declare global {
       readFile(filePath: string): Promise<string>
       stat(filePath: string): Promise<FileStat>
       showOpenDialog(): Promise<string | null>
-      /** daemon 连接钥匙（经主进程读本地文件；非 Electron 环境没有） */
-      getDaemonToken(): Promise<string>
       // ── 插件系统（preload 暴露；非 Electron 环境没有）──
       pluginStorageGet(key: string): Promise<string | null>
       pluginStorageSet(key: string, value: string): Promise<void>

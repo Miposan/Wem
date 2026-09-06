@@ -81,6 +81,7 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest<'_>) 
         &agent_config.working_dir,
         agent_config.system_prompt_override.as_deref(),
         &environment_section,
+        agent_config.is_global,
     );
 
     // 工具定义（能力随白名单；token 上与上下文同窗口结算）

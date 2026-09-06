@@ -92,10 +92,18 @@ impl SessionManager {
     /// 默认成员：user + 一个主 agent（带能力配置，随事件流持久化）。
     pub fn create_session(&self, config: AgentConfig) -> String {
         let id = uuid::Uuid::new_v4().to_string();
-        // workspace 规范化写入（UNC 前缀/尾差异在此归一——比对取单一形态）
-        let workspace = if config.working_dir.as_os_str().is_empty() {
+        // 全局助手：归属 NULL（不进项目列表），锚点强制 ~/.wem/workspace
+        // （首次创建即落盘；请求方传的 working_dir 对助手无意义，忽略）
+        let mut config = config;
+        let workspace = if config.is_global {
+            let ws = wem_protocol::project::assistant_workspace();
+            let _ = std::fs::create_dir_all(&ws);
+            config.working_dir = ws;
+            None
+        } else if config.working_dir.as_os_str().is_empty() {
             None
         } else {
+            // workspace 规范化写入（UNC 前缀/尾差异在此归一——比对取单一形态）
             Some(wem_protocol::project::normalize_workspace(&config.working_dir))
         };
         let session = Session::new(id.clone(), workspace);
@@ -195,12 +203,12 @@ impl SessionManager {
             // 物化配置从无锁快照读（sync 上下文不能碰 tokio Mutex）
             let entry = self.sessions.get(session_id);
             let Some(active) = entry else { return };
-            let workspace = active
-                .config_snapshot
-                .working_dir
-                .to_string_lossy()
-                .into_owned();
-            let workspace = if workspace.is_empty() { None } else { Some(workspace) };
+            let workspace = if active.config_snapshot.is_global {
+                None
+            } else {
+                let ws = active.config_snapshot.working_dir.to_string_lossy().into_owned();
+                if ws.is_empty() { None } else { Some(ws) }
+            };
             let participants = vec![
                 crate::repo::session_repo::ParticipantRow {
                     actor_id: USER_ACTOR.to_string(),
@@ -283,6 +291,39 @@ mod tests {
 
     /// 会话泵把 per-session 事件带 room_id 汇入全局通道；销毁会话（drop 全部
     /// sender）后泵自行退出，不再投递
+
+    /// 全局助手创建分流：workspace 归 NULL、锚点强制 ~/.wem/workspace（目录落盘）；
+    /// 项目会话维持 workspace 派生不变
+    #[tokio::test]
+    async fn global_session_branches_workspace_and_anchor() {
+        let mgr = SessionManager::new();
+
+        // 助手：请求方 even 带了 working_dir 也被忽略（锚点由 daemon 统一决定）
+        let req = wem_protocol::session::CreateSessionRequest {
+            global: Some(true),
+            working_dir: Some("C:/somewhere/else".into()),
+            ..Default::default()
+        };
+        let id = mgr.create_session(req.into());
+
+        let runtime = mgr.get_runtime(&id).unwrap();
+        let rt = runtime.lock().await;
+        assert!(rt.config.is_global);
+        assert_eq!(rt.config.working_dir, wem_protocol::project::assistant_workspace());
+        drop(rt);
+        let session = mgr.get_session(&id).unwrap();
+        assert!(session.lock().await.workspace.is_none());
+        // 锚点目录确实落盘
+        assert!(wem_protocol::project::assistant_workspace().is_dir());
+
+        // 对照：项目会话 workspace 正常派生
+        let proj = mgr.create_session(AgentConfig {
+            working_dir: std::path::PathBuf::from("."),
+            ..Default::default()
+        });
+        let s = mgr.get_session(&proj).unwrap();
+        assert!(s.lock().await.workspace.is_some());
+    }
 
     #[tokio::test]
     async fn event_pump_aggregates_and_exits_with_room() {

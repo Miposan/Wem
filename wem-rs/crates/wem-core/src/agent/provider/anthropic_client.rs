@@ -253,12 +253,15 @@ impl Provider for AnthropicClient {
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
+        overrides: Option<&RequestOptions>,
     ) -> Result<StreamResult, ProviderError> {
         // 如果调用方指定了 model 且非空，用它；否则用实例默认模型
         let selected_model = normalize_model(
             model.filter(|m| !m.trim().is_empty()).unwrap_or(&self.model),
         );
         let vision = self.vision_models.contains(&selected_model);
+        // 会话级覆盖合流（三级配置：会话 > provider > 全局）
+        let options = self.options.effective(overrides);
 
         // 把内部 ToolDef 转为 Anthropic 工具 JSON 格式
         let sdk_tools: Vec<serde_json::Value> = tools
@@ -276,15 +279,15 @@ impl Provider for AnthropicClient {
             system: system.to_string(),
             messages: Self::convert_messages(messages, vision),
             tools: sdk_tools,
-            temperature: (self.options.temperature.unwrap_or(temperature) != 0.0)
-                .then(|| self.options.temperature.unwrap_or(temperature)),
+            temperature: (options.temperature.unwrap_or(temperature) != 0.0)
+                .then(|| options.temperature.unwrap_or(temperature)),
             stream: true, // 流式模式
             // 扩展思考：开关未显式关闭就开（Some(false) 才关）；预算可配，默认 4096
-            thinking: (self.options.thinking_enabled != Some(false)).then(|| {
-                let budget = self.options.thinking_budget.unwrap_or(4096);
+            thinking: (options.thinking_enabled != Some(false)).then(|| {
+                let budget = options.thinking_budget.unwrap_or(4096);
                 serde_json::json!({ "type": "enabled", "budget_tokens": budget })
             }),
-            output_config: self.options.reasoning_effort.as_ref().map(|e| serde_json::json!({ "effort": e })),
+            output_config: options.reasoning_effort.as_ref().map(|e| serde_json::json!({ "effort": e })),
         };
 
         // ── 发送 HTTP 请求（anthropic 兼容端点候选：不带 /v1 时先试
@@ -339,11 +342,13 @@ impl Provider for AnthropicClient {
         messages: &[Message],
         temperature: f32,
         model: Option<&str>,
+        overrides: Option<&RequestOptions>,
     ) -> Result<String, ProviderError> {
         let selected_model = normalize_model(
             model.filter(|m| !m.trim().is_empty()).unwrap_or(&self.model),
         );
         let vision = self.vision_models.contains(&selected_model);
+        let options = self.options.effective(overrides);
 
         let body = MessagesRequest {
             model: selected_model.to_string(),
@@ -351,8 +356,8 @@ impl Provider for AnthropicClient {
             system: system.to_string(),
             messages: Self::convert_messages(messages, vision),
             tools: vec![],
-            temperature: (self.options.temperature.unwrap_or(temperature) != 0.0)
-                .then(|| self.options.temperature.unwrap_or(temperature)),
+            temperature: (options.temperature.unwrap_or(temperature) != 0.0)
+                .then(|| options.temperature.unwrap_or(temperature)),
             stream: false,
             thinking: None, // 非流式（摘要用）不开 thinking
             output_config: None,

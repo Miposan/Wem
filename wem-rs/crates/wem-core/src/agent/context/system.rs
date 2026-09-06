@@ -13,6 +13,7 @@ pub(crate) fn assemble(
     working_dir: &std::path::Path,
     system_prompt_override: Option<&str>,
     environment_section: &str,
+    is_global: bool,
 ) -> String {
     let tool_guides = tools.tool_prompts(allowed_tools);
 
@@ -27,13 +28,23 @@ pub(crate) fn assemble(
         return parts.join("\n\n");
     }
 
-    let mut parts = vec![
-        crate::agent::prompt::identity_section(working_dir),
-    ];
+    // 身份与规则按业务定位分流：全局助手（管家/对话优先）vs 项目 agent（执行者）
+    let (identity, rules) = if is_global {
+        (
+            crate::agent::prompt::assistant_identity_section(working_dir),
+            crate::agent::prompt::assistant_rules_section(),
+        )
+    } else {
+        (
+            crate::agent::prompt::identity_section(working_dir),
+            crate::agent::prompt::rules_section(),
+        )
+    };
+    let mut parts = vec![identity];
     if !tool_guides.is_empty() {
         parts.push(crate::agent::prompt::tools_section(&tool_guides));
     }
-    parts.push(crate::agent::prompt::rules_section());
+    parts.push(rules);
     parts.push(crate::agent::prompt::safety_section());
     if !environment_section.is_empty() {
         parts.push(environment_section.to_string());
@@ -48,6 +59,7 @@ pub fn system_fallback(
     tools: &crate::agent::tools::ToolRegistry,
     working_dir: &std::path::Path,
     system_prompt_override: Option<&str>,
+    is_global: bool,
 ) -> String {
-    assemble(allowed_tools, tools, working_dir, system_prompt_override, "")
+    assemble(allowed_tools, tools, working_dir, system_prompt_override, "", is_global)
 }

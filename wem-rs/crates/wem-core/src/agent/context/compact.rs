@@ -118,7 +118,8 @@ pub(crate) async fn summarize(
     ))];
     let summary = timeout(
         COMPACT_SUMMARIZE_TIMEOUT,
-        provider.complete(system, &summary_prompt, 0.3, Some(model)),
+        // 摘要调用不带会话覆盖：非流式路径不开思考（与 anthropic complete 的既定语义一致）
+        provider.complete(system, &summary_prompt, 0.3, Some(model), None),
     )
     .await
     .map_err(|_| format!("摘要生成超时（{}s）", COMPACT_SUMMARIZE_TIMEOUT.as_secs()))?

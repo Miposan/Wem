@@ -10,8 +10,6 @@
  * 对应后端 `wem-daemon/src/ws.rs` + `jsonrpc.rs`。
  */
 
-import { getDaemonToken } from './auth'
-
 // ─── JSON-RPC 2.0 协议类型 ─────────────────────────────────────
 
 type RpcId = number | string
@@ -79,20 +77,17 @@ export class WsClient {
     this.url = url
   }
 
-  /** 建立连接（幂等，并发调用复用同一 Promise）。 */
+  /** 建立连接（幂等，并发调用复用同一 Promise；已建立则不再另开 socket）。 */
   connect(): Promise<void> {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) return Promise.resolve()
     if (this.connectPromise) return this.connectPromise
     this.connectPromise = this.doConnect()
     return this.connectPromise
   }
 
   private doConnect(): Promise<void> {
-    // 连接钥匙经主进程拿（网页读不到本地文件）；拿不到就空钥匙——
-    // daemon 会拒绝，客户端表现为连接失败（重连循环直到钥匙可用）
-    return getDaemonToken().then((token) => {
-      const url = token ? `${this.url}?token=${token}` : this.url
-      this.openSocket(url)
-    })
+    // daemon 回环绑定即访问边界，握手无鉴权——直接建连
+    return this.openSocket(this.url)
   }
 
   /** 建立实际连接并挂事件（resolve 在 onopen，reject 在 onerror） */

@@ -215,14 +215,17 @@ impl ChatClient {
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
+        overrides: Option<&RequestOptions>,
     ) -> Result<StreamResult, ProviderError> {
         let selected_model = normalize_model(model.filter(|m| !m.trim().is_empty()).unwrap_or(self.model.as_str()));
         let vision = self.vision_models.contains(&selected_model);
+        // 会话级覆盖合流（三级配置：会话 > provider > 全局）
+        let options = self.options.effective(overrides);
 
         // 同时发 max_tokens（glm/deepseek/kimi 等）与 max_completion_tokens（OpenAI o1/o3 系列只认后者）；
         // 严格忽略未知字段的 provider 会各取所需，互不冲突
         // 局域温度覆盖（provider 配置优先于 agent 层全局温度）
-        let temperature = self.options.temperature.unwrap_or(temperature);
+        let temperature = options.temperature.unwrap_or(temperature);
         let mut body = json!({
             "model": selected_model,
             "messages": Self::convert_messages(system, messages, vision),
@@ -239,11 +242,11 @@ impl ChatClient {
             "parallel_tool_calls": false,
         });
         // 思考强度（deepseek 档位 high/max；None = 不发，用服务端默认）
-        if let Some(effort) = &self.options.reasoning_effort {
+        if let Some(effort) = &options.reasoning_effort {
             body["reasoning_effort"] = json!(effort);
         }
         // 思考开关（deepseek/glm 格式 {"type":"enabled"/"disabled"}；None = 不发用默认）
-        if let Some(enabled) = self.options.thinking_enabled {
+        if let Some(enabled) = options.thinking_enabled {
             body["thinking"] = json!({ "type": if enabled { "enabled" } else { "disabled" } });
         }
         // tools 仅在非空时插入字段（空时发 "tools": null 会被严格 provider 拒绝）
@@ -292,17 +295,19 @@ impl ChatClient {
         Ok(Box::pin(stream))
     }
 
-    /// 非流式调用（ContextManager 摘要用）
+    /// 非流式调用（ContextManager 摘要用；摘要不走思考，覆盖传 None 由调用方决定）
     async fn complete_chat(
         &self,
         system: &str,
         messages: &[Message],
         temperature: f32,
         model: Option<&str>,
+        overrides: Option<&RequestOptions>,
     ) -> Result<String, ProviderError> {
         let selected_model = normalize_model(model.filter(|m| !m.trim().is_empty()).unwrap_or(self.model.as_str()));
         let vision = self.vision_models.contains(&selected_model);
-        let temperature = self.options.temperature.unwrap_or(temperature);
+        let options = self.options.effective(overrides);
+        let temperature = options.temperature.unwrap_or(temperature);
         let body = json!({
             "model": selected_model,
             "messages": Self::convert_messages(system, messages, vision),
@@ -348,8 +353,9 @@ impl Provider for ChatClient {
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
+        overrides: Option<&RequestOptions>,
     ) -> Result<StreamResult, ProviderError> {
-        self.stream_chat(system, messages, tools, temperature, model).await
+        self.stream_chat(system, messages, tools, temperature, model, overrides).await
     }
 
     async fn complete(
@@ -358,8 +364,9 @@ impl Provider for ChatClient {
         messages: &[Message],
         temperature: f32,
         model: Option<&str>,
+        overrides: Option<&RequestOptions>,
     ) -> Result<String, ProviderError> {
-        self.complete_chat(system, messages, temperature, model).await
+        self.complete_chat(system, messages, temperature, model, overrides).await
     }
 }
 

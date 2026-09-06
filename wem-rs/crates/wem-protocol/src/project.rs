@@ -83,6 +83,21 @@ pub fn git_status(dir: &std::path::Path) -> (Option<String>, u32) {
     (branch, dirty)
 }
 
+/// wem 全局配置目录（~/.wem；三端一致的 USERPROFILE/HOME 解析）
+pub fn wem_home() -> std::path::PathBuf {
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    home.join(".wem")
+}
+
+/// 全局助手的默认工作区（~/.wem/workspace；相对路径的草稿/临时产物落点，
+/// 绝对路径仍可自由触达任意位置——工具层无目录硬限制）
+pub fn assistant_workspace() -> std::path::PathBuf {
+    wem_home().join("workspace")
+}
+
 // Tests
 
 #[cfg(test)]

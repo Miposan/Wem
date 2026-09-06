@@ -20,6 +20,15 @@ pub struct AgentConfig {
     /// 上下文策略（None = 用全局默认；见 docs/07-context-manager.md）
     #[serde(default)]
     pub context_policy: Option<crate::context::ContextPolicy>,
+    /// 全局助手会话（桌面端 ✦ 入口）：workspace 归 NULL、working_dir 落
+    /// ~/.wem/workspace。随 agent_joined 事件持久化，resume 自动恢复。
+    #[serde(default)]
+    pub is_global: bool,
+    /// 会话级思考档位（三级配置最细一级：会话 > provider > 全局）。
+    /// 取值见 provider::RequestOptions::from_thinking；None = 沿用端点合流结果。
+    /// 随 agent_joined 事件持久化（会话恢复不掉档）。
+    #[serde(default)]
+    pub thinking: Option<String>,
 }
 
 impl Default for AgentConfig {
@@ -31,6 +40,8 @@ impl Default for AgentConfig {
             system_prompt_override: None,
             working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             context_policy: None,
+            is_global: false,
+            thinking: None,
         }
     }
 }
@@ -75,6 +86,13 @@ pub struct CreateSessionRequest {
     pub system_prompt: Option<String>,
     pub working_dir: Option<String>,
     pub allowed_tools: Option<Vec<String>>,
+    /// true = 全局助手会话（workspace 归 NULL；working_dir 由 daemon 填
+    /// ~/.wem/workspace，请求方不用传）
+    #[serde(default)]
+    pub global: Option<bool>,
+    /// 思考档位（"off"/"low"/"medium"/"high"；空串或缺失 = 端点默认）
+    #[serde(default)]
+    pub thinking: Option<String>,
 }
 
 impl From<CreateSessionRequest> for AgentConfig {
@@ -94,6 +112,12 @@ impl From<CreateSessionRequest> for AgentConfig {
         }
         if let Some(t) = r.allowed_tools {
             c.allowed_tools = t;
+        }
+        if r.global.unwrap_or(false) {
+            c.is_global = true;
+        }
+        if let Some(t) = r.thinking {
+            c.thinking = if t.is_empty() { None } else { Some(t) };
         }
         c
     }

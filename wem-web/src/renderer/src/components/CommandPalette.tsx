@@ -7,7 +7,7 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { FilePlus, FileText, MessagesSquare, Puzzle, Search, Sparkles } from 'lucide-react'
 import * as knowledgeApi from '@/api/knowledge'
-import { useTabStore, AGENT_TAB } from '@/stores/tabStore'
+import { useTabStore, AGENT_TAB, ASSISTANT_TAB } from '@/stores/tabStore'
 import { usePluginStore } from '@/stores/pluginStore'
 import { useAgentStore } from '@/stores/agentStore'
 import { ensurePluginLoaded, openPluginPage } from '@/plugins/host'
@@ -95,16 +95,14 @@ export function CommandPalette({
 
   const commands: Command[] = useMemo(() => {
     // 对话入口（与 ActivityBar/文件面板一致；命令面板可达）
-    const agentStore = useAgentStore.getState()
     const chatCmds: Command[] = [
       {
-        id: 'chat-global',
-        label: 'AI 对话（全局）',
+        id: 'chat-assistant',
+        label: '助手（全局对话）',
         icon: Sparkles,
         hint: '对话',
         action: () => {
-          void agentStore.openGlobalSession()
-          openTab(AGENT_TAB)
+          openTab(ASSISTANT_TAB)
           onClose()
         },
       },
@@ -114,7 +112,7 @@ export function CommandPalette({
         icon: MessagesSquare,
         hint: '对话',
         action: () => {
-          void agentStore.openProjectSession()
+          void useAgentStore.getState().ensureProject()
           openTab(AGENT_TAB)
           onClose()
         },

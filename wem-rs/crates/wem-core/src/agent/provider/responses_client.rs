@@ -216,14 +216,17 @@ impl ResponsesClient {
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
+        overrides: Option<&RequestOptions>,
     ) -> Result<StreamResult, ProviderError> {
         let selected_model = normalize_model(model.filter(|m| !m.trim().is_empty()).unwrap_or(self.model.as_str()));
         let vision = self.vision_models.contains(&selected_model);
+        // 会话级覆盖合流（三级配置：会话 > provider > 全局）
+        let options = self.options.effective(overrides);
 
         let mut body = json!({
             "model": selected_model,
             "input": Self::convert_messages(system, messages, vision),
-            "temperature": effective_temperature(temperature, &self.options),
+            "temperature": effective_temperature(temperature, &options),
             // Responses API 的 token 上限字段（非 Chat 的 max_tokens）
             "max_output_tokens": self.max_tokens,
             "stream": true,
@@ -232,7 +235,7 @@ impl ResponsesClient {
             "parallel_tool_calls": false,
         });
         // 思考强度投影为 reasoning.effort（deepseek 支持 effort；summary 不支持不生成）
-        if let Some(effort) = &self.options.reasoning_effort {
+        if let Some(effort) = &options.reasoning_effort {
             body["reasoning"] = json!({ "effort": effort });
         }
         if !tools.is_empty() {
@@ -282,13 +285,15 @@ impl ResponsesClient {
         messages: &[Message],
         temperature: f32,
         model: Option<&str>,
+        overrides: Option<&RequestOptions>,
     ) -> Result<String, ProviderError> {
         let selected_model = normalize_model(model.filter(|m| !m.trim().is_empty()).unwrap_or(self.model.as_str()));
         let vision = self.vision_models.contains(&selected_model);
+        let options = self.options.effective(overrides);
         let body = json!({
             "model": selected_model,
             "input": Self::convert_messages(system, messages, vision),
-            "temperature": effective_temperature(temperature, &self.options),
+            "temperature": effective_temperature(temperature, &options),
             "max_output_tokens": self.max_tokens,
             "stream": false,
         });
@@ -374,8 +379,9 @@ impl Provider for ResponsesClient {
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
+        overrides: Option<&RequestOptions>,
     ) -> Result<StreamResult, ProviderError> {
-        self.stream_responses(system, messages, tools, temperature, model).await
+        self.stream_responses(system, messages, tools, temperature, model, overrides).await
     }
 
     async fn complete(
@@ -384,8 +390,9 @@ impl Provider for ResponsesClient {
         messages: &[Message],
         temperature: f32,
         model: Option<&str>,
+        overrides: Option<&RequestOptions>,
     ) -> Result<String, ProviderError> {
-        self.complete_responses(system, messages, temperature, model).await
+        self.complete_responses(system, messages, temperature, model, overrides).await
     }
 }
 

@@ -11,7 +11,7 @@
 
 import { create } from 'zustand'
 
-export type TabType = 'document' | 'file' | 'agent' | 'plugin'
+export type TabType = 'document' | 'file' | 'agent' | 'assistant' | 'plugin'
 
 export interface TabInfo {
   id: string
@@ -45,6 +45,8 @@ interface TabStore {
 }
 
 export const AGENT_TAB: TabInfo = { id: 'agent', title: '对话', type: 'agent' }
+/** 全局助手 tab（跨项目陪伴对话；与项目对话 tab 并存，可分栏同屏） */
+export const ASSISTANT_TAB: TabInfo = { id: 'assistant', title: '助手', type: 'assistant' }
 
 let groupSeq = 1
 const nextGroupId = () => `g${++groupSeq}`

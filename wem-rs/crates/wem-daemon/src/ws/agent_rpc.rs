@@ -39,10 +39,26 @@ struct UpdateContextParams {
     context: UserContext,
 }
 
+/// 会话模型设置（一个概念一个入口：模型与思考档位可一起或单独更新）。
+/// model 省略 = 不改；thinking 三态：省略 = 不改、null = 恢复端点默认、
+/// "off"/"low"/"medium"/"high" = 设档（非法值当场 BadRequest）。
 #[derive(Deserialize)]
 struct SetModelParams {
     session_id: String,
-    model: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
+    thinking: Option<Option<String>>,
+}
+
+/// 双层 Option 反序列化：区分「字段缺失」（外层 None）与「显式 null」
+/// （Some(None)）——serde 默认会把两者都坍缩成 None，三态语义就丢了。
+fn double_option<'de, T, D>(de: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(de).map(Some)
 }
 
 #[derive(Deserialize, Default)]
@@ -242,10 +258,30 @@ async fn handle_sessions(
         }
         "set_model" => {
             let p: SetModelParams = decode(params)?;
-            runtime
-                .set_session_model(&p.session_id, p.model)
-                .await
-                .map_err(AppError::BadRequest)?;
+            if p.model.is_none() && p.thinking.is_none() {
+                return Err(AppError::BadRequest(
+                    "set_model 需要至少携带 model 或 thinking 之一".into(),
+                ));
+            }
+            if let Some(Some(v)) = &p.thinking
+                && !matches!(v.as_str(), "off" | "low" | "medium" | "high")
+            {
+                return Err(AppError::BadRequest(format!(
+                    "thinking 取值仅限 off/low/medium/high（收到 '{v}'）"
+                )));
+            }
+            if let Some(m) = &p.model {
+                runtime
+                    .set_session_model(&p.session_id, m.clone())
+                    .await
+                    .map_err(AppError::BadRequest)?;
+            }
+            if let Some(t) = p.thinking {
+                runtime
+                    .set_session_thinking(&p.session_id, t)
+                    .await
+                    .map_err(AppError::BadRequest)?;
+            }
             to_value(json!({ "ok": true }))
         }
         _ => Err(AppError::BadRequest(format!(
@@ -350,6 +386,20 @@ mod tests {
         let mut ps = vec![json!({ "id": "p2", "api_key": "***xxxx" })];
         restore_api_keys(&mut ps, &old);
         assert!(ps[0]["api_key"].is_null());
+    }
+
+    #[test]
+    fn set_model_params_distinguishes_null_from_missing() {
+        // 缺失 thinking = 不改（外层 None）
+        let p: SetModelParams = serde_json::from_value(json!({ "session_id": "s", "model": "m" })).unwrap();
+        assert_eq!(p.model.as_deref(), Some("m"));
+        assert!(p.thinking.is_none());
+        // 显式 null = 恢复默认（Some(None)）——serde 默认会坍缩，double_option 保住三态
+        let p: SetModelParams = serde_json::from_value(json!({ "session_id": "s", "thinking": null })).unwrap();
+        assert_eq!(p.thinking, Some(None));
+        // 设档 = Some(Some(档位))
+        let p: SetModelParams = serde_json::from_value(json!({ "session_id": "s", "thinking": "high" })).unwrap();
+        assert_eq!(p.thinking, Some(Some("high".into())));
     }
 
     fn probe(id: &str, key: &str) -> ProbeProvider {

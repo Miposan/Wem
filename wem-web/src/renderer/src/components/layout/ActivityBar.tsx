@@ -12,10 +12,9 @@
 import { useState, useCallback } from 'react'
 import { Settings, Sparkles } from 'lucide-react'
 import { useLayoutStore, type SlotPosition } from '@/stores/layoutStore'
-import { useTabStore, AGENT_TAB } from '@/stores/tabStore'
+import { useTabStore, ASSISTANT_TAB } from '@/stores/tabStore'
 import { usePluginStore } from '@/stores/pluginStore'
 import { ensurePluginLoaded, openPluginPage, pluginPageTabId } from '@/plugins/host'
-import { useAgentStore } from '@/stores/agentStore'
 import { getPanelDefinition } from './panelRegistry'
 import { SettingsDialog } from '@/components/settings/SettingsDialog'
 
@@ -220,16 +219,15 @@ export function ActivityBar({ side }: ActivityBarProps) {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {/* 全局 AI 对话入口（仅左栏）：不绑项目的随手交互，与面板区
-          隔开——面板是项目作用域，它是全局的 */}
+      {/* 全局助手入口（仅左栏，产品首位）：打开助手 tab——跨项目陪伴对话，
+          与项目作用域的对话 tab 并存可分栏；会话恢复由面板挂载幂等处理 */}
       {side === 'left' && (
         <button
           type="button"
-          title="AI 对话（全局）"
-          aria-label="AI 对话（全局）"
+          title="助手"
+          aria-label="助手"
           onClick={() => {
-            void useAgentStore.getState().openGlobalSession()
-            useTabStore.getState().openTab(AGENT_TAB)
+            useTabStore.getState().openTab(ASSISTANT_TAB)
           }}
           className={`
             flex items-center justify-center h-10 w-10 mb-2 rounded-md border-none

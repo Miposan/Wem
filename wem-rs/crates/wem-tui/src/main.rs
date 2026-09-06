@@ -86,10 +86,8 @@ async fn run_tui(cd: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> 
         wem_tui::ui::theme::set(wem_tui::ui::theme::Theme::from_name(&tui_state));
     }
 
-    // WS 连 daemon（多端共享同一份 agent 状态）。URL 带连接钥匙——
-    // daemon 握手时校验，防止浏览器网页直连本机端口借 agent 执行命令
-    let token = wem_protocol::auth::read_token();
-    let ws_url = format!("ws://127.0.0.1:{port}/ws?token={token}");
+    // WS 连 daemon（多端共享同一份 agent 状态；daemon 回环绑定即访问边界）
+    let ws_url = format!("ws://127.0.0.1:{port}/ws");
     let client: Arc<dyn DaemonApi> = match wem_tui::ws_client::AgentClient::connect(&ws_url).await {
         Ok(c) => Arc::new(c),
         Err(e) => {

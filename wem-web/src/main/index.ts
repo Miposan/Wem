@@ -14,7 +14,6 @@
 import { app, BrowserWindow, ipcMain, dialog, session } from 'electron'
 import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
-import os from 'node:os'
 import fs from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import iconv from 'iconv-lite'
@@ -98,15 +97,6 @@ async function buildBackend(): Promise<void> {
  *  曾把仓库根算成上级目录导致 spawn 的 exe 路径少一层而 ENOENT */
 function repoRoot(): string {
   return path.resolve(__dirname, '../../..')
-}
-
-/** 数据根目录（与 Rust 侧 wem_protocol::paths 的规则一致）：
- *  WEM_DATA_ROOT 显式搬家 > 开发模式用仓库根的 .wem_develop > 用户主目录的 .wem */
-function dataRoot(): string {
-  const override = process.env['WEM_DATA_ROOT']
-  if (override) return override
-  const dev = process.env['WEM_ENV'] === 'dev' || process.env['WEM_ENV'] !== 'prod' && !app.isPackaged
-  return dev ? path.join(repoRoot(), '.wem_develop') : path.join(os.homedir(), '.wem')
 }
 
 /** 探活并顺带拿 daemon 版本；不在线返回 null */
@@ -244,11 +234,6 @@ function createWindow(): void {
 // ─── 系统 IPC（preload 暴露给 renderer 的受限能力）──────────
 
 function registerIpc(): void {
-  // daemon 连接钥匙：渲染进程的网页环境读不到磁盘文件，只能经这里转发
-  ipcMain.handle('daemon:token', async () => {
-    return fs.readFile(path.join(dataRoot(), 'token'), 'utf-8').catch(() => '')
-  })
-
   ipcMain.handle('dialog:openDirectory', async () => {
     const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
     return result.filePaths[0] ?? null

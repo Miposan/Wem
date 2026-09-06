@@ -9,13 +9,15 @@
  */
 
 import { useRef, useEffect, useCallback } from 'react'
-import { X, Bot, Link2, FileText } from 'lucide-react'
+import { X, Bot, Link2, FileText, Sparkles } from 'lucide-react'
 import type { TabGroup, TabInfo } from '@/stores/tabStore'
 
 function tabIcon(tab: TabInfo) {
   switch (tab.type) {
     case 'agent':
       return <Bot className="size-4 shrink-0" />
+    case 'assistant':
+      return <Sparkles className="size-4 shrink-0" />
     case 'plugin':
       return <Link2 className="size-4 shrink-0" />
     case 'file':

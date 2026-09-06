@@ -112,10 +112,10 @@ export function FileTree() {
 
   return (
     <div className="p-2">
-      {/* 项目对话入口（chat_room）：恢复本项目会话并打开对话 tab */}
+      {/* 项目对话入口：恢复本项目会话并打开项目对话 tab（与助手 tab 分开） */}
       <button
         onClick={() => {
-          void useAgentStore.getState().openProjectSession()
+          void useAgentStore.getState().ensureProject()
           openTab(AGENT_TAB)
         }}
         className="mb-2 w-full flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-2.5 py-2 text-sm text-foreground hover:bg-primary/20 transition-colors cursor-pointer"

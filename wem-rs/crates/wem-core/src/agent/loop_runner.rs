@@ -175,6 +175,19 @@ struct TurnInput {
     working_dir: std::path::PathBuf,        // 工作目录（传给工具）
     messages: Vec<Message>,                 // 对话历史（可能已被截断/压缩）
     temperature: f32,                       // 采样温度
+    /// 会话级请求选项覆盖（思考档位；None = 端点默认）。TurnInput 构造共用。
+    overrides: Option<wem_protocol::provider::RequestOptions>,
+}
+
+/// 会话配置 → 请求选项覆盖。字符串档位到协议字段的映射见
+/// RequestOptions::from_thinking（唯一映射点，本函数只做 None 透传）。
+fn session_overrides(
+    config: &wem_protocol::session::AgentConfig,
+) -> Option<wem_protocol::provider::RequestOptions> {
+    config
+        .thinking
+        .as_deref()
+        .map(wem_protocol::provider::RequestOptions::from_thinking)
 }
 
 /// LLM 单轮响应的解析结果
@@ -449,12 +462,14 @@ impl AgentLoop {
                     &self.tools,
                     &agent_config.working_dir,
                     agent_config.system_prompt_override.as_deref(),
+                    agent_config.is_global,
                 ),
                 tool_defs: self.tools.tool_defs(&agent_config.allowed_tools),
                 allowed_tools: agent_config.allowed_tools.clone(),
                 working_dir: agent_config.working_dir.clone(),
                 messages: session.lock().await.messages.clone(),
                 temperature: agent_config.temperature,
+                overrides: session_overrides(&agent_config),
             };
         };
 
@@ -467,6 +482,7 @@ impl AgentLoop {
             working_dir: agent_config.working_dir.clone(),
             messages: assembled.messages,
             temperature: agent_config.temperature,
+            overrides: session_overrides(&agent_config),
         }
     }
 
@@ -489,6 +505,7 @@ impl AgentLoop {
         let tool_defs = turn.tool_defs.clone();
         let temperature = turn.temperature;
         let model = model_name;
+        let overrides = turn.overrides.clone();
 
         let mut stream = retry::retry(&self.retry_policy, || {
             let p = provider.clone();
@@ -496,8 +513,9 @@ impl AgentLoop {
             let tools = tool_defs.clone();
             let sys = system.clone();
             let m = model.clone();
+            let o = overrides.clone();
             Box::pin(async move {
-                p.stream(&sys, &msgs, &tools, temperature, Some(m.as_str())).await
+                p.stream(&sys, &msgs, &tools, temperature, Some(m.as_str()), o.as_ref()).await
             })
         })
         .await

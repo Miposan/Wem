@@ -21,15 +21,12 @@ pub struct DaemonContext {
     pub agent_state: Arc<AgentState>,
     pub store: Arc<SqliteStore>,
     pub asset_data_root: String,
-    /// 连接钥匙（读不到就生成新文件；所有连接入口用它校验客户端）
-    pub token: String,
 }
 
 /// 从配置文件初始化全部组件。失败时打印错误并 exit(1)。
 pub async fn init() -> DaemonContext {
     let cfg = crate::config_file::load();
     warn_legacy_db(&cfg);
-    let token = wem_protocol::auth::ensure_token();
     let db = wem_core::repo::init_db(&cfg.database.path).unwrap_or_else(|e| {
         tracing::error!("数据库初始化失败: {e}");
         std::process::exit(1);
@@ -58,7 +55,6 @@ pub async fn init() -> DaemonContext {
         agent_state,
         store,
         asset_data_root,
-        token,
     }
 }
 
