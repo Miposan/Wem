@@ -114,11 +114,6 @@ impl AgentHub {
         self.chat_room_manager.get_runtime(id)
     }
 
-    /// 是否有房间正在干活（turn 进行中或等待审批）。daemon 退休监控用。
-    pub fn has_active_work(&self) -> bool {
-        self.chat_room_manager.has_active_work()
-    }
-
     // ─── Chat ─────────────────────────────────────────────────
 
     /// 启动一轮对话。事件不随返回值交给调用方——所有房间的 AgentEvent 经

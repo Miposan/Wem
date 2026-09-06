@@ -14,7 +14,7 @@ use dashmap::DashMap;
 use tokio::sync::{broadcast, Mutex};
 
 use wem_protocol::context::ContextPolicy;
-use wem_protocol::event::{AgentEvent, SessionState};
+use wem_protocol::event::AgentEvent;
 use wem_protocol::chat_room::{AgentConfig, ParticipantKind, ChatRoomSummary};
 
 use super::events::ChatRoomEvent;
@@ -168,23 +168,6 @@ impl ChatRoomManager {
         self.rooms.get(id).map(|e| e.runtime.clone())
     }
 
-    /// 是否有房间正在干活（turn 进行中或等待审批）。daemon 的退休监控用：
-    /// 客户端全断但还有活没干完时不退出，先把活干完。
-    pub fn has_active_work(&self) -> bool {
-        for entry in self.rooms.iter() {
-            // try_lock 不等待：锁被 turn 主流程占着本身就说明在干活
-            match entry.runtime.try_lock() {
-                Ok(rt) => {
-                    if matches!(rt.state, SessionState::Running | SessionState::WaitingApproval) {
-                        return true;
-                    }
-                }
-                Err(_) => return true,
-            }
-        }
-        false
-    }
-
     /// 取上下文管理器（AgentLoop 每次行动组装用）
     pub fn get_context_manager(&self, id: &str) -> Option<Arc<Mutex<ContextManager>>> {
         self.rooms.get(id).map(|e| e.context_manager.clone())
@@ -300,24 +283,6 @@ mod tests {
 
     /// 房间泵把 per-room 事件带 room_id 汇入全局通道；销毁房间（drop 全部
     /// sender）后泵自行退出，不再投递
-    #[tokio::test]
-    async fn has_active_work_reflects_runtime_state() {
-        use wem_protocol::event::SessionState;
-        let mgr = ChatRoomManager::new();
-        let id = mgr.create_chat_room(AgentConfig::default());
-
-        // 初始空闲：没活干
-        assert!(!mgr.has_active_work());
-        // turn 进行中 / 等待审批：都算在干活（不能中途退出）
-        let rt = mgr.get_runtime(&id).unwrap();
-        rt.lock().await.set_state(SessionState::Running);
-        assert!(mgr.has_active_work());
-        rt.lock().await.set_state(SessionState::WaitingApproval);
-        assert!(mgr.has_active_work());
-        // 回到空闲
-        rt.lock().await.set_state(SessionState::Idle);
-        assert!(!mgr.has_active_work());
-    }
 
     #[tokio::test]
     async fn event_pump_aggregates_and_exits_with_room() {

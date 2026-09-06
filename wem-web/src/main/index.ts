@@ -143,8 +143,9 @@ async function ensureBackend(): Promise<void> {
 
   backendProcess = spawn(
     resolved.path,
-    // daemon 子命令（单二进制）；--managed：客户端全断且空闲满 60 秒自动退出
-    ['daemon', '--host', BACKEND_HOST, '--port', String(BACKEND_PORT), '--managed'],
+    // daemon 子命令（单二进制）。daemon 常驻不退休：本进程退出时收走
+    //（killBackend），生命周期不靠自动机制
+    ['daemon', '--host', BACKEND_HOST, '--port', String(BACKEND_PORT)],
     { cwd: resolved.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, RUST_LOG: 'info' } },
   )
   spawnedBackend = true
@@ -268,11 +269,6 @@ app.whenReady().then(async () => {
   registerIpc()
   createWindow()
   initPlugins()
-
-  // daemon 自愈：ensureBackend 只在启动跑一次，daemon 死掉（崩溃、被
-  // Ctrl+C 连带、--managed 退休）后 renderer 刷新不会重新拉起。定期探活，
-  // 离线即重拉（ensureBackend 幂等：在线则复用）
-  setInterval(() => { void ensureBackend() }, 10_000)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

@@ -5,7 +5,7 @@
 //! 不初始化任何服务端组件（provider/tools/MCP）——那是服务模式的事。
 //!
 //! 用法：wem [-C <dir>]                      终端客户端
-//!       wem daemon [--host H] [--port P] [--managed]   服务模式（常驻后台）
+//!       wem daemon [--host H] [--port P]              服务模式（常驻后台）
 //!
 //! 工作目录是项目的锚点（对齐 Codex -C/--cd）：会话归属、列表过滤、接续校验都基于它。
 
@@ -36,9 +36,6 @@ enum Command {
         host: String,
         #[arg(long, default_value_t = 6809)]
         port: u16,
-        /// 被前端拉起的模式：客户端全断且空闲满 60 秒自动退出（手动启动不带）
-        #[arg(long)]
-        managed: bool,
     },
 }
 
@@ -46,8 +43,8 @@ enum Command {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     match args.command {
-        Some(Command::Daemon { host, port, managed }) => {
-            wem_daemon::daemon_main::run_daemon(&host, port, managed).await?
+        Some(Command::Daemon { host, port }) => {
+            wem_daemon::daemon_main::run_daemon(&host, port).await?
         }
         None => run_tui(args.cd).await?,
     }
