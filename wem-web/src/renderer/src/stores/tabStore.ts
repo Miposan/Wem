@@ -44,7 +44,7 @@ interface TabStore {
   closeOtherTabs: (tabId: string) => void
 }
 
-export const AGENT_TAB: TabInfo = { id: 'agent', title: 'Agent', type: 'agent' }
+export const AGENT_TAB: TabInfo = { id: 'agent', title: '对话', type: 'agent' }
 export const BACKLINKS_TAB: TabInfo = { id: 'backlinks', title: '反链', type: 'backlinks' }
 
 let groupSeq = 1

@@ -107,8 +107,8 @@ async fn forward_agent_events(
     loop {
         tokio::select! {
             received = events.recv() => match received {
-                Ok((chat_room_id, event)) => {
-                    let n = AgentEventNotification { chat_room_id, event };
+                Ok((session_id, event)) => {
+                    let n = AgentEventNotification { session_id, event };
                     if notify(&sink, "agent.event", &n).await.is_err() {
                         break;
                     }
@@ -137,7 +137,7 @@ async fn handle_text(text: &str, state: &WsState, sink: &WsSink) {
     reply(sink, resp).await;
 }
 
-/// method 总路由：聊天室命名空间（agent_rpc 内部再分 chat_rooms/chat_room/agent）
+/// method 总路由：会话命名空间（agent_rpc 内部再分 sessions/session/agent）
 /// 与 knowledge 命名空间。
 async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
     let id = req.id.clone();
@@ -145,7 +145,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
         crate::settings::handle(method, &req.params, &state.settings)
     } else if let Some(method) = req.method.strip_prefix("audio.") {
         audio_rpc::handle(method, &req.params, &state.agent).await
-    } else if req.method.starts_with("chat_room")
+    } else if req.method.starts_with("session")
         || req.method.starts_with("agent.")
         || req.method.starts_with("projects.")
     {
@@ -242,20 +242,20 @@ pub(crate) async fn notify<T: serde::Serialize>(
 
 // ─── 流式推送 ────────────────────────────────────────────────────
 
-/// chat_room.send 启动 turn：成功即返回（事件经每连接的转发任务推送）；
+/// session.send 启动 turn：成功即返回（事件经每连接的转发任务推送）；
 /// 启动失败（busy/重复请求等）以 agent.error 通知回发起连接。
 pub(crate) async fn push_chat(
     runtime: Arc<AgentHub>,
-    chat_room_id: &str,
+    session_id: &str,
     message: String,
     request_id: Option<String>,
     sink: WsSink,
 ) {
-    if let Err(e) = runtime.start_chat_stream(chat_room_id, message, request_id).await {
+    if let Err(e) = runtime.start_chat_stream(session_id, message, request_id).await {
         let _ = notify(
             &sink,
             "agent.error",
-            &json!({ "chat_room_id": chat_room_id, "error": format!("{e:?}") }),
+            &json!({ "session_id": session_id, "error": format!("{e:?}") }),
         )
         .await;
     }

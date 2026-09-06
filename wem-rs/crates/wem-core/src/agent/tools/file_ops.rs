@@ -89,7 +89,7 @@ impl Tool for FileRead {
         // 记录 mtime，供 apply_patch 做修改检测
         if let Ok(meta) = tokio::fs::metadata(&path).await
             && let Ok(mtime) = meta.modified() {
-                ctx.file_tracker.touch(&ctx.chat_room_id, path.clone(), mtime);
+                ctx.file_tracker.touch(&ctx.session_id, path.clone(), mtime);
             }
         ToolResult::ok(out)
     }
@@ -139,7 +139,7 @@ impl Tool for FileWrite {
                 // 记录 mtime（agent 刚写了完整内容，知道当前状态）
                 if let Ok(meta) = tokio::fs::metadata(&path).await
                     && let Ok(mtime) = meta.modified() {
-                        ctx.file_tracker.touch(&ctx.chat_room_id, path.clone(), mtime);
+                        ctx.file_tracker.touch(&ctx.session_id, path.clone(), mtime);
                     }
                 ToolResult::ok(format!("Written {} bytes to {}", args.content.len(), path.display()))
             }

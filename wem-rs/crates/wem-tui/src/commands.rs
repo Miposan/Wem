@@ -200,14 +200,14 @@ impl App {
                 let branch = self.env.git_branch.clone().unwrap_or_else(|| "-".into());
                 self.chat.push_entry(ChatEntry::SystemInfo { text: format!(
                     "project  {}
-room     {}
+session     {}
 model    {}
 context  {}
 tokens   in {} · out {}
 git      {} · {} dirty
 entries  {}",
                     wem_protocol::project::project_name(&self.env.working_dir),
-                    self.agent.chat_room_id,
+                    self.agent.session_id,
                     self.env.model,
                     ctx,
                     self.env.total_input_tokens,

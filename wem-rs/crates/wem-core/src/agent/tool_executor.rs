@@ -15,14 +15,14 @@ use wem_protocol::event::{AgentEvent, SessionState};
 use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason};
 
 use super::permission::ToolCall;
-use super::chat_room::{PendingApproval, ChatRoom};
+use super::session::{PendingApproval, Session};
 use super::tools::{ToolContext, ToolResult};
 
 impl AgentLoop {
     /// 执行工具调用（含权限检查、并发分批、审批）。
     pub(crate) async fn execute_tools(
         &self,
-        _room: &Arc<Mutex<ChatRoom>>,
+        _room: &Arc<Mutex<Session>>,
         tool_calls: &[&PendingToolCall],
         allowed_tools: &[String],
         working_dir: &std::path::Path,
@@ -261,7 +261,7 @@ impl AgentLoop {
     /// 处理 Ask 权限的工具调用（审批 UI 等待 → 落规则 → 执行）。
     async fn handle_ask_permission(
         &self,
-        _room: &Arc<Mutex<ChatRoom>>,
+        _room: &Arc<Mutex<Session>>,
         tc: &PendingToolCall,
         args_val: &serde_json::Value,
         working_dir: &std::path::Path,
@@ -352,7 +352,7 @@ impl AgentLoop {
         let snap = self.context_manager.lock().await.snapshot();
         ToolContext {
             working_dir: working_dir.to_path_buf(),
-            chat_room_id: room_id.to_string(),
+            session_id: room_id.to_string(),
             cancel: self.cancel.clone(),
             progress: self.event_tx.clone(),
             exec: self.tools.exec_manager(),

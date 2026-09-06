@@ -183,15 +183,15 @@ impl App {
         if let Some(ide) = &ide_context {
             use wem_protocol::injection::ContextFragment as _;
             let _ = self.agent.client.update_context(
-                &self.agent.chat_room_id,
-                &wem_protocol::chat_room::UserContext { ide_context: Some(ide.render()), ..Default::default() },
+                &self.agent.session_id,
+                &wem_protocol::session::UserContext { ide_context: Some(ide.render()), ..Default::default() },
             ).await;
         }
         // 唯一 request_id：daemon 按它做幂等去重（重发同 id 幂等重试），
         // 每条消息必须换新 id——复用常量会让第二条消息起全部被判重复拒绝
         self.agent.request_seq += 1;
         let request_id = format!("cli-{}", self.agent.request_seq);
-        match self.agent.client.start_chat(&self.agent.chat_room_id, &text, &request_id).await {
+        match self.agent.client.start_chat(&self.agent.session_id, &text, &request_id).await {
             Ok(rx) => self.agent.rx = Some(rx),
             Err(e) => {
                 self.chat.push_entry(ChatEntry::Error { text: format!("Failed to start chat: {}", e) });
@@ -210,7 +210,7 @@ impl App {
         };
         self.agent.pending_permission_ctx = None;
         self.phase = AppPhase::ExecutingTools;
-        match self.agent.client.resolve_permission(&self.agent.chat_room_id, &decision).await {
+        match self.agent.client.resolve_permission(&self.agent.session_id, &decision).await {
             Ok(()) => self.chat.push_entry(ChatEntry::SystemInfo { text: label }),
             Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("审批失败：{}", e) }),
         }
@@ -218,7 +218,7 @@ impl App {
 
     pub async fn apply_pending_model(&mut self) {
         let Some(model) = self.agent.pending_model.take() else { return };
-        match self.agent.client.set_chat_room_model(&self.agent.chat_room_id, &model).await {
+        match self.agent.client.set_session_model(&self.agent.session_id, &model).await {
             Ok(()) => {
                 self.env.model = model.clone();
                 self.chat.push_entry(ChatEntry::SystemInfo { text: format!("✓ 模型切换 → {}", model) });

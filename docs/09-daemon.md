@@ -74,7 +74,7 @@ MCP 连接策略：启动时逐 server 独立连接，单个失败记 warn 跳�
 | server | axum 应用（health 路由 + WS 路由）加退休监控（retire_when_idle） |
 | state | AgentState（AgentHub 的薄容器） |
 | ws/handler | 连接生命周期、握手鉴权、method 总路由 |
-| ws/agent_rpc | chat_rooms / chat_room / agent / projects 命名空间 |
+| ws/agent_rpc | sessions / session / agent / projects 命名空间 |
 | ws/knowledge_rpc | documents / blocks 命名空间 |
 | ws/broadcaster | 知识库变更（StoreEvent）→ 全部连接的 notification 广播 |
 | settings | settings.json 读写（后端不关心 schema，前端管校验） |

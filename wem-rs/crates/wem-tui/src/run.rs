@@ -174,7 +174,7 @@ pub async fn run(
     }
 
     running.store(false, Ordering::Relaxed);
-    // 退出前落盘（房间 id + 命令统计 + 输入历史；Ctrl+R 历史跨启动可用）
+    // 退出前落盘（会话 id + 命令统计 + 输入历史；Ctrl+R 历史跨启动可用）
     app.save_state();
     crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture)?;
     crossterm::execute!(std::io::stdout(), crossterm::event::DisableFocusChange)?;

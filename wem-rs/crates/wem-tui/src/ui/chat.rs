@@ -668,7 +668,7 @@ mod tests {
     use wem_core::agent::hooks::HookEngine;
     use wem_core::agent::provider::chat_client::ChatClient;
     use wem_core::agent::provider::Provider;
-    use wem_core::agent::chat_room::ChatRoomManager;
+    use wem_core::agent::session::SessionManager;
     use wem_core::agent::hub::AgentHub;
     use wem_core::agent::tools::ToolRegistry;
     use wem_core::knowledge::storage::SqliteStore;
@@ -701,7 +701,7 @@ mod tests {
             vec![(provider, info)], "test".into(),
         );
         let runtime = Arc::new(AgentHub::new(
-            Arc::new(ChatRoomManager::with_db(db, wem_protocol::context::ContextPolicy::default())),
+            Arc::new(SessionManager::with_db(db, wem_protocol::context::ContextPolicy::default())),
             registry,
             Arc::new(ToolRegistry::new()),
             HookEngine::new(vec![]),

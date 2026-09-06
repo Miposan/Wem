@@ -15,7 +15,7 @@ wem-protocol 大约 2000 行，放的是客户端和内核之间的约定：消�
 
 先看一条消息从输入到模型的全过程，规矩在过程里自然出现。
 
-你在 TUI 输入「修一下测试」按回车。这句话变成一条 user 消息：角色是 User，内容是一个 Text 块。它经过 chat_room.send 存进事件流。
+你在 TUI 输入「修一下测试」按回车。这句话变成一条 user 消息：角色是 User，内容是一个 Text 块。它经过 session.send 存进事件流。
 
 loop 拿到这轮要发的消息，交给 provider。provider 负责把它翻译成各家 API 要的格式，翻译细节在 provider 文档里讲。
 
@@ -53,7 +53,7 @@ Anthropic 的接口严格要求：assistant 消息里的每个 tool_use，必须
 
 ## 事件流
 
-daemon 通过 WebSocket 推 AgentEvent。每条事件带上 chat_room_id——daemon 广播所有房间的事件，客户端按自己正在看的房间过滤。
+daemon 通过 WebSocket 推 AgentEvent。每条事件带上 session_id——daemon 广播所有房间的事件，客户端按自己正在看的房间过滤。
 
 事件清单：
 
@@ -81,8 +81,8 @@ PROTOCOL_VERSION 是一个手写的数字，当前是 1。它和 GIT_VERSION 分
 
 method 的命名空间：
 
-- chat_rooms.*：房间的增删查、切模型
-- chat_room.*：发消息、审批、中止、压缩
+- sessions.*：房间的增删查、切模型
+- session.*：发消息、审批、中止、压缩
 - agent.*：模型列表、统计、配置读写、从服务商拉模型
 - settings.*：用户设置的读和写
 - documents.* / blocks.*：知识库
@@ -114,7 +114,7 @@ DEFAULT_MAX_CONTEXT_TOKENS 也在这，值是 20 万 token，是模型没声明�
 | jsonrpc | RPC 编解码、错误码、协议版本号 |
 | config | 配置类型、读写、打码、快照 |
 | provider | ProviderInfo、ModelInfo、WireApi |
-| chat_room | AgentConfig、建房请求、房间摘要 |
+| session | AgentConfig、建房请求、房间摘要 |
 | context | ContextPolicy、默认窗口 |
 | permission | 权限规则、决策四态 |
 | knowledge | Block、Document |

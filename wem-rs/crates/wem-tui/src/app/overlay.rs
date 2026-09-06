@@ -7,7 +7,7 @@
 //!
 //! 数据留在原处（resume_items / agent.models），浮层只持选中索引与过滤词。
 
-use wem_protocol::chat_room::ChatRoomSummary;
+use wem_protocol::session::SessionSummary;
 
 /// 浮层内容类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +38,7 @@ pub struct OverlayState {
     /// Session 列表范围（默认只看当前项目）
     pub scope: OverlayScope,
     /// Session 数据源（拉取后常驻；过滤视图按 title 即时计算）
-    pub resume_items: Vec<ChatRoomSummary>,
+    pub resume_items: Vec<SessionSummary>,
     /// 选中索引（基于过滤后的可见列表）
     pub selected: usize,
     /// Session 过滤词（title 子串匹配，大小写不敏感）
@@ -46,7 +46,7 @@ pub struct OverlayState {
     /// History 浮层过滤词（Ctrl+R；子串匹配，大小写不敏感）
     pub history_filter: String,
     pub pending_resume: Option<String>,
-    /// Session 浮层中按 d 删除的房间（tick 异步消费）
+    /// Session 浮层中按 d 删除的会话（tick 异步消费）
     pub pending_destroy: Option<String>,
     pub pending_resume_picker: bool,
     /// scope 切换后的懒重拉（Session 浮层，tick 异步消费）
@@ -80,7 +80,7 @@ impl OverlayState {
     }
 
     /// 过滤后的会话可见列表（filter 空 = 全部）
-    pub fn filtered_sessions(&self) -> Vec<&ChatRoomSummary> {
+    pub fn filtered_sessions(&self) -> Vec<&SessionSummary> {
         let needle = self.filter.to_lowercase();
         self.resume_items
             .iter()

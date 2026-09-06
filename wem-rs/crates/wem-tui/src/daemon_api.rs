@@ -12,7 +12,7 @@ use tokio::sync::broadcast;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::message::Message;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::chat_room::{CreateChatRoomRequest, ChatRoomSummary};
+use wem_protocol::session::{CreateSessionRequest, SessionSummary};
 use wem_protocol::stats::StatsSnapshot;
 use wem_protocol::knowledge::{Block, Document};
 
@@ -26,44 +26,44 @@ pub trait DaemonApi: Send + Sync {
 
     // ─── agent ─────────────────────────────────────────────
 
-    async fn create_chat_room(&self, opts: Option<CreateChatRoomRequest>) -> Result<String, String>;
+    async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String>;
 
     /// 发消息并订阅流式事件。先订阅再发（避免漏事件）。
     async fn start_chat(
         &self,
-        chat_room_id: &str,
+        session_id: &str,
         message: &str,
         request_id: &str,
     ) -> Result<broadcast::Receiver<AgentEvent>, String>;
 
     async fn resolve_permission(
         &self,
-        chat_room_id: &str,
+        session_id: &str,
         decision: &ApprovalDecision,
     ) -> Result<(), String>;
 
-    async fn abort_chat_room(&self, chat_room_id: &str) -> Result<(), String>;
+    async fn abort_session(&self, session_id: &str) -> Result<(), String>;
 
-    /// 删除房间（会话选择器的 d 键）
-    async fn destroy_chat_room(&self, chat_room_id: &str) -> Result<(), String>;
+    /// 删除会话（会话选择器的 d 键）
+    async fn destroy_session(&self, session_id: &str) -> Result<(), String>;
 
     async fn list_models(&self) -> Result<Vec<String>, String>;
 
-    /// 房间摘要列表（workspace 过滤：None = 全部；Some = 项目目录）
-    async fn list_chat_room_summaries(
+    /// 会话摘要列表（workspace 过滤：None = 全部；Some = 项目目录）
+    async fn list_session_summaries(
         &self,
         workspace: Option<&str>,
-    ) -> Result<Vec<ChatRoomSummary>, String>;
+    ) -> Result<Vec<SessionSummary>, String>;
 
-    async fn get_chat_room(&self, chat_room_id: &str) -> Result<Vec<Message>, String>;
+    async fn get_session(&self, session_id: &str) -> Result<Vec<Message>, String>;
 
-    async fn set_chat_room_model(&self, chat_room_id: &str, model: &str) -> Result<(), String>;
+    async fn set_session_model(&self, session_id: &str, model: &str) -> Result<(), String>;
 
     /// 更新用户上下文（打开的文档 / IDE 状态；ContextManager 环境层消费）
     async fn update_context(
         &self,
-        chat_room_id: &str,
-        context: &wem_protocol::chat_room::UserContext,
+        session_id: &str,
+        context: &wem_protocol::session::UserContext,
     ) -> Result<(), String>;
 
     async fn stats(&self) -> Result<StatsSnapshot, String>;
@@ -93,14 +93,14 @@ pub trait DaemonApi: Send + Sync {
         Err("list_provider_models 不支持".to_string())
     }
 
-    /// 房间权限规则快照（/permissions 展示）
+    /// 会话权限规则快照（/permissions 展示）
     async fn list_permissions(
         &self,
-        chat_room_id: &str,
+        session_id: &str,
     ) -> Result<Vec<wem_protocol::permission::PermissionRule>, String>;
 
     /// 手动触发压缩（/compact）
-    async fn compact(&self, chat_room_id: &str) -> Result<(), String>;
+    async fn compact(&self, session_id: &str) -> Result<(), String>;
 
     // ─── knowledge（docs 视图）────────────────────────────
 

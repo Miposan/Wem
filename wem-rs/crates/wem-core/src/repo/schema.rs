@@ -2,18 +2,18 @@
 //!
 //! 所有建表 DDL、索引、PRAGMA 配置集中管理。
 //!
-//! ## 表结构（ChatRoom 会话模型 + knowledge 系统）
+//! ## 表结构（Session 会话模型 + knowledge 系统）
 //!
 //! | 表 | 用途 |
 //! |----|------|
-//! | chat_rooms / chat_room_events / chat_room_participants | 聊天室（群聊式任务容器）：索引 + append-only 事件流本体 + 成员表 |
+//! | sessions / session_events / session_participants | 会话（群聊式任务容器）：索引 + append-only 事件流本体 + 成员表 |
 //! | knowledge_documents | 知识库文档树（Document 领域实体） |
 //! | knowledge_blocks | 文档内容块（Block，逻辑平铺存储） |
 //! | block_tree_index | 块树派生索引（可重建，非权威） |
 //! | knowledge_blocks_fts | 全文搜索虚拟表 |
 //!
-//! 会话模型：事件流（chat_room_events）是唯一真相，消息/摘要/内存态全是投影
-//! （见 docs/02-chat-room-model.md）。老 agent_sessions/agent_messages 已退役。
+//! 会话模型：事件流（session_events）是唯一真相，消息/摘要/内存态全是投影
+//! （见 docs/02-chat-session-model.md）。老 agent_sessions/agent_messages 已退役。
 
 // ─── PRAGMA 配置 ────────────────────────────────────────────────
 
@@ -32,13 +32,13 @@ PRAGMA cache_size = -64000;
 PRAGMA synchronous = NORMAL;
 "#;
 
-// ─── chat_rooms 表（元数据索引，列表专用）────────────────────────
+// ─── sessions 表（元数据索引，列表专用）────────────────────────
 
-/// 聊天室索引行：标题/时间/消息数等列表元数据，从事件流可重建（非权威）。
-pub const CREATE_CHAT_ROOMS_TABLE: &str = r#"
-CREATE TABLE IF NOT EXISTS chat_rooms (
+/// 会话索引行：标题/时间/消息数等列表元数据，从事件流可重建（非权威）。
+pub const CREATE_SESSIONS_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS sessions (
     id            TEXT PRIMARY KEY,                -- UUID v4
-    workspace     TEXT NOT NULL DEFAULT '',        -- 绑定的工作目录（空 = 全局 room）
+    workspace     TEXT NOT NULL DEFAULT '',        -- 绑定的工作目录（空 = 全局 session）
     title         TEXT NOT NULL DEFAULT '',        -- 从首条 user 消息派生
     message_count INTEGER NOT NULL DEFAULT 0,     -- message 事件计数（列表显示用）
     created_at    TEXT NOT NULL,                  -- ISO 8601
@@ -46,44 +46,44 @@ CREATE TABLE IF NOT EXISTS chat_rooms (
 );
 "#;
 
-pub const CREATE_CHAT_ROOMS_INDEXES: &[&str] = &[
-    "CREATE INDEX IF NOT EXISTS idx_chat_rooms_updated ON chat_rooms(updated_at DESC);",
-    "CREATE INDEX IF NOT EXISTS idx_chat_rooms_workspace ON chat_rooms(workspace);",
+pub const CREATE_SESSIONS_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace);",
 ];
 
-// ─── chat_room_events 表（事件流本体，唯一真相，只追加）──────────
+// ─── session_events 表（事件流本体，唯一真相，只追加）──────────
 
-/// 聊天室事件流：append-only，seq 单调递增，单 daemon 单写者（顺序即因果）。
+/// 会话事件流：append-only，seq 单调递增，单 daemon 单写者（顺序即因果）。
 /// 消息/摘要/内存态全部是本表的投影；压缩以 compact_boundary 追加，不改写历史。
-pub const CREATE_CHAT_ROOM_EVENTS_TABLE: &str = r#"
-CREATE TABLE IF NOT EXISTS chat_room_events (
-    chat_room_id TEXT NOT NULL,
+pub const CREATE_SESSION_EVENTS_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS session_events (
+    session_id TEXT NOT NULL,
     seq        INTEGER NOT NULL,               -- 房内单调递增
     type       TEXT NOT NULL,                  -- room_meta/agent_joined/agent_left/turn_start/turn_end/message/compact_boundary
     actor      TEXT,                           -- 发言人："user" 或 agent_id（控制事件可空）
     audience   TEXT,                           -- 收件人：NULL=广播，agent_id=@定向
     data       TEXT NOT NULL,                  -- JSON: 事件载荷（Message / 元信息）
     created_at TEXT NOT NULL,                  -- ISO 8601
-    PRIMARY KEY (chat_room_id, seq)
+    PRIMARY KEY (session_id, seq)
 );
 "#;
 
-pub const CREATE_CHAT_ROOM_EVENTS_INDEXES: &[&str] = &[
-    "CREATE INDEX IF NOT EXISTS idx_chat_room_events_type ON chat_room_events(chat_room_id, type);",
+pub const CREATE_SESSION_EVENTS_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS idx_session_events_type ON session_events(session_id, type);",
 ];
 
 // ─── room_participants 表（成员表）────────────────────────────────
 
-/// 聊天室成员：user + 平级主 agent（main）+ 从属子 agent（sub，parent_actor 指向拉它的主 agent）
-pub const CREATE_CHAT_ROOM_PARTICIPANTS_TABLE: &str = r#"
-CREATE TABLE IF NOT EXISTS chat_room_participants (
-    chat_room_id TEXT NOT NULL,
+/// 会话成员：user + 平级主 agent（main）+ 从属子 agent（sub，parent_actor 指向拉它的主 agent）
+pub const CREATE_SESSION_PARTICIPANTS_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS session_participants (
+    session_id TEXT NOT NULL,
     actor_id     TEXT NOT NULL,                -- "user" 或 agent_id
     kind         TEXT NOT NULL,                -- user / main / sub
     parent_actor TEXT,                         -- sub 的所属主 agent（user/main 为空）
     joined_at    TEXT NOT NULL,
-    PRIMARY KEY (chat_room_id, actor_id),
-    FOREIGN KEY (chat_room_id) REFERENCES chat_rooms(id) ON DELETE CASCADE
+    PRIMARY KEY (session_id, actor_id),
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 "#;
 

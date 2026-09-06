@@ -108,7 +108,7 @@ impl Tool for ShellExec {
         if args.run_in_background {
             let task_id = ctx.background.spawn(
                 args.command.clone(),
-                ctx.chat_room_id.clone(),
+                ctx.session_id.clone(),
                 &ctx.working_dir,
                 ctx.cancel.clone(),
             );

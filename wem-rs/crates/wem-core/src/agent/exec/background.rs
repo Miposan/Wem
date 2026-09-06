@@ -3,7 +3,7 @@
 //! 长命令（构建/测试/安装）不必阻塞 turn：spawn 后立即返回 task_id，
 //! 输出落盘；完成时经 notify channel 通知 hub（广播 SystemNotice + 触发
 //! 新 turn 让模型消化结果——对标 ZCode 的 task-notification 语义）。
-//! 房间销毁（cancel token 触发）时后台任务一并终止，防孤儿进程。
+//! 会话销毁（cancel token 触发）时后台任务一并终止，防孤儿进程。
 
 use std::path::PathBuf;
 
@@ -81,7 +81,7 @@ impl BackgroundTaskManager {
         self.receiver.lock().await.take()
     }
 
-    /// 通知发送端克隆（hub 消费循环把"房间忙"的通知回队尾重试用）
+    /// 通知发送端克隆（hub 消费循环把"会话忙"的通知回队尾重试用）
     pub fn resend_channel(&self) -> mpsc::Sender<TaskDone> {
         self.notify_tx.clone()
     }
@@ -98,7 +98,7 @@ impl BackgroundTaskManager {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let task_id = id.clone();
         let mut cmd = build_shell_command(&command, working_dir);
-        // kill_on_drop：房间取消时 select 分支直接丢弃 wait future（child 随之
+        // kill_on_drop：会话取消时 select 分支直接丢弃 wait future（child 随之
         // drop），必须借 drop 自动 kill——否则 tokio 默认放任子进程成孤儿
         cmd.kill_on_drop(true);
         cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
@@ -147,10 +147,10 @@ impl BackgroundTaskManager {
                             }
                         },
                         _ = cancel.cancelled() => {
-                            // 房间已销毁/中止：任务随房间终止（kill_on_drop 杀掉
-                            // 子进程），不通知（房间没了通知无处去）。
+                            // 会话已销毁/中止：任务随会话终止（kill_on_drop 杀掉
+                            // 子进程），不通知（会话没了通知无处去）。
                             // 落一个说明文件，任务清单不显示空结果
-                            let _ = std::fs::write(output_path_for(&id), "cancelled: room destroyed");
+                            let _ = std::fs::write(output_path_for(&id), "cancelled: session destroyed");
                             if let Some(mut entry) = tasks.get_mut(&id) {
                                 entry.value_mut().status = BackgroundStatus::Completed {
                                     exit_code: None,
@@ -347,7 +347,7 @@ mod tests {
         let cmd = if cfg!(target_os = "windows") { "Write-Output ok" } else { "echo ok" };
         let id = mgr.spawn(
             cmd.to_string(),
-            "room-1".into(),
+            "session-1".into(),
             &std::env::temp_dir(),
             tokio_util::sync::CancellationToken::new(),
         );
@@ -356,7 +356,7 @@ mod tests {
             .await
             .expect("timed out waiting for completion")
             .expect("channel closed");
-        assert_eq!(done.room_id, "room-1");
+        assert_eq!(done.room_id, "session-1");
         assert!(done.notice.contains("Background task completed"), "notice: {}", done.notice);
         assert!(done.notice.contains("ok"), "notice: {}", done.notice);
 

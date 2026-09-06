@@ -26,7 +26,7 @@ impl Tool for GetContextRemaining {
     fn prompt(&self) -> &str {
         "Check remaining context budget.\n\
          **When to use**: Before starting a large task, or after long conversations,\n\
-         to gauge whether you have room to continue or should wrap up early.\n\
+         to gauge whether you have session to continue or should wrap up early.\n\
          Returns current usage / max (in tokens). No arguments needed."
     }
     fn category(&self) -> ToolCategory { ToolCategory::AgentControl }

@@ -1,19 +1,18 @@
 /**
  * WorkspaceBar — 顶部工作空间栏
  *
- * - 左侧：项目切换器（最近项目列表 + 打开其他项目；项目 = 会话聚合的工作目录）
- * - 右侧：内置面板开关（Agent / 反链），点击打开/激活对应标签页
+ * - 项目切换器（最近项目列表 + 打开其他项目；项目 = 会话聚合的工作目录）。
+ *   对话（chat session）入口在左侧文件面板的项目区内，不在顶栏
  * - 整栏作为窗口拖拽区（Electron hiddenInset 标题栏）
  */
 
 import { useEffect, useState } from 'react'
-import { Bot, ChevronDown, Folder, FolderPlus, Link2 } from 'lucide-react'
+import { ChevronDown, Folder, FolderPlus } from 'lucide-react'
 import { useProjectStore } from '@/stores/projectStore'
 import { useAgentStore } from '@/stores/agentStore'
-import { useTabStore, type TabType } from '@/stores/tabStore'
 import { showOpenDialog, isElectron } from '@/api/fs'
 import { listProjects } from '@/api/agent'
-import type { ProjectSummary } from '@/api/types'
+import type { ChatRoom } from '@/api/types'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 /** 取路径最后一段作为显示名（兼容 Windows 与 Unix 分隔符） */
@@ -35,18 +34,11 @@ const NO_DRAG_STYLE: React.CSSProperties & { WebkitAppRegion?: string } = {
   WebkitAppRegion: 'no-drag',
 }
 
-const BUILTIN_TABS: { id: string; title: string; type: TabType; icon: typeof Bot }[] = [
-  { id: 'agent', title: 'Agent', type: 'agent', icon: Bot },
-  { id: 'backlinks', title: '反链', type: 'backlinks', icon: Link2 },
-]
-
 export function WorkspaceBar() {
   const dir = useProjectStore((s) => s.dir)
   const switchProject = useAgentStore((s) => s.switchProject)
-  const groups = useTabStore((s) => s.groups)
-  const openTab = useTabStore((s) => s.openTab)
   const [open, setOpen] = useState(false)
-  const [projects, setProjects] = useState<ProjectSummary[]>([])
+  const [projects, setProjects] = useState<ChatRoom[]>([])
 
   // 打开时拉项目聚合（会话产生的目录，按最近活跃倒序）
   useEffect(() => {
@@ -65,8 +57,8 @@ export function WorkspaceBar() {
 
   // 列表里看不到当前目录（还没会话）时，头部补一条「当前目录」
   const currentMissing = dir && !projects.some((p) => p.workspace === dir)
-  const currentEntry: ProjectSummary | null =
-    currentMissing && dir ? { workspace: dir, room_count: 0, last_active: '' } : null
+  const currentEntry: ChatRoom | null =
+    currentMissing && dir ? { workspace: dir, session_count: 0, last_active: '' } : null
 
   return (
     <div
@@ -129,29 +121,6 @@ export function WorkspaceBar() {
       </Popover>
 
       <div className="flex-1" />
-
-      {/* 内置面板开关 */}
-      <div className="flex items-center gap-0.5">
-        {BUILTIN_TABS.map((tab) => {
-          const Icon = tab.icon
-          const isOpen = groups.some((g) => g.tabs.some((t) => t.id === tab.id))
-          return (
-            <button
-              key={tab.id}
-              onClick={() => openTab({ id: tab.id, title: tab.title, type: tab.type })}
-              title={tab.title}
-              style={NO_DRAG_STYLE}
-              className={`flex items-center justify-center h-7 w-7 rounded-md cursor-pointer transition-colors ${
-                isOpen
-                  ? 'bg-accent/60 text-foreground'
-                  : 'text-muted-foreground hover:bg-accent/40 hover:text-foreground'
-              }`}
-            >
-              <Icon className="h-4 w-4" />
-            </button>
-          )
-        })}
-      </div>
     </div>
   )
 }
@@ -162,7 +131,7 @@ function ProjectRow({
   current,
   onPick,
 }: {
-  p: ProjectSummary
+  p: ChatRoom
   current: boolean
   onPick: () => void
 }) {
@@ -180,7 +149,7 @@ function ProjectRow({
         <p className="text-[11px] text-muted-foreground truncate">{p.workspace}</p>
       </div>
       <div className="shrink-0 text-right">
-        <p className="text-[10px] text-muted-foreground">{p.room_count} 会话</p>
+        <p className="text-[10px] text-muted-foreground">{p.session_count} 会话</p>
         {p.last_active && (
           <p className="text-[10px] text-muted-foreground/70">{formatActive(p.last_active)}</p>
         )}

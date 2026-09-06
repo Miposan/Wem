@@ -93,7 +93,7 @@ impl App {
         let (models, docs, summaries) = tokio::join!(
             client.list_models(),
             client.list_documents(),
-            client.list_chat_room_summaries(None),
+            client.list_session_summaries(None),
         );
         let models = models.unwrap_or_default();
         let docs = docs.unwrap_or_default();
@@ -101,12 +101,12 @@ impl App {
         let (git_branch, git_dirty) = wem_protocol::project::git_status(&working_dir);
 
         // 接续校验（项目锚定，对齐 Codex resume 语义）：
-        // ① 同项目且上次房间仍在 → 接续；② 否则该项目最近房间；③ 都没有 → 新建（绑定目录）。
+        // ① 同项目且上次会话仍在 → 接续；② 否则该项目最近会话；③ 都没有 → 新建（绑定目录）。
         // 换目录启动不再串到别的项目的会话。
         let ws_str = working_dir.to_string_lossy().into_owned();
         let state = session_ops::load_tui_state();
         let resume_id = if state.workspace.as_deref() == Some(ws_str.as_str()) {
-            all.iter().find(|s| s.id == state.last_chat_room_id).map(|s| s.id.clone())
+            all.iter().find(|s| s.id == state.last_session_id).map(|s| s.id.clone())
         } else {
             None
         }
@@ -116,21 +116,21 @@ impl App {
                 .map(|s| s.id.clone())
         });
 
-        let (chat_room_id, resumed_entries) = match resume_id {
+        let (session_id, resumed_entries) = match resume_id {
             Some(id) => {
-                let messages = client.get_chat_room(&id).await.unwrap_or_default();
+                let messages = client.get_session(&id).await.unwrap_or_default();
                 session_ops::save_tui_state(&id, &ws_str, &state.command_stats, &state.history, &state.theme); // 启动路径：state 尚未挂到 App，直接调函数
                 (id, session_ops::rebuild_entries(&messages))
             }
             None => {
-                let opts = wem_protocol::chat_room::CreateChatRoomRequest {
+                let opts = wem_protocol::session::CreateSessionRequest {
                     model: Some(model.clone()),
                     working_dir: Some(ws_str.clone()),
                     ..Default::default()
                 };
-                let id = client.create_chat_room(Some(opts)).await.unwrap_or_default();
+                let id = client.create_session(Some(opts)).await.unwrap_or_default();
                 if id.is_empty() {
-                    // 创建失败静默空 id 会把后续所有请求打到无效房间——显式提示
+                    // 创建失败静默空 id 会把后续所有请求打到无效会话——显式提示
                     eprintln!("创建会话失败（daemon 是否在线？稍后重试）");
                 }
                 session_ops::save_tui_state(&id, &ws_str, &state.command_stats, &state.history, &state.theme);
@@ -152,7 +152,7 @@ impl App {
             input,
             chat,
             scroll: ScrollState::new(),
-            agent: AgentComm::new(client, models, chat_room_id),
+            agent: AgentComm::new(client, models, session_id),
             picker: OverlayState::new(),
             config_form: config_form::ConfigFormState::new(),
             command_stats: state.command_stats,

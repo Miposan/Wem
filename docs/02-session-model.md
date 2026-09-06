@@ -1,14 +1,22 @@
-# ChatRoom 会话模型设计
+# Session 会话模型设计
 
-> 状态：定稿。2026-08-15 成文（源自 session 生命周期讨论轮：对照 codex / Claude Code / deepseek-harness 三家调研 + Wem 使用场景推导）。
+> 状态：定稿。2026-08-15 成文，2026-09-06 术语归位（chat_room 曾被用作
+> session 概念，全链路正名为 session；chat_room 一词保留给容器概念）。
 > 本文档是实施的唯一蓝图；实现与本文冲突时，要么改实现要么改文档并注明原因。
+
+## 术语层级（2026-09-06 拍板）
+
+| 概念 | 定义 |
+|------|------|
+| **chat_room（对话房间）** | 项目下管理 session 的高级容器。绑定 workspace，承载项目对话的组织、（将来）房间级记忆与上下文。当前以 workspace 聚合实现（未实体化），实体化等真实需求 |
+| **session（会话）** | 一段对话（本文档主体）。事件流、参与者、压缩、模型路由都挂在 session 上 |
 
 ## 模型定义：群聊式共享工作空间
 
-**ChatRoom（聊天室）= 围绕一个任务/话题的共享工作空间**，群聊式结构：
+**Session = 围绕一个任务/话题的共享工作空间**，群聊式结构：
 
 ```
-ChatRoom（容器，绑定 workspace）
+Session（容器，绑定 workspace）
  ├─ 你（user，群成员）
  ├─ 主 agent A「编码」（peer 级）
  │    └─ A1 / A2（A 拉的子 agent，从属 A，默认收起）
@@ -32,7 +40,7 @@ agent 组装上下文时的过滤规则：@我的 + 我发言的上下文 + 我�
 
 | 层 | 名 | 说明 |
 |---|----|------|
-| 容器 | **ChatRoom**（聊天室） | 参与者、workspace 绑定、生命周期 |
+| 容器 | **Session**（聊天室） | 参与者、workspace 绑定、生命周期 |
 | 流 | **chat / events** | 房间里的对话流（append-only） |
 | 条目 | **ChatEntry** | UI 层既有名（TUI `ChatEntry`/`ChatState` 不动） |
 
@@ -41,8 +49,8 @@ agent 组装上下文时的过滤规则：@我的 + 我发言的上下文 + 我�
 ## 存储：SQLite 单库，纯 append
 
 ```
-chat_rooms        （id, workspace, title, message_count, created_at, updated_at）  ← 元数据索引，列表专用
-chat_room_events  （room_id, seq, type, actor, audience, data, created_at）        ← 本体，只追加
+sessions        （id, workspace, title, message_count, created_at, updated_at）  ← 元数据索引，列表专用
+session_events  （room_id, seq, type, actor, audience, data, created_at）        ← 本体，只追加
 room_participants （room_id, actor_id, kind, parent_actor, joined_at）             ← 成员表
 ```
 
@@ -85,7 +93,7 @@ room_participants （room_id, actor_id, kind, parent_actor, joined_at）        
 ## 分层定位：材料 / 组装 / 执行
 
 ```
-材料层   chat_room_events（不可变） + knowledge（记忆系统） + 规则（权限/预算/白名单）
+材料层   session_events（不可变） + knowledge（记忆系统） + 规则（权限/预算/白名单）
 组装层   ContextManager（07-context-manager.md，已实现）：room 视角派生 + 环境注入（git/IDE），预算仲裁
 执行层   Agent：吃组装好的上下文跑循环；运行状态（审批、去重）属这层
 ```
@@ -94,23 +102,23 @@ session 改造只动材料层与容器；组装器接口（`derive_messages(room
 
 ## 命名迁移记录（历史）
 
-| 旧（session 体系） | 新（ChatRoom 体系，全称统一） |
+| 旧（session 体系） | 新（Session 体系，全称统一） |
 |---|---|
-| `Session`（历史实体） | `ChatRoom`（agent/chat_room/mod.rs） |
-| `SessionManager` | `ChatRoomManager` |
+| `Session`（历史实体） | `Session`（agent/session/mod.rs） |
+| `SessionManager` | `SessionManager` |
 | `AgentRuntimeHub` | `AgentHub`（消除与 AgentRuntime 同名不同物） |
-| `agent_sessions` / `agent_messages` 表 | `chat_rooms` / `chat_room_events` / `chat_room_participants` |
-| RPC `agent.sessions.{create,list,get,destroy,set_model}` | `chat_rooms.{create,list,get,destroy,set_model}` + `chat_room.{send,abort,resolve_permission,update_context}` |
-| `SessionSummary` | `ChatRoomSummary` |
-| `CreateSessionRequest` | `CreateChatRoomRequest` |
+| `agent_sessions` / `agent_messages` 表 | `sessions` / `session_events` / `session_participants` |
+| RPC `agent.sessions.{create,list,get,destroy,set_model}` | `sessions.{create,list,get,destroy,set_model}` + `session.{send,abort,resolve_permission,update_context}` |
+| `SessionSummary` | `SessionSummary` |
+| `CreateSessionRequest` | `CreateSessionRequest` |
 | `save_messages`（全量重写） | `append`（事件追加，逐条落盘） |
-| `restore_from_db`（全量装载） | 删除；`load_chat_room` 惰性装载 |
+| `restore_from_db`（全量装载） | 删除；`load_session` 惰性装载 |
 
-workspace 绑定与项目锚定：room 按 workspace（目录）分组，`workspace = NULL` 为全局 room（主人格场景预留，不特化）。2026-08 起补齐项目概念（对齐 Codex）：写入前经 `normalize_workspace`（canonicalize + 去 Windows verbatim 前缀）归一；`chat_rooms.list` 支持按 workspace 过滤；`projects.list` 聚合出项目列表（房间数 + 最近活跃）。项目根解析与纯函数在 wem-protocol/src/project.rs（三端共用）。
+workspace 绑定与项目锚定：room 按 workspace（目录）分组，`workspace = NULL` 为全局 room（主人格场景预留，不特化）。2026-08 起补齐项目概念（对齐 Codex）：写入前经 `normalize_workspace`（canonicalize + 去 Windows verbatim 前缀）归一；`sessions.list` 支持按 workspace 过滤；`projects.list` 聚合出项目列表（房间数 + 最近活跃）。项目根解析与纯函数在 wem-protocol/src/project.rs（三端共用）。
 
 ## 实施边界
 
 已落地：存储结构、事件模型、生命周期（惰性物化/冷启动/惰性 resume/追加式压缩/崩溃修复）、全端命名迁移、单主 agent 的行为路径、项目锚定（workspace 规范化 + 过滤 + 聚合）。
 未落地（结构就位、行为后续）：多主 agent 并行 turn、spawn 子 agent 的工具、@ 注入（steer）、多视角压缩（boundary 已带 agent_id 字段）、空闲房间 LRU 卸载、fork。
 
-命名规则：**chat_room 全称贯穿所有公开面**（类型/表/RPC/方法/参数），`session` 一词退役。
+命名规则：**session 全称贯穿所有公开面**（类型/表/RPC/方法/参数），`session` 一词退役。

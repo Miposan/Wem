@@ -188,8 +188,8 @@ function createRpc(): PluginRpc {
     createBlock: async (block) => {
       await call('blocks.create', { block })
     },
-    sendToAgent: async (chatRoomId, message) => {
-      await call('chat_room.send', { chat_room_id: chatRoomId, message })
+    sendToAgent: async (sessionId, message) => {
+      await call('session.send', { session_id: sessionId, message })
     },
   }
 }

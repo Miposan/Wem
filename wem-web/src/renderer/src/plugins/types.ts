@@ -107,7 +107,7 @@ export interface PluginRpc {
   // 常用便捷方法（类型安全的快捷方式）
   createDocument(doc: { id: string; title: string }): Promise<void>
   createBlock(block: { doc_id: string; id: string; type: string; content: unknown }): Promise<void>
-  sendToAgent(chatRoomId: string, message: string): Promise<void>
+  sendToAgent(sessionId: string, message: string): Promise<void>
 }
 
 // ─── 存储 ─────────────────────────────────────────────────────

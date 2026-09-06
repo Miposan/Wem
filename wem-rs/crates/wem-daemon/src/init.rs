@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use wem_core::agent::chat_room::ChatRoomManager;
+use wem_core::agent::session::SessionManager;
 use wem_core::agent::hooks::HookEngine;
 use wem_core::agent::hub::AgentHub;
 use wem_core::agent::model_registry::ModelRegistry;
@@ -115,7 +115,7 @@ fn build_runtime(
 ) -> Arc<AgentHub> {
     let hooks = HookEngine::new(cfg.agent.hooks.clone());
     Arc::new(AgentHub::new(
-        Arc::new(ChatRoomManager::with_db(db, cfg.agent.context_policy.clone())),
+        Arc::new(SessionManager::with_db(db, cfg.agent.context_policy.clone())),
         model_registry,
         tools,
         hooks,

@@ -1,6 +1,6 @@
 //! WS 共享状态 — 持有 AgentHub（ws + init 共用）
 //!
-//! 聊天室请求类型（CreateChatRoomRequest）在 wem-protocol。
+//! 会话请求类型（CreateSessionRequest）在 wem-protocol。
 
 use std::sync::{Arc, RwLock};
 

@@ -14,7 +14,7 @@ pub mod tools;
 pub mod permission;
 pub mod prompt;
 pub mod context;
-pub mod chat_room;
+pub mod session;
 pub mod loop_runner;
 pub mod tool_executor;
 pub mod stats;

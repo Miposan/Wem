@@ -47,18 +47,18 @@ export type AgentEvent =
   | { type: 'run_settled' }
   | { type: 'error'; message: string }
 
-/** agent.event notification 的通知体（WS 推送层 = 房间 + 事件）。
- *  daemon 广播所有房间的事件，客户端按自己当前观察的房间过滤。
+/** agent.event notification 的通知体（WS 推送层 = 会话 + 事件）。
+ *  daemon 广播所有会话的事件，客户端按自己当前观察的会话过滤。
  *  对应后端 wem_protocol::event::AgentEventNotification */
 export interface AgentEventNotification {
-  chat_room_id: string
+  session_id: string
   event: AgentEvent
 }
 
-/** agent.error notification 的通知体（chat_room.send 启动失败的异步回执；
+/** agent.error notification 的通知体（session.send 启动失败的异步回执；
  *  rpc 本身已返回 ok，不消费会永久停在 streaming 态） */
 export interface AgentErrorNotification {
-  chat_room_id: string
+  session_id: string
   error: string
 }
 
@@ -108,10 +108,10 @@ export interface UserContextPayload {
   selected_blocks?: Array<{ id: string }>
 }
 
-// ─── 聊天室（后端 wem-protocol chat_room.rs ChatRoomSummary） ─
+// ─── 会话（后端 wem-protocol session.rs SessionSummary） ─
 
-/** 聊天室摘要（chat_rooms.list 返回；workspace = 归属项目目录，null = 全局房间） */
-export interface ChatRoomSummary {
+/** 会话摘要（sessions.list 返回；workspace = 归属项目目录，null = 全局会话） */
+export interface SessionSummary {
   id: string
   workspace: string | null
   title: string
@@ -119,12 +119,12 @@ export interface ChatRoomSummary {
   message_count: number
 }
 
-// ─── 项目聚合（后端 wem-protocol/src/project.rs ProjectSummary）───
+// ─── 项目聚合（后端 wem-protocol/src/project.rs ChatRoom）───
 
 /** projects.list 返回：按 workspace 分组的会话统计（最近活跃倒序） */
-export interface ProjectSummary {
+export interface ChatRoom {
   workspace: string
-  room_count: number
+  session_count: number
   last_active: string
 }
 
@@ -141,7 +141,7 @@ export type ContentBlock =
   /** 图片输入（本地路径，daemon 同机可直接渲染） */
   | { type: 'image'; path: string }
 
-/** 聊天室消息（chat_rooms.get 返回） */
+/** 会话消息（sessions.get 返回） */
 export interface SessionMessage {
   role: MessageRole
   content: ContentBlock[]

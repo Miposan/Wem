@@ -30,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\n→ [agent.sessions.create] 建会话");
     socket
         .send(Message::Text(
-            r#"{"jsonrpc":"2.0","id":10,"method":"agent.sessions.create","params":{}}"#.into(),
+            r#"{"jsonrpc":"2.0","id":10,"method":"sessions.create","params":{}}"#.into(),
         ))
         .await?;
     let sid = match socket.next().await {
@@ -45,7 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(sid) = sid {
         println!("\n→ [agent.chat] session={sid} 发消息（等待流式 notification...）");
         let req = format!(
-            r#"{{"jsonrpc":"2.0","id":11,"method":"agent.chat","params":{{"session_id":"{sid}","message":"用一句话介绍你自己"}}}}"#
+            r#"{{"jsonrpc":"2.0","id":11,"method":"session.send","params":{{"session_id":"{sid}","message":"用一句话介绍你自己"}}}}"#
         );
         socket.send(Message::Text(req.into())).await?;
 

@@ -1,6 +1,6 @@
 # ContextManager 设计（上下文管理器）
 
-> 状态：定稿。2026-08-15 成文。承接 ChatRoom 模型（02-chat-room-model.md）的「材料 / 组装 / 执行」三层——本文定义组装层。
+> 状态：定稿。2026-08-15 成文。承接 Session 模型（02-chat-room-model.md）的「材料 / 组装 / 执行」三层——本文定义组装层。
 > 实现与本文冲突时，要么改实现要么改文档并注明原因。
 
 ## 定位与职责：四合一
@@ -18,7 +18,7 @@
 
 **实例粒度：per-agent**（群聊下每个 agent 各自的预算 / 压缩状态；boundary 事件已带 agent_id）。
 不持久化——状态从事件流派生（boundary 在流里，用量可从 usage 事件重算）。
-实施注记：由 ChatRoomManager 的 ActiveRoom 持有（而非 AgentRuntime 字段）——assemble 含
+实施注记：由 SessionManager 的 ActiveRoom 持有（而非 AgentRuntime 字段）——assemble 含
 provider 长 await，必须与 runtime 锁分离，避免阻塞审批/去重等运行时操作。
 
 **接口形态：struct + ContextPolicy**（不用 trait）。理由：策略差异目前是参数级
@@ -53,7 +53,7 @@ impl ContextManager {
 }
 
 pub struct AssembleRequest {
-    pub chat_room_id: String,
+    pub session_id: String,
     pub actor: ActorId,                 // 视角（群聊 @ 过滤预留）
     pub user_msg: Message,              // 触发消息
     pub agent_config: AgentConfig,      // 能力（工具白名单 → tool_defs）
@@ -104,7 +104,7 @@ snapshot 的下限锚点。接口形状不变，增量计量在预算吃紧成�
 ## 压缩与计量
 
 - **触发**：行动前组装时预判（估算用量 > 窗口 × compact_threshold）→ 先压再组装
-- **动作**：追加 `compact_boundary` 事件（含摘要 Message），**历史永不改写**（ChatRoom 模型 §三）
+- **动作**：追加 `compact_boundary` 事件（含摘要 Message），**历史永不改写**（Session 模型 §三）
 - **配对不变量**：boundary 只落在 tool_use↔tool_result 配对完整边界（压缩侧的边界保证）；
   组装出口的配对保证（移除孤儿 tool_use）在 validate 模块——两道关各管一段
 - **计量**：字符估算（现状算法）+ provider 真实 usage 每轮对账校准；

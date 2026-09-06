@@ -1,17 +1,22 @@
 //! 项目协议 — 项目类型与项目根解析（Codex find_project_root 同源语义）
 //!
-//! 项目 = 一个工作目录及其所在的仓库。类型（ProjectSummary）服务 projects.list
-//! 聚合 RPC；纯函数（project_root/project_name/normalize_workspace）是三端共用的
-//! 项目锚定计算（仅 std，零依赖）。
+//! 项目 = 一个工作目录及其所在的仓库；chat_room = 项目下的 AI 对话
+//! session 集合及其管理、组织对象（一项目一 chat_room，故 ChatRoom
+//! 即项目的对话聚合视图，当前以 workspace 聚合实现，实体化等真实需求）。
+//! 类型（ChatRoom）服务 projects.list 聚合 RPC；纯函数
+//! （project_root/project_name/normalize_workspace）是三端共用的项目
+//! 锚定计算（仅 std，零依赖）。
 
 use serde::{Deserialize, Serialize};
 
+/// 项目 chat_room 的列表形态（projects.list 的行）：该项目 session
+/// 集合的聚合摘要
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProjectSummary {
-    /// 工作目录绝对路径（项目唯一标识；与 ChatRoom.workspace 同源）
+pub struct ChatRoom {
+    /// 工作目录绝对路径（项目/chat_room 唯一标识；与 Session.workspace 同源）
     pub workspace: String,
-    /// 该项目的房间数
-    pub room_count: u64,
+    /// 该 chat_room 的 session 数
+    pub session_count: u64,
     /// 最近活跃时间（ISO 8601，取该组 MAX(updated_at)）
     pub last_active: String,
 }

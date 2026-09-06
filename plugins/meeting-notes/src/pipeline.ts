@@ -98,7 +98,7 @@ export function summarize(
   onDelta?: (partial: string) => void,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    let roomId: string | null = null
+    let sessionId: string | null = null
     let text = ''
     let settled = false
 
@@ -106,19 +106,19 @@ export function summarize(
       if (settled) return
       settled = true
       sub?.dispose()
-      if (roomId) {
+      if (sessionId) {
         await ctx.rpc
-          .call('chat_rooms.destroy', { chat_room_id: roomId })
+          .call('sessions.destroy', { session_id: sessionId })
           .catch(() => undefined)
       }
       if (err) reject(err)
       else resolve(text.trim())
     }
 
-    // 订阅本房间的流式事件，拼 assistant 文本
+    // 订阅本会话的流式事件，拼 assistant 文本
     const sub = ctx.on('agent:event', (raw) => {
-      const n = raw as { chat_room_id?: string; event?: { type: string; text?: string; message?: string } }
-      if (n.chat_room_id !== roomId) return
+      const n = raw as { session_id?: string; event?: { type: string; text?: string; message?: string } }
+      if (n.session_id !== sessionId) return
       const ev = n.event
       if (!ev) return
       if (ev.type === 'text_delta') {
@@ -133,10 +133,10 @@ export function summarize(
 
     void (async () => {
       try {
-        const r = await ctx.rpc.call<{ chat_room_id: string }>('chat_rooms.create', {})
-        roomId = r.chat_room_id
-        await ctx.rpc.call('chat_room.send', {
-          chat_room_id: roomId,
+        const r = await ctx.rpc.call<{ session_id: string }>('sessions.create', {})
+        sessionId = r.session_id
+        await ctx.rpc.call('session.send', {
+          session_id: sessionId,
           message: SUMMARIZE_PROMPT + '\n\n会议转写：\n' + transcript,
         })
       } catch (e) {

@@ -227,7 +227,7 @@ impl App {
                     self.picker.pending_resume = Some(item.id.clone());
                 }
             }
-            // d：删除选中房间（tick 异步 destroy 后从列表移除）
+            // d：删除选中会话（tick 异步 destroy 后从列表移除）
             KeyCode::Char('d') if !typing => {
                 if let Some(item) = visible.get(self.picker.selected) {
                     self.picker.pending_destroy = Some(item.id.clone());
@@ -310,8 +310,8 @@ impl App {
                 // 不留半悬状态
                 self.agent.pending_approval = Some(ApprovalDecision::Deny);
                 let client = self.agent.client.clone();
-                let sid = self.agent.chat_room_id.clone();
-                tokio::spawn(async move { let _ = client.abort_chat_room(&sid).await; });
+                let sid = self.agent.session_id.clone();
+                tokio::spawn(async move { let _ = client.abort_session(&sid).await; });
                 self.chat.finalize_streaming();
                 self.chat.push_entry(ChatEntry::SystemInfo { text: "(cancelled)".into() });
                 self.phase = AppPhase::Cancelling;
@@ -319,8 +319,8 @@ impl App {
             }
             _ => {
                 let client = self.agent.client.clone();
-                let sid = self.agent.chat_room_id.clone();
-                tokio::spawn(async move { let _ = client.abort_chat_room(&sid).await; });
+                let sid = self.agent.session_id.clone();
+                tokio::spawn(async move { let _ = client.abort_session(&sid).await; });
                 self.chat.finalize_streaming();
                 self.chat.push_entry(ChatEntry::SystemInfo { text: "(cancelled)".into() });
                 self.phase = AppPhase::Cancelling;

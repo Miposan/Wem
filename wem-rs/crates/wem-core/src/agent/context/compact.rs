@@ -1,7 +1,7 @@
 //! 压缩 — LLM 摘要 + boundary 追加
 //!
 //! 行动前组装时预判触发：
-//! 摘要作为 compact_boundary 事件追加（历史永不改写），房间派生视图刷新为
+//! 摘要作为 compact_boundary 事件追加（历史永不改写），会话派生视图刷新为
 //! 「摘要 + 保留尾部」。配对不变量：boundary 只落在 tool_use↔tool_result 配对完整边界。
 //! （组装出口的配对保证在 validate.rs，与压缩解耦）
 
@@ -13,7 +13,7 @@ use tokio::time::{Duration, timeout};
 use wem_protocol::message::{ContentBlock, Message};
 
 use super::ContextManager;
-use crate::agent::chat_room::ChatRoom;
+use crate::agent::session::Session;
 use crate::agent::loop_runner::PersistFn;
 use crate::agent::provider::Provider;
 
@@ -128,28 +128,28 @@ pub(crate) async fn summarize(
     Ok(CompactOutcome { summary: summary_msg, retained_tail })
 }
 
-/// 压缩入口：摘要 → 追加 boundary 事件 → 刷新房间派生视图。
+/// 压缩入口：摘要 → 追加 boundary 事件 → 刷新会话派生视图。
 /// 失败返回 Err（历史保持原样）：自动压缩调用方忽略（下轮再试），
 /// 手动压缩（/compact）把原因展示给用户。
 pub(crate) async fn compact(
     cm: &mut ContextManager,
-    room: &Arc<Mutex<ChatRoom>>,
-    chat_room_id: &str,
+    session: &Arc<Mutex<Session>>,
+    session_id: &str,
     actor: &str,
     provider: &dyn Provider,
     model: &str,
     persist: &PersistFn,
 ) -> Result<(), String> {
-    let messages = room.lock().await.messages.clone();
+    let messages = session.lock().await.messages.clone();
     let keep_tail = cm.policy().compact_keep_tail;
     let outcome = summarize(&messages, "", provider, model, keep_tail).await?;
     // boundary 追加进事件流（历史不改写；agent_id 字段为多视角压缩预留）
-    persist(chat_room_id, actor, crate::agent::chat_room::events::ChatRoomEvent::CompactBoundary {
+    persist(session_id, actor, crate::agent::session::events::SessionEvent::CompactBoundary {
         agent_id: None,
         summary: outcome.summary.clone(),
     });
-    // 房间派生视图刷新：摘要 + 保留尾部
-    room.lock().await.apply_compact(outcome.summary, outcome.retained_tail);
+    // 会话派生视图刷新：摘要 + 保留尾部
+    session.lock().await.apply_compact(outcome.summary, outcome.retained_tail);
     Ok(())
 }
 

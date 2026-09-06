@@ -799,7 +799,7 @@ impl App {
                     && !new_default.is_empty()
                     && self.agent.models.contains(&new_default)
                 {
-                    match self.agent.client.set_chat_room_model(&self.agent.chat_room_id, &new_default).await {
+                    match self.agent.client.set_session_model(&self.agent.session_id, &new_default).await {
                         Ok(()) => {
                             self.env.model = new_default.clone();
                             self.config_form.message =

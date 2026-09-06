@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// 默认上下文窗口上限（模型条目未声明 ctx 时的兜底）。窗口是模型属性：
-/// 每轮组装前按「模型声明 > 此默认」解析（见 loop_runner），房间不持有窗口
+/// 每轮组装前按「模型声明 > 此默认」解析（见 loop_runner），会话不持有窗口
 pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;
 
 /// 上下文策略：压缩阈值 / 保留长度 / 记忆检索 / 分层开关。

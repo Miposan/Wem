@@ -12,7 +12,7 @@ import { wsClient } from '@/api/ws'
 import {
   createSession,
   destroySession,
-  listChatRoomSummaries,
+  listSessionSummaries,
   getSession,
   listModels,
   setSessionModel,
@@ -28,7 +28,7 @@ import type {
   AgentEvent,
   AgentEventNotification,
   ApprovalDecision,
-  ChatRoomSummary,
+  SessionSummary,
   SessionMessage,
 } from '@/api/types'
 
@@ -129,7 +129,7 @@ function rebuildEntries(messages: SessionMessage[]): Entry[] {
 // ─── Store ─────────────────────────────────────────────────────
 
 interface AgentStore {
-  sessions: ChatRoomSummary[]
+  sessions: SessionSummary[]
   sessionId: string | null
   entries: Entry[]
   streaming: boolean
@@ -171,15 +171,15 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     initialized = true
     wsClient.onNotification('agent.event', (raw) => {
       const n = raw as AgentEventNotification
-      // daemon 广播所有房间的事件，只处理当前观察的房间
-      if (n.chat_room_id !== get().sessionId) return
+      // daemon 广播所有会话的事件，只处理当前观察的会话
+      if (n.session_id !== get().sessionId) return
       handleAgentEvent(n.event, set, get)
     })
     // agent.error：send 的 rpc 已返回 ok、turn 启动失败的异步通知
     // （busy/重复请求等）——不消费会永久停在 streaming 态
     wsClient.onNotification('agent.error', (raw) => {
       const n = raw as AgentErrorNotification
-      if (n.chat_room_id !== get().sessionId) return
+      if (n.session_id !== get().sessionId) return
       handleAgentEvent({ type: 'error', message: n.error }, set, get)
     })
     const models = await listModels().catch(() => [])
@@ -200,7 +200,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   /** 重拉会话列表（scope：project = 当前项目过滤；all = 全部；dir 空 = 全部） */
   async refreshSessions(scope: 'project' | 'all' = 'project') {
     const ws = scope === 'all' ? undefined : projectDir()
-    const sessions = await listChatRoomSummaries(ws).catch(() => get().sessions)
+    const sessions = await listSessionSummaries(ws).catch(() => get().sessions)
     set({ sessions })
   },
 
@@ -212,7 +212,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     const prev = projectDir()
     useProjectStore.getState().setDir(dir ?? null)
     if (!opts?.force && prev === dir) return
-    const sessions = await listChatRoomSummaries(dir ?? undefined).catch(() => [])
+    const sessions = await listSessionSummaries(dir ?? undefined).catch(() => [])
     set({ sessions })
     if (sessions.length > 0) {
       await get().switchSession(sessions[0].id)

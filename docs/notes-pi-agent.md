@@ -12,7 +12,7 @@ Pi（badlogic/pi-mono，作者 Mario Zechner）是一个 TypeScript 写的 agent
 
 场景：模型正在干活，你发现说漏了一个条件，现在补一句「别动测试文件」。
 
-**Wem 现在的行为**：发不进去。服务端在回复进行中直接拒绝（ChatRoomBusy），TUI 客户端自己做了个补偿——消息存到本地一个槽里，等回复结束自动发出。这有两个问题：排队只发生在 TUI，Web 端没有；排在本地，等回复结束时才进服务端，中间没有「正在处理你刚说的话」的反馈。
+**Wem 现在的行为**：发不进去。服务端在回复进行中直接拒绝（SessionBusy），TUI 客户端自己做了个补偿——消息存到本地一个槽里，等回复结束自动发出。这有两个问题：排队只发生在 TUI，Web 端没有；排在本地，等回复结束时才进服务端，中间没有「正在处理你刚说的话」的反馈。
 
 **Pi 的行为**：发消息时带一个投递模式参数，三种：
 
@@ -30,7 +30,7 @@ Pi（badlogic/pi-mono，作者 Mario Zechner）是一个 TypeScript 写的 agent
 
 关键设计：这两个「问一次」在 Pi 里不是 loop 自己的队列，是外部注入的回调（`getSteeringMessages()` / `getFollowUpMessages()`）。loop 只约定排空的时机，不管消息从哪来、怎么存。所以会话层、扩展系统、远程客户端都可以往里塞消息，loop 一行不用改。
 
-**我们怎么学**：把 steer 语义做进服务端。chat_room.send 在 Running 时不再拒绝，改为按投递模式入服务端队列；loop_runner 在 turn 间隙排空。之后 TUI 的客户端排队删掉，Web 端白得这个能力，三端行为一致。这是协议加字段 + loop 加排空点的中等改动。
+**我们怎么学**：把 steer 语义做进服务端。session.send 在 Running 时不再拒绝，改为按投递模式入服务端队列；loop_runner 在 turn 间隙排空。之后 TUI 的客户端排队删掉，Web 端白得这个能力，三端行为一致。这是协议加字段 + loop 加排空点的中等改动。
 
 ## 2. 「回复结束」其实是两件事
 

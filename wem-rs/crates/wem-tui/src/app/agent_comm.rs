@@ -37,7 +37,7 @@ impl PendingPermissionCtx {
 pub struct AgentComm {
     pub client: Arc<dyn DaemonApi>,
     pub models: Vec<String>,
-    pub chat_room_id: String,
+    pub session_id: String,
     pub rx: Option<broadcast::Receiver<AgentEvent>>,
 
     // pending（sync handle_key 设，async tick 消耗）
@@ -59,12 +59,12 @@ impl AgentComm {
     pub fn new(
         client: Arc<dyn DaemonApi>,
         models: Vec<String>,
-        chat_room_id: String,
+        session_id: String,
     ) -> Self {
         Self {
             client,
             models,
-            chat_room_id,
+            session_id,
             rx: None,
             pending_message: None,
             queued_message: None,

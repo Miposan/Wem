@@ -5,7 +5,7 @@
 
 ## 这份文档管什么
 
-loop_runner.rs 加 tool_executor.rs，约 900 行，是「一次用户消息进来，agent 怎么干活」的全部逻辑：调模型、执行工具、落库、发事件、响应取消。周边模块（hub 启动 loop、context 组装输入、chat_room 落库）各自有文档，本文只讲循环本身。
+loop_runner.rs 加 tool_executor.rs，约 900 行，是「一次用户消息进来，agent 怎么干活」的全部逻辑：调模型、执行工具、落库、发事件、响应取消。周边模块（hub 启动 loop、context 组装输入、session 落库）各自有文档，本文只讲循环本身。
 
 读这篇不需要先读源码，但每个设计点都标了代码位置，方便对着看。
 
@@ -36,7 +36,7 @@ loop_runner.rs 加 tool_executor.rs，约 900 行，是「一次用户消息进�
 
 场景：模型正在跑一个 5 分钟的 shell 命令，你按 Ctrl+C。
 
-链路：TUI 发 abort RPC → hub 的 abort_chat_room → runtime.cancel.cancel() → loop 在三个检查点感知（每个 turn 开始、流式 select、工具执行 select）→ 中断收尾。
+链路：TUI 发 abort RPC → hub 的 abort_session → runtime.cancel.cancel() → loop 在三个检查点感知（每个 turn 开始、流式 select、工具执行 select）→ 中断收尾。
 
 关键设计：**取消令牌挂在 runtime 上，每轮 start_chat_stream 换新的**。CancellationToken 是一次性信号，cancel 之后永久生效。曾经令牌挂在房间上、从不更换——第一次 Ctrl+C 之后，后续所有对话一起步就检查到「已取消」直接退出，中断一次房间就废了。2026-08-20 修复：换成「这一轮」的语义，abort 中止当前轮，下一轮新令牌，房间继续用。
 
@@ -70,9 +70,9 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 
 ## 排队与 steer（规划中）
 
-现状：回复进行中 send 直接拒绝（ChatRoomBusy），TUI 客户端自己做了单槽排队（消息存本地，RunSettled 时转正）。问题：排队只发生在 TUI，Web 没有；排本地意味着恢复要靠客户端。
+现状：回复进行中 send 直接拒绝（SessionBusy），TUI 客户端自己做了单槽排队（消息存本地，RunSettled 时转正）。问题：排队只发生在 TUI，Web 没有；排本地意味着恢复要靠客户端。
 
-规划（Pi 的三态投递，见 pi 笔记第 1 节）：chat_room.send 加投递模式参数——steer（下一个 turn 前注入，模型立刻看到你补充的话）、followUp（agent 干完这轮活自动接着处理）、nextTurn。loop 在 turn 间隙排空服务端队列（Pi 的实现是两个回调槽 getSteeringMessages / getFollowUpMessages，loop 只约定排空时机不管队列在哪）。落地后客户端排队删掉，三端统一。
+规划（Pi 的三态投递，见 pi 笔记第 1 节）：session.send 加投递模式参数——steer（下一个 turn 前注入，模型立刻看到你补充的话）、followUp（agent 干完这轮活自动接着处理）、nextTurn。loop 在 turn 间隙排空服务端队列（Pi 的实现是两个回调槽 getSteeringMessages / getFollowUpMessages，loop 只约定排空时机不管队列在哪）。落地后客户端排队删掉，三端统一。
 
 ## 模块边界（谁管什么）
 
@@ -81,7 +81,7 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 | loop_runner | 循环本体：turn 编排、事件广播、取消响应、失败保护 |
 | tool_executor | execute_tools：权限检查、并发执行、重排 |
 | hub | loop 的启动入口、房间生命周期、abort |
-| chat_room/manager | 事件落库（persist 回调）、runtime 状态（令牌、配置） |
+| session/manager | 事件落库（persist 回调）、runtime 状态（令牌、配置） |
 | context/* | 一切组装相关：prompt、历史视图、压缩、计量。loop 只调 assemble 拿 TurnInput |
 | prompt.rs / context/system.rs | 文案模板 / system prompt 编排（loop 不拼 prompt） |
 

@@ -9,11 +9,11 @@ use wem_protocol::message::{ContentBlock, Message, Role};
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus};
 
 impl App {
-    /// 落盘 TUI 本地状态（当前房间 + 命令统计 + 输入历史）。
+    /// 落盘 TUI 本地状态（当前会话 + 命令统计 + 输入历史）。
     /// 调用方一律走这里——参数组装只写一处
     pub(crate) fn save_state(&self) {
         save_tui_state(
-            &self.agent.chat_room_id,
+            &self.agent.session_id,
             &self.env.working_dir.to_string_lossy(),
             &self.command_stats,
             &self.input.history,
@@ -44,7 +44,7 @@ impl App {
         self.picker.resume_items = self
             .agent
             .client
-            .list_chat_room_summaries(ws.as_deref())
+            .list_session_summaries(ws.as_deref())
             .await
             .unwrap_or_default();
         self.picker.selected = 0;
@@ -75,13 +75,13 @@ impl App {
     }
 
     /// Session 浮层的 d 删除（tick 消费）：destroy + 本地列表移除 + 索引钳位。
-    /// 删的是当前房间时立即走新建管线（chat_room_id 不留悬空值——发送路径
+    /// 删的是当前会话时立即走新建管线（session_id 不留悬空值——发送路径
     /// 不做「死了再自动开新」的隐式恢复，显式管线的状态永远一致）
     pub(crate) async fn destroy_pending_session(&mut self) {
         let Some(id) = self.picker.pending_destroy.take() else { return };
-        let _ = self.agent.client.destroy_chat_room(&id).await;
+        let _ = self.agent.client.destroy_session(&id).await;
         self.picker.resume_items.retain(|s| s.id != id);
-        if self.agent.chat_room_id == id {
+        if self.agent.session_id == id {
             self.picker.pending_new_session = true;
             self.chat.push_entry(ChatEntry::SystemInfo { text: "当前会话已删除，正在开启新会话…".into() });
         }
@@ -95,7 +95,7 @@ impl App {
 
     pub async fn apply_pending_resume(&mut self) {
         let Some(id) = self.picker.pending_resume.take() else { return };
-        let messages = match self.agent.client.get_chat_room(&id).await {
+        let messages = match self.agent.client.get_session(&id).await {
             Ok(v) => v,
             Err(e) => {
                 self.chat.push_entry(ChatEntry::Error { text: format!("会话不存在: {e}") });
@@ -104,7 +104,7 @@ impl App {
             }
         };
         let entries = rebuild_entries(&messages);
-        self.agent.chat_room_id = id.clone();
+        self.agent.session_id = id.clone();
         self.save_state();
         self.chat.set_entries(entries);
         self.chat.streaming_text.clear();
@@ -118,13 +118,13 @@ impl App {
     }
 
     pub async fn create_new_session(&mut self) {
-        let opts = wem_protocol::chat_room::CreateChatRoomRequest {
+        let opts = wem_protocol::session::CreateSessionRequest {
             model: Some(self.env.model.clone()),
-            // 绑定当前目录：房间归属项目（列表过滤 / 多端可见性都依赖它）
+            // 绑定当前目录：会话归属项目（列表过滤 / 多端可见性都依赖它）
             working_dir: Some(self.env.working_dir.to_string_lossy().into_owned()),
             ..Default::default()
         };
-        match self.agent.client.create_chat_room(Some(opts)).await {
+        match self.agent.client.create_session(Some(opts)).await {
             Ok(new_id) => self.picker.pending_resume = Some(new_id),
             Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("创建会话失败: {e}") }),
         }
@@ -174,9 +174,9 @@ impl App {
     }
 }
 
-// ─── TUI 本地状态（上次房间记忆）────────────────────────────
+// ─── TUI 本地状态（上次会话记忆）────────────────────────────
 
-/// 状态文件路径：~/.wem/tui-state.json（跨启动记忆 last_chat_room_id；
+/// 状态文件路径：~/.wem/tui-state.json（跨启动记忆 last_session_id；
 /// 与 daemon 数据同根，统一走 paths::data_root）
 fn state_file_path() -> std::path::PathBuf {
     wem_protocol::paths::data_root().join("tui-state.json")
@@ -193,7 +193,7 @@ pub(crate) fn save_tui_state(
     let path = state_file_path();
     let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
     let body = serde_json::json!({
-        "last_chat_room_id": id,
+        "last_session_id": id,
         "workspace": workspace,
         "command_stats": command_stats,
         "history": history,
@@ -202,11 +202,11 @@ pub(crate) fn save_tui_state(
     let _ = std::fs::write(&path, body.to_string());
 }
 
-/// TUI 本地状态（接续校验要同时匹配房间存在与项目一致；
+/// TUI 本地状态（接续校验要同时匹配会话存在与项目一致；
 /// command_stats 驱动命令补全按使用频率排序；
 /// history 供 Ctrl+R 历史搜索跨启动使用）
 pub(crate) struct TuiState {
-    pub last_chat_room_id: String,
+    pub last_session_id: String,
     pub workspace: Option<String>,
     pub command_stats: std::collections::HashMap<String, u64>,
     pub history: Vec<String>,
@@ -242,7 +242,7 @@ pub(crate) fn load_tui_state() -> TuiState {
         })
         .unwrap_or_default();
     TuiState {
-        last_chat_room_id: get("last_chat_room_id").unwrap_or_default(),
+        last_session_id: get("last_session_id").unwrap_or_default(),
         workspace: get("workspace"),
         command_stats,
         history,
@@ -252,7 +252,7 @@ pub(crate) fn load_tui_state() -> TuiState {
 
 // ─── 会话恢复重建（从 mod.rs 迁入）─────────────────────────
 
-/// 把房间历史消息重建为 UI 条目（/resume 恢复会话时的画面重建）
+/// 把会话历史消息重建为 UI 条目（/resume 恢复会话时的画面重建）
 pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
     let mut entries = Vec::new();
     let mut tool_index: HashMap<String, usize> = HashMap::new();
@@ -360,9 +360,9 @@ fn summarize_args(input: &serde_json::Value) -> String {
 // ─── 命令后台执行（/permissions /compact /diff）────────────
 
 impl App {
-    /// /permissions：房间权限规则快照（deny 组在前；bypass 模型下 allow 无增量不存）
+    /// /permissions：会话权限规则快照（deny 组在前；bypass 模型下 allow 无增量不存）
     pub async fn show_permissions(&mut self) {
-        let id = self.agent.chat_room_id.clone();
+        let id = self.agent.session_id.clone();
         match self.agent.client.list_permissions(&id).await {
             Ok(rules) => {
                 let mut lines = vec!["Permission rules（deny 组在前，组内 Session > Project > Global）".to_string()];
@@ -400,7 +400,7 @@ impl App {
             self.chat.push_entry(ChatEntry::SystemInfo { text: "⏳ 压缩已在后台进行，请稍候".into() });
             return;
         }
-        let id = self.agent.chat_room_id.clone();
+        let id = self.agent.session_id.clone();
         let client = self.agent.client.clone();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         self.compact_result_rx = Some(rx);

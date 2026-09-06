@@ -1,6 +1,6 @@
-//! Room 协议 — 聊天室（群聊式任务容器）的客户端↔服务端契约
+//! Room 协议 — 会话（群聊式任务容器）的客户端↔服务端契约
 //!
-//! ChatRoom 是围绕一个任务/话题的共享工作空间：用户 + 多个平级主 agent +
+//! Session 是围绕一个任务/话题的共享工作空间：用户 + 多个平级主 agent +
 //! 各自从属的子 agent 共写一条 append-only 事件流。
 
 use std::path::PathBuf;
@@ -35,7 +35,7 @@ impl Default for AgentConfig {
     }
 }
 
-/// 聊天室成员种类（user 自己 / 平级主 agent / 从属子 agent）
+/// 会话成员种类（user 自己 / 平级主 agent / 从属子 agent）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParticipantKind {
@@ -55,21 +55,21 @@ impl ParticipantKind {
     }
 }
 
-/// 历史聊天室摘要（列表 / 恢复用）
+/// 历史会话摘要（列表 / 恢复用）
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChatRoomSummary {
+pub struct SessionSummary {
     pub id: String,
     pub title: String,
     pub updated_at: String,
     pub message_count: u64,
-    /// 工作空间路径（None = 全局 room）
+    /// 工作空间路径（None = 全局 session）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
 }
 
-/// 创建聊天室的请求（客户端发给服务端，可选字段覆盖默认 AgentConfig）
+/// 创建会话的请求（客户端发给服务端，可选字段覆盖默认 AgentConfig）
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct CreateChatRoomRequest {
+pub struct CreateSessionRequest {
     pub model: Option<String>,
     pub temperature: Option<f32>,
     pub system_prompt: Option<String>,
@@ -77,8 +77,8 @@ pub struct CreateChatRoomRequest {
     pub allowed_tools: Option<Vec<String>>,
 }
 
-impl From<CreateChatRoomRequest> for AgentConfig {
-    fn from(r: CreateChatRoomRequest) -> Self {
+impl From<CreateSessionRequest> for AgentConfig {
+    fn from(r: CreateSessionRequest) -> Self {
         let mut c = AgentConfig::default();
         if let Some(m) = r.model {
             c.model = m;

@@ -1,13 +1,14 @@
 /**
- * FileTree — 工作空间本地目录树
+ * FileTree — 项目面板（工作空间本地目录树）
  *
- * 以 projectStore.dir 为根，懒加载递归列出目录（展开时才 readdir）。
- * 点击文件 → openTab({ type: 'file' })，由 FileViewer 渲染。
+ * 文件功能即项目功能：顶部是项目对话入口（chat session——该项目与 AI
+ * 协作的会话，点击打开对话标签页），下方懒加载递归列出目录
+ * （展开时才 readdir）。点击文件 → openTab({ type: 'file' })。
  * 无工作空间时提示选择目录。
  */
 
 import { useEffect, useState } from 'react'
-import { ChevronRight, File, Folder, FolderOpen } from 'lucide-react'
+import { ChevronRight, File, Folder, FolderOpen, MessagesSquare } from 'lucide-react'
 import { readDir, type DirEntry } from '@/api/fs'
 import { useProjectStore } from '@/stores/projectStore'
 import { useTabStore } from '@/stores/tabStore'
@@ -76,6 +77,7 @@ function TreeNode({ entry, depth }: { entry: DirEntry; depth: number }) {
 /** 工作空间目录树顶层：读 projectStore.dir 列出根条目 */
 export function FileTree() {
   const dir = useProjectStore((s) => s.dir)
+  const openTab = useTabStore((s) => s.openTab)
   const [roots, setRoots] = useState<DirEntry[] | null>(null)
   // 切换目录时在渲染期清空旧树（官方模式，无级联渲染）
   const [loadedDir, setLoadedDir] = useState(dir)
@@ -107,15 +109,28 @@ export function FileTree() {
     return <p className="text-sm text-muted-foreground px-3 py-2">加载中…</p>
   }
 
-  if (roots.length === 0) {
-    return <p className="text-sm text-muted-foreground px-3 py-2">（空目录）</p>
-  }
-
   return (
-    <div className="p-2 space-y-0.5">
-      {roots.map((e) => (
-        <TreeNode key={e.path} entry={e} depth={0} />
-      ))}
+    <div className="p-2">
+      {/* 项目对话入口：打开该项目的 session（管理 session 的容器，
+          当前呈现为项目的对话标签页） */}
+      <button
+        onClick={() =>
+          openTab({ id: 'agent', title: '对话', type: 'agent' })
+        }
+        className="mb-2 w-full flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-2.5 py-2 text-sm text-foreground hover:bg-primary/20 transition-colors cursor-pointer"
+        title="打开本项目的对话"
+      >
+        <MessagesSquare className="h-4 w-4 shrink-0 text-primary" />
+        <span className="font-medium">对话</span>
+      </button>
+      {roots.length === 0 && (
+        <p className="text-sm text-muted-foreground px-1 py-2">（空目录）</p>
+      )}
+      <div className="space-y-0.5">
+        {roots.map((e) => (
+          <TreeNode key={e.path} entry={e} depth={0} />
+        ))}
+      </div>
     </div>
   )
 }

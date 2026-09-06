@@ -8,7 +8,7 @@
 //! ## 传递方式
 //!
 //! 内核把事件扔进广播频道，所有连接着的客户端（TUI / 桌面端 / 网页端）
-//! 各收各的副本，多端同时看同一个房间时画面保持一致。
+//! 各收各的副本，多端同时看同一个会话时画面保持一致。
 //!
 //! ## 一次对话的事件流（按发生顺序）
 //!
@@ -24,7 +24,7 @@
 //!
 //! ## 两个状态枚举的层次
 //!
-//! - SessionState：整个房间的粗粒度状态（闲着/干活/等批准/出错）
+//! - SessionState：整个会话的粗粒度状态（闲着/干活/等批准/出错）
 //! - Phase：一轮之内的细粒度阶段（准备/等模型/执行工具/完成）
 
 use serde::{Deserialize, Serialize};
@@ -97,11 +97,11 @@ pub enum AgentEvent {    TextDelta { text: String },
     Error { message: String },
 }
 
-/// agent.event notification 的通知体（WS 推送层 = 房间 + 事件）。
-/// 事件推送与连接解耦后，所有活跃连接收到所有房间的通知，客户端按
-/// 自己当前观察的房间过滤。
+/// agent.event notification 的通知体（WS 推送层 = 会话 + 事件）。
+/// 事件推送与连接解耦后，所有活跃连接收到所有会话的通知，客户端按
+/// 自己当前观察的会话过滤。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentEventNotification {
-    pub chat_room_id: String,
+    pub session_id: String,
     pub event: AgentEvent,
 }

@@ -1,12 +1,12 @@
-//! ChatRoom — 聊天室（群聊式任务容器）
+//! Session — 会话（群聊式任务容器）
 //!
 //! 模块组织：
-//! - 本文件 — ChatRoom（容器实体 + 内存派生消息视图，非权威）
-//! - events — ChatRoomEvent（事件流载荷模型；权威数据在 chat_room_events 表）
+//! - 本文件 — Session（容器实体 + 内存派生消息视图，非权威）
+//! - events — SessionEvent（事件流载荷模型；权威数据在 session_events 表）
 //! - runtime — AgentRuntime（运行时状态：权限/审批/请求去重）+ PendingApproval
-//! - manager — ChatRoomManager（装载/卸载 + 事件追加 + 惰性物化/惰性 resume）
+//! - manager — SessionManager（装载/卸载 + 事件追加 + 惰性物化/惰性 resume）
 //!
-//! AgentConfig / ChatRoomSummary / UserContext 等协议类型在 wem-protocol::room。
+//! AgentConfig / SessionSummary / UserContext 等协议类型在 wem-protocol::session。
 
 use std::path::PathBuf;
 
@@ -16,23 +16,23 @@ pub mod events;
 pub mod manager;
 pub mod runtime;
 
-pub use events::{ChatRoomEvent, TurnEndReason};
-pub use manager::{ChatRoomManager, MAIN_ACTOR, USER_ACTOR};
+pub use events::{SessionEvent, TurnEndReason};
+pub use manager::{SessionManager, MAIN_ACTOR, USER_ACTOR};
 pub use runtime::{AgentRuntime, PendingApproval};
 
-// ─── ChatRoom 实体（容器 + 内存派生视图）──────────────────────
+// ─── Session 实体（容器 + 内存派生视图）──────────────────────
 
 
-/// 聊天室（容器 + 内存派生视图）
-pub struct ChatRoom {
+/// 会话（容器 + 内存派生视图）
+pub struct Session {
     pub id: String,
-    /// 工作空间路径（None = 全局 room）
+    /// 工作空间路径（None = 全局 session）
     pub workspace: Option<PathBuf>,
     /// 派生消息视图（内存缓存；真实来源是事件流，压缩 boundary 后刷新）
     pub messages: Vec<Message>,
 }
 
-impl ChatRoom {
+impl Session {
     pub fn new(id: String, workspace: Option<PathBuf>) -> Self {
         Self { id, workspace, messages: Vec::new() }
     }

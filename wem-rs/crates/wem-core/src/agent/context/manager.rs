@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
-use wem_protocol::chat_room::{AgentConfig, UserContext};
+use wem_protocol::session::{AgentConfig, UserContext};
 use wem_protocol::context::ContextPolicy;
 use wem_protocol::message::Message;
 
-use crate::agent::chat_room::ChatRoom;
+use crate::agent::session::Session;
 use crate::agent::loop_runner::PersistFn;
 use crate::agent::provider::{Provider, ToolDef};
 use crate::agent::tools::ToolRegistry;
@@ -23,9 +23,9 @@ use super::{EnvironmentSnapshot, compact, pipeline};
 
 /// 组装请求：一次 agent 行动所需的全部输入（调用方 = AgentLoop）
 pub struct AssembleRequest<'a> {
-    /// 房间句柄（读派生视图 + 压缩后 apply_compact 刷新）
-    pub room: Arc<Mutex<ChatRoom>>,
-    /// 触发消息（已追加进房间流，组装时纳入视图）
+    /// 会话句柄（读派生视图 + 压缩后 apply_compact 刷新）
+    pub session: Arc<Mutex<Session>>,
+    /// 触发消息（已追加进会话流，组装时纳入视图）
     pub user_msg: Message,
     /// 触发者的 actor 标识（"user" / agent_id；群聊 @ 过滤预留）
     pub actor: &'a str,
@@ -35,11 +35,11 @@ pub struct AssembleRequest<'a> {
     pub agent_config: AgentConfig,
     /// 工具注册表（tool_defs 生成 + 预算计量）
     pub tools: Arc<ToolRegistry>,
-    /// 摘要压缩用的 provider（按房间当前模型路由）
+    /// 摘要压缩用的 provider（按会话当前模型路由）
     pub provider: Arc<dyn Provider>,
     /// 模型名（压缩摘要请求用）
     pub model: String,
-    /// 房间事件写入回调（boundary / 环境更新消息落流）
+    /// 会话事件写入回调（boundary / 环境更新消息落流）
     pub persist: PersistFn,
 }
 
@@ -63,7 +63,7 @@ pub struct ContextManager {
 
 impl ContextManager {
     /// 窗口上限初始为全局默认；loop_runner 每轮组装前按当前模型声明
-    /// 重设（set_window_for_model）——窗口是模型属性，不是房间属性
+    /// 重设（set_window_for_model）——窗口是模型属性，不是会话属性
     pub fn new(policy: ContextPolicy) -> Self {
         Self::with_max(policy, wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS)
     }
@@ -133,17 +133,17 @@ impl ContextManager {
         self.last_environment.is_some()
     }
 
-    /// 压缩（compact 模块入口）：追加 boundary + 刷新房间派生视图
+    /// 压缩（compact 模块入口）：追加 boundary + 刷新会话派生视图
     pub(crate) async fn compact(
         &mut self,
-        room: &Arc<Mutex<ChatRoom>>,
-        chat_room_id: &str,
+        session: &Arc<Mutex<Session>>,
+        session_id: &str,
         actor: &str,
         provider: &dyn Provider,
         model: &str,
         persist: &PersistFn,
     ) -> Result<(), String> {
-        compact::compact(self, room, chat_room_id, actor, provider, model, persist).await
+        compact::compact(self, session, session_id, actor, provider, model, persist).await
     }
 
     /// 计量全量重估（pipeline 组装末尾调用）

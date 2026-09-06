@@ -246,7 +246,7 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
     // 修改检测：文件被外部改过 → 拒绝（文件不存在 → 后续 read 报错）
     if let Ok(meta) = tokio::fs::metadata(&full_path).await
         && let Ok(mtime) = meta.modified()
-        && let Err(msg) = ctx.file_tracker.verify(&ctx.chat_room_id, &full_path, mtime)
+        && let Err(msg) = ctx.file_tracker.verify(&ctx.session_id, &full_path, mtime)
     {
         return FileResult {
             path: path.to_string(),
@@ -307,7 +307,7 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
             // 更新 tracker
             if let Ok(meta) = tokio::fs::metadata(&full_path).await
                 && let Ok(mtime) = meta.modified() {
-                    ctx.file_tracker.touch(&ctx.chat_room_id, full_path.clone(), mtime);
+                    ctx.file_tracker.touch(&ctx.session_id, full_path.clone(), mtime);
                 }
             FileResult {
                 path: path.to_string(),
@@ -399,7 +399,7 @@ async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult
         Ok(()) => {
             if let Ok(meta) = tokio::fs::metadata(&full_path).await
                 && let Ok(mtime) = meta.modified() {
-                    ctx.file_tracker.touch(&ctx.chat_room_id, full_path.clone(), mtime);
+                    ctx.file_tracker.touch(&ctx.session_id, full_path.clone(), mtime);
                 }
             FileResult {
                 path: path.to_string(),

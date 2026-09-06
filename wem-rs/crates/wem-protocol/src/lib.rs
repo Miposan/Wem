@@ -20,7 +20,7 @@ pub mod message;
 pub mod permission;
 pub mod project;
 pub mod provider;
-pub mod chat_room;
+pub mod session;
 pub mod stats;
 
 pub use context::ContextPolicy;
@@ -38,5 +38,5 @@ pub use permission::{
     RuleSource, RuleUpdate, RuleValue,
 };
 pub use provider::{ModelInfo, ProviderInfo, WireApi, normalize_model};
-pub use chat_room::{AgentConfig, BlockPreview, CreateChatRoomRequest, ChatRoomSummary, ParticipantKind, UserContext};
+pub use session::{AgentConfig, BlockPreview, CreateSessionRequest, SessionSummary, ParticipantKind, UserContext};
 pub use stats::{StatsSnapshot, ToolStat};
