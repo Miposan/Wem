@@ -120,7 +120,11 @@ export function AudioSettings() {
               {status?.local_ready ? '已就绪' : '未就绪'}
             </span>
           </p>
-          {status?.local_ready ? (
+          {status === null ? (
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              无法获取 daemon 状态（连接断开？）——刷新页面，或确认 daemon 在线。
+            </p>
+          ) : status.local_ready ? (
             <p className="text-xs text-muted-foreground leading-relaxed">
               模型 {status.local_model}（离线、免费）。未指定默认时本地兜底，当前生效后端：
               {status.active ? ` ${status.active.id}（${status.active.wire === 'local' ? '本地' : 'API'}）` : ' 未配置'}。
@@ -128,7 +132,7 @@ export function AudioSettings() {
           ) : (
             <p className="text-xs text-muted-foreground leading-relaxed">
               下载 sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17（ModelScope 可下，取
-              model.int8.onnx 与 tokens.txt）放到 ~/.wem/models/asr/{status?.local_model ?? 'sense-voice'}/，
+              model.int8.onnx 与 tokens.txt）放到 ~/.wem/models/asr/{status.local_model}/，
               并将 silero_vad.onnx 放到 ~/.wem/models/asr/vad/。就绪后未指定默认时本地兜底，离线可用。
             </p>
           )}
