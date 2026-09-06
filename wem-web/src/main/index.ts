@@ -12,7 +12,7 @@
  */
 
 import { app, BrowserWindow, ipcMain, dialog, session } from 'electron'
-import { spawn, execFile, type ChildProcess } from 'node:child_process'
+import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs/promises'
@@ -119,24 +119,34 @@ function resolveBackendBinary(): { path: string; cwd: string } | null {
   return { path: path.resolve(root, 'wem-rs/target/debug', binaryName), cwd: root }
 }
 
-/** 版本不一致提醒只打一次（探活定时器每 10s 走一遍复用分支，防刷屏） */
-let versionWarned = false
+/** 杀掉外部 daemon（版本与本程序不一致时收走重拉，保证同版本同生命周期） */
+async function killExternalDaemon(): Promise<void> {
+  try {
+    if (process.platform === 'win32') {
+      execFileSync('taskkill', ['/IM', 'wem.exe', '/F'], { stdio: 'ignore' })
+    } else {
+      execFileSync('pkill', ['-f', 'wem daemon'], { stdio: 'ignore' })
+    }
+  } catch {
+    // 没有 wem 进程时 taskkill/pkill 非零退出，忽略
+  }
+  await new Promise((r) => setTimeout(r, 500))
+}
 
-/** 拉起 daemon（若未在线），并轮询 health 等待就绪。幂等，可重复调用。 */
+/** 拉起 daemon（若未在线），并轮询 health 等待就绪。启动时调用一次：
+ *  版本一致复用，不一致收走重拉——Electron 与 daemon 同版本同生命周期 */
 async function ensureBackend(): Promise<void> {
   const running = await probeBackend()
   if (running) {
-    writeConsole('[backend] 检测到已运行的 daemon，复用\n')
-    // 版本对比：daemon 常驻，改完 Rust 代码不重启就会连上旧版——提前点破
-    if (running.version !== __WEM_GIT_VERSION__ && !versionWarned) {
-      versionWarned = true
-      writeConsole(
-        `[backend] daemon 版本 ${running.version || '未知'} 与本程序 ${__WEM_GIT_VERSION__} 不一致（旧 daemon 没重启？），` +
-          '建议 taskkill /IM wem.exe /F 后重开\n',
-        true,
-      )
+    if (running.version === __WEM_GIT_VERSION__) {
+      writeConsole('[backend] daemon 在线且版本一致，复用\n')
+      return
     }
-    return
+    writeConsole(
+      `[backend] daemon 版本 ${running.version || '未知'} 与本程序 ${__WEM_GIT_VERSION__} 不一致，收走重拉\n`,
+      true,
+    )
+    await killExternalDaemon()
   }
   const resolved = resolveBackendBinary()
   if (!resolved) return
