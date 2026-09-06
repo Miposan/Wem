@@ -1,6 +1,5 @@
 //! Audio 契约 — 语音识别（ASR）的配置与 RPC 类型
 //!
-//! ASR 是产品级能力（语音输入 + 会议转写），provider 体系承载：
 //! 本地小模型为出厂默认兜底（离线免费，wire: local，专项实施），
 //! 云端 API 为可选增强（wire: openai，OpenAI 兼容 transcriptions 接口）。
 //! 上层只见 audio.transcribe 一个 RPC，客户端无感后端是谁。
@@ -90,8 +89,15 @@ pub struct TranscribeParams {
     pub audio_b64: String,
 }
 
-/// audio.transcribe 响应
+/// audio.transcribe 响应：分段结果（speaker 为说话人分离的接口位，
+/// 启用前恒 0）
 #[derive(Debug, Serialize)]
 pub struct TranscribeResponse {
+    pub segments: Vec<TranscribeSegment>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TranscribeSegment {
+    pub speaker: u8,
     pub text: String,
 }

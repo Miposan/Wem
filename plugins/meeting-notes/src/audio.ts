@@ -75,12 +75,12 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 async function transcribeSegment(ctx: PluginContext, wav: Uint8Array): Promise<string> {
-  // 不指定 language：两端 auto 检测（中英混合场景不被强制中文）
-  const r = await ctx.rpc.call<{ text: string }>('audio.transcribe', {
-    audio_b64: bytesToBase64(wav),
-    mime: 'audio/wav',
-  })
-  return r.text
+  // speaker 分段（说话人分离接口位，恒 0）暂拼平为整段文本
+  const r = await ctx.rpc.call<{ segments: Array<{ speaker: number; text: string }> }>(
+    'audio.transcribe',
+    { audio_b64: bytesToBase64(wav) },
+  )
+  return (r.segments ?? []).map((s) => s.text).join('')
 }
 
 /** 整段音频转写：解码 → 分段 → 逐段转写 → 拼接（段落间补换行）。 */

@@ -21,9 +21,10 @@ const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
 
 // ─── 对上接口 ──────────────────────────────────────────────────
 
-/// 转写：WAV 字节（客户端解码好的 16k mono PCM16）→ 文本。
-/// 语言两端自动检测（中英混合无惩罚）
-pub async fn transcribe(cfg: &AudioConfig, audio: &[u8]) -> Result<String, AudioError> {
+/// 转写：WAV 字节（客户端解码好的 16k mono PCM16）→ 分段结果。
+/// speaker 现恒为 0（单说话人）——说话人分离（diarization，sherpa-onnx
+/// 声纹聚类）启用后变为真实编号，接口形状不变，消费方无感
+pub async fn transcribe(cfg: &AudioConfig, audio: &[u8]) -> Result<Vec<SpeechSegment>, AudioError> {
     if audio.is_empty() {
         return Err(AudioError::EmptyAudio);
     }
@@ -38,9 +39,11 @@ pub async fn transcribe(cfg: &AudioConfig, audio: &[u8]) -> Result<String, Audio
         AudioWire::Openai => {
             let key = resolve_api_key(&provider)
                 .ok_or_else(|| AudioError::MissingKey { provider: provider.id.clone() })?;
-            openai::transcribe(&provider, &key, audio)
+            let text = openai::transcribe(&provider, &key, audio)
                 .await
-                .map_err(AudioError::Provider)
+                .map_err(AudioError::Provider)?;
+            // 云端 API 返回整段文本，无分段/说话人——包装成单段统一形状
+            Ok(vec![SpeechSegment { speaker: 0, text }])
         }
         AudioWire::Local => local::transcribe(&provider, audio).await.map_err(AudioError::Provider),
     }
@@ -61,6 +64,15 @@ pub async fn warmup(cfg: &AudioConfig) {
 }
 
 // ─── 类型 ──────────────────────────────────────────────────────
+
+/// 转写结果分段（说话人分离的接口位：speaker 恒 0 直到 diarization 启用）
+#[derive(Debug, Serialize, Clone)]
+pub struct SpeechSegment {
+    /// 说话人编号（0 起）
+    pub speaker: u8,
+    /// 该段文本
+    pub text: String,
+}
 
 /// audio.status RPC 的应答体（可直接序列化）
 #[derive(Debug, Serialize)]

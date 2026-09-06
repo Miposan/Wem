@@ -61,16 +61,18 @@ export async function getAudioStatus(): Promise<AudioStatus> {
 
 // ─── 转写 ─────────────────────────────────────────────────────
 
-export async function transcribeAudio(
-  wav: Uint8Array,
-  opts?: { language?: string },
-): Promise<string> {
-  const r = await wsClient.rpc<{ text: string }>('audio.transcribe', {
+/** transcribe 响应的分段（speaker 为说话人分离接口位，启用前恒 0） */
+export interface TranscribeSegment {
+  speaker: number
+  text: string
+}
+
+/** 转写：返回分段（调用方按需拼接；会议等场景可按说话人渲染） */
+export async function transcribeAudio(wav: Uint8Array): Promise<TranscribeSegment[]> {
+  const r = await wsClient.rpc<{ segments: TranscribeSegment[] }>('audio.transcribe', {
     audio_b64: bytesToBase64(wav),
-    mime: 'audio/wav',
-    language: opts?.language,
   })
-  return r.text
+  return r.segments ?? []
 }
 
 /** Uint8Array → base64（分块编码，避免大数组展开爆栈） */

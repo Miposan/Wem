@@ -102,7 +102,8 @@ export function useVoiceInput(onSentence: (text: string) => void) {
       setBusy(true)
       queueRef.current = queueRef.current
         .then(async () => {
-          const text = await transcribeAudio(wav)
+          // 语音输入单人说话：分段直接拼接（speaker 场景留给会议等消费方）
+          const text = (await transcribeAudio(wav)).map((s) => s.text).join('')
           if (text.trim()) {
             onSentence(text.trim())
           }

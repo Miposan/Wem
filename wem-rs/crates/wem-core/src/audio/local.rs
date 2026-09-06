@@ -139,15 +139,16 @@ fn parse_wav_pcm16(bytes: &[u8]) -> Result<Vec<f32>, String> {
 
 // ─── 转写管线 ──────────────────────────────────────────────────
 
-/// 本地转写：WAV 字节 → VAD 分段 → 逐段 SenseVoice → 拼接文本。
-/// 语言由 recognizer 内部 auto 检测（中英混合无惩罚），无需调用方指定。
-pub async fn transcribe(provider: &AudioProvider, wav: &[u8]) -> Result<String, String> {
+/// 本地转写：WAV 字节 → VAD 分段 → 逐段 SenseVoice → 分段结果。
+/// 段粒度即 VAD 语音段——说话人分离（每段声纹聚类）的天然挂点。
+/// 语言钉死 zh（见 recognizer 配置），中英混合词可出
+pub async fn transcribe(provider: &AudioProvider, wav: &[u8]) -> Result<Vec<super::SpeechSegment>, String> {
     let (model, tokens, vad_path) = resolve_model_files(provider)?;
     let wav_owned = wav.to_vec();
 
     // 模型加载（首次秒级）、WAV 解析（长音频几百毫秒）、VAD 切段、解码
     // 全部在阻塞线程——async 部分只剩文件存在性检查
-    tokio::task::spawn_blocking(move || -> Result<String, String> {
+    tokio::task::spawn_blocking(move || -> Result<Vec<super::SpeechSegment>, String> {
         let recognizer = get_recognizer(model, tokens)?;
         let samples = parse_wav_pcm16(&wav_owned)?;
         if samples.is_empty() {
@@ -189,7 +190,7 @@ pub async fn transcribe(provider: &AudioProvider, wav: &[u8]) -> Result<String, 
 
         // 解码：recognizer 串行（C API 线程安全未知，单用户转写不并发）
         let recognizer = recognizer.lock().expect("recognizer 锁中毒");
-        let mut texts = Vec::with_capacity(segments.len());
+        let mut out = Vec::with_capacity(segments.len());
         for seg in &segments {
             let stream = recognizer.create_stream();
             stream.accept_waveform(16000, seg);
@@ -197,11 +198,11 @@ pub async fn transcribe(provider: &AudioProvider, wav: &[u8]) -> Result<String, 
             if let Some(result) = stream.get_result() {
                 let t = result.text.trim();
                 if !t.is_empty() {
-                    texts.push(t.to_string());
+                    out.push(super::SpeechSegment { speaker: 0, text: t.to_string() });
                 }
             }
         }
-        Ok(texts.join("\n"))
+        Ok(out)
     })
     .await
     .map_err(|e| format!("本地转写任务失败: {e}"))?
@@ -288,12 +289,18 @@ mod tests {
             env_key: None,
             model: "sense-voice".into(),
         };
-        let text = transcribe(&provider, &wav).await.expect("本地转写失败");
+        let segments = transcribe(&provider, &wav).await.expect("本地转写失败");
+        let text = segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join("");
         println!("转写结果: {text}");
         assert!(!text.trim().is_empty(), "转写出了空文本");
         assert!(
             text.contains("会议") || text.contains("语音") || text.contains("讨论"),
             "内容不对: {text}"
         );
+        assert!(segments.iter().all(|s| s.speaker == 0), "未启用分离时 speaker 恒 0");
     }
 }

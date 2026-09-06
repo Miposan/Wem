@@ -38,10 +38,10 @@ async fn transcribe(params: &Value, state: &AgentState) -> Result<Value, AppErro
     let audio = base64_engine_decode(&p.audio_b64)
         .map_err(|e| AppError::BadRequest(format!("audio_b64 解码失败: {e}")))?;
     let cfg = state.audio.read().expect("audio 配置锁中毒").clone();
-    let text = wem_core::audio::transcribe(&cfg, &audio)
+    let segments = wem_core::audio::transcribe(&cfg, &audio)
         .await
         .map_err(audio_error)?;
-    to_value(json!({ "text": text }))
+    to_value(json!({ "segments": segments }))
 }
 
 /// 领域错误 → RPC 错误映射（类别决定错误码，附操作指引）
