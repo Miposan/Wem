@@ -57,14 +57,15 @@ async fn transcribe(params: &Value, state: &AgentState) -> Result<Value, AppErro
         )));
     }
 
-    let provider = state
-        .audio
-        .read()
-        .expect("audio 配置锁中毒")
+    let cfg = state.audio.read().expect("audio 配置锁中毒").clone();
+    let provider = cfg
         .active()
         .cloned()
+        // 配置里没有任何 provider 且本地模型文件在位时，隐式本地兜底——
+        // 「本地是出厂默认」的完整语义：模型放好即开箱即用，零配置
+        .or_else(|| implicit_local(&cfg))
         .ok_or_else(|| {
-            AppError::BadRequest("未配置语音识别（设置 → 语音识别，或 wem.json 的 audio 段）".to_string())
+            AppError::BadRequest("未配置语音识别（设置 → 语音，或放置本地模型到数据根 models/asr/）".to_string())
         })?;
 
     let key = wem_core::audio::resolve_api_key(&provider).ok_or_else(|| {
@@ -79,6 +80,24 @@ async fn transcribe(params: &Value, state: &AgentState) -> Result<Value, AppErro
         .await
         .map_err(AppError::Internal)?;
     to_value(json!({ "text": text }))
+}
+
+/// 隐式本地 provider：约定模型名（local_model_name）的文件在位时构造，
+/// 与 status 的就绪判定同源——「设置显示就绪」和「转写可用」永不矛盾
+fn implicit_local(cfg: &wem_protocol::audio::AudioConfig) -> Option<wem_protocol::audio::AudioProvider> {
+    let model = cfg.local_model_name().to_string();
+    if !wem_core::audio::local_model_ready(&model) {
+        return None;
+    }
+    Some(wem_protocol::audio::AudioProvider {
+        id: "local".to_string(),
+        name: None,
+        wire: wem_protocol::audio::AudioWire::Local,
+        base_url: String::new(),
+        api_key: None,
+        env_key: None,
+        model,
+    })
 }
 
 /// URL-safe 与标准两种字母表都接受（客户端实现自由）
