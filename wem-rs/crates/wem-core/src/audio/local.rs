@@ -72,7 +72,9 @@ fn get_recognizer(model: PathBuf, tokens: PathBuf) -> Result<Arc<Mutex<OfflineRe
     let mut config = OfflineRecognizerConfig::default();
     config.model_config.sense_voice = OfflineSenseVoiceModelConfig {
         model: Some(model.display().to_string()),
-        language: Some("auto".to_string()),
+        // 语种钉死 zh：auto 对语气词/短音节（喂、嗯呢）的判别特征弱，
+        // 会漂到日语（まして/うね）；中文用户场景固定 zh，中英混合词仍可出
+        language: Some("zh".to_string()),
         use_itn: true,
     };
     config.model_config.tokens = Some(tokens.display().to_string());
