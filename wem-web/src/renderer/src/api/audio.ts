@@ -25,8 +25,19 @@ export interface AudioSettingsForm {
 }
 
 export async function readAudioSettings(): Promise<AudioSettingsForm> {
-  const r = await wsClient.rpc<{ audio: AudioSettingsForm }>('audio.config.read', {})
-  return r.audio ?? { providers: [] }
+  const r = await wsClient.rpc<{ audio: Partial<AudioSettingsForm> | null }>('audio.config.read', {})
+  // 归一化：wem.json 不存在或缺 audio 段时服务端返回 {}，直接用会拿到
+  // undefined 的 providers（渲染 map 崩）
+  const audio = r.audio ?? {}
+  return {
+    default: audio.default ?? null,
+    providers: (Array.isArray(audio.providers) ? audio.providers : []).map((p) => ({
+      ...p,
+      wire: p.wire ?? 'openai',
+      base_url: p.base_url ?? '',
+      model: p.model ?? '',
+    })),
+  }
 }
 
 export async function writeAudioSettings(form: AudioSettingsForm): Promise<void> {
