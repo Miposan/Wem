@@ -53,6 +53,10 @@ export default defineConfig({
       alias: { '@': path.resolve(__dirname, 'src/renderer/src') },
     },
     server: {
+      // 显式 IPv4：默认行为下 vite 只绑 ::1（IPv6），而 Chromium 解析
+      // localhost 优先 127.0.0.1——页面 HTTP 有栈回退能加载，JS WebSocket
+      // 回退不可靠撞空端口，表现为「页面开着但 WS 永远连不上」
+      host: '127.0.0.1',
       proxy: {
         // dev：renderer 同源请求代理到本地 daemon（prod 由 daemon 直接监听）
         '/api': { target: 'http://127.0.0.1:6809', changeOrigin: true },
