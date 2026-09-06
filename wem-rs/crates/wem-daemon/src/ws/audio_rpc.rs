@@ -1,7 +1,7 @@
-//! audio.* — 语音识别 RPC（transcribe + 配置读写）
+//! audio.* — 语音识别 RPC（transcribe + 状态 + 配置读写）
 //!
-//! transcribe 是统一入口：客户端无感后端是云端 API 还是本地模型
-//! （按 provider 的 wire 路由，实现在 wem-core::audio）。
+//! 薄分发层：解码参数 → 读配置快照 → 调 wem_core::audio 统一接口 →
+//! 错误映射。选后端 / key 解析 / 大小校验 / wire 路由的策略全部在 core。
 //! config.read/write 与 agent.config.* 同一表单语义：api_key 打码外泄、
 //! 写回时打码值还原旧 key，原子落盘后同步刷新内存快照。
 
@@ -12,9 +12,6 @@ use wem_protocol::audio::TranscribeParams;
 
 use super::handler::{decode, mask_api_key, restore_api_keys, to_value};
 use crate::AgentState;
-
-/// base64 直传的音频上限（语音输入短音频；会议长音频由客户端分段）
-const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
 
 // ─── 分发 ─────────────────────────────────────────────────────
 
@@ -28,76 +25,41 @@ pub async fn handle(method: &str, params: &Value, state: &AgentState) -> Result<
     }
 }
 
-/// 当前生效后端 + 本地模型就绪状态（设置界面展示；只查文件不加载模型）
+/// 当前生效后端 + 本地模型就绪状态（core 统一接口，与转写同源）
 fn status(state: &AgentState) -> Result<Value, AppError> {
     let cfg = state.audio.read().expect("audio 配置锁中毒").clone();
-    let active = cfg.active().map(|p| {
-        json!({ "id": p.id, "wire": p.wire })
-    });
-    let local_ready = wem_core::audio::local_model_ready(cfg.local_model_name());
-    to_value(json!({
-        "active": active,
-        "local_ready": local_ready,
-        "local_model": cfg.local_model_name(),
-    }))
+    to_value(wem_core::audio::status(&cfg))
 }
 
 // ─── transcribe ───────────────────────────────────────────────
 
 async fn transcribe(params: &Value, state: &AgentState) -> Result<Value, AppError> {
     let p: TranscribeParams = decode(params)?;
-
     let audio = base64_engine_decode(&p.audio_b64)
         .map_err(|e| AppError::BadRequest(format!("audio_b64 解码失败: {e}")))?;
-    if audio.len() > MAX_AUDIO_BYTES {
-        return Err(AppError::BadRequest(format!(
-            "音频过大（{}MB，上限 {}MB）；长录音请分段转写",
-            audio.len() / 1024 / 1024,
-            MAX_AUDIO_BYTES / 1024 / 1024,
-        )));
-    }
-
     let cfg = state.audio.read().expect("audio 配置锁中毒").clone();
-    let provider = cfg
-        .active()
-        .cloned()
-        // 配置里没有任何 provider 且本地模型文件在位时，隐式本地兜底——
-        // 「本地是出厂默认」的完整语义：模型放好即开箱即用，零配置
-        .or_else(|| implicit_local(&cfg))
-        .ok_or_else(|| {
-            AppError::BadRequest("未配置语音识别（设置 → 语音，或放置本地模型到数据根 models/asr/）".to_string())
-        })?;
-
-    let key = wem_core::audio::resolve_api_key(&provider).ok_or_else(|| {
-        AppError::BadRequest(format!(
-            "语音识别 provider「{}」缺少 API key（配置 api_key 或 env_key）",
-            provider.id
-        ))
-    })?;
-
-    let mime = p.mime.as_deref().unwrap_or("audio/wav");
-    let text = wem_core::audio::transcribe(&provider, &key, &audio, mime, p.language.as_deref())
+    let text = wem_core::audio::transcribe(&cfg, &audio)
         .await
-        .map_err(AppError::Internal)?;
+        .map_err(audio_error)?;
     to_value(json!({ "text": text }))
 }
 
-/// 隐式本地 provider：约定模型名（local_model_name）的文件在位时构造，
-/// 与 status 的就绪判定同源——「设置显示就绪」和「转写可用」永不矛盾
-fn implicit_local(cfg: &wem_protocol::audio::AudioConfig) -> Option<wem_protocol::audio::AudioProvider> {
-    let model = cfg.local_model_name().to_string();
-    if !wem_core::audio::local_model_ready(&model) {
-        return None;
+/// 领域错误 → RPC 错误映射（类别决定错误码，附操作指引）
+fn audio_error(e: wem_core::audio::AudioError) -> AppError {
+    use wem_core::audio::AudioError;
+    match e {
+        AudioError::NotConfigured => AppError::BadRequest(
+            "未配置语音识别（设置 → 语音，或放置本地模型到数据根 models/asr/）".to_string(),
+        ),
+        AudioError::EmptyAudio => AppError::BadRequest("音频内容为空".to_string()),
+        AudioError::MissingKey { provider } => AppError::BadRequest(format!(
+            "语音识别 provider「{provider}」缺少 API key（配置 api_key 或 env_key）"
+        )),
+        AudioError::AudioTooLarge { size_mb, limit_mb } => AppError::BadRequest(format!(
+            "音频过大（{size_mb}MB，上限 {limit_mb}MB）；长录音请分段转写"
+        )),
+        AudioError::Provider(msg) => AppError::Internal(msg),
     }
-    Some(wem_protocol::audio::AudioProvider {
-        id: "local".to_string(),
-        name: None,
-        wire: wem_protocol::audio::AudioWire::Local,
-        base_url: String::new(),
-        api_key: None,
-        env_key: None,
-        model,
-    })
 }
 
 /// URL-safe 与标准两种字母表都接受（客户端实现自由）

@@ -1,45 +1,103 @@
 //! Audio — 语音识别（ASR）领域模块
 //!
-//! 上收 provider 体系的产品级能力：语音输入（agent 会话说话转文字）和
-//! 会议转写共用 audio.transcribe 一个入口，内部按 provider 的 wire 路由。
-//! 当前实现 openai wire（云端 API）；local wire（本地推理，sherpa-onnx /
-//! 语音大模型运行时）是 ASR 本地专项，届时在此扩展。
+//! 对上的统一接口（daemon 只经这三个函数访问，策略全部内部消化）：
+//! - transcribe：转写唯一入口（选后端 / key 解析 / 大小校验 / wire 路由）
+//! - status：能力状态（与 transcribe 同一 selection，见 selection.rs）
+//! - warmup：预热本地模型（出厂默认备胎）
+//!
+//! 背景：语音输入（agent 会话说话转文字）与会议转写共用此域，
+//! provider 体系承载（本地默认兜底 + 云端 API 增强），上层无感后端是谁。
 
 mod local;
 mod openai;
+mod selection;
 
-use wem_protocol::audio::{AudioProvider, AudioWire};
+use serde::Serialize;
 
-/// 转写入口：按 provider 的 wire 路由到具体实现。
-/// audio 为 WAV 字节（客户端 WebAudio 解码重采样后的 16k mono PCM）。
-pub async fn transcribe(
-    provider: &AudioProvider,
-    key: &str,
-    audio: &[u8],
-    mime: &str,
-    language: Option<&str>,
-) -> Result<String, String> {
+use wem_protocol::audio::{AudioConfig, AudioWire};
+
+/// base64 直传的音频上限（语音输入短音频；会议长音频由客户端分段）
+const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
+
+// ─── 对上接口 ──────────────────────────────────────────────────
+
+/// 转写：WAV 字节（客户端解码好的 16k mono PCM16）→ 文本。
+/// 语言两端自动检测（中英混合无惩罚）
+pub async fn transcribe(cfg: &AudioConfig, audio: &[u8]) -> Result<String, AudioError> {
+    if audio.is_empty() {
+        return Err(AudioError::EmptyAudio);
+    }
+    if audio.len() > MAX_AUDIO_BYTES {
+        return Err(AudioError::AudioTooLarge {
+            size_mb: audio.len() / 1024 / 1024,
+            limit_mb: MAX_AUDIO_BYTES / 1024 / 1024,
+        });
+    }
+    let provider = selection::select(cfg).ok_or(AudioError::NotConfigured)?;
     match provider.wire {
         AudioWire::Openai => {
-            openai::transcribe(provider, key, audio, mime, language).await
+            let key = resolve_api_key(&provider)
+                .ok_or_else(|| AudioError::MissingKey { provider: provider.id.clone() })?;
+            openai::transcribe(&provider, &key, audio)
+                .await
+                .map_err(AudioError::Provider)
         }
-        AudioWire::Local => local::transcribe(provider, audio).await,
+        AudioWire::Local => local::transcribe(&provider, audio).await.map_err(AudioError::Provider),
     }
 }
 
-/// 本地模型就绪状态（设置界面展示；只查文件不加载）
-pub fn local_model_ready(model_name: &str) -> bool {
-    local::is_model_ready(model_name)
+/// 能力状态（设置界面展示）：当前生效后端 + 本地模型就绪
+pub fn status(cfg: &AudioConfig) -> AudioStatus {
+    AudioStatus {
+        active: selection::select(cfg).map(|p| ActiveBackend { id: p.id, wire: p.wire }),
+        local_ready: local::is_model_ready(cfg.local_model_name()),
+        local_model: cfg.local_model_name().to_string(),
+    }
 }
 
-/// 预热本地 recognizer（daemon 启动时对就绪模型调用，秒级加载挪出首次转写）
-pub async fn warmup_local(model_name: &str) -> Result<(), String> {
-    local::warmup(model_name).await
+/// 预热本地 recognizer（懒加载的秒级成本挪到启动期；模型未放置时静默）
+pub async fn warmup(cfg: &AudioConfig) {
+    let _ = local::warmup(cfg.local_model_name()).await;
 }
 
-/// 解析 provider 的 API key：明文 api_key 优先，否则读 env_key 环境变量。
-/// 两者都没有返回 None（调用方报"未配置"）
-pub fn resolve_api_key(provider: &AudioProvider) -> Option<String> {
+// ─── 类型 ──────────────────────────────────────────────────────
+
+/// audio.status RPC 的应答体（可直接序列化）
+#[derive(Debug, Serialize)]
+pub struct AudioStatus {
+    /// 当前生效后端（None = 无配置且本地模型不在位）
+    pub active: Option<ActiveBackend>,
+    /// 本地模型文件是否就绪（只查文件不加载）
+    pub local_ready: bool,
+    /// 本地模型目录名
+    pub local_model: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ActiveBackend {
+    pub id: String,
+    pub wire: AudioWire,
+}
+
+/// 领域错误（daemon 映射到 RPC 错误码；客户端按类别提示）
+#[derive(Debug)]
+pub enum AudioError {
+    /// 无任何可用后端（无配置且本地模型不在位）
+    NotConfigured,
+    /// 输入音频为空
+    EmptyAudio,
+    /// provider 缺少 API key（api_key/env_key 都没给）
+    MissingKey { provider: String },
+    /// 单次音频超上限（长录音客户端分段）
+    AudioTooLarge { size_mb: usize, limit_mb: usize },
+    /// 下游失败（HTTP 服务 / 本地推理），带原始信息
+    Provider(String),
+}
+
+// ─── 内部策略 ──────────────────────────────────────────────────
+
+/// 解析 provider 的 API key：明文 api_key 优先，否则读 env_key 环境变量
+fn resolve_api_key(provider: &wem_protocol::audio::AudioProvider) -> Option<String> {
     if let Some(k) = &provider.api_key {
         if !k.is_empty() {
             return Some(k.clone());

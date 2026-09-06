@@ -46,11 +46,9 @@ pub async fn init() -> DaemonContext {
     // 本地 ASR 模型后台预热（已放置时）：把 recognizer 懒加载的秒级成本
     // 挪到启动期，首次语音输入不再等待；模型未放置时静默跳过
     {
-        let model_name = cfg.audio.local_model_name().to_string();
+        let audio_cfg = cfg.audio.clone();
         tokio::spawn(async move {
-            if let Err(e) = wem_core::audio::warmup_local(&model_name).await {
-                tracing::debug!("本地语音模型未预热: {e}");
-            }
+            wem_core::audio::warmup(&audio_cfg).await;
         });
     }
     let asset_data_root = derive_asset_root(&cfg.database.path);

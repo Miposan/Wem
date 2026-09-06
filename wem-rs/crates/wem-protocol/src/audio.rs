@@ -81,19 +81,13 @@ impl AudioConfig {
 
 // ─── RPC（audio.* 命名空间）────────────────────────────────────
 
-/// audio.transcribe 参数。音频为 WAV（客户端 WebAudio 解码重采样后的
-/// 16k mono PCM；daemon 零解码器依赖）。base64 直传限短音频（语音输入），
-/// 长音频（会议）由客户端分段
+/// audio.transcribe 参数。音频恒为 WAV（客户端 WebAudio 解码重采样后的
+/// 16k mono PCM；daemon 零解码器依赖），语言两端自动检测。base64 直传
+/// 限短音频（语音输入），长音频（会议）由客户端分段
 #[derive(Debug, Deserialize)]
 pub struct TranscribeParams {
     /// WAV 音频的 base64
     pub audio_b64: String,
-    /// MIME 类型（缺省 audio/wav）
-    #[serde(default)]
-    pub mime: Option<String>,
-    /// 语言提示（如 "zh"；缺省服务端自动检测）
-    #[serde(default)]
-    pub language: Option<String>,
 }
 
 /// audio.transcribe 响应

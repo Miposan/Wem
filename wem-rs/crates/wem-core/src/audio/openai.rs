@@ -12,25 +12,17 @@ struct TranscriptionsResponse {
 }
 
 /// 调 OpenAI 兼容的 transcriptions 接口，返回转写文本。
+/// 音频恒为 WAV（通路契约）；语言自动检测（中英混合无惩罚）。
 /// 错误带状态码和响应体片段（客户端提示用）
-pub async fn transcribe(
-    provider: &AudioProvider,
-    key: &str,
-    audio: &[u8],
-    mime: &str,
-    language: Option<&str>,
-) -> Result<String, String> {
+pub async fn transcribe(provider: &AudioProvider, key: &str, audio: &[u8]) -> Result<String, String> {
     let file_part = reqwest::multipart::Part::bytes(audio.to_vec())
         .file_name("audio.wav")
-        .mime_str(mime)
+        .mime_str("audio/wav")
         .map_err(|e| format!("MIME 类型非法: {e}"))?;
 
-    let mut form = reqwest::multipart::Form::new()
+    let form = reqwest::multipart::Form::new()
         .part("file", file_part)
         .text("model", provider.model.clone());
-    if let Some(lang) = language {
-        form = form.text("language", lang.to_string());
-    }
 
     let base = provider.base_url.trim_end_matches('/');
     let url = format!("{base}/audio/transcriptions");

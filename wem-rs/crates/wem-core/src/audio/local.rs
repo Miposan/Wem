@@ -220,13 +220,13 @@ fn local_provider(model_name: &str) -> AudioProvider {
 }
 
 /// 本地模型是否就绪（不加载，只查文件）
-pub fn is_model_ready(model_name: &str) -> bool {
+pub(super) fn is_model_ready(model_name: &str) -> bool {
     resolve_model_files(&local_provider(model_name)).is_ok()
 }
 
 /// 预热：提前加载 recognizer 进常驻缓存。daemon 启动时对已就绪的模型
 /// 调用（模型没放返回 Err，调用方静默），把懒加载的秒级成本挪到启动期
-pub async fn warmup(model_name: &str) -> Result<(), String> {
+pub(super) async fn warmup(model_name: &str) -> Result<(), String> {
     let (model, tokens, _vad) = resolve_model_files(&local_provider(model_name))?;
     tokio::task::spawn_blocking(move || get_recognizer(model, tokens).map(|_| ()))
         .await
