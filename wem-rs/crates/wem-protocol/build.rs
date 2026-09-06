@@ -7,8 +7,10 @@
 use std::process::Command;
 
 fn main() {
-    // HEAD 指针变化（commit）时重跑；不在 git 环境时该指令被忽略（回退 unknown）
-    println!("cargo:rerun-if-changed=../../../.git/HEAD");
+    // 每次构建都重新取版本（git 子进程毫秒级，代价可忽略）。
+    // 曾经盯 .git/HEAD——但 commit 只更新 refs/heads/<branch>，HEAD 文件不变，
+    // 版本字符串停留在旧缓存，"新 exe 报旧版本"误导排查（幽灵版本）
+    println!("cargo:rerun-always=true");
 
     let hash = Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
