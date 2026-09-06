@@ -68,6 +68,30 @@ function writeConsole(text: string, err = false): void {
 
 // ─── daemon 托管 ────────────────────────────────────────────
 
+/** dev 启动时增量编译内核（无改动秒级，改过则自动编新版）。
+ *  解决「exe 过期」：版本对齐机制只能收走外部旧 daemon，拉起自己的
+ *  旧 exe 时无感——exe 跟随代码，版本错位从根上消失。
+ *  编译失败警告并继续用现有 exe（编译错误在终端可见） */
+async function buildBackend(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const p = spawn('cargo', ['build'], {
+      cwd: path.join(repoRoot(), 'wem-rs'),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    writeConsole('[backend] cargo build（增量）...\n')
+    p.stdout?.on('data', (d) => writeConsole(`[build] ${d}`))
+    p.stderr?.on('data', (d) => writeConsole(`[build] ${d}`, true))
+    p.on('error', () => {
+      writeConsole('[backend] cargo 不可用，跳过编译\n', true)
+      resolve()
+    })
+    p.on('exit', (code) => {
+      if (code !== 0) writeConsole(`[backend] cargo build 失败（exit ${code}），继续用现有 exe\n`, true)
+      resolve()
+    })
+  })
+}
+
 /** 仓库根（dev 计算；packaged 不用）。锚定 main 脚本自身位置：
  *  out/main/index.js 向上三级 = 仓库根。不依赖 app.getAppPath()——
  *  它随启动方式（从 wem-web 内 or 仓库根/IDE 启动）返回不同深度，
@@ -275,6 +299,8 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
     callback(permission === 'media')
   })
+  // dev：先增量编译内核再拉 daemon（exe 永远跟随代码；打包版跳过）
+  if (!app.isPackaged) await buildBackend()
   await ensureBackend()
   registerIpc()
   createWindow()
