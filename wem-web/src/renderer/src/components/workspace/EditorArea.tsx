@@ -29,13 +29,6 @@ function TabContent({ tab }: { tab: TabInfo }) {
     case 'plugin':
       // tab.id 即页面全局 ID（plugin:<name>:<pageId>）
       return <PluginPage pageId={tab.id} />
-    case 'backlinks':
-      return (
-        <div className="p-4 text-sm text-muted-foreground">
-          <p className="mb-2 font-medium">反向链接</p>
-          <p className="text-xs">实现双向链接后，这里会显示引用当前文档的其他文档。</p>
-        </div>
-      )
   }
 }
 

@@ -1,7 +1,7 @@
 /**
  * tabStore — 多组标签页（VS Code 式编辑器分栏）
  *
- * 所有「可打开的东西」都是标签页：document / file / agent / backlinks。
+ * 所有「可打开的东西」都是标签页：document / file / agent / plugin。
  * 标签页分属多个「组」（group），组水平排列 = 左右分栏。
  * 默认单栏；拖 tab 到编辑器边缘 = 新分栏；拖到别的组 = 移动；组空则移除。
  *
@@ -11,7 +11,7 @@
 
 import { create } from 'zustand'
 
-export type TabType = 'document' | 'file' | 'agent' | 'backlinks' | 'plugin'
+export type TabType = 'document' | 'file' | 'agent' | 'plugin'
 
 export interface TabInfo {
   id: string
@@ -45,7 +45,6 @@ interface TabStore {
 }
 
 export const AGENT_TAB: TabInfo = { id: 'agent', title: '对话', type: 'agent' }
-export const BACKLINKS_TAB: TabInfo = { id: 'backlinks', title: '反链', type: 'backlinks' }
 
 let groupSeq = 1
 const nextGroupId = () => `g${++groupSeq}`

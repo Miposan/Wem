@@ -141,7 +141,9 @@ interface AgentStore {
   lastNotice: string | null
 
   init(): Promise<void>
-  newSession(): Promise<void>
+  newSession(workingDir?: string | null): Promise<void>
+  openGlobalSession(): Promise<void>
+  openProjectSession(): Promise<void>
   refreshSessions(scope?: 'project' | 'all'): Promise<void>
   switchProject(dir: string | null | undefined, opts?: { force?: boolean }): Promise<void>
   switchSession(id: string): Promise<void>
@@ -187,14 +189,40 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     await get().switchProject(projectDir(), { force: true })
   },
 
-  async newSession() {
+  /** 新建会话。workingDir 缺省 = 当前项目；null = 全局（不绑项目） */
+  async newSession(workingDir?: string | null) {
     const { sessionId } = await createSession({
-      workingDir: projectDir(),
+      workingDir: workingDir === undefined ? projectDir() : workingDir ?? undefined,
       model: get().currentModel || undefined,
     })
     entrySeq = 0
     set({ sessionId, entries: [], streaming: false, pendingApproval: null })
     await get().refreshSessions()
+  },
+
+  /** 打开全局对话（ActivityBar 的 AI 入口）：恢复最近的全局会话
+   *  （workspace 为空 = 不绑项目），没有则新建 */
+  async openGlobalSession() {
+    const all = await listSessionSummaries().catch(() => [])
+    const global = all.find((s) => !s.workspace)
+    if (global) {
+      await get().switchSession(global.id)
+    } else {
+      await get().newSession(null)
+    }
+  },
+
+  /** 打开项目对话（文件面板的入口）：恢复该项目最近的会话，没有则
+   *  新建。与全局入口对称——两个入口共用对话 tab，各自确保内容正确 */
+  async openProjectSession() {
+    const dir = projectDir()
+    const mine = await listSessionSummaries(dir).catch(() => [])
+    const latest = mine.find((s) => s.workspace === dir)
+    if (latest) {
+      await get().switchSession(latest.id)
+    } else {
+      await get().newSession()
+    }
   },
 
   /** 重拉会话列表（scope：project = 当前项目过滤；all = 全部；dir 空 = 全部） */

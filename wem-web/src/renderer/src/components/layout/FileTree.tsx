@@ -11,7 +11,8 @@ import { useEffect, useState } from 'react'
 import { ChevronRight, File, Folder, FolderOpen, MessagesSquare } from 'lucide-react'
 import { readDir, type DirEntry } from '@/api/fs'
 import { useProjectStore } from '@/stores/projectStore'
-import { useTabStore } from '@/stores/tabStore'
+import { useTabStore, AGENT_TAB } from '@/stores/tabStore'
+import { useAgentStore } from '@/stores/agentStore'
 
 /** 单个目录/文件节点（懒加载：展开时才读 children） */
 function TreeNode({ entry, depth }: { entry: DirEntry; depth: number }) {
@@ -111,12 +112,12 @@ export function FileTree() {
 
   return (
     <div className="p-2">
-      {/* 项目对话入口：打开该项目的 session（管理 session 的容器，
-          当前呈现为项目的对话标签页） */}
+      {/* 项目对话入口（chat_room）：恢复本项目会话并打开对话 tab */}
       <button
-        onClick={() =>
-          openTab({ id: 'agent', title: '对话', type: 'agent' })
-        }
+        onClick={() => {
+          void useAgentStore.getState().openProjectSession()
+          openTab(AGENT_TAB)
+        }}
         className="mb-2 w-full flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-2.5 py-2 text-sm text-foreground hover:bg-primary/20 transition-colors cursor-pointer"
         title="打开本项目的对话"
       >

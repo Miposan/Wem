@@ -10,11 +10,12 @@
  */
 
 import { useState, useCallback } from 'react'
-import { Settings } from 'lucide-react'
+import { Settings, Sparkles } from 'lucide-react'
 import { useLayoutStore, type SlotPosition } from '@/stores/layoutStore'
-import { useTabStore } from '@/stores/tabStore'
+import { useTabStore, AGENT_TAB } from '@/stores/tabStore'
 import { usePluginStore } from '@/stores/pluginStore'
 import { ensurePluginLoaded, openPluginPage, pluginPageTabId } from '@/plugins/host'
+import { useAgentStore } from '@/stores/agentStore'
 import { getPanelDefinition } from './panelRegistry'
 import { SettingsDialog } from '@/components/settings/SettingsDialog'
 
@@ -219,6 +220,29 @@ export function ActivityBar({ side }: ActivityBarProps) {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
+      {/* 全局 AI 对话入口（仅左栏）：不绑项目的随手交互，与面板区
+          隔开——面板是项目作用域，它是全局的 */}
+      {side === 'left' && (
+        <button
+          type="button"
+          title="AI 对话（全局）"
+          aria-label="AI 对话（全局）"
+          onClick={() => {
+            void useAgentStore.getState().openGlobalSession()
+            useTabStore.getState().openTab(AGENT_TAB)
+          }}
+          className={`
+            flex items-center justify-center h-10 w-10 mb-2 rounded-md border-none
+            bg-primary/10 cursor-pointer outline-none
+            text-primary hover:bg-primary/20
+            transition-[background-color] duration-100
+            focus-visible:ring-2 focus-visible:ring-ring
+          `}
+        >
+          <Sparkles className="h-5 w-5 shrink-0" />
+        </button>
+      )}
+
       {/* 内置面板图标列表 */}
       <div className="flex flex-col items-center gap-0.5 pt-1">
         {sidePanels.map((panel) => (

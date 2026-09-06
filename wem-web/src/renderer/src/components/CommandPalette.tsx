@@ -5,10 +5,11 @@
  * Cmd+K 打开全局命令面板：搜索命令 + 搜索/打开文档 + 新建文档。
  */
 import { useState, useEffect, useMemo, useCallback } from 'react'
-import { FilePlus, FileText, Puzzle, Search } from 'lucide-react'
+import { FilePlus, FileText, MessagesSquare, Puzzle, Search, Sparkles } from 'lucide-react'
 import * as knowledgeApi from '@/api/knowledge'
-import { useTabStore } from '@/stores/tabStore'
+import { useTabStore, AGENT_TAB } from '@/stores/tabStore'
 import { usePluginStore } from '@/stores/pluginStore'
+import { useAgentStore } from '@/stores/agentStore'
 import { ensurePluginLoaded, openPluginPage } from '@/plugins/host'
 import type { Document } from '@/types/knowledge'
 
@@ -93,6 +94,32 @@ export function CommandPalette({
   )
 
   const commands: Command[] = useMemo(() => {
+    // 对话入口（与 ActivityBar/文件面板一致；命令面板可达）
+    const agentStore = useAgentStore.getState()
+    const chatCmds: Command[] = [
+      {
+        id: 'chat-global',
+        label: 'AI 对话（全局）',
+        icon: Sparkles,
+        hint: '对话',
+        action: () => {
+          void agentStore.openGlobalSession()
+          openTab(AGENT_TAB)
+          onClose()
+        },
+      },
+      {
+        id: 'chat-project',
+        label: '项目对话',
+        icon: MessagesSquare,
+        hint: '对话',
+        action: () => {
+          void agentStore.openProjectSession()
+          openTab(AGENT_TAB)
+          onClose()
+        },
+      },
+    ]
     const builtIn: Command[] = [
       { id: 'new-doc', label: '新建文档', icon: FilePlus, action: handleCreateDoc },
     ]
@@ -103,8 +130,8 @@ export function CommandPalette({
       action: () => handleOpenDoc(d),
       hint: '文档',
     }))
-    return [...builtIn, ...docCmds, ...pluginCmds]
-  }, [docs, handleCreateDoc, handleOpenDoc, pluginCmds])
+    return [...builtIn, ...chatCmds, ...docCmds, ...pluginCmds]
+  }, [docs, handleCreateDoc, handleOpenDoc, pluginCmds, openTab, onClose])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()

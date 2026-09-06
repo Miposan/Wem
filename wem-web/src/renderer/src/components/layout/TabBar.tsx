@@ -16,7 +16,7 @@ function tabIcon(tab: TabInfo) {
   switch (tab.type) {
     case 'agent':
       return <Bot className="size-4 shrink-0" />
-    case 'backlinks':
+    case 'plugin':
       return <Link2 className="size-4 shrink-0" />
     case 'file':
       return <FileText className="size-4 shrink-0" />
