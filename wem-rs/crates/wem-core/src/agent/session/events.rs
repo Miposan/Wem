@@ -1,8 +1,5 @@
 //! SessionEvent — 会话事件类型（事件流本体的载荷模型）
-//!
-//! 存储层按行存 session_events（session_id + seq + type + actor + data），
-//! 本文件定义 Rust 侧的事件枚举与序列化。事件流是唯一真相（append-only），
-//! 消息视图由 session_repo::derive_messages 折叠派生。
+
 
 use serde::{Deserialize, Serialize};
 

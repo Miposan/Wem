@@ -33,12 +33,12 @@
 //! - 工具并行执行：同一轮中 LLM 可能返回多个 tool_call（比如同时读几个文件），
 //!   它们之间没有数据依赖，用 join_all 并行执行。
 //! - Provider 重试：LLM 调用失败时自动重试（指数退避），详见 retry 模块。
-//! - 分层上下文管理：先截断过长的 tool result（零成本），再 LLM 摘要（兜底）。
-//! - 权限四态决策：见 permission 模块。引擎按纵深防御返回 Allow/Deny/Ask，
-//!   用户审批结果（AllowOnce/AllowAlways/Deny/DenyAlways）经 apply_approval 落规则。
+//! - 上下文组装与压缩：全部委托 ContextManager（见 context 模块）。
+//! - 权限决策：见 permission 模块，引擎返回 Allow/Deny/Ask，用户审批
+//!   结果经 apply_approval 沉淀为规则。
 //! - 取消支持：通过 CancellationToken 随时中断循环。
-//! - 事件广播：循环的每个阶段变化、文本增量、工具调用结果都通过 broadcast channel 发出，
-//!   供 SSE 推送、UI 更新等消费。
+//! - 事件广播：阶段变化、文本增量、工具调用结果经 broadcast channel 发出，
+//!   daemon 转发给各客户端（WS 推送、UI 更新）。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -64,7 +64,8 @@ pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
 /// 连续失败保护阈值：连续 N 轮工具调用全部失败 → 终止循环（防模型死循环烧 token）
 const MAX_CONSECUTIVE_TOOL_FAILURES: u32 = 4;
 
-/// 把超大工具输出写到系统临时文件，返回路径（供结果引用，对标 Claude Code maxResultSizeChars 落盘）
+/// 把超大工具输出写到系统临时目录下的文件，返回路径。
+/// 工具结果只引用路径不携带全文，避免撑爆上下文。
 pub(crate) fn write_tool_output(content: &str) -> std::io::Result<std::path::PathBuf> {
     let dir = std::env::temp_dir().join("wem-tools");
     std::fs::create_dir_all(&dir)?;
@@ -77,33 +78,6 @@ pub(crate) fn write_tool_output(content: &str) -> std::io::Result<std::path::Pat
 /// 唯一写入路径：首条用户消息在回调内部触发会话物化。
 pub type PersistFn = Arc<dyn Fn(&str, &str, SessionEvent) + Send + Sync>;
 
-/// 一次消息的循环执行体：每条消息新建实例，跑完即弃（hub 的 start_chat_stream
-/// spawn 后自生自灭）。跨轮延续的状态（计量、审批等待、事件流）不住在实例里，
-/// 住在下面各字段指向的共享容器里——实例无状态，随手扔。
-pub struct AgentLoop {
-    /// 模型路由表（模型名 → 端点 provider；daemon 级，热重载原地换）
-    registry: Arc<std::sync::RwLock<ModelRegistry>>,
-    /// 工具注册表，按名称查找工具（daemon 级）
-    pub(crate) tools: Arc<ToolRegistry>,
-    /// 权限引擎（deny/ask 黑名单 + 危险路径保护；daemon 级）
-    pub(crate) permission: Arc<Mutex<PermissionEngine>>,
-    /// 上下文管理器（组装/压缩/计量；会话级，跨 turn 存活，窗口上限从 snapshot 拿）
-    pub(crate) context_manager: Arc<Mutex<ContextManager>>,
-    /// LLM 调用重试策略
-    retry_policy: RetryPolicy,
-    /// 事件广播发送端（流式推给客户端；经全局汇聚通道转发）
-    pub(crate) event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
-    /// 取消令牌：轮级，start_chat_stream 每次发新的（一次性信号，不换会废掉会话）
-    pub(crate) cancel: tokio_util::sync::CancellationToken,
-    /// 会话事件写入回调（append-only；首条用户消息在回调内部触发会话物化）
-    persist_fn: PersistFn,
-    /// 生命周期 hooks（PreToolUse/PostToolUse；daemon 级，共享可替换，热重载生效）
-    pub(crate) hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
-    /// 全局统计聚合器（daemon 级，跨 session 累计）
-    stats: Arc<crate::agent::stats::AgentStats>,
-    /// 会话运行时状态（审批等待 / 请求去重；会话级）
-    pub(crate) runtime: Arc<Mutex<crate::agent::session::AgentRuntime>>,
-}
 
 /// LLM 返回的待执行工具调用
 pub(crate) struct PendingToolCall {
@@ -112,8 +86,9 @@ pub(crate) struct PendingToolCall {
     pub(crate) args_json: String,    // 工具参数的 JSON 字符串（可能跨多个 delta 片段拼接）
 }
 
-/// 内核阶段状态机：转换必须遵循有向图，防止非法跳转。
-/// 直接用协议层 Phase（不设独立内核枚举，避免重复类型 + 样板转换）。
+/// 循环阶段的转换守卫：advance_phase 每次推进前检查，只允许相邻阶段
+/// 之间的合法转移，拦截跳步。直接用协议层的 Phase 枚举（它本来就要
+/// 广播给客户端），不另设内部枚举。
 fn can_transition(from: Phase, to: Phase) -> bool {
     use Phase::*;
 
@@ -154,10 +129,12 @@ pub enum AgentError {
 
 /// 每一轮 LLM 调用的输入参数
 struct TurnInput {
-    model: String,                          // 本次使用的模型（空名已在 prepare 回退默认）
-    /// 路由结果（turn 开始时解析一次；None = 未注册，stream 阶段报错）。
-    /// 不二次解析的原因：热重载落在 turn 中途时，同一 turn 的组装计量与
-    /// 实际请求会错位到不同 provider
+    model: String,                          // 本次使用的模型（空名在 prepare_turn 回退默认）
+    /// 模型对应的 provider 实例。turn 开始时按模型名查一次，整个 turn 不变；
+    /// None = 模型没注册，发请求时会报错。
+    /// turn 中途不重新查：改配置会热重载（换 provider、换窗口上限），若
+    /// turn 跑到一半重查，上下文是按旧 provider 的窗口规则组装和计量的，
+    /// 请求却会发给新 provider——两边对不上。
     provider: Option<Arc<dyn crate::agent::provider::Provider>>,
     system: String,                         // system prompt
     tool_defs: Vec<ToolDef>,                // 工具定义（发给 LLM 的格式）
@@ -165,12 +142,13 @@ struct TurnInput {
     working_dir: std::path::PathBuf,        // 工作目录（传给工具）
     messages: Vec<Message>,                 // 对话历史（可能已被截断/压缩）
     temperature: f32,                       // 采样温度
-    /// 会话级请求选项覆盖（思考档位；None = 端点默认）。TurnInput 构造共用。
+    /// 会话级请求覆盖（目前只有思考档位）。None = 用端点默认。
     overrides: Option<wem_protocol::provider::RequestOptions>,
 }
 
-/// 会话配置 → 请求选项覆盖。字符串档位到协议字段的映射见
-/// RequestOptions::from_thinking（唯一映射点，本函数只做 None 透传）。
+/// AgentConfig.thinking（如 "high"）转成请求级覆盖。
+/// 字符串到 RequestOptions 各字段的映射集中在 RequestOptions::from_thinking
+/// 一个地方，这里只负责 thinking 没设时返回 None。
 fn session_overrides(
     config: &wem_protocol::session::AgentConfig,
 ) -> Option<wem_protocol::provider::RequestOptions> {
@@ -186,6 +164,34 @@ struct ModelOutput {
     thinking: String,                       // 思考链全文（工具轮必须回传，见 message.rs 头注释）
     tool_calls: Vec<PendingToolCall>,       // LLM 请求的工具调用列表
     usage: Option<TokenUsage>,              // 本次调用的 token 用量（供状态栏显示）
+}
+
+/// 一次消息的循环执行体：每条消息新建实例，跑完即弃（hub 的 start_chat_stream
+/// spawn 后自生自灭）。跨轮延续的状态（计量、审批等待、事件流）不住在实例里，
+/// 住在下面各字段指向的共享容器里——实例无状态，随手扔。
+pub struct AgentLoop {
+    /// 模型路由表（模型名 → 端点 provider；daemon 级，热重载原地换）
+    registry: Arc<std::sync::RwLock<ModelRegistry>>,
+    /// 工具注册表，按名称查找工具（daemon 级）
+    pub(crate) tools: Arc<ToolRegistry>,
+    /// 权限引擎（deny/ask 黑名单 + 危险路径保护；daemon 级）
+    pub(crate) permission: Arc<Mutex<PermissionEngine>>,
+    /// 上下文管理器（组装/压缩/计量；会话级，跨 turn 存活，窗口上限从 snapshot 拿）
+    pub(crate) context_manager: Arc<Mutex<ContextManager>>,
+    /// LLM 调用重试策略
+    retry_policy: RetryPolicy,
+    /// 事件广播发送端（流式推给客户端；经全局汇聚通道转发）
+    pub(crate) event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
+    /// 取消令牌：轮级，start_chat_stream 每次发新的（一次性信号，不换会废掉会话）
+    pub(crate) cancel: tokio_util::sync::CancellationToken,
+    /// 会话事件写入回调（append-only；首条用户消息在回调内部触发会话物化）
+    persist_fn: PersistFn,
+    /// 生命周期 hooks（PreToolUse/PostToolUse；daemon 级，共享可替换，热重载生效）
+    pub(crate) hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
+    /// 全局统计聚合器（daemon 级，跨 session 累计）
+    stats: Arc<crate::agent::stats::AgentStats>,
+    /// 会话运行时状态（审批等待 / 请求去重；会话级）
+    pub(crate) runtime: Arc<Mutex<crate::agent::session::AgentRuntime>>,
 }
 
 impl AgentLoop {
@@ -299,10 +305,11 @@ impl AgentLoop {
                 return Ok(());
             }
 
-            // 广播 token 用量：先校准（provider 真实 usage 对账），快照为单一真数。
-            // usage 缺失（provider 不返回 / 流中断）也广播——context_used/context_max
-            // 来自估算快照（assemble 已 reestimate），TUI 的 ctx% 不依赖 provider
-            // 返回 usage（否则新会话永远看不到上下文占用）
+            // 广播 token 用量。ContextManager 维护着上下文占用的估算值，
+            // provider 每次返回真实用量时拿它校准估算，让两边不越漂越远。
+            // provider 不返回 usage（或流被中断）也照样广播：Usage 事件里的
+            // context_used / context_max 取自估算值，不依赖 provider——
+            // 否则新会话第一轮在 TUI 上永远看不到上下文占用。
             let (in_tok, out_tok) = if let Some(u) = &output.usage {
                 self.context_manager.lock().await.calibrate(u.input_tokens, u.output_tokens);
                 self.stats.record_tokens(u.input_tokens as u64, u.output_tokens as u64);
@@ -358,8 +365,9 @@ impl AgentLoop {
                 )
                 .await;
             results.extend(executed);
-            // Anthropic 协议要求 tool_result 与 tool_use 同序：execute_tools 并发执行
-            // 返回完成序，需按调用序（output.tool_calls）回正，否则 anthropic/deepseek 端点 400。
+            // 并发执行的结果按完成先后返回，顺序是乱的；Anthropic 系协议
+            // 要求结果必须按调用的原始顺序排列，乱了端点直接拒绝请求。
+            // 这里按 tool_calls 的顺序重排。
             let results = Self::reorder_tool_results(results, &output.tool_calls);
 
             // 统计：把结果按 id 配对回工具名，记录每个工具的调用/失败次数
@@ -409,8 +417,9 @@ impl AgentLoop {
         }
     }
 
-    /// 准备一轮 LLM 调用的输入——全部委托 ContextManager 组装（预算预判 +
-    /// 分层组装 + 计量），loop 只做路由解析和产物转译。
+    /// 准备一轮 LLM 调用的输入。上下文怎么组装、超限怎么压、token 怎么
+    /// 计量，全部委托 ContextManager（见 context 模块）；这里只做两件事：
+    /// 按模型名查 provider、把组装产物转成 TurnInput。
     async fn prepare_turn(&self, session: &Arc<Mutex<Session>>) -> TurnInput {
         // 模型路由（空模型回退默认）
         let (agent_config, user_context) = {
@@ -429,7 +438,7 @@ impl AgentLoop {
             let model_ctx = registry.context_window(&model);
             (model, provider, model_ctx)
         };
-        // 窗口按当前模型重设：解析规则（模型声明 > 全局默认）在 ContextManager
+        // 上下文窗口上限按当前模型重设（优先用模型声明，没有则全局默认）
         self.context_manager.lock().await.set_window_for_model(model_ctx);
 
         let assembled = if let Some(route_provider) = provider.as_ref() {
@@ -483,8 +492,8 @@ impl AgentLoop {
     /// 通过 retry 包装 Provider 调用，失败时自动指数退避重试。
     /// 流式事件被解析为文本增量和工具调用片段，拼接为完整输出。
     async fn stream_model_response(&self, turn: &TurnInput) -> Result<ModelOutput, AgentError> {
-        // 路由结果由 prepare_turn 解析一次后随 TurnInput 携带（turn 内一致性；
-        // None = 模型未注册，此处报错）
+        // provider 从 TurnInput 拿（为什么不现查：见其字段注释）；
+        // None = 模型未注册，这里报错
         let model_name = turn.model.clone();
         let provider = turn.provider.clone().ok_or_else(|| {
             AgentError::ProviderError(format!(
@@ -570,8 +579,8 @@ impl AgentLoop {
                             }
                         }
                         StreamEvent::Thinking { text } => {
-                            // 扩展思考：累积全文（落历史，工具轮必须回传）+ 实时广播
-                            // （chat 渲染淡色思考块，对标 Claude Code）
+                            // 思考链：全文累积落历史（工具轮必须回传，见
+                            // message.rs），同时实时广播给 UI 渲染思考块
                             thinking_response.push_str(&text);
                             let _ = self.event_tx.send(AgentEvent::Thinking { text });
                         }
@@ -631,13 +640,10 @@ impl AgentLoop {
         session.lock().await.push_message(msg);
     }
 
-    /// 将工具执行结果写入会话历史（事件追加 + 内存缓存），并发送结果摘要事件。
-    ///
-    /// Anthropic 协议：assistant 消息的多个 tool_use 后，必须紧跟一条user 消息含全部对应 tool_result（不能拆成多条）——deepseek-anthropic 端点严格执行。
-    /// tool_result 是 agent 干活的产物，actor 记 main。
-    /// 中断时补落 tool_result：assistant 的 tool_use 已落盘但工具未执行，不补则
-    /// 下次组装出现孤儿 tool_use（Anthropic 端点 400）。补「已取消」的错误
-    /// tool_result 与 tool_use 一一对应，守住 tool_use↔tool_result 配对不变量。
+    /// 中断补配对：流式输出被取消时，assistant 消息里的 tool_use 可能已经
+    /// 落盘，但工具没有执行。给每个未执行的调用补一条「已取消」的错误
+    /// tool_result 落盘——Anthropic 系协议要求两者一一配对，缺了下次请求
+    /// 直接被端点拒绝（背景见 run() 中断分支的注释）。
     async fn persist_cancelled_tool_results(
         &self,
         session: &Arc<Mutex<Session>>,
