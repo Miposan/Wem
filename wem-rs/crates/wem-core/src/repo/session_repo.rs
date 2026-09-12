@@ -7,7 +7,7 @@
 use rusqlite::{params, Connection};
 
 use wem_protocol::message::{ContentBlock, Message};
-use wem_protocol::session::{AgentConfig, SessionSummary, ParticipantKind};
+use wem_protocol::session::{AgentConfig, SessionSummary};
 
 use crate::agent::session::events::{SessionEvent, TurnEndReason};
 use crate::repo::Db;
@@ -16,21 +16,10 @@ use crate::repo::Db;
 pub struct EventRow {
     pub seq: i64,
     pub actor: Option<String>,
-    pub audience: Option<String>,
     pub event: SessionEvent,
 }
 
 // ─── 物化（首条用户消息时落盘）─────────────────────────────────
-
-/// 物化时的成员描述（config 属于事件流真相，走 agent_joined 事件持久化）
-pub struct ParticipantRow {
-    pub actor_id: String,
-    pub kind: ParticipantKind,
-    /// sub 成员的所属主 agent
-    pub parent_actor: Option<String>,
-    /// agent 成员的能力配置（resume 恢复执行能力用；user 为 None）
-    pub config: Option<AgentConfig>,
-}
 
 /// 物化会话：写索引行 + 成员表 + meta/agent_joined 初始事件。
 /// 此前 create 只存在于内存（空房零残留）；本函数是唯一的落盘入口。
@@ -38,7 +27,7 @@ pub fn materialize(
     conn: &Connection,
     session_id: &str,
     workspace: Option<&str>,
-    participants: &[ParticipantRow],
+    main_agent: &AgentConfig,
     now: &str,
 ) -> Result<i64, rusqlite::Error> {
     conn.execute(
@@ -46,38 +35,16 @@ pub fn materialize(
          VALUES (?1, ?2, '', 0, ?3, ?3)",
         params![session_id, workspace.unwrap_or(""), now],
     )?;
-    for p in participants {
-        conn.execute(
-            "INSERT INTO session_participants (session_id, actor_id, kind, parent_actor, joined_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![session_id, p.actor_id, p.kind.as_str(), p.parent_actor, now],
-        )?;
-    }
-    let mut last_seq = append(
+    let last_seq = append(
         conn,
         session_id,
         Some("system"),
-        None,
-        &SessionEvent::Meta { workspace: workspace.map(String::from) },
+        &SessionEvent::Meta {
+            workspace: workspace.map(String::from),
+            main_agent: main_agent.clone(),
+        },
         now,
     )?;
-    // agent 成员的加入事件（带能力配置——resume 从这里恢复执行能力）
-    for p in participants {
-        if p.kind != ParticipantKind::User {
-            last_seq = append(
-                conn,
-                session_id,
-                Some(&p.actor_id),
-                None,
-                &SessionEvent::AgentJoined {
-                    kind: p.kind,
-                    parent_actor: p.parent_actor.clone(),
-                    config: p.config.clone(),
-                },
-                now,
-            )?;
-        }
-    }
     Ok(last_seq)
 }
 
@@ -88,7 +55,6 @@ pub fn append(
     conn: &Connection,
     session_id: &str,
     actor: Option<&str>,
-    audience: Option<&str>,
     event: &SessionEvent,
     now: &str,
 ) -> Result<i64, rusqlite::Error> {
@@ -99,9 +65,9 @@ pub fn append(
     )?;
     let data = serde_json::to_string(event).unwrap_or_else(|_| "{}".into());
     conn.execute(
-        "INSERT INTO session_events (session_id, seq, type, actor, audience, data, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![session_id, seq, event.type_name(), actor, audience, data, now],
+        "INSERT INTO session_events (session_id, seq, type, actor, data, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![session_id, seq, event.type_name(), actor, data, now],
     )?;
     // message 事件维护索引行（计数 + 时间戳；首条 user 消息派生 title）
     if let SessionEvent::Message { message } = event {
@@ -139,24 +105,23 @@ fn first_text(msg: &Message) -> String {
 /// 读全部事件（按 seq 升序；坏行容错跳过）
 pub fn load_events(conn: &Connection, session_id: &str) -> Result<Vec<EventRow>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT seq, actor, audience, data FROM session_events
+        "SELECT seq, actor, data FROM session_events
          WHERE session_id = ?1 ORDER BY seq",
     )?;
     let rows = stmt.query_map(params![session_id], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, Option<String>>(1)?,
-            row.get::<_, Option<String>>(2)?,
-            row.get::<_, String>(3)?,
+            row.get::<_, String>(2)?,
         ))
     })?;
     let mut out = Vec::new();
     for r in rows {
-        let (seq, actor, audience, data) = r?;
+        let (seq, actor, data) = r?;
         // 未知事件类型跳过（前向兼容：新版本写入的事件旧版本读取不炸）。
         // 反序列化失败要告警——静默跳过会留下孤儿 tool_use（协议 400）且无从排查
         match serde_json::from_str::<SessionEvent>(&data) {
-            Ok(event) => out.push(EventRow { seq, actor, audience, event }),
+            Ok(event) => out.push(EventRow { seq, actor, event }),
             Err(e) => tracing::warn!(seq, error = %e, "session 事件反序列化失败，已跳过（schema 变更前的旧数据或损坏行）"),
         }
     }
@@ -260,7 +225,6 @@ pub fn list_projects(conn: &Connection) -> Result<Vec<wem_protocol::project::Cha
 /// 删除会话（事件 + 成员 + 索引行）
 pub fn delete_session(conn: &Connection, session_id: &str) -> Result<(), rusqlite::Error> {
     conn.execute("DELETE FROM session_events WHERE session_id = ?1", params![session_id])?;
-    conn.execute("DELETE FROM session_participants WHERE session_id = ?1", params![session_id])?;
     conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
     Ok(())
 }
@@ -291,7 +255,6 @@ pub fn repair_unclosed_turns(db: &Db) {
             &conn,
             &session_id,
             Some("system"),
-            None,
             &SessionEvent::TurnEnd { reason: TurnEndReason::Interrupted },
             &now,
         );

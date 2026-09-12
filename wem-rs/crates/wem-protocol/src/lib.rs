@@ -37,5 +37,5 @@ pub use permission::{
     RuleSource, RuleUpdate, RuleValue,
 };
 pub use provider::{ModelInfo, ProviderInfo, WireApi, normalize_model};
-pub use session::{AgentConfig, BlockPreview, CreateSessionRequest, SessionSummary, ParticipantKind, UserContext};
+pub use session::{AgentConfig, BlockPreview, CreateSessionRequest, SessionSummary, UserContext};
 pub use stats::{StatsSnapshot, ToolStat};

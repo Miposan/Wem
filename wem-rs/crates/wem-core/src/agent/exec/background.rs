@@ -23,7 +23,7 @@ const NOTICE_TAIL_CHARS: usize = 2000;
 
 /// 后台任务完成通知（manager → hub 消费循环）
 pub struct TaskDone {
-    pub room_id: String,
+    pub session_id: String,
     /// 给模型的消息体（含命令、退出码、输出尾部）
     pub notice: String,
 }
@@ -48,7 +48,7 @@ impl BackgroundStatus {
 pub struct BackgroundTask {
     pub id: String,
     pub command: String,
-    pub room_id: String,
+    pub session_id: String,
     pub started_at: String,
     pub status: BackgroundStatus,
 }
@@ -91,7 +91,7 @@ impl BackgroundTaskManager {
     pub fn spawn(
         &self,
         command: String,
-        room_id: String,
+        session_id: String,
         working_dir: &std::path::Path,
         cancel: tokio_util::sync::CancellationToken,
     ) -> String {
@@ -108,7 +108,7 @@ impl BackgroundTaskManager {
             BackgroundTask {
                 id: id.clone(),
                 command: command.clone(),
-                room_id: room_id.clone(),
+                session_id: session_id.clone(),
                 started_at: crate::util::now_iso(),
                 status: BackgroundStatus::Running,
             },
@@ -142,7 +142,7 @@ impl BackgroundTaskManager {
                             Ok(o) => o,
                             Err(reason) => {
                                 let notice = fail(&tasks, &id, &command, reason);
-                                let _ = notify_tx.send(TaskDone { room_id, notice }).await;
+                                let _ = notify_tx.send(TaskDone { session_id, notice }).await;
                                 return;
                             }
                         },
@@ -163,7 +163,7 @@ impl BackgroundTaskManager {
                 }
                 Err(e) => {
                     let notice = fail(&tasks, &id, &command, format!("spawn failed: {e}"));
-                    let _ = notify_tx.send(TaskDone { room_id, notice }).await;
+                    let _ = notify_tx.send(TaskDone { session_id, notice }).await;
                     return;
                 }
             };
@@ -187,7 +187,7 @@ impl BackgroundTaskManager {
                 command,
                 tail,
             );
-            let _ = notify_tx.send(TaskDone { room_id, notice }).await;
+            let _ = notify_tx.send(TaskDone { session_id, notice }).await;
         });
 
         task_id
@@ -324,7 +324,7 @@ mod tests {
                 BackgroundTask {
                     id: format!("t{i:02}"),
                     command: "x".into(),
-                    room_id: "r".into(),
+                    session_id: "r".into(),
                     started_at: format!("2026-01-01T00:00:{i:02}"),
                     status: BackgroundStatus::Completed {
                         exit_code: Some(0),
@@ -356,7 +356,7 @@ mod tests {
             .await
             .expect("timed out waiting for completion")
             .expect("channel closed");
-        assert_eq!(done.room_id, "session-1");
+        assert_eq!(done.session_id, "session-1");
         assert!(done.notice.contains("Background task completed"), "notice: {}", done.notice);
         assert!(done.notice.contains("ok"), "notice: {}", done.notice);
 

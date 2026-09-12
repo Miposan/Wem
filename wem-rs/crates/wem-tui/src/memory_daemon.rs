@@ -49,7 +49,7 @@ impl DaemonApi for MemoryDaemon {
             .await
             .map_err(|e| format!("{e:?}"))?;
         self.runtime
-            .subscribe_room_events(session_id)
+            .subscribe_session_events(session_id)
             .ok_or_else(|| "会话不存在".to_string())
     }
 

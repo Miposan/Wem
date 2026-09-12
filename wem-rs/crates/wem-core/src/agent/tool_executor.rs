@@ -26,7 +26,7 @@ impl AgentLoop {
         tool_calls: &[&PendingToolCall],
         allowed_tools: &[String],
         working_dir: &std::path::Path,
-        room_id: &str,
+        session_id: &str,
     ) -> Vec<(String, ToolResult)> {
         let allowed_set: HashSet<&str> = allowed_tools.iter().map(String::as_str).collect();
         let restricted = !allowed_set.is_empty();
@@ -138,7 +138,7 @@ impl AgentLoop {
                             tc.name.clone(),
                             (*args).clone(),
                             working_dir,
-                            room_id,
+                            session_id,
                         )
                     })
                     .collect();
@@ -157,7 +157,7 @@ impl AgentLoop {
                         tc.name.clone(),
                         (*args).clone(),
                         working_dir,
-                        room_id,
+                        session_id,
                     )
                     .await;
                 results.push(r);
@@ -194,7 +194,7 @@ impl AgentLoop {
         for s in &scheduled {
             if let Scheduled::Ask(tc, args_val, decision) = s {
                 let result = self
-                    .handle_ask_permission(_room, tc, args_val, working_dir, room_id, decision.clone())
+                    .handle_ask_permission(_room, tc, args_val, working_dir, session_id, decision.clone())
                     .await;
                 results.push(result);
             }
@@ -210,7 +210,7 @@ impl AgentLoop {
         name: String,
         args: serde_json::Value,
         working_dir: &std::path::Path,
-        room_id: &str,
+        session_id: &str,
     ) -> (String, ToolResult) {
         // PreToolUse hook（对标 Claude Code，工具执行前用户命令可阻止）
         let pre_payload = serde_json::json!({ "tool": &name });
@@ -227,7 +227,7 @@ impl AgentLoop {
         let tool = self.tools.get(&name);
         let mut result = match &tool {
             Some(t) => {
-                let ctx = self.build_tool_context(working_dir, room_id).await;
+                let ctx = self.build_tool_context(working_dir, session_id).await;
                 t.execute(args, &ctx).await
             }
             None => ToolResult::error(format!("Unknown tool: {}", name)),
@@ -265,7 +265,7 @@ impl AgentLoop {
         tc: &PendingToolCall,
         args_val: &serde_json::Value,
         working_dir: &std::path::Path,
-        room_id: &str,
+        session_id: &str,
         decision: Decision,
     ) -> (String, ToolResult) {
         // 从 Ask 决策提取说明/原因/建议，随事件广播给前端/CLI 呈现
@@ -338,7 +338,7 @@ impl AgentLoop {
 
         let result = match self.tools.get(&tc.name) {
             Some(tool) => {
-                let ctx = self.build_tool_context(working_dir, room_id).await;
+                let ctx = self.build_tool_context(working_dir, session_id).await;
                 tool.execute(args_val.clone(), &ctx).await
             }
             None => ToolResult::error(format!("Unknown tool: {}", tc.name)),
@@ -348,11 +348,11 @@ impl AgentLoop {
 
     /// 构造工具执行上下文（Auto 并发批 + Ask 审批后两条执行路径共用，消除重复构造）。
     /// context 用量从 ContextManager 快照取（单一真数）。
-    async fn build_tool_context(&self, working_dir: &std::path::Path, room_id: &str) -> ToolContext {
+    async fn build_tool_context(&self, working_dir: &std::path::Path, session_id: &str) -> ToolContext {
         let snap = self.context_manager.lock().await.snapshot();
         ToolContext {
             working_dir: working_dir.to_path_buf(),
-            session_id: room_id.to_string(),
+            session_id: session_id.to_string(),
             cancel: self.cancel.clone(),
             progress: self.event_tx.clone(),
             exec: self.tools.exec_manager(),

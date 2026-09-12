@@ -83,9 +83,6 @@ fn init_connection(conn: &Connection, enable_pragmas: bool) -> Result<(), AppErr
             .map_err(|e| AppError::Internal(format!("建 session_events 索引失败: {}", e)))?;
     }
 
-    conn.execute_batch(schema::CREATE_SESSION_PARTICIPANTS_TABLE)
-        .map_err(|e| AppError::Internal(format!("建 session_participants 表失败: {}", e)))?;
-
     // ─── knowledge 系统表（SQLite 主存储）────────────────────
 
     conn.execute_batch(schema::CREATE_KNOWLEDGE_DOCUMENTS_TABLE)

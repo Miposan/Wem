@@ -16,7 +16,7 @@ use wem_protocol::config::Config;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::AgentConfig;
 
-use crate::agent::loop_runner::{AgentLoop, AgentLoopDeps, PersistFn};
+use crate::agent::loop_runner::{AgentLoop, PersistFn};
 use crate::agent::model_registry::ModelRegistry;
 use crate::agent::session::events::SessionEvent;
 use crate::agent::session::{AgentRuntime, Session, SessionManager};
@@ -178,7 +178,7 @@ impl AgentHub {
     }
 
     /// 订阅单个会话的事件流（per-session 通道直订；内存直连实现用）
-    pub fn subscribe_room_events(&self, id: &str) -> Option<broadcast::Receiver<AgentEvent>> {
+    pub fn subscribe_session_events(&self, id: &str) -> Option<broadcast::Receiver<AgentEvent>> {
         self.session_manager.get_event_sender(id).map(|tx| tx.subscribe())
     }
 
@@ -315,9 +315,9 @@ impl AgentHub {
             return;
         };
         while let Some(done) = rx.recv().await {
-            match self.start_chat_stream(&done.room_id, done.notice.clone(), None).await {
+            match self.start_chat_stream(&done.session_id, done.notice.clone(), None).await {
                 Ok(_) => {
-                    if let Some(tx) = self.session_manager.get_event_sender(&done.room_id) {
+                    if let Some(tx) = self.session_manager.get_event_sender(&done.session_id) {
                         let _ = tx.send(AgentEvent::SystemNotice { text: done.notice });
                     }
                 }
@@ -356,18 +356,18 @@ impl AgentHub {
             rm.append_session_event(id, actor, event);
         });
 
-        let loop_runner = AgentLoop::new(AgentLoopDeps {
-            registry: self.registry.clone(),
-            tools: self.tools.clone(),
+        let loop_runner = AgentLoop::new(
+            self.registry.clone(),
+            self.tools.clone(),
             event_tx,
             cancel,
             persist_fn,
             context_manager,
             permission,
-            hooks: self.hooks.clone(),
-            stats: self.stats.clone(),
-            runtime: runtime.clone(),
-        });
+            self.hooks.clone(),
+            self.stats.clone(),
+            runtime.clone(),
+        );
 
         let session = session.clone();
         tokio::spawn(async move {
@@ -393,9 +393,9 @@ pub struct ReloadSummary {
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartChatError {
-    #[error("Room not found")]
+    #[error("Session not found")]
     SessionNotFound,
-    #[error("Room is already running")]
+    #[error("Session is already running")]
     SessionBusy,
     #[error("Duplicate request")]
     DuplicateRequestId,
@@ -403,7 +403,7 @@ pub enum StartChatError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResolvePermissionError {
-    #[error("Room not found")]
+    #[error("Session not found")]
     SessionNotFound,
     #[error("No pending approval")]
     NoPendingApproval,
@@ -413,7 +413,7 @@ pub enum ResolvePermissionError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateContextError {
-    #[error("Room not found")]
+    #[error("Session not found")]
     SessionNotFound,
 }
 

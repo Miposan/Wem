@@ -1,7 +1,37 @@
-# 工具系统与权限引擎
+# 工具、权限与干预面
 
-> 状态：定稿。2026-08-22 首次成文，同日重写为完整版。
-> 本文档是工具和权限的实施蓝图；实现与文档冲突时，要么改实现要么改文档并注明原因。
+> 状态：实施蓝图。2026-08-22 首次成文；2026-09-07 补干预面参照系与设计。本文档是工具、权限和干预面的实施蓝图；实现与文档冲突时，要么改实现要么改文档并注明原因。
+> 循环侧的参照设计见 [agent-loop/01-reference-loops.md](agent-loop/01-reference-loops.md)；本篇的参照系聚焦干预：工具执行和模型决策在哪些点上可以被拦截、改写、放行。
+
+## 参照系：四家的干预面设计
+
+### Codex：审批就是干预面
+
+Codex 的 hook 体系覆盖面不宽（11 个事件），它把干预能力集中在了审批层，而且把审批做成了完整的决策流水线，而不是一个「同意/拒绝」的开关。审批决定是细分枚举 ReviewDecision：本次放行、本会话放行、修改执行策略后放行、拒绝、中止——每个决定都有明确的语义和自己的沉淀路径。在这个基础上有三层增强。Granular 模式允许配置「某类操作不弹窗、自动拒绝」，也就是说自动化不只属于放行，拒绝同样可以自动化。Guardian 是独立于主循环的二次复核：自动放行的决定还要过一道独立检查，防止单一决策链路出错。AlwaysAllow 则把「这次放行」沉淀为前缀信任——同一命令前缀的后续调用不再弹窗。在这之下的 execpolicy 是命令级的静态规则层，模型请求执行之前就完成判定，不占用一次交互。
+
+### Claude Code：hook 是一等干预面
+
+Claude Code 把干预做成了独立于审批的第二张网：hook 系统。27 个事件覆盖 agent 生命周期的每个转换点——工具执行的前、后、失败（PreToolUse / PostToolUse / PostToolUseFailure），权限请求与拒绝（PermissionRequest / PermissionDenied），会话的启动与结束（SessionStart / SessionEnd），用户提交消息（UserPromptSubmit），模型想停止（Stop / StopFailure），子 agent 的启动与停止（SubagentStart / SubagentStop），压缩的前后（PreCompact / PostCompact），任务创建与完成（TaskCreated / TaskCompleted）等。
+
+协议是为跨语言脚本设计的。事件触发时 spawn 一个子进程，stdin 喂结构化 JSON（session_id、cwd、tool_name、tool_input 等）。过滤在 spawn 之前完成：matcher 按工具名 glob 匹配，if 按权限规则语法匹配输入参数——不匹配的 hook 根本不启动进程，不浪费开销。退出码是三级协议：0 表示成功，1 表示给用户看的错误，2 表示给模型看的阻塞错误。stdout 以 `{` 开头才尝试解析为 JSON，普通脚本可以只输出文本。
+
+返回能力有三种。block 阻止工具执行，甚至阻止模型停止；rewrite 通过 updatedInput 改写工具参数；inject 通过 additionalContext 往上下文注入内容。PreToolUse 的输出支持三值 permissionDecision（allow / deny / ask），一个事件同时覆盖放行、拦截、改写、注入四类干预。
+
+其中 Stop hook 是整个自治体系的地基。模型想结束运行时触发，deny（或退出码 2）会注入 blockingError 强制模型继续——「测试不过不许停」就是用它实现的。它的 asyncRewake 模式更进一步：后台跑检查，检查失败才唤醒模型，这是 CI 验证闸门的实现范式。另一个值得记录的设计是 PermissionRequest 事件与 UI 对话框、LLM 分类器三路竞速，谁先出结果用谁的——审批本身也只是众多可挂 hook 的干预点之一。
+
+### dsh：干预点长在瀑布边界上
+
+dsh 的干预不独立成系统，而是长在循环边界的瀑布上（瀑布的完整流程见 [agent-loop/01-reference-loops.md](agent-loop/01-reference-loops.md)）。对工具和权限来说，相关的是三处：step 开始前的 pre-step 瀑布可以否决整个 step，被否决的 step 不消耗执行额度；每个工具调用的 pre-hook 有序执行、post-hook 有序执行，把工具级别的干预夹在确定的位置上；请求出错时 request-error 瀑布决定重试还是保留错误。干预点全部是显式的生命周期位置，而不是散落在执行路径里的 if 判断。
+
+### Pi：扩展系统即干预面
+
+Pi 走的是代码级扩展路线：七类注册面（工具、命令、事件、UI 等）加错误隔离——扩展崩溃不影响主循环。与子进程脚本方案相比，它的扩展能力更强（直接拿语言级 API），但绑定宿主语言。对我们的跨进程架构，子进程协议才是对等的形态（Pi 的完整分析见 [notes-pi-agent.md](notes-pi-agent.md)）。
+
+### 共识与分歧
+
+共识有三条。第一，干预点长在生命周期边界上：工具执行前、请求发出前、模型想停止时——没有一家在执行路径中间做拦截。第二，跨语言的 hook 用子进程加 stdin/stdout 协议，退出码承担基础语义。第三，审批决定是枚举不是布尔，每种决定有自己的沉淀路径。
+
+分歧在事件集的大小与返回能力：Claude Code 27 个事件、支持改写与注入；Codex 11 个事件、只有审批；我们 2 个事件、payload 只有工具名。差距不是一个数量级，而且我们现有的两个事件连返回语义都不完整。
 
 ## 工具系统
 
@@ -42,7 +72,7 @@
 
 两个教训（都是实测踩的）：曾经只有超时一路——用户 Ctrl+C 后 loop 退了但 shell 还在傻等到超时，一个 19 分钟的命令锁死整个对话，后续每条消息都排队被取消。曾经不限 timeout_secs——模型可以设超长超时绕过保护（2026-08-20 补上限）。
 
-长任务的正道是 run_in_background：立即返回任务 id，完成后 SystemNotice 通知加新 turn（见 agent-loop.md 的后台任务节）。
+长任务的正道是 run_in_background：立即返回任务 id，完成后 SystemNotice 通知加新 turn（见 agent-loop/02-loop.md 的后台任务节）。
 
 ### web_fetch 的 SSRF 防线
 
@@ -60,7 +90,7 @@ web_search（Tavily）按配置注册：wem.json 配了 [agent].web_search.env_k
 
 ## 权限引擎
 
-## bypass 模型：全自动不等于无条件放行
+### bypass 模型：全自动不等于无条件放行
 
 Wem 只有 bypass 模式（对标 Claude Code 的权限系统，permission_architecture 记录）。全自动的代价由 bypass-immune 三道防线兜住——即使 bypass，这些检查穿透：
 
@@ -74,7 +104,7 @@ Wem 只有 bypass 模式（对标 Claude Code 的权限系统，permission_archi
 
 这个模型的意思：默认信任模型干活（编码 agent 每轮十几个只读调用，逐次审批没法用），但用户明确说不行的（deny 规则）和碰了敏感位置的（危险路径），任何模式下都拦。
 
-## 危险路径规则（safety.rs）
+### 危险路径规则（safety.rs）
 
 三类拦截，都是「改了它等于改 Wem 自己的安全边界」的位置：
 
@@ -84,16 +114,62 @@ Wem 只有 bypass 模式（对标 Claude Code 的权限系统，permission_archi
 
 拦下是 Ask 不是 Deny：用户确认了可以改（有时确实要改 .gitignore），但必须过人。
 
-## 审批流
+### 审批流
 
 Ask 决定的处理链：PermissionEngine 返回 Ask → loop 广播 PermissionRequired 事件（带规则建议）→ 客户端弹审批浮层 → 用户四选一 → resolve_permission RPC → apply_approval。
 
-四个选择的效果：AllowOnce 放行本次；AllowAlways 在 bypass 模式下无增量（默认已放行，加 allow 规则没有意义），等价 AllowOnce——不落规则；Deny 拒绝本次；DenyAlways 落一条 session 级 deny 规则（这个会话内同类调用直接拒，不再弹）。
+四个选择的效果：AllowOnce 放行本次；AllowAlways 在 bypass 模式下无增量（默认已放行，加 allow 规则没有意义），等价 AllowOnce——不落规则；Deny 拒绝本次；DenyAlways 落一条 session 级 deny 规则（这个会话内同类调用直接拒，不再弹）。AllowAlways 无增量是当前的简化，设计节里的 allow_session（本会话不再弹窗）会把它变成有语义的选项。
 
 审批等待中用户 Ctrl+C：等价 Deny 加中止当前回复——不留「审批悬着、回复也停着」的半悬状态（TUI 侧配合处理）。
 
 规则来源两级：session（内存，会话结束消失）和配置（wem.json 持久）。/permissions 命令看当前生效快照（deny 组在前）。
 
-## 规则格式（rule.rs）
+### 规则格式（rule.rs）
 
 两类匹配：路径 glob（Bash(*)、Read(./src/**)）和命令前缀（Bash(git commit*)）。path_matches 处理 glob 语义，command_matches 前缀匹配。规则的字符串表示和解析（parse_rule / rule_to_string）在配置和 UI 显示间共享。
+
+## 干预面设计（2026-09-07 定稿待实施）
+
+### 现状：hook 系统有骨架没有肉
+
+hook 执行器是真实实现的（hooks.rs）：daemon 启动时从 wem.json 的 [agent].hooks 建引擎，热重载整体重建；AgentLoop 持有引擎，在工具执行前后各调一次（tool_executor.rs:215-226、253-257）。exit code 2 = Block 的语义已经在跑。
+
+但只有两个事件（PreToolUse / PostToolUse），payload 只有工具名（{"tool"} / {"tool","is_error"}），不带参数和结果——脚本看不到工具要干什么，自然写不出有意义的拦截逻辑。PostToolUse 的返回值直接丢弃。hook 进程用 wait_with_output 无限等待，脚本挂死就拖死整个工具批次。对照参照系的共识（边界干预、子进程协议、枚举返回），骨架在、协议和事件集都缺。
+
+### 设计一：hook 协议升级（先立协议，再扩事件）
+
+- **payload 扩全**：stdin 从 `{"tool"}` 扩为 `{"event", "session_id", "cwd", "tool", "tool_input", "tool_result"?}`——tool_input 是完整参数 JSON，tool_result 仅 PostToolUse 带。脚本终于能看到「这个调用要干什么」
+- **退出码三级语义**：0 = 成功放行；1 = 给用户看的错误（显示但不阻断）；2 = 给模型看的阻塞错误（作为错误 tool_result 回灌）。与 Claude Code 协议对齐，脚本作者零学习成本
+- **stdout 返回结构化决策**：以 `{` 开头才尝试解析 JSON：`{"decision": "block" | "approve" | "ask", "reason", "updatedInput"?, "additionalContext"?}`——block/改写参数/注入上下文三种能力在一个事件里齐了。不用 JSON 的脚本维持 exit code 语义，兼容现有配置
+- **超时**：单 hook 默认 10s（可配），超时按 exit 1 处理并记录——脚本挂死不再拖死工具批次
+- **matcher 语义不变**：globset 工具名过滤，spawn 之前完成
+
+### 设计二：事件集分两批扩展
+
+第一批（依赖现有循环边界，无前置）：
+
+| 事件 | 时机 | 干预能力 | 典型用途 |
+|---|---|---|---|
+| PreToolUse / PostToolUse | 已有 | 补齐三值 decision + rewrite + inject | 命令审计、参数加固 |
+| **Stop** | 模型想结束运行时 | deny 强制继续 | 测试闸门：不过不许停 |
+| UserPromptSubmit | 用户消息入队时 | block / inject | 输入审计、自动附加上下文 |
+| PreCompact / PostCompact | 压缩前后 | inject（给摘要补充指令） | 压缩质量定制 |
+| SessionStart / SessionEnd | 会话恢复/结束 | inject | 环境预载、收尾记录 |
+
+第二批（等子 agent 落地）：SubagentStart / SubagentStop、PostToolUseFailure、PermissionRequest。PermissionRequest 事件化之后，审批从「UI 专属」变成「UI / hook / 未来分类器三路竞速」的格局——本设计只实现 hook 位，竞速后置。
+
+**Stop hook 的防死循环**：deny 会强制模型继续，模型可能再次想停、再次被拒。规则：连续 3 次 Stop 被 deny 后，第 4 次停止请求直接放行并广播 SystemNotice（「Stop hook 连续拒绝 3 次，强制结束」）——闸门要有效，但不能把会话锁死。◆
+
+### 设计三：审批决定补 allow_session
+
+四个选项升为五个，对齐 Codex 的 ReviewDecision 思路：allow_once / **allow_session** / deny_once / deny_always，外加既有语义不变。
+
+allow_session 落一条 session 级 allow 规则。这在 bypass 模式下是有语义的：它压的是 ask 规则与危险路径的弹窗——用户对危险路径确认过一次（「.gitignore 确实要改」），同类调用本会话不再打扰。实现上引擎恢复 allow 组（RuleSet 已有解析，加载时丢弃的逻辑改为只对 Global/Project 层丢弃），判定顺序调整为：Step 0 工具自检 → deny（红线，任何 allow 不覆盖）→ session allow → ask → 危险路径 → bypass 放行。Global/Project 层的 allow 仍然无意义（bypass 默认已放行），继续丢弃。
+
+配套变更：审批浮层四选一改五选一（TUI / Web）；apply_approval 补 allow_session 分支落规则。
+
+### 拍板点
+
+1. ◆ Stop hook 连续 deny 上限 3 次是否合适（也可以做成配置）
+2. ◆ 事件集第一批五个是否都要（最小集可以只做 Stop + UserPromptSubmit）
+3. ◆ hook 超时默认 10s 是否合适

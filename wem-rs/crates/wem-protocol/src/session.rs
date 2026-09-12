@@ -46,25 +46,6 @@ impl Default for AgentConfig {
     }
 }
 
-/// 会话成员种类（user 自己 / 平级主 agent / 从属子 agent）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ParticipantKind {
-    User,
-    Main,
-    Sub,
-}
-
-impl ParticipantKind {
-    /// 存储标识（room_participants.kind 列）
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::Main => "main",
-            Self::Sub => "sub",
-        }
-    }
-}
 
 /// 历史会话摘要（列表 / 恢复用）
 #[derive(Debug, Clone, Serialize, Deserialize)]

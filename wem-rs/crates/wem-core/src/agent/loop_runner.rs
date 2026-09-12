@@ -73,45 +73,35 @@ pub(crate) fn write_tool_output(content: &str) -> std::io::Result<std::path::Pat
     Ok(path)
 }
 
-/// 会话事件写入回调（RoomManager 注入：room_id + actor + 事件 → append-only 落库）。
+/// 会话事件写入回调（SessionManager 注入：session_id + actor + 事件 → append-only 落库）。
 /// 唯一写入路径：首条用户消息在回调内部触发会话物化。
 pub type PersistFn = Arc<dyn Fn(&str, &str, SessionEvent) + Send + Sync>;
 
-/// AgentLoop 的外部依赖集（daemon 组装一次，AgentLoop 每次会话消息创建时领取）
-pub struct AgentLoopDeps {
-    /// 模型路由表（模型名 → 端点 provider）
-    pub registry: Arc<std::sync::RwLock<ModelRegistry>>,
-    /// 工具注册表，按名称查找工具
-    pub tools: Arc<ToolRegistry>,
-    /// 事件广播发送端（流式推给客户端）
-    pub event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
-    /// 取消令牌，用于中断循环
-    pub cancel: tokio_util::sync::CancellationToken,
-    /// 会话事件写入回调（append-only）
-    pub persist_fn: PersistFn,
-    /// 上下文管理器（组装/压缩/计量；ActiveRoom 持有，跨 turn 状态）
-    pub context_manager: Arc<Mutex<ContextManager>>,
-    /// 权限引擎（deny/ask 黑名单 + 危险路径保护）
-    pub permission: Arc<Mutex<PermissionEngine>>,
-    /// 生命周期 hooks（PreToolUse/PostToolUse；共享可替换，热重载生效）
-    pub hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
-    /// 全局统计聚合器（跨 session 累计）
-    pub stats: Arc<crate::agent::stats::AgentStats>,
-    /// 会话运行时状态（审批等待 / 请求去重）
-    pub runtime: Arc<Mutex<crate::agent::session::AgentRuntime>>,
-}
-
+/// 一次消息的循环执行体：每条消息新建实例，跑完即弃（hub 的 start_chat_stream
+/// spawn 后自生自灭）。跨轮延续的状态（计量、审批等待、事件流）不住在实例里，
+/// 住在下面各字段指向的共享容器里——实例无状态，随手扔。
 pub struct AgentLoop {
+    /// 模型路由表（模型名 → 端点 provider；daemon 级，热重载原地换）
     registry: Arc<std::sync::RwLock<ModelRegistry>>,
+    /// 工具注册表，按名称查找工具（daemon 级）
     pub(crate) tools: Arc<ToolRegistry>,
+    /// 权限引擎（deny/ask 黑名单 + 危险路径保护；daemon 级）
     pub(crate) permission: Arc<Mutex<PermissionEngine>>,
-    pub(crate) context_manager: Arc<Mutex<ContextManager>>, // 组装/压缩/计量（窗口上限从 snapshot 拿）
-    retry_policy: RetryPolicy,                              // LLM 调用重试策略
+    /// 上下文管理器（组装/压缩/计量；会话级，跨 turn 存活，窗口上限从 snapshot 拿）
+    pub(crate) context_manager: Arc<Mutex<ContextManager>>,
+    /// LLM 调用重试策略
+    retry_policy: RetryPolicy,
+    /// 事件广播发送端（流式推给客户端；经全局汇聚通道转发）
     pub(crate) event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
+    /// 取消令牌：轮级，start_chat_stream 每次发新的（一次性信号，不换会废掉会话）
     pub(crate) cancel: tokio_util::sync::CancellationToken,
+    /// 会话事件写入回调（append-only；首条用户消息在回调内部触发会话物化）
     persist_fn: PersistFn,
+    /// 生命周期 hooks（PreToolUse/PostToolUse；daemon 级，共享可替换，热重载生效）
     pub(crate) hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
+    /// 全局统计聚合器（daemon 级，跨 session 累计）
     stats: Arc<crate::agent::stats::AgentStats>,
+    /// 会话运行时状态（审批等待 / 请求去重；会话级）
     pub(crate) runtime: Arc<Mutex<crate::agent::session::AgentRuntime>>,
 }
 
@@ -199,19 +189,21 @@ struct ModelOutput {
 }
 
 impl AgentLoop {
-    pub fn new(deps: AgentLoopDeps) -> Self {
-        let AgentLoopDeps {
-            registry,
-            tools,
-            event_tx,
-            cancel,
-            persist_fn,
-            context_manager,
-            permission,
-            hooks,
-            stats,
-            runtime,
-        } = deps;
+    /// 十个依赖直传（曾包成 AgentLoopDeps 一层——单组装点时纯搬运，
+    /// fork 落地出现第二组装点、需要半包派生时再引入）
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        registry: Arc<std::sync::RwLock<ModelRegistry>>,
+        tools: Arc<ToolRegistry>,
+        event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
+        cancel: tokio_util::sync::CancellationToken,
+        persist_fn: PersistFn,
+        context_manager: Arc<Mutex<ContextManager>>,
+        permission: Arc<Mutex<PermissionEngine>>,
+        hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
+        stats: Arc<crate::agent::stats::AgentStats>,
+        runtime: Arc<Mutex<crate::agent::session::AgentRuntime>>,
+    ) -> Self {
         Self {
             registry,
             tools,
@@ -247,7 +239,7 @@ impl AgentLoop {
     pub async fn run(&self, session: &Arc<Mutex<Session>>, user_msg: String) -> Result<(), AgentError> {
         let mut phase = Phase::Initializing;
 
-        let room_id = {
+        let session_id = {
             let mut r = session.lock().await;
             let msg = Message::user(user_msg);
             // 事件追加（首条用户消息在回调内部触发会话物化）+ 内存派生缓存
@@ -256,7 +248,7 @@ impl AgentLoop {
             self.runtime.lock().await.set_state(SessionState::Running);
             r.id.clone()
         };
-        (self.persist_fn)(&room_id, MAIN_ACTOR, SessionEvent::TurnStart);
+        (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::TurnStart);
 
         self.advance_phase(&mut phase, Phase::PreparingTurn)?;
 
@@ -267,7 +259,7 @@ impl AgentLoop {
         let mut consecutive_failures = 0u32;
         loop {
             if self.cancel.is_cancelled() {
-                (self.persist_fn)(&room_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Aborted });
+                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Aborted });
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
                 self.stats.record_cancelled();
@@ -285,7 +277,7 @@ impl AgentLoop {
             let output = match self.stream_model_response(&turn).await {
                 Ok(output) => output,
                 Err(e) => {
-                    (self.persist_fn)(&room_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Failed });
+                    (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Failed });
                     self.advance_phase(&mut phase, Phase::Failed)?;
                     return Err(self.fail_session(e).await);
                 }
@@ -298,9 +290,9 @@ impl AgentLoop {
             // 守住 tool_use↔tool_result 配对（否则下次组装出现孤儿 tool_use，Anthropic 端点 400）
             if self.cancel.is_cancelled() {
                 if !output.tool_calls.is_empty() {
-                    self.persist_cancelled_tool_results(session, &room_id, &output.tool_calls).await;
+                    self.persist_cancelled_tool_results(session, &session_id, &output.tool_calls).await;
                 }
-                (self.persist_fn)(&room_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Aborted });
+                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Aborted });
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
                 self.stats.record_cancelled();
@@ -327,7 +319,7 @@ impl AgentLoop {
             });
 
             if output.tool_calls.is_empty() {
-                (self.persist_fn)(&room_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Completed });
+                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Completed });
                 self.advance_phase(&mut phase, Phase::Completed)?;
                 self.finish_completed().await;
                 self.stats.record_completed();
@@ -362,7 +354,7 @@ impl AgentLoop {
                     &runnable,
                     &turn.allowed_tools,
                     &turn.working_dir,
-                    &room_id,
+                    &session_id,
                 )
                 .await;
             results.extend(executed);
@@ -398,8 +390,8 @@ impl AgentLoop {
             }
             if consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES {
                 // 先把失败结果落库（模型能"看到"为什么失败），再终止
-                self.persist_tool_results(session, &room_id, results).await;
-                (self.persist_fn)(&room_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Failed });
+                self.persist_tool_results(session, &session_id, results).await;
+                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Failed });
                 self.advance_phase(&mut phase, Phase::Failed)?;
                 return Err(self.fail_session(
                     AgentError::ProviderError(format!(
@@ -410,7 +402,7 @@ impl AgentLoop {
                 .await);
             }
 
-            self.persist_tool_results(session, &room_id, results).await;
+            self.persist_tool_results(session, &session_id, results).await;
             // turn 边界信号（hook/扩展消费；UI 忽略）
             let _ = self.event_tx.send(AgentEvent::TurnEnd);
             self.advance_phase(&mut phase, Phase::PreparingTurn)?;
@@ -634,15 +626,14 @@ impl AgentLoop {
             role: crate::agent::provider::Role::Assistant,
             content: content_blocks,
         };
-        let room_id = session.lock().await.id.clone();
-        (self.persist_fn)(&room_id, MAIN_ACTOR, SessionEvent::Message { message: msg.clone() });
+        let session_id = session.lock().await.id.clone();
+        (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::Message { message: msg.clone() });
         session.lock().await.push_message(msg);
     }
 
     /// 将工具执行结果写入会话历史（事件追加 + 内存缓存），并发送结果摘要事件。
     ///
-    /// Anthropic 协议：assistant 消息的多个 tool_use 后，必须紧跟一条
-    /// user 消息含全部对应 tool_result（不能拆成多条）——deepseek-anthropic 端点严格执行。
+    /// Anthropic 协议：assistant 消息的多个 tool_use 后，必须紧跟一条user 消息含全部对应 tool_result（不能拆成多条）——deepseek-anthropic 端点严格执行。
     /// tool_result 是 agent 干活的产物，actor 记 main。
     /// 中断时补落 tool_result：assistant 的 tool_use 已落盘但工具未执行，不补则
     /// 下次组装出现孤儿 tool_use（Anthropic 端点 400）。补「已取消」的错误
@@ -650,7 +641,7 @@ impl AgentLoop {
     async fn persist_cancelled_tool_results(
         &self,
         session: &Arc<Mutex<Session>>,
-        room_id: &str,
+        session_id: &str,
         tool_calls: &[PendingToolCall],
     ) {
         let content: Vec<ContentBlock> = tool_calls
@@ -662,14 +653,14 @@ impl AgentLoop {
             })
             .collect();
         let msg = Message { role: Role::User, content };
-        (self.persist_fn)(room_id, MAIN_ACTOR, SessionEvent::Message { message: msg.clone() });
+        (self.persist_fn)(session_id, MAIN_ACTOR, SessionEvent::Message { message: msg.clone() });
         session.lock().await.push_message(msg);
     }
 
     async fn persist_tool_results(
         &self,
         session: &Arc<Mutex<Session>>,
-        room_id: &str,
+        session_id: &str,
         results: Vec<(String, ToolResult)>,
     ) {
         // 同一轮的全部 tool_result 合并进一条 user 消息（与 assistant 的 tool_use 一一对应相邻）；
@@ -688,7 +679,7 @@ impl AgentLoop {
             .collect();
         {
             let msg = Message { role: Role::User, content };
-            (self.persist_fn)(room_id, MAIN_ACTOR, SessionEvent::Message { message: msg.clone() });
+            (self.persist_fn)(session_id, MAIN_ACTOR, SessionEvent::Message { message: msg.clone() });
             session.lock().await.push_message(msg);
         }
         // 每个结果发摘要事件（锁外，避免持锁 await）。上限 16KB：覆盖

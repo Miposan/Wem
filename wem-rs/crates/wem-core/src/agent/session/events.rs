@@ -1,13 +1,13 @@
 //! SessionEvent — 会话事件类型（事件流本体的载荷模型）
 //!
-//! 存储层按行存 session_events（room_id + seq + type + actor + audience + data），
+//! 存储层按行存 session_events（session_id + seq + type + actor + data），
 //! 本文件定义 Rust 侧的事件枚举与序列化。事件流是唯一真相（append-only），
-//! 消息视图由 room_repo::derive_messages 折叠派生。
+//! 消息视图由 session_repo::derive_messages 折叠派生。
 
 use serde::{Deserialize, Serialize};
 
 use wem_protocol::message::Message;
-use wem_protocol::session::{AgentConfig, ParticipantKind};
+use wem_protocol::session::AgentConfig;
 
 /// turn 结束原因（崩溃恢复时合成 interrupted 闭合）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,24 +23,19 @@ pub enum TurnEndReason {
     Failed,
 }
 
-/// 会话事件（data 列的载荷模型；type/actor/audience 是行级列）
+/// 会话事件（data 列的载荷模型；type/actor 是行级列）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionEvent {
-    /// 会话元信息（落盘物化标志：首条用户消息时写，含 workspace）
+    /// 会话元信息（落盘物化标志：首条用户消息时写）。
+    /// 会话定格的全部事实：工作目录 + 主 agent 配置——resume 时一个事件
+    /// 读全（执行能力恢复的真相来源）。成员机制的群聊语义已撤：固定
+    /// user / main 两个角色，隐含在事件的 actor 约定里，不单独登记
     Meta {
         workspace: Option<String>,
+        #[serde(default)]
+        main_agent: AgentConfig,
     },
-    /// 成员加入（user / main / sub；sub 带 parent_actor；agent 成员带其能力配置——
-    /// resume 时从这里恢复执行能力，配置属于事件流真相的一部分）
-    AgentJoined {
-        kind: ParticipantKind,
-        parent_actor: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        config: Option<AgentConfig>,
-    },
-    /// 成员退出
-    AgentLeft,
     /// 一次执行开始（actor 列标明执行者）
     TurnStart,
     /// 一次执行结束
@@ -67,9 +62,7 @@ impl SessionEvent {
     /// 事件类型标识（存 type 列；Self::type_name 的逆）
     pub fn type_name(&self) -> &'static str {
         match self {
-            Self::Meta { .. } => "room_meta",
-            Self::AgentJoined { .. } => "agent_joined",
-            Self::AgentLeft => "agent_left",
+            Self::Meta { .. } => "session_meta",
             Self::TurnStart => "turn_start",
             Self::TurnEnd { .. } => "turn_end",
             Self::Message { .. } => "message",

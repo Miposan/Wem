@@ -3,22 +3,23 @@
 每篇一个域，文件名序号即推荐阅读顺序（按依赖链：契约 → 数据 → 执行 → 服务 → 客户端）。
 头部带状态行（定稿/草案 + 日期）。约定：实现与文档冲突时，要么改实现要么改文档并注明原因；
 重写历史的重构发生时同步更新对应文档。
+大议题用文件夹收纳（如 [agent-loop/](agent-loop/)），文件夹内自带 README 索引。
 
 ## 体系
 
 | # | 文档 | 域 | 一句话导读 | 状态 |
 |---|---|---|---|---|
 | 01 | [01-protocol.md](01-protocol.md) | 协议层 | 三端共享的纯类型契约：消息的一生、事件流、RPC 命名空间、配置往返 | 定稿 |
-| 02 | [02-chat-room-model.md](02-chat-room-model.md) | 会话模型 | 群聊式房间 + append-only 事件流是唯一真相；项目锚定（workspace）也在这 | 定稿 |
-| 03 | [03-persistence.md](03-persistence.md) | 持久化 | 为什么是事件溯源不是消息表：七张 schema、派生规则、惰性装载 | 定稿 |
-| 04 | [04-agent-loop.md](04-agent-loop.md) | 执行引擎 | 一条用户消息进来之后发生的一切：turn 生命周期、工具批次、取消、后台任务 | 定稿 |
+| 02 | [02-session-model.md](02-session-model.md) | 会话模型 | 群聊式房间 + append-only 事件流是唯一真相；项目锚定（workspace）也在这 | 定稿 |
+| — | [agent-loop/](agent-loop/) | **Agent 内核** | 循环（含四家参照设计）、上下文管理器、持久化策略，三篇一体 | 见夹内 README |
 | 05 | [05-provider.md](05-provider.md) | 模型接入 | provider 是兼容性接口不是标准实现：三协议差异、模型发现、已知怪癖 | 定稿 |
 | 06 | [06-tools-and-permissions.md](06-tools-and-permissions.md) | 工具与权限 | Tool trait、工具选型、bypass 模型的三道硬防线、审批流 | 定稿 |
-| 07 | [07-context-manager.md](07-context-manager.md) | 上下文管理 | 组装 / 验证 / 压缩 / 计量四合一；环境注入的频率 × 时效规则 | 定稿 |
 | 08 | [08-knowledge.md](08-knowledge.md) | 知识库 | block 物理平铺逻辑建树、fractional indexing、Loro 可选同步 | 定稿 |
-| 09 | [09-daemon.md](09-daemon.md) | 服务形态 | 一个 exe 两种模式、生命周期与退休、token 鉴权、热重载边界 | 定稿 |
+| 09 | [09-daemon.md](09-daemon.md) | 服务形态 | 一个 exe 两种模式、生命周期与退休、回环访问边界、热重载边界 | 定稿 |
 | 10 | [10-tui.md](10-tui.md) | 终端客户端 | 三层分离（app/ui/run）、双速 tick、布局缓存、交互约定 | 定稿 |
 | 11 | [11-web.md](11-web.md) | 桌面端 | Electron 三层 + daemon、renderer 分层、与 TUI 的同协议关系 | 定稿 |
+
+原 03（持久化）、04（执行引擎）、07（上下文管理）已并入 [agent-loop/](agent-loop/)，编号留空不回收。
 
 调研笔记（输入材料，不进体系，不编号）：
 
@@ -27,18 +28,17 @@
 
 ## 阅读路径
 
-**新人首周（架构主干）**：01 → 02 → 04 → 09。协议契约、会话容器、执行循环、进程形态——
-四篇读完就能对着代码定位任何一块。
+**新人首周（架构主干）**：01 → 02 → [agent-loop/](agent-loop/)（01 → 02）→ 09。协议契约、会话容器、执行循环、进程形态——读完就能对着代码定位任何一块。
 
 **按域深入（改哪读哪）**：
 
-- 改存储 / 会话恢复 → 03（先读 02 的存储节）
+- 改存储 / 会话恢复 → [agent-loop/04-persistence.md](agent-loop/04-persistence.md)（先读 02 的存储节）
+- 改循环 / 排队 / 取消 → [agent-loop/02-loop.md](agent-loop/02-loop.md)
 - 接新模型 / 修流式解析 → 05（先读 01 的消息模型）
-- 加工具 / 动权限 → 06（先读 04 的工具批次节）
-- 动上下文 / 压缩 / token 计量 → 07（先读 02 的分层定位节）
+- 加工具 / 动权限 → 06（先读 agent-loop/02 的工具批次节）
+- 动上下文 / 压缩 / token 计量 → [agent-loop/03-context-manager.md](agent-loop/03-context-manager.md)（先读 02 的分层定位节）
 - 知识库 / 文档编辑 → 08
 - 终端交互 / 渲染性能 → 10
 - 桌面端 / 项目切换 → 11
 
-**参考背景（理解设计从哪来）**：两篇 notes——多端架构调研解释了为什么 daemon 是唯一真相，
-Pi 笔记解释了 steer 与压缩格式的设计来源。
+**参考背景（理解设计从哪来）**：两篇 notes——多端架构调研解释了为什么 daemon 是唯一真相，Pi 笔记解释了 steer 与压缩格式的设计来源；四家循环机制的完整对照在 [agent-loop/01-reference-loops.md](agent-loop/01-reference-loops.md)。

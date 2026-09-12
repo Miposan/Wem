@@ -6,7 +6,7 @@
 //!
 //! | 表 | 用途 |
 //! |----|------|
-//! | sessions / session_events / session_participants | 会话（群聊式任务容器）：索引 + append-only 事件流本体 + 成员表 |
+//! | sessions / session_events | 会话：索引 + append-only 事件流本体 |
 //! | knowledge_documents | 知识库文档树（Document 领域实体） |
 //! | knowledge_blocks | 文档内容块（Block，逻辑平铺存储） |
 //! | block_tree_index | 块树派生索引（可重建，非权威） |
@@ -58,10 +58,9 @@ pub const CREATE_SESSIONS_INDEXES: &[&str] = &[
 pub const CREATE_SESSION_EVENTS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS session_events (
     session_id TEXT NOT NULL,
-    seq        INTEGER NOT NULL,               -- 房内单调递增
-    type       TEXT NOT NULL,                  -- room_meta/agent_joined/agent_left/turn_start/turn_end/message/compact_boundary
-    actor      TEXT,                           -- 发言人："user" 或 agent_id（控制事件可空）
-    audience   TEXT,                           -- 收件人：NULL=广播，agent_id=@定向
+    seq        INTEGER NOT NULL,               -- 会话内单调递增
+    type       TEXT NOT NULL,                  -- session_meta/turn_start/turn_end/message/compact_boundary
+    actor      TEXT,                           -- 发言人："user" 或 "main"（控制事件可空）
     data       TEXT NOT NULL,                  -- JSON: 事件载荷（Message / 元信息）
     created_at TEXT NOT NULL,                  -- ISO 8601
     PRIMARY KEY (session_id, seq)
@@ -71,21 +70,6 @@ CREATE TABLE IF NOT EXISTS session_events (
 pub const CREATE_SESSION_EVENTS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_session_events_type ON session_events(session_id, type);",
 ];
-
-// ─── room_participants 表（成员表）────────────────────────────────
-
-/// 会话成员：user + 平级主 agent（main）+ 从属子 agent（sub，parent_actor 指向拉它的主 agent）
-pub const CREATE_SESSION_PARTICIPANTS_TABLE: &str = r#"
-CREATE TABLE IF NOT EXISTS session_participants (
-    session_id TEXT NOT NULL,
-    actor_id     TEXT NOT NULL,                -- "user" 或 agent_id
-    kind         TEXT NOT NULL,                -- user / main / sub
-    parent_actor TEXT,                         -- sub 的所属主 agent（user/main 为空）
-    joined_at    TEXT NOT NULL,
-    PRIMARY KEY (session_id, actor_id),
-    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
-);
-"#;
 
 // ─── knowledge_documents 表 ──────────────────────────────────────
 

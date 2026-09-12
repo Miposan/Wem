@@ -15,7 +15,7 @@ use tokio::sync::{broadcast, Mutex};
 
 use wem_protocol::context::ContextPolicy;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::session::{AgentConfig, ParticipantKind, SessionSummary};
+use wem_protocol::session::{AgentConfig, SessionSummary};
 
 use super::events::SessionEvent;
 use super::Session;
@@ -45,7 +45,7 @@ pub struct SessionManager {
     db: Option<Db>,
     /// 上下文策略全局默认（AgentConfig.context_policy 按 agent 覆盖）
     global_policy: ContextPolicy,
-    /// 全局事件汇聚通道：各会话的泵把 per-session 事件带 room_id 转发进来。
+    /// 全局事件汇聚通道：各会话的泵把 per-session 事件带 session_id 转发进来。
     /// daemon 每连接一个转发任务订阅它——事件推送与连接解耦，客户端断线
     /// 重连后新连接自动接上流（per-session 通道本身不动，AgentLoop 无感知）
     all_events_tx: broadcast::Sender<(String, AgentEvent)>,
@@ -65,22 +65,22 @@ impl SessionManager {
         Self { sessions: DashMap::new(), db: Some(db), global_policy, all_events_tx }
     }
 
-    /// 订阅全部会话的事件流（daemon 每连接转发任务用；元素 = room_id + 事件）
+    /// 订阅全部会话的事件流（daemon 每连接转发任务用；元素 = session_id + 事件）
     pub fn subscribe_all_events(&self) -> broadcast::Receiver<(String, AgentEvent)> {
         self.all_events_tx.subscribe()
     }
 
-    /// 会话事件泵：per-session 通道 → 全局汇聚通道（带 room_id）。
+    /// 会话事件泵：per-session 通道 → 全局汇聚通道（带 session_id）。
     /// 会话销毁后 per-session sender 逐一 drop（loop_runner 随 cancel 退出），
     /// 通道关闭时泵自行结束，无需显式管理生命周期。
-    fn spawn_event_pump(&self, room_id: &str, room_tx: &broadcast::Sender<AgentEvent>) {
-        let mut rx = room_tx.subscribe();
+    fn spawn_event_pump(&self, session_id: &str, session_tx: &broadcast::Sender<AgentEvent>) {
+        let mut rx = session_tx.subscribe();
         let global = self.all_events_tx.clone();
-        let room_id = room_id.to_string();
+        let session_id = session_id.to_string();
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
-                    Ok(ev) => { let _ = global.send((room_id.clone(), ev)); }
+                    Ok(ev) => { let _ = global.send((session_id.clone(), ev)); }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
@@ -143,11 +143,9 @@ impl SessionManager {
         let mut main_config: Option<AgentConfig> = None;
         for r in &events {
             match &r.event {
-                SessionEvent::Meta { workspace: ws } => {
+                SessionEvent::Meta { workspace: ws, main_agent } => {
                     workspace = ws.as_ref().map(std::path::PathBuf::from);
-                }
-                SessionEvent::AgentJoined { kind: ParticipantKind::Main, config, .. } => {
-                    main_config = config.clone();
+                    main_config = Some(main_agent.clone());
                 }
                 _ => {}
             }
@@ -209,28 +207,14 @@ impl SessionManager {
                 let ws = active.config_snapshot.working_dir.to_string_lossy().into_owned();
                 if ws.is_empty() { None } else { Some(ws) }
             };
-            let participants = vec![
-                crate::repo::session_repo::ParticipantRow {
-                    actor_id: USER_ACTOR.to_string(),
-                    kind: ParticipantKind::User,
-                    parent_actor: None,
-                    config: None,
-                },
-                crate::repo::session_repo::ParticipantRow {
-                    actor_id: MAIN_ACTOR.to_string(),
-                    kind: ParticipantKind::Main,
-                    parent_actor: None,
-                    config: Some(active.config_snapshot.clone()),
-                },
-            ];
             if let Err(e) = crate::repo::session_repo::materialize(
-                &conn, session_id, workspace.as_deref(), &participants, &now,
+                &conn, session_id, workspace.as_deref(), &active.config_snapshot, &now,
             ) {
                 tracing::warn!("物化会话失败: {e}");
                 return;
             }
         }
-        if let Err(e) = crate::repo::session_repo::append(&conn, session_id, Some(actor), None, &event, &now) {
+        if let Err(e) = crate::repo::session_repo::append(&conn, session_id, Some(actor), &event, &now) {
             tracing::warn!("追加会话事件失败: {e}");
         }
     }
@@ -289,7 +273,7 @@ fn build_context_manager(config: &AgentConfig, global_policy: &ContextPolicy) ->
 mod tests {
     use super::*;
 
-    /// 会话泵把 per-session 事件带 room_id 汇入全局通道；销毁会话（drop 全部
+    /// 会话泵把 per-session 事件带 session_id 汇入全局通道；销毁会话（drop 全部
     /// sender）后泵自行退出，不再投递
 
     /// 全局助手创建分流：workspace 归 NULL、锚点强制 ~/.wem/workspace（目录落盘）；
