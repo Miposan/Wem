@@ -31,7 +31,7 @@ fn kill_process_tree(pid: u32) {
 }
 
 /// 前台命令超时上限（模型设 timeout_secs 也钳到这一档——无限时/超长超时会
-/// 让一个卡死命令把整个 agent turn 锁死，用户只能靠 Ctrl+C 硬杀）
+/// 让一个卡死命令把整个 agent loop 锁死，用户只能靠 Ctrl+C 硬杀）
 const MAX_TIMEOUT_SECS: u64 = 300;
 
 pub struct ShellExec;

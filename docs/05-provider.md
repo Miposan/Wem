@@ -62,7 +62,7 @@ build_from_config 的产物交给 ModelRegistry：HashMap「模型名 → (Provi
 - 默认模型：配置的 default_model；它不存在某 provider 的 models 里时回退第一个已注册模型（配置不一致时不 panic）
 - 窗口查询：context_window(模型名) → 模型条目声明的 ctx
 
-每轮 turn 从注册表重新解析（热重载换配置下一轮生效）。注册表本身在 hub 的 RwLock 里，reload 原地换新。
+每轮 loop 从注册表重新解析（热重载换配置下一轮生效）。注册表本身在 hub 的 RwLock 里，reload 原地换新。
 
 ## 流式解析的协议差异（各 client 内部）
 

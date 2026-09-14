@@ -227,7 +227,7 @@ pub(crate) async fn notify<T: serde::Serialize>(
 
 // ─── 流式推送 ────────────────────────────────────────────────────
 
-/// session.send 启动 turn：成功即返回（事件经每连接的转发任务推送）；
+/// session.send 启动 loop：成功即返回（事件经每连接的转发任务推送）；
 /// 启动失败（busy/重复请求等）以 agent.error 通知回发起连接。
 pub(crate) async fn push_chat(
     runtime: Arc<AgentHub>,

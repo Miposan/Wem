@@ -1,12 +1,8 @@
 //! Agentic Loop — 编排核心
 //!
-//! 驱动 "LLM 思考 → 工具调用 → 结果反馈 → 再思考" 的循环。
+//! 给定一输入，驱动 "输入信息->LLM 思考 → 工具调用 → 结果反馈 → 再思考-" 的循环，直至LLM主动结束循环。
 //!
-//! ## 整体架构
-//!
-//! AgentLoop 是 Wem Agent 的执行引擎。每次用户发消息，run() 被调用，
-//! 进入一个不限步数的循环（靠模型不再调用工具结束）：
-//!
+
 //! ```text
 //! run() 循环:
 //!   ┌──────────────────────────────────────┐
@@ -30,15 +26,12 @@
 //!
 //! ## 设计要点
 //!
-//! - 工具并行执行：同一轮中 LLM 可能返回多个 tool_call（比如同时读几个文件），
-//!   它们之间没有数据依赖，用 join_all 并行执行。
+//! - 工具并行执行：同一轮中 LLM 可能返回多个 tool_call（比如同时读几个文件），它们之间没有数据依赖，用 join_all 并行执行。
 //! - Provider 重试：LLM 调用失败时自动重试（指数退避），详见 retry 模块。
 //! - 上下文组装与压缩：全部委托 ContextManager（见 context 模块）。
-//! - 权限决策：见 permission 模块，引擎返回 Allow/Deny/Ask，用户审批
-//!   结果经 apply_approval 沉淀为规则。
+//! - 权限决策：见 permission 模块，引擎返回 Allow/Deny/Ask，用户审批结果经 apply_approval 沉淀为规则。
 //! - 取消支持：通过 CancellationToken 随时中断循环。
-//! - 事件广播：阶段变化、文本增量、工具调用结果经 broadcast channel 发出，
-//!   daemon 转发给各客户端（WS 推送、UI 更新）。
+//! - 事件广播：阶段变化、文本增量、工具调用结果经 broadcast channel 发出，daemon 转发给各客户端（WS 推送、UI 更新）。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -54,7 +47,7 @@ use crate::agent::provider::{ContentBlock, Message, Role, StreamEvent, TokenUsag
 use crate::agent::retry::{self, RetryPolicy};
 use wem_protocol::event::{AgentEvent, Phase, SessionState};
 
-use crate::agent::session::events::{SessionEvent, TurnEndReason};
+use crate::agent::session::events::{SessionEvent, LoopEndReason};
 use crate::agent::session::{Session, MAIN_ACTOR, USER_ACTOR};
 use crate::agent::tools::{ToolRegistry, ToolResult};
 
@@ -64,56 +57,10 @@ pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
 /// 连续失败保护阈值：连续 N 轮工具调用全部失败 → 终止循环（防模型死循环烧 token）
 const MAX_CONSECUTIVE_TOOL_FAILURES: u32 = 4;
 
-/// 把超大工具输出写到系统临时目录下的文件，返回路径。
-/// 工具结果只引用路径不携带全文，避免撑爆上下文。
-pub(crate) fn write_tool_output(content: &str) -> std::io::Result<std::path::PathBuf> {
-    let dir = std::env::temp_dir().join("wem-tools");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{}.txt", uuid::Uuid::new_v4()));
-    std::fs::write(&path, content)?;
-    Ok(path)
-}
 
 /// 会话事件写入回调（SessionManager 注入：session_id + actor + 事件 → append-only 落库）。
 /// 唯一写入路径：首条用户消息在回调内部触发会话物化。
 pub type PersistFn = Arc<dyn Fn(&str, &str, SessionEvent) + Send + Sync>;
-
-
-/// LLM 返回的待执行工具调用
-pub(crate) struct PendingToolCall {
-    pub(crate) id: String,           // tool_use_id，用于将工具结果与调用配对
-    pub(crate) name: String,         // 工具名称
-    pub(crate) args_json: String,    // 工具参数的 JSON 字符串（可能跨多个 delta 片段拼接）
-}
-
-/// 循环阶段的转换守卫：advance_phase 每次推进前检查，只允许相邻阶段
-/// 之间的合法转移，拦截跳步。直接用协议层的 Phase 枚举（它本来就要
-/// 广播给客户端），不另设内部枚举。
-fn can_transition(from: Phase, to: Phase) -> bool {
-    use Phase::*;
-
-    if from == to {
-        return true;
-    }
-
-    matches!(
-        (from, to),
-        (Initializing, PreparingTurn)
-            | (Initializing, Cancelled)
-            | (Initializing, Failed)
-            | (PreparingTurn, StreamingModel)
-            | (PreparingTurn, Completed)
-            | (PreparingTurn, Cancelled)
-            | (PreparingTurn, Failed)
-            | (StreamingModel, ExecutingTools)
-            | (StreamingModel, Completed)
-            | (StreamingModel, Cancelled)
-            | (StreamingModel, Failed)
-            | (ExecutingTools, PreparingTurn)
-            | (ExecutingTools, Cancelled)
-            | (ExecutingTools, Failed)
-    )
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -127,14 +74,18 @@ pub enum AgentError {
     StreamError(String),
 }
 
+
+/// LLM 返回的待执行工具调用
+pub(crate) struct PendingToolCall {
+    pub(crate) id: String,           // tool_use_id，用于将工具结果与调用配对
+    pub(crate) name: String,         // 工具名称
+    pub(crate) args_json: String,    // 工具参数的 JSON 字符串（可能跨多个 delta 片段拼接）
+}
+
 /// 每一轮 LLM 调用的输入参数
 struct TurnInput {
     model: String,                          // 本次使用的模型（空名在 prepare_turn 回退默认）
-    /// 模型对应的 provider 实例。turn 开始时按模型名查一次，整个 turn 不变；
-    /// None = 模型没注册，发请求时会报错。
-    /// turn 中途不重新查：改配置会热重载（换 provider、换窗口上限），若
-    /// turn 跑到一半重查，上下文是按旧 provider 的窗口规则组装和计量的，
-    /// 请求却会发给新 provider——两边对不上。
+    /// 模型对应的 provider 实例。loop 开始时按模型名查一次，整个 loop 不变；
     provider: Option<Arc<dyn crate::agent::provider::Provider>>,
     system: String,                         // system prompt
     tool_defs: Vec<ToolDef>,                // 工具定义（发给 LLM 的格式）
@@ -146,17 +97,6 @@ struct TurnInput {
     overrides: Option<wem_protocol::provider::RequestOptions>,
 }
 
-/// AgentConfig.thinking（如 "high"）转成请求级覆盖。
-/// 字符串到 RequestOptions 各字段的映射集中在 RequestOptions::from_thinking
-/// 一个地方，这里只负责 thinking 没设时返回 None。
-fn session_overrides(
-    config: &wem_protocol::session::AgentConfig,
-) -> Option<wem_protocol::provider::RequestOptions> {
-    config
-        .thinking
-        .as_deref()
-        .map(wem_protocol::provider::RequestOptions::from_thinking)
-}
 
 /// LLM 单轮响应的解析结果
 struct ModelOutput {
@@ -176,11 +116,11 @@ pub struct AgentLoop {
     pub(crate) tools: Arc<ToolRegistry>,
     /// 权限引擎（deny/ask 黑名单 + 危险路径保护；daemon 级）
     pub(crate) permission: Arc<Mutex<PermissionEngine>>,
-    /// 上下文管理器（组装/压缩/计量；会话级，跨 turn 存活，窗口上限从 snapshot 拿）
+    /// 上下文管理器（组装/压缩/计量；会话级，跨 loop 存活，窗口上限从 snapshot 拿）
     pub(crate) context_manager: Arc<Mutex<ContextManager>>,
     /// LLM 调用重试策略
     retry_policy: RetryPolicy,
-    /// 事件广播发送端（流式推给客户端；经全局汇聚通道转发）
+    /// 事件广播发送端
     pub(crate) event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
     /// 取消令牌：轮级，start_chat_stream 每次发新的（一次性信号，不换会废掉会话）
     pub(crate) cancel: tokio_util::sync::CancellationToken,
@@ -195,6 +135,48 @@ pub struct AgentLoop {
 }
 
 impl AgentLoop {
+    /// AgentConfig.thinking（如 "high"）转成请求级覆盖。
+    /// 字符串到 RequestOptions 各字段的映射集中在 RequestOptions::from_thinking
+    /// 一个地方，这里只负责 thinking 没设时返回 None。
+    fn session_overrides(
+        config: &wem_protocol::session::AgentConfig,
+    ) -> Option<wem_protocol::provider::RequestOptions> {
+        config
+            .thinking
+            .as_deref()
+            .map(wem_protocol::provider::RequestOptions::from_thinking)
+    }
+
+    /// 循环阶段的转换守卫：advance_phase 每次推进前检查，只允许相邻阶段
+    /// 之间的合法转移，拦截跳步。直接用协议层的 Phase 枚举（它本来就要
+    /// 广播给客户端），不另设内部枚举。
+    fn can_transition(from: Phase, to: Phase) -> bool {
+        use Phase::*;
+
+        if from == to {
+            return true;
+        }
+
+        matches!(
+            (from, to),
+            (Initializing, PreparingTurn)
+                | (Initializing, Cancelled)
+                | (Initializing, Failed)
+                | (PreparingTurn, StreamingModel)
+                | (PreparingTurn, Completed)
+                | (PreparingTurn, Cancelled)
+                | (PreparingTurn, Failed)
+                | (StreamingModel, ExecutingTools)
+                | (StreamingModel, Completed)
+                | (StreamingModel, Cancelled)
+                | (StreamingModel, Failed)
+                | (ExecutingTools, PreparingTurn)
+                | (ExecutingTools, Cancelled)
+                | (ExecutingTools, Failed)
+        )
+    }
+
+
     /// 十个依赖直传（曾包成 AgentLoopDeps 一层——单组装点时纯搬运，
     /// fork 落地出现第二组装点、需要半包派生时再引入）
     #[allow(clippy::too_many_arguments)]
@@ -225,8 +207,14 @@ impl AgentLoop {
         }
     }
 
+    /// 阶段推进器：把循环从当前阶段推进到下一个阶段。
+    /// 过守卫（can_transition 查合法转移图，拦跳步）→ 广播 PhaseChanged
+    /// 给客户端（UI 的过程显示）→ 更新 current。非法转移返回错误，
+    /// 调用点的 ? 会打断整个 run。
+    /// phase 是 run() 的局部变量（不是 self 字段）：生命周期跟着一次 run 走。
+    /// send 的返回值故意丢弃——没有订阅者时广播失败，事件尽力送达即可。
     fn advance_phase(&self, current: &mut Phase, next: Phase) -> Result<(), AgentError> {
-        if can_transition(*current, next) {
+        if Self::can_transition(*current, next) {
             let _ = self.event_tx.send(AgentEvent::PhaseChanged { phase: next });
             *current = next;
             Ok(())
@@ -254,7 +242,7 @@ impl AgentLoop {
             self.runtime.lock().await.set_state(SessionState::Running);
             r.id.clone()
         };
-        (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::TurnStart);
+        (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopStart);
 
         self.advance_phase(&mut phase, Phase::PreparingTurn)?;
 
@@ -265,14 +253,14 @@ impl AgentLoop {
         let mut consecutive_failures = 0u32;
         loop {
             if self.cancel.is_cancelled() {
-                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Aborted });
+                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Aborted });
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
                 self.stats.record_cancelled();
                 return Ok(());
             }
 
-            let turn = self.prepare_turn(session).await;
+            let input = self.prepare_turn(session).await;
 
             // max_steps = 0 表示不限（UI 只显示当前 step）
             let _ = self.event_tx.send(AgentEvent::StepProgress { step, max_steps: 0 });
@@ -280,10 +268,10 @@ impl AgentLoop {
             self.stats.record_turn();
 
             self.advance_phase(&mut phase, Phase::StreamingModel)?;
-            let output = match self.stream_model_response(&turn).await {
+            let output = match self.stream_model_response(&input).await {
                 Ok(output) => output,
                 Err(e) => {
-                    (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Failed });
+                    (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed });
                     self.advance_phase(&mut phase, Phase::Failed)?;
                     return Err(self.fail_session(e).await);
                 }
@@ -298,7 +286,7 @@ impl AgentLoop {
                 if !output.tool_calls.is_empty() {
                     self.persist_cancelled_tool_results(session, &session_id, &output.tool_calls).await;
                 }
-                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Aborted });
+                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Aborted });
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
                 self.stats.record_cancelled();
@@ -326,7 +314,7 @@ impl AgentLoop {
             });
 
             if output.tool_calls.is_empty() {
-                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Completed });
+                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Completed });
                 self.advance_phase(&mut phase, Phase::Completed)?;
                 self.finish_completed().await;
                 self.stats.record_completed();
@@ -359,8 +347,8 @@ impl AgentLoop {
                 .execute_tools(
                     session,
                     &runnable,
-                    &turn.allowed_tools,
-                    &turn.working_dir,
+                    &input.allowed_tools,
+                    &input.working_dir,
                     &session_id,
                 )
                 .await;
@@ -399,7 +387,7 @@ impl AgentLoop {
             if consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES {
                 // 先把失败结果落库（模型能"看到"为什么失败），再终止
                 self.persist_tool_results(session, &session_id, results).await;
-                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::TurnEnd { reason: TurnEndReason::Failed });
+                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed });
                 self.advance_phase(&mut phase, Phase::Failed)?;
                 return Err(self.fail_session(
                     AgentError::ProviderError(format!(
@@ -411,8 +399,8 @@ impl AgentLoop {
             }
 
             self.persist_tool_results(session, &session_id, results).await;
-            // turn 边界信号（hook/扩展消费；UI 忽略）
-            let _ = self.event_tx.send(AgentEvent::TurnEnd);
+            // loop 边界信号（hook/扩展消费；UI 忽略）
+            let _ = self.event_tx.send(AgentEvent::LoopEnd);
             self.advance_phase(&mut phase, Phase::PreparingTurn)?;
         }
     }
@@ -470,7 +458,7 @@ impl AgentLoop {
                 working_dir: agent_config.working_dir.clone(),
                 messages: session.lock().await.messages.clone(),
                 temperature: agent_config.temperature,
-                overrides: session_overrides(&agent_config),
+                overrides: Self::session_overrides(&agent_config),
             };
         };
 
@@ -483,7 +471,7 @@ impl AgentLoop {
             working_dir: agent_config.working_dir.clone(),
             messages: assembled.messages,
             temperature: agent_config.temperature,
-            overrides: session_overrides(&agent_config),
+            overrides: Self::session_overrides(&agent_config),
         }
     }
 
@@ -491,22 +479,22 @@ impl AgentLoop {
     ///
     /// 通过 retry 包装 Provider 调用，失败时自动指数退避重试。
     /// 流式事件被解析为文本增量和工具调用片段，拼接为完整输出。
-    async fn stream_model_response(&self, turn: &TurnInput) -> Result<ModelOutput, AgentError> {
+    async fn stream_model_response(&self, input: &TurnInput) -> Result<ModelOutput, AgentError> {
         // provider 从 TurnInput 拿（为什么不现查：见其字段注释）；
         // None = 模型未注册，这里报错
-        let model_name = turn.model.clone();
-        let provider = turn.provider.clone().ok_or_else(|| {
+        let model_name = input.model.clone();
+        let provider = input.provider.clone().ok_or_else(|| {
             AgentError::ProviderError(format!(
                 "模型 '{}' 未注册（无对应 provider 端点）",
                 model_name
             ))
         })?;
-        let system = turn.system.clone();
-        let messages = turn.messages.clone();
-        let tool_defs = turn.tool_defs.clone();
-        let temperature = turn.temperature;
+        let system = input.system.clone();
+        let messages = input.messages.clone();
+        let tool_defs = input.tool_defs.clone();
+        let temperature = input.temperature;
         let model = model_name;
-        let overrides = turn.overrides.clone();
+        let overrides = input.overrides.clone();
 
         let mut stream = retry::retry(&self.retry_policy, || {
             let p = provider.clone();
@@ -578,11 +566,11 @@ impl AgentLoop {
                                 }
                             }
                         }
-                        StreamEvent::Thinking { text } => {
+                        StreamEvent::ThinkingDelta { text } => {
                             // 思考链：全文累积落历史（工具轮必须回传，见
                             // message.rs），同时实时广播给 UI 渲染思考块
                             thinking_response.push_str(&text);
-                            let _ = self.event_tx.send(AgentEvent::Thinking { text });
+                            let _ = self.event_tx.send(AgentEvent::ThinkingDelta { text });
                         }
                         StreamEvent::Done { usage: u } => { usage = Some(u); break; }
                     }

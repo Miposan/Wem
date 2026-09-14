@@ -28,7 +28,7 @@ use crate::agent::tools::ToolRegistry;
 /// 顶层编排器（daemon 持有一个实例）
 ///
 /// registry 与 hooks 是共享可替换状态（RwLock）：reload_config 原地换新，
-/// AgentLoop 持同一 Arc，正在跑的 loop 下一轮 turn 即用新配置（当前轮不中断）。
+/// AgentLoop 持同一 Arc，正在跑的 run 下一轮 loop 即用新配置（当前轮不中断）。
 pub struct AgentHub {
     session_manager: Arc<SessionManager>,
     registry: Arc<RwLock<ModelRegistry>>,
@@ -56,7 +56,7 @@ impl AgentHub {
     /// 热重载 agent 配置：读配置 → 重建 providers/registry/hooks → 全部成功才提交。
     /// 两阶段提交：全局配置快照与 registry/hooks 同批替换——任一步失败全部保留旧态
     /// （避免「全局新配置 + 运行时旧状态」的分裂）。
-    /// 生效语义：下一轮 turn（正在跑的 turn 不中断）。
+    /// 生效语义：下一轮 loop（正在跑的 loop 不中断）。
     /// 不在热更范围（重启生效）：MCP 连接与工具集、server 绑定、数据库路径。
     /// 热重载：调用方（daemon 的 config_watcher / 配置写 RPC）读好配置传入，
     /// core 不自己读文件——配置文件的读取是 daemon 的职责
@@ -245,10 +245,10 @@ impl AgentHub {
     /// 手动触发压缩（/compact 命令用）。走与自动压缩同一条 compact 管线：
     /// 追加 boundary + LLM 摘要 + 刷新派生视图。
     ///
-    /// 与 turn 互斥：自动压缩在 loop 的 turn 间隙执行，手动压缩必须避开进行中的
-    /// turn——压缩把旧事件收进摘要，而 turn 的工具结果随后才落流，会产生孤儿
+    /// 与 loop 互斥：自动压缩在 loop 的 loop 间隙执行，手动压缩必须避开进行中的
+    /// loop——压缩把旧事件收进摘要，而 loop 的工具结果随后才落流，会产生孤儿
     /// tool_result（协议 400）。检查与占位在同一把 runtime 锁内完成（start_chat
-    /// 的检查+置 Running 也在锁内），压缩期间新 turn 被 SessionBusy 拒绝。
+    /// 的检查+置 Running 也在锁内），压缩期间新 loop 被 SessionBusy 拒绝。
     pub async fn force_compact(&self, id: &str) -> Result<(), String> {
         let session = self.session_manager.get_session(id)
             .ok_or_else(|| "会话不存在".to_string())?;
@@ -262,7 +262,7 @@ impl AgentHub {
                 | wem_protocol::event::SessionState::WaitingApproval) {
                 return Err("会话进行中，完成当前回复后再压缩".to_string());
             }
-            // 占位（不发事件）：压缩期间 start_chat 因 Running 拒绝新 turn
+            // 占位（不发事件）：压缩期间 start_chat 因 Running 拒绝新 loop
             rt.set_state(wem_protocol::event::SessionState::Running);
         }
 
@@ -306,8 +306,8 @@ impl AgentHub {
 
     // ─── 内部 ────────────────────────────────────────────────
 
-    /// 消费后台任务完成通知：触发新 turn 让模型消化结果 + 广播 SystemNotice
-    /// （客户端提示条）。通知只在 turn 成功启动时广播一次——先广播再启动的话，
+    /// 消费后台任务完成通知：触发新 loop 让模型消化结果 + 广播 SystemNotice
+    /// （客户端提示条）。通知只在 loop 成功启动时广播一次——先广播再启动的话，
     /// 会话忙时回队重试会每 500ms 重复广播同一条通知刷屏。会话不存在
     /// （已销毁）则丢弃。daemon 启动时 spawn 此循环。
     pub async fn watch_background_tasks(self: Arc<Self>) {

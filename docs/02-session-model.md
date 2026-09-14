@@ -25,7 +25,7 @@ Session（容器，绑定 workspace）
  └─ chat 流（append-only 事件流，全员共写）
 ```
 
-- **多个主 agent 平级并存**，各自独立 AgentConfig / AgentRuntime，可并行各自的 turn
+- **多个主 agent 平级并存**，各自独立 AgentConfig / AgentRuntime，可并行各自的 loop
 - 子 agent 从属（`parent_actor` 指向拉它的主 agent），不能再拉人（防爆炸）
 - 新建聊天室默认带一个主 agent；后续可拉更多
 - 子 agent 在 UI 默认收起（流里只显示「A 拉了 A1 → 摘要」，点开看全程）
@@ -34,7 +34,7 @@ Session（容器，绑定 workspace）
 
 每条事件带 `actor`（发言人：`user` 或 agent_id）+ `audience`（收件人：`None` = 广播，`Some(agent_id)` = 定向 @）。
 agent 组装上下文时的过滤规则：@我的 + 我发言的上下文 + 我入群后的广播 + 其他内容的摘要层。
-用户插话给干活中的 agent = 定向 @ 注入当前 turn（steer 语义）。
+用户插话给干活中的 agent = 定向 @ 注入当前 loop（steer 语义）。
 
 ### 概念分层（命名）
 
@@ -66,8 +66,8 @@ room_participants （room_id, actor_id, kind, parent_actor, joined_at）        
 | `room_meta` | workspace、title | 落盘物化标志（首条消息时写） |
 | `agent_joined` | kind（user/main/sub）、parent_actor | 拉人进房 |
 | `agent_left` | — | 退房 |
-| `turn_start` | actor | — |
-| `turn_end` | reason: completed / interrupted / aborted | 崩溃恢复时合成 interrupted 闭合 |
+| `loop_start` | actor | — |
+| `loop_end` | reason: completed / interrupted / aborted | 崩溃恢复时合成 interrupted 闭合 |
 | `user_message` | Message、actor、audience | — |
 | `assistant_message` | Message、actor | 含 tool_use / tool_result（Message 内容块） |
 | `compact_boundary` | agent_id、shadowed（seq 区间）、摘要 Message | 压缩投影标记，只落在 tool 配对完整边界 |
@@ -77,11 +77,11 @@ room_participants （room_id, actor_id, kind, parent_actor, joined_at）        
 | 阶段 | 行为 |
 |------|------|
 | 创建 | daemon 只建内存态 + 生成 id；**首条 user_message 才写 room_meta + participants 落盘**（空房零残留） |
-| 活跃 | 常驻内存；事件逐条 append（写盘时机：每 turn 结束批量） |
-| 冷却 | 无活跃 turn 且空闲超时的 room 从内存卸载（LRU；后续子 agent 高频生灭时 LRU 只驱逐子 agent 的） |
+| 活跃 | 常驻内存；事件逐条 append（写盘时机：每 loop 结束批量） |
+| 冷却 | 无活跃 loop 且空闲超时的 room 从内存卸载（LRU；后续子 agent 高频生灭时 LRU 只驱逐子 agent 的） |
 | resume | 惰性装载：读事件流 → `derive_messages` 折叠派生 → 内存驻留 |
 | 压缩 | 追加 `compact_boundary`；**原始历史永不改写**，可回看可审计 |
-| 崩溃 | 重启后发现 `turn_start` 无 `turn_end` → 合成 `turn_end(interrupted)` 闭合（deepseek 修复模式） |
+| 崩溃 | 重启后发现 `loop_start` 无 `loop_end` → 合成 `loop_end(interrupted)` 闭合（deepseek 修复模式） |
 | 删除 | 删事件 + 删索引行 + 删成员（归档后续按需加） |
 
 ### 派生规则（`derive_messages`）
@@ -119,6 +119,6 @@ workspace 绑定与项目锚定：room 按 workspace（目录）分组，`worksp
 ## 实施边界
 
 已落地：存储结构、事件模型、生命周期（惰性物化/冷启动/惰性 resume/追加式压缩/崩溃修复）、全端命名迁移、单主 agent 的行为路径、项目锚定（workspace 规范化 + 过滤 + 聚合）。
-未落地（结构就位、行为后续）：多主 agent 并行 turn、spawn 子 agent 的工具、@ 注入（steer）、多视角压缩（boundary 已带 agent_id 字段）、空闲房间 LRU 卸载、fork。
+未落地（结构就位、行为后续）：多主 agent 并行 loop、spawn 子 agent 的工具、@ 注入（steer）、多视角压缩（boundary 已带 agent_id 字段）、空闲房间 LRU 卸载、fork。
 
 命名规则：**session 全称贯穿所有公开面**（类型/表/RPC/方法/参数），`session` 一词退役。

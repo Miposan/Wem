@@ -59,7 +59,7 @@ pub const CREATE_SESSION_EVENTS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS session_events (
     session_id TEXT NOT NULL,
     seq        INTEGER NOT NULL,               -- 会话内单调递增
-    type       TEXT NOT NULL,                  -- session_meta/turn_start/turn_end/message/compact_boundary
+    type       TEXT NOT NULL,                  -- session_meta/loop_start/loop_end/message/compact_boundary
     actor      TEXT,                           -- 发言人："user" 或 "main"（控制事件可空）
     data       TEXT NOT NULL,                  -- JSON: 事件载荷（Message / 元信息）
     created_at TEXT NOT NULL,                  -- ISO 8601

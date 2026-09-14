@@ -13,13 +13,13 @@
 
 ## 为什么是事件溯源，不是消息表
 
-最容易想到的存储是「一张 messages 表存对话」。Wem 没这么做：每个 session 存一串按 seq 递增的事件（session_events 表），消息、turn 边界、成员变更、压缩标记全部是事件。「当前对话」是从事件流派生的视图，派生结果缓存在内存（Session 结构）。
+最容易想到的存储是「一张 messages 表存对话」。Wem 没这么做：每个 session 存一串按 seq 递增的事件（session_events 表），消息、loop 边界、成员变更、压缩标记全部是事件。「当前对话」是从事件流派生的视图，派生结果缓存在内存（Session 结构）。
 
 选事件溯源的理由，每条都有实际后果：
 
 **压缩不改写历史。** 如果存的是消息列表，压缩（把早期对话摘成摘要）就得删改旧行。事件流的解法：追加一条 CompactBoundary 事件（带摘要消息），派生时跳过被遮蔽段、在头部插入摘要——原始事件永远在盘上，你随时可以「看看压缩前到底说了什么」（审计可回放）。这是上下文管理（[03-context-manager.md](03-context-manager.md)）能成立的地基。
 
-**崩溃恢复有依据。** turn 是跨多条事件的过程（turn_start → 消息 → 工具结果 → turn_end）。进程被杀时 turn 断在中间——派生时能检测到（有 start 没 end），启动时统一补 turn_end(interrupted)（repair_unclosed_turns，daemon 启动跑一次）。消息表模式下这个状态没法表达。
+**崩溃恢复有依据。** loop 是跨多条事件的过程（loop_start → 消息 → 工具结果 → loop_end）。进程被杀时 loop 断在中间——派生时能检测到（有 start 没 end），启动时统一补 loop_end(interrupted)（repair_unclosed_turns，daemon 启动跑一次）。消息表模式下这个状态没法表达。
 
 **多类型事件统一在一条时间线。** 元数据（workspace + 主 agent 配置，都在 Meta 事件里）、消息、压缩边界都是事件——恢复会话时从同一条流里读出全部状态，不需要第二张表对齐。
 

@@ -13,13 +13,13 @@ loop_runner.rs（754 行）加 tool_executor.rs（367 行），是「一次用�
 
 ### 一次模型调用的边界：TurnInput 与 ModelOutput
 
-`TurnInput` 是「发给模型的东西」，在一次 turn 开始时定格（loop_runner.rs:166）：
+`TurnInput` 是「发给模型的东西」，在一次 loop 开始时定格（loop_runner.rs:166）：
 
 ```rust
 struct TurnInput {
     model: String,                              // 本次使用的模型（空名已在 prepare 回退默认）
-    provider: Option<Arc<dyn Provider>>,        // 路由结果；turn 内不再二次解析
-                                                //   （热重载落 turn 中途时组装与请求不 miss）
+    provider: Option<Arc<dyn Provider>>,        // 路由结果；loop 内不再二次解析
+                                                //   （热重载落 loop 中途时组装与请求不 miss）
     system: String,                             // system prompt（ContextManager 组装产物）
     tool_defs: Vec<ToolDef>,                    // 工具定义（发给 LLM 的格式，按白名单过滤）
     allowed_tools: Vec<String>,                 // 允许的工具名（传给工具执行）
@@ -137,11 +137,11 @@ ModelOutput ──模型还要工具吗？──▶ execute_tools()（tool_execu
 - 设置上下文窗口：模型的 ctx 声明（wem.json 里模型条目的 ctx 字段）覆盖全局默认 200k，调 ContextManager::set_window_for_model
 - ContextManager.assemble 组装上下文：预算预判（估算超阈值先压缩再组装）、system prompt（模板加环境快照）、历史消息视图、工具定义
 
-产出一个 TurnInput：模型、端点、system、消息列表、工具定义。这个结构在 turn 开始时定格——同一轮里组装计量和实际请求对着同一个端点，热重载落在 turn 中途时不会错位。
+产出一个 TurnInput：模型、端点、system、消息列表、工具定义。这个结构在 loop 开始时定格——同一轮里组装计量和实际请求对着同一个端点，热重载落在 loop 中途时不会错位。
 
 **第 3 步：stream_model_response。** 调 provider 的 stream()，收三种流式事件：文本增量（立即广播 TextDelta，UI 实时渲染）、思考链（Thinking 事件）、工具调用（跨多个 delta 拼参数 JSON，结束后广播 ToolCallBegin）。网络失败走重试（指数退避，重试策略在 retry.rs），带 usage 校准上下文计量。
 
-**第 4 步：没有工具调用就结束。** 模型给了纯文本回答，落库、发 TurnEnd 加 RunSettled、phase 转 Completed。
+**第 4 步：没有工具调用就结束。** 模型给了纯文本回答，落库、发 LoopEnd 加 RunSettled、phase 转 Completed。
 
 **第 5 步：有工具调用，进入 execute_tools（见「工具批次」节）。** 执行完落库，回到第 2 步——模型看到工具结果，决定继续调用还是收工。
 
@@ -151,7 +151,7 @@ ModelOutput ──模型还要工具吗？──▶ execute_tools()（tool_execu
 
 场景：模型正在跑一个 5 分钟的 shell 命令，你按 Ctrl+C。
 
-链路：TUI 发 abort RPC → hub 的 abort_session → runtime.cancel.cancel() → loop 在三个检查点感知（每个 turn 开始、流式 select、工具执行 select）→ 中断收尾。
+链路：TUI 发 abort RPC → hub 的 abort_session → runtime.cancel.cancel() → loop 在三个检查点感知（每个 loop 开始、流式 select、工具执行 select）→ 中断收尾。
 
 关键设计：**取消令牌挂在 runtime 上，每轮 start_chat_stream 换新的**。CancellationToken 是一次性信号，cancel 之后永久生效。曾经令牌挂在会话上、从不更换——第一次 Ctrl+C 之后，后续所有对话一起步就检查到「已取消」直接退出，中断一次会话就废了。2026-08-20 修复：换成「这一轮」的语义，abort 中止当前轮，下一轮新令牌，会话继续用。
 
@@ -171,17 +171,17 @@ ModelOutput ──模型还要工具吗？──▶ execute_tools()（tool_execu
 
 **落库。** persist_tool_results 把整批结果合并成一条 user 消息（与 assistant 的 ToolUse 一一对应相邻——Anthropic 要求全部 tool_result 在紧跟的下一条 user 消息里，不能拆多条），经 persist 回调写进事件流，同时每个结果发 ToolCallEnd 事件。结果摘要上限 16KB：diff 类要完整（UI 看不全改动就没意义），超大结果（整文件读取）截断——那是给模型看的，UI 只要摘要。
 
-## turn 边界事件
+## loop 边界事件
 
-工具批次完成处发 TurnEnd；整个运行真正结束发 RunSettled。为什么是两个事件：RunSettled 之前 loop 可能自己再转起来（自动压缩触发、排队消息续跑），TurnEnd 给 hook 系统提供每个 turn 的边界信号。UI 只消费 RunSettled 恢复输入态。语义对齐 Pi 的 agent_end / agent_settled（调研见 notes-pi-agent.md 第 2 节）。
+工具批次完成处发 LoopEnd；整个运行真正结束发 RunSettled。为什么是两个事件：RunSettled 之前 loop 可能自己再转起来（自动压缩触发、排队消息续跑），LoopEnd 给 hook 系统提供每个 loop 的边界信号。UI 只消费 RunSettled 恢复输入态。语义对齐 Pi 的 agent_end / agent_settled（调研见 notes-pi-agent.md 第 2 节）。
 
 ## 后台任务
 
 场景：模型跑 cargo test，预计 10 分钟，它选了 run_in_background。
 
-shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager（exec/background.rs）托管进程：输出写临时文件，完成时经通知通道触发 hub 的 watch_background_tasks 常驻循环——广播 SystemNotice（UI 提示条「任务 xxx 完成」）加启动新 turn 让模型消化结果。
+shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager（exec/background.rs）托管进程：输出写临时文件，完成时经通知通道触发 hub 的 watch_background_tasks 常驻循环——广播 SystemNotice（UI 提示条「任务 xxx 完成」）加启动新 loop 让模型消化结果。
 
-一个细节：通知只在 turn 成功启动时广播一次。会话忙时通知回队每 500ms 重试，如果广播不幂等就会刷屏。
+一个细节：通知只在 loop 成功启动时广播一次。会话忙时通知回队每 500ms 重试，如果广播不幂等就会刷屏。
 
 后台任务正在从「后台 shell 命令」泛化为统一抽象（bash 命令与 fork 出去的 run 同为 BackgroundTask，见下节）——本节的托管、通知、回流机制是两种任务共用的地基。
 
@@ -192,9 +192,9 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 ### 参照系：忙时输入，四家怎么处理
 
 - **Codex**：steer input 排队，下一次采样请求前合并进上下文。轻到几乎没有机制——还区分「送达≠开工」：send_message 只投递不触发新轮次，followup_task 才触发。
-- **Claude Code**：没有 mid-turn steer——query 循环内无输入入口，turn 进行中到达的新输入由 QueryEngine 排队、本轮结束重放，interrupt() 负责中断（query.ts:875-878、:1158）。忙时输入粒度比 Codex 粗，「打断」由 interrupt 单独承担。
-- **dsh**：最完备的 inbox 模型。两条有序队列（next-turn / next-step），一个原语 `send(message, target, wakeup)`，followup/steer/inject 是三个预设；claim 规则明确（step 边界取全部 next-step，turn 边界加取一条 next-turn）；**pending 的每次变更都是 durable 事件**，重放可还原；`cancel(cause, {keepInbox})` 区分「取消执行」与「丢弃队列」。
-- **Pi**：两层 while——内层 turn 开始前问一次「有没有 steer」，外层判终止时问一次「有没有 followUp」。关键洞察：这两个「问」是注入的回调（getSteeringMessages / getFollowUpMessages），**loop 只约定排空时机，不管队列在哪**——会话层、扩展、远程客户端都能塞，loop 一行不改。
+- **Claude Code**：没有 mid-loop steer——query 循环内无输入入口，loop 进行中到达的新输入由 QueryEngine 排队、本轮结束重放，interrupt() 负责中断（query.ts:875-878、:1158）。忙时输入粒度比 Codex 粗，「打断」由 interrupt 单独承担。
+- **dsh**：最完备的 inbox 模型。两条有序队列（next-loop / next-step），一个原语 `send(message, target, wakeup)`，followup/steer/inject 是三个预设；claim 规则明确（step 边界取全部 next-step，loop 边界加取一条 next-loop）；**pending 的每次变更都是 durable 事件**，重放可还原；`cancel(cause, {keepInbox})` 区分「取消执行」与「丢弃队列」。
+- **Pi**：两层 while——内层 loop 开始前问一次「有没有 steer」，外层判终止时问一次「有没有 followUp」。关键洞察：这两个「问」是注入的回调（getSteeringMessages / getFollowUpMessages），**loop 只约定排空时机，不管队列在哪**——会话层、扩展、远程客户端都能塞，loop 一行不改。
 
 共识清晰：**不拒绝、入队、在边界合并**。分歧只在队列放哪（loop 回调 / 集中 inbox / 客户端）和 durable 程度。
 
@@ -206,20 +206,20 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 
 **投递模式**。session.send 加可选参数 delivery：
 
-- `steer`：入 next-step 队列。下一个 turn 的 prepare_turn 组装前并入消息列表，模型这一轮就看到——适合「别动测试文件」这种即时纠正。
-- `followUp`：入 next-turn 队列。run 的终止判定前检查：队列非空则不结算，取全部（按序）作为新输入继续跑——适合「干完顺便把文档也更新了」。
+- `steer`：入 next-step 队列。下一个 loop 的 prepare_turn 组装前并入消息列表，模型这一轮就看到——适合「别动测试文件」这种即时纠正。
+- `followUp`：入 next-loop 队列。run 的终止判定前检查：队列非空则不结算，取全部（按序）作为新输入继续跑——适合「干完顺便把文档也更新了」。
 - 缺省语义：会话空闲 = 开工（现状不变）；忙时缺省 = followUp（向后兼容——TUI 现有的本地排队转正为 followUp，行为连续）。SessionBusy 从此只存在于会话已销毁的场景。◆
 
-**队列所有权与持久化**。runtime 持两条 FIFO（next-step / next-turn）。每次入队/出队落 SessionEvent——新增 `InputQueued { delivery, message }` 与 `InputClaimed { ids }`（serde default，旧事件流不受影响）。这让我们比 Pi 的回调方案更进一步：Pi 的队列在会话层内存里，daemon 重启即丢；我们的队列重放可还原，崩溃恢复有据可依。
+**队列所有权与持久化**。runtime 持两条 FIFO（next-step / next-loop）。每次入队/出队落 SessionEvent——新增 `InputQueued { delivery, message }` 与 `InputClaimed { ids }`（serde default，旧事件流不受影响）。这让我们比 Pi 的回调方案更进一步：Pi 的队列在会话层内存里，daemon 重启即丢；我们的队列重放可还原，崩溃恢复有据可依。
 
 **排空点**（Pi 的时机语义 + dsh 的 claim 规则）：
 
 1. **step 边界**（prepare_turn 开始，组装之前）：取空 next-step 队列，消息按序并入本轮输入。正在审批挂起也照排——审批超时 Deny 后循环继续，下一个边界自然吃到。
-2. **run 终止判定**（自然停止、无工具调用时）：next-turn 队列非空 → 取全部作为新输入继续，不落 TurnEnd{Completed}。RunSettled 只在两队列皆空时才发——「尘埃落定」语义不变。
+2. **run 终止判定**（自然停止、无工具调用时）：next-loop 队列非空 → 取全部作为新输入继续，不落 LoopEnd{Completed}。RunSettled 只在两队列皆空时才发——「尘埃落定」语义不变。
 
-**abort × 队列**。学 dsh 的 keepInbox 区分：abort 取消执行，**清空 next-step（过时的纠正没有意义）、保留 next-turn**；且中止后 followUp **不自动续跑**——用户按停止的语义优先，排着的活等下次显式 send 时按序消费。◆
+**abort × 队列**。学 dsh 的 keepInbox 区分：abort 取消执行，**清空 next-step（过时的纠正没有意义）、保留 next-loop**；且中止后 followUp **不自动续跑**——用户按停止的语义优先，排着的活等下次显式 send 时按序消费。◆
 
-**崩溃恢复**。run 中途 daemon 崩溃，resume 时 repair_unclosed_turns 合成 turn_end(interrupted)（既有机制），未消费的队列条目按序重投为普通用户消息——它们从未被处理过，重投是安全的。◆
+**崩溃恢复**。run 中途 daemon 崩溃，resume 时 repair_unclosed_turns 合成 loop_end(interrupted)（既有机制），未消费的队列条目按序重投为普通用户消息——它们从未被处理过，重投是安全的。◆
 
 **三端归一**。落地后 TUI 删本地单槽（SessionBusy 在正常场景不再出现）；Web 忙时发送自动变 followUp 并显示排队位次；入队广播 SystemNotice（「已排队：第 N 位」），排空不单独广播——消息会以正常的 user 消息出现在流里。
 
@@ -237,7 +237,7 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 
 ### 明确不做
 
-- **nextTurn 第三态**（下个 turn 开始时注入）：与 followUp 的差异只在时机粒度，没有真实需求前不加——投递模式每多一个，三端的 UI 和心智都要跟着长。
+- **nextTurn 第三态**（下个 loop 开始时注入）：与 followUp 的差异只在时机粒度，没有真实需求前不加——投递模式每多一个，三端的 UI 和心智都要跟着长。
 - **inject**（只入上下文不唤醒）：那是 hook 系统 additionalContext 的领地（见 [../06-tools-and-permissions.md](../06-tools-and-permissions.md) 的 hook 扩展设计），不走输入通道。
 - **错误扣留 / 续写重试**（Claude Code 的 max_output_tokens 升级重试）：增强项，等有真实的截断高频场景再立项。截断的基本防御已有——半截 JSON 必然过不了 args 解析（见「工具批次执行」的截断防御）。
 
@@ -278,7 +278,7 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 
 ### 数据结构（已定稿）
 
-**session 流里的足迹只有边界事件。** fork 发生时，session 事件流追加一条 TaskForked；任务落定时追加一条 TaskSettled。run 转后台之前已写进 session 流的事件（turn 开始、已输出的回复、已完成的工具结果）不删不改——append-only 原则；fork 之后的事件改道进任务私有流。用户看到的叙事是：任务的前半段 → 转后台标记 → 将来的落定摘要。
+**session 流里的足迹只有边界事件。** fork 发生时，session 事件流追加一条 TaskForked；任务落定时追加一条 TaskSettled。run 转后台之前已写进 session 流的事件（loop 开始、已输出的回复、已完成的工具结果）不删不改——append-only 原则；fork 之后的事件改道进任务私有流。用户看到的叙事是：任务的前半段 → 转后台标记 → 将来的落定摘要。
 
 ```rust
 // SessionEvent 新增变体
@@ -367,7 +367,7 @@ TaskSettled 进 session 流后，复用现有的 watch_background_tasks 通知�
 
 | 模块 | 职责边界 |
 |---|---|
-| loop_runner | 循环本体：turn 编排、事件广播、取消响应、失败保护 |
+| loop_runner | 循环本体：loop 编排、事件广播、取消响应、失败保护 |
 | tool_executor | execute_tools：权限检查、并发执行、重排 |
 | hub | loop 的启动入口、会话生命周期、abort |
 | session/manager | 事件落库（persist 回调）、runtime 状态（令牌、配置） |

@@ -63,11 +63,11 @@ daemon 通过 WebSocket 推 AgentEvent。每条事件带上 session_id——daem
 | 工具 | ToolCallBegin、ToolCallEnd、StepProgress | 工具卡 |
 | 状态 | PhaseChanged、Usage | 状态栏的上下文占用百分比 |
 | 交互 | PermissionRequired、SystemNotice | 审批浮层、提示条 |
-| 边界 | TurnEnd、RunSettled、Error | 界面恢复输入 |
+| 边界 | LoopEnd、RunSettled、Error | 界面恢复输入 |
 
-TurnEnd 和 RunSettled 是两个不同的时机，容易搞混。TurnEnd 在每个工具批次做完时发：一次模型调用加一轮工具执行结束了，但后面可能还有——自动压缩触发后 loop 会继续转，排队的消息也会让它继续转。RunSettled 只在一切都结束之后发：不会再有自动重试、不会再压缩、没有排队的消息了。
+LoopEnd 和 RunSettled 是两个不同的时机，容易搞混。LoopEnd 在每个工具批次做完时发：一次模型调用加一轮工具执行结束了，但后面可能还有——自动压缩触发后 loop 会继续转，排队的消息也会让它继续转。RunSettled 只在一切都结束之后发：不会再有自动重试、不会再压缩、没有排队的消息了。
 
-界面上「恢复可以输入的状态」要用 RunSettled。TurnEnd 现在没有界面消费者，它是留给以后 hook 系统的：hook 需要知道每个 turn 的边界。这个区分学自 Pi，调研记录在 pi 笔记里。
+界面上「恢复可以输入的状态」要用 RunSettled。LoopEnd 现在没有界面消费者，它是留给以后 hook 系统的：hook 需要知道每个 loop 的边界。这个区分学自 Pi，调研记录在 pi 笔记里。
 
 ## RPC
 

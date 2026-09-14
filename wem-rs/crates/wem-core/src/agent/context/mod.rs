@@ -1,6 +1,6 @@
 //! Context — 上下文管理器（组装 / 验证 / 压缩 / 计量；见 docs/07-context-manager.md）
 //!
-//! 为 agent 服务的特殊实体：每次 agent 行动（turn）前的上下文由它全权处理。
+//! 为 agent 服务的特殊实体：每次 agent 行动（loop）前的上下文由它全权处理。
 //! 设计蓝图见 docs/07-context-manager.md。
 //!
 //! 模块组织：

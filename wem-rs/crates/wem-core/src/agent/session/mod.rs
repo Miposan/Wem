@@ -16,7 +16,7 @@ pub mod events;
 pub mod manager;
 pub mod runtime;
 
-pub use events::{SessionEvent, TurnEndReason};
+pub use events::{SessionEvent, LoopEndReason};
 pub use manager::{SessionManager, MAIN_ACTOR, USER_ACTOR};
 pub use runtime::{AgentRuntime, PendingApproval};
 

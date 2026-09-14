@@ -2,7 +2,7 @@
 //!
 //! 持有 config（能力）、permission（权限）、pending_approval（审批等待）、
 //! cancel（当前轮的取消令牌）等运行时状态。
-//! 取消令牌是「一轮 turn」的生命周期信号（CancellationToken 一次取消即永久
+//! 取消令牌是「一轮 loop」的生命周期信号（CancellationToken 一次取消即永久
 //! 生效），跟随当前轮走：每轮 start 时替换新令牌，abort 取消的只是当前轮，
 //! 下一轮拿到全新令牌——与 state / active_request_id 同为「这一轮」的状态。
 

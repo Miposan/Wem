@@ -13,7 +13,7 @@
 
 ## 定位与职责：四合一
 
-**ContextManager 是为 agent 服务的特殊实体：每次 agent 行动（turn）前的上下文，由它全权处理。**
+**ContextManager 是为 agent 服务的特殊实体：每次 agent 行动（loop）前的上下文，由它全权处理。**
 
 四职责合一（数据耦合决定不可拆：压缩需要计量、压缩改写组装输出、统计计量组装产物）：
 
@@ -45,7 +45,7 @@ pub struct ContextManager {
 }
 
 impl ContextManager {
-    /// 行动前：组装本次 turn 的完整上下文。
+    /// 行动前：组装本次 loop 的完整上下文。
     /// 预算预判（行动前压缩）：估算超阈值 → 先压缩（boundary 追加）→ 再组装。
     /// 永远不带超限上下文去调 LLM。
     pub async fn assemble(&mut self, req: AssembleRequest) -> AssembledContext;
@@ -76,7 +76,7 @@ pub struct AssembledContext {
 }
 ```
 
-**重组频率：每 turn 组装一次**；turn 内多步（工具循环）只增量追加结果，不重组。
+**重组频率：每 loop 组装一次**；loop 内多步（工具循环）只增量追加结果，不重组。
 
 实现注记（2026-08-22 校对）：`append_tool_result` 与 `calibrate` 当前是简化实现——
 估算在每次 assemble 时全量重算（无增量状态），calibrate 只记录 provider 真实值作

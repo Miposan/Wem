@@ -328,7 +328,7 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
             }
         }
     }
-    // 收尾：仍为 Running 的 ToolCard = 历史里没有对应 tool_result（turn 中断/
+    // 收尾：仍为 Running 的 ToolCard = 历史里没有对应 tool_result（loop 中断/
     // 崩溃残留，如被 kill 的 shell 命令）。标记为中断，不显示假 spinner——
     // 否则恢复会话后看到「永不结束」的旋转图标和计时
     for entry in entries.iter_mut() {

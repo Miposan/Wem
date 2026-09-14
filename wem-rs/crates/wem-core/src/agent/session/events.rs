@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use wem_protocol::message::Message;
 use wem_protocol::session::AgentConfig;
 
-/// turn 结束原因（崩溃恢复时合成 interrupted 闭合）
+/// loop 结束原因（崩溃恢复时合成 interrupted 闭合）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TurnEndReason {
+pub enum LoopEndReason {
     /// 正常完成（模型不再调用工具）
     Completed,
     /// 进程中断（崩溃恢复合成 / daemon 被 kill）
@@ -34,10 +34,10 @@ pub enum SessionEvent {
         main_agent: AgentConfig,
     },
     /// 一次执行开始（actor 列标明执行者）
-    TurnStart,
+    LoopStart,
     /// 一次执行结束
-    TurnEnd {
-        reason: TurnEndReason,
+    LoopEnd {
+        reason: LoopEndReason,
     },
     /// 对话消息（user / assistant；tool_use/tool_result 在 Message 内容块里）。
     /// actor 列区分发言人（"user" 或 agent_id）。
@@ -60,8 +60,8 @@ impl SessionEvent {
     pub fn type_name(&self) -> &'static str {
         match self {
             Self::Meta { .. } => "session_meta",
-            Self::TurnStart => "turn_start",
-            Self::TurnEnd { .. } => "turn_end",
+            Self::LoopStart => "loop_start",
+            Self::LoopEnd { .. } => "loop_end",
             Self::Message { .. } => "message",
             Self::CompactBoundary { .. } => "compact_boundary",
         }

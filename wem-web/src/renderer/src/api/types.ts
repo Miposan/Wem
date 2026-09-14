@@ -21,7 +21,7 @@ export type AgentPhase =
 
 export type AgentEvent =
   | { type: 'text_delta'; text: string }
-  | { type: 'thinking'; text: string }
+  | { type: 'thinking_delta'; text: string }
   | { type: 'tool_call_begin'; id: string; name: string; args: unknown }
   | { type: 'tool_call_end'; id: string; result_summary: string }
   | {
@@ -43,7 +43,7 @@ export type AgentEvent =
     }
   /** 系统提示（后台任务完成通知等；客户端按提示条渲染，未适配端忽略） */
   | { type: 'system_notice'; text: string }
-  | { type: 'turn_end' }
+  | { type: 'loop_end' }
   | { type: 'run_settled' }
   | { type: 'error'; message: string }
 
@@ -134,7 +134,7 @@ export type MessageRole = 'system' | 'user' | 'assistant'
 /** 内容块（后端 wem-protocol message.rs ContentBlock，tag="type" 内部标记） */
 export type ContentBlock =
   | { type: 'text'; text: string }
-  | { type: 'thinking'; text: string }
+  | { type: 'thinking_delta'; text: string }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
   /** 合法子块：text / image（与 Anthropic tool_result.content 同构） */
   | { type: 'tool_result'; tool_use_id: string; content: ContentBlock[]; is_error: boolean }

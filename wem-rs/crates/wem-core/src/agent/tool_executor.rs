@@ -10,7 +10,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use tokio::sync::Mutex;
 
-use super::loop_runner::{AgentLoop, PendingToolCall, MAX_TOOL_CONCURRENCY, write_tool_output};
+use super::loop_runner::{AgentLoop, PendingToolCall, MAX_TOOL_CONCURRENCY};
 use wem_protocol::event::{AgentEvent, SessionState};
 use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason};
 
@@ -237,8 +237,17 @@ impl AgentLoop {
         // 若只截成功，一次失败就能塞满上下文窗口。
         if let Some(t) = &tool {
             let max = t.max_result_chars();
-            if result.content.len() > max
-                && let Ok(path) = write_tool_output(&result.content) {
+            if result.content.len() > max {
+                // 全文写临时文件（失败也可忽略：落盘失败就退化为只截断）
+                let saved = std::fs::create_dir_all(std::env::temp_dir().join("wem-tools"))
+                    .and_then(|_| {
+                        let path = std::env::temp_dir()
+                            .join("wem-tools")
+                            .join(format!("{}.txt", uuid::Uuid::new_v4()));
+                        std::fs::write(&path, &result.content).map(|_| path)
+                    })
+                    .ok();
+                if let Some(path) = saved {
                     let total = result.content.len();
                     let cut = result.content.floor_char_boundary(max);
                     let preview = result.content[..cut].to_string();
@@ -249,6 +258,7 @@ impl AgentLoop {
                         path.display()
                     );
                 }
+            }
         }
         // PostToolUse hook（对标 Claude Code，工具执行后通知）
         let post_payload = serde_json::json!({ "tool": &name, "is_error": result.is_error });

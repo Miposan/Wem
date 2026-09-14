@@ -36,7 +36,7 @@ pub async fn init() -> DaemonContext {
     let store = Arc::new(SqliteStore::new(db.clone()));
     let tools = build_tools(&cfg, store.clone()).await;
     let runtime = build_runtime(&cfg, db, model_registry.clone(), tools);
-    // 后台任务完成通知消费循环（广播 SystemNotice + 触发新 turn）
+    // 后台任务完成通知消费循环（广播 SystemNotice + 触发新 loop）
     tokio::spawn(runtime.clone().watch_background_tasks());
     let agent_state = build_agent_state(runtime, &cfg);
 

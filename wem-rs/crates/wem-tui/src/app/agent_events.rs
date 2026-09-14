@@ -15,7 +15,7 @@ use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, format_args_json};
 /// （abort RPC 可能丢失，不能让 UI 永远停在 Cancelling）
 const CANCEL_FORCE_IDLE: Duration = Duration::from_secs(8);
 /// 断联放弃阈值：覆盖 WS 客户端的 1-10s 重连退避；超过说明连接长时间
-/// 未恢复——放弃本 turn（否则 UI 永久停在等待态）
+/// 未恢复——放弃本 loop（否则 UI 永久停在等待态）
 const DISCONNECT_GIVEUP: Duration = Duration::from_secs(15);
 
 impl App {
@@ -62,9 +62,9 @@ impl App {
                 }
     }
 
-    /// turn 进行中断联兜底：事件推送与连接解耦后，重连成功即接上事件流
+    /// loop 进行中断联兜底：事件推送与连接解耦后，重连成功即接上事件流
     /// （Done 能到，UI 自然恢复）；断联超过 DISCONNECT_GIVEUP 说明连接
-    /// 长时间未恢复——放弃本 turn，否则 UI 永久停在等待态。
+    /// 长时间未恢复——放弃本 loop，否则 UI 永久停在等待态。
     /// 健康连接下此检查零副作用。
     fn check_connection_lost(&mut self) {
         let waiting = matches!(
@@ -100,7 +100,7 @@ impl App {
             // 流式输出不再强制跳底：用户翻看过历史时，新内容从底部增长、
             // 视图保持原位（已在底部则渲染层继续贴底跟随）
             AgentEvent::TextDelta { text } => { self.chat.streaming_text.push_str(&text); self.phase = AppPhase::Streaming; }
-            AgentEvent::Thinking { text } => { self.chat.streaming_thinking.push_str(&text); }
+            AgentEvent::ThinkingDelta { text } => { self.chat.streaming_thinking.push_str(&text); }
             AgentEvent::ToolCallBegin { id, name, args } => {
                 let args_str = format_args_json(&args);
                 let summary = if args_str.len() > 80 { format!("{}...", &args_str[..args_str.floor_char_boundary(80)]) } else { args_str };
@@ -115,8 +115,8 @@ impl App {
             AgentEvent::ToolCallEnd { id, result_summary } => {
                 self.chat.finish_tool(&id, result_summary);
             }
-            // 单 turn 结束：UI 无动作；事件为 hook/扩展提供 turn 边界信号
-            AgentEvent::TurnEnd => {}
+            // 单 loop 结束：UI 无动作；事件为 hook/扩展提供 loop 边界信号
+            AgentEvent::LoopEnd => {}
             AgentEvent::StepProgress { step, max_steps } => { self.chat.step = step; self.chat.max_steps = max_steps; }
             AgentEvent::PhaseChanged { phase } => {
                 match phase {
@@ -171,7 +171,7 @@ impl App {
         let Some(text) = self.agent.pending_message.take() else { return };
         // 用户主动发送自己的消息：跟随到自己的消息（区别于"新内容被动到达"）
         self.scroll.auto_follow = true;
-        // 空内容不允许发出（UI 已拦，这里兜底防内部路径把空消息送进 turn）
+        // 空内容不允许发出（UI 已拦，这里兜底防内部路径把空消息送进 loop）
         if text.trim().is_empty() {
             self.phase = crate::app::AppPhase::Idle;
             return;

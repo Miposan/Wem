@@ -51,7 +51,7 @@ pub struct AgentComm {
     /// request_id 发号序列（每条消息唯一——daemon 按它做幂等去重，
     /// 复用同一 id 会让第二条消息起全部被判重复拒绝）
     pub request_seq: u64,
-    /// 连接失联起始时刻（turn 进行中断联超过阈值即放弃等待，防永久卡住）
+    /// 连接失联起始时刻（loop 进行中断联超过阈值即放弃等待，防永久卡住）
     pub disconnected_since: Option<Instant>,
 }
 

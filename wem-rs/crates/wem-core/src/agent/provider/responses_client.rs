@@ -430,7 +430,7 @@ fn parse_stream_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
         "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
             if let Some(delta) = json["delta"].as_str()
                 && !delta.is_empty() {
-                    events.push(Ok(StreamEvent::Thinking { text: delta.to_string() }));
+                    events.push(Ok(StreamEvent::ThinkingDelta { text: delta.to_string() }));
                 }
         }
         // ── 正文 ──
@@ -567,7 +567,7 @@ mod tests {
     fn parse_reasoning_delta() {
         let data = r#"{"type":"response.reasoning_text.delta","delta":"思考中","item_id":"x"}"#;
         let events = parse_stream_event(data);
-        assert!(matches!(events[0], Ok(StreamEvent::Thinking { .. })));
+        assert!(matches!(events[0], Ok(StreamEvent::ThinkingDelta { .. })));
     }
 
     #[test]

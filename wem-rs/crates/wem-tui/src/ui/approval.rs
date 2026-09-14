@@ -11,7 +11,7 @@
 //!   y / Enter → 允许一次
 //!   a       → 允许本次会话（如果有 allow_rule）
 //!   n / Esc → 拒绝
-//!   Ctrl+C  → 中止整个 turn
+//!   Ctrl+C  → 中止整个 loop
 
 use ratatui::{
     Frame,
@@ -114,7 +114,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     ]));
     lines.push(Line::from(vec![
         Span::styled(" [Ctrl+C]", Style::default().fg(theme::subtle()).add_modifier(Modifier::BOLD)),
-        Span::styled(" 中止 turn", Style::default().fg(theme::subtle())),
+        Span::styled(" 中止 loop", Style::default().fg(theme::subtle())),
     ]));
 
     // 构建 Block（边框卡片）

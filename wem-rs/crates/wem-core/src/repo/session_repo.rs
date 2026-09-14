@@ -9,7 +9,7 @@ use rusqlite::{params, Connection};
 use wem_protocol::message::{ContentBlock, Message};
 use wem_protocol::session::{AgentConfig, SessionSummary};
 
-use crate::agent::session::events::{SessionEvent, TurnEndReason};
+use crate::agent::session::events::{SessionEvent, LoopEndReason};
 use crate::repo::Db;
 
 /// 事件行（读出形态；data 已解析为 SessionEvent）
@@ -231,16 +231,16 @@ pub fn delete_session(conn: &Connection, session_id: &str) -> Result<(), rusqlit
 
 // ─── 崩溃修复 ────────────────────────────────────────────────────
 
-/// 启动时修复：会话内有 turn_start 无配对 turn_end → 追加合成 turn_end(interrupted)。
-/// 保证事件流语义闭合（每轮 turn 有始有终）。
+/// 启动时修复：会话内有 loop_start 无配对 loop_end → 追加合成 loop_end(interrupted)。
+/// 保证事件流语义闭合（每轮 loop 有始有终）。
 pub fn repair_unclosed_turns(db: &Db) {
     let conn = crate::repo::init::lock_db(db);
     let orphan: Vec<String> = match conn.prepare(
         "SELECT DISTINCT e.session_id FROM session_events e
-         WHERE e.type = 'turn_start'
+         WHERE e.type = 'loop_start'
            AND NOT EXISTS (
              SELECT 1 FROM session_events t
-             WHERE t.session_id = e.session_id AND t.seq > e.seq AND t.type = 'turn_end'
+             WHERE t.session_id = e.session_id AND t.seq > e.seq AND t.type = 'loop_end'
            )",
     ) {
         Ok(mut stmt) => stmt
@@ -255,9 +255,9 @@ pub fn repair_unclosed_turns(db: &Db) {
             &conn,
             &session_id,
             Some("system"),
-            &SessionEvent::TurnEnd { reason: TurnEndReason::Interrupted },
+            &SessionEvent::LoopEnd { reason: LoopEndReason::Interrupted },
             &now,
         );
-        tracing::warn!("会话 {session_id} 有未闭合 turn，已合成 interrupted 收尾");
+        tracing::warn!("会话 {session_id} 有未闭合 loop，已合成 interrupted 收尾");
     }
 }

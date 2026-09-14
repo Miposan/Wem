@@ -486,7 +486,7 @@ impl AnthropicStreamParser {
                     }
                     Some("thinking_delta") => {
                         if let Some(thinking) = delta["thinking"].as_str() {
-                            events.push(Ok(StreamEvent::Thinking { text: thinking.to_string() }));
+                            events.push(Ok(StreamEvent::ThinkingDelta { text: thinking.to_string() }));
                         }
                     }
                     _ => {}

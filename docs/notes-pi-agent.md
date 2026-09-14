@@ -19,18 +19,18 @@ Pi（badlogic/pi-mono，作者 Mario Zechner）是一个 TypeScript 写的 agent
 - `steer`：打断当前输出，把这句话注入到下一次模型调用前——模型下一轮就知道
   「别动测试文件」，不用等整个任务跑完
 - `followUp`：排在后面，agent 这轮干完活自动接着处理
-- `nextTurn`：下个 turn 开始时注入（和 steer 的区别在时机粒度）
+- `nextTurn`：下个 loop 开始时注入（和 steer 的区别在时机粒度）
 
 **背后的实现**（agent-loop.ts）值得单独说，因为它决定了这个能力好不好移植。Pi 的主循环是两层 while：
 
-- 内层处理 turn：每个 turn 开始前，问一次「有没有排队的 steer 消息」，有就先塞进
+- 内层处理 loop：每个 loop 开始前，问一次「有没有排队的 steer 消息」，有就先塞进
   上下文再调模型
 - 外层处理续跑：模型说完了、没有工具要执行、本来该结束的时候，问一次「有没有
   followUp 消息」，有就当作新输入继续跑
 
 关键设计：这两个「问一次」在 Pi 里不是 loop 自己的队列，是外部注入的回调（`getSteeringMessages()` / `getFollowUpMessages()`）。loop 只约定排空的时机，不管消息从哪来、怎么存。所以会话层、扩展系统、远程客户端都可以往里塞消息，loop 一行不用改。
 
-**我们怎么学**：把 steer 语义做进服务端。session.send 在 Running 时不再拒绝，改为按投递模式入服务端队列；loop_runner 在 turn 间隙排空。之后 TUI 的客户端排队删掉，Web 端白得这个能力，三端行为一致。这是协议加字段 + loop 加排空点的中等改动。
+**我们怎么学**：把 steer 语义做进服务端。session.send 在 Running 时不再拒绝，改为按投递模式入服务端队列；loop_runner 在 loop 间隙排空。之后 TUI 的客户端排队删掉，Web 端白得这个能力，三端行为一致。这是协议加字段 + loop 加排空点的中等改动。
 
 ## 2. 「回复结束」其实是两件事
 
@@ -45,7 +45,7 @@ Pi（badlogic/pi-mono，作者 Mario Zechner）是一个 TypeScript 写的 agent
 
 UI 恢复「可输入」状态用 settled 才对；而 hook/扩展可能需要 agent_end 这个更早的时机（比如每次运行完做一次记录，不管后面还续不续）。
 
-**我们怎么学**：AgentEvent 拆出 TurnEnd 和 RunSettled 两个变体，语义对齐这两个词。改动小，但要在做 hook 系统之前拆——事件是 hook 的地基，地基的语义先立住。
+**我们怎么学**：AgentEvent 拆出 LoopEnd 和 RunSettled 两个变体，语义对齐这两个词。改动小，但要在做 hook 系统之前拆——事件是 hook 的地基，地基的语义先立住。
 
 ## 3. 压缩之后，模型还记得什么
 
@@ -78,11 +78,11 @@ UI 恢复「可输入」状态用 settled 才对；而 hook/扩展可能需要 a
 
 场景：任务跑到第 20 轮，你发现这个模型不行，切到另一个。希望下一轮立刻用新模型，而不是等整个任务结束。
 
-**Pi 的行为**：每个 turn 结束后有一个钩子 `prepareNextTurn`，可以返回替换——换上下文、换模型、换思考档位。中途切模型是内建能力，不是特殊路径。
+**Pi 的行为**：每个 loop 结束后有一个钩子 `prepareNextTurn`，可以返回替换——换上下文、换模型、换思考档位。中途切模型是内建能力，不是特殊路径。
 
-**Wem 现状**：每轮路由解析已经支持（每轮从 registry 解析当前模型），差距只有一处：模型名取的是 turn 开始时的 config 快照，中途改配置要下一轮才吃到。把快照换成每 turn 重读就补齐了。
+**Wem 现状**：每轮路由解析已经支持（每轮从 registry 解析当前模型），差距只有一处：模型名取的是 loop 开始时的 config 快照，中途改配置要下一轮才吃到。把快照换成每 loop 重读就补齐了。
 
-顺带一个 turn 间隙的细节：Pi 在输出因 token 上限被截断时（stopReason === "length"），该消息里的全部工具调用**主动判失败、不执行**——截断的参数可能是半截 JSON，执行结果不可预期。我们现在会让它带半截参数去执行，报错语义模糊。补一个判断的事。
+顺带一个 loop 间隙的细节：Pi 在输出因 token 上限被截断时（stopReason === "length"），该消息里的全部工具调用**主动判失败、不执行**——截断的参数可能是半截 JSON，执行结果不可预期。我们现在会让它带半截参数去执行，报错语义模糊。补一个判断的事。
 
 ## 5. 更远处的三样（记录在案，暂不动手）
 
@@ -121,7 +121,7 @@ Wem 的差距在一处：daemon 的 ws 模块和 TUI 的 ws_client 各自手拼 
 | # | 项 | 成本 | 依赖 |
 |---|---|---|---|
 | 1 | 结构化压缩摘要 + 文件操作史 | 小 | 无 |
-| 2 | Done 拆 TurnEnd / RunSettled | 小 | 无，但要在 hook 之前 |
+| 2 | Done 拆 LoopEnd / RunSettled | 小 | 无，但要在 hook 之前 |
 | 3 | 截断时 fail 全部 tool_call | 小 | 无 |
 | 4 | 每轮重读模型配置 | 小 | 无 |
 | 5 | 服务端 steer 队列 | 中 | 协议加投递模式字段 |

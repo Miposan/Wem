@@ -6,7 +6,7 @@
 //! - 冷启动：daemon 重启后不预装载任何会话；load_session 按需从事件流派生
 //! - 事件追加：append_session_event 纯 DB 操作（唯一写入路径），内存派生缓存由
 //!   AgentLoop（async 侧）自行维护
-//! - 崩溃修复：with_db 时合成未闭合的 turn_end(interrupted)
+//! - 崩溃修复：with_db 时合成未闭合的 loop_end(interrupted)
 
 use std::sync::Arc;
 
@@ -57,7 +57,7 @@ impl SessionManager {
         Self { sessions: DashMap::new(), db: None, global_policy: ContextPolicy::default(), all_events_tx }
     }
 
-    /// 带 DB 构造（daemon）：启动时修复未闭合 turn，不做任何预装载（冷启动）。
+    /// 带 DB 构造（daemon）：启动时修复未闭合 loop，不做任何预装载（冷启动）。
     /// global_policy 来自 wem.json [agent].context_policy（全局默认，AgentConfig 可覆盖）。
     pub fn with_db(db: Db, global_policy: ContextPolicy) -> Self {
         crate::repo::session_repo::repair_unclosed_turns(&db);
@@ -219,7 +219,7 @@ impl SessionManager {
         }
     }
 
-    /// 销毁会话：先取消运行中的 turn，再卸载内存 + 删 DB（事件 + 索引 + 成员）
+    /// 销毁会话：先取消运行中的 loop，再卸载内存 + 删 DB（事件 + 索引 + 成员）
     pub fn destroy_session(&self, id: &str) -> bool {
         if let Some(entry) = self.sessions.get(id)
             && let Ok(rt) = entry.runtime.try_lock() {

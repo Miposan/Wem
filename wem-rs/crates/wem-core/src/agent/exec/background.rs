@@ -1,8 +1,8 @@
 //! Background — 后台任务管理（shell_exec 的 run_in_background 模式）
 //!
-//! 长命令（构建/测试/安装）不必阻塞 turn：spawn 后立即返回 task_id，
+//! 长命令（构建/测试/安装）不必阻塞 loop：spawn 后立即返回 task_id，
 //! 输出落盘；完成时经 notify channel 通知 hub（广播 SystemNotice + 触发
-//! 新 turn 让模型消化结果——对标 ZCode 的 task-notification 语义）。
+//! 新 loop 让模型消化结果——对标 ZCode 的 task-notification 语义）。
 //! 会话销毁（cancel token 触发）时后台任务一并终止，防孤儿进程。
 
 use std::path::PathBuf;

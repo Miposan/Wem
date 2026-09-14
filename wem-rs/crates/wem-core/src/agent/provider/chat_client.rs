@@ -448,7 +448,7 @@ impl ChatStreamParser {
                 // 思考链 → Thinking
                 if let Some(t) = delta[self.thinking_key].as_str()
                     && !t.is_empty() {
-                            events.push(Ok(StreamEvent::Thinking { text: t.to_string() }));
+                            events.push(Ok(StreamEvent::ThinkingDelta { text: t.to_string() }));
                         }
 
                 // 正文 → TextDelta
@@ -521,7 +521,7 @@ mod tests {
         // GLM/DeepSeek 思考链：reasoning_content（事实标准字段名）
         let data = r#"{"choices":[{"delta":{"reasoning_content":"思考中..."}}]}"#;
         let events = ChatStreamParser::new().parse_event(data);
-        assert!(matches!(events[0], Ok(StreamEvent::Thinking { .. })));
+        assert!(matches!(events[0], Ok(StreamEvent::ThinkingDelta { .. })));
     }
 
     #[test]

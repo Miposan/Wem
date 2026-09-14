@@ -31,7 +31,7 @@ pub enum StreamEvent {
     ToolCallBegin { id: String, name: String },
     ToolCallDelta { id: String, args_json: String },
     ToolCallEnd { id: String },
-    Thinking { text: String },
+    ThinkingDelta { text: String },
     Done { usage: TokenUsage },
 }
 

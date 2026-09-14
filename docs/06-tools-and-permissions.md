@@ -72,7 +72,7 @@ Pi 走的是代码级扩展路线：七类注册面（工具、命令、事件�
 
 两个教训（都是实测踩的）：曾经只有超时一路——用户 Ctrl+C 后 loop 退了但 shell 还在傻等到超时，一个 19 分钟的命令锁死整个对话，后续每条消息都排队被取消。曾经不限 timeout_secs——模型可以设超长超时绕过保护（2026-08-20 补上限）。
 
-长任务的正道是 run_in_background：立即返回任务 id，完成后 SystemNotice 通知加新 turn（见 agent-loop/02-loop.md 的后台任务节）。
+长任务的正道是 run_in_background：立即返回任务 id，完成后 SystemNotice 通知加新 loop（见 agent-loop/02-loop.md 的后台任务节）。
 
 ### web_fetch 的 SSRF 防线
 

@@ -1,6 +1,6 @@
 //! 事件协议 — daemon 推给客户端的实时事件包
 //!
-//! message（message.rs）存的是已经完成的对话记录；本文件描述的是
+//! 本文件描述的是
 //! 「正在发生的事」：内核把过程切成一个个小包发出，界面收到一个显示一个。
 //! 典型一幕：AI 回复的每个字是一个 AgentEvent::TextDelta，
 //! 终端上文字一个个蹦出来，就是界面在逐包渲染。
@@ -13,7 +13,7 @@
 //! ## 一次对话的事件流（按发生顺序）
 //!
 //! ```text
-//! PhaseChanged(准备) → Thinking(思考文字)* → TextDelta(回复片段)*
+//! PhaseChanged(准备) → ThinkingDelta(思考文字增量)* → TextDelta(回复片段)*
 //!   → ToolCallBegin(要求用工具) → [PermissionRequired(等你批准)?]
 //!   → ToolCallEnd(结果摘要) → PhaseChanged(回到准备) → …（循环）
 //!   → Usage(本轮 token) → Done
@@ -72,10 +72,22 @@ impl std::fmt::Display for Phase {
 /// 通过 broadcast channel 发出的事件
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum AgentEvent {    TextDelta { text: String },
-    Thinking { text: String },
+/// 循环对外广播的全部事件（一次 run 的可见过程）。
+/// 链路：AgentLoop 经 event_tx 发到会话通道 → 事件泵汇入全局通道 →
+/// 每个连接的转发任务推给客户端（agent.event notification）。
+/// 客户端主要消费：UI 逐字渲染、进度显示、恢复输入态。
+pub enum AgentEvent {
+    /// 模型输出的文本增量（流式逐段到达），UI 逐字拼接渲染
+    TextDelta { text: String },
+    /// 思考链增量（扩展思考），UI 渲染为独立的思考块
+    ThinkingDelta { text: String },
+    /// 模型发起一个工具调用，即将开始执行（id 用于与 ToolCallEnd 配对）
     ToolCallBegin { id: String, name: String, args: serde_json::Value },
+    /// 一个工具执行完成，带结果摘要（超长截断，UI 只看摘要；
+    /// 全量在会话历史里）
     ToolCallEnd { id: String, result_summary: String },
+    /// 工具被权限引擎判为需要用户审批，循环挂起等待决定。
+    /// 决定经 session.resolve_permission 回来后继续或跳过该工具
     PermissionRequired {
         tool_name: String,
         args: serde_json::Value,
@@ -83,14 +95,23 @@ pub enum AgentEvent {    TextDelta { text: String },
         reason: DecisionReason,
         suggestions: Vec<RuleUpdate>,
     },
+    /// 循环进度：当前第几圈。max_steps 恒为 0 = 不限圈数（只显示用）
     StepProgress { step: u32, max_steps: u32 },
+    /// 循环阶段切换（见 Phase 枚举），UI 的过程状态显示
     PhaseChanged { phase: Phase },
-    Usage { input_tokens: u32, output_tokens: u32, context_used: u32, context_max: u32 },
+    /// token 用量：本次调用的输入/输出 token（provider 返回时才有），
+    /// 加上下文占用估算与窗口上限（估算值，provider 不返回时也能更新）
+    Usage { 
+        input_tokens: u32, 
+        output_tokens: u32, 
+        context_used: u32, 
+        context_max: u32 
+    },
     /// 系统提示（后台任务完成通知等非对话方来源的可见信息；客户端按提示条渲染）
     SystemNotice { text: String },
-    /// 单个 turn 结束（一次模型调用 + 工具执行批次完成；后面可能还有
+    /// 单个 loop 结束（一次模型调用 + 工具执行批次完成；后面可能还有
     /// 自动续跑——压缩、排队 followUp 都会让 loop 再转起来）
-    TurnEnd,
+    LoopEnd,
     /// 整个运行尘埃落定：自动重试、压缩、排队续跑都不会再发生。
     /// UI 恢复可输入用这个（对齐 Pi 的 agent_settled 语义）
     RunSettled,

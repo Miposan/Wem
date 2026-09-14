@@ -197,7 +197,7 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
         entries: [...ctx.entries, { kind: 'assistant', id: nextId('a'), content: ev.text }],
       }
     }
-    case 'thinking': {
+    case 'thinking_delta': {
       const last = ctx.entries[ctx.entries.length - 1]
       const startedAt = ctx.thinkingStartedAt ?? Date.now()
       if (last?.kind === 'assistant') {
@@ -253,7 +253,7 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
       return { ...ctx, lastNotice: `ℹ ${ev.text}` }
     case 'usage':
       return { ...ctx, usage: { used: ev.context_used, max: ev.context_max } }
-    case 'turn_end':
+    case 'loop_end':
       return ctx
     case 'run_settled':
       return { ...ctx, streaming: false, activity: null, thinkingStartedAt: null }

@@ -3,7 +3,7 @@
  *
  * 录音（MediaRecorder）→ 音频落插件数据目录（ctx.fs）→
  * 转写（OpenAI 兼容 audio/transcriptions）→ agent 整理（临时会话，
- * 流式 text_delta，turn_end 收尾后销毁会话）。
+ * 流式 text_delta，loop_end 收尾后销毁会话）。
  */
 import type { PluginContext } from './context'
 
@@ -90,7 +90,7 @@ const SUMMARIZE_PROMPT = [
 
 /**
  * 开临时会话让 agent 整理转写文本。onDelta 流式回调部分结果；
- * turn_end / run_settled 收尾，结束后销毁会话。
+ * loop_end / run_settled 收尾，结束后销毁会话。
  */
 export function summarize(
   ctx: PluginContext,
@@ -124,7 +124,7 @@ export function summarize(
       if (ev.type === 'text_delta') {
         text += ev.text ?? ''
         onDelta?.(text)
-      } else if (ev.type === 'turn_end' || ev.type === 'run_settled') {
+      } else if (ev.type === 'loop_end' || ev.type === 'run_settled') {
         void finish()
       } else if (ev.type === 'error') {
         void finish(new Error(ev.message || 'agent 出错'))
