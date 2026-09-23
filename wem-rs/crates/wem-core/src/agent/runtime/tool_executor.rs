@@ -372,6 +372,8 @@ impl AgentLoop {
             context_used: snap.used,
             context_max: snap.max,
             store: self.tools.store(),
+            agent_id: self.agent_id.clone().unwrap_or_else(|| "main".to_string()),
+            agent_control: self.agent_control.clone(),
         }
     }
 

@@ -44,11 +44,17 @@ pub enum SessionEvent {
         #[serde(default)]
         main_agent: AgentConfig,
     },
-    /// 一次执行开始（actor 列标明执行者）
-    LoopStart,
+    /// 一次执行开始（actor 列标明执行者）。
+    /// agent_id：哪个 agent 的 loop（None = 主 agent / 旧流）
+    LoopStart {
+        #[serde(default)]
+        agent_id: Option<String>,
+    },
     /// 一次执行结束
     LoopEnd {
         reason: LoopEndReason,
+        #[serde(default)]
+        agent_id: Option<String>,
     },
     /// 对话消息（user / assistant；tool_use/tool_result 在 Message 内容块里）。
     /// actor 列区分发言人（"user" 或 agent_id）。
@@ -95,7 +101,7 @@ impl SessionEvent {
     pub fn type_name(&self) -> &'static str {
         match self {
             Self::Meta { .. } => "session_meta",
-            Self::LoopStart => "loop_start",
+            Self::LoopStart { .. } => "loop_start",
             Self::LoopEnd { .. } => "loop_end",
             Self::Message { .. } => "message",
             Self::CompactBoundary { .. } => "compact_boundary",

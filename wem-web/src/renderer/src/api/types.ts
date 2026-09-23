@@ -56,6 +56,8 @@ export type AgentEvent =
  *  对应后端 wem_protocol::event::AgentEventNotification */
 export interface AgentEventNotification {
   session_id: string
+  /** 事件来自哪个 agent（null = 主 agent——Rust Option 序列化为 null，不是 undefined） */
+  agent_id: string | null
   event: AgentEvent
 }
 

@@ -13,6 +13,7 @@ pub mod context;
 pub mod exec;
 pub mod hooks;
 pub mod hub;
+pub mod hub_sub;
 pub mod permission;
 pub mod provider;
 pub mod runtime;

@@ -91,7 +91,8 @@ async fn build_tools(cfg: &Config, store: Arc<SqliteStore>, db: &wem_core::repo:
     registry.set_store(store);
     // 后台 bash 持久登记 + 启动恢复（残留 running → interrupted：进程随旧 daemon 已死）
     registry.set_background_db(db.clone());
-    let recovered = wem_core::repo::background_repo::recover_interrupted(db);
+    let recovered = wem_core::repo::background_repo::recover_interrupted(db)
+        + wem_core::repo::agent_repo::recover_interrupted(db);
     if recovered > 0 {
         tracing::info!("后台任务恢复：{recovered} 个进行中任务标记为 interrupted");
     }
@@ -121,6 +122,7 @@ fn build_runtime(
         model_registry,
         tools,
         hooks,
+        cfg.agent.max_sub_agents,
     ))
 }
 

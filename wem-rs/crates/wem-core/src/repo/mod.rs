@@ -5,6 +5,7 @@
 //! 后台 bash 登记在 background_repo.rs。
 //! （block 数据由 LoroDoc 承载，见 knowledge/storage。）
 
+pub mod agent_repo;
 pub mod background_repo;
 pub(crate) mod init;
 pub mod session_repo;

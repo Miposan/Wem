@@ -31,11 +31,13 @@ use crate::agent::tools::ToolRegistry;
 /// registry 与 hooks 是共享可替换状态（RwLock）：reload_config 原地换新，
 /// AgentLoop 持同一 Arc，正在跑的 run 下一轮 loop 即用新配置（当前轮不中断）。
 pub struct AgentHub {
-    session_manager: Arc<SessionManager>,
-    registry: Arc<RwLock<ModelRegistry>>,
-    tools: Arc<ToolRegistry>,
-    hooks: Arc<RwLock<crate::agent::hooks::HookEngine>>,
-    stats: Arc<crate::agent::stats::AgentStats>,
+    pub(crate) session_manager: Arc<SessionManager>,
+    pub(crate) registry: Arc<RwLock<ModelRegistry>>,
+    pub(crate) tools: Arc<ToolRegistry>,
+    pub(crate) hooks: Arc<RwLock<crate::agent::hooks::HookEngine>>,
+    pub(crate) stats: Arc<crate::agent::stats::AgentStats>,
+    /// 子 agent 并发上限（到顶 spawn_agent 报错；reload_config 更新）
+    pub(crate) max_sub_agents: RwLock<usize>,
 }
 
 impl AgentHub {
@@ -44,6 +46,7 @@ impl AgentHub {
         registry: ModelRegistry,
         tools: Arc<ToolRegistry>,
         hooks: crate::agent::hooks::HookEngine,
+        max_sub_agents: usize,
     ) -> Self {
         Self {
             session_manager,
@@ -51,6 +54,7 @@ impl AgentHub {
             tools,
             hooks: Arc::new(RwLock::new(hooks)),
             stats: Arc::new(crate::agent::stats::AgentStats::new()),
+            max_sub_agents: RwLock::new(max_sub_agents),
         }
     }
 
@@ -74,6 +78,7 @@ impl AgentHub {
         // 提交阶段（构建全成之后才开始动状态）
         *self.registry.write().expect("registry lock poisoned") = registry;
         *self.hooks.write().expect("hooks lock poisoned") = hooks;
+        *self.max_sub_agents.write().expect("max_sub_agents lock poisoned") = cfg.agent.max_sub_agents;
         Ok(summary)
     }
 
@@ -147,7 +152,7 @@ impl AgentHub {
     /// manager 的全局汇聚通道广播（subscribe_all_events），daemon 每连接
     /// 一个转发任务推给客户端，与发起连接解耦。
     pub async fn start_chat_stream(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         user_msg: String,
         request_id: Option<String>,
@@ -199,7 +204,7 @@ impl AgentHub {
     }
 
     /// 订阅全部会话的事件流（daemon 每连接转发任务用）
-    pub fn subscribe_all_events(&self) -> broadcast::Receiver<(String, AgentEvent)> {
+    pub fn subscribe_all_events(&self) -> broadcast::Receiver<(String, Option<String>, AgentEvent)> {
         self.session_manager.subscribe_all_events()
     }
 
@@ -223,19 +228,37 @@ impl AgentHub {
         id: &str,
         decision: ApprovalDecision,
     ) -> Result<(), ResolvePermissionError> {
-        let runtime = self.session_manager.get_runtime(id)
+        // 审批可能挂在主 agent，也可能挂在任一子 agent（Ask 决定写进各自
+        // runtime 的 pending_approval）。取挂起者：先查主，没有再查子注册表
+        let session = self.session_manager.get_session(id)
             .ok_or(ResolvePermissionError::SessionNotFound)?;
 
-        let pending = {
-            let mut rt = runtime.lock().await;
-            let pending = rt.pending_approval.take()
-                .ok_or(ResolvePermissionError::NoPendingApproval)?;
+        // 主 agent 挂着 → 消费它
+        let main_rt = session.runtime();
+        let main_pending = main_rt.lock().await.pending_approval.take();
+        let (pending, rt_arc) = match main_pending {
+            Some(p) => (p, main_rt),
+            // 主没有 → 遍历子 agent 找挂起者（注册表挂主 runtime）
+            None => {
+                let mut found = None;
+                let sub_registry = session.runtime().lock().await.sub_agents.clone();
+                for entry in sub_registry.iter() {
+                    let sub_rt = entry.value().runtime.clone();
+                    let p = sub_rt.lock().await.pending_approval.take();
+                    if let Some(p) = p {
+                        found = Some((p, sub_rt));
+                        break;
+                    }
+                }
+                found.ok_or(ResolvePermissionError::NoPendingApproval)?
+            }
+        };
+        {
+            let mut rt = rt_arc.lock().await;
             if rt.state == AgentState::WaitingApproval {
                 rt.set_state(AgentState::Running);
             }
-            pending
-        };
-
+        }
         pending.tx.send(decision)
             .map_err(|_| ResolvePermissionError::ApprovalChannelClosed)
     }
@@ -345,25 +368,23 @@ impl AgentHub {
             return;
         };
         while let Some(done) = rx.recv().await {
-            match self.start_chat_stream(&done.session_id, done.notice.clone(), None).await {
-                Ok(_) => {
-                    if let Some(tx) = self.session_manager.get_event_sender(&done.session_id) {
-                        let _ = tx.send(AgentEvent::SystemNotice { text: done.notice });
-                    }
+            // 完成通知走统一注入口：persist + 主 agent 上下文（source=System，
+            // 修正此前经 start_chat_stream 错标成 User 的问题）+ 空闲时起新 loop。
+            // 忙时 inject_and_start 只注入不打断（下个 step 边界看到）——
+            // 原 SessionBusy 回队重试的路径不再需要。
+            // 会话不存在：通知无处可去，丢弃
+            if self.session_manager.get_session(&done.session_id).is_some() {
+                if let Some(tx) = self.session_manager.get_event_sender(&done.session_id) {
+                    let _ = tx.send(AgentEvent::SystemNotice { text: done.notice.clone() });
                 }
-                Err(StartChatError::SessionBusy) => {
-                    // 忙：回队尾 + 小延迟防自旋（下一次循环重试）
-                    let tx = self.tools.background_manager().resend_channel();
-                    let _ = tx.send(done).await;
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                }
-                Err(_) => {} // 会话不存在：通知无处可去，丢弃
+                self.inject_and_start(&done.session_id, &done.notice, wem_protocol::session::MessageSource::System)
+                    .await;
             }
         }
     }
 
     async fn spawn_loop(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         runtime: &Arc<Mutex<AgentRuntime>>,
         user_msg: String,
@@ -385,6 +406,7 @@ impl AgentHub {
 
         let loop_runner = AgentLoop::new(
             session_id.to_string(),
+            None, // 主 agent
             self.registry.clone(),
             self.tools.clone(),
             event_tx,
@@ -395,6 +417,7 @@ impl AgentHub {
             self.hooks.clone(),
             self.stats.clone(),
             runtime.clone(),
+            Some(self.control()),
         );
 
         tokio::spawn(async move {

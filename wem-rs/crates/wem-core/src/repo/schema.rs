@@ -172,3 +172,39 @@ CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_blocks_fts USING fts5(
     tokenize='unicode61'
 );
 "#;
+
+// ─── agents / agent_events 表（子 agent：登记 + 执行存档）──────
+
+/// 子 agent 登记（枚举与重启恢复）。与 background_tasks 解耦——
+/// 智能执行体与哑进程是两个概念，见 docs/agent-loop/05。
+/// 重启恢复：running 行 → interrupted（执行随旧 daemon 已死）
+pub const CREATE_AGENTS_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS agents (
+    id             TEXT PRIMARY KEY,
+    origin_session TEXT NOT NULL,             -- 归属会话
+    parent         TEXT NOT NULL,             -- 启动者 agent id（恒 "main"）
+    summary        TEXT NOT NULL,             -- 任务摘要（列表展示）
+    status         TEXT NOT NULL,             -- running / done / failed / cancelled / interrupted
+    outcome_summary TEXT,                     -- 落定摘要（结果尾部）
+    started_at     TEXT NOT NULL,             -- ISO 8601
+    settled_at     TEXT                       -- ISO 8601
+);
+"#;
+
+pub const CREATE_AGENTS_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS idx_agents_session ON agents(origin_session);",
+];
+
+/// 子 agent 的执行存档（与 session_events 同构；不进会话叙事，
+/// 事后查看用 agent_log / UI 展开）
+pub const CREATE_AGENT_EVENTS_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_events (
+    agent_id   TEXT NOT NULL,
+    seq        INTEGER NOT NULL,               -- agent 内单调递增
+    type       TEXT NOT NULL,
+    actor      TEXT,
+    data       TEXT NOT NULL,                  -- JSON: SessionEvent 载荷
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (agent_id, seq)
+);
+"#;

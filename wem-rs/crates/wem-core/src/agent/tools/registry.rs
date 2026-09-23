@@ -43,6 +43,7 @@ impl ToolRegistry {
         reg.register_search_tools();
         reg.register_shell_tools();
         reg.register_exec_tools();
+        super::agent_ops::register_all(&mut reg);
         reg.register_knowledge_tools();
         reg.register(Arc::new(super::current_time::CurrentTime));
         reg.register(Arc::new(crate::agent::exec::BackgroundTaskList));

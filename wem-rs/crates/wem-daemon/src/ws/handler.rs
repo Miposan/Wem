@@ -85,15 +85,15 @@ async fn handle_socket(socket: WebSocket, state: WsState) {
 /// lagged 只丢自己（消费太慢），不拖累其他连接；连接关闭（token）或
 /// sink 写死时退出。
 async fn forward_agent_events(
-    mut events: broadcast::Receiver<(String, AgentEvent)>,
+    mut events: broadcast::Receiver<(String, Option<String>, AgentEvent)>,
     sink: WsSink,
     closed: CancellationToken,
 ) {
     loop {
         tokio::select! {
             received = events.recv() => match received {
-                Ok((session_id, event)) => {
-                    let n = AgentEventNotification { session_id, event };
+                Ok((session_id, agent_id, event)) => {
+                    let n = AgentEventNotification { session_id, agent_id, event };
                     if notify(&sink, "agent.event", &n).await.is_err() {
                         break;
                     }

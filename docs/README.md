@@ -11,7 +11,7 @@
 |---|---|---|---|---|
 | 01 | [01-protocol.md](01-protocol.md) | 协议层 | 三端共享的纯类型契约：消息的一生、事件流、RPC 命名空间、配置往返 | 定稿 |
 | 02 | [02-session-model.md](02-session-model.md) | 会话模型 | 群聊式房间 + append-only 事件流是唯一真相；项目锚定（workspace）也在这 | 定稿 |
-| — | [agent-loop/](agent-loop/) | **Agent 内核** | 循环（含四家参照设计）、上下文管理器、持久化策略，三篇一体 | 见夹内 README |
+| — | [agent-loop/](agent-loop/) | **Agent 内核** | 循环（含四家参照设计）、上下文管理器、持久化策略、后台执行，四篇一体 | 见夹内 README |
 | 05 | [05-provider.md](05-provider.md) | 模型接入 | provider 是兼容性接口不是标准实现：三协议差异、模型发现、已知怪癖 | 定稿 |
 | 06 | [06-tools-and-permissions.md](06-tools-and-permissions.md) | 工具与权限 | Tool trait、工具选型、bypass 模型的三道硬防线、审批流 | 定稿 |
 | 08 | [08-knowledge.md](08-knowledge.md) | 知识库 | block 物理平铺逻辑建树、fractional indexing、Loro 可选同步 | 定稿 |

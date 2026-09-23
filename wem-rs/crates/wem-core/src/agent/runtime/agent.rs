@@ -12,6 +12,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use dashmap::DashMap;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -35,6 +36,17 @@ pub struct PendingApproval {
 pub enum AgentKind {
     Main,
     Sub,
+}
+
+/// 子 agent 的运行期句柄（主 agent 注册表的条目）。
+/// 出生时插入，落定标记状态；持久登记在 agents 表，这里只有活跃句柄
+pub struct SubAgentEntry {
+    pub runtime: Arc<Mutex<AgentRuntime>>,
+    pub context_manager: Arc<Mutex<crate::agent::context::ContextManager>>,
+    /// 任务摘要（list_agents / roster 展示）
+    pub summary: String,
+    /// running → done / failed / cancelled（落定时更新）
+    pub status: String,
 }
 
 /// 执行实体（主/子 agent 同型；每个活跃 agent 一个实例）
@@ -69,19 +81,27 @@ pub struct AgentRuntime {
     /// 分工——轮级 abort 不取消维护任务（已发出的请求跑完不浪费），
     /// 会话销毁（destroy）才 cancel
     pub session_cancel: CancellationToken,
+    /// 派生出的子 agent 注册表（主 agent 用；子 agent 恒空——它不能再派）。
+    /// 归属主 agent：parent 指向、派发权、生命周期全挂它名下。
+    /// Arc<DashMap>：锁主 runtime 只为 clone 句柄（极短），
+    /// 后续读写走 DashMap 自身并发，不挤主 runtime 锁
+    pub sub_agents: Arc<DashMap<String, SubAgentEntry>>,
     active_request_id: Option<String>,
     recent_request_ids: VecDeque<String>,
 }
 
 impl AgentRuntime {
-    /// global_policy 是全局默认的 context 策略（wem.json [agent].context_policy），
-    /// 会话覆盖（config.context_policy）优先于它。initial_context 是恢复场景的
-    /// 重放产物（新建场景传空——上下文从零开始积累）
+    /// 主 agent 构造。global_policy 是全局默认的 context 策略（wem.json
+    /// [agent].context_policy），会话覆盖（config.context_policy）优先于它。
+    /// initial_context 是恢复场景的重放产物（新建场景传空）。
+    /// session_cancel 是会话级令牌（Session 持有原件，这里持 clone）
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         session_id: String,
         config: AgentConfig,
         global_policy: &ContextPolicy,
         initial_context: Vec<ViewedMessage>,
+        session_cancel: CancellationToken,
     ) -> Self {
         let permission = Arc::new(Mutex::new(PermissionEngine::new(&config.working_dir)));
         let policy = config.context_policy.clone()
@@ -90,7 +110,6 @@ impl AgentRuntime {
         cm.set_context(initial_context);
         let context_manager = Arc::new(Mutex::new(cm));
         Self {
-            // 主 agent 构造：身份三件套写死；子 agent 将来走专门构造（派发时分配 id）
             id: "main".to_string(),
             kind: AgentKind::Main,
             parent: None,
@@ -102,10 +121,30 @@ impl AgentRuntime {
             state: AgentState::Idle,
             pending_approval: None,
             cancel: CancellationToken::new(),
-            session_cancel: CancellationToken::new(),
+            session_cancel,
+            sub_agents: Arc::new(DashMap::new()),
             active_request_id: None,
             recent_request_ids: VecDeque::new(),
         }
+    }
+
+    /// 子 agent 构造（派发出生）：id 分配、parent 记启动者、
+    /// initial_context = 任务指令（fork 出生走快照，同用此构造——差异只在 initial_context）
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_sub(
+        id: String,
+        parent: String,
+        session_id: String,
+        config: AgentConfig,
+        global_policy: &ContextPolicy,
+        initial_context: Vec<ViewedMessage>,
+        session_cancel: CancellationToken,
+    ) -> Self {
+        let mut rt = Self::new(session_id, config, global_policy, initial_context, session_cancel);
+        rt.id = id;
+        rt.kind = AgentKind::Sub;
+        rt.parent = Some(parent);
+        rt
     }
 
     pub fn set_state(&mut self, state: AgentState) { self.state = state; }

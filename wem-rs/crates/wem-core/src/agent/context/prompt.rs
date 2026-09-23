@@ -17,6 +17,22 @@ pub(crate) fn identity_section(working_dir: &std::path::Path) -> String {
     )
 }
 
+/// 子 agent 身份段：被派出去执行任务的 agent，产出交回启动者。
+/// 工具指南与环境段由 system.rs 组装时追加（override 路径）
+pub(crate) fn sub_agent_identity_section(parent: &str, task_summary: &str) -> String {
+    format!(
+        "You are a sub agent dispatched by agent '{parent}' to execute one task.\n\n\
+         ## Your task\n\
+         {task_summary}\n\n\
+         ## Rules\n\
+         - Execute the task autonomously with the tools available to you.\n\
+         - Your final message is returned to the dispatching agent as the result. \
+           Make it a direct, structured answer — no greetings, no user-facing pleasantries.\n\
+         - Use send_to_agent(target_id=\"main\") to ask a blocking question when genuinely \
+           stuck, or to announce the task is finished; otherwise finish and return the result."
+    )
+}
+
 /// 全局助手的身份段（与项目 agent 业务区分：管家/陪伴定位，对话优先）
 pub(crate) fn assistant_identity_section(working_dir: &std::path::Path) -> String {
     format!(

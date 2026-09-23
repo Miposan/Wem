@@ -288,7 +288,7 @@ pub fn repair_unclosed_turns(db: &Db) {
             &conn,
             &session_id,
             Some("system"),
-            &SessionEvent::LoopEnd { reason: LoopEndReason::Interrupted },
+            &SessionEvent::LoopEnd { reason: LoopEndReason::Interrupted, agent_id: None },
             &now,
         );
         tracing::warn!("会话 {session_id} 有未闭合 loop，已合成 interrupted 收尾");

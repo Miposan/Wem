@@ -3,9 +3,11 @@
 //! 模块组织：
 //! - types — Tool trait + ToolContext + ToolResult + ToolCategory（共享类型）
 //! - registry — ToolRegistry（注册表 + 过滤 + 持久进程/文件追踪/store）
+//! - agent_ops — agent 管理（spawn/list/log/cancel/通信；hub 回调注入）
 //! - mcp — 外部工具来源（MCP server 连接 → 工具注入注册表）
 //! - 各工具实现文件（file_ops / shell_ops / search_ops / exec_ops / knowledge_ops / ...）
 
+pub mod agent_ops;
 pub mod types;
 pub mod mcp;
 pub mod registry;

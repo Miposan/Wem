@@ -52,6 +52,10 @@ pub struct ToolContext {
     pub context_used: u32,
     pub context_max: u32,
     pub store: Option<Arc<crate::knowledge::storage::SqliteStore>>,
+    /// 执行者的 agent id（主 agent = "main"；report_to_parent 判断自己是谁用）
+    pub agent_id: String,
+    /// agent 管理回调（hub 实现；工具域只认这个面，None = 测试态不可用）
+    pub agent_control: Option<Arc<dyn super::agent_ops::AgentControl>>,
 }
 
 /// 工具分类 — 权限分组 / 子 agent 白名单 / 未来 ToolSearch 共用

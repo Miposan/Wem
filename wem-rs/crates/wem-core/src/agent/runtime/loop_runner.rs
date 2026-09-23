@@ -116,6 +116,8 @@ struct ModelOutput {
 pub struct AgentLoop {
     /// 会话 id（落流寻址；Session 句柄已退役——运行期只需要 id）
     session_id: String,
+    /// 本 loop 属于哪个 agent（None = 主 agent；子 agent 落流与广播都带它）
+    pub(crate) agent_id: Option<String>,
     /// 模型路由表（模型名 → 端点 provider；daemon 级，热重载原地换）
     registry: Arc<std::sync::RwLock<ModelRegistry>>,
     /// 工具注册表，按名称查找工具（daemon 级）
@@ -138,6 +140,9 @@ pub struct AgentLoop {
     stats: Arc<crate::agent::stats::AgentStats>,
     /// 会话运行时状态（审批等待 / 请求去重；会话级）
     pub(crate) runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
+    /// agent 管理回调（hub 注入；agent_ops 工具经 ToolContext 转发。
+    /// None = 测试态，工具报「不可用」）
+    pub(crate) agent_control: Option<Arc<dyn crate::agent::tools::agent_ops::AgentControl>>,
 }
 
 impl AgentLoop {
@@ -188,6 +193,7 @@ impl AgentLoop {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         session_id: String,
+        agent_id: Option<String>,
         registry: Arc<std::sync::RwLock<ModelRegistry>>,
         tools: Arc<ToolRegistry>,
         event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
@@ -198,9 +204,11 @@ impl AgentLoop {
         hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
         stats: Arc<crate::agent::stats::AgentStats>,
         runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
+        agent_control: Option<Arc<dyn crate::agent::tools::agent_ops::AgentControl>>,
     ) -> Self {
         Self {
             session_id,
+            agent_id,
             registry,
             tools,
             permission,
@@ -212,6 +220,7 @@ impl AgentLoop {
             hooks,
             stats,
             runtime,
+            agent_control,
         }
     }
 
@@ -243,17 +252,21 @@ impl AgentLoop {
 
         let session_id = self.session_id.clone();
         {
-            let msg = Message::user(user_msg);
-            // 一个动作两步：persist 落账本（首条用户消息在回调内部触发物化）
-            // + append 进管理器内存上下文（带来源）
-            (self.persist_fn)(&session_id, USER_ACTOR, SessionEvent::Message {
-                message: msg.clone(),
-                source: Some(MessageSource::User),
-            });
-            self.context_manager.lock().await.append_message(msg, Some(MessageSource::User));
+            // 空触发消息 = 消息已由调用方注入（子 agent 落定通知 / bash 完成），
+            // 这里只启动 loop，不再追加
+            if !user_msg.is_empty() {
+                let msg = Message::user(user_msg);
+                // 一个动作两步：persist 落账本（首条用户消息在回调内部触发物化）
+                // + append 进管理器内存上下文（带来源）
+                (self.persist_fn)(&session_id, USER_ACTOR, SessionEvent::Message {
+                    message: msg.clone(),
+                    source: Some(MessageSource::User),
+                });
+                self.context_manager.lock().await.append_message(msg, Some(MessageSource::User));
+            }
             self.runtime.lock().await.set_state(AgentState::Running);
         }
-        (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopStart);
+        (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopStart { agent_id: self.agent_id.clone() });
 
         self.advance_phase(&mut phase, Phase::PreparingStep)?;
 
@@ -264,7 +277,7 @@ impl AgentLoop {
         let mut consecutive_failures = 0u32;
         loop {
             if self.cancel.is_cancelled() {
-                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Aborted });
+                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Aborted, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
                 self.stats.record_cancelled();
@@ -282,7 +295,7 @@ impl AgentLoop {
             let output = match self.stream_model_response(&input).await {
                 Ok(output) => output,
                 Err(e) => {
-                    (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed });
+                    (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
                     self.advance_phase(&mut phase, Phase::Failed)?;
                     return Err(self.fail_session(e).await);
                 }
@@ -297,7 +310,7 @@ impl AgentLoop {
                 if !output.tool_calls.is_empty() {
                     self.persist_cancelled_tool_results(&self.session_id, &output.tool_calls).await;
                 }
-                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Aborted });
+                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Aborted, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
                 self.stats.record_cancelled();
@@ -330,7 +343,7 @@ impl AgentLoop {
             self.maybe_schedule_compact(&input.provider, &input.model).await;
 
             if output.tool_calls.is_empty() {
-                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Completed });
+                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Completed, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Completed)?;
                 self.finish_completed().await;
                 self.stats.record_completed();
@@ -400,7 +413,7 @@ impl AgentLoop {
             if consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES {
                 // 先把失败结果落库（模型能"看到"为什么失败），再终止
                 self.persist_tool_results(&self.session_id, results).await;
-                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed });
+                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Failed)?;
                 return Err(self.fail_session(
                     AgentError::ProviderError(format!(

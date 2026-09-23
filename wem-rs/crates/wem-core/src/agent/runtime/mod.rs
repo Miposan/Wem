@@ -13,4 +13,4 @@ pub mod agent;
 pub mod loop_runner;
 pub mod tool_executor;
 
-pub use agent::{AgentRuntime, PendingApproval};
+pub use agent::{AgentRuntime, AgentKind, PendingApproval, SubAgentEntry};

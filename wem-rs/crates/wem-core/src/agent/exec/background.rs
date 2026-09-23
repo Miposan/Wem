@@ -97,11 +97,6 @@ impl BackgroundTaskManager {
         self.receiver.lock().await.take()
     }
 
-    /// 通知发送端克隆（hub 消费循环把"会话忙"的通知回队尾重试用）
-    pub fn resend_channel(&self) -> mpsc::Sender<TaskDone> {
-        self.notify_tx.clone()
-    }
-
     /// 后台执行命令：spawn 监控 task，立即返回 task_id。
     /// 输出写 %TEMP%/wem-tools/bg-<id>.txt；完成时发通知（含输出尾部）。
     pub fn spawn(

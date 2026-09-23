@@ -76,6 +76,8 @@ pub struct AgentSettings {
     pub default_model: String,
     /// 最大输出 token（全局默认；provider 可用 max_tokens 覆盖）
     pub max_tokens: u32,
+    /// 子 agent 并发上限（到顶 spawn_agent 报错让主 agent 收敛；默认 4）
+    pub max_sub_agents: usize,
     /// 采样温度（全局默认；provider 可用 temperature 覆盖）
     pub temperature: f32,
     #[serde(default)]
@@ -125,6 +127,7 @@ impl Default for AgentSettings {
         Self {
             default_model: String::new(),
             max_tokens: 16384,
+            max_sub_agents: 4,
             temperature: 0.3,
             reasoning_effort: None,
             thinking_enabled: None,

@@ -2,9 +2,9 @@
 
 ## 核心类型
 
-一个 agent 要执行，需要包含以下元素。先看这些元素挂在谁身上。
+一个 agent 要执行，需要包含以下元素。
 
-**Session** —— 会话本身：运行期是 SessionManager 持有的会话对象（持 agent 运行时与事件通道），数据是 session_events 事件流表（只追加、唯一真相，恢复就是重放它）。一个会话有且只有一个主 agent，其余是任务级子 agent 和后台 bash。
+**Session** —— 会话本身：维护 session_events 事件流表。一个会话有且只有一个主 agent，其余是干活的子 agent 和后台 bash。
 
 - **AgentRuntime** —— 主 agent，执行实体：身份、配置、权限、上下文、运行状态都挂在它身上。
   - **ContextManager** —— 内存上下文的拥有者。每个 step 组装前，把消息、系统提示、环境注入合成本次要发给模型的上下文；超预算时压缩，每轮用 provider 返回的真实用量校准计量。
@@ -28,9 +28,37 @@
 
 ### 会话：Session
 
-**Session** 是内存里的会话对象：SessionManager 持有的条目（`DashMap<String, Arc<Session>>`），持 agent 运行时与事件通道。会话自己的事自己答——`runtime()`、`event_sender()`、`is_busy()`、`roster()`（会话全景的内存部分）。字段 `runtime` 不绑"主"：AgentRuntime 主/子同型，将来子 agent 的注册也挂这里。
+**Session** 是内存里的会话对象——会话自己的事自己答：
 
-**SessionManager 管所有会话**：集合与生命周期（create / load / destroy）、事件写入（唯一路径 append_session_event）、索引维护、崩溃修复。它不碰会话内部，只按 id 收发。
+```rust
+pub struct Session {
+    pub id: String,                          // 会话 id（与 SessionManager 的 map key 同值）
+    pub workspace: Option<String>,           // 工作空间归属（None = 全局助手会话）
+    pub session_cancel: CancellationToken,   // 会话级令牌（destroy 取消；全部 agent 持 clone）
+    runtime: Arc<Mutex<AgentRuntime>>,       // 主 agent（一个 session 只会有一个主 agent）
+    config_snapshot: AgentConfig,            // 物化配置快照
+    event_tx: broadcast::Sender<AgentEvent>, // 会话事件通道（主 agent 的）
+}
+
+impl Session {
+    pub fn runtime(&self) -> Arc<Mutex<AgentRuntime>>;
+    pub fn event_sender(&self) -> broadcast::Sender<AgentEvent>;
+    pub async fn roster(&self) -> SessionRoster;    // 全景（主 agent + 名下子 agent 注册表）
+}
+```
+
+主 agent 只有一个、跟着会话活到销毁，所以 Session 用 runtime 字段直接装着；子 agent 可能同时有好几个、各自干完各自结束，注册表挂在主 agent 的 runtime 上（Arc<DashMap>，锁主 runtime 只为 clone 句柄，之后读写走 DashMap 自身并发，不挤主 runtime 锁）——要能查「现在有哪些在跑」、要能数「是不是派太多了」，都得遍历这张表。`SubAgentEntry` 是表的每一行：子 agent 的 runtime、ContextManager、任务摘要、状态。子 agent 有自己的事件通道，出生时单独建（hub_sub 起泵，带 agent_id 转发全局）。
+
+**SessionManager 管所有会话**：集合与生命周期，不碰会话内部，只按 id 收发。
+
+```rust
+pub struct SessionManager {
+    sessions: DashMap<String, Arc<Session>>,  // 全部活跃会话
+    db: Option<Db>,                           // 持久化句柄（事件写入唯一路径）
+    global_policy: ContextPolicy,             // 上下文策略全局默认
+    all_events_tx: broadcast::Sender<(String, AgentEvent)>,  // 全局事件汇聚（连接解耦）
+}
+```
 
 **会话的数据落在两张表**：session_events 是事件流，会话里发生过的一切都写在这里（消息、loop 边界、压缩边界、将来的任务边界），只追加、是唯一真相，恢复会话就是重放它，经折叠规则重建出上下文；sessions 是索引投影，供列表与检索。
 
@@ -55,6 +83,7 @@ struct AgentRuntime {
     cancel: CancellationToken,                // 当前轮的取消令牌——每轮 start 换新
     session_cancel: CancellationToken,        // 会话级令牌（后台维护任务挂它；destroy 取消）
     active_request_id: Option<String>,        // 幂等键：同一 request_id 的重发不重复开工
+    sub_agents: Arc<DashMap<String, SubAgentEntry>>, // 名下子 agent 注册表（主 agent 用；Sub 恒空，不能再派）
     // + 128 条 request_id 去重队列（VecDeque），见「幂等」相关
 }
 ```
@@ -67,7 +96,7 @@ struct AgentRuntime {
 - 名下后台任务表 —— run 落定判断的一半依据
 - run 落定判断 —— 队列空且名下后台任务空时转 idle、发 RunSettled。现状该事件由 AgentLoop 收尾时发，属 loop 级错位，见「loop 边界事件」一节
 
-主/子设定：一个 session 有且只有一个主 agent，它就是常驻的 AgentRuntime；子 agent 由主 agent 派发，任务级寿命，权限受限，典型是只读工具集、不写主历史、不能再派。子 agent 复用同一类型，差异收进 config 与权限。
+主/子设定：一个 session 有且只有一个主 agent，它就是常驻的 AgentRuntime；子 agent 由主 agent 派发，派出后活到把任务干完为止（干完即销毁），权限受限，典型是只读工具集、不写主历史、不能再派。子 agent 复用同一类型，差异收进 config 与权限。
 
 **身份三件套** —— 已落地为字段，派发流程立项时接线：
 
@@ -83,7 +112,7 @@ pub struct AgentRuntime {
 }
 ```
 
-构造约定：AgentRuntime::new 写死 main / Main / None，当前唯一的构造场景是主 agent；子 agent 走专门构造，派发出生与 fork 出生共用它，前者做新任务，后者继承快照上下文继续原任务，见 fork 章「执行单元的统一」。权限差异不需要新标识：受限工具集走 config.allowed_tools，不写主历史走输出端配置，既有机制就能表达，这正是主/子同型的意图。
+构造约定：AgentRuntime::new 写死 main / Main / None，当前唯一的构造场景是主 agent；子 agent 走专门构造，派发出生与 fork 出生共用它，前者做新任务，后者继承快照上下文继续原任务，见 [05-background-execution.md](05-background-execution.md)「两种出生」。权限差异不需要新标识：受限工具集走 config.allowed_tools，不写主历史走输出端配置，既有机制就能表达，这正是主/子同型的意图。
 
 ### 上下文管理器：ContextManager
 
@@ -324,174 +353,51 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 4. TUI 删本地单槽、Web 排队提示（各半天）
 5. 测试：入队/排空/abort 清理/崩溃重投四条事件流断言（ golden 回放场景的天然候选，见测评篇）
 
-## fork：忙 run 转后台
+## fork：忙时让位
 
-### 场景与问题
+主 agent 正在跑一个十分钟的任务，用户说话了。上一节的队列保证消息不丢，但有一类说话等不起：用户想问个无关的问题、想发起另一件事。产品要求是「说话必应答」——长任务不能堵住对话。
 
-主 agent 正在跑一个十分钟的任务（测试、重构），用户说话了。上一节的队列保证消息不丢——补充和纠正有序等在边界上。但有一类说话等不起：用户想问个无关的问题（「这个库的 API 怎么用」）、想发起另一件事（「顺便查下那个依赖」）。队列对这类消息的处置是让用户干等：应答要排在长任务之后。
+解法是把对话与执行拆开：对话只有一条（session 事件流），执行可以有多个。主 agent 调 `fork_current` 工具让位——它手头的执行封装成一个 Sub agent 转到后台继续，前台空出来应答新输入。用户看到的仍是同一条流、同一个应答者；前后台调度是实现细节，不暴露成「多个聊天对象」。
 
-产品的要求是反过来的：**说话必应答**。等长任务跑完再回一句话，这个体验不成立。
-
-问题出在结构上：现状一个会话同一时刻只有一个执行，对话和执行绑死在一起——执行被占用，对话就哑了。解法是把两者拆开：对话只有一条（session 事件流，不变），执行可以有多个。由此得到两个位置：
-
-- **前台**：应答位。用户说话，前台必须有人立刻接。
-- **后台**：任务位。被新输入挤掉的长任务在这里继续跑完，结果不丢。
-
-### fork 是什么
-
-**fork 是把主 agent 正在跑的执行（run）封装成一个 fork 出生的 Sub agent 送进后台的动作。** 主 agent 本身不动——留在原位立刻空出来应答新输入；送走的 Sub 带着 fork 点之前的完整上下文快照、steer 队列、主档位权限在后台继续原任务，直到完成。用户看到的仍是同一条会话流、同一个应答者：前后台调度是实现细节，不暴露为「多个聊天对象」。
-
-### 执行单元的统一（定稿）
-
-会话名下的执行单元就三类，一个进程表看得全：
-
-|          | 主 agent（Main） | Sub · fork 出生                                          | Sub · 派发出生       | bash                              |
-| -------- | ---------------- | --------------------------------------------------------- | --------------------- | --------------------------------- |
-| 本质     | 智能执行体       | 智能执行体，**继续主 agent 手头的任务**             | 智能执行体，做新指派  | 哑进程，无智能                    |
-| 出生     | 会话创建（Meta） | 忙时输入触发 fork：执行 + 快照上下文 + steer 队列整体移交 | 主 agent 工具调用派发 | 模型 run_in_background            |
-| 上下文   | 会话全量         | fork_seq 之前的快照（引用，不拷贝）                       | 任务指令 + 材料       | 无                                |
-| 权限     | 全量             | 继承主档位（它本是主的延续）                              | 受限（典型只读集）    | 发起时的一次审批                  |
-| 结果回流 | 直接对话         | TaskSettled → 前台 loop 汇报                             | 交回主 agent          | 完成通知 → 主 agent 新 loop 消化 |
-
-关键区分：**fork 出的后台 run 是智能执行体，继续决策推进；挂起的 bash 是哑进程，跑完即止**——Sub 和 bash 不共享身份体系（Sub 是 AgentRuntime，bash 是 exec/ 域的进程条目），但回流同路（共用 watch_background_tasks 通知泵）。机制共享、身份不混。
-
-由此，原设计的「BackgroundTask 两型 body（Run | Shell）」收敛：智能后台单元**全部是 Sub agent**（两种出生共用 AgentRuntime 主/子同型与身份三件套 id/kind/parent）；bash 独立一类，登记表里只需元数据行。
-
-三个相邻动作的分界，避免混淆：
+三个相邻动作的分界：
 
 | 动作           | 语义               | 什么时候用                           |
 | -------------- | ------------------ | ------------------------------------ |
 | 排队（上一节） | 消息等待，执行不动 | 消息是给正在跑的任务的（补充、纠正） |
-| fork           | 执行让位，任务继续 | 消息等不起，需要立刻有人应答         |
+| fork           | 执行让位，任务继续 | 消息等不起，需要立刻应答             |
 | abort          | 执行取消，任务消失 | 用户明说「停下」                     |
 
-### 数据结构
+**队列迁移**：队列挂在执行实体（AgentRuntime）上，fork 时按去向分家——steer 队列随 Sub 走（排队的即时纠正是给那份执行的），followUp 留在前台主 agent（等的是下一个 run）。
 
-**session 流里的足迹只有边界事件。** fork 发生时，session 事件流追加一条 TaskForked；任务落定时追加一条 TaskSettled（派发型 Sub 对应出生/交回事件，随子 agent 立项定义）。run 转后台之前已写进 session 流的事件（loop 开始、已输出的回复、已完成的工具结果）不删不改——append-only 原则；fork 之后的事件改道进任务私有流。用户看到的叙事是：任务的前半段 → 转后台标记 → 将来的落定摘要。
-
-```rust
-// SessionEvent 新增变体
-TaskForked { task_id: String, summary: String },
-TaskSettled { task_id: String, outcome: TaskOutcome, summary: String },
-
-pub enum TaskOutcome { Done, Failed, Cancelled, Interrupted }
-```
-
-Interrupted 单列：daemon 重启打断的进行中任务，恢复时改标此结局，支持重新发起。
-
-**Sub 的载体是 AgentRuntime 本身，不再有 TaskBody。** fork 出生的 Sub 就是一个 kind=Sub、parent=main 的 AgentRuntime（子构造出生：分配 id、装载快照上下文）——执行管理（取消令牌、生命周期）全在身份体系里，无需第二套抽象。登记设施按身份分置：
-
-- **Sub 的持久登记在 session 流**（TaskForked/TaskSettled/派发事件）+ task_events 私有流（执行细节）
-- **bash 的持久登记在 background_tasks 表**（哑进程无事件流，元数据行足够）
-- **运行期枚举入口**：Session::roster() 聚合内存部分（主 agent + Sub 注册）+ background_tasks 表查询（hub.session_roster 补齐）
-
-**正在跑的循环怎么让位：输出改道。** fork 时 run 正在执行，不能中断它再重启（那等于丢状态）。做法是给 loop_runner 的输出端一个可切换的抽象——persist 和事件发送都经它走，fork 只是切换：
-
-```rust
-/// 循环输出端：fork 前直写 session 流；fork 时切换为任务流
-pub enum OutputSink {
-    Session { session_id: String },
-    Task { task_id: String },   // 写 task 私有流 + 任务级事件通道
-}
-```
-
-循环内部对 fork 无感，这是最小改动点。
-
-**持久化：类型复用、表分开。** task 流与 session 流结构同构（SessionEvent 类型共用），但表隔离——查询语义不混，物化机制不牵连：
-
-```sql
-CREATE TABLE task_events (        -- Sub 的执行细节流，与 session_events 同构
-    task_id TEXT NOT NULL, seq INTEGER NOT NULL,
-    type TEXT NOT NULL, actor TEXT,
-    data TEXT NOT NULL, created_at TEXT NOT NULL,
-    PRIMARY KEY (task_id, seq)
-);
-CREATE TABLE background_tasks (   -- bash 登记（哑进程元数据）；重启恢复：running → interrupted
-    id TEXT PRIMARY KEY,
-    origin_session TEXT NOT NULL,
-    summary TEXT NOT NULL, status TEXT NOT NULL,
-    outcome_summary TEXT, started_at TEXT NOT NULL, settled_at TEXT
-);
-```
-
-**上下文快照是引用，不是拷贝。** Sub 持 (origin_session, fork_seq) 两个字段，不复制历史数据。组装上下文时（例如跑到一半要压缩），读 origin session 流到 fork_seq，再拼自己的 task 流全部。跨流拼接读取是 ContextManager 待新增的输入形态。存储零冗余。
-
-### 回流：落定不只是记录
-
-Sub 落定（TaskSettled）与 bash 完成（完成通知）共用同一个泵——watch_background_tasks 触发一轮前台 run，主 agent 对结果作答（「后台的重构跑完了，测试全过，diff 摘要如下」）。用户此刻在聊别的也不丢——汇报进入对话历史。机制共享、身份不混：泵只认「后台的东西完了」，不关心它是人还是事。
-
-### 进程表登记与会话全景（定稿）
-
-Session 概念的进程侧：名下执行单元的登记处（进程表），交互上用户看到的「会话」就是这个全景视图：
-
-```
-会话 xxx
-├─ 主 agent        运行中 · 正在跑测试……
-├─ Sub agent × 2   调研依赖（运行中）／ 整理文档（已完成）
-└─ 后台 bash × 1   $ cargo build · 挂起 3 分钟
-```
-
-登记对象与持久落点（重放恢复后全景可重建；挂着的 Sub/bash 恢复时标 Interrupted）：
-
-| 对象             | 持久登记                                                 | 现状                                                                    |
-| ---------------- | -------------------------------------------------------- | ----------------------------------------------------------------------- |
-| 主 agent         | Meta 事件（main_agent 配置）                             | 已有                                                                    |
-| Sub · fork 出生 | TaskForked / TaskSettled + task_events                   | 本节，待实施                                                            |
-| Sub · 派发出生  | 出生/交回事件（变体随子 agent 立项定义）                 | 待立项                                                                  |
-| bash             | background_tasks 表 + 启动恢复（running → interrupted） | 已实施：登记随 spawn/落定自动落行，hub.session_roster 可枚举 |
-
-### 队列与 fork 的协作：机制、策略、显式三层
-
-队列是默认路径（上一节的设计原样落地），fork 是疏通出口。什么时候疏通，是独立的策略问题，与机制分离：
-
-| 层   | 内容                                    | 变更频率               |
-| ---- | --------------------------------------- | ---------------------- |
-| 机制 | 队列 + fork + 数据结构                  | 稳定（本节）           |
-| 策略 | 决定器：忙时输入等得起吗——排队或 fork | 高频演进，不影响机制层 |
-| 显式 | 用户手动「转后台 / 发给任务」           | 兜底，任何时候可用     |
-
-**队列迁移规则（定稿）**：队列挂在执行实体（AgentRuntime）上，fork 时按去向分家——
-
-- **steer 队列随 fork 出生的 Sub 走**：排队的即时纠正（「别动测试文件」）是给正在跑的那份执行的，fork 后它作为 Sub 在后台继续，纠正跟着走才有意义
-- **followUp 队列留在前台主 agent**：排队的后续任务（「干完顺便更新文档」）等的是前台对话的下一个 run，不随执行走
-
-决定器是纯策略组件：输入（队列状态、忙 run 的任务特征、消息内容），输出（排队 or fork）。实现方式（规则 / 启发式 / 模型判断）与触发位置待专项讨论——机制层不依赖它的具体形态。
-
-### 待方案细化
-
-- fork 触发链路：谁调用（决定器或显式动作）→ 执行封装为 Sub（子构造出生 + OutputSink 切换）→ TaskForked 落流 → 前台释放
-- Sub 的子构造与注册：AgentRuntime 子构造（分配 id、装载快照上下文）+ SessionManager 名下注册表
-- ContextManager 跨流读取的输入形态
-- UI：会话全景视图（进程表登记的消费端）、fork 标记的渲染、@任务 寻址（消息注入后台 Sub 的入口）
-- 并发上限与资源策略
+执行模型全在 [05-background-execution.md](05-background-execution.md)：两种出生（派发 / fork）、六个工具、双向通信、通知回流、持久化。
 
 ## 模块边界（谁管什么）
 
 代码级模块职责：
 
-| 模块            | 职责边界                                                                                                                                                  |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| loop_runner     | 循环本体：loop 编排、事件广播、取消响应、失败保护                                                                                                         |
-| tool_executor   | execute_tools：权限检查、并发执行、重排                                                                                                                   |
-| hub             | loop 的启动入口、会话生命周期、abort                                                                                                                      |
-| session/manager | 事件落库（persist 回调）、runtime 状态（令牌、配置）                                                                                                      |
-| context/*       | 一切组装相关：prompt（文案模板）、历史视图、压缩、计量。loop 只调 assemble 拿 StepInput                                     |
+| 模块            | 职责边界                                                                                                                                      |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| loop_runner     | 循环本体：loop 编排、事件广播、取消响应、失败保护                                                                                             |
+| tool_executor   | execute_tools：权限检查、并发执行、重排                                                                                                       |
+| hub             | loop 的启动入口、会话生命周期、abort                                                                                                          |
+| session/manager | 事件落库（persist 回调）、runtime 状态（令牌、配置）                                                                                          |
+| context/*       | 一切组装相关：prompt（文案模板）、历史视图、压缩、计量。loop 只调 assemble 拿 StepInput                                                       |
 | provider/*      | 模型域：协议适配 + registry（模型路由，原 model_registry.rs）+ retry（流式重试）；tools/mcp 为外部工具来源（原 agent/mcp.rs）——三处同批归域 |
 
 ### 对象结构
 
 术语定稿（agent = 执行实体/进程，run = 状态，见 01 §1 六词）对应的对象收拢——每个对象一句话职责，不重叠：
 
-| 对象                                           | 是什么                           | 管什么                                                                          | 明确不管                    |
-| ---------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------- | --------------------------- |
-| **DaemonState** | daemon 进程共享态 | hub 引用 + audio 配置 | 不碰业务逻辑 |
-| **AgentHub**                             | 组件装配容器                     | 模型/工具/hooks/统计 + 跨会话枚举视图 + 全局事件总线                            | 不做会话内部编排            |
-| **SessionManager**                       | 会话生命周期                     | 建/查/激活/回收                                                                 | 不管执行                    |
-| **Session + ContextManager**             | 数据侧                           | 历史事件流、上下文组装、事件流                                                    | 不管执行                    |
-| **AgentRuntime**                         | 执行实体（「agent」，主/子同型） | 身份、队列（steer/followUp）、名下后台任务、取消令牌、运转状态（run）与落定判断 | 不持有历史（用 session 的） |
-| **AgentLoop**                            | loop 执行体                      | 一段模型连续决策，spawn 后自灭                                                  | 无身份、无跨步状态          |
+| 对象                               | 是什么                           | 管什么                                                                          | 明确不管                    |
+| ---------------------------------- | -------------------------------- | ------------------------------------------------------------------------------- | --------------------------- |
+| **DaemonState**              | daemon 进程共享态                | hub 引用 + audio 配置                                                           | 不碰业务逻辑                |
+| **AgentHub**                 | 组件装配容器                     | 模型/工具/hooks/统计 + 跨会话枚举视图 + 全局事件总线                            | 不做会话内部编排            |
+| **SessionManager**           | 会话生命周期                     | 建/查/激活/回收                                                                 | 不管执行                    |
+| **Session + ContextManager** | 数据侧                           | 历史事件流、上下文组装、事件流                                                  | 不管执行                    |
+| **AgentRuntime**             | 执行实体（「agent」，主/子同型） | 身份、队列（steer/followUp）、名下后台任务、取消令牌、运转状态（run）与落定判断 | 不持有历史（用 session 的） |
+| **AgentLoop**                | loop 执行体                      | 一段模型连续决策，spawn 后自灭                                                  | 无身份、无跨步状态          |
 
-主/子设定：一个 session 有且只有一个主 agent（AgentRuntime 常驻、唯一接收用户输入、全量工具、输出落 session 历史）；子 agent 由主 agent 派发，任务级寿命、受限工具集（典型只读）、结果只回主 agent、不能再派（树状不生图）。身份三件套（id / kind / parent）已落地为字段，见「执行实体：AgentRuntime」节——派发流程立项时接线。
+主/子设定：一个 session 有且只有一个主 agent（AgentRuntime 常驻、唯一接收用户输入、全量工具、输出落 session 历史）；子 agent 由主 agent 派发，派出后活到干完为止、受限工具集（典型只读）、结果只回主 agent、不能再派（树状不生图）。身份三件套（id / kind / parent）已落地为字段，见「执行实体：AgentRuntime」节——派发流程立项时接线。
 
 **会话对象已就位**：session/manager.rs 的会话条目即 Session，持 agent 运行时 + 配置快照 + 事件通道；ContextManager 已迁入 AgentRuntime 字段（见 03）。待做：hub 的 start_chat_stream 中会话级编排（查状态/换令牌）下沉为 AgentRuntime 或 Session 的方法。
 

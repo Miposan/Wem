@@ -364,6 +364,8 @@ mod tests {
             context_used: 0,
             context_max: 0,
             store,
+            agent_id: "main".to_string(),
+            agent_control: None,
         }
     }
 

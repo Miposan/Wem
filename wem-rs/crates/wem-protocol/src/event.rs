@@ -130,5 +130,8 @@ pub enum AgentEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentEventNotification {
     pub session_id: String,
+    /// 事件来自哪个 agent（None = 主 agent——客户端按它过滤子 agent 的事件流）
+    #[serde(default)]
+    pub agent_id: Option<String>,
     pub event: AgentEvent,
 }

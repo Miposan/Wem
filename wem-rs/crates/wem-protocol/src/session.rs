@@ -129,6 +129,10 @@ pub enum MessageSource {
     Hook,
     /// 压缩摘要（派生 boundary 时的头部消息）
     Compact,
+    /// 子 agent 的汇报与落定通知（进主 agent 上下文）
+    SubAgent,
+    /// 系统通知（bash 完成、维护提示等非对话方来源）
+    System,
 }
 
 impl std::fmt::Display for MessageSource {
@@ -140,6 +144,8 @@ impl std::fmt::Display for MessageSource {
             Self::Environment => "environment",
             Self::Hook => "hook",
             Self::Compact => "compact",
+            Self::SubAgent => "sub_agent",
+            Self::System => "system",
         })
     }
 }

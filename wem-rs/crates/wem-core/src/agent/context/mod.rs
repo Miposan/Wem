@@ -26,4 +26,5 @@ mod validate;
 pub use environment::{EnvironmentSnapshot, collect_environment};
 pub(crate) use background::{schedule_compact, BackgroundCompactJob};
 pub use manager::{AssembledContext, AssembleRequest, ContextManager};
+pub(crate) use prompt::sub_agent_identity_section;
 pub use usage::{UsageSnapshot, estimate_tokens};
