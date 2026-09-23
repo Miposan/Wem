@@ -122,3 +122,22 @@ pub struct UserContext {
 pub struct BlockPreview {
     pub id: String,
 }
+
+/// 消息进入上下文的来源（账本标注：SessionEvent::Message 落流时随事件持久，
+/// 重放不丢）。回答「内容从哪来」——投递方式（排队/直发）是队列事件的维度，
+/// 不进来源标记。Option::None 表示 assistant 消息（模型产出，非输入，role 已表达）。
+/// Compact 值只用于派生 boundary 摘要（管理器生成、重放恢复），外部输入无此来源
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageSource {
+    /// 用户输入（含排队 steer/followUp 投递后并入的——来源是用户说的话）
+    User,
+    /// 工具执行结果（含子 agent 交回，将来同形态）
+    ToolResult,
+    /// 环境更新注入（不落流，注入区合成；此值仅组装视图内使用）
+    Environment,
+    /// hook 注入的上下文（不落流）
+    Hook,
+    /// 压缩摘要（派生 boundary 时的头部消息）
+    Compact,
+}

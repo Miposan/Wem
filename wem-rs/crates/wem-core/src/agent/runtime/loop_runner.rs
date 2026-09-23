@@ -40,6 +40,7 @@ use futures::StreamExt;
 use tokio::sync::Mutex;
 
 use crate::agent::context::{AssembleRequest, ContextManager};
+use wem_protocol::session::MessageSource;
 use crate::agent::provider::ModelRegistry;
 use crate::agent::permission::PermissionEngine;
 
@@ -234,11 +235,15 @@ impl AgentLoop {
         let mut phase = Phase::Initializing;
 
         let session_id = {
-            let mut r = session.lock().await;
+            let r = session.lock().await;
             let msg = Message::user(user_msg);
-            // 事件追加（首条用户消息在回调内部触发会话物化）+ 内存派生缓存
-            (self.persist_fn)(&r.id, USER_ACTOR, SessionEvent::Message { message: msg.clone() });
-            r.push_message(msg);
+            // 一个动作两步：persist 落账本（首条用户消息在回调内部触发物化）
+            // + append 进管理器内存上下文（带来源）
+            (self.persist_fn)(&r.id, USER_ACTOR, SessionEvent::Message {
+                message: msg.clone(),
+                source: Some(MessageSource::User),
+            });
+            self.context_manager.lock().await.append_message(msg, Some(MessageSource::User));
             self.runtime.lock().await.set_state(SessionState::Running);
             r.id.clone()
         };
@@ -311,7 +316,12 @@ impl AgentLoop {
                 output_tokens: out_tok,
                 context_used: snap.used,
                 context_max: snap.max,
+                compact: snap.compact,
+                by_source: snap.by_source,
             });
+            // 触发点 1（真实 usage）：校准刚完成，用量是最准的——达 soft 线
+            // 即起后台压缩，下一个 step 边界应用（无感替换）
+            self.maybe_schedule_compact(session, &input.provider, &input.model).await;
 
             if output.tool_calls.is_empty() {
                 (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Completed });
@@ -429,11 +439,10 @@ impl AgentLoop {
         // 上下文窗口上限按当前模型重设（优先用模型声明，没有则全局默认）
         self.context_manager.lock().await.set_window_for_model(model_ctx);
 
+        let session_id = session.lock().await.id.clone();
         let assembled = if let Some(route_provider) = provider.as_ref() {
             self.context_manager.lock().await.assemble(AssembleRequest {
-                session: session.clone(),
-                user_msg: Message::user(String::new()), // 触发消息已在会话流/缓存中
-                actor: MAIN_ACTOR,
+                session_id: session_id.clone(),
                 user_context,
                 agent_config: agent_config.clone(),
                 tools: self.tools.clone(),
@@ -443,6 +452,10 @@ impl AgentLoop {
             }).await
         } else {
             // 模型未注册：带空上下文走，stream_model_response 会报错
+            let messages = {
+                let cm = self.context_manager.lock().await;
+                cm.context().iter().map(|v| v.message.clone()).collect()
+            };
             return StepInput {
                 model,
                 provider: None,
@@ -456,11 +469,20 @@ impl AgentLoop {
                 tool_defs: self.tools.tool_defs(&agent_config.allowed_tools),
                 allowed_tools: agent_config.allowed_tools.clone(),
                 working_dir: agent_config.working_dir.clone(),
-                messages: session.lock().await.messages.clone(),
+                messages,
                 temperature: agent_config.temperature,
                 overrides: Self::session_overrides(&agent_config),
             };
         };
+
+        // 压缩压不动（达 compact_max_retries）：警告一次，此后不再自动触发
+        if assembled.compact_stalled {
+            let _ = self.event_tx.send(AgentEvent::SystemNotice {
+                text: "上下文压缩收益不足：多次压缩后仍接近窗口上限，建议切换更大窗口的模型或清理会话".to_string(),
+            });
+        }
+        // 触发点 2（assemble 出口估算）：冷启动首步没有真实 usage 时的兜底信号
+        self.maybe_schedule_compact(session, &provider, &model).await;
 
         StepInput {
             model,
@@ -473,6 +495,42 @@ impl AgentLoop {
             temperature: agent_config.temperature,
             overrides: Self::session_overrides(&agent_config),
         }
+    }
+
+    /// 触发后台压缩（压缩 v2）：用量达 soft 线且内部状态允许时 spawn 后台
+    /// 摘要任务。两处调用（calibrate 真实 usage / assemble 出口估算）共用，
+    /// 去重靠 ContextManager 内部状态位。模型路由：policy.compact_model
+    /// 优先（注册表查不到时回退会话当前模型）。
+    async fn maybe_schedule_compact(
+        &self,
+        _session: &Arc<Mutex<Session>>,
+        provider: &Option<Arc<dyn crate::agent::provider::Provider>>,
+        model: &str,
+    ) {
+        let Some(provider) = provider.clone() else { return };
+        let session_cancel = self.runtime.lock().await.session_cancel.clone();
+        let (keep_tail, compact_model) = {
+            let cm = self.context_manager.lock().await;
+            (cm.policy().compact_keep_tail, cm.policy().compact_model.clone())
+        };
+        let model = match compact_model {
+            Some(m) => {
+                let registry = self.registry.read().expect("registry lock poisoned");
+                if registry.resolve(&m).is_some() { m } else { model.to_string() }
+            }
+            None => model.to_string(),
+        };
+        crate::agent::context::schedule_compact(
+            &self.context_manager,
+            crate::agent::context::BackgroundCompactJob {
+                cm: self.context_manager.clone(),
+                provider,
+                model,
+                keep_tail,
+                cancel: session_cancel,
+            },
+        )
+        .await;
     }
 
     /// 流式调用 LLM，收集文本回复和工具调用。
@@ -624,8 +682,11 @@ impl AgentLoop {
             content: content_blocks,
         };
         let session_id = session.lock().await.id.clone();
-        (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::Message { message: msg.clone() });
-        session.lock().await.push_message(msg);
+        (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::Message {
+            message: msg.clone(),
+            source: None, // assistant：模型产出非输入
+        });
+        self.context_manager.lock().await.append_message(msg, None);
     }
 
     /// 中断补配对：流式输出被取消时，assistant 消息里的 tool_use 可能已经
@@ -634,7 +695,7 @@ impl AgentLoop {
     /// 直接被端点拒绝（背景见 run() 中断分支的注释）。
     async fn persist_cancelled_tool_results(
         &self,
-        session: &Arc<Mutex<Session>>,
+        _session: &Arc<Mutex<Session>>,
         session_id: &str,
         tool_calls: &[PendingToolCall],
     ) {
@@ -647,13 +708,16 @@ impl AgentLoop {
             })
             .collect();
         let msg = Message { role: Role::User, content };
-        (self.persist_fn)(session_id, MAIN_ACTOR, SessionEvent::Message { message: msg.clone() });
-        session.lock().await.push_message(msg);
+        (self.persist_fn)(session_id, MAIN_ACTOR, SessionEvent::Message {
+            message: msg.clone(),
+            source: Some(MessageSource::ToolResult),
+        });
+        self.context_manager.lock().await.append_message(msg, Some(MessageSource::ToolResult));
     }
 
     async fn persist_tool_results(
         &self,
-        session: &Arc<Mutex<Session>>,
+        _session: &Arc<Mutex<Session>>,
         session_id: &str,
         results: Vec<(String, ToolResult)>,
     ) {
@@ -673,8 +737,11 @@ impl AgentLoop {
             .collect();
         {
             let msg = Message { role: Role::User, content };
-            (self.persist_fn)(session_id, MAIN_ACTOR, SessionEvent::Message { message: msg.clone() });
-            session.lock().await.push_message(msg);
+            (self.persist_fn)(session_id, MAIN_ACTOR, SessionEvent::Message {
+                message: msg.clone(),
+                source: Some(MessageSource::ToolResult),
+            });
+            self.context_manager.lock().await.append_message(msg, Some(MessageSource::ToolResult));
         }
         // 每个结果发摘要事件（锁外，避免持锁 await）。上限 16KB：覆盖
         // apply_patch 的完整 diff（截断会让 UI 看不全改动），

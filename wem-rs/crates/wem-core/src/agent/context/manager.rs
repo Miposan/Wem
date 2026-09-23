@@ -7,28 +7,23 @@
 
 use std::sync::Arc;
 
-use tokio::sync::Mutex;
 
-use wem_protocol::session::{AgentConfig, UserContext};
-use wem_protocol::context::ContextPolicy;
+use wem_protocol::session::{AgentConfig, MessageSource, UserContext};
+use wem_protocol::context::{CompactStatus, ContextPolicy, ViewedMessage};
 use wem_protocol::message::Message;
 
-use crate::agent::session::Session;
 use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::provider::{Provider, ToolDef};
 use crate::agent::tools::ToolRegistry;
 
 use super::usage::{UsageSnapshot, UsageState};
-use super::{EnvironmentSnapshot, compact, pipeline};
+use super::compact::{self, CompactOutcome};
+use super::{EnvironmentSnapshot, pipeline};
 
 /// 组装请求：一次 agent 行动所需的全部输入（调用方 = AgentLoop）
-pub struct AssembleRequest<'a> {
-    /// 会话句柄（读派生视图 + 压缩后 apply_compact 刷新）
-    pub session: Arc<Mutex<Session>>,
-    /// 触发消息（已追加进会话流，组装时纳入视图）
-    pub user_msg: Message,
-    /// 触发者的 actor 标识（"user" / agent_id；群聊 @ 过滤预留）
-    pub actor: &'a str,
+pub struct AssembleRequest {
+    /// 会话 id（boundary 落流等持久化寻址用；内存上下文在管理器自身）
+    pub session_id: String,
     /// 用户上下文（打开的文档 / IDE 集成状态；环境层的文档来源）
     pub user_context: UserContext,
     /// agent 能力（工具白名单 → tool_defs；policy 覆盖）
@@ -39,7 +34,7 @@ pub struct AssembleRequest<'a> {
     pub provider: Arc<dyn Provider>,
     /// 模型名（压缩摘要请求用）
     pub model: String,
-    /// 会话事件写入回调（boundary / 环境更新消息落流）
+    /// 会话事件写入回调（boundary 落流走账本唯一写路径）
     pub persist: PersistFn,
 }
 
@@ -49,14 +44,38 @@ pub struct AssembledContext {
     pub messages: Vec<Message>,
     pub tool_defs: Vec<ToolDef>,
     pub usage: UsageSnapshot,
+    /// 本次组装应用了后台压缩但压不动（达 compact_max_retries）——
+    /// 调用方（loop）据此广播警告，此后不再自动触发压缩
+    pub compact_stalled: bool,
 }
 
-/// 上下文管理器（per-agent 实例，由 AgentRuntime 持有；不持久化——
-/// 状态从事件流派生：boundary 在流里，用量可从 usage 事件重算）
+/// 后台压缩的状态（v2：后台预备 + step 边界替换；全部内存态，不持久化——
+/// boundary 落流才是持久事实，这里只管「跑没跑、有没有就绪结果」）
+#[derive(Default)]
+pub(crate) struct CompactState {
+    /// 后台摘要任务进行中（触发去重：进行中不再起第二个）
+    in_flight: bool,
+    /// 待应用：摘要完成，等下一个 assemble 开头（step 边界）消费。
+    /// 摘要结果不能在完成时刻直接落流——配对不变量要求 boundary 只落在
+    /// tool_use↔tool_result 配对完整边界，step 开始处天然安全
+    pending: Option<CompactOutcome>,
+    /// 连续压不动计数：应用压缩后用量仍超 soft 线则 +1，低于则清零；
+    /// 达到 compact_max_retries 后不再自动触发（警告已发，需换大窗口模型）
+    no_progress: usize,
+}
+
+/// 上下文管理器（per-agent 实例，由 AgentRuntime 持有）——内存上下文的
+/// 拥有者：治理者拥有治理对象。context 是带来源的消息投影（流经折叠规则的
+/// 派生物，非权威——真相在 session 事件流，恢复时重放重建喂回这里）；
+/// 注入区（环境/hook）在组装时现场合成，不落流
 pub struct ContextManager {
     policy: ContextPolicy,
     max_context_tokens: u32,
     usage_state: UsageState,
+    compact_state: CompactState,
+    /// 内存上下文：带来源的消息列表（治理对象——追加 / 折叠 / 截断 / 分账
+    /// 都作用于它；组装出口投影剥掉来源，Vec<Message> 给模型）
+    context: Vec<ViewedMessage>,
     /// 上一轮环境快照（变化检测 → <environment-update> 注入）
     last_environment: Option<EnvironmentSnapshot>,
 }
@@ -73,19 +92,63 @@ impl ContextManager {
             policy,
             max_context_tokens,
             usage_state: UsageState::default(),
+            compact_state: CompactState::default(),
+            context: Vec::new(),
             last_environment: None,
         }
     }
 
-    /// 行动前组装：预算预判（超阈值先压缩）→ 分层组装 → 计量。
-    /// 永远不带超限上下文去调 LLM。见 pipeline::assemble。
-    pub async fn assemble(&mut self, req: AssembleRequest<'_>) -> AssembledContext {
-        pipeline::assemble(self, req).await
+    // ─── 内存上下文的维护（产生点一个动作两步：persist 账本 + 这里 append）──
+
+    /// 追加一条消息（用户输入 / 工具结果 / 助手回复）。
+    /// 落流由调用方经 persist 完成（账本唯一写路径），本方法只动内存上下文
+    pub(crate) fn append_message(&mut self, message: Message, source: Option<MessageSource>) {
+        self.context.push(ViewedMessage::new(message, source));
     }
 
-    /// 行动中追加工具结果：更新计量（预算吃紧只标记，下轮组装时压缩）
-    pub fn append_tool_result(&mut self, content_chars: usize, is_error: bool) {
-        self.usage_state.add_result(content_chars, is_error);
+    /// 恢复时整表替换（derive_messages 的重放产物喂进来）
+    pub(crate) fn set_context(&mut self, context: Vec<ViewedMessage>) {
+        self.context = context;
+    }
+
+    /// 内存上下文（pipeline 组装读；治理全程带来源）
+    pub(crate) fn context(&self) -> &[ViewedMessage] {
+        &self.context
+    }
+
+    /// 消息投影（对外只读接口：session.get RPC 等 UI 侧回看历史用；
+    /// 剥掉来源——来源是治理信息，不是展示信息）
+    pub fn context_messages(&self) -> Vec<Message> {
+        self.context.iter().map(|v| v.message.clone()).collect()
+    }
+
+    /// 应用压缩折叠：context = 摘要 + 保留尾部（原样保来源）+ 快照之后新增的条目。
+    /// retained_tail 是纯 Message（压缩产物）——尾部来源在快照中对应条目上，
+    /// 折叠时从原上下文找回，避免压缩管线重复搬运来源信息
+    pub(crate) fn apply_compact_to_context(&mut self, outcome: &CompactOutcome) {
+        let appended: Vec<ViewedMessage> =
+            self.context.get(outcome.base_len..).unwrap_or_default().to_vec();
+        // 尾部来源找回：尾部在快照中的位置是 [base_len - tail.len() .. base_len]
+        // （summarize 的切分：split_point = base_len - keep_tail）
+        let tail_sources: Vec<Option<MessageSource>> = self.context
+            .get(outcome.base_len.saturating_sub(outcome.retained_tail.len())..outcome.base_len)
+            .unwrap_or_default()
+            .iter()
+            .map(|v| v.source)
+            .collect();
+        let mut next = Vec::with_capacity(outcome.retained_tail.len() + appended.len() + 1);
+        next.push(ViewedMessage::new(outcome.summary.clone(), Some(MessageSource::Compact)));
+        for (msg, source) in outcome.retained_tail.iter().zip(tail_sources) {
+            next.push(ViewedMessage::new(msg.clone(), source));
+        }
+        next.extend(appended);
+        self.context = next;
+    }
+
+    /// 行动前组装：预算预判（超阈值先压缩）→ 分层组装 → 计量。
+    /// 永远不带超限上下文去调 LLM。见 pipeline::assemble。
+    pub async fn assemble(&mut self, req: AssembleRequest) -> AssembledContext {
+        pipeline::assemble(self, req).await
     }
 
     /// 计量校准：provider 返回真实 usage 时对账（估算漂移纠正）
@@ -93,9 +156,69 @@ impl ContextManager {
         self.usage_state.calibrate(input_tokens, output_tokens);
     }
 
-    /// 快照：TUI ctx% 与 AgentEvent::Usage 的单一来源
+    /// 快照：TUI ctx% 与 AgentEvent::Usage 的单一来源（含后台压缩状态）
     pub fn snapshot(&self) -> UsageSnapshot {
-        self.usage_state.snapshot(self.max_context_tokens)
+        self.usage_state.snapshot(self.max_context_tokens, self.compact_status())
+    }
+
+    // ─── 后台压缩（v2：后台预备 + step 边界替换）────────────────────
+
+    /// 是否该起后台压缩：用量达 soft 线、无进行中任务、无待应用结果、未达压不动上限。
+    /// 触发源两个（calibrate 真实 usage / assemble 出口估算），调用方共用本检查
+    pub(crate) fn should_schedule_compact(&self) -> bool {
+        let used = self.usage_state.snapshot(self.max_context_tokens, CompactStatus::Idle).used;
+        let soft = (self.max_context_tokens as f32 * self.policy.compact_soft_threshold) as u32;
+        used >= soft
+            && !self.compact_state.in_flight
+            && self.compact_state.pending.is_none()
+            && self.compact_state.no_progress < self.policy.compact_max_retries
+    }
+
+    /// 后台任务起跑（spawn 前置位；完成或失败都会复位 in_flight）
+    pub(crate) fn mark_compact_started(&mut self) {
+        self.compact_state.in_flight = true;
+    }
+
+    /// 后台摘要成功：结果入待应用槽，等下一个 assemble 开头（step 边界）消费
+    pub(crate) fn mark_compact_done(&mut self, outcome: CompactOutcome) {
+        self.compact_state.in_flight = false;
+        self.compact_state.pending = Some(outcome);
+    }
+
+    /// 后台摘要失败：复位进行中标记，下次触发可再试
+    pub(crate) fn mark_compact_failed(&mut self) {
+        self.compact_state.in_flight = false;
+    }
+
+    /// 取待应用结果（assemble 开头调用，取出即消费）
+    pub(crate) fn take_pending_compact(&mut self) -> Option<CompactOutcome> {
+        self.compact_state.pending.take()
+    }
+
+    /// 压缩状态（快照携带 → Usage 事件 → 状态栏轻量标记）
+    pub(crate) fn compact_status(&self) -> CompactStatus {
+        if self.compact_state.in_flight {
+            CompactStatus::Running
+        } else if self.compact_state.pending.is_some() {
+            CompactStatus::Pending
+        } else {
+            CompactStatus::Idle
+        }
+    }
+
+    /// 记录一次压缩应用后的效果（应用发生的那个 assemble 末尾、reestimate 之后调用）：
+    /// 仍超 soft 线 = 压不动（+1），低于则清零。返回是否达到警告线
+    /// （达到后 should_schedule_compact 拒绝再触发，警告由 loop 广播）
+    pub(crate) fn record_compact_effect(&mut self) -> bool {
+        let used = self.usage_state.snapshot(self.max_context_tokens, CompactStatus::Idle).used;
+        let soft = (self.max_context_tokens as f32 * self.policy.compact_soft_threshold) as u32;
+        if used >= soft {
+            self.compact_state.no_progress += 1;
+            self.compact_state.no_progress >= self.policy.compact_max_retries
+        } else {
+            self.compact_state.no_progress = 0;
+            false
+        }
     }
 
     pub fn policy(&self) -> &ContextPolicy {
@@ -133,21 +256,102 @@ impl ContextManager {
         self.last_environment.is_some()
     }
 
-    /// 压缩（compact 模块入口）：追加 boundary + 刷新会话派生视图
+    /// 压缩（compact 模块入口）：追加 boundary（账本）+ 折叠内存上下文
     pub(crate) async fn compact(
         &mut self,
-        session: &Arc<Mutex<Session>>,
         session_id: &str,
         actor: &str,
         provider: &dyn Provider,
         model: &str,
         persist: &PersistFn,
     ) -> Result<(), String> {
-        compact::compact(self, session, session_id, actor, provider, model, persist).await
+        compact::compact(self, session_id, actor, provider, model, persist).await
     }
 
-    /// 计量全量重估（pipeline 组装末尾调用）
-    pub(crate) fn usage_state_reestimate(&mut self, messages: &[Message], system: &str) {
+    /// 计量全量重估（pipeline 组装末尾调用；按来源分账）
+    pub(crate) fn usage_state_reestimate(&mut self, messages: &[ViewedMessage], system: &str) {
         self.usage_state.reestimate(messages, system);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wem_protocol::context::CompactStatus;
+
+    fn cm_with(policy: ContextPolicy) -> ContextManager {
+        ContextManager::with_max(policy, 1000)
+    }
+
+    #[test]
+    fn schedule_gates_and_dedup() {
+        let mut cm = cm_with(ContextPolicy::default());
+        // 未达 soft 线：不调度
+        cm.calibrate(400, 10);
+        assert!(!cm.should_schedule_compact());
+        // 达 soft 线（750/1000）：调度
+        cm.calibrate(800, 10);
+        assert!(cm.should_schedule_compact());
+        // 进行中：去重
+        cm.mark_compact_started();
+        assert!(!cm.should_schedule_compact());
+        assert_eq!(cm.compact_status(), CompactStatus::Running);
+        // 待应用槽非空：同样不调度
+        cm.mark_compact_done(super::compact::CompactOutcome {
+            summary: wem_protocol::message::Message::user("s"),
+            retained_tail: vec![],
+            base_len: 10,
+        });
+        assert!(!cm.should_schedule_compact());
+        assert_eq!(cm.compact_status(), CompactStatus::Pending);
+        // 取出即消费（状态回 Idle）
+        assert!(cm.take_pending_compact().is_some());
+        assert_eq!(cm.compact_status(), CompactStatus::Idle);
+    }
+
+    #[test]
+    fn no_progress_counter_and_stall() {
+        let mut cm = cm_with(ContextPolicy::default());
+        cm.calibrate(900, 10);
+        // 应用后仍超 soft 线：压不动计数累加，第 2 次（=max_retries）达警告线
+        assert!(!cm.record_compact_effect());
+        assert!(cm.record_compact_effect());
+        // 达上限后拒绝再调度
+        assert!(!cm.should_schedule_compact());
+        // 用量降回线下：清零；用量已低，也不该再调度
+        cm.calibrate(100, 10);
+        cm.usage_state_reestimate(&[], "");
+        assert!(!cm.record_compact_effect());
+        assert!(!cm.should_schedule_compact());
+    }
+
+    #[test]
+    fn apply_compact_keeps_messages_added_after_snapshot() {
+        // 差量安全：压缩跑的期间新增的消息原样保留（来源也找回）
+        let mut cm = cm_with(ContextPolicy::default());
+        for i in 0..6 {
+            cm.append_message(wem_protocol::message::Message::user(format!("m{i}")), Some(MessageSource::User));
+        }
+        // 后台基于前 6 条做摘要（base_len=6，尾部保 m4/m5），压缩期间又落了 2 条
+        cm.append_message(wem_protocol::message::Message::user("after-1"), Some(MessageSource::User));
+        cm.append_message(wem_protocol::message::Message::user("after-2"), Some(MessageSource::ToolResult));
+        let tail = vec![
+            cm.context_messages()[4].clone(),
+            cm.context_messages()[5].clone(),
+        ];
+        let outcome = CompactOutcome {
+            summary: wem_protocol::message::Message::user("summary"),
+            retained_tail: tail,
+            base_len: 6,
+        };
+        cm.apply_compact_to_context(&outcome);
+        let texts: Vec<String> = cm.context().iter()
+            .filter_map(|v| v.message.text_content().map(str::to_string))
+            .collect();
+        assert_eq!(texts, vec!["summary", "m4", "m5", "after-1", "after-2"]);
+        // 摘要来源 Compact；尾条来源原样找回；差量条目保原来源
+        assert_eq!(cm.context()[0].source, Some(MessageSource::Compact));
+        assert_eq!(cm.context()[2].source, Some(MessageSource::User));
+        assert_eq!(cm.context()[4].source, Some(MessageSource::ToolResult));
     }
 }

@@ -20,7 +20,6 @@ use wem_protocol::session::{AgentConfig, SessionSummary};
 use super::events::SessionEvent;
 use super::Session;
 use crate::agent::runtime::AgentRuntime;
-use crate::agent::context::ContextManager;
 use crate::repo::Db;
 
 /// MVP 主 agent 的固定 actor 标识（多 agent 落地后换真实 agent id）
@@ -32,8 +31,6 @@ pub const USER_ACTOR: &str = "user";
 struct ActiveRoom {
     session: Arc<Mutex<Session>>,
     runtime: Arc<Mutex<AgentRuntime>>,
-    /// 上下文管理器（per-agent；独立锁——assemble 含长 await，不能持 runtime 锁）
-    context_manager: Arc<Mutex<ContextManager>>,
     /// 物化时的主 agent 配置快照（无锁读：sync 的 append 回调要用来落盘成员表）
     config_snapshot: AgentConfig,
     /// 事件广播：直接访问，无需锁（subscribe 不该阻塞）
@@ -107,14 +104,12 @@ impl SessionManager {
             Some(wem_protocol::project::normalize_workspace(&config.working_dir))
         };
         let session = Session::new(id.clone(), workspace);
-        let runtime = AgentRuntime::new(id.clone(), config.clone());
-        let context_manager = build_context_manager(&config, &self.global_policy);
+        let runtime = AgentRuntime::new(id.clone(), config.clone(), &self.global_policy, Vec::new());
         let (event_tx, _) = broadcast::channel(256);
         self.spawn_event_pump(&id, &event_tx);
         self.sessions.insert(id.clone(), ActiveRoom {
             session: Arc::new(Mutex::new(session)),
             runtime: Arc::new(Mutex::new(runtime)),
-            context_manager: Arc::new(Mutex::new(context_manager)),
             config_snapshot: config,
             event_tx,
         });
@@ -150,19 +145,18 @@ impl SessionManager {
                 _ => {}
             }
         }
-        let messages = crate::repo::session_repo::derive_messages(&conn, id).ok()?;
+        let viewed = crate::repo::session_repo::derive_messages(&conn, id).ok()?;
         drop(conn);
 
         let config = main_config.unwrap_or_default();
-        let session = Session::from_derived(id.to_string(), workspace, messages);
-        let runtime = AgentRuntime::new(id.to_string(), config.clone());
-        let context_manager = build_context_manager(&config, &self.global_policy);
+        let session = Session::new(id.to_string(), workspace);
+        // 重放产物经构造喂给管理器（内存上下文的拥有者）：派生视图从 Session 搬家
+        let runtime = AgentRuntime::new(id.to_string(), config.clone(), &self.global_policy, viewed);
         let (event_tx, _) = broadcast::channel(256);
         self.spawn_event_pump(id, &event_tx);
         self.sessions.insert(id.to_string(), ActiveRoom {
             session: Arc::new(Mutex::new(session)),
             runtime: Arc::new(Mutex::new(runtime)),
-            context_manager: Arc::new(Mutex::new(context_manager)),
             config_snapshot: config,
             event_tx,
         });
@@ -172,11 +166,6 @@ impl SessionManager {
 
     pub fn get_runtime(&self, id: &str) -> Option<Arc<Mutex<AgentRuntime>>> {
         self.sessions.get(id).map(|e| e.runtime.clone())
-    }
-
-    /// 取上下文管理器（AgentLoop 每次行动组装用）
-    pub fn get_context_manager(&self, id: &str) -> Option<Arc<Mutex<ContextManager>>> {
-        self.sessions.get(id).map(|e| e.context_manager.clone())
     }
 
     pub fn get_event_sender(&self, id: &str) -> Option<broadcast::Sender<AgentEvent>> {
@@ -193,7 +182,7 @@ impl SessionManager {
 
         let is_user_message = matches!(
             (&event, actor),
-            (SessionEvent::Message { message }, USER_ACTOR) if message.role == wem_protocol::message::Role::User
+            (SessionEvent::Message { message, .. }, USER_ACTOR) if message.role == wem_protocol::message::Role::User
         );
         if is_user_message
             && !crate::repo::session_repo::exists(&conn, session_id).unwrap_or(false)
@@ -219,11 +208,13 @@ impl SessionManager {
         }
     }
 
-    /// 销毁会话：先取消运行中的 loop，再卸载内存 + 删 DB（事件 + 索引 + 成员）
+    /// 销毁会话：先取消运行中的 loop 与后台维护任务，再卸载内存 + 删 DB
     pub fn destroy_session(&self, id: &str) -> bool {
         if let Some(entry) = self.sessions.get(id)
             && let Ok(rt) = entry.runtime.try_lock() {
                 rt.cancel.cancel();
+                // 后台维护任务（后台压缩等）随会话一起取消——结果无处安放
+                rt.session_cancel.cancel();
             }
         let removed = self.sessions.remove(id).is_some();
         if removed
@@ -255,16 +246,6 @@ impl Default for SessionManager {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// 按 AgentConfig 解析上下文管理器（policy 三级覆盖）。窗口上限不在会话
-/// 配置里——每轮组装前由 loop_runner 按「模型声明 > 全局默认」动态设置
-fn build_context_manager(config: &AgentConfig, global_policy: &ContextPolicy) -> ContextManager {
-    let policy = config
-        .context_policy
-        .clone()
-        .unwrap_or_else(|| global_policy.clone());
-    ContextManager::new(policy)
 }
 
 // Tests

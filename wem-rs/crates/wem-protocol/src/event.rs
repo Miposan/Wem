@@ -100,12 +100,18 @@ pub enum AgentEvent {
     /// 循环阶段切换（见 Phase 枚举），UI 的过程状态显示
     PhaseChanged { phase: Phase },
     /// token 用量：本次调用的输入/输出 token（provider 返回时才有），
-    /// 加上下文占用估算与窗口上限（估算值，provider 不返回时也能更新）
-    Usage { 
-        input_tokens: u32, 
-        output_tokens: u32, 
-        context_used: u32, 
-        context_max: u32 
+    /// 加上下文占用估算与窗口上限（估算值，provider 不返回时也能更新），
+    /// 加后台压缩状态（状态栏轻量标记：Running=后台摘要中，Pending=待应用）
+    /// 与按来源分账（「上下文被什么吃掉了」，降序）
+    Usage {
+        input_tokens: u32,
+        output_tokens: u32,
+        context_used: u32,
+        context_max: u32,
+        #[serde(default)]
+        compact: crate::context::CompactStatus,
+        #[serde(default)]
+        by_source: Vec<(crate::session::MessageSource, u32)>,
     },
     /// 系统提示（后台任务完成通知等非对话方来源的可见信息；客户端按提示条渲染）
     SystemNotice { text: String },

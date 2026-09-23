@@ -8,10 +8,12 @@
 //! - pipeline — assemble 组装管线（基底/环境/历史分层 + 预算仲裁）
 //! - system — system prompt 组装（模板编排归上下文管理域；文案在 prompt）
 //! - compact — 压缩（LLM 摘要 + boundary 追加；吸收原 compressor.rs）
+//! - background — 后台压缩任务（v2：soft 线触发、与执行重叠、step 边界应用）
 //! - validate — 验证（组装出口产物质检：tool 配对 / 截断修正）
 //! - usage — 计量（字符估算 + provider 真实 usage 校准）
 //! - environment — 环境采集（git/文档/IDE）+ 初始快照 + 变化 update 注入
 
+mod background;
 mod compact;
 mod environment;
 mod prompt;
@@ -22,6 +24,7 @@ mod usage;
 mod validate;
 
 pub use environment::{EnvironmentSnapshot, collect_environment};
+pub(crate) use background::{schedule_compact, BackgroundCompactJob};
 pub use manager::{AssembledContext, AssembleRequest, ContextManager};
 pub use system::system_fallback;
 pub use usage::{UsageSnapshot, estimate_tokens};

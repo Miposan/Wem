@@ -5,15 +5,11 @@
 //! 「摘要 + 保留尾部」。配对不变量：boundary 只落在 tool_use↔tool_result 配对完整边界。
 //! （组装出口的配对保证在 validate.rs，与压缩解耦）
 
-use std::sync::Arc;
-
-use tokio::sync::Mutex;
 use tokio::time::{Duration, timeout};
 
 use wem_protocol::message::{ContentBlock, Message};
 
 use super::ContextManager;
-use crate::agent::session::Session;
 use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::provider::Provider;
 
@@ -21,11 +17,14 @@ use crate::agent::provider::Provider;
 /// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。
 const COMPACT_SUMMARIZE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// 压缩结果：摘要消息 + 保留尾部（调用方组装派生视图）
+/// 压缩结果：摘要消息 + 保留尾部 + 快照基准长度（调用方组装派生视图）。
+/// base_len = 摘要所基于的消息数；应用时 base_len 之后新增的消息原样保留
+/// （后台压缩与执行重叠进行，见 Session::apply_compact）
 #[derive(Debug, Clone)]
 pub(crate) struct CompactOutcome {
     pub summary: Message,
     pub retained_tail: Vec<Message>,
+    pub base_len: usize,
 }
 
 /// LLM 摘要（生成失败返回 Err 带原因；历史保持原样）
@@ -126,22 +125,21 @@ pub(crate) async fn summarize(
     .map_err(|e| format!("摘要生成失败: {e}"))?;
     let summary_msg = Message::user(format!("[Summary of earlier conversation: {summary}]"));
 
-    Ok(CompactOutcome { summary: summary_msg, retained_tail })
+    Ok(CompactOutcome { summary: summary_msg, retained_tail, base_len: messages.len() })
 }
 
-/// 压缩入口：摘要 → 追加 boundary 事件 → 刷新会话派生视图。
-/// 失败返回 Err（历史保持原样）：自动压缩调用方忽略（下轮再试），
+/// 压缩入口：摘要 → 追加 boundary 事件（账本）→ 折叠管理器自己的内存上下文。
+/// 失败返回 Err（上下文与账本保持原样）：自动压缩调用方忽略（下轮再试），
 /// 手动压缩（/compact）把原因展示给用户。
 pub(crate) async fn compact(
     cm: &mut ContextManager,
-    session: &Arc<Mutex<Session>>,
     session_id: &str,
     actor: &str,
     provider: &dyn Provider,
     model: &str,
     persist: &PersistFn,
 ) -> Result<(), String> {
-    let messages = session.lock().await.messages.clone();
+    let messages: Vec<Message> = cm.context().iter().map(|v| v.message.clone()).collect();
     let keep_tail = cm.policy().compact_keep_tail;
     let outcome = summarize(&messages, "", provider, model, keep_tail).await?;
     // boundary 追加进事件流（历史不改写；agent_id 字段为多视角压缩预留）
@@ -149,8 +147,8 @@ pub(crate) async fn compact(
         agent_id: None,
         summary: outcome.summary.clone(),
     });
-    // 会话派生视图刷新：摘要 + 保留尾部
-    session.lock().await.apply_compact(outcome.summary, outcome.retained_tail);
+    // 内存上下文折叠（同步压缩无差量——base_len 即当前长度）
+    cm.apply_compact_to_context(&outcome);
     Ok(())
 }
 

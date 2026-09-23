@@ -15,7 +15,9 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::context::ContextManager;
 use crate::agent::permission::PermissionEngine;
+use wem_protocol::context::{ContextPolicy, ViewedMessage};
 use wem_protocol::event::SessionState;
 use wem_protocol::session::{AgentConfig, UserContext};
 
@@ -28,14 +30,33 @@ pub struct PendingApproval {
     pub tx: tokio::sync::oneshot::Sender<wem_protocol::permission::ApprovalDecision>,
 }
 
+/// agent 角色：一个 session 恒有一个 Main（唯一收用户输入、能派发），
+/// Sub 由 Main 派发且不能再派（树状不生图，Sub 数值上不会再出现第三态）
+pub enum AgentKind {
+    Main,
+    Sub,
+}
+
 /// 执行实体（主/子 agent 同型；每个活跃 agent 一个实例）
+///
+/// 权限差异不靠新标识：受限工具集走 config.allowed_tools，
+/// 不写主历史走输出端配置。设计详见 docs/agent-loop/02-loop.md「执行实体」节。
 pub struct AgentRuntime {
+    /// 会话内唯一身份：主 agent 恒为 "main"，子 agent 派发时分配
+    pub id: String,
+    /// 主/子角色：谁能收用户输入、谁能派发的判据；树状约束的执法依据
+    pub kind: AgentKind,
+    /// 派发者 id：子 agent 记主 agent，主 agent 恒 None；结果交回靠它
+    pub parent: Option<String>,
     /// 绑定的 session ID
     pub session_id: String,
     /// Agent 能力配置
     pub config: AgentConfig,
     /// 权限引擎
     pub permission: Arc<Mutex<PermissionEngine>>,
+    /// 上下文管理器（per-agent；独立锁——assemble 含 provider 长 await，
+    /// 组装期间审批/去重等运行时操作不被阻塞）
+    pub context_manager: Arc<Mutex<ContextManager>>,
     /// 用户上下文
     pub user_context: UserContext,
     /// 当前运行状态
@@ -44,21 +65,44 @@ pub struct AgentRuntime {
     pub pending_approval: Option<PendingApproval>,
     /// 当前轮的取消令牌（每轮 start 时替换；abort 只取消当前轮）
     pub cancel: CancellationToken,
+    /// 会话级生命周期令牌：后台维护任务（后台压缩等）挂它。与 cancel 的
+    /// 分工——轮级 abort 不取消维护任务（已发出的请求跑完不浪费），
+    /// 会话销毁（destroy）才 cancel
+    pub session_cancel: CancellationToken,
     active_request_id: Option<String>,
     recent_request_ids: VecDeque<String>,
 }
 
 impl AgentRuntime {
-    pub fn new(session_id: String, config: AgentConfig) -> Self {
+    /// global_policy 是全局默认的 context 策略（wem.json [agent].context_policy），
+    /// 会话覆盖（config.context_policy）优先于它。initial_context 是恢复场景的
+    /// 重放产物（新建场景传空——上下文从零开始积累）
+    pub fn new(
+        session_id: String,
+        config: AgentConfig,
+        global_policy: &ContextPolicy,
+        initial_context: Vec<ViewedMessage>,
+    ) -> Self {
         let permission = Arc::new(Mutex::new(PermissionEngine::new(&config.working_dir)));
+        let policy = config.context_policy.clone()
+            .unwrap_or_else(|| global_policy.clone());
+        let mut cm = ContextManager::new(policy);
+        cm.set_context(initial_context);
+        let context_manager = Arc::new(Mutex::new(cm));
         Self {
+            // 主 agent 构造：身份三件套写死；子 agent 将来走专门构造（派发时分配 id）
+            id: "main".to_string(),
+            kind: AgentKind::Main,
+            parent: None,
             session_id,
             config,
             permission,
+            context_manager,
             user_context: UserContext::default(),
             state: SessionState::Idle,
             pending_approval: None,
             cancel: CancellationToken::new(),
+            session_cancel: CancellationToken::new(),
             active_request_id: None,
             recent_request_ids: VecDeque::new(),
         }

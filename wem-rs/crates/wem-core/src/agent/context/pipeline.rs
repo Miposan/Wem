@@ -1,18 +1,25 @@
-//! 组装管线 — 每次行动（loop）前的上下文组装
+//! 组装管线 — 每个 step 前的上下文组装
 //!
-//! 分层：① 静态基底（prompt 模板 + 工具说明 + 初始环境快照）
-//!      ② 历史视图（session 派生缓存 + 环境变化 update 注入）
-//!      ③ 预算预判（超阈值先压缩再组装——永远不带超限上下文调 LLM）
-//!      ④ 计量（全量估算，返回快照）
+//! 分层：⓪ step 边界应用（后台压缩就绪结果）
+//!      ① 静态基底（prompt 模板 + 工具说明 + 初始环境快照）
+//!      ② 注入区（环境更新 / hook——状态类信息，不落流，现采现合）
+//!      ③ 预算预判（hard 线同步兜底压缩——永远不带超限上下文调 LLM）
+//!      ④ 计量（全量重估 + 按来源分账）
+//!
+//! 内存上下文（cm.context）是治理对象，全程带来源操作；
+//! 出口投影剥掉来源，Vec<Message> 给模型。
+
+use wem_protocol::context::ViewedMessage;
+use wem_protocol::message::Message;
+use wem_protocol::session::MessageSource;
 
 use super::{AssembledContext, AssembleRequest, ContextManager};
 use crate::agent::session::events::SessionEvent;
+use crate::agent::session::MAIN_ACTOR;
 
-pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest<'_>) -> AssembledContext {
+pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> AssembledContext {
     let AssembleRequest {
-        session,
-        user_msg: _,
-        actor: _,
+        session_id,
         user_context,
         agent_config,
         tools,
@@ -21,60 +28,58 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest<'_>) 
         persist,
     } = req;
 
-    // ── ③ 预算预判：估算超阈值 → 先压缩（boundary 追加 + 视图刷新）──────
+    // ── ⓪ step 边界应用：后台压缩的就绪结果 ──────────────────────
+    // 摘要完成于任意时刻，但落 boundary + 折叠必须等配对完整的安全边界
+    // （step 开始处：工具结果全就位后）——这就是「无感替换」的应用点
+    let mut compact_applied = false;
+    if let Some(outcome) = cm.take_pending_compact() {
+        persist(&session_id, MAIN_ACTOR,
+            SessionEvent::CompactBoundary { agent_id: None, summary: outcome.summary.clone() });
+        cm.apply_compact_to_context(&outcome);
+        compact_applied = true;
+    }
+
+    // ── ③ 预算预判（hard 线同步兜底）：估算超阈值 → 先压再组 ──────
     loop {
-        let estimated = {
-            let r = session.lock().await;
-            super::estimate_tokens(&r.messages)
-        };
+        let estimated: u32 = cm.context().iter().map(|v| super::estimate_tokens(std::slice::from_ref(&v.message))).sum();
         let threshold = (cm.max_context_tokens() as f32 * cm.policy().compact_threshold) as u32;
         if estimated <= threshold {
             break;
         }
-        let (session_id, before) = {
-            let r = session.lock().await;
-            (r.id.clone(), r.messages.len())
-        };
-        // 自动压缩失败（消息太少/摘要失败/超时）：保持现状，带现状走——
+        let before = cm.context().len();
+        // 压缩失败（消息太少/摘要失败/超时）：保持现状带现状走——
         // 下面的 after >= before 检查兜底防死循环
-        let _ = cm.compact(&session, &session_id, crate::agent::session::MAIN_ACTOR, provider.as_ref(), &model, &persist).await;
-        let after = session.lock().await.messages.len();
-        if after >= before {
-            break; // 压缩无进展（消息太少/摘要失败）：带现状走，避免死循环
+        let _ = cm.compact(&session_id, MAIN_ACTOR, provider.as_ref(), &model, &persist).await;
+        if cm.context().len() >= before {
+            break; // 压缩无进展：带现状走，避免死循环
         }
     }
 
-    // ── ①② 环境层 + 历史视图 ────────────────────────────────────────
+    // ── ①② 环境层 + 注入区 ────────────────────────────────────────
     // 环境：首次组装 → 快照进 system 静态尾部（缓存友好）；
-    // 变化 → <environment-update> 消息追加进会话流（受控，actor=system）
+    // 变化 → 注入区（ViewedMessage{source:Environment}，不落流——
+    // 环境是当前状态不是历史事实，旧值没有理由占账本）
     let mut environment_section = String::new();
-    let mut update_msg: Option<wem_protocol::message::Message> = None;
+    let mut inject: Vec<ViewedMessage> = Vec::new();
     if cm.policy().include_environment {
         let env = super::collect_environment(&agent_config.working_dir, &user_context).await;
         if !cm.has_environment_baseline() {
             environment_section = format!("\n\n{}", env.initial_section());
         } else if let Some(update) = cm.diff_environment(&env) {
-            let session_id = session.lock().await.id.clone();
-            let msg = wem_protocol::message::Message::user(update);
-            persist(&session_id, "system", SessionEvent::Message { message: msg.clone() });
-            update_msg = Some(msg);
+            inject.push(ViewedMessage::new(Message::user(update), Some(MessageSource::Environment)));
         }
     }
 
-    // 历史视图：session 派生缓存（触发消息已由 loop 追加进流与缓存）
-    let mut messages = session.lock().await.messages.clone();
-    if let Some(update) = update_msg {
-        // update 已持久化进流（下次派生自然包含）；本次视图尾部补入让模型立即感知
-        messages.push(update);
-    }
+    // ── 组装视图：内存上下文 + 注入区（全程带来源）─────────────────
+    let mut viewed: Vec<ViewedMessage> = cm.context().to_vec();
+    viewed.extend(inject);
 
-    // 组装出口验证（作用于发送视图，不改派生缓存）：截断超长 tool_result +
-    // 配对保证（孤儿 tool_use 一律移除，不组装出 Anthropic 端点 400 的请求）
-    super::validate::truncate_tool_results(&mut messages, cm.max_context_tokens());
-    super::validate::ensure_tool_pairing(&mut messages);
+    // 组装出口验证（作用于发送视图，不改内存上下文）：截断超长
+    // tool_result（只动 ToolResult 来源）+ 配对保证（孤儿 tool_use 一律移除）
+    super::validate::truncate_tool_results(&mut viewed, cm.max_context_tokens());
+    super::validate::ensure_tool_pairing(&mut viewed);
 
     // system：静态模板（override 或默认结构）+ 初始环境段
-    // （user_context 的文档部分已并入环境层，不再单独拼段）
     let system = super::system::assemble(
         &agent_config.allowed_tools,
         &tools,
@@ -87,14 +92,19 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest<'_>) 
     // 工具定义（能力随白名单；token 上与上下文同窗口结算）
     let tool_defs = tools.tool_defs(&agent_config.allowed_tools);
 
-    // ── ④ 计量：全量重估 ────────────────────────────────────────────
-    cm.usage_state_reestimate(&messages, &system);
+    // ── ④ 计量：全量重估 + 分账；出口投影剥掉来源 ─────────────────
+    cm.usage_state_reestimate(&viewed, &system);
     let usage = cm.snapshot();
+    // 本次应用过压缩才记录效果：仍超 soft 线 = 压不动（+1 累计），
+    // 达上限时 compact_stalled 置位（loop 广播警告，此后不再自动触发）
+    let compact_stalled = compact_applied && cm.record_compact_effect();
+    let messages: Vec<Message> = viewed.into_iter().map(|v| v.message).collect();
 
     AssembledContext {
         system,
         messages,
         tool_defs,
         usage,
+        compact_stalled,
     }
 }

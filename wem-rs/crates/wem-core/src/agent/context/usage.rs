@@ -3,14 +3,16 @@
 //! 估算算法沿用原 compressor.rs（ASCII 比例分档）；每轮 provider 返回真实
 //! input_tokens 时对账校准，快照是 context% 显示的唯一真数。
 
+use wem_protocol::context::{CompactStatus, ViewedMessage};
 use wem_protocol::message::{ContentBlock, Message};
+use wem_protocol::session::MessageSource;
 
 /// 单张图片的 token 粗估值（预算预判用；Anthropic (宽×高)/750、OpenAI 512px
 /// tile 制，典型截图 1000+ token）
 const IMAGE_TOKENS: u32 = 1000;
 
 /// 用量快照（TUI ctx% 与 AgentEvent::Usage 的单一来源）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageSnapshot {
     /// 上下文已用（估算 + 校准后的值）
     pub used: u32,
@@ -18,6 +20,10 @@ pub struct UsageSnapshot {
     pub max: u32,
     /// 剩余
     pub remaining: u32,
+    /// 后台压缩状态（状态栏轻量标记）
+    pub compact: CompactStatus,
+    /// 按来源分账（降序；「上下文被什么吃掉了」）
+    pub by_source: Vec<(MessageSource, u32)>,
 }
 
 impl UsageSnapshot {
@@ -34,34 +40,46 @@ pub(crate) struct UsageState {
     last_input_tokens: Option<u32>,
     /// 最近一轮估算值（calibrate 之间的增量跟踪）
     last_estimated: u32,
+    /// 按来源的分账（reestimate 时更新，降序；snapshot 携带）
+    by_source: Vec<(MessageSource, u32)>,
 }
 
 impl UsageState {
-    pub(crate) fn add_result(&mut self, content_chars: usize, _is_error: bool) {
-        // 工具结果进历史后，下一轮 assemble 会整体重估；
-        // 这里维护增量（当前实现：估算在 assemble 时全量重算，无增量状态）
-        let _ = content_chars;
-    }
-
     /// provider 真实 usage 对账：记录锚点（估算值此刻应最接近真实）
     pub(crate) fn calibrate(&mut self, input_tokens: u32, _output_tokens: u32) {
         self.last_input_tokens = Some(input_tokens);
     }
 
     /// 快照：优先用校准锚点 +（估算 - 锚定时估算）的漂移增量
-    pub(crate) fn snapshot(&self, max: u32) -> UsageSnapshot {
+    pub(crate) fn snapshot(&self, max: u32, compact: CompactStatus) -> UsageSnapshot {
         let used = self.last_estimated.max(self.last_input_tokens.unwrap_or(0));
         UsageSnapshot {
             used,
             max,
             remaining: max.saturating_sub(used),
+            compact,
+            by_source: self.by_source.clone(),
         }
     }
 
-    /// assemble 时全量重估（pipeline 调用；工具定义 token 占比稳定，粗估进 system 即可）
-    pub(crate) fn reestimate(&mut self, messages: &[Message], system: &str) -> u32 {
+    /// assemble 时全量重估（pipeline 调用；工具定义 token 占比稳定，粗估进 system 即可）。
+    /// 按来源分账：每条消息的 token 归到它的来源——「上下文被什么吃掉了」可见，
+    /// 预算仲裁与压缩策略的依据
+    pub(crate) fn reestimate(&mut self, messages: &[ViewedMessage], system: &str) -> u32 {
         let mut total = estimate_text_tokens(system);
-        total += estimate_tokens(messages);
+        let mut by_source: Vec<(MessageSource, u32)> = Vec::new();
+        for viewed in messages {
+            let tokens = estimate_tokens(std::slice::from_ref(&viewed.message));
+            total += tokens;
+            let key = viewed.source.unwrap_or(MessageSource::User);
+            match by_source.iter_mut().find(|(s, _)| *s == key) {
+                Some((_, v)) => *v += tokens,
+                None => by_source.push((key, tokens)),
+            }
+        }
+        // 降序——吃掉预算最多的来源排前面
+        by_source.sort_by(|a, b| b.1.cmp(&a.1));
+        self.by_source = by_source;
         self.last_estimated = total;
         total
     }

@@ -11,6 +11,10 @@ pub struct EnvInfo {
     pub total_output_tokens: u64,
     pub context_used: u32,
     pub context_max: u32,
+    /// 后台压缩状态（Usage 事件携带；/status 展示）
+    pub compact: wem_protocol::context::CompactStatus,
+    /// 按来源分账（Usage 事件携带；/status 展示「上下文被什么吃掉了」）
+    pub by_source: Vec<(wem_protocol::session::MessageSource, u32)>,
     /// 界面主题名（tui-state.json 持久；空 = 默认）
     pub theme_name: String,
 }
@@ -31,6 +35,8 @@ impl EnvInfo {
             total_input_tokens: 0,
             total_output_tokens: 0,
             context_used: 0,
+            compact: wem_protocol::context::CompactStatus::Idle,
+            by_source: Vec::new(),
             theme_name,
             // 初始用全局默认窗口：新会话首帧就能显示 ctx%（后续 Usage 事件
             // 校准为模型真实窗口——loop_runner 每轮按模型声明重算后广播）

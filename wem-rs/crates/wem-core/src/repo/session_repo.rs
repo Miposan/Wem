@@ -6,8 +6,9 @@
 
 use rusqlite::{params, Connection};
 
+use wem_protocol::context::ViewedMessage;
 use wem_protocol::message::{ContentBlock, Message};
-use wem_protocol::session::{AgentConfig, SessionSummary};
+use wem_protocol::session::{AgentConfig, MessageSource, SessionSummary};
 
 use crate::agent::session::events::{SessionEvent, LoopEndReason};
 use crate::repo::Db;
@@ -70,7 +71,7 @@ pub fn append(
         params![session_id, seq, event.type_name(), actor, data, now],
     )?;
     // message 事件维护索引行（计数 + 时间戳；首条 user 消息派生 title）
-    if let SessionEvent::Message { message } = event {
+    if let SessionEvent::Message { message, .. } = event {
         let title = first_text(message);
         conn.execute(
             "UPDATE sessions SET message_count = message_count + 1, updated_at = ?2,
@@ -131,32 +132,58 @@ pub fn load_events(conn: &Connection, session_id: &str) -> Result<Vec<EventRow>,
 /// 折叠派生消息视图（全会话视角）：
 /// 取最新 compact_boundary，其摘要作为头部，之前的消息全部跳过，
 /// 之后的消息原样输出。tool 配对不变量由写入侧保证（boundary 只落在配对完整边界）。
-pub fn derive_messages(conn: &Connection, session_id: &str) -> Result<Vec<Message>, rusqlite::Error> {
+/// 派生带来源的消息视图（重放 + 折叠规则；恢复时喂给 ContextManager）。
+/// 旧流（无 source 字段）按语义归位：内容含 tool_result 块 → ToolResult；
+/// actor=system 的旧环境更新消息跳过（环境现为注入区，现场重采语义本就对）；
+/// 其余 → User
+pub fn derive_messages(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Vec<ViewedMessage>, rusqlite::Error> {
     let events = load_events(conn, session_id)?;
     let boundary = events.iter().rposition(|r| {
         matches!(&r.event, SessionEvent::CompactBoundary { .. })
     });
     let mut out = Vec::new();
+    let push = |out: &mut Vec<ViewedMessage>, r: &EventRow| {
+        if let SessionEvent::Message { message, source } = &r.event {
+            let source = Some(match source {
+                Some(s) => *s,
+                None => classify_legacy(message, r),
+            });
+            if source == Some(MessageSource::Environment) {
+                return; // 旧环境消息：跳过（注入区现场重采）
+            }
+            out.push(ViewedMessage::new(message.clone(), source));
+        }
+    };
     match boundary {
         Some(idx) => {
             if let SessionEvent::CompactBoundary { summary, .. } = &events[idx].event {
-                out.push(summary.clone());
+                out.push(ViewedMessage::new(summary.clone(), Some(MessageSource::Compact)));
             }
             for r in &events[idx + 1..] {
-                if let SessionEvent::Message { message } = &r.event {
-                    out.push(message.clone());
-                }
+                push(&mut out, r);
             }
         }
         None => {
             for r in &events {
-                if let SessionEvent::Message { message } = &r.event {
-                    out.push(message.clone());
-                }
+                push(&mut out, r);
             }
         }
     }
     Ok(out)
+}
+
+/// 旧流消息的来源归位（无 source 字段的事件）
+fn classify_legacy(message: &Message, row: &EventRow) -> MessageSource {
+    if message.content.iter().any(|b| matches!(b, ContentBlock::ToolResult { .. })) {
+        MessageSource::ToolResult
+    } else if row.actor.as_deref() == Some("system") {
+        MessageSource::Environment
+    } else {
+        MessageSource::User
+    }
 }
 
 /// 是否已物化（索引行存在 = 有历史）

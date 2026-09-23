@@ -115,6 +115,16 @@ impl AgentHub {
         self.session_manager.get_runtime(id)
     }
 
+    /// 会话消息投影（session.get RPC 用）：从主 agent 的内存上下文取，
+    /// 剥掉来源标记。会话未激活时先装载（load 幂等）
+    pub async fn session_messages(&self, id: &str) -> Option<Vec<wem_protocol::message::Message>> {
+        self.load_session(id);
+        let rt = self.get_runtime(id)?;
+        let cm = rt.lock().await.context_manager.clone();
+        let cm = cm.lock().await;
+        Some(cm.context_messages())
+    }
+
     // ─── Chat ─────────────────────────────────────────────────
 
     /// 启动一轮对话。事件不随返回值交给调用方——所有会话的 AgentEvent 经
@@ -251,13 +261,9 @@ impl AgentHub {
     /// tool_result（协议 400）。检查与占位在同一把 runtime 锁内完成（start_chat
     /// 的检查+置 Running 也在锁内），压缩期间新 loop 被 SessionBusy 拒绝。
     pub async fn force_compact(&self, id: &str) -> Result<(), String> {
-        let session = self.session_manager.get_session(id)
-            .ok_or_else(|| "会话不存在".to_string())?;
-        let cm = self.session_manager.get_context_manager(id)
-            .ok_or_else(|| "会话不存在".to_string())?;
         let runtime = self.session_manager.get_runtime(id)
             .ok_or_else(|| "会话不存在".to_string())?;
-        {
+        let cm = {
             let mut rt = runtime.lock().await;
             if matches!(rt.state, wem_protocol::event::SessionState::Running
                 | wem_protocol::event::SessionState::WaitingApproval) {
@@ -265,7 +271,8 @@ impl AgentHub {
             }
             // 占位（不发事件）：压缩期间 start_chat 因 Running 拒绝新 loop
             rt.set_state(wem_protocol::event::SessionState::Running);
-        }
+            rt.context_manager.clone()
+        };
 
         // 路由（空 → 默认模型；热重载后 read 到最新 registry）
         let model = runtime.lock().await.config.model.clone();
@@ -279,7 +286,7 @@ impl AgentHub {
                 let persist: PersistFn = Arc::new(move |id: &str, actor: &str, event: SessionEvent| {
                     rm.append_session_event(id, actor, event);
                 });
-                cm.lock().await.compact(&session, id, crate::agent::session::MAIN_ACTOR, provider.as_ref(), &model, &persist).await
+                cm.lock().await.compact(id, crate::agent::session::MAIN_ACTOR, provider.as_ref(), &model, &persist).await
             }
             Err(e) => Err(e),
         };
@@ -342,14 +349,12 @@ impl AgentHub {
     ) -> Result<(), StartChatError> {
         let event_tx = self.session_manager.get_event_sender(session_id)
             .ok_or(StartChatError::SessionNotFound)?;
-        // 取消令牌跟随「这一轮」：start_chat_stream 已换新令牌并写入 runtime
-        // 取消令牌跟随「这一轮」：start_chat_stream 已换新令牌并写入 runtime
-        let cancel = runtime.lock().await.cancel.clone();
-
-        let permission = runtime.lock().await.permission.clone();
-        let context_manager = self.session_manager
-            .get_context_manager(session_id)
-            .ok_or(StartChatError::SessionNotFound)?;
+        // 取消令牌跟随「这一轮」：start_chat_stream 已换新令牌并写入 runtime。
+        // 一次短锁取齐三样引用（clone Arc 后立即放锁——后续操作各持各的锁）
+        let (cancel, permission, context_manager) = {
+            let rt = runtime.lock().await;
+            (rt.cancel.clone(), rt.permission.clone(), rt.context_manager.clone())
+        };
 
         // 事件写入回调：SessionManager 的 append_event（唯一写入路径，内部处理物化）
         let rm = self.session_manager.clone();

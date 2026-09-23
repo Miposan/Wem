@@ -40,6 +40,10 @@ export type AgentEvent =
       output_tokens: number
       context_used: number
       context_max: number
+      /** 后台压缩状态：idle | running（后台摘要中）| pending（待应用） */
+      compact?: 'idle' | 'running' | 'pending'
+      /** 按来源分账（降序）：[来源, token] */
+      by_source?: [string, number][]
     }
   /** 系统提示（后台任务完成通知等；客户端按提示条渲染，未适配端忽略） */
   | { type: 'system_notice'; text: string }

@@ -41,8 +41,13 @@ pub enum SessionEvent {
     },
     /// 对话消息（user / assistant；tool_use/tool_result 在 Message 内容块里）。
     /// actor 列区分发言人（"user" 或 agent_id）。
+    /// source 是账本标注的输入来源（重放恢复后上下文仍知每条从哪来）；
+    /// None = assistant（模型产出非输入）。旧流无此字段（serde default），
+    /// 派生时按内容与 actor 归位
     Message {
         message: Message,
+        #[serde(default)]
+        source: Option<wem_protocol::session::MessageSource>,
     },
     /// 压缩投影标记：此前（该 agent 视角的）全部消息被摘要遮蔽。
     /// 不改写历史——原始事件永在盘上，派生时跳过被遮蔽段。

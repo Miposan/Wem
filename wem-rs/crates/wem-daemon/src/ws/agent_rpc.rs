@@ -245,12 +245,11 @@ async fn handle_sessions(
         }
         "get" => {
             let p: SessionIdParams = decode(params)?;
-            runtime.load_session(&p.session_id);
-            let session = runtime
-                .get_session(&p.session_id)
+            let messages = runtime
+                .session_messages(&p.session_id)
+                .await
                 .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
-            let r = session.lock().await;
-            to_value(json!({ "messages": r.messages }))
+            to_value(json!({ "messages": messages }))
         }
         "destroy" => {
             let p: SessionIdParams = decode(params)?;

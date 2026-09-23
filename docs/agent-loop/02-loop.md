@@ -110,6 +110,22 @@ struct AgentRuntime {
 
 主/子设定：一个 session 有且只有一个主 agent（AgentRuntime 常驻），子 agent 由主 agent 派发、任务级寿命、权限受限（只读工具集、不写主历史、不能再派）。将来子 agent 复用同一类型，差异收进 config 与权限。
 
+**身份三件套（2026-09-23 已落地为字段，派发流程立项时接线）**：
+
+```rust
+pub enum AgentKind { Main, Sub }   // 树状不生图：Sub 不会再有第三态
+
+pub struct AgentRuntime {
+    pub id: String,                // 会话内唯一；主 agent 恒为 "main"，子 agent 派发时分配
+    pub kind: AgentKind,           // Main | Sub——谁能收用户输入、谁能派发的判据；
+                                    // 树状约束（子不能再派）的执法依据
+    pub parent: Option<String>,    // Sub 记派发者；Main 为 None。结果交回与树状管理靠它
+    ...
+}
+```
+
+构造约定：AgentRuntime::new 写死 main/Main/None（当前唯一构造场景是主 agent）；子 agent 将来走专门构造（派发时分配 id）。权限差异不需要新标识：受限工具集走 config.allowed_tools，不写主历史走输出端配置——既有机制，这正是「主/子同型」的设计意图。
+
 ### 类型如何串成循环
 
 六个类型的协作关系，一句话版：
@@ -404,9 +420,9 @@ TaskSettled 进 session 流后，复用现有的 watch_background_tasks 通知�
 | **AgentRuntime** | 执行实体（「agent」，主/子同型） | 身份、队列（steer/followUp）、名下后台任务、取消令牌、运转状态（run）与落定判断 | 不持有历史（用 session 的） |
 | **AgentLoop** | loop 执行体 | 一段模型连续决策，spawn 后自灭 | 无身份、无跨步状态 |
 
-主/子设定：一个 session 有且只有一个主 agent（AgentRuntime 常驻、唯一接收用户输入、全量工具、输出落 session 历史）；子 agent 由主 agent 派发，任务级寿命、受限工具集（典型只读）、结果只回主 agent、不能再派（树状不生图）。
+主/子设定：一个 session 有且只有一个主 agent（AgentRuntime 常驻、唯一接收用户输入、全量工具、输出落 session 历史）；子 agent 由主 agent 派发，任务级寿命、受限工具集（典型只读）、结果只回主 agent、不能再派（树状不生图）。身份三件套（id / kind / parent）已落地为字段，见「执行实体：AgentRuntime」节——派发流程立项时接线。
 
-**ActiveRoom 拆除（挂账）**：现有 session/manager.rs 的 ActiveRoom 是数据侧（Session/ContextManager/event_tx）与执行侧的混合包装，room 概念退役后名不副实。收拢方向：数据侧归 Session 管线，执行侧归 AgentRuntime；hub 的 start_chat_stream 中会话级编排（查状态/换令牌）下沉为 AgentRuntime 的方法。
+**ActiveRoom 拆除（挂账，第一步已完成）**：现有 session/manager.rs 的 ActiveRoom 是数据侧（Session/event_tx）与执行侧的混合包装，room 概念退役后名不副实。已完成：ContextManager 迁入 AgentRuntime 字段（Arc<Mutex>，锁分离不变，见 03 文档）。待做：hub 的 start_chat_stream 中会话级编排（查状态/换令牌）下沉为 AgentRuntime 的方法，ActiveRoom 进一步收薄。
 
 **runtime 一词两用清理（挂账）**：daemon 层 AgentState.runtime 字段装的是 AgentHub，与 core 层 AgentRuntime 同词不同物。改名 DaemonState 时字段一并改叫 hub。
 

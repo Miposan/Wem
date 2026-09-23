@@ -15,10 +15,18 @@ pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ContextPolicy {
-    /// 压缩触发阈值（占窗口比例，行动前组装时预判）
+    /// hard 线：同步兜底压缩阈值（占窗口比例，assemble 预判——后台压缩
+    /// 未就绪且真超限时就地压，罕见路径）
     pub compact_threshold: f32,
+    /// soft 线：后台预备压缩启动阈值。到线即在后台跑摘要，执行不停，
+    /// 下一个 step 边界替换（默认 0.75）
+    pub compact_soft_threshold: f32,
+    /// 摘要专用模型（缺省 None = 会话当前模型；想省钱指一个便宜模型）
+    pub compact_model: Option<String>,
     /// 压缩保留尾部消息数（保证当前任务上下文完整）
     pub compact_keep_tail: usize,
+    /// 压不动上限：连续 N 次应用压缩后用量仍超 soft 线 → 警告并停止自动触发
+    pub compact_max_retries: usize,
     /// 记忆自动检索条数（0 = 关闭；未来功能，组装器记忆层预留位）
     pub memory_auto_retrieve: usize,
     /// 环境层开关（子 agent 精简策略：关闭后不注入环境快照与更新）
@@ -29,9 +37,40 @@ impl Default for ContextPolicy {
     fn default() -> Self {
         Self {
             compact_threshold: 0.85,
+            compact_soft_threshold: 0.75,
+            compact_model: None,
             compact_keep_tail: 4,
+            compact_max_retries: 2,
             memory_auto_retrieve: 0,
             include_environment: true,
         }
+    }
+}
+
+/// 后台压缩的状态（UsageSnapshot 携带 → Usage 事件 → 状态栏轻量标记）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum CompactStatus {
+    /// 无压缩活动
+    #[default]
+    Idle,
+    /// 后台摘要请求进行中（执行不停）
+    Running,
+    /// 摘要完成，等待下一个 step 边界应用
+    Pending,
+}
+
+/// 上下文条目：消息 + 来源（ContextManager 内存上下文的元素）。
+/// Message 本体保持纯净（给模型的信封，三协议投影零改动）；来源等治理
+/// 信息住在这层——组装、仲裁、截断、分账全程带来源操作，出口投影剥掉
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ViewedMessage {
+    pub message: crate::message::Message,
+    /// None = assistant（模型产出非输入）
+    pub source: Option<crate::session::MessageSource>,
+}
+
+impl ViewedMessage {
+    pub fn new(message: crate::message::Message, source: Option<crate::session::MessageSource>) -> Self {
+        Self { message, source }
     }
 }

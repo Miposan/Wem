@@ -86,12 +86,13 @@ impl DaemonApi for MemoryDaemon {
     }
 
     async fn get_session(&self, session_id: &str) -> Result<Vec<Message>, String> {
-        let session = self
+        let rt = self
             .runtime
-            .get_session(session_id)
+            .get_runtime(session_id)
             .ok_or_else(|| format!("session {session_id} 不存在"))?;
-        let s = session.lock().await;
-        Ok(s.messages.clone())
+        let cm = rt.lock().await.context_manager.clone();
+        let cm = cm.lock().await;
+        Ok(cm.context_messages())
     }
 
     async fn update_context(

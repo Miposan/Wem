@@ -192,12 +192,28 @@ impl App {
             "/status" => {
                 // 会话状态汇总（数据全在 env：模型/上下文/token/git，纯同步展示）
                 let ctx = if self.env.context_max > 0 {
-                    format!("{} / {} ({}%)", self.env.context_used, self.env.context_max,
-                        self.env.context_used * 100 / self.env.context_max)
+                    let compact_tag = match self.env.compact {
+                        wem_protocol::context::CompactStatus::Running => "（后台压缩中）",
+                        wem_protocol::context::CompactStatus::Pending => "（压缩待应用）",
+                        wem_protocol::context::CompactStatus::Idle => "",
+                    };
+                    format!("{} / {} ({}%){}", self.env.context_used, self.env.context_max,
+                        self.env.context_used * 100 / self.env.context_max, compact_tag)
                 } else {
                     "-".to_string()
                 };
                 let branch = self.env.git_branch.clone().unwrap_or_else(|| "-".into());
+                // 按来源分账：「上下文被什么吃掉了」（降序，占比 ≥1% 才显示）
+                let breakdown = if self.env.by_source.is_empty() {
+                    String::new()
+                } else {
+                    let total = self.env.by_source.iter().map(|(_, v)| v).sum::<u32>().max(1);
+                    let parts: Vec<String> = self.env.by_source.iter()
+                        .filter(|(_, v)| *v * 100 / total >= 1)
+                        .map(|(s, v)| format!("{:?} {}", s, v))
+                        .collect();
+                    format!("\nbreakdown  {}", parts.join(" · "))
+                };
                 self.chat.push_entry(ChatEntry::SystemInfo { text: format!(
                     "project  {}
 session     {}
@@ -205,7 +221,7 @@ model    {}
 context  {}
 tokens   in {} · out {}
 git      {} · {} dirty
-entries  {}",
+entries  {}{}",
                     wem_protocol::project::project_name(&self.env.working_dir),
                     self.agent.session_id,
                     self.env.model,
@@ -215,6 +231,7 @@ entries  {}",
                     branch,
                     self.env.git_dirty,
                     self.chat.entries.len(),
+                    breakdown,
                 )});
             }
             "/compact" => {
