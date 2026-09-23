@@ -71,6 +71,28 @@ pub const CREATE_SESSION_EVENTS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_session_events_type ON session_events(session_id, type);",
 ];
 
+// ─── background_tasks 表（后台 bash 登记，编队登记的哑进程一类）──
+
+/// 后台 bash 的元数据登记（无事件流——哑进程没有事件，元数据行足够）。
+/// 智能后台单元（Sub agent）不走本表：持久登记在 session 流边界事件
+/// （TaskForked/TaskSettled）+ task_events 私有流（见 docs/agent-loop/02 fork 章）。
+/// 重启恢复：running 行 → interrupted（进程随旧 daemon 已死，kill_on_drop）
+pub const CREATE_BACKGROUND_TASKS_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS background_tasks (
+    id              TEXT PRIMARY KEY,
+    origin_session  TEXT NOT NULL,             -- 归属会话（回流目标 / 编队枚举键）
+    summary         TEXT NOT NULL,             -- 用户可见摘要（bash = 命令串）
+    status          TEXT NOT NULL,             -- running / done / failed / cancelled / interrupted
+    outcome_summary TEXT,                      -- 落定说明（输出尾部等）
+    started_at      TEXT NOT NULL,             -- ISO 8601
+    settled_at      TEXT                       -- ISO 8601
+);
+"#;
+
+pub const CREATE_BACKGROUND_TASKS_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS idx_background_tasks_session ON background_tasks(origin_session);",
+];
+
 // ─── knowledge_documents 表 ──────────────────────────────────────
 
 /// 知识库文档索引表（Document 领域实体）

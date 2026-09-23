@@ -83,6 +83,15 @@ fn init_connection(conn: &Connection, enable_pragmas: bool) -> Result<(), AppErr
             .map_err(|e| AppError::Internal(format!("建 session_events 索引失败: {}", e)))?;
     }
 
+    // ─── agent 后台任务登记表 ─────────────────────────────────
+
+    conn.execute_batch(schema::CREATE_BACKGROUND_TASKS_TABLE)
+        .map_err(|e| AppError::Internal(format!("建 background_tasks 表失败: {}", e)))?;
+    for idx_sql in schema::CREATE_BACKGROUND_TASKS_INDEXES {
+        conn.execute_batch(idx_sql)
+            .map_err(|e| AppError::Internal(format!("建 background_tasks 索引失败: {}", e)))?;
+    }
+
     // ─── knowledge 系统表（SQLite 主存储）────────────────────
 
     conn.execute_batch(schema::CREATE_KNOWLEDGE_DOCUMENTS_TABLE)

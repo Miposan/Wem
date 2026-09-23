@@ -20,6 +20,17 @@ pub enum LoopEndReason {
     Failed,
 }
 
+/// 后台执行单元的落定结局
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOutcome {
+    Done,
+    Failed,
+    Cancelled,
+    /// daemon 重启打断的进行中任务（恢复时改标此结局，支持重新发起）
+    Interrupted,
+}
+
 /// 会话事件（data 列的载荷模型；type/actor 是行级列）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -63,6 +74,20 @@ pub enum SessionEvent {
         #[serde(default)]
         retained_tail: Vec<Message>,
     },
+    /// fork 出生：主 agent 的执行封装为 Sub agent 送后台（边界事件，
+    /// session 流里的唯一足迹；执行细节进任务私有流）。
+    /// 变体已定义、写入路径随 fork 实施接线
+    TaskForked {
+        task_id: String,
+        summary: String,
+    },
+    /// 后台单元落定（fork 型 Sub；派发型 Sub 用交回事件，随子 agent 立项定义）。
+    /// 变体已定义、写入路径随 fork 实施接线
+    TaskSettled {
+        task_id: String,
+        outcome: TaskOutcome,
+        summary: String,
+    },
 }
 
 impl SessionEvent {
@@ -74,6 +99,8 @@ impl SessionEvent {
             Self::LoopEnd { .. } => "loop_end",
             Self::Message { .. } => "message",
             Self::CompactBoundary { .. } => "compact_boundary",
+            Self::TaskForked { .. } => "task_forked",
+            Self::TaskSettled { .. } => "task_settled",
         }
     }
 

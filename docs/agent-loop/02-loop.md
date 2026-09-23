@@ -1,6 +1,6 @@
 # Agent 循环：我们的实现与设计（loop_runner）
 
-> 状态：实施蓝图。2026-08-22 成文，2026-09-06 扩「排队与输入投递」设计，2026-09-12 扩「fork：忙 run 转后台」机制设计，2026-09-23 术语修正（run 是状态、agent 是实体）+ 对象结构定稿（见「模块边界」节）。实现与文档冲突时，要么改实现要么改文档并注明原因。
+> 状态：实施蓝图。2026-08-22 成文，2026-09-06 扩「排队与输入投递」设计，2026-09-12 扩「fork：忙 run 转后台」机制设计，2026-09-23 术语修正（run 是状态、agent 是实体）+ 对象结构定稿（见「模块边界」节）+ 执行单元统一定稿（后台 run 即 fork 出生的 Sub agent，见 fork 章）。实现与文档冲突时，要么改实现要么改文档并注明原因。
 > 四家产品的参照设计见 [01-reference-loops.md](01-reference-loops.md)；上下文组装见 [03-context-manager.md](03-context-manager.md)，事件流落盘见 [04-persistence.md](04-persistence.md)。
 
 ## 这份文档管什么
@@ -129,7 +129,7 @@ pub struct AgentRuntime {
 }
 ```
 
-构造约定：AgentRuntime::new 写死 main/Main/None（当前唯一构造场景是主 agent）；子 agent 将来走专门构造（派发时分配 id）。权限差异不需要新标识：受限工具集走 config.allowed_tools，不写主历史走输出端配置——既有机制，这正是「主/子同型」的设计意图。
+构造约定：AgentRuntime::new 写死 main/Main/None（当前唯一构造场景是主 agent）；子 agent 走专门构造——派发出生（新任务）与 fork 出生（继承快照上下文继续原任务）共用它，见 fork 章「执行单元的统一」。权限差异不需要新标识：受限工具集走 config.allowed_tools，不写主历史走输出端配置——既有机制，这正是「主/子同型」的设计意图。
 
 ### 类型如何串成循环
 
@@ -214,7 +214,7 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 
 一个细节：通知只在 loop 成功启动时广播一次。会话忙时通知回队每 500ms 重试，如果广播不幂等就会刷屏。
 
-后台任务正在从「后台 shell 命令」泛化为统一抽象（bash 命令与 fork 出去的 run 同为 BackgroundTask，见下节）——本节的托管、通知、回流机制是两种任务共用的地基。
+后台 bash 与 fork 出去的 run（Sub agent）不是一个东西（见下节「执行单元的统一」——前者是哑进程、后者是智能执行体），但本节的托管、通知、回流机制是两者共用的地基。
 
 ## 排队与输入投递（设计定稿 2026-09-06，待实施）
 
@@ -280,7 +280,7 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 4. TUI 删本地单槽、Web 排队提示（各半天）
 5. 测试：入队/排空/abort 清理/崩溃重投四条事件流断言（ golden 回放场景的天然候选，见测评篇）
 
-## fork：忙 run 转后台（机制设计 2026-09-12，方案细化待做）
+## fork：忙 run 转后台（机制设计 2026-09-12；2026-09-23 统一定稿：后台 run 即 fork 出生的 Sub agent）
 
 ### 场景与问题
 
@@ -295,9 +295,25 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 
 ### fork 是什么
 
-**fork 是把主 agent 正在跑的执行（run）从前台转移到后台的动作。** 转移后，主 agent 立刻空出来应答新输入；被转移的执行带着它已积累的上下文在后台继续，直到完成。执行换了道，主 agent 的身份没变——用户看到的仍是同一条会话流、同一个应答者。
+**fork 是把主 agent 正在跑的执行（run）封装成一个 fork 出生的 Sub agent 送进后台的动作。** 主 agent 本身不动——留在原位立刻空出来应答新输入；送走的 Sub 带着 fork 点之前的完整上下文快照、steer 队列、主档位权限在后台继续原任务，直到完成。用户看到的仍是同一条会话流、同一个应答者：前后台调度是实现细节，不暴露为「多个聊天对象」。
 
-三个相邻概念的分界，避免混淆：
+### 执行单元的统一（2026-09-23 定稿）
+
+会话名下的执行单元就三类，一个进程表看得全：
+
+| | 主 agent（Main） | Sub · fork 出生 | Sub · 派发出生 | bash |
+|---|---|---|---|---|
+| 本质 | 智能执行体 | 智能执行体，**继续主 agent 手头的任务** | 智能执行体，做新指派 | 哑进程，无智能 |
+| 出生 | 会话创建（Meta） | 忙时输入触发 fork：执行 + 快照上下文 + steer 队列整体移交 | 主 agent 工具调用派发 | 模型 run_in_background |
+| 上下文 | 会话全量 | fork_seq 之前的快照（引用，不拷贝） | 任务指令 + 材料 | 无 |
+| 权限 | 全量 | 继承主档位（它本是主的延续） | 受限（典型只读集） | 发起时的一次审批 |
+| 结果回流 | 直接对话 | TaskSettled → 前台 loop 汇报 | 交回主 agent | 完成通知 → 主 agent 新 loop 消化 |
+
+关键区分：**fork 出的后台 run 是「人」在干活（智能体继续决策），挂起的 bash 是「事」在跑（进程自己跑完）**——Sub 和 bash 不共享身份体系（Sub 是 AgentRuntime，bash 是 exec/ 域的进程条目），但回流同路（共用 watch_background_tasks 通知泵）。机制共享、身份不混。
+
+由此，原设计的「BackgroundTask 两型 body（Run | Shell）」收敛：智能后台单元**全部是 Sub agent**（两种出生共用 AgentRuntime 主/子同型与身份三件套 id/kind/parent）；bash 独立一类，登记表里只需元数据行。
+
+三个相邻动作的分界，避免混淆：
 
 | 动作 | 语义 | 什么时候用 |
 |---|---|---|
@@ -305,11 +321,9 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 | fork | 执行让位，任务继续 | 消息等不起，需要立刻有人应答 |
 | abort | 执行取消，任务消失 | 用户明说「停下」 |
 
-用户感知上对话始终连续：同一条流，同一个应答者。前后台的调度是实现细节，不暴露为「多个聊天对象」。
+### 数据结构（2026-09-23 随统一收敛改写）
 
-### 数据结构（已定稿）
-
-**session 流里的足迹只有边界事件。** fork 发生时，session 事件流追加一条 TaskForked；任务落定时追加一条 TaskSettled。run 转后台之前已写进 session 流的事件（loop 开始、已输出的回复、已完成的工具结果）不删不改——append-only 原则；fork 之后的事件改道进任务私有流。用户看到的叙事是：任务的前半段 → 转后台标记 → 将来的落定摘要。
+**session 流里的足迹只有边界事件。** fork 发生时，session 事件流追加一条 TaskForked；任务落定时追加一条 TaskSettled（派发型 Sub 对应出生/交回事件，随子 agent 立项定义）。run 转后台之前已写进 session 流的事件（loop 开始、已输出的回复、已完成的工具结果）不删不改——append-only 原则；fork 之后的事件改道进任务私有流。用户看到的叙事是：任务的前半段 → 转后台标记 → 将来的落定摘要。
 
 ```rust
 // SessionEvent 新增变体
@@ -321,24 +335,11 @@ pub enum TaskOutcome { Done, Failed, Cancelled, Interrupted }
 
 Interrupted 单列：daemon 重启打断的进行中任务，恢复时改标此结局，支持重新发起。
 
-**后台任务是统一抽象。** 已有的后台 shell 命令（上文「后台任务」节）和 fork 出去的 run 是同一种东西——都由 BackgroundTaskManager 托管、共用通知与回流机制，差异收进 body：
+**Sub 的载体是 AgentRuntime 本身，不再有 TaskBody。** fork 出生的 Sub 就是一个 kind=Sub、parent=main 的 AgentRuntime（子构造出生：分配 id、装载快照上下文）——执行管理（取消令牌、生命周期）全在身份体系里，无需第二套抽象。登记设施按身份分置：
 
-```rust
-pub struct BackgroundTask {
-    pub id: String,
-    pub summary: String,             // 用户可见摘要（bash = 命令串；run = fork 时派生）
-    pub origin_session: String,      // 归属会话（回流目标）
-    pub fork_seq: Option<u64>,       // fork 点：session 流的 seq 边界（bash 型 None）
-    pub status: TaskStatus,          // Running → Done/Failed/Cancelled/Interrupted
-    pub started_at: String,
-    pub body: TaskBody,
-}
-
-pub enum TaskBody {
-    Run { cancel: CancellationToken, done: JoinHandle<()> },
-    Shell { command: String /* 现有 bash 执行体 */ },
-}
-```
+- **Sub 的持久登记在 session 流**（TaskForked/TaskSettled/派发事件）+ task_events 私有流（执行细节）
+- **bash 的持久登记在 background_tasks 表**（哑进程无事件流，元数据行足够）
+- **运行期枚举入口**：SessionManager 的 ActiveSession 聚合（主 runtime + Sub 注册表）+ background_tasks 表查询
 
 **正在跑的循环怎么让位：输出改道。** fork 时 run 正在执行，不能中断它再重启（那等于丢状态）。做法是给 loop_runner 的输出端一个可切换的抽象——persist 和事件发送都经它走，fork 只是切换：
 
@@ -355,25 +356,45 @@ pub enum OutputSink {
 **持久化：类型复用、表分开。** task 流与 session 流结构同构（SessionEvent 类型共用），但表隔离——查询语义不混，物化机制不牵连：
 
 ```sql
-CREATE TABLE task_events (        -- 与 session_events 同构，主键 (task_id, seq)
+CREATE TABLE task_events (        -- Sub 的执行细节流，与 session_events 同构
     task_id TEXT NOT NULL, seq INTEGER NOT NULL,
     type TEXT NOT NULL, actor TEXT,
     data TEXT NOT NULL, created_at TEXT NOT NULL,
     PRIMARY KEY (task_id, seq)
 );
-CREATE TABLE background_tasks (   -- 任务元数据；重启恢复：running 行 → interrupted
+CREATE TABLE background_tasks (   -- bash 登记（哑进程元数据）；重启恢复：running → interrupted
     id TEXT PRIMARY KEY,
-    origin_session TEXT NOT NULL, fork_seq INTEGER,
+    origin_session TEXT NOT NULL,
     summary TEXT NOT NULL, status TEXT NOT NULL,
     outcome_summary TEXT, started_at TEXT NOT NULL, settled_at TEXT
 );
 ```
 
-**上下文快照是引用，不是拷贝。** 任务持 (origin_session, fork_seq) 两个字段，不复制历史数据。任务内部需要组装上下文时（例如跑到一半要压缩），读 origin session 流到 fork_seq，再拼自己的 task 流全部。跨流拼接读取是 ContextManager 待新增的输入形态。存储零冗余。
+**上下文快照是引用，不是拷贝。** Sub 持 (origin_session, fork_seq) 两个字段，不复制历史数据。组装上下文时（例如跑到一半要压缩），读 origin session 流到 fork_seq，再拼自己的 task 流全部。跨流拼接读取是 ContextManager 待新增的输入形态。存储零冗余。
 
 ### 回流：落定不只是记录
 
-TaskSettled 进 session 流后，复用现有的 watch_background_tasks 通知机制触发一轮前台 run，主 agent 对结果作答（「后台的重构跑完了，测试全过，diff 摘要如下」）。用户此刻在聊别的也不丢——汇报进入对话历史。
+Sub 落定（TaskSettled）与 bash 完成（完成通知）共用同一个泵——watch_background_tasks 触发一轮前台 run，主 agent 对结果作答（「后台的重构跑完了，测试全过，diff 摘要如下」）。用户此刻在聊别的也不丢——汇报进入对话历史。机制共享、身份不混：泵只认「后台的东西完了」，不关心它是人还是事。
+
+### 编队登记与会话全景（2026-09-23 定稿）
+
+Session 概念的编队侧：名下执行单元的登记处（进程表），交互上用户看到的「会话」就是这个全景视图：
+
+```
+会话 xxx
+├─ 主 agent        运行中 · 正在跑测试……
+├─ Sub agent × 2   调研依赖（运行中）／ 整理文档（已完成）
+└─ 后台 bash × 1   $ cargo build · 挂起 3 分钟
+```
+
+登记对象与持久落点（重放恢复后全景可重建；挂着的 Sub/bash 恢复时标 Interrupted）：
+
+| 对象 | 持久登记 | 现状 |
+|---|---|---|
+| 主 agent | Meta 事件（main_agent 配置） | 已有 |
+| Sub · fork 出生 | TaskForked / TaskSettled + task_events | 本节，待实施 |
+| Sub · 派发出生 | 出生/交回事件（变体随子 agent 立项定义） | 待立项 |
+| bash | background_tasks 表 + 启动恢复（running → interrupted） | 2026-09-23 已实施：登记随 spawn/落定自动落行，hub.session_roster 可枚举 |
 
 ### 队列与 fork 的协作：机制、策略、显式三层
 
@@ -387,16 +408,17 @@ TaskSettled 进 session 流后，复用现有的 watch_background_tasks 通知�
 
 **队列迁移规则（2026-09-23 定稿）**：队列挂在执行实体（AgentRuntime）上，fork 时按去向分家——
 
-- **steer 队列随执行迁移到后台任务**：排队的即时纠正（「别动测试文件」）是给正在跑的那份执行的，fork 后它还在后台跑，纠正跟着走才有意义
-- **followUp 队列留在前台**：排队的后续任务（「干完顺便更新文档」）等的是前台对话的下一个 run，不随执行走
+- **steer 队列随 fork 出生的 Sub 走**：排队的即时纠正（「别动测试文件」）是给正在跑的那份执行的，fork 后它作为 Sub 在后台继续，纠正跟着走才有意义
+- **followUp 队列留在前台主 agent**：排队的后续任务（「干完顺便更新文档」）等的是前台对话的下一个 run，不随执行走
 
 决定器是纯策略组件：输入（队列状态、忙 run 的任务特征、消息内容），输出（排队 or fork）。实现方式（规则 / 启发式 / 模型判断）与触发位置待专项讨论——机制层不依赖它的具体形态。
 
 ### 待方案细化
 
-- fork 触发链路：谁调用（决定器或显式动作）→ loop 的 sink 切换 → TaskForked 落流 → 前台释放
+- fork 触发链路：谁调用（决定器或显式动作）→ 执行封装为 Sub（子构造出生 + OutputSink 切换）→ TaskForked 落流 → 前台释放
+- Sub 的子构造与注册：AgentRuntime 子构造（分配 id、装载快照上下文）+ SessionManager 名下注册表
 - ContextManager 跨流读取的输入形态
-- UI：后台任务列表、fork 标记的渲染、@任务 寻址（消息注入后台任务的入口）
+- UI：会话全景视图（编队登记的消费端）、fork 标记的渲染、@任务 寻址（消息注入后台 Sub 的入口）
 - 并发上限与资源策略
 
 ## 模块边界（谁管什么）

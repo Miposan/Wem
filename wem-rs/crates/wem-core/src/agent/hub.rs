@@ -121,6 +121,37 @@ impl AgentHub {
         Some(cm.context_messages())
     }
 
+    /// 会话编队枚举（全景视图的数据源，见 02 fork 章「编队登记与会话全景」）：
+    /// 名下执行单元一览——主 agent 状态 + Sub agent（fork/派发，随实施填充）
+    /// + 后台 bash（登记表）。不装载会话（快照语义：不在内存 = 无主 agent 运行态）
+    pub async fn session_roster(&self, id: &str) -> Option<SessionRoster> {
+        let rt = self.get_runtime(id)?;
+        let main = {
+            let r = rt.lock().await;
+            let state = format!("{:?}", r.state).to_lowercase();
+            RosterEntry {
+                id: r.id.clone(),
+                summary: state.clone(),
+                status: state,
+            }
+        };
+        let background_bash = self.tools.background_manager()
+            .list_rows_by_session(id)
+            .into_iter()
+            .map(|row| RosterEntry {
+                id: row.id,
+                summary: row.summary,
+                status: row.status,
+            })
+            .collect();
+        Some(SessionRoster {
+            main_agent: main,
+            // fork 出生 / 派发出生的 Sub：随 fork 与子 agent 实施接入
+            sub_agents: Vec::new(),
+            background_bash,
+        })
+    }
+
     // ─── Chat ─────────────────────────────────────────────────
 
     /// 启动一轮对话。事件不随返回值交给调用方——所有会话的 AgentEvent 经
@@ -394,6 +425,28 @@ pub struct ReloadSummary {
     pub default_provider: String,
     pub provider_count: usize,
     pub max_tokens: u32,
+}
+
+// ─── 编队枚举（会话全景，见 02 fork 章）───────────────────────
+
+/// 会话名下执行单元一览（进程表视图）
+#[derive(Debug, Clone)]
+pub struct SessionRoster {
+    pub main_agent: RosterEntry,
+    /// fork 出生 / 派发出生的 Sub agent（随 fork 与子 agent 实施接入）
+    pub sub_agents: Vec<RosterEntry>,
+    /// 后台 bash（登记表行投影）
+    pub background_bash: Vec<RosterEntry>,
+}
+
+/// 单个执行单元的登记条目
+#[derive(Debug, Clone)]
+pub struct RosterEntry {
+    pub id: String,
+    /// 用户可见摘要（主 agent = 状态描述；Sub = 任务摘要；bash = 命令串）
+    pub summary: String,
+    /// 状态字串（主 agent 用 SessionState 序列化名；bash 用登记状态列）
+    pub status: String,
 }
 
 // ─── 错误类型 ──────────────────────────────────────────────────

@@ -62,6 +62,14 @@ impl ToolRegistry {
         self.store = Some(store);
     }
 
+    /// 后台任务持久登记注入（构造期调用：Arc::get_mut 要求 background 计数为 1）
+    pub fn set_background_db(&mut self, db: crate::repo::Db) {
+        match Arc::get_mut(&mut self.background) {
+            Some(mgr) => mgr.set_db(db),
+            None => tracing::warn!("background manager 已共享，跳过登记注入"),
+        }
+    }
+
     pub fn store(&self) -> Option<Arc<crate::knowledge::storage::SqliteStore>> {
         self.store.clone()
     }

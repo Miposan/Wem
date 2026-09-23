@@ -58,6 +58,8 @@ pub struct BackgroundTaskManager {
     tasks: std::sync::Arc<DashMap<String, BackgroundTask>>,
     notify_tx: mpsc::Sender<TaskDone>,
     receiver: tokio::sync::Mutex<Option<mpsc::Receiver<TaskDone>>>,
+    /// 持久登记（编队登记的哑进程一类；None = 测试态，内存自足）
+    db: Option<crate::repo::Db>,
 }
 
 impl Default for BackgroundTaskManager {
@@ -73,6 +75,20 @@ impl BackgroundTaskManager {
             tasks: std::sync::Arc::new(DashMap::new()),
             notify_tx: tx,
             receiver: tokio::sync::Mutex::new(Some(rx)),
+            db: None,
+        }
+    }
+
+    /// 注入持久登记目标（daemon 构造期、Arc 化之前调用一次）
+    pub fn set_db(&mut self, db: crate::repo::Db) {
+        self.db = Some(db);
+    }
+
+    /// 按会话查登记行（编队枚举：hub.session_roster 用）
+    pub fn list_rows_by_session(&self, session_id: &str) -> Vec<crate::repo::background_repo::BackgroundTaskRow> {
+        match &self.db {
+            Some(db) => crate::repo::background_repo::list_by_session(db, session_id),
+            None => Vec::new(),
         }
     }
 
@@ -97,6 +113,7 @@ impl BackgroundTaskManager {
     ) -> String {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let task_id = id.clone();
+        let started_at = crate::util::now_iso();
         let mut cmd = build_shell_command(&command, working_dir);
         // kill_on_drop：会话取消时 select 分支直接丢弃 wait future（child 随之
         // drop），必须借 drop 自动 kill——否则 tokio 默认放任子进程成孤儿
@@ -109,15 +126,21 @@ impl BackgroundTaskManager {
                 id: id.clone(),
                 command: command.clone(),
                 session_id: session_id.clone(),
-                started_at: crate::util::now_iso(),
+                started_at: started_at.clone(),
                 status: BackgroundStatus::Running,
             },
         );
+        // 出生登记（编队登记：重启后全景可查，恢复时 running → interrupted）
+        if let Some(db) = &self.db {
+            crate::repo::background_repo::insert_running(db, &id, &session_id, &command, &started_at);
+        }
+        let db = self.db.clone();
 
         let notify_tx = self.notify_tx.clone();
         let tasks = self.tasks.clone();
-        // 失败路径共用：状态落 Completed + 原因写输出文件 + 返回通知体（模型需要知道）
+        // 失败路径共用：状态落 Completed + 原因写输出文件 + 登记落定 + 返回通知体（模型需要知道）
         let fail = |tasks: &DashMap<String, BackgroundTask>,
+                    db: &Option<crate::repo::Db>,
                     id: &str,
                     command: &str,
                     reason: String| {
@@ -126,6 +149,9 @@ impl BackgroundTaskManager {
                     exit_code: None,
                     output_path: output_path_for(id),
                 };
+            }
+            if let Some(db) = db {
+                crate::repo::background_repo::settle(db, id, "failed", &reason, &crate::util::now_iso());
             }
             let _ = std::fs::write(output_path_for(id), &reason);
             tracing::warn!("后台任务 {id}（{command}）失败: {reason}");
@@ -141,7 +167,7 @@ impl BackgroundTaskManager {
                         o = wait => match o {
                             Ok(o) => o,
                             Err(reason) => {
-                                let notice = fail(&tasks, &id, &command, reason);
+                                let notice = fail(&tasks, &db, &id, &command, reason);
                                 let _ = notify_tx.send(TaskDone { session_id, notice }).await;
                                 return;
                             }
@@ -157,12 +183,16 @@ impl BackgroundTaskManager {
                                     output_path: output_path_for(&id),
                                 };
                             }
+                            if let Some(db) = &db {
+                                crate::repo::background_repo::settle(
+                                    db, &id, "cancelled", "session destroyed", &crate::util::now_iso());
+                            }
                             return;
                         }
                     }
                 }
                 Err(e) => {
-                    let notice = fail(&tasks, &id, &command, format!("spawn failed: {e}"));
+                    let notice = fail(&tasks, &db, &id, &command, format!("spawn failed: {e}"));
                     let _ = notify_tx.send(TaskDone { session_id, notice }).await;
                     return;
                 }
@@ -177,6 +207,12 @@ impl BackgroundTaskManager {
             }
             if let Some(mut entry) = tasks.get_mut(&id) {
                 entry.value_mut().status = BackgroundStatus::Completed { exit_code, output_path: path.clone() };
+            }
+            if let Some(db) = &db {
+                crate::repo::background_repo::settle(
+                    db, &id, "done",
+                    &format!("exit {}", exit_code.map(|c| c.to_string()).unwrap_or_else(|| "unknown".into())),
+                    &crate::util::now_iso());
             }
             prune_completed(&tasks);
 
