@@ -39,6 +39,8 @@ pub struct AgentComm {
     pub models: Vec<String>,
     pub session_id: String,
     pub rx: Option<broadcast::Receiver<AgentEvent>>,
+    /// 子 agent 实时事件流（agent_id → 事件；App::new 订阅，常驻不失效）
+    pub sub_rx: Option<broadcast::Receiver<(String, AgentEvent)>>,
 
     // pending（sync handle_key 设，async tick 消耗）
     pub pending_message: Option<String>,
@@ -61,11 +63,14 @@ impl AgentComm {
         models: Vec<String>,
         session_id: String,
     ) -> Self {
+        // 子 agent 事件流一次性订阅（broadcast receiver 常驻，不随 loop 重建）
+        let sub_rx = client.subscribe_sub_events();
         Self {
             client,
             models,
             session_id,
             rx: None,
+            sub_rx: Some(sub_rx),
             pending_message: None,
             queued_message: None,
             pending_approval: None,

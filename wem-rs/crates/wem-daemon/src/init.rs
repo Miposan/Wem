@@ -38,6 +38,8 @@ pub async fn init() -> DaemonContext {
     let hub = build_runtime(&cfg, db, model_registry.clone(), tools);
     // 后台任务完成通知消费循环（广播 SystemNotice + 触发新 loop）
     tokio::spawn(hub.clone().watch_background_tasks());
+    // 子 agent 空闲扫描循环（Idle 超时 → checkpoint 休眠换出）
+    tokio::spawn(hub.clone().watch_sub_agent_idle());
     let daemon_state = build_daemon_state(hub, &cfg);
 
     // 本地 ASR 模型后台预热（已放置时）：把 recognizer 懒加载的秒级成本
@@ -123,6 +125,7 @@ fn build_runtime(
         tools,
         hooks,
         cfg.agent.max_sub_agents,
+        cfg.agent.idle_timeout_secs,
     ))
 }
 

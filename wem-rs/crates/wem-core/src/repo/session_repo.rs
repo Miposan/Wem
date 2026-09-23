@@ -129,6 +129,37 @@ pub fn load_events(conn: &Connection, session_id: &str) -> Result<Vec<EventRow>,
     Ok(out)
 }
 
+/// 读事件流尾部 N 条（agent_log 用；seq 降序取再翻回升序）。
+/// 子 agent 的流也用本函数——session_id 传 agent_id
+pub fn tail_events(conn: &Connection, session_id: &str, n: usize) -> Vec<SessionEvent> {
+    let mut stmt = match conn.prepare(
+        "SELECT data FROM session_events WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2",
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!("事件流尾部读取失败: {e}");
+            return Vec::new();
+        }
+    };
+    let rows = stmt.query_map(params![session_id, n as i64], |row| row.get::<_, String>(0));
+    let datas = match rows {
+        Ok(rows) => rows.flatten().collect::<Vec<_>>(),
+        Err(e) => {
+            tracing::warn!("事件流尾部读取失败: {e}");
+            return Vec::new();
+        }
+    };
+    datas
+        .into_iter()
+        .rev()
+        .filter_map(|d| {
+            serde_json::from_str(&d)
+                .map_err(|e| tracing::warn!("事件反序列化失败: {e}"))
+                .ok()
+        })
+        .collect()
+}
+
 /// 折叠派生消息视图（全会话视角）：
 /// 取最新 compact_boundary，其摘要作为头部，之前的消息全部跳过，
 /// 之后的消息原样输出。tool 配对不变量由写入侧保证（boundary 只落在配对完整边界）。

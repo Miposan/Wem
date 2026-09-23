@@ -705,7 +705,8 @@ mod tests {
             registry,
             Arc::new(ToolRegistry::new()),
             HookEngine::new(vec![]),
-            4, // max_sub_agents
+            4,  // max_sub_agents
+            300, // idle_timeout_secs
         ));
         let daemon: Arc<dyn crate::daemon_api::DaemonApi> =
             Arc::new(MemoryDaemon::new(runtime, store));

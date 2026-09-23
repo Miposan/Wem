@@ -19,6 +19,7 @@ pub mod env;
 pub mod key_handling;
 pub mod agent_events;
 pub mod session_ops;
+pub mod sub_agents;
 pub mod mouse_ops;
 
 // Re-export 子 struct 和核心类型
@@ -27,6 +28,7 @@ pub use chat::{ChatState, ChatEntry, ToolCallStatus, format_args_json};
 pub use scroll::ScrollState;
 pub use agent_comm::{AgentComm, PendingPermissionCtx};
 pub use overlay::{OverlayKind, OverlayScope, OverlayState};
+pub use sub_agents::SubAgentState;
 pub use env::EnvInfo;
 
 use std::sync::Arc;
@@ -60,6 +62,8 @@ pub struct App {
     pub scroll: ScrollState,
     pub agent: AgentComm,
     pub picker: OverlayState,
+    /// 子 agent 观察状态（/agents 全景 + 实时缓冲 + 二级视图）
+    pub sub_agents: SubAgentState,
     pub config_form: config_form::ConfigFormState,
     /// 命令使用计数（tui-state.json 持久；驱动补全列表按频率排序）
     pub command_stats: std::collections::HashMap<String, u64>,
@@ -154,6 +158,7 @@ impl App {
             scroll: ScrollState::new(),
             agent: AgentComm::new(client, models, session_id),
             picker: OverlayState::new(),
+            sub_agents: SubAgentState::new(),
             config_form: config_form::ConfigFormState::new(),
             command_stats: state.command_stats,
             env: EnvInfo::new(model, working_dir, git_branch, git_dirty, state.theme),

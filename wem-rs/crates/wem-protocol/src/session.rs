@@ -149,3 +149,26 @@ impl std::fmt::Display for MessageSource {
         })
     }
 }
+
+// ─── 会话全景（名下执行单元）────────────────────────────────────
+
+/// 单个执行单元的登记条目（主 agent / Sub agent / 后台 bash 通用）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RosterEntry {
+    pub id: String,
+    /// 用户可见摘要（主 agent = 状态描述；Sub = 任务摘要；bash = 命令串）
+    pub summary: String,
+    /// 状态字串（主 agent 用 AgentState 序列化名；bash 用登记状态列）
+    pub status: String,
+}
+
+/// 会话名下执行单元的一览（进程表视图；客户端 /agents 全景数据源）。
+/// 主 agent 与 Sub 由内核内存侧产出，后台 bash 由登记表补齐
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRoster {
+    pub main_agent: RosterEntry,
+    /// fork 出生 / 派发出生的 Sub agent
+    pub sub_agents: Vec<RosterEntry>,
+    /// 后台 bash（登记表行投影）
+    pub background_bash: Vec<RosterEntry>,
+}

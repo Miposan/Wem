@@ -28,7 +28,7 @@ use super::daemon_api::DaemonApi;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::message::Message;
 use wem_protocol::event::{AgentEvent, AgentEventNotification};
-use wem_protocol::session::{CreateSessionRequest, SessionSummary};
+use wem_protocol::session::{CreateSessionRequest, SessionRoster, SessionSummary};
 use wem_protocol::stats::StatsSnapshot;
 use wem_protocol::knowledge::{Block, Document};
 
@@ -63,8 +63,10 @@ struct ConnState {
     /// rpc 进行中：id → oneshot（后台读 task 收到响应时 resolve）
     pending: Arc<Mutex<HashMap<u64, PendingRpc>>>,
     next_id: AtomicU64,
-    /// agent.event notification → broadcast（App 的 agent_rx 数据源）
+    /// agent.event notification → broadcast（App 的 agent_rx 数据源；只放主 agent 事件）
     events_tx: broadcast::Sender<AgentEvent>,
+    /// 子 agent 事件（agent_id → 事件）→ broadcast（App 的子 agent 观察数据源）
+    sub_events_tx: broadcast::Sender<(String, AgentEvent)>,
     /// 当前观察的会话（daemon 广播所有会话的事件，TUI 单会话视角按此过滤；
     /// start_chat 发起时设置。同步锁：读路径在 async 读 task 里但无 await）
     focus: std::sync::RwLock<Option<String>>,
@@ -88,6 +90,7 @@ impl AgentClient {
             pending: Arc::new(Mutex::new(HashMap::new())),
             next_id: AtomicU64::new(1),
             events_tx: broadcast::channel::<AgentEvent>(256).0,
+            sub_events_tx: broadcast::channel::<(String, AgentEvent)>(256).0,
             focus: std::sync::RwLock::new(None),
             connected: AtomicBool::new(true),
         });
@@ -229,7 +232,13 @@ async fn run_read(state: &ConnState, mut read: WsRead) {
                 if method == "agent.event"
                     && let Ok(n) = serde_json::from_value::<AgentEventNotification>(params.clone())
                     && focused(Some(&n.session_id)) {
-                    let _ = state.events_tx.send(n.event);
+                    // 按 agent_id 分流：主 agent（None）进主对话流，
+                    // 子 agent（Some）进观察流（不污染主对话）
+                    let AgentEventNotification { agent_id, event, .. } = n;
+                    match agent_id {
+                        Some(id) => { let _ = state.sub_events_tx.send((id, event)); }
+                        None => { let _ = state.events_tx.send(event); }
+                    }
                 } else if method == "agent.error"
                     && focused(params.get("session_id").and_then(|r| r.as_str()))
                     && let Some(msg) = params.get("error").and_then(|e| e.as_str()) {
@@ -421,6 +430,35 @@ impl DaemonApi for AgentClient {
         )
         .await
         .map(|_| ())
+    }
+
+    // ─── 子 agent 观察 ──────────────────────────────────────
+
+    async fn session_roster(&self, session_id: &str) -> Result<SessionRoster, String> {
+        let r = self
+            .rpc::<Value>("session.roster", json!({ "session_id": session_id }))
+            .await?;
+        serde_json::from_value(r["roster"].clone()).map_err(|e| e.to_string())
+    }
+
+    async fn agent_log(&self, agent_id: &str, limit: usize) -> Result<Vec<Message>, String> {
+        let r = self
+            .rpc::<Value>("agent.log", json!({ "agent_id": agent_id, "limit": limit }))
+            .await?;
+        serde_json::from_value(r["messages"].clone()).map_err(|e| e.to_string())
+    }
+
+    async fn cancel_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {
+        self.rpc::<Value>(
+            "agent.cancel",
+            json!({ "session_id": session_id, "agent_id": agent_id }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    fn subscribe_sub_events(&self) -> broadcast::Receiver<(String, AgentEvent)> {
+        self.state.sub_events_tx.subscribe()
     }
 
     // ─── knowledge 业务（docs 视图）──────────────────────────

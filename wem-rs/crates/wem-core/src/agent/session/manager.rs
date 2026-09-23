@@ -14,7 +14,7 @@ use dashmap::DashMap;
 use tokio::sync::{broadcast, Mutex};
 
 use wem_protocol::context::ContextPolicy;
-use wem_protocol::event::AgentEvent;
+use wem_protocol::event::{AgentEvent, AgentState};
 use wem_protocol::session::{AgentConfig, SessionSummary};
 
 use super::events::SessionEvent;
@@ -74,7 +74,7 @@ impl Session {
             sub_agents: sub_agents.iter().map(|e| RosterEntry {
                 id: e.key().clone(),
                 summary: e.value().summary.clone(),
-                status: e.value().status.clone(),
+                status: format!("{:?}", e.value().status).to_lowercase(),
             }).collect(),
             background_bash: Vec::new(),
         }
@@ -229,6 +229,11 @@ impl SessionManager {
         self.sessions.get(id).map(|e| e.clone())
     }
 
+    /// 全部活跃会话句柄（子 agent 空闲扫描等后台任务遍历用）
+    pub(crate) fn all_sessions(&self) -> Vec<Arc<Session>> {
+        self.sessions.iter().map(|e| e.value().clone()).collect()
+    }
+
     /// 取主 agent 运行时（便利转发，等价 get_session(id)?.runtime()）
     pub fn get_runtime(&self, id: &str) -> Option<Arc<Mutex<AgentRuntime>>> {
         self.sessions.get(id).map(|e| e.runtime())
@@ -304,10 +309,11 @@ impl SessionManager {
                 let subs = rt.sub_agents.clone();
                 drop(rt);
                 for sub in subs.iter() {
-                    if sub.value().status == "running"
-                        && let Ok(srt) = sub.value().runtime.try_lock() {
-                            srt.cancel.cancel();
-                        }
+                    if sub.value().status == AgentState::Running
+                        && let Some(rt) = sub.value().runtime.as_ref()
+                            && let Ok(srt) = rt.try_lock() {
+                                srt.cancel.cancel();
+                            }
                 }
             }
         }

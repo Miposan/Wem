@@ -27,8 +27,14 @@ pub trait AgentControl: Send + Sync {
     /// 名下子 agent 列表（list_agents 用；渲染为文本，无子 agent 返回 None）
     fn list_sub_agents(&self, session_id: &str) -> Option<String>;
 
-    /// 终止
+    /// 终止当前任务（保留子 agent，回待机）
     async fn cancel_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String>;
+
+    /// 释放（完全删除）——腾出池名额
+    async fn release_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String>;
+
+    /// fork 当前主 agent 到后台（克隆 runtime 成子 agent，主 agent 让出前台）
+    async fn fork_current(&self, session_id: &str) -> Result<String, String>;
 
     /// agent 间通信（双向）：from → target 的消息。
     /// 主 → 子：追加指令（下个 step 边界看到）；子 → 主：询问或通告结束
@@ -76,7 +82,9 @@ impl Tool for SpawnAgent {
          read-and-summarize), or long searches that would crowd your own context.\n\
          The task description is the sub agent's ONLY input — include goal, scope, and the \
          desired output format. It returns its final message to you as the result.\n\
-         Track progress with list_agents; steer with send_to_agent; stop with cancel_agent."
+         Track with list_agents; steer with send_to_agent; stop with cancel_agent; \
+         release with release_agent. The pool is limited — release agents you no longer \
+         need to keep slots free."
     }
 
     fn category(&self) -> ToolCategory { ToolCategory::AgentControl }
@@ -216,6 +224,83 @@ impl Tool for CancelAgent {
     }
 }
 
+// ─── fork_current ────────────────────────────────────────────
+
+#[derive(Deserialize, JsonSchema)]
+struct ForkCurrentArgs {}
+
+pub struct ForkCurrent;
+
+#[async_trait]
+impl Tool for ForkCurrent {
+    fn name(&self) -> &str { "fork_current" }
+
+    fn description(&self) -> &str {
+        "Fork the current task to a background sub agent (frees the foreground for new input)"
+    }
+
+    fn input_schema(&self) -> serde_json::Value { schema_for::<ForkCurrentArgs>() }
+
+    fn prompt(&self) -> &str {
+        "Fork your current work to a background sub agent and free yourself for new input.\n\
+         **When to use**: the task at hand is too long, and you want to hand it off so you \
+         become available again. The sub agent continues from a snapshot of your current context."
+    }
+
+    fn category(&self) -> ToolCategory { ToolCategory::AgentControl }
+
+    async fn execute(&self, _args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        let Some(ctrl) = &ctx.agent_control else {
+            return ToolResult::error("agent 管理不可用");
+        };
+        match ctrl.fork_current(&ctx.session_id).await {
+            Ok(id) => ToolResult::ok(format!(
+                "Forked to sub agent {id}. You are now free for new input."
+            )),
+            Err(e) => ToolResult::error(e),
+        }
+    }
+}
+
+// ─── release_agent ───────────────────────────────────────────
+
+#[derive(Deserialize, JsonSchema)]
+struct ReleaseAgentArgs {
+    agent_id: String,
+}
+
+pub struct ReleaseAgent;
+
+#[async_trait]
+impl Tool for ReleaseAgent {
+    fn name(&self) -> &str { "release_agent" }
+
+    fn description(&self) -> &str {
+        "Permanently delete a sub agent (frees a slot in the agent pool)"
+    }
+
+    fn input_schema(&self) -> serde_json::Value { schema_for::<ReleaseAgentArgs>() }
+
+    fn prompt(&self) -> &str {
+        "Permanently delete a sub agent and free its slot in the agent pool (limited to a few slots).\n\
+         **When to use**: a sub agent is no longer needed. Prefer this over letting idle agents \
+         accumulate — the pool is a scarce resource, release agents you won't reuse."
+    }
+
+    fn category(&self) -> ToolCategory { ToolCategory::AgentControl }
+
+    async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        let a = match serde_json::from_value::<ReleaseAgentArgs>(args) { Ok(v) => v, Err(e) => return ToolResult::error(format!("参数错误: {e}")) };
+        let Some(ctrl) = &ctx.agent_control else {
+            return ToolResult::error("agent 管理不可用");
+        };
+        match ctrl.release_sub_agent(&ctx.session_id, &a.agent_id).await {
+            Ok(()) => ToolResult::ok(format!("Sub agent {} released.", a.agent_id)),
+            Err(e) => ToolResult::error(e),
+        }
+    }
+}
+
 // ─── send_to_agent（双向通信）────────────────────────────────
 
 #[derive(Deserialize, JsonSchema)]
@@ -271,5 +356,7 @@ pub fn register_all(reg: &mut super::registry::ToolRegistry) {
     reg.register(std::sync::Arc::new(ListAgents));
     reg.register(std::sync::Arc::new(AgentLog));
     reg.register(std::sync::Arc::new(CancelAgent));
+    reg.register(std::sync::Arc::new(ReleaseAgent));
+    reg.register(std::sync::Arc::new(ForkCurrent));
     reg.register(std::sync::Arc::new(SendToAgent));
 }

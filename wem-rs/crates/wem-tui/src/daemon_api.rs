@@ -12,7 +12,7 @@ use tokio::sync::broadcast;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::message::Message;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::session::{CreateSessionRequest, SessionSummary};
+use wem_protocol::session::{CreateSessionRequest, SessionRoster, SessionSummary};
 use wem_protocol::stats::StatsSnapshot;
 use wem_protocol::knowledge::{Block, Document};
 
@@ -101,6 +101,21 @@ pub trait DaemonApi: Send + Sync {
 
     /// 手动触发压缩（/compact）
     async fn compact(&self, session_id: &str) -> Result<(), String>;
+
+    // ─── 子 agent 观察（/agents 全景 + 二级视图）────────────────
+
+    /// 会话全景：主 agent + 子 agent + 后台 bash（/agents 数据源）
+    async fn session_roster(&self, session_id: &str) -> Result<SessionRoster, String>;
+
+    /// 子 agent 存档消息流（二级视图数据源；已结束的子 agent 有完整存档）
+    async fn agent_log(&self, agent_id: &str, limit: usize) -> Result<Vec<Message>, String>;
+
+    /// 取消运行中的子 agent
+    async fn cancel_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String>;
+
+    /// 订阅子 agent 实时事件流（agent_id → 事件）。主 agent 事件走 start_chat
+    /// 返回的 rx。订阅本身不 await，与 AgentClient::subscribe_events 同风格
+    fn subscribe_sub_events(&self) -> broadcast::Receiver<(String, AgentEvent)>;
 
     // ─── knowledge（docs 视图）────────────────────────────
 

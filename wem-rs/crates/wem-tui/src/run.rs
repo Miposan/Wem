@@ -100,7 +100,9 @@ pub async fn run(
 
         // 空闲判定：无回复在进行且无事件订阅（SystemNotice 等推送经 rx 到达，
         // rx 存在时保持快 tick 及时拉取）
-        let idle = app.phase == AppPhase::Idle && app.agent.rx.is_none();
+        let idle = app.phase == AppPhase::Idle
+            && app.agent.rx.is_none()
+            && !app.sub_agents.has_running_sub();
         tokio::select! {
             Some(key) = key_rx.recv() => { app.handle_key(key); had_input = true; }
             Some(mouse) = mouse_rx.recv() => { handle_mouse_event(&mut app, mouse); had_input = true; }
@@ -134,6 +136,9 @@ pub async fn run(
         if app.picker.pending_permissions { app.picker.pending_permissions = false; app.show_permissions().await; }
         if app.picker.pending_compact { app.picker.pending_compact = false; app.do_compact(); }
         if app.picker.pending_diff { app.picker.pending_diff = false; app.show_diff().await; }
+        if app.sub_agents.pending_roster { app.sub_agents.pending_roster = false; app.open_agents().await; }
+        if let Some(id) = app.sub_agents.pending_view.take() { app.enter_agent_detail(id).await; }
+        if app.sub_agents.pending_cancel.is_some() { app.cancel_pending_agent().await; }
         if app.pending_docs_refresh {
             app.pending_docs_refresh = false;
             app.docs.refresh(app.agent.client.as_ref()).await;

@@ -194,17 +194,3 @@ CREATE TABLE IF NOT EXISTS agents (
 pub const CREATE_AGENTS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_agents_session ON agents(origin_session);",
 ];
-
-/// 子 agent 的执行存档（与 session_events 同构；不进会话叙事，
-/// 事后查看用 agent_log / UI 展开）
-pub const CREATE_AGENT_EVENTS_TABLE: &str = r#"
-CREATE TABLE IF NOT EXISTS agent_events (
-    agent_id   TEXT NOT NULL,
-    seq        INTEGER NOT NULL,               -- agent 内单调递增
-    type       TEXT NOT NULL,
-    actor      TEXT,
-    data       TEXT NOT NULL,                  -- JSON: SessionEvent 载荷
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (agent_id, seq)
-);
-"#;

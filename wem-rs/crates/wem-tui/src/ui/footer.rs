@@ -144,6 +144,15 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
                 push!("⏎", "填入");
                 push!("Esc", "关闭");
             }
+            crate::app::OverlayKind::Agents => {
+                push!("↑↓", "选择");
+                push!("⏎", "看过程");
+                push!("d", "取消");
+                push!("Esc", "关闭");
+            }
+            crate::app::OverlayKind::AgentDetail => {
+                push!("Esc", "返回");
+            }
             crate::app::OverlayKind::Config => match app.config_form.stage {
                 crate::app::config_form::ConfigStage::List => {
                     push!("↑↓", "选择");

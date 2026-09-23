@@ -22,6 +22,10 @@ pub enum OverlayKind {
     Config,
     /// Ctrl+R 历史搜索（数据源 input.history）
     History,
+    /// /agents 子 agent 全景（数据源 sub_agents.roster）
+    Agents,
+    /// 子 agent 二级视图（数据源 sub_agents.viewing）
+    AgentDetail,
 }
 
 /// Session 浮层的列表范围（对齐 Codex 的 Cwd ↔ All；Tab 切换）

@@ -30,6 +30,7 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand { name: "/status", desc: "Session status summary" },
     SlashCommand { name: "/compact", desc: "Compact context now" },
     SlashCommand { name: "/permissions", desc: "Show permission rules" },
+    SlashCommand { name: "/agents", desc: "List sub-agents" },
     SlashCommand { name: "/diff", desc: "Show working-dir changes" },
     SlashCommand { name: "/init", desc: "Generate AGENTS.md for this project" },
     SlashCommand { name: "/history", desc: "Show entry count" },
@@ -238,6 +239,9 @@ entries  {}{}",
             }
             "/permissions" => {
                 self.picker.pending_permissions = true;
+            }
+            "/agents" => {
+                self.sub_agents.pending_roster = true;
             }
             "/diff" => {
                 self.picker.pending_diff = true;

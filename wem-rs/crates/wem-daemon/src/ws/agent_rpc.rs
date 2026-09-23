@@ -219,6 +219,28 @@ pub(super) async fn handle(
             "version": wem_protocol::GIT_VERSION,
             "protocol_version": wem_protocol::jsonrpc::PROTOCOL_VERSION,
         })),
+        // 子 agent 存档消息流（二级视图数据源；只投影 Message 事件）
+        "agent.log" => {
+            #[derive(Deserialize)]
+            struct LogParams {
+                agent_id: String,
+                #[serde(default = "default_log_limit")]
+                limit: usize,
+            }
+            fn default_log_limit() -> usize { 200 }
+            let p: LogParams = decode(params)?;
+            let messages = hub.agent_log(&p.agent_id, p.limit).unwrap_or_default();
+            to_value(json!({ "messages": messages }))
+        }
+        // 取消运行中的子 agent
+        "agent.cancel" => {
+            #[derive(Deserialize)]
+            struct CancelParams { session_id: String, agent_id: String }
+            let p: CancelParams = decode(params)?;
+            hub.cancel_sub_agent(&p.session_id, &p.agent_id).await
+                .map_err(AppError::BadRequest)?;
+            to_value(json!({ "ok": true }))
+        }
         // ─── 项目聚合（projects.*）─────────────────────────────
         "projects.list" => to_value(json!({ "projects": hub.list_projects() })),
         _ => Err(AppError::BadRequest(format!("未知 method: {method}（METHOD_NOT_FOUND）"))),
@@ -345,6 +367,15 @@ async fn handle_session(
                 .await
                 .map_err(|e| AppError::Internal(format!("{e:?}")))?;
             to_value(json!({ "ok": true }))
+        }
+        // 会话全景（主 agent + 子 agent + 后台 bash；/agents 数据源）
+        "roster" => {
+            let p: SessionIdParams = decode(params)?;
+            let roster = hub
+                .session_roster(&p.session_id)
+                .await
+                .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
+            to_value(json!({ "roster": roster }))
         }
         _ => Err(AppError::BadRequest(format!(
             "未知 method: session.{method}（METHOD_NOT_FOUND）"

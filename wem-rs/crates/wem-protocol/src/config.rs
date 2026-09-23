@@ -65,6 +65,8 @@ pub struct WebSearchConfig {
 
 fn default_web_search_max_results() -> usize { 5 }
 
+fn default_idle_timeout_secs() -> u64 { 300 }
+
 /// Agent 子系统配置（模型路由 + 工具 + hooks + MCP）——全局层。
 /// 两级配置模型：全局（本 struct，wem.json 的 agent 段）给默认值，
 /// 局域（providers[] 的 ProviderInfo）同名字段优先覆盖，
@@ -76,8 +78,11 @@ pub struct AgentSettings {
     pub default_model: String,
     /// 最大输出 token（全局默认；provider 可用 max_tokens 覆盖）
     pub max_tokens: u32,
-    /// 子 agent 并发上限（到顶 spawn_agent 报错让主 agent 收敛；默认 4）
+    /// 主 agent 名下的子 agent 池上限（待机 + 休眠都算；到顶新建需先释放；默认 10）
     pub max_sub_agents: usize,
+    /// 子 agent 空闲多久自动休眠（秒；checkpoint 到磁盘释放内存；默认 300）
+    #[serde(default = "default_idle_timeout_secs")]
+    pub idle_timeout_secs: u64,
     /// 采样温度（全局默认；provider 可用 temperature 覆盖）
     pub temperature: f32,
     #[serde(default)]
@@ -127,7 +132,8 @@ impl Default for AgentSettings {
         Self {
             default_model: String::new(),
             max_tokens: 16384,
-            max_sub_agents: 4,
+            max_sub_agents: 10,
+            idle_timeout_secs: 300,
             temperature: 0.3,
             reasoning_effort: None,
             thinking_enabled: None,

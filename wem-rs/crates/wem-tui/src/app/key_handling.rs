@@ -139,6 +139,45 @@ impl App {
             }
             OverlayKind::Config => self.handle_config_key(key),
             OverlayKind::History => self.handle_history_picker_key(key),
+            OverlayKind::Agents => self.handle_agents_key(key),
+            OverlayKind::AgentDetail => self.handle_agent_detail_key(key),
+        }
+    }
+
+    /// /agents 全景：导航 + 看过程 + 取消。二级视图拉存档是 async，
+    /// Enter 只设 pending_view，tick 消费
+    fn handle_agents_key(&mut self, key: KeyEvent) {
+        let n = self.sub_agents.sub_agents().len();
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.sub_agents.selected = self.sub_agents.selected.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.sub_agents.selected + 1 < n {
+                    self.sub_agents.selected += 1;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(entry) = self.sub_agents.sub_agents().get(self.sub_agents.selected) {
+                    self.sub_agents.pending_view = Some(entry.id.clone());
+                }
+            }
+            KeyCode::Char('d') => {
+                if let Some(entry) = self.sub_agents.sub_agents().get(self.sub_agents.selected) {
+                    self.sub_agents.pending_cancel = Some(entry.id.clone());
+                }
+            }
+            KeyCode::Esc => self.phase = AppPhase::Idle,
+            _ => {}
+        }
+    }
+
+    /// 二级视图只读：Esc 返回全景
+    fn handle_agent_detail_key(&mut self, key: KeyEvent) {
+        if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+            self.sub_agents.viewing = None;
+            self.sub_agents.viewing_archive.clear();
+            self.picker.kind = OverlayKind::Agents;
         }
     }
 

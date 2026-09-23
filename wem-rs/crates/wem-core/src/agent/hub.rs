@@ -38,6 +38,8 @@ pub struct AgentHub {
     pub(crate) stats: Arc<crate::agent::stats::AgentStats>,
     /// 子 agent 并发上限（到顶 spawn_agent 报错；reload_config 更新）
     pub(crate) max_sub_agents: RwLock<usize>,
+    /// 子 agent 空闲多久自动休眠（秒；checkpoint 到磁盘释放内存；热重载）
+    pub(crate) idle_timeout_secs: RwLock<u64>,
 }
 
 impl AgentHub {
@@ -47,6 +49,7 @@ impl AgentHub {
         tools: Arc<ToolRegistry>,
         hooks: crate::agent::hooks::HookEngine,
         max_sub_agents: usize,
+        idle_timeout_secs: u64,
     ) -> Self {
         Self {
             session_manager,
@@ -55,6 +58,7 @@ impl AgentHub {
             hooks: Arc::new(RwLock::new(hooks)),
             stats: Arc::new(crate::agent::stats::AgentStats::new()),
             max_sub_agents: RwLock::new(max_sub_agents),
+            idle_timeout_secs: RwLock::new(idle_timeout_secs),
         }
     }
 
@@ -79,6 +83,7 @@ impl AgentHub {
         *self.registry.write().expect("registry lock poisoned") = registry;
         *self.hooks.write().expect("hooks lock poisoned") = hooks;
         *self.max_sub_agents.write().expect("max_sub_agents lock poisoned") = cfg.agent.max_sub_agents;
+        *self.idle_timeout_secs.write().expect("idle_timeout_secs lock poisoned") = cfg.agent.idle_timeout_secs;
         Ok(summary)
     }
 
@@ -144,6 +149,19 @@ impl AgentHub {
             })
             .collect();
         Some(roster)
+    }
+
+    /// 子 agent 的存档消息流（agent_log RPC 用）：只投影 Message 事件——
+    /// 结束原因 / loop 边界在 roster 的状态列体现，不在此返回。无 DB 返回 None
+    pub fn agent_log(&self, agent_id: &str, n: usize) -> Option<Vec<wem_protocol::message::Message>> {
+        let db = self.session_manager.db()?;
+        let conn = crate::repo::init::lock_db(&db);
+        // 子 agent 的流入 session_events（session_id = agent_id），这里按 agent_id 读
+        let events = crate::repo::session_repo::tail_events(&conn, agent_id, n);
+        Some(events.into_iter().filter_map(|e| match e {
+            SessionEvent::Message { message, .. } => Some(message),
+            _ => None,
+        }).collect())
     }
 
     // ─── Chat ─────────────────────────────────────────────────
@@ -243,7 +261,8 @@ impl AgentHub {
                 let mut found = None;
                 let sub_registry = session.runtime().lock().await.sub_agents.clone();
                 for entry in sub_registry.iter() {
-                    let sub_rt = entry.value().runtime.clone();
+                    // 休眠的子 agent runtime 为 None，跳过
+                    let Some(sub_rt) = entry.value().runtime.clone() else { continue };
                     let p = sub_rt.lock().await.pending_approval.take();
                     if let Some(p) = p {
                         found = Some((p, sub_rt));

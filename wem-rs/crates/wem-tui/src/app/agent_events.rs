@@ -22,24 +22,74 @@ impl App {
     pub(crate) fn poll_agent_events(&mut self) {
         self.check_cancel_timeout();
         self.check_connection_lost();
-        let events: Vec<AgentEvent> = {
-            let Some(rx) = &mut self.agent.rx else { return };
-            let mut collected = Vec::new();
-            loop {
-                match rx.try_recv() {
-                    Ok(event) => collected.push(event),
-                    Err(broadcast::error::TryRecvError::Empty) => break,
-                    Err(broadcast::error::TryRecvError::Closed) => { self.agent.rx = None; break; }
-                    Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+        // 主 agent 事件（主对话流）
+        let events: Vec<AgentEvent> = match &mut self.agent.rx {
+            Some(rx) => {
+                let mut collected = Vec::new();
+                loop {
+                    match rx.try_recv() {
+                        Ok(event) => collected.push(event),
+                        Err(broadcast::error::TryRecvError::Empty) => break,
+                        Err(broadcast::error::TryRecvError::Closed) => { self.agent.rx = None; break; }
+                        Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                    }
                 }
+                collected
             }
-            collected
+            None => Vec::new(),
         };
-        if events.is_empty() { return; }
-        // 事件到达必重绘（空闲态的 SystemNotice 推送也要显示出来——
-        // 空闲 tick 不重绘，靠这个标记唤醒绘制）
+        if !events.is_empty() {
+            // 事件到达必重绘（空闲态的 SystemNotice 推送也要显示出来——
+            // 空闲 tick 不重绘，靠这个标记唤醒绘制）
+            self.needs_redraw = true;
+            for event in events { self.handle_agent_event(event); }
+        }
+        // 子 agent 事件（观察流）
+        self.poll_sub_agent_events();
+    }
+
+    /// 子 agent 实时事件：追加缓冲 + 主对话插「派发 / 结束」提示条。
+    /// 过程文字不进主对话（只在 /agents 二级视图可见）
+    fn poll_sub_agent_events(&mut self) {
+        let sub_events: Vec<(String, AgentEvent)> = match &mut self.agent.sub_rx {
+            Some(rx) => {
+                let mut collected = Vec::new();
+                loop {
+                    match rx.try_recv() {
+                        Ok(e) => collected.push(e),
+                        Err(broadcast::error::TryRecvError::Empty) => break,
+                        Err(broadcast::error::TryRecvError::Closed) => { self.agent.sub_rx = None; break; }
+                        Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                    }
+                }
+                collected
+            }
+            None => Vec::new(),
+        };
+        if sub_events.is_empty() { return; }
         self.needs_redraw = true;
-        for event in events { self.handle_agent_event(event); }
+        for (agent_id, event) in sub_events {
+            // 首次见到该 agent 的事件 → 派发提示条（防重）
+            if self.sub_agents.notified.insert(agent_id.clone()) {
+                self.push_notice(format!("↳ 子 agent [{agent_id}] 已派发"));
+            }
+            let buf = self.sub_agents.buffers.entry(agent_id.clone()).or_default();
+            let settled = crate::app::sub_agents::agent_event_append(buf, &event);
+            if settled {
+                // 落定：结束提示条 + 解除派发标记（同一 id 可再次派发）
+                self.sub_agents.notified.remove(&agent_id);
+                self.push_notice(format!("↳ 子 agent [{agent_id}] 已结束"));
+            }
+        }
+    }
+
+    /// 主对话插提示条（对齐 SystemNotice 的插入时机：流式非空时不打断，
+    /// 插在流式缓冲之前）
+    fn push_notice(&mut self, text: String) {
+        if self.chat.streaming_text.is_empty() && self.chat.streaming_thinking.is_empty() {
+            self.chat.finalize_streaming();
+        }
+        self.chat.push_entry(ChatEntry::SystemInfo { text });
     }
 
     /// 排队消息转正：回复结束（Done/Error）后把 queued 转入 pending 管线，

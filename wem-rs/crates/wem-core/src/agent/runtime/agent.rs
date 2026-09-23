@@ -33,20 +33,27 @@ pub struct PendingApproval {
 
 /// agent 角色：一个 session 恒有一个 Main（唯一收用户输入、能派发），
 /// Sub 由 Main 派发且不能再派（树状不生图，Sub 数值上不会再出现第三态）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AgentKind {
     Main,
     Sub,
 }
 
 /// 子 agent 的运行期句柄（主 agent 注册表的条目）。
-/// 出生时插入，落定标记状态；持久登记在 agents 表，这里只有活跃句柄
+/// 子 agent 池语义：持久执行体，待机（Idle）/ 运行（Running）/ 休眠
+/// （Hibernated）三态。真休眠 = runtime 对象销毁（None），状态只留在
+/// checkpoint + agent_events 消息流；唤醒时重新实例化。context_manager
+/// 不单列——它是 runtime 的字段，runtime 销毁它也销毁
 pub struct SubAgentEntry {
-    pub runtime: Arc<Mutex<AgentRuntime>>,
-    pub context_manager: Arc<Mutex<crate::agent::context::ContextManager>>,
+    /// 休眠时为 None（runtime 已销毁，唤醒时从 checkpoint 重建）
+    pub runtime: Option<Arc<Mutex<AgentRuntime>>>,
     /// 任务摘要（list_agents / roster 展示）
     pub summary: String,
-    /// running → done / failed / cancelled（落定时更新）
-    pub status: String,
+    /// 运行态：Idle（待机）/ Running（运行）/ Hibernated（休眠）
+    pub status: AgentState,
+    /// 最近活跃时刻（空闲超时休眠判断用）
+    pub last_active: std::time::Instant,
 }
 
 /// 执行实体（主/子 agent 同型；每个活跃 agent 一个实例）

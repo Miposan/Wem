@@ -38,6 +38,8 @@ pub enum AgentState {
     Idle,
     Running,
     WaitingApproval,
+    /// 休眠：子 agent 被换出到磁盘（checkpoint），唤醒后回 Idle 接活
+    Hibernated,
     Completed,
     Error,
 }

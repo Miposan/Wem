@@ -8,7 +8,7 @@
 
 - **AgentRuntime** —— 主 agent，执行实体：身份、配置、权限、上下文、运行状态都挂在它身上。
   - **ContextManager** —— 内存上下文的拥有者。每个 step 组装前，把消息、系统提示、环境注入合成本次要发给模型的上下文；超预算时压缩，每轮用 provider 返回的真实用量校准计量。
-  - **AgentState** —— 主 agent 的运行状态，取值 Idle / Running / WaitingApproval / Completed / Error。它是新输入的准入门：agent 处于 Running 或 WaitingApproval 期间不接受新消息。
+  - **AgentState** —— agent 的运行状态，取值 Idle / Running / WaitingApproval / Hibernated / Completed / Error。主 agent 用它做新输入的准入门（Running / WaitingApproval 期间不接受新消息）；子 agent 的 Hibernated 是休眠（checkpoint 换出磁盘），派活时透明唤醒。
   - **输入队列与后台任务表** —— 尚未落地，随队列与 fork 一节实施。steer / followUp 两条输入队列，加上名下后台任务 Sub agent 与 bash 的登记表。
   - **AgentLoop** —— 一个 loop 的执行体。起 loop 时新建，跑到模型不再要工具为止，跑完即弃，不跨 loop 复用。
     - **StepInput** —— 每步发给模型的东西。模型路由、上下文（组装产物）在采样前收进它，消费即弃。
@@ -47,7 +47,7 @@ impl Session {
 }
 ```
 
-主 agent 只有一个、跟着会话活到销毁，所以 Session 用 runtime 字段直接装着；子 agent 可能同时有好几个、各自干完各自结束，注册表挂在主 agent 的 runtime 上（Arc<DashMap>，锁主 runtime 只为 clone 句柄，之后读写走 DashMap 自身并发，不挤主 runtime 锁）——要能查「现在有哪些在跑」、要能数「是不是派太多了」，都得遍历这张表。`SubAgentEntry` 是表的每一行：子 agent 的 runtime、ContextManager、任务摘要、状态。子 agent 有自己的事件通道，出生时单独建（hub_sub 起泵，带 agent_id 转发全局）。
+主 agent 只有一个、跟着会话活到销毁，所以 Session 用 runtime 字段直接装着；子 agent 是一个「池」（持久执行体，待机 / 运行 / 休眠三态，可反复派活），注册表挂在主 agent 的 runtime 上（Arc<DashMap>，锁主 runtime 只为 clone 句柄，之后读写走 DashMap 自身并发，不挤主 runtime 锁）——要能查「现在有哪些」、要能数「池是不是满了」，都得遍历这张表。`SubAgentEntry` 是表的每一行：子 agent 的 runtime、ContextManager、任务摘要、运行态、最近活跃时刻。子 agent 有自己的事件通道，出生时单独建（hub_sub 起泵，带 agent_id 转发全局）。
 
 **SessionManager 管所有会话**：集合与生命周期，不碰会话内部，只按 id 收发。
 
@@ -175,7 +175,7 @@ pub(crate) struct PendingToolCall {
 
 ```rust
 /// 主 agent 的运行状态（AgentRuntime 持有，控制谁可以开工）
-enum AgentState { Idle, Running, WaitingApproval, Completed, Error }
+enum AgentState { Idle, Running, WaitingApproval, Hibernated, Completed, Error }
 
 /// AgentLoop 内部阶段，经 PhaseChanged 事件广播给客户端
 enum Phase { Initializing, PreparingStep, StreamingModel,

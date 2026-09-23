@@ -57,7 +57,7 @@ impl<'a> RuleMatcher<'a> {
 
 /// 规则集 — 只维护 deny/ask 两组（bypass 模式下 allow 规则无增量，不存储）。
 /// 组内按 source 优先级降序（Session 在前）。
-#[derive(Default)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RuleSet {
     deny: Vec<PermissionRule>,
     ask: Vec<PermissionRule>,
@@ -136,6 +136,7 @@ impl RuleSet {
 // ─── PermissionEngine ──────────────────────────────────────────
 
 /// 权限引擎 — 持有模式与规则集（bypass 模型：deny/ask 黑名单 + 危险路径拦截）
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PermissionEngine {
     mode: PermissionMode,
     rules: RuleSet,

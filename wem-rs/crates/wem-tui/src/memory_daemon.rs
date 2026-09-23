@@ -13,7 +13,7 @@ use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::message::Message;
 use wem_core::agent::hub::AgentHub;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::session::{CreateSessionRequest, SessionSummary};
+use wem_protocol::session::{CreateSessionRequest, SessionRoster, SessionSummary};
 use wem_protocol::stats::StatsSnapshot;
 use wem_protocol::knowledge::{Block, Document};
 use wem_core::knowledge::storage::{BlockStore, DocumentStore, SqliteStore};
@@ -123,6 +123,30 @@ impl DaemonApi for MemoryDaemon {
 
     async fn compact(&self, session_id: &str) -> Result<(), String> {
         self.runtime.force_compact(session_id).await
+    }
+
+    async fn session_roster(&self, session_id: &str) -> Result<SessionRoster, String> {
+        self.runtime
+            .session_roster(session_id)
+            .await
+            .ok_or_else(|| format!("session {session_id} 不存在"))
+    }
+
+    async fn agent_log(&self, agent_id: &str, limit: usize) -> Result<Vec<Message>, String> {
+        self.runtime
+            .agent_log(agent_id, limit)
+            .ok_or_else(|| format!("子 agent {agent_id} 无存档"))
+    }
+
+    async fn cancel_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {
+        self.runtime.cancel_sub_agent(session_id, agent_id).await
+    }
+
+    fn subscribe_sub_events(&self) -> broadcast::Receiver<(String, AgentEvent)> {
+        // 测试替身不接实时子流（子 agent 实时观察走 WS 路径单测）——空通道恒不投递
+        let (tx, rx) = broadcast::channel(1);
+        drop(tx);
+        rx
     }
 
     async fn list_documents(&self) -> Result<Vec<Document>, String> {

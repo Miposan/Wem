@@ -23,6 +23,8 @@ pub fn render(f: &mut Frame, app: &App) {
         OverlayKind::Help => render_help(f),
         OverlayKind::Config => super::config_form::render(f, app),
         OverlayKind::History => render_history(f, app),
+        OverlayKind::Agents => render_agents(f, app),
+        OverlayKind::AgentDetail => render_agent_detail(f, app),
     }
 }
 
@@ -375,5 +377,146 @@ fn format_time(iso: &str) -> String {
     } else {
         iso.to_string()
     }
+}
+
+/// /agents：子 agent 全景（主 agent + 子 agent + 后台 bash）。
+/// 主 agent 与 bash 只展示；子 agent 可选中（Enter 看过程、d 取消）
+fn render_agents(f: &mut Frame, app: &App) {
+    let area = super::layout::centered_rect(72, 70, f.area());
+    f.render_widget(Clear, area);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::accent()))
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("子 agent", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+            Span::styled("  /agents", Style::default().fg(theme::subtle())),
+            Span::raw(" "),
+        ]));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let subtle = Style::default().fg(theme::subtle());
+    let mut lines: Vec<Line> = Vec::new();
+
+    let Some(roster) = app.sub_agents.roster.as_ref() else {
+        lines.push(Line::from(Span::styled("  加载中…", subtle)));
+        f.render_widget(Paragraph::new(lines), inner);
+        return;
+    };
+
+    // 主 agent（不可选）
+    lines.push(Line::from(vec![
+        Span::styled("  ●", Style::default().fg(theme::accent())),
+        Span::raw(" 主 agent  "),
+        Span::styled(
+            format!("[{}]", roster.main_agent.status),
+            Style::default().fg(theme::text()).add_modifier(Modifier::BOLD),
+        ),
+    ]));
+
+    // 子 agent（可选列表）
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled(
+        " 子 agent",
+        Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD),
+    )));
+    let sub_agents = app.sub_agents.sub_agents();
+    if sub_agents.is_empty() {
+        lines.push(Line::from(Span::styled("   （无）", subtle)));
+    } else {
+        for (i, e) in sub_agents.iter().enumerate() {
+            let selected = i == app.sub_agents.selected;
+            let marker = if selected { "● " } else { "  " };
+            let style = if selected {
+                Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::inactive())
+            };
+            let status_style = match e.status.as_str() {
+                "running" => Style::default().fg(theme::accent()),
+                "idle" => Style::default().fg(theme::text()),
+                _ => subtle,
+            };
+            lines.push(Line::from(vec![
+                Span::styled(marker, Style::default().fg(theme::accent())),
+                Span::styled(format!("[{}]", e.id), style),
+                Span::raw("  "),
+                Span::styled(&e.status, status_style),
+                Span::raw("  "),
+                Span::styled(&e.summary, subtle),
+            ]));
+        }
+    }
+
+    // 后台 bash（只展示）
+    if !roster.background_bash.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(
+            " 后台 bash",
+            Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD),
+        )));
+        for e in &roster.background_bash {
+            lines.push(Line::from(vec![
+                Span::raw("   "),
+                Span::styled(format!("[{}]", e.id), Style::default().fg(theme::inactive())),
+                Span::raw("  "),
+                Span::styled(&e.summary, subtle),
+            ]));
+        }
+    }
+
+    lines.push(Line::raw(""));
+    lines.push(Line::from(vec![
+        Span::styled(" ↑↓", subtle),
+        Span::raw(" 选择 "),
+        Span::styled("Enter", subtle),
+        Span::raw(" 看过程 "),
+        Span::styled("d", subtle),
+        Span::raw(" 取消 "),
+        Span::styled("Esc", subtle),
+        Span::raw(" 关闭"),
+    ]));
+
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// 子 agent 二级视图：过程文本（存档投影 + 实时缓冲），尾部跟随最新
+fn render_agent_detail(f: &mut Frame, app: &App) {
+    let area = super::layout::centered_rect(80, 80, f.area());
+    f.render_widget(Clear, area);
+
+    let title_id = app.sub_agents.viewing.clone().unwrap_or_default();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::accent()))
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("子 agent", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+            Span::raw("  "),
+            Span::styled(format!("[{title_id}]"), Style::default().fg(theme::subtle())),
+            Span::raw(" "),
+        ]));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let subtle = Style::default().fg(theme::subtle());
+    let text = app.sub_agents.viewing_text();
+    let all_lines: Vec<&str> = text.lines().collect();
+    // 尾部跟随最新：只显示浮层能容纳的最后 max_rows 行
+    let max_rows = inner.height.saturating_sub(2).max(1) as usize;
+    let start = all_lines.len().saturating_sub(max_rows);
+    let mut lines: Vec<Line> = all_lines[start..].iter().map(|l| Line::raw(l.to_string())).collect();
+    if text.is_empty() {
+        lines.push(Line::from(Span::styled("  （暂无过程记录）", subtle)));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::from(vec![
+        Span::styled(" Esc", subtle),
+        Span::raw(" 返回全景"),
+    ]));
+
+    f.render_widget(Paragraph::new(lines), inner);
 }
 
