@@ -49,6 +49,7 @@ impl Default for ContextPolicy {
 
 /// 后台压缩的状态（UsageSnapshot 携带 → Usage 事件 → 状态栏轻量标记）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum CompactStatus {
     /// 无压缩活动
     #[default]

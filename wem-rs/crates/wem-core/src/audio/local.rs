@@ -64,11 +64,10 @@ static RECOGNIZER: OnceLock<Mutex<Option<RecognizerCache>>> = OnceLock::new();
 fn get_recognizer(model: PathBuf, tokens: PathBuf) -> Result<Arc<Mutex<OfflineRecognizer>>, String> {
     let cache = RECOGNIZER.get_or_init(|| Mutex::new(None));
     let mut slot = cache.lock().expect("recognizer 缓存锁中毒");
-    if let Some(c) = slot.as_ref() {
-        if c.key == (model.clone(), tokens.clone()) {
+    if let Some(c) = slot.as_ref()
+        && c.key == (model.clone(), tokens.clone()) {
             return Ok(c.recognizer.clone());
         }
-    }
     let mut config = OfflineRecognizerConfig::default();
     config.model_config.sense_voice = OfflineSenseVoiceModelConfig {
         model: Some(model.display().to_string()),
@@ -158,10 +157,12 @@ pub async fn transcribe(provider: &AudioProvider, wav: &[u8]) -> Result<Vec<supe
         // VAD 实例每次新建（模型小、带分段状态）。
         // max_speech 20s：SenseVoice 30s 能力内，长句不拦腰切断；
         // min_silence 0.5s：换气不切段，静音才切（0.25 过敏）
-        let mut silero = SileroVadModelConfig::default();
-        silero.model = Some(vad_path.display().to_string());
-        silero.min_silence_duration = 0.5;
-        silero.max_speech_duration = 20.0;
+        let silero = SileroVadModelConfig {
+            model: Some(vad_path.display().to_string()),
+            min_silence_duration: 0.5,
+            max_speech_duration: 20.0,
+            ..Default::default()
+        };
         let vad_config = VadModelConfig {
             silero_vad: silero,
             ten_vad: Default::default(),

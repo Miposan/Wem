@@ -147,10 +147,12 @@ pub fn derive_messages(
     let mut out = Vec::new();
     let push = |out: &mut Vec<ViewedMessage>, r: &EventRow| {
         if let SessionEvent::Message { message, source } = &r.event {
-            let source = Some(match source {
-                Some(s) => *s,
-                None => classify_legacy(message, r),
-            });
+            let source = match source {
+                Some(s) => Some(*s),
+                // assistant 无来源是正常形态（模型产出非输入），不进旧流归位
+                None if message.role == wem_protocol::message::Role::Assistant => None,
+                None => Some(classify_legacy(message, r)),
+            };
             if source == Some(MessageSource::Environment) {
                 return; // 旧环境消息：跳过（注入区现场重采）
             }
@@ -159,8 +161,12 @@ pub fn derive_messages(
     };
     match boundary {
         Some(idx) => {
-            if let SessionEvent::CompactBoundary { summary, .. } = &events[idx].event {
+            if let SessionEvent::CompactBoundary { summary, retained_tail, .. } = &events[idx].event {
                 out.push(ViewedMessage::new(summary.clone(), Some(MessageSource::Compact)));
+                // 保留尾部来自事件（boundary 之前的尾部消息无法从账本顺序区分）
+                for msg in retained_tail {
+                    out.push(ViewedMessage::new(msg.clone(), None));
+                }
             }
             for r in &events[idx + 1..] {
                 push(&mut out, r);

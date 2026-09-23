@@ -88,13 +88,18 @@ AgentRuntime 是执行实体——「agent」这个进程概念在代码里的�
 
 ```rust
 struct AgentRuntime {
+    id: String,                               // 会话内唯一身份（主 agent 恒为 "main"）
+    kind: AgentKind,                          // Main | Sub（主/子同型）
+    parent: Option<String>,                   // 派发者 id（Sub 用；Main 为 None）
     session_id: String,
     config: AgentConfig,                      // agent 能力：模型、工具白名单、工作目录…
     permission: Arc<Mutex<PermissionEngine>>, // 权限引擎
+    context_manager: Arc<Mutex<ContextManager>>, // 内存上下文（治理者拥有治理对象，见 03）
     user_context: UserContext,                // 用户上下文（update_context 更新）
     state: SessionState,                      // 会话状态（上面那张粗粒度机）
     pending_approval: Option<PendingApproval>,// 等待审批的工具调用（oneshot 传决定）
     cancel: CancellationToken,                // 当前轮的取消令牌——每轮 start 换新
+    session_cancel: CancellationToken,        // 会话级令牌（后台维护任务挂它；destroy 取消）
     active_request_id: Option<String>,        // 幂等键：同一 request_id 的重发不重复开工
     // + 128 条 request_id 去重队列（VecDeque），见「幂等」相关
 }

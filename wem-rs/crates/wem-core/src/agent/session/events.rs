@@ -57,6 +57,11 @@ pub enum SessionEvent {
         agent_id: Option<String>,
         /// 摘要消息（派生时作为历史头部插入）
         summary: Message,
+        /// 保留尾部（compact_keep_tail 条）：事件按落流顺序无法区分「被遮蔽」
+        /// 与「保留」，不带上它重放会丢掉压缩特意留下的近期上下文。
+        /// 旧流无此字段（serde default 空）——旧会话重启后尾部缺失，按不兼容原则接受
+        #[serde(default)]
+        retained_tail: Vec<Message>,
     },
 }
 

@@ -50,7 +50,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
 
     // context%（≥80% 黄预警，≥95% 红）
     if app.env.context_max > 0 {
-        let pct = app.env.context_used * 100 / app.env.context_max;
+        let pct = (app.env.context_used * 100).checked_div(app.env.context_max).unwrap_or(0);
         let color = if pct >= 95 { theme::error() }
             else if pct >= 80 { theme::warning() }
             else { theme::text() };

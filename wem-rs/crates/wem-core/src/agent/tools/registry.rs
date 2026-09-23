@@ -133,7 +133,7 @@ impl ToolRegistry {
             .iter()
             .filter(|(name, _)| allowed_set.is_empty() || allowed_set.contains(name.as_str()))
             .collect();
-        entries.sort_unstable_by(|(name_a, _), (name_b, _)| name_a.cmp(name_b));
+        entries.sort_unstable_by_key(|(name_a, _)| *name_a);
         entries
     }
 

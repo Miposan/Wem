@@ -124,8 +124,14 @@ impl ContextManager {
 
     /// 应用压缩折叠：context = 摘要 + 保留尾部（原样保来源）+ 快照之后新增的条目。
     /// retained_tail 是纯 Message（压缩产物）——尾部来源在快照中对应条目上，
-    /// 折叠时从原上下文找回，避免压缩管线重复搬运来源信息
-    pub(crate) fn apply_compact_to_context(&mut self, outcome: &CompactOutcome) {
+    /// 折叠时从原上下文找回，避免压缩管线重复搬运来源信息。
+    /// 过期守卫：base_len 超过当前长度说明快照之后发生过其他折叠（如 hard 线
+    /// 同步兜底先落地），本结果基于的快照已不存在——应用会错切区间、丢消息，
+    /// 丢弃返回 false（调用方记日志，不记应用效果）
+    pub(crate) fn apply_compact_to_context(&mut self, outcome: &CompactOutcome) -> bool {
+        if outcome.base_len > self.context.len() {
+            return false;
+        }
         let appended: Vec<ViewedMessage> =
             self.context.get(outcome.base_len..).unwrap_or_default().to_vec();
         // 尾部来源找回：尾部在快照中的位置是 [base_len - tail.len() .. base_len]
@@ -143,6 +149,10 @@ impl ContextManager {
         }
         next.extend(appended);
         self.context = next;
+        // 计量锚点失效：last_input_tokens 对应的输入（折叠前的大上下文）已不存在，
+        // 保留它会让 used = max(新估算, 旧锚点) 恒取旧值——每次成功压缩都被误判压不动
+        self.usage_state.reset_anchor();
+        true
     }
 
     /// 行动前组装：预算预判（超阈值先压缩）→ 分层组装 → 计量。
@@ -344,7 +354,7 @@ mod tests {
             retained_tail: tail,
             base_len: 6,
         };
-        cm.apply_compact_to_context(&outcome);
+        assert!(cm.apply_compact_to_context(&outcome));
         let texts: Vec<String> = cm.context().iter()
             .filter_map(|v| v.message.text_content().map(str::to_string))
             .collect();
@@ -353,5 +363,14 @@ mod tests {
         assert_eq!(cm.context()[0].source, Some(MessageSource::Compact));
         assert_eq!(cm.context()[2].source, Some(MessageSource::User));
         assert_eq!(cm.context()[4].source, Some(MessageSource::ToolResult));
+
+        // 过期守卫：base_len 超过当前长度（期间发生过其他折叠）→ 拒绝应用
+        let stale = CompactOutcome {
+            summary: wem_protocol::message::Message::user("stale"),
+            retained_tail: vec![],
+            base_len: 999,
+        };
+        assert!(!cm.apply_compact_to_context(&stale));
+        assert_eq!(cm.context().len(), 5, "过期结果不得改动上下文");
     }
 }

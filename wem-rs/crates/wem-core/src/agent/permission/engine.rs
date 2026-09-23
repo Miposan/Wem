@@ -82,7 +82,7 @@ impl RuleSet {
         }
         // 各组按优先级降序（Session > Project > Global）
         for g in [&mut set.deny, &mut set.ask] {
-            g.sort_by(|a, b| b.source.priority().cmp(&a.source.priority()));
+            g.sort_by_key(|r| std::cmp::Reverse(r.source.priority()));
         }
         set
     }

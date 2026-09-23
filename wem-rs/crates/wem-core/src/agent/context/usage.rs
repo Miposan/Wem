@@ -29,7 +29,7 @@ pub struct UsageSnapshot {
 impl UsageSnapshot {
     /// 占比（0-100，max=0 时 0）
     pub fn percent(&self) -> u32 {
-        if self.max == 0 { 0 } else { self.used * 100 / self.max }
+        (self.used * 100).checked_div(self.max).unwrap_or(0)
     }
 }
 
@@ -48,6 +48,12 @@ impl UsageState {
     /// provider 真实 usage 对账：记录锚点（估算值此刻应最接近真实）
     pub(crate) fn calibrate(&mut self, input_tokens: u32, _output_tokens: u32) {
         self.last_input_tokens = Some(input_tokens);
+    }
+
+    /// 锚点失效（压缩折叠后调用）：旧锚点对应的输入已不存在，
+    /// 保留它会让快照 used 恒取折叠前的大值——每次成功压缩都被误判压不动
+    pub(crate) fn reset_anchor(&mut self) {
+        self.last_input_tokens = None;
     }
 
     /// 快照：优先用校准锚点 +（估算 - 锚定时估算）的漂移增量
@@ -78,7 +84,7 @@ impl UsageState {
             }
         }
         // 降序——吃掉预算最多的来源排前面
-        by_source.sort_by(|a, b| b.1.cmp(&a.1));
+        by_source.sort_by_key(|(_, v)| std::cmp::Reverse(*v));
         self.by_source = by_source;
         self.last_estimated = total;
         total

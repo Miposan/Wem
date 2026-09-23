@@ -20,9 +20,8 @@ use super::ContextManager;
 use crate::agent::provider::Provider;
 
 /// 后台压缩任务的全部依赖（触发点打包，spawn 带走）。
-/// 内存上下文在管理器里，快照从 cm 取——不依赖 session 句柄
+/// cm 不在这里——schedule_compact 的参数是唯一来源（单通道传依赖）
 pub(crate) struct BackgroundCompactJob {
-    pub cm: Arc<Mutex<ContextManager>>,
     pub provider: Arc<dyn Provider>,
     pub model: String,
     pub keep_tail: usize,
@@ -33,7 +32,7 @@ pub(crate) struct BackgroundCompactJob {
 /// 触发检查 + spawn。两处触发源（calibrate 真实 usage / assemble 出口估算）
 /// 共用本入口——去重靠 ContextManager 内部状态位（进行中 / 待应用 / 压不动
 /// 上限都会拒绝）。
-pub(crate) async fn schedule_compact(cm: &Arc<Mutex<ContextManager>>, mut job: BackgroundCompactJob) {
+pub(crate) async fn schedule_compact(cm: &Arc<Mutex<ContextManager>>, job: BackgroundCompactJob) {
     {
         let mut guard = cm.lock().await;
         if !guard.should_schedule_compact() {
@@ -41,24 +40,23 @@ pub(crate) async fn schedule_compact(cm: &Arc<Mutex<ContextManager>>, mut job: B
         }
         guard.mark_compact_started();
     }
-    job.cm = cm.clone();
-    tokio::spawn(run(job));
+    tokio::spawn(run(cm.clone(), job));
 }
 
 /// 任务体：快照 → 摘要（select 会话级取消）→ 结果入槽 / 失败复位。
 /// 失败与取消都复位 in_flight——下次触发可再试（取消场景下会话已在销毁，
 /// 复位只是保持状态一致，无实际后果）
-async fn run(job: BackgroundCompactJob) {
+async fn run(cm: Arc<Mutex<ContextManager>>, job: BackgroundCompactJob) {
     // 快照：短锁 clone（锁只护拷贝的瞬间，摘要全程不持锁）
     let messages: Vec<_> = {
-        let cm = job.cm.lock().await;
+        let cm = cm.lock().await;
         cm.context().iter().map(|v| v.message.clone()).collect()
     };
     let result = tokio::select! {
         _ = job.cancel.cancelled() => None,
         r = summarize(&messages, "", job.provider.as_ref(), &job.model, job.keep_tail) => Some(r),
     };
-    let mut guard = job.cm.lock().await;
+    let mut guard = cm.lock().await;
     match result {
         Some(Ok(outcome)) => guard.mark_compact_done(outcome),
         _ => guard.mark_compact_failed(),

@@ -141,3 +141,16 @@ pub enum MessageSource {
     /// 压缩摘要（派生 boundary 时的头部消息）
     Compact,
 }
+
+impl std::fmt::Display for MessageSource {
+    /// 与 serde 序列化同名（snake_case）——UI 显示与线上协议一致
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::User => "user",
+            Self::ToolResult => "tool_result",
+            Self::Environment => "environment",
+            Self::Hook => "hook",
+            Self::Compact => "compact",
+        })
+    }
+}

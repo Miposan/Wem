@@ -142,13 +142,17 @@ pub(crate) async fn compact(
     let messages: Vec<Message> = cm.context().iter().map(|v| v.message.clone()).collect();
     let keep_tail = cm.policy().compact_keep_tail;
     let outcome = summarize(&messages, "", provider, model, keep_tail).await?;
-    // boundary 追加进事件流（历史不改写；agent_id 字段为多视角压缩预留）
+    // 先折叠后落流（顺序对齐 pipeline 应用点：折叠被守卫拒绝时不留假账）。
+    // 同步压缩 base_len 即当前长度，守卫必过。保留尾部随事件落流：
+    // 账本顺序分不清「遮蔽」与「保留」，不带则重放丢尾部
+    if !cm.apply_compact_to_context(&outcome) {
+        return Err("压缩结果已过期（上下文与快照不一致）".to_string());
+    }
     persist(session_id, actor, crate::agent::session::events::SessionEvent::CompactBoundary {
         agent_id: None,
         summary: outcome.summary.clone(),
+        retained_tail: outcome.retained_tail.clone(),
     });
-    // 内存上下文折叠（同步压缩无差量——base_len 即当前长度）
-    cm.apply_compact_to_context(&outcome);
     Ok(())
 }
 

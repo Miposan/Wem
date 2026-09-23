@@ -105,11 +105,10 @@ impl App {
                 }
             }
             // ↓：同上（末行才转）
-            KeyCode::Down if self.phase == AppPhase::Idle => {
-                if !self.input.move_down() {
+            KeyCode::Down if self.phase == AppPhase::Idle
+                && !self.input.move_down() => {
                     if self.input.text.starts_with('/') { self.move_cmd_selection(false) } else { self.input.history_next() }
                 }
-            }
             _ => {}
         }
         true

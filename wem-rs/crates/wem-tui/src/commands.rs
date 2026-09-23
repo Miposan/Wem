@@ -56,9 +56,8 @@ impl App {
         for c in &mut cands {
             c.uses = self.command_stats.get(&c.name).copied().unwrap_or(0);
         }
-        // 稳定排序：次数相同保持原表序（sort_by_key 升序 + Reverse 会打乱
-        // 稳定性——用 sort_by 显式降序，相等时保留原序即 Rust 稳定排序语义）
-        cands.sort_by(|a, b| b.uses.cmp(&a.uses));
+        // 常用优先（降序）；Rust 的 sort_by_key 是稳定排序，次数相同保持原表序
+        cands.sort_by_key(|c| std::cmp::Reverse(c.uses));
         cands
     }
 
@@ -210,7 +209,7 @@ impl App {
                     let total = self.env.by_source.iter().map(|(_, v)| v).sum::<u32>().max(1);
                     let parts: Vec<String> = self.env.by_source.iter()
                         .filter(|(_, v)| *v * 100 / total >= 1)
-                        .map(|(s, v)| format!("{:?} {}", s, v))
+                        .map(|(s, v)| format!("{} {}", s, v))
                         .collect();
                     format!("\nbreakdown  {}", parts.join(" · "))
                 };

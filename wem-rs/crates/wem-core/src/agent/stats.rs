@@ -75,7 +75,7 @@ impl AgentStats {
             .iter()
             .map(|(name, s)| (name.clone(), s.calls, s.errors))
             .collect();
-        tools.sort_by(|a, b| b.1.cmp(&a.1));
+        tools.sort_by_key(|(_, calls, _)| std::cmp::Reverse(*calls));
         StatsSnapshot {
             total_steps: self.total_steps.load(Ordering::Relaxed),
             total_tokens_in: self.total_tokens_in.load(Ordering::Relaxed),

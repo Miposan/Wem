@@ -56,11 +56,10 @@ impl AudioConfig {
     /// 当前生效的 provider：default 指定的 id 优先；未指定（或失效）时
     /// 本地 provider 兜底——本地小模型是出厂默认，API 是可选增强
     pub fn active(&self) -> Option<&AudioProvider> {
-        if let Some(id) = &self.default {
-            if let Some(p) = self.providers.iter().find(|p| &p.id == id) {
+        if let Some(id) = &self.default
+            && let Some(p) = self.providers.iter().find(|p| &p.id == id) {
                 return Some(p);
             }
-        }
         self.providers
             .iter()
             .find(|p| p.wire == AudioWire::Local)

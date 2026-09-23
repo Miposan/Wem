@@ -51,7 +51,7 @@
 
 同步纪律：产生点一个动作两步——persist 落账本 + append_message 进管理器内存上下文。
 恢复：derive_messages 重放（应用折叠规则）→ 经 AgentRuntime 构造喂给管理器
-（initial_context 参数）。Session 退为纯账本句柄（id + workspace），不再持有消息列表。
+（initial_context 参数）。Session 句柄已退役——运行期只需要 session_id 字符串（AgentRuntime 持有），消息投影在 ContextManager，持久化在 SessionManager；ActiveRoom 改名 ActiveSession 且只剩 runtime + 配置快照 + 事件通道。
 
 ### 来源标记（MessageSource）
 

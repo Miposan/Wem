@@ -30,13 +30,23 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
 
     // ── ⓪ step 边界应用：后台压缩的就绪结果 ──────────────────────
     // 摘要完成于任意时刻，但落 boundary + 折叠必须等配对完整的安全边界
-    // （step 开始处：工具结果全就位后）——这就是「无感替换」的应用点
+    // （step 开始处：工具结果全就位后）——这就是「无感替换」的应用点。
+    // 过期结果（快照后发生过其他折叠）应用会被守卫拒绝，只记日志
     let mut compact_applied = false;
     if let Some(outcome) = cm.take_pending_compact() {
-        persist(&session_id, MAIN_ACTOR,
-            SessionEvent::CompactBoundary { agent_id: None, summary: outcome.summary.clone() });
-        cm.apply_compact_to_context(&outcome);
-        compact_applied = true;
+        if cm.apply_compact_to_context(&outcome) {
+            persist(&session_id, MAIN_ACTOR, SessionEvent::CompactBoundary {
+                agent_id: None,
+                summary: outcome.summary.clone(),
+                retained_tail: outcome.retained_tail.clone(),
+            });
+            compact_applied = true;
+        } else {
+            tracing::warn!(
+                base_len = outcome.base_len,
+                "后台压缩结果已过期（期间发生过其他折叠），丢弃"
+            );
+        }
     }
 
     // ── ③ 预算预判（hard 线同步兜底）：估算超阈值 → 先压再组 ──────

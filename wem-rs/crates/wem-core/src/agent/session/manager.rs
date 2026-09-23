@@ -2,7 +2,7 @@
 //!
 //! 设计要点（见 docs/02-chat-session-model.md）：
 //! - 惰性物化：create_session 只建内存态；首条用户消息 append 时才落盘
-//!   （物化配置从 ActiveRoom 的无锁快照读——append 回调是 sync 的，不能碰 tokio Mutex）
+//!   （物化配置从 ActiveSession 的无锁快照读——append 回调是 sync 的，不能碰 tokio Mutex）
 //! - 冷启动：daemon 重启后不预装载任何会话；load_session 按需从事件流派生
 //! - 事件追加：append_session_event 纯 DB 操作（唯一写入路径），内存派生缓存由
 //!   AgentLoop（async 侧）自行维护
@@ -18,7 +18,6 @@ use wem_protocol::event::AgentEvent;
 use wem_protocol::session::{AgentConfig, SessionSummary};
 
 use super::events::SessionEvent;
-use super::Session;
 use crate::agent::runtime::AgentRuntime;
 use crate::repo::Db;
 
@@ -27,9 +26,10 @@ pub const MAIN_ACTOR: &str = "main";
 /// 用户参与者的固定 actor 标识
 pub const USER_ACTOR: &str = "user";
 
-/// 活跃会话的运行时包装：session（派生视图）+ runtime（状态）+ 通信管道
-struct ActiveRoom {
-    session: Arc<Mutex<Session>>,
+/// 活跃会话的运行时包装：runtime（执行实体，含内存上下文）+ 通信管道。
+/// session 句柄已退役——运行期只需要 id（AgentRuntime.session_id），
+/// 消息投影在 ContextManager，持久化在 SessionManager 的 DB
+struct ActiveSession {
     runtime: Arc<Mutex<AgentRuntime>>,
     /// 物化时的主 agent 配置快照（无锁读：sync 的 append 回调要用来落盘成员表）
     config_snapshot: AgentConfig,
@@ -38,7 +38,7 @@ struct ActiveRoom {
 }
 
 pub struct SessionManager {
-    sessions: DashMap<String, ActiveRoom>,
+    sessions: DashMap<String, ActiveSession>,
     db: Option<Db>,
     /// 上下文策略全局默认（AgentConfig.context_policy 按 agent 覆盖）
     global_policy: ContextPolicy,
@@ -92,23 +92,15 @@ impl SessionManager {
         // 全局助手：归属 NULL（不进项目列表），锚点强制 ~/.wem/workspace
         // （首次创建即落盘；请求方传的 working_dir 对助手无意义，忽略）
         let mut config = config;
-        let workspace = if config.is_global {
+        if config.is_global {
             let ws = wem_protocol::project::assistant_workspace();
             let _ = std::fs::create_dir_all(&ws);
             config.working_dir = ws;
-            None
-        } else if config.working_dir.as_os_str().is_empty() {
-            None
-        } else {
-            // workspace 规范化写入（UNC 前缀/尾差异在此归一——比对取单一形态）
-            Some(wem_protocol::project::normalize_workspace(&config.working_dir))
-        };
-        let session = Session::new(id.clone(), workspace);
+        }
         let runtime = AgentRuntime::new(id.clone(), config.clone(), &self.global_policy, Vec::new());
         let (event_tx, _) = broadcast::channel(256);
         self.spawn_event_pump(&id, &event_tx);
-        self.sessions.insert(id.clone(), ActiveRoom {
-            session: Arc::new(Mutex::new(session)),
+        self.sessions.insert(id.clone(), ActiveSession {
             runtime: Arc::new(Mutex::new(runtime)),
             config_snapshot: config,
             event_tx,
@@ -116,52 +108,47 @@ impl SessionManager {
         id
     }
 
-    /// 取活跃会话（仅在内存中的）；不存在返回 None（调用方决定是否 load_room）
-    pub fn get_session(&self, id: &str) -> Option<Arc<Mutex<Session>>> {
-        self.sessions.get(id).map(|e| e.session.clone())
-    }
-
-    /// 惰性装载：DB 有此会话且不在内存 → 读事件流派生 + 恢复主 agent 配置 → 驻留。
-    /// 已活跃直接返回；DB 无此会话返回 None。
-    pub fn load_session(&self, id: &str) -> Option<Arc<Mutex<Session>>> {
-        if let Some(e) = self.sessions.get(id) {
-            return Some(e.session.clone());
+    /// 惰性装载：DB 有此会话且不在内存 → 重放事件流恢复 → 驻留。
+    /// 已活跃直接成功；DB 无此会话返回 false。返回存在性（bool）——
+    /// 消息投影在主 agent 的 ContextManager 里，要内容走
+    /// runtime.context_manager / hub.session_messages
+    pub fn load_session(&self, id: &str) -> bool {
+        if self.sessions.contains_key(id) {
+            return true;
         }
-        let db = self.db.as_ref()?;
+        let Some(db) = self.db.as_ref() else { return false };
         let conn = crate::repo::init::lock_db(db);
         if !crate::repo::session_repo::exists(&conn, id).unwrap_or(false) {
-            return None;
+            return false;
         }
-        let events = crate::repo::session_repo::load_events(&conn, id).ok()?;
-        // 从事件流恢复：workspace（meta）+ 主 agent 配置（agent_joined）+ 派生消息
-        let mut workspace: Option<std::path::PathBuf> = None;
+        // 从事件流恢复主 agent 配置（meta）；workspace 由物化侧从
+        // config_snapshot 推导，运行期用 working_dir，无需单独恢复
+        let events = crate::repo::session_repo::load_events(&conn, id).ok();
         let mut main_config: Option<AgentConfig> = None;
-        for r in &events {
-            match &r.event {
-                SessionEvent::Meta { workspace: ws, main_agent } => {
-                    workspace = ws.as_ref().map(std::path::PathBuf::from);
+        if let Some(events) = &events {
+            for r in events {
+                if let SessionEvent::Meta { main_agent, .. } = &r.event {
                     main_config = Some(main_agent.clone());
                 }
-                _ => {}
             }
         }
-        let viewed = crate::repo::session_repo::derive_messages(&conn, id).ok()?;
+        // 重放产物（视图 + 来源），失败按空上下文走（坏流不阻断装载）
+        let viewed = crate::repo::session_repo::derive_messages(&conn, id)
+            .unwrap_or_default();
         drop(conn);
 
         let config = main_config.unwrap_or_default();
-        let session = Session::new(id.to_string(), workspace);
-        // 重放产物经构造喂给管理器（内存上下文的拥有者）：派生视图从 Session 搬家
+        // 重放产物经构造喂给管理器（内存上下文的拥有者）
         let runtime = AgentRuntime::new(id.to_string(), config.clone(), &self.global_policy, viewed);
         let (event_tx, _) = broadcast::channel(256);
         self.spawn_event_pump(id, &event_tx);
-        self.sessions.insert(id.to_string(), ActiveRoom {
-            session: Arc::new(Mutex::new(session)),
+        self.sessions.insert(id.to_string(), ActiveSession {
             runtime: Arc::new(Mutex::new(runtime)),
             config_snapshot: config,
             event_tx,
         });
         tracing::info!("会话 {id} 惰性装载完成");
-        self.sessions.get(id).map(|e| e.session.clone())
+        true
     }
 
     pub fn get_runtime(&self, id: &str) -> Option<Arc<Mutex<AgentRuntime>>> {
@@ -276,18 +263,17 @@ mod tests {
         assert!(rt.config.is_global);
         assert_eq!(rt.config.working_dir, wem_protocol::project::assistant_workspace());
         drop(rt);
-        let session = mgr.get_session(&id).unwrap();
-        assert!(session.lock().await.workspace.is_none());
         // 锚点目录确实落盘
         assert!(wem_protocol::project::assistant_workspace().is_dir());
 
-        // 对照：项目会话 workspace 正常派生
+        // 对照：项目会话 working_dir 正常保留
         let proj = mgr.create_session(AgentConfig {
             working_dir: std::path::PathBuf::from("."),
             ..Default::default()
         });
-        let s = mgr.get_session(&proj).unwrap();
-        assert!(s.lock().await.workspace.is_some());
+        let proj_rt = mgr.get_runtime(&proj).unwrap();
+        let pr = proj_rt.lock().await;
+        assert!(!pr.config.working_dir.as_os_str().is_empty());
     }
 
     #[tokio::test]

@@ -20,7 +20,7 @@ use crate::agent::runtime::loop_runner::{AgentLoop, PersistFn};
 use crate::agent::provider::ModelRegistry;
 use crate::agent::session::events::SessionEvent;
 use crate::agent::runtime::AgentRuntime;
-use crate::agent::session::{Session, SessionManager};
+use crate::agent::session::SessionManager;
 use crate::agent::tools::ToolRegistry;
 
 // 默认上下文窗口上限在 wem-protocol::context（窗口是模型属性，
@@ -91,7 +91,7 @@ impl AgentHub {
 
     /// 惰性装载会话（resume：不在内存则从事件流派生）
     pub fn load_session(&self, id: &str) -> bool {
-        self.session_manager.load_session(id).is_some()
+        self.session_manager.load_session(id)
     }
 
     pub fn list_session_summaries(&self, workspace: Option<&str>) -> Vec<wem_protocol::session::SessionSummary> {
@@ -105,10 +105,6 @@ impl AgentHub {
 
     pub fn destroy_session(&self, id: &str) -> bool {
         self.session_manager.destroy_session(id)
-    }
-
-    pub fn get_session(&self, id: &str) -> Option<Arc<Mutex<Session>>> {
-        self.session_manager.get_session(id)
     }
 
     pub fn get_runtime(&self, id: &str) -> Option<Arc<Mutex<AgentRuntime>>> {
@@ -137,10 +133,9 @@ impl AgentHub {
         request_id: Option<String>,
     ) -> Result<(), StartChatError> {
         // 惰性装载（resume 后首次发言直达；不存在返回 SessionNotFound）
-        let session = self
-            .session_manager
-            .load_session(id)
-            .ok_or(StartChatError::SessionNotFound)?;
+        if !self.session_manager.load_session(id) {
+            return Err(StartChatError::SessionNotFound);
+        }
         let runtime = self.session_manager.get_runtime(id)
             .ok_or(StartChatError::SessionNotFound)?;
 
@@ -180,7 +175,7 @@ impl AgentHub {
             return Ok(()); // 事件经全局通道广播，重试方订阅即可收到
         }
 
-        self.spawn_loop(id, &session, &runtime, user_msg).await
+        self.spawn_loop(id, &runtime, user_msg).await
     }
 
     /// 订阅全部会话的事件流（daemon 每连接转发任务用）
@@ -274,11 +269,18 @@ impl AgentHub {
             rt.context_manager.clone()
         };
 
-        // 路由（空 → 默认模型；热重载后 read 到最新 registry）
-        let model = runtime.lock().await.config.model.clone();
+        // 路由：policy.compact_model 优先（provider 成对换；对齐后台压缩的路由），
+        // 未配置或查不到回退会话当前模型（空 → 默认；热重载后 read 到最新 registry）
+        let session_model = runtime.lock().await.config.model.clone();
+        let compact_model = cm.lock().await.policy().compact_model.clone();
         let route = {
             let registry = self.registry.read().expect("registry lock poisoned");
-            registry.resolve_route(&model)
+            match compact_model
+                .filter(|m| registry.resolve(m).is_some())
+            {
+                Some(m) => registry.resolve_route(&m),
+                None => registry.resolve_route(&session_model),
+            }
         };
         let result = match route {
             Ok((model, provider)) => {
@@ -343,7 +345,6 @@ impl AgentHub {
     async fn spawn_loop(
         &self,
         session_id: &str,
-        session: &Arc<Mutex<Session>>,
         runtime: &Arc<Mutex<AgentRuntime>>,
         user_msg: String,
     ) -> Result<(), StartChatError> {
@@ -363,6 +364,7 @@ impl AgentHub {
         });
 
         let loop_runner = AgentLoop::new(
+            session_id.to_string(),
             self.registry.clone(),
             self.tools.clone(),
             event_tx,
@@ -375,9 +377,8 @@ impl AgentHub {
             runtime.clone(),
         );
 
-        let session = session.clone();
         tokio::spawn(async move {
-            if let Err(e) = loop_runner.run(&session, user_msg).await {
+            if let Err(e) = loop_runner.run(user_msg).await {
                 tracing::error!("Agent loop error: {e}");
             }
         });

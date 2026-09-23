@@ -110,11 +110,10 @@ pub enum AudioError {
 
 /// 解析 provider 的 API key：明文 api_key 优先，否则读 env_key 环境变量
 fn resolve_api_key(provider: &wem_protocol::audio::AudioProvider) -> Option<String> {
-    if let Some(k) = &provider.api_key {
-        if !k.is_empty() {
+    if let Some(k) = &provider.api_key
+        && !k.is_empty() {
             return Some(k.clone());
         }
-    }
     provider
         .env_key
         .as_ref()

@@ -4,11 +4,9 @@
 //! 所有方法都是 impl AgentLoop 的扩展——调用方零改动（仍是 self.execute_tools(...)）。
 
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use tokio::sync::Mutex;
 
 use super::loop_runner::{AgentLoop, PendingToolCall, MAX_TOOL_CONCURRENCY};
 use wem_protocol::event::{AgentEvent, SessionState};
@@ -16,14 +14,12 @@ use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason};
 
 use crate::agent::permission::ToolCall;
 use super::agent::PendingApproval;
-use crate::agent::session::Session;
 use crate::agent::tools::{ToolContext, ToolResult};
 
 impl AgentLoop {
     /// 执行工具调用（含权限检查、并发分批、审批）。
     pub(crate) async fn execute_tools(
         &self,
-        _room: &Arc<Mutex<Session>>,
         tool_calls: &[&PendingToolCall],
         allowed_tools: &[String],
         working_dir: &std::path::Path,
@@ -195,7 +191,7 @@ impl AgentLoop {
         for s in &scheduled {
             if let Scheduled::Ask(tc, args_val, decision) = s {
                 let result = self
-                    .handle_ask_permission(_room, tc, args_val, working_dir, session_id, decision.clone())
+                    .handle_ask_permission(tc, args_val, working_dir, session_id, decision.clone())
                     .await;
                 results.push(result);
             }
@@ -272,7 +268,6 @@ impl AgentLoop {
     /// 处理 Ask 权限的工具调用（审批 UI 等待 → 落规则 → 执行）。
     async fn handle_ask_permission(
         &self,
-        _room: &Arc<Mutex<Session>>,
         tc: &PendingToolCall,
         args_val: &serde_json::Value,
         working_dir: &std::path::Path,
