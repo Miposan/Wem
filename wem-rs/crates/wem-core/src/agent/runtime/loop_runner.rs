@@ -6,7 +6,7 @@
 //! ```text
 //! run() 循环:
 //!   ┌──────────────────────────────────────┐
-//!   │ 1. prepare_turn()                    │
+//!   │ 1. prepare_step()                    │
 //!   │    - 构建 system prompt              │
 //!   │    - 截断/压缩过长的历史消息          │
 //!   │                                      │
@@ -26,7 +26,7 @@
 //!
 //! ## 设计要点
 //!
-//! - 工具并行执行：同一轮中 LLM 可能返回多个 tool_call（比如同时读几个文件），它们之间没有数据依赖，用 join_all 并行执行。
+//! - 工具并行执行：同一步中 LLM 可能返回多个 tool_call（比如同时读几个文件），它们之间没有数据依赖，用 join_all 并行执行。
 //! - Provider 重试：LLM 调用失败时自动重试（指数退避），详见 retry 模块。
 //! - 上下文组装与压缩：全部委托 ContextManager（见 context 模块）。
 //! - 权限决策：见 permission 模块，引擎返回 Allow/Deny/Ask，用户审批结果经 apply_approval 沉淀为规则。
@@ -40,11 +40,11 @@ use futures::StreamExt;
 use tokio::sync::Mutex;
 
 use crate::agent::context::{AssembleRequest, ContextManager};
-use crate::agent::model_registry::ModelRegistry;
+use crate::agent::provider::ModelRegistry;
 use crate::agent::permission::PermissionEngine;
 
 use crate::agent::provider::{ContentBlock, Message, Role, StreamEvent, TokenUsage, ToolDef};
-use crate::agent::retry::{self, RetryPolicy};
+use crate::agent::provider::retry::{self, RetryPolicy};
 use wem_protocol::event::{AgentEvent, Phase, SessionState};
 
 use crate::agent::session::events::{SessionEvent, LoopEndReason};
@@ -54,7 +54,7 @@ use crate::agent::tools::{ToolRegistry, ToolResult};
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
 pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
 
-/// 连续失败保护阈值：连续 N 轮工具调用全部失败 → 终止循环（防模型死循环烧 token）
+/// 连续失败保护阈值：连续 N 步工具调用全部失败 → 终止循环（防模型死循环烧 token）
 const MAX_CONSECUTIVE_TOOL_FAILURES: u32 = 4;
 
 
@@ -82,9 +82,9 @@ pub(crate) struct PendingToolCall {
     pub(crate) args_json: String,    // 工具参数的 JSON 字符串（可能跨多个 delta 片段拼接）
 }
 
-/// 每一轮 LLM 调用的输入参数
-struct TurnInput {
-    model: String,                          // 本次使用的模型（空名在 prepare_turn 回退默认）
+/// 每一步 LLM 调用的输入参数
+struct StepInput {
+    model: String,                          // 本次使用的模型（空名在 prepare_step 回退默认）
     /// 模型对应的 provider 实例。loop 开始时按模型名查一次，整个 loop 不变；
     provider: Option<Arc<dyn crate::agent::provider::Provider>>,
     system: String,                         // system prompt
@@ -98,16 +98,16 @@ struct TurnInput {
 }
 
 
-/// LLM 单轮响应的解析结果
+/// LLM 单次响应的解析结果
 struct ModelOutput {
     text_response: String,                  // LLM 的文本回复
-    thinking: String,                       // 思考链全文（工具轮必须回传，见 message.rs 头注释）
+    thinking: String,                       // 思考链全文（工具步必须回传，见 message.rs 头注释）
     tool_calls: Vec<PendingToolCall>,       // LLM 请求的工具调用列表
     usage: Option<TokenUsage>,              // 本次调用的 token 用量（供状态栏显示）
 }
 
 /// 一次消息的循环执行体：每条消息新建实例，跑完即弃（hub 的 start_chat_stream
-/// spawn 后自生自灭）。跨轮延续的状态（计量、审批等待、事件流）不住在实例里，
+/// spawn 后自生自灭）。跨步延续的状态（计量、审批等待、事件流）不住在实例里，
 /// 住在下面各字段指向的共享容器里——实例无状态，随手扔。
 pub struct AgentLoop {
     /// 模型路由表（模型名 → 端点 provider；daemon 级，热重载原地换）
@@ -122,7 +122,7 @@ pub struct AgentLoop {
     retry_policy: RetryPolicy,
     /// 事件广播发送端
     pub(crate) event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
-    /// 取消令牌：轮级，start_chat_stream 每次发新的（一次性信号，不换会废掉会话）
+    /// 取消令牌：loop 级，start_chat_stream 每次发新的（一次性信号，不换会废掉会话）
     pub(crate) cancel: tokio_util::sync::CancellationToken,
     /// 会话事件写入回调（append-only；首条用户消息在回调内部触发会话物化）
     persist_fn: PersistFn,
@@ -131,7 +131,7 @@ pub struct AgentLoop {
     /// 全局统计聚合器（daemon 级，跨 session 累计）
     stats: Arc<crate::agent::stats::AgentStats>,
     /// 会话运行时状态（审批等待 / 请求去重；会话级）
-    pub(crate) runtime: Arc<Mutex<crate::agent::session::AgentRuntime>>,
+    pub(crate) runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
 }
 
 impl AgentLoop {
@@ -159,18 +159,18 @@ impl AgentLoop {
 
         matches!(
             (from, to),
-            (Initializing, PreparingTurn)
+            (Initializing, PreparingStep)
                 | (Initializing, Cancelled)
                 | (Initializing, Failed)
-                | (PreparingTurn, StreamingModel)
-                | (PreparingTurn, Completed)
-                | (PreparingTurn, Cancelled)
-                | (PreparingTurn, Failed)
+                | (PreparingStep, StreamingModel)
+                | (PreparingStep, Completed)
+                | (PreparingStep, Cancelled)
+                | (PreparingStep, Failed)
                 | (StreamingModel, ExecutingTools)
                 | (StreamingModel, Completed)
                 | (StreamingModel, Cancelled)
                 | (StreamingModel, Failed)
-                | (ExecutingTools, PreparingTurn)
+                | (ExecutingTools, PreparingStep)
                 | (ExecutingTools, Cancelled)
                 | (ExecutingTools, Failed)
         )
@@ -190,7 +190,7 @@ impl AgentLoop {
         permission: Arc<Mutex<PermissionEngine>>,
         hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
         stats: Arc<crate::agent::stats::AgentStats>,
-        runtime: Arc<Mutex<crate::agent::session::AgentRuntime>>,
+        runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
     ) -> Self {
         Self {
             registry,
@@ -229,7 +229,7 @@ impl AgentLoop {
     /// Agent 循环的入口方法。
     ///
     /// 将用户消息加入会话历史，然后进入不限步数的循环（靠模型不再调用工具结束）：
-    /// 准备轮次 → 调用 LLM → 执行工具 → 如果有工具调用则继续循环，否则完成。
+    /// 准备输入 → 调用 LLM → 执行工具 → 如果有工具调用则继续循环，否则完成。
     pub async fn run(&self, session: &Arc<Mutex<Session>>, user_msg: String) -> Result<(), AgentError> {
         let mut phase = Phase::Initializing;
 
@@ -244,11 +244,11 @@ impl AgentLoop {
         };
         (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopStart);
 
-        self.advance_phase(&mut phase, Phase::PreparingTurn)?;
+        self.advance_phase(&mut phase, Phase::PreparingStep)?;
 
         // 不限执行步数：靠"模型不再调用工具"结束（编码 agent 不设硬上限）。
         // 但加连续失败保护：模型持续产生失败工具调用（调错工具/坏参数/路径不存在）
-        // 会无限重试烧 token——连续 N 轮全失败即终止（对标 Codex guardian/rollout 兜底）。
+        // 会无限重试烧 token——连续 N 步全失败即终止（对标 Codex guardian/rollout 兜底）。
         let mut step = 0u32;
         let mut consecutive_failures = 0u32;
         loop {
@@ -260,12 +260,12 @@ impl AgentLoop {
                 return Ok(());
             }
 
-            let input = self.prepare_turn(session).await;
+            let input = self.prepare_step(session).await;
 
             // max_steps = 0 表示不限（UI 只显示当前 step）
             let _ = self.event_tx.send(AgentEvent::StepProgress { step, max_steps: 0 });
             step += 1;
-            self.stats.record_turn();
+            self.stats.record_step();
 
             self.advance_phase(&mut phase, Phase::StreamingModel)?;
             let output = match self.stream_model_response(&input).await {
@@ -297,7 +297,7 @@ impl AgentLoop {
             // provider 每次返回真实用量时拿它校准估算，让两边不越漂越远。
             // provider 不返回 usage（或流被中断）也照样广播：Usage 事件里的
             // context_used / context_max 取自估算值，不依赖 provider——
-            // 否则新会话第一轮在 TUI 上永远看不到上下文占用。
+            // 否则新会话第一步在 TUI 上永远看不到上下文占用。
             let (in_tok, out_tok) = if let Some(u) = &output.usage {
                 self.context_manager.lock().await.calibrate(u.input_tokens, u.output_tokens);
                 self.stats.record_tokens(u.input_tokens as u64, u.output_tokens as u64);
@@ -373,8 +373,8 @@ impl AgentLoop {
                 .collect();
             self.stats.record_tools(&tool_stats);
 
-            // 连续失败保护：本轮所有工具调用都失败 = 模型可能陷入错误循环（调错工具名/
-            // 参数/路径）。有任一成功则重置；连续 MAX 轮全失败 → 终止，防无限烧 token。
+            // 连续失败保护：本步所有工具调用都失败 = 模型可能陷入错误循环（调错工具名/
+            // 参数/路径）。有任一成功则重置；连续 MAX 步全失败 → 终止，防无限烧 token。
             // 权限拒绝不计入失败：用户拒绝审批（或审批超时）是正常的把关，不是模型出错——
             // 连续拒绝（即使 4 次）不应误杀 agent。
             let all_failed = !results.is_empty()
@@ -391,7 +391,7 @@ impl AgentLoop {
                 self.advance_phase(&mut phase, Phase::Failed)?;
                 return Err(self.fail_session(
                     AgentError::ProviderError(format!(
-                        "已停止：连续 {} 轮工具调用全部失败（模型可能陷入错误循环）",
+                        "已停止：连续 {} 步工具调用全部失败（模型可能陷入错误循环）",
                         MAX_CONSECUTIVE_TOOL_FAILURES
                     )),
                 )
@@ -401,20 +401,20 @@ impl AgentLoop {
             self.persist_tool_results(session, &session_id, results).await;
             // loop 边界信号（hook/扩展消费；UI 忽略）
             let _ = self.event_tx.send(AgentEvent::LoopEnd);
-            self.advance_phase(&mut phase, Phase::PreparingTurn)?;
+            self.advance_phase(&mut phase, Phase::PreparingStep)?;
         }
     }
 
-    /// 准备一轮 LLM 调用的输入。上下文怎么组装、超限怎么压、token 怎么
+    /// 准备一步 LLM 调用的输入。上下文怎么组装、超限怎么压、token 怎么
     /// 计量，全部委托 ContextManager（见 context 模块）；这里只做两件事：
-    /// 按模型名查 provider、把组装产物转成 TurnInput。
-    async fn prepare_turn(&self, session: &Arc<Mutex<Session>>) -> TurnInput {
+    /// 按模型名查 provider、把组装产物转成 StepInput。
+    async fn prepare_step(&self, session: &Arc<Mutex<Session>>) -> StepInput {
         // 模型路由（空模型回退默认）
         let (agent_config, user_context) = {
             let rt = self.runtime.lock().await;
             (rt.config.clone(), rt.user_context.clone())
         };
-        // 块作用域持锁取路由（guard 不跨 await；热重载后下一轮 read 到新 registry）
+        // 块作用域持锁取路由（guard 不跨 await；热重载后下一步 read 到新 registry）
         let (model, provider, model_ctx) = {
             let registry = self.registry.read().expect("registry lock poisoned");
             let model = if agent_config.model.is_empty() {
@@ -443,7 +443,7 @@ impl AgentLoop {
             }).await
         } else {
             // 模型未注册：带空上下文走，stream_model_response 会报错
-            return TurnInput {
+            return StepInput {
                 model,
                 provider: None,
                 system: crate::agent::context::system_fallback(
@@ -462,7 +462,7 @@ impl AgentLoop {
             };
         };
 
-        TurnInput {
+        StepInput {
             model,
             provider,
             system: assembled.system,
@@ -479,8 +479,8 @@ impl AgentLoop {
     ///
     /// 通过 retry 包装 Provider 调用，失败时自动指数退避重试。
     /// 流式事件被解析为文本增量和工具调用片段，拼接为完整输出。
-    async fn stream_model_response(&self, input: &TurnInput) -> Result<ModelOutput, AgentError> {
-        // provider 从 TurnInput 拿（为什么不现查：见其字段注释）；
+    async fn stream_model_response(&self, input: &StepInput) -> Result<ModelOutput, AgentError> {
+        // provider 从 StepInput 拿（为什么不现查：见其字段注释）；
         // None = 模型未注册，这里报错
         let model_name = input.model.clone();
         let provider = input.provider.clone().ok_or_else(|| {
@@ -513,7 +513,7 @@ impl AgentLoop {
         let mut text_response = String::new();
         let mut thinking_response = String::new();
         let mut tool_calls: Vec<PendingToolCall> = Vec::new();
-        // 工具调用分槽累积：一轮可能并发多个调用（deepseek Responses 恒并行，
+        // 工具调用分槽累积：一步可能并发多个调用（deepseek Responses 恒并行，
         // 官方文档明说 parallel_tool_calls 参数被忽略），Begin 开槽、Delta 按 id 找槽
         // 拼参、End 收槽——单槽会在并行流下把前一个调用的参数静默丢弃
         let mut pending_calls: Vec<PendingToolCall> = Vec::new();
@@ -567,7 +567,7 @@ impl AgentLoop {
                             }
                         }
                         StreamEvent::ThinkingDelta { text } => {
-                            // 思考链：全文累积落历史（工具轮必须回传，见
+                            // 思考链：全文累积落历史（工具步必须回传，见
                             // message.rs），同时实时广播给 UI 渲染思考块
                             thinking_response.push_str(&text);
                             let _ = self.event_tx.send(AgentEvent::ThinkingDelta { text });
@@ -578,7 +578,7 @@ impl AgentLoop {
             }
         }
 
-        // 收口：残槽（End 事件缺失——流被取消或异常中断时）也计入本轮，避免静默丢失
+        // 收口：残槽（End 事件缺失——流被取消或异常中断时）也计入本步，避免静默丢失
         tool_calls.append(&mut pending_calls);
 
         Ok(ModelOutput {
@@ -657,7 +657,7 @@ impl AgentLoop {
         session_id: &str,
         results: Vec<(String, ToolResult)>,
     ) {
-        // 同一轮的全部 tool_result 合并进一条 user 消息（与 assistant 的 tool_use 一一对应相邻）；
+        // 同一步的全部 tool_result 合并进一条 user 消息（与 assistant 的 tool_use 一一对应相邻）；
         // 工具层 ToolResult（文字 + 图片路径）在此组装成协议层块列表（Text + Image 子块）
         let content: Vec<ContentBlock> = results
             .iter()

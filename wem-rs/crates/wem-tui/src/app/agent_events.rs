@@ -120,7 +120,7 @@ impl App {
             AgentEvent::StepProgress { step, max_steps } => { self.chat.step = step; self.chat.max_steps = max_steps; }
             AgentEvent::PhaseChanged { phase } => {
                 match phase {
-                    Phase::PreparingTurn => self.phase = AppPhase::Thinking,
+                    Phase::PreparingStep => self.phase = AppPhase::Thinking,
                     Phase::StreamingModel => self.phase = AppPhase::Streaming,
                     Phase::ExecutingTools => self.phase = AppPhase::ExecutingTools,
                     _ => {}

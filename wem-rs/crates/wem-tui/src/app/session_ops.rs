@@ -134,7 +134,7 @@ impl App {
         match self.agent.client.stats().await {
             Ok(s) => {
                 let mut lines = vec![
-                    format!("轮数 {} · 完成 {} · 出错 {} · 取消 {}", s.total_turns, s.completed, s.errors, s.cancelled),
+                    format!("步数 {} · 完成 {} · 出错 {} · 取消 {}", s.total_steps, s.completed, s.errors, s.cancelled),
                     format!("Tokens — in {} · out {}", s.total_tokens_in, s.total_tokens_out),
                 ];
                 if !s.tools.is_empty() {

@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::provider::Provider;
+use super::Provider;
 use wem_protocol::provider::ProviderInfo;
 
 /// 一个已注册模型对应的执行端点
@@ -92,9 +92,9 @@ impl ModelRegistry {
     /// 模型声明的上下文窗口（配置里没写返回 None，调用方用全局默认）。
     /// 名字按 normalize 后形态匹配（[1M] 标注不影响查找）
     pub fn context_window(&self, model: &str) -> Option<u32> {
-        let name = super::provider::normalize_model(model);
+        let name = super::normalize_model(model);
         self.entries.get(&name)?.info.models.iter().find_map(|m| {
-            (super::provider::normalize_model(m.id()) == name)
+            (super::normalize_model(m.id()) == name)
                 .then(|| m.context_window())
                 .flatten()
         })

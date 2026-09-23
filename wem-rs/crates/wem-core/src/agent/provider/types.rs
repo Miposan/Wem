@@ -99,7 +99,7 @@ pub fn api_error(status: u16, message: String) -> ProviderError {
     }
 }
 
-impl crate::agent::retry::Retryable for ProviderError {
+impl super::retry::Retryable for ProviderError {
     fn is_retryable(&self) -> bool {
         match self {
             ProviderError::Network(_) => true,

@@ -1,12 +1,12 @@
-//! Session — 会话（群聊式任务容器）
+//! Session — 会话数据侧（账本容器 + 事件类型 + 生命周期）
 //!
 //! 模块组织：
 //! - 本文件 — Session（容器实体 + 内存派生消息视图，非权威）
 //! - events — SessionEvent（事件流载荷模型；权威数据在 session_events 表）
-//! - runtime — AgentRuntime（运行时状态：权限/审批/请求去重）+ PendingApproval
 //! - manager — SessionManager（装载/卸载 + 事件追加 + 惰性物化/惰性 resume）
 //!
 //! AgentConfig / SessionSummary / UserContext 等协议类型在 wem-protocol::session。
+//! 执行实体 AgentRuntime 在 agent::runtime（与数据侧平级，不属本域）。
 
 use std::path::PathBuf;
 
@@ -14,11 +14,9 @@ use wem_protocol::message::Message;
 
 pub mod events;
 pub mod manager;
-pub mod runtime;
 
 pub use events::{SessionEvent, LoopEndReason};
 pub use manager::{SessionManager, MAIN_ACTOR, USER_ACTOR};
-pub use runtime::{AgentRuntime, PendingApproval};
 
 // ─── Session 实体（容器 + 内存派生视图）──────────────────────
 

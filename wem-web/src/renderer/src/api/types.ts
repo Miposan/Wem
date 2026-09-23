@@ -12,7 +12,7 @@
 
 export type AgentPhase =
   | 'initializing'
-  | 'preparing_turn'
+  | 'preparing_step'
   | 'streaming_model'
   | 'executing_tools'
   | 'completed'

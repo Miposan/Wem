@@ -16,10 +16,11 @@ use wem_protocol::config::Config;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::AgentConfig;
 
-use crate::agent::loop_runner::{AgentLoop, PersistFn};
-use crate::agent::model_registry::ModelRegistry;
+use crate::agent::runtime::loop_runner::{AgentLoop, PersistFn};
+use crate::agent::provider::ModelRegistry;
 use crate::agent::session::events::SessionEvent;
-use crate::agent::session::{AgentRuntime, Session, SessionManager};
+use crate::agent::runtime::AgentRuntime;
+use crate::agent::session::{Session, SessionManager};
 use crate::agent::tools::ToolRegistry;
 
 // 默认上下文窗口上限在 wem-protocol::context（窗口是模型属性，

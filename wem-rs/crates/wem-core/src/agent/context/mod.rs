@@ -6,7 +6,7 @@
 //! 模块组织：
 //! - manager — ContextManager 实体 + 组装请求/产物类型（门面方法转发到管线）
 //! - pipeline — assemble 组装管线（基底/环境/历史分层 + 预算仲裁）
-//! - system — system prompt 组装（模板编排归上下文管理域；文案在 agent::prompt）
+//! - system — system prompt 组装（模板编排归上下文管理域；文案在 prompt）
 //! - compact — 压缩（LLM 摘要 + boundary 追加；吸收原 compressor.rs）
 //! - validate — 验证（组装出口产物质检：tool 配对 / 截断修正）
 //! - usage — 计量（字符估算 + provider 真实 usage 校准）
@@ -14,6 +14,7 @@
 
 mod compact;
 mod environment;
+mod prompt;
 mod manager;
 mod pipeline;
 mod system;

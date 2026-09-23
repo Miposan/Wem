@@ -7,7 +7,7 @@ use std::sync::Arc;
 use wem_core::agent::session::SessionManager;
 use wem_core::agent::hooks::HookEngine;
 use wem_core::agent::hub::AgentHub;
-use wem_core::agent::model_registry::ModelRegistry;
+use wem_core::agent::provider::ModelRegistry;
 use wem_core::agent::tools::ToolRegistry;
 use wem_core::config::Config;
 use wem_core::knowledge::storage::SqliteStore;
@@ -95,7 +95,7 @@ async fn build_tools(cfg: &Config, store: Arc<SqliteStore>) -> Arc<ToolRegistry>
     if !cfg.agent.mcp_servers.is_empty() {
         // connect_all 自带容错：单个 server 失败只跳过该 server（warn 日志）
         let (_manager, mcp_tools) =
-            wem_core::agent::mcp::McpManager::connect_all(&cfg.agent.mcp_servers).await;
+            wem_core::agent::tools::mcp::McpManager::connect_all(&cfg.agent.mcp_servers).await;
         for tool in mcp_tools {
             registry.register(tool);
         }

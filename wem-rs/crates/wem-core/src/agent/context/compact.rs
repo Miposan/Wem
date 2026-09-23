@@ -14,7 +14,7 @@ use wem_protocol::message::{ContentBlock, Message};
 
 use super::ContextManager;
 use crate::agent::session::Session;
-use crate::agent::loop_runner::PersistFn;
+use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::provider::Provider;
 
 /// 摘要生成超时：LLM 网络调用可能长时间无响应，不能永久挂起——

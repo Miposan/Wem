@@ -44,7 +44,6 @@ impl ToolRegistry {
         reg.register_shell_tools();
         reg.register_exec_tools();
         reg.register_knowledge_tools();
-        reg.register(Arc::new(super::context_tool::GetContextRemaining));
         reg.register(Arc::new(super::current_time::CurrentTime));
         reg.register(Arc::new(crate::agent::exec::BackgroundTaskList));
         // web_fetch 恒注册；web_search 的注册在 set_web_search_config（daemon 注入配置时）

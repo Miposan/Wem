@@ -14,7 +14,7 @@ use wem_protocol::context::ContextPolicy;
 use wem_protocol::message::Message;
 
 use crate::agent::session::Session;
-use crate::agent::loop_runner::PersistFn;
+use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::provider::{Provider, ToolDef};
 use crate::agent::tools::ToolRegistry;
 
@@ -93,7 +93,7 @@ impl ContextManager {
         self.usage_state.calibrate(input_tokens, output_tokens);
     }
 
-    /// 快照：get_context_remaining 工具 + TUI ctx% + AgentEvent::Usage 的单一来源
+    /// 快照：TUI ctx% 与 AgentEvent::Usage 的单一来源
     pub fn snapshot(&self) -> UsageSnapshot {
         self.usage_state.snapshot(self.max_context_tokens)
     }

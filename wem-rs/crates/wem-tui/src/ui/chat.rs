@@ -697,7 +697,7 @@ mod tests {
             http_headers: HashMap::new(), env_http_headers: HashMap::new(),
             models: vec![wem_protocol::provider::ModelInfo::Id("test".into())],
         };
-        let registry = wem_core::agent::model_registry::ModelRegistry::from_providers(
+        let registry = wem_core::agent::provider::ModelRegistry::from_providers(
             vec![(provider, info)], "test".into(),
         );
         let runtime = Arc::new(AgentHub::new(

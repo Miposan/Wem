@@ -12,7 +12,7 @@ pub struct ToolStat {
 /// 统计快照（一次性拷出，供展示/序列化）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatsSnapshot {
-    pub total_turns: u64,
+    pub total_steps: u64,
     pub total_tokens_in: u64,
     pub total_tokens_out: u64,
     pub completed: u64,

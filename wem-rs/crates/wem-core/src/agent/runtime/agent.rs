@@ -1,7 +1,10 @@
-//! AgentRuntime — agent 运行时状态（内存临时，对话结束可释放）
+//! AgentRuntime — 执行实体（「agent」在代码里的对应物）
 //!
-//! 持有 config（能力）、permission（权限）、pending_approval（审批等待）、
-//! cancel（当前轮的取消令牌）等运行时状态。
+//! 数据侧的账本是 Session（历史可重放重建），执行侧的状态在这里：
+//! config（能力）、permission（权限）、pending_approval（审批等待）、
+//! cancel（当前轮的取消令牌）、输入队列与后台任务表（排队/fork 实施时加入，
+//! 见 docs/agent-loop/02-loop.md「执行实体」节）。
+//! 寿命：主 agent 常驻会话；子 agent 任务级（派发出生、交回销毁）。
 //! 取消令牌是「一轮 loop」的生命周期信号（CancellationToken 一次取消即永久
 //! 生效），跟随当前轮走：每轮 start 时替换新令牌，abort 取消的只是当前轮，
 //! 下一轮拿到全新令牌——与 state / active_request_id 同为「这一轮」的状态。
@@ -25,7 +28,7 @@ pub struct PendingApproval {
     pub tx: tokio::sync::oneshot::Sender<wem_protocol::permission::ApprovalDecision>,
 }
 
-/// Agent 运行时状态（每个活跃 agent 一个实例）
+/// 执行实体（主/子 agent 同型；每个活跃 agent 一个实例）
 pub struct AgentRuntime {
     /// 绑定的 session ID
     pub session_id: String,

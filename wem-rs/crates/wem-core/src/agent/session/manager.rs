@@ -19,7 +19,7 @@ use wem_protocol::session::{AgentConfig, SessionSummary};
 
 use super::events::SessionEvent;
 use super::Session;
-use super::runtime::AgentRuntime;
+use crate::agent::runtime::AgentRuntime;
 use crate::agent::context::ContextManager;
 use crate::repo::Db;
 

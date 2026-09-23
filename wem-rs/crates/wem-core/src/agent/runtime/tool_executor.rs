@@ -14,9 +14,10 @@ use super::loop_runner::{AgentLoop, PendingToolCall, MAX_TOOL_CONCURRENCY};
 use wem_protocol::event::{AgentEvent, SessionState};
 use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason};
 
-use super::permission::ToolCall;
-use super::session::{PendingApproval, Session};
-use super::tools::{ToolContext, ToolResult};
+use crate::agent::permission::ToolCall;
+use super::agent::PendingApproval;
+use crate::agent::session::Session;
+use crate::agent::tools::{ToolContext, ToolResult};
 
 impl AgentLoop {
     /// 执行工具调用（含权限检查、并发分批、审批）。

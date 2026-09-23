@@ -47,7 +47,7 @@ pub enum SessionState {
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Initializing,
-    PreparingTurn,
+    PreparingStep,
     StreamingModel,
     ExecutingTools,
     Completed,
@@ -59,7 +59,7 @@ impl std::fmt::Display for Phase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Phase::Initializing => "initializing",
-            Phase::PreparingTurn => "preparing_turn",
+            Phase::PreparingStep => "preparing_step",
             Phase::StreamingModel => "streaming_model",
             Phase::ExecutingTools => "executing_tools",
             Phase::Completed => "completed",

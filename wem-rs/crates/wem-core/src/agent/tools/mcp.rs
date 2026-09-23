@@ -27,7 +27,7 @@ use rmcp::ServiceExt;
 use tokio::sync::Mutex;
 
 use crate::config::McpServerConfig;
-use super::tools::{Tool, ToolCategory, ToolContext, ToolResult};
+use super::{Tool, ToolCategory, ToolContext, ToolResult};
 
 // ─── Discovered Tool Info ──────────────────────────────────────────
 

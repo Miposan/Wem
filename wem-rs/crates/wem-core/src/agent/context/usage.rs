@@ -9,7 +9,7 @@ use wem_protocol::message::{ContentBlock, Message};
 /// tile 制，典型截图 1000+ token）
 const IMAGE_TOKENS: u32 = 1000;
 
-/// 用量快照（get_context_remaining 工具 + TUI ctx% + AgentEvent::Usage 的单一来源）
+/// 用量快照（TUI ctx% 与 AgentEvent::Usage 的单一来源）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsageSnapshot {
     /// 上下文已用（估算 + 校准后的值）
@@ -24,14 +24,6 @@ impl UsageSnapshot {
     /// 占比（0-100，max=0 时 0）
     pub fn percent(&self) -> u32 {
         if self.max == 0 { 0 } else { self.used * 100 / self.max }
-    }
-
-    /// 渲染成 token_budget 来源的上下文片段（get_context_remaining 工具输出）
-    pub fn render_fragment(&self) -> String {
-        format!(
-            "tokens used: {}, max: {}, remaining: {} ({}% used)",
-            self.used, self.max, self.remaining, self.percent()
-        )
     }
 }
 

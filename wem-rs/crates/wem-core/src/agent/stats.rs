@@ -1,6 +1,6 @@
 //! Agent 运行统计（可观测性的"统计"维度）
 //!
-//! 全局跨 session 累计 agent 的关键指标：轮数、token、工具调用、完成/出错/取消。
+//! 全局跨 session 累计 agent 的关键指标：步数、token、工具调用、完成/出错/取消。
 //! 由 AgentLoop 在 run() 循环里更新（原子操作 + 短临界区），
 //! 通过 AgentStats::snapshot 查询（供 /stats 命令 / daemon HTTP 展示）。
 //!
@@ -15,7 +15,7 @@ pub use wem_protocol::stats::{StatsSnapshot, ToolStat};
 
 /// 全局 agent 统计（跨 session 累计）
 pub struct AgentStats {
-    total_turns: AtomicU64,
+    total_steps: AtomicU64,
     total_tokens_in: AtomicU64,
     total_tokens_out: AtomicU64,
     completed: AtomicU64,
@@ -27,7 +27,7 @@ pub struct AgentStats {
 impl AgentStats {
     pub fn new() -> Self {
         Self {
-            total_turns: AtomicU64::new(0),
+            total_steps: AtomicU64::new(0),
             total_tokens_in: AtomicU64::new(0),
             total_tokens_out: AtomicU64::new(0),
             completed: AtomicU64::new(0),
@@ -37,8 +37,8 @@ impl AgentStats {
         }
     }
 
-    pub(crate) fn record_turn(&self) {
-        self.total_turns.fetch_add(1, Ordering::Relaxed);
+    pub(crate) fn record_step(&self) {
+        self.total_steps.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn record_tokens(&self, in_tokens: u64, out_tokens: u64) {
@@ -77,7 +77,7 @@ impl AgentStats {
             .collect();
         tools.sort_by(|a, b| b.1.cmp(&a.1));
         StatsSnapshot {
-            total_turns: self.total_turns.load(Ordering::Relaxed),
+            total_steps: self.total_steps.load(Ordering::Relaxed),
             total_tokens_in: self.total_tokens_in.load(Ordering::Relaxed),
             total_tokens_out: self.total_tokens_out.load(Ordering::Relaxed),
             completed: self.completed.load(Ordering::Relaxed),
@@ -101,8 +101,8 @@ mod tests {
     #[test]
     fn records_and_snapshots() {
         let s = AgentStats::new();
-        s.record_turn();
-        s.record_turn();
+        s.record_step();
+        s.record_step();
         s.record_tokens(100, 50);
         s.record_tokens(200, 80);
         s.record_tools(&[("file_read", false), ("grep", false), ("shell_exec", true)]);
@@ -110,7 +110,7 @@ mod tests {
         s.record_error();
 
         let snap = s.snapshot();
-        assert_eq!(snap.total_turns, 2);
+        assert_eq!(snap.total_steps, 2);
         assert_eq!(snap.total_tokens_in, 300);
         assert_eq!(snap.total_tokens_out, 130);
         assert_eq!(snap.completed, 1);
