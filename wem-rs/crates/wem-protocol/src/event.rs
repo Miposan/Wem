@@ -24,17 +24,17 @@
 //!
 //! ## 两个状态枚举的层次
 //!
-//! - SessionState：整个会话的粗粒度状态（闲着/干活/等批准/出错）
+//! - AgentState：主 agent 的粗粒度运行状态（闲着/干活/等批准/出错）
 //! - Phase：一轮之内的细粒度阶段（准备/等模型/执行工具/完成）
 
 use serde::{Deserialize, Serialize};
 
 use crate::permission::{DecisionReason, RuleUpdate};
 
-/// 会话生命周期状态
+/// 主 agent 的运行状态（状态门：Running/WaitingApproval 期间不收新输入）
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub enum SessionState {
+pub enum AgentState {
     Idle,
     Running,
     WaitingApproval,

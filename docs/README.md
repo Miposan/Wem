@@ -33,7 +33,7 @@
 **按域深入（改哪读哪）**：
 
 - 改存储 / 会话恢复 → [agent-loop/04-persistence.md](agent-loop/04-persistence.md)（先读 02 的存储节）
-- 改循环 / 排队 / 取消 → [agent-loop/02-loop.md](agent-loop/02-loop.md)
+- 改循环 / 排队 / 取消 → [agent-loop/02-Agent架构概览.md](agent-loop/02-Agent架构概览.md)
 - 接新模型 / 修流式解析 → 05（先读 01 的消息模型）
 - 加工具 / 动权限 → 06（先读 agent-loop/02 的工具批次节）
 - 动上下文 / 压缩 / token 计量 → [agent-loop/03-context-manager.md](agent-loop/03-context-manager.md)（先读 02 的分层定位节）

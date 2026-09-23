@@ -110,26 +110,30 @@ pub fn config_path() -> PathBuf {
 mod tests {
     use super::*;
 
+    /// 环境变量是进程级的，而 cargo 默认并行跑测试——下面两个用例操作
+    /// 同一批变量（WEM_CONFIG / WEM_ENV / WEM_DATA_ROOT），并行会互相打乱
+    /// 断言（一个刚 set、另一个就清掉）。用一把进程内锁把它们串行化
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// 查找链：WEM_CONFIG 显式指定直接命中（其余分支在 data_root_by_mode
-    /// 一并覆盖——环境变量操作集中在同一测试里，避免并行测试互相污染）
+    /// 一并覆盖）
     #[test]
     fn config_path_respects_env_override() {
-        // SAFETY: 测试进程内独占修改，与并行测试无共享断言
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: ENV_LOCK 保证与同类测试串行，进程内独占修改
         unsafe { std::env::set_var("WEM_CONFIG", "/tmp/zz-wem.json") };
         assert_eq!(config_path(), PathBuf::from("/tmp/zz-wem.json"));
         unsafe { std::env::remove_var("WEM_CONFIG") };
     }
 
     /// 按模式分数据根 + 显式搬家最高优先。cargo test 是 debug 编译（dev），
-    ///三种状态在一个测试里顺序切换断言
+    /// 三种状态在一个测试里顺序切换断言
     #[test]
     fn data_root_by_mode() {
-        // SAFETY: 环境变量只在本测试内摆弄，结束前还原
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: ENV_LOCK 保证与同类测试串行，进程内独占修改
         unsafe { std::env::remove_var("WEM_DATA_ROOT") };
         unsafe { std::env::remove_var("WEM_ENV") };
-        // config_path_respects_env_override 并行时会设 WEM_CONFIG——
-        // 本测试断言 config_path() 落在 dev 数据根下，必须清掉避免读到
-        // 别的测试临时设置的 WEM_CONFIG（并行 env 污染的既有竞态）
         unsafe { std::env::remove_var("WEM_CONFIG") };
 
         // dev（debug 编译默认）：项目根（.git 所在处）的 .wem_develop

@@ -2,7 +2,7 @@
 //!
 //! 设计要点（见 docs/02-chat-session-model.md）：
 //! - 惰性物化：create_session 只建内存态；首条用户消息 append 时才落盘
-//!   （物化配置从 ActiveSession 的无锁快照读——append 回调是 sync 的，不能碰 tokio Mutex）
+//!   （物化配置从 Session 的无锁快照读——append 回调是 sync 的，不能碰 tokio Mutex）
 //! - 冷启动：daemon 重启后不预装载任何会话；load_session 按需从事件流派生
 //! - 事件追加：append_session_event 纯 DB 操作（唯一写入路径），内存派生缓存由
 //!   AgentLoop（async 侧）自行维护
@@ -14,10 +14,11 @@ use dashmap::DashMap;
 use tokio::sync::{broadcast, Mutex};
 
 use wem_protocol::context::ContextPolicy;
-use wem_protocol::event::AgentEvent;
+use wem_protocol::event::{AgentEvent, AgentState};
 use wem_protocol::session::{AgentConfig, SessionSummary};
 
 use super::events::SessionEvent;
+use super::{RosterEntry, SessionRoster};
 use crate::agent::runtime::AgentRuntime;
 use crate::repo::Db;
 
@@ -26,19 +27,54 @@ pub const MAIN_ACTOR: &str = "main";
 /// 用户参与者的固定 actor 标识
 pub const USER_ACTOR: &str = "user";
 
-/// 活跃会话的运行时包装：runtime（执行实体，含内存上下文）+ 通信管道。
-/// session 句柄已退役——运行期只需要 id（AgentRuntime.session_id），
-/// 消息投影在 ContextManager，持久化在 SessionManager 的 DB
-struct ActiveSession {
+/// 会话（运行期对象）：一个会话在内存里的代表，持 agent 运行时与通信管道。
+/// 数据侧在 session_events / sessions 表（唯一真相），集合与生命周期在 SessionManager。
+/// 字段 runtime 不绑"主"——AgentRuntime 主/子同型，将来子 agent 的注册也挂这里
+pub struct Session {
     runtime: Arc<Mutex<AgentRuntime>>,
-    /// 物化时的主 agent 配置快照（无锁读：sync 的 append 回调要用来落盘成员表）
+    /// 物化时的主 agent 配置快照（无锁读：sync 的 append 回调要用来落盘会话索引）
     config_snapshot: AgentConfig,
     /// 事件广播：直接访问，无需锁（subscribe 不该阻塞）
     event_tx: broadcast::Sender<AgentEvent>,
 }
 
+impl Session {
+    /// agent 运行时句柄（调用方自己 lock；主 agent 现住这里）
+    pub fn runtime(&self) -> Arc<Mutex<AgentRuntime>> {
+        self.runtime.clone()
+    }
+
+    /// 事件通道（订阅本会话的实时事件）
+    pub fn event_sender(&self) -> broadcast::Sender<AgentEvent> {
+        self.event_tx.clone()
+    }
+
+    /// 会话是否在忙：主 agent 处于 Running 或 WaitingApproval（新输入的准入门）
+    pub async fn is_busy(&self) -> bool {
+        let rt = self.runtime.lock().await;
+        matches!(rt.state, AgentState::Running | AgentState::WaitingApproval)
+    }
+
+    /// 会话全景的内存部分：主 agent + 子 agent 注册。
+    /// 后台 bash 的登记在表里，调用方补齐（见 hub.session_roster）
+    pub async fn roster(&self) -> SessionRoster {
+        let rt = self.runtime.lock().await;
+        let status = format!("{:?}", rt.state).to_lowercase();
+        SessionRoster {
+            main_agent: RosterEntry {
+                id: rt.id.clone(),
+                summary: status.clone(),
+                status,
+            },
+            // fork 出生 / 派发出生的 Sub：随 fork 与子 agent 实施接入
+            sub_agents: Vec::new(),
+            background_bash: Vec::new(),
+        }
+    }
+}
+
 pub struct SessionManager {
-    sessions: DashMap<String, ActiveSession>,
+    sessions: DashMap<String, Arc<Session>>,
     db: Option<Db>,
     /// 上下文策略全局默认（AgentConfig.context_policy 按 agent 覆盖）
     global_policy: ContextPolicy,
@@ -100,11 +136,11 @@ impl SessionManager {
         let runtime = AgentRuntime::new(id.clone(), config.clone(), &self.global_policy, Vec::new());
         let (event_tx, _) = broadcast::channel(256);
         self.spawn_event_pump(&id, &event_tx);
-        self.sessions.insert(id.clone(), ActiveSession {
+        self.sessions.insert(id.clone(), Arc::new(Session {
             runtime: Arc::new(Mutex::new(runtime)),
             config_snapshot: config,
             event_tx,
-        });
+        }));
         id
     }
 
@@ -142,21 +178,28 @@ impl SessionManager {
         let runtime = AgentRuntime::new(id.to_string(), config.clone(), &self.global_policy, viewed);
         let (event_tx, _) = broadcast::channel(256);
         self.spawn_event_pump(id, &event_tx);
-        self.sessions.insert(id.to_string(), ActiveSession {
+        self.sessions.insert(id.to_string(), Arc::new(Session {
             runtime: Arc::new(Mutex::new(runtime)),
             config_snapshot: config,
             event_tx,
-        });
+        }));
         tracing::info!("会话 {id} 惰性装载完成");
         true
     }
 
-    pub fn get_runtime(&self, id: &str) -> Option<Arc<Mutex<AgentRuntime>>> {
-        self.sessions.get(id).map(|e| e.runtime.clone())
+    /// 取会话对象（Arc 共享；调用方跨 await 持有安全）
+    pub fn get_session(&self, id: &str) -> Option<Arc<Session>> {
+        self.sessions.get(id).map(|e| e.clone())
     }
 
+    /// 取主 agent 运行时（便利转发，等价 get_session(id)?.runtime()）
+    pub fn get_runtime(&self, id: &str) -> Option<Arc<Mutex<AgentRuntime>>> {
+        self.sessions.get(id).map(|e| e.runtime())
+    }
+
+    /// 取事件通道（便利转发，等价 get_session(id)?.event_sender()）
     pub fn get_event_sender(&self, id: &str) -> Option<broadcast::Sender<AgentEvent>> {
-        self.sessions.get(id).map(|e| e.event_tx.clone())
+        self.sessions.get(id).map(|e| e.event_sender())
     }
 
     /// 追加事件（唯一写入路径，纯 DB 操作；内存派生缓存由 AgentLoop async 侧维护）：

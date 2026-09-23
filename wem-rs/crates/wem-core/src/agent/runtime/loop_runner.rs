@@ -44,9 +44,9 @@ use wem_protocol::session::MessageSource;
 use crate::agent::provider::ModelRegistry;
 use crate::agent::permission::PermissionEngine;
 
-use crate::agent::provider::{ContentBlock, Message, Role, StreamEvent, TokenUsage, ToolDef};
+use crate::agent::provider::{ContentBlock, Message, Role, StreamEvent, TokenUsage};
 use crate::agent::provider::retry::{self, RetryPolicy};
-use wem_protocol::event::{AgentEvent, Phase, SessionState};
+use wem_protocol::event::{AgentEvent, Phase, AgentState};
 
 use crate::agent::session::events::{SessionEvent, LoopEndReason};
 use crate::agent::session::{MAIN_ACTOR, USER_ACTOR};
@@ -83,19 +83,22 @@ pub(crate) struct PendingToolCall {
     pub(crate) args_json: String,    // 工具参数的 JSON 字符串（可能跨多个 delta 片段拼接）
 }
 
-/// 每一步 LLM 调用的输入参数
+/// 一次模型调用的完整输入（step 级定格快照）。
+/// 只装模型调用要的：调用设置 + 上下文。工具执行要的（工作目录、白名单）
+/// 由执行侧从 runtime 现取，不搭这趟车
 struct StepInput {
+    // 怎么调（本步定格）
     model: String,                          // 本次使用的模型（空名在 prepare_step 回退默认）
     /// 模型对应的 provider 实例。loop 开始时按模型名查一次，整个 loop 不变；
+    /// None = 模型未注册（stream_model_response 报错）
     provider: Option<Arc<dyn crate::agent::provider::Provider>>,
-    system: String,                         // system prompt
-    tool_defs: Vec<ToolDef>,                // 工具定义（发给 LLM 的格式）
-    allowed_tools: Vec<String>,             // 允许使用的工具名列表
-    working_dir: std::path::PathBuf,        // 工作目录（传给工具）
-    messages: Vec<Message>,                 // 对话历史（可能已被截断/压缩）
     temperature: f32,                       // 采样温度
     /// 会话级请求覆盖（目前只有思考档位）。None = 用端点默认。
     overrides: Option<wem_protocol::provider::RequestOptions>,
+
+    /// 给模型什么：ContextManager 的组装产物整体收进来（system + messages
+    /// + tool_defs）。不拆成散件——上下文是一件事，拆分等于重复一遍组装
+    context: crate::agent::context::AssembledContext,
 }
 
 
@@ -248,7 +251,7 @@ impl AgentLoop {
                 source: Some(MessageSource::User),
             });
             self.context_manager.lock().await.append_message(msg, Some(MessageSource::User));
-            self.runtime.lock().await.set_state(SessionState::Running);
+            self.runtime.lock().await.set_state(AgentState::Running);
         }
         (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopStart);
 
@@ -359,8 +362,6 @@ impl AgentLoop {
             let executed = self
                 .execute_tools(
                     &runnable,
-                    &input.allowed_tools,
-                    &input.working_dir,
                     &session_id,
                 )
                 .await;
@@ -442,43 +443,21 @@ impl AgentLoop {
         self.context_manager.lock().await.set_window_for_model(model_ctx);
 
         let session_id = self.session_id.clone();
-        let assembled = if let Some(route_provider) = provider.as_ref() {
-            self.context_manager.lock().await.assemble(AssembleRequest {
-                session_id: session_id.clone(),
-                user_context,
-                agent_config: agent_config.clone(),
-                tools: self.tools.clone(),
-                provider: route_provider.clone(),
-                model: model.clone(),
-                persist: self.persist_fn.clone(),
-            }).await
-        } else {
-            // 模型未注册：带空上下文走，stream_model_response 会报错
-            let messages = {
-                let cm = self.context_manager.lock().await;
-                cm.context().iter().map(|v| v.message.clone()).collect()
-            };
-            return StepInput {
-                model,
-                provider: None,
-                system: crate::agent::context::system_fallback(
-                    &agent_config.allowed_tools,
-                    &self.tools,
-                    &agent_config.working_dir,
-                    agent_config.system_prompt_override.as_deref(),
-                    agent_config.is_global,
-                ),
-                tool_defs: self.tools.tool_defs(&agent_config.allowed_tools),
-                allowed_tools: agent_config.allowed_tools.clone(),
-                working_dir: agent_config.working_dir.clone(),
-                messages,
-                temperature: agent_config.temperature,
-                overrides: Self::session_overrides(&agent_config),
-            };
-        };
+        // 上下文只有一个出口：统一走组装器。模型未注册时 provider 为 None，
+        // 组装照常产出合法上下文，到 stream_model_response 再报「模型未注册」
+        let assembled = self.context_manager.lock().await.assemble(AssembleRequest {
+            session_id: session_id.clone(),
+            user_context,
+            agent_config: agent_config.clone(),
+            tools: self.tools.clone(),
+            provider: provider.clone(),
+            model: model.clone(),
+            persist: self.persist_fn.clone(),
+        }).await;
 
-        // 压缩压不动（达 compact_max_retries）：警告一次，此后不再自动触发
-        if assembled.compact_stalled {
+        // 压缩压不动（达 compact_max_retries）：警告一次，此后不再自动触发。
+        // 标记住在 ContextManager（组装末尾置位），这里取走广播
+        if self.context_manager.lock().await.take_compact_stalled() {
             let _ = self.event_tx.send(AgentEvent::SystemNotice {
                 text: "上下文压缩收益不足：多次压缩后仍接近窗口上限，建议切换更大窗口的模型或清理会话".to_string(),
             });
@@ -487,15 +466,13 @@ impl AgentLoop {
         self.maybe_schedule_compact(&provider, &model).await;
 
         StepInput {
+            // 调用设置
             model,
             provider,
-            system: assembled.system,
-            tool_defs: assembled.tool_defs,
-            allowed_tools: agent_config.allowed_tools.clone(),
-            working_dir: agent_config.working_dir.clone(),
-            messages: assembled.messages,
             temperature: agent_config.temperature,
             overrides: Self::session_overrides(&agent_config),
+            // 上下文（组装器产物整体透传）
+            context: assembled,
         }
     }
 
@@ -553,9 +530,10 @@ impl AgentLoop {
                 model_name
             ))
         })?;
-        let system = input.system.clone();
-        let messages = input.messages.clone();
-        let tool_defs = input.tool_defs.clone();
+        // 上下文从组装产物整体取（ContextManager 是唯一出口）
+        let system = input.context.system.clone();
+        let messages = input.context.messages.clone();
+        let tool_defs = input.context.tool_defs.clone();
         let temperature = input.temperature;
         let model = model_name;
         let overrides = input.overrides.clone();
@@ -767,7 +745,7 @@ impl AgentLoop {
 
     async fn finish_completed(&self) {
         self.runtime.lock().await.finish_request();
-        self.runtime.lock().await.set_state(SessionState::Completed);
+        self.runtime.lock().await.set_state(AgentState::Completed);
         let _ = self.event_tx.send(AgentEvent::RunSettled);
     }
 
@@ -799,7 +777,7 @@ impl AgentLoop {
     async fn fail_session(&self, err: AgentError) -> AgentError {
         {
             self.runtime.lock().await.finish_request();
-            self.runtime.lock().await.set_state(SessionState::Error);
+            self.runtime.lock().await.set_state(AgentState::Error);
         }
         let _ = self.event_tx.send(AgentEvent::Error {
             message: err.to_string(),

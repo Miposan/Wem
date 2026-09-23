@@ -16,13 +16,13 @@ use std::sync::Arc;
 
 use notify::Watcher;
 
-use crate::AgentState;
+use crate::DaemonState;
 
 /// 防抖静默窗口：最后一次事件后等这么多毫秒才重载
 const DEBOUNCE_MS: u64 = 300;
 
 /// 启动配置监听（daemon 启动时调用一次）。文件缺失/监听失败只记日志，不影响 daemon 运行
-pub fn spawn(state: Arc<AgentState>) {
+pub fn spawn(state: Arc<DaemonState>) {
     let config_path = wem_protocol::paths::config_path();
 
     // 监听目录 + 目标文件名（原子保存 rename 后目录监听依然有效）。
@@ -79,7 +79,7 @@ pub fn spawn(state: Arc<AgentState>) {
             }
             let reload_result = crate::config_file::read_config()
                 .and_then(|cfg| {
-                    let result = state.runtime.reload_config(&cfg);
+                    let result = state.hub.reload_config(&cfg);
                     // ASR 配置跟随同一热重载（audio 段没有两阶段问题，直接换）
                     state
                         .audio

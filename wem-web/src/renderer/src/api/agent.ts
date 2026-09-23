@@ -13,7 +13,6 @@ import type {
   ApprovalDecision,
   SessionMessage,
   SessionSummary,
-  UserContextPayload,
 } from './types'
 
 // ─── 聊天消息（本地 UI 状态） ───
@@ -195,11 +194,3 @@ export async function resolvePermission(
   await wsClient.rpc('session.resolve_permission', { session_id: sessionId, decision })
 }
 
-// ─── 用户上下文 ───
-
-export async function updateUserContext(
-  sessionId: string,
-  context: UserContextPayload,
-): Promise<void> {
-  await wsClient.rpc('session.update_context', { session_id: sessionId, context })
-}

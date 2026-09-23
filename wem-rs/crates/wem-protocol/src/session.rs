@@ -107,20 +107,9 @@ impl From<CreateSessionRequest> for AgentConfig {
 /// 前端传递的用户当前状态，注入到 system prompt
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UserContext {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub open_document_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub open_document_title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub selected_blocks: Option<Vec<BlockPreview>>,
     /// IDE 集成上下文（客户端采集的原始终端/编辑器状态文本，进环境层）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ide_context: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BlockPreview {
-    pub id: String,
 }
 
 /// 消息进入上下文的来源（账本标注：SessionEvent::Message 落流时随事件持久，

@@ -1,6 +1,6 @@
 # 工具、权限与干预面
 
-> 状态：实施蓝图。2026-08-22 首次成文；2026-09-07 补干预面参照系与设计。本文档是工具、权限和干预面的实施蓝图；实现与文档冲突时，要么改实现要么改文档并注明原因。
+> 状态：实施蓝图。实现与文档冲突时，要么改实现要么改文档并注明原因。
 > 循环侧的参照设计见 [agent-loop/01-reference-loops.md](agent-loop/01-reference-loops.md)；本篇的参照系聚焦干预：工具执行和模型决策在哪些点上可以被拦截、改写、放行。
 
 ## 参照系：四家的干预面设计
@@ -55,7 +55,7 @@ Pi 走的是代码级扩展路线：七类注册面（工具、命令、事件�
 |---|---|---|
 | file_read | 内置 | 输出带行号（模型引用「第 N 行」给 file_edit 类工具用） |
 | file_write | 内置 | 整文件覆盖 |
-| apply_patch | 内置 | 编辑类：多编辑数组（edits[].oldText/newText），输出完整 unified diff。file_edit 已并入它（2026-08-20，用途重叠留通用版） |
+| apply_patch | 内置 | 编辑类：多编辑数组（edits[].oldText/newText），输出完整 unified diff。file_edit 已并入它（用途重叠，留通用版） |
 | glob / grep | 内置 | 对标 Claude Code 的同名工具——比 shell 转发 rg 可靠（shell 的引号解析和退出码在各平台漂） |
 | shell_exec | 内置 | 前台命令，见防挂死 |
 | exec_command | 内置 | 交互式会话（yield_time_ms 等输出） |
@@ -70,9 +70,9 @@ Pi 走的是代码级扩展路线：七类注册面（工具、命令、事件�
 
 前台执行是三路 select：命令完成、用户取消（cancel 令牌，Ctrl+C 传导到这里）、超时（默认 30s，模型可用 timeout_secs 调，上限 300s）。任何一路触发都按 pid 杀进程树（Windows 的 taskkill /T /F）。
 
-两个教训（都是实测踩的）：曾经只有超时一路——用户 Ctrl+C 后 loop 退了但 shell 还在傻等到超时，一个 19 分钟的命令锁死整个对话，后续每条消息都排队被取消。曾经不限 timeout_secs——模型可以设超长超时绕过保护（2026-08-20 补上限）。
+两个教训（都是实测踩的）：曾经只有超时一路——用户 Ctrl+C 后 loop 退了但 shell 还在傻等到超时，一个 19 分钟的命令锁死整个对话，后续每条消息都排队被取消。曾经不限 timeout_secs——模型可以设超长超时绕过保护（后补上限）。
 
-长任务的正道是 run_in_background：立即返回任务 id，完成后 SystemNotice 通知加新 loop（见 agent-loop/02-loop.md 的后台任务节）。
+长任务的正道是 run_in_background：立即返回任务 id，完成后 SystemNotice 通知加新 loop（见 agent-loop/02-Agent架构概览.md 的后台任务节）。
 
 ### web_fetch 的 SSRF 防线
 
@@ -128,7 +128,7 @@ Ask 决定的处理链：PermissionEngine 返回 Ask → loop 广播 PermissionR
 
 两类匹配：路径 glob（Bash(*)、Read(./src/**)）和命令前缀（Bash(git commit*)）。path_matches 处理 glob 语义，command_matches 前缀匹配。规则的字符串表示和解析（parse_rule / rule_to_string）在配置和 UI 显示间共享。
 
-## 干预面设计（2026-09-07 定稿待实施）
+## 干预面设计
 
 ### 现状：hook 系统有骨架没有肉
 

@@ -17,7 +17,7 @@ pub fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsSink>>) 
     let ws_routes = Router::new()
         .route("/ws", get(ws::ws_handler))
         .with_state(ws::WsState {
-            agent: ctx.agent_state.clone(),
+            daemon: ctx.daemon_state.clone(),
             store: ctx.store.clone(),
             connections,
             next_conn_id: Arc::new(std::sync::atomic::AtomicUsize::new(0)),

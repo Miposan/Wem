@@ -1,10 +1,8 @@
 # Agent 循环的参照设计（三家源码调查）
 
-> 状态：源码级调查稿。2026-09-07 成文。Codex 与 Claude Code 的结论来自 temp/ 下源码的实地阅读（附 file:line）；dsh 基于官方架构文档，未逐行验证，文中标注。二手解析文档（how-codex-works、how-claude-code-works）与源码不一致的地方，以源码为准，文中标明。
-> 本篇是 [02-loop.md](02-loop.md) 的参照系：先看别人怎么做，再看我们怎么做。深入讲三家——OpenAI 的 Codex、Anthropic 的 Claude Code、DeepSeek 的 dsh。
+> 状态：源码级调查稿。Codex 与 Claude Code 的结论来自 temp/ 下源码的实地阅读（附 file:line）；dsh 基于官方架构文档，未逐行验证，文中标注。二手解析文档（how-codex-works、how-claude-code-works）与源码不一致的地方，以源码为准，文中标明。
+> 深度调查三家——OpenAI 的 Codex、Anthropic 的 Claude Code、DeepSeek 的 dsh——的实现，是 [02-Agent架构概览.md](02-Agent架构概览.md) 的参照系。
 > 代码块惯例：「真实」指源码形态（可能省略无关字段）；「重建」指按源码逻辑重写的可读版本（字段名与源码一致）；未标注的是通用伪代码。
-
-> **导读**：§1 先讲清楚「agent 循环」是什么——所有 agent 共享的最小骨架，以及讨论中会用到的六个词（agent、run、loop、step、state、history）；§2 一张表看三家全貌；§3、§4、§5 分别完整走一遍 Codex、Claude Code、dsh，从一条消息进入讲到它结束，顺着代码讲；§6 把三家的差异归纳成四个问题，并给出对我们设计的启示。只想了解全貌的话，读 §1、§2、§6 就够。
 
 ## 1 循环是什么
 
@@ -366,7 +364,7 @@ send(message, target, wakeup)
 
 **忙时输入**。Codex：统一队列，下一轮开头合并，并且前两轮不合并、压缩后不立即合并。Claude Code：本轮不打断，消息排到本轮结束再处理，需要打断时用独立的 interrupt。dsh：两条队列，在 loop 或 step 的边界领取，且队列变化持久保存。
 
-→ **对我们的设计**（见 02-loop 的排队节）：我们采用 dsh 的双队列结构（steer / followUp）。可以吸收的两个细节：Codex 的两处延迟合并（第一轮前、压缩后），以及 dsh 的持久化（入队也记成事件，重放不丢）。
+→ **对我们的设计**（见 02-Agent架构概览 的排队节）：我们采用 dsh 的双队列结构（steer / followUp）。可以吸收的两个细节：Codex 的两处延迟合并（第一轮前、压缩后），以及 dsh 的持久化（入队也记成事件，重放不丢）。
 
 **工具并发**。Codex：每个调用单独起任务，用读写锁控制。Claude Code：把连续且安全的调用并成批，读批并行、写批串行。我们现在的做法（只读工具并行、写工具串行，上限 8）更接近 Claude Code。Codex 的锁方案提示我们：调用数量很大时，用锁会更简单。
 

@@ -1,4 +1,4 @@
-//! daemon 进程的初始化序列：config → db → provider → tools → runtime → agent_state
+//! daemon 进程的初始化序列：config → db → provider → tools → hub → daemon_state
 //!
 //! 服务端启动时构建全部 agent 组件。客户端（TUI / 桌面端）不经过这里。
 
@@ -13,12 +13,12 @@ use wem_core::config::Config;
 use wem_core::knowledge::storage::SqliteStore;
 use wem_core::repo::Db;
 
-use crate::AgentState;
+use crate::DaemonState;
 
 /// 初始化的全部产物，供 daemon 启动使用
 pub struct DaemonContext {
     pub config: Arc<Config>,
-    pub agent_state: Arc<AgentState>,
+    pub daemon_state: Arc<DaemonState>,
     pub store: Arc<SqliteStore>,
     pub asset_data_root: String,
 }
@@ -35,10 +35,10 @@ pub async fn init() -> DaemonContext {
     let model_registry = build_model_registry(&cfg);
     let store = Arc::new(SqliteStore::new(db.clone()));
     let tools = build_tools(&cfg, store.clone(), &db).await;
-    let runtime = build_runtime(&cfg, db, model_registry.clone(), tools);
+    let hub = build_runtime(&cfg, db, model_registry.clone(), tools);
     // 后台任务完成通知消费循环（广播 SystemNotice + 触发新 loop）
-    tokio::spawn(runtime.clone().watch_background_tasks());
-    let agent_state = build_agent_state(runtime, &cfg);
+    tokio::spawn(hub.clone().watch_background_tasks());
+    let daemon_state = build_daemon_state(hub, &cfg);
 
     // 本地 ASR 模型后台预热（已放置时）：把 recognizer 懒加载的秒级成本
     // 挪到启动期，首次语音输入不再等待；模型未放置时静默跳过
@@ -52,7 +52,7 @@ pub async fn init() -> DaemonContext {
 
     DaemonContext {
         config: cfg,
-        agent_state,
+        daemon_state,
         store,
         asset_data_root,
     }
@@ -124,9 +124,9 @@ fn build_runtime(
     ))
 }
 
-fn build_agent_state(runtime: Arc<AgentHub>, cfg: &Config) -> Arc<AgentState> {
-    Arc::new(AgentState {
-        runtime,
+fn build_daemon_state(hub: Arc<AgentHub>, cfg: &Config) -> Arc<DaemonState> {
+    Arc::new(DaemonState {
+        hub,
         audio: std::sync::Arc::new(std::sync::RwLock::new(cfg.audio.clone())),
     })
 }

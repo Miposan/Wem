@@ -11,11 +11,11 @@ use wem_core::error::AppError;
 use wem_protocol::audio::TranscribeParams;
 
 use super::handler::{decode, mask_api_key, restore_api_keys, to_value};
-use crate::AgentState;
+use crate::DaemonState;
 
 // ─── 分发 ─────────────────────────────────────────────────────
 
-pub async fn handle(method: &str, params: &Value, state: &AgentState) -> Result<Value, AppError> {
+pub async fn handle(method: &str, params: &Value, state: &DaemonState) -> Result<Value, AppError> {
     match method {
         "transcribe" => transcribe(params, state).await,
         "config.read" => config_read(),
@@ -26,14 +26,14 @@ pub async fn handle(method: &str, params: &Value, state: &AgentState) -> Result<
 }
 
 /// 当前生效后端 + 本地模型就绪状态（core 统一接口，与转写同源）
-fn status(state: &AgentState) -> Result<Value, AppError> {
+fn status(state: &DaemonState) -> Result<Value, AppError> {
     let cfg = state.audio.read().expect("audio 配置锁中毒").clone();
     to_value(wem_core::audio::status(&cfg))
 }
 
 // ─── transcribe ───────────────────────────────────────────────
 
-async fn transcribe(params: &Value, state: &AgentState) -> Result<Value, AppError> {
+async fn transcribe(params: &Value, state: &DaemonState) -> Result<Value, AppError> {
     let p: TranscribeParams = decode(params)?;
     let audio = base64_engine_decode(&p.audio_b64)
         .map_err(|e| AppError::BadRequest(format!("audio_b64 解码失败: {e}")))?;
@@ -91,7 +91,7 @@ fn config_read() -> Result<Value, AppError> {
 
 /// 只覆盖 audio.providers / audio.default 两个字段，文件其余内容原样保留。
 /// api_key 打码值（*** 开头）还原成旧值后原子落盘，同步刷新内存快照
-fn config_write(params: &Value, state: &AgentState) -> Result<Value, AppError> {
+fn config_write(params: &Value, state: &DaemonState) -> Result<Value, AppError> {
     #[derive(serde::Deserialize)]
     struct WriteParams {
         audio: Value,

@@ -3,7 +3,7 @@
 //! 数据侧的账本是 Session（历史可重放重建），执行侧的状态在这里：
 //! config（能力）、permission（权限）、pending_approval（审批等待）、
 //! cancel（当前轮的取消令牌）、输入队列与后台任务表（排队/fork 实施时加入，
-//! 见 docs/agent-loop/02-loop.md「执行实体」节）。
+//! 见 docs/agent-loop/02-Agent架构概览.md「执行实体」节）。
 //! 寿命：主 agent 常驻会话；子 agent 任务级（派发出生、交回销毁）。
 //! 取消令牌是「一轮 loop」的生命周期信号（CancellationToken 一次取消即永久
 //! 生效），跟随当前轮走：每轮 start 时替换新令牌，abort 取消的只是当前轮，
@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agent::context::ContextManager;
 use crate::agent::permission::PermissionEngine;
 use wem_protocol::context::{ContextPolicy, ViewedMessage};
-use wem_protocol::event::SessionState;
+use wem_protocol::event::AgentState;
 use wem_protocol::session::{AgentConfig, UserContext};
 
 const MAX_RECENT_REQUEST_IDS: usize = 128;
@@ -40,7 +40,7 @@ pub enum AgentKind {
 /// 执行实体（主/子 agent 同型；每个活跃 agent 一个实例）
 ///
 /// 权限差异不靠新标识：受限工具集走 config.allowed_tools，
-/// 不写主历史走输出端配置。设计详见 docs/agent-loop/02-loop.md「执行实体」节。
+/// 不写主历史走输出端配置。设计详见 docs/agent-loop/02-Agent架构概览.md「执行实体」节。
 pub struct AgentRuntime {
     /// 会话内唯一身份：主 agent 恒为 "main"，子 agent 派发时分配
     pub id: String,
@@ -60,7 +60,7 @@ pub struct AgentRuntime {
     /// 用户上下文
     pub user_context: UserContext,
     /// 当前运行状态
-    pub state: SessionState,
+    pub state: AgentState,
     /// 当前等待审批的工具调用
     pub pending_approval: Option<PendingApproval>,
     /// 当前轮的取消令牌（每轮 start 时替换；abort 只取消当前轮）
@@ -99,7 +99,7 @@ impl AgentRuntime {
             permission,
             context_manager,
             user_context: UserContext::default(),
-            state: SessionState::Idle,
+            state: AgentState::Idle,
             pending_approval: None,
             cancel: CancellationToken::new(),
             session_cancel: CancellationToken::new(),
@@ -108,7 +108,7 @@ impl AgentRuntime {
         }
     }
 
-    pub fn set_state(&mut self, state: SessionState) { self.state = state; }
+    pub fn set_state(&mut self, state: AgentState) { self.state = state; }
 
     pub fn begin_request(&mut self, request_id: Option<String>) { self.active_request_id = request_id; }
     pub fn active_request_id(&self) -> Option<&str> { self.active_request_id.as_deref() }

@@ -9,7 +9,7 @@ wem-protocol 大约 2000 行，放的是客户端和内核之间的约定：消�
 
 这层只放数据类型和两个常量。DEFAULT_PORT 是两端共用的连接端口——daemon 在 wem.json 或 --port 参数里改，客户端在 WEM_PORT 环境变量里改。打码契约（config.rs 的 is_masked_key）是 API key 的往返约定：daemon 读配置时把 key 打码成「***加尾四位」，表单写回时按这个标记还原。
 
-配置文件的查找和读写曾经也在这层，2026-08-27 下沉到了 daemon 的 config_file。配置文件是 daemon 的资产，TUI 现在完全不读它——连接端口用常量，主题用自己的状态文件。
+配置文件的查找和读写曾经也在这层，后下沉到 daemon 的 config_file。配置文件是 daemon 的资产，TUI 现在完全不读它——连接端口用常量，主题用自己的状态文件。
 
 ## 消息模型
 
@@ -71,7 +71,7 @@ LoopEnd 和 RunSettled 是两个不同的时机，容易搞混。LoopEnd 在每�
 
 ## RPC
 
-传输层是 WebSocket 上的 JSON-RPC 2.0。编解码在 jsonrpc.rs，daemon 和客户端共用这一份实现。2026-08 之前 daemon 和 TUI 各自拼 JSON，同一个协议两份代码，后来下沉到协议层，两边只剩各自的连接管理。
+传输层是 WebSocket 上的 JSON-RPC 2.0。编解码在 jsonrpc.rs，daemon 和客户端共用这一份实现。曾经 daemon 和 TUI 各自拼 JSON，同一个协议两份代码，后来下沉到协议层，两边只剩各自的连接管理。
 
 三种消息。Request 带 id，必须有应答。Response 的 result 和 error 只会出现其中一个。Notification 没有 id，用来推事件。parse_frame 把一段文本解析成这三种之一，形状不对返回 None，调用方回解析错误。
 

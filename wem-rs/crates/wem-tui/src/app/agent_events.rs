@@ -186,7 +186,7 @@ impl App {
             use wem_protocol::injection::ContextFragment as _;
             let _ = self.agent.client.update_context(
                 &self.agent.session_id,
-                &wem_protocol::session::UserContext { ide_context: Some(ide.render()), ..Default::default() },
+                &wem_protocol::session::UserContext { ide_context: Some(ide.render()) },
             ).await;
         }
         // 唯一 request_id：daemon 按它做幂等去重（重发同 id 幂等重试），

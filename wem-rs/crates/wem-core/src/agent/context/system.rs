@@ -51,15 +51,3 @@ pub(crate) fn assemble(
     }
     parts.join("\n\n")
 }
-
-/// 降级路径的 system（loop_runner 模型未注册时带空上下文走，随后报错）：
-/// 无环境段（环境采集依赖 provider 路由，此路径拿不到）
-pub fn system_fallback(
-    allowed_tools: &[String],
-    tools: &crate::agent::tools::ToolRegistry,
-    working_dir: &std::path::Path,
-    system_prompt_override: Option<&str>,
-    is_global: bool,
-) -> String {
-    assemble(allowed_tools, tools, working_dir, system_prompt_override, "", is_global)
-}

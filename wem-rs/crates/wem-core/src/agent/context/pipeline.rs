@@ -50,18 +50,21 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
     }
 
     // ── ③ 预算预判（hard 线同步兜底）：估算超阈值 → 先压再组 ──────
-    loop {
-        let estimated: u32 = cm.context().iter().map(|v| super::estimate_tokens(std::slice::from_ref(&v.message))).sum();
-        let threshold = (cm.max_context_tokens() as f32 * cm.policy().compact_threshold) as u32;
-        if estimated <= threshold {
-            break;
-        }
-        let before = cm.context().len();
-        // 压缩失败（消息太少/摘要失败/超时）：保持现状带现状走——
-        // 下面的 after >= before 检查兜底防死循环
-        let _ = cm.compact(&session_id, MAIN_ACTOR, provider.as_ref(), &model, &persist).await;
-        if cm.context().len() >= before {
-            break; // 压缩无进展：带现状走，避免死循环
+    // 压缩需要 provider；模型未注册（None）时跳过压缩，其余照常组装
+    if let Some(provider) = provider.as_ref() {
+        loop {
+            let estimated: u32 = cm.context().iter().map(|v| super::estimate_tokens(std::slice::from_ref(&v.message))).sum();
+            let threshold = (cm.max_context_tokens() as f32 * cm.policy().compact_threshold) as u32;
+            if estimated <= threshold {
+                break;
+            }
+            let before = cm.context().len();
+            // 压缩失败（消息太少/摘要失败/超时）：保持现状带现状走——
+            // 下面的 after >= before 检查兜底防死循环
+            let _ = cm.compact(&session_id, MAIN_ACTOR, provider.as_ref(), &model, &persist).await;
+            if cm.context().len() >= before {
+                break; // 压缩无进展：带现状走，避免死循环
+            }
         }
     }
 
@@ -104,17 +107,16 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
 
     // ── ④ 计量：全量重估 + 分账；出口投影剥掉来源 ─────────────────
     cm.usage_state_reestimate(&viewed, &system);
-    let usage = cm.snapshot();
     // 本次应用过压缩才记录效果：仍超 soft 线 = 压不动（+1 累计），
-    // 达上限时 compact_stalled 置位（loop 广播警告，此后不再自动触发）
-    let compact_stalled = compact_applied && cm.record_compact_effect();
+    // 达上限时 cm 内部置警告标记（loop 组装完这一段后取走并广播）
+    if compact_applied {
+        cm.record_compact_effect();
+    }
     let messages: Vec<Message> = viewed.into_iter().map(|v| v.message).collect();
 
     AssembledContext {
         system,
         messages,
         tool_defs,
-        usage,
-        compact_stalled,
     }
 }

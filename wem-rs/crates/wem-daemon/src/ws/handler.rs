@@ -26,7 +26,7 @@ use wem_protocol::event::{AgentEvent, AgentEventNotification};
 
 use wem_protocol::jsonrpc::{Id, Notification, Request, Response};
 use super::{agent_rpc, audio_rpc, knowledge_rpc};
-use crate::AgentState;
+use crate::DaemonState;
 
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
 /// pub：server.rs 需要创建 Arc<DashMap<usize, WsSink>> 传给 store 广播器。
@@ -35,7 +35,7 @@ pub type WsSink = Arc<Mutex<SplitSink<WebSocket, Message>>>;
 /// /ws 共享状态：agent runtime + knowledge 主存储（SQLite）+ 活跃连接注册表
 #[derive(Clone)]
 pub struct WsState {
-    pub agent: Arc<AgentState>,
+    pub daemon: Arc<DaemonState>,
     /// 知识库主存储（SQLite，权威数据源）
     pub store: Arc<SqliteStore>,
     pub connections: Arc<DashMap<usize, WsSink>>,
@@ -65,7 +65,7 @@ async fn handle_socket(socket: WebSocket, state: WsState) {
 
     let closed = CancellationToken::new();
     tokio::spawn(forward_agent_events(
-        state.agent.runtime.subscribe_all_events(),
+        state.daemon.hub.subscribe_all_events(),
         sink.clone(),
         closed.clone(),
     ));
@@ -129,7 +129,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
     let result = if let Some(method) = req.method.strip_prefix("settings.") {
         crate::settings::handle(method, &req.params, &state.settings)
     } else if let Some(method) = req.method.strip_prefix("audio.") {
-        audio_rpc::handle(method, &req.params, &state.agent).await
+        audio_rpc::handle(method, &req.params, &state.daemon).await
     } else if req.method.starts_with("session")
         || req.method.starts_with("agent.")
         || req.method.starts_with("projects.")

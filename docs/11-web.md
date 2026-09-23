@@ -1,7 +1,7 @@
 # Web 桌面端（wem-web，Electron）
 
-> 状态：定稿。2026-08-22 首次成文，同日重写为完整版。
-> 本文档是桌面端的实施蓝图；实现与文档冲突时，要么改实现要么改文档并注明原因。
+> 状态：定稿。
+> 实现与文档冲突时，要么改实现要么改文档并注明原因。
 
 ## 进程结构：Electron 三层加一个 daemon
 
@@ -23,7 +23,7 @@ token 经 IPC 给 renderer（electronFS.getDaemonToken）：renderer 是浏览�
 
 三层单向依赖（组件 → store → api）：
 
-**api/（协议客户端）**。ws.ts 是基础设施：连接管理、rpc 调用（带超时和重连）、通知订阅（onNotification）。其余按域组织（agent.ts 的会话和聊天 RPC、settings.ts 的设置 KV）。**renderer 全走 WS JSON-RPC，零 axios**——2026-08-22 settings 从 HTTP 迁到 WS 后删掉了 axios 基座，HTTP 在整个桌面端只剩 main 探活的 health 请求。
+**api/（协议客户端）**。ws.ts 是基础设施：连接管理、rpc 调用（带超时和重连）、通知订阅（onNotification）。其余按域组织（agent.ts 的会话和聊天 RPC、settings.ts 的设置 KV）。**renderer 全走 WS JSON-RPC，零 axios**——settings 从 HTTP 迁到 WS 后删掉了 axios 基座，HTTP 在整个桌面端只剩 main 探活的 health 请求。
 
 TS 类型手工对齐 Rust 协议（api/types.ts）——没有代码生成，改动靠两端同步。这是已知欠账（长期该用 ts-rs 从 Rust 类型生成，Pi 的做法），现在靠「协议变更时两端同时改」的纪律撑着。
 

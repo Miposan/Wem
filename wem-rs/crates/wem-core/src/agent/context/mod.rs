@@ -26,5 +26,4 @@ mod validate;
 pub use environment::{EnvironmentSnapshot, collect_environment};
 pub(crate) use background::{schedule_compact, BackgroundCompactJob};
 pub use manager::{AssembledContext, AssembleRequest, ContextManager};
-pub use system::system_fallback;
 pub use usage::{UsageSnapshot, estimate_tokens};

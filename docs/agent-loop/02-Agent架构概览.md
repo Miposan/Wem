@@ -1,90 +1,44 @@
-# Agent 循环：我们的实现与设计（loop_runner）
+# Wem Agent 架构概览
 
-> 状态：实施蓝图。2026-08-22 成文，2026-09-06 扩「排队与输入投递」设计，2026-09-12 扩「fork：忙 run 转后台」机制设计，2026-09-23 术语修正（run 是状态、agent 是实体）+ 对象结构定稿（见「模块边界」节）+ 执行单元统一定稿（后台 run 即 fork 出生的 Sub agent，见 fork 章）。实现与文档冲突时，要么改实现要么改文档并注明原因。
-> 四家产品的参照设计见 [01-reference-loops.md](01-reference-loops.md)；上下文组装见 [03-context-manager.md](03-context-manager.md)，事件流落盘见 [04-persistence.md](04-persistence.md)。
+## 核心类型
 
-## 这份文档管什么
+一个 agent 要执行，需要包含以下元素。先看这些元素挂在谁身上。
 
-runtime/loop_runner.rs（754 行）加 runtime/tool_executor.rs（367 行），是「一次用户消息进来，agent 怎么干活」的全部逻辑：调模型、执行工具、落库、发事件、响应取消。周边模块（hub 启动 loop、context 组装输入、session 落库）各自有文档，本文只讲循环本身。设计决策的两个核心问题——恢复策略给多少、循环状态放哪——的参照分析见 01。
+**Session** —— 会话本身：运行期是 SessionManager 持有的会话对象（持 agent 运行时与事件通道），数据是 session_events 事件流表（只追加、唯一真相，恢复就是重放它）。一个会话有且只有一个主 agent，其余是任务级子 agent 和后台 bash。
 
-## 核心类型全景
+- **AgentRuntime** —— 主 agent，执行实体：身份、配置、权限、上下文、运行状态都挂在它身上。
+  - **ContextManager** —— 内存上下文的拥有者。每个 step 组装前，把消息、系统提示、环境注入合成本次要发给模型的上下文；超预算时压缩，每轮用 provider 返回的真实用量校准计量。
+  - **AgentState** —— 主 agent 的运行状态，取值 Idle / Running / WaitingApproval / Completed / Error。它是新输入的准入门：agent 处于 Running 或 WaitingApproval 期间不接受新消息。
+  - **输入队列与后台任务表** —— 尚未落地，随队列与 fork 一节实施。steer / followUp 两条输入队列，加上名下后台任务 Sub agent 与 bash 的登记表。
+  - **AgentLoop** —— 一个 loop 的执行体。起 loop 时新建，跑到模型不再要工具为止，跑完即弃，不跨 loop 复用。
+    - **StepInput** —— 每步发给模型的东西。模型路由、上下文（组装产物）在采样前收进它，消费即弃。
+    - **ModelOutput** —— 模型回来的东西。一次采样解析后的产物：文本回复、思考链、工具调用列表、token 用量。
+    - **PendingToolCall** —— 流式响应里累积中的工具调用。参数跨多个 delta 到达，按 tool_use_id 分槽拼接，拼完才可执行。
+    - **Phase** —— loop 内每步的阶段标记，取值 Initializing / PreparingStep / StreamingModel / ExecutingTools 加三个终态。它广播给客户端显示进度，不参与驱动循环。
 
-循环由六个类型驱动。它们分布在三个文件：StepInput / ModelOutput / PendingToolCall 在 loop_runner.rs，Phase / SessionState 在协议层 event.rs，AgentRuntime 在 runtime/agent.rs（2026-09-23 从 session/ 提出，与 loop_runner、tool_executor 同住执行域 runtime/）。先把六个类型完整摆出来，后面的完整流程就是它们之间的数据流——每个机制节都会引用这里的类型名。
+**依赖** —— daemon 级设施。agent 不拥有它们，但跑起来必需：由 daemon 装配注入，热重载时共享替换。
 
-### 一次模型调用的边界：StepInput 与 ModelOutput
+- **ModelRegistry** —— 模型路由。模型名解析到端点 provider，带默认模型与各模型的窗口声明。
+- **ToolRegistry** —— 工具注册表。按白名单过滤，生成发给模型的工具定义，执行时按名查找。
+- **PermissionEngine** —— 权限引擎。deny / ask 规则加危险路径保护，bypass 模式下 deny 规则仍然拦截。
+- **HookEngine** —— 生命周期钩子。PreToolUse 与 PostToolUse 两个时机，热重载生效。
+- **AgentStats** —— 全局统计。跨会话累计步数、token 用量、工具调用次数。
 
-`StepInput` 是「发给模型的东西」，每步采样前组装、消费即弃——寿命是一个 step，不是整个 loop（loop_runner.rs:86。provider 字段虽注明「整个 loop 不变」，那只是模型定格的结果，不代表这个结构是 loop 级的）：
+一进一出就是循环的一圈：造一个 StepInput 发给模型，取回一个 ModelOutput；有工具调用就执行、结果放回上下文再来一圈，没有就结束。
 
-```rust
-struct StepInput {
-    model: String,                              // 本次使用的模型（空名已在 prepare 回退默认）
-    provider: Option<Arc<dyn Provider>>,        // 路由结果；loop 内不再二次解析
-                                                //   （热重载落 loop 中途时组装与请求不 miss）
-    system: String,                             // system prompt（ContextManager 组装产物）
-    tool_defs: Vec<ToolDef>,                    // 工具定义（发给 LLM 的格式，按白名单过滤）
-    allowed_tools: Vec<String>,                 // 允许的工具名（传给工具执行）
-    working_dir: PathBuf,                       // 工作目录
-    messages: Vec<Message>,                     // 对话历史（可能已被压缩/截断）
-    temperature: f32,                           // 采样温度
-    overrides: Option<RequestOptions>,          // 会话级覆盖（思考档位；None = 端点默认）
-}
-```
+### 会话：Session
 
-`ModelOutput` 是「模型回来的东西」，一次采样解析的最终产物（loop_runner.rs:194）：
+**Session** 是内存里的会话对象：SessionManager 持有的条目（`DashMap<String, Arc<Session>>`），持 agent 运行时与事件通道。会话自己的事自己答——`runtime()`、`event_sender()`、`is_busy()`、`roster()`（会话全景的内存部分）。字段 `runtime` 不绑"主"：AgentRuntime 主/子同型，将来子 agent 的注册也挂这里。
 
-```rust
-struct ModelOutput {
-    text_response: String,                  // LLM 的文本回复
-    thinking: String,                       // 思考链全文（工具轮必须回传，见 message.rs 头注释）
-    tool_calls: Vec<PendingToolCall>,       // LLM 请求的工具调用（可能多个）
-    usage: Option<TokenUsage>,              // 本次调用的 token 用量（校准 + 状态栏显示）
-}
-```
+**SessionManager 管所有会话**：集合与生命周期（create / load / destroy）、事件写入（唯一路径 append_session_event）、索引维护、崩溃修复。它不碰会话内部，只按 id 收发。
 
-两个类型一进一出，把「一次模型调用」封装成了干净的边界。循环的每一圈就是：造一个 StepInput → 拿一个 ModelOutput → 决定要不要再来一圈。（2026-09-23 改名：TurnInput → StepInput、prepare_turn → prepare_step——寿命是一个 step，术语随三层定稿归位。）
+**会话的数据落在两张表**：session_events 是事件流，会话里发生过的一切都写在这里（消息、loop 边界、压缩边界、将来的任务边界），只追加、是唯一真相，恢复会话就是重放它，经折叠规则重建出上下文；sessions 是索引投影，供列表与检索。
 
-### 工具调用对象PendingToolCall
-
-流式响应里，工具调用的参数跨多个 delta 拼接，所以需要一个「半成品」累积到拼接完成（loop_runner.rs:87 附近的 PendingToolCall）：
-
-```rust
-pub(crate) struct PendingToolCall {
-    id: String,          // tool_use_id：工具结果与调用配对的钥匙
-    name: String,        // 工具名称
-    args_json: String,   // 参数 JSON 字符串（跨多个 delta 片段拼接）
-}
-```
-
-为什么需要它单独成类型，见「工具批次执行」节的深坑——deepseek 并行流下工具调用交错到达，靠它按 id 分槽，才不会把参数张冠李戴。
-
-### 两个状态枚举：Phase 与 SessionState
-
-先澄清控制流：循环不是状态机驱动的——下一步做什么由代码顺序和分支决定（「完整流程」节的 loop 结构）。两个枚举是状态的可观测面，不参与驱动：Phase 标记循环内部的细粒度阶段并广播给客户端，SessionState 标记会话级别的粗粒度状态（控制谁可以开工）。两者定义在协议层 event.rs：
-
-```rust
-/// 会话生命周期状态（AgentRuntime 持有，控制谁可以开工）
-enum SessionState { Idle, Running, WaitingApproval, Completed, Error }
-
-/// AgentLoop 内部阶段，经 PhaseChanged 事件广播给客户端
-enum Phase { Initializing, PreparingStep, StreamingModel,
-             ExecutingTools, Completed, Cancelled, Failed }
-```
-
-Phase 的推进带守卫：转换受一张有向图约束（真实，loop_runner.rs 的 can_transition）——比如从 ExecutingTools 只能回到 PreparingStep（再来一圈）或进终态，不能直接跳 Completed。守卫的作用是拦截非法跳转（防流程被绕过），转换时机仍由循环代码顺序决定。这张图是循环合法路径的静态描述：
-
-```rust
-// 允许的转换（节选，真实）
-(PreparingStep, StreamingModel) | (PreparingStep, Completed)
-| (StreamingModel, ExecutingTools) | (StreamingModel, Completed)
-| (ExecutingTools, PreparingStep)   // 工具执行完 → 回 PreparingStep 再来一圈
-| (ExecutingTools, Cancelled) | (ExecutingTools, Failed)
-```
-
-设计取舍：直接用协议层的 Phase，不设独立的内核枚举——避免重复类型和样板转换（源码注释原话）。
+两侧同步：产生点一个动作两步——写 session_events，再改运行期对象持有的内存上下文。落盘细节见 [04-persistence.md](04-persistence.md)。
 
 ### 执行实体：AgentRuntime
 
-AgentRuntime 是执行实体——「agent」这个进程概念在代码里的对应物（runtime/agent.rs，2026-09-23 从 session/ 提出并归入执行域 runtime/）。现在持有循环的「这一轮」状态（取消令牌、审批等待、幂等去重），随每轮 start_chat_stream 部分更新：
+AgentRuntime 是执行实体，agent 在代码里的对应物，实现在 runtime/agent.rs。它持有循环的「这一轮」状态：取消令牌、审批等待、幂等去重。这些随每轮 start_chat_stream 部分更新：
 
 ```rust
 struct AgentRuntime {
@@ -96,7 +50,7 @@ struct AgentRuntime {
     permission: Arc<Mutex<PermissionEngine>>, // 权限引擎
     context_manager: Arc<Mutex<ContextManager>>, // 内存上下文（治理者拥有治理对象，见 03）
     user_context: UserContext,                // 用户上下文（update_context 更新）
-    state: SessionState,                      // 会话状态（上面那张粗粒度机）
+    state: AgentState,                       // 主 agent 运行状态（上面那张粗粒度机）
     pending_approval: Option<PendingApproval>,// 等待审批的工具调用（oneshot 传决定）
     cancel: CancellationToken,                // 当前轮的取消令牌——每轮 start 换新
     session_cancel: CancellationToken,        // 会话级令牌（后台维护任务挂它；destroy 取消）
@@ -105,17 +59,17 @@ struct AgentRuntime {
 }
 ```
 
-关键设计：取消令牌挂在 runtime 上、每轮替换——CancellationToken 一次取消即永久生效，曾经挂在会话上导致中断一次会话就废（见「取消」节的历史）。
+关键设计：取消令牌挂在 runtime 上、每轮替换。CancellationToken 一次取消即永久生效，曾经挂在会话上，导致中断一次会话就废，见「取消」一节的历史。
 
-**升格方向（定稿，随队列与 fork 实施落地）**：AgentRuntime 是「agent」的完整形态，将逐步长出：
+**升格方向** —— 以下字段已定稿，随队列与 fork 实施落地。AgentRuntime 是「agent」的完整形态，将逐步长出：
 
-- steer / followUp 两条输入队列（「排队与输入投递」节的宿主——队列挂执行实体，fork 时随实体迁移）
-- 名下后台任务表（run 落定判断的一半依据）
-- run 落定判断（队列空 + 名下后台任务空 → 转 idle + 发 RunSettled；现状该事件由 AgentLoop 收尾时发，属 loop 级错位，见「loop 边界事件」节）
+- steer / followUp 两条输入队列 —— 「排队与输入投递」一节的宿主，队列挂执行实体，fork 时随实体迁移
+- 名下后台任务表 —— run 落定判断的一半依据
+- run 落定判断 —— 队列空且名下后台任务空时转 idle、发 RunSettled。现状该事件由 AgentLoop 收尾时发，属 loop 级错位，见「loop 边界事件」一节
 
-主/子设定：一个 session 有且只有一个主 agent（AgentRuntime 常驻），子 agent 由主 agent 派发、任务级寿命、权限受限（只读工具集、不写主历史、不能再派）。将来子 agent 复用同一类型，差异收进 config 与权限。
+主/子设定：一个 session 有且只有一个主 agent，它就是常驻的 AgentRuntime；子 agent 由主 agent 派发，任务级寿命，权限受限，典型是只读工具集、不写主历史、不能再派。子 agent 复用同一类型，差异收进 config 与权限。
 
-**身份三件套（2026-09-23 已落地为字段，派发流程立项时接线）**：
+**身份三件套** —— 已落地为字段，派发流程立项时接线：
 
 ```rust
 pub enum AgentKind { Main, Sub }   // 树状不生图：Sub 不会再有第三态
@@ -129,11 +83,101 @@ pub struct AgentRuntime {
 }
 ```
 
-构造约定：AgentRuntime::new 写死 main/Main/None（当前唯一构造场景是主 agent）；子 agent 走专门构造——派发出生（新任务）与 fork 出生（继承快照上下文继续原任务）共用它，见 fork 章「执行单元的统一」。权限差异不需要新标识：受限工具集走 config.allowed_tools，不写主历史走输出端配置——既有机制，这正是「主/子同型」的设计意图。
+构造约定：AgentRuntime::new 写死 main / Main / None，当前唯一的构造场景是主 agent；子 agent 走专门构造，派发出生与 fork 出生共用它，前者做新任务，后者继承快照上下文继续原任务，见 fork 章「执行单元的统一」。权限差异不需要新标识：受限工具集走 config.allowed_tools，不写主历史走输出端配置，既有机制就能表达，这正是主/子同型的意图。
+
+### 上下文管理器：ContextManager
+
+内存上下文的拥有者：每个 step 组装前，它把消息、系统提示、环境注入合成本次的上下文；超预算时压缩，每轮用 provider 真实用量校准计量。组装、压缩、计量三件事数据耦合，由它独办。设计见 [03-context-manager.md](03-context-manager.md)。
+
+### loop 执行体：AgentLoop
+
+一个 loop 一个实例：起 loop 时新建，跑到模型不再要工具为止，跑完即弃。它不持有跨 loop 的状态，计量、审批、队列都在 AgentRuntime 上；自己持有的全是共享引用，包括模型路由、工具、上下文管理器、权限引擎、hooks、统计、runtime，另有本轮的取消令牌与事件发送端。
+
+### 一次模型调用的边界：StepInput 与 ModelOutput
+
+`StepInput` 是「发给模型的东西」，每步采样前组装、消费即弃——寿命是一个 step。它只装模型调用要的：调用设置 + 上下文。组装次序是 ContextManager 先产出完整上下文（AssembledContext），再把两者一起收进 StepInput；上下文以整体出现，不拆成散件——拆了等于在这里重复一遍组装。
+
+```rust
+struct StepInput {
+    // 怎么调（本步定格）
+    model: String,                              // 本次使用的模型（空名已在 prepare 回退默认）
+    provider: Option<Arc<dyn Provider>>,        // 路由结果；loop 内不再二次解析
+                                                //   None = 模型未注册，调用时报错
+    temperature: f32,                           // 采样温度
+    overrides: Option<RequestOptions>,          // 会话级覆盖（思考档位；None = 端点默认）
+
+    // 给模型什么（ContextManager 组装产物整体收进来）
+    context: AssembledContext,                  // 含 system / messages / tool_defs
+}
+```
+
+工具执行要的东西不在其中：`working_dir`（执行环境）与工具白名单都由 execute_tools 从 runtime 现取——它们是 agent 级配置，与"模型调用的输入"无关。
+
+`ModelOutput` 是「模型回来的东西」，一次采样解析的最终产物，定义在 loop_runner.rs:194：
+
+```rust
+struct ModelOutput {
+    text_response: String,                  // LLM 的文本回复
+    thinking: String,                       // 思考链全文（工具轮必须回传，见 message.rs 头注释）
+    tool_calls: Vec<PendingToolCall>,       // LLM 请求的工具调用（可能多个）
+    usage: Option<TokenUsage>,              // 本次调用的 token 用量（校准 + 状态栏显示）
+}
+```
+
+两个类型一进一出，把「一次模型调用」封装成了干净的边界。循环的每一圈就是：造一个 StepInput → 拿一个 ModelOutput → 决定要不要再来一圈。
+
+### 工具调用对象：PendingToolCall
+
+流式响应里，工具调用的参数跨多个 delta 拼接，所以需要一个「半成品」累积到拼接完成。它就是 loop_runner.rs:87 附近的 PendingToolCall：
+
+```rust
+pub(crate) struct PendingToolCall {
+    id: String,          // tool_use_id：工具结果与调用配对的钥匙
+    name: String,        // 工具名称
+    args_json: String,   // 参数 JSON 字符串（跨多个 delta 片段拼接）
+}
+```
+
+为什么需要它单独成类型，见「工具批次执行」节的深坑——deepseek 并行流下工具调用交错到达，靠它按 id 分槽，才不会把参数张冠李戴。
+
+### 两个状态枚举：Phase 与 AgentState
+
+先澄清控制流：循环不是状态机驱动的，下一步做什么由代码顺序和分支决定，见「完整流程」一节的 loop 结构。两个枚举是状态的可观测面，不参与驱动：Phase 标记循环内部的细粒度阶段并广播给客户端，AgentState 标记主 agent 的粗粒度运行状态，后者控制谁可以开工。两者定义在协议层 event.rs：
+
+```rust
+/// 主 agent 的运行状态（AgentRuntime 持有，控制谁可以开工）
+enum AgentState { Idle, Running, WaitingApproval, Completed, Error }
+
+/// AgentLoop 内部阶段，经 PhaseChanged 事件广播给客户端
+enum Phase { Initializing, PreparingStep, StreamingModel,
+             ExecutingTools, Completed, Cancelled, Failed }
+```
+
+Phase 的推进带守卫，转换受一张有向图约束，实现是 loop_runner.rs 的 can_transition。比如从 ExecutingTools 只能回到 PreparingStep 再来一圈，或者进终态，不能直接跳 Completed。守卫的作用是拦截非法跳转，防止流程被绕过，转换时机仍由循环代码顺序决定。这张图是循环合法路径的静态描述：
+
+```rust
+// 允许的转换（节选，真实）
+(PreparingStep, StreamingModel) | (PreparingStep, Completed)
+| (StreamingModel, ExecutingTools) | (StreamingModel, Completed)
+| (ExecutingTools, PreparingStep)   // 工具执行完 → 回 PreparingStep 再来一圈
+| (ExecutingTools, Cancelled) | (ExecutingTools, Failed)
+```
+
+设计取舍：直接用协议层的 Phase，不设独立的内核枚举，避免重复类型和样板转换。这是源码注释的原话。
+
+### 依赖设施
+
+agent 不拥有、但跑起来必需的 daemon 级设施，构造时注入，热重载共享替换：
+
+- **ModelRegistry** —— 模型路由：模型名解析到端点 provider，带默认模型与窗口声明
+- **ToolRegistry** —— 工具注册表：按白名单过滤，生成工具定义，执行时按名查找
+- **PermissionEngine** —— 权限引擎：deny/ask 规则 + 危险路径保护，bypass 模式仍拦 deny
+- **HookEngine** —— 生命周期钩子：PreToolUse / PostToolUse
+- **AgentStats** —— 全局统计：跨会话累计步数、token、工具调用
 
 ### 类型如何串成循环
 
-六个类型的协作关系，一句话版：
+这些元素串成循环的协作关系，一句话版：
 
 ```text
 AgentRuntime（执行实体：状态容器 + 将来的队列/后台任务）
@@ -148,7 +192,7 @@ stream_model_response() ──流式解析──▶ 边收边拼 PendingToolCall
 ModelOutput ──模型还要工具吗？──▶ execute_tools()（tool_executor）
    │                                   │
    └──没有工具──▶ 落库、发事件、终止      └──结果回灌（重排后）→ 回 prepare_step
-   （Phase 沿有向图推进，SessionState 由 hub 置位）
+   （Phase 沿有向图推进，AgentState 由 hub 置位）
 ```
 
 后面的完整流程就是把这张图逐段展开。
@@ -182,7 +226,7 @@ ModelOutput ──模型还要工具吗？──▶ execute_tools()（tool_execu
 
 链路：TUI 发 abort RPC → hub 的 abort_session → runtime.cancel.cancel() → loop 在三个检查点感知（每个 loop 开始、流式 select、工具执行 select）→ 中断收尾。
 
-关键设计：**取消令牌挂在 runtime 上，每轮 start_chat_stream 换新的**。CancellationToken 是一次性信号，cancel 之后永久生效。曾经令牌挂在会话上、从不更换——第一次 Ctrl+C 之后，后续所有对话一起步就检查到「已取消」直接退出，中断一次会话就废了。2026-08-20 修复：换成「这一轮」的语义，abort 中止当前轮，下一轮新令牌，会话继续用。
+关键设计：**取消令牌挂在 runtime 上，每轮 start_chat_stream 换新的**。CancellationToken 是一次性信号，cancel 之后永久生效。曾经令牌挂在会话上、从不更换——第一次 Ctrl+C 之后，后续所有对话一起步就检查到「已取消」直接退出，中断一次会话就废了。修复：换成「这一轮」的语义，abort 中止当前轮，下一轮新令牌，会话继续用。
 
 中断时还有一个补偿：如果 assistant 消息已经带着 ToolUse 落了盘（模型发起了调用但工具还没执行），loop 补一条「已取消」的 ToolResult。否则历史里留下孤儿 ToolUse，下次组装上下文时 Anthropic 端点直接 400（tool_use 和 tool_result 必须配对，完整约束见 [../01-protocol.md](../01-protocol.md)）。
 
@@ -214,9 +258,9 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 
 一个细节：通知只在 loop 成功启动时广播一次。会话忙时通知回队每 500ms 重试，如果广播不幂等就会刷屏。
 
-后台 bash 与 fork 出去的 run（Sub agent）不是一个东西（见下节「执行单元的统一」——前者是哑进程、后者是智能执行体），但本节的托管、通知、回流机制是两者共用的地基。
+后台 bash 与 fork 出去的 run（Sub agent）不是一个东西——前者哑进程、后者智能执行体——但托管、通知、回流机制两者共用。
 
-## 排队与输入投递（设计定稿 2026-09-06，待实施）
+## 排队与输入投递（设计定稿，待实施）
 
 队列解决「消息不丢」，fork（下节）解决「应答不阻塞」——队列是默认路径，fork 是疏通出口，决定器选择走哪条。
 
@@ -231,7 +275,7 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 
 ### 现状与问题
 
-回复进行中 send 直接拒绝——start_chat_stream 检查状态非 Idle 就抛 SessionBusy（hub.rs:159-161），request_id 相同的幂等重试除外。TUI 为此做了本地补偿：消息存进客户端单槽，RunSettled 时转正。对照上面的共识，两个问题：排队只发生在 TUI，Web 端发不进去；排本地意味着消息要等**整个 run 结束**才进服务端——模型下一轮就开始干活了，你补充的约束它看不到。我们的架构是 daemon 集中会话状态 + 事件溯源，天然对应 dsh 的集中 inbox + durable pending——而且比 dsh 更顺：入队落 SessionEvent 是既有写路径的延伸，不需要新设施。
+回复进行中 send 直接拒绝——start_chat_stream 检查状态非 Idle 就抛 SessionBusy（hub.rs:159-161），request_id 相同的幂等重试除外。TUI 为此做了本地补偿：消息存进客户端单槽，RunSettled 时转正。对照上面的共识，两个问题：排队只发生在 TUI，Web 端发不进去；排本地意味着消息要等**整个 run 结束**才进服务端——模型下一轮就已经在跑了，你补充的约束它看不到。我们的架构是 daemon 集中会话状态 + 事件溯源，天然对应 dsh 的集中 inbox + durable pending——而且比 dsh 更顺：入队落 SessionEvent 是既有写路径的延伸，不需要新设施。
 
 ### 设计
 
@@ -256,15 +300,15 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 
 ### 边界情况一览
 
-| 情形 | 行为 |
-|---|---|
-| 忙时无 delivery | 缺省 followUp |
-| 审批挂起时入队 | 允许；审批结果落地后下一个边界消费 |
-| abort | 清 steer、留 followUp、不自动续跑 |
-| 手动压缩中入队 | 压缩占位也是 Running，照常入队，压缩完成后排空 |
-| 会话销毁 | 队列随会话丢弃（destroy 现有语义） |
+| 情形            | 行为                                               |
+| --------------- | -------------------------------------------------- |
+| 忙时无 delivery | 缺省 followUp                                      |
+| 审批挂起时入队  | 允许；审批结果落地后下一个边界消费                 |
+| abort           | 清 steer、留 followUp、不自动续跑                  |
+| 手动压缩中入队  | 压缩占位也是 Running，照常入队，压缩完成后排空     |
+| 会话销毁        | 队列随会话丢弃（destroy 现有语义）                 |
 | request_id 重放 | 幂等去重队列已有（runtime.rs:69-80），入队同样受检 |
-| 崩溃恢复 | 未消费条目重投为普通消息 |
+| 崩溃恢复        | 未消费条目重投为普通消息                           |
 
 ### 明确不做
 
@@ -280,7 +324,7 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 4. TUI 删本地单槽、Web 排队提示（各半天）
 5. 测试：入队/排空/abort 清理/崩溃重投四条事件流断言（ golden 回放场景的天然候选，见测评篇）
 
-## fork：忙 run 转后台（机制设计 2026-09-12；2026-09-23 统一定稿：后台 run 即 fork 出生的 Sub agent）
+## fork：忙 run 转后台
 
 ### 场景与问题
 
@@ -297,31 +341,31 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 
 **fork 是把主 agent 正在跑的执行（run）封装成一个 fork 出生的 Sub agent 送进后台的动作。** 主 agent 本身不动——留在原位立刻空出来应答新输入；送走的 Sub 带着 fork 点之前的完整上下文快照、steer 队列、主档位权限在后台继续原任务，直到完成。用户看到的仍是同一条会话流、同一个应答者：前后台调度是实现细节，不暴露为「多个聊天对象」。
 
-### 执行单元的统一（2026-09-23 定稿）
+### 执行单元的统一（定稿）
 
 会话名下的执行单元就三类，一个进程表看得全：
 
-| | 主 agent（Main） | Sub · fork 出生 | Sub · 派发出生 | bash |
-|---|---|---|---|---|
-| 本质 | 智能执行体 | 智能执行体，**继续主 agent 手头的任务** | 智能执行体，做新指派 | 哑进程，无智能 |
-| 出生 | 会话创建（Meta） | 忙时输入触发 fork：执行 + 快照上下文 + steer 队列整体移交 | 主 agent 工具调用派发 | 模型 run_in_background |
-| 上下文 | 会话全量 | fork_seq 之前的快照（引用，不拷贝） | 任务指令 + 材料 | 无 |
-| 权限 | 全量 | 继承主档位（它本是主的延续） | 受限（典型只读集） | 发起时的一次审批 |
-| 结果回流 | 直接对话 | TaskSettled → 前台 loop 汇报 | 交回主 agent | 完成通知 → 主 agent 新 loop 消化 |
+|          | 主 agent（Main） | Sub · fork 出生                                          | Sub · 派发出生       | bash                              |
+| -------- | ---------------- | --------------------------------------------------------- | --------------------- | --------------------------------- |
+| 本质     | 智能执行体       | 智能执行体，**继续主 agent 手头的任务**             | 智能执行体，做新指派  | 哑进程，无智能                    |
+| 出生     | 会话创建（Meta） | 忙时输入触发 fork：执行 + 快照上下文 + steer 队列整体移交 | 主 agent 工具调用派发 | 模型 run_in_background            |
+| 上下文   | 会话全量         | fork_seq 之前的快照（引用，不拷贝）                       | 任务指令 + 材料       | 无                                |
+| 权限     | 全量             | 继承主档位（它本是主的延续）                              | 受限（典型只读集）    | 发起时的一次审批                  |
+| 结果回流 | 直接对话         | TaskSettled → 前台 loop 汇报                             | 交回主 agent          | 完成通知 → 主 agent 新 loop 消化 |
 
-关键区分：**fork 出的后台 run 是「人」在干活（智能体继续决策），挂起的 bash 是「事」在跑（进程自己跑完）**——Sub 和 bash 不共享身份体系（Sub 是 AgentRuntime，bash 是 exec/ 域的进程条目），但回流同路（共用 watch_background_tasks 通知泵）。机制共享、身份不混。
+关键区分：**fork 出的后台 run 是智能执行体，继续决策推进；挂起的 bash 是哑进程，跑完即止**——Sub 和 bash 不共享身份体系（Sub 是 AgentRuntime，bash 是 exec/ 域的进程条目），但回流同路（共用 watch_background_tasks 通知泵）。机制共享、身份不混。
 
 由此，原设计的「BackgroundTask 两型 body（Run | Shell）」收敛：智能后台单元**全部是 Sub agent**（两种出生共用 AgentRuntime 主/子同型与身份三件套 id/kind/parent）；bash 独立一类，登记表里只需元数据行。
 
 三个相邻动作的分界，避免混淆：
 
-| 动作 | 语义 | 什么时候用 |
-|---|---|---|
+| 动作           | 语义               | 什么时候用                           |
+| -------------- | ------------------ | ------------------------------------ |
 | 排队（上一节） | 消息等待，执行不动 | 消息是给正在跑的任务的（补充、纠正） |
-| fork | 执行让位，任务继续 | 消息等不起，需要立刻有人应答 |
-| abort | 执行取消，任务消失 | 用户明说「停下」 |
+| fork           | 执行让位，任务继续 | 消息等不起，需要立刻有人应答         |
+| abort          | 执行取消，任务消失 | 用户明说「停下」                     |
 
-### 数据结构（2026-09-23 随统一收敛改写）
+### 数据结构
 
 **session 流里的足迹只有边界事件。** fork 发生时，session 事件流追加一条 TaskForked；任务落定时追加一条 TaskSettled（派发型 Sub 对应出生/交回事件，随子 agent 立项定义）。run 转后台之前已写进 session 流的事件（loop 开始、已输出的回复、已完成的工具结果）不删不改——append-only 原则；fork 之后的事件改道进任务私有流。用户看到的叙事是：任务的前半段 → 转后台标记 → 将来的落定摘要。
 
@@ -339,7 +383,7 @@ Interrupted 单列：daemon 重启打断的进行中任务，恢复时改标此�
 
 - **Sub 的持久登记在 session 流**（TaskForked/TaskSettled/派发事件）+ task_events 私有流（执行细节）
 - **bash 的持久登记在 background_tasks 表**（哑进程无事件流，元数据行足够）
-- **运行期枚举入口**：SessionManager 的 ActiveSession 聚合（主 runtime + Sub 注册表）+ background_tasks 表查询
+- **运行期枚举入口**：Session::roster() 聚合内存部分（主 agent + Sub 注册）+ background_tasks 表查询（hub.session_roster 补齐）
 
 **正在跑的循环怎么让位：输出改道。** fork 时 run 正在执行，不能中断它再重启（那等于丢状态）。做法是给 loop_runner 的输出端一个可切换的抽象——persist 和事件发送都经它走，fork 只是切换：
 
@@ -376,9 +420,9 @@ CREATE TABLE background_tasks (   -- bash 登记（哑进程元数据）；重�
 
 Sub 落定（TaskSettled）与 bash 完成（完成通知）共用同一个泵——watch_background_tasks 触发一轮前台 run，主 agent 对结果作答（「后台的重构跑完了，测试全过，diff 摘要如下」）。用户此刻在聊别的也不丢——汇报进入对话历史。机制共享、身份不混：泵只认「后台的东西完了」，不关心它是人还是事。
 
-### 编队登记与会话全景（2026-09-23 定稿）
+### 进程表登记与会话全景（定稿）
 
-Session 概念的编队侧：名下执行单元的登记处（进程表），交互上用户看到的「会话」就是这个全景视图：
+Session 概念的进程侧：名下执行单元的登记处（进程表），交互上用户看到的「会话」就是这个全景视图：
 
 ```
 会话 xxx
@@ -389,24 +433,24 @@ Session 概念的编队侧：名下执行单元的登记处（进程表），交
 
 登记对象与持久落点（重放恢复后全景可重建；挂着的 Sub/bash 恢复时标 Interrupted）：
 
-| 对象 | 持久登记 | 现状 |
-|---|---|---|
-| 主 agent | Meta 事件（main_agent 配置） | 已有 |
-| Sub · fork 出生 | TaskForked / TaskSettled + task_events | 本节，待实施 |
-| Sub · 派发出生 | 出生/交回事件（变体随子 agent 立项定义） | 待立项 |
-| bash | background_tasks 表 + 启动恢复（running → interrupted） | 2026-09-23 已实施：登记随 spawn/落定自动落行，hub.session_roster 可枚举 |
+| 对象             | 持久登记                                                 | 现状                                                                    |
+| ---------------- | -------------------------------------------------------- | ----------------------------------------------------------------------- |
+| 主 agent         | Meta 事件（main_agent 配置）                             | 已有                                                                    |
+| Sub · fork 出生 | TaskForked / TaskSettled + task_events                   | 本节，待实施                                                            |
+| Sub · 派发出生  | 出生/交回事件（变体随子 agent 立项定义）                 | 待立项                                                                  |
+| bash             | background_tasks 表 + 启动恢复（running → interrupted） | 已实施：登记随 spawn/落定自动落行，hub.session_roster 可枚举 |
 
 ### 队列与 fork 的协作：机制、策略、显式三层
 
 队列是默认路径（上一节的设计原样落地），fork 是疏通出口。什么时候疏通，是独立的策略问题，与机制分离：
 
-| 层 | 内容 | 变更频率 |
-|---|---|---|
-| 机制 | 队列 + fork + 数据结构 | 稳定（本节） |
+| 层   | 内容                                    | 变更频率               |
+| ---- | --------------------------------------- | ---------------------- |
+| 机制 | 队列 + fork + 数据结构                  | 稳定（本节）           |
 | 策略 | 决定器：忙时输入等得起吗——排队或 fork | 高频演进，不影响机制层 |
-| 显式 | 用户手动「转后台 / 发给任务」 | 兜底，任何时候可用 |
+| 显式 | 用户手动「转后台 / 发给任务」           | 兜底，任何时候可用     |
 
-**队列迁移规则（2026-09-23 定稿）**：队列挂在执行实体（AgentRuntime）上，fork 时按去向分家——
+**队列迁移规则（定稿）**：队列挂在执行实体（AgentRuntime）上，fork 时按去向分家——
 
 - **steer 队列随 fork 出生的 Sub 走**：排队的即时纠正（「别动测试文件」）是给正在跑的那份执行的，fork 后它作为 Sub 在后台继续，纠正跟着走才有意义
 - **followUp 队列留在前台主 agent**：排队的后续任务（「干完顺便更新文档」）等的是前台对话的下一个 run，不随执行走
@@ -418,39 +462,39 @@ Session 概念的编队侧：名下执行单元的登记处（进程表），交
 - fork 触发链路：谁调用（决定器或显式动作）→ 执行封装为 Sub（子构造出生 + OutputSink 切换）→ TaskForked 落流 → 前台释放
 - Sub 的子构造与注册：AgentRuntime 子构造（分配 id、装载快照上下文）+ SessionManager 名下注册表
 - ContextManager 跨流读取的输入形态
-- UI：会话全景视图（编队登记的消费端）、fork 标记的渲染、@任务 寻址（消息注入后台 Sub 的入口）
+- UI：会话全景视图（进程表登记的消费端）、fork 标记的渲染、@任务 寻址（消息注入后台 Sub 的入口）
 - 并发上限与资源策略
 
 ## 模块边界（谁管什么）
 
 代码级模块职责：
 
-| 模块 | 职责边界 |
-|---|---|
-| loop_runner | 循环本体：loop 编排、事件广播、取消响应、失败保护 |
-| tool_executor | execute_tools：权限检查、并发执行、重排 |
-| hub | loop 的启动入口、会话生命周期、abort |
-| session/manager | 事件落库（persist 回调）、runtime 状态（令牌、配置） |
-| context/* | 一切组装相关：prompt（文案模板，2026-09-23 从 agent 根层挪入）、历史视图、压缩、计量。loop 只调 assemble 拿 StepInput |
-| provider/* | 模型域：协议适配 + registry（模型路由，原 model_registry.rs）+ retry（流式重试）；tools/mcp 为外部工具来源（原 agent/mcp.rs）——三处均于 2026-09-23 归域 |
+| 模块            | 职责边界                                                                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| loop_runner     | 循环本体：loop 编排、事件广播、取消响应、失败保护                                                                                                         |
+| tool_executor   | execute_tools：权限检查、并发执行、重排                                                                                                                   |
+| hub             | loop 的启动入口、会话生命周期、abort                                                                                                                      |
+| session/manager | 事件落库（persist 回调）、runtime 状态（令牌、配置）                                                                                                      |
+| context/*       | 一切组装相关：prompt（文案模板）、历史视图、压缩、计量。loop 只调 assemble 拿 StepInput                                     |
+| provider/*      | 模型域：协议适配 + registry（模型路由，原 model_registry.rs）+ retry（流式重试）；tools/mcp 为外部工具来源（原 agent/mcp.rs）——三处同批归域 |
 
-### 对象结构定稿（2026-09-23）
+### 对象结构
 
 术语定稿（agent = 执行实体/进程，run = 状态，见 01 §1 六词）对应的对象收拢——每个对象一句话职责，不重叠：
 
-| 对象 | 是什么 | 管什么 | 明确不管 |
-|---|---|---|---|
-| AgentState → **DaemonState**（改名挂账） | daemon 进程共享态 | hub 引用 + audio 配置 | 不碰业务逻辑 |
-| **AgentHub** | 组件装配容器 | 模型/工具/hooks/统计 + 跨会话枚举视图 + 全局事件总线 | 不做会话内部编排 |
-| **SessionManager** | 会话生命周期 | 建/查/激活/回收 | 不管执行 |
-| **Session + ContextManager** | 数据侧 | 历史账本、上下文组装、事件流 | 不管执行 |
-| **AgentRuntime** | 执行实体（「agent」，主/子同型） | 身份、队列（steer/followUp）、名下后台任务、取消令牌、运转状态（run）与落定判断 | 不持有历史（用 session 的） |
-| **AgentLoop** | loop 执行体 | 一段模型连续决策，spawn 后自灭 | 无身份、无跨步状态 |
+| 对象                                           | 是什么                           | 管什么                                                                          | 明确不管                    |
+| ---------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------- | --------------------------- |
+| **DaemonState** | daemon 进程共享态 | hub 引用 + audio 配置 | 不碰业务逻辑 |
+| **AgentHub**                             | 组件装配容器                     | 模型/工具/hooks/统计 + 跨会话枚举视图 + 全局事件总线                            | 不做会话内部编排            |
+| **SessionManager**                       | 会话生命周期                     | 建/查/激活/回收                                                                 | 不管执行                    |
+| **Session + ContextManager**             | 数据侧                           | 历史事件流、上下文组装、事件流                                                    | 不管执行                    |
+| **AgentRuntime**                         | 执行实体（「agent」，主/子同型） | 身份、队列（steer/followUp）、名下后台任务、取消令牌、运转状态（run）与落定判断 | 不持有历史（用 session 的） |
+| **AgentLoop**                            | loop 执行体                      | 一段模型连续决策，spawn 后自灭                                                  | 无身份、无跨步状态          |
 
 主/子设定：一个 session 有且只有一个主 agent（AgentRuntime 常驻、唯一接收用户输入、全量工具、输出落 session 历史）；子 agent 由主 agent 派发，任务级寿命、受限工具集（典型只读）、结果只回主 agent、不能再派（树状不生图）。身份三件套（id / kind / parent）已落地为字段，见「执行实体：AgentRuntime」节——派发流程立项时接线。
 
-**ActiveRoom 拆除（挂账，第一步已完成）**：现有 session/manager.rs 的 ActiveRoom 是数据侧（Session/event_tx）与执行侧的混合包装，room 概念退役后名不副实。已完成：ContextManager 迁入 AgentRuntime 字段（Arc<Mutex>，锁分离不变，见 03 文档）。待做：hub 的 start_chat_stream 中会话级编排（查状态/换令牌）下沉为 AgentRuntime 的方法，ActiveRoom 进一步收薄。
+**会话对象已就位**：session/manager.rs 的会话条目即 Session，持 agent 运行时 + 配置快照 + 事件通道；ContextManager 已迁入 AgentRuntime 字段（见 03）。待做：hub 的 start_chat_stream 中会话级编排（查状态/换令牌）下沉为 AgentRuntime 或 Session 的方法。
 
-**runtime 一词两用清理（挂账）**：daemon 层 AgentState.runtime 字段装的是 AgentHub，与 core 层 AgentRuntime 同词不同物。改名 DaemonState 时字段一并改叫 hub。
+**runtime 一词两用与状态命名（已完成）**：daemon 层状态类型更名 DaemonState，其字段 runtime 更名 hub（原名与 core 层 AgentRuntime 同词不同物）；core 层 SessionState 更名 AgentState（它描述的是主 agent 运行态，原名名不副实）。
 
 一个长期方向（记录在案）：loop_runner 现在 700+ 行一层，Pi 的切法是裸循环（agent-loop.ts，无状态）和会话编排（harness/，状态与持久化）分两层。下次大动 loop 时照这个方向拆。

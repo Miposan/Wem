@@ -1,11 +1,11 @@
 # ContextManager 设计（上下文管理器）
 
-> 状态：定稿。2026-08-15 成文；2026-09-23 压缩机制 v2 定稿（后台预备 + step 边界替换，已实施）+ 输入治理定稿（来源标记 + 注入区 + 所有权归位，已实施，见「输入治理」节）。承接 Session 模型（[../02-session-model.md](../02-session-model.md)）——本文定义组装层。
-> 实现与本文冲突时，要么改实现要么改文档并注明原因。
+> 状态：定稿。
+> 承接 Session 模型（[../02-session-model.md](../02-session-model.md)）的组装层。实现与文档冲突时，要么改实现要么改文档并注明原因。
 
-## 参照系：四家的压缩与计量（2026-09-06 补）
+## 参照系：四家的压缩与计量
 
-**压缩时机，防线往后备得越深越安全。** Codex 布了三道防线：发请求前本地估算、响应里读服务端实测用量、真撞上 ContextWindowExceeded 报错时兜底——兜底的关键动作是把本地估算账直接填满到窗口上限，否则同一条超限请求会被反复重试。Claude Code 在每次循环迭代的入口跑多级压缩流水线，真撞上 prompt too long 错误还有两阶段恢复。dsh 把压缩压力放在 agent/pre-step 瀑布（请求推导前施压），超限错误走 agent/request-error 瀑布统一处理。我们的现状是第一道：行动前组装时预判（估算超阈值先压再组装）。v2（2026-09-23 定稿）把这一道异步化：soft 线后台预备、hard 线同步兜底——比 Codex 的防线更前移，压缩与执行重叠进行。已规划的增强：报错兜底 + 记账填满。
+**压缩时机，防线往后备得越深越安全。** Codex 布了三道防线：发请求前本地估算、响应里读服务端实测用量、真撞上 ContextWindowExceeded 报错时兜底——兜底的关键动作是把本地估算账直接填满到窗口上限，否则同一条超限请求会被反复重试。Claude Code 在每次循环迭代的入口跑多级压缩流水线，真撞上 prompt too long 错误还有两阶段恢复。dsh 把压缩压力放在 agent/pre-step 瀑布（请求推导前施压），超限错误走 agent/request-error 瀑布统一处理。我们的现状是第一道：行动前组装时预判（估算超阈值先压再组装）。v2（定稿）把这一道异步化：soft 线后台预备、hard 线同步兜底——比 Codex 的防线更前移，压缩与执行重叠进行。已规划的增强：报错兜底 + 记账填满。
 
 **摘要质量，结构化程度决定恢复能力。** Pi 的 checkpoint prompt 是固定六段（Goal / Constraints / Progress / Key Decisions / Next Steps / Critical Context），明确写给「下一个接手的 LLM」看——本设计的 checkpoint 提示词即源于此，已落地。Pi 还有两条我们没做的：二次压缩不从头再摘，而是按 UPDATE_INSTRUCTIONS 把新进展并进原有结构；每次压缩记录本次涉及的 readFiles / modifiedFiles，多轮压缩间累计继承，文件操作史不丢。这两条是压缩质量的下一个台阶。
 
@@ -14,7 +14,7 @@
 ## 定位与职责：四合一
 
 **ContextManager 是为 agent 服务的特殊实体：每次 agent 行动（loop）前的上下文，由它全权处理。**
-**它是内存上下文的拥有者——治理者拥有治理对象**（2026-09-23 所有权归位：此前消息视图
+**它是内存上下文的拥有者——治理者拥有治理对象**。归属理由：此前消息视图
 挂在 Session 上、管理器组装时 clone 来用，治理结果一步一丢；现在 context 字段
 （Vec&lt;ViewedMessage&gt;，带来源）是管理器自己的状态，折叠 / 截断 / 分账结果持续有效）。
 
@@ -23,25 +23,25 @@
 | 职责 | 吸收自 | 说明 |
 |---|---|---|
 | 组装 | prompt.rs 组装段 + loop 的 prepare_turn | 来源分层管线 + 预算仲裁 |
-| 验证 | （2026-08-20 新增）组装出口产物质检 | tool_use↔tool_result 配对、超长 tool_result 截断修正；未来 hook/记忆注入后的结构校验也归这里 |
+| 验证 | （新增）组装出口产物质检 | tool_use↔tool_result 配对、超长 tool_result 截断修正；未来 hook/记忆注入后的结构校验也归这里 |
 | 压缩 | compressor.rs 整体 | LLM 摘要 + boundary 追加（自身的预算手段） |
 | 计量 | loop 的 `current_context_used` + Usage 事件 | 估算 + provider 真实 usage 校准，快照单一来源 |
 
 **实例粒度：per-agent**（主/子 agent 各自的预算与压缩状态；子 agent 派发时随 AgentRuntime 构造）。
 不持久化——状态从事件流派生（boundary 在流里，用量可从 usage 事件重算）。
-实施注记（2026-09-23 更新）：由 **AgentRuntime 持有**（`Arc<Mutex<ContextManager>>` 字段）——
+实施注记（更新）：由 **AgentRuntime 持有**（`Arc<Mutex<ContextManager>>` 字段）——
 锁分离不受影响：ContextManager 有自己的锁，assemble 含 provider 长 await 时
-审批/去重等运行时操作走 runtime 锁，互不阻塞。此前由 ActiveRoom 持有，
-随 ActiveRoom 拆除（第一步）迁入。
+审批/去重等运行时操作走 runtime 锁，互不阻塞。此前由会话条目持有，
+随所有权归位迁入 AgentRuntime。
 
-## 输入治理：来源标记 + 注入区（2026-09-23 定稿，已实施）
+## 输入治理：来源标记 + 注入区（已实施）
 
-两个配套机制：**来源标记是账目，组装关口是记账的入口**——任何输入要影响 step 上下文，
+两个配套机制：来源标记为每条输入提供归因，组装关口是所有输入的必经之路——任何输入要影响 step 上下文，
 只有管理器的组装这一条路。
 
 ### 所有权分界（数据流纪律）
 
-一句话：**事实写一次（Session 账本），上下文现组装（ContextManager），step 只见成品（StepInput）**。
+一句话：**事实写一次（Session 事件流），上下文现组装（ContextManager），step 只见成品（StepInput）**。
 
 | 状态 | 所有者 | 说明 |
 |---|---|---|
@@ -49,9 +49,9 @@
 | 内存上下文（消息列表带来源 + 注入区 + 计量 + 压缩状态） | **ContextManager** | 治理者拥有治理对象；per-agent；重放重建喂回 |
 | StepInput | 无主 | 每步组装的成品，消费即弃 |
 
-同步纪律：产生点一个动作两步——persist 落账本 + append_message 进管理器内存上下文。
+同步纪律：产生点一个动作两步——persist 落事件流 + append_message 进管理器内存上下文。
 恢复：derive_messages 重放（应用折叠规则）→ 经 AgentRuntime 构造喂给管理器
-（initial_context 参数）。Session 句柄已退役——运行期只需要 session_id 字符串（AgentRuntime 持有），消息投影在 ContextManager，持久化在 SessionManager；ActiveRoom 改名 ActiveSession 且只剩 runtime + 配置快照 + 事件通道。
+（initial_context 参数）。Session 句柄已退役——运行期只需要 session_id 字符串（AgentRuntime 持有），消息投影在 ContextManager，持久化在 SessionManager；运行期条目是 Session 对象（持 runtime + 配置快照 + 事件通道）。
 
 ### 来源标记（MessageSource）
 
@@ -66,7 +66,7 @@
 | Hook | hook 注入的上下文（不落流） | 按注入方声明 |
 | Compact | 压缩摘要（派生 boundary 头部；管理器生成） | 最底（再压缩的原料） |
 
-落点：SessionEvent::Message 事件变体带 source（账本标注，serde default None 兼容旧流；
+落点：SessionEvent::Message 事件变体带 source（事件流标注，serde default None 兼容旧流；
 None = assistant，模型产出非输入）。ViewedMessage（message + source）是管理器内存上下文
 的元素——组装、仲裁、截断、分账全程带来源操作，出口投影剥掉，Vec&lt;Message&gt; 给模型
 （Message 类型零改动，三协议投影零改动）。
@@ -74,19 +74,19 @@ None = assistant，模型产出非输入）。ViewedMessage（message + source�
 旧流归位（不兼容、按语义）：无 source 的事件派生时内容含 tool_result 块 → ToolResult；
 actor=system 的旧环境消息跳过（环境现现场重采）；其余 → User。
 
-### 账本 vs 注入：信息进上下文的两条路
+### 事件流 vs 注入：信息进上下文的两条路
 
-**账本只记事实，状态走注入区**：
+**事件流只记事实，状态走注入区**：
 
 | 来源 | 受理时机 | 落流？ | 管理方式 |
 |---|---|---|---|
-| 用户消息 | send 时 | 落流 | persist + append → 账本（发生过的事实，重放可还原） |
-| 工具结果 | 执行完成即刻 | 落流 | persist + append → 账本（配对不变量 + 重放需要） |
+| 用户消息 | send 时 | 落流 | persist + append → 事件流（发生过的事实，重放可还原） |
+| 工具结果 | 执行完成即刻 | 落流 | persist + append → 事件流（配对不变量 + 重放需要） |
 | 环境更新 | 组装时现场采集 | **不落流** | 注入区：diff 出变化 → 合入本次发送视图 |
 | hook 上下文 | 组装时领取 | **不落流** | 注入区：每次组装现取现用 |
 
-环境改注入是行为变更（2026-09-23）：此前环境更新落流、永久占历史预算、只能靠仲裁丢弃；
-现在环境是当前状态不是历史事实，旧值不再占账本，重放会话时现场重采——语义本就更对。
+环境走注入区不进事件流：此前环境更新落流、永久占历史预算、只能靠仲裁丢弃；
+现在环境是当前状态不是历史事实，旧值不再占事件流，重放会话时现场重采——语义本就更对。
 
 ### 计量分账
 
@@ -101,7 +101,7 @@ TUI /status 的 breakdown 行（「上下文被什么吃掉了」）。这是预
 
 ## 接口
 
-（2026-09-23 随所有权归位更新为实施后形态）
+（随所有权归位更新为实施后形态）
 
 ```rust
 /// 上下文管理器（组装 + 压缩 + 计量 + 内存上下文拥有者；per-agent 实例）
@@ -141,23 +141,23 @@ pub struct AssembleRequest {
     pub user_context: UserContext,
     pub agent_config: AgentConfig,
     pub tools: Arc<ToolRegistry>,
-    pub provider: Arc<dyn Provider>,
+    pub provider: Option<Arc<dyn Provider>>,  // None = 模型未注册：跳过压缩，其余照常组装
     pub model: String,
-    pub persist: PersistFn,        // boundary 落流走账本唯一写路径
+    pub persist: PersistFn,        // boundary 落流走事件流唯一写路径
 }
 
+/// 只装给模型的东西：计量快照按需从 snapshot() 取，
+/// 压不动警告位由 take_compact_stalled() 取走
 pub struct AssembledContext {
     pub system: String,            // 静态基底 + 初始环境快照
     pub messages: Vec<Message>,    // 出口投影（来源已剥；模型只见此形态）
     pub tool_defs: Vec<ToolDef>,
-    pub usage: UsageSnapshot,      // 含 by_source 分账
-    pub compact_stalled: bool,     // 压不动警告位（loop 广播 SystemNotice）
 }
 ```
 
 **重组频率：每 step 组装一次**（run() 每圈调 prepare_step）；工具结果 append 后，
 下一步组装从内存上下文 + 注入区现场合成——压缩预判与环境变化因此每步都能吃到。
-（2026-09-23 修正：原表述「每 loop 组装一次、loop 内只增量追加」与实现不符。）
+（修正：原表述「每 loop 组装一次、loop 内只增量追加」与实现不符。）
 
 实现注记：估算在每次 assemble 时全量重算（无增量状态），calibrate 记录 provider
 真实值作 snapshot 的下限锚点——增量计量在预算吃紧成为实际问题时再补。
@@ -185,14 +185,14 @@ pub struct AssembledContext {
 | 时间 | 高 | — | **不注入**，模型经 current_time 工具自查 |
 
 一句话规则：**除时间外，变化时都注入更新；频率只决定进不进初始快照。**
-（2026-09-23 变更：注入不再落流——环境消息从此不进账本，见「输入治理」节。）
+（变更：注入不再落流——环境消息从此不进事件流，见「输入治理」节。）
 
 反面模式（禁止回归）：把环境信息拼进用户消息文本——永久进历史、旧值烧 token、
 变化延迟生效（Wem 旧实现的坑，已列入退役清单）。
 
 ## 压缩与计量
 
-### 压缩机制 v2：后台预备 + step 边界替换（2026-09-23 定稿，已实施）
+### 压缩机制 v2：后台预备 + step 边界替换（已实施）
 
 压缩与执行**重叠**进行，前端无感。两级阈值：
 
@@ -218,7 +218,7 @@ pub struct AssembledContext {
 **压缩期间历史还在长**——这正是「无感」的实现方式：不阻止执行追加，折叠时把新增部分
 保留在尾部。
 
-六项拍板（2026-09-23 逐题确认）：
+六项拍板（逐题确认）：
 
 | 事项 | 决定 |
 |---|---|
@@ -282,7 +282,7 @@ pub struct ContextPolicy {
 | loop_runner 的 prepare_turn 三段 | 删除；loop 调 `assemble()` |
 | loop 的 `current_context_used`（AtomicU32） | 迁入 budget + calibrate |
 | AgentEvent::Usage 发射点 | 从 ContextManager snapshot 出 |
-| `get_context_remaining` 工具 | （2026-09-23 已删：上下文感知归 ContextManager 装配职责，不对模型暴露工具） |
+| `get_context_remaining` 工具 | （已删：上下文感知归 ContextManager 装配职责，不对模型暴露工具） |
 | TUI send_pending_message 的环境拼接 | **删除**；环境经 update_context 通道进组装器 |
 | web 端同类拼接 | 同上（若存在） |
 
@@ -294,7 +294,7 @@ TUI/web 环境拼接退役。
 不落地：记忆自动附着（空位）、群聊多 agent 视角过滤（actor 字段预留）、
 移动端策略（policy 机制就位）、trait 抽象（触发条件见 §一）。
 
-**v2 待实施清单**（2026-09-23 定稿，按序）：soft/hard 双阈值与 compact_model 等
+**v2 待实施清单**（按序）：soft/hard 双阈值与 compact_model 等
 policy 新字段；共用触发检查（calibrate + assemble 出口）；后台压缩任务（快照拷贝、
 会话级取消令牌、待应用槽）；assemble 开头应用检查；压不动计数与警告；
 压缩状态字段（协议 + 状态栏标记）。实施时同步压缩「每 loop 组装一次」等旧表述

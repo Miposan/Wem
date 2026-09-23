@@ -1,11 +1,11 @@
 # Daemon 服务形态（wem-daemon）
 
-> 状态：定稿。2026-08-22 首次成文，同日重写为完整版。
-> 本文档是服务层的实施蓝图；实现与文档冲突时，要么改实现要么改文档并注明原因。
+> 状态：定稿。
+> 实现与文档冲突时，要么改实现要么改文档并注明原因。
 
-## 这份文档管什么
+## 定位
 
-wem-daemon（约 NaN 行）：进程形态、生命周期、访问边界、接口面。它是个薄壳——业务逻辑全在 wem-core，这里只有初始化编排、连接管理和文件监视。打开 ws/ 目录应该只看到转发和投影，看到业务逻辑就是放错了地方（有一个例外：agent.config.read 的 key 打码是服务边界的投影行为，算转发的一部分）。
+wem-daemon：进程形态、生命周期、访问边界、接口面。它是个薄壳——业务逻辑全在 wem-core，这里只有初始化编排、连接管理和文件监视。打开 ws/ 目录应该只看到转发和投影，看到业务逻辑就是放错了地方（有一个例外：agent.config.read 的 key 打码是服务边界的投影行为，算转发的一部分）。
 
 ## 进程模型：一个 exe，两种模式
 
@@ -14,7 +14,7 @@ wem-daemon（约 NaN 行）：进程形态、生命周期、访问边界、接�
 - `wem`（默认）：终端界面。启动时探测端口，daemon 没在跑就 spawn 自己加 daemon 参数拉起来
 - `wem daemon`：服务模式。完整内核（AgentHub：房间管理、模型路由、工具注册表、hook 引擎）加 HTTP/WS 接口
 
-走到这个形态的路（2026-08-20 拍板）：最初是 wem 和 wem-daemon 两个 exe——TUI 启动要先编译 daemon 再跑 TUI 两步，分发拷两个文件。考虑过单二进制硬链接双名（busybox 模式）和维持双 exe，最后选了子命令（Codex 同款：一个 codex 二进制多子命令）。当时记录的教训：2026-08-14 曾立规矩「一个二进制两种模式是偷懒」，后来认识到那否定的其实是「一个进程身份混杂」（既是服务又是客户端），子命令模式进程身份依然单一——文件入口多和身份单一不冲突。
+走到这个形态的路：最初是 wem 和 wem-daemon 两个 exe——TUI 启动要先编译 daemon 再跑 TUI 两步，分发拷两个文件。考虑过单二进制硬链接双名（busybox 模式）和维持双 exe，最后选了子命令（Codex 同款：一个 codex 二进制多子命令）。当时的教训：曾立规矩「一个二进制两种模式是偷懒」，后来认识到那否定的其实是「一个进程身份混杂」（既是服务又是客户端），子命令模式进程身份依然单一——文件入口多和身份单一不冲突。
 
 **服务是唯一的状态权威。** 所有会话、所有 agent 状态在 daemon 里。TUI 和桌面端随时可以崩掉重开——状态不丢，重连接上流。这是多端架构的地基（完整调研见 multi-client-architecture.md）。
 
@@ -34,11 +34,11 @@ wem-daemon（约 NaN 行）：进程形态、生命周期、访问边界、接�
 - **60 秒宽限**挡正常重启的间隙：TUI 关了马上重开、桌面端热重载，几秒的断连不该杀 daemon。宽限期里有人回连就重置
 - **has_active_work 的 try_lock 技巧**：runtime 锁被 loop 主流程占着本身就说明在干活，锁拿不到直接算活跃
 
-## 访问边界：回环绑定，无握手鉴权（2026-09-06 变更）
+## 访问边界：回环绑定，无握手鉴权
 
 daemon 只监听 127.0.0.1——回环绑定即访问边界，/ws 握手不校验身份。
 
-曾有 token 鉴权（数据目录 token 文件 + WS 握手 ?token= 校验 + 恒时比较），防的威胁是本机浏览器里的恶意网页连 127.0.0.1:6809 借 agent 执行命令。2026-09-06 应产品决策整链移除（wem-protocol auth 模块、握手校验、Electron daemon:token IPC、TUI 连接参数一并删除）。若未来要找回这层防护，最小方案是 WS 握手校验 Origin 头（浏览器无法伪造 Origin），不必恢复 token 文件。
+曾有 token 鉴权（数据目录 token 文件 + WS 握手 ?token= 校验 + 恒时比较），防的威胁是本机浏览器里的恶意网页连 127.0.0.1:6809 借 agent 执行命令。应产品决策整链移除（wem-protocol auth 模块、握手校验、Electron daemon:token IPC、TUI 连接参数一并删除）。若未来要找回这层防护，最小方案是 WS 握手校验 Origin 头（浏览器无法伪造 Origin），不必恢复 token 文件。
 
 ## 版本协商：两个标识各管一件事
 
@@ -59,7 +59,7 @@ MCP 连接策略：启动时逐 server 独立连接，单个失败记 warn 跳�
 
 **HTTP 只剩一个：GET /api/v1/health**，返回 status 加两个版本号，免鉴权（探活发生在拿到 token 之前，且只回状态无敏感数据）。Electron main 的 daemon 探活用。
 
-历史上 HTTP 还承载过 /api/v1/settings（Electron 时代的遗留，Bearer 鉴权中间件加 CORS 一整套就是为它服务的）。2026-08-22 迁到 WS（settings.get / settings.set 两个 RPC，settings.json 的 KV 读写），HTTP 面收缩到只剩 health，require_token 中间件和 CORS 配置随之删除——web 端的 axios 基座也退役了，renderer 全走 WS。
+历史上 HTTP 还承载过 /api/v1/settings（Electron 时代的遗留，Bearer 鉴权中间件加 CORS 一整套就是为它服务的）。后迁到 WS（settings.get / settings.set 两个 RPC，settings.json 的 KV 读写），HTTP 面收缩到只剩 health，require_token 中间件和 CORS 配置随之删除——web 端的 axios 基座也退役了，renderer 全走 WS。
 
 **WS（/ws）承载其余一切**：JSON-RPC 命名空间见 protocol.md。每连接一个 agent 事件转发任务（订阅 hub 的全局事件流，按连接推送）——事件推送与连接解耦，客户端断线重连后新连接自动接上流。
 
@@ -76,6 +76,6 @@ MCP 连接策略：启动时逐 server 独立连接，单个失败记 warn 跳�
 | ws/knowledge_rpc | documents / blocks 命名空间 |
 | ws/broadcaster | 知识库变更（StoreEvent）→ 全部连接的 notification 广播 |
 | settings | settings.json 读写（后端不关心 schema，前端管校验） |
-| config_file | wem.json 的查找、解析、快照、原子写（2026-08-27 从 protocol 下沉） |
+| config_file | wem.json 的查找、解析、快照、原子写（从 protocol 下沉） |
 | config_watcher | 文件监视、防抖、读新配置传给 hub.reload_config |
 | logging | 文件日志（daily 滚动）加 dev 模式控制台输出 |

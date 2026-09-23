@@ -30,23 +30,22 @@ pub struct AssembleRequest {
     pub agent_config: AgentConfig,
     /// 工具注册表（tool_defs 生成 + 预算计量）
     pub tools: Arc<ToolRegistry>,
-    /// 摘要压缩用的 provider（按会话当前模型路由）
-    pub provider: Arc<dyn Provider>,
+    /// 摘要压缩用的 provider（按会话当前模型路由）。None = 模型未注册：
+    /// 跳过压缩，其余照常组装——上下文组装本身不依赖 provider
+    pub provider: Option<Arc<dyn Provider>>,
     /// 模型名（压缩摘要请求用）
     pub model: String,
     /// 会话事件写入回调（boundary 落流走账本唯一写路径）
     pub persist: PersistFn,
 }
 
-/// 组装产物：本次行动发给 LLM 的完整上下文
+/// 组装产物：本次行动发给 LLM 的上下文。只装给模型的东西（system /
+/// messages / tool_defs）——计量快照与压缩警告位不在这里：前者按需从
+/// snapshot() 取，后者由 take_compact_stalled() 取走
 pub struct AssembledContext {
     pub system: String,
     pub messages: Vec<Message>,
     pub tool_defs: Vec<ToolDef>,
-    pub usage: UsageSnapshot,
-    /// 本次组装应用了后台压缩但压不动（达 compact_max_retries）——
-    /// 调用方（loop）据此广播警告，此后不再自动触发压缩
-    pub compact_stalled: bool,
 }
 
 /// 后台压缩的状态（v2：后台预备 + step 边界替换；全部内存态，不持久化——
@@ -62,6 +61,8 @@ pub(crate) struct CompactState {
     /// 连续压不动计数：应用压缩后用量仍超 soft 线则 +1，低于则清零；
     /// 达到 compact_max_retries 后不再自动触发（警告已发，需换大窗口模型）
     no_progress: usize,
+    /// 压不动警告待发（达上限时置位，loop 组装后取走广播一次）
+    stalled: bool,
 }
 
 /// 上下文管理器（per-agent 实例，由 AgentRuntime 持有）——内存上下文的
@@ -217,18 +218,24 @@ impl ContextManager {
     }
 
     /// 记录一次压缩应用后的效果（应用发生的那个 assemble 末尾、reestimate 之后调用）：
-    /// 仍超 soft 线 = 压不动（+1），低于则清零。返回是否达到警告线
-    /// （达到后 should_schedule_compact 拒绝再触发，警告由 loop 广播）
-    pub(crate) fn record_compact_effect(&mut self) -> bool {
+    /// 仍超 soft 线 = 压不动（+1），低于则清零。达上限时置警告标记
+    /// （此后 should_schedule_compact 拒绝再触发，标记由 loop 取走广播）
+    pub(crate) fn record_compact_effect(&mut self) {
         let used = self.usage_state.snapshot(self.max_context_tokens, CompactStatus::Idle).used;
         let soft = (self.max_context_tokens as f32 * self.policy.compact_soft_threshold) as u32;
         if used >= soft {
             self.compact_state.no_progress += 1;
-            self.compact_state.no_progress >= self.policy.compact_max_retries
+            if self.compact_state.no_progress >= self.policy.compact_max_retries {
+                self.compact_state.stalled = true;
+            }
         } else {
             self.compact_state.no_progress = 0;
-            false
         }
+    }
+
+    /// 取走压不动警告标记（取出即清；loop 组装完这一 step 后取，广播一次）
+    pub(crate) fn take_compact_stalled(&mut self) -> bool {
+        std::mem::take(&mut self.compact_state.stalled)
     }
 
     pub fn policy(&self) -> &ContextPolicy {
@@ -323,15 +330,18 @@ mod tests {
     fn no_progress_counter_and_stall() {
         let mut cm = cm_with(ContextPolicy::default());
         cm.calibrate(900, 10);
-        // 应用后仍超 soft 线：压不动计数累加，第 2 次（=max_retries）达警告线
-        assert!(!cm.record_compact_effect());
-        assert!(cm.record_compact_effect());
+        // 应用后仍超 soft 线：压不动计数累加，第 2 次（=max_retries）置警告标记
+        cm.record_compact_effect();
+        assert!(!cm.take_compact_stalled(), "首次未达上限，无警告");
+        cm.record_compact_effect();
+        assert!(cm.take_compact_stalled(), "达上限置位，取走即清");
+        assert!(!cm.take_compact_stalled(), "已取走");
         // 达上限后拒绝再调度
         assert!(!cm.should_schedule_compact());
         // 用量降回线下：清零；用量已低，也不该再调度
         cm.calibrate(100, 10);
         cm.usage_state_reestimate(&[], "");
-        assert!(!cm.record_compact_effect());
+        cm.record_compact_effect();
         assert!(!cm.should_schedule_compact());
     }
 

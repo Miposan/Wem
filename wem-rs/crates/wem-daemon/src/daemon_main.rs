@@ -13,7 +13,7 @@ pub async fn run_daemon(
     crate::logging::init();
     let ctx = crate::init::init().await;
     // wem.json 变更自动热重载（providers/hooks 下一轮 loop 生效，无感）
-    crate::config_watcher::spawn(ctx.agent_state.clone());
+    crate::config_watcher::spawn(ctx.daemon_state.clone());
     let addr = format!("{host}:{port}");
     crate::server::run_server(&addr, ctx).await
 }

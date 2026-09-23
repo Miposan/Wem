@@ -1,10 +1,9 @@
 # Session 会话模型设计
 
-> 状态：定稿。2026-08-15 成文，2026-09-06 术语归位（chat_room 曾被用作
-> session 概念，全链路正名为 session；chat_room 一词保留给容器概念）。
-> 本文档是实施的唯一蓝图；实现与本文冲突时，要么改实现要么改文档并注明原因。
+> 状态：定稿。chat_room 是容器概念，session 是对话段。
+> 实现与文档冲突时，要么改实现要么改文档并注明原因。
 
-## 术语层级（2026-09-06 拍板）
+## 术语层级
 
 | 概念 | 定义 |
 |------|------|
@@ -114,7 +113,7 @@ session 改造只动材料层与容器；组装器接口（`derive_messages(room
 | `save_messages`（全量重写） | `append`（事件追加，逐条落盘） |
 | `restore_from_db`（全量装载） | 删除；`load_session` 惰性装载 |
 
-workspace 绑定与项目锚定：room 按 workspace（目录）分组，`workspace = NULL` 为全局 room（主人格场景预留，不特化）。2026-08 起补齐项目概念（对齐 Codex）：写入前经 `normalize_workspace`（canonicalize + 去 Windows verbatim 前缀）归一；`sessions.list` 支持按 workspace 过滤；`projects.list` 聚合出项目列表（房间数 + 最近活跃）。项目根解析与纯函数在 wem-protocol/src/project.rs（三端共用）。
+workspace 绑定与项目锚定：room 按 workspace（目录）分组，`workspace = NULL` 为全局 room（主人格场景预留，不特化）。项目概念（对齐 Codex）：写入前经 `normalize_workspace`（canonicalize + 去 Windows verbatim 前缀）归一；`sessions.list` 支持按 workspace 过滤；`projects.list` 聚合出项目列表（房间数 + 最近活跃）。项目根解析与纯函数在 wem-protocol/src/project.rs（三端共用）。
 
 ## 实施边界
 

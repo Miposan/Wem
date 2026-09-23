@@ -1,6 +1,6 @@
 //! Agent — AI Agent 子系统
 //!
-//! 对象结构（详见 docs/agent-loop/02-loop.md「模块边界」）：
+//! 对象结构（详见 docs/agent-loop/02-Agent架构概览.md「模块边界」）：
 //! - hub — AgentHub：组件装配容器（模型/工具/hooks/统计 + 全局事件总线 + 热重载）
 //! - runtime — 执行域：AgentRuntime（实体）+ AgentLoop（循环本体）+ execute_tools（工具执行段）
 //! - provider — 模型域：协议适配 + registry（模型路由）+ retry（流式重试）

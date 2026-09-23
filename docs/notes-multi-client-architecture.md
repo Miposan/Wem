@@ -117,12 +117,12 @@ Wem 把常驻 daemon 当主路径（终端 + 桌面端实时共享同一批本�
 - 有进行中的回复不算空闲（后台任务先干完）
 - 可选：被前端拉起的（带 managed 标志）才启用退休，手动启动的常驻（调试、服务器场景）
 
-Wem 已于 2026-08-19 落地此机制（宽限 60 秒，wem-daemon/src/server.rs 的 retire_when_idle）：WS 连接注册表兼作客户端计数，房间状态 Running/WaitingApproval 期间不退休，axum graceful shutdown 收尾；wem TUI 与 Electron 拉起 daemon 时均带 --managed。
+Wem 已落地此机制（宽限 60 秒，wem-daemon/src/server.rs 的 retire_when_idle）：WS 连接注册表兼作客户端计数，房间状态 Running/WaitingApproval 期间不退休，axum graceful shutdown 收尾；wem TUI 与 Electron 拉起 daemon 时均带 --managed。
 
 ## 六、Wem 的位置与结论
 
 - 组织方式与 Codex 同构：wem-core 对应 codex-core，wem-daemon 对应 app-server，「客户端只依赖 wem-protocol、不碰内核实现」用独立 crate 强制（比 Codex 的自觉依赖更硬）
-- 出厂形态（2026-08-20 起）：单二进制 wem——默认终端客户端，`wem daemon` 子命令进服务模式（对齐 Codex 一个 codex 二进制多子命令；任务管理器里两个进程同名是接受的代价，Codex 在 Windows 同样如此）。TUI 拉起后台 = spawn 自己，编译产物与分发都只有一份
+- 出厂形态：单二进制 wem——默认终端客户端，`wem daemon` 子命令进服务模式（对齐 Codex 一个 codex 二进制多子命令；任务管理器里两个进程同名是接受的代价，Codex 在 Windows 同样如此）。TUI 拉起后台 = spawn 自己，编译产物与分发都只有一份
 - 比 Codex 激进的一处：共享 daemon 是默认形态而非实验可选件。这是需求的直接后果——一人多端工作台，终端和桌面端要实时看同一个会话（WS 事件推送解耦已落地：断线重连即接上流、多端一致）
 - 该架构已付掉的代价：token 鉴权、版本协商、事件推送解耦、自动拉起（wem-tui/src/process.rs：探活失败 spawn 同目录 wem-daemon）
 - 孤儿进程：已解决（LSP 式退休，见上节）；开发期两步编译：README 合并命令缓解；常驻内存：几十 MB 级，可接受

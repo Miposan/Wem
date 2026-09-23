@@ -1,9 +1,9 @@
 # 持久化（事件溯源存储）
 
-> 状态：定稿。2026-08-22 首次成文，同日重写为完整版。
-> 本文档是持久化的实施蓝图；实现与文档冲突时，要么改实现要么改文档并注明原因。
+> 状态：定稿。
+> 实现与文档冲突时，要么改实现要么改文档并注明原因。
 
-## 参照系：四家的会话存储（2026-09-06 补）
+## 参照系：四家的会话存储
 
 **存储形态，两家文件两家库。** Codex 的会话是 rollout 文件：codex_home/sessions/ 目录下一个会话一个 JSONL，只追加，恢复就是重放；多端共享靠文件冷共享。Claude Code 同样是本地 JSONL，但条目之间用 parentUuid 链成链表：工具结果的父指针指向发起它的 assistant 消息，压缩截断物理链时保留 logicalParentUuid 保持逻辑可溯——用只追加的文件表达了因果树。Pi 走得更远，会话就是显式的树：每条记录带 id/parentId，支持从任意历史节点分叉（fork）、跳回历史节点重写（navigateTree），分支切换时插入摘要。
 
@@ -13,7 +13,7 @@
 
 ## 为什么是事件溯源，不是消息表
 
-最容易想到的存储是「一张 messages 表存对话」。Wem 没这么做：每个 session 存一串按 seq 递增的事件（session_events 表），消息、loop 边界、成员变更、压缩标记全部是事件。「当前对话」是从事件流派生的视图，派生结果缓存在内存（Session 结构）。
+最容易想到的存储是「一张 messages 表存对话」。Wem 没这么做：每个 session 存一串按 seq 递增的事件（session_events 表），消息、loop 边界、成员变更、压缩标记全部是事件。「当前对话」是从事件流派生的视图，派生结果缓存在内存（ContextManager 的 context 字段，见 [03-context-manager.md](03-context-manager.md)）。
 
 选事件溯源的理由，每条都有实际后果：
 
@@ -31,7 +31,7 @@ create_session 只建内存态：生成 uuid，不写数据库。首条用户消
 
 为什么：TUI 启动就建会话（接续校验后没有可接续的就新建），用户可能看一眼就退出。没聊过的会话物化了也只是一堆空行，还污染会话列表。物化的触发条件是「真的有内容了」。
 
-物化配置从 ActiveRoom 的无锁快照读——append 回调是同步的，不能碰 tokio Mutex（session/manager.rs 头注释记录了这个约束的由来）。
+物化配置从 Session 的无锁快照读——append 回调是同步的，不能碰 tokio Mutex（session/manager.rs 头注释记录了这个约束的由来）。
 
 ## 派生规则与恢复
 
@@ -54,7 +54,7 @@ SQLite 单库（wem.db，WAL 模式——多进程并发读写的基础），路
 
 ## 装载策略与内存态
 
-冷启动 + 惰性装载的完整生命周期：daemon 起来时库是冷的（只跑崩溃修复）→ 客户端 resume 触发 load_session → 会话驻留内存（ActiveRoom：session 派生视图缓存 + runtime 状态 + context manager）→ 后续读写全走内存，落库经 persist 回调（append-only）→ 会话销毁（destroy）时从内存移除加删库。
+冷启动 + 惰性装载的完整生命周期：daemon 起来时库是冷的（只跑崩溃修复）→ 客户端 resume 触发 load_session → 会话驻留内存（Session 对象：agent 运行时 + 配置快照 + 事件通道）→ 后续读写全走内存，落库经 persist 回调（append-only）→ 会话销毁（destroy）时从内存移除加删库。
 
 **persist 回调是唯一写入路径**（SessionManager 的 append_session_event）：loop 不直接碰数据库，写历史经注入的回调。这个设计让 loop 可测试（回调换成内存收集器）也让物化逻辑（首条消息触发）集中在一处。
 

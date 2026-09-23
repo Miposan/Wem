@@ -16,4 +16,4 @@ pub mod server;
 pub mod ws;
 pub mod settings;
 
-pub use state::AgentState;
+pub use state::DaemonState;

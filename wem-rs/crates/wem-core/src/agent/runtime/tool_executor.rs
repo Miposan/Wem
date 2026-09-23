@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures::StreamExt;
 
 use super::loop_runner::{AgentLoop, PendingToolCall, MAX_TOOL_CONCURRENCY};
-use wem_protocol::event::{AgentEvent, SessionState};
+use wem_protocol::event::{AgentEvent, AgentState};
 use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason};
 
 use crate::agent::permission::ToolCall;
@@ -18,13 +18,18 @@ use crate::agent::tools::{ToolContext, ToolResult};
 
 impl AgentLoop {
     /// 执行工具调用（含权限检查、并发分批、审批）。
+    /// 工作目录与工具白名单是执行侧要素（agent 级配置），不进 StepInput——
+    /// 那是模型调用的输入包；这里从 runtime 现取（短锁，本步内不变）
     pub(crate) async fn execute_tools(
         &self,
         tool_calls: &[&PendingToolCall],
-        allowed_tools: &[String],
-        working_dir: &std::path::Path,
         session_id: &str,
     ) -> Vec<(String, ToolResult)> {
+        let (working_dir, allowed_tools) = {
+            let rt = self.runtime.lock().await;
+            (rt.config.working_dir.clone(), rt.config.allowed_tools.clone())
+        };
+        let working_dir = working_dir.as_path();
         let allowed_set: HashSet<&str> = allowed_tools.iter().map(String::as_str).collect();
         let restricted = !allowed_set.is_empty();
 
@@ -297,7 +302,7 @@ impl AgentLoop {
                 args: args_val.clone(),
                 tx: approval_tx,
             });
-            rt.set_state(SessionState::WaitingApproval);
+            rt.set_state(AgentState::WaitingApproval);
         }
 
         let _ = self.event_tx.send(AgentEvent::PermissionRequired {
@@ -320,8 +325,8 @@ impl AgentLoop {
         {
             let mut rt = self.runtime.lock().await;
             rt.pending_approval = None;
-            if rt.state == SessionState::WaitingApproval {
-                rt.set_state(SessionState::Running);
+            if rt.state == AgentState::WaitingApproval {
+                rt.set_state(AgentState::Running);
             }
         }
 

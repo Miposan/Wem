@@ -19,7 +19,6 @@ pub struct EnvironmentSnapshot {
     /// 权限模式（恒 bypass；高敏项——变化必须即时注入）
     pub permission_mode: &'static str,
     /// 用户当前打开的文档（UserContext 的文档部分）
-    pub open_document: Option<String>,
     /// IDE 集成上下文（客户端经 update_context 传入）
     pub ide_context: Option<String>,
 }
@@ -36,7 +35,7 @@ pub async fn collect_environment(working_dir: &std::path::Path, user_context: &U
         git_branch,
         git_dirty,
         permission_mode: "bypass",
-        open_document: user_context.open_document_title.clone(),
+
         ide_context: user_context.ide_context.clone(),
     }
 }
@@ -55,9 +54,6 @@ impl EnvironmentSnapshot {
             s.push_str(&format!("  git_branch: {branch}{dirty}\n"));
         }
         s.push_str(&format!("  mode: {}（全自动执行；deny 规则与危险路径仍会被拦截）\n", self.permission_mode));
-        if let Some(doc) = &self.open_document {
-            s.push_str(&format!("  open_document: {doc}\n"));
-        }
         s.push_str("</environment>");
         s
     }

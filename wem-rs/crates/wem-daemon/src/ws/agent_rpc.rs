@@ -142,10 +142,10 @@ pub(super) async fn handle(
         return handle_session(m, params, state, sink).await;
     }
     // ─── agent 级信息（agent.*：模型/统计/配置）───────────────
-    let runtime = &state.agent.runtime;
+    let hub = &state.daemon.hub;
     match method {
-        "agent.model.list" => to_value(json!({ "models": runtime.list_models() })),
-        "agent.stats" => to_value(runtime.stats()),
+        "agent.model.list" => to_value(json!({ "models": hub.list_models() })),
+        "agent.stats" => to_value(hub.stats()),
         // 模型配置读（配置界面表单数据源；api_key 打码成 ***尾4，原文不外泄）
         "agent.config.read" => {
             let mut value = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
@@ -192,7 +192,7 @@ pub(super) async fn handle(
             full.as_object_mut().expect("已确认是对象").insert("agent".into(), new_agent);
             crate::config_file::write_config_value(&full).map_err(AppError::BadRequest)?;
             let cfg = crate::config_file::read_config().map_err(AppError::BadRequest)?;
-            let summary = runtime.reload_config(&cfg).map_err(AppError::BadRequest)?;
+            let summary = hub.reload_config(&cfg).map_err(AppError::BadRequest)?;
             crate::config_file::commit_config(cfg);
             to_value(json!({
                 "ok": true,
@@ -220,7 +220,7 @@ pub(super) async fn handle(
             "protocol_version": wem_protocol::jsonrpc::PROTOCOL_VERSION,
         })),
         // ─── 项目聚合（projects.*）─────────────────────────────
-        "projects.list" => to_value(json!({ "projects": runtime.list_projects() })),
+        "projects.list" => to_value(json!({ "projects": hub.list_projects() })),
         _ => Err(AppError::BadRequest(format!("未知 method: {method}（METHOD_NOT_FOUND）"))),
     }
 }
@@ -231,21 +231,21 @@ async fn handle_sessions(
     params: &Value,
     state: &WsState,
 ) -> Result<Value, AppError> {
-    let runtime = &state.agent.runtime;
+    let hub = &state.daemon.hub;
     match method {
         "create" => {
             let r: CreateSessionRequest = decode(params)?;
-            let id = runtime.create_session(r.into());
+            let id = hub.create_session(r.into());
             to_value(json!({ "session_id": id }))
         }
         "list" => {
             let p: ListSessionsParams = decode(params).unwrap_or_default();
             let ws = p.workspace.as_deref().filter(|w| !w.is_empty());
-            to_value(json!({ "sessions": runtime.list_session_summaries(ws) }))
+            to_value(json!({ "sessions": hub.list_session_summaries(ws) }))
         }
         "get" => {
             let p: SessionIdParams = decode(params)?;
-            let messages = runtime
+            let messages = hub
                 .session_messages(&p.session_id)
                 .await
                 .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
@@ -253,7 +253,7 @@ async fn handle_sessions(
         }
         "destroy" => {
             let p: SessionIdParams = decode(params)?;
-            to_value(json!({ "ok": runtime.destroy_session(&p.session_id) }))
+            to_value(json!({ "ok": hub.destroy_session(&p.session_id) }))
         }
         "set_model" => {
             let p: SetModelParams = decode(params)?;
@@ -270,13 +270,13 @@ async fn handle_sessions(
                 )));
             }
             if let Some(m) = &p.model {
-                runtime
+                hub
                     .set_session_model(&p.session_id, m.clone())
                     .await
                     .map_err(AppError::BadRequest)?;
             }
             if let Some(t) = p.thinking {
-                runtime
+                hub
                     .set_session_thinking(&p.session_id, t)
                     .await
                     .map_err(AppError::BadRequest)?;
@@ -296,21 +296,21 @@ async fn handle_session(
     state: &WsState,
     sink: &WsSink,
 ) -> Result<Value, AppError> {
-    let runtime = &state.agent.runtime;
+    let hub = &state.daemon.hub;
     match method {
         "send" => {
             let p: ChatParams = decode(params)?;
-            let runtime = runtime.clone();
+            let hub = hub.clone();
             let sink = sink.clone();
             tokio::spawn(async move {
-                push_chat(runtime, &p.session_id, p.message, p.request_id, sink).await;
+                push_chat(hub, &p.session_id, p.message, p.request_id, sink).await;
             });
             to_value(json!({ "ok": true }))
         }
         // 权限规则快照（/permissions：deny 组在前，组内按来源优先级）
         "permissions" => {
             let p: SessionIdParams = decode(params)?;
-            let rules = runtime
+            let rules = hub
                 .list_permissions(&p.session_id)
                 .await
                 .map_err(AppError::BadRequest)?;
@@ -319,7 +319,7 @@ async fn handle_session(
         // 手动压缩（/compact：与自动压缩同一条管线）
         "compact" => {
             let p: SessionIdParams = decode(params)?;
-            runtime
+            hub
                 .force_compact(&p.session_id)
                 .await
                 .map_err(AppError::BadRequest)?;
@@ -327,7 +327,7 @@ async fn handle_session(
         }
         "resolve_permission" => {
             let p: ResolvePermissionParams = decode(params)?;
-            runtime
+            hub
                 .resolve_permission(&p.session_id, p.decision)
                 .await
                 .map_err(|e| AppError::Internal(format!("{e:?}")))?;
@@ -335,12 +335,12 @@ async fn handle_session(
         }
         "abort" => {
             let p: SessionIdParams = decode(params)?;
-            runtime.abort_session(&p.session_id).await;
+            hub.abort_session(&p.session_id).await;
             to_value(json!({ "ok": true }))
         }
         "update_context" => {
             let p: UpdateContextParams = decode(params)?;
-            runtime
+            hub
                 .update_user_context(&p.session_id, p.context)
                 .await
                 .map_err(|e| AppError::Internal(format!("{e:?}")))?;

@@ -11,7 +11,7 @@ use std::sync::{Arc, RwLock};
 
 use tokio::sync::{broadcast, Mutex};
 
-use wem_protocol::event::{AgentEvent, SessionState};
+use wem_protocol::event::{AgentEvent, AgentState};
 use wem_protocol::config::Config;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::AgentConfig;
@@ -20,7 +20,7 @@ use crate::agent::runtime::loop_runner::{AgentLoop, PersistFn};
 use crate::agent::provider::ModelRegistry;
 use crate::agent::session::events::SessionEvent;
 use crate::agent::runtime::AgentRuntime;
-use crate::agent::session::SessionManager;
+use crate::agent::session::{RosterEntry, SessionManager, SessionRoster};
 use crate::agent::tools::ToolRegistry;
 
 // 默认上下文窗口上限在 wem-protocol::context（窗口是模型属性，
@@ -125,17 +125,11 @@ impl AgentHub {
     /// 名下执行单元一览——主 agent 状态 + Sub agent（fork/派发，随实施填充）
     /// + 后台 bash（登记表）。不装载会话（快照语义：不在内存 = 无主 agent 运行态）
     pub async fn session_roster(&self, id: &str) -> Option<SessionRoster> {
-        let rt = self.get_runtime(id)?;
-        let main = {
-            let r = rt.lock().await;
-            let state = format!("{:?}", r.state).to_lowercase();
-            RosterEntry {
-                id: r.id.clone(),
-                summary: state.clone(),
-                status: state,
-            }
-        };
-        let background_bash = self.tools.background_manager()
+        let session = self.session_manager.get_session(id)?;
+        // 内存部分（主 agent + Sub 注册）由会话对象自己给
+        let mut roster = session.roster().await;
+        // 后台 bash 的登记在表里，这里补齐（会话对象不碰 DB）
+        roster.background_bash = self.tools.background_manager()
             .list_rows_by_session(id)
             .into_iter()
             .map(|row| RosterEntry {
@@ -144,12 +138,7 @@ impl AgentHub {
                 status: row.status,
             })
             .collect();
-        Some(SessionRoster {
-            main_agent: main,
-            // fork 出生 / 派发出生的 Sub：随 fork 与子 agent 实施接入
-            sub_agents: Vec::new(),
-            background_bash,
-        })
+        Some(roster)
     }
 
     // ─── Chat ─────────────────────────────────────────────────
@@ -179,24 +168,24 @@ impl AgentHub {
                 if rt.is_request_processed(req_id) {
                     return Err(StartChatError::DuplicateRequestId);
                 }
-                if matches!(rt.state, SessionState::Running | SessionState::WaitingApproval) {
+                if matches!(rt.state, AgentState::Running | AgentState::WaitingApproval) {
                     if rt.active_request_id() == Some(req_id) {
                         idempotent_retry = true;
                     } else {
                         return Err(StartChatError::SessionBusy);
                     }
                 } else {
-                    rt.set_state(SessionState::Running);
+                    rt.set_state(AgentState::Running);
                     rt.begin_request(Some(req_id.to_string()));
                     // 新一轮：换全新取消令牌（CancellationToken 一次取消即永久，
                     // 不换则上一轮 abort 的旧令牌会让本轮 loop 一起步就退出）
                     rt.cancel = tokio_util::sync::CancellationToken::new();
                 }
             } else {
-                if matches!(rt.state, SessionState::Running | SessionState::WaitingApproval) {
+                if matches!(rt.state, AgentState::Running | AgentState::WaitingApproval) {
                     return Err(StartChatError::SessionBusy);
                 }
-                rt.set_state(SessionState::Running);
+                rt.set_state(AgentState::Running);
                 rt.begin_request(None);
                 rt.cancel = tokio_util::sync::CancellationToken::new();
             }
@@ -241,8 +230,8 @@ impl AgentHub {
             let mut rt = runtime.lock().await;
             let pending = rt.pending_approval.take()
                 .ok_or(ResolvePermissionError::NoPendingApproval)?;
-            if rt.state == SessionState::WaitingApproval {
-                rt.set_state(SessionState::Running);
+            if rt.state == AgentState::WaitingApproval {
+                rt.set_state(AgentState::Running);
             }
             pending
         };
@@ -291,12 +280,12 @@ impl AgentHub {
             .ok_or_else(|| "会话不存在".to_string())?;
         let cm = {
             let mut rt = runtime.lock().await;
-            if matches!(rt.state, wem_protocol::event::SessionState::Running
-                | wem_protocol::event::SessionState::WaitingApproval) {
+            if matches!(rt.state, wem_protocol::event::AgentState::Running
+                | wem_protocol::event::AgentState::WaitingApproval) {
                 return Err("会话进行中，完成当前回复后再压缩".to_string());
             }
             // 占位（不发事件）：压缩期间 start_chat 因 Running 拒绝新 loop
-            rt.set_state(wem_protocol::event::SessionState::Running);
+            rt.set_state(wem_protocol::event::AgentState::Running);
             rt.context_manager.clone()
         };
 
@@ -324,7 +313,7 @@ impl AgentHub {
             Err(e) => Err(e),
         };
         // 恢复空闲（成功失败都恢复——占位只为了压缩期间的互斥）
-        runtime.lock().await.set_state(wem_protocol::event::SessionState::Idle);
+        runtime.lock().await.set_state(wem_protocol::event::AgentState::Idle);
         result
     }
 
@@ -425,28 +414,6 @@ pub struct ReloadSummary {
     pub default_provider: String,
     pub provider_count: usize,
     pub max_tokens: u32,
-}
-
-// ─── 编队枚举（会话全景，见 02 fork 章）───────────────────────
-
-/// 会话名下执行单元一览（进程表视图）
-#[derive(Debug, Clone)]
-pub struct SessionRoster {
-    pub main_agent: RosterEntry,
-    /// fork 出生 / 派发出生的 Sub agent（随 fork 与子 agent 实施接入）
-    pub sub_agents: Vec<RosterEntry>,
-    /// 后台 bash（登记表行投影）
-    pub background_bash: Vec<RosterEntry>,
-}
-
-/// 单个执行单元的登记条目
-#[derive(Debug, Clone)]
-pub struct RosterEntry {
-    pub id: String,
-    /// 用户可见摘要（主 agent = 状态描述；Sub = 任务摘要；bash = 命令串）
-    pub summary: String,
-    /// 状态字串（主 agent 用 SessionState 序列化名；bash 用登记状态列）
-    pub status: String,
 }
 
 // ─── 错误类型 ──────────────────────────────────────────────────

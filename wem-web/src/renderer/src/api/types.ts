@@ -103,15 +103,6 @@ export type ApprovalDecision =
   | { action: 'deny' }
   | { action: 'deny_always'; rule: RuleValue }
 
-// ─── 用户上下文（后端 session.rs UserContext） ─────────────────
-
-/** 注入到 system prompt 的用户当前状态（正在看的文档/选中块） */
-export interface UserContextPayload {
-  open_document_id?: string
-  open_document_title?: string
-  selected_blocks?: Array<{ id: string }>
-}
-
 // ─── 会话（后端 wem-protocol session.rs SessionSummary） ─
 
 /** 会话摘要（sessions.list 返回；workspace = 归属项目目录，null = 全局会话） */
