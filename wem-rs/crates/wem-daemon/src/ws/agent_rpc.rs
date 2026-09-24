@@ -142,7 +142,7 @@ pub(super) async fn handle(
         return handle_session(m, params, state, sink).await;
     }
     // ─── agent 级信息（agent.*：模型/统计/配置）───────────────
-    let hub = &state.daemon.hub;
+    let hub = &state.daemon.session_manager;
     match method {
         "agent.model.list" => to_value(json!({ "models": hub.list_models() })),
         "agent.stats" => to_value(hub.stats()),
@@ -253,7 +253,7 @@ async fn handle_sessions(
     params: &Value,
     state: &WsState,
 ) -> Result<Value, AppError> {
-    let hub = &state.daemon.hub;
+    let hub = &state.daemon.session_manager;
     match method {
         "create" => {
             let r: CreateSessionRequest = decode(params)?;
@@ -318,7 +318,7 @@ async fn handle_session(
     state: &WsState,
     sink: &WsSink,
 ) -> Result<Value, AppError> {
-    let hub = &state.daemon.hub;
+    let hub = &state.daemon.session_manager;
     match method {
         "send" => {
             let p: ChatParams = decode(params)?;

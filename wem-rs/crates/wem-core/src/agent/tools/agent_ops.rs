@@ -4,8 +4,8 @@
 //! 启动（spawn_agent）、查看（list_agents / agent_log）、控制（cancel_agent）、
 //! 通信（send_to_agent——双向：主发给子追加指令，子发回主询问或通告结束）。
 //!
-//! 工具经 ToolContext.agent_control 回调 hub（依赖倒置：tools 域不依赖 hub
-//! 具体类型）。fork_current 不在本文件——执行体切换是独立重构，见 05「待细化」。
+//! 工具经 ToolContext.agent_control 回调会话域（依赖倒置：tools 域不依赖 sessions
+//! 具体类型）。fork_current 也在此（执行体克隆切换）。
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
 
-/// agent 管理回调（hub 实现；工具域只认这个面）
+/// agent 管理回调（SessionControl 实现；工具域只认这个面）
 #[async_trait]
 pub trait AgentControl: Send + Sync {
     /// 派发子 agent（异步返回 agent_id）
@@ -25,7 +25,7 @@ pub trait AgentControl: Send + Sync {
     ) -> Result<String, String>;
 
     /// 名下子 agent 列表（list_agents 用；渲染为文本，无子 agent 返回 None）
-    fn list_sub_agents(&self, session_id: &str) -> Option<String>;
+    async fn list_sub_agents(&self, session_id: &str) -> Option<String>;
 
     /// 终止当前任务（保留子 agent，回待机）
     async fn cancel_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String>;
@@ -49,7 +49,7 @@ pub trait AgentControl: Send + Sync {
 
 
     /// 子 agent 存档尾部（agent_log 用）
-    fn agent_log_tail(&self, session_id: &str, agent_id: &str, n: usize) -> Option<String>;
+    async fn agent_log_tail(&self, session_id: &str, agent_id: &str, n: usize) -> Option<String>;
 }
 
 // ─── spawn_agent ─────────────────────────────────────────────
@@ -134,7 +134,7 @@ impl Tool for ListAgents {
         let Some(ctrl) = &ctx.agent_control else {
             return ToolResult::error("agent 管理不可用");
         };
-        match ctrl.list_sub_agents(&ctx.session_id) {
+        match ctrl.list_sub_agents(&ctx.session_id).await {
             Some(list) => ToolResult::ok(list),
             None => ToolResult::ok("No sub agents dispatched yet."),
         }
@@ -180,7 +180,7 @@ impl Tool for AgentLog {
         let Some(ctrl) = &ctx.agent_control else {
             return ToolResult::error("agent 管理不可用");
         };
-        match ctrl.agent_log_tail(&ctx.session_id, &a.agent_id, a.last.max(1)) {
+        match ctrl.agent_log_tail(&ctx.session_id, &a.agent_id, a.last.max(1)).await {
             Some(log) => ToolResult::ok(log),
             None => ToolResult::error(format!("子 agent {} 无存档", a.agent_id)),
         }

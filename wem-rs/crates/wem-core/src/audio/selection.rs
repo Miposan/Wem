@@ -11,7 +11,7 @@ use wem_protocol::audio::{AudioConfig, AudioProvider, AudioWire};
 use super::local;
 
 /// 选中当前生效的转写后端（owned：隐式兜底需要凭空构造）
-pub fn select(cfg: &AudioConfig) -> Option<AudioProvider> {
+pub(crate) fn select(cfg: &AudioConfig) -> Option<AudioProvider> {
     if let Some(p) = cfg.active() {
         return Some(p.clone());
     }

@@ -141,13 +141,13 @@ fn parse_wav_pcm16(bytes: &[u8]) -> Result<Vec<f32>, String> {
 /// 本地转写：WAV 字节 → VAD 分段 → 逐段 SenseVoice → 分段结果。
 /// 段粒度即 VAD 语音段——说话人分离（每段声纹聚类）的天然挂点。
 /// 语言钉死 zh（见 recognizer 配置），中英混合词可出
-pub async fn transcribe(provider: &AudioProvider, wav: &[u8]) -> Result<Vec<super::SpeechSegment>, String> {
+pub(crate) async fn transcribe(provider: &AudioProvider, wav: &[u8]) -> Result<Vec<wem_protocol::audio::TranscribeSegment>, String> {
     let (model, tokens, vad_path) = resolve_model_files(provider)?;
     let wav_owned = wav.to_vec();
 
     // 模型加载（首次秒级）、WAV 解析（长音频几百毫秒）、VAD 切段、解码
     // 全部在阻塞线程——async 部分只剩文件存在性检查
-    tokio::task::spawn_blocking(move || -> Result<Vec<super::SpeechSegment>, String> {
+    tokio::task::spawn_blocking(move || -> Result<Vec<wem_protocol::audio::TranscribeSegment>, String> {
         let recognizer = get_recognizer(model, tokens)?;
         let samples = parse_wav_pcm16(&wav_owned)?;
         if samples.is_empty() {
@@ -199,7 +199,7 @@ pub async fn transcribe(provider: &AudioProvider, wav: &[u8]) -> Result<Vec<supe
             if let Some(result) = stream.get_result() {
                 let t = result.text.trim();
                 if !t.is_empty() {
-                    out.push(super::SpeechSegment { speaker: 0, text: t.to_string() });
+                    out.push(wem_protocol::audio::TranscribeSegment { speaker: 0, text: t.to_string() });
                 }
             }
         }

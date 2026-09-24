@@ -175,7 +175,7 @@ Session 的编队表（`Session::roster()`）聚合三处：主 agent（内存�
 
 ## 实施注记
 
-已落地：子 agent 池全链路（hub_sub.rs：出生 / 回待机 / 休眠 / 唤醒 / 释放 / fork / 双向通信）、七个工具（agent_ops.rs）、agents 登记表（agent_repo.rs）、子 agent 事件流入 session_events（session_id = agent_id，删 agent_events 表）、fork 的内存快照（runtime/checkpoint.rs，SubAgentCheckpoint 载体）、AgentControl 回调面（hub 投影，依赖倒置）、子 agent 专用 prompt、池上限与空闲休眠配置（wem.json [agent].max_sub_agents 默认 10、idle_timeout_secs 默认 300，启动即生效）、空闲扫描循环（watch_sub_agent_idle）、透明唤醒（send_to_sub_agent 三态分流）、session_cancel 归位 Session、`inject_and_start` 统一注入口。
+已落地：子 agent 池全链路（sessions/subagent.rs：出生 / 回待机 / 休眠 / 唤醒 / 释放 / fork / 双向通信）、七个工具（agent_ops.rs）、agents 登记表（agent_repo.rs）、子 agent 事件流入 session_events（session_id = agent_id，删 agent_events 表）、fork 的内存快照（runtime/checkpoint.rs，SubAgentCheckpoint 载体）、AgentControl 回调面（SessionControl 按 id 路由到 Session，依赖倒置）、子 agent 专用 prompt、池上限与空闲休眠配置（wem.json [agent].max_sub_agents 默认 10、idle_timeout_secs 默认 300，启动即生效）、空闲扫描循环（watch_sub_agent_idle）、透明唤醒（send_to_sub_agent 三态分流）、session_cancel 归位 Session、`inject_and_start` 统一注入口。
 
 待做：
 

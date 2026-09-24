@@ -31,6 +31,11 @@ pub enum TaskOutcome {
     Interrupted,
 }
 
+/// 主 agent 的固定 actor 标识（事件流 actor 列的约定值；主 agent 恒为它）
+pub const MAIN_ACTOR: &str = "main";
+/// 用户参与者的固定 actor 标识
+pub const USER_ACTOR: &str = "user";
+
 /// 会话事件（data 列的载荷模型；type/actor 是行级列）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

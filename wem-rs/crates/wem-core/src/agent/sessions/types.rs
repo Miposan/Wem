@@ -1,0 +1,45 @@
+//! 会话域的对外数据形状 — 错误类型 + 响应摘要
+//!
+//! 这些类型没有行为归属，是本域对外接口的返回形状：api 层和 daemon
+//! 消费它们。有行为归属的类型各跟其概念同文件（Session 在 session.rs、
+//! SessionEvent 在 events.rs），这里只收接口形状。
+
+use serde::Serialize;
+
+// ─── 启动一轮对话的错误 ────────────────────────────────────────
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartChatError {
+    #[error("Session not found")]
+    SessionNotFound,
+    #[error("Session is already running")]
+    SessionBusy,
+    #[error("Duplicate request")]
+    DuplicateRequestId,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ResolvePermissionError {
+    #[error("Session not found")]
+    SessionNotFound,
+    #[error("No pending approval")]
+    NoPendingApproval,
+    #[error("Approval channel closed")]
+    ApprovalChannelClosed,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum UpdateContextError {
+    #[error("Session not found")]
+    SessionNotFound,
+}
+
+// ─── reload 结果摘要（RPC 应答 + config_info 更新的数据源）─────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReloadSummary {
+    pub default_model: String,
+    pub default_provider: String,
+    pub provider_count: usize,
+    pub max_tokens: u32,
+}

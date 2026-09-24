@@ -7,6 +7,15 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// agent 角色：一个会话恒有一个 Main（唯一收用户输入、能派发），
+/// Sub 由 Main 派发且不能再派（树状不生图，Sub 数值上不会再出现第三态）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    Main,
+    Sub,
+}
+
 /// Agent 配置（描述「干活的人」的能力：模型/工具/工作目录）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentConfig {

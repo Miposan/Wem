@@ -1,6 +1,6 @@
 //! 配置热重载监听 —— wem.json 变更自动生效（无感热更新）
 //!
-//! 语义（与 AgentHub::reload_config 对齐）：
+//! 语义（与 SessionManager::reload_config 对齐）：
 //! - 保存即生效：监听配置文件所在目录（编辑器原子保存是写临时文件 + rename，
 //!   监听文件本体会在 rename 后失效；监听目录按文件名过滤才稳）
 //! - 防抖：事件风暴归并为一次重载（保存后 300ms 静默窗口）
@@ -79,7 +79,7 @@ pub fn spawn(state: Arc<DaemonState>) {
             }
             let reload_result = crate::config_file::read_config()
                 .and_then(|cfg| {
-                    let result = state.hub.reload_config(&cfg);
+                    let result = state.session_manager.reload_config(&cfg);
                     // ASR 配置跟随同一热重载（audio 段没有两阶段问题，直接换）
                     state
                         .audio

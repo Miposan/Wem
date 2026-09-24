@@ -1,7 +1,7 @@
 //! Background — 后台任务管理（shell_exec 的 run_in_background 模式）
 //!
 //! 长命令（构建/测试/安装）不必阻塞 loop：spawn 后立即返回 task_id，
-//! 输出落盘；完成时经 notify channel 通知 hub（广播 SystemNotice + 触发
+//! 输出落盘；完成时经 notify channel 通知监听循环（广播 SystemNotice + 触发
 //! 新 loop 让模型消化结果——对标 ZCode 的 task-notification 语义）。
 //! 会话销毁（cancel token 触发）时后台任务一并终止，防孤儿进程。
 
@@ -21,7 +21,7 @@ const MAX_COMPLETED_TASKS: usize = 20;
 /// 完成通知里携带的输出尾部长度
 const NOTICE_TAIL_CHARS: usize = 2000;
 
-/// 后台任务完成通知（manager → hub 消费循环）
+/// 后台任务完成通知（manager → watchers 的监听循环）
 pub struct TaskDone {
     pub session_id: String,
     /// 给模型的消息体（含命令、退出码、输出尾部）
@@ -53,7 +53,7 @@ pub struct BackgroundTask {
     pub status: BackgroundStatus,
 }
 
-/// 后台任务管理器（daemon 全局单例；ToolRegistry 持有，hub 经它拿通知通道）
+/// 后台任务管理器（daemon 全局单例；ToolRegistry 持有，watchers 经它拿通知通道）
 pub struct BackgroundTaskManager {
     tasks: std::sync::Arc<DashMap<String, BackgroundTask>>,
     notify_tx: mpsc::Sender<TaskDone>,
@@ -84,7 +84,7 @@ impl BackgroundTaskManager {
         self.db = Some(db);
     }
 
-    /// 按会话查登记行（编队枚举：hub.session_roster 用）
+    /// 按会话查登记行（编队枚举：Session::roster 用）
     pub fn list_rows_by_session(&self, session_id: &str) -> Vec<crate::repo::background_repo::BackgroundTaskRow> {
         match &self.db {
             Some(db) => crate::repo::background_repo::list_by_session(db, session_id),
@@ -224,9 +224,13 @@ impl BackgroundTaskManager {
         task_id
     }
 
-    /// 任务清单（running 在前，completed 按启动时间倒序）
-    pub fn list(&self) -> Vec<BackgroundTask> {
-        let mut all: Vec<BackgroundTask> = self.tasks.iter().map(|e| e.value().clone()).collect();
+    /// 本会话的任务清单（running 在前，completed 按启动时间倒序）。
+    /// 按会话过滤——任务登记在全局表，不过滤的话模型能看到别的会话在跑什么
+    pub fn list_by_session(&self, session_id: &str) -> Vec<BackgroundTask> {
+        let mut all: Vec<BackgroundTask> = self.tasks.iter()
+            .filter(|e| e.value().session_id == session_id)
+            .map(|e| e.value().clone())
+            .collect();
         all.sort_by(|a, b| {
             let running = |t: &BackgroundTask| matches!(t.status, BackgroundStatus::Running);
             running(b)
@@ -303,7 +307,7 @@ impl Tool for BackgroundTaskList {
     fn is_read_only(&self, _: &serde_json::Value) -> bool { true }
 
     async fn execute(&self, _args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        let tasks = ctx.background.list();
+        let tasks = ctx.background.list_by_session(&ctx.session_id);
         if tasks.is_empty() {
             return ToolResult::ok("No background tasks.");
         }
@@ -391,7 +395,7 @@ mod tests {
         assert!(done.notice.contains("Background task completed"), "notice: {}", done.notice);
         assert!(done.notice.contains("ok"), "notice: {}", done.notice);
 
-        let tasks = mgr.list();
+        let tasks = mgr.list_by_session("session-1");
         let t = tasks.iter().find(|t| t.id == id).expect("task listed");
         assert!(matches!(t.status, BackgroundStatus::Completed { exit_code: Some(0), .. }), "status = {:?}", t.status);
     }

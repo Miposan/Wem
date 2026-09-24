@@ -11,7 +11,7 @@ use tokio::sync::broadcast;
 use super::daemon_api::DaemonApi;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::message::Message;
-use wem_core::agent::hub::AgentHub;
+use wem_core::agent::SessionManager;
 use wem_protocol::event::AgentEvent;
 use wem_protocol::session::{CreateSessionRequest, SessionRoster, SessionSummary};
 use wem_protocol::stats::StatsSnapshot;
@@ -20,12 +20,12 @@ use wem_core::knowledge::storage::{BlockStore, DocumentStore, SqliteStore};
 
 /// DaemonApi 的内存实现（AgentRuntime + 内存 SqliteStore）
 pub struct MemoryDaemon {
-    runtime: Arc<AgentHub>,
+    runtime: Arc<SessionManager>,
     store: Arc<SqliteStore>,
 }
 
 impl MemoryDaemon {
-    pub fn new(runtime: Arc<AgentHub>, store: Arc<SqliteStore>) -> Self {
+    pub fn new(runtime: Arc<SessionManager>, store: Arc<SqliteStore>) -> Self {
         Self { runtime, store }
     }
 }

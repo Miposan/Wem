@@ -8,14 +8,14 @@
 use serde_json::{json, Value};
 
 use wem_core::error::AppError;
-use wem_protocol::audio::TranscribeParams;
+use wem_protocol::audio::{TranscribeParams, TranscribeResponse};
 
 use super::handler::{decode, mask_api_key, restore_api_keys, to_value};
 use crate::DaemonState;
 
 // ─── 分发 ─────────────────────────────────────────────────────
 
-pub async fn handle(method: &str, params: &Value, state: &DaemonState) -> Result<Value, AppError> {
+pub(crate) async fn handle(method: &str, params: &Value, state: &DaemonState) -> Result<Value, AppError> {
     match method {
         "transcribe" => transcribe(params, state).await,
         "config.read" => config_read(),
@@ -41,12 +41,12 @@ async fn transcribe(params: &Value, state: &DaemonState) -> Result<Value, AppErr
     let segments = wem_core::audio::transcribe(&cfg, &audio)
         .await
         .map_err(audio_error)?;
-    to_value(json!({ "segments": segments }))
+    to_value(TranscribeResponse { segments })
 }
 
 /// 领域错误 → RPC 错误映射（类别决定错误码，附操作指引）
-fn audio_error(e: wem_core::audio::AudioError) -> AppError {
-    use wem_core::audio::AudioError;
+fn audio_error(e: wem_protocol::audio::AudioError) -> AppError {
+    use wem_protocol::audio::AudioError;
     match e {
         AudioError::NotConfigured => AppError::BadRequest(
             "未配置语音识别（设置 → 语音，或放置本地模型到数据根 models/asr/）".to_string(),

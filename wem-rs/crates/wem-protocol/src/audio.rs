@@ -100,3 +100,35 @@ pub struct TranscribeSegment {
     pub speaker: u8,
     pub text: String,
 }
+
+/// audio.status RPC 的应答体
+#[derive(Debug, Serialize)]
+pub struct AudioStatus {
+    /// 当前生效后端（None = 无配置且本地模型不在位）
+    pub active: Option<ActiveBackend>,
+    /// 本地模型文件是否就绪（只查文件不加载）
+    pub local_ready: bool,
+    /// 本地模型目录名
+    pub local_model: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ActiveBackend {
+    pub id: String,
+    pub wire: AudioWire,
+}
+
+/// audio 域错误（daemon 映射到 RPC 错误码；客户端按类别提示）
+#[derive(Debug)]
+pub enum AudioError {
+    /// 无任何可用后端（无配置且本地模型不在位）
+    NotConfigured,
+    /// 输入音频为空
+    EmptyAudio,
+    /// provider 缺少 API key（api_key/env_key 都没给）
+    MissingKey { provider: String },
+    /// 单次音频超上限（长录音客户端分段）
+    AudioTooLarge { size_mb: usize, limit_mb: usize },
+    /// 下游失败（HTTP 服务 / 本地推理），带原始信息
+    Provider(String),
+}

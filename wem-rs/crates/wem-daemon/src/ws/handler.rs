@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, Mutex};
 use tokio_util::sync::CancellationToken;
 
-use wem_core::agent::hub::AgentHub;
+use wem_core::agent::SessionManager;
 use wem_core::error::AppError;
 use wem_core::knowledge::storage::SqliteStore;
 use wem_protocol::event::{AgentEvent, AgentEventNotification};
@@ -65,7 +65,7 @@ async fn handle_socket(socket: WebSocket, state: WsState) {
 
     let closed = CancellationToken::new();
     tokio::spawn(forward_agent_events(
-        state.daemon.hub.subscribe_all_events(),
+        state.daemon.session_manager.subscribe_all_events(),
         sink.clone(),
         closed.clone(),
     ));
@@ -230,7 +230,7 @@ pub(crate) async fn notify<T: serde::Serialize>(
 /// session.send 启动 loop：成功即返回（事件经每连接的转发任务推送）；
 /// 启动失败（busy/重复请求等）以 agent.error 通知回发起连接。
 pub(crate) async fn push_chat(
-    runtime: Arc<AgentHub>,
+    runtime: Arc<SessionManager>,
     session_id: &str,
     message: String,
     request_id: Option<String>,

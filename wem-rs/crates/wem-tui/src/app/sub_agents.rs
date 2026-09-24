@@ -156,10 +156,15 @@ pub fn message_to_text(message: &Message) -> String {
 use crate::app::{App, AppPhase, ChatEntry, OverlayKind};
 
 impl App {
-    /// 打开 /agents 全景：拉 session.roster，进入全景浮层
+    /// 打开 /agents 全景：拉 session.roster，进入全景浮层。
+    /// 顺手清理失效缓冲：已释放（不在册）的子 agent 的实时文本缓冲
+    /// 无人再引用，不清会随会话时长无限累积
     pub async fn open_agents(&mut self) {
         match self.agent.client.session_roster(&self.agent.session_id).await {
             Ok(roster) => {
+                self.sub_agents.buffers.retain(|id, _| {
+                    roster.sub_agents.iter().any(|e| &e.id == id)
+                });
                 self.sub_agents.roster = Some(roster);
                 self.sub_agents.selected = 0;
                 self.picker.kind = OverlayKind::Agents;

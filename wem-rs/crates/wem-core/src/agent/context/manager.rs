@@ -22,8 +22,6 @@ use super::{EnvironmentSnapshot, pipeline};
 
 /// 组装请求：一次 agent 行动所需的全部输入（调用方 = AgentLoop）
 pub struct AssembleRequest {
-    /// 会话 id（boundary 落流等持久化寻址用；内存上下文在管理器自身）
-    pub session_id: String,
     /// 用户上下文（打开的文档 / IDE 集成状态；环境层的文档来源）
     pub user_context: UserContext,
     /// agent 能力（工具白名单 → tool_defs；policy 覆盖）
@@ -79,6 +77,9 @@ pub struct ContextManager {
     context: Vec<ViewedMessage>,
     /// 上一轮环境快照（变化检测 → <environment-update> 注入）
     last_environment: Option<EnvironmentSnapshot>,
+    /// 用户上下文（打开的文档 / IDE 集成；环境层的来源。归这里不归
+    /// AgentRuntime——它是环境信息，与组装同域）
+    user_context: wem_protocol::session::UserContext,
 }
 
 impl ContextManager {
@@ -96,7 +97,18 @@ impl ContextManager {
             compact_state: CompactState::default(),
             context: Vec::new(),
             last_environment: None,
+            user_context: wem_protocol::session::UserContext::default(),
         }
+    }
+
+    /// 用户上下文（loop 组装读；环境层来源）
+    pub(crate) fn user_context(&self) -> &wem_protocol::session::UserContext {
+        &self.user_context
+    }
+
+    /// 更新用户上下文（update_context RPC 写这里）
+    pub(crate) fn set_user_context(&mut self, ctx: wem_protocol::session::UserContext) {
+        self.user_context = ctx;
     }
 
     // ─── 内存上下文的维护（产生点一个动作两步：persist 账本 + 这里 append）──
@@ -276,13 +288,12 @@ impl ContextManager {
     /// 压缩（compact 模块入口）：追加 boundary（账本）+ 折叠内存上下文
     pub(crate) async fn compact(
         &mut self,
-        session_id: &str,
         actor: &str,
         provider: &dyn Provider,
         model: &str,
         persist: &PersistFn,
     ) -> Result<(), String> {
-        compact::compact(self, session_id, actor, provider, model, persist).await
+        compact::compact(self, actor, provider, model, persist).await
     }
 
     /// 计量全量重估（pipeline 组装末尾调用；按来源分账）

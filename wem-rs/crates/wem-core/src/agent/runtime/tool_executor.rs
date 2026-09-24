@@ -1,4 +1,4 @@
-//! 工具执行（从 loop_runner.rs 拆出）
+//! 工具执行
 //!
 //! 权限检查 → 并发分批 → 审批 → 执行单工具（含 Pre/PostToolUse hooks、超大输出落盘）。
 //! 所有方法都是 impl AgentLoop 的扩展——调用方零改动（仍是 self.execute_tools(...)）。

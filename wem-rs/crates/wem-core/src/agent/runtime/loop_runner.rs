@@ -48,8 +48,8 @@ use crate::agent::provider::{ContentBlock, Message, Role, StreamEvent, TokenUsag
 use crate::agent::provider::retry::{self, RetryPolicy};
 use wem_protocol::event::{AgentEvent, Phase, AgentState};
 
-use crate::agent::session::events::{SessionEvent, LoopEndReason};
-use crate::agent::session::{MAIN_ACTOR, USER_ACTOR};
+use crate::agent::sessions::events::{SessionEvent, LoopEndReason};
+use crate::agent::sessions::{MAIN_ACTOR, USER_ACTOR};
 use crate::agent::tools::{ToolRegistry, ToolResult};
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
@@ -59,9 +59,10 @@ pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
 const MAX_CONSECUTIVE_TOOL_FAILURES: u32 = 4;
 
 
-/// 会话事件写入回调（SessionManager 注入：session_id + actor + 事件 → append-only 落库）。
-/// 唯一写入路径：首条用户消息在回调内部触发会话物化。
-pub type PersistFn = Arc<dyn Fn(&str, &str, SessionEvent) + Send + Sync>;
+/// 流事件写入回调（装配时注入：actor + 事件 → append-only 落库）。
+/// 落盘键（主 = 会话 id、子 = agent_id）在构造闭包时固化，不随调用传递——
+/// AgentLoop 不知道自己写哪条流，也不该知道。
+pub type PersistFn = Arc<dyn Fn(&str, SessionEvent) + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -110,7 +111,7 @@ struct ModelOutput {
     usage: Option<TokenUsage>,              // 本次调用的 token 用量（供状态栏显示）
 }
 
-/// 一次消息的循环执行体：每条消息新建实例，跑完即弃（hub 的 start_chat_stream
+/// 一次消息的循环执行体：每条消息新建实例，跑完即弃（Session 的 start_chat
 /// spawn 后自生自灭）。跨步延续的状态（计量、审批等待、事件流）不住在实例里，
 /// 住在下面各字段指向的共享容器里——实例无状态，随手扔。
 pub struct AgentLoop {
@@ -140,7 +141,7 @@ pub struct AgentLoop {
     stats: Arc<crate::agent::stats::AgentStats>,
     /// 会话运行时状态（审批等待 / 请求去重；会话级）
     pub(crate) runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
-    /// agent 管理回调（hub 注入；agent_ops 工具经 ToolContext 转发。
+    /// agent 管理回调（装配时注入；agent_ops 工具经 ToolContext 转发。
     /// None = 测试态，工具报「不可用」）
     pub(crate) agent_control: Option<Arc<dyn crate::agent::tools::agent_ops::AgentControl>>,
 }
@@ -258,7 +259,7 @@ impl AgentLoop {
                 let msg = Message::user(user_msg);
                 // 一个动作两步：persist 落账本（首条用户消息在回调内部触发物化）
                 // + append 进管理器内存上下文（带来源）
-                (self.persist_fn)(&session_id, USER_ACTOR, SessionEvent::Message {
+                (self.persist_fn)(USER_ACTOR, SessionEvent::Message {
                     message: msg.clone(),
                     source: Some(MessageSource::User),
                 });
@@ -266,7 +267,7 @@ impl AgentLoop {
             }
             self.runtime.lock().await.set_state(AgentState::Running);
         }
-        (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopStart { agent_id: self.agent_id.clone() });
+        (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopStart { agent_id: self.agent_id.clone() });
 
         self.advance_phase(&mut phase, Phase::PreparingStep)?;
 
@@ -277,7 +278,7 @@ impl AgentLoop {
         let mut consecutive_failures = 0u32;
         loop {
             if self.cancel.is_cancelled() {
-                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Aborted, agent_id: self.agent_id.clone() });
+                (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Aborted, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
                 self.stats.record_cancelled();
@@ -295,7 +296,7 @@ impl AgentLoop {
             let output = match self.stream_model_response(&input).await {
                 Ok(output) => output,
                 Err(e) => {
-                    (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
+                    (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
                     self.advance_phase(&mut phase, Phase::Failed)?;
                     return Err(self.fail_session(e).await);
                 }
@@ -308,9 +309,9 @@ impl AgentLoop {
             // 守住 tool_use↔tool_result 配对（否则下次组装出现孤儿 tool_use，Anthropic 端点 400）
             if self.cancel.is_cancelled() {
                 if !output.tool_calls.is_empty() {
-                    self.persist_cancelled_tool_results(&self.session_id, &output.tool_calls).await;
+                    self.persist_cancelled_tool_results(&output.tool_calls).await;
                 }
-                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Aborted, agent_id: self.agent_id.clone() });
+                (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Aborted, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
                 self.stats.record_cancelled();
@@ -343,7 +344,7 @@ impl AgentLoop {
             self.maybe_schedule_compact(&input.provider, &input.model).await;
 
             if output.tool_calls.is_empty() {
-                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Completed, agent_id: self.agent_id.clone() });
+                (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Completed, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Completed)?;
                 self.finish_completed().await;
                 self.stats.record_completed();
@@ -412,8 +413,8 @@ impl AgentLoop {
             }
             if consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES {
                 // 先把失败结果落库（模型能"看到"为什么失败），再终止
-                self.persist_tool_results(&self.session_id, results).await;
-                (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
+                self.persist_tool_results(results).await;
+                (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Failed)?;
                 return Err(self.fail_session(
                     AgentError::ProviderError(format!(
@@ -424,7 +425,7 @@ impl AgentLoop {
                 .await);
             }
 
-            self.persist_tool_results(&self.session_id, results).await;
+            self.persist_tool_results(results).await;
             // loop 边界信号（hook/扩展消费；UI 忽略）
             let _ = self.event_tx.send(AgentEvent::LoopEnd);
             self.advance_phase(&mut phase, Phase::PreparingStep)?;
@@ -436,10 +437,12 @@ impl AgentLoop {
     /// 按模型名查 provider、把组装产物转成 StepInput。
     async fn prepare_step(&self) -> StepInput {
         // 模型路由（空模型回退默认）
-        let (agent_config, user_context) = {
+        let agent_config = {
             let rt = self.runtime.lock().await;
-            (rt.config.clone(), rt.user_context.clone())
+            rt.config.clone()
         };
+        // 用户上下文归 ContextManager（环境层），不再挂 AgentRuntime
+        let user_context = self.context_manager.lock().await.user_context().clone();
         // 块作用域持锁取路由（guard 不跨 await；热重载后下一步 read 到新 registry）
         let (model, provider, model_ctx) = {
             let registry = self.registry.read().expect("registry lock poisoned");
@@ -455,11 +458,9 @@ impl AgentLoop {
         // 上下文窗口上限按当前模型重设（优先用模型声明，没有则全局默认）
         self.context_manager.lock().await.set_window_for_model(model_ctx);
 
-        let session_id = self.session_id.clone();
         // 上下文只有一个出口：统一走组装器。模型未注册时 provider 为 None，
         // 组装照常产出合法上下文，到 stream_model_response 再报「模型未注册」
         let assembled = self.context_manager.lock().await.assemble(AssembleRequest {
-            session_id: session_id.clone(),
             user_context,
             agent_config: agent_config.clone(),
             tools: self.tools.clone(),
@@ -678,8 +679,7 @@ impl AgentLoop {
             role: crate::agent::provider::Role::Assistant,
             content: content_blocks,
         };
-        let session_id = self.session_id.clone();
-        (self.persist_fn)(&session_id, MAIN_ACTOR, SessionEvent::Message {
+        (self.persist_fn)(MAIN_ACTOR, SessionEvent::Message {
             message: msg.clone(),
             source: None, // assistant：模型产出非输入
         });
@@ -690,11 +690,7 @@ impl AgentLoop {
     /// 落盘，但工具没有执行。给每个未执行的调用补一条「已取消」的错误
     /// tool_result 落盘——Anthropic 系协议要求两者一一配对，缺了下次请求
     /// 直接被端点拒绝（背景见 run() 中断分支的注释）。
-    async fn persist_cancelled_tool_results(
-        &self,
-        session_id: &str,
-        tool_calls: &[PendingToolCall],
-    ) {
+    async fn persist_cancelled_tool_results(&self, tool_calls: &[PendingToolCall]) {
         let content: Vec<ContentBlock> = tool_calls
             .iter()
             .map(|tc| ContentBlock::ToolResult {
@@ -704,18 +700,14 @@ impl AgentLoop {
             })
             .collect();
         let msg = Message { role: Role::User, content };
-        (self.persist_fn)(session_id, MAIN_ACTOR, SessionEvent::Message {
+        (self.persist_fn)(MAIN_ACTOR, SessionEvent::Message {
             message: msg.clone(),
             source: Some(MessageSource::ToolResult),
         });
         self.context_manager.lock().await.append_message(msg, Some(MessageSource::ToolResult));
     }
 
-    async fn persist_tool_results(
-        &self,
-        session_id: &str,
-        results: Vec<(String, ToolResult)>,
-    ) {
+    async fn persist_tool_results(&self, results: Vec<(String, ToolResult)>) {
         // 同一步的全部 tool_result 合并进一条 user 消息（与 assistant 的 tool_use 一一对应相邻）；
         // 工具层 ToolResult（文字 + 图片路径）在此组装成协议层块列表（Text + Image 子块）
         let content: Vec<ContentBlock> = results
@@ -732,7 +724,7 @@ impl AgentLoop {
             .collect();
         {
             let msg = Message { role: Role::User, content };
-            (self.persist_fn)(session_id, MAIN_ACTOR, SessionEvent::Message {
+            (self.persist_fn)(MAIN_ACTOR, SessionEvent::Message {
                 message: msg.clone(),
                 source: Some(MessageSource::ToolResult),
             });

@@ -4,10 +4,9 @@
 
 use std::sync::Arc;
 
-use wem_core::agent::session::SessionManager;
 use wem_core::agent::hooks::HookEngine;
-use wem_core::agent::hub::AgentHub;
 use wem_core::agent::provider::ModelRegistry;
+use wem_core::agent::SessionManager;
 use wem_core::agent::tools::ToolRegistry;
 use wem_core::config::Config;
 use wem_core::knowledge::storage::SqliteStore;
@@ -37,9 +36,13 @@ pub async fn init() -> DaemonContext {
     let tools = build_tools(&cfg, store.clone(), &db).await;
     let hub = build_runtime(&cfg, db, model_registry.clone(), tools);
     // 后台任务完成通知消费循环（广播 SystemNotice + 触发新 loop）
-    tokio::spawn(hub.clone().watch_background_tasks());
+    tokio::spawn(wem_core::agent::sessions::watchers::watch_background_tasks(
+        hub.sessions_map(), hub.exec_ctx(),
+    ));
     // 子 agent 空闲扫描循环（Idle 超时 → checkpoint 休眠换出）
-    tokio::spawn(hub.clone().watch_sub_agent_idle());
+    tokio::spawn(wem_core::agent::sessions::watchers::watch_sub_agent_idle(
+        hub.sessions_map(), hub.exec_ctx(),
+    ));
     let daemon_state = build_daemon_state(hub, &cfg);
 
     // 本地 ASR 模型后台预热（已放置时）：把 recognizer 懒加载的秒级成本
@@ -117,10 +120,11 @@ fn build_runtime(
     db: Db,
     model_registry: ModelRegistry,
     tools: Arc<ToolRegistry>,
-) -> Arc<AgentHub> {
+) -> Arc<SessionManager> {
     let hooks = HookEngine::new(cfg.agent.hooks.clone());
-    Arc::new(AgentHub::new(
-        Arc::new(SessionManager::with_db(db, cfg.agent.context_policy.clone())),
+    Arc::new(SessionManager::with_db(
+        db,
+        cfg.agent.context_policy.clone(),
         model_registry,
         tools,
         hooks,
@@ -129,9 +133,9 @@ fn build_runtime(
     ))
 }
 
-fn build_daemon_state(hub: Arc<AgentHub>, cfg: &Config) -> Arc<DaemonState> {
+fn build_daemon_state(session_manager: Arc<SessionManager>, cfg: &Config) -> Arc<DaemonState> {
     Arc::new(DaemonState {
-        hub,
+        session_manager,
         audio: std::sync::Arc::new(std::sync::RwLock::new(cfg.audio.clone())),
     })
 }

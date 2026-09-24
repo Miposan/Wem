@@ -11,11 +11,11 @@ pub(crate) struct OutputLog {
 }
 
 impl OutputLog {
-    pub fn new(cap: usize) -> Self {
+    pub(crate) fn new(cap: usize) -> Self {
         Self { data: Vec::new(), cap, read_at: 0, dropped_head: 0 }
     }
 
-    pub fn push(&mut self, bytes: &[u8]) {
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
         self.data.extend_from_slice(bytes);
         if self.data.len() > self.cap {
             let drop = self.data.len() - self.cap;
@@ -26,7 +26,7 @@ impl OutputLog {
     }
 
     /// 自上次调用以来的新输出（若发生过丢弃，前面补省略标记）
-    pub fn drain_increment(&mut self) -> String {
+    pub(crate) fn drain_increment(&mut self) -> String {
         let start = self.read_at;
         self.read_at = self.data.len();
         let mut out = String::new();

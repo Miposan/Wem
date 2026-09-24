@@ -3,6 +3,8 @@
 //! 纯数据类型，零执行逻辑。客户端（wem-tui）和服务端（wem-daemon）都依赖它，
 //! 但双方互不依赖。这是「协议独立」的解耦关键：改内核不影响客户端编译。
 
+#![warn(unreachable_pub)]
+
 pub mod audio;
 pub mod config;
 pub mod context;
@@ -37,5 +39,5 @@ pub use permission::{
     RuleSource, RuleUpdate, RuleValue,
 };
 pub use provider::{ModelInfo, ProviderInfo, WireApi, normalize_model};
-pub use session::{AgentConfig, CreateSessionRequest, RosterEntry, SessionRoster, SessionSummary, UserContext};
+pub use session::{AgentConfig, AgentKind, CreateSessionRequest, RosterEntry, SessionRoster, SessionSummary, UserContext};
 pub use stats::{StatsSnapshot, ToolStat};

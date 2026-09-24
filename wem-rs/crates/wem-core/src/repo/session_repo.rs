@@ -10,7 +10,7 @@ use wem_protocol::context::ViewedMessage;
 use wem_protocol::message::{ContentBlock, Message};
 use wem_protocol::session::{AgentConfig, MessageSource, SessionSummary};
 
-use crate::agent::session::events::{SessionEvent, LoopEndReason};
+use crate::agent::sessions::events::{SessionEvent, LoopEndReason};
 use crate::repo::Db;
 
 /// 事件行（读出形态；data 已解析为 SessionEvent）

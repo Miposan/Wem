@@ -14,12 +14,11 @@ use wem_protocol::message::Message;
 use wem_protocol::session::MessageSource;
 
 use super::{AssembledContext, AssembleRequest, ContextManager};
-use crate::agent::session::events::SessionEvent;
-use crate::agent::session::MAIN_ACTOR;
+use crate::agent::sessions::events::SessionEvent;
+use crate::agent::sessions::MAIN_ACTOR;
 
 pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> AssembledContext {
     let AssembleRequest {
-        session_id,
         user_context,
         agent_config,
         tools,
@@ -35,7 +34,7 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
     let mut compact_applied = false;
     if let Some(outcome) = cm.take_pending_compact() {
         if cm.apply_compact_to_context(&outcome) {
-            persist(&session_id, MAIN_ACTOR, SessionEvent::CompactBoundary {
+            persist(MAIN_ACTOR, SessionEvent::CompactBoundary {
                 agent_id: None,
                 summary: outcome.summary.clone(),
                 retained_tail: outcome.retained_tail.clone(),
@@ -61,7 +60,7 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
             let before = cm.context().len();
             // 压缩失败（消息太少/摘要失败/超时）：保持现状带现状走——
             // 下面的 after >= before 检查兜底防死循环
-            let _ = cm.compact(&session_id, MAIN_ACTOR, provider.as_ref(), &model, &persist).await;
+            let _ = cm.compact(MAIN_ACTOR, provider.as_ref(), &model, &persist).await;
             if cm.context().len() >= before {
                 break; // 压缩无进展：带现状走，避免死循环
             }

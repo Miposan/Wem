@@ -6,6 +6,8 @@
 //! 本 crate 是纯库：服务模式入口在 daemon_main（由 wem 主二进制的
 //! `wem daemon` 子命令调用，与终端客户端同一份 exe）。
 
+#![warn(unreachable_pub)]
+
 mod state;
 pub mod config_file;
 pub mod config_watcher;

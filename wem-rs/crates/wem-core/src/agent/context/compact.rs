@@ -133,7 +133,6 @@ pub(crate) async fn summarize(
 /// 手动压缩（/compact）把原因展示给用户。
 pub(crate) async fn compact(
     cm: &mut ContextManager,
-    session_id: &str,
     actor: &str,
     provider: &dyn Provider,
     model: &str,
@@ -148,7 +147,7 @@ pub(crate) async fn compact(
     if !cm.apply_compact_to_context(&outcome) {
         return Err("压缩结果已过期（上下文与快照不一致）".to_string());
     }
-    persist(session_id, actor, crate::agent::session::events::SessionEvent::CompactBoundary {
+    persist(actor, crate::agent::sessions::events::SessionEvent::CompactBoundary {
         agent_id: None,
         summary: outcome.summary.clone(),
         retained_tail: outcome.retained_tail.clone(),

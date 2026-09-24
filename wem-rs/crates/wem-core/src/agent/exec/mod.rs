@@ -22,5 +22,3 @@ pub use background::{BackgroundTaskList, BackgroundTaskManager, TaskDone};
 pub use manager::ExecManager;
 pub use process::{ExecProcess, ProcessOutput};
 
-#[cfg(test)]
-mod tests;

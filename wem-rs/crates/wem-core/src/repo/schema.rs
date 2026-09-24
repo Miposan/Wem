@@ -24,7 +24,7 @@
 /// - busy_timeout = 5000：锁等待 5 秒
 /// - cache_size = -64000：64MB 缓存
 /// - synchronous = NORMAL：WAL 模式下足够安全
-pub const PRAGMAS: &str = r#"
+pub(crate) const PRAGMAS: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
@@ -35,7 +35,7 @@ PRAGMA synchronous = NORMAL;
 // ─── sessions 表（元数据索引，列表专用）────────────────────────
 
 /// 会话索引行：标题/时间/消息数等列表元数据，从事件流可重建（非权威）。
-pub const CREATE_SESSIONS_TABLE: &str = r#"
+pub(crate) const CREATE_SESSIONS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS sessions (
     id            TEXT PRIMARY KEY,                -- UUID v4
     workspace     TEXT NOT NULL DEFAULT '',        -- 绑定的工作目录（空 = 全局 session）
@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 "#;
 
-pub const CREATE_SESSIONS_INDEXES: &[&str] = &[
+pub(crate) const CREATE_SESSIONS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);",
     "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace);",
 ];
@@ -55,7 +55,7 @@ pub const CREATE_SESSIONS_INDEXES: &[&str] = &[
 
 /// 会话事件流：append-only，seq 单调递增，单 daemon 单写者（顺序即因果）。
 /// 消息/摘要/内存态全部是本表的投影；压缩以 compact_boundary 追加，不改写历史。
-pub const CREATE_SESSION_EVENTS_TABLE: &str = r#"
+pub(crate) const CREATE_SESSION_EVENTS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS session_events (
     session_id TEXT NOT NULL,
     seq        INTEGER NOT NULL,               -- 会话内单调递增
@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS session_events (
 );
 "#;
 
-pub const CREATE_SESSION_EVENTS_INDEXES: &[&str] = &[
+pub(crate) const CREATE_SESSION_EVENTS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_session_events_type ON session_events(session_id, type);",
 ];
 
@@ -77,26 +77,26 @@ pub const CREATE_SESSION_EVENTS_INDEXES: &[&str] = &[
 /// 智能后台单元（Sub agent）不走本表：持久登记在 session 流边界事件
 /// （TaskForked/TaskSettled）+ task_events 私有流（见 docs/agent-loop/02 fork 章）。
 /// 重启恢复：running 行 → interrupted（进程随旧 daemon 已死，kill_on_drop）
-pub const CREATE_BACKGROUND_TASKS_TABLE: &str = r#"
+pub(crate) const CREATE_BACKGROUND_TASKS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS background_tasks (
     id              TEXT PRIMARY KEY,
     origin_session  TEXT NOT NULL,             -- 归属会话（回流目标 / 编队枚举键）
     summary         TEXT NOT NULL,             -- 用户可见摘要（bash = 命令串）
-    status          TEXT NOT NULL,             -- running / done / failed / cancelled / interrupted
+    status          TEXT NOT NULL,             -- running / idle / hibernated / interrupted（池语义：非终态）
     outcome_summary TEXT,                      -- 落定说明（输出尾部等）
     started_at      TEXT NOT NULL,             -- ISO 8601
     settled_at      TEXT                       -- ISO 8601
 );
 "#;
 
-pub const CREATE_BACKGROUND_TASKS_INDEXES: &[&str] = &[
+pub(crate) const CREATE_BACKGROUND_TASKS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_background_tasks_session ON background_tasks(origin_session);",
 ];
 
 // ─── knowledge_documents 表 ──────────────────────────────────────
 
 /// 知识库文档索引表（Document 领域实体）
-pub const CREATE_KNOWLEDGE_DOCUMENTS_TABLE: &str = r#"
+pub(crate) const CREATE_KNOWLEDGE_DOCUMENTS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS knowledge_documents (
     doc_id          TEXT PRIMARY KEY,
     title           TEXT NOT NULL DEFAULT '',
@@ -111,7 +111,7 @@ CREATE TABLE IF NOT EXISTS knowledge_documents (
 );
 "#;
 
-pub const CREATE_KNOWLEDGE_DOCUMENTS_INDEXES: &[&str] = &[
+pub(crate) const CREATE_KNOWLEDGE_DOCUMENTS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_kdocs_parent ON knowledge_documents(parent_doc_id);",
     "CREATE INDEX IF NOT EXISTS idx_kdocs_modified ON knowledge_documents(modified DESC);",
 ];
@@ -122,7 +122,7 @@ pub const CREATE_KNOWLEDGE_DOCUMENTS_INDEXES: &[&str] = &[
 ///
 /// 逻辑平铺存储：块按 sort 线性顺序，无物理父子。树关系由派生索引
 /// block_tree_index 表达（标题区间/列表缩进推导，写入时物化，可重建）。
-pub const CREATE_KNOWLEDGE_BLOCKS_TABLE: &str = r#"
+pub(crate) const CREATE_KNOWLEDGE_BLOCKS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS knowledge_blocks (
     block_id        TEXT PRIMARY KEY,
     doc_id          TEXT NOT NULL,
@@ -138,7 +138,7 @@ CREATE TABLE IF NOT EXISTS knowledge_blocks (
 );
 "#;
 
-pub const CREATE_KNOWLEDGE_BLOCKS_INDEXES: &[&str] = &[
+pub(crate) const CREATE_KNOWLEDGE_BLOCKS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_kblocks_doc ON knowledge_blocks(doc_id);",
     "CREATE INDEX IF NOT EXISTS idx_kblocks_doc_sort ON knowledge_blocks(doc_id, sort);",
     "CREATE INDEX IF NOT EXISTS idx_kblocks_type ON knowledge_blocks(doc_id, block_type);",
@@ -151,7 +151,7 @@ pub const CREATE_KNOWLEDGE_BLOCKS_INDEXES: &[&str] = &[
 ///
 /// 纯派生：任何时候可从 knowledge_blocks 全量重建，不是权威数据。
 /// 查询树关系（折叠/大纲/子块）走此表；编辑只改 knowledge_blocks。
-pub const CREATE_BLOCK_TREE_INDEX_TABLE: &str = r#"
+pub(crate) const CREATE_BLOCK_TREE_INDEX_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS block_tree_index (
     block_id  TEXT PRIMARY KEY,
     doc_id    TEXT NOT NULL,
@@ -161,12 +161,12 @@ CREATE TABLE IF NOT EXISTS block_tree_index (
 );
 "#;
 
-pub const CREATE_BLOCK_TREE_INDEX_INDEXES: &[&str] = &[
+pub(crate) const CREATE_BLOCK_TREE_INDEX_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_tree_parent ON block_tree_index(parent_id);",
 ];
 
 /// 知识库全文搜索虚拟表
-pub const CREATE_KNOWLEDGE_FTS_TABLE: &str = r#"
+pub(crate) const CREATE_KNOWLEDGE_FTS_TABLE: &str = r#"
 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_blocks_fts USING fts5(
     block_id, doc_id, content,
     tokenize='unicode61'
@@ -178,19 +178,19 @@ CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_blocks_fts USING fts5(
 /// 子 agent 登记（枚举与重启恢复）。与 background_tasks 解耦——
 /// 智能执行体与哑进程是两个概念，见 docs/agent-loop/05。
 /// 重启恢复：running 行 → interrupted（执行随旧 daemon 已死）
-pub const CREATE_AGENTS_TABLE: &str = r#"
+pub(crate) const CREATE_AGENTS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS agents (
     id             TEXT PRIMARY KEY,
     origin_session TEXT NOT NULL,             -- 归属会话
     parent         TEXT NOT NULL,             -- 启动者 agent id（恒 "main"）
     summary        TEXT NOT NULL,             -- 任务摘要（列表展示）
-    status         TEXT NOT NULL,             -- running / done / failed / cancelled / interrupted
+    status         TEXT NOT NULL,             -- running / idle / hibernated / interrupted（池语义：非终态）
     outcome_summary TEXT,                     -- 落定摘要（结果尾部）
     started_at     TEXT NOT NULL,             -- ISO 8601
     settled_at     TEXT                       -- ISO 8601
 );
 "#;
 
-pub const CREATE_AGENTS_INDEXES: &[&str] = &[
+pub(crate) const CREATE_AGENTS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_agents_session ON agents(origin_session);",
 ];

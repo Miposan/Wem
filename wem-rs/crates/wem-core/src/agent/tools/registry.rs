@@ -14,7 +14,7 @@ use crate::agent::tools::file_tracker::FileReadTracker;
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
     exec: Arc<ExecManager>,
-    /// 后台任务管理器（shell_exec run_in_background；hub 经此拿完成通知通道）
+    /// 后台任务管理器（shell_exec run_in_background；watchers 经此拿完成通知通道）
     background: Arc<crate::agent::exec::BackgroundTaskManager>,
     file_tracker: Arc<FileReadTracker>,
     /// web_search 配置（daemon 注入；None = 不注册 web_search，web_fetch 不受影响）

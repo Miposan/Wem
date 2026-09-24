@@ -20,7 +20,7 @@ pub(crate) enum ProcChild {
 
 impl ProcChild {
     /// 尝试取退出码（进程未退出返回 None）
-    pub fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
+    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
         match self {
             #[cfg(not(target_os = "windows"))]
             ProcChild::Pty(c) => Ok(c.try_wait()?.map(|s| s.exit_code() as i32)),
@@ -30,7 +30,7 @@ impl ProcChild {
     }
 
     /// 终止整棵进程树（含孙进程，避免管道泄漏）
-    pub fn kill_tree(&mut self) -> std::io::Result<()> {
+    pub(crate) fn kill_tree(&mut self) -> std::io::Result<()> {
         match self {
             #[cfg(not(target_os = "windows"))]
             ProcChild::Pty(c) => {

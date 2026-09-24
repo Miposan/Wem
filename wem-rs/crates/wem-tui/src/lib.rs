@@ -10,6 +10,8 @@
 //! - daemon_api / ws_client — daemon 连接抽象 + WS 实现
 //! - commands / ide_context / markdown_blocks — 输入辅助与上下文
 
+#![warn(unreachable_pub)]
+
 pub mod app;
 
 /// 读主题偏好（tui-state.json 的 theme 字段；无文件 = 空 = 默认）。

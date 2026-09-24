@@ -66,7 +66,7 @@ pub fn recover_interrupted(db: &Db) -> usize {
     }
 }
 
-/// 按会话查登记行（编队枚举：hub.session_roster 用），启动时间倒序
+/// 按会话查登记行（编队枚举：Session::roster 用），启动时间倒序
 pub fn list_by_session(db: &Db, session_id: &str) -> Vec<BackgroundTaskRow> {
     let conn = crate::repo::init::lock_db(db);
     let mut stmt = match conn.prepare(
