@@ -10,7 +10,7 @@
 //! - process — ExecProcess 进程生命周期 + ProcessOutput
 //! - child — 跨平台子进程抽象（Unix PTY / Windows 管道）
 //! - output_log — 输出缓冲（带容量上限 + 增量读取）
-//! - background — 后台任务管理器 + background_task_list 工具
+//! - background — 后台任务管理器（登记与通知经 agent::tasks 统一表）
 
 pub mod background;
 pub mod child;
@@ -18,7 +18,7 @@ pub mod manager;
 pub mod output_log;
 pub mod process;
 
-pub use background::{BackgroundTaskList, BackgroundTaskManager, TaskDone};
+pub use background::BackgroundTaskManager;
 pub use manager::ExecManager;
 pub use process::{ExecProcess, ProcessOutput};
 

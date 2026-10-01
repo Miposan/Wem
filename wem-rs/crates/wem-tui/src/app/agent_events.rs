@@ -162,8 +162,16 @@ impl App {
                 });
                 self.phase = AppPhase::ExecutingTools;
             }
-            AgentEvent::ToolCallEnd { id, result_summary } => {
-                self.chat.finish_tool(&id, result_summary);
+            AgentEvent::ToolProgress { call_id: _, text } => {
+                // 工具执行中的进度（emit 出口）：暂以提示条轻量呈现；
+                // 挂到工具卡片内的进度行待渲染统一时做（02 第七章实施注）
+                self.chat.push_entry(ChatEntry::SystemInfo { text });
+            }
+            AgentEvent::ToolCallEnd { id, result_summary, is_error, .. } => {
+                // summary 字段（工具生成的界面摘要）暂不消费：渲染层仍按
+                // 工具名分支算摘要（ui/chat.rs 的 tool_summary），待渲染
+                // 统一时切换为直接用事件里的 summary
+                self.chat.finish_tool(&id, result_summary, is_error);
             }
             // 单 loop 结束：UI 无动作；事件为 hook/扩展提供 loop 边界信号
             AgentEvent::LoopEnd => {}

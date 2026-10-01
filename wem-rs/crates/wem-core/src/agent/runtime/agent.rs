@@ -24,7 +24,6 @@ use crate::agent::permission::PermissionEngine;
 use crate::agent::provider::ModelRegistry;
 use crate::agent::runtime::loop_runner::{AgentLoop, PersistFn};
 use crate::agent::stats::AgentStats;
-use crate::agent::tools::agent_ops::AgentControl;
 use crate::agent::tools::ToolRegistry;
 use wem_protocol::context::{ContextPolicy, ViewedMessage};
 use wem_protocol::event::{AgentEvent, AgentState};
@@ -51,8 +50,6 @@ pub struct RuntimeDeps {
     pub event_tx: broadcast::Sender<AgentEvent>,
     /// 落盘回调（主写 session_events，子写自己的流）
     pub persist_fn: PersistFn,
-    /// 控制面（子 agent 工具回调；AgentLoop 注入用）
-    pub control: Arc<dyn AgentControl>,
 }
 
 /// loop 跑完后的回调（子 agent 用它回待机；主 agent 无）
@@ -187,7 +184,6 @@ impl AgentRuntime {
             deps.hooks.clone(),
             deps.stats.clone(),
             runtime.clone(),
-            Some(deps.control.clone()),
         );
         let me = runtime.clone();
         tokio::spawn(async move {

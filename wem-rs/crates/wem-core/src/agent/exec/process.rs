@@ -56,6 +56,11 @@ impl ExecProcess {
         self.closed.load(Ordering::Acquire)
     }
 
+    /// 进程退出码（未退出 = None）
+    pub fn exit_code(&self) -> Option<i32> {
+        *self.exit_code.lock().unwrap()
+    }
+
     /// 收集输出直到超时或进程结束
     pub async fn yield_output(&self, yield_time: Duration) -> ProcessOutput {
         let deadline = tokio::time::Instant::now() + yield_time;

@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
+use super::{Tool, ToolContext, ToolResult, schema_for, parse_tool_args};
 
 /// 响应体读取上限（HTML 源码可达数 MB，超限截断防内存放大）
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -64,16 +64,20 @@ impl Tool for WebFetch {
          Large pages are truncated; non-HTML responses (JSON/plain text) are returned as-is."
     }
 
-    fn category(&self) -> ToolCategory { ToolCategory::Web }
+    fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
+        let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("?");
+        if result.is_error() { format!("抓取 {url} 失败") } else { format!("抓取 {url}") }
+    }
+    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { true }
 
     async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
-        let args: WebFetchArgs = match serde_json::from_value(args) {
+        let args: WebFetchArgs = match parse_tool_args(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("Invalid arguments: {e}")),
         };
         match fetch_url(&self.client, &args.url).await {
             Ok(text) => ToolResult::ok(text),
-            Err(e) => ToolResult::error(e),
+            Err(e) => ToolResult::soft_error(e),
         }
     }
 }
@@ -213,10 +217,14 @@ impl Tool for WebSearch {
          Use web_fetch on a result URL when you need the full page content."
     }
 
-    fn category(&self) -> ToolCategory { ToolCategory::Web }
+    fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
+        let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("?");
+        if result.is_error() { format!("搜索「{q}」失败") } else { format!("搜索「{q}」") }
+    }
+    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { true }
 
     async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
-        let args: WebSearchArgs = match serde_json::from_value(args) {
+        let args: WebSearchArgs = match parse_tool_args(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("Invalid arguments: {e}")),
         };
@@ -232,16 +240,16 @@ impl Tool for WebSearch {
             .await
         {
             Ok(r) => r,
-            Err(e) => return ToolResult::error(format!("Search request failed: {e}")),
+            Err(e) => return ToolResult::soft_error(format!("Search request failed: {e}")),
         };
 
         let status = resp.status();
         if !status.is_success() {
-            return ToolResult::error(format!("Search API returned HTTP {status}"));
+            return ToolResult::soft_error(format!("Search API returned HTTP {status}"));
         }
         let tavily: TavilyResponse = match resp.json().await {
             Ok(r) => r,
-            Err(e) => return ToolResult::error(format!("Bad search response: {e}")),
+            Err(e) => return ToolResult::soft_error(format!("Bad search response: {e}")),
         };
         if tavily.results.is_empty() {
             return ToolResult::ok("No results found.");

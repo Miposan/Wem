@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
+use super::{Tool, ToolContext, ToolResult, schema_for};
 
 pub struct CurrentTime;
 
@@ -27,8 +27,10 @@ impl Tool for CurrentTime {
          **When to use**: Naming files/logs with timestamps, or when time matters to the task.\n\
          Returns local time as YYYY-MM-DD HH:MM:SS."
     }
-    fn category(&self) -> ToolCategory { ToolCategory::AgentControl }
-    fn is_read_only(&self, _: &serde_json::Value) -> bool { true }
+    fn summary(&self, _args: &serde_json::Value, result: &ToolResult) -> String {
+        format!("当前时间 {}", result.content)
+    }
+    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { true }
 
     async fn execute(&self, _args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
         let now = chrono::Local::now();

@@ -48,6 +48,17 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
         }
     }
 
+    // ── ⓪′ 排干忙时排队的通知 ────────────────────────────────────
+    // 忙时到达的通知进了队列（push_pending_notice：直接 append 会插进
+    // tool_use 与 tool_result 之间破坏配对）；step 边界天然配对完整，
+    // 与压缩应用同一个安全点，在这里落位
+    let drained_notices = cm.take_pending_notices();
+    if !drained_notices.is_empty() {
+        for v in drained_notices {
+            cm.append_message(v.message, v.source);
+        }
+    }
+
     // ── ③ 预算预判（hard 线同步兜底）：估算超阈值 → 先压再组 ──────
     // 压缩需要 provider；模型未注册（None）时跳过压缩，其余照常组装
     if let Some(provider) = provider.as_ref() {

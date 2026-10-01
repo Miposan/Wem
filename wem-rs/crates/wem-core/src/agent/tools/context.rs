@@ -1,0 +1,84 @@
+//! Context — 工具执行的上下文（每次调用由执行链构造传入）
+//!
+//! 字段按概念分组，不平铺：身份（谁在调）、环境（在哪跑、什么令牌管着、
+//! 窗口多满）、资源（执行链注入的共享设施）、出口（说话的通道）。
+//! 加新字段先进组，没有组再立组——不给它长回百宝箱的机会。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tokio_util::sync::CancellationToken;
+use wem_protocol::event::AgentEvent;
+
+use crate::agent::exec::{BackgroundTaskManager, ExecManager};
+use crate::agent::tasks::TaskRegistry;
+
+use super::file_tracker::FileReadTracker;
+
+/// 这次调用的身份
+pub struct ToolIdent {
+    /// 本次工具调用的 id（emit 挂工具卡片用）
+    pub call_id: String,
+    /// 会话 ID（工具结果回写、任务登记的归属）
+    pub session_id: String,
+    /// 执行者的 agent id（主 agent = "main"；report_to_parent 判断自己是谁用）
+    pub agent_id: String,
+}
+
+/// 这次调用的运行环境
+pub struct ToolEnv {
+    pub working_dir: PathBuf,
+    /// 轮级令牌（用户中断 / 主 agent 让出时取消——只停当前这轮的工具调用）
+    pub cancel: CancellationToken,
+    /// 会话级令牌（会话销毁时取消——长任务随会话终止，轮级中断不带走它们）
+    pub session_cancel: CancellationToken,
+    /// 上下文窗口余量（给要说很多话的工具参考省着说）
+    pub context_used: u32,
+    pub context_max: u32,
+}
+
+/// 执行链注入的共享设施
+pub struct ToolResources {
+    /// 持久进程管理（exec_command / write_stdin / task_output 用）
+    pub exec: Arc<ExecManager>,
+    /// 后台任务管理（shell_exec 的 run_in_background / task_terminate 用）
+    pub background: Arc<BackgroundTaskManager>,
+    /// 统一长任务登记（task_list / task_output / task_terminate 用）
+    pub tasks: Arc<TaskRegistry>,
+    /// 文件读取追踪（apply_patch 的「先读后改」mtime 校验）
+    pub file_tracker: Arc<FileReadTracker>,
+    /// 知识库存储（knowledge_ops 用；None = 未注入）
+    pub store: Option<Arc<crate::knowledge::storage::SqliteStore>>,
+}
+
+/// 工具执行的上下文，每次调用时由执行链构造传入。
+pub struct ToolContext {
+    pub ident: ToolIdent,
+    pub env: ToolEnv,
+    pub resources: ToolResources,
+    /// 出口：事件通道（emit 底座）
+    pub progress: tokio::sync::broadcast::Sender<AgentEvent>,
+}
+
+impl ToolContext {
+    /// 给人看：工具执行中的进度（「编译 50%」「端口就绪」）。
+    /// 不进上下文、不限次数——UI 实时显示，不占模型窗口（02 第七章）
+    pub fn emit(&self, text: impl Into<String>) {
+        let _ = self.progress.send(AgentEvent::ToolProgress {
+            call_id: self.ident.call_id.clone(),
+            text: text.into(),
+        });
+    }
+
+    /// 给模型看：异步通知，下一个决策点进上下文（经注入管线，
+    /// 忙入队/闲唤醒）。稀有 API：一次调用至多一条，多了丢弃——
+    /// 只用于需要模型决策或知晓的状态变化；进度给人用 emit
+    pub fn notify_model(&self, text: impl Into<String>) {
+        self.resources.tasks.notify(crate::agent::tasks::Notice {
+            session_id: self.ident.session_id.clone(),
+            text: text.into(),
+            scheduled: false,
+            source: wem_protocol::session::MessageSource::Notice,
+        });
+    }
+}

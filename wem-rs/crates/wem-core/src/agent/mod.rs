@@ -11,6 +11,7 @@
 //! - permission — 权限引擎；exec — 子进程与后台任务；hooks / stats — 横切服务
 
 pub mod context;
+pub mod tasks;
 pub mod exec;
 pub mod hooks;
 pub mod permission;

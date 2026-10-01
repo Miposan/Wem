@@ -30,7 +30,7 @@ use super::types::{ResolvePermissionError, StartChatError, UpdateContextError};
 use super::{RosterEntry, SessionRoster};
 
 /// 派发类工具名——子 agent 的默认工具集里排除（树状不生图）
-pub(crate) const DISPATCH_TOOLS: &[&str] = &["spawn_agent", "fork_current"];
+use crate::agent::tools::tool_surface::{ToolRole, effective_tools};
 
 /// 成员登记表的一行。子 agent 池语义：持久执行体，待机 / 运行 / 休眠三态。
 /// 真休眠 = runtime 对象销毁（None），状态只留在 session_events 消息流；
@@ -58,6 +58,9 @@ struct MemberSnapshot {
 }
 
 pub struct Session {
+    /// 连续唤醒预算（02 阶段七）：空闲会话被任务完成通知唤醒的连续次数
+    /// 上限，防「唤醒→起任务→完成→再唤醒」的自激循环。用户输入时重置
+    wake_budget: std::sync::atomic::AtomicUsize,
     /// 会话 id（与 SessionManager 的 map key 同值）
     pub id: String,
     /// 工作空间归属（None = 全局助手会话，不进项目列表）
@@ -70,14 +73,14 @@ pub struct Session {
     /// "main"，构造时插入、永不删除——表非空不变量由此保证）。
     /// Arc：外部（watchers / control）持句柄并发读写，与 Session 同寿命
     pub(crate) agents: Arc<DashMap<String, AgentEntry>>,
-    /// 物化时的主 agent 配置快照（装配时定格；物化用，运行期改配置走
-    /// runtime.config + 事件流，不回写这里）
-    config_snapshot: AgentConfig,
     /// 事件广播：直接访问，无需锁（subscribe 不该阻塞）
     event_tx: broadcast::Sender<AgentEvent>,
     /// 执行上下文：装配时注入的外部资源，之后不再回调 SessionManager
     pub(crate) exec: ExecContext,
 }
+
+/// 连续唤醒预算默认值（用户输入时重置——用户重新参与就是新一轮对话）
+const WAKE_BUDGET_DEFAULT: usize = 3;
 
 impl Session {
     // ─── 构造与基础 ──────────────────────────────────────────
@@ -89,7 +92,6 @@ impl Session {
         workspace: Option<String>,
         session_cancel: tokio_util::sync::CancellationToken,
         main_runtime: Arc<Mutex<AgentRuntime>>,
-        config_snapshot: AgentConfig,
         event_tx: broadcast::Sender<AgentEvent>,
         exec: ExecContext,
     ) -> Self {
@@ -100,7 +102,10 @@ impl Session {
             status: AgentState::Idle,
             last_active: std::time::Instant::now(),
         });
-        Self { id, workspace, session_cancel, agents, config_snapshot, event_tx, exec }
+        Self {
+            id, workspace, session_cancel, agents, event_tx, exec,
+            wake_budget: std::sync::atomic::AtomicUsize::new(WAKE_BUDGET_DEFAULT),
+        }
     }
 
     /// 主 agent 运行时句柄（调用方自己 lock）。主 agent 恒在表里（构造
@@ -109,6 +114,11 @@ impl Session {
         self.agents.get(MAIN_ACTOR)
             .and_then(|e| e.runtime.clone())
             .expect("主 agent 恒在成员表")
+    }
+
+    /// 本会话的事件流（完整交互历史的唯一真相）
+    pub(crate) fn history(&self) -> super::history::History {
+        self.exec.history(&self.id)
     }
 
     /// 成员登记表句柄（watchers / control 持有并发读写用）
@@ -139,11 +149,6 @@ impl Session {
         self.event_tx.clone()
     }
 
-    /// 物化配置快照（装配时定格的 AgentConfig clone；force_compact 等落盘场景用）
-    pub(crate) fn config_snapshot(&self) -> AgentConfig {
-        self.config_snapshot.clone()
-    }
-
     /// 从配置派生工作空间归属：全局助手不归项目（None），
     /// 其余取规范化后的 working_dir（空串视为无归属）
     pub(crate) fn derive_workspace(config: &AgentConfig) -> Option<String> {
@@ -154,8 +159,7 @@ impl Session {
         if ws.is_empty() { None } else { Some(ws) }
     }
 
-    /// 会话全景：成员表 + 后台 bash（bash 登记在全局表，按会话过滤——
-    /// 它归位进房间是后续独立事项）
+    /// 会话全景：成员表（子 agent）+ 统一任务表（后台命令/持久进程）
     pub async fn roster(&self) -> SessionRoster {
         // 快照后锁外读状态：成员表的读锁不跨 await（跨了会堵住同分片的
         // 写操作——spawn / complete / cancel 全排队）
@@ -184,13 +188,14 @@ impl Session {
                 status: main_status,
             },
             sub_agents,
-            background_bash: self.exec.tools.background_manager()
-                .list_rows_by_session(&self.id)
+            tasks: self.exec.tools.task_registry()
+                .list(&self.id)
                 .into_iter()
-                .map(|row| RosterEntry {
-                    id: row.id,
-                    summary: row.summary,
-                    status: row.status,
+                .filter(|r| r.kind != crate::agent::tasks::TaskKind::SubAgent)
+                .map(|r| RosterEntry {
+                    status: r.status.label(),
+                    id: r.id.clone(),
+                    summary: format!("[{}] {}", r.kind.label(), r.summary),
                 })
                 .collect(),
         }
@@ -240,6 +245,10 @@ impl Session {
         if idempotent_retry {
             return Ok(()); // 事件经全局通道广播，重试方订阅即可收到
         }
+
+        // 用户输入 = 重新参与：唤醒预算重置（新一轮对话开始）
+        self.wake_budget
+            .store(WAKE_BUDGET_DEFAULT, std::sync::atomic::Ordering::Release);
 
         // 主 agent 的执行：无完成回调（run 结束即回 Idle）
         AgentRuntime::run(runtime, self.id.clone(), user_msg, None).await;
@@ -314,7 +323,7 @@ impl Session {
                 None => registry.resolve_route(&session_model),
             }
         };
-        let persist: PersistFn = self.exec.main_persist_fn(self.id.clone(), self.workspace.clone(), self.config_snapshot());
+        let persist: PersistFn = self.exec.main_persist_fn(self.id.clone());
         let result = match route {
             Ok((model, provider)) => {
                 cm.lock().await.compact(
@@ -329,28 +338,48 @@ impl Session {
         result
     }
 
-    /// 注入消息到主 agent 上下文并按需启动执行。
-    /// 忙（Running/WaitingApproval）：只注入——下一个 step 边界看到（steer 语义）。
-    /// 空闲：注入 + 起新执行（无触发消息模式）。这是所有非用户输入的
-    /// 统一入口（子 agent 落定 / 汇报 / bash 完成）
-    pub async fn inject_and_start(&self, text: &str, source: MessageSource) {
+    /// 注入消息到主 agent 上下文并按需启动执行——所有非用户输入的
+    /// 统一入口（通知监听 / 子 agent 落定汇报）。
+    /// 忙（Running/WaitingApproval）：通知入队（上下文尾部可能有未闭合的
+    /// tool_use，直接 append 会破坏配对相邻性），下一个 step 边界排干。
+    /// 空闲：注入 + 起新执行。scheduled = 约定型触发（定时器），不受
+    /// 连续唤醒预算管；自发型（任务完成）预算只数它
+    pub async fn inject_and_start(&self, text: &str, source: MessageSource, scheduled: bool) {
         let runtime = self.runtime();
-        // 一个动作两步：persist 落 session 流 + append 进主 agent 上下文
+        // 一个动作两步：persist 落 session 流（真相先进账本）+ 内存侧入位
         let msg = Message::user(text.to_string());
-        self.exec.append_event(
-            &self.id, "system",
+        self.history().append(
+            "system",
             &SessionEvent::Message { message: msg.clone(), source: Some(source) },
         );
         {
             let mut rt = runtime.lock().await;
             let idle = !matches!(rt.state, AgentState::Running | AgentState::WaitingApproval);
-            rt.context_manager.lock().await.append_message(msg, Some(source));
             if idle {
+                // 唤醒预算：空闲时自发型通知连续唤醒到次数即停，只留注入
+                // 内容等下次用户输入——防自激循环（01 阶段七 dsh 的教训）；
+                // 约定型（scheduled）是设定时的承诺，不进预算
+                if !scheduled {
+                    let budget = self.wake_budget.fetch_update(
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                        |b| (b > 0).then_some(b - 1),
+                    );
+                    if budget.is_err() {
+                        tracing::info!("连续唤醒预算用完，通知仅入队、不再唤醒");
+                        let mut cm = rt.context_manager.lock().await;
+                        cm.push_pending_notice(msg);
+                        return;
+                    }
+                }
+                rt.context_manager.lock().await.append_message(msg, Some(source));
                 rt.set_state(AgentState::Running);
                 rt.run_generation += 1;
                 rt.cancel = tokio_util::sync::CancellationToken::new();
             } else {
-                return; // 忙：只注入，不打断
+                // 忙：入队等边界（不 append——见方法注释）
+                rt.context_manager.lock().await.push_pending_notice(msg);
+                return;
             }
         }
         // 空闲：起新执行消化注入（无触发消息）
@@ -383,14 +412,31 @@ impl Session {
     pub async fn set_model(&self, model: String) -> Result<(), String> {
         let runtime = self.runtime();
         self.exec.registry.read().expect("registry lock poisoned").resolve_route(&model)?;
-        runtime.lock().await.config.model = model;
+        let new_config = {
+            let mut rt = runtime.lock().await;
+            rt.config.model = model;
+            rt.config.clone()
+        };
+        // 配置变更入流：恢复取流里最后一条 Meta，运行期修改重启后不丢
+        self.history().append("system", &SessionEvent::Meta {
+            workspace: self.workspace.clone(),
+            main_agent: new_config,
+        });
         Ok(())
     }
 
-    /// 会话级思考档位（运行时覆盖；daemon 重启后回到 meta 快照值）
+    /// 会话级思考档位（变更入流，重启后保持）
     pub async fn set_thinking(&self, thinking: Option<String>) {
         let runtime = self.runtime();
-        runtime.lock().await.config.thinking = thinking;
+        let new_config = {
+            let mut rt = runtime.lock().await;
+            rt.config.thinking = thinking;
+            rt.config.clone()
+        };
+        self.history().append("system", &SessionEvent::Meta {
+            workspace: self.workspace.clone(),
+            main_agent: new_config,
+        });
     }
 
     // ─── 子 agent 池（出生 / 生命周期 / 通信 / 休眠 / 唤醒）──
@@ -416,17 +462,14 @@ impl Session {
         }
         // 工具集：显式指定用指定的；缺省继承主 agent。两条路都要剔除派发类
         // ——树状不生图是不变量，不受显式指定影响
-        config.allowed_tools = match tools_override {
-            Some(mut t) if !t.is_empty() => {
-                t.retain(|name| !DISPATCH_TOOLS.contains(&name.as_str()));
-                t
-            }
-            _ => {
-                let mut inherited = config.allowed_tools.clone();
-                inherited.retain(|t| !DISPATCH_TOOLS.contains(&t.as_str()));
-                inherited
-            }
-        };
+        // 工具面走统一裁剪：显式指定对齐主 agent 的可用集，缺省继承；
+        // 子角色一律剔除派发工具（树状不生图是不变量）
+        let base = config.allowed_tools.clone();
+        config.allowed_tools = effective_tools(
+            ToolRole::SubAgent,
+            tools_override.filter(|t| !t.is_empty()).as_deref().unwrap_or(&base),
+            &base,
+        );
         // 专用 system prompt：身份段写明子 agent 职责，工具/环境段组装时自动追加
         config.system_prompt_override = Some(
             crate::agent::context::sub_agent_identity_section(MAIN_ACTOR, task),
@@ -439,14 +482,14 @@ impl Session {
         ).await));
 
         // 子 agent 流的 Meta 事件（config 入流：唤醒时从流恢复 config，
-        // 与主 agent 的物化同构——无需额外快照存 config）
-        self.exec.append_event(&agent_id, MAIN_ACTOR, &SessionEvent::Meta {
+        // 与主 agent 同一套机制）+ 任务指令（唤醒时上下文从流重放，
+        // 只进内存的话休眠一轮任务就丢了）
+        let sub_history = self.exec.history(&agent_id);
+        sub_history.append(MAIN_ACTOR, &SessionEvent::Meta {
             workspace: self.workspace.clone(),
             main_agent: config,
         });
-        // 任务指令也要入流：唤醒时上下文从流重放（derive_messages），
-        // 只进内存的话休眠一轮任务就丢了
-        self.exec.append_event(&agent_id, MAIN_ACTOR, &SessionEvent::Message {
+        sub_history.append(MAIN_ACTOR, &SessionEvent::Message {
             message: Message::user(task.to_string()),
             source: Some(MessageSource::User),
         });
@@ -464,6 +507,25 @@ impl Session {
             status: AgentState::Running,
             last_active: std::time::Instant::now(),
         });
+        // 统一任务表登记：id = agent_id（句柄即 agent_id，不用翻译）；
+        // 输出源 = 存档尾部；停止入口 = 打断当前轮保留实体（SubAgentStop）
+        {
+            let history = self.exec.history(&agent_id);
+            self.exec.tools.task_registry().clone()
+                .spawn_with_id(&self.id, &agent_id, crate::agent::tasks::TaskSpawn {
+                    kind: crate::agent::tasks::TaskKind::SubAgent,
+                    summary: crate::util::truncate_chars(task.trim(), 80),
+                    stop: Some(std::sync::Arc::new(
+                        crate::agent::tasks::output_sources::SubAgentStop::new(self, agent_id.clone()),
+                    )),
+                    output: Some({
+                        let history = history.clone();
+                        std::sync::Arc::new(move |_task_id: &str| {
+                            std::sync::Arc::new(crate::agent::tasks::output_sources::AgentLogSource::new(history.clone()))
+                        })
+                    }),
+                });
+        }
 
         // 起执行：跑完回待机（无触发消息——任务已在初始上下文）
         self.start_sub_loop(&runtime, &agent_id).await;
@@ -545,9 +607,28 @@ impl Session {
         if let Some(db) = self.exec.db.as_ref() {
             crate::repo::agent_repo::update_status(db, agent_id, "idle", &summary);
         }
-        // 通知主 agent：干完一轮转入待机（细节用 agent_log 读）
+        // 统一任务表：本轮结束进待机（Idle 不是终态——实体还在，可再派活）
+        self.exec.tools.task_registry().settle(
+            &self.id, agent_id, crate::agent::tasks::TaskStatus::Idle,
+        );
+        // 通知主 agent：干完一轮转入待机（走统一通知通道，来源保持 SubAgent
+        // 分账可见；细节用 task_output 读存档）
         let notice = format!("[sub agent {agent_id} 完成，转入待机] {summary}");
-        self.inject_and_start(&notice, MessageSource::SubAgent).await;
+        self.exec.tools.task_registry().notify(crate::agent::tasks::Notice {
+            session_id: self.id.clone(),
+            text: notice,
+            scheduled: false,
+            source: MessageSource::SubAgent,
+        });
+    }
+
+    /// 子 agent 接新活：登记行回到 Running、说明换成新任务
+    /// （Idle → Running 的状态迁移，输出源不变）
+    async fn rearm_sub_task(&self, agent_id: &str, task: &str) {
+        self.exec.tools.task_registry().rearm(
+            &self.id, agent_id,
+            crate::util::truncate_chars(task.trim(), 80),
+        );
     }
 
     /// 中止子 agent 当前任务（cancel_agent 的内部实现）：取消执行，回待机。
@@ -558,7 +639,8 @@ impl Session {
             return Err(format!("子 agent {agent_id} 不存在"));
         };
         if entry.value().status != AgentState::Running {
-            return Err(format!("子 agent {agent_id} 未在运行（{:?}）", entry.value().status));
+            // 幂等：已经不跑了就是目标已达成（停止语义，不是报错）
+            return Ok(());
         }
         let runtime = entry.value().runtime.clone();
         drop(entry);
@@ -572,6 +654,10 @@ impl Session {
         if let Some(db) = self.exec.db.as_ref() {
             crate::repo::agent_repo::update_status(db, agent_id, "idle", "被主 agent 中止");
         }
+        // 中断保留：回待机（Idle 不是终态——实体还在池里，可再派活）
+        self.exec.tools.task_registry().settle(
+            &self.id, agent_id, crate::agent::tasks::TaskStatus::Idle,
+        );
         Ok(())
     }
 
@@ -590,10 +676,12 @@ impl Session {
         self.agents.remove(agent_id);
         if let Some(db) = self.exec.db.as_ref() {
             crate::repo::agent_repo::delete_agent(db, agent_id);
-            // 执行流一并删（成员表没了它，留着就是无主数据）
-            let conn = crate::repo::init::lock_db(db);
-            let _ = crate::repo::session_repo::delete_session(&conn, agent_id);
         }
+        self.exec.tools.task_registry().settle(
+            &self.id, agent_id, crate::agent::tasks::TaskStatus::Cancelled,
+        );
+        // 执行流一并删（成员表没了它，留着就是无主数据）
+        self.exec.history(agent_id).delete();
         Ok(())
     }
 
@@ -612,7 +700,8 @@ impl Session {
         cp.id = agent_id.clone();
         cp.parent = Some(MAIN_ACTOR.to_string());
         cp.kind = AgentKind::Sub;
-        cp.config.allowed_tools.retain(|t| !DISPATCH_TOOLS.contains(&t.as_str()));
+        cp.config.allowed_tools =
+            effective_tools(ToolRole::SubAgent, &cp.config.allowed_tools, &cp.config.allowed_tools);
         // 子 agent 的执行端与主分流：自己的事件通道 + 子流 persist
         let (sub_tx, _) = broadcast::channel(256);
         self.exec.forward_events(&self.id, Some(agent_id.clone()), &sub_tx);
@@ -622,12 +711,13 @@ impl Session {
 
         // fork 出生的 config 与继承的全部上下文都要入流（唤醒时从流重放，
         // 与 spawn 出生同构）：只进内存的话，休眠一轮继承的对话就全丢了
-        self.exec.append_event(&agent_id, MAIN_ACTOR, &SessionEvent::Meta {
+        let sub_history = self.exec.history(&agent_id);
+        sub_history.append(MAIN_ACTOR, &SessionEvent::Meta {
             workspace: self.workspace.clone(),
             main_agent: cp.config,
         });
         for viewed in &cp.context {
-            self.exec.append_event(&agent_id, MAIN_ACTOR, &SessionEvent::Message {
+            sub_history.append(MAIN_ACTOR, &SessionEvent::Message {
                 message: viewed.message.clone(),
                 source: viewed.source,
             });
@@ -644,6 +734,23 @@ impl Session {
             status: AgentState::Running,
             last_active: std::time::Instant::now(),
         });
+        {
+            let history = self.exec.history(&agent_id);
+            self.exec.tools.task_registry().clone()
+                .spawn_with_id(&self.id, &agent_id, crate::agent::tasks::TaskSpawn {
+                    kind: crate::agent::tasks::TaskKind::SubAgent,
+                    summary: "fork 自主 agent".into(),
+                    stop: Some(std::sync::Arc::new(
+                        crate::agent::tasks::output_sources::SubAgentStop::new(self, agent_id.clone()),
+                    )),
+                    output: Some({
+                        let history = history.clone();
+                        std::sync::Arc::new(move |_task_id: &str| {
+                            std::sync::Arc::new(crate::agent::tasks::output_sources::AgentLogSource::new(history.clone()))
+                        })
+                    }),
+                });
+        }
         // 起子执行
         self.start_sub_loop(&runtime, &agent_id).await;
         // 主 agent 让出：cancel 当前执行，收尾回空闲接新输入
@@ -701,7 +808,7 @@ impl Session {
         };
         // 事件入流（来源 User：主 agent 是子的任务发起者）
         let msg = Message::user(text.to_string());
-        self.exec.append_event(agent_id, MAIN_ACTOR, &SessionEvent::Message { message: msg.clone(), source: Some(MessageSource::User) });
+        self.exec.history(agent_id).append(MAIN_ACTOR, &SessionEvent::Message { message: msg.clone(), source: Some(MessageSource::User) });
 
         match status {
             // 运行中：追加指令，执行下一轮看到（steer 语义）
@@ -721,23 +828,17 @@ impl Session {
                     e.value_mut().status = AgentState::Running;
                     e.value_mut().last_active = std::time::Instant::now();
                 }
+                self.rearm_sub_task(agent_id, text).await;
                 self.start_sub_loop(&runtime, agent_id).await;
             }
             // 休眠：唤醒——从 session_events 流重放（Meta 恢复 config + derive 恢复 context）重建 runtime
             AgentState::Hibernated => {
-                let (config, viewed) = {
-                    let db = self.exec.db.as_ref().ok_or_else(|| "无 DB".to_string())?;
-                    let conn = crate::repo::init::lock_db(db);
-                    let events = crate::repo::session_repo::load_events(&conn, agent_id).map_err(|e| e.to_string())?;
-                    let mut config = AgentConfig::default();
-                    for r in &events {
-                        if let SessionEvent::Meta { main_agent, .. } = &r.event {
-                            config = main_agent.clone();
-                        }
-                    }
-                    let viewed = crate::repo::session_repo::derive_messages(&conn, agent_id).unwrap_or_default();
-                    (config, viewed)
-                };
+                // 唤醒 = 从表实例化：最后一条 Meta 恢复配置，重放派生上下文
+                let history = self.exec.history(agent_id);
+                let config = history.last_meta()
+                    .map(|(_, cfg)| cfg)
+                    .ok_or_else(|| "无 DB 或流无 Meta".to_string())?;
+                let viewed = history.derive_messages();
                 // 消息已在本函数开头写入子流，derive_messages 重放时已包含——
                 // 不再向内存上下文重复 append（重复则唤醒后同一条指令出现两次）
                 let runtime = Arc::new(Mutex::new(self.build_sub_runtime(
@@ -748,6 +849,7 @@ impl Session {
                     e.value_mut().status = AgentState::Running;
                     e.value_mut().last_active = std::time::Instant::now();
                 }
+                self.rearm_sub_task(agent_id, text).await;
                 self.start_sub_loop(&runtime, agent_id).await;
             }
             _ => {
@@ -761,56 +863,12 @@ impl Session {
     /// 询问或通告结束。注入主 agent 上下文
     pub async fn sub_send_to_main(self: &Arc<Self>, from_id: &str, text: &str) {
         let notice = format!("[sub agent {from_id}] {text}");
-        self.inject_and_start(&notice, MessageSource::SubAgent).await;
-    }
-
-    /// 名下子 agent 列表渲染（list_agents 用；无子 agent 返回 None）
-    pub async fn list_sub_agents(&self) -> Option<String> {
-        if self.sub_count() == 0 {
-            return None;
-        }
-        // 快照后锁外读状态：成员表读锁不跨 await
-        let snapshot = self.sub_snapshots();
-        let mut lines = Vec::new();
-        for m in snapshot {
-            // 休眠成员（runtime 已销毁）状态由 None 直接表达
-            let status = match &m.runtime {
-                None => "hibernated".to_string(),
-                Some(rt) => {
-                    let s = format!("{:?}", rt.lock().await.state);
-                    s.to_lowercase()
-                }
-            };
-            lines.push(format!("{} | {} | {}", m.id, status, m.summary));
-        }
-        Some(lines.join("\n"))
-    }
-
-    /// 子 agent 存档尾部（agent_log 用）：session_events 尾 n 条投影成文本
-    pub async fn agent_log_tail(&self, agent_id: &str, n: usize) -> Option<String> {
-        let db = self.exec.db.as_ref()?;
-        let conn = crate::repo::init::lock_db(db);
-        let events = crate::repo::session_repo::tail_events(&conn, agent_id, n);
-        let mut lines = Vec::with_capacity(events.len());
-        for event in events {
-            lines.push(match event {
-                SessionEvent::Message { message, .. } => match message.text_content() {
-                    Some(text) => format!("[{:?}] {}", message.role, crate::util::truncate_chars(text.trim(), 200)),
-                    None => continue,
-                },
-                SessionEvent::LoopStart { .. } => "── loop ──".to_string(),
-                SessionEvent::LoopEnd { reason, .. } => format!("── loop 结束（{reason:?}）──"),
-                SessionEvent::CompactBoundary { .. } => "── 上下文压缩 ──".to_string(),
-                SessionEvent::Meta { .. }
-                | SessionEvent::TaskForked { .. }
-                | SessionEvent::TaskSettled { .. } => continue,
-            });
-        }
-        if lines.is_empty() {
-            None
-        } else {
-            Some(lines.join("\n"))
-        }
+        self.exec.tools.task_registry().notify(crate::agent::tasks::Notice {
+            session_id: self.id.clone(),
+            text: notice,
+            scheduled: false,
+            source: MessageSource::SubAgent,
+        });
     }
 }
 

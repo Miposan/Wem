@@ -140,8 +140,11 @@ pub enum MessageSource {
     Compact,
     /// 子 agent 的汇报与落定通知（进主 agent 上下文）
     SubAgent,
-    /// 系统通知（bash 完成、维护提示等非对话方来源）
+    /// 系统通知（维护提示等非对话方来源）
     System,
+    /// 异步通知（任务完成、定时器触发、工具执行中的 notify）——
+    /// 进模型上下文，分账里通知开销单独可见（02 第七章）
+    Notice,
 }
 
 impl std::fmt::Display for MessageSource {
@@ -155,6 +158,7 @@ impl std::fmt::Display for MessageSource {
             Self::Compact => "compact",
             Self::SubAgent => "sub_agent",
             Self::System => "system",
+            Self::Notice => "notice",
         })
     }
 }
@@ -179,5 +183,6 @@ pub struct SessionRoster {
     /// fork 出生 / 派发出生的 Sub agent
     pub sub_agents: Vec<RosterEntry>,
     /// 后台 bash（登记表行投影）
-    pub background_bash: Vec<RosterEntry>,
+    /// 会话的长任务（后台命令与持久进程；子 agent 在 sub_agents）
+    pub tasks: Vec<RosterEntry>,
 }

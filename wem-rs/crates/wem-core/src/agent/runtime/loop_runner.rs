@@ -51,6 +51,7 @@ use wem_protocol::event::{AgentEvent, Phase, AgentState};
 use crate::agent::sessions::events::{SessionEvent, LoopEndReason};
 use crate::agent::sessions::{MAIN_ACTOR, USER_ACTOR};
 use crate::agent::tools::{ToolRegistry, ToolResult};
+use super::tool_executor::ToolCallOutcome;
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
 pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
@@ -141,9 +142,6 @@ pub struct AgentLoop {
     stats: Arc<crate::agent::stats::AgentStats>,
     /// 会话运行时状态（审批等待 / 请求去重；会话级）
     pub(crate) runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
-    /// agent 管理回调（装配时注入；agent_ops 工具经 ToolContext 转发。
-    /// None = 测试态，工具报「不可用」）
-    pub(crate) agent_control: Option<Arc<dyn crate::agent::tools::agent_ops::AgentControl>>,
 }
 
 impl AgentLoop {
@@ -205,7 +203,6 @@ impl AgentLoop {
         hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
         stats: Arc<crate::agent::stats::AgentStats>,
         runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
-        agent_control: Option<Arc<dyn crate::agent::tools::agent_ops::AgentControl>>,
     ) -> Self {
         Self {
             session_id,
@@ -221,7 +218,6 @@ impl AgentLoop {
             hooks,
             stats,
             runtime,
-            agent_control,
         }
     }
 
@@ -356,21 +352,22 @@ impl AgentLoop {
             // （输出被 token 上限截断时参数是半截 JSON，执行结果不可预期；
             // 判错结果回传模型让它重发，且配对不变量不破——每个 tool_use
             // 都有对应 tool_result）
-            let mut results: Vec<(String, ToolResult)> = Vec::new();
+            let mut results: Vec<ToolCallOutcome> = Vec::new();
             let mut runnable: Vec<&PendingToolCall> = Vec::new();
             for tc in &output.tool_calls {
                 if serde_json::from_str::<serde_json::Value>(&tc.args_json).is_ok() {
                     runnable.push(tc);
                 } else {
                     tracing::warn!(tool = %tc.name, "tool_call 参数不是合法 JSON（疑似截断），跳过执行");
-                    results.push((
-                        tc.id.clone(),
-                        ToolResult {
+                    results.push(ToolCallOutcome {
+                        id: tc.id.clone(),
+                        result: ToolResult {
                             content: "参数无效（疑似输出被截断），请重新发起该调用".to_string(),
                             images: Vec::new(),
-                            is_error: true,
+                            outcome: crate::agent::tools::Outcome::Fault,
                         },
-                    ));
+                        summary: format!("调用 {} 参数无效", tc.name),
+                    });
                 }
             }
             let executed = self
@@ -384,18 +381,22 @@ impl AgentLoop {
             // 要求结果必须按调用的原始顺序排列，乱了端点直接拒绝请求。
             // 这里按 tool_calls 的顺序重排。
             let results = Self::reorder_tool_results(results, &output.tool_calls);
+            // 单条消息聚合上限（02 阶段五）：全部结果的字符数加总超 20 万时，
+            // 从超出那一刻起的结果一律落盘 + 头 2KB 预览——单条上限四万，
+            // 八个并发一起返回就是三十二万，一次塞进上下文
+            let results = Self::enforce_batch_budget(results, &session_id);
 
             // 统计：把结果按 id 配对回工具名，记录每个工具的调用/失败次数
             let tool_stats: Vec<(&str, bool)> = results
                 .iter()
-                .map(|(id, r)| {
+                .map(|o| {
                     let name = output
                         .tool_calls
                         .iter()
-                        .find(|tc| tc.id == *id)
+                        .find(|tc| tc.id == o.id)
                         .map(|tc| tc.name.as_str())
                         .unwrap_or("unknown");
-                    (name, r.is_error)
+                    (name, o.result.is_error())
                 })
                 .collect();
             self.stats.record_tools(&tool_stats);
@@ -404,8 +405,11 @@ impl AgentLoop {
             // 参数/路径）。有任一成功则重置；连续 MAX 步全失败 → 终止，防无限烧 token。
             // 权限拒绝不计入失败：用户拒绝审批（或审批超时）是正常的把关，不是模型出错——
             // 连续拒绝（即使 4 次）不应误杀 agent。
+            // 连续失败保护只数 Fault（工具没干成）。Denied（权限拒绝/审批
+            // 被拒——用户把关）和 Done{bad}（命令失败这类结果不好）都不数：
+            // 前者是正常把关，后者模型据此换招，都不该被误杀
             let all_failed = !results.is_empty()
-                && results.iter().all(|(_, r)| r.is_error && !Self::is_permission_denied(r));
+                && results.iter().all(|o| o.result.outcome.is_fault());
             if all_failed {
                 consecutive_failures += 1;
             } else {
@@ -707,18 +711,18 @@ impl AgentLoop {
         self.context_manager.lock().await.append_message(msg, Some(MessageSource::ToolResult));
     }
 
-    async fn persist_tool_results(&self, results: Vec<(String, ToolResult)>) {
+    async fn persist_tool_results(&self, results: Vec<ToolCallOutcome>) {
         // 同一步的全部 tool_result 合并进一条 user 消息（与 assistant 的 tool_use 一一对应相邻）；
         // 工具层 ToolResult（文字 + 图片路径）在此组装成协议层块列表（Text + Image 子块）
         let content: Vec<ContentBlock> = results
             .iter()
-            .map(|(tc_id, r)| {
-                let mut blocks = vec![ContentBlock::Text { text: r.content.clone() }];
-                blocks.extend(r.images.iter().map(|p| ContentBlock::Image { path: p.clone() }));
+            .map(|o| {
+                let mut blocks = vec![ContentBlock::Text { text: o.result.content.clone() }];
+                blocks.extend(o.result.images.iter().map(|p| ContentBlock::Image { path: p.clone() }));
                 ContentBlock::ToolResult {
-                    tool_use_id: tc_id.clone(),
+                    tool_use_id: o.id.clone(),
                     content: blocks,
-                    is_error: r.is_error,
+                    is_error: o.result.is_error(),
                 }
             })
             .collect();
@@ -730,20 +734,21 @@ impl AgentLoop {
             });
             self.context_manager.lock().await.append_message(msg, Some(MessageSource::ToolResult));
         }
-        // 每个结果发摘要事件（锁外，避免持锁 await）。上限 16KB：覆盖
-        // apply_patch 的完整 diff（截断会让 UI 看不全改动），
-        // 超大结果（整文件读取）仍截断——那是给模型看的，UI 只要摘要，
-        // 恢复会话时 UI 侧另从持久化消息取全量
-        for (tc_id, result) in results {
-            let cap = result.content.floor_char_boundary(result.content.len().min(16_000));
-            let summary = if result.is_error {
-                format!("Error: {}", &result.content[..cap])
+        // 每个结果发事件：summary 是工具给的界面摘要（客户端只管画），
+        // result_summary 是截断的内容（16KB 上限覆盖 apply_patch 的完整 diff；
+        // 恢复会话时 UI 侧另从持久化消息取全量）
+        for o in results {
+            let cap = o.result.content.floor_char_boundary(o.result.content.len().min(16_000));
+            let content_summary = if o.result.is_error() {
+                format!("Error: {}", &o.result.content[..cap])
             } else {
-                result.content[..cap].to_string()
+                o.result.content[..cap].to_string()
             };
             let _ = self.event_tx.send(AgentEvent::ToolCallEnd {
-                id: tc_id,
-                result_summary: summary,
+                id: o.id,
+                result_summary: content_summary,
+                summary: o.summary,
+                is_error: o.result.is_error(),
             });
         }
     }
@@ -754,29 +759,44 @@ impl AgentLoop {
         let _ = self.event_tx.send(AgentEvent::RunSettled);
     }
 
+    /// 单条消息的聚合预算：结果内容加总超过 20 万字符时，从超出那一刻起
+    /// 落盘（头 2KB 预览 + 全文路径）。信息不丢，模型需要时自己读回。
+    const BATCH_RESULT_BUDGET: usize = 200_000;
+    const BATCH_SPILL_PREVIEW: usize = 2_000;
+
+    fn enforce_batch_budget(mut results: Vec<ToolCallOutcome>, session_id: &str) -> Vec<ToolCallOutcome> {
+        let mut used = 0usize;
+        for o in results.iter_mut() {
+            used += o.result.content.len();
+            if used <= Self::BATCH_RESULT_BUDGET {
+                continue;
+            }
+            o.result.content = crate::agent::tools::spill_content(
+                session_id,
+                &o.result.content,
+                Self::BATCH_SPILL_PREVIEW,
+            );
+        }
+        results
+    }
+
     /// 按 tool_use 顺序重排工具执行结果（Anthropic 协议：tool_result 必须与 tool_use 同序）。
     /// execute_tools 并发执行（buffer_unordered）返回完成序，此处按调用序（tool_calls）回正。
     /// 个别缺失的结果（异常路径）追加在尾部，不丢弃。
     fn reorder_tool_results(
-        mut results: Vec<(String, ToolResult)>,
+        mut results: Vec<ToolCallOutcome>,
         tool_calls: &[PendingToolCall],
-    ) -> Vec<(String, ToolResult)> {
-        let mut by_id: HashMap<String, (String, ToolResult)> = results
+    ) -> Vec<ToolCallOutcome> {
+        let mut by_id: HashMap<String, ToolCallOutcome> = results
             .drain(..)
-            .map(|r| (r.0.clone(), r))
+            .map(|o| (o.id.clone(), o))
             .collect();
-        let mut ordered: Vec<(String, ToolResult)> = tool_calls
+        let mut ordered: Vec<ToolCallOutcome> = tool_calls
             .iter()
             .filter_map(|tc| by_id.remove(&tc.id))
             .collect();
         ordered.extend(by_id.into_values());
         ordered
-    }
-
-    /// 判断工具结果是否为"权限拒绝"（工具被 Deny / 审批被拒 / 审批超时）——
-    /// 这类是用户把关或环境限制，不是模型出错，不应计入连续失败保护。
-    fn is_permission_denied(r: &ToolResult) -> bool {
-        r.content.starts_with("Permission denied")
     }
 
     async fn fail_session(&self, err: AgentError) -> AgentError {

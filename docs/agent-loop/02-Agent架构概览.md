@@ -28,34 +28,49 @@
 
 ### 会话：Session
 
-**Session** 是内存里的会话对象：
+**Session** 是一个会话在程序里对应的对象，干两件事：
+
+- **管人**——一个会话默认有一个主 agent 干活；活多的时候派几个子 agent 帮忙，长命令扔到后台跑。谁在干活、谁闲着、谁太久没用被删掉省内存，都是它记着。
+- **记事**——对话本身也归它保管。会话的 id 就是数据库里存历史用的钥匙；界面上实时跳出来的文字从它这里发出去；程序重启后要接着聊，按它把历史从数据库一条条读回来。
+
+**家当清单——六个字段，每个回答一个问题**：
+
+| 字段           | 是什么           | 为什么需要它                                                   |
+| -------------- | ---------------- | -------------------------------------------------------------- |
+| id             | 会话身份         | 也是数据库里存这段对话历史用的钥匙                             |
+| workspace      | 属于哪个项目目录 | 全局助手没有归属（None），不进项目列表                         |
+| session_cancel | 销毁开关         | 关掉会话时按它通知全体成员停手。成员共享同一个开关，不用挨个找 |
+| agents         | 成员登记表       | 会话的核心数据，下面单独讲                                     |
+| event_tx       | 事件广播通道     | 界面上实时跳出来的文字从这里发出去                             |
+| exec           | 工具箱           | 数据库、模型表、工具表、统计……见下文 ExecContext             |
 
 ```rust
 pub struct Session {
-    pub id: String,                          // 会话 id（与 SessionManager 的 map key 同值）
-    pub workspace: Option<String>,           // 工作空间归属（None = 全局助手会话）
-    pub session_cancel: CancellationToken,   // 会话级令牌（destroy 取消；全部 agent 持 clone）
-    agents: Arc<DashMap<String, AgentEntry>>, // 成员登记表（房间模型：全部 agent 平铺）
-    config_snapshot: AgentConfig,            // 物化配置快照
-    event_tx: broadcast::Sender<AgentEvent>, // 会话事件通道（主 agent 的）
-    exec: ExecContext,                       // 执行上下文（装配时注入，之后不再回调 Manager）
-}
-
-impl Session {
-    // session.rs 单文件装下全部，按分栏组织：
-    // 构造与基础 / 执行（start_chat、abort、审批、压缩、回流注入）/
-    // 查询与设置 / 子 agent 池（spawn、fork、complete、cancel、release、休眠唤醒、通信）
-    pub fn runtime(&self) -> Arc<Mutex<AgentRuntime>>;  // 主 agent（= agents 表里的 "main"）
-    pub fn event_sender(&self) -> broadcast::Sender<AgentEvent>;
-    pub async fn roster(&self) -> SessionRoster;    // 全景（成员表 + 后台 bash）
+    pub id: String,                          // 身份 + 数据库存历史的钥匙
+    pub workspace: Option<String>,           // 项目归属（None = 全局助手）
+    pub session_cancel: CancellationToken,   // 销毁开关（全体成员共享）
+    agents: Arc<DashMap<String, AgentEntry>>, // 成员登记表
+    event_tx: broadcast::Sender<AgentEvent>, // 事件广播通道
+    exec: ExecContext,                       // 工具箱（装配时注入）
 }
 ```
 
-**Session 自足的物质基础是 ExecContext**（sessions/exec_context.rs）：装配时由 SessionManager 一次性注入——db（事件写入）、registry / tools / hooks / stats（起 loop 的全局资源）、global_policy（上下文策略默认）、max_sub_agents / idle_timeout_secs（池参数）、all_events_tx（全局事件汇聚）、control（工具回调面）。热重载经共享句柄生效（Arc 换内容、Arc<RwLock></rwlock> 改值），Session 读到的永远是当前配置。Session 拿到它就能独立编排，不再回调 SessionManager。
+方法全在 session.rs 一个文件里，按四组分栏：**执行**（start_chat 发起一轮回复、abort 打断、审批路由、手动压缩、inject_and_start 让子 agent 和后台命令的结果进入主 agent 上下文）、**查询与设置**（看消息、改模型、改思考档位）、**子 agent 池**（派发、克隆、休眠唤醒、释放、通信）、**构造与基础**（建会话、取主 agent、查全景）。
 
-**房间模型**：会话是一个房间，名下成员——一个主 agent（id 恒为 "main"）+ 若干子 agent——平铺在 Session 的成员登记表里（并发哈希表，Arc 共享）。组织归房间，AgentRuntime 是纯执行实体、不管组织。这样安排的直接收益：查全景、找审批挂起者、空闲扫描、销毁取消，全部直接读写成员表，不经过主 agent 的锁——主 agent 的锁只留给执行本身。`AgentEntry` 是表的每一行：runtime（休眠时为 None）、任务摘要、收尾守卫标记、最近活跃时刻。主 agent 恒在表里（构造时插入、无删除路径，表非空不变量由此保证）。子 agent 有自己的事件通道，出生时单独建（转发任务带 agent_id 汇入全局）。
+**成员登记表——会话的核心数据**。一张所有线程都能安全并发读写的哈希表，主 agent 和全部子 agent 平铺在同一张表里，各自的 id 作键，主 agent 恒为 "main"。每行四个字段：
 
-**SessionManager 是薄中枢**：会话自己的事 Session 答，它只管四件——集合与生命周期（create / load / get / destroy / list）、装配（构造 ExecContext 注入 Session）、全局操作（reload_config / list_models / stats / agent_log）、全局后台泵（watch_background_tasks / watch_sub_agent_idle）。会话级的 RPC 方法是「load + get + 转发」的一行壳，保持外部调用面稳定。
+- runtime：干活的运行时对象。为 None 表示休眠——对象删掉省内存，历史留在数据库，下次派活时照着历史重新建一个；主 agent 永远不休眠
+- summary：任务摘要（列表展示用）
+- status：外部干预的标记。它和 runtime 内部的执行状态是两回事：执行状态记录干活的过程，这个标记记录外部做过什么——比如「中途被取消」，收尾代码看它决定不按正常完成处理
+- last_active：最近活跃时间（空闲太久转休眠的判断依据）
+
+主 agent 建会话时入表、没有任何删除路径，所以表永远非空——取主 agent 的方法敢直接取（取不到只可能是内存坏了，理由注释在代码里）。把成员表放在 Session 而非主 agent 上的直接收益：查全景、找审批挂起者、空闲扫描、销毁取消，全部直接读写这张表，不经过主 agent 的锁——主 agent 的锁只留给执行本身。
+
+**配置的持久真相在事件流的 Meta 里**，主会话与子 agent 用同一套机制：出生时写第一条 Meta（替代内存快照）；运行期改模型、改思考档位追加一条 Meta；恢复会话、唤醒子 agent、物化建索引行，都取流里最后一条 Meta。Session 不再保存配置副本——内存里只有 runtime 的活配置（工作副本），持久真相只有流一个。
+
+**工具箱——ExecContext**（sessions/exec_context.rs）。会话干活需要的外部资源：数据库连接、模型表、工具表、hooks、统计器、子 agent 池的两个参数、全局事件汇总通道、工具回调接口。建会话时由 SessionManager 一次性打包注入，之后会话用自己的这份，不再回头找管理员。改配置（热重载）不换箱子、只换箱子里的内容，所有会话立刻读到新值。
+
+**SessionManager——管所有会话的账本**。会话自己的事 Session 答；它只管四件：会话的建、查、恢复、销毁（集合与生命周期）；装配（把工具箱打进每个新会话）；全局操作（改配置、列模型、看统计）；两个常驻的监听循环（后台命令完成的结果送回所属会话、定期扫描把空闲太久的子 agent 转入休眠）。给客户端用的 RPC 方法是「不在内存就先装载、取到会话、转发」的一行壳，保持外部调用稳定。
 
 ```rust
 pub struct SessionManager {
@@ -64,7 +79,9 @@ pub struct SessionManager {
 }
 ```
 
-**会话的数据落在两张表**：session_events 是事件流，会话里发生过的一切都写在这里（消息、loop 边界、压缩边界、将来的任务边界），只追加、是唯一真相，恢复会话就是重放它，经折叠规则重建出上下文；sessions 是索引投影，供列表与检索。
+**会话的数据落在两张表**：session_events 是事件流——会话完整交互历史的唯一真相，对话消息（含工具调用与思考链，它们是消息的内容块）、每轮执行的边界、配置变更、压缩边界都在这里，只追加；恢复、唤醒、物化都是重放它。sessions 是给列表和检索用的索引行。
+
+流在代码里有对应的对象：History（sessions/history.rs），一条流 = 表里键相同的全部行，键是会话 id 或子 agent 的 id。追加、重放（派生上下文）、读最后一条 Meta、分页读消息（展示）、关键词检索、删除都是它的方法——从表实例化与持久化归同一个对象。真相只在表里，对象不持有事件列表（列表可能很大、真相唯一、且要能随会话休眠销毁而不丢）；展示和检索是查询能力，走方法 + SQL 现查，不靠内存列表。SQL 细节仍在 repo 层（数据库方言），History 只表达「一段历史」的行为；装载会话时 Session 对象尚不存在，所以 History 不依赖 Session、谁都能构造。
 
 两侧同步：产生点一个动作两步——写 session_events，再改运行期对象持有的内存上下文。落盘细节见 [04-persistence.md](04-persistence.md)。
 

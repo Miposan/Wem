@@ -22,8 +22,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{
-    Tool, ToolCategory, ToolContext, ToolResult, file_ops::resolve_path, schema_for,
-};
+    FsTool, Tool, ToolContext, ToolResult, file_ops::resolve_path, parse_tool_args, schema_for};
 
 /// harness 限制：单个 patch 最大文件数（超过则警告但允许）
 const MAX_FILES_PER_PATCH: usize = 20;
@@ -241,12 +240,12 @@ async fn execute_patch(ops: &[FileOp], ctx: &ToolContext) -> Vec<FileResult> {
 
 /// 执行 Update：逐 hunk 查找替换，全部成功才写入（文件级原子）。
 async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileResult {
-    let full_path = resolve_path(path, &ctx.working_dir);
+    let full_path = resolve_path(path, &ctx.env.working_dir);
 
     // 修改检测：文件被外部改过 → 拒绝（文件不存在 → 后续 read 报错）
     if let Ok(meta) = tokio::fs::metadata(&full_path).await
         && let Ok(mtime) = meta.modified()
-        && let Err(msg) = ctx.file_tracker.verify(&ctx.session_id, &full_path, mtime)
+        && let Err(msg) = ctx.resources.file_tracker.verify(&ctx.ident.session_id, &full_path, mtime)
     {
         return FileResult {
             path: path.to_string(),
@@ -307,7 +306,7 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
             // 更新 tracker
             if let Ok(meta) = tokio::fs::metadata(&full_path).await
                 && let Ok(mtime) = meta.modified() {
-                    ctx.file_tracker.touch(&ctx.session_id, full_path.clone(), mtime);
+                    ctx.resources.file_tracker.touch(&ctx.ident.session_id, full_path.clone(), mtime);
                 }
             FileResult {
                 path: path.to_string(),
@@ -378,7 +377,7 @@ fn compute_diff(old: &str, new: &str) -> String {
 
 /// 执行 Add：写入新文件
 async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult {
-    let full_path = resolve_path(path, &ctx.working_dir);
+    let full_path = resolve_path(path, &ctx.env.working_dir);
     if let Some(parent) = full_path.parent()
         && let Err(e) = tokio::fs::create_dir_all(parent).await {
             return FileResult {
@@ -399,7 +398,7 @@ async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult
         Ok(()) => {
             if let Ok(meta) = tokio::fs::metadata(&full_path).await
                 && let Ok(mtime) = meta.modified() {
-                    ctx.file_tracker.touch(&ctx.session_id, full_path.clone(), mtime);
+                    ctx.resources.file_tracker.touch(&ctx.ident.session_id, full_path.clone(), mtime);
                 }
             FileResult {
                 path: path.to_string(),
@@ -417,7 +416,7 @@ async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult
 
 /// 执行 Delete：删除文件
 async fn execute_delete(path: &str, ctx: &ToolContext) -> FileResult {
-    let full_path = resolve_path(path, &ctx.working_dir);
+    let full_path = resolve_path(path, &ctx.env.working_dir);
     match tokio::fs::remove_file(&full_path).await {
         Ok(()) => FileResult {
             path: path.to_string(),
@@ -469,10 +468,20 @@ impl Tool for ApplyPatch {
          - You must `file_read` a file before updating it.\n\
          - Multiple hunks in one file: separate with `@@` on its own line."
     }
-    fn category(&self) -> ToolCategory { ToolCategory::Filesystem }
+
+    fn summary(&self, _args: &serde_json::Value, result: &ToolResult) -> String {
+        // 结果正文首行是「Applied N file(s):」或错误信息，摘要直接取头部
+        let first = result.content.lines().next().unwrap_or("(empty)");
+        let head = first.floor_char_boundary(first.len().min(120));
+        if result.is_error() {
+            format!("应用补丁失败：{}", &first[..head])
+        } else {
+            head.to_string()
+        }
+    }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        let args: ApplyPatchArgs = match serde_json::from_value(args) {
+        let args: ApplyPatchArgs = match parse_tool_args(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
@@ -490,14 +499,14 @@ impl Tool for ApplyPatch {
             let p = match op {
                 FileOp::Update { path, .. } | FileOp::Add { path, .. } | FileOp::Delete { path } => path,
             };
-            let resolved = resolve_path(p, &ctx.working_dir);
+            let resolved = resolve_path(p, &ctx.env.working_dir);
             if resolved.components().any(|c| c == std::path::Component::ParentDir) {
                 return ToolResult::error(format!(
                     "Path '{}' contains '..' (escapes the working directory).",
                     p
                 ));
             }
-            if !resolved.starts_with(&ctx.working_dir) {
+            if !resolved.starts_with(&ctx.env.working_dir) {
                 return ToolResult::error(format!(
                     "Path '{}' is outside the working directory. Only files within the working directory can be modified.",
                     p
@@ -543,6 +552,26 @@ impl Tool for ApplyPatch {
                 success_count, output
             ))
         }
+    }
+}
+
+/// 路径声明：从补丁正文提取全部目标路径（一个补丁可改多个文件）。
+/// 与 execute 共用同一个 parse_patch——判定看到的和执行写到的是同一组路径。
+impl FsTool for ApplyPatch {
+    fn path_targets(&self, args: &serde_json::Value, working_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let Some(patch) = args.get("patch").and_then(|v| v.as_str()) else {
+            return Vec::new();
+        };
+        parse_patch(patch)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|op| {
+                let path = match op {
+                    FileOp::Update { path, .. } | FileOp::Add { path, .. } | FileOp::Delete { path } => path,
+                };
+                resolve_path(&path, working_dir)
+            })
+            .collect()
     }
 }
 

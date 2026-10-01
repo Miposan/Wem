@@ -1,7 +1,7 @@
 //! 危险路径保护 — bypass-immune 核心
 //!
 //! 照搬 Claude Code filesystem.ts。所有检查对 Bypass 模式免疫：
-//! 即使 PermissionMode::Bypass，命中危险路径仍由调用方返回 Ask。
+//! 无论什么规则状态，命中危险路径仍由调用方返回 Ask。
 //!
 //! 防御层次（检查顺序对应 checkPathSafetyForAutoEdit）：
 //! 1. Windows 可疑模式（UNC / 长前缀 / ADS / 8.3 短名 / 尾点尾空格 / DOS 设备 / 三点）

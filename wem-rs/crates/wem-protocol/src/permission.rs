@@ -2,14 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// 权限模式 — 对话级状态
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum PermissionMode {
-    #[default]
-    Bypass,
-}
-
 /// 规则行为 — allow / deny / ask
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,8 +61,8 @@ pub struct PermissionRule {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DecisionReason {
     Rule { rule: PermissionRule },
-    Mode { mode: PermissionMode },
     SafetyCheck { reason: String },
+    /// 无规则命中时的链尾放行（缺省放行模型——规则表达一切，无模式开关）
     Default,
 }
 

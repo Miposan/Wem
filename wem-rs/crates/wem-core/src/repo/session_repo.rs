@@ -22,31 +22,44 @@ pub struct EventRow {
 
 // ─── 物化（首条用户消息时落盘）─────────────────────────────────
 
-/// 物化会话：写索引行 + 成员表 + meta/agent_joined 初始事件。
-/// 此前 create 只存在于内存（空房零残留）；本函数是唯一的落盘入口。
+/// 物化会话：建 sessions 索引行（会话列表从此可见）。
+/// 配置不在这里写——出生 Meta 在建会话时已入流，这里从流里读最后一条
+/// Meta 拿 workspace 与配置（含出生后、首条消息前的修改）。
+/// 此前 create 只存在于内存；流里有 Meta 但没聊过的会话不进列表（列表
+/// 读索引行），惰性语义不变
 pub fn materialize(
     conn: &Connection,
     session_id: &str,
-    workspace: Option<&str>,
-    main_agent: &AgentConfig,
     now: &str,
-) -> Result<i64, rusqlite::Error> {
+) -> Result<(), rusqlite::Error> {
+    let (workspace, _config) = match last_meta(conn, session_id) {
+        Some((ws, cfg)) => (ws, cfg),
+        None => (None, AgentConfig::default()), // 旧版数据无 Meta：按默认建行，恢复再兜底
+    };
     conn.execute(
         "INSERT INTO sessions (id, workspace, title, message_count, created_at, updated_at)
          VALUES (?1, ?2, '', 0, ?3, ?3)",
-        params![session_id, workspace.unwrap_or(""), now],
+        params![session_id, workspace.as_deref().unwrap_or(""), now],
     )?;
-    let last_seq = append(
-        conn,
-        session_id,
-        Some("system"),
-        &SessionEvent::Meta {
-            workspace: workspace.map(String::from),
-            main_agent: main_agent.clone(),
-        },
-        now,
-    )?;
-    Ok(last_seq)
+    Ok(())
+}
+
+/// 读流里最后一条 Meta（workspace + 主 agent 配置）。
+/// 配置的持久真相在流的 Meta 事件里：出生写第一条、改配置追加，
+/// 恢复 / 唤醒 / 物化都取最后一个——主会话与子 agent 同一套机制
+pub fn last_meta(conn: &Connection, session_id: &str) -> Option<(Option<String>, AgentConfig)> {
+    conn.query_row(
+        "SELECT data FROM session_events WHERE session_id = ?1 AND type = 'meta' ORDER BY seq DESC LIMIT 1",
+        params![session_id],
+        |row| row.get::<_, String>("data"),
+    )
+    .ok()
+    .and_then(|data| {
+        serde_json::from_str::<SessionEvent>(&data).ok().and_then(|e| match e {
+            SessionEvent::Meta { workspace, main_agent } => Some((workspace, main_agent)),
+            _ => None,
+        })
+    })
 }
 
 // ─── 事件追加（唯一写入路径）───────────────────────────────────
@@ -158,6 +171,56 @@ pub fn tail_events(conn: &Connection, session_id: &str, n: usize) -> Vec<Session
                 .ok()
         })
         .collect()
+}
+
+/// 读消息事件（展示用：只取 Message 事件，按 seq 升序分页）。offset 从 0 起。
+/// 不做折叠——展示要的是原始历史，不是发给模型的视图
+pub fn messages(conn: &Connection, session_id: &str, offset: i64, limit: i64) -> Vec<Message> {
+    let mut stmt = match conn.prepare(
+        "SELECT data FROM session_events WHERE session_id = ?1 AND type = 'message' ORDER BY seq LIMIT ?2 OFFSET ?3",
+    ) {
+        Ok(s) => s,
+        Err(e) => { tracing::warn!("消息读取失败: {e}"); return Vec::new(); }
+    };
+    let rows = stmt.query_map(params![session_id, limit, offset], |row| row.get::<_, String>(0));
+    let datas = match rows {
+        Ok(r) => r.flatten().collect::<Vec<_>>(),
+        Err(e) => { tracing::warn!("消息读取失败: {e}"); return Vec::new(); }
+    };
+    datas.into_iter().filter_map(|d| {
+        serde_json::from_str::<SessionEvent>(&d).ok().and_then(|e| match e {
+            SessionEvent::Message { message, .. } => Some(message),
+            _ => None,
+        })
+    }).collect()
+}
+
+/// 检索消息（关键词模糊匹配消息文本，按 seq 升序，最多 limit 条）。
+/// SQL 只取 message 事件，文本匹配在 Rust 侧做——data 列是 JSON，SQL 的
+/// LIKE 会误匹配字段名，精筛必须落在文本内容上。单会话量级够用；
+/// 将来要跨会话全局检索再上 FTS
+pub fn search_messages(conn: &Connection, session_id: &str, query: &str, limit: i64) -> Vec<Message> {
+    let mut stmt = match conn.prepare(
+        "SELECT data FROM session_events WHERE session_id = ?1 AND type = 'message' ORDER BY seq",
+    ) {
+        Ok(s) => s,
+        Err(e) => { tracing::warn!("消息检索失败: {e}"); return Vec::new(); }
+    };
+    let rows = stmt.query_map(params![session_id], |row| row.get::<_, String>(0));
+    let datas = match rows {
+        Ok(r) => r.flatten().collect::<Vec<_>>(),
+        Err(e) => { tracing::warn!("消息检索失败: {e}"); return Vec::new(); }
+    };
+    let mut out = Vec::new();
+    for d in datas {
+        if let Ok(SessionEvent::Message { message, .. }) = serde_json::from_str::<SessionEvent>(&d)
+            && message.text_content().map(|t| t.contains(query)).unwrap_or(false)
+        {
+            out.push(message);
+            if out.len() >= limit as usize { break; }
+        }
+    }
+    out
 }
 
 /// 折叠派生消息视图（全会话视角）：

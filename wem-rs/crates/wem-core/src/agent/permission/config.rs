@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use wem_protocol::permission::{Behavior, PermissionMode, RuleSource, RuleValue};
+use wem_protocol::permission::{Behavior, RuleSource, RuleValue};
 
 use super::rule::parse_rule;
 
@@ -24,8 +24,6 @@ use super::rule::parse_rule;
 /// ```
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PermissionConfig {
-    #[serde(default)]
-    pub mode: Option<PermissionMode>,
     #[serde(default)]
     pub deny: Vec<String>,
     #[serde(default)]

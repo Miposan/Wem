@@ -1,28 +1,31 @@
 //! PermissionEngine — 权限引擎实现
 //!
-//! 决策流（check 方法）：工具自检 → deny 规则 → ask 规则 → 安全检查
-//! → bypass/acceptEdits → allow 规则 → 默认 Ask。
+//! 判定链（check 方法，顺序是不变量——任何一步只能收紧成询问或拒绝，
+//! 没有哪一步能「放行并跳过后面的规则」）：
+//! 工具 Forbid → deny 规则 → ask 规则 → 危险路径 → allow 规则命中则跳过
+//! 工具 Confirm → 工具 Confirm → 放行
+//!
+//! 设计见 docs/agent-tools/02-工具系统架构.md 阶段三。
 
 use std::path::{Path, PathBuf};
 
-use wem_protocol::permission::{Behavior, PermissionMode, PermissionRule, RuleSource, RuleValue};
+use wem_protocol::permission::{Behavior, PermissionRule, RuleSource, RuleValue};
 use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason, RuleUpdate};
 
 use super::config::{global_config_path, project_config_path, LoadedRule, PermissionConfig};
 use super::rule::{command_matches, path_matches};
 use super::safety::check_path_safety;
+use crate::agent::tools::ToolVerdict;
 
-/// 一次工具调用的权限相关信息（由 loop_runner 从 Tool 提取）
+/// 一次工具调用的判定输入（由 loop_runner 从 ToolEntry 的能力面提取）
 pub struct ToolCall<'a> {
     pub name: &'a str,
-    /// 目标路径（file_read/write/edit 提供）
-    pub path: Option<PathBuf>,
-    /// 目标命令（shell_exec 提供）
-    pub command: Option<String>,
-    /// 是否只读（false = 写操作，决定 acceptEdits 是否自动批准）
-    pub is_read_only: bool,
-    /// 工具自身的内容级检查（Bash 命令分类等），None = passthrough
-    pub tool_decision: Option<Decision>,
+    /// 要碰的路径（FsTool::path_targets，已按会话工作目录解析为绝对路径）
+    pub paths: &'a [PathBuf],
+    /// 要跑的命令（ShellTool::command_target）
+    pub command: Option<&'a str>,
+    /// 工具自检（ShellTool::verdict：Forbid 在链首定案，Confirm 在链尾询问）
+    pub verdict: Option<ToolVerdict>,
 }
 
 // ─── RuleSet ───────────────────────────────────────────────────
@@ -55,17 +58,18 @@ impl<'a> RuleMatcher<'a> {
     }
 }
 
-/// 规则集 — 只维护 deny/ask 两组（bypass 模式下 allow 规则无增量，不存储）。
-/// 组内按 source 优先级降序（Session 在前）。
+/// 规则集 — deny / ask / allow 三组。
+/// allow 组豁免工具自检的 Confirm 档（「以后都允许」落的规则），
+/// 不豁免 deny、ask 规则和危险路径。组内按 source 优先级降序（Session 在前）。
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RuleSet {
     deny: Vec<PermissionRule>,
     ask: Vec<PermissionRule>,
+    allow: Vec<PermissionRule>,
 }
 
 impl RuleSet {
-    /// 从已加载规则构造（按 source 优先级排序）。
-    /// allow 规则在 bypass 模型下无增量效果（默认已全放行），加载时直接丢弃。
+    /// 从已加载规则构造（按 source 优先级排序）
     pub fn from_loaded(rules: Vec<LoadedRule>) -> Self {
         let mut set = Self::default();
         for r in rules {
@@ -77,34 +81,40 @@ impl RuleSet {
             match r.behavior {
                 Behavior::Deny => set.deny.push(rule),
                 Behavior::Ask => set.ask.push(rule),
-                Behavior::Allow => {} // bypass 默认放行，allow 规则无增量
+                Behavior::Allow => set.allow.push(rule),
             }
         }
         // 各组按优先级降序（Session > Project > Global）
-        for g in [&mut set.deny, &mut set.ask] {
+        for g in [&mut set.deny, &mut set.ask, &mut set.allow] {
             g.sort_by_key(|r| std::cmp::Reverse(r.source.priority()));
         }
         set
     }
 
-    /// 找匹配的最高优先级规则（组内已排序，第一个匹配即最高优先级）。
-    /// allow 规则不查询（bypass 默认放行）。
-    fn find_match(&self, m: &RuleMatcher<'_>, behavior: Behavior) -> Option<&PermissionRule> {
-        let group = match behavior {
+    fn group(&self, behavior: Behavior) -> &Vec<PermissionRule> {
+        match behavior {
             Behavior::Deny => &self.deny,
             Behavior::Ask => &self.ask,
-            Behavior::Allow => return None,
-        };
-        group.iter().find(|r| m.matches(r))
+            Behavior::Allow => &self.allow,
+        }
     }
 
-    /// 追加 Session 规则（最高优先级，插组首；去重）。allow 规则忽略。
-    pub fn add_session(&mut self, value: RuleValue, behavior: Behavior) {
-        let group = match behavior {
+    fn group_mut(&mut self, behavior: Behavior) -> &mut Vec<PermissionRule> {
+        match behavior {
             Behavior::Deny => &mut self.deny,
             Behavior::Ask => &mut self.ask,
-            Behavior::Allow => return,
-        };
+            Behavior::Allow => &mut self.allow,
+        }
+    }
+
+    /// 找匹配的最高优先级规则（组内已排序，第一个匹配即最高优先级）
+    fn find_match(&self, m: &RuleMatcher<'_>, behavior: Behavior) -> Option<&PermissionRule> {
+        self.group(behavior).iter().find(|r| m.matches(r))
+    }
+
+    /// 追加 Session 规则（最高优先级，插组首；去重）
+    pub fn add_session(&mut self, value: RuleValue, behavior: Behavior) {
+        let group = self.group_mut(behavior);
         group.retain(|r| r.value != value);
         group.insert(
             0,
@@ -116,29 +126,30 @@ impl RuleSet {
         );
     }
 
-    /// 移除指定 source 的规则。allow 规则忽略。
+    /// 移除指定 source 的规则
     pub fn remove(&mut self, source: RuleSource, value: &RuleValue, behavior: Behavior) {
-        match behavior {
-            Behavior::Deny => &mut self.deny,
-            Behavior::Ask => &mut self.ask,
-            Behavior::Allow => return,
-        }
-        .retain(|r| !(r.source == source && r.value == *value));
+        self.group_mut(behavior)
+            .retain(|r| !(r.source == source && r.value == *value));
     }
 
-    /// 全部规则快照（deny 组在前、ask 组在后；组内 source 优先级降序）。
+    /// 全部规则快照（deny、ask、allow 组依次；组内 source 优先级降序）。
     /// /permissions 命令经 RPC 透传给前端展示。
     pub fn list(&self) -> Vec<PermissionRule> {
-        self.deny.iter().chain(self.ask.iter()).cloned().collect()
+        self.deny
+            .iter()
+            .chain(self.ask.iter())
+            .chain(self.allow.iter())
+            .cloned()
+            .collect()
     }
 }
 
 // ─── PermissionEngine ──────────────────────────────────────────
 
-/// 权限引擎 — 持有模式与规则集（bypass 模型：deny/ask 黑名单 + 危险路径拦截）
+/// 权限引擎 — 持有模式与规则集（bypass 模型：deny/ask 黑名单 + 危险路径拦截 +
+/// allow 组豁免工具自检的 Confirm 档）
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PermissionEngine {
-    mode: PermissionMode,
     rules: RuleSet,
 }
 
@@ -154,22 +165,12 @@ impl PermissionEngine {
         loaded.extend(global.to_rules(RuleSource::Global));
         loaded.extend(project.to_rules(RuleSource::Project));
 
-        // 模式：Project 覆盖 Global，默认 Bypass
-        let mode = project.mode.or(global.mode).unwrap_or_default();
-
-        Self {
-            mode,
-            rules: RuleSet::from_loaded(loaded),
-        }
+        Self { rules: RuleSet::from_loaded(loaded) }
     }
 
     /// 用显式配置构造（测试 / 注入用）
-    pub fn with_config(mode: PermissionMode, rules: RuleSet) -> Self {
-        Self { mode, rules }
-    }
-
-    pub fn mode(&self) -> PermissionMode {
-        self.mode
+    pub fn with_config(rules: RuleSet) -> Self {
+        Self { rules }
     }
 
     /// 规则快照（/permissions 展示用；deny 组在前）
@@ -177,23 +178,25 @@ impl PermissionEngine {
         self.rules.list()
     }
 
-    /// 核心决策入口 — 对照 hasPermissionsToUseToolInner
+    /// 核心决策入口。链序见模块注释；每一步只能收紧，没有「放行并跳过」。
     pub fn check(&mut self, call: &ToolCall<'_>) -> Decision {
         let matcher = RuleMatcher {
             tool_name: call.name,
-            path: call.path.as_deref(),
-            command: call.command.as_deref(),
+            // 多路径时规则匹配用第一条（规则匹配关心的是「哪个工具碰哪个东西」；
+            // 安全检查下方对每条路径逐一过）
+            path: call.paths.first().map(PathBuf::as_path),
+            command: call.command,
         };
 
-        // Step 0: 工具自身检查（Bash 命令分类等）。bypass-immune 的 deny/ask 在此穿透。
-        if let Some(d) = &call.tool_decision
-            && matches!(d.behavior(), Behavior::Deny | Behavior::Ask) {
-                return d.clone();
-            }
+        // 1. 工具 Forbid：硬阻断，任何规则豁免不了
+        if let Some(ToolVerdict::Forbid { reason }) = &call.verdict {
+            return Decision::Deny {
+                message: reason.clone(),
+                reason: DecisionReason::Default,
+            };
+        }
 
-        // ── bypass-immune 三道防线 ──
-
-        // 1d. deny 规则 → Deny
+        // 2. deny 规则 → Deny
         if let Some(rule) = self.rules.find_match(&matcher, Behavior::Deny) {
             return Decision::Deny {
                 message: format!("{} 被 deny 规则拒绝", call.name),
@@ -201,7 +204,7 @@ impl PermissionEngine {
             };
         }
 
-        // 1f. content-specific ask 规则 → Ask
+        // 3. ask 规则 → Ask
         if let Some(rule) = self.rules.find_match(&matcher, Behavior::Ask) {
             return Decision::Ask {
                 message: format!("{} 匹配 ask 规则，需确认", call.name),
@@ -210,31 +213,57 @@ impl PermissionEngine {
             };
         }
 
-        // 1g. 危险路径 safetyCheck → Ask（bypass-immune 核心）
-        if let Some(path) = &call.path
-            && let Some(reason) = check_path_safety(path) {
+        // 4. 危险路径：任何一条路径命中即 Ask（bypass-immune 核心）
+        for path in call.paths {
+            if let Some(reason) = check_path_safety(path) {
                 return Decision::Ask {
                     message: format!("⚠ 危险路径，需手动确认：{}", reason),
                     reason: DecisionReason::SafetyCheck { reason: reason.to_string() },
                     suggestions: Vec::new(),
                 };
             }
-
-        // ── 未命中任何 bypass-immune 拦截 → 放行（bypass 全自动模式）──
-
-        Decision::Allow {
-            reason: DecisionReason::Mode { mode: PermissionMode::Bypass },
         }
+
+        // 5-6. 工具 Confirm：allow 规则命中其豁免键则跳过，否则询问
+        if let Some(ToolVerdict::Confirm { reason, allow_key }) = &call.verdict {
+            let allow_rule = PermissionRule {
+                source: RuleSource::Session, // 占位：匹配只看 value
+                behavior: Behavior::Allow,
+                value: RuleValue::with_content(call.name, allow_key),
+            };
+            if matcher.matches(&allow_rule)
+                && self.rules.find_match(&matcher, Behavior::Allow).is_some_and(|r| r.value == allow_rule.value)
+            {
+                return Decision::Allow {
+                    reason: DecisionReason::Rule { rule: allow_rule },
+                };
+            }
+            return Decision::Ask {
+                message: format!("⚠ 危险命令，需确认：{reason}"),
+                reason: DecisionReason::SafetyCheck { reason: reason.clone() },
+                suggestions: vec![RuleUpdate::AddRules {
+                    destination: RuleSource::Session,
+                    rules: vec![RuleValue::with_content(call.name, allow_key)],
+                    behavior: Behavior::Allow,
+                }],
+            };
+        }
+
+        // 7. 未命中任何拦截 → 放行（缺省放行：规则表达一切，无模式开关）
+        Decision::Allow { reason: DecisionReason::Default }
     }
 
-    /// 应用用户审批决定（弹窗选择）
+    /// 应用用户审批决定（弹窗选择）。
+    /// DenyAlways 落 Session deny；AllowAlways 落 Session allow（豁免同键 Confirm）。
     pub fn apply_approval(&mut self, dec: &ApprovalDecision) {
         match dec {
-            // AllowAlways 在 bypass 模型下无增量（默认已放行），等价 AllowOnce：不落规则
             ApprovalDecision::DenyAlways { rule } => {
                 self.rules.add_session(rule.clone(), Behavior::Deny);
             }
-            ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways { .. } | ApprovalDecision::Deny => {
+            ApprovalDecision::AllowAlways { rule } => {
+                self.rules.add_session(rule.clone(), Behavior::Allow);
+            }
+            ApprovalDecision::AllowOnce | ApprovalDecision::Deny => {
                 /* 不落规则 */
             }
         }
@@ -269,103 +298,157 @@ mod tests {
     use super::*;
 
     #[test]
-    fn list_rules_deny_first_then_ask_session_priority() {
-        // list 输出：deny 组在前、ask 组在后；组内 Session > Project > Global
+    fn list_rules_order_deny_ask_allow() {
+        // list 输出：deny、ask、allow 组依次；组内 Session > Project > Global
         let mut set = RuleSet::from_loaded(vec![
             LoadedRule { source: RuleSource::Global, behavior: Behavior::Ask, value: RuleValue::tool("shell_exec") },
             LoadedRule { source: RuleSource::Project, behavior: Behavior::Deny, value: RuleValue::tool("file_write") },
         ]);
-        // 会话内落一条 deny（应插 deny 组首）
         set.add_session(RuleValue::with_content("shell_exec", "rm -rf:*"), Behavior::Deny);
-        let engine = PermissionEngine::with_config(Default::default(), set);
+        set.add_session(RuleValue::with_content("shell_exec", "git push:*"), Behavior::Allow);
+        let engine = PermissionEngine::with_config(set);
 
         let rules = engine.list_rules();
-        assert_eq!(rules.len(), 3);
+        assert_eq!(rules.len(), 4);
         assert_eq!(rules[0].value.tool_name, "shell_exec"); // Session deny 最前
         assert_eq!(rules[0].source, RuleSource::Session);
         assert_eq!(rules[1].value.tool_name, "file_write"); // Project deny
         assert_eq!(rules[2].behavior, Behavior::Ask); // ask 组在后
+        assert_eq!(rules[3].behavior, Behavior::Allow); // allow 组最后
     }
 
-    fn call_read(path: &str) -> ToolCall<'_> {
+    fn call_read(paths: &[PathBuf]) -> ToolCall<'_> {
         ToolCall {
             name: "file_read",
-            path: Some(PathBuf::from(path)),
+            paths,
             command: None,
-            is_read_only: true,
-            tool_decision: None,
+            verdict: None,
         }
     }
 
-    fn call_bash(cmd: &str) -> ToolCall<'_> {
+    fn call_bash(cmd: &str, verdict: Option<ToolVerdict>) -> ToolCall<'_> {
         ToolCall {
             name: "shell_exec",
-            path: None,
-            command: Some(cmd.to_string()),
-            is_read_only: false,
-            tool_decision: None,
+            paths: &[],
+            command: Some(cmd),
+            verdict,
         }
+    }
+
+    fn confirm(key: &str) -> Option<ToolVerdict> {
+        Some(ToolVerdict::Confirm {
+            reason: "危险命令".into(),
+            allow_key: key.into(),
+        })
     }
 
     #[test]
-    fn deny_overrides_bypass() {
+    fn deny_overrides_everything() {
         let mut rules = RuleSet::default();
         rules.add_session(
             RuleValue::with_content("shell_exec", "rm -rf:*"),
             Behavior::Deny,
         );
-        let mut eng = PermissionEngine::with_config(PermissionMode::Bypass, rules);
-        // rm -rf 被 deny，即使 bypass 也 Deny
+        let mut eng = PermissionEngine::with_config(rules);
+        // rm -rf 被 deny（且优先于 Confirm 询问）
         assert!(matches!(
-            eng.check(&call_bash("rm -rf /tmp/x")),
+            eng.check(&call_bash("rm -rf /tmp/x", confirm("rm -rf:*"))),
             Decision::Deny { .. }
         ));
         // 非 rm 命令在 bypass 下 Allow
-        assert!(matches!(eng.check(&call_bash("ls")), Decision::Allow { .. }));
+        assert!(matches!(
+            eng.check(&call_bash("ls", None)),
+            Decision::Allow { .. }
+        ));
+    }
+
+    #[test]
+    fn forbid_cannot_be_allowed() {
+        let mut rules = RuleSet::default();
+        // 即使落了 tool-wide allow 规则，Forbid 仍拒绝（硬阻断）
+        rules.add_session(RuleValue::tool("shell_exec"), Behavior::Allow);
+        let mut eng = PermissionEngine::with_config(rules);
+        let v = Some(ToolVerdict::Forbid { reason: "禁止".into() });
+        assert!(matches!(
+            eng.check(&call_bash("anything", v)),
+            Decision::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn confirm_asks_then_allow_rule_exempts() {
+        let mut eng = PermissionEngine::with_config(RuleSet::default());
+        // 1. 无规则时 Confirm → Ask，且带落规则的 suggestion
+        let d = eng.check(&call_bash("rm -rf build", confirm("rm -rf:*")));
+        let Decision::Ask { suggestions, .. } = d else {
+            panic!("Confirm 应询问, got: {d:?}");
+        };
+        assert_eq!(suggestions.len(), 1);
+
+        // 2. 用户「以后都允许」落 allow 规则 → 同键 Confirm 不再问
+        eng.apply_approval(&ApprovalDecision::AllowAlways {
+            rule: RuleValue::with_content("shell_exec", "rm -rf:*"),
+        });
+        assert!(matches!(
+            eng.check(&call_bash("rm -rf build", confirm("rm -rf:*"))),
+            Decision::Allow { .. }
+        ));
+        // 3. 但不同键的 Confirm 仍问（豁免按豁免键，不按工具）
+        assert!(matches!(
+            eng.check(&call_bash("git push -f", confirm("git push --force:*"))),
+            Decision::Ask { .. }
+        ));
+        // 4. allow 豁免不碰 deny / ask 规则和危险路径
+        eng.apply_rule_update(&RuleUpdate::AddRules {
+            destination: RuleSource::Session,
+            rules: vec![RuleValue::with_content("shell_exec", "rm -rf:*")],
+            behavior: Behavior::Deny,
+        });
+        assert!(matches!(
+            eng.check(&call_bash("rm -rf build", confirm("rm -rf:*"))),
+            Decision::Deny { .. }
+        ));
     }
 
     #[test]
     fn dangerous_path_bypass_immune() {
-        let mut eng = PermissionEngine::with_config(PermissionMode::Bypass, RuleSet::default());
+        let mut eng = PermissionEngine::with_config(RuleSet::default());
         // wem.json 即使 bypass 也 Ask
         assert!(matches!(
-            eng.check(&call_read("wem.json")),
+            eng.check(&call_read(&[PathBuf::from("wem.json")])),
             Decision::Ask { .. }
         ));
         // .git/config 同理
         assert!(matches!(
-            eng.check(&call_read(".git/config")),
+            eng.check(&call_read(&[PathBuf::from(".git/config")])),
+            Decision::Ask { .. }
+        ));
+        // 多路径：任何一条命中即问
+        assert!(matches!(
+            eng.check(&call_read(&[PathBuf::from("src/main.rs"), PathBuf::from(".wem/permissions.json")])),
             Decision::Ask { .. }
         ));
     }
 
     #[test]
     fn bypass_allows_unmatched() {
-        let mut eng = PermissionEngine::with_config(
-            PermissionMode::Bypass,
-            RuleSet::default(),
-        );
+        let mut eng = PermissionEngine::with_config(RuleSet::default());
         // Bypass：无规则匹配 → 直接 Allow（不弹确认）
         assert!(matches!(
-            eng.check(&call_read("/tmp/proj/src/main.rs")),
+            eng.check(&call_read(&[PathBuf::from("/tmp/proj/src/main.rs")])),
             Decision::Allow { .. }
         ));
     }
 
     #[test]
     fn ask_rules_still_intercept_in_bypass() {
-        let mut eng = PermissionEngine::with_config(
-            PermissionMode::Bypass,
-            RuleSet::default(),
-        );
-        // Bypass：无规则 → Allow
-        assert!(matches!(eng.check(&call_bash("npm run dev")), Decision::Allow { .. }));
-        // 加 ask 规则 → 仍 Ask（bypass-immune：Bypass 也不跳过 ask 规则）
+        let mut eng = PermissionEngine::with_config(RuleSet::default());
+        assert!(matches!(eng.check(&call_bash("npm run dev", None)), Decision::Allow { .. }));
         eng.apply_rule_update(&RuleUpdate::AddRules {
             destination: RuleSource::Session,
             rules: vec![RuleValue::with_content("shell_exec", "npm run:*")],
             behavior: Behavior::Ask,
         });
-        assert!(matches!(eng.check(&call_bash("npm run dev")), Decision::Ask { .. }));
+        assert!(matches!(eng.check(&call_bash("npm run dev", None)), Decision::Ask { .. }));
     }
 }

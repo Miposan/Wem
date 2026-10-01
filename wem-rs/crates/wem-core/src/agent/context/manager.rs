@@ -72,6 +72,10 @@ pub struct ContextManager {
     max_context_tokens: u32,
     usage_state: UsageState,
     compact_state: CompactState,
+    /// 忙时到达的通知排队处（02 第七章）：此刻上下文尾部可能有未闭合的
+    /// tool_use，直接 append 会把消息插进 tool_use 与 tool_result 之间，
+    /// 破坏配对相邻性。下一次组装（step 边界，配对完整）开头排干
+    pending_notices: Vec<ViewedMessage>,
     /// 内存上下文：带来源的消息列表（治理对象——追加 / 折叠 / 截断 / 分账
     /// 都作用于它；组装出口投影剥掉来源，Vec<Message> 给模型）
     context: Vec<ViewedMessage>,
@@ -95,6 +99,7 @@ impl ContextManager {
             max_context_tokens,
             usage_state: UsageState::default(),
             compact_state: CompactState::default(),
+            pending_notices: Vec::new(),
             context: Vec::new(),
             last_environment: None,
             user_context: wem_protocol::session::UserContext::default(),
@@ -117,6 +122,18 @@ impl ContextManager {
     /// 落流由调用方经 persist 完成（账本唯一写路径），本方法只动内存上下文
     pub(crate) fn append_message(&mut self, message: Message, source: Option<MessageSource>) {
         self.context.push(ViewedMessage::new(message, source));
+    }
+
+    /// 忙时通知入队（02 第七章）：此刻上下文尾部可能有未闭合的 tool_use，
+    /// 直接 append 会插进 tool_use 与 tool_result 之间破坏配对相邻性——
+    /// 排队，下一次组装（配对完整边界）开头排干。落流照旧由调用方先完成
+    pub(crate) fn push_pending_notice(&mut self, message: Message) {
+        self.pending_notices.push(ViewedMessage::new(message, Some(MessageSource::Notice)));
+    }
+
+    /// 组装开头排干待注入通知（pipeline 调用，一次性取走）
+    pub(crate) fn take_pending_notices(&mut self) -> Vec<ViewedMessage> {
+        std::mem::take(&mut self.pending_notices)
     }
 
     /// 恢复时整表替换（derive_messages 的重放产物喂进来）

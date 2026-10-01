@@ -9,7 +9,7 @@
 //! - rule — 规则解析与匹配
 //! - config — .wem/permissions.json 加载
 //!
-//! 协议类型（PermissionMode/Behavior/RuleValue/Decision/...）定义在
+//! 协议类型（Behavior/RuleValue/Decision/...）定义在
 //! wem-protocol::permission，使用方直接从那里 import。
 
 pub mod config;

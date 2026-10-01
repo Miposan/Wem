@@ -1,0 +1,456 @@
+//! TaskRegistry — 按会话组织的实体登记表 + 出生通道 + 统一通知通道
+//!
+//! 实体生命周期管理的唯一家（02 第六章「出生通道」）：工具只声明生什么
+//! （spawn），登记、落库、任务令牌、终态防护（CAS）、通知、淘汰全在这里。
+//! settle 只在 Running 时生效——任何迟到的写（如被终止进程的退出 watcher）
+//! 都覆盖不了先到的终态，竞态从数据层防住，不靠调用方小心。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use dashmap::DashMap;
+use tokio::sync::mpsc;
+
+/// 长任务的种类（起它的工具不同，登记与控制面统一）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskKind {
+    /// shell_exec 的 run_in_background：起了就走，输出落盘
+    BackgroundCommand,
+    /// exec_command 的 PTY/管道进程：跨调用存活，可交互
+    Process,
+    /// spawn_agent / fork_current：独立执行流
+    SubAgent,
+}
+
+impl TaskKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            TaskKind::BackgroundCommand => "background",
+            TaskKind::Process => "process",
+            TaskKind::SubAgent => "sub-agent",
+        }
+    }
+}
+
+/// 实体状态
+#[derive(Debug, Clone)]
+pub enum TaskStatus {
+    Running,
+    /// 子 agent 待机：一轮干完、活着、随时能再派（02 持久性工具章）。
+    /// 不是终态——task_list 里模型看到 idle 知道这个子 agent 还能用
+    Idle,
+    /// 自然结束（exit 为 None = 被信号杀死或无法取码）
+    Done { exit: Option<i32> },
+    Failed(String),
+    Cancelled,
+}
+
+impl TaskStatus {
+    pub fn label(&self) -> String {
+        match self {
+            TaskStatus::Running => "running".to_string(),
+            TaskStatus::Idle => "idle".to_string(),
+            TaskStatus::Done { exit: Some(c) } => format!("done (exit {c})"),
+            TaskStatus::Done { exit: None } => "done".to_string(),
+            TaskStatus::Failed(r) => format!("failed ({r})"),
+            TaskStatus::Cancelled => "cancelled".to_string(),
+        }
+    }
+    pub fn is_terminal(&self) -> bool {
+        !matches!(self, TaskStatus::Running | TaskStatus::Idle)
+    }
+}
+
+/// 实体的停止入口：创建时由创建者声明「怎么停我」——后台命令取消任务
+/// 令牌、进程终止并摘除、子 agent 打断当前轮。task_terminate 统一调它，
+/// 不按种类分派（与读输出同一个模式：实体的内部只有创建者知道）
+#[async_trait::async_trait]
+pub trait TaskStop: Send + Sync {
+    /// 请求停止。返回 false = 已结束（幂等空操作）
+    async fn stop(&self) -> bool;
+}
+
+/// 实体的读输出入口：创建时由创建者声明自己的输出在哪、怎么读
+/// （后台命令=落盘文件、进程=内存缓冲快照、子 agent=存档尾部）。
+/// task_output 统一调它，不按种类分派——工具域因此不认识任何实体的内部
+#[async_trait::async_trait]
+pub trait TaskOutputSource: Send + Sync {
+    /// 读输出。offset 为 None 从头读；返回读到的文本
+    async fn read(&self, offset: Option<usize>) -> String;
+}
+
+/// 一条登记行
+pub struct TaskRecord {
+    pub id: String,
+    pub kind: TaskKind,
+    /// 命令或任务说明
+    pub summary: String,
+    pub status: TaskStatus,
+    /// 读输出入口（创建时声明；None = 该实体没有可读输出）
+    pub output: Option<Arc<dyn TaskOutputSource>>,
+    /// 停止入口（创建时声明；None = 不可停止）
+    pub stop: Option<Arc<dyn TaskStop>>,
+    pub started_at: String,
+}
+
+/// 输出路径定位闭包（task_id → 落盘路径）
+pub type OutputPathFor = std::sync::Arc<dyn Fn(&str) -> PathBuf + Send + Sync>;
+
+/// 输出源定位闭包（task_id → 读法；出生后 id 才有，与路径闭包同理）
+pub type OutputSourceFor = Arc<dyn Fn(&str) -> Arc<dyn TaskOutputSource> + Send + Sync>;
+
+/// 出生说明：登记行的内容。监视与终态由持 guard 的一方报。
+pub struct TaskSpawn {
+    pub kind: TaskKind,
+    pub summary: String,
+    /// 读输出入口的定位方式（创建者声明；None = 无可读输出）
+    pub output: Option<OutputSourceFor>,
+    /// 停止入口（创建者声明；None = 不可停止）
+    pub stop: Option<Arc<dyn TaskStop>>,
+}
+
+/// 出生句柄：终态落定与通知的入口。
+/// 持有它的一方负责在实体结束时调 finish / settle；Drop 不做隐式落定
+/// （显式优于隐式——忘了落定的实体在表里永远 running，task_list 可见）
+pub struct TaskGuard {
+    /// 任务 id（task_list / task_output / task_terminate 的凭据）
+    pub id: String,
+    registry: Arc<TaskRegistry>,
+    session_id: String,
+}
+
+impl TaskGuard {
+    /// 终态落定。返回 false = 登记行已是终态（迟到的写被 CAS 拒绝）
+    pub fn settle(&self, status: TaskStatus) -> bool {
+        self.registry.settle(&self.session_id, &self.id, status)
+    }
+
+    /// 落定 + 发完成通知（notice 是给模型的消息体，走注入管线）。
+    /// 落定被 CAS 拒绝（已有终态，如用户先终止了）则不发——迟到的完成
+    /// 不该产生幽灵通知
+    pub fn finish(self, status: TaskStatus, notice: String) {
+        if self.settle(status) {
+            self.registry.notify(Notice {
+                session_id: self.session_id.clone(),
+                text: notice,
+                // 自发型：受唤醒预算管（定时器等约定型不经过这里）
+                scheduled: false,
+                source: wem_protocol::session::MessageSource::Notice,
+            });
+        }
+    }
+
+    /// 会话 id（落库与通知的归属；spawn 时记下，调用方不用反复传）
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+}
+
+/// 统一通知（tasks/tools/timer 的生产者 → 注入监听循环）。
+/// text 是给模型的消息体；source 是注入消息的来源标记（子 agent 的
+/// 汇报保持 SubAgent 分账可见，其余默认 Notice）；scheduled 区分约定型
+/// （预算不管）与自发型（预算管）
+pub struct Notice {
+    pub session_id: String,
+    pub text: String,
+    pub scheduled: bool,
+    pub source: wem_protocol::session::MessageSource,
+}
+
+/// 统一登记表：session_id → 该会话的全部实体。
+/// 出生走 spawn（工具侧的唯一入口）；register 仅限框架内部
+/// （子 agent 的出生与再次派活在会话域，直接操作）
+pub struct TaskRegistry {
+    sessions: Arc<DashMap<String, Vec<Arc<TaskRecord>>>>,
+    notify_tx: mpsc::Sender<Notice>,
+    receiver: tokio::sync::Mutex<Option<mpsc::Receiver<Notice>>>,
+}
+
+impl Default for TaskRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TaskRegistry {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel(64);
+        Self {
+            sessions: Arc::new(DashMap::new()),
+            notify_tx: tx,
+            receiver: tokio::sync::Mutex::new(Some(rx)),
+        }
+    }
+
+    /// 一次性交出通知接收端（daemon 启动时 spawn 的注入监听循环拿走）
+    pub async fn take_receiver(&self) -> Option<mpsc::Receiver<Notice>> {
+        self.receiver.lock().await.take()
+    }
+
+    /// 出生通道：登记（Running）+ 发任务令牌，返回 guard。
+    /// 持 guard 的一方在实体结束时 settle / finish；框架不管监视——
+    /// 监视是执行逻辑（进程 wait / 轮次结束 / 到点），各实体不同
+    pub fn spawn(self: Arc<Self>, session_id: &str, spec: TaskSpawn) -> TaskGuard {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        self.spawn_with_id(session_id, &id, spec)
+    }
+
+    /// 指定 id 的出生（进程用 pid、子 agent 用自己的 agent_id——
+    /// 登记行 id 与实体的自然句柄一致，task_output/task_terminate 不用翻译）
+    pub fn spawn_with_id(self: Arc<Self>, session_id: &str, id: &str, spec: TaskSpawn) -> TaskGuard {
+        self.register(session_id, TaskRecord {
+            id: id.to_string(),
+            kind: spec.kind,
+            summary: spec.summary,
+            status: TaskStatus::Running,
+            output: spec.output.map(|f| f(id)),
+            stop: spec.stop,
+            started_at: crate::util::now_iso(),
+        });
+        TaskGuard { id: id.to_string(), registry: self, session_id: session_id.to_string() }
+    }
+
+    /// 出生登记（同 id 已存在则覆盖——子 agent 再次派活时复用登记行）。
+    /// 框架内部入口：子 agent 的出生在会话域；工具侧走 spawn
+    pub(crate) fn register(&self, session_id: &str, record: TaskRecord) {
+        let id = record.id.clone();
+        let mut tasks = self.sessions
+            .entry(session_id.to_string())
+            .or_default();
+        tasks.value_mut().retain(|r| r.id != id);
+        tasks.value_mut().push(Arc::new(record));
+    }
+
+    /// 落定（CAS 语义）：登记行仍是 Running 才生效——任何迟到的写
+    /// （被终止进程的退出 watcher、取消竞态中的收尾）都覆盖不了先到的终态。
+    /// 返回是否生效
+    pub fn settle(&self, session_id: &str, task_id: &str, status: TaskStatus) -> bool {
+        if let Some(mut tasks) = self.sessions.get_mut(session_id) {
+            let v = tasks.value_mut();
+            let Some(idx) = v.iter().position(|r| r.id == task_id) else { return false };
+            if v[idx].status.is_terminal() {
+                return false;
+            }
+            let is_terminal = status.is_terminal();
+            // Arc 行不可原地改（可能共享中），替换为新行
+            let row = TaskRecord {
+                id: v[idx].id.clone(),
+                kind: v[idx].kind,
+                summary: v[idx].summary.clone(),
+                status,
+                output: v[idx].output.clone(),
+                stop: v[idx].stop.clone(),
+                started_at: v[idx].started_at.clone(),
+            };
+            v[idx] = Arc::new(row);
+            // 终态后停止入口不再被调用（task_terminate 对终态行幂等空返回）
+            let _ = is_terminal;
+            return true;
+        }
+        false
+    }
+
+    /// 发通知（注入监听循环消费 → 注入/唤醒所属会话）。
+    /// 通道满是丢弃——通知尽力而为，状态已在登记表，模型可 task_list 兜底
+    pub fn notify(&self, notice: Notice) {
+        let _ = self.notify_tx.try_send(notice);
+    }
+
+    /// 子 agent 再派活：非终态行回到 Running 并换说明（输出源不变）。
+    /// 终态行（已 Cancelled）返回 false——死了的实体不能复活，要新造
+    pub fn rearm(&self, session_id: &str, task_id: &str, summary: String) -> bool {
+        if let Some(mut tasks) = self.sessions.get_mut(session_id) {
+            let v = tasks.value_mut();
+            let Some(idx) = v.iter().position(|r| r.id == task_id) else { return false };
+            if v[idx].status.is_terminal() {
+                return false;
+            }
+            let row = TaskRecord {
+                id: v[idx].id.clone(),
+                kind: v[idx].kind,
+                summary,
+                status: TaskStatus::Running,
+                output: v[idx].output.clone(),
+                stop: v[idx].stop.clone(),
+                started_at: crate::util::now_iso(),
+            };
+            v[idx] = Arc::new(row);
+            return true;
+        }
+        false
+    }
+
+    /// 查单条（Arc 共享——行里带输出源闭包，克隆行没有意义）
+    pub fn find(&self, session_id: &str, task_id: &str) -> Option<Arc<TaskRecord>> {
+        self.sessions
+            .get(session_id)?
+            .value()
+            .iter()
+            .find(|r| r.id == task_id)
+            .cloned()
+    }
+
+    /// 本会话的任务清单（running 在前，其余按启动时间倒序；Arc 共享）
+    pub fn list(&self, session_id: &str) -> Vec<Arc<TaskRecord>> {
+        let mut all: Vec<Arc<TaskRecord>> = self
+            .sessions
+            .get(session_id)
+            .map(|t| t.value().clone())
+            .unwrap_or_default();
+        all.sort_by(|a, b| {
+            let running = |r: &TaskRecord| matches!(r.status, TaskStatus::Running);
+            running(b)
+                .cmp(&running(a))
+                .then_with(|| b.started_at.cmp(&a.started_at))
+        });
+        all
+    }
+
+    /// 淘汰终态登记行：Running 全保留；终态行按 started_at 保留最近 keep 条。
+    /// 返回被淘汰的行（调用方清理关联资源，如后台命令的输出文件）
+    pub fn prune(&self, session_id: &str, keep: usize) -> Vec<Arc<TaskRecord>> {
+        let Some(mut tasks) = self.sessions.get_mut(session_id) else { return Vec::new() };
+        let mut terminal: Vec<Arc<TaskRecord>> = tasks.value().iter()
+            .filter(|r| r.status.is_terminal())
+            .cloned()
+            .collect();
+        if terminal.len() <= keep {
+            return Vec::new();
+        }
+        terminal.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+        let excess = terminal.len() - keep;
+        let remove_ids: std::collections::HashSet<String> =
+            terminal.iter().take(excess).map(|r| r.id.clone()).collect();
+        let removed: Vec<Arc<TaskRecord>> = terminal.into_iter().take(excess).collect();
+        tasks.value_mut().retain(|r| !remove_ids.contains(&r.id));
+        removed
+    }
+
+    /// 会话销毁：登记行全部清掉（daemon 长跑不积死行）
+    pub fn remove_session(&self, session_id: &str) {
+        self.sessions.remove(session_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(id: &str, started: &str, running: bool) -> TaskRecord {
+        TaskRecord {
+            id: id.to_string(),
+            kind: TaskKind::BackgroundCommand,
+            summary: format!("cmd {id}"),
+            status: if running { TaskStatus::Running } else { TaskStatus::Done { exit: Some(0) } },
+            output: None,
+            stop: None,
+            started_at: started.to_string(),
+        }
+    }
+
+    #[test]
+    fn register_settle_list_order() {
+        let reg = TaskRegistry::new();
+        reg.register("s", rec("a", "10:00", false));
+        reg.register("s", rec("b", "10:01", true));
+        reg.register("other", rec("x", "10:02", true)); // 别的会话不串
+
+        let list = reg.list("s");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "b"); // running 在前
+
+        assert!(reg.settle("s", "b", TaskStatus::Failed("boom".into())));
+        assert!(matches!(reg.find("s", "b").unwrap().status, TaskStatus::Failed(_)));
+        assert!(reg.find("s", "nope").is_none());
+    }
+
+    /// CAS：先到的终态不被迟到的写覆盖（被终止进程的退出 watcher 竞态）
+    #[test]
+    fn settle_is_cas_late_writer_rejected() {
+        let reg = TaskRegistry::new();
+        reg.register("s", rec("a", "10:00", true));
+        // 用户终止先到：Cancelled
+        reg.settle("s", "a", TaskStatus::Cancelled);
+        // 退出 watcher 迟到：想写 Done——必须被拒
+        reg.settle("s", "a", TaskStatus::Done { exit: Some(0) });
+        assert!(matches!(reg.find("s", "a").unwrap().status, TaskStatus::Cancelled));
+    }
+
+    /// 出生通道：spawn 发 guard（登记 + 令牌），finish 落定，terminate 幂等
+    #[tokio::test]
+    async fn spawn_guard_finish_cycle() {
+        let reg = Arc::new(TaskRegistry::new());
+        let mut rx = reg.take_receiver().await.unwrap();
+        let guard = reg.clone().spawn("s1", TaskSpawn {
+            kind: TaskKind::BackgroundCommand,
+            summary: "cargo build".into(),
+            output: None,
+            stop: None,
+        });
+        // 出生即登记
+        assert_eq!(reg.list("s1")[0].summary, "cargo build");
+        // 通知通道连通
+        let guard_id = guard.id.clone();
+        guard.finish(TaskStatus::Done { exit: Some(0) }, "build ok".into());
+        let got = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await.expect("通知应到达").expect("通道开");
+        assert_eq!(got.text, "build ok");
+        assert!(!got.scheduled);
+        assert!(matches!(reg.find("s1", &guard_id).unwrap().status, TaskStatus::Done { .. }));
+    }
+
+
+    /// 停止入口：创建时声明，tool 统一调用（这里验证约定：stop 一次返回
+    /// true，实体自报已停则 false——由创建者的实现保证幂等）
+    #[tokio::test]
+    async fn stop_hook_is_invoked() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Counting(Arc<AtomicUsize>);
+        #[async_trait::async_trait]
+        impl TaskStop for Counting {
+            async fn stop(&self) -> bool {
+                self.0.fetch_add(1, Ordering::SeqCst) == 0
+            }
+        }
+        let hits = Arc::new(AtomicUsize::new(0));
+        let reg = Arc::new(TaskRegistry::new());
+        reg.clone().spawn("s", TaskSpawn {
+            kind: TaskKind::Process,
+            summary: "x".into(),
+            output: None,
+            stop: Some(Arc::new(Counting(hits.clone()))),
+        });
+        let row = reg.find("s", &reg.list("s")[0].id).unwrap();
+        let stop = row.stop.clone().expect("停止入口应登记");
+        assert!(stop.stop().await, "首次停止生效");
+        assert!(!stop.stop().await, "重复停止是幂等空操作");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn prune_keeps_running_and_recent_terminal() {
+        let reg = TaskRegistry::new();
+        reg.register("s", rec("r", "10:00", true)); // running：永不淘汰
+        for i in 0..22 {
+            reg.register("s", rec(&format!("t{i:02}"), &format!("10:{i:02}"), false));
+        }
+        let removed = reg.prune("s", 20);
+        assert_eq!(removed.len(), 2);
+        // 最旧的淘汰，running 和最近终态保留
+        assert!(reg.find("s", "t00").is_none());
+        assert!(reg.find("s", "t01").is_none());
+        assert!(reg.find("s", "t21").is_some());
+        assert!(reg.find("s", "r").is_some());
+        // 不超上限：原样返回空
+        assert!(reg.prune("s", 20).is_empty());
+    }
+
+    #[test]
+    fn remove_session_drops_all_rows() {
+        let reg = TaskRegistry::new();
+        reg.register("s", rec("a", "10:00", true));
+        reg.register("s", rec("b", "10:01", false));
+        reg.remove_session("s");
+        assert!(reg.list("s").is_empty());
+    }
+}

@@ -20,7 +20,7 @@ fn session_of(map: &DashMap<String, Arc<Session>>, id: &str) -> Option<Arc<Sessi
 }
 
 #[async_trait]
-impl crate::agent::tools::agent_ops::AgentControl for SessionControl {
+impl super::agent_tools::AgentControl for SessionControl {
     async fn spawn_sub_agent(
         &self,
         session_id: &str,
@@ -29,16 +29,6 @@ impl crate::agent::tools::agent_ops::AgentControl for SessionControl {
     ) -> Result<String, String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
         s.spawn_sub_agent(task, tools).await
-    }
-
-    async fn list_sub_agents(&self, session_id: &str) -> Option<String> {
-        let s = session_of(&self.0, session_id)?;
-        s.list_sub_agents().await
-    }
-
-    async fn cancel_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {
-        let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
-        s.cancel_sub_agent(agent_id).await
     }
 
     async fn release_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {
@@ -69,8 +59,4 @@ impl crate::agent::tools::agent_ops::AgentControl for SessionControl {
         }
     }
 
-    async fn agent_log_tail(&self, session_id: &str, agent_id: &str, n: usize) -> Option<String> {
-        let s = session_of(&self.0, session_id)?;
-        s.agent_log_tail(agent_id, n).await
-    }
 }

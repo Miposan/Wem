@@ -1,15 +1,14 @@
 //! ShellOps — Shell 命令执行工具
 //!
-//! category = Shell（default_read_only = false），故 is_read_only 用默认 false：
-//! 所有 shell 命令按写操作对待，acceptEdits 不自动批准，始终单独判定。
-//! override command_target（供权限引擎做命令规则匹配）。
-//! check_permissions（命令分类 / 注入检测）为后续阶段实现，当前 passthrough。
+//! 走 register_shell：command_target 供权限引擎做命令规则匹配，
+//! verdict 走危险识别器（tools::danger），命中降级成询问。
+//! 所有 shell 命令按写操作对待（is_concurrency_safe 默认 false），单独判定。
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
+use super::{ShellTool, Tool, ToolContext, ToolResult, schema_for, parse_tool_args};
 
 /// 从 args 提取 command 字段
 fn extract_command(args: &serde_json::Value) -> Option<String> {
@@ -91,35 +90,42 @@ impl Tool for ShellExec {
          - Long builds/tests: set `run_in_background: true` to get a task id immediately;\n\
            a completion notice (with output tail) arrives when it finishes.\n\
          - Avoid interactive commands (they hang until timeout).\n\
-         - Destructive commands (rm -rf, force push) require confirmation.\n\
+         - Dangerous commands (rm -rf, git push --force, etc.) trigger a confirmation\n\
+           prompt before running — describe the consequences when proposing one.\n\
          - For searching files by content use `grep`; by name use `glob` — more reliable than shelling out."
     }
-    fn category(&self) -> ToolCategory { ToolCategory::Shell }
-    // is_read_only 用分类默认 false（所有 shell 命令按写对待，单独判定）
-    fn command_target(&self, args: &serde_json::Value) -> Option<String> { extract_command(args) }
+
+    fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
+        let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("?");
+        let head = cmd.floor_char_boundary(cmd.len().min(60));
+        let label = if result.is_error() { "失败" } else { "完成" };
+        format!("运行 {label}：{}", &cmd[..head])
+    }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        let args: ShellExecArgs = match serde_json::from_value(args) {
+        let args: ShellExecArgs = match parse_tool_args(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
 
-        // 后台模式：spawn 后立即返回 task_id，完成时通知（输出经 background_task_list 查）
+        // 后台模式：spawn 后立即返回 task_id，完成时通知（状态经 task_list、输出经 task_output 查）。
+        // 持会话令牌（02 阶段四）：轮级中断/主 agent 让出不带走后台任务，
+        // 会话销毁时任务随会话终止
         if args.run_in_background {
-            let task_id = ctx.background.spawn(
+            let task_id = ctx.resources.background.spawn(
                 args.command.clone(),
-                ctx.session_id.clone(),
-                &ctx.working_dir,
-                ctx.cancel.clone(),
+                ctx.ident.session_id.clone(),
+                &ctx.env.working_dir,
+                ctx.env.session_cancel.clone(),
             );
             return ToolResult::ok(format!(
-                "Started background task {task_id}. Use background_task_list to check status and output."
+                "Started background task {task_id}. Use task_list to check status and task_output to read output."
             ));
         }
 
         // 超时钳制到上限：模型设超长 timeout_secs 不再合法（见 MAX_TIMEOUT_SECS）
         let timeout = tokio::time::Duration::from_secs(args.timeout_secs.unwrap_or(30).min(MAX_TIMEOUT_SECS));
-        let mut cmd = build_shell_command(&args.command, &ctx.working_dir);
+        let mut cmd = build_shell_command(&args.command, &ctx.env.working_dir);
         cmd.stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
 
@@ -133,27 +139,27 @@ impl Tool for ShellExec {
                 tokio::select! {
                     r = child.wait_with_output() => match r {
                         Ok(o) => o,
-                        Err(e) => return ToolResult::error(format!("Failed to wait: {}", e)),
+                        Err(e) => return ToolResult::soft_error(format!("Failed to wait: {}", e)),
                     },
-                    _ = ctx.cancel.cancelled() => {
+                    _ = ctx.env.cancel.cancelled() => {
                         if let Some(pid) = pid {
                             kill_process_tree(pid);
                         }
-                        return ToolResult::error("Command cancelled".to_string());
+                        return ToolResult::soft_error("Command cancelled".to_string());
                     }
                     _ = tokio::time::sleep(timeout) => {
                         // 超时：按 pid 终止进程树（防孤儿，如卡住的 npm install 卡住）
                         if let Some(pid) = pid {
                             kill_process_tree(pid);
                         }
-                        return ToolResult::error(format!(
+                        return ToolResult::soft_error(format!(
                             "Command timed out after {}s (process killed)",
                             timeout.as_secs()
                         ));
                     }
                 }
             }
-            Err(e) => return ToolResult::error(format!("Failed to execute: {}", e)),
+            Err(e) => return ToolResult::soft_error(format!("Failed to execute: {}", e)),
         };
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -161,12 +167,18 @@ impl Tool for ShellExec {
         if output.status.success() {
             ToolResult::ok(stdout.to_string())
         } else {
-            ToolResult::error(format!(
+            ToolResult::soft_error(format!(
                 "exit code {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
                 output.status.code().unwrap_or(-1),
                 stdout,
                 stderr,
             ))
         }
+    }
+}
+
+impl ShellTool for ShellExec {
+    fn command_target(&self, args: &serde_json::Value) -> Option<String> {
+        extract_command(args)
     }
 }

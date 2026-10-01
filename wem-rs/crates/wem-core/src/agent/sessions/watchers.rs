@@ -11,13 +11,13 @@ use std::time::Duration;
 use dashmap::DashMap;
 
 use wem_protocol::event::AgentEvent;
-use wem_protocol::session::MessageSource;
 
 use super::exec_context::ExecContext;
 use super::session::Session;
 
-/// 后台 bash 完成 → 回所属会话：广播 SystemNotice（客户端提示条）+
-/// inject_and_start（注入主 agent 上下文，空闲时起新执行消化）。
+/// 长任务完成（后台命令/持久进程）→ 回所属会话：广播 SystemNotice
+/// （客户端提示条）+ inject_and_start（注入主 agent 上下文，空闲时起新执行
+/// 消化——连续唤醒预算在 inject_and_start 内检查）。
 /// 通知只在执行成功启动时广播一次——先广播再启动的话，会话忙时
 /// 回队重试会每 500ms 重复广播同一条通知刷屏。
 /// 会话不存在：通知无处可去，丢弃
@@ -25,13 +25,13 @@ pub async fn watch_background_tasks(
     sessions: Arc<DashMap<String, Arc<Session>>>,
     exec: ExecContext,
 ) {
-    let Some(mut rx) = exec.tools.background_manager().take_receiver().await else {
+    let Some(mut rx) = exec.tools.task_registry().take_receiver().await else {
         return;
     };
-    while let Some(done) = rx.recv().await {
-        if let Some(session) = sessions.get(&done.session_id).map(|e| e.value().clone()) {
-            let _ = session.event_sender().send(AgentEvent::SystemNotice { text: done.notice.clone() });
-            session.inject_and_start(&done.notice, MessageSource::System).await;
+    while let Some(notice) = rx.recv().await {
+        if let Some(session) = sessions.get(&notice.session_id).map(|e| e.value().clone()) {
+            let _ = session.event_sender().send(AgentEvent::SystemNotice { text: notice.text.clone() });
+            session.inject_and_start(&notice.text, notice.source, notice.scheduled).await;
         }
     }
 }

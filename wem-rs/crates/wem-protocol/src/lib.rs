@@ -35,7 +35,7 @@ pub use injection::{ContextFragment, SimpleFragment};
 pub use knowledge::{Block, BlockProperties, BlockTreeIndex, BlockType, Document, MoveTarget};
 pub use message::{ContentBlock, Message, Role};
 pub use permission::{
-    ApprovalDecision, Behavior, Decision, DecisionReason, PermissionMode, PermissionRule,
+    ApprovalDecision, Behavior, Decision, DecisionReason, PermissionRule,
     RuleSource, RuleUpdate, RuleValue,
 };
 pub use provider::{ModelInfo, ProviderInfo, WireApi, normalize_model};

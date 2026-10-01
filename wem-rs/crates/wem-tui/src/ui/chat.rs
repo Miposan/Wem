@@ -703,7 +703,7 @@ mod tests {
             db,
             wem_protocol::context::ContextPolicy::default(),
             registry,
-            Arc::new(ToolRegistry::new()),
+            ToolRegistry::new(),
             HookEngine::new(vec![]),
             4,  // max_sub_agents
             300, // idle_timeout_secs

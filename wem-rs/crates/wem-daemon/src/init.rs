@@ -91,7 +91,7 @@ fn warn_legacy_db(cfg: &Config) {
     }
 }
 
-async fn build_tools(cfg: &Config, store: Arc<SqliteStore>, db: &wem_core::repo::Db) -> Arc<ToolRegistry> {
+async fn build_tools(cfg: &Config, store: Arc<SqliteStore>, db: &wem_core::repo::Db) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     registry.set_store(store);
     // 后台 bash 持久登记 + 启动恢复（残留 running → interrupted：进程随旧 daemon 已死）
@@ -109,17 +109,17 @@ async fn build_tools(cfg: &Config, store: Arc<SqliteStore>, db: &wem_core::repo:
         let (_manager, mcp_tools) =
             wem_core::agent::tools::mcp::McpManager::connect_all(&cfg.agent.mcp_servers).await;
         for tool in mcp_tools {
-            registry.register(tool);
+            registry.register_with_verdict(tool.clone(), tool.verdict());
         }
     }
-    Arc::new(registry)
+    registry
 }
 
 fn build_runtime(
     cfg: &Config,
     db: Db,
     model_registry: ModelRegistry,
-    tools: Arc<ToolRegistry>,
+    tools: ToolRegistry,
 ) -> Arc<SessionManager> {
     let hooks = HookEngine::new(cfg.agent.hooks.clone());
     Arc::new(SessionManager::with_db(

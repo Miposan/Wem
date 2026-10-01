@@ -151,9 +151,9 @@ impl ChatState {
         self.version += 1;
     }
 
-    /// 工具执行完成：按 id 回填状态和结果（原地改卡，也必须 bump）
-    pub fn finish_tool(&mut self, id: &str, result_summary: String) {
-        let is_error = result_summary.starts_with("Error:");
+    /// 工具执行完成：按 id 回填状态和结果（原地改卡，也必须 bump）。
+    /// 是否标红由事件的结构化字段说了算，不猜文案前缀
+    pub fn finish_tool(&mut self, id: &str, result_summary: String, is_error: bool) {
         for entry in self.entries.iter_mut().rev() {
             if let ChatEntry::ToolCard { id: card_id, status, result, .. } = entry
                 && card_id == id {

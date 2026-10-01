@@ -25,7 +25,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
+use super::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 use wem_protocol::knowledge::{Block, BlockProperties, BlockType};
 use crate::knowledge::storage::{BlockStore, DocumentStore, SqliteStore};
 
@@ -68,7 +68,7 @@ pub struct DocDeleteBlockArgs {
 
 /// 取注入的 store；未注入（daemon 没 set_store）返回错误结果。
 fn store_of(ctx: &ToolContext) -> Result<Arc<SqliteStore>, ToolResult> {
-    ctx.store
+    ctx.resources.store
         .clone()
         .ok_or_else(|| ToolResult::error("知识库存储未注入（daemon 需 set_store）"))
 }
@@ -120,12 +120,11 @@ impl Tool for DocumentList {
     fn prompt(&self) -> &str {
         "编辑知识库前先用 document_list 找到目标文档的 id。"
     }
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Knowledge
+    fn summary(&self, _args: &Value, result: &ToolResult) -> String {
+        let n = result.content.lines().count();
+        format!("列出知识库文档（{n} 行）")
     }
-    fn is_read_only(&self, _args: &Value) -> bool {
-        true
-    }
+    fn is_concurrency_safe(&self, _args: &Value) -> bool { true }
 
     async fn execute(&self, _args: Value, ctx: &ToolContext) -> ToolResult {
         let store = match store_of(ctx) {
@@ -171,15 +170,14 @@ impl Tool for DocumentRead {
     fn prompt(&self) -> &str {
         "编辑文档前先用 document_read 读现状，拿到 block_id 再 document_update_block / document_delete_block。"
     }
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Knowledge
+    fn summary(&self, args: &Value, _result: &ToolResult) -> String {
+        let id = args.get("doc_id").and_then(|v| v.as_str()).unwrap_or("?");
+        format!("读文档 {id}")
     }
-    fn is_read_only(&self, _args: &Value) -> bool {
-        true
-    }
+    fn is_concurrency_safe(&self, _args: &Value) -> bool { true }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
-        let a: DocReadArgs = match serde_json::from_value(args) {
+        let a: DocReadArgs = match parse_tool_args(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("参数错误: {e}")),
         };
@@ -188,7 +186,7 @@ impl Tool for DocumentRead {
             Err(e) => return e,
         };
         match store.get_document(&a.doc_id) {
-            Ok(None) => return ToolResult::error(format!("文档不存在: {}", a.doc_id)),
+            Ok(None) => return ToolResult::soft_error(format!("文档不存在: {}", a.doc_id)),
             Ok(Some(doc)) => {
                 let blocks = match store.list_blocks(&a.doc_id) {
                     Ok(b) => b,
@@ -223,12 +221,13 @@ impl Tool for DocumentAppendBlock {
     fn prompt(&self) -> &str {
         "往文档追加内容用 document_append_block（默认段落；标题/列表等用 block_type 指定）。"
     }
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Knowledge
+    fn summary(&self, args: &Value, _result: &ToolResult) -> String {
+        let id = args.get("doc_id").and_then(|v| v.as_str()).unwrap_or("?");
+        format!("追加块到文档 {id}")
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
-        let a: DocAppendBlockArgs = match serde_json::from_value(args) {
+        let a: DocAppendBlockArgs = match parse_tool_args(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("参数错误: {e}")),
         };
@@ -238,7 +237,7 @@ impl Tool for DocumentAppendBlock {
         };
         // 校验文档存在（避免对不存在的文档落孤儿块）
         match store.get_document(&a.doc_id) {
-            Ok(None) => return ToolResult::error(format!("文档不存在: {}", a.doc_id)),
+            Ok(None) => return ToolResult::soft_error(format!("文档不存在: {}", a.doc_id)),
             Ok(Some(_)) => {}
             Err(e) => return ToolResult::error(format!("document_append_block 失败: {e}")),
         }
@@ -257,7 +256,7 @@ impl Tool for DocumentAppendBlock {
             doc_id: a.doc_id,
             created: now.clone(),
             modified: now,
-            author: format!("agent:{}", ctx.session_id),
+            author: format!("agent:{}", ctx.ident.session_id),
         };
         match store.create_block(&block) {
             Ok(()) => ToolResult::ok(format!("已追加块 [{}]", block.block_id)),
@@ -283,12 +282,13 @@ impl Tool for DocumentUpdateBlock {
     fn prompt(&self) -> &str {
         "改已有块的内容用 document_update_block；block_id 从 document_read 的 `[id]` 前缀取。"
     }
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Knowledge
+    fn summary(&self, args: &Value, _result: &ToolResult) -> String {
+        let id = args.get("block_id").and_then(|v| v.as_str()).unwrap_or("?");
+        format!("更新块 {id}")
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
-        let a: DocUpdateBlockArgs = match serde_json::from_value(args) {
+        let a: DocUpdateBlockArgs = match parse_tool_args(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("参数错误: {e}")),
         };
@@ -320,12 +320,13 @@ impl Tool for DocumentDeleteBlock {
     fn prompt(&self) -> &str {
         "删除块用 document_delete_block；block_id 从 document_read 的 `[id]` 前缀取。"
     }
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Knowledge
+    fn summary(&self, args: &Value, _result: &ToolResult) -> String {
+        let id = args.get("block_id").and_then(|v| v.as_str()).unwrap_or("?");
+        format!("删除块 {id}")
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
-        let a: DocDeleteBlockArgs = match serde_json::from_value(args) {
+        let a: DocDeleteBlockArgs = match parse_tool_args(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("参数错误: {e}")),
         };
@@ -345,6 +346,7 @@ impl Tool for DocumentDeleteBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::tools::{ToolEnv, ToolIdent, ToolResources};
     use crate::agent::exec::ExecManager;
     use crate::agent::tools::file_tracker::FileReadTracker;
     use wem_protocol::knowledge::Document;
@@ -353,19 +355,28 @@ mod tests {
     /// 构造最小 ToolContext（注入 store 或 None）
     fn test_ctx(store: Option<Arc<SqliteStore>>) -> ToolContext {
         let (progress, _) = tokio::sync::broadcast::channel(1);
+        let task_reg = Arc::new(crate::agent::tasks::TaskRegistry::new());
         ToolContext {
-            working_dir: std::path::PathBuf::from("."),
-            session_id: "test".to_string(),
-            cancel: tokio_util::sync::CancellationToken::new(),
+            ident: ToolIdent {
+                call_id: "test-call".to_string(),
+                session_id: "test".to_string(),
+                agent_id: "main".to_string(),
+            },
+            env: ToolEnv {
+                working_dir: std::path::PathBuf::from("."),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                session_cancel: tokio_util::sync::CancellationToken::new(),
+                context_used: 0,
+                context_max: 0,
+            },
+            resources: ToolResources {
+                exec: Arc::new(ExecManager::new(task_reg.clone())),
+                background: Arc::new(crate::agent::exec::BackgroundTaskManager::new(task_reg.clone())),
+                tasks: task_reg,
+                file_tracker: Arc::new(FileReadTracker::new()),
+                store,
+            },
             progress,
-            exec: Arc::new(ExecManager::new()),
-            background: Arc::new(crate::agent::exec::BackgroundTaskManager::new()),
-            file_tracker: Arc::new(FileReadTracker::new()),
-            context_used: 0,
-            context_max: 0,
-            store,
-            agent_id: "main".to_string(),
-            agent_control: None,
         }
     }
 
@@ -397,10 +408,10 @@ mod tests {
         let r = DocumentAppendBlock
             .execute(serde_json::json!({ "doc_id": doc_id, "content": "第一段" }), &ctx)
             .await;
-        assert!(!r.is_error, "append 应成功: {}", r.content);
+        assert!(!r.is_error(), "append 应成功: {}", r.content);
 
         let r = DocumentRead.execute(serde_json::json!({ "doc_id": doc_id }), &ctx).await;
-        assert!(!r.is_error, "read 应成功: {}", r.content);
+        assert!(!r.is_error(), "read 应成功: {}", r.content);
         assert!(r.content.contains("第一段"), "read 应包含追加内容: {}", r.content);
         assert!(r.content.contains("paragraph"), "默认块类型应为 paragraph: {}", r.content);
     }
@@ -415,7 +426,7 @@ mod tests {
         let r = DocumentAppendBlock
             .execute(serde_json::json!({ "doc_id": doc_id, "content": "旧内容" }), &ctx)
             .await;
-        assert!(!r.is_error);
+        assert!(!r.is_error());
         // 从结果文本里抠 block_id（"[uuid]"）
         let block_id = r
             .content
@@ -431,7 +442,7 @@ mod tests {
                 &ctx,
             )
             .await;
-        assert!(!r.is_error, "update 应成功: {}", r.content);
+        assert!(!r.is_error(), "update 应成功: {}", r.content);
 
         // 读回验证
         let r = DocumentRead.execute(serde_json::json!({ "doc_id": doc_id }), &ctx).await;
@@ -457,7 +468,7 @@ mod tests {
         let r = DocumentDeleteBlock
             .execute(serde_json::json!({ "doc_id": doc_id, "block_id": block_id }), &ctx)
             .await;
-        assert!(!r.is_error, "delete 应成功: {}", r.content);
+        assert!(!r.is_error(), "delete 应成功: {}", r.content);
 
         let r = DocumentRead.execute(serde_json::json!({ "doc_id": doc_id }), &ctx).await;
         assert!(!r.content.contains("待删除"), "删除后不应再读到: {}", r.content);
@@ -468,7 +479,7 @@ mod tests {
     async fn missing_store_returns_error() {
         let ctx = test_ctx(None);
         let r = DocumentRead.execute(serde_json::json!({ "doc_id": "d1" }), &ctx).await;
-        assert!(r.is_error, "store 未注入应返回错误");
+        assert!(r.is_error(), "store 未注入应返回错误");
         assert!(r.content.contains("未注入"), "错误信息应提示未注入: {}", r.content);
     }
 
@@ -479,7 +490,7 @@ mod tests {
         let ctx = test_ctx(Some(store.clone()));
 
         let r = DocumentList.execute(serde_json::json!({}), &ctx).await;
-        assert!(!r.is_error, "document_list 应成功: {}", r.content);
+        assert!(!r.is_error(), "document_list 应成功: {}", r.content);
         assert!(r.content.contains("测试文档"), "应列出文档标题: {}", r.content);
     }
 }

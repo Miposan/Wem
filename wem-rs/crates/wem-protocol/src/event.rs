@@ -85,9 +85,21 @@ pub enum AgentEvent {
     ThinkingDelta { text: String },
     /// 模型发起一个工具调用，即将开始执行（id 用于与 ToolCallEnd 配对）
     ToolCallBegin { id: String, name: String, args: serde_json::Value },
-    /// 一个工具执行完成，带结果摘要（超长截断，UI 只看摘要；
-    /// 全量在会话历史里）
-    ToolCallEnd { id: String, result_summary: String },
+    /// 工具执行中给人的进度（「编译 50%」「端口就绪」）：不进上下文、不限次数，
+    /// call_id 用于挂到对应的工具卡片上（02 第七章 emit 出口）
+    ToolProgress { call_id: String, text: String },
+    /// 一个工具执行完成，带结果内容截断（result_summary，UI 渲染 diff 等用）
+    /// 和工具生成的界面摘要（summary，一句话说这次干了什么；客户端直接画）
+    ToolCallEnd {
+        id: String,
+        result_summary: String,
+        /// 工具给的界面摘要（旧客户端缺省为空）
+        #[serde(default)]
+        summary: String,
+        /// 结果是否标红（结构化，客户端不必猜文案前缀；旧客户端缺省 false）
+        #[serde(default)]
+        is_error: bool,
+    },
     /// 工具被权限引擎判为需要用户审批，循环挂起等待决定。
     /// 决定经 session.resolve_permission 回来后继续或跳过该工具
     PermissionRequired {

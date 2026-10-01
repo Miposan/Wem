@@ -450,14 +450,14 @@ fn render_agents(f: &mut Frame, app: &App) {
         }
     }
 
-    // 后台 bash（只展示）
-    if !roster.background_bash.is_empty() {
+    // 长任务（后台命令与持久进程；只展示）
+    if !roster.tasks.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
-            " 后台 bash",
+            " 长任务",
             Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD),
         )));
-        for e in &roster.background_bash {
+        for e in &roster.tasks {
             lines.push(Line::from(vec![
                 Span::raw("   "),
                 Span::styled(format!("[{}]", e.id), Style::default().fg(theme::inactive())),

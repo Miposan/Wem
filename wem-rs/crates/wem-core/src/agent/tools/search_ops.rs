@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{Tool, ToolCategory, ToolContext, ToolResult, schema_for};
+use super::{Tool, ToolContext, ToolResult, schema_for, parse_tool_args};
 
 /// 结果上限（避免超大输出撑爆上下文）
 const MAX_RESULTS: usize = 100;
@@ -40,17 +40,21 @@ impl Tool for Glob {
          - Use `path` to limit to a subdir.\n\
          - For content search, use `grep`."
     }
-    fn category(&self) -> ToolCategory { ToolCategory::Filesystem }
-    fn is_read_only(&self, _: &serde_json::Value) -> bool { true }
+    fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
+        let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("?");
+        let n = result.content.lines().filter(|l| !l.starts_with("...")).count();
+        if result.content.starts_with("No files") { format!("glob {pattern}：无匹配") } else { format!("glob {pattern}：{n} 个文件") }
+    }
+    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { true }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        let args: GlobArgs = match serde_json::from_value(args) {
+        let args: GlobArgs = match parse_tool_args(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
         let root = match args.path {
-            Some(ref p) => ctx.working_dir.join(p),
-            None => ctx.working_dir.clone(),
+            Some(ref p) => ctx.env.working_dir.join(p),
+            None => ctx.env.working_dir.clone(),
         };
         let glob = match globset::GlobSet::builder()
             .add(match globset::Glob::new(&args.pattern) {
@@ -128,11 +132,15 @@ impl Tool for Grep {
          - Respects .gitignore.\n\
          - Returns `file:line: match`. For file names, use `glob`."
     }
-    fn category(&self) -> ToolCategory { ToolCategory::Filesystem }
-    fn is_read_only(&self, _: &serde_json::Value) -> bool { true }
+    fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
+        let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("?");
+        let n = result.content.lines().filter(|l| l.contains(':')).count();
+        if result.is_error() { format!("grep {pattern} 失败") } else { format!("grep {pattern}：{n} 处命中") }
+    }
+    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { true }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        let args: GrepArgs = match serde_json::from_value(args) {
+        let args: GrepArgs = match parse_tool_args(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
@@ -141,8 +149,8 @@ impl Tool for Grep {
             Err(e) => return ToolResult::error(format!("Invalid regex: {}", e)),
         };
         let root = match args.path {
-            Some(ref p) => ctx.working_dir.join(p),
-            None => ctx.working_dir.clone(),
+            Some(ref p) => ctx.env.working_dir.join(p),
+            None => ctx.env.working_dir.clone(),
         };
         let file_glob = match args.glob {
             Some(ref g) => globset::GlobSet::builder()
@@ -213,3 +221,4 @@ impl Tool for Grep {
         ToolResult::ok(out)
     }
 }
+

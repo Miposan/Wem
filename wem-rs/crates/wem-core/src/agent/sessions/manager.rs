@@ -45,7 +45,7 @@ impl SessionManager {
             None,
             wem_protocol::context::ContextPolicy::default(),
             crate::agent::provider::ModelRegistry::from_providers(Vec::new(), String::new()),
-            Arc::new(crate::agent::tools::ToolRegistry::new()),
+            crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
             10,
             300,
@@ -59,7 +59,7 @@ impl SessionManager {
         db: crate::repo::Db,
         global_policy: wem_protocol::context::ContextPolicy,
         registry: crate::agent::provider::ModelRegistry,
-        tools: Arc<crate::agent::tools::ToolRegistry>,
+        tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hooks::HookEngine,
         max_sub_agents: usize,
         idle_timeout_secs: u64,
@@ -72,24 +72,30 @@ impl SessionManager {
         db: Option<crate::repo::Db>,
         global_policy: wem_protocol::context::ContextPolicy,
         registry: crate::agent::provider::ModelRegistry,
-        tools: Arc<crate::agent::tools::ToolRegistry>,
+        mut tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hooks::HookEngine,
         max_sub_agents: usize,
         idle_timeout_secs: u64,
     ) -> Self {
         let (all_events_tx, _) = broadcast::channel(1024);
         let sessions = Arc::new(DashMap::new());
+        // 会话域的 agent 工具在装配期注册：构造时捕获控制回调，
+        // 不经 ToolContext——工具系统对子 agent 的知识为零（02 持久性工具章）。
+        // 注册必须发生在 registry 被 Arc 共享之前
+        let control: Arc<dyn super::agent_tools::AgentControl> =
+            Arc::new(SessionControl(sessions.clone()));
+        super::agent_tools::register_agent_tools(&mut tools, control.clone());
         let exec = ExecContext {
             db,
             registry: Arc::new(std::sync::RwLock::new(registry)),
-            tools,
+            tools: Arc::new(tools),
             hooks: Arc::new(std::sync::RwLock::new(hooks)),
             stats: Arc::new(crate::agent::stats::AgentStats::new()),
             global_policy,
             max_sub_agents: Arc::new(std::sync::RwLock::new(max_sub_agents)),
             idle_timeout_secs: Arc::new(std::sync::RwLock::new(idle_timeout_secs)),
             all_events_tx,
-            control: Arc::new(SessionControl(sessions.clone())),
+            control,
         };
         Self { sessions, exec }
     }
@@ -122,19 +128,28 @@ impl SessionManager {
         // 全局助手：归属 NULL（不进项目列表），锚点强制 ~/.wem/workspace
         //（首次创建即落盘；请求方传的 working_dir 对助手无意义，忽略）
         let mut config = config;
-        // 默认工具集：未显式指定时用全部工具（去重）
-        if config.allowed_tools.is_empty() {
-            config.allowed_tools = self.exec.tools.all_names();
-        } else {
-            let mut seen = std::collections::HashSet::new();
-            config.allowed_tools.retain(|name| seen.insert(name.clone()));
-        }
+        // 工具面走统一裁剪（tools::tool_surface）：显式列表对齐注册表并去重，
+        // 未指定即全部——「这个 agent 能看到哪些工具」只有一个答案
+        let all = self.exec.tools.all_names();
+        config.allowed_tools =
+            crate::agent::tools::tool_surface::effective_tools(
+                crate::agent::tools::tool_surface::ToolRole::Main,
+                &config.allowed_tools,
+                &all,
+            );
         if config.is_global {
             let ws = wem_protocol::project::assistant_workspace();
             let _ = std::fs::create_dir_all(&ws);
             config.working_dir = ws;
         }
-        self.assemble_session(id.clone(), config, Vec::new());
+        self.assemble_session(id.clone(), config.clone(), Vec::new());
+        // 出生配置入流（配置的持久真相是流里的 Meta：出生写第一条、
+        // 改配置追加、恢复取最后一个——与子 agent 同一套机制）。
+        // 没聊过的会话不建索引行，列表照样看不到，惰性语义不变
+        self.exec.history(&id).append("system", &SessionEvent::Meta {
+            workspace: Session::derive_workspace(&config),
+            main_agent: config,
+        });
         id
     }
 
@@ -143,11 +158,11 @@ impl SessionManager {
     fn assemble_session(&self, id: String, config: AgentConfig, viewed: Vec<wem_protocol::context::ViewedMessage>) {
         let workspace = Session::derive_workspace(&config);
         let session_cancel = tokio_util::sync::CancellationToken::new();
-        // event_tx 先建（runtime 的执行依赖要持有）；主 persist 携带物化快照
+        // event_tx 先建（runtime 的执行依赖要持有）
         let (event_tx, _) = broadcast::channel(256);
         let deps = self.exec.runtime_deps(
             event_tx.clone(),
-            self.exec.main_persist_fn(id.clone(), workspace.clone(), config.clone()),
+            self.exec.main_persist_fn(id.clone()),
         );
         let main_runtime = Arc::new(Mutex::new(AgentRuntime::new(
             config.clone(), &self.exec.global_policy, viewed, session_cancel.clone(), deps,
@@ -158,7 +173,6 @@ impl SessionManager {
             workspace,
             session_cancel,
             main_runtime,
-            config,
             event_tx,
             self.exec.clone(),
         )));
@@ -176,22 +190,14 @@ impl SessionManager {
         if !crate::repo::session_repo::exists(&conn, id).unwrap_or(false) {
             return false;
         }
-        // 从事件流恢复主 agent 配置（meta）；workspace 由物化侧从
-        // config_snapshot 推导，运行期用 working_dir，无需单独恢复
-        let events = crate::repo::session_repo::load_events(&conn, id).ok();
-        let mut main_config: Option<AgentConfig> = None;
-        if let Some(events) = &events {
-            for r in events {
-                if let SessionEvent::Meta { main_agent, .. } = &r.event {
-                    main_config = Some(main_agent.clone());
-                }
-            }
-        }
-        // 重放产物（视图 + 来源），失败按空上下文走（坏流不阻断装载）
-        let viewed = crate::repo::session_repo::derive_messages(&conn, id).unwrap_or_default();
         drop(conn);
-
-        let config = main_config.unwrap_or_default();
+        // 恢复 = 从表实例化：最后一条 Meta 恢复配置（无 Meta 的旧数据按默认走），
+        // 重放派生上下文（坏流按空上下文走，不阻断装载）
+        let history = self.exec.history(id);
+        let config = history.last_meta()
+            .map(|(_, cfg)| cfg)
+            .unwrap_or_default();
+        let viewed = history.derive_messages();
         self.assemble_session(id.to_string(), config, viewed);
         // 恢复子 agent 登记：DB 里该会话的登记行以休眠态入成员表（不建
         // runtime——唤醒时从执行流重放重建）。不做这步的话重启后模型
@@ -246,21 +252,31 @@ impl SessionManager {
                 agent_ids.push(agent.key().clone());
             }
         }
+        // 会话名下的持久进程随会话终止（ExecManager 是全局表，不终止就成
+        // 孤儿——exec_command 的说明承诺「会话结束进程死」，在这里兑现）；
+        // 任务登记行一并清（daemon 长跑不积死行）
+        let task_registry = self.exec.tools.task_registry();
+        let exec_mgr = self.exec.tools.exec_manager();
+        for record in task_registry.list(id) {
+            if record.kind == crate::agent::tasks::TaskKind::Process
+                && let Ok(pid) = record.id.parse::<u64>()
+            {
+                exec_mgr.remove(id, pid);
+            }
+        }
+        task_registry.remove_session(id);
         let removed = self.sessions.remove(id).is_some();
         if removed
             && let Some(db) = self.exec.db.as_ref() {
-                let conn = crate::repo::init::lock_db(db);
-                if let Err(e) = crate::repo::session_repo::delete_session(&conn, id) {
-                    tracing::warn!("删除会话记录失败: {e}");
-                }
-                // 子 agent 的登记与执行流连带删（agent_id 键的行）
+                // 自己的流与全部子 agent 的流一并删（键没了就是无主数据）
+                self.exec.history(id).delete();
                 for agent_id in &agent_ids {
                     if agent_id != MAIN_ACTOR {
-                        let _ = crate::repo::session_repo::delete_session(&conn, agent_id);
+                        self.exec.history(agent_id).delete();
                     }
                 }
-                drop(conn);
                 crate::repo::agent_repo::delete_by_session(db, id);
+                crate::repo::background_repo::delete_by_session(db, id);
             }
         removed
     }
@@ -316,11 +332,7 @@ impl SessionManager {
 
     /// 子 agent 的存档消息流（agent_log RPC 用）。纯 DB 查询，不依赖会话内存
     pub fn agent_log(&self, agent_id: &str, n: usize) -> Option<Vec<wem_protocol::message::Message>> {
-        let db = self.exec.db.as_ref()?;
-        let conn = crate::repo::init::lock_db(db);
-        // 子 agent 的流入 session_events（键 = agent_id），这里按 agent_id 读
-        let events = crate::repo::session_repo::tail_events(&conn, agent_id, n);
-        Some(events.into_iter().filter_map(|e| match e {
+        Some(self.exec.history(agent_id).tail(n).into_iter().filter_map(|e| match e {
             SessionEvent::Message { message, .. } => Some(message),
             _ => None,
         }).collect())

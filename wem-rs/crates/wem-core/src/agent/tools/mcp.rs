@@ -27,7 +27,7 @@ use rmcp::ServiceExt;
 use tokio::sync::Mutex;
 
 use crate::config::McpServerConfig;
-use super::{Tool, ToolCategory, ToolContext, ToolResult};
+use super::{Tool, ToolContext, ToolResult};
 
 // ─── Discovered Tool Info ──────────────────────────────────────────
 
@@ -35,6 +35,9 @@ struct DiscoveredTool {
     original_name: String,
     description: String,
     input_schema: serde_json::Value,
+    /// MCP destructiveHint 注解（由对方填，不可验证）——只用于收严：
+    /// 为真则调用前问用户（02 第三章）
+    destructive: bool,
 }
 
 // ─── McpTool — Tool wrapper for an MCP remote tool ─────────────────
@@ -43,6 +46,27 @@ pub struct McpTool {
     prefixed_name: String,
     info: DiscoveredTool,
     service: Arc<McpServiceHandle>,
+}
+
+/// 外部工具名规范化（02 第三章）：非法字符替换、过长截断加哈希后缀
+/// （防不同的长名字截断后撞车）
+fn sanitize_name(name: &str) -> String {
+    const MAX_LEN: usize = 96;
+    let cleaned: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    if cleaned.chars().count() <= MAX_LEN {
+        return cleaned;
+    }
+    let short: String = cleaned.chars().take(MAX_LEN).collect();
+    let suffix = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        cleaned.hash(&mut h);
+        format!("{:x}", h.finish())
+    };
+    format!("{short}-{}", &suffix[..8.min(suffix.len())])
 }
 
 /// 单个 server 的连接态：config 自持（断线后按需重连），None = 未连接
@@ -91,8 +115,8 @@ impl Tool for McpTool {
         &self.prefixed_name
     }
 
-    fn category(&self) -> ToolCategory {
-        ToolCategory::Mcp
+    fn summary(&self, _args: &serde_json::Value, _result: &ToolResult) -> String {
+        format!("MCP 调用 {}", self.prefixed_name)
     }
 
     fn description(&self) -> &str {
@@ -163,13 +187,25 @@ impl Tool for McpTool {
                 };
 
                 if call_result.is_error.unwrap_or(false) {
-                    ToolResult::error(content)
+                    // 远端工具报告的失败结果：给模型标红，不是本地操作错误
+                    ToolResult::soft_error(content)
                 } else {
                     ToolResult::ok(content)
                 }
             }
-            Err(e) => ToolResult::error(format!("MCP call_tool failed: {}", e)),
+            Err(e) => ToolResult::soft_error(format!("MCP call_tool failed: {}", e)),
         }
+    }
+}
+
+impl McpTool {
+    /// 静态判定（02 第三章）：destructiveHint 只用于收严——对方声明
+    /// destructive 就调用前问用户；readOnlyHint 不用于放宽。注册时读一次
+    pub fn verdict(&self) -> Option<super::ToolVerdict> {
+        self.info.destructive.then(|| super::ToolVerdict::Confirm {
+            reason: "MCP 工具自声明为破坏性操作（destructiveHint）".to_string(),
+            allow_key: format!("{}:*", self.prefixed_name),
+        })
     }
 }
 
@@ -208,7 +244,7 @@ impl McpManager {
     /// 连接全部配置的 MCP server（容错：单个失败记 warn 跳过，不拖垮其他
     /// server；全部失败也正常返回——只是没有 MCP 工具可用）。
     /// 工具集只在启动时固定；运行期断线由 McpTool 按需重连恢复。
-    pub async fn connect_all(configs: &[McpServerConfig]) -> (Self, Vec<Arc<dyn Tool>>) {
+    pub async fn connect_all(configs: &[McpServerConfig]) -> (Self, Vec<Arc<McpTool>>) {
         let mut manager = Self::new();
         let mut tools = Vec::new();
 
@@ -223,12 +259,12 @@ impl McpManager {
                     );
 
                     for dt in discovered {
-                        let prefixed_name = format!("mcp__{}__{}", server_name, dt.original_name);
+                        let prefixed_name = format!("mcp__{}__{}", server_name, sanitize_name(&dt.original_name));
                         tools.push(Arc::new(McpTool {
                             prefixed_name,
                             info: dt,
                             service: handle.clone(),
-                        }) as Arc<dyn Tool>);
+                        }));
                     }
 
                     manager.servers.push((cfg.clone(), handle));
@@ -269,6 +305,11 @@ impl McpManager {
                 input_schema: serde_json::Value::Object(
                     (*t.input_schema).clone(),
                 ),
+                destructive: t
+                    .annotations
+                    .as_ref()
+                    .and_then(|a| a.destructive_hint)
+                    .unwrap_or(false),
             })
             .collect();
 
