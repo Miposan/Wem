@@ -7,22 +7,23 @@
 
 wem-daemon：进程形态、生命周期、访问边界、接口面。它是个薄壳——业务逻辑全在 wem-core，这里只有初始化编排、连接管理和文件监视。打开 ws/ 目录应该只看到转发和投影，看到业务逻辑就是放错了地方（有一个例外：agent.config.read 的 key 打码是服务边界的投影行为，算转发的一部分）。
 
-## 进程模型：一个 exe，两种模式
+## 进程模型：一个 exe，多个子命令
 
-编译产物只有 wem.exe。两个入口：
+编译产物只有 wem.exe。三个入口（子命令分发，进程身份单一——一个进程要么是客户端、要么是内核）：
 
-- `wem`（默认）：终端界面。启动时探测端口，daemon 没在跑就 spawn 自己加 daemon 参数拉起来
-- `wem daemon`：服务模式。完整内核（AgentHub：房间管理、模型路由、工具注册表、hook 引擎）加 HTTP/WS 接口
+- `wem`（默认）：终端界面。启动时探测端口，daemon 没在跑就 spawn 自己加 `daemon` 子命令拉起来
+- `wem daemon`：服务模式。完整内核（会话管理、模型路由、工具注册表、hook 引擎）加 HTTP/WS 接口
+- `wem run -p "<提示>"`：非交互执行（脚本 / CI），流式输出到 stdout，退出码反映成败
 
 走到这个形态的路：最初是 wem 和 wem-daemon 两个 exe——TUI 启动要先编译 daemon 再跑 TUI 两步，分发拷两个文件。考虑过单二进制硬链接双名（busybox 模式）和维持双 exe，最后选了子命令（Codex 同款：一个 codex 二进制多子命令）。当时的教训：曾立规矩「一个二进制两种模式是偷懒」，后来认识到那否定的其实是「一个进程身份混杂」（既是服务又是客户端），子命令模式进程身份依然单一——文件入口多和身份单一不冲突。
 
-**服务是唯一的状态权威。** 所有会话、所有 agent 状态在 daemon 里。TUI 和桌面端随时可以崩掉重开——状态不丢，重连接上流。这是多端架构的地基（完整调研见 multi-client-architecture.md）。
+**服务是唯一的状态权威。** 所有会话、所有 agent 状态在 daemon 里。TUI 和桌面端随时可以崩掉重开——状态不丢，重连接上流。这是多端架构的地基（完整调研见 [notes-multi-client-architecture.md](notes-multi-client-architecture.md)）。
 
 ## 生命周期：退休（不独立存在）
 
 daemon 由客户端（TUI / 桌面端）唤起使用，生命周期跟着客户端走——不脱离客户端独立存在。全部客户端断开，连续 10 秒无人回连就优雅退出（axum graceful shutdown，在途请求处理完再走）。桌面端与 TUI 拉起的是同一个入口（wem daemon 子命令），没有「手动启动常驻」的例外（2026-10-02 拍板）。
 
-为什么需要退休（这个问题真实踩过）：TUI 退出后 daemon 不再被任何东西需要，但进程还活着——占着 6809 端口（下次编译的新版起不来，编译时「拒绝访问」就是它）、占内存、旧代码的行为还在服务。调研了三家（multi-client-architecture.md 第五节）：Codex 和 Claude Code 靠架构回避（内核在客户端里或云端），只有我们把常驻 daemon 当主路径，所以只有我们需要这个机制。
+为什么需要退休（这个问题真实踩过）：TUI 退出后 daemon 不再被任何东西需要，但进程还活着——占着 6809 端口（下次编译的新版起不来，编译时「拒绝访问」就是它）、占内存、旧代码的行为还在服务。调研了三家（[notes-multi-client-architecture.md](notes-multi-client-architecture.md) 第五节）：Codex 和 Claude Code 靠架构回避（内核在客户端里或云端），只有我们把常驻 daemon 当主路径，所以只有我们需要这个机制。
 
 实现要点（server.rs 的 retirement_watchdog）：
 
@@ -53,11 +54,11 @@ MCP 连接策略：启动时逐 server 独立连接，单个失败记 warn 跳�
 
 ## 接口面
 
-**HTTP 只剩一个：GET /api/v1/health**，返回 status 加两个版本号，免鉴权（探活发生在拿到 token 之前，且只回状态无敏感数据）。Electron main 的 daemon 探活用。
+**HTTP 只剩一个：GET /api/v1/health**，返回 status 加两个版本号，免鉴权（只回状态、无敏感数据；鉴权已整链移除）。Electron main 的 daemon 探活用。
 
 历史上 HTTP 还承载过 /api/v1/settings（Electron 时代的遗留，Bearer 鉴权中间件加 CORS 一整套就是为它服务的）。后迁到 WS（settings.get / settings.set 两个 RPC，settings.json 的 KV 读写），HTTP 面收缩到只剩 health，require_token 中间件和 CORS 配置随之删除——web 端的 axios 基座也退役了，renderer 全走 WS。
 
-**WS（/ws）承载其余一切**：JSON-RPC 命名空间见 protocol.md。每连接一个 agent 事件转发任务（订阅 hub 的全局事件流，按连接推送）——事件推送与连接解耦，客户端断线重连后新连接自动接上流。
+**WS（/ws）承载其余一切**：JSON-RPC 命名空间见 [01-protocol.md](01-protocol.md)。每连接一个 agent 事件转发任务（订阅内核的全局事件流，按连接推送）——事件推送与连接解耦，客户端断线重连后新连接自动接上流。
 
 ## 模块清单
 
@@ -66,10 +67,11 @@ MCP 连接策略：启动时逐 server 独立连接，单个失败记 warn 跳�
 | daemon_main | wem daemon 子命令入口（日志、init、run_server） |
 | init | 初始化序列：config → db → providers → tools → runtime（组件构建的单一入口） |
 | server | axum 应用（health 路由 + WS 路由）加退休监控（retirement_watchdog） |
-| state | AgentState（AgentHub 的薄容器） |
-| ws/handler | 连接生命周期、握手鉴权、method 总路由 |
+| state | DaemonState（持有 SessionManager 的薄容器，ws 与 init 共用） |
+| ws/handler | 连接生命周期、握手（回环绑定 + Origin 校验）、method 总路由 |
 | ws/agent_rpc | sessions / session / agent / projects 命名空间 |
 | ws/knowledge_rpc | documents / blocks 命名空间 |
+| ws/audio_rpc | audio.* / config.* 命名空间（语音与配置） |
 | ws/broadcaster | 知识库变更（StoreEvent）→ 全部连接的 notification 广播 |
 | settings | settings.json 读写（后端不关心 schema，前端管校验） |
 | config_file | wem.json 的查找、解析、快照、原子写（从 protocol 下沉） |
