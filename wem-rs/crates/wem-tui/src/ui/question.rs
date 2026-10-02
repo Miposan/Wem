@@ -18,7 +18,8 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 
-use super::{text::truncate_width, theme};
+use super::text::{fill_bg, truncate_width};
+use super::theme;
 use crate::app::App;
 
 /// 面板布局：总高度 + 列表（选项 + 「其它」）逐条显示数 + 是否溢出
@@ -31,6 +32,15 @@ struct Panel {
 /// 列表长度 = 选项数 + 1（客户端自动追加的「其它…」项）
 fn list_len(question: &wem_protocol::event::UserQuestion) -> usize {
     question.options.len() + 1
+}
+
+/// 选项行主色：选中行用高对比前景（配整行 select_bg 底色），其余用正文色
+fn option_style(at_cursor: bool) -> Style {
+    if at_cursor {
+        Style::default().fg(theme::select_fg()).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::text())
+    }
 }
 
 /// 面板布局计算：固定行（上下边框 2 + 问题 1 + 提示 1 + 可选 detail 1）+
@@ -118,59 +128,57 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &App) {
         )));
     }
 
-    // 列表（选项 + 「其它…」项，按光标开窗）
+    // 列表（选项 + 「其它…」项，按光标开窗）。选中行整行铺底色（select_bg）——
+    // 与浮层列表 / 文档列表同一套视觉，不再只有文字变色
     let selected = q.selected.get(q.current).cloned().unwrap_or_default();
     let custom = q.custom.get(q.current).cloned().flatten().unwrap_or_default();
     let start = super::picker::window_start(q.cursor, list_n, shown);
     let end = (start + shown).min(list_n);
     for i in start..end {
+        let at_cursor = i == q.cursor;
         if i < n_opts {
             let opt = &question.options[i];
-            let at_cursor = i == q.cursor;
-            let style = if at_cursor {
-                Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme::text())
-            };
-            // 多选：[x]/[ ]；单选：光标 ▸。两者都在行首留 2 列
+            // 多选：[x]/[ ] 勾选；单选：光标行用数字号，非光标行留白
             let marker = if question.multi_select {
                 if selected.contains(&i) { "[x]" } else { "[ ]" }
             } else if at_cursor {
-                "▸ "
+                "▸"
             } else {
-                "  "
+                " "
             };
             let mut spans = vec![Span::styled(
                 format!(" {marker} {}. {}", i + 1, opt.label),
-                style,
+                option_style(at_cursor),
             )];
             if !opt.description.is_empty() {
                 let used = 9 + unicode_width::UnicodeWidthStr::width(opt.label.as_str());
                 let budget = content_w.saturating_sub(used).max(8);
                 spans.push(Span::styled(
                     format!("  {}", truncate_width(&opt.description, budget)),
-                    Style::default().fg(theme::inactive()),
+                    Style::default()
+                        .fg(if at_cursor { theme::select_fg() } else { theme::inactive() }),
                 ));
             }
-            lines.push(Line::from(spans));
+            let mut line = Line::from(spans);
+            if at_cursor {
+                fill_bg(&mut line, area.width as usize, theme::select_bg());
+            }
+            lines.push(line);
         } else {
-            // 「其它…」项（自由文本）
-            let at_cursor = i == q.cursor;
-            let style = if at_cursor {
-                Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme::text())
-            };
-            let marker = if at_cursor { "▸ " } else { "  " };
-            let mut spans = vec![Span::styled(format!(" {marker} 其它…"), style)];
+            // 「其它…」项（自由文本）：光标行整行底色；输入态显示已输入 + 块光标
+            let mut spans = vec![Span::styled(
+                format!(" {} 其它…", if at_cursor { "✎" } else { " " }),
+                option_style(at_cursor),
+            )];
             if q.typing {
-                // 输入态：显示已输入文本 + 块光标
                 spans.push(Span::styled(
                     format!(
                         " {}▍",
                         truncate_width(&custom, content_w.saturating_sub(9))
                     ),
-                    Style::default().fg(theme::text()),
+                    Style::default()
+                        .fg(theme::select_fg())
+                        .add_modifier(Modifier::BOLD),
                 ));
             } else if !custom.is_empty() {
                 spans.push(Span::styled(
@@ -178,7 +186,11 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &App) {
                     Style::default().fg(theme::inactive()),
                 ));
             }
-            lines.push(Line::from(spans));
+            let mut line = Line::from(spans);
+            if at_cursor && !q.typing {
+                fill_bg(&mut line, area.width as usize, theme::select_bg());
+            }
+            lines.push(line);
         }
     }
     if overflow {
@@ -188,7 +200,8 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &App) {
         )));
     }
 
-    // 键位行（与 footer 同源）；多选题插入「空格 勾选」；末尾按需接自动解决倒计时
+    // 键位行（与 footer 同源）：输入态给「回车提交 / Esc 返回」，选项态给
+    // 选择 / 确认 / 跳过（多选补「空格 勾选」）；末尾按需接自动解决倒计时
     let mut hint: Vec<Span> = Vec::new();
     let mut push = |key: &str, desc: &str, color: ratatui::style::Color| {
         if !hint.is_empty() {
@@ -203,16 +216,23 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &App) {
             Style::default().fg(theme::text()),
         ));
     };
-    let (k1, d1) = super::hints::QUESTION_SELECT;
-    push(k1, d1, theme::accent());
-    if question.multi_select {
-        let (k, d) = super::hints::QUESTION_TOGGLE;
-        push(k, d, theme::accent());
+    if q.typing {
+        let (k, d) = super::hints::QUESTION_SUBMIT;
+        push(k, d, theme::success());
+        let (k, d) = super::hints::QUESTION_BACK;
+        push(k, d, theme::error());
+    } else {
+        let (k1, d1) = super::hints::QUESTION_SELECT;
+        push(k1, d1, theme::accent());
+        if question.multi_select {
+            let (k, d) = super::hints::QUESTION_TOGGLE;
+            push(k, d, theme::accent());
+        }
+        let (k2, d2) = super::hints::QUESTION_CONFIRM;
+        push(k2, d2, theme::success());
+        let (k3, d3) = super::hints::QUESTION_SKIP;
+        push(k3, d3, theme::error());
     }
-    let (k2, d2) = super::hints::QUESTION_CONFIRM;
-    push(k2, d2, theme::success());
-    let (k3, d3) = super::hints::QUESTION_SKIP;
-    push(k3, d3, theme::error());
     if let Some((_, at)) = q.auto_resolve_at.map(|at| (q.auto_resolution_ms, at))
         && !q.interacted
         && let Some(rem) = at.checked_duration_since(std::time::Instant::now())

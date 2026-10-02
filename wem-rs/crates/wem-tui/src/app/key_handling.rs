@@ -522,9 +522,29 @@ impl App {
         let mut submit: Option<super::agent_comm::QuestionAnswer> = None;
 
         if q.typing {
-            // 自由文本输入态：字符进 custom[cur]，Enter 确认、Esc 取消
+            // 自由文本输入态：字符进 custom[cur]；Enter 确认——非空即本题答案
+            //（单选推进 / 多选保留继续勾选），空文本视为取消回到选项；Esc 清空并返回
             match key.code {
-                KeyCode::Enter => q.typing = false,
+                KeyCode::Enter => {
+                    q.typing = false;
+                    let has_text = q
+                        .custom
+                        .get(cur)
+                        .and_then(|c| c.as_ref())
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !has_text {
+                        // 空文本＝取消，不留下一个空的「其它」答案
+                        if cur < q.custom.len() {
+                            q.custom[cur] = None;
+                        }
+                    } else if !multi {
+                        submit = advance(&mut q);
+                    } else {
+                        // 多选：文本收下，光标挪开「其它」——再一次 Enter 才是确认本题
+                        //（否则光标停在「其它」上，下一次 Enter 又进输入态，回环）
+                        q.cursor = 0;
+                    }
+                }
                 KeyCode::Esc => {
                     if cur < q.custom.len() {
                         q.custom[cur] = None;
@@ -536,7 +556,7 @@ impl App {
                         s.pop();
                     }
                 }
-                KeyCode::Char(c) => {
+                KeyCode::Char(c) if !c.is_control() => {
                     if let Some(slot) = q.custom.get_mut(cur) {
                         slot.get_or_insert_with(String::new).push(c);
                     }
@@ -583,6 +603,13 @@ impl App {
                     }
                 }
                 KeyCode::Esc => submit = Some(super::agent_comm::QuestionAnswer::Dismissed),
+                // 在选项上直接打字 → 跳进自由文本（对标 codex：typing jumps into
+                // notes）——不必先移到「其它」。j/k/空格/数字已在上面的分支处理
+                KeyCode::Char(c) if !c.is_control() => {
+                    q.cursor = other;
+                    q.custom[cur].get_or_insert_with(String::new).push(c);
+                    q.typing = true;
+                }
                 _ => {}
             }
         }
@@ -934,5 +961,63 @@ mod tests {
             app.agent.pending_question.as_ref().unwrap().custom[1].as_deref(),
             Some("自定义")
         );
+    }
+
+    /// 在选项上直接打字 → 跳进自由文本（对标 codex：typing jumps into notes），
+    /// 不必先移到「其它」
+    #[tokio::test]
+    async fn question_typing_jumps_into_freeform() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::WaitingQuestion;
+        app.agent.pending_question = Some(qctx()); // 题 0 单选，2 选项 → 「其它」下标 2
+        app.handle_question_key(key(KeyCode::Char('自')));
+        let q = app.agent.pending_question.as_ref().unwrap();
+        assert!(q.typing, "在选项上打字应跳进自由文本输入");
+        assert_eq!(q.custom[0].as_deref(), Some("自"), "首字已进 custom");
+        assert_eq!(q.cursor, 2, "光标移到「其它」项");
+    }
+
+    /// 自由文本输入态回车＝提交：单选推进到下一题（原 bug：只退出输入态、答不了）
+    #[tokio::test]
+    async fn question_free_text_enter_advances_single() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::WaitingQuestion;
+        app.agent.pending_question = Some(qctx()); // 两题，当前题 0（单选）
+        for ch in "自定义".chars() {
+            app.handle_question_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_question_key(key(KeyCode::Enter)); // 提交
+        let q = app
+            .agent
+            .pending_question
+            .as_ref()
+            .expect("未到最后一题，留在浮层");
+        assert_eq!(q.current, 1, "单选自由文本回车应推进到下一题");
+        assert_eq!(q.custom[0].as_deref(), Some("自定义"));
+        assert!(!q.typing, "已退出输入态");
+    }
+
+    /// 最后一题自由文本回车 → 整批提交（自定义答案随回执带回）
+    #[tokio::test]
+    async fn question_free_text_enter_submits_last() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::WaitingQuestion;
+        let mut c = qctx();
+        c.questions.truncate(1); // 只留题 0（单选），成为最后一题
+        c.selected.truncate(1);
+        c.custom.truncate(1);
+        app.agent.pending_question = Some(c);
+        for ch in "自由答案".chars() {
+            app.handle_question_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_question_key(key(KeyCode::Enter));
+        match &app.agent.pending_question_answer {
+            Some(QuestionAnswer::Picked(a)) => {
+                assert_eq!(a.len(), 1);
+                assert_eq!(a[0].custom.as_deref(), Some("自由答案"));
+            }
+            o => panic!("应提交: {o:?}"),
+        }
+        assert!(app.agent.pending_question.is_none(), "提交后清空浮层");
     }
 }

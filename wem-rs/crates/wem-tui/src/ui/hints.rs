@@ -87,6 +87,9 @@ pub(crate) const QUESTION_CONFIRM: Hint = ("⏎", "确认");
 pub(crate) const QUESTION_SKIP: Hint = ("Esc", "跳过");
 /// 多选题专用（面板按 multi_select 条件显示）
 pub(crate) const QUESTION_TOGGLE: Hint = ("空格", "勾选");
+/// 自由文本输入态（「其它…」）：回车提交、Esc 回到选项
+pub(crate) const QUESTION_SUBMIT: Hint = ("⏎", "提交");
+pub(crate) const QUESTION_BACK: Hint = ("Esc", "返回");
 
 pub(crate) const QUESTION: &[Hint] = &[QUESTION_SELECT, QUESTION_CONFIRM, QUESTION_SKIP];
 
