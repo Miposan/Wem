@@ -201,6 +201,9 @@ pub async fn run(
         if app.agent.pending_message.is_some() {
             app.send_pending_message().await;
         }
+        if app.agent.pending_agent_message.is_some() {
+            app.send_pending_agent_message().await;
+        }
         if app.agent.pending_approval.is_some() {
             app.send_pending_approval().await;
         }

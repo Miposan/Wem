@@ -426,6 +426,23 @@ impl SessionManager {
         session.terminate_task(task_id).await
     }
 
+    /// 发给指定子 agent（session.send_to_agent RPC）。TUI 观察某个子 agent 时
+    /// 输入的目标——与模型的 send_to_agent 工具同一条落地路径（Session::
+    /// send_to_sub_agent），透明分流：Running 追加指令 / Idle 派活 / Hibernated 唤醒。
+    /// agent_id 可传 id 或名字
+    pub async fn send_to_agent(
+        &self,
+        id: &str,
+        agent_id: &str,
+        message: &str,
+    ) -> Result<(), String> {
+        if !self.load_session(id) {
+            return Err("会话不存在".to_string());
+        }
+        let session = self.get_session(id).ok_or_else(|| "会话不存在".to_string())?;
+        session.send_to_sub_agent(agent_id, message).await
+    }
+
     /// 会话内历史检索（session.search RPC）
     pub fn search_history(&self, id: &str, query: &str, limit: usize) -> Option<Vec<String>> {
         if !self.load_session(id) {

@@ -431,6 +431,27 @@ impl App {
         }
     }
 
+    /// 发送「发给子 agent」的输入（tick 消费 pending_agent_message）。
+    /// 观察某个子 agent 时输入栏的落点——走 session.send_to_agent RPC，
+    /// 错误回显在该子 agent 的观察视图里（用户正看着它）
+    pub async fn send_pending_agent_message(&mut self) {
+        let Some((agent_id, text)) = self.agent.pending_agent_message.take() else {
+            return;
+        };
+        if let Err(e) = self
+            .agent
+            .client
+            .send_to_agent(&self.agent.session_id, &agent_id, &text)
+            .await
+            && let Some(view) = self.units.views.get_mut(&agent_id)
+        {
+            view.chat.push_entry(ChatEntry::Error {
+                text: format!("发送给子 agent 失败：{e}"),
+            });
+        }
+        self.needs_redraw = true;
+    }
+
     pub async fn send_pending_approval(&mut self) {
         let Some(decision) = self.agent.pending_approval.take() else {
             return;

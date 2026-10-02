@@ -43,6 +43,15 @@ pub trait DaemonApi: Send + Sync {
         attachments: Vec<String>,
     ) -> Result<broadcast::Receiver<AgentEvent>, String>;
 
+    /// 发给指定子 agent（TUI 观察子 agent 时的输入；agent_id 可传 id 或名字）。
+    /// 与模型侧 send_to_agent 同一落地路径（session.send_to_agent RPC）
+    async fn send_to_agent(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        message: &str,
+    ) -> Result<(), String>;
+
     async fn resolve_permission(
         &self,
         session_id: &str,

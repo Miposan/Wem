@@ -34,6 +34,14 @@ struct ResolvePermissionParams {
     decision: ApprovalDecision,
 }
 
+/// 发给指定子 agent（TUI 观察子 agent 时的输入；agent_id 可传 id 或名字）
+#[derive(Deserialize)]
+struct SendToAgentParams {
+    session_id: String,
+    agent_id: String,
+    message: String,
+}
+
 #[derive(Deserialize)]
 struct ResolveQuestionParams {
     session_id: String,
@@ -397,6 +405,14 @@ async fn handle_session(
             tokio::spawn(async move {
                 push_chat(hub, &p.session_id, p.message, p.request_id, p.delivery, p.attachments, sink).await;
             });
+            to_value(json!({ "ok": true }))
+        }
+        // 发给指定子 agent（TUI 观察子 agent 时的输入；与模型 send_to_agent 同一落地路径）
+        wem_protocol::rpc::methods::SESSION_SEND_TO_AGENT => {
+            let p: SendToAgentParams = decode(params)?;
+            hub.send_to_agent(&p.session_id, &p.agent_id, &p.message)
+                .await
+                .map_err(AppError::BadRequest)?;
             to_value(json!({ "ok": true }))
         }
         // 权限规则快照（/permissions：deny 组在前，组内按来源优先级）

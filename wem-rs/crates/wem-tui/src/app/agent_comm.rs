@@ -140,6 +140,9 @@ pub struct AgentComm {
 
     // pending（sync handle_key 设，async tick 消耗）
     pub pending_message: Option<String>,
+    /// 发给指定子 agent 的消息（agent_id, 文本）——观察子 agent 时输入栏的落点；
+    /// sync 提交置位，tick 消费走 session.send_to_agent RPC
+    pub pending_agent_message: Option<(String, String)>,
     pub pending_approval: Option<ApprovalDecision>,
     pub pending_permission_ctx: Option<PendingPermissionCtx>,
     /// 待回答的提问（浮层状态；key_handling 推进，最后一题确认后整批提交）
@@ -176,6 +179,7 @@ impl AgentComm {
             sub_rx: Some(sub_rx),
             roster_rx: Some(roster_rx),
             pending_message: None,
+            pending_agent_message: None,
             pending_approval: None,
             pending_permission_ctx: None,
             pending_question: None,

@@ -133,6 +133,9 @@ impl UnitsState {
         match &self.observe {
             ObserveTarget::Main => {}
             ObserveTarget::Sub(id) => {
+                // 视图先建好（空）——滚动状态要有落点（否则存档到达前的滚动
+                // 落空）；存档到达后填内容，实时事件续接
+                self.views.entry(id.clone()).or_default();
                 // 存档每次进入都重拉（子 agent 存档小，省缓存一致性）
                 self.pending_archive = Some(id.clone());
             }
@@ -184,6 +187,18 @@ impl UnitsState {
             (ObserveTarget::Sub(id), Some(r)) => hit(&r.sub_agents, id),
             (ObserveTarget::Task(id), Some(r)) => hit(&r.tasks, id),
         }
+    }
+
+    /// 当前观察的子 agent 的展示标签（输入框标题提示用）：有名用名字，
+    /// 无名回退任务摘要。非子 agent 视图返回 None
+    pub fn observed_sub_label(&self) -> Option<String> {
+        let ObserveTarget::Sub(id) = &self.observe else {
+            return None;
+        };
+        self.roster
+            .as_ref()
+            .and_then(|r| r.sub_agents.iter().find(|e| &e.id == id))
+            .map(|e| if e.name.is_empty() { e.summary.clone() } else { e.name.clone() })
     }
 
     /// Ctrl+X：终止当前观察单元（Main 视图下无对象，忽略）

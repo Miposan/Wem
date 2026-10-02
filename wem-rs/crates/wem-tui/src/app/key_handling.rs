@@ -9,7 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use wem_protocol::permission::ApprovalDecision;
 
 use crate::app::docs_state::DocsMode;
-use crate::app::{App, AppPhase, AppView, ChatEntry, Modal, OverlayKind};
+use crate::app::{App, AppPhase, AppView, ChatEntry, Modal, ObserveTarget, OverlayKind};
 
 /// 切换某题的选中项（多选勾选/取消）
 fn toggle_selected(sel: &mut Vec<usize>, idx: usize) {
@@ -685,6 +685,17 @@ impl App {
             self.input.clear();
             return;
         }
+        // 观察子 agent：输入栏跟随视图，回车 = 发给该子 agent（与发给主 agent
+        // 的路径分开；send_to_agent 语义——运行中追加指令、待机派活、休眠唤醒）。
+        // 斜杠命令不受影响（上面已返回）
+        if let ObserveTarget::Sub(id) = self.units.observe.clone() {
+            self.input.push_history(&text);
+            self.input.history_index = 0;
+            self.input.text.clear();
+            self.input.cursor = 0;
+            self.agent.pending_agent_message = Some((id, text));
+            return;
+        }
         if self.phase != AppPhase::Idle {
             // 回复进行中：交给服务端排队（02 末节忙时投递——缺省 followUp）。
             // **不推对话流**——排队中的输入只在输入框上方的排队区显示
@@ -759,6 +770,34 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, ChatEntry::UserMessage { text } if text == "现在发")),
             "空闲提交应进对话流"
+        );
+    }
+
+    /// 观察子 agent 时，输入栏跟随视图：回车发给该子 agent（走 pending_agent_message），
+    /// **不进**主对话流，也不排队给主 agent
+    #[tokio::test]
+    async fn submit_while_observing_sub_routes_to_that_agent() {
+        let mut app = test_app().await;
+        app.units.set_observe(ObserveTarget::Sub("s1".into()));
+        app.input.text = "给子 agent 的指令".into();
+        app.input.cursor = app.input.text.len();
+        app.submit_input();
+        assert_eq!(
+            app.agent.pending_agent_message,
+            Some(("s1".to_string(), "给子 agent 的指令".to_string())),
+            "应置位发给子 agent"
+        );
+        assert!(
+            app.agent.pending_message.is_none(),
+            "不应同时走主 agent 通道"
+        );
+        assert!(
+            !app.main
+                .chat
+                .entries
+                .iter()
+                .any(|e| matches!(e, ChatEntry::UserMessage { .. })),
+            "发给子 agent 的消息不应进主对话流"
         );
     }
 

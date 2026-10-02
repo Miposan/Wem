@@ -376,6 +376,20 @@ impl DaemonApi for AgentClient {
         Ok(rx)
     }
 
+    async fn send_to_agent(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        message: &str,
+    ) -> Result<(), String> {
+        self.rpc::<Value>(
+            wem_protocol::rpc::methods::SESSION_SEND_TO_AGENT,
+            json!({ "session_id": session_id, "agent_id": agent_id, "message": message }),
+        )
+        .await
+        .map(|_| ())
+    }
+
     async fn resolve_permission(
         &self,
         session_id: &str,

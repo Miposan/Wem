@@ -61,6 +61,17 @@ impl DaemonApi for MemoryDaemon {
             .ok_or_else(|| "会话不存在".to_string())
     }
 
+    async fn send_to_agent(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        message: &str,
+    ) -> Result<(), String> {
+        self.runtime
+            .send_to_agent(session_id, agent_id, message)
+            .await
+    }
+
     async fn resolve_permission(
         &self,
         session_id: &str,

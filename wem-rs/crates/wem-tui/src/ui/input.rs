@@ -4,6 +4,7 @@
 //! （bypass 权限模式常驻；审批时换成审批提示），行内全部留给输入内容。
 
 use super::theme;
+use super::text::truncate_width;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -21,6 +22,9 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 能打字就是 bypass 红边 + 光标；浮层 / 审批 / 提问挂起时淡色置后。
     // 运行中属于能打字——回车入队，所以边框照旧（排队消息在输入框上方单独显示）
     let editable = app.input_editable();
+    // 输入目标（跟随观察视图）：观察子 agent 时回车发给它，标题明说发给谁——
+    // 否则用户无从知道输入落向主 agent 还是当前观察的子 agent
+    let target = app.units.observed_sub_label();
     // 上线左角的状态标签：权限模式常驻；审批时换成审批提示
     let (title, title_style, border_color) = if app.phase == AppPhase::WaitingPermission {
         (
@@ -29,6 +33,15 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
                 .fg(theme::warning())
                 .add_modifier(Modifier::BOLD),
             theme::warning(),
+        )
+    } else if let Some(label) = target.as_deref() {
+        let t = format!(" → 🧩 {} ", truncate_width(label, 24));
+        (
+            t,
+            Style::default()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD),
+            theme::accent(),
         )
     } else if !editable {
         (
@@ -54,14 +67,17 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     let placeholder = if app.phase == AppPhase::WaitingPermission {
         Some(" 等待审批回应…".to_string())
     } else if app.input.text.is_empty() && editable {
-        // 空闲说清楚怎么换行与找命令；跑着的时候说清楚回车是入队而不是
-        // 发送（免得用户以为自己打断了当前这轮）。阶段词归 footer、取回键归
-        // footer 提示，此处不重复
-        Some(if app.phase.is_busy() {
-            " 回车提交，会排到当前这轮之后".to_string()
+        // 观察子 agent 时明说输入落向它（与主 agent 的排队提示区分）
+        if target.is_some() {
+            Some(" 输入发给该子 agent（回车发送），⇧⏎ 换行".to_string())
+        } else if app.phase.is_busy() {
+            // 空闲说清楚怎么换行与找命令；跑着的时候说清楚回车是入队而不是
+            // 发送（免得用户以为自己打断了当前这轮）。阶段词归 footer、取回键归
+            // footer 提示，此处不重复
+            Some(" 回车提交，会排到当前这轮之后".to_string())
         } else {
-            " 输入消息，⇧⏎ 换行，/ 查看命令".to_string()
-        })
+            Some(" 输入消息，⇧⏎ 换行，/ 查看命令".to_string())
+        }
     } else {
         None
     };
