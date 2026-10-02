@@ -49,11 +49,6 @@ pub fn status(cfg: &AudioConfig) -> AudioStatus {
     }
 }
 
-/// 预热本地 recognizer（懒加载的秒级成本挪到启动期；模型未放置时静默）
-pub async fn warmup(cfg: &AudioConfig) {
-    let _ = local::warmup(cfg.local_model_name()).await;
-}
-
 // ─── 内部 ──────────────────────────────────────────────────────
 
 /// 解析 provider 的 API key：明文 api_key 优先，否则读 env_key 环境变量
