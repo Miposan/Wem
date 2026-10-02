@@ -1,5 +1,7 @@
 # 协议层设计（wem-protocol）
 
+> 状态：定稿（2026-10-02）。
+> 方法名与事件枚举的**唯一来源是代码**（`rpc.rs` / `event.rs`），本文只讲规矩与形状、不逐个复刻清单。
 
 ## 这层是什么
 
@@ -59,11 +61,14 @@ daemon 通过 WebSocket 推 AgentEvent。每条事件带上 session_id——daem
 
 | 类别 | 事件 | 谁消费 |
 |---|---|---|
-| 流式 | TextDelta、Thinking | 聊天区实时渲染 |
-| 工具 | ToolCallBegin、ToolCallEnd、StepProgress | 工具卡 |
+| 流式 | TextDelta、ThinkingDelta | 聊天区实时渲染 |
+| 工具 | ToolCallBegin、ToolProgress、ToolCallEnd、StepProgress | 工具卡 |
+| 输入 | InputQueued、InputClaimed | 排队区（忙时投递的可见性） |
 | 状态 | PhaseChanged、Usage | 状态栏的上下文占用百分比 |
-| 交互 | PermissionRequired、SystemNotice | 审批浮层、提示条 |
+| 交互 | PermissionRequired、UserQuestionRequired、SystemNotice | 审批浮层、提问面板、提示条 |
 | 边界 | LoopEnd、RunSettled、Error | 界面恢复输入 |
+
+（完整枚举与字段以 `event.rs` 为准——旧客户端读新事件时未知变体被 serde 默认值兜底，这也是新增事件不破坏兼容的来源。）
 
 LoopEnd 和 RunSettled 是两个不同的时机，容易搞混。LoopEnd 在每个工具批次做完时发：一次模型调用加一轮工具执行结束了，但后面可能还有——自动压缩触发后 loop 会继续转，排队的消息也会让它继续转。RunSettled 只在一切都结束之后发：不会再有自动重试、不会再压缩、没有排队的消息了。
 
@@ -82,12 +87,14 @@ PROTOCOL_VERSION 是一个手写的数字，当前是 1。它和 GIT_VERSION 分
 method 的命名空间：
 
 - sessions.*：房间的增删查、切模型
-- session.*：发消息、审批、中止、压缩
-- agent.*：模型列表、统计、配置读写、从服务商拉模型
+- session.*：发消息 / 排队撤回、审批与提问回答、中止、压缩、清空、撤销（rewind）、任务控制、文件列表、历史检索、roster
+- agent.*：模型列表、统计、配置读写、日志、从服务商拉模型
 - settings.*：用户设置的读和写
 - documents.* / blocks.*：知识库
 - projects.list：项目列表
 - server.info：版本
+
+（方法名的唯一来源是 `rpc.rs` 的常量表，daemon 的 match 分支按它分派；这里只给命名空间的划分。）
 
 ## 配置契约
 
