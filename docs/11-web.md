@@ -7,13 +7,13 @@
 
 四个进程各司其职：
 
-**main（Node，src/main/）**：进程管理。两件事——daemon 生命周期和窗口管理。启动时探测端口：没在线就找 wem.exe 以 daemon 子命令拉起（dev 模式找 wem-rs/target/debug，打包版找 resources 目录；WEM_DAEMON_BIN 环境变量可覆盖）。自己拉起的 daemon 在应用退出时随管（它带着 --managed，本来也会自己退休，主动 kill 更快）；外部已在跑的不动（可能是 TUI 拉起的，不越权）。
+**main（Node，src/main/）**：进程管理。两件事——daemon 生命周期和窗口管理。启动时探测端口：没在线就找 wem.exe 以 daemon 子命令拉起（dev 模式找 wem-rs/target/debug，打包版找 resources 目录；WEM_DAEMON_BIN 环境变量可覆盖）。自己拉起的 daemon 在应用退出时随管（它由客户端驱动、本会自行退休，主动 kill 更快）；外部已在跑的不动（可能是 TUI 拉起的，不越权）。
 
 鉴权已整链移除——daemon 只监听回环、握手不校验身份（见 [daemon.md](09-daemon.md) 的访问边界）；main 不再有 token 转发的职责。
 
-版本对比也在 main：daemon 的 git 版片和本程序编译时注入的 __WEM_GIT_VERSION__（electron.vite.config 的 define）不一致就警告——旧 daemon 没重启。
+版本对比也在 main：daemon 的 git 版本和本程序编译时注入的 __WEM_GIT_VERSION__（electron.vite.config 的 define）不一致就警告——旧 daemon 没重启。
 
-**preload（src/preload/）**：IPC 桥。只暴露最小面（读 token、少量文件操作），不开通用的 Node 通道。
+**preload（src/preload/）**：IPC 桥。只暴露最小面（文件操作 `electronFS` 等），不开通用的 Node 通道。
 
 **renderer（React，src/renderer/）**：全部界面。见下节。
 
@@ -44,9 +44,9 @@ TS 类型手工对齐 Rust 协议（api/types.ts）——没有代码生成，�
 
 差异只在体验层：TUI 的会话接续按启动目录锚定（在哪个目录打开就是哪个项目），桌面端有工作空间的概念（能看到所有项目并点击进入——projects.list 聚合）。
 
-**项目切换器**（WorkspaceBar 左上角）：shadcn Popover——最近项目列表（项目名 + 全路径 + 房间数 + 活跃时间，当前高亮）、底部「打开其他项目…」走系统目录框。切换经 agentStore.switchProject：setDir + 按新目录过滤会话 + 接续该项目最近会话（无则新建绑定）。会话列表头部同带过滤状态与「显示全部项目」切换（对齐 TUI 浮层的 scope 语义）。
+**项目切换器**（WorkspaceBar 左上角）：shadcn Popover——最近项目列表（项目名 + 全路径 + 会话数 + 活跃时间，当前高亮）、底部「打开其他项目…」走系统目录框。切换经 agentStore.switchProject：setDir + 按新目录过滤会话 + 接续该项目最近会话（无则新建绑定）。会话列表头部同带过滤状态与「显示全部项目」切换（对齐 TUI 浮层的 scope 语义）。
 
-命令表目前两份维护（TUI 的 commands.rs 和 AgentPanel 的 COMMANDS，有互指注释防漂移）。长期解法是协议下发（daemon 告诉客户端有哪些命令），记录在待办。
+命令表目前两份维护（TUI 的 commands.rs 和桌面前的命令表，有互指注释防漂移）。长期解法是协议下发（daemon 告诉客户端有哪些命令），记录在待办。
 
 ## 待办
 
