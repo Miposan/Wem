@@ -126,6 +126,27 @@ impl PendingPermissionCtx {
     }
 }
 
+/// 待发送的输入：目标 + 文本。输入框回车把草稿交给它，tick 消费落到 WS。
+/// 目标是输入栏当前跟的视图——观察子 agent 时发给它，否则发给主 agent
+#[derive(Debug, Clone)]
+pub struct Outgoing {
+    /// None = 主 agent；Some(agent) = 子 agent（id 或名字）
+    pub agent: Option<String>,
+    pub text: String,
+}
+
+impl Outgoing {
+    /// 发给主 agent
+    pub fn to_main(text: String) -> Self {
+        Self { agent: None, text }
+    }
+
+    /// 发给指定子 agent
+    pub fn to_sub(agent: String, text: String) -> Self {
+        Self { agent: Some(agent), text }
+    }
+}
+
 pub struct AgentComm {
     pub client: Arc<dyn DaemonApi>,
     pub models: Vec<String>,
@@ -139,10 +160,9 @@ pub struct AgentComm {
     pub roster_rx: Option<broadcast::Receiver<(String, wem_protocol::session::SessionRoster)>>,
 
     // pending（sync handle_key 设，async tick 消耗）
-    pub pending_message: Option<String>,
-    /// 发给指定子 agent 的消息（agent_id, 文本）——观察子 agent 时输入栏的落点；
-    /// sync 提交置位，tick 消费走 session.send_to_agent RPC
-    pub pending_agent_message: Option<(String, String)>,
+    /// 待发送的输入（目标 + 文本）。sync 提交置位，tick 消费落到 WS——
+    /// 目标是主 agent 还是某个子 agent 由它自己带，发送入口只有一个
+    pub pending_outgoing: Option<Outgoing>,
     pub pending_approval: Option<ApprovalDecision>,
     pub pending_permission_ctx: Option<PendingPermissionCtx>,
     /// 待回答的提问（浮层状态；key_handling 推进，最后一题确认后整批提交）
@@ -178,8 +198,7 @@ impl AgentComm {
             rx: None,
             sub_rx: Some(sub_rx),
             roster_rx: Some(roster_rx),
-            pending_message: None,
-            pending_agent_message: None,
+            pending_outgoing: None,
             pending_approval: None,
             pending_permission_ctx: None,
             pending_question: None,

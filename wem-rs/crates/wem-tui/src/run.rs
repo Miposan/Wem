@@ -198,11 +198,8 @@ pub async fn run(
             app.spawn_git_refresh();
         }
         app.poll_git_refresh();
-        if app.agent.pending_message.is_some() {
-            app.send_pending_message().await;
-        }
-        if app.agent.pending_agent_message.is_some() {
-            app.send_pending_agent_message().await;
+        if app.agent.pending_outgoing.is_some() {
+            app.send_pending_outgoing().await;
         }
         if app.agent.pending_approval.is_some() {
             app.send_pending_approval().await;

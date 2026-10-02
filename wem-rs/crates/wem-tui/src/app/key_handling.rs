@@ -8,6 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use wem_protocol::permission::ApprovalDecision;
 
+use crate::app::agent_comm::Outgoing;
 use crate::app::docs_state::DocsMode;
 use crate::app::{App, AppPhase, AppView, ChatEntry, Modal, ObserveTarget, OverlayKind};
 
@@ -221,26 +222,33 @@ impl App {
             }
             KeyCode::PageUp => self.scroll_up_view(10),
             KeyCode::PageDown => self.scroll_down_view(10),
-            // 方向键归属，按「谁真正需要它」排：命令菜单 → 多行光标 → 否则滚当前视图。
-            // 关键在最后一档：**空 / 单行草稿下 ↑/↓ 滚视图，绝不翻输入历史**——
-            // 终端常把鼠标滚轮转成方向键（备用屏 alternate-scroll，鼠标上报未生效
-            // 时的回退），滚轮必须滚对话，不能替换输入框内容。历史导航改由
-            // Ctrl+P/N（readline 惯例）承担，命令补全与多行编辑不受影响
-            KeyCode::Up if self.input_editable() && self.input.text.starts_with('/') => {
-                self.move_cmd_selection(true)
-            }
-            KeyCode::Down if self.input_editable() && self.input.text.starts_with('/') => {
-                self.move_cmd_selection(false)
-            }
-            KeyCode::Up if self.input_editable() && self.input.text.contains('\n') => {
+            // ↑/↓：语义按输入状态分派，集中在 arrow_key
+            KeyCode::Up => self.arrow_key(true),
+            KeyCode::Down => self.arrow_key(false),
+            _ => {}
+        }
+    }
+
+    /// ↑/↓ 的语义由输入状态决定，一处集中：命令补全菜单 → 多行光标 → 滚当前视图。
+    /// 关键在最后一档：**空 / 单行草稿下 ↑/↓ 滚视图，绝不翻输入历史**——终端常把
+    /// 鼠标滚轮转成方向键（备用屏 alternate-scroll），滚轮必须滚对话，不能替换
+    /// 输入框内容。历史导航由 Ctrl+P/N 承担（readline 惯例），命令补全与多行编辑不受影响
+    fn arrow_key(&mut self, up: bool) {
+        if !self.input_editable() {
+            return;
+        }
+        if self.input.text.starts_with('/') {
+            self.move_cmd_selection(up);
+        } else if self.input.text.contains('\n') {
+            if up {
                 self.input.move_up();
-            }
-            KeyCode::Down if self.input_editable() && self.input.text.contains('\n') => {
+            } else {
                 self.input.move_down();
             }
-            KeyCode::Up if self.input_editable() => self.scroll_up_view(1),
-            KeyCode::Down if self.input_editable() => self.scroll_down_view(1),
-            _ => {}
+        } else if up {
+            self.scroll_up_view(1);
+        } else {
+            self.scroll_down_view(1);
         }
     }
 
@@ -696,44 +704,28 @@ impl App {
             self.input.clear();
             return;
         }
-        // 观察子 agent：输入栏跟随视图，回车 = 发给该子 agent（与发给主 agent
-        // 的路径分开；send_to_agent 语义——运行中追加指令、待机派活、休眠唤醒）。
-        // 斜杠命令不受影响（上面已返回）
-        if let ObserveTarget::Sub(id) = self.units.observe.clone() {
-            self.input.push_history(&text);
-            self.input.history_index = 0;
-            self.input.text.clear();
-            self.input.cursor = 0;
-            self.agent.pending_agent_message = Some((id, text));
-            return;
-        }
-        if self.phase != AppPhase::Idle {
-            // 回复进行中：交给服务端排队（02 末节忙时投递——缺省 followUp）。
-            // **不推对话流**——排队中的输入只在输入框上方的排队区显示
-            //（InputQueued 事件驱动）；等服务端把它消费、真正开跑时，InputClaimed
-            // 到达才转成正式用户消息进对话流（见 agent_events）。此前提交即推用户
-            // 消息，同一条消息在对话流（像已发出）与排队区各显一次
-            self.input.push_history(&text);
-            self.input.history_index = 0;
-            self.input.text.clear();
-            self.input.cursor = 0;
-            self.agent.pending_message = Some(text);
-            return;
-        }
-
-        self.main
-            .chat
-            .push_entry(ChatEntry::UserMessage { text: text.clone() });
+        // 记录历史 + 清空输入框：三条发送路径的公共收尾，只有一处
         self.input.push_history(&text);
-        self.input.history_index = 0;
-        self.input.text.clear();
-        self.input.cursor = 0;
-
-        self.phase = AppPhase::Thinking;
-        self.main.chat.streaming_text.clear();
-        self.main.chat.streaming_thinking.clear();
-        self.main.scroll.auto_follow = true;
-        self.agent.pending_message = Some(text);
+        self.input.clear();
+        // 目标 = 输入栏当前跟的视图：观察子 agent 时发给它（send_to_agent 语义
+        // ——运行中追加指令 / 待机派活 / 休眠唤醒），否则发给主 agent。斜杠命令
+        // 不受影响（上面已返回）
+        let outgoing = match &self.units.observe {
+            ObserveTarget::Sub(id) => Outgoing::to_sub(id.clone(), text),
+            _ => Outgoing::to_main(text),
+        };
+        // 发给主 agent 且空闲：立即进对话流（忙时只排队，见 agent_events）。子 agent 的
+        // 输入进它自己的观察视图（存档 + 实时事件），不进主对话流
+        if outgoing.agent.is_none() && self.phase == AppPhase::Idle {
+            self.main
+                .chat
+                .push_entry(ChatEntry::UserMessage { text: outgoing.text.clone() });
+            self.phase = AppPhase::Thinking;
+            self.main.chat.streaming_text.clear();
+            self.main.chat.streaming_thinking.clear();
+            self.main.scroll.auto_follow = true;
+        }
+        self.agent.pending_outgoing = Some(outgoing);
     }
 }
 
@@ -759,11 +751,9 @@ mod tests {
                 .any(|e| matches!(e, ChatEntry::UserMessage { .. })),
             "忙时提交不应推进对话流"
         );
-        assert_eq!(
-            app.agent.pending_message.as_deref(),
-            Some("排队消息"),
-            "应交给服务端排队"
-        );
+        let out = app.agent.pending_outgoing.as_ref().expect("应置位待发送");
+        assert!(out.agent.is_none(), "目标是主 agent");
+        assert_eq!(out.text, "排队消息", "应交给服务端排队");
     }
 
     /// 空闲提交照旧立即进对话流（此路径不受排队改动影响）
@@ -784,8 +774,8 @@ mod tests {
         );
     }
 
-    /// 观察子 agent 时，输入栏跟随视图：回车发给该子 agent（走 pending_agent_message），
-    /// **不进**主对话流，也不排队给主 agent
+    /// 观察子 agent 时，输入栏跟随视图：回车发给该子 agent（pending_outgoing 带子 agent 目标），
+    /// **不进**主对话流
     #[tokio::test]
     async fn submit_while_observing_sub_routes_to_that_agent() {
         let mut app = test_app().await;
@@ -793,15 +783,9 @@ mod tests {
         app.input.text = "给子 agent 的指令".into();
         app.input.cursor = app.input.text.len();
         app.submit_input();
-        assert_eq!(
-            app.agent.pending_agent_message,
-            Some(("s1".to_string(), "给子 agent 的指令".to_string())),
-            "应置位发给子 agent"
-        );
-        assert!(
-            app.agent.pending_message.is_none(),
-            "不应同时走主 agent 通道"
-        );
+        let out = app.agent.pending_outgoing.as_ref().expect("应置位待发送");
+        assert_eq!(out.agent.as_deref(), Some("s1"), "目标是该子 agent");
+        assert_eq!(out.text, "给子 agent 的指令");
         assert!(
             !app.main
                 .chat

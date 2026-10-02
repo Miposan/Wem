@@ -2,6 +2,7 @@
 //!
 //! 所有方法都是 impl App 的扩展。通过子 struct 访问字段。
 
+use crate::app::agent_comm::Outgoing;
 use crate::app::{App, AppPhase, ChatEntry};
 
 /// Slash 命令描述条目——类型与常量来自 wem-protocol::commands（单一来源：
@@ -312,14 +313,14 @@ entries  {}{}",
             "/init" => {
                 // 学 Claude Code /init：让 agent 分析项目生成 AGENTS.md（走普通消息链路，
                 // 工具/权限/上下文全套享受；已存在则先读再改进）
-                self.agent.pending_message = Some(
+                self.agent.pending_outgoing = Some(Outgoing::to_main(
                     "Analyze this codebase and create an AGENTS.md file at the working directory root. \
                      It should briefly cover: (1) build and test commands, (2) architecture overview \
                      (key modules and how they connect), (3) code conventions worth following. \
                      If AGENTS.md already exists, read it first and improve it in place. \
                      Keep it under 60 lines — concise, factual, no filler."
                         .into(),
-                );
+                ));
             }
             _ => {
                 // 自定义斜杠命令（.wem/commands/*.md）：模板展开 $ARGUMENTS 后走消息链路
@@ -333,7 +334,7 @@ entries  {}{}",
                     self.main.chat.streaming_text.clear();
                     self.main.chat.streaming_thinking.clear();
                     self.main.scroll.auto_follow = true;
-                    self.agent.pending_message = Some(text);
+                    self.agent.pending_outgoing = Some(Outgoing::to_main(text));
                 } else {
                     self.main.chat.push_entry(ChatEntry::Error {
                         text: format!("未知命令：{cmd}"),

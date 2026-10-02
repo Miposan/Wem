@@ -370,10 +370,19 @@ impl App {
         }
     }
 
-    pub async fn send_pending_message(&mut self) {
-        let Some(text) = self.agent.pending_message.take() else {
+    /// 发送待发送的输入（tick 消费 pending_outgoing）：按目标分派到主 agent 或子 agent
+    pub async fn send_pending_outgoing(&mut self) {
+        let Some(out) = self.agent.pending_outgoing.take() else {
             return;
         };
+        match out.agent {
+            Some(agent) => self.send_to_sub_agent(&agent, &out.text).await,
+            None => self.send_to_main_agent(out.text).await,
+        }
+    }
+
+    /// 发给主 agent：跟随到自己的消息、解析附件、注入 IDE 上下文、起一轮 loop
+    async fn send_to_main_agent(&mut self, text: String) {
         // 用户主动发送自己的消息：跟随到自己的消息（区别于"新内容被动到达"）
         self.main.scroll.auto_follow = true;
         // @图片路径 → 附件（TUI 的多模态入口：终端没有拖拽/剪贴板图通道，
@@ -431,19 +440,15 @@ impl App {
         }
     }
 
-    /// 发送「发给子 agent」的输入（tick 消费 pending_agent_message）。
-    /// 观察某个子 agent 时输入栏的落点——走 session.send_to_agent RPC，
+    /// 发给某个子 agent（观察它时输入栏的落点）：走 session.send_to_agent RPC，
     /// 错误回显在该子 agent 的观察视图里（用户正看着它）
-    pub async fn send_pending_agent_message(&mut self) {
-        let Some((agent_id, text)) = self.agent.pending_agent_message.take() else {
-            return;
-        };
+    async fn send_to_sub_agent(&mut self, agent: &str, text: &str) {
         if let Err(e) = self
             .agent
             .client
-            .send_to_agent(&self.agent.session_id, &agent_id, &text)
+            .send_to_agent(&self.agent.session_id, agent, text)
             .await
-            && let Some(view) = self.units.views.get_mut(&agent_id)
+            && let Some(view) = self.units.views.get_mut(agent)
         {
             view.chat.push_entry(ChatEntry::Error {
                 text: format!("发送给子 agent 失败：{e}"),
