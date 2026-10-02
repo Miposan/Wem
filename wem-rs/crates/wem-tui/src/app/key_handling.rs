@@ -221,33 +221,25 @@ impl App {
             }
             KeyCode::PageUp => self.scroll_up_view(10),
             KeyCode::PageDown => self.scroll_down_view(10),
-            // 草稿为空时 ↑/↓ 让给视图滚动——终端常把鼠标滚轮转成方向键
-            // （备用屏 alternate-scroll），空输入框下方向键应是「滚当前视图」
-            // 而不是翻历史（后者改到 Ctrl+P/N，readline 惯例）
-            KeyCode::Up if self.input_editable() && self.input.text.is_empty() => {
-                self.scroll_up_view(1)
+            // 方向键归属，按「谁真正需要它」排：命令菜单 → 多行光标 → 否则滚当前视图。
+            // 关键在最后一档：**空 / 单行草稿下 ↑/↓ 滚视图，绝不翻输入历史**——
+            // 终端常把鼠标滚轮转成方向键（备用屏 alternate-scroll，鼠标上报未生效
+            // 时的回退），滚轮必须滚对话，不能替换输入框内容。历史导航改由
+            // Ctrl+P/N（readline 惯例）承担，命令补全与多行编辑不受影响
+            KeyCode::Up if self.input_editable() && self.input.text.starts_with('/') => {
+                self.move_cmd_selection(true)
             }
-            KeyCode::Down if self.input_editable() && self.input.text.is_empty() => {
-                self.scroll_down_view(1)
+            KeyCode::Down if self.input_editable() && self.input.text.starts_with('/') => {
+                self.move_cmd_selection(false)
             }
-            // ↑：多行输入内先跨行移动；首行才转命令菜单/历史（对齐 Claude Code）
-            KeyCode::Up if self.input_editable() => {
-                if !self.input.move_up() {
-                    if self.input.text.starts_with('/') {
-                        self.move_cmd_selection(true)
-                    } else {
-                        self.input.history_prev()
-                    }
-                }
+            KeyCode::Up if self.input_editable() && self.input.text.contains('\n') => {
+                self.input.move_up();
             }
-            // ↓：同上（末行才转）
-            KeyCode::Down if self.input_editable() && !self.input.move_down() => {
-                if self.input.text.starts_with('/') {
-                    self.move_cmd_selection(false)
-                } else {
-                    self.input.history_next()
-                }
+            KeyCode::Down if self.input_editable() && self.input.text.contains('\n') => {
+                self.input.move_down();
             }
+            KeyCode::Up if self.input_editable() => self.scroll_up_view(1),
+            KeyCode::Down if self.input_editable() => self.scroll_down_view(1),
             _ => {}
         }
     }
@@ -839,18 +831,27 @@ mod tests {
         assert_eq!(app.input.text, "旧消息", "Ctrl+P 应翻出历史");
     }
 
-    /// 有草稿时 ↑ 仍做行内移动 / 历史（不被滚动逻辑截走）
+    /// 多行草稿下 ↑ 做光标行内移动（不滚视图）；单行草稿下 ↑ 滚视图（不翻历史）
     #[tokio::test]
-    async fn non_empty_input_up_still_navigates() {
+    async fn multi_line_draft_arrows_move_cursor_single_line_scrolls() {
         let mut app = test_app().await;
+        // 多行草稿：↑ 在输入内移动光标，不触发视图滚动
+        app.input.text = "第一行\n第二行".into();
+        app.input.cursor = app.input.text.len();
+        app.handle_key(key(KeyCode::Up));
+        assert!(
+            app.main.scroll.auto_follow,
+            "多行草稿 ↑ 应移动光标而非滚视图"
+        );
+        // 单行草稿：↑ 滚当前视图（auto_follow 关掉）
         app.input.text = "一行".into();
         app.input.cursor = app.input.text.len();
         app.handle_key(key(KeyCode::Up));
-        // 单行草稿在首行：↑ 转历史（这里历史为空则无变化），但不应触发滚动
         assert!(
-            app.main.scroll.auto_follow,
-            "有草稿时 ↑ 不应滚动视图"
+            !app.main.scroll.auto_follow,
+            "单行草稿 ↑ 应滚当前视图"
         );
+        assert_eq!(app.input.text, "一行", "↑ 不应替换输入框内容");
     }
 
     // ─── ask_user 升级：单选 / 多选 / 「其它」自由文本 / id 映射 ───
