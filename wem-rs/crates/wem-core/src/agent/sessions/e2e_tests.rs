@@ -1,0 +1,278 @@
+//! 端到端场景测试（规范第 27 条：跨文件协作的场景测试放本域独立文件）
+//!
+//! mock provider 按脚本吐事件（文本 / 工具调用 / 错误），装配完整
+//! SessionManager（内存 DB + mock 路由 + 真实工具集），从 start_chat 起步
+//! 观察全链路：工具调用执行 → 结果回灌 → 收尾；超窗压缩重发；断流保全。
+//! 这些路径横跨 loop / executor / context / provider 四域，单测无覆盖。
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::stream;
+
+use crate::agent::provider::{Provider, ProviderError, StreamEvent, StreamResult, TokenUsage};
+use crate::agent::sessions::SessionManager;
+
+// ─── Mock provider（按脚本吐事件）─────────────────────────────
+
+enum Step {
+    /// 一整段文本 + Done
+    Text(String),
+    /// 一次工具调用（Begin/Delta/End）+ Done
+    ToolCall { name: String, args: serde_json::Value },
+    /// 建立阶段失败
+    Fail(ProviderError),
+    /// 流中途断（吐了一段文本后 Err）
+    BrokenStream(String),
+}
+
+struct MockProvider {
+    steps: Mutex<VecDeque<Step>>,
+    /// 每次 stream 调用收到的消息数（断言重发次数与重发时的上下文变化）
+    call_log: Mutex<Vec<usize>>,
+}
+
+impl MockProvider {
+    fn new(steps: Vec<Step>) -> Self {
+        Self { steps: Mutex::new(steps.into()), call_log: Mutex::new(Vec::new()) }
+    }
+    fn call_count(&self) -> usize {
+        self.call_log.lock().unwrap().len()
+    }
+}
+
+#[async_trait]
+impl Provider for MockProvider {
+    async fn stream(
+        &self,
+        _system: &str,
+        messages: &[wem_protocol::message::Message],
+        _tools: &[crate::agent::provider::ToolDef],
+        _temperature: f32,
+        _model: Option<&str>,
+        _overrides: Option<&wem_protocol::provider::RequestOptions>,
+    ) -> Result<StreamResult, ProviderError> {
+        self.call_log.lock().unwrap().push(messages.len());
+        let step = self.steps.lock().unwrap().pop_front();
+        let done = || {
+            Ok(StreamEvent::Done { usage: TokenUsage { input_tokens: 10, output_tokens: 5 } })
+        };
+        match step {
+            Some(Step::Fail(e)) => Err(e),
+            Some(Step::Text(t)) => Ok(Box::pin(stream::iter(vec![
+                Ok(StreamEvent::TextDelta { text: t }),
+                done(),
+            ]))),
+            Some(Step::ToolCall { name, args }) => Ok(Box::pin(stream::iter(vec![
+                Ok(StreamEvent::ToolCallBegin { id: "call-1".into(), name }),
+                Ok(StreamEvent::ToolCallDelta { id: "call-1".into(), args_json: args.to_string() }),
+                Ok(StreamEvent::ToolCallEnd { id: String::new() }),
+                done(),
+            ]))),
+            Some(Step::BrokenStream(t)) => Ok(Box::pin(stream::iter(vec![
+                Ok(StreamEvent::TextDelta { text: t }),
+                Err(ProviderError::StreamParse("connection reset".into())),
+            ]))),
+            // 脚本耗尽：安静收尾（模型不再调用工具）
+            None => Ok(Box::pin(stream::iter(vec![done()]))),
+        }
+    }
+
+    async fn complete(
+        &self,
+        _system: &str,
+        _messages: &[wem_protocol::message::Message],
+        _temperature: f32,
+        _model: Option<&str>,
+        _overrides: Option<&wem_protocol::provider::RequestOptions>,
+    ) -> Result<String, ProviderError> {
+        // 压缩摘要的 mock 产出
+        Ok("(mock compact summary)".to_string())
+    }
+}
+
+// ─── 装配 ─────────────────────────────────────────────────────
+
+fn build_hub(provider: Arc<MockProvider>) -> Arc<SessionManager> {
+    let mut info = wem_protocol::provider::ProviderInfo::blank("mock");
+    info.models = vec![wem_protocol::provider::ModelInfo::Id("mock-1".to_string())];
+    let registry = crate::agent::provider::ModelRegistry::from_providers(
+        vec![(provider as Arc<dyn Provider>, info)],
+        "mock-1".to_string(),
+    );
+    let db = crate::repo::init_memory_db();
+    let tools = crate::agent::tools::ToolRegistry::new();
+    let hooks = crate::agent::hooks::HookEngine::empty();
+    Arc::new(SessionManager::with_db(
+        db,
+        Default::default(),
+        registry,
+        tools,
+        hooks,
+        10,
+        300,
+    ))
+}
+
+fn work_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("wem_e2e_{tag}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn new_session(hub: &Arc<SessionManager>, dir: &std::path::Path) -> String {
+    hub.create_session(wem_protocol::session::AgentConfig {
+        model: "mock-1".to_string(),
+        working_dir: dir.to_path_buf(),
+        ..Default::default()
+    })
+}
+
+/// 收事件直到 RunSettled（或超时失败）；返回 (是否见工具完成, 全文, 是否见错误)
+async fn drain_until_settled(
+    events: &mut tokio::sync::broadcast::Receiver<(String, Option<String>, wem_protocol::event::AgentEvent)>,
+    timeout_secs: u64,
+) -> (bool, String, Option<String>) {
+    let mut tool_done = false;
+    let mut text = String::new();
+    let mut error = None;
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(timeout_secs), events.recv())
+            .await
+            .expect("事件流超时（应为 RunSettled/Error 收口）")
+            .expect("广播通道关闭");
+        match ev.2 {
+            wem_protocol::event::AgentEvent::ToolCallEnd { .. } => tool_done = true,
+            wem_protocol::event::AgentEvent::TextDelta { text: t } => text.push_str(&t),
+            wem_protocol::event::AgentEvent::RunSettled => break,
+            wem_protocol::event::AgentEvent::Error { message } => {
+                error = Some(message);
+                // 失败路径不发 RunSettled——Error 即收口信号
+                break;
+            }
+            _ => {}
+        }
+    }
+    (tool_done, text, error)
+}
+
+// ─── 场景 ─────────────────────────────────────────────────────
+
+/// 工具调用全链路：模型吐 file_read 调用 → 真实执行 → 结果回灌 → 模型收尾
+#[tokio::test(flavor = "multi_thread")]
+async fn tool_call_roundtrip_end_to_end() {
+    let dir = work_dir("tools");
+    std::fs::write(dir.join("a.txt"), "hello-e2e").unwrap();
+
+    let provider = Arc::new(MockProvider::new(vec![
+        Step::ToolCall { name: "file_read".into(), args: serde_json::json!({"path": "a.txt"}) },
+        Step::Text("我已经读完了".into()),
+    ]));
+    let hub = build_hub(provider.clone());
+    let mut events = hub.subscribe_all_events();
+    let id = new_session(&hub, &dir);
+    hub.start_chat_stream(&id, "读文件".into(), None, None, Vec::new()).await.unwrap();
+
+    let (tool_done, text, error) = drain_until_settled(&mut events, 15).await;
+    assert!(error.is_none(), "不应有错误: {error:?}");
+    assert!(tool_done, "应看到工具完成事件");
+    assert!(text.contains("我已经读完了"), "模型续答应到达: {text:?}");
+    // provider 被调用 2 次（工具步 + 收尾步）
+    assert_eq!(provider.call_count(), 2, "工具调用后应续跑一步");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 超窗兜底：建立即报超长 → 填账 + 压缩 → 重发一次成功。
+/// 先预热三轮把上下文撑过 compact 的最小消息数（keep_tail=4）
+#[tokio::test(flavor = "multi_thread")]
+async fn context_overflow_recovers_via_compaction() {
+    let dir = work_dir("overflow");
+    let provider = Arc::new(MockProvider::new(vec![
+        Step::Text("第一轮".into()),
+        Step::Text("第二轮".into()),
+        Step::Text("第三轮".into()),
+        Step::Fail(ProviderError::ContextTooLong {
+            message: "prompt is too long: 210000 tokens".into(),
+        }),
+        Step::Text("恢复后的答复".into()),
+    ]));
+    let hub = build_hub(provider.clone());
+    let mut events = hub.subscribe_all_events();
+    let id = new_session(&hub, &dir);
+    for i in 0..3 {
+        hub.start_chat_stream(&id, format!("问题{i}"), None, None, Vec::new())
+            .await
+            .unwrap();
+        let (_, _, err) = drain_until_settled(&mut events, 15).await;
+        assert!(err.is_none(), "预热轮不应失败: {err:?}");
+    }
+
+    // 第四轮触发超长 → 恢复 → 重发
+    hub.start_chat_stream(&id, "触发超窗".into(), None, None, Vec::new())
+        .await
+        .unwrap();
+    let (_, text, error) = drain_until_settled(&mut events, 15).await;
+    assert!(error.is_none(), "超窗应被兜底而非失败: {error:?}");
+    assert!(text.contains("恢复后的答复"), "重发后的答复应到达: {text:?}");
+    // 3 轮预热 + 首败 + 压缩重发
+    assert_eq!(provider.call_count(), 5, "应压缩后重发一次");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 断流保全：吐出部分文本后流断 → 部分内容落盘为 assistant 消息，
+/// 轮次以可恢复错误收尾（不自动重放）
+#[tokio::test(flavor = "multi_thread")]
+async fn broken_stream_preserves_partial_output() {
+    let dir = work_dir("broken");
+    let provider = Arc::new(MockProvider::new(vec![Step::BrokenStream("部分内容".into())]));
+    let hub = build_hub(provider.clone());
+    let mut events = hub.subscribe_all_events();
+    let id = new_session(&hub, &dir);
+    hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new()).await.unwrap();
+
+    let (_, _, error) = drain_until_settled(&mut events, 15).await;
+    let err = error.expect("断流应以错误收尾");
+    assert!(err.contains("已保留"), "错误文案应说明内容已保留: {err:?}");
+    assert_eq!(provider.call_count(), 1, "有产出不重放");
+
+    // 部分内容落盘：从会话历史里读回
+    let messages = hub
+        .get_session(&id)
+        .expect("会话对象")
+        .search_history("部分内容", 5);
+    assert!(
+        !messages.is_empty(),
+        "已产出的部分文本应落盘（search 查得到）"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 预算熔断：会话 token 预算超限 → 本轮暂停且提示可操作
+#[tokio::test(flavor = "multi_thread")]
+async fn budget_stops_the_run() {
+    let dir = work_dir("budget");
+    let provider = Arc::new(MockProvider::new(vec![
+        Step::Text("第一段".into()),
+        Step::Text("第二段".into()),
+    ]));
+    let hub = build_hub(provider.clone());
+    let mut events = hub.subscribe_all_events();
+    let id = hub.create_session(wem_protocol::session::AgentConfig {
+        model: "mock-1".to_string(),
+        working_dir: dir.clone(),
+        budget_tokens: Some(5), // 每次调用 usage 10+5=15 > 5：第一步即超
+        ..Default::default()
+    });
+    hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new()).await.unwrap();
+
+    let (_, _, error) = drain_until_settled(&mut events, 15).await;
+    let err = error.expect("超预算应暂停");
+    assert!(err.contains("预算"), "错误应说明预算: {err:?}");
+
+    std::fs::remove_dir_all(&dir).ok();
+}

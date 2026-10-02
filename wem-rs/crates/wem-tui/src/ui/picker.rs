@@ -25,7 +25,80 @@ pub fn render(f: &mut Frame, app: &App) {
         OverlayKind::History => render_history(f, app),
         OverlayKind::Agents => render_agents(f, app),
         OverlayKind::AgentDetail => render_agent_detail(f, app),
+        OverlayKind::Rewind => render_rewind(f, app),
     }
+}
+
+/// /rewind：编辑快照点列表（时间倒序；Enter 撤销到该点）
+fn render_rewind(f: &mut Frame, app: &App) {
+    let area = super::layout::centered_rect(72, 60, f.area());
+    f.render_widget(Clear, area);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::accent()))
+        .title(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("撤销编辑", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+            Span::styled("  快照点  /rewind", Style::default().fg(theme::subtle())),
+            Span::raw(" "),
+        ]));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let subtle = Style::default().fg(theme::subtle());
+    let items = &app.picker.snapshots;
+    let mut lines: Vec<Line> = Vec::new();
+    if items.is_empty() {
+        lines.push(Line::from(Span::styled("  （无快照点）", subtle)));
+        f.render_widget(Paragraph::new(lines), inner);
+        return;
+    }
+    // 每项两行（时间行 + 文件预览行），窗口按选中项滚动
+    let rows = (inner.height.saturating_sub(2) as usize / 2).max(1);
+    let start = app
+        .picker
+        .selected
+        .saturating_sub(rows / 2)
+        .min(items.len().saturating_sub(rows));
+    for (i, item) in items.iter().enumerate().skip(start).take(rows) {
+        let selected = i == app.picker.selected;
+        let marker = if selected { "● " } else { "  " };
+        let style = if selected {
+            Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::text())
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {marker}{}", item.created_at), style),
+            Span::styled(format!("  {} 个文件", item.files.len()), subtle),
+        ]));
+        let preview: Vec<&str> = item
+            .files
+            .iter()
+            .take(3)
+            .map(|p| {
+                std::path::Path::new(p)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(p.as_str())
+            })
+            .collect();
+        lines.push(Line::from(Span::styled(
+            format!("     {}", preview.join("、")),
+            subtle,
+        )));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::from(vec![
+        Span::styled(" [↑↓]", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+        Span::styled(" 选择  ", Style::default().fg(theme::text())),
+        Span::styled("[Enter]", Style::default().fg(theme::success()).add_modifier(Modifier::BOLD)),
+        Span::styled(" 撤销到该点  ", Style::default().fg(theme::text())),
+        Span::styled("[Esc]", Style::default().fg(theme::subtle()).add_modifier(Modifier::BOLD)),
+        Span::styled(" 关闭", Style::default().fg(theme::text())),
+    ]));
+    f.render_widget(Paragraph::new(lines), inner);
 }
 
 /// History：过滤行 + 历史列表（最近优先；Enter 填入输入框）
@@ -450,17 +523,27 @@ fn render_agents(f: &mut Frame, app: &App) {
         }
     }
 
-    // 长任务（后台命令与持久进程；只展示）
+    // 长任务（后台命令与持久进程；可选中——Enter 看输出、d 终止）
     if !roster.tasks.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
             " 长任务",
             Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD),
         )));
-        for e in &roster.tasks {
+        let subs_len = sub_agents.len();
+        for (i, e) in roster.tasks.iter().enumerate() {
+            let selected = subs_len + i == app.sub_agents.selected;
+            let marker = if selected { "● " } else { "  " };
+            let style = if selected {
+                Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::inactive())
+            };
             lines.push(Line::from(vec![
-                Span::raw("   "),
-                Span::styled(format!("[{}]", e.id), Style::default().fg(theme::inactive())),
+                Span::styled(format!(" {marker}"), Style::default().fg(theme::accent())),
+                Span::styled(format!("[{}]", e.id), style),
+                Span::raw("  "),
+                Span::styled(&e.status, subtle),
                 Span::raw("  "),
                 Span::styled(&e.summary, subtle),
             ]));
@@ -472,7 +555,7 @@ fn render_agents(f: &mut Frame, app: &App) {
         Span::styled(" ↑↓", subtle),
         Span::raw(" 选择 "),
         Span::styled("Enter", subtle),
-        Span::raw(" 看过程 "),
+        Span::raw(" 看过程/输出 "),
         Span::styled("d", subtle),
         Span::raw(" 取消 "),
         Span::styled("Esc", subtle),

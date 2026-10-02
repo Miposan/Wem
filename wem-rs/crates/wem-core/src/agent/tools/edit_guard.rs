@@ -1,0 +1,108 @@
+//! EditGuard — 编辑类工具（apply_patch / file_write）共用的守卫与回显
+//!
+//! 两件事只此一份，不留给第三份实现的机会：
+//! - 编辑前校验：文件已存在时须「本会话读过且 mtime 未变」，否则拒绝
+//!   （防覆盖用户手改；file_write 不再有绕过守卫的特殊地位）
+//! - 落盘后回带行级 diff（模型与 UI 都能看到确切改了什么）
+//!
+//! 路径边界不在这里：编辑不硬绑工作目录（全局助手要改任意项目文件），
+//! 越界交由权限引擎的危险路径检查兜底——工具把目标路径交给引擎
+//! （各工具的 path_targets），判定与执行共用同一条路径解析。
+
+use std::path::Path;
+
+use super::ToolContext;
+
+/// 编辑前校验：文件已存在时必须「本会话读过且 mtime 未变」——未读过或
+/// 被外部改过一律拒绝并要求先 file_read；文件不存在（新建）直接放行。
+pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result<(), String> {
+    let Ok(meta) = tokio::fs::metadata(path).await else {
+        return Ok(()); // 新建：无既有内容可覆盖，无需先读
+    };
+    let Ok(mtime) = meta.modified() else {
+        return Ok(()); // 平台拿不到 mtime：放行，不因平台差异阻塞编辑
+    };
+    ctx.resources
+        .file_tracker
+        .verify(&ctx.ident.session_id, path, mtime)
+}
+
+/// 落盘后记录 mtime（agent 知道文件当前状态，后续编辑不误报「被外部改过」）
+pub(super) async fn touch_after_edit(ctx: &ToolContext, path: &Path) {
+    if let Ok(meta) = tokio::fs::metadata(path).await
+        && let Ok(mtime) = meta.modified()
+    {
+        ctx.resources
+            .file_tracker
+            .touch(&ctx.ident.session_id, path.to_path_buf(), mtime);
+    }
+}
+
+/// 计算行级 unified diff（git 风格：@@ hunk 头 + 行号，含上下文与统计）。
+///
+/// 输出格式：
+///   +N −M                          （统计行）
+///   @@ -start,len +start,len @@    （hunk 头，3 行上下文）
+///      行号  内容                  （上下文行）
+///   -行号  内容                    （删除行）
+///   +行号  内容                    （新增行）
+///
+/// 行号来自 similar 的 old_index/new_index（1-based），
+/// 供模型引用「改的是第几行」，也让 UI 渲染更清晰。
+pub(super) fn compute_diff(old: &str, new: &str) -> String {
+    use similar::{ChangeTag, TextDiff};
+    let diff = TextDiff::from_lines(old, new);
+    let mut added = 0u32;
+    let mut deleted = 0u32;
+
+    // 先统计变更数
+    for change in diff.iter_all_changes() {
+        match change.tag() {
+            ChangeTag::Insert => added += 1,
+            ChangeTag::Delete => deleted += 1,
+            ChangeTag::Equal => {}
+        }
+    }
+
+    let mut out = String::new();
+    out.push_str(&format!("+{} −{}", added, deleted));
+
+    // 按 grouped_ops 分 hunk（3 行上下文），每 hunk 输出 git 风格 @@ 头 + 带行号的行
+    for group in diff.grouped_ops(3) {
+        // grouped_ops 的每组至少含一个 op（similar 的约定），首尾取用必存在
+        let first_old = group[0].old_range();
+        let first_new = group[0].new_range();
+        let last = group.last().expect("grouped_ops 每组至少一个 op");
+        let old_start = first_old.start + 1;
+        let new_start = first_new.start + 1;
+        let old_len = last.old_range().end - first_old.start;
+        let new_len = last.new_range().end - first_new.start;
+        out.push_str(&format!("\n@@ -{old_start},{old_len} +{new_start},{new_len} @@"));
+        for op in &group {
+            for change in diff.iter_changes(op) {
+                // 前缀 + 行号（删除行用旧行号、新增行用新行号、上下文行任取）
+                let (prefix, lineno) = match change.tag() {
+                    ChangeTag::Insert => ('+', change.new_index().map(|i| i + 1).unwrap_or(0)),
+                    ChangeTag::Delete => ('-', change.old_index().map(|i| i + 1).unwrap_or(0)),
+                    ChangeTag::Equal => (' ', change.old_index().map(|i| i + 1).unwrap_or(0)),
+                };
+                out.push_str(&format!("\n{prefix}{lineno:>4} {}", change.value().trim_end()));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_reports_stats_and_lines() {
+        let d = compute_diff("a\nb\nc\n", "a\nB\nc\n");
+        assert!(d.starts_with("+1 −1"), "统计行在前: {d}");
+        assert!(d.contains("-   2 b"), "删除行带旧行号");
+        assert!(d.contains("+   2 B"), "新增行带新行号");
+        assert!(d.contains("@@"));
+    }
+}

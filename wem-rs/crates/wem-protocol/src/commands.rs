@@ -1,0 +1,36 @@
+//! 内置命令表 —— 客户端补全/帮助的单一来源
+//!
+//! 命令的「执行」归各客户端（/resume 是界面行为、/compact 是一次 RPC），
+//! 但「有哪些命令、什么描述」只有一份出处：TUI 的补全与帮助、Web / VSCode
+//! 的命令面板都从这里取（此前 TUI 与 Web 各维护一份清单靠注释互指防漂移）。
+//! daemon 经 `agent.commands` RPC 下发本表。
+
+/// 一条内置命令（名称 + 一行描述）
+pub struct BuiltinCommand {
+    pub name: &'static str,
+    pub desc: &'static str,
+}
+
+/// 内置命令全集（增删只改这里）
+pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
+    BuiltinCommand { name: "/help", desc: "Show commands & keys" },
+    BuiltinCommand { name: "/quit", desc: "Exit" },
+    BuiltinCommand { name: "/exit", desc: "Exit" },
+    BuiltinCommand { name: "/clear", desc: "Clear conversation" },
+    BuiltinCommand { name: "/new", desc: "Start a new session" },
+    BuiltinCommand { name: "/resume", desc: "Resume a session" },
+    BuiltinCommand { name: "/model", desc: "Show current model" },
+    BuiltinCommand { name: "/config", desc: "Model settings" },
+    BuiltinCommand { name: "/theme", desc: "Show / switch color theme" },
+    BuiltinCommand { name: "/cost", desc: "Show token usage" },
+    BuiltinCommand { name: "/stats", desc: "Show agent run stats" },
+    BuiltinCommand { name: "/status", desc: "Session status summary" },
+    BuiltinCommand { name: "/compact", desc: "Compact context now" },
+    BuiltinCommand { name: "/permissions", desc: "Show permission rules" },
+    BuiltinCommand { name: "/agents", desc: "List sub-agents" },
+    BuiltinCommand { name: "/rewind", desc: "Undo agent edits (snapshots)" },
+    BuiltinCommand { name: "/search", desc: "Search this session's history" },
+    BuiltinCommand { name: "/diff", desc: "Show working-dir changes" },
+    BuiltinCommand { name: "/init", desc: "Generate AGENTS.md for this project" },
+    BuiltinCommand { name: "/history", desc: "Show entry count" },
+];

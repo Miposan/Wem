@@ -9,7 +9,7 @@
 
 **main（Node，src/main/）**：进程管理。两件事——daemon 生命周期和窗口管理。启动时探测端口：没在线就找 wem.exe 以 daemon 子命令拉起（dev 模式找 wem-rs/target/debug，打包版找 resources 目录；WEM_DAEMON_BIN 环境变量可覆盖）。自己拉起的 daemon 在应用退出时随管（它带着 --managed，本来也会自己退休，主动 kill 更快）；外部已在跑的不动（可能是 TUI 拉起的，不越权）。
 
-token 经 IPC 给 renderer（electronFS.getDaemonToken）：renderer 是浏览器环境，拿不到磁盘文件——这正是鉴权设计的一部分（daemon.md 的威胁模型：浏览器网页进不来，本机应用经 main 这一层有资格）。
+鉴权已整链移除——daemon 只监听回环、握手不校验身份（见 [daemon.md](09-daemon.md) 的访问边界）；main 不再有 token 转发的职责。
 
 版本对比也在 main：daemon 的 git 版片和本程序编译时注入的 __WEM_GIT_VERSION__（electron.vite.config 的 define）不一致就警告——旧 daemon 没重启。
 
@@ -36,7 +36,7 @@ TS 类型手工对齐 Rust 协议（api/types.ts）——没有代码生成，�
 
 面板卸载或切 tab 状态不丢（状态在 store 不在组件）——这是当初选 Zustand 弃手写 Context 的原因（zustand_state_management 记录）。
 
-**components/**：渲染。AgentPanel（对话：消息流、工具卡折叠、审批卡、命令补全）、settings/（模型配置表单——provider 增删改、从服务商拉取模型、上下文窗口声明）、editor/（知识库块编辑器，block 模型的 UI 侧）、layout/（面板系统）。
+**components/**：渲染。agent/（对话：ChatView 共享渲染层 + AssistantPanel / ProjectChatPanel 两个容器；消息流、工具卡折叠、审批卡、命令补全）、settings/（模型配置表单——provider 增删改、从服务商拉取模型、上下文窗口声明）、editor/（知识库块编辑器，block 模型的 UI 侧）、layout/（面板系统）。
 
 ## 与 TUI 的关系：同协议的两个消费者
 

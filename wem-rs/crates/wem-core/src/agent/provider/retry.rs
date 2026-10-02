@@ -35,17 +35,30 @@ impl RetryPolicy {
         let capped = exp_ms.min(self.max_delay.as_millis() as u64);
         Duration::from_millis(capped)
     }
+
+    /// 第 attempt 次重试的等待（指数退避 + ±20% 抖动）。retry() 与 loop 层
+    /// 的流内重试共用同一退避口径
+    pub(crate) fn backoff(&self, attempt: u32) -> Duration {
+        jitter(self.delay_for_attempt(attempt))
+    }
 }
 
 // ─── Retryable trait ──────────────────────────────────────────
 
 pub trait Retryable {
     fn is_retryable(&self) -> bool;
+
+    /// 服务端建议的等待时长（如 429 的 retry-after）；无建议时 None
+    fn retry_after(&self) -> Option<Duration> {
+        None
+    }
 }
 
 // ─── 重试执行 ────────────────────────────────────────────────
 
 /// 带重试的异步操作。首次执行失败后按指数退避重试，直到成功或达到最大重试次数。
+/// 等待时长：服务端有 retry_after 建议则采用（钳到上限），否则指数退避；
+/// 两者都加 ±20% 抖动——防多会话同时重试的尖峰。
 pub async fn retry<F, Fut, T, E>(policy: &RetryPolicy, f: F) -> Result<T, E>
 where
     F: Fn() -> Fut,
@@ -60,10 +73,40 @@ where
                     return Err(e);
                 }
                 tracing::warn!(attempt, error = ?e, "Retryable error, backing off...");
-                sleep(policy.delay_for_attempt(attempt)).await;
+                let wait = e
+                    .retry_after()
+                    .map(|d| d.min(policy.max_delay))
+                    .unwrap_or_else(|| policy.delay_for_attempt(attempt));
+                sleep(jitter(wait)).await;
             }
         }
     }
     // SAFETY: loop body always returns on last attempt, but compiler needs this
     unreachable!("retry loop must exhaust all attempts and return")
+}
+
+/// ±20% 抖动（种子取纳秒时钟低位——无需引入随机数依赖）
+fn jitter(d: Duration) -> Duration {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let pct = 80 + (nanos % 41) as u64; // 80..=120
+    d * pct as u32 / 100
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 抖动落在 ±20% 区间内（多次取样）
+    #[test]
+    fn jitter_within_bounds() {
+        let base = Duration::from_millis(1000);
+        for _ in 0..50 {
+            let j = jitter(base);
+            assert!(j >= Duration::from_millis(800), "过小: {j:?}");
+            assert!(j <= Duration::from_millis(1200), "过大: {j:?}");
+        }
+    }
 }

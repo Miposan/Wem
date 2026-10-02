@@ -46,12 +46,38 @@ pub struct WsState {
 
 // ─── socket 生命周期 ─────────────────────────────────────────────
 
-/// /ws 入口。daemon 只监听 127.0.0.1——回环绑定即访问边界，握手不校验身份。
+/// /ws 入口。daemon 只监听 127.0.0.1——回环绑定是访问边界；另校验 Origin：
+/// 浏览器发出的握手带 Origin（且可被网页伪造成任意值），只允许本机来源；
+/// 无 Origin 的（TUI / Electron 宿主 / VSCode 宿主等非浏览器客户端）放行。
+/// 挡的是「本机恶意网页连回环端口借 agent 执行命令」——WebSocket 不受同源限制
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
+    headers: axum::http::HeaderMap,
     State(state): State<WsState>,
 ) -> axum::response::Response {
+    if let Some(origin) = headers.get(axum::http::header::ORIGIN).and_then(|v| v.to_str().ok())
+        && !origin_allowed(origin)
+    {
+        tracing::warn!(%origin, "WS 握手被拒：非本机来源");
+        return axum::response::Response::builder()
+            .status(axum::http::StatusCode::FORBIDDEN)
+            .body(axum::body::Body::from("origin not allowed"))
+            .unwrap_or_else(|_| axum::response::Response::new(axum::body::Body::empty()));
+    }
     ws.on_upgrade(move |socket| handle_socket(socket, state))
+}
+
+/// 允许的浏览器来源：本机 http(s)（桌面端 dev / loadFile 的 file:// 与 ://localhost）、
+/// VSCode webview 的 vscode-webview://（将来 webview 直连时的白名单位）
+fn origin_allowed(origin: &str) -> bool {
+    let o = origin.to_ascii_lowercase();
+    o == "file://"
+        || o.starts_with("file:///")
+        || o.starts_with("vscode-webview://")
+        || o.starts_with("http://localhost")
+        || o.starts_with("http://127.0.0.1")
+        || o.starts_with("https://localhost")
+        || o.starts_with("https://127.0.0.1")
 }
 
 /// 消息循环：split 出 sink 和 stream，sink 共享给推送 task。
@@ -234,14 +260,48 @@ pub(crate) async fn push_chat(
     session_id: &str,
     message: String,
     request_id: Option<String>,
+    delivery: Option<wem_protocol::session::DeliveryMode>,
+    attachments: Vec<String>,
     sink: WsSink,
 ) {
-    if let Err(e) = runtime.start_chat_stream(session_id, message, request_id).await {
+    if let Err(e) = runtime
+        .start_chat_stream(session_id, message, request_id, delivery, attachments)
+        .await
+    {
+        // 面向用户的整句文案（不把内部枚举名甩出去）
+        let msg = match e {
+            wem_core::agent::sessions::StartChatError::SessionNotFound => {
+                "会话不存在（可能已被删除）".to_string()
+            }
+            wem_core::agent::sessions::StartChatError::SessionBusy => {
+                "上一轮还在执行，请等它结束或按 Ctrl+C 中断".to_string()
+            }
+            wem_core::agent::sessions::StartChatError::DuplicateRequestId => {
+                "重复的请求（相同 request_id 已处理）".to_string()
+            }
+        };
         let _ = notify(
             &sink,
             "agent.error",
-            &json!({ "session_id": session_id, "error": format!("{e:?}") }),
+            &json!({ "session_id": session_id, "error": msg }),
         )
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::origin_allowed;
+
+    /// Origin 三形态：本机来源放行（dev localhost / loadFile file:// /
+    /// webview 前缀），外部网页拒绝
+    #[test]
+    fn origin_gate() {
+        assert!(origin_allowed("http://localhost:5173"));
+        assert!(origin_allowed("http://127.0.0.1:8080"));
+        assert!(origin_allowed("file://"));
+        assert!(origin_allowed("vscode-webview://abc"));
+        assert!(!origin_allowed("https://evil.com"));
+        assert!(!origin_allowed("http://192.168.1.10:6809"));
     }
 }

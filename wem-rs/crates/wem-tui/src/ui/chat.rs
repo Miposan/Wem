@@ -529,7 +529,7 @@ fn push_tool_card(
     entry_idx: usize,
     card: &ChatEntry,
 ) {
-    let ChatEntry::ToolCard { name, args_summary, status, result, started, .. } = card else {
+    let ChatEntry::ToolCard { name, args_summary, status, result, summary, progress, started, .. } = card else {
         return;
     };
     // 状态点（2 列，对齐助手 ● gutter）：执行中 spinner 帧 + 已耗时 / 完成●绿 / 失败●红
@@ -555,6 +555,15 @@ fn push_tool_card(
         Span::styled(format!(" ({})", super::text::truncate_bytes(args_summary, 60)), Style::default().fg(theme::subtle())),
         elapsed_span,
     ]));
+    // 执行中的进度行（ToolProgress 事件；仅 Running 态显示）
+    if matches!(status, ToolCallStatus::Running)
+        && let Some(p) = progress
+    {
+        lines.push(Line::from(vec![
+            Span::styled("  ⏳ ", Style::default().fg(theme::warning())),
+            Span::styled(super::text::truncate_bytes(p, 80), Style::default().fg(theme::subtle())),
+        ]));
+    }
     if let Some(res) = result {
         // 编辑类工具默认展开显示 diff（apply_patch）；其他默认折叠
         // （对标 Claude Code：点击标题行展开/收起）
@@ -565,11 +574,16 @@ fn push_tool_card(
         };
         if !expanded {
             // 折叠：单行摘要 "  ▲ <summary>"（▲ = 点击展开；缩进与标题区分层级）。
-            // 摘要行也登记为点击目标——用户看到 ▲ 点的是摘要行（标题行在它上面）
+            // 摘要行也登记为点击目标——用户看到 ▲ 点的是摘要行（标题行在它上面）。
+            // 摘要优先用工具自报的 summary（事件字段），历史重建的卡退回按名计算
+            let card_summary = summary
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| tool_summary(name, res));
             tool_targets.push((lines.len(), entry_idx));
             lines.push(Line::from(vec![
                 Span::styled("  ▲ ", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
-                Span::styled(tool_summary(name, res), Style::default().fg(theme::subtle())),
+                Span::styled(card_summary, Style::default().fg(theme::subtle())),
             ]));
         } else {
             // 展开：完整结果渲染
@@ -732,6 +746,7 @@ mod tests {
         app.chat.push_entry(ChatEntry::ToolCard {
             id: "t1".into(), name: "file_read".into(), args_summary: "a.md".into(),
             status: ToolCallStatus::Done, result: Some("  1\thello\n".into()),
+            summary: None, progress: None,
             started: std::time::Instant::now(),
         });
         let backend = ratatui::backend::TestBackend::new(80, 30);
@@ -752,6 +767,7 @@ mod tests {
         app.chat.push_entry(ChatEntry::ToolCard {
             id: "t1".into(), name: "file_read".into(), args_summary: "a.md".into(),
             status: ToolCallStatus::Done, result: Some("  1\thello\n  2\tworld\n".into()),
+            summary: None, progress: None,
             started: std::time::Instant::now(),
         });
         let LogicalLines { lines: logical, tool_targets, .. } = build_logical_lines(&app, 80);
@@ -807,6 +823,7 @@ mod tests {
             app.chat.push_entry(ChatEntry::ToolCard {
                 id: format!("t{i}"), name: "file_read".into(), args_summary: file.to_string(),
                 status: ToolCallStatus::Done, result: Some("  1\thello\n".into()),
+                summary: None, progress: None,
                 started: std::time::Instant::now(),
             });
         }

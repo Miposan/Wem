@@ -80,6 +80,7 @@ fn status_label(app: &App) -> (String, ratatui::style::Color) {
             (label, theme::accent())
         }
         AppPhase::WaitingPermission => ("approval".into(), theme::error()),
+        AppPhase::WaitingQuestion => ("question".into(), theme::warning()),
         AppPhase::Cancelling => ("cancelling…".into(), theme::warning()),
         AppPhase::Picking => ("picking".into(), theme::inactive()),
     }
@@ -120,6 +121,12 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
             push!("y", "allow");
             push!("a", "always");
             push!("n", "deny");
+            push!("d", "deny always");
+        }
+        AppPhase::WaitingQuestion => {
+            push!("↑↓", "选择");
+            push!("⏎", "确认");
+            push!("Esc", "跳过");
         }
         AppPhase::Cancelling => {
             push!("⌃C", "force idle");
@@ -152,6 +159,11 @@ fn key_hints(app: &App) -> Vec<Span<'static>> {
             }
             crate::app::OverlayKind::AgentDetail => {
                 push!("Esc", "返回");
+            }
+            crate::app::OverlayKind::Rewind => {
+                push!("↑↓", "选择");
+                push!("⏎", "撤销");
+                push!("Esc", "关闭");
             }
             crate::app::OverlayKind::Config => match app.config_form.stage {
                 crate::app::config_form::ConfigStage::List => {

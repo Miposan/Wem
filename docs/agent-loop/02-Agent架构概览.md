@@ -327,9 +327,9 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 
 共识清晰：**不拒绝、入队、在边界合并**。分歧只在队列放哪（loop 回调 / 集中 inbox / 客户端）和 durable 程度。
 
-### 现状与问题
+### 实施状态（2026-10-02 已实施）
 
-回复进行中 send 直接拒绝——start_chat 检查状态非 Idle 就抛 SessionBusy（sessions/exec.rs），request_id 相同的幂等重试除外。TUI 为此做了本地补偿：消息存进客户端单槽，RunSettled 时转正。对照上面的共识，两个问题：排队只发生在 TUI，Web 端发不进去；排本地意味着消息要等**整个 run 结束**才进服务端——模型下一轮就已经在跑了，你补充的约束它看不到。我们的架构是 daemon 集中会话状态 + 事件溯源，天然对应 dsh 的集中 inbox + durable pending——而且比 dsh 更顺：入队落 SessionEvent 是既有写路径的延伸，不需要新设施。
+本节设计已落地（路线图 1.12）：协议（DeliveryMode + InputQueued/InputClaimed）、runtime 两条 FIFO、loop 的排空点、TUI 本地单槽退役、崩溃重投全部就位，行为与下文设计一致。此前的状况是：回复进行中 send 直接拒绝（SessionBusy），TUI 用客户端单槽做本地补偿——排队只发生在 TUI、且要等整个 run 结束才进服务端。现在排队归 daemon：入队落 SessionEvent 是既有写路径的延伸，重放可还原。与初稿的出入见本节末「实施注记」。
 
 ### 设计
 
@@ -370,12 +370,13 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 - **inject**（只入上下文不唤醒）：那是 hook 系统 additionalContext 的领地（见 [../06-tools-and-permissions.md](../06-tools-and-permissions.md) 的 hook 扩展设计），不走输入通道。
 - **错误扣留 / 续写重试**（Claude Code 的 max_output_tokens 升级重试）：增强项，等有真实的截断高频场景再立项。截断的基本防御已有——半截 JSON 必然过不了 args 解析（见「工具批次执行」的截断防御）。
 
-### 实施拆解
+### 实施注记（与初稿的出入，2026-10-02）
 
-1. 协议：session.send 加 delivery；SessionEvent 加 InputQueued / InputClaimed（半天）
-2. runtime：两条 FIFO + 入队/排空 API + 事件落库（半天）
-3. loop_runner：两个排空点 + 终止判定改造（一天；改动集中在 prepare_step 开头和 finish_completed 前）
-4. TUI 删本地单槽、Web 排队提示（各半天）
+- **InputQueued 带 id**：初稿是 `{ delivery, message }`，实施加了条目 id——InputClaimed 按 id 对账、崩溃恢复靠「已 queued 未 claimed」重投，没有 id 这两件事都做不了。
+- **入口排空（新增的第三个排空点）**：「abort 保留的 followUp 等下次显式 send 时按序消费」需要一个落地点——空闲 start_chat 把残留迁入 steer 队列头部（保持原序），run 入口（user_msg 处理之前）先排空一次，让「排队的在前、新说的在后」的时序成立；step 边界排空只管运行中新入队的。
+- **TUI 单槽退役方式**：忙时发送直接走 start_chat（服务端入队），本地不再存消息；「已排队：第 N 位」由服务端 SystemNotice 回来。发送路径保留现有事件订阅（换成新订阅会丢掉替换瞬间还在管道里的事件）。
+- **Web 排队提示未做**：Web 端不带 delivery 天然吃缺省 followUp（不再收 SessionBusy）；「排队位次」的界面提示归 Web 端后续批次。
+- **测试落点**：repo 级对账（queued → claimed 清账）、session 级（忙时入队/abort 清理/claim 按序）已有单测；run 级端到端归路线图 3.8。
 5. 测试：入队/排空/abort 清理/崩溃重投四条事件流断言（ golden 回放场景的天然候选，见测评篇）
 
 ## fork：忙时让位

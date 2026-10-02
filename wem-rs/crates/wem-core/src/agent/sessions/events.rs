@@ -99,6 +99,23 @@ pub enum SessionEvent {
         outcome: TaskOutcome,
         summary: String,
     },
+    /// 计划更新（update_plan 提交的完整计划）：会话事实——恢复时重放
+    /// 取最后一条即当前计划；实时 UI 显示走 AgentEvent::PlanUpdated
+    PlanUpdated {
+        plan: Vec<wem_protocol::event::PlanStep>,
+    },
+    /// 输入入队（忙时投递，02 末节）：排队等待被消费的用户消息。
+    /// id 供 InputClaimed 对账；崩溃恢复靠「已 queued 未 claimed」重投
+    InputQueued {
+        id: String,
+        delivery: wem_protocol::session::DeliveryMode,
+        message: Message,
+    },
+    /// 输入出队（排空落账）：被消费条目的 id 清单。消息内容本身会另以
+    /// 正常 user 消息落流（排空不单独广播——03 末节排空语义）
+    InputClaimed {
+        ids: Vec<String>,
+    },
 }
 
 impl SessionEvent {
@@ -112,6 +129,9 @@ impl SessionEvent {
             Self::CompactBoundary { .. } => "compact_boundary",
             Self::TaskForked { .. } => "task_forked",
             Self::TaskSettled { .. } => "task_settled",
+            Self::PlanUpdated { .. } => "plan_updated",
+            Self::InputQueued { .. } => "input_queued",
+            Self::InputClaimed { .. } => "input_claimed",
         }
     }
 

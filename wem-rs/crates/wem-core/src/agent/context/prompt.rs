@@ -4,16 +4,16 @@
 //! 组合规则（模板 + 工具指南 + 环境段 + override）在 context::system
 //! （上下文管理域），见 docs/07-context-manager.md §八实施映射。
 
-/// Agent 身份段：角色定义 + 工作目录 + 当前时间
+/// Agent 身份段：角色定义 + 工作目录。
+/// 不放当前时间——秒级时间戳会让 system 每步都变、前缀缓存永远命不中；
+/// 时间由 current_time 工具自查（与 environment.rs 的注入规则一致）
 pub(crate) fn identity_section(working_dir: &std::path::Path) -> String {
     format!(
         "You are Wem Agent, an AI assistant embedded in the Wem knowledge workspace.\n\
          You help users with coding, file operations, and shell commands.\n\n\
          ## Environment\n\
-         - Working directory: {}\n\
-         - Current time: {}",
+         - Working directory: {}",
         working_dir.display(),
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
     )
 }
 
@@ -36,9 +36,8 @@ pub(crate) fn sub_agent_identity_section(parent: &str, task_summary: &str) -> St
 /// 全局助手的身份段（与项目 agent 业务区分：管家/陪伴定位，对话优先）
 pub(crate) fn assistant_identity_section(working_dir: &std::path::Path) -> String {
     format!(
-        "You are the Wem Assistant, the user's personal assistant embedded in the Wem workspace.\n         Unlike project-scoped coding agents, you are global: you converse with the user anytime,\n         manage the knowledge base, help organize notes and thoughts, and assist with any task\n         across projects. You understand intent first and act deliberately — talk before you tool.\n\n         ## Environment\n         - Default workspace (for drafts and scratch output): {}\n         - You may read and edit files anywhere on this machine via absolute paths.\n         - The knowledge base (documents, notes) is global and shared across projects.\n         - Current time: {}",
+        "You are the Wem Assistant, the user's personal assistant embedded in the Wem workspace.\n         Unlike project-scoped coding agents, you are global: you converse with the user anytime,\n         manage the knowledge base, help organize notes and thoughts, and assist with any task\n         across projects. You understand intent first and act deliberately — talk before you tool.\n\n         ## Environment\n         - Default workspace (for drafts and scratch output): {}\n         - You may read and edit files anywhere on this machine via absolute paths.\n         - The knowledge base (documents, notes) is global and shared across projects.",
         working_dir.display(),
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
     )
 }
 
@@ -58,16 +57,46 @@ pub(crate) fn tools_section(guides: &[(&str, &str)]) -> String {
     section
 }
 
-/// 行为规则段
+/// 行为规则段（主 agent 完整版；子 agent 用精简版 sub_agent_rules_section）
 pub(crate) fn rules_section() -> String {
     "## Behavior Rules\n\
-     1. **Use tools proactively** — when a task involves file access or command execution, use tools rather than guessing.\n\
-     2. **Read before write** — always read a file before editing to understand current content.\n\
-     3. **Minimal edits** — prefer `apply_patch` over `file_write` for modifications; change only what needs changing.\n\
-     4. **Concise responses** — be brief and direct. Do not explain what you did unless asked.\n\
-     5. **Error recovery** — if a tool fails, explain the error and suggest alternatives. Do not retry without changing your approach.\n\
-     6. **Step by step** — for complex tasks, break them into clear sequential steps and execute one at a time.\n\
-     7. **Natural context awareness** — you can see the user's current document context. Use this information naturally without mentioning \"system\", \"context\", or how you obtained it.".to_string()
+     \n\
+     ### Planning\n\
+     - For multi-step tasks, lay out a short plan with update_plan first, then execute step by step, updating statuses as you progress. For trivial single-step tasks, skip the plan and just do it.\n\
+     \n\
+     ### Progress\n\
+     - For multi-step work, report progress briefly between steps — one line on what finished and what is next. Do not go silent through many tool calls.\n\
+     \n\
+     ### Ambiguity\n\
+     - When a request is ambiguous and guessing wrong would be costly (rewrites, destructive actions, unclear targets), ask with ask_user and offer clear options. When you can resolve it by reading the code yourself, do that instead of asking.\n\
+     \n\
+     ### Verification\n\
+     - After changing code, verify the result: run the project's check command (instructions in AGENTS.md / project docs take precedence; otherwise use the obvious one — cargo check / cargo test / npm test).\n\
+     - Report the verification outcome honestly: if it fails, say so with the error; never claim success without checking.\n\
+     \n\
+     ### Final answer\n\
+     - Close with three things: what changed (reference files as path:line), the verification result, and any open questions.\n\
+     \n\
+     ### General\n\
+     - Use tools proactively instead of guessing.\n\
+     - Read before write — always read a file before editing it.\n\
+     - Minimal edits — prefer apply_patch over file_write for modifications; change only what is needed.\n\
+     - On tool failure, explain the error and adjust your approach; do not retry the same thing unchanged.\n\
+     - Natural context awareness — you can see the user's current editor context. Use it naturally without mentioning \"system\", \"context\", or how you obtained it.\n\
+     - Concise responses: be brief and direct."
+        .to_string()
+}
+
+/// 行为规则段（子 agent 精简版）：纪律随 override（子 agent 身份段）一起追加——
+/// override 换的是角色，不是行为底线
+pub(crate) fn sub_agent_rules_section() -> String {
+    "## Behavior Rules\n\
+     - Read before write — always read a file before editing it.\n\
+     - Minimal edits — change only what the task needs.\n\
+     - Verify your changes with the project's check command before finishing; report the result honestly.\n\
+     - Destructive operations: stop and ask the dispatching agent via send_to_agent before proceeding.\n\
+     - Keep your final message structured (what you did, findings, open points) — it is returned as the result."
+        .to_string()
 }
 
 /// 安全约束段

@@ -44,7 +44,7 @@ use wem_protocol::session::MessageSource;
 use crate::agent::provider::ModelRegistry;
 use crate::agent::permission::PermissionEngine;
 
-use crate::agent::provider::{ContentBlock, Message, Role, StreamEvent, TokenUsage};
+use crate::agent::provider::{ContentBlock, Message, ProviderError, Role, StreamEvent, TokenUsage};
 use crate::agent::provider::retry::{self, RetryPolicy};
 use wem_protocol::event::{AgentEvent, Phase, AgentState};
 
@@ -58,6 +58,9 @@ pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
 
 /// 连续失败保护阈值：连续 N 步工具调用全部失败 → 终止循环（防模型死循环烧 token）
 const MAX_CONSECUTIVE_TOOL_FAILURES: u32 = 4;
+
+/// Stop hook 连续拒绝上限：超过则强制放行（闸门有效，但不把会话锁死）
+const MAX_STOP_DENIALS: u32 = 3;
 
 
 /// 流事件写入回调（装配时注入：actor + 事件 → append-only 落库）。
@@ -75,6 +78,31 @@ pub enum AgentError {
 
     #[error("Stream processing failed: {0}")]
     StreamError(String),
+
+    /// 内部错误（panic 隔离的出口；正常路径不应产生）
+    #[error("Internal error: {0}")]
+    Internal(String),
+
+    /// 上下文超长（provider 明确报告）——run 层做填账 + 就地压缩 + 重发一次
+    #[error("Context too long: {0}")]
+    ContextTooLong(String),
+
+    /// 流中断且已有产出（断流保全的出口）：partial 内容由 run 层落盘，
+    /// 轮次以可恢复错误收尾（不自动重放——内容会重复）
+    #[error("Stream interrupted with partial output")]
+    StreamInterrupted { text: String, thinking: String },
+}
+
+/// 从 panic payload 提取可读信息（panic! 的 &str 与 String 两种形态）。
+/// 循环层与工具层的隔离出口共用（runtime 域内）
+pub(crate) fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&'static str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_string()
+    }
 }
 
 
@@ -135,14 +163,21 @@ pub struct AgentLoop {
     /// 取消令牌：loop 级，start_chat_stream 每次发新的（一次性信号，不换会废掉会话）
     pub(crate) cancel: tokio_util::sync::CancellationToken,
     /// 会话事件写入回调（append-only；首条用户消息在回调内部触发会话物化）
-    persist_fn: PersistFn,
+    pub(crate) persist_fn: PersistFn,
     /// 生命周期 hooks（PreToolUse/PostToolUse；daemon 级，共享可替换，热重载生效）
     pub(crate) hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
     /// 全局统计聚合器（daemon 级，跨 session 累计）
     stats: Arc<crate::agent::stats::AgentStats>,
     /// 会话运行时状态（审批等待 / 请求去重；会话级）
     pub(crate) runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
+    /// 本轮编辑快照状态（见 SnapshotTurnState）。与实例同生命周期——
+    /// 一个实例跑一轮 run，实例新建即新一轮
+    pub(crate) snapshot_state: Arc<std::sync::Mutex<SnapshotTurnState>>,
 }
+
+/// 本轮编辑快照状态：(快照点 id, 已存文件集)；None = 本轮尚未发生编辑
+pub(crate) type SnapshotTurnState =
+    Option<(String, std::collections::HashSet<std::path::PathBuf>)>;
 
 impl AgentLoop {
     /// AgentConfig.thinking（如 "high"）转成请求级覆盖。
@@ -218,6 +253,7 @@ impl AgentLoop {
             hooks,
             stats,
             runtime,
+            snapshot_state: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -244,17 +280,86 @@ impl AgentLoop {
     ///
     /// 将用户消息加入会话历史，然后进入不限步数的循环（靠模型不再调用工具结束）：
     /// 准备输入 → 调用 LLM → 执行工具 → 如果有工具调用则继续循环，否则完成。
-    pub async fn run(&self, user_msg: String) -> Result<(), AgentError> {
+    /// panic 隔离在此收口：循环或工具里未捕获的 panic 转成普通失败
+    ///（错误事件 + 落定 + 状态回退），会话不再悬挂在 Running。
+    pub async fn run(&self, initial_message: Option<Message>) -> Result<(), AgentError> {
+        let started = std::time::Instant::now();
+        let inner = std::panic::AssertUnwindSafe(self.run_inner(initial_message));
+        let result = match futures::FutureExt::catch_unwind(inner).await {
+            Ok(result) => result,
+            Err(payload) => {
+                let reason = panic_message(&payload);
+                tracing::error!(reason = %reason, "agent loop panicked");
+                let err = AgentError::Internal(format!("panic: {reason}"));
+                Err(self.fail_session(err).await)
+            }
+        };
+        // 收口日志：所有终结点（完成/取消/失败/panic）都经过这里——
+        // 「这一轮干了多久、成没成」有单一记录点
+        tracing::info!(
+            session = %self.session_id,
+            agent = %self.agent_id.as_deref().unwrap_or("main"),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            ok = result.is_ok(),
+            "loop end"
+        );
+        result
+    }
+
+    /// 循环本体（run 的隔离外壳之内的实现）
+    async fn run_inner(&self, initial_message: Option<Message>) -> Result<(), AgentError> {
+        tracing::info!(
+            session = %self.session_id,
+            agent = %self.agent_id.as_deref().unwrap_or("main"),
+            "loop start"
+        );
         let mut phase = Phase::Initializing;
 
         let session_id = self.session_id.clone();
         {
-            // 空触发消息 = 消息已由调用方注入（子 agent 落定通知 / bash 完成），
-            // 这里只启动 loop，不再追加
-            if !user_msg.is_empty() {
-                let msg = Message::user(user_msg);
-                // 一个动作两步：persist 落账本（首条用户消息在回调内部触发物化）
-                // + append 进管理器内存上下文（带来源）
+            // 入口排空（start_chat 迁入的 followUp 残留 / 竞态窗口里入队的
+            // steer）：先于本条消息落位，保持「排队的在前、新说的在后」时序。
+            // 运行中新入队的由 step 边界排空处理
+            let drained = { self.runtime.lock().await.claim_next_step() };
+            self.persist_queued_inputs(drained).await;
+            // 触发消息（含附件的多模态消息）；None = 消息已由调用方注入
+            //（子 agent 落定通知 / bash 完成），这里只启动 loop，不再追加。
+            // 一个动作两步：persist 落账本（首条用户消息在回调内部触发物化）
+            // + append 进管理器内存上下文（带来源）
+            if let Some(msg) = initial_message {
+                // UserPromptSubmit hook：block = 拒收本轮；additionalContext = 附加上下文
+                let hooks = self.hooks.read().expect("hooks lock poisoned").clone();
+                let msg = if hooks.has_hooks_for(crate::agent::hooks::HookEvent::UserPromptSubmit) {
+                    let text = msg.text_content().unwrap_or_default().to_string();
+                    let payload = serde_json::json!({
+                        "event": "user_prompt_submit",
+                        "session_id": session_id,
+                        "prompt": text,
+                    });
+                    let outcome = hooks
+                        .run(crate::agent::hooks::HookEvent::UserPromptSubmit, None, &payload)
+                        .await;
+                    if let crate::agent::hooks::HookDecision::Block(reason) = outcome.decision {
+                        return Err(self
+                            .fail_session(AgentError::ProviderError(format!(
+                                "输入被 UserPromptSubmit hook 拒绝：{reason}"
+                            )))
+                            .await);
+                    }
+                    match outcome.additional_context {
+                        Some(ctx) => {
+                            // v1：附加上下文拼在用户消息前部（注入区集成随 hook 批次）
+                            let mut content = vec![ContentBlock::Text {
+                                text: format!("[hook context] {ctx}"),
+                            }];
+                            content.extend(msg.content);
+                            Message { role: msg.role, content }
+                        }
+                        None => msg,
+                    }
+                } else {
+                    msg
+                };
                 (self.persist_fn)(USER_ACTOR, SessionEvent::Message {
                     message: msg.clone(),
                     source: Some(MessageSource::User),
@@ -272,6 +377,13 @@ impl AgentLoop {
         // 会无限重试烧 token——连续 N 步全失败即终止（对标 Codex guardian/rollout 兜底）。
         let mut step = 0u32;
         let mut consecutive_failures = 0u32;
+        // Stop hook 的防死循环计数（连续拒绝超限后放行）
+        let mut stop_denials = 0u32;
+        // 容灾：本轮是否已切过备选模型（只切一次）
+        let mut fallback_tried = false;
+        // token 预算（会话级快照，loop 期间不变）
+        let budget_tokens = self.runtime.lock().await.config.budget_tokens;
+        let mut budget_used = 0u64;
         loop {
             if self.cancel.is_cancelled() {
                 (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Aborted, agent_id: self.agent_id.clone() });
@@ -280,6 +392,12 @@ impl AgentLoop {
                 self.stats.record_cancelled();
                 return Ok(());
             }
+
+            // 排空 steer 队列（step 边界，组装之前——02 末节排空点 1）：
+            // 运行中/审批挂起期间入队的即时纠正，在这个安全点并入本轮输入。
+            // 排空落 InputClaimed 对账；消息本身以正常 user 消息进流
+            let steered = { self.runtime.lock().await.claim_next_step() };
+            self.persist_queued_inputs(steered).await;
 
             let input = self.prepare_step().await;
 
@@ -291,6 +409,70 @@ impl AgentLoop {
             self.advance_phase(&mut phase, Phase::StreamingModel)?;
             let output = match self.stream_model_response(&input).await {
                 Ok(output) => output,
+                Err(AgentError::ContextTooLong(msg)) => {
+                    // 超窗兜底（06-resilience 设计一）：填账 → 就地压缩 →
+                    // 重新组装（旧组装产物已超长，必须重来）→ 重发一次；
+                    // 任一子步不成就走普通失败路径，不做重发（防空转）
+                    tracing::warn!(%msg, "上下文超长：填账 + 就地压缩后重发一次");
+                    let retry = if self.recover_context_overflow(&input).await {
+                        let retry_input = self.prepare_step().await;
+                        self.stream_model_response(&retry_input).await
+                    } else {
+                        Err(AgentError::ContextTooLong(msg))
+                    };
+                    match retry {
+                        Ok(output) => output,
+                        Err(e) => {
+                            (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
+                            self.advance_phase(&mut phase, Phase::Failed)?;
+                            return Err(self.fail_session(e).await);
+                        }
+                    }
+                }
+                Err(AgentError::StreamInterrupted { text, thinking }) => {
+                    // 断流保全（06-resilience 设计二）：已产出内容落盘为
+                    // assistant 消息（保住内容），轮次以可恢复错误收尾——
+                    // 用户回「继续」即可接续。不自动重放：内容会重复
+                    let mut content_blocks = Vec::new();
+                    if !thinking.is_empty() {
+                        content_blocks.push(ContentBlock::Thinking { text: thinking });
+                    }
+                    if !text.is_empty() {
+                        content_blocks.push(ContentBlock::Text { text });
+                    }
+                    let msg = Message {
+                        role: crate::agent::provider::Role::Assistant,
+                        content: content_blocks,
+                    };
+                    (self.persist_fn)(MAIN_ACTOR, SessionEvent::Message { message: msg.clone(), source: None });
+                    self.context_manager.lock().await.append_message(msg, None);
+                    (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
+                    self.advance_phase(&mut phase, Phase::Failed)?;
+                    return Err(self.fail_session(AgentError::ProviderError(
+                        "网络中断：本次已生成的内容已保留，回复「继续」可接续".to_string(),
+                    )).await);
+                }
+                Err(e) if !fallback_tried && self.fallback_input(&input).await.is_some() => {
+                    // 容灾（3.4）：主模型失败（重试已耗尽）且配了备选——切备
+                    // 重试一次（同一份组装产物；备选也败则走普通失败）。只切一次
+                    fallback_tried = true;
+                    let retry_input = self
+                        .fallback_input(&input)
+                        .await
+                        .expect("fallback_input 上面刚判过 Some");
+                    tracing::warn!(error = %e, fallback = %retry_input.model, "主模型失败，切备选模型重试");
+                    let _ = self.event_tx.send(AgentEvent::SystemNotice {
+                        text: format!("主模型调用失败（{e}），已切换备选模型 {} 重试", retry_input.model),
+                    });
+                    match self.stream_model_response(&retry_input).await {
+                        Ok(output) => output,
+                        Err(e2) => {
+                            (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
+                            self.advance_phase(&mut phase, Phase::Failed)?;
+                            return Err(self.fail_session(e2).await);
+                        }
+                    }
+                }
                 Err(e) => {
                     (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
                     self.advance_phase(&mut phase, Phase::Failed)?;
@@ -326,6 +508,17 @@ impl AgentLoop {
             } else {
                 (0, 0)
             };
+            // token 预算（3.4）：input+output 累计超限 → 暂停本轮并给出可操作提示
+            budget_used += (in_tok + out_tok) as u64;
+            if let Some(cap) = budget_tokens
+                && budget_used > cap
+            {
+                (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
+                self.advance_phase(&mut phase, Phase::Failed)?;
+                return Err(self.fail_session(AgentError::ProviderError(format!(
+                    "已到会话 token 预算上限（{cap}）：本轮暂停。调大 wem.json 的 budget_tokens 或开新会话"
+                ))).await);
+            }
             let snap = self.context_manager.lock().await.snapshot();
             let _ = self.event_tx.send(AgentEvent::Usage {
                 input_tokens: in_tok,
@@ -340,6 +533,51 @@ impl AgentLoop {
             self.maybe_schedule_compact(&input.provider, &input.model).await;
 
             if output.tool_calls.is_empty() {
+                // 终止判定（02 末节排空点 2）：followUp 队列非空则不结算——
+                // 取全部作为新输入继续跑（按序），RunSettled 等两队列皆空才发
+                let follows = { self.runtime.lock().await.claim_next_loop() };
+                if !follows.is_empty() {
+                    self.persist_queued_inputs(follows).await;
+                    continue;
+                }
+                // Stop hook（「测试不过不许停」的闸门）：block = 强制继续。
+                // 防死循环：连续 3 次拒绝后第 4 次放行并广播（闸门有效但不锁死会话）
+                {
+                    let hooks = self.hooks.read().expect("hooks lock poisoned").clone();
+                    if hooks.has_hooks_for(crate::agent::hooks::HookEvent::Stop) {
+                        let cwd = {
+                            let rt = self.runtime.lock().await;
+                            rt.config.working_dir.to_string_lossy().into_owned()
+                        };
+                        let payload = serde_json::json!({
+                            "event": "stop",
+                            "session_id": session_id,
+                            "cwd": cwd,
+                        });
+                        let outcome = hooks
+                            .run(crate::agent::hooks::HookEvent::Stop, None, &payload)
+                            .await;
+                        if let crate::agent::hooks::HookDecision::Block(reason) = outcome.decision {
+                            stop_denials += 1;
+                            if stop_denials <= MAX_STOP_DENIALS {
+                                // 强制继续：理由作为新输入并入
+                                let msg = Message::user(format!("[stop hook] {reason}"));
+                                (self.persist_fn)(USER_ACTOR, SessionEvent::Message {
+                                    message: msg.clone(),
+                                    source: Some(MessageSource::User),
+                                });
+                                self.context_manager
+                                    .lock()
+                                    .await
+                                    .append_message(msg, Some(MessageSource::User));
+                                continue;
+                            }
+                            let _ = self.event_tx.send(AgentEvent::SystemNotice {
+                                text: "Stop hook 连续拒绝 3 次，强制结束".into(),
+                            });
+                        }
+                    }
+                }
                 (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Completed, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Completed)?;
                 self.finish_completed().await;
@@ -556,90 +794,128 @@ impl AgentLoop {
         let model = model_name;
         let overrides = input.overrides.clone();
 
-        let mut stream = retry::retry(&self.retry_policy, || {
-            let p = provider.clone();
-            let msgs = messages.clone();
-            let tools = tool_defs.clone();
-            let sys = system.clone();
-            let m = model.clone();
-            let o = overrides.clone();
-            Box::pin(async move {
-                p.stream(&sys, &msgs, &tools, temperature, Some(m.as_str()), o.as_ref()).await
+        // 建立 + 读流（06-resilience 设计二的落点）：
+        // - 建立失败：可重试错误按策略重试；超长错误上抛给 run 层兜底恢复
+        // - 流中断且尚无产出：整请求重试（对用户无感）
+        // - 流中断但已有产出：不重放，以 StreamInterrupted 上抛——
+        //   run 层保全已产出文本、以可恢复错误收尾
+        let mut attempt = 0u32;
+        let (text_response, thinking_response, tool_calls, usage) = loop {
+            let mut stream = match retry::retry(&self.retry_policy, || {
+                let p = provider.clone();
+                let msgs = messages.clone();
+                let tools = tool_defs.clone();
+                let sys = system.clone();
+                let m = model.clone();
+                let o = overrides.clone();
+                Box::pin(async move {
+                    p.stream(&sys, &msgs, &tools, temperature, Some(m.as_str()), o.as_ref()).await
+                })
             })
-        })
-        .await
-        .map_err(|e| AgentError::ProviderError(e.to_string()))?;
-
-        let mut text_response = String::new();
-        let mut thinking_response = String::new();
-        let mut tool_calls: Vec<PendingToolCall> = Vec::new();
-        // 工具调用分槽累积：一步可能并发多个调用（deepseek Responses 恒并行，
-        // 官方文档明说 parallel_tool_calls 参数被忽略），Begin 开槽、Delta 按 id 找槽
-        // 拼参、End 收槽——单槽会在并行流下把前一个调用的参数静默丢弃
-        let mut pending_calls: Vec<PendingToolCall> = Vec::new();
-        let mut usage: Option<TokenUsage> = None;
-
-        loop {
-            tokio::select! {
-                // 用户 Ctrl+C：立即中断流式（不等流结束）—— 否则 agent 在 await LLM 流期间
-                // 不响应取消，要等整段生成完才停，看起来像"没真正中断"
-                _ = self.cancel.cancelled() => {
-                    break;
+            .await
+            {
+                Ok(s) => s,
+                Err(ProviderError::ContextTooLong { message }) => {
+                    return Err(AgentError::ContextTooLong(message));
                 }
-                event_result = stream.next() => {
-                    let Some(event_result) = event_result else { break }; // 流结束
-                    let event = event_result.map_err(|e| AgentError::StreamError(e.to_string()))?;
-                    match event {
-                        StreamEvent::TextDelta { text } => {
-                            if !text.is_empty() {
-                                text_response.push_str(&text);
-                                let _ = self.event_tx.send(AgentEvent::TextDelta { text });
-                            }
-                        }
-                        StreamEvent::ToolCallBegin { id, name } => {
-                            pending_calls.push(PendingToolCall {
-                                id,
-                                name,
-                                args_json: String::new(),
-                            });
-                        }
-                        StreamEvent::ToolCallDelta { id, args_json } => {
-                            // id 匹配优先；空 id（个别 provider 不带）兜底拼到最后开的槽
-                            let slot = if id.is_empty() {
-                                pending_calls.last_mut()
-                            } else {
-                                pending_calls.iter_mut().rev().find(|tc| tc.id == id)
-                            };
-                            if let Some(tc) = slot {
-                                tc.args_json.push_str(&args_json);
-                            }
-                        }
-                        StreamEvent::ToolCallEnd { id } => {
-                            // 空 id = 全部收口（Chat 协议 finish_reason 语义）；非空按 id 收。
-                            // 收出的顺序 = Begin 序，与请求回传顺序一致
-                            let mut i = 0;
-                            while i < pending_calls.len() {
-                                if id.is_empty() || pending_calls[i].id == id {
-                                    tool_calls.push(pending_calls.remove(i));
-                                } else {
-                                    i += 1;
+                Err(e) => return Err(AgentError::ProviderError(e.to_string())),
+            };
+
+            let mut text_response = String::new();
+            let mut thinking_response = String::new();
+            let mut tool_calls: Vec<PendingToolCall> = Vec::new();
+            // 工具调用分槽累积：一步可能并发多个调用（deepseek Responses 恒并行，
+            // 官方文档明说 parallel_tool_calls 参数被忽略），Begin 开槽、Delta 按 id 找槽
+            // 拼参、End 收槽——单槽会在并行流下把前一个调用的参数静默丢弃
+            let mut pending_calls: Vec<PendingToolCall> = Vec::new();
+            let mut usage: Option<TokenUsage> = None;
+            let mut stream_error: Option<ProviderError> = None;
+
+            loop {
+                tokio::select! {
+                    // 用户 Ctrl+C：立即中断流式（不等流结束）—— 否则 agent 在 await LLM 流期间
+                    // 不响应取消，要等整段生成完才停，看起来像"没真正中断"
+                    _ = self.cancel.cancelled() => {
+                        break;
+                    }
+                    event_result = stream.next() => {
+                        let Some(event_result) = event_result else { break }; // 流结束
+                        let event = match event_result {
+                            Ok(ev) => ev,
+                            // 流中断不再直接失败：记下错误，循环外按「有无产出」
+                            // 决定整请求重试（无产出）或保全收尾（有产出）
+                            Err(e) => { stream_error = Some(e); break; }
+                        };
+                        match event {
+                            StreamEvent::TextDelta { text } => {
+                                if !text.is_empty() {
+                                    text_response.push_str(&text);
+                                    let _ = self.event_tx.send(AgentEvent::TextDelta { text });
                                 }
                             }
+                            StreamEvent::ToolCallBegin { id, name } => {
+                                pending_calls.push(PendingToolCall {
+                                    id,
+                                    name,
+                                    args_json: String::new(),
+                                });
+                            }
+                            StreamEvent::ToolCallDelta { id, args_json } => {
+                                // id 匹配优先；空 id（个别 provider 不带）兜底拼到最后开的槽
+                                let slot = if id.is_empty() {
+                                    pending_calls.last_mut()
+                                } else {
+                                    pending_calls.iter_mut().rev().find(|tc| tc.id == id)
+                                };
+                                if let Some(tc) = slot {
+                                    tc.args_json.push_str(&args_json);
+                                }
+                            }
+                            StreamEvent::ToolCallEnd { id } => {
+                                // 空 id = 全部收口（Chat 协议 finish_reason 语义）；非空按 id 收。
+                                // 收出的顺序 = Begin 序，与请求回传顺序一致
+                                let mut i = 0;
+                                while i < pending_calls.len() {
+                                    if id.is_empty() || pending_calls[i].id == id {
+                                        tool_calls.push(pending_calls.remove(i));
+                                    } else {
+                                        i += 1;
+                                    }
+                                }
+                            }
+                            StreamEvent::ThinkingDelta { text } => {
+                                // 思考链：全文累积落历史（工具步必须回传，见
+                                // message.rs），同时实时广播给 UI 渲染思考块
+                                thinking_response.push_str(&text);
+                                let _ = self.event_tx.send(AgentEvent::ThinkingDelta { text });
+                            }
+                            StreamEvent::Done { usage: u } => { usage = Some(u); break; }
                         }
-                        StreamEvent::ThinkingDelta { text } => {
-                            // 思考链：全文累积落历史（工具步必须回传，见
-                            // message.rs），同时实时广播给 UI 渲染思考块
-                            thinking_response.push_str(&text);
-                            let _ = self.event_tx.send(AgentEvent::ThinkingDelta { text });
-                        }
-                        StreamEvent::Done { usage: u } => { usage = Some(u); break; }
                     }
                 }
             }
-        }
 
-        // 收口：残槽（End 事件缺失——流被取消或异常中断时）也计入本步，避免静默丢失
-        tool_calls.append(&mut pending_calls);
+            // 收口：残槽（End 事件缺失——流被取消或异常中断时）也计入本步，避免静默丢失
+            tool_calls.append(&mut pending_calls);
+
+            let Some(e) = stream_error else {
+                break (text_response, thinking_response, tool_calls, usage);
+            };
+            // 流中断：已有产出不重放（内容会重复、界面撕裂）——保全后由 run
+            // 层落盘收尾；尚无产出按可重试处理，整请求重来（对用户无感）
+            if !text_response.is_empty() || !thinking_response.is_empty() {
+                return Err(AgentError::StreamInterrupted {
+                    text: text_response,
+                    thinking: thinking_response,
+                });
+            }
+            if attempt >= self.retry_policy.max_retries {
+                return Err(AgentError::StreamError(e.to_string()));
+            }
+            attempt += 1;
+            tracing::warn!(attempt, error = ?e, "流中断且尚无产出，整请求重试");
+            tokio::time::sleep(self.retry_policy.backoff(attempt)).await;
+        };
 
         Ok(ModelOutput {
             text_response,
@@ -799,6 +1075,77 @@ impl AgentLoop {
         ordered
     }
 
+    /// 排空排队的输入（steer / followUp 的消费点）：每条走正常 user 消息
+    /// 路径（落流 + 进内存上下文），再落 InputClaimed 对账——排空不单独
+    /// 广播，消息本身以正常 user 消息出现在流里（02 末节）
+    async fn persist_queued_inputs(&self, inputs: Vec<crate::agent::runtime::QueuedInput>) {
+        if inputs.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = inputs.iter().map(|i| i.id.clone()).collect();
+        for input in inputs {
+            // 入队时消息已构造完整（含多模态附件块）——排空直接落流
+            let msg = input.message;
+            (self.persist_fn)(USER_ACTOR, SessionEvent::Message {
+                message: msg.clone(),
+                source: Some(MessageSource::User),
+            });
+            self.context_manager
+                .lock()
+                .await
+                .append_message(msg, Some(MessageSource::User));
+        }
+        (self.persist_fn)(MAIN_ACTOR, SessionEvent::InputClaimed { ids });
+    }
+
+    /// 备选模型的 StepInput（容灾切备用）。无备选、备选未注册、或当前
+    /// 已是备选时返回 None——同一份组装产物复用，不重新组装
+    async fn fallback_input(&self, input: &StepInput) -> Option<StepInput> {
+        let fb_model = {
+            let rt = self.runtime.lock().await;
+            rt.config.fallback_model.clone()?
+        };
+        if fb_model == input.model {
+            return None;
+        }
+        let provider = {
+            let registry = self.registry.read().expect("registry lock poisoned");
+            registry.resolve(&fb_model)?.provider.clone()
+        };
+        Some(StepInput {
+            model: fb_model,
+            provider: Some(provider),
+            temperature: input.temperature,
+            overrides: input.overrides.clone(),
+            context: input.context.clone(),
+        })
+    }
+
+    /// 超窗恢复（06-resilience 设计一）：填账 → 就地压缩。重发由调用方做——
+    /// 压缩改变的是管理器的内存上下文，必须重新组装（旧组装产物已超长）。
+    /// 返回是否完成；未完成时调用方走普通失败路径，不做重发
+    async fn recover_context_overflow(&self, input: &StepInput) -> bool {
+        let Some(provider) = input.provider.clone() else { return false };
+        // 填账：provider 报告超长说明真实用量已到边际，把账填满到窗口上限——
+        // 压缩后的重新组装在 hard 线预判里据此正确判断
+        self.context_manager.lock().await.usage_fill_to_max();
+        let model = input.model.clone();
+        let persist = self.persist_fn.clone();
+        match self
+            .context_manager
+            .lock()
+            .await
+            .compact(MAIN_ACTOR, provider.as_ref(), &model, &persist)
+            .await
+        {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(error = %e, "超窗恢复的压缩失败，放弃重发");
+                false
+            }
+        }
+    }
+
     async fn fail_session(&self, err: AgentError) -> AgentError {
         {
             self.runtime.lock().await.finish_request();
@@ -809,5 +1156,19 @@ impl AgentLoop {
         });
         self.stats.record_error();
         err
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// panic 隔离的提取器：&str 与 String 两种 payload 都还原为可读文案
+    #[test]
+    fn panic_message_reads_both_payloads() {
+        let p = std::panic::catch_unwind(|| panic!("boom")).unwrap_err();
+        let p2 = std::panic::catch_unwind(|| panic!("{}", String::from("owned"))).unwrap_err();
+        assert_eq!(panic_message(&p), "boom");
+        assert_eq!(panic_message(&p2), "owned");
     }
 }

@@ -1,0 +1,35 @@
+/* webview 样式入口：Tailwind v4 + 共享设计变量（wem-web 的 tokens.css 原样复用） */
+@import 'tailwindcss';
+@import '../../../wem-web/src/renderer/src/tokens.css';
+
+/* 暗色切换机制与 wem-web 一致（html.dark 由 main.tsx 按宿主主题设） */
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+
+/* webview 无窗口管理：整屏不滚动，内部面板自理 */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}

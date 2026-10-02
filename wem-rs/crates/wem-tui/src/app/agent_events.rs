@@ -92,16 +92,6 @@ impl App {
         self.chat.push_entry(ChatEntry::SystemInfo { text });
     }
 
-    /// 排队消息转正：回复结束（Done/Error）后把 queued 转入 pending 管线，
-    /// tick 自动发出（对齐 Claude Code 的排队发送语义）
-    fn release_queued(&mut self) {
-        if let Some(q) = self.agent.queued_message.take() {
-            self.chat.push_entry(ChatEntry::UserMessage { text: q.clone() });
-            self.agent.pending_message = Some(q);
-            self.phase = AppPhase::Thinking;
-        }
-    }
-
     fn check_cancel_timeout(&mut self) {
         if self.phase == AppPhase::Cancelling
             && let Some(started) = self.agent.cancel_started
@@ -140,8 +130,8 @@ impl App {
     fn handle_agent_event(&mut self, event: AgentEvent) {
         if self.phase == AppPhase::Cancelling {
             match event {
-                AgentEvent::RunSettled => { self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; self.release_queued(); }
-                AgentEvent::Error { message } => { self.chat.push_entry(ChatEntry::Error { text: message }); self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; self.release_queued(); }
+                AgentEvent::RunSettled => { self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; }
+                AgentEvent::Error { message } => { self.chat.push_entry(ChatEntry::Error { text: message }); self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; }
                 _ => {}
             }
             return;
@@ -158,20 +148,19 @@ impl App {
                 self.chat.push_entry(ChatEntry::ToolCard {
                     id, name, args_summary: summary,
                     status: ToolCallStatus::Running, result: None,
+                    summary: None, progress: None,
                     started: std::time::Instant::now(),
                 });
                 self.phase = AppPhase::ExecutingTools;
             }
-            AgentEvent::ToolProgress { call_id: _, text } => {
-                // 工具执行中的进度（emit 出口）：暂以提示条轻量呈现；
-                // 挂到工具卡片内的进度行待渲染统一时做（02 第七章实施注）
-                self.chat.push_entry(ChatEntry::SystemInfo { text });
+            AgentEvent::ToolProgress { call_id, text } => {
+                // 工具执行中的进度（emit 出口）：写进对应卡的进度行，不进消息流
+                self.chat.set_tool_progress(&call_id, text);
             }
-            AgentEvent::ToolCallEnd { id, result_summary, is_error, .. } => {
-                // summary 字段（工具生成的界面摘要）暂不消费：渲染层仍按
-                // 工具名分支算摘要（ui/chat.rs 的 tool_summary），待渲染
-                // 统一时切换为直接用事件里的 summary
-                self.chat.finish_tool(&id, result_summary, is_error);
+            AgentEvent::ToolCallEnd { id, result_summary, summary, is_error } => {
+                // 摘要直接用工具自报的 summary（客户端不按工具名分派；
+                // 历史重建的卡没有 summary，渲染层退回按名计算）
+                self.chat.finish_tool(&id, result_summary, is_error, summary);
             }
             // 单 loop 结束：UI 无动作；事件为 hook/扩展提供 loop 边界信号
             AgentEvent::LoopEnd => {}
@@ -186,10 +175,15 @@ impl App {
             }
             // 权限审批必须强制跳底：不跳用户看不到审批提示，
             // 对话会卡在 WaitingPermission 无法继续
-            AgentEvent::PermissionRequired { message, suggestions, .. } => {
+            AgentEvent::PermissionRequired { tool_name, args, message, suggestions, .. } => {
                 self.phase = AppPhase::WaitingPermission;
                 self.agent.pending_approval = None;
-                self.agent.pending_permission_ctx = Some(super::PendingPermissionCtx { message: message.clone(), suggestions });
+                self.agent.pending_permission_ctx = Some(super::PendingPermissionCtx {
+                    tool_name,
+                    args,
+                    message: message.clone(),
+                    suggestions,
+                });
                 self.chat.push_entry(ChatEntry::SystemInfo { text: format!("🔑 {}", message) });
                 self.scroll.auto_follow = true;
             }
@@ -209,12 +203,26 @@ impl App {
                 }
                 self.chat.push_entry(ChatEntry::SystemInfo { text: format!("ℹ {text}") });
             }
+            // 计划更新：存下全量计划，输入框上方渲染进度行（不进消息流）
+            AgentEvent::PlanUpdated { plan } => {
+                self.plan = Some(plan);
+            }
+            // 提问（ask_user）：进入浮层态逐题选择（↑↓ 移动、Enter 确认、Esc 放弃）
+            AgentEvent::UserQuestionRequired { questions } => {
+                self.phase = AppPhase::WaitingQuestion;
+                self.agent.pending_question = Some(super::agent_comm::PendingQuestionCtx {
+                    questions,
+                    current: 0,
+                    answers: Vec::new(),
+                    cursor: 0,
+                });
+                self.scroll.auto_follow = true;
+            }
             AgentEvent::RunSettled => {
                 self.chat.finalize_streaming();
                 self.phase = AppPhase::Idle;
                 self.agent.rx = None;
                 self.agent.cancel_started = None;
-                self.release_queued();
             }
             AgentEvent::Error { message } => {
                 self.chat.finalize_streaming();
@@ -222,7 +230,6 @@ impl App {
                 self.phase = AppPhase::Idle;
                 self.agent.rx = None;
                 self.agent.cancel_started = None;
-                self.release_queued();
             }
         }
     }
@@ -231,8 +238,12 @@ impl App {
         let Some(text) = self.agent.pending_message.take() else { return };
         // 用户主动发送自己的消息：跟随到自己的消息（区别于"新内容被动到达"）
         self.scroll.auto_follow = true;
-        // 空内容不允许发出（UI 已拦，这里兜底防内部路径把空消息送进 loop）
-        if text.trim().is_empty() {
+        // @图片路径 → 附件（TUI 的多模态入口：终端没有拖拽/剪贴板图通道，
+        // 文本路径是唯一入口）；拆出的 token 不再进消息文本
+        let (text, attachments) = super::split_image_refs(&text, &self.env.working_dir);
+        // 空内容不允许发出（UI 已拦，这里兜底防内部路径把空消息送进 loop；
+        // 空文本但有附件 = 只发图，放行）
+        if text.trim().is_empty() && attachments.is_empty() {
             self.phase = crate::app::AppPhase::Idle;
             return;
         }
@@ -251,8 +262,14 @@ impl App {
         // 每条消息必须换新 id——复用常量会让第二条消息起全部被判重复拒绝
         self.agent.request_seq += 1;
         let request_id = format!("cli-{}", self.agent.request_seq);
-        match self.agent.client.start_chat(&self.agent.session_id, &text, &request_id).await {
-            Ok(rx) => self.agent.rx = Some(rx),
+        match self.agent.client.start_chat(&self.agent.session_id, &text, &request_id, attachments).await {
+            // 忙时投递（服务端入队）会返回新订阅——保留现有接收端不换：
+            // 换新订阅会丢掉替换瞬间还在管道里的事件（视觉上少几帧流式）
+            Ok(rx) => {
+                if self.agent.rx.is_none() {
+                    self.agent.rx = Some(rx);
+                }
+            }
             Err(e) => {
                 self.chat.push_entry(ChatEntry::Error { text: format!("Failed to start chat: {}", e) });
                 self.phase = AppPhase::Idle;
@@ -273,6 +290,22 @@ impl App {
         match self.agent.client.resolve_permission(&self.agent.session_id, &decision).await {
             Ok(()) => self.chat.push_entry(ChatEntry::SystemInfo { text: label }),
             Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("审批失败：{}", e) }),
+        }
+    }
+
+    /// 发送提问的回答（tick 消费 pending_question_answer）
+    pub async fn send_pending_question(&mut self) {
+        use super::agent_comm::QuestionAnswer;
+        let Some(answer) = self.agent.pending_question_answer.take() else { return };
+        self.agent.pending_question = None;
+        self.phase = AppPhase::ExecutingTools;
+        let (answers, label) = match &answer {
+            QuestionAnswer::Picked(a) => (Some(a.clone()), format!("✓ 已回答（{} 问）", a.len())),
+            QuestionAnswer::Dismissed => (None, "（跳过提问）".to_string()),
+        };
+        match self.agent.client.resolve_question(&self.agent.session_id, answers).await {
+            Ok(()) => self.chat.push_entry(ChatEntry::SystemInfo { text: label }),
+            Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("回答失败：{}", e) }),
         }
     }
 

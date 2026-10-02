@@ -38,6 +38,21 @@ pub struct PendingApproval {
     pub tx: tokio::sync::oneshot::Sender<wem_protocol::permission::ApprovalDecision>,
 }
 
+/// 等待用户回答的提问（ask_user；与审批并列的交互槽，同一时刻至多一个挂起）
+pub struct PendingQuestion {
+    /// 回执 = 每问的选中索引（按问序）
+    pub tx: tokio::sync::oneshot::Sender<Vec<usize>>,
+}
+
+/// 排队中的输入（02 末节：steer = 下个 step 并入，followUp = 下个 loop 续跑）
+#[derive(Debug, Clone)]
+pub struct QueuedInput {
+    /// 入队事件（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
+    pub id: String,
+    /// 完整消息（含多模态附件块——入队时就已构造好，排空直接落流）
+    pub message: wem_protocol::message::Message,
+}
+
 /// AgentRuntime 的执行依赖——起 loop 需要的外部资源（构造时注入）。
 /// 主/子同型，run 复用；差异只在出生时的身份/能力/输出端
 #[derive(Clone)]
@@ -79,6 +94,13 @@ pub struct AgentRuntime {
     pub state: AgentState,
     /// 当前等待审批的工具调用
     pub pending_approval: Option<PendingApproval>,
+    /// 当前等待回答的提问（ask_user）
+    pub pending_question: Option<PendingQuestion>,
+    /// 排队输入（忙时投递）：steer 队列在 step 边界并入本轮，
+    /// followUp 队列在 loop 终止判定时续跑。排队与出队各自落事件
+    ///（InputQueued / InputClaimed），崩溃恢复靠重放
+    pub next_step_queue: std::collections::VecDeque<QueuedInput>,
+    pub next_loop_queue: std::collections::VecDeque<QueuedInput>,
     /// 当前轮的取消令牌（每轮 start 时替换；abort 只取消当前轮）
     pub cancel: CancellationToken,
     /// 会话级生命周期令牌：后台维护任务（后台压缩等）挂它。与 cancel 的
@@ -123,6 +145,9 @@ impl AgentRuntime {
             context_manager,
             state: AgentState::Idle,
             pending_approval: None,
+            pending_question: None,
+            next_step_queue: std::collections::VecDeque::new(),
+            next_loop_queue: std::collections::VecDeque::new(),
             cancel: CancellationToken::new(),
             session_cancel,
             deps,
@@ -159,7 +184,9 @@ impl AgentRuntime {
     pub async fn run(
         runtime: Arc<Mutex<Self>>,
         session_id: String,
-        user_msg: String,
+        // 触发消息（含附件的多模态消息）；None = 消息已由调用方注入
+        //（子 agent 落定通知 / bash 完成 / 排空迁移），这里只启动 loop
+        initial_message: Option<wem_protocol::message::Message>,
         on_done: Option<DoneCallback>,
     ) {
         // 一次短锁取齐起 loop 要的东西（clone Arc 后立即放锁，不跨 await）
@@ -187,7 +214,7 @@ impl AgentRuntime {
         );
         let me = runtime.clone();
         tokio::spawn(async move {
-            let _ = loop_runner.run(user_msg).await;
+            let _ = loop_runner.run(initial_message).await;
             // 收尾回 Idle（主/子都——下次 start 从 Idle 转 Running）。
             // 带代数检查：这一轮结束后如果已经有人起新一轮（代数变了），
             // 说明 Running 是新一轮的——不能盖
@@ -204,6 +231,37 @@ impl AgentRuntime {
     }
 
     pub fn set_state(&mut self, state: AgentState) { self.state = state; }
+
+    /// 入队（忙时投递）：返回排队位次（1-based；「已排队：第 N 位」提示用）
+    pub fn enqueue_input(
+        &mut self,
+        delivery: wem_protocol::session::DeliveryMode,
+        id: String,
+        message: wem_protocol::message::Message,
+    ) -> usize {
+        let q = match delivery {
+            wem_protocol::session::DeliveryMode::Steer => &mut self.next_step_queue,
+            wem_protocol::session::DeliveryMode::FollowUp => &mut self.next_loop_queue,
+        };
+        q.push_back(QueuedInput { id, message });
+        q.len()
+    }
+
+    /// 排空 steer 队列（step 边界，组装之前）
+    pub fn claim_next_step(&mut self) -> Vec<QueuedInput> {
+        self.next_step_queue.drain(..).collect()
+    }
+
+    /// 排空 followUp 队列（loop 终止判定；非空则不结算、续跑）
+    pub fn claim_next_loop(&mut self) -> Vec<QueuedInput> {
+        self.next_loop_queue.drain(..).collect()
+    }
+
+    /// abort 清理（02 末节 abort 语义）：过时的即时纠正没有意义，清空 steer；
+    /// followUp 保留——拼着的话等下次显式 send 时按序消费，不自动续跑
+    pub fn clear_next_step(&mut self) {
+        self.next_step_queue.clear();
+    }
 
     pub fn begin_request(&mut self, request_id: Option<String>) { self.active_request_id = request_id; }
     pub fn active_request_id(&self) -> Option<&str> { self.active_request_id.as_deref() }

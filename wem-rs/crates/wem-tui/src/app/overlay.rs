@@ -26,6 +26,17 @@ pub enum OverlayKind {
     Agents,
     /// 子 agent 二级视图（数据源 sub_agents.viewing）
     AgentDetail,
+    /// /rewind 编辑快照点列表（数据源 picker.snapshots）
+    Rewind,
+}
+
+/// 快照点列表项（/rewind 浮层数据源）
+#[derive(Debug, Clone)]
+pub struct RewindItem {
+    pub id: String,
+    pub created_at: String,
+    /// 涉及文件的绝对路径（展示用；过长的由渲染层截断）
+    pub files: Vec<String>,
 }
 
 /// Session 浮层的列表范围（对齐 Codex 的 Cwd ↔ All；Tab 切换）
@@ -60,6 +71,12 @@ pub struct OverlayState {
     pub pending_permissions: bool,
     pub pending_compact: bool,
     pub pending_diff: bool,
+    /// /rewind 快照点列表（拉取后常驻）
+    pub snapshots: Vec<RewindItem>,
+    /// /rewind 选中后待执行的恢复（tick 异步消费）
+    pub pending_rewind: Option<String>,
+    /// /rewind 打开请求（tick 拉列表后开浮层）
+    pub pending_rewind_picker: bool,
 }
 
 impl OverlayState {
@@ -80,6 +97,9 @@ impl OverlayState {
             pending_permissions: false,
             pending_compact: false,
             pending_diff: false,
+            snapshots: Vec::new(),
+            pending_rewind: None,
+            pending_rewind_picker: false,
         }
     }
 

@@ -54,6 +54,15 @@ impl EnvironmentSnapshot {
             s.push_str(&format!("  git_branch: {branch}{dirty}\n"));
         }
         s.push_str(&format!("  mode: {}（全自动执行；deny 规则与危险路径仍会被拦截）\n", self.permission_mode));
+        // IDE 上下文（客户端渲染好的 <wem_context source="ide"> 块，含当前文件/光标/选区）：
+        // 首组装随快照进 system；之后变化走 update 注入（快照整体比较触发）
+        if let Some(ide) = &self.ide_context
+            && !ide.trim().is_empty()
+        {
+            s.push('\n');
+            s.push_str(ide.trim());
+            s.push('\n');
+        }
         s.push_str("</environment>");
         s
     }
@@ -67,5 +76,37 @@ impl EnvironmentSnapshot {
                 .trim_start_matches("<environment>\n")
                 .trim_end_matches("</environment>")
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// IDE 上下文进环境段：有值渲染、None 与空白不产生空块
+    #[test]
+    fn ide_context_rendered_into_section() {
+        let mut env = EnvironmentSnapshot { working_dir: "/p".into(), ..Default::default() };
+        assert!(!env.initial_section().contains("wem_context"), "无上下文时不渲染");
+
+        env.ide_context = Some("<wem_context source=\"ide\">active_file: a.rs</wem_context>".into());
+        let s = env.initial_section();
+        assert!(s.contains("<wem_context source=\"ide\">"));
+        assert!(s.contains("active_file: a.rs"));
+
+        env.ide_context = Some("   ".into());
+        assert!(!env.initial_section().contains("wem_context"), "空白内容不渲染");
+    }
+
+    /// 快照整体比较（diff_environment 的口径）：ide_context 变化必须触发差异
+    #[test]
+    fn ide_context_change_differs_snapshot() {
+        let base = EnvironmentSnapshot { working_dir: "/p".into(), ..Default::default() };
+        let with_ide = EnvironmentSnapshot {
+            working_dir: "/p".into(),
+            ide_context: Some("x".into()),
+            ..Default::default()
+        };
+        assert_ne!(base, with_ide);
     }
 }

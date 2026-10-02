@@ -39,7 +39,9 @@ pub struct AssembleRequest {
 
 /// 组装产物：本次行动发给 LLM 的上下文。只装给模型的东西（system /
 /// messages / tool_defs）——计量快照与压缩警告位不在这里：前者按需从
-/// snapshot() 取，后者由 take_compact_stalled() 取走
+/// snapshot() 取，后者由 take_compact_stalled() 取走。
+/// Clone：容灾切备选模型时复用同一份组装产物（不重新组装）
+#[derive(Clone)]
 pub struct AssembledContext {
     pub system: String,
     pub messages: Vec<Message>,
@@ -84,6 +86,9 @@ pub struct ContextManager {
     /// 用户上下文（打开的文档 / IDE 集成；环境层的来源。归这里不归
     /// AgentRuntime——它是环境信息，与组装同域）
     user_context: wem_protocol::session::UserContext,
+    /// 项目说明书（AGENTS.md 系列）缓存：会话首个 step 加载一次，
+    /// 之后组装热路径不再做文件 IO（说明书在会话期视作稳定）
+    project_doc: Option<String>,
 }
 
 impl ContextManager {
@@ -103,7 +108,17 @@ impl ContextManager {
             context: Vec::new(),
             last_environment: None,
             user_context: wem_protocol::session::UserContext::default(),
+            project_doc: None,
         }
+    }
+
+    /// 项目说明书（首个 step 加载一次并缓存；无文件时为空串）。
+    /// pipeline 组装时调用，注入 system 静态段尾部
+    pub(crate) async fn project_doc(&mut self, working_dir: &std::path::Path) -> &str {
+        if self.project_doc.is_none() {
+            self.project_doc = Some(super::project_doc::load(working_dir).await);
+        }
+        self.project_doc.as_deref().unwrap_or("")
     }
 
     /// 用户上下文（loop 组装读；环境层来源）
@@ -199,6 +214,11 @@ impl ContextManager {
     /// 快照：TUI ctx% 与 AgentEvent::Usage 的单一来源（含后台压缩状态）
     pub fn snapshot(&self) -> UsageSnapshot {
         self.usage_state.snapshot(self.max_context_tokens, self.compact_status())
+    }
+
+    /// 记账填满（超窗兜底：provider 报告超长后由 loop 调用，见 usage.rs 的同名方法）
+    pub(crate) fn usage_fill_to_max(&mut self) {
+        self.usage_state.fill_to_max(self.max_context_tokens);
     }
 
     // ─── 后台压缩（v2：后台预备 + step 边界替换）────────────────────

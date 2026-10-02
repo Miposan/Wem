@@ -92,6 +92,8 @@ fn warn_legacy_db(cfg: &Config) {
 }
 
 async fn build_tools(cfg: &Config, store: Arc<SqliteStore>, db: &wem_core::repo::Db) -> ToolRegistry {
+    // shell 覆盖注入（wem.json [agent].shell；core 不读配置——装配方喂）
+    wem_core::agent::tools::shell_ops::set_shell_override(cfg.agent.shell.clone());
     let mut registry = ToolRegistry::new();
     registry.set_store(store);
     // 后台 bash 持久登记 + 启动恢复（残留 running → interrupted：进程随旧 daemon 已死）
@@ -137,6 +139,10 @@ fn build_daemon_state(session_manager: Arc<SessionManager>, cfg: &Config) -> Arc
     Arc::new(DaemonState {
         session_manager,
         audio: std::sync::Arc::new(std::sync::RwLock::new(cfg.audio.clone())),
+        agent_defaults: std::sync::Arc::new(std::sync::RwLock::new(crate::state::AgentDefaults {
+            fallback_model: cfg.agent.fallback_model.clone(),
+            budget_tokens: cfg.agent.budget_tokens,
+        })),
     })
 }
 

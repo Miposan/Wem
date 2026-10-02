@@ -22,9 +22,10 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{
-    FsTool, Tool, ToolContext, ToolResult, file_ops::resolve_path, parse_tool_args, schema_for};
+    FsTool, Tool, ToolContext, ToolResult, edit_guard, file_ops::resolve_path, parse_tool_args,
+    schema_for};
 
-/// harness 限制：单个 patch 最大文件数（超过则警告但允许）
+/// harness 限制：单个 patch 最大文件数（超过直接拒绝，提示拆包）
 const MAX_FILES_PER_PATCH: usize = 20;
 
 // ─── 数据模型 ──────────────────────────────────────────────────
@@ -195,7 +196,8 @@ fn parse_add_content(lines: &[&str], start: usize) -> (String, usize) {
         {
             break;
         }
-        content_lines.push(line.to_string());
+        // 剥前导 '+'（codex 语法要求每行带 +；无 + 的写法也接受）
+        content_lines.push(line.strip_prefix('+').unwrap_or(line).to_string());
         i += 1;
     }
 
@@ -242,17 +244,16 @@ async fn execute_patch(ops: &[FileOp], ctx: &ToolContext) -> Vec<FileResult> {
 async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileResult {
     let full_path = resolve_path(path, &ctx.env.working_dir);
 
-    // 修改检测：文件被外部改过 → 拒绝（文件不存在 → 后续 read 报错）
-    if let Ok(meta) = tokio::fs::metadata(&full_path).await
-        && let Ok(mtime) = meta.modified()
-        && let Err(msg) = ctx.resources.file_tracker.verify(&ctx.ident.session_id, &full_path, mtime)
-    {
+    // 修改检测（edit_guard 共享）：外部改过或本会话未读过 → 拒绝
+    if let Err(msg) = edit_guard::verify_before_edit(ctx, &full_path).await {
         return FileResult {
             path: path.to_string(),
             success: false,
             message: msg,
         };
     }
+    // 落盘前存快照（撤销的数据层；本轮首编辑开点、同文件一次）
+    (ctx.resources.snapshot)(&full_path);
 
     // 读取文件内容
     let mut content = match tokio::fs::read_to_string(&full_path).await {
@@ -270,18 +271,30 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
     // 检测到 CRLF 时，hunk 的 old/new 文本的 \n 转 \r\n 再匹配，写回保持原格式。
     let crlf = content.contains("\r\n");
 
-    // 逐 hunk 应用（在内存中，不写入磁盘）
+    // 逐 hunk 应用（在内存中，不写入磁盘）。失败信息带该 hunk 的首行摘要——
+    // 模型能定点修正而不是整文件重猜
     let mut changes = 0;
     for (idx, hunk) in hunks.iter().enumerate() {
         let old = if crlf { hunk.old_text.replace('\n', "\r\n") } else { hunk.old_text.clone() };
         let new = if crlf { hunk.new_text.replace('\n', "\r\n") } else { hunk.new_text.clone() };
+        let head: String = old.lines().next().unwrap_or("").chars().take(60).collect();
+        if old.is_empty() {
+            return FileResult {
+                path: path.to_string(),
+                success: false,
+                message: format!(
+                    "Hunk {}: pure-insert hunk without context — include a few surrounding lines so it can be located",
+                    idx + 1
+                ),
+            };
+        }
         let count = content.matches(&old).count();
         if count == 0 {
             return FileResult {
                 path: path.to_string(),
                 success: false,
                 message: format!(
-                    "Hunk {} failed: context not found. Re-read the file and retry.",
+                    "Hunk {} failed: context not found (starts with: {head:?}). Re-read the file and retry.",
                     idx + 1
                 ),
             };
@@ -291,8 +304,8 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
                 path: path.to_string(),
                 success: false,
                 message: format!(
-                    "Hunk {} failed: context matches {} places (ambiguous). Add more surrounding lines.",
-                    idx + 1, count
+                    "Hunk {} failed: context matches {count} places (ambiguous, starts with: {head:?}). Add more surrounding lines.",
+                    idx + 1
                 ),
             };
         }
@@ -303,15 +316,14 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
     // 全部 hunk 成功 → 写入磁盘
     match tokio::fs::write(&full_path, &content).await {
         Ok(()) => {
-            // 更新 tracker
-            if let Ok(meta) = tokio::fs::metadata(&full_path).await
-                && let Ok(mtime) = meta.modified() {
-                    ctx.resources.file_tracker.touch(&ctx.ident.session_id, full_path.clone(), mtime);
-                }
+            edit_guard::touch_after_edit(ctx, &full_path).await;
             FileResult {
                 path: path.to_string(),
                 success: true,
-                message: format!("Applied {} hunk(s) in {}:\n{}", changes, path, compute_diff(&original, &content)),
+                message: format!(
+                    "Applied {} hunk(s) in {}:\n{}",
+                    changes, path, edit_guard::compute_diff(&original, &content)
+                ),
             }
         }
         Err(e) => FileResult {
@@ -320,59 +332,6 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
             message: format!("Failed to write: {}", e),
         },
     }
-}
-
-/// 计算行级 unified diff（git 风格：@@ hunk 头 + 行号，含上下文与统计）。
-///
-/// 输出格式：
-///   +N −M                          （统计行）
-///   @@ -start,len +start,len @@    （hunk 头，3 行上下文）
-///      行号  内容                  （上下文行）
-///   -行号  内容                    （删除行）
-///   +行号  内容                    （新增行）
-///
-/// 行号来自 similar 的 old_index/new_index（1-based），
-/// 供模型引用"改的是第几行"，也让 UI 渲染更清晰。
-fn compute_diff(old: &str, new: &str) -> String {
-    use similar::{ChangeTag, TextDiff};
-    let diff = TextDiff::from_lines(old, new);
-    let mut added = 0u32;
-    let mut deleted = 0u32;
-
-    // 先统计变更数
-    for change in diff.iter_all_changes() {
-        match change.tag() {
-            ChangeTag::Insert => added += 1,
-            ChangeTag::Delete => deleted += 1,
-            ChangeTag::Equal => {}
-        }
-    }
-
-    let mut out = String::new();
-    out.push_str(&format!("+{} −{}", added, deleted));
-
-    // 按 grouped_ops 分 hunk（3 行上下文），每 hunk 输出 git 风格 @@ 头 + 带行号的行
-    for group in diff.grouped_ops(3) {
-        let first_old = group[0].old_range();
-        let first_new = group[0].new_range();
-        let old_start = first_old.start + 1;
-        let new_start = first_new.start + 1;
-        let old_len = group.last().unwrap().old_range().end - first_old.start;
-        let new_len = group.last().unwrap().new_range().end - first_new.start;
-        out.push_str(&format!("\n@@ -{old_start},{old_len} +{new_start},{new_len} @@"));
-        for op in &group {
-            for change in diff.iter_changes(op) {
-                // 前缀 + 行号（删除行用旧行号、新增行用新行号、上下文行任取）
-                let (prefix, lineno) = match change.tag() {
-                    ChangeTag::Insert => ('+', change.new_index().map(|i| i + 1).unwrap_or(0)),
-                    ChangeTag::Delete => ('-', change.old_index().map(|i| i + 1).unwrap_or(0)),
-                    ChangeTag::Equal => (' ', change.old_index().map(|i| i + 1).unwrap_or(0)),
-                };
-                out.push_str(&format!("\n{prefix}{lineno:>4} {}", change.value().trim_end()));
-            }
-        }
-    }
-    out
 }
 
 /// 执行 Add：写入新文件
@@ -396,10 +355,7 @@ async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult
     }
     match tokio::fs::write(&full_path, content).await {
         Ok(()) => {
-            if let Ok(meta) = tokio::fs::metadata(&full_path).await
-                && let Ok(mtime) = meta.modified() {
-                    ctx.resources.file_tracker.touch(&ctx.ident.session_id, full_path.clone(), mtime);
-                }
+            edit_guard::touch_after_edit(ctx, &full_path).await;
             FileResult {
                 path: path.to_string(),
                 success: true,
@@ -417,6 +373,8 @@ async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult
 /// 执行 Delete：删除文件
 async fn execute_delete(path: &str, ctx: &ToolContext) -> FileResult {
     let full_path = resolve_path(path, &ctx.env.working_dir);
+    // 删除前存快照：恢复要能还原被删的文件
+    (ctx.resources.snapshot)(&full_path);
     match tokio::fs::remove_file(&full_path).await {
         Ok(()) => FileResult {
             path: path.to_string(),
@@ -492,27 +450,10 @@ impl Tool for ApplyPatch {
             Err(e) => return ToolResult::error(format!("Patch parse error: {}", e)),
         };
 
-        // 路径安全检查：所有文件路径必须在 working_dir 内。
-        // 注意：starts_with 按组件前缀匹配，<wd>/../outside 会被 .. 绕过（组件序列
-        // [wd, .., outside] 前缀匹配 [wd]）——必须先拒绝任何含 .. 组件的路径。
-        for op in &ops {
-            let p = match op {
-                FileOp::Update { path, .. } | FileOp::Add { path, .. } | FileOp::Delete { path } => path,
-            };
-            let resolved = resolve_path(p, &ctx.env.working_dir);
-            if resolved.components().any(|c| c == std::path::Component::ParentDir) {
-                return ToolResult::error(format!(
-                    "Path '{}' contains '..' (escapes the working directory).",
-                    p
-                ));
-            }
-            if !resolved.starts_with(&ctx.env.working_dir) {
-                return ToolResult::error(format!(
-                    "Path '{}' is outside the working directory. Only files within the working directory can be modified.",
-                    p
-                ));
-            }
-        }
+        // 路径边界不放工具里：编辑不硬绑工作目录——全局助手要改任意项目文件，
+        // file_read/file_write 本就按绝对路径可达。越界由权限引擎的危险路径
+        // 检查兜底：工具把全部目标路径交给引擎（path_targets），判定与执行
+        // 共用同一条路径解析（edit_guard 头注释同此约定）。
 
         // harness 限制：文件数
         if ops.len() > MAX_FILES_PER_PATCH {

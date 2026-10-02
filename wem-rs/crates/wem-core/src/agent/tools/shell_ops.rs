@@ -48,6 +48,16 @@ struct ShellExecArgs {
     run_in_background: bool,
 }
 
+/// 配置的 shell 覆盖（wem.json [agent].shell；init 时注入一次——变更需重启）。
+/// 只换可执行文件，参数模板不变（Windows 的 -Command / Unix 的 -c）——
+/// cmd 一类语法不同的解释器不支持
+static SHELL_OVERRIDE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// daemon 初始化时调用（wem-core 不读配置文件——由装配方注入）
+pub fn set_shell_override(shell: Option<String>) {
+    let _ = SHELL_OVERRIDE.set(shell);
+}
+
 /// 构造跨平台 shell 命令（前台 shell_exec 与后台任务共用）。
 /// Windows 默认 shell 用 PowerShell（现代 Windows 默认；cmd /C 的引号解析会破坏
 /// $_.Name 等 PowerShell 语法——实测 cmd 包装后命令变成文本回显、$_ 丢失）。
@@ -61,12 +71,16 @@ pub(crate) fn build_shell_command(
     } else {
         command.to_string()
     };
+    let exe = SHELL_OVERRIDE
+        .get()
+        .and_then(|o| o.as_deref())
+        .unwrap_or(if cfg!(target_os = "windows") { "powershell" } else { "sh" });
     let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = tokio::process::Command::new("powershell");
+        let mut c = tokio::process::Command::new(exe);
         c.args(["-NoProfile", "-NonInteractive", "-Command", &effective_command]);
         c
     } else {
-        let mut c = tokio::process::Command::new("sh");
+        let mut c = tokio::process::Command::new(exe);
         c.arg("-c").arg(&effective_command);
         c
     };

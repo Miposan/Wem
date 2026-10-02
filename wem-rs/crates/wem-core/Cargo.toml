@@ -65,13 +65,15 @@ schemars = "0.8"
 uuid = { version = "1", features = ["v4"] }
 
 # MCP 协议客户端（Model Context Protocol）
-rmcp = { version = "0.8", features = ["client", "transport-child-process"] }
+rmcp = { version = "0.8", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 
 # SSE 流解析（provider 层手动解析 LLM 流式响应）
 eventsource-stream = "0.2.3"
 
 # 图片 base64 编码（多模态 Image 块投影时物化）
 base64 = "0.22"
+# 超限图片缩放重编码（多模态投影统一防线；只带编解码器，不带 GUI 等默认特性）
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 regex = "1.12.3"
 
 # 文本 diff（agent/tools/file_ops 变更预览）

@@ -9,10 +9,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookEvent {
-    /// 工具执行前（可阻止 / 批准跳过权限）
+    /// 工具执行前（可阻止 / 强制询问）
     PreToolUse,
-    /// 工具执行后
+    /// 工具执行后（stdout 回灌模型——「改完自动检查」通道）
     PostToolUse,
+    /// 模型想结束运行（block = 强制继续——测试闸门；连续 3 次 deny 后放行防锁死）
+    Stop,
+    /// 用户消息提交时（block = 拒收；additionalContext = 附加上下文）
+    UserPromptSubmit,
 }
 
 /// 单条 Hook 配置

@@ -13,6 +13,11 @@ use serde::Deserialize;
 use super::{FsTool, Tool, ToolContext, ToolResult, schema_for, parse_tool_args};
 use wem_protocol::message::ContentBlock;
 
+/// file_read 缺省分页上限（不显式传 limit 时的最大行数；对齐 Claude Code 的 2000）
+const DEFAULT_MAX_LINES: usize = 2000;
+/// 单行显示上限（超长行截断——压缩产物一行几 MB）
+const MAX_LINE_CHARS: usize = 2000;
+
 /// 相对路径解析到 working_dir，绝对路径原样返回
 pub fn resolve_path(path: &str, working_dir: &Path) -> PathBuf {
     let p = Path::new(path);
@@ -87,15 +92,42 @@ impl Tool for FileRead {
             Err(e) => return ToolResult::soft_error(format!("Failed to read {}: {}", path.display(), e)),
         };
         let lines: Vec<&str> = content.lines().collect();
+        let total = lines.len();
         let start = args.offset.unwrap_or(1).saturating_sub(1); // 1-based → 0-based
-        let end = args.limit.map(|l| (start + l).min(lines.len())).unwrap_or(lines.len());
-        if start >= lines.len() {
-            return ToolResult::ok("(empty range)");
+        // 缺省分页上限：不显式传 limit 时最多读 DEFAULT_MAX_LINES 行——
+        // 大文件默认全读会把上下文一次烧光（模型被迫重读时又有续读提示）
+        let end = args
+            .limit
+            .map(|l| (start + l).min(total))
+            .unwrap_or_else(|| (start + DEFAULT_MAX_LINES).min(total));
+        if start >= total {
+            return ToolResult::ok(format!("(empty range: file has {total} lines)"));
         }
-        // 行号格式：4 位右对齐 + tab + 内容（真实行号，从 start+1 起）
+        // 行号格式：4 位右对齐 + tab + 内容（真实行号，从 start+1 起）；
+        // 超长单行截断（压缩产物一行几 MB）
         let mut out = String::new();
         for (i, line) in lines[start..end].iter().enumerate() {
-            out.push_str(&format!("{:>4}\t{}\n", start + i + 1, line));
+            let shown: std::borrow::Cow<'_, str> = if line.chars().count() > MAX_LINE_CHARS {
+                let cut = line
+                    .char_indices()
+                    .nth(MAX_LINE_CHARS)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(line.len());
+                format!("{}... [line truncated at {MAX_LINE_CHARS} chars]", &line[..cut]).into()
+            } else {
+                (*line).into()
+            };
+            out.push_str(&format!("{:>4}\t{}\n", start + i + 1, shown));
+        }
+        // 没读到头写明续读方式（模型不必凭猜补读）
+        if end < total {
+            out.push_str(&format!(
+                "(showing lines {}-{} of {}; use offset={} to continue)\n",
+                start + 1,
+                end,
+                total,
+                end + 1
+            ));
         }
         // 记录 mtime，供 apply_patch 做修改检测
         if let Ok(meta) = tokio::fs::metadata(&path).await
@@ -137,6 +169,8 @@ impl Tool for FileWrite {
          **Tips**:\n\
          - Creates parent directories automatically.\n\
          - **Overwrites** existing files — for partial edits, prefer `apply_patch`.\n\
+         - Overwriting an existing file requires reading it first (file_read); \
+           the same read-before-write guard as apply_patch applies.\n\
          - For large files with small changes, use `apply_patch` instead."
     }
 
@@ -155,18 +189,43 @@ impl Tool for FileWrite {
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
         let path = resolve_path(&args.path, &ctx.env.working_dir);
+
+        // 编辑守卫（与 apply_patch 共用同一套）：既有文件须本会话读过且未被外部改动
+        if let Err(msg) = super::edit_guard::verify_before_edit(ctx, &path).await {
+            return ToolResult::error(msg);
+        }
+        // 落盘前存快照（撤销的数据层；本轮首编辑开点、同文件一次）
+        (ctx.resources.snapshot)(&path);
+        // 原文读出供 diff 回显；读不到 = 新建文件，无 diff
+        let original = tokio::fs::read_to_string(&path).await.ok();
+
         if let Some(parent) = path.parent()
             && let Err(e) = tokio::fs::create_dir_all(parent).await {
                 return ToolResult::soft_error(format!("Failed to create dirs: {}", e));
             }
         match tokio::fs::write(&path, &args.content).await {
             Ok(()) => {
-                // 记录 mtime（agent 刚写了完整内容，知道当前状态）
-                if let Ok(meta) = tokio::fs::metadata(&path).await
-                    && let Ok(mtime) = meta.modified() {
-                        ctx.resources.file_tracker.touch(&ctx.ident.session_id, path.clone(), mtime);
-                    }
-                ToolResult::ok(format!("Written {} bytes to {}", args.content.len(), path.display()))
+                super::edit_guard::touch_after_edit(ctx, &path).await;
+                // 覆盖写回带 diff（模型自查改了什么，与 apply_patch 同款回显）
+                let body = match &original {
+                    Some(old) if old != &args.content => format!(
+                        "Written {} bytes to {}:\n{}",
+                        args.content.len(),
+                        path.display(),
+                        super::edit_guard::compute_diff(old, &args.content),
+                    ),
+                    Some(_) => format!(
+                        "Written {} bytes to {} (content unchanged)",
+                        args.content.len(),
+                        path.display()
+                    ),
+                    None => format!(
+                        "Written {} bytes to {} (new file)",
+                        args.content.len(),
+                        path.display()
+                    ),
+                };
+                ToolResult::ok(body)
             }
             Err(e) => ToolResult::soft_error(format!("Failed to write {}: {}", path.display(), e)),
         }
@@ -181,12 +240,12 @@ impl FsTool for FileWrite {
     }
 }
 
-/// 图片读取上限。按 base64 后 payload 算（Anthropic 的 5MB 限制指请求载荷，
-/// 原始字节 ×4/3 膨胀，3.75MB 原始字节 ≈ 5MB base64，三协议都安全）；
-/// 压缩/缩放是第二刀
-const MAX_IMAGE_BYTES: u64 = 3_932_160; // 3.75 MB
+/// 图片读取上限（宽）：请求载荷内的缩放由投影层统一兜底（超载图自动
+/// 重编码 PNG，见 provider/types.rs），这里只挡手滑读巨型文件
+const MAX_IMAGE_BYTES: u64 = 52_428_800; // 50 MB
 
-/// 读图片文件：大小检查 + 摘要文字 + 图片路径（协议层组装成 Image 块发给多模态模型）
+/// 读图片文件：宽上限检查 + 摘要文字 + 图片路径（投影层组装成 Image 块
+/// 发给多模态模型；超载荷图在投影时缩放）
 async fn read_image(path: &Path) -> ToolResult {
     let meta = match tokio::fs::metadata(path).await {
         Ok(m) => m,
@@ -194,7 +253,7 @@ async fn read_image(path: &Path) -> ToolResult {
     };
     if meta.len() > MAX_IMAGE_BYTES {
         return ToolResult::soft_error(format!(
-            "{} is {:.1} MB, exceeds the 5 MB image limit; resize or compress it first",
+            "{} is {:.1} MB, too large for an image input (50 MB limit)",
             path.display(),
             meta.len() as f64 / 1024.0 / 1024.0
         ));
@@ -209,8 +268,46 @@ async fn read_image(path: &Path) -> ToolResult {
 mod tests {
     use super::*;
 
+    /// file_write 守卫：未读过的既有文件被拒；读过（touch）后放行且回带 diff；
+    /// 新建文件直接放行
     #[tokio::test]
-    async fn read_image_small_ok_and_oversize_error() {
+    async fn write_guard_requires_read_and_returns_diff() {
+        let dir = std::env::temp_dir().join(format!("wem_write_guard_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("a.txt");
+        std::fs::write(&target, "old\n").unwrap();
+
+        let ctx = super::super::test_support::test_ctx(&dir, None);
+
+        // 未读过：拒绝，提示先读
+        let r = FileWrite
+            .execute(serde_json::json!({"path": "a.txt", "content": "new\n"}), &ctx)
+            .await;
+        assert!(r.is_error(), "未读过应拒绝");
+        assert!(r.content.contains("has not been read"), "{}", r.content);
+
+        // 标记读过 → 覆盖成功且回带 diff
+        let mtime = std::fs::metadata(&target).unwrap().modified().unwrap();
+        ctx.resources.file_tracker.touch("test", target.clone(), mtime);
+        let r = FileWrite
+            .execute(serde_json::json!({"path": "a.txt", "content": "new\n"}), &ctx)
+            .await;
+        assert!(!r.is_error(), "读过应放行: {}", r.content);
+        assert!(r.content.contains("+1 −1"), "回带 diff: {}", r.content);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+
+        // 新建文件：无需先读，直接放行
+        let r = FileWrite
+            .execute(serde_json::json!({"path": "b.txt", "content": "x"}), &ctx)
+            .await;
+        assert!(!r.is_error());
+        assert!(r.content.contains("new file"), "{}", r.content);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn read_image_small_ok_and_large_passes_to_projection() {
         // 小图：摘要文字 + 图片路径
         let path = std::env::temp_dir().join("wem_test_read_img.png");
         std::fs::write(&path, b"fake-png-bytes").unwrap();
@@ -219,12 +316,13 @@ mod tests {
         assert!(r.content.contains("(image:"));
         assert_eq!(r.images, vec![path.to_string_lossy().into_owned()]);
 
-        // 超限（>3.75MB 原始字节，base64 后超 Anthropic 5MB 载荷限）：报错不返图
+        // 4MB 级的大图：不再在读取层报错——超载荷的缩放由投影层兜底
+        //（provider/types.rs 的 read_image_data）
         let big = std::env::temp_dir().join("wem_test_read_big.png");
         std::fs::write(&big, vec![0u8; 4 * 1024 * 1024]).unwrap();
         let r = read_image(&big).await;
-        assert!(r.is_error());
-        assert!(r.content.contains("image limit"));
+        assert!(!r.is_error(), "{}", r.content);
+        assert_eq!(r.images.len(), 1);
         std::fs::remove_file(&big).ok();
     }
 }

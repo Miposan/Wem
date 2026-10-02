@@ -294,12 +294,18 @@ impl DaemonApi for AgentClient {
         session_id: &str,
         message: &str,
         request_id: &str,
+        attachments: Vec<String>,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
         *self.state.focus.write().expect("focus lock poisoned") = Some(session_id.to_string());
         let rx = self.subscribe_events();
         self.rpc::<Value>(
             "session.send",
-            json!({ "session_id": session_id, "message": message, "request_id": request_id }),
+            json!({
+                "session_id": session_id,
+                "message": message,
+                "request_id": request_id,
+                "attachments": attachments,
+            }),
         )
         .await?;
         Ok(rx)
@@ -316,6 +322,93 @@ impl DaemonApi for AgentClient {
         )
         .await
         .map(|_| ())
+    }
+
+    async fn resolve_question(
+        &self,
+        session_id: &str,
+        answers: Option<Vec<usize>>,
+    ) -> Result<(), String> {
+        self.rpc::<Value>(
+            "session.resolve_question",
+            json!({ "session_id": session_id, "answers": answers }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn list_snapshots(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<(String, String, Vec<String>)>, String> {
+        let v = self
+            .rpc::<Value>("session.snapshots", json!({ "session_id": session_id }))
+            .await?;
+        let mut out = Vec::new();
+        if let Some(items) = v.get("snapshots").and_then(Value::as_array) {
+            for it in items {
+                let id = it.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                let created = it
+                    .get("created_at")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let files = it
+                    .get("files")
+                    .and_then(Value::as_array)
+                    .map(|fs| {
+                        fs.iter()
+                            .filter_map(|f| f.get("path").and_then(Value::as_str).map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                out.push((id, created, files));
+            }
+        }
+        Ok(out)
+    }
+
+    async fn rewind_to_snapshot(&self, session_id: &str, point: &str) -> Result<usize, String> {
+        let v = self
+            .rpc::<Value>(
+                "session.rewind",
+                json!({ "session_id": session_id, "point": point }),
+            )
+            .await?;
+        Ok(v.get("restored").and_then(Value::as_u64).unwrap_or(0) as usize)
+    }
+
+    async fn search_history(&self, session_id: &str, query: &str) -> Result<Vec<String>, String> {
+        let v = self
+            .rpc::<Value>(
+                "sessions.search",
+                json!({ "session_id": session_id, "query": query }),
+            )
+            .await?;
+        Ok(v.get("hits")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default())
+    }
+
+    async fn terminate_task(&self, session_id: &str, task_id: &str) -> Result<bool, String> {
+        let v = self
+            .rpc::<Value>(
+                "session.task_terminate",
+                json!({ "session_id": session_id, "task_id": task_id }),
+            )
+            .await?;
+        Ok(v.get("stopped").and_then(Value::as_bool).unwrap_or(false))
+    }
+
+    async fn task_output(&self, session_id: &str, task_id: &str) -> Result<String, String> {
+        let v = self
+            .rpc::<Value>(
+                "session.task_output",
+                json!({ "session_id": session_id, "task_id": task_id }),
+            )
+            .await?;
+        Ok(v.get("output").and_then(Value::as_str).unwrap_or_default().to_string())
     }
 
     async fn abort_session(&self, session_id: &str) -> Result<(), String> {

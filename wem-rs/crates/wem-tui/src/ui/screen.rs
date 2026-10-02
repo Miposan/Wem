@@ -13,7 +13,7 @@
 use ratatui::{Frame, layout::Rect};
 
 use crate::app::{App, AppPhase, AppView};
-use super::{approval, chat, docs, footer, header, input, picker, selection};
+use super::{approval, chat, docs, footer, header, input, picker, plan, question, selection};
 use super::chat::full_visual;
 
 /// Header 高度（1 行：猫图标 + 核心状态）
@@ -53,11 +53,19 @@ pub fn render(f: &mut Frame, app: &mut App) {
         width: area.width,
         height: input_h,
     };
+    // 计划行：有活跃计划时在输入区上方占 1 行（chat 相应缩 1 行）
+    let plan_h: u16 = if app.plan.is_some() { 1 } else { 0 };
+    let plan_area = Rect {
+        x: area.x,
+        y: input_area.y.saturating_sub(plan_h),
+        width: area.width,
+        height: plan_h,
+    };
     let chat_area = Rect {
         x: area.x,
         y: area.y + HEADER_H,
         width: area.width,
-        height: input_area.y.saturating_sub(area.y + HEADER_H),
+        height: plan_area.y.saturating_sub(area.y + HEADER_H),
     };
 
     // ── 渲染顺序（从上到下）──
@@ -73,6 +81,9 @@ pub fn render(f: &mut Frame, app: &mut App) {
 
     // chat 需回写滚动状态（auto_scroll 到底恢复 / offset clamp），故传 &mut
     chat::render_in_area(f, app, chat_area);
+    if plan_h > 0 {
+        plan::render(f, plan_area, app);
+    }
     input::render(f, app, input_area);
     footer::render_footer(f, footer_area, app);
 
@@ -89,6 +100,11 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // 审批覆盖层：全屏卡片（覆盖在聊天区上方）
     if app.phase == AppPhase::WaitingPermission {
         approval::render_approval_modal(f, app, area);
+    }
+
+    // 提问覆盖层：ask_user 的逐题选择卡片
+    if app.phase == AppPhase::WaitingQuestion {
+        question::render_question_modal(f, app, area);
     }
 
     // 选区高亮（审批 modal 显示时跳过，避免高亮覆盖卡片）

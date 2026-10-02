@@ -38,6 +38,14 @@ pub(crate) async fn schedule_compact(cm: &Arc<Mutex<ContextManager>>, job: Backg
         if !guard.should_schedule_compact() {
             return;
         }
+        // 压缩触发留痕（可观测 3.9）：前后用量事后从 Usage 事件可对
+        let snap = guard.snapshot();
+        tracing::info!(
+            used = snap.used,
+            max = snap.max,
+            model = %job.model,
+            "compact scheduled"
+        );
         guard.mark_compact_started();
     }
     tokio::spawn(run(cm.clone(), job));

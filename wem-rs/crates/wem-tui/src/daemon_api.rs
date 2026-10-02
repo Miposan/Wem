@@ -34,6 +34,7 @@ pub trait DaemonApi: Send + Sync {
         session_id: &str,
         message: &str,
         request_id: &str,
+        attachments: Vec<String>,
     ) -> Result<broadcast::Receiver<AgentEvent>, String>;
 
     async fn resolve_permission(
@@ -41,6 +42,31 @@ pub trait DaemonApi: Send + Sync {
         session_id: &str,
         decision: &ApprovalDecision,
     ) -> Result<(), String>;
+
+    /// 回答提问（ask_user）：answers = 每问选中索引；None = 放弃（按未回答）
+    async fn resolve_question(
+        &self,
+        session_id: &str,
+        answers: Option<Vec<usize>>,
+    ) -> Result<(), String>;
+
+    /// 编辑快照点列表（/rewind）：(id, created_at, 文件路径列表)
+    async fn list_snapshots(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<(String, String, Vec<String>)>, String>;
+
+    /// 撤销到快照点（/rewind）；返回恢复的文件数
+    async fn rewind_to_snapshot(&self, session_id: &str, point: &str) -> Result<usize, String>;
+
+    /// 会话内历史检索（/search）；返回命中消息文本
+    async fn search_history(&self, session_id: &str, query: &str) -> Result<Vec<String>, String>;
+
+    /// 终止长任务（/agents 面板；返回是否生效——已结束的任务是幂等空操作）
+    async fn terminate_task(&self, session_id: &str, task_id: &str) -> Result<bool, String>;
+
+    /// 读长任务输出（/agents 面板）
+    async fn task_output(&self, session_id: &str, task_id: &str) -> Result<String, String>;
 
     async fn abort_session(&self, session_id: &str) -> Result<(), String>;
 

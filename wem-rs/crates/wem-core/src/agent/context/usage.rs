@@ -56,6 +56,15 @@ impl UsageState {
         self.last_input_tokens = None;
     }
 
+    /// 记账填满（超窗兜底用）：provider 报告超长说明真实用量 ≥ 窗口，
+    /// 把锚点与估算都填到上限——防「同一条超长请求被反复重发」
+    ///（Codex 的教训：不填账就分不清「压缩后还超」和「估算没跟上」）。
+    /// 填满后 hard 线的下一步组装预判必然触发压缩，两侧口径一致
+    pub(crate) fn fill_to_max(&mut self, max: u32) {
+        self.last_input_tokens = Some(max);
+        self.last_estimated = self.last_estimated.max(max);
+    }
+
     /// 快照：优先用校准锚点 +（估算 - 锚定时估算）的漂移增量
     pub(crate) fn snapshot(&self, max: u32, compact: CompactStatus) -> UsageSnapshot {
         let used = self.last_estimated.max(self.last_input_tokens.unwrap_or(0));

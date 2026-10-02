@@ -70,7 +70,7 @@ pub struct DocDeleteBlockArgs {
 fn store_of(ctx: &ToolContext) -> Result<Arc<SqliteStore>, ToolResult> {
     ctx.resources.store
         .clone()
-        .ok_or_else(|| ToolResult::error("知识库存储未注入（daemon 需 set_store）"))
+        .ok_or_else(|| ToolResult::error("knowledge store not configured (daemon must call set_store)"))
 }
 
 /// epoch millis 字符串（与 SqliteStore / daemon 的时间戳格式一致）
@@ -90,7 +90,7 @@ fn block_line(b: &Block) -> String {
 
 /// 解析可选 block_type 字符串（非法值返回明确错误）
 fn parse_block_type(s: &str) -> Result<BlockType, String> {
-    BlockType::from_tag(s).ok_or_else(|| format!("未知 block_type '{s}'"))
+    BlockType::from_tag(s).ok_or_else(|| format!("unknown block_type '{s}'"))
 }
 
 /// 解析可选 block_type（None = paragraph）
@@ -112,13 +112,13 @@ impl Tool for DocumentList {
         "document_list"
     }
     fn description(&self) -> &str {
-        "列出知识库所有文档（id + 标题），用于定位要读/写的文档"
+        "List all knowledge-base documents (id + title) to locate one for reading or editing"
     }
     fn input_schema(&self) -> Value {
         schema_for::<DocListArgs>()
     }
     fn prompt(&self) -> &str {
-        "编辑知识库前先用 document_list 找到目标文档的 id。"
+        "Use document_list to find the target document id before editing."
     }
     fn summary(&self, _args: &Value, result: &ToolResult) -> String {
         let n = result.content.lines().count();
@@ -148,7 +148,7 @@ impl Tool for DocumentList {
                 }
                 ToolResult::ok(out)
             }
-            Err(e) => ToolResult::error(format!("document_list 失败: {e}")),
+            Err(e) => ToolResult::error(format!("document_list failed: {e}")),
         }
     }
 }
@@ -162,13 +162,13 @@ impl Tool for DocumentRead {
         "document_read"
     }
     fn description(&self) -> &str {
-        "读取一篇知识库文档的全部块（含 block_id 和块类型），编辑前先读"
+        "Read all blocks of a knowledge-base document (with block_id and type); read before editing"
     }
     fn input_schema(&self) -> Value {
         schema_for::<DocReadArgs>()
     }
     fn prompt(&self) -> &str {
-        "编辑文档前先用 document_read 读现状，拿到 block_id 再 document_update_block / document_delete_block。"
+        "Use document_read to see the current blocks (and their block_ids) before document_update_block / document_delete_block."
     }
     fn summary(&self, args: &Value, _result: &ToolResult) -> String {
         let id = args.get("doc_id").and_then(|v| v.as_str()).unwrap_or("?");
@@ -179,27 +179,27 @@ impl Tool for DocumentRead {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
         let a: DocReadArgs = match parse_tool_args(args) {
             Ok(a) => a,
-            Err(e) => return ToolResult::error(format!("参数错误: {e}")),
+            Err(e) => return ToolResult::error(format!("Invalid args: {e}")),
         };
         let store = match store_of(ctx) {
             Ok(s) => s,
             Err(e) => return e,
         };
         match store.get_document(&a.doc_id) {
-            Ok(None) => return ToolResult::soft_error(format!("文档不存在: {}", a.doc_id)),
+            Ok(None) => return ToolResult::soft_error(format!("Document not found: {}", a.doc_id)),
             Ok(Some(doc)) => {
                 let blocks = match store.list_blocks(&a.doc_id) {
                     Ok(b) => b,
-                    Err(e) => return ToolResult::error(format!("读块失败: {e}")),
+                    Err(e) => return ToolResult::error(format!("Failed to read blocks: {e}")),
                 };
-                let mut out = format!("文档「{}」({}) 共 {} 块：\n", doc.title, doc.doc_id, blocks.len());
+                let mut out = format!("Document \"{}\" ({}) — {} blocks:\n", doc.title, doc.doc_id, blocks.len());
                 for b in &blocks {
                     out.push_str(&block_line(b));
                     out.push('\n');
                 }
                 ToolResult::ok(out)
             }
-            Err(e) => ToolResult::error(format!("document_read 失败: {e}")),
+            Err(e) => ToolResult::error(format!("document_read failed: {e}")),
         }
     }
 }
@@ -213,13 +213,13 @@ impl Tool for DocumentAppendBlock {
         "document_append_block"
     }
     fn description(&self) -> &str {
-        "在知识库文档末尾追加一个块（段落/标题/列表/代码块等），返回新块 id"
+        "Append a block (paragraph/heading/list/code, ...) to the end of a document; returns the new block id"
     }
     fn input_schema(&self) -> Value {
         schema_for::<DocAppendBlockArgs>()
     }
     fn prompt(&self) -> &str {
-        "往文档追加内容用 document_append_block（默认段落；标题/列表等用 block_type 指定）。"
+        "Use document_append_block to add content (paragraph by default; set block_type for heading/list/code)."
     }
     fn summary(&self, args: &Value, _result: &ToolResult) -> String {
         let id = args.get("doc_id").and_then(|v| v.as_str()).unwrap_or("?");
@@ -229,7 +229,7 @@ impl Tool for DocumentAppendBlock {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
         let a: DocAppendBlockArgs = match parse_tool_args(args) {
             Ok(a) => a,
-            Err(e) => return ToolResult::error(format!("参数错误: {e}")),
+            Err(e) => return ToolResult::error(format!("Invalid args: {e}")),
         };
         let store = match store_of(ctx) {
             Ok(s) => s,
@@ -237,9 +237,9 @@ impl Tool for DocumentAppendBlock {
         };
         // 校验文档存在（避免对不存在的文档落孤儿块）
         match store.get_document(&a.doc_id) {
-            Ok(None) => return ToolResult::soft_error(format!("文档不存在: {}", a.doc_id)),
+            Ok(None) => return ToolResult::soft_error(format!("Document not found: {}", a.doc_id)),
             Ok(Some(_)) => {}
-            Err(e) => return ToolResult::error(format!("document_append_block 失败: {e}")),
+            Err(e) => return ToolResult::error(format!("document_append_block failed: {e}")),
         }
         let block_type = match parse_opt_block_type(a.block_type.as_deref()) {
             Ok(t) => t,
@@ -259,8 +259,8 @@ impl Tool for DocumentAppendBlock {
             author: format!("agent:{}", ctx.ident.session_id),
         };
         match store.create_block(&block) {
-            Ok(()) => ToolResult::ok(format!("已追加块 [{}]", block.block_id)),
-            Err(e) => ToolResult::error(format!("document_append_block 失败: {e}")),
+            Ok(()) => ToolResult::ok(format!("Block appended [{}]", block.block_id)),
+            Err(e) => ToolResult::error(format!("document_append_block failed: {e}")),
         }
     }
 }
@@ -274,13 +274,13 @@ impl Tool for DocumentUpdateBlock {
         "document_update_block"
     }
     fn description(&self) -> &str {
-        "更新知识库文档中某个块的内容（block_id 来自 document_read）"
+        "Update the content of a block (block_id comes from document_read)"
     }
     fn input_schema(&self) -> Value {
         schema_for::<DocUpdateBlockArgs>()
     }
     fn prompt(&self) -> &str {
-        "改已有块的内容用 document_update_block；block_id 从 document_read 的 `[id]` 前缀取。"
+        "Use document_update_block to change a block; block_id comes from the `[id]` prefix in document_read output."
     }
     fn summary(&self, args: &Value, _result: &ToolResult) -> String {
         let id = args.get("block_id").and_then(|v| v.as_str()).unwrap_or("?");
@@ -290,15 +290,15 @@ impl Tool for DocumentUpdateBlock {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
         let a: DocUpdateBlockArgs = match parse_tool_args(args) {
             Ok(a) => a,
-            Err(e) => return ToolResult::error(format!("参数错误: {e}")),
+            Err(e) => return ToolResult::error(format!("Invalid args: {e}")),
         };
         let store = match store_of(ctx) {
             Ok(s) => s,
             Err(e) => return e,
         };
         match store.update_block_content(&a.doc_id, &a.block_id, &a.content) {
-            Ok(()) => ToolResult::ok(format!("已更新块 [{}]", a.block_id)),
-            Err(e) => ToolResult::error(format!("document_update_block 失败: {e}")),
+            Ok(()) => ToolResult::ok(format!("Block updated [{}]", a.block_id)),
+            Err(e) => ToolResult::error(format!("document_update_block failed: {e}")),
         }
     }
 }
@@ -312,13 +312,13 @@ impl Tool for DocumentDeleteBlock {
         "document_delete_block"
     }
     fn description(&self) -> &str {
-        "删除知识库文档中的某个块（block_id 来自 document_read）"
+        "Delete a block (block_id comes from document_read)"
     }
     fn input_schema(&self) -> Value {
         schema_for::<DocDeleteBlockArgs>()
     }
     fn prompt(&self) -> &str {
-        "删除块用 document_delete_block；block_id 从 document_read 的 `[id]` 前缀取。"
+        "Use document_delete_block to remove a block; block_id comes from the `[id]` prefix in document_read output."
     }
     fn summary(&self, args: &Value, _result: &ToolResult) -> String {
         let id = args.get("block_id").and_then(|v| v.as_str()).unwrap_or("?");
@@ -328,15 +328,15 @@ impl Tool for DocumentDeleteBlock {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
         let a: DocDeleteBlockArgs = match parse_tool_args(args) {
             Ok(a) => a,
-            Err(e) => return ToolResult::error(format!("参数错误: {e}")),
+            Err(e) => return ToolResult::error(format!("Invalid args: {e}")),
         };
         let store = match store_of(ctx) {
             Ok(s) => s,
             Err(e) => return e,
         };
         match store.delete_block(&a.doc_id, &a.block_id) {
-            Ok(()) => ToolResult::ok(format!("已删除块 [{}]", a.block_id)),
-            Err(e) => ToolResult::error(format!("document_delete_block 失败: {e}")),
+            Ok(()) => ToolResult::ok(format!("Block deleted [{}]", a.block_id)),
+            Err(e) => ToolResult::error(format!("document_delete_block failed: {e}")),
         }
     }
 }
@@ -346,38 +346,12 @@ impl Tool for DocumentDeleteBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::tools::{ToolEnv, ToolIdent, ToolResources};
-    use crate::agent::exec::ExecManager;
-    use crate::agent::tools::file_tracker::FileReadTracker;
     use wem_protocol::knowledge::Document;
     use crate::repo::init_memory_db;
 
-    /// 构造最小 ToolContext（注入 store 或 None）
+    /// 构造最小 ToolContext（注入 store 或 None）——转发共享设施
     fn test_ctx(store: Option<Arc<SqliteStore>>) -> ToolContext {
-        let (progress, _) = tokio::sync::broadcast::channel(1);
-        let task_reg = Arc::new(crate::agent::tasks::TaskRegistry::new());
-        ToolContext {
-            ident: ToolIdent {
-                call_id: "test-call".to_string(),
-                session_id: "test".to_string(),
-                agent_id: "main".to_string(),
-            },
-            env: ToolEnv {
-                working_dir: std::path::PathBuf::from("."),
-                cancel: tokio_util::sync::CancellationToken::new(),
-                session_cancel: tokio_util::sync::CancellationToken::new(),
-                context_used: 0,
-                context_max: 0,
-            },
-            resources: ToolResources {
-                exec: Arc::new(ExecManager::new(task_reg.clone())),
-                background: Arc::new(crate::agent::exec::BackgroundTaskManager::new(task_reg.clone())),
-                tasks: task_reg,
-                file_tracker: Arc::new(FileReadTracker::new()),
-                store,
-            },
-            progress,
-        }
+        crate::agent::tools::test_support::test_ctx(std::path::Path::new("."), store)
     }
 
     /// 建一个内存 store + 一篇测试文档，返回 (store, doc_id)
@@ -427,11 +401,13 @@ mod tests {
             .execute(serde_json::json!({ "doc_id": doc_id, "content": "旧内容" }), &ctx)
             .await;
         assert!(!r.is_error());
-        // 从结果文本里抠 block_id（"[uuid]"）
+        // 从结果文本里抠 block_id（"[uuid]"；按括号取，抗文案变化）
         let block_id = r
             .content
-            .trim_start_matches("已追加块 [")
-            .trim_end_matches(']')
+            .split('[')
+            .nth(1)
+            .and_then(|s| s.split(']').next())
+            .unwrap_or_default()
             .to_string();
         assert!(!block_id.is_empty());
 
@@ -461,8 +437,10 @@ mod tests {
             .await;
         let block_id = r
             .content
-            .trim_start_matches("已追加块 [")
-            .trim_end_matches(']')
+            .split('[')
+            .nth(1)
+            .and_then(|s| s.split(']').next())
+            .unwrap_or_default()
             .to_string();
 
         let r = DocumentDeleteBlock
@@ -480,7 +458,7 @@ mod tests {
         let ctx = test_ctx(None);
         let r = DocumentRead.execute(serde_json::json!({ "doc_id": "d1" }), &ctx).await;
         assert!(r.is_error(), "store 未注入应返回错误");
-        assert!(r.content.contains("未注入"), "错误信息应提示未注入: {}", r.content);
+        assert!(r.content.contains("not configured"), "错误信息应提示未配置: {}", r.content);
     }
 
     /// document_list 只读：列出刚建的文档

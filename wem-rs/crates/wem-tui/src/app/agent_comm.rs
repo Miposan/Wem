@@ -16,13 +16,39 @@ use crate::daemon_api::DaemonApi;
 /// 待审批的权限请求上下文（供 CLI 渲染 y/a/n 提示）
 #[derive(Debug, Clone)]
 pub struct PendingPermissionCtx {
+    /// 工具名（事件字段直取，不再从说明文案里解析）
+    pub tool_name: String,
+    /// 调用参数（卡片里渲染 command / path 等关键字段——用户盲批的最小信息）
+    pub args: serde_json::Value,
     pub message: String,
     pub suggestions: Vec<wem_protocol::permission::RuleUpdate>,
 }
 
+/// 待回答的提问（ask_user；浮层逐题选择，最后一题确认后整批提交）
+#[derive(Debug, Clone)]
+pub struct PendingQuestionCtx {
+    pub questions: Vec<wem_protocol::event::UserQuestion>,
+    /// 当前题号
+    pub current: usize,
+    /// 已完成的每题选中索引（按问序）
+    pub answers: Vec<usize>,
+    /// 当前题内的选项光标
+    pub cursor: usize,
+}
+
+/// 提问的提交结果（key_handling 置位，tick 消费发送）
+#[derive(Debug, Clone)]
+pub enum QuestionAnswer {
+    /// 各问的选中索引（按问序）
+    Picked(Vec<usize>),
+    /// 用户放弃回答（按未回答处理）
+    Dismissed,
+}
+
 impl PendingPermissionCtx {
-    /// 提取"始终允许"的建议规则
-    pub fn allow_rule(&self) -> Option<wem_protocol::permission::RuleValue> {
+    /// 提取建议规则（引擎为所有 Ask 生成）：a 键落为 allow、d 键落为 deny——
+    /// 同一规则值，用户按键决定方向
+    pub fn suggested_rule(&self) -> Option<wem_protocol::permission::RuleValue> {
         use wem_protocol::permission::{Behavior, RuleUpdate};
         for s in &self.suggestions {
             if let RuleUpdate::AddRules { behavior, rules, .. } = s
@@ -44,10 +70,12 @@ pub struct AgentComm {
 
     // pending（sync handle_key 设，async tick 消耗）
     pub pending_message: Option<String>,
-    /// 回复进行中提交的消息（排队；当前回复结束的 Done 事件转入 pending 自动发出）
-    pub queued_message: Option<String>,
     pub pending_approval: Option<ApprovalDecision>,
     pub pending_permission_ctx: Option<PendingPermissionCtx>,
+    /// 待回答的提问（浮层状态；key_handling 推进，最后一题确认后整批提交）
+    pub pending_question: Option<PendingQuestionCtx>,
+    /// 提问的提交结果（key_handling 置位，tick 消费发送）
+    pub pending_question_answer: Option<QuestionAnswer>,
     pub pending_model: Option<String>,
     pub cancel_started: Option<Instant>,
     /// request_id 发号序列（每条消息唯一——daemon 按它做幂等去重，
@@ -72,9 +100,10 @@ impl AgentComm {
             rx: None,
             sub_rx: Some(sub_rx),
             pending_message: None,
-            queued_message: None,
             pending_approval: None,
             pending_permission_ctx: None,
+            pending_question: None,
+            pending_question_answer: None,
             pending_model: None,
             cancel_started: None,
             request_seq: 0,

@@ -38,6 +38,9 @@ struct DiscoveredTool {
     /// MCP destructiveHint 注解（由对方填，不可验证）——只用于收严：
     /// 为真则调用前问用户（02 第三章）
     destructive: bool,
+    /// MCP readOnlyHint 注解：为真则该工具可并发（只读在并发批里跑，
+    /// 不再一轮里逐个串行等待）
+    read_only: bool,
 }
 
 // ─── McpTool — Tool wrapper for an MCP remote tool ─────────────────
@@ -76,10 +79,17 @@ struct McpServiceHandle {
 }
 
 impl McpServiceHandle {
-    /// 建立连接（spawn 子进程 + MCP 握手；重连与首次连接共用）
+    /// 建立连接（重连与首次连接共用）。两种形态（url 优先）：
+    /// HTTP（Streamable HTTP 端点）或 stdio（spawn 子进程）
     async fn connect(
         cfg: &McpServerConfig,
     ) -> Result<rmcp::service::RunningService<rmcp::RoleClient, ()>, String> {
+        if let Some(url) = &cfg.url {
+            let transport = rmcp::transport::StreamableHttpClientTransport::from_uri(url.clone());
+            return ().serve(transport).await.map_err(|e| {
+                format!("initialize MCP connection to '{}' ({url}) failed: {}", cfg.name, e)
+            });
+        }
         let mut cmd = tokio::process::Command::new(&cfg.command);
         cmd.args(&cfg.args)
             .stdin(std::process::Stdio::piped())
@@ -117,6 +127,11 @@ impl Tool for McpTool {
 
     fn summary(&self, _args: &serde_json::Value, _result: &ToolResult) -> String {
         format!("MCP 调用 {}", self.prefixed_name)
+    }
+
+    /// 只读声明可并发（命中并发批，不再逐个串行等待）；缺省按写操作串行
+    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
+        self.info.read_only
     }
 
     fn description(&self) -> &str {
@@ -309,6 +324,11 @@ impl McpManager {
                     .annotations
                     .as_ref()
                     .and_then(|a| a.destructive_hint)
+                    .unwrap_or(false),
+                read_only: t
+                    .annotations
+                    .as_ref()
+                    .and_then(|a| a.read_only_hint)
                     .unwrap_or(false),
             })
             .collect();

@@ -75,10 +75,31 @@ pub enum ProviderError {
     Api { status: u16, message: String },
     #[error("Rate limited, retry after {retry_after_ms:?}ms")]
     RateLimited { retry_after_ms: Option<u64> },
+    /// 上下文超长（provider 明确报告）。不是重试错误——由 loop 层的兜底
+    /// 恢复处理：填账 + 就地压缩 + 重发一次（见 06-resilience 设计一）
+    #[error("Context too long: {message}")]
+    ContextTooLong { message: String },
     #[error("Serialization error: {0}")]
     Serialization(String),
     #[error("Stream parse error: {0}")]
     StreamParse(String),
+}
+
+/// 上下文超长的报文特征（小写包含匹配）。三家协议的措辞：
+/// Anthropic "prompt is too long"；OpenAI 兼容与 DeepSeek "maximum context
+/// length" / "context_length_exceeded"；个别兼容端点 "too many tokens"
+const CONTEXT_TOO_LONG_MARKERS: &[&str] = &[
+    "prompt is too long",
+    "context_length_exceeded",
+    "maximum context length",
+    "too many tokens",
+    "reduce the length of the messages",
+];
+
+/// 400/413 的报文是否描述上下文超长（限定状态码防误伤）
+fn looks_like_context_too_long(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    CONTEXT_TOO_LONG_MARKERS.iter().any(|m| lower.contains(m))
 }
 
 pub type StreamResult = Pin<Box<dyn Stream<Item = Result<StreamEvent, ProviderError>> + Send>>;
@@ -86,6 +107,9 @@ pub type StreamResult = Pin<Box<dyn Stream<Item = Result<StreamEvent, ProviderEr
 /// 构造 API 错误的统一入口。401/403 说明 key 配错了（不会自己好），在原始
 /// 报错后面补一句怎么修，免得用户对着 "Authentication Fails" 猜半天。
 pub fn api_error(status: u16, message: String) -> ProviderError {
+    if (status == 400 || status == 413) && looks_like_context_too_long(&message) {
+        return ProviderError::ContextTooLong { message };
+    }
     if status == 401 || status == 403 {
         ProviderError::Api {
             status,
@@ -105,8 +129,19 @@ impl super::retry::Retryable for ProviderError {
             ProviderError::Network(_) => true,
             ProviderError::RateLimited { .. } => true,
             ProviderError::Api { status, .. } => *status >= 500,
+            // 超长不走重试：重试同一条请求必然再失败，恢复在 loop 层（压缩重发）
+            ProviderError::ContextTooLong { .. } => false,
             ProviderError::Serialization(_) => false,
             ProviderError::StreamParse(_) => false,
+        }
+    }
+
+    fn retry_after(&self) -> Option<std::time::Duration> {
+        match self {
+            ProviderError::RateLimited { retry_after_ms: Some(ms) } => {
+                Some(std::time::Duration::from_millis(*ms))
+            }
+            _ => None,
         }
     }
 }
@@ -151,8 +186,9 @@ pub trait Provider: Send + Sync {
 /// - Anthropic：base64 source → {"type":"image","source":{"type":"base64","media_type":{mime},"data":{data}}}
 ///
 /// 内部模型只存路径（见 message.rs 头注释「多模态规矩」），物化发生在投影时。
+/// mime 是 String 而非 'static：超限缩放后重编码为 PNG，mime 动态
 pub(super) struct ImageData {
-    pub mime: &'static str,
+    pub mime: String,
     pub base64: std::sync::Arc<String>,
 }
 
@@ -163,20 +199,58 @@ impl ImageData {
     }
 }
 
-/// 图片物化缓存：(路径, mtime) → base64。历史里的图每轮请求全量重发，
+/// 图片物化缓存：(路径, mtime) → (mime, base64)。历史里的图每轮请求全量重发，
 /// 不缓存则每轮重复磁盘 IO + MB 级编码（daemon 多客户端共享 runtime，是停顿源）。
 /// mtime 进键防文件被替换后读到旧缓存；条目上限 64，超限全清（防内存无界）。
 type ImageCache = std::sync::Mutex<
-    std::collections::HashMap<(String, std::time::SystemTime), std::sync::Arc<String>>,
+    std::collections::HashMap<(String, std::time::SystemTime), (String, std::sync::Arc<String>)>,
 >;
 static IMAGE_CACHE: std::sync::OnceLock<ImageCache> = std::sync::OnceLock::new();
 
-/// 读图片文件并 base64 编码（带缓存）；失败（文件被删/移动/扩展名变了）返回错误
-/// 文案，调用方降级成 text 块提示模型，不静默丢图。
+/// 载荷上限（base64 后超 Anthropic 5MB 会被拒；原始字节 ×4/3 膨胀，
+/// 3.75MB 原始 ≈ 5MB base64）
+const MAX_IMAGE_BYTES: u64 = 3_932_160; // 3.75 MB
+/// 长边上限（Anthropic 推荐 1568px；超过视觉收益递减且载荷膨胀）
+const MAX_IMAGE_DIM: u32 = 1568;
+
+/// 超限图片缩放重编码：长边压到 1568px、输出 PNG。解码失败返回 None
+///（个别奇特格式退回原数据交给端点报错，不静默吞图）
+fn downscale_to_png(raw: &[u8]) -> Option<(String, Vec<u8>)> {
+    let img = image::load_from_memory(raw).ok()?;
+    let (w, h) = (img.width(), img.height());
+    let img = if w.max(h) > MAX_IMAGE_DIM {
+        let ratio = MAX_IMAGE_DIM as f32 / w.max(h) as f32;
+        img.resize(
+            ((w as f32 * ratio) as u32).max(1),
+            ((h as f32 * ratio) as u32).max(1),
+            image::imageops::FilterType::Lanczos3,
+        )
+    } else {
+        img
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(("image/png".to_string(), out.into_inner()))
+}
+
+/// 读图片文件并 base64 编码（带缓存）。超限（字节数超载荷）先缩放重编码为
+/// PNG——多模态投影的统一防线：用户贴大图不再报错让模型自救。失败（文件被
+/// 删/移动/扩展名变了）返回错误文案，调用方降级成 text 块，不静默丢图。
 pub(super) fn read_image_data(path: &str) -> Result<ImageData, String> {
-    let mime = ContentBlock::image_media_type(path)
+    let ext_mime = ContentBlock::image_media_type(path)
         .ok_or_else(|| "not a recognized image extension".to_string())?;
     use base64::Engine as _;
+
+    // 读 + 超限缩放（mime 随缩放结果变）
+    let load = || -> Result<(String, Vec<u8>), String> {
+        let raw = std::fs::read(path).map_err(|e| format!("{e}"))?;
+        if raw.len() as u64 > MAX_IMAGE_BYTES
+            && let Some((mime, png)) = downscale_to_png(&raw)
+        {
+            return Ok((mime, png));
+        }
+        Ok((ext_mime.to_string(), raw))
+    };
 
     let cache = IMAGE_CACHE.get_or_init(Default::default);
     // mtime 可得才走缓存（平台不支持 mtime 时直接读）
@@ -184,23 +258,22 @@ pub(super) fn read_image_data(path: &str) -> Result<ImageData, String> {
         && let Ok(mtime) = meta.modified() {
             let key = (path.to_string(), mtime);
             if let Ok(c) = cache.lock()
-                && let Some(hit) = c.get(&key) {
-                    return Ok(ImageData { mime, base64: hit.clone() });
+                && let Some((mime, b64)) = c.get(&key) {
+                    return Ok(ImageData { mime: mime.clone(), base64: b64.clone() });
                 }
+            let (mime, bytes) = load()?;
             let encoded = std::sync::Arc::new(
-                base64::engine::general_purpose::STANDARD.encode(
-                    std::fs::read(path).map_err(|e| format!("{e}"))?,
-                ),
+                base64::engine::general_purpose::STANDARD.encode(bytes),
             );
             if let Ok(mut c) = cache.lock() {
                 if c.len() >= 64 {
                     c.clear();
                 }
-                c.insert(key, encoded.clone());
+                c.insert(key, (mime.clone(), encoded.clone()));
             }
             return Ok(ImageData { mime, base64: encoded });
         }
-    let bytes = std::fs::read(path).map_err(|e| format!("{e}"))?;
+    let (mime, bytes) = load()?;
     Ok(ImageData {
         mime,
         base64: std::sync::Arc::new(base64::engine::general_purpose::STANDARD.encode(bytes)),
@@ -229,7 +302,27 @@ mod tests {
 
     #[test]
     fn image_data_url_format() {
-        let img = ImageData { mime: "image/png", base64: std::sync::Arc::new("QUJD".to_string()) };
+        let img = ImageData { mime: "image/png".to_string(), base64: std::sync::Arc::new("QUJD".to_string()) };
         assert_eq!(img.data_url(), "data:image/png;base64,QUJD");
+    }
+
+    /// 超窗识别：三家协议措辞命中；普通 400 与非 400 不误判
+    #[test]
+    fn api_error_classifies_context_too_long() {
+        // Anthropic 措辞
+        let e = api_error(400, "prompt is too long: 210000 tokens > 200000 maximum".into());
+        assert!(matches!(e, ProviderError::ContextTooLong { .. }), "{e:?}");
+        // OpenAI / DeepSeek 兼容措辞
+        let e = api_error(400, "This model's maximum context length is 65536 tokens".into());
+        assert!(matches!(e, ProviderError::ContextTooLong { .. }), "{e:?}");
+        // 普通 400 不误判
+        let e = api_error(400, "invalid model name".into());
+        assert!(matches!(e, ProviderError::Api { .. }), "{e:?}");
+        // 关键词出现在非 400 状态码下不误判（防瞎猜）
+        let e = api_error(500, "maximum context length".into());
+        assert!(matches!(e, ProviderError::Api { .. }), "{e:?}");
+        // 413 也算（个别端点用 Request Entity Too Large）
+        let e = api_error(413, "context_length_exceeded".into());
+        assert!(matches!(e, ProviderError::ContextTooLong { .. }), "{e:?}");
     }
 }

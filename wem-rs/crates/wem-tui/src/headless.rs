@@ -1,0 +1,94 @@
+//! headless 运行模式（`wem run -p`）：发一条指令、流式输出到 stdout、
+//! 退出码反映成败——把这套 agent 塞进脚本与 CI 的入口。
+//!
+//! 语义约定：
+//! - 每次运行新建会话（可预期、无历史污染）；会话 id 打到 stderr 供追踪
+//! - 正文走 stdout（可管道消费），状态与错误走 stderr
+//! - 审批：headless 无人审批——明确拒绝并置失败位（安全默认），
+//!   被拒的工具会以「Permission denied」进模型上下文，模型自行绕行或收尾
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use wem_protocol::event::AgentEvent;
+use wem_tui::daemon_api::DaemonApi;
+
+/// 非交互执行主流程。返回进程退出码（0 成功 / 1 失败）
+pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i32 {
+    // 确保后台在跑（复用 TUI 的探活/拉起）
+    if let Err(e) = super::process::ensure_daemon(port).await {
+        eprintln!("{e}");
+        return 1;
+    }
+    let ws_url = format!("ws://127.0.0.1:{port}/ws");
+    let client: Arc<dyn DaemonApi> = match wem_tui::ws_client::AgentClient::connect(&ws_url).await {
+        Ok(c) => Arc::new(c),
+        Err(e) => {
+            eprintln!("连 daemon 失败 ({ws_url}): {e}");
+            return 1;
+        }
+    };
+
+    let req = wem_protocol::session::CreateSessionRequest {
+        working_dir: Some(working_dir.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let session_id = match client.create_session(Some(req)).await {
+        Ok(id) => id,
+        Err(e) => {
+            eprintln!("建会话失败: {e}");
+            return 1;
+        }
+    };
+    eprintln!("session: {session_id}");
+
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut rx = match client
+        .start_chat(&session_id, &prompt, &format!("headless-{millis}"), Vec::new())
+        .await
+    {
+        Ok(rx) => rx,
+        Err(e) => {
+            eprintln!("发送失败: {e}");
+            return 1;
+        }
+    };
+
+    use std::io::Write as _;
+    let mut failed = false;
+    loop {
+        match rx.recv().await {
+            Ok(AgentEvent::TextDelta { text }) => {
+                print!("{text}");
+                let _ = std::io::stdout().flush();
+            }
+            Ok(AgentEvent::Error { message }) => {
+                eprintln!("\n[error] {message}");
+                failed = true;
+            }
+            Ok(AgentEvent::PermissionRequired { tool_name, message, .. }) => {
+                eprintln!("\n[approval] {tool_name}: {message} — headless 模式自动拒绝");
+                let _ = client
+                    .resolve_permission(
+                        &session_id,
+                        &wem_protocol::permission::ApprovalDecision::Deny,
+                    )
+                    .await;
+                failed = true;
+            }
+            Ok(AgentEvent::RunSettled) => break,
+            Ok(_) => {}
+            // 慢消费丢帧：正文可能缺几段，继续等落定（尽力而为的流式输出）
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(_) => {
+                eprintln!("\n[error] 事件流中断");
+                return 1;
+            }
+        }
+    }
+    println!();
+    if failed { 1 } else { 0 }
+}

@@ -26,6 +26,12 @@ pub enum ChatEntry {
         args_summary: String,
         status: ToolCallStatus,
         result: Option<String>,
+        /// 工具自报的界面摘要（ToolCallEnd 事件携带；历史重建的卡为 None，
+        /// 渲染退回按工具名计算）
+        summary: Option<String>,
+        /// 执行中的进度行（ToolProgress 事件；终态清空）——
+        /// 「编译 50%」「端口就绪」这类，卡内展示不再走消息流
+        progress: Option<String>,
         /// 开始时刻（执行中的卡片显示已耗时；历史重建的卡片用占位值，不显示）
         started: std::time::Instant,
     },
@@ -153,16 +159,33 @@ impl ChatState {
 
     /// 工具执行完成：按 id 回填状态和结果（原地改卡，也必须 bump）。
     /// 是否标红由事件的结构化字段说了算，不猜文案前缀
-    pub fn finish_tool(&mut self, id: &str, result_summary: String, is_error: bool) {
+    pub fn finish_tool(&mut self, id: &str, result_summary: String, is_error: bool, ui_summary: String) {
         for entry in self.entries.iter_mut().rev() {
-            if let ChatEntry::ToolCard { id: card_id, status, result, .. } = entry
+            if let ChatEntry::ToolCard { id: card_id, status, result, summary, progress, .. } = entry
                 && card_id == id {
                     *status = if is_error { ToolCallStatus::Error } else { ToolCallStatus::Done };
                     *result = Some(result_summary);
+                    *summary = (!ui_summary.is_empty()).then_some(ui_summary);
+                    *progress = None; // 终态不留进度行
                     break;
                 }
         }
         self.version += 1;
+    }
+
+    /// 工具执行进度（ToolProgress 事件）：写进对应卡的进度行。
+    /// 终态卡忽略（迟到的事件不再改画面）；对不上卡的（历史重建无 id）静默丢弃
+    pub fn set_tool_progress(&mut self, id: &str, text: String) {
+        for entry in self.entries.iter_mut().rev() {
+            if let ChatEntry::ToolCard { id: card_id, status, progress, .. } = entry
+                && card_id == id
+                && *status == ToolCallStatus::Running
+            {
+                *progress = Some(text);
+                self.version += 1;
+                break;
+            }
+        }
     }
 
     /// 流式文本 → 正式 entry（Done/ToolCallBegin/Error 时调用）
@@ -291,6 +314,8 @@ mod tests {
             args_summary: String::new(),
             status: ToolCallStatus::Done,
             result: None,
+            summary: None,
+            progress: None,
             started: std::time::Instant::now(),
         }
     }

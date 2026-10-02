@@ -24,13 +24,18 @@ pub mod exec_context;
 pub mod manager;
 pub mod session;
 pub mod history;
+pub mod snapshots;
 pub mod types;
 pub mod watchers;
+
+#[cfg(test)]
+mod e2e_tests;
 
 pub use events::{LoopEndReason, SessionEvent, MAIN_ACTOR, USER_ACTOR};
 pub use manager::SessionManager;
 pub use session::Session;
-pub use types::{ReloadSummary, ResolvePermissionError, StartChatError, UpdateContextError};
+pub use snapshots::{SnapshotEntry, SnapshotManifest, SnapshotStore};
+pub use types::{ReloadSummary, ResolvePermissionError, ResolveQuestionError, StartChatError, UpdateContextError};
 
 // 会话全景类型在 wem-protocol（客户端 /agents 消费，不依赖内核）——
 // 内核侧直接引用协议类型，这里 re-export 保持调用点不变

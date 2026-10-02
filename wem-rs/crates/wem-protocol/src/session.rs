@@ -38,6 +38,12 @@ pub struct AgentConfig {
     /// 随 agent_joined 事件持久化（会话恢复不掉档）。
     #[serde(default)]
     pub thinking: Option<String>,
+    /// 容灾备选模型（主模型重试耗尽后切它重试一次；取消会话级创建设置）
+    #[serde(default)]
+    pub fallback_model: Option<String>,
+    /// 会话 token 预算（input+output 累计；超限暂停本轮）
+    #[serde(default)]
+    pub budget_tokens: Option<u64>,
 }
 
 impl Default for AgentConfig {
@@ -51,6 +57,8 @@ impl Default for AgentConfig {
             context_policy: None,
             is_global: false,
             thinking: None,
+            fallback_model: None,
+            budget_tokens: None,
         }
     }
 }
@@ -161,6 +169,18 @@ impl std::fmt::Display for MessageSource {
             Self::Notice => "notice",
         })
     }
+}
+
+/// 消息投递模式（忙时生效；会话空闲时两种都直接开工）。
+/// 语义见 docs/agent-loop/02-Agent架构概览.md 末节「排队与输入投递」
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryMode {
+    /// 下一个 step：模型本轮就看到（即时纠正「别动测试文件」这类）
+    Steer,
+    /// 下一个 loop：run 终止判定时续跑（缺省——「干完顺手把文档也更新了」）
+    #[default]
+    FollowUp,
 }
 
 // ─── 会话全景（名下执行单元）────────────────────────────────────

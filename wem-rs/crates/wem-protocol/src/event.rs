@@ -71,6 +71,34 @@ impl std::fmt::Display for Phase {
     }
 }
 
+/// 计划步骤（update_plan 的一步；status ∈ pending / in_progress / completed）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PlanStep {
+    pub step: String,
+    /// pending | in_progress | completed
+    pub status: String,
+}
+
+/// 结构化提问的一问（ask_user）：客户端浮层呈现，答案为选项索引
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserQuestion {
+    /// 短标题（浮层行首标签，如「范围」）
+    pub header: String,
+    /// 完整问题文字
+    pub question: String,
+    /// 2-4 个互斥选项
+    pub options: Vec<QuestionOption>,
+}
+
+/// 提问选项
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    /// 选项说明（浮层副文字；可空）
+    #[serde(default)]
+    pub description: String,
+}
+
 /// 通过 broadcast channel 发出的事件
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -129,6 +157,12 @@ pub enum AgentEvent {
     },
     /// 系统提示（后台任务完成通知等非对话方来源的可见信息；客户端按提示条渲染）
     SystemNotice { text: String },
+    /// 计划更新（update_plan 全量提交）：UI 渲染步骤进度
+    ///（第 3 步 / 共 7 步，当前步高亮）。每次是完整计划，客户端纯投影
+    PlanUpdated { plan: Vec<PlanStep> },
+    /// 结构化提问（ask_user）：客户端浮层呈现选项，回执经
+    /// session.resolve_question 送回（每问的选中索引，按问序）
+    UserQuestionRequired { questions: Vec<UserQuestion> },
     /// 单个 loop 结束（一次模型调用 + 工具执行批次完成；后面可能还有
     /// 自动续跑——压缩、排队 followUp 都会让 loop 再转起来）
     LoopEnd,

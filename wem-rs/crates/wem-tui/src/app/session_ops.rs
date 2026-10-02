@@ -93,6 +93,113 @@ impl App {
         }
     }
 
+    /// 会话内历史检索（/search <词>；tick 消费）
+    pub async fn apply_pending_search(&mut self) {
+        let Some(q) = self.pending_search.take() else { return };
+        match self.agent.client.search_history(&self.agent.session_id, &q).await {
+            Ok(hits) if hits.is_empty() => self
+                .chat
+                .push_entry(ChatEntry::SystemInfo { text: format!("🔍 未找到：{q}") }),
+            Ok(hits) => {
+                let mut text = format!("🔍 「{q}」命中 {} 条：", hits.len());
+                for (i, h) in hits.iter().take(10).enumerate() {
+                    let one = h.replace('\n', " ");
+                    let cut = one.floor_char_boundary(one.len().min(120));
+                    text.push_str(&format!("\n  {}. {}", i + 1, &one[..cut]));
+                }
+                if hits.len() > 10 {
+                    text.push_str("\n  …（只显示前 10 条）");
+                }
+                self.chat.push_entry(ChatEntry::SystemInfo { text });
+                self.scroll.auto_follow = true;
+            }
+            Err(e) => self
+                .chat
+                .push_entry(ChatEntry::Error { text: format!("检索失败：{e}") }),
+        }
+    }
+
+    /// 查看长任务输出（tick 消费；取尾部 4000 字进聊天区，防刷屏）
+    pub async fn apply_pending_task_output(&mut self) {
+        let Some(id) = self.sub_agents.pending_task_output.take() else { return };
+        match self.agent.client.task_output(&self.agent.session_id, &id).await {
+            Ok(text) => {
+                let count = text.chars().count();
+                let tail = if count > 4000 {
+                    let cut = text.char_indices().nth(count - 4000).map(|(i, _)| i).unwrap_or(0);
+                    format!("…（前部省略）\n{}", &text[cut..])
+                } else {
+                    text
+                };
+                self.chat.push_entry(ChatEntry::SystemInfo {
+                    text: format!("── 任务 {id} 输出 ──\n{tail}"),
+                });
+                self.scroll.auto_follow = true;
+            }
+            Err(e) => self
+                .chat
+                .push_entry(ChatEntry::Error { text: format!("读取任务输出失败：{e}") }),
+        }
+    }
+
+    /// 终止长任务（tick 消费；与模型侧 task_terminate 同一停止入口）
+    pub async fn apply_pending_task_terminate(&mut self) {
+        let Some(id) = self.sub_agents.pending_task_terminate.take() else { return };
+        match self.agent.client.terminate_task(&self.agent.session_id, &id).await {
+            Ok(true) => self
+                .chat
+                .push_entry(ChatEntry::SystemInfo { text: format!("⏹ 已终止任务 {id}") }),
+            Ok(false) => self
+                .chat
+                .push_entry(ChatEntry::SystemInfo { text: format!("任务 {id} 已结束") }),
+            Err(e) => self
+                .chat
+                .push_entry(ChatEntry::Error { text: format!("终止任务失败：{e}") }),
+        }
+    }
+
+    /// 打开 /rewind 浮层（tick 拉快照点列表后开）
+    pub async fn open_rewind_picker(&mut self) {
+        match self.agent.client.list_snapshots(&self.agent.session_id).await {
+            Ok(items) => {
+                self.picker.snapshots = items
+                    .into_iter()
+                    .map(|(id, created_at, files)| super::overlay::RewindItem {
+                        id,
+                        created_at,
+                        files,
+                    })
+                    .collect();
+                if self.picker.snapshots.is_empty() {
+                    self.chat.push_entry(ChatEntry::SystemInfo {
+                        text: "本会话尚无编辑快照（agent 改过文件后才有）".into(),
+                    });
+                    return;
+                }
+                self.picker.selected = 0;
+                self.picker.kind = super::OverlayKind::Rewind;
+                self.phase = AppPhase::Picking;
+            }
+            Err(e) => self
+                .chat
+                .push_entry(ChatEntry::Error { text: format!("快照列表拉取失败：{e}") }),
+        }
+    }
+
+    /// 执行 /rewind（tick 消费 pending_rewind）。成功提示由服务端
+    /// SystemNotice 回来（撤销是状态变化，单一路径广播）
+    pub async fn apply_pending_rewind(&mut self) {
+        let Some(point) = self.picker.pending_rewind.take() else { return };
+        if let Err(e) = self
+            .agent
+            .client
+            .rewind_to_snapshot(&self.agent.session_id, &point)
+            .await
+        {
+            self.chat.push_entry(ChatEntry::Error { text: format!("撤销失败：{e}") });
+        }
+    }
+
     pub async fn apply_pending_resume(&mut self) {
         let Some(id) = self.picker.pending_resume.take() else { return };
         let messages = match self.agent.client.get_session(&id).await {
@@ -105,6 +212,10 @@ impl App {
         };
         let entries = rebuild_entries(&messages);
         self.agent.session_id = id.clone();
+        // token 统计按会话归零：footer / /cost 显示的是「本会话花了多少」
+        //（此前是 TUI 启动以来的累计，切会话不清零——误导读数）
+        self.env.total_input_tokens = 0;
+        self.env.total_output_tokens = 0;
         self.save_state();
         self.chat.set_entries(entries);
         self.chat.streaming_text.clear();
@@ -314,7 +425,7 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                             tool_index.insert(id.clone(), entries.len());
                             // 历史重建的卡片无真实开始时刻；状态随后被配对的
                             // tool_result 回填为 Done/Error，占位值不会被显示
-                            entries.push(ChatEntry::ToolCard { id: id.clone(), name: name.clone(), args_summary: summarize_args(input), status: ToolCallStatus::Running, result: None, started: std::time::Instant::now() });
+                            entries.push(ChatEntry::ToolCard { id: id.clone(), name: name.clone(), args_summary: summarize_args(input), status: ToolCallStatus::Running, result: None, summary: None, progress: None, started: std::time::Instant::now() });
                         }
                         // Image 只出现在 user 侧（工具结果 / 贴图），assistant 忽略
                         ContentBlock::Image { .. } => {}

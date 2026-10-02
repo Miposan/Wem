@@ -24,9 +24,9 @@ use wem_protocol::session::{AgentConfig, AgentKind, MessageSource, UserContext};
 use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::runtime::{AgentRuntime, DoneCallback};
 
-use super::events::{SessionEvent, MAIN_ACTOR};
+use super::events::{SessionEvent, MAIN_ACTOR, USER_ACTOR};
 use super::exec_context::ExecContext;
-use super::types::{ResolvePermissionError, StartChatError, UpdateContextError};
+use super::types::{ResolvePermissionError, ResolveQuestionError, StartChatError, UpdateContextError};
 use super::{RosterEntry, SessionRoster};
 
 /// 派发类工具名——子 agent 的默认工具集里排除（树状不生图）
@@ -207,38 +207,59 @@ impl Session {
     /// 全局汇聚通道广播（subscribe_all_events），daemon 每连接一个转发任务
     /// 推给客户端，与发起连接解耦。
     /// 门检在锁内原子完成：忙拒绝 / 幂等重试放行 / 空闲置 Running + 换令牌
-    pub async fn start_chat(&self, user_msg: String, request_id: Option<String>) -> Result<(), StartChatError> {
+    /// 起一轮对话。空闲 → 直接开工；忙（Running/WaitingApproval）→ 按
+    /// delivery 入队等待消费（02 末节：SessionBusy 只留给会话已销毁场景）。
+    /// delivery 缺省 followUp（干完手头的再接）；steer = 下一个 step 生效
+    pub async fn start_chat(
+        &self,
+        user_msg: String,
+        request_id: Option<String>,
+        delivery: Option<wem_protocol::session::DeliveryMode>,
+        attachments: Vec<String>,
+    ) -> Result<(), StartChatError> {
+        use wem_protocol::session::DeliveryMode;
         let runtime = self.runtime();
+        // 先构造完整消息（文本 + 物化附件；含文件 IO，锁外做一次，
+        // 忙时入队与闲时直发共用）。文本空且无有效附件 = 无事发生
+        let Some(message) = self.build_user_message(user_msg, &attachments) else {
+            return Ok(());
+        };
         let normalized_request_id = normalize_request_id(request_id);
         let mut idempotent_retry = false;
+        // 忙时入队的结果：(队列条目 id, 排队位次, 模式)
+        let mut queued: Option<(String, usize, DeliveryMode)> = None;
         {
             let mut rt = runtime.lock().await;
-            if let Some(req_id) = normalized_request_id.as_deref() {
-                if rt.is_request_processed(req_id) {
-                    return Err(StartChatError::DuplicateRequestId);
-                }
-                if matches!(rt.state, AgentState::Running | AgentState::WaitingApproval) {
-                    if rt.active_request_id() == Some(req_id) {
-                        idempotent_retry = true;
-                    } else {
-                        return Err(StartChatError::SessionBusy);
-                    }
+            if let Some(req_id) = normalized_request_id.as_deref()
+                && rt.is_request_processed(req_id)
+            {
+                return Err(StartChatError::DuplicateRequestId);
+            }
+            if matches!(rt.state, AgentState::Running | AgentState::WaitingApproval) {
+                if normalized_request_id.is_some()
+                    && normalized_request_id.as_deref() == rt.active_request_id()
+                {
+                    // request_id 相同的重试：幂等放行（事件经全局通道广播）
+                    idempotent_retry = true;
                 } else {
-                    rt.set_state(AgentState::Running);
-                    rt.run_generation += 1;
-                    rt.begin_request(Some(req_id.to_string()));
-                    // 新一轮：换全新的取消令牌（CancellationToken 一次取消即永久，
-                    // 不换则上一轮 abort 的旧令牌会让本轮执行一起步就退出）
-                    rt.cancel = tokio_util::sync::CancellationToken::new();
+                    let mode = delivery.unwrap_or_default();
+                    let id = uuid::Uuid::new_v4().simple().to_string();
+                    let position = rt.enqueue_input(mode, id.clone(), message.clone());
+                    queued = Some((id, position, mode));
                 }
             } else {
-                if matches!(rt.state, AgentState::Running | AgentState::WaitingApproval) {
-                    return Err(StartChatError::SessionBusy);
-                }
                 rt.set_state(AgentState::Running);
                 rt.run_generation += 1;
-                rt.begin_request(None);
+                rt.begin_request(normalized_request_id.clone());
+                // 新一轮：换全新的取消令牌（CancellationToken 一次取消即永久，
+                // 不换则上一轮 abort 的旧令牌会让本轮执行一起步就退出）
                 rt.cancel = tokio_util::sync::CancellationToken::new();
+                // abort 保留的 followUp 残留迁到 steer 队列头部（保持原序）：
+                // run 入口先排空——「排着的活等下次显式 send 时按序消费」
+                let mut leftovers = rt.claim_next_loop();
+                while let Some(input) = leftovers.pop() {
+                    rt.next_step_queue.push_front(input);
+                }
             }
         }
 
@@ -246,19 +267,224 @@ impl Session {
             return Ok(()); // 事件经全局通道广播，重试方订阅即可收到
         }
 
+        // 入队路径：落 InputQueued 事件 + 广播排队提示（排空不单独广播——
+        // 消息会以正常 user 消息出现在流里）
+        if let Some((id, position, mode)) = queued {
+            let persist: PersistFn = self.exec.main_persist_fn(self.id.clone());
+            persist(USER_ACTOR, SessionEvent::InputQueued {
+                id,
+                delivery: mode,
+                message,
+            });
+            let hint = match mode {
+                DeliveryMode::Steer => "下一轮执行前生效",
+                DeliveryMode::FollowUp => "本任务结束后接续",
+            };
+            let _ = self.event_tx.send(AgentEvent::SystemNotice {
+                text: format!("已排队：第 {position} 位（{hint}）"),
+            });
+            return Ok(());
+        }
+
         // 用户输入 = 重新参与：唤醒预算重置（新一轮对话开始）
         self.wake_budget
             .store(WAKE_BUDGET_DEFAULT, std::sync::atomic::Ordering::Release);
 
         // 主 agent 的执行：无完成回调（run 结束即回 Idle）
-        AgentRuntime::run(runtime, self.id.clone(), user_msg, None).await;
+        AgentRuntime::run(runtime, self.id.clone(), Some(message), None).await;
         Ok(())
+    }
+
+    /// 构造用户消息：文本 + 附件（物化进会话数据目录）。附件全无效时退化为
+    /// 纯文本消息；文本空且无有效附件时返回 None（调用方跳过，无事发生）
+    fn build_user_message(&self, user_msg: String, attachments: &[String]) -> Option<Message> {
+        if attachments.is_empty() {
+            return (!user_msg.trim().is_empty()).then_some(Message::user(user_msg));
+        }
+        let paths = self.materialize_uploads(attachments);
+        let mut content: Vec<wem_protocol::message::ContentBlock> = Vec::new();
+        if !user_msg.trim().is_empty() {
+            content.push(wem_protocol::message::ContentBlock::Text { text: user_msg });
+        }
+        for p in paths {
+            content.push(wem_protocol::message::ContentBlock::Image { path: p });
+        }
+        (!content.is_empty()).then_some(Message {
+            role: Role::User,
+            content,
+        })
+    }
+
+    /// 附件物化：复制进会话数据目录（原路径可能被移动/删除，历史里的图要
+    /// 长期可引用）。仅接受图片扩展名；失败的跳过
+    fn materialize_uploads(&self, attachments: &[String]) -> Vec<String> {
+        let dir = wem_protocol::paths::data_root()
+            .join("sessions")
+            .join(&self.id)
+            .join("uploads");
+        let mut out = Vec::new();
+        for a in attachments {
+            let src = std::path::Path::new(a);
+            let Some(ext) = src
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+            else {
+                continue;
+            };
+            if wem_protocol::message::ContentBlock::image_media_type(&src.to_string_lossy())
+                .is_none()
+            {
+                continue;
+            }
+            if std::fs::create_dir_all(&dir).is_err() {
+                continue;
+            }
+            let dst = dir.join(format!("{}.{}", uuid::Uuid::new_v4().simple(), ext));
+            if std::fs::copy(src, &dst).is_ok() {
+                out.push(dst.to_string_lossy().into_owned());
+            }
+        }
+        out
     }
 
     /// 中止当前正在进行的轮次：取消的是 runtime 里「这一轮」的令牌，不是
     /// 会话本身——下一轮 start 会换新令牌，会话可继续用
     pub async fn abort(&self) {
-        self.runtime().lock().await.cancel.cancel();
+        let runtime = self.runtime();
+        let mut rt = runtime.lock().await;
+        rt.cancel.cancel();
+        // 02 末节 abort 语义：清 steer（过时的即时纠正没有意义），
+        // followUp 保留（下次显式 send 时按序消费，不自动续跑）
+        rt.clear_next_step();
+    }
+
+    /// 会话内历史检索（/search；History::search 的实现接线到此）。
+    /// 返回命中的消息文本（按流序，最多 limit 条）
+    pub fn search_history(&self, query: &str, limit: usize) -> Vec<String> {
+        self.exec
+            .history(&self.id)
+            .search(query, limit)
+            .into_iter()
+            .filter_map(|m| m.text_content().map(|t| t.to_string()))
+            .collect()
+    }
+
+    /// 列出本会话的编辑快照点（/rewind 的列表数据源；按时间倒序）
+    pub fn list_snapshots(&self) -> Vec<(String, crate::agent::sessions::SnapshotManifest)> {
+        crate::agent::sessions::SnapshotStore::new(&self.id).list_points()
+    }
+
+    /// 终止长任务（/agents 面板的终止键；与模型侧 task_terminate 同一停止入口——
+    /// 登记行自带 stop，工具域与 UI 不按种类分派）
+    pub async fn terminate_task(&self, task_id: &str) -> Result<bool, String> {
+        let row = self
+            .exec
+            .tools
+            .task_registry()
+            .find(&self.id, task_id)
+            .ok_or_else(|| format!("任务不存在：{task_id}"))?;
+        if row.status.is_terminal() {
+            return Ok(false); // 已结束：幂等空操作
+        }
+        match &row.stop {
+            Some(stop) => Ok(stop.stop().await),
+            None => Err("该任务没有停止入口".to_string()),
+        }
+    }
+
+    /// 列工作目录（或其中某子目录）的一层内容（session.list_files RPC；
+    /// webview 的 @ 文件候选数据源）。只允许工作目录内；隐藏文件跳过
+    ///（对齐桌面端 fs:readdir 的行为）；一层最多 200 条
+    pub async fn list_files(&self, subdir: Option<&str>) -> Result<Vec<super::types::DirEntryInfo>, String> {
+        let runtime = self.runtime();
+        let wd = {
+            let rt = runtime.lock().await;
+            rt.config.working_dir.clone()
+        };
+        let base = match subdir {
+            Some(s) if !s.is_empty() => {
+                // 相对 = 工作目录下；绝对 = 原样（仍须在工作目录内——
+                // webview 的 readdir 调用面传绝对路径）
+                let p = std::path::Path::new(s);
+                let joined = if p.is_absolute() { p.to_path_buf() } else { wd.join(p) };
+                // 越界检查（.. 组件与包含性）——与编辑守卫同一纪律
+                if joined
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+                    || !joined.starts_with(&wd)
+                {
+                    return Err("路径在工作目录之外".to_string());
+                }
+                joined
+            }
+            _ => wd,
+        };
+        let entries = std::fs::read_dir(&base).map_err(|e| format!("读取目录失败：{e}"))?;
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            // 隐藏文件跳过（与桌面端 main 的 fs:readdir 一致）
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            out.push(super::types::DirEntryInfo {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                path: entry.path().to_string_lossy().into_owned(),
+                is_directory: ft.is_dir(),
+                is_file: ft.is_file(),
+            });
+            if out.len() >= 200 {
+                break;
+            }
+        }
+        // 目录在前，同组按名排序（与桌面端一致——候选列表可预期）
+        out.sort_by(|a, b| {
+            b.is_directory
+                .cmp(&a.is_directory)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(out)
+    }
+
+    /// 读长任务输出（/agents 面板的查看键；与模型侧 task_output 同一读入口）
+    pub async fn read_task_output(&self, task_id: &str) -> Result<String, String> {
+        let row = self
+            .exec
+            .tools
+            .task_registry()
+            .find(&self.id, task_id)
+            .ok_or_else(|| format!("任务不存在：{task_id}"))?;
+        match &row.output {
+            Some(src) => Ok(src.read(None).await),
+            None => Err("该任务没有可读输出".to_string()),
+        }
+    }
+
+    /// 撤销到快照点（/rewind，08-edit-trust 设计二）：先把点内记录的文件的
+    /// 当前状态另存为「撤销前」点（本次恢复自身可再撤销），再把原文写回。
+    /// 返回恢复的文件数
+    pub async fn rewind_to_snapshot(&self, point: &str) -> Result<usize, String> {
+        let store = crate::agent::sessions::SnapshotStore::new(&self.id);
+        let manifest = store
+            .list_points()
+            .into_iter()
+            .find(|(id, _)| id == point)
+            .map(|(_, m)| m)
+            .ok_or_else(|| format!("快照点不存在：{point}"))?;
+        // 撤销前点：把待恢复文件们的当前版本留一份
+        if let Some(undo) = store.open_point() {
+            for entry in &manifest.files {
+                store.save_file(&undo, std::path::Path::new(&entry.path));
+            }
+        }
+        let restored = store.restore(point)?;
+        // 撤销是重要状态变化：告知模型（它对自己改动被撤销应有感知，
+        // 否则会基于错误认知继续干活）与 UI
+        let _ = self.event_tx.send(AgentEvent::SystemNotice {
+            text: format!("已撤销到快照点 {point}（恢复 {restored} 个文件；本次撤销可再撤销）"),
+        });
+        Ok(restored)
     }
 
     /// 审批决定路由：挂起者可能是主 agent，也可能是任一子 agent
@@ -294,6 +520,36 @@ impl Session {
         }
         pending.tx.send(decision)
             .map_err(|_| ResolvePermissionError::ApprovalChannelClosed)
+    }
+
+    /// 回答提问（ask_user 的回执入口，RPC session.resolve_question 调用）：
+    /// answers = 每问的选中索引（按问序）；None = 用户放弃（按未回答处理——
+    /// 挂起通道直接关闭，等待端得「未回答」）。工具只给主 agent，挂起槽
+    /// 只在主 runtime——不必像审批那样遍历成员表
+    pub async fn resolve_question(
+        &self,
+        answers: Option<Vec<usize>>,
+    ) -> Result<(), ResolveQuestionError> {
+        let main_rt = self.runtime();
+        let pending = {
+            let mut rt = main_rt.lock().await;
+            let p = rt
+                .pending_question
+                .take()
+                .ok_or(ResolveQuestionError::NoPendingQuestion)?;
+            if rt.state == AgentState::WaitingApproval {
+                rt.set_state(AgentState::Running);
+            }
+            p
+        };
+        match answers {
+            Some(a) => pending
+                .tx
+                .send(a)
+                .map_err(|_| ResolveQuestionError::QuestionChannelClosed),
+            // 放弃：drop 发送端 → 等待端 recv 失败 → 「未回答」。不是错误
+            None => Ok(()),
+        }
     }
 
     /// 手动触发压缩（/compact 命令用）。走与自动压缩同一条 compact 管线。
@@ -383,7 +639,7 @@ impl Session {
             }
         }
         // 空闲：起新执行消化注入（无触发消息）
-        AgentRuntime::run(runtime, self.id.clone(), String::new(), None).await;
+        AgentRuntime::run(runtime, self.id.clone(), None, None).await;
     }
 
     // ─── 查询与设置 ──────────────────────────────────────────
@@ -569,7 +825,7 @@ impl Session {
                 Box::pin(async move { session.complete_sub_agent(&agent_id).await })
             })
         };
-        AgentRuntime::run(runtime.clone(), self.id.clone(), String::new(), Some(on_done)).await;
+        AgentRuntime::run(runtime.clone(), self.id.clone(), None, Some(on_done)).await;
     }
 
     /// 子 agent 完成一轮任务：回待机（Idle），不落定。池语义下子 agent 是

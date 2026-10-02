@@ -30,16 +30,31 @@ pub const DANGEROUS_FILES: &[&str] = &[
     ".profile",
     ".ripgreprc",
     ".mcp.json",
+    // 凭据类（3.2：密钥进上下文会随会话落盘）
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".envrc",
 ];
+
+/// 危险文件名通配 — 前缀（.env / .env.local / id_rsa / id_rsa.pub 等族）
+const DANGEROUS_FILE_PREFIXES: &[&str] = &[".env", "id_rsa", "id_ed25519", "id_ecdsa"];
+
+/// 危险文件名通配 — 后缀（私钥与证书容器）
+const DANGEROUS_FILE_SUFFIXES: &[&str] = &[".pem", ".key", ".p12", ".pfx"];
 
 /// 危险目录 — 含敏感配置或可执行扩展，bypass-immune
 ///
-/// .wem 替换 Claude Code 的 .claude（Wem 配置目录，含 permissions/commands/hooks/skills）。
+/// .wem 替换 Claude Code 的 .claude（Wem 配置目录，含 permissions/commands/hooks/skills）；
+/// .ssh/.aws/.gnupg 为凭据目录（3.2）。
 pub const DANGEROUS_DIRECTORIES: &[&str] = &[
     ".git",
     ".vscode",
     ".idea",
     ".wem", // ⭐ Wem 配置目录
+    ".ssh",
+    ".aws",
+    ".gnupg",
 ];
 
 /// 大小写归一化（大小写不敏感 FS 防绕过）
@@ -127,7 +142,7 @@ fn is_in_dangerous_directory(path: &Path) -> bool {
     false
 }
 
-/// 路径文件名是否为危险文件（大小写归一）
+/// 路径文件名是否为危险文件（大小写归一）：精确名单 + 前缀族 + 后缀族
 fn is_dangerous_file_name(path: &Path) -> bool {
     let Some(fname) = path.file_name() else {
         return false;
@@ -136,6 +151,12 @@ fn is_dangerous_file_name(path: &Path) -> bool {
     DANGEROUS_FILES
         .iter()
         .any(|f| normalize_case(f) == fname_lower)
+        || DANGEROUS_FILE_PREFIXES.iter().any(|p| {
+            fname_lower == *p || fname_lower.starts_with(&format!("{p}."))
+        })
+        || DANGEROUS_FILE_SUFFIXES
+            .iter()
+            .any(|s| fname_lower.ends_with(s))
 }
 
 /// 待检查路径集合：原始路径 + 符号链接解析路径

@@ -123,7 +123,13 @@ pub async fn run(
         if app.tick_frame % 25 == 0 { app.refresh_git().await; }
         if app.agent.pending_message.is_some() { app.send_pending_message().await; }
         if app.agent.pending_approval.is_some() { app.send_pending_approval().await; }
+        if app.agent.pending_question_answer.is_some() { app.send_pending_question().await; }
         if app.picker.pending_resume.is_some() { app.apply_pending_resume().await; }
+        if app.picker.pending_rewind_picker { app.picker.pending_rewind_picker = false; app.open_rewind_picker().await; }
+        if app.picker.pending_rewind.is_some() { app.apply_pending_rewind().await; }
+        if app.sub_agents.pending_task_output.is_some() { app.apply_pending_task_output().await; }
+        if app.pending_search.is_some() { app.apply_pending_search().await; }
+        if app.sub_agents.pending_task_terminate.is_some() { app.apply_pending_task_terminate().await; }
         if app.picker.pending_destroy.is_some() { app.destroy_pending_session().await; }
         if app.picker.pending_scope_reload { app.picker.pending_scope_reload = false; app.reload_session_list().await; }
         if app.agent.pending_model.is_some() { app.apply_pending_model().await; }

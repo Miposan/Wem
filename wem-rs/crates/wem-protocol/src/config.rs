@@ -46,11 +46,16 @@ pub struct DatabaseConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct McpServerConfig {
     pub name: String,
+    /// stdio 形态的命令（url 为空时必填）
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub env: HashMap<String, String>,
+    /// HTTP 形态：Streamable HTTP 端点（Some 时忽略 command/args/env）
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 /// web_search 工具配置（Tavily）。未配置或环境变量缺 key 时 web_search 不注册
@@ -85,6 +90,18 @@ pub struct AgentSettings {
     pub idle_timeout_secs: u64,
     /// 采样温度（全局默认；provider 可用 temperature 覆盖）
     pub temperature: f32,
+    /// shell 可执行文件覆盖（如 "pwsh"、"bash"；缺省 = Windows 的 powershell /
+    /// Unix 的 sh）。只换可执行文件，参数模板不变（-Command / -c）——
+    /// cmd 一类语法不同的解释器不支持。变更需重启 daemon（与 MCP 同款纪律）
+    #[serde(default)]
+    pub shell: Option<String>,
+    /// 容灾备选模型（主模型重试耗尽后切它重试一次；缺省 = 无备选）。
+    /// 代理经标准环境变量（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY）自动生效
+    #[serde(default)]
+    pub fallback_model: Option<String>,
+    /// 会话 token 预算（input+output 累计；超限暂停本轮并提示。缺省 = 不限）
+    #[serde(default)]
+    pub budget_tokens: Option<u64>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
@@ -135,6 +152,9 @@ impl Default for AgentSettings {
             max_sub_agents: 10,
             idle_timeout_secs: 300,
             temperature: 0.3,
+            shell: None,
+            fallback_model: None,
+            budget_tokens: None,
             reasoning_effort: None,
             thinking_enabled: None,
             thinking_budget: None,

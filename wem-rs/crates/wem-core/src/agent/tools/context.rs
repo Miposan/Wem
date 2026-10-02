@@ -37,6 +37,23 @@ pub struct ToolEnv {
     pub context_max: u32,
 }
 
+/// 计划出口（update_plan 专用）：全量计划 → 会话事实（落流）+ UI 广播。
+/// 闭包在 runtime 层构造（persist 与事件通道都在那里）——工具域零会话类型依赖
+pub type PlanSink = Arc<dyn Fn(Vec<wem_protocol::event::PlanStep>) + Send + Sync>;
+
+/// 提问出口（ask_user 专用）：把问题推给客户端并等待回执。
+/// 实现由 runtime 层注入（与审批共用挂起/等待/超时的同一套运行时机制）。
+/// 返回每问的选中索引（按问序）；None = 用户未回答（超时/取消）
+#[async_trait::async_trait]
+pub trait AskSink: Send + Sync {
+    async fn ask(&self, questions: Vec<wem_protocol::event::UserQuestion>) -> Option<Vec<usize>>;
+}
+
+/// 快照出口（编辑工具落盘前调用）：把目标文件原文存入本轮编辑快照点
+///（撤销的数据层，见 08-edit-trust 设计二）。同一轮内同一文件只存一次；
+/// 实现归 runtime（会话数据目录的 SnapshotStore）——工具域零存储知识
+pub type SnapshotSink = Arc<dyn Fn(&std::path::Path) + Send + Sync>;
+
 /// 执行链注入的共享设施
 pub struct ToolResources {
     /// 持久进程管理（exec_command / write_stdin / task_output 用）
@@ -49,6 +66,12 @@ pub struct ToolResources {
     pub file_tracker: Arc<FileReadTracker>,
     /// 知识库存储（knowledge_ops 用；None = 未注入）
     pub store: Option<Arc<crate::knowledge::storage::SqliteStore>>,
+    /// 计划出口（update_plan 用；见 PlanSink）
+    pub plan: PlanSink,
+    /// 提问出口（ask_user 用；见 AskSink）
+    pub ask: Arc<dyn AskSink>,
+    /// 快照出口（编辑工具落盘前调用；见 SnapshotSink）
+    pub snapshot: SnapshotSink,
 }
 
 /// 工具执行的上下文，每次调用时由执行链构造传入。

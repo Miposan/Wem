@@ -130,11 +130,13 @@ Ask 决定的处理链：PermissionEngine 返回 Ask → loop 广播 PermissionR
 
 ## 干预面设计
 
-### 现状：hook 系统有骨架没有肉
+### 现状：协议与事件集仍缺，回灌已通
 
-hook 执行器是真实实现的（hooks.rs）：daemon 启动时从 wem.json 的 [agent].hooks 建引擎，热重载整体重建；AgentLoop 持有引擎，在工具执行前后各调一次（tool_executor.rs:215-226、253-257）。exit code 2 = Block 的语义已经在跑。
+hook 执行器是真实实现的（hooks.rs）：daemon 启动时从 wem.json 的 [agent].hooks 建引擎，热重载整体重建；AgentLoop 持有引擎，在工具执行前后各调一次。exit code 2 = Block 的语义已经在跑，payload 带工具名与完整参数（不是只有工具名）。
 
-但只有两个事件（PreToolUse / PostToolUse），payload 只有工具名（{"tool"} / {"tool","is_error"}），不带参数和结果——脚本看不到工具要干什么，自然写不出有意义的拦截逻辑。PostToolUse 的返回值直接丢弃。hook 进程用 wait_with_output 无限等待，脚本挂死就拖死整个工具批次。对照参照系的共识（边界干预、子进程协议、枚举返回），骨架在、协议和事件集都缺。
+2026-10-02 起 PostToolUse 的 stdout 不再丢弃：作为附加内容回灌该工具的 result（「改完自动检查」的机制抓手，见 [agent-loop/07-behavior.md](agent-loop/07-behavior.md) 设计三）。
+
+仍缺（下文的协议升级与事件扩展设计仍然有效）：stdout JSON 三值决策（block/approve/ask 与参数改写、上下文注入）、事件集扩展（Stop / UserPromptSubmit / PreCompact / SessionStart）、hook 执行超时（现在脚本挂死仍会拖住工具批次）。
 
 ### 设计一：hook 协议升级（先立协议，再扩事件）
 
@@ -160,13 +162,13 @@ hook 执行器是真实实现的（hooks.rs）：daemon 启动时从 wem.json �
 
 **Stop hook 的防死循环**：deny 会强制模型继续，模型可能再次想停、再次被拒。规则：连续 3 次 Stop 被 deny 后，第 4 次停止请求直接放行并广播 SystemNotice（「Stop hook 连续拒绝 3 次，强制结束」）——闸门要有效，但不能把会话锁死。◆
 
-### 设计三：审批决定补 allow_session
+### 设计三：审批决定补 allow_session（已实施，2026-10-02）
 
-四个选项升为五个，对齐 Codex 的 ReviewDecision 思路：allow_once / **allow_session** / deny_once / deny_always，外加既有语义不变。
+四个选项升为五类，对齐 Codex 的 ReviewDecision 思路：allow_once / **allow_session** / deny_once / deny_always，外加既有语义不变。**实施落地**：allow 组三组化与 `apply_approval` 落 Session 规则在 2026-09-29 批次完成；判定链定序（session allow 压在 ask 与危险路径之前）与「建议生成补全」在 2026-10-02 完成——引擎为所有 Ask（含 ask 规则命中与危险路径两类）生成精确到本次目标的建议规则（命令整条 / 命中路径），TUI 审批浮层的 `a`（始终允许）与 `d`（始终拒绝）由此全程可用。
 
-allow_session 落一条 session 级 allow 规则。这在 bypass 模式下是有语义的：它压的是 ask 规则与危险路径的弹窗——用户对危险路径确认过一次（「.gitignore 确实要改」），同类调用本会话不再打扰。实现上引擎恢复 allow 组（RuleSet 已有解析，加载时丢弃的逻辑改为只对 Global/Project 层丢弃），判定顺序调整为：Step 0 工具自检 → deny（红线，任何 allow 不覆盖）→ session allow → ask → 危险路径 → bypass 放行。Global/Project 层的 allow 仍然无意义（bypass 默认已放行），继续丢弃。
+allow_session 落一条 session 级 allow 规则。这在 bypass 模式下是有语义的：它压的是 ask 规则与危险路径的弹窗——用户对危险路径确认过一次（「.gitignore 确实要改」），同类调用本会话不再打扰。判定顺序：Step 0 工具自检 → deny（红线，任何 allow 不覆盖）→ session allow → ask → 危险路径 → 工具 Confirm → 放行。Global/Project 层的 allow 仍然无意义（bypass 默认已放行），继续丢弃。
 
-配套变更：审批浮层四选一改五选一（TUI / Web）；apply_approval 补 allow_session 分支落规则。
+配套变更：审批浮层的四个动作键（y 允许一次 / a 始终允许 / n 拒绝 / d 始终拒绝）在 TUI 就位；Web / VSCode 端随后续批次跟进。
 
 ### 拍板点
 

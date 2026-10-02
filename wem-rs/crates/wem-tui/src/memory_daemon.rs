@@ -42,10 +42,18 @@ impl DaemonApi for MemoryDaemon {
         session_id: &str,
         message: &str,
         request_id: &str,
+        attachments: Vec<String>,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
-        // 内存直连：启动 + per-session 直订（不经全局汇聚通道，天然按会话过滤）
+        // 内存直连：启动 + per-session 直订（不经全局汇聚通道，天然按会话过滤）。
+        // delivery 缺省（followUp）——忙时服务端入队
         self.runtime
-            .start_chat_stream(session_id, message.to_string(), Some(request_id.to_string()))
+            .start_chat_stream(
+                session_id,
+                message.to_string(),
+                Some(request_id.to_string()),
+                None,
+                attachments,
+            )
             .await
             .map_err(|e| format!("{e:?}"))?;
         self.runtime
@@ -62,6 +70,49 @@ impl DaemonApi for MemoryDaemon {
             .resolve_permission(session_id, decision.clone())
             .await
             .map_err(|e| format!("{e:?}"))
+    }
+
+    async fn resolve_question(
+        &self,
+        session_id: &str,
+        answers: Option<Vec<usize>>,
+    ) -> Result<(), String> {
+        self.runtime
+            .resolve_question(session_id, answers)
+            .await
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    async fn list_snapshots(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<(String, String, Vec<String>)>, String> {
+        let list = self
+            .runtime
+            .list_snapshots(session_id)
+            .ok_or_else(|| "会话不存在".to_string())?;
+        Ok(list
+            .into_iter()
+            .map(|(id, m)| (id, m.created_at, m.files.into_iter().map(|f| f.path).collect()))
+            .collect())
+    }
+
+    async fn rewind_to_snapshot(&self, session_id: &str, point: &str) -> Result<usize, String> {
+        self.runtime.rewind_to_snapshot(session_id, point).await
+    }
+
+    async fn search_history(&self, session_id: &str, query: &str) -> Result<Vec<String>, String> {
+        self.runtime
+            .search_history(session_id, query, 30)
+            .ok_or_else(|| "会话不存在".to_string())
+    }
+
+    async fn terminate_task(&self, session_id: &str, task_id: &str) -> Result<bool, String> {
+        self.runtime.terminate_task(session_id, task_id).await
+    }
+
+    async fn task_output(&self, session_id: &str, task_id: &str) -> Result<String, String> {
+        self.runtime.read_task_output(session_id, task_id).await
     }
 
     async fn destroy_session(&self, session_id: &str) -> Result<(), String> {

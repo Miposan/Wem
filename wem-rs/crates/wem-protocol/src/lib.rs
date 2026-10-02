@@ -6,6 +6,7 @@
 #![warn(unreachable_pub)]
 
 pub mod audio;
+pub mod commands;
 pub mod config;
 pub mod context;
 pub mod event;

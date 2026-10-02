@@ -50,7 +50,7 @@ impl FileReadTracker {
                 "File has not been read in this session. Use file_read first to see current content."
                     .to_string(),
             ),
-            Some(recorded) if *recorded != current_mtime => Err("File has been modified since last read (likely by the user). \
+            Some(recorded) if *recorded != current_mtime => Err("File has been modified since last read. \
                  Re-read the file with file_read before editing.".to_string()),
             Some(_) => Ok(()),
         }

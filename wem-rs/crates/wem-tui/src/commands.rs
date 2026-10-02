@@ -4,8 +4,12 @@
 
 use crate::app::{App, AppPhase, ChatEntry};
 
-/// Slash 命令描述条目（命令表 + 分派同源，供输入补全与 /help 展示）
-pub struct SlashCommand { pub name: &'static str, pub desc: &'static str }
+/// Slash 命令描述条目——类型与常量来自 wem-protocol::commands（单一来源：
+/// TUI / Web / VSCode 共用一份清单，增删只改协议层）
+pub type SlashCommand = wem_protocol::commands::BuiltinCommand;
+
+/// 内置命令表（协议层单一来源）
+pub const COMMANDS: &[SlashCommand] = wem_protocol::commands::BUILTIN_COMMANDS;
 
 /// 补全候选（内置 + 自定义统一后的展示单元）
 pub struct CmdCandidate {
@@ -14,27 +18,6 @@ pub struct CmdCandidate {
     /// 历史使用次数（排序用，不渲染）
     pub uses: u64,
 }
-
-pub const COMMANDS: &[SlashCommand] = &[
-    SlashCommand { name: "/help", desc: "Show commands & keys" },
-    SlashCommand { name: "/quit", desc: "Exit" },
-    SlashCommand { name: "/exit", desc: "Exit" },
-    SlashCommand { name: "/clear", desc: "Clear conversation" },
-    SlashCommand { name: "/new", desc: "Start a new session" },
-    SlashCommand { name: "/resume", desc: "Resume a session" },
-    SlashCommand { name: "/model", desc: "Show current model" },
-    SlashCommand { name: "/config", desc: "Model settings" },
-    SlashCommand { name: "/theme", desc: "Show / switch color theme" },
-    SlashCommand { name: "/cost", desc: "Show token usage" },
-    SlashCommand { name: "/stats", desc: "Show agent run stats" },
-    SlashCommand { name: "/status", desc: "Session status summary" },
-    SlashCommand { name: "/compact", desc: "Compact context now" },
-    SlashCommand { name: "/permissions", desc: "Show permission rules" },
-    SlashCommand { name: "/agents", desc: "List sub-agents" },
-    SlashCommand { name: "/diff", desc: "Show working-dir changes" },
-    SlashCommand { name: "/init", desc: "Generate AGENTS.md for this project" },
-    SlashCommand { name: "/history", desc: "Show entry count" },
-];
 
 impl App {
     /// 命令补全候选（内置 + 自定义合并；按使用频率降序——常用命令浮在
@@ -242,6 +225,20 @@ entries  {}{}",
             }
             "/agents" => {
                 self.sub_agents.pending_roster = true;
+            }
+            "/rewind" => {
+                self.picker.pending_rewind_picker = true;
+            }
+            _ if cmd.starts_with("/search ") => {
+                let query = cmd["/search ".len()..].trim().to_string();
+                if !query.is_empty() {
+                    self.pending_search = Some(query);
+                }
+            }
+            "/search" => {
+                self.chat.push_entry(ChatEntry::SystemInfo {
+                    text: "用法：/search <关键词>（在本会话历史里检索）".into(),
+                });
             }
             "/diff" => {
                 self.picker.pending_diff = true;

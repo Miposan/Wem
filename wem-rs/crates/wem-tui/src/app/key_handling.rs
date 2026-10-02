@@ -29,6 +29,10 @@ impl App {
             self.handle_approval_key(key);
             return true;
         }
+        if self.phase == AppPhase::WaitingQuestion {
+            self.handle_question_key(key);
+            return true;
+        }
 
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
@@ -141,13 +145,37 @@ impl App {
             OverlayKind::History => self.handle_history_picker_key(key),
             OverlayKind::Agents => self.handle_agents_key(key),
             OverlayKind::AgentDetail => self.handle_agent_detail_key(key),
+            OverlayKind::Rewind => self.handle_rewind_key(key),
         }
     }
 
-    /// /agents 全景：导航 + 看过程 + 取消。二级视图拉存档是 async，
-    /// Enter 只设 pending_view，tick 消费
+    /// /rewind 快照点列表：导航 + Enter 撤销（执行走 tick 的 pending_rewind）
+    fn handle_rewind_key(&mut self, key: KeyEvent) {
+        let n = self.picker.snapshots.len();
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.picker.selected = self.picker.selected.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.picker.selected + 1 < n {
+                    self.picker.selected += 1;
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(item) = self.picker.snapshots.get(self.picker.selected) {
+                    self.picker.pending_rewind = Some(item.id.clone());
+                }
+                self.phase = AppPhase::Idle;
+            }
+            KeyCode::Esc => self.phase = AppPhase::Idle,
+            _ => {}
+        }
+    }
+
+    /// /agents 全景：导航 + 看过程/输出 + 取消/终止。作用对象按选中段分派
+    ///（子 agent 段 / 长任务段）；拉数据是 async，各键只设 pending，tick 消费
     fn handle_agents_key(&mut self, key: KeyEvent) {
-        let n = self.sub_agents.sub_agents().len();
+        let n = self.sub_agents.selectable_len();
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
                 self.sub_agents.selected = self.sub_agents.selected.saturating_sub(1);
@@ -158,13 +186,17 @@ impl App {
                 }
             }
             KeyCode::Enter => {
-                if let Some(entry) = self.sub_agents.sub_agents().get(self.sub_agents.selected) {
-                    self.sub_agents.pending_view = Some(entry.id.clone());
+                if let Some(id) = self.sub_agents.selected_sub_agent() {
+                    self.sub_agents.pending_view = Some(id);
+                } else if let Some(id) = self.sub_agents.selected_task() {
+                    self.sub_agents.pending_task_output = Some(id);
                 }
             }
             KeyCode::Char('d') => {
-                if let Some(entry) = self.sub_agents.sub_agents().get(self.sub_agents.selected) {
-                    self.sub_agents.pending_cancel = Some(entry.id.clone());
+                if let Some(id) = self.sub_agents.selected_sub_agent() {
+                    self.sub_agents.pending_cancel = Some(id);
+                } else if let Some(id) = self.sub_agents.selected_task() {
+                    self.sub_agents.pending_task_terminate = Some(id);
                 }
             }
             KeyCode::Esc => self.phase = AppPhase::Idle,
@@ -318,13 +350,56 @@ impl App {
         match key.code {
             KeyCode::Char('y') | KeyCode::Enter => self.agent.pending_approval = Some(ApprovalDecision::AllowOnce),
             KeyCode::Char('a') => {
-                let dec = self.agent.pending_permission_ctx.as_ref().and_then(|c| c.allow_rule())
+                let dec = self.agent.pending_permission_ctx.as_ref().and_then(|c| c.suggested_rule())
                     .map(|rule| ApprovalDecision::AllowAlways { rule })
                     .unwrap_or(ApprovalDecision::AllowOnce);
                 self.agent.pending_approval = Some(dec);
             }
+            // d：拒绝并始终（同一建议规则值，方向为 deny）
+            KeyCode::Char('d') => {
+                let dec = self.agent.pending_permission_ctx.as_ref().and_then(|c| c.suggested_rule())
+                    .map(|rule| ApprovalDecision::DenyAlways { rule })
+                    .unwrap_or(ApprovalDecision::Deny);
+                self.agent.pending_approval = Some(dec);
+            }
             KeyCode::Char('n') | KeyCode::Esc => self.agent.pending_approval = Some(ApprovalDecision::Deny),
             _ => {}
+        }
+    }
+
+    /// 提问浮层的键处理：↑↓/jk 移动选项，Enter 确认（中途进下一题、
+    /// 最后一题整批提交），Esc 放弃（按未回答处理）
+    fn handle_question_key(&mut self, key: KeyEvent) {
+        // take 出来在本地推进，最后按结果放回或转提交——避免嵌套借用
+        let Some(mut q) = self.agent.pending_question.take() else { return };
+        let count = q
+            .questions
+            .get(q.current)
+            .map(|x| x.options.len())
+            .unwrap_or(0)
+            .max(1);
+        let mut submit: Option<super::agent_comm::QuestionAnswer> = None;
+        match key.code {
+            KeyCode::Up | KeyCode::Char('k') => q.cursor = q.cursor.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => q.cursor = (q.cursor + 1).min(count - 1),
+            KeyCode::Enter => {
+                q.answers.push(q.cursor);
+                if q.current + 1 < q.questions.len() {
+                    q.current += 1;
+                    q.cursor = 0;
+                } else {
+                    submit = Some(super::agent_comm::QuestionAnswer::Picked(q.answers.clone()));
+                }
+            }
+            KeyCode::Esc => submit = Some(super::agent_comm::QuestionAnswer::Dismissed),
+            _ => {}
+        }
+        match submit {
+            Some(answer) => {
+                self.agent.pending_question = None;
+                self.agent.pending_question_answer = Some(answer);
+            }
+            None => self.agent.pending_question = Some(q),
         }
     }
 
@@ -340,13 +415,23 @@ impl App {
                 self.phase = AppPhase::Idle;
                 self.agent.rx = None;
                 self.agent.cancel_started = None;
-                // 强制放弃：排队消息一并丢弃（连按 Ctrl+C = 全部不要了）
-                self.agent.queued_message = None;
             }
             AppPhase::WaitingPermission => {
                 // 审批等待中止：审批一并作废（Deny 闭合权限通道）+ 中止回复，
                 // 不留半悬状态
                 self.agent.pending_approval = Some(ApprovalDecision::Deny);
+                let client = self.agent.client.clone();
+                let sid = self.agent.session_id.clone();
+                tokio::spawn(async move { let _ = client.abort_session(&sid).await; });
+                self.chat.finalize_streaming();
+                self.chat.push_entry(ChatEntry::SystemInfo { text: "(cancelled)".into() });
+                self.phase = AppPhase::Cancelling;
+                self.agent.cancel_started = Some(Instant::now());
+            }
+            AppPhase::WaitingQuestion => {
+                // 提问等待中止：本地浮层清掉 + 中止回复（轮取消会让等待端
+                // 得「未回答」并自行清理挂起槽），不留半悬状态
+                self.agent.pending_question = None;
                 let client = self.agent.client.clone();
                 let sid = self.agent.session_id.clone();
                 tokio::spawn(async move { let _ = client.abort_session(&sid).await; });
@@ -390,20 +475,15 @@ impl App {
             return;
         }
         if self.phase != AppPhase::Idle {
-            // 回复进行中：排队（当前回复结束自动发出）。单槽：已有排队消息时
-            // 新消息替换旧的——替换必须明说（静默丢消息是不可接受的）
-            let replaced = self.agent.queued_message.is_some();
-            self.agent.queued_message = Some(text.clone());
+            // 回复进行中：交给服务端排队（02 末节忙时投递——缺省 followUp，
+            // 「已排队：第 N 位」由服务端 SystemNotice 回来）。本地补偿单槽
+            // 已删：服务端队列支持多条、不乱序、跨重启可重投
+            self.chat.push_entry(ChatEntry::UserMessage { text: text.clone() });
             self.input.push_history(&text);
             self.input.history_index = 0;
             self.input.text.clear();
             self.input.cursor = 0;
-            let notice = if replaced {
-                "⏳ 已替换之前的排队消息（排队只保留最后一条）"
-            } else {
-                "⏳ 已排队，当前回复结束后自动发送"
-            };
-            self.chat.push_entry(ChatEntry::SystemInfo { text: notice.into() });
+            self.agent.pending_message = Some(text);
             return;
         }
 

@@ -173,6 +173,44 @@ pub fn tail_events(conn: &Connection, session_id: &str, n: usize) -> Vec<Session
         .collect()
 }
 
+/// 流是否存在（有任意事件行）——索引行缺失但流在的孤儿会话恢复用
+/// （创建后从未发消息的会话：只有流里的 Meta 行，没有 sessions 索引行）
+pub fn has_events(conn: &Connection, session_id: &str) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_events WHERE session_id = ?1)",
+        [session_id],
+        |row| row.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
+}
+
+/// 未消费的排队输入（崩溃恢复重投用）：按 seq 重放 input_queued / input_claimed
+/// 对账，未销账的条目按入队序返回。它们从未被处理过——重投为普通用户消息是安全的
+pub fn pending_queued_inputs(conn: &Connection, session_id: &str) -> Vec<(String, Message)> {
+    let mut stmt = match conn.prepare(
+        "SELECT data FROM session_events WHERE session_id = ?1 AND type IN ('input_queued', 'input_claimed') ORDER BY seq",
+    ) {
+        Ok(s) => s,
+        Err(e) => { tracing::warn!("排队输入读取失败: {e}"); return Vec::new(); }
+    };
+    let rows = stmt.query_map(params![session_id], |row| row.get::<_, String>(0));
+    let datas = match rows {
+        Ok(r) => r.flatten().collect::<Vec<_>>(),
+        Err(e) => { tracing::warn!("排队输入读取失败: {e}"); return Vec::new(); }
+    };
+    let mut pending: Vec<(String, Message)> = Vec::new();
+    for d in datas {
+        match serde_json::from_str::<SessionEvent>(&d) {
+            Ok(SessionEvent::InputQueued { id, message, .. }) => pending.push((id, message)),
+            Ok(SessionEvent::InputClaimed { ids }) => {
+                pending.retain(|(id, _)| !ids.contains(id));
+            }
+            _ => {}
+        }
+    }
+    pending
+}
+
 /// 读消息事件（展示用：只取 Message 事件，按 seq 升序分页）。offset 从 0 起。
 /// 不做折叠——展示要的是原始历史，不是发给模型的视图
 pub fn messages(conn: &Connection, session_id: &str, offset: i64, limit: i64) -> Vec<Message> {
@@ -386,5 +424,37 @@ pub fn repair_unclosed_turns(db: &Db) {
             &now,
         );
         tracing::warn!("会话 {session_id} 有未闭合 loop，已合成 interrupted 收尾");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 排队输入对账：queued 未销账按序返回、claimed 销账后清空——
+    /// 崩溃恢复重投的依据（02 末节）
+    #[test]
+    fn pending_queued_inputs_reconciles() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        let queued = |id: &str, text: &str| SessionEvent::InputQueued {
+            id: id.into(),
+            delivery: wem_protocol::session::DeliveryMode::FollowUp,
+            message: Message::user(text),
+        };
+        append(&conn, "s1", Some("user"), &queued("q1", "hello"), "t").unwrap();
+        append(&conn, "s1", Some("user"), &queued("q2", "world"), "t").unwrap();
+
+        let pending = pending_queued_inputs(&conn, "s1");
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].0, "q1", "按入队序");
+        assert_eq!(pending[0].1.text_content(), Some("hello"));
+
+        // q1 被消费（销账）→ 只剩 q2
+        append(&conn, "s1", Some("main"), &SessionEvent::InputClaimed { ids: vec!["q1".into()] }, "t")
+            .unwrap();
+        let pending = pending_queued_inputs(&conn, "s1");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].0, "q2");
     }
 }

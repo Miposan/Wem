@@ -30,24 +30,46 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
         return;
     };
 
-    // 解析引擎消息：格式为 "Tool <name> wants to <action>:\n<details>"
-    let (tool_name, action, details) = parse_permission_message(&ctx.message);
+    // 工具名直取事件字段；说明文案首行作 action、其余行作 details
+    let tool_name = ctx.tool_name.clone();
+    let mut msg_lines = ctx.message.lines();
+    let action = msg_lines.next().unwrap_or("").to_string();
+    let details = msg_lines.collect::<Vec<_>>().join("\n");
 
-    // 判断风险等级
-    let is_destructive = ctx.message.contains("write")
-        || ctx.message.contains("edit")
-        || ctx.message.contains("delete")
-        || ctx.message.contains("shell")
-        || ctx.message.contains("bash")
-        || ctx.message.contains("exec");
+    // 关键参数（命令 / 路径 / 补丁头）：用户盲批的最小信息——
+    // 审计的「弹窗只显示一句说明、看不到要跑什么」缺口的补齐
+    let key_arg: Option<(&'static str, String)> = ctx
+        .args
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(|c| ("Command", c.to_string()))
+        .or_else(|| {
+            ctx.args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .map(|p| ("Path", p.to_string()))
+        })
+        .or_else(|| {
+            ctx.args.get("patch").and_then(|v| v.as_str()).map(|p| {
+                let head = p
+                    .lines()
+                    .find(|l| l.contains("*** "))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                ("Patch", head)
+            })
+        });
 
-    let (border_color, risk_label, risk_color) = if is_destructive {
+    // 风险等级：带关键参数（命令/路径/补丁）按破坏性走红框，纯规则命中绿框。
+    // 旧的按英文关键词猜的启发式随说明文案中文化退役（会把危险动作标成绿）
+    let (border_color, risk_label, risk_color) = if key_arg.is_some() {
         (theme::error(), "⚠ Destructive", theme::error())
     } else {
         (theme::success(), "✓ Benign", theme::success())
     };
 
-    let has_always = ctx.allow_rule().is_some();
+    let has_always = ctx.suggested_rule().is_some();
 
     // 卡片尺寸：终端 60% 宽，最大 80 列，内容自适应高度
     let card_w = (area.width as f64 * 0.6).clamp(40.0, 80.0) as u16;
@@ -72,6 +94,21 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
         Span::styled(risk_label, Style::default().fg(risk_color).add_modifier(Modifier::BOLD)),
     ]));
     lines.push(Line::raw(""));
+
+    // 关键参数（命令/路径/补丁头）：先于说明——盲批时最需要看到的东西
+    if let Some((label, value)) = &key_arg {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("  {label}: "),
+                Style::default().fg(theme::warning()).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                truncate_line(value, content_width.saturating_sub(label.len() + 4)),
+                Style::default().fg(theme::text()),
+            ),
+        ]));
+        lines.push(Line::raw(""));
+    }
 
     // 操作描述
     if !action.is_empty() {
@@ -106,6 +143,8 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
         lines.push(Line::from(vec![
             Span::styled(" [a]", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
             Span::styled(" 始终允许  ", Style::default().fg(theme::text())),
+            Span::styled("[d]", Style::default().fg(theme::error()).add_modifier(Modifier::BOLD)),
+            Span::styled(" 始终拒绝  ", Style::default().fg(theme::text())),
         ]));
     }
     lines.push(Line::from(vec![
@@ -134,28 +173,6 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
         .wrap(Wrap { trim: false });
 
     f.render_widget(para, card_area);
-}
-
-/// 解析引擎权限消息格式："Tool <name> wants to <action>:\n<details>"
-fn parse_permission_message(msg: &str) -> (String, String, String) {
-    let first_line = msg.lines().next().unwrap_or(msg);
-    // 尝试匹配 "Tool X wants to Y" 格式
-    let (name, action) = if let Some(rest) = first_line.strip_prefix("Tool ") {
-        if let Some(idx) = rest.find(" wants to ") {
-            let name = rest[..idx].to_string();
-            let action = rest[idx + 10..].trim_end_matches(':').to_string();
-            (name, action)
-        } else {
-            (rest.to_string(), String::new())
-        }
-    } else {
-        (first_line.to_string(), String::new())
-    };
-
-    // 详情 = 第一行之后的所有内容
-    let details = msg.lines().skip(1).collect::<Vec<_>>().join("\n");
-
-    (name, action, details)
 }
 
 /// 按显示宽度截断行（中文/emoji 安全）

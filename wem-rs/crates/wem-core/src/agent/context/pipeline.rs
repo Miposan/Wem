@@ -102,12 +102,15 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
     super::validate::truncate_tool_results(&mut viewed, cm.max_context_tokens());
     super::validate::ensure_tool_pairing(&mut viewed);
 
-    // system：静态模板（override 或默认结构）+ 初始环境段
+    // system：静态模板（override 或默认结构）+ 项目说明书 + 初始环境段。
+    // 说明书首个 step 加载一次（cm 内缓存），之后零 IO
+    let project_doc = cm.project_doc(&agent_config.working_dir).await.to_string();
     let system = super::system::assemble(
         &agent_config.allowed_tools,
         &tools,
         &agent_config.working_dir,
         agent_config.system_prompt_override.as_deref(),
+        &project_doc,
         &environment_section,
         agent_config.is_global,
     );

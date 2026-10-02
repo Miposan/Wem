@@ -105,6 +105,33 @@ pub const PATTERNS: &[DangerPattern] = &[
         hits: &["kill -9 -1", "kill -1"],
         misses: &["kill 12345", "kill -9 12345"],
     },
+    DangerPattern {
+        allow_key: "read secrets:*",
+        reason: "读取敏感文件：凭据会进入模型上下文并随会话落盘",
+        matcher: |t, raw| {
+            // 读文件类命令（token 级）触及敏感路径（子串级——路径可能带引号/变量）
+            let readers = ["cat", "type", "head", "tail", "get-content", "less", "more", "strings"];
+            let sensitive = [
+                ".env", ".ssh", "id_rsa", "id_ed25519", ".aws", "credentials",
+                ".netrc", ".npmrc", ".pypirc", "wem.json", ".pem", ".key",
+            ];
+            let touching_reader = t.iter().any(|s| readers.contains(&s.as_str()));
+            touching_reader && sensitive.iter().any(|s| raw.contains(s))
+        },
+        hits: &[
+            "cat .env",
+            "cat ~/.ssh/id_rsa",
+            "Get-Content ~/.aws/credentials",
+            "cat wem.json",
+            "head -50 .env.local",
+        ],
+        misses: &[
+            "cat README.md",
+            "cat src/main.rs",
+            "grep -rn TODO src",
+            "npm install",
+        ],
+    },
 ];
 
 /// 命令小写归一 + 按空白切 token

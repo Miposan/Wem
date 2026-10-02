@@ -1,4 +1,4 @@
-//! wem 二进制入口 — CLI 定义 + 命令分发（终端客户端 / 服务模式同一份 exe）
+//! wem 二进制入口 — CLI 定义 + 命令分发（终端客户端 / 服务模式 / headless 同一份 exe）
 //!
 //! 默认是终端客户端（TUI）：只读 config（端口/配色/默认模型名），确保后台
 //! 在跑（不在就 spawn 自己加 daemon 子命令），然后 WS 连上去进界面。
@@ -6,9 +6,11 @@
 //!
 //! 用法：wem [-C <dir>]                      终端客户端
 //!       wem daemon [--host H] [--port P]              服务模式（常驻后台）
+//!       wem run -p "<prompt>"                         非交互执行（脚本/CI）
 //!
 //! 工作目录是项目的锚点（对齐 Codex -C/--cd）：会话归属、列表过滤、接续校验都基于它。
 
+mod headless;
 mod process;
 
 use std::path::PathBuf;
@@ -18,7 +20,11 @@ use clap::{Parser, Subcommand};
 use wem_tui::daemon_api::DaemonApi;
 
 #[derive(Parser)]
-#[command(name = "wem", about = "Wem — 终端客户端 + 常驻后台（daemon 子命令）")]
+#[command(
+    name = "wem",
+    version = wem_protocol::GIT_VERSION,
+    about = "Wem — 终端客户端 + 常驻后台（daemon 子命令）"
+)]
 struct Args {
     /// 指定工作目录（项目锚点：会话归属/列表过滤基于它）
     #[arg(short = 'C', long = "cd", value_name = "DIR")]
@@ -37,6 +43,12 @@ enum Command {
         #[arg(long, default_value_t = 6809)]
         port: u16,
     },
+    /// 非交互执行：发一条指令，流式输出到 stdout，退出码反映成败（脚本/CI 用）
+    Run {
+        /// 要执行的指令
+        #[arg(short = 'p', long = "print", value_name = "PROMPT")]
+        prompt: String,
+    },
 }
 
 #[tokio::main]
@@ -46,33 +58,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(Command::Daemon { host, port }) => {
             wem_daemon::daemon_main::run_daemon(&host, port).await?
         }
+        Some(Command::Run { prompt }) => {
+            let port = resolve_port();
+            let working_dir = resolve_working_dir(args.cd)?;
+            let code = headless::run_headless(prompt, port, working_dir).await;
+            std::process::exit(code);
+        }
         None => run_tui(args.cd).await?,
     }
     Ok(())
 }
 
-/// 终端客户端主流程：确保后台在跑 → 连接 → 进 TUI 主循环
-async fn run_tui(cd: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
-    // 连接端口：WEM_PORT 覆盖，否则默认。TUI 不读 wem.json——那是 daemon 的
-    // 配置（providers/hooks）；客户端只管连接参数（协议常量 DEFAULT_PORT）
-    let port = std::env::var("WEM_PORT")
+/// 连接端口：WEM_PORT 覆盖，否则协议默认值。客户端只管连接参数
+///（TUI 不读 wem.json——那是 daemon 的配置：providers/hooks）
+fn resolve_port() -> u16 {
+    std::env::var("WEM_PORT")
         .ok()
         .and_then(|p| p.parse::<u16>().ok())
-        .unwrap_or(wem_protocol::config::DEFAULT_PORT);
+        .unwrap_or(wem_protocol::config::DEFAULT_PORT)
+}
 
-    // 工作目录：-C/--cd 指定（相对路径以 current_dir 解析），缺省 current_dir。
-    // 统一 canonicalize + 去 Windows UNC 前缀——保证与 DB 的 workspace 字符串可比。
-    let working_dir = match cd {
+/// 工作目录：-C/--cd 指定（相对路径以 current_dir 解析），缺省 current_dir。
+/// 统一 canonicalize + 去 Windows UNC 前缀——保证与 DB 的 workspace 字符串可比
+fn resolve_working_dir(cd: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    match cd {
         Some(p) => {
             let abs = if p.is_absolute() { p } else { std::env::current_dir()?.join(p) };
             if !abs.is_dir() {
                 eprintln!("工作目录不存在: {}", abs.display());
                 std::process::exit(1);
             }
-            wem_protocol::project::normalize_workspace(&abs)
+            Ok(wem_protocol::project::normalize_workspace(&abs))
         }
-        None => std::env::current_dir()?,
-    };
+        None => Ok(std::env::current_dir()?),
+    }
+}
+
+/// 终端客户端主流程：确保后台在跑 → 连接 → 进 TUI 主循环
+async fn run_tui(cd: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let port = resolve_port();
+    let working_dir = resolve_working_dir(cd)?;
 
     // 确保后台在跑（不在就 spawn 自己的 daemon 子模式拉起）
     if let Err(e) = process::ensure_daemon(port).await {

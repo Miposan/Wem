@@ -56,6 +56,19 @@ impl<'a> RuleMatcher<'a> {
             }
         }
     }
+
+    /// 本次调用对应的具体规则值（「以后都允许」建议的载体）：
+    /// 命令优先（整条精确——用户确认的是这条命令，比前缀保守）、
+    /// 其次命中路径、最后 tool-wide（无路径无命令的工具）
+    fn suggested_value(&self) -> RuleValue {
+        if let Some(cmd) = self.command {
+            RuleValue::with_content(self.tool_name, cmd)
+        } else if let Some(path) = self.path {
+            RuleValue::with_content(self.tool_name, path.to_string_lossy())
+        } else {
+            RuleValue::tool(self.tool_name)
+        }
+    }
 }
 
 /// 规则集 — deny / ask / allow 三组。
@@ -204,27 +217,52 @@ impl PermissionEngine {
             };
         }
 
-        // 3. ask 规则 → Ask
+        // 3. session allow 豁免（06 设计三的定序）：allow 压在 ask 与危险路径
+        // 之前——只认 Session 层（Global/Project 的 allow 加载时已丢弃：bypass
+        // 下无意义）。用户对某命令/某路径「以后都允许」一次，本会话不再打扰
+        if let Some(rule) = self
+            .rules
+            .find_match(&matcher, Behavior::Allow)
+            .filter(|r| r.source == RuleSource::Session)
+        {
+            return Decision::Allow {
+                reason: DecisionReason::Rule { rule: rule.clone() },
+            };
+        }
+
+        // 4. ask 规则 → Ask（带「以后都允许」建议——审批浮层的 a 键由此可用）
         if let Some(rule) = self.rules.find_match(&matcher, Behavior::Ask) {
             return Decision::Ask {
                 message: format!("{} 匹配 ask 规则，需确认", call.name),
                 reason: DecisionReason::Rule { rule: rule.clone() },
-                suggestions: Vec::new(),
+                suggestions: vec![RuleUpdate::AddRules {
+                    destination: RuleSource::Session,
+                    rules: vec![matcher.suggested_value()],
+                    behavior: Behavior::Allow,
+                }],
             };
         }
 
-        // 4. 危险路径：任何一条路径命中即 Ask（bypass-immune 核心）
+        // 5. 危险路径：任何一条路径命中即 Ask（bypass-immune 核心）。
+        // 建议只豁免命中的那条路径本身（精确到路径，不放宽整个工具）
         for path in call.paths {
             if let Some(reason) = check_path_safety(path) {
                 return Decision::Ask {
                     message: format!("⚠ 危险路径，需手动确认：{}", reason),
                     reason: DecisionReason::SafetyCheck { reason: reason.to_string() },
-                    suggestions: Vec::new(),
+                    suggestions: vec![RuleUpdate::AddRules {
+                        destination: RuleSource::Session,
+                        rules: vec![RuleValue::with_content(
+                            call.name,
+                            path.to_string_lossy(),
+                        )],
+                        behavior: Behavior::Allow,
+                    }],
                 };
             }
         }
 
-        // 5-6. 工具 Confirm：allow 规则命中其豁免键则跳过，否则询问
+        // 6-7. 工具 Confirm：allow 规则命中其豁免键则跳过，否则询问
         if let Some(ToolVerdict::Confirm { reason, allow_key }) = &call.verdict {
             let allow_rule = PermissionRule {
                 source: RuleSource::Session, // 占位：匹配只看 value
@@ -249,7 +287,7 @@ impl PermissionEngine {
             };
         }
 
-        // 7. 未命中任何拦截 → 放行（缺省放行：规则表达一切，无模式开关）
+        // 8. 未命中任何拦截 → 放行（缺省放行：规则表达一切，无模式开关）
         Decision::Allow { reason: DecisionReason::Default }
     }
 
@@ -398,7 +436,8 @@ mod tests {
             eng.check(&call_bash("git push -f", confirm("git push --force:*"))),
             Decision::Ask { .. }
         ));
-        // 4. allow 豁免不碰 deny / ask 规则和危险路径
+        // 4. allow 豁免不碰 deny（红线在链首）；ask 与危险路径则被 session
+        // allow 豁免（设计三定序——见下一个测试）
         eng.apply_rule_update(&RuleUpdate::AddRules {
             destination: RuleSource::Session,
             rules: vec![RuleValue::with_content("shell_exec", "rm -rf:*")],
@@ -407,6 +446,56 @@ mod tests {
         assert!(matches!(
             eng.check(&call_bash("rm -rf build", confirm("rm -rf:*"))),
             Decision::Deny { .. }
+        ));
+    }
+
+    /// 设计三定序：session allow 压在 ask 规则与危险路径之前——
+    /// 用户「以后都允许」一次，本会话同类调用不再弹窗；建议精确到
+    /// 本次调用的目标（命令整条 / 命中路径）
+    #[test]
+    fn session_allow_exempts_ask_and_dangerous_path() {
+        // ask 规则（项目层）命中且带建议
+        let mut rules = RuleSet::from_loaded(vec![LoadedRule {
+            source: RuleSource::Project,
+            behavior: Behavior::Ask,
+            value: RuleValue::with_content("shell_exec", "git push:*"),
+        }]);
+        let mut eng = PermissionEngine::with_config(rules.clone());
+        let d = eng.check(&call_bash("git push origin main", None));
+        let Decision::Ask { suggestions, .. } = d else {
+            panic!("ask 规则应询问: {d:?}");
+        };
+        assert_eq!(suggestions.len(), 1, "ask 规则 Ask 也带建议");
+
+        // 落同目标 session allow → 豁免不再问
+        rules.add_session(
+            RuleValue::with_content("shell_exec", "git push:*"),
+            Behavior::Allow,
+        );
+        let mut eng = PermissionEngine::with_config(rules);
+        assert!(matches!(
+            eng.check(&call_bash("git push origin main", None)),
+            Decision::Allow { .. }
+        ));
+
+        // 危险路径：建议针对命中路径；allow 后同路径豁免、别处仍问
+        let wem_json = PathBuf::from("wem.json");
+        let mut eng2 = PermissionEngine::with_config(RuleSet::default());
+        let d = eng2.check(&call_read(std::slice::from_ref(&wem_json)));
+        let Decision::Ask { suggestions, .. } = d else {
+            panic!("危险路径应询问: {d:?}");
+        };
+        assert_eq!(suggestions.len(), 1);
+        eng2.apply_approval(&ApprovalDecision::AllowAlways {
+            rule: RuleValue::with_content("file_read", wem_json.to_string_lossy()),
+        });
+        assert!(matches!(
+            eng2.check(&call_read(std::slice::from_ref(&wem_json))),
+            Decision::Allow { .. }
+        ));
+        assert!(matches!(
+            eng2.check(&call_read(&[PathBuf::from(".git/config")])),
+            Decision::Ask { .. }
         ));
     }
 

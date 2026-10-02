@@ -45,7 +45,9 @@ use wem_protocol::provider::RequestOptions;
 struct MessagesRequest {
     model: String,            // 模型名，如 "claude-sonnet-4-20250514"
     max_tokens: u32,          // 最大输出 token 数
-    system: String,           // System Prompt（Anthropic 放在顶层字段，不在 messages 里）
+    // System Prompt（顶层字段，不在 messages 里）。字符串或 block 数组两种形态：
+    // 数组形态用于挂缓存断点（cache_control 只能加在块上）
+    system: serde_json::Value,
     messages: Vec<serde_json::Value>, // 对话历史
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<serde_json::Value>,   // 可调用的工具列表
@@ -220,6 +222,100 @@ impl AnthropicClient {
             })
             .collect()
     }
+
+    /// 组装 /v1/messages 请求体（流式）。cache 为 true 时打三段缓存断点：
+    /// system 尾、tools 尾、最后一条消息的最后一个块——断点让服务端缓存
+    /// 「最长公共前缀」，身份段不再带时间戳（前缀稳定）后，重复部分
+    /// 不再全价重算。兼容端点拒绝 cache_control 时调用方用 cache: false 重发。
+    // 参数多是请求体字段天然多，拆结构体只挪位置不降复杂度
+    #[allow(clippy::too_many_arguments)]
+    fn build_body(
+        &self,
+        model: &str,
+        system: &str,
+        messages: &[Message],
+        vision: bool,
+        sdk_tools: &[serde_json::Value],
+        temperature: f32,
+        options: &RequestOptions,
+        cache: bool,
+    ) -> MessagesRequest {
+        // system：断点版本用 block 数组形态（cache_control 只能挂块上）
+        let system_value = if cache {
+            serde_json::json!([{
+                "type": "text",
+                "text": system,
+                "cache_control": { "type": "ephemeral" },
+            }])
+        } else {
+            serde_json::Value::String(system.to_string())
+        };
+
+        // tools：末元素打断点（断点一覆盖 system + 全部工具定义）
+        let mut tools_value = sdk_tools.to_vec();
+        if cache
+            && let Some(last) = tools_value.last_mut()
+        {
+            last["cache_control"] = serde_json::json!({ "type": "ephemeral" });
+        }
+
+        // messages：最后一条的最后一个块打断点（断点二覆盖到目前为止的全部历史）
+        let mut messages_value = Self::convert_messages(messages, vision);
+        if cache {
+            mark_last_block_cache_breakpoint(&mut messages_value);
+        }
+
+        MessagesRequest {
+            model: model.to_string(),
+            max_tokens: self.max_tokens,
+            system: system_value,
+            messages: messages_value,
+            tools: tools_value,
+            temperature: (options.temperature.unwrap_or(temperature) != 0.0)
+                .then(|| options.temperature.unwrap_or(temperature)),
+            stream: true,
+            // 扩展思考：开关未显式关闭就开（Some(false) 才关）；预算可配，默认 4096
+            thinking: (options.thinking_enabled != Some(false)).then(|| {
+                let budget = options.thinking_budget.unwrap_or(4096);
+                serde_json::json!({ "type": "enabled", "budget_tokens": budget })
+            }),
+            output_config: options.reasoning_effort.as_ref().map(|e| serde_json::json!({ "effort": e })),
+        }
+    }
+}
+
+/// 非 2xx 响应的统一映射：429 特殊处理（携带建议重试间隔），其余走 api_error。
+/// 流式与非流式路径共用（非流式的 404 壳判断在各自调用点先做）。
+fn stream_error(status: u16, body_text: String) -> ProviderError {
+    if status == 429 {
+        let retry_ms = body_text.contains("rate_limit").then_some(5000u64);
+        ProviderError::RateLimited { retry_after_ms: retry_ms }
+    } else {
+        super::api_error(status, body_text)
+    }
+}
+
+/// 给最后一条消息的最后一个 content block 打缓存断点。
+/// content 有两种形态：单文本块的简化字符串、或 block 数组——两种都覆盖：
+/// 字符串形态就地转成带断点的数组形态（两种形态等价）。
+fn mark_last_block_cache_breakpoint(messages: &mut [serde_json::Value]) {
+    let Some(last) = messages.last_mut() else { return };
+    let Some(content) = last.get_mut("content") else { return };
+    match content {
+        serde_json::Value::String(text) => {
+            *content = serde_json::json!([{
+                "type": "text",
+                "text": text,
+                "cache_control": { "type": "ephemeral" },
+            }]);
+        }
+        serde_json::Value::Array(blocks) => {
+            if let Some(serde_json::Value::Object(obj)) = blocks.last_mut() {
+                obj.insert("cache_control".into(), serde_json::json!({ "type": "ephemeral" }));
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Image 块 → Anthropic image 块（base64 source）；物化失败降级 text 块。
@@ -273,22 +369,10 @@ impl Provider for AnthropicClient {
             }))
             .collect();
 
-        let body = MessagesRequest {
-            model: selected_model.to_string(),
-            max_tokens: self.max_tokens,
-            system: system.to_string(),
-            messages: Self::convert_messages(messages, vision),
-            tools: sdk_tools,
-            temperature: (options.temperature.unwrap_or(temperature) != 0.0)
-                .then(|| options.temperature.unwrap_or(temperature)),
-            stream: true, // 流式模式
-            // 扩展思考：开关未显式关闭就开（Some(false) 才关）；预算可配，默认 4096
-            thinking: (options.thinking_enabled != Some(false)).then(|| {
-                let budget = options.thinking_budget.unwrap_or(4096);
-                serde_json::json!({ "type": "enabled", "budget_tokens": budget })
-            }),
-            output_config: options.reasoning_effort.as_ref().map(|e| serde_json::json!({ "effort": e })),
-        };
+        // 请求体默认打缓存断点（system 尾 / tools 尾 / 最后一条消息，见 build_body）
+        let body = self.build_body(
+            &selected_model, system, messages, vision, &sdk_tools, temperature, &options, true,
+        );
 
         // ── 发送 HTTP 请求（anthropic 兼容端点候选：不带 /v1 时先试
         // {base}/messages，返回 404 壳（智谱）再切 {base}/v1/messages）──
@@ -300,17 +384,25 @@ impl Provider for AnthropicClient {
             resp = self.post_messages(&endpoints[1], &body).await?;
         }
 
-        // ── 处理非 2xx 错误 ──
-        let status = resp.status();
-        if !status.is_success() {
-            let status_code = status.as_u16();
+        // ── 处理非 2xx ──
+        // 兼容端点若因严格 schema 拒绝 cache_control（400 且报错提到该字段），
+        // 去断点重发一次——缓存是优化不是依赖，不接受优化时退回无缓存请求
+        if !resp.status().is_success() {
+            let status_code = resp.status().as_u16();
             let body_text = resp.text().await.unwrap_or_default();
-            // 429 限流：特殊处理，携带建议重试间隔
-            if status_code == 429 {
-                let retry_ms = body_text.contains("rate_limit").then_some(5000u64);
-                return Err(ProviderError::RateLimited { retry_after_ms: retry_ms });
+            if status_code == 400 && body_text.contains("cache_control") {
+                let plain = self.build_body(
+                    &selected_model, system, messages, vision, &sdk_tools, temperature, &options, false,
+                );
+                resp = self.post_messages(&endpoints[0], &plain).await?;
+            } else {
+                return Err(stream_error(status_code, body_text));
             }
-            return Err(super::api_error(status_code, body_text));
+        }
+        if !resp.status().is_success() {
+            let status_code = resp.status().as_u16();
+            let body_text = resp.text().await.unwrap_or_default();
+            return Err(stream_error(status_code, body_text));
         }
 
         // ── 流式处理管道 ──
@@ -350,10 +442,11 @@ impl Provider for AnthropicClient {
         let vision = self.vision_models.contains(&selected_model);
         let options = self.options.effective(overrides);
 
+        // 摘要是一次性调用，不打缓存断点（无重复前缀可缓存）
         let body = MessagesRequest {
             model: selected_model.to_string(),
             max_tokens: self.max_tokens,
-            system: system.to_string(),
+            system: serde_json::Value::String(system.to_string()),
             messages: Self::convert_messages(messages, vision),
             tools: vec![],
             temperature: (options.temperature.unwrap_or(temperature) != 0.0)
@@ -560,6 +653,49 @@ mod tests {
         assert_eq!(tr["tool_use_id"], "t1");
         assert_eq!(tr["content"][0]["type"], "text");
         assert_eq!(tr["content"][1]["type"], "image");
+    }
+
+    /// 缓存断点：cache=true 时 system / tools / 最后消息三段都带 cache_control；
+    /// cache=false（兼容端点降级路径）干净无断点、system 回字符串形态
+    #[test]
+    fn cache_breakpoints_marked_or_plain() {
+        let client = AnthropicClient::new(ClientConfig::default());
+        let msgs = vec![
+            Message { role: Role::User, content: vec![ContentBlock::Text { text: "hi".into() }] },
+            Message { role: Role::Assistant, content: vec![ContentBlock::Text { text: "ok".into() }] },
+        ];
+        let tools = vec![serde_json::json!({ "name": "a" }), serde_json::json!({ "name": "b" })];
+        let opts = RequestOptions::default();
+
+        let cached = client.build_body("m", "SYS", &msgs, false, &tools, 0.7, &opts, true);
+        let json = serde_json::to_value(&cached).unwrap();
+        // system：数组形态 + 断点
+        assert_eq!(json["system"][0]["cache_control"]["type"], "ephemeral");
+        // tools：末元素带断点，首元素不带
+        assert_eq!(json["tools"][1]["cache_control"]["type"], "ephemeral");
+        assert!(json["tools"][0].get("cache_control").is_none());
+        // 最后一条消息的最后一个块带断点
+        assert_eq!(json["messages"][1]["content"][0]["cache_control"]["type"], "ephemeral");
+
+        let plain = client.build_body("m", "SYS", &msgs, false, &tools, 0.7, &opts, false);
+        let json = serde_json::to_value(&plain).unwrap();
+        assert_eq!(json["system"], "SYS");
+        assert!(json["tools"][1].get("cache_control").is_none());
+        assert!(json["messages"][1]["content"][0].get("cache_control").is_none());
+    }
+
+    /// 字符串形态的 content 打断点时转数组形态（断点只能挂块上）；
+    /// 空消息列表不打断点、不 panic
+    #[test]
+    fn cache_breakpoint_on_string_content() {
+        let mut messages = vec![serde_json::json!({ "role": "user", "content": "hi" })];
+        mark_last_block_cache_breakpoint(&mut messages);
+        assert_eq!(messages[0]["content"][0]["type"], "text");
+        assert_eq!(messages[0]["content"][0]["text"], "hi");
+        assert_eq!(messages[0]["content"][0]["cache_control"]["type"], "ephemeral");
+
+        let mut empty: Vec<serde_json::Value> = vec![];
+        mark_last_block_cache_breakpoint(&mut empty);
     }
 
     #[test]

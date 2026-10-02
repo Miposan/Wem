@@ -60,6 +60,13 @@ impl History {
         crate::repo::session_repo::last_meta(&conn, &self.key)
     }
 
+    /// 未消费的排队输入（崩溃恢复重投用；见 session_repo 同名函数）
+    pub fn pending_queued_inputs(&self) -> Vec<(String, Message)> {
+        let Some(db) = self.db.as_ref() else { return Vec::new() };
+        let conn = crate::repo::init::lock_db(db);
+        crate::repo::session_repo::pending_queued_inputs(&conn, &self.key)
+    }
+
     /// 尾部 n 条事件（存档查看用）
     pub fn tail(&self, n: usize) -> Vec<SessionEvent> {
         let Some(db) = self.db.as_ref() else { return Vec::new() };

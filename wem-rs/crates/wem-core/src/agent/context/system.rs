@@ -6,12 +6,16 @@
 
 /// 组装 system prompt。
 /// - override 非空：只保留 override + 工具指南（用户接管角色定义）
-/// - 默认结构：identity → tools → rules → safety → 环境段（首组装时快照）
+/// - 默认结构：identity → tools → rules → safety → project_doc → 环境段
+///
+/// project_doc 是项目事实、会话期稳定，放静态区尾部不破坏前缀缓存；
+/// 环境段最易变，永远排最后
 pub(crate) fn assemble(
     allowed_tools: &[String],
     tools: &crate::agent::tools::ToolRegistry,
     working_dir: &std::path::Path,
     system_prompt_override: Option<&str>,
+    project_doc: &str,
     environment_section: &str,
     is_global: bool,
 ) -> String {
@@ -21,6 +25,12 @@ pub(crate) fn assemble(
         let mut parts = vec![ov.trim().to_string()];
         if !tool_guides.is_empty() {
             parts.push(super::prompt::tools_section(&tool_guides));
+        }
+        // 纪律随角色走：override 换的是角色定义（子 agent / 自定义身份），
+        // 行为底线（先读后写/最小改动/验证）由系统追加——精简版
+        parts.push(super::prompt::sub_agent_rules_section());
+        if !project_doc.is_empty() {
+            parts.push(project_doc.to_string());
         }
         if !environment_section.is_empty() {
             parts.push(environment_section.to_string());
@@ -46,8 +56,29 @@ pub(crate) fn assemble(
     }
     parts.push(rules);
     parts.push(super::prompt::safety_section());
+    if !project_doc.is_empty() {
+        parts.push(project_doc.to_string());
+    }
     if !environment_section.is_empty() {
         parts.push(environment_section.to_string());
     }
     parts.join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 前缀缓存的前提：system 组装不随时间变化（时间戳已移出，时间走 current_time 工具），
+    /// 同一输入两次组装逐字节相等，且不含当天日期串
+    #[test]
+    fn system_is_byte_stable() {
+        let tools = crate::agent::tools::ToolRegistry::new();
+        let wd = std::path::Path::new("/tmp/wem-test");
+        let a = assemble(&[], &tools, wd, None, "", "", false);
+        let b = assemble(&[], &tools, wd, None, "", "", false);
+        assert_eq!(a, b);
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        assert!(!a.contains(&today), "system 不应包含日期（时间戳已移出）");
+    }
 }

@@ -20,12 +20,55 @@ struct ChatParams {
     session_id: String,
     message: String,
     request_id: Option<String>,
+    /// 忙时投递模式（缺省 follow_up）；空闲时忽略
+    #[serde(default)]
+    delivery: Option<wem_protocol::session::DeliveryMode>,
+    /// 图片附件路径（多模态输入；daemon 物化进会话数据目录）
+    #[serde(default)]
+    attachments: Vec<String>,
 }
 
 #[derive(Deserialize)]
 struct ResolvePermissionParams {
     session_id: String,
     decision: ApprovalDecision,
+}
+
+#[derive(Deserialize)]
+struct ResolveQuestionParams {
+    session_id: String,
+    /// 每问的选中索引（按问序）；null = 用户放弃（按未回答处理）
+    answers: Option<Vec<usize>>,
+}
+
+#[derive(Deserialize)]
+struct RewindParams {
+    session_id: String,
+    /// 快照点 id（session.snapshots 列表里的 id）
+    point: String,
+}
+
+#[derive(Deserialize)]
+struct TaskIdParams {
+    session_id: String,
+    /// 任务登记 id（roster 的 tasks 或 task_list 里的 id）
+    task_id: String,
+}
+
+#[derive(Deserialize)]
+struct ListFilesParams {
+    session_id: String,
+    /// 子目录（相对工作目录；缺省 = 工作目录本身一层）
+    #[serde(default)]
+    dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SearchParams {
+    session_id: String,
+    query: String,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -257,7 +300,22 @@ async fn handle_sessions(
     match method {
         "create" => {
             let r: CreateSessionRequest = decode(params)?;
-            let id = hub.create_session(r.into());
+            let mut config: wem_protocol::session::AgentConfig = r.into();
+            // 会话默认值（wem.json [agent] 启动快照；会话级未显式指定时填）
+            {
+                let defaults = state
+                    .daemon
+                    .agent_defaults
+                    .read()
+                    .expect("agent_defaults lock poisoned");
+                if config.fallback_model.is_none() {
+                    config.fallback_model = defaults.fallback_model.clone();
+                }
+                if config.budget_tokens.is_none() {
+                    config.budget_tokens = defaults.budget_tokens;
+                }
+            }
+            let id = hub.create_session(config);
             to_value(json!({ "session_id": id }))
         }
         "list" => {
@@ -325,7 +383,7 @@ async fn handle_session(
             let hub = hub.clone();
             let sink = sink.clone();
             tokio::spawn(async move {
-                push_chat(hub, &p.session_id, p.message, p.request_id, sink).await;
+                push_chat(hub, &p.session_id, p.message, p.request_id, p.delivery, p.attachments, sink).await;
             });
             to_value(json!({ "ok": true }))
         }
@@ -347,12 +405,92 @@ async fn handle_session(
                 .map_err(AppError::BadRequest)?;
             to_value(json!({ "ok": true }))
         }
+        // 编辑快照点列表（/rewind 的列表数据源；时间倒序）
+        "snapshots" => {
+            let p: SessionIdParams = decode(params)?;
+            let list = hub
+                .list_snapshots(&p.session_id)
+                .ok_or_else(|| AppError::BadRequest("会话不存在".to_string()))?;
+            let items: Vec<serde_json::Value> = list
+                .into_iter()
+                .map(|(id, m)| {
+                    json!({
+                        "id": id,
+                        "created_at": m.created_at,
+                        "files": m.files.iter()
+                            .map(|f| json!({ "path": f.path, "size": f.size }))
+                            .collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            to_value(json!({ "snapshots": items }))
+        }
+        // 撤销到快照点（/rewind 的执行端）
+        "rewind" => {
+            let p: RewindParams = decode(params)?;
+            let restored = hub
+                .rewind_to_snapshot(&p.session_id, &p.point)
+                .await
+                .map_err(AppError::BadRequest)?;
+            to_value(json!({ "restored": restored }))
+        }
+        // 终止长任务（/agents 面板；与模型侧 task_terminate 同一入口）
+        "task_terminate" => {
+            let p: TaskIdParams = decode(params)?;
+            let stopped = hub
+                .terminate_task(&p.session_id, &p.task_id)
+                .await
+                .map_err(AppError::BadRequest)?;
+            to_value(json!({ "stopped": stopped }))
+        }
+        // 读长任务输出（/agents 面板；与模型侧 task_output 同一入口）
+        "task_output" => {
+            let p: TaskIdParams = decode(params)?;
+            let output = hub
+                .read_task_output(&p.session_id, &p.task_id)
+                .await
+                .map_err(AppError::BadRequest)?;
+            to_value(json!({ "output": output }))
+        }
+        // 会话内历史检索（/search）
+        "search" => {
+            let p: SearchParams = decode(params)?;
+            let hits = hub
+                .search_history(&p.session_id, &p.query, p.limit.unwrap_or(30))
+                .ok_or_else(|| AppError::BadRequest("会话不存在".to_string()))?;
+            to_value(json!({ "hits": hits }))
+        }
+        // 内置命令表（补全/帮助的单一来源；Web / VSCode 消费，TUI 用同源常量）
+        "commands" => {
+            let list: Vec<serde_json::Value> = wem_protocol::commands::BUILTIN_COMMANDS
+                .iter()
+                .map(|c| json!({ "name": c.name, "desc": c.desc }))
+                .collect();
+            to_value(json!({ "commands": list }))
+        }
+        // 列工作目录内容（webview 的 @ 文件候选数据源；形状对齐桌面端 fs:readdir）
+        "list_files" => {
+            let p: ListFilesParams = decode(params)?;
+            let entries = hub
+                .list_files(&p.session_id, p.dir.as_deref())
+                .await
+                .map_err(AppError::BadRequest)?;
+            to_value(json!({ "entries": entries }))
+        }
         "resolve_permission" => {
             let p: ResolvePermissionParams = decode(params)?;
             hub
                 .resolve_permission(&p.session_id, p.decision)
                 .await
-                .map_err(|e| AppError::Internal(format!("{e:?}")))?;
+                .map_err(|e| AppError::Internal(format!("{e}")))?;
+            to_value(json!({ "ok": true }))
+        }
+        "resolve_question" => {
+            let p: ResolveQuestionParams = decode(params)?;
+            hub
+                .resolve_question(&p.session_id, p.answers)
+                .await
+                .map_err(|e| AppError::Internal(format!("{e}")))?;
             to_value(json!({ "ok": true }))
         }
         "abort" => {
@@ -365,7 +503,7 @@ async fn handle_session(
             hub
                 .update_user_context(&p.session_id, p.context)
                 .await
-                .map_err(|e| AppError::Internal(format!("{e:?}")))?;
+                .map_err(|e| AppError::Internal(format!("{e}")))?;
             to_value(json!({ "ok": true }))
         }
         // 会话全景（主 agent + 子 agent + 后台 bash；/agents 数据源）

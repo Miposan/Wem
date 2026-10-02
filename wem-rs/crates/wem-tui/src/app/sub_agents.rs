@@ -30,6 +30,10 @@ pub struct SubAgentState {
     pub pending_view: Option<String>,
     /// tick 消费：取消某子 agent（全景浮层 d 键）
     pub pending_cancel: Option<String>,
+    /// tick 消费：查看某长任务输出（全景浮层选中任务段时 Enter）
+    pub pending_task_output: Option<String>,
+    /// tick 消费：终止某长任务（全景浮层选中任务段时 d）
+    pub pending_task_terminate: Option<String>,
 }
 
 impl SubAgentState {
@@ -44,6 +48,8 @@ impl SubAgentState {
             pending_roster: false,
             pending_view: None,
             pending_cancel: None,
+            pending_task_output: None,
+            pending_task_terminate: None,
         }
     }
 
@@ -53,6 +59,28 @@ impl SubAgentState {
             .as_ref()
             .map(|r| r.sub_agents.iter().collect())
             .unwrap_or_default()
+    }
+
+    /// 全景可选列表长度：子 agent 段 + 长任务段（主 agent 只展示不可选）
+    pub fn selectable_len(&self) -> usize {
+        let subs = self.sub_agents().len();
+        let tasks = self.roster.as_ref().map(|r| r.tasks.len()).unwrap_or(0);
+        subs + tasks
+    }
+
+    /// 选中项是子 agent 时的 id（selected 落在子 agent 段）
+    pub fn selected_sub_agent(&self) -> Option<String> {
+        self.sub_agents().get(self.selected).map(|e| e.id.clone())
+    }
+
+    /// 选中项是长任务时的 id（selected 落在任务段）
+    pub fn selected_task(&self) -> Option<String> {
+        let subs_len = self.sub_agents().len();
+        if self.selected < subs_len {
+            return None;
+        }
+        let roster = self.roster.as_ref()?;
+        roster.tasks.get(self.selected - subs_len).map(|e| e.id.clone())
     }
 
     /// 是否有运行中的子 agent（notified 恰好等于活跃集：派发时插入、

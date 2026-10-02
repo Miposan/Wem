@@ -13,9 +13,10 @@ pub enum ToolRole {
     SubAgent,
 }
 
-/// 子 agent 不能持有的工具（派发类；树状结构的不变量，
-/// 子 agent 再派子 agent 会失控）
-pub const DISPATCH_TOOLS: &[&str] = &["spawn_agent", "fork_current"];
+/// 子 agent 不能持有的工具：派发类（树状不生图的不变量，子 agent 再派
+/// 子 agent 会失控）+ 用户交互类（ask_user 的挂起槽只在主 runtime，
+/// 子 agent 卡住走 send_to_agent 问主 agent 的既有通道）
+pub const SUB_AGENT_EXCLUDED_TOOLS: &[&str] = &["spawn_agent", "fork_current", "ask_user"];
 
 /// 算出这个 agent 能看到的工具名集合。
 ///
@@ -32,7 +33,7 @@ pub fn effective_tools(role: ToolRole, allowed: &[String], all: &[String]) -> Ve
             .collect()
     };
     if role == ToolRole::SubAgent {
-        v.retain(|name| !DISPATCH_TOOLS.contains(&name.as_str()));
+        v.retain(|name| !SUB_AGENT_EXCLUDED_TOOLS.contains(&name.as_str()));
     }
     v
 }
@@ -53,7 +54,7 @@ mod tests {
 
     #[test]
     fn sub_agent_never_dispatches() {
-        let all = s(&["file_read", "spawn_agent", "fork_current", "shell_exec"]);
+        let all = s(&["file_read", "spawn_agent", "fork_current", "ask_user", "shell_exec"]);
         let got = effective_tools(ToolRole::SubAgent, &[], &all);
         assert_eq!(got, s(&["file_read", "shell_exec"]));
         // 显式指定也绕不过（树状不生图是不变量）

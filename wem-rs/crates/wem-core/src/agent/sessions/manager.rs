@@ -25,7 +25,7 @@ use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{AgentConfig, SessionRoster, SessionSummary, UserContext};
 
 use super::control::SessionControl;
-use super::events::{SessionEvent, MAIN_ACTOR};
+use super::events::{SessionEvent, MAIN_ACTOR, USER_ACTOR};
 use super::exec_context::ExecContext;
 use super::session::Session;
 use super::types::{ReloadSummary, ResolvePermissionError, StartChatError, UpdateContextError};
@@ -187,13 +187,34 @@ impl SessionManager {
         }
         let Some(db) = self.exec.db.as_ref() else { return false };
         let conn = crate::repo::init::lock_db(db);
-        if !crate::repo::session_repo::exists(&conn, id).unwrap_or(false) {
+        // 索引行存在（正常）或有事件流（孤儿：创建后从未发消息、索引行缺）都
+        // 装载；孤儿顺带补物化——重启后的 /resume 从此够得到它
+        let indexed = crate::repo::session_repo::exists(&conn, id).unwrap_or(false);
+        let orphan = !indexed && crate::repo::session_repo::has_events(&conn, id);
+        if !indexed && !orphan {
             return false;
+        }
+        if orphan {
+            let _ = crate::repo::session_repo::materialize(&conn, id, &crate::util::now_iso());
         }
         drop(conn);
         // 恢复 = 从表实例化：最后一条 Meta 恢复配置（无 Meta 的旧数据按默认走），
         // 重放派生上下文（坏流按空上下文走，不阻断装载）
         let history = self.exec.history(id);
+        // 崩溃恢复重投（02 末节）：未消费的排队条目转正为普通用户消息——
+        // 先于派生落流，随后的 derive 自然包含它们（从未被处理过，重投安全）
+        let pending = history.pending_queued_inputs();
+        if !pending.is_empty() {
+            let persist = self.exec.main_persist_fn(id.to_string());
+            let ids: Vec<String> = pending.iter().map(|(qid, _)| qid.clone()).collect();
+            for (_, message) in pending {
+                persist(USER_ACTOR, SessionEvent::Message {
+                    message,
+                    source: Some(wem_protocol::session::MessageSource::User),
+                });
+            }
+            persist(MAIN_ACTOR, SessionEvent::InputClaimed { ids });
+        }
         let config = history.last_meta()
             .map(|(_, cfg)| cfg)
             .unwrap_or_default();
@@ -344,19 +365,77 @@ impl SessionManager {
         id: &str,
         user_msg: String,
         request_id: Option<String>,
+        delivery: Option<wem_protocol::session::DeliveryMode>,
+        attachments: Vec<String>,
     ) -> Result<(), StartChatError> {
         if !self.load_session(id) {
             return Err(StartChatError::SessionNotFound);
         }
         let session = self.get_session(id)
             .ok_or(StartChatError::SessionNotFound)?;
-        session.start_chat(user_msg, request_id).await
+        session.start_chat(user_msg, request_id, delivery, attachments).await
     }
 
     pub async fn abort_session(&self, id: &str) {
         if let Some(session) = self.get_session(id) {
             session.abort().await;
         }
+    }
+
+    /// 列出编辑快照点（session.snapshots RPC；惰性装载后读文件系统）
+    pub fn list_snapshots(&self, id: &str) -> Option<Vec<(String, crate::agent::sessions::SnapshotManifest)>> {
+        if !self.load_session(id) {
+            return None;
+        }
+        self.get_session(id).map(|s| s.list_snapshots())
+    }
+
+    /// 撤销到快照点（session.rewind RPC）
+    pub async fn rewind_to_snapshot(&self, id: &str, point: &str) -> Result<usize, String> {
+        if !self.load_session(id) {
+            return Err("会话不存在".to_string());
+        }
+        let session = self.get_session(id).ok_or_else(|| "会话不存在".to_string())?;
+        session.rewind_to_snapshot(point).await
+    }
+
+    /// 终止长任务（session.task_terminate RPC）
+    pub async fn terminate_task(&self, id: &str, task_id: &str) -> Result<bool, String> {
+        if !self.load_session(id) {
+            return Err("会话不存在".to_string());
+        }
+        let session = self.get_session(id).ok_or_else(|| "会话不存在".to_string())?;
+        session.terminate_task(task_id).await
+    }
+
+    /// 会话内历史检索（sessions.search RPC）
+    pub fn search_history(&self, id: &str, query: &str, limit: usize) -> Option<Vec<String>> {
+        if !self.load_session(id) {
+            return None;
+        }
+        self.get_session(id).map(|s| s.search_history(query, limit))
+    }
+
+    /// 列工作目录一层内容（session.list_files RPC）
+    pub async fn list_files(
+        &self,
+        id: &str,
+        subdir: Option<&str>,
+    ) -> Result<Vec<crate::agent::sessions::types::DirEntryInfo>, String> {
+        if !self.load_session(id) {
+            return Err("会话不存在".to_string());
+        }
+        let session = self.get_session(id).ok_or_else(|| "会话不存在".to_string())?;
+        session.list_files(subdir).await
+    }
+
+    /// 读长任务输出（session.task_output RPC）
+    pub async fn read_task_output(&self, id: &str, task_id: &str) -> Result<String, String> {
+        if !self.load_session(id) {
+            return Err("会话不存在".to_string());
+        }
+        let session = self.get_session(id).ok_or_else(|| "会话不存在".to_string())?;
+        session.read_task_output(task_id).await
     }
 
     pub async fn resolve_permission(
@@ -367,6 +446,19 @@ impl SessionManager {
         let session = self.get_session(id)
             .ok_or(ResolvePermissionError::SessionNotFound)?;
         session.resolve_permission(decision).await
+    }
+
+    /// 回答提问（ask_user；RPC session.resolve_question）。
+    /// answers 为 None = 用户放弃（按未回答处理）
+    pub async fn resolve_question(
+        &self,
+        id: &str,
+        answers: Option<Vec<usize>>,
+    ) -> Result<(), crate::agent::sessions::ResolveQuestionError> {
+        let session = self
+            .get_session(id)
+            .ok_or(crate::agent::sessions::ResolveQuestionError::SessionNotFound)?;
+        session.resolve_question(answers).await
     }
 
     pub async fn update_user_context(
@@ -478,6 +570,47 @@ mod tests {
         let proj_rt = mgr.get_runtime(&proj).unwrap();
         let pr = proj_rt.lock().await;
         assert!(!pr.config.working_dir.as_os_str().is_empty());
+    }
+
+    /// 排队投递（02 末节）：忙时 start_chat 入队（不拒绝）；abort 清 steer、
+    /// 留 followUp；claim 按序排空
+    #[tokio::test]
+    async fn busy_send_queues_and_abort_clears_steer() {
+        use wem_protocol::event::AgentState;
+        use wem_protocol::session::DeliveryMode;
+
+        let mgr = SessionManager::new();
+        let id = mgr.create_session(AgentConfig::default());
+        let runtime = mgr.get_runtime(&id).unwrap();
+        let session = mgr.get_session(&id).unwrap();
+
+        // 置忙（模拟进行中的轮次）
+        runtime.lock().await.set_state(AgentState::Running);
+
+        // 缺省投递 = followUp；显式 steer
+        session.start_chat("later task".into(), None, None, Vec::new()).await.unwrap();
+        session
+            .start_chat("stop touching tests".into(), None, Some(DeliveryMode::Steer), Vec::new())
+            .await
+            .unwrap();
+        {
+            let rt = runtime.lock().await;
+            assert_eq!(rt.next_loop_queue.len(), 1, "缺省进 followUp 队列");
+            assert_eq!(rt.next_step_queue.len(), 1, "steer 进 step 队列");
+        }
+
+        // abort：清 steer、留 followUp（排着的活等下次显式 send 消费）
+        session.abort().await;
+        {
+            let mut rt = runtime.lock().await;
+            assert_eq!(rt.next_step_queue.len(), 0, "steer 被 abort 清掉");
+            assert_eq!(rt.next_loop_queue.len(), 1, "followUp 保留");
+            // 排空按序
+            let drained = rt.claim_next_loop();
+            assert_eq!(drained.len(), 1);
+            assert_eq!(drained[0].message.text_content(), Some("later task"));
+            assert!(rt.claim_next_loop().is_empty(), "再 claim 为空");
+        }
     }
 
     #[tokio::test]

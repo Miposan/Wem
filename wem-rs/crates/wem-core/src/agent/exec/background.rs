@@ -33,14 +33,6 @@ impl BackgroundTaskManager {
         self.db = Some(db);
     }
 
-    /// 按会话查登记行（编队枚举：Session::roster 用）
-    pub fn list_rows_by_session(&self, session_id: &str) -> Vec<crate::repo::background_repo::BackgroundTaskRow> {
-        match &self.db {
-            Some(db) => crate::repo::background_repo::list_by_session(db, session_id),
-            None => Vec::new(),
-        }
-    }
-
     /// 后台执行命令：起进程立即返回 task_id。
     /// 输出写会话数据目录 sessions/<sid>/tools/bg-<id>.txt；完成时经
     /// 通知管线注入所属会话。终态的落定走 guard（CAS：用户先终止的话
