@@ -52,13 +52,15 @@ bash 的链路已经通了（见 02「后台任务」节）：spawn → 登记 �
 主 agent 交办一件新任务。
 
 ```
-spawn_agent(task, tools?)
+spawn_agent(task, tools?, name?)
   → 建 Sub 的 AgentRuntime（id 分配、parent=主 agent、config 继承主、工具集按参数）
   → 建 Sub 的 ContextManager，初始上下文 = 一条任务指令
   → 注册到主 agent 的子 agent 注册表 + agents 表登记
   → spawn AgentLoop（输出端 = 存档，事件走自己的通道）
   → 立即返回 { agent_id, status: running }   ← 异步，主 agent 继续干别的
 ```
+
+**命名**：`name` 是主 agent 派发时给的可读标签（2–6 词，如「文档审计」），本会话内唯一。它是**稳定身份**——与 `summary`（随产出变的动态摘要）分开：`summary` 出生时是任务头、子 agent 转待机时改写成结果尾部，会漂；`name` 出生后不变。名字用于展示（TUI 执行单元条、完成通知、`task_list`）与寻址（`send_to_agent` / `task_output` / `task_terminate` / `release_agent` 都接受 id 或名字，`id` 命中优先）。缺省无名时回退 `summary`，id 仍是 `sub-<uuid>`，退到幕后。
 
 子 agent 的 system prompt 是专用的：写明它是被派出去执行任务的、产出要交回启动者、不复述给用户。环境与工具说明部分复用主 agent 的模板。
 
@@ -92,17 +94,15 @@ fork 用内存快照克隆；休眠则销毁 runtime，状态留在事件流里�
 
 ## 工具面
 
-七个工具，分四组：
+子 agent 的模型面工具只有四个（`spawn_agent` / `fork_current` / `release_agent` / `send_to_agent`，注册在会话域 agent_tools.rs）；**查看 / 读输出 / 终止走通用控制面**（`task_list` / `task_output` / `task_terminate`，与后台命令、持久进程共用一张表）——子 agent 不另开一套查看工具。
 
 | 工具 | 作用 | 归属 |
 |---|---|---|
-| `spawn_agent(task, tools?)` | 派发新任务；`tools` 缺省继承主 agent（排除派发类） | 启动 |
+| `spawn_agent(task, tools?, name?)` | 派发新任务；`tools` 缺省继承主 agent（排除派发类），`name` 见上 | 启动 |
 | `fork_current()` | 克隆当前上下文到后台，让出前台 | 启动 |
-| `list_agents()` | 列出名下子 agent（id / 状态 / 摘要；查表 + 内存合并） | 查看 |
-| `agent_log(id)` | 读某个子 agent 的存档（尾部） | 查看 |
-| `cancel_agent(id)` | 中止当前任务，回待机（不释放） | 控制 |
-| `release_agent(id)` | 完全删除，腾名额 | 控制 |
-| `send_to_agent(target, msg)` | **双向**：主 → 子（派活 / 追加指令，透明唤醒）；子 → 主（target="main"：询问或通告） | 通信 |
+| `release_agent(id_or_name)` | 完全删除，腾名额 | 控制 |
+| `send_to_agent(target, msg)` | **双向**：主 → 子（派活 / 追加指令，透明唤醒；target 可传 id 或名字）；子 → 主（target="main"：询问或通告） | 通信 |
+| `task_list()` / `task_output(handle)` / `task_terminate(handle)` | 通用控制面：列出 / 读输出 / 终止长任务；handle 对子 agent 可传 id 或名字 | 查看·控制 |
 
 限制一条，可配：
 
@@ -151,6 +151,7 @@ CREATE TABLE agents (            -- 子 agent 登记
     id TEXT PRIMARY KEY,
     origin_session TEXT NOT NULL,
     parent TEXT NOT NULL,        -- 启动者 agent id
+    name TEXT NOT NULL,          -- 主 agent 给的名字（展示 + 寻址；空 = 无名）
     summary TEXT NOT NULL,       -- 任务摘要（列表展示）
     status TEXT NOT NULL,        -- running / idle / hibernated / interrupted
     started_at TEXT NOT NULL,

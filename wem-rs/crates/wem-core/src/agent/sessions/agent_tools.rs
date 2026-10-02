@@ -23,6 +23,7 @@ pub trait AgentControl: Send + Sync {
         session_id: &str,
         task: &str,
         tools: Option<Vec<String>>,
+        name: Option<String>,
     ) -> Result<String, String>;
 
     /// 释放（完全删除）——腾出池名额
@@ -50,6 +51,11 @@ pub trait AgentControl: Send + Sync {
 struct SpawnAgentArgs {
     /// 完整的任务描述（子 agent 的唯一输入——写清楚目标、边界、期望产出格式）
     task: String,
+    /// 给这个子 agent 起个简短名字（2–6 词，如「文档审计」）——TUI 执行单元条、
+    /// 完成通知与 task_list 都显示它，之后可用它代替 id 寻址（send_to_agent /
+    /// task_output / task_terminate / release_agent）。本会话内需唯一；省略则用任务摘要兜底
+    #[serde(default)]
+    name: Option<String>,
     /// 可用工具名列表（缺省继承当前工具集；子 agent 不能再派发）
     #[serde(default)]
     tools: Option<Vec<String>>,
@@ -75,7 +81,9 @@ impl Tool for SpawnAgent {
          **When to use**: parallelizable investigations (research dependencies, survey APIs, \
          read-and-summarize), or long searches that would crowd your own context.\n\
          The task description is the sub agent's ONLY input — include goal, scope, and the \
-         desired output format. It returns its final message to you as the result.\n\
+         desired output format. Pass a short `name` (2–6 words) so you and the user can tell \
+         this agent apart from its siblings — it shows on the task bar and in messages, and you \
+         can address the agent by that name later. It returns its final message to you as the result.\n\
          Track it with task_list (the same control plane as other long-running work) and \
          read its archive with task_output; steer it with send_to_agent; stop it with \
          task_terminate. The pool is limited — release_agent frees a slot you won't reuse."
@@ -88,11 +96,16 @@ impl Tool for SpawnAgent {
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let a = match parse_tool_args::<SpawnAgentArgs>(args) { Ok(v) => v, Err(e) => return ToolResult::error(e) };
         let ctrl = &self.control;
-        match ctrl.spawn_sub_agent(&ctx.ident.session_id, &a.task, a.tools).await {
-            Ok(id) => ToolResult::ok(format!(
-                "Sub agent dispatched: {id} (running). \
-                 The result will arrive as a completion message. Use task_list to check status."
-            )),
+        // 名字标签先算好（a.name 随后被移进 spawn 调用）
+        let label = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(|n| format!("「{n}」"));
+        match ctrl.spawn_sub_agent(&ctx.ident.session_id, &a.task, a.tools, a.name).await {
+            Ok(id) => {
+                let label = label.unwrap_or_else(|| id.clone());
+                ToolResult::ok(format!(
+                    "Sub agent {label} dispatched: {id} (running). \
+                     The result will arrive as a completion message. Use task_list to check status."
+                ))
+            }
             Err(e) => ToolResult::error(e),
         }
     }
@@ -142,6 +155,7 @@ impl Tool for ForkCurrent {
 
 #[derive(Deserialize, JsonSchema)]
 struct ReleaseAgentArgs {
+    /// 目标子 agent 的 id 或派发时给的名字
     agent_id: String,
 }
 
@@ -184,7 +198,8 @@ impl Tool for ReleaseAgent {
 
 #[derive(Deserialize, JsonSchema)]
 struct SendToAgentArgs {
-    /// 目标 agent id：主 agent 发给子 agent（追加指令）；子 agent 发回 "main"（询问 / 通告结束）
+    /// 目标 agent：主 agent 发给子 agent（**id 或派发时给的名字**，如「文档审计」）；
+    /// 子 agent 发回 "main"（询问 / 通告结束）
     target_id: String,
     /// 消息内容（接收方在下一个决策边界读到，不打断当前执行）
     message: String,

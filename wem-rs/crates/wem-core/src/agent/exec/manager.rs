@@ -55,6 +55,7 @@ impl ExecManager {
         let exec_mgr = Arc::clone(self);
         let guard = self.registry.clone().spawn_with_id(session_id, &id.to_string(), TaskSpawn {
             kind: TaskKind::Process,
+            name: String::new(),
             summary: command.to_string(),
             output: Some(std::sync::Arc::new(move |_task_id: &str| {
                 std::sync::Arc::new(crate::agent::tasks::output_sources::ProcessOutput::new(

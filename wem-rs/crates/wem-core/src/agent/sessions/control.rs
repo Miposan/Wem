@@ -26,9 +26,10 @@ impl super::agent_tools::AgentControl for SessionControl {
         session_id: &str,
         task: &str,
         tools: Option<Vec<String>>,
+        name: Option<String>,
     ) -> Result<String, String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
-        s.spawn_sub_agent(task, tools).await
+        s.spawn_sub_agent(task, tools, name).await
     }
 
     async fn release_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {

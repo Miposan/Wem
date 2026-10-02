@@ -83,6 +83,9 @@ pub trait TaskOutputSource: Send + Sync {
 pub struct TaskRecord {
     pub id: String,
     pub kind: TaskKind,
+    /// 展示名字（子 agent 由主 agent 命名；命令 / 进程为空）。task_list 与
+    /// task_output / task_terminate 的寻址都接受它（空 = 无名，只认 id）
+    pub name: String,
     /// 命令或任务说明
     pub summary: String,
     pub status: TaskStatus,
@@ -102,6 +105,8 @@ pub type OutputSourceFor = Arc<dyn Fn(&str) -> Arc<dyn TaskOutputSource> + Send 
 /// 出生说明：登记行的内容。监视与终态由持 guard 的一方报。
 pub struct TaskSpawn {
     pub kind: TaskKind,
+    /// 展示名字（子 agent 用；命令 / 进程留空）
+    pub name: String,
     pub summary: String,
     /// 读输出入口的定位方式（创建者声明；None = 无可读输出）
     pub output: Option<OutputSourceFor>,
@@ -217,6 +222,7 @@ impl TaskRegistry {
         self.register(session_id, TaskRecord {
             id: id.to_string(),
             kind: spec.kind,
+            name: spec.name,
             summary: spec.summary,
             status: TaskStatus::Running,
             output: spec.output.map(|f| f(id)),
@@ -224,6 +230,18 @@ impl TaskRegistry {
             started_at: crate::util::now_iso(),
         });
         TaskGuard { id: id.to_string(), registry: self, session_id: session_id.to_string() }
+    }
+
+    /// 名字是否已被本会话的某个任务占用（子 agent 命名唯一性判定用；
+    /// 空串不算占用——无名是合法缺省）
+    pub fn name_taken(&self, session_id: &str, name: &str) -> bool {
+        if name.is_empty() {
+            return false;
+        }
+        self.sessions
+            .get(session_id)
+            .map(|t| t.value().iter().any(|r| r.name == name))
+            .unwrap_or(false)
     }
 
     /// 出生登记（同 id 已存在则覆盖——子 agent 再次派活时复用登记行）。
@@ -254,6 +272,7 @@ impl TaskRegistry {
             let row = TaskRecord {
                 id: v[idx].id.clone(),
                 kind: v[idx].kind,
+                name: v[idx].name.clone(),
                 summary: v[idx].summary.clone(),
                 status,
                 output: v[idx].output.clone(),
@@ -288,6 +307,7 @@ impl TaskRegistry {
             let row = TaskRecord {
                 id: v[idx].id.clone(),
                 kind: v[idx].kind,
+                name: v[idx].name.clone(),
                 summary,
                 status: TaskStatus::Running,
                 output: v[idx].output.clone(),
@@ -302,14 +322,19 @@ impl TaskRegistry {
         false
     }
 
-    /// 查单条（Arc 共享——行里带输出源闭包，克隆行没有意义）
-    pub fn find(&self, session_id: &str, task_id: &str) -> Option<Arc<TaskRecord>> {
-        self.sessions
-            .get(session_id)?
-            .value()
-            .iter()
-            .find(|r| r.id == task_id)
-            .cloned()
+    /// 查单条：id 命中优先，其次按名字（子 agent 命名后 model 可凭名字寻址）。
+    /// 空 needle 不按名字匹配——无名任务只认 id
+    pub fn find(&self, session_id: &str, needle: &str) -> Option<Arc<TaskRecord>> {
+        // 读锁守卫在本函数作用域内绑定——闭包式 or_else 会把守卫提前 drop
+        let tasks = self.sessions.get(session_id)?;
+        let rows = tasks.value();
+        if let Some(r) = rows.iter().find(|r| r.id == needle) {
+            return Some(r.clone());
+        }
+        if needle.is_empty() {
+            return None;
+        }
+        rows.iter().find(|r| r.name == needle).cloned()
     }
 
     /// 本会话的任务清单（running 在前，其余按启动时间倒序；Arc 共享）
@@ -365,6 +390,7 @@ mod tests {
         TaskRecord {
             id: id.to_string(),
             kind: TaskKind::BackgroundCommand,
+            name: String::new(),
             summary: format!("cmd {id}"),
             status: if running { TaskStatus::Running } else { TaskStatus::Done { exit: Some(0) } },
             output: None,
@@ -408,6 +434,7 @@ mod tests {
         let mut rx = reg.take_receiver().await.unwrap();
         let guard = reg.clone().spawn("s1", TaskSpawn {
             kind: TaskKind::BackgroundCommand,
+            name: String::new(),
             summary: "cargo build".into(),
             output: None,
             stop: None,
@@ -441,6 +468,7 @@ mod tests {
         let reg = Arc::new(TaskRegistry::new());
         reg.clone().spawn("s", TaskSpawn {
             kind: TaskKind::Process,
+            name: String::new(),
             summary: "x".into(),
             output: None,
             stop: Some(Arc::new(Counting(hits.clone()))),
@@ -477,6 +505,26 @@ mod tests {
         reg.register("s", rec("b", "10:01", false));
         reg.remove_session("s");
         assert!(reg.list("s").is_empty());
+    }
+
+    /// 寻址：id 命中优先，其次名字（子 agent 命名后可凭名字 task_output /
+    /// task_terminate）；空 needle 不按名字匹配
+    #[test]
+    fn find_resolves_by_id_then_name() {
+        let reg = TaskRegistry::new();
+        let mut named = rec("sub-1", "10:00", true);
+        named.name = "文档审计".into();
+        reg.register("s", named);
+        reg.register("s", rec("sub-2", "10:01", true));
+
+        assert_eq!(reg.find("s", "sub-1").unwrap().id, "sub-1", "id 命中");
+        assert_eq!(reg.find("s", "文档审计").unwrap().id, "sub-1", "名字命中");
+        assert!(reg.find("s", "未占用").is_none());
+        assert!(reg.find("s", "").is_none(), "空针不匹配无名行");
+
+        assert!(reg.name_taken("s", "文档审计"));
+        assert!(!reg.name_taken("s", ""), "空名不算占用");
+        assert!(!reg.name_taken("s", "子代理"));
     }
 
     /// 名册变化广播：登记与落定各发一次（session_id 粒度）。

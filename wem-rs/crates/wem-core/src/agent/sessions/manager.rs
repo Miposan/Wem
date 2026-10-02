@@ -244,12 +244,13 @@ impl SessionManager {
                         registry.clone().spawn_with_id(
                             id,
                             &row.id,
-                            session.sub_task_spawn(&row.id, &row.summary),
+                            session.sub_task_spawn(&row.id, &row.summary, &row.name),
                         );
                         registry.settle(id, &row.id, crate::agent::tasks::TaskStatus::Idle);
                     }
                     agents_map.insert(row.id.clone(), crate::agent::sessions::session::AgentEntry {
                         runtime: None,
+                        name: row.name,
                         summary: row.summary,
                         status: wem_protocol::event::AgentState::Hibernated,
                         last_active: std::time::Instant::now(),

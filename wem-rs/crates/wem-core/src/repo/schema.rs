@@ -183,6 +183,7 @@ CREATE TABLE IF NOT EXISTS agents (
     id             TEXT PRIMARY KEY,
     origin_session TEXT NOT NULL,             -- 归属会话
     parent         TEXT NOT NULL,             -- 启动者 agent id（恒 "main"）
+    name           TEXT NOT NULL DEFAULT '',  -- 主 agent 派发时给的名字（展示标签；空 = 无）
     summary        TEXT NOT NULL,             -- 任务摘要（列表展示）
     status         TEXT NOT NULL,             -- running / idle / hibernated / interrupted（池语义：非终态）
     outcome_summary TEXT,                     -- 落定摘要（结果尾部）

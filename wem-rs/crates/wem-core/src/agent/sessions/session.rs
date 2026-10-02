@@ -39,6 +39,8 @@ pub(crate) struct AgentEntry {
     /// 休眠时为 None（runtime 已销毁，唤醒时从流重放重建）；
     /// 主 agent 恒为 Some（主 agent 不休眠）
     pub runtime: Option<Arc<Mutex<AgentRuntime>>>,
+    /// 主 agent 派发时给的展示名字（可用于寻址；空 = 无名，主 agent 恒空）
+    pub name: String,
     /// 任务摘要（list_agents / roster 展示）
     pub summary: String,
     /// 收尾守卫标记：执行正常跑完时仍是 Running，等收尾闭包处理；
@@ -53,6 +55,7 @@ pub(crate) struct AgentEntry {
 /// 读锁随收集结束释放——后续 await 不再占成员表的锁
 struct MemberSnapshot {
     id: String,
+    name: String,
     summary: String,
     runtime: Option<Arc<Mutex<AgentRuntime>>>,
 }
@@ -98,6 +101,7 @@ impl Session {
         let agents = Arc::new(DashMap::new());
         agents.insert(MAIN_ACTOR.to_string(), AgentEntry {
             runtime: Some(main_runtime),
+            name: String::new(),
             summary: String::new(),
             status: AgentState::Idle,
             last_active: std::time::Instant::now(),
@@ -138,10 +142,35 @@ impl Session {
             .filter(|e| e.key() != MAIN_ACTOR)
             .map(|e| MemberSnapshot {
                 id: e.key().clone(),
+                name: e.value().name.clone(),
                 summary: e.value().summary.clone(),
                 runtime: e.value().runtime.clone(),
             })
             .collect()
+    }
+
+    /// 把「id 或名字」解析成成员表里的规范 id（寻址点统一入口：
+    /// send_to_agent 主→子、release_agent、cancel_agent）。id 命中优先；
+    /// 否则按名字唯一匹配；都没有返回 None。主 agent 无名，只能按 "main" 命中
+    fn resolve_agent(&self, needle: &str) -> Option<String> {
+        if self.agents.contains_key(needle) {
+            return Some(needle.to_string());
+        }
+        if needle.is_empty() {
+            return None;
+        }
+        self.agents
+            .iter()
+            .find(|e| !e.value().name.is_empty() && e.value().name == needle)
+            .map(|e| e.key().clone())
+    }
+
+    /// 成员的展示标签：有名用「名字」，无名回退 id。通知文案用
+    fn agent_label(&self, agent_id: &str) -> String {
+        match self.agents.get(agent_id).map(|e| e.value().name.clone()) {
+            Some(n) if !n.is_empty() => format!("「{n}」"),
+            _ => agent_id.to_string(),
+        }
     }
 
     /// 事件通道（订阅本会话主 agent 的实时事件）
@@ -179,11 +208,12 @@ impl Session {
                     s.to_lowercase()
                 }
             };
-            sub_agents.push(RosterEntry { id: m.id, summary: m.summary, status });
+            sub_agents.push(RosterEntry { id: m.id, name: m.name, summary: m.summary, status });
         }
         SessionRoster {
             main_agent: RosterEntry {
                 id: MAIN_ACTOR.to_string(),
+                name: String::new(),
                 summary: main_status.clone(),
                 status: main_status,
             },
@@ -195,6 +225,7 @@ impl Session {
                 .map(|r| RosterEntry {
                     status: r.status.label(),
                     id: r.id.clone(),
+                    name: String::new(),
                     summary: format!("[{}] {}", r.kind.label(), r.summary),
                 })
                 .collect(),
@@ -749,13 +780,20 @@ impl Session {
 
     /// 派发一个子 agent（spawn_agent 工具的内部实现）。
     /// 异步：立即返回 agent_id，子 agent 的执行在后台跑。
-    /// 任务指令作为初始上下文注入（source=User——对子 agent 来说主 agent 就是任务发起者）
+    /// 任务指令作为初始上下文注入（source=User——对子 agent 来说主 agent 就是任务发起者）。
+    /// name：主 agent 给的可读标签（展示 + 寻址）；空 = 无名。本会话内唯一
     pub async fn spawn_sub_agent(
         self: &Arc<Self>,
         task: &str,
         tools_override: Option<Vec<String>>,
+        name: Option<String>,
     ) -> Result<String, String> {
         let agent_id = format!("sub-{}", uuid::Uuid::new_v4().simple());
+        // 名字：规范化后必须在本会话内唯一（寻址按名字唯一匹配的前提）
+        let name = normalize_agent_name(name.as_deref());
+        if self.exec.tools.task_registry().name_taken(&self.id, &name) {
+            return Err(format!("名字「{name}」已被本会话另一个子 agent 占用，换一个"));
+        }
         let main_runtime = self.runtime();
         let mut config = main_runtime.lock().await.config.clone();
         // 池上限：待机 + 运行 + 休眠都占名额，到顶需先释放一个（鼓励主动释放）
@@ -804,11 +842,12 @@ impl Session {
         let summary = crate::util::truncate_chars(task.trim(), 80);
         if let Some(db) = self.exec.db.as_ref() {
             crate::repo::agent_repo::insert_running(
-                db, &agent_id, &self.id, MAIN_ACTOR, &summary, &crate::util::now_iso(),
+                db, &agent_id, &self.id, MAIN_ACTOR, &name, &summary, &crate::util::now_iso(),
             );
         }
         self.agents.insert(agent_id.clone(), AgentEntry {
             runtime: Some(runtime.clone()),
+            name: name.clone(),
             summary,
             status: AgentState::Running,
             last_active: std::time::Instant::now(),
@@ -818,7 +857,7 @@ impl Session {
             .tools
             .task_registry()
             .clone()
-            .spawn_with_id(&self.id, &agent_id, self.sub_task_spawn(&agent_id, task));
+            .spawn_with_id(&self.id, &agent_id, self.sub_task_spawn(&agent_id, task, &name));
 
         // 起执行：跑完回待机（无触发消息——任务已在初始上下文）
         self.start_sub_loop(&runtime, &agent_id).await;
@@ -906,7 +945,7 @@ impl Session {
         );
         // 通知主 agent：干完一轮转入待机（走统一通知通道，来源保持 SubAgent
         // 分账可见；细节用 task_output 读存档）
-        let notice = format!("[sub agent {agent_id} 完成，转入待机] {summary}");
+        let notice = format!("[sub agent {} 完成，转入待机] {summary}", self.agent_label(agent_id));
         self.exec.tools.task_registry().notify(crate::agent::tasks::Notice {
             session_id: self.id.clone(),
             text: notice,
@@ -925,17 +964,20 @@ impl Session {
         if registry.rearm(&self.id, agent_id, crate::util::truncate_chars(task.trim(), 80)) {
             return;
         }
+        // 行缺失（重启后唤醒重建的活体）：补登记——名字从成员表取，不丢标签
+        let name = self.agents.get(agent_id).map(|e| e.value().name.clone()).unwrap_or_default();
         registry
             .clone()
-            .spawn_with_id(&self.id, agent_id, self.sub_task_spawn(agent_id, task));
+            .spawn_with_id(&self.id, agent_id, self.sub_task_spawn(agent_id, task, &name));
     }
 
     /// 子 agent 的登记规格（出生与唤醒补登记共用——一个实体一处定义）：
-    /// id = agent_id；输出源 = 存档尾部；停止入口 = 打断当前轮保留实体
-    pub(crate) fn sub_task_spawn(self: &Arc<Self>, agent_id: &str, task: &str) -> crate::agent::tasks::TaskSpawn {
+    /// id = agent_id；name = 展示标签；输出源 = 存档尾部；停止入口 = 打断当前轮保留实体
+    pub(crate) fn sub_task_spawn(self: &Arc<Self>, agent_id: &str, task: &str, name: &str) -> crate::agent::tasks::TaskSpawn {
         let history = self.exec.history(agent_id);
         crate::agent::tasks::TaskSpawn {
             kind: crate::agent::tasks::TaskKind::SubAgent,
+            name: name.to_string(),
             summary: crate::util::truncate_chars(task.trim(), 80),
             stop: Some(std::sync::Arc::new(
                 crate::agent::tasks::output_sources::SubAgentStop::new(self, agent_id.to_string()),
@@ -950,9 +992,12 @@ impl Session {
 
     /// 中止子 agent 当前任务（cancel_agent 的内部实现）：取消执行，回待机。
     /// 不释放——子 agent 保留，可再次派活。提前标 Idle，执行退出闭包调
-    /// complete 时守卫跳过，不覆盖这里的待机标记
+    /// complete 时守卫跳过，不覆盖这里的待机标记。agent_id 可传 id 或名字
     pub async fn cancel_sub_agent(&self, agent_id: &str) -> Result<(), String> {
-        let Some(entry) = self.agents.get(agent_id) else {
+        let agent_id = self
+            .resolve_agent(agent_id)
+            .ok_or_else(|| format!("子 agent {agent_id} 不存在（传 id 或名字）"))?;
+        let Some(entry) = self.agents.get(&agent_id) else {
             return Err(format!("子 agent {agent_id} 不存在"));
         };
         if entry.value().status != AgentState::Running {
@@ -964,24 +1009,28 @@ impl Session {
         if let Some(rt) = runtime.as_ref() {
             rt.lock().await.cancel.cancel();
         }
-        if let Some(mut e) = self.agents.get_mut(agent_id) {
+        if let Some(mut e) = self.agents.get_mut(&agent_id) {
             e.value_mut().status = AgentState::Idle;
             e.value_mut().last_active = std::time::Instant::now();
         }
         if let Some(db) = self.exec.db.as_ref() {
-            crate::repo::agent_repo::update_status(db, agent_id, "idle", "被主 agent 中止");
+            crate::repo::agent_repo::update_status(db, &agent_id, "idle", "被主 agent 中止");
         }
         // 中断保留：回待机（Idle 不是终态——实体还在池里，可再派活）
         self.exec.tools.task_registry().settle(
-            &self.id, agent_id, crate::agent::tasks::TaskStatus::Idle,
+            &self.id, &agent_id, crate::agent::tasks::TaskStatus::Idle,
         );
         Ok(())
     }
 
     /// 释放子 agent（release_agent 工具）：完全删除——移出成员表、删登记、
-    /// 删自己的执行流（session_events 里键 = agent_id 的行）。腾出池名额
+    /// 删自己的执行流（session_events 里键 = agent_id 的行）。腾出池名额。
+    /// agent_id 可传 id 或名字
     pub async fn release_sub_agent(&self, agent_id: &str) -> Result<(), String> {
-        let Some(entry) = self.agents.get(agent_id) else {
+        let agent_id = self
+            .resolve_agent(agent_id)
+            .ok_or_else(|| format!("子 agent {agent_id} 不存在（传 id 或名字）"))?;
+        let Some(entry) = self.agents.get(&agent_id) else {
             return Err(format!("子 agent {agent_id} 不存在"));
         };
         // 运行中的先取消执行，再移除（执行退出闭包 complete 会发现条目已删，安全返回）
@@ -990,15 +1039,15 @@ impl Session {
                 rt.lock().await.cancel.cancel();
             }
         drop(entry);
-        self.agents.remove(agent_id);
+        self.agents.remove(&agent_id);
         if let Some(db) = self.exec.db.as_ref() {
-            crate::repo::agent_repo::delete_agent(db, agent_id);
+            crate::repo::agent_repo::delete_agent(db, &agent_id);
         }
         self.exec.tools.task_registry().settle(
-            &self.id, agent_id, crate::agent::tasks::TaskStatus::Cancelled,
+            &self.id, &agent_id, crate::agent::tasks::TaskStatus::Cancelled,
         );
         // 执行流一并删（成员表没了它，留着就是无主数据）
-        self.exec.history(agent_id).delete();
+        self.exec.history(&agent_id).delete();
         Ok(())
     }
 
@@ -1042,11 +1091,12 @@ impl Session {
         // 登记 + 注册
         if let Some(db) = self.exec.db.as_ref() {
             crate::repo::agent_repo::insert_running(
-                db, &agent_id, &self.id, MAIN_ACTOR, "fork 自主 agent", &crate::util::now_iso(),
+                db, &agent_id, &self.id, MAIN_ACTOR, "", "fork 自主 agent", &crate::util::now_iso(),
             );
         }
         self.agents.insert(agent_id.clone(), AgentEntry {
             runtime: Some(runtime.clone()),
+            name: String::new(),
             summary: "fork 自主 agent".into(),
             status: AgentState::Running,
             last_active: std::time::Instant::now(),
@@ -1056,6 +1106,7 @@ impl Session {
             self.exec.tools.task_registry().clone()
                 .spawn_with_id(&self.id, &agent_id, crate::agent::tasks::TaskSpawn {
                     kind: crate::agent::tasks::TaskKind::SubAgent,
+                    name: String::new(),
                     summary: "fork 自主 agent".into(),
                     stop: Some(std::sync::Arc::new(
                         crate::agent::tasks::output_sources::SubAgentStop::new(self, agent_id.clone()),
@@ -1118,40 +1169,43 @@ impl Session {
         agent_id: &str,
         text: &str,
     ) -> Result<(), String> {
+        let agent_id = self
+            .resolve_agent(agent_id)
+            .ok_or_else(|| format!("子 agent {agent_id} 不存在（传 id 或名字）"))?;
         let status = {
-            let entry = self.agents.get(agent_id)
+            let entry = self.agents.get(&agent_id)
                 .ok_or_else(|| format!("子 agent {agent_id} 不存在"))?;
             entry.value().status.clone()
         };
         // 事件入流（来源 User：主 agent 是子的任务发起者）
         let msg = Message::user(text.to_string());
-        self.exec.history(agent_id).append(MAIN_ACTOR, &SessionEvent::Message { message: msg.clone(), source: Some(MessageSource::User) });
+        self.exec.history(&agent_id).append(MAIN_ACTOR, &SessionEvent::Message { message: msg.clone(), source: Some(MessageSource::User) });
 
         match status {
             // 运行中：追加指令，执行下一轮看到（steer 语义）
             AgentState::Running | AgentState::WaitingApproval => {
-                if let Some(rt) = self.agents.get(agent_id).and_then(|e| e.value().runtime.clone()) {
+                if let Some(rt) = self.agents.get(&agent_id).and_then(|e| e.value().runtime.clone()) {
                     rt.lock().await.context_manager.lock().await.append_message(msg, Some(MessageSource::User));
                 }
             }
             // 待机：派活——注入 + 起执行
             AgentState::Idle => {
-                let Some(runtime) = self.agents.get(agent_id).and_then(|e| e.value().runtime.clone()) else {
+                let Some(runtime) = self.agents.get(&agent_id).and_then(|e| e.value().runtime.clone()) else {
                     return Err(format!("子 agent {agent_id} 状态异常"));
                 };
                 let cm = runtime.lock().await.context_manager.clone();
                 cm.lock().await.append_message(msg, Some(MessageSource::User));
-                if let Some(mut e) = self.agents.get_mut(agent_id) {
+                if let Some(mut e) = self.agents.get_mut(&agent_id) {
                     e.value_mut().status = AgentState::Running;
                     e.value_mut().last_active = std::time::Instant::now();
                 }
-                self.rearm_sub_task(agent_id, text).await;
-                self.start_sub_loop(&runtime, agent_id).await;
+                self.rearm_sub_task(&agent_id, text).await;
+                self.start_sub_loop(&runtime, &agent_id).await;
             }
             // 休眠：唤醒——从 session_events 流重放（Meta 恢复 config + derive 恢复 context）重建 runtime
             AgentState::Hibernated => {
                 // 唤醒 = 从表实例化：最后一条 Meta 恢复配置，重放派生上下文
-                let history = self.exec.history(agent_id);
+                let history = self.exec.history(&agent_id);
                 let config = history.last_meta()
                     .map(|(_, cfg)| cfg)
                     .ok_or_else(|| "无 DB 或流无 Meta".to_string())?;
@@ -1159,15 +1213,15 @@ impl Session {
                 // 消息已在本函数开头写入子流，derive_messages 重放时已包含——
                 // 不再向内存上下文重复 append（重复则唤醒后同一条指令出现两次）
                 let runtime = Arc::new(Mutex::new(self.build_sub_runtime(
-                    agent_id.to_string(), config, viewed,
+                    agent_id.clone(), config, viewed,
                 ).await));
-                if let Some(mut e) = self.agents.get_mut(agent_id) {
+                if let Some(mut e) = self.agents.get_mut(&agent_id) {
                     e.value_mut().runtime = Some(runtime.clone());
                     e.value_mut().status = AgentState::Running;
                     e.value_mut().last_active = std::time::Instant::now();
                 }
-                self.rearm_sub_task(agent_id, text).await;
-                self.start_sub_loop(&runtime, agent_id).await;
+                self.rearm_sub_task(&agent_id, text).await;
+                self.start_sub_loop(&runtime, &agent_id).await;
             }
             _ => {
                 return Err(format!("子 agent {agent_id} 状态异常（{:?}）", status));
@@ -1179,7 +1233,7 @@ impl Session {
     /// 子 agent 发消息给主 agent（send_to_agent 子→主方向）：
     /// 询问或通告结束。注入主 agent 上下文
     pub async fn sub_send_to_main(self: &Arc<Self>, from_id: &str, text: &str) {
-        let notice = format!("[sub agent {from_id}] {text}");
+        let notice = format!("[sub agent {}] {text}", self.agent_label(from_id));
         self.exec.tools.task_registry().notify(crate::agent::tasks::Notice {
             session_id: self.id.clone(),
             text: notice,
@@ -1192,4 +1246,10 @@ impl Session {
 /// request_id 归一化：空串视为 None（旧协议 / 内存直连不带 id）
 fn normalize_request_id(request_id: Option<String>) -> Option<String> {
     request_id.filter(|id| !id.is_empty())
+}
+
+/// 子 agent 名字规范化：去首尾空白；空 = 无名（空串）。上限 32 字符——
+/// 名字是单行条上的短标签，不是句子（越界的截断，不报错）
+fn normalize_agent_name(raw: Option<&str>) -> String {
+    crate::util::truncate_chars(raw.unwrap_or("").trim(), 32)
 }

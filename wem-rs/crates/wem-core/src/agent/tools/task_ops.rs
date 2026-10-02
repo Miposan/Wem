@@ -56,10 +56,17 @@ impl Tool for TaskList {
         }
         let mut out = String::new();
         for t in tasks {
+            // 有名（子 agent）显示「名字 (id)」——task_output / task_terminate
+            // 两者都能当句柄；命令 / 进程无名，只显示 id
+            let handle = if t.name.is_empty() {
+                t.id.clone()
+            } else {
+                format!("{} ({})", t.name, t.id)
+            };
             out.push_str(&format!(
                 "[{}] {} — {} (started {}){}\n",
                 t.kind.label(),
-                t.id,
+                handle,
                 t.status.label(),
                 t.started_at,
                 summary_head(&t.summary),
@@ -84,7 +91,7 @@ pub struct TaskOutput;
 
 #[derive(Deserialize, JsonSchema)]
 struct TaskOutputArgs {
-    /// Task id from task_list (background task id / process id / sub agent id)
+    /// Task handle from task_list: background/process id, or a sub agent's id or name
     task_id: String,
     /// Skip this many chars of the stored output file (background tasks; default 0)
     #[serde(default)]
@@ -146,7 +153,7 @@ pub struct TaskTerminate;
 
 #[derive(Deserialize, JsonSchema)]
 struct TaskTerminateArgs {
-    /// Task id from task_list
+    /// Task handle from task_list: a task id, or a sub agent's id or name
     task_id: String,
 }
 

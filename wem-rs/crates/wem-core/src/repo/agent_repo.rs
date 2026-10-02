@@ -15,6 +15,7 @@ pub struct AgentRow {
     pub id: String,
     pub origin_session: String,
     pub parent: String,
+    pub name: String,
     pub summary: String,
     pub status: String,
     pub started_at: String,
@@ -29,14 +30,15 @@ pub fn insert_running(
     id: &str,
     origin_session: &str,
     parent: &str,
+    name: &str,
     summary: &str,
     started_at: &str,
 ) {
     let conn = crate::repo::init::lock_db(db);
-    let sql = "INSERT INTO agents (id, origin_session, parent, summary, status, started_at)
-               VALUES (?1, ?2, ?3, ?4, 'running', ?5)
+    let sql = "INSERT INTO agents (id, origin_session, parent, name, summary, status, started_at)
+               VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6)
                ON CONFLICT(id) DO NOTHING";
-    if let Err(e) = conn.execute(sql, params![id, origin_session, parent, summary, started_at]) {
+    if let Err(e) = conn.execute(sql, params![id, origin_session, parent, name, summary, started_at]) {
         tracing::warn!("子 agent 登记失败: {e}");
     }
 }
@@ -63,7 +65,7 @@ pub fn delete_agent(db: &Db, id: &str) {
 pub fn list_by_session(db: &Db, session_id: &str) -> Vec<AgentRow> {
     let conn = crate::repo::init::lock_db(db);
     let mut stmt = match conn.prepare(
-        "SELECT id, origin_session, parent, summary, status, started_at, settled_at
+        "SELECT id, origin_session, parent, name, summary, status, started_at, settled_at
          FROM agents WHERE origin_session = ?1 ORDER BY started_at DESC",
     ) {
         Ok(s) => s,
@@ -81,7 +83,7 @@ pub fn get(db: &Db, id: &str) -> Option<AgentRow> {
     let conn = crate::repo::init::lock_db(db);
     let mut stmt = conn
         .prepare(
-            "SELECT id, origin_session, parent, summary, status, started_at, settled_at
+            "SELECT id, origin_session, parent, name, summary, status, started_at, settled_at
              FROM agents WHERE id = ?1",
         )
         .ok()?;
@@ -96,10 +98,11 @@ fn map_agent_row(row: &rusqlite::Row) -> rusqlite::Result<AgentRow> {
         id: row.get(0)?,
         origin_session: row.get(1)?,
         parent: row.get(2)?,
-        summary: row.get(3)?,
-        status: row.get(4)?,
-        started_at: row.get(5)?,
-        settled_at: row.get(6)?,
+        name: row.get(3)?,
+        summary: row.get(4)?,
+        status: row.get(5)?,
+        started_at: row.get(6)?,
+        settled_at: row.get(7)?,
     })
 }
 
@@ -144,9 +147,9 @@ mod tests {
     #[test]
     fn insert_settle_list_roundtrip() {
         let db = mem_db();
-        insert_running(&db, "a1", "s1", "main", "调研依赖", "10:00:00");
-        insert_running(&db, "a2", "s1", "main", "整理文档", "10:01:00");
-        insert_running(&db, "a3", "s2", "main", "别的会话", "10:02:00");
+        insert_running(&db, "a1", "s1", "main", "依赖调研", "调研依赖", "10:00:00");
+        insert_running(&db, "a2", "s1", "main", "", "整理文档", "10:01:00");
+        insert_running(&db, "a3", "s2", "main", "", "别的会话", "10:02:00");
 
         update_status(&db, "a1", "idle", "找到了 3 个候选库");
 
@@ -155,6 +158,7 @@ mod tests {
         assert_eq!(rows[0].id, "a2", "启动时间倒序");
         assert_eq!(rows[1].status, "idle");
         assert_eq!(rows[1].summary, "调研依赖");
+        assert_eq!(rows[1].name, "依赖调研");
         assert_eq!(list_by_session(&db, "s2").len(), 1);
 
         let one = get(&db, "a3").unwrap();
@@ -165,8 +169,8 @@ mod tests {
     #[test]
     fn recover_marks_running_interrupted() {
         let db = mem_db();
-        insert_running(&db, "a1", "s1", "main", "跑着", "10:00:00");
-        insert_running(&db, "a2", "s1", "main", "干完", "10:00:30");
+        insert_running(&db, "a1", "s1", "main", "", "跑着", "10:00:00");
+        insert_running(&db, "a2", "s1", "main", "", "干完", "10:00:30");
         update_status(&db, "a2", "idle", "ok");
 
         assert_eq!(recover_interrupted(&db), 1);

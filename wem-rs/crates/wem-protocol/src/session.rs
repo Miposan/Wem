@@ -199,6 +199,10 @@ pub enum DeliveryMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RosterEntry {
     pub id: String,
+    /// 用户可见的名字（子 agent 由主 agent 派发时命名；主 agent / 后台任务为空）。
+    /// 展示优先用它，空则回退 summary。旧客户端缺省为空
+    #[serde(default)]
+    pub name: String,
     /// 用户可见摘要（主 agent = 状态描述；Sub = 任务摘要；bash = 命令串）
     pub summary: String,
     /// 状态字串（主 agent 用 AgentState 序列化名；bash 用登记状态列）

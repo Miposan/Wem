@@ -429,6 +429,7 @@ mod tests {
     fn entry(id: &str, status: &str) -> RosterEntry {
         RosterEntry {
             id: id.into(),
+            name: String::new(),
             summary: format!("任务 {id}"),
             status: status.into(),
         }

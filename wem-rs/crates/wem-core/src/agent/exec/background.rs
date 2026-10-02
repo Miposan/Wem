@@ -53,6 +53,7 @@ impl BackgroundTaskManager {
         let stop_token = task_token.clone();
         let guard = self.registry.clone().spawn(&session_id, TaskSpawn {
             kind: TaskKind::BackgroundCommand,
+            name: String::new(),
             summary: summary.unwrap_or_else(|| command.clone()),
             output: Some(std::sync::Arc::new(move |id: &str| {
                 std::sync::Arc::new(crate::agent::tasks::output_sources::FileOutput::new(

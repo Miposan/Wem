@@ -100,6 +100,9 @@ fn init_connection(conn: &Connection, enable_pragmas: bool) -> Result<(), AppErr
         conn.execute_batch(idx_sql)
             .map_err(|e| AppError::Internal(format!("建 agents 索引失败: {}", e)))?;
     }
+    // 迁移：早期 agents 表无 name 列。ADD COLUMN 非幂等，重复执行抛
+    // 「duplicate column」——预期错误，忽略即可（新库已在建表语句里带 name）
+    let _ = conn.execute_batch("ALTER TABLE agents ADD COLUMN name TEXT NOT NULL DEFAULT ''");
 
     // ─── knowledge 系统表（SQLite 主存储）────────────────────
 
