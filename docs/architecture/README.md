@@ -1,180 +1,161 @@
 # Wem 架构总览
 
 > 状态：定稿（2026-10-02）。
-> 这篇讲整体：Wem 是什么形态、怎么分层、一条消息怎么走完全程、代码放在哪。具体设计看各分域文档（文末「文档地图」）。
+> 讲**结构**：仓库怎么切、有哪些 crate 与模块、怎么启动。**不讲 agent 执行细节**（循环、上下文、压缩那些在 agent-loop/）；crate 之间的接口契约在同目录 [interfaces.md](interfaces.md)。
 > 读者假定会编程、懂 Rust，但不了解本项目。
 
 ## 一句话
 
-Wem 是个人 AI 工作台：一个 **coding agent + 知识库**。核心是一个**常驻内核**（`wem-daemon`），多个客户端（终端 TUI、Electron 桌面端、VSCode 插件）共享同一份会话与数据。内核是唯一的状态权威，客户端随时可以崩掉重开、状态不丢。
+Wem 是个人 AI 工作台：一个 coding agent + 知识库。一个**常驻内核**（daemon）持有全部状态，多个客户端（终端 TUI、Electron 桌面端、VSCode 插件）通过 WebSocket 连它，共享同一份会话与数据。
 
-## 形态：一个可执行文件，两种模式
-
-编译产物只有一个 `wem.exe`（对齐 Codex 的单二进制形态）。三个入口：
-
-- `wem`（默认）— 终端客户端（TUI）。启动时探测端口，内核没在跑就 **spawn 自己**加 `daemon` 子命令拉起来，然后 WS 连上去
-- `wem daemon` — 服务模式：完整内核（会话管理、模型路由、工具注册表、hook 引擎）加 HTTP/WS 接口
-- `wem run -p "<提示>"` — 非交互执行（脚本 / CI），流式输出到 stdout，退出码反映成败
-
-进程身份单一：文件入口多，但一个进程要么是客户端、要么是内核，不混杂。
-
-**内核退休。** 内核由客户端唤起使用，生命周期跟着客户端走。全部客户端断开、连续 10 秒无人回连就优雅退出（axum graceful shutdown，在途请求处理完再走）。判定只看 WS 连接数——没有客户端就是没有存在理由；正在跑的任务不阻止退休（客户端全关即无人消费结果）。这是「孤儿进程」问题的正面解法：不靠客户端退出时通知（崩溃 / 被杀 / 断电时没人通知），靠操作系统层面必然可见的「连接断开」。
-
-**访问边界。** 内核只监听回环地址（`127.0.0.1`）；`/ws` 握手另校验 `Origin`——无 Origin 的非浏览器客户端（TUI / Electron 宿主 / VSCode 宿主）放行，浏览器来源只允许本机与 `vscode-webview` 前缀。挡的是「本机恶意网页连回环端口借 agent 执行命令」。曾有 token 鉴权，应产品决策整链移除。
-
-细节见 [../09-daemon.md](../09-daemon.md)。
-
-## 分层：依赖单向，下层不知道上层
+## 仓库结构
 
 ```
-wem-protocol   纯类型契约（三端共享）——消息、事件、RPC、配置、权限、知识 …
+wem-rs/        Rust 后端——内核与全部业务逻辑（四个 crate）
+wem-web/       Electron 桌面端（React + shadcn/ui）
+wem-vscode/    VSCode 插件端（TypeScript）
+docs/          设计文档（本夹 architecture/ 是总览与接口）
+```
+
+## 运行形态：一个内核，多端共享
+
+编译产物只有一个 `wem.exe`，子命令分发（进程身份单一——一个进程要么是客户端、要么是内核）：
+
+- `wem`（默认）— 终端客户端。启动时探测端口，内核没在跑就 spawn 自己加 `daemon` 子命令拉起，然后 WS 连上去
+- `wem daemon` — 服务模式：完整内核 + HTTP/WS 接口
+- `wem run -p "<提示>"` — 非交互执行（脚本 / CI）
+
+**内核由客户端驱动**：全部客户端断开、连续 10 秒无人回连就自动退出（不留孤儿进程）。桌面端与 TUI 拉起的是同一个入口。
+
+## 分层与依赖
+
+```
+wem-protocol   纯类型契约（三端共享的协议）
      ▲
-wem-core       内核业务逻辑——agent 循环、上下文、会话、工具、provider、知识库
+wem-core       内核业务逻辑
      ▲
-wem-daemon     进程形态与接口——初始化编排、连接管理、WS/HTTP 路由、热重载
+wem-daemon     进程形态与接口（薄壳）
      ▲
-客户端         终端 TUI（wem-tui）· 桌面端（wem-web）· VSCode 插件（wem-vscode）
+客户端          wem-tui（终端）· wem-web（桌面）· wem-vscode（编辑器）
 ```
 
-- **protocol 是契约**：客户端和内核共享的类型都在这层。TUI / 桌面端**只依赖 protocol，不依赖 core**——内核怎么改，客户端不用重编；协议一变，两端编译时立刻报错，不用等跑起来才发现对不上。
-- **core 是内核**：所有业务逻辑。daemon 是薄壳——打开 `ws/` 应该只看到转发和投影，看到业务逻辑就是放错了地方。
-- **分层单向**：上层只用下层。验收很机械——在下层文件里搜上层概念的类型名，搜到就是越界。
+- **protocol 是契约**：客户端和内核共享的类型都在这层，**零执行逻辑**。TUI / 桌面端**只依赖 protocol、不依赖 core**——内核怎么改，客户端不用重编；协议一变，两端编译时立刻报错。
+- **core 是内核**：所有业务逻辑在这里。
+- **daemon 是薄壳**：打开 `ws/` 只应看到转发和投影，看到业务逻辑就是放错了地方。
+- 分层单向：上层只用下层。
 
-## 一条消息的一生
+## crate 与模块地图
 
-从你在 TUI 敲一句话到看见回答，过程如下（这条链贯穿全部 crate）：
+### wem-protocol（约 2000 行，纯类型）
+
+三端共享的约定：消息长什么样、有哪些事件、RPC 怎么编解码、配置怎么读写。
+
+| 模块 | 放什么 |
+|---|---|
+| `message` | 消息与内容块（Text / Thinking / ToolUse / ToolResult / Image…） |
+| `event` | `AgentEvent`（循环对外广播的事件）、`Phase`、`AgentState` |
+| `rpc` | RPC 方法名常量（**唯一来源**，daemon 与客户端都引它） |
+| `jsonrpc` | JSON-RPC 2.0 编解码、错误码、`PROTOCOL_VERSION` |
+| `session` | `AgentConfig`、建房请求、`SessionRoster`、`DeliveryMode`、`MessageSource` |
+| `config` | 配置文件类型、读、API key 打码 |
+| `permission` | 权限规则与决策四态 |
+| `knowledge` | `Block`、`Document` |
+| `provider` | `ProviderInfo`、`ModelInfo`、`WireApi` |
+| `context` | `ContextPolicy`、默认窗口 |
+| `injection` | 环境注入片段格式 |
+| `paths` | 数据 / 配置 / 日志路径 |
+| `project` | 项目锚定（项目根、项目名、git 状态） |
+| 其他 | `hooks`、`stats`、`commands`（命令表）、`audio` |
+
+### wem-core（内核）
+
+| 模块 | 放什么 |
+|---|---|
+| `agent/runtime/` | 执行体：`AgentRuntime`（agent.rs）、循环驱动、工具批次执行、checkpoint |
+| `agent/context/` | 上下文组装：组装管线、压缩、环境注入、系统提示、计量、校验、项目说明书 |
+| `agent/sessions/` | 会话：`Session`（房间）、`SessionManager`（会话表 + 装配）、事件定义与流、子 agent 池、watchers、快照 |
+| `agent/tools/` | 工具：`Tool` trait、注册表、各工具实现、文件守卫、危险命令判定、MCP、工具面裁剪 |
+| `agent/permission/` | 权限引擎：判定链、规则、危险路径 / 命令安全 |
+| `agent/provider/` | 模型接入：三家客户端（Chat / Responses / Anthropic）+ 模型发现、注册表、重试 |
+| `agent/tasks/` | 统一长任务登记表（子 agent / 后台命令 / 进程） |
+| `agent/exec/` | 后台进程（起 shell、PTY / 管道、输出落盘） |
+| `agent/hooks.rs` · `agent/stats.rs` | hook 引擎 · 统计 |
+| `knowledge/` | 知识库：`DocumentStore` / `BlockStore` 契约、SQLite 实现、Loro 同步后端 |
+| `repo/` | SQLite 访问：schema、初始化、会话 / 子 agent / 后台任务的 repo |
+| `audio/` · `config.rs` · `error.rs` · `util/` | 语音输入 · 全局配置 · 错误 · 小工具 |
+
+### wem-daemon（服务形态）
+
+| 模块 | 职责 |
+|---|---|
+| `daemon_main` | `wem daemon` 子命令入口 |
+| `init` | 初始化序列：config → db → providers → tools → 会话管理器（组件构建的单一入口） |
+| `server` | axum 应用（health + WS 路由）+ 退休监控 |
+| `state` | `DaemonState`（持有会话管理器的薄容器） |
+| `ws/` | 连接生命周期、握手（回环绑定 + Origin 校验）、各命名空间路由（agent / knowledge / audio）、变更广播 |
+| `config_file` · `config_watcher` | wem.json 的查找 / 解析 / 原子写 · 文件监视热重载 |
+| `settings` · `logging` | settings.json 读写 · 文件日志 |
+
+### wem-tui（终端客户端 + 主二进制）
+
+| 模块 | 职责 |
+|---|---|
+| `main.rs` | CLI 定义 + 命令分发（TUI / daemon / run） |
+| `process.rs` | 确保内核在跑（ensure_daemon） |
+| `run.rs` | 事件主循环（键 / 鼠标 / tick → 状态 → 绘制） |
+| `ws_client.rs` · `daemon_api.rs` | WS 连接实现 · 客户端对后端的抽象接口 |
+| `headless.rs` | `wem run` 非交互执行 |
+| `app/` | 状态机（输入、对话、agent 通信、按键、执行单元、滚动…） |
+| `ui/` | 渲染层（布局、对话、输入框、提问、审批、执行单元条、主题…） |
+| `commands.rs` · `ide_context.rs` · `markdown_blocks.rs` | 斜杠命令 · IDE 上下文采集 · Markdown 解析 |
+
+### wem-web（桌面端）
+
+Electron 三层：**main**（Node，进程与 daemon 生命周期管理）、**preload**（桥接）、**renderer**（React + shadcn/ui，全走 WS）。与 TUI 是同协议的另一端。
+
+### wem-vscode（编辑器插件）
+
+TypeScript 扩展：聊天面板（复用 web 的渲染栈，经宿主转发连 daemon）+ 编辑器集成 + IDE 上下文 IPC。
+
+## 启动流程
+
+**`wem daemon`（内核）**
 
 ```
-① TUI 输入框回车
-     app/key_handling.rs submit_input → 状态置 pending_outgoing
-② run.rs 事件循环消费 → ws_client 发 session.send（JSON-RPC over WS）
-③ daemon ws/handler.rs 路由 → SessionManager.start_chat_stream
-④ Session.start_chat：空闲直接开工 / 忙时按 delivery 入队（steer | followUp）
-⑤ AgentRuntime::run 起一轮 loop：
-     ContextManager 组装本次上下文（历史 + 系统提示 + 环境注入，超预算则压缩）
-       → provider client 发起流式请求（Chat / Responses / Anthropic 三协议）
-       → 文本增量、思考增量、工具调用逐条流出
-⑥ 工具批次执行（并发，各自过权限引擎；结果按发起顺序回填）
-⑦ 每一步的产物落 session_events（事件流 = 唯一真相），同步广播 AgentEvent
-⑧ 事件经「会话通道 → 全局通道 → 每连接转发任务」推成 agent.event notification
-⑨ TUI ws_client 收到 → app/agent_events 更新对话状态 → ui 层渲染
+daemon_main::run_daemon(host, port)
+  → 初始化日志
+  → init 序列：读配置 → 开数据库（含崩溃修复：未闭合的 loop 补闭合）
+             → 构建 provider 注册表 → 构建工具注册表 → 建会话管理器
+  → server::run_server：起 axum（GET /api/v1/health + /ws）+ 退休监控
 ```
 
-关键规律：**事件流是唯一真相**，内存态、UI 显示、检索索引全是它的投影。落盘与广播是两个动作，同一个数据源。
-
-## 核心数据模型：会话即房间
-
-一个 **session（会话）= 一个房间**，围绕一个任务 / 话题的共享工作空间：
-
-- 房间里有成员：你（user）+ 一个主 agent（id 恒为 `main`）+ 若干子 agent
-- 房间里有一条 **append-only 的事件流**（`session_events` 表），全员共写，seq 单调递增，顺序即因果
-- 消息、loop 边界、成员变更、压缩标记……全是事件；`derive_messages` 把事件流折叠成给模型看的消息列表
-
-这个模型带来几件事：**压缩不改写历史**（追加一条 boundary 事件带摘要，原始历史可回看可审计）；**崩溃可闭合**（重启后发现 `loop_start` 无 `loop_end`，合成 `loop_end(interrupted)`）；**惰性物化**（新建会话只建内存态，首条用户消息才落盘；空闲会话从内存卸载，resume 时从流重放）。
-
-细节见 [../02-session-model.md](../02-session-model.md) 与 [../agent-loop/04-persistence.md](../agent-loop/04-persistence.md)。
-
-## Agent 执行：主 / 子 agent 与循环
-
-**主 agent** 是会话的常驻执行体（一个 `AgentRuntime`），独占用户输入。**子 agent** 由主 agent 派发，干完即待机 / 休眠，是持久的「子 agent 池」——待机（Idle）/ 运行（Running）/ 休眠（Hibernated，销毁 runtime 释放内存）三态，唤醒时从流重放重建。池有上限，派发、通信、释放各是一个工具。
-
-**循环每转一圈**：组装上下文 → 调模型 → 若模型要调工具则执行一批 → 回填结果 → 判断是否继续（还有工具 / 排队消息 / 需压缩则再转，否则 `RunSettled`）。
-
-上下文组装分三层，材料层（事件流 + 知识 + 规则）→ 组装层（`ContextManager`：room 视角派生 + 环境注入 git/IDE + 预算仲裁 + 压缩）→ 执行层（`AgentRuntime` 吃组装好的上下文跑循环）。
-
-细节见 [../agent-loop/02-Agent架构概览.md](../agent-loop/02-Agent架构概览.md) 与 [../agent-loop/03-context-manager.md](../agent-loop/03-context-manager.md)。
-
-## 工具与权限
-
-工具统一实现一个 `Tool` trait（`wem-core/agent/tools/interface.rs`）：声明名字、参数 schema、给模型的用法说明、是否只读 / 是否破坏性 / 是否并发安全，以及执行体。注册表在会话建立时确定这个会话能用哪些工具（按角色裁剪——子 agent 拿不到派发类工具，树状不生图）。
-
-**权限** 是调用级防线，每个工具调用过 `PermissionEngine`：判定顺序是 deny 规则 → 危险路径 / 危险命令检查 → allow 规则 → 否则问用户。审批是四态（允许一次 / 始终允许 / 拒绝 / 始终拒绝），bypass 模式下 deny 规则与危险检查**仍然拦截**。另有 OS 级沙箱作为独立立项的第二道防线（草案）。
-
-细节见 [../06-tools-and-permissions.md](../06-tools-and-permissions.md) 与 [../agent-tools/02-工具系统架构.md](../agent-tools/02-工具系统架构.md)。
-
-## 模型接入
-
-provider 是**兼容性接口，不是标准实现**：三家 API（OpenAI Chat Completions、OpenAI Responses、Anthropic Messages）各自有差异与怪癖，客户端各写各的，`Message` / 内容块在协议层统一，翻译规矩写在 `message.rs` 头注释与各家客户端里。模型窗口、思考能力、是否支持图片等由配置的模型条目声明，未声明才用兜底默认。
-
-细节见 [../05-provider.md](../05-provider.md)。
-
-## 多端：三端共用一份协议
-
-- **终端 TUI**（`wem-tui`）— 全键盘、渲染性能讲究，三层分离（app 状态 / ui 渲染 / run 事件循环），双速 tick（活跃 80ms / 空闲 500ms）、布局缓存。见 [../10-tui.md](../10-tui.md)
-- **桌面端**（`wem-web`）— Electron 三层（main 进程管理 + renderer React/shadcn + preload），renderer 全走 WS。见 [../11-web.md](../11-web.md)
-- **VSCode 插件**（`wem-vscode`）— 第三种客户端：聊天面板（复用 web 渲染栈）+ 编辑器集成 + IDE 上下文 IPC。见 [../vscode/](../vscode/README.md)
-
-三端都通过 WS 连同一个 daemon，用同一套 JSON-RPC（`/ws`，通知体 `agent.event`）。这是「内核是唯一真相」的直接结果：任一客户端断开重连，新连接自动接上流。
-
-## 知识库
-
-独立于会话的一块：文档 → block 树。**物理平铺存、逻辑建树**（block 存 `parent` + fractional index 排序键，标题层级是派生投影），编辑即 block 增删改，可选 Loro CRDT 同步。见 [../08-knowledge.md](../08-knowledge.md)。
-
-## 代码地图
+**`wem`（终端客户端）**
 
 ```
-wem-rs/
-  crates/
-    wem-protocol/   契约层（约 2000 行）
-      lib.rs          入口 + 版本常量
-      message.rs      消息与内容块（投影规矩在头注释）
-      event.rs        AgentEvent / Phase / AgentState
-      rpc.rs          RPC 方法名常量（唯一来源）
-      jsonrpc.rs      JSON-RPC 编解码 + 错误码 + PROTOCOL_VERSION
-      session.rs      AgentConfig / 建房请求 / roster
-      config.rs       配置类型 + 读 + 打码
-      permission.rs   权限规则与决策
-      knowledge.rs    Block / Document
-      provider.rs      ProviderInfo / ModelInfo / WireApi
-      context.rs      ContextPolicy / 默认窗口
-      injection.rs    环境注入片段格式
-      paths.rs        数据 / 配置 / 日志路径
-  + project.rs（项目锚定）· hooks.rs · stats.rs · commands.rs · audio.rs
-
-    wem-core/       内核业务逻辑
-      agent/
-        runtime/      循环本体（agent.rs）· loop_runner · tool_executor · checkpoint
-        context/      上下文组装（manager · pipeline · compact · environment · prompt · validate · usage）
-        sessions/     房间模型（session · manager · events · history · control · agent_tools · watchers · snapshots）
-        tools/        工具实现（interface · registry · 各 *_ops · apply_patch · file_ops · mcp · danger …）
-        permission/   权限引擎（engine · rule · safety · config）
-        provider/     三家客户端 + 发现 + 注册表 + 重试
-        tasks/        统一长任务登记表（registry · output_sources）
-        exec/         后台进程（background · process · manager）
-        hooks.rs      hook 引擎
-      knowledge/      知识库（storage/sqlite · loro_backend）
-      repo/           SQLite 访问（schema · session_repo · agent_repo · background_repo · init）
-      audio/          语音输入（本地 / openai）
-      config.rs · error.rs · util/
-
-    wem-daemon/     服务形态
-      daemon_main.rs  服务子命令入口
-      init.rs         初始化序列（组件构建的单一入口）
-      server.rs       axum 应用（health + WS）＋ 退休监控
-      state.rs        AgentState 薄容器
-      ws/             连接生命周期 + 各命名空间路由（handler · agent_rpc · knowledge_rpc · audio_rpc · broadcaster）
-      config_file.rs / config_watcher.rs / settings.rs / logging.rs
-
-    wem-tui/        终端客户端 + 主二进制 wem
-      main.rs         CLI 定义 + 命令分发
-      process.rs      确保内核在跑（ensure_daemon）
-      run.rs          事件主循环（键 / 鼠标 / tick → 状态 → 渲染）
-      ws_client.rs    WS 连接实现（DaemonApi）
-      daemon_api.rs   客户端对后端的抽象接口
-      headless.rs     wem run 非交互执行
-      app/            状态（input · chat · agent_comm · agent_events · key_handling · units · scroll …）
-      ui/             渲染（screen · chat · input · question · approve · units · theme …）
+main.rs 解析参数
+  → run_tui：ensure_daemon(port)（探测端口，没在跑就 spawn `wem daemon --host --port`）
+  → WS 连 ws://127.0.0.1:<port>/ws
+  → run()：事件循环（双速 tick：活跃 80ms / 空闲 500ms）
 ```
 
-## 文档地图
+桌面端 / VSCode 端同理：先确保 daemon 在跑，再连同一端口。
 
-- **先读**：这篇（整体）→ [../01-protocol.md](../01-protocol.md)（契约）→ [../02-session-model.md](../02-session-model.md)（数据模型）
-- **agent 内核**（循环 / 上下文 / 持久化 / 后台执行 / 失败路径 / 行为 / 编辑信任）：[../agent-loop/](../agent-loop/README.md)
-- **工具系统**（参照调研 + 本系统架构 + 沙箱）：[../agent-tools/02-工具系统架构.md](../agent-tools/02-工具系统架构.md)
-- **模型接入**：[../05-provider.md](../05-provider.md)
-- **工具与权限**：[../06-tools-and-permissions.md](../06-tools-and-permissions.md)
-- **服务形态**：[../09-daemon.md](../09-daemon.md)
-- **知识库**：[../08-knowledge.md](../08-knowledge.md)
-- **客户端**：终端 [../10-tui.md](../10-tui.md) · 桌面 [../11-web.md](../11-web.md) · VSCode [../vscode/](../vscode/README.md)
-- **接下来做什么**：[../roadmap/](../roadmap/README.md)
-- **调研输入**（为什么这么设计）：[../notes-multi-client-architecture.md](../notes-multi-client-architecture.md) · [../notes-pi-agent.md](../notes-pi-agent.md)
+## 数据与配置放哪
+
+- **开发**（debug 编译或 `WEM_ENV=dev`）：全部收在仓库根 `.wem_develop/`——配置、数据库、日志
+- **生产**（release 编译或 `WEM_ENV=prod`）：`~/.wem/`
+- 环境变量：`WEM_ENV`（模式）、`WEM_DATA_ROOT`（数据根搬家）、`WEM_CONFIG`（指定配置文件）、`WEM_PORT`（连接端口）
+
+## 编译与运行
+
+```bash
+cd wem-rs
+cargo run -p wem-tui            # 起终端客户端（自动拉起内核）
+cargo test --workspace          # 测试
+cargo clippy --workspace --all-targets   # 零警告是 baseline
+```
+
+## 下一步
+
+- 想知道各 crate 之间怎么对接（trait / 公开入口）：[interfaces.md](interfaces.md)
+- 想知道 agent 内部怎么跑（循环、上下文、工具批次、持久化）：见 `docs/agent-loop/`

@@ -9,7 +9,7 @@
 
 | # | 文档 | 域 | 一句话导读 | 状态 |
 |---|---|---|---|---|
-| — | [architecture/](architecture/) | **架构总览** | 整体：形态、分层、一条消息的生命、数据模型、代码地图——**先读这篇** | 定稿 |
+| — | [architecture/](architecture/) | **架构** | 结构总览（仓库 / crate / 模块 / 启动）+ [接口](architecture/interfaces.md)（crate 边界与关键 trait）——**先读这两篇** | 定稿 |
 | 01 | [01-protocol.md](01-protocol.md) | 协议层 | 三端共享的纯类型契约：消息的一生、事件流、RPC 命名空间、配置往返 | 定稿 |
 | 02 | [02-session-model.md](02-session-model.md) | 会话模型 | 群聊式房间 + append-only 事件流是唯一真相；项目锚定（workspace）也在这 | 定稿 |
 | — | [agent-loop/](agent-loop/) | **Agent 内核** | 循环（含四家参照设计）、上下文管理器、持久化策略、后台执行，兼失败路径、行为框架、编辑信任 | 见夹内 README |
@@ -17,7 +17,7 @@
 | 05 | [05-provider.md](05-provider.md) | 模型接入 | provider 是兼容性接口不是标准实现：三协议差异、模型发现、已知怪癖 | 定稿 |
 | 06 | [06-tools-and-permissions.md](06-tools-and-permissions.md) | 工具与权限 | Tool trait、工具选型、bypass 模型的三道硬防线、审批流 | 定稿 |
 | 08 | [08-knowledge.md](08-knowledge.md) | 知识库 | block 物理平铺逻辑建树、fractional indexing、Loro 可选同步 | 定稿 |
-| 09 | [09-daemon.md](09-daemon.md) | 服务形态 | 一个 exe 两种模式、生命周期与退休、回环访问边界、热重载边界 | 定稿 |
+| 09 | [09-daemon.md](09-daemon.md) | 服务形态 | 一个 exe 多子命令、生命周期与退休、回环访问边界、热重载边界 | 定稿 |
 | 10 | [10-tui.md](10-tui.md) | 终端客户端 | 三层分离（app/ui/run）、双速 tick、布局缓存、交互约定 | 定稿 |
 | 11 | [11-web.md](11-web.md) | 桌面端 | Electron 三层 + daemon、renderer 分层、与 TUI 的同协议关系 | 定稿 |
 | — | [vscode/](vscode/) | **VSCode 插件端** | 第三种 daemon 客户端：聊天面板（复用 web 渲染栈）、编辑器集成、IDE 上下文 IPC | 设计定稿（实施排第二批） |
