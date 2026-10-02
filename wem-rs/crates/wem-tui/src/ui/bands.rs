@@ -28,7 +28,7 @@ pub fn stack(area: Rect, bands: &[(&'static str, u16)]) -> Vec<Band> {
     for (name, h) in bands.iter().rev() {
         let top = (y - *h as i32).max(area.y as i32);
         reversed.push(Band {
-            name: *name,
+            name,
             area: Rect {
                 x: area.x,
                 y: top as u16,

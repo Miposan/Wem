@@ -685,7 +685,7 @@ mod tests {
             "上一轮回复应已落定（流式缓冲清空）"
         );
         let pos = |pred: &dyn Fn(&ChatEntry) -> bool| {
-            app.main.chat.entries.iter().position(|e| pred(e))
+            app.main.chat.entries.iter().position(pred)
         };
         let resp = pos(&|e| matches!(e, ChatEntry::AssistantText { text, .. } if text == "上一轮的回复"))
             .expect("上一轮回复应落定为条目");
