@@ -15,7 +15,7 @@ use wem_protocol::event::AgentEvent;
 use wem_protocol::knowledge::{Block, Document};
 use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::{CreateSessionRequest, SessionRoster, SessionSummary};
+use wem_protocol::session::{CreateSessionRequest, SessionRoster, SessionSnapshot, SessionSummary};
 use wem_protocol::stats::StatsSnapshot;
 
 /// DaemonApi 的内存实现（AgentRuntime + 内存 SqliteStore）
@@ -157,14 +157,19 @@ impl DaemonApi for MemoryDaemon {
         Ok(self.runtime.list_session_summaries(workspace))
     }
 
-    async fn get_session(&self, session_id: &str) -> Result<Vec<Message>, String> {
+    async fn get_session(&self, session_id: &str) -> Result<SessionSnapshot, String> {
         let rt = self
             .runtime
             .get_runtime(session_id)
             .ok_or_else(|| format!("session {session_id} 不存在"))?;
-        let cm = rt.lock().await.context_manager.clone();
-        let cm = cm.lock().await;
-        Ok(cm.context_messages())
+        let guard = rt.lock().await;
+        let config = guard.config.clone();
+        let cm = guard.context_manager.clone();
+        drop(guard);
+        Ok(SessionSnapshot {
+            messages: cm.lock().await.context_messages(),
+            config,
+        })
     }
 
     async fn update_context(

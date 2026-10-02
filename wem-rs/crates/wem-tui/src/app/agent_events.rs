@@ -530,4 +530,23 @@ impl App {
             Err(e) => self.main.chat.push_entry(ChatEntry::Error { text: e }),
         }
     }
+
+    /// 把当前模型写为全局默认（wem.json default_model）：/model 只切本会话，
+    /// 这条让新会话也用上它。走 agent.config.write（只覆盖 default_model，
+    /// 其余字段由 daemon 原样保留）
+    pub async fn apply_pending_default_model(&mut self) {
+        if !std::mem::take(&mut self.agent.pending_default_model) {
+            return;
+        }
+        let model = self.env.model.clone();
+        let payload = serde_json::json!({ "default_model": model });
+        match self.agent.client.write_agent_settings(&payload).await {
+            Ok(()) => {
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: format!("✓ 已设为全局默认模型 → {model}（新会话生效）"),
+                });
+            }
+            Err(e) => self.main.chat.push_entry(ChatEntry::Error { text: e }),
+        }
+    }
 }

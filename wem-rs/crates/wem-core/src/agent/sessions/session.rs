@@ -686,6 +686,12 @@ impl Session {
         cm.lock().await.context_messages()
     }
 
+    /// 主 agent 当前配置快照（session.get 恢复用）：与落流里最后一条 Meta 一致，
+    /// 让客户端恢复会话后知道「这个会话在用什么模型」而不是全局默认
+    pub async fn config(&self) -> wem_protocol::session::AgentConfig {
+        self.runtime().lock().await.config.clone()
+    }
+
     /// 会话权限规则快照（/permissions 命令用；deny 组在前、组内按来源优先级）
     pub async fn list_permissions(&self) -> Vec<PermissionRule> {
         let runtime = self.runtime();

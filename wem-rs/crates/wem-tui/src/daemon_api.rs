@@ -13,7 +13,7 @@ use wem_protocol::event::AgentEvent;
 use wem_protocol::knowledge::{Block, Document};
 use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::{CreateSessionRequest, SessionRoster, SessionSummary};
+use wem_protocol::session::{CreateSessionRequest, SessionRoster, SessionSnapshot, SessionSummary};
 use wem_protocol::stats::StatsSnapshot;
 
 /// CLI 连接后端的抽象接口（WS daemon / 内存测试双实现）
@@ -94,7 +94,7 @@ pub trait DaemonApi: Send + Sync {
         workspace: Option<&str>,
     ) -> Result<Vec<SessionSummary>, String>;
 
-    async fn get_session(&self, session_id: &str) -> Result<Vec<Message>, String>;
+    async fn get_session(&self, session_id: &str) -> Result<SessionSnapshot, String>;
 
     async fn set_session_model(&self, session_id: &str, model: &str) -> Result<(), String>;
 

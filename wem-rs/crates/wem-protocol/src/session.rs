@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::message::Message;
+
 /// agent 角色：一个会话恒有一个 Main（唯一收用户输入、能派发），
 /// Sub 由 Main 派发且不能再派（树状不生图，Sub 数值上不会再出现第三态）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +76,14 @@ pub struct SessionSummary {
     /// 工作空间路径（None = 全局 session）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+}
+
+/// 会话快照（sessions.get）：消息投影 + 当前配置。客户端恢复会话时据此
+/// 还原「这个会话在用什么模型」——与落流里最后一条 Meta 一致，而非全局默认
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SessionSnapshot {
+    pub messages: Vec<Message>,
+    pub config: AgentConfig,
 }
 
 /// 创建会话的请求（客户端发给服务端，可选字段覆盖默认 AgentConfig）

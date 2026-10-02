@@ -88,6 +88,8 @@ pub struct AgentComm {
     /// 提问的提交结果（key_handling 置位，tick 消费发送）
     pub pending_question_answer: Option<QuestionAnswer>,
     pub pending_model: Option<String>,
+    /// tick 消费：把当前模型写为全局默认（wem.json default_model；/model default）
+    pub pending_default_model: bool,
     pub cancel_started: Option<Instant>,
     /// 排队中的输入（id → 文本；InputQueued/InputClaimed 事件维护）——
     /// Alt+↑ 逐条撤回编辑
@@ -120,6 +122,7 @@ impl AgentComm {
             pending_question: None,
             pending_question_answer: None,
             pending_model: None,
+            pending_default_model: false,
             cancel_started: None,
             queued_inputs: Vec::new(),
             pending_dequeue_all: false,

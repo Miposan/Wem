@@ -26,7 +26,10 @@ pub mod visual_cache;
 
 // Re-export 子 struct 和核心类型
 pub use agent_comm::{AgentComm, PendingPermissionCtx};
-pub use chat::{ChatEntry, ChatState, ChatView, ToolCallStatus, args_description, summarize_args};
+pub use chat::{
+    ChatEntry, ChatState, ChatView, STREAMING_THINKING_SLOT, ToolCallStatus, args_description,
+    summarize_args,
+};
 pub use env::EnvInfo;
 pub use input::InputState;
 pub use overlay::{OverlayKind, OverlayScope, OverlayState};
@@ -205,9 +208,11 @@ impl App {
                 .map(|s| s.id.clone())
         });
 
-        let (session_id, resumed_entries) = match resume_id {
+        // 恢复会话时一并取回该会话的模型（会话级覆盖可能不同于全局默认）——
+        // 否则顶部芯片显示的是全局默认，看起来「模型没保住」
+        let (session_id, resumed_entries, resumed_model) = match resume_id {
             Some(id) => {
-                let messages = client.get_session(&id).await.unwrap_or_default();
+                let snapshot = client.get_session(&id).await.unwrap_or_default();
                 session_ops::save_tui_state(
                     &id,
                     &ws_str,
@@ -215,7 +220,7 @@ impl App {
                     &state.history,
                     &state.theme,
                 ); // 启动路径：state 尚未挂到 App，直接调函数
-                (id, session_ops::rebuild_entries(&messages))
+                (id, session_ops::rebuild_entries(&snapshot.messages), snapshot.config.model)
             }
             None => {
                 let opts = wem_protocol::session::CreateSessionRequest {
@@ -235,8 +240,14 @@ impl App {
                     &state.history,
                     &state.theme,
                 );
-                (id, Vec::new())
+                (id, Vec::new(), model.clone())
             }
+        };
+        // 会话模型为空（旧数据无 Meta）时退回全局默认，别让芯片空着
+        let resumed_model = if resumed_model.is_empty() {
+            model.clone()
+        } else {
+            resumed_model
         };
 
         // 事件推送按会话过滤：启动即设焦点（接续场景不发消息也能收到
@@ -266,7 +277,13 @@ impl App {
             units: UnitsState::new(),
             config_form: config_form::ConfigFormState::new(),
             command_stats: state.command_stats,
-            env: EnvInfo::new(model, working_dir, git_branch, git_dirty, state.theme),
+            env: EnvInfo::new(
+                resumed_model,
+                working_dir,
+                git_branch,
+                git_dirty,
+                state.theme,
+            ),
             view: AppView::Chat,
             docs: DocsState::new(docs),
             phase: AppPhase::Idle,

@@ -336,11 +336,11 @@ async fn handle_sessions(
         }
         wem_protocol::rpc::methods::SESSIONS_GET => {
             let p: SessionIdParams = decode(params)?;
-            let messages = hub
-                .session_messages(&p.session_id)
+            let snapshot = hub
+                .session_snapshot(&p.session_id)
                 .await
                 .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
-            to_value(json!({ "messages": messages }))
+            to_value(snapshot)
         }
         wem_protocol::rpc::methods::SESSIONS_DESTROY => {
             let p: SessionIdParams = decode(params)?;

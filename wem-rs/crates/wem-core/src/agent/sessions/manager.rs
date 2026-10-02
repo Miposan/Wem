@@ -20,7 +20,6 @@ use tokio::sync::{broadcast, Mutex};
 
 use wem_protocol::config::Config;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{AgentConfig, SessionRoster, SessionSummary, UserContext};
 
@@ -494,11 +493,18 @@ impl SessionManager {
         session.update_user_context(ctx).await
     }
 
-    /// 会话消息投影（session.get RPC 用）：未激活先装载（load 幂等）
-    pub async fn session_messages(&self, id: &str) -> Option<Vec<Message>> {
+    /// 会话快照（session.get RPC 用）：未激活先装载（load 幂等）→ 消息投影 +
+    /// 主 agent 配置。配置随快照返回，客户端恢复会话时据此还原当前模型
+    pub async fn session_snapshot(
+        &self,
+        id: &str,
+    ) -> Option<wem_protocol::session::SessionSnapshot> {
         self.load_session(id);
         let session = self.get_session(id)?;
-        Some(session.messages().await)
+        Some(wem_protocol::session::SessionSnapshot {
+            messages: session.messages().await,
+            config: session.config().await,
+        })
     }
 
     pub async fn list_permissions(&self, id: &str) -> Result<Vec<wem_protocol::permission::PermissionRule>, String> {
@@ -680,5 +686,22 @@ mod tests {
         assert!(session.agents_map().contains_key(crate::agent::sessions::MAIN_ACTOR));
         drop(session);
         assert!(mgr.destroy_session(&id));
+    }
+
+    /// 会话快照带运行时配置：快照读的是「会话当前在用的模型」（set_model 改的
+    /// 就是这个字段），客户端据此恢复——而不必依赖全局默认
+    #[tokio::test]
+    async fn session_snapshot_carries_current_model() {
+        let mgr = SessionManager::new();
+        let id = mgr.create_session(AgentConfig {
+            model: "m-a".into(),
+            ..Default::default()
+        });
+        let snap = mgr.session_snapshot(&id).await.expect("会话应可快照");
+        assert_eq!(snap.config.model, "m-a");
+        // 运行期改配置（等价 set_model 的效果）→ 快照跟着变
+        mgr.get_runtime(&id).unwrap().lock().await.config.model = "m-b".into();
+        let snap = mgr.session_snapshot(&id).await.unwrap();
+        assert_eq!(snap.config.model, "m-b");
     }
 }

@@ -23,7 +23,7 @@ use unicode_width::UnicodeWidthStr;
 use super::{layout, markdown, theme};
 use crate::app::chat::is_edit_tool;
 use crate::app::visual_cache::VisualKey;
-use crate::app::{App, ChatEntry, ChatState, ChatView, ToolCallStatus};
+use crate::app::{App, ChatEntry, ChatState, ChatView, STREAMING_THINKING_SLOT, ToolCallStatus};
 
 pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
     // 空对话的欢迎卡（新会话首屏引导；不进消息流，第一条消息发出即消失。
@@ -105,6 +105,16 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
         {
             let term_row = chat_area.y + (visual_row - offset) as u16;
             chat.thinking_click_rows.push((term_row, *entry_idx));
+        }
+    }
+    // 流式 thinking 折叠行（生成中）：它的首行就是 stream_head 的第 0 行，
+    // 视觉行号 = entries 视觉行数。登记为点击目标——展开/收起与已完成条目
+    // 同构（同一个槽位，规则只有一处）
+    if !chat.streaming_thinking.is_empty() {
+        let vr = entries_visual_len;
+        if vr >= offset && vr < offset + visible {
+            chat.thinking_click_rows
+                .push((chat_area.y + (vr - offset) as u16, STREAMING_THINKING_SLOT));
         }
     }
     // 工具调用折叠行同理（标题行可点击 toggle）
@@ -696,21 +706,32 @@ fn build_streaming_visual(
     let mut head: Vec<Line<'static>> = Vec::new();
     let mut tail: Vec<Line<'static>> = Vec::new();
 
-    // 思考段（纯文本，逐帧 wrap；通常是正文之外的少量行）
+    // 思考段：生成中默认折叠——只在单行里实时尾随最新文本，不再把整段思考
+    // 顶上去；点击那一行展开全文（展开/收起与已完成条目同一套规则）
     if !chat.streaming_thinking.is_empty() {
-        let mut lines = vec![Line::from(Span::styled(
-            "∴ Thinking…",
-            Style::default()
-                .fg(theme::subtle())
-                .add_modifier(Modifier::ITALIC),
-        ))];
-        for line in chat.streaming_thinking.lines() {
-            lines.push(Line::from(Span::styled(
-                format!("  {}", line),
-                Style::default()
-                    .fg(theme::subtle())
-                    .add_modifier(Modifier::ITALIC),
-            )));
+        let style = Style::default()
+            .fg(theme::subtle())
+            .add_modifier(Modifier::ITALIC);
+        let mut lines = Vec::new();
+        if chat.thinking_open(STREAMING_THINKING_SLOT) {
+            lines.push(Line::from(vec![
+                Span::styled("∴ ", Style::default().fg(theme::subtle())),
+                Span::styled(
+                    format!(
+                        "Thinking…（{} 行 ▾）",
+                        chat.streaming_thinking.lines().count()
+                    ),
+                    style,
+                ),
+            ]));
+            for line in chat.streaming_thinking.lines() {
+                lines.push(Line::from(Span::styled(format!("  {}", line), style)));
+            }
+        } else {
+            lines.push(collapsed_streaming_thinking(
+                &chat.streaming_thinking,
+                width,
+            ));
         }
         lines.push(Line::raw(""));
         head.extend(layout::wrap_lines_with_offsets(&lines, width).0);
@@ -761,6 +782,27 @@ fn build_streaming_visual(
         )));
     }
     (head, tail)
+}
+
+/// 折叠态流式思考的单行：∴ Thinking… + 最新文本末尾 + 展开提示 ▸。
+/// 生成中默认走这条——思考内容在那一行里流动，而不是整段顶上去。
+/// 尾随窗口按可用宽度截断，保证这一行不换行（点击目标按单行定位）；
+/// 句间空白压平——思考文本是多行的，单行视图只认一行
+fn collapsed_streaming_thinking(text: &str, width: usize) -> Line<'static> {
+    let style = Style::default()
+        .fg(theme::subtle())
+        .add_modifier(Modifier::ITALIC);
+    let prefix = "∴ Thinking… ";
+    let suffix = " ▸";
+    let avail =
+        width.saturating_sub(UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(suffix));
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Line::from(vec![
+        Span::styled("∴ ", Style::default().fg(theme::subtle())),
+        Span::styled("Thinking… ", style),
+        Span::styled(super::text::truncate_width_tail(&flat, avail), style),
+        Span::styled(" ▸", Style::default().fg(theme::subtle())),
+    ])
 }
 
 // ─── 工具卡渲染（单卡 + 同类组）────────────────────────────────
@@ -1303,24 +1345,13 @@ let a = 1;
             .into();
         let width = 60usize;
 
-        // 参照：整段现算（旧路径）
+        // 参照：整段现算（旧路径）。思考段生成中默认折叠——单行实时尾随
         let mut lines = build_entries_lines(&app.main.chat, app.tick_frame, width).lines;
-        let mut think = vec![Line::from(Span::styled(
-            "∴ Thinking…",
-            Style::default()
-                .fg(theme::subtle())
-                .add_modifier(Modifier::ITALIC),
-        ))];
-        for l in app.main.chat.streaming_thinking.lines() {
-            think.push(Line::from(Span::styled(
-                format!("  {l}"),
-                Style::default()
-                    .fg(theme::subtle())
-                    .add_modifier(Modifier::ITALIC),
-            )));
-        }
-        think.push(Line::raw(""));
-        lines.extend(think);
+        lines.push(collapsed_streaming_thinking(
+            &app.main.chat.streaming_thinking,
+            width,
+        ));
+        lines.push(Line::raw(""));
         let the_w = (width - 2).max(20) as u16;
         let mut md =
             markdown::render_parsed(&markdown::parse(&app.main.chat.streaming_text), the_w);
@@ -1337,6 +1368,41 @@ let a = 1;
         for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
             assert_eq!(g.to_string(), w.to_string(), "第 {i} 行不一致");
         }
+    }
+
+    /// 生成中的 thinking 默认折叠成一行（实时尾随最新文本），点击展开全文——
+    /// 旧行为是流式直接把全部思考行铺开（把整段思考顶上去）
+    #[test]
+    fn streaming_thinking_folds_to_one_line_until_expanded() {
+        let mut chat = ChatState::new();
+        let head_text = "头".repeat(60);
+        chat.streaming_thinking = format!("{head_text}\n真正的结尾在此 END");
+        let rows = |c: &mut ChatState| -> Vec<String> {
+            build_streaming_visual(c, 80)
+                .0
+                .iter()
+                .map(|l| l.to_string())
+                .collect()
+        };
+        let collapsed = rows(&mut chat);
+        assert_eq!(collapsed.len(), 2, "折叠态：一行 Thinking + 一行空行");
+        assert!(collapsed[0].contains("Thinking…"), "{:?}", collapsed[0]);
+        assert!(
+            collapsed[0].contains("END"),
+            "尾随最新文本：{:?}",
+            collapsed[0]
+        );
+        assert!(
+            collapsed[0].chars().count() <= 80,
+            "单行内容按宽截断，不换行：{:?}",
+            collapsed[0]
+        );
+
+        chat.toggle_thinking(STREAMING_THINKING_SLOT);
+        let expanded = rows(&mut chat);
+        assert!(expanded.len() > 2, "展开后逐行铺开：{expanded:?}");
+        // 全文按宽折行，逐行比对会漏——拼接后应含首行原文
+        assert!(expanded.concat().contains(&head_text), "展开应含首行全文");
     }
 
     /// 展开态：单卡最多铺 EXPANDED_MAX_ROWS 行，其余收进「还有 N 行」——

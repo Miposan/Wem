@@ -30,8 +30,14 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // 没人写就是「本帧不给光标」
     app.cursor_pos = None;
 
-    // 输入区高度随输入行数自适应（+2 = 上下两条横线，max 终端的 1/4）
-    let input_h = (app.input.line_count() as u16 + 2)
+    // 内容宽度（内容宽 = 终端宽 - 2：留 1 列行首缩进 + 1 列末尾缓冲）。这是
+    // 唯一算它的地方——回写进 InputState，供输入框高度（本处）、渲染（ui::input）
+    // 与 ↑/↓ 的视觉行导航共用，三处口径保证一致
+    app.input.wrap_width = area.width.saturating_sub(2) as usize;
+    // 输入区高度随内容**视觉行数**自适应（+2 = 上下两条横线，max 终端的 1/4）。
+    // 按视觉行而非逻辑行：一行很长的文本软换行后要占多行，高度得跟着长，否则
+    // 折下去的部分被裁掉
+    let input_h = (app.input.visual_rows().len() as u16 + 2)
         .min(area.height / 4)
         .max(3);
 
@@ -222,5 +228,21 @@ mod tests {
         terminal.draw(|f| render(f, &mut app)).unwrap();
         let pos = terminal.backend().show.expect("应给出光标位置");
         assert_eq!(pos.x, 1 + 4, "两个汉字各占 2 列，光标在其后: {pos:?}");
+    }
+
+    /// 超长单行**软换行**：内容折到下一视觉行，光标跟随（不再横向滚动）。
+    /// 40 列终端 → 内容宽 38：50 个 ASCII 折成两行，光标落在第 2 视觉行第 12 列
+    #[tokio::test]
+    async fn long_line_soft_wraps_and_cursor_follows() {
+        let mut app = test_app().await;
+        app.input.text = "a".repeat(50);
+        app.input.cursor = app.input.text.len();
+        let mut terminal = ratatui::Terminal::new(CursorRecorder::new(40, 30)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let pos = terminal.backend().show.expect("应给出光标位置");
+        // 输入框 4 行（2 视觉行 + 上下横线）贴在 footer/单元条上方 → 第 1 视觉行在
+        // y=25、第 2 在 y=26；列 = 行首缩进 1 + 行内 12（50-38）
+        assert_eq!(pos.y, 26, "光标应折到第 2 视觉行: {pos:?}");
+        assert_eq!(pos.x, 1 + 12, "第 2 视觉行行内第 12 列: {pos:?}");
     }
 }

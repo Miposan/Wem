@@ -139,6 +139,9 @@ impl App {
             }
             // 无参弹模型选择浮层（↑↓ 选、Enter 切换）
             "/model" => self.open_model_picker(),
+            // 把当前会话模型写为全局默认（wem.json default_model）——
+            // /model 是会话级覆盖，这条才是「一次设置，所有新会话都用它」
+            "/model default" => self.agent.pending_default_model = true,
             // 模型配置表单（懒打开：tick 异步拉 agent.config.read）
             "/config" => {
                 self.config_form.pending_open = true;
@@ -148,7 +151,11 @@ impl App {
                 if name.is_empty() {
                     let models = self.agent.models.clone();
                     self.main.chat.push_entry(ChatEntry::SystemInfo {
-                        text: format!("Model: {}\n可用: {}", self.env.model, models.join(", ")),
+                        text: format!(
+                            "Model: {}\n可用: {}\n设为全局默认（新会话生效）：/model default",
+                            self.env.model,
+                            models.join(", ")
+                        ),
                     });
                 } else if self.agent.models.iter().any(|m| m == &name) {
                     self.agent.pending_model = Some(name);
@@ -457,5 +464,20 @@ mod tests {
         // 空正文：不成为命令
         std::fs::write(&p, "---\ndescription: x\n---\n").unwrap();
         assert!(parse_custom_command(&p).is_none());
+    }
+
+    /// /model 两条语义分流：`/model <名>` 切当前会话；`/model default` 设为
+    /// 全局默认（写 wem.json），二者不串
+    #[tokio::test]
+    async fn model_command_routes_session_vs_global() {
+        let mut app = crate::test_support::test_app().await;
+        app.handle_slash_command("/model test");
+        assert_eq!(app.agent.pending_model.as_deref(), Some("test"));
+        assert!(!app.agent.pending_default_model, "切会话不该动全局默认");
+
+        app.agent.pending_model = None;
+        app.handle_slash_command("/model default");
+        assert!(app.agent.pending_default_model, "应置全局默认标记");
+        assert!(app.agent.pending_model.is_none(), "设默认不该切会话");
     }
 }

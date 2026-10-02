@@ -194,7 +194,7 @@ impl App {
         let Some(id) = self.picker.pending_resume.take() else {
             return;
         };
-        let messages = match self.agent.client.get_session(&id).await {
+        let snapshot = match self.agent.client.get_session(&id).await {
             Ok(v) => v,
             Err(e) => {
                 self.main.chat.push_entry(ChatEntry::Error {
@@ -204,7 +204,12 @@ impl App {
                 return;
             }
         };
-        let entries = rebuild_entries(&messages);
+        let entries = rebuild_entries(&snapshot.messages);
+        // 还原该会话的模型：会话级覆盖可能不同于全局默认，不还原的话
+        // 顶部芯片显示的是全局默认（此前 /resume 后「模型又回去了」的来源）
+        if !snapshot.config.model.is_empty() {
+            self.env.model = snapshot.config.model.clone();
+        }
         self.agent.session_id = id.clone();
         // 事件流按会话过滤：焦点跟着切（否则新会话的 roster 推送与系统
         // 通知在发首条消息前被丢）
@@ -662,5 +667,32 @@ impl App {
                 text: "无未提交改动（或非 git 仓库）".into(),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_support::test_app;
+    use wem_protocol::session::CreateSessionRequest;
+
+    /// 恢复会话把 env.model 同步为「该会话的模型」：会话级覆盖可能不同于全局
+    /// 默认——这正是「设了模型、重启后又回去」的来源
+    #[tokio::test]
+    async fn resume_syncs_model_from_session_config() {
+        let mut app = test_app().await; // 默认模型 = "test"
+        app.env.model = "stale".into();
+        let id = app
+            .agent
+            .client
+            .create_session(Some(CreateSessionRequest {
+                model: Some("test".into()),
+                working_dir: Some(app.env.working_dir.to_string_lossy().into_owned()),
+                ..Default::default()
+            }))
+            .await
+            .expect("建会话应成功");
+        app.picker.pending_resume = Some(id);
+        app.apply_pending_resume().await;
+        assert_eq!(app.env.model, "test", "恢复会话应把模型同步为会话配置里的");
     }
 }

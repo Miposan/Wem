@@ -12,6 +12,8 @@
 //!
 //! 行 = 以 \n 分界；列 = 行内第几个字符（纵向移动保持列）。
 
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
 /// 斜杠命令补全候选选中索引
 pub struct InputState {
     pub text: String,
@@ -22,6 +24,9 @@ pub struct InputState {
     pub cmd_selected: usize,
     /// 大粘贴的原文注册表（输入框里只留 [粘贴#N …] 占位符；提交时展开）
     pub pastes: Vec<String>,
+    /// 软换行宽度（内容列数）：渲染层每帧按终端宽度回写，↑/↓ 的视觉行导航按它
+    /// 折行。0 = 未知 / 不折行（退回逻辑行语义）
+    pub wrap_width: usize,
 }
 
 impl InputState {
@@ -33,6 +38,7 @@ impl InputState {
             pastes: Vec::new(),
             history_index: 0,
             cmd_selected: 0,
+            wrap_width: 0,
         }
     }
 
@@ -157,13 +163,39 @@ impl InputState {
         !self.text[self.cursor..].contains('\n')
     }
 
-    /// 从 `line_start` 前进 `col` 个字符后的字节位置，钳到 `line_end`
-    fn byte_at_col(&self, line_start: usize, line_end: usize, col: usize) -> usize {
-        let mut i = line_start;
-        let mut n = 0;
-        while i < line_end && n < col {
+    // ─── 视觉行（软换行；导航与渲染共用同一份折行）──────────────
+
+    /// 当前折行结果（软换行；wrap_width 为 0 时退化成逻辑行——一行一条）
+    pub fn visual_rows(&self) -> Vec<(usize, usize)> {
+        wrap_rows(&self.text, self.wrap_width)
+    }
+
+    /// 光标所在的视觉行下标（起始字节 ≤ cursor 的最后一行）
+    fn cursor_row(&self, rows: &[(usize, usize)]) -> usize {
+        rows.iter()
+            .rposition(|(start, _)| *start <= self.cursor)
+            .unwrap_or(0)
+    }
+
+    /// 光标在本视觉行内的显示列（自该行起点算）
+    fn display_col(&self, row: (usize, usize)) -> usize {
+        self.text[row.0..self.cursor.min(row.1)].width()
+    }
+
+    /// 视觉行 [start, end) 内「显示列 target」处的字节位置：钳到行尾，宽字符
+    /// 不撕半（加上该字符会超过 target 就停在这之前）
+    fn byte_at_display_width(&self, start: usize, end: usize, target: usize) -> usize {
+        let mut i = start;
+        let mut w = 0;
+        while i < end {
+            // i 恒在字符边界上（起点是行首、每次经 next_char_end 前移），next 不落空
+            let c = self.text[i..].chars().next().expect("i 在字符边界上");
+            let cw = UnicodeWidthChar::width(c).unwrap_or(0);
+            if w + cw > target {
+                break;
+            }
+            w += cw;
             i = self.next_char_end(i);
-            n += 1;
         }
         i
     }
@@ -202,35 +234,31 @@ impl InputState {
         self.cursor = self.text.len();
     }
 
-    /// 上移一行（保持列，钳到行尾）。已在首行返回 false（调用方转历史/命令菜单）
+    /// 上移一个**视觉行**（保持列，钳到行尾）。已在首视觉行返回 false
+    ///（调用方转历史/命令菜单）。软换行宽度取 wrap_width——为 0 时即逻辑行
+    ///（等价旧行为）
     pub fn move_up(&mut self) -> bool {
-        let (start, _) = self.line_bounds();
-        if start == 0 {
+        let rows = self.visual_rows();
+        let cur = self.cursor_row(&rows);
+        if cur == 0 {
             return false;
         }
-        let col = self.text[start..self.cursor].chars().count();
-        let prev_end = start - 1; // 上一行行尾（不含 \n）
-        let prev_start = self.text[..prev_end]
-            .rfind('\n')
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        self.cursor = self.byte_at_col(prev_start, prev_end, col);
+        let col = self.display_col(rows[cur]);
+        let (start, end) = rows[cur - 1];
+        self.cursor = self.byte_at_display_width(start, end, col);
         true
     }
 
-    /// 下移一行（保持列，钳到行尾）。已在末行返回 false
+    /// 下移一个视觉行（保持列，钳到行尾）。已在末视觉行返回 false
     pub fn move_down(&mut self) -> bool {
-        let (start, end) = self.line_bounds();
-        if end >= self.text.len() {
-            return false; // 末行（end 停在文本尾）
+        let rows = self.visual_rows();
+        let cur = self.cursor_row(&rows);
+        if cur + 1 >= rows.len() {
+            return false;
         }
-        let col = self.text[start..self.cursor].chars().count();
-        let next_start = end + 1; // 跳过 \n
-        let next_end = self.text[next_start..]
-            .find('\n')
-            .map(|i| next_start + i)
-            .unwrap_or(self.text.len());
-        self.cursor = self.byte_at_col(next_start, next_end, col);
+        let col = self.display_col(rows[cur]);
+        let (start, end) = rows[cur + 1];
+        self.cursor = self.byte_at_display_width(start, end, col);
         true
     }
 
@@ -354,6 +382,36 @@ impl InputState {
     }
 }
 
+/// 软换行：把文本按内容宽度折成视觉行，返回每行的字节区间 [start, end)。
+///
+/// 逻辑行以 \n 分界。同一逻辑行内相邻视觉行的字节相邻（end == 下一行 start），
+/// 跨逻辑行之间隔着那个 \n（字节不相邻）——光标定位据此区分「行尾」与「下一
+/// 行行首」。空逻辑行占一条空区间（start == end）。宽度 0 不折行（退化逻辑行）。
+/// 逐字符按显示宽度累加（中文占 2 列），行首单个超宽字符放行以免空行死循环。
+/// 导航（InputState::visual_rows）与渲染（ui::input）共用这一份实现。
+pub fn wrap_rows(text: &str, width: usize) -> Vec<(usize, usize)> {
+    let mut rows = Vec::new();
+    let mut row_start = 0usize;
+    let mut w = 0usize;
+    for (i, ch) in text.char_indices() {
+        if ch == '\n' {
+            rows.push((row_start, i));
+            row_start = i + 1;
+            w = 0;
+            continue;
+        }
+        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if width > 0 && w + cw > width && row_start < i {
+            rows.push((row_start, i));
+            row_start = i;
+            w = 0;
+        }
+        w += cw;
+    }
+    rows.push((row_start, text.len()));
+    rows
+}
+
 impl Default for InputState {
     fn default() -> Self {
         Self::new()
@@ -417,6 +475,48 @@ mod tests {
         assert!(!s.move_down(), "末行再下移返回 false");
     }
 
+    /// 软换行下的 ↑/↓：按视觉行移动并保持显示列（wrap_width 由渲染层每帧回写）
+    #[test]
+    fn vertical_moves_cross_soft_wrapped_rows() {
+        let mut s = InputState::new();
+        s.wrap_width = 4;
+        s.text = "abcdefgh".into(); // 折成 [0,4) 与 [4,8)
+        assert_eq!(s.visual_rows(), vec![(0, 4), (4, 8)]);
+        s.cursor = 6; // 第 2 视觉行、行内第 2 显示列
+        assert!(s.move_up());
+        assert_eq!(s.cursor, 2, "上移到上一视觉行的同一显示列");
+        assert!(s.move_down());
+        assert_eq!(s.cursor, 6, "下移回原列");
+        s.cursor = 8;
+        assert!(!s.move_down(), "末视觉行再下移返回 false");
+        s.cursor = 1;
+        assert!(!s.move_up(), "首视觉行再上移返回 false");
+    }
+
+    /// 软换行按显示宽度断（中文占 2 列）；逻辑换行与软换行并存；空行占一行；
+    /// 宽度 0 退化不折行
+    #[test]
+    fn wrap_rows_breaks_by_display_width() {
+        assert_eq!(wrap_rows("hello", 10), vec![(0, 5)], "装得下：一行");
+        assert_eq!(
+            wrap_rows("你好世界", 4),
+            vec![(0, 6), (6, 12)],
+            "中文按显示宽度折"
+        );
+        assert_eq!(
+            wrap_rows("abcd\nxy", 4),
+            vec![(0, 4), (5, 7)],
+            "逻辑换行 + 软换行并存（\n 处字节不相邻）"
+        );
+        assert_eq!(wrap_rows("", 4), vec![(0, 0)], "空文本占一行");
+        assert_eq!(
+            wrap_rows("a\n\nb", 4),
+            vec![(0, 1), (2, 2), (3, 4)],
+            "空逻辑行占一行"
+        );
+        assert_eq!(wrap_rows("abc", 0), vec![(0, 3)], "宽度 0 不折行");
+    }
+
     #[test]
     fn line_deletes() {
         let mut s = input("hello world", 8);
@@ -474,12 +574,12 @@ mod tests {
         assert_eq!(s.cursor, 6);
         s.delete();
         assert_eq!(s.text, "中文b");
-        // 行内列按字符数算：三行各含汉字，纵向移动保持列
+        // 行内列按**显示宽度**算（中文占 2 列）：三行各含汉字，纵向移动保持显示列
         let mut s = input("中文\nabcd\n哈哈", 0);
         s.move_end();
         assert_eq!(s.cursor, 6);
         assert!(s.move_down());
-        assert_eq!(s.cursor, 6 + 1 + 2, "下移保持第 2 列（2 个字符）");
+        assert_eq!(s.cursor, 6 + 1 + 4, "下移保持第 4 显示列（中文各占 2 列）");
         assert!(s.move_down());
         assert_eq!(s.cursor, 6 + 1 + 4 + 1 + 6, "末行钳到行尾（该行只有 2 字）");
     }

@@ -122,6 +122,12 @@ pub fn tool_groups(entries: &[ChatEntry]) -> Vec<Option<(usize, usize)>> {
     out
 }
 
+/// 流式 thinking 折叠行在展开集合里的保留槽位。它还不是正式 entry，但
+/// 「是否展开」的规则（默认折叠；Ctrl+O 全展开时按「手动收起过的除外」算）
+/// 与已完成条目完全同构——借一个不可能与 entries 下标冲突的哨兵值复用同一
+/// 套集合，免得为它单开一份状态、再写一遍同样的规则
+pub const STREAMING_THINKING_SLOT: usize = usize::MAX;
+
 pub struct ChatState {
     pub entries: Vec<ChatEntry>,
     pub streaming_text: String,
@@ -454,7 +460,16 @@ impl ChatState {
     pub fn apply_event(&mut self, event: &AgentEvent) {
         match event {
             AgentEvent::TextDelta { text } => self.streaming_text.push_str(text),
-            AgentEvent::ThinkingDelta { text } => self.streaming_thinking.push_str(text),
+            AgentEvent::ThinkingDelta { text } => {
+                // 新一轮思考开始（缓冲区此前为空）：复位展开槽位，重新默认折叠。
+                // 覆盖 finalize 之外那些直接清空缓冲的路径（取消 / 切会话 / 新轮），
+                // 让「哪一轮的思考展开着」不会串到下一轮
+                if self.streaming_thinking.is_empty() {
+                    self.thinking_expanded.remove(&STREAMING_THINKING_SLOT);
+                    self.thinking_collapsed.remove(&STREAMING_THINKING_SLOT);
+                }
+                self.streaming_thinking.push_str(text);
+            }
             AgentEvent::ToolCallBegin { id, name, args } => {
                 // 参数摘要与恢复会话时的重建共用一份（summarize_args）——
                 // 两套写法会让同一张卡在 /resume 前后显示成两个样子
@@ -501,8 +516,21 @@ impl ChatState {
                 thinking,
                 parsed: OnceCell::new(),
             });
+            // 流式期间对 thinking 的手动开合结转到落定的条目：否则展开着看，
+            // 一落定就突然收起。全展开（Ctrl+O）由 all_expanded 覆盖，无需结转
+            let idx = self.entries.len() - 1;
+            if self.all_expanded {
+                if self.thinking_collapsed.contains(&STREAMING_THINKING_SLOT) {
+                    self.thinking_collapsed.insert(idx);
+                }
+            } else if self.thinking_expanded.contains(&STREAMING_THINKING_SLOT) {
+                self.thinking_expanded.insert(idx);
+            }
             self.touch();
         }
+        // 一条流结束：复位流式槽位
+        self.thinking_expanded.remove(&STREAMING_THINKING_SLOT);
+        self.thinking_collapsed.remove(&STREAMING_THINKING_SLOT);
     }
 
     /// 清空对话
@@ -886,6 +914,27 @@ mod tests {
         assert!(t.thinking_open(0));
         t.toggle_thinking(0);
         assert!(!t.thinking_open(0), "全局展开下也能手动收起这一条");
+    }
+
+    /// 流式 thinking 展开后落定 → 状态结转到条目（否则看着看着突然收起）；
+    /// 且流一结束即复位，下一条流重新从折叠起
+    #[test]
+    fn streaming_thinking_expand_carries_over_and_resets() {
+        let mut c = ChatState::new();
+        // 一条流：思考中手动展开
+        c.streaming_thinking = "想".into();
+        c.toggle_thinking(STREAMING_THINKING_SLOT);
+        c.streaming_text = "答案".into();
+        c.finalize_streaming();
+        assert!(c.thinking_open(0), "展开应结转到落定的条目");
+        assert!(!c.thinking_open(STREAMING_THINKING_SLOT), "流式槽位已复位");
+
+        // 下一条流：默认折叠
+        c.apply_event(&AgentEvent::ThinkingDelta {
+            text: "再想".into(),
+        });
+        assert_eq!(c.streaming_thinking, "再想");
+        assert!(!c.thinking_open(STREAMING_THINKING_SLOT), "新流默认折叠");
     }
 
     /// 单趟的 tool_groups 与逐条问的 tool_group_at 必须同解——渲染走前者、

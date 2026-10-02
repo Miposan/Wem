@@ -19,7 +19,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     BuiltinCommand { name: "/clear", desc: "Clear conversation" },
     BuiltinCommand { name: "/new", desc: "Start a new session" },
     BuiltinCommand { name: "/resume", desc: "Resume a session" },
-    BuiltinCommand { name: "/model", desc: "Show current model" },
+    BuiltinCommand { name: "/model", desc: "Switch model; /model default = global" },
     BuiltinCommand { name: "/config", desc: "Model settings" },
     BuiltinCommand { name: "/theme", desc: "Show / switch color theme" },
     BuiltinCommand { name: "/cost", desc: "Show token usage" },

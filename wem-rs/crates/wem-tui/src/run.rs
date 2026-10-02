@@ -227,6 +227,9 @@ pub async fn run(
         if app.agent.pending_model.is_some() {
             app.apply_pending_model().await;
         }
+        if app.agent.pending_default_model {
+            app.apply_pending_default_model().await;
+        }
         if app.agent.pending_dequeue_all {
             app.apply_pending_dequeue().await;
         }

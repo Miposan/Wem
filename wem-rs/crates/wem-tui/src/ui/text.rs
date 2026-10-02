@@ -76,6 +76,19 @@ pub(crate) fn truncate_width(s: &str, max_width: usize) -> String {
     out
 }
 
+/// 按显示宽度尾部截断：与 truncate_width 对称——保留末尾、前面加 …。
+/// 流式思考的单行实时尾随用它：最新生成的词最该看见，旧的从左侧溢出
+pub(crate) fn truncate_width_tail(s: &str, max_width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+    if max_width == 0 {
+        return String::new();
+    }
+    if UnicodeWidthStr::width(s) <= max_width {
+        return s.to_string();
+    }
+    format!("…{}", take_cols_tail(s, max_width - 1))
+}
+
 /// 给一整行铺底色：所有 span 上底色，再补同色空格到 width（宽字符按显示
 /// 宽度算）。行底色（用户消息块 / 工具卡三档 / 列表选中行 / 代码块）都走它——
 /// 各处各补一套时，有的只补到内容宽、有的只给文字上底色、有的补一个空格，
@@ -244,6 +257,14 @@ mod tests {
         assert_eq!(truncate_width("hello", 10), "hello");
         assert_eq!(truncate_width("你好世界", 5), "你好…");
         assert_eq!(truncate_width("任何", 0), "");
+    }
+
+    /// 尾部截断与头部截断对称：装得下原样、超宽保末尾加前导 …（流式思考尾随用）
+    #[test]
+    fn truncate_width_tail_keeps_end() {
+        assert_eq!(truncate_width_tail("hello", 10), "hello");
+        assert_eq!(truncate_width_tail("你好世界", 5), "…世界");
+        assert_eq!(truncate_width_tail("任何", 0), "");
     }
 
     #[test]

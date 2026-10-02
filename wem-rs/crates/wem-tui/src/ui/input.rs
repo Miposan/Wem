@@ -88,55 +88,45 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    // 内容行：**只建可见的那几行**。InputState 的光标是字节偏移（且恒在
-    // char 边界上），这里按字节切片推导行号与行内列——大文本（长粘贴、
-    // 多次粘贴累积）不该每帧为整篇建行，也不该每帧整篇 collect 一遍
+    // 内容行：按内容宽度**软换行**（超长行折到下一视觉行，不再横向滚动），
+    // 且只建可见的那几条视觉行。折行由 InputState 提供（visual_rows）——宽度
+    // 由 screen 每帧回写进 wrap_width，渲染与 ↑/↓ 导航共用同一份折行结果
     let text = app.input.text.as_str();
     let cursor = app.input.cursor.min(text.len());
-    let row = text[..cursor].matches('\n').count();
-    let line_start = text[..cursor].rfind('\n').map(|i| i + 1).unwrap_or(0);
-    let col_w = 1 + text[line_start..cursor].width(); // 内容列坐标（含行首 1 列缩进）
+    let rows = app.input.visual_rows();
     let visible_rows = area.height.saturating_sub(2).max(1) as usize;
-    let row_off = row.saturating_sub(visible_rows - 1);
-    // 首个可见行的起点：从光标行行首往回数 row_off 个换行（每步只扫过一行）
-    let mut first = line_start;
-    for _ in 0..row_off {
-        if first == 0 {
-            break;
-        }
-        first = text[..first - 1].rfind('\n').map(|i| i + 1).unwrap_or(0);
-    }
-    let all_lines: Vec<Line> = text[first..]
-        .split('\n')
+    // 光标所在视觉行：起始字节 ≤ cursor 的最后一行。跨逻辑行处（两行字节不相邻，
+    // 隔着那个 \n）自然落到上一行行尾；同一逻辑行内的折行处（字节相邻）落到下
+    // 一行行首——这正是「填满一行后光标挪到下一行」的正确表现
+    let cursor_row = rows
+        .iter()
+        .rposition(|(start, _)| *start <= cursor)
+        .unwrap_or(0);
+    // 视口跟随光标：光标贴底时上滚（顶部边框 → 内容从 y+1 起）
+    let row_off = cursor_row.saturating_sub(visible_rows - 1);
+    let shown: Vec<Line> = rows
+        .iter()
+        .skip(row_off)
         .take(visible_rows)
-        .map(|line| {
+        .map(|(start, end)| {
             Line::from(vec![
                 Span::raw(" "),
-                Span::styled(line.to_string(), Style::default().fg(theme::text())),
+                Span::styled(
+                    text[*start..*end].to_string(),
+                    Style::default().fg(theme::text()),
+                ),
             ])
         })
         .collect();
+    f.render_widget(Paragraph::new(shown).block(block), area);
 
-    // 视口跟随光标（可编辑时才有光标；顶部边框 → 内容从 y+1 起，行首缩进 1 列；
-    // 按显示宽度算列——中文/emoji 是宽字符）。行偏移已在上面按窗口取行时消化掉，
-    // 这里只剩横向滚动
     if editable {
-        // 内容可视宽度 = 终端宽 - 左右边框 2 - 末尾 1 列缓冲
-        let inner_w = area.width.saturating_sub(3) as usize;
-        let col_off = col_w.saturating_sub(inner_w);
-        f.render_widget(
-            Paragraph::new(all_lines)
-                .block(block)
-                .scroll((0, col_off as u16)),
-            area,
-        );
-        let display_row = (row - row_off) as u16;
-        // 输入框只有上下边框，内容不从左右内缩：第 1 列的字符画在 area.x + 1
-        // （行首缩进那一个空格），col_w 已经把缩进算进去了，所以不再 +1——
-        // 此前多 +1，光标总是偏右一格，落在下一个字符上
-        let screen_col = (col_w - col_off) as u16;
-        app.cursor_pos = Some((area.x + screen_col, area.y + 1 + display_row));
-    } else {
-        f.render_widget(Paragraph::new(all_lines).block(block), area);
+        // 光标落点：行号 = 视觉行（扣掉顶部边框那 1 行），列 = 行首缩进 + 行内
+        // 显示宽度（中文/emoji 是宽字符）。输入框只有上下边框，内容不从左右内
+        // 缩：第 1 列的字符画在 area.x + 1（行首缩进那一个空格）
+        let (row_start, _) = rows[cursor_row];
+        let col_w = 1 + text[row_start..cursor].width();
+        let display_row = (cursor_row - row_off) as u16;
+        app.cursor_pos = Some((area.x + col_w as u16, area.y + 1 + display_row));
     }
 }
