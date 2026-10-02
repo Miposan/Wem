@@ -83,32 +83,45 @@ pub fn set_shell_override(shell: Option<String>) {
 
 /// 构造跨平台 shell 命令（前台 shell_exec 与后台任务共用）。
 /// Windows 默认 shell 用 PowerShell（现代 Windows 默认；cmd /C 的引号解析会破坏
-/// $_.Name 等 PowerShell 语法——实测 cmd 包装后命令变成文本回显、$_ 丢失）。
-/// 前置设置 UTF-8 输出编码，保证中文输出按 UTF-8 到管道（否则 GBK 乱码）。
+/// $_.Name 等 PowerShell 语法——实测 cmd 包装后命令变成文本回显、$_ 丢失）；
+/// 两处 Windows 特有偏差由 wrap_powershell 抹平，Unix 侧原样 `sh -c`。
 pub(crate) fn build_shell_command(
     command: &str,
     working_dir: &std::path::Path,
 ) -> tokio::process::Command {
-    let effective_command = if cfg!(target_os = "windows") {
-        format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {}", command)
-    } else {
-        command.to_string()
-    };
     let exe = SHELL_OVERRIDE
         .get()
         .and_then(|o| o.as_deref())
         .unwrap_or(if cfg!(target_os = "windows") { "powershell" } else { "sh" });
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = tokio::process::Command::new(exe);
-        c.args(["-NoProfile", "-NonInteractive", "-Command", &effective_command]);
+        c.args(["-NoProfile", "-NonInteractive", "-Command", &wrap_powershell(command)]);
         c
     } else {
         let mut c = tokio::process::Command::new(exe);
-        c.arg("-c").arg(&effective_command);
+        c.arg("-c").arg(command);
         c
     };
     cmd.current_dir(working_dir);
     cmd
+}
+
+/// 把用户命令包成一段 PowerShell 脚本。直接交给 powershell -Command 会有两处偏差，
+/// 在此一并抹平（这就是「包装」的全部理由）：
+///
+/// 1. 输出编码：PowerShell 默认按本地代码页往管道写，中文会变 GBK 乱码——先设
+///    UTF-8。
+/// 2. 退出码：`native | Select-Object -First N` 这类**提前截断上游管道**的组合，
+///    PowerShell 会把进程退出码误报成 1（成功的 cargo check 因此被判失败，工具
+///    结果里出现「exit code 1」）。脚本末尾显式 exit 覆盖它——有原生命令就回传
+///    它自己的 $LASTEXITCODE，纯 cmdlet 脚本（无原生退出码）才用 $? 判成败。
+fn wrap_powershell(command: &str) -> String {
+    format!(
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; {command}\n\
+         $wemOk = $?; $wemCode = $LASTEXITCODE; \
+         if ($null -ne $wemCode) {{ exit $wemCode }} \
+         elseif ($wemOk) {{ exit 0 }} else {{ exit 1 }}"
+    )
 }
 
 #[async_trait]
@@ -337,5 +350,34 @@ mod tests {
         let text = format!("{out:?}");
         assert!(text.contains("command"), "错误要说清两种用法: {text}");
         assert!(text.contains("process_id"), "{text}");
+    }
+
+    /// Windows 包装命令必须以「退出码归一」收尾：PowerShell 在管道被
+    /// Select-Object -First 提前截断时会把成功命令误报成 exit 1（成功的
+    /// cargo check 被判失败），靠显式 exit $LASTEXITCODE 纠正
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn shell_wrapper_normalizes_exit_code() {
+        let cmd = build_shell_command("echo hi", &std::env::temp_dir());
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let script = args.last().expect("应带 -Command 脚本参数");
+        assert!(script.contains("exit $wemCode"), "缺退出码归一: {script}");
+    }
+
+    /// Windows：普通成功命令仍报成功（归一逻辑不误伤）
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn successful_command_reports_success() {
+        let mut cmd = build_shell_command("echo ok", &std::env::temp_dir());
+        let out = cmd.output().await.expect("应能执行");
+        assert!(
+            out.status.success(),
+            "成功命令不该被判失败: {:?}",
+            out.status.code()
+        );
     }
 }

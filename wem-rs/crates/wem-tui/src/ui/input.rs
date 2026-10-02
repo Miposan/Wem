@@ -19,11 +19,9 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 输入框只取决于「此刻能不能打字」（App::input_editable——浮层与审批、
     // 提问三个模态之外都算可编辑）：
     // 能打字就是 bypass 红边 + 光标；浮层 / 审批 / 提问挂起时淡色置后。
-    // 运行中属于能打字——回车入队，所以边框照旧、标签补排队数
+    // 运行中属于能打字——回车入队，所以边框照旧（排队消息在输入框上方单独显示）
     let editable = app.input_editable();
-    let queued = app.agent.queued_inputs.len();
-    // 上线左角的状态标签：权限模式常驻；审批时换成审批提示；
-    // 排队中有几条（⌥↑ 逐条取回）
+    // 上线左角的状态标签：权限模式常驻；审批时换成审批提示
     let (title, title_style, border_color) = if app.phase == AppPhase::WaitingPermission {
         (
             " 🔑 审批中 — y 允许 / a 始终 / n 拒绝 ".to_string(),
@@ -39,12 +37,8 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
             theme::subtle(),
         )
     } else {
-        let mut title = String::from(" ● bypass ");
-        if queued > 0 {
-            title.push_str(&format!("· ⌛{queued} 排队（⌥↑ 取回） "));
-        }
         (
-            title,
+            " ● bypass ".to_string(),
             Style::default()
                 .fg(theme::error())
                 .add_modifier(Modifier::BOLD),
@@ -60,10 +54,11 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     let placeholder = if app.phase == AppPhase::WaitingPermission {
         Some(" 等待审批回应…".to_string())
     } else if app.input.text.is_empty() && editable {
-        // 空闲说清楚怎么换行与找命令；跑着的时候说清楚回车是入队而不是发送
-        // （免得用户以为自己打断了当前这轮）
+        // 空闲说清楚怎么换行与找命令；跑着的时候说清楚回车是入队而不是
+        // 发送（免得用户以为自己打断了当前这轮）。阶段词归 footer、取回键归
+        // footer 提示，此处不重复
         Some(if app.phase.is_busy() {
-            " 运行中——回车提交，消息排到当前这轮之后（⌥↑ 取回）".to_string()
+            " 回车提交，会排到当前这轮之后".to_string()
         } else {
             " 输入消息，⇧⏎ 换行，/ 查看命令".to_string()
         })

@@ -6,8 +6,10 @@
 //! - units — 执行单元条（输入框下方、页脚上方一行；观察切换入口）
 //! - observe — 观察视图（子 agent 文本流 / 任务输出）
 //! - plan — 计划进度行（输入框上方一行；update_plan 的渲染）
+//! - queue — 排队区（输入框上方一块；运行中入队的消息逐条显示）
 //! - docs — 文档视图（Tab 切换的中间整块）
 //! - approval — 权限审批全屏卡片
+//! - bands — 底部区块栈（自报高度，从底边往上堆叠）
 //! - question — 提问浮层（ask_user 的逐题选择卡片）
 //! - picker — 会话选择 / 命令补全浮层
 //! - selection — 鼠标选区高亮与文本提取
@@ -19,6 +21,7 @@
 //! - theme — 配色
 
 pub mod approval;
+pub mod bands;
 pub mod chat;
 pub mod config_form;
 pub mod docs;
@@ -31,6 +34,7 @@ pub mod markdown;
 pub mod observe;
 pub mod picker;
 pub mod plan;
+pub mod queue;
 pub mod question;
 pub mod screen;
 pub mod selection;

@@ -121,6 +121,10 @@ impl DaemonApi for MemoryDaemon {
         // 内存替身单会话直连，无广播过滤——空操作
     }
 
+    async fn clear_session(&self, session_id: &str) -> Result<(), String> {
+        self.runtime.clear_conversation(session_id).await
+    }
+
     async fn dequeue_input(&self, session_id: &str, id: &str) -> Result<String, String> {
         self.runtime.dequeue_input(session_id, id).await
     }

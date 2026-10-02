@@ -622,6 +622,22 @@ impl Session {
         result
     }
 
+    /// 清空对话（/clear）：先往流里写清空边界（持久事实），再清内存上下文。
+    /// 只清内存会让「界面空了、恢复后又全回来」；只写事件不清内存则这一轮请求
+    /// 还带着旧历史——曾经就是这样：清空后第一条消息仍撞同一个 400
+    pub async fn clear_conversation(&self) {
+        self.history()
+            .append("system", &SessionEvent::Cleared { agent_id: None });
+        let runtime = self.runtime();
+        runtime
+            .lock()
+            .await
+            .context_manager
+            .lock()
+            .await
+            .clear_conversation();
+    }
+
     /// 注入消息到主 agent 上下文并按需启动执行——所有非用户输入的
     /// 统一入口（通知监听 / 子 agent 落定汇报）。
     /// 忙（Running/WaitingApproval）：通知入队（上下文尾部可能有未闭合的

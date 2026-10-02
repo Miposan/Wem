@@ -539,6 +539,15 @@ impl SessionManager {
         Some(self.get_session(id)?.roster().await)
     }
 
+    /// 清空对话（session.clear RPC）：落清空边界 + 清内存上下文，二者一次做完
+    pub async fn clear_conversation(&self, id: &str) -> Result<(), String> {
+        let session = self
+            .get_session(id)
+            .ok_or_else(|| format!("session {id} 不存在"))?;
+        session.clear_conversation().await;
+        Ok(())
+    }
+
     /// 撤回排队输入（session.dequeue RPC；返回文本供客户端回填输入框）
     pub async fn dequeue_input(&self, id: &str, queued_id: &str) -> Result<String, String> {
         if !self.load_session(id) {

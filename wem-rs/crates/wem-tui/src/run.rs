@@ -233,6 +233,9 @@ pub async fn run(
         if app.agent.pending_dequeue_all {
             app.apply_pending_dequeue().await;
         }
+        if app.pending_clear_session {
+            app.apply_pending_clear_session().await;
+        }
         if app.picker.pending_resume_picker {
             app.picker.pending_resume_picker = false;
             app.open_session_picker().await;

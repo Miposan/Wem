@@ -1,7 +1,7 @@
 //! Footer 状态栏 —— 底部 1 行
 //!
 //! 职责：你在干嘛 + 能干嘛
-//! 左侧：status（working/thinking 等动态状态）+ tokens
+//! 左侧：status（working/thinking 等）+ 耗时与中断键 + tokens
 //! 右侧：key hints（快捷键提示，宽度不足时从右截断）
 //!
 //! 环境信息（model/context%/git/权限模式）在 header，不在此重复。
@@ -24,15 +24,25 @@ pub fn render_footer(f: &mut Frame, area: Rect, app: &App) {
     }
     let w = area.width as usize;
 
-    // ── 左侧：status + tokens ──
+    // ── 左侧：status + 耗时 + tokens ──
     let mut left: Vec<Span> = Vec::new();
 
-    // status（活跃时显示，idle 显示 ready）
+    // status（活跃时显示阶段词 + 步数，空闲显示 idle）
     let (status, status_color) = status_label(app);
     left.push(Span::styled(status, Style::default().fg(status_color)));
 
-    // 上一轮耗时（会话级信息放状态区，不进主对话流）
-    if let Some(d) = app.last_run_elapsed {
+    // 耗时与中断键：忙时给「当前动作」的耗时 + 固定位置的中断键——对标 Codex 的
+    // 状态行（核心中断入口保持固定视觉位置，不再随右侧 hints 宽度被整条裁掉）；
+    // 空闲回落显示「上一轮」耗时。会话级信息放状态区，不进主对话流
+    if app.phase.is_busy() {
+        if let Some(d) = app.run_started.map(|t| t.elapsed()) {
+            left.push(Span::styled(" ", Style::default()));
+            left.push(Span::styled(
+                format!("({} · ⌃C 中断)", super::text::fmt_elapsed(d)),
+                Style::default().fg(theme::inactive()),
+            ));
+        }
+    } else if let Some(d) = app.last_run_elapsed {
         left.push(Span::styled("  ", Style::default()));
         left.push(Span::styled(
             format!("上轮 {}", super::text::fmt_elapsed(d)),
@@ -89,14 +99,19 @@ pub fn render_footer(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(Line::from(all)), area);
 }
 
-/// 当前阶段 → status 标签 + 色（footer 左侧第二项）。
-/// working 带步数（第 N 轮工具调用，来自 StepProgress 事件）——
-/// 走长的多轮任务时能看出进度，不用干等。
+/// 当前阶段 → status 标签 + 色（footer 左侧第二项）。词表单一来源
+///（super::units::phase_label）。working 带步数（第 N 轮工具调用，来自
+/// StepProgress 事件）——走长的多轮任务时能看出进度，不用干等。
+/// max_steps 恒 0（不限步数），故只显示第 N 步
 fn status_label(app: &App) -> (String, ratatui::style::Color) {
-    // 词表与执行单元条同源（super::units::phase_label）；这里只加步数装饰
     let (label, color) = super::units::phase_label(app.phase);
-    let label = if app.phase == AppPhase::ExecutingTools && app.main.chat.step > 0 {
+    let label = if app.phase == AppPhase::ExecutingTools
+        && app.main.chat.step > 0
+        && app.main.chat.max_steps > 0
+    {
         format!("{label} {}/{}", app.main.chat.step, app.main.chat.max_steps)
+    } else if app.phase == AppPhase::ExecutingTools && app.main.chat.step > 0 {
+        format!("{label} {}", app.main.chat.step)
     } else {
         label.to_string()
     };

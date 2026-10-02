@@ -32,6 +32,7 @@ pub const SESSIONS_SET_MODEL: &str = "sessions.set_model";
 
 // ─── 会话内操作（session.*）──────────────────────────────────
 
+pub const SESSION_CLEAR: &str = "session.clear";
 pub const SESSION_SEND: &str = "session.send";
 pub const SESSION_ABORT: &str = "session.abort";
 pub const SESSION_COMPACT: &str = "session.compact";
@@ -103,6 +104,7 @@ pub const ALL: &[&str] = &[
     SESSIONS_GET,
     SESSIONS_DESTROY,
     SESSIONS_SET_MODEL,
+    SESSION_CLEAR,
     SESSION_SEND,
     SESSION_ABORT,
     SESSION_COMPACT,

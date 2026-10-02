@@ -464,6 +464,13 @@ async fn handle_session(
             to_value(json!({ "output": output }))
         }
         // 撤回排队输入（排队消息的可编辑回退；与入队/销账同一事件账本）
+        wem_protocol::rpc::methods::SESSION_CLEAR => {
+            let p: SessionIdParams = decode(params)?;
+            hub.clear_conversation(&p.session_id)
+                .await
+                .map_err(AppError::BadRequest)?;
+            to_value(json!({ "ok": true }))
+        }
         wem_protocol::rpc::methods::SESSION_DEQUEUE => {
             let p: DequeueParams = decode(params)?;
             let text = hub

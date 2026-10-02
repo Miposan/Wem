@@ -36,13 +36,9 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(dot, Style::default().fg(dot_color)),
-        Span::raw(" "),
-        // 项目名 chip（项目根 basename；Codex project-name 同款）
-        Span::styled(
-            format!(" {} ", app.env.project_name),
-            Style::default().fg(theme::on_accent()).bg(theme::accent()),
-        ),
     ];
+    // 不显示当前所在路径（项目名曾在品牌右侧做一个 chip，读起来像「wem● Wem」；
+    // 目录信息在首屏欢迎卡与 /resume 列表里都有，header 留给状态）
     // 断线时给明确文案（状态点 + reconnecting 提示）
     if !app.agent.client.connected() {
         spans.push(Span::styled(

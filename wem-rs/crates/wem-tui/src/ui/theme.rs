@@ -51,11 +51,6 @@ pub struct Theme {
     // Diff 着色
     pub diff_added_bg: Color,
     pub diff_deleted_bg: Color,
-    /// 工具卡三档状态底色（待定 / 成功 / 失败；Pi 与 Codex 同款——整卡
-    /// 底色编码状态，一眼扫出哪张卡在跑、哪张炸了）
-    pub tool_pending_bg: Color,
-    pub tool_success_bg: Color,
-    pub tool_error_bg: Color,
     /// 代码块底色（中性 surface 色；此前借用 diff_added_bg——代码块与
     /// diff 新增行同色系，语义混淆）
     pub code_bg: Color,
@@ -81,9 +76,6 @@ impl Theme {
             header_bg: Color::Rgb(30, 34, 44),
             diff_added_bg: Color::Rgb(22, 38, 28),
             diff_deleted_bg: Color::Rgb(42, 24, 26),
-            tool_pending_bg: Color::Rgb(30, 33, 44),
-            tool_success_bg: Color::Rgb(24, 38, 30),
-            tool_error_bg: Color::Rgb(42, 26, 28),
             code_bg: Color::Rgb(30, 32, 38),
         }
     }
@@ -107,9 +99,6 @@ impl Theme {
             header_bg: Color::Rgb(36, 40, 59),
             diff_added_bg: Color::Rgb(26, 37, 32),
             diff_deleted_bg: Color::Rgb(43, 27, 32),
-            tool_pending_bg: Color::Rgb(31, 34, 55),
-            tool_success_bg: Color::Rgb(26, 42, 36),
-            tool_error_bg: Color::Rgb(46, 29, 38),
             code_bg: Color::Rgb(33, 36, 52),
         }
     }
@@ -133,9 +122,6 @@ impl Theme {
             header_bg: Color::Rgb(36, 37, 54),
             diff_added_bg: Color::Rgb(30, 40, 35),
             diff_deleted_bg: Color::Rgb(45, 30, 38),
-            tool_pending_bg: Color::Rgb(44, 42, 58),
-            tool_success_bg: Color::Rgb(34, 48, 40),
-            tool_error_bg: Color::Rgb(52, 34, 42),
             code_bg: Color::Rgb(40, 40, 50),
         }
     }
@@ -159,9 +145,6 @@ impl Theme {
             header_bg: Color::Rgb(59, 66, 82),
             diff_added_bg: Color::Rgb(31, 45, 36),
             diff_deleted_bg: Color::Rgb(49, 32, 36),
-            tool_pending_bg: Color::Rgb(50, 56, 68),
-            tool_success_bg: Color::Rgb(44, 58, 52),
-            tool_error_bg: Color::Rgb(56, 44, 50),
             code_bg: Color::Rgb(48, 52, 62),
         }
     }
@@ -185,9 +168,6 @@ impl Theme {
             header_bg: Color::Rgb(52, 49, 47),
             diff_added_bg: Color::Rgb(40, 50, 25),
             diff_deleted_bg: Color::Rgb(50, 30, 28),
-            tool_pending_bg: Color::Rgb(52, 47, 38),
-            tool_success_bg: Color::Rgb(48, 54, 36),
-            tool_error_bg: Color::Rgb(58, 40, 36),
             code_bg: Color::Rgb(48, 45, 38),
         }
     }
@@ -211,9 +191,6 @@ impl Theme {
             header_bg: Color::Rgb(40, 45, 56),
             diff_added_bg: Color::Rgb(32, 45, 32),
             diff_deleted_bg: Color::Rgb(45, 30, 35),
-            tool_pending_bg: Color::Rgb(42, 46, 58),
-            tool_success_bg: Color::Rgb(36, 50, 44),
-            tool_error_bg: Color::Rgb(54, 38, 42),
             code_bg: Color::Rgb(40, 44, 52),
         }
     }
@@ -318,15 +295,6 @@ pub fn diff_added_bg() -> Color {
 }
 pub fn diff_deleted_bg() -> Color {
     current().diff_deleted_bg
-}
-pub fn tool_pending_bg() -> Color {
-    current().tool_pending_bg
-}
-pub fn tool_success_bg() -> Color {
-    current().tool_success_bg
-}
-pub fn tool_error_bg() -> Color {
-    current().tool_error_bg
 }
 pub fn code_bg() -> Color {
     current().code_bg

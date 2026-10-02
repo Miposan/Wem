@@ -126,10 +126,12 @@ impl App {
             // /help 与 ? 键共用帮助浮层（按键速查 + 命令列表）
             "/help" => self.open_help_overlay(),
             "/clear" => {
+                // 本地先清（界面即时响应），服务端清空由 tick 发 RPC——两边都清
+                // 才算真的清空：只清本地会让「界面空了、恢复后又全回来」，服务端
+                // 不清则这一轮请求还带着旧历史
                 self.main.chat.clear();
-                self.main.chat.push_entry(ChatEntry::SystemInfo {
-                    text: "已清空对话".into(),
-                });
+                self.main.scroll.auto_follow = true;
+                self.pending_clear_session = true;
             }
             "/resume" => {
                 self.picker.pending_resume_picker = true;

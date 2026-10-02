@@ -127,8 +127,10 @@ const IDLE_EMPTY: &[Hint] = &[
     ("⇥", "文档"),
     ("⇧↑↓", "滚动"),
 ];
-const BUSY_QUEUED: &[Hint] = &[("⌥↑", "取回排队"), ("⌃C", "取消")];
-const BUSY: &[Hint] = &[("⌃C", "取消")];
+// 忙时的中断键（⌃C）已提到状态行固定显示（footer），此处不再重复——核心中断
+// 入口保持固定视觉位置，不随 hints 宽度被裁。排队时补「取回」入口
+const BUSY_QUEUED: &[Hint] = &[("⌥↑", "取回排队")];
+const BUSY: &[Hint] = &[];
 const CANCELLING: &[Hint] = &[("⌃C", "强制退出等待")];
 
 /// 当前上下文的键位（浮层开着时用 overlay）
@@ -205,13 +207,14 @@ mod tests {
         }
     }
 
-    /// 忙碌阶段必须给取消键、空闲必须给帮助入口（卡住 / 找不到入口都是
-    /// 用户最先碰到的问题）
+    /// 空闲给帮助入口、排队给取回入口、观察视图给终止入口、取消中给强制退出
+    /// （卡住 / 找不到入口都是用户最先碰到的问题）。忙时的 ⌃C 中断键已移到状态行
+    /// 固定显示（footer），不在 hints 里重复
     #[test]
-    fn busy_context_offers_cancel_and_idle_offers_help() {
-        assert!(BUSY.iter().any(|(k, _)| k.contains('C')));
-        assert!(BUSY_QUEUED.iter().any(|(k, _)| k.contains('C')));
+    fn context_offers_escape_hatches() {
         assert!(IDLE_EMPTY.iter().any(|(k, _)| *k == "?"));
+        assert!(BUSY_QUEUED.iter().any(|(k, _)| k.contains('↑')));
         assert!(OBSERVE_VIEW.iter().any(|(k, _)| k.contains('X')));
+        assert!(CANCELLING.iter().any(|(k, _)| k.contains('C')));
     }
 }

@@ -130,31 +130,22 @@ fn loop_window(widths: &[u16], sel_idx: usize, budget: u16) -> (usize, usize) {
     }
 }
 
-/// Main 段：本地状态（不依赖 roster）。运行态的状态词带点点动画
-///（每 3 帧一步，1-3 点循环）——空闲不闪，动起来才闪
+/// Main 段：本地状态（不依赖 roster）。阶段词是 footer 的职责（同屏单一
+/// 来源），这里只用一个忙碌 spinner 表示「main 在跑」——与子 agent / 任务
+/// 的段（名字 + 状态字形）同构，不再把 phase 词抄一遍
 fn main_label(app: &App) -> (String, Color) {
-    // 浮层开着不显示状态词（画面上层是浮层，状态词留给 footer）；条本身
-    // 说的是「谁在跑」，与浮层无关，所以只去状态词、不去条目
-    let (status, color) = if app.picker.open {
-        ("", theme::inactive())
+    if app.phase.is_busy() && !app.picker.open {
+        (
+            format!("🤖 main {}", spinner_char(app.tick_frame)),
+            theme::accent(),
+        )
     } else {
-        phase_label(app.phase)
-    };
-    if status.is_empty() {
-        return ("🤖 main".to_string(), color);
+        ("🤖 main".to_string(), theme::inactive())
     }
-    // 点点动画只在「进行中」的阶段转（挂起与空闲是静态词）。判据就是
-    // phase.is_busy——帧调度的 animating 也用它，内联一份集合等于同一事实
-    // 两份写法，加一个忙碌阶段时必漂移
-    if !app.phase.is_busy() {
-        return (format!("🤖 main {status}"), color);
-    }
-    let dots = ".".repeat((app.tick_frame / 3 % 3 + 1) as usize);
-    (format!("🤖 main {status}{dots}"), color)
 }
 
-/// 会话阶段 → 状态词 + 色。footer 与执行单元条共用同一份（曾经两处各写
-/// 一套：同屏并排显示 ready 与 idle、cancelling… 与 stopping）
+/// 会话阶段 → 状态词 + 色（footer 的状态区是唯一显示点；执行单元条只给
+/// 忙碌 spinner，不抄状态词）
 pub(crate) fn phase_label(phase: AppPhase) -> (&'static str, Color) {
     match phase {
         AppPhase::Idle => ("idle", theme::inactive()),
@@ -257,5 +248,28 @@ mod tests {
         let widths = [5u16, 60, 5];
         let (start, _) = loop_window(&widths, 1, 12);
         assert_eq!(start, 1);
+    }
+
+    /// Main 段不再抄阶段词（归 footer 单一来源）：忙碌时只加忙碌字形。
+    /// 此前同屏 `🤖 main working…` 与 footer `working` 各出现一次
+    #[tokio::test]
+    async fn main_segment_omits_phase_word() {
+        use crate::app::AppPhase;
+        use ratatui::layout::Rect;
+
+        let mut app = crate::test_support::test_app().await;
+        app.phase = AppPhase::ExecutingTools;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 1)).unwrap();
+        terminal
+            .draw(|f| super::render(f, Rect::new(0, 0, 60, 1), &mut app))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let text: String = (0..buf.area.width)
+            .map(|x| buf[(x, 0)].symbol())
+            .filter(|s| !s.is_empty())
+            .collect();
+        assert!(text.contains("main"), "{text}");
+        assert!(!text.contains("working"), "条上不该出现阶段词: {text}");
     }
 }

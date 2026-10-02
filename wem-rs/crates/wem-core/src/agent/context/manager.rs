@@ -312,6 +312,17 @@ impl ContextManager {
             .unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS);
     }
 
+    /// 对话清空（/clear）：内存上下文、计量、压缩状态、待注入队列一起归零。
+    /// policy / user_context / project_doc 留着——它们是**会话属性**（模型、
+    /// 预算、项目说明书），清空的是对话，不是会话。环境基线也留着，省得清空后
+    /// 第一次组装又把环境快照拼进 system 尾部
+    pub(crate) fn clear_conversation(&mut self) {
+        self.context.clear();
+        self.usage_state = UsageState::default();
+        self.compact_state = CompactState::default();
+        self.pending_notices.clear();
+    }
+
     /// 环境快照比对（pipeline 每步调一次）：首次建基线、变了给注入文本、
     /// 没变什么都不做。
     ///

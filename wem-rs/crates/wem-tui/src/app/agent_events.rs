@@ -249,7 +249,14 @@ impl App {
                 self.agent.queued_inputs.push((id, text));
             }
             AgentEvent::InputClaimed { id } => {
-                self.agent.queued_inputs.retain(|(qid, _)| qid != &id);
+                // 被服务端消费（真正开跑）：排队区移除 + 此刻才把它转成正式用户
+                // 消息进对话流——排队中不推进对话流（提交路径也没推），所以这里是
+                // 「排队输入何时出现在对话里」的**唯一**入口。取回（Alt+↑）走的是
+                // RPC（不经事件），此分支只匹配服务端 push 的 InputClaimed
+                if let Some(pos) = self.agent.queued_inputs.iter().position(|(qid, _)| *qid == id) {
+                    let (_, text) = self.agent.queued_inputs.remove(pos);
+                    self.main.chat.push_entry(ChatEntry::UserMessage { text });
+                }
             }
             AgentEvent::StepProgress { step, max_steps } => {
                 self.main.chat.step = step;
@@ -301,16 +308,22 @@ impl App {
                 self.env.by_source = by_source;
             }
             AgentEvent::SystemNotice { text } => {
-                // 系统提示（后台任务完成等）即时显示。流式缓冲非空时不 finalize——
-                // 通知插在消息流中间即可，回复继续在缓冲里流（否则被切成两段）
-                if self.main.chat.streaming_text.is_empty()
-                    && self.main.chat.streaming_thinking.is_empty()
-                {
-                    self.main.chat.finalize_streaming();
+                // 排队回执（服务端「已排队：第 N 位（…）」）由输入框上方的排队区
+                // 呈现（InputQueued 驱动），**不进对话流**——否则同一条排队消息在
+                // 三处出现（对话流的用户消息 + 排队区 + 这行回执）。其余系统提示
+                //（后台任务完成等）照常显示
+                if !text.starts_with("已排队：") {
+                    // 系统提示即时显示。流式缓冲非空时不 finalize——通知插在消息流
+                    // 中间即可，回复继续在缓冲里流（否则被切成两段）
+                    if self.main.chat.streaming_text.is_empty()
+                        && self.main.chat.streaming_thinking.is_empty()
+                    {
+                        self.main.chat.finalize_streaming();
+                    }
+                    self.main.chat.push_entry(ChatEntry::SystemInfo {
+                        text: format!("ℹ {text}"),
+                    });
                 }
-                self.main.chat.push_entry(ChatEntry::SystemInfo {
-                    text: format!("ℹ {text}"),
-                });
             }
             // 计划更新：存下全量计划，输入框上方渲染进度行（不进消息流）
             AgentEvent::PlanUpdated { plan } => {
@@ -482,8 +495,12 @@ impl App {
             return;
         }
         self.agent.pending_dequeue_all = false;
+        // 先整体清空排队区（取回后这些条目无论 RPC 成败都不该再显示；清空也
+        // 防止：取回失败的条目残留在列表里，日后同 id 的 InputClaimed 一到就被
+        // 误当成「已发送」推进对话流）
+        let queued: Vec<(String, String)> = std::mem::take(&mut self.agent.queued_inputs);
         let mut texts = Vec::new();
-        for (id, _) in self.agent.queued_inputs.clone() {
+        for (id, _) in queued {
             if let Ok(t) = self
                 .agent
                 .client
@@ -493,22 +510,15 @@ impl App {
                 texts.push(t);
             }
         }
-        if texts.is_empty() {
-            return;
+        if !texts.is_empty() {
+            self.input.insert_text(&texts.join("\n\n"));
+            self.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: format!(
+                    "已取回 {} 条排队消息（在输入框，可编辑后重发）",
+                    texts.len()
+                ),
+            });
         }
-        let joined = texts.join(
-            "
-
-",
-        );
-        self.input.insert_text(&joined);
-        self.agent.queued_inputs.clear();
-        self.main.chat.push_entry(ChatEntry::SystemInfo {
-            text: format!(
-                "已取回 {} 条排队消息（在输入框，可编辑后重发）",
-                texts.len()
-            ),
-        });
     }
 
     pub async fn apply_pending_model(&mut self) {
@@ -548,5 +558,73 @@ impl App {
             }
             Err(e) => self.main.chat.push_entry(ChatEntry::Error { text: e }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::test_app;
+
+    /// 排队条目被服务端消费（InputClaimed）时，才把它转成正式用户消息进对话流
+    #[tokio::test]
+    async fn claimed_input_becomes_user_message() {
+        let mut app = test_app().await;
+        app.agent
+            .queued_inputs
+            .push(("q1".into(), "排队消息".into()));
+        app.handle_agent_event(AgentEvent::InputClaimed { id: "q1".into() });
+        assert!(app.agent.queued_inputs.is_empty(), "排队区应移除该条");
+        assert!(
+            app.main
+                .chat
+                .entries
+                .iter()
+                .any(|e| matches!(e, ChatEntry::UserMessage { text } if text == "排队消息")),
+            "被消费的排队消息应转成用户消息进对话流"
+        );
+    }
+
+    /// 队列里没有该 id（已被取回）：迟到的 InputClaimed 不误推用户消息
+    #[tokio::test]
+    async fn claimed_without_queued_entry_is_noop() {
+        let mut app = test_app().await;
+        app.handle_agent_event(AgentEvent::InputClaimed { id: "gone".into() });
+        assert!(
+            !app.main
+                .chat
+                .entries
+                .iter()
+                .any(|e| matches!(e, ChatEntry::UserMessage { .. })),
+            "无对应排队条目的 InputClaimed 不该产生用户消息"
+        );
+    }
+
+    /// 排队回执（「已排队：…」）不进对话流（由排队区呈现）；其它系统提示照常
+    #[tokio::test]
+    async fn queue_notice_not_echoed_but_others_are() {
+        let mut app = test_app().await;
+        app.handle_agent_event(AgentEvent::SystemNotice {
+            text: "已排队：第 1 位（本任务结束后接续）".into(),
+        });
+        assert!(
+            !app.main
+                .chat
+                .entries
+                .iter()
+                .any(|e| matches!(e, ChatEntry::SystemInfo { .. })),
+            "排队回执不该进对话流"
+        );
+        app.handle_agent_event(AgentEvent::SystemNotice {
+            text: "后台任务完成".into(),
+        });
+        assert!(
+            app.main
+                .chat
+                .entries
+                .iter()
+                .any(|e| matches!(e, ChatEntry::SystemInfo { text } if text.contains("后台任务完成"))),
+            "其余系统提示照常显示"
+        );
     }
 }

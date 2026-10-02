@@ -190,6 +190,25 @@ impl App {
         }
     }
 
+    /// /clear 的服务端一半：清空边界落流 + 清上下文。失败进主流程——这种
+    /// 失败少见且要紧（界面已经空了，服务端还留着旧历史）
+    pub async fn apply_pending_clear_session(&mut self) {
+        self.pending_clear_session = false;
+        match self
+            .agent
+            .client
+            .clear_session(&self.agent.session_id)
+            .await
+        {
+            Ok(()) => self.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: "已清空对话".into(),
+            }),
+            Err(e) => self.main.chat.push_entry(ChatEntry::Error {
+                text: format!("清空服务端上下文失败：{e}（本地已清，切换会话可对齐）"),
+            }),
+        }
+    }
+
     pub async fn apply_pending_resume(&mut self) {
         let Some(id) = self.picker.pending_resume.take() else {
             return;

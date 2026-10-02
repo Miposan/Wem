@@ -60,10 +60,21 @@ pub(crate) fn truncate_tool_results(viewed: &mut [ViewedMessage], max_tokens: u3
     }
 }
 
-/// 配对保证：无论历史如何，输出给 provider 的 messages 必须 tool_use↔tool_result
-/// 配对完整。孤儿 tool_use（下一条 user 消息无对应 tool_result）一律移除——
-/// 不伪造结果，只删掉「没有结果的调用」。保留 text/thinking 等其他块。
+/// 配对保证：无论历史如何，输出给 provider 的 messages 必须满足 Anthropic 的
+/// 硬要求——**每个 tool_result 都要出现在紧接它那条 tool_use 之后的消息里**。
+///
+/// 两个方向都要做，而且是同一件事的两面：只做第一向会**造出**第二向的违规
+/// （把 tool_use 删了、它的 tool_result 还留在原地 → 服务端 400：
+/// `tool_use_id found in tool_result blocks ... must have a corresponding
+/// tool_use block in the previous message`）。
+/// - 方向一：assistant 里的 tool_use 若在**下一条**消息里没有对应结果 → 移除
+///   （不伪造结果，只删「没有结果的调用」）
+/// - 方向二：user 里的 tool_result 若在**上一条**消息里没有对应调用 → 换成一行
+///   文本备注（直接删会让模型少看见一次工具结果，保留又会 400；备注是折中）
 pub(crate) fn ensure_tool_pairing(viewed: &mut [ViewedMessage]) {
+    use std::collections::HashSet;
+
+    // 方向一：孤儿 tool_use
     let mut i = 0;
     while i < viewed.len() {
         if viewed[i].message.role != Role::Assistant {
@@ -71,10 +82,11 @@ pub(crate) fn ensure_tool_pairing(viewed: &mut [ViewedMessage]) {
             continue;
         }
         // 下一条 user 消息里的 tool_result id 集合（owned，避免与 retain 的可变借用冲突）
-        let covered: std::collections::HashSet<String> = viewed
+        let covered: HashSet<String> = viewed
             .get(i + 1)
             .map(|next| {
-                next.message.content
+                next.message
+                    .content
                     .iter()
                     .filter_map(|b| match b {
                         ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.clone()),
@@ -83,12 +95,40 @@ pub(crate) fn ensure_tool_pairing(viewed: &mut [ViewedMessage]) {
                     .collect()
             })
             .unwrap_or_default();
-        // 移除无对应 tool_result 的 tool_use
         viewed[i].message.content.retain(|b| match b {
             ContentBlock::ToolUse { id, .. } => covered.contains(id),
             _ => true,
         });
         i += 1;
+    }
+
+    // 方向二：孤儿 tool_result（上一条消息里没有对应 tool_use）
+    for i in 0..viewed.len() {
+        if viewed[i].message.role != Role::User {
+            continue;
+        }
+        let available: HashSet<String> = if i == 0 {
+            HashSet::new()
+        } else {
+            viewed[i - 1]
+                .message
+                .content
+                .iter()
+                .filter_map(|b| match b {
+                    ContentBlock::ToolUse { id, .. } => Some(id.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        for block in viewed[i].message.content.iter_mut() {
+            if let ContentBlock::ToolResult { tool_use_id, .. } = block
+                && !available.contains(tool_use_id)
+            {
+                *block = ContentBlock::Text {
+                    text: format!("[工具结果已丢弃：找不到对应的调用 {tool_use_id}]"),
+                };
+            }
+        }
     }
 }
 
@@ -98,6 +138,44 @@ pub(crate) fn ensure_tool_pairing(viewed: &mut [ViewedMessage]) {
 mod tests {
     use super::*;
     use wem_protocol::message::Message;
+
+    /// 双向配对：被拆散的一对（中间夹了别的消息 / tool_use 被删）不能在输出里
+    /// 留下「无主的 tool_result」——服务端 400 的原文就是
+    /// `tool_use_id found in tool_result blocks ... must have a corresponding
+    /// tool_use block in the previous message`。这条钉住两个方向
+    #[test]
+    fn pairing_drops_both_sides_of_a_broken_pair() {
+        // assistant(tool_use A) → 【注入的 user 文本】→ user(tool_result A)
+        // 中间夹了一条消息：A 的结果不再「紧接」它的调用
+        let mut viewed = vec![
+            tool_use_msg(&["A"]),
+            ViewedMessage::new(Message::user("环境更新"), None),
+            tool_result_msg(&["A"]),
+        ];
+        ensure_tool_pairing(&mut viewed);
+        assert!(
+            !viewed[0].message.content.iter().any(|b| matches!(b, ContentBlock::ToolUse { .. })),
+            "没有紧邻结果的 tool_use 要移除"
+        );
+        assert!(
+            viewed[2].message.content.iter().all(|b| !matches!(b, ContentBlock::ToolResult { .. })),
+            "失去调用的 tool_result 不能留在输出里（服务端会 400）"
+        );
+        assert!(
+            viewed[2].message.content.iter().any(|b| matches!(b, ContentBlock::Text { .. })),
+            "换成一行业务备注，别让模型完全看不见这里发生过什么"
+        );
+    }
+
+    /// 完好的一对原样保留（校验不该动正常历史）
+    #[test]
+    fn pairing_keeps_intact_pairs() {
+        let mut viewed = vec![tool_use_msg(&["A", "B"]), tool_result_msg(&["A", "B"])];
+        ensure_tool_pairing(&mut viewed);
+        let uses = viewed[0].message.content.len();
+        let results = viewed[1].message.content.len();
+        assert_eq!((uses, results), (2, 2), "完好的一对不能被拆");
+    }
 
     fn tool_use_msg(ids: &[&str]) -> ViewedMessage {
         ViewedMessage::new(

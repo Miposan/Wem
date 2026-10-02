@@ -221,6 +221,30 @@ pub(crate) fn fmt_elapsed(d: std::time::Duration) -> String {
     format!("{}h{:02}m", m / 60, m % 60)
 }
 
+/// 工具名 + 是否进行中 → 展示动词（进行时 / 完成时）。工具卡标题以它打头（后跟
+/// 摘要 / 参数），一眼分得出「在跑 / 跑完了」以及「哪个工具」——对标 Codex 的
+/// Exploring / Explored
+pub(crate) fn tool_verb(name: &str, running: bool) -> &'static str {
+    match (name, running) {
+        ("file_read", true) => "Reading",
+        ("file_read", false) => "Read",
+        ("grep", true) => "Searching",
+        ("grep", false) => "Searched",
+        ("glob", true) => "Listing",
+        ("glob", false) => "Listed",
+        ("shell_exec", true) => "Running",
+        ("shell_exec", false) => "Ran",
+        ("apply_patch", true) => "Editing",
+        ("apply_patch", false) => "Edited",
+        ("file_write", true) => "Writing",
+        ("file_write", false) => "Wrote",
+        ("web_fetch", true) => "Fetching",
+        ("web_fetch", false) => "Fetched",
+        (_, true) => "Running",
+        (_, false) => "Ran",
+    }
+}
+
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /// 执行中工具卡/状态的 spinner 帧（tick 驱动轮播）
@@ -250,6 +274,16 @@ mod tests {
         assert_eq!(fmt_elapsed(std::time::Duration::from_secs(12)), "12s");
         assert_eq!(fmt_elapsed(std::time::Duration::from_secs(200)), "3m20s");
         assert_eq!(fmt_elapsed(std::time::Duration::from_secs(3900)), "1h05m");
+    }
+
+    /// 动词随时态变（进行时 / 完成时）；未知工具落到通用动词
+    #[test]
+    fn tool_verb_tracks_tense() {
+        assert_eq!(tool_verb("file_read", true), "Reading");
+        assert_eq!(tool_verb("file_read", false), "Read");
+        assert_eq!(tool_verb("shell_exec", true), "Running");
+        assert_eq!(tool_verb("shell_exec", false), "Ran");
+        assert_eq!(tool_verb("mystery", true), "Running");
     }
 
     #[test]

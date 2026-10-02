@@ -625,12 +625,11 @@ impl App {
             return;
         }
         if self.phase != AppPhase::Idle {
-            // 回复进行中：交给服务端排队（02 末节忙时投递——缺省 followUp，
-            // 「已排队：第 N 位」由服务端 SystemNotice 回来）。本地补偿单槽
-            // 已删：服务端队列支持多条、不乱序、跨重启可重投
-            self.main
-                .chat
-                .push_entry(ChatEntry::UserMessage { text: text.clone() });
+            // 回复进行中：交给服务端排队（02 末节忙时投递——缺省 followUp）。
+            // **不推对话流**——排队中的输入只在输入框上方的排队区显示
+            //（InputQueued 事件驱动）；等服务端把它消费、真正开跑时，InputClaimed
+            // 到达才转成正式用户消息进对话流（见 agent_events）。此前提交即推用户
+            // 消息，同一条消息在对话流（像已发出）与排队区各显一次
             self.input.push_history(&text);
             self.input.history_index = 0;
             self.input.text.clear();
@@ -652,5 +651,53 @@ impl App {
         self.main.chat.streaming_thinking.clear();
         self.main.scroll.auto_follow = true;
         self.agent.pending_message = Some(text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::test_app;
+
+    /// 忙时提交的消息**不进对话流**（只排队，由排队区显示）——回归：此前提交即推
+    /// 一条 UserMessage，与排队区重复显示
+    #[tokio::test]
+    async fn busy_submit_does_not_echo_into_conversation() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Streaming; // 忙
+        app.input.text = "排队消息".into();
+        app.input.cursor = app.input.text.len();
+        app.submit_input();
+        assert!(
+            !app.main
+                .chat
+                .entries
+                .iter()
+                .any(|e| matches!(e, ChatEntry::UserMessage { .. })),
+            "忙时提交不应推进对话流"
+        );
+        assert_eq!(
+            app.agent.pending_message.as_deref(),
+            Some("排队消息"),
+            "应交给服务端排队"
+        );
+    }
+
+    /// 空闲提交照旧立即进对话流（此路径不受排队改动影响）
+    #[tokio::test]
+    async fn idle_submit_echoes_into_conversation() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Idle;
+        app.input.text = "现在发".into();
+        app.input.cursor = app.input.text.len();
+        app.submit_input();
+        assert!(
+            app.main
+                .chat
+                .entries
+                .iter()
+                .any(|e| matches!(e, ChatEntry::UserMessage { text } if text == "现在发")),
+            "空闲提交应进对话流"
+        );
     }
 }

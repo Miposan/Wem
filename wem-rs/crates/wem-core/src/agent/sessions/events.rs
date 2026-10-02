@@ -85,6 +85,13 @@ pub enum SessionEvent {
         #[serde(default)]
         retained_tail: Vec<Message>,
     },
+    /// 对话清空（/clear）：此前（该 agent 视角的）全部消息作废，派生视图从这里
+    /// 重来。与压缩的区别是「没有摘要也没有保留尾部」——压缩是换一种说法继续，
+    /// 清空是重新开始。落在流上是持久事实：恢复会话看到的就是清空后的样子
+    Cleared {
+        /// 视角 agent（None = 会话级 / 主 agent）
+        agent_id: Option<String>,
+    },
     /// fork 出生：主 agent 的执行封装为 Sub agent 送后台（边界事件，
     /// session 流里的唯一足迹；执行细节进任务私有流）。
     /// 变体已定义、写入路径随 fork 实施接线
@@ -124,6 +131,8 @@ impl SessionEvent {
     /// 物化读不到 workspace、恢复读不到配置。与 type_name 的一致性
     /// 由本文件 tests 锁死，改名字只改这里）
     pub const META_TYPE_NAME: &str = "session_meta";
+    /// 清空边界的事件类型名
+    pub const CLEARED_TYPE_NAME: &str = "cleared";
     pub const MESSAGE_TYPE_NAME: &str = "message";
     pub const LOOP_START_TYPE_NAME: &str = "loop_start";
     pub const LOOP_END_TYPE_NAME: &str = "loop_end";
@@ -136,6 +145,7 @@ impl SessionEvent {
             Self::LoopEnd { .. } => Self::LOOP_END_TYPE_NAME,
             Self::Message { .. } => Self::MESSAGE_TYPE_NAME,
             Self::CompactBoundary { .. } => "compact_boundary",
+            Self::Cleared { .. } => "cleared",
             Self::TaskForked { .. } => "task_forked",
             Self::TaskSettled { .. } => "task_settled",
             Self::PlanUpdated { .. } => "plan_updated",
@@ -174,6 +184,10 @@ mod tests {
         assert_eq!(
             SessionEvent::LoopEnd { reason: LoopEndReason::Completed, agent_id: None }.type_name(),
             SessionEvent::LOOP_END_TYPE_NAME,
+        );
+        assert_eq!(
+            SessionEvent::Cleared { agent_id: None }.type_name(),
+            "cleared",
         );
     }
 }

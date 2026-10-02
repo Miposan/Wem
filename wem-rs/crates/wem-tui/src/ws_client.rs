@@ -474,6 +474,15 @@ impl DaemonApi for AgentClient {
         Ok(v.get("stopped").and_then(Value::as_bool).unwrap_or(false))
     }
 
+    async fn clear_session(&self, session_id: &str) -> Result<(), String> {
+        self.rpc::<serde_json::Value>(
+            wem_protocol::rpc::methods::SESSION_CLEAR,
+            serde_json::json!({ "session_id": session_id }),
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn dequeue_input(&self, session_id: &str, id: &str) -> Result<String, String> {
         let v = self
             .rpc::<Value>(

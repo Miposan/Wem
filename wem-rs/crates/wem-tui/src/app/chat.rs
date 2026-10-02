@@ -74,6 +74,14 @@ pub fn is_edit_tool(name: &str) -> bool {
     matches!(name, "apply_patch" | "file_write")
 }
 
+/// 可折叠成组的工具：只读的**信息收集类**（读文件 / 搜索 / 列目录 / 抓网页）。
+/// 执行类（shell_exec）与写入类**不成组**——它们各自是一个明确动作，折成
+/// 「Running ×2」「Edited ×2」会把「到底在跑什么 / 改了哪个文件」藏起来，用户得
+/// 点开才知道。对标 Codex：只对读取类做 coalescing，命令逐条可见
+fn is_coalescable_tool(name: &str) -> bool {
+    matches!(name, "file_read" | "grep" | "glob" | "web_fetch")
+}
+
 /// idx 处的卡所属的「同类工具组」：相邻（中间无其他条目）、同名、数量 ≥2
 /// 的一串工具卡。返回 (组首 idx, 组长)；不成组返回 None。渲染（折叠行）
 /// 和点击（toggle 组）共用，保证两边对「谁是组首」判断一致
@@ -81,6 +89,9 @@ pub fn tool_group_at(entries: &[ChatEntry], idx: usize) -> Option<(usize, usize)
     let ChatEntry::ToolCard { name, .. } = entries.get(idx)? else {
         return None;
     };
+    if !is_coalescable_tool(name) {
+        return None;
+    }
     let same = |e: &ChatEntry| matches!(e, ChatEntry::ToolCard { name: n, .. } if n == name);
     let mut start = idx;
     while start > 0 && same(&entries[start - 1]) {
@@ -105,6 +116,11 @@ pub fn tool_groups(entries: &[ChatEntry]) -> Vec<Option<(usize, usize)>> {
             i += 1;
             continue;
         };
+        // 非信息收集类（命令 / 写入）逐条可见，不并组
+        if !is_coalescable_tool(name) {
+            i += 1;
+            continue;
+        }
         let mut j = i;
         while j + 1 < entries.len()
             && matches!(&entries[j + 1], ChatEntry::ToolCard { name: n, .. } if n == name)
@@ -122,11 +138,14 @@ pub fn tool_groups(entries: &[ChatEntry]) -> Vec<Option<(usize, usize)>> {
     out
 }
 
-/// 流式 thinking 折叠行在展开集合里的保留槽位。它还不是正式 entry，但
-/// 「是否展开」的规则（默认折叠；Ctrl+O 全展开时按「手动收起过的除外」算）
-/// 与已完成条目完全同构——借一个不可能与 entries 下标冲突的哨兵值复用同一
-/// 套集合，免得为它单开一份状态、再写一遍同样的规则
-pub const STREAMING_THINKING_SLOT: usize = usize::MAX;
+/// thinking 展开集合的键：已完成 thinking 挂在条目下标上，流式 thinking（还不是
+/// 正式 entry）用 Streaming 单列。两者共用同一套「默认折叠 / Ctrl+O 全展开时按
+/// 手动收起算」的规则，但键类型把「这条思考是谁的」说清楚，不借哨兵下标冒充
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ThinkingKey {
+    Entry(usize),
+    Streaming,
+}
 
 pub struct ChatState {
     pub entries: Vec<ChatEntry>,
@@ -139,10 +158,10 @@ pub struct ChatState {
     /// entries 内容版本（任何写入 +1；布局缓存据此失效——滚动/空闲时
     /// 不再每帧全量重建+wrap 几千行，这是长对话卡顿的结构性根治）
     pub version: u64,
-    /// 已展开 thinking 的 entry 索引集合（默认全折叠）
-    pub thinking_expanded: HashSet<usize>,
+    /// 已展开 thinking 的键集合（默认全折叠）
+    pub thinking_expanded: HashSet<ThinkingKey>,
     /// 用户手动收起的 thinking（Ctrl+O 全展开时按「手动收起过的除外」处理）
-    pub thinking_collapsed: HashSet<usize>,
+    pub thinking_collapsed: HashSet<ThinkingKey>,
     /// 已展开工具调用的 entry 索引集合（默认全折叠）
     pub tool_expanded: HashSet<usize>,
     /// 用户手动折叠的「编辑类工具卡」（apply_patch 默认展开，手动点折叠后记这里）
@@ -153,8 +172,8 @@ pub struct ChatState {
     pub tool_groups_collapsed: HashSet<usize>,
     /// 全部展开总开关（Ctrl+O；键盘用户看全文的通路——此前展开只有鼠标）
     pub all_expanded: bool,
-    /// 本帧 thinking 折叠行的 (row, entry_idx)，渲染时重建，供鼠标点击命中
-    pub thinking_click_rows: Vec<(u16, usize)>,
+    /// 本帧 thinking 折叠行的 (row, key)，渲染时重建，供鼠标点击命中
+    pub thinking_click_rows: Vec<(u16, ThinkingKey)>,
     /// 本帧工具调用折叠行的 (row, entry_idx)，渲染时重建，供鼠标点击命中
     pub tool_click_rows: Vec<(u16, usize)>,
     /// entries 部分的布局缓存（render_in_area 维护；键不匹配时重建）
@@ -465,8 +484,8 @@ impl ChatState {
                 // 覆盖 finalize 之外那些直接清空缓冲的路径（取消 / 切会话 / 新轮），
                 // 让「哪一轮的思考展开着」不会串到下一轮
                 if self.streaming_thinking.is_empty() {
-                    self.thinking_expanded.remove(&STREAMING_THINKING_SLOT);
-                    self.thinking_collapsed.remove(&STREAMING_THINKING_SLOT);
+                    self.thinking_expanded.remove(&ThinkingKey::Streaming);
+                    self.thinking_collapsed.remove(&ThinkingKey::Streaming);
                 }
                 self.streaming_thinking.push_str(text);
             }
@@ -520,17 +539,17 @@ impl ChatState {
             // 一落定就突然收起。全展开（Ctrl+O）由 all_expanded 覆盖，无需结转
             let idx = self.entries.len() - 1;
             if self.all_expanded {
-                if self.thinking_collapsed.contains(&STREAMING_THINKING_SLOT) {
-                    self.thinking_collapsed.insert(idx);
+                if self.thinking_collapsed.contains(&ThinkingKey::Streaming) {
+                    self.thinking_collapsed.insert(ThinkingKey::Entry(idx));
                 }
-            } else if self.thinking_expanded.contains(&STREAMING_THINKING_SLOT) {
-                self.thinking_expanded.insert(idx);
+            } else if self.thinking_expanded.contains(&ThinkingKey::Streaming) {
+                self.thinking_expanded.insert(ThinkingKey::Entry(idx));
             }
             self.touch();
         }
         // 一条流结束：复位流式槽位
-        self.thinking_expanded.remove(&STREAMING_THINKING_SLOT);
-        self.thinking_collapsed.remove(&STREAMING_THINKING_SLOT);
+        self.thinking_expanded.remove(&ThinkingKey::Streaming);
+        self.thinking_collapsed.remove(&ThinkingKey::Streaming);
     }
 
     /// 清空对话
@@ -547,9 +566,9 @@ impl ChatState {
         self.touch();
     }
 
-    /// 鼠标单击 thinking 折叠行 → toggle 展开
+    /// 鼠标单击 thinking 折叠行 → toggle 展开（点击目标携带的键直接决定是哪条）
     pub fn toggle_thinking_at_row(&mut self, row: u16) -> bool {
-        let Some((_, idx)) = self
+        let Some((_, key)) = self
             .thinking_click_rows
             .iter()
             .find(|(r, _)| *r == row)
@@ -557,7 +576,7 @@ impl ChatState {
         else {
             return false;
         };
-        self.toggle_thinking(idx);
+        self.toggle_thinking(key);
         true
     }
 
@@ -632,28 +651,28 @@ impl ChatState {
     /// thinking 折叠行是否展开。规则形状与工具卡一致：Ctrl+O 全展开时按
     /// 「手动收起过的除外」算——两边形状不同的话，全局展开下点它就没反应
     ///（改的是「展开集合」，而渲染看的是 all_expanded）
-    pub fn thinking_open(&self, idx: usize) -> bool {
+    pub fn thinking_open(&self, key: ThinkingKey) -> bool {
         if self.all_expanded {
-            !self.thinking_collapsed.contains(&idx)
+            !self.thinking_collapsed.contains(&key)
         } else {
-            self.thinking_expanded.contains(&idx)
+            self.thinking_expanded.contains(&key)
         }
     }
 
-    pub fn toggle_thinking(&mut self, idx: usize) {
+    pub fn toggle_thinking(&mut self, key: ThinkingKey) {
         if self.all_expanded {
-            flip(&mut self.thinking_collapsed, idx);
+            flip(&mut self.thinking_collapsed, key);
         } else {
-            flip(&mut self.thinking_expanded, idx);
+            flip(&mut self.thinking_expanded, key);
         }
         self.touch();
     }
 }
 
-/// 集合翻转：在里面就移出、不在就插入（四处展开集合共用的动作）
-fn flip(set: &mut HashSet<usize>, idx: usize) {
-    if !set.remove(&idx) {
-        set.insert(idx);
+/// 集合翻转：在里面就移出、不在就插入（工具 / 组 / thinking 各处展开集合共用）
+fn flip<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, key: T) {
+    if !set.remove(&key) {
+        set.insert(key);
     }
 }
 
@@ -907,13 +926,14 @@ mod tests {
         // thinking：同一套形状——全局展开下点击改的是「手动收起」集合，
         // 否则点了没反应（渲染只认 all_expanded）
         let mut t = ChatState::new();
-        assert!(!t.thinking_open(0));
-        t.toggle_thinking(0);
-        assert!(t.thinking_open(0));
+        let k = ThinkingKey::Entry(0);
+        assert!(!t.thinking_open(k));
+        t.toggle_thinking(k);
+        assert!(t.thinking_open(k));
         t.all_expanded = true;
-        assert!(t.thinking_open(0));
-        t.toggle_thinking(0);
-        assert!(!t.thinking_open(0), "全局展开下也能手动收起这一条");
+        assert!(t.thinking_open(k));
+        t.toggle_thinking(k);
+        assert!(!t.thinking_open(k), "全局展开下也能手动收起这一条");
     }
 
     /// 流式 thinking 展开后落定 → 状态结转到条目（否则看着看着突然收起）；
@@ -923,18 +943,18 @@ mod tests {
         let mut c = ChatState::new();
         // 一条流：思考中手动展开
         c.streaming_thinking = "想".into();
-        c.toggle_thinking(STREAMING_THINKING_SLOT);
+        c.toggle_thinking(ThinkingKey::Streaming);
         c.streaming_text = "答案".into();
         c.finalize_streaming();
-        assert!(c.thinking_open(0), "展开应结转到落定的条目");
-        assert!(!c.thinking_open(STREAMING_THINKING_SLOT), "流式槽位已复位");
+        assert!(c.thinking_open(ThinkingKey::Entry(0)), "展开应结转到落定的条目");
+        assert!(!c.thinking_open(ThinkingKey::Streaming), "流式槽位已复位");
 
         // 下一条流：默认折叠
         c.apply_event(&AgentEvent::ThinkingDelta {
             text: "再想".into(),
         });
         assert_eq!(c.streaming_thinking, "再想");
-        assert!(!c.thinking_open(STREAMING_THINKING_SLOT), "新流默认折叠");
+        assert!(!c.thinking_open(ThinkingKey::Streaming), "新流默认折叠");
     }
 
     /// 单趟的 tool_groups 与逐条问的 tool_group_at 必须同解——渲染走前者、

@@ -138,6 +138,11 @@ pub trait DaemonApi: Send + Sync {
         session_id: &str,
     ) -> Result<Vec<wem_protocol::permission::PermissionRule>, String>;
 
+    /// 清空会话对话（/clear）：服务端落清空边界 + 清上下文，客户端清本地条目。
+    /// 只清本地会让「界面空了、恢复后又全回来」，服务端不清则这一轮请求仍带着
+    /// 旧历史（曾经就这么撞同一个 400）
+    async fn clear_session(&self, session_id: &str) -> Result<(), String>;
+
     /// 撤回一条排队输入（Alt+↑ 取回编辑）；返回消息文本
     async fn dequeue_input(&self, session_id: &str, id: &str) -> Result<String, String>;
 

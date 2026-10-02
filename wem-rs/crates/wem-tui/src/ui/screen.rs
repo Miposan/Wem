@@ -3,18 +3,19 @@
 //! 布局职责划分（对标 Claude Code / CodeWhale）：
 //!   顶部 1 行 → Header：你在哪 — wem + model + context% + git
 //!   中间     → Chat：对话条目 + 流式文本 + 选区
-//!   底部 N 行 → Input：多行输入框 + 光标 + 权限模式提示符 + placeholder
-//!   底部 1 行 → Footer：你在干嘛 — mode chip + status + tokens + key hints
+//!   底部托盘 → 提问面板 / 计划行 / 排队区 / 输入框 / 执行单元条 / 状态栏
 //!
-//! 与 layout.rs 的分工：那边管「行级」（逻辑行 wrap 成视觉行），这边管
-//! 「屏级」（终端怎么切成四块 + 各块渲染顺序 + 浮层叠加）。
-//! 配色统一走 theme。
+//! 底部托盘的每一块自报高度，交给 bands::stack 从底边往上堆叠（清单顺序即
+//! 「从上到下」的显示顺序）——不再逐块手算 Rect。与 layout.rs 的分工：那边管
+//! 「行级」（逻辑行 wrap 成视觉行），这边管「屏级」（终端怎么切块 + 渲染顺序 +
+//! 浮层叠加）。配色统一走 theme。
 
 use ratatui::{Frame, layout::Rect};
 
 use super::chat::full_visual_of;
 use super::{
-    approval, chat, docs, footer, header, input, observe, picker, plan, question, selection, units,
+    approval, bands, chat, docs, footer, header, input, observe, picker, plan, question, queue,
+    selection, units,
 };
 use crate::app::{App, AppPhase, AppView, ObserveTarget};
 
@@ -48,44 +49,73 @@ pub fn render(f: &mut Frame, app: &mut App) {
         input_h
     };
 
+    // 提问面板：ask_user 等待作答时，底部托盘换成提问面板（贴在底部、不盖
+    // 历史——对标 Claude Code）。它顶替输入框的位置，历史到面板顶部为止
+    let question_active = app.phase == AppPhase::WaitingQuestion;
+    let panel_h: u16 = if question_active {
+        question::height(app, area.height)
+    } else {
+        0
+    };
+    // 计划行：有活跃计划时占 1 行；提问期间归零（面板顶替整个托盘）
+    let plan_h: u16 = if !question_active && app.plan.is_some() {
+        1
+    } else {
+        0
+    };
+    // 排队区：提问期间归零（面板顶替）
+    let queue_h: u16 = if question_active { 0 } else { queue::height(app) };
+
+    // 底部托盘 = 一份「从上到下」的自报高度清单，由 bands 从底边往上统一分配
+    // （不再逐块手算 Rect）。插拔一块只动这份清单；提问时输入框归零让位给面板
+    let strip = bands::stack(
+        area,
+        &[
+            ("plan", plan_h),
+            ("queue", queue_h),
+            ("panel", panel_h),
+            ("input", if question_active { 0 } else { input_h }),
+            ("units", 1),
+            ("footer", FOOTER_H),
+        ],
+    );
+    // 名字取自上面同一份清单的字面量，必命中（拼错是运行期立刻炸，不是静默错位）
+    let area_of = |name: &str| -> Rect {
+        strip
+            .iter()
+            .find(|b| b.name == name)
+            .expect("band 名来自同一份清单，必存在")
+            .area
+    };
     let header_area = Rect {
         x: area.x,
         y: area.y,
         width: area.width,
         height: HEADER_H,
     };
-    let footer_area = Rect {
-        x: area.x,
-        y: area.y + area.height.saturating_sub(FOOTER_H),
-        width: area.width,
-        height: FOOTER_H,
-    };
-    // 执行单元条：常驻 1 行（输入框下方、footer 上方）
-    let units_area = Rect {
-        x: area.x,
-        y: footer_area.y.saturating_sub(1),
-        width: area.width,
-        height: 1,
-    };
-    let input_area = Rect {
-        x: area.x,
-        y: units_area.y.saturating_sub(input_h),
-        width: area.width,
-        height: input_h,
-    };
-    // 计划行：有活跃计划时在输入框上方占 1 行（chat 相应缩 1 行）
-    let plan_h: u16 = if app.plan.is_some() { 1 } else { 0 };
-    let plan_area = Rect {
-        x: area.x,
-        y: input_area.y.saturating_sub(plan_h),
-        width: area.width,
-        height: plan_h,
+    let plan_area = area_of("plan");
+    let queue_area = area_of("queue");
+    let panel_area = area_of("panel");
+    let input_area = area_of("input");
+    let units_area = area_of("units");
+    let footer_area = area_of("footer");
+
+    // chat 底边 = 托盘最上面那个非空区块的顶边（历史照读到托盘为止）
+    let chat_top = header_area.y + HEADER_H;
+    let chat_bottom = if question_active {
+        panel_area.y
+    } else if plan_h > 0 {
+        plan_area.y
+    } else if queue_h > 0 {
+        queue_area.y
+    } else {
+        input_area.y
     };
     let chat_area = Rect {
         x: area.x,
-        y: area.y + HEADER_H,
+        y: chat_top,
         width: area.width,
-        height: plan_area.y.saturating_sub(area.y + HEADER_H),
+        height: chat_bottom.saturating_sub(chat_top),
     };
 
     // ── 渲染顺序（从上到下）──
@@ -107,10 +137,18 @@ pub fn render(f: &mut Frame, app: &mut App) {
         ObserveTarget::Main => chat::render_in_area(f, app, chat_area),
         _ => observe::render(f, chat_area, app),
     }
-    if plan_h > 0 {
-        plan::render(f, plan_area, app);
+    if question_active {
+        // 提问中：底部只画提问面板（输入框让位，历史照读）
+        question::render(f, panel_area, area.height, app);
+    } else {
+        if plan_h > 0 {
+            plan::render(f, plan_area, app);
+        }
+        if queue_h > 0 {
+            queue::render(f, queue_area, app);
+        }
+        input::render(f, app, input_area);
     }
-    input::render(f, app, input_area);
     footer::render_footer(f, footer_area, app);
 
     // / 命令补全浮层（贴在输入框上方；输入可编辑且以 / 开头时显示——
@@ -129,10 +167,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
         approval::render_approval_modal(f, app, area);
     }
 
-    // 提问覆盖层：ask_user 的逐题选择卡片
-    if app.phase == AppPhase::WaitingQuestion {
-        question::render_question_modal(f, app, area);
-    }
 
     // 选区高亮与复制：跟随当前视图（主对话 / 观察的子 agent——各用自己
     // 的选区和滚动；任务视图是纯文本流，无选区）。审批 modal 显示时跳过
@@ -244,5 +278,70 @@ mod tests {
         // y=25、第 2 在 y=26；列 = 行首缩进 1 + 行内 12（50-38）
         assert_eq!(pos.y, 26, "光标应折到第 2 视觉行: {pos:?}");
         assert_eq!(pos.x, 1 + 12, "第 2 视觉行行内第 12 列: {pos:?}");
+    }
+
+    /// ask_user 提问面板贴在**底部**：历史行仍可见且在其上方（不再是盖住
+    /// 中间历史的全屏弹窗）
+    #[tokio::test]
+    async fn question_panel_sits_below_history() {
+        use crate::app::ChatEntry;
+        use crate::app::agent_comm::PendingQuestionCtx;
+        use wem_protocol::event::{QuestionOption, UserQuestion};
+
+        let mut app = test_app().await;
+        app.main
+            .chat
+            .push_entry(ChatEntry::UserMessage { text: "HISTORY-ROW-MARKER".into() });
+        app.agent.pending_question = Some(PendingQuestionCtx {
+            questions: vec![UserQuestion {
+                header: "范围".into(),
+                question: "选哪个范围".into(),
+                options: vec![
+                    QuestionOption { label: "全部".into(), description: String::new() },
+                    QuestionOption { label: "部分".into(), description: String::new() },
+                ],
+            }],
+            current: 0,
+            answers: Vec::new(),
+            cursor: 0,
+        });
+        app.phase = AppPhase::WaitingQuestion;
+
+        let backend = ratatui::backend::TestBackend::new(60, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+        // 逐行取文本（宽字符续格是空格，压平空白），定位两处文本所在行
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .filter(|s| !s.is_empty())
+                    .collect::<String>()
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect::<String>()
+            })
+            .collect();
+        let hist = rows
+            .iter()
+            .position(|r| r.contains("HISTORY-ROW-MARKER"))
+            .expect("历史行应仍可见（面板在底部，不盖历史）");
+        let qrow = rows
+            .iter()
+            .position(|r| r.contains("选哪个范围"))
+            .expect("提问问题应可见");
+        // 选项也必须真渲染出来（曾因 render 用面板高度而非整屏高度算布局，
+        // 选项预算被压成 0，只剩问题行）
+        assert!(
+            rows.iter().any(|r| r.contains("全部")),
+            "选项 1 应可见: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| r.contains("部分")),
+            "选项 2 应可见: {rows:?}"
+        );
+        assert!(hist < qrow, "历史行在提问面板上方: hist={hist} question={qrow}");
+        assert!(qrow > buf.area.height as usize / 2, "提问面板应落在下半屏");
     }
 }

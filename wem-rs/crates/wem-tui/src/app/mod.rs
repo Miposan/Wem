@@ -27,8 +27,7 @@ pub mod visual_cache;
 // Re-export 子 struct 和核心类型
 pub use agent_comm::{AgentComm, PendingPermissionCtx};
 pub use chat::{
-    ChatEntry, ChatState, ChatView, STREAMING_THINKING_SLOT, ToolCallStatus, args_description,
-    summarize_args,
+    ChatEntry, ChatState, ChatView, ThinkingKey, ToolCallStatus, args_description, summarize_args,
 };
 pub use env::EnvInfo;
 pub use input::InputState;
@@ -124,6 +123,8 @@ pub struct App {
     /// 一次性回执不刷主对话流
     pub toast: Option<(String, std::time::Instant)>,
     pub needs_redraw: bool,
+    /// /clear 待办（tick 消费：通知服务端清空上下文）
+    pub pending_clear_session: bool,
     /// 文档视图按键队列（drain 一批进队、tick 循环消费——单槽会覆盖丢键）
     pub pending_docs_keys: std::collections::VecDeque<KeyEvent>,
     pub pending_docs_refresh: bool,
@@ -274,6 +275,7 @@ impl App {
             },
             agent: AgentComm::new(client, models, session_id),
             picker: OverlayState::new(),
+            pending_clear_session: false,
             units: UnitsState::new(),
             config_form: config_form::ConfigFormState::new(),
             command_stats: state.command_stats,

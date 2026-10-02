@@ -276,8 +276,13 @@ pub fn derive_messages(
     session_id: &str,
 ) -> Result<Vec<ViewedMessage>, rusqlite::Error> {
     let events = load_events(conn, session_id)?;
+    // 最新的一条「边界」决定重放起点：压缩边界（摘要 + 保留尾部）或清空边界
+    //（什么都没有，从头来）
     let boundary = events.iter().rposition(|r| {
-        matches!(&r.event, SessionEvent::CompactBoundary { .. })
+        matches!(
+            &r.event,
+            SessionEvent::CompactBoundary { .. } | SessionEvent::Cleared { .. }
+        )
     });
     let mut out = Vec::new();
     let push = |out: &mut Vec<ViewedMessage>, r: &EventRow| {
@@ -296,12 +301,17 @@ pub fn derive_messages(
     };
     match boundary {
         Some(idx) => {
-            if let SessionEvent::CompactBoundary { summary, retained_tail, .. } = &events[idx].event {
-                out.push(ViewedMessage::new(summary.clone(), Some(MessageSource::Compact)));
-                // 保留尾部来自事件（boundary 之前的尾部消息无法从账本顺序区分）
-                for msg in retained_tail {
-                    out.push(ViewedMessage::new(msg.clone(), None));
+            match &events[idx].event {
+                SessionEvent::CompactBoundary { summary, retained_tail, .. } => {
+                    out.push(ViewedMessage::new(summary.clone(), Some(MessageSource::Compact)));
+                    // 保留尾部来自事件（boundary 之前的尾部消息无法从账本顺序区分）
+                    for msg in retained_tail {
+                        out.push(ViewedMessage::new(msg.clone(), None));
+                    }
                 }
+                // 清空边界：前面全部作废，从这里往后重放
+                SessionEvent::Cleared { .. } => {}
+                _ => {}
             }
             for r in &events[idx + 1..] {
                 push(&mut out, r);
@@ -436,6 +446,36 @@ pub fn repair_unclosed_turns(db: &Db) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 清空边界：恢复会话时只重放清空之后的消息（/clear 的持久一半）。
+    /// 只清内存不落边界，会让「界面空了、恢复后又全回来」
+    #[test]
+    fn cleared_boundary_resets_replay() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        let msg = |text: &str| SessionEvent::Message {
+            message: Message::user(text),
+            source: None,
+        };
+        append(&conn, "s1", Some("user"), &msg("清空前的话"), "t").unwrap();
+        append(
+            &conn,
+            "s1",
+            Some("system"),
+            &SessionEvent::Cleared { agent_id: None },
+            "t",
+        )
+        .unwrap();
+        append(&conn, "s1", Some("user"), &msg("清空后的话"), "t").unwrap();
+
+        let derived = derive_messages(&conn, "s1").unwrap();
+        assert_eq!(derived.len(), 1, "只该剩清空之后那条: {derived:?}");
+        assert_eq!(
+            derived[0].message.text_content(),
+            Some("清空后的话"),
+            "清空边界之前的消息不能重放回来"
+        );
+    }
 
     /// 排队输入对账：queued 未销账按序返回、claimed 销账后清空——
     /// 崩溃恢复重投的依据（02 末节）

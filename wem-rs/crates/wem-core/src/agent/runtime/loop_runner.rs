@@ -1077,8 +1077,9 @@ impl AgentLoop {
     }
 
     /// 排空排队的输入（steer / followUp 的消费点）：每条走正常 user 消息
-    /// 路径（落流 + 进内存上下文），再落 InputClaimed 对账——排空不单独
-    /// 广播，消息本身以正常 user 消息出现在流里（02 末节）
+    /// 路径（落流 + 进内存上下文），再落 InputClaimed 对账 + **广播销账**。
+    /// 广播与手动取回（Session::dequeue_input）一致：客户端据此清掉排队区——
+    /// 此前只落流不广播，界面上的排队条永不消失，与「已消费」的事实不符
     async fn persist_queued_inputs(&self, inputs: Vec<crate::agent::runtime::QueuedInput>) {
         if inputs.is_empty() {
             return;
@@ -1096,7 +1097,10 @@ impl AgentLoop {
                 .await
                 .append_message(msg, Some(MessageSource::User));
         }
-        (self.persist_fn)(MAIN_ACTOR, SessionEvent::InputClaimed { ids });
+        (self.persist_fn)(MAIN_ACTOR, SessionEvent::InputClaimed { ids: ids.clone() });
+        for id in ids {
+            let _ = self.event_tx.send(AgentEvent::InputClaimed { id });
+        }
     }
 
     /// 备选模型的 StepInput（容灾切备用）。无备选、备选未注册、或当前
