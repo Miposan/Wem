@@ -68,9 +68,10 @@ pub enum ToolCallStatus {
     Error,
 }
 
-/// 编辑类工具：结果含 diff，默认展开显示（对标 Claude Code 编辑调用直接展示变更）
+/// 编辑类工具：改动类结果，卡片默认展开显示（对标 Claude Code 编辑调用直接展示变更）。
+/// apply_patch 出 diff、file_write 出整文件——两个都是写盘动作，判定要一致
 pub fn is_edit_tool(name: &str) -> bool {
-    name == "apply_patch"
+    matches!(name, "apply_patch" | "file_write")
 }
 
 /// idx 处的卡所属的「同类工具组」：相邻（中间无其他条目）、同名、数量 ≥2
@@ -642,6 +643,17 @@ impl Default for ChatState {
 }
 
 /// JSON 参数 → "key: value" 摘要（工具卡片显示，非原始 JSON）
+/// 模型给用户看的一句话说明（参数里的 `description`，shell 类工具带）。
+/// 实时路径由工具自报的 summary 带上来；历史重建的卡没有事件摘要，
+/// 从这里补——否则 /resume 之后同一张卡显示的是裸命令，与实时不一致
+pub fn args_description(args: &serde_json::Value) -> Option<String> {
+    args.get("description")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// 工具调用参数的展示摘要：优先取最有信息量的那个键（命令 / 路径 / 查询…），
 /// 取不到再退回整个 JSON。**实时投影与恢复会话重建共用这一份**——两套写法
 /// 会让同一张卡在 /resume 前后显示成两个样子
@@ -815,6 +827,16 @@ mod tests {
         chat.finalize_streaming();
         chat.refresh_running_tools();
         assert!(!chat.tools_running);
+    }
+
+    /// 参数里的「一句话说明」：给用户看的，空白等于没给
+    #[test]
+    fn args_description_reads_model_note() {
+        let with = serde_json::json!({"command": "cargo test", "description": " 跑一遍测试 "});
+        assert_eq!(args_description(&with).as_deref(), Some("跑一遍测试"));
+        let blank = serde_json::json!({"command": "ls", "description": "   "});
+        assert_eq!(args_description(&blank), None, "空白说明等于没给");
+        assert_eq!(args_description(&serde_json::json!({"command": "ls"})), None);
     }
 
     /// 展开判据与翻转同源：翻转一次，判据必须跟着变。此前渲染（单卡 / 组头）

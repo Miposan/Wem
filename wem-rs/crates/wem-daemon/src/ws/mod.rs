@@ -19,5 +19,5 @@ pub(crate) mod knowledge_rpc;
 // 外部入口（server.rs 路由注册）+ 子模块共享辅助（decode/to_value/push_chat/notify）
 // jsonrpc 类型与错误码在 wem_protocol::jsonrpc（两端共享，handler 经此引用）
 pub use broadcaster::spawn_store_broadcaster;
-pub use handler::{WsSink, WsState, ws_handler};
+pub use handler::{WsSink, WsState, spawn_roster_fanout, ws_handler};
 pub(crate) use handler::{decode, push_chat, to_value};

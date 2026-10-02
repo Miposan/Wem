@@ -1,8 +1,8 @@
 //! Exec — 持久进程执行（任务环境化）
 //!
 //! 给 agent 提供能"活着"的进程：
-//! - exec_command 用 PTY/管道起进程，跨工具调用存活
-//! - write_stdin 向运行中的进程写输入 / 轮询新输出
+//! - 持久进程执行器：PTY/管道起进程，跨工具调用存活（shell_exec 的
+//!   process_id 参数续读 / 写输入，走的就是它）
 //! - background — shell_exec 的 run_in_background 后台任务（完成通知）
 //!
 //! 模块组织：

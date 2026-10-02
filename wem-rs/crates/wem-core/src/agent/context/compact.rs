@@ -55,11 +55,7 @@ pub(crate) async fn summarize(
     let old_messages: &[Message] = &messages[..split_point];
     let retained_tail: Vec<Message> = messages[split_point..].to_vec();
 
-    let summary_text = old_messages
-        .iter()
-        .filter_map(|m| m.text_content())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let summary_text = summary_input(old_messages);
     // 文件操作史：从被压缩段提取工具调用里的文件路径（file_read/file_write/
     // apply_patch/grep/glob 的 path 参数），跨次压缩累计去重——多轮压缩后
     // 模型仍知道这个会话碰过哪些文件（Pi 的 CompactionDetails 继承语义）
@@ -155,6 +151,67 @@ pub(crate) async fn compact(
     Ok(())
 }
 
+/// 摘要输入：把被压缩的那段历史拍平成文本。
+///
+/// **工具调用与结果必须进去**——「做过什么」的事实几乎都在工具轮里，而
+/// `Message::text_content` 只认第一个 Text 块：只取 Text 的话整段工具历史
+/// 从摘要输入里消失，摘要因此偏薄，压缩后模型不知道改过哪些文件、跑过什么
+/// 命令，只能重读重跑。单块截断只为控制摘要请求自身的体积
+fn summary_input(messages: &[Message]) -> String {
+    /// 单块进摘要的字符上限
+    const PER_BLOCK_CHARS: usize = 1_200;
+
+    fn clip(s: &str) -> String {
+        if s.chars().count() <= PER_BLOCK_CHARS {
+            return s.to_string();
+        }
+        let head: String = s.chars().take(PER_BLOCK_CHARS).collect();
+        format!("{head}…（截断）")
+    }
+
+    let mut out = String::new();
+    for m in messages {
+        let role = match m.role {
+            wem_protocol::message::Role::User => "user",
+            wem_protocol::message::Role::Assistant => "assistant",
+            wem_protocol::message::Role::System => "system",
+        };
+        for b in &m.content {
+            match b {
+                ContentBlock::Text { text } => {
+                    out.push_str(&format!("{role}: {}\n", clip(text)));
+                }
+                ContentBlock::Thinking { text } => {
+                    out.push_str(&format!("thinking: {}\n", clip(text)));
+                }
+                ContentBlock::ToolUse { name, input, .. } => {
+                    out.push_str(&format!("tool_call {name}: {}\n", clip(&input.to_string())));
+                }
+                ContentBlock::ToolResult {
+                    content, is_error, ..
+                } => {
+                    let tag = if *is_error { "tool_error" } else { "tool_result" };
+                    for sub in content {
+                        match sub {
+                            ContentBlock::Text { text } => {
+                                out.push_str(&format!("{tag}: {}\n", clip(text)));
+                            }
+                            ContentBlock::Image { path } => {
+                                out.push_str(&format!("{tag}: [图片 {path}]\n"));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                ContentBlock::Image { path } => {
+                    out.push_str(&format!("{role}: [图片 {path}]\n"));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// 从消息段提取工具调用涉及的文件路径（去重排序；供摘要的 Files touched 段）
 fn extract_file_paths(messages: &[Message]) -> String {
     use std::collections::BTreeSet;
@@ -171,4 +228,68 @@ fn extract_file_paths(messages: &[Message]) -> String {
         return "(none)".to_string();
     }
     paths.into_iter().collect::<Vec<_>>().join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use wem_protocol::message::Role;
+
+    /// 摘要输入必须包含工具调用与结果：「做过什么」的事实几乎都在工具轮里，
+    /// 而 Message::text_content 只认第一个 Text 块——只取 Text 的话整段工具
+    /// 历史从摘要输入里消失，压缩后模型不知道改过哪些文件、跑过什么命令，
+    /// 只能重读重跑
+    #[test]
+    fn summary_input_includes_tool_activity() {
+        let msgs = vec![
+            Message::user("读一下 a.rs 并改掉那行"),
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::Thinking {
+                        text: "先看看文件".into(),
+                    },
+                    ContentBlock::ToolUse {
+                        id: "t1".into(),
+                        name: "file_read".into(),
+                        input: json!({"path": "a.rs"}),
+                    },
+                ],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "t1".into(),
+                    content: vec![ContentBlock::Text {
+                        text: "  1\thello".into(),
+                    }],
+                    is_error: false,
+                }],
+            },
+        ];
+        let out = summary_input(&msgs);
+        assert!(out.contains("读一下 a.rs"), "{out}");
+        assert!(out.contains("thinking: 先看看文件"), "{out}");
+        assert!(out.contains("tool_call file_read"), "{out}");
+        assert!(out.contains("tool_result: "), "{out}");
+        assert!(out.contains("hello"), "{out}");
+    }
+
+    /// 单块过长要截断（摘要请求自身也可能超窗），但不整块丢
+    #[test]
+    fn summary_input_clips_huge_blocks() {
+        let big = "x".repeat(5_000);
+        let msgs = vec![Message {
+            role: Role::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "t".into(),
+                name: "shell_exec".into(),
+                input: json!({ "command": big }),
+            }],
+        }];
+        let out = summary_input(&msgs);
+        assert!(out.contains("截断"), "超长块要明确标注被截断");
+        assert!(out.chars().count() < 4_000, "截断后不该还是全量");
+    }
 }

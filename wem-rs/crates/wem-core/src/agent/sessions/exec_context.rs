@@ -64,16 +64,25 @@ impl ExecContext {
     /// 配置从流里最后一条 Meta 读），其余照常追加
     pub(crate) fn main_persist_fn(&self, session_id: String) -> PersistFn {
         let history = self.history(&session_id);
+        // 物化只可能发生在首条用户消息上：查一次记住结果，之后每条用户消息
+        // 不再白跑一次 exists 查询。失败不置位——下次还能再试
+        let materialized = std::sync::atomic::AtomicBool::new(false);
         Arc::new(move |actor: &str, event: SessionEvent| {
             let is_user_message = matches!(
                 (&event, actor),
                 (SessionEvent::Message { message, .. }, USER_ACTOR) if message.role == Role::User
             );
             if is_user_message
-                && let Err(e) = history.materialize() {
-                    tracing::warn!("物化会话失败: {e}");
-                    return;
+                && !materialized.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                match history.materialize() {
+                    Ok(()) => materialized.store(true, std::sync::atomic::Ordering::Relaxed),
+                    Err(e) => {
+                        tracing::warn!("物化会话失败: {e}");
+                        return;
+                    }
                 }
+            }
             history.append(actor, &event);
         })
     }

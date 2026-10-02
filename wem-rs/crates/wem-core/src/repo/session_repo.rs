@@ -72,16 +72,16 @@ pub fn append(
     event: &SessionEvent,
     now: &str,
 ) -> Result<i64, rusqlite::Error> {
-    let seq: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(seq), -1) + 1 FROM session_events WHERE session_id = ?1",
-        params![session_id],
-        |row| row.get(0),
-    )?;
     let data = serde_json::to_string(event).unwrap_or_else(|_| "{}".into());
-    conn.execute(
+    // seq 由 INSERT..SELECT 一条语句取（MAX(seq)+1 走 (session_id, seq) 索引）：
+    // 原来查一次再插一次是两次往返，而每个 step 会有好几条事件
+    let seq: i64 = conn.query_row(
         "INSERT INTO session_events (session_id, seq, type, actor, data, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![session_id, seq, event.type_name(), actor, data, now],
+         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4, ?5
+           FROM session_events WHERE session_id = ?1
+         RETURNING seq",
+        params![session_id, event.type_name(), actor, data, now],
+        |row| row.get(0),
     )?;
     // message 事件维护索引行（计数 + 时间戳；首条 user 消息派生 title）
     if let SessionEvent::Message { message, .. } = event {

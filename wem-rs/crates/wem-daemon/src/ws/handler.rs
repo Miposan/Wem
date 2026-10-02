@@ -25,7 +25,7 @@ use wem_core::knowledge::storage::SqliteStore;
 use wem_protocol::event::{AgentEvent, AgentEventNotification};
 use wem_protocol::session::SessionRosterNotification;
 
-use wem_protocol::jsonrpc::{Id, Notification, Request, Response};
+use wem_protocol::jsonrpc::{Id, NotificationRef, Request, Response};
 use super::{agent_rpc, audio_rpc, knowledge_rpc};
 use crate::DaemonState;
 
@@ -43,6 +43,10 @@ pub struct WsState {
     pub next_conn_id: Arc<AtomicUsize>,
     /// 用户设置持久化（settings.get/set RPC；settings.json 在数据目录）
     pub settings: crate::settings::SettingsState,
+    /// 名册变化广播：**算一次**（daemon 侧单一订阅者）后发给各连接。
+    /// 此前每个连接各自订阅变更、各自重算整份 roster——M 个连接就是 M 倍
+    /// 重复计算（锁主 agent runtime + 遍历成员表 + 克隆排序）
+    pub roster_tx: broadcast::Sender<(String, wem_protocol::session::SessionRoster)>,
 }
 
 // ─── socket 生命周期 ─────────────────────────────────────────────
@@ -97,8 +101,7 @@ async fn handle_socket(socket: WebSocket, state: WsState) {
         closed.clone(),
     ));
     tokio::spawn(forward_roster_changes(
-        state.daemon.session_manager.subscribe_roster_changes(),
-        state.daemon.session_manager.clone(),
+        state.roster_tx.subscribe(),
         sink.clone(),
         closed.clone(),
     ));
@@ -127,7 +130,7 @@ async fn forward_agent_events(
             received = events.recv() => match received {
                 Ok((session_id, agent_id, event)) => {
                     let n = AgentEventNotification { session_id, agent_id, event };
-                    if notify(&sink, "agent.event", &n).await.is_err() {
+                    if notify(&sink, wem_protocol::rpc::notifications::AGENT_EVENT, &n).await.is_err() {
                         break;
                     }
                 }
@@ -139,20 +142,18 @@ async fn forward_agent_events(
     }
 }
 
-/// roster 变化转发任务：名册变更广播 → 重算该会话 roster → 本连接的
-/// session.roster notification。执行单元条的数据源——集合一变客户端即更新，
-/// 不用轮询。变化密集时按到达顺序逐条推（客户端替换式消费，重复无害）
+/// roster 变化转发任务：把**已算好**的名册推给本连接。名册在 daemon 侧
+/// 由单一订阅者算一次（见 spawn_roster_fanout），这里是纯转发——此前每个
+/// 连接各自算一遍，M 个连接 M 倍重复
 async fn forward_roster_changes(
-    mut changes: broadcast::Receiver<String>,
-    sessions: Arc<SessionManager>,
+    mut rosters: broadcast::Receiver<(String, wem_protocol::session::SessionRoster)>,
     sink: WsSink,
     closed: CancellationToken,
 ) {
     loop {
         tokio::select! {
-            received = changes.recv() => match received {
-                Ok(session_id) => {
-                    let Some(roster) = sessions.session_roster(&session_id).await else { continue };
+            received = rosters.recv() => match received {
+                Ok((session_id, roster)) => {
                     let n = SessionRosterNotification { session_id, roster };
                     if notify(&sink, "session.roster", &n).await.is_err() {
                         break;
@@ -164,6 +165,29 @@ async fn forward_roster_changes(
             _ = closed.cancelled() => break,
         }
     }
+}
+
+/// 名册扇出：订阅名册变更，**算一次**，广播给各连接的转发任务。
+/// 与 agent 事件同构的处理（事件也是算一次、每连接转发）
+pub fn spawn_roster_fanout(
+    sessions: Arc<SessionManager>,
+    tx: broadcast::Sender<(String, wem_protocol::session::SessionRoster)>,
+) {
+    let mut changes = sessions.subscribe_roster_changes();
+    tokio::spawn(async move {
+        loop {
+            match changes.recv().await {
+                Ok(session_id) => {
+                    if let Some(roster) = sessions.session_roster(&session_id).await {
+                        let _ = tx.send((session_id, roster));
+                    }
+                }
+                // 变化密集时落后：丢的是中间态（客户端替换式消费，最新一条到达即正确）
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+    });
 }
 
 async fn handle_text(text: &str, state: &WsState, sink: &WsSink) {
@@ -182,25 +206,60 @@ async fn handle_text(text: &str, state: &WsState, sink: &WsSink) {
     reply(sink, resp).await;
 }
 
-/// method 总路由：会话命名空间（agent_rpc 内部再分 sessions/session/agent）
-/// 与 knowledge 命名空间。
+/// 方法名 → 命名空间（唯一的路由判据）。名字一律来自 wem_protocol::rpc::methods：
+/// 客户端与 daemon 共用同一份常量，改名不会再各改一半（出过一次：客户端发
+/// `session.create`、daemon 只认 `sessions.create`，建会话静默失败）
+fn namespace_of(method: &str) -> Option<&'static str> {
+    use wem_protocol::rpc::methods as m;
+    if method.starts_with(m::SETTINGS_PREFIX) {
+        Some("settings")
+    } else if method.starts_with(m::AUDIO_PREFIX) {
+        Some("audio")
+    } else if method.starts_with(m::SESSIONS_PREFIX)
+        || method.starts_with(m::SESSION_PREFIX)
+        || method.starts_with(m::AGENT_PREFIX)
+        || method == m::PROJECTS_LIST
+        || method == m::SERVER_INFO
+    {
+        Some("agent")
+    } else if method.starts_with(m::DOCUMENTS_PREFIX) {
+        Some("documents")
+    } else if method.starts_with(m::BLOCKS_PREFIX) {
+        Some("blocks")
+    } else {
+        None
+    }
+}
+
+/// method 总路由：按命名空间分派（判据见 namespace_of）
 async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
     let id = req.id.clone();
-    let result = if let Some(method) = req.method.strip_prefix("settings.") {
-        crate::settings::handle(method, &req.params, &state.settings)
-    } else if let Some(method) = req.method.strip_prefix("audio.") {
-        audio_rpc::handle(method, &req.params, &state.daemon).await
-    } else if req.method.starts_with("session")
-        || req.method.starts_with("agent.")
-        || req.method.starts_with("projects.")
-    {
-        agent_rpc::handle(&req.method, &req.params, state, sink).await
-    } else if let Some(method) = req.method.strip_prefix("documents.") {
-        knowledge_rpc::handle_document(method, &req.params, state).await
-    } else if let Some(method) = req.method.strip_prefix("blocks.") {
-        knowledge_rpc::handle_block(method, &req.params, state).await
-    } else {
-        Err(AppError::BadRequest(format!("未知 method: {}（METHOD_NOT_FOUND）", req.method)))
+    let result = match namespace_of(&req.method) {
+        Some("settings") => crate::settings::handle(
+            req.method.strip_prefix(wem_protocol::rpc::methods::SETTINGS_PREFIX).unwrap_or(""),
+            &req.params,
+            &state.settings,
+        ),
+        Some("audio") => {
+            audio_rpc::handle(
+                req.method.strip_prefix(wem_protocol::rpc::methods::AUDIO_PREFIX).unwrap_or(""),
+                &req.params,
+                &state.daemon,
+            )
+            .await
+        }
+        Some("agent") => agent_rpc::handle(&req.method, &req.params, state, sink).await,
+        // 传**全名**（与 agent 组一致）：各组内的臂比的是全名常量，
+        // 剥前缀再比全名会永远不命中——曾经这么错过一次，documents.* /
+        // blocks.* 全部报「未知 method」
+        Some("documents") => {
+            knowledge_rpc::handle_document(&req.method, &req.params, state).await
+        }
+        Some("blocks") => knowledge_rpc::handle_block(&req.method, &req.params, state).await,
+        _ => Err(AppError::BadRequest(format!(
+            "未知 method: {}（METHOD_NOT_FOUND）",
+            req.method
+        ))),
     };
 
     match result {
@@ -280,8 +339,9 @@ pub(crate) async fn notify<T: serde::Serialize>(
     method: &str,
     params: &T,
 ) -> Result<(), axum::Error> {
-    let n = Notification::new(method, serde_json::to_value(params).unwrap_or_default());
-    let text = serde_json::to_string(&n).unwrap_or_default();
+    // 一次序列化：参数直接内联进通知（此前先 to_value 建 Value 树、再
+    // to_string 遍历它——每条通知每连接两遍分配）
+    let text = serde_json::to_string(&NotificationRef::new(method, params)).unwrap_or_default();
     sink.lock().await.send(Message::Text(text.into())).await
 }
 
@@ -316,7 +376,7 @@ pub(crate) async fn push_chat(
         };
         let _ = notify(
             &sink,
-            "agent.error",
+            wem_protocol::rpc::notifications::AGENT_ERROR,
             &json!({ "session_id": session_id, "error": msg }),
         )
         .await;
@@ -325,7 +385,19 @@ pub(crate) async fn push_chat(
 
 #[cfg(test)]
 mod tests {
-    use super::origin_allowed;
+    use super::{namespace_of, origin_allowed};
+
+    /// 协议表里的每个方法名都要能落到一个命名空间：方法名漂移吃过两次
+    ///（客户端发 `session.create`／`sessions.search`，daemon 只认
+    /// `sessions.create`／`session.search`），症状都是静默失败。名字现在两边
+    /// 共用 wem_protocol::rpc::methods，这条测试盯「表里有名字、daemon 没路由」
+    #[test]
+    fn every_protocol_method_has_a_namespace() {
+        for m in wem_protocol::rpc::methods::ALL {
+            assert!(namespace_of(m).is_some(), "没有路由归属: {m}");
+        }
+        assert!(namespace_of("nonsense.method").is_none(), "无关方法不该被路由");
+    }
 
     /// Origin 三形态：本机来源放行（dev localhost / loadFile file:// /
     /// webview 前缀），外部网页拒绝

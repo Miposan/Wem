@@ -1424,6 +1424,37 @@ let a = 1;
         assert!(!lines[first + 1].starts_with("  ⎿"), "续行不重复连接符");
     }
 
+    /// 折叠态的摘要行优先用**工具自报的 summary**（模型给的一句话说明由它带
+    /// 上来），拿不到才退回按工具名算——这是「自然语言说明」在卡片上显形的
+    /// 那条路径，它一断，用户看到的就是裸命令
+    #[tokio::test]
+    async fn folded_card_prefers_tool_reported_summary() {
+        let mut app = test_app().await;
+        app.main.chat.push_entry(ChatEntry::ToolCard {
+            id: "t1".into(),
+            name: "shell_exec".into(),
+            args_summary: "cargo test --all".into(),
+            status: ToolCallStatus::Done,
+            result: Some("ok".into()),
+            summary: Some("完成：跑一遍测试".into()),
+            progress: None,
+            started: std::time::Instant::now(),
+        });
+        let lines: Vec<String> = build_entries_lines(&app.main.chat, 0, 80)
+            .lines
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert!(
+            lines.iter().any(|l| l.contains("跑一遍测试")),
+            "折叠摘要行应显示模型给的一句话说明: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("cargo test --all")),
+            "标题仍保留命令本身: {lines:?}"
+        );
+    }
+
     #[tokio::test]
     async fn render_fills_tool_click_rows() {
         let mut app = test_app().await;

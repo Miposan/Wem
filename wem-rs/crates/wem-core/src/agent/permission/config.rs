@@ -18,7 +18,7 @@ use super::rule::parse_rule;
 /// ```json
 /// {
 ///   "mode": "bypass",
-///   "deny":  ["Bash(rm -rf:*)", "Read(.env)"],
+///   "deny":  ["shell_exec(rm -rf:*)", "file_read(.env)"],
 ///   "ask":   ["Bash(npm publish:*)"]
 /// }
 /// ```

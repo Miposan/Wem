@@ -65,7 +65,6 @@ impl ToolRegistry {
         reg.register_filesystem_tools();
         reg.register_search_tools();
         reg.register_shell_tools();
-        reg.register_exec_tools();
         reg.register_knowledge_tools();
         reg.register(Arc::new(super::current_time::CurrentTime));
         reg.register(Arc::new(super::plan_ops::UpdatePlan));
@@ -125,11 +124,6 @@ impl ToolRegistry {
 
     fn register_shell_tools(&mut self) {
         self.register_shell(super::shell_ops::ShellExec);
-    }
-
-    fn register_exec_tools(&mut self) {
-        self.register_shell(super::exec_ops::ExecCommand);
-        self.register(Arc::new(super::exec_ops::WriteStdin));
     }
 
     fn register_knowledge_tools(&mut self) {

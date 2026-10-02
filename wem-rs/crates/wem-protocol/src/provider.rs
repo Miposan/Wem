@@ -21,6 +21,26 @@ pub enum WireApi {
     Responses,
 }
 
+impl WireApi {
+    /// 全部变体（客户端做 ←→ 切换、表单校验用它，别再手抄一份）
+    pub const ALL: [WireApi; 3] = [WireApi::Chat, WireApi::Responses, WireApi::AnthropicMessages];
+
+    /// 线上的名字（= serde 名）。展示层要这个名字，且必须与序列化一致——
+    /// 有两处手抄的年代，加了新协议不会有人提醒
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WireApi::Chat => "chat",
+            WireApi::Responses => "responses",
+            WireApi::AnthropicMessages => "anthropic_messages",
+        }
+    }
+
+    /// 名字 → 变体（表单读回时用）
+    pub fn from_str_name(name: &str) -> Option<Self> {
+        WireApi::ALL.into_iter().find(|w| w.as_str() == name)
+    }
+}
+
 // ─── 模型条目（models 列表元素）──────────────────────────────
 
 /// 端点可用模型的配置条目。两种写法（serde untagged）：
@@ -253,6 +273,20 @@ impl ProviderInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `as_str` 与 serde 名必须逐字一致（展示层与线上协议用的是同一个名字）
+    #[test]
+    fn wire_api_names_match_serde() {
+        for w in WireApi::ALL {
+            assert_eq!(
+                serde_json::to_value(w).unwrap(),
+                serde_json::json!(w.as_str()),
+                "{w:?}"
+            );
+            assert_eq!(WireApi::from_str_name(w.as_str()), Some(w));
+        }
+        assert_eq!(WireApi::from_str_name("nonsense"), None);
+    }
 
     fn info() -> ProviderInfo {
         ProviderInfo {

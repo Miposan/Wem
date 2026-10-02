@@ -56,7 +56,7 @@ pub type SnapshotSink = Arc<dyn Fn(&std::path::Path) + Send + Sync>;
 
 /// 执行链注入的共享设施
 pub struct ToolResources {
-    /// 持久进程管理（exec_command / write_stdin / task_output 用）
+    /// 持久进程管理（shell_exec 的 process_id 分支 / task_output 用）
     pub exec: Arc<ExecManager>,
     /// 后台任务管理（shell_exec 的 run_in_background / task_terminate 用）
     pub background: Arc<BackgroundTaskManager>,

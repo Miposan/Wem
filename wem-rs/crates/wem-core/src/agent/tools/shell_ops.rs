@@ -37,15 +37,38 @@ pub struct ShellExec;
 
 #[derive(Deserialize, JsonSchema)]
 struct ShellExecArgs {
-    /// Shell command to execute
-    command: String,
-    /// Timeout in seconds (default 30, capped at 300)
+    /// Shell command to execute. Required to start a new command; omit when
+    /// continuing an existing process with `process_id`.
+    #[serde(default)]
+    command: Option<String>,
+    /// One-line natural-language description of what this command does and why,
+    /// shown to the user in the tool card (e.g. "Run the test suite",
+    /// "List files under src/"). Write it in the user's language, describe the
+    /// intent — not the syntax. Keep it under ~10 words. Fill it when starting
+    /// a command.
+    #[serde(default)]
+    description: Option<String>,
+    /// Continue an existing process (handle returned by an earlier call):
+    /// returns its new output since the last read. Combine with `stdin` to also
+    /// write input to it (answering a prompt, driving a REPL).
+    #[serde(default)]
+    process_id: Option<u64>,
+    /// Text written to the process stdin before reading (needs `process_id`).
+    /// Newline is NOT added automatically — include "\n" to submit a line.
+    #[serde(default)]
+    stdin: Option<String>,
+    /// Seconds to wait for a new command (default 30, capped at 300). On timeout
+    /// the process is killed.
     #[serde(default)]
     timeout_secs: Option<u64>,
-    /// Run in background and return immediately with a task id.
-    /// A completion notice with output tail arrives when the command finishes.
+    /// Start the command and return a process handle immediately instead of
+    /// waiting. Read output later with `process_id` (or `task_output`).
     #[serde(default)]
     run_in_background: bool,
+    /// Working directory (relative to the session working dir, or absolute).
+    /// Default: session working dir.
+    #[serde(default)]
+    workdir: Option<String>,
 }
 
 /// 配置的 shell 覆盖（wem.json [agent].shell；init 时注入一次——变更需重启）。
@@ -94,9 +117,17 @@ impl Tool for ShellExec {
     fn description(&self) -> &str { "Execute a shell command and return output" }
     fn input_schema(&self) -> serde_json::Value { schema_for::<ShellExecArgs>() }
     fn prompt(&self) -> &str {
-        "Execute a shell command and return output.\n\
+        "Run a shell command, or continue one that is already running.\n\
+         **Three uses** (all through this one tool):\n\
+         - `command` — run a command and wait for it (default 30s; on timeout it is killed).\n\
+         - `command` + `run_in_background: true` — start it and return a handle immediately;\n\
+           read output later with `process_id`, and a completion notice arrives when it ends.\n\
+         - `process_id` (+ optional `stdin`) — read the process's new output; with `stdin`\n\
+           you can answer an interactive prompt or drive a REPL / debugger.\n\
          **When to use**: Build tools, package managers, git, or other CLI utilities.\n\
          **Tips**:\n\
+         - Always fill `description`: one short line in the user's language saying what the\n\
+           command does and why (it is what the user reads in the UI, instead of raw shell).\n\
          - Working directory is the session's working dir.\n\
          - Default shell: `sh` on Unix, **PowerShell on Windows** — write commands in the\n\
            corresponding syntax (e.g. on Windows use `$_.Name` in ForEach-Object).\n\
@@ -110,6 +141,17 @@ impl Tool for ShellExec {
     }
 
     fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
+        // 模型给的「一句话说明」优先：卡片标题是命令，摘要行说人话——
+        // 收起状态下用户读到的就是这一行
+        if let Some(desc) = args
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let label = if result.is_error() { "失败" } else { "完成" };
+            return format!("{label}：{desc}");
+        }
         let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("?");
         let head = cmd.floor_char_boundary(cmd.len().min(60));
         let label = if result.is_error() { "失败" } else { "完成" };
@@ -122,12 +164,32 @@ impl Tool for ShellExec {
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
 
+        // 一、续读 / 写输入：给了 process_id 就是操作已有进程（不再起新进程，
+        // 也不再过危险判定——命令在起它的那一次已经判定过了）
+        if let Some(pid) = args.process_id {
+            return continue_process(pid, args.stdin.as_deref(), ctx).await;
+        }
+
+        // 二、起新命令：command 必填
+        let command = args
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string);
+        let Some(command) = command else {
+            return ToolResult::error(
+                "给 command 起一条新命令，或用 process_id 续读已有进程".to_string(),
+            );
+        };
+
         // 后台模式：spawn 后立即返回 task_id，完成时通知（状态经 task_list、输出经 task_output 查）。
         // 持会话令牌（02 阶段四）：轮级中断/主 agent 让出不带走后台任务，
         // 会话销毁时任务随会话终止
         if args.run_in_background {
             let task_id = ctx.resources.background.spawn(
-                args.command.clone(),
+                command.clone(),
+                args.description.clone(),
                 ctx.ident.session_id.clone(),
                 &ctx.env.working_dir,
                 ctx.env.session_cancel.clone(),
@@ -139,7 +201,19 @@ impl Tool for ShellExec {
 
         // 超时钳制到上限：模型设超长 timeout_secs 不再合法（见 MAX_TIMEOUT_SECS）
         let timeout = tokio::time::Duration::from_secs(args.timeout_secs.unwrap_or(30).min(MAX_TIMEOUT_SECS));
-        let mut cmd = build_shell_command(&args.command, &ctx.env.working_dir);
+        // 工作目录：给了就按它（相对路径相对会话工作目录），否则会话工作目录
+        let workdir = match args.workdir.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+            Some(w) => {
+                let p = std::path::Path::new(w);
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    ctx.env.working_dir.join(p)
+                }
+            }
+            None => ctx.env.working_dir.clone(),
+        };
+        let mut cmd = build_shell_command(&command, &workdir);
         cmd.stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
 
@@ -191,8 +265,77 @@ impl Tool for ShellExec {
     }
 }
 
+/// 续读 / 写输入：作用于持久进程执行器里已登记的进程。返回这次读到的新输出
+/// （stdin 先写后读）。原 exec_command / write_stdin 两条工具的能力，现在由
+/// 同一条命令工具的 process_id / stdin 参数承担
+async fn continue_process(pid: u64, stdin: Option<&str>, ctx: &ToolContext) -> ToolResult {
+    let Some(proc) = ctx.resources.exec.get(pid) else {
+        return ToolResult::soft_error(format!(
+            "process_id {pid} 不存在（已结束或被清理）"
+        ));
+    };
+    match proc.write_stdin(stdin.unwrap_or("")).await {
+        Ok(out) => ToolResult::ok(serde_json::to_string(&out).unwrap_or_default()),
+        Err(e) => ToolResult::soft_error(e),
+    }
+}
+
 impl ShellTool for ShellExec {
     fn command_target(&self, args: &serde_json::Value) -> Option<String> {
         extract_command(args)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::tools::Tool;
+
+    /// 命令只有一条工具：exec_command / write_stdin 已并入 shell_exec。
+    /// 工具名越少，模型选择越少、请求前缀越稳
+    #[test]
+    fn shell_tool_family_is_one_name() {
+        let names = crate::agent::tools::ToolRegistry::new().all_names();
+        assert!(names.iter().any(|n| n == "shell_exec"));
+        for gone in ["exec_command", "write_stdin"] {
+            assert!(
+                !names.iter().any(|n| n == gone),
+                "{gone} 应已退役，实际工具表: {names:?}"
+            );
+        }
+    }
+
+    /// 命令只有这一条工具：三种用法（跑一条 / 后台 / 续读写输入）都在它的
+    /// 参数面上。command 因此**不是必填**——续读时只给 process_id
+    #[test]
+    fn unified_schema_covers_all_three_uses() {
+        let schema = ShellExec.input_schema();
+        let props = schema.get("properties").expect("有 properties");
+        for key in [
+            "command",
+            "description",
+            "process_id",
+            "stdin",
+            "timeout_secs",
+            "run_in_background",
+            "workdir",
+        ] {
+            assert!(props.get(key).is_some(), "schema 少了 {key}: {props}");
+        }
+        let required = schema.get("required").and_then(|r| r.as_array());
+        assert!(
+            required.is_none_or(|r| !r.iter().any(|v| v == "command")),
+            "command 不该是必填（续读调用只给 process_id）"
+        );
+    }
+
+    /// 既没给 command 也没给 process_id：说清楚该怎么调，不要静默
+    #[tokio::test]
+    async fn call_without_command_or_process_id_is_explained() {
+        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir(), None);
+        let out = ShellExec.execute(serde_json::json!({}), &ctx).await;
+        let text = format!("{out:?}");
+        assert!(text.contains("command"), "错误要说清两种用法: {text}");
+        assert!(text.contains("process_id"), "{text}");
     }
 }

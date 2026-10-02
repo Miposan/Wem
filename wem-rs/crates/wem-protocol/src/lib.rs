@@ -20,6 +20,7 @@ pub mod jsonrpc;
 pub mod knowledge;
 pub mod message;
 pub mod permission;
+pub mod rpc;
 pub mod project;
 pub mod provider;
 pub mod session;

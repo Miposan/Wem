@@ -130,28 +130,28 @@ pub(super) async fn handle_document(
 ) -> Result<Value, AppError> {
     let store = &state.store;
     match method {
-        "list" => to_value(json!({ "documents": store.list_all_documents()? })),
-        "create" => {
+        wem_protocol::rpc::methods::DOCUMENTS_LIST => to_value(json!({ "documents": store.list_all_documents()? })),
+        wem_protocol::rpc::methods::DOCUMENTS_CREATE => {
             let p: CreateDocumentParams = decode(params)?;
             let doc = build_document(p);
             store.create_document(&doc)?;
             to_value(doc)
         }
-        "get" => {
+        wem_protocol::rpc::methods::DOCUMENTS_GET => {
             let p: IdParams = decode(params)?;
             to_value(json!({ "document": store.get_document(&p.id)? }))
         }
-        "rename" => {
+        wem_protocol::rpc::methods::DOCUMENTS_RENAME => {
             let p: RenameDocumentParams = decode(params)?;
             store.rename_document(&p.id, &p.title)?;
             to_value(json!({ "ok": true }))
         }
-        "move" => {
+        wem_protocol::rpc::methods::DOCUMENTS_MOVE => {
             let p: MoveDocumentParams = decode(params)?;
             store.move_document(&p.id, p.parent.as_deref())?;
             to_value(json!({ "ok": true }))
         }
-        "delete" => {
+        wem_protocol::rpc::methods::DOCUMENTS_DELETE => {
             let p: IdParams = decode(params)?;
             store.delete_document(&p.id)?;
             to_value(json!({ "ok": true }))
@@ -172,20 +172,20 @@ pub(super) async fn handle_block(
 ) -> Result<Value, AppError> {
     let store = &state.store;
     match method {
-        "list" => {
+        wem_protocol::rpc::methods::BLOCKS_LIST => {
             let p: DocIdParams = decode(params)?;
             to_value(json!({ "blocks": store.list_blocks(&p.doc_id)? }))
         }
-        "search" => {
+        wem_protocol::rpc::methods::BLOCKS_SEARCH => {
             let p: SearchParams = decode(params)?;
             let blocks = store.search_blocks(&p.query, p.doc_id.as_deref(), p.limit.unwrap_or(DEFAULT_SEARCH_LIMIT))?;
             to_value(json!({ "blocks": blocks }))
         }
-        "get" => {
+        wem_protocol::rpc::methods::BLOCKS_GET => {
             let p: BlockIdParams = decode(params)?;
             to_value(json!({ "block": store.get_block(&p.doc_id, &p.block_id)? }))
         }
-        "create" => {
+        wem_protocol::rpc::methods::BLOCKS_CREATE => {
             let p: CreateBlockParams = decode(params)?;
             // 定位创建（平铺语义：after/before 重排线性位置，None = append 末尾）。
             // 校验 + 落库 + move + 回读最终 sort 都在 store 层。
@@ -195,12 +195,12 @@ pub(super) async fn handle_block(
             let created = store.create_block_at(&block, after.as_deref(), before.as_deref())?;
             to_value(created)
         }
-        "update_content" => {
+        wem_protocol::rpc::methods::BLOCKS_UPDATE_CONTENT => {
             let p: UpdateBlockContentParams = decode(params)?;
             store.update_block_content(&p.doc_id, &p.block_id, &p.content)?;
             to_value(json!({ "ok": true }))
         }
-        "update" => {
+        wem_protocol::rpc::methods::BLOCKS_UPDATE => {
             let p: UpdateBlockParams = decode(params)?;
             let block_type: Option<BlockType> = match &p.block_type {
                 Some(bt) => Some(BlockType::from_tag(bt)
@@ -217,7 +217,7 @@ pub(super) async fn handle_block(
             )?;
             to_value(json!({ "ok": true }))
         }
-        "move" => {
+        wem_protocol::rpc::methods::BLOCKS_MOVE => {
             let p: MoveBlockParams = decode(params)?;
             // 平铺语义：只重排线性位置（after/before），列表嵌套由 indent 表达
             let target = match (p.after.as_deref(), p.before.as_deref()) {
@@ -232,12 +232,12 @@ pub(super) async fn handle_block(
             }
             to_value(json!({ "ok": true }))
         }
-        "delete" => {
+        wem_protocol::rpc::methods::BLOCKS_DELETE => {
             let p: BlockIdParams = decode(params)?;
             store.delete_block(&p.doc_id, &p.block_id)?;
             to_value(json!({ "ok": true }))
         }
-        "replace_all" => {
+        wem_protocol::rpc::methods::BLOCKS_REPLACE_ALL => {
             let p: ReplaceBlocksParams = decode(params)?;
             store.replace_doc_blocks(&p.doc_id, &p.blocks)?;
             to_value(json!({ "ok": true }))

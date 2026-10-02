@@ -779,20 +779,23 @@ impl AgentLoop {
     async fn stream_model_response(&self, input: &StepInput) -> Result<ModelOutput, AgentError> {
         // provider 从 StepInput 拿（为什么不现查：见其字段注释）；
         // None = 模型未注册，这里报错
-        let model_name = input.model.clone();
+        let model_name = input.model.as_str();
         let provider = input.provider.clone().ok_or_else(|| {
             AgentError::ProviderError(format!(
                 "模型 '{}' 未注册（无对应 provider 端点）",
                 model_name
             ))
         })?;
-        // 上下文从组装产物整体取（ContextManager 是唯一出口）
-        let system = input.context.system.clone();
-        let messages = input.context.messages.clone();
-        let tool_defs = input.context.tool_defs.clone();
+        // 上下文**借用**组装产物（ContextManager 是唯一出口）。此前这里整份
+        // clone 一遍 system/messages/tool_defs，重试闭包里每次尝试再 clone
+        // 一遍——一份几百 KB 的上下文每步白拷两三遍。provider.stream 收的是
+        // 引用，闭包捕获引用即可（返回的 stream 是 'static，借用不外逃）
+        let system = &input.context.system;
+        let messages = &input.context.messages;
+        let tool_defs = &input.context.tool_defs;
         let temperature = input.temperature;
         let model = model_name;
-        let overrides = input.overrides.clone();
+        let overrides = input.overrides.as_ref();
 
         // 建立 + 读流（06-resilience 设计二的落点）：
         // - 建立失败：可重试错误按策略重试；超长错误上抛给 run 层兜底恢复
@@ -802,14 +805,12 @@ impl AgentLoop {
         let mut attempt = 0u32;
         let (text_response, thinking_response, tool_calls, usage) = loop {
             let mut stream = match retry::retry(&self.retry_policy, || {
+                // 每次尝试只 clone Arc（provider），上下文按引用传——
+                // 重试不该把整份上下文再拷一遍
                 let p = provider.clone();
-                let msgs = messages.clone();
-                let tools = tool_defs.clone();
-                let sys = system.clone();
-                let m = model.clone();
-                let o = overrides.clone();
                 Box::pin(async move {
-                    p.stream(&sys, &msgs, &tools, temperature, Some(m.as_str()), o.as_ref()).await
+                    p.stream(system, messages, tool_defs, temperature, Some(model), overrides)
+                        .await
                 })
             })
             .await

@@ -15,7 +15,9 @@ use wem_protocol::context::ViewedMessage;
 use wem_protocol::message::{ContentBlock, Role};
 use wem_protocol::session::MessageSource;
 
-/// Tool result 截断阈值：随上下文窗口分档（窗口大小的派生函数，不暴露配置）
+/// Tool result 截断阈值（**字节**）：随上下文窗口分档（窗口大小的派生函数，
+/// 不暴露配置）。注意单位是字节——早先这里与调用侧的口径都含糊，实际
+/// 8_000 字节对 ASCII 约 2k token、对中文约 2.7k token
 fn tool_result_limit(max_tokens: u32) -> usize {
     match max_tokens {
         0..=50_000 => 4_000,
@@ -44,7 +46,9 @@ pub(crate) fn truncate_tool_results(viewed: &mut [ViewedMessage], max_tokens: u3
                         if text.len() > remaining {
                             let original_len = text.len();
                             text.truncate(text.floor_char_boundary(remaining));
-                            text.push_str(&format!("\n[truncated from {original_len} chars]"));
+                            text.push_str(&format!(
+                                "\n[truncated: {original_len} bytes, kept {remaining}]"
+                            ));
                             used = limit; // 预算耗尽，后续 Text 子块清空
                         } else {
                             used += text.len();
@@ -201,7 +205,7 @@ mod tests {
         };
         let ContentBlock::Text { text } = &content[0] else { panic!("首块应是 Text") };
         assert!(text.len() < 10_000, "超长 Text 应被截断");
-        assert!(text.contains("[truncated from"), "应标注截断");
+        assert!(text.contains("[truncated:"), "应标注截断");
         assert!(matches!(content[1], ContentBlock::Image { .. }), "Image 块不截");
         let ContentBlock::Text { text } = &msgs[1].message.content[0] else { panic!() };
         assert_eq!(text.len(), 10_000, "User 来源的消息不截");

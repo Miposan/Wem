@@ -4,7 +4,7 @@
 //! 设计蓝图见 docs/07-context-manager.md。
 //!
 //! 模块组织：
-//! - manager — ContextManager 实体 + 组装请求/产物类型（门面方法转发到管线）
+//! - manager — ContextManager 实体 + 组装请求/产物类型 + 环境快照比对（门面方法转发到管线）
 //! - pipeline — assemble 组装管线（基底/环境/历史分层 + 预算仲裁）
 //! - system — system prompt 组装（模板编排归上下文管理域；文案在 prompt）
 //! - compact — 压缩（LLM 摘要 + boundary 追加；吸收原 compressor.rs）
@@ -28,5 +28,6 @@ mod validate;
 pub use environment::{EnvironmentSnapshot, collect_environment};
 pub(crate) use background::{schedule_compact, BackgroundCompactJob};
 pub use manager::{AssembledContext, AssembleRequest, ContextManager};
+pub(crate) use manager::EnvironmentDelta;
 pub(crate) use prompt::sub_agent_identity_section;
 pub use usage::{UsageSnapshot, estimate_tokens};

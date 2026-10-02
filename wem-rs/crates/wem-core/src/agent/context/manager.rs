@@ -91,6 +91,16 @@ pub struct ContextManager {
     project_doc: Option<String>,
 }
 
+/// 环境快照比对结果（ContextManager::observe_environment 的返回值）
+pub(crate) enum EnvironmentDelta {
+    /// 首次见到环境：调用方把快照段拼进 system 尾部
+    First,
+    /// 环境变了：调用方把 update 文本注入消息流（不落账本）
+    Changed(String),
+    /// 没变：什么都不做
+    Unchanged,
+}
+
 impl ContextManager {
     /// 窗口上限初始为全局默认；loop_runner 每轮组装前按当前模型声明
     /// 重设（set_window_for_model）——窗口是模型属性，不是会话属性
@@ -302,24 +312,25 @@ impl ContextManager {
             .unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS);
     }
 
-    /// 环境变化检测（pipeline 内部用）：对比上轮快照，变了返回（新快照, update 文本）
-    pub(crate) fn diff_environment(
+    /// 环境快照比对（pipeline 每步调一次）：首次建基线、变了给注入文本、
+    /// 没变什么都不做。
+    ///
+    /// **基线必须在这里建立**：此前是调用方先问 `has_environment_baseline`
+    /// 再决定「首次进 system / 之后走注入」，而基线只在 diff 分支里赋值——
+    /// 于是基线永远不存在，每步都把**当前**环境重拼进 system 尾部（system 是
+    /// 整段请求的字节前缀，尾部一变后面所有历史的缓存全废），注入分支成了
+    /// 死代码。状态机收进这一个方法，调用方没法写错
+    pub(crate) fn observe_environment(
         &mut self,
         next: &EnvironmentSnapshot,
-    ) -> Option<String> {
-        let changed = self.last_environment.as_ref() != Some(next);
-        if changed {
-            let update = next.update_section();
-            self.last_environment = Some(next.clone());
-            Some(update)
-        } else {
-            None
-        }
-    }
-
-    /// 是否已见过环境（首次 → 进 system 快照；否则走 update 通道）
-    pub(crate) fn has_environment_baseline(&self) -> bool {
-        self.last_environment.is_some()
+    ) -> EnvironmentDelta {
+        let delta = match &self.last_environment {
+            None => EnvironmentDelta::First,
+            Some(prev) if prev != next => EnvironmentDelta::Changed(next.update_section()),
+            Some(_) => return EnvironmentDelta::Unchanged,
+        };
+        self.last_environment = Some(next.clone());
+        delta
     }
 
     /// 压缩（compact 模块入口）：追加 boundary（账本）+ 折叠内存上下文
@@ -346,6 +357,45 @@ mod tests {
 
     fn cm_with(policy: ContextPolicy) -> ContextManager {
         ContextManager::with_max(policy, 1000)
+    }
+
+    /// 环境比对的状态机：首次建基线（调用方把快照拼进 system），之后只有
+    /// **变化**才给注入文本。
+    ///
+    /// 曾经基线只在「变化分支」里赋值而该分支要求基线已存在——基线永远建不
+    /// 起来，每步都把当前环境重拼进 system 尾部（system 是请求前缀，尾部一
+    /// 变，后面所有历史的前缀缓存全废），注入分支成了死代码
+    #[test]
+    fn environment_baseline_is_established_on_first_observation() {
+        let mut cm = cm_with(ContextPolicy::default());
+        let env = EnvironmentSnapshot {
+            working_dir: "/p".into(),
+            git_branch: Some("main".into()),
+            git_dirty: 0,
+            ..Default::default()
+        };
+        assert!(matches!(
+            cm.observe_environment(&env),
+            EnvironmentDelta::First
+        ));
+        // 同一份快照：不再产生注入，也不再进 system
+        assert!(matches!(
+            cm.observe_environment(&env),
+            EnvironmentDelta::Unchanged
+        ));
+        // 变了：给注入文本，并更新基线
+        let dirty = EnvironmentSnapshot {
+            git_dirty: 3,
+            ..env.clone()
+        };
+        assert!(matches!(
+            cm.observe_environment(&dirty),
+            EnvironmentDelta::Changed(_)
+        ));
+        assert!(matches!(
+            cm.observe_environment(&dirty),
+            EnvironmentDelta::Unchanged
+        ));
     }
 
     #[test]

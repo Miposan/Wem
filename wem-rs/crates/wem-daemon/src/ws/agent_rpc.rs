@@ -188,12 +188,12 @@ pub(super) async fn handle(
     sink: &WsSink,
 ) -> Result<Value, AppError> {
     // ─── 会话生命周期（sessions.*）────────────────────────
-    if let Some(m) = method.strip_prefix("sessions.") {
-        return handle_sessions(m, params, state).await;
+    if method.starts_with(wem_protocol::rpc::methods::SESSIONS_PREFIX) {
+        return handle_sessions(method, params, state).await;
     }
     // ─── 会话内操作（session.*）─────────────────────────────
-    if let Some(m) = method.strip_prefix("session.") {
-        return handle_session(m, params, state, sink).await;
+    if method.starts_with(wem_protocol::rpc::methods::SESSION_PREFIX) {
+        return handle_session(method, params, state, sink).await;
     }
     // ─── agent 级信息（agent.*：模型/统计/配置）───────────────
     let hub = &state.daemon.session_manager;
@@ -309,7 +309,7 @@ async fn handle_sessions(
 ) -> Result<Value, AppError> {
     let hub = &state.daemon.session_manager;
     match method {
-        "create" => {
+        wem_protocol::rpc::methods::SESSIONS_CREATE => {
             let r: CreateSessionRequest = decode(params)?;
             let mut config: wem_protocol::session::AgentConfig = r.into();
             // 会话默认值（wem.json [agent] 启动快照；会话级未显式指定时填）
@@ -329,12 +329,12 @@ async fn handle_sessions(
             let id = hub.create_session(config);
             to_value(json!({ "session_id": id }))
         }
-        "list" => {
+        wem_protocol::rpc::methods::SESSIONS_LIST => {
             let p: ListSessionsParams = decode(params).unwrap_or_default();
             let ws = p.workspace.as_deref().filter(|w| !w.is_empty());
             to_value(json!({ "sessions": hub.list_session_summaries(ws) }))
         }
-        "get" => {
+        wem_protocol::rpc::methods::SESSIONS_GET => {
             let p: SessionIdParams = decode(params)?;
             let messages = hub
                 .session_messages(&p.session_id)
@@ -342,11 +342,11 @@ async fn handle_sessions(
                 .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
             to_value(json!({ "messages": messages }))
         }
-        "destroy" => {
+        wem_protocol::rpc::methods::SESSIONS_DESTROY => {
             let p: SessionIdParams = decode(params)?;
             to_value(json!({ "ok": hub.destroy_session(&p.session_id) }))
         }
-        "set_model" => {
+        wem_protocol::rpc::methods::SESSIONS_SET_MODEL => {
             let p: SetModelParams = decode(params)?;
             if p.model.is_none() && p.thinking.is_none() {
                 return Err(AppError::BadRequest(
@@ -389,7 +389,7 @@ async fn handle_session(
 ) -> Result<Value, AppError> {
     let hub = &state.daemon.session_manager;
     match method {
-        "send" => {
+        wem_protocol::rpc::methods::SESSION_SEND => {
             let p: ChatParams = decode(params)?;
             let hub = hub.clone();
             let sink = sink.clone();
@@ -399,7 +399,7 @@ async fn handle_session(
             to_value(json!({ "ok": true }))
         }
         // 权限规则快照（/permissions：deny 组在前，组内按来源优先级）
-        "permissions" => {
+        wem_protocol::rpc::methods::SESSION_PERMISSIONS => {
             let p: SessionIdParams = decode(params)?;
             let rules = hub
                 .list_permissions(&p.session_id)
@@ -408,7 +408,7 @@ async fn handle_session(
             to_value(json!({ "rules": rules }))
         }
         // 手动压缩（/compact：与自动压缩同一条管线）
-        "compact" => {
+        wem_protocol::rpc::methods::SESSION_COMPACT => {
             let p: SessionIdParams = decode(params)?;
             hub
                 .force_compact(&p.session_id)
@@ -417,7 +417,7 @@ async fn handle_session(
             to_value(json!({ "ok": true }))
         }
         // 编辑快照点列表（/rewind 的列表数据源；时间倒序）
-        "snapshots" => {
+        wem_protocol::rpc::methods::SESSION_SNAPSHOTS => {
             let p: SessionIdParams = decode(params)?;
             let list = hub
                 .list_snapshots(&p.session_id)
@@ -437,7 +437,7 @@ async fn handle_session(
             to_value(json!({ "snapshots": items }))
         }
         // 撤销到快照点（/rewind 的执行端）
-        "rewind" => {
+        wem_protocol::rpc::methods::SESSION_REWIND => {
             let p: RewindParams = decode(params)?;
             let restored = hub
                 .rewind_to_snapshot(&p.session_id, &p.point)
@@ -446,7 +446,7 @@ async fn handle_session(
             to_value(json!({ "restored": restored }))
         }
         // 终止长任务（/agents 面板；与模型侧 task_terminate 同一入口）
-        "task_terminate" => {
+        wem_protocol::rpc::methods::SESSION_TASK_TERMINATE => {
             let p: TaskIdParams = decode(params)?;
             let stopped = hub
                 .terminate_task(&p.session_id, &p.task_id)
@@ -455,7 +455,7 @@ async fn handle_session(
             to_value(json!({ "stopped": stopped }))
         }
         // 读长任务输出（/agents 面板；与模型侧 task_output 同一入口）
-        "task_output" => {
+        wem_protocol::rpc::methods::SESSION_TASK_OUTPUT => {
             let p: TaskIdParams = decode(params)?;
             let output = hub
                 .read_task_output(&p.session_id, &p.task_id, p.offset)
@@ -464,7 +464,7 @@ async fn handle_session(
             to_value(json!({ "output": output }))
         }
         // 撤回排队输入（排队消息的可编辑回退；与入队/销账同一事件账本）
-        "dequeue" => {
+        wem_protocol::rpc::methods::SESSION_DEQUEUE => {
             let p: DequeueParams = decode(params)?;
             let text = hub
                 .dequeue_input(&p.session_id, &p.id)
@@ -473,7 +473,7 @@ async fn handle_session(
             to_value(json!({ "text": text }))
         }
         // 会话内历史检索（/search）
-        "search" => {
+        wem_protocol::rpc::methods::SESSION_SEARCH => {
             let p: SearchParams = decode(params)?;
             let hits = hub
                 .search_history(&p.session_id, &p.query, p.limit.unwrap_or(30))
@@ -481,7 +481,7 @@ async fn handle_session(
             to_value(json!({ "hits": hits }))
         }
         // 内置命令表（补全/帮助的单一来源；Web / VSCode 消费，TUI 用同源常量）
-        "commands" => {
+        wem_protocol::rpc::methods::SESSION_COMMANDS => {
             let list: Vec<serde_json::Value> = wem_protocol::commands::BUILTIN_COMMANDS
                 .iter()
                 .map(|c| json!({ "name": c.name, "desc": c.desc }))
@@ -489,7 +489,7 @@ async fn handle_session(
             to_value(json!({ "commands": list }))
         }
         // 列工作目录内容（webview 的 @ 文件候选数据源；形状对齐桌面端 fs:readdir）
-        "list_files" => {
+        wem_protocol::rpc::methods::SESSION_LIST_FILES => {
             let p: ListFilesParams = decode(params)?;
             let entries = hub
                 .list_files(&p.session_id, p.dir.as_deref())
@@ -497,7 +497,7 @@ async fn handle_session(
                 .map_err(AppError::BadRequest)?;
             to_value(json!({ "entries": entries }))
         }
-        "resolve_permission" => {
+        wem_protocol::rpc::methods::SESSION_RESOLVE_PERMISSION => {
             let p: ResolvePermissionParams = decode(params)?;
             hub
                 .resolve_permission(&p.session_id, p.decision)
@@ -505,7 +505,7 @@ async fn handle_session(
                 .map_err(|e| AppError::Internal(format!("{e}")))?;
             to_value(json!({ "ok": true }))
         }
-        "resolve_question" => {
+        wem_protocol::rpc::methods::SESSION_RESOLVE_QUESTION => {
             let p: ResolveQuestionParams = decode(params)?;
             hub
                 .resolve_question(&p.session_id, p.answers)
@@ -513,12 +513,12 @@ async fn handle_session(
                 .map_err(|e| AppError::Internal(format!("{e}")))?;
             to_value(json!({ "ok": true }))
         }
-        "abort" => {
+        wem_protocol::rpc::methods::SESSION_ABORT => {
             let p: SessionIdParams = decode(params)?;
             hub.abort_session(&p.session_id).await;
             to_value(json!({ "ok": true }))
         }
-        "update_context" => {
+        wem_protocol::rpc::methods::SESSION_UPDATE_CONTEXT => {
             let p: UpdateContextParams = decode(params)?;
             hub
                 .update_user_context(&p.session_id, p.context)
@@ -527,7 +527,7 @@ async fn handle_session(
             to_value(json!({ "ok": true }))
         }
         // 会话全景（主 agent + 子 agent + 后台 bash；/agents 数据源）
-        "roster" => {
+        wem_protocol::rpc::methods::SESSION_ROSTER => {
             let p: SessionIdParams = decode(params)?;
             let roster = hub
                 .session_roster(&p.session_id)

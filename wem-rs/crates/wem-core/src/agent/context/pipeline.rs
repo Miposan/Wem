@@ -86,10 +86,17 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
     let mut inject: Vec<ViewedMessage> = Vec::new();
     if cm.policy().include_environment {
         let env = super::collect_environment(&agent_config.working_dir, &user_context).await;
-        if !cm.has_environment_baseline() {
-            environment_section = format!("\n\n{}", env.initial_section());
-        } else if let Some(update) = cm.diff_environment(&env) {
-            inject.push(ViewedMessage::new(Message::user(update), Some(MessageSource::Environment)));
+        match cm.observe_environment(&env) {
+            super::EnvironmentDelta::First => {
+                environment_section = format!("\n\n{}", env.initial_section());
+            }
+            super::EnvironmentDelta::Changed(update) => {
+                inject.push(ViewedMessage::new(
+                    Message::user(update),
+                    Some(MessageSource::Environment),
+                ));
+            }
+            super::EnvironmentDelta::Unchanged => {}
         }
     }
 

@@ -57,8 +57,7 @@ Pi 走的是代码级扩展路线：七类注册面（工具、命令、事件�
 | file_write | 内置 | 整文件覆盖 |
 | apply_patch | 内置 | 编辑类：多编辑数组（edits[].oldText/newText），输出完整 unified diff。file_edit 已并入它（用途重叠，留通用版） |
 | glob / grep | 内置 | 对标 Claude Code 的同名工具——比 shell 转发 rg 可靠（shell 的引号解析和退出码在各平台漂） |
-| shell_exec | 内置 | 前台命令，见防挂死 |
-| exec_command | 内置 | 交互式会话（yield_time_ms 等输出） |
+| shell_exec | 内置 | 命令只有这一条：跑一条 / 后台起 / 带 `process_id`、`stdin` 续读写输入（见 agent-tools/02「命令工具合成一条」） |
 | web_fetch / web_search | 内置 | 见 SSRF 防线和搜索注册 |
 | doc_read / doc_search 等 | 内置 | 知识库读写（knowledge 域的消费者） |
 | get_context_remaining / current_time / background_task_list | 内置 | 模型自省用 |

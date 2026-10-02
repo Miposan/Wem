@@ -1,7 +1,7 @@
 //! ExecProcess — 跨工具调用存活的进程（Unix PTY / Windows 管道）
 //!
 //! 内部：后台读线程持续读 stdout → OutputLog + Notify；
-//! writer 用于 write_stdin；closed 标记进程结束。
+//! writer 用于写 stdin（shell_exec 的 stdin 参数）；closed 标记进程结束。
 
 use std::io::{Read, Write};
 use std::path::Path;

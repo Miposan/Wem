@@ -31,20 +31,20 @@ pub fn spawn_store_broadcaster(
 fn store_event_to_notification(ev: &StoreEvent) -> (&'static str, serde_json::Value) {
     match ev {
         StoreEvent::DocumentCreated { document } => {
-            ("document.created", json!({ "document": document }))
+            (wem_protocol::rpc::notifications::DOCUMENT_CREATED, json!({ "document": document }))
         }
         StoreEvent::DocumentUpdated { doc_id } => {
-            ("document.updated", json!({ "doc_id": doc_id }))
+            (wem_protocol::rpc::notifications::DOCUMENT_UPDATED, json!({ "doc_id": doc_id }))
         }
         StoreEvent::DocumentDeleted { doc_id } => {
-            ("document.deleted", json!({ "doc_id": doc_id }))
+            (wem_protocol::rpc::notifications::DOCUMENT_DELETED, json!({ "doc_id": doc_id }))
         }
-        StoreEvent::BlockCreated { block } => ("block.created", json!({ "block": block })),
+        StoreEvent::BlockCreated { block } => (wem_protocol::rpc::notifications::BLOCK_CREATED, json!({ "block": block })),
         StoreEvent::BlockUpdated { doc_id, block_id } => {
-            ("block.updated", json!({ "doc_id": doc_id, "block_id": block_id }))
+            (wem_protocol::rpc::notifications::BLOCK_UPDATED, json!({ "doc_id": doc_id, "block_id": block_id }))
         }
         StoreEvent::BlockDeleted { doc_id, block_id } => {
-            ("block.deleted", json!({ "doc_id": doc_id, "block_id": block_id }))
+            (wem_protocol::rpc::notifications::BLOCK_DELETED, json!({ "doc_id": doc_id, "block_id": block_id }))
         }
     }
 }

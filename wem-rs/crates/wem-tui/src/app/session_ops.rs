@@ -498,7 +498,9 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                                 args_summary: crate::app::summarize_args(input),
                                 status: ToolCallStatus::Running,
                                 result: None,
-                                summary: None,
+                                // 模型给的一句话说明（实时路径走工具自报 summary，
+                                // 这里从参数补——同一张卡在 /resume 前后一个样）
+                                summary: crate::app::args_description(input),
                                 progress: None,
                                 started: std::time::Instant::now(),
                             });

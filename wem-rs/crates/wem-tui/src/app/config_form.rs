@@ -18,7 +18,15 @@ use serde_json::{Value, json};
 use crate::app::App;
 
 /// 协议选项（与后端 WireApi 一一对应，循环切换用）
-pub const WIRES: [&str; 3] = ["chat", "responses", "anthropic_messages"];
+/// 协议选项（←→ 切换）：名字从协议层的 WireApi 派生——手抄一份的下场是
+/// 加了新协议没人提醒，表单里永远切不到
+pub fn wires() -> [&'static str; 3] {
+    let mut out = [""; 3];
+    for (i, w) in wem_protocol::provider::WireApi::ALL.into_iter().enumerate() {
+        out[i] = w.as_str();
+    }
+    out
+}
 
 // ─── 表单数据 ──────────────────────────────────────────────────
 
@@ -42,6 +50,10 @@ pub struct ProviderForm {
     pub models: Vec<ModelForm>,
     /// 已存在的 provider 锁定 id（改 id 会导致旧 key 还原匹配失败）
     pub id_locked: bool,
+    /// 读进来的原始 JSON（表单没展示的字段原样带回去）。表单是一张**视图**，
+    /// 不是数据模型：reasoning_effort / thinking_* / max_tokens / temperature /
+    /// http_headers 这些只可能手改 wem.json 的字段，保存时不能被抹掉
+    pub raw: Value,
 }
 
 /// 编辑页的字段行（纵向导航的目标）。env_key 不在表单里（进阶用法手改
@@ -401,6 +413,7 @@ pub fn from_json(agent: &Value) -> ConfigFormState {
                     .to_string(),
                 models,
                 id_locked: true,
+                raw: p.clone(),
             });
         }
     }
@@ -436,15 +449,20 @@ pub fn to_json(form: &ConfigFormState) -> Value {
                     }
                 })
                 .collect();
-            json!({
-                "id": p.id,
-                "name": p.name,
-                "wire": p.wire,
-                "base_url": p.base_url,
-                "api_key": p.api_key,
-                "env_key": p.env_key,
-                "models": models,
-            })
+            // 从原始对象出发，只覆盖表单管的字段：未展示的字段原样保留
+            //（此前直接 json!({...}) 重建，等于把没展示的字段全删了）
+            let mut obj = match &p.raw {
+                Value::Object(m) => m.clone(),
+                _ => serde_json::Map::new(),
+            };
+            obj.insert("id".into(), json!(p.id));
+            obj.insert("name".into(), json!(p.name));
+            obj.insert("wire".into(), json!(p.wire));
+            obj.insert("base_url".into(), json!(p.base_url));
+            obj.insert("api_key".into(), json!(p.api_key));
+            obj.insert("env_key".into(), json!(p.env_key));
+            obj.insert("models".into(), json!(models));
+            Value::Object(obj)
         })
         .collect();
     json!({
@@ -561,6 +579,8 @@ impl App {
                     env_key: String::new(),
                     models: vec![],
                     id_locked: false,
+                    // 新建的 provider 没有原始 JSON：从空对象起步
+                    raw: Value::Object(serde_json::Map::new()),
                 });
                 self.config_form.list_row = ListRow::Provider(self.config_form.providers.len() - 1);
                 self.config_form.stage = ConfigStage::Edit;
@@ -630,14 +650,14 @@ impl App {
                 // 协议循环切换（只在协议字段上生效）
                 if self.config_form.field == FieldRow::Wire =>
             {
-                let step = if key.code == KeyCode::Left { WIRES.len() - 1 } else { 1 };
+                let step = if key.code == KeyCode::Left { wires().len() - 1 } else { 1 };
                 if let Some(p) = self.config_form.providers.get_mut(pi) {
-                    let idx = WIRES
+                    let idx = wires()
                         .iter()
                         .position(|w| *w == p.wire)
-                        .map(|i| (i + step) % WIRES.len())
+                        .map(|i| (i + step) % wires().len())
                         .unwrap_or(0);
-                    p.wire = WIRES[idx].to_string();
+                    p.wire = wires()[idx].to_string();
                     self.config_form.dirty = true;
                     // 切换即反馈（协议选错是 404 的头号来源，让用户看见切成了什么）
                     self.config_form.message = Some(format!("协议 → {}", p.wire));
@@ -940,6 +960,48 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 保存不能抹掉表单没展示的字段：打开一次 /config 按 s，wem.json 里手配的
+    /// reasoning_effort / thinking_* / max_tokens / temperature / http_headers
+    /// 曾经就这么没了（表单是一张视图，不是数据模型）
+    #[test]
+    fn save_preserves_fields_the_form_does_not_show() {
+        let agent = serde_json::json!({
+            "default_model": "m",
+            "providers": [{
+                "id": "p", "name": "P", "wire": "chat", "base_url": "u",
+                "api_key": "***1234", "env_key": "K", "models": ["m"],
+                "reasoning_effort": "high",
+                "thinking_enabled": true,
+                "thinking_budget": 2048,
+                "max_tokens": 8192,
+                "temperature": 0.3,
+                "http_headers": {"X-A": "1"},
+                "env_http_headers": {"X-B": "ENV"}
+            }]
+        });
+        let out = to_json(&from_json(&agent));
+        let p = &out["providers"][0];
+        for key in [
+            "reasoning_effort",
+            "thinking_enabled",
+            "thinking_budget",
+            "max_tokens",
+            "temperature",
+            "http_headers",
+            "env_http_headers",
+        ] {
+            assert_eq!(
+                p.get(key),
+                agent["providers"][0].get(key),
+                "{key} 被表单保存抹掉了"
+            );
+        }
+        // 表单管的字段仍按表单写回
+        assert_eq!(p["id"], "p");
+        assert_eq!(p["api_key"], "***1234");
+        assert_eq!(p["models"], serde_json::json!(["m"]));
+    }
 
     fn sample() -> Value {
         json!({

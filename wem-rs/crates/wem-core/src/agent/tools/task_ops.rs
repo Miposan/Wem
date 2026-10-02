@@ -38,7 +38,7 @@ impl Tool for TaskList {
     fn prompt(&self) -> &str {
         "List the long-running tasks of this session.\n\
          **When to use**: after starting a background command (shell_exec run_in_background) \
-         or exec_command process; after a completion notice, to see what's still running.\n\
+         or shell process; after a completion notice, to see what's still running.\n\
          Three kinds are listed: background commands, persistent processes, sub agents.\n\
          Use task_output to read a task's output; task_terminate to stop one."
     }

@@ -20,7 +20,7 @@ use regex::Regex;
 ///
 /// wem.json 为 Wem 独有：含 [agent] api_key（GLM key），是最高敏感文件。
 pub const DANGEROUS_FILES: &[&str] = &[
-    "wem.json", // ⭐ Wem 独有：含 API key
+    wem_protocol::paths::CONFIG_FILE_NAME, // ⭐ Wem 独有：含 API key
     ".gitconfig",
     ".gitmodules",
     ".bashrc",

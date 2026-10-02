@@ -26,7 +26,7 @@ pub mod visual_cache;
 
 // Re-export 子 struct 和核心类型
 pub use agent_comm::{AgentComm, PendingPermissionCtx};
-pub use chat::{ChatEntry, ChatState, ChatView, ToolCallStatus, summarize_args};
+pub use chat::{ChatEntry, ChatState, ChatView, ToolCallStatus, args_description, summarize_args};
 pub use env::EnvInfo;
 pub use input::InputState;
 pub use overlay::{OverlayKind, OverlayScope, OverlayState};

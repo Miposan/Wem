@@ -96,6 +96,22 @@ impl Notification {
     }
 }
 
+/// 参数直接内联的通知：`params` 是实现了 Serialize 的具体类型，省掉
+/// 「先 to_value 建整棵 Value 树、再 to_string 遍历它」的中间结构。
+/// 流式事件按条推送（每秒几十上百条 × 每连接），值得少一次分配与遍历
+#[derive(serde::Serialize)]
+pub struct NotificationRef<'a, T: serde::Serialize> {
+    pub jsonrpc: &'static str,
+    pub method: &'a str,
+    pub params: &'a T,
+}
+
+impl<'a, T: serde::Serialize> NotificationRef<'a, T> {
+    pub fn new(method: &'a str, params: &'a T) -> Self {
+        Self { jsonrpc: "2.0", method, params }
+    }
+}
+
 // ─── 传输帧（单条 JSON 文本；流式按行分帧由 socket 层负责）────
 
 /// 解析一帧文本：请求（有 id 有 method）、响应（有 id 无 method）、

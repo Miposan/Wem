@@ -37,9 +37,12 @@ impl BackgroundTaskManager {
     /// 输出写会话数据目录 sessions/<sid>/tools/bg-<id>.txt；完成时经
     /// 通知管线注入所属会话。终态的落定走 guard（CAS：用户先终止的话
     /// 自然完成的写被拒绝、不发通知）
+    /// summary：界面上这条任务的摘要（模型给的一句话说明优先；None = 用命令串）。
+    /// 执行单元条读它——「跑测试套件」比一长串 cargo 参数好认
     pub fn spawn(
         &self,
         command: String,
+        summary: Option<String>,
         session_id: String,
         working_dir: &std::path::Path,
         session_cancel: tokio_util::sync::CancellationToken,
@@ -50,7 +53,7 @@ impl BackgroundTaskManager {
         let stop_token = task_token.clone();
         let guard = self.registry.clone().spawn(&session_id, TaskSpawn {
             kind: TaskKind::BackgroundCommand,
-            summary: command.clone(),
+            summary: summary.unwrap_or_else(|| command.clone()),
             output: Some(std::sync::Arc::new(move |id: &str| {
                 std::sync::Arc::new(crate::agent::tasks::output_sources::FileOutput::new(
                     output_path_for(&sid, id),
@@ -195,6 +198,7 @@ mod tests {
         let cmd = if cfg!(target_os = "windows") { "Write-Output ok" } else { "echo ok" };
         mgr.spawn(
             cmd.to_string(),
+            None,
             "session-1".into(),
             &std::env::temp_dir(),
             tokio_util::sync::CancellationToken::new(),

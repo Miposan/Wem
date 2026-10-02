@@ -5,7 +5,57 @@
 //! - 变化时：<environment-update> 消息注入会话流（actor=system，受控追加）
 //! - 时间：不注入（current_time 工具自查）
 
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use wem_protocol::session::UserContext;
+
+/// git 状态缓存窗口。git status 是一次真实子进程（本仓库实测 100–200ms），
+/// 而采集挡在**每次模型调用的组装路径**上——不缓存就是每步白等一两百毫秒
+/// （30 步的任务白烧 3–6 秒）。几秒的窗口足够：模型看到的是「当前有哪些未
+/// 提交变更」，不是即时真相源，稍旧的窗口对它的判断没有影响
+const GIT_STATUS_TTL: Duration = Duration::from_secs(5);
+
+/// 极简 TTL 缓存：键 → (采集时刻, 值)。只服务本文件的环境采集——
+/// 「同一个键在窗口内只算一次」这件事在这里就够用，不额外抽象成工具
+struct TtlCache<K, V> {
+    ttl: Duration,
+    entries: Mutex<HashMap<K, (Instant, V)>>,
+}
+
+impl<K: Eq + Hash + Clone, V: Clone> TtlCache<K, V> {
+    fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 窗口内命中就复用；否则算一次并写下。计算在**锁外**进行——采集可能跑
+    /// 子进程，别让别的键（别的项目目录）等它
+    fn get_or_compute(&self, key: &K, compute: impl FnOnce() -> V) -> V {
+        {
+            let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((at, v)) = entries.get(key)
+                && at.elapsed() < self.ttl
+            {
+                return v.clone();
+            }
+        }
+        let v = compute();
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.insert(key.clone(), (Instant::now(), v.clone()));
+        v
+    }
+}
+
+/// 进程内共享（同一项目目录被多个会话采集时只跑一次子进程）
+fn git_status_cache() -> &'static TtlCache<std::path::PathBuf, (Option<String>, u32)> {
+    static CACHE: OnceLock<TtlCache<std::path::PathBuf, (Option<String>, u32)>> = OnceLock::new();
+    CACHE.get_or_init(|| TtlCache::new(GIT_STATUS_TTL))
+}
 
 /// 环境快照（一次组装时刻的环境状态；变化检测的对比单元）
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -28,8 +78,12 @@ pub async fn collect_environment(working_dir: &std::path::Path, user_context: &U
     // 解析在 wem_protocol::project::git_status（与 TUI header 同源）；
     // 这里只做异步包装（子进程调用不占 runtime 线程）
     let dir = working_dir.to_path_buf();
-    let (git_branch, git_dirty) =
-        tokio::task::spawn_blocking(move || wem_protocol::project::git_status(&dir)).await.unwrap_or((None, 0));
+    // 走 TTL 缓存：模型调用前不再每步等一次 git 子进程
+    let (git_branch, git_dirty) = tokio::task::spawn_blocking(move || {
+        git_status_cache().get_or_compute(&dir, || wem_protocol::project::git_status(&dir))
+    })
+    .await
+    .unwrap_or((None, 0));
     EnvironmentSnapshot {
         working_dir: working_dir.to_string_lossy().into_owned(),
         git_branch,
@@ -82,6 +136,27 @@ impl EnvironmentSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    /// 窗口内只采一次、过期后重算、不同键各自算：环境采集（git 子进程）
+    /// 每步都跑是纯延迟，缓存要在，又不能永不刷新
+    #[test]
+    fn ttl_cache_reuses_within_window_and_refreshes_after() {
+        let calls = Cell::new(0);
+        let compute = || {
+            calls.set(calls.get() + 1);
+            calls.get()
+        };
+        let cache: TtlCache<&str, u32> = TtlCache::new(Duration::from_secs(60));
+        assert_eq!(cache.get_or_compute(&"a", compute), 1);
+        assert_eq!(cache.get_or_compute(&"a", compute), 1, "窗口内复用");
+        assert_eq!(cache.get_or_compute(&"b", compute), 2, "不同键各自算");
+        assert_eq!(calls.get(), 2);
+
+        let zero: TtlCache<&str, u32> = TtlCache::new(Duration::ZERO);
+        assert_eq!(zero.get_or_compute(&"a", compute), 3);
+        assert_eq!(zero.get_or_compute(&"a", compute), 4, "窗口过期后重算");
+    }
 
     /// IDE 上下文进环境段：有值渲染、None 与空白不产生空块
     #[test]

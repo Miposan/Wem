@@ -16,7 +16,7 @@ use tokio::sync::{broadcast, mpsc};
 pub enum TaskKind {
     /// shell_exec 的 run_in_background：起了就走，输出落盘
     BackgroundCommand,
-    /// exec_command 的 PTY/管道进程：跨调用存活，可交互
+    /// 持久进程（PTY/管道）：跨调用存活，可交互
     Process,
     /// spawn_agent / fork_current：独立执行流
     SubAgent,

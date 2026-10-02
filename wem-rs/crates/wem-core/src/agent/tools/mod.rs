@@ -8,7 +8,7 @@
 //! - edit_guard — 编辑类工具共用的守卫（读过校验）与 diff 回显
 //! - mcp — 外部工具来源（MCP server 连接 → 工具注入注册表）
 //! - tool_surface — 工具面裁剪（角色 × 白名单）
-//! - 各工具实现文件（file_ops / shell_ops / search_ops / exec_ops / knowledge_ops / ...）
+//! - 各工具实现文件（file_ops / shell_ops / search_ops / knowledge_ops / ...）
 //!
 //!（agent 管理工具在会话域：sessions/agent_tools.rs）
 
@@ -19,7 +19,6 @@ pub mod result;
 pub mod mcp;
 pub mod registry;
 pub mod edit_guard;
-pub mod exec_ops;
 pub mod file_tracker;
 pub mod apply_patch;
 pub mod file_ops;

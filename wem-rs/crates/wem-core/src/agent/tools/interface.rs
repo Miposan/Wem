@@ -69,10 +69,25 @@ pub enum ToolVerdict {
 // ─── 配套 helper ───────────────────────────────────────────
 
 /// 从 #[derive(JsonSchema)] 的 Args struct 自动生成 input_schema
+///
+/// 两条保证，缺一不可：
+///
+/// 1. **子 schema 内联**（inline_subschemas）：这份 schema 是发给多家 provider
+///    兼容接口的契约，各家对 `$ref` 与 `definitions` 的态度不一样——有的自己
+///    解析引用、有的原样转给模型、有的直接拒。参数结构都很小，内联成一份平铺
+///    的 schema，谁都别去解析引用（递归类型仍会留 `$ref`，见第 2 条兜底）
+/// 2. **序列化整个 RootSchema**：schemars 会把 definitions 并进根对象。只序列化
+///    内层 `root.schema` 的话，`$ref` 留着而 `definitions` 段丢了——服务端按
+///    引用解析就是硬 400（`Pointer '/definitions/QuestionArg' does not exist`）。
+///    内联之后普通嵌套类型不再产生引用，但递归类型仍会，这一步保证它们有定义
+///
+/// 两条都有测试盯着（tool_schemas_carry_no_references /
+/// tool_schemas_are_self_contained）
 pub fn schema_for<T: schemars::JsonSchema>() -> serde_json::Value {
-    let generator = schemars::r#gen::SchemaGenerator::default();
-    let root = generator.into_root_schema_for::<T>();
-    serde_json::to_value(&root.schema).unwrap_or_else(|_| serde_json::json!({"type": "object"}))
+    let mut settings = schemars::r#gen::SchemaSettings::default();
+    settings.inline_subschemas = true;
+    let root = settings.into_generator().into_root_schema_for::<T>();
+    serde_json::to_value(&root).unwrap_or_else(|_| serde_json::json!({"type": "object"}))
 }
 
 /// 参数反序列化 + 错误翻译成人话（02 阶段二）。
@@ -83,4 +98,91 @@ pub fn schema_for<T: schemars::JsonSchema>() -> serde_json::Value {
 pub fn parse_tool_args<'de, T: serde::Deserialize<'de>>(args: serde_json::Value) -> Result<T, String> {
     serde_path_to_error::deserialize(args)
         .map_err(|e| format!("字段 {} 的值无效：{}", e.path(), e.inner()))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::agent::tools::ToolRegistry;
+
+    /// 工具的 JSON Schema 必须**自洽**：凡是出现 $ref 的地方，被引用的定义都要
+    /// 能在同一份 schema 里按 JSON Pointer 找到。服务端按引用解析——缺
+    /// definitions 段就是硬 400（ask_user 的 QuestionArg 曾让整轮对话起不来，
+    /// 线上表现成「切换模型后报 Pointer '/definitions/QuestionArg' does not exist」：
+    /// 宽松的服务端放行、严格的直接拒，坏 schema 一直躺在请求里）
+    #[test]
+    fn tool_schemas_are_self_contained() {
+        let registry = ToolRegistry::new();
+        let names = registry.all_names();
+        assert!(!names.is_empty(), "注册表为空，测试没意义");
+        for name in names {
+            let Some(entry) = registry.get(&name) else {
+                continue;
+            };
+            let schema = &entry.def.input_schema;
+            for r in collect_refs(schema) {
+                let ptr = r.strip_prefix('#').unwrap_or(&r).to_string();
+                assert!(
+                    schema.pointer(&ptr).is_some(),
+                    "工具 {name} 的 schema 引用了不存在的 {r}"
+                );
+            }
+        }
+    }
+
+    /// 内联之后工具 schema 里不该再出现 $ref：这份 schema 要发给多家 provider
+    /// 兼容接口，引用解析各家不一（递归类型仍会留引用——真出现时这条测试会提醒
+    /// 你确认服务端吃得下，并回到「序列化整个 RootSchema」那条兜底）
+    #[test]
+    fn tool_schemas_carry_no_references() {
+        let registry = ToolRegistry::new();
+        for name in registry.all_names() {
+            let Some(entry) = registry.get(&name) else {
+                continue;
+            };
+            let refs = collect_refs(&entry.def.input_schema);
+            assert!(refs.is_empty(), "工具 {name} 仍在发引用: {refs:?}");
+        }
+    }
+
+    /// 嵌套参数必须真的平铺进同一份 schema：坏 schema 的形态正是「引用还在、
+    /// 定义没了」，这条盯住内联的结果（ask_user 的 questions[].header）
+    #[test]
+    fn nested_args_are_inlined_into_the_schema() {
+        let registry = ToolRegistry::new();
+        let entry = registry.get("ask_user").expect("ask_user 应在注册表里");
+        let schema = &entry.def.input_schema;
+        let item = schema
+            .pointer("/properties/questions/items")
+            .expect("questions 的元素 schema 应在同一份文档里");
+        assert!(
+            item.pointer("/properties/header").is_some(),
+            "元素属性应内联，实际: {item}"
+        );
+        assert!(item.pointer("/properties/options").is_some());
+    }
+
+    /// 递归收集 schema 里所有 $ref
+    fn collect_refs(v: &serde_json::Value) -> Vec<String> {
+        let mut out = Vec::new();
+        match v {
+            serde_json::Value::Object(map) => {
+                for (k, val) in map {
+                    if k == "$ref" {
+                        if let Some(s) = val.as_str() {
+                            out.push(s.to_string());
+                        }
+                    } else {
+                        out.extend(collect_refs(val));
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    out.extend(collect_refs(item));
+                }
+            }
+            _ => {}
+        }
+        out
+    }
 }

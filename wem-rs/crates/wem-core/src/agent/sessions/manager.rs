@@ -292,7 +292,7 @@ impl SessionManager {
             }
         }
         // 会话名下的持久进程随会话终止（ExecManager 是全局表，不终止就成
-        // 孤儿——exec_command 的说明承诺「会话结束进程死」，在这里兑现）；
+        // 孤儿——shell_exec 的说明承诺「会话结束进程死」，在这里兑现）；
         // 任务登记行一并清（daemon 长跑不积死行）
         let task_registry = self.exec.tools.task_registry();
         let exec_mgr = self.exec.tools.exec_manager();
@@ -426,7 +426,7 @@ impl SessionManager {
         session.terminate_task(task_id).await
     }
 
-    /// 会话内历史检索（sessions.search RPC）
+    /// 会话内历史检索（session.search RPC）
     pub fn search_history(&self, id: &str, query: &str, limit: usize) -> Option<Vec<String>> {
         if !self.load_session(id) {
             return None;
