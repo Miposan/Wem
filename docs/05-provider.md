@@ -9,7 +9,7 @@ provider/ 目录：三种协议的 LLM 客户端、配置到实例的装配、�
 
 ## 核心立场：provider 是兼容性接口，不是标准实现
 
-三个 client 看起来是同一种东西的三个副本，实际是对三家官方 API 的兼容层。每家的流式分块、usage 字段、思考链格式、鉴权头都有差异，这些差异全部吸收在这一层——向上只暴露统一的 StreamEvent（TextDelta / ToolCallBegin / ToolCallEnd / Thinking / Done）。校准基准是 deepseek 官方文档：遇到「标准该怎么实现」的分歧，以 deepseek 实测行为为准（这个立场来自早期 401/404 排错的经验，见 provider-compatibility 记录）。
+三个 client 看起来是同一种东西的三个副本，实际是对三家官方 API 的兼容层。每家的流式分块、usage 字段、思考链格式、鉴权头都有差异，这些差异全部吸收在这一层——向上只暴露统一的 `StreamEvent`（`TextDelta` / `ToolCallBegin` / `ToolCallDelta` / `ToolCallEnd` / `ThinkingDelta` / `Done`）。校准基准是 deepseek 官方文档：遇到「标准该怎么实现」的分歧，以 deepseek 实测行为为准。
 
 三种实现（wire 协议）：
 
@@ -54,7 +54,7 @@ models 列表的每个条目两种写法（serde untagged）：纯字符串（"d
 - key 的打码值（***尾4）在 daemon 内还原成真值再探测——表单里的打码值只是显示形态，真 key 不出 daemon
 - Anthropic 兼容端点的 base_url 有两种写法（带 /v1 的官方形态、不带的兼容形态），列表端点备两个候选逐个试。智谱的 anthropic 端点实测：不带 /v1 的请求返回 HTTP 200 但 data 为空（壳 404），按空壳兜底到带 /v1 的候选
 
-## 模型注册表（model_registry.rs）
+## 模型注册表（registry.rs）
 
 build_from_config 的产物交给 ModelRegistry：HashMap「模型名 → (Provider 实例, ProviderInfo)」。职责：
 
