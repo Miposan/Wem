@@ -1,11 +1,12 @@
 //! 聊天区渲染 —— 对话条目、流式文本、工具卡片
 //!
-//! 渲染流程（方向 2/3 合并方案）：
-//! 1. build_entries_lines / build_streaming_visual 把条目与流式段转成带样式的行
-//! 2. layout::wrap_lines 按终端宽度 wrap 成视觉行 —— 解决 Paragraph::wrap 拿不到真实行数的问题
-//! 3. 按 scroll 取 [scroll, scroll+visible) 虚拟窗口渲染（长对话只绘制可见行）
-//! 4. 边缘 ▲/▼ 指示上方/下方仍有未显示内容；滚动脱离最新内容时，
-//!    底部浮动 Jump to bottom 按钮 + 顶部吸附最近用户消息（对标 Claude Code）
+//! 渲染管线（逐块增量，长对话不再每帧全量重建）：
+//! 1. ensure_blocks 按「块」（单个条目 / 一个同类工具组）维护渲染缓存：只有
+//!    内容版本或展开态变了的块重建，其余整体复用（视觉行 + 点击目标）
+//! 2. 流式段分「思考 + 正文」；正文的增量渲染见 ui::streaming（稳定前缀缓存 +
+//!    未闭合围栏增量高亮）
+//! 3. 各段/块取 [offset, offset+visible) 虚拟窗口拼行渲染（长对话只画可见行）
+//! 4. 边缘指示、Jump to bottom 按钮、顶部吸附最近用户消息（对标 Claude Code）
 //!
 //! 配色统一走 theme（对标 Claude Code 语义化真彩色）。
 
@@ -20,9 +21,10 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::{layout, markdown, theme};
-use crate::app::chat::is_edit_tool;
-use crate::app::visual_cache::VisualKey;
+use super::{layout, markdown, streaming, theme};
+use crate::app::chat::{
+    BlockKey, StreamingRender, VisualBlock, group_is_edit, is_edit_tool, tool_groups,
+};
 use crate::app::{App, ChatEntry, ChatState, ChatView, ThinkingKey, ToolCallStatus};
 
 pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
@@ -36,51 +38,58 @@ pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
 }
 
 /// 对话视图渲染管线（主对话与子 agent 观察视图共用同一套）：
-/// entries 布局缓存 → streaming 增量 → 虚拟窗口 + 滚动 / 吸附 pin / 跳底按钮
+/// entries 逐块缓存 → streaming 增量 → 虚拟窗口 + 滚动 / 吸附 pin / 跳底按钮
 pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rect) {
     let ChatView { chat, scroll } = view;
     scroll.chat_area = chat_area;
     let width = chat_area.width.max(1) as usize;
     let visible = chat_area.height.max(1) as usize;
 
-    // ── ① entries 部分：布局缓存 ──
-    // 键 = 内容版本号（任何写入都 bump）+ 终端宽度 + 主题名；有工具卡执行中时
-    // 再加秒级时间戳（耗时文本一秒一变）。spinner 字形不进键——它由下面的
-    // 按帧补丁负责。滚动、空闲、纯打字时键恒定：零 build 零 wrap。这是长对话
-    // 下输入延迟与滚动卡顿的结构性根治——原来每次按键/滚动都全量重建几千行
-    // 重算交给 ChatState（脏了才扫一遍 entries）：渲染层不该知道这个缓存
-    // 怎么维护，写入点也只该有一个
+    // ── ① entries 部分：逐块缓存 ──
+    // 只有「内容或展开态变了的块」重建，其余整体复用（视觉行 + 点击目标）。
+    // 滚动、空闲、纯打字时零 build 零 wrap——长对话卡顿的结构性根治。
     chat.refresh_running_tools();
     let has_running = chat.tools_running;
-    let key = VisualKey {
-        version: chat.version,
-        width,
-        theme: theme::current_name_static(),
-        animating: has_running,
-        // 秒级：卡上耗时一秒一变；spinner 字形由下面的补丁负责，不进键
-        secs: if has_running { secs_now() } else { 0 },
+    ensure_blocks(chat, tick, width);
+
+    // ── ② streaming 部分 ──
+    // 思考段每帧现算（小）；正文分「稳定前缀」（缓存，见 StreamingRender）+ 可变尾部。
+    let thinking_open = chat.thinking_open(ThinkingKey::Streaming);
+    let stream_thinking: Vec<Line> = if chat.streaming_thinking.is_empty() {
+        Vec::new()
+    } else {
+        streaming::thinking_lines(&chat.streaming_thinking, width, thinking_open)
     };
-    if !chat.layout.cache.matches(&key) {
-        let built = build_entries_lines(chat, tick, width);
-        let (visual, offsets) = layout::wrap_lines_with_offsets(&built.lines, width);
-        chat.layout.cache.set(key, visual, offsets);
-        chat.layout.thinking_targets = built.thinking_targets;
-        chat.layout.tool_targets = built.tool_targets;
-        chat.layout.user_targets = built.user_targets;
-        chat.layout.spinner_rows = built.spinner_rows;
-    }
-
-    // ── ② streaming 部分：思考段 + 正文尾部每帧现算，正文稳定前缀走缓存 ──
-    let (stream_head, stream_tail) = build_streaming_visual(chat, width);
-    let entries_visual_len = chat.layout.cache.len();
-    let prefix_visual: &[Line] = chat
-        .streaming_cache
+    let body_tail: Vec<Line> = if chat.streaming_text.is_empty() {
+        Vec::new()
+    } else {
+        let st = chat.streaming.get_or_insert_with(|| StreamingRender {
+            width,
+            committed_len: 0,
+            committed_visual: Vec::new(),
+            fence: None,
+        });
+        streaming::update_body(st, &chat.streaming_text, width)
+    };
+    let body_committed: &[Line] = chat
+        .streaming
         .as_ref()
-        .map(|c| c.visual.as_slice())
+        .map(|s| s.committed_visual.as_slice())
         .unwrap_or(&[]);
-    let total = entries_visual_len + stream_head.len() + prefix_visual.len() + stream_tail.len();
 
-    // ③ 滚动偏移：auto_scroll 贴底；手动滚动 clamp 到 [0, max_scroll]
+    // 各块的起始视觉行（前缀和）：块内相对行 + 起始 = 绝对视觉行
+    let blocks = &chat.render.blocks;
+    let mut starts: Vec<usize> = Vec::with_capacity(blocks.len() + 1);
+    let mut acc = 0usize;
+    for b in blocks {
+        starts.push(acc);
+        acc += b.visual.len();
+    }
+    let entries_len = acc;
+    let total =
+        entries_len + stream_thinking.len() + body_committed.len() + body_tail.len();
+
+    // ── ③ 滚动偏移：auto_scroll 贴底；手动滚动 clamp 到 [0, max_scroll] ──
     let max_scroll = total.saturating_sub(visible);
     // 到底恢复跟随（对标 Claude Code：滚回底部即重新粘最新）
     if !scroll.auto_follow && max_scroll > 0 && scroll.offset >= max_scroll {
@@ -93,103 +102,79 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
     };
     scroll.offset = offset; // 同步 clamp，避免越界
 
-    // 记录本帧 thinking 折叠行在终端的位置（供鼠标点击命中）。仅记录可见行。
-    // visual_row 来自缓存 offsets，是内容绝对视觉行索引（0 = 内容顶部）；
-    // 可见窗口为 [offset, offset+visible)，映射到终端行 chat_area.y + (visual_row − offset)。
-    let cache = &chat.layout;
+    // ── ④ 本帧点击目标（仅可见行）──
+    // 块内目标已解析成相对视觉行；+ 块起始即绝对行，映射到终端行 chat_area.y + (绝对 − offset)
+    let in_window = |vr: usize| vr >= offset && vr < offset + visible;
+    let term_row = |vr: usize| chat_area.y + (vr - offset) as u16;
     chat.thinking_click_rows.clear();
-    for (logical_idx, entry_idx) in &cache.thinking_targets {
-        if let Some(&visual_row) = cache.cache.offsets().get(*logical_idx)
-            && visual_row >= offset
-            && visual_row < offset + visible
-        {
-            let term_row = chat_area.y + (visual_row - offset) as u16;
-            chat.thinking_click_rows
-                .push((term_row, ThinkingKey::Entry(*entry_idx)));
+    for (i, b) in blocks.iter().enumerate() {
+        for (rel, key) in &b.thinking_targets {
+            let vr = starts[i] + rel;
+            if in_window(vr) {
+                chat.thinking_click_rows.push((term_row(vr), *key));
+            }
         }
     }
-    // 流式 thinking 折叠行（生成中）：它的首行就是 stream_head 的第 0 行，
-    // 视觉行号 = entries 视觉行数。登记为点击目标——展开/收起与已完成条目
-    // 同构（同一个槽位，规则只有一处）
-    if !chat.streaming_thinking.is_empty() {
-        let vr = entries_visual_len;
-        if vr >= offset && vr < offset + visible {
-            chat.thinking_click_rows
-                .push((chat_area.y + (vr - offset) as u16, ThinkingKey::Streaming));
-        }
+    // 流式 thinking 折叠行：它的首行就是 stream_thinking 的第 0 行，视觉行号 = entries 行数
+    if !stream_thinking.is_empty() && in_window(entries_len) {
+        chat.thinking_click_rows
+            .push((term_row(entries_len), ThinkingKey::Streaming));
     }
-    // 工具调用折叠行同理（标题行可点击 toggle）
     chat.tool_click_rows.clear();
-    for (logical_idx, entry_idx) in &cache.tool_targets {
-        if let Some(&visual_row) = cache.cache.offsets().get(*logical_idx)
-            && visual_row >= offset
-            && visual_row < offset + visible
-        {
-            let term_row = chat_area.y + (visual_row - offset) as u16;
-            chat.tool_click_rows.push((term_row, *entry_idx));
+    for (i, b) in blocks.iter().enumerate() {
+        for (rel, entry_idx) in &b.tool_targets {
+            let vr = starts[i] + rel;
+            if in_window(vr) {
+                chat.tool_click_rows.push((term_row(vr), *entry_idx));
+            }
         }
     }
 
-    // 虚拟窗口：四段各取可见部分（只 clone 可见的几十行——前缀整段不进内存）
-    let shown = collect_window(
-        &[
-            cache.cache.visual(),
-            &stream_head,
-            prefix_visual,
-            &stream_tail,
-        ],
-        offset,
-        visible,
-    );
+    // ── ⑤ 虚拟窗口：各段取可见部分（只 clone 可见的几十行）──
+    let mut segs: Vec<&[Line]> = Vec::with_capacity(blocks.len() + 3);
+    segs.extend(blocks.iter().map(|b| b.visual.as_slice()));
+    segs.push(&stream_thinking);
+    segs.push(body_committed);
+    segs.push(&body_tail);
+    let shown = collect_window(&segs, offset, visible);
     let para = Paragraph::new(shown).block(Block::default());
     f.render_widget(para, chat_area);
 
-    // spinner 字形按帧补丁：缓存里存的是构建那一帧的字形，这里用当前帧覆盖
-    // 这些格子的字符（样式不动）。等于把「每帧都变的那一个字符」从缓存键里
-    // 摘出来——运行中的工具卡不再让整份 entries 每帧重建
-    if has_running && !cache.spinner_rows.is_empty() {
+    // spinner 字形按帧补丁：缓存里存的是构建那一帧的字形，这里用当前帧覆盖这些
+    // 格子的字符（样式不动）。等于把「每帧都变的那一个字符」从块键里摘出来——
+    // 运行中的工具卡不再让整块（乃至整份 entries）每帧重建
+    if has_running {
         let glyph = super::text::spinner_char(tick);
         let buf = f.buffer_mut();
-        for &li in &cache.spinner_rows {
-            let Some(&vr) = cache.cache.offsets().get(li) else {
-                continue;
-            };
-            if vr < offset || vr >= offset + visible {
-                continue;
-            }
-            let y = chat_area.y + (vr - offset) as u16;
-            if let Some(cell) = buf.cell_mut((chat_area.x, y)) {
-                cell.set_symbol(glyph);
+        for (i, b) in blocks.iter().enumerate() {
+            for &rel in &b.spinner_rows {
+                let vr = starts[i] + rel;
+                if !in_window(vr) {
+                    continue;
+                }
+                let y = term_row(vr);
+                if let Some(cell) = buf.cell_mut((chat_area.x, y)) {
+                    cell.set_symbol(glyph);
+                }
             }
         }
     }
 
-    // 最近输入动态吸附顶部：找到可视窗口下方第一条用户消息，随滚动更新。
-    // 向上浏览历史时，pin 始终显示"紧接着窗口下方的用户提问"，提供上下文锚点；
-    // 滚到底部（该消息进入可视区）时 pin 自动消失（对标 Claude Code）。
-    // 找到最后一条 visual_row < scroll+visible 的用户消息——即当前可视内容
-    // 对应的提问。若该提问本身已在可视区内（>= scroll）则不显示 pin。
-    let pin_msg: Option<&str> = cache
-        .user_targets
-        .iter()
-        .filter_map(|(li, ei)| {
-            let vr = cache.cache.offsets().get(*li).copied()?;
-            if vr < offset + visible {
-                Some((vr, *ei))
-            } else {
-                None
+    // 最近输入动态吸附顶部：找到可视窗口下方最近一条用户消息做上下文锚点（对标
+    // Claude Code）。该消息已进入可视区（>= offset）时不显示 pin。
+    let mut pin: Option<(usize, &str)> = None;
+    for (i, b) in blocks.iter().enumerate() {
+        for (rel, entry_idx) in &b.user_targets {
+            let vr = starts[i] + rel;
+            if vr < offset + visible
+                && let ChatEntry::UserMessage { text } = &chat.entries[*entry_idx]
+                && pin.is_none_or(|(bv, _)| vr > bv)
+            {
+                pin = Some((vr, text.as_str()));
             }
-        })
-        .max_by_key(|(vr, _)| *vr)
-        .and_then(|(vr, ei)| {
-            if vr >= offset {
-                return None;
-            }
-            match &chat.entries[ei] {
-                ChatEntry::UserMessage { text } => Some(text.as_str()),
-                _ => None,
-            }
-        });
+        }
+    }
+    let pin_msg = pin.and_then(|(vr, text)| (vr < offset).then_some(text));
     if let Some(msg) = pin_msg {
         let pin_y = chat_area.y;
         let pin_w = chat_area.width;
@@ -288,8 +273,75 @@ fn collect_window(
     out
 }
 
-/// 进程启动以来的秒数（单调时钟）：布局缓存的秒级键用它——SystemTime 会
-/// 被对时/夏令时拨动，Instant 不会
+/// 渲染单元：一个非工具条目，或一个同类工具组（组首 + 组员）。逐块缓存的粒度。
+struct Region {
+    start: usize,
+    len: usize,
+}
+
+/// 把 entries 切成渲染单元。工具组整组算一个单元（组首 + 组员）；其余条目各一个。
+fn regions(entries: &[ChatEntry]) -> Vec<Region> {
+    let groups = tool_groups(entries);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < entries.len() {
+        match groups.get(i).copied().flatten() {
+            Some((start, len)) if start == i => {
+                out.push(Region { start, len });
+                i += len;
+            }
+            Some(_) => i += 1, // 组员（正常不会走到：组首已按 len 跳过）
+            None => {
+                out.push(Region { start: i, len: 1 });
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// 一个块的重建键：宽度 / 主题 / 全局展开 / 块内各条目版本 / 本块展开态 / 区间。
+/// 键相同即复用整块。`open` 把「这块开不开」纳入键——点击展开只让这一块重建。
+fn block_key(chat: &ChatState, region: &Region, width: usize) -> BlockKey {
+    block_key_at(chat, region, width, secs_now())
+}
+
+/// `now` 可注入以便测试「随秒重建」的判定。
+fn block_key_at(chat: &ChatState, region: &Region, width: usize, now: u64) -> BlockKey {
+    let revs = (region.start..region.start + region.len)
+        .map(|i| chat.entry_rev.get(i).copied().unwrap_or(0))
+        .collect();
+    let open = if region.len > 1 {
+        chat.group_open(
+            region.start,
+            group_is_edit(&chat.entries, region.start, region.len),
+        )
+    } else {
+        match chat.entries.get(region.start) {
+            Some(ChatEntry::ToolCard { name, .. }) => chat.tool_open(region.start, name),
+            Some(ChatEntry::AssistantText { .. }) => {
+                chat.thinking_open(ThinkingKey::Entry(region.start))
+            }
+            _ => false,
+        }
+    };
+    // 含运行中工具卡的块才带上秒级戳（耗时文本一秒一变）；其余恒 0，不因此重建
+    let animating = chat.entries[region.start..region.start + region.len]
+        .iter()
+        .any(|e| matches!(e, ChatEntry::ToolCard { status: ToolCallStatus::Running, .. }));
+    BlockKey {
+        width,
+        theme: theme::current_name_static(),
+        all_expanded: chat.all_expanded,
+        revs,
+        open,
+        span: (region.start, region.len),
+        secs: if animating { now } else { 0 },
+    }
+}
+
+/// 进程启动以来的秒数（单调时钟）：运行中工具卡耗时文本的重建节拍用它——
+/// SystemTime 会被对时/夏令时拨动，Instant 不会
 fn secs_now() -> u64 {
     static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     BASE.get_or_init(std::time::Instant::now)
@@ -297,19 +349,21 @@ fn secs_now() -> u64 {
         .as_secs()
 }
 
-/// 构建逻辑行（entry → 带 styled span 的 Line）+ 三类折叠/吸附目标。
-/// markdown 块在已知宽度下预渲染（word-wrap + 边框），layout 仅做安全网再折行。
-struct LogicalLines {
-    lines: Vec<Line<'static>>,
-    /// thinking 折叠行目标（点击展开/收起）
-    thinking_targets: Vec<LineTarget>,
-    /// 工具调用折叠行目标（点击展开/收起）
-    tool_targets: Vec<LineTarget>,
-    /// 用户消息首行目标（顶部吸附 pin 动态定位）
-    user_targets: Vec<LineTarget>,
-    /// 首列是 spinner 字形的逻辑行（执行中的工具卡 / 工具组头）：渲染时按帧
-    /// 把当前字形补丁上去，字形因此不必进布局缓存键
-    spinner_rows: Vec<usize>,
+/// 逐块维护 entries 的渲染缓存：键变了的块重建，其余整体复用。渲染帧开头调一次。
+fn ensure_blocks(chat: &mut ChatState, tick: u32, width: usize) {
+    let regions = regions(&chat.entries);
+    if chat.render.blocks.len() != regions.len() {
+        chat.render.blocks
+            .resize_with(regions.len(), VisualBlock::default);
+    }
+    for (i, region) in regions.iter().enumerate() {
+        let key = block_key(chat, region, width);
+        if chat.render.blocks[i].key != key {
+            let mut b = build_block(chat, tick, width, region);
+            b.key = key;
+            chat.render.blocks[i] = b;
+        }
+    }
 }
 
 // ─── 空对话欢迎卡（新会话首屏引导）────────────────────────────
@@ -407,237 +461,80 @@ fn render_welcome(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines).block(block), panel);
 }
 
-fn build_entries_lines(chat: &ChatState, tick: u32, width: usize) -> LogicalLines {
+/// 构建一个块的视觉行 + 点击目标（目标已解析成「块内相对视觉行」）。
+/// 一个块 = 单个条目，或一个同类工具组。markdown 在已知宽度下预渲染，
+/// layout::wrap 仅做安全网再折行。
+/// 一个块的**逻辑行**（未 wrap）与其点击目标：(逻辑行号, entry 索引)。
+#[derive(Default)]
+struct LogicalLines {
+    lines: Vec<Line<'static>>,
+    thinking_targets: Vec<LineTarget>,
+    tool_targets: Vec<LineTarget>,
+    user_targets: Vec<LineTarget>,
+    spinner_rows: Vec<usize>,
+}
+
+/// 构建一个块：单条目或一个同类工具组。目标登记的是**逻辑行号**。
+fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> LogicalLines {
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut thinking_targets: Vec<LineTarget> = Vec::new();
     let mut tool_targets: Vec<LineTarget> = Vec::new();
     let mut user_targets: Vec<LineTarget> = Vec::new();
     let mut spinner_rows: Vec<usize> = Vec::new();
-    // 同类工具组一次算完（逐个条目现算是 O(N²)：一组 N 张同名卡算 N 次）
-    let groups = crate::app::chat::tool_groups(&chat.entries);
 
-    for (entry_idx, entry) in chat.entries.iter().enumerate() {
-        match entry {
+    if region.len > 1 {
+        // 同类工具组：组行 +（展开时）逐卡。分组展开判据与点击翻转同源
+        let open = chat.group_open(
+            region.start,
+            group_is_edit(&chat.entries, region.start, region.len),
+        );
+        tool_targets.push((lines.len(), region.start));
+        line_sink(&mut lines, &mut tool_targets, &mut spinner_rows)
+            .group_header(chat, tick, region.start, region.len, open);
+        if open {
+            for i in region.start..region.start + region.len {
+                line_sink(&mut lines, &mut tool_targets, &mut spinner_rows)
+                    .tool_card(chat, tick, width, i, &chat.entries[i]);
+            }
+        }
+        lines.push(Line::raw(""));
+    } else {
+        let idx = region.start;
+        match &chat.entries[idx] {
             ChatEntry::UserMessage { text } => {
-                user_targets.push((lines.len(), entry_idx));
-                // ❯ 提示符 + 首行文本同行，续行缩进 2。整块暗背景
-                // （USER_MSG_BG）区分用户角色，并**铺满整行**——只盖文本长度
-                // 会显成一条短色块，不成「块」
-                let prompt_style = Style::default()
-                    .fg(theme::success())
-                    .add_modifier(Modifier::BOLD)
-                    .bg(theme::user_msg_bg());
-                let text_style = Style::default().fg(theme::text()).bg(theme::user_msg_bg());
-                let mut first = true;
-                for line in text.lines() {
-                    let mut l = if first {
-                        first = false;
-                        Line::from(vec![
-                            Span::styled("❯ ", prompt_style),
-                            Span::styled(line.to_string(), text_style),
-                        ])
-                    } else {
-                        Line::from(Span::styled(format!("  {}", line), text_style))
-                    };
-                    super::text::fill_bg(&mut l, width, theme::user_msg_bg());
-                    lines.push(l);
-                }
-                if first {
-                    // 空消息：仅 ❯
-                    lines.push(Line::from(vec![Span::styled("❯ ", prompt_style)]));
-                }
-                // 对话单元间距：1 空行（全块统一；工具组从无空行拉宽到 1，即"拉宽一点点"）
-                lines.push(Line::raw(""));
+                push_user_message(&mut lines, &mut user_targets, idx, text, width);
             }
             ChatEntry::AssistantText {
                 text,
                 thinking,
                 parsed,
-            } => {
-                // 已完成的 thinking（glm reasoning / Claude thinking）：默认折叠摘要，点击展开
-                if let Some(t) = thinking.as_ref().filter(|t| !t.is_empty()) {
-                    let expanded = chat.thinking_open(ThinkingKey::Entry(entry_idx));
-                    // 标题行始终可点击：折叠时是摘要行，展开时是 "思考（N行）▾" 标题行
-                    thinking_targets.push((lines.len(), entry_idx));
-                    if expanded {
-                        // 展开：Thinking 标识 + 行数 + 淡色斜体全文（对标 CC）
-                        lines.push(Line::from(vec![
-                            Span::styled("∴ ", Style::default().fg(theme::subtle())),
-                            Span::styled(
-                                format!("Thinking…（{} 行 ▾）", t.lines().count()),
-                                Style::default()
-                                    .fg(theme::subtle())
-                                    .add_modifier(Modifier::ITALIC),
-                            ),
-                        ]));
-                        for line in t.lines() {
-                            lines.push(Line::from(Span::styled(
-                                format!("  {}", line),
-                                Style::default()
-                                    .fg(theme::subtle())
-                                    .add_modifier(Modifier::ITALIC),
-                            )));
-                        }
-                        lines.push(Line::raw(""));
-                    } else {
-                        // 折叠：单行摘要。拼前几行（合并空行）到 ~50 字符 —— 只取首行常是
-                        // 标题式开头（如 "13 章核验："）没信息量且多轮重复，拼接后能看到核验了什么。
-                        let mut preview = String::new();
-                        for line in t.lines() {
-                            let l = line.trim();
-                            if l.is_empty() {
-                                continue;
-                            }
-                            if !preview.is_empty() {
-                                preview.push(' ');
-                            }
-                            preview.push_str(l);
-                            if preview.chars().count() >= 50 {
-                                break;
-                            }
-                        }
-                        let total = preview.chars().count();
-                        let ellipsis = if total > 50 { "…" } else { "" };
-                        preview = preview.chars().take(50).collect();
-                        // 标识词先行（CC 的 ∴ Thinking…），预览随后
-                        lines.push(Line::from(vec![
-                            Span::styled("∴ ", Style::default().fg(theme::subtle())),
-                            Span::styled(
-                                "Thinking… ",
-                                Style::default()
-                                    .fg(theme::subtle())
-                                    .add_modifier(Modifier::ITALIC),
-                            ),
-                            Span::styled(
-                                preview,
-                                Style::default()
-                                    .fg(theme::subtle())
-                                    .add_modifier(Modifier::ITALIC),
-                            ),
-                            Span::styled(ellipsis, Style::default().fg(theme::subtle())),
-                            Span::styled(
-                                format!("（{} 行 ▸）", t.lines().count()),
-                                Style::default().fg(theme::subtle()),
-                            ),
-                        ]));
-                    }
-                }
-                // 延迟解析 + 缓存：首次解析走 pulldown-cmark + syntect，后续只走 render
-                let parsed_md = parsed.get_or_init(|| Arc::new(markdown::parse(text)));
-                let mut md =
-                    markdown::render_parsed(parsed_md, (width.saturating_sub(2)).max(20) as u16);
-                // 去掉正文前导空行：模型常在 thinking 后换行再写正文（text 以 \n 开头），
-                // markdown 会渲染出前导空行，造成 thinking 折叠行和正文之间出现不该有的空隙。
-                while md
-                    .first()
-                    .is_some_and(|l| l.spans.iter().all(|s| s.content.is_empty()))
-                {
-                    md.remove(0);
-                }
-                // 助手消息：● gutter（首行）+ 2 空格续行，正文统一从第 3 列开始
-                apply_assistant_gutter(&mut md);
-                lines.extend(md);
-                // 正文后 1 空行（agent 回复内部统一间距；对话单元由 user 消息 2 空行分隔）
-                lines.push(Line::raw(""));
-            }
-            ChatEntry::SubAgentCard {
-                summary,
-                done,
-                failed,
-                tool_count,
-                last_action,
-                started,
-                ..
-            } => {
-                // 树形两行（对标 Claude Code 的 AgentProgressLine）：运行中
-                // ├─ 摘要 + 次行动作；落定 └─ 摘要 + 结果与历时
-                let tree = if *done { "  └─ " } else { "  ├─ " };
-                let mut spans = vec![
-                    Span::styled(tree, Style::default().fg(theme::subtle())),
-                    Span::styled("🧩 ", Style::default()),
-                    Span::styled(
-                        summary.clone(),
-                        Style::default()
-                            .fg(theme::text())
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ];
-                if *done {
-                    let (tail, color) = if *failed {
-                        (format!(" · 失败（{tool_count} 次工具）"), theme::error())
-                    } else {
-                        // 子 agent 一轮跑完回待机（可再派活）——不是永久完成
-                        (
-                            format!(
-                                " · 本轮完成 · 待机（{tool_count} 次工具 · {}）",
-                                super::text::fmt_elapsed(started.elapsed())
-                            ),
-                            theme::inactive(),
-                        )
-                    };
-                    spans.push(Span::styled(tail, Style::default().fg(color)));
-                } else if *tool_count > 0 {
-                    spans.push(Span::styled(
-                        format!(" · {tool_count} 次工具"),
-                        Style::default().fg(theme::inactive()),
-                    ));
-                }
-                lines.push(Line::from(spans));
-                if !*done && !last_action.is_empty() {
-                    lines.push(Line::from(vec![
-                        Span::styled("  │  ⎿  ", Style::default().fg(theme::subtle())),
-                        Span::styled(
-                            super::text::truncate_width(last_action, 100),
-                            Style::default().fg(theme::subtle()),
-                        ),
-                    ]));
-                }
-                lines.push(Line::raw(""));
-            }
+            } => push_assistant(
+                &mut lines,
+                &mut thinking_targets,
+                chat,
+                idx,
+                text,
+                thinking.as_deref(),
+                parsed,
+                width,
+            ),
+            ChatEntry::SubAgentCard { .. } => push_sub_agent(&mut lines, &chat.entries[idx]),
             ChatEntry::SystemInfo { text } => {
-                // 系统提示：── 前缀弱化（分隔线角色），内容与正文同列。
-                // 多行提示（/permissions 这类）每行都带前缀——此前整段塞一个
-                // span，wrap 出来的续行落到第 1 列，破了「内容同列」的约定
+                // ── 前缀弱化（分隔线角色），内容与正文同列
                 let style = Style::default().fg(theme::subtle());
                 lines.extend(multiline_prefixed(text, "── ", style, style));
                 lines.push(Line::raw(""));
             }
             ChatEntry::Error { text } => {
-                // 错误：! 前缀 + 内容与正文同列（对齐其它消息类型）
                 let text_style = Style::default().fg(theme::error());
                 let prefix_style = text_style.add_modifier(Modifier::BOLD);
                 lines.extend(multiline_prefixed(text, "! ", prefix_style, text_style));
                 lines.push(Line::raw(""));
             }
             ChatEntry::ToolCard { .. } => {
-                // 同类工具组：相邻 ≥2 张同名卡折成一行（点击组行展开逐卡；对齐
-                // Claude Code——长任务的连续读文件/搜索不再刷屏）
-                if let Some((start, len)) = groups.get(entry_idx).copied().flatten() {
-                    if entry_idx == start {
-                        // 分组展开判据与点击翻转同源（ChatState::group_open）
-                        let open = chat.group_open(
-                            start,
-                            crate::app::chat::group_is_edit(&chat.entries, start, len),
-                        );
-                        tool_targets.push((lines.len(), start));
-                        line_sink(&mut lines, &mut tool_targets, &mut spinner_rows)
-                            .group_header(chat, tick, start, len, open);
-                        if open {
-                            // 展开态：逐卡渲染（各卡自带各自的折叠摘要）
-                            for i in start..start + len {
-                                line_sink(&mut lines, &mut tool_targets, &mut spinner_rows)
-                                    .tool_card(chat, tick, width, i, &chat.entries[i]);
-                            }
-                        }
-                        lines.push(Line::raw(""));
-                    }
-                    // 组员卡：组首已统一渲染整组，跳过
-                } else {
-                    line_sink(&mut lines, &mut tool_targets, &mut spinner_rows)
-                        .tool_card(chat, tick, width, entry_idx, entry);
-                    // 工具调用后 1 空行：与下一块分隔
-                    lines.push(Line::raw(""));
-                }
+                line_sink(&mut lines, &mut tool_targets, &mut spinner_rows)
+                    .tool_card(chat, tick, width, idx, &chat.entries[idx]);
+                lines.push(Line::raw(""));
             }
         }
     }
@@ -651,159 +548,253 @@ fn build_entries_lines(chat: &ChatState, tick: u32, width: usize) -> LogicalLine
     }
 }
 
+/// 由逻辑行产物折成视觉行，并把「逻辑行号」映射成「块内相对视觉行号」——
+/// 这是入缓存（VisualBlock）的形态。
+fn build_block(chat: &ChatState, tick: u32, width: usize, region: &Region) -> VisualBlock {
+    let lb = block_logical(chat, tick, width, region);
+    let (visual, offsets) = layout::wrap_lines_with_offsets(&lb.lines, width);
+    let map = |li: usize| offsets.get(li).copied().unwrap_or(0);
+    VisualBlock {
+        key: BlockKey::default(),
+        visual,
+        thinking_targets: lb
+            .thinking_targets
+            .into_iter()
+            .map(|(li, ei)| (map(li), ThinkingKey::Entry(ei)))
+            .collect(),
+        tool_targets: lb
+            .tool_targets
+            .into_iter()
+            .map(|(li, ei)| (map(li), ei))
+            .collect(),
+        user_targets: lb
+            .user_targets
+            .into_iter()
+            .map(|(li, ei)| (map(li), ei))
+            .collect(),
+        spinner_rows: lb.spinner_rows.into_iter().map(map).collect(),
+    }
+}
+
+/// 测试用：把整段 entries 折成逻辑行 + 绝对逻辑行目标（旧接口形态，便于既有
+/// 断言复用）。生产路径走 ensure_blocks（逐块 + 视觉行）。
+#[cfg(test)]
+fn build_entries_lines(chat: &ChatState, tick: u32, width: usize) -> LogicalLines {
+    let mut out = LogicalLines::default();
+    for region in regions(&chat.entries) {
+        let base = out.lines.len();
+        let b = block_logical(chat, tick, width, &region);
+        out.lines.extend(b.lines);
+        out.thinking_targets
+            .extend(b.thinking_targets.into_iter().map(|(li, e)| (base + li, e)));
+        out.tool_targets
+            .extend(b.tool_targets.into_iter().map(|(li, e)| (base + li, e)));
+        out.user_targets
+            .extend(b.user_targets.into_iter().map(|(li, e)| (base + li, e)));
+        out.spinner_rows
+            .extend(b.spinner_rows.into_iter().map(|r| base + r));
+    }
+    out
+}
+
+/// 用户消息：❯ 提示符 + 首行文本同行、续行缩进 2，整块暗背景铺满整行
+/// （只盖文本长度会显成一条短色块，不成「块」）。首行登记为吸附 pin 目标。
+fn push_user_message(
+    lines: &mut Vec<Line<'static>>,
+    user_targets: &mut Vec<LineTarget>,
+    idx: usize,
+    text: &str,
+    width: usize,
+) {
+    user_targets.push((lines.len(), idx));
+    let prompt_style = Style::default()
+        .fg(theme::success())
+        .add_modifier(Modifier::BOLD)
+        .bg(theme::user_msg_bg());
+    let text_style = Style::default().fg(theme::text()).bg(theme::user_msg_bg());
+    let mut first = true;
+    for line in text.lines() {
+        let mut l = if first {
+            first = false;
+            Line::from(vec![
+                Span::styled("❯ ", prompt_style),
+                Span::styled(line.to_string(), text_style),
+            ])
+        } else {
+            Line::from(Span::styled(format!("  {}", line), text_style))
+        };
+        super::text::fill_bg(&mut l, width, theme::user_msg_bg());
+        lines.push(l);
+    }
+    if first {
+        // 空消息：仅 ❯
+        lines.push(Line::from(vec![Span::styled("❯ ", prompt_style)]));
+    }
+    lines.push(Line::raw(""));
+}
+
+/// 助手消息：已完成 thinking（默认折叠摘要，点击展开）+ markdown 正文（● gutter）。
+#[allow(clippy::too_many_arguments)]
+fn push_assistant(
+    lines: &mut Vec<Line<'static>>,
+    thinking_targets: &mut Vec<LineTarget>,
+    chat: &ChatState,
+    idx: usize,
+    text: &str,
+    thinking: Option<&str>,
+    parsed: &std::cell::OnceCell<Arc<markdown::ParsedMarkdown>>,
+    width: usize,
+) {
+    if let Some(t) = thinking.filter(|t| !t.is_empty()) {
+        let expanded = chat.thinking_open(ThinkingKey::Entry(idx));
+        // 标题行始终可点击：折叠时是摘要行，展开时是 "思考（N行）▾" 标题行
+        thinking_targets.push((lines.len(), idx));
+        let style = Style::default()
+            .fg(theme::subtle())
+            .add_modifier(Modifier::ITALIC);
+        if expanded {
+            lines.push(Line::from(vec![
+                Span::styled("∴ ", Style::default().fg(theme::subtle())),
+                Span::styled(format!("Thinking…（{} 行 ▾）", t.lines().count()), style),
+            ]));
+            for line in t.lines() {
+                lines.push(Line::from(Span::styled(format!("  {}", line), style)));
+            }
+            lines.push(Line::raw(""));
+        } else {
+            // 折叠：单行摘要。拼前几行（合并空行）到 ~50 字符——只取首行常是标题式
+            // 开头没信息量且多轮重复，拼接后能看到想了什么
+            let mut preview = String::new();
+            for line in t.lines() {
+                let l = line.trim();
+                if l.is_empty() {
+                    continue;
+                }
+                if !preview.is_empty() {
+                    preview.push(' ');
+                }
+                preview.push_str(l);
+                if preview.chars().count() >= 50 {
+                    break;
+                }
+            }
+            let ellipsis = if preview.chars().count() > 50 { "…" } else { "" };
+            preview = preview.chars().take(50).collect();
+            lines.push(Line::from(vec![
+                Span::styled("∴ ", Style::default().fg(theme::subtle())),
+                Span::styled("Thinking… ", style),
+                Span::styled(preview, style),
+                Span::styled(ellipsis, Style::default().fg(theme::subtle())),
+                Span::styled(
+                    format!("（{} 行 ▸）", t.lines().count()),
+                    Style::default().fg(theme::subtle()),
+                ),
+            ]));
+        }
+    }
+    // 延迟解析 + 缓存：首次解析走 pulldown-cmark + syntect，后续只走 render
+    let parsed_md = parsed.get_or_init(|| Arc::new(markdown::parse(text)));
+    let mut md = markdown::render_parsed(parsed_md, (width.saturating_sub(2)).max(20) as u16);
+    // 去掉正文前导空行：模型常在 thinking 后换行再写正文（text 以 \n 开头），
+    // markdown 会渲染出前导空行，造成 thinking 折叠行与正文之间多出空隙
+    while md
+        .first()
+        .is_some_and(|l| l.spans.iter().all(|s| s.content.is_empty()))
+    {
+        md.remove(0);
+    }
+    streaming::apply_gutter(&mut md, true);
+    lines.extend(md);
+    lines.push(Line::raw(""));
+}
+
+/// 子 agent 卡：树形两行（对标 Claude Code 的 AgentProgressLine）——运行中
+/// ├─ 摘要 + 最近动作；落定 └─ 摘要 + 结果与历时
+fn push_sub_agent(lines: &mut Vec<Line<'static>>, entry: &ChatEntry) {
+    let ChatEntry::SubAgentCard {
+        summary,
+        done,
+        failed,
+        tool_count,
+        last_action,
+        started,
+        ..
+    } = entry
+    else {
+        return;
+    };
+    let tree = if *done { "  └─ " } else { "  ├─ " };
+    let mut spans = vec![
+        Span::styled(tree, Style::default().fg(theme::subtle())),
+        Span::styled("🧩 ", Style::default()),
+        Span::styled(
+            summary.clone(),
+            Style::default()
+                .fg(theme::text())
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if *done {
+        let (tail, color) = if *failed {
+            (format!(" · 失败（{tool_count} 次工具）"), theme::error())
+        } else {
+            // 子 agent 一轮跑完回待机（可再派活）——不是永久完成
+            (
+                format!(
+                    " · 本轮完成 · 待机（{tool_count} 次工具 · {}）",
+                    super::text::fmt_elapsed(started.elapsed())
+                ),
+                theme::inactive(),
+            )
+        };
+        spans.push(Span::styled(tail, Style::default().fg(color)));
+    } else if *tool_count > 0 {
+        spans.push(Span::styled(
+            format!(" · {tool_count} 次工具"),
+            Style::default().fg(theme::inactive()),
+        ));
+    }
+    lines.push(Line::from(spans));
+    if !*done && !last_action.is_empty() {
+        lines.push(Line::from(vec![
+            Span::styled("  │  ⎿  ", Style::default().fg(theme::subtle())),
+            Span::styled(
+                super::text::truncate_width(last_action, 100),
+                Style::default().fg(theme::subtle()),
+            ),
+        ]));
+    }
+    lines.push(Line::raw(""));
+}
+
 /// 完整视觉行（任意对话视图的选区文本提取源；跨窗口选中也能完整复制）。
 /// 复制是低频操作，现场重建一次全量——段序与渲染时一致：
 /// entries → 思考段 → 正文稳定前缀 → 正文尾部
 pub fn full_visual_of(chat: &mut ChatState, tick: u32, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
-    let built = build_entries_lines(chat, tick, width);
-    let mut visual = layout::wrap_lines_with_offsets(&built.lines, width).0;
-    let (head, tail) = build_streaming_visual(chat, width);
-    visual.extend(head);
-    if let Some(c) = chat.streaming_cache.as_ref() {
-        visual.extend(c.visual.iter().cloned());
+    ensure_blocks(chat, tick, width);
+    let mut visual: Vec<Line<'static>> = Vec::new();
+    for b in &chat.render.blocks {
+        visual.extend(b.visual.iter().cloned());
     }
-    visual.extend(tail);
-    visual
-}
-
-/// 助手正文的 gutter：首行 ●、续行 2 空格——正文统一从第 3 列开始。
-/// 流式与完成态共用同一份（此前流式无 gutter，回复落定的那一帧整段
-/// 右跳 2 列，正在读的位置发生位移）
-/// 续行 gutter：只补两空格缩进（用于 streaming 尾部——首行的 ● 已经在
-/// 前缀缓存里，尾部若再按首行处理会多出一个 ●）
-fn apply_continuation_gutter(lines: &mut [Line<'static>]) {
-    for line in lines.iter_mut() {
-        let mut spans = std::mem::take(&mut line.spans);
-        let mut prefix = vec![Span::styled("  ", Style::default())];
-        prefix.append(&mut spans);
-        line.spans = prefix;
-    }
-}
-
-fn apply_assistant_gutter(lines: &mut [Line<'static>]) {
-    for (i, line) in lines.iter_mut().enumerate() {
-        let mut spans = std::mem::take(&mut line.spans);
-        let mut prefix = if i == 0 {
-            vec![Span::styled("● ", Style::default().fg(theme::text()))]
-        } else {
-            vec![Span::styled("  ", Style::default())]
-        };
-        prefix.append(&mut spans);
-        line.spans = prefix;
-    }
-}
-
-/// streaming 段拆成三段视觉行：思考段 / 正文稳定前缀（StreamingCache 里）/
-/// 正文尾部 + 光标。中间那段从缓存直读，窗口按段切片——前缀整段不 clone、
-/// 不重新 gutter、不重新 wrap
-///
-/// 返回 (头段, 尾段)：调用方按 [entries, 头段, 前缀缓存, 尾段] 四段拼窗口
-fn build_streaming_visual(
-    chat: &mut ChatState,
-    width: usize,
-) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
-    let w = (width.saturating_sub(2)).max(20) as u16;
-    let mut head: Vec<Line<'static>> = Vec::new();
-    let mut tail: Vec<Line<'static>> = Vec::new();
-
-    // 思考段：生成中默认折叠——只在单行里实时尾随最新文本，不再把整段思考
-    // 顶上去；点击那一行展开全文（展开/收起与已完成条目同一套规则）
+    // 思考段（生成中）
     if !chat.streaming_thinking.is_empty() {
-        let style = Style::default()
-            .fg(theme::subtle())
-            .add_modifier(Modifier::ITALIC);
-        let mut lines = Vec::new();
-        if chat.thinking_open(ThinkingKey::Streaming) {
-            lines.push(Line::from(vec![
-                Span::styled("∴ ", Style::default().fg(theme::subtle())),
-                Span::styled(
-                    format!(
-                        "Thinking…（{} 行 ▾）",
-                        chat.streaming_thinking.lines().count()
-                    ),
-                    style,
-                ),
-            ]));
-            for line in chat.streaming_thinking.lines() {
-                lines.push(Line::from(Span::styled(format!("  {}", line), style)));
-            }
-        } else {
-            lines.push(collapsed_streaming_thinking(
-                &chat.streaming_thinking,
-                width,
-            ));
-        }
-        lines.push(Line::raw(""));
-        head.extend(layout::wrap_lines_with_offsets(&lines, width).0);
+        let open = chat.thinking_open(ThinkingKey::Streaming);
+        visual.extend(streaming::thinking_lines(&chat.streaming_thinking, width, open));
     }
-
-    // 流式正文（带光标块）：与完成态同款 gutter——落定不跳列
+    // 正文（稳定前缀 + 可变尾部）
     if !chat.streaming_text.is_empty() {
-        let stable = crate::ui::markdown::stable_prefix_len(&chat.streaming_text);
-        let rebuild = match &chat.streaming_cache {
-            Some(c) => {
-                c.width != w || c.stable_len != stable || chat.streaming_text.len() < c.stable_len
-            }
-            None => true,
-        };
-        if rebuild {
-            let prefix = &chat.streaming_text[..stable];
-            let mut md = if prefix.is_empty() {
-                Vec::new()
-            } else {
-                markdown::render_parsed(&markdown::parse(prefix), w)
-            };
-            apply_assistant_gutter(&mut md);
-            let visual = layout::wrap_lines_with_offsets(&md, width).0;
-            chat.streaming_cache = Some(crate::app::chat::StreamingCache {
-                stable_len: stable,
-                width: w,
-                visual,
-            });
-        }
-        let cache = chat
-            .streaming_cache
-            .as_ref()
-            .expect("缓存必经上方 ensure 建立");
-        if cache.stable_len < chat.streaming_text.len() {
-            let tail_text = &chat.streaming_text[cache.stable_len..];
-            let mut md = markdown::render_parsed(&markdown::parse(tail_text), w);
-            // 前缀为空时尾部就是首行：带 ● gutter；否则一律续行缩进
-            if cache.stable_len == 0 {
-                apply_assistant_gutter(&mut md);
-            } else {
-                apply_continuation_gutter(&mut md);
-            }
-            tail.extend(layout::wrap_lines_with_offsets(&md, width).0);
-        }
-        tail.push(Line::from(Span::styled(
-            "  ▍",
-            Style::default().fg(theme::accent()),
-        )));
+        let st = chat.streaming.get_or_insert_with(|| StreamingRender {
+            width,
+            committed_len: 0,
+            committed_visual: Vec::new(),
+            fence: None,
+        });
+        let tail = streaming::update_body(st, &chat.streaming_text, width);
+        visual.extend(st.committed_visual.iter().cloned());
+        visual.extend(tail);
     }
-    (head, tail)
-}
-
-/// 折叠态流式思考的单行：∴ Thinking… + 最新文本末尾 + 展开提示 ▸。
-/// 生成中默认走这条——思考内容在那一行里流动，而不是整段顶上去。
-/// 尾随窗口按可用宽度截断，保证这一行不换行（点击目标按单行定位）；
-/// 句间空白压平——思考文本是多行的，单行视图只认一行
-fn collapsed_streaming_thinking(text: &str, width: usize) -> Line<'static> {
-    let style = Style::default()
-        .fg(theme::subtle())
-        .add_modifier(Modifier::ITALIC);
-    let prefix = "∴ Thinking… ";
-    let suffix = " ▸";
-    let avail =
-        width.saturating_sub(UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(suffix));
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    Line::from(vec![
-        Span::styled("∴ ", Style::default().fg(theme::subtle())),
-        Span::styled("Thinking… ", style),
-        Span::styled(super::text::truncate_width_tail(&flat, avail), style),
-        Span::styled(" ▸", Style::default().fg(theme::subtle())),
-    ])
+    visual
 }
 
 // ─── 工具卡渲染（单卡 + 同类组）────────────────────────────────
@@ -1366,15 +1357,11 @@ mod tests {
         );
     }
 
-    /// 分段渲染（思考段 / 正文稳定前缀缓存 / 正文尾部）必须与「整段现算」
-    /// 逐行一致——缓存命中与否只该影响耗时，不该影响画面。参照实现照抄
-    /// 重构前的做法（一次性 gutter + 一次性 wrap）
+    /// 流式正文的增量渲染（稳定前缀分块缓存 + 可变尾部）必须与「整段现算」
+    /// 逐行一致——缓存命中与否只该影响耗时，不该影响画面。
     #[tokio::test]
-    async fn streaming_segments_match_whole_render() {
+    async fn streaming_body_matches_whole_render() {
         let mut app = test_app().await;
-        app.main.chat.streaming_thinking = "先想想
-再想想"
-            .into();
         app.main.chat.streaming_text = "开头一段。
 
 ```rust
@@ -1385,23 +1372,16 @@ let a = 1;
             .into();
         let width = 60usize;
 
-        // 参照：整段现算（旧路径）。思考段生成中默认折叠——单行实时尾随
-        let mut lines = build_entries_lines(&app.main.chat, app.tick_frame, width).lines;
-        lines.push(collapsed_streaming_thinking(
-            &app.main.chat.streaming_thinking,
-            width,
-        ));
-        lines.push(Line::raw(""));
+        // 参照：整段一次性渲染（gutter + wrap）
         let the_w = (width - 2).max(20) as u16;
         let mut md =
             markdown::render_parsed(&markdown::parse(&app.main.chat.streaming_text), the_w);
-        apply_assistant_gutter(&mut md);
-        lines.extend(md);
-        lines.push(Line::from(Span::styled(
+        streaming::apply_gutter(&mut md, true);
+        let mut want = layout::wrap_lines_with_offsets(&md, width).0;
+        want.push(Line::from(Span::styled(
             "  ▍",
             Style::default().fg(theme::accent()),
         )));
-        let want = layout::wrap_lines_with_offsets(&lines, width).0;
 
         let got = full_visual_of(&mut app.main.chat, app.tick_frame, width);
         assert_eq!(got.len(), want.len(), "行数不一致（分段拼接漏行/多行）");
@@ -1417,9 +1397,9 @@ let a = 1;
         let mut chat = ChatState::new();
         let head_text = "头".repeat(60);
         chat.streaming_thinking = format!("{head_text}\n真正的结尾在此 END");
-        let rows = |c: &mut ChatState| -> Vec<String> {
-            build_streaming_visual(c, 80)
-                .0
+        let rows = |c: &ChatState| -> Vec<String> {
+            let open = c.thinking_open(ThinkingKey::Streaming);
+            streaming::thinking_lines(&c.streaming_thinking, 80, open)
                 .iter()
                 .map(|l| l.to_string())
                 .collect()
@@ -1439,7 +1419,7 @@ let a = 1;
         );
 
         chat.toggle_thinking(ThinkingKey::Streaming);
-        let expanded = rows(&mut chat);
+        let expanded = rows(&chat);
         assert!(expanded.len() > 2, "展开后逐行铺开：{expanded:?}");
         // 全文按宽折行，逐行比对会漏——拼接后应含首行原文
         assert!(expanded.concat().contains(&head_text), "展开应含首行全文");
@@ -1815,32 +1795,74 @@ let a = 1;
     }
 
     #[tokio::test]
-    async fn layout_cache_key_tracks_content_version() {
+    async fn block_cache_key_tracks_content_version() {
         let mut app = test_app().await;
-        app.main
-            .chat
-            .push_entry(ChatEntry::SystemInfo { text: "hi".into() });
+        app.main.chat.push_entry(ChatEntry::ToolCard {
+            id: "t1".into(),
+            name: "shell_exec".into(),
+            args_summary: "cargo test".into(),
+            status: ToolCallStatus::Running,
+            result: None,
+            summary: None,
+            progress: None,
+            started: std::time::Instant::now(),
+        });
         let backend = ratatui::backend::TestBackend::new(80, 20);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal
             .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 16)))
             .unwrap();
-        // 渲染后缓存键存在且与当前状态一致（version/width 对得上）
-        let cached = app
-            .main
-            .chat
-            .layout
-            .cache
-            .key()
-            .cloned()
-            .expect("渲染后应有缓存键");
-        assert_eq!(cached.version, app.main.chat.version);
+        // 渲染后应有块缓存：一个条目 → 一个块，键的宽度/区间与当前状态一致
+        assert_eq!(app.main.chat.render.blocks.len(), 1, "一个条目 → 一个块");
+        let cached = app.main.chat.render.blocks[0].key.clone();
         assert_eq!(cached.width, 80);
-        // 内容变化（push / toggle）→ version 前进 → 缓存键过期（下帧重建）
-        app.main.chat.push_entry(ChatEntry::SystemInfo {
-            text: "again".into(),
+        assert_eq!(cached.span, (0, 1));
+        // 无变化重绘：键不变（整块复用）
+        terminal
+            .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 16)))
+            .unwrap();
+        assert_eq!(app.main.chat.render.blocks[0].key, cached, "无变化应复用块");
+        // 条目就地变更（进度行）→ 版本前进 → 块键过期（下帧重建）
+        app.main.chat.set_tool_progress("t1", "编译中".into());
+        terminal
+            .draw(|f| render_in_area(f, &mut app, Rect::new(0, 0, 80, 16)))
+            .unwrap();
+        assert_ne!(
+            app.main.chat.render.blocks[0].key, cached,
+            "条目就地变更 → 块键变"
+        );
+    }
+
+    /// 运行中的工具卡：块键含秒级戳（卡上耗时文本一秒一变，需每秒重建该块）；
+    /// 静态块恒 0，不随秒变——否则整份对话会被无关的时间戳拖着重建
+    #[tokio::test]
+    async fn running_tool_block_rebuilds_each_second() {
+        let mut app = test_app().await;
+        app.main.chat.push_entry(ChatEntry::ToolCard {
+            id: "t1".into(),
+            name: "shell_exec".into(),
+            args_summary: "cargo test".into(),
+            status: ToolCallStatus::Running,
+            result: None,
+            summary: None,
+            progress: None,
+            started: std::time::Instant::now(),
         });
-        assert_ne!(cached.version, app.main.chat.version);
+        app.main
+            .chat
+            .push_entry(ChatEntry::SystemInfo { text: "note".into() });
+        let running = Region { start: 0, len: 1 };
+        let stat = Region { start: 1, len: 1 };
+        assert_ne!(
+            block_key_at(&app.main.chat, &running, 80, 1),
+            block_key_at(&app.main.chat, &running, 80, 2),
+            "运行中块随秒重建"
+        );
+        assert_eq!(
+            block_key_at(&app.main.chat, &stat, 80, 1),
+            block_key_at(&app.main.chat, &stat, 80, 2),
+            "静态块不随秒变"
+        );
     }
 
     #[tokio::test]

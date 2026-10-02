@@ -151,13 +151,18 @@ pub struct ChatState {
     pub entries: Vec<ChatEntry>,
     pub streaming_text: String,
     pub streaming_thinking: String,
-    /// 流式解析的前缀缓存（见 StreamingCache）
-    pub streaming_cache: Option<StreamingCache>,
+    /// 流式正文的增量渲染状态（见 StreamingRender；每帧由 ui::streaming 维护）
+    pub streaming: Option<StreamingRender>,
     pub step: u32,
     pub max_steps: u32,
     /// entries 内容版本（任何写入 +1；布局缓存据此失效——滚动/空闲时
     /// 不再每帧全量重建+wrap 几千行，这是长对话卡顿的结构性根治）
     pub version: u64,
+    /// 逐条目内容版本（就地变更的条目 +1）。渲染按「块」缓存，块键含块内
+    /// 各条目的版本——只有真正变了的块重建。取代此前「任一写入即全量重建」
+    pub entry_rev: Vec<u64>,
+    /// 上面的单调递增源（`entry_rev` 的值只有相等/不等两种用途，无需从 0 连号）
+    rev_seq: u64,
     /// 已展开 thinking 的键集合（默认全折叠）
     pub thinking_expanded: HashSet<ThinkingKey>,
     /// 用户手动收起的 thinking（Ctrl+O 全展开时按「手动收起过的除外」处理）
@@ -176,42 +181,91 @@ pub struct ChatState {
     pub thinking_click_rows: Vec<(u16, ThinkingKey)>,
     /// 本帧工具调用折叠行的 (row, entry_idx)，渲染时重建，供鼠标点击命中
     pub tool_click_rows: Vec<(u16, usize)>,
-    /// entries 部分的布局缓存（render_in_area 维护；键不匹配时重建）
-    pub layout: LayoutCache,
+    /// entries 部分的逐块渲染缓存（见 ChatRender；render_view 维护）
+    pub render: ChatRender,
     /// 「有执行中工具卡」的缓存（渲染帧读；写入入口置 dirty——键构造
     /// 从此不再每帧扫全量 entries）
     pub tools_running: bool,
     pub tools_running_dirty: bool,
 }
 
-// ─── 布局缓存（entries 部分的历史渲染产物）────────────────────
+// ─── 逐块渲染缓存（entries 部分的渲染产物）────────────────────
+//
+// 缓存单元是「块」：一个非工具条目，或一个同类工具组。块键含宽度、主题、
+// 全局展开、块内各条目的内容版本与展开态；键相同即整体复用（连同它的视觉
+// 行与点击目标）。这是长对话不再每帧全量 rebuild+wrap 的关键——此前任一
+// 写入都让整份 entries 重建（实测 3000 条 ≈ 170ms/帧）。
 
-/// 布局缓存键：任一字段变化即重建。Running 卡的 spinner 帧由 tick 驱动，
-/// 所以有卡执行中时键含 tick——等于放弃缓存（执行中内容本来每帧在变，
-/// 与现状一致；执行完恢复缓存收益）
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct LayoutCache {
-    /// 视觉行与重建键（与任务视图同一套缓存，见 app::visual_cache）
-    pub cache: crate::app::visual_cache::VisualCache,
-    pub thinking_targets: Vec<(usize, usize)>,
+/// 一个块的渲染产物：视觉行 + 已解析成「块内相对视觉行」的点击目标。
+///
+/// 目标在构建时就把「逻辑行 → 视觉行」映射做完（块内 wrap 后行号确定），
+/// 帧内只需 + 块的起始视觉行即得绝对行，无需再查 offsets。
+#[derive(Default)]
+pub struct VisualBlock {
+    pub key: BlockKey,
+    /// 本块的视觉行（markdown 渲染 + gutter + wrap 都已做完）
+    pub visual: Vec<Line<'static>>,
+    /// thinking 折叠行（相对本块起点的视觉行）
+    pub thinking_targets: Vec<(usize, ThinkingKey)>,
+    /// 工具卡/组头可点击行（相对视觉行，target = entry 索引）
     pub tool_targets: Vec<(usize, usize)>,
+    /// 用户消息首行（相对视觉行，供顶部吸附 pin）
     pub user_targets: Vec<(usize, usize)>,
-    /// 首列是 spinner 字形的逻辑行号（执行中的工具卡 / 工具组头）——渲染时
-    /// 按帧把当前字形补丁到这些格子
+    /// 首列是 spinner 字形的行（相对视觉行）——渲染时按帧补丁当前字形
     pub spinner_rows: Vec<usize>,
 }
 
-/// 流式渲染的前缀缓存：稳定段（已闭合段落）的渲染行只算一次，每帧只
-/// 重解析尾部未完成段——长回答的流式期从 O(n²) 降到 O(n)（syntect 代码
-/// 高亮是大头）。宽度变化或文本重置（缩短）时失效重建
-pub struct StreamingCache {
-    /// 稳定前缀的字节长度（markdown::stable_prefix_len 的产物）
-    pub stable_len: usize,
-    pub width: u16,
-    /// 稳定前缀的**视觉行**：markdown 渲染、gutter、wrap 三步都只做一次。
-    /// 流式期每帧只现算尾部与思考段——长回答不再每帧把整段前缀重做一遍
-    /// （此前只缓存到「解析后的逻辑行」，gutter 与 wrap 仍逐帧全量）
-    pub visual: Vec<Line<'static>>,
+/// 块的重建键：任一字段变化即重建该块。`span` 是块覆盖的 entry 区间
+///（start, len）——结构变化（条目插入/合并成组）会让它变，保证对齐不串。
+#[derive(Debug, Default, PartialEq, Eq, Clone)]
+pub struct BlockKey {
+    pub width: usize,
+    pub theme: &'static str,
+    pub all_expanded: bool,
+    /// 块内各条目的内容版本（就地变更 +1）
+    pub revs: Vec<u64>,
+    /// 影响本块渲染的展开态（工具/组/thinking 的开合；是否编辑类组）
+    pub open: bool,
+    /// 块覆盖的 entry 区间 (start, len)
+    pub span: (usize, usize),
+    /// 秒级时间戳：**仅当块含运行中的工具卡时才参与比较**（卡上耗时文本一秒一变，
+    /// 需要每秒重建该块）；静态块恒为 0，不因此重建
+    pub secs: u64,
+}
+
+/// 逐块渲染缓存的容器（挂在 ChatState 上，render_view 每帧重建）
+#[derive(Default)]
+pub struct ChatRender {
+    pub blocks: Vec<VisualBlock>,
+}
+
+/// 流式正文的增量渲染状态（挂在 ChatState 上，ui::streaming 每帧维护）。
+///
+/// 两区：稳定前缀（已确认的顶层块，渲染一次即缓存）+ 可变尾部（每帧现算，
+/// 至多一个段落或一条未闭合围栏）。未闭合围栏走增量高亮——这是流式期最大
+/// 的性能坑：整段围栏每帧从第 0 行重高亮是 O(n²)（实测 64KB 围栏 277ms/帧）。
+pub struct StreamingRender {
+    /// 上次渲染时的内容宽度（变化即整体重排）
+    pub width: usize,
+    /// 稳定前缀的字节长度（stable_prefix_len 的产物）
+    pub committed_len: usize,
+    /// 稳定前缀渲染出的视觉行（含助手 gutter）
+    pub committed_visual: Vec<Line<'static>>,
+    /// 尾部未闭合围栏的增量状态（尾部不是围栏时为 None）
+    pub fence: Option<FenceRender>,
+}
+
+/// 未闭合围栏的增量渲染状态：携带 syntect 续高亮状态，只对新增行高亮。
+#[derive(Default)]
+pub struct FenceRender {
+    pub lang: String,
+    pub hl: Option<crate::ui::markdown::IncrementalHighlighter>,
+    /// 已高亮的正文行（spans），与已消费的源码行一一对应
+    pub body: Vec<Vec<ratatui::text::Span<'static>>>,
+    /// 已消费的尾部字节数（到最后一个换行为止；未完成行留待下一帧）
+    pub consumed: usize,
+    /// 当前内容宽度（最宽行）——变化时整段重排内衬
+    pub content_w: usize,
 }
 
 /// 对话视图：对话内容 + 它自己的滚动状态。系统里真实存在多份——主对话
@@ -242,11 +296,13 @@ impl ChatState {
         Self {
             entries: Vec::new(),
             streaming_text: String::new(),
-            streaming_cache: None,
+            streaming: None,
             streaming_thinking: String::new(),
             step: 0,
             max_steps: 0,
             version: 0,
+            entry_rev: Vec::new(),
+            rev_seq: 0,
             thinking_expanded: HashSet::new(),
             thinking_collapsed: HashSet::new(),
             tool_expanded: HashSet::new(),
@@ -256,7 +312,7 @@ impl ChatState {
             all_expanded: false,
             thinking_click_rows: Vec::new(),
             tool_click_rows: Vec::new(),
-            layout: LayoutCache::default(),
+            render: ChatRender::default(),
             tools_running: false,
             tools_running_dirty: true,
         }
@@ -274,6 +330,16 @@ impl ChatState {
     fn touch(&mut self) {
         self.version += 1;
         self.tools_running_dirty = true;
+    }
+
+    /// 就地改动了第 idx 个条目：推进它自己的内容版本，使含它的块重建。
+    /// 与全局 `touch` 分工——`touch` 管「有什么变了」（置脏派生标记），
+    /// 这个管「哪一条变了」（块级缓存的失效粒度）
+    fn mark_entry(&mut self, idx: usize) {
+        if let Some(slot) = self.entry_rev.get_mut(idx) {
+            self.rev_seq += 1;
+            *slot = self.rev_seq;
+        }
     }
 
     /// 这段对话有没有内容（欢迎卡与观察视图空态共用一份判断：两处互为
@@ -303,12 +369,22 @@ impl ChatState {
 
     pub fn push_entry(&mut self, entry: ChatEntry) {
         self.entries.push(entry);
+        self.rev_seq += 1;
+        let rev = self.rev_seq;
+        self.entry_rev.push(rev);
         self.touch();
     }
 
     /// 整表替换（恢复会话重建）
     pub fn set_entries(&mut self, entries: Vec<ChatEntry>) {
         self.entries = entries;
+        // 全表重建：每条给一个独立版本（值只需互不相同，不必连号）
+        self.entry_rev = (0..self.entries.len())
+            .map(|_| {
+                self.rev_seq += 1;
+                self.rev_seq
+            })
+            .collect();
         self.touch();
     }
 
@@ -404,16 +480,15 @@ impl ChatState {
     /// 版本号一推进整份 entries 布局缓存失效，而流式期间同一张卡每秒要收
     /// 上百个事件，其中绝大多数（文本增量）并不改卡内容。返回是否命中并修改
     pub fn update_sub_agent(&mut self, id: &str, f: impl FnOnce(&mut ChatEntry) -> bool) -> bool {
-        for e in self.entries.iter_mut().rev() {
-            if let ChatEntry::SubAgentCard { id: card_id, .. } = e
-                && card_id == id
-            {
-                if f(e) {
-                    self.touch();
-                    return true;
-                }
-                return false;
-            }
+        let Some(idx) = self.entries.iter().rposition(
+            |e| matches!(e, ChatEntry::SubAgentCard { id: cid, .. } if cid == id),
+        ) else {
+            return false;
+        };
+        if f(&mut self.entries[idx]) {
+            self.mark_entry(idx);
+            self.touch();
+            return true;
         }
         false
     }
@@ -427,16 +502,18 @@ impl ChatState {
         is_error: bool,
         ui_summary: String,
     ) {
-        for entry in self.entries.iter_mut().rev() {
+        if let Some(idx) = self
+            .entries
+            .iter()
+            .rposition(|e| matches!(e, ChatEntry::ToolCard { id: cid, .. } if cid == id))
+        {
             if let ChatEntry::ToolCard {
-                id: card_id,
                 status,
                 result,
                 summary,
                 progress,
                 ..
-            } = entry
-                && card_id == id
+            } = &mut self.entries[idx]
             {
                 *status = if is_error {
                     ToolCallStatus::Error
@@ -446,8 +523,8 @@ impl ChatState {
                 *result = Some(result_summary);
                 *summary = (!ui_summary.is_empty()).then_some(ui_summary);
                 *progress = None; // 终态不留进度行
-                break;
             }
+            self.mark_entry(idx);
         }
         self.touch();
     }
@@ -455,20 +532,16 @@ impl ChatState {
     /// 工具执行进度（ToolProgress 事件）：写进对应卡的进度行。
     /// 终态卡忽略（迟到的事件不再改画面）；对不上卡的（历史重建无 id）静默丢弃
     pub fn set_tool_progress(&mut self, id: &str, text: String) {
-        for entry in self.entries.iter_mut().rev() {
-            if let ChatEntry::ToolCard {
-                id: card_id,
-                status,
-                progress,
-                ..
-            } = entry
-                && card_id == id
-                && *status == ToolCallStatus::Running
-            {
-                *progress = Some(text);
-                self.touch();
-                break;
-            }
+        let Some(idx) = self.entries.iter().rposition(|e| {
+            matches!(e, ChatEntry::ToolCard { id: cid, status, .. }
+                if cid == id && *status == ToolCallStatus::Running)
+        }) else {
+            return;
+        };
+        if let ChatEntry::ToolCard { progress, .. } = &mut self.entries[idx] {
+            *progress = Some(text);
+            self.mark_entry(idx);
+            self.touch();
         }
     }
 
@@ -526,7 +599,7 @@ impl ChatState {
 
     /// 流式文本 → 正式 entry（Done/ToolCallBegin/Error 时调用）
     pub fn finalize_streaming(&mut self) {
-        self.streaming_cache = None;
+        self.streaming = None;
         let text = std::mem::take(&mut self.streaming_text);
         let thinking = if self.streaming_thinking.is_empty() {
             None
@@ -539,6 +612,9 @@ impl ChatState {
                 thinking,
                 parsed: OnceCell::new(),
             });
+            self.rev_seq += 1;
+            let rev = self.rev_seq;
+            self.entry_rev.push(rev);
             // 流式期间对 thinking 的手动开合结转到落定的条目：否则展开着看，
             // 一落定就突然收起。全展开（Ctrl+O）由 all_expanded 覆盖，无需结转
             let idx = self.entries.len() - 1;
@@ -559,6 +635,7 @@ impl ChatState {
     /// 清空对话
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.entry_rev.clear();
         self.streaming_text.clear();
         self.streaming_thinking.clear();
         self.thinking_expanded.clear();
@@ -567,6 +644,7 @@ impl ChatState {
         self.tool_collapsed.clear();
         self.tool_groups_open.clear();
         self.tool_groups_collapsed.clear();
+        self.render.blocks.clear();
         self.touch();
     }
 

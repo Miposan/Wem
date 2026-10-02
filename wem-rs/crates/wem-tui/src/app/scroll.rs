@@ -13,7 +13,6 @@ pub struct ScrollState {
     pub pending_copy: bool,
     pub copied_text: Option<String>,
     pub chat_area: Rect,
-    pub mouse_down: Option<(u16, u16)>,
     pub jump_to_bottom_btn: Option<Rect>,
 }
 
@@ -26,7 +25,6 @@ impl ScrollState {
             pending_copy: false,
             copied_text: None,
             chat_area: Rect::default(),
-            mouse_down: None,
             jump_to_bottom_btn: None,
         }
     }

@@ -23,6 +23,13 @@ use super::theme;
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
 static SYNTAX_THEME: OnceLock<SyntectTheme> = OnceLock::new();
 
+/// 高亮护栏（对标 Codex 的输入限制）：超大块直接纯文本——syntect 的行状态机
+/// 在巨型输入上会拖住流式帧，高亮换不来对应的阅读价值。增量与整块两条路径
+/// 共用同一组常量，避免「流式能过、落定卡死」这类两套阈值分叉
+const HL_MAX_BYTES: usize = 512 * 1024;
+const HL_MAX_LINES: usize = 10_000;
+const HL_MAX_LINE_LEN: usize = 4 * 1024;
+
 fn syntax_set() -> &'static SyntaxSet {
     SYNTAX_SET.get_or_init(SyntaxSet::load_defaults_newlines)
 }
@@ -47,14 +54,9 @@ fn to_ratatui_style(s: syntect::highlighting::Style) -> Style {
 }
 
 fn highlight_code(code: &str, lang: &str) -> Vec<Vec<Span<'static>>> {
-    // 护栏（对标 Codex 的高亮输入限制）：超大块直接纯文本——syntect 的
-    // 行状态机在巨型输入上会拖住流式帧，高亮换不来对应的阅读价值
-    const MAX_BYTES: usize = 512 * 1024;
-    const MAX_LINES: usize = 10_000;
-    const MAX_LINE_LEN: usize = 4 * 1024;
-    if code.len() > MAX_BYTES
-        || code.lines().count() > MAX_LINES
-        || code.lines().any(|l| l.len() > MAX_LINE_LEN)
+    if code.len() > HL_MAX_BYTES
+        || code.lines().count() > HL_MAX_LINES
+        || code.lines().any(|l| l.len() > HL_MAX_LINE_LEN)
     {
         return code
             .lines()
@@ -81,6 +83,59 @@ fn highlight_code(code: &str, lang: &str) -> Vec<Vec<Span<'static>>> {
         lines.push(Vec::new());
     }
     lines
+}
+
+/// 增量行高亮器：流式期围栏代码块逐行追加时，只对**新增的每一行**高亮一次，
+/// 行状态（ParseState + HighlightState）在 HighlightLines 内跨行延续。
+///
+/// 为什么必须有它：完成态走 highlight_code（一次性整块），但流式期开着的
+/// 围栏每帧都在长——若整块重高亮就是 O(围栏长度)/帧，整个流式期 O(n²)
+/// （实测 64KB 围栏平均 277ms/帧、最坏 821ms）。延续状态后每次追加只算新行。
+///
+/// 护栏与 highlight_code 同源（同一组常量）：越限即退化为纯文本并置
+/// disabled，此后不再尝试——一个超大围栏不会把帧拖死。
+pub struct IncrementalHighlighter {
+    hl: HighlightLines<'static>,
+    ps: &'static SyntaxSet,
+    disabled: bool,
+    bytes: usize,
+    lines: usize,
+}
+
+impl IncrementalHighlighter {
+    pub fn new(lang: &str) -> Self {
+        let ps = syntax_set();
+        let syntax = ps
+            .find_syntax_by_token(lang)
+            .or_else(|| ps.find_syntax_by_name(lang))
+            .unwrap_or_else(|| ps.find_syntax_plain_text());
+        Self {
+            hl: HighlightLines::new(syntax, syntax_theme()),
+            ps,
+            disabled: false,
+            bytes: 0,
+            lines: 0,
+        }
+    }
+
+    /// 高亮一行（不含换行符），返回该行的 spans。越限后退化为裸文本
+    pub fn line(&mut self, line: &str) -> Vec<Span<'static>> {
+        self.bytes += line.len();
+        self.lines += 1;
+        if self.disabled
+            || self.bytes > HL_MAX_BYTES
+            || self.lines > HL_MAX_LINES
+            || line.len() > HL_MAX_LINE_LEN
+        {
+            self.disabled = true;
+            return vec![Span::raw(line.to_string())];
+        }
+        let regions = self.hl.highlight_line(line, self.ps).unwrap_or_default();
+        regions
+            .into_iter()
+            .map(|(s, t)| Span::styled(t.to_string(), to_ratatui_style(s)))
+            .collect()
+    }
 }
 
 // ─── 块级 AST（宽度无关）──────────────────────────────────────
@@ -375,6 +430,17 @@ pub fn parse(text: &str) -> ParsedMarkdown {
 // ─── Render（宽度感知）──────────────────────────────────────────
 
 pub fn render_parsed(parsed: &ParsedMarkdown, width: u16) -> Vec<Line<'static>> {
+    render_parsed_trim(parsed, width, true)
+}
+
+/// 同 render_parsed，但可指定是否裁掉末尾空行。流式渲染的**稳定前缀分块**必须
+/// 保留末尾空行（trim_trailing=false）：块以空行边界切开，末尾那个空行正是与
+/// 下一段的段落间隔；裁掉它，拼接后两段就粘在一起（段落间少一空行）。
+pub fn render_parsed_trim(
+    parsed: &ParsedMarkdown,
+    width: u16,
+    trim_trailing: bool,
+) -> Vec<Line<'static>> {
     let w = (width.max(1) as usize).max(20);
     let mut lines: Vec<Line<'static>> = Vec::new();
 
@@ -421,11 +487,13 @@ pub fn render_parsed(parsed: &ParsedMarkdown, width: u16) -> Vec<Line<'static>> 
     }
 
     // 去掉末尾连续空行
-    while lines
-        .last()
-        .is_some_and(|l| l.spans.is_empty() || l.spans.iter().all(|s| s.content.is_empty()))
-    {
-        lines.pop();
+    if trim_trailing {
+        while lines
+            .last()
+            .is_some_and(|l| l.spans.is_empty() || l.spans.iter().all(|s| s.content.is_empty()))
+        {
+            lines.pop();
+        }
     }
     if lines.is_empty() {
         lines.push(Line::raw(""));
@@ -434,33 +502,33 @@ pub fn render_parsed(parsed: &ParsedMarkdown, width: u16) -> Vec<Line<'static>> 
     lines
 }
 
-// ─── 代码块渲染 ────────────────────────────────────────────────
+// ─── 代码框构件（完成态整块渲染与流式逐行渲染共用同一份形状）──
+//
+// 三者是「一段代码框」的三个可复用部件：顶框、代码行、底框。完成态
+// render_code_block 一次性拼完；流式期围栏逐行追加时逐行调 code_body_line，
+// 顶/底框在开合时各出一次。两处共用同一份形状——否则流式与落定后代码框
+// 长得不一样（宽度、边框、内衬），代码块在落定那一刻会「跳」一下。
 
-fn render_code_block(
-    out: &mut Vec<Line<'static>>,
-    lang: &str,
-    highlighted: &[Vec<Span<'static>>],
-    width: usize,
-) {
+/// 代码框内可画宽度（终端宽 - 2 行首缩进）
+pub fn code_inner(width: usize) -> usize {
+    width.saturating_sub(2)
+}
+
+/// 代码框内容宽度：最宽代码行、钳到可用宽（再留 2 给边框），下限 4
+pub fn code_content_w(max_w: usize, width: usize) -> usize {
+    max_w.min(code_inner(width).saturating_sub(2)).max(4)
+}
+
+/// 顶框：┌─ label ──┐
+pub fn code_top_line(lang: &str, content_w: usize) -> Line<'static> {
     let border = Style::default().fg(theme::inactive());
-    let inner = width.saturating_sub(2);
-
-    let max_w = highlighted
-        .iter()
-        .map(|spans| spans.iter().map(|s| s.width()).sum::<usize>())
-        .max()
-        .unwrap_or(0);
-    let content_w = max_w.min(inner.saturating_sub(2)).max(4);
-
-    // 顶框
     let label = if lang.is_empty() {
         String::new()
     } else {
         format!(" {} ", lang)
     };
-    let label_w = label.width();
-    let bar_w = content_w.saturating_sub(label_w);
-    out.push(Line::from(vec![
+    let bar_w = content_w.saturating_sub(label.width());
+    Line::from(vec![
         Span::styled("┌─", border),
         Span::styled(
             label,
@@ -469,32 +537,55 @@ fn render_code_block(
                 .add_modifier(Modifier::ITALIC),
         ),
         Span::styled(format!("{}┐", "─".repeat(bar_w)), border),
-    ]));
+    ])
+}
 
-    // 代码行
-    for hl_spans in highlighted {
-        let mut line_spans = vec![Span::styled("│ ", border)];
-        let mut line_w = 0usize;
-        for s in hl_spans {
-            let cw = s.width();
-            if line_w + cw > inner {
-                break;
-            }
-            line_w += cw;
-            line_spans.push(s.clone());
+/// 一行代码：`│ ` + 高亮 spans（截断到 inner）+ 补白到 content_w + ` │`
+pub fn code_body_line(hl_spans: &[Span<'static>], content_w: usize, width: usize) -> Line<'static> {
+    let border = Style::default().fg(theme::inactive());
+    let inner = code_inner(width);
+    let mut line_spans = vec![Span::styled("│ ", border)];
+    let mut line_w = 0usize;
+    for s in hl_spans {
+        let cw = s.width();
+        if line_w + cw > inner {
+            break;
         }
-        if line_w < content_w {
-            line_spans.push(Span::raw(" ".repeat(content_w - line_w)));
-        }
-        line_spans.push(Span::styled(" │", border));
-        out.push(Line::from(line_spans));
+        line_w += cw;
+        line_spans.push(s.clone());
     }
+    if line_w < content_w {
+        line_spans.push(Span::raw(" ".repeat(content_w - line_w)));
+    }
+    line_spans.push(Span::styled(" │", border));
+    Line::from(line_spans)
+}
 
-    // 底框
-    out.push(Line::from(Span::styled(
+/// 底框：└────┘
+pub fn code_bottom_line(content_w: usize) -> Line<'static> {
+    Line::from(Span::styled(
         format!("└{}┘", "─".repeat(content_w + 2)),
-        border,
-    )));
+        Style::default().fg(theme::inactive()),
+    ))
+}
+
+fn render_code_block(
+    out: &mut Vec<Line<'static>>,
+    lang: &str,
+    highlighted: &[Vec<Span<'static>>],
+    width: usize,
+) {
+    let max_w = highlighted
+        .iter()
+        .map(|spans| spans.iter().map(|s| s.width()).sum::<usize>())
+        .max()
+        .unwrap_or(0);
+    let content_w = code_content_w(max_w, width);
+    out.push(code_top_line(lang, content_w));
+    for hl_spans in highlighted {
+        out.push(code_body_line(hl_spans, content_w, width));
+    }
+    out.push(code_bottom_line(content_w));
 }
 
 // ─── 表格渲染 ──────────────────────────────────────────────────

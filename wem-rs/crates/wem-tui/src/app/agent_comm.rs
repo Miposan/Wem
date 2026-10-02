@@ -11,6 +11,9 @@ use tokio::sync::broadcast;
 use wem_protocol::event::AgentEvent;
 use wem_protocol::permission::ApprovalDecision;
 
+use super::input::{
+    byte_at_display_width, char_end_at, char_start_before, display_col, visual_row_of, wrap_rows,
+};
 use crate::daemon_api::DaemonApi;
 
 /// 待审批的权限请求上下文（供 CLI 渲染 y/a/n 提示）
@@ -27,6 +30,131 @@ pub struct PendingPermissionCtx {
     pub suggestions: Vec<wem_protocol::permission::RuleUpdate>,
 }
 
+/// 「其它…」自由文本的编辑位：文本 + 光标（字节偏移，恒在字符边界上）。
+///
+/// 提问面板里的自由文本不再是「只能追加 + 退格的尾巴」，而是一个能左右移动、
+/// 中间插入、Delete 的输入位——与主输入框（InputState）同一套字符边界 / 显示
+/// 列的语义（折行走 input::wrap_rows，移动走 input 的原语），保证两个输入场
+/// 的手感一致。跨行移动（↑/↓）用 wrap_w 折行——由渲染层每帧回写。
+#[derive(Debug, Clone, Default)]
+pub struct FreeText {
+    pub text: String,
+    /// 光标字节偏移（0..=text.len()，恒在字符边界）
+    pub cursor: usize,
+    /// 折行宽度（内容列数）；0 = 不折行（未渲染时退化单行）
+    pub wrap_w: usize,
+}
+
+impl FreeText {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 当前折行结果（wrap_w 为 0 时退化成单行）
+    fn rows(&self) -> Vec<(usize, usize)> {
+        wrap_rows(&self.text, self.wrap_w)
+    }
+
+    /// 折行分段（字节区间）——渲染逐段画、布局数行数，与编辑导航共用一份折行
+    pub fn segments(&self) -> Vec<(usize, usize)> {
+        self.rows()
+    }
+
+    /// 光标所在（段号，段内显示列）——渲染落真实光标用
+    pub fn cursor_cell(&self) -> (usize, usize) {
+        let rows = self.rows();
+        let cur = visual_row_of(&rows, self.cursor);
+        (cur, display_col(&self.text, rows[cur], self.cursor))
+    }
+
+    /// 在光标处插入一个字符，光标移到其后
+    pub fn insert_char(&mut self, c: char) {
+        self.text.insert(self.cursor, c);
+        self.cursor = char_end_at(&self.text, self.cursor);
+    }
+
+    /// 左移一个字符
+    pub fn move_left(&mut self) {
+        if self.cursor > 0 {
+            self.cursor = char_start_before(&self.text, self.cursor);
+        }
+    }
+
+    /// 右移一个字符
+    pub fn move_right(&mut self) {
+        if self.cursor < self.text.len() {
+            self.cursor = char_end_at(&self.text, self.cursor);
+        }
+    }
+
+    /// Home：当前视觉行行首（与主输入框的 move_home 同一语义）
+    pub fn move_home(&mut self) {
+        let rows = self.rows();
+        let cur = visual_row_of(&rows, self.cursor);
+        self.cursor = rows[cur].0;
+    }
+
+    /// End：当前视觉行行尾
+    pub fn move_end(&mut self) {
+        let rows = self.rows();
+        let cur = visual_row_of(&rows, self.cursor);
+        self.cursor = rows[cur].1;
+    }
+
+    /// 光标移到整段末尾（进入输入态时把焦点放到尾部——接着打字就是追加）
+    pub fn move_to_end(&mut self) {
+        self.cursor = self.text.len();
+    }
+
+    /// 上移一个视觉行（保持显示列，钳到行尾）；已在首视觉行返回 false
+    pub fn move_up(&mut self) -> bool {
+        let rows = self.rows();
+        let cur = visual_row_of(&rows, self.cursor);
+        if cur == 0 {
+            return false;
+        }
+        let col = display_col(&self.text, rows[cur], self.cursor);
+        let (start, end) = rows[cur - 1];
+        self.cursor = byte_at_display_width(&self.text, start, end, col);
+        true
+    }
+
+    /// 下移一个视觉行（保持显示列，钳到行尾）；已在末视觉行返回 false
+    pub fn move_down(&mut self) -> bool {
+        let rows = self.rows();
+        let cur = visual_row_of(&rows, self.cursor);
+        if cur + 1 >= rows.len() {
+            return false;
+        }
+        let col = display_col(&self.text, rows[cur], self.cursor);
+        let (start, end) = rows[cur + 1];
+        self.cursor = byte_at_display_width(&self.text, start, end, col);
+        true
+    }
+
+    /// Backspace：删光标前一个字符（已在行首无操作）
+    pub fn backspace(&mut self) {
+        if self.cursor > 0 {
+            let prev = char_start_before(&self.text, self.cursor);
+            self.text.replace_range(prev..self.cursor, "");
+            self.cursor = prev;
+        }
+    }
+
+    /// Delete：删光标处字符（已在行尾无操作）
+    pub fn delete(&mut self) {
+        if self.cursor < self.text.len() {
+            let next = char_end_at(&self.text, self.cursor);
+            self.text.replace_range(self.cursor..next, "");
+        }
+    }
+
+    /// 是否为空（空白也算空——空答案不该提交）
+    pub fn is_blank(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+}
+
 /// 待回答的提问（ask_user；浮层逐题选择，最后一题确认后整批提交）
 #[derive(Debug, Clone)]
 pub struct PendingQuestionCtx {
@@ -38,8 +166,8 @@ pub struct PendingQuestionCtx {
     pub cursor: usize,
     /// 每题选中的选项索引（多选可多个；「其它」不在其中，见 custom）
     pub selected: Vec<Vec<usize>>,
-    /// 每题的「其它」自由文本（None = 未用「其它」）
-    pub custom: Vec<Option<String>>,
+    /// 每题的「其它」自由文本编辑位（None = 未用「其它」）
+    pub custom: Vec<Option<FreeText>>,
     /// 正在输入「其它」自由文本（焦点在文本框）
     pub typing: bool,
     /// 非阻塞自动解决窗口（毫秒）；到点未答则按下标 0（推荐项）自动提交
@@ -74,9 +202,17 @@ impl PendingQuestionCtx {
             .map(|(i, q)| wem_protocol::event::QuestionAnswer {
                 id: q.id.clone(),
                 selected: self.selected.get(i).cloned().unwrap_or_default(),
-                custom: self.custom.get(i).cloned().flatten(),
+                custom: self.custom_text(i),
             })
             .collect()
+    }
+
+    /// 第 i 题的「其它」自由文本（None = 未用；取顶层 text，丢弃光标）
+    fn custom_text(&self, i: usize) -> Option<String> {
+        self.custom
+            .get(i)
+            .and_then(|c| c.as_ref())
+            .map(|f| f.text.clone())
     }
 
     /// 自动解决：给每道尚无答案的题按下标 0（推荐项）填上，返回整批答案
@@ -86,7 +222,7 @@ impl PendingQuestionCtx {
             .enumerate()
             .map(|(i, q)| {
                 let selected = self.selected.get(i).cloned().unwrap_or_default();
-                let custom = self.custom.get(i).cloned().flatten();
+                let custom = self.custom_text(i);
                 let answered = !selected.is_empty() || custom.is_some();
                 wem_protocol::event::QuestionAnswer {
                     id: q.id.clone(),
@@ -254,7 +390,11 @@ mod tests {
     fn build_answers_maps_by_id() {
         let mut c = ctx();
         c.selected[0] = vec![1];
-        c.custom[1] = Some("自定义".into());
+        c.custom[1] = Some(FreeText {
+            text: "自定义".into(),
+            cursor: "自定义".len(),
+            wrap_w: 0,
+        });
         let a = c.build_answers();
         assert_eq!(a[0].id, "a");
         assert_eq!(a[0].selected, vec![1]);
@@ -277,5 +417,81 @@ mod tests {
     #[test]
     fn other_index_is_options_len() {
         assert_eq!(ctx().other_index(), 2, "a 题 2 选项 → 「其它」下标 2");
+    }
+
+    // ─── FreeText 编辑（「其它」自由文本的光标编辑）────────────
+
+    /// 以文本建（光标置尾），便于测试
+    fn ft(text: &str, wrap_w: usize) -> FreeText {
+        let mut f = FreeText::new();
+        f.text = text.into();
+        f.move_to_end();
+        f.wrap_w = wrap_w;
+        f
+    }
+
+    /// 中间插入 / 左右移 / Home / End / Backspace / Delete 都按字符走
+    #[test]
+    fn free_text_edits_at_cursor() {
+        let mut f = ft("abc", 0);
+        assert_eq!(f.cursor, 3, "建时光标在尾");
+        f.move_left();
+        f.move_left();
+        assert_eq!(f.cursor, 1);
+        f.insert_char('X'); // 光标处插入
+        assert_eq!(f.text, "aXbc");
+        assert_eq!(f.cursor, 2);
+        f.delete(); // 删光标处 'b'
+        assert_eq!(f.text, "aXc");
+        f.backspace(); // 删光标前 'X'
+        assert_eq!(f.text, "ac");
+        assert_eq!(f.cursor, 1);
+        f.move_home();
+        assert_eq!(f.cursor, 0);
+        f.move_end();
+        assert_eq!(f.cursor, 2);
+        f.backspace();
+        f.backspace();
+        assert_eq!(f.text, "");
+        f.backspace(); // 空文本再退格无操作
+        assert_eq!(f.text, "");
+    }
+
+    /// 中文按字符移动 / 删除，绝不切进多字节（切割会 panic）
+    #[test]
+    fn free_text_never_splits_multibyte() {
+        let mut f = ft("你好世界", 0);
+        f.move_left();
+        assert_eq!(f.cursor, "你好世".len(), "左移到「界」前，落在字符边界");
+        f.backspace();
+        assert_eq!(f.text, "你好界", "退格删掉「世」");
+        f.move_home();
+        f.delete();
+        assert_eq!(f.text, "好界", "Delete 删「你」");
+        f.insert_char('中');
+        assert_eq!(f.text, "中好界");
+    }
+
+    /// 折行下的上下移：按视觉行保持显示列，到边界不越界
+    #[test]
+    fn free_text_vertical_moves_cross_wrapped_rows() {
+        let mut f = ft("abcdefgh", 4); // 折成 [0,4) 与 [4,8)
+        f.cursor = 6; // 第 2 视觉行、行内第 2 显示列
+        assert!(f.move_up());
+        assert_eq!(f.cursor, 2, "上移到上一视觉行的同一显示列");
+        assert!(f.move_down());
+        assert_eq!(f.cursor, 6, "下移回原列");
+        f.cursor = 8;
+        assert!(!f.move_down(), "末视觉行再下移返回 false");
+        f.cursor = 1;
+        assert!(!f.move_up(), "首视觉行再上移返回 false");
+    }
+
+    /// 空白即空答案（提交时不该收下一个「其它」）
+    #[test]
+    fn free_text_blank_detection() {
+        assert!(ft("", 0).is_blank());
+        assert!(ft("   ", 0).is_blank());
+        assert!(!ft("x", 0).is_blank());
     }
 }

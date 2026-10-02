@@ -87,7 +87,8 @@ pub(crate) const QUESTION_CONFIRM: Hint = ("⏎", "确认");
 pub(crate) const QUESTION_SKIP: Hint = ("Esc", "跳过");
 /// 多选题专用（面板按 multi_select 条件显示）
 pub(crate) const QUESTION_TOGGLE: Hint = ("空格", "勾选");
-/// 自由文本输入态（「其它…」）：回车提交、Esc 回到选项
+/// 自由文本输入态（「其它…」）：左右移编辑、回车提交、Esc 回到选项
+pub(crate) const QUESTION_EDIT: Hint = ("←→", "移动");
 pub(crate) const QUESTION_SUBMIT: Hint = ("⏎", "提交");
 pub(crate) const QUESTION_BACK: Hint = ("Esc", "返回");
 
@@ -130,7 +131,7 @@ const IDLE_EMPTY: &[Hint] = &[
     ("/cmd", "命令"),
     ("⌃R", "历史"),
     ("⇥", "文档"),
-    ("↑↓", "滚动"),
+    ("⇧↑↓", "滚动"),
 ];
 // 忙时的中断键（⌃C）已提到状态行固定显示（footer），此处不再重复——核心中断
 // 入口保持固定视觉位置，不随 hints 宽度被裁。排队时补「取回」入口

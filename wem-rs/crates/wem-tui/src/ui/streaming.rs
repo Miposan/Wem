@@ -1,0 +1,318 @@
+//! 流式正文的增量渲染。
+//!
+//! 流式文本每帧都在长。这个模块把它切成两区，避免每帧重做整段：
+//!
+//! - **稳定前缀**：到「最后一个安全段落边界」（空白行，且不在围栏内）为止的
+//!   源码。渲染一次即缓存进 `StreamingRender::committed_visual`，此后不再重算。
+//! - **可变尾部**：前缀之后的剩余，每帧现算。正常至多一个段落；若是**未闭合
+//!   代码围栏**，走增量高亮——只对新增的每一行做一次 syntect，行状态跨帧延续。
+//!
+//! 为什么围栏要特别处理：模型一输出代码围栏，围栏在闭合前一直是「尾部」。若
+//! 每帧把整段围栏重新解析 + 高亮，成本是 O(围栏长度)/帧、整个流式期 O(n²)
+//! （实测 64KB 围栏平均 277ms/帧、最坏 821ms）。增量高亮把每帧降到 O(新增行)。
+//!
+//! 渲染形状（边框、内衬、宽度）与完成态共用 `ui::markdown` 的 code 构件——
+//! 否则流式与落定后长得不一样，代码块在落定那一刻会「跳」。
+
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
+
+use super::{layout, markdown, text, theme};
+use crate::app::chat::{FenceRender, StreamingRender};
+
+/// 助手正文的 gutter：首行 ●、续行两空格（正文统一从第 3 列起）。
+/// 流式与完成态共用一份——否则落定那一刻整段右跳 2 列。
+pub(super) fn apply_gutter(lines: &mut [Line<'static>], first_bullet: bool) {
+    for (i, line) in lines.iter_mut().enumerate() {
+        let mut spans = std::mem::take(&mut line.spans);
+        let mut prefix = if i == 0 && first_bullet {
+            vec![Span::styled("● ", Style::default().fg(theme::text()))]
+        } else {
+            vec![Span::styled("  ", Style::default())]
+        };
+        prefix.append(&mut spans);
+        line.spans = prefix;
+    }
+}
+
+/// 思考段（生成中）的视觉行：展开态给全文，折叠态给单行尾随最新文本。
+/// 段末补一空行与正文分隔。
+pub fn thinking_lines(text: &str, width: usize, open: bool) -> Vec<Line<'static>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let style = Style::default()
+        .fg(theme::subtle())
+        .add_modifier(Modifier::ITALIC);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if open {
+        lines.push(Line::from(vec![
+            Span::styled("∴ ", Style::default().fg(theme::subtle())),
+            Span::styled(
+                format!("Thinking…（{} 行 ▾）", text.lines().count()),
+                style,
+            ),
+        ]));
+        for line in text.lines() {
+            lines.push(Line::from(Span::styled(format!("  {}", line), style)));
+        }
+    } else {
+        lines.push(collapsed_thinking(text, width));
+    }
+    lines.push(Line::raw(""));
+    layout::wrap_lines_with_offsets(&lines, width).0
+}
+
+/// 折叠态思考的单行：∴ Thinking… + 最新文本末尾 + ▸。尾随窗口按可用宽度截断，
+/// 保证单行不换行（点击目标按单行定位）；句间空白压平
+fn collapsed_thinking(text: &str, width: usize) -> Line<'static> {
+    let style = Style::default()
+        .fg(theme::subtle())
+        .add_modifier(Modifier::ITALIC);
+    let prefix = "∴ Thinking… ";
+    let suffix = " ▸";
+    let avail =
+        width.saturating_sub(UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(suffix));
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    Line::from(vec![
+        Span::styled("∴ ", Style::default().fg(theme::subtle())),
+        Span::styled("Thinking… ", style),
+        Span::styled(text::truncate_width_tail(&flat, avail), style),
+        Span::styled(" ▸", Style::default().fg(theme::subtle())),
+    ])
+}
+
+/// 维护并返回流式正文的**可变尾部**视觉行；稳定前缀在 `state.committed_visual`。
+/// 文本为空时返回空；非空时尾部末尾附一个光标本（生成中）。
+pub fn update_body(state: &mut StreamingRender, text: &str, width: usize) -> Vec<Line<'static>> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    // 宽度变化或文本缩短（新一轮/回退）→ 整体重来
+    if state.width != width || text.len() < state.committed_len {
+        *state = StreamingRender {
+            width,
+            committed_len: 0,
+            committed_visual: Vec::new(),
+            fence: None,
+        };
+    }
+    let w = (width.saturating_sub(2)).max(20) as u16;
+
+    // ① 推进稳定前缀（到新的安全段落边界），渲染并追加进缓存
+    let boundary = markdown::stable_prefix_len(text);
+    if boundary > state.committed_len {
+        let chunk = &text[state.committed_len..boundary];
+        if !chunk.is_empty() {
+            // 保留末尾空行（false）：块以空行边界切开，末尾空行是与下一段的间隔
+            let mut md = markdown::render_parsed_trim(&markdown::parse(chunk), w, false);
+            apply_gutter(&mut md, state.committed_visual.is_empty());
+            state
+                .committed_visual
+                .extend(layout::wrap_lines_with_offsets(&md, width).0);
+        }
+        state.committed_len = boundary;
+        // 前缀推进意味着先前的未闭合围栏此刻已闭合/被跨界——尾部围栏状态作废
+        state.fence = None;
+    }
+
+    // ② 渲染可变尾部
+    let tail_src = &text[state.committed_len..];
+    let mut out = render_tail(state, tail_src, width, w);
+    // 光标本：生成中，落在尾部末尾
+    out.push(Line::from(Span::styled(
+        "  ▍",
+        Style::default().fg(theme::accent()),
+    )));
+    out
+}
+
+/// 渲染尾部：尾部里若含未闭合围栏，围栏之前的部分普通渲染、围栏走增量。
+fn render_tail(
+    state: &mut StreamingRender,
+    tail_src: &str,
+    width: usize,
+    w: u16,
+) -> Vec<Line<'static>> {
+    let mut out: Vec<Line<'static>> = Vec::new();
+    let open_at = last_open_fence(tail_src);
+    let (pre, fence_src) = match open_at {
+        Some(at) => (&tail_src[..at], Some(&tail_src[at..])),
+        None => {
+            state.fence = None; // 没有未闭合围栏 → 清掉残留状态
+            (tail_src, None)
+        }
+    };
+    if !pre.is_empty() {
+        let mut md = markdown::render_parsed(&markdown::parse(pre), w);
+        apply_gutter(&mut md, state.committed_visual.is_empty() && out.is_empty());
+        out.extend(layout::wrap_lines_with_offsets(&md, width).0);
+    }
+    if let Some(fsrc) = fence_src {
+        render_open_fence(state, fsrc, width, w, &mut out);
+    }
+    out
+}
+
+/// 未闭合围栏的增量渲染：只对新增的完整行做一次高亮，行状态延续；
+/// 内容宽度变化时整段重排内衬。未完成行（无换行）以裸文本呈现，不进高亮器
+///（否则下一帧会把它再次喂进去，状态重复推进）。
+fn render_open_fence(
+    state: &mut StreamingRender,
+    fence_src: &str,
+    width: usize,
+    _w: u16,
+    out: &mut Vec<Line<'static>>,
+) {
+    let (open_line, body_src) = match fence_src.find('\n') {
+        Some(i) => (&fence_src[..i], &fence_src[i + 1..]),
+        None => (fence_src, ""),
+    };
+    let lang = fence_lang(open_line);
+
+    // 状态初始化/匹配：语言变了或没有状态就重建
+    let fresh = match &state.fence {
+        Some(f) => f.lang != lang || f.hl.is_none(),
+        None => true,
+    };
+    if fresh {
+        state.fence = Some(FenceRender {
+            lang,
+            hl: Some(markdown::IncrementalHighlighter::new(&fence_lang(open_line))),
+            body: Vec::new(),
+            consumed: 0,
+            content_w: 4,
+        });
+    }
+    let fence = state.fence.as_mut().expect("上行已确保存在");
+
+    // 只消费完整行（到最后一个换行）
+    let complete = body_src.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    if complete < fence.consumed {
+        // 回退（不应发生，保险起见重置）
+        fence.consumed = 0;
+        fence.body.clear();
+        fence.content_w = 4;
+    }
+    let inner = markdown::code_inner(width);
+    while fence.consumed < complete {
+        let rest = &body_src[fence.consumed..];
+        let end = rest.find('\n').expect("完整行必有换行") + fence.consumed;
+        let line = &body_src[fence.consumed..end];
+        let spans = fence
+            .hl
+            .as_mut()
+            .expect("高亮器在 fresh 分支已建立")
+            .line(line);
+        let lw: usize = spans.iter().map(Span::width).sum();
+        fence.content_w = fence.content_w.max(lw).min(inner.saturating_sub(2).max(4));
+        fence.body.push(spans);
+        fence.consumed = end + 1;
+    }
+
+    // 组装：顶框 + 正文行 + 未完行 + 底框
+    let content_w = fence.content_w;
+    let mut lines: Vec<Line<'static>> =
+        Vec::with_capacity(fence.body.len() + 2 + usize::from(complete < body_src.len()));
+    lines.push(markdown::code_top_line(&fence.lang, content_w));
+    for spans in &fence.body {
+        lines.push(markdown::code_body_line(spans, content_w, width));
+    }
+    if fence.consumed < body_src.len() {
+        let partial = &body_src[fence.consumed..];
+        let spans = [Span::raw(partial.to_string())];
+        lines.push(markdown::code_body_line(&spans, content_w, width));
+    }
+    lines.push(markdown::code_bottom_line(content_w));
+
+    apply_gutter(&mut lines, state.committed_visual.is_empty() && out.is_empty());
+    out.extend(lines);
+}
+
+/// 尾部里最后一个「未闭合围栏」的起始字节偏移（相对 tail_src）。无则 None。
+/// 判定与 `markdown::stable_prefix_len` 同一口径（行首 ``` / ~~~ 即翻转）
+fn last_open_fence(src: &str) -> Option<usize> {
+    let mut open = false;
+    let mut start = None;
+    let mut pos = 0usize;
+    for line in src.split_inclusive('\n') {
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            if open {
+                open = false;
+                start = None;
+            } else {
+                open = true;
+                start = Some(pos);
+            }
+        }
+        pos += line.len();
+    }
+    start
+}
+
+/// 从围栏开启行取语言：``` / ~~~ 之后、首个空白或逗号之前的 token
+fn fence_lang(open_line: &str) -> String {
+    let t = open_line.trim_start();
+    let rest = t.trim_start_matches(['`', '~']);
+    rest.split([' ', '\t', ',']).next().unwrap_or("").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 未闭合围栏：逐行追加只高亮新增行，且状态延续（语言语法高亮不丢）
+    #[test]
+    fn open_fence_is_incremental_and_stable() {
+        let mut state = StreamingRender {
+            width: 80,
+            committed_len: 0,
+            committed_visual: Vec::new(),
+            fence: None,
+        };
+        let mut text = String::from("```rust\nfn main() {\n");
+        let first = update_body(&mut state, &text, 80);
+        // 顶框 + 1 正文行 + 底框 + 光标
+        assert!(first.iter().any(|l| l.to_string().contains("rust")), "应显示语言");
+        assert!(first.iter().any(|l| l.to_string().contains("fn main")));
+        assert_eq!(state.fence.as_ref().unwrap().body.len(), 1);
+
+        // 追加一行（有换行）→ 只新增一行，已高亮行数 +1
+        text.push_str("    let x = 1;\n");
+        let _ = update_body(&mut state, &text, 80);
+        assert_eq!(state.fence.as_ref().unwrap().body.len(), 2);
+        // 已消费字节数 = 尾部到最后一个换行
+        assert_eq!(state.fence.as_ref().unwrap().consumed, text.find('\n').map(|_| {
+            // body_src 长度即 text 去掉开启行
+            text.len() - text.find('\n').unwrap() - 1
+        }).unwrap());
+
+        // 追加快捷（无换行的未完行）不推进高亮状态、不改 body 行数
+        text.push_str("    let y = 2;");
+        let out = update_body(&mut state, &text, 80);
+        assert_eq!(state.fence.as_ref().unwrap().body.len(), 2, "未完行不进高亮器");
+        assert!(out.iter().any(|l| l.to_string().contains("let y = 2")));
+    }
+
+    /// 稳定前缀推进后，先前内容不再逐帧重算（committed 缓存累积）
+    #[test]
+    fn stable_prefix_is_committed() {
+        let mut state = StreamingRender {
+            width: 80,
+            committed_len: 0,
+            committed_visual: Vec::new(),
+            fence: None,
+        };
+        let text = "第一段\n\n第二段";
+        let _ = update_body(&mut state, text, 80);
+        // 边界在第一段之后 → 前缀含第一段，尾部是第二段
+        assert!(state.committed_len > 0);
+        assert!(!state.committed_visual.is_empty());
+        let boundary = state.committed_len;
+        // 再追加以第二段增长：前缀边界不动（无新空行）
+        let _ = update_body(&mut state, "第一段\n\n第二段继续", 80);
+        assert_eq!(state.committed_len, boundary, "无新空行则前缀不推进");
+    }
+}

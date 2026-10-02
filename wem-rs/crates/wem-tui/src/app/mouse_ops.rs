@@ -7,14 +7,15 @@ use crate::app::{App, Modal};
 
 impl App {
     pub fn wheel_scroll(&mut self, up: bool) {
-        // 滚轮归属与按键同一判据：浮层里滚列表，审批 / 提问卡是静态选择
-        //（滚轮无效，也不该滚到背后的聊天流）
+        // 滚轮归属与按键同一判据：浮层里滚列表；审批卡是静态选择（滚轮无效，
+        // 也不该滚到背后的聊天流）；**提问面板占底部、历史照读，滚轮照滚历史**
         match self.modal() {
             Some(Modal::Picker) => {
                 self.overlay_wheel(up);
                 return;
             }
-            Some(_) => return,
+            Some(Modal::Approval) => return,
+            Some(Modal::Question) => {}
             None => {}
         }
         if self.view == super::AppView::Docs {
@@ -75,14 +76,40 @@ impl App {
         self.needs_redraw = true;
     }
 
-    /// 左键按下：记落点（点击 vs 拖选用）并起选区。只在 Chat 视图、无模态
-    /// 时——任务视图是纯文本流（active_scroll_mut 返回 None，天然无选区）
+    /// 左键按下：定焦点 + 记落点（点击 vs 拖选用）并起选区。只在 Chat 视图、
+    /// 无模态时——任务视图是纯文本流（active_scroll_mut 返回 None，天然无选区）。
+    ///
+    /// 执行单元条常驻（聊天与文档视图都在），它的点击先判：命中条段即记落点
+    /// 返回（条点击与视图 / 焦点无关）
+    ///
+    /// 焦点归属：落在**输入框内**→ 输入框拿焦点（不建选区）；落在**别处（对话流
+    /// body）**→ 输入失焦，此后方向键与滚轮滚对话流而不是翻输入历史。这是终端把
+    /// 滚轮转成方向键时「滚轮想滚对话、却在翻历史」的正解
     pub fn mouse_press(&mut self, col: u16, row: u16) {
+        // 条点击优先（条常驻、与视图无关）：命中即记落点返回
+        if self.units.hit_test(col, row).is_some() {
+            self.mouse_down = Some((col, row));
+            return;
+        }
         if !self.input_editable() || self.view != super::AppView::Chat {
             return;
         }
+        let a = self.input_area;
+        let in_input = col >= a.x
+            && col < a.x.saturating_add(a.width)
+            && row >= a.y
+            && row < a.y.saturating_add(a.height);
+        // 落点记在 App 上（不记在滚动状态里）：按-抬之间观察目标可能变化，
+        // 记在滚动状态会被静默丢弃
+        self.mouse_down = Some((col, row));
+        if in_input {
+            self.input_focused = true;
+            self.needs_redraw = true;
+            return;
+        }
+        self.input_focused = false;
+        self.needs_redraw = true;
         if let Some(s) = self.active_scroll_mut() {
-            s.mouse_down = Some((col, row));
             s.selection_start(col, row);
         }
     }
@@ -97,24 +124,22 @@ impl App {
     /// 左键抬起：收选区（拖选即复制），返回是否「点击」（位移 ≤2 格）。
     /// 点击分派见 click_at
     pub fn mouse_release(&mut self, col: u16, row: u16) -> bool {
-        let is_click = match self.active_scroll_mut() {
-            Some(s) => {
-                let is_click = s
-                    .mouse_down
-                    .take()
-                    .map(|(dc, dr)| {
-                        (dc as isize - col as isize).abs() <= 2
-                            && (dr as isize - row as isize).abs() <= 2
-                    })
-                    .unwrap_or(false);
-                if is_click {
-                    s.selection.clear();
-                }
-                s.selection_finish();
-                is_click
+        // 点击判定挂 App（与滚动状态解耦）：落点在 App 上，按-抬之间观察目标
+        // 变化也不会丢——条上点击「时好时坏」的根因就在这个耦合
+        let is_click = self
+            .mouse_down
+            .take()
+            .map(|(dc, dr)| {
+                (dc as isize - col as isize).abs() <= 2
+                    && (dr as isize - row as isize).abs() <= 2
+            })
+            .unwrap_or(false);
+        if let Some(s) = self.active_scroll_mut() {
+            if is_click {
+                s.selection.clear();
             }
-            None => false,
-        };
+            s.selection_finish();
+        }
         if is_click && self.input_editable() {
             self.click_at(col, row);
         }
@@ -184,5 +209,125 @@ impl App {
         if toggled {
             self.needs_redraw = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_support::test_app;
+
+    /// 点击定焦点：点对话流 body 让输入失焦、点输入框重新聚焦
+    #[tokio::test]
+    async fn click_sets_input_focus() {
+        let mut app = test_app().await;
+        // 模拟渲染层回写的输入框区域：屏底一条
+        app.input_area = ratatui::layout::Rect {
+            x: 0,
+            y: 20,
+            width: 80,
+            height: 3,
+        };
+        app.mouse_press(10, 5); // 点在对话流 body
+        assert!(!app.input_focused, "点对话流应让输入失焦");
+        app.mouse_press(10, 21); // 点在输入框内
+        assert!(app.input_focused, "点输入框应聚焦输入");
+    }
+
+    /// 全链路：点击执行单元条的一段 → 切换观察目标
+    ///（press 记落点 → release 判点击 → click_at 命中条 → set_observe）
+    #[tokio::test]
+    async fn click_unit_bar_switches_observe() {
+        use crate::app::ObserveTarget;
+        let mut app = test_app().await;
+        // 布局：输入框在上（y=17..20），单元条在下（y=20，一行）
+        app.input_area = ratatui::layout::Rect {
+            x: 0,
+            y: 17,
+            width: 80,
+            height: 3,
+        };
+        app.units.bar_area = Some(ratatui::layout::Rect {
+            x: 0,
+            y: 20,
+            width: 80,
+            height: 1,
+        });
+        app.units.bar_segments = vec![
+            (ObserveTarget::Main, 1, 10),
+            (ObserveTarget::Sub("s1".into()), 14, 10),
+        ];
+        app.mouse_press(18, 20);
+        app.mouse_release(18, 20);
+        assert_eq!(
+            app.units.observe,
+            ObserveTarget::Sub("s1".into()),
+            "点条上子 agent 段应切换观察目标"
+        );
+    }
+
+    /// 端到端：真实整屏渲染（名册带一个运行中的子 agent）后，点条上那段
+    /// 切换观察目标——验证渲染回写的段位与点击坐标真的对得上
+    #[tokio::test]
+    async fn click_unit_bar_after_real_render_switches_observe() {
+        use crate::app::ObserveTarget;
+        use wem_protocol::session::{RosterEntry, SessionRoster};
+        let mut app = test_app().await;
+        let e = |id: &str, status: &str| RosterEntry {
+            id: id.into(),
+            name: String::new(),
+            summary: format!("任务 {id}"),
+            status: status.into(),
+        };
+        app.units.apply_roster(SessionRoster {
+            main_agent: e("main", "idle"),
+            sub_agents: vec![e("s1", "running")],
+            tasks: vec![],
+        });
+        // 真实整屏渲染：回写 bar_area / bar_segments
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        let area = app.units.bar_area.expect("渲染后应有条区域");
+        let (_, x, w) = app
+            .units
+            .bar_segments
+            .iter()
+            .find(|(t, _, _)| *t == ObserveTarget::Sub("s1".into()))
+            .cloned()
+            .expect("应有 s1 段");
+        let cx = x + w / 2;
+        app.mouse_press(cx, area.y);
+        app.mouse_release(cx, area.y);
+        assert_eq!(
+            app.units.observe,
+            ObserveTarget::Sub("s1".into()),
+            "渲染后点条上子 agent 段应切换观察目标"
+        );
+    }
+
+    /// 点条「时好时坏」的根因回归：按-抬之间观察目标变化（名册刷新触发
+    /// set_observe），这次点击也不该丢——落点判定挂 App 上、与滚动状态解耦
+    #[tokio::test]
+    async fn click_survives_observe_change_between_press_and_release() {
+        use crate::app::ObserveTarget;
+        let mut app = test_app().await;
+        app.units.bar_area = Some(ratatui::layout::Rect {
+            x: 0,
+            y: 20,
+            width: 80,
+            height: 1,
+        });
+        app.units.bar_segments = vec![
+            (ObserveTarget::Main, 1, 10),
+            (ObserveTarget::Sub("s1".into()), 14, 10),
+        ];
+        app.mouse_press(18, 20); // 落在 s1 段
+        // 按-抬之间观察目标被事件改掉（旧实现会把这次点击静默丢弃）
+        app.units.set_observe(ObserveTarget::Sub("s2".into()));
+        app.mouse_release(18, 20);
+        assert_eq!(
+            app.units.observe,
+            ObserveTarget::Sub("s1".into()),
+            "观察目标在按-抬之间变化，这次点击也不该丢"
+        );
     }
 }

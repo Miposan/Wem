@@ -49,6 +49,14 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
             Style::default().fg(theme::subtle()),
             theme::subtle(),
         )
+    } else if !app.input_focused {
+        // 失焦（点过对话流）：bypass 红边转淡色——焦点在对话流，输入框待命，
+        // 与「有焦点」在视觉上区分开
+        (
+            " ● bypass ".to_string(),
+            Style::default().fg(theme::subtle()),
+            theme::subtle(),
+        )
     } else {
         (
             " ● bypass ".to_string(),
@@ -66,6 +74,10 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 空输入 / 审批等待：一条引导行，与视口无关，渲完即返回
     let placeholder = if app.phase == AppPhase::WaitingPermission {
         Some(" 等待审批回应…".to_string())
+    } else if app.input.text.is_empty() && editable && !app.input_focused {
+        // 输入失焦（点过对话流）：明说怎么回到输入——否则用户会以为键盘失灵。
+        // 失焦后方向键与滚轮滚对话流，这是「滚轮当方向键用」场景的正解
+        Some(" 点击输入框（或直接打字）继续".to_string())
     } else if app.input.text.is_empty() && editable {
         // 观察子 agent 时明说输入落向它（与主 agent 的排队提示区分）
         if target.is_some() {
@@ -93,7 +105,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         // 空输入框同样要给光标：光标是「输入落点」，不是提示的一部分——
         // 只有它能让用户确认输入框拿到了焦点（提示行下面直接 return 过，
         // 曾经空输入框里一个光标都没有）
-        if editable {
+        if editable && app.input_focused {
             app.cursor_pos = Some((area.x + 1, area.y + 1));
         }
         return;

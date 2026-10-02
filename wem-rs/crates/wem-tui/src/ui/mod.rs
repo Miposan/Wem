@@ -12,6 +12,7 @@
 //! - question — 提问浮层（ask_user 的逐题选择卡片）
 //! - picker — 会话选择 / 命令补全浮层
 //! - selection — 鼠标选区高亮与文本提取
+//! - streaming — 流式正文的增量渲染（稳定前缀缓存 + 未闭合围栏增量高亮）
 //! - layout — 行级测量（逻辑行 wrap 成视觉行，虚拟滚动数据源）
 //! - markdown — markdown 渲染（pulldown-cmark + syntect）
 //! - config_form — 模型配置表单（/config；状态在 app/config_form.rs）
@@ -36,6 +37,7 @@ pub mod queue;
 pub mod question;
 pub mod screen;
 pub mod selection;
+pub mod streaming;
 pub mod text;
 pub mod theme;
 pub mod units;

@@ -44,25 +44,14 @@ impl InputState {
 
     // ─── 字符边界（UTF-8 单字符 ≤ 4 字节，都是常数步）─────────
 
-    /// `at` 处字符的起始字节（`at` 必须是边界且 > 0 时才调用）。UTF-8 的
-    /// 续字节形如 10xxxxxx——从 at-1 往前跳过它们即得字符起点
+    /// 见自由函数 char_start_before（提问自由文本编辑位复用同一份）
     fn prev_char_start(&self, at: usize) -> usize {
-        let b = self.text.as_bytes();
-        let mut i = at.saturating_sub(1);
-        while i > 0 && (b[i] & 0xC0) == 0x80 {
-            i -= 1;
-        }
-        i
+        char_start_before(&self.text, at)
     }
 
-    /// `at` 处字符的结束字节（`at` 必须是边界且 < len 时才调用）
+    /// 见自由函数 char_end_at
     fn next_char_end(&self, at: usize) -> usize {
-        let b = self.text.as_bytes();
-        let mut i = at + 1;
-        while i < b.len() && (b[i] & 0xC0) == 0x80 {
-            i += 1;
-        }
-        i
+        char_end_at(&self.text, at)
     }
 
     // ─── 插入 / 基础删除 ─────────────────────────────────────
@@ -172,32 +161,18 @@ impl InputState {
 
     /// 光标所在的视觉行下标（起始字节 ≤ cursor 的最后一行）
     fn cursor_row(&self, rows: &[(usize, usize)]) -> usize {
-        rows.iter()
-            .rposition(|(start, _)| *start <= self.cursor)
-            .unwrap_or(0)
+        visual_row_of(rows, self.cursor)
     }
 
     /// 光标在本视觉行内的显示列（自该行起点算）
     fn display_col(&self, row: (usize, usize)) -> usize {
-        self.text[row.0..self.cursor.min(row.1)].width()
+        display_col(&self.text, row, self.cursor)
     }
 
     /// 视觉行 [start, end) 内「显示列 target」处的字节位置：钳到行尾，宽字符
     /// 不撕半（加上该字符会超过 target 就停在这之前）
     fn byte_at_display_width(&self, start: usize, end: usize, target: usize) -> usize {
-        let mut i = start;
-        let mut w = 0;
-        while i < end {
-            // i 恒在字符边界上（起点是行首、每次经 next_char_end 前移），next 不落空
-            let c = self.text[i..].chars().next().expect("i 在字符边界上");
-            let cw = UnicodeWidthChar::width(c).unwrap_or(0);
-            if w + cw > target {
-                break;
-            }
-            w += cw;
-            i = self.next_char_end(i);
-        }
-        i
+        byte_at_display_width(&self.text, start, end, target)
     }
 
     // ─── 移动 ────────────────────────────────────────────────
@@ -410,6 +385,64 @@ pub fn wrap_rows(text: &str, width: usize) -> Vec<(usize, usize)> {
     }
     rows.push((row_start, text.len()));
     rows
+}
+
+// ─── 文本编辑原语（字符边界 + 显示列）─────────────────────────
+//
+// 单行文本字段的公共动作：中文按显示宽度算列、任何位置都不切进多字节字符。
+// 主输入框（InputState）与提问自由文本（agent_comm::FreeText）共用——两处
+// 折行都由 wrap_rows 出，这里再给「光标落在哪个视觉行 / 第几显示列 / 回到某列」
+// 三个换算，保证渲染、左右移、上下移口径一致。
+
+/// `at` 处字符的起始字节（`at` 必须是边界且 > 0 时才调用）。UTF-8 的续字节
+/// 形如 10xxxxxx——从 at-1 往前跳过它们即得字符起点
+pub fn char_start_before(text: &str, at: usize) -> usize {
+    let b = text.as_bytes();
+    let mut i = at.saturating_sub(1);
+    while i > 0 && (b[i] & 0xC0) == 0x80 {
+        i -= 1;
+    }
+    i
+}
+
+/// `at` 处字符的结束字节（`at` 必须是边界且 < len 时才调用）
+pub fn char_end_at(text: &str, at: usize) -> usize {
+    let b = text.as_bytes();
+    let mut i = at + 1;
+    while i < b.len() && (b[i] & 0xC0) == 0x80 {
+        i += 1;
+    }
+    i
+}
+
+/// 光标所在的视觉行下标（起始字节 ≤ cursor 的最后一行）
+pub fn visual_row_of(rows: &[(usize, usize)], cursor: usize) -> usize {
+    rows.iter()
+        .rposition(|(start, _)| *start <= cursor)
+        .unwrap_or(0)
+}
+
+/// 光标在视觉行 `row` 内的显示列（自该行起点算，中文占 2 列）
+pub fn display_col(text: &str, row: (usize, usize), cursor: usize) -> usize {
+    text[row.0..cursor.min(row.1)].width()
+}
+
+/// 视觉行 [start, end) 内「显示列 target」处的字节位置：钳到行尾，宽字符不撕半
+///（加上该字符会超过 target 就停在它之前）
+pub fn byte_at_display_width(text: &str, start: usize, end: usize, target: usize) -> usize {
+    let mut i = start;
+    let mut w = 0;
+    while i < end {
+        // i 恒在字符边界上（起点是行首、每次经 char_end_at 前移），next 不落空
+        let c = text[i..].chars().next().expect("i 在字符边界上");
+        let cw = UnicodeWidthChar::width(c).unwrap_or(0);
+        if w + cw > target {
+            break;
+        }
+        w += cw;
+        i = char_end_at(text, i);
+    }
+    i
 }
 
 impl Default for InputState {

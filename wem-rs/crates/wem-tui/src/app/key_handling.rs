@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use wem_protocol::permission::ApprovalDecision;
 
-use crate::app::agent_comm::Outgoing;
+use crate::app::agent_comm::{FreeText, Outgoing};
 use crate::app::docs_state::DocsMode;
 use crate::app::{App, AppPhase, AppView, ChatEntry, Modal, ObserveTarget, OverlayKind};
 
@@ -33,6 +33,14 @@ fn advance(q: &mut super::agent_comm::PendingQuestionCtx) -> Option<super::agent
     }
 }
 
+/// 进入「其它」自由文本输入态：建编辑位（没有则新建）、光标置尾（接着打字即
+/// 追加），并置 typing。空格 / Enter 落在「其它…」项时调用
+fn enter_free_text(q: &mut super::agent_comm::PendingQuestionCtx, cur: usize) {
+    let ft = q.custom[cur].get_or_insert_with(FreeText::new);
+    ft.move_to_end();
+    q.typing = true;
+}
+
 impl App {
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -51,7 +59,11 @@ impl App {
                 return;
             }
             Some(Modal::Question) => {
-                self.handle_question_key(key);
+                // 提问面板占底部、历史上方可读——滚动键放行给对话区（提问
+                // 期间也能翻看历史），其余键归面板
+                if !self.scroll_key(key) {
+                    self.handle_question_key(key);
+                }
                 return;
             }
             None => {}
@@ -68,6 +80,32 @@ impl App {
 
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+
+        // 焦点：输入框失焦时（点过对话流），裸方向键 / 翻页键滚对话流——终端常把
+        // 滚轮转成方向键，失焦态下这就是滚轮的主用键。其余普通键（字符、退格、
+        // 回车、Tab）重获焦点，照常编辑
+        if !self.input_focused && self.input_editable() {
+            let plain_scroll = !ctrl
+                && !alt
+                && matches!(
+                    key.code,
+                    KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+                );
+            if plain_scroll {
+                match key.code {
+                    KeyCode::Up => self.scroll_up_view(1),
+                    KeyCode::Down => self.scroll_down_view(1),
+                    KeyCode::PageUp => self.scroll_up_view(10),
+                    KeyCode::PageDown => self.scroll_down_view(10),
+                    _ => {}
+                }
+                return;
+            }
+            if !ctrl && !alt {
+                self.input_focused = true;
+                self.needs_redraw = true;
+            }
+        }
 
         // 命令输入期间：懒刷新自定义命令。1 秒节流——目录 read_dir + 每
         // 文件 stat 是文件系统调用，不该每个按键都做（签名比对省的是解析，
@@ -229,26 +267,59 @@ impl App {
         }
     }
 
-    /// ↑/↓ 的语义由输入状态决定，一处集中：命令补全菜单 → 多行光标 → 滚当前视图。
-    /// 关键在最后一档：**空 / 单行草稿下 ↑/↓ 滚视图，绝不翻输入历史**——终端常把
-    /// 鼠标滚轮转成方向键（备用屏 alternate-scroll），滚轮必须滚对话，不能替换
-    /// 输入框内容。历史导航由 Ctrl+P/N 承担（readline 惯例），命令补全与多行编辑不受影响
+    /// 视图滚动键（与常规态的滚动键同一套）：Shift+↑/↓ 逐行、PgUp/PgDn 翻页、
+    /// Ctrl+Home/End 跳首尾。返回是否已当作滚动处理——提问面板占底部、历史照读，
+    /// 按键分发在先调它放行给对话区，让提问期间也能翻看上方历史
+    fn scroll_key(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        match key.code {
+            KeyCode::Up if shift => self.scroll_up_view(1),
+            KeyCode::Down if shift => self.scroll_down_view(1),
+            KeyCode::PageUp => self.scroll_up_view(10),
+            KeyCode::PageDown => self.scroll_down_view(10),
+            KeyCode::Home if ctrl => self.scroll_to_top(),
+            KeyCode::End if ctrl => self.scroll_to_bottom(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// ↑/↓ 的语义由输入状态决定，一处集中：命令补全菜单 → 多行光标 → 历史 / 滚动。
+    /// 多行草稿内先跨行移动光标；到首 / 末行（或单行草稿）后再分派：
+    ///
+    /// - **运行中**：滚当前对话流——终端常把鼠标滚轮转成方向键（备用屏
+    ///   alternate-scroll），运行中滚轮是想看上面正在跑的输出，不是把历史塞进
+    ///   输入框；这也让「够不着鼠标的终端」无需先点对话流即可滚动（失焦时走
+    ///   handle_key 开头那段，同样滚对话流；这里是「焦点还在输入框」的分支）
+    /// - **空闲**：翻输入历史（shell 一贯预期）
+    ///
+    /// 历史在运行中要翻用 Ctrl+P/N；视图滚动另有 Shift+↑/↓、PgUp/PgDn 与滚轮事件
     fn arrow_key(&mut self, up: bool) {
         if !self.input_editable() {
             return;
         }
         if self.input.text.starts_with('/') {
             self.move_cmd_selection(up);
-        } else if self.input.text.contains('\n') {
-            if up {
-                self.input.move_up();
-            } else {
-                self.input.move_down();
-            }
-        } else if up {
-            self.scroll_up_view(1);
+            return;
+        }
+        let moved = if up {
+            self.input.move_up()
         } else {
-            self.scroll_down_view(1);
+            self.input.move_down()
+        };
+        if !moved {
+            if self.phase.is_busy() {
+                if up {
+                    self.scroll_up_view(1);
+                } else {
+                    self.scroll_down_view(1);
+                }
+            } else if up {
+                self.input.history_prev();
+            } else {
+                self.input.history_next();
+            }
         }
     }
 
@@ -522,8 +593,10 @@ impl App {
         let mut submit: Option<super::agent_comm::QuestionAnswer> = None;
 
         if q.typing {
-            // 自由文本输入态：字符进 custom[cur]；Enter 确认——非空即本题答案
-            //（单选推进 / 多选保留继续勾选），空文本视为取消回到选项；Esc 清空并返回
+            // 自由文本输入态：「其它」文本按光标编辑——左右移 / 中间插入 /
+            // Backspace·Delete / Home·End 行首尾（与主输入框同一套语义）。
+            // Enter 确认——非空即本题答案（单选推进 / 多选保留继续勾选），空文本
+            // 视为取消回到选项；Esc 清空并返回
             match key.code {
                 KeyCode::Enter => {
                     q.typing = false;
@@ -531,7 +604,7 @@ impl App {
                         .custom
                         .get(cur)
                         .and_then(|c| c.as_ref())
-                        .is_some_and(|s| !s.trim().is_empty());
+                        .is_some_and(|f| !f.is_blank());
                     if !has_text {
                         // 空文本＝取消，不留下一个空的「其它」答案
                         if cur < q.custom.len() {
@@ -551,17 +624,28 @@ impl App {
                     }
                     q.typing = false;
                 }
-                KeyCode::Backspace => {
-                    if let Some(Some(s)) = q.custom.get_mut(cur) {
-                        s.pop();
+                _ => {
+                    // 其余键全是文本编辑动作，作用在当前题的编辑位上（进输入态时
+                    // 必已建；None 是异常兜底，静默忽略）
+                    if let Some(ft) = q.custom.get_mut(cur).and_then(|c| c.as_mut()) {
+                        match key.code {
+                            KeyCode::Backspace => ft.backspace(),
+                            KeyCode::Delete => ft.delete(),
+                            KeyCode::Left => ft.move_left(),
+                            KeyCode::Right => ft.move_right(),
+                            KeyCode::Home => ft.move_home(),
+                            KeyCode::End => ft.move_end(),
+                            KeyCode::Up => {
+                                ft.move_up();
+                            }
+                            KeyCode::Down => {
+                                ft.move_down();
+                            }
+                            KeyCode::Char(c) if !c.is_control() => ft.insert_char(c),
+                            _ => {}
+                        }
                     }
                 }
-                KeyCode::Char(c) if !c.is_control() => {
-                    if let Some(slot) = q.custom.get_mut(cur) {
-                        slot.get_or_insert_with(String::new).push(c);
-                    }
-                }
-                _ => {}
             }
         } else {
             match key.code {
@@ -570,8 +654,7 @@ impl App {
                 // 空格：多选切换勾选；落在「其它…」进自由文本
                 KeyCode::Char(' ') => {
                     if q.cursor == other {
-                        q.custom[cur].get_or_insert_with(String::new);
-                        q.typing = true;
+                        enter_free_text(&mut q, cur);
                     } else if multi {
                         toggle_selected(&mut q.selected[cur], q.cursor);
                     }
@@ -592,8 +675,7 @@ impl App {
                 KeyCode::Enter => {
                     if q.cursor == other {
                         // 「其它…」：进自由文本输入
-                        q.custom[cur].get_or_insert_with(String::new);
-                        q.typing = true;
+                        enter_free_text(&mut q, cur);
                     } else if multi {
                         // 多选已用空格/数字勾选；Enter 只确认本题前进
                         submit = advance(&mut q);
@@ -607,7 +689,9 @@ impl App {
                 // notes）——不必先移到「其它」。j/k/空格/数字已在上面的分支处理
                 KeyCode::Char(c) if !c.is_control() => {
                     q.cursor = other;
-                    q.custom[cur].get_or_insert_with(String::new).push(c);
+                    let ft = q.custom[cur].get_or_insert_with(FreeText::new);
+                    ft.move_to_end();
+                    ft.insert_char(c);
                     q.typing = true;
                 }
                 _ => {}
@@ -823,46 +907,37 @@ mod tests {
         );
     }
 
-    /// 空草稿下 ↑/↓ 让给视图滚动（终端常把滚轮转成方向键），不再翻历史；
-    /// 历史导航改由 Ctrl+P/N 承担
+    /// 聚焦（编辑态）下空 / 单行草稿 ↑/↓ 翻输入历史（shell 惯例）；Ctrl+P/N 同样能翻
     #[tokio::test]
-    async fn empty_input_arrows_scroll_view_and_ctrl_p_recalls_history() {
+    async fn empty_input_arrows_recall_history_and_ctrl_p_also_works() {
         let mut app = test_app().await;
+        app.input_focused = true;
         app.input.push_history("旧消息");
-        app.units.set_observe(ObserveTarget::Sub("s1".into()));
-        // 空草稿：↑ 滚视图（auto_follow 关掉）而非把历史填进输入框
+        // 空草稿：↑ 翻出历史填进输入框
         app.handle_key(key(KeyCode::Up));
-        assert!(app.input.text.is_empty(), "空草稿 ↑ 不应翻出历史");
-        assert!(
-            app.active_scroll().is_some_and(|s| !s.auto_follow),
-            "空草稿 ↑ 应滚动当前视图"
-        );
-        // Ctrl+P：翻历史
+        assert_eq!(app.input.text, "旧消息", "空草稿 ↑ 应翻出历史");
+        // Ctrl+N：翻回空草稿
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert!(app.input.text.is_empty(), "Ctrl+N 应翻回空草稿");
+        // Ctrl+P：再次翻历史
         app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
         assert_eq!(app.input.text, "旧消息", "Ctrl+P 应翻出历史");
     }
 
-    /// 多行草稿下 ↑ 做光标行内移动（不滚视图）；单行草稿下 ↑ 滚视图（不翻历史）
+    /// 聚焦（编辑态）下多行草稿 ↑/↓ 先跨行移动光标，到首 / 末行才转历史
     #[tokio::test]
-    async fn multi_line_draft_arrows_move_cursor_single_line_scrolls() {
+    async fn multi_line_draft_arrows_move_cursor_then_history() {
         let mut app = test_app().await;
-        // 多行草稿：↑ 在输入内移动光标，不触发视图滚动
+        app.input_focused = true;
+        app.input.push_history("旧消息");
+        // 多行草稿、光标在末行：↑ 上移到首行，不翻历史、不动内容
         app.input.text = "第一行\n第二行".into();
         app.input.cursor = app.input.text.len();
         app.handle_key(key(KeyCode::Up));
-        assert!(
-            app.main.scroll.auto_follow,
-            "多行草稿 ↑ 应移动光标而非滚视图"
-        );
-        // 单行草稿：↑ 滚当前视图（auto_follow 关掉）
-        app.input.text = "一行".into();
-        app.input.cursor = app.input.text.len();
+        assert_eq!(app.input.text, "第一行\n第二行", "多行草稿未到首行 ↑ 不应翻历史");
+        // 已在首行，再 ↑ 转历史：翻出上一条
         app.handle_key(key(KeyCode::Up));
-        assert!(
-            !app.main.scroll.auto_follow,
-            "单行草稿 ↑ 应滚当前视图"
-        );
-        assert_eq!(app.input.text, "一行", "↑ 不应替换输入框内容");
+        assert_eq!(app.input.text, "旧消息", "多行草稿到首行后 ↑ 应翻出历史");
     }
 
     // ─── ask_user 升级：单选 / 多选 / 「其它」自由文本 / id 映射 ───
@@ -958,7 +1033,9 @@ mod tests {
         app.handle_question_key(key(KeyCode::Enter)); // 确认文本（退出输入态）
         assert!(!app.agent.pending_question.as_ref().unwrap().typing);
         assert_eq!(
-            app.agent.pending_question.as_ref().unwrap().custom[1].as_deref(),
+            app.agent.pending_question.as_ref().unwrap().custom[1]
+                .as_ref()
+                .map(|f| f.text.as_str()),
             Some("自定义")
         );
     }
@@ -973,7 +1050,11 @@ mod tests {
         app.handle_question_key(key(KeyCode::Char('自')));
         let q = app.agent.pending_question.as_ref().unwrap();
         assert!(q.typing, "在选项上打字应跳进自由文本输入");
-        assert_eq!(q.custom[0].as_deref(), Some("自"), "首字已进 custom");
+        assert_eq!(
+            q.custom[0].as_ref().map(|f| f.text.as_str()),
+            Some("自"),
+            "首字已进 custom"
+        );
         assert_eq!(q.cursor, 2, "光标移到「其它」项");
     }
 
@@ -993,7 +1074,10 @@ mod tests {
             .as_ref()
             .expect("未到最后一题，留在浮层");
         assert_eq!(q.current, 1, "单选自由文本回车应推进到下一题");
-        assert_eq!(q.custom[0].as_deref(), Some("自定义"));
+        assert_eq!(
+            q.custom[0].as_ref().map(|f| f.text.as_str()),
+            Some("自定义")
+        );
         assert!(!q.typing, "已退出输入态");
     }
 
@@ -1019,5 +1103,116 @@ mod tests {
             o => panic!("应提交: {o:?}"),
         }
         assert!(app.agent.pending_question.is_none(), "提交后清空浮层");
+    }
+
+    /// 提问期间历史可滚动：滚动键放行给对话区（面板只占底部，历史照读），
+    /// 面板自身的 ↑↓ 仍归选项光标
+    #[tokio::test]
+    async fn question_allows_scrolling_history() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::WaitingQuestion;
+        app.agent.pending_question = Some(qctx());
+        let cur_before = app.agent.pending_question.as_ref().unwrap().cursor;
+        // Shift+↑：滚历史（auto_follow 关掉），不动选项光标
+        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT));
+        assert!(
+            app.active_scroll().is_some_and(|s| !s.auto_follow),
+            "提问期间 Shift+↑ 应滚历史"
+        );
+        assert_eq!(
+            app.agent.pending_question.as_ref().unwrap().cursor,
+            cur_before,
+            "滚动不应移动选项光标"
+        );
+        // 普通 ↑/↓：仍归选项光标（下移一位）
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(
+            app.agent.pending_question.as_ref().unwrap().cursor,
+            cur_before + 1,
+            "普通方向键仍归选项光标"
+        );
+    }
+
+    /// 自由文本中间编辑：经 handle_question_key 左右移 + 中间插入 + Delete 生效
+    #[tokio::test]
+    async fn question_free_text_mid_edit() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::WaitingQuestion;
+        app.agent.pending_question = Some(qctx()); // 题 0 单选，2 选项 → 「其它」下标 2
+        for ch in "abc".chars() {
+            app.handle_question_key(key(KeyCode::Char(ch)));
+        }
+        // 左移两次到 'b' 前，插入 'X'
+        app.handle_question_key(key(KeyCode::Left));
+        app.handle_question_key(key(KeyCode::Left));
+        app.handle_question_key(key(KeyCode::Char('X')));
+        {
+            let q = app.agent.pending_question.as_ref().unwrap();
+            let f = q.custom[0].as_ref().expect("已有文本");
+            assert_eq!(f.text, "aXbc", "字符插在光标处（不是追加）");
+            assert_eq!(f.cursor, 2, "光标停在 X 之后");
+        }
+        // Delete 删光标处的 'b'
+        app.handle_question_key(key(KeyCode::Delete));
+        let q = app.agent.pending_question.as_ref().unwrap();
+        assert_eq!(q.custom[0].as_ref().unwrap().text, "aXc");
+    }
+
+    /// 输入失焦（点过对话流）时：方向键滚对话流（不翻历史）；打字重获焦点
+    #[tokio::test]
+    async fn blurred_input_arrows_scroll_chat_not_history() {
+        let mut app = test_app().await;
+        app.input.push_history("旧消息");
+        app.input_focused = false;
+        // 失焦 ↑：滚对话流（auto_follow 关掉），不翻历史
+        app.handle_key(key(KeyCode::Up));
+        assert!(app.input.text.is_empty(), "失焦 ↑ 不该翻历史");
+        assert!(
+            app.active_scroll().is_some_and(|s| !s.auto_follow),
+            "失焦 ↑ 应滚对话流"
+        );
+        // 打字：重获焦点，字符进输入
+        app.handle_key(key(KeyCode::Char('x')));
+        assert!(app.input_focused, "打字应重获焦点");
+        assert_eq!(app.input.text, "x");
+    }
+
+    /// 默认失焦启动：终端把滚轮转成方向键时，一进来就能滚对话流，无需先点对话流
+    ///（默认失焦是「滚轮滚不了信息流」这个反复出现的 bug 的兜底；聚焦后由
+    /// 打字或点输入框触发，见 blurred_input_arrows_scroll_chat_not_history）
+    #[tokio::test]
+    async fn default_starts_blurred_wheel_scrolls_chat() {
+        let mut app = test_app().await;
+        app.input.push_history("旧消息");
+        assert!(!app.input_focused, "默认应失焦启动");
+        // 失焦态下滚轮被终端转成的 ↑：应滚对话流、不把历史塞进输入框
+        app.handle_key(key(KeyCode::Up));
+        assert!(app.input.text.is_empty(), "默认 ↑ 不该翻历史");
+        assert!(
+            app.active_scroll().is_some_and(|s| !s.auto_follow),
+            "默认 ↑ 应滚对话流"
+        );
+    }
+
+    /// 聚焦（编辑态）下：运行中 ↑（终端把滚轮转成的方向键）滚对话流，不翻历史；
+    /// 空闲时回到 shell 习惯：↑ 翻历史
+    #[tokio::test]
+    async fn busy_arrows_scroll_chat_idle_arrows_history() {
+        let mut app = test_app().await;
+        app.input_focused = true;
+        app.input.push_history("旧消息");
+        // 运行中、焦点在输入框：↑ 滚对话流（不翻历史）
+        app.phase = AppPhase::Streaming;
+        app.handle_key(key(KeyCode::Up));
+        assert!(app.input.text.is_empty(), "运行中 ↑ 不该翻历史");
+        assert!(
+            app.active_scroll().is_some_and(|s| !s.auto_follow),
+            "运行中 ↑ 应滚对话流"
+        );
+        // 空闲：↑ 翻历史
+        app.phase = AppPhase::Idle;
+        app.main.scroll.auto_follow = true;
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.input.text, "旧消息", "空闲 ↑ 翻历史");
     }
 }

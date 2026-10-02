@@ -130,6 +130,18 @@ pub struct App {
     /// **之外**执行——块内的光标指令在部分终端不生效（Windows Terminal /
     /// xterm.js 的同步输出实现），表现就是「输入框有焦点却看不到光标」
     pub cursor_pos: Option<(u16, u16)>,
+    /// 输入框是否持有键盘焦点。与 input_editable 正交——那个管「有没有模态占着
+    /// 输入」，这个管「焦点在不在输入框」。**默认失焦**：启动即可用方向键 / 滚轮
+    /// 滚对话流——终端常把滚轮转成方向键，聚焦时滚轮就变成翻输入历史，这个 bug
+    /// 反复出现，焦点是它的正解。打字（任何编辑键）或点输入框（input_area 内）
+    /// 聚焦；点对话流（body）失焦
+    pub input_focused: bool,
+    /// 输入框区域（渲染层每帧回写）：鼠标点击据此判断该聚焦输入还是让输入失焦
+    pub input_area: ratatui::layout::Rect,
+    /// 左键按下的位置（点击判定用）。挂在 App 上而非某个滚动状态：按下与抬起
+    /// 之间观察目标可能变化（名册刷新触发 set_observe），落在滚动状态上会让这次
+    /// 点击被静默丢弃——条上点击「时好时坏」的根因就在这个耦合
+    pub mouse_down: Option<(u16, u16)>,
     /// /compact 后台任务结果通道（LLM 摘要耗时不定，不能阻塞主循环）
     pub compact_result_rx: Option<tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>>,
 }
@@ -298,6 +310,9 @@ impl App {
             pending_docs_keys: std::collections::VecDeque::new(),
             pending_docs_refresh: false,
             cursor_pos: None,
+            input_focused: false,
+            input_area: ratatui::layout::Rect::default(),
+            mouse_down: None,
             compact_result_rx: None,
             custom_commands: Vec::new(),
             custom_cmds_sig: Vec::new(),
