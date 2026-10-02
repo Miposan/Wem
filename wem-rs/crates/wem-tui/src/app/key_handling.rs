@@ -116,6 +116,16 @@ impl App {
                     }
                     return;
                 }
+                // Ctrl+P/N：翻输入历史（readline 惯例）。↑/↓ 在空草稿下已让给
+                // 视图滚动（终端把滚轮转成方向键的场景），历史导航改由这对键承担
+                KeyCode::Char('p') => {
+                    self.input.history_prev();
+                    return;
+                }
+                KeyCode::Char('n') => {
+                    self.input.history_next();
+                    return;
+                }
                 // 草稿为空时 Ctrl+Home/End 让给聊天流（跳最早 / 跳最新——
                 // 纯键盘用户此前回底只有鼠标那个浮动按钮一条路）
                 KeyCode::Home => {
@@ -211,6 +221,15 @@ impl App {
             }
             KeyCode::PageUp => self.scroll_up_view(10),
             KeyCode::PageDown => self.scroll_down_view(10),
+            // 草稿为空时 ↑/↓ 让给视图滚动——终端常把鼠标滚轮转成方向键
+            // （备用屏 alternate-scroll），空输入框下方向键应是「滚当前视图」
+            // 而不是翻历史（后者改到 Ctrl+P/N，readline 惯例）
+            KeyCode::Up if self.input_editable() && self.input.text.is_empty() => {
+                self.scroll_up_view(1)
+            }
+            KeyCode::Down if self.input_editable() && self.input.text.is_empty() => {
+                self.scroll_down_view(1)
+            }
             // ↑：多行输入内先跨行移动；首行才转命令菜单/历史（对齐 Claude Code）
             KeyCode::Up if self.input_editable() => {
                 if !self.input.move_up() {
@@ -798,6 +817,39 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, ChatEntry::UserMessage { .. })),
             "发给子 agent 的消息不应进主对话流"
+        );
+    }
+
+    /// 空草稿下 ↑/↓ 让给视图滚动（终端常把滚轮转成方向键），不再翻历史；
+    /// 历史导航改由 Ctrl+P/N 承担
+    #[tokio::test]
+    async fn empty_input_arrows_scroll_view_and_ctrl_p_recalls_history() {
+        let mut app = test_app().await;
+        app.input.push_history("旧消息");
+        app.units.set_observe(ObserveTarget::Sub("s1".into()));
+        // 空草稿：↑ 滚视图（auto_follow 关掉）而非把历史填进输入框
+        app.handle_key(key(KeyCode::Up));
+        assert!(app.input.text.is_empty(), "空草稿 ↑ 不应翻出历史");
+        assert!(
+            app.active_scroll().is_some_and(|s| !s.auto_follow),
+            "空草稿 ↑ 应滚动当前视图"
+        );
+        // Ctrl+P：翻历史
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.input.text, "旧消息", "Ctrl+P 应翻出历史");
+    }
+
+    /// 有草稿时 ↑ 仍做行内移动 / 历史（不被滚动逻辑截走）
+    #[tokio::test]
+    async fn non_empty_input_up_still_navigates() {
+        let mut app = test_app().await;
+        app.input.text = "一行".into();
+        app.input.cursor = app.input.text.len();
+        app.handle_key(key(KeyCode::Up));
+        // 单行草稿在首行：↑ 转历史（这里历史为空则无变化），但不应触发滚动
+        assert!(
+            app.main.scroll.auto_follow,
+            "有草稿时 ↑ 不应滚动视图"
         );
     }
 
