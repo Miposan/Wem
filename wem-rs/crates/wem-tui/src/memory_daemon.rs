@@ -9,14 +9,14 @@ use async_trait::async_trait;
 use tokio::sync::broadcast;
 
 use super::daemon_api::DaemonApi;
-use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::message::Message;
 use wem_core::agent::SessionManager;
+use wem_core::knowledge::storage::{BlockStore, DocumentStore, SqliteStore};
 use wem_protocol::event::AgentEvent;
+use wem_protocol::knowledge::{Block, Document};
+use wem_protocol::message::Message;
+use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{CreateSessionRequest, SessionRoster, SessionSummary};
 use wem_protocol::stats::StatsSnapshot;
-use wem_protocol::knowledge::{Block, Document};
-use wem_core::knowledge::storage::{BlockStore, DocumentStore, SqliteStore};
 
 /// DaemonApi 的内存实现（AgentRuntime + 内存 SqliteStore）
 pub struct MemoryDaemon {
@@ -93,7 +93,13 @@ impl DaemonApi for MemoryDaemon {
             .ok_or_else(|| "会话不存在".to_string())?;
         Ok(list
             .into_iter()
-            .map(|(id, m)| (id, m.created_at, m.files.into_iter().map(|f| f.path).collect()))
+            .map(|(id, m)| {
+                (
+                    id,
+                    m.created_at,
+                    m.files.into_iter().map(|f| f.path).collect(),
+                )
+            })
             .collect())
     }
 
@@ -111,8 +117,23 @@ impl DaemonApi for MemoryDaemon {
         self.runtime.terminate_task(session_id, task_id).await
     }
 
-    async fn task_output(&self, session_id: &str, task_id: &str) -> Result<String, String> {
-        self.runtime.read_task_output(session_id, task_id).await
+    fn set_focus(&self, _session_id: &str) {
+        // 内存替身单会话直连，无广播过滤——空操作
+    }
+
+    async fn dequeue_input(&self, session_id: &str, id: &str) -> Result<String, String> {
+        self.runtime.dequeue_input(session_id, id).await
+    }
+
+    async fn task_output(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        offset: Option<usize>,
+    ) -> Result<String, String> {
+        self.runtime
+            .read_task_output(session_id, task_id, offset)
+            .await
     }
 
     async fn destroy_session(&self, session_id: &str) -> Result<(), String> {
@@ -158,7 +179,9 @@ impl DaemonApi for MemoryDaemon {
     }
 
     async fn set_session_model(&self, session_id: &str, model: &str) -> Result<(), String> {
-        self.runtime.set_session_model(session_id, model.to_string()).await
+        self.runtime
+            .set_session_model(session_id, model.to_string())
+            .await
     }
 
     async fn stats(&self) -> Result<StatsSnapshot, String> {
@@ -200,8 +223,17 @@ impl DaemonApi for MemoryDaemon {
         rx
     }
 
+    fn subscribe_roster(&self) -> broadcast::Receiver<(String, SessionRoster)> {
+        // 测试替身不接 roster 推送（条的数据源走 WS 路径）——空通道恒不投递
+        let (tx, rx) = broadcast::channel(1);
+        drop(tx);
+        rx
+    }
+
     async fn list_documents(&self) -> Result<Vec<Document>, String> {
-        self.store.list_all_documents().map_err(|e| format!("{e:?}"))
+        self.store
+            .list_all_documents()
+            .map_err(|e| format!("{e:?}"))
     }
 
     async fn list_blocks(&self, doc_id: &str) -> Result<Vec<Block>, String> {
@@ -209,15 +241,20 @@ impl DaemonApi for MemoryDaemon {
     }
 
     async fn create_document(&self, doc: &Document) -> Result<(), String> {
-        self.store.create_document(doc).map_err(|e| format!("{e:?}"))
+        self.store
+            .create_document(doc)
+            .map_err(|e| format!("{e:?}"))
     }
 
     async fn delete_document(&self, doc_id: &str) -> Result<(), String> {
-        self.store.delete_document(doc_id).map_err(|e| format!("{e:?}"))
+        self.store
+            .delete_document(doc_id)
+            .map_err(|e| format!("{e:?}"))
     }
 
     async fn replace_doc_blocks(&self, doc_id: &str, blocks: &[Block]) -> Result<(), String> {
-        self.store.replace_doc_blocks(doc_id, blocks).map_err(|e| format!("{e:?}"))
+        self.store
+            .replace_doc_blocks(doc_id, blocks)
+            .map_err(|e| format!("{e:?}"))
     }
 }
-

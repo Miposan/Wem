@@ -5,6 +5,9 @@ use std::path::PathBuf;
 pub struct EnvInfo {
     pub model: String,
     pub working_dir: PathBuf,
+    /// 项目名（工作目录的项目根 basename；启动解析一次——header 每帧
+    /// 重算会持续在渲染热路径上做文件系统遍历）
+    pub project_name: String,
     pub git_branch: Option<String>,
     pub git_dirty: u32,
     pub total_input_tokens: u64,
@@ -27,9 +30,11 @@ impl EnvInfo {
         git_dirty: u32,
         theme_name: String,
     ) -> Self {
+        let project_name = wem_protocol::project::project_name(&working_dir);
         Self {
             model,
             working_dir,
+            project_name,
             git_branch,
             git_dirty,
             total_input_tokens: 0,

@@ -42,6 +42,17 @@ impl ScrollState {
         self.offset = self.offset.saturating_add(lines);
     }
 
+    /// 跳到最早（offset 0 = 内容顶端；渲染侧钳位，越界无害）
+    pub fn scroll_to_top(&mut self) {
+        self.offset = 0;
+        self.auto_follow = false;
+    }
+
+    /// 跳到最新（贴底：渲染侧把 offset 钳到 max_scroll，且此后跟随新内容）
+    pub fn scroll_to_bottom(&mut self) {
+        self.auto_follow = true;
+    }
+
     /// 终端 cell → (绝对视觉行, 列相对聊天区)
     pub fn selection_pos(&self, col: u16, row: u16) -> Option<(usize, u16)> {
         let ca = self.chat_area;

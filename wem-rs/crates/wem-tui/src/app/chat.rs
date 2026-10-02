@@ -10,10 +10,16 @@ use ratatui::text::Line;
 
 use crate::ui::markdown::ParsedMarkdown;
 
+use wem_protocol::event::AgentEvent;
+
+use super::scroll::ScrollState;
+
 /// 对话条目（对齐 TUI 的 ChatEntry）
 #[derive(Debug, Clone)]
 pub enum ChatEntry {
-    UserMessage { text: String },
+    UserMessage {
+        text: String,
+    },
     AssistantText {
         text: String,
         thinking: Option<String>,
@@ -35,8 +41,24 @@ pub enum ChatEntry {
         /// 开始时刻（执行中的卡片显示已耗时；历史重建的卡片用占位值，不显示）
         started: std::time::Instant,
     },
-    SystemInfo { text: String },
-    Error { text: String },
+    SystemInfo {
+        text: String,
+    },
+    Error {
+        text: String,
+    },
+    /// 子 agent 进度卡（主对话里的一行树形摘要；派发时创建、事件流原地
+    /// 更新、落定转完成态——取代此前的「已派发/已结束」两条提示条）
+    SubAgentCard {
+        id: String,
+        summary: String,
+        done: bool,
+        failed: bool,
+        tool_count: u32,
+        /// 最近动作（运行中显示；落定清空）
+        last_action: String,
+        started: std::time::Instant,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,10 +93,40 @@ pub fn tool_group_at(entries: &[ChatEntry], idx: usize) -> Option<(usize, usize)
     (len >= 2).then_some((start, len))
 }
 
+/// 单趟算出每个 entry 所属的同类工具组（渲染整份列表时用）。逐个条目调
+/// tool_group_at 是 O(N²)：一组 N 张同名卡会被算 N 次，每次还向两侧扫一遍。
+/// 语义与 tool_group_at 必须一致——有测试盯着两者
+pub fn tool_groups(entries: &[ChatEntry]) -> Vec<Option<(usize, usize)>> {
+    let mut out: Vec<Option<(usize, usize)>> = vec![None; entries.len()];
+    let mut i = 0;
+    while i < entries.len() {
+        let ChatEntry::ToolCard { name, .. } = &entries[i] else {
+            i += 1;
+            continue;
+        };
+        let mut j = i;
+        while j + 1 < entries.len()
+            && matches!(&entries[j + 1], ChatEntry::ToolCard { name: n, .. } if n == name)
+        {
+            j += 1;
+        }
+        let len = j - i + 1;
+        if len >= 2 {
+            for slot in out.iter_mut().take(j + 1).skip(i) {
+                *slot = Some((i, len));
+            }
+        }
+        i = j + 1;
+    }
+    out
+}
+
 pub struct ChatState {
     pub entries: Vec<ChatEntry>,
     pub streaming_text: String,
     pub streaming_thinking: String,
+    /// 流式解析的前缀缓存（见 StreamingCache）
+    pub streaming_cache: Option<StreamingCache>,
     pub step: u32,
     pub max_steps: u32,
     /// entries 内容版本（任何写入 +1；布局缓存据此失效——滚动/空闲时
@@ -82,6 +134,8 @@ pub struct ChatState {
     pub version: u64,
     /// 已展开 thinking 的 entry 索引集合（默认全折叠）
     pub thinking_expanded: HashSet<usize>,
+    /// 用户手动收起的 thinking（Ctrl+O 全展开时按「手动收起过的除外」处理）
+    pub thinking_collapsed: HashSet<usize>,
     /// 已展开工具调用的 entry 索引集合（默认全折叠）
     pub tool_expanded: HashSet<usize>,
     /// 用户手动折叠的「编辑类工具卡」（apply_patch 默认展开，手动点折叠后记这里）
@@ -90,12 +144,18 @@ pub struct ChatState {
     pub tool_groups_open: HashSet<usize>,
     /// 用户手动折叠的「编辑类工具组」（apply_patch 组默认展开）
     pub tool_groups_collapsed: HashSet<usize>,
+    /// 全部展开总开关（Ctrl+O；键盘用户看全文的通路——此前展开只有鼠标）
+    pub all_expanded: bool,
     /// 本帧 thinking 折叠行的 (row, entry_idx)，渲染时重建，供鼠标点击命中
     pub thinking_click_rows: Vec<(u16, usize)>,
     /// 本帧工具调用折叠行的 (row, entry_idx)，渲染时重建，供鼠标点击命中
     pub tool_click_rows: Vec<(u16, usize)>,
     /// entries 部分的布局缓存（render_in_area 维护；键不匹配时重建）
     pub layout: LayoutCache,
+    /// 「有执行中工具卡」的缓存（渲染帧读；写入入口置 dirty——键构造
+    /// 从此不再每帧扫全量 entries）
+    pub tools_running: bool,
+    pub tools_running_dirty: bool,
 }
 
 // ─── 布局缓存（entries 部分的历史渲染产物）────────────────────
@@ -103,25 +163,52 @@ pub struct ChatState {
 /// 布局缓存键：任一字段变化即重建。Running 卡的 spinner 帧由 tick 驱动，
 /// 所以有卡执行中时键含 tick——等于放弃缓存（执行中内容本来每帧在变，
 /// 与现状一致；执行完恢复缓存收益）
-#[derive(Debug, Clone, PartialEq)]
-pub struct LayoutKey {
-    pub version: u64,
-    pub width: usize,
-    pub theme: String,
-    pub has_running: bool,
-    pub tick: u32,
-}
-
-#[derive(Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct LayoutCache {
-    pub key: Option<LayoutKey>,
-    /// entries 部分的视觉行（wrap 后）
-    pub visual: Vec<Line<'static>>,
-    /// entries 逻辑行 → 视觉行起始偏移（点击映射用）
-    pub offsets: Vec<usize>,
+    /// 视觉行与重建键（与任务视图同一套缓存，见 app::visual_cache）
+    pub cache: crate::app::visual_cache::VisualCache,
     pub thinking_targets: Vec<(usize, usize)>,
     pub tool_targets: Vec<(usize, usize)>,
     pub user_targets: Vec<(usize, usize)>,
+    /// 首列是 spinner 字形的逻辑行号（执行中的工具卡 / 工具组头）——渲染时
+    /// 按帧把当前字形补丁到这些格子
+    pub spinner_rows: Vec<usize>,
+}
+
+/// 流式渲染的前缀缓存：稳定段（已闭合段落）的渲染行只算一次，每帧只
+/// 重解析尾部未完成段——长回答的流式期从 O(n²) 降到 O(n)（syntect 代码
+/// 高亮是大头）。宽度变化或文本重置（缩短）时失效重建
+pub struct StreamingCache {
+    /// 稳定前缀的字节长度（markdown::stable_prefix_len 的产物）
+    pub stable_len: usize,
+    pub width: u16,
+    /// 稳定前缀的**视觉行**：markdown 渲染、gutter、wrap 三步都只做一次。
+    /// 流式期每帧只现算尾部与思考段——长回答不再每帧把整段前缀重做一遍
+    /// （此前只缓存到「解析后的逻辑行」，gutter 与 wrap 仍逐帧全量）
+    pub visual: Vec<Line<'static>>,
+}
+
+/// 对话视图：对话内容 + 它自己的滚动状态。系统里真实存在多份——主对话
+/// 一份（App.main）、每个子 agent 的观察视图各一份（UnitsState.views）；
+/// 渲染管线（ui::chat::render_view）对两者一视同仁
+pub struct ChatView {
+    pub chat: ChatState,
+    pub scroll: ScrollState,
+}
+
+impl ChatView {
+    pub fn new() -> Self {
+        Self {
+            chat: ChatState::new(),
+            scroll: ScrollState::new(),
+        }
+    }
+}
+
+impl Default for ChatView {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ChatState {
@@ -129,67 +216,278 @@ impl ChatState {
         Self {
             entries: Vec::new(),
             streaming_text: String::new(),
+            streaming_cache: None,
             streaming_thinking: String::new(),
             step: 0,
             max_steps: 0,
             version: 0,
             thinking_expanded: HashSet::new(),
+            thinking_collapsed: HashSet::new(),
             tool_expanded: HashSet::new(),
             tool_collapsed: HashSet::new(),
             tool_groups_open: HashSet::new(),
             tool_groups_collapsed: HashSet::new(),
+            all_expanded: false,
             thinking_click_rows: Vec::new(),
             tool_click_rows: Vec::new(),
             layout: LayoutCache::default(),
+            tools_running: false,
+            tools_running_dirty: true,
         }
     }
 
     // ─── 写入入口（统一走这里 bump version，布局缓存据此失效）──
 
+    /// 内容或展开状态变了：版本前进 + 派生标记置脏。
+    ///
+    /// **所有**改 entries / 流式缓冲 / 展开集合的路径都必须经这里。版本号与
+    /// 「有执行中的工具卡」是同一件事（画面内容变了）的两份记录，靠「谁写谁
+    /// 记得置脏」的约定迟早漏——finish_tool 与 finalize_streaming 就漏过：
+    /// 最后一个工具跑完之后 tools_running 永远为真，TUI 再也回不到空闲态
+    ///（80ms 空转），历史布局缓存也每分钟无条件重建
+    fn touch(&mut self) {
+        self.version += 1;
+        self.tools_running_dirty = true;
+    }
+
+    /// 这段对话有没有内容（欢迎卡与观察视图空态共用一份判断：两处互为
+    /// 反写时，加一种流式来源就会只改一处）
+    pub fn has_content(&self) -> bool {
+        !self.entries.is_empty()
+            || !self.streaming_text.is_empty()
+            || !self.streaming_thinking.is_empty()
+    }
+
+    /// 有执行中的工具卡吗（渲染帧开头调）。脏了才重算，所以布局缓存的键
+    /// 构造不必每帧扫全量 entries
+    pub fn refresh_running_tools(&mut self) {
+        if self.tools_running_dirty {
+            self.tools_running = self.entries.iter().any(|e| {
+                matches!(
+                    e,
+                    ChatEntry::ToolCard {
+                        status: ToolCallStatus::Running,
+                        ..
+                    }
+                )
+            });
+            self.tools_running_dirty = false;
+        }
+    }
+
     pub fn push_entry(&mut self, entry: ChatEntry) {
         self.entries.push(entry);
-        self.version += 1;
+        self.touch();
     }
 
     /// 整表替换（恢复会话重建）
     pub fn set_entries(&mut self, entries: Vec<ChatEntry>) {
         self.entries = entries;
-        self.version += 1;
+        self.touch();
+    }
+
+    // ─── 子 agent 卡（规则跟着卡片走：谁改卡片谁调这里）─────────
+
+    /// 已有该子 agent 的卡吗。卡片自己就是「见过这个 agent」的记录——
+    /// 另存一个 spawned 集合等于把同一事实记两遍，且两份会漂移
+    pub fn has_sub_agent_card(&self, id: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|e| matches!(e, ChatEntry::SubAgentCard { id: card_id, .. } if card_id == id))
+    }
+
+    /// 唤醒复活：待机（本轮完成）的卡收到新事件即转回运行态——同一实体可以
+    /// 再派活，卡片不做「死」。返回是否真的改了（没改就不推进版本号）
+    pub fn sub_agent_revive(&mut self, id: &str) -> bool {
+        self.update_sub_agent(id, |e| {
+            if let ChatEntry::SubAgentCard { done, failed, .. } = e
+                && (*done || *failed)
+            {
+                *done = false;
+                *failed = false;
+                return true;
+            }
+            false
+        })
+    }
+
+    /// 工具开跑：计数 + 最近动作（顺带唤醒）
+    pub fn sub_agent_tool_begin(&mut self, id: &str, name: &str) {
+        self.update_sub_agent(id, |e| {
+            if let ChatEntry::SubAgentCard {
+                tool_count,
+                last_action,
+                done,
+                failed,
+                ..
+            } = e
+            {
+                *done = false;
+                *failed = false;
+                *tool_count += 1;
+                *last_action = name.to_string();
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// 工具结束：刷新最近动作（顺带唤醒）
+    pub fn sub_agent_tool_end(&mut self, id: &str, summary: &str) {
+        self.update_sub_agent(id, |e| {
+            if let ChatEntry::SubAgentCard {
+                last_action,
+                done,
+                failed,
+                ..
+            } = e
+            {
+                *done = false;
+                *failed = false;
+                *last_action = summary.to_string();
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// 本轮落定：转终态（└─ 完成 / 失败，清最近动作）。卡片留着——它同时
+    /// 是「这个 agent 出现过」的记录，下一次派活在这张卡上复活
+    pub fn sub_agent_settle(&mut self, id: &str, failed: bool) {
+        self.update_sub_agent(id, |e| {
+            if let ChatEntry::SubAgentCard {
+                done,
+                failed: f,
+                last_action,
+                ..
+            } = e
+            {
+                *done = true;
+                *f = failed;
+                last_action.clear();
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    /// 原地更新子 agent 卡。闭包返回「真的改了吗」——没改就不推进版本号：
+    /// 版本号一推进整份 entries 布局缓存失效，而流式期间同一张卡每秒要收
+    /// 上百个事件，其中绝大多数（文本增量）并不改卡内容。返回是否命中并修改
+    pub fn update_sub_agent(&mut self, id: &str, f: impl FnOnce(&mut ChatEntry) -> bool) -> bool {
+        for e in self.entries.iter_mut().rev() {
+            if let ChatEntry::SubAgentCard { id: card_id, .. } = e
+                && card_id == id
+            {
+                if f(e) {
+                    self.touch();
+                    return true;
+                }
+                return false;
+            }
+        }
+        false
     }
 
     /// 工具执行完成：按 id 回填状态和结果（原地改卡，也必须 bump）。
     /// 是否标红由事件的结构化字段说了算，不猜文案前缀
-    pub fn finish_tool(&mut self, id: &str, result_summary: String, is_error: bool, ui_summary: String) {
+    pub fn finish_tool(
+        &mut self,
+        id: &str,
+        result_summary: String,
+        is_error: bool,
+        ui_summary: String,
+    ) {
         for entry in self.entries.iter_mut().rev() {
-            if let ChatEntry::ToolCard { id: card_id, status, result, summary, progress, .. } = entry
-                && card_id == id {
-                    *status = if is_error { ToolCallStatus::Error } else { ToolCallStatus::Done };
-                    *result = Some(result_summary);
-                    *summary = (!ui_summary.is_empty()).then_some(ui_summary);
-                    *progress = None; // 终态不留进度行
-                    break;
-                }
+            if let ChatEntry::ToolCard {
+                id: card_id,
+                status,
+                result,
+                summary,
+                progress,
+                ..
+            } = entry
+                && card_id == id
+            {
+                *status = if is_error {
+                    ToolCallStatus::Error
+                } else {
+                    ToolCallStatus::Done
+                };
+                *result = Some(result_summary);
+                *summary = (!ui_summary.is_empty()).then_some(ui_summary);
+                *progress = None; // 终态不留进度行
+                break;
+            }
         }
-        self.version += 1;
+        self.touch();
     }
 
     /// 工具执行进度（ToolProgress 事件）：写进对应卡的进度行。
     /// 终态卡忽略（迟到的事件不再改画面）；对不上卡的（历史重建无 id）静默丢弃
     pub fn set_tool_progress(&mut self, id: &str, text: String) {
         for entry in self.entries.iter_mut().rev() {
-            if let ChatEntry::ToolCard { id: card_id, status, progress, .. } = entry
+            if let ChatEntry::ToolCard {
+                id: card_id,
+                status,
+                progress,
+                ..
+            } = entry
                 && card_id == id
                 && *status == ToolCallStatus::Running
             {
                 *progress = Some(text);
-                self.version += 1;
+                self.touch();
                 break;
             }
         }
     }
 
+    /// 应用一条对话内容类事件（文本 / 思考 / 工具调用系）。主对话与子
+    /// agent 观察视图共用同一投影——两处渲染同一份 ChatState 结构，投影
+    /// 也必须同一份。编排类事件（phase 转换 / 浮层 / 环境）不在这里，
+    /// 由各自的调用方处理
+    pub fn apply_event(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::TextDelta { text } => self.streaming_text.push_str(text),
+            AgentEvent::ThinkingDelta { text } => self.streaming_thinking.push_str(text),
+            AgentEvent::ToolCallBegin { id, name, args } => {
+                // 参数摘要与恢复会话时的重建共用一份（summarize_args）——
+                // 两套写法会让同一张卡在 /resume 前后显示成两个样子
+                let summary = summarize_args(args);
+                self.finalize_streaming();
+                self.push_entry(ChatEntry::ToolCard {
+                    id: id.clone(),
+                    name: name.clone(),
+                    args_summary: summary,
+                    status: ToolCallStatus::Running,
+                    result: None,
+                    summary: None,
+                    progress: None,
+                    started: std::time::Instant::now(),
+                });
+            }
+            AgentEvent::ToolProgress { call_id, text } => {
+                self.set_tool_progress(call_id, text.clone())
+            }
+            AgentEvent::ToolCallEnd {
+                id,
+                result_summary,
+                summary,
+                is_error,
+            } => {
+                self.finish_tool(id, result_summary.clone(), *is_error, summary.clone());
+            }
+            _ => {}
+        }
+    }
+
     /// 流式文本 → 正式 entry（Done/ToolCallBegin/Error 时调用）
     pub fn finalize_streaming(&mut self) {
+        self.streaming_cache = None;
         let text = std::mem::take(&mut self.streaming_text);
         let thinking = if self.streaming_thinking.is_empty() {
             None
@@ -202,7 +500,7 @@ impl ChatState {
                 thinking,
                 parsed: OnceCell::new(),
             });
-            self.version += 1;
+            self.touch();
         }
     }
 
@@ -212,67 +510,129 @@ impl ChatState {
         self.streaming_text.clear();
         self.streaming_thinking.clear();
         self.thinking_expanded.clear();
+        self.thinking_collapsed.clear();
         self.tool_expanded.clear();
         self.tool_collapsed.clear();
         self.tool_groups_open.clear();
         self.tool_groups_collapsed.clear();
-        self.version += 1;
+        self.touch();
     }
 
     /// 鼠标单击 thinking 折叠行 → toggle 展开
     pub fn toggle_thinking_at_row(&mut self, row: u16) -> bool {
-        if let Some((_, idx)) = self.thinking_click_rows.iter().find(|(r, _)| *r == row).copied() {
-            if self.thinking_expanded.contains(&idx) {
-                self.thinking_expanded.remove(&idx);
-            } else {
-                self.thinking_expanded.insert(idx);
-            }
-            self.version += 1;
-            return true;
-        }
-        false
+        let Some((_, idx)) = self
+            .thinking_click_rows
+            .iter()
+            .find(|(r, _)| *r == row)
+            .copied()
+        else {
+            return false;
+        };
+        self.toggle_thinking(idx);
+        true
     }
 
-    /// 鼠标单击工具卡片折叠行 → toggle 展开。组首行 toggle 整组，
-    /// 组内卡行 toggle 单卡。编辑类工具（apply_patch）默认展开，
-    /// 点击切换的是「手动折叠」集合；其他工具仍是默认折叠切换「展开」集合
+    /// 鼠标单击工具卡行 → 翻转展开。组首行翻转整组，组内卡行翻转单卡
     pub fn toggle_tool_at_row(&mut self, row: u16) -> bool {
-        if let Some((_, idx)) = self.tool_click_rows.iter().find(|(r, _)| *r == row).copied() {
-            let edit = self.entries.get(idx).is_some_and(|e| {
-                matches!(e, ChatEntry::ToolCard { name, .. } if is_edit_tool(name))
-            });
-            if let Some((start, _)) = tool_group_at(&self.entries, idx)
-                && start == idx {
-                if edit {
-                    if self.tool_groups_collapsed.contains(&idx) {
-                        self.tool_groups_collapsed.remove(&idx);
-                    } else {
-                        self.tool_groups_collapsed.insert(idx);
-                    }
-                } else if self.tool_groups_open.contains(&idx) {
-                    self.tool_groups_open.remove(&idx);
-                } else {
-                    self.tool_groups_open.insert(idx);
-                }
-                self.version += 1;
-                return true;
-            }
-            if edit {
-                if self.tool_collapsed.contains(&idx) {
-                    self.tool_collapsed.remove(&idx);
-                } else {
-                    self.tool_collapsed.insert(idx);
-                }
-            } else if self.tool_expanded.contains(&idx) {
-                self.tool_expanded.remove(&idx);
-            } else {
-                self.tool_expanded.insert(idx);
-            }
-            self.version += 1;
-            return true;
+        let Some((_, idx)) = self
+            .tool_click_rows
+            .iter()
+            .find(|(r, _)| *r == row)
+            .copied()
+        else {
+            return false;
+        };
+        let Some(ChatEntry::ToolCard { name, .. }) = self.entries.get(idx) else {
+            return false;
+        };
+        let name = name.clone();
+        let group = tool_group_at(&self.entries, idx).filter(|(start, _)| *start == idx);
+        match group {
+            Some((start, len)) => self.toggle_group(start, len),
+            None => self.toggle_tool(idx, &name),
         }
-        false
+        true
     }
+
+    // ─── 展开状态（读与翻转同源）────────────────────────────
+    //
+    // 「这张卡 / 这个组现在展开吗」的规则只有这一处：默认值由工具类型决定
+    // （编辑类 apply_patch 默认展开，其余默认折叠），用户的手动开合作为
+    // 例外记在 override 集合里，Ctrl+O 是「全部按展开算，手动折叠的除外」。
+    // 渲染与点击翻转都调这里——此前渲染的单卡分支、组头分支、点击翻转分支
+    // 各写一遍同一条判断，任一处漂移的表现就是「点不动」或「点了不收」
+
+    /// 工具卡是否展开（卡所属条目索引 + 工具名）
+    pub fn tool_open(&self, idx: usize, name: &str) -> bool {
+        if self.all_expanded || is_edit_tool(name) {
+            !self.tool_collapsed.contains(&idx)
+        } else {
+            self.tool_expanded.contains(&idx)
+        }
+    }
+
+    pub fn toggle_tool(&mut self, idx: usize, name: &str) {
+        if self.all_expanded || is_edit_tool(name) {
+            flip(&mut self.tool_collapsed, idx);
+        } else {
+            flip(&mut self.tool_expanded, idx);
+        }
+        self.touch();
+    }
+
+    /// 同类工具组是否展开（组首索引 + 分组内是否编辑类）。Ctrl+O 时整组
+    /// 打开——「展开全部」不该留下折叠着的组，那等于把组内卡藏起来
+    pub fn group_open(&self, start: usize, edit: bool) -> bool {
+        if self.all_expanded || edit {
+            !self.tool_groups_collapsed.contains(&start)
+        } else {
+            self.tool_groups_open.contains(&start)
+        }
+    }
+
+    pub fn toggle_group(&mut self, start: usize, len: usize) {
+        let edit = group_is_edit(&self.entries, start, len);
+        if self.all_expanded || edit {
+            flip(&mut self.tool_groups_collapsed, start);
+        } else {
+            flip(&mut self.tool_groups_open, start);
+        }
+        self.touch();
+    }
+
+    /// thinking 折叠行是否展开。规则形状与工具卡一致：Ctrl+O 全展开时按
+    /// 「手动收起过的除外」算——两边形状不同的话，全局展开下点它就没反应
+    ///（改的是「展开集合」，而渲染看的是 all_expanded）
+    pub fn thinking_open(&self, idx: usize) -> bool {
+        if self.all_expanded {
+            !self.thinking_collapsed.contains(&idx)
+        } else {
+            self.thinking_expanded.contains(&idx)
+        }
+    }
+
+    pub fn toggle_thinking(&mut self, idx: usize) {
+        if self.all_expanded {
+            flip(&mut self.thinking_collapsed, idx);
+        } else {
+            flip(&mut self.thinking_expanded, idx);
+        }
+        self.touch();
+    }
+}
+
+/// 集合翻转：在里面就移出、不在就插入（四处展开集合共用的动作）
+fn flip(set: &mut HashSet<usize>, idx: usize) {
+    if !set.remove(&idx) {
+        set.insert(idx);
+    }
+}
+
+/// 工具组是否编辑类（看组内任意一张卡的工具名）：渲染与点击翻转共用
+pub fn group_is_edit(entries: &[ChatEntry], start: usize, len: usize) -> bool {
+    entries[start..(start + len).min(entries.len())]
+        .iter()
+        .any(|e| matches!(e, ChatEntry::ToolCard { name, .. } if is_edit_tool(name)))
 }
 
 impl Default for ChatState {
@@ -282,23 +642,22 @@ impl Default for ChatState {
 }
 
 /// JSON 参数 → "key: value" 摘要（工具卡片显示，非原始 JSON）
-pub fn format_args_json(args: &serde_json::Value) -> String {
+/// 工具调用参数的展示摘要：优先取最有信息量的那个键（命令 / 路径 / 查询…），
+/// 取不到再退回整个 JSON。**实时投影与恢复会话重建共用这一份**——两套写法
+/// 会让同一张卡在 /resume 前后显示成两个样子
+pub fn summarize_args(args: &serde_json::Value) -> String {
+    // 模型偶发发 null args（协议异常）：摘要显示空，不让 "(null)" 上屏
+    if args.is_null() {
+        return String::new();
+    }
     if let Some(obj) = args.as_object() {
-        obj.iter()
-            .map(|(k, v)| format!("{}: {}", k, format_json_value(v)))
-            .collect::<Vec<_>>()
-            .join(", ")
-    } else {
-        args.to_string()
+        for key in &["command", "path", "file_path", "query", "pattern", "url"] {
+            if let Some(v) = obj.get(*key).and_then(|v| v.as_str()) {
+                return crate::ui::text::truncate_width(v, 60);
+            }
+        }
     }
-}
-
-fn format_json_value(v: &serde_json::Value) -> String {
-    match v {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Null => "null".into(),
-        other => other.to_string(),
-    }
+    crate::ui::text::truncate_width(&args.to_string(), 60)
 }
 
 // Tests
@@ -320,13 +679,94 @@ mod tests {
         }
     }
 
+    fn sub_card(id: &str) -> ChatEntry {
+        ChatEntry::SubAgentCard {
+            id: id.into(),
+            summary: "任务".into(),
+            done: false,
+            failed: false,
+            tool_count: 0,
+            last_action: String::new(),
+            started: std::time::Instant::now(),
+        }
+    }
+
+    /// 子 agent 卡复用：落定后再来事件必须**复活同一张卡**，不是新建一张。
+    /// 此前 spawned 集合在落定时被清，下一个事件就命不中「首次见到」以外的
+    /// 分支——实际是每次再派活多一张卡，而卡片自己写着「本轮完成 · 待机
+    /// （可再派活）」
+    #[test]
+    fn sub_agent_card_revives_instead_of_duplicating() {
+        let mut chat = ChatState::new();
+        chat.push_entry(sub_card("a1"));
+        assert!(chat.has_sub_agent_card("a1"));
+        chat.sub_agent_tool_begin("a1", "file_read");
+        chat.sub_agent_settle("a1", false);
+        assert!(
+            matches!(
+                &chat.entries[0],
+                ChatEntry::SubAgentCard {
+                    done: true,
+                    tool_count: 1,
+                    ..
+                }
+            ),
+            "落定后卡转终态、计数留在卡上"
+        );
+
+        // 再派活：同一张卡复活，计数在原来的基础上继续
+        chat.sub_agent_tool_begin("a1", "grep");
+        assert!(
+            matches!(
+                &chat.entries[0],
+                ChatEntry::SubAgentCard {
+                    done: false,
+                    tool_count: 2,
+                    ..
+                }
+            ),
+            "复活同一张卡并继续计数"
+        );
+        assert_eq!(chat.entries.len(), 1, "不该多出一张卡");
+
+        // 非工具事件同样复活
+        chat.sub_agent_settle("a1", true);
+        assert!(chat.sub_agent_revive("a1"));
+        assert!(
+            matches!(
+                &chat.entries[0],
+                ChatEntry::SubAgentCard {
+                    done: false,
+                    failed: false,
+                    ..
+                }
+            ),
+            "唤醒要连失败标记一起清"
+        );
+    }
+
+    fn running_card(id: &str) -> ChatEntry {
+        ChatEntry::ToolCard {
+            id: id.into(),
+            name: "file_read".into(),
+            args_summary: "a.md".into(),
+            status: ToolCallStatus::Running,
+            result: None,
+            summary: None,
+            progress: None,
+            started: std::time::Instant::now(),
+        }
+    }
+
     #[test]
     fn tool_group_at_groups_adjacent_same_name() {
         let entries = vec![
             card("file_read"),
             card("file_read"),
             card("file_read"),
-            ChatEntry::SystemInfo { text: "打断".into() },
+            ChatEntry::SystemInfo {
+                text: "打断".into(),
+            },
             card("file_read"),
             card("grep"),
         ];
@@ -349,5 +789,104 @@ mod tests {
         ];
         assert_eq!(tool_group_at(&entries, 1), Some((1, 2)));
         assert_eq!(tool_group_at(&entries, 2), Some((1, 2)));
+    }
+
+    /// 最后一个工具跑完 → 「有执行中的工具卡」必须跟着变假。曾经 finish_tool
+    /// 与 finalize_streaming 只推进版本号、不置脏，缓存就永远停在 true：TUI
+    /// 回不到空闲态（80ms 空转）、历史布局缓存每秒重建——这条测试盯住那个漏
+    #[test]
+    fn finishing_last_tool_clears_running_flag() {
+        let mut chat = ChatState::new();
+        chat.push_entry(running_card("c1"));
+        chat.refresh_running_tools();
+        assert!(chat.tools_running, "有卡在跑时应为真");
+
+        chat.finish_tool("c1", "done".into(), false, String::new());
+        chat.refresh_running_tools();
+        assert!(!chat.tools_running, "最后一个工具跑完应变假");
+
+        // 流式落定也是一条写入路径（曾绕过 push_entry，漏置脏）
+        chat.push_entry(running_card("c2"));
+        chat.streaming_text.push_str("尾巴");
+        chat.finalize_streaming();
+        chat.refresh_running_tools();
+        assert!(chat.tools_running, "还有卡在跑就仍为真");
+        chat.finish_tool("c2", "done".into(), false, String::new());
+        chat.finalize_streaming();
+        chat.refresh_running_tools();
+        assert!(!chat.tools_running);
+    }
+
+    /// 展开判据与翻转同源：翻转一次，判据必须跟着变。此前渲染（单卡 / 组头）
+    /// 与点击翻转各写一遍同一条规则，漂移的表现就是「点不动」或「点了不收」
+    #[test]
+    fn open_predicate_matches_toggle() {
+        let mut chat = ChatState::new();
+        chat.push_entry(card("file_read")); // 默认折叠
+        chat.push_entry(card("apply_patch")); // 编辑类：默认展开
+        assert!(!chat.tool_open(0, "file_read"));
+        chat.toggle_tool(0, "file_read");
+        assert!(chat.tool_open(0, "file_read"));
+        chat.toggle_tool(0, "file_read");
+        assert!(!chat.tool_open(0, "file_read"));
+        assert!(chat.tool_open(1, "apply_patch"));
+        chat.toggle_tool(1, "apply_patch");
+        assert!(!chat.tool_open(1, "apply_patch"));
+
+        // Ctrl+O：全部按展开算，手动折叠过的除外
+        chat.all_expanded = true;
+        assert!(chat.tool_open(0, "file_read"));
+        assert!(!chat.tool_open(1, "apply_patch"));
+        chat.toggle_tool(1, "apply_patch");
+        assert!(chat.tool_open(1, "apply_patch"));
+
+        // 组：同一套规则，且 Ctrl+O 会把组摊开（不该留下折叠的组把卡藏起来）
+        let mut g = ChatState::new();
+        g.push_entry(card("grep"));
+        g.push_entry(card("grep"));
+        assert!(!g.group_open(0, false));
+        g.toggle_group(0, 2);
+        assert!(g.group_open(0, false));
+        g.toggle_group(0, 2);
+        assert!(!g.group_open(0, false));
+        g.all_expanded = true;
+        assert!(g.group_open(0, false));
+        g.toggle_group(0, 2);
+        assert!(!g.group_open(0, false));
+
+        // thinking：同一套形状——全局展开下点击改的是「手动收起」集合，
+        // 否则点了没反应（渲染只认 all_expanded）
+        let mut t = ChatState::new();
+        assert!(!t.thinking_open(0));
+        t.toggle_thinking(0);
+        assert!(t.thinking_open(0));
+        t.all_expanded = true;
+        assert!(t.thinking_open(0));
+        t.toggle_thinking(0);
+        assert!(!t.thinking_open(0), "全局展开下也能手动收起这一条");
+    }
+
+    /// 单趟的 tool_groups 与逐条问的 tool_group_at 必须同解——渲染走前者、
+    /// 点击走后者，两处对「谁是组首」判断不一致就会出现点开一张卡、另一处
+    /// 不认的情况
+    #[test]
+    fn tool_groups_matches_tool_group_at() {
+        let entries = vec![
+            ChatEntry::UserMessage { text: "hi".into() },
+            card("grep"),
+            card("grep"),
+            ChatEntry::SystemInfo {
+                text: "打断".into(),
+            },
+            card("file_read"),
+            card("file_read"),
+            card("file_read"),
+            card("grep"),
+        ];
+        let groups = tool_groups(&entries);
+        assert_eq!(groups.len(), entries.len());
+        for (i, group) in groups.iter().enumerate() {
+            assert_eq!(*group, tool_group_at(&entries, i), "第 {i} 条不一致");
+        }
     }
 }

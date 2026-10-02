@@ -23,6 +23,7 @@ use wem_core::agent::SessionManager;
 use wem_core::error::AppError;
 use wem_core::knowledge::storage::SqliteStore;
 use wem_protocol::event::{AgentEvent, AgentEventNotification};
+use wem_protocol::session::SessionRosterNotification;
 
 use wem_protocol::jsonrpc::{Id, Notification, Request, Response};
 use super::{agent_rpc, audio_rpc, knowledge_rpc};
@@ -95,6 +96,12 @@ async fn handle_socket(socket: WebSocket, state: WsState) {
         sink.clone(),
         closed.clone(),
     ));
+    tokio::spawn(forward_roster_changes(
+        state.daemon.session_manager.subscribe_roster_changes(),
+        state.daemon.session_manager.clone(),
+        sink.clone(),
+        closed.clone(),
+    ));
 
     while let Some(msg) = stream.next().await {
         match msg {
@@ -121,6 +128,33 @@ async fn forward_agent_events(
                 Ok((session_id, agent_id, event)) => {
                     let n = AgentEventNotification { session_id, agent_id, event };
                     if notify(&sink, "agent.event", &n).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            },
+            _ = closed.cancelled() => break,
+        }
+    }
+}
+
+/// roster 变化转发任务：名册变更广播 → 重算该会话 roster → 本连接的
+/// session.roster notification。执行单元条的数据源——集合一变客户端即更新，
+/// 不用轮询。变化密集时按到达顺序逐条推（客户端替换式消费，重复无害）
+async fn forward_roster_changes(
+    mut changes: broadcast::Receiver<String>,
+    sessions: Arc<SessionManager>,
+    sink: WsSink,
+    closed: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            received = changes.recv() => match received {
+                Ok(session_id) => {
+                    let Some(roster) = sessions.session_roster(&session_id).await else { continue };
+                    let n = SessionRosterNotification { session_id, roster };
+                    if notify(&sink, "session.roster", &n).await.is_err() {
                         break;
                     }
                 }

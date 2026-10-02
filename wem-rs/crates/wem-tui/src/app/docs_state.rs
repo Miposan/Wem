@@ -6,7 +6,7 @@
 //!
 //! 数据通过 DaemonApi（WS 连 daemon）操作，不走本地 SQLite。
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use wem_protocol::knowledge::{Block, Document};
 
@@ -66,6 +66,16 @@ pub struct DocsState {
     pub status: String,
     /// 列表滚动偏移（渲染时按选中项保持可见）
     pub list_scroll: usize,
+    /// 命令结果 / 帮助面板的独立滚动偏移（复用 list_scroll 会与列表
+    /// 互相干扰：列表滚过后打开帮助，标题被裁掉）
+    pub status_scroll: usize,
+    /// 打开时的 Markdown 快照：保存前比对，未改动不写库
+    pub edit_snapshot: String,
+    /// 编辑文本版本（每次改动 +1）：编辑视口的行索引缓存据此失效
+    pub edit_version: u64,
+    /// 编辑视口行索引缓存（edit_version, 文本长度, 块序号, 代码行标记）——
+    /// 渲染每帧全量重扫是 O(n)，未编辑帧应零成本
+    pub edit_render_cache: Option<(u64, usize, Vec<u32>, Vec<bool>)>,
     /// 新建标题输入态：n 触发，底部显示标题输入行
     pub new_title_active: bool,
     /// 标题输入缓冲（Enter 创建，Esc 取消）
@@ -83,6 +93,12 @@ pub struct DocsState {
 }
 
 impl DocsState {
+    /// 设置命令结果 / 帮助信息（同时复位面板滚动——每次打开从顶部看）
+    pub fn set_status(&mut self, text: String) {
+        self.status = text;
+        self.status_scroll = 0;
+    }
+
     pub fn new(docs: Vec<Document>) -> Self {
         Self {
             docs,
@@ -94,6 +110,10 @@ impl DocsState {
             mode: DocsMode::Browse,
             status: String::new(),
             list_scroll: 0,
+            status_scroll: 0,
+            edit_snapshot: String::new(),
+            edit_version: 0,
+            edit_render_cache: None,
             new_title_active: false,
             new_title: String::new(),
             confirm_delete: false,
@@ -105,7 +125,11 @@ impl DocsState {
     }
 
     /// 文档视图按键入口
-    pub async fn handle_key(&mut self, key: KeyEvent, client: &dyn crate::daemon_api::DaemonApi) -> DocsAction {
+    pub async fn handle_key(
+        &mut self,
+        key: KeyEvent,
+        client: &dyn crate::daemon_api::DaemonApi,
+    ) -> DocsAction {
         match self.mode {
             DocsMode::Edit => self.handle_edit(key, client).await,
             DocsMode::Browse => self.handle_browse(key, client).await,
@@ -114,7 +138,11 @@ impl DocsState {
 
     // ─── 浏览态：文档列表 + 快捷键（无命令栏）────────────
 
-    async fn handle_browse(&mut self, key: KeyEvent, client: &dyn crate::daemon_api::DaemonApi) -> DocsAction {
+    async fn handle_browse(
+        &mut self,
+        key: KeyEvent,
+        client: &dyn crate::daemon_api::DaemonApi,
+    ) -> DocsAction {
         // 新建标题输入态：优先接管所有键
         if self.new_title_active {
             return self.handle_new_title(key, client).await;
@@ -180,11 +208,11 @@ impl DocsState {
                     .map(|d| d.title.clone());
                 if let Some(title) = title {
                     self.confirm_delete = true;
-                    self.status = format!("删除 [{title}]？再按 d 确认 · 其他键取消");
+                    self.set_status(format!("删除 [{title}]？再按 d 确认 · 其他键取消"));
                 }
             }
             KeyCode::Char('?') => {
-                self.status = HELP.to_string();
+                self.set_status(HELP.to_string());
             }
             // 提示显示时其他键先清除提示（避免列表不可见时按键效果无法感知）
             _ => {
@@ -197,7 +225,11 @@ impl DocsState {
     }
 
     /// 新建标题输入：Enter 创建并进入编辑，Esc 取消，其余字符输入标题
-    async fn handle_new_title(&mut self, key: KeyEvent, client: &dyn crate::daemon_api::DaemonApi) -> DocsAction {
+    async fn handle_new_title(
+        &mut self,
+        key: KeyEvent,
+        client: &dyn crate::daemon_api::DaemonApi,
+    ) -> DocsAction {
         match key.code {
             KeyCode::Enter => {
                 let title = self.new_title.trim().to_string();
@@ -246,7 +278,11 @@ impl DocsState {
             return;
         };
         if let Err(e) = client.delete_document(&id).await {
-            eprintln!("delete document failed: {e}");
+            // 失败要停在这里：下面还有一条无条件的「已删除」回执，会把失败
+            // 提示盖掉，用户以为删掉了（文档其实还在）
+            self.set_status(format!("删除文档失败：{e}（文档保留）"));
+            self.refresh(client).await;
+            return;
         }
         self.refresh(client).await;
         if self.open_doc.as_deref() == Some(id.as_str()) {
@@ -256,7 +292,7 @@ impl DocsState {
         if self.selected >= self.children_docs().len() && self.selected > 0 {
             self.selected -= 1;
         }
-        self.status = format!("已删除 [{}]", title);
+        self.set_status(format!("已删除 [{}]", title));
     }
 
     async fn create_doc(&mut self, title: &str, client: &dyn crate::daemon_api::DaemonApi) {
@@ -281,7 +317,7 @@ impl DocsState {
             permission: None,
         };
         if let Err(e) = client.create_document(&doc).await {
-            eprintln!("create document failed: {e}");
+            self.set_status(format!("创建文档失败：{e}"));
             return;
         }
         self.refresh(client).await;
@@ -289,6 +325,7 @@ impl DocsState {
         self.blocks.clear();
         self.block_scroll = 0;
         self.edit_text = String::new();
+        self.edit_version += 1;
         self.edit_line = 0;
         self.edit_col = 0;
         self.status.clear();
@@ -304,7 +341,11 @@ impl DocsState {
 
     // ─── 编辑态：Markdown 文本编辑（所见即 markdown 语法）──
 
-    async fn handle_edit(&mut self, key: KeyEvent, client: &dyn crate::daemon_api::DaemonApi) -> DocsAction {
+    async fn handle_edit(
+        &mut self,
+        key: KeyEvent,
+        client: &dyn crate::daemon_api::DaemonApi,
+    ) -> DocsAction {
         match key.code {
             KeyCode::Tab => {
                 self.save_edit(client).await;
@@ -315,15 +356,22 @@ impl DocsState {
                 self.save_edit(client).await;
                 return DocsAction::None;
             }
-            KeyCode::Up | KeyCode::Char('k') => self.move_line(-1),
-            KeyCode::Down | KeyCode::Char('j') => self.move_line(1),
-            KeyCode::Left | KeyCode::Char('h') => self.move_col(-1),
-            KeyCode::Right | KeyCode::Char('l') => self.move_col(1),
+            // 编辑态只有方向键：j/k/h/l 是正文字符（vim 键位只在浏览态生效）
+            KeyCode::Up => self.move_line(-1),
+            KeyCode::Down => self.move_line(1),
+            KeyCode::Left => self.move_col(-1),
+            KeyCode::Right => self.move_col(1),
             KeyCode::Home => self.edit_col = 0,
             KeyCode::End => self.edit_col = self.current_line_len(),
             KeyCode::Enter => self.split_line(),
             KeyCode::Backspace => self.delete_backspace(),
             KeyCode::Delete => self.delete_forward(),
+            // 未绑定的 Ctrl 组合不插入字符（Ctrl+Z/A/S/D… 是编辑器的常用
+            // 误按，此前会静默把字母写进正文并随 Esc 落库）；AltGr 报
+            // Ctrl+Alt，放行——与主输入框同一套守卫
+            KeyCode::Char(_)
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) => {}
             KeyCode::Char(c) => self.insert_char(c),
             _ => {}
         }
@@ -336,6 +384,13 @@ impl DocsState {
             self.mode = DocsMode::Browse;
             return;
         };
+        // 未改动不写库：此前 Esc/Tab 无条件全量替换（reconcile 还会重置
+        // 各块时间，CRDT 后端每次保存产生全量新操作）
+        if self.edit_text == self.edit_snapshot {
+            self.mode = DocsMode::Browse;
+            self.status.clear();
+            return;
+        }
         use crate::markdown_blocks::{markdown_to_blocks, reconcile_ids};
         let new = markdown_to_blocks(&self.edit_text);
         let old = self.blocks.clone();
@@ -347,8 +402,11 @@ impl DocsState {
         let reconciled = reconcile_ids(&old, &new, &doc_id, "user:cli", &now);
         // 原子替换：单事务删旧块 + 写新块 + 一次索引重建（失败自动回滚，不丢块）
         if let Err(e) = client.replace_doc_blocks(&doc_id, &reconciled).await {
-            eprintln!("save_edit: {e}");
+            // 保存失败：留在编辑态、提示原因（编辑内容不丢，可重试/拷贝）
+            self.set_status(format!("保存失败：{e}"));
+            return;
         }
+        self.edit_snapshot = self.edit_text.clone();
         self.blocks = client.list_blocks(&doc_id).await.unwrap_or_default();
         self.mode = DocsMode::Browse;
         self.status.clear();
@@ -365,10 +423,7 @@ impl DocsState {
     }
 
     fn current_line(&self) -> &str {
-        self.edit_text
-            .lines()
-            .nth(self.edit_line)
-            .unwrap_or("")
+        self.edit_text.lines().nth(self.edit_line).unwrap_or("")
     }
 
     fn current_line_len(&self) -> usize {
@@ -415,6 +470,7 @@ impl DocsState {
     fn insert_char(&mut self, c: char) {
         let pos = self.edit_pos();
         self.edit_text.insert(pos, c);
+        self.edit_version += 1;
         if c == '\n' {
             self.edit_line += 1;
             self.edit_col = 0;
@@ -445,8 +501,13 @@ impl DocsState {
             0
         };
         // 前一个字符的字节宽（中文等多字节）
-        let prev_ch = self.edit_text[..pos].chars().last().map(|c| c.len_utf8()).unwrap_or(1);
+        let prev_ch = self.edit_text[..pos]
+            .chars()
+            .last()
+            .map(|c| c.len_utf8())
+            .unwrap_or(1);
         self.edit_text.remove(pos - prev_ch);
+        self.edit_version += 1;
         if self.edit_col > 0 {
             self.edit_col -= 1;
         } else if self.edit_line > 0 {
@@ -462,7 +523,11 @@ impl DocsState {
         if pos >= self.edit_text.len() {
             return;
         }
-        let ch = self.edit_text[pos..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        let ch = self.edit_text[pos..]
+            .chars()
+            .next()
+            .map(|c| c.len_utf8())
+            .unwrap_or(1);
         self.edit_text.remove(pos);
         if ch == 1 && self.edit_text.as_bytes().get(pos).copied() == Some(b'\n') {
             // 删的是换行 → 下一行上移，光标保持当前行
@@ -502,14 +567,6 @@ impl DocsState {
             .collect()
     }
 
-    /// 当前目录的子文档可视行（/ls 列表用，一层无缩进）
-    pub fn children_rows(&self) -> Vec<(String, String, usize)> {
-        self.children_docs()
-            .iter()
-            .map(|d| (d.doc_id.clone(), d.title.clone(), 0))
-            .collect()
-    }
-
     /// 当前路径（如 /工作/子项目），根为 "/"
     pub fn cwd_path(&self) -> String {
         let mut path = Vec::new();
@@ -533,30 +590,51 @@ impl DocsState {
 
     /// 块可视行：(block_id, depth)。
     ///
-    /// 平铺语义：块按 sort 线性顺序（self.blocks 已按 sort 加载）。
-    /// depth = 列表缩进（indent）；标题/普通块 depth 0（标题用 level 样式区分）。
-    /// 树关系由派生索引表达，TUI 显示直接用线性流 + 缩进，无需递归。
-    #[allow(dead_code)]
-    pub fn block_rows(&self) -> Vec<(String, usize)> {
-        self.blocks
-            .iter()
-            .map(|b| (b.block_id.clone(), b.indent as usize))
-            .collect()
-    }
-
     /// 打开当前选中文档（Enter），加载块并进入编辑态
     async fn open_selected_doc(&mut self, client: &dyn crate::daemon_api::DaemonApi) {
-        let rows = self.children_rows();
-        if let Some((doc_id, _, _)) = rows.get(self.selected) {
-            let doc_id = doc_id.clone();
-            self.blocks = client.list_blocks(&doc_id).await.unwrap_or_default();
+        let doc_id = match self.children_docs().get(self.selected) {
+            Some(d) => d.doc_id.clone(),
+            None => return,
+        };
+        {
+            // 读取失败保持原状（此前 unwrap_or_default 会用空列表静默覆盖）
+            let blocks = match client.list_blocks(&doc_id).await {
+                Ok(b) => b,
+                Err(e) => {
+                    self.set_status(format!("读取文档失败：{e}"));
+                    return;
+                }
+            };
+            self.blocks = blocks;
             self.open_doc = Some(doc_id);
             self.block_scroll = 0;
             // 打开 → 序列化为 Markdown 文本缓冲（所见即 markdown）
             self.edit_text = crate::markdown_blocks::blocks_to_markdown(&self.blocks);
+            self.edit_version += 1;
+            self.edit_snapshot = self.edit_text.clone();
             self.edit_line = 0;
             self.edit_col = 0;
             self.status.clear();
+            // 含无法无损表达的富块：Markdown 缓冲里只有纯文本，保存会降级——
+            // 打开时就显式提示（此前保存静默把表格/图片坍塌成纯文本段落）
+            use wem_protocol::knowledge::BlockType;
+            if self.blocks.iter().any(|b| {
+                matches!(
+                    b.block_type,
+                    BlockType::Table
+                        | BlockType::Image
+                        | BlockType::Audio
+                        | BlockType::Video
+                        | BlockType::Iframe
+                        | BlockType::Embed
+                        | BlockType::File
+                        | BlockType::DocumentRef
+                        | BlockType::DatabaseRef
+                        | BlockType::MathBlock
+                )
+            }) {
+                self.set_status("⚠ 含富块（表格/图片/引用等）——保存会降级为纯文本段落".to_string());
+            }
             self.mode = DocsMode::Edit;
         }
     }
@@ -567,64 +645,15 @@ impl DocsState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::knowledge::BlockType;
-
-    fn doc(id: &str) -> Document {
-        Document {
-            doc_id: id.to_string(),
-            title: id.to_string(),
-            icon: None,
-            file_ids: Vec::new(),
-            tags: Vec::new(),
-            parent_doc_id: None,
-            created: "0".into(),
-            modified: "0".into(),
-            author: "test".into(),
-            permission: None,
-        }
-    }
-
-    fn block(id: &str, bt: BlockType, indent: u32, content: &str) -> Block {
-        Block {
-            block_id: id.to_string(),
-            block_type: bt,
-            properties: Default::default(),
-            content: Some(content.to_string()),
-            ref_id: None,
-            indent,
-            doc_id: "d1".into(),
-            created: "0".into(),
-            modified: "0".into(),
-            author: "test".into(),
-        }
-    }
-
-    #[test]
-    fn block_rows_linear_with_indent() {
-        let mut st = DocsState::new(vec![doc("d1")]);
-        st.blocks = vec![
-            block("h1", BlockType::Heading, 0, "标题"),
-            block("l1", BlockType::ListItem, 0, "项一"),
-            block("l2", BlockType::ListItem, 1, "子项"),
-            block("p1", BlockType::Paragraph, 0, "段落"),
-        ];
-        let rows = st.block_rows();
-        assert_eq!(
-            rows,
-            vec![
-                ("h1".to_string(), 0),
-                ("l1".to_string(), 0),
-                ("l2".to_string(), 1),
-                ("p1".to_string(), 0),
-            ]
-        );
-    }
 
     #[test]
     fn cursor_move_scrolls_viewport_to_keep_visible() {
         let mut st = DocsState::new(vec![]);
         st.edit_view_h = 10; // 模拟视口 10 行（上下各留 2 行边距）
-        st.edit_text = (0..40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        st.edit_text = (0..40)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         st.edit_line = 0;
         st.edit_col = 0;
 
@@ -632,7 +661,11 @@ mod tests {
         st.move_line(15);
         assert_eq!(st.edit_line, 15);
         let vis = st.edit_line as isize - st.block_scroll as isize;
-        assert!((2..=7).contains(&vis), "光标应保持在边距内: vis={vis} scroll={}", st.block_scroll);
+        assert!(
+            (2..=7).contains(&vis),
+            "光标应保持在边距内: vis={vis} scroll={}",
+            st.block_scroll
+        );
 
         // 光标回顶部：视口收缩回 0
         st.move_line(-15);
@@ -685,5 +718,4 @@ mod tests {
         assert_eq!(st.edit_line, 0);
         assert_eq!(st.edit_col, 3);
     }
-
 }

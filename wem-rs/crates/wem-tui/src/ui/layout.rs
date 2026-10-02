@@ -4,6 +4,7 @@
 //! 但调用方拿不到折叠后的真实行数，导致 auto_scroll 到底不准、
 //! 滚动指示无法判断真实溢出。这里显式测量，让虚拟滚动与滚动指示共用同一份精确数据。
 
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
@@ -17,7 +18,7 @@ pub fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     }
     let mut out: Vec<Line<'static>> = Vec::new();
     let mut cur: Vec<Span<'static>> = Vec::new(); // 当前行已落定的 spans
-    let mut cur_w: usize = 0;                     // 当前行已占显示宽度
+    let mut cur_w: usize = 0; // 当前行已占显示宽度
 
     for span in &line.spans {
         let style = span.style;
@@ -55,12 +56,28 @@ pub fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
         }
     }
     out.push(Line::from(cur));
+
+    // 整行底色在断行后要接着铺满：否则软换行的续行只在文字处有底色，色块
+    // 收成阶梯（用户消息块长一行就参差）。补白用同色空格，复制时被
+    // extract_text 的 trim_end 去掉
+    if let Some(bg) = super::text::row_bg(line) {
+        let pad = Style::default().bg(bg);
+        for l in out.iter_mut() {
+            let w: usize = l.spans.iter().map(Span::width).sum();
+            if w < width {
+                l.spans.push(Span::styled(" ".repeat(width - w), pad));
+            }
+        }
+    }
     out
 }
 
 /// 同 wrap_lines，但额外返回每个逻辑行在视觉行数组里的起始下标。
 /// 供点击映射用：logical_idx → visual_row（再 +scroll = 绝对视觉行）。
-pub fn wrap_lines_with_offsets(lines: &[Line<'static>], width: usize) -> (Vec<Line<'static>>, Vec<usize>) {
+pub fn wrap_lines_with_offsets(
+    lines: &[Line<'static>],
+    width: usize,
+) -> (Vec<Line<'static>>, Vec<usize>) {
     let mut out = Vec::new();
     let mut offsets = Vec::with_capacity(lines.len());
     for line in lines {
@@ -71,7 +88,11 @@ pub fn wrap_lines_with_offsets(lines: &[Line<'static>], width: usize) -> (Vec<Li
 }
 
 /// 居中弹窗区域（标准 ratatui 配方；config_form / picker 共用）
-pub(crate) fn centered_rect(percent_x: u16, percent_y: u16, area: ratatui::layout::Rect) -> ratatui::layout::Rect {
+pub(crate) fn centered_rect(
+    percent_x: u16,
+    percent_y: u16,
+    area: ratatui::layout::Rect,
+) -> ratatui::layout::Rect {
     use ratatui::layout::{Constraint, Layout};
     let v = Layout::vertical([
         Constraint::Percentage((100 - percent_y) / 2),
@@ -125,6 +146,35 @@ mod tests {
     }
 
     #[test]
+    fn full_bg_line_pads_every_visual_row() {
+        // 整行底色（用户消息块）断行后每段视觉行都补满宽度——软换行的续行
+        // 只在文字处有底色的话，整块背景收成阶梯
+        let bg = theme::user_msg_bg();
+        let line = Line::from(vec![Span::styled(
+            "你好世界你好世界你好世界".to_string(),
+            Style::default().bg(bg),
+        )]);
+        let v = wrap_line(&line, 8);
+        assert!(v.len() > 1, "应当断成多行");
+        for row in &v {
+            let w: usize = row.spans.iter().map(Span::width).sum();
+            assert_eq!(w, 8, "每段视觉行都要铺满");
+        }
+    }
+
+    #[test]
+    fn mixed_bg_line_not_padded() {
+        // 样式不统一（有 span 没底色）不算整行底色，行为不变
+        let line = Line::from(vec![
+            Span::styled("abc".to_string(), Style::default().bg(theme::user_msg_bg())),
+            Span::raw("def"),
+        ]);
+        let v = wrap_line(&line, 20);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].width(), 6);
+    }
+
+    #[test]
     fn preserves_style_across_wrap() {
         // 单 span 超宽断行，断出的每段都保留原 span 样式
         let line = Line::from(vec![Span::styled(
@@ -138,4 +188,3 @@ mod tests {
         }
     }
 }
-

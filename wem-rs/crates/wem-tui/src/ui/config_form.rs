@@ -10,10 +10,10 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
+use super::text::{fill_bg, pad_to_width, truncate_width};
 use super::theme;
-use super::text::truncate_display;
-use crate::app::config_form::{ConfigStage, FieldRow, ListRow};
 use crate::app::App;
+use crate::app::config_form::{ConfigStage, FieldRow, ListRow};
 
 /// 渲染入口（/config 浮层）
 pub fn render(f: &mut Frame, app: &App) {
@@ -29,11 +29,16 @@ pub fn render(f: &mut Frame, app: &App) {
 
 /// 选中态的前景/背景（accent 背景 + 反色文字）
 fn sel_pair() -> (ratatui::style::Color, ratatui::style::Color) {
-    (theme::select_fg(), theme::accent())
+    (theme::on_accent(), theme::accent())
 }
 
 /// 组一行：selected 时全部 span 换成选中配色并补尾留白铺满
-fn row_line<'a>(parts: Vec<Span<'a>>, selected: bool, editing: bool) -> Line<'a> {
+fn row_line(
+    parts: Vec<Span<'static>>,
+    selected: bool,
+    editing: bool,
+    width: usize,
+) -> Line<'static> {
     if !selected {
         return Line::from(parts);
     }
@@ -49,8 +54,11 @@ fn row_line<'a>(parts: Vec<Span<'a>>, selected: bool, editing: bool) -> Line<'a>
     if editing {
         spans.push(Span::styled("▏", style));
     }
-    spans.push(Span::styled(" ", style));
-    Line::from(spans)
+    let mut line = Line::from(spans);
+    // 铺满到内容宽（与用户消息块 / 工具卡同一套 fill_bg）：此前只补一个空格，
+    // 行尾没铺到边框，同一个「选中行」概念在两处长得不一样
+    fill_bg(&mut line, width, bg);
+    line
 }
 
 // ─── 列表页 ───────────────────────────────────────────────────
@@ -60,7 +68,12 @@ fn render_list(f: &mut Frame, app: &App) {
     f.render_widget(Clear, area);
     // 标题带 dirty 标记：有未保存改动时显式提示（比右下角消息更醒目）
     let dirty_mark = if app.config_form.dirty {
-        Span::styled("  ●未保存", Style::default().fg(theme::warning()).add_modifier(Modifier::BOLD))
+        Span::styled(
+            "  ●未保存",
+            Style::default()
+                .fg(theme::warning())
+                .add_modifier(Modifier::BOLD),
+        )
     } else {
         Span::styled("", Style::default())
     };
@@ -69,7 +82,12 @@ fn render_list(f: &mut Frame, app: &App) {
         .border_style(Style::default().fg(theme::accent()))
         .title(Line::from(vec![
             Span::raw(" "),
-            Span::styled("模型配置", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "模型配置",
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled("  /config", Style::default().fg(theme::subtle())),
             dirty_mark,
             Span::raw(" "),
@@ -89,18 +107,32 @@ fn render_list(f: &mut Frame, app: &App) {
     lines.push(row_line(
         vec![
             Span::raw(" "),
-            Span::styled("默认模型  ", Style::default().fg(theme::text()).add_modifier(Modifier::BOLD)),
-            Span::styled(dm, Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "默认模型  ",
+                Style::default()
+                    .fg(theme::text())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                dm,
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled("   Enter 选择", subtle),
         ],
         app.config_form.list_row == ListRow::DefaultModel,
         false,
+        inner.width as usize,
     ));
     lines.push(separator(inner.width));
 
     // provider 列表
     if app.config_form.providers.is_empty() {
-        lines.push(Line::from(Span::styled("  （空）按 a 新增 provider", subtle)));
+        lines.push(Line::from(Span::styled(
+            "  （空）按 a 新增 provider",
+            subtle,
+        )));
     }
     for (i, p) in app.config_form.providers.iter().enumerate() {
         let selected = app.config_form.list_row == ListRow::Provider(i);
@@ -108,30 +140,42 @@ fn render_list(f: &mut Frame, app: &App) {
         // id 粗体 + name 弱色；无 name 只显示 id
         parts.push(Span::styled(
             p.id.clone(),
-            Style::default().fg(theme::text()).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme::text())
+                .add_modifier(Modifier::BOLD),
         ));
         if !p.name.is_empty() && p.name != p.id {
-            parts.push(Span::styled(format!("  {}", p.name), Style::default().fg(theme::subtle())));
+            parts.push(Span::styled(
+                format!("  {}", p.name),
+                Style::default().fg(theme::subtle()),
+            ));
         }
         // 右侧信息列（模型数 + 协议），弱色右对齐靠间距撑开
         parts.push(Span::styled(
             format!("  {} 模型 · {}", p.models.len(), p.wire),
             Style::default().fg(theme::subtle()),
         ));
-        lines.push(row_line(parts, selected, false));
+        lines.push(row_line(parts, selected, false, inner.width as usize));
     }
 
     lines.push(separator(inner.width));
     if let Some(msg) = &app.config_form.message {
-        let is_ok = msg.starts_with("✓");
-        let color = if is_ok { theme::success() } else { theme::error() };
-        lines.push(Line::from(Span::styled(format!(" {msg}"), Style::default().fg(color))));
+        // 配色约定：✓ 成功 / ✗ 错误 / 其余是操作信息（常色）——此前除 ✓
+        // 外一律标红，把「正在拉取…」「协议 → chat」这类正常提示当失败
+        let color = if msg.starts_with('✓') {
+            theme::success()
+        } else if msg.starts_with('✗') {
+            theme::error()
+        } else {
+            theme::text()
+        };
+        lines.push(Line::from(Span::styled(
+            format!(" {msg}"),
+            Style::default().fg(color),
+        )));
         lines.push(Line::raw(""));
     }
-    lines.push(hints_line(&[
-        ("Enter", "进入"), ("a", "新增"), ("d", "删除"),
-        ("s", "保存"), ("Esc", "退出"),
-    ]));
+    lines.push(super::hints::line(super::hints::overlay(app)));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -144,10 +188,21 @@ fn render_edit(f: &mut Frame, app: &App) {
         ListRow::Provider(i) => i,
         ListRow::DefaultModel => return,
     };
-    let Some(p) = app.config_form.providers.get(pi) else { return };
-    let title = if p.id.is_empty() { "新 provider".to_string() } else { p.id.clone() };
+    let Some(p) = app.config_form.providers.get(pi) else {
+        return;
+    };
+    let title = if p.id.is_empty() {
+        "新 provider".to_string()
+    } else {
+        p.id.clone()
+    };
     let dirty_mark = if app.config_form.dirty {
-        Span::styled("  ●未保存", Style::default().fg(theme::warning()).add_modifier(Modifier::BOLD))
+        Span::styled(
+            "  ●未保存",
+            Style::default()
+                .fg(theme::warning())
+                .add_modifier(Modifier::BOLD),
+        )
     } else {
         Span::styled("", Style::default())
     };
@@ -156,7 +211,12 @@ fn render_edit(f: &mut Frame, app: &App) {
         .border_style(Style::default().fg(theme::accent()))
         .title(Line::from(vec![
             Span::raw(" "),
-            Span::styled(format!("配置 {title}"), Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("配置 {title}"),
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled("  Esc 返回列表", Style::default().fg(theme::subtle())),
             dirty_mark,
             Span::raw(" "),
@@ -166,33 +226,51 @@ fn render_edit(f: &mut Frame, app: &App) {
 
     let subtle = Style::default().fg(theme::subtle());
     let label_w = 10;
-    let value_w = inner.width as usize - label_w - 4;
+    // 饱和减法：窄终端下（卡片 70% 宽）原写法 usize 下溢，debug 直接 panic
+    let value_w = (inner.width as usize).saturating_sub(label_w + 4);
     let mut lines: Vec<Line> = Vec::new();
 
     // ── 字段区（标签固定显示宽度，值左对齐；选中整行高亮）──
     // 编辑态显示编辑缓冲（打字即时可见），导航态显示存储值。
     // 标签补空格按显示宽度算（中文一字两列，按字符数补会参差不齐）
-    let field = |row: FieldRow, label: &str, value: &str, note: Option<&str>, lines: &mut Vec<Line>| {
-        let selected = app.config_form.field == row;
-        let editing = selected && app.config_form.editing.is_some();
-        let display = if editing {
-            format!("{}▏", app.config_form.editing.clone().unwrap_or_default())
-        } else {
-            value.to_string()
+    let field =
+        |row: FieldRow, label: &str, value: &str, note: Option<&str>, lines: &mut Vec<Line>| {
+            let selected = app.config_form.field == row;
+            let editing = selected && app.config_form.editing.is_some();
+            let display = if editing {
+                format!("{}▏", app.config_form.editing.clone().unwrap_or_default())
+            } else {
+                value.to_string()
+            };
+            let pad = label_w.saturating_sub(unicode_width::UnicodeWidthStr::width(label));
+            let mut parts = vec![
+                Span::raw(" "),
+                Span::styled(
+                    format!("{label}{}", " ".repeat(pad)),
+                    Style::default().fg(theme::subtle()),
+                ),
+                Span::styled(
+                    truncate_width(&display, value_w),
+                    Style::default().fg(theme::text()),
+                ),
+            ];
+            if let Some(n) = note {
+                parts.push(Span::styled(format!("  {n}"), subtle));
+            }
+            lines.push(row_line(parts, selected, editing, inner.width as usize));
         };
-        let pad = label_w.saturating_sub(unicode_width::UnicodeWidthStr::width(label));
-        let mut parts = vec![
-            Span::raw(" "),
-            Span::styled(format!("{label}{}", " ".repeat(pad)), Style::default().fg(theme::subtle())),
-            Span::styled(truncate_display(&display, value_w), Style::default().fg(theme::text())),
-        ];
-        if let Some(n) = note {
-            parts.push(Span::styled(format!("  {n}"), subtle));
-        }
-        lines.push(row_line(parts, selected, editing));
-    };
 
-    field(FieldRow::Id, "标识", &p.id, if p.id_locked { Some("已锁定") } else { Some("必填") }, &mut lines);
+    field(
+        FieldRow::Id,
+        "标识",
+        &p.id,
+        if p.id_locked {
+            Some("已锁定")
+        } else {
+            Some("必填")
+        },
+        &mut lines,
+    );
     field(FieldRow::Name, "显示名", &p.name, None, &mut lines);
     field(FieldRow::Wire, "协议", &p.wire, Some("←→ 切换"), &mut lines);
     field(FieldRow::BaseUrl, "接口地址", &p.base_url, None, &mut lines);
@@ -203,17 +281,28 @@ fn render_edit(f: &mut Frame, app: &App) {
     } else {
         Some("新值")
     };
-    field(FieldRow::ApiKey, "API key", &p.api_key, key_note, &mut lines);
+    field(
+        FieldRow::ApiKey,
+        "API key",
+        &p.api_key,
+        key_note,
+        &mut lines,
+    );
 
     // ── 模型区 ──
     lines.push(separator(inner.width));
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled(
         "  模型列表",
-        Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD),
     )));
     if p.models.is_empty() {
-        lines.push(Line::from(Span::styled("    （空）按 r 从服务商拉取", subtle)));
+        lines.push(Line::from(Span::styled(
+            "    （空）按 r 从服务商拉取",
+            subtle,
+        )));
     }
     for (i, m) in p.models.iter().enumerate() {
         let selected = app.config_form.field == FieldRow::Model(i);
@@ -226,15 +315,24 @@ fn render_edit(f: &mut Frame, app: &App) {
         };
         let mut parts = vec![
             Span::raw("  "),
-            Span::styled(truncate_display(&display, value_w), Style::default().fg(theme::text())),
+            Span::styled(
+                truncate_width(&display, value_w),
+                Style::default().fg(theme::text()),
+            ),
         ];
         // 视觉开关徽标（开启 = 绿底反差；空格切换）
         if m.vision {
-            parts.push(Span::styled("  ◉视觉", Style::default().fg(theme::select_fg()).bg(theme::success()).add_modifier(Modifier::BOLD)));
+            parts.push(Span::styled(
+                "  ◉视觉",
+                Style::default()
+                    .fg(theme::select_fg())
+                    .bg(theme::success())
+                    .add_modifier(Modifier::BOLD),
+            ));
         } else {
             parts.push(Span::styled("  ○视觉", subtle));
         }
-        lines.push(row_line(parts, selected, editing));
+        lines.push(row_line(parts, selected, editing, inner.width as usize));
 
         // 上下文窗口行（模型能力声明，第二个导航位）
         let ctx_selected = app.config_form.field == FieldRow::ModelCtx(i);
@@ -242,17 +340,26 @@ fn render_edit(f: &mut Frame, app: &App) {
         let ctx_display = if ctx_editing {
             format!("{}▏", app.config_form.editing.clone().unwrap_or_default())
         } else {
-            m.ctx.map(|c| c.to_string()).unwrap_or_else(|| "默认".into())
+            m.ctx
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "默认".into())
         };
         lines.push(row_line(
             vec![
                 Span::raw("    "),
-                Span::styled(format!("{:<width$}", "上下文", width = label_w), Style::default().fg(theme::subtle())),
-                Span::styled(truncate_display(&ctx_display, value_w), Style::default().fg(theme::text())),
+                Span::styled(
+                    pad_to_width("上下文", label_w),
+                    Style::default().fg(theme::subtle()),
+                ),
+                Span::styled(
+                    truncate_width(&ctx_display, value_w),
+                    Style::default().fg(theme::text()),
+                ),
                 Span::styled("  Enter 输入 token 数，留空=默认", subtle),
             ],
             ctx_selected,
             ctx_editing,
+            inner.width as usize,
         ));
     }
     let add_sel = app.config_form.field == FieldRow::AddModel;
@@ -260,13 +367,23 @@ fn render_edit(f: &mut Frame, app: &App) {
         vec![Span::raw("  "), Span::styled("＋ 添加模型", subtle)],
         add_sel,
         false,
+        inner.width as usize,
     ));
 
     lines.push(separator(inner.width));
     lines.push(Line::raw(""));
     if let Some(msg) = &app.config_form.message {
-        let color = if msg.starts_with("✓") { theme::success() } else { theme::error() };
-        lines.push(Line::from(Span::styled(format!(" {msg}"), Style::default().fg(color))));
+        let color = if msg.starts_with('✓') {
+            theme::success()
+        } else if msg.starts_with('✗') {
+            theme::error()
+        } else {
+            theme::text()
+        };
+        lines.push(Line::from(Span::styled(
+            format!(" {msg}"),
+            Style::default().fg(color),
+        )));
         lines.push(Line::raw(""));
     }
     // 操作提示分层：主操作（保存/拉取）粗体强调，次操作弱化
@@ -276,19 +393,25 @@ fn render_edit(f: &mut Frame, app: &App) {
             hint_spans.push(Span::raw("  "));
         }
         let style = if primary {
-            Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme::subtle())
         };
         hint_spans.push(Span::styled(key, style));
-        hint_spans.push(Span::styled(format!(" {desc}"), Style::default().fg(theme::subtle())));
+        hint_spans.push(Span::styled(
+            format!(" {desc}"),
+            Style::default().fg(theme::subtle()),
+        ));
     };
-    push_hint("s", "保存", true);
-    push_hint("r", "拉取", true);
-    push_hint("Enter", "编辑", false);
-    push_hint("←→", "协议", false);
-    push_hint("d", "删模型", false);
-    push_hint("Esc", "返回", false);
+    // 键位条目与 footer 同源（hints::CONFIG_EDIT）：编辑页的键带「已改动
+    // 需要保存」的高亮，所以这里仍自己排版
+    let dirty = app.config_form.dirty;
+    for (key, desc) in super::hints::CONFIG_EDIT.iter() {
+        let emphasize = dirty && (*key == "s" || *key == "r");
+        push_hint(key, desc, emphasize);
+    }
     lines.push(Line::from(hint_spans));
     f.render_widget(Paragraph::new(lines), inner);
 }
@@ -306,9 +429,7 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
                 .config_form
                 .providers
                 .get(i)
-                .map(|p| {
-                    format!("{}（已有 {} 模型）", p.id, p.models.len())
-                })
+                .map(|p| format!("{}（已有 {} 模型）", p.id, p.models.len()))
                 .unwrap_or_default(),
             _ => String::new(),
         }
@@ -320,8 +441,16 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
         .border_style(Style::default().fg(theme::accent()))
         .title(Line::from(vec![
             Span::raw(" "),
-            Span::styled(title, Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("  {subtitle}"), Style::default().fg(theme::subtle())),
+            Span::styled(
+                title,
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  {subtitle}"),
+                Style::default().fg(theme::subtle()),
+            ),
             Span::raw(" "),
         ]));
     let inner = block.inner(area);
@@ -348,8 +477,14 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
     } else {
         lines.push(Line::from(vec![
             Span::styled(" /", Style::default().fg(theme::subtle())),
-            Span::styled(app.config_form.pick_filter.clone(), Style::default().fg(theme::accent())),
-            Span::styled(format!("  过滤（{} 项）", visible.len()), Style::default().fg(theme::subtle())),
+            Span::styled(
+                app.config_form.pick_filter.clone(),
+                Style::default().fg(theme::accent()),
+            ),
+            Span::styled(
+                format!("  过滤（{} 项）", visible.len()),
+                Style::default().fg(theme::subtle()),
+            ),
         ]));
         lines.push(Line::raw(""));
     }
@@ -357,7 +492,15 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
     if visible.is_empty() && !app.config_form.pick_items.is_empty() {
         lines.push(Line::from(Span::styled("  无匹配", subtle)));
     }
-    for (i, id) in visible.iter().enumerate() {
+    // 可见窗口：选中项跟着滚——列表比卡片高长时，Enter「添加 / 选定」
+    // 不该作用在看不见的行上（与会话 / 历史 / 快照列表同一套 window_start）
+    let list_rows = (inner.height as usize)
+        .saturating_sub(lines.len())
+        .saturating_sub(2) // 尾部：分隔线 + 键位提示
+        .max(1);
+    let start =
+        super::picker::window_start(app.config_form.pick_selected, visible.len(), list_rows);
+    for (i, id) in visible.iter().enumerate().skip(start).take(list_rows) {
         let selected = i == app.config_form.pick_selected;
         let mut parts = vec![
             Span::raw(" "),
@@ -370,18 +513,17 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
             Span::styled(id.to_string(), Style::default().fg(theme::text())),
         ];
         if is_pick_model && added.contains(&id.to_string()) {
-            parts.push(Span::styled("  ✓ 已添加", Style::default().fg(theme::success())));
+            parts.push(Span::styled(
+                "  ✓ 已添加",
+                Style::default().fg(theme::success()),
+            ));
         }
-        lines.push(row_line(parts, selected, false));
+        lines.push(row_line(parts, selected, false, inner.width as usize));
     }
 
     lines.push(separator(inner.width));
-    let hint = if is_pick_model {
-        ("Enter", "添加")
-    } else {
-        ("Enter", "选定")
-    };
-    lines.push(hints_line(&[hint, ("字符", "过滤"), ("Esc", "返回")]));
+
+    lines.push(super::hints::line(super::hints::overlay(app)));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -394,20 +536,3 @@ fn separator(width: u16) -> Line<'static> {
         Style::default().fg(theme::inactive()),
     ))
 }
-
-/// 提示行：key 加粗 + desc 弱色
-fn hints_line(items: &[(&str, &str)]) -> Line<'static> {
-    let mut spans: Vec<Span> = vec![Span::raw(" ")];
-    for (i, (k, d)) in items.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::raw(" "));
-        }
-        spans.push(Span::styled(
-            k.to_string(),
-            Style::default().fg(theme::subtle()).add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(format!(" {d}"), Style::default().fg(theme::subtle())));
-    }
-    Line::from(spans)
-}
-

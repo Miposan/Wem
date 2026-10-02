@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 /// 长任务的种类（起它的工具不同，登记与控制面统一）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +164,10 @@ pub struct TaskRegistry {
     sessions: Arc<DashMap<String, Vec<Arc<TaskRecord>>>>,
     notify_tx: mpsc::Sender<Notice>,
     receiver: tokio::sync::Mutex<Option<mpsc::Receiver<Notice>>>,
+    /// 名册变化广播（载荷 session_id）：登记 / 落定 / 淘汰 / 销毁时发。
+    /// 消费方（daemon）重算 roster 推给客户端——执行单元条的数据源。
+    /// 只管「集合与状态变了」，不携带内容（消费方自己重算）
+    change_tx: broadcast::Sender<String>,
 }
 
 impl Default for TaskRegistry {
@@ -175,11 +179,23 @@ impl Default for TaskRegistry {
 impl TaskRegistry {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel(64);
+        let (change_tx, _) = broadcast::channel(64);
         Self {
             sessions: Arc::new(DashMap::new()),
             notify_tx: tx,
             receiver: tokio::sync::Mutex::new(Some(rx)),
+            change_tx,
         }
+    }
+
+    /// 订阅名册变化（session_id 粒度；无订阅者时发送静默丢弃）
+    pub fn subscribe_changes(&self) -> broadcast::Receiver<String> {
+        self.change_tx.subscribe()
+    }
+
+    /// 发送名册变化（各变更方法内部调；无订阅者时正常失败即忽略）
+    fn announce(&self, session_id: &str) {
+        let _ = self.change_tx.send(session_id.to_string());
     }
 
     /// 一次性交出通知接收端（daemon 启动时 spawn 的注入监听循环拿走）
@@ -219,6 +235,8 @@ impl TaskRegistry {
             .or_default();
         tasks.value_mut().retain(|r| r.id != id);
         tasks.value_mut().push(Arc::new(record));
+        drop(tasks);
+        self.announce(session_id);
     }
 
     /// 落定（CAS 语义）：登记行仍是 Running 才生效——任何迟到的写
@@ -245,6 +263,8 @@ impl TaskRegistry {
             v[idx] = Arc::new(row);
             // 终态后停止入口不再被调用（task_terminate 对终态行幂等空返回）
             let _ = is_terminal;
+            drop(tasks);
+            self.announce(session_id);
             return true;
         }
         false
@@ -275,6 +295,8 @@ impl TaskRegistry {
                 started_at: crate::util::now_iso(),
             };
             v[idx] = Arc::new(row);
+            drop(tasks);
+            self.announce(session_id);
             return true;
         }
         false
@@ -323,12 +345,15 @@ impl TaskRegistry {
             terminal.iter().take(excess).map(|r| r.id.clone()).collect();
         let removed: Vec<Arc<TaskRecord>> = terminal.into_iter().take(excess).collect();
         tasks.value_mut().retain(|r| !remove_ids.contains(&r.id));
+        drop(tasks);
+        self.announce(session_id);
         removed
     }
 
     /// 会话销毁：登记行全部清掉（daemon 长跑不积死行）
     pub fn remove_session(&self, session_id: &str) {
         self.sessions.remove(session_id);
+        self.announce(session_id);
     }
 }
 
@@ -452,5 +477,19 @@ mod tests {
         reg.register("s", rec("b", "10:01", false));
         reg.remove_session("s");
         assert!(reg.list("s").is_empty());
+    }
+
+    /// 名册变化广播：登记与落定各发一次（session_id 粒度）。
+    /// CAS 拒绝的迟到写没有变化，不发
+    #[tokio::test]
+    async fn changes_broadcast_on_mutation() {
+        let reg = TaskRegistry::new();
+        let mut rx = reg.subscribe_changes();
+        reg.register("s1", rec("a", "10:00", true));
+        assert_eq!(rx.recv().await.unwrap(), "s1");
+        assert!(reg.settle("s1", "a", TaskStatus::Done { exit: Some(0) }));
+        assert_eq!(rx.recv().await.unwrap(), "s1");
+        assert!(!reg.settle("s1", "a", TaskStatus::Cancelled));
+        assert!(rx.try_recv().is_err(), "被 CAS 拒绝的写不应发变化");
     }
 }

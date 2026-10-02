@@ -49,8 +49,8 @@ pub fn materialize(
 /// 恢复 / 唤醒 / 物化都取最后一个——主会话与子 agent 同一套机制
 pub fn last_meta(conn: &Connection, session_id: &str) -> Option<(Option<String>, AgentConfig)> {
     conn.query_row(
-        "SELECT data FROM session_events WHERE session_id = ?1 AND type = 'meta' ORDER BY seq DESC LIMIT 1",
-        params![session_id],
+        "SELECT data FROM session_events WHERE session_id = ?1 AND type = ?2 ORDER BY seq DESC LIMIT 1",
+        params![session_id, SessionEvent::META_TYPE_NAME],
         |row| row.get::<_, String>("data"),
     )
     .ok()
@@ -215,12 +215,15 @@ pub fn pending_queued_inputs(conn: &Connection, session_id: &str) -> Vec<(String
 /// 不做折叠——展示要的是原始历史，不是发给模型的视图
 pub fn messages(conn: &Connection, session_id: &str, offset: i64, limit: i64) -> Vec<Message> {
     let mut stmt = match conn.prepare(
-        "SELECT data FROM session_events WHERE session_id = ?1 AND type = 'message' ORDER BY seq LIMIT ?2 OFFSET ?3",
+        "SELECT data FROM session_events WHERE session_id = ?1 AND type = ?2 ORDER BY seq LIMIT ?3 OFFSET ?4",
     ) {
         Ok(s) => s,
         Err(e) => { tracing::warn!("消息读取失败: {e}"); return Vec::new(); }
     };
-    let rows = stmt.query_map(params![session_id, limit, offset], |row| row.get::<_, String>(0));
+    let rows = stmt.query_map(
+        params![session_id, SessionEvent::MESSAGE_TYPE_NAME, limit, offset],
+        |row| row.get::<_, String>(0),
+    );
     let datas = match rows {
         Ok(r) => r.flatten().collect::<Vec<_>>(),
         Err(e) => { tracing::warn!("消息读取失败: {e}"); return Vec::new(); }
@@ -239,12 +242,12 @@ pub fn messages(conn: &Connection, session_id: &str, offset: i64, limit: i64) ->
 /// 将来要跨会话全局检索再上 FTS
 pub fn search_messages(conn: &Connection, session_id: &str, query: &str, limit: i64) -> Vec<Message> {
     let mut stmt = match conn.prepare(
-        "SELECT data FROM session_events WHERE session_id = ?1 AND type = 'message' ORDER BY seq",
+        "SELECT data FROM session_events WHERE session_id = ?1 AND type = ?2 ORDER BY seq",
     ) {
         Ok(s) => s,
         Err(e) => { tracing::warn!("消息检索失败: {e}"); return Vec::new(); }
     };
-    let rows = stmt.query_map(params![session_id], |row| row.get::<_, String>(0));
+    let rows = stmt.query_map(params![session_id, SessionEvent::MESSAGE_TYPE_NAME], |row| row.get::<_, String>(0));
     let datas = match rows {
         Ok(r) => r.flatten().collect::<Vec<_>>(),
         Err(e) => { tracing::warn!("消息检索失败: {e}"); return Vec::new(); }
@@ -402,14 +405,17 @@ pub fn repair_unclosed_turns(db: &Db) {
     let conn = crate::repo::init::lock_db(db);
     let orphan: Vec<String> = match conn.prepare(
         "SELECT DISTINCT e.session_id FROM session_events e
-         WHERE e.type = 'loop_start'
+         WHERE e.type = ?1
            AND NOT EXISTS (
              SELECT 1 FROM session_events t
-             WHERE t.session_id = e.session_id AND t.seq > e.seq AND t.type = 'loop_end'
+             WHERE t.session_id = e.session_id AND t.seq > e.seq AND t.type = ?2
            )",
     ) {
         Ok(mut stmt) => stmt
-            .query_map([], |row| row.get(0))
+            .query_map(
+                params![SessionEvent::LOOP_START_TYPE_NAME, SessionEvent::LOOP_END_TYPE_NAME],
+                |row| row.get(0),
+            )
             .map(|rows| rows.filter_map(|r| r.ok()).collect())
             .unwrap_or_default(),
         Err(_) => return,
@@ -456,5 +462,29 @@ mod tests {
         let pending = pending_queued_inputs(&conn, "s1");
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].0, "q2");
+    }
+
+    /// 物化从 Meta 读 workspace 与配置（回归：查询侧曾硬编码 'meta'，
+    /// 与写入侧的 'session_meta' 漂移——workspace 永远物化成空串、
+    /// 恢复读配置永远回落默认）
+    #[test]
+    fn materialize_reads_workspace_and_config_from_meta() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        let cfg = AgentConfig { model: "m1".into(), ..Default::default() };
+        append(&conn, "room-1", Some("system"), &SessionEvent::Meta {
+            workspace: Some("L:\\proj".into()),
+            main_agent: cfg,
+        }, "t0").unwrap();
+        materialize(&conn, "room-1", "t1").unwrap();
+        let ws: String = conn
+            .query_row("SELECT workspace FROM sessions WHERE id = ?1", params!["room-1"], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ws, "L:\\proj", "物化的 workspace 来自 Meta 事件");
+
+        // 恢复路径同源：last_meta 读回 workspace 与完整配置
+        let (ws2, cfg2) = last_meta(&conn, "room-1").expect("meta 应可读回");
+        assert_eq!(ws2.as_deref(), Some("L:\\proj"));
+        assert_eq!(cfg2.model, "m1");
     }
 }

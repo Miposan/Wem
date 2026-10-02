@@ -248,6 +248,16 @@ impl AgentRuntime {
     }
 
     /// 排空 steer 队列（step 边界，组装之前）
+    /// 撤回一条排队输入（按 id；steer 与 followUp 两个队列都找）
+    pub fn dequeue(&mut self, id: &str) -> Option<QueuedInput> {
+        for q in [&mut self.next_step_queue, &mut self.next_loop_queue] {
+            if let Some(pos) = q.iter().position(|x| x.id == id) {
+                return q.remove(pos);
+            }
+        }
+        None
+    }
+
     pub fn claim_next_step(&mut self) -> Vec<QueuedInput> {
         self.next_step_queue.drain(..).collect()
     }

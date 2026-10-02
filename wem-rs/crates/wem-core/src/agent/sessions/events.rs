@@ -119,13 +119,22 @@ pub enum SessionEvent {
 }
 
 impl SessionEvent {
+    /// 各事件的 type 列名（写入与查询共用；查询侧别手写字符串——
+    /// 曾经查询写 'meta'、写入写 'session_meta'，漂移静默落空：
+    /// 物化读不到 workspace、恢复读不到配置。与 type_name 的一致性
+    /// 由本文件 tests 锁死，改名字只改这里）
+    pub const META_TYPE_NAME: &str = "session_meta";
+    pub const MESSAGE_TYPE_NAME: &str = "message";
+    pub const LOOP_START_TYPE_NAME: &str = "loop_start";
+    pub const LOOP_END_TYPE_NAME: &str = "loop_end";
+
     /// 事件类型标识（存 type 列；Self::type_name 的逆）
     pub fn type_name(&self) -> &'static str {
         match self {
-            Self::Meta { .. } => "session_meta",
-            Self::LoopStart { .. } => "loop_start",
-            Self::LoopEnd { .. } => "loop_end",
-            Self::Message { .. } => "message",
+            Self::Meta { .. } => Self::META_TYPE_NAME,
+            Self::LoopStart { .. } => Self::LOOP_START_TYPE_NAME,
+            Self::LoopEnd { .. } => Self::LOOP_END_TYPE_NAME,
+            Self::Message { .. } => Self::MESSAGE_TYPE_NAME,
             Self::CompactBoundary { .. } => "compact_boundary",
             Self::TaskForked { .. } => "task_forked",
             Self::TaskSettled { .. } => "task_settled",
@@ -138,5 +147,33 @@ impl SessionEvent {
     /// 是否为消息事件（计数 / title 派生用）
     pub fn is_message(&self) -> bool {
         matches!(self, Self::Message { .. })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 查询侧常量与 type_name 的 match 分支绑死：改事件名只改常量一处，
+    /// 任何一侧漂移都会在这里红（曾经 'meta' vs 'session_meta' 漂移，
+    /// 静默落空很久才被发现）
+    #[test]
+    fn type_name_constants_stay_in_sync() {
+        assert_eq!(
+            SessionEvent::Meta { workspace: None, main_agent: Default::default() }.type_name(),
+            SessionEvent::META_TYPE_NAME,
+        );
+        assert_eq!(
+            SessionEvent::Message { message: Message::user("x"), source: None }.type_name(),
+            SessionEvent::MESSAGE_TYPE_NAME,
+        );
+        assert_eq!(
+            SessionEvent::LoopStart { agent_id: None }.type_name(),
+            SessionEvent::LOOP_START_TYPE_NAME,
+        );
+        assert_eq!(
+            SessionEvent::LoopEnd { reason: LoopEndReason::Completed, agent_id: None }.type_name(),
+            SessionEvent::LOOP_END_TYPE_NAME,
+        );
     }
 }

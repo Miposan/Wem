@@ -77,7 +77,7 @@ pub struct SessionSummary {
 }
 
 /// 创建会话的请求（客户端发给服务端，可选字段覆盖默认 AgentConfig）
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CreateSessionRequest {
     pub model: Option<String>,
     pub temperature: Option<f32>,
@@ -195,7 +195,7 @@ pub struct RosterEntry {
     pub status: String,
 }
 
-/// 会话名下执行单元的一览（进程表视图；客户端 /agents 全景数据源）。
+/// 会话名下执行单元的一览（进程表视图；客户端执行单元条的数据源）。
 /// 主 agent 与 Sub 由内核内存侧产出，后台 bash 由登记表补齐
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionRoster {
@@ -206,3 +206,12 @@ pub struct SessionRoster {
     /// 会话的长任务（后台命令与持久进程；子 agent 在 sub_agents）
     pub tasks: Vec<RosterEntry>,
 }
+
+/// roster 推送通知（daemon → 客户端）：执行单元集合 / 状态一变就推，
+/// 客户端收到直接替换本地快照。取代「打开面板时拉一次」的拉取式观察
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRosterNotification {
+    pub session_id: String,
+    pub roster: SessionRoster,
+}
+

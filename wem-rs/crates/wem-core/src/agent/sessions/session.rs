@@ -270,9 +270,12 @@ impl Session {
         // 入队路径：落 InputQueued 事件 + 广播排队提示（排空不单独广播——
         // 消息会以正常 user 消息出现在流里）
         if let Some((id, position, mode)) = queued {
+            // 队列可见性：先取文本（message 随后被 persist 消费），广播入队
+            // 事件——客户端据此维护排队列表，支持 Alt+↑ 回退编辑
+            let queued_text = message.text_content().unwrap_or_default().to_string();
             let persist: PersistFn = self.exec.main_persist_fn(self.id.clone());
             persist(USER_ACTOR, SessionEvent::InputQueued {
-                id,
+                id: id.clone(),
                 delivery: mode,
                 message,
             });
@@ -280,6 +283,7 @@ impl Session {
                 DeliveryMode::Steer => "下一轮执行前生效",
                 DeliveryMode::FollowUp => "本任务结束后接续",
             };
+            let _ = self.event_tx.send(AgentEvent::InputQueued { id, text: queued_text });
             let _ = self.event_tx.send(AgentEvent::SystemNotice {
                 text: format!("已排队：第 {position} 位（{hint}）"),
             });
@@ -293,6 +297,23 @@ impl Session {
         // 主 agent 的执行：无完成回调（run 结束即回 Idle）
         AgentRuntime::run(runtime, self.id.clone(), Some(message), None).await;
         Ok(())
+    }
+
+    /// 撤回一条排队输入（回退编辑）：从 runtime 队列摘除、落销账事件
+    ///（InputClaimed，重放/崩溃恢复不再重投），返回文本供客户端放回输入框。
+    /// 只回文本——排队中的图片附件不随撤回返还（边缘场景，注释在此说明）
+    pub async fn dequeue_input(&self, id: &str) -> Result<String, String> {
+        let input = self
+            .runtime()
+            .lock()
+            .await
+            .dequeue(id)
+            .ok_or_else(|| "排队条目不存在（可能已被消费）".to_string())?;
+        let text = input.message.text_content().unwrap_or_default().to_string();
+        let persist: PersistFn = self.exec.main_persist_fn(self.id.clone());
+        persist(USER_ACTOR, SessionEvent::InputClaimed { ids: vec![id.to_string()] });
+        let _ = self.event_tx.send(AgentEvent::InputClaimed { id: id.to_string() });
+        Ok(text)
     }
 
     /// 构造用户消息：文本 + 附件（物化进会话数据目录）。附件全无效时退化为
@@ -447,8 +468,15 @@ impl Session {
         Ok(out)
     }
 
-    /// 读长任务输出（/agents 面板的查看键；与模型侧 task_output 同一读入口）
-    pub async fn read_task_output(&self, task_id: &str) -> Result<String, String> {
+    /// 读长任务输出（观察视图的查看入口；与模型侧 task_output 同一读入口）。
+    /// offset = None 从头读（首拉）；Some(n) 从第 n 字符起（增量）。
+    /// 输出源各按自身语义：文件按偏移跳过、持久进程忽略偏移给新产出、
+    /// 存档给当前尾部
+    pub async fn read_task_output(
+        &self,
+        task_id: &str,
+        offset: Option<usize>,
+    ) -> Result<String, String> {
         let row = self
             .exec
             .tools
@@ -456,7 +484,7 @@ impl Session {
             .find(&self.id, task_id)
             .ok_or_else(|| format!("任务不存在：{task_id}"))?;
         match &row.output {
-            Some(src) => Ok(src.read(None).await),
+            Some(src) => Ok(src.read(offset).await),
             None => Err("该任务没有可读输出".to_string()),
         }
     }
@@ -763,25 +791,12 @@ impl Session {
             status: AgentState::Running,
             last_active: std::time::Instant::now(),
         });
-        // 统一任务表登记：id = agent_id（句柄即 agent_id，不用翻译）；
-        // 输出源 = 存档尾部；停止入口 = 打断当前轮保留实体（SubAgentStop）
-        {
-            let history = self.exec.history(&agent_id);
-            self.exec.tools.task_registry().clone()
-                .spawn_with_id(&self.id, &agent_id, crate::agent::tasks::TaskSpawn {
-                    kind: crate::agent::tasks::TaskKind::SubAgent,
-                    summary: crate::util::truncate_chars(task.trim(), 80),
-                    stop: Some(std::sync::Arc::new(
-                        crate::agent::tasks::output_sources::SubAgentStop::new(self, agent_id.clone()),
-                    )),
-                    output: Some({
-                        let history = history.clone();
-                        std::sync::Arc::new(move |_task_id: &str| {
-                            std::sync::Arc::new(crate::agent::tasks::output_sources::AgentLogSource::new(history.clone()))
-                        })
-                    }),
-                });
-        }
+        // 统一任务表登记（规格与唤醒补登记共用一份）
+        self.exec
+            .tools
+            .task_registry()
+            .clone()
+            .spawn_with_id(&self.id, &agent_id, self.sub_task_spawn(&agent_id, task));
 
         // 起执行：跑完回待机（无触发消息——任务已在初始上下文）
         self.start_sub_loop(&runtime, &agent_id).await;
@@ -880,11 +895,35 @@ impl Session {
 
     /// 子 agent 接新活：登记行回到 Running、说明换成新任务
     /// （Idle → Running 的状态迁移，输出源不变）
-    async fn rearm_sub_task(&self, agent_id: &str, task: &str) {
-        self.exec.tools.task_registry().rearm(
-            &self.id, agent_id,
-            crate::util::truncate_chars(task.trim(), 80),
-        );
+    /// 再派活：登记行回 Running 并换说明。registry 是内存表（daemon 重启
+    /// 即失）——行缺失（重启后唤醒重建的活体）则**补登记**：活着的执行体
+    /// 绝不在册外（否则 task_list/task_output 全看不见它）
+    async fn rearm_sub_task(self: &Arc<Self>, agent_id: &str, task: &str) {
+        let registry = self.exec.tools.task_registry();
+        if registry.rearm(&self.id, agent_id, crate::util::truncate_chars(task.trim(), 80)) {
+            return;
+        }
+        registry
+            .clone()
+            .spawn_with_id(&self.id, agent_id, self.sub_task_spawn(agent_id, task));
+    }
+
+    /// 子 agent 的登记规格（出生与唤醒补登记共用——一个实体一处定义）：
+    /// id = agent_id；输出源 = 存档尾部；停止入口 = 打断当前轮保留实体
+    pub(crate) fn sub_task_spawn(self: &Arc<Self>, agent_id: &str, task: &str) -> crate::agent::tasks::TaskSpawn {
+        let history = self.exec.history(agent_id);
+        crate::agent::tasks::TaskSpawn {
+            kind: crate::agent::tasks::TaskKind::SubAgent,
+            summary: crate::util::truncate_chars(task.trim(), 80),
+            stop: Some(std::sync::Arc::new(
+                crate::agent::tasks::output_sources::SubAgentStop::new(self, agent_id.to_string()),
+            )),
+            output: Some(std::sync::Arc::new(move |_task_id: &str| {
+                std::sync::Arc::new(
+                    crate::agent::tasks::output_sources::AgentLogSource::new(history.clone()),
+                )
+            })),
+        }
     }
 
     /// 中止子 agent 当前任务（cancel_agent 的内部实现）：取消执行，回待机。

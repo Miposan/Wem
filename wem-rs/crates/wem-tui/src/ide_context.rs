@@ -14,7 +14,7 @@ use std::task::{Context as TaskContext, Poll};
 use wem_protocol::injection::ContextFragment;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncReadExt, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::time::{Duration, timeout};
 
 // ─── 数据模型（照抄 Codex tui/src/ide_context.rs 的 JSON shape）──
@@ -39,6 +39,8 @@ pub struct Range {
 pub struct FileDescriptor {
     pub label: String,
     pub path: String,
+    /// 兼容 Codex ide_context 报文形状保留（协议字段成对解析）；
+    /// 当前渲染不消费——渲染只用 label/path
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fs_path: Option<String>,
 }
@@ -52,6 +54,7 @@ pub struct ActiveFile {
     pub selection: Range,
     #[serde(default)]
     pub active_selection_content: String,
+    /// 同 fs_path：兼容 Codex 报文形状保留（多选区），当前渲染只用主选区
     #[serde(default)]
     pub selections: Vec<Range>,
 }
@@ -94,7 +97,11 @@ impl wem_protocol::injection::ContextFragment for IdeContext {
                 out.push_str("active_selection:\n");
                 let sel = &active.active_selection_content;
                 let shown = if sel.chars().count() > MAX_SELECTION_CHARS {
-                    let cut = sel.char_indices().nth(MAX_SELECTION_CHARS).map(|(i, _)| i).unwrap_or(sel.len());
+                    let cut = sel
+                        .char_indices()
+                        .nth(MAX_SELECTION_CHARS)
+                        .map(|(i, _)| i)
+                        .unwrap_or(sel.len());
                     format!("{}\n[selection truncated]", &sel[..cut])
                 } else {
                     sel.clone()
@@ -108,8 +115,10 @@ impl wem_protocol::injection::ContextFragment for IdeContext {
                 out.push_str(&format!(
                     "cursor: {} line {}, column {} to line {}, column {}\n",
                     active.descriptor.path,
-                    s.line + 1, s.character + 1,
-                    e.line + 1, e.character + 1,
+                    s.line + 1,
+                    s.character + 1,
+                    e.line + 1,
+                    e.character + 1,
                 ));
             }
         }
@@ -140,7 +149,11 @@ enum IoStream {
 }
 
 impl AsyncRead for IoStream {
-    fn poll_read(self: Pin<&mut Self>, cx: &mut TaskContext<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
         match self.get_mut() {
             #[cfg(target_os = "windows")]
             IoStream::NamedPipe(s) => Pin::new(s).poll_read(cx, buf),
@@ -151,7 +164,11 @@ impl AsyncRead for IoStream {
 }
 
 impl AsyncWrite for IoStream {
-    fn poll_write(self: Pin<&mut Self>, cx: &mut TaskContext<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
         match self.get_mut() {
             #[cfg(target_os = "windows")]
             IoStream::NamedPipe(s) => Pin::new(s).poll_write(cx, buf),
@@ -217,14 +234,16 @@ async fn connect_stream(path: &str) -> Option<IoStream> {
 
 /// 拉取 IDE 上下文。并行探测所有候选路径，取第一个成功；全部失败/超时 → None。
 ///
-/// 原实现串行逐个尝试（最坏 N×5s，挂起的 IPC server 会让发消息卡死 TUI）；并行后总耗时
-/// = 最慢候选的 5s，且不阻塞发消息（降级路径返回 None）。用 JoinSet 零新依赖。
+/// 并行探测所有候选路径，整批限时 300ms——本地 IPC 的正常响应是毫秒级，
+/// 300ms 无响应即可视为没有 IDE（此前单路径 5s：发送消息路径上的 inline
+/// await 会把 TUI 主循环按住数秒，注释自称「不阻塞」与事实不符）。
+/// 用 JoinSet 零新依赖。
 pub async fn fetch_ide_context(workspace_root: &str) -> Option<IdeContext> {
     let mut set = tokio::task::JoinSet::new();
     for path in candidate_paths() {
         let wr = workspace_root.to_string();
         set.spawn(async move {
-            timeout(Duration::from_secs(5), fetch_inner(&path, &wr))
+            timeout(Duration::from_millis(300), fetch_inner(&path, &wr))
                 .await
                 .ok()
                 .flatten()
@@ -252,7 +271,10 @@ async fn fetch_inner(path: &str, workspace_root: &str) -> Option<IdeContext> {
         "params": { "workspaceRoot": workspace_root },
     });
     let payload = serde_json::to_vec(&request).ok()?;
-    stream.write_all(&(payload.len() as u32).to_le_bytes()).await.ok()?;
+    stream
+        .write_all(&(payload.len() as u32).to_le_bytes())
+        .await
+        .ok()?;
     stream.write_all(&payload).await.ok()?;
 
     // 响应帧：读长度 + JSON
@@ -281,37 +303,70 @@ mod tests {
     fn render_includes_active_file_and_request() {
         let ctx = IdeContext {
             active_file: Some(ActiveFile {
-                descriptor: FileDescriptor { label: "lib.rs".into(), path: "src/lib.rs".into(), fs_path: None },
-                selection: Range { start: Position { line: 0, character: 0 }, end: Position { line: 2, character: 3 } },
+                descriptor: FileDescriptor {
+                    label: "lib.rs".into(),
+                    path: "src/lib.rs".into(),
+                    fs_path: None,
+                },
+                selection: Range {
+                    start: Position {
+                        line: 0,
+                        character: 0,
+                    },
+                    end: Position {
+                        line: 2,
+                        character: 3,
+                    },
+                },
                 active_selection_content: "selected text".into(),
                 selections: vec![],
             }),
-            open_tabs: vec![
-                FileDescriptor { label: "main.rs".into(), path: "src/main.rs".into(), fs_path: None },
-            ],
+            open_tabs: vec![FileDescriptor {
+                label: "main.rs".into(),
+                path: "src/main.rs".into(),
+                fs_path: None,
+            }],
         };
-        let rendered = render_prompt_context(&ctx, "帮我看看这里");
-        assert!(rendered.contains("<wem_context source=\"ide\">"), "应有来源标签");
+        let rendered = ctx.render();
+        assert!(
+            rendered.contains("<wem_context source=\"ide\">"),
+            "应有来源标签"
+        );
         assert!(rendered.contains("</wem_context>"), "应有闭合标签");
         assert!(rendered.contains("active_file: lib.rs"), "应有激活文件");
         assert!(rendered.contains("selected text"), "应有选中内容");
         assert!(rendered.contains("open_tabs:"), "应有打开的 tab");
-        assert!(rendered.ends_with("帮我看看这里"), "用户请求应在末尾（保持原样）");
     }
 
     #[test]
     fn render_uses_line_column_when_no_selection() {
         let ctx = IdeContext {
             active_file: Some(ActiveFile {
-                descriptor: FileDescriptor { label: "a.rs".into(), path: "/p/a.rs".into(), fs_path: None },
-                selection: Range { start: Position { line: 1, character: 2 }, end: Position { line: 3, character: 4 } },
+                descriptor: FileDescriptor {
+                    label: "a.rs".into(),
+                    path: "/p/a.rs".into(),
+                    fs_path: None,
+                },
+                selection: Range {
+                    start: Position {
+                        line: 1,
+                        character: 2,
+                    },
+                    end: Position {
+                        line: 3,
+                        character: 4,
+                    },
+                },
                 active_selection_content: String::new(), // 无选中内容
                 selections: vec![],
             }),
             open_tabs: vec![],
         };
-        let rendered = render_prompt_context(&ctx, "x");
-        assert!(rendered.contains("line 2, column 3 to line 4, column 5"), "应渲染 1-based 行列: {rendered}");
+        let rendered = ctx.render();
+        assert!(
+            rendered.contains("line 2, column 3 to line 4, column 5"),
+            "应渲染 1-based 行列: {rendered}"
+        );
     }
 
     #[test]
@@ -329,10 +384,19 @@ mod tests {
         let ctx: IdeContext = serde_json::from_value(json).expect("应能解析 Codex camelCase");
         let active = ctx.active_file.expect("activeFile 应解析到");
         assert_eq!(active.descriptor.label, "lib.rs");
-        assert_eq!(active.descriptor.fs_path.as_deref(), Some("/repo/src/lib.rs"));
-        assert_eq!(active.active_selection_content, "fn main() {}", "选中文字应解析到");
+        assert_eq!(
+            active.descriptor.fs_path.as_deref(),
+            Some("/repo/src/lib.rs")
+        );
+        assert_eq!(
+            active.active_selection_content, "fn main() {}",
+            "选中文字应解析到"
+        );
         assert_eq!(ctx.open_tabs.len(), 1);
-        assert_eq!(ctx.open_tabs[0].fs_path.as_deref(), Some("/repo/src/main.rs"));
+        assert_eq!(
+            ctx.open_tabs[0].fs_path.as_deref(),
+            Some("/repo/src/main.rs")
+        );
     }
 
     #[tokio::test]
@@ -358,10 +422,14 @@ mod tests {
         let server = tokio::spawn(async move {
             if let Ok((mut stream, _)) = listener.accept().await {
                 let mut len_buf = [0u8; 4];
-                if stream.read_exact(&mut len_buf).await.is_err() { return; }
+                if stream.read_exact(&mut len_buf).await.is_err() {
+                    return;
+                }
                 let len = u32::from_le_bytes(len_buf) as usize;
                 let mut req = vec![0u8; len];
-                if stream.read_exact(&mut req).await.is_err() { return; }
+                if stream.read_exact(&mut req).await.is_err() {
+                    return;
+                }
                 let req: serde_json::Value = serde_json::from_slice(&req).unwrap_or_default();
                 assert_eq!(req["method"], "ide-context", "应请求 ide-context");
                 let resp = serde_json::json!({
@@ -379,7 +447,9 @@ mod tests {
                     }}
                 });
                 let payload = serde_json::to_vec(&resp).unwrap();
-                let _ = stream.write_all(&(payload.len() as u32).to_le_bytes()).await;
+                let _ = stream
+                    .write_all(&(payload.len() as u32).to_le_bytes())
+                    .await;
                 let _ = stream.write_all(&payload).await;
             }
         });

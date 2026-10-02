@@ -48,11 +48,22 @@ struct RewindParams {
     point: String,
 }
 
+/// 撤回排队输入（Alt+↑ 取回编辑）
+#[derive(Deserialize)]
+struct DequeueParams {
+    session_id: String,
+    /// 入队事件（InputQueued）的 id
+    id: String,
+}
+
 #[derive(Deserialize)]
 struct TaskIdParams {
     session_id: String,
     /// 任务登记 id（roster 的 tasks 或 task_list 里的 id）
     task_id: String,
+    /// 输出读取起点（字符偏移；None = 从头，首拉用）
+    #[serde(default)]
+    offset: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -447,10 +458,19 @@ async fn handle_session(
         "task_output" => {
             let p: TaskIdParams = decode(params)?;
             let output = hub
-                .read_task_output(&p.session_id, &p.task_id)
+                .read_task_output(&p.session_id, &p.task_id, p.offset)
                 .await
                 .map_err(AppError::BadRequest)?;
             to_value(json!({ "output": output }))
+        }
+        // 撤回排队输入（排队消息的可编辑回退；与入队/销账同一事件账本）
+        "dequeue" => {
+            let p: DequeueParams = decode(params)?;
+            let text = hub
+                .dequeue_input(&p.session_id, &p.id)
+                .await
+                .map_err(AppError::BadRequest)?;
+            to_value(json!({ "text": text }))
         }
         // 会话内历史检索（/search）
         "search" => {

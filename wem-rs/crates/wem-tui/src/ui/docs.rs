@@ -31,7 +31,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         render_title_input(f, app, title_area);
     } else {
         // 浏览态无输入焦点：清除上一帧编辑光标，避免残留终端光标悬浮
-        app.docs_cursor = None;
+        app.cursor_pos = None;
         render_content(f, app, area);
     }
 }
@@ -49,13 +49,12 @@ fn render_content(f: &mut Frame, app: &mut App, area: Rect) {
 
 /// 当前目录的文档列表（可选中滚动，选择始终可见）
 fn render_doc_list(f: &mut Frame, app: &mut App, area: Rect) {
-    let rows = app.docs.children_rows();
+    let docs = app.docs.children_docs();
     let mut items: Vec<ListItem> = Vec::new();
-    for (i, (_, title, depth)) in rows.iter().enumerate() {
-        let indent = "  ".repeat(*depth);
+    for (i, d) in docs.iter().enumerate() {
         let selected = i == app.docs.selected;
         items.push(ListItem::new(Line::from(Span::styled(
-            format!("{indent}▸ {title}"),
+            format!("▸ {}", d.title),
             if selected {
                 Style::default()
                     .fg(theme::select_fg())
@@ -68,7 +67,7 @@ fn render_doc_list(f: &mut Frame, app: &mut App, area: Rect) {
     }
     if items.is_empty() {
         items.push(ListItem::new(Line::from(Span::styled(
-            "  （空目录）→ 返回上级 · n 新建文档",
+            "  （空目录）← 上级 · n 新建文档",
             theme::subtle(),
         ))));
     }
@@ -83,12 +82,21 @@ fn render_doc_list(f: &mut Frame, app: &mut App, area: Rect) {
     };
     app.docs.list_scroll = scroll;
     // 标题显示当前路径 + 键提示，如 "/工作/子项目"
-    let title = format!(" {} (← 上级 · Enter 打开 · n 新建 · ? 帮助) ", app.docs.cwd_path());
+    let title = format!(
+        " {}（← 上级 · ⏎ 打开 · n 新建 · ? 帮助）",
+        app.docs.cwd_path()
+    );
     render_scroll_list(f, items, scroll, &title, area);
 }
 
 /// 通用滚动列表：裁剪 items 到可见区（ratatui 0.30 List 无 offset，手动裁剪）
-fn render_scroll_list(f: &mut Frame, mut items: Vec<ListItem>, scroll: usize, title: &str, area: Rect) {
+fn render_scroll_list(
+    f: &mut Frame,
+    mut items: Vec<ListItem>,
+    scroll: usize,
+    title: &str,
+    area: Rect,
+) {
     let scroll = scroll.min(items.len().saturating_sub(1));
     let visible = items.split_off(scroll);
     let list = List::new(visible)
@@ -105,7 +113,7 @@ fn render_scroll_list(f: &mut Frame, mut items: Vec<ListItem>, scroll: usize, ti
 
 /// 新建标题输入行（底部 1 行，仅 n 触发时显示）：输入超宽时水平滚动聚焦
 fn render_title_input(f: &mut Frame, app: &mut App, area: Rect) {
-    const PREFIX: &str = "标题: ";
+    const PREFIX: &str = "标题：";
     let prompt = format!("{PREFIX}{}", app.docs.new_title);
     // 输入内容的显示宽度（前缀 + 全部输入；光标在末尾）
     let text_w = unicode_width::UnicodeWidthStr::width(PREFIX)
@@ -116,13 +124,17 @@ fn render_title_input(f: &mut Frame, app: &mut App, area: Rect) {
     let h_scroll = text_w.saturating_sub(avail);
 
     let widget = Paragraph::new(Line::from(Span::styled(prompt, theme::accent())))
-        .block(WidgetBlock::default().borders(Borders::ALL).border_style(theme::border()))
+        .block(
+            WidgetBlock::default()
+                .borders(Borders::ALL)
+                .border_style(theme::border()),
+        )
         .scroll((0, h_scroll as u16));
     f.render_widget(widget, area);
 
     // 标题输入行真实光标：x = 边框 + 光标可见位置，y = 边框内第一行
     let cursor_x = area.x + 1 + (text_w.saturating_sub(h_scroll)) as u16;
-    app.docs_cursor = Some((cursor_x, area.y + 1));
+    app.cursor_pos = Some((cursor_x, area.y + 1));
 }
 
 /// 命令结果（/help、错误、用法提示）显示在上半部分，可滚动
@@ -141,11 +153,28 @@ fn render_status(f: &mut Frame, app: &mut App, area: Rect) {
                 .title(" 命令结果 ")
                 .title_style(theme::inactive()),
         )
-        .scroll((app.docs.list_scroll as u16, 0));
+        .scroll((app.docs.status_scroll as u16, 0));
     f.render_widget(widget, area);
 }
 
 // ─── 编辑态：全屏块编辑器（真实光标）────────────────────────
+
+/// 编辑态边框标题：文档名 + 保存键位；有 status 时追加在标题尾。
+/// 编辑页此前完全不画 status——「保存失败」「含富块会降级」两种提示设了没人看：
+/// 保存失败按 Esc 后画面毫无动静，用户以为存上了（内容其实没写）
+fn edit_title(title: &str, status: &str) -> Line<'static> {
+    let mut spans = vec![Span::styled(
+        format!(" 编辑：{title}（Esc 保存）"),
+        theme::inactive(),
+    )];
+    if !status.is_empty() {
+        spans.push(Span::styled(
+            format!("· {status} "),
+            Style::default().fg(theme::warning()),
+        ));
+    }
+    Line::from(spans)
+}
 
 fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
     let Some(open_id) = app.docs.open_doc.clone() else {
@@ -153,7 +182,11 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
             "（无打开文档）Esc 回命令态，/ls 打开文档",
             theme::subtle(),
         )))
-        .block(WidgetBlock::default().borders(Borders::ALL).border_style(theme::border()));
+        .block(
+            WidgetBlock::default()
+                .borders(Borders::ALL)
+                .border_style(theme::border()),
+        );
         f.render_widget(hint, area);
         return;
     };
@@ -167,7 +200,7 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
         .unwrap_or_else(|| open_id.clone());
 
     // 默认无光标（清除上一帧位置）
-    app.docs_cursor = None;
+    app.cursor_pos = None;
     // 写入可视行数（边框上下各占 1 行），供光标移动时滚动保持可见
     app.docs.edit_view_h = area.height.saturating_sub(2) as usize;
 
@@ -191,10 +224,17 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
             theme::subtle(),
         ))));
         let list = List::new(items)
-            .block(WidgetBlock::default().borders(Borders::ALL).border_style(theme::accent())
-                .title(format!(" 编辑: {title} (Esc 保存并返回) ")).title_style(theme::inactive()))
+            .block(
+                WidgetBlock::default()
+                    .borders(Borders::ALL)
+                    .border_style(theme::accent())
+                    .title(edit_title(&title, &app.docs.status)),
+            )
             .highlight_symbol("");
         f.render_widget(list, area);
+        // 空文档也给可见光标（边框下第 3 行、序号 gutter 之后）——此前该
+        // 分支提前 return 不设光标，新建文档要敲第一个字符才出现
+        app.cursor_pos = Some((area.x + 4, area.y + 3));
         return;
     }
 
@@ -204,37 +244,55 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
 
     // 水平滚动聚焦：光标行内容超宽时左移，让光标始终可见
     let cursor_line = edit_text.lines().nth(app.docs.edit_line).unwrap_or("");
-    let before = cursor_line.chars().take(app.docs.edit_col).collect::<String>();
+    let before = cursor_line
+        .chars()
+        .take(app.docs.edit_col)
+        .collect::<String>();
     let before_w = unicode_width::UnicodeWidthStr::width(before.as_str());
     let content_avail = area.width.saturating_sub(2).saturating_sub(gutter as u16) as usize;
     let h_scroll = before_w.saturating_sub(content_avail);
 
-    // 预计算每行的块序号与代码块标记（一次 O(n) 遍历，纯整数，无字符串分配）：
-    // line_nums[i] = 该行块的序号（0 = 代码块内部/闭合行，显示续行符）
-    // code_rows[i] = 该行是否代码块视觉（``` 标记行 / 代码内容行）
-    let mut line_nums = vec![0u32; total_lines];
-    let mut code_rows = vec![false; total_lines];
-    {
+    // 每行的块序号/代码标记：缓存命中（编辑版本与长度未变）直接复用——
+    // 未编辑帧零重扫（此前每帧 O(n) 重建两个 Vec，虚拟化只省了 format）
+    let need_rebuild = match &app.docs.edit_render_cache {
+        Some((v, len, nums, _)) => {
+            *v != app.docs.edit_version || *len != edit_text.len() || nums.len() != total_lines
+        }
+        None => true,
+    };
+    if need_rebuild {
+        let mut nums = vec![0u32; total_lines];
+        let mut code = vec![false; total_lines];
         let mut block_num = 0u32;
         let mut in_code = false;
         for (i, l) in edit_text.lines().enumerate() {
             if l.trim_start().starts_with("```") {
-                code_rows[i] = true;
+                code[i] = true;
                 if in_code {
                     in_code = false; // 闭合行
                 } else {
                     in_code = true;
                     block_num += 1;
-                    line_nums[i] = block_num;
+                    nums[i] = block_num;
                 }
             } else if in_code {
-                code_rows[i] = true; // 代码块内部行
+                code[i] = true; // 代码块内部行
             } else {
                 block_num += 1;
-                line_nums[i] = block_num;
+                nums[i] = block_num;
             }
         }
+        app.docs.edit_render_cache = Some((app.docs.edit_version, edit_text.len(), nums, code));
     }
+    let (line_nums, code_rows) = {
+        // 上方 ensure 必已填充
+        let (_, _, n, c) = app
+            .docs
+            .edit_render_cache
+            .as_ref()
+            .expect("编辑缓存必经上方 ensure 建立");
+        (n, c)
+    };
 
     // 虚拟化范围：items = [title, blank, ...内容行]，block_scroll 是 items 偏移。
     // 可见 items 区间 [vis_start, vis_end)，内容行区间 = items index - 2。
@@ -247,16 +305,28 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
     let line_end = vis_end.saturating_sub(2).min(total_lines);
 
     // 行样式缓存（避免每行重建 Style）
-    let style_code_open = Style::default().fg(theme::warning()).bg(theme::diff_added_bg()).bold();
-    let style_code_in = Style::default().fg(theme::text()).bg(theme::diff_added_bg());
+    let style_code_open = Style::default()
+        .fg(theme::warning())
+        .bg(theme::code_bg())
+        .bold();
+    let style_code_in = Style::default().fg(theme::text()).bg(theme::code_bg());
     let style_normal = Style::default().fg(theme::text());
 
     let mut items: Vec<ListItem> = Vec::with_capacity(vis_end - vis_start + 1);
+    // 头部两行按 item 模型逐项补位：vis_start==1 时只滚掉标题、空行仍在——
+    // 此前整体跳过两个头部 item 但算术只上移 scroll 个，滚动一格即错位一行
     if vis_start == 0 {
         items.push(title_item);
+    }
+    if vis_start <= 1 {
         items.push(blank_item);
     }
-    for (i, l) in edit_text.lines().enumerate().skip(line_start).take(line_end.saturating_sub(line_start)) {
+    for (i, l) in edit_text
+        .lines()
+        .enumerate()
+        .skip(line_start)
+        .take(line_end.saturating_sub(line_start))
+    {
         let num = line_nums[i];
         let gutter_text = if num > 0 {
             format!("{:>width$}│ ", num, width = num_width)
@@ -264,7 +334,11 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
             format!("{:>width$}· ", "", width = num_width)
         };
         let style = if code_rows[i] {
-            if l.trim_start().starts_with("```") { style_code_open } else { style_code_in }
+            if l.trim_start().starts_with("```") {
+                style_code_open
+            } else {
+                style_code_in
+            }
         } else {
             style_normal
         };
@@ -279,23 +353,20 @@ fn render_editor(f: &mut Frame, app: &mut App, area: Rect) {
     // 光标坐标：行号列宽 + 内容列宽（减去水平滚动偏移）；行受垂直滚动影响
     // （滚轮平移视口时光标夹到可视边缘，方向键移动时由 clamp_scroll_to_cursor 重新锚定回视口）
     let content_top = area.y + 3;
-    let cursor_y = content_top as isize
-        + app.docs.edit_line as isize
-        - app.docs.block_scroll as isize;
+    let cursor_y =
+        content_top as isize + app.docs.edit_line as isize - app.docs.block_scroll as isize;
     let y_min = area.y as isize + 1; // 内容首行（边框下方）
     let y_max = (area.y + area.height).saturating_sub(2) as isize; // 内容末行（边框上方）
     let y = cursor_y.clamp(y_min, y_max) as u16;
     let x = area.x + 1 + gutter as u16 + (before_w.saturating_sub(h_scroll)) as u16;
-    app.docs_cursor = Some((x, y));
-    f.set_cursor_position((x, y));
+    app.cursor_pos = Some((x, y));
 
     let list = List::new(items)
         .block(
             WidgetBlock::default()
                 .borders(Borders::ALL)
                 .border_style(theme::accent())
-                .title(format!(" 编辑: {title} (Esc 保存并返回) "))
-                .title_style(theme::inactive()),
+                .title(edit_title(&title, &app.docs.status)),
         )
         .highlight_symbol("");
     f.render_widget(list, area);
@@ -333,5 +404,4 @@ mod tests {
         // 跳过 5 列 = 你(2)+好(2)+w(1)，从 o 开始
         assert_eq!(skip_width("你好world", 5), "orld");
     }
-
 }

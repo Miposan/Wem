@@ -1,16 +1,27 @@
 //! InputState — 输入编辑状态（文本/光标/历史/命令补全）
 //!
 //! 纯输入逻辑，不依赖 chat/agent/scroll。所有方法只修改自身字段。
-//! 光标是 char 索引（多字节安全）；行编辑键（行首尾/删词/多行上下移动）
-//! 都基于「行 = 以 \n 分界」的推导，无需独立行缓存。
+//!
+//! **光标是字节偏移**（不变量：始终落在 char 边界上）。此前存 char 索引，
+//! 每次编辑与移动都要 `char_indices().nth(cursor)` 从头数一遍，纵向移动
+//! 还把整篇 collect 成 Vec<char>——文本一大，每个按键都是 O(n) 加一次
+//! 整篇分配。改成字节偏移后：插入/删除是 O(1) 边界算术（String 的搬运是
+//! memmove），左右移动只回看/前看一个字符，行内操作的成本只与「那一行」
+//! 有关（`line_bounds`、上下移动都是行内扫描），整篇扫描只剩渲染侧每帧
+//! 一次的行号统计。
+//!
+//! 行 = 以 \n 分界；列 = 行内第几个字符（纵向移动保持列）。
 
 /// 斜杠命令补全候选选中索引
 pub struct InputState {
     pub text: String,
+    /// 光标：字节偏移（恒在 char 边界上）
     pub cursor: usize,
     pub history: Vec<String>,
     pub history_index: usize,
     pub cmd_selected: usize,
+    /// 大粘贴的原文注册表（输入框里只留 [粘贴#N …] 占位符；提交时展开）
+    pub pastes: Vec<String>,
 }
 
 impl InputState {
@@ -19,85 +30,114 @@ impl InputState {
             text: String::new(),
             cursor: 0,
             history: Vec::new(),
+            pastes: Vec::new(),
             history_index: 0,
             cmd_selected: 0,
         }
     }
 
-    pub fn byte_pos(&self, char_idx: usize) -> usize {
-        self.text
-            .char_indices()
-            .nth(char_idx)
-            .map(|(i, _)| i)
-            .unwrap_or(self.text.len())
+    // ─── 字符边界（UTF-8 单字符 ≤ 4 字节，都是常数步）─────────
+
+    /// `at` 处字符的起始字节（`at` 必须是边界且 > 0 时才调用）。UTF-8 的
+    /// 续字节形如 10xxxxxx——从 at-1 往前跳过它们即得字符起点
+    fn prev_char_start(&self, at: usize) -> usize {
+        let b = self.text.as_bytes();
+        let mut i = at.saturating_sub(1);
+        while i > 0 && (b[i] & 0xC0) == 0x80 {
+            i -= 1;
+        }
+        i
     }
 
-    pub fn char_count(&self) -> usize {
-        self.text.chars().count()
+    /// `at` 处字符的结束字节（`at` 必须是边界且 < len 时才调用）
+    fn next_char_end(&self, at: usize) -> usize {
+        let b = self.text.as_bytes();
+        let mut i = at + 1;
+        while i < b.len() && (b[i] & 0xC0) == 0x80 {
+            i += 1;
+        }
+        i
     }
 
     // ─── 插入 / 基础删除 ─────────────────────────────────────
 
     pub fn insert_char(&mut self, c: char) {
-        self.text.insert(self.byte_pos(self.cursor), c);
-        self.cursor += 1;
+        self.text.insert(self.cursor, c);
+        self.cursor += c.len_utf8();
     }
 
     pub fn insert_newline(&mut self) {
-        self.text.insert(self.byte_pos(self.cursor), '\n');
+        self.text.insert(self.cursor, '\n');
         self.cursor += 1;
     }
 
     /// 粘贴整块插入（bracketed paste；\r\n 归一为 \n，控制字符已由终端层处理）
+    /// 大粘贴折叠（CC/Pi 范式）：超过 10 行或 1000 字符的粘贴只留一个
+    /// 占位符 [粘贴#N +M行]，原文进注册表、提交时展开——大段文本不再把
+    /// 输入框与光标计算撑住，视野干净；小粘贴照常直插
+    pub fn insert_paste(&mut self, text: &str) {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "");
+        let lines = normalized.lines().count();
+        if normalized.chars().count() <= 1000 && lines <= 10 {
+            self.insert_text(&normalized);
+            return;
+        }
+        self.pastes.push(normalized);
+        let placeholder = format!("[粘贴#{} +{lines}行]", self.pastes.len());
+        self.insert_text(&placeholder);
+    }
+
+    /// 展开占位符为粘贴原文（提交时调用）。占位符被用户改坏则保留字面——
+    /// 改动是用户主动做的，不猜测意图
+    pub fn expand_pastes(&self) -> String {
+        let mut out = self.text.clone();
+        for (i, p) in self.pastes.iter().enumerate() {
+            out = out.replace(&format!("[粘贴#{} +{}行]", i + 1, p.lines().count()), p);
+        }
+        out
+    }
+
     pub fn insert_text(&mut self, text: &str) {
         let normalized = text.replace("\r\n", "\n").replace('\r', "");
-        let at = self.byte_pos(self.cursor);
-        self.text.insert_str(at, &normalized);
-        self.cursor += normalized.chars().count();
+        self.text.insert_str(self.cursor, &normalized);
+        self.cursor += normalized.len();
     }
 
     pub fn backspace(&mut self) {
         if self.cursor > 0 {
-            self.cursor -= 1;
-            self.text.remove(self.byte_pos(self.cursor));
+            let prev = self.prev_char_start(self.cursor);
+            self.text.replace_range(prev..self.cursor, "");
+            self.cursor = prev;
         }
     }
 
     pub fn delete(&mut self) {
-        if self.cursor < self.char_count() {
-            self.text.remove(self.byte_pos(self.cursor));
+        if self.cursor < self.text.len() {
+            let next = self.next_char_end(self.cursor);
+            self.text.replace_range(self.cursor..next, "");
         }
     }
 
-    /// 删除 [from, to) char 区间（from <= to；调用方保证边界合法）
-    fn delete_range(&mut self, from: usize, to: usize) {
-        if from >= to {
-            return;
+    /// 删除 [from, to) 字节区间（from <= to 且都在边界上；调用方保证合法）
+    fn delete_bytes(&mut self, from: usize, to: usize) {
+        if from < to {
+            self.text.replace_range(from..to, "");
         }
-        let b_from = self.byte_pos(from);
-        let b_to = self.byte_pos(to);
-        self.text.replace_range(b_from..b_to, "");
     }
 
-    // ─── 行推导（行 = 以 \n 分界）────────────────────────────
+    // ─── 行推导（行 = 以 \n 分界；成本只与本行有关）────────────
 
-    /// 光标所在行的 [行首, 行尾) char 区间（不含换行符）
-    fn line_bounds(&self) -> (usize, usize) {
-        let chars: Vec<char> = self.text.chars().collect();
-        let mut start = self.cursor.min(chars.len());
-        while start > 0 && chars[start - 1] != '\n' {
-            start -= 1;
-        }
-        let mut end = self.cursor.min(chars.len());
-        while end < chars.len() && chars[end] != '\n' {
-            end += 1;
-        }
+    /// 光标所在行的 [行首, 行尾) 字节区间（不含换行符）
+    pub fn line_bounds(&self) -> (usize, usize) {
+        let start = self.text[..self.cursor]
+            .rfind('\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let end = self.text[self.cursor..]
+            .find('\n')
+            .map(|i| self.cursor + i)
+            .unwrap_or(self.text.len());
         (start, end)
-    }
-
-    /// 光标所在行号（0 起）
-    fn cursor_line(&self) -> usize {
-        self.text.chars().take(self.cursor).filter(|c| *c == '\n').count()
     }
 
     /// 总行数（布局计算输入框高度用）
@@ -110,24 +150,35 @@ impl InputState {
     }
 
     pub fn on_first_line(&self) -> bool {
-        self.cursor_line() == 0
+        !self.text[..self.cursor].contains('\n')
     }
 
     pub fn on_last_line(&self) -> bool {
-        self.cursor_line() + 1 == self.line_count()
+        !self.text[self.cursor..].contains('\n')
+    }
+
+    /// 从 `line_start` 前进 `col` 个字符后的字节位置，钳到 `line_end`
+    fn byte_at_col(&self, line_start: usize, line_end: usize, col: usize) -> usize {
+        let mut i = line_start;
+        let mut n = 0;
+        while i < line_end && n < col {
+            i = self.next_char_end(i);
+            n += 1;
+        }
+        i
     }
 
     // ─── 移动 ────────────────────────────────────────────────
 
     pub fn move_left(&mut self) {
         if self.cursor > 0 {
-            self.cursor -= 1;
+            self.cursor = self.prev_char_start(self.cursor);
         }
     }
 
     pub fn move_right(&mut self) {
-        if self.cursor < self.char_count() {
-            self.cursor += 1;
+        if self.cursor < self.text.len() {
+            self.cursor = self.next_char_end(self.cursor);
         }
     }
 
@@ -148,7 +199,7 @@ impl InputState {
 
     /// Ctrl+End：整框尾
     pub fn move_box_end(&mut self) {
-        self.cursor = self.char_count();
+        self.cursor = self.text.len();
     }
 
     /// 上移一行（保持列，钳到行尾）。已在首行返回 false（调用方转历史/命令菜单）
@@ -157,61 +208,76 @@ impl InputState {
         if start == 0 {
             return false;
         }
-        let col = self.cursor - start;
-        let chars: Vec<char> = self.text.chars().collect();
-        let prev_end = start - 1; // 上一行结尾后的 \n 位置
-        let mut prev_start = prev_end;
-        while prev_start > 0 && chars[prev_start - 1] != '\n' {
-            prev_start -= 1;
-        }
-        self.cursor = (prev_start + col).min(prev_end);
+        let col = self.text[start..self.cursor].chars().count();
+        let prev_end = start - 1; // 上一行行尾（不含 \n）
+        let prev_start = self.text[..prev_end]
+            .rfind('\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        self.cursor = self.byte_at_col(prev_start, prev_end, col);
         true
     }
 
     /// 下移一行（保持列，钳到行尾）。已在末行返回 false
     pub fn move_down(&mut self) -> bool {
-        let chars: Vec<char> = self.text.chars().collect();
         let (start, end) = self.line_bounds();
-        if end >= chars.len() {
+        if end >= self.text.len() {
             return false; // 末行（end 停在文本尾）
         }
-        let col = self.cursor - start;
+        let col = self.text[start..self.cursor].chars().count();
         let next_start = end + 1; // 跳过 \n
-        let mut next_end = next_start;
-        while next_end < chars.len() && chars[next_end] != '\n' {
-            next_end += 1;
-        }
-        self.cursor = (next_start + col).min(next_end);
+        let next_end = self.text[next_start..]
+            .find('\n')
+            .map(|i| next_start + i)
+            .unwrap_or(self.text.len());
+        self.cursor = self.byte_at_col(next_start, next_end, col);
         true
     }
 
     /// Alt+B：左移一个词（WORD 语义：先跳空白再跳非空白段）
     pub fn move_word_left(&mut self) {
-        self.cursor = self.word_back_pos();
+        self.cursor = self.word_back_byte();
     }
 
     /// Alt+F：右移一个词（WORD 语义）
     pub fn move_word_right(&mut self) {
-        let chars: Vec<char> = self.text.chars().collect();
         let mut i = self.cursor;
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
+        while let Some(c) = self.char_at(i) {
+            if !c.is_whitespace() {
+                break;
+            }
+            i = self.next_char_end(i);
         }
-        while i < chars.len() && !chars[i].is_whitespace() {
-            i += 1;
+        while let Some(c) = self.char_at(i) {
+            if c.is_whitespace() {
+                break;
+            }
+            i = self.next_char_end(i);
         }
         self.cursor = i;
     }
 
+    /// 某个字节位置上的字符（边界处）
+    fn char_at(&self, at: usize) -> Option<char> {
+        self.text[at..].chars().next()
+    }
+
     /// 光标左侧一个词的起点（WORD 语义；删词与词移共用）
-    fn word_back_pos(&self) -> usize {
-        let chars: Vec<char> = self.text.chars().collect();
+    fn word_back_byte(&self) -> usize {
         let mut i = self.cursor;
-        while i > 0 && chars[i - 1].is_whitespace() {
-            i -= 1;
+        while i > 0 {
+            let prev = self.prev_char_start(i);
+            if !self.text[prev..i].starts_with(char::is_whitespace) {
+                break;
+            }
+            i = prev;
         }
-        while i > 0 && !chars[i - 1].is_whitespace() {
-            i -= 1;
+        while i > 0 {
+            let prev = self.prev_char_start(i);
+            if self.text[prev..i].starts_with(char::is_whitespace) {
+                break;
+            }
+            i = prev;
         }
         i
     }
@@ -221,20 +287,20 @@ impl InputState {
     /// Ctrl+U：删至行首
     pub fn delete_to_line_start(&mut self) {
         let start = self.line_bounds().0;
-        self.delete_range(start, self.cursor);
+        self.delete_bytes(start, self.cursor);
         self.cursor = start;
     }
 
     /// Ctrl+K：删至行尾
     pub fn delete_to_line_end(&mut self) {
         let end = self.line_bounds().1;
-        self.delete_range(self.cursor, end);
+        self.delete_bytes(self.cursor, end);
     }
 
     /// Ctrl+W / Alt+Backspace：删前一个词
     pub fn delete_word_back(&mut self) {
-        let target = self.word_back_pos();
-        self.delete_range(target, self.cursor);
+        let target = self.word_back_byte();
+        self.delete_bytes(target, self.cursor);
         self.cursor = target;
     }
 
@@ -262,7 +328,7 @@ impl InputState {
         }
         let idx = self.history.len().saturating_sub(self.history_index);
         self.text = self.history[idx].clone();
-        self.cursor = self.char_count();
+        self.cursor = self.text.len();
     }
 
     /// 历史下翻（↓）
@@ -271,7 +337,7 @@ impl InputState {
             self.history_index -= 1;
             let idx = self.history.len().saturating_sub(self.history_index);
             self.text = self.history[idx].clone();
-            self.cursor = self.char_count();
+            self.cursor = self.text.len();
         } else {
             self.history_index = 0;
             self.text.clear();
@@ -284,6 +350,7 @@ impl InputState {
         self.text.clear();
         self.cursor = 0;
         self.history_index = 0;
+        self.pastes.clear();
     }
 }
 
@@ -297,16 +364,20 @@ impl Default for InputState {
 mod tests {
     use super::*;
 
-    /// 快捷构造：文本 + 光标位置（char 索引）
+    /// 快捷构造：文本 + 光标（字节偏移；测试全用 ASCII 与中文两种）
     fn input(text: &str, cursor: usize) -> InputState {
-        InputState { cursor, ..InputState::new() }.with_text(text)
+        InputState {
+            cursor: cursor.min(text.len()),
+            ..InputState::new()
+        }
+        .with_text(text)
     }
 
     impl InputState {
         fn with_text(mut self, text: &str) -> Self {
             self.text = text.to_string();
-            if self.cursor > self.char_count() {
-                self.cursor = self.char_count();
+            if self.cursor > self.text.len() {
+                self.cursor = self.text.len();
             }
             self
         }
@@ -337,7 +408,7 @@ mod tests {
         assert!(s.on_first_line());
         assert!(!s.move_up(), "首行再上移返回 false");
 
-        // 下移到末行（"ab\nlonger\nc"：第二行从 char 3 起，col 2 → 3+2=5）
+        // 下移到末行（"ab\nlonger\nc"：第二行从 3 起，col 2 → 5）
         let mut s = input("ab\nlonger\nc", 2);
         assert!(s.move_down());
         assert_eq!(s.cursor, 5, "保持列（第 2 列）");
@@ -361,7 +432,7 @@ mod tests {
 
     #[test]
     fn word_back_delete_and_moves() {
-        // cursor 12 = "baz" 词尾；删词删到词首（index 9），保留前导空白（readline 语义）
+        // cursor 12 = "baz" 词尾；删词删到词首（9），保留前导空白（readline 语义）
         let mut s = input("foo bar  baz", 12);
         s.delete_word_back();
         assert_eq!(s.text, "foo bar  ");
@@ -384,6 +455,35 @@ mod tests {
         assert_eq!(s.cursor, 5, "光标随粘贴内容推进");
     }
 
+    /// 中文（多字节）：左右移动、插入、删除都落在 char 边界上——
+    /// 光标改字节偏移后最容易出的错就是把一个汉字劈成两半
+    #[test]
+    fn multibyte_edits_stay_on_char_boundaries() {
+        let mut s = input("中文ab", 0);
+        s.move_end();
+        assert_eq!(s.cursor, 8, "行尾 = 字节长度");
+        s.move_left();
+        assert_eq!(s.cursor, 7, "左移一个 ASCII");
+        s.move_left();
+        assert_eq!(s.cursor, 6, "左移一个汉字（3 字节）");
+        assert!(s.text.is_char_boundary(s.cursor));
+        s.backspace();
+        assert_eq!(s.text, "中ab", "退格吃掉整个汉字");
+        s.insert_char('文');
+        assert_eq!(s.text, "中文ab");
+        assert_eq!(s.cursor, 6);
+        s.delete();
+        assert_eq!(s.text, "中文b");
+        // 行内列按字符数算：三行各含汉字，纵向移动保持列
+        let mut s = input("中文\nabcd\n哈哈", 0);
+        s.move_end();
+        assert_eq!(s.cursor, 6);
+        assert!(s.move_down());
+        assert_eq!(s.cursor, 6 + 1 + 2, "下移保持第 2 列（2 个字符）");
+        assert!(s.move_down());
+        assert_eq!(s.cursor, 6 + 1 + 4 + 1 + 6, "末行钳到行尾（该行只有 2 字）");
+    }
+
     #[test]
     fn push_history_dedupes_adjacent_and_caps() {
         let mut s = InputState::new();
@@ -403,5 +503,36 @@ mod tests {
         assert_eq!(s.history.len(), 500);
         assert_eq!(s.history.first().map(String::as_str), Some("cmd-20"));
         assert_eq!(s.history.last().map(String::as_str), Some("cmd-519"));
+    }
+
+    /// 大文本下的编辑正确性：几千行、几十万字符里逐字编辑，光标与文本
+    /// 始终自洽（这是 O(1) 边界算术最容易在长文本边界上出错的地方）
+    #[test]
+    fn large_text_edits_stay_consistent() {
+        let mut s = InputState::new();
+        let block = "中文行内容 abcdef\n";
+        s.insert_text(&block.repeat(2000));
+        assert_eq!(s.line_count(), 2001);
+        s.move_box_home();
+        // 在开头插入、删掉、再删除一个汉字
+        s.insert_char('首');
+        assert_eq!(&s.text[..3], "首");
+        s.delete();
+        s.delete();
+        assert_eq!(s.line_count(), 2001);
+        // 末尾退格：删掉换行后行数减一
+        s.move_box_end();
+        s.backspace();
+        assert_eq!(s.line_count(), 2000);
+        assert_eq!(s.cursor, s.text.len());
+        // 纵向移动跨过整篇：行号语义在长文本上仍然对
+        s.move_box_home();
+        assert!(s.on_first_line());
+        let mut down = 0;
+        while s.move_down() {
+            down += 1;
+        }
+        assert_eq!(down, 1999, "从首行能下移到第 2000 行");
+        assert!(s.on_last_line());
     }
 }

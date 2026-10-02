@@ -22,10 +22,6 @@ pub enum OverlayKind {
     Config,
     /// Ctrl+R 历史搜索（数据源 input.history）
     History,
-    /// /agents 子 agent 全景（数据源 sub_agents.roster）
-    Agents,
-    /// 子 agent 二级视图（数据源 sub_agents.viewing）
-    AgentDetail,
     /// /rewind 编辑快照点列表（数据源 picker.snapshots）
     Rewind,
 }
@@ -49,6 +45,11 @@ pub enum OverlayScope {
 }
 
 pub struct OverlayState {
+    /// 浮层是否打开。**与运行状态正交**：浮层开着时回复可能仍在进行，
+    /// 关掉浮层不该影响「轮次跑到哪了」。此前浮层开合用 AppPhase::Picking
+    /// 表示，关浮层一律写成 Idle——运行中打开 /resume 再关掉，TUI 就以为
+    /// 自己空闲了（footer 显示 ready、回车不再排队、Ctrl+C 变成退出）
+    pub open: bool,
     pub kind: OverlayKind,
     /// Session 列表范围（默认只看当前项目）
     pub scope: OverlayScope,
@@ -82,6 +83,7 @@ pub struct OverlayState {
 impl OverlayState {
     pub fn new() -> Self {
         Self {
+            open: false,
             kind: OverlayKind::Session,
             scope: OverlayScope::Project,
             resume_items: Vec::new(),
@@ -101,6 +103,17 @@ impl OverlayState {
             pending_rewind: None,
             pending_rewind_picker: false,
         }
+    }
+
+    /// 打开浮层（kind 决定内容与按键路由）。选中项由调用方按需设置
+    pub fn open(&mut self, kind: OverlayKind) {
+        self.kind = kind;
+        self.open = true;
+    }
+
+    /// 关闭浮层（运行状态不动——浮层与「回复是否进行中」是两件事）
+    pub fn close(&mut self) {
+        self.open = false;
     }
 
     /// 过滤后的会话可见列表（filter 空 = 全部）

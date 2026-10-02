@@ -33,9 +33,17 @@ impl App {
         let mut cands: Vec<CmdCandidate> = COMMANDS
             .iter()
             .map(|c| (c.name, c.desc))
-            .chain(self.custom_commands.iter().map(|c| (c.name.as_str(), c.desc.as_str())))
+            .chain(
+                self.custom_commands
+                    .iter()
+                    .map(|c| (c.name.as_str(), c.desc.as_str())),
+            )
             .filter(|(n, _)| n.starts_with(prefix))
-            .map(|(n, d)| CmdCandidate { name: n.to_string(), desc: d.to_string(), uses: 0 })
+            .map(|(n, d)| CmdCandidate {
+                name: n.to_string(),
+                desc: d.to_string(),
+                uses: 0,
+            })
             .collect();
         for c in &mut cands {
             c.uses = self.command_stats.get(&c.name).copied().unwrap_or(0);
@@ -47,7 +55,9 @@ impl App {
 
     /// 记录命令使用（计数 +1 并落盘 tui-state.json，驱动补全排序）
     fn record_command_use(&mut self, cmd: &str) {
-        let Some(name) = cmd.split_whitespace().next() else { return };
+        let Some(name) = cmd.split_whitespace().next() else {
+            return;
+        };
         *self.command_stats.entry(name.to_string()).or_insert(0) += 1;
         self.save_state();
     }
@@ -56,7 +66,7 @@ impl App {
     /// 改完命令文件下一次按键即生效）
     pub(crate) fn refresh_custom_commands(&mut self) {
         let mut sig: Vec<(std::path::PathBuf, Option<std::time::SystemTime>)> = Vec::new();
-        for dir in custom_command_dirs() {
+        for dir in custom_command_dirs(&self.env.working_dir) {
             if let Ok(entries) = std::fs::read_dir(&dir) {
                 for entry in entries.flatten() {
                     let path = entry.path();
@@ -71,23 +81,27 @@ impl App {
             return;
         }
         self.custom_cmds_sig = sig;
-        self.custom_commands = load_custom_commands();
+        self.custom_commands = load_custom_commands(&self.env.working_dir);
     }
 
     /// Tab 补全：单候选直接补全；多候选补全到当前选中项
     pub(crate) fn complete_command(&mut self) {
-        let cands: Vec<String> = self.cmd_candidates().iter().map(|c| c.name.clone()).collect();
+        let cands: Vec<String> = self
+            .cmd_candidates()
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
         match cands.len() {
             0 => {}
             1 => {
                 self.input.text = format!("{} ", cands[0]);
-                self.input.cursor = self.input.char_count();
+                self.input.cursor = self.input.text.len();
             }
             _ => {
                 let chosen = cands[self.input.cmd_selected.min(cands.len() - 1)].clone();
                 if self.input.text.trim() != chosen {
                     self.input.text = format!("{} ", chosen);
-                    self.input.cursor = self.input.char_count();
+                    self.input.cursor = self.input.text.len();
                 }
             }
         }
@@ -112,8 +126,10 @@ impl App {
             // /help 与 ? 键共用帮助浮层（按键速查 + 命令列表）
             "/help" => self.open_help_overlay(),
             "/clear" => {
-                self.chat.clear();
-                self.chat.push_entry(ChatEntry::SystemInfo { text: "Conversation cleared.".into() });
+                self.main.chat.clear();
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: "已清空对话".into(),
+                });
             }
             "/resume" => {
                 self.picker.pending_resume_picker = true;
@@ -131,13 +147,13 @@ impl App {
                 let name = cmd[7..].trim().to_string();
                 if name.is_empty() {
                     let models = self.agent.models.clone();
-                    self.chat.push_entry(ChatEntry::SystemInfo {
+                    self.main.chat.push_entry(ChatEntry::SystemInfo {
                         text: format!("Model: {}\n可用: {}", self.env.model, models.join(", ")),
                     });
                 } else if self.agent.models.iter().any(|m| m == &name) {
                     self.agent.pending_model = Some(name);
                 } else {
-                    self.chat.push_entry(ChatEntry::Error {
+                    self.main.chat.push_entry(ChatEntry::Error {
                         text: format!("模型 '{name}' 未注册（/model 查看可用）"),
                     });
                 }
@@ -147,27 +163,55 @@ impl App {
                 let current = crate::ui::theme::current_name();
                 let list: Vec<String> = names
                     .iter()
-                    .map(|n| if *n == current { format!("★ {n}") } else { format!("  {n}") })
+                    .map(|n| {
+                        if *n == current {
+                            format!("● {n}")
+                        } else {
+                            format!("  {n}")
+                        }
+                    })
                     .collect();
-                self.chat.push_entry(ChatEntry::SystemInfo {
-                    text: format!("Theme: {current}\n切换（/theme <名称>）:\n{}", list.join("\n")),
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: format!(
+                        "Theme: {current}\n切换（/theme <名称>）:\n{}",
+                        list.join("\n")
+                    ),
                 });
             }
             cmd if cmd.starts_with("/theme ") => {
                 let name = cmd[7..].trim().to_string();
-                crate::ui::theme::set(crate::ui::theme::Theme::from_name(&name));
-                let applied = crate::ui::theme::current_name();
-                self.chat.push_entry(ChatEntry::SystemInfo {
-                    text: format!("配色已切换 → {applied}"),
-                });
+                // 名字先对内置表校验：未命中报错并保持当前（此前静默回退
+                // fresh 还回显「已切换」）；成功才落偏好——退出时写回
+                // tui-state，否则下次启动被打回旧主题
+                if !crate::ui::theme::Theme::names().contains(&name.as_str()) {
+                    self.main.chat.push_entry(ChatEntry::SystemInfo {
+                        text: format!(
+                            "未知主题「{name}」，可选：{}",
+                            crate::ui::theme::Theme::names().join(" / ")
+                        ),
+                    });
+                } else {
+                    crate::ui::theme::set(crate::ui::theme::Theme::from_name(&name));
+                    let applied = crate::ui::theme::current_name();
+                    self.env.theme_name = applied.clone();
+                    self.save_state();
+                    self.main.chat.push_entry(ChatEntry::SystemInfo {
+                        text: format!("配色已切换 → {applied}"),
+                    });
+                }
             }
             "/cost" => {
-                self.chat.push_entry(ChatEntry::SystemInfo {
-                    text: format!("Tokens — input: {}, output: {}", self.env.total_input_tokens, self.env.total_output_tokens),
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: format!(
+                        "Tokens — 输入 {} · 输出 {}",
+                        self.env.total_input_tokens, self.env.total_output_tokens
+                    ),
                 });
             }
             "/history" => {
-                self.chat.push_entry(ChatEntry::SystemInfo { text: format!("{} entries", self.chat.entries.len()) });
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: format!("{} entries", self.main.chat.entries.len()),
+                });
             }
             "/stats" => {
                 self.picker.pending_stats = true;
@@ -180,8 +224,13 @@ impl App {
                         wem_protocol::context::CompactStatus::Pending => "（压缩待应用）",
                         wem_protocol::context::CompactStatus::Idle => "",
                     };
-                    format!("{} / {} ({}%){}", self.env.context_used, self.env.context_max,
-                        self.env.context_used * 100 / self.env.context_max, compact_tag)
+                    format!(
+                        "{} / {} ({}%){}",
+                        self.env.context_used,
+                        self.env.context_max,
+                        self.env.context_used * 100 / self.env.context_max,
+                        compact_tag
+                    )
                 } else {
                     "-".to_string()
                 };
@@ -190,41 +239,49 @@ impl App {
                 let breakdown = if self.env.by_source.is_empty() {
                     String::new()
                 } else {
-                    let total = self.env.by_source.iter().map(|(_, v)| v).sum::<u32>().max(1);
-                    let parts: Vec<String> = self.env.by_source.iter()
+                    let total = self
+                        .env
+                        .by_source
+                        .iter()
+                        .map(|(_, v)| v)
+                        .sum::<u32>()
+                        .max(1);
+                    let parts: Vec<String> = self
+                        .env
+                        .by_source
+                        .iter()
                         .filter(|(_, v)| *v * 100 / total >= 1)
                         .map(|(s, v)| format!("{} {}", s, v))
                         .collect();
                     format!("\nbreakdown  {}", parts.join(" · "))
                 };
-                self.chat.push_entry(ChatEntry::SystemInfo { text: format!(
-                    "project  {}
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: format!(
+                        "project  {}
 session     {}
 model    {}
 context  {}
 tokens   in {} · out {}
 git      {} · {} dirty
 entries  {}{}",
-                    wem_protocol::project::project_name(&self.env.working_dir),
-                    self.agent.session_id,
-                    self.env.model,
-                    ctx,
-                    self.env.total_input_tokens,
-                    self.env.total_output_tokens,
-                    branch,
-                    self.env.git_dirty,
-                    self.chat.entries.len(),
-                    breakdown,
-                )});
+                        wem_protocol::project::project_name(&self.env.working_dir),
+                        self.agent.session_id,
+                        self.env.model,
+                        ctx,
+                        self.env.total_input_tokens,
+                        self.env.total_output_tokens,
+                        branch,
+                        self.env.git_dirty,
+                        self.main.chat.entries.len(),
+                        breakdown,
+                    ),
+                });
             }
             "/compact" => {
                 self.picker.pending_compact = true;
             }
             "/permissions" => {
                 self.picker.pending_permissions = true;
-            }
-            "/agents" => {
-                self.sub_agents.pending_roster = true;
             }
             "/rewind" => {
                 self.picker.pending_rewind_picker = true;
@@ -236,7 +293,7 @@ entries  {}{}",
                 }
             }
             "/search" => {
-                self.chat.push_entry(ChatEntry::SystemInfo {
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
                     text: "用法：/search <关键词>（在本会话历史里检索）".into(),
                 });
             }
@@ -258,16 +315,20 @@ entries  {}{}",
             _ => {
                 // 自定义斜杠命令（.wem/commands/*.md）：模板展开 $ARGUMENTS 后走消息链路
                 if let Some(text) = self.try_custom_command(cmd) {
-                    self.chat.push_entry(ChatEntry::UserMessage { text: text.clone() });
+                    self.main
+                        .chat
+                        .push_entry(ChatEntry::UserMessage { text: text.clone() });
                     self.input.history.push(text.clone());
                     self.input.history_index = 0;
                     self.phase = crate::app::AppPhase::Thinking;
-                    self.chat.streaming_text.clear();
-                    self.chat.streaming_thinking.clear();
-                    self.scroll.auto_follow = true;
+                    self.main.chat.streaming_text.clear();
+                    self.main.chat.streaming_thinking.clear();
+                    self.main.scroll.auto_follow = true;
                     self.agent.pending_message = Some(text);
                 } else {
-                    self.chat.push_entry(ChatEntry::Error { text: format!("Unknown command: {}", cmd) });
+                    self.main.chat.push_entry(ChatEntry::Error {
+                        text: format!("未知命令：{cmd}"),
+                    });
                 }
             }
         }
@@ -294,15 +355,14 @@ pub struct CustomCommand {
     pub template: String,
 }
 
-/// 自定义命令目录：项目级 + 用户级（同名时项目级优先——离任务更近的定义赢）
-fn custom_command_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs = vec![std::env::current_dir().unwrap_or_default().join(".wem").join("commands")];
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default();
-    dirs.push(home.join(".wem").join("commands"));
-    dirs
+/// 自定义命令目录：项目级 + 用户级（同名时项目级优先——离任务更近的定义赢）。
+/// 项目级目录基于会话工作目录（-C 换项目时跟着走，不认进程 cwd）；
+/// 用户级走 paths::data_root（认 WEM_DATA_ROOT 与 dev 根，不再手拼 ~/.wem）
+fn custom_command_dirs(working_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    vec![
+        working_dir.join(".wem").join("commands"),
+        wem_protocol::paths::data_root().join("commands"),
+    ]
 }
 
 /// 解析一个命令文件：frontmatter（description / argument-hint）+ 正文模板。
@@ -315,7 +375,10 @@ fn parse_custom_command(path: &std::path::Path) -> Option<CustomCommand> {
     let name = path.file_stem()?.to_string_lossy().into_owned();
     let (front, body) = match raw.strip_prefix("---\n") {
         Some(rest) => match rest.find("\n---") {
-            Some(end) => (&rest[..end], rest[end + 4..].trim_start_matches('\n').to_string()),
+            Some(end) => (
+                &rest[..end],
+                rest[end + 4..].trim_start_matches('\n').to_string(),
+            ),
             None => ("", raw.clone()),
         },
         None => ("", raw.clone()),
@@ -331,22 +394,30 @@ fn parse_custom_command(path: &std::path::Path) -> Option<CustomCommand> {
             desc = v.trim().to_string();
         }
     }
-    Some(CustomCommand { name: format!("/{name}"), desc, template: body })
+    Some(CustomCommand {
+        name: format!("/{name}"),
+        desc,
+        template: body,
+    })
 }
 
-/// 读全部自定义命令（项目级覆盖用户级同名；目录不存在 = 空贡献）
-pub fn load_custom_commands() -> Vec<CustomCommand> {
+/// 读全部自定义命令（项目级覆盖用户级同名；目录不存在 = 空贡献）。
+/// working_dir = 会话工作目录（项目级命令的锚点）
+pub fn load_custom_commands(working_dir: &std::path::Path) -> Vec<CustomCommand> {
     let mut out: Vec<CustomCommand> = Vec::new();
-    for dir in custom_command_dirs().into_iter().rev() {
+    for dir in custom_command_dirs(working_dir).into_iter().rev() {
         // 用户级先入列（rev 后项目级后入，同名列内去重保留后者 = 项目级优先）
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "md")
-                && let Some(cmd) = parse_custom_command(&path) {
-                    out.retain(|c| c.name != cmd.name);
-                    out.push(cmd);
-                }
+                && let Some(cmd) = parse_custom_command(&path)
+            {
+                out.retain(|c| c.name != cmd.name);
+                out.push(cmd);
+            }
         }
     }
     out
@@ -374,7 +445,11 @@ mod tests {
         assert_eq!(c.template, "直接正文");
 
         // CRLF 行尾（Windows 编辑器默认）：frontmatter 照常识别，正文不带 \r
-        std::fs::write(&p, "---\r\ndescription: 审查改动\r\n---\r\n请审查 $ARGUMENTS").unwrap();
+        std::fs::write(
+            &p,
+            "---\r\ndescription: 审查改动\r\n---\r\n请审查 $ARGUMENTS",
+        )
+        .unwrap();
         let c = parse_custom_command(&p).unwrap();
         assert_eq!(c.desc, "审查改动");
         assert_eq!(c.template, "请审查 $ARGUMENTS");

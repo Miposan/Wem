@@ -13,7 +13,7 @@
 //!   Esc 回编辑页
 //! - 默认模型层（PickDefault）：全部已配模型中选一个，Enter 选定回列表
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::app::App;
 
@@ -68,17 +68,25 @@ impl FieldRow {
             Self::Wire => Self::BaseUrl,
             Self::BaseUrl => Self::ApiKey,
             Self::ApiKey => {
-                if model_count > 0 { Self::Model(0) } else { Self::AddModel }
+                if model_count > 0 {
+                    Self::Model(0)
+                } else {
+                    Self::AddModel
+                }
             }
             Self::Model(i) => Self::ModelCtx(*i),
             Self::ModelCtx(i) => {
-                if i + 1 < model_count { Self::Model(i + 1) } else { Self::AddModel }
+                if i + 1 < model_count {
+                    Self::Model(i + 1)
+                } else {
+                    Self::AddModel
+                }
             }
             Self::AddModel => Self::AddModel,
         }
     }
 
-    fn prev(&self) -> FieldRow {
+    fn prev(&self, model_count: usize) -> FieldRow {
         match self {
             Self::Id => Self::Id,
             Self::Name => Self::Id,
@@ -86,10 +94,20 @@ impl FieldRow {
             Self::BaseUrl => Self::Wire,
             Self::ApiKey => Self::BaseUrl,
             Self::Model(i) => {
-                if *i == 0 { Self::ApiKey } else { Self::ModelCtx(i - 1) }
+                if *i == 0 {
+                    Self::ApiKey
+                } else {
+                    Self::ModelCtx(i - 1)
+                }
             }
             Self::ModelCtx(i) => Self::Model(*i),
-            Self::AddModel => Self::ModelCtx(usize::MAX),
+            Self::AddModel => {
+                if model_count > 0 {
+                    Self::ModelCtx(model_count - 1)
+                } else {
+                    Self::ApiKey
+                }
+            }
         }
     }
 }
@@ -232,7 +250,9 @@ impl ConfigFormState {
 
     /// 当前字段的显示值（编辑态显示缓冲；导航态显示存储值）
     fn field_value(&self) -> String {
-        let Some(p) = self.current() else { return String::new() };
+        let Some(p) = self.current() else {
+            return String::new();
+        };
         if let Some(buf) = &self.editing {
             return buf.clone();
         }
@@ -255,9 +275,7 @@ impl ConfigFormState {
     /// 确认编辑（Enter）。api_key 例外：空缓冲 = 取消——没输入就是没改动，
     /// 不让「看一眼」变成「清掉 key」（真要清除用编辑态 Ctrl+K）
     fn commit_or_cancel_edit(&mut self) {
-        if self.field == FieldRow::ApiKey
-            && self.editing.as_deref().is_some_and(str::is_empty)
-        {
+        if self.field == FieldRow::ApiKey && self.editing.as_deref().is_some_and(str::is_empty) {
             self.editing = None;
             return;
         }
@@ -266,7 +284,9 @@ impl ConfigFormState {
 
     /// 确认编辑：把缓冲写回字段（写入即视为有未保存改动）
     fn commit_edit(&mut self) {
-        let Some(buf) = self.editing.take() else { return };
+        let Some(buf) = self.editing.take() else {
+            return;
+        };
         let field = self.field;
         let Some(p) = self.current_mut() else { return };
         match field {
@@ -327,10 +347,21 @@ pub fn from_json(agent: &Value) -> ConfigFormState {
                 .map(|ms| {
                     ms.iter()
                         .map(|m| match m {
-                            Value::String(s) => ModelForm { id: s.clone(), vision: false, ctx: None },
+                            Value::String(s) => ModelForm {
+                                id: s.clone(),
+                                vision: false,
+                                ctx: None,
+                            },
                             obj => ModelForm {
-                                id: obj.get("id").and_then(|i| i.as_str()).unwrap_or_default().to_string(),
-                                vision: obj.get("vision").and_then(|v| v.as_bool()).unwrap_or(false),
+                                id: obj
+                                    .get("id")
+                                    .and_then(|i| i.as_str())
+                                    .unwrap_or_default()
+                                    .to_string(),
+                                vision: obj
+                                    .get("vision")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
                                 ctx: obj.get("ctx").and_then(|v| v.as_u64()).map(|n| n as u32),
                             },
                         })
@@ -338,12 +369,36 @@ pub fn from_json(agent: &Value) -> ConfigFormState {
                 })
                 .unwrap_or_default();
             form.providers.push(ProviderForm {
-                id: p.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-                name: p.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-                wire: p.get("wire").and_then(|v| v.as_str()).unwrap_or("chat").to_string(),
-                base_url: p.get("base_url").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-                api_key: p.get("api_key").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-                env_key: p.get("env_key").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+                id: p
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                name: p
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                wire: p
+                    .get("wire")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("chat")
+                    .to_string(),
+                base_url: p
+                    .get("base_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                api_key: p
+                    .get("api_key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                env_key: p
+                    .get("env_key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
                 models,
                 id_locked: true,
             });
@@ -430,7 +485,9 @@ impl App {
                     }
                 }
                 _ => {
-                    let Some(buf) = self.config_form.editing.as_mut() else { return };
+                    let Some(buf) = self.config_form.editing.as_mut() else {
+                        return;
+                    };
                     match key.code {
                         KeyCode::Backspace => {
                             buf.pop();
@@ -473,7 +530,8 @@ impl App {
                 ListRow::DefaultModel => {
                     let models = self.config_form.all_models();
                     if models.is_empty() {
-                        self.config_form.message = Some("还没有可选的模型（先在 provider 里添加）".into());
+                        self.config_form.message =
+                            Some("还没有可选的模型（先在 provider 里添加）".into());
                     } else {
                         self.config_form.pick_selected = models
                             .iter()
@@ -531,14 +589,14 @@ impl App {
             KeyCode::Esc => {
                 if self.config_form.dirty {
                     if armed {
-                        self.phase = crate::app::AppPhase::Idle;
+                        self.picker.close();
                     } else {
                         self.config_form.exit_armed = true;
                         self.config_form.message =
                             Some("有未保存改动：再按 Esc 放弃，s 保存".into());
                     }
                 } else {
-                    self.phase = crate::app::AppPhase::Idle;
+                    self.picker.close();
                 }
             }
             _ => {}
@@ -562,13 +620,8 @@ impl App {
             .unwrap_or(0);
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
-                let prev = self.config_form.field.prev();
-                // AddModel 的 prev 依赖模型数（最后一个模型的上下文行）
-                self.config_form.field = if prev == FieldRow::ModelCtx(usize::MAX) {
-                    if models_len > 0 { FieldRow::ModelCtx(models_len - 1) } else { FieldRow::ApiKey }
-                } else {
-                    prev
-                };
+                // prev 与 next 同签名：AddModel 的上一行依赖模型数在内部处理
+                self.config_form.field = self.config_form.field.prev(models_len);
             }
             KeyCode::Down | KeyCode::Char('j') => {
                 self.config_form.field = self.config_form.field.next(models_len);
@@ -658,7 +711,7 @@ impl App {
                     .is_some_and(|p| !p.id.trim().is_empty() && !p.base_url.trim().is_empty());
                 if ready {
                     self.config_form.pending_fetch = true;
-                    self.config_form.message = Some("⏳ 正在从服务商拉取模型列表…".into());
+                    self.config_form.message = Some("正在从服务商拉取模型列表…".into());
                 } else {
                     self.config_form.message = Some("先填好标识和接口地址再拉取".into());
                 }
@@ -682,13 +735,21 @@ impl App {
         let visible = self.config_form.filtered_pick_items();
         let typing = !self.config_form.pick_filter.is_empty();
         match key.code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                if !typing {
-                    self.config_form.pick_selected = self.config_form.pick_selected.saturating_sub(1);
+            // 方向键恒导航；j/k 在过滤输入中让位给字符（与 Session /
+            // History 浮层同一条约定——此前三处行为不一致，过滤后方向键失效）
+            KeyCode::Up => {
+                self.config_form.pick_selected = self.config_form.pick_selected.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                if self.config_form.pick_selected + 1 < visible.len() {
+                    self.config_form.pick_selected += 1;
                 }
             }
-            KeyCode::Down | KeyCode::Char('j') => {
-                if !typing && self.config_form.pick_selected + 1 < visible.len() {
+            KeyCode::Char('k') if !typing => {
+                self.config_form.pick_selected = self.config_form.pick_selected.saturating_sub(1);
+            }
+            KeyCode::Char('j') if !typing => {
+                if self.config_form.pick_selected + 1 < visible.len() {
                     self.config_form.pick_selected += 1;
                 }
             }
@@ -696,10 +757,17 @@ impl App {
                 // 添加选中模型进当前 provider（去重；可连续加，已添加的标 ✓）
                 ConfigStage::PickModel => {
                     if let ListRow::Provider(pi) = self.config_form.list_row
-                        && let Some(id) = visible.get(self.config_form.pick_selected).map(|s| s.to_string())
+                        && let Some(id) = visible
+                            .get(self.config_form.pick_selected)
+                            .map(|s| s.to_string())
                         && let Some(p) = self.config_form.providers.get_mut(pi)
-                        && !p.models.iter().any(|m| m.id == id) {
-                        p.models.push(ModelForm { id: id.clone(), vision: false, ctx: None });
+                        && !p.models.iter().any(|m| m.id == id)
+                    {
+                        p.models.push(ModelForm {
+                            id: id.clone(),
+                            vision: false,
+                            ctx: None,
+                        });
                         // 光标挪到刚加的行：回编辑页直接就能改视觉开关
                         self.config_form.field = FieldRow::Model(p.models.len() - 1);
                         self.config_form.dirty = true;
@@ -743,11 +811,10 @@ impl App {
         match self.agent.client.read_agent_settings().await {
             Ok(agent) => {
                 self.config_form = from_json(&agent);
-                self.picker.kind = crate::app::OverlayKind::Config;
-                self.phase = crate::app::AppPhase::Picking;
+                self.picker.open(crate::app::OverlayKind::Config);
             }
             Err(e) => {
-                self.chat.push_entry(crate::app::ChatEntry::Error {
+                self.main.chat.push_entry(crate::app::ChatEntry::Error {
                     text: format!("读取模型配置失败: {e}"),
                 });
             }
@@ -758,7 +825,7 @@ impl App {
     /// 打码 key）并清未保存标记，失败把错误显示在表单里
     pub(crate) async fn save_config_form(&mut self) {
         if let Some(e) = self.config_form.validate() {
-            self.config_form.message = Some(format!("保存失败: {e}"));
+            self.config_form.message = Some(format!("✗ 保存失败：{e}"));
             return;
         }
         let payload = to_json(&self.config_form);
@@ -774,7 +841,16 @@ impl App {
                     let stage = self.config_form.stage;
                     let list_row = self.config_form.list_row;
                     let field = self.config_form.field;
+                    // 重拉数据换掉 providers/default_model 即可——状态字段
+                    // （message/dirty/exit_armed）保留，否则「已保存」回显
+                    // 被 from_json 的清空覆盖，用户看不到任何成功提示
+                    let message = self.config_form.message.clone();
+                    let dirty = self.config_form.dirty;
+                    let exit_armed = self.config_form.exit_armed;
                     self.config_form = from_json(&agent);
+                    self.config_form.message = message;
+                    self.config_form.dirty = dirty;
+                    self.config_form.exit_armed = exit_armed;
                     self.config_form.stage = stage;
                     // 行位置恢复（providers 数量未变，钳位只是防御）
                     self.config_form.list_row = match list_row {
@@ -799,7 +875,12 @@ impl App {
                     && !new_default.is_empty()
                     && self.agent.models.contains(&new_default)
                 {
-                    match self.agent.client.set_session_model(&self.agent.session_id, &new_default).await {
+                    match self
+                        .agent
+                        .client
+                        .set_session_model(&self.agent.session_id, &new_default)
+                        .await
+                    {
                         Ok(()) => {
                             self.env.model = new_default.clone();
                             self.config_form.message =
@@ -813,7 +894,7 @@ impl App {
                 }
             }
             Err(e) => {
-                self.config_form.message = Some(format!("保存失败: {e}"));
+                self.config_form.message = Some(format!("✗ 保存失败：{e}"));
             }
         }
     }
@@ -848,7 +929,7 @@ impl App {
                 self.config_form.message = None;
             }
             Err(e) => {
-                self.config_form.message = Some(format!("拉取失败: {e}"));
+                self.config_form.message = Some(format!("✗ 拉取失败：{e}"));
             }
         }
     }
@@ -893,7 +974,10 @@ mod tests {
         assert_eq!(ps[0]["api_key"], json!("***3456"));
         let models = ps[0]["models"].as_array().unwrap();
         assert_eq!(models[0], json!("m1"));
-        assert_eq!(models[1], json!({ "id": "mv", "vision": true, "ctx": 128000 }));
+        assert_eq!(
+            models[1],
+            json!({ "id": "mv", "vision": true, "ctx": 128000 })
+        );
     }
 
     #[test]
@@ -906,10 +990,12 @@ mod tests {
         assert_eq!(FieldRow::ModelCtx(0).next(2), FieldRow::Model(1));
         assert_eq!(FieldRow::Model(1).next(2), FieldRow::ModelCtx(1));
         assert_eq!(FieldRow::ModelCtx(1).next(2), FieldRow::AddModel);
-        assert_eq!(FieldRow::Model(0).prev(), FieldRow::ApiKey);
-        assert_eq!(FieldRow::Model(1).prev(), FieldRow::ModelCtx(0));
-        assert_eq!(FieldRow::ModelCtx(0).prev(), FieldRow::Model(0));
-        assert_eq!(FieldRow::AddModel.prev(), FieldRow::ModelCtx(usize::MAX));
+        assert_eq!(FieldRow::Model(0).prev(2), FieldRow::ApiKey);
+        assert_eq!(FieldRow::Model(1).prev(2), FieldRow::ModelCtx(0));
+        assert_eq!(FieldRow::ModelCtx(0).prev(2), FieldRow::Model(0));
+        // AddModel 的上一行依赖模型数（无模型时回 ApiKey）
+        assert_eq!(FieldRow::AddModel.prev(2), FieldRow::ModelCtx(1));
+        assert_eq!(FieldRow::AddModel.prev(0), FieldRow::ApiKey);
     }
 
     #[test]

@@ -13,12 +13,6 @@
 #![warn(unreachable_pub)]
 
 pub mod app;
-
-/// 读主题偏好（tui-state.json 的 theme 字段；无文件 = 空 = 默认）。
-/// main 在 App 构造前需要它（App 还没建，load_tui_state 是 pub(crate)）
-pub fn load_theme_preference() -> String {
-    app::session_ops::load_tui_state().theme
-}
 pub mod commands;
 pub mod daemon_api;
 pub mod ide_context;
@@ -26,7 +20,15 @@ pub mod markdown_blocks;
 #[cfg(test)]
 pub mod memory_daemon;
 pub mod run;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod ui;
 pub mod ws_client;
+
+/// 读主题偏好（tui-state.json 的 theme 字段；无文件 = 空 = 默认）。
+/// main 在 App 构造前需要它（App 还没建，load_tui_state 是 pub(crate)）
+pub fn load_theme_preference() -> String {
+    app::session_ops::load_tui_state().theme
+}
 
 pub use run::run;

@@ -1,0 +1,261 @@
+//! 执行单元条 — 常驻输入框上方一行
+//!
+//! 会话名下的执行单元（Main + 子 agent + 后台任务）各占一段：类型标记 +
+//! 摘要截断 + 状态点；当前观察段高亮。宽度够就全显示，装不下收尾 +N；
+//! 选中段始终保证可见（必要时窗口滑到它）。段位回写 App（点击命中用）。
+
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::Paragraph,
+};
+use unicode_width::UnicodeWidthStr;
+
+use super::text::{spinner_char, truncate_width};
+use super::theme;
+use crate::app::units::EntityStatus;
+use crate::app::{App, AppPhase, ObserveTarget};
+
+/// 渲染执行单元条（常驻；渲染时回写段位供鼠标点击命中）
+pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
+    if area.width < 12 || area.height == 0 {
+        return;
+    }
+
+    // ── 段生成（环序：Main → 子 agent → 任务）──
+    // 元组：目标 / 展示文本 / 语义色。色是状态自己的色（status_glyph 给：
+    // 运行中 accent、成功 success、失败 error…静默态才 inactive）——非选中
+    // 段一律用它，不再只给「运行中」上色：此前终态 ✓/✗ 全褪成灰，条上分不出
+    // 谁炸了，与「终态一眼可辨」的设计相违
+    let frame = app.tick_frame;
+    let mut items: Vec<(ObserveTarget, String, Color)> = Vec::new();
+    let (main_text, main_color) = main_label(app);
+    items.push((ObserveTarget::Main, main_text, main_color));
+    if let Some(roster) = &app.units.roster {
+        for e in &roster.sub_agents {
+            let (mark, color) = status_glyph(&e.status, frame);
+            items.push((
+                ObserveTarget::Sub(e.id.clone()),
+                format!("🧩 {} {mark}", truncate_width(&e.summary, 14)),
+                color,
+            ));
+        }
+        for e in &roster.tasks {
+            let (mark, color) = status_glyph(&e.status, frame);
+            items.push((
+                ObserveTarget::Task(e.id.clone()),
+                format!("💻 {} {mark}", truncate_width(&e.summary, 18)),
+                color,
+            ));
+        }
+    }
+    // 段宽（含段前 1 空格间隔）
+    let widths: Vec<u16> = items
+        .iter()
+        .map(|(_, t, _)| UnicodeWidthStr::width(t.as_str()) as u16 + 1)
+        .collect();
+
+    // ── 可见窗口：默认从头；选中段放不下就滑动窗口保证可见 ──
+    let sel_idx = items
+        .iter()
+        .position(|(t, _, _)| *t == app.units.observe)
+        .unwrap_or(0);
+    let budget = area.width.saturating_sub(6); // 预留尾部 +N 提示
+    let (start, end) = loop_window(&widths, sel_idx, budget);
+
+    // ── 拼行 ──
+    let mut spans: Vec<Span> = Vec::new();
+    let mut segments: Vec<(ObserveTarget, u16, u16)> = Vec::new();
+    let mut x = area.x;
+    if start > 0 {
+        // 头部还有隐藏段（窗口滑到尾部时）：前导计数
+        let head = format!("+{start} ");
+        x += UnicodeWidthStr::width(head.as_str()) as u16;
+        spans.push(Span::styled(head, Style::default().fg(theme::subtle())));
+    } else {
+        spans.push(Span::raw(" "));
+        x += 1;
+    }
+    for (i, (target, text, color)) in items[start..end].iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(" "));
+            x += 1;
+        }
+        let label_w = UnicodeWidthStr::width(text.as_str()) as u16;
+        let selected = &app.units.observe == target;
+        let style = if selected {
+            Style::default()
+                .fg(theme::select_fg())
+                .bg(theme::select_bg())
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(*color)
+        };
+        spans.push(Span::styled(text.clone(), style));
+        segments.push((target.clone(), x, label_w));
+        x += label_w;
+    }
+    if end < items.len() {
+        spans.push(Span::styled(
+            format!(" +{}", items.len() - end),
+            Style::default().fg(theme::subtle()),
+        ));
+    }
+
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+
+    // 段位回写（鼠标点击命中；未显示的段不可点——用 Ctrl+←/→ 到达）
+    app.units.bar_area = Some(area);
+    app.units.bar_segments = segments;
+}
+
+/// 可见窗口计算：从 start 起在预算内尽量多显示；选中段不在窗口内则把
+/// 窗口滑到它开头（段本身超宽时至少可见其开头）。返回 (start, end) 半开区间
+fn loop_window(widths: &[u16], sel_idx: usize, budget: u16) -> (usize, usize) {
+    let mut start = 0usize;
+    loop {
+        let mut used: u16 = 1; // 左端 1 空格
+        let mut end = start;
+        while end < widths.len() && used + widths[end] <= budget {
+            used += widths[end];
+            end += 1;
+        }
+        // 选中段可见（在窗口内），或窗口已滑到它（段超宽兜底）
+        if (start..end).contains(&sel_idx) || start >= sel_idx {
+            return (start, end);
+        }
+        start = sel_idx;
+    }
+}
+
+/// Main 段：本地状态（不依赖 roster）。运行态的状态词带点点动画
+///（每 3 帧一步，1-3 点循环）——空闲不闪，动起来才闪
+fn main_label(app: &App) -> (String, Color) {
+    // 浮层开着不显示状态词（画面上层是浮层，状态词留给 footer）；条本身
+    // 说的是「谁在跑」，与浮层无关，所以只去状态词、不去条目
+    let (status, color) = if app.picker.open {
+        ("", theme::inactive())
+    } else {
+        phase_label(app.phase)
+    };
+    if status.is_empty() {
+        return ("🤖 main".to_string(), color);
+    }
+    // 点点动画只在「进行中」的阶段转（挂起与空闲是静态词）。判据就是
+    // phase.is_busy——帧调度的 animating 也用它，内联一份集合等于同一事实
+    // 两份写法，加一个忙碌阶段时必漂移
+    if !app.phase.is_busy() {
+        return (format!("🤖 main {status}"), color);
+    }
+    let dots = ".".repeat((app.tick_frame / 3 % 3 + 1) as usize);
+    (format!("🤖 main {status}{dots}"), color)
+}
+
+/// 会话阶段 → 状态词 + 色。footer 与执行单元条共用同一份（曾经两处各写
+/// 一套：同屏并排显示 ready 与 idle、cancelling… 与 stopping）
+pub(crate) fn phase_label(phase: AppPhase) -> (&'static str, Color) {
+    match phase {
+        AppPhase::Idle => ("idle", theme::inactive()),
+        AppPhase::Thinking => ("thinking", theme::warning()),
+        AppPhase::Streaming => ("responding", theme::success()),
+        AppPhase::ExecutingTools => ("working", theme::accent()),
+        AppPhase::WaitingPermission => ("approval", theme::error()),
+        AppPhase::WaitingQuestion => ("question", theme::warning()),
+        AppPhase::Cancelling => ("stopping", theme::warning()),
+    }
+}
+
+/// 状态字面 → 中文状态词（观察视图标题用）。解析与字形同源（EntityStatus）
+pub(crate) fn status_word(status: &str) -> &'static str {
+    match crate::app::units::EntityStatus::parse(status) {
+        EntityStatus::Running => "运行中",
+        EntityStatus::WaitingApproval => "待审批",
+        EntityStatus::Idle => "待机",
+        EntityStatus::Hibernated => "休眠",
+        EntityStatus::Completed => "已完成",
+        EntityStatus::Failed => "失败",
+        EntityStatus::Cancelled => "已取消",
+        EntityStatus::Unknown => "",
+    }
+}
+
+/// 状态里的括号补充（"done (exit 0)" 的 exit 0）：状态词换成中文后，
+/// 退出码这类信息不该跟着丢
+pub(crate) fn status_detail(status: &str) -> &str {
+    status.find('(').map(|i| &status[i..]).unwrap_or("")
+}
+
+/// 实体状态 → 状态字符与色。运行中的单元用 spinner 帧（动画）；其余静态点。
+/// 判断全走 EntityStatus（与状态词同一次解析）
+fn status_glyph(status: &str, frame: u32) -> (&'static str, Color) {
+    match crate::app::units::EntityStatus::parse(status) {
+        EntityStatus::Running => (spinner_char(frame), theme::accent()),
+        EntityStatus::WaitingApproval => ("◐", theme::warning()),
+        EntityStatus::Idle | EntityStatus::Hibernated => ("○", theme::inactive()),
+        // 终态不立即消失（条上留到名册刷新）：成功 / 失败必须一眼可辨
+        EntityStatus::Completed => ("✓", theme::success()),
+        EntityStatus::Failed => ("✗", theme::error()),
+        EntityStatus::Cancelled => ("⊘", theme::subtle()),
+        EntityStatus::Unknown => ("·", theme::inactive()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{loop_window, status_detail, status_glyph, status_word};
+
+    /// 状态域的三套说法（中文词 / 字形 / 是否在跑）必须同源：都来自
+    /// EntityStatus 的一次解析。此前是三条独立的 if 链，内核改一个状态名
+    /// 就会出现「条上是 ✓ 而观察视图标题还是英文」
+    #[test]
+    fn status_vocabulary_is_single_sourced() {
+        use crate::app::units::EntityStatus;
+        for (raw, running) in [
+            ("running", true),
+            ("waitingapproval", false),
+            ("completed", false),
+            ("done (exit 0)", false),
+            ("failed (exit 1)", false),
+            ("idle", false),
+        ] {
+            assert_eq!(EntityStatus::parse(raw).is_running(), running, "{raw}");
+        }
+        assert_eq!(status_word("running"), "运行中");
+        assert_eq!(status_word("done (exit 0)"), "已完成");
+        assert_eq!(status_word("failed (exit 1)"), "失败");
+        assert_eq!(status_glyph("done (exit 0)", 0).0, "✓");
+        assert_eq!(status_glyph("failed (exit 1)", 0).0, "✗");
+        // 未知状态既不 panic 也不冒充已知状态
+        assert_eq!(status_word("wat"), "");
+        assert_eq!(status_glyph("wat", 0).0, "·");
+        assert_eq!(status_detail("done (exit 0)"), "(exit 0)");
+    }
+
+    /// 全部装得下：窗口从头到尾
+    #[test]
+    fn window_all_fits() {
+        let widths = [5u16, 5, 5];
+        let (start, end) = loop_window(&widths, 0, 40);
+        assert_eq!((start, end), (0, 3));
+    }
+
+    /// 选中段在窗口外：窗口滑到选中段
+    #[test]
+    fn window_slides_to_selection() {
+        // 预算 12：从头只能放下 2 段（1 + 5 + 5 = 11，第 3 段放不下）
+        let widths = [5u16, 5, 5, 5, 5];
+        let (start, end) = loop_window(&widths, 4, 12);
+        assert_eq!(start, 4, "窗口滑到选中段");
+        assert!(start < end, "选中段可见");
+    }
+
+    /// 选中段超宽（宽于预算）：窗口停在它，至少可见开头
+    #[test]
+    fn window_oversized_segment_still_visible() {
+        let widths = [5u16, 60, 5];
+        let (start, _) = loop_window(&widths, 1, 12);
+        assert_eq!(start, 1);
+    }
+}

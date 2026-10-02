@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::extract::DefaultBodyLimit;
 use axum::routing::get;
@@ -8,6 +9,13 @@ use dashmap::DashMap;
 use crate::init::DaemonContext;
 use crate::settings;
 use crate::ws::{self, WsSink};
+
+/// 退休宽限：客户端全部断开后连续空置这么久就退出。10 秒只遮重连抖动
+///（TUI 崩溃的自动重连、桌面端热重载都在退避窗口内救回）；超时后客户端
+/// 下次启动经 ensure_daemon 重新拉起（冷启动约 2 秒）
+const RETIRE_GRACE: Duration = Duration::from_secs(10);
+/// 退休检查间隔（宽限的判定粒度）
+const RETIRE_TICK: Duration = Duration::from_secs(2);
 
 /// 构建 Axum 应用（路由 + 状态 + 中间件）。connections 由 run_server 创建
 /// 传入（store 变更广播 + ws_handler 共享）。
@@ -41,14 +49,83 @@ async fn health() -> Json<serde_json::Value> {
     }))
 }
 
-/// 启动 daemon 服务。常驻直到进程被 kill——生命周期只由人的动作决定
-/// （拉起它的客户端退出时负责收走，或用户 taskkill；不做自动退休）。
+/// 启动 daemon 服务。生命周期由客户端驱动：无客户端连接且无活干连续
+/// 宽限时长后优雅退出（见 retirement_watchdog），不独立存在
 pub async fn run_server(addr: &str, ctx: DaemonContext) -> Result<(), std::io::Error> {
     // WS 连接注册表（store 变更广播 + ws_handler 共享）
     let connections: Arc<DashMap<usize, WsSink>> = Arc::new(DashMap::new());
     let app = build_app(&ctx, connections.clone());
     println!("Wem daemon serving on {addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(retirement_watchdog(connections.clone(), shutdown_tx));
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = shutdown_rx.await;
+        })
+        .await?;
     Ok(())
+}
+
+/// 退休监控：daemon 由客户端唤起使用，没有客户端就是没有存在理由。
+/// 判定只看连接数——WS 连接归零即开始倒计时，连续空置到宽限时长触发
+/// 优雅退出（在途请求处理完再走）。正在跑的任务 / 子 agent 不阻止退休
+///（2026-10-02 拍板：客户端全关即无人消费结果，留守就是孤儿；被中断的
+/// 任务由下次启动的孤儿修复收尾）
+async fn retirement_watchdog(
+    connections: Arc<DashMap<usize, WsSink>>,
+    shutdown: tokio::sync::oneshot::Sender<()>,
+) {
+    let mut clock = RetirementClock::new(RETIRE_GRACE);
+    let mut tick = tokio::time::interval(RETIRE_TICK);
+    loop {
+        tick.tick().await;
+        if clock.observe(connections.is_empty(), Instant::now()) {
+            tracing::info!("无客户端连接超过 {}s，daemon 退休", RETIRE_GRACE.as_secs());
+            let _ = shutdown.send(());
+            return;
+        }
+    }
+}
+
+/// 退休计时器：连续空置判定（纯状态，可单测）。中途任一时刻非空置即重置
+struct RetirementClock {
+    idle_since: Option<Instant>,
+    grace: Duration,
+}
+
+impl RetirementClock {
+    fn new(grace: Duration) -> Self {
+        Self { idle_since: None, grace }
+    }
+
+    /// 喂入当前是否空置；返回是否达到退休条件
+    fn observe(&mut self, idle: bool, now: Instant) -> bool {
+        if !idle {
+            self.idle_since = None;
+            return false;
+        }
+        let since = *self.idle_since.get_or_insert(now);
+        now.duration_since(since) >= self.grace
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 连续空置才退休：中途忙碌重置计时；到点触发
+    #[test]
+    fn clock_requires_continuous_idle() {
+        let grace = Duration::from_secs(60);
+        let mut c = RetirementClock::new(grace);
+        let t0 = Instant::now();
+        assert!(!c.observe(true, t0));
+        assert!(!c.observe(true, t0 + Duration::from_secs(59)));
+        // 中途有过活动：计时重置
+        assert!(!c.observe(false, t0 + Duration::from_secs(59)));
+        assert!(!c.observe(true, t0 + Duration::from_secs(60)));
+        assert!(c.observe(true, t0 + Duration::from_secs(120)));
+    }
 }

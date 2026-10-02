@@ -28,18 +28,33 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         Span::styled(" ⊞ ", Style::default().fg(theme::accent())),
         Span::styled(
             format!("计划 {done}/{total}"),
-            Style::default().fg(theme::text()).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme::text())
+                .add_modifier(Modifier::BOLD),
         ),
     ];
+    // 三态：有 in_progress → 当前步（按列宽截断）；全部 done → 完成；
+    // 否则（0 个 in_progress 且未全完，update_plan 允许）→ 中性「待推进」。
+    // 此前无 in_progress 一律报「全部完成」——把未完成显示成完成
     match current {
         Some(step) => {
             spans.push(Span::styled(" — ", Style::default().fg(theme::inactive())));
-            spans.push(Span::styled(step.to_string(), Style::default().fg(theme::accent())));
+            let budget = (area.width as usize).saturating_sub(24).max(8);
+            spans.push(Span::styled(
+                super::text::truncate_width(step, budget),
+                Style::default().fg(theme::accent()),
+            ));
         }
-        None => {
+        None if done == total => {
             spans.push(Span::styled(
                 "（全部完成）",
                 Style::default().fg(theme::success()),
+            ));
+        }
+        None => {
+            spans.push(Span::styled(
+                "（待推进）",
+                Style::default().fg(theme::inactive()),
             ));
         }
     }

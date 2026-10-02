@@ -27,7 +27,6 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     BuiltinCommand { name: "/status", desc: "Session status summary" },
     BuiltinCommand { name: "/compact", desc: "Compact context now" },
     BuiltinCommand { name: "/permissions", desc: "Show permission rules" },
-    BuiltinCommand { name: "/agents", desc: "List sub-agents" },
     BuiltinCommand { name: "/rewind", desc: "Undo agent edits (snapshots)" },
     BuiltinCommand { name: "/search", desc: "Search this session's history" },
     BuiltinCommand { name: "/diff", desc: "Show working-dir changes" },

@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
 
-use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::event::{AgentEvent, Phase};
+use wem_protocol::permission::ApprovalDecision;
+use wem_protocol::session::SessionRoster;
 
-use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, format_args_json};
+use crate::app::{App, AppPhase, ChatEntry};
 
 /// 取消硬超时：Cancelling 超过此时长仍未收到 Done/Error，强制回 Idle
 /// （abort RPC 可能丢失，不能让 UI 永远停在 Cancelling）
@@ -18,88 +19,158 @@ const CANCEL_FORCE_IDLE: Duration = Duration::from_secs(8);
 /// 未恢复——放弃本 loop（否则 UI 永久停在等待态）
 const DISCONNECT_GIVEUP: Duration = Duration::from_secs(15);
 
+/// 排空 broadcast 接收端：Lagged 跳过、Closed 置 None。三条事件流
+///（主对话 / roster / 子 agent）共用同一份判定——此前同段循环写了三遍，
+/// 改一处判定要同步三处
+fn drain_rx<T: Clone>(rx: &mut Option<broadcast::Receiver<T>>) -> Vec<T> {
+    let Some(r) = rx.as_mut() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    loop {
+        match r.try_recv() {
+            Ok(v) => out.push(v),
+            Err(broadcast::error::TryRecvError::Empty) => break,
+            Err(broadcast::error::TryRecvError::Closed) => {
+                *rx = None;
+                break;
+            }
+            Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+        }
+    }
+    out
+}
+
 impl App {
     pub(crate) fn poll_agent_events(&mut self) {
         self.check_cancel_timeout();
         self.check_connection_lost();
         // 主 agent 事件（主对话流）
-        let events: Vec<AgentEvent> = match &mut self.agent.rx {
-            Some(rx) => {
-                let mut collected = Vec::new();
-                loop {
-                    match rx.try_recv() {
-                        Ok(event) => collected.push(event),
-                        Err(broadcast::error::TryRecvError::Empty) => break,
-                        Err(broadcast::error::TryRecvError::Closed) => { self.agent.rx = None; break; }
-                        Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
-                    }
-                }
-                collected
-            }
-            None => Vec::new(),
-        };
+        let events: Vec<AgentEvent> = drain_rx(&mut self.agent.rx);
         if !events.is_empty() {
             // 事件到达必重绘（空闲态的 SystemNotice 推送也要显示出来——
             // 空闲 tick 不重绘，靠这个标记唤醒绘制）
             self.needs_redraw = true;
-            for event in events { self.handle_agent_event(event); }
+            for event in events {
+                self.handle_agent_event(event);
+            }
         }
         // 子 agent 事件（观察流）
         self.poll_sub_agent_events();
+        // roster 推送（执行单元条）
+        self.poll_roster_push();
+    }
+
+    /// roster 推送：替换本地名册（条的数据源；过滤当前会话）
+    fn poll_roster_push(&mut self) {
+        let pushes: Vec<(String, SessionRoster)> = drain_rx(&mut self.agent.roster_rx);
+        let sid = self.agent.session_id.clone();
+        for (session_id, roster) in pushes {
+            if session_id == sid {
+                // 名册摘要回填子 agent 卡（派发参数不进事件流，id 占位在这里
+                // 换成任务描述）
+                for e in &roster.sub_agents {
+                    if e.summary.is_empty() {
+                        continue;
+                    }
+                    let summary = e.summary.clone();
+                    self.main.chat.update_sub_agent(&e.id, |card| {
+                        if let ChatEntry::SubAgentCard { summary: s, .. } = card
+                            && *s != summary
+                        {
+                            *s = summary;
+                            return true;
+                        }
+                        false
+                    });
+                }
+                self.units.apply_roster(roster);
+                self.needs_redraw = true;
+            }
+        }
     }
 
     /// 子 agent 实时事件：追加缓冲 + 主对话插「派发 / 结束」提示条。
-    /// 过程文字不进主对话（只在 /agents 二级视图可见）
+    /// 过程文字不进主对话（只在观察视图可见）
     fn poll_sub_agent_events(&mut self) {
-        let sub_events: Vec<(String, AgentEvent)> = match &mut self.agent.sub_rx {
-            Some(rx) => {
-                let mut collected = Vec::new();
-                loop {
-                    match rx.try_recv() {
-                        Ok(e) => collected.push(e),
-                        Err(broadcast::error::TryRecvError::Empty) => break,
-                        Err(broadcast::error::TryRecvError::Closed) => { self.agent.sub_rx = None; break; }
-                        Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
-                    }
-                }
-                collected
-            }
-            None => Vec::new(),
-        };
-        if sub_events.is_empty() { return; }
+        let sub_events: Vec<(String, AgentEvent)> = drain_rx(&mut self.agent.sub_rx);
+        if sub_events.is_empty() {
+            return;
+        }
         self.needs_redraw = true;
         for (agent_id, event) in sub_events {
-            // 首次见到该 agent 的事件 → 派发提示条（防重）
-            if self.sub_agents.notified.insert(agent_id.clone()) {
-                self.push_notice(format!("↳ 子 agent [{agent_id}] 已派发"));
+            // 还没这个 agent 的卡 → 建一张（卡片自己就是「见过」的记录，
+            // 不另存集合：另存一份的下场是落定时清掉、下一个事件又建成新卡，
+            // 复活逻辑永远轮不到，同一个 agent 每轮多出一张卡）
+            if !self.main.chat.has_sub_agent_card(&agent_id) {
+                // 摘要优先就地取本地名册（推送可能在这卡建立之前到过——
+                // 回填窗口会错过，曾出现卡片一直是短 id 的情况）
+                let short = &agent_id[..8.min(agent_id.len())];
+                let roster_summary = self
+                    .units
+                    .roster
+                    .as_ref()
+                    .and_then(|r| r.sub_agents.iter().find(|e| e.id == agent_id))
+                    .map(|e| e.summary.clone())
+                    .filter(|s| !s.is_empty());
+                self.main.chat.push_entry(ChatEntry::SubAgentCard {
+                    id: agent_id.clone(),
+                    summary: roster_summary.unwrap_or_else(|| format!("子 agent {short}")),
+                    done: false,
+                    failed: false,
+                    tool_count: 0,
+                    last_action: "初始化…".into(),
+                    started: Instant::now(),
+                });
             }
-            let buf = self.sub_agents.buffers.entry(agent_id.clone()).or_default();
-            let settled = crate::app::sub_agents::agent_event_append(buf, &event);
+            // 对话内容进子视图（与主对话同一投影）；落定收尾另记
+            let settled = matches!(event, AgentEvent::RunSettled | AgentEvent::Error { .. });
+            let failed = matches!(event, AgentEvent::Error { .. });
+            // 卡片随事件原地更新：落定转终态；工具事件记计数与最近动作；
+            // 其余事件唤醒（待机卡收到新事件即转回运行态）
             if settled {
-                // 落定：结束提示条 + 解除派发标记（同一 id 可再次派发）
-                self.sub_agents.notified.remove(&agent_id);
-                self.push_notice(format!("↳ 子 agent [{agent_id}] 已结束"));
+                self.main.chat.sub_agent_settle(&agent_id, failed);
+            } else {
+                match &event {
+                    AgentEvent::ToolCallBegin { name, .. } => {
+                        self.main.chat.sub_agent_tool_begin(&agent_id, name)
+                    }
+                    AgentEvent::ToolCallEnd { summary, .. } => {
+                        self.main.chat.sub_agent_tool_end(&agent_id, summary)
+                    }
+                    _ => {
+                        self.main.chat.sub_agent_revive(&agent_id);
+                    }
+                }
+            }
+            let view = self.units.views.entry(agent_id.clone()).or_default();
+            view.chat.apply_event(&event);
+            if settled {
+                view.chat.finalize_streaming();
+                view.chat.push_entry(ChatEntry::SystemInfo {
+                    text: "（本轮结束）".into(),
+                });
             }
         }
     }
 
-    /// 主对话插提示条（对齐 SystemNotice 的插入时机：流式非空时不打断，
-    /// 插在流式缓冲之前）
-    fn push_notice(&mut self, text: String) {
-        if self.chat.streaming_text.is_empty() && self.chat.streaming_thinking.is_empty() {
-            self.chat.finalize_streaming();
+    /// 收尾本轮计时：耗时记进 footer 状态区（不再往主对话流插
+    /// 「── 历时 X ──」分隔线——回执类信息不进主流程）
+    fn finish_run_timing(&mut self) {
+        self.run_had_tools = false;
+        if let Some(started) = self.run_started.take() {
+            self.last_run_elapsed = Some(started.elapsed());
         }
-        self.chat.push_entry(ChatEntry::SystemInfo { text });
     }
 
     fn check_cancel_timeout(&mut self) {
         if self.phase == AppPhase::Cancelling
             && let Some(started) = self.agent.cancel_started
-                && started.elapsed() > CANCEL_FORCE_IDLE {
-                    self.phase = AppPhase::Idle;
-                    self.agent.rx = None;
-                    self.agent.cancel_started = None;
-                }
+            && started.elapsed() > CANCEL_FORCE_IDLE
+        {
+            self.phase = AppPhase::Idle;
+            self.agent.cancel_started = None;
+        }
     }
 
     /// loop 进行中断联兜底：事件推送与连接解耦后，重连成功即接上事件流
@@ -109,85 +180,119 @@ impl App {
     fn check_connection_lost(&mut self) {
         let waiting = matches!(
             self.phase,
-            AppPhase::Thinking | AppPhase::Streaming | AppPhase::ExecutingTools | AppPhase::WaitingPermission
+            AppPhase::Thinking
+                | AppPhase::Streaming
+                | AppPhase::ExecutingTools
+                | AppPhase::WaitingPermission
+                | AppPhase::WaitingQuestion
         );
         if !waiting || self.agent.client.connected() {
             self.agent.disconnected_since = None;
             return;
         }
-        let started = *self.agent.disconnected_since.get_or_insert_with(Instant::now);
+        let started = *self
+            .agent
+            .disconnected_since
+            .get_or_insert_with(Instant::now);
         if started.elapsed() > DISCONNECT_GIVEUP {
-            self.chat.finalize_streaming();
-            self.chat.push_entry(ChatEntry::Error {
+            self.main.chat.finalize_streaming();
+            self.main.chat.push_entry(ChatEntry::Error {
                 text: "连接中断，回复已停止（重连后可继续对话）".into(),
             });
-            self.agent.rx = None;
             self.agent.disconnected_since = None;
             self.phase = AppPhase::Idle;
         }
     }
 
     fn handle_agent_event(&mut self, event: AgentEvent) {
+        // 对话内容一律投影，取消中也不例外——取消期间到达的收尾文本与工具卡
+        // 都该看得见。此前取消态在投影**之前**就 return：那些事件连卡都建不出来，
+        // 随后的 ToolCallEnd 找不到卡只能静默丢弃；而且「什么算对话事件」就
+        // 变成了两处判断（apply_event 的域 + 这段白名单）
+        self.main.chat.apply_event(&event);
         if self.phase == AppPhase::Cancelling {
+            // 取消中只认终局事件：其余**编排副作用**（推进阶段、弹审批/提问
+            // 浮层）不做——取消是用户发起的，不该被半路事件改回别的状态
             match event {
-                AgentEvent::RunSettled => { self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; }
-                AgentEvent::Error { message } => { self.chat.push_entry(ChatEntry::Error { text: message }); self.phase = AppPhase::Idle; self.agent.rx = None; self.agent.cancel_started = None; }
+                AgentEvent::RunSettled => {
+                    self.phase = AppPhase::Idle;
+                    self.agent.cancel_started = None;
+                }
+                AgentEvent::Error { message } => {
+                    self.main
+                        .chat
+                        .push_entry(ChatEntry::Error { text: message });
+                    self.phase = AppPhase::Idle;
+                    self.agent.cancel_started = None;
+                }
                 _ => {}
             }
             return;
         }
+        // 对话内容投影（文本 / 思考 / 工具调用系）——与子 agent 观察视图
+        // 共用同一份（ChatState::apply_event：两处渲染同一结构，投影同源）
         match event {
             // 流式输出不再强制跳底：用户翻看过历史时，新内容从底部增长、
             // 视图保持原位（已在底部则渲染层继续贴底跟随）
-            AgentEvent::TextDelta { text } => { self.chat.streaming_text.push_str(&text); self.phase = AppPhase::Streaming; }
-            AgentEvent::ThinkingDelta { text } => { self.chat.streaming_thinking.push_str(&text); }
-            AgentEvent::ToolCallBegin { id, name, args } => {
-                let args_str = format_args_json(&args);
-                let summary = if args_str.len() > 80 { format!("{}...", &args_str[..args_str.floor_char_boundary(80)]) } else { args_str };
-                self.chat.finalize_streaming();
-                self.chat.push_entry(ChatEntry::ToolCard {
-                    id, name, args_summary: summary,
-                    status: ToolCallStatus::Running, result: None,
-                    summary: None, progress: None,
-                    started: std::time::Instant::now(),
-                });
+            AgentEvent::TextDelta { .. } => self.phase = AppPhase::Streaming,
+            AgentEvent::ToolCallBegin { .. } => {
                 self.phase = AppPhase::ExecutingTools;
+                self.run_had_tools = true;
             }
-            AgentEvent::ToolProgress { call_id, text } => {
-                // 工具执行中的进度（emit 出口）：写进对应卡的进度行，不进消息流
-                self.chat.set_tool_progress(&call_id, text);
-            }
-            AgentEvent::ToolCallEnd { id, result_summary, summary, is_error } => {
-                // 摘要直接用工具自报的 summary（客户端不按工具名分派；
-                // 历史重建的卡没有 summary，渲染层退回按名计算）
-                self.chat.finish_tool(&id, result_summary, is_error, summary);
-            }
+            AgentEvent::ThinkingDelta { .. }
+            | AgentEvent::ToolProgress { .. }
+            | AgentEvent::ToolCallEnd { .. } => {}
             // 单 loop 结束：UI 无动作；事件为 hook/扩展提供 loop 边界信号
             AgentEvent::LoopEnd => {}
-            AgentEvent::StepProgress { step, max_steps } => { self.chat.step = step; self.chat.max_steps = max_steps; }
-            AgentEvent::PhaseChanged { phase } => {
-                match phase {
-                    Phase::PreparingStep => self.phase = AppPhase::Thinking,
-                    Phase::StreamingModel => self.phase = AppPhase::Streaming,
-                    Phase::ExecutingTools => self.phase = AppPhase::ExecutingTools,
-                    _ => {}
-                }
+            // 排队可见性：维护排队列表（Alt+↑ 撤回编辑的数据源）
+            AgentEvent::InputQueued { id, text } => {
+                self.agent.queued_inputs.push((id, text));
             }
+            AgentEvent::InputClaimed { id } => {
+                self.agent.queued_inputs.retain(|(qid, _)| qid != &id);
+            }
+            AgentEvent::StepProgress { step, max_steps } => {
+                self.main.chat.step = step;
+                self.main.chat.max_steps = max_steps;
+            }
+            AgentEvent::PhaseChanged { phase } => match phase {
+                Phase::PreparingStep => self.phase = AppPhase::Thinking,
+                Phase::StreamingModel => self.phase = AppPhase::Streaming,
+                Phase::ExecutingTools => self.phase = AppPhase::ExecutingTools,
+                _ => {}
+            },
             // 权限审批必须强制跳底：不跳用户看不到审批提示，
             // 对话会卡在 WaitingPermission 无法继续
-            AgentEvent::PermissionRequired { tool_name, args, message, suggestions, .. } => {
+            AgentEvent::PermissionRequired {
+                tool_name,
+                args,
+                message,
+                reason,
+                suggestions,
+                ..
+            } => {
                 self.phase = AppPhase::WaitingPermission;
                 self.agent.pending_approval = None;
                 self.agent.pending_permission_ctx = Some(super::PendingPermissionCtx {
                     tool_name,
                     args,
                     message: message.clone(),
+                    reason: reason.clone(),
                     suggestions,
                 });
-                self.chat.push_entry(ChatEntry::SystemInfo { text: format!("🔑 {}", message) });
-                self.scroll.auto_follow = true;
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: format!("🔑 {}", message),
+                });
+                self.main.scroll.auto_follow = true;
             }
-            AgentEvent::Usage { input_tokens, output_tokens, context_used, context_max, compact, by_source } => {
+            AgentEvent::Usage {
+                input_tokens,
+                output_tokens,
+                context_used,
+                context_max,
+                compact,
+                by_source,
+            } => {
                 self.env.total_input_tokens += input_tokens as u64;
                 self.env.total_output_tokens += output_tokens as u64;
                 self.env.context_used = context_used;
@@ -198,10 +303,14 @@ impl App {
             AgentEvent::SystemNotice { text } => {
                 // 系统提示（后台任务完成等）即时显示。流式缓冲非空时不 finalize——
                 // 通知插在消息流中间即可，回复继续在缓冲里流（否则被切成两段）
-                if self.chat.streaming_text.is_empty() && self.chat.streaming_thinking.is_empty() {
-                    self.chat.finalize_streaming();
+                if self.main.chat.streaming_text.is_empty()
+                    && self.main.chat.streaming_thinking.is_empty()
+                {
+                    self.main.chat.finalize_streaming();
                 }
-                self.chat.push_entry(ChatEntry::SystemInfo { text: format!("ℹ {text}") });
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: format!("ℹ {text}"),
+                });
             }
             // 计划更新：存下全量计划，输入框上方渲染进度行（不进消息流）
             AgentEvent::PlanUpdated { plan } => {
@@ -216,28 +325,32 @@ impl App {
                     answers: Vec::new(),
                     cursor: 0,
                 });
-                self.scroll.auto_follow = true;
+                self.main.scroll.auto_follow = true;
             }
             AgentEvent::RunSettled => {
-                self.chat.finalize_streaming();
+                self.main.chat.finalize_streaming();
+                self.finish_run_timing();
                 self.phase = AppPhase::Idle;
-                self.agent.rx = None;
                 self.agent.cancel_started = None;
             }
             AgentEvent::Error { message } => {
-                self.chat.finalize_streaming();
-                self.chat.push_entry(ChatEntry::Error { text: message });
+                self.main.chat.finalize_streaming();
+                self.main
+                    .chat
+                    .push_entry(ChatEntry::Error { text: message });
+                self.finish_run_timing();
                 self.phase = AppPhase::Idle;
-                self.agent.rx = None;
                 self.agent.cancel_started = None;
             }
         }
     }
 
     pub async fn send_pending_message(&mut self) {
-        let Some(text) = self.agent.pending_message.take() else { return };
+        let Some(text) = self.agent.pending_message.take() else {
+            return;
+        };
         // 用户主动发送自己的消息：跟随到自己的消息（区别于"新内容被动到达"）
-        self.scroll.auto_follow = true;
+        self.main.scroll.auto_follow = true;
         // @图片路径 → 附件（TUI 的多模态入口：终端没有拖拽/剪贴板图通道，
         // 文本路径是唯一入口）；拆出的 token 不再进消息文本
         let (text, attachments) = super::split_image_refs(&text, &self.env.working_dir);
@@ -250,73 +363,171 @@ impl App {
         // 环境信息（IDE/权限模式/git/工作目录）不再拼进消息文本——历史污染。
         // IDE 上下文经 update_context 进 ContextManager 环境层；其余由服务端采集
         // （初始快照进 system，变化走 <environment-update> 消息注入）。
-        let ide_context = crate::ide_context::fetch_ide_context(&self.env.working_dir.to_string_lossy()).await;
+        let ide_context =
+            crate::ide_context::fetch_ide_context(&self.env.working_dir.to_string_lossy()).await;
         if let Some(ide) = &ide_context {
             use wem_protocol::injection::ContextFragment as _;
-            let _ = self.agent.client.update_context(
-                &self.agent.session_id,
-                &wem_protocol::session::UserContext { ide_context: Some(ide.render()) },
-            ).await;
+            let _ = self
+                .agent
+                .client
+                .update_context(
+                    &self.agent.session_id,
+                    &wem_protocol::session::UserContext {
+                        ide_context: Some(ide.render()),
+                    },
+                )
+                .await;
         }
         // 唯一 request_id：daemon 按它做幂等去重（重发同 id 幂等重试），
         // 每条消息必须换新 id——复用常量会让第二条消息起全部被判重复拒绝
         self.agent.request_seq += 1;
         let request_id = format!("cli-{}", self.agent.request_seq);
-        match self.agent.client.start_chat(&self.agent.session_id, &text, &request_id, attachments).await {
+        match self
+            .agent
+            .client
+            .start_chat(&self.agent.session_id, &text, &request_id, attachments)
+            .await
+        {
             // 忙时投递（服务端入队）会返回新订阅——保留现有接收端不换：
             // 换新订阅会丢掉替换瞬间还在管道里的事件（视觉上少几帧流式）
             Ok(rx) => {
+                self.run_started = Some(Instant::now());
+                self.run_had_tools = false;
                 if self.agent.rx.is_none() {
                     self.agent.rx = Some(rx);
                 }
             }
             Err(e) => {
-                self.chat.push_entry(ChatEntry::Error { text: format!("Failed to start chat: {}", e) });
+                self.main.chat.push_entry(ChatEntry::Error {
+                    text: format!("启动对话失败：{e}"),
+                });
                 self.phase = AppPhase::Idle;
             }
         }
     }
 
     pub async fn send_pending_approval(&mut self) {
-        let Some(decision) = self.agent.pending_approval.take() else { return };
+        let Some(decision) = self.agent.pending_approval.take() else {
+            return;
+        };
         let label = match &decision {
             ApprovalDecision::AllowOnce => "✓ 已允许".to_string(),
             ApprovalDecision::AllowAlways { .. } => "✓ 已允许（始终）".to_string(),
             ApprovalDecision::Deny => "✗ 已拒绝".to_string(),
             ApprovalDecision::DenyAlways { .. } => "✗ 已拒绝（始终）".to_string(),
         };
-        self.agent.pending_permission_ctx = None;
         self.phase = AppPhase::ExecutingTools;
-        match self.agent.client.resolve_permission(&self.agent.session_id, &decision).await {
-            Ok(()) => self.chat.push_entry(ChatEntry::SystemInfo { text: label }),
-            Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("审批失败：{}", e) }),
+        match self
+            .agent
+            .client
+            .resolve_permission(&self.agent.session_id, &decision)
+            .await
+        {
+            Ok(()) => {
+                self.agent.pending_permission_ctx = None;
+                self.main
+                    .chat
+                    .push_entry(ChatEntry::SystemInfo { text: label });
+            }
+            Err(e) => {
+                // 回退等待态并保留上下文：用户可重试（此前只推一条错误，
+                // 界面永久停在 working、光标隐藏、快 tick 空转）
+                self.phase = AppPhase::WaitingPermission;
+                self.agent.pending_approval = Some(decision);
+                self.main.chat.push_entry(ChatEntry::Error {
+                    text: format!("审批失败：{e}（可重按）"),
+                });
+            }
         }
     }
 
     /// 发送提问的回答（tick 消费 pending_question_answer）
     pub async fn send_pending_question(&mut self) {
         use super::agent_comm::QuestionAnswer;
-        let Some(answer) = self.agent.pending_question_answer.take() else { return };
-        self.agent.pending_question = None;
-        self.phase = AppPhase::ExecutingTools;
+        let Some(answer) = self.agent.pending_question_answer.take() else {
+            return;
+        };
         let (answers, label) = match &answer {
             QuestionAnswer::Picked(a) => (Some(a.clone()), format!("✓ 已回答（{} 问）", a.len())),
             QuestionAnswer::Dismissed => (None, "（跳过提问）".to_string()),
         };
-        match self.agent.client.resolve_question(&self.agent.session_id, answers).await {
-            Ok(()) => self.chat.push_entry(ChatEntry::SystemInfo { text: label }),
-            Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("回答失败：{}", e) }),
+        self.phase = AppPhase::ExecutingTools;
+        match self
+            .agent
+            .client
+            .resolve_question(&self.agent.session_id, answers)
+            .await
+        {
+            Ok(()) => {
+                self.agent.pending_question = None;
+                self.main
+                    .chat
+                    .push_entry(ChatEntry::SystemInfo { text: label });
+            }
+            Err(e) => {
+                // 回退提问浮层：答案保留在 pending_question_answer，可重试
+                self.phase = AppPhase::WaitingQuestion;
+                self.agent.pending_question_answer = Some(answer);
+                self.main.chat.push_entry(ChatEntry::Error {
+                    text: format!("回答失败：{e}（可重按）"),
+                });
+            }
         }
     }
 
+    /// 撤回全部排队输入（Alt+↑）：逐条调 dequeue RPC 取回文本，追加进
+    /// 输入框（不覆盖现有草稿）。已被消费的条目静默跳过
+    pub async fn apply_pending_dequeue(&mut self) {
+        if !self.agent.pending_dequeue_all {
+            return;
+        }
+        self.agent.pending_dequeue_all = false;
+        let mut texts = Vec::new();
+        for (id, _) in self.agent.queued_inputs.clone() {
+            if let Ok(t) = self
+                .agent
+                .client
+                .dequeue_input(&self.agent.session_id, &id)
+                .await
+            {
+                texts.push(t);
+            }
+        }
+        if texts.is_empty() {
+            return;
+        }
+        let joined = texts.join(
+            "
+
+",
+        );
+        self.input.insert_text(&joined);
+        self.agent.queued_inputs.clear();
+        self.main.chat.push_entry(ChatEntry::SystemInfo {
+            text: format!(
+                "已取回 {} 条排队消息（在输入框，可编辑后重发）",
+                texts.len()
+            ),
+        });
+    }
+
     pub async fn apply_pending_model(&mut self) {
-        let Some(model) = self.agent.pending_model.take() else { return };
-        match self.agent.client.set_session_model(&self.agent.session_id, &model).await {
+        let Some(model) = self.agent.pending_model.take() else {
+            return;
+        };
+        match self
+            .agent
+            .client
+            .set_session_model(&self.agent.session_id, &model)
+            .await
+        {
             Ok(()) => {
                 self.env.model = model.clone();
-                self.chat.push_entry(ChatEntry::SystemInfo { text: format!("✓ 模型切换 → {}", model) });
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: format!("✓ 模型切换 → {}", model),
+                });
             }
-            Err(e) => self.chat.push_entry(ChatEntry::Error { text: e }),
+            Err(e) => self.main.chat.push_entry(ChatEntry::Error { text: e }),
         }
     }
 }

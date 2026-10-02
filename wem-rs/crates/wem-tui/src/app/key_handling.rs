@@ -8,78 +8,164 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use wem_protocol::permission::ApprovalDecision;
 
-use crate::app::{App, AppPhase, AppView, ChatEntry, OverlayKind};
 use crate::app::docs_state::DocsMode;
+use crate::app::{App, AppPhase, AppView, ChatEntry, Modal, OverlayKind};
 
 impl App {
-    pub fn handle_key(&mut self, key: KeyEvent) -> bool {
+    pub fn handle_key(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             self.handle_ctrl_c();
-            return true;
+            return;
+        }
+        // 浮层 / 审批 / 提问挂起时按键归它们（模态交互优先）。判据与
+        // 「输入框能不能打字」同一个（App::modal）——各列一遍必漂移
+        match self.modal() {
+            Some(Modal::Picker) => {
+                self.handle_picker_key(key);
+                return;
+            }
+            Some(Modal::Approval) => {
+                self.handle_approval_key(key);
+                return;
+            }
+            Some(Modal::Question) => {
+                self.handle_question_key(key);
+                return;
+            }
+            None => {}
+        }
+        // 执行单元环：Ctrl+←/→ 切换观察视图、Ctrl+X 终止当前单元。
+        // 在常规态与 Docs 视图下都可用（从文档直接入环）
+        if self.handle_observe_key(key) {
+            return;
         }
         if self.view == AppView::Docs {
-            self.pending_docs_key = Some(key);
-            return true;
-        }
-        if self.phase == AppPhase::Picking {
-            self.handle_picker_key(key);
-            return true;
-        }
-        if self.phase == AppPhase::WaitingPermission {
-            self.handle_approval_key(key);
-            return true;
-        }
-        if self.phase == AppPhase::WaitingQuestion {
-            self.handle_question_key(key);
-            return true;
+            self.pending_docs_keys.push_back(key);
+            return;
         }
 
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
 
-        // 命令输入期间：懒刷新自定义命令（mtime 签名一致时零读盘）
-        if self.phase == AppPhase::Idle && self.input.text.starts_with('/') {
+        // 命令输入期间：懒刷新自定义命令。1 秒节流——目录 read_dir + 每
+        // 文件 stat 是文件系统调用，不该每个按键都做（签名比对省的是解析，
+        // 目录枚举省不掉）
+        if self.input_editable()
+            && self.input.text.starts_with('/')
+            && self
+                .custom_cmds_checked_at
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1))
+        {
             self.refresh_custom_commands();
+            self.custom_cmds_checked_at = Some(std::time::Instant::now());
         }
 
         // ── 行编辑快捷键（Ctrl/Alt 组合优先于字符插入）──
         if ctrl && !alt {
             match key.code {
-                KeyCode::Char('a') => { self.input.move_home(); return true; }
-                KeyCode::Char('e') => { self.input.move_end(); return true; }
-                KeyCode::Char('u') => { self.input.delete_to_line_start(); return true; }
-                KeyCode::Char('k') => { self.input.delete_to_line_end(); return true; }
-                KeyCode::Char('w') => { self.input.delete_word_back(); return true; }
-                KeyCode::Char('r') => { self.open_history_search(); return true; }
-                KeyCode::Home => { self.input.move_box_home(); return true; }
-                KeyCode::End => { self.input.move_box_end(); return true; }
+                KeyCode::Char('a') => {
+                    self.input.move_home();
+                    return;
+                }
+                KeyCode::Char('e') => {
+                    self.input.move_end();
+                    return;
+                }
+                KeyCode::Char('u') => {
+                    self.input.delete_to_line_start();
+                    return;
+                }
+                KeyCode::Char('k') => {
+                    self.input.delete_to_line_end();
+                    return;
+                }
+                KeyCode::Char('w') => {
+                    self.input.delete_word_back();
+                    return;
+                }
+                KeyCode::Char('r') => {
+                    self.open_history_search();
+                    return;
+                }
+                KeyCode::Char('o') => {
+                    // 全部展开/收起（键盘用户看工具全文与 diff 的通路）
+                    if let Some(chat) = self.active_chat_mut() {
+                        chat.all_expanded = !chat.all_expanded;
+                        self.needs_redraw = true;
+                    }
+                    return;
+                }
+                // 草稿为空时 Ctrl+Home/End 让给聊天流（跳最早 / 跳最新——
+                // 纯键盘用户此前回底只有鼠标那个浮动按钮一条路）
+                KeyCode::Home => {
+                    if self.input.text.is_empty() {
+                        self.scroll_to_top();
+                    } else {
+                        self.input.move_box_home();
+                    }
+                    return;
+                }
+                KeyCode::End => {
+                    if self.input.text.is_empty() {
+                        self.scroll_to_bottom();
+                    } else {
+                        self.input.move_box_end();
+                    }
+                    return;
+                }
                 _ => {}
             }
         }
         if alt && !ctrl {
             match key.code {
-                KeyCode::Char('b') => { self.input.move_word_left(); return true; }
-                KeyCode::Char('f') => { self.input.move_word_right(); return true; }
-                KeyCode::Backspace => { self.input.delete_word_back(); return true; }
+                KeyCode::Char('b') => {
+                    self.input.move_word_left();
+                    return;
+                }
+                KeyCode::Char('f') => {
+                    self.input.move_word_right();
+                    return;
+                }
+                KeyCode::Backspace => {
+                    self.input.delete_word_back();
+                    return;
+                }
+                // Alt+↑：取回排队的输入（Pi 的 edit-queued 范式）
+                KeyCode::Up => {
+                    if !self.agent.queued_inputs.is_empty() {
+                        self.agent.pending_dequeue_all = true;
+                    }
+                    return;
+                }
                 _ => {}
             }
         }
 
         match key.code {
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => self.input.insert_newline(),
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.input.insert_newline()
+            }
             KeyCode::Enter => self.submit_input(),
             // ?：输入为空时打开帮助浮层；输入中是普通字符
-            KeyCode::Char('?') if self.phase == AppPhase::Idle && self.input.text.is_empty() => {
+            KeyCode::Char('?') if self.input_editable() && self.input.text.is_empty() => {
                 self.open_help_overlay();
             }
             // 字符插入 / 删除：输入变了，命令浮层选中重置回第一项（用户
             // 重新打字时视线预期在顶部——选中位置保留会执行「不是看着的那条」）
+            // 未绑定的 Ctrl 组合（Ctrl+D/N/P/L…，终端送成 Char+CONTROL）
+            // 不插入字符——已绑定组合在前面白名单里处理过；AltGr 同报
+            // Ctrl+Alt，放行给下面的普通插入
+            KeyCode::Char(_)
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) => {}
             KeyCode::Char(c) => {
                 self.input.insert_char(c);
                 self.input.cmd_selected = 0;
             }
-            KeyCode::Tab if self.phase == AppPhase::Idle && self.input.text.starts_with('/') => self.complete_command(),
-            KeyCode::Tab if self.phase == AppPhase::Idle && !self.input.text.starts_with('/') => {
+            KeyCode::Tab if self.input_editable() && self.input.text.starts_with('/') => {
+                self.complete_command()
+            }
+            KeyCode::Tab if self.input_editable() && !self.input.text.starts_with('/') => {
                 self.pending_docs_refresh = true;
                 self.docs.status.clear();
                 self.docs.new_title_active = false;
@@ -98,37 +184,45 @@ impl App {
             KeyCode::Right => self.input.move_right(),
             KeyCode::Home => self.input.move_home(),
             KeyCode::End => self.input.move_end(),
-            KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => self.scroll.scroll_up(1),
-            KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => self.scroll.scroll_down(1),
-            KeyCode::PageUp => self.scroll.scroll_up(10),
-            KeyCode::PageDown => self.scroll.scroll_down(10),
+            KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => self.scroll_up_view(1),
+            KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.scroll_down_view(1)
+            }
+            KeyCode::PageUp => self.scroll_up_view(10),
+            KeyCode::PageDown => self.scroll_down_view(10),
             // ↑：多行输入内先跨行移动；首行才转命令菜单/历史（对齐 Claude Code）
-            KeyCode::Up if self.phase == AppPhase::Idle => {
+            KeyCode::Up if self.input_editable() => {
                 if !self.input.move_up() {
-                    if self.input.text.starts_with('/') { self.move_cmd_selection(true) } else { self.input.history_prev() }
+                    if self.input.text.starts_with('/') {
+                        self.move_cmd_selection(true)
+                    } else {
+                        self.input.history_prev()
+                    }
                 }
             }
             // ↓：同上（末行才转）
-            KeyCode::Down if self.phase == AppPhase::Idle
-                && !self.input.move_down() => {
-                    if self.input.text.starts_with('/') { self.move_cmd_selection(false) } else { self.input.history_next() }
+            KeyCode::Down if self.input_editable() && !self.input.move_down() => {
+                if self.input.text.starts_with('/') {
+                    self.move_cmd_selection(false)
+                } else {
+                    self.input.history_next()
                 }
+            }
             _ => {}
         }
-        true
     }
 
     /// 粘贴事件（bracketed paste 整块到达；多行原样进输入框，不自动执行）。
     /// /config 编辑态例外：粘进当前编辑缓冲（换行替换成空格，字段值单行）
     pub fn handle_paste(&mut self, text: &str) {
-        if self.phase == AppPhase::Picking
+        if self.picker.open
             && self.picker.kind == OverlayKind::Config
             && let Some(buf) = self.config_form.editing.as_mut()
         {
             buf.push_str(&text.replace("\r\n", " ").replace('\n', " "));
             return;
         }
-        self.input.insert_text(text);
+        self.input.insert_paste(text);
     }
 
     /// 浮层按键路由（kind 决定行为）
@@ -137,15 +231,44 @@ impl App {
             OverlayKind::Session => self.handle_session_picker_key(key),
             OverlayKind::Model => self.handle_model_picker_key(key),
             OverlayKind::Help => {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') | KeyCode::Char('q')) {
-                    self.phase = AppPhase::Idle;
+                if matches!(
+                    key.code,
+                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') | KeyCode::Char('q')
+                ) {
+                    self.picker.close();
                 }
             }
             OverlayKind::Config => self.handle_config_key(key),
             OverlayKind::History => self.handle_history_picker_key(key),
-            OverlayKind::Agents => self.handle_agents_key(key),
-            OverlayKind::AgentDetail => self.handle_agent_detail_key(key),
             OverlayKind::Rewind => self.handle_rewind_key(key),
+        }
+    }
+
+    /// 执行单元环键：Ctrl+←/→ 循环切换观察视图（切入即离开 Docs 视图域）、
+    /// Ctrl+X 终止当前观察单元。Alt 组合同样接受——不同终端对 Ctrl+方向键
+    /// 的透传不一致（有的被宿主截获），Alt 作备用。其余键照常路由
+    fn handle_observe_key(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if !ctrl && !alt {
+            return false;
+        }
+        match key.code {
+            KeyCode::Left => {
+                self.units.cycle(-1);
+                self.view = AppView::Chat;
+                true
+            }
+            KeyCode::Right => {
+                self.units.cycle(1);
+                self.view = AppView::Chat;
+                true
+            }
+            KeyCode::Char('x') => {
+                self.units.request_stop();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -165,51 +288,10 @@ impl App {
                 if let Some(item) = self.picker.snapshots.get(self.picker.selected) {
                     self.picker.pending_rewind = Some(item.id.clone());
                 }
-                self.phase = AppPhase::Idle;
+                self.picker.close();
             }
-            KeyCode::Esc => self.phase = AppPhase::Idle,
+            KeyCode::Esc => self.picker.close(),
             _ => {}
-        }
-    }
-
-    /// /agents 全景：导航 + 看过程/输出 + 取消/终止。作用对象按选中段分派
-    ///（子 agent 段 / 长任务段）；拉数据是 async，各键只设 pending，tick 消费
-    fn handle_agents_key(&mut self, key: KeyEvent) {
-        let n = self.sub_agents.selectable_len();
-        match key.code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.sub_agents.selected = self.sub_agents.selected.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                if self.sub_agents.selected + 1 < n {
-                    self.sub_agents.selected += 1;
-                }
-            }
-            KeyCode::Enter => {
-                if let Some(id) = self.sub_agents.selected_sub_agent() {
-                    self.sub_agents.pending_view = Some(id);
-                } else if let Some(id) = self.sub_agents.selected_task() {
-                    self.sub_agents.pending_task_output = Some(id);
-                }
-            }
-            KeyCode::Char('d') => {
-                if let Some(id) = self.sub_agents.selected_sub_agent() {
-                    self.sub_agents.pending_cancel = Some(id);
-                } else if let Some(id) = self.sub_agents.selected_task() {
-                    self.sub_agents.pending_task_terminate = Some(id);
-                }
-            }
-            KeyCode::Esc => self.phase = AppPhase::Idle,
-            _ => {}
-        }
-    }
-
-    /// 二级视图只读：Esc 返回全景
-    fn handle_agent_detail_key(&mut self, key: KeyEvent) {
-        if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
-            self.sub_agents.viewing = None;
-            self.sub_agents.viewing_archive.clear();
-            self.picker.kind = OverlayKind::Agents;
         }
     }
 
@@ -218,10 +300,9 @@ impl App {
         if self.phase != AppPhase::Idle || self.input.history.is_empty() {
             return;
         }
-        self.picker.kind = OverlayKind::History;
         self.picker.history_filter.clear();
         self.picker.selected = 0;
-        self.phase = AppPhase::Picking;
+        self.picker.open(OverlayKind::History);
     }
 
     /// 历史搜索浮层：过滤输入 + 导航 + Enter 填入输入框。
@@ -247,20 +328,26 @@ impl App {
                 }
             }
             KeyCode::Enter => {
-                if let Some(idx) = self.picker.filtered_history(&self.input.history).get(self.picker.selected).copied()
+                if let Some(idx) = self
+                    .picker
+                    .filtered_history(&self.input.history)
+                    .get(self.picker.selected)
+                    .copied()
                     && let Some(text) = self.input.history.get(idx)
                 {
                     self.input.text = text.clone();
-                    self.input.cursor = self.input.char_count();
+                    self.input.cursor = self.input.text.len();
                     self.input.history_index = 0;
-                    self.phase = AppPhase::Idle;
+                    self.picker.close();
                 }
             }
             KeyCode::Backspace => {
                 self.picker.history_filter.pop();
                 self.picker.selected = 0;
             }
-            KeyCode::Esc => self.phase = AppPhase::Idle,
+            KeyCode::Esc => self.picker.close(),
+            // 未绑定的 Ctrl 组合不进过滤词（同主输入的守卫）
+            KeyCode::Char(_) if key.modifiers.contains(KeyModifiers::CONTROL) => {}
             KeyCode::Char(c) => {
                 self.picker.history_filter.push(c);
                 self.picker.selected = 0;
@@ -307,7 +394,7 @@ impl App {
                 self.picker.filter.pop();
                 self.picker.selected = 0;
             }
-            KeyCode::Esc => self.phase = AppPhase::Idle,
+            KeyCode::Esc => self.picker.close(),
             // Tab：本项目 ↔ 全部（对齐 Codex 的 Cwd/All 过滤切换）
             KeyCode::Tab => {
                 self.picker.scope = match self.picker.scope {
@@ -338,31 +425,43 @@ impl App {
             KeyCode::Enter => {
                 if let Some(model) = self.agent.models.get(self.picker.selected) {
                     self.agent.pending_model = Some(model.clone());
-                    self.phase = AppPhase::Idle;
+                    self.picker.close();
                 }
             }
-            KeyCode::Esc => self.phase = AppPhase::Idle,
+            KeyCode::Esc => self.picker.close(),
             _ => {}
         }
     }
 
     fn handle_approval_key(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Char('y') | KeyCode::Enter => self.agent.pending_approval = Some(ApprovalDecision::AllowOnce),
+            KeyCode::Char('y') | KeyCode::Enter => {
+                self.agent.pending_approval = Some(ApprovalDecision::AllowOnce)
+            }
             KeyCode::Char('a') => {
-                let dec = self.agent.pending_permission_ctx.as_ref().and_then(|c| c.suggested_rule())
+                let dec = self
+                    .agent
+                    .pending_permission_ctx
+                    .as_ref()
+                    .and_then(|c| c.suggested_rule())
                     .map(|rule| ApprovalDecision::AllowAlways { rule })
                     .unwrap_or(ApprovalDecision::AllowOnce);
                 self.agent.pending_approval = Some(dec);
             }
             // d：拒绝并始终（同一建议规则值，方向为 deny）
             KeyCode::Char('d') => {
-                let dec = self.agent.pending_permission_ctx.as_ref().and_then(|c| c.suggested_rule())
+                let dec = self
+                    .agent
+                    .pending_permission_ctx
+                    .as_ref()
+                    .and_then(|c| c.suggested_rule())
                     .map(|rule| ApprovalDecision::DenyAlways { rule })
                     .unwrap_or(ApprovalDecision::Deny);
                 self.agent.pending_approval = Some(dec);
             }
-            KeyCode::Char('n') | KeyCode::Esc => self.agent.pending_approval = Some(ApprovalDecision::Deny),
+            KeyCode::Char('n') | KeyCode::Esc => {
+                self.agent.pending_approval = Some(ApprovalDecision::Deny)
+            }
             _ => {}
         }
     }
@@ -371,7 +470,9 @@ impl App {
     /// 最后一题整批提交），Esc 放弃（按未回答处理）
     fn handle_question_key(&mut self, key: KeyEvent) {
         // take 出来在本地推进，最后按结果放回或转提交——避免嵌套借用
-        let Some(mut q) = self.agent.pending_question.take() else { return };
+        let Some(mut q) = self.agent.pending_question.take() else {
+            return;
+        };
         let count = q
             .questions
             .get(q.current)
@@ -382,6 +483,17 @@ impl App {
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => q.cursor = q.cursor.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => q.cursor = (q.cursor + 1).min(count - 1),
+            // 数字键直选（选项本来就带 1./2./3. 编号；此前按数字被静默吞掉）
+            KeyCode::Char(c @ '1'..='9') => {
+                q.cursor = (c as usize - '1' as usize).min(count - 1);
+                q.answers.push(q.cursor);
+                if q.current + 1 < q.questions.len() {
+                    q.current += 1;
+                    q.cursor = 0;
+                } else {
+                    submit = Some(super::agent_comm::QuestionAnswer::Picked(q.answers.clone()));
+                }
+            }
             KeyCode::Enter => {
                 q.answers.push(q.cursor);
                 if q.current + 1 < q.questions.len() {
@@ -404,29 +516,41 @@ impl App {
     }
 
     fn handle_ctrl_c(&mut self) {
-        if self.scroll.selection.has_selection() {
-            self.scroll.pending_copy = true;
+        // 有选区先复制——「当前视图」的选区，不是主视图的（观察子 agent 时
+        // 选中了内容再按 Ctrl+C，此前落到下面的停止分支，把这个子 agent
+        // 杀了；选区只有在 Chat 视图里才可能建立，Docs 视图已提前分流）
+        if let Some(s) = self.active_scroll()
+            && s.selection.has_selection()
+        {
+            if let Some(s) = self.active_scroll_mut() {
+                s.pending_copy = true;
+            }
             return;
         }
+        // 浮层开着：Ctrl+C 关掉它，运行状态不动（回复该跑还在跑）
+        if self.picker.open {
+            self.picker.close();
+            return;
+        }
+        // 模态阶段优先：审批拒绝、提问跳过。Ctrl+C 不该穿透到浮层背后的
+        // 执行单元（观察子 agent 时打开审批卡，此前它会先被这条分支杀掉）
         match self.phase {
-            AppPhase::Idle => self.running = false,
-            AppPhase::Picking => self.phase = AppPhase::Idle,
-            AppPhase::Cancelling => {
-                self.phase = AppPhase::Idle;
-                self.agent.rx = None;
-                self.agent.cancel_started = None;
-            }
             AppPhase::WaitingPermission => {
                 // 审批等待中止：审批一并作废（Deny 闭合权限通道）+ 中止回复，
                 // 不留半悬状态
                 self.agent.pending_approval = Some(ApprovalDecision::Deny);
                 let client = self.agent.client.clone();
                 let sid = self.agent.session_id.clone();
-                tokio::spawn(async move { let _ = client.abort_session(&sid).await; });
-                self.chat.finalize_streaming();
-                self.chat.push_entry(ChatEntry::SystemInfo { text: "(cancelled)".into() });
+                tokio::spawn(async move {
+                    let _ = client.abort_session(&sid).await;
+                });
+                self.main.chat.finalize_streaming();
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: "（已取消）".into(),
+                });
                 self.phase = AppPhase::Cancelling;
                 self.agent.cancel_started = Some(Instant::now());
+                return;
             }
             AppPhase::WaitingQuestion => {
                 // 提问等待中止：本地浮层清掉 + 中止回复（轮取消会让等待端
@@ -434,18 +558,41 @@ impl App {
                 self.agent.pending_question = None;
                 let client = self.agent.client.clone();
                 let sid = self.agent.session_id.clone();
-                tokio::spawn(async move { let _ = client.abort_session(&sid).await; });
-                self.chat.finalize_streaming();
-                self.chat.push_entry(ChatEntry::SystemInfo { text: "(cancelled)".into() });
+                tokio::spawn(async move {
+                    let _ = client.abort_session(&sid).await;
+                });
+                self.main.chat.finalize_streaming();
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: "（已取消）".into(),
+                });
                 self.phase = AppPhase::Cancelling;
                 self.agent.cancel_started = Some(Instant::now());
+                return;
+            }
+            _ => {}
+        }
+        // 观察视图：看得见谁就停谁——Ctrl+C 与 Ctrl+X 同效，停当前观察的
+        // 子 agent / 任务；主 agent 不受影响（回主视图再按才是停它）
+        if self.view == AppView::Chat && self.units.observe != crate::app::ObserveTarget::Main {
+            self.units.request_stop();
+            return;
+        }
+        match self.phase {
+            AppPhase::Idle => self.running = false,
+            AppPhase::Cancelling => {
+                self.phase = AppPhase::Idle;
+                self.agent.cancel_started = None;
             }
             _ => {
                 let client = self.agent.client.clone();
                 let sid = self.agent.session_id.clone();
-                tokio::spawn(async move { let _ = client.abort_session(&sid).await; });
-                self.chat.finalize_streaming();
-                self.chat.push_entry(ChatEntry::SystemInfo { text: "(cancelled)".into() });
+                tokio::spawn(async move {
+                    let _ = client.abort_session(&sid).await;
+                });
+                self.main.chat.finalize_streaming();
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: "（已取消）".into(),
+                });
                 self.phase = AppPhase::Cancelling;
                 self.agent.cancel_started = Some(Instant::now());
             }
@@ -453,14 +600,17 @@ impl App {
     }
 
     fn submit_input(&mut self) {
-        let mut text = self.input.text.trim().to_string();
-        if text.is_empty() { return; }
+        // 提交前展开大粘贴占位符（输入框里显示的是 [粘贴#N …]）
+        let mut text = self.input.expand_pastes().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
         if text.starts_with('/') {
             // 完整命令（含带参数）直接执行；前缀（包括只输入 "/"）一律执行
             // 浮层选中项——回车 = Tab 补全 + 回车，选中什么就执行什么
-            let known = crate::commands::COMMANDS.iter().any(|c| {
-                text == c.name || text.starts_with(&format!("{} ", c.name))
-            });
+            let known = crate::commands::COMMANDS
+                .iter()
+                .any(|c| text == c.name || text.starts_with(&format!("{} ", c.name)));
             if !known {
                 let cands = self.cmd_candidates();
                 // 候选缩减后 cmd_selected 可能过期（如 ↓↓ 后删字符），执行前钳位；
@@ -478,7 +628,9 @@ impl App {
             // 回复进行中：交给服务端排队（02 末节忙时投递——缺省 followUp，
             // 「已排队：第 N 位」由服务端 SystemNotice 回来）。本地补偿单槽
             // 已删：服务端队列支持多条、不乱序、跨重启可重投
-            self.chat.push_entry(ChatEntry::UserMessage { text: text.clone() });
+            self.main
+                .chat
+                .push_entry(ChatEntry::UserMessage { text: text.clone() });
             self.input.push_history(&text);
             self.input.history_index = 0;
             self.input.text.clear();
@@ -487,16 +639,18 @@ impl App {
             return;
         }
 
-        self.chat.push_entry(ChatEntry::UserMessage { text: text.clone() });
+        self.main
+            .chat
+            .push_entry(ChatEntry::UserMessage { text: text.clone() });
         self.input.push_history(&text);
         self.input.history_index = 0;
         self.input.text.clear();
         self.input.cursor = 0;
 
         self.phase = AppPhase::Thinking;
-        self.chat.streaming_text.clear();
-        self.chat.streaming_thinking.clear();
-        self.scroll.auto_follow = true;
+        self.main.chat.streaming_text.clear();
+        self.main.chat.streaming_thinking.clear();
+        self.main.scroll.auto_follow = true;
         self.agent.pending_message = Some(text);
     }
 }

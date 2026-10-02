@@ -40,7 +40,7 @@ enum Command {
     Daemon {
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
-        #[arg(long, default_value_t = 6809)]
+        #[arg(long, default_value_t = wem_protocol::config::DEFAULT_PORT)]
         port: u16,
     },
     /// 非交互执行：发一条指令，流式输出到 stdout，退出码反映成败（脚本/CI 用）
@@ -83,7 +83,11 @@ fn resolve_port() -> u16 {
 fn resolve_working_dir(cd: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::Error>> {
     match cd {
         Some(p) => {
-            let abs = if p.is_absolute() { p } else { std::env::current_dir()?.join(p) };
+            let abs = if p.is_absolute() {
+                p
+            } else {
+                std::env::current_dir()?.join(p)
+            };
             if !abs.is_dir() {
                 eprintln!("工作目录不存在: {}", abs.display());
                 std::process::exit(1);
@@ -123,7 +127,8 @@ async fn run_tui(cd: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> 
 
     // 版本对比：daemon 是常驻进程，改完代码不重启就会连上旧版——提前点破
     if let Ok(v) = client.server_version().await
-        && v != wem_protocol::GIT_VERSION {
+        && v != wem_protocol::GIT_VERSION
+    {
         eprintln!(
             "⚠ daemon 版本 {v} 与客户端 {} 不一致（旧 daemon 没重启），\
              建议 taskkill /IM wem.exe /F 后重开",
@@ -131,7 +136,20 @@ async fn run_tui(cd: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> 
         );
     }
 
+    // 默认模型：从 daemon 配置读（header / 欢迎卡 / /model 的显示源——
+    // 此前传空串，模型芯片与「当前」标记整个会话是空的）
+    let model = client
+        .read_agent_settings()
+        .await
+        .ok()
+        .and_then(|v| {
+            v.get("default_model")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+
     // 进入终端 UI 主循环（阻塞直到用户退出）
-    wem_tui::run(client, String::new(), working_dir).await?;
+    wem_tui::run(client, model, working_dir).await?;
     Ok(())
 }

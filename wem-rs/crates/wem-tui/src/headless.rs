@@ -47,7 +47,12 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let mut rx = match client
-        .start_chat(&session_id, &prompt, &format!("headless-{millis}"), Vec::new())
+        .start_chat(
+            &session_id,
+            &prompt,
+            &format!("headless-{millis}"),
+            Vec::new(),
+        )
         .await
     {
         Ok(rx) => rx,
@@ -69,7 +74,9 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
                 eprintln!("\n[error] {message}");
                 failed = true;
             }
-            Ok(AgentEvent::PermissionRequired { tool_name, message, .. }) => {
+            Ok(AgentEvent::PermissionRequired {
+                tool_name, message, ..
+            }) => {
                 eprintln!("\n[approval] {tool_name}: {message} — headless 模式自动拒绝");
                 let _ = client
                     .resolve_permission(
@@ -77,6 +84,16 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
                         &wem_protocol::permission::ApprovalDecision::Deny,
                     )
                     .await;
+                failed = true;
+            }
+            // 提问同审批：显式回「未回答」——此前落进 Ok(_) 被忽略，
+            // 脚本会静默等满服务端 10 分钟的回答窗口
+            Ok(AgentEvent::UserQuestionRequired { questions }) => {
+                eprintln!(
+                    "\n[question] 无人回答（{} 问）— 按未回答继续",
+                    questions.len()
+                );
+                let _ = client.resolve_question(&session_id, None).await;
                 failed = true;
             }
             Ok(AgentEvent::RunSettled) => break,

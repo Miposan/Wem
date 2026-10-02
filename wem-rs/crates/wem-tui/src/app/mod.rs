@@ -8,28 +8,30 @@
 //! 命令表在 tui 根 commands.rs；会话恢复重建在 session_ops.rs；
 //! git 状态采集在 env.rs。
 
-pub mod docs_state;
-pub mod input;
-pub mod chat;
-pub mod scroll;
+pub mod active_view;
 pub mod agent_comm;
-pub mod config_form;
-pub mod overlay;
-pub mod env;
-pub mod key_handling;
 pub mod agent_events;
-pub mod session_ops;
-pub mod sub_agents;
+pub mod chat;
+pub mod config_form;
+pub mod docs_state;
+pub mod env;
+pub mod input;
+pub mod key_handling;
 pub mod mouse_ops;
+pub mod overlay;
+pub mod scroll;
+pub mod session_ops;
+pub mod units;
+pub mod visual_cache;
 
 // Re-export 子 struct 和核心类型
-pub use input::InputState;
-pub use chat::{ChatState, ChatEntry, ToolCallStatus, format_args_json};
-pub use scroll::ScrollState;
 pub use agent_comm::{AgentComm, PendingPermissionCtx};
-pub use overlay::{OverlayKind, OverlayScope, OverlayState};
-pub use sub_agents::SubAgentState;
+pub use chat::{ChatEntry, ChatState, ChatView, ToolCallStatus, summarize_args};
 pub use env::EnvInfo;
+pub use input::InputState;
+pub use overlay::{OverlayKind, OverlayScope, OverlayState};
+pub use scroll::ScrollState;
+pub use units::{ObserveTarget, UnitsState};
 
 use std::sync::Arc;
 
@@ -40,9 +42,15 @@ use crate::app::docs_state::DocsState;
 // ─── 常量/枚举/辅助 ─────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppView { Chat, Docs }
+pub enum AppView {
+    Chat,
+    Docs,
+}
 
-#[derive(Debug, Clone, PartialEq)]
+/// 回复进行到哪了。**只描述运行状态**——浮层的开合是另一件事，见
+/// OverlayState::open（此前把「浮层打开」也塞进这个枚举，两个正交维度
+/// 共用一个变量，关浮层就会把运行状态写成 Idle）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppPhase {
     Idle,
     Thinking,
@@ -52,20 +60,33 @@ pub enum AppPhase {
     /// 等待用户回答提问（ask_user 浮层；键位 ↑↓/Enter/Esc）
     WaitingQuestion,
     Cancelling,
-    /// 浮层打开（会话恢复 / 模型选择 / 帮助；kind 见 picker）
-    Picking,
+}
+
+impl AppPhase {
+    /// 画面是否在动（spinner / 状态词点点）。按需帧调度的依据：只有这些
+    /// 阶段需要 80ms 节拍持续重绘，其余阶段（含审批、提问两个静态等待）
+    /// 与空闲一样降慢 tick
+    pub fn is_busy(self) -> bool {
+        matches!(
+            self,
+            AppPhase::Thinking
+                | AppPhase::Streaming
+                | AppPhase::ExecutingTools
+                | AppPhase::Cancelling
+        )
+    }
 }
 
 // ─── App ───────────────────────────────────────────────────
 
 pub struct App {
     pub input: InputState,
-    pub chat: ChatState,
-    pub scroll: ScrollState,
+    /// 主对话视图（对话内容 + 滚动；与子 agent 观察视图同构）
+    pub main: ChatView,
     pub agent: AgentComm,
     pub picker: OverlayState,
-    /// 子 agent 观察状态（/agents 全景 + 实时缓冲 + 二级视图）
-    pub sub_agents: SubAgentState,
+    /// 执行单元条与观察视图状态（roster + 实时缓冲 + 观察目标）
+    pub units: UnitsState,
     pub config_form: config_form::ConfigFormState,
     /// 命令使用计数（tui-state.json 持久；驱动补全列表按频率排序）
     pub command_stats: std::collections::HashMap<String, u64>,
@@ -73,6 +94,8 @@ pub struct App {
     /// 自定义斜杠命令（.wem/commands/*.md；命令输入期间按 mtime 签名懒重读）
     pub custom_commands: Vec<crate::commands::CustomCommand>,
     pub custom_cmds_sig: Vec<(std::path::PathBuf, Option<std::time::SystemTime>)>,
+    /// 上次自定义命令目录检查（1 秒节流：read_dir + 每文件 stat 不应按键触发）
+    pub custom_cmds_checked_at: Option<std::time::Instant>,
 
     // 跨域
     pub view: AppView,
@@ -85,15 +108,68 @@ pub struct App {
     pub pending_search: Option<String>,
     pub running: bool,
     pub tick_frame: u32,
+    /// 上次 git 状态刷新时刻（空闲时按时间戳限频，帧计数受双速 tick 影响）
+    pub git_refreshed_at: Option<std::time::Instant>,
+    /// 后台 git 刷新回执（spawn_git_refresh 挂上，poll_git_refresh 收）
+    pub git_rx: Option<tokio::sync::oneshot::Receiver<(Option<String>, u32)>>,
+    /// 本轮 loop 起点与「做过工具」标记（轮次耗时本地计，不动协议）
+    pub run_started: Option<std::time::Instant>,
+    pub run_had_tools: bool,
+    /// 上一轮耗时（footer 状态区显示；不再往主对话流插分隔线）
+    pub last_run_elapsed: Option<std::time::Duration>,
+    /// 轻反馈短暂提示（复制回执等）：footer 显示约 2.5 秒后自灭——
+    /// 一次性回执不刷主对话流
+    pub toast: Option<(String, std::time::Instant)>,
     pub needs_redraw: bool,
-    pub pending_docs_key: Option<KeyEvent>,
+    /// 文档视图按键队列（drain 一批进队、tick 循环消费——单槽会覆盖丢键）
+    pub pending_docs_keys: std::collections::VecDeque<KeyEvent>,
     pub pending_docs_refresh: bool,
-    pub docs_cursor: Option<(u16, u16)>,
+    /// 本帧光标落点（谁在用输入就谁写：输入框 / 文档编辑器；无 = 本帧
+    /// 不给光标，终端光标隐藏）。渲染层只记录，落位由 run.rs 在同步更新块
+    /// **之外**执行——块内的光标指令在部分终端不生效（Windows Terminal /
+    /// xterm.js 的同步输出实现），表现就是「输入框有焦点却看不到光标」
+    pub cursor_pos: Option<(u16, u16)>,
     /// /compact 后台任务结果通道（LLM 摘要耗时不定，不能阻塞主循环）
     pub compact_result_rx: Option<tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>>,
 }
 
+/// 此刻占着输入的模态。按键路由、滚轮归属、「输入框能不能打字」都读它：
+/// 各处各列一遍判断，漏一处就会出现「键被浮层吃了但光标还在闪」或反之
+///（这个 bug 已经出现过一次，见 input_editable 的说明）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Modal {
+    /// 浮层（会话 / 模型 / 帮助 / 配置 / 历史 / 快照）
+    Picker,
+    /// 权限审批卡
+    Approval,
+    /// 提问卡（ask_user）
+    Question,
+}
+
 impl App {
+    /// 此刻占着输入的模态；None = 输入框拿着键盘
+    pub fn modal(&self) -> Option<Modal> {
+        if self.picker.open {
+            Some(Modal::Picker)
+        } else if self.phase == AppPhase::WaitingPermission {
+            Some(Modal::Approval)
+        } else if self.phase == AppPhase::WaitingQuestion {
+            Some(Modal::Question)
+        } else {
+            None
+        }
+    }
+
+    /// 输入框此刻是否可编辑：没有模态占着输入。
+    ///
+    /// **运行中可编辑**——回车把消息交给服务端排队，⌥↑ 再取回。这是「能不
+    /// 能打字」的唯一判定：渲染层的输入光标与边框、按键分发、鼠标归属全部
+    /// 以此为准（此前渲染只在空闲画光标，而按键一直能进——运行中打字看不见
+    /// 光标，用户以为光标丢了）
+    pub fn input_editable(&self) -> bool {
+        self.modal().is_none()
+    }
+
     pub async fn new(
         client: Arc<dyn crate::daemon_api::DaemonApi>,
         model: String,
@@ -117,7 +193,9 @@ impl App {
         let ws_str = working_dir.to_string_lossy().into_owned();
         let state = session_ops::load_tui_state();
         let resume_id = if state.workspace.as_deref() == Some(ws_str.as_str()) {
-            all.iter().find(|s| s.id == state.last_session_id).map(|s| s.id.clone())
+            all.iter()
+                .find(|s| s.id == state.last_session_id)
+                .map(|s| s.id.clone())
         } else {
             None
         }
@@ -130,7 +208,13 @@ impl App {
         let (session_id, resumed_entries) = match resume_id {
             Some(id) => {
                 let messages = client.get_session(&id).await.unwrap_or_default();
-                session_ops::save_tui_state(&id, &ws_str, &state.command_stats, &state.history, &state.theme); // 启动路径：state 尚未挂到 App，直接调函数
+                session_ops::save_tui_state(
+                    &id,
+                    &ws_str,
+                    &state.command_stats,
+                    &state.history,
+                    &state.theme,
+                ); // 启动路径：state 尚未挂到 App，直接调函数
                 (id, session_ops::rebuild_entries(&messages))
             }
             None => {
@@ -144,15 +228,27 @@ impl App {
                     // 创建失败静默空 id 会把后续所有请求打到无效会话——显式提示
                     eprintln!("创建会话失败（daemon 是否在线？稍后重试）");
                 }
-                session_ops::save_tui_state(&id, &ws_str, &state.command_stats, &state.history, &state.theme);
+                session_ops::save_tui_state(
+                    &id,
+                    &ws_str,
+                    &state.command_stats,
+                    &state.history,
+                    &state.theme,
+                );
                 (id, Vec::new())
             }
         };
 
+        // 事件推送按会话过滤：启动即设焦点（接续场景不发消息也能收到
+        // roster 推送与系统通知）
+        client.set_focus(&session_id);
+
         let mut chat = ChatState::new();
         chat.set_entries(resumed_entries);
         if !chat.entries.is_empty() {
-            chat.push_entry(ChatEntry::SystemInfo { text: "✓ 已接续上次会话（/new 开新会话）".into() });
+            chat.push_entry(ChatEntry::SystemInfo {
+                text: "✓ 已接续上次会话（/new 开新会话）".into(),
+            });
         }
 
         // 输入历史从本地状态恢复（Ctrl+R 历史搜索跨启动可用）
@@ -161,11 +257,13 @@ impl App {
 
         Self {
             input,
-            chat,
-            scroll: ScrollState::new(),
+            main: ChatView {
+                chat,
+                scroll: ScrollState::new(),
+            },
             agent: AgentComm::new(client, models, session_id),
             picker: OverlayState::new(),
-            sub_agents: SubAgentState::new(),
+            units: UnitsState::new(),
             config_form: config_form::ConfigFormState::new(),
             command_stats: state.command_stats,
             env: EnvInfo::new(model, working_dir, git_branch, git_dirty, state.theme),
@@ -174,13 +272,20 @@ impl App {
             phase: AppPhase::Idle,
             running: true,
             tick_frame: 0,
+            git_refreshed_at: None,
+            git_rx: None,
+            run_started: None,
+            run_had_tools: false,
+            last_run_elapsed: None,
+            toast: None,
             needs_redraw: true,
-            pending_docs_key: None,
+            pending_docs_keys: std::collections::VecDeque::new(),
             pending_docs_refresh: false,
-            docs_cursor: None,
+            cursor_pos: None,
             compact_result_rx: None,
             custom_commands: Vec::new(),
             custom_cmds_sig: Vec::new(),
+            custom_cmds_checked_at: None,
             plan: None,
             pending_search: None,
         }
@@ -233,10 +338,8 @@ mod split_refs_tests {
         std::fs::write(dir.join("shot.png"), b"x").unwrap();
         std::fs::write(dir.join("notes.txt"), b"x").unwrap();
 
-        let (text, atts) = split_image_refs(
-            "看这张 @shot.png 是报错\n第二行 @notes.txt 保留",
-            &dir,
-        );
+        let (text, atts) =
+            split_image_refs("看这张 @shot.png 是报错\n第二行 @notes.txt 保留", &dir);
         assert_eq!(atts.len(), 1, "@图片被拆出");
         assert!(atts[0].ends_with("shot.png"));
         assert!(text.contains("看这张 是报错"), "路径 token 移除: {text:?}");

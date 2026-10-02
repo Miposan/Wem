@@ -18,25 +18,21 @@ wem-daemon：进程形态、生命周期、访问边界、接口面。它是个�
 
 **服务是唯一的状态权威。** 所有会话、所有 agent 状态在 daemon 里。TUI 和桌面端随时可以崩掉重开——状态不丢，重连接上流。这是多端架构的地基（完整调研见 multi-client-architecture.md）。
 
-## 生命周期：常驻与退休
+## 生命周期：退休（不独立存在）
 
-两种启动方式行为不同：
-
-**手动启动**（直接 wem daemon）常驻到被杀。使用场景：调试看日志（前台跑）、未来放服务器。显式启动显式管理，尊重用户意图。
-
-**被前端拉起**（--managed，TUI 和 Electron 拉起时都带）有退休机制：全部客户端断开、没有任何回复在进行中，连续 60 秒无人回连，优雅退出（axum graceful shutdown，在途请求处理完再走）。
+daemon 由客户端（TUI / 桌面端）唤起使用，生命周期跟着客户端走——不脱离客户端独立存在。全部客户端断开，连续 10 秒无人回连就优雅退出（axum graceful shutdown，在途请求处理完再走）。桌面端与 TUI 拉起的是同一个入口（wem daemon 子命令），没有「手动启动常驻」的例外（2026-10-02 拍板）。
 
 为什么需要退休（这个问题真实踩过）：TUI 退出后 daemon 不再被任何东西需要，但进程还活着——占着 6809 端口（下次编译的新版起不来，编译时「拒绝访问」就是它）、占内存、旧代码的行为还在服务。调研了三家（multi-client-architecture.md 第五节）：Codex 和 Claude Code 靠架构回避（内核在客户端里或云端），只有我们把常驻 daemon 当主路径，所以只有我们需要这个机制。
 
-实现要点：
+实现要点（server.rs 的 retirement_watchdog）：
 
-- **计数靠连接注册表**（WS 连接的 DashMap）加 hub.has_active_work（房间在干活就不算空闲——先把活干完再退）。不依赖客户端「退出时通知」——崩溃、被杀、断电时没人通知，连接断开在操作系统层面必然可见，这是唯一全覆盖的信号
-- **60 秒宽限**挡正常重启的间隙：TUI 关了马上重开、桌面端热重载，几秒的断连不该杀 daemon。宽限期里有人回连就重置
-- **has_active_work 的 try_lock 技巧**：runtime 锁被 loop 主流程占着本身就说明在干活，锁拿不到直接算活跃
+- **判定只看连接数**（WS 连接的 DashMap）——没有客户端就是没有存在理由：正在跑的任务 / 子 agent 不阻止退休（客户端全关即无人消费结果，留守就是孤儿进程；被中断的任务由下次启动的孤儿修复收尾）。不依赖客户端「退出时通知」——崩溃、被杀、断电时没人通知，连接断开在操作系统层面必然可见，这是唯一全覆盖的信号
+- **10 秒宽限**只遮重连抖动：TUI 崩溃的自动重连（退避 1-10 秒）、桌面端热重载都在窗口内救回；超时后客户端下次启动经 ensure_daemon 重新拉起（冷启动约 2 秒，只在无客户端间隙真正发生）。计时器是纯状态（RetirementClock），单测覆盖连续空置语义
+- 检查每 2 秒一轮；退休即进程退出，运行中的任务随之中断（事件总线的状态由启动时的 repair_unclosed_turns 与孤儿补物化收尾）
 
-## 访问边界：回环绑定，无握手鉴权
+## 访问边界：回环绑定 + Origin 校验
 
-daemon 只监听 127.0.0.1——回环绑定即访问边界，/ws 握手不校验身份。
+daemon 只监听 127.0.0.1——回环绑定是第一道边界；/ws 握手另校验 Origin：无 Origin 的非浏览器客户端（TUI / Electron 宿主 / VSCode 宿主）放行，浏览器来源只允许本机与 vscode-webview 前缀（挡本机恶意网页连回环端口借 agent 执行命令）。
 
 曾有 token 鉴权（数据目录 token 文件 + WS 握手 ?token= 校验 + 恒时比较），防的威胁是本机浏览器里的恶意网页连 127.0.0.1:6809 借 agent 执行命令。应产品决策整链移除（wem-protocol auth 模块、握手校验、Electron daemon:token IPC、TUI 连接参数一并删除）。若未来要找回这层防护，最小方案是 WS 握手校验 Origin 头（浏览器无法伪造 Origin），不必恢复 token 文件。
 
@@ -69,7 +65,7 @@ MCP 连接策略：启动时逐 server 独立连接，单个失败记 warn 跳�
 |---|---|
 | daemon_main | wem daemon 子命令入口（日志、init、run_server） |
 | init | 初始化序列：config → db → providers → tools → runtime（组件构建的单一入口） |
-| server | axum 应用（health 路由 + WS 路由）加退休监控（retire_when_idle） |
+| server | axum 应用（health 路由 + WS 路由）加退休监控（retirement_watchdog） |
 | state | AgentState（AgentHub 的薄容器） |
 | ws/handler | 连接生命周期、握手鉴权、method 总路由 |
 | ws/agent_rpc | sessions / session / agent / projects 命名空间 |

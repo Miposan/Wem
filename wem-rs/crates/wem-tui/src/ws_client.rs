@@ -12,25 +12,27 @@
 //! notification 推送，这里转成 broadcast::Sender<AgentEvent>，App 的 agent_rx 逻辑复用。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, oneshot, Mutex};
+use tokio::sync::{Mutex, broadcast, oneshot};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use super::daemon_api::DaemonApi;
-use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::message::Message;
 use wem_protocol::event::{AgentEvent, AgentEventNotification};
-use wem_protocol::session::{CreateSessionRequest, SessionRoster, SessionSummary};
-use wem_protocol::stats::StatsSnapshot;
 use wem_protocol::knowledge::{Block, Document};
+use wem_protocol::message::Message;
+use wem_protocol::permission::ApprovalDecision;
+use wem_protocol::session::{
+    CreateSessionRequest, SessionRoster, SessionRosterNotification, SessionSummary,
+};
+use wem_protocol::stats::StatsSnapshot;
 
 /// 写端类型（split 出的 sink 半边，Mutex 共享给并发 rpc）。
 type WsWrite = futures_util::stream::SplitSink<
@@ -67,6 +69,8 @@ struct ConnState {
     events_tx: broadcast::Sender<AgentEvent>,
     /// 子 agent 事件（agent_id → 事件）→ broadcast（App 的子 agent 观察数据源）
     sub_events_tx: broadcast::Sender<(String, AgentEvent)>,
+    /// session.roster 推送 → broadcast（执行单元条数据源）
+    roster_tx: broadcast::Sender<(String, SessionRoster)>,
     /// 当前观察的会话（daemon 广播所有会话的事件，TUI 单会话视角按此过滤；
     /// start_chat 发起时设置。同步锁：读路径在 async 读 task 里但无 await）
     focus: std::sync::RwLock<Option<String>>,
@@ -91,6 +95,7 @@ impl AgentClient {
             next_id: AtomicU64::new(1),
             events_tx: broadcast::channel::<AgentEvent>(256).0,
             sub_events_tx: broadcast::channel::<(String, AgentEvent)>(256).0,
+            roster_tx: broadcast::channel::<(String, SessionRoster)>(64).0,
             focus: std::sync::RwLock::new(None),
             connected: AtomicBool::new(true),
         });
@@ -107,7 +112,11 @@ impl AgentClient {
         let (tx, rx) = oneshot::channel();
         self.state.pending.lock().await.insert(id, tx);
 
-        let req = wem_protocol::jsonrpc::Request::new(wem_protocol::jsonrpc::Id::Num(id as i64), method, params);
+        let req = wem_protocol::jsonrpc::Request::new(
+            wem_protocol::jsonrpc::Id::Num(id as i64),
+            method,
+            params,
+        );
         {
             let mut write = self.state.write.lock().await;
             let Some(w) = write.as_mut() else {
@@ -116,7 +125,14 @@ impl AgentClient {
             };
             // 发送同样受 SEND_TIMEOUT 保护：写锁是全局串行点，一个卡死的
             // 发送会冻结所有后续 rpc（见 keepalive 注释）
-            match tokio::time::timeout(SEND_TIMEOUT, w.send(WsMessage::Text(serde_json::to_string(&req).unwrap_or_default().into()))).await {
+            match tokio::time::timeout(
+                SEND_TIMEOUT,
+                w.send(WsMessage::Text(
+                    serde_json::to_string(&req).unwrap_or_default().into(),
+                )),
+            )
+            .await
+            {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {
                     self.state.pending.lock().await.remove(&id);
@@ -129,21 +145,26 @@ impl AgentClient {
             }
         }
 
-        match rx.await {
-            Ok(Ok(v)) => serde_json::from_value(v).map_err(|e| e.to_string()),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err("rpc 通道关闭".to_string()),
+        // 响应等待也要超时：daemon 侧某个 handler 卡住时不能把调用方永久
+        // 挂起——TUI 的 rpc 都在 tick 里串行 await，挂起即整屏冻结且无提示
+        const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+        match tokio::time::timeout(RESPONSE_TIMEOUT, rx).await {
+            Ok(Ok(Ok(v))) => serde_json::from_value(v).map_err(|e| e.to_string()),
+            Ok(Ok(Err(e))) => Err(e),
+            Ok(Err(_)) => Err("rpc 通道关闭".to_string()),
+            Err(_) => {
+                self.state.pending.lock().await.remove(&id);
+                Err(format!(
+                    "请求超时（{}s）：{method}",
+                    RESPONSE_TIMEOUT.as_secs()
+                ))
+            }
         }
     }
 
     /// 订阅 agent 事件流（broadcast::Receiver，App 的 agent_rx 用）。
     pub fn subscribe_events(&self) -> broadcast::Receiver<AgentEvent> {
         self.state.events_tx.subscribe()
-    }
-
-    /// 当前连接是否健康（header 状态点；false = 断线重连中）
-    pub fn connected(&self) -> bool {
-        self.state.connected.load(Ordering::Relaxed)
     }
 }
 
@@ -204,47 +225,78 @@ async fn run_read(state: &ConnState, mut read: WsRead) {
             WsMessage::Close(_) => return,
             _ => continue,
         };
-        let v: Value = match serde_json::from_str(&text) {
+        let mut v: Value = match serde_json::from_str(&text) {
             Ok(v) => v,
             Err(_) => continue,
         };
         // 响应：有 id 且无 method
         if let Some(id) = v.get("id").and_then(|i| i.as_u64()) {
             if v.get("method").is_none()
-                && let Some(tx) = state.pending.lock().await.remove(&id) {
-                    if let Some(err) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
-                        let _ = tx.send(Err(err.to_string()));
-                    } else {
-                        let _ = tx.send(Ok(v.get("result").cloned().unwrap_or(Value::Null)));
-                    }
-                }
-        }
-        // notification：有 method
-        else if let Some(method) = v.get("method").and_then(|m| m.as_str())
-            && let Some(params) = v.get("params") {
-                // daemon 广播所有会话的事件，TUI 单会话视角按 focus 过滤。
-                // agent.error 是 chat 启动失败的异步通知（rpc 本身已返回 ok，
-                // 不消费它会永久卡在等待态）
-                let focused = |session: Option<&str>| match session {
-                    Some(r) => state.focus.read().map(|f| f.as_deref() == Some(r)).unwrap_or(false),
-                    None => false,
-                };
-                if method == "agent.event"
-                    && let Ok(n) = serde_json::from_value::<AgentEventNotification>(params.clone())
-                    && focused(Some(&n.session_id)) {
-                    // 按 agent_id 分流：主 agent（None）进主对话流，
-                    // 子 agent（Some）进观察流（不污染主对话）
-                    let AgentEventNotification { agent_id, event, .. } = n;
-                    match agent_id {
-                        Some(id) => { let _ = state.sub_events_tx.send((id, event)); }
-                        None => { let _ = state.events_tx.send(event); }
-                    }
-                } else if method == "agent.error"
-                    && focused(params.get("session_id").and_then(|r| r.as_str()))
-                    && let Some(msg) = params.get("error").and_then(|e| e.as_str()) {
-                    let _ = state.events_tx.send(AgentEvent::Error { message: msg.to_string() });
+                && let Some(tx) = state.pending.lock().await.remove(&id)
+            {
+                if let Some(err) = v
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                {
+                    let _ = tx.send(Err(err.to_string()));
+                } else {
+                    let _ = tx.send(Ok(v.get("result").cloned().unwrap_or(Value::Null)));
                 }
             }
+        }
+        // notification：有 method。params 先 take（拿到 owned 值，借用随即
+        // 结束），method 再取 &str——它只和几个字面量比较，热路径上每条通知
+        // 都新建一个 String 是白给
+        else if let Some(params) = v.get_mut("params").map(serde_json::Value::take)
+            && let Some(method) = v.get("method").and_then(|m| m.as_str())
+        {
+            // daemon 广播所有会话的事件，TUI 单会话视角按 focus 过滤。
+            // agent.error 是 chat 启动失败的异步通知（rpc 本身已返回 ok，
+            // 不消费它会永久卡在等待态）
+            let focused = |session: Option<&str>| match session {
+                Some(r) => state
+                    .focus
+                    .read()
+                    .map(|f| f.as_deref() == Some(r))
+                    .unwrap_or(false),
+                None => false,
+            };
+            // error 分支放最前：后面 agent.event 会 move 掉 params
+            if method == "agent.error"
+                && focused(params.get("session_id").and_then(|r| r.as_str()))
+                && let Some(msg) = params.get("error").and_then(|e| e.as_str())
+            {
+                let _ = state.events_tx.send(AgentEvent::Error {
+                    message: msg.to_string(),
+                });
+            } else if method == "session.roster"
+                && let Ok(n) = serde_json::from_value::<SessionRosterNotification>(params.clone())
+                && focused(Some(&n.session_id))
+            {
+                // roster 推送：执行单元条数据源（直接替换式消费；低频，
+                // clone 无碍）
+                let _ = state.roster_tx.send((n.session_id, n.roster));
+            } else if method == "agent.event"
+                && let Ok(n) = serde_json::from_value::<AgentEventNotification>(params)
+                && focused(Some(&n.session_id))
+            {
+                // 按 agent_id 分流：主 agent（None）进主对话流，
+                // 子 agent（Some）进观察流（不污染主对话）。此分支放
+                // 链尾并 move params——流式热路径上唯一能免掉深拷贝的
+                let AgentEventNotification {
+                    agent_id, event, ..
+                } = n;
+                match agent_id {
+                    Some(id) => {
+                        let _ = state.sub_events_tx.send((id, event));
+                    }
+                    None => {
+                        let _ = state.events_tx.send(event);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -259,36 +311,41 @@ async fn keepalive(state: Arc<ConnState>) {
         tick.tick().await;
         let mut write = state.write.lock().await;
         if let Some(w) = write.as_mut() {
-            let _ = tokio::time::timeout(SEND_TIMEOUT, w.send(WsMessage::Ping(Vec::new().into()))).await;
+            let _ = tokio::time::timeout(SEND_TIMEOUT, w.send(WsMessage::Ping(Vec::new().into())))
+                .await;
         }
     }
 }
 
 #[async_trait]
 impl DaemonApi for AgentClient {
+    // ─── 连接态 ─────────────────────────────────────────────
+
+    fn connected(&self) -> bool {
+        // 覆盖 trait 默认（内存替身恒 true）——WS 实现反映断线重连状态
+        self.state.connected.load(Ordering::Relaxed)
+    }
+
+    fn set_focus(&self, session_id: &str) {
+        *self.state.focus.write().expect("focus lock poisoned") = Some(session_id.to_string());
+    }
+
     // ─── agent 业务 ──────────────────────────────────────────
 
     async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String> {
-        let params = opts.map(|o| {
-            json!({
-                "model": o.model,
-                "temperature": o.temperature,
-                "system_prompt": o.system_prompt,
-                "working_dir": o.working_dir,
-                "allowed_tools": o.allowed_tools,
-            })
-        });
-        let r = self
-            .rpc::<Value>("sessions.create", params.unwrap_or(Value::Null))
-            .await?;
-        r["session_id"]
-            .as_str()
-            .map(String::from)
-            .ok_or_else(|| format!("create_session 响应缺 session_id: {r}"))
+        // 直接序列化协议类型：手拼 JSON 只映射 5 个字段，global/thinking
+        // 会被静默丢弃（daemon 整包 decode，不报错但悄悄变成普通会话）
+        let params = match opts {
+            Some(o) => serde_json::to_value(&o).map_err(|e| e.to_string())?,
+            None => serde_json::Value::Null,
+        };
+        let v = self.rpc::<Value>("session.create", params).await?;
+        Ok(v.get("session_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string())
     }
 
-    /// 发消息并订阅流式事件。先订阅再 rpc（避免漏事件）；focus 同步切到
-    /// 目标会话（daemon 广播全会话事件，转发层按 focus 过滤）。
     async fn start_chat(
         &self,
         session_id: &str,
@@ -347,7 +404,11 @@ impl DaemonApi for AgentClient {
         let mut out = Vec::new();
         if let Some(items) = v.get("snapshots").and_then(Value::as_array) {
             for it in items {
-                let id = it.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+                let id = it
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
                 let created = it
                     .get("created_at")
                     .and_then(Value::as_str)
@@ -387,7 +448,11 @@ impl DaemonApi for AgentClient {
             .await?;
         Ok(v.get("hits")
             .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default())
     }
 
@@ -401,14 +466,35 @@ impl DaemonApi for AgentClient {
         Ok(v.get("stopped").and_then(Value::as_bool).unwrap_or(false))
     }
 
-    async fn task_output(&self, session_id: &str, task_id: &str) -> Result<String, String> {
+    async fn dequeue_input(&self, session_id: &str, id: &str) -> Result<String, String> {
+        let v = self
+            .rpc::<Value>(
+                "session.dequeue",
+                json!({ "session_id": session_id, "id": id }),
+            )
+            .await?;
+        Ok(v.get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    async fn task_output(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        offset: Option<usize>,
+    ) -> Result<String, String> {
         let v = self
             .rpc::<Value>(
                 "session.task_output",
-                json!({ "session_id": session_id, "task_id": task_id }),
+                json!({ "session_id": session_id, "task_id": task_id, "offset": offset }),
             )
             .await?;
-        Ok(v.get("output").and_then(Value::as_str).unwrap_or_default().to_string())
+        Ok(v.get("output")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string())
     }
 
     async fn abort_session(&self, session_id: &str) -> Result<(), String> {
@@ -427,7 +513,11 @@ impl DaemonApi for AgentClient {
         let r = self.rpc::<Value>("agent.model.list", Value::Null).await?;
         r["models"]
             .as_array()
-            .map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|m| m.as_str().map(String::from))
+                    .collect()
+            })
             .ok_or_else(|| format!("list_models 响应缺 models: {r}"))
     }
 
@@ -495,9 +585,14 @@ impl DaemonApi for AgentClient {
             .map(|_| ())
     }
 
-    async fn list_provider_models(&self, provider: &serde_json::Value) -> Result<Vec<String>, String> {
+    async fn list_provider_models(
+        &self,
+        provider: &serde_json::Value,
+    ) -> Result<Vec<String>, String> {
         #[derive(serde::Deserialize)]
-        struct R { models: Vec<String> }
+        struct R {
+            models: Vec<String>,
+        }
         let r: R = self
             .rpc::<R>("agent.provider.models", json!({ "provider": provider }))
             .await?;
@@ -509,9 +604,14 @@ impl DaemonApi for AgentClient {
         session_id: &str,
     ) -> Result<Vec<wem_protocol::permission::PermissionRule>, String> {
         #[derive(serde::Deserialize)]
-        struct R { rules: Vec<wem_protocol::permission::PermissionRule> }
+        struct R {
+            rules: Vec<wem_protocol::permission::PermissionRule>,
+        }
         let r: R = self
-            .rpc::<R>("session.permissions", serde_json::json!({ "session_id": session_id }))
+            .rpc::<R>(
+                "session.permissions",
+                serde_json::json!({ "session_id": session_id }),
+            )
             .await?;
         Ok(r.rules)
     }
@@ -554,6 +654,10 @@ impl DaemonApi for AgentClient {
         self.state.sub_events_tx.subscribe()
     }
 
+    fn subscribe_roster(&self) -> broadcast::Receiver<(String, SessionRoster)> {
+        self.state.roster_tx.subscribe()
+    }
+
     // ─── knowledge 业务（docs 视图）──────────────────────────
 
     async fn list_documents(&self) -> Result<Vec<Document>, String> {
@@ -569,9 +673,12 @@ impl DaemonApi for AgentClient {
     }
 
     async fn create_document(&self, doc: &Document) -> Result<(), String> {
-        self.rpc::<Value>("documents.create", serde_json::to_value(doc).map_err(|e| e.to_string())?)
-            .await
-            .map(|_| ())
+        self.rpc::<Value>(
+            "documents.create",
+            serde_json::to_value(doc).map_err(|e| e.to_string())?,
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn delete_document(&self, doc_id: &str) -> Result<(), String> {

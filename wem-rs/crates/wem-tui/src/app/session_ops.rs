@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use wem_protocol::message::{ContentBlock, Message, Role};
 
-use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus};
+use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState};
 
 impl App {
     /// 落盘 TUI 本地状态（当前会话 + 命令统计 + 输入历史）。
@@ -27,9 +27,11 @@ impl App {
         self.picker.selected = 0;
         self.picker.filter.clear();
         if self.picker.resume_items.is_empty() {
-            self.chat.push_entry(ChatEntry::SystemInfo { text: "没有可恢复的会话".into() });
+            self.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: "没有可恢复的会话".into(),
+            });
         } else {
-            self.phase = AppPhase::Picking;
+            self.picker.open(crate::app::OverlayKind::Session);
         }
     }
 
@@ -54,7 +56,9 @@ impl App {
     /// /model 无参：模型选择浮层（选中项定位到当前模型）
     pub(crate) fn open_model_picker(&mut self) {
         if self.agent.models.is_empty() {
-            self.chat.push_entry(ChatEntry::SystemInfo { text: "没有可用模型（检查 wem.json providers）".into() });
+            self.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: "没有可用模型（检查 wem.json providers）".into(),
+            });
             return;
         }
         self.picker.kind = crate::app::OverlayKind::Model;
@@ -64,30 +68,40 @@ impl App {
             .iter()
             .position(|m| *m == self.env.model)
             .unwrap_or(0);
-        self.phase = AppPhase::Picking;
+        self.picker.open(crate::app::OverlayKind::Model);
     }
 
     /// ? / /help：帮助浮层（按键速查 + 命令列表）
     pub(crate) fn open_help_overlay(&mut self) {
-        self.picker.kind = crate::app::OverlayKind::Help;
         self.picker.selected = 0;
-        self.phase = AppPhase::Picking;
+        self.picker.open(crate::app::OverlayKind::Help);
     }
 
     /// Session 浮层的 d 删除（tick 消费）：destroy + 本地列表移除 + 索引钳位。
     /// 删的是当前会话时立即走新建管线（session_id 不留悬空值——发送路径
     /// 不做「死了再自动开新」的隐式恢复，显式管线的状态永远一致）
     pub(crate) async fn destroy_pending_session(&mut self) {
-        let Some(id) = self.picker.pending_destroy.take() else { return };
-        let _ = self.agent.client.destroy_session(&id).await;
+        let Some(id) = self.picker.pending_destroy.take() else {
+            return;
+        };
+        // 失败不假成功：此前 let _ 吞错后照样本地移除列表项、甚至为「已删除」
+        // 的当前会话新建会话——RPC 失败时用户收到的是假回执
+        if let Err(e) = self.agent.client.destroy_session(&id).await {
+            self.main.chat.push_entry(ChatEntry::Error {
+                text: format!("删除会话失败：{e}"),
+            });
+            return;
+        }
         self.picker.resume_items.retain(|s| s.id != id);
         if self.agent.session_id == id {
             self.picker.pending_new_session = true;
-            self.chat.push_entry(ChatEntry::SystemInfo { text: "当前会话已删除，正在开启新会话…".into() });
+            self.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: "当前会话已删除，正在开启新会话…".into(),
+            });
         }
         let n = self.picker.filtered_sessions().len();
         if n == 0 {
-            self.phase = AppPhase::Idle;
+            self.picker.close();
         } else if self.picker.selected >= n {
             self.picker.selected = n - 1;
         }
@@ -95,11 +109,18 @@ impl App {
 
     /// 会话内历史检索（/search <词>；tick 消费）
     pub async fn apply_pending_search(&mut self) {
-        let Some(q) = self.pending_search.take() else { return };
-        match self.agent.client.search_history(&self.agent.session_id, &q).await {
-            Ok(hits) if hits.is_empty() => self
-                .chat
-                .push_entry(ChatEntry::SystemInfo { text: format!("🔍 未找到：{q}") }),
+        let Some(q) = self.pending_search.take() else {
+            return;
+        };
+        match self
+            .agent
+            .client
+            .search_history(&self.agent.session_id, &q)
+            .await
+        {
+            Ok(hits) if hits.is_empty() => self.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: format!("🔍 未找到：{q}"),
+            }),
             Ok(hits) => {
                 let mut text = format!("🔍 「{q}」命中 {} 条：", hits.len());
                 for (i, h) in hits.iter().take(10).enumerate() {
@@ -110,57 +131,23 @@ impl App {
                 if hits.len() > 10 {
                     text.push_str("\n  …（只显示前 10 条）");
                 }
-                self.chat.push_entry(ChatEntry::SystemInfo { text });
-                self.scroll.auto_follow = true;
+                self.main.chat.push_entry(ChatEntry::SystemInfo { text });
+                self.main.scroll.auto_follow = true;
             }
-            Err(e) => self
-                .chat
-                .push_entry(ChatEntry::Error { text: format!("检索失败：{e}") }),
-        }
-    }
-
-    /// 查看长任务输出（tick 消费；取尾部 4000 字进聊天区，防刷屏）
-    pub async fn apply_pending_task_output(&mut self) {
-        let Some(id) = self.sub_agents.pending_task_output.take() else { return };
-        match self.agent.client.task_output(&self.agent.session_id, &id).await {
-            Ok(text) => {
-                let count = text.chars().count();
-                let tail = if count > 4000 {
-                    let cut = text.char_indices().nth(count - 4000).map(|(i, _)| i).unwrap_or(0);
-                    format!("…（前部省略）\n{}", &text[cut..])
-                } else {
-                    text
-                };
-                self.chat.push_entry(ChatEntry::SystemInfo {
-                    text: format!("── 任务 {id} 输出 ──\n{tail}"),
-                });
-                self.scroll.auto_follow = true;
-            }
-            Err(e) => self
-                .chat
-                .push_entry(ChatEntry::Error { text: format!("读取任务输出失败：{e}") }),
-        }
-    }
-
-    /// 终止长任务（tick 消费；与模型侧 task_terminate 同一停止入口）
-    pub async fn apply_pending_task_terminate(&mut self) {
-        let Some(id) = self.sub_agents.pending_task_terminate.take() else { return };
-        match self.agent.client.terminate_task(&self.agent.session_id, &id).await {
-            Ok(true) => self
-                .chat
-                .push_entry(ChatEntry::SystemInfo { text: format!("⏹ 已终止任务 {id}") }),
-            Ok(false) => self
-                .chat
-                .push_entry(ChatEntry::SystemInfo { text: format!("任务 {id} 已结束") }),
-            Err(e) => self
-                .chat
-                .push_entry(ChatEntry::Error { text: format!("终止任务失败：{e}") }),
+            Err(e) => self.main.chat.push_entry(ChatEntry::Error {
+                text: format!("检索失败：{e}"),
+            }),
         }
     }
 
     /// 打开 /rewind 浮层（tick 拉快照点列表后开）
     pub async fn open_rewind_picker(&mut self) {
-        match self.agent.client.list_snapshots(&self.agent.session_id).await {
+        match self
+            .agent
+            .client
+            .list_snapshots(&self.agent.session_id)
+            .await
+        {
             Ok(items) => {
                 self.picker.snapshots = items
                     .into_iter()
@@ -171,61 +158,88 @@ impl App {
                     })
                     .collect();
                 if self.picker.snapshots.is_empty() {
-                    self.chat.push_entry(ChatEntry::SystemInfo {
+                    self.main.chat.push_entry(ChatEntry::SystemInfo {
                         text: "本会话尚无编辑快照（agent 改过文件后才有）".into(),
                     });
                     return;
                 }
                 self.picker.selected = 0;
-                self.picker.kind = super::OverlayKind::Rewind;
-                self.phase = AppPhase::Picking;
+                self.picker.open(super::OverlayKind::Rewind);
             }
-            Err(e) => self
-                .chat
-                .push_entry(ChatEntry::Error { text: format!("快照列表拉取失败：{e}") }),
+            Err(e) => self.main.chat.push_entry(ChatEntry::Error {
+                text: format!("快照列表拉取失败：{e}"),
+            }),
         }
     }
 
     /// 执行 /rewind（tick 消费 pending_rewind）。成功提示由服务端
     /// SystemNotice 回来（撤销是状态变化，单一路径广播）
     pub async fn apply_pending_rewind(&mut self) {
-        let Some(point) = self.picker.pending_rewind.take() else { return };
+        let Some(point) = self.picker.pending_rewind.take() else {
+            return;
+        };
         if let Err(e) = self
             .agent
             .client
             .rewind_to_snapshot(&self.agent.session_id, &point)
             .await
         {
-            self.chat.push_entry(ChatEntry::Error { text: format!("撤销失败：{e}") });
+            self.main.chat.push_entry(ChatEntry::Error {
+                text: format!("撤销失败：{e}"),
+            });
         }
     }
 
     pub async fn apply_pending_resume(&mut self) {
-        let Some(id) = self.picker.pending_resume.take() else { return };
+        let Some(id) = self.picker.pending_resume.take() else {
+            return;
+        };
         let messages = match self.agent.client.get_session(&id).await {
             Ok(v) => v,
             Err(e) => {
-                self.chat.push_entry(ChatEntry::Error { text: format!("会话不存在: {e}") });
-                self.phase = AppPhase::Idle;
+                self.main.chat.push_entry(ChatEntry::Error {
+                    text: format!("会话不存在：{e}"),
+                });
+                self.picker.close();
                 return;
             }
         };
         let entries = rebuild_entries(&messages);
         self.agent.session_id = id.clone();
+        // 事件流按会话过滤：焦点跟着切（否则新会话的 roster 推送与系统
+        // 通知在发首条消息前被丢）
+        self.agent.client.set_focus(&id);
+        // 执行单元状态随会话走：旧会话的子 agent / 任务观察全部作废，
+        // 重置后 pending_roster 自动拉新会话的名册
+        self.units = UnitsState::new();
+        // 排队输入同理：那些 id 属于旧会话的服务端队列，跟着人走会在输入框
+        // 标题挂一个永远清不掉的「⌛N 排队」（拿旧 id 对新会话 dequeue 必失败）
+        self.agent.queued_inputs.clear();
+        self.agent.pending_dequeue_all = false;
+        // 计划同理：不随会话漂（新会话等模型再 update_plan）
+        self.plan = None;
+        // 轮次计时/标记清掉（上一会话的耗时不该标在新会话上）
+        self.run_started = None;
+        self.run_had_tools = false;
+        self.last_run_elapsed = None;
         // token 统计按会话归零：footer / /cost 显示的是「本会话花了多少」
         //（此前是 TUI 启动以来的累计，切会话不清零——误导读数）
         self.env.total_input_tokens = 0;
         self.env.total_output_tokens = 0;
         self.save_state();
-        self.chat.set_entries(entries);
-        self.chat.streaming_text.clear();
-        self.chat.streaming_thinking.clear();
-        self.agent.rx = None;
+        self.main.chat.set_entries(entries);
+        self.main.chat.streaming_text.clear();
+        self.main.chat.streaming_thinking.clear();
         self.input.clear();
-        self.scroll.offset = 0;
-        self.scroll.auto_follow = true;
+        self.main.scroll.offset = 0;
+        self.main.scroll.auto_follow = true;
+        // 会话切换只关浮层，不动运行状态——新会话从空闲开始（上面的重置
+        // 已经把上一会话的轮次状态清掉了）
+        self.picker.close();
         self.phase = AppPhase::Idle;
-        self.chat.push_entry(ChatEntry::SystemInfo { text: "✓ 会话已就绪".into() });
+        self.main.chat.push_entry(ChatEntry::SystemInfo {
+            text: "✓ 会话已就绪".into(),
+        });
     }
 
     pub async fn create_new_session(&mut self) {
@@ -237,7 +251,9 @@ impl App {
         };
         match self.agent.client.create_session(Some(opts)).await {
             Ok(new_id) => self.picker.pending_resume = Some(new_id),
-            Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("创建会话失败: {e}") }),
+            Err(e) => self.main.chat.push_entry(ChatEntry::Error {
+                text: format!("创建会话失败：{e}"),
+            }),
         }
     }
 
@@ -245,44 +261,79 @@ impl App {
         match self.agent.client.stats().await {
             Ok(s) => {
                 let mut lines = vec![
-                    format!("步数 {} · 完成 {} · 出错 {} · 取消 {}", s.total_steps, s.completed, s.errors, s.cancelled),
-                    format!("Tokens — in {} · out {}", s.total_tokens_in, s.total_tokens_out),
+                    format!(
+                        "步数 {} · 完成 {} · 出错 {} · 取消 {}",
+                        s.total_steps, s.completed, s.errors, s.cancelled
+                    ),
+                    format!(
+                        "Tokens — in {} · out {}",
+                        s.total_tokens_in, s.total_tokens_out
+                    ),
                 ];
                 if !s.tools.is_empty() {
                     lines.push("工具调用:".to_string());
                     for (name, calls, errors) in &s.tools {
-                        let err = if *errors > 0 { format!("（{} 失败）", errors) } else { String::new() };
+                        let err = if *errors > 0 {
+                            format!("（{} 失败）", errors)
+                        } else {
+                            String::new()
+                        };
                         lines.push(format!("  {name} × {calls} {err}"));
                     }
                 }
-                self.chat.push_entry(ChatEntry::SystemInfo { text: lines.join("\n") });
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: lines.join("\n"),
+                });
             }
-            Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("stats 失败: {e}") }),
+            Err(e) => self.main.chat.push_entry(ChatEntry::Error {
+                text: format!("stats 失败: {e}"),
+            }),
         }
     }
 
+    /// 同步刷新 git 状态（启动时用——那时还没有循环可挂）
     pub async fn refresh_git(&mut self) {
-        let dir = self.env.working_dir.clone();
-        let (branch, dirty) = tokio::task::spawn_blocking(move || {
-            use std::process::Command;
-            let out = match Command::new("git").args(["status", "-b", "--porcelain"]).current_dir(dir).output() {
-                Ok(o) if o.status.success() => o,
-                _ => return (None, 0u32),
-            };
-            let s = String::from_utf8_lossy(&out.stdout);
-            let mut lines = s.lines();
-            let branch = lines.next().and_then(|h| {
-                h.strip_prefix("## ").map(|r| {
-                    let name = r.split("...").next().unwrap_or(r);
-                    name.split_whitespace().next().unwrap_or(name).to_string()
-                })
-            });
-            let dirty = lines.filter(|l| !l.is_empty()).count() as u32;
-            (branch, dirty)
-        }).await.unwrap_or((None, 0));
+        let (branch, dirty) = git_status(self.env.working_dir.clone()).await;
         self.env.git_branch = branch;
         self.env.git_dirty = dirty;
     }
+
+    /// 后台刷新 git 状态：git status 是子进程 + 仓库 IO，大仓库一次上百毫秒。
+    /// 循环里 inline await 会让主循环停摆（按键排队、不重绘），改成挂后台跑，
+    /// 结果由 poll_git_refresh 收
+    pub fn spawn_git_refresh(&mut self) {
+        let dir = self.env.working_dir.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let _ = tx.send(git_status(dir).await);
+        });
+        self.git_rx = Some(rx);
+    }
+
+    /// 收后台 git 结果（非阻塞：没回来就什么都不做）
+    pub fn poll_git_refresh(&mut self) {
+        let Some(rx) = self.git_rx.as_mut() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok((branch, dirty)) => {
+                self.env.git_branch = branch;
+                self.env.git_dirty = dirty;
+                self.git_rx = None;
+                self.needs_redraw = true;
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => self.git_rx = None,
+        }
+    }
+}
+
+/// git 状态查询（子进程 + 仓库 IO）。解析复用协议实现——与 daemon 侧同一份，
+/// 曾经两处逐字重复，改一处必漂移
+async fn git_status(dir: std::path::PathBuf) -> (Option<String>, u32) {
+    tokio::task::spawn_blocking(move || wem_protocol::project::git_status(&dir))
+        .await
+        .unwrap_or((None, 0))
 }
 
 // ─── TUI 本地状态（上次会话记忆）────────────────────────────
@@ -380,28 +431,40 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                                 entries.push(ChatEntry::UserMessage { text: text.clone() });
                             }
                         }
-                        ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+                        ContentBlock::ToolResult {
+                            tool_use_id,
+                            content,
+                            is_error,
+                        } => {
                             if let Some(&idx) = tool_index.get(tool_use_id)
-                                && let ChatEntry::ToolCard { status, result, .. } = &mut entries[idx] {
-                                    *status = if *is_error { ToolCallStatus::Error } else { ToolCallStatus::Done };
-                                    // 文字子块拼结果文本；图片子块附路径标注
-                                    //（终端内嵌图片渲染是后续课题，先占位）
-                                    let mut text = String::new();
-                                    for sub in content {
-                                        match sub {
-                                            ContentBlock::Text { text: t } => text.push_str(t),
-                                            ContentBlock::Image { path } => {
-                                                text.push_str(&format!("\n[image] {path}"));
-                                            }
-                                            _ => {}
+                                && let ChatEntry::ToolCard { status, result, .. } =
+                                    &mut entries[idx]
+                            {
+                                *status = if *is_error {
+                                    ToolCallStatus::Error
+                                } else {
+                                    ToolCallStatus::Done
+                                };
+                                // 文字子块拼结果文本；图片子块附路径标注
+                                //（终端内嵌图片渲染是后续课题，先占位）
+                                let mut text = String::new();
+                                for sub in content {
+                                    match sub {
+                                        ContentBlock::Text { text: t } => text.push_str(t),
+                                        ContentBlock::Image { path } => {
+                                            text.push_str(&format!("\n[image] {path}"));
                                         }
+                                        _ => {}
                                     }
-                                    *result = Some(text);
                                 }
+                                *result = Some(text);
+                            }
                         }
                         ContentBlock::Image { path } => {
                             // 用户贴图入口（第二刀）暂无，兜底占位防漏渲染
-                            entries.push(ChatEntry::SystemInfo { text: format!("[image] {path}") });
+                            entries.push(ChatEntry::SystemInfo {
+                                text: format!("[image] {path}"),
+                            });
                         }
                         ContentBlock::ToolUse { .. } => {}
                         ContentBlock::Thinking { .. } => {}
@@ -418,14 +481,27 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                         }
                         ContentBlock::Text { text } => {
                             if !text.trim().is_empty() {
-                                entries.push(ChatEntry::AssistantText { text: text.clone(), thinking: pending_thinking.take(), parsed: std::cell::OnceCell::new() });
+                                entries.push(ChatEntry::AssistantText {
+                                    text: text.clone(),
+                                    thinking: pending_thinking.take(),
+                                    parsed: std::cell::OnceCell::new(),
+                                });
                             }
                         }
                         ContentBlock::ToolUse { id, name, input } => {
                             tool_index.insert(id.clone(), entries.len());
                             // 历史重建的卡片无真实开始时刻；状态随后被配对的
                             // tool_result 回填为 Done/Error，占位值不会被显示
-                            entries.push(ChatEntry::ToolCard { id: id.clone(), name: name.clone(), args_summary: summarize_args(input), status: ToolCallStatus::Running, result: None, summary: None, progress: None, started: std::time::Instant::now() });
+                            entries.push(ChatEntry::ToolCard {
+                                id: id.clone(),
+                                name: name.clone(),
+                                args_summary: crate::app::summarize_args(input),
+                                status: ToolCallStatus::Running,
+                                result: None,
+                                summary: None,
+                                progress: None,
+                                started: std::time::Instant::now(),
+                            });
                         }
                         // Image 只出现在 user 侧（工具结果 / 贴图），assistant 忽略
                         ContentBlock::Image { .. } => {}
@@ -434,7 +510,11 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                 }
                 // 纯思考轮（无正文无工具，流截断时出现）：思考独立成条，不丢显示
                 if let Some(t) = pending_thinking {
-                    entries.push(ChatEntry::AssistantText { text: String::new(), thinking: Some(t), parsed: std::cell::OnceCell::new() });
+                    entries.push(ChatEntry::AssistantText {
+                        text: String::new(),
+                        thinking: Some(t),
+                        parsed: std::cell::OnceCell::new(),
+                    });
                 }
             }
         }
@@ -444,29 +524,14 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
     // 否则恢复会话后看到「永不结束」的旋转图标和计时
     for entry in entries.iter_mut() {
         if let ChatEntry::ToolCard { status, result, .. } = entry
-            && *status == ToolCallStatus::Running {
+            && *status == ToolCallStatus::Running
+        {
             *status = ToolCallStatus::Error;
             *result = Some("（未完成，进程中断）".to_string());
         }
     }
     entries
 }
-
-fn summarize_args(input: &serde_json::Value) -> String {
-    // 模型偶发发 null args（协议异常）：摘要显示空，不让 "(null)" 上屏
-    if input.is_null() {
-        return String::new();
-    }
-    if let Some(obj) = input.as_object() {
-        for key in &["command", "path", "file_path", "query", "pattern", "url"] {
-            if let Some(v) = obj.get(*key).and_then(|v| v.as_str()) {
-                return crate::ui::text::truncate_display(v, 60);
-            }
-        }
-    }
-    crate::ui::text::truncate_display(&input.to_string(), 60)
-}
-
 
 // ─── 命令后台执行（/permissions /compact /diff）────────────
 
@@ -476,7 +541,8 @@ impl App {
         let id = self.agent.session_id.clone();
         match self.agent.client.list_permissions(&id).await {
             Ok(rules) => {
-                let mut lines = vec!["Permission rules（deny 组在前，组内 Session > Project > Global）".to_string()];
+                let mut lines =
+                    vec!["权限规则（deny 组在前，组内 Session > Project > Global）".to_string()];
                 if rules.is_empty() {
                     lines.push("  （无 deny/ask 规则 — bypass 默认放行 + 危险路径硬拦截）".into());
                 }
@@ -491,14 +557,24 @@ impl App {
                         wem_protocol::permission::RuleSource::Project => "project",
                         wem_protocol::permission::RuleSource::Session => "session",
                     };
-                    let content = r.value.rule_content.as_deref()
+                    let content = r
+                        .value
+                        .rule_content
+                        .as_deref()
                         .map(|c| format!("({c})"))
                         .unwrap_or_default();
-                    lines.push(format!("  {:<5} {:<8} {}{}", behavior, source, r.value.tool_name, content));
+                    lines.push(format!(
+                        "  {:<5} {:<8} {}{}",
+                        behavior, source, r.value.tool_name, content
+                    ));
                 }
-                self.chat.push_entry(ChatEntry::SystemInfo { text: lines.join("\n") });
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: lines.join("\n"),
+                });
             }
-            Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("permissions 失败: {e}") }),
+            Err(e) => self.main.chat.push_entry(ChatEntry::Error {
+                text: format!("permissions 失败: {e}"),
+            }),
         }
     }
 
@@ -508,7 +584,9 @@ impl App {
     /// 回传，tick 消费（consume_compact_result）。期间可再次输入命令。
     pub fn do_compact(&mut self) {
         if self.compact_result_rx.is_some() {
-            self.chat.push_entry(ChatEntry::SystemInfo { text: "⏳ 压缩已在后台进行，请稍候".into() });
+            self.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: "压缩已在后台进行，请稍候".into(),
+            });
             return;
         }
         let id = self.agent.session_id.clone();
@@ -519,22 +597,26 @@ impl App {
             let res = client.compact(&id).await;
             let _ = tx.send(res);
         });
-        self.chat.push_entry(ChatEntry::SystemInfo {
-            text: "⏳ 正在压缩上下文（LLM 摘要，可能耗时数十秒）…".into(),
+        self.main.chat.push_entry(ChatEntry::SystemInfo {
+            text: "正在压缩上下文（LLM 摘要，可能耗时数十秒）…".into(),
         });
         self.needs_redraw = true;
     }
 
     /// tick 消费 /compact 后台结果（run.rs 每轮调用；结果到达即展示）
     pub fn consume_compact_result(&mut self) {
-        let Some(rx) = &mut self.compact_result_rx else { return };
+        let Some(rx) = &mut self.compact_result_rx else {
+            return;
+        };
         let Ok(res) = rx.try_recv() else { return };
         self.compact_result_rx = None;
         match res {
-            Ok(()) => self.chat.push_entry(ChatEntry::SystemInfo {
+            Ok(()) => self.main.chat.push_entry(ChatEntry::SystemInfo {
                 text: "✓ 上下文已压缩：旧对话收进摘要，窗口已释放".into(),
             }),
-            Err(e) => self.chat.push_entry(ChatEntry::Error { text: format!("compact 失败: {e}") }),
+            Err(e) => self.main.chat.push_entry(ChatEntry::Error {
+                text: format!("compact 失败: {e}"),
+            }),
         }
         self.needs_redraw = true;
     }
@@ -573,8 +655,8 @@ impl App {
         .unwrap_or(None);
 
         match out {
-            Some(text) => self.chat.push_entry(ChatEntry::SystemInfo { text }),
-            None => self.chat.push_entry(ChatEntry::SystemInfo {
+            Some(text) => self.main.chat.push_entry(ChatEntry::SystemInfo { text }),
+            None => self.main.chat.push_entry(ChatEntry::SystemInfo {
                 text: "无未提交改动（或非 git 仓库）".into(),
             }),
         }

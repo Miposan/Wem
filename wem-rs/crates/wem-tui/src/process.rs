@@ -1,12 +1,15 @@
 //! Daemon 进程管理：探活 + 自动拉起
 //!
 //! TUI 客户端启动时调用 ensure_daemon 确保服务端（wem daemon 子命令）在跑。
-//! daemon 常驻不随 TUI 退出（关 TUI 后桌面端仍可用，下次启动复用秒连）；
-//! 收走用 taskkill，生命周期只由人的动作决定。
+//! daemon 的生命周期由客户端驱动：客户端间断开时它短暂留守（复用秒连），
+//! 全部断开连续 10 秒后自动退休（正在跑的任务不阻止——没人消费就停）——
+//! 下次启动重新拉起。
 
 /// 探活：TCP 能否连上本地端口（能连上 = daemon 在监听）。
 pub async fn is_daemon_running(port: u16) -> bool {
-    tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok()
+    tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .is_ok()
 }
 
 /// 确保 daemon 在跑：探活失败则 spawn 自己（daemon 子命令 = 同一份 exe 的

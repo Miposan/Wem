@@ -5255,6 +5255,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "async-trait",
+ "base64",
  "clap",
  "crossterm",
  "eventsource-stream",

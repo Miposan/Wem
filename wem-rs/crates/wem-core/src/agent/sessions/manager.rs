@@ -119,6 +119,12 @@ impl SessionManager {
         self.exec.all_events_tx.subscribe()
     }
 
+    /// 订阅执行单元名册变化（session_id 粒度；daemon 收到后重算 roster
+    /// 推给客户端——执行单元条的数据源）
+    pub fn subscribe_roster_changes(&self) -> broadcast::Receiver<String> {
+        self.exec.tools.task_registry().subscribe_changes()
+    }
+
     // ─── 会话表与生命周期 ────────────────────────────────────
 
     /// 新建会话：纯内存 + 预留 id（不落盘；首条用户消息才物化）。
@@ -230,6 +236,18 @@ impl SessionManager {
                 for row in crate::repo::agent_repo::list_by_session(db, id) {
                     if agents_map.contains_key(&row.id) {
                         continue;
+                    }
+                    // 登记表是内存态（重启即失）：恢复成员表时一并补登记
+                    //（Idle 在册）——否则重启后 task_list / task_output 看不到
+                    // 这些还活着的休眠子 agent，模型面与界面两个真相源裂开
+                    {
+                        let registry = self.exec.tools.task_registry();
+                        registry.clone().spawn_with_id(
+                            id,
+                            &row.id,
+                            session.sub_task_spawn(&row.id, &row.summary),
+                        );
+                        registry.settle(id, &row.id, crate::agent::tasks::TaskStatus::Idle);
                     }
                     agents_map.insert(row.id.clone(), crate::agent::sessions::session::AgentEntry {
                         runtime: None,
@@ -429,13 +447,18 @@ impl SessionManager {
         session.list_files(subdir).await
     }
 
-    /// 读长任务输出（session.task_output RPC）
-    pub async fn read_task_output(&self, id: &str, task_id: &str) -> Result<String, String> {
+    /// 读长任务输出（session.task_output RPC；offset = 增量起点）
+    pub async fn read_task_output(
+        &self,
+        id: &str,
+        task_id: &str,
+        offset: Option<usize>,
+    ) -> Result<String, String> {
         if !self.load_session(id) {
             return Err("会话不存在".to_string());
         }
         let session = self.get_session(id).ok_or_else(|| "会话不存在".to_string())?;
-        session.read_task_output(task_id).await
+        session.read_task_output(task_id, offset).await
     }
 
     pub async fn resolve_permission(
@@ -508,6 +531,15 @@ impl SessionManager {
     /// 无主 agent 运行态）
     pub async fn session_roster(&self, id: &str) -> Option<SessionRoster> {
         Some(self.get_session(id)?.roster().await)
+    }
+
+    /// 撤回排队输入（session.dequeue RPC；返回文本供客户端回填输入框）
+    pub async fn dequeue_input(&self, id: &str, queued_id: &str) -> Result<String, String> {
+        if !self.load_session(id) {
+            return Err("会话不存在".to_string());
+        }
+        let session = self.get_session(id).ok_or_else(|| "会话不存在".to_string())?;
+        session.dequeue_input(queued_id).await
     }
 
     pub async fn cancel_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {

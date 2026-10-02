@@ -44,7 +44,11 @@ pub fn blocks_to_markdown(blocks: &[Block]) -> String {
             }
             // List 容器本身不输出（列表项表达层级）；Callout 降级为引用
             BlockType::CodeBlock => {
-                let lang = b.properties.get("language").and_then(|v| v.as_str()).unwrap_or("");
+                let lang = b
+                    .properties
+                    .get("language")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 out.push_str("```");
                 out.push_str(lang);
                 out.push('\n');
@@ -75,10 +79,17 @@ pub fn blocks_to_markdown(blocks: &[Block]) -> String {
                 out.push_str(content);
                 out.push('\n');
             }
-            BlockType::List | BlockType::Table | BlockType::MathBlock
-            | BlockType::Image | BlockType::Audio | BlockType::Video
-            | BlockType::Iframe | BlockType::Embed | BlockType::File
-            | BlockType::DocumentRef | BlockType::DatabaseRef => {
+            BlockType::List
+            | BlockType::Table
+            | BlockType::MathBlock
+            | BlockType::Image
+            | BlockType::Audio
+            | BlockType::Video
+            | BlockType::Iframe
+            | BlockType::Embed
+            | BlockType::File
+            | BlockType::DocumentRef
+            | BlockType::DatabaseRef => {
                 out.push_str(content);
                 out.push('\n');
             }
@@ -164,7 +175,12 @@ pub fn markdown_to_blocks(text: &str) -> Vec<NewBlock> {
             {
                 let mut props = BlockProperties::new();
                 props.insert("emoji".into(), emoji.to_string().into());
-                let content = rest.chars().skip(1).collect::<String>().trim_start().to_string();
+                let content = rest
+                    .chars()
+                    .skip(1)
+                    .collect::<String>()
+                    .trim_start()
+                    .to_string();
                 blocks.push(NewBlock {
                     block_type: BlockType::Callout,
                     content: Some(content),
@@ -220,7 +236,11 @@ pub fn markdown_to_blocks(text: &str) -> Vec<NewBlock> {
     blocks
 }
 
-/// 新旧块按顺序匹配，相同 type+content 保留原块 ID（引用不破坏）
+/// 新旧块按内容索引匹配：相同 type+content+indent 保留原块 ID（引用不破坏）。
+/// 同内容的重复块按出现顺序配队，单趟 O(new+old)——此前每块对旧表全扫
+/// 是 O(new×old)，且注释写着「按顺序匹配」而实现并不按序。匹配到旧块时
+/// 沿用其 created/ref_id（时间与引用语义保留；此前一律重置为 now、ref_id
+/// 抹成 None，引用关系每次保存都断一次）
 pub fn reconcile_ids(
     old: &[Block],
     new: &[NewBlock],
@@ -228,34 +248,43 @@ pub fn reconcile_ids(
     author: &str,
     now: &str,
 ) -> Vec<Block> {
-    use std::collections::HashSet;
-    let mut used: HashSet<String> = HashSet::new();
+    use std::collections::{HashMap, VecDeque};
+    let mut index: HashMap<(BlockType, Option<&str>, u32), VecDeque<usize>> = HashMap::new();
+    for (i, ob) in old.iter().enumerate() {
+        index
+            .entry((ob.block_type, ob.content.as_deref(), ob.indent))
+            .or_default()
+            .push_back(i);
+    }
     let mut result = Vec::with_capacity(new.len());
     for nb in new {
-        let matched = old.iter().position(|ob| {
-            !used.contains(&ob.block_id)
-                && ob.block_type == nb.block_type
-                && ob.content == nb.content
-                && ob.indent == nb.indent
-        });
-        let block_id = match matched {
-            Some(idx) => {
-                let id = old[idx].block_id.clone();
-                used.insert(id.clone());
-                id
-            }
-            None => uuid::Uuid::now_v7().to_string(),
+        let matched = index
+            .get_mut(&(nb.block_type, nb.content.as_deref(), nb.indent))
+            .and_then(|q| q.pop_front());
+        let (block_id, ref_id, created, modified) = match matched {
+            Some(idx) => (
+                old[idx].block_id.clone(),
+                old[idx].ref_id.clone(),
+                old[idx].created.clone(),
+                old[idx].modified.clone(),
+            ),
+            None => (
+                uuid::Uuid::now_v7().to_string(),
+                None,
+                now.to_string(),
+                now.to_string(),
+            ),
         };
         result.push(Block {
             block_id,
             block_type: nb.block_type,
             properties: nb.properties.clone(),
             content: nb.content.clone(),
-            ref_id: None,
+            ref_id,
             indent: nb.indent,
             doc_id: doc_id.to_string(),
-            created: now.to_string(),
-            modified: now.to_string(),
+            created,
+            modified,
             author: author.to_string(),
         });
     }
@@ -323,14 +352,23 @@ mod tests {
         let blocks = markdown_to_blocks(md);
         assert_eq!(blocks.len(), 7);
         assert_eq!(blocks[0].block_type, BlockType::Heading);
-        assert_eq!(blocks[0].properties.get("level").and_then(|v| v.as_u64()), Some(1));
+        assert_eq!(
+            blocks[0].properties.get("level").and_then(|v| v.as_u64()),
+            Some(1)
+        );
         assert_eq!(blocks[1].block_type, BlockType::Paragraph);
         assert_eq!(blocks[2].block_type, BlockType::ListItem);
         assert_eq!(blocks[2].indent, 0);
         assert_eq!(blocks[3].block_type, BlockType::ListItem);
         assert_eq!(blocks[3].indent, 1);
         assert_eq!(blocks[4].block_type, BlockType::CodeBlock);
-        assert_eq!(blocks[4].properties.get("language").and_then(|v| v.as_str()), Some("rust"));
+        assert_eq!(
+            blocks[4]
+                .properties
+                .get("language")
+                .and_then(|v| v.as_str()),
+            Some("rust")
+        );
         assert_eq!(blocks[5].block_type, BlockType::Blockquote);
         assert_eq!(blocks[6].block_type, BlockType::ThematicBreak);
     }
@@ -349,7 +387,11 @@ mod tests {
         // ASCII 符号前缀（** * - 等）是 Markdown 语法，归 blockquote 且不吞字符
         let blocks = markdown_to_blocks("> **粗体**\n> - 列表\n> 💡 提示\n");
         assert_eq!(blocks[0].block_type, BlockType::Blockquote);
-        assert_eq!(blocks[0].content.as_deref(), Some("**粗体**"), "不应吞掉 ** 前缀");
+        assert_eq!(
+            blocks[0].content.as_deref(),
+            Some("**粗体**"),
+            "不应吞掉 ** 前缀"
+        );
         assert_eq!(blocks[1].block_type, BlockType::Blockquote);
         // 真正的 emoji 前缀才当 callout
         assert_eq!(blocks[2].block_type, BlockType::Callout);
@@ -357,7 +399,10 @@ mod tests {
         // 往返一致：blockquote 不因前缀字符变成 callout
         let reconciled = reconcile_ids(&[], &blocks, "d1", "test", "0");
         let md = blocks_to_markdown(&reconciled);
-        assert!(md.starts_with("> **粗体**\n"), "blockquote 原文应还原: {md}");
+        assert!(
+            md.starts_with("> **粗体**\n"),
+            "blockquote 原文应还原: {md}"
+        );
     }
 
     #[test]
@@ -374,7 +419,10 @@ mod tests {
 
     #[test]
     fn reconcile_preserves_matching_ids() {
-        let old = vec![block(BlockType::Paragraph, "不变", 0, 0), block(BlockType::Paragraph, "删除", 0, 0)];
+        let old = vec![
+            block(BlockType::Paragraph, "不变", 0, 0),
+            block(BlockType::Paragraph, "删除", 0, 0),
+        ];
         let new = markdown_to_blocks("不变\n新增\n");
         let out = reconcile_ids(&old, &new, "d1", "test", "0");
         assert_eq!(out.len(), 2);

@@ -67,7 +67,13 @@ impl SelectionState {
 /// 反色高亮：选区绝对视觉行落在当前窗口 [scroll, scroll+visible) 内的，
 /// 映射到 buffer cell 反色。窗口外的选区行不高亮（滚动后仍保留选区数据）。
 pub fn apply_highlight(buffer: &mut Buffer, sel: &SelectionState, scroll: usize, area: Rect) {
-    let Some(((sr, sc), (er, ec))) = sel.bounds() else { return; };
+    // 布局退化路径（终端极矮时 chat_area 高 0）不得进入算术——曾 usize 下溢 panic
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let Some(((sr, sc), (er, ec))) = sel.bounds() else {
+        return;
+    };
     let visible = area.height as usize;
     let w = area.width;
     // 直接算选区与窗口的交集（大段选中时跳过窗外行的空转比较）
@@ -76,7 +82,12 @@ pub fn apply_highlight(buffer: &mut Buffer, sel: &SelectionState, scroll: usize,
     for abs in first..=last {
         let screen_row = area.y + (abs - scroll) as u16;
         let c_start = area.x + if abs == sr { sc } else { 0 };
-        let c_end = area.x + if abs == er { ec.min(w.saturating_sub(1)) } else { w.saturating_sub(1) };
+        let c_end = area.x
+            + if abs == er {
+                ec.min(w.saturating_sub(1))
+            } else {
+                w.saturating_sub(1)
+            };
         for col in c_start..=c_end {
             let cell = &mut buffer[(col, screen_row)];
             // 固定选区底色（对标 Claude Code selectionBg），保留原 fg —— 比 swap 反色更清晰统一
@@ -90,7 +101,9 @@ pub fn apply_highlight(buffer: &mut Buffer, sel: &SelectionState, scroll: usize,
 /// 选区锚定绝对视觉行 + 相对聊天区列，视觉行缓存里全量存在；
 /// 窗口外的选中行同样能提取（buffer 只含可见行，故改用数据源）。
 pub fn extract_text(lines: &[Line], sel: &SelectionState) -> String {
-    let Some(((sr, sc), (er, ec))) = sel.bounds() else { return String::new(); };
+    let Some(((sr, sc), (er, ec))) = sel.bounds() else {
+        return String::new();
+    };
     let mut out = String::new();
     let mut first = true;
     for abs in sr..=er {
@@ -129,45 +142,18 @@ fn slice_by_width(s: &str, start_col: usize, end_col: usize) -> String {
 /// 复制到系统剪贴板：优先 arboard 原生（跨平台，不依赖终端），失败 fallback OSC 52
 pub fn osc52_copy(text: &str) -> std::io::Result<()> {
     if let Ok(mut cb) = arboard::Clipboard::new()
-        && cb.set_text(text).is_ok() {
-            return Ok(());
-        }
-    let b64 = base64_encode(text.as_bytes());
+        && cb.set_text(text).is_ok()
+    {
+        return Ok(());
+    }
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
     let seq = format!("\x1b]52;c;{}\x07", b64);
     use std::io::Write;
     let mut out = std::io::stdout();
     out.write_all(seq.as_bytes())?;
     out.flush()?;
     Ok(())
-}
-
-/// 标准 base64 编码（OSC 52 用，手写避免依赖）
-fn base64_encode(data: &[u8]) -> String {
-    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    let mut i = 0;
-    while i + 3 <= data.len() {
-        let b = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8) | (data[i + 2] as u32);
-        out.push(TBL[((b >> 18) & 0x3f) as usize] as char);
-        out.push(TBL[((b >> 12) & 0x3f) as usize] as char);
-        out.push(TBL[((b >> 6) & 0x3f) as usize] as char);
-        out.push(TBL[(b & 0x3f) as usize] as char);
-        i += 3;
-    }
-    let rem = data.len() - i;
-    if rem == 1 {
-        let b = (data[i] as u32) << 16;
-        out.push(TBL[((b >> 18) & 0x3f) as usize] as char);
-        out.push(TBL[((b >> 12) & 0x3f) as usize] as char);
-        out.push_str("==");
-    } else if rem == 2 {
-        let b = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8);
-        out.push(TBL[((b >> 18) & 0x3f) as usize] as char);
-        out.push(TBL[((b >> 12) & 0x3f) as usize] as char);
-        out.push(TBL[((b >> 6) & 0x3f) as usize] as char);
-        out.push('=');
-    }
-    out
 }
 
 #[cfg(test)]
@@ -190,14 +176,5 @@ mod tests {
         s.start(5, 5);
         s.update(5, 5); // 同位，视为未拖
         assert!(!s.has_selection()); // focus 未设
-    }
-
-    #[test]
-    fn base64_basic() {
-        assert_eq!(base64_encode(b""), "");
-        assert_eq!(base64_encode(b"f"), "Zg==");
-        assert_eq!(base64_encode(b"fo"), "Zm8=");
-        assert_eq!(base64_encode(b"foo"), "Zm9v");
-        assert_eq!(base64_encode("你好".as_bytes()), "5L2g5aW9");
     }
 }

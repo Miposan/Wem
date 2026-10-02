@@ -115,9 +115,8 @@ Wem 把常驻 daemon 当主路径（终端 + 桌面端实时共享同一批本�
 - daemon 自己数活跃连接（WS 长连接），不依赖客户端退出时通知——客户端崩溃、被杀、断电，连接断开在操作系统层面必然可感知，全覆盖
 - 连接归零不立即退：等宽限期（抗 TUI 重启间隙、桌面端热重载的抖动）
 - 有进行中的回复不算空闲（后台任务先干完）
-- 可选：被前端拉起的（带 managed 标志）才启用退休，手动启动的常驻（调试、服务器场景）
 
-Wem 已落地此机制（宽限 60 秒，wem-daemon/src/server.rs 的 retire_when_idle）：WS 连接注册表兼作客户端计数，房间状态 Running/WaitingApproval 期间不退休，axum graceful shutdown 收尾；wem TUI 与 Electron 拉起 daemon 时均带 --managed。
+Wem 已落地此机制（宽限 10 秒，wem-daemon/src/server.rs 的 retirement_watchdog）：WS 连接注册表兼作客户端计数，**判定只看连接数**——正在跑的任务/子 agent 不阻止退休（客户端全关即无人消费结果），axum graceful shutdown 收尾。无 managed/手动启动例外——daemon 一律退休，不脱离客户端独立存在（2026-10-02 拍板，含「任务不阻止退休」的二次修正）。
 
 ## 六、Wem 的位置与结论
 

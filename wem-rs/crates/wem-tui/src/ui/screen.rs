@@ -12,9 +12,11 @@
 
 use ratatui::{Frame, layout::Rect};
 
-use crate::app::{App, AppPhase, AppView};
-use super::{approval, chat, docs, footer, header, input, picker, plan, question, selection};
-use super::chat::full_visual;
+use super::chat::full_visual_of;
+use super::{
+    approval, chat, docs, footer, header, input, observe, picker, plan, question, selection, units,
+};
+use crate::app::{App, AppPhase, AppView, ObserveTarget};
 
 /// Header 高度（1 行：猫图标 + 核心状态）
 pub const HEADER_H: u16 = 1;
@@ -24,9 +26,14 @@ pub const FOOTER_H: u16 = 1;
 
 pub fn render(f: &mut Frame, app: &mut App) {
     let area = f.area();
+    // 本帧光标落点由各视图写入（输入框 / 文档编辑器），这里先清空——
+    // 没人写就是「本帧不给光标」
+    app.cursor_pos = None;
 
     // 输入区高度随输入行数自适应（+2 = 上下两条横线，max 终端的 1/4）
-    let input_h = (app.input.line_count() as u16 + 2).min(area.height / 4).max(3);
+    let input_h = (app.input.line_count() as u16 + 2)
+        .min(area.height / 4)
+        .max(3);
 
     // 审批状态下输入区固定 3 行（两条横线 + 等待提示）
     let input_h = if app.phase == AppPhase::WaitingPermission {
@@ -47,13 +54,20 @@ pub fn render(f: &mut Frame, app: &mut App) {
         width: area.width,
         height: FOOTER_H,
     };
+    // 执行单元条：常驻 1 行（输入框下方、footer 上方）
+    let units_area = Rect {
+        x: area.x,
+        y: footer_area.y.saturating_sub(1),
+        width: area.width,
+        height: 1,
+    };
     let input_area = Rect {
         x: area.x,
-        y: footer_area.y.saturating_sub(input_h),
+        y: units_area.y.saturating_sub(input_h),
         width: area.width,
         height: input_h,
     };
-    // 计划行：有活跃计划时在输入区上方占 1 行（chat 相应缩 1 行）
+    // 计划行：有活跃计划时在输入框上方占 1 行（chat 相应缩 1 行）
     let plan_h: u16 = if app.plan.is_some() { 1 } else { 0 };
     let plan_area = Rect {
         x: area.x,
@@ -71,6 +85,8 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // ── 渲染顺序（从上到下）──
 
     header::render_header(f, header_area, app);
+    // 执行单元条常驻（文档视图下也在——它是会话级状态，与视图域正交）
+    units::render(f, units_area, app);
 
     // 文档视图：中间整块渲染文档浏览（无输入框，Tab/Esc 返回对话）
     if app.view == AppView::Docs {
@@ -79,21 +95,26 @@ pub fn render(f: &mut Frame, app: &mut App) {
         return;
     }
 
-    // chat 需回写滚动状态（auto_scroll 到底恢复 / offset clamp），故传 &mut
-    chat::render_in_area(f, app, chat_area);
+    // 主区跟随观察目标：Main = 聊天流；子 agent / 任务 = 观察视图
+    match app.units.observe {
+        // chat 需回写滚动状态（auto_scroll 到底恢复 / offset clamp），故传 &mut
+        ObserveTarget::Main => chat::render_in_area(f, app, chat_area),
+        _ => observe::render(f, chat_area, app),
+    }
     if plan_h > 0 {
         plan::render(f, plan_area, app);
     }
     input::render(f, app, input_area);
     footer::render_footer(f, footer_area, app);
 
-    // / 命令补全浮层（贴在输入框上方，仅 Idle 且 input 以 / 开头时显示）
-    if app.phase == AppPhase::Idle && app.input.text.starts_with('/') {
+    // / 命令补全浮层（贴在输入框上方；输入可编辑且以 / 开头时显示——
+    // 运行中也能用：回车执行的命令不该在看不见候选的情况下执行）
+    if app.input_editable() && app.input.text.starts_with('/') {
         picker::render_commands(f, app, input_area);
     }
 
-    // 会话选择浮层覆盖在最上层
-    if app.phase == AppPhase::Picking {
+    // 浮层（会话选择 / 模型 / 帮助 / 配置）覆盖在最上层
+    if app.picker.open {
         picker::render(f, app);
     }
 
@@ -107,14 +128,99 @@ pub fn render(f: &mut Frame, app: &mut App) {
         question::render_question_modal(f, app, area);
     }
 
-    // 选区高亮（审批 modal 显示时跳过，避免高亮覆盖卡片）
-    if app.phase != AppPhase::WaitingPermission {
-        selection::apply_highlight(f.buffer_mut(), &app.scroll.selection, app.scroll.offset, app.scroll.chat_area);
+    // 选区高亮与复制：跟随当前视图（主对话 / 观察的子 agent——各用自己
+    // 的选区和滚动；任务视图是纯文本流，无选区）。审批 modal 显示时跳过
+    if app.phase != AppPhase::WaitingPermission
+        && let Some(view) = app.active_view()
+    {
+        selection::apply_highlight(
+            f.buffer_mut(),
+            &view.scroll.selection,
+            view.scroll.offset,
+            view.scroll.chat_area,
+        );
     }
-    // 待复制：从完整视觉行提取选区文本（低频操作，现场重建全量；跨窗口
-    // 选中也能完整复制）
-    if app.scroll.pending_copy {
-        app.scroll.copied_text = Some(selection::extract_text(&full_visual(app), &app.scroll.selection));
-        app.scroll.pending_copy = false;
+    // 待复制：从该视图的完整视觉行提取（低频操作，现场重建全量；
+    // 跨窗口选中也能完整复制）
+    let tick = app.tick_frame;
+    if app.main.scroll.pending_copy {
+        let w = app.main.scroll.chat_area.width as usize;
+        let vis = full_visual_of(&mut app.main.chat, tick, w);
+        app.main.scroll.copied_text =
+            Some(selection::extract_text(&vis, &app.main.scroll.selection));
+        app.main.scroll.pending_copy = false;
+    }
+    // 当前视图同理（主视图已在上面消费过，不会重复）
+    if let Some(v) = app.active_view_mut()
+        && v.scroll.pending_copy
+    {
+        let w = v.scroll.chat_area.width as usize;
+        let vis = full_visual_of(&mut v.chat, tick, w);
+        v.scroll.copied_text = Some(selection::extract_text(&vis, &v.scroll.selection));
+        v.scroll.pending_copy = false;
+    }
+
+    // 光标落帧：唯一的落点写在这里（谁在收键盘谁负责写 app.cursor_pos）。
+    // 终端侧的实际落位在 run.rs——同步更新块之外，见那里的说明
+    if let Some(pos) = app.cursor_pos {
+        f.set_cursor_position(pos);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::ObserveTarget;
+    use crate::test_support::{CursorRecorder, test_app};
+
+    /// 空闲对话视图必须把光标交给终端——输入框有没有焦点，唯一的可见证据
+    /// 就是它。用记录后端跑真实渲染管线：TestBackend 不记录光标指令，这一
+    /// 条只有它能测
+    #[tokio::test]
+    async fn idle_chat_asks_terminal_for_cursor() {
+        let mut app = test_app().await;
+        let mut terminal = ratatui::Terminal::new(CursorRecorder::new(80, 30)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let backend = terminal.backend();
+        assert!(backend.visible(), "空闲时终端光标应可见");
+        let pos = backend.show.expect("空闲时应给出光标位置");
+        // 布局：header 1 + chat + 输入框 3 + 单元条 1 + footer 1
+        assert!(pos.y >= 24, "光标应落在输入框行，实际 {pos:?}");
+        assert_eq!(
+            pos.x, 1,
+            "空输入时光标在内容起始列（行首缩进之后）: {pos:?}"
+        );
+    }
+
+    /// 观察别的执行单元（任务视图）时输入框照旧可编辑，光标不能丢
+    #[tokio::test]
+    async fn observe_view_keeps_input_cursor() {
+        let mut app = test_app().await;
+        app.units.set_observe(ObserveTarget::Task("t1".into()));
+        let mut terminal = ratatui::Terminal::new(CursorRecorder::new(80, 30)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        assert!(terminal.backend().visible(), "观察视图下输入框仍有焦点");
+    }
+
+    /// 审批挂起时输入框不可编辑：此时终端光标应隐藏（按键归审批卡）
+    #[tokio::test]
+    async fn approval_hides_input_cursor() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::WaitingPermission;
+        let mut terminal = ratatui::Terminal::new(CursorRecorder::new(80, 30)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        assert!(!terminal.backend().visible(), "审批挂起时不该给输入光标");
+    }
+
+    /// 有内容时：光标落在键入位置（行首缩进之后、光标列处）
+    #[tokio::test]
+    async fn cursor_tracks_typed_column() {
+        let mut app = test_app().await;
+        app.input.text = "你好".into();
+        app.input.cursor = app.input.text.len();
+        let mut terminal = ratatui::Terminal::new(CursorRecorder::new(80, 30)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        let pos = terminal.backend().show.expect("应给出光标位置");
+        assert_eq!(pos.x, 1 + 4, "两个汉字各占 2 列，光标在其后: {pos:?}");
     }
 }

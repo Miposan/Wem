@@ -1,0 +1,156 @@
+//! 测试支撑（仅测试编译）
+//!
+//! 渲染层与状态层的测试都需要一个可用的 App：这里用 MemoryDaemon（内存
+//! 实现）构造，测试不连网。放在共用模块里，免得每个测试文件各抄一份。
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use wem_core::agent::hooks::HookEngine;
+use wem_core::agent::provider::chat_client::ChatClient;
+use wem_core::agent::provider::{ModelRegistry, Provider};
+use wem_core::agent::sessions::SessionManager;
+use wem_core::agent::tools::ToolRegistry;
+use wem_core::knowledge::storage::SqliteStore;
+use wem_core::repo::init_memory_db;
+use wem_protocol::provider::{ModelInfo, ProviderInfo, WireApi};
+
+use crate::app::App;
+use crate::daemon_api::DaemonApi;
+use crate::memory_daemon::MemoryDaemon;
+
+/// 内存 App（MemoryDaemon + 内存 SqliteStore）：所有 UI 测试的起点
+pub(crate) async fn test_app() -> App {
+    let db = init_memory_db();
+    let store = Arc::new(SqliteStore::new(db.clone()));
+    let provider: Arc<dyn Provider> =
+        Arc::new(ChatClient::new(wem_core::agent::provider::ClientConfig {
+            api_key: "k".into(),
+            base_url: "http://localhost".into(),
+            model: "test".into(),
+            max_tokens: 1000,
+            headers: HashMap::new(),
+            options: Default::default(),
+            vision_models: Default::default(),
+        }));
+    let info = ProviderInfo {
+        id: "test".into(),
+        name: "test".into(),
+        base_url: "http://localhost".into(),
+        wire: WireApi::Chat,
+        api_key: None,
+        env_key: None,
+        reasoning_effort: None,
+        thinking_enabled: None,
+        thinking_budget: None,
+        max_tokens: None,
+        temperature: None,
+        http_headers: HashMap::new(),
+        env_http_headers: HashMap::new(),
+        models: vec![ModelInfo::Id("test".into())],
+    };
+    let registry = ModelRegistry::from_providers(vec![(provider, info)], "test".into());
+    let runtime = Arc::new(SessionManager::with_db(
+        db,
+        wem_protocol::context::ContextPolicy::default(),
+        registry,
+        ToolRegistry::new(),
+        HookEngine::new(vec![]),
+        4,   // max_sub_agents
+        300, // idle_timeout_secs
+    ));
+    let daemon: Arc<dyn DaemonApi> = Arc::new(MemoryDaemon::new(runtime, store));
+    App::new(daemon, "test".into(), std::env::temp_dir()).await
+}
+
+/// 记录后端：把 ratatui 对终端的光标指令记下来（TestBackend 不记录光标，
+/// 而「帧里有没有光标位置」正是输入框焦点唯一的可见证据）
+pub(crate) struct CursorRecorder {
+    size: ratatui::layout::Size,
+    /// 本帧最后一次光标指令：Some(Some(pos)) = 位置，Some(None) = 隐藏
+    pub(crate) show: Option<ratatui::layout::Position>,
+    pub(crate) hide_count: usize,
+    pub(crate) show_count: usize,
+    shown: bool,
+}
+
+impl CursorRecorder {
+    pub(crate) fn new(width: u16, height: u16) -> Self {
+        Self {
+            size: ratatui::layout::Size { width, height },
+            show: None,
+            hide_count: 0,
+            show_count: 0,
+            shown: false,
+        }
+    }
+
+    /// 上一帧结束后光标是否可见
+    pub(crate) fn visible(&self) -> bool {
+        self.shown
+    }
+}
+
+impl ratatui::backend::Backend for CursorRecorder {
+    type Error = std::io::Error;
+
+    fn draw<'a, I>(&mut self, _content: I) -> Result<(), Self::Error>
+    where
+        I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+    {
+        Ok(())
+    }
+
+    fn hide_cursor(&mut self) -> Result<(), Self::Error> {
+        self.hide_count += 1;
+        self.shown = false;
+        self.show = None;
+        Ok(())
+    }
+
+    fn show_cursor(&mut self) -> Result<(), Self::Error> {
+        self.show_count += 1;
+        self.shown = true;
+        Ok(())
+    }
+
+    fn get_cursor_position(&mut self) -> Result<ratatui::layout::Position, Self::Error> {
+        Ok(self
+            .show
+            .unwrap_or(ratatui::layout::Position { x: 0, y: 0 }))
+    }
+
+    fn set_cursor_position<P: Into<ratatui::layout::Position>>(
+        &mut self,
+        position: P,
+    ) -> Result<(), Self::Error> {
+        self.show = Some(position.into());
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn clear_region(
+        &mut self,
+        _clear_type: ratatui::backend::ClearType,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn size(&self) -> Result<ratatui::layout::Size, Self::Error> {
+        Ok(self.size)
+    }
+
+    fn window_size(&mut self) -> Result<ratatui::backend::WindowSize, Self::Error> {
+        Ok(ratatui::backend::WindowSize {
+            columns_rows: self.size,
+            pixels: self.size,
+        })
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}

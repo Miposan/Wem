@@ -109,6 +109,10 @@ pub struct QuestionOption {
 pub enum AgentEvent {
     /// 模型输出的文本增量（流式逐段到达），UI 逐字拼接渲染
     TextDelta { text: String },
+    /// 输入入队（忙时投递）：客户端据此维护排队列表，支持回退编辑
+    InputQueued { id: String, text: String },
+    /// 输入出队（被消费或用户取回）：客户端从排队列表移除
+    InputClaimed { id: String },
     /// 思考链增量（扩展思考），UI 渲染为独立的思考块
     ThinkingDelta { text: String },
     /// 模型发起一个工具调用，即将开始执行（id 用于与 ToolCallEnd 配对）

@@ -9,12 +9,12 @@
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
-use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::message::Message;
 use wem_protocol::event::AgentEvent;
+use wem_protocol::knowledge::{Block, Document};
+use wem_protocol::message::Message;
+use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{CreateSessionRequest, SessionRoster, SessionSummary};
 use wem_protocol::stats::StatsSnapshot;
-use wem_protocol::knowledge::{Block, Document};
 
 /// CLI 连接后端的抽象接口（WS daemon / 内存测试双实现）
 #[async_trait]
@@ -22,7 +22,13 @@ pub trait DaemonApi: Send + Sync {
     // ─── 连接态 ─────────────────────────────────────────────
 
     /// 连接是否健康（header 状态点；内存实现恒 true，WS 实现反映断线重连状态）
-    fn connected(&self) -> bool { true }
+    fn connected(&self) -> bool {
+        true
+    }
+
+    /// 设置事件过滤的焦点会话（daemon 广播所有会话的事件，客户端按此过滤
+    /// 出当前会话）。连接实现写过滤键；内存实现空操作
+    fn set_focus(&self, session_id: &str);
 
     // ─── agent ─────────────────────────────────────────────
 
@@ -66,7 +72,14 @@ pub trait DaemonApi: Send + Sync {
     async fn terminate_task(&self, session_id: &str, task_id: &str) -> Result<bool, String>;
 
     /// 读长任务输出（/agents 面板）
-    async fn task_output(&self, session_id: &str, task_id: &str) -> Result<String, String>;
+    /// 读任务输出。offset = 增量起点（字符偏移；None = 首拉从头，
+    /// 调用方维护「已读字符数」逐次追加，避免每秒全量重拉）
+    async fn task_output(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        offset: Option<usize>,
+    ) -> Result<String, String>;
 
     async fn abort_session(&self, session_id: &str) -> Result<(), String>;
 
@@ -125,15 +138,18 @@ pub trait DaemonApi: Send + Sync {
         session_id: &str,
     ) -> Result<Vec<wem_protocol::permission::PermissionRule>, String>;
 
+    /// 撤回一条排队输入（Alt+↑ 取回编辑）；返回消息文本
+    async fn dequeue_input(&self, session_id: &str, id: &str) -> Result<String, String>;
+
     /// 手动触发压缩（/compact）
     async fn compact(&self, session_id: &str) -> Result<(), String>;
 
-    // ─── 子 agent 观察（/agents 全景 + 二级视图）────────────────
+    // ─── 执行单元观察（条 + 观察视图）────────────────────────
 
-    /// 会话全景：主 agent + 子 agent + 后台 bash（/agents 数据源）
+    /// 会话全景：主 agent + 子 agent + 后台任务（启动时初始拉取；之后靠推送维护）
     async fn session_roster(&self, session_id: &str) -> Result<SessionRoster, String>;
 
-    /// 子 agent 存档消息流（二级视图数据源；已结束的子 agent 有完整存档）
+    /// 子 agent 存档消息流（观察视图数据源；已结束的子 agent 有完整存档）
     async fn agent_log(&self, agent_id: &str, limit: usize) -> Result<Vec<Message>, String>;
 
     /// 取消运行中的子 agent
@@ -142,6 +158,10 @@ pub trait DaemonApi: Send + Sync {
     /// 订阅子 agent 实时事件流（agent_id → 事件）。主 agent 事件走 start_chat
     /// 返回的 rx。订阅本身不 await，与 AgentClient::subscribe_events 同风格
     fn subscribe_sub_events(&self) -> broadcast::Receiver<(String, AgentEvent)>;
+
+    /// 订阅 roster 推送（执行单元集合 / 状态变化的即时同步；条的数据源）。
+    /// 订阅本身不 await
+    fn subscribe_roster(&self) -> broadcast::Receiver<(String, SessionRoster)>;
 
     // ─── knowledge（docs 视图）────────────────────────────
 

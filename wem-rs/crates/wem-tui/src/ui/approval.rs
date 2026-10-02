@@ -24,6 +24,65 @@ use ratatui::{
 
 use super::theme;
 
+/// 卡片里的一行键位：键带语义色（允许绿 / 拒绝红），说明用常色
+fn hint_row(key: &str, desc: &str, color: ratatui::style::Color) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(
+            format!(" {key}"),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!(" {desc}"), Style::default().fg(theme::text())),
+    ])
+}
+
+/// 同一行放两条键位（始终允许 / 始终拒绝）
+fn hint_row2(
+    a: (&str, &str, ratatui::style::Color),
+    b: (&str, &str, ratatui::style::Color),
+) -> Line<'static> {
+    let mut spans = hint_row(a.0, a.1, a.2).spans;
+    spans.push(Span::raw("   "));
+    spans.extend(hint_row(b.0, b.1, b.2).spans);
+    Line::from(spans)
+}
+
+/// 决策原因 → (边框色, 风险标签, 标签色, 原因说明)。
+///
+/// 为什么不由客户端按工具或参数猜：同一个判断（这事危不危险）在两处做必然
+/// 漂移——服务端的安全检查客户端看不到，客户端只能看参数名，猜出来的标注与
+/// 引擎判定相反时，用户按标注做判断就是被误导
+fn risk_of(
+    reason: &wem_protocol::permission::DecisionReason,
+) -> (
+    ratatui::style::Color,
+    &'static str,
+    ratatui::style::Color,
+    String,
+) {
+    use wem_protocol::permission::DecisionReason;
+    match reason {
+        DecisionReason::SafetyCheck { reason } => {
+            (theme::error(), "⚠ 高危", theme::error(), reason.clone())
+        }
+        DecisionReason::Rule { rule } => (
+            theme::warning(),
+            "规则要求确认",
+            theme::warning(),
+            match &rule.value.rule_content {
+                Some(content) => format!("命中规则 {}({content})", rule.value.tool_name),
+                None => format!("命中规则 {}", rule.value.tool_name),
+            },
+        ),
+        // 无规则命中的兜底询问：这不是「常规」，只是引擎没意见
+        DecisionReason::Default => (
+            theme::accent(),
+            "需确认",
+            theme::accent(),
+            "没有规则命中，缺省询问".to_string(),
+        ),
+    }
+}
+
 /// 审批覆盖层入口（由 mod.rs 在 WaitingPermission 阶段调用）
 pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     let Some(ctx) = app.agent.pending_permission_ctx.as_ref() else {
@@ -42,12 +101,12 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
         .args
         .get("command")
         .and_then(|v| v.as_str())
-        .map(|c| ("Command", c.to_string()))
+        .map(|c| ("命令", c.to_string()))
         .or_else(|| {
             ctx.args
                 .get("path")
                 .and_then(|v| v.as_str())
-                .map(|p| ("Path", p.to_string()))
+                .map(|p| ("路径", p.to_string()))
         })
         .or_else(|| {
             ctx.args.get("patch").and_then(|v| v.as_str()).map(|p| {
@@ -57,30 +116,19 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
                     .unwrap_or("")
                     .trim()
                     .to_string();
-                ("Patch", head)
+                ("补丁", head)
             })
         });
 
-    // 风险等级：带关键参数（命令/路径/补丁）按破坏性走红框，纯规则命中绿框。
-    // 旧的按英文关键词猜的启发式随说明文案中文化退役（会把危险动作标成绿）
-    let (border_color, risk_label, risk_color) = if key_arg.is_some() {
-        (theme::error(), "⚠ Destructive", theme::error())
-    } else {
-        (theme::success(), "✓ Benign", theme::success())
-    };
+    // 风险与「为什么问」由服务端的决策原因派生——客户端不再按参数名猜一遍
+    //（猜的那版：带 command/path 就标红，读文件也算「高危」；web_fetch 因为
+    // 参数叫 url 被标成绿色「✓ 常规」，与引擎判定相反）
+    let (border_color, risk_label, risk_color, why) = risk_of(&ctx.reason);
 
     let has_always = ctx.suggested_rule().is_some();
 
-    // 卡片尺寸：终端 60% 宽，最大 80 列，内容自适应高度
+    // 卡片宽度：终端 60%，最大 80 列（高度在内容构建完后按行数定）
     let card_w = (area.width as f64 * 0.6).clamp(40.0, 80.0) as u16;
-    let card_h = (8u16 + if has_always { 1 } else { 0 }).min(area.height.saturating_sub(4));
-
-    let card_x = area.x + (area.width.saturating_sub(card_w)) / 2;
-    let card_y = area.y + (area.height.saturating_sub(card_h)) / 2;
-    let card_area = Rect { x: card_x, y: card_y, width: card_w, height: card_h };
-
-    // 先清空卡片区域（覆盖下层内容）
-    Clear.render(card_area, f.buffer_mut());
 
     // 构建卡片内容
     let content_width = card_w.saturating_sub(4) as usize;
@@ -88,10 +136,18 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
 
     // 工具名 + 风险标签
     lines.push(Line::from(vec![
-        Span::styled("Tool: ", Style::default().fg(theme::subtle())),
-        Span::styled(tool_name, Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
+        Span::styled("工具 ", Style::default().fg(theme::subtle())),
+        Span::styled(
+            tool_name,
+            Style::default()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD),
+        ),
         Span::raw("  "),
-        Span::styled(risk_label, Style::default().fg(risk_color).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            risk_label,
+            Style::default().fg(risk_color).add_modifier(Modifier::BOLD),
+        ),
     ]));
     lines.push(Line::raw(""));
 
@@ -99,12 +155,26 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     if let Some((label, value)) = &key_arg {
         lines.push(Line::from(vec![
             Span::styled(
-                format!("  {label}: "),
-                Style::default().fg(theme::warning()).add_modifier(Modifier::BOLD),
+                format!("  {label} "),
+                Style::default()
+                    .fg(theme::warning())
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                truncate_line(value, content_width.saturating_sub(label.len() + 4)),
+                super::text::truncate_width(value, content_width.saturating_sub(label.len() + 4)),
                 Style::default().fg(theme::text()),
+            ),
+        ]));
+        lines.push(Line::raw(""));
+    }
+
+    // 为什么问（服务端判定：安全检查 / 规则命中 / 无规则兜底）
+    if !why.is_empty() {
+        lines.push(Line::from(vec![
+            Span::styled("  原因 ", Style::default().fg(theme::subtle())),
+            Span::styled(
+                super::text::truncate_width(&why, content_width.saturating_sub(6)),
+                Style::default().fg(theme::inactive()),
             ),
         ]));
         lines.push(Line::raw(""));
@@ -113,53 +183,70 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     // 操作描述
     if !action.is_empty() {
         lines.push(Line::from(Span::styled(
-            format!("  Action: {}", truncate_line(&action, content_width)),
+            format!(
+                "  操作 {}",
+                super::text::truncate_width(&action, content_width)
+            ),
             Style::default().fg(theme::text()),
         )));
         lines.push(Line::raw(""));
     }
 
-    // 详情（截断到卡片宽度）
+    // 详情（截断到卡片宽度；行预算随终端高度缩——小终端优先保键位可见）
     if !details.is_empty() {
         lines.push(Line::from(Span::styled(
-            "  Details:",
+            "  详情",
             Style::default().fg(theme::subtle()),
         )));
-        for line in details.lines().take(6) {
+        let detail_budget = (area.height as usize).saturating_sub(18).clamp(2, 6);
+        for line in details.lines().take(detail_budget) {
             lines.push(Line::from(Span::styled(
-                format!("    {}", truncate_line(line, content_width.saturating_sub(4))),
+                format!(
+                    "    {}",
+                    super::text::truncate_width(line, content_width.saturating_sub(4))
+                ),
                 Style::default().fg(theme::inactive()),
             )));
         }
         lines.push(Line::raw(""));
     }
 
-    // 快捷键提示
-    lines.push(Line::from(vec![
-        Span::styled(" [y/Enter]", Style::default().fg(theme::success()).add_modifier(Modifier::BOLD)),
-        Span::styled(" 允许一次  ", Style::default().fg(theme::text())),
-    ]));
+    // 键位条目与 footer 同源（hints::APPROVAL_*）；卡片给键上语义色
+    // （允许绿 / 拒绝红），所以排版仍在自己手里
+    let (k, d) = super::hints::APPROVAL_ALLOW;
+    lines.push(hint_row(k, d, theme::success()));
     if has_always {
-        lines.push(Line::from(vec![
-            Span::styled(" [a]", Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
-            Span::styled(" 始终允许  ", Style::default().fg(theme::text())),
-            Span::styled("[d]", Style::default().fg(theme::error()).add_modifier(Modifier::BOLD)),
-            Span::styled(" 始终拒绝  ", Style::default().fg(theme::text())),
-        ]));
+        let (k1, d1) = super::hints::APPROVAL_ALWAYS_ALLOW;
+        let (k2, d2) = super::hints::APPROVAL_ALWAYS_DENY;
+        lines.push(hint_row2(
+            (k1, d1, theme::accent()),
+            (k2, d2, theme::error()),
+        ));
     }
-    lines.push(Line::from(vec![
-        Span::styled(" [n/Esc]", Style::default().fg(theme::error()).add_modifier(Modifier::BOLD)),
-        Span::styled(" 拒绝        ", Style::default().fg(theme::text())),
-    ]));
-    lines.push(Line::from(vec![
-        Span::styled(" [Ctrl+C]", Style::default().fg(theme::subtle()).add_modifier(Modifier::BOLD)),
-        Span::styled(" 中止 loop", Style::default().fg(theme::subtle())),
-    ]));
+    let (k, d) = super::hints::APPROVAL_DENY;
+    lines.push(hint_row(k, d, theme::error()));
+    let (k, d) = super::hints::APPROVAL_ABORT;
+    lines.push(hint_row(k, d, theme::subtle()));
+
+    // 卡片高度按内容行数定（上下边框 2 + 内边距 2；此前写死 8 行会把
+    // details 与键位提示裁掉）；上限留 4 行终端余量
+    let card_h = (lines.len() as u16 + 4).min(area.height.saturating_sub(4));
+    let card_x = area.x + (area.width.saturating_sub(card_w)) / 2;
+    let card_y = area.y + (area.height.saturating_sub(card_h)) / 2;
+    let card_area = Rect {
+        x: card_x,
+        y: card_y,
+        width: card_w,
+        height: card_h,
+    };
+    Clear.render(card_area, f.buffer_mut());
 
     // 构建 Block（边框卡片）
     let title = Line::from(Span::styled(
-        " 🔑 Permission Required ",
-        Style::default().fg(theme::warning()).add_modifier(Modifier::BOLD),
+        " 🔑 权限请求 ",
+        Style::default()
+            .fg(theme::warning())
+            .add_modifier(Modifier::BOLD),
     ));
     let block = Block::default()
         .title(title)
@@ -173,26 +260,4 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
         .wrap(Wrap { trim: false });
 
     f.render_widget(para, card_area);
-}
-
-/// 按显示宽度截断行（中文/emoji 安全）
-fn truncate_line(s: &str, max_width: usize) -> String {
-    if max_width == 0 {
-        return String::new();
-    }
-    let mut width = 0usize;
-    let mut end = 0usize;
-    for (i, ch) in s.char_indices() {
-        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if width + cw > max_width {
-            break;
-        }
-        width += cw;
-        end = i + ch.len_utf8();
-    }
-    if end < s.len() {
-        format!("{}…", &s[..end])
-    } else {
-        s.to_string()
-    }
 }
