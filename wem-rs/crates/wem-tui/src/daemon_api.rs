@@ -49,11 +49,11 @@ pub trait DaemonApi: Send + Sync {
         decision: &ApprovalDecision,
     ) -> Result<(), String>;
 
-    /// 回答提问（ask_user）：answers = 每问选中索引；None = 放弃（按未回答）
+    /// 回答提问（ask_user）：answers = 每问答案（按 id 映射）；None = 放弃（按未回答）
     async fn resolve_question(
         &self,
         session_id: &str,
-        answers: Option<Vec<usize>>,
+        answers: Option<Vec<wem_protocol::event::QuestionAnswer>>,
     ) -> Result<(), String>;
 
     /// 编辑快照点列表（/rewind）：(id, created_at, 文件路径列表)

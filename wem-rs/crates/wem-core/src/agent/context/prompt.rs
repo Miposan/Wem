@@ -61,9 +61,6 @@ pub(crate) fn tools_section(guides: &[(&str, &str)]) -> String {
 pub(crate) fn rules_section() -> String {
     "## Behavior Rules\n\
      \n\
-     ### Planning\n\
-     - For multi-step tasks, lay out a short plan with update_plan first, then execute step by step, updating statuses as you progress. For trivial single-step tasks, skip the plan and just do it.\n\
-     \n\
      ### Progress\n\
      - For multi-step work, report progress briefly between steps — one line on what finished and what is next. Do not go silent through many tool calls.\n\
      \n\

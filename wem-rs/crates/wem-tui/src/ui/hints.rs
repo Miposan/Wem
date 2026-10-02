@@ -85,6 +85,8 @@ pub(crate) const APPROVAL: &[Hint] = &[
 pub(crate) const QUESTION_SELECT: Hint = ("↑↓", "选择");
 pub(crate) const QUESTION_CONFIRM: Hint = ("⏎", "确认");
 pub(crate) const QUESTION_SKIP: Hint = ("Esc", "跳过");
+/// 多选题专用（面板按 multi_select 条件显示）
+pub(crate) const QUESTION_TOGGLE: Hint = ("空格", "勾选");
 
 pub(crate) const QUESTION: &[Hint] = &[QUESTION_SELECT, QUESTION_CONFIRM, QUESTION_SKIP];
 

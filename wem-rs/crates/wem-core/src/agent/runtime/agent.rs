@@ -40,8 +40,8 @@ pub struct PendingApproval {
 
 /// 等待用户回答的提问（ask_user；与审批并列的交互槽，同一时刻至多一个挂起）
 pub struct PendingQuestion {
-    /// 回执 = 每问的选中索引（按问序）
-    pub tx: tokio::sync::oneshot::Sender<Vec<usize>>,
+    /// 回执 = 每问的答案（按 id 映射；选中索引 + 「其它」自由文本）
+    pub tx: tokio::sync::oneshot::Sender<Vec<wem_protocol::event::QuestionAnswer>>,
 }
 
 /// 排队中的输入（02 末节：steer = 下个 step 并入，followUp = 下个 loop 续跑）

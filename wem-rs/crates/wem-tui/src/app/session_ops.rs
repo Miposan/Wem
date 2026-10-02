@@ -240,8 +240,6 @@ impl App {
         // 标题挂一个永远清不掉的「⌛N 排队」（拿旧 id 对新会话 dequeue 必失败）
         self.agent.queued_inputs.clear();
         self.agent.pending_dequeue_all = false;
-        // 计划同理：不随会话漂（新会话等模型再 update_plan）
-        self.plan = None;
         // 轮次计时/标记清掉（上一会话的耗时不该标在新会话上）
         self.run_started = None;
         self.run_had_tools = false;

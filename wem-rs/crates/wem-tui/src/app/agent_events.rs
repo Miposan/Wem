@@ -255,6 +255,11 @@ impl App {
                 // RPC（不经事件），此分支只匹配服务端 push 的 InputClaimed
                 if let Some(pos) = self.agent.queued_inputs.iter().position(|(qid, _)| *qid == id) {
                     let (_, text) = self.agent.queued_inputs.remove(pos);
+                    // 先落定上一轮的助手回复：followUp 被消费时 loop 在继续、**不发
+                    // RunSettled**，上一轮回复还留在流式缓冲里；而流式缓冲渲染在
+                    // 所有 entries **之后**。不先落定，这条用户消息（entry）就会压
+                    // 在上一轮回复上方（用户实拍的问题）。落定后顺序自然正确
+                    self.main.chat.finalize_streaming();
                     self.main.chat.push_entry(ChatEntry::UserMessage { text });
                 }
             }
@@ -325,18 +330,25 @@ impl App {
                     });
                 }
             }
-            // 计划更新：存下全量计划，输入框上方渲染进度行（不进消息流）
-            AgentEvent::PlanUpdated { plan } => {
-                self.plan = Some(plan);
-            }
-            // 提问（ask_user）：进入浮层态逐题选择（↑↓ 移动、Enter 确认、Esc 放弃）
-            AgentEvent::UserQuestionRequired { questions } => {
+            // 提问（ask_user）：进入浮层态逐题选择（↑↓ 移动、Enter 确认、Esc 放弃）。
+            // auto_resolution_ms 给出自动解决窗口（到点按下标 0 自动提交）
+            AgentEvent::UserQuestionRequired {
+                questions,
+                auto_resolution_ms,
+            } => {
                 self.phase = AppPhase::WaitingQuestion;
+                let n = questions.len();
                 self.agent.pending_question = Some(super::agent_comm::PendingQuestionCtx {
                     questions,
                     current: 0,
-                    answers: Vec::new(),
                     cursor: 0,
+                    selected: vec![Vec::new(); n],
+                    custom: vec![None; n],
+                    typing: false,
+                    auto_resolution_ms,
+                    auto_resolve_at: auto_resolution_ms
+                        .map(|ms| Instant::now() + Duration::from_millis(ms)),
+                    interacted: false,
                 });
                 self.main.scroll.auto_follow = true;
             }
@@ -488,6 +500,35 @@ impl App {
         }
     }
 
+    /// 提问的自动解决窗口到点（用户未交互）：按下标 0（推荐项）自动提交整批答案。
+    /// 由 tick 每帧调（对标 Codex 的 auto-resolution：非阻塞问题不干等）
+    pub fn maybe_auto_resolve_question(&mut self) {
+        let Some(q) = self.agent.pending_question.as_ref() else {
+            return;
+        };
+        if q.interacted {
+            return;
+        }
+        let Some(deadline) = q.auto_resolve_at else {
+            return;
+        };
+        if Instant::now() < deadline {
+            return;
+        }
+        let answers = q.auto_resolve_answers();
+        self.agent.pending_question = None;
+        self.agent.pending_question_answer =
+            Some(super::agent_comm::QuestionAnswer::Picked(answers));
+    }
+
+    /// 提问是否在自动解决倒计时中（run.rs 的 animating 判定：到点前要持续重绘倒计时）
+    pub fn question_auto_counting(&self) -> bool {
+        self.agent
+            .pending_question
+            .as_ref()
+            .is_some_and(|q| !q.interacted && q.auto_resolve_at.is_some())
+    }
+
     /// 撤回全部排队输入（Alt+↑）：逐条调 dequeue RPC 取回文本，追加进
     /// 输入框（不覆盖现有草稿）。已被消费的条目静默跳过
     pub async fn apply_pending_dequeue(&mut self) {
@@ -626,5 +667,30 @@ mod tests {
                 .any(|e| matches!(e, ChatEntry::SystemInfo { text } if text.contains("后台任务完成"))),
             "其余系统提示照常显示"
         );
+    }
+
+    /// 排队消息被消费时，先落定上一轮的助手回复——否则这条用户消息（entry）会
+    /// 压在仍在流式缓冲里的上一轮回复（缓冲渲染在所有 entries 之后）上方
+    #[tokio::test]
+    async fn claimed_input_finalizes_previous_response_first() {
+        let mut app = test_app().await;
+        // 上一轮回复还在流式缓冲里（followUp 消费时 loop 不发 RunSettled）
+        app.main.chat.streaming_text = "上一轮的回复".into();
+        app.agent
+            .queued_inputs
+            .push(("q1".into(), "排队消息".into()));
+        app.handle_agent_event(AgentEvent::InputClaimed { id: "q1".into() });
+        assert!(
+            app.main.chat.streaming_text.is_empty(),
+            "上一轮回复应已落定（流式缓冲清空）"
+        );
+        let pos = |pred: &dyn Fn(&ChatEntry) -> bool| {
+            app.main.chat.entries.iter().position(|e| pred(e))
+        };
+        let resp = pos(&|e| matches!(e, ChatEntry::AssistantText { text, .. } if text == "上一轮的回复"))
+            .expect("上一轮回复应落定为条目");
+        let user = pos(&|e| matches!(e, ChatEntry::UserMessage { text } if text == "排队消息"))
+            .expect("排队消息应进对话流");
+        assert!(resp < user, "助手回复应排在用户消息之前: 回复@{resp} 用户@{user}");
     }
 }

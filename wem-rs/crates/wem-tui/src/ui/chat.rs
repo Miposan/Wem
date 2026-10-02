@@ -1093,9 +1093,10 @@ impl LineSink<'_> {
             "▸ "
         };
         // 标题行：**动词打头**（进行时 Running / 完成时 Ran——一眼分得出跑没跑完），
-        // 后面跟「做了什么」：shell 卡跟模型给的一句话摘要（`● ▸ Ran 完成：清产物重编…`
-        // 运行中尚无摘要，此时只有动词 + 下面的 `$ 命令` 行）；其余卡跟关键参数
-        //（`● ▸ Read (a.md)`）。工具名不再冗余出现（动词本身区分了工具）
+        // 后面跟「做了什么」：shell 卡跟模型给的一句话摘要——运行中即显示
+        //（`⠋ Running 跑一遍测试`，来自 description 参数），完成时换成「完成：…」；
+        // 命令始终另有 `$ 命令` 行。其余卡跟关键参数（`● ▸ Read (a.md)`）。
+        // 工具名不再冗余出现（动词本身区分了工具）
         let is_shell = name == "shell_exec";
         let verb = super::text::tool_verb(name, matches!(status, ToolCallStatus::Running));
         let mut title_spans = vec![
@@ -1624,7 +1625,8 @@ let a = 1;
             args_summary: "cargo test --all".into(),
             status: ToolCallStatus::Running,
             result: None,
-            summary: None,
+            // 运行中就有摘要（来自 description 参数）——不必等结束
+            summary: Some("跑一遍测试".into()),
             progress: None,
             started: std::time::Instant::now(),
         });
@@ -1639,8 +1641,40 @@ let a = 1;
             "运行中 shell 标题是动词 Running: {lines:?}"
         );
         assert!(
+            lines[0].contains("跑一遍测试"),
+            "运行中就要显示摘要（description）: {lines:?}"
+        );
+        assert!(
             joined.contains("$ cargo test --all"),
             "运行中也要看得见命令: {lines:?}"
+        );
+    }
+
+    /// ToolCallBegin 把模型的一句话说明（description 参数）种进卡的 summary——
+    /// 运行中即可显示；完成后由 ToolCallEnd 的「完成：…」覆盖
+    #[tokio::test]
+    async fn tool_begin_seeds_summary_from_description() {
+        let mut app = test_app().await;
+        app.main.chat.apply_event(&wem_protocol::event::AgentEvent::ToolCallBegin {
+            id: "t1".into(),
+            name: "shell_exec".into(),
+            args: serde_json::json!({"command": "cargo test", "description": "跑一遍测试"}),
+        });
+        let summary = app
+            .main
+            .chat
+            .entries
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                ChatEntry::ToolCard { summary, .. } => Some(summary.clone()),
+                _ => None,
+            })
+            .flatten();
+        assert_eq!(
+            summary.as_deref(),
+            Some("跑一遍测试"),
+            "运行中的卡应带上 description 作摘要"
         );
     }
 

@@ -570,23 +570,6 @@ impl AgentLoop {
                 tasks: self.tools.task_registry(),
                 file_tracker: self.tools.file_tracker(),
                 store: self.tools.store(),
-                plan: {
-                    // 计划出口：一个动作两处——落会话事实（恢复重放用）+
-                    // 广播 UI 事件（步骤进度条）。actor 是执行者（主/子）
-                    let persist = self.persist_fn.clone();
-                    let tx = self.event_tx.clone();
-                    let actor = self
-                        .agent_id
-                        .clone()
-                        .unwrap_or_else(|| crate::agent::sessions::MAIN_ACTOR.to_string());
-                    std::sync::Arc::new(move |plan: Vec<wem_protocol::event::PlanStep>| {
-                        persist(
-                            &actor,
-                            crate::agent::sessions::SessionEvent::PlanUpdated { plan: plan.clone() },
-                        );
-                        let _ = tx.send(wem_protocol::event::AgentEvent::PlanUpdated { plan });
-                    })
-                },
                 ask: std::sync::Arc::new(LoopAskSink {
                     runtime: self.runtime.clone(),
                     event_tx: self.event_tx.clone(),
@@ -633,8 +616,12 @@ struct LoopAskSink {
 
 #[async_trait::async_trait]
 impl crate::agent::tools::AskSink for LoopAskSink {
-    async fn ask(&self, questions: Vec<wem_protocol::event::UserQuestion>) -> Option<Vec<usize>> {
-        let (tx, rx) = tokio::sync::oneshot::channel::<Vec<usize>>();
+    async fn ask(
+        &self,
+        questions: Vec<wem_protocol::event::UserQuestion>,
+        auto_resolution_ms: Option<u64>,
+    ) -> Option<Vec<wem_protocol::event::QuestionAnswer>> {
+        let (tx, rx) = tokio::sync::oneshot::channel::<Vec<wem_protocol::event::QuestionAnswer>>();
         {
             let mut rt = self.runtime.lock().await;
             // 已有挂起交互（审批或另一提问）不排队：按未回答返回，模型可稍后重试
@@ -644,7 +631,12 @@ impl crate::agent::tools::AskSink for LoopAskSink {
             rt.pending_question = Some(PendingQuestion { tx });
             rt.set_state(AgentState::WaitingApproval);
         }
-        let _ = self.event_tx.send(AgentEvent::UserQuestionRequired { questions });
+        // auto_resolution_ms 交给客户端：非阻塞问题到点由 UI 用「推荐项 / 最佳判断」
+        // 自动解决（可被用户的任何输入打断）。引擎侧只做长兜底超时
+        let _ = self.event_tx.send(AgentEvent::UserQuestionRequired {
+            questions,
+            auto_resolution_ms,
+        });
 
         // 10 分钟窗口（用户可能离开很久）；取消/超时/通道关闭一律按未回答
         let answer = tokio::select! {

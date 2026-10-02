@@ -33,17 +33,76 @@ pub struct PendingQuestionCtx {
     pub questions: Vec<wem_protocol::event::UserQuestion>,
     /// 当前题号
     pub current: usize,
-    /// 已完成的每题选中索引（按问序）
-    pub answers: Vec<usize>,
-    /// 当前题内的选项光标
+    /// 当前题内的光标：0..=options.len()。== options.len() 是客户端自动追加的
+    /// 「其它…」项（自由文本）
     pub cursor: usize,
+    /// 每题选中的选项索引（多选可多个；「其它」不在其中，见 custom）
+    pub selected: Vec<Vec<usize>>,
+    /// 每题的「其它」自由文本（None = 未用「其它」）
+    pub custom: Vec<Option<String>>,
+    /// 正在输入「其它」自由文本（焦点在文本框）
+    pub typing: bool,
+    /// 非阻塞自动解决窗口（毫秒）；到点未答则按下标 0（推荐项）自动提交
+    pub auto_resolution_ms: Option<u64>,
+    /// 自动解决的截止时刻（创建时记；用 Instant 便于 tick 比较）
+    pub auto_resolve_at: Option<Instant>,
+    /// 用户已有任何交互 → 暂停自动解决（对标 Codex 的 snooze）
+    pub interacted: bool,
+}
+
+impl PendingQuestionCtx {
+    /// 当前题的「其它」项下标（= 选项数）
+    pub fn other_index(&self) -> usize {
+        self.questions
+            .get(self.current)
+            .map(|q| q.options.len())
+            .unwrap_or(0)
+    }
+
+    /// 当前题是否多选
+    pub fn multi_select(&self) -> bool {
+        self.questions
+            .get(self.current)
+            .is_some_and(|q| q.multi_select)
+    }
+
+    /// 整批答案（按 id 映射；空题为未答）
+    pub fn build_answers(&self) -> Vec<wem_protocol::event::QuestionAnswer> {
+        self.questions
+            .iter()
+            .enumerate()
+            .map(|(i, q)| wem_protocol::event::QuestionAnswer {
+                id: q.id.clone(),
+                selected: self.selected.get(i).cloned().unwrap_or_default(),
+                custom: self.custom.get(i).cloned().flatten(),
+            })
+            .collect()
+    }
+
+    /// 自动解决：给每道尚无答案的题按下标 0（推荐项）填上，返回整批答案
+    pub fn auto_resolve_answers(&self) -> Vec<wem_protocol::event::QuestionAnswer> {
+        self.questions
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                let selected = self.selected.get(i).cloned().unwrap_or_default();
+                let custom = self.custom.get(i).cloned().flatten();
+                let answered = !selected.is_empty() || custom.is_some();
+                wem_protocol::event::QuestionAnswer {
+                    id: q.id.clone(),
+                    selected: if answered { selected } else { vec![0] },
+                    custom,
+                }
+            })
+            .collect()
+    }
 }
 
 /// 提问的提交结果（key_handling 置位，tick 消费发送）
 #[derive(Debug, Clone)]
 pub enum QuestionAnswer {
-    /// 各问的选中索引（按问序）
-    Picked(Vec<usize>),
+    /// 各问的答案（按 id 映射）
+    Picked(Vec<wem_protocol::event::QuestionAnswer>),
     /// 用户放弃回答（按未回答处理）
     Dismissed,
 }
@@ -129,5 +188,71 @@ impl AgentComm {
             request_seq: 0,
             disconnected_since: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wem_protocol::event::{QuestionOption, UserQuestion};
+
+    fn q(id: &str, n_opts: usize, multi: bool) -> UserQuestion {
+        UserQuestion {
+            id: id.into(),
+            header: id.into(),
+            question: format!("{id}?"),
+            detail: None,
+            options: (0..n_opts)
+                .map(|i| QuestionOption {
+                    label: format!("o{i}"),
+                    description: String::new(),
+                })
+                .collect(),
+            multi_select: multi,
+        }
+    }
+
+    fn ctx() -> PendingQuestionCtx {
+        PendingQuestionCtx {
+            questions: vec![q("a", 2, false), q("b", 3, true)],
+            current: 0,
+            cursor: 0,
+            selected: vec![Vec::new(), Vec::new()],
+            custom: vec![None, None],
+            typing: false,
+            auto_resolution_ms: None,
+            auto_resolve_at: None,
+            interacted: false,
+        }
+    }
+
+    /// 回执按 id 映射回问题（不是按下标）——跳题 / 部分回答不错位
+    #[test]
+    fn build_answers_maps_by_id() {
+        let mut c = ctx();
+        c.selected[0] = vec![1];
+        c.custom[1] = Some("自定义".into());
+        let a = c.build_answers();
+        assert_eq!(a[0].id, "a");
+        assert_eq!(a[0].selected, vec![1]);
+        assert_eq!(a[0].custom, None);
+        assert_eq!(a[1].id, "b");
+        assert_eq!(a[1].custom.as_deref(), Some("自定义"));
+    }
+
+    /// 自动解决：已答的题保留，未答的题按下标 0（推荐项）填上
+    #[test]
+    fn auto_resolve_fills_recommended() {
+        let mut c = ctx();
+        c.selected[0] = vec![1];
+        let a = c.auto_resolve_answers();
+        assert_eq!(a[0].selected, vec![1], "已答保留");
+        assert_eq!(a[1].selected, vec![0], "未答按下标 0 填");
+    }
+
+    /// 「其它」项的下标 = 选项数（客户端自动追加，模型不写）
+    #[test]
+    fn other_index_is_options_len() {
+        assert_eq!(ctx().other_index(), 2, "a 题 2 选项 → 「其它」下标 2");
     }
 }

@@ -475,7 +475,7 @@ impl SessionManager {
     pub async fn resolve_question(
         &self,
         id: &str,
-        answers: Option<Vec<usize>>,
+        answers: Option<Vec<wem_protocol::event::QuestionAnswer>>,
     ) -> Result<(), crate::agent::sessions::ResolveQuestionError> {
         let session = self
             .get_session(id)

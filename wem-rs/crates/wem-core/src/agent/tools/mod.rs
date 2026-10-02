@@ -26,7 +26,6 @@ pub mod shell_ops;
 pub mod search_ops;
 pub mod current_time;
 pub mod task_ops;
-pub mod plan_ops;
 pub mod ask_ops;
 pub mod tool_surface;
 pub mod knowledge_ops;
@@ -35,7 +34,7 @@ pub mod web_ops;
 #[cfg(test)]
 mod test_support;
 
-pub use context::{AskSink, PlanSink, SnapshotSink, ToolContext, ToolEnv, ToolIdent, ToolResources};
+pub use context::{AskSink, SnapshotSink, ToolContext, ToolEnv, ToolIdent, ToolResources};
 pub use interface::{FsTool, ShellTool, Tool, ToolVerdict, parse_tool_args, schema_for};
 pub use result::{Outcome, ToolResult, plain_summary, spill_content};
 pub use registry::{ToolEntry, ToolRegistry};

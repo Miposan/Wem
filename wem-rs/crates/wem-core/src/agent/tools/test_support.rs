@@ -37,8 +37,6 @@ pub(super) fn test_ctx(
             tasks: task_reg,
             file_tracker: Arc::new(FileReadTracker::new()),
             store,
-            // 默认丢弃计划提交；需要断言计划出口的测试自行替换（见 plan_ops 测试）
-            plan: Arc::new(|_| {}),
             // 默认按「未回答」返回；需要断言回答的测试自行替换（见 ask_ops 测试）
             ask: Arc::new(NoAnswer),
             // 默认不落快照（测试不触碰真实数据目录）
@@ -56,7 +54,8 @@ impl super::AskSink for NoAnswer {
     async fn ask(
         &self,
         _questions: Vec<wem_protocol::event::UserQuestion>,
-    ) -> Option<Vec<usize>> {
+        _auto_resolution_ms: Option<u64>,
+    ) -> Option<Vec<wem_protocol::event::QuestionAnswer>> {
         None
     }
 }

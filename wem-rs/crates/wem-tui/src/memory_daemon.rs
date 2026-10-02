@@ -75,7 +75,7 @@ impl DaemonApi for MemoryDaemon {
     async fn resolve_question(
         &self,
         session_id: &str,
-        answers: Option<Vec<usize>>,
+        answers: Option<Vec<wem_protocol::event::QuestionAnswer>>,
     ) -> Result<(), String> {
         self.runtime
             .resolve_question(session_id, answers)

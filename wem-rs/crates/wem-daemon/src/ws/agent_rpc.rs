@@ -37,8 +37,9 @@ struct ResolvePermissionParams {
 #[derive(Deserialize)]
 struct ResolveQuestionParams {
     session_id: String,
-    /// 每问的选中索引（按问序）；null = 用户放弃（按未回答处理）
-    answers: Option<Vec<usize>>,
+    /// 每问的答案（按 id 映射：选中索引 + 「其它」自由文本）；
+    /// null = 用户放弃（按未回答处理）
+    answers: Option<Vec<wem_protocol::event::QuestionAnswer>>,
 }
 
 #[derive(Deserialize)]

@@ -551,12 +551,12 @@ impl Session {
     }
 
     /// 回答提问（ask_user 的回执入口，RPC session.resolve_question 调用）：
-    /// answers = 每问的选中索引（按问序）；None = 用户放弃（按未回答处理——
+    /// answers = 每问的答案（按 id 映射）；None = 用户放弃（按未回答处理——
     /// 挂起通道直接关闭，等待端得「未回答」）。工具只给主 agent，挂起槽
     /// 只在主 runtime——不必像审批那样遍历成员表
     pub async fn resolve_question(
         &self,
-        answers: Option<Vec<usize>>,
+        answers: Option<Vec<wem_protocol::event::QuestionAnswer>>,
     ) -> Result<(), ResolveQuestionError> {
         let main_rt = self.runtime();
         let pending = {

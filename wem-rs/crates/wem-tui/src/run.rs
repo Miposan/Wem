@@ -160,8 +160,11 @@ pub async fn run(
         // 一样降慢 tick、不重绘，不再 80ms 空转
         // has_running_unit 已覆盖「子 agent 或后台任务在跑」（名册口径），
         // 不必再问一遍事件流自己的 spawned 集合——那是同一事实的第二份来源
-        let animating =
-            app.units.has_running_unit() || app.main.chat.tools_running || app.phase.is_busy();
+        // 提问的自动解决倒计时也算「画面在动」（倒计时数字每秒变，要持续重绘）
+        let animating = app.units.has_running_unit()
+            || app.main.chat.tools_running
+            || app.phase.is_busy()
+            || app.question_auto_counting();
         let idle = !animating;
         tokio::select! {
             Some(key) = key_rx.recv() => { app.handle_key(key); had_input = true; }
@@ -201,6 +204,8 @@ pub async fn run(
         if app.agent.pending_approval.is_some() {
             app.send_pending_approval().await;
         }
+        // 自动解决窗口到点（用户未答）：按下标 0 自动提交，再走下面统一发送
+        app.maybe_auto_resolve_question();
         if app.agent.pending_question_answer.is_some() {
             app.send_pending_question().await;
         }

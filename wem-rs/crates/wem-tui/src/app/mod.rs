@@ -103,9 +103,6 @@ pub struct App {
     pub view: AppView,
     pub docs: DocsState,
     pub phase: AppPhase,
-    /// 当前计划（update_plan 全量提交；输入框上方一行进度）。
-    /// None = 本会话尚无计划；全完成后保留显示直到新计划
-    pub plan: Option<Vec<wem_protocol::event::PlanStep>>,
     /// /search 的词（tick 消费执行检索）
     pub pending_search: Option<String>,
     pub running: bool,
@@ -305,7 +302,6 @@ impl App {
             custom_commands: Vec::new(),
             custom_cmds_sig: Vec::new(),
             custom_cmds_checked_at: None,
-            plan: None,
             pending_search: None,
         }
     }

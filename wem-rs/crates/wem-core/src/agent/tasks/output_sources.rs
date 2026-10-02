@@ -100,7 +100,6 @@ impl TaskOutputSource for AgentLogSource {
                 SessionEvent::LoopEnd { reason, .. } => lines.push(format!("── loop 结束（{reason:?}）──")),
                 SessionEvent::CompactBoundary { .. } => lines.push("── 上下文压缩 ──".to_string()),
                 SessionEvent::Cleared { .. } => lines.push("── 对话已清空 ──".to_string()),
-                SessionEvent::PlanUpdated { .. } => lines.push("── 计划更新 ──".to_string()),
                 SessionEvent::InputQueued { message, .. } => match message.text_content() {
                     Some(text) => lines.push(format!("[排队] {}", crate::util::truncate_chars(text.trim(), 200))),
                     None => continue,

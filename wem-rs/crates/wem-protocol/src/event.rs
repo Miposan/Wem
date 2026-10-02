@@ -71,23 +71,24 @@ impl std::fmt::Display for Phase {
     }
 }
 
-/// 计划步骤（update_plan 的一步；status ∈ pending / in_progress / completed）
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PlanStep {
-    pub step: String,
-    /// pending | in_progress | completed
-    pub status: String,
-}
-
-/// 结构化提问的一问（ask_user）：客户端浮层呈现，答案为选项索引
+/// 结构化提问的一问（ask_user）：客户端浮层呈现。答案按 id 映射回——
+/// 稳定 id 让跳题 / 部分回答不错位（对标 Codex / DeepSeek）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserQuestion {
-    /// 短标题（浮层行首标签，如「范围」）
+    /// 稳定标识（snake_case；答案按它映射回问题）
+    pub id: String,
+    /// 短标题（浮层行首标签，≤12 字，如「范围」）
     pub header: String,
     /// 完整问题文字
     pub question: String,
-    /// 2-4 个互斥选项
+    /// 辅助文本（随问题渲染，不进选项标签；可空）
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// 2-4 个选项（**不含「其它」**——客户端自动追加一个自由文本项）
     pub options: Vec<QuestionOption>,
+    /// 是否允许多选（缺省单选）
+    #[serde(default)]
+    pub multi_select: bool,
 }
 
 /// 提问选项
@@ -97,6 +98,20 @@ pub struct QuestionOption {
     /// 选项说明（浮层副文字；可空）
     #[serde(default)]
     pub description: String,
+}
+
+/// 一问的答案（回执）：按 id 映射回问题。selected 是选中选项索引（多选可 >1），
+/// custom 是「其它」自由文本（选中自定义项 / 单选下覆盖所选）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct QuestionAnswer {
+    /// 对应 UserQuestion.id
+    pub id: String,
+    /// 选中的选项索引（多选可 >1；空 = 未选 / 跳过）
+    #[serde(default)]
+    pub selected: Vec<usize>,
+    /// 「其它」自由文本（选中自定义项时携带）
+    #[serde(default)]
+    pub custom: Option<String>,
 }
 
 /// 通过 broadcast channel 发出的事件
@@ -161,12 +176,15 @@ pub enum AgentEvent {
     },
     /// 系统提示（后台任务完成通知等非对话方来源的可见信息；客户端按提示条渲染）
     SystemNotice { text: String },
-    /// 计划更新（update_plan 全量提交）：UI 渲染步骤进度
-    ///（第 3 步 / 共 7 步，当前步高亮）。每次是完整计划，客户端纯投影
-    PlanUpdated { plan: Vec<PlanStep> },
     /// 结构化提问（ask_user）：客户端浮层呈现选项，回执经
-    /// session.resolve_question 送回（每问的选中索引，按问序）
-    UserQuestionRequired { questions: Vec<UserQuestion> },
+    /// session.resolve_question 送回（每问的答案，按 id 映射）。
+    /// auto_resolution_ms = 非阻塞问题的自动解决窗口：客户端到点若用户未答，
+    /// 用推荐项（首个选项）自动提交，让 agent 用最佳判断继续（可被输入打断）
+    UserQuestionRequired {
+        questions: Vec<UserQuestion>,
+        #[serde(default)]
+        auto_resolution_ms: Option<u64>,
+    },
     /// 单个 loop 结束（一次模型调用 + 工具执行批次完成；后面可能还有
     /// 自动续跑——压缩、排队 followUp 都会让 loop 再转起来）
     LoopEnd,

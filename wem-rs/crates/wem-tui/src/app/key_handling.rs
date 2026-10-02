@@ -11,6 +11,27 @@ use wem_protocol::permission::ApprovalDecision;
 use crate::app::docs_state::DocsMode;
 use crate::app::{App, AppPhase, AppView, ChatEntry, Modal, OverlayKind};
 
+/// 切换某题的选中项（多选勾选/取消）
+fn toggle_selected(sel: &mut Vec<usize>, idx: usize) {
+    if let Some(pos) = sel.iter().position(|&x| x == idx) {
+        sel.remove(pos);
+    } else {
+        sel.push(idx);
+    }
+}
+
+/// 前进到下一题；已是最后一题则整批提交（None = 继续留浮层）
+fn advance(q: &mut super::agent_comm::PendingQuestionCtx) -> Option<super::agent_comm::QuestionAnswer> {
+    if q.current + 1 < q.questions.len() {
+        q.current += 1;
+        q.cursor = 0;
+        q.typing = false;
+        None
+    } else {
+        Some(super::agent_comm::QuestionAnswer::Picked(q.build_answers()))
+    }
+}
+
 impl App {
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -466,45 +487,85 @@ impl App {
         }
     }
 
-    /// 提问浮层的键处理：↑↓/jk 移动选项，Enter 确认（中途进下一题、
-    /// 最后一题整批提交），Esc 放弃（按未回答处理）
+    /// 提问浮层的键处理。光标 0..=options.len()（== options.len() 是「其它…」项）。
+    /// 单选：↑↓/jk 移动、数字直选、Enter 选中并进下一题；多选：空格/数字切换勾选、
+    /// Enter 确认本题进下一题；光标落在「其它…」时 Enter 进入自由文本输入（Enter
+    /// 确认文本、Esc 取消）。整批最后一题提交即回执；Esc 在选项态放弃整批。
     fn handle_question_key(&mut self, key: KeyEvent) {
         // take 出来在本地推进，最后按结果放回或转提交——避免嵌套借用
         let Some(mut q) = self.agent.pending_question.take() else {
             return;
         };
-        let count = q
-            .questions
-            .get(q.current)
-            .map(|x| x.options.len())
-            .unwrap_or(0)
-            .max(1);
+        q.interacted = true; // 任何交互都暂停自动解决
+        let cur = q.current;
+        let other = q.other_index();
+        let multi = q.multi_select();
         let mut submit: Option<super::agent_comm::QuestionAnswer> = None;
-        match key.code {
-            KeyCode::Up | KeyCode::Char('k') => q.cursor = q.cursor.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => q.cursor = (q.cursor + 1).min(count - 1),
-            // 数字键直选（选项本来就带 1./2./3. 编号；此前按数字被静默吞掉）
-            KeyCode::Char(c @ '1'..='9') => {
-                q.cursor = (c as usize - '1' as usize).min(count - 1);
-                q.answers.push(q.cursor);
-                if q.current + 1 < q.questions.len() {
-                    q.current += 1;
-                    q.cursor = 0;
-                } else {
-                    submit = Some(super::agent_comm::QuestionAnswer::Picked(q.answers.clone()));
+
+        if q.typing {
+            // 自由文本输入态：字符进 custom[cur]，Enter 确认、Esc 取消
+            match key.code {
+                KeyCode::Enter => q.typing = false,
+                KeyCode::Esc => {
+                    if cur < q.custom.len() {
+                        q.custom[cur] = None;
+                    }
+                    q.typing = false;
                 }
-            }
-            KeyCode::Enter => {
-                q.answers.push(q.cursor);
-                if q.current + 1 < q.questions.len() {
-                    q.current += 1;
-                    q.cursor = 0;
-                } else {
-                    submit = Some(super::agent_comm::QuestionAnswer::Picked(q.answers.clone()));
+                KeyCode::Backspace => {
+                    if let Some(Some(s)) = q.custom.get_mut(cur) {
+                        s.pop();
+                    }
                 }
+                KeyCode::Char(c) => {
+                    if let Some(slot) = q.custom.get_mut(cur) {
+                        slot.get_or_insert_with(String::new).push(c);
+                    }
+                }
+                _ => {}
             }
-            KeyCode::Esc => submit = Some(super::agent_comm::QuestionAnswer::Dismissed),
-            _ => {}
+        } else {
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => q.cursor = q.cursor.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => q.cursor = (q.cursor + 1).min(other),
+                // 空格：多选切换勾选；落在「其它…」进自由文本
+                KeyCode::Char(' ') => {
+                    if q.cursor == other {
+                        q.custom[cur].get_or_insert_with(String::new);
+                        q.typing = true;
+                    } else if multi {
+                        toggle_selected(&mut q.selected[cur], q.cursor);
+                    }
+                }
+                // 数字键直选：单选选中并前进；多选切换勾选
+                KeyCode::Char(c @ '1'..='9') => {
+                    let idx = c as usize - '1' as usize;
+                    let n_opts = q.questions.get(cur).map(|x| x.options.len()).unwrap_or(0);
+                    if idx < n_opts {
+                        if multi {
+                            toggle_selected(&mut q.selected[cur], idx);
+                        } else {
+                            q.selected[cur] = vec![idx];
+                            submit = advance(&mut q);
+                        }
+                    }
+                }
+                KeyCode::Enter => {
+                    if q.cursor == other {
+                        // 「其它…」：进自由文本输入
+                        q.custom[cur].get_or_insert_with(String::new);
+                        q.typing = true;
+                    } else if multi {
+                        // 多选已用空格/数字勾选；Enter 只确认本题前进
+                        submit = advance(&mut q);
+                    } else {
+                        q.selected[cur] = vec![q.cursor];
+                        submit = advance(&mut q);
+                    }
+                }
+                KeyCode::Esc => submit = Some(super::agent_comm::QuestionAnswer::Dismissed),
+                _ => {}
+            }
         }
         match submit {
             Some(answer) => {
@@ -698,6 +759,104 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, ChatEntry::UserMessage { text } if text == "现在发")),
             "空闲提交应进对话流"
+        );
+    }
+
+    // ─── ask_user 升级：单选 / 多选 / 「其它」自由文本 / id 映射 ───
+
+    use crate::app::agent_comm::{PendingQuestionCtx, QuestionAnswer};
+    use wem_protocol::event::{QuestionOption, UserQuestion};
+
+    fn qctx() -> PendingQuestionCtx {
+        let mkq = |id: &str, n: usize, multi: bool| UserQuestion {
+            id: id.into(),
+            header: id.into(),
+            question: format!("{id}?"),
+            detail: None,
+            options: (0..n)
+                .map(|i| QuestionOption {
+                    label: format!("o{i}"),
+                    description: String::new(),
+                })
+                .collect(),
+            multi_select: multi,
+        };
+        let questions = vec![mkq("a", 2, false), mkq("b", 3, true)];
+        PendingQuestionCtx {
+            selected: vec![Vec::new(); questions.len()],
+            custom: vec![None; questions.len()],
+            questions,
+            current: 0,
+            cursor: 0,
+            typing: false,
+            auto_resolution_ms: None,
+            auto_resolve_at: None,
+            interacted: false,
+        }
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::from(code)
+    }
+
+    /// 单选：Enter 选当前项并进下一题；数字键直选；最后一题提交（按 id 映射）
+    #[tokio::test]
+    async fn question_single_select_advances() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::WaitingQuestion;
+        app.agent.pending_question = Some(qctx());
+        app.handle_question_key(key(KeyCode::Enter)); // 题 1 选 o0 → 题 2
+        assert_eq!(app.agent.pending_question.as_ref().unwrap().current, 1);
+        app.handle_question_key(key(KeyCode::Char('2'))); // 题 2（多选）数字 2 → 勾 o1
+        app.handle_question_key(key(KeyCode::Enter)); // 确认（最后一题）→ 提交
+        match &app.agent.pending_question_answer {
+            Some(QuestionAnswer::Picked(a)) => {
+                assert_eq!(a[0].id, "a");
+                assert_eq!(a[0].selected, vec![0]);
+                assert_eq!(a[1].id, "b");
+                assert_eq!(a[1].selected, vec![1]);
+            }
+            o => panic!("应提交: {o:?}"),
+        }
+    }
+
+    /// 多选：空格切换勾选，Enter 确认本题
+    #[tokio::test]
+    async fn question_multi_select_toggles() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::WaitingQuestion;
+        let mut c = qctx();
+        c.current = 1; // 直接到多选的题 2
+        app.agent.pending_question = Some(c);
+        app.handle_question_key(key(KeyCode::Char(' '))); // 勾 o0
+        app.handle_question_key(key(KeyCode::Down)); // 移到 o1
+        app.handle_question_key(key(KeyCode::Char(' '))); // 勾 o1
+        app.handle_question_key(key(KeyCode::Enter)); // 确认（最后一题）→ 提交
+        match &app.agent.pending_question_answer {
+            Some(QuestionAnswer::Picked(a)) => assert_eq!(a[1].selected, vec![0, 1]),
+            o => panic!("应提交: {o:?}"),
+        }
+    }
+
+    /// 「其它」：光标移到「其它」项，Enter 进文本输入，打字后 Enter 确认
+    #[tokio::test]
+    async fn question_other_free_text() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::WaitingQuestion;
+        let mut c = qctx();
+        c.current = 1; // 题 2 有 3 选项 → 「其它」下标 3
+        c.cursor = 3;
+        app.agent.pending_question = Some(c);
+        app.handle_question_key(key(KeyCode::Enter)); // 进输入态
+        assert!(app.agent.pending_question.as_ref().unwrap().typing);
+        for ch in "自定义".chars() {
+            app.handle_question_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_question_key(key(KeyCode::Enter)); // 确认文本（退出输入态）
+        assert!(!app.agent.pending_question.as_ref().unwrap().typing);
+        assert_eq!(
+            app.agent.pending_question.as_ref().unwrap().custom[1].as_deref(),
+            Some("自定义")
         );
     }
 }

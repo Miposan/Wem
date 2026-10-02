@@ -14,8 +14,8 @@ use ratatui::{Frame, layout::Rect};
 
 use super::chat::full_visual_of;
 use super::{
-    approval, bands, chat, docs, footer, header, input, observe, picker, plan, question, queue,
-    selection, units,
+    approval, bands, chat, docs, footer, header, input, observe, picker, question, queue, selection,
+    units,
 };
 use crate::app::{App, AppPhase, AppView, ObserveTarget};
 
@@ -57,12 +57,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
     } else {
         0
     };
-    // 计划行：有活跃计划时占 1 行；提问期间归零（面板顶替整个托盘）
-    let plan_h: u16 = if !question_active && app.plan.is_some() {
-        1
-    } else {
-        0
-    };
     // 排队区：提问期间归零（面板顶替）
     let queue_h: u16 = if question_active { 0 } else { queue::height(app) };
 
@@ -71,7 +65,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
     let strip = bands::stack(
         area,
         &[
-            ("plan", plan_h),
             ("queue", queue_h),
             ("panel", panel_h),
             ("input", if question_active { 0 } else { input_h }),
@@ -93,7 +86,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
         width: area.width,
         height: HEADER_H,
     };
-    let plan_area = area_of("plan");
     let queue_area = area_of("queue");
     let panel_area = area_of("panel");
     let input_area = area_of("input");
@@ -104,8 +96,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
     let chat_top = header_area.y + HEADER_H;
     let chat_bottom = if question_active {
         panel_area.y
-    } else if plan_h > 0 {
-        plan_area.y
     } else if queue_h > 0 {
         queue_area.y
     } else {
@@ -141,9 +131,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
         // 提问中：底部只画提问面板（输入框让位，历史照读）
         question::render(f, panel_area, area.height, app);
     } else {
-        if plan_h > 0 {
-            plan::render(f, plan_area, app);
-        }
         if queue_h > 0 {
             queue::render(f, queue_area, app);
         }
@@ -294,16 +281,24 @@ mod tests {
             .push_entry(ChatEntry::UserMessage { text: "HISTORY-ROW-MARKER".into() });
         app.agent.pending_question = Some(PendingQuestionCtx {
             questions: vec![UserQuestion {
+                id: "scope".into(),
                 header: "范围".into(),
                 question: "选哪个范围".into(),
+                detail: None,
                 options: vec![
                     QuestionOption { label: "全部".into(), description: String::new() },
                     QuestionOption { label: "部分".into(), description: String::new() },
                 ],
+                multi_select: false,
             }],
             current: 0,
-            answers: Vec::new(),
             cursor: 0,
+            selected: vec![Vec::new()],
+            custom: vec![None],
+            typing: false,
+            auto_resolution_ms: None,
+            auto_resolve_at: None,
+            interacted: false,
         });
         app.phase = AppPhase::WaitingQuestion;
 
