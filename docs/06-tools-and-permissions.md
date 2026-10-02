@@ -37,31 +37,40 @@ Pi 走的是代码级扩展路线：七类注册面（工具、命令、事件�
 
 ### Tool trait：一个工具长什么样
 
-每个工具实现 tools/context.rs 的 Tool trait。必须实现的：name、description（给模型的一句话）、input_schema（参数的 JSON Schema）、prompt（给模型的用法说明，进 system prompt 的工具指南段）、category、execute。
+每个工具实现 `tools/interface.rs` 的 `Tool` trait。必须实现的：`name`、`description`（给模型的一句话）、`input_schema`（参数的 JSON Schema，schemars 派生）、`summary`（界面摘要）、`execute`。
 
 **input_schema 用 schemars 从参数 struct 派生**——类型定义是单一来源，加参数不用同步改 schema 文件。这是「schemars 单一来源」拍板的结果（tools_system_design 记录），曾经手写 JSON Schema 漂移过。
 
-三个可选覆盖，各自解决一类问题：
+一批可选覆写（有默认值），各自解决一类问题：
 
-- **is_read_only**：决定并发行为（同批次只读工具并行、写工具串行）和权限分类的默认值。分类默认：Filesystem 的读和 Search 只读，Shell 全按写（shell 命令无法静态判断有没有副作用，宁严勿松），Web 只读
-- **path_target**：提取工具操作的文件路径（file_read 的 path 参数）。权限引擎拿它做路径规则匹配和危险路径检查——引擎不知道工具内部结构，工具自己声明「我要动哪个路径」
-- **command_target**：提取 shell 命令文本。权限引擎按命令前缀匹配规则
+- **`prompt`**：给模型的详细用法说明，进 system prompt 的工具指南段
+- **`is_concurrency_safe`**：该调用能否与同批其他调用并发（只读可并发，写 / shell 串行）
+- **`path_targets`**：提取工具操作的文件路径（file_read 的 path 参数）。权限引擎拿它做路径规则匹配和危险路径检查——引擎不知道工具内部结构，工具自己声明「我要动哪个路径」
+- **`command_target`**：提取 shell 命令文本。权限引擎按命令前缀匹配规则
+- `max_result_chars`（结果截断上限）、`validate_input`（执行前校验）
 
 **注册表**（registry.rs）：名字 → 实例的表，附带 tool_defs（发模型的 schema 列表，按白名单过滤）和 tool_prompts（system prompt 的工具指南段）。每个房间的 AgentConfig.allowed_tools 白名单决定模型可见的工具集（空 = 全部——默认给全量，白名单是子 agent 精简策略的预留）。
 
 ### 工具清单与选型
 
-| 工具 | 来源 | 说明 |
+内置工具在 `ToolRegistry::new()` 一次注册，完整清单以代码为准（`registry.rs` 的 `register_*` 段）：
+
+| 工具 | 分组 | 说明 |
 |---|---|---|
-| file_read | 内置 | 输出带行号（模型引用「第 N 行」给 file_edit 类工具用） |
-| file_write | 内置 | 整文件覆盖 |
-| apply_patch | 内置 | 编辑类：多编辑数组（edits[].oldText/newText），输出完整 unified diff。file_edit 已并入它（用途重叠，留通用版） |
-| glob / grep | 内置 | 对标 Claude Code 的同名工具——比 shell 转发 rg 可靠（shell 的引号解析和退出码在各平台漂） |
-| shell_exec | 内置 | 命令只有这一条：跑一条 / 后台起 / 带 `process_id`、`stdin` 续读写输入（见 agent-tools/02「命令工具合成一条」） |
-| web_fetch / web_search | 内置 | 见 SSRF 防线和搜索注册 |
-| doc_read / doc_search 等 | 内置 | 知识库读写（knowledge 域的消费者） |
-| get_context_remaining / current_time / background_task_list | 内置 | 模型自省用 |
-| MCP 工具 | 配置 | wem.json 的 mcp_servers 连接的外部工具，经统一注册表进同一白名单体系 |
+| file_read | 文件 | 输出带行号（模型可引用「第 N 行」） |
+| file_write | 文件 | 整文件覆盖（与 apply_patch 同守卫：先读校验 + 落盘回 diff） |
+| apply_patch | 文件 | 编辑类：多编辑数组（edits[].oldText/newText），输出 unified diff |
+| glob / grep | 检索 | 对标 Claude Code 同名工具——比 shell 转发 rg 可靠（引号解析、退出码跨平台漂） |
+| shell_exec | 命令 | 唯一命令工具：前台跑 / 后台起 / 带 `process_id`、`stdin` 续读写（见「命令工具合成一条」） |
+| web_fetch | 网络 | 见下 SSRF 防线 |
+| web_search | 网络 | 按配置注册：配了 `[agent].web_search` 且 key 非空才注册（Tavily） |
+| document_list / document_read / document_append_block / document_update_block / document_delete_block | 知识库 | 文档与块的读写（knowledge 域的消费者） |
+| current_time | 自省 | 当前时间（时间戳已移出 system，需要时调它） |
+| ask_user | 交互 | 结构化提问（浮层选项 + 自由文本；见架构 README 的 ask_user） |
+| task_list / task_output / task_terminate | 任务 | 长任务控制面（后台命令 / 持久进程 / 子 agent 共用一张表） |
+| MCP 工具 | 外部 | wem.json 的 mcp_servers 连接，经统一注册表进同一白名单体系 |
+
+（**会话域的 agent 工具** `spawn_agent` / `fork_current` / `release_agent` / `send_to_agent` 在装配期由 `SessionManager` 单独注册，见 agent-loop/05。）
 
 ### shell_exec 的防挂死
 
@@ -93,13 +102,15 @@ web_search（Tavily）按配置注册：wem.json 配了 [agent].web_search.env_k
 
 Wem 只有 bypass 模式（对标 Claude Code 的权限系统，permission_architecture 记录）。全自动的代价由 bypass-immune 三道防线兜住——即使 bypass，这些检查穿透：
 
-检查顺序（engine.rs 的 check）：
+检查顺序（`engine.rs` 的 `check`，顺序是不变量——每一步只能收紧成询问或拒绝，没有哪一步能「放行并跳过后面的规则」）：
 
-1. **Step 0：工具自身判定。** 工具的 command_target 携带的命令分类（Bash 命令注入检测、命令分类）返回 deny/ask 时直接穿透
-2. **deny 规则命中 → 拒绝。** 用户配的或 DenyAlways 落的规则
-3. **ask 规则命中 → 弹审批**
-4. **危险路径检查 → 弹审批**（见下）
-5. 都没命中 → 放行（bypass 全自动）
+1. **工具 Forbid（工具自检）→ 拒绝。** 硬阻断，任何规则豁免不了
+2. **deny 规则命中 → 拒绝。** 用户配的或 DenyAlways 落的规则（红线）
+3. **session allow 豁免：** allow 压在 ask 与危险路径之前——用户「以后都允许」一次，本会话同类调用不再打扰（只认 Session 层；Global/Project 的 allow 在 bypass 下无意义，加载时即丢弃）
+4. **ask 规则命中 → 弹审批**
+5. **危险路径检查 → 弹审批**（见下）
+6. 否则：工具自检的 Confirm 档也弹审批，`allow` 规则命中则豁免该档
+7. 都没命中 → 放行（bypass 全自动）
 
 这个模型的意思：默认信任模型干活（编码 agent 每轮十几个只读调用，逐次审批没法用），但用户明确说不行的（deny 规则）和碰了敏感位置的（危险路径），任何模式下都拦。
 
@@ -117,7 +128,7 @@ Wem 只有 bypass 模式（对标 Claude Code 的权限系统，permission_archi
 
 Ask 决定的处理链：PermissionEngine 返回 Ask → loop 广播 PermissionRequired 事件（带规则建议）→ 客户端弹审批浮层 → 用户四选一 → resolve_permission RPC → apply_approval。
 
-四个选择的效果：AllowOnce 放行本次；AllowAlways 在 bypass 模式下无增量（默认已放行，加 allow 规则没有意义），等价 AllowOnce——不落规则；Deny 拒绝本次；DenyAlways 落一条 session 级 deny 规则（这个会话内同类调用直接拒，不再弹）。AllowAlways 无增量是当前的简化，设计节里的 allow_session（本会话不再弹窗）会把它变成有语义的选项。
+四个选择的效果：AllowOnce 放行本次；**AllowAlways 落一条 session 级 allow 规则**——在 bypass 下是有语义的，它压的是 ask 规则与**危险路径**的弹窗（用户对危险路径确认过一次「.gitignore 确实要改」，同类调用本会话不再打扰）；Deny 拒绝本次；DenyAlways 落一条 session 级 deny 规则（这个会话内同类调用直接拒，不再弹）。引擎为所有 Ask（含 ask 规则命中与危险路径两类）生成精确到本次目标的建议规则（命令整条 / 命中路径），审批浮层的 `a` / `d` 由此全程可用。
 
 审批等待中用户 Ctrl+C：等价 Deny 加中止当前回复——不留「审批悬着、回复也停着」的半悬状态（TUI 侧配合处理）。
 
