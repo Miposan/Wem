@@ -9,6 +9,7 @@
 
 | # | 文档 | 域 | 一句话导读 | 状态 |
 |---|---|---|---|---|
+| — | [architecture/](architecture/) | **架构总览** | 整体：形态、分层、一条消息的生命、数据模型、代码地图——**先读这篇** | 定稿 |
 | 01 | [01-protocol.md](01-protocol.md) | 协议层 | 三端共享的纯类型契约：消息的一生、事件流、RPC 命名空间、配置往返 | 定稿 |
 | 02 | [02-session-model.md](02-session-model.md) | 会话模型 | 群聊式房间 + append-only 事件流是唯一真相；项目锚定（workspace）也在这 | 定稿 |
 | — | [agent-loop/](agent-loop/) | **Agent 内核** | 循环（含四家参照设计）、上下文管理器、持久化策略、后台执行，兼失败路径、行为框架、编辑信任 | 见夹内 README |
@@ -28,10 +29,11 @@
 
 - [notes-multi-client-architecture.md](notes-multi-client-architecture.md) — Codex / Claude Code / DeepSeek Harness 多端架构对比，孤儿进程问题的三种回避与一个正解
 - [notes-pi-agent.md](notes-pi-agent.md) — Pi Agent 行为学习：steer、双阶段回复结束、checkpoint 压缩格式、中途换模型
+- [notes-tui-visual-refinement.md](notes-tui-visual-refinement.md) — TUI 视觉与信息架构打磨（底部托盘收束、状态可视化；Tier 1 已并入 10-tui.md）
 
 ## 阅读路径
 
-**新人首周（架构主干）**：01 → 02 → [agent-loop/](agent-loop/)（01 → 02）→ 09。协议契约、会话容器、执行循环、进程形态——读完就能对着代码定位任何一块。
+**新人首周（架构主干）**：[architecture/](architecture/)（整体）→ 01 → 02 → [agent-loop/](agent-loop/)（01 → 02）→ 09。先拿全局地图，再顺依赖链读协议契约、会话容器、执行循环、进程形态——读完就能对着代码定位任何一块。
 
 **按域深入（改哪读哪）**：
 
