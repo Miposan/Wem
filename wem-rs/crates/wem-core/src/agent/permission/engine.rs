@@ -5,7 +5,7 @@
 //! 工具 Forbid → deny 规则 → ask 规则 → 危险路径 → allow 规则命中则跳过
 //! 工具 Confirm → 工具 Confirm → 放行
 //!
-//! 设计见 docs/agent-tools/02-工具系统架构.md 阶段三。
+//! 设计见 docs/05-agent-tools/01-architecture.md「四、一次调用怎么走完」的 4.2。
 
 use std::path::{Path, PathBuf};
 

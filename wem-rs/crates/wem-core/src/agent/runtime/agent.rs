@@ -123,7 +123,7 @@ pub type DoneCallback = Arc<
 /// 执行实体（主/子 agent 同型；每个活跃 agent 一个实例）
 ///
 /// 权限差异不靠新标识：受限工具集走 config.allowed_tools，不写主历史走
-/// persist_fn。设计详见 docs/agent-loop/02-Agent架构概览.md「执行实体」节。
+/// persist_fn。设计详见 docs/04-agent-runtime/01-architecture.md「执行实体」节。
 pub struct AgentRuntime {
     /// 会话内唯一身份：主 agent 恒为 "main"，子 agent 派发时分配
     pub id: String,

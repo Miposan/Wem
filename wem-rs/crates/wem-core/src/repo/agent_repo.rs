@@ -3,7 +3,7 @@
 //! 执行流走 session_events（session_id = agent_id），读取用 session_repo。
 //! 这里只管登记：出生 insert running、状态随生命周期 update（running /
 //! idle / hibernated）、释放删除。重启恢复把残留 running 标 interrupted。
-//! 与 background_tasks（哑进程）解耦，见 docs/agent-loop/05。
+//! 与 background_tasks（哑进程）解耦，见 docs/04-agent-runtime/04-background-execution.md。
 
 use rusqlite::params;
 

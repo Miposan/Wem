@@ -185,7 +185,7 @@ impl std::fmt::Display for MessageSource {
 }
 
 /// 消息投递模式（忙时生效；会话空闲时两种都直接开工）。
-/// 语义见 docs/agent-loop/02-Agent架构概览.md 末节「排队与输入投递」
+/// 语义见 docs/04-agent-runtime/08-pending-messages.md（两档投递时机）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryMode {
