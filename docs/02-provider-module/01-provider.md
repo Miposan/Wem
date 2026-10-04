@@ -11,10 +11,10 @@ provider 这一层把这些差异全部挡在下面：上层看到的只有一�
 这层干三件事：
 
 1. **三种协议的客户端**：分别对接 OpenAI Chat、OpenAI Responses、Anthropic Messages 三套接口；
-2. **配置到实例的装配**：读 `wem.json`，把每个服务商配置变成一个可用的客户端实例；
+2. **按注入参数构造客户端**：端点参数（地址、key、上限、请求选项）由产品侧装配合流好送进来，这里按协议造出可用的客户端；
 3. **模型发现**：从服务商拉回「它有哪些模型可用」。
 
-代码里没有任何服务商表——加一个新服务商是改 `wem.json`，不是改代码。
+这层不认识配置格式——从配置文件到注入参数的读取与合流是产品侧装配的事（见 [08-daemon/03-config.md](../08-daemon/03-config.md)）。代码里没有任何服务商表，服务商全部来自外部配置。
 
 ## 一次调用走过的路
 
@@ -84,7 +84,7 @@ pub trait Provider: Send + Sync {
 | `Serialization`                  | 响应体不是预期 JSON          | 否                                       |
 | `StreamParse`                    | SSE 块解析失败               | 否                                       |
 
-错误由统一入口 `api_error()` 构造，顺带两件加工：401/403 在原始报文后补一句怎么修（检查 key 字段或 env_key 环境变量）；400/413 的报文若命中超长关键词表（`prompt is too long` / `context_length_exceeded` / `maximum context length` 等），归成 `ContextTooLong`——识别用「状态码 + 关键词」两道，普通 400 不误判。
+错误由统一入口 `api_error()` 构造，顺带两件加工：401/403 在原始报文后补一句怎么修（检查 key 或环境变量）；400/413 的报文若命中超长关键词表（`prompt is too long` / `context_length_exceeded` / `maximum context length` 等），归成 `ContextTooLong`——识别用「状态码 + 关键词」两道，普通 400 不误判。
 
 ## 三种客户端，选哪个由配置决定
 
@@ -121,12 +121,12 @@ pub trait Provider: Send + Sync {
 {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"q\""}}]}}]}
 ```
 
-| 到达的 chunk | 解析成什么 |
-|---|---|
-| 首块（带 id 与 name） | `ToolCallBegin`——解析器（`ChatStreamParser`）顺手记下 index → id |
-| 后续参数片段（只带 index） | `ToolCallDelta`——查表补上 id，deepseek 恒并行也不串槽 |
-| `finish_reason:"tool_calls"` | `ToolCallEnd`，id 为空 = 全部收口 |
-| `usage` 块 / `[DONE]` | `Done`——个别端点不回 usage，`[DONE]` 兜底出一个空 usage 的 `Done` |
+| 到达的 chunk                   | 解析成什么                                                                |
+| ------------------------------ | ------------------------------------------------------------------------- |
+| 首块（带 id 与 name）          | `ToolCallBegin`——解析器（`ChatStreamParser`）顺手记下 index → id   |
+| 后续参数片段（只带 index）     | `ToolCallDelta`——查表补上 id，deepseek 恒并行也不串槽                 |
+| `finish_reason:"tool_calls"` | `ToolCallEnd`，id 为空 = 全部收口                                       |
+| `usage` 块 / `[DONE]`      | `Done`——个别端点不回 usage，`[DONE]` 兜底出一个空 usage 的 `Done` |
 
 `id` 只在每个调用的首块出现一次、参数片段交错到达，这就是必须维护 index → id 映射的原因。
 
@@ -136,37 +136,34 @@ pub trait Provider: Send + Sync {
 
 兼容端点的两个候选（带/不带 `/v1`）也在这层兜：流式请求看 `content-type` 判「HTTP 200 的 404 壳」（智谱的形态），非流式读 body 判；端点若因严格 schema 拒绝 `cache_control`（400 且报文提到该字段），去掉断点重发一次——缓存是优化不是依赖。
 
-## 配置怎么变成可用的客户端
+## 模块的输入：已解析的构造参数
 
-`wem.json` 里的 `[agent].providers` 是一个列表，每一项对应一个服务商（`ProviderInfo`，定义在 `wem-protocol/src/provider.rs`）：
+这层从「已经定好的端点参数」开始，两个输入入口：
 
-| 字段                                                              | 作用                                               |
-| ----------------------------------------------------------------- | -------------------------------------------------- |
-| `id` / `name`                                                 | 标识与显示名；配置引用、表单回填按 id 匹配         |
-| `base_url` / `wire`                                           | API 根地址；三种协议里的一种                       |
-| `api_key` / `env_key`                                         | key 的两种给法（见下）                             |
-| `reasoning_effort` / `thinking_enabled` / `thinking_budget` | 思考三件套；三协议各取所需（对照表见上节）         |
-| `max_tokens` / `temperature`                                  | 局域覆盖全局的请求默认                             |
-| `http_headers` / `env_http_headers`                           | 额外 HTTP 头；后者写环境变量名，敏感头不进配置文件 |
-| `models`                                                        | 模型条目列表（见下一节）                           |
+**一、构造客户端**——`build_client(wire, ClientConfig)`。`ClientConfig` 是一个端点的全部构造参数：
 
-**key 三种给法，优先级从高到低**：明文 `api_key`（个人本地用，最方便）→ `env_key` 指向的环境变量（key 不落在配置文件里）→ 都不给（本地无鉴权的端点，如 ollama、vLLM）。都给了以明文优先。`http_headers` 里若自己带了 `Authorization`，视为用户接管鉴权（Azure 场景），不再自动加 `Bearer`。
+| 字段              | 是什么                                                                 |
+| ----------------- | ---------------------------------------------------------------------- |
+| `api_key`       | key；空 = 本地无鉴权的端点                                             |
+| `base_url`      | API 根地址                                                             |
+| `model`         | 端点默认模型（调用方没传模型时用它）                                   |
+| `max_tokens`    | 输出上限                                                               |
+| `headers`       | 额外 HTTP 头（其中带 Authorization = 用户接管鉴权）                    |
+| `options`       | 请求选项：思考强度 / 开关 / 预算 / 温度（`RequestOptions`）          |
+| `vision_models` | vision 模型集合（归一化后）；不在集合内的模型投影时图片降级文字        |
 
-**两级合流**（实现在 `factory.rs`，这层唯一的合流点）：局域（provider 条目）优先，全局（`[agent]` 段）兜底，都没有用代码默认。headers 是特例——局域先占位，全局只补缺，同名不覆盖。
+`wire`（三种协议之一）决定构造哪个客户端。
 
-**装配链只有一条**：`build_from_config` 读配置 → 每个服务商合流出一份 `ClientConfig`（key、地址、默认模型、上限、headers、请求选项、vision 集合）→ 按 `wire` 分发给对应客户端的 `new()`。`providers` 为空直接报错——没有内置端点表，定义全在用户配置里。热重载走的也是这条链，换配置从下一步起生效。
+**二、组装路由表**——`ModelRegistry::from_providers(端点列表, 默认模型)`。端点列表里每一项是（客户端实例, 它的 `ProviderInfo`）。`ProviderInfo` 是端点描述的**数据契约**（地址、协议、密钥来源、默认值、模型条目……，定义在 `wem-protocol/src/provider.rs`）——产品要序列化它、配置界面要编辑它，模块只消费它。
 
-## 模型条目：给每个模型声明它的能力
+从配置文件到这两个入口的过程（读取、两级默认的合流、热重载）不在这层，见 [08-daemon/03-config.md](../08-daemon/03-config.md)；provider 从注入开始。
 
-`models` 列表里的每一项有两种写法（serde untagged，两种形状自动识别）：
+## 模型能力：vision 与 ctx
 
-- 纯字符串，比如 `"deepseek-v4-flash"`——不声明任何能力；
-- 或者一个对象，比如 `{"id": "...", "vision": true, "ctx": 128000}`。
+每个模型条目可以声明两条能力，它们决定这层和上层的两处行为：
 
-两个能力字段的含义：
-
-- **`vision`**：这个模型能不能看图。`true` 的话，发过去的图片正常投影成图片（三家的形状见「图片」一节）；`false` 的话，图片**降级成一段文字占位**——给不支持图片的模型发图会直接 400，宁可降级也不要报错。代价是模型真的看不到图，只能凭占位文字判断，碰上以图为主的问题（截图、报错画面）回答会明显变差——这是一次知情的降级。声明会进一个 `vision_models` 集合（构造客户端时传入），投影时按归一化后的模型名匹配。
-- **`ctx`**：这个模型能吃多长的上下文（token 数）。**压缩的阈值**（窗口 × 0.85）和 **tool result 的截断上限**都按它算。模型之间的窗口差异巨大（128k 到 1M），写一个 200k 的默认值对 DeepSeek 偏乐观、压缩会来得比预期晚。窗口是**模型**的属性、不是**会话**的属性，所以每一步组装上下文之前都要重新解析（循环里的 `set_window_for_model`），切换模型时窗口跟着变。
+- **`vision`**：这个模型能不能看图。声明过的模型进一个 `vision_models` 集合（构造客户端时传入），投影时按归一化后的模型名匹配：命中的把图片正常投影（三家的形状见「图片」一节）；没命中的**降级成一段文字占位**——给不支持图片的模型发图会直接 400，宁可降级也不要报错。代价是模型真的看不到图，只能凭占位文字判断，碰上以图为主的问题（截图、报错画面）回答会明显变差——这是一次知情的降级。
+- **`ctx`**：这个模型能吃多长的上下文（token 数）。上层的**压缩阈值**（窗口 × 0.85）和 **tool result 的截断上限**都按它算——模型之间的窗口差异巨大（128k 到 1M），写死一个默认值要么偏乐观、要么浪费。窗口是**模型**的属性、不是**会话**的属性，所以每一步组装上下文之前都要重新解析（循环里的 `set_window_for_model`），切换模型时窗口跟着变；注册表按 `ctx` 声明回答窗口查询。
 
 模型名在展示时可能带一个标注后缀（比如 `deepseek-v4[1M]`），`normalize_model` 在请求前把它剥掉——API 只认纯名字，DeepSeek 的 Responses 端点带上标注直接 400；能力查询同样按剥离后的形态比对。
 
@@ -192,20 +189,17 @@ pub trait Provider: Send + Sync {
 
 要把一个新端点接进来，先对着这三条判一遍，都过再接：
 
-| 要求 | 怎么看 | 不满足怎么办 |
-|---|---|---|
-| 请求形态属于三种协议之一 | 对照「三家请求体的差异」看网关怎么映射 | 网关改不了就不支持——没有第四种客户端 |
-| 支持 SSE 流式 | 带 `stream: true` 打一次，看是否持续出 `data:` 帧 | 只给非流式形态的端点接不了对话 |
-| 鉴权能按配置给 | 拉取模型列表成功，即地址与鉴权都对 | 非 `Bearer` 形态的用 `http_headers` 带 `Authorization` 接管 |
+| 要求                     | 怎么看                                               | 不满足怎么办                                                     |
+| ------------------------ | ---------------------------------------------------- | ---------------------------------------------------------------- |
+| 请求形态属于三种协议之一 | 对照「三家请求体的差异」看网关怎么映射               | 网关改不了就不支持——没有第四种客户端                           |
+| 支持 SSE 流式            | 带`stream: true` 打一次，看是否持续出 `data:` 帧 | 只给非流式形态的端点接不了对话                                   |
+| 鉴权能按配置给           | 拉取模型列表成功，即地址与鉴权都对                   | 非`Bearer` 形态的用 `http_headers` 带 `Authorization` 接管 |
 
-场景：你在 `/config` 里新加了一个服务商，地址和 key 都填了，可怎么知道它有哪些模型？靠手打名字容易拼错，key 填得对不对也得发一条消息才知道。
+场景：新接一个服务商之后，怎么知道它有哪些模型？靠手打名字容易拼错；地址和 key 配得对不对，也得试过才知道。
 
-「从服务商拉取」按钮背后调的是 `discovery.rs` 的 `fetch_model_list`：`GET {base_url}/models`，返回形状是 `{"data":[{"id":...}]}`（OpenAI 兼容端点和 Anthropic 的列表端点同形）。**拉取成功就说明地址和 key 都配对了**——等于顺手做了一次连接测试；失败时返回人话错误（401 附「检查 API key」，连接失败附「检查地址和网络」）。
+发现入口是 `discovery.rs` 的 `fetch_model_list`：`GET {base_url}/models`，返回形状是 `{"data":[{"id":...}]}`（OpenAI 兼容端点和 Anthropic 的列表端点同形）。**拉取成功就说明地址和 key 都配对了**——等于顺手做了一次连接测试；失败时返回人话错误（401 附「检查 API key」，连接失败附「检查地址和网络」）。
 
-两个实现细节：
-
-- Anthropic 兼容端点的 `base_url` 有两种写法（官方那种带 `/v1`、兼容那种不带），列表端点备两个候选逐个试；智谱的端点实测不带 `/v1` 会返回 HTTP 200 但 `data` 空的空壳，遇到空壳就退回带 `/v1` 的候选。
-- 表单里显示的 key 是打码过的（`***` 加尾四位）。真正探测前，daemon 内部把打码值还原成真 key 再发——打码只是显示的样子，真 key 不出 daemon。
+兼容端点的候选也在这一层兜：Anthropic 兼容端点的 `base_url` 有两种写法（官方带 `/v1`、兼容不带），列表端点备两个候选逐个试；智谱的端点实测不带 `/v1` 会返回 HTTP 200 但 `data` 空的空壳，遇到空壳就退回带 `/v1` 的候选。
 
 ## 模型注册表：一张「模型名 → 客户端」的表
 
@@ -231,9 +225,11 @@ pub trait Provider: Send + Sync {
 
 作为基础模块，这层的依赖面刻意收得很窄：
 
-- **出向只依赖协议层**。所有文件只 import `wem_protocol`（ProviderInfo / WireApi / RequestOptions / 消息类型 / normalize_model）与内核 `config`（本身就是 protocol 配置类型的 re-export）。它不知道 session、loop、context、tools 的存在——零反向引用。
-- **入向只暴露接口与值类型**。上层用到的是 `Provider` trait、`ModelRegistry`、`StreamEvent`、`ProviderError`、`ToolDef`；具体客户端只在 `factory.rs` 一处实例化。测试（含 e2e 场景测试）用 mock 实现 trait，不需要网络。
+- **出向只依赖协议层**。所有文件只 import `wem_protocol`（ProviderInfo / WireApi / RequestOptions / 消息类型 / normalize_model）。它不知道 session、loop、context、tools 的存在，也不认识产品配置（配置文件和 `AgentSettings`）——零反向引用。
+- **入向只暴露接口与值类型**。上层用到的是 `Provider` trait、`ModelRegistry`、`StreamEvent`、`ProviderError`、`ToolDef`、`build_client`；具体客户端只在 `factory.rs` 一处实例化。测试（含 e2e 场景测试）用 mock 实现 trait，不需要网络。
 - **数据方向单向**。端点参数进 client 的构造函数，会话参数进方法调用；协议细节（SSE 形状、字段名、收口方式）全部烂在各自的 client 文件里，循环只认 `StreamEvent`。
+
+产品配置的读取与合流不在这层：合流在 core 的 `agent/endpoints.rs`（把产品配置变成上面两个入口的输入），文件读取与热重载在 daemon（见 [08-daemon/03-config.md](../08-daemon/03-config.md)）；provider 从拿到 `ClientConfig` 与 `ProviderInfo` 开始。
 
 两处位置说明：`ToolDef`（工具声明发给模型的形状）放在这层而不是工具层——它是「发给模型的形状」，工具层构造它、客户端消费它，放这里依赖方向是工具层 → provider，反过来会错；`retry.rs` 虽是通用形状，但 `Retryable` 当前只有 `ProviderError` 一个实现、消费方是循环层，暂住这里，真要再长出第二个实现时再议搬家。
 
@@ -243,27 +239,12 @@ pub trait Provider: Send + Sync {
 
 已经吸收进代码的怪癖登记在这张表里，它就是将来那次收拢的清单：
 
-| 症状 | 静默还是报错 | 处置 | 落在哪 |
-|---|---|---|---|
-| 端点不回 usage | 静默（用量缺一块） | `[DONE]` 兜底出一个空 usage 的 `Done` | chat_client 收口处 |
-| 用户自设 `Authorization`（Azure 等） | 静默接管 | 视为用户接管鉴权，不再自动加 `Bearer`（`has_custom_auth`） | chat_client |
-| 严格 schema 的端点拒收 `cache_control` | 显式 400 | 去掉断点重发一次 | anthropic_client |
-| 兼容端点列表返回空壳（HTTP 200、data 空） | 静默 | 退回带 `/v1` 的候选重试 | discovery.rs |
-| thinking 块没有签名可回传 | 静默（思考不延续） | 统一剥离，代价已知 | anthropic_client 的投影 |
+| 症状                                      | 静默还是报错       | 处置                                                          | 落在哪                  |
+| ----------------------------------------- | ------------------ | ------------------------------------------------------------- | ----------------------- |
+| 端点不回 usage                            | 静默（用量缺一块） | `[DONE]` 兜底出一个空 usage 的 `Done`                     | chat_client 收口处      |
+| 用户自设`Authorization`（Azure 等）     | 静默接管           | 视为用户接管鉴权，不再自动加`Bearer`（`has_custom_auth`） | chat_client             |
+| 严格 schema 的端点拒收`cache_control`   | 显式 400           | 去掉断点重发一次                                              | anthropic_client        |
+| 兼容端点列表返回空壳（HTTP 200、data 空） | 静默               | 退回带`/v1` 的候选重试                                      | discovery.rs            |
+| thinking 块没有签名可回传                 | 静默（思考不延续） | 统一剥离，代价已知                                            | anthropic_client 的投影 |
 
 DeepSeek 的 Anthropic 端点另有一页行为注记（模型名自动映射 claude-\* → v4 系列、图片与 document 输入不支持、`cache_control` 与 `is_error` 被忽略等），写在 `anthropic_client.rs` 的文件头。Windows 上 PowerShell 的默认 shell 与强制 UTF-8 是同一类兼容活，但住在 `shell_ops`，不进这张表。
-
-## 亲手核对
-
-设计对不对，跑一遍最直接：
-
-| 想核对什么 | 怎么动手 | 期望看到什么 |
-|---|---|---|
-| 解析与事件统一 | `cargo test -p wem-core --lib provider` | 全绿——含三家解析器的样例用例 |
-| 配置两级合流 | `cargo test -p wem-core --lib factory` | 全绿——局域优先、全局只补缺 |
-| 一次工具调用全链路 | `cargo test -p wem-core --lib e2e_tests` | 四个用例全绿：工具调用往返、超窗压缩重发、断流保全、预算熔断 |
-| 拉取即测试 | 在 `/config` 对一个真服务商点「拉取」 | 成功列出模型，即地址与 key 都对 |
-
----
-
-**上一篇** [01-overview/03-codegen.md](../01-overview/03-codegen.md)（协议类型生成）；这一篇讲内核怎么接上各家模型服务商。**下一篇** [03-session/01-session-model.md](../03-session/01-session-model.md)——一段对话怎么存、怎么活。

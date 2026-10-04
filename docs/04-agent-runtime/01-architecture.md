@@ -335,6 +335,7 @@ pub async fn deliver(
 | session/manager          | 事件落库（persist 回调）、runtime 状态（令牌、配置）                                                                                          |
 | context/*                | 一切组装相关：prompt（文案模板）、历史视图、压缩、计量。loop 只调 assemble 拿 StepInput                                                       |
 | provider/*               | 模型域：协议适配 + registry（模型路由，原 model_registry.rs）+ retry（流式重试）；tools/mcp 为外部工具来源（原 agent/mcp.rs）——三处同批归域 |
+| endpoints                | 端点装配：产品配置（[agent] 段 + providers 列表）合流成 ModelRegistry——provider 模块的注入口，daemon 启动与热重载共用 |
 
 ### 对象结构
 

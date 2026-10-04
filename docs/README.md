@@ -110,7 +110,7 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [02-provider-module/01-provider.md](02-provider-module/01-provider.md) | 模型接入层：核心契约、三种协议客户端、配置怎么变成实例、模型发现与路由 | 定稿 |
+| [02-provider-module/01-provider.md](02-provider-module/01-provider.md) | 模型接入层：核心契约、三种协议客户端、模块的输入契约、模型发现与路由 | 定稿 |
 
 ### 07 知识库
 
@@ -124,6 +124,7 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
 |---|---|---|
 | [08-daemon/01-daemon.md](08-daemon/01-daemon.md) | daemon 服务形态：进程模型、生命周期（退休）、访问边界、接口面 | 定稿 |
 | [08-daemon/02-realtime-push.md](08-daemon/02-realtime-push.md) | 实时播报：事件从内核到界面的四站链路、广播范围、漏收与对齐方案 | 设计稿 |
+| [08-daemon/03-config.md](08-daemon/03-config.md) | 配置：wem.json 在哪、长什么样、两条改法（编辑文件 / 配置界面）、怎么生效（热重载两阶段） | 定稿 |
 
 ### 09 客户端
 
