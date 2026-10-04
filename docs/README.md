@@ -1,7 +1,6 @@
 # Wem 文档
 
 > 这份文档说明 **Wem 是什么、由哪些部分组成、各部分为什么这么设计**。
-> 每篇开头都会用一句话说明「读完这篇你能回答什么问题」，篇末会指向下一篇。
 
 ## Wem 是什么
 
@@ -29,9 +28,9 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
 文档按**依赖方向**排——上层的部分只用到下层，从下往上读能看懂每一层站在什么之上：
 
 ```
- 01 总览 + 接口        先知道 Wem 是什么、客户端怎么跟内核说话
+ 01 总览              先知道 Wem 是什么、长什么样
       │
- 02 协议              两边的契约：方法、事件、消息长什么样
+ 02 协议              两边的契约：装什么、怎么说话（含逐方法参考）
       │
  ┌────┴──── 内核（core）─────────────────────────┐
  03 会话模型  04 agent 循环  05 工具系统
@@ -50,7 +49,7 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
 想把整个系统串起来，按这个顺序读就够了：**01 → 02 → 03 → 04 → 08 → 09**。
 
 - 01 讲清「是什么、形状如何」；
-- 02 讲「三端怎么跟内核对话」；
+- 02 讲「契约里有什么、三端怎么跟内核说话」；
 - 03、04 讲内核的核心（对话怎么存、一轮对话怎么跑）；
 - 08 讲内核怎么变成服务；
 - 09 讲三个界面各自怎么工作。
@@ -63,35 +62,38 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [01-overview/01-overview.md](01-overview/01-overview.md) | Wem 的定位、整体形状、为什么分出这几个部分 | 定稿 |
-| [01-overview/02-interfaces.md](01-overview/02-interfaces.md) | 接口契约：客户端怎么连内核、每个方法干什么、内核会主动推什么（面向要写客户端的人） | 定稿 |
+| [01-overview/01-overview.md](01-overview/01-overview.md) | Wem 的定位、整体形状、为什么分出这几个部分、多设备方向与当前进度 | 定稿 |
 
 ### 02 协议
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [02-protocol/01-protocol.md](02-protocol/01-protocol.md) | 协议层 wem-protocol：方法命名空间、事件、各方法参数与返回的权威定义 | 定稿 |
+| [02-protocol/01-protocol.md](02-protocol/01-protocol.md) | 协议层：装什么、RPC 编解码与版本、模块清单 | 定稿 |
+| [02-protocol/02-api-reference.md](02-protocol/02-api-reference.md) | API 参考：客户端怎么连内核、每个方法传什么拿什么、内核主动推什么（面向要写客户端的人） | 定稿 |
+| [02-protocol/03-codegen.md](02-protocol/03-codegen.md) | 跨语言类型生成：让 Rust 与 TypeScript 两边只有一份定义 | 设计稿 |
 
 ### 03 会话模型
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [03-session/01-session-model.md](03-session/01-session-model.md) | 一段对话怎么存、群聊式的参与者结构、「事件流是唯一真相」怎么落地、会话的生命周期 | 定稿 |
+| [03-session/01-session-model.md](03-session/01-session-model.md) | 一段对话怎么存、参与者结构、「事件流是唯一真相」怎么落地、会话的生命周期 | 定稿 |
+| [03-session/02-persistence.md](03-session/02-persistence.md) | 会话落盘：流里装什么、什么不落盘、压缩与清空怎么留痕、怎么恢复 | 设计稿 |
+| [03-session/message-model.md](03-session/message-model.md) | 消息是什么、来源清单、消息与历史的关系、上下文管理器的输入输出 | 设计稿 |
 
 ### 04 agent 内核
 
-先读 [04-agent-loop/README.md](04-agent-loop/README.md)（这组的入口，含阅读顺序）。八篇按编号读。
+先读 [04-agent-loop/README.md](04-agent-loop/README.md)（这组的入口，含阅读顺序）。七篇按编号读。
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [04-agent-loop/01-reference-loops.md](04-agent-loop/01-reference-loops.md) | 参照设计：Codex / Claude Code / dsh 三家的循环走读与对比（源码级调查） | 调查稿 |
-| [04-agent-loop/02-architecture.md](04-agent-loop/02-architecture.md) | 内核架构：核心类型怎么分、一轮对话的完整流程、取消、工具批次、排队与派发 | 实施蓝图 |
-| [04-agent-loop/03-context-manager.md](04-agent-loop/03-context-manager.md) | 上下文管理器：组装 / 校验 / 压缩 / 计量四件事合一个 | 定稿 |
-| [04-agent-loop/04-persistence.md](04-agent-loop/04-persistence.md) | 持久化：事件溯源、事件怎么变成消息 | 定稿 |
-| [04-agent-loop/05-background-execution.md](04-agent-loop/05-background-execution.md) | 后台执行：子 agent 和后台命令怎么生、怎么管、怎么把结果收回 | 已实施 |
-| [04-agent-loop/06-resilience.md](04-agent-loop/06-resilience.md) | 出错时的兜底：超窗、断流、崩溃、取消盲区 | 定稿（已实施） |
-| [04-agent-loop/07-behavior.md](04-agent-loop/07-behavior.md) | 行为框架：怎么给 agent 立规矩、怎么让它先问再动手 | 定稿（已实施） |
-| [04-agent-loop/08-edit-trust.md](04-agent-loop/08-edit-trust.md) | 编辑信任：改动前的守卫、可撤销的快照、改动后的审查 | 守卫已实施 |
+| [04-agent-loop/01-architecture.md](04-agent-loop/01-architecture.md) | 内核架构：核心类型怎么分、一轮对话的完整流程、取消、工具批次、排队与派发 | 实施蓝图 |
+| [04-agent-loop/02-context-manager.md](04-agent-loop/02-context-manager.md) | 上下文管理器：组装 / 校验 / 压缩 / 计量四件事合一个 | 定稿 |
+| [04-agent-loop/03-persistence.md](04-agent-loop/03-persistence.md) | 持久化：内核怎么读写事件流（物化、写入路径、派生、装载） | 定稿 |
+| [04-agent-loop/04-background-execution.md](04-agent-loop/04-background-execution.md) | 后台执行：子 agent 和后台命令怎么生、怎么管、怎么把结果收回 | 已实施 |
+| [04-agent-loop/05-resilience.md](04-agent-loop/05-resilience.md) | 出错时的兜底：超窗、断流、崩溃、取消盲区 | 定稿（已实施） |
+| [04-agent-loop/06-behavior.md](04-agent-loop/06-behavior.md) | 行为框架：怎么给 agent 立规矩、怎么让它先问再动手 | 定稿（已实施） |
+| [04-agent-loop/07-edit-trust.md](04-agent-loop/07-edit-trust.md) | 编辑信任：改动前的守卫、可撤销的快照、改动后的审查 | 守卫已实施 |
+| [04-agent-loop/08-pending-messages.md](04-agent-loop/08-pending-messages.md) | 待投递的消息：忙时输入的一条队列、两档投递时机、记账与崩溃恢复 | 设计稿 |
 
 ### 05 工具系统
 
@@ -99,11 +101,10 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [05-agent-tools/01-reference-tool-systems.md](05-agent-tools/01-reference-tool-systems.md) | 工具系统的参照调研：别人怎么做工具 | 调查稿 |
-| [05-agent-tools/02-architecture.md](05-agent-tools/02-architecture.md) | 工具系统架构：工具的注册、调度、结果回流 | 已实施 |
-| [05-agent-tools/03-sandbox.md](05-agent-tools/03-sandbox.md) | 沙箱设计（独立立项，不在当前批次） | 草案 |
-| [05-agent-tools/04-code-editing.md](05-agent-tools/04-code-editing.md) | 代码编辑策略：改动怎么做 | 定稿 |
-| [05-agent-tools/05-tools-and-permissions.md](05-agent-tools/05-tools-and-permissions.md) | 工具清单、权限判定链、干预面（hook、审批） | 实施蓝图 |
+| [05-agent-tools/01-architecture.md](05-agent-tools/01-architecture.md) | 工具系统架构：工具的注册、调度、结果回流 | 已实施 |
+| [05-agent-tools/02-sandbox.md](05-agent-tools/02-sandbox.md) | 沙箱设计（独立立项，不在当前批次） | 草案 |
+| [05-agent-tools/03-code-editing.md](05-agent-tools/03-code-editing.md) | 代码编辑策略：改动怎么做 | 定稿 |
+| [05-agent-tools/04-tools-and-permissions.md](05-agent-tools/04-tools-and-permissions.md) | 工具清单、权限判定链、干预面（hook、审批） | 实施蓝图 |
 
 ### 06 模型接入
 
@@ -122,6 +123,7 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [08-daemon/01-daemon.md](08-daemon/01-daemon.md) | daemon 服务形态：进程模型、生命周期（退休）、访问边界、接口面 | 定稿 |
+| [08-daemon/02-realtime-push.md](08-daemon/02-realtime-push.md) | 实时播报：事件从内核到界面的四站链路、广播范围、漏收与对齐方案 | 设计稿 |
 
 ### 09 客户端
 
@@ -141,20 +143,15 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
 | [10-roadmap/01-available.md](10-roadmap/01-available.md) | 第一批「可用」 | 已完成 |
 | [10-roadmap/02-usable.md](10-roadmap/02-usable.md) | 第二批「好用」 | 已完成 |
 | [10-roadmap/03-ecosystem-security.md](10-roadmap/03-ecosystem-security.md) | 第三批「生态与安全」 | 大部分已实施 |
+| [11-notes/reference-agent-loops.md](11-notes/reference-agent-loops.md) | agent 循环的参照设计：Codex / Claude Code / dsh 三家源码走读 | 调查稿 |
+| [11-notes/reference-tool-systems.md](11-notes/reference-tool-systems.md) | 工具系统的参照调研：别家怎么做工具 | 调查稿 |
 | [11-notes/multi-client-architecture.md](11-notes/multi-client-architecture.md) | 多客户端架构的调研笔记 | 笔记 |
 | [11-notes/pi-agent.md](11-notes/pi-agent.md) | 对 Pi 这个参考项目的调研笔记 | 笔记 |
+| [11-notes/zcode-session-model.md](11-notes/zcode-session-model.md) | zcode 的会话模型分析：三个对象、SQLite 表结构、输入账本、快照加增量的客户端协议 | 调查稿 |
+| [11-notes/reference-context-compaction.md](11-notes/reference-context-compaction.md) | 上下文的压缩与计量：Codex / Claude Code / dsh / Pi 四家怎么做 | 调查稿 |
 | [11-notes/tui-visual-refinement.md](11-notes/tui-visual-refinement.md) | TUI 视觉与信息架构打磨的设计记录 | 笔记 |
 | [11-notes/audit-2026-09-25.md](11-notes/audit-2026-09-25.md) | 一次整体审计的记录 | 笔记 |
 
 ## 写这些文档的约定
 
-这套文档按下面的写法维护（TUI 那一组九篇是样板，可以照着看）：
-
-- **由整体到部分。** 每篇先讲这个部分解决什么问题（从使用场景入手），再讲里面有哪些角色、各自干什么，最后才钻进细节。不先摆一屏幕术语。
-- **一环扣一环。** 每篇开头用一句话说「读完你能回答什么」，篇末指向下一篇。整套连成一条线，而不是一堆并列的卡片。
-- **讲「为什么」。** 每处设计都交代：原来是什么样 → 为什么这样有问题 → 改完得到什么。讲根本道理，不堆术语。
-- **用日常的话，不用行话。** 把「维度、正交、派生、标脏、收敛、口径」这类词换成大白话；确实要用一个术语，第一次出现时就地解释。不确定读者会不会懂，就当作不懂来写。
-- **不省略。** 把省着写的地方补成完整句子，别用大量破折号和短句凑。
-- **配真实代码、图、例子。** 关键处贴真实代码片段（贴的时候标「做了简化」），用 ASCII 图讲结构，用前后对比表讲改动。代码里的名字（类型名、函数名）直接用代码里的真实名字，好跟代码对上。
-- **同一个事实只在一处定义。** 别在两个地方各写一遍同一个东西，指过去就行（别处的文档用链接指过来）。
-- **每篇顶部标状态。** 用一行引用标出这篇是「定稿 / 实施蓝图 / 草案 / 调查稿」以及日期，读者一眼知道该信到什么程度。实现和文档不一致时，要么改实现、要么改文档并说明原因。
+这套文档按 [写作原则.md](写作原则.md) 维护；每篇的状态（定稿 / 实施蓝图 / 草案 / 调查稿）记在上面各组的表里，正文不再自带状态行。实现和文档不一致时，要么改实现、要么改文档并说明原因。

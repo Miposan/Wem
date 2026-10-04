@@ -1,7 +1,5 @@
 # wem-tui 视觉与信息架构打磨（设计方案 · 待确认）
 
-> 状态：**Tier 1 已实施（2026-10-02）**。落地的结论已并进 [09-clients/tui/](../09-clients/tui/)（TUI 文档系统）。
-> 读完这篇你能回答：**底部那几层区块为什么吃掉了对话区？哪些改成了「行」、哪些保留了、哪些不做，各自为什么？**
 > 依据：Codex / Claude Code 的沉淀文档（`temp/how-codex-works/en/docs/`、`temp/how-claude-code-works/docs/`），逐条清单见 `temp/design-principles-agent-ui.md`（含 Codex 源码行号佐证）；现有审计见 `temp/audit-tui-2026-10-02.md`。落点是 `crates/wem-tui`。
 
 ## 0. 这份方案解决什么

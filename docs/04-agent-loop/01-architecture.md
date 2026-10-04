@@ -1,10 +1,32 @@
-# 04 · 架构概览：一轮对话是怎么跑起来的
+# 04 · 架构概览
 
-> 状态：实施蓝图（2026-10-02）。核心循环与执行实体已实施；队列 / fork 相关按「升格方向」一节立项实施。
-> 读完这篇你能回答：**你在界面上敲一条消息回车之后，内核里依次发生了什么？一轮对话要用到哪些对象、各自管哪一段？取消、工具并发、排队、让位这几种情况分别怎么处理？**
-> 术语沿用 [01-reference-loops.md](01-reference-loops.md) §1 定下来的六个词（agent 是执行实体、run 是状态、loop 是一段连续决策、step 是一次行动）。上一篇是三家参照设计，这一篇是我们自己的回答，下一篇 [03-context-manager.md](03-context-manager.md) 钻进上下文那一块。
+## 了解AgentRuntime
 
-## 先看全景：一轮对话从头到尾
+AgentRuntime 是一个 agent 的**执行体**：这个 agent 干活的时候，由它承载运行状态、把一轮对话真正跑起来，其可以类比于操作系统中的进程。
+
+
+**一个AgentRuntime包含以下内容：**
+
+- **配置**：这个 agent 用哪个模型、什么思考档、什么权限档、工作目录在哪、能调哪些工具——它被允许怎么干活。
+- **一台上下文管理器**，这个执行体独有、不共享：它的职责是**为下一步生成驱动这一步执行所需的内容**——把各种输入（这个 agent 视角下的历史、环境信息、工具声明、系统提示、上下文策略）组装成这次模型调用要发出去的东西，超预算时压缩，并做计量。压缩结果写回会话的事件流。它随执行体出生、随执行体销毁。
+- **一个权限引擎**：判定这次工具调用该不该跑。
+- **运行状态**：现在空闲、在跑还是等审批；正在等审批的那次调用；这一轮的取消令牌；排队的输入。这些是它跨轮记住的东西。
+
+后三样都在构造执行体的时候一次就位（上下文管理器、权限引擎由装配处给，它自己不 new 外部依赖）。
+
+不包含在执行体里的有：会话登记表那一行的对外信息——派发时给的名字、一句话摘要、对外可见的状态标记、最近活跃时刻。**身份三件套（id、主还是子、上级是谁）在执行体自己身上**：能不能收用户输入、能调哪些工具、能不能再往下派，都由它判——主与子的权限范围不同，这是执行体的属性。
+
+**它和周围怎么接力。**
+
+- **会话给它活**：会话发起一轮，把这一轮交给执行体；取消这一轮、销毁会话，取消的都是它手上的令牌。
+- **它起循环**：执行循环（AgentLoop）每轮新建一个，负责「组装 → 调模型 → 拼工具调用 → 判定 → 执行 → 回填」这条流水线；它自己跨轮活着。
+- **工具不由它跑**：工具交给执行链，它只拿结果；过程事件由它推给客户端，事实（消息、轮次开始与结束）落进会话的事件流。
+- **它能派生同类**：主 agent 可以派出子 agent，子 agent 用同一个类型；主与子的差别由身份（主还是子）加配置共同表达——子 agent 权限受限（典型只读工具集）、不写主视角的历史、不能再往下派。
+
+一句话边界：**它管「这一个 agent 怎么跑」，不管别的 agent、不管会话的生死、不管网络连接。**
+
+
+## 先看全景
 
 场景：你在 TUI 输入「帮我修一下失败的测试」，回车。整件事的骨干就是下面这张图——左边是执行实体，中间是循环本体，右边是它调出去的两件事（问模型、跑工具）：
 
@@ -26,7 +48,7 @@ ModelOutput ──模型还要工具吗？──▶ execute_tools()（tool_execu
 
 图上的每个名字后面都会单独介绍。先把这一轮按步骤走一遍，你就知道它们各自站在哪一步上：
 
-**第 1 步：进入循环。** Session 的 start_chat 做三件事：检查会话状态（Running 即拒绝；服务端队列落地后此处只剩幂等重试与销毁检查，见「排队与输入投递」节）、换一个新的取消令牌、经 AgentRuntime::run 起 AgentLoop。每次消息一个新实例，不跨消息复用。（RPC 面的 start_chat_stream 是 SessionManager 的转发壳：load + get + 转发。）
+**第 1 步：进入循环。** Session 的 start_chat 做三件事：校验（幂等重试、会话销毁检查）、把消息经执行体的 deliver 入口收下（空闲起一轮、忙则入队，见「消息入口与排队」节）、为新一轮换一个取消令牌并起 AgentLoop。每次消息一个新实例，不跨消息复用。（RPC 面的 start_chat_stream 是 SessionManager 的转发壳：load + get + 转发。）
 
 **第 2 步：prepare_step（loop_runner.rs 的 prepare_step）。** 做四件事：
 
@@ -54,7 +76,7 @@ ModelOutput ──模型还要工具吗？──▶ execute_tools()（tool_execu
 - **AgentRuntime** —— 主 agent，执行实体：身份、配置、权限、上下文、运行状态都挂在它身上。
   - **ContextManager** —— 内存上下文的拥有者。每个 step 组装前，把消息、系统提示、环境注入合成本次要发给模型的上下文；超预算时压缩，每轮用 provider 返回的真实用量校准计量。
   - **AgentState** —— agent 的运行状态，取值 Idle / Running / WaitingApproval / Hibernated / Completed / Error。主 agent 用它做新输入的准入门（Running / WaitingApproval 期间不接受新消息）；子 agent 的 Hibernated 是休眠（销毁 runtime、状态在事件流），派活时从流重放唤醒。
-  - **输入队列与后台任务表** —— 尚未落地，随队列与 fork 一节实施。steer / followUp 两条输入队列，加上名下后台任务 Sub agent 与 bash 的登记表。
+  - **待投递队列与后台任务表** —— 见「消息入口与排队」一节；加上名下后台任务（Sub agent 与 bash）的登记表。
   - **AgentLoop** —— 一个 loop 的执行体。起 loop 时新建，跑到模型不再要工具为止，跑完即弃，不跨 loop 复用。
     - **StepInput** —— 每步发给模型的东西。模型路由、上下文（组装产物）在采样前收进它，消费即弃。
     - **ModelOutput** —— 模型回来的东西。一次采样解析后的产物：文本回复、思考链、工具调用列表、token 用量。
@@ -130,7 +152,7 @@ pub struct SessionManager {
 
 流在代码里有对应的对象：History（sessions/history.rs），一条流 = 表里键相同的全部行，键是会话 id 或子 agent 的 id。追加、重放（派生上下文）、读最后一条 Meta、分页读消息（展示）、关键词检索、删除都是它的方法——从表实例化与持久化归同一个对象。真相只在表里，对象不持有事件列表（列表可能很大、真相唯一、且要能随会话休眠销毁而不丢）；展示和检索是查询能力，走方法 + SQL 现查，不靠内存列表。SQL 细节仍在 repo 层（数据库方言），History 只表达「一段历史」的行为；装载会话时 Session 对象尚不存在，所以 History 不依赖 Session、谁都能构造。
 
-两侧同步：产生点一个动作两步——写 session_events，再改运行期对象持有的内存上下文。落盘细节见 [04-persistence.md](04-persistence.md)。
+两侧同步：产生点一个动作两步——写 session_events，再改运行期对象持有的内存上下文。落盘细节见 [03-persistence.md](03-persistence.md)。
 
 ## 执行实体：AgentRuntime
 
@@ -160,11 +182,11 @@ struct AgentRuntime {
 
 **执行资源经 RuntimeDeps 注入**（registry / tools / hooks / stats / event_tx / persist_fn / control），AgentRuntime::run 用它自己起 AgentLoop——不靠外部装配。run 是关联函数（AgentRuntime 不知道自己在哪个 Arc<Mutex></mutex> 里，调用方传入）；子 agent 的「回待机收尾」经 on_done 回调注入，主 agent 无。
 
-关键设计：取消令牌挂在 runtime 上、每轮替换。CancellationToken 一次取消即永久生效，曾经挂在会话上，导致中断一次会话就废，见「取消」一节的历史。
+关键设计：取消令牌挂在 runtime 上、每轮替换。CancellationToken 一次取消即永久生效——挂在会话上的话，中断一次整条会话就废了。
 
 **升格方向** —— 以下字段已定稿，随队列与 fork 实施落地。AgentRuntime 是「agent」的完整形态，将逐步长出：
 
-- steer / followUp 两条输入队列 —— 「排队与输入投递」一节的宿主，队列挂执行实体，fork 时随实体迁移
+- 待投递队列 —— 「消息入口与排队」一节的宿主，队列挂执行实体，fork 时随实体迁移
 - 名下后台任务表 —— run 落定判断的一半依据
 - run 落定判断 —— 队列空且名下后台任务空时转 idle、发 RunSettled。现状该事件由 AgentLoop 收尾时发，属 loop 级错位，见「loop 边界事件」一节
 
@@ -184,11 +206,11 @@ pub struct AgentRuntime {
 }
 ```
 
-构造约定：AgentRuntime::new 写死 main / Main / None，当前唯一的构造场景是主 agent；子 agent 走专门构造，派发出生与 fork 出生共用它，前者做新任务，后者继承快照上下文继续原任务，见 [05-background-execution.md](05-background-execution.md)「两种出生」。权限差异不需要新标识：受限工具集走 config.allowed_tools，不写主历史走输出端配置，既有机制就能表达，这正是主/子同型的意图。
+构造约定：AgentRuntime::new 写死 main / Main / None，当前唯一的构造场景是主 agent；子 agent 走专门构造，派发出生与 fork 出生共用它，前者做新任务，后者继承快照上下文继续原任务，见 [04-background-execution.md](04-background-execution.md)「两种出生」。权限差异不需要新标识：受限工具集走 config.allowed_tools，不写主历史走输出端配置，既有机制就能表达，这正是主/子同型的意图。
 
 ## 上下文管理器：ContextManager
 
-内存上下文的拥有者：每个 step 组装前，它把消息、系统提示、环境注入合成本次的上下文；超预算时压缩，每轮用 provider 真实用量校准计量。组装、压缩、计量三件事数据耦合，由它独办。设计见 [03-context-manager.md](03-context-manager.md)。
+内存上下文的拥有者：每个 step 组装前，它把消息、系统提示、环境注入合成本次的上下文；超预算时压缩，每轮用 provider 真实用量校准计量。组装、压缩、计量三件事数据耦合，由它独办。设计见 [02-context-manager.md](02-context-manager.md)。
 
 ## loop 执行体：AgentLoop
 
@@ -282,9 +304,9 @@ agent 不拥有、但跑起来必需的 daemon 级设施，构造时注入，热
 
 链路：TUI 发 abort RPC → SessionManager 的 abort_session（转发壳）→ Session::abort → runtime.cancel.cancel() → loop 在三个检查点感知（每个 loop 开始、流式 select、工具执行 select）→ 中断收尾。
 
-关键设计：**取消令牌挂在 runtime 上，每轮 start_chat_stream 换新的**。CancellationToken 是一次性信号，cancel 之后永久生效。曾经令牌挂在会话上、从不更换——第一次 Ctrl+C 之后，后续所有对话一起步就检查到「已取消」直接退出，中断一次会话就废了。修复：换成「这一轮」的语义，abort 中止当前轮，下一轮新令牌，会话继续用。
+关键设计：**取消令牌挂在 runtime 上，每轮 start_chat_stream 换新的**。CancellationToken 是一次性信号，cancel 之后永久生效——挂在会话上的话，第一次 Ctrl+C 之后后续所有对话一起步就检查到「已取消」直接退出，中断一次会话就废了。所以取「这一轮」的语义：abort 中止当前轮，下一轮换新令牌，会话继续用。
 
-中断时还有一个补偿：如果 assistant 消息已经带着 ToolUse 落了盘（模型发起了调用但工具还没执行），loop 补一条「已取消」的 ToolResult。否则历史里留下孤儿 ToolUse，下次组装上下文时 Anthropic 端点直接 400（tool_use 和 tool_result 必须配对，完整约束见 [../01-protocol.md](../02-protocol/01-protocol.md)）。
+中断时还有一个补偿：如果 assistant 消息已经带着 ToolUse 落了盘（模型发起了调用但工具还没执行），loop 补一条「已取消」的 ToolResult。否则历史里留下孤儿 ToolUse，下次组装上下文时 Anthropic 端点直接 400（Anthropic 要求每个 tool_use 都有对应的 tool_result）。
 
 ## 工具批次执行
 
@@ -292,7 +314,7 @@ agent 不拥有、但跑起来必需的 daemon 级设施，构造时注入，热
 
 **截断防御（先于一切）。** 每个调用的 args 先试 parse：解析失败的不执行，直接产出一条错误 ToolResult（「参数无效，疑似输出被截断」）。场景：模型输出被 token 上限截断，参数是半截 JSON——执行它结果不可预期，判错回传让模型重发更干净。这个检查覆盖全部协议，因为半截 JSON 必然 parse 失败，不用去跟踪各家 finish_reason 的差异。判错的调用也产出 ToolResult，配对不破。
 
-**权限检查。** 每个调用过 PermissionEngine（细节见 [../05-tools-and-permissions.md](../05-agent-tools/05-tools-and-permissions.md)）：bypass 模式下 deny 规则和危险路径仍然拦截。Ask 决定广播 PermissionRequired 事件给客户端，loop 挂起等审批（oneshot channel）；用户的选择经 apply_approval 落规则。
+**权限检查。** 每个调用过 PermissionEngine：bypass 模式下 deny 规则和危险路径仍然拦截。Ask 决定广播 PermissionRequired 事件给客户端，loop 挂起等审批（oneshot channel）；用户的选择经 apply_approval 落规则。
 
 **并发执行。** 只读工具并行（buffer_unordered，上限 8——同批次读 5 个文件不该串行等 5 倍时间），写工具串行。执行返回完成序。
 
@@ -316,70 +338,42 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 
 后台 bash 与 fork 出去的 run（Sub agent）不是一个东西——前者哑进程、后者智能执行体——但托管、通知、回流机制两者共用。
 
-## 排队与输入投递（设计定稿，待实施）
+## 消息入口与排队
 
-队列解决「消息不丢」，fork（下节）解决「应答不阻塞」——队列是默认路径，fork 是疏通出口，决定器选择走哪条。
+消息进系统的路只有一条：**会话校验并路由，执行体的 `deliver` 收下**。不管它来自谁——用户、子 agent 交回、系统通知。
 
-### 参照系：忙时输入，四家怎么处理
+```
+RPC / 内部产生方
+   │
+   ▼
+Session：校验（会话在不在、附件能不能物化）+ 路由（这条给哪个 agent）
+   │
+   ▼
+AgentRuntime::deliver(message, timing)     ← 唯一入口
+   │
+   ├─ 空闲 → 投递（进窗口 + 落流）并起一轮
+   └─ 忙   → 入队，等 step 边界
+```
 
-- **Codex**：steer input 排队，下一次采样请求前合并进上下文。轻到几乎没有机制——还区分「送达≠开工」：send_message 只投递不触发新轮次，followup_task 才触发。
-- **Claude Code**：没有 mid-loop steer——query 循环内无输入入口，loop 进行中到达的新输入由 QueryEngine 排队、本轮结束重放，interrupt() 负责中断（query.ts:875-878、:1158）。忙时输入粒度比 Codex 粗，「打断」由 interrupt 单独承担。
-- **dsh**：最完备的 inbox 模型。两条有序队列（next-loop / next-step），一个原语 `send(message, target, wakeup)`，followup/steer/inject 是三个预设；claim 规则明确（step 边界取全部 next-step，loop 边界加取一条 next-loop）；**pending 的每次变更都是 durable 事件**，重放可还原；`cancel(cause, {keepInbox})` 区分「取消执行」与「丢弃队列」。
-- **Pi**：两层 while——内层 loop 开始前问一次「有没有 steer」，外层判终止时问一次「有没有 followUp」。关键洞察：这两个「问」是注入的回调（getSteeringMessages / getFollowUpMessages），**loop 只约定排空时机，不管队列在哪**——会话层、扩展、远程客户端都能塞，loop 一行不改。
+```rust
+impl AgentRuntime {
+    /// 唯一入口：收下一条待投递的消息。进来先入队，然后看自身状态——
+    /// 空闲就立刻投递并起一轮；忙就挂着，等 step 边界。
+    pub async fn deliver(&self, message: Message, timing: DeliveryTiming) -> Result<(), String>;
+}
+```
 
-共识清晰：**不拒绝、入队、在边界合并**。分歧只在队列放哪（loop 回调 / 集中 inbox / 客户端）和 durable 程度。
+这条链押着三件事：
 
-### 实施状态（2026-10-02 已实施）
+**一、判忙闲从入口移进执行体。** 会话不需要探执行体跑到哪一步；「空闲还是忙」是执行体内部的一条规则，不再是入口处的分叉。现在 `start_chat` 与 `inject_and_start` 各自判断的格局随之合并。
 
-本节设计已落地（路线图 1.12）：协议（DeliveryMode + InputQueued/InputClaimed）、runtime 两条 FIFO、loop 的排空点、TUI 本地单槽退役、崩溃重投全部就位，行为与下文设计一致。此前的状况是：回复进行中 send 直接拒绝（SessionBusy），TUI 用客户端单槽做本地补偿——排队只发生在 TUI、且要等整个 run 结束才进服务端。现在排队归 daemon：入队落 SessionEvent 是既有写路径的延伸，重放可还原。与初稿的出入见本节末「实施注记」。
+**二、来源不影响路径。** 用户说的、子 agent 报的、系统通知的，都从 `deliver` 进。来源之间的差别只剩两处——投递档位（能否并入当前轮）和要不要唤醒，它们随消息自己走。
 
-### 设计
+**三、没有直插。** 任何要进窗口的东西都必须过队列、等边界。
 
-**投递模式**。session.send 加可选参数 delivery：
+**会话那层留两件事**：校验（会话活着、附件能物化）和路由（用户默认主 agent，子 agent 交回给上级）。两件都只需要成员表，不看执行体内部。
 
-- `steer`：入 next-step 队列。下一个 loop 的 prepare_step 组装前并入消息列表，模型这一轮就看到——适合「别动测试文件」这种即时纠正。
-- `followUp`：入 next-loop 队列。run 的终止判定前检查：队列非空则不结算，取全部（按序）作为新输入继续跑——适合「干完顺便把文档也更新了」。
-- 缺省语义：会话空闲 = 开工（现状不变）；忙时缺省 = followUp（向后兼容——TUI 现有的本地排队转正为 followUp，行为连续）。SessionBusy 从此只存在于会话已销毁的场景。◆
-
-**队列所有权与持久化**。runtime 持两条 FIFO（next-step / next-loop）。每次入队/出队落 SessionEvent——新增 `InputQueued { delivery, message }` 与 `InputClaimed { ids }`（serde default，旧事件流不受影响）。这让我们比 Pi 的回调方案更进一步：Pi 的队列在会话层内存里，daemon 重启即丢；我们的队列重放可还原，崩溃恢复有据可依。
-
-**排空点**（Pi 的时机语义 + dsh 的 claim 规则）：
-
-1. **step 边界**（prepare_step 开始，组装之前）：取空 next-step 队列，消息按序并入本轮输入。正在审批挂起也照排——审批超时 Deny 后循环继续，下一个边界自然吃到。
-2. **run 终止判定**（自然停止、无工具调用时）：next-loop 队列非空 → 取全部作为新输入继续，不落 LoopEnd{Completed}。RunSettled 只在两队列皆空时才发——「尘埃落定」语义不变。
-
-**abort × 队列**。学 dsh 的 keepInbox 区分：abort 取消执行，**清空 next-step（过时的纠正没有意义）、保留 next-loop**；且中止后 followUp **不自动续跑**——用户按停止的语义优先，排着的活等下次显式 send 时按序消费。◆
-
-**崩溃恢复**。run 中途 daemon 崩溃，resume 时 repair_unclosed_turns 合成 loop_end(interrupted)（既有机制），未消费的队列条目按序重投为普通用户消息——它们从未被处理过，重投是安全的。◆
-
-**三端归一**。落地后 TUI 删本地单槽（SessionBusy 在正常场景不再出现）；Web 忙时发送自动变 followUp 并显示排队位次；入队广播 SystemNotice（「已排队：第 N 位」），排空不单独广播——消息会以正常的 user 消息出现在流里。
-
-### 边界情况一览
-
-| 情形            | 行为                                               |
-| --------------- | -------------------------------------------------- |
-| 忙时无 delivery | 缺省 followUp                                      |
-| 审批挂起时入队  | 允许；审批结果落地后下一个边界消费                 |
-| abort           | 清 steer、留 followUp、不自动续跑                  |
-| 手动压缩中入队  | 压缩占位也是 Running，照常入队，压缩完成后排空     |
-| 会话销毁        | 队列随会话丢弃（destroy 现有语义）                 |
-| request_id 重放 | 幂等去重队列已有（runtime.rs:69-80），入队同样受检 |
-| 崩溃恢复        | 未消费条目重投为普通消息                           |
-
-### 明确不做
-
-- **nextTurn 第三态**（下个 loop 开始时注入）：与 followUp 的差异只在时机粒度，没有真实需求前不加——投递模式每多一个，三端的 UI 和心智都要跟着长。
-- **inject**（只入上下文不唤醒）：那是 hook 系统 additionalContext 的领地（见 [../05-tools-and-permissions.md](../05-agent-tools/05-tools-and-permissions.md) 的 hook 扩展设计），不走输入通道。
-- **错误扣留 / 续写重试**（Claude Code 的 max_output_tokens 升级重试）：增强项，等有真实的截断高频场景再立项。截断的基本防御已有——半截 JSON 必然过不了 args 解析（见「工具批次执行」的截断防御）。
-
-### 实施注记（与初稿的出入，2026-10-02）
-
-- **InputQueued 带 id**：初稿是 `{ delivery, message }`，实施加了条目 id——InputClaimed 按 id 对账、崩溃恢复靠「已 queued 未 claimed」重投，没有 id 这两件事都做不了。
-- **入口排空（新增的第三个排空点）**：「abort 保留的 followUp 等下次显式 send 时按序消费」需要一个落地点——空闲 start_chat 把残留迁入 steer 队列头部（保持原序），run 入口（user_msg 处理之前）先排空一次，让「排队的在前、新说的在后」的时序成立；step 边界排空只管运行中新入队的。
-- **TUI 单槽退役方式**：忙时发送直接走 start_chat（服务端入队），本地不再存消息；「已排队：第 N 位」由服务端 SystemNotice 回来。发送路径保留现有事件订阅（换成新订阅会丢掉替换瞬间还在管道里的事件）。
-- **Web 排队提示未做**：Web 端不带 delivery 天然吃缺省 followUp（不再收 SessionBusy）；「排队位次」的界面提示归 Web 端后续批次。
-- **测试落点**：repo 级对账（queued → claimed 清账）、session 级（忙时入队/abort 清理/claim 按序）已有单测；run 级端到端归路线图 3.8。
-- **测试断言清单**：入队/排空/abort 清理/崩溃重投四条事件流断言（golden 回放场景的天然候选，见测评篇）。
+消息进执行体之后怎么排队、两档投递时机的区别、记账与崩溃恢复，见 [08-pending-messages.md](08-pending-messages.md)。
 
 ## fork：忙时让位
 
@@ -395,9 +389,9 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 | fork           | 执行让位，任务继续 | 消息等不起，需要立刻应答             |
 | abort          | 执行取消，任务消失 | 用户明说「停下」                     |
 
-**队列迁移**：队列挂在执行实体（AgentRuntime）上，fork 时按去向分家——steer 队列随 Sub 走（排队的即时纠正是给那份执行的），followUp 留在前台主 agent（等的是下一个 run）。
+**队列迁移**：队列挂在执行实体（AgentRuntime）上，fork 时按档位分家——「并入当前轮」的条目随 Sub 走（即时纠正是给那份执行的），「等本轮结束」的留在前台主 agent（等的是下一个 run）。
 
-执行模型全在 [05-background-execution.md](05-background-execution.md)：两种出生（派发 / fork）、六个工具、双向通信、通知回流、持久化。
+子 agent 与后台命令的执行模型：两种出生（派发 / fork）、六个工具、双向通信、通知回流、持久化。
 
 ## 模块边界（谁管什么）
 
@@ -422,7 +416,7 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 | **Session**                  | 会话（自足）                     | 起 run 编排 + 子 agent 池 + 审批/查询/压缩 + 后台回流注入（ExecContext 注入资源） | 不做 loop 内部步骤          |
 | **SessionManager**           | 薄中枢                           | 会话集合与生命周期 + 装配（ExecContext）+ 全局操作（reload/models/stats）+ 全局泵 | 不做会话内部编排            |
 | **Session + ContextManager** | 数据侧                           | 历史事件流、上下文组装、事件流                                                    | 不管执行                    |
-| **AgentRuntime**             | 执行实体（「agent」，主/子同型） | 身份、队列（steer/followUp）、名下后台任务、取消令牌、运转状态（run）与落定判断   | 不持有历史（用 session 的） |
+| **AgentRuntime**             | 执行实体（「agent」，主/子同型） | 身份、待投递队列、名下后台任务、取消令牌、运转状态（run）与落定判断   | 不持有历史（用 session 的） |
 | **AgentLoop**                | loop 执行体                      | 一段模型连续决策，spawn 后自灭                                                    | 无身份、无跨步状态          |
 
 主/子设定：一个 session 有且只有一个主 agent（AgentRuntime 常驻、唯一接收用户输入、全量工具、输出落 session 历史）；子 agent 由主 agent 派发，派出后活到干完为止、受限工具集（典型只读）、结果只回主 agent、不能再派（树状不生图）。身份三件套（id / kind / parent）已落地为字段，见「执行实体：AgentRuntime」节——派发流程立项时接线。
@@ -437,4 +431,4 @@ shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager
 
 ---
 
-**上一篇** [01-reference-loops.md](01-reference-loops.md)——Codex / Claude Code / dsh 三家的循环是怎么写的。**下一篇** [03-context-manager.md](03-context-manager.md)——每次请求发给模型的那一大包东西是怎么组装、怎么压缩、怎么计量的。
+**上一篇** [03-session/01-session-model.md](../03-session/01-session-model.md)——一次对话怎么存、怎么活。**下一篇** [02-context-manager.md](02-context-manager.md)——每次请求发给模型的那一大包东西是怎么组装、怎么压缩、怎么计量的。

@@ -1,8 +1,6 @@
 # 工具、权限与干预面
 
-> 状态：实施蓝图。实现与文档冲突时，要么改实现要么改文档并注明原因。
-> 读完这篇你能回答：**模型要调一个工具，这一刀到底是放行还是拦下——判定是按什么顺序一步步走的？内置工具一共有哪些、分别属于哪一类？除了工具自己的判断，用户和外部脚本还能在哪些点上插手？**
-> 循环侧的参照设计见 [04-agent-loop/01-reference-loops.md](../04-agent-loop/01-reference-loops.md)；本篇的参照系聚焦干预：工具执行和模型决策在哪些点上可以被拦截、改写、放行。
+> 本篇的参照系聚焦干预：工具执行和模型决策在哪些点上可以被拦截、改写、放行。
 
 ## 这一篇要回答的问题
 
@@ -10,7 +8,7 @@
 
 第一件是**有哪些工具**。每个工具长什么样、怎么把自己「会什么」告诉模型、怎么把自己「要动什么」告诉权限引擎；哪些工具注册进来，谁来决定某个 agent 能看到其中哪几个。
 
-第二件是**这一次调用允不允许跑**。判定不是一句「信不信任模型」的态度问题，而是一条有先后次序的链：先查什么、后查什么、哪一步只能收紧不能放宽，都要写死。链上还要给用户留一个「以后这类别再问我」的出口，落成一条能查看、能修改的规则。
+第二件是**这一次调用允不允许跑**。判定是一条有先后次序的链，跟「信不信任模型」这种态度判断无关：先查什么、后查什么、哪一步只能收紧不能放宽，都要写死。链上还要给用户留一个「以后这类别再问我」的出口，落成一条能查看、能修改的规则。
 
 这两件事定了之后，还剩一层：**人和外部脚本能在哪些点上插手**。比如工具执行的前后挂一个脚本、用户提交消息时做一次审计、模型想停的时候拦一下。这一层叫干预面，本篇最后讲它的现状和计划。
 
@@ -46,7 +44,7 @@ PreToolUse 的输出支持三值 permissionDecision（allow / deny / ask），�
 
 ### dsh：干预点长在瀑布边界上
 
-dsh 的干预不独立成系统，而是长在循环边界的瀑布上（瀑布的完整流程见 [04-agent-loop/01-reference-loops.md](../04-agent-loop/01-reference-loops.md)）。对工具和权限来说，相关的是三处：
+dsh 的干预不独立成系统，而是长在循环边界的瀑布上。对工具和权限来说，相关的是三处：
 
 - step 开始前的 pre-step 瀑布可以否决整个 step，被否决的 step 不消耗执行额度；
 - 每个工具调用的 pre-hook 有序执行、post-hook 有序执行，把工具级别的干预夹在确定的位置上；
@@ -56,7 +54,7 @@ dsh 的干预不独立成系统，而是长在循环边界的瀑布上（瀑布�
 
 ### Pi：扩展系统即干预面
 
-Pi 走的是代码级扩展路线：七类注册面（工具、命令、事件、UI 等）加错误隔离——扩展崩溃不影响主循环。与子进程脚本方案相比，它的扩展能力更强（直接拿语言级 API），但绑定宿主语言。对我们的跨进程架构，子进程协议才是对等的形态（Pi 的完整分析见 [pi-agent.md](../11-notes/pi-agent.md)）。
+Pi 走的是代码级扩展路线：七类注册面（工具、命令、事件、UI 等）加错误隔离——扩展崩溃不影响主循环。与子进程脚本方案相比，它的扩展能力更强（直接拿语言级 API），但绑定宿主语言。对我们的跨进程架构，子进程协议才是对等的形态（Pi 的完整分析见 pi-agent.md）。
 
 ### 共识与分歧
 
@@ -70,17 +68,17 @@ Pi 走的是代码级扩展路线：七类注册面（工具、命令、事件�
 
 每个工具实现 `tools/interface.rs` 的 `Tool` trait。必须实现的有五个：`name`、`description`（给模型的一句话）、`input_schema`（参数的 JSON Schema，schemars 派生）、`summary`（界面摘要）、`execute`。
 
-**input_schema 用 schemars 从参数 struct 派生**——类型定义是单一来源，加参数不用同步改 schema 文件。这是「schemars 单一来源」拍板的结果（tools_system_design 记录），曾经手写 JSON Schema 漂移过。
+**input_schema 用 schemars 从参数 struct 派生**——类型定义是单一来源，加参数不用同步改 schema 文件。这是「schemars 单一来源」拍板的结果（tools_system_design 记录）；手写 JSON Schema 会漂移。
 
 一批可选覆写（有默认值），各自解决一类问题：
 
 - **`prompt`**：给模型的详细用法说明，进 system prompt 的工具指南段。
 - **`is_concurrency_safe`**：该调用能否与同批其他调用并发（只读可并发，写 / shell 串行）。
-- **`path_targets`**：提取工具操作的文件路径（`file_read` 的 path 参数）。权限引擎拿它做路径规则匹配和危险路径检查——引擎不知道工具内部结构，工具自己声明「我要动哪个路径」。
-- **`command_target`**：提取 shell 命令文本。权限引擎按命令前缀匹配规则。
-- `max_result_chars`（结果截断上限）、`validate_input`（执行前校验）。
+- **`max_result_chars`**（结果截断上限）、**`validate_input`**（执行前校验）。
 
-**注册表**（registry.rs）：名字到实例的一张表，附带 tool_defs（发模型的 schema 列表，按白名单过滤）和 tool_prompts（system prompt 的工具指南段）。每个房间的 AgentConfig.allowed_tools 白名单决定模型可见的工具集（空 = 全部——默认给全量，白名单是子 agent 精简策略的预留）。
+其中「交出要碰的路径」与「交出命令」两样做成了两个能力面子 trait（`FsTool::path_targets` / `ShellTool::command_target`），注册入口按它们收窄（`register_fs` / `register_shell`，忘了实现编译不过）——权限引擎拿它们做路径规则匹配、危险路径检查与危险命令识别；引擎不知道工具内部结构，工具自己声明「我要动哪个路径 / 跑什么命令」。
+
+**注册表**（registry.rs）：名字到实例的一张表，附带 tool_defs（发模型的 schema 列表，按白名单过滤）和 tool_prompts（system prompt 的工具指南段）。每个会话的 AgentConfig.allowed_tools 白名单决定模型可见的工具集（空 = 全部——默认给全量，白名单是子 agent 精简策略的预留）。
 
 ### 工具清单与选型
 
@@ -111,10 +109,10 @@ Pi 走的是代码级扩展路线：七类注册面（工具、命令、事件�
 
 两个教训（都是实测踩的）：
 
-- 曾经只有超时一路——用户 Ctrl+C 后 loop 退了但 shell 还在傻等到超时，一个 19 分钟的命令锁死整个对话，后续每条消息都排队被取消。
-- 曾经不限 timeout_secs——模型可以设超长超时绕过保护（后补上限）。
+- 只有超时一路的话，用户 Ctrl+C 后 loop 退了但 shell 还在傻等到超时，一个 19 分钟的命令锁死整个对话，后续每条消息都排队被取消——所以要认取消信号。
+- `timeout_secs` 不设上限的话，模型可以设超长超时绕过保护——所以有上限。
 
-长任务的正道是 run_in_background：立即返回任务 id，完成后 SystemNotice 通知加新 loop（见 04-agent-loop/02-architecture.md 的后台任务节）。
+长任务的正道是 run_in_background：立即返回任务 id，完成后 SystemNotice 通知加新 loop（见 04-agent-loop/01-architecture.md 的后台任务节）。
 
 ### web_fetch 的 SSRF 防线
 
@@ -162,6 +160,44 @@ Wem 只有 bypass 模式（对标 Claude Code 的权限系统，permission_archi
 
 拦下是 Ask 不是 Deny：用户确认了可以改（有时确实要改 .gitignore），但必须过人。
 
+### 危险命令识别（danger.rs）
+
+识别是判定阶段的一步：执行链从 `command_target` 拿到命令后，拿命令查一张形态表。verdict 是命令的函数，不是工具的属性，所以它不需要是工具的方法。
+
+先凭直觉列要拦的形态，每条带两类例子（该命中的、不该命中的）：
+
+| 形态               | 该命中的例子                                                 | 不该命中的例子                      |
+| ------------------ | ------------------------------------------------------------ | ----------------------------------- |
+| 删目录、删库       | `rm -rf build`、`Remove-Item -Recurse -Force`            | `rm file.txt`                     |
+| 改写远端历史       | `git push --force`、`git push -f`                        | `git push origin main`            |
+| 丢弃本地改动       | `git reset --hard`、`git clean -fd`                      | `git reset HEAD~1`（改动留着）    |
+| 下载即执行         | 把`curl`、`iwr` 的输出直接交给 `sh`、`bash`、`iex` | `curl -o file …`（先落盘再决定） |
+| 放开权限           | `chmod -R 777 .`、`chown -R`                             | `chmod +x script.sh`              |
+| 覆写设备或系统位置 | `dd of=/dev/sda`、重定向到 `/etc` 下                     | 写工作目录里的文件                  |
+| 一次性清空进程     | `kill -9 -1`、fork 炸弹                                    | `kill 12345`（指定进程）          |
+
+命中之后只降级成询问，不禁止。之所以不禁止，是因为 `rm -rf build` 和 `rm -rf /` 在识别器眼里是同一条前缀，误报是必然的；误报的代价只能是多问一句，不能是拦死——拦死的代价是用户关闭整个机制，这道防线随之失效（01 阶段三的「太松会出事，太严会被绕过」）。
+
+识别有天花板：不做 shell 解析，命令替换、变量展开、脚本文件里的命令都不参与识别，绕过面是承认的。因此最终拦住的是 deny 规则和危险路径这两道防线，不是识别器。
+
+形态清单落到实现，是这张判定标准表（样例进单元测试）。统一规则：命令小写归一、按空白切 token、只做 token 级精确或前缀比较，不展开变量、不追踪替换。每条形态带一个豁免键，是它专属的「以后都允许」凭据：
+
+| 形态               | 判定标准                                                                                                                                         | 豁免键（allow_key）                     |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
+| 删目录、删库       | token 含`rm` 且含 `-rf`/`-fr`；或含 `remove-item` 且含以 `-r` 开头的 token（PowerShell `-Recurse` 及简写）                           | `rm -rf:*`                            |
+| 改写远端历史       | 含`git`、含 `push`，且含精确 token `--force` 或 `-f`                                                                                     | `git push --force:*`                  |
+| 丢弃本地改动       | 含`git`+`reset`+`--hard`；或含 `git`+`clean`+以 `-f` 开头的 token（覆盖 `-fd`/`-fdx`）                                           | `git reset --hard:*`、`git clean:*` |
+| 下载即执行         | 含下载器（`curl`/`wget`/`iwr`/`invoke-webrequest`）、含管道 `\|`、且含执行器独立 token（`sh`/`bash`/`iex`/`invoke-expression`） | `curl \| sh:*`                         |
+| 放开权限           | 含`chmod` 且含 `-r` 开头 token 且含 `777`；或含 `chown` 且含 `-r` 开头 token                                                           | `chmod -R:*`、`chown -R:*`          |
+| 覆写设备或系统位置 | 命令文本含`/dev/sd`、`/dev/nvme`、`/dev/disk`；或重定向 `>` 后的 token 以 `/etc/` 开头                                                 | `dd:*`                                |
+| 一次性清空进程     | 含`kill` 且含精确 token `-1`；或文本含 fork 炸弹特征 `:(){`                                                                                | `kill -1:*`                           |
+
+这张表是识别器的数据，识别器自己读它，天然同源，不存在「表和实现对不上」的问题——要小心的只有表的内容（哪条形态该收），那正是样例测试覆盖的范围。
+
+### 补丁的路径也要进检查
+
+危险路径这道防线对 `apply_patch` 有个天然的绕法：路径藏在补丁正文里，判定拿不到，于是 `.git/config` 用补丁改不拦、用 `file_write` 改就拦。堵它的办法在 `path_targets` 的签名里：它返回的是**一组**路径（一个补丁可以改好几个文件），`apply_patch` 从补丁正文里把 `*** Update File:`、`*** Add File:`、`*** Delete File:` 后面的路径全提取出来，引擎对每个路径过一遍规则和安全检查，任何一个命中就算命中。
+
 ### 审批流
 
 Ask 决定的处理链：
@@ -191,7 +227,7 @@ PermissionEngine 返回 Ask → loop 广播 PermissionRequired 事件（带规�
 
 hook 执行器是真实实现的（hooks.rs）：daemon 启动时从 wem.json 的 [agent].hooks 建引擎，热重载整体重建；AgentLoop 持有引擎，在工具执行前后各调一次。exit code 2 = Block 的语义已经在跑，payload 带工具名与完整参数（不是只有工具名）。
 
-2026-10-02 起 PostToolUse 的 stdout 不再丢弃：作为附加内容回灌该工具的 result（「改完自动检查」的机制抓手，见 [04-agent-loop/07-behavior.md](../04-agent-loop/07-behavior.md) 设计三）。
+2026-10-02 起 PostToolUse 的 stdout 不再丢弃：作为附加内容回灌该工具的 result（「改完自动检查」靠的就是这个口子，见 04-agent-loop/06-behavior.md 设计三）。
 
 仍缺（下文的协议升级与事件扩展设计仍然有效）：stdout JSON 三值决策（block/approve/ask 与参数改写、上下文注入）、事件集扩展（Stop / UserPromptSubmit / PreCompact / SessionStart）、hook 执行超时（现在脚本挂死仍会拖住工具批次）。
 
@@ -239,4 +275,4 @@ allow_session 落一条 session 级 allow 规则。这在 bypass 模式下是有
 
 ---
 
-**上一篇** [04-code-editing.md](04-code-editing.md)（代码编辑策略）；**下一篇** [06-provider/01-provider.md](../06-provider/01-provider.md)（模型接入）——工具这一组讲完了，接下来是模型这一层。
+**上一篇** [03-code-editing.md](03-code-editing.md)（代码编辑策略）；**下一篇** [06-provider/01-provider.md](../06-provider/01-provider.md)（模型接入）——工具这一组讲完了，接下来是模型这一层。

@@ -1,12 +1,10 @@
 # 第三批「生态与安全」
 
-> 状态：大部分已实施（2026-10-02 当日续作）；扩展面的三件（skills / 自定义 agent / 项目级 hooks）与沙箱实装留后续——理由见下。
-> 读完这篇你能回答：**第三批都在补哪些空位？每一项原来缺什么、怎么补、落在哪里、怎么验收？哪些只做了设计、为什么先不做？**
 > 这一批没有内部依赖，每一项都独立可做，按兴趣顺序取用就行。下面每一项，有定稿设计的引用设计文档，其余给的是方案方向（部分项还等着独立立项做细设计）。
 
 ## 这一批要解决什么
 
-前两批解决的是「自己用着顺」：别掉链子、多端能一起干活。这一批面对的是另外一类问题——**当它要离开你一个人的桌面，去接触真实环境和别人的工作流时，还缺什么。** 缺的东西不是一个功能，而是几个空位：
+前两批解决的是「自己用着顺」：别掉链子、多端能一起干活。这一批面对的是另外一类问题——**当它要离开你一个人的桌面，去接触真实环境和别人的工作流时，还缺什么。** 缺的东西是几个空位：
 
 - **连接的边界**：daemon 只靠「只监听本机」当唯一防线，本机上的任意进程（包括浏览器里的网页）都能连上它发指令。
 - **隐私的边界**：`.env`、`.ssh/id_rsa` 这类凭据文件既不在敏感清单里，shell 命令还能绕开路径检查直接把内容读进上下文。
@@ -32,12 +30,12 @@
 - **3.9 可观测**：已实施（关键节点）——loop 起止（耗时/成败）、每次工具（名称/耗时/成败/字节）、权限判定（deny/ask 走 info）、压缩触发（前后用量）。
 - **3.10 MCP**：部分实施——readOnlyHint 进并发分类（只读工具可并发）、HTTP 形态（Streamable HTTP 端点，配置 `url` 字段）；运行期工具表刷新（list_changed）未做——重连只恢复可用性、列表变更需重启（与既有文档口径一致）。
 - **3.11 工具长尾**：已实施——grep 增强（output_mode/head_limit/case_insensitive、点目录跳过（.git 不再进搜索面）、spawn_blocking + 取消检查、单文件 5MB 上限、截断给总数）、file_read 分页提示（默认 2000 行、超长行截断、续读指引）、apply_patch（Add File 剥前导 +、纯插入 hunk 明确报错、失败信息带 hunk 首行）、知识库工具模型面文案统一英文、shell 可配置（`[agent].shell`）、单条截断落盘挪进会话数据目录。
-- **3.12 沙箱**：设计稿已立（[05-agent-tools/03-sandbox.md](../05-agent-tools/03-sandbox.md)），实装独立立项。
+- **3.12 沙箱**：设计稿已立，实装独立立项。
 
 ## 3.1 daemon 鉴权
 
 - **现状**：`/ws` 握手不校验身份，回环绑定是唯一边界；本机任意进程（包括浏览器网页，WebSocket 不受同源限制）可连 6809 调 `session.send` 让 agent 跑命令，而默认还是 bypass 模式。`--host` 一旦改成 0.0.0.0 则完全裸奔。
-- **动作**：按 [01-daemon.md](../08-daemon/01-daemon.md) 已给的最小方案做——握手校验 Origin 头：无 Origin 的请求放行（TUI / Electron 宿主 / VSCode 宿主等非浏览器客户端），有 Origin 的只允许本机来源（localhost / 127.0.0.1 端口、vscode-webview 前缀），其余拒绝。不做 token 文件（历史包袱已移除，不必恢复）。
+- **动作**：按 daemon 已给的最小方案做——握手校验 Origin 头：无 Origin 的请求放行（TUI / Electron 宿主 / VSCode 宿主等非浏览器客户端），有 Origin 的只允许本机来源（localhost / 127.0.0.1 端口、vscode-webview 前缀），其余拒绝。不做 token 文件（历史包袱已移除，不必恢复）。
 - **落点**：ws/handler.rs 握手路径。
 - **验收**：浏览器页面里连 6809 被拒；TUI / Electron / VSCode 正常；单测覆盖三种 Origin 形态。
 
@@ -52,7 +50,7 @@
 
 - **现状**：没有 skills（全库零命中）；没有自定义子 agent 定义（spawn_agent 只接自由文本）；hooks 只从全局 wem.json 加载（无项目级 .wem/hooks）；`.wem/commands/*.md` 只在 TUI 本地展开（daemon 看不到，Web / VSCode / 模型都够不到）；命令表 TUI 与 Web 两份维护。
 - **动作**：分四件（可分别立项）——
-  1. **命令表协议下发**：daemon 提供命令清单 RPC，三端渲染统一（[02-web.md](../09-clients/02-web.md) 待办之一）。
+  1. **命令表协议下发**：daemon 提供命令清单 RPC，三端渲染统一。
   2. **自定义命令上收**：`.wem/commands/*.md` 由 daemon 加载并对所有客户端可见；模型可通过一个轻量工具列出/展开（等价 Claude Code 的 slash command 面）。
   3. **skills**：`.wem/skills/*/SKILL.md`（兼容 `.claude/skills`），按需检索注入上下文 + 模型可主动调用。
   4. **自定义子 agent**：`.wem/agents/*.md`（角色提示 + 工具集 + 可选模型），spawn_agent 支持按名派发。
@@ -69,7 +67,7 @@
 ## 3.5 hook 事件集扩展
 
 - **现状**：hook 引擎真实在跑（PreToolUse / PostToolUse + exit code 2 语义），但 payload 只有工具名、PostToolUse 返回值被丢弃、事件集缺 Stop / UserPromptSubmit / PreCompact / SessionStart 等。
-- **动作**：按 [05-tools-and-permissions.md](../05-agent-tools/05-tools-and-permissions.md) 设计一、二实施（协议升级 + 两批事件集 + Stop hook 防死循环）；PostToolUse 回灌已在 1.8 先落半截。
+- **动作**：按干预面设计一、二实施（协议升级 + 两批事件集 + Stop hook 防死循环）；PostToolUse 回灌已在 1.8 先落半截。
 - **落点**：agent/hooks.rs、tool_executor.rs、loop_runner（Stop 判定点）。
 - **验收**：按设计文档的拍板点定稿后实施，配一个「测试不过不许停」的 Stop hook 验收。
 
