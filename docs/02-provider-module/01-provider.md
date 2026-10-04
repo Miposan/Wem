@@ -1,6 +1,8 @@
 # 02 · provider：怎么接上各种模型服务商 —— 从三家方言到一种事件
 
-上层（agent 循环、压缩摘要、上下文管理器）只想知道一件事：**「调一下某个模型，把它的回答流式拿回来」**。就这一句话，落到下面要应付的却是三家官方协议（OpenAI Chat、OpenAI Responses、Anthropic Messages）各不相同的消息形状、流式分块、思考格式、鉴权头和错误报文，外加一群「声称兼容某家」的服务商和各自的怪癖——差异如果往上漏，agent 循环就得为每家写一套逻辑。provider 这一层的全部工作就是把它们挡在下面：出去的是统一的调用，回来的是统一的事件流，**让一堆服务商长成同一个样子**。这一篇就拆这一层：三家方言是怎么收成一种语言的？要接一个新服务商、甚至一个全新协议，需要做什么？
+上层（agent 循环、压缩摘要、上下文管理器）只想知道一件事：**「调一下某个模型，把它的回答流式拿回来」**。就这一句话，落到下面要应付的却是三家官方协议（OpenAI Chat、OpenAI Responses、Anthropic Messages）各不相同的消息形状、流式分块、思考格式、鉴权头和错误报文，外加一群「声称兼容某家」的服务商和各自的怪癖——差异如果往上漏，agent 循环就得为每家写一套逻辑。
+
+provider 这一层的全部工作就是把它们挡在下面：出去的是统一的调用，回来的是统一的事件流，**让一堆服务商长成同一个样子**。这一篇就拆这一层：三家方言是怎么收成一种语言的？要接一个新服务商、甚至一个全新协议，需要做什么？
 
 ## 一、问题：同一件事，三家三种说法
 
@@ -33,7 +35,7 @@
 | ---------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | system           | messages 第一条                                                                        | input 第一条                                                              | 顶层`system` 字段（打缓存断点时用块数组形态）                                              |
 | 工具结果         | `role:"tool"`，content 是字符串                                                      | 顶层`function_call_output` item；is_error 时 output 加 `Error: ` 前缀 | `tool_result` 块，content 原生支持子块数组                                                 |
-| 思考回传         | assistant 消息顶层`reasoning_content` 字段（glm/deepseek/kimi 的事实标准）           | 独立`reasoning` item，明文                                              | **不回传**（thinking 块带原始签名才算数，我们没存签名，统一剥离；代价是思考不延续）    |
+| 思考回传         | assistant 消息顶层`reasoning_content` 字段（glm/deepseek/kimi 的事实标准）           | 独立`reasoning` item，明文                                              | 能回传：官方要带签名的 thinking 块原样带回、DeepSeek 端点明文即可；**我们没存签名，统一剥离**——代价是思考不延续 |
 | 思考参数         | `reasoning_effort` + `thinking:{type:enabled/disabled}`                            | `reasoning.effort`（无开关，effort 即开关）                             | `thinking:{type:enabled,budget_tokens}`（默认开、预算默认 4096）+ `output_config.effort` |
 | 输出上限字段     | `max_tokens` 与 `max_completion_tokens` 同时发（o1/o3 只认后者，其余忽略未知字段） | `max_output_tokens`                                                     | `max_tokens`                                                                               |
 | 缓存断点         | 无（吃服务端自动前缀缓存）                                                             | 无（同上）                                                                | `cache_control` 三段：system 尾、tools 尾、最后一条消息的最后一个块                        |
