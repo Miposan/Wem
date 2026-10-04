@@ -35,7 +35,7 @@ provider 这一层的全部工作就是把它们挡在下面：出去的是统�
 | ---------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | system           | messages 第一条                                                                        | input 第一条                                                              | 顶层`system` 字段（打缓存断点时用块数组形态）                                              |
 | 工具结果         | `role:"tool"`，content 是字符串                                                      | 顶层`function_call_output` item；is_error 时 output 加 `Error: ` 前缀 | `tool_result` 块，content 原生支持子块数组                                                 |
-| 思考回传         | assistant 消息顶层`reasoning_content` 字段（glm/deepseek/kimi 的事实标准）           | 独立`reasoning` item，明文                                              | 能回传：官方要带签名的 thinking 块原样带回、DeepSeek 端点明文即可；**我们没存签名，统一剥离**——代价是思考不延续 |
+| 思考回传         | assistant 消息顶层`reasoning_content` 字段（glm/deepseek/kimi 的事实标准）           | 独立`reasoning` item，明文                                              | 带签名的原样回传（签名随流捕获、随消息落盘）；无签名的按空签名形态回传——真 Anthropic 拒收就自动退回剥离 |
 | 思考参数         | `reasoning_effort` + `thinking:{type:enabled/disabled}`                            | `reasoning.effort`（无开关，effort 即开关）                             | `thinking:{type:enabled,budget_tokens}`（默认开、预算默认 4096）+ `output_config.effort` |
 | 输出上限字段     | `max_tokens` 与 `max_completion_tokens` 同时发（o1/o3 只认后者，其余忽略未知字段） | `max_output_tokens`                                                     | `max_tokens`                                                                               |
 | 缓存断点         | 无（吃服务端自动前缀缓存）                                                             | 无（同上）                                                                | `cache_control` 三段：system 尾、tools 尾、最后一条消息的最后一个块                        |
@@ -198,7 +198,7 @@ SSE 分块在 `choices[].delta` 里。真正难缠的是并行工具调用——
 
 ### Anthropic：按块下标走的序列
 
-`content_block_start/delta/stop` 事件序列，按顶层 index 标识块——解析器（`AnthropicStreamParser`）维护 `index → tool_use id` 映射，`input_json_delta` 才能带对 id；`message_delta` 出 `Done`（带输出用量），`message_stop` 兜底出 `Done`；`error` 事件转成错误。这条线目前只取到输出用量，`message_start` 里的输入用量没有取——用量统计与校准锚点吃不到输入部分。
+`content_block_start/delta/stop` 事件序列，按顶层 index 标识块——解析器（`AnthropicStreamParser`）维护 `index → tool_use id` 映射，`input_json_delta` 才能带对 id；`signature_delta` 捕获为思考签名（随消息落盘、回传时原样带回）；`message_delta` 出 `Done`（带输出用量），`message_stop` 兜底出 `Done`；`error` 事件转成错误。这条线目前只取到输出用量，`message_start` 里的输入用量没有取——用量统计与校准锚点吃不到输入部分。
 
 ### 兼容端点的兜底
 
@@ -287,7 +287,7 @@ SSE 分块在 `choices[].delta` 里。真正难缠的是并行工具调用——
 | 用户自设`Authorization`（Azure 等）     | 静默接管           | 视为用户接管鉴权，不再自动加`Bearer`（`has_custom_auth`） | chat_client             |
 | 严格 schema 的端点拒收`cache_control`   | 显式 400           | 去掉断点重发一次                                              | anthropic_client        |
 | 兼容端点列表返回空壳（HTTP 200、data 空） | 静默               | 退回带`/v1` 的候选重试                                      | discovery.rs            |
-| thinking 块没有签名可回传                 | 静默（思考不延续） | 统一剥离，代价已知                                            | anthropic_client 的投影 |
+| thinking 回传被拒（无签名块进了真 Anthropic 等） | 显式 400           | 去掉全部 thinking 块重发一次（思考不延续）                     | anthropic_client 降级分支 |
 
 DeepSeek 的 Anthropic 端点另有一页行为注记（模型名自动映射 claude-\* → v4 系列、图片与 document 输入不支持、`cache_control` 与 `is_error` 被忽略等），写在 `anthropic_client.rs` 的文件头。Windows 上 PowerShell 的默认 shell 与强制 UTF-8 是同一类兼容活，但住在 `shell_ops`，不进这张表。
 

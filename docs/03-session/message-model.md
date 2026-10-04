@@ -25,7 +25,10 @@ pub struct ContextMessage {
 /// 内容块：一段内容的最小单位
 pub enum ContentBlock {
     Text { text: String },           // 正文
-    Thinking { text: String },       // 模型的思考过程
+    Thinking {                       // 模型的思考过程
+        text: String,
+        signature: Option<String>,   // Anthropic 系端点的思考签名：随流捕获、原样回传（其他协议恒 None）
+    },
     ToolUse {                        // 模型要调一个工具
         id: String,                  // 这次调用的编号，工具结果靠它配回来
         name: String,
