@@ -20,7 +20,7 @@
 
 ### 1.1 超窗兜底
 
-**现状。** 会被重试的错误只有网络错误、限流（RateLimited）和 5xx 三类，`is_retryable` 不认 400 这类请求错误，撞上就直接失败（provider/types.rs:102-112）。流式请求如果撞上 context-length 错误（也就是「上下文超长」，超出了模型的窗口），整轮对话立刻走 `fail_session` 结束（loop_runner.rs:296-303）。压缩目前也只有一道主动防线——用量到窗口 0.85 的 hard 线；万一 token 估算本身漂了，或者单条消息大到一下击穿窗口，就没有第二道防线了。
+**现状。** 会被重试的错误只有网络错误、限流（RateLimited）和 5xx 三类，`is_retryable` 不认 400 这类请求错误，撞上就直接失败（`provider/types.rs`）。流式请求如果撞上 context-length 错误（也就是「上下文超长」，超出了模型的窗口），整轮对话立刻走 `fail_session` 结束（`loop_runner.rs`）。压缩目前也只有一道主动防线——用量到窗口 0.85 的 hard 线；万一 token 估算本身漂了，或者单条消息大到一下击穿窗口，就没有第二道防线了。
 
 **动作。** 认出「上下文超长」这一类错误（按错误 message 里的关键词和状态码组合来判断，三家协议各自的特征写进 provider 层）→ 把本地那份估算账填满到窗口上限（防止同一条请求被反复重发）→ 就地触发一次同步压缩 → 重发一次；还是失败才结束本轮。
 
@@ -30,7 +30,7 @@
 
 ### 1.2 断流重试与部分产出保全
 
-**现状。** 重试只包在「流建立」那一段（loop_runner.rs:559-571）；流内出错会直接映射成 `StreamError` 结束整轮，已经广播出去的增量文本不落盘（:589-591）——表现就是用户屏幕上打了一半的字，重启之后历史里没有。
+**现状。** 重试只包在「流建立」那一段（`loop_runner.rs` 的 `stream_model_response`）；流内出错会直接映射成 `StreamError` 结束整轮，已经广播出去的增量文本不落盘——表现就是用户屏幕上打了一半的字，重启之后历史里没有。
 
 **动作。** 分两种情况处理。**尚无任何增量**时，按可重试错误重试，对用户无感；**已有增量**时，把已产出的文本连同「被中断」这个状态一起落成一条 assistant 消息（先把内容保住），轮次以一个可恢复的错误结束，用户说一句「继续」就能接着走。只有重试耗尽、或者碰上不可重试的错误，才走现有的失败路径。`retry_after_ms` 用来做退避等待，另外补上 jitter（抖动，避免多个请求卡在同一时刻一起重试）。
 
@@ -40,7 +40,7 @@
 
 ### 1.3 panic 隔离
 
-**现状。** `AgentRuntime::run` 的 spawn 里直接 await 循环（runtime/agent.rs:189-203），工具或循环一旦 panic 不会产生任何事件，会话就一直滞留在 Running，客户端只能靠 8 秒 / 15 秒的超时兜底。
+**现状。** `AgentRuntime::run` 的 spawn 里直接 await 循环（`runtime/agent.rs`），工具或循环一旦 panic 不会产生任何事件，会话就一直滞留在 Running，客户端只能靠 8 秒 / 15 秒的超时兜底。
 
 **动作。** 执行任务外面包一层 `catch_unwind`（配 AssertUnwindSafe）——把 panic 转成 `LoopEnd(Failed)` 加 `RunSettled` 加一条错误事件，事件流里补上配对；工具执行层同样兜住单个工具的 panic，转成 `ToolResult::error`（一个工具崩掉不拖垮整批）。
 
@@ -50,7 +50,7 @@
 
 ### 1.4 工具取消盲区
 
-**现状。** 只有 shell_exec 会在命令里 select 取消并杀掉进程树；MCP、文件类工具不检查 cancel；`execute_tools` 的批量 await 没有外层取消检查（tool_executor.rs:147-188）——于是中断一次 MCP 调用只能干等着它返回。
+**现状。** 只有 shell_exec 会在命令里 select 取消并杀掉进程树；MCP、文件类工具不检查 cancel；`execute_tools` 的批量 await 没有外层取消检查（`tool_executor.rs` 的批量执行）——于是中断一次 MCP 调用只能干等着它返回。
 
 **动作。** 批量执行外面加一层 `select!(cancel)`：取消到达时停止等待剩余工具，为每个没跑完的调用落一条「已取消」结果（守住配对不变量），后台任务按它的种类走既有的停止入口（`TaskRegistry` 的 stop）。工具内部本来就能响应取消的（shell 已有）继续各自优化。
 
@@ -74,7 +74,7 @@
 
 ### 1.6 行为框架（提示词重写）
 
-**现状。** 行为规则一共 7 条（prompt.rs:62-71），其中第 4 条「be brief… 不解释做了什么」与「长任务要报进度」直接冲突；验证、歧义处理、最终答复格式这些跨任务的指导一条都没有。
+**现状。** 行为规则一共 7 条（`prompt.rs`），其中第 4 条「be brief… 不解释做了什么」与「长任务要报进度」直接冲突；验证、歧义处理、最终答复格式这些跨任务的指导一条都没有。
 
 **动作。** 把规则段重写成分节的行为准则——Progress（长任务中间报进度）、Ambiguity（不确定就问）、Verification（改完自检）、Final answer（收尾结构，以及 file:line 引用格式）；子 agent 拿一份精简版（读之前先写、最小改动、破坏性操作先说明）。
 
@@ -90,7 +90,7 @@
 
 ### 1.8 验证闭环
 
-**现状。** 规则里没有一条要求改完自检；PostToolUse hook 的返回值被丢掉（tool_executor.rs:265-269）——于是「改完自动跑 cargo check」这类配置根本接不上。
+**现状。** 规则里没有一条要求改完自检；PostToolUse hook 的返回值被丢掉（`tool_executor.rs`）——于是「改完自动跑 cargo check」这类配置根本接不上。
 
 **动作。** 两件事一起做：一是把验证要求写进行为准则（见 1.6）；二是把 PostToolUse 的 hook 输出（exit code 2 / stdout 里的 JSON）作为附加的 tool_result 回灌给模型，让「编辑后自动检查」有地方落。项目自带的检查命令（AGENTS.md 里的约定）供模型选择，不新增专用工具。
 
@@ -110,7 +110,7 @@
 
 ### 1.10 请求前缀修复（缓存与成本）
 
-**现状。** system 每一步都重建（pipeline.rs:106），而身份段里带着秒级时间戳、又排在 system 的最前面（prompt.rs:16）——两家的自动前缀缓存一次都命中不了；客户端也不发任何显式的缓存标记。结果是长会话每一步都全价重算，越跑越慢越贵，省 token 的压力全压到了有损压缩身上。
+**现状。** system 每一步都重建（`pipeline.rs` 的组装调用），而身份段里带着秒级时间戳、又排在 system 的最前面（`prompt.rs`）——两家的自动前缀缓存一次都命中不了；客户端也不发任何显式的缓存标记。结果是长会话每一步都全价重算，越跑越慢越贵，省 token 的压力全压到了有损压缩身上。
 
 **动作。** 把时间戳移出 system 静态段（改由 current_time 工具，或者每轮一条不参与缓存的提醒消息来承担）；Anthropic 客户端加 cache_control（在 system、tools、最后一条 user 消息这三处打断点），Chat / Responses 客户端保持前缀字节稳定（做完时间戳这件事之后自然成立）。
 
@@ -120,7 +120,7 @@
 
 ### 1.11 IDE 上下文注入修复
 
-**现状。** 环境快照里有 `ide_context` 字段（environment.rs:23、:39 从 user_context 拷进来），但 `initial_section` 与 `update_section` 两处渲染都不输出它（只输出工作目录 / git / 模式）；`wem-protocol/src/injection.rs` 里 `<wem_context source="ide">` 的渲染函数写好了，却没有任何调用点。采集链路（TUI 的 fetch_ide_context → `session.update_context` RPC → UserContext）整条都是通的，只在最后一步断掉——用户在编辑器里选了一段代码，模型看不到。
+**现状。** 环境快照里有 `ide_context` 字段（`environment.rs` 从 user_context 拷进来），但 `initial_section` 与 `update_section` 两处渲染都不输出它（只输出工作目录 / git / 模式）；`wem-protocol/src/injection.rs` 里 `<wem_context source="ide">` 的渲染函数写好了，却没有任何调用点。采集链路（TUI 的 fetch_ide_context → `session.update_context` RPC → UserContext）整条都是通的，只在最后一步断掉——用户在编辑器里选了一段代码，模型看不到。
 
 **动作。** 在两处 section 接上 ide_context 渲染（复用或对齐 injection.rs 既有的形状）；初始快照进 system，之后的变化走环境更新注入（按环境注入区既有的规则，不落流）。
 

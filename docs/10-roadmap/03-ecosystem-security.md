@@ -41,7 +41,7 @@
 
 ## 3.2 敏感文件名单与凭据读保护
 
-- **现状**：危险文件清单只有 wem.json / shell rc / 若干配置文件（safety.rs:22-33），.env、.ssh/、.aws/、.npmrc、.netrc、*.pem 都不在；且 shell 系工具没有路径能力面——`cat wem.json`、`cat .env` 在 bypass 下全部放行，密钥进上下文再落盘。
+- **现状**：危险文件清单只有 wem.json / shell rc / 若干配置文件（`safety.rs`），.env、.ssh/、.aws/、.npmrc、.netrc、*.pem 都不在；且 shell 系工具没有路径能力面——`cat wem.json`、`cat .env` 在 bypass 下全部放行，密钥进上下文再落盘。
 - **动作**：补全敏感文件名与目录清单（.env*、.ssh/**、.aws/**、.npmrc、.netrc、*.pem、*.key）；shell 命令做读取侧识别（cat/type/Get-Content 命中敏感路径 → Confirm）。
 - **落点**：permission/safety.rs、tools/danger.rs。
 - **验收**：`shell_exec "cat .env"` 触发询问；file_read 读 .ssh/id_rsa 触发询问（即使 bypass）。
@@ -73,7 +73,7 @@
 
 ## 3.6 历史检索接线
 
-- **现状**：`MessageStream::search`（sessions/message_stream.rs）与 `search_messages`（session_repo.rs:202）有实现、零调用方；无 RPC、无 UI 入口；跨会话检索未做（注释留着 FTS 的位置）。
+- **现状**：`MessageStream::search`（sessions/message_stream.rs）与 `search_messages`（`session_repo.rs`）有实现、零调用方；无 RPC、无 UI 入口；跨会话检索未做（注释留着 FTS 的位置）。
 - **动作**：加 `sessions.search` RPC（单会话 + 跨会话两档，后者用 FTS5）；TUI 加 `/search` 浮层；VSCode 面板加搜索入口。
 - **落点**：repo（FTS 表）、ws、两端 UI。
 - **验收**：搜一个上周用过的词，命中消息可跳回所在会话。
@@ -101,7 +101,7 @@
 
 ## 3.10 MCP 动态化
 
-- **现状**：工具集启动时抓一次固定（mcp.rs:246 注释自认）；运行期断线只重连不重新发现；无 HTTP/SSE transport；readOnlyHint 被丢（MCP 工具一律按写分类，并发度为 1）。
+- **现状**：工具集启动时抓一次固定（`mcp.rs` 注释自认）；运行期断线只重连不重新发现；无 HTTP/SSE transport；readOnlyHint 被丢（MCP 工具一律按写分类，并发度为 1）。
 - **动作**：工具表变更的通知处理（tools/list_changed）→ 会话工具面刷新；transport 加 HTTP/SSE；readOnlyHint 进分类（is_concurrency_safe）。
 - **落点**：tools/mcp.rs、初始化装配。
 - **验收**：MCP server 运行期加工具 → 会话内新工具可用；只读 MCP 工具并发执行。

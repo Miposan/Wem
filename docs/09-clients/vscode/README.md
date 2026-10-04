@@ -8,7 +8,7 @@ Wem 的形态是「daemon 是唯一真相，界面可以有多个」。现在有
 
 问题很具体：写代码的时候，人的注意力在 VSCode 里，而 agent 在旁边的终端窗口里跑。于是上下文（正在看的文件、选中的代码段）只能靠用户手动贴过去。VSCode 端的价值就是把这层距离消掉：聊天面板长在编辑器里，当前文件与选区天然就是上下文，agent 的改动可以直接用编辑器自己的 diff 看。三个好处对应三件麻烦事——不用切窗口、不用手工搬运上下文、不用在终端里读 diff。
 
-它同时还解决一个已经存在的需求。TUI 的 IDE 上下文功能（`wem-tui/src/ide_context.rs`）现在靠「借道 Codex 官方扩展的 IPC」实现，前提是用户装了 Codex 扩展；而候选路径里本来就给 Wem 自己预留了位置（`\\.\pipe\wem-ide-ipc` / `~/.wem/ipc/wem-ide-ipc.sock`，见 `ide_context.rs:186-203`）。VSCode 端把这个 IPC 的服务端供上以后，TUI、以及将来任何本地客户端，立刻从「借道」变成「自家链路」，不再依赖别人的扩展。
+它同时还解决一个已经存在的需求。TUI 的 IDE 上下文功能（`wem-tui/src/ide_context.rs`）现在靠「借道 Codex 官方扩展的 IPC」实现，前提是用户装了 Codex 扩展；而候选路径里本来就给 Wem 自己预留了位置（`\\.\pipe\wem-ide-ipc` / `~/.wem/ipc/wem-ide-ipc.sock`，见 `ide_context.rs` 里的候选路径约定）。VSCode 端把这个 IPC 的服务端供上以后，TUI、以及将来任何本地客户端，立刻从「借道」变成「自家链路」，不再依赖别人的扩展。
 
 ## 这个端是什么
 

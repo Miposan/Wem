@@ -166,7 +166,7 @@ pub struct SessionManager {
 | 阶段 | 发生什么 |
 | ---- | -------- |
 | 创建 | 只在内存里建，不落盘；**首条用户消息才落盘** |
-| 活跃 | 常驻内存；消息逐条追加，每轮 loop 结束批量写盘 |
+| 活跃 | 常驻内存；消息逐条追加、随产随写 |
 | 冷却 | 没有活跃 loop 且空闲超时的会话从内存卸载 |
 | 恢复 | 惰性装载：读历史消息流 → 派生成消息 → 驻留内存 |
 | 压缩 | 追加一条带遮蔽范围的摘要消息；**原始消息永不改写**，可回看 |
@@ -205,4 +205,4 @@ pub struct SessionManager {
 
 ---
 
-**上一篇** [02-protocol/01-protocol.md](../02-protocol/01-protocol.md) 讲了协议层放什么；这一篇讲会话本身怎么存、怎么活着。**下一篇** [02-persistence.md](02-persistence.md)——这段对话怎么落到盘上。再往后 [message-model.md](message-model.md)，看内容以什么单位送给模型。
+**上一篇** [01-overview/01-protocol.md](../01-overview/01-protocol.md) 讲了协议层放什么；这一篇讲会话本身怎么存、怎么活着。**下一篇** [02-persistence.md](02-persistence.md)——这段对话怎么落到盘上。再往后 [message-model.md](message-model.md)，看内容以什么单位送给模型。

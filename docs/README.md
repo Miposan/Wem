@@ -68,9 +68,9 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [02-protocol/01-protocol.md](02-protocol/01-protocol.md) | 协议层：装什么、RPC 编解码与版本、模块清单 | 定稿 |
-| [02-protocol/02-api-reference.md](02-protocol/02-api-reference.md) | API 参考：客户端怎么连内核、每个方法传什么拿什么、内核主动推什么（面向要写客户端的人） | 定稿 |
-| [02-protocol/03-codegen.md](02-protocol/03-codegen.md) | 跨语言类型生成：让 Rust 与 TypeScript 两边只有一份定义 | 设计稿 |
+| [01-overview/01-protocol.md](01-overview/01-protocol.md) | 协议层：装什么、RPC 编解码与版本、模块清单 | 定稿 |
+| [01-overview/02-api-reference.md](01-overview/02-api-reference.md) | API 参考：客户端怎么连内核、每个方法传什么拿什么、内核主动推什么（面向要写客户端的人） | 定稿 |
+| [01-overview/03-codegen.md](01-overview/03-codegen.md) | 跨语言类型生成：让 Rust 与 TypeScript 两边只有一份定义 | 设计稿 |
 
 ### 03 会话模型
 
@@ -110,7 +110,7 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [06-provider/01-provider.md](06-provider/01-provider.md) | 模型接入层：三种协议客户端、配置怎么变成实例、模型怎么发现 | 定稿 |
+| [02-provider-module/01-provider.md](02-provider-module/01-provider.md) | 模型接入层：核心契约、三种协议客户端、配置怎么变成实例、模型发现与路由 | 定稿 |
 
 ### 07 知识库
 

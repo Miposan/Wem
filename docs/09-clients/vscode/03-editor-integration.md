@@ -29,7 +29,7 @@
 
 ## 去向二：IPC server（供 TUI 等本地客户端拉取）
 
-同一份快照还有第二个消费方。TUI 的 `ide_context.rs` 已经实现了客户端侧：它会并行探测几个候选路径，向第一个连上的服务端发 `ide-context` 请求（参数 `workspaceRoot`），把 `result.ideContext` 读回来。候选路径的约定（`ide_context.rs:186-203`）本来就给 Wem 自己留了位置：
+同一份快照还有第二个消费方。TUI 的 `ide_context.rs` 已经实现了客户端侧：它会并行探测几个候选路径，向第一个连上的服务端发 `ide-context` 请求（参数 `workspaceRoot`），把 `result.ideContext` 读回来。候选路径的约定（`ide_context.rs`）本来就给 Wem 自己留了位置：
 
 - Windows：`\\.\pipe\wem-ide-ipc`
 - Unix：`~/.wem/ipc/wem-ide-ipc.sock`

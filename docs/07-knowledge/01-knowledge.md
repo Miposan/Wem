@@ -72,4 +72,4 @@ Wem 用的是 **fractional indexing**（实现在 `position.rs`，中点法）�
 
 ---
 
-**上一篇** [06-provider/01-provider.md](../06-provider/01-provider.md)（模型接入）；存储底座讲完了。**下一篇** [08-daemon/01-daemon.md](../08-daemon/01-daemon.md)——内核怎么变成常驻服务。
+**上一篇** [02-provider-module/01-provider.md](../02-provider-module/01-provider.md)（模型接入）；存储底座讲完了。**下一篇** [08-daemon/01-daemon.md](../08-daemon/01-daemon.md)——内核怎么变成常驻服务。

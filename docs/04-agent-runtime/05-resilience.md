@@ -8,12 +8,12 @@
 
 | # | 缺口 | 现状证据 |
 |---|------|----------|
-| 1 | 上下文超长无恢复 | `is_retryable` 只认 Network/RateLimited/5xx，400 不重试（provider/types.rs:102-112）；流式请求撞上 context-length 错误即整轮失败。压缩只有主动防线（0.85 hard 线），估算漂移或单条巨型消息击穿时没有第二道 |
-| 2 | 断流不重试、已产出丢失 | 重试只包在流的建立阶段（loop_runner.rs:559-571）；流内出错直接映射 StreamError 结束整轮，已广播的增量文本不落盘（:589-591） |
-| 3 | panic 让会话悬挂 | `AgentRuntime::run` 的 spawn 直接 await 循环（runtime/agent.rs:189-203），工具或循环 panic 不产生任何事件，会话滞留 Running，客户端靠超时兜底 |
-| 4 | 工具取消有盲区 | 只有 shell_exec 在命令里响应取消；MCP、文件类工具不检查，批量执行外层没有取消检查（tool_executor.rs:147-188）——中断一次 MCP 调用只能干等返回 |
+| 1 | 上下文超长无恢复 | `is_retryable` 只认 Network/RateLimited/5xx，400 不重试（`provider/types.rs`）；流式请求撞上 context-length 错误即整轮失败。压缩只有主动防线（0.85 hard 线），估算漂移或单条巨型消息击穿时没有第二道 |
+| 2 | 断流不重试、已产出丢失 | 重试只包在流的建立阶段（`loop_runner.rs` 的 `stream_model_response`）；流内出错直接映射 StreamError 结束整轮，已广播的增量文本不落盘 |
+| 3 | panic 让会话悬挂 | `AgentRuntime::run` 的 spawn 直接 await 循环（`runtime/agent.rs`），工具或循环 panic 不产生任何事件，会话滞留 Running，客户端靠超时兜底 |
+| 4 | 工具取消有盲区 | 只有 shell_exec 在命令里响应取消；MCP、文件类工具不检查，批量执行外层没有取消检查（`tool_executor.rs` 的批处理循环）——中断一次 MCP 调用只能干等返回 |
 
-另外两处小项一并处理：`retry_after_ms` 被解析但重试实现忽略（retry.rs:33-37 固定 2^n 退避）、退避无 jitter。
+另外两处小项一并处理：`retry_after_ms` 被解析但重试实现忽略（`retry.rs` 的固定 2^n 退避）、退避无 jitter。
 
 参照系的位置：Codex 在超窗上有「发前估算 → 实测用量 → 报错兜底（填账防重发循环）」三道防线，Claude Code 有「多级压缩 + 两阶段恢复」；我们缺的正是最后一道。断流处理各家共识是「未产出可重试、已产出不重放」——重放会让界面内容撕裂，这是产品级约束不是实现偷懒。
 

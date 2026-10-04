@@ -24,6 +24,14 @@ AgentRuntime 是一个 agent 的**执行体**：agent 干活时，由它承载�
 
 一句话边界：**它管「这一个 agent 怎么跑」，不管别的 agent、不管会话的生死、不管网络连接。**
 
+## 三个时间单位：轮、loop、步
+
+后文反复用这三个词，先把口径定死：
+
+- **轮（一次 run）**——一次交付的完整生命周期：消息从交付入口进来起，到这次执行落定（发 `RunSettled`）止。一次 run 只起一个 `AgentLoop` 实例；排队并入的消息、超窗重发、压缩，都在这同一个实例里续转，不另起；
+- **loop**——就是这个 `AgentLoop` 实例，一次 run 的执行体。「轮」是它在时间上的叫法，「loop」是它在对象上的叫法；
+- **步（step）**——loop 里的一次模型调用：从 `prepare_step` 开始，到它要求的工具执行完为止；
+- **投递档位里的「本轮」**——「等本轮结束」档的「本轮」指模型这一次回应（不再要工具的那一刻）：消息在那时并入、接着跑，run 直到队列空才落定。正文其余地方的「轮」都指整个 run。
 
 ## 先看全景
 
@@ -51,7 +59,7 @@ ModelOutput ──模型还要工具吗？──▶ execute_tools()（tool_execu
 
 **第 2 步：prepare_step（loop_runner.rs 的 prepare_step）。** 做四件事：
 
-- 锁 runtime 读 agent 配置（模型名、温度、工具白名单、工作目录）——每轮重读，这就是中途 /model 切模型下一轮生效的机制
+- 锁 runtime 读 agent 配置（模型名、温度、工具白名单、工作目录）——每一步重读，这就是中途 /model 切模型下一步生效的机制
 - 从模型注册表解析路由：模型名 → provider 端点。空模型名回退默认模型
 - 设置上下文窗口：模型的 ctx 声明（wem.json 里模型条目的 ctx 字段）覆盖全局默认 200k，调 ContextManager::set_window_for_model
 - ContextManager.assemble 组装上下文：预算预判（估算超阈值先压缩再组装）、system prompt（模板加环境快照）、历史消息视图、工具定义
@@ -73,7 +81,7 @@ ModelOutput ──模型还要工具吗？──▶ execute_tools()（tool_execu
 **Session** —— 会话本身：维护历史消息流。一个会话有且只有一个主 agent，其余是干活的子 agent 和后台 bash。
 
 - **AgentRuntime** —— 主 agent，执行实体：身份、配置、权限、上下文、运行状态都挂在它身上。
-  - **ContextManager** —— 内存上下文的拥有者。每个 step 组装前，把消息、系统提示、环境注入合成本次要发给模型的上下文；超预算时压缩，每轮用 provider 返回的真实用量校准计量。
+  - **ContextManager** —— 内存上下文的拥有者。每个 step 组装前，把消息、系统提示、环境注入合成本次要发给模型的上下文；超预算时压缩，每一步用 provider 返回的真实用量校准计量。
   - **AgentState** —— agent 的运行状态，取值 Idle / Running / WaitingApproval / Hibernated / Completed / Error。主 agent 用它做新输入的准入门（Running / WaitingApproval 期间不接受新消息）；子 agent 的 Hibernated 是休眠（销毁 runtime、状态在历史消息流），派活时从流重放唤醒。
   - **待投递队列** —— 见「消息入口与排队」一节；名下子 agent 与后台任务的登记在会话的成员表和任务表里。
   - **AgentLoop** —— 一个 loop 的执行体。起 loop 时新建，跑到模型不再要工具为止，跑完即弃，不跨 loop 复用。
@@ -90,7 +98,7 @@ ModelOutput ──模型还要工具吗？──▶ execute_tools()（tool_execu
 - **HookEngine** —— 生命周期钩子。PreToolUse 与 PostToolUse 两个时机，热重载生效。
 - **AgentStats** —— 全局统计。跨会话累计步数、token 用量、工具调用次数。
 
-一进一出就是循环的一圈：造一个 StepInput 发给模型，取回一个 ModelOutput；有工具调用就执行、结果放回上下文再来一圈，没有就结束。
+一进一出就是一步：造一个 StepInput 发给模型，取回一个 ModelOutput；有工具调用就执行、结果放回上下文再来一步，没有就结束。
 
 下面逐个介绍这些角色。从「谁在干活、对话存在哪」开始。
 
@@ -144,7 +152,7 @@ struct AgentRuntime {
 
 ## 上下文管理器：ContextManager
 
-内存上下文的拥有者：每个 step 组装前，它把消息、系统提示、环境注入合成本次的上下文；超预算时压缩，每轮用 provider 真实用量校准计量。组装、压缩、计量三件事数据耦合，由它独办。设计见 [02-context-manager.md](02-context-manager.md)。
+内存上下文的拥有者：每个 step 组装前，它把消息、系统提示、环境注入合成本次的上下文；超预算时压缩，每一步用 provider 真实用量校准计量。组装、压缩、计量三件事数据耦合，由它独办。设计见 [02-context-manager.md](02-context-manager.md)。
 
 ## loop 执行体：AgentLoop
 
@@ -170,7 +178,7 @@ struct StepInput {
 
 工具执行要的东西不在其中：`working_dir`（执行环境）与工具白名单都由 execute_tools 从 runtime 现取——它们是 agent 级配置，与「模型调用的输入」无关。
 
-`ModelOutput` 是「模型回来的东西」，一次采样解析的最终产物，定义在 loop_runner.rs:194：
+`ModelOutput` 是「模型回来的东西」，一次采样解析的最终产物，定义在 `loop_runner.rs` 的 `struct ModelOutput`（搜这个符号即到）：
 
 ```rust
 struct ModelOutput {
@@ -181,17 +189,17 @@ struct ModelOutput {
 }
 ```
 
-两个类型一进一出，把「一次模型调用」封装成了干净的边界。循环的每一圈就是：造一个 StepInput → 拿一个 ModelOutput → 决定要不要再来一圈。
+两个类型一进一出，把「一次模型调用」封装成了干净的边界。循环的每一步就是：造一个 StepInput → 拿一个 ModelOutput → 决定要不要再来一步。
 
 ## 工具调用对象：PendingToolCall
 
-流式响应里，工具调用的参数跨多个 delta 拼接，所以需要一个「半成品」累积到拼接完成。它就是 loop_runner.rs:87 附近的 PendingToolCall：
+流式响应里，工具调用的参数跨多个 delta 拼接，所以需要一个「半成品」累积到拼接完成。它就是 `loop_runner.rs` 的 `PendingToolCall`：
 
 ```rust
 pub(crate) struct PendingToolCall {
-    id: String,          // tool_use_id：工具结果与调用配对的钥匙
-    name: String,        // 工具名称
-    args_json: String,   // 参数 JSON 字符串（跨多个 delta 片段拼接）
+    pub(crate) id: String,          // tool_use_id：工具结果与调用配对的钥匙
+    pub(crate) name: String,        // 工具名称
+    pub(crate) args_json: String,   // 参数 JSON 字符串（跨多个 delta 片段拼接）
 }
 ```
 
@@ -210,13 +218,13 @@ enum Phase { Initializing, PreparingStep, StreamingModel,
              ExecutingTools, Completed, Cancelled, Failed }
 ```
 
-Phase 的推进带守卫，转换受一张有向图约束，实现是 loop_runner.rs 的 can_transition。比如从 ExecutingTools 只能回到 PreparingStep 再来一圈，或者进终态，不能直接跳 Completed。守卫的作用是拦截非法跳转，防止流程被绕过，转换时机仍由循环代码顺序决定。这张图是循环合法路径的静态描述：
+Phase 的推进带守卫，转换受一张有向图约束，实现是 loop_runner.rs 的 can_transition。比如从 ExecutingTools 只能回到 PreparingStep 再来一步，或者进终态，不能直接跳 Completed。守卫的作用是拦截非法跳转，防止流程被绕过，转换时机仍由循环代码顺序决定。这张图是循环合法路径的静态描述：
 
 ```rust
 // 允许的转换（节选，真实）
 (PreparingStep, StreamingModel) | (PreparingStep, Completed)
 | (StreamingModel, ExecutingTools) | (StreamingModel, Completed)
-| (ExecutingTools, PreparingStep)   // 工具执行完 → 回 PreparingStep 再来一圈
+| (ExecutingTools, PreparingStep)   // 工具执行完 → 回 PreparingStep 再来一步
 | (ExecutingTools, Cancelled) | (ExecutingTools, Failed)
 ```
 
