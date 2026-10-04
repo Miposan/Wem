@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 
-use wem_protocol::message::{ContentBlock, Message, Role};
+use wem_protocol::message::{ContentBlock, Message};
+use wem_protocol::session::MessageSource;
 
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState};
 
@@ -313,49 +314,53 @@ impl App {
         }
     }
 
-    /// 同步刷新 git 状态（启动时用——那时还没有循环可挂）
+    /// 同步刷新工作区信息（项目名 + git；启动时用——那时还没有循环可挂）
     pub async fn refresh_git(&mut self) {
-        let (branch, dirty) = git_status(self.env.working_dir.clone()).await;
-        self.env.git_branch = branch;
-        self.env.git_dirty = dirty;
+        let dir = self.env.working_dir.to_string_lossy().into_owned();
+        if let Ok(info) = self.agent.client.workspace_info(&dir).await {
+            self.apply_workspace_info(info);
+        }
     }
 
-    /// 后台刷新 git 状态：git status 是子进程 + 仓库 IO，大仓库一次上百毫秒。
-    /// 循环里 inline await 会让主循环停摆（按键排队、不重绘），改成挂后台跑，
-    /// 结果由 poll_git_refresh 收
+    /// 后台刷新工作区信息：采集在内核做（一次 git 子进程 + 仓库 IO，大仓库
+    /// 上百毫秒）。循环里 inline await 会让主循环停摆，改成挂后台跑，结果由
+    /// poll_git_refresh 收
     pub fn spawn_git_refresh(&mut self) {
-        let dir = self.env.working_dir.clone();
+        let client = self.agent.client.clone();
+        let dir = self.env.working_dir.to_string_lossy().into_owned();
         let (tx, rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let _ = tx.send(git_status(dir).await);
+            let _ = tx.send(client.workspace_info(&dir).await);
         });
         self.git_rx = Some(rx);
     }
 
-    /// 收后台 git 结果（非阻塞：没回来就什么都不做）
+    /// 收后台结果（非阻塞：没回来就什么都不做）
     pub fn poll_git_refresh(&mut self) {
         let Some(rx) = self.git_rx.as_mut() else {
             return;
         };
         match rx.try_recv() {
-            Ok((branch, dirty)) => {
-                self.env.git_branch = branch;
-                self.env.git_dirty = dirty;
+            Ok(Ok(info)) => {
+                self.apply_workspace_info(info);
                 self.git_rx = None;
                 self.needs_redraw = true;
             }
+            // 采集失败：保留上一次的值（显示旧状态好过显示空白）
+            Ok(Err(_)) => self.git_rx = None,
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
             Err(tokio::sync::oneshot::error::TryRecvError::Closed) => self.git_rx = None,
         }
     }
-}
 
-/// git 状态查询（子进程 + 仓库 IO）。解析复用协议实现——与 daemon 侧同一份，
-/// 曾经两处逐字重复，改一处必漂移
-async fn git_status(dir: std::path::PathBuf) -> (Option<String>, u32) {
-    tokio::task::spawn_blocking(move || wem_protocol::project::git_status(&dir))
-        .await
-        .unwrap_or((None, 0))
+    /// 应用工作区信息（项目名 + git 状态）
+    fn apply_workspace_info(&mut self, info: wem_protocol::project::WorkspaceInfo) {
+        if !info.name.is_empty() {
+            self.env.project_name = info.name;
+        }
+        self.env.git_branch = info.git_branch;
+        self.env.git_dirty = info.git_dirty;
+    }
 }
 
 // ─── TUI 本地状态（上次会话记忆）────────────────────────────
@@ -441,9 +446,9 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
     let mut entries = Vec::new();
     let mut tool_index: HashMap<String, usize> = HashMap::new();
     for msg in messages {
-        match msg.role {
-            Role::System => {}
-            Role::User => {
+        match msg.source {
+            MessageSource::System => {}
+            source if source != MessageSource::Assistant => {
                 for block in &msg.content {
                     match block {
                         ContentBlock::Text { text } => {
@@ -493,7 +498,8 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                     }
                 }
             }
-            Role::Assistant => {
+            // 走到这里的只剩 Assistant（上面的 guard 拦下了其余来源）
+            _ => {
                 // 思考链挂到下一条正文上（历史顺序：Thinking 在 Text/ToolUse 之前）
                 let mut pending_thinking: Option<String> = None;
                 for block in &msg.content {
@@ -517,7 +523,7 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                             entries.push(ChatEntry::ToolCard {
                                 id: id.clone(),
                                 name: name.clone(),
-                                args_summary: crate::app::summarize_args(input),
+                                args_summary: crate::app::summarize_args(name, input),
                                 status: ToolCallStatus::Running,
                                 result: None,
                                 // 模型给的一句话说明（实时路径走工具自报 summary，

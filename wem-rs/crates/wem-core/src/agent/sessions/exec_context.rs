@@ -15,7 +15,6 @@ use tokio::sync::broadcast;
 
 use wem_protocol::context::ContextPolicy;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::message::Role;
 
 use crate::agent::hooks::HookEngine;
 use crate::agent::provider::ModelRegistry;
@@ -70,7 +69,8 @@ impl ExecContext {
         Arc::new(move |actor: &str, event: SessionEvent| {
             let is_user_message = matches!(
                 (&event, actor),
-                (SessionEvent::Message { message, .. }, USER_ACTOR) if message.role == Role::User
+                (SessionEvent::Message { message }, USER_ACTOR)
+                    if message.source == wem_protocol::session::MessageSource::User
             );
             if is_user_message
                 && !materialized.load(std::sync::atomic::Ordering::Relaxed)

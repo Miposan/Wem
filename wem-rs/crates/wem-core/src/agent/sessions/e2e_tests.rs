@@ -48,7 +48,7 @@ impl Provider for MockProvider {
     async fn stream(
         &self,
         _system: &str,
-        messages: &[wem_protocol::message::Message],
+        messages: &[wem_protocol::message::ContextMessage],
         _tools: &[crate::agent::provider::ToolDef],
         _temperature: f32,
         _model: Option<&str>,
@@ -83,7 +83,7 @@ impl Provider for MockProvider {
     async fn complete(
         &self,
         _system: &str,
-        _messages: &[wem_protocol::message::Message],
+        _messages: &[wem_protocol::message::ContextMessage],
         _temperature: f32,
         _model: Option<&str>,
         _overrides: Option<&wem_protocol::provider::RequestOptions>,

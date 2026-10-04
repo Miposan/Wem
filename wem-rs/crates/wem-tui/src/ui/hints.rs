@@ -17,7 +17,7 @@ use ratatui::text::{Line, Span};
 
 use super::theme;
 use crate::app::config_form::ConfigStage;
-use crate::app::{App, AppPhase, AppView, ObserveTarget, OverlayKind};
+use crate::app::{App, AppPhase, AppView, Modal, ObserveTarget, OverlayKind};
 
 /// 一条提示：键 + 说明
 pub type Hint = (&'static str, &'static str);
@@ -32,6 +32,8 @@ const SESSION: &[Hint] = &[
     ("⇥", "切范围"),
     ("Esc", "关闭"),
 ];
+/// 会话删除的确认态（首次 d 之后）：再按 d 才真删——删除不可恢复
+const SESSION_CONFIRM: &[Hint] = &[("d", "确认删除"), ("其它键", "取消")];
 const MODEL: &[Hint] = &[("↑↓", "选择"), ("⏎", "切换"), ("Esc", "关闭")];
 const HELP: &[Hint] = &[("Esc/⏎/?", "关闭")];
 const HISTORY: &[Hint] = &[
@@ -71,6 +73,8 @@ pub(crate) const APPROVAL_ALLOW: Hint = ("y/⏎", "允许一次");
 pub(crate) const APPROVAL_ALWAYS_ALLOW: Hint = ("a", "始终允许");
 pub(crate) const APPROVAL_ALWAYS_DENY: Hint = ("d", "始终拒绝");
 pub(crate) const APPROVAL_DENY: Hint = ("n/Esc", "拒绝");
+/// 展开 / 收起完整参数（安全审查要能看全待批原文）
+pub(crate) const APPROVAL_FULL: Hint = ("⌃O", "完整参数");
 pub(crate) const APPROVAL_ABORT: Hint = ("⌃C", "中止本轮");
 
 pub(crate) const APPROVAL: &[Hint] = &[
@@ -78,13 +82,17 @@ pub(crate) const APPROVAL: &[Hint] = &[
     APPROVAL_ALWAYS_ALLOW,
     APPROVAL_ALWAYS_DENY,
     APPROVAL_DENY,
+    APPROVAL_FULL,
     APPROVAL_ABORT,
 ];
 
 /// 提问卡
 pub(crate) const QUESTION_SELECT: Hint = ("↑↓", "选择");
 pub(crate) const QUESTION_CONFIRM: Hint = ("⏎", "确认");
-pub(crate) const QUESTION_SKIP: Hint = ("Esc", "跳过");
+/// Esc 的语义是整批放弃（不是跳过单题）——提示与行为对齐
+pub(crate) const QUESTION_SKIP: Hint = ("Esc", "放弃作答");
+/// 多题时的题间切换（←→ / ⇥⇧⇥）
+pub(crate) const QUESTION_SWITCH: Hint = ("←→", "换题");
 /// 多选题专用（面板按 multi_select 条件显示）
 pub(crate) const QUESTION_TOGGLE: Hint = ("空格", "勾选");
 /// 自由文本输入态（「其它…」）：左右移编辑、回车提交、Esc 回到选项
@@ -93,11 +101,71 @@ pub(crate) const QUESTION_SUBMIT: Hint = ("⏎", "提交");
 pub(crate) const QUESTION_BACK: Hint = ("Esc", "返回");
 
 pub(crate) const QUESTION: &[Hint] = &[QUESTION_SELECT, QUESTION_CONFIRM, QUESTION_SKIP];
+/// 多选题的选择组（空格勾选）
+const QUESTION_MULTI: &[Hint] = &[
+    QUESTION_SELECT,
+    QUESTION_TOGGLE,
+    QUESTION_CONFIRM,
+    QUESTION_SKIP,
+];
+/// 多题：补「换题」；多题 + 多选
+const QUESTION_MANY: &[Hint] = &[
+    QUESTION_SELECT,
+    QUESTION_SWITCH,
+    QUESTION_CONFIRM,
+    QUESTION_SKIP,
+];
+const QUESTION_MULTI_MANY: &[Hint] = &[
+    QUESTION_SELECT,
+    QUESTION_TOGGLE,
+    QUESTION_SWITCH,
+    QUESTION_CONFIRM,
+    QUESTION_SKIP,
+];
+/// 自由文本输入态的键位组
+const QUESTION_EDIT_GROUP: &[Hint] = &[QUESTION_EDIT, QUESTION_SUBMIT, QUESTION_BACK];
+
+/// 按当前模态取提示表——**「谁收键谁出提示」的唯一判据**。
+///
+/// 此前 footer 按「modal 是不是 Some」二分成 overlay/context，而 overlay 只
+/// 按 picker.kind 查表：审批或提问挂起时 picker 没开、kind 是上一次浮层的
+/// 残留值，于是安全对话框正下方显示的是会话列表的键位（「d 删除」在审批里
+/// 实际是「始终拒绝」）。现在分派与按键路由读同一个 modal()
+pub(crate) fn for_modal(app: &App) -> &'static [Hint] {
+    match app.modal() {
+        Some(Modal::Picker) => overlay(app),
+        Some(Modal::Approval) => APPROVAL,
+        Some(Modal::Question) => question(app),
+        None => context(app),
+    }
+}
+
+/// 提问面板的提示组：输入态给编辑组，选项态按「多选 / 多题」四选一
+fn question(app: &App) -> &'static [Hint] {
+    let Some(q) = app.agent.pending_question.as_ref() else {
+        return QUESTION;
+    };
+    if q.typing {
+        return QUESTION_EDIT_GROUP;
+    }
+    match (q.multi_select(), q.questions.len() > 1) {
+        (true, true) => QUESTION_MULTI_MANY,
+        (true, false) => QUESTION_MULTI,
+        (false, true) => QUESTION_MANY,
+        (false, false) => QUESTION,
+    }
+}
 
 /// 浮层开着时的键位（浮层种类 + 配置表单的层）
 pub(crate) fn overlay(app: &App) -> &'static [Hint] {
     match app.picker.kind {
-        OverlayKind::Session => SESSION,
+        OverlayKind::Session => {
+            if app.picker.confirm_delete {
+                SESSION_CONFIRM
+            } else {
+                SESSION
+            }
+        }
         OverlayKind::Model => MODEL,
         OverlayKind::Help => HELP,
         OverlayKind::History => HISTORY,
@@ -162,8 +230,9 @@ pub(crate) fn context(app: &App) -> &'static [Hint] {
                 BUSY_QUEUED
             }
         }
-        AppPhase::WaitingPermission => APPROVAL,
-        AppPhase::WaitingQuestion => QUESTION,
+        // 等待审批 / 提问由 for_modal 先行分派（数据在则模态在，走不到这里）；
+        // 留空作兜底——真走到这步说明状态漂移，宁可不提示也不给错键位
+        AppPhase::WaitingPermission | AppPhase::WaitingQuestion => &[],
         AppPhase::Cancelling => CANCELLING,
     }
 }
@@ -211,6 +280,29 @@ mod tests {
                 "{name} 浮层没写怎么关"
             );
         }
+    }
+
+    /// 审批挂起时提示表按模态给（footer 曾借上次浮层的 kind 查成会话列表：
+    /// 安全对话框下写着「d 删除」，而 d 的实际语义是「始终拒绝」）
+    #[tokio::test]
+    async fn modal_hints_follow_the_modal() {
+        let mut app = crate::test_support::test_app().await;
+        app.agent.pending_permission_ctx = Some(crate::app::PendingPermissionCtx::new(
+            "shell_exec".into(),
+            serde_json::json!({}),
+            "需要确认".into(),
+            wem_protocol::permission::DecisionReason::Default,
+            vec![],
+        ));
+        let hints = for_modal(&app);
+        assert!(
+            hints.iter().any(|(k, _)| k.contains('y')),
+            "应给审批键位: {hints:?}"
+        );
+        assert!(
+            !hints.iter().any(|(k, _)| k.contains('⇥')),
+            "不该是会话列表的键位: {hints:?}"
+        );
     }
 
     /// 空闲给帮助入口、排队给取回入口、观察视图给终止入口、取消中给强制退出

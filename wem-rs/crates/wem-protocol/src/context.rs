@@ -60,18 +60,3 @@ pub enum CompactStatus {
     Pending,
 }
 
-/// 上下文条目：消息 + 来源（ContextManager 内存上下文的元素）。
-/// Message 本体保持纯净（给模型的信封，三协议投影零改动）；来源等治理
-/// 信息住在这层——组装、仲裁、截断、分账全程带来源操作，出口投影剥掉
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ViewedMessage {
-    pub message: crate::message::Message,
-    /// None = assistant（模型产出非输入）
-    pub source: Option<crate::session::MessageSource>,
-}
-
-impl ViewedMessage {
-    pub fn new(message: crate::message::Message, source: Option<crate::session::MessageSource>) -> Self {
-        Self { message, source }
-    }
-}

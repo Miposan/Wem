@@ -115,10 +115,9 @@ pub fn list_by_session(db: &Db, session_id: &str) -> Vec<BackgroundTaskRow> {
 mod tests {
     use super::*;
 
+    /// init_memory_db 已建全部表（含 background_tasks）
     fn mem_db() -> Db {
-        let db = crate::repo::init_memory_db();
-        // init_memory_db 已建全部表（含 background_tasks）
-        db
+        crate::repo::init_memory_db()
     }
 
     #[test]

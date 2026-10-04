@@ -15,14 +15,13 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use tokio::sync::{broadcast, Mutex};
 
-use wem_protocol::context::ViewedMessage;
 use wem_protocol::event::{AgentEvent, AgentState};
-use wem_protocol::message::{Message, Role};
+use wem_protocol::message::Message;
 use wem_protocol::permission::{ApprovalDecision, PermissionRule};
 use wem_protocol::session::{AgentConfig, AgentKind, MessageSource, UserContext};
 
 use crate::agent::runtime::loop_runner::PersistFn;
-use crate::agent::runtime::{AgentRuntime, DoneCallback};
+use crate::agent::runtime::{AgentRuntime, Delivered, Delivery, DoneCallback};
 
 use super::events::{SessionEvent, MAIN_ACTOR, USER_ACTOR};
 use super::exec_context::ExecContext;
@@ -256,77 +255,42 @@ impl Session {
             return Ok(());
         };
         let normalized_request_id = normalize_request_id(request_id);
-        let mut idempotent_retry = false;
-        // 忙时入队的结果：(队列条目 id, 排队位次, 模式)
-        let mut queued: Option<(String, usize, DeliveryMode)> = None;
+        // 幂等判定（只用户消息带 request_id）：已处理过 → 拒绝重复；
+        // 正在处理的同一条重试 → 放行（事件经全局通道广播，重试方订阅即可收到）
         {
-            let mut rt = runtime.lock().await;
-            if let Some(req_id) = normalized_request_id.as_deref()
-                && rt.is_request_processed(req_id)
-            {
-                return Err(StartChatError::DuplicateRequestId);
-            }
-            if matches!(rt.state, AgentState::Running | AgentState::WaitingApproval) {
-                if normalized_request_id.is_some()
-                    && normalized_request_id.as_deref() == rt.active_request_id()
-                {
-                    // request_id 相同的重试：幂等放行（事件经全局通道广播）
-                    idempotent_retry = true;
-                } else {
-                    let mode = delivery.unwrap_or_default();
-                    let id = uuid::Uuid::new_v4().simple().to_string();
-                    let position = rt.enqueue_input(mode, id.clone(), message.clone());
-                    queued = Some((id, position, mode));
+            let rt = runtime.lock().await;
+            if let Some(req_id) = normalized_request_id.as_deref() {
+                if rt.is_request_processed(req_id) {
+                    return Err(StartChatError::DuplicateRequestId);
                 }
-            } else {
-                rt.set_state(AgentState::Running);
-                rt.run_generation += 1;
-                rt.begin_request(normalized_request_id.clone());
-                // 新一轮：换全新的取消令牌（CancellationToken 一次取消即永久，
-                // 不换则上一轮 abort 的旧令牌会让本轮执行一起步就退出）
-                rt.cancel = tokio_util::sync::CancellationToken::new();
-                // abort 保留的 followUp 残留迁到 steer 队列头部（保持原序）：
-                // run 入口先排空——「排着的活等下次显式 send 时按序消费」
-                let mut leftovers = rt.claim_next_loop();
-                while let Some(input) = leftovers.pop() {
-                    rt.next_step_queue.push_front(input);
+                if rt.active_request_id() == Some(req_id) {
+                    return Ok(());
                 }
             }
-        }
-
-        if idempotent_retry {
-            return Ok(()); // 事件经全局通道广播，重试方订阅即可收到
-        }
-
-        // 入队路径：落 InputQueued 事件 + 广播排队提示（排空不单独广播——
-        // 消息会以正常 user 消息出现在流里）
-        if let Some((id, position, mode)) = queued {
-            // 队列可见性：先取文本（message 随后被 persist 消费），广播入队
-            // 事件——客户端据此维护排队列表，支持 Alt+↑ 回退编辑
-            let queued_text = message.text_content().unwrap_or_default().to_string();
-            let persist: PersistFn = self.exec.main_persist_fn(self.id.clone());
-            persist(USER_ACTOR, SessionEvent::InputQueued {
-                id: id.clone(),
-                delivery: mode,
-                message,
-            });
-            let hint = match mode {
-                DeliveryMode::Steer => "下一轮执行前生效",
-                DeliveryMode::FollowUp => "本任务结束后接续",
-            };
-            let _ = self.event_tx.send(AgentEvent::InputQueued { id, text: queued_text });
-            let _ = self.event_tx.send(AgentEvent::SystemNotice {
-                text: format!("已排队：第 {position} 位（{hint}）"),
-            });
-            return Ok(());
         }
 
         // 用户输入 = 重新参与：唤醒预算重置（新一轮对话开始）
         self.wake_budget
             .store(WAKE_BUDGET_DEFAULT, std::sync::atomic::Ordering::Release);
 
-        // 主 agent 的执行：无完成回调（run 结束即回 Idle）
-        AgentRuntime::run(runtime, self.id.clone(), Some(message), None).await;
+        // 唯一入口：忙闲由执行体判定——忙则入队（这里只补一条排队提示），
+        // 空闲则起一轮（run 结束即回 Idle，无完成回调）
+        let mode = delivery.unwrap_or_default();
+        let outcome = AgentRuntime::deliver(
+            &runtime,
+            &self.id,
+            Delivery { message, mode, request_id: normalized_request_id, on_done: None, wake: true },
+        )
+        .await;
+        if let Delivered::Queued(position) = outcome {
+            let hint = match mode {
+                DeliveryMode::Steer => "下一轮执行前生效",
+                DeliveryMode::FollowUp => "本任务结束后接续",
+            };
+            let _ = self.event_tx.send(AgentEvent::SystemNotice {
+                text: format!("已排队：第 {position} 位（{hint}）"),
+            });
+        }
         Ok(())
     }
 
@@ -362,7 +326,7 @@ impl Session {
             content.push(wem_protocol::message::ContentBlock::Image { path: p });
         }
         (!content.is_empty()).then_some(Message {
-            role: Role::User,
+            source: MessageSource::User,
             content,
         })
     }
@@ -404,11 +368,21 @@ impl Session {
     /// 会话本身——下一轮 start 会换新令牌，会话可继续用
     pub async fn abort(&self) {
         let runtime = self.runtime();
-        let mut rt = runtime.lock().await;
-        rt.cancel.cancel();
-        // 02 末节 abort 语义：清 steer（过时的即时纠正没有意义），
-        // followUp 保留（下次显式 send 时按序消费，不自动续跑）
-        rt.clear_next_step();
+        let cleared = {
+            let mut rt = runtime.lock().await;
+            rt.cancel.cancel();
+            // abort 语义：清「并入当前轮」的（过时的即时纠正没有意义），
+            // 留「等本轮结束」的（下次显式 send 时按序消费，不自动续跑）
+            rt.clear_next_step()
+        };
+        // 被清的条目逐条销账 + 广播：不销的话账本里仍是「已入队未投递」，
+        // 重启装载时会被重投——被主动丢弃的消息就复活了；不广播则
+        // 客户端的排队条永远挂着
+        let persist: PersistFn = self.exec.main_persist_fn(self.id.clone());
+        for id in cleared {
+            persist(MAIN_ACTOR, SessionEvent::InputClaimed { ids: vec![id.clone()] });
+            let _ = self.event_tx.send(AgentEvent::InputClaimed { id });
+        }
     }
 
     /// 会话内历史检索（/search；History::search 的实现接线到此）。
@@ -676,45 +650,32 @@ impl Session {
     /// 空闲：注入 + 起新执行。scheduled = 约定型触发（定时器），不受
     /// 连续唤醒预算管；自发型（任务完成）预算只数它
     pub async fn inject_and_start(&self, text: &str, source: MessageSource, scheduled: bool) {
+        use wem_protocol::session::DeliveryMode;
         let runtime = self.runtime();
-        // 一个动作两步：persist 落 session 流（真相先进账本）+ 内存侧入位
-        let msg = Message::user(text.to_string());
-        self.history().append(
-            "system",
-            &SessionEvent::Message { message: msg.clone(), source: Some(source) },
-        );
-        {
-            let mut rt = runtime.lock().await;
-            let idle = !matches!(rt.state, AgentState::Running | AgentState::WaitingApproval);
-            if idle {
-                // 唤醒预算：空闲时自发型通知连续唤醒到次数即停，只留注入
-                // 内容等下次用户输入——防自激循环（01 阶段七 dsh 的教训）；
-                // 约定型（scheduled）是设定时的承诺，不进预算
-                if !scheduled {
-                    let budget = self.wake_budget.fetch_update(
-                        std::sync::atomic::Ordering::AcqRel,
-                        std::sync::atomic::Ordering::Acquire,
-                        |b| (b > 0).then_some(b - 1),
-                    );
-                    if budget.is_err() {
-                        tracing::info!("连续唤醒预算用完，通知仅入队、不再唤醒");
-                        let mut cm = rt.context_manager.lock().await;
-                        cm.push_pending_notice(msg);
-                        return;
-                    }
-                }
-                rt.context_manager.lock().await.append_message(msg, Some(source));
-                rt.set_state(AgentState::Running);
-                rt.run_generation += 1;
-                rt.cancel = tokio_util::sync::CancellationToken::new();
-            } else {
-                // 忙：入队等边界（不 append——见方法注释）
-                rt.context_manager.lock().await.push_pending_notice(msg);
-                return;
-            }
+        // 唤醒预算：空闲时自发型通知连续唤醒到次数即停——防自激循环
+        //（01 阶段七 dsh 的教训）。预算耗尽仍要投递（内容不丢），只是不再
+        // 起新轮，等下次有人带动；约定型（scheduled）是设定时的承诺，不进预算
+        let wake = scheduled
+            || self
+                .wake_budget
+                .fetch_update(
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                    |b| (b > 0).then_some(b - 1),
+                )
+                .is_ok();
+        if !wake {
+            tracing::info!("连续唤醒预算用完，通知只入队、不唤醒");
         }
-        // 空闲：起新执行消化注入（无触发消息）
-        AgentRuntime::run(runtime, self.id.clone(), None, None).await;
+
+        let mut msg = Message::user(text.to_string());
+        msg.source = source;
+        AgentRuntime::deliver(
+            &runtime,
+            &self.id,
+            Delivery { message: msg, mode: DeliveryMode::FollowUp, request_id: None, on_done: None, wake },
+        )
+        .await;
     }
 
     // ─── 查询与设置 ──────────────────────────────────────────
@@ -726,11 +687,11 @@ impl Session {
         Ok(())
     }
 
-    /// 消息投影（session.get RPC 用）：从主 agent 的内存上下文取，剥掉来源标记
+    /// 消息投影（session.get RPC 用）：从主 agent 的消息窗口取
     pub async fn messages(&self) -> Vec<Message> {
         let runtime = self.runtime();
         let cm = runtime.lock().await.context_manager.clone();
-        cm.lock().await.context_messages()
+        cm.lock().await.window_messages()
     }
 
     /// 主 agent 当前配置快照（session.get 恢复用）：与落流里最后一条 Meta 一致，
@@ -820,7 +781,7 @@ impl Session {
         );
 
         // 初始上下文 = 任务指令
-        let initial_context = vec![ViewedMessage::new(Message::user(task.to_string()), Some(MessageSource::User))];
+        let initial_context = vec![Message::user(task.to_string())];
         let runtime = Arc::new(Mutex::new(self.build_sub_runtime(
             agent_id.clone(), config.clone(), initial_context,
         ).await));
@@ -835,7 +796,6 @@ impl Session {
         });
         sub_history.append(MAIN_ACTOR, &SessionEvent::Message {
             message: Message::user(task.to_string()),
-            source: Some(MessageSource::User),
         });
 
         // 登记：成员表 + agents 表
@@ -870,7 +830,7 @@ impl Session {
         &self,
         agent_id: String,
         config: AgentConfig,
-        initial_context: Vec<ViewedMessage>,
+        initial_context: Vec<Message>,
     ) -> AgentRuntime {
         let (sub_tx, _) = broadcast::channel(256);
         self.exec.forward_events(&self.id, Some(agent_id.clone()), &sub_tx);
@@ -891,17 +851,25 @@ impl Session {
 
     /// 给子 agent 起一个执行（spawn 出生 / 派活 / 唤醒后复用）。
     /// 跑完统一走 complete_sub_agent 回待机
+    /// 子 agent 一轮跑完的回调：回待机（Idle），不落定
+    fn sub_done_callback(self: &Arc<Self>, agent_id: &str) -> DoneCallback {
+        let session = self.clone();
+        let agent_id = agent_id.to_string();
+        Arc::new(move || {
+            let session = session.clone();
+            let agent_id = agent_id.clone();
+            Box::pin(async move { session.complete_sub_agent(&agent_id).await })
+        })
+    }
+
     async fn start_sub_loop(self: &Arc<Self>, runtime: &Arc<Mutex<AgentRuntime>>, agent_id: &str) {
-        let on_done: DoneCallback = {
-            let session = self.clone();
-            let agent_id = agent_id.to_string();
-            Arc::new(move || {
-                let session = session.clone();
-                let agent_id = agent_id.clone();
-                Box::pin(async move { session.complete_sub_agent(&agent_id).await })
-            })
-        };
-        AgentRuntime::run(runtime.clone(), self.id.clone(), None, Some(on_done)).await;
+        AgentRuntime::run(
+            runtime.clone(),
+            self.id.clone(),
+            None,
+            Some(self.sub_done_callback(agent_id)),
+        )
+        .await;
     }
 
     /// 子 agent 完成一轮任务：回待机（Idle），不落定。池语义下子 agent 是
@@ -919,9 +887,9 @@ impl Session {
             let Some(runtime) = self.agents.get(agent_id).and_then(|e| e.value().runtime.clone()) else { return };
             let cm = runtime.lock().await.context_manager.clone();
             let cm = cm.lock().await;
-            cm.context().iter().rev()
-                .find(|v| v.message.role == Role::Assistant)
-                .and_then(|v| v.message.text_content().map(str::to_string))
+            cm.window().iter().rev()
+                .find(|m| m.source == MessageSource::Assistant)
+                .and_then(|m| m.text_content().map(str::to_string))
                 .map(|t| crate::util::truncate_chars(t.trim(), 400))
                 .unwrap_or_else(|| "(无文本输出)".into())
         };
@@ -1082,11 +1050,8 @@ impl Session {
             workspace: self.workspace.clone(),
             main_agent: cp.config,
         });
-        for viewed in &cp.context {
-            sub_history.append(MAIN_ACTOR, &SessionEvent::Message {
-                message: viewed.message.clone(),
-                source: viewed.source,
-            });
+        for msg in &cp.context {
+            sub_history.append(MAIN_ACTOR, &SessionEvent::Message { message: msg.clone() });
         }
         // 登记 + 注册
         if let Some(db) = self.exec.db.as_ref() {
@@ -1177,41 +1142,50 @@ impl Session {
                 .ok_or_else(|| format!("子 agent {agent_id} 不存在"))?;
             entry.value().status.clone()
         };
-        // 事件入流（来源 User：主 agent 是子的任务发起者）
+        use wem_protocol::session::DeliveryMode;
+        // 统一入口投递：忙则入队等边界、空闲则起一轮。不再直插上下文——
+        // 直插会落进「tool_use 已落、tool_result 未落」的执行窗口，撞散配对
+        let on_done = Some(self.sub_done_callback(&agent_id));
         let msg = Message::user(text.to_string());
-        self.exec.history(&agent_id).append(MAIN_ACTOR, &SessionEvent::Message { message: msg.clone(), source: Some(MessageSource::User) });
 
         match status {
-            // 运行中：追加指令，执行下一轮看到（steer 语义）
+            // 运行中 / 等审批：入队，下一个 step 边界生效（steer 语义）
             AgentState::Running | AgentState::WaitingApproval => {
-                if let Some(rt) = self.agents.get(&agent_id).and_then(|e| e.value().runtime.clone()) {
-                    rt.lock().await.context_manager.lock().await.append_message(msg, Some(MessageSource::User));
-                }
+                let Some(runtime) = self.agents.get(&agent_id).and_then(|e| e.value().runtime.clone()) else {
+                    return Err(format!("子 agent {agent_id} 状态异常"));
+                };
+                AgentRuntime::deliver(
+                    &runtime,
+                    &self.id,
+                    Delivery { message: msg, mode: DeliveryMode::Steer, request_id: None, on_done, wake: true },
+                )
+                .await;
             }
-            // 待机：派活——注入 + 起执行
+            // 待机：派活——登记置忙后投递，空闲路径会起执行
             AgentState::Idle => {
                 let Some(runtime) = self.agents.get(&agent_id).and_then(|e| e.value().runtime.clone()) else {
                     return Err(format!("子 agent {agent_id} 状态异常"));
                 };
-                let cm = runtime.lock().await.context_manager.clone();
-                cm.lock().await.append_message(msg, Some(MessageSource::User));
                 if let Some(mut e) = self.agents.get_mut(&agent_id) {
                     e.value_mut().status = AgentState::Running;
                     e.value_mut().last_active = std::time::Instant::now();
                 }
                 self.rearm_sub_task(&agent_id, text).await;
-                self.start_sub_loop(&runtime, &agent_id).await;
+                AgentRuntime::deliver(
+                    &runtime,
+                    &self.id,
+                    Delivery { message: msg, mode: DeliveryMode::FollowUp, request_id: None, on_done, wake: true },
+                )
+                .await;
             }
-            // 休眠：唤醒——从 session_events 流重放（Meta 恢复 config + derive 恢复 context）重建 runtime
+            // 休眠：唤醒——从流重建 runtime（Meta 恢复配置 + 派生恢复窗口），
+            // 再走统一入口；指令经投递落流，不由这里预写
             AgentState::Hibernated => {
-                // 唤醒 = 从表实例化：最后一条 Meta 恢复配置，重放派生上下文
                 let history = self.exec.history(&agent_id);
                 let config = history.last_meta()
                     .map(|(_, cfg)| cfg)
                     .ok_or_else(|| "无 DB 或流无 Meta".to_string())?;
                 let viewed = history.derive_messages();
-                // 消息已在本函数开头写入子流，derive_messages 重放时已包含——
-                // 不再向内存上下文重复 append（重复则唤醒后同一条指令出现两次）
                 let runtime = Arc::new(Mutex::new(self.build_sub_runtime(
                     agent_id.clone(), config, viewed,
                 ).await));
@@ -1221,7 +1195,12 @@ impl Session {
                     e.value_mut().last_active = std::time::Instant::now();
                 }
                 self.rearm_sub_task(&agent_id, text).await;
-                self.start_sub_loop(&runtime, &agent_id).await;
+                AgentRuntime::deliver(
+                    &runtime,
+                    &self.id,
+                    Delivery { message: msg, mode: DeliveryMode::FollowUp, request_id: None, on_done, wake: true },
+                )
+                .await;
             }
             _ => {
                 return Err(format!("子 agent {agent_id} 状态异常（{:?}）", status));

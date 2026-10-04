@@ -6,20 +6,6 @@ use serde::{Deserialize, Serialize};
 use wem_protocol::message::Message;
 use wem_protocol::session::AgentConfig;
 
-/// loop 结束原因（崩溃恢复时合成 interrupted 闭合）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LoopEndReason {
-    /// 正常完成（模型不再调用工具）
-    Completed,
-    /// 进程中断（崩溃恢复合成 / daemon 被 kill）
-    Interrupted,
-    /// 用户主动取消（Ctrl+C / abort）
-    Aborted,
-    /// 执行错误终止（连续失败保护 / provider 不可用等）
-    Failed,
-}
-
 /// 后台执行单元的落定结局
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,27 +35,10 @@ pub enum SessionEvent {
         #[serde(default)]
         main_agent: AgentConfig,
     },
-    /// 一次执行开始（actor 列标明执行者）。
-    /// agent_id：哪个 agent 的 loop（None = 主 agent / 旧流）
-    LoopStart {
-        #[serde(default)]
-        agent_id: Option<String>,
-    },
-    /// 一次执行结束
-    LoopEnd {
-        reason: LoopEndReason,
-        #[serde(default)]
-        agent_id: Option<String>,
-    },
-    /// 对话消息（user / assistant；tool_use/tool_result 在 Message 内容块里）。
-    /// actor 列区分发言人（"user" 或 agent_id）。
-    /// source 是账本标注的输入来源（重放恢复后上下文仍知每条从哪来）；
-    /// None = assistant（模型产出非输入）。旧流无此字段（serde default），
-    /// 派生时按内容与 actor 归位
+    /// 对话消息（来源在 Message 自己身上；tool_use/tool_result 在内容块里）。
+    /// actor 列区分发言人（"user" 或 agent_id）
     Message {
         message: Message,
-        #[serde(default)]
-        source: Option<wem_protocol::session::MessageSource>,
     },
     /// 压缩投影标记：此前（该 agent 视角的）全部消息被摘要遮蔽。
     /// 不改写历史——原始事件永在盘上，派生时跳过被遮蔽段。
@@ -129,15 +98,11 @@ impl SessionEvent {
     /// 清空边界的事件类型名
     pub const CLEARED_TYPE_NAME: &str = "cleared";
     pub const MESSAGE_TYPE_NAME: &str = "message";
-    pub const LOOP_START_TYPE_NAME: &str = "loop_start";
-    pub const LOOP_END_TYPE_NAME: &str = "loop_end";
 
     /// 事件类型标识（存 type 列；Self::type_name 的逆）
     pub fn type_name(&self) -> &'static str {
         match self {
             Self::Meta { .. } => Self::META_TYPE_NAME,
-            Self::LoopStart { .. } => Self::LOOP_START_TYPE_NAME,
-            Self::LoopEnd { .. } => Self::LOOP_END_TYPE_NAME,
             Self::Message { .. } => Self::MESSAGE_TYPE_NAME,
             Self::CompactBoundary { .. } => "compact_boundary",
             Self::Cleared { .. } => "cleared",
@@ -168,16 +133,8 @@ mod tests {
             SessionEvent::META_TYPE_NAME,
         );
         assert_eq!(
-            SessionEvent::Message { message: Message::user("x"), source: None }.type_name(),
+            SessionEvent::Message { message: Message::user("x") }.type_name(),
             SessionEvent::MESSAGE_TYPE_NAME,
-        );
-        assert_eq!(
-            SessionEvent::LoopStart { agent_id: None }.type_name(),
-            SessionEvent::LOOP_START_TYPE_NAME,
-        );
-        assert_eq!(
-            SessionEvent::LoopEnd { reason: LoopEndReason::Completed, agent_id: None }.type_name(),
-            SessionEvent::LOOP_END_TYPE_NAME,
         );
         assert_eq!(
             SessionEvent::Cleared { agent_id: None }.type_name(),

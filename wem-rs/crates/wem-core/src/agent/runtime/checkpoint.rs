@@ -15,7 +15,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use wem_protocol::context::{ContextPolicy, ViewedMessage};
+use wem_protocol::context::ContextPolicy;
+use wem_protocol::message::Message;
 use wem_protocol::session::{AgentConfig, AgentKind, UserContext};
 
 use super::agent::{AgentRuntime, RuntimeDeps};
@@ -30,7 +31,7 @@ pub struct SubAgentCheckpoint {
     pub parent: Option<String>,
     pub config: AgentConfig,
     pub permission: PermissionEngine,
-    pub context: Vec<ViewedMessage>,
+    pub context: Vec<Message>,
     pub policy: ContextPolicy,
     pub user_context: UserContext,
 }
@@ -46,7 +47,7 @@ impl AgentRuntime {
             parent: self.parent.clone(),
             config: self.config.clone(),
             permission: permission.clone(),
-            context: cm.context().to_vec(),
+            context: cm.window().to_vec(),
             policy: cm.policy().clone(),
             user_context: cm.user_context().clone(),
         }
@@ -63,7 +64,7 @@ impl AgentRuntime {
         rt.kind = cp.kind;
         rt.parent = cp.parent;
         let mut cm = ContextManager::new(cp.policy);
-        cm.set_context(cp.context);
+        cm.set_window(cp.context);
         cm.set_user_context(cp.user_context);
         rt.context_manager = Arc::new(Mutex::new(cm));
         rt.permission = Arc::new(Mutex::new(cp.permission));

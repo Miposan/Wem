@@ -145,9 +145,9 @@ export async function listSessionSummaries(workspace?: string): Promise<SessionS
 
 /** 项目聚合列表（projects.list：按最近活跃倒序） */
 export async function listProjects(): Promise<
-  Array<import('./types').ChatRoom>
+  Array<import('./types').ProjectSummary>
 > {
-  const r = await wsClient.rpc<{ projects: Array<import('./types').ChatRoom> }>(
+  const r = await wsClient.rpc<{ projects: Array<import('./types').ProjectSummary> }>(
     'projects.list',
   )
   return r.projects ?? []

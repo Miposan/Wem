@@ -148,6 +148,8 @@ pub struct UserContext {
 pub enum MessageSource {
     /// 用户输入（含排队 steer/followUp 投递后并入的——来源是用户说的话）
     User,
+    /// 模型自己的产出（助手回复、工具调用）
+    Assistant,
     /// 工具执行结果（含子 agent 交回，将来同形态）
     ToolResult,
     /// 环境更新注入（不落流，注入区合成；此值仅组装视图内使用）
@@ -170,6 +172,7 @@ impl std::fmt::Display for MessageSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::User => "user",
+            Self::Assistant => "assistant",
             Self::ToolResult => "tool_result",
             Self::Environment => "environment",
             Self::Hook => "hook",

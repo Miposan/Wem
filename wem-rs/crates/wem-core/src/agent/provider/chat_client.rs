@@ -20,7 +20,7 @@ use reqwest::Client;
 use serde_json::{Value, json};
 
 use wem_protocol::provider::RequestOptions;
-use super::{ClientConfig, Message, Provider, ProviderError, Role, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
+use super::{ClientConfig, ContextMessage, Provider, ProviderError, Role, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
 
 /// Chat 兼容端点思考链的字段名（delta 解析与 assistant 回传共用）。
 /// deepseek/glm/kimi/qwen3 一致的事实标准——内建常量而非配置项，出现别名实现再加配置
@@ -85,7 +85,7 @@ impl ChatClient {
     /// OpenAI 约定：system 作为 messages 第一条；tool 结果用 role="tool"；
     /// assistant 工具调用用 tool_calls 数组；思考链按 CHAT_THINKING_FIELD 回传到
     /// assistant 消息顶层字段（工具轮不回传会被 400，见 message.rs 头注释）。
-    fn convert_messages(system: &str, messages: &[Message], vision: bool) -> Vec<Value> {
+    fn convert_messages(system: &str, messages: &[ContextMessage], vision: bool) -> Vec<Value> {
         let mut out = vec![json!({ "role": "system", "content": system })];
         for msg in messages {
             match msg.role {
@@ -211,7 +211,7 @@ impl ChatClient {
     async fn stream_chat(
         &self,
         system: &str,
-        messages: &[Message],
+        messages: &[ContextMessage],
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
@@ -299,7 +299,7 @@ impl ChatClient {
     async fn complete_chat(
         &self,
         system: &str,
-        messages: &[Message],
+        messages: &[ContextMessage],
         temperature: f32,
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
@@ -349,7 +349,7 @@ impl Provider for ChatClient {
     async fn stream(
         &self,
         system: &str,
-        messages: &[Message],
+        messages: &[ContextMessage],
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
@@ -361,7 +361,7 @@ impl Provider for ChatClient {
     async fn complete(
         &self,
         system: &str,
-        messages: &[Message],
+        messages: &[ContextMessage],
         temperature: f32,
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
@@ -579,7 +579,7 @@ mod tests {
     fn convert_thinking_roundtrip() {
         // 工具轮 assistant（含思考）→ 回传 reasoning_content 顶层字段（deepseek 官方规矩）
         use crate::agent::provider::ContentBlock;
-        let msgs = vec![Message {
+        let msgs = vec![ContextMessage {
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking { text: "需要先读文件".into() },
@@ -594,7 +594,7 @@ mod tests {
     #[test]
     fn image_projection_vision_on_off() {
         let path = crate::agent::provider::test_support::write_test_png("wem_test_chat.png");
-        let msgs = vec![Message {
+        let msgs = vec![ContextMessage {
             role: Role::User,
             content: vec![crate::agent::provider::ContentBlock::Image { path: path.clone() }],
         }];
@@ -613,14 +613,17 @@ mod tests {
     fn tool_result_image_split_to_user_message() {
         // 工具结果里的图片：文字进 role:tool（字符串），图拆相邻 user 消息发
         let path = crate::agent::provider::test_support::write_test_png("wem_test_chat_tool.png");
-        let msgs = vec![Message::tool_result_blocks(
-            "call_1",
-            vec![
-                crate::agent::provider::ContentBlock::Text { text: "(image: a.png, 0.1 KB)".into() },
-                crate::agent::provider::ContentBlock::Image { path: path.clone() },
-            ],
-            false,
-        )];
+        let msgs = vec![ContextMessage {
+            role: Role::User,
+            content: vec![crate::agent::provider::ContentBlock::ToolResult {
+                tool_use_id: "call_1".into(),
+                content: vec![
+                    crate::agent::provider::ContentBlock::Text { text: "(image: a.png, 0.1 KB)".into() },
+                    crate::agent::provider::ContentBlock::Image { path: path.clone() },
+                ],
+                is_error: false,
+            }],
+        }];
         let out = ChatClient::convert_messages("sys", &msgs, true);
         assert_eq!(out[1]["role"], "tool");
         assert_eq!(out[1]["tool_call_id"], "call_1");
@@ -634,7 +637,7 @@ mod tests {
         // 图片消息必须排在全部 tool 消息之后——OpenAI 严格校验 assistant(tool_calls)
         // 后紧跟 tool 消息，中间插 user 会 400
         let path = crate::agent::provider::test_support::write_test_png("wem_test_chat_multi.png");
-        let msgs = vec![Message {
+        let msgs = vec![ContextMessage {
             role: Role::User,
             content: vec![
                 ContentBlock::ToolResult {

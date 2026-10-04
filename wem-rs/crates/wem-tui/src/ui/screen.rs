@@ -17,7 +17,7 @@ use super::{
     approval, bands, chat, docs, footer, header, input, observe, picker, question, queue, selection,
     units,
 };
-use crate::app::{App, AppPhase, AppView, ObserveTarget};
+use crate::app::{App, AppView, ObserveTarget};
 
 /// Header 高度（1 行：猫图标 + 核心状态）
 pub const HEADER_H: u16 = 1;
@@ -42,16 +42,18 @@ pub fn render(f: &mut Frame, app: &mut App) {
         .min(area.height / 4)
         .max(3);
 
-    // 审批状态下输入区固定 3 行（两条横线 + 等待提示）
-    let input_h = if app.phase == AppPhase::WaitingPermission {
+    // 审批挂起时输入区固定 3 行（两条横线 + 等待提示）。判据是数据（审批
+    // 上下文在不在）——与 App::modal 同一份事实，phase 不再参与布局
+    let input_h = if app.agent.pending_permission_ctx.is_some() {
         3
     } else {
         input_h
     };
 
     // 提问面板：ask_user 等待作答时，底部托盘换成提问面板（贴在底部、不盖
-    // 历史——对标 Claude Code）。它顶替输入框的位置，历史到面板顶部为止
-    let question_active = app.phase == AppPhase::WaitingQuestion;
+    // 历史——对标 Claude Code）。它顶替输入框的位置，历史到面板顶部为止。
+    // 面板存续跟着 ctx 走（含「已作答待发」阶段）——ctx 在则面板在
+    let question_active = app.agent.pending_question.is_some();
     let panel_h: u16 = if question_active {
         // 传整块 area（含宽度）：面板高度随「其它」自由文本折行数变化，布局要看宽度
         question::height(app, area)
@@ -152,15 +154,15 @@ pub fn render(f: &mut Frame, app: &mut App) {
         picker::render(f, app);
     }
 
-    // 审批覆盖层：全屏卡片（覆盖在聊天区上方）
-    if app.phase == AppPhase::WaitingPermission {
+    // 审批覆盖层：全屏卡片（覆盖在聊天区上方）。判据是审批上下文——
+    // 与 App::modal / 输入框让位 / footer 提示同一份事实
+    if app.agent.pending_permission_ctx.is_some() {
         approval::render_approval_modal(f, app, area);
     }
 
-
     // 选区高亮与复制：跟随当前视图（主对话 / 观察的子 agent——各用自己
-    // 的选区和滚动；任务视图是纯文本流，无选区）。审批 modal 显示时跳过
-    if app.phase != AppPhase::WaitingPermission
+    // 的选区和滚动；任务视图是纯文本流，无选区）。审批卡片显示时跳过
+    if app.agent.pending_permission_ctx.is_none()
         && let Some(view) = app.active_view()
     {
         selection::apply_highlight(
@@ -200,7 +202,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::ObserveTarget;
+    use crate::app::{AppPhase, ObserveTarget};
     use crate::test_support::{CursorRecorder, test_app};
 
     /// 聚焦的输入框必须把光标交给终端——输入框有没有焦点，唯一的可见证据
@@ -247,11 +249,19 @@ mod tests {
         );
     }
 
-    /// 审批挂起时输入框不可编辑：此时终端光标应隐藏（按键归审批卡）
+    /// 审批挂起时输入框不可编辑：此时终端光标应隐藏（按键归审批卡）。
+    /// 挂起的事实源是审批上下文（App::modal 同一判据），phase 同步为之
     #[tokio::test]
     async fn approval_hides_input_cursor() {
         let mut app = test_app().await;
         app.phase = AppPhase::WaitingPermission;
+        app.agent.pending_permission_ctx = Some(crate::app::PendingPermissionCtx::new(
+            "shell_exec".into(),
+            serde_json::json!({}),
+            "需要确认".into(),
+            wem_protocol::permission::DecisionReason::Default,
+            vec![],
+        ));
         let mut terminal = ratatui::Terminal::new(CursorRecorder::new(80, 30)).unwrap();
         terminal.draw(|f| render(f, &mut app)).unwrap();
         assert!(!terminal.backend().visible(), "审批挂起时不该给输入光标");
@@ -317,6 +327,7 @@ mod tests {
             auto_resolution_ms: None,
             auto_resolve_at: None,
             interacted: false,
+            submitted: None,
         });
         app.phase = AppPhase::WaitingQuestion;
 
@@ -389,6 +400,7 @@ mod tests {
             auto_resolution_ms: None,
             auto_resolve_at: None,
             interacted: true,
+            submitted: None,
         });
         app.phase = AppPhase::WaitingQuestion;
 
@@ -468,6 +480,35 @@ mod tests {
         println!(
             "对话 {} 条 | 打字帧(缓存命中) {hit_ms:.2} ms | 重建帧(缓存未命中) {miss_ms:.2} ms",
             app.main.chat.entries.len()
+        );
+    }
+
+    /// 列表流式的稳定前缀探针：每项之首都是块边界，committed 应随每项推进——
+    /// 只认空行时整串列表没有边界，每帧全量重解析。
+    /// cargo test -p wem-tui streaming_list_prefix -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn streaming_list_prefix_cost() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Streaming;
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        term.draw(|f| render(f, &mut app)).unwrap();
+        let chunk = "- 这是一条列表项，中文内容，测试每帧成本。\n";
+        let (mut worst, mut total, mut n) = (0f64, 0f64, 0u32);
+        while app.main.chat.streaming_text.len() < 64 * 1024 {
+            app.main.chat.streaming_text.push_str(chunk);
+            let t = std::time::Instant::now();
+            term.draw(|f| render(f, &mut app)).unwrap();
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            worst = worst.max(ms);
+            total += ms;
+            n += 1;
+        }
+        println!(
+            "[L] 流式列表 64KB: 平均 {:.2} ms 最坏 {:.2} ms",
+            total / n as f64,
+            worst
         );
     }
 

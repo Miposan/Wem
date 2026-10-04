@@ -22,6 +22,8 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap},
 };
 
+use unicode_width::UnicodeWidthStr;
+
 use super::theme;
 
 /// 卡片里的一行键位：键带语义色（允许绿 / 拒绝红），说明用常色
@@ -96,29 +98,24 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     let details = msg_lines.collect::<Vec<_>>().join("\n");
 
     // 关键参数（命令 / 路径 / 补丁头）：用户盲批的最小信息——
-    // 审计的「弹窗只显示一句说明、看不到要跑什么」缺口的补齐
-    let key_arg: Option<(&'static str, String)> = ctx
-        .args
-        .get("command")
-        .and_then(|v| v.as_str())
-        .map(|c| ("命令", c.to_string()))
-        .or_else(|| {
-            ctx.args
-                .get("path")
-                .and_then(|v| v.as_str())
-                .map(|p| ("路径", p.to_string()))
-        })
-        .or_else(|| {
-            ctx.args.get("patch").and_then(|v| v.as_str()).map(|p| {
-                let head = p
+    // 审计的「弹窗只显示一句说明、看不到要跑什么」缺口的补齐。
+    // 键序与标签来自工具展示表（与卡片摘要同一份），补丁额外取「*** 」行作头
+    let key_arg: Option<(&'static str, String)> = {
+        use crate::app::tool_display::{key_arg, key_arg_label};
+        key_arg(&ctx.tool_name, &ctx.args).map(|(key, value)| {
+            let value = if key == "patch" {
+                value
                     .lines()
                     .find(|l| l.contains("*** "))
                     .unwrap_or("")
                     .trim()
-                    .to_string();
-                ("补丁", head)
-            })
-        });
+                    .to_string()
+            } else {
+                value.to_string()
+            };
+            (key_arg_label(key), value)
+        })
+    };
 
     // 风险与「为什么问」由服务端的决策原因派生——客户端不再按参数名猜一遍
     //（猜的那版：带 command/path 就标红，读文件也算「高危」；web_fetch 因为
@@ -151,8 +148,16 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     ]));
     lines.push(Line::raw(""));
 
-    // 关键参数（命令/路径/补丁头）：先于说明——盲批时最需要看到的东西
+    // 关键参数（命令/路径/补丁头）：先于说明——盲批时最需要看到的东西。
+    // 默认截到卡片宽；⌃O 展开后不截断，交给 Paragraph 的 wrap 按卡宽折行铺开。
+    // 预算按**显示宽度**扣标签（label.len() 是字节数，中文标签会多扣两列）
     if let Some((label, value)) = &key_arg {
+        let budget = content_width.saturating_sub(UnicodeWidthStr::width(*label) + 4);
+        let shown = if ctx.expanded {
+            value.clone()
+        } else {
+            super::text::truncate_width(value, budget)
+        };
         lines.push(Line::from(vec![
             Span::styled(
                 format!("  {label} "),
@@ -160,10 +165,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
                     .fg(theme::warning())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                super::text::truncate_width(value, content_width.saturating_sub(label.len() + 4)),
-                Style::default().fg(theme::text()),
-            ),
+            Span::styled(shown, Style::default().fg(theme::text())),
         ]));
         lines.push(Line::raw(""));
     }
@@ -192,19 +194,26 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
         lines.push(Line::raw(""));
     }
 
-    // 详情（截断到卡片宽度；行预算随终端高度缩——小终端优先保键位可见）
+    // 详情（截断到卡片宽度；行预算随终端高度缩——小终端优先保键位可见）。
+    // ⌃O 展开时给足行数且不截断
     if !details.is_empty() {
         lines.push(Line::from(Span::styled(
             "  详情",
             Style::default().fg(theme::subtle()),
         )));
-        let detail_budget = (area.height as usize).saturating_sub(18).clamp(2, 6);
+        let detail_budget = if ctx.expanded {
+            (area.height as usize).saturating_sub(12).max(6)
+        } else {
+            (area.height as usize).saturating_sub(18).clamp(2, 6)
+        };
         for line in details.lines().take(detail_budget) {
+            let shown = if ctx.expanded {
+                line.to_string()
+            } else {
+                super::text::truncate_width(line, content_width.saturating_sub(4))
+            };
             lines.push(Line::from(Span::styled(
-                format!(
-                    "    {}",
-                    super::text::truncate_width(line, content_width.saturating_sub(4))
-                ),
+                format!("    {shown}"),
                 Style::default().fg(theme::inactive()),
             )));
         }
@@ -225,12 +234,19 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     }
     let (k, d) = super::hints::APPROVAL_DENY;
     lines.push(hint_row(k, d, theme::error()));
+    let (k, d) = super::hints::APPROVAL_FULL;
+    lines.push(hint_row(k, d, theme::accent()));
     let (k, d) = super::hints::APPROVAL_ABORT;
     lines.push(hint_row(k, d, theme::subtle()));
 
     // 卡片高度按内容行数定（上下边框 2 + 内边距 2；此前写死 8 行会把
-    // details 与键位提示裁掉）；上限留 4 行终端余量
-    let card_h = (lines.len() as u16 + 4).min(area.height.saturating_sub(4));
+    // details 与键位提示裁掉）；上限留 4 行终端余量。⌃O 展开时给足高度，
+    // 让折行的命令原文有地方铺开
+    let card_h = if ctx.expanded {
+        area.height.saturating_sub(4)
+    } else {
+        (lines.len() as u16 + 4).min(area.height.saturating_sub(4))
+    };
     let card_x = area.x + (area.width.saturating_sub(card_w)) / 2;
     let card_y = area.y + (area.height.saturating_sub(card_h)) / 2;
     let card_area = Rect {

@@ -44,11 +44,11 @@ use wem_protocol::session::MessageSource;
 use crate::agent::provider::ModelRegistry;
 use crate::agent::permission::PermissionEngine;
 
-use crate::agent::provider::{ContentBlock, Message, ProviderError, Role, StreamEvent, TokenUsage};
+use crate::agent::provider::{ContentBlock, Message, ProviderError, StreamEvent, TokenUsage};
 use crate::agent::provider::retry::{self, RetryPolicy};
 use wem_protocol::event::{AgentEvent, Phase, AgentState};
 
-use crate::agent::sessions::events::{SessionEvent, LoopEndReason};
+use crate::agent::sessions::events::SessionEvent;
 use crate::agent::sessions::{MAIN_ACTOR, USER_ACTOR};
 use crate::agent::tools::{ToolRegistry, ToolResult};
 use super::tool_executor::ToolCallOutcome;
@@ -317,8 +317,8 @@ impl AgentLoop {
 
         let session_id = self.session_id.clone();
         {
-            // 入口排空（start_chat 迁入的 followUp 残留 / 竞态窗口里入队的
-            // steer）：先于本条消息落位，保持「排队的在前、新说的在后」时序。
+            // 入口排空（空闲起轮时队列里积压的条目 / 竞态窗口里入队的）：
+            // 先于本条消息落位，保持「排队的在前、新说的在后」时序。
             // 运行中新入队的由 step 边界排空处理
             let drained = { self.runtime.lock().await.claim_next_step() };
             self.persist_queued_inputs(drained).await;
@@ -353,23 +353,18 @@ impl AgentLoop {
                                 text: format!("[hook context] {ctx}"),
                             }];
                             content.extend(msg.content);
-                            Message { role: msg.role, content }
+                            Message { source: msg.source, content }
                         }
                         None => msg,
                     }
                 } else {
                     msg
                 };
-                (self.persist_fn)(USER_ACTOR, SessionEvent::Message {
-                    message: msg.clone(),
-                    source: Some(MessageSource::User),
-                });
-                self.context_manager.lock().await.append_message(msg, Some(MessageSource::User));
+                (self.persist_fn)(USER_ACTOR, SessionEvent::Message { message: msg.clone() });
+                self.context_manager.lock().await.append_message(msg);
             }
             self.runtime.lock().await.set_state(AgentState::Running);
         }
-        (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopStart { agent_id: self.agent_id.clone() });
-
         self.advance_phase(&mut phase, Phase::PreparingStep)?;
 
         // 不限执行步数：靠"模型不再调用工具"结束（编码 agent 不设硬上限）。
@@ -386,7 +381,6 @@ impl AgentLoop {
         let mut budget_used = 0u64;
         loop {
             if self.cancel.is_cancelled() {
-                (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Aborted, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
                 self.stats.record_cancelled();
@@ -423,7 +417,6 @@ impl AgentLoop {
                     match retry {
                         Ok(output) => output,
                         Err(e) => {
-                            (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
                             self.advance_phase(&mut phase, Phase::Failed)?;
                             return Err(self.fail_session(e).await);
                         }
@@ -441,12 +434,11 @@ impl AgentLoop {
                         content_blocks.push(ContentBlock::Text { text });
                     }
                     let msg = Message {
-                        role: crate::agent::provider::Role::Assistant,
+                        source: MessageSource::Assistant,
                         content: content_blocks,
                     };
-                    (self.persist_fn)(MAIN_ACTOR, SessionEvent::Message { message: msg.clone(), source: None });
-                    self.context_manager.lock().await.append_message(msg, None);
-                    (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
+                    (self.persist_fn)(MAIN_ACTOR, SessionEvent::Message { message: msg.clone() });
+                    self.context_manager.lock().await.append_message(msg);
                     self.advance_phase(&mut phase, Phase::Failed)?;
                     return Err(self.fail_session(AgentError::ProviderError(
                         "网络中断：本次已生成的内容已保留，回复「继续」可接续".to_string(),
@@ -467,14 +459,12 @@ impl AgentLoop {
                     match self.stream_model_response(&retry_input).await {
                         Ok(output) => output,
                         Err(e2) => {
-                            (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
                             self.advance_phase(&mut phase, Phase::Failed)?;
                             return Err(self.fail_session(e2).await);
                         }
                     }
                 }
                 Err(e) => {
-                    (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
                     self.advance_phase(&mut phase, Phase::Failed)?;
                     return Err(self.fail_session(e).await);
                 }
@@ -489,7 +479,6 @@ impl AgentLoop {
                 if !output.tool_calls.is_empty() {
                     self.persist_cancelled_tool_results(&output.tool_calls).await;
                 }
-                (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Aborted, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
                 self.stats.record_cancelled();
@@ -513,7 +502,6 @@ impl AgentLoop {
             if let Some(cap) = budget_tokens
                 && budget_used > cap
             {
-                (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Failed)?;
                 return Err(self.fail_session(AgentError::ProviderError(format!(
                     "已到会话 token 预算上限（{cap}）：本轮暂停。调大 wem.json 的 budget_tokens 或开新会话"
@@ -533,9 +521,9 @@ impl AgentLoop {
             self.maybe_schedule_compact(&input.provider, &input.model).await;
 
             if output.tool_calls.is_empty() {
-                // 终止判定（02 末节排空点 2）：followUp 队列非空则不结算——
-                // 取全部作为新输入继续跑（按序），RunSettled 等两队列皆空才发
-                let follows = { self.runtime.lock().await.claim_next_loop() };
+                // 终止判定（第二个投递点）：「等本轮结束」的条目非空则不结算——
+                // 取全部作为新输入继续跑（按序），RunSettled 等队列空才发
+                let follows = { self.runtime.lock().await.claim_next_turn() };
                 if !follows.is_empty() {
                     self.persist_queued_inputs(follows).await;
                     continue;
@@ -562,14 +550,11 @@ impl AgentLoop {
                             if stop_denials <= MAX_STOP_DENIALS {
                                 // 强制继续：理由作为新输入并入
                                 let msg = Message::user(format!("[stop hook] {reason}"));
-                                (self.persist_fn)(USER_ACTOR, SessionEvent::Message {
-                                    message: msg.clone(),
-                                    source: Some(MessageSource::User),
-                                });
+                                (self.persist_fn)(USER_ACTOR, SessionEvent::Message { message: msg.clone() });
                                 self.context_manager
                                     .lock()
                                     .await
-                                    .append_message(msg, Some(MessageSource::User));
+                                    .append_message(msg);
                                 continue;
                             }
                             let _ = self.event_tx.send(AgentEvent::SystemNotice {
@@ -578,7 +563,6 @@ impl AgentLoop {
                         }
                     }
                 }
-                (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Completed, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Completed)?;
                 self.finish_completed().await;
                 self.stats.record_completed();
@@ -656,7 +640,6 @@ impl AgentLoop {
             if consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES {
                 // 先把失败结果落库（模型能"看到"为什么失败），再终止
                 self.persist_tool_results(results).await;
-                (self.persist_fn)(MAIN_ACTOR, SessionEvent::LoopEnd { reason: LoopEndReason::Failed, agent_id: self.agent_id.clone() });
                 self.advance_phase(&mut phase, Phase::Failed)?;
                 return Err(self.fail_session(
                     AgentError::ProviderError(format!(
@@ -957,14 +940,11 @@ impl AgentLoop {
         }
 
         let msg = Message {
-            role: crate::agent::provider::Role::Assistant,
+            source: MessageSource::Assistant,
             content: content_blocks,
         };
-        (self.persist_fn)(MAIN_ACTOR, SessionEvent::Message {
-            message: msg.clone(),
-            source: None, // assistant：模型产出非输入
-        });
-        self.context_manager.lock().await.append_message(msg, None);
+        (self.persist_fn)(MAIN_ACTOR, SessionEvent::Message { message: msg.clone() });
+        self.context_manager.lock().await.append_message(msg);
     }
 
     /// 中断补配对：流式输出被取消时，assistant 消息里的 tool_use 可能已经
@@ -980,12 +960,9 @@ impl AgentLoop {
                 is_error: true,
             })
             .collect();
-        let msg = Message { role: Role::User, content };
-        (self.persist_fn)(MAIN_ACTOR, SessionEvent::Message {
-            message: msg.clone(),
-            source: Some(MessageSource::ToolResult),
-        });
-        self.context_manager.lock().await.append_message(msg, Some(MessageSource::ToolResult));
+        let msg = Message { source: MessageSource::ToolResult, content };
+        (self.persist_fn)(MAIN_ACTOR, SessionEvent::Message { message: msg.clone() });
+        self.context_manager.lock().await.append_message(msg);
     }
 
     async fn persist_tool_results(&self, results: Vec<ToolCallOutcome>) {
@@ -1004,12 +981,9 @@ impl AgentLoop {
             })
             .collect();
         {
-            let msg = Message { role: Role::User, content };
-            (self.persist_fn)(MAIN_ACTOR, SessionEvent::Message {
-                message: msg.clone(),
-                source: Some(MessageSource::ToolResult),
-            });
-            self.context_manager.lock().await.append_message(msg, Some(MessageSource::ToolResult));
+            let msg = Message { source: MessageSource::ToolResult, content };
+            (self.persist_fn)(MAIN_ACTOR, SessionEvent::Message { message: msg.clone() });
+            self.context_manager.lock().await.append_message(msg);
         }
         // 每个结果发事件：summary 是工具给的界面摘要（客户端只管画），
         // result_summary 是截断的内容（16KB 上限覆盖 apply_patch 的完整 diff；
@@ -1076,29 +1050,19 @@ impl AgentLoop {
         ordered
     }
 
-    /// 排空排队的输入（steer / followUp 的消费点）：每条走正常 user 消息
-    /// 路径（落流 + 进内存上下文），再落 InputClaimed 对账 + **广播销账**。
-    /// 广播与手动取回（Session::dequeue_input）一致：客户端据此清掉排队区——
-    /// 此前只落流不广播，界面上的排队条永不消失，与「已消费」的事实不符
-    async fn persist_queued_inputs(&self, inputs: Vec<crate::agent::runtime::QueuedInput>) {
-        if inputs.is_empty() {
-            return;
-        }
-        let ids: Vec<String> = inputs.iter().map(|i| i.id.clone()).collect();
+    /// 投递排队的输入（待投递队列的消费点）：每条走正常 user 消息路径
+    ///（落流 + 进消息窗口），**逐条销账**（InputClaimed）并广播。
+    /// 逐条而不是批量：批量销账在中途崩溃时整批都算「未销」，重启重投，
+    /// 已落流的那条会重复出现一次。广播与手动取回（Session::dequeue_input）
+    /// 一致：客户端据此清掉排队区
+    async fn persist_queued_inputs(&self, inputs: Vec<crate::agent::runtime::PendingMessage>) {
         for input in inputs {
-            // 入队时消息已构造完整（含多模态附件块）——排空直接落流
-            let msg = input.message;
-            (self.persist_fn)(USER_ACTOR, SessionEvent::Message {
-                message: msg.clone(),
-                source: Some(MessageSource::User),
-            });
-            self.context_manager
-                .lock()
-                .await
-                .append_message(msg, Some(MessageSource::User));
-        }
-        (self.persist_fn)(MAIN_ACTOR, SessionEvent::InputClaimed { ids: ids.clone() });
-        for id in ids {
+            let crate::agent::runtime::PendingMessage { id, message, .. } = input;
+            // 入队时消息已构造完整（含多模态附件块）——投递直接落流
+            (self.persist_fn)(USER_ACTOR, SessionEvent::Message { message: message.clone() });
+            self.context_manager.lock().await.append_message(message);
+            // 落流之后再销账：中途崩溃时未销的重投、已销的不重投
+            (self.persist_fn)(MAIN_ACTOR, SessionEvent::InputClaimed { ids: vec![id.clone()] });
             let _ = self.event_tx.send(AgentEvent::InputClaimed { id });
         }
     }

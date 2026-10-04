@@ -12,7 +12,7 @@ import { useProjectStore } from '@/stores/projectStore'
 import { useAgentStore } from '@/stores/agentStore'
 import { showOpenDialog, isElectron } from '@/api/fs'
 import { listProjects } from '@/api/agent'
-import type { ChatRoom } from '@/api/types'
+import type { ProjectSummary } from '@/api/types'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 /** 取路径最后一段作为显示名（兼容 Windows 与 Unix 分隔符） */
@@ -38,7 +38,7 @@ export function WorkspaceBar() {
   const dir = useProjectStore((s) => s.dir)
   const switchProject = useAgentStore((s) => s.switchProject)
   const [open, setOpen] = useState(false)
-  const [projects, setProjects] = useState<ChatRoom[]>([])
+  const [projects, setProjects] = useState<ProjectSummary[]>([])
 
   // 打开时拉项目聚合（会话产生的目录，按最近活跃倒序）
   useEffect(() => {
@@ -57,7 +57,7 @@ export function WorkspaceBar() {
 
   // 列表里看不到当前目录（还没会话）时，头部补一条「当前目录」
   const currentMissing = dir && !projects.some((p) => p.workspace === dir)
-  const currentEntry: ChatRoom | null =
+  const currentEntry: ProjectSummary | null =
     currentMissing && dir ? { workspace: dir, session_count: 0, last_active: '' } : null
 
   return (
@@ -131,7 +131,7 @@ function ProjectRow({
   current,
   onPick,
 }: {
-  p: ChatRoom
+  p: ProjectSummary
   current: boolean
   onPick: () => void
 }) {

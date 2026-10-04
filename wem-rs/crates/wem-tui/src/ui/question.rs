@@ -312,8 +312,9 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
             )));
         }
 
-        // 键位行（与 footer 同源）：输入态给「回车提交 / Esc 返回」，选项态给
-        // 选择 / 确认 / 跳过（多选补「空格 勾选」）；末尾按需接自动解决倒计时
+        // 键位行（与 footer 同源）：已作答待发时只报「正在提交」；输入态给
+        // 「回车提交 / Esc 返回」，选项态给选择 / 确认 / 跳过（多选补勾选）；
+        // 末尾按需接自动解决倒计时
         let mut hint: Vec<Span> = Vec::new();
         let mut push = |key: &str, desc: &str, color: ratatui::style::Color| {
             if !hint.is_empty() {
@@ -328,7 +329,15 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
                 Style::default().fg(theme::text()),
             ));
         };
-        if typing {
+        if q.submitted.is_some() {
+            // 面板存续到发送完成（成功才消失、失败退回作答态）；这期间不接受编辑
+            hint.push(Span::styled(
+                " 正在提交…",
+                Style::default()
+                    .fg(theme::warning())
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else if typing {
             let (k, d) = super::hints::QUESTION_EDIT;
             push(k, d, theme::accent());
             let (k, d) = super::hints::QUESTION_SUBMIT;
@@ -340,6 +349,10 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
             push(k1, d1, theme::accent());
             if question.multi_select {
                 let (k, d) = super::hints::QUESTION_TOGGLE;
+                push(k, d, theme::accent());
+            }
+            if q.questions.len() > 1 {
+                let (k, d) = super::hints::QUESTION_SWITCH;
                 push(k, d, theme::accent());
             }
             let (k2, d2) = super::hints::QUESTION_CONFIRM;

@@ -480,6 +480,27 @@ impl DocsState {
         }
     }
 
+    /// 在光标处插入一段文本（粘贴用）：换行归一后一次插入，光标落到末尾。
+    /// 与逐字符的 insert_char 结果一致，但长文本不必每字符重扫一遍全文
+    pub fn insert_text(&mut self, text: &str) {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        if normalized.is_empty() {
+            return;
+        }
+        let pos = self.edit_pos();
+        self.edit_text.insert_str(pos, &normalized);
+        self.edit_version += 1;
+        let newlines = normalized.matches('\n').count();
+        if newlines > 0 {
+            self.edit_line += newlines;
+            let tail = normalized.rsplit('\n').next().unwrap_or("");
+            self.edit_col = tail.chars().count();
+        } else {
+            self.edit_col += normalized.chars().count();
+        }
+        self.clamp_scroll_to_cursor();
+    }
+
     /// Enter：在光标处拆行
     fn split_line(&mut self) {
         self.insert_char('\n');

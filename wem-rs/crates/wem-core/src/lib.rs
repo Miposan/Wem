@@ -9,5 +9,6 @@ pub mod audio;
 pub mod knowledge;
 pub mod config;
 pub mod error;
+pub mod project;
 pub mod repo;
 pub mod util;

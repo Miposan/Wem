@@ -13,6 +13,7 @@ use crate::ui::markdown::ParsedMarkdown;
 use wem_protocol::event::AgentEvent;
 
 use super::scroll::ScrollState;
+use super::tool_display::{is_coalescable_tool, is_edit_tool, key_arg};
 
 /// 对话条目（对齐 TUI 的 ChatEntry）
 #[derive(Debug, Clone)]
@@ -66,20 +67,6 @@ pub enum ToolCallStatus {
     Running,
     Done,
     Error,
-}
-
-/// 编辑类工具：改动类结果，卡片默认展开显示（对标 Claude Code 编辑调用直接展示变更）。
-/// apply_patch 出 diff、file_write 出整文件——两个都是写盘动作，判定要一致
-pub fn is_edit_tool(name: &str) -> bool {
-    matches!(name, "apply_patch" | "file_write")
-}
-
-/// 可折叠成组的工具：只读的**信息收集类**（读文件 / 搜索 / 列目录 / 抓网页）。
-/// 执行类（shell_exec）与写入类**不成组**——它们各自是一个明确动作，折成
-/// 「Running ×2」「Edited ×2」会把「到底在跑什么 / 改了哪个文件」藏起来，用户得
-/// 点开才知道。对标 Codex：只对读取类做 coalescing，命令逐条可见
-fn is_coalescable_tool(name: &str) -> bool {
-    matches!(name, "file_read" | "grep" | "glob" | "web_fetch")
 }
 
 /// idx 处的卡所属的「同类工具组」：相邻（中间无其他条目）、同名、数量 ≥2
@@ -565,7 +552,7 @@ impl ChatState {
             AgentEvent::ToolCallBegin { id, name, args } => {
                 // 参数摘要与恢复会话时的重建共用一份（summarize_args）——
                 // 两套写法会让同一张卡在 /resume 前后显示成两个样子
-                let summary = summarize_args(args);
+                let summary = summarize_args(name, args);
                 self.finalize_streaming();
                 self.push_entry(ChatEntry::ToolCard {
                     id: id.clone(),
@@ -783,20 +770,17 @@ pub fn args_description(args: &serde_json::Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// 工具调用参数的展示摘要：优先取最有信息量的那个键（命令 / 路径 / 查询…），
-/// 取不到再退回整个 JSON。**实时投影与恢复会话重建共用这一份**——两套写法
-/// 会让同一张卡在 /resume 前后显示成两个样子
-pub fn summarize_args(args: &serde_json::Value) -> String {
+/// 工具调用参数的展示摘要：按工具展示表取最有信息量的那个键（命令 / 路径 /
+/// 查询…），取不到再退回整个 JSON。**实时投影与恢复会话重建共用这一份**——
+/// 两套写法会让同一张卡在 /resume 前后显示成两个样子
+pub fn summarize_args(name: &str, args: &serde_json::Value) -> String {
     // 模型偶发发 null args（协议异常）：摘要显示空，不让 "(null)" 上屏
     if args.is_null() {
         return String::new();
     }
-    if let Some(obj) = args.as_object() {
-        for key in &["command", "path", "file_path", "query", "pattern", "url"] {
-            if let Some(v) = obj.get(*key).and_then(|v| v.as_str()) {
-                return crate::ui::text::truncate_width(v, 60);
-            }
-        }
+    // 关键参数键来自工具展示表（与审批卡同一份，键序只有一处定义）
+    if let Some((_, v)) = key_arg(name, args) {
+        return crate::ui::text::truncate_width(v, 60);
     }
     crate::ui::text::truncate_width(&args.to_string(), 60)
 }

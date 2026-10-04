@@ -95,6 +95,9 @@ pub const AUDIO_CONFIG_WRITE: &str = "audio.config.write";
 
 pub const PROJECTS_LIST: &str = "projects.list";
 pub const SERVER_INFO: &str = "server.info";
+/// 工作区信息（项目名 + git 分支/脏数）：客户端展示用。采集在内核做一份，
+/// 客户端不自己跑 git
+pub const WORKSPACE_INFO: &str = "workspace.info";
 
 /// daemon 支持的全部方法名。一致性测试拿它逐条核对路由——客户端只用其中
 /// 一部分（另一半是给桌面端 / Web 端 / 将来的扩展留的），但每一个都必须能
@@ -152,6 +155,7 @@ pub const ALL: &[&str] = &[
     AUDIO_CONFIG_WRITE,
     PROJECTS_LIST,
     SERVER_INFO,
+    WORKSPACE_INFO,
 ];
 
 }
@@ -211,7 +215,8 @@ mod tests {
             .iter()
             .any(|p| m.starts_with(p))
                 || *m == PROJECTS_LIST
-                || *m == SERVER_INFO;
+                || *m == SERVER_INFO
+                || *m == WORKSPACE_INFO;
             assert!(known_prefix, "没有归属前缀: {m}");
         }
         // 复数前缀不能被单数前缀吃掉：`sessions.create` 必须先进 sessions 组

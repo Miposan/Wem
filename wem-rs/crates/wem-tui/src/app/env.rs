@@ -5,8 +5,8 @@ use std::path::PathBuf;
 pub struct EnvInfo {
     pub model: String,
     pub working_dir: PathBuf,
-    /// 项目名（工作目录的项目根 basename；启动解析一次——header 每帧
-    /// 重算会持续在渲染热路径上做文件系统遍历）
+    /// 项目名（工作目录的项目根 basename）。由内核采集后回填（workspace.info），
+    /// 渲染只读它——不在渲染热路径上做文件系统遍历
     pub project_name: String,
     pub git_branch: Option<String>,
     pub git_dirty: u32,
@@ -23,20 +23,20 @@ pub struct EnvInfo {
 }
 
 impl EnvInfo {
+    /// `ws` 由内核采集（workspace.info RPC）——项目名与 git 状态的唯一来源，
+    /// 客户端不自己跑 git、不自己遍历目录找项目根
     pub fn new(
         model: String,
         working_dir: PathBuf,
-        git_branch: Option<String>,
-        git_dirty: u32,
+        ws: wem_protocol::project::WorkspaceInfo,
         theme_name: String,
     ) -> Self {
-        let project_name = wem_protocol::project::project_name(&working_dir);
         Self {
             model,
             working_dir,
-            project_name,
-            git_branch,
-            git_dirty,
+            project_name: ws.name,
+            git_branch: ws.git_branch,
+            git_dirty: ws.git_dirty,
             total_input_tokens: 0,
             total_output_tokens: 0,
             context_used: 0,

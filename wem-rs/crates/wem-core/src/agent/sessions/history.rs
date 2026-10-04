@@ -2,14 +2,12 @@
 //!
 //! 一条流 = session_events 表里键相同的全部行，键：主会话是会话 id、
 //! 子 agent 是它自己的 id。会话里发生过的一切都记在这里——配置（Meta）、
-//! 每轮执行的边界（LoopStart/End）、对话消息（含工具调用与思考链，
-//! 它们是消息的内容块）、压缩边界。重放可重建一切：上下文、配置、
-//! 存档。写入只经 append 一条路。
+//! 对话消息（含工具调用与思考链，它们是消息的内容块）、压缩边界。
+//! 重放可重建一切：上下文、配置、存档。写入只经 append 一条路。
 //!
 //! 从表实例化（重放）与持久化（追加）都归这个对象；SQL 细节在
 //! repo/session_repo（数据库方言层），这里只表达「一条流」的行为。
 
-use wem_protocol::context::ViewedMessage;
 use wem_protocol::message::Message;
 use wem_protocol::session::AgentConfig;
 
@@ -46,7 +44,7 @@ impl History {
 
     /// 从表实例化（重放之一）：派生上下文——消息视图 + 来源标注。
     /// 恢复会话、唤醒子 agent 都用它重建内存上下文；坏流按空上下文走
-    pub fn derive_messages(&self) -> Vec<ViewedMessage> {
+    pub fn derive_messages(&self) -> Vec<Message> {
         let Some(db) = self.db.as_ref() else { return Vec::new() };
         let conn = crate::repo::init::lock_db(db);
         crate::repo::session_repo::derive_messages(&conn, &self.key).unwrap_or_default()

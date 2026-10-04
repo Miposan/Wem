@@ -206,7 +206,13 @@ pub async fn run(
         }
         // 自动解决窗口到点（用户未答）：按下标 0 自动提交，再走下面统一发送
         app.maybe_auto_resolve_question();
-        if app.agent.pending_question_answer.is_some() {
+        // 已作答待发：判据是 ctx 自己的 submitted（答案与面板同一份数据）
+        if app
+            .agent
+            .pending_question
+            .as_ref()
+            .is_some_and(|q| q.submitted.is_some())
+        {
             app.send_pending_question().await;
         }
         if app.picker.pending_resume.is_some() {

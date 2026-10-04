@@ -25,8 +25,10 @@ use crate::agent::provider::ModelRegistry;
 use crate::agent::runtime::loop_runner::{AgentLoop, PersistFn};
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::ToolRegistry;
-use wem_protocol::context::{ContextPolicy, ViewedMessage};
+use crate::agent::sessions::events::{SessionEvent, USER_ACTOR};
+use wem_protocol::context::ContextPolicy;
 use wem_protocol::event::{AgentEvent, AgentState};
+use wem_protocol::message::Message;
 use wem_protocol::session::{AgentConfig, AgentKind};
 
 const MAX_RECENT_REQUEST_IDS: usize = 128;
@@ -44,13 +46,59 @@ pub struct PendingQuestion {
     pub tx: tokio::sync::oneshot::Sender<Vec<wem_protocol::event::QuestionAnswer>>,
 }
 
-/// 排队中的输入（02 末节：steer = 下个 step 并入，followUp = 下个 loop 续跑）
+/// 待投递的消息：内容 + 投递时机（来源长在消息自己身上）。
+/// 三种来源共用这一条队列，投递点只有一个（step 边界）。
+/// 设计见 docs/04-agent-loop/08-pending-messages.md
 #[derive(Debug, Clone)]
-pub struct QueuedInput {
-    /// 入队事件（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
+pub struct PendingMessage {
+    /// 入队账（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
     pub id: String,
-    /// 完整消息（含多模态附件块——入队时就已构造好，排空直接落流）
+    /// 完整消息（含多模态附件块——入队时就已构造好，投递直接落流）
     pub message: wem_protocol::message::Message,
+    /// 最早什么时候能投递
+    pub timing: DeliveryTiming,
+}
+
+/// 一次投递请求：要投的消息 + 它的投递参数
+pub struct Delivery {
+    /// 完整消息（含多模态附件块——入队时就已构造好，投递直接落流）
+    pub message: wem_protocol::message::Message,
+    /// 投递档位：并入当前轮 / 等本轮结束
+    pub mode: wem_protocol::session::DeliveryMode,
+    /// 用户请求的幂等键（仅用户消息带；起轮时记账用）
+    pub request_id: Option<String>,
+    /// 起轮后的完成回调（子 agent 回待机用；主 agent 无）
+    pub on_done: Option<DoneCallback>,
+    /// 空闲时要不要起一轮。false = 只入队（如唤醒预算耗尽的通知：
+    /// 内容不丢，等下次有人带动）
+    pub wake: bool,
+}
+
+/// 投递结果：调用方据此决定要不要提示用户「已排队」
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivered {
+    /// 忙：已入队，等投递边界（位次 1-based）
+    Queued(usize),
+    /// 空闲：已起一轮（这条随本轮带上）
+    Started,
+}
+
+/// 投递时机：这条消息最早什么时候能进窗口
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryTiming {
+    /// 并入当前轮：下一个 step 边界
+    NextStep,
+    /// 等本轮结束：模型不再要工具时；队列非空就续跑
+    NextTurn,
+}
+
+impl From<wem_protocol::session::DeliveryMode> for DeliveryTiming {
+    fn from(mode: wem_protocol::session::DeliveryMode) -> Self {
+        match mode {
+            wem_protocol::session::DeliveryMode::Steer => Self::NextStep,
+            wem_protocol::session::DeliveryMode::FollowUp => Self::NextTurn,
+        }
+    }
 }
 
 /// AgentRuntime 的执行依赖——起 loop 需要的外部资源（构造时注入）。
@@ -96,11 +144,9 @@ pub struct AgentRuntime {
     pub pending_approval: Option<PendingApproval>,
     /// 当前等待回答的提问（ask_user）
     pub pending_question: Option<PendingQuestion>,
-    /// 排队输入（忙时投递）：steer 队列在 step 边界并入本轮，
-    /// followUp 队列在 loop 终止判定时续跑。排队与出队各自落事件
-    ///（InputQueued / InputClaimed），崩溃恢复靠重放
-    pub next_step_queue: std::collections::VecDeque<QueuedInput>,
-    pub next_loop_queue: std::collections::VecDeque<QueuedInput>,
+    /// 待投递队列（忙时投递）：一条队列，条目自带投递时机。
+    /// 排队与投递各自落账（InputQueued / InputClaimed），崩溃恢复靠重放
+    pub pending: std::collections::VecDeque<PendingMessage>,
     /// 当前轮的取消令牌（每轮 start 时替换；abort 只取消当前轮）
     pub cancel: CancellationToken,
     /// 会话级生命周期令牌：后台维护任务（后台压缩等）挂它。与 cancel 的
@@ -126,7 +172,7 @@ impl AgentRuntime {
     pub fn new(
         config: AgentConfig,
         global_policy: &ContextPolicy,
-        initial_context: Vec<ViewedMessage>,
+        initial_context: Vec<Message>,
         session_cancel: CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
@@ -134,7 +180,7 @@ impl AgentRuntime {
         let policy = config.context_policy.clone()
             .unwrap_or_else(|| global_policy.clone());
         let mut cm = ContextManager::new(policy);
-        cm.set_context(initial_context);
+        cm.set_window(initial_context);
         let context_manager = Arc::new(Mutex::new(cm));
         Self {
             id: "main".to_string(),
@@ -146,8 +192,7 @@ impl AgentRuntime {
             state: AgentState::Idle,
             pending_approval: None,
             pending_question: None,
-            next_step_queue: std::collections::VecDeque::new(),
-            next_loop_queue: std::collections::VecDeque::new(),
+            pending: std::collections::VecDeque::new(),
             cancel: CancellationToken::new(),
             session_cancel,
             deps,
@@ -165,7 +210,7 @@ impl AgentRuntime {
         parent: String,
         config: AgentConfig,
         global_policy: &ContextPolicy,
-        initial_context: Vec<ViewedMessage>,
+        initial_context: Vec<Message>,
         session_cancel: CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
@@ -232,45 +277,121 @@ impl AgentRuntime {
 
     pub fn set_state(&mut self, state: AgentState) { self.state = state; }
 
-    /// 入队（忙时投递）：返回排队位次（1-based；「已排队：第 N 位」提示用）
-    pub fn enqueue_input(
+    /// 唯一入口：收下一条待投递的消息。先入队，再看自身状态——
+    /// 空闲就把它（连同队列积压）随新一轮带上；忙就挂着，等投递边界。
+    ///
+    /// 判忙闲在这里、不在调用方：调用方（会话）只管校验与路由。
+    /// 入队与投递各自落账（InputQueued / InputClaimed），崩溃恢复靠重放。
+    /// 见 docs/04-agent-loop/08-pending-messages.md
+    pub async fn deliver(
+        runtime: &Arc<Mutex<Self>>,
+        session_id: &str,
+        delivery: Delivery,
+    ) -> Delivered {
+        let Delivery { message, mode, request_id, on_done, wake } = delivery;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let text = message.text_content().unwrap_or_default().to_string();
+        let (start_now, position) = {
+            let mut rt = runtime.lock().await;
+            let position = rt.enqueue(mode.into(), id.clone(), message.clone());
+            let busy = matches!(rt.state, AgentState::Running | AgentState::WaitingApproval);
+            if !busy && wake {
+                // 空闲：队列里积压的条目比这条更早，一起提前到本轮
+                rt.promote_all_to_next_step();
+                rt.set_state(AgentState::Running);
+                rt.run_generation += 1;
+                // 幂等对账键（只用户消息有）：忙时入队不碰它，
+                // 起轮才记——「正在处理的请求」是轮一级的事实
+                rt.begin_request(request_id);
+                // 新一轮换全新的取消令牌（一次取消即永久，不换则上一轮
+                // abort 的旧令牌会让本轮执行一起步就退出）
+                rt.cancel = tokio_util::sync::CancellationToken::new();
+            }
+            (!busy && wake, position)
+        };
+
+        // 入队账 + 可见性广播：客户端据此维护排队区（支持回退编辑）。
+        // 空闲路径也走同一笔账——「入队」与「投递」是两次独立的事实
+        {
+            let rt = runtime.lock().await;
+            (rt.deps.persist_fn)(USER_ACTOR, SessionEvent::InputQueued {
+                id: id.clone(),
+                delivery: mode,
+                message,
+            });
+            let _ = rt.deps.event_tx.send(AgentEvent::InputQueued { id, text });
+        }
+
+        if start_now {
+            Self::run(runtime.clone(), session_id.to_string(), None, on_done).await;
+            Delivered::Started
+        } else {
+            Delivered::Queued(position)
+        }
+    }
+
+    /// 收下一条待投递的消息：入队，返回排队位次（1-based；「已排队：第 N 位」提示用）
+    pub fn enqueue(
         &mut self,
-        delivery: wem_protocol::session::DeliveryMode,
+        timing: DeliveryTiming,
         id: String,
         message: wem_protocol::message::Message,
     ) -> usize {
-        let q = match delivery {
-            wem_protocol::session::DeliveryMode::Steer => &mut self.next_step_queue,
-            wem_protocol::session::DeliveryMode::FollowUp => &mut self.next_loop_queue,
-        };
-        q.push_back(QueuedInput { id, message });
-        q.len()
+        self.pending.push_back(PendingMessage { id, message, timing });
+        self.pending.len()
     }
 
-    /// 排空 steer 队列（step 边界，组装之前）
-    /// 撤回一条排队输入（按 id；steer 与 followUp 两个队列都找）
-    pub fn dequeue(&mut self, id: &str) -> Option<QueuedInput> {
-        for q in [&mut self.next_step_queue, &mut self.next_loop_queue] {
-            if let Some(pos) = q.iter().position(|x| x.id == id) {
-                return q.remove(pos);
+    /// 撤回一条排队输入（按 id）
+    pub fn dequeue(&mut self, id: &str) -> Option<PendingMessage> {
+        let pos = self.pending.iter().position(|x| x.id == id)?;
+        self.pending.remove(pos)
+    }
+
+    /// 取走「并入当前轮」的条目（step 边界；其余保持原序留在队列）
+    pub fn claim_next_step(&mut self) -> Vec<PendingMessage> {
+        self.claim_if(|t| t == DeliveryTiming::NextStep)
+    }
+
+    /// 取走「等本轮结束」的条目（本轮终止判定；非空则不结算、续跑）
+    pub fn claim_next_turn(&mut self) -> Vec<PendingMessage> {
+        self.claim_if(|t| t == DeliveryTiming::NextTurn)
+    }
+
+    /// 按档位取件：命中的按序取走，其余保持原序留下
+    fn claim_if(&mut self, take: impl Fn(DeliveryTiming) -> bool) -> Vec<PendingMessage> {
+        let mut taken = Vec::new();
+        let mut rest = std::collections::VecDeque::new();
+        for item in self.pending.drain(..) {
+            if take(item.timing) { taken.push(item) } else { rest.push_back(item) }
+        }
+        self.pending = rest;
+        taken
+    }
+
+    /// 空闲起新轮前调用：把队列里积压的条目全部提前到「下一个 step 边界」——
+    /// 它们比刚进来的这条更早，随本轮一起被消费（abort 保留的条目据此
+    /// 在下次显式 send 时按序生效）
+    pub fn promote_all_to_next_step(&mut self) {
+        for item in self.pending.iter_mut() {
+            item.timing = DeliveryTiming::NextStep;
+        }
+    }
+
+    /// abort 清理：「并入当前轮」的条目作废（过时的即时纠正没有意义），
+    /// 返回被清条目的 id 供调用方**逐条销账**；「等本轮结束」的保留——
+    /// 等下次显式 send 时按序消费，不自动续跑
+    pub fn clear_next_step(&mut self) -> Vec<String> {
+        let mut cleared = Vec::new();
+        let mut rest = std::collections::VecDeque::new();
+        for item in self.pending.drain(..) {
+            if item.timing == DeliveryTiming::NextStep {
+                cleared.push(item.id);
+            } else {
+                rest.push_back(item);
             }
         }
-        None
-    }
-
-    pub fn claim_next_step(&mut self) -> Vec<QueuedInput> {
-        self.next_step_queue.drain(..).collect()
-    }
-
-    /// 排空 followUp 队列（loop 终止判定；非空则不结算、续跑）
-    pub fn claim_next_loop(&mut self) -> Vec<QueuedInput> {
-        self.next_loop_queue.drain(..).collect()
-    }
-
-    /// abort 清理（02 末节 abort 语义）：过时的即时纠正没有意义，清空 steer；
-    /// followUp 保留——拼着的话等下次显式 send 时按序消费，不自动续跑
-    pub fn clear_next_step(&mut self) {
-        self.next_step_queue.clear();
+        self.pending = rest;
+        cleared
     }
 
     pub fn begin_request(&mut self, request_id: Option<String>) { self.active_request_id = request_id; }

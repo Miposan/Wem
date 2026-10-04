@@ -6,12 +6,10 @@
 
 use rusqlite::{params, Connection};
 
-use wem_protocol::context::ViewedMessage;
 use wem_protocol::message::{ContentBlock, Message};
 use wem_protocol::session::{AgentConfig, MessageSource, SessionSummary};
 
-use crate::agent::sessions::events::{SessionEvent, LoopEndReason};
-use crate::repo::Db;
+use crate::agent::sessions::events::SessionEvent;
 
 /// 事件行（读出形态；data 已解析为 SessionEvent）
 pub struct EventRow {
@@ -268,13 +266,11 @@ pub fn search_messages(conn: &Connection, session_id: &str, query: &str, limit: 
 /// 取最新 compact_boundary，其摘要作为头部，之前的消息全部跳过，
 /// 之后的消息原样输出。tool 配对不变量由写入侧保证（boundary 只落在配对完整边界）。
 /// 派生带来源的消息视图（重放 + 折叠规则；恢复时喂给 ContextManager）。
-/// 旧流（无 source 字段）按语义归位：内容含 tool_result 块 → ToolResult；
-/// actor=system 的旧环境更新消息跳过（环境现为注入区，现场重采语义本就对）；
-/// 其余 → User
+/// 从消息流派生出这个视角的消息窗口：应用压缩/清空边界，跳过环境消息
 pub fn derive_messages(
     conn: &Connection,
     session_id: &str,
-) -> Result<Vec<ViewedMessage>, rusqlite::Error> {
+) -> Result<Vec<Message>, rusqlite::Error> {
     let events = load_events(conn, session_id)?;
     // 最新的一条「边界」决定重放起点：压缩边界（摘要 + 保留尾部）或清空边界
     //（什么都没有，从头来）
@@ -285,29 +281,23 @@ pub fn derive_messages(
         )
     });
     let mut out = Vec::new();
-    let push = |out: &mut Vec<ViewedMessage>, r: &EventRow| {
-        if let SessionEvent::Message { message, source } = &r.event {
-            let source = match source {
-                Some(s) => Some(*s),
-                // assistant 无来源是正常形态（模型产出非输入），不进旧流归位
-                None if message.role == wem_protocol::message::Role::Assistant => None,
-                None => Some(classify_legacy(message, r)),
-            };
-            if source == Some(MessageSource::Environment) {
-                return; // 旧环境消息：跳过（注入区现场重采）
+    let push = |out: &mut Vec<Message>, r: &EventRow| {
+        if let SessionEvent::Message { message } = &r.event {
+            if message.source == MessageSource::Environment {
+                return; // 环境消息不进窗口（注入区现场重采）
             }
-            out.push(ViewedMessage::new(message.clone(), source));
+            out.push(message.clone());
         }
     };
     match boundary {
         Some(idx) => {
             match &events[idx].event {
                 SessionEvent::CompactBoundary { summary, retained_tail, .. } => {
-                    out.push(ViewedMessage::new(summary.clone(), Some(MessageSource::Compact)));
+                    let mut summary = summary.clone();
+                    summary.source = MessageSource::Compact;
+                    out.push(summary);
                     // 保留尾部来自事件（boundary 之前的尾部消息无法从账本顺序区分）
-                    for msg in retained_tail {
-                        out.push(ViewedMessage::new(msg.clone(), None));
-                    }
+                    out.extend(retained_tail.iter().cloned());
                 }
                 // 清空边界：前面全部作废，从这里往后重放
                 SessionEvent::Cleared { .. } => {}
@@ -324,17 +314,6 @@ pub fn derive_messages(
         }
     }
     Ok(out)
-}
-
-/// 旧流消息的来源归位（无 source 字段的事件）
-fn classify_legacy(message: &Message, row: &EventRow) -> MessageSource {
-    if message.content.iter().any(|b| matches!(b, ContentBlock::ToolResult { .. })) {
-        MessageSource::ToolResult
-    } else if row.actor.as_deref() == Some("system") {
-        MessageSource::Environment
-    } else {
-        MessageSource::User
-    }
 }
 
 /// 是否已物化（索引行存在 = 有历史）
@@ -385,13 +364,13 @@ pub fn list_session_summaries(
 
 /// 项目聚合（projects.list）：distinct workspace + 会话数 + 最近活跃，按活跃倒序。
 /// 全局会话（workspace 为空串）不参与——项目 = 有归属目录的会话活动。
-pub fn list_projects(conn: &Connection) -> Result<Vec<wem_protocol::project::ChatRoom>, rusqlite::Error> {
+pub fn list_projects(conn: &Connection) -> Result<Vec<wem_protocol::project::ProjectSummary>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT workspace, COUNT(*), MAX(updated_at) FROM sessions \
          WHERE workspace != '' GROUP BY workspace ORDER BY MAX(updated_at) DESC",
     )?;
     let rows = stmt.query_map([], |row| {
-        Ok(wem_protocol::project::ChatRoom {
+        Ok(wem_protocol::project::ProjectSummary {
             workspace: row.get(0)?,
             session_count: row.get::<_, i64>(1)? as u64,
             last_active: row.get(2)?,
@@ -407,42 +386,6 @@ pub fn delete_session(conn: &Connection, session_id: &str) -> Result<(), rusqlit
     Ok(())
 }
 
-// ─── 崩溃修复 ────────────────────────────────────────────────────
-
-/// 启动时修复：会话内有 loop_start 无配对 loop_end → 追加合成 loop_end(interrupted)。
-/// 保证事件流语义闭合（每轮 loop 有始有终）。
-pub fn repair_unclosed_turns(db: &Db) {
-    let conn = crate::repo::init::lock_db(db);
-    let orphan: Vec<String> = match conn.prepare(
-        "SELECT DISTINCT e.session_id FROM session_events e
-         WHERE e.type = ?1
-           AND NOT EXISTS (
-             SELECT 1 FROM session_events t
-             WHERE t.session_id = e.session_id AND t.seq > e.seq AND t.type = ?2
-           )",
-    ) {
-        Ok(mut stmt) => stmt
-            .query_map(
-                params![SessionEvent::LOOP_START_TYPE_NAME, SessionEvent::LOOP_END_TYPE_NAME],
-                |row| row.get(0),
-            )
-            .map(|rows| rows.filter_map(|r| r.ok()).collect())
-            .unwrap_or_default(),
-        Err(_) => return,
-    };
-    for session_id in orphan {
-        let now = crate::util::now_iso();
-        let _ = append(
-            &conn,
-            &session_id,
-            Some("system"),
-            &SessionEvent::LoopEnd { reason: LoopEndReason::Interrupted, agent_id: None },
-            &now,
-        );
-        tracing::warn!("会话 {session_id} 有未闭合 loop，已合成 interrupted 收尾");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,10 +396,7 @@ mod tests {
     fn cleared_boundary_resets_replay() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let msg = |text: &str| SessionEvent::Message {
-            message: Message::user(text),
-            source: None,
-        };
+        let msg = |text: &str| SessionEvent::Message { message: Message::user(text) };
         append(&conn, "s1", Some("user"), &msg("清空前的话"), "t").unwrap();
         append(
             &conn,
@@ -471,7 +411,7 @@ mod tests {
         let derived = derive_messages(&conn, "s1").unwrap();
         assert_eq!(derived.len(), 1, "只该剩清空之后那条: {derived:?}");
         assert_eq!(
-            derived[0].message.text_content(),
+            derived[0].text_content(),
             Some("清空后的话"),
             "清空边界之前的消息不能重放回来"
         );

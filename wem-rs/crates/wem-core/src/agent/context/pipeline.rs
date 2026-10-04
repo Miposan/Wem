@@ -9,8 +9,7 @@
 //! 内存上下文（cm.context）是治理对象，全程带来源操作；
 //! 出口投影剥掉来源，Vec<Message> 给模型。
 
-use wem_protocol::context::ViewedMessage;
-use wem_protocol::message::Message;
+use wem_protocol::message::{ContextMessage, Message, Role};
 use wem_protocol::session::MessageSource;
 
 use super::{AssembledContext, AssembleRequest, ContextManager};
@@ -33,7 +32,7 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
     // 过期结果（快照后发生过其他折叠）应用会被守卫拒绝，只记日志
     let mut compact_applied = false;
     if let Some(outcome) = cm.take_pending_compact() {
-        if cm.apply_compact_to_context(&outcome) {
+        if cm.apply_compact_to_window(&outcome) {
             persist(MAIN_ACTOR, SessionEvent::CompactBoundary {
                 agent_id: None,
                 summary: outcome.summary.clone(),
@@ -48,31 +47,20 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
         }
     }
 
-    // ── ⓪′ 排干忙时排队的通知 ────────────────────────────────────
-    // 忙时到达的通知进了队列（push_pending_notice：直接 append 会插进
-    // tool_use 与 tool_result 之间破坏配对）；step 边界天然配对完整，
-    // 与压缩应用同一个安全点，在这里落位
-    let drained_notices = cm.take_pending_notices();
-    if !drained_notices.is_empty() {
-        for v in drained_notices {
-            cm.append_message(v.message, v.source);
-        }
-    }
-
     // ── ③ 预算预判（hard 线同步兜底）：估算超阈值 → 先压再组 ──────
     // 压缩需要 provider；模型未注册（None）时跳过压缩，其余照常组装
     if let Some(provider) = provider.as_ref() {
         loop {
-            let estimated: u32 = cm.context().iter().map(|v| super::estimate_tokens(std::slice::from_ref(&v.message))).sum();
+            let estimated: u32 = cm.window().iter().map(|m| super::estimate_tokens(std::slice::from_ref(m))).sum();
             let threshold = (cm.max_context_tokens() as f32 * cm.policy().compact_threshold) as u32;
             if estimated <= threshold {
                 break;
             }
-            let before = cm.context().len();
+            let before = cm.window().len();
             // 压缩失败（消息太少/摘要失败/超时）：保持现状带现状走——
             // 下面的 after >= before 检查兜底防死循环
             let _ = cm.compact(MAIN_ACTOR, provider.as_ref(), &model, &persist).await;
-            if cm.context().len() >= before {
+            if cm.window().len() >= before {
                 break; // 压缩无进展：带现状走，避免死循环
             }
         }
@@ -83,7 +71,7 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
     // 变化 → 注入区（ViewedMessage{source:Environment}，不落流——
     // 环境是当前状态不是历史事实，旧值没有理由占账本）
     let mut environment_section = String::new();
-    let mut inject: Vec<ViewedMessage> = Vec::new();
+    let mut inject: Vec<Message> = Vec::new();
     if cm.policy().include_environment {
         let env = super::collect_environment(&agent_config.working_dir, &user_context).await;
         match cm.observe_environment(&env) {
@@ -91,17 +79,17 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
                 environment_section = format!("\n\n{}", env.initial_section());
             }
             super::EnvironmentDelta::Changed(update) => {
-                inject.push(ViewedMessage::new(
-                    Message::user(update),
-                    Some(MessageSource::Environment),
-                ));
+                inject.push(Message {
+                    source: MessageSource::Environment,
+                    content: vec![wem_protocol::message::ContentBlock::Text { text: update }],
+                });
             }
             super::EnvironmentDelta::Unchanged => {}
         }
     }
 
     // ── 组装视图：内存上下文 + 注入区（全程带来源）─────────────────
-    let mut viewed: Vec<ViewedMessage> = cm.context().to_vec();
+    let mut viewed: Vec<Message> = cm.window().to_vec();
     viewed.extend(inject);
 
     // 组装出口验证（作用于发送视图，不改内存上下文）：截断超长
@@ -132,11 +120,22 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
     if compact_applied {
         cm.record_compact_effect();
     }
-    let messages: Vec<Message> = viewed.into_iter().map(|v| v.message).collect();
+    let messages: Vec<ContextMessage> = viewed.into_iter().map(project).collect();
 
     AssembledContext {
         system,
         messages,
         tool_defs,
     }
+}
+
+/// 投影：把消息翻译成发给模型的形态——按来源查表定角色，来源剥掉。
+/// 换协议改的是协议客户端的序列化，不是这张表
+fn project(message: Message) -> ContextMessage {
+    let role = match message.source {
+        MessageSource::Assistant => Role::Assistant,
+        MessageSource::System => Role::System,
+        _ => Role::User,
+    };
+    ContextMessage { role, content: message.content }
 }

@@ -62,6 +62,9 @@ pub struct OverlayState {
     /// History 浮层过滤词（Ctrl+R；子串匹配，大小写不敏感）
     pub history_filter: String,
     pub pending_resume: Option<String>,
+    /// Session 浮层的删除确认态：首次 d 只进入确认（提示再按一次），第二击
+    /// 才真删——删除会话不可恢复，参考产品的会话选择器都要求确认
+    pub confirm_delete: bool,
     /// Session 浮层中按 d 删除的会话（tick 异步消费）
     pub pending_destroy: Option<String>,
     pub pending_resume_picker: bool,
@@ -91,6 +94,7 @@ impl OverlayState {
             filter: String::new(),
             history_filter: String::new(),
             pending_resume: None,
+            confirm_delete: false,
             pending_destroy: None,
             pending_resume_picker: false,
             pending_scope_reload: false,
@@ -109,11 +113,13 @@ impl OverlayState {
     pub fn open(&mut self, kind: OverlayKind) {
         self.kind = kind;
         self.open = true;
+        self.confirm_delete = false;
     }
 
     /// 关闭浮层（运行状态不动——浮层与「回复是否进行中」是两件事）
     pub fn close(&mut self) {
         self.open = false;
+        self.confirm_delete = false;
     }
 
     /// 过滤后的会话可见列表（filter 空 = 全部）
@@ -150,9 +156,145 @@ pub(crate) fn fuzzy_contains(haystack: &str, needle_lower: &str) -> bool {
     needle_lower.is_empty() || haystack.to_lowercase().contains(needle_lower)
 }
 
+/// 列表浮层的公共导航键：↑↓ / j/k 移动选中、字符进过滤词、Backspace 退格。
+/// 返回 true = 已消费（调用方只再处理自己特有的键：Enter / d / Tab / Esc…）。
+///
+/// 五个列表浮层（会话 / 历史 / 模型 / 快照 / 配置选择）此前各写一遍这套语义，
+/// 修饰键守卫与 typing 规则已经分叉——History 走了 ⌃ 守卫、Session 没走，
+/// ⌃D 删会话就是这么漏出来的。现在语义只在这里定义一次。
+///
+/// - filter 为 None 的浮层（模型 / 快照）没有可输入的地方，字符键落回调用方
+/// - reserved 是调用方保留的字符键（如会话浮层的 d 删除）：未在过滤输入时
+///   不进过滤词、交回调用方；正在过滤时它们照旧是普通字符
+pub fn list_nav_key(
+    key: crossterm::event::KeyEvent,
+    selected: &mut usize,
+    len: usize,
+    filter: Option<&mut String>,
+    reserved: &[char],
+) -> bool {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    // 未绑定的 ⌃/⌥ 组合不插入字符（主输入框同款守卫）
+    let bare = !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    // 过滤中（已有过滤词）时 j/k 让位为普通字符——否则含这两个字母的条目
+    // 永远搜不到
+    let typing = filter.as_deref().is_some_and(|f| !f.is_empty());
+    match key.code {
+        KeyCode::Up => {
+            *selected = selected.saturating_sub(1);
+            true
+        }
+        KeyCode::Down => {
+            if *selected + 1 < len {
+                *selected += 1;
+            }
+            true
+        }
+        KeyCode::Char('k') if bare && !typing => {
+            *selected = selected.saturating_sub(1);
+            true
+        }
+        KeyCode::Char('j') if bare && !typing => {
+            if *selected + 1 < len {
+                *selected += 1;
+            }
+            true
+        }
+        // 调用方保留的字符（如 d 删除）：未在过滤时交回调用方
+        KeyCode::Char(c) if bare && !typing && reserved.contains(&c) => false,
+        KeyCode::Backspace => match filter {
+            Some(f) => {
+                f.pop();
+                *selected = 0;
+                true
+            }
+            None => false,
+        },
+        KeyCode::Char(_) if !bare => true, // 组合键到此为止，不落进过滤词
+        KeyCode::Char(c) => match filter {
+            Some(f) => {
+                f.push(c);
+                *selected = 0;
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::fuzzy_contains;
+    use super::{fuzzy_contains, list_nav_key};
+
+    /// 公共列表导航：↑↓ 夹紧、无过滤词时字符交回、有过滤词时进词、
+    /// 保留键（d）交回、⌃ 组合不插入
+    #[test]
+    fn list_nav_key_covers_common_semantics() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut sel = 0usize;
+        assert!(list_nav_key(KeyEvent::from(KeyCode::Down), &mut sel, 3, None, &[]));
+        assert_eq!(sel, 1);
+        assert!(list_nav_key(KeyEvent::from(KeyCode::Up), &mut sel, 3, None, &[]));
+        assert_eq!(sel, 0);
+        assert!(
+            list_nav_key(KeyEvent::from(KeyCode::Up), &mut sel, 3, None, &[]),
+            "首项上移不越界、仍算消费"
+        );
+        assert_eq!(sel, 0);
+
+        // 没有过滤词的列表：字符键交回调用方
+        assert!(!list_nav_key(
+            KeyEvent::from(KeyCode::Char('x')),
+            &mut sel,
+            3,
+            None,
+            &[]
+        ));
+
+        // 有过滤词：字符进词、选中归零
+        let mut filter = String::new();
+        sel = 2;
+        assert!(list_nav_key(
+            KeyEvent::from(KeyCode::Char('a')),
+            &mut sel,
+            3,
+            Some(&mut filter),
+            &['d']
+        ));
+        assert_eq!((filter.as_str(), sel), ("a", 0));
+        // 保留键 d：未在过滤时交回调用方；已在过滤时它是普通字符
+        let mut empty = String::new();
+        assert!(
+            !list_nav_key(
+                KeyEvent::from(KeyCode::Char('d')),
+                &mut sel,
+                3,
+                Some(&mut empty),
+                &['d']
+            ),
+            "未过滤时交回调用方"
+        );
+        assert!(empty.is_empty());
+        assert!(
+            list_nav_key(
+                KeyEvent::from(KeyCode::Char('d')),
+                &mut sel,
+                3,
+                Some(&mut filter),
+                &['d']
+            ),
+            "已在过滤时 d 照旧进词"
+        );
+        assert_eq!(filter, "ad");
+
+        // ⌃ 组合：消费但不插入
+        let ctrl_x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+        assert!(list_nav_key(ctrl_x, &mut sel, 3, Some(&mut filter), &[]));
+        assert_eq!(filter, "ad", "⌃ 组合不进过滤词");
+    }
 
     #[test]
     fn fuzzy_contains_case_insensitive_and_empty() {

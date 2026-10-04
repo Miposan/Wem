@@ -75,12 +75,13 @@ pub struct EnvironmentSnapshot {
 
 /// 采集环境快照（git 状态 + 工作目录；文档/IDE 部分由调用方从 UserContext 填充）
 pub async fn collect_environment(working_dir: &std::path::Path, user_context: &UserContext) -> EnvironmentSnapshot {
-    // 解析在 wem_protocol::project::git_status（与 TUI header 同源）；
+    // 解析在 crate::project::git_status——采集只在内核做一份，客户端展示经
+    // RPC 取同一结果（不再自己跑 git）；
     // 这里只做异步包装（子进程调用不占 runtime 线程）
     let dir = working_dir.to_path_buf();
     // 走 TTL 缓存：模型调用前不再每步等一次 git 子进程
     let (git_branch, git_dirty) = tokio::task::spawn_blocking(move || {
-        git_status_cache().get_or_compute(&dir, || wem_protocol::project::git_status(&dir))
+        git_status_cache().get_or_compute(&dir, || crate::project::git_status(&dir))
     })
     .await
     .unwrap_or((None, 0));

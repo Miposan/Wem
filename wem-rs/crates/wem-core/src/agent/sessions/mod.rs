@@ -31,7 +31,7 @@ pub mod watchers;
 #[cfg(test)]
 mod e2e_tests;
 
-pub use events::{LoopEndReason, SessionEvent, MAIN_ACTOR, USER_ACTOR};
+pub use events::{SessionEvent, MAIN_ACTOR, USER_ACTOR};
 pub use manager::SessionManager;
 pub use session::Session;
 pub use snapshots::{SnapshotEntry, SnapshotManifest, SnapshotStore};

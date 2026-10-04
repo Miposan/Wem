@@ -34,7 +34,7 @@ use reqwest::Client;                 // HTTP 客户端，手动发请求
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{ClientConfig, Message, Provider, ProviderError, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
+use super::{ClientConfig, ContextMessage, Provider, ProviderError, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
 use wem_protocol::provider::RequestOptions;
 
 // ─── Anthropic API 请求结构 ───────────────────────────────────────
@@ -165,7 +165,7 @@ impl AnthropicClient {
     ///   签名（deepseek Anthropic 端点支持明文 thinking，但保持统一策略——
     ///   真 Anthropic 会拒无签名块，剥离最稳，代价是思考不延续）
     /// - 图片（含工具结果里的）：tool_result.content 原生支持 image 块，子块直投影
-    fn convert_messages(messages: &[Message], vision: bool) -> Vec<serde_json::Value> {
+    fn convert_messages(messages: &[ContextMessage], vision: bool) -> Vec<serde_json::Value> {
         messages
             .iter()
             // 过滤掉 System 角色消息（system prompt 已在请求体顶层）
@@ -233,7 +233,7 @@ impl AnthropicClient {
         &self,
         model: &str,
         system: &str,
-        messages: &[Message],
+        messages: &[ContextMessage],
         vision: bool,
         sdk_tools: &[serde_json::Value],
         temperature: f32,
@@ -345,7 +345,7 @@ impl Provider for AnthropicClient {
     async fn stream(
         &self,
         system: &str,
-        messages: &[Message],
+        messages: &[ContextMessage],
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
@@ -431,7 +431,7 @@ impl Provider for AnthropicClient {
     async fn complete(
         &self,
         system: &str,
-        messages: &[Message],
+        messages: &[ContextMessage],
         temperature: f32,
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
@@ -620,7 +620,7 @@ mod tests {
     #[test]
     fn image_block_vision_on_off() {
         let path = crate::agent::provider::test_support::write_test_png("wem_test_anthropic.png");
-        let msgs = vec![Message {
+        let msgs = vec![ContextMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
@@ -639,14 +639,17 @@ mod tests {
         // 工具结果子块：Text 直通 + Image 物化，全部留在同一条 user 消息的
         // tool_result.content 数组里（Anthropic 原生支持，无需拆消息）
         let path = crate::agent::provider::test_support::write_test_png("wem_test_anthropic_tool.png");
-        let msgs = vec![Message::tool_result_blocks(
-            "t1",
-            vec![
-                ContentBlock::Text { text: "shot ok".into() },
-                ContentBlock::Image { path: path.clone() },
-            ],
-            false,
-        )];
+        let msgs = vec![ContextMessage {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "t1".into(),
+                content: vec![
+                    ContentBlock::Text { text: "shot ok".into() },
+                    ContentBlock::Image { path: path.clone() },
+                ],
+                is_error: false,
+            }],
+        }];
         let out = AnthropicClient::convert_messages(&msgs, true);
         let tr = &out[0]["content"][0];
         assert_eq!(tr["type"], "tool_result");
@@ -661,8 +664,8 @@ mod tests {
     fn cache_breakpoints_marked_or_plain() {
         let client = AnthropicClient::new(ClientConfig::default());
         let msgs = vec![
-            Message { role: Role::User, content: vec![ContentBlock::Text { text: "hi".into() }] },
-            Message { role: Role::Assistant, content: vec![ContentBlock::Text { text: "ok".into() }] },
+            ContextMessage { role: Role::User, content: vec![ContentBlock::Text { text: "hi".into() }] },
+            ContextMessage { role: Role::Assistant, content: vec![ContentBlock::Text { text: "ok".into() }] },
         ];
         let tools = vec![serde_json::json!({ "name": "a" }), serde_json::json!({ "name": "b" })];
         let opts = RequestOptions::default();

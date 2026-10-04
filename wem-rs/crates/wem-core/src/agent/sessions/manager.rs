@@ -63,7 +63,6 @@ impl SessionManager {
         max_sub_agents: usize,
         idle_timeout_secs: u64,
     ) -> Self {
-        crate::repo::session_repo::repair_unclosed_turns(&db);
         Self::assemble(Some(db), global_policy, registry, tools, hooks, max_sub_agents, idle_timeout_secs)
     }
 
@@ -160,7 +159,7 @@ impl SessionManager {
 
     /// 装配会话（create/load 共用）：配置规整后的 AgentConfig + 重放产物 →
     /// 建 runtime（注入 ExecContext 资源）+ 起事件转发 + 入表
-    fn assemble_session(&self, id: String, config: AgentConfig, viewed: Vec<wem_protocol::context::ViewedMessage>) {
+    fn assemble_session(&self, id: String, config: AgentConfig, viewed: Vec<wem_protocol::message::Message>) {
         let workspace = Session::derive_workspace(&config);
         let session_cancel = tokio_util::sync::CancellationToken::new();
         // event_tx 先建（runtime 的执行依赖要持有）
@@ -213,10 +212,7 @@ impl SessionManager {
             let persist = self.exec.main_persist_fn(id.to_string());
             let ids: Vec<String> = pending.iter().map(|(qid, _)| qid.clone()).collect();
             for (_, message) in pending {
-                persist(USER_ACTOR, SessionEvent::Message {
-                    message,
-                    source: Some(wem_protocol::session::MessageSource::User),
-                });
+                persist(USER_ACTOR, SessionEvent::Message { message });
             }
             persist(MAIN_ACTOR, SessionEvent::InputClaimed { ids });
         }
@@ -330,7 +326,7 @@ impl SessionManager {
     }
 
     /// 项目聚合列表（projects.list）
-    pub fn list_projects(&self) -> Vec<wem_protocol::project::ChatRoom> {
+    pub fn list_projects(&self) -> Vec<wem_protocol::project::ProjectSummary> {
         let Some(db) = self.exec.db.as_ref() else { return Vec::new() };
         let conn = crate::repo::init::lock_db(db);
         crate::repo::session_repo::list_projects(&conn).unwrap_or_default()
@@ -637,10 +633,11 @@ mod tests {
         assert!(!pr.config.working_dir.as_os_str().is_empty());
     }
 
-    /// 排队投递（02 末节）：忙时 start_chat 入队（不拒绝）；abort 清 steer、
-    /// 留 followUp；claim 按序排空
+    /// 排队投递：忙时 start_chat 入队（不拒绝）；abort 清「并入当前轮」的、
+    /// 留「等本轮结束」的；取件按档位筛选、其余保序留存
     #[tokio::test]
-    async fn busy_send_queues_and_abort_clears_steer() {
+    async fn busy_send_queues_and_abort_clears_next_step() {
+        use crate::agent::runtime::DeliveryTiming;
         use wem_protocol::event::AgentState;
         use wem_protocol::session::DeliveryMode;
 
@@ -652,7 +649,7 @@ mod tests {
         // 置忙（模拟进行中的轮次）
         runtime.lock().await.set_state(AgentState::Running);
 
-        // 缺省投递 = followUp；显式 steer
+        // 缺省投递 = 等本轮结束；显式 steer = 并入当前轮
         session.start_chat("later task".into(), None, None, Vec::new()).await.unwrap();
         session
             .start_chat("stop touching tests".into(), None, Some(DeliveryMode::Steer), Vec::new())
@@ -660,21 +657,22 @@ mod tests {
             .unwrap();
         {
             let rt = runtime.lock().await;
-            assert_eq!(rt.next_loop_queue.len(), 1, "缺省进 followUp 队列");
-            assert_eq!(rt.next_step_queue.len(), 1, "steer 进 step 队列");
+            assert_eq!(rt.pending.len(), 2, "两条都进同一条待投递队列");
+            assert_eq!(rt.pending[0].timing, DeliveryTiming::NextTurn, "缺省是等本轮结束");
+            assert_eq!(rt.pending[1].timing, DeliveryTiming::NextStep, "steer 是并入当前轮");
         }
 
-        // abort：清 steer、留 followUp（排着的活等下次显式 send 消费）
+        // abort：「并入当前轮」的作废、「等本轮结束」的保留
         session.abort().await;
         {
             let mut rt = runtime.lock().await;
-            assert_eq!(rt.next_step_queue.len(), 0, "steer 被 abort 清掉");
-            assert_eq!(rt.next_loop_queue.len(), 1, "followUp 保留");
-            // 排空按序
-            let drained = rt.claim_next_loop();
+            assert_eq!(rt.pending.len(), 1, "steer 被 abort 清掉");
+            assert_eq!(rt.pending[0].timing, DeliveryTiming::NextTurn, "followUp 保留");
+            // 取件按档位筛选
+            let drained = rt.claim_next_turn();
             assert_eq!(drained.len(), 1);
             assert_eq!(drained[0].message.text_content(), Some("later task"));
-            assert!(rt.claim_next_loop().is_empty(), "再 claim 为空");
+            assert!(rt.claim_next_turn().is_empty(), "再 claim 为空");
         }
     }
 

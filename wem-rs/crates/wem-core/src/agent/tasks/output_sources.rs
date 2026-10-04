@@ -90,14 +90,12 @@ impl TaskOutputSource for AgentLogSource {
             match event {
                 SessionEvent::Message { message, .. } => match message.text_content() {
                     Some(text) => lines.push(format!(
-                        "[{:?}] {}",
-                        message.role,
+                        "[{}] {}",
+                        message.source,
                         crate::util::truncate_chars(text.trim(), 200)
                     )),
                     None => continue,
                 },
-                SessionEvent::LoopStart { .. } => lines.push("── loop ──".to_string()),
-                SessionEvent::LoopEnd { reason, .. } => lines.push(format!("── loop 结束（{reason:?}）──")),
                 SessionEvent::CompactBoundary { .. } => lines.push("── 上下文压缩 ──".to_string()),
                 SessionEvent::Cleared { .. } => lines.push("── 对话已清空 ──".to_string()),
                 SessionEvent::InputQueued { message, .. } => match message.text_content() {

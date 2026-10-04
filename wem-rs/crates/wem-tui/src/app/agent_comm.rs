@@ -28,6 +28,33 @@ pub struct PendingPermissionCtx {
     /// 客户端不再按参数名自己猜一遍（猜的那版把 web_fetch 标成「常规」）
     pub reason: wem_protocol::permission::DecisionReason,
     pub suggestions: Vec<wem_protocol::permission::RuleUpdate>,
+    /// 卡片弹出时刻：最初一小段窗口（APPROVAL_GRACE）忽略按键——用户打字
+    /// 途中的回车不该被当成「允许高危操作」。人的按键间隔 50-150ms，残留
+    /// 击键不能算「用户已交互」（Claude Code 有同款窗口）
+    pub shown_at: Instant,
+    /// 查看完整参数（⌃O）：卡片默认截到卡宽，展开后按卡宽折行铺开全文——
+    /// 安全审查要能看到待批的原始命令，不能只给几十列
+    pub expanded: bool,
+}
+
+impl PendingPermissionCtx {
+    pub fn new(
+        tool_name: String,
+        args: serde_json::Value,
+        message: String,
+        reason: wem_protocol::permission::DecisionReason,
+        suggestions: Vec<wem_protocol::permission::RuleUpdate>,
+    ) -> Self {
+        Self {
+            tool_name,
+            args,
+            message,
+            reason,
+            suggestions,
+            shown_at: Instant::now(),
+            expanded: false,
+        }
+    }
 }
 
 /// 「其它…」自由文本的编辑位：文本 + 光标（字节偏移，恒在字符边界上）。
@@ -156,6 +183,11 @@ impl FreeText {
 }
 
 /// 待回答的提问（ask_user；浮层逐题选择，最后一题确认后整批提交）
+///
+/// 这个结构同时是提问面板的**唯一事实源**：面板显不显示、输入框让不让位、
+/// 按键归谁、底行给什么提示，全部读它有没有、处在哪个阶段——不再由 phase
+/// 另记一份（两份判据曾漂移出「phase 说在提问、面板与输入框却都是空的」的
+/// 死态：提交时先把 ctx 清掉、发送失败又只写回 phase）
 #[derive(Debug, Clone)]
 pub struct PendingQuestionCtx {
     pub questions: Vec<wem_protocol::event::UserQuestion>,
@@ -176,6 +208,18 @@ pub struct PendingQuestionCtx {
     pub auto_resolve_at: Option<Instant>,
     /// 用户已有任何交互 → 暂停自动解决（对标 Codex 的 snooze）
     pub interacted: bool,
+    /// 已作答、待发送（Some = 用户已决策，tick 消费发送）。**答案落在这里而不是
+    /// 清掉 ctx**：发送失败时把标记去掉就回到作答态（面板与答案都还在，用户
+    /// 可再提交），成功才清整个 ctx——「已作答待发送」与「答题中」共用一个
+    /// 数据，面板的存续跟着它走
+    pub submitted: Option<QuestionAnswer>,
+}
+
+impl PendingQuestionCtx {
+    /// 是否在等待用户作答（未提交）
+    pub fn answering(&self) -> bool {
+        self.submitted.is_none()
+    }
 }
 
 impl PendingQuestionCtx {
@@ -301,10 +345,10 @@ pub struct AgentComm {
     pub pending_outgoing: Option<Outgoing>,
     pub pending_approval: Option<ApprovalDecision>,
     pub pending_permission_ctx: Option<PendingPermissionCtx>,
-    /// 待回答的提问（浮层状态；key_handling 推进，最后一题确认后整批提交）
+    /// 待回答的提问（浮层状态；key_handling 推进，最后一题确认后整批提交）。
+    /// 已作答待发送的状态在它自己的 submitted 字段里——同一份数据承载
+    /// 「答题中 / 已答待发」两个阶段，面板的存续不另设判据
     pub pending_question: Option<PendingQuestionCtx>,
-    /// 提问的提交结果（key_handling 置位，tick 消费发送）
-    pub pending_question_answer: Option<QuestionAnswer>,
     pub pending_model: Option<String>,
     /// tick 消费：把当前模型写为全局默认（wem.json default_model；/model default）
     pub pending_default_model: bool,
@@ -314,9 +358,6 @@ pub struct AgentComm {
     pub queued_inputs: Vec<(String, String)>,
     /// tick 消费：撤回全部排队输入
     pub pending_dequeue_all: bool,
-    /// request_id 发号序列（每条消息唯一——daemon 按它做幂等去重，
-    /// 复用同一 id 会让第二条消息起全部被判重复拒绝）
-    pub request_seq: u64,
     /// 连接失联起始时刻（loop 进行中断联超过阈值即放弃等待，防永久卡住）
     pub disconnected_since: Option<Instant>,
 }
@@ -338,13 +379,11 @@ impl AgentComm {
             pending_approval: None,
             pending_permission_ctx: None,
             pending_question: None,
-            pending_question_answer: None,
             pending_model: None,
             pending_default_model: false,
             cancel_started: None,
             queued_inputs: Vec::new(),
             pending_dequeue_all: false,
-            request_seq: 0,
             disconnected_since: None,
         }
     }
@@ -382,6 +421,7 @@ mod tests {
             auto_resolution_ms: None,
             auto_resolve_at: None,
             interacted: false,
+            submitted: None,
         }
     }
 

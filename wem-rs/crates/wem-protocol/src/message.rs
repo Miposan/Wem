@@ -60,6 +60,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::session::MessageSource;
+
 /// 消息角色
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -112,14 +114,54 @@ impl ContentBlock {
     }
 }
 
-/// 一条消息
+/// 一条消息：来源 + 内容块。盘上和消息窗口里的元素，不带角色
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
+    pub source: MessageSource,
+    pub content: Vec<ContentBlock>,
+}
+
+/// 上下文里的元素：角色 + 内容块。发给模型的那一份，来源已剥。
+/// 跟 Message 是两个结构体——投影是它们之间的翻译
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextMessage {
     pub role: Role,
     pub content: Vec<ContentBlock>,
 }
 
 impl Message {
+    pub fn user(text: impl Into<String>) -> Self {
+        Self { source: MessageSource::User, content: vec![ContentBlock::Text { text: text.into() }] }
+    }
+
+    pub fn assistant(text: impl Into<String>) -> Self {
+        Self { source: MessageSource::Assistant, content: vec![ContentBlock::Text { text: text.into() }] }
+    }
+
+    pub fn assistant_tool_calls(calls: Vec<ContentBlock>) -> Self {
+        Self { source: MessageSource::Assistant, content: calls }
+    }
+
+    /// 纯文字工具结果（常见路径的便捷构造，内部包成 Text 块）
+    pub fn tool_result(tool_use_id: impl Into<String>, content: impl Into<String>, is_error: bool) -> Self {
+        Self::tool_result_blocks(tool_use_id.into(), vec![ContentBlock::Text { text: content.into() }], is_error)
+    }
+
+    /// 块式工具结果（含图片时用；合法子块 Text / Image）
+    pub fn tool_result_blocks(tool_use_id: impl Into<String>, content: Vec<ContentBlock>, is_error: bool) -> Self {
+        let tool_use_id = tool_use_id.into();
+        Self { source: MessageSource::ToolResult, content: vec![ContentBlock::ToolResult { tool_use_id, content, is_error }] }
+    }
+
+    pub fn text_content(&self) -> Option<&str> {
+        self.content.iter().find_map(|b| match b {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+    }
+}
+
+impl ContextMessage {
     pub fn user(text: impl Into<String>) -> Self {
         Self { role: Role::User, content: vec![ContentBlock::Text { text: text.into() }] }
     }
@@ -128,11 +170,7 @@ impl Message {
         Self { role: Role::Assistant, content: vec![ContentBlock::Text { text: text.into() }] }
     }
 
-    pub fn assistant_tool_calls(calls: Vec<ContentBlock>) -> Self {
-        Self { role: Role::Assistant, content: calls }
-    }
-
-    /// 纯文字工具结果（常见路径的便捷构造，内部包成 Text 块）
+    /// 纯文字工具结果（测试与手工构造用；生产路径的这条由投影产生）
     pub fn tool_result(tool_use_id: impl Into<String>, content: impl Into<String>, is_error: bool) -> Self {
         Self::tool_result_blocks(tool_use_id.into(), vec![ContentBlock::Text { text: content.into() }], is_error)
     }

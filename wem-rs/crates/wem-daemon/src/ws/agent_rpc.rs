@@ -304,8 +304,30 @@ pub(super) async fn handle(
                 .map_err(AppError::BadRequest)?;
             to_value(json!({ "ok": true }))
         }
-        // ─── 项目聚合（projects.*）─────────────────────────────
-        "projects.list" => to_value(json!({ "projects": hub.list_projects() })),
+        // ─── 项目聚合（projects.*）与工作区信息 ────────────────
+        wem_protocol::rpc::methods::PROJECTS_LIST => {
+            to_value(json!({ "projects": hub.list_projects() }))
+        }
+        // 工作区信息（项目名 + git 状态）：采集只在内核做一份，客户端展示用
+        //（客户端不再自己跑 git——界面里没有业务）
+        wem_protocol::rpc::methods::WORKSPACE_INFO => {
+            #[derive(Deserialize)]
+            struct WorkspaceParams {
+                dir: String,
+            }
+            let p: WorkspaceParams = decode(params)?;
+            let path = std::path::PathBuf::from(&p.dir);
+            // git 是子进程调用：挪到阻塞线程，不占 runtime
+            let (name, (branch, dirty)) = tokio::task::spawn_blocking(move || {
+                (
+                    wem_core::project::project_name(&path),
+                    wem_core::project::git_status(&path),
+                )
+            })
+            .await
+            .map_err(|e| AppError::Internal(format!("工作区信息采集失败: {e}")))?;
+            to_value(json!({ "name": name, "git_branch": branch, "git_dirty": dirty }))
+        }
         _ => Err(AppError::BadRequest(format!("未知 method: {method}（METHOD_NOT_FOUND）"))),
     }
 }

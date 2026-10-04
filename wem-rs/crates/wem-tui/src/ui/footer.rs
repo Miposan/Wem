@@ -38,7 +38,7 @@ pub fn render_footer(f: &mut Frame, area: Rect, app: &App) {
         if let Some(d) = app.run_started.map(|t| t.elapsed()) {
             left.push(Span::styled(" ", Style::default()));
             left.push(Span::styled(
-                format!("({} · ⌃C 中断)", super::text::fmt_elapsed(d)),
+                format!("({} · ⌃C/Esc 中断)", super::text::fmt_elapsed(d)),
                 Style::default().fg(theme::inactive()),
             ));
         }
@@ -139,11 +139,9 @@ impl Hint {
 /// 提示内容来自 ui::hints（浮层 / 阶段 / 视图各一张表），footer 只负责
 /// **按宽度取舍**：键与说明是一组，放不下整条丢
 fn key_hints(app: &App) -> Vec<Hint> {
-    let entries: &[crate::ui::hints::Hint] = if app.modal().is_some() {
-        crate::ui::hints::overlay(app)
-    } else {
-        crate::ui::hints::context(app)
-    };
+    // 分派与按键路由同源（hints::for_modal 读 App::modal）：审批挂起时给的
+    // 就是审批键位，不再借上次浮层的 kind 查错表
+    let entries: &[crate::ui::hints::Hint] = crate::ui::hints::for_modal(app);
     let key_style = Style::default()
         .fg(theme::subtle())
         .add_modifier(Modifier::BOLD);

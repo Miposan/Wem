@@ -220,6 +220,7 @@ fn namespace_of(method: &str) -> Option<&'static str> {
         || method.starts_with(m::AGENT_PREFIX)
         || method == m::PROJECTS_LIST
         || method == m::SERVER_INFO
+        || method == m::WORKSPACE_INFO
     {
         Some("agent")
     } else if method.starts_with(m::DOCUMENTS_PREFIX) {

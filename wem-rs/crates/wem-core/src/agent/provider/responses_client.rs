@@ -32,7 +32,7 @@ use futures::StreamExt;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use super::{ClientConfig, ContentBlock, Message, Provider, ProviderError, Role, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
+use super::{ClientConfig, ContentBlock, ContextMessage, Provider, ProviderError, Role, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
 use wem_protocol::provider::RequestOptions;
 
 /// OpenAI Responses API 客户端
@@ -100,7 +100,7 @@ impl ResponsesClient {
     ///   （Responses 协议无 is_error 字段，官方推荐在 output 里带错误标记）
     /// - 图片：input_image 只能挂在 user message 上，工具结果图片拆相邻 user 消息发
     ///   （function_call_output 的 output 是纯字符串，塞不进图）
-    fn convert_messages(system: &str, messages: &[Message], vision: bool) -> Vec<Value> {
+    fn convert_messages(system: &str, messages: &[ContextMessage], vision: bool) -> Vec<Value> {
         let mut out = vec![json!({ "role": "system", "content": system })];
         for msg in messages {
             match msg.role {
@@ -212,7 +212,7 @@ impl ResponsesClient {
     async fn stream_responses(
         &self,
         system: &str,
-        messages: &[Message],
+        messages: &[ContextMessage],
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
@@ -282,7 +282,7 @@ impl ResponsesClient {
     async fn complete_responses(
         &self,
         system: &str,
-        messages: &[Message],
+        messages: &[ContextMessage],
         temperature: f32,
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
@@ -375,7 +375,7 @@ impl Provider for ResponsesClient {
     async fn stream(
         &self,
         system: &str,
-        messages: &[Message],
+        messages: &[ContextMessage],
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
@@ -387,7 +387,7 @@ impl Provider for ResponsesClient {
     async fn complete(
         &self,
         system: &str,
-        messages: &[Message],
+        messages: &[ContextMessage],
         temperature: f32,
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn convert_user_and_system() {
         let system = "sys";
-        let msgs = vec![Message::user("你好")];
+        let msgs = vec![ContextMessage::user("你好")];
         let input = ResponsesClient::convert_messages(system, &msgs, false);
         assert_eq!(input[0], json!({ "role": "system", "content": "sys" }));
         assert_eq!(
@@ -526,7 +526,7 @@ mod tests {
     fn convert_tool_call_and_result() {
         // assistant 的工具调用 + 下一条 user 的工具结果
         let msgs = vec![
-            Message {
+            ContextMessage {
                 role: Role::Assistant,
                 content: vec![ContentBlock::ToolUse {
                     id: "call_01".into(),
@@ -534,7 +534,7 @@ mod tests {
                     input: json!({ "city": "Beijing" }),
                 }],
             },
-            Message::tool_result("call_01", "sunny", false),
+            ContextMessage::tool_result("call_01", "sunny", false),
         ];
         let input = ResponsesClient::convert_messages("sys", &msgs, false);
         assert_eq!(
@@ -554,7 +554,7 @@ mod tests {
 
     #[test]
     fn convert_error_result_prefixes_error() {
-        let msgs = vec![Message::tool_result("call_02", "boom", true)];
+        let msgs = vec![ContextMessage::tool_result("call_02", "boom", true)];
         let input = ResponsesClient::convert_messages("sys", &msgs, false);
         assert_eq!(
             input[1]["output"],
@@ -635,7 +635,7 @@ mod tests {
     #[test]
     fn convert_thinking_to_reasoning_item() {
         // 思考链 → 独立 reasoning item 明文回传（deepseek 支持，Codex 同款格式）
-        let msgs = vec![Message {
+        let msgs = vec![ContextMessage {
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking { text: "需要先读文件".into() },
@@ -670,7 +670,7 @@ mod tests {
     #[test]
     fn image_message_vision_on_off() {
         let path = crate::agent::provider::test_support::write_test_png("wem_test_responses.png");
-        let msgs = vec![Message {
+        let msgs = vec![ContextMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
@@ -690,7 +690,7 @@ mod tests {
     fn tool_result_image_split_to_user_message() {
         // 工具结果图片：output 只装文字，图拆相邻 user 消息（function_call_output 塞不进图）
         let path = crate::agent::provider::test_support::write_test_png("wem_test_responses_tool.png");
-        let msgs = vec![Message::tool_result_blocks(
+        let msgs = vec![ContextMessage::tool_result_blocks(
             "call_1",
             vec![
                 ContentBlock::Text { text: "shot ok".into() },
@@ -709,7 +709,7 @@ mod tests {
         // 同一轮双工具结果，第一个带图：图片 user 消息必须在全部
         // function_call_output 之后（output 要紧跟对应的 function_call）
         let path = crate::agent::provider::test_support::write_test_png("wem_test_resp_multi.png");
-        let msgs = vec![Message {
+        let msgs = vec![ContextMessage {
             role: Role::User,
             content: vec![
                 ContentBlock::ToolResult {

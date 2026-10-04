@@ -21,6 +21,7 @@ pub mod mouse_ops;
 pub mod overlay;
 pub mod scroll;
 pub mod session_ops;
+pub mod tool_display;
 pub mod units;
 pub mod visual_cache;
 
@@ -109,8 +110,10 @@ pub struct App {
     pub tick_frame: u32,
     /// 上次 git 状态刷新时刻（空闲时按时间戳限频，帧计数受双速 tick 影响）
     pub git_refreshed_at: Option<std::time::Instant>,
-    /// 后台 git 刷新回执（spawn_git_refresh 挂上，poll_git_refresh 收）
-    pub git_rx: Option<tokio::sync::oneshot::Receiver<(Option<String>, u32)>>,
+    /// 后台工作区信息刷新回执（spawn_git_refresh 挂上，poll_git_refresh 收）
+    pub git_rx: Option<
+        tokio::sync::oneshot::Receiver<Result<wem_protocol::project::WorkspaceInfo, String>>,
+    >,
     /// 本轮 loop 起点与「做过工具」标记（轮次耗时本地计，不动协议）
     pub run_started: Option<std::time::Instant>,
     pub run_had_tools: bool,
@@ -119,6 +122,10 @@ pub struct App {
     /// 轻反馈短暂提示（复制回执等）：footer 显示约 2.5 秒后自灭——
     /// 一次性回执不刷主对话流
     pub toast: Option<(String, std::time::Instant)>,
+    /// 退出武装时刻：空闲时第一次 ⌃C 只进入武装态（提示再按一次），窗口内
+    /// 第二击才真退出——参考产品都做两段式，一次误触不该丢掉整个界面。
+    /// 纯 UI 状态，与运行状态机无关
+    pub quit_armed_at: Option<std::time::Instant>,
     pub needs_redraw: bool,
     /// /clear 待办（tick 消费：通知服务端清空上下文）
     pub pending_clear_session: bool,
@@ -160,13 +167,18 @@ pub enum Modal {
 }
 
 impl App {
-    /// 此刻占着输入的模态；None = 输入框拿着键盘
+    /// 此刻占着输入的模态；None = 输入框拿着键盘。
+    ///
+    /// 判据是**数据**而不是 phase：待审批/待作答这两个状态的真相就是
+    /// pending_permission_ctx / pending_question 还在不在。phase 里的
+    /// WaitingPermission/WaitingQuestion 只表达「回复被挂起」（状态词用），
+    /// 不再参与路由——两份判据曾漂移出「面板与输入框都空、按键被吞」的死态
     pub fn modal(&self) -> Option<Modal> {
         if self.picker.open {
             Some(Modal::Picker)
-        } else if self.phase == AppPhase::WaitingPermission {
+        } else if self.agent.pending_permission_ctx.is_some() {
             Some(Modal::Approval)
-        } else if self.phase == AppPhase::WaitingQuestion {
+        } else if self.agent.pending_question.is_some() {
             Some(Modal::Question)
         } else {
             None
@@ -188,22 +200,23 @@ impl App {
         model: String,
         working_dir: std::path::PathBuf,
     ) -> Self {
-        // 互不依赖的启动 RPC 并行（串行是 RTT×3，并行 ≈ 1 RTT）；
-        // git 状态是本地读盘，混在一起零成本
-        let (models, docs, summaries) = tokio::join!(
+        // 互不依赖的启动 RPC 并行（串行是 RTT×N，并行 ≈ 1 RTT）；工作区信息
+        // 也在其中——项目名与 git 状态由内核采集，客户端不跑 git
+        let ws_str = working_dir.to_string_lossy().into_owned();
+        let (models, docs, summaries, ws_info) = tokio::join!(
             client.list_models(),
             client.list_documents(),
             client.list_session_summaries(None),
+            client.workspace_info(&ws_str),
         );
         let models = models.unwrap_or_default();
         let docs = docs.unwrap_or_default();
         let all = summaries.unwrap_or_default();
-        let (git_branch, git_dirty) = wem_protocol::project::git_status(&working_dir);
+        let ws_info = ws_info.unwrap_or_default();
 
         // 接续校验（项目锚定，对齐 Codex resume 语义）：
         // ① 同项目且上次会话仍在 → 接续；② 否则该项目最近会话；③ 都没有 → 新建（绑定目录）。
         // 换目录启动不再串到别的项目的会话。
-        let ws_str = working_dir.to_string_lossy().into_owned();
         let state = session_ops::load_tui_state();
         let resume_id = if state.workspace.as_deref() == Some(ws_str.as_str()) {
             all.iter()
@@ -288,13 +301,7 @@ impl App {
             units: UnitsState::new(),
             config_form: config_form::ConfigFormState::new(),
             command_stats: state.command_stats,
-            env: EnvInfo::new(
-                resumed_model,
-                working_dir,
-                git_branch,
-                git_dirty,
-                state.theme,
-            ),
+            env: EnvInfo::new(resumed_model, working_dir, ws_info, state.theme),
             view: AppView::Chat,
             docs: DocsState::new(docs),
             phase: AppPhase::Idle,
@@ -306,6 +313,7 @@ impl App {
             run_had_tools: false,
             last_run_elapsed: None,
             toast: None,
+            quit_armed_at: None,
             needs_redraw: true,
             pending_docs_keys: std::collections::VecDeque::new(),
             pending_docs_refresh: false,

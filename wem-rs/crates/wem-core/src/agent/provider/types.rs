@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 
 // 消息模型（协议类型，re-export）
-pub use wem_protocol::message::{ContentBlock, Message, Role};
+pub use wem_protocol::message::{ContentBlock, ContextMessage, Message, Role};
 
 // ─── 工具定义 ──────────────────────────────────────────────
 
@@ -156,7 +156,7 @@ pub trait Provider: Send + Sync {
     async fn stream(
         &self,
         system: &str,
-        messages: &[Message],
+        messages: &[ContextMessage],
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
@@ -166,7 +166,7 @@ pub trait Provider: Send + Sync {
     async fn complete(
         &self,
         system: &str,
-        messages: &[Message],
+        messages: &[ContextMessage],
         temperature: f32,
         model: Option<&str>,
         overrides: Option<&RequestOptions>,

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 
 use wem_protocol::session::{AgentConfig, MessageSource, UserContext};
-use wem_protocol::context::{CompactStatus, ContextPolicy, ViewedMessage};
+use wem_protocol::context::{CompactStatus, ContextPolicy};
 use wem_protocol::message::Message;
 
 use crate::agent::runtime::loop_runner::PersistFn;
@@ -44,7 +44,7 @@ pub struct AssembleRequest {
 #[derive(Clone)]
 pub struct AssembledContext {
     pub system: String,
-    pub messages: Vec<Message>,
+    pub messages: Vec<wem_protocol::message::ContextMessage>,
     pub tool_defs: Vec<ToolDef>,
 }
 
@@ -74,13 +74,9 @@ pub struct ContextManager {
     max_context_tokens: u32,
     usage_state: UsageState,
     compact_state: CompactState,
-    /// 忙时到达的通知排队处（02 第七章）：此刻上下文尾部可能有未闭合的
-    /// tool_use，直接 append 会把消息插进 tool_use 与 tool_result 之间，
-    /// 破坏配对相邻性。下一次组装（step 边界，配对完整）开头排干
-    pending_notices: Vec<ViewedMessage>,
     /// 内存上下文：带来源的消息列表（治理对象——追加 / 折叠 / 截断 / 分账
     /// 都作用于它；组装出口投影剥掉来源，Vec<Message> 给模型）
-    context: Vec<ViewedMessage>,
+    window: Vec<Message>,
     /// 上一轮环境快照（变化检测 → <environment-update> 注入）
     last_environment: Option<EnvironmentSnapshot>,
     /// 用户上下文（打开的文档 / IDE 集成；环境层的来源。归这里不归
@@ -114,8 +110,7 @@ impl ContextManager {
             max_context_tokens,
             usage_state: UsageState::default(),
             compact_state: CompactState::default(),
-            pending_notices: Vec::new(),
-            context: Vec::new(),
+            window: Vec::new(),
             last_environment: None,
             user_context: wem_protocol::session::UserContext::default(),
             project_doc: None,
@@ -145,36 +140,23 @@ impl ContextManager {
 
     /// 追加一条消息（用户输入 / 工具结果 / 助手回复）。
     /// 落流由调用方经 persist 完成（账本唯一写路径），本方法只动内存上下文
-    pub(crate) fn append_message(&mut self, message: Message, source: Option<MessageSource>) {
-        self.context.push(ViewedMessage::new(message, source));
-    }
-
-    /// 忙时通知入队（02 第七章）：此刻上下文尾部可能有未闭合的 tool_use，
-    /// 直接 append 会插进 tool_use 与 tool_result 之间破坏配对相邻性——
-    /// 排队，下一次组装（配对完整边界）开头排干。落流照旧由调用方先完成
-    pub(crate) fn push_pending_notice(&mut self, message: Message) {
-        self.pending_notices.push(ViewedMessage::new(message, Some(MessageSource::Notice)));
-    }
-
-    /// 组装开头排干待注入通知（pipeline 调用，一次性取走）
-    pub(crate) fn take_pending_notices(&mut self) -> Vec<ViewedMessage> {
-        std::mem::take(&mut self.pending_notices)
+    pub(crate) fn append_message(&mut self, message: Message) {
+        self.window.push(message);
     }
 
     /// 恢复时整表替换（derive_messages 的重放产物喂进来）
-    pub(crate) fn set_context(&mut self, context: Vec<ViewedMessage>) {
-        self.context = context;
+    pub(crate) fn set_window(&mut self, window: Vec<Message>) {
+        self.window = window;
     }
 
-    /// 内存上下文（pipeline 组装读；治理全程带来源）
-    pub(crate) fn context(&self) -> &[ViewedMessage] {
-        &self.context
+    /// 消息窗口（pipeline 组装读；治理全程带来源）
+    pub(crate) fn window(&self) -> &[Message] {
+        &self.window
     }
 
-    /// 消息投影（对外只读接口：session.get RPC 等 UI 侧回看历史用；
-    /// 剥掉来源——来源是治理信息，不是展示信息）
-    pub fn context_messages(&self) -> Vec<Message> {
-        self.context.iter().map(|v| v.message.clone()).collect()
+    /// 窗口里的消息（对外只读接口：session.get RPC 等 UI 侧回看历史用）
+    pub fn window_messages(&self) -> Vec<Message> {
+        self.window.clone()
     }
 
     /// 应用压缩折叠：context = 摘要 + 保留尾部（原样保来源）+ 快照之后新增的条目。
@@ -183,27 +165,31 @@ impl ContextManager {
     /// 过期守卫：base_len 超过当前长度说明快照之后发生过其他折叠（如 hard 线
     /// 同步兜底先落地），本结果基于的快照已不存在——应用会错切区间、丢消息，
     /// 丢弃返回 false（调用方记日志，不记应用效果）
-    pub(crate) fn apply_compact_to_context(&mut self, outcome: &CompactOutcome) -> bool {
-        if outcome.base_len > self.context.len() {
+    pub(crate) fn apply_compact_to_window(&mut self, outcome: &CompactOutcome) -> bool {
+        if outcome.base_len > self.window.len() {
             return false;
         }
-        let appended: Vec<ViewedMessage> =
-            self.context.get(outcome.base_len..).unwrap_or_default().to_vec();
+        let appended: Vec<Message> =
+            self.window.get(outcome.base_len..).unwrap_or_default().to_vec();
         // 尾部来源找回：尾部在快照中的位置是 [base_len - tail.len() .. base_len]
         // （summarize 的切分：split_point = base_len - keep_tail）
-        let tail_sources: Vec<Option<MessageSource>> = self.context
+        let tail_sources: Vec<MessageSource> = self.window
             .get(outcome.base_len.saturating_sub(outcome.retained_tail.len())..outcome.base_len)
             .unwrap_or_default()
             .iter()
-            .map(|v| v.source)
+            .map(|m| m.source)
             .collect();
         let mut next = Vec::with_capacity(outcome.retained_tail.len() + appended.len() + 1);
-        next.push(ViewedMessage::new(outcome.summary.clone(), Some(MessageSource::Compact)));
+        let mut summary = outcome.summary.clone();
+        summary.source = MessageSource::Compact;
+        next.push(summary);
         for (msg, source) in outcome.retained_tail.iter().zip(tail_sources) {
-            next.push(ViewedMessage::new(msg.clone(), source));
+            let mut m = msg.clone();
+            m.source = source;
+            next.push(m);
         }
         next.extend(appended);
-        self.context = next;
+        self.window = next;
         // 计量锚点失效：last_input_tokens 对应的输入（折叠前的大上下文）已不存在，
         // 保留它会让 used = max(新估算, 旧锚点) 恒取旧值——每次成功压缩都被误判压不动
         self.usage_state.reset_anchor();
@@ -317,10 +303,9 @@ impl ContextManager {
     /// 预算、项目说明书），清空的是对话，不是会话。环境基线也留着，省得清空后
     /// 第一次组装又把环境快照拼进 system 尾部
     pub(crate) fn clear_conversation(&mut self) {
-        self.context.clear();
+        self.window.clear();
         self.usage_state = UsageState::default();
         self.compact_state = CompactState::default();
-        self.pending_notices.clear();
     }
 
     /// 环境快照比对（pipeline 每步调一次）：首次建基线、变了给注入文本、
@@ -356,7 +341,7 @@ impl ContextManager {
     }
 
     /// 计量全量重估（pipeline 组装末尾调用；按来源分账）
-    pub(crate) fn usage_state_reestimate(&mut self, messages: &[ViewedMessage], system: &str) {
+    pub(crate) fn usage_state_reestimate(&mut self, messages: &[Message], system: &str) {
         self.usage_state.reestimate(messages, system);
     }
 }
@@ -459,29 +444,31 @@ mod tests {
         // 差量安全：压缩跑的期间新增的消息原样保留（来源也找回）
         let mut cm = cm_with(ContextPolicy::default());
         for i in 0..6 {
-            cm.append_message(wem_protocol::message::Message::user(format!("m{i}")), Some(MessageSource::User));
+            cm.append_message(wem_protocol::message::Message::user(format!("m{i}")));
         }
         // 后台基于前 6 条做摘要（base_len=6，尾部保 m4/m5），压缩期间又落了 2 条
-        cm.append_message(wem_protocol::message::Message::user("after-1"), Some(MessageSource::User));
-        cm.append_message(wem_protocol::message::Message::user("after-2"), Some(MessageSource::ToolResult));
+        cm.append_message(wem_protocol::message::Message::user("after-1"));
+        let mut after2 = wem_protocol::message::Message::user("after-2");
+        after2.source = MessageSource::ToolResult;
+        cm.append_message(after2);
         let tail = vec![
-            cm.context_messages()[4].clone(),
-            cm.context_messages()[5].clone(),
+            cm.window_messages()[4].clone(),
+            cm.window_messages()[5].clone(),
         ];
         let outcome = CompactOutcome {
             summary: wem_protocol::message::Message::user("summary"),
             retained_tail: tail,
             base_len: 6,
         };
-        assert!(cm.apply_compact_to_context(&outcome));
-        let texts: Vec<String> = cm.context().iter()
-            .filter_map(|v| v.message.text_content().map(str::to_string))
+        assert!(cm.apply_compact_to_window(&outcome));
+        let texts: Vec<String> = cm.window().iter()
+            .filter_map(|m| m.text_content().map(str::to_string))
             .collect();
         assert_eq!(texts, vec!["summary", "m4", "m5", "after-1", "after-2"]);
         // 摘要来源 Compact；尾条来源原样找回；差量条目保原来源
-        assert_eq!(cm.context()[0].source, Some(MessageSource::Compact));
-        assert_eq!(cm.context()[2].source, Some(MessageSource::User));
-        assert_eq!(cm.context()[4].source, Some(MessageSource::ToolResult));
+        assert_eq!(cm.window()[0].source, MessageSource::Compact);
+        assert_eq!(cm.window()[2].source, MessageSource::User);
+        assert_eq!(cm.window()[4].source, MessageSource::ToolResult);
 
         // 过期守卫：base_len 超过当前长度（期间发生过其他折叠）→ 拒绝应用
         let stale = CompactOutcome {
@@ -489,7 +476,7 @@ mod tests {
             retained_tail: vec![],
             base_len: 999,
         };
-        assert!(!cm.apply_compact_to_context(&stale));
-        assert_eq!(cm.context().len(), 5, "过期结果不得改动上下文");
+        assert!(!cm.apply_compact_to_window(&stale));
+        assert_eq!(cm.window().len(), 5, "过期结果不得改动窗口");
     }
 }

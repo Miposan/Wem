@@ -1,0 +1,70 @@
+//! wem 二进制入口 — CLI 定义 + 命令分发
+//!
+//! 一个 exe 三个模式：默认是终端客户端（wem-tui 库），`wem daemon` 是服务
+//! 模式（wem-daemon 库），`wem run` 是非交互执行。这个 crate 只把两个库装成
+//! 一份可执行文件并分发命令，自身不含业务逻辑。
+//!
+//! 用法：wem [-C <dir>]                      终端客户端
+//!       wem daemon [--host H] [--port P]    服务模式（常驻后台）
+//!       wem run -p "<prompt>"               非交互执行（脚本/CI）
+//!
+//! 工作目录是项目的锚点（对齐 Codex -C/--cd）：会话归属、列表过滤、接续校验都基于它。
+
+mod client;
+mod env;
+mod headless;
+mod process;
+
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(
+    name = "wem",
+    version = wem_protocol::GIT_VERSION,
+    about = "Wem — 终端客户端 + 常驻后台（daemon 子命令）"
+)]
+struct Args {
+    /// 指定工作目录（项目锚点：会话归属/列表过滤基于它）
+    #[arg(short = 'C', long = "cd", value_name = "DIR")]
+    cd: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// 服务模式：常驻后台（HTTP/WS），终端与桌面端的共用内核
+    Daemon {
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = wem_protocol::config::DEFAULT_PORT)]
+        port: u16,
+    },
+    /// 非交互执行：发一条指令，流式输出到 stdout，退出码反映成败（脚本/CI 用）
+    Run {
+        /// 要执行的指令
+        #[arg(short = 'p', long = "print", value_name = "PROMPT")]
+        prompt: String,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = Args::parse();
+    match args.command {
+        Some(Command::Daemon { host, port }) => {
+            wem_daemon::daemon_main::run_daemon(&host, port).await?
+        }
+        Some(Command::Run { prompt }) => {
+            let port = env::resolve_port();
+            let working_dir = env::resolve_working_dir(args.cd)?;
+            let code = headless::run_headless(prompt, port, working_dir).await;
+            std::process::exit(code);
+        }
+        None => client::run_tui(args.cd).await?,
+    }
+    Ok(())
+}

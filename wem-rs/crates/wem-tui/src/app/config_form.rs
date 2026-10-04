@@ -747,39 +747,31 @@ impl App {
         }
     }
 
-    /// 选择层（PickModel / PickDefault）：↑↓ 导航、Enter 执行、Esc 返回
+    /// 选择层（PickModel / PickDefault）：↑↓ 导航、Enter 执行、Esc 返回。
+    /// 导航 / 过滤 / 退格走公共实现（overlay::list_nav_key）
     fn handle_config_pick_key(&mut self, key: crossterm::event::KeyEvent) {
         use crossterm::event::KeyCode;
-        // 过滤输入中（有过滤词）→ j/k 让位为普通字符（对齐 Session 浮层：
-        // 否则含 j/k 的模型名永远无法输入）
-        let visible = self.config_form.filtered_pick_items();
-        let typing = !self.config_form.pick_filter.is_empty();
+        let len = self.config_form.filtered_pick_items().len();
+        if super::overlay::list_nav_key(
+            key,
+            &mut self.config_form.pick_selected,
+            len,
+            Some(&mut self.config_form.pick_filter),
+            &[],
+        ) {
+            return;
+        }
         match key.code {
-            // 方向键恒导航；j/k 在过滤输入中让位给字符（与 Session /
-            // History 浮层同一条约定——此前三处行为不一致，过滤后方向键失效）
-            KeyCode::Up => {
-                self.config_form.pick_selected = self.config_form.pick_selected.saturating_sub(1);
-            }
-            KeyCode::Down => {
-                if self.config_form.pick_selected + 1 < visible.len() {
-                    self.config_form.pick_selected += 1;
-                }
-            }
-            KeyCode::Char('k') if !typing => {
-                self.config_form.pick_selected = self.config_form.pick_selected.saturating_sub(1);
-            }
-            KeyCode::Char('j') if !typing => {
-                if self.config_form.pick_selected + 1 < visible.len() {
-                    self.config_form.pick_selected += 1;
-                }
-            }
             KeyCode::Enter => match self.config_form.stage {
                 // 添加选中模型进当前 provider（去重；可连续加，已添加的标 ✓）
                 ConfigStage::PickModel => {
+                    let picked = self
+                        .config_form
+                        .filtered_pick_items()
+                        .get(self.config_form.pick_selected)
+                        .map(|s| s.to_string());
                     if let ListRow::Provider(pi) = self.config_form.list_row
-                        && let Some(id) = visible
-                            .get(self.config_form.pick_selected)
-                            .map(|s| s.to_string())
+                        && let Some(id) = picked
                         && let Some(p) = self.config_form.providers.get_mut(pi)
                         && !p.models.iter().any(|m| m.id == id)
                     {
@@ -795,23 +787,19 @@ impl App {
                 }
                 // 选定默认模型回列表
                 ConfigStage::PickDefault => {
-                    if let Some(m) = visible.get(self.config_form.pick_selected) {
-                        self.config_form.default_model = m.to_string();
+                    let picked = self
+                        .config_form
+                        .filtered_pick_items()
+                        .get(self.config_form.pick_selected)
+                        .map(|s| s.to_string());
+                    if let Some(m) = picked {
+                        self.config_form.default_model = m;
                         self.config_form.stage = ConfigStage::List;
                         self.config_form.dirty = true;
                     }
                 }
                 _ => {}
             },
-            // 过滤输入（同 Session 浮层：字符进 filter，Backspace 删）
-            KeyCode::Backspace => {
-                self.config_form.pick_filter.pop();
-                self.config_form.pick_selected = 0;
-            }
-            KeyCode::Char(c) => {
-                self.config_form.pick_filter.push(c);
-                self.config_form.pick_selected = 0;
-            }
             KeyCode::Esc => {
                 self.config_form.stage = match self.config_form.stage {
                     ConfigStage::PickModel => ConfigStage::Edit,

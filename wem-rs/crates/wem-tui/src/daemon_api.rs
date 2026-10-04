@@ -116,6 +116,13 @@ pub trait DaemonApi: Send + Sync {
 
     async fn stats(&self) -> Result<StatsSnapshot, String>;
 
+    /// 工作区信息（项目名 + git 分支/脏数）。采集只在内核做一份——客户端不再
+    /// 自己跑 git（界面里没有业务）
+    async fn workspace_info(
+        &self,
+        dir: &str,
+    ) -> Result<wem_protocol::project::WorkspaceInfo, String>;
+
     /// daemon 版本标识（连接后对比自己编译的版本，不一致 = 旧 daemon 未重启）。
     /// 默认实现不支持（内存实现等测试替身无需关心）。
     async fn server_version(&self) -> Result<String, String> {

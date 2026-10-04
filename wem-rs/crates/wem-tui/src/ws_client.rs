@@ -597,6 +597,17 @@ impl DaemonApi for AgentClient {
         self.rpc::<StatsSnapshot>(wem_protocol::rpc::methods::AGENT_STATS, Value::Null).await
     }
 
+    async fn workspace_info(
+        &self,
+        dir: &str,
+    ) -> Result<wem_protocol::project::WorkspaceInfo, String> {
+        self.rpc::<wem_protocol::project::WorkspaceInfo>(
+            wem_protocol::rpc::methods::WORKSPACE_INFO,
+            serde_json::json!({ "dir": dir }),
+        )
+        .await
+    }
+
     async fn server_version(&self) -> Result<String, String> {
         let r = self.rpc::<Value>(wem_protocol::rpc::methods::SERVER_INFO, Value::Null).await?;
         r["version"]

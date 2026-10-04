@@ -22,9 +22,8 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use super::{layout, markdown, streaming, theme};
-use crate::app::chat::{
-    BlockKey, StreamingRender, VisualBlock, group_is_edit, is_edit_tool, tool_groups,
-};
+use crate::app::chat::{BlockKey, StreamingRender, VisualBlock, group_is_edit, tool_groups};
+use crate::app::tool_display::{is_edit_tool, is_known, is_shell_tool, tool_verb};
 use crate::app::{App, ChatEntry, ChatState, ChatView, ThinkingKey, ToolCallStatus};
 
 pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
@@ -967,11 +966,17 @@ impl LineSink<'_> {
         let name_style = Style::default()
             .fg(theme::text())
             .add_modifier(Modifier::BOLD);
-        // 组头用动词（时态随组内是否有卡在跑）：`▸ Read ×3`——与单卡标题同源
-        let verb = super::text::tool_verb(name, running);
+        // 组头用动词（时态随组内是否有卡在跑）：`▸ Read ×3`——与单卡标题同源。
+        // 表外工具动词是通用值，补上工具名才不会只剩「Ran ×3」
+        let verb = tool_verb(name, running);
+        let head = if is_known(name) {
+            format!("{arrow} {verb} ×{len}")
+        } else {
+            format!("{arrow} {verb} {name} ×{len}")
+        };
         let mut spans = vec![
             Span::styled(format!("{dot} "), dot_style),
-            Span::styled(format!("{arrow} {verb} ×{len}"), name_style),
+            Span::styled(head, name_style),
         ];
         // 进行中显示组内最早一张的耗时（整组跑了多久）
         if running
@@ -1088,8 +1093,8 @@ impl LineSink<'_> {
         //（`⠋ Running 跑一遍测试`，来自 description 参数），完成时换成「完成：…」；
         // 命令始终另有 `$ 命令` 行。其余卡跟关键参数（`● ▸ Read (a.md)`）。
         // 工具名不再冗余出现（动词本身区分了工具）
-        let is_shell = name == "shell_exec";
-        let verb = super::text::tool_verb(name, matches!(status, ToolCallStatus::Running));
+        let is_shell = is_shell_tool(name);
+        let verb = tool_verb(name, matches!(status, ToolCallStatus::Running));
         let mut title_spans = vec![
             Span::styled(
                 format!("{dot} "),
@@ -1101,6 +1106,14 @@ impl LineSink<'_> {
                 Style::default().fg(name_color).add_modifier(Modifier::BOLD),
             ),
         ];
+        // 表外工具：动词是通用值（Running/Ran），题头补工具名——
+        // 否则整行看不出是哪个工具（web_search / task_* / document_* 曾如此）
+        if !is_known(name) {
+            title_spans.push(Span::styled(
+                format!(" {name}"),
+                Style::default().fg(name_color),
+            ));
+        }
         if is_shell {
             // 动词后跟摘要（模型给的一句话说明最人类可读）
             if !card_summary.is_empty() {

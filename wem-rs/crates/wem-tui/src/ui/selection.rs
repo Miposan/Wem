@@ -10,7 +10,11 @@ use ratatui::text::Line;
 
 use super::theme;
 
-/// 选区状态：anchor（按下）+ focus（拖拽），均为 (绝对视觉行, 列相对聊天区 x)
+/// 选区状态：anchor（按下）+ focus（拖拽），均为 (绝对视觉行, 列相对聊天区 x)。
+///
+/// 句柄挂在 app 的 ScrollState 上（每个对话视图一份，跨帧存活），类型定义在这里
+/// 因为它只服务本文件的绘制——app 持有的渲染缓存类型与其绘制逻辑同处，
+/// 是有意的安排（见 lib.rs 的分层说明）
 #[derive(Default, Clone)]
 pub struct SelectionState {
     pub anchor: Option<(usize, u16)>,

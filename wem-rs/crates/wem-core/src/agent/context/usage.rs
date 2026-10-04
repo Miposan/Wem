@@ -3,7 +3,7 @@
 //! 估算算法沿用原 compressor.rs（ASCII 比例分档）；每轮 provider 返回真实
 //! input_tokens 时对账校准，快照是 context% 显示的唯一真数。
 
-use wem_protocol::context::{CompactStatus, ViewedMessage};
+use wem_protocol::context::CompactStatus;
 use wem_protocol::message::{ContentBlock, Message};
 use wem_protocol::session::MessageSource;
 
@@ -80,13 +80,13 @@ impl UsageState {
     /// assemble 时全量重估（pipeline 调用；工具定义 token 占比稳定，粗估进 system 即可）。
     /// 按来源分账：每条消息的 token 归到它的来源——「上下文被什么吃掉了」可见，
     /// 预算仲裁与压缩策略的依据
-    pub(crate) fn reestimate(&mut self, messages: &[ViewedMessage], system: &str) -> u32 {
+    pub(crate) fn reestimate(&mut self, messages: &[Message], system: &str) -> u32 {
         let mut total = estimate_text_tokens(system);
         let mut by_source: Vec<(MessageSource, u32)> = Vec::new();
-        for viewed in messages {
-            let tokens = estimate_tokens(std::slice::from_ref(&viewed.message));
+        for msg in messages {
+            let tokens = estimate_tokens(std::slice::from_ref(msg));
             total += tokens;
-            let key = viewed.source.unwrap_or(MessageSource::User);
+            let key = msg.source;
             match by_source.iter_mut().find(|(s, _)| *s == key) {
                 Some((_, v)) => *v += tokens,
                 None => by_source.push((key, tokens)),

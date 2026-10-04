@@ -1,45 +1,36 @@
-//! 项目协议 — 项目类型与项目根解析（Codex find_project_root 同源语义）
+//! 项目协议 — 跨进程的项目形状与约定
 //!
-//! 项目 = 一个工作目录及其所在的仓库；chat_room = 项目下的 AI 对话
-//! session 集合及其管理、组织对象（一项目一 chat_room，故 ChatRoom
-//! 即项目的对话聚合视图，当前以 workspace 聚合实现，实体化等真实需求）。
-//! 类型（ChatRoom）服务 projects.list 聚合 RPC；纯函数
-//! （project_root/project_name/normalize_workspace）是三端共用的项目
-//! 锚定计算（仅 std，零依赖）。
+//! 这里只有两类内容，共同点是**多端必须一致**：
+//! - 形状：ProjectSummary（projects.list 的行）、WorkspaceInfo（workspace.info 的返回）；
+//! - 约定：workspace 的规范化形态、wem 的家目录、全局助手的默认工作区。
+//!
+//! 采集动作不在这里——跑 git、向上找项目根是内核的业务（内核采集一次，
+//! 模型与客户端共用同一份结果）。客户端要这些信息时经 workspace.info 取。
 
 use serde::{Deserialize, Serialize};
 
-/// 项目 chat_room 的列表形态（projects.list 的行）：该项目 session
-/// 集合的聚合摘要
+/// 项目汇总行（projects.list 的行）：该项目会话集合的聚合摘要
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChatRoom {
-    /// 工作目录绝对路径（项目/chat_room 唯一标识；与 Session.workspace 同源）
+pub struct ProjectSummary {
+    /// 工作目录绝对路径（项目的唯一标识；与 Session.workspace 同源）
     pub workspace: String,
-    /// 该 chat_room 的 session 数
+    /// 该项目的会话数
     pub session_count: u64,
     /// 最近活跃时间（ISO 8601，取该组 MAX(updated_at)）
     pub last_active: String,
 }
 
-/// 从目录向上找项目根（marker = .git，目录或文件都算——git worktree 的
-/// .git 是文件；找不到返回 dir 本身）
-pub fn project_root(dir: &std::path::Path) -> std::path::PathBuf {
-    let mut cur = Some(dir);
-    while let Some(d) = cur {
-        if d.join(".git").exists() {
-            return d.to_path_buf();
-        }
-        cur = d.parent();
-    }
-    dir.to_path_buf()
-}
-
-/// 项目名（项目根 basename；根为盘符根/无名时退回整段路径显示）
-pub fn project_name(dir: &std::path::Path) -> String {
-    let root = project_root(dir);
-    root.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| root.to_string_lossy().into_owned())
+/// 工作区信息（workspace.info 的返回）：客户端展示用——项目名、当前分支、
+/// 未提交变更数。数据由内核采集（同一份也进模型的环境快照），客户端不再
+/// 自己跑 git。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkspaceInfo {
+    /// 项目名（项目根 basename；非 git 目录退回目录名）
+    pub name: String,
+    /// 当前分支；非 git 目录为 None
+    pub git_branch: Option<String>,
+    /// 未提交变更数
+    pub git_dirty: u32,
 }
 
 /// Windows canonicalize 的 UNC 前缀（verbatim 路径），比对前需剥掉
@@ -48,6 +39,7 @@ const UNC_PREFIX: &str = "\\\\?\\";
 /// 工作目录规范化（canonicalize + 去 Windows UNC 前缀）。
 /// 项目锚定的唯一形态：所有 workspace 写入/比对前必须过这一层
 /// （Windows canonicalize 带 verbatim 前缀，与普通绝对路径字符串不相等）。
+/// 客户端启动时也算它——两端落到同一个字符串，会话归属才对得上
 pub fn normalize_workspace(dir: &std::path::Path) -> std::path::PathBuf {
     match std::fs::canonicalize(dir) {
         Ok(p) => {
@@ -59,31 +51,7 @@ pub fn normalize_workspace(dir: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
-/// git 状态快照（分支 + 未提交变更数）。三端共用：core 环境层（喂给 LLM 的
-/// 环境快照）和 TUI header（给人看的分支/脏数）同源，解析只写这一份。
-/// 非 git 目录返回 (None, 0)。
-pub fn git_status(dir: &std::path::Path) -> (Option<String>, u32) {
-    let out = match std::process::Command::new("git")
-        .args(["status", "-b", "--porcelain"])
-        .current_dir(dir)
-        .output()
-    {
-        Ok(o) if o.status.success() => o,
-        _ => return (None, 0),
-    };
-    let s = String::from_utf8_lossy(&out.stdout);
-    let mut lines = s.lines();
-    let branch = lines.next().and_then(|h| {
-        h.strip_prefix("## ").map(|r| {
-            let name = r.split("...").next().unwrap_or(r);
-            name.split_whitespace().next().unwrap_or(name).to_string()
-        })
-    });
-    let dirty = lines.filter(|l| !l.is_empty()).count() as u32;
-    (branch, dirty)
-}
-
-/// wem 全局配置目录（~/.wem；三端一致的 USERPROFILE/HOME 解析）
+/// wem 全局配置目录（~/.wem；多端一致的 USERPROFILE/HOME 解析）
 pub fn wem_home() -> std::path::PathBuf {
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
@@ -103,40 +71,8 @@ pub fn assistant_workspace() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
-    /// 临时目录里造 dir/sub/leaf，在 sub 放 .git，验证 leaf 向上命中 sub
-    #[test]
-    fn finds_root_upward() {
-        let base = std::env::temp_dir().join(format!("wem_proj_{}", std::process::id()));
-        let sub = base.join("sub");
-        let leaf = sub.join("leaf").join("deep");
-        std::fs::create_dir_all(&leaf).unwrap();
-        std::fs::create_dir_all(sub.join(".git")).unwrap();
-
-        assert_eq!(project_root(&leaf), sub);
-        // marker 上面的目录不被越过：base 不含 .git，从 base 出发返回 base 自身
-        std::fs::remove_dir_all(sub.join(".git")).unwrap();
-        assert_eq!(project_root(&leaf), leaf);
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    #[test]
-    fn git_file_marker_counts() {
-        let base = std::env::temp_dir().join(format!("wem_proj_file_{}", std::process::id()));
-        let sub = base.join("wt");
-        std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(sub.join(".git"), "gitdir: ../.git/worktrees/wt\n").unwrap();
-        assert_eq!(project_root(&sub), sub);
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    #[test]
-    fn name_is_basename() {
-        let p = PathBuf::from("/a/bc/def");
-        assert_eq!(project_name(&p), "def");
-    }
-
+    /// 规范化剥掉 verbatim 前缀（Windows canonicalize 会带上它）
     #[test]
     fn normalize_strips_verbatim_prefix() {
         let base = std::env::temp_dir().join(format!("wem_norm_{}", std::process::id()));

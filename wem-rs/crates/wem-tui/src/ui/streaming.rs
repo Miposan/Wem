@@ -100,8 +100,9 @@ pub fn update_body(state: &mut StreamingRender, text: &str, width: usize) -> Vec
     }
     let w = (width.saturating_sub(2)).max(20) as u16;
 
-    // ① 推进稳定前缀（到新的安全段落边界），渲染并追加进缓存
-    let boundary = markdown::stable_prefix_len(text);
+    // ① 推进稳定前缀（到新的安全块边界），渲染并追加进缓存。
+    // 从上次的边界续扫——每帧从 0 重扫会随文本长度线性变慢
+    let boundary = markdown::stable_prefix_len(text, state.committed_len);
     if boundary > state.committed_len {
         let chunk = &text[state.committed_len..boundary];
         if !chunk.is_empty() {

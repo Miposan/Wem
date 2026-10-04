@@ -19,6 +19,15 @@ const CANCEL_FORCE_IDLE: Duration = Duration::from_secs(8);
 /// 未恢复——放弃本 loop（否则 UI 永久停在等待态）
 const DISCONNECT_GIVEUP: Duration = Duration::from_secs(15);
 
+/// 请求 id：**跨进程唯一**。daemon 是常驻进程，按 request_id 做幂等去重
+/// （滑动窗口 128 条）——客户端若用「每次启动从 1 重来」的序号，重启 TUI
+/// 接续同一会话后的前几条消息会复用上次发过的 id，被 daemon 判成重复请求
+/// 直接丢弃（用户看到消息进了对话流，实际那一轮根本没跑）。uuid 让去重表
+/// 不依赖客户端计数的连续性
+fn new_request_id() -> String {
+    format!("cli-{}", uuid::Uuid::now_v7())
+}
+
 /// 排空 broadcast 接收端：Lagged 跳过、Closed 置 None。三条事件流
 ///（主对话 / roster / 子 agent）共用同一份判定——此前同段循环写了三遍，
 /// 改一处判定要同步三处
@@ -283,15 +292,19 @@ impl App {
                 suggestions,
                 ..
             } => {
+                // 审批是最优先的模态：权限请求到达时关掉开着的浮层——否则
+                // 「画面被审批卡盖住、按键却归浮层」的错位（模态优先级只有
+                // 一份，见 App::modal 与 screen 的渲染顺序）
+                self.picker.close();
                 self.phase = AppPhase::WaitingPermission;
                 self.agent.pending_approval = None;
-                self.agent.pending_permission_ctx = Some(super::PendingPermissionCtx {
+                self.agent.pending_permission_ctx = Some(super::PendingPermissionCtx::new(
                     tool_name,
                     args,
-                    message: message.clone(),
-                    reason: reason.clone(),
+                    message.clone(),
+                    reason.clone(),
                     suggestions,
-                });
+                ));
                 self.main.chat.push_entry(ChatEntry::SystemInfo {
                     text: format!("🔑 {}", message),
                 });
@@ -349,6 +362,7 @@ impl App {
                     auto_resolve_at: auto_resolution_ms
                         .map(|ms| Instant::now() + Duration::from_millis(ms)),
                     interacted: false,
+                    submitted: None,
                 });
                 self.main.scroll.auto_follow = true;
             }
@@ -412,10 +426,7 @@ impl App {
                 )
                 .await;
         }
-        // 唯一 request_id：daemon 按它做幂等去重（重发同 id 幂等重试），
-        // 每条消息必须换新 id——复用常量会让第二条消息起全部被判重复拒绝
-        self.agent.request_seq += 1;
-        let request_id = format!("cli-{}", self.agent.request_seq);
+        let request_id = new_request_id();
         match self
             .agent
             .client
@@ -461,6 +472,12 @@ impl App {
         let Some(decision) = self.agent.pending_approval.take() else {
             return;
         };
+        // 取消优先：Ctrl+C 已把本轮置为取消中（abort 会让服务端把这条审批按
+        // 拒绝收敛）。发送路径若照常写 phase，会把取消态覆写成执行态——
+        // 8 秒强制回空闲的兜底只在 Cancelling 生效，就此失效
+        if self.phase == AppPhase::Cancelling {
+            return;
+        }
         let label = match &decision {
             ApprovalDecision::AllowOnce => "✓ 已允许".to_string(),
             ApprovalDecision::AllowAlways { .. } => "✓ 已允许（始终）".to_string(),
@@ -481,26 +498,36 @@ impl App {
                     .push_entry(ChatEntry::SystemInfo { text: label });
             }
             Err(e) => {
-                // 回退等待态并保留上下文：用户可重试（此前只推一条错误，
-                // 界面永久停在 working、光标隐藏、快 tick 空转）
+                // 回退等待态但**不重臂**：写回 pending_approval 会让 tick 每轮
+                // 自动重发（断线时 500ms 一条错误刷屏）。卡片与 ctx 都还在，
+                // 用户再按一次即重发——失败的语义是「提示一次，等你重试」
                 self.phase = AppPhase::WaitingPermission;
-                self.agent.pending_approval = Some(decision);
                 self.main.chat.push_entry(ChatEntry::Error {
-                    text: format!("审批失败：{e}（可重按）"),
+                    text: format!("审批失败：{e}（请再按一次）"),
                 });
             }
         }
     }
 
-    /// 发送提问的回答（tick 消费 pending_question_answer）
+    /// 发送提问的回答（tick 消费 ctx.submitted）。成功才清掉整个 ctx；
+    /// 失败回到作答态（ctx 与答案都还在，用户可再提交）——「已答待发」与
+    /// 「答题中」是同一份数据的两个阶段，UI 判据跟着数据走
     pub async fn send_pending_question(&mut self) {
         use super::agent_comm::QuestionAnswer;
-        let Some(answer) = self.agent.pending_question_answer.take() else {
+        let Some(submitted) = self
+            .agent
+            .pending_question
+            .as_ref()
+            .and_then(|q| q.submitted.clone())
+        else {
             return;
         };
-        let (answers, label) = match &answer {
+        if self.phase == AppPhase::Cancelling {
+            return;
+        }
+        let (answers, label) = match &submitted {
             QuestionAnswer::Picked(a) => (Some(a.clone()), format!("✓ 已回答（{} 问）", a.len())),
-            QuestionAnswer::Dismissed => (None, "（跳过提问）".to_string()),
+            QuestionAnswer::Dismissed => (None, "（放弃作答）".to_string()),
         };
         self.phase = AppPhase::ExecutingTools;
         match self
@@ -516,11 +543,12 @@ impl App {
                     .push_entry(ChatEntry::SystemInfo { text: label });
             }
             Err(e) => {
-                // 回退提问浮层：答案保留在 pending_question_answer，可重试
                 self.phase = AppPhase::WaitingQuestion;
-                self.agent.pending_question_answer = Some(answer);
+                if let Some(q) = self.agent.pending_question.as_mut() {
+                    q.submitted = None; // 回到作答态：面板回来、答案还在
+                }
                 self.main.chat.push_entry(ChatEntry::Error {
-                    text: format!("回答失败：{e}（可重按）"),
+                    text: format!("回答失败：{e}（请再按一次）"),
                 });
             }
         }
@@ -529,10 +557,10 @@ impl App {
     /// 提问的自动解决窗口到点（用户未交互）：按下标 0（推荐项）自动提交整批答案。
     /// 由 tick 每帧调（对标 Codex 的 auto-resolution：非阻塞问题不干等）
     pub fn maybe_auto_resolve_question(&mut self) {
-        let Some(q) = self.agent.pending_question.as_ref() else {
+        let Some(q) = self.agent.pending_question.as_mut() else {
             return;
         };
-        if q.interacted {
+        if q.interacted || q.submitted.is_some() {
             return;
         }
         let Some(deadline) = q.auto_resolve_at else {
@@ -542,9 +570,7 @@ impl App {
             return;
         }
         let answers = q.auto_resolve_answers();
-        self.agent.pending_question = None;
-        self.agent.pending_question_answer =
-            Some(super::agent_comm::QuestionAnswer::Picked(answers));
+        q.submitted = Some(super::agent_comm::QuestionAnswer::Picked(answers));
     }
 
     /// 提问是否在自动解决倒计时中（run.rs 的 animating 判定：到点前要持续重绘倒计时）
@@ -633,6 +659,16 @@ mod tests {
     use super::*;
     use crate::test_support::test_app;
 
+    /// 请求 id 唯一且不随进程重启复用：daemon 常驻按 id 幂等去重，
+    /// 「每次启动从 1 重来」的序号会让重启接续会话后的消息被判重复丢弃
+    #[test]
+    fn request_ids_are_unique_across_calls() {
+        let a = new_request_id();
+        let b = new_request_id();
+        assert!(a.starts_with("cli-"), "{a}");
+        assert_ne!(a, b, "每次都要新 id");
+    }
+
     /// 排队条目被服务端消费（InputClaimed）时，才把它转成正式用户消息进对话流
     #[tokio::test]
     async fn claimed_input_becomes_user_message() {
@@ -692,6 +728,70 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, ChatEntry::SystemInfo { text } if text.contains("后台任务完成"))),
             "其余系统提示照常显示"
+        );
+    }
+
+    /// 取消优先：Ctrl+C 已把本轮置为取消中（abort 会让服务端按拒绝收敛这条
+    /// 审批），发送路径不得把它覆写回执行态——否则 8 秒强制回空闲的兜底失效
+    #[tokio::test]
+    async fn approval_send_is_ignored_while_cancelling() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Cancelling;
+        app.agent.cancel_started = Some(Instant::now());
+        app.agent.pending_approval = Some(ApprovalDecision::Deny);
+        app.send_pending_approval().await;
+        assert_eq!(app.phase, AppPhase::Cancelling, "取消态不被发送覆写");
+        assert!(app.agent.pending_approval.is_none(), "这一票丢弃，不发");
+    }
+
+    /// 提问发送失败回到作答态：面板与答案都还在（ctx 未清、submitted 清空），
+    /// 用户可再提交；不重臂 pending —— 否则每 tick 自动重试、错误刷屏
+    #[tokio::test]
+    async fn question_send_failure_returns_to_answering() {
+        use crate::app::agent_comm::{PendingQuestionCtx, QuestionAnswer};
+        use wem_protocol::event::{QuestionOption, UserQuestion};
+
+        let mut app = test_app().await;
+        let ctx = PendingQuestionCtx {
+            questions: vec![UserQuestion {
+                id: "a".into(),
+                header: "a".into(),
+                question: "选哪个".into(),
+                detail: None,
+                options: vec![QuestionOption {
+                    label: "o0".into(),
+                    description: String::new(),
+                }],
+                multi_select: false,
+            }],
+            current: 0,
+            cursor: 0,
+            selected: vec![vec![0]],
+            custom: vec![None],
+            typing: false,
+            auto_resolution_ms: None,
+            auto_resolve_at: None,
+            interacted: true,
+            submitted: Some(QuestionAnswer::Picked(vec![])),
+        };
+        app.phase = AppPhase::WaitingQuestion;
+        app.agent.pending_question = Some(ctx);
+        // 内存替身没有挂起的提问 → RPC 失败，走的正是回退路径
+        app.send_pending_question().await;
+        let q = app
+            .agent
+            .pending_question
+            .as_ref()
+            .expect("失败后面板仍在（ctx 不清）");
+        assert!(q.submitted.is_none(), "回到作答态，等用户再提交");
+        assert_eq!(app.phase, AppPhase::WaitingQuestion, "仍在等待作答");
+        assert!(
+            app.main
+                .chat
+                .entries
+                .iter()
+                .any(|e| matches!(e, ChatEntry::Error { text } if text.contains("回答失败"))),
+            "失败要提示一次"
         );
     }
 

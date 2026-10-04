@@ -14,7 +14,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, AppPhase};
+use crate::app::App;
 
 pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 输入框只取决于「此刻能不能打字」（App::input_editable——浮层与审批、
@@ -26,7 +26,8 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 否则用户无从知道输入落向主 agent 还是当前观察的子 agent
     let target = app.units.observed_sub_label();
     // 上线左角的状态标签：权限模式常驻；审批时换成审批提示
-    let (title, title_style, border_color) = if app.phase == AppPhase::WaitingPermission {
+    //（判据是审批上下文——与 App::modal 同一份事实）
+    let (title, title_style, border_color) = if app.agent.pending_permission_ctx.is_some() {
         (
             " 🔑 审批中 — y 允许 / a 始终 / n 拒绝 ".to_string(),
             Style::default()
@@ -72,7 +73,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         .title(Line::from(Span::styled(title, title_style)));
 
     // 空输入 / 审批等待：一条引导行，与视口无关，渲完即返回
-    let placeholder = if app.phase == AppPhase::WaitingPermission {
+    let placeholder = if app.agent.pending_permission_ctx.is_some() {
         Some(" 等待审批回应…".to_string())
     } else if app.input.text.is_empty() && editable && !app.input_focused {
         // 输入失焦（点过对话流）：明说怎么回到输入——否则用户会以为键盘失灵。
@@ -81,14 +82,14 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     } else if app.input.text.is_empty() && editable {
         // 观察子 agent 时明说输入落向它（与主 agent 的排队提示区分）
         if target.is_some() {
-            Some(" 输入发给该子 agent（回车发送），⇧⏎ 换行".to_string())
+            Some(" 输入发给该子 agent（回车发送），⌃J 换行".to_string())
         } else if app.phase.is_busy() {
             // 空闲说清楚怎么换行与找命令；跑着的时候说清楚回车是入队而不是
             // 发送（免得用户以为自己打断了当前这轮）。阶段词归 footer、取回键归
             // footer 提示，此处不重复
             Some(" 回车提交，会排到当前这轮之后".to_string())
         } else {
-            Some(" 输入消息，⇧⏎ 换行，/ 查看命令".to_string())
+            Some(" 输入消息，⌃J 换行，/ 查看命令".to_string())
         }
     } else {
         None

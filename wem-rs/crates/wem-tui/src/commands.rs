@@ -274,7 +274,7 @@ context  {}
 tokens   in {} · out {}
 git      {} · {} dirty
 entries  {}{}",
-                        wem_protocol::project::project_name(&self.env.working_dir),
+                        self.env.project_name.clone(),
                         self.agent.session_id,
                         self.env.model,
                         ctx,

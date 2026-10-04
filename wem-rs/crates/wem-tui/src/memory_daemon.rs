@@ -182,7 +182,7 @@ impl DaemonApi for MemoryDaemon {
         let cm = guard.context_manager.clone();
         drop(guard);
         Ok(SessionSnapshot {
-            messages: cm.lock().await.context_messages(),
+            messages: cm.lock().await.window_messages(),
             config,
         })
     }
@@ -206,6 +206,27 @@ impl DaemonApi for MemoryDaemon {
 
     async fn stats(&self) -> Result<StatsSnapshot, String> {
         Ok(self.runtime.stats())
+    }
+
+    async fn workspace_info(
+        &self,
+        dir: &str,
+    ) -> Result<wem_protocol::project::WorkspaceInfo, String> {
+        // 内存替身直接调内核采集（与 daemon 同一份实现，不 mock）
+        let path = std::path::PathBuf::from(dir);
+        let (name, (git_branch, git_dirty)) = tokio::task::spawn_blocking(move || {
+            (
+                wem_core::project::project_name(&path),
+                wem_core::project::git_status(&path),
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(wem_protocol::project::WorkspaceInfo {
+            name,
+            git_branch,
+            git_dirty,
+        })
     }
 
     async fn list_permissions(

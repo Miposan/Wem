@@ -7,7 +7,8 @@
 
 use tokio::time::{Duration, timeout};
 
-use wem_protocol::message::{ContentBlock, Message};
+use wem_protocol::message::{ContentBlock, ContextMessage, Message};
+use wem_protocol::session::MessageSource;
 
 use super::ContextManager;
 use crate::agent::runtime::loop_runner::PersistFn;
@@ -62,7 +63,7 @@ pub(crate) async fn summarize(
     let files = extract_file_paths(&messages[..split_point]);
     // 结构化 checkpoint（对齐 Pi：给「下一个接手的 LLM」用，固定节结构
     // 保证压缩产出可预期；二次压缩走同一格式自然形成增量更新）
-    let summary_prompt = vec![Message::user(format!(
+    let summary_prompt = vec![ContextMessage::user(format!(
         concat!(
             "The messages above are a conversation to summarize. ",
             "Create a structured context checkpoint summary that another LLM will use to continue the work.
@@ -134,13 +135,13 @@ pub(crate) async fn compact(
     model: &str,
     persist: &PersistFn,
 ) -> Result<(), String> {
-    let messages: Vec<Message> = cm.context().iter().map(|v| v.message.clone()).collect();
+    let messages: Vec<Message> = cm.window().to_vec();
     let keep_tail = cm.policy().compact_keep_tail;
     let outcome = summarize(&messages, "", provider, model, keep_tail).await?;
     // 先折叠后落流（顺序对齐 pipeline 应用点：折叠被守卫拒绝时不留假账）。
     // 同步压缩 base_len 即当前长度，守卫必过。保留尾部随事件落流：
     // 账本顺序分不清「遮蔽」与「保留」，不带则重放丢尾部
-    if !cm.apply_compact_to_context(&outcome) {
+    if !cm.apply_compact_to_window(&outcome) {
         return Err("压缩结果已过期（上下文与快照不一致）".to_string());
     }
     persist(actor, crate::agent::sessions::events::SessionEvent::CompactBoundary {
@@ -171,10 +172,10 @@ fn summary_input(messages: &[Message]) -> String {
 
     let mut out = String::new();
     for m in messages {
-        let role = match m.role {
-            wem_protocol::message::Role::User => "user",
-            wem_protocol::message::Role::Assistant => "assistant",
-            wem_protocol::message::Role::System => "system",
+        let role = match m.source {
+            MessageSource::Assistant => "assistant",
+            MessageSource::System => "system",
+            _ => "user",
         };
         for b in &m.content {
             match b {
@@ -234,7 +235,6 @@ fn extract_file_paths(messages: &[Message]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-    use wem_protocol::message::Role;
 
     /// 摘要输入必须包含工具调用与结果：「做过什么」的事实几乎都在工具轮里，
     /// 而 Message::text_content 只认第一个 Text 块——只取 Text 的话整段工具
@@ -245,7 +245,7 @@ mod tests {
         let msgs = vec![
             Message::user("读一下 a.rs 并改掉那行"),
             Message {
-                role: Role::Assistant,
+                source: MessageSource::Assistant,
                 content: vec![
                     ContentBlock::Thinking {
                         text: "先看看文件".into(),
@@ -258,7 +258,7 @@ mod tests {
                 ],
             },
             Message {
-                role: Role::User,
+                source: MessageSource::ToolResult,
                 content: vec![ContentBlock::ToolResult {
                     tool_use_id: "t1".into(),
                     content: vec![ContentBlock::Text {
@@ -281,7 +281,7 @@ mod tests {
     fn summary_input_clips_huge_blocks() {
         let big = "x".repeat(5_000);
         let msgs = vec![Message {
-            role: Role::Assistant,
+            source: MessageSource::Assistant,
             content: vec![ContentBlock::ToolUse {
                 id: "t".into(),
                 name: "shell_exec".into(),

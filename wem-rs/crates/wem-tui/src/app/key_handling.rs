@@ -9,8 +9,22 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use wem_protocol::permission::ApprovalDecision;
 
 use crate::app::agent_comm::{FreeText, Outgoing};
+use crate::app::config_form::ConfigStage;
 use crate::app::docs_state::DocsMode;
 use crate::app::{App, AppPhase, AppView, ChatEntry, Modal, ObserveTarget, OverlayKind};
+
+/// 单行语义的文本归一：换行与回车压成空格（过滤词 / 字段值 / 单行答案共用）
+fn flatten_lines(text: &str) -> String {
+    text.replace("\r\n", " ").replace(['\n', '\r'], " ")
+}
+
+/// 退出武装窗口：空闲时第一次 ⌃C 只进入武装态（提示再按一次），窗口内第二击
+/// 才真退出。与 Claude Code 的 800ms 双击、Codex/CodeWhale 的武装窗口同量级
+const QUIT_ARM_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// 审批卡的防误触窗口：卡片弹出后这段时间内的按键不作数（打字途中的回车
+/// 不能算「用户已允许」）。Claude Code 用 200ms，理由同：人的按键间隔 50-150ms
+const APPROVAL_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// 切换某题的选中项（多选勾选/取消）
 fn toggle_selected(sel: &mut Vec<usize>, idx: usize) {
@@ -33,6 +47,21 @@ fn advance(q: &mut super::agent_comm::PendingQuestionCtx) -> Option<super::agent
     }
 }
 
+/// 切到相邻题：只动游标（答案本来就按题存在数组里，回看不丢任何一题）。
+/// 到边界无操作——不回绕，避免「一路回车到底再回车又回第一题」的意外
+fn switch_question(q: &mut super::agent_comm::PendingQuestionCtx, next: bool) {
+    let target = if next {
+        q.current + 1
+    } else {
+        q.current.saturating_sub(1)
+    };
+    if target < q.questions.len() {
+        q.current = target;
+        q.cursor = 0;
+        q.typing = false;
+    }
+}
+
 /// 进入「其它」自由文本输入态：建编辑位（没有则新建）、光标置尾（接着打字即
 /// 追加），并置 typing。空格 / Enter 落在「其它…」项时调用
 fn enter_free_text(q: &mut super::agent_comm::PendingQuestionCtx, cur: usize) {
@@ -44,6 +73,16 @@ fn enter_free_text(q: &mut super::agent_comm::PendingQuestionCtx, cur: usize) {
 impl App {
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            // 文档编辑中不退出：未保存的编辑会无声丢掉（Esc 才是保存并返回）。
+            // ⌃C 在 handle_key 最顶层拦截，不在这里分流就直接退出整个应用
+            if self.view == AppView::Docs && self.docs.mode == DocsMode::Edit {
+                self.toast = Some((
+                    "文档编辑中：Esc 保存并返回，⌃C 不退出".into(),
+                    Instant::now(),
+                ));
+                self.needs_redraw = true;
+                return;
+            }
             self.handle_ctrl_c();
             return;
         }
@@ -143,6 +182,13 @@ impl App {
                     self.input.delete_word_back();
                     return;
                 }
+                // 恒可用的换行键：crossterm 把 ⌃J 送成 Char('j')+CONTROL（⌃M
+                // 在 unix 是裸 ⏎、在 Windows 是 Char('m')+CONTROL）。未协商
+                // 增强键盘的终端里 ⇧⏎ 与 ⏎ 同字节，这两个是唯一稳的插行入口
+                KeyCode::Char('j') | KeyCode::Char('m') => {
+                    self.input.insert_newline();
+                    return;
+                }
                 KeyCode::Char('r') => {
                     self.open_history_search();
                     return;
@@ -212,10 +258,19 @@ impl App {
         }
 
         match key.code {
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            // 回车带任意修饰都当换行（⇧⏎ + ⌃⏎/⌥⏎ 兜底）：只有裸 ⏎ 才是提交。
+            // 终端能区分 ⇧⏎ 时它就是最顺手的换行键，区分不了时 ⌃J 恒可用
+            KeyCode::Enter
+                if key.modifiers.intersects(
+                    KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT,
+                ) =>
+            {
                 self.input.insert_newline()
             }
             KeyCode::Enter => self.submit_input(),
+            // Esc 优先级链：运行中＝中断本轮；空闲有排队＝取回排队；
+            // 空闲有草稿＝清空草稿（可 ↑ 找回）；空草稿＝不抢键
+            KeyCode::Esc => self.handle_esc(),
             // ?：输入为空时打开帮助浮层；输入中是普通字符
             KeyCode::Char('?') if self.input_editable() && self.input.text.is_empty() => {
                 self.open_help_overlay();
@@ -324,16 +379,71 @@ impl App {
     }
 
     /// 粘贴事件（bracketed paste 整块到达；多行原样进输入框，不自动执行）。
-    /// /config 编辑态例外：粘进当前编辑缓冲（换行替换成空格，字段值单行）
+    ///
+    /// 路由判据与按键共用同一份（App::modal）：**粘贴跟随此刻真正持有输入位
+    /// 的那一处**。此前只特判配置表单、其余一律塞主输入框——提问答题、文档
+    /// 编辑、浮层过滤时文本掉进看不见的缓冲，模态一关，草稿里凭空多出一段
     pub fn handle_paste(&mut self, text: &str) {
-        if self.picker.open
-            && self.picker.kind == OverlayKind::Config
-            && let Some(buf) = self.config_form.editing.as_mut()
-        {
-            buf.push_str(&text.replace("\r\n", " ").replace('\n', " "));
-            return;
+        match self.modal() {
+            Some(Modal::Picker) => self.paste_into_picker(text),
+            Some(Modal::Question) => self.paste_into_question(text),
+            // 审批卡没有文本输入位：丢弃并明说（静默进隐藏缓冲最坏）
+            Some(Modal::Approval) => self.note_paste_ignored(),
+            None => {
+                if self.view == AppView::Docs && self.docs.mode == DocsMode::Edit {
+                    self.docs.insert_text(text);
+                } else {
+                    self.input.insert_paste(text);
+                }
+            }
         }
-        self.input.insert_paste(text);
+    }
+
+    /// 浮层内粘贴：进该浮层自己的输入位（配置编辑缓冲 / 选择层过滤词 /
+    /// 会话与历史过滤词）。没有输入位的浮层（帮助、快照、模型列表）放弃并提示
+    fn paste_into_picker(&mut self, text: &str) {
+        let flat = flatten_lines(text);
+        match self.picker.kind {
+            OverlayKind::Config => {
+                if let Some(buf) = self.config_form.editing.as_mut() {
+                    buf.push_str(&flat); // 字段值单行语义：换行压成空格
+                } else if matches!(
+                    self.config_form.stage,
+                    ConfigStage::PickModel | ConfigStage::PickDefault
+                ) {
+                    self.config_form.pick_filter.push_str(&flat);
+                } else {
+                    self.note_paste_ignored();
+                }
+            }
+            OverlayKind::Session => self.picker.filter.push_str(&flat),
+            OverlayKind::History => self.picker.history_filter.push_str(&flat),
+            _ => self.note_paste_ignored(),
+        }
+    }
+
+    /// 提问面板内粘贴：只在「其它…」自由文本输入态收（答案单行语义，换行压平）；
+    /// 选项态没有输入位，提示后放弃
+    fn paste_into_question(&mut self, text: &str) {
+        let flat = flatten_lines(text);
+        if let Some(q) = self.agent.pending_question.as_mut()
+            && q.typing
+        {
+            let cur = q.current;
+            if let Some(ft) = q.custom.get_mut(cur).and_then(|c| c.as_mut()) {
+                for c in flat.chars() {
+                    ft.insert_char(c);
+                }
+                return;
+            }
+        }
+        self.note_paste_ignored();
+    }
+
+    /// 粘贴落到没有输入位的地方：轻提示（footer toast），不静默吞掉
+    fn note_paste_ignored(&mut self) {
+        self.toast = Some(("此处不接受粘贴".into(), Instant::now()));
+        self.needs_redraw = true;
     }
 
     /// 浮层按键路由（kind 决定行为）
@@ -383,21 +493,22 @@ impl App {
         }
     }
 
-    /// /rewind 快照点列表：导航 + Enter 撤销（执行走 tick 的 pending_rewind）
+    /// /rewind 快照点列表：导航 + Enter 撤销（执行走 tick 的 pending_rewind）。
+    /// 无过滤词，导航走公共实现
     fn handle_rewind_key(&mut self, key: KeyEvent) {
-        let n = self.picker.snapshots.len();
+        let len = self.picker.snapshots.len();
+        if super::overlay::list_nav_key(key, &mut self.picker.selected, len, None, &[]) {
+            return;
+        }
         match key.code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.picker.selected = self.picker.selected.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                if self.picker.selected + 1 < n {
-                    self.picker.selected += 1;
-                }
-            }
             KeyCode::Enter => {
-                if let Some(item) = self.picker.snapshots.get(self.picker.selected) {
-                    self.picker.pending_rewind = Some(item.id.clone());
+                let id = self
+                    .picker
+                    .snapshots
+                    .get(self.picker.selected)
+                    .map(|item| item.id.clone());
+                if let Some(id) = id {
+                    self.picker.pending_rewind = Some(id);
                 }
                 self.picker.close();
             }
@@ -417,27 +528,19 @@ impl App {
     }
 
     /// 历史搜索浮层：过滤输入 + 导航 + Enter 填入输入框。
-    /// vim 键 j/k 只在未输入过滤时生效（同 Session 浮层的设计）
+    /// 导航 / 过滤 / 退格走公共实现（overlay::list_nav_key）
     fn handle_history_picker_key(&mut self, key: KeyEvent) {
-        let visible_len = self.picker.filtered_history(&self.input.history).len();
-        let typing = !self.picker.history_filter.is_empty();
+        let len = self.picker.filtered_history(&self.input.history).len();
+        if super::overlay::list_nav_key(
+            key,
+            &mut self.picker.selected,
+            len,
+            Some(&mut self.picker.history_filter),
+            &[],
+        ) {
+            return;
+        }
         match key.code {
-            KeyCode::Up => {
-                self.picker.selected = self.picker.selected.saturating_sub(1);
-            }
-            KeyCode::Down => {
-                if self.picker.selected + 1 < visible_len {
-                    self.picker.selected += 1;
-                }
-            }
-            KeyCode::Char('k') if !typing => {
-                self.picker.selected = self.picker.selected.saturating_sub(1);
-            }
-            KeyCode::Char('j') if !typing => {
-                if self.picker.selected + 1 < visible_len {
-                    self.picker.selected += 1;
-                }
-            }
             KeyCode::Enter => {
                 if let Some(idx) = self
                     .picker
@@ -452,58 +555,64 @@ impl App {
                     self.picker.close();
                 }
             }
-            KeyCode::Backspace => {
-                self.picker.history_filter.pop();
-                self.picker.selected = 0;
-            }
             KeyCode::Esc => self.picker.close(),
-            // 未绑定的 Ctrl 组合不进过滤词（同主输入的守卫）
-            KeyCode::Char(_) if key.modifiers.contains(KeyModifiers::CONTROL) => {}
-            KeyCode::Char(c) => {
-                self.picker.history_filter.push(c);
-                self.picker.selected = 0;
-            }
             _ => {}
         }
     }
 
-    /// Session 浮层：过滤输入 + 导航 + 恢复/删除。
-    /// vim 键 j/k/d 只在未输入过滤时生效——过滤中它们是普通字符，
-    /// 否则含这三个字母的标题永远无法输入。
+    /// Session 浮层：过滤输入 + 导航 + 恢复/删除（删除两段确认）。
+    /// vim 键 j/k/d 只在未输入过滤、且不带修饰键时生效——过滤中它们是普通
+    /// 字符（否则含这三个字母的标题永远无法输入）；带 ⌃/⌥ 的组合一律不进
+    /// 动作也不进过滤词（对齐主输入框的既有守卫，此前 ⌃D 会直接删会话）
     fn handle_session_picker_key(&mut self, key: KeyEvent) {
-        let visible = self.picker.filtered_sessions();
+        let bare = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        // 删除确认态：除再次 d（确认）与 Esc（关闭）外，任何键都先退出确认态
+        // 再按正常语义处理——不留一个「沉默的确认态」把后续按键变成删除
+        if self.picker.confirm_delete && !matches!(key.code, KeyCode::Char('d') | KeyCode::Esc) {
+            self.picker.confirm_delete = false;
+        }
+        let len = self.picker.filtered_sessions().len();
         let typing = !self.picker.filter.is_empty();
+        // 公共导航（↑↓ / jk / 过滤 / 退格）在 overlay::list_nav_key 一处定义
+        if super::overlay::list_nav_key(
+            key,
+            &mut self.picker.selected,
+            len,
+            Some(&mut self.picker.filter),
+            &['d'], // d 是会话浮层的「删除」保留键
+        ) {
+            return;
+        }
         match key.code {
-            KeyCode::Up => {
-                self.picker.selected = self.picker.selected.saturating_sub(1);
-            }
-            KeyCode::Down => {
-                if self.picker.selected + 1 < visible.len() {
-                    self.picker.selected += 1;
-                }
-            }
-            KeyCode::Char('k') if !typing => {
-                self.picker.selected = self.picker.selected.saturating_sub(1);
-            }
-            KeyCode::Char('j') if !typing => {
-                if self.picker.selected + 1 < visible.len() {
-                    self.picker.selected += 1;
-                }
-            }
             KeyCode::Enter => {
-                if let Some(item) = visible.get(self.picker.selected) {
-                    self.picker.pending_resume = Some(item.id.clone());
+                let id = self
+                    .picker
+                    .filtered_sessions()
+                    .get(self.picker.selected)
+                    .map(|item| item.id.clone());
+                if let Some(id) = id {
+                    self.picker.pending_resume = Some(id);
                 }
             }
-            // d：删除选中会话（tick 异步 destroy 后从列表移除）
-            KeyCode::Char('d') if !typing => {
-                if let Some(item) = visible.get(self.picker.selected) {
-                    self.picker.pending_destroy = Some(item.id.clone());
+            // d：删除选中会话——第一击进入确认态，第二击才真删（tick 异步
+            // destroy 后从列表移除）。会话删除不可恢复，必须两段
+            KeyCode::Char('d') if bare && !typing => {
+                if self.picker.confirm_delete {
+                    let id = self
+                        .picker
+                        .filtered_sessions()
+                        .get(self.picker.selected)
+                        .map(|item| item.id.clone());
+                    if let Some(id) = id {
+                        self.picker.pending_destroy = Some(id);
+                    }
+                    self.picker.confirm_delete = false;
+                } else {
+                    self.picker.confirm_delete = true;
+                    self.needs_redraw = true;
                 }
-            }
-            KeyCode::Backspace => {
-                self.picker.filter.pop();
-                self.picker.selected = 0;
             }
             KeyCode::Esc => self.picker.close(),
             // Tab：本项目 ↔ 全部（对齐 Codex 的 Cwd/All 过滤切换）
@@ -514,28 +623,22 @@ impl App {
                 };
                 self.picker.pending_scope_reload = true;
             }
-            KeyCode::Char(c) => {
-                self.picker.filter.push(c);
-                self.picker.selected = 0;
-            }
             _ => {}
         }
     }
 
-    /// Model 浮层：导航 + 切换（选中项走既有 pending_model 管线）
+    /// Model 浮层：导航 + 切换（选中项走既有 pending_model 管线）。
+    /// 无过滤词（模型列表不接受过滤输入），导航走公共实现
     fn handle_model_picker_key(&mut self, key: KeyEvent) {
+        let len = self.agent.models.len();
+        if super::overlay::list_nav_key(key, &mut self.picker.selected, len, None, &[]) {
+            return;
+        }
         match key.code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.picker.selected = self.picker.selected.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                if self.picker.selected + 1 < self.agent.models.len() {
-                    self.picker.selected += 1;
-                }
-            }
             KeyCode::Enter => {
-                if let Some(model) = self.agent.models.get(self.picker.selected) {
-                    self.agent.pending_model = Some(model.clone());
+                let picked = self.agent.models.get(self.picker.selected).cloned();
+                if let Some(model) = picked {
+                    self.agent.pending_model = Some(model);
                     self.picker.close();
                 }
             }
@@ -545,6 +648,21 @@ impl App {
     }
 
     fn handle_approval_key(&mut self, key: KeyEvent) {
+        // 防误触窗口：卡片刚弹出的一小段时间忽略按键——用户打字途中的回车
+        // 若与弹卡同帧到达，会被当成「允许高危操作」。人的按键间隔 50-150ms
+        if let Some(ctx) = self.agent.pending_permission_ctx.as_ref()
+            && ctx.shown_at.elapsed() < APPROVAL_GRACE
+        {
+            return;
+        }
+        // ⌃O：展开/收起完整参数（安全审查要能看全待批的命令原文）
+        if key.code == KeyCode::Char('o') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            if let Some(ctx) = self.agent.pending_permission_ctx.as_mut() {
+                ctx.expanded = !ctx.expanded;
+            }
+            self.needs_redraw = true;
+            return;
+        }
         match key.code {
             KeyCode::Char('y') | KeyCode::Enter => {
                 self.agent.pending_approval = Some(ApprovalDecision::AllowOnce)
@@ -582,10 +700,15 @@ impl App {
     /// Enter 确认本题进下一题；光标落在「其它…」时 Enter 进入自由文本输入（Enter
     /// 确认文本、Esc 取消）。整批最后一题提交即回执；Esc 在选项态放弃整批。
     fn handle_question_key(&mut self, key: KeyEvent) {
-        // take 出来在本地推进，最后按结果放回或转提交——避免嵌套借用
+        // take 出来在本地推进，最后按结果放回——避免嵌套借用
         let Some(mut q) = self.agent.pending_question.take() else {
             return;
         };
+        // 已作答待发送：面板保持不接受编辑（发送失败会退回作答态，用户可再提交）
+        if q.submitted.is_some() {
+            self.agent.pending_question = Some(q);
+            return;
+        }
         q.interacted = true; // 任何交互都暂停自动解决
         let cur = q.current;
         let other = q.other_index();
@@ -651,6 +774,9 @@ impl App {
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => q.cursor = q.cursor.saturating_sub(1),
                 KeyCode::Down | KeyCode::Char('j') => q.cursor = (q.cursor + 1).min(other),
+                // 题间切换：←/⇧⇥ 回上一题、→/⇥ 去下一题（多题提问能回头改答案）
+                KeyCode::Left | KeyCode::BackTab => switch_question(&mut q, false),
+                KeyCode::Right | KeyCode::Tab => switch_question(&mut q, true),
                 // 空格：多选切换勾选；落在「其它…」进自由文本
                 KeyCode::Char(' ') => {
                     if q.cursor == other {
@@ -697,13 +823,13 @@ impl App {
                 _ => {}
             }
         }
-        match submit {
-            Some(answer) => {
-                self.agent.pending_question = None;
-                self.agent.pending_question_answer = Some(answer);
-            }
-            None => self.agent.pending_question = Some(q),
+        // 提交不改数据结构：答案落进 ctx.submitted，面板存续到发送完成
+        //（成功才清 ctx、失败退回作答态）——「面板消失但 phase 还等着」的空窗
+        // 与「失败后无面板无输入框」的死态都从这一处消除
+        if let Some(answer) = submit {
+            q.submitted = Some(answer);
         }
+        self.agent.pending_question = Some(q);
     }
 
     fn handle_ctrl_c(&mut self) {
@@ -723,44 +849,15 @@ impl App {
             self.picker.close();
             return;
         }
-        // 模态阶段优先：审批拒绝、提问跳过。Ctrl+C 不该穿透到浮层背后的
-        // 执行单元（观察子 agent 时打开审批卡，此前它会先被这条分支杀掉）
-        match self.phase {
-            AppPhase::WaitingPermission => {
-                // 审批等待中止：审批一并作废（Deny 闭合权限通道）+ 中止回复，
-                // 不留半悬状态
-                self.agent.pending_approval = Some(ApprovalDecision::Deny);
-                let client = self.agent.client.clone();
-                let sid = self.agent.session_id.clone();
-                tokio::spawn(async move {
-                    let _ = client.abort_session(&sid).await;
-                });
-                self.main.chat.finalize_streaming();
-                self.main.chat.push_entry(ChatEntry::SystemInfo {
-                    text: "（已取消）".into(),
-                });
-                self.phase = AppPhase::Cancelling;
-                self.agent.cancel_started = Some(Instant::now());
-                return;
-            }
-            AppPhase::WaitingQuestion => {
-                // 提问等待中止：本地浮层清掉 + 中止回复（轮取消会让等待端
-                // 得「未回答」并自行清理挂起槽），不留半悬状态
-                self.agent.pending_question = None;
-                let client = self.agent.client.clone();
-                let sid = self.agent.session_id.clone();
-                tokio::spawn(async move {
-                    let _ = client.abort_session(&sid).await;
-                });
-                self.main.chat.finalize_streaming();
-                self.main.chat.push_entry(ChatEntry::SystemInfo {
-                    text: "（已取消）".into(),
-                });
-                self.phase = AppPhase::Cancelling;
-                self.agent.cancel_started = Some(Instant::now());
-                return;
-            }
-            _ => {}
+        // 待审批 / 待作答：清掉挂起的交互再取消（审批一并作废——abort 会让
+        // 服务端把这条审批按拒绝收敛），不留半悬状态。判据用数据（modal）而
+        // 非 phase——数据才是「此刻卡在等用户」的真相
+        if matches!(self.modal(), Some(Modal::Approval | Modal::Question)) {
+            self.agent.pending_permission_ctx = None;
+            self.agent.pending_question = None;
+            self.agent.pending_approval = None;
+            self.begin_cancel();
+            return;
         }
         // 观察视图：看得见谁就停谁——Ctrl+C 与 Ctrl+X 同效，停当前观察的
         // 子 agent / 任务；主 agent 不受影响（回主视图再按才是停它）
@@ -769,25 +866,80 @@ impl App {
             return;
         }
         match self.phase {
-            AppPhase::Idle => self.running = false,
+            AppPhase::Idle => self.request_quit(),
             AppPhase::Cancelling => {
                 self.phase = AppPhase::Idle;
                 self.agent.cancel_started = None;
             }
-            _ => {
-                let client = self.agent.client.clone();
-                let sid = self.agent.session_id.clone();
-                tokio::spawn(async move {
-                    let _ = client.abort_session(&sid).await;
-                });
-                self.main.chat.finalize_streaming();
-                self.main.chat.push_entry(ChatEntry::SystemInfo {
-                    text: "（已取消）".into(),
-                });
-                self.phase = AppPhase::Cancelling;
-                self.agent.cancel_started = Some(Instant::now());
-            }
+            _ => self.begin_cancel(),
         }
+    }
+
+    /// Esc 优先级链（主对话视图）：运行中＝中断本轮；空闲有排队＝取回排队；
+    /// 空闲有草稿＝清空草稿（可 ↑ 找回）；空草稿空闲＝不抢键。
+    ///
+    /// 「停」与「退」分给两个键是参考产品的一致做法（Codex 的 Esc 默认就是
+    /// interrupt_turn）——此前 Esc 无绑定，想中断只能按空闲会退出的 ⌃C
+    fn handle_esc(&mut self) {
+        if self.phase.is_busy() && self.phase != AppPhase::Cancelling {
+            self.begin_cancel();
+            return;
+        }
+        if !self.agent.queued_inputs.is_empty() {
+            self.agent.pending_dequeue_all = true;
+            return;
+        }
+        if !self.input.text.is_empty() {
+            self.stash_draft("草稿已存入历史（↑ 可找回）");
+        }
+    }
+
+    /// 退出守卫（空闲态 ⌃C）：草稿非空先把草稿收进历史、不退出；草稿空则进入
+    /// 武装态，窗口内第二击才真退出。参考产品都做两段式——退出是终端里最高频
+    /// 的肌肉记忆键，而草稿与文档编辑丢了没有恢复途径
+    fn request_quit(&mut self) {
+        if !self.input.text.is_empty() {
+            self.stash_draft("草稿已存入历史（再按 ⌃C 退出）");
+            return;
+        }
+        let armed = self
+            .quit_armed_at
+            .is_some_and(|at| at.elapsed() < QUIT_ARM_WINDOW);
+        if armed {
+            self.running = false;
+        } else {
+            self.quit_armed_at = Some(Instant::now());
+            self.toast = Some(("再按一次 ⌃C 退出".into(), Instant::now()));
+            self.needs_redraw = true;
+        }
+    }
+
+    /// 把输入框草稿收进历史并清空（↑/⌃R 可找回），footer 给一行回执
+    fn stash_draft(&mut self, note: &str) {
+        let text = std::mem::take(&mut self.input.text);
+        self.input.cursor = 0;
+        if !text.trim().is_empty() {
+            self.input.push_history(&text);
+        }
+        self.input.history_index = 0;
+        self.toast = Some((note.into(), Instant::now()));
+        self.needs_redraw = true;
+    }
+
+    /// 取消本轮：中止服务端 loop、落定流式缓冲、写入取消回执、进入取消等待态。
+    /// 三个取消入口（审批中 / 提问中 / 运行中）共用——此前是三份逐字复制
+    fn begin_cancel(&mut self) {
+        let client = self.agent.client.clone();
+        let sid = self.agent.session_id.clone();
+        tokio::spawn(async move {
+            let _ = client.abort_session(&sid).await;
+        });
+        self.main.chat.finalize_streaming();
+        self.main.chat.push_entry(ChatEntry::SystemInfo {
+            text: "（已取消）".into(),
+        });
+        self.phase = AppPhase::Cancelling;
+        self.agent.cancel_started = Some(Instant::now());
     }
 
     fn submit_input(&mut self) {
@@ -970,6 +1122,7 @@ mod tests {
             auto_resolution_ms: None,
             auto_resolve_at: None,
             interacted: false,
+            submitted: None,
         }
     }
 
@@ -987,7 +1140,12 @@ mod tests {
         assert_eq!(app.agent.pending_question.as_ref().unwrap().current, 1);
         app.handle_question_key(key(KeyCode::Char('2'))); // 题 2（多选）数字 2 → 勾 o1
         app.handle_question_key(key(KeyCode::Enter)); // 确认（最后一题）→ 提交
-        match &app.agent.pending_question_answer {
+        let submitted = app
+            .agent
+            .pending_question
+            .as_ref()
+            .and_then(|q| q.submitted.as_ref());
+        match submitted {
             Some(QuestionAnswer::Picked(a)) => {
                 assert_eq!(a[0].id, "a");
                 assert_eq!(a[0].selected, vec![0]);
@@ -1010,7 +1168,12 @@ mod tests {
         app.handle_question_key(key(KeyCode::Down)); // 移到 o1
         app.handle_question_key(key(KeyCode::Char(' '))); // 勾 o1
         app.handle_question_key(key(KeyCode::Enter)); // 确认（最后一题）→ 提交
-        match &app.agent.pending_question_answer {
+        match app
+            .agent
+            .pending_question
+            .as_ref()
+            .and_then(|q| q.submitted.as_ref())
+        {
             Some(QuestionAnswer::Picked(a)) => assert_eq!(a[1].selected, vec![0, 1]),
             o => panic!("应提交: {o:?}"),
         }
@@ -1095,14 +1258,23 @@ mod tests {
             app.handle_question_key(key(KeyCode::Char(ch)));
         }
         app.handle_question_key(key(KeyCode::Enter));
-        match &app.agent.pending_question_answer {
+        match app
+            .agent
+            .pending_question
+            .as_ref()
+            .and_then(|q| q.submitted.as_ref())
+        {
             Some(QuestionAnswer::Picked(a)) => {
                 assert_eq!(a.len(), 1);
                 assert_eq!(a[0].custom.as_deref(), Some("自由答案"));
             }
             o => panic!("应提交: {o:?}"),
         }
-        assert!(app.agent.pending_question.is_none(), "提交后清空浮层");
+        // 提交不再清 ctx：面板存续到发送完成（成功清、失败退回作答态）
+        assert!(
+            app.agent.pending_question.is_some(),
+            "已作答待发时 ctx 仍在（面板里显示「正在提交」）"
+        );
     }
 
     /// 提问期间历史可滚动：滚动键放行给对话区（面板只占底部，历史照读），
@@ -1191,6 +1363,296 @@ mod tests {
         assert!(
             app.active_scroll().is_some_and(|s| !s.auto_follow),
             "默认 ↑ 应滚对话流"
+        );
+    }
+
+    // ─── 键位重排：Esc 链 / 退出守卫 / 恒可用换行 ─────────────
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    /// Esc 运行中＝中断本轮（此前 Esc 无绑定，想中断只能按空闲会退出的 ⌃C）
+    #[tokio::test]
+    async fn esc_interrupts_while_busy() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Streaming;
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.phase, AppPhase::Cancelling, "运行中 Esc 应中断");
+    }
+
+    /// Esc 空闲有排队＝取回排队；空闲有草稿＝清草稿并进历史（可 ↑ 找回）
+    #[tokio::test]
+    async fn esc_requeues_or_stashes_draft() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Idle;
+        app.agent
+            .queued_inputs
+            .push(("q1".into(), "排队消息".into()));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.agent.pending_dequeue_all, "有排队时 Esc 应取回");
+
+        let mut app = test_app().await;
+        app.phase = AppPhase::Idle;
+        app.input.text = "半截草稿".into();
+        app.input.cursor = app.input.text.len();
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.input.text.is_empty(), "草稿被清空");
+        assert_eq!(
+            app.input.history.last().map(String::as_str),
+            Some("半截草稿"),
+            "草稿进历史可找回"
+        );
+    }
+
+    /// 空闲 ⌃C 两段式：第一击只武装（提示再按一次），窗口内第二击才退出
+    #[tokio::test]
+    async fn ctrl_c_requires_two_presses() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Idle;
+        app.handle_key(ctrl('c'));
+        assert!(app.running, "第一次 ⌃C 不退出");
+        assert!(app.quit_armed_at.is_some(), "进入退出武装态");
+        assert!(app.toast.is_some(), "应提示再按一次");
+        app.handle_key(ctrl('c'));
+        assert!(!app.running, "窗口内第二击退出");
+    }
+
+    /// 空闲 ⌃C 有草稿：先存草稿不退出（丢草稿是参考产品都专门防住的一类）
+    #[tokio::test]
+    async fn ctrl_c_stashes_draft_before_quitting() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Idle;
+        app.input.text = "正在写".into();
+        app.input.cursor = app.input.text.len();
+        app.handle_key(ctrl('c'));
+        assert!(app.running, "有草稿不退出");
+        assert!(app.input.text.is_empty(), "草稿被收起");
+        assert_eq!(
+            app.input.history.last().map(String::as_str),
+            Some("正在写"),
+            "草稿进历史"
+        );
+    }
+
+    /// 文档编辑中 ⌃C 不退出（未保存的编辑会丢；Esc 才是保存并返回）
+    #[tokio::test]
+    async fn ctrl_c_in_docs_edit_does_not_quit() {
+        let mut app = test_app().await;
+        app.view = AppView::Docs;
+        app.docs.mode = DocsMode::Edit;
+        app.handle_key(ctrl('c'));
+        assert!(app.running, "文档编辑中 ⌃C 不退出");
+        assert!(app.toast.is_some(), "应给一行提示");
+    }
+
+    /// 恒可用换行：⌃J / 带修饰的 ⏎ 插行；裸 ⏎ 仍是提交
+    #[tokio::test]
+    async fn ctrl_j_and_modified_enter_insert_newline() {
+        let mut app = test_app().await;
+        app.input_focused = true;
+        app.input.text = "第一行".into();
+        app.input.cursor = app.input.text.len();
+        app.handle_key(ctrl('j'));
+        assert_eq!(app.input.text, "第一行\n", "⌃J 插行（终端无关的兜底）");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        assert_eq!(app.input.text, "第一行\n\n", "⌥⏎ 插行");
+        app.handle_key(key(KeyCode::Enter)); // 裸 ⏎：提交
+        assert!(app.input.text.is_empty(), "裸 ⏎ 提交并清空输入框");
+    }
+
+    /// 多题提问可回退：⇥/⇧⇥ 切题不丢已答（答案按题存），到边界不越界
+    #[tokio::test]
+    async fn question_navigates_between_questions() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::WaitingQuestion;
+        let mut c = qctx();
+        c.selected[0] = vec![1]; // 题 1 已答
+        app.agent.pending_question = Some(c);
+        app.handle_question_key(key(KeyCode::Tab)); // 下一题
+        assert_eq!(app.agent.pending_question.as_ref().unwrap().current, 1);
+        app.handle_question_key(key(KeyCode::BackTab)); // 回上一题
+        let q = app.agent.pending_question.as_ref().unwrap();
+        assert_eq!(q.current, 0);
+        assert_eq!(q.selected[0], vec![1], "回看时已答的题还在");
+        app.handle_question_key(key(KeyCode::Left)); // 已在首题：不越界
+        assert_eq!(app.agent.pending_question.as_ref().unwrap().current, 0);
+    }
+
+    /// 审批防误触：弹卡最初 200ms 内的按键不作数——打字途中的回车不等于允许
+    #[tokio::test]
+    async fn approval_ignores_keys_during_grace_window() {
+        let mut app = test_app().await;
+        app.agent.pending_permission_ctx = Some(crate::app::PendingPermissionCtx::new(
+            "shell_exec".into(),
+            serde_json::json!({}),
+            "需要确认".into(),
+            wem_protocol::permission::DecisionReason::Default,
+            vec![],
+        ));
+        app.handle_approval_key(key(KeyCode::Enter));
+        assert!(
+            app.agent.pending_approval.is_none(),
+            "防误触窗口内的回车不判为「允许」"
+        );
+    }
+
+    /// ⌃O 展开完整参数（安全审查看全待批原文的入口；窗口过后按键正常生效）
+    #[tokio::test]
+    async fn approval_ctrl_o_toggles_full_params() {
+        let mut app = test_app().await;
+        let mut ctx = crate::app::PendingPermissionCtx::new(
+            "shell_exec".into(),
+            serde_json::json!({"command": "rm -rf /tmp/x"}),
+            "需要确认".into(),
+            wem_protocol::permission::DecisionReason::Default,
+            vec![],
+        );
+        ctx.shown_at = Instant::now() - std::time::Duration::from_secs(1);
+        app.agent.pending_permission_ctx = Some(ctx);
+        app.handle_approval_key(ctrl('o'));
+        assert!(
+            app.agent.pending_permission_ctx.as_ref().unwrap().expanded,
+            "⌃O 应展开完整参数"
+        );
+        app.handle_approval_key(ctrl('o'));
+        assert!(
+            !app.agent.pending_permission_ctx.as_ref().unwrap().expanded,
+            "再按收起"
+        );
+    }
+
+    // ─── 会话删除两段确认 + 浮层修饰键守卫 ───────────────────
+
+    fn session_picker_with_one_item(app: &mut App) {
+        app.picker.open(OverlayKind::Session);
+        app.picker
+            .resume_items
+            .push(wem_protocol::session::SessionSummary {
+                id: "s1".into(),
+                title: "会话一".into(),
+                updated_at: "2026-10-03".into(),
+                message_count: 2,
+                workspace: None,
+            });
+    }
+
+    /// 删除两段确认：第一击只进确认态（不删），第二击才真删
+    #[tokio::test]
+    async fn session_delete_requires_confirmation() {
+        let mut app = test_app().await;
+        session_picker_with_one_item(&mut app);
+        app.handle_picker_key(key(KeyCode::Char('d')));
+        assert!(app.picker.confirm_delete, "第一击进确认态");
+        assert!(
+            app.picker.pending_destroy.is_none(),
+            "确认前不删（不可恢复）"
+        );
+        app.handle_picker_key(key(KeyCode::Char('d')));
+        assert_eq!(
+            app.picker.pending_destroy.as_deref(),
+            Some("s1"),
+            "第二击才真删"
+        );
+    }
+
+    /// 确认态下按其它键＝取消，不会「下一个键就把会话删了」
+    #[tokio::test]
+    async fn session_delete_confirm_cancelled_by_other_keys() {
+        let mut app = test_app().await;
+        session_picker_with_one_item(&mut app);
+        app.handle_picker_key(key(KeyCode::Char('d')));
+        app.handle_picker_key(key(KeyCode::Down)); // 其它键：取消确认
+        assert!(!app.picker.confirm_delete);
+        assert!(app.picker.pending_destroy.is_none(), "取消后不删");
+    }
+
+    /// ⌃D 不删会话也不进过滤词（终端 EOF 习惯键；此前命中的正是裸 d 的删除分支）
+    #[tokio::test]
+    async fn ctrl_d_does_not_delete_session() {
+        let mut app = test_app().await;
+        session_picker_with_one_item(&mut app);
+        app.handle_picker_key(ctrl('d'));
+        assert!(!app.picker.confirm_delete, "不进确认态");
+        assert!(app.picker.pending_destroy.is_none(), "不删");
+        assert!(app.picker.filter.is_empty(), "也不进过滤词");
+    }
+
+    // ─── 粘贴跟随输入位（与按键共用 modal 判据）──────────────
+
+    /// 提问自由文本输入态：粘贴进当前编辑位，不掉进（此刻不可见的）主输入框
+    #[tokio::test]
+    async fn paste_routes_into_question_freetext() {
+        let mut app = test_app().await;
+        let mut c = qctx();
+        c.typing = true;
+        c.cursor = c.other_index();
+        c.custom[0] = Some(FreeText::new());
+        app.agent.pending_question = Some(c);
+        app.handle_paste("贴进来的答案");
+        let q = app.agent.pending_question.as_ref().unwrap();
+        assert_eq!(
+            q.custom[0].as_ref().map(|f| f.text.as_str()),
+            Some("贴进来的答案"),
+            "粘贴应进「其它」编辑位"
+        );
+        assert!(app.input.text.is_empty(), "不该掉进隐藏的主输入框");
+    }
+
+    /// 文档编辑态：粘贴进文档缓冲（此前掉进主输入框，文档里一个字没有）
+    #[tokio::test]
+    async fn paste_routes_into_docs_editor() {
+        let mut app = test_app().await;
+        app.view = AppView::Docs;
+        app.docs.mode = DocsMode::Edit;
+        app.docs.edit_text = "第一行".into();
+        app.docs.edit_line = 0;
+        app.docs.edit_col = 3;
+        app.handle_paste("粘贴的\n第二行");
+        assert_eq!(app.docs.edit_text, "第一行粘贴的\n第二行");
+        assert!(app.input.text.is_empty(), "不该进主输入框");
+    }
+
+    /// 浮层过滤词收粘贴（会话 / 历史浮层各自的过滤输入位）
+    #[tokio::test]
+    async fn paste_routes_into_overlay_filter() {
+        let mut app = test_app().await;
+        app.picker.open(OverlayKind::Session);
+        app.handle_paste("过滤词");
+        assert_eq!(app.picker.filter, "过滤词");
+        assert!(app.input.text.is_empty());
+    }
+
+    /// 审批卡没有输入位：粘贴被拒并轻提示，不静默落进隐藏缓冲
+    #[tokio::test]
+    async fn paste_during_approval_is_refused_with_toast() {
+        let mut app = test_app().await;
+        app.agent.pending_permission_ctx = Some(crate::app::PendingPermissionCtx::new(
+            "shell_exec".into(),
+            serde_json::json!({}),
+            "需要确认".into(),
+            wem_protocol::permission::DecisionReason::Default,
+            vec![],
+        ));
+        app.handle_paste("x");
+        assert!(app.input.text.is_empty(), "不掉进隐藏缓冲");
+        assert!(app.toast.is_some(), "应给一行轻提示");
+    }
+
+    /// 已作答待发：面板不接受编辑（发送失败会退回作答态，用户可再提交）
+    #[tokio::test]
+    async fn submitted_question_ignores_keys() {
+        let mut app = test_app().await;
+        let mut c = qctx();
+        c.submitted = Some(QuestionAnswer::Dismissed);
+        app.agent.pending_question = Some(c);
+        app.handle_question_key(key(KeyCode::Down));
+        app.handle_question_key(key(KeyCode::Enter));
+        let q = app.agent.pending_question.as_ref().unwrap();
+        assert_eq!(q.cursor, 0, "提交后光标不动");
+        assert!(
+            matches!(q.submitted, Some(QuestionAnswer::Dismissed)),
+            "答案不被改写"
         );
     }
 

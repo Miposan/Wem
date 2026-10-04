@@ -11,8 +11,7 @@
 //! - tool_use↔tool_result 配对（Anthropic 端点严格要求 assistant 的每个
 //!   tool_use 在下一条 user 消息里有对应 tool_result，孤儿直接 400）
 
-use wem_protocol::context::ViewedMessage;
-use wem_protocol::message::{ContentBlock, Role};
+use wem_protocol::message::{ContentBlock, Message};
 use wem_protocol::session::MessageSource;
 
 /// Tool result 截断阈值（**字节**）：随上下文窗口分档（窗口大小的派生函数，
@@ -30,14 +29,14 @@ fn tool_result_limit(max_tokens: u32) -> usize {
 ///
 /// 预算按整个工具结果算（不是单个 Text 子块）——多个子块各自贴线会合计超标。
 /// 只截 Text 子块；Image 子块不截（大小防线在产出侧，file_read 限 3.75MB）。
-pub(crate) fn truncate_tool_results(viewed: &mut [ViewedMessage], max_tokens: u32) {
+pub(crate) fn truncate_tool_results(viewed: &mut [Message], max_tokens: u32) {
     let limit = tool_result_limit(max_tokens);
     for v in viewed.iter_mut() {
         // 只动 ToolResult 来源（按身份截断，不碰用户消息与其他来源）
-        if v.source != Some(MessageSource::ToolResult) {
+        if v.source != MessageSource::ToolResult {
             continue;
         }
-        for block in v.message.content.iter_mut() {
+        for block in v.content.iter_mut() {
             if let ContentBlock::ToolResult { content, .. } = block {
                 let mut used = 0usize;
                 for sub in content.iter_mut() {
@@ -71,13 +70,13 @@ pub(crate) fn truncate_tool_results(viewed: &mut [ViewedMessage], max_tokens: u3
 ///   （不伪造结果，只删「没有结果的调用」）
 /// - 方向二：user 里的 tool_result 若在**上一条**消息里没有对应调用 → 换成一行
 ///   文本备注（直接删会让模型少看见一次工具结果，保留又会 400；备注是折中）
-pub(crate) fn ensure_tool_pairing(viewed: &mut [ViewedMessage]) {
+pub(crate) fn ensure_tool_pairing(viewed: &mut [Message]) {
     use std::collections::HashSet;
 
     // 方向一：孤儿 tool_use
     let mut i = 0;
     while i < viewed.len() {
-        if viewed[i].message.role != Role::Assistant {
+        if viewed[i].source != MessageSource::Assistant {
             i += 1;
             continue;
         }
@@ -85,8 +84,7 @@ pub(crate) fn ensure_tool_pairing(viewed: &mut [ViewedMessage]) {
         let covered: HashSet<String> = viewed
             .get(i + 1)
             .map(|next| {
-                next.message
-                    .content
+                next.content
                     .iter()
                     .filter_map(|b| match b {
                         ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.clone()),
@@ -95,7 +93,7 @@ pub(crate) fn ensure_tool_pairing(viewed: &mut [ViewedMessage]) {
                     .collect()
             })
             .unwrap_or_default();
-        viewed[i].message.content.retain(|b| match b {
+        viewed[i].content.retain(|b| match b {
             ContentBlock::ToolUse { id, .. } => covered.contains(id),
             _ => true,
         });
@@ -104,14 +102,13 @@ pub(crate) fn ensure_tool_pairing(viewed: &mut [ViewedMessage]) {
 
     // 方向二：孤儿 tool_result（上一条消息里没有对应 tool_use）
     for i in 0..viewed.len() {
-        if viewed[i].message.role != Role::User {
+        if viewed[i].source != MessageSource::ToolResult {
             continue;
         }
         let available: HashSet<String> = if i == 0 {
             HashSet::new()
         } else {
             viewed[i - 1]
-                .message
                 .content
                 .iter()
                 .filter_map(|b| match b {
@@ -120,7 +117,7 @@ pub(crate) fn ensure_tool_pairing(viewed: &mut [ViewedMessage]) {
                 })
                 .collect()
         };
-        for block in viewed[i].message.content.iter_mut() {
+        for block in viewed[i].content.iter_mut() {
             if let ContentBlock::ToolResult { tool_use_id, .. } = block
                 && !available.contains(tool_use_id)
             {
@@ -137,7 +134,6 @@ pub(crate) fn ensure_tool_pairing(viewed: &mut [ViewedMessage]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::message::Message;
 
     /// 双向配对：被拆散的一对（中间夹了别的消息 / tool_use 被删）不能在输出里
     /// 留下「无主的 tool_result」——服务端 400 的原文就是
@@ -149,20 +145,20 @@ mod tests {
         // 中间夹了一条消息：A 的结果不再「紧接」它的调用
         let mut viewed = vec![
             tool_use_msg(&["A"]),
-            ViewedMessage::new(Message::user("环境更新"), None),
+            Message::user("环境更新"),
             tool_result_msg(&["A"]),
         ];
         ensure_tool_pairing(&mut viewed);
         assert!(
-            !viewed[0].message.content.iter().any(|b| matches!(b, ContentBlock::ToolUse { .. })),
+            !viewed[0].content.iter().any(|b| matches!(b, ContentBlock::ToolUse { .. })),
             "没有紧邻结果的 tool_use 要移除"
         );
         assert!(
-            viewed[2].message.content.iter().all(|b| !matches!(b, ContentBlock::ToolResult { .. })),
+            viewed[2].content.iter().all(|b| !matches!(b, ContentBlock::ToolResult { .. })),
             "失去调用的 tool_result 不能留在输出里（服务端会 400）"
         );
         assert!(
-            viewed[2].message.content.iter().any(|b| matches!(b, ContentBlock::Text { .. })),
+            viewed[2].content.iter().any(|b| matches!(b, ContentBlock::Text { .. })),
             "换成一行业务备注，别让模型完全看不见这里发生过什么"
         );
     }
@@ -172,47 +168,41 @@ mod tests {
     fn pairing_keeps_intact_pairs() {
         let mut viewed = vec![tool_use_msg(&["A", "B"]), tool_result_msg(&["A", "B"])];
         ensure_tool_pairing(&mut viewed);
-        let uses = viewed[0].message.content.len();
-        let results = viewed[1].message.content.len();
+        let uses = viewed[0].content.len();
+        let results = viewed[1].content.len();
         assert_eq!((uses, results), (2, 2), "完好的一对不能被拆");
     }
 
-    fn tool_use_msg(ids: &[&str]) -> ViewedMessage {
-        ViewedMessage::new(
-            Message {
-                role: Role::Assistant,
-                content: ids
-                    .iter()
-                    .map(|id| ContentBlock::ToolUse {
-                        id: id.to_string(),
-                        name: "x".into(),
-                        input: serde_json::json!({}),
-                    })
-                    .collect(),
-            },
-            None,
-        )
+    fn tool_use_msg(ids: &[&str]) -> Message {
+        Message {
+            source: MessageSource::Assistant,
+            content: ids
+                .iter()
+                .map(|id| ContentBlock::ToolUse {
+                    id: id.to_string(),
+                    name: "x".into(),
+                    input: serde_json::json!({}),
+                })
+                .collect(),
+        }
     }
 
-    fn tool_result_msg(ids: &[&str]) -> ViewedMessage {
-        ViewedMessage::new(
-            Message {
-                role: Role::User,
-                content: ids
-                    .iter()
-                    .map(|id| ContentBlock::ToolResult {
-                        tool_use_id: id.to_string(),
-                        content: vec![ContentBlock::Text { text: "ok".into() }],
-                        is_error: false,
-                    })
-                    .collect(),
-            },
-            Some(MessageSource::ToolResult),
-        )
+    fn tool_result_msg(ids: &[&str]) -> Message {
+        Message {
+            source: MessageSource::ToolResult,
+            content: ids
+                .iter()
+                .map(|id| ContentBlock::ToolResult {
+                    tool_use_id: id.to_string(),
+                    content: vec![ContentBlock::Text { text: "ok".into() }],
+                    is_error: false,
+                })
+                .collect(),
+        }
     }
 
-    fn tool_use_ids(msg: &ViewedMessage) -> Vec<&str> {
-        msg.message.content
+    fn tool_use_ids(msg: &Message) -> Vec<&str> {
+        msg.content
             .iter()
             .filter_map(|b| match b {
                 ContentBlock::ToolUse { id, .. } => Some(id.as_str()),
@@ -234,10 +224,7 @@ mod tests {
         // 下一条是纯文本 user（无 tool_result）→ 全部 tool_use 是孤儿
         let mut msgs = vec![
             tool_use_msg(&["t1"]),
-            ViewedMessage::new(
-                Message { role: Role::User, content: vec![ContentBlock::Text { text: "hi".into() }] },
-                Some(MessageSource::User),
-            ),
+            Message { source: MessageSource::User, content: vec![ContentBlock::Text { text: "hi".into() }] },
         ];
         ensure_tool_pairing(&mut msgs);
         assert!(tool_use_ids(&msgs[0]).is_empty());
@@ -254,38 +241,32 @@ mod tests {
     #[test]
     fn truncate_caps_long_text_and_marks() {
         // 超阈值截断并标注，Image 子块不动；只动 ToolResult 来源（按身份截断）
-        let long_result = ViewedMessage::new(
-            Message {
-                role: Role::User,
-                content: vec![ContentBlock::ToolResult {
-                    tool_use_id: "t1".into(),
-                    content: vec![
-                        ContentBlock::Text { text: "a".repeat(10_000) },
-                        ContentBlock::Image { path: "x.png".into() },
-                    ],
-                    is_error: false,
-                }],
-            },
-            Some(MessageSource::ToolResult),
-        );
+        let long_result = Message {
+            source: MessageSource::ToolResult,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "t1".into(),
+                content: vec![
+                    ContentBlock::Text { text: "a".repeat(10_000) },
+                    ContentBlock::Image { path: "x.png".into() },
+                ],
+                is_error: false,
+            }],
+        };
         // 用户消息带同体量的 ToolResult 块（历史遗留形态）→ 来源不是 ToolResult，不截
-        let user_msg_with_result = ViewedMessage::new(
-            Message {
-                role: Role::User,
-                content: vec![ContentBlock::Text { text: "a".repeat(10_000) }],
-            },
-            Some(MessageSource::User),
-        );
+        let user_msg_with_result = Message {
+            source: MessageSource::User,
+            content: vec![ContentBlock::Text { text: "a".repeat(10_000) }],
+        };
         let mut msgs = vec![long_result, user_msg_with_result];
         truncate_tool_results(&mut msgs, 100_000); // limit = 8_000
-        let ContentBlock::ToolResult { content, .. } = &msgs[0].message.content[0] else {
+        let ContentBlock::ToolResult { content, .. } = &msgs[0].content[0] else {
             panic!("应仍是 ToolResult");
         };
         let ContentBlock::Text { text } = &content[0] else { panic!("首块应是 Text") };
         assert!(text.len() < 10_000, "超长 Text 应被截断");
         assert!(text.contains("[truncated:"), "应标注截断");
         assert!(matches!(content[1], ContentBlock::Image { .. }), "Image 块不截");
-        let ContentBlock::Text { text } = &msgs[1].message.content[0] else { panic!() };
+        let ContentBlock::Text { text } = &msgs[1].content[0] else { panic!() };
         assert_eq!(text.len(), 10_000, "User 来源的消息不截");
     }
 }

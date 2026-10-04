@@ -15,7 +15,7 @@ use wem_tui::daemon_api::DaemonApi;
 
 /// 非交互执行主流程。返回进程退出码（0 成功 / 1 失败）
 pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i32 {
-    // 确保后台在跑（复用 TUI 的探活/拉起）
+    // 确保后台在跑（与终端客户端走同一条探活/拉起路径）
     if let Err(e) = super::process::ensure_daemon(port).await {
         eprintln!("{e}");
         return 1;

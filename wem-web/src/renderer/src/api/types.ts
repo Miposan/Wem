@@ -116,10 +116,10 @@ export interface SessionSummary {
   message_count: number
 }
 
-// ─── 项目聚合（后端 wem-protocol/src/project.rs ChatRoom）───
+// ─── 项目聚合（后端 wem-protocol/src/project.rs ProjectSummary）───
 
 /** projects.list 返回：按 workspace 分组的会话统计（最近活跃倒序） */
-export interface ChatRoom {
+export interface ProjectSummary {
   workspace: string
   session_count: number
   last_active: string

@@ -14,7 +14,7 @@ use ratatui::{
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Theme as SyntectTheme, ThemeSet};
 use syntect::parsing::SyntaxSet;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::theme;
 
@@ -175,6 +175,9 @@ pub enum MdBlock {
     BlockQuote { spans: Vec<Span<'static>> },
 }
 
+/// 解析结果（块序列）。句柄被 app 的 ChatEntry 缓存——一条助手消息一份，
+/// 首次渲染解析、之后只重排版。app 持有渲染缓存类型是有意的安排
+///（缓存与它的失效规则要同处），见 lib.rs 的分层说明
 #[derive(Debug, Clone)]
 pub struct ParsedMarkdown {
     blocks: Vec<MdBlock>,
@@ -784,6 +787,36 @@ fn wrap_spans(
 
     for (word, word_style) in &words {
         let ww = word.width();
+        // 超长不可断片段（整段中文、长 URL、长 hash）：按字符硬折成多段，每段
+        // 一行（续段带续行前缀）。不折的话整段落进一行，被上层按整屏宽兜底
+        // 折行——续行丢掉正文缩进，而中文正文最常见的形态正是「一整段没空格」
+        if ww > max_w && !word.trim().is_empty() {
+            if !cur.is_empty() {
+                out.push(Line::from(std::mem::take(&mut cur)));
+                first_line = false;
+            }
+            let mut seg: Vec<Span<'static>> = Vec::new();
+            let mut seg_w = 0usize;
+            for ch in word.chars() {
+                let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+                if seg_w + cw > max_w && seg_w > 0 {
+                    out.push(Line::from(std::mem::take(&mut seg)));
+                    first_line = false;
+                    if !cont_prefix.is_empty() {
+                        seg.push(Span::raw(cont_prefix.to_string()));
+                        seg_w = cont_w;
+                    } else {
+                        seg_w = 0;
+                    }
+                }
+                seg.push(Span::styled(ch.to_string(), *word_style));
+                seg_w += cw;
+            }
+            // 尾段留在当前行，后续单词可继续续接
+            cur = seg;
+            cur_w = seg_w;
+            continue;
+        }
         if cur_w + ww > max_w && !cur.is_empty() && word.trim() != "" {
             out.push(Line::from(std::mem::take(&mut cur)));
             cur_w = 0;
@@ -805,62 +838,118 @@ fn wrap_spans(
     out
 }
 
-/// 流式文本的稳定前缀长度：最后一个「安全段落边界」（空白行，且不处于
-/// 未闭合代码围栏内）之后的字节偏移——从这里切断，前缀的块级结构不再
-/// 随追加变化、可独立解析并缓存。找不到安全边界返回 0（全按尾部处理）
-pub fn stable_prefix_len(text: &str) -> usize {
+/// 这一行是不是 markdown 顶层块的起始（标题 / 列表项）——流式提交的边界
+/// 判据之一。刻意不认引用（`>`）：连续引用行在 markdown 里是一个块，
+/// 切在中间会把它拆成两个
+fn starts_block(trimmed: &str) -> bool {
+    if trimmed.starts_with('#') {
+        return true;
+    }
+    let mut chars = trimmed.chars();
+    match chars.next() {
+        // 无序列表项：`- `、`* `、`+ `（`---` 这类分隔线不在此列）
+        Some('-') | Some('*') | Some('+') => chars.next() == Some(' '),
+        // 有序列表项：`1. `、`12) `
+        Some(c) if c.is_ascii_digit() => {
+            let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
+            matches!(trimmed[digits..].chars().next(), Some('.') | Some(')'))
+                && trimmed[digits + 1..].starts_with(' ')
+        }
+        _ => false,
+    }
+}
+
+/// 流式文本的稳定前缀长度：从哪里切断，前缀的块级结构不再随追加变化
+///（可独立解析并缓存）。边界 = 不在围栏内的空行，或一个「新块起始行」的
+/// 行首（标题 / 列表项 / 围栏开）；围栏闭合之后也是边界。
+///
+/// 只认空行会让列表与逐行内容没有边界，整段每帧重新 parse + render
+///（实测 256KB 列表 19ms/帧，正是模块注释声称已消灭的那类 O(n²)）。
+/// 连续普通行不切——它们本就是同一段落，切开会在段落中间插入结构。
+///
+/// from 是已知的安全起点（上次的边界）：边界按构造必在围栏外，从那里续扫
+/// 不必重看前面的内容（每帧从 0 重扫会随文本长度线性变慢）
+pub fn stable_prefix_len(text: &str, from: usize) -> usize {
+    let mut from = from.min(text.len());
+    // 起点落在字符中间（文本被改写）时退回最近的字符边界
+    while from > 0 && !text.is_char_boundary(from) {
+        from -= 1;
+    }
     let mut fence_open = false;
-    let mut last_blank_end: Option<usize> = None;
-    let mut pos = 0usize;
-    for line in text.split_inclusive('\n') {
+    let mut boundary = from;
+    let mut pos = from;
+    for line in text[from..].split_inclusive('\n') {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fence_open = !fence_open;
+        let is_fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+        if is_fence {
+            if fence_open {
+                fence_open = false;
+                boundary = pos + line.len(); // 围栏闭合之后安全
+            } else {
+                fence_open = true;
+                boundary = pos; // 围栏开：之前的内容已完整
+            }
+        } else if !fence_open {
+            if line.trim().is_empty() {
+                boundary = pos + line.len();
+            } else if starts_block(trimmed) {
+                boundary = pos;
+            }
         }
         pos += line.len();
-        if !fence_open && line.trim().is_empty() {
-            last_blank_end = Some(pos);
-        }
     }
-    last_blank_end.unwrap_or(0)
+    boundary
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 稳定前缀：最后一个安全段落边界；围栏内空行不算；无边界为 0
+    /// 无空格长文本（整段中文 / 长 URL）按 max_w 硬折：每行不超宽、内容不丢。
+    /// 此前整段落进一行，被上层按**整屏宽**兜底折行、续行丢掉正文缩进——
+    /// 中文正文最常见的形态正是「一整段没有空格」
+    #[test]
+    fn wrap_spans_hard_breaks_unbreakable_text() {
+        let text = "中文".repeat(30); // 60 个汉字 = 120 显示列
+        let spans = vec![Span::styled(text.clone(), Style::default())];
+        let lines = wrap_spans(&spans, 20, "", "");
+        assert!(
+            lines.len() >= 6,
+            "120 列按 20 折至少 6 行，实际 {}",
+            lines.len()
+        );
+        for (i, l) in lines.iter().enumerate() {
+            assert!(l.width() <= 20, "第 {i} 行超宽: {} 列", l.width());
+        }
+        let joined: String = lines.iter().map(|l| l.to_string()).collect();
+        assert_eq!(joined, text, "内容一字不丢");
+    }
+
+    /// 稳定前缀：空行、新块起始行（标题 / 列表项）、围栏闭合处都是边界；
+    /// 围栏内的空行不算；续扫（from）只看向后的内容
     #[test]
     fn stable_prefix_scanner() {
+        // 空行边界
+        assert_eq!(stable_prefix_len("a\n\nb", 0), 3);
+        // 无边界
+        assert_eq!(stable_prefix_len("abc", 0), 0);
+        // 围栏之前的空行是边界
+        assert_eq!(stable_prefix_len("p1\n\n```\nx", 0), 4, "边界停在围栏之前");
+        // 未闭合围栏：整段留作尾部（围栏内的空行不算边界）
+        assert_eq!(stable_prefix_len("```\ncode\n\nmore", 0), 0, "未闭合围栏整段是尾部");
+        // 围栏闭合之后整段都稳定
+        let closed = "```\ncode\n\nmore\n```";
         assert_eq!(
-            stable_prefix_len(
-                "a
-
-b"
-            ),
-            3
+            stable_prefix_len(closed, 0),
+            closed.len(),
+            "闭合围栏之后全部稳定"
         );
-        assert_eq!(stable_prefix_len("abc"), 0);
-        assert_eq!(
-            stable_prefix_len(
-                "p1
-
-```
-x"
-            ),
-            4,
-            "边界停在围栏之前"
-        );
-        assert_eq!(
-            stable_prefix_len(
-                "```
-code
-
-more
-```"
-            ),
-            0,
-            "围栏内空行不是边界"
-        );
+        // 列表项：每项之首是边界——无空行的列表也能推进稳定前缀
+        //（只认空行时整串列表每帧重解析）
+        assert_eq!(stable_prefix_len("- a\n- b\n- c\n", 0), 8, "边界在最后一项之前");
+        // 标题同理
+        assert_eq!(stable_prefix_len("正文\n## 小节\n", 0), 7);
+        // 续扫：从上次的边界往后看，没有新边界就停在起点
+        assert_eq!(stable_prefix_len("- a\n- b\n", 5), 5);
     }
 }

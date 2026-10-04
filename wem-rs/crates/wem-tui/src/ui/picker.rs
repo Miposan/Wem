@@ -192,7 +192,7 @@ fn render_session(f: &mut Frame, app: &App) {
         OverlayScope::Project => (
             format!(
                 "  ● {}",
-                wem_protocol::project::project_name(&app.env.working_dir)
+                app.env.project_name.clone()
             ),
             theme::accent(),
         ),
@@ -367,7 +367,7 @@ fn render_help(f: &mut Frame) {
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(Span::styled("输入", section)));
     for (k, d) in [
-        ("⏎", "发送（⇧⏎ 换行；多行可直接粘贴）"),
+        ("⏎", "发送（⌃J / ⇧⏎ 换行；多行可直接粘贴）"),
         ("⌃A/⌃E", "行首 / 行尾（⌃Home/⌃End 整框首尾）"),
         ("⌃U/⌃K", "删至行首 / 行尾"),
         ("⌃W", "删前一个词（⌥B/⌥F 按词移动）"),
@@ -389,7 +389,8 @@ fn render_help(f: &mut Frame) {
         ("?", "打开本帮助"),
         ("↑↓ PgUp/Dn", "滚动聊天流"),
         ("鼠标拖选", "松开自动复制（OSC52 兜底）"),
-        ("⌃C", "复制选区 → 中止回复 → 退出"),
+        ("Esc", "运行中中断本轮；有空草稿清草稿；有排队取回排队"),
+        ("⌃C", "复制选区 → 中止回复 → 清草稿 / 再按一次退出"),
     ] {
         lines.push(Line::from(vec![
             Span::raw("  "),
