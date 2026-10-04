@@ -72,10 +72,11 @@ impl ModelRegistry {
             .or_else(|| self.entries.values().next())
     }
 
-    /// 默认模型的路由条目。仅当 registry 空（无任何已注册模型）才 panic —— 那是启动级错误。
-    pub fn default(&self) -> &ModelEntry {
+    /// 默认模型的路由条目；registry 为空时返回 None。
+    /// 不 panic 是刻意的：热重载可能遇到「providers 都在、但还没有一个声明模型」
+    /// 的中间态（表单先存端点、后拉模型），这时重载应当照常完成并等下一次修复
+    pub fn default_entry(&self) -> Option<&ModelEntry> {
         self.resolve_default()
-            .expect("ModelRegistry 至少有一个已注册模型")
     }
 
     pub fn default_model(&self) -> &str {

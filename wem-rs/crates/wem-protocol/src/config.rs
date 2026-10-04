@@ -12,7 +12,7 @@ use crate::hooks::HookConfig;
 use crate::provider::ProviderInfo;
 
 /// 连接端口的协议常量（两端默认一致）。改端口需要 daemon 和客户端同时改：
-/// daemon 侧在 wem.json 的 server.port 或 --port 参数，客户端侧在 WEM_PORT 环境变量
+/// daemon 侧在 `wem daemon --port` 参数，客户端侧在 WEM_PORT 环境变量
 pub const DEFAULT_PORT: u16 = 6809;
 
 /// 顶层配置
@@ -75,7 +75,7 @@ fn default_idle_timeout_secs() -> u64 { 300 }
 /// Agent 子系统配置（模型路由 + 工具 + hooks + MCP）——全局层。
 /// 两级配置模型：全局（本 struct，wem.json 的 agent 段）给默认值，
 /// 局域（providers[] 的 ProviderInfo）同名字段优先覆盖，
-/// 合并点在 wem-core 的 provider 构造处（factory.rs）
+/// 合并点在 wem-core 的 agent::endpoints（build_registry）
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct AgentSettings {

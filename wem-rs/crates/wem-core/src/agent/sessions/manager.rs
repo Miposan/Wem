@@ -340,11 +340,10 @@ impl SessionManager {
     ///（正在跑的不中断）。配置文件的读取是 daemon 的职责，core 不自己读。
     /// 经 ExecContext 的共享句柄替换——全部 Session 立即可见
     pub fn reload_config(&self, cfg: &Config) -> Result<ReloadSummary, String> {
-        let providers = crate::agent::provider::build_from_config(&cfg.agent)?;
-        let registry = crate::agent::provider::ModelRegistry::from_providers(providers, cfg.agent.default_model.clone());
+        let registry = crate::agent::endpoints::build_registry(&cfg.agent)?;
         let summary = ReloadSummary {
             default_model: registry.default_model().to_string(),
-            default_provider: registry.default().info.id.clone(),
+            default_provider: registry.default_entry().map(|e| e.info.id.clone()).unwrap_or_default(),
             provider_count: registry.provider_count(),
             max_tokens: cfg.agent.max_tokens,
         };

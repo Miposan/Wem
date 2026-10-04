@@ -56,8 +56,8 @@ pub async fn init() -> DaemonContext {
 }
 
 fn build_model_registry(cfg: &Config) -> ModelRegistry {
-    match wem_core::agent::provider::build_from_config(&cfg.agent) {
-        Ok(providers) => ModelRegistry::from_providers(providers, cfg.agent.default_model.clone()),
+    match wem_core::agent::endpoints::build_registry(&cfg.agent) {
+        Ok(registry) => registry,
         Err(e) => {
             tracing::error!("{e}");
             std::process::exit(1);

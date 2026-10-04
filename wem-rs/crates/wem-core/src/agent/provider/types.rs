@@ -44,7 +44,7 @@ pub struct TokenUsage {
 
 // ─── 客户端构造参数 ─────────────────────────────────────────
 
-/// 端点客户端的构造参数（factory 组装一次，三个 client 共用）。
+/// 端点客户端的构造参数（产品侧装配合流一次，三个 client 共用）。
 /// 集中成 struct 的原因：配置项只会越加越多，平铺参数会让构造函数膨胀
 /// （RequestOptions 已经是第一次收敛，vision 是第二次）。
 #[derive(Debug, Clone, Default)]
