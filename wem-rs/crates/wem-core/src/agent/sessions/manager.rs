@@ -150,7 +150,7 @@ impl SessionManager {
         // 出生配置入流（配置的持久真相是流里的 Meta：出生写第一条、
         // 改配置追加、恢复取最后一个——与子 agent 同一套机制）。
         // 没聊过的会话不建索引行，列表照样看不到，惰性语义不变
-        self.exec.history(&id).append("system", &SessionEvent::Meta {
+        self.exec.message_stream(&id).append("system", &SessionEvent::Meta {
             workspace: Session::derive_workspace(&config),
             main_agent: config,
         });
@@ -204,7 +204,7 @@ impl SessionManager {
         drop(conn);
         // 恢复 = 从表实例化：最后一条 Meta 恢复配置（无 Meta 的旧数据按默认走），
         // 重放派生上下文（坏流按空上下文走，不阻断装载）
-        let history = self.exec.history(id);
+        let history = self.exec.message_stream(id);
         // 崩溃恢复重投（02 末节）：未消费的排队条目转正为普通用户消息——
         // 先于派生落流，随后的 derive 自然包含它们（从未被处理过，重投安全）
         let pending = history.pending_queued_inputs();
@@ -304,10 +304,10 @@ impl SessionManager {
         if removed
             && let Some(db) = self.exec.db.as_ref() {
                 // 自己的流与全部子 agent 的流一并删（键没了就是无主数据）
-                self.exec.history(id).delete();
+                self.exec.message_stream(id).delete();
                 for agent_id in &agent_ids {
                     if agent_id != MAIN_ACTOR {
-                        self.exec.history(agent_id).delete();
+                        self.exec.message_stream(agent_id).delete();
                     }
                 }
                 crate::repo::agent_repo::delete_by_session(db, id);
@@ -367,7 +367,7 @@ impl SessionManager {
 
     /// 子 agent 的存档消息流（agent_log RPC 用）。纯 DB 查询，不依赖会话内存
     pub fn agent_log(&self, agent_id: &str, n: usize) -> Option<Vec<wem_protocol::message::Message>> {
-        Some(self.exec.history(agent_id).tail(n).into_iter().filter_map(|e| match e {
+        Some(self.exec.message_stream(agent_id).tail(n).into_iter().filter_map(|e| match e {
             SessionEvent::Message { message, .. } => Some(message),
             _ => None,
         }).collect())

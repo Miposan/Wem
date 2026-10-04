@@ -120,8 +120,8 @@ impl Session {
     }
 
     /// 本会话的事件流（完整交互历史的唯一真相）
-    pub(crate) fn history(&self) -> super::history::History {
-        self.exec.history(&self.id)
+    pub(crate) fn message_stream(&self) -> super::message_stream::MessageStream {
+        self.exec.message_stream(&self.id)
     }
 
     /// 成员登记表句柄（watchers / control 持有并发读写用）
@@ -385,11 +385,11 @@ impl Session {
         }
     }
 
-    /// 会话内历史检索（/search；History::search 的实现接线到此）。
+    /// 会话内历史检索（/search；MessageStream::search 的实现接线到此）。
     /// 返回命中的消息文本（按流序，最多 limit 条）
     pub fn search_history(&self, query: &str, limit: usize) -> Vec<String> {
         self.exec
-            .history(&self.id)
+            .message_stream(&self.id)
             .search(query, limit)
             .into_iter()
             .filter_map(|m| m.text_content().map(|t| t.to_string()))
@@ -631,7 +631,7 @@ impl Session {
     /// 只清内存会让「界面空了、恢复后又全回来」；只写事件不清内存则这一轮请求
     /// 还带着旧历史——曾经就是这样：清空后第一条消息仍撞同一个 400
     pub async fn clear_conversation(&self) {
-        self.history()
+        self.message_stream()
             .append("system", &SessionEvent::Cleared { agent_id: None });
         let runtime = self.runtime();
         runtime
@@ -716,7 +716,7 @@ impl Session {
             rt.config.clone()
         };
         // 配置变更入流：恢复取流里最后一条 Meta，运行期修改重启后不丢
-        self.history().append("system", &SessionEvent::Meta {
+        self.message_stream().append("system", &SessionEvent::Meta {
             workspace: self.workspace.clone(),
             main_agent: new_config,
         });
@@ -731,7 +731,7 @@ impl Session {
             rt.config.thinking = thinking;
             rt.config.clone()
         };
-        self.history().append("system", &SessionEvent::Meta {
+        self.message_stream().append("system", &SessionEvent::Meta {
             workspace: self.workspace.clone(),
             main_agent: new_config,
         });
@@ -789,7 +789,7 @@ impl Session {
         // 子 agent 流的 Meta 事件（config 入流：唤醒时从流恢复 config，
         // 与主 agent 同一套机制）+ 任务指令（唤醒时上下文从流重放，
         // 只进内存的话休眠一轮任务就丢了）
-        let sub_history = self.exec.history(&agent_id);
+        let sub_history = self.exec.message_stream(&agent_id);
         sub_history.append(MAIN_ACTOR, &SessionEvent::Meta {
             workspace: self.workspace.clone(),
             main_agent: config,
@@ -942,7 +942,7 @@ impl Session {
     /// 子 agent 的登记规格（出生与唤醒补登记共用——一个实体一处定义）：
     /// id = agent_id；name = 展示标签；输出源 = 存档尾部；停止入口 = 打断当前轮保留实体
     pub(crate) fn sub_task_spawn(self: &Arc<Self>, agent_id: &str, task: &str, name: &str) -> crate::agent::tasks::TaskSpawn {
-        let history = self.exec.history(agent_id);
+        let history = self.exec.message_stream(agent_id);
         crate::agent::tasks::TaskSpawn {
             kind: crate::agent::tasks::TaskKind::SubAgent,
             name: name.to_string(),
@@ -1015,7 +1015,7 @@ impl Session {
             &self.id, &agent_id, crate::agent::tasks::TaskStatus::Cancelled,
         );
         // 执行流一并删（成员表没了它，留着就是无主数据）
-        self.exec.history(&agent_id).delete();
+        self.exec.message_stream(&agent_id).delete();
         Ok(())
     }
 
@@ -1045,7 +1045,7 @@ impl Session {
 
         // fork 出生的 config 与继承的全部上下文都要入流（唤醒时从流重放，
         // 与 spawn 出生同构）：只进内存的话，休眠一轮继承的对话就全丢了
-        let sub_history = self.exec.history(&agent_id);
+        let sub_history = self.exec.message_stream(&agent_id);
         sub_history.append(MAIN_ACTOR, &SessionEvent::Meta {
             workspace: self.workspace.clone(),
             main_agent: cp.config,
@@ -1067,7 +1067,7 @@ impl Session {
             last_active: std::time::Instant::now(),
         });
         {
-            let history = self.exec.history(&agent_id);
+            let history = self.exec.message_stream(&agent_id);
             self.exec.tools.task_registry().clone()
                 .spawn_with_id(&self.id, &agent_id, crate::agent::tasks::TaskSpawn {
                     kind: crate::agent::tasks::TaskKind::SubAgent,
@@ -1181,7 +1181,7 @@ impl Session {
             // 休眠：唤醒——从流重建 runtime（Meta 恢复配置 + 派生恢复窗口），
             // 再走统一入口；指令经投递落流，不由这里预写
             AgentState::Hibernated => {
-                let history = self.exec.history(&agent_id);
+                let history = self.exec.message_stream(&agent_id);
                 let config = history.last_meta()
                     .map(|(_, cfg)| cfg)
                     .ok_or_else(|| "无 DB 或流无 Meta".to_string())?;

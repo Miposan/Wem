@@ -4,7 +4,7 @@
 //! Session 的成员登记表里；组织归房间，AgentRuntime 是纯执行实体。
 //!
 //! 模块组织（一个概念一个文件，打开文件名即知内容）：
-//! - stream — History：事件流（会话完整交互历史的唯一真相：追加/重放/删除）
+//! - message_stream — MessageStream：历史消息流（这段对话唯一的真相：追加/重放/删除）
 //! - session — Session：会话（定义 + AgentEntry 成员行 + 全部方法，分栏组织）
 //! - manager — SessionManager：会话表与生命周期 + 装配 + 全局操作 + 对外服务窗口
 //! - control — SessionControl：AgentControl 的实现（工具回调按 id 路由到会话）
@@ -23,7 +23,7 @@ pub mod events;
 pub mod exec_context;
 pub mod manager;
 pub mod session;
-pub mod history;
+pub mod message_stream;
 pub mod snapshots;
 pub mod types;
 pub mod watchers;

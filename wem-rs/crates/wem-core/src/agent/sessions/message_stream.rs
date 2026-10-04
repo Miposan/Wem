@@ -1,9 +1,9 @@
-//! History — 事件流（会话完整交互历史的唯一真相）
+//! MessageStream — 历史消息流的代码对象（会话完整交互历史的唯一真相）
 //!
 //! 一条流 = session_events 表里键相同的全部行，键：主会话是会话 id、
-//! 子 agent 是它自己的 id。会话里发生过的一切都记在这里——配置（Meta）、
-//! 对话消息（含工具调用与思考链，它们是消息的内容块）、压缩边界。
-//! 重放可重建一切：上下文、配置、存档。写入只经 append 一条路。
+//! 子 agent 是它自己的 id。流里只有消息——对话消息（含工具调用与思考链，
+//! 它们是消息的内容块）；压缩与清空在流里留折叠标记（见 03-session/02-persistence.md）。
+//! 写入只经 append 一条路。
 //!
 //! 从表实例化（重放）与持久化（追加）都归这个对象；SQL 细节在
 //! repo/session_repo（数据库方言层），这里只表达「一条流」的行为。
@@ -14,15 +14,15 @@ use wem_protocol::session::AgentConfig;
 use super::events::SessionEvent;
 use crate::repo::Db;
 
-/// 一条事件流。无 DB（测试态）时写入丢弃、读取返回空。
+/// 一条历史消息流。无 DB（测试态）时写入丢弃、读取返回空。
 /// Clone 便宜（键字符串 + 可克隆的 db 句柄）——输出源闭包按调用克隆
 #[derive(Clone)]
-pub struct History {
+pub struct MessageStream {
     key: String,
     db: Option<Db>,
 }
 
-impl History {
+impl MessageStream {
     pub fn new(key: String, db: Option<Db>) -> Self {
         Self { key, db }
     }

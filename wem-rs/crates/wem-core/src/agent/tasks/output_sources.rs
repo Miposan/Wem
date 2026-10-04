@@ -67,13 +67,13 @@ impl TaskOutputSource for ProcessOutput {
 /// 子 agent：存档尾部（session_events 流的尾 n 条投影成文本——
 /// 复用 Session::agent_log_tail 的投影逻辑，但作为输出源不依赖 Session）
 pub struct AgentLogSource {
-    /// 流的键（= agent id）已在 History 里，无需重复持有
-    history: crate::agent::sessions::history::History,
+    /// 流的键（= agent id）已在 MessageStream 里，无需重复持有
+    message_stream: crate::agent::sessions::message_stream::MessageStream,
 }
 
 impl AgentLogSource {
-    pub fn new(history: crate::agent::sessions::history::History) -> Self {
-        Self { history }
+    pub fn new(message_stream: crate::agent::sessions::message_stream::MessageStream) -> Self {
+        Self { message_stream }
     }
 }
 
@@ -83,7 +83,7 @@ const TAIL_EVENTS: usize = 10;
 impl TaskOutputSource for AgentLogSource {
     async fn read(&self, _offset: Option<usize>) -> String {
         // offset 续读对存档尾部无意义（尾部随时间移动），忽略并返回当前尾部
-        let events = self.history.tail(TAIL_EVENTS);
+        let events = self.message_stream.tail(TAIL_EVENTS);
         let mut lines = Vec::with_capacity(events.len());
         for event in events {
             use crate::agent::sessions::events::SessionEvent;
