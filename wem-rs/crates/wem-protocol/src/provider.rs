@@ -97,7 +97,7 @@ pub fn normalize_model(name: &str) -> String {
 
 /// provider 客户端的请求选项。由 ProviderInfo 的局域字段与 crate::config::AgentSettings
 /// 的全局默认合并而来（局域优先），构造 client 时传入——既避免构造函数随配置项膨胀，
-/// 又是两级配置的合流点（合并逻辑在 wem-core 的 provider 构造处，见 config.rs 头注释）。
+/// 又是两级配置的合流点（合并逻辑在 wem-core 的 agent::endpoints::build_registry）。
 /// 三协议各自决定每个选项的投影方式（无对应字段的协议忽略，见各字段文档）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RequestOptions {
@@ -256,7 +256,7 @@ impl ProviderInfo {
     }
 
     /// headers 合并为 HashMap（静态 http_headers + 解析 env_http_headers）。
-    /// 供 factory 组装 ClientConfig.headers。
+    /// 供装配合流进 ClientConfig.headers。
     pub fn headers_hashmap(&self) -> HashMap<String, String> {
         let mut m = self.http_headers.clone();
         for (header, env_var) in &self.env_http_headers {
