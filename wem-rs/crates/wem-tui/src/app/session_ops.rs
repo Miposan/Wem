@@ -504,7 +504,7 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                 let mut pending_thinking: Option<String> = None;
                 for block in &msg.content {
                     match block {
-                        ContentBlock::Thinking { text } => {
+                        ContentBlock::Thinking { text, .. } => {
                             pending_thinking = Some(text.clone());
                         }
                         ContentBlock::Text { text } => {

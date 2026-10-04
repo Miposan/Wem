@@ -141,7 +141,7 @@ impl ChatClient {
                     let has_tool = msg.content.iter().any(|b| matches!(b, super::ContentBlock::ToolUse { .. }));
                     // 思考链回传（deepseek 官方规矩，见 message.rs 头注释）
                     let thinking_text: String = msg.content.iter().filter_map(|b| match b {
-                        super::ContentBlock::Thinking { text } => Some(text.as_str()),
+                        super::ContentBlock::Thinking { text, .. } => Some(text.as_str()),
                         _ => None,
                     }).collect::<Vec<_>>().join("");
                     let thinking_kv = (!thinking_text.is_empty())
@@ -582,7 +582,7 @@ mod tests {
         let msgs = vec![ContextMessage {
             role: Role::Assistant,
             content: vec![
-                ContentBlock::Thinking { text: "需要先读文件".into() },
+                ContentBlock::Thinking { text: "需要先读文件".into(), signature: None },
                 ContentBlock::ToolUse { id: "call_1".into(), name: "file_read".into(), input: serde_json::json!({"path":"a.rs"}) },
             ],
         }];

@@ -182,7 +182,7 @@ fn summary_input(messages: &[Message]) -> String {
                 ContentBlock::Text { text } => {
                     out.push_str(&format!("{role}: {}\n", clip(text)));
                 }
-                ContentBlock::Thinking { text } => {
+                ContentBlock::Thinking { text, .. } => {
                     out.push_str(&format!("thinking: {}\n", clip(text)));
                 }
                 ContentBlock::ToolUse { name, input, .. } => {
@@ -249,6 +249,7 @@ mod tests {
                 content: vec![
                     ContentBlock::Thinking {
                         text: "先看看文件".into(),
+                        signature: None,
                     },
                     ContentBlock::ToolUse {
                         id: "t1".into(),

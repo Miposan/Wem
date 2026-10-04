@@ -108,7 +108,7 @@ pub fn estimate_tokens(messages: &[Message]) -> u32 {
             match block {
                 ContentBlock::Text { text } => total += estimate_text_tokens(text),
                 // 思考链占真实 token（工具轮还会回传），按同口径估算
-                ContentBlock::Thinking { text } => total += estimate_text_tokens(text),
+                ContentBlock::Thinking { text, .. } => total += estimate_text_tokens(text),
                 ContentBlock::ToolUse { name, input, .. } => {
                     total += estimate_text_tokens(name);
                     total += estimate_text_tokens(&input.to_string());

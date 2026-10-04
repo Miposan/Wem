@@ -34,8 +34,10 @@
 //!   ChatClient（CHAT_THINKING_FIELD），非配置项
 //! - Responses：转成扁平 {type:"reasoning", content:[{type:"reasoning_text"}]}
 //!   item 明文回传（deepseek 支持；Codex 每轮都这么做，让模型延续上一轮思考）
-//! - Anthropic：thinking 块回传需带原始 signature 加密签名，Wem 未存签名，
-//!   convert 时剥离（无签名块发回会被真 Anthropic 拒绝；思考不延续，无 400 风险）
+//! - Anthropic：thinking 块回传带原始 signature 签名。签名在流里随
+//!   signature_delta 捕获、随消息落盘，回传时原样带回；没有签名的块按空签名
+//!   回传（deepseek 这类兼容端点接受），真 Anthropic 拒收时自动退回剥离重发
+//!   （降级分支在 anthropic_client 的 stream 里）
 //!
 //! ## 多模态规矩
 //!
@@ -81,6 +83,10 @@ pub enum ContentBlock {
     Text { text: String },
     Thinking {
         text: String,
+        /// Anthropic 系端点的思考签名：收到时随流捕获、原样落盘，回传时随块
+        /// 带回（见文件头「思考链回传规矩」）；其他协议恒 None
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
     },
     ToolUse {
         id: String,

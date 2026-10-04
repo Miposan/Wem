@@ -32,6 +32,9 @@ pub enum StreamEvent {
     ToolCallDelta { id: String, args_json: String },
     ToolCallEnd { id: String },
     ThinkingDelta { text: String },
+    /// 思考块的签名（Anthropic 系：签名在流里单独送一次；捕获后随
+    /// Thinking 块落盘，回传时原样带回）
+    ThinkingSignature { signature: String },
     Done { usage: TokenUsage },
 }
 

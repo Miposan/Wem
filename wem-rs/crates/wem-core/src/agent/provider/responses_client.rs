@@ -161,7 +161,7 @@ impl ResponsesClient {
                         match block {
                             // 思考链 item 在正文/function_call 之前（模型输出顺序），
                             // 服务端归并到相邻 assistant 消息
-                            ContentBlock::Thinking { text } => {
+                            ContentBlock::Thinking { text, .. } => {
                                 out.push(json!({
                                     "type": "reasoning",
                                     "content": [{ "type": "reasoning_text", "text": text }],
@@ -638,7 +638,7 @@ mod tests {
         let msgs = vec![ContextMessage {
             role: Role::Assistant,
             content: vec![
-                ContentBlock::Thinking { text: "需要先读文件".into() },
+                ContentBlock::Thinking { text: "需要先读文件".into(), signature: None },
                 ContentBlock::ToolUse { id: "call_1".into(), name: "file_read".into(), input: serde_json::json!({"path":"a.rs"}) },
             ],
         }];

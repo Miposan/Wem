@@ -136,6 +136,7 @@ struct StepInput {
 struct ModelOutput {
     text_response: String,                  // LLM 的文本回复
     thinking: String,                       // 思考链全文（工具步必须回传，见 message.rs 头注释）
+    thinking_signature: Option<String>,     // 思考签名（Anthropic 系；落盘后原样回传）
     tool_calls: Vec<PendingToolCall>,       // LLM 请求的工具调用列表
     usage: Option<TokenUsage>,              // 本次调用的 token 用量（供状态栏显示）
 }
@@ -428,7 +429,8 @@ impl AgentLoop {
                     // 用户回「继续」即可接续。不自动重放：内容会重复
                     let mut content_blocks = Vec::new();
                     if !thinking.is_empty() {
-                        content_blocks.push(ContentBlock::Thinking { text: thinking });
+                        // 断流保全：签名随流断开没拿到，按无签名落盘（回传时走空签名形态）
+                        content_blocks.push(ContentBlock::Thinking { text: thinking, signature: None });
                     }
                     if !text.is_empty() {
                         content_blocks.push(ContentBlock::Text { text });
@@ -786,7 +788,7 @@ impl AgentLoop {
         // - 流中断但已有产出：不重放，以 StreamInterrupted 上抛——
         //   run 层保全已产出文本、以可恢复错误收尾
         let mut attempt = 0u32;
-        let (text_response, thinking_response, tool_calls, usage) = loop {
+        let (text_response, thinking_response, thinking_signature, tool_calls, usage) = loop {
             let mut stream = match retry::retry(&self.retry_policy, || {
                 // 每次尝试只 clone Arc（provider），上下文按引用传——
                 // 重试不该把整份上下文再拷一遍
@@ -807,6 +809,7 @@ impl AgentLoop {
 
             let mut text_response = String::new();
             let mut thinking_response = String::new();
+            let mut thinking_signature = String::new();
             let mut tool_calls: Vec<PendingToolCall> = Vec::new();
             // 工具调用分槽累积：一步可能并发多个调用（deepseek Responses 恒并行，
             // 官方文档明说 parallel_tool_calls 参数被忽略），Begin 开槽、Delta 按 id 找槽
@@ -873,6 +876,11 @@ impl AgentLoop {
                                 thinking_response.push_str(&text);
                                 let _ = self.event_tx.send(AgentEvent::ThinkingDelta { text });
                             }
+                            StreamEvent::ThinkingSignature { signature } => {
+                                // 思考签名（Anthropic 系）：累积到本步的思考块上，
+                                // 落盘后回传时原样带回
+                                thinking_signature.push_str(&signature);
+                            }
                             StreamEvent::Done { usage: u } => { usage = Some(u); break; }
                         }
                     }
@@ -883,7 +891,7 @@ impl AgentLoop {
             tool_calls.append(&mut pending_calls);
 
             let Some(e) = stream_error else {
-                break (text_response, thinking_response, tool_calls, usage);
+                break (text_response, thinking_response, thinking_signature, tool_calls, usage);
             };
             // 流中断：已有产出不重放（内容会重复、界面撕裂）——保全后由 run
             // 层落盘收尾；尚无产出按可重试处理，整请求重来（对用户无感）
@@ -904,6 +912,7 @@ impl AgentLoop {
         Ok(ModelOutput {
             text_response,
             thinking: thinking_response,
+            thinking_signature: (!thinking_signature.is_empty()).then_some(thinking_signature),
             tool_calls,
             usage,
         })
@@ -921,6 +930,7 @@ impl AgentLoop {
         if !output.thinking.is_empty() {
             content_blocks.push(ContentBlock::Thinking {
                 text: output.thinking.clone(),
+                signature: output.thinking_signature.clone(),
             });
         }
         if !output.text_response.is_empty() {
