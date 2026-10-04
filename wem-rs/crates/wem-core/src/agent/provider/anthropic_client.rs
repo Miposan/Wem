@@ -23,9 +23,10 @@
 //! base_url https://api.deepseek.com/anthropic（endpoint 拼接后 /anthropic/messages），
 //! 模型名自动映射：claude-opus* → deepseek-v4-pro，claude-haiku/sonnet* → deepseek-v4-flash，
 //! 未知模型名 → v4-flash。x-api-key 全支持；anthropic-version/beta header 忽略；
-//! thinking 参数支持（budget_tokens 忽略）；thinking 块回传走签名路线——签名随
-//! signature_delta 捕获、原样落盘与回传，无签名的块按空签名形态回传（此类兼容端点
-//! 接受空签名；真 Anthropic 拒收时由 stream 的降级分支退回剥离）；redacted_thinking 不支持；
+//! thinking 参数支持（budget_tokens 忽略）；thinking 块回传——签名随 signature_delta
+//! 捕获、原样落盘与回传；无签名的块默认转成普通文本（内容不丢、避开真 Anthropic 的
+//! 拒收），端点在配置里标了 allow_empty_signature 的按空签名形态保留（对齐 Pi）；
+//! redacted_thinking 不支持；
 //! tool_result.is_error / cache_control 忽略；图片与 document 输入不支持（deepseek 端点
 //! 能力限制——Wem 侧投影已支持 image 块，接真 Anthropic / 声明了 vision 的端点即用）。
 
@@ -74,12 +75,14 @@ pub struct AnthropicClient {
     options: RequestOptions, // 请求选项（thinking 开关/预算/思考强度）
     // vision 模型 id 集合（normalize 后）——不在集合内的模型投影时图片降级为文字（防 400）
     vision_models: std::collections::HashSet<String>,
+    // 思考回传用空签名形态（端点配置；见 convert_messages 的回传规则）
+    allow_empty_signature: bool,
 }
 
 impl AnthropicClient {
     /// 构造：ClientConfig（端点参数）
     pub fn new(cfg: ClientConfig) -> Self {
-        let ClientConfig { api_key, base_url, model, max_tokens, headers: custom_headers, options, vision_models } = cfg;
+        let ClientConfig { api_key, base_url, model, max_tokens, headers: custom_headers, options, vision_models, allow_empty_signature } = cfg;
         let client = if custom_headers.is_empty() {
             Client::new()
         } else {
@@ -105,6 +108,7 @@ impl AnthropicClient {
             max_tokens,
             options,
             vision_models,
+            allow_empty_signature,
         }
     }
 
@@ -163,15 +167,17 @@ impl AnthropicClient {
     /// - Anthropic 的 system prompt 不在 messages 里（放在请求体的顶层 system 字段）
     /// - Anthropic 只认 "user" / "assistant" 两种 role
     /// - content 可以是纯字符串，也可以是 content block 数组
-    /// - Thinking 块按签名回传（replay_thinking=true）：带签名的原样带回；没有
-    ///   签名的按空签名形态回传——deepseek 这类兼容端点接受空签名，真 Anthropic
-    ///   会拒收，由 stream 的降级分支退回剥离重发。replay_thinking=false 时全剥离
-    ///   （摘要等短途请求不需要思考延续）
+    /// - Thinking 块回传规则（对齐 Pi anthropic-messages 的 convertMessages）：
+    ///   带签名的原样带回；没有签名的转成普通文本块——内容不丢，也避开真
+    ///   Anthropic 对无签名 thinking 块的拒收；端点在配置里标了
+    ///   allow_empty_signature（兼容端点接受空签名）时，按 signature:"" 形态保留。
+    ///   replay_thinking=false 时全部不传（摘要等短途请求不需要思考延续）
     /// - 图片（含工具结果里的）：tool_result.content 原生支持 image 块，子块直投影
     fn convert_messages(
         messages: &[ContextMessage],
         vision: bool,
         replay_thinking: bool,
+        allow_empty_signature: bool,
     ) -> Vec<serde_json::Value> {
         messages
             .iter()
@@ -184,15 +190,26 @@ impl AnthropicClient {
                 };
                 let blocks: Vec<serde_json::Value> = m.content.iter().filter_map(|b| match b {
                     super::ContentBlock::Thinking { text, signature } => {
-                        // 空思考且无签名 = 空块，跳过；回传规矩见函数注释
-                        if !replay_thinking || (text.is_empty() && signature.is_none()) {
+                        if !replay_thinking || (text.trim().is_empty() && signature.is_none()) {
+                            // 不回传（短途请求），或空思考且无签名：跳过
                             None
-                        } else {
+                        } else if let Some(sig) = signature {
+                            // 带签名：原样带回（签名是端点的加密凭证，一个字不能改）
                             Some(serde_json::json!({
                                 "type": "thinking",
                                 "thinking": text,
-                                "signature": signature.as_deref().unwrap_or(""),
+                                "signature": sig,
                             }))
+                        } else if allow_empty_signature {
+                            // 兼容端点（配置里标了标志）：接受空签名，按 thinking 形态保留
+                            Some(serde_json::json!({
+                                "type": "thinking",
+                                "thinking": text,
+                                "signature": "",
+                            }))
+                        } else {
+                            // 默认：转成普通文本块——内容不丢，也不触发真 Anthropic 的拒收
+                            Some(serde_json::json!({ "type": "text", "text": text }))
                         }
                     }
                     super::ContentBlock::Text { text } => Some(serde_json::json!({
@@ -281,7 +298,8 @@ impl AnthropicClient {
         }
 
         // messages：最后一条的最后一个块打断点（断点二覆盖到目前为止的全部历史）
-        let mut messages_value = Self::convert_messages(messages, vision, replay_thinking);
+        let mut messages_value =
+            Self::convert_messages(messages, vision, replay_thinking, self.allow_empty_signature);
         if cache {
             mark_last_block_cache_breakpoint(&mut messages_value);
         }
@@ -409,25 +427,17 @@ impl Provider for AnthropicClient {
         }
 
         // ── 处理非 2xx ──
-        // 两条降级线，都是「优化不是依赖」：被拒就退回保守形态重发一次
+        // 兼容端点若因严格 schema 拒绝 cache_control（400 且报错提到该字段），
+        // 去断点重发一次——缓存是优化不是依赖，不接受优化时退回无缓存请求
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
             let body_text = resp.text().await.unwrap_or_default();
             if status_code == 400 && body_text.contains("cache_control") {
-                // 兼容端点严格 schema 拒收缓存断点：去断点重发
                 let plain = self.build_body(
                     &selected_model, system, messages, vision, &sdk_tools, temperature, &options,
                     false, true,
                 );
                 resp = self.post_messages(&endpoints[endpoint_idx], &plain).await?;
-            } else if status_code == 400 && body_text.contains("signature") {
-                // 思考回传被拒（典型：真 Anthropic 收到无签名块）：去掉全部
-                // thinking 块重发一次，代价是思考不延续
-                let stripped = self.build_body(
-                    &selected_model, system, messages, vision, &sdk_tools, temperature, &options,
-                    true, false,
-                );
-                resp = self.post_messages(&endpoints[endpoint_idx], &stripped).await?;
             } else {
                 return Err(stream_error(status_code, body_text));
             }
@@ -480,7 +490,7 @@ impl Provider for AnthropicClient {
             model: selected_model.to_string(),
             max_tokens: self.max_tokens,
             system: serde_json::Value::String(system.to_string()),
-            messages: Self::convert_messages(messages, vision, false),
+            messages: Self::convert_messages(messages, vision, false, self.allow_empty_signature),
             tools: vec![],
             temperature: (options.temperature.unwrap_or(temperature) != 0.0)
                 .then(|| options.temperature.unwrap_or(temperature)),
@@ -676,12 +686,12 @@ mod tests {
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
         // vision=true：image 块（base64 source，media_type 按扩展名推断）
-        let on = AnthropicClient::convert_messages(&msgs, true, true);
+        let on = AnthropicClient::convert_messages(&msgs, true, true, false);
         assert_eq!(on[0]["content"][0]["type"], "image");
         assert_eq!(on[0]["content"][0]["source"]["media_type"], "image/png");
         assert!(!on[0]["content"][0]["source"]["data"].as_str().unwrap().is_empty());
         // vision=false：降级 text 块 → 单 text 块简化为字符串
-        let off = AnthropicClient::convert_messages(&msgs, false, true);
+        let off = AnthropicClient::convert_messages(&msgs, false, true, false);
         assert!(off[0]["content"].as_str().unwrap().contains("no vision"));
     }
 
@@ -701,7 +711,7 @@ mod tests {
                 is_error: false,
             }],
         }];
-        let out = AnthropicClient::convert_messages(&msgs, true, true);
+        let out = AnthropicClient::convert_messages(&msgs, true, true, false);
         let tr = &out[0]["content"][0];
         assert_eq!(tr["type"], "tool_result");
         assert_eq!(tr["tool_use_id"], "t1");
@@ -730,10 +740,11 @@ mod tests {
         );
     }
 
-    /// 思考回传三种形态：带签名原样带回；无签名按空签名回传（兼容端点接受）；
-    /// replay_thinking=false（摘要等短途请求）全剥离；空思考且无签名跳过
+    /// 思考回传（对齐 Pi 的三种形态）：带签名原样带回；无签名默认转普通文本
+    /// （内容不丢、避开真 Anthropic 的拒收）；标了 allow_empty_signature 的端点
+    /// 按空签名形态保留；replay_thinking=false（摘要）全不传；空思考且无签名跳过
     #[test]
-    fn thinking_replay_signed_verbatim_unsigned_empty_signature() {
+    fn thinking_replay_signed_verbatim_unsigned_to_text_or_empty_signature() {
         let msgs = vec![ContextMessage {
             role: Role::Assistant,
             content: vec![
@@ -744,19 +755,24 @@ mod tests {
             ],
         }];
 
-        let out = AnthropicClient::convert_messages(&msgs, false, true);
+        // 默认（未标记）：签名块原样、无签名块转文本、空思考块跳过
+        let out = AnthropicClient::convert_messages(&msgs, false, true, false);
         let blocks = out[0]["content"].as_array().expect("多块内容为数组形态");
         assert_eq!(blocks.len(), 3, "空思考无签名的块应跳过: {blocks:?}");
         assert_eq!(blocks[0]["type"], "thinking");
         assert_eq!(blocks[0]["signature"], "sig-1");
+        assert_eq!(blocks[1]["type"], "text");
+        assert_eq!(blocks[1]["text"], "没签名的思考");
+
+        // 标记了 allow_empty_signature 的端点：无签名块按空签名形态保留
+        let marked = AnthropicClient::convert_messages(&msgs, false, true, true);
+        let blocks = marked[0]["content"].as_array().expect("多块内容为数组形态");
         assert_eq!(blocks[1]["type"], "thinking");
         assert_eq!(blocks[1]["signature"], "");
 
-        let stripped = AnthropicClient::convert_messages(&msgs, false, false);
-        assert_eq!(
-            stripped[0]["content"], "ok",
-            "剥离思考后只剩单个文本块——按既有规则简化为字符串形态"
-        );
+        // 短途请求（摘要）不回传思考：剥离后只剩单个文本块，按既有规则简化为字符串
+        let stripped = AnthropicClient::convert_messages(&msgs, false, false, false);
+        assert_eq!(stripped[0]["content"], "ok");
     }
 
     /// 缓存断点：cache=true 时 system / tools / 最后消息三段都带 cache_control；

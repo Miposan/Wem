@@ -32,6 +32,7 @@ pub(crate) async fn test_app() -> App {
             headers: HashMap::new(),
             options: Default::default(),
             vision_models: Default::default(),
+            allow_empty_signature: false,
         }));
     let info = ProviderInfo {
         id: "test".into(),
@@ -48,6 +49,7 @@ pub(crate) async fn test_app() -> App {
         http_headers: HashMap::new(),
         env_http_headers: HashMap::new(),
         models: vec![ModelInfo::Id("test".into())],
+        allow_empty_signature: false,
     };
     let registry = ModelRegistry::from_providers(vec![(provider, info)], "test".into());
     let runtime = Arc::new(SessionManager::with_db(

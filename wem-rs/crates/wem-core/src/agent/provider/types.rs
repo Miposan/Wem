@@ -66,6 +66,9 @@ pub struct ClientConfig {
     pub options: RequestOptions,
     /// vision 模型 id 集合（normalize 后；不在集合内的模型投影时图片降级文字）
     pub vision_models: std::collections::HashSet<String>,
+    /// 思考回传用空签名形态（对齐 Pi 的 compat.allowEmptySignature）：
+    /// false（默认）时无签名思考块投影成普通文本；true 时按 signature:"" 保留
+    pub allow_empty_signature: bool,
 }
 
 // ─── Provider trait + 错误 ─────────────────────────────────

@@ -55,7 +55,7 @@ pub struct ResponsesClient {
 impl ResponsesClient {
     /// 构造：ClientConfig（端点参数）
     pub fn new(cfg: ClientConfig) -> Self {
-        let ClientConfig { api_key, base_url, model, max_tokens, headers: custom_headers, options, vision_models } = cfg;
+        let ClientConfig { api_key, base_url, model, max_tokens, headers: custom_headers, options, vision_models, allow_empty_signature: _ } = cfg;
         let has_custom_auth = custom_headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("authorization"));

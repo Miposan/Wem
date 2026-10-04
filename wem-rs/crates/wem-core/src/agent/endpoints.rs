@@ -44,6 +44,7 @@ fn build_endpoints(cfg: &crate::config::AgentSettings) -> Result<Vec<EndpointPro
             options: merge_options(cfg, &info),
             // vision 声明随模型条目（未声明 = 纯文本模型，图片投影降级为文字）
             vision_models: info.vision_models(),
+            allow_empty_signature: info.allow_empty_signature,
         };
 
         providers.push((build_client(info.wire, client_cfg), info));
@@ -108,6 +109,7 @@ mod tests {
             http_headers: Default::default(),
             env_http_headers: Default::default(),
             models: vec![ModelInfo::Id("deepseek-v4-flash".into())],
+            allow_empty_signature: false,
         }
     }
 

@@ -35,9 +35,9 @@
 //! - Responses：转成扁平 {type:"reasoning", content:[{type:"reasoning_text"}]}
 //!   item 明文回传（deepseek 支持；Codex 每轮都这么做，让模型延续上一轮思考）
 //! - Anthropic：thinking 块回传带原始 signature 签名。签名在流里随
-//!   signature_delta 捕获、随消息落盘，回传时原样带回；没有签名的块按空签名
-//!   回传（deepseek 这类兼容端点接受），真 Anthropic 拒收时自动退回剥离重发
-//!   （降级分支在 anthropic_client 的 stream 里）
+//!   signature_delta 捕获、随消息落盘，回传时原样带回；没有签名的块默认转成
+//!   普通文本块（真 Anthropic 拒收无签名 thinking 块，转文本内容不丢）；端点
+//!   在配置里标了 allow_empty_signature 的按空签名形态保留（对齐 Pi）
 //!
 //! ## 多模态规矩
 //!

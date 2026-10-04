@@ -44,7 +44,7 @@ pub struct ChatClient {
 impl ChatClient {
     /// 构造：ClientConfig（端点参数）
     pub fn new(cfg: ClientConfig) -> Self {
-        let ClientConfig { api_key, base_url, model, max_tokens, headers: custom_headers, options, vision_models } = cfg;
+        let ClientConfig { api_key, base_url, model, max_tokens, headers: custom_headers, options, vision_models, allow_empty_signature: _ } = cfg;
         // headers 若含 Authorization，视为用户接管鉴权（Azure api-key 等），不再自动加 Bearer
         let has_custom_auth = custom_headers
             .keys()

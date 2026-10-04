@@ -210,6 +210,12 @@ pub struct ProviderInfo {
     /// 该端点可用模型（路由表依据；空 = 模型由用户配置/运行时指定）
     #[serde(default)]
     pub models: Vec<ModelInfo>,
+    /// 思考回传用空签名形态（对齐 Pi 的 compat.allowEmptySignature）：
+    /// false（默认）时，无签名的思考块投影成普通文本块（真 Anthropic 拒收
+    /// 无签名 thinking 块）；true 时按 signature:"" 形态保留——适合接受
+    /// 空签名的兼容端点
+    #[serde(default)]
+    pub allow_empty_signature: bool,
 }
 
 impl ProviderInfo {
@@ -230,6 +236,7 @@ impl ProviderInfo {
             http_headers: HashMap::new(),
             env_http_headers: HashMap::new(),
             models: Vec::new(),
+            allow_empty_signature: false,
         }
     }
 
@@ -304,6 +311,7 @@ mod tests {
             http_headers: HashMap::new(),
             env_http_headers: HashMap::new(),
             models: vec![],
+            allow_empty_signature: false,
         }
     }
 
