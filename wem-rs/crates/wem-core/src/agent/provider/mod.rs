@@ -8,7 +8,7 @@
 //! 共享类型（Message/ContentBlock/StreamEvent/Provider trait）在 types；
 //! 配置 → 实例的装配入口在 factory（两级配置合流点）；
 //! registry — 模型路由（模型名 → 端点 + 默认模型 + ctx 声明）；
-//! retry — 指数退避重试（流式采样与工具执行共用）。
+//! retry — 指数退避重试（Provider 调用的建立阶段与 loop 的流内重试共用同一退避口径）。
 
 pub mod anthropic_client;
 pub mod chat_client;

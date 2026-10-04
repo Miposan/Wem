@@ -4,9 +4,9 @@
 //! 这个文件实现了 Provider trait，专门对接 Anthropic Claude API。
 //!
 //! 【为什么不直接用 SDK 的 streaming？】
-//! 和 &body，导致生命周期无法满足 Provider::stream() 返回 'static stream 的要求。
-//! 所以折中方案：用 SDK 的类型定义（反序列化 SSE 事件），
-//! 但 HTTP 层用 reqwest + eventsource-stream 自己管理。
+//! SDK 的流式接口借用 &self 和 &body，生命周期无法满足 Provider::stream()
+//! 返回 'static stream 的要求。所以手动实现：HTTP 层用 reqwest +
+//! eventsource-stream 自己管理，SSE 事件 JSON 用 serde_json::Value 解析。
 //!
 //! 【数据流】
 //! ```text
@@ -603,14 +603,14 @@ impl AnthropicStreamParser {
             "error" => {
                 let msg = json["error"]["message"]
                     .as_str()
-                        .unwrap_or("Anthropic stream error");
-                    events.push(Err(super::api_error(500, msg.to_string())));
-                }
-                _ => {} // message_start / ping 等忽略
+                    .unwrap_or("Anthropic stream error");
+                events.push(Err(super::api_error(500, msg.to_string())));
             }
-            events
+            _ => {} // message_start / ping 等忽略
         }
+        events
     }
+}
 
 #[cfg(test)]
 mod tests {
