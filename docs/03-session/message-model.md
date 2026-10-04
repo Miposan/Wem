@@ -107,4 +107,4 @@ pub enum ContentBlock {
 
 ---
 
-**上一篇** [02-persistence.md](02-persistence.md)（这段对话怎么落到盘上）；**下一篇** [04-agent-loop/README.md](../04-agent-loop/README.md)——进内核的下一层，看一轮对话（问模型 → 跑工具 → 再问）具体怎么跑。
+**上一篇** [02-persistence.md](02-persistence.md)（这段对话怎么落到盘上）；**下一篇** [04-agent-runtime/README.md](../04-agent-runtime/README.md)——进内核的下一层，看一轮对话（问模型 → 跑工具 → 再问）具体怎么跑。

@@ -16,9 +16,9 @@ Wem 从能跑起来，到一个用着顺手、又能安全分享的工具，中�
 
 ## 每批具体做了什么
 
-**第一批「可用」**（三块）：出错的路径要兜住（请求超窗、断流、进程崩溃、取消一个跑着的工具都会有合理处理）、给 agent 立规矩（让它知道项目怎么写的、不确定时先问）、改动要可信（改之前有守卫，能撤销）。设计稿在 [04-agent-loop/06-resilience.md](../04-agent-loop/06-resilience.md)、[07-behavior.md](../04-agent-loop/07-behavior.md)、[08-edit-trust.md](../04-agent-loop/08-edit-trust.md)。
+**第一批「可用」**（三块）：出错的路径要兜住（请求超窗、断流、进程崩溃、取消一个跑着的工具都会有合理处理）、给 agent 立规矩（让它知道项目怎么写的、不确定时先问）、改动要可信（改之前有守卫，能撤销）。设计稿在 [04-agent-runtime/05-resilience.md](../04-agent-runtime/05-resilience.md)、[06-behavior.md](../04-agent-runtime/06-behavior.md)、[07-edit-trust.md](../04-agent-runtime/07-edit-trust.md)。
 
-**第二批「好用」**（四块）：终端界面补细节、VSCode 插件端立起来、改动可撤销可审查、能把图片发进对话。设计稿在 [09-clients/vscode/](../09-clients/vscode/README.md)、[04-agent-loop/08-edit-trust.md](../04-agent-loop/08-edit-trust.md)、[05-agent-tools/05-tools-and-permissions.md](../05-agent-tools/05-tools-and-permissions.md)。
+**第二批「好用」**（四块）：终端界面补细节、VSCode 插件端立起来、改动可撤销可审查、能把图片发进对话。设计稿在 [09-clients/vscode/](../09-clients/vscode/README.md)、[04-agent-runtime/07-edit-trust.md](../04-agent-runtime/07-edit-trust.md)、[05-agent-tools/04-tools-and-permissions.md](../05-agent-tools/04-tools-and-permissions.md)。
 
 **第三批「生态与安全」**（若干）：连接的鉴权、敏感文件的保护、能扩展（自定义命令 / 技能 / 子 agent / 项目级 hook）、容灾与成本控制、hook 事件集、跨会话检索。部分是设计稿、部分给方向，见该篇开头。
 
@@ -29,5 +29,5 @@ Wem 从能跑起来，到一个用着顺手、又能安全分享的工具，中�
 
 ## 相关
 
-- 每批的设计稿分散在各域文档里，路线图篇在开头会指过去（比如 1.1–1.4 指向 `04-agent-loop/06-resilience.md`）。
+- 每批的设计稿分散在各域文档里，路线图篇在开头会指过去（比如 1.1–1.4 指向 `04-agent-runtime/05-resilience.md`）。
 - 各域文档的入口见 [docs/README.md](../README.md)。

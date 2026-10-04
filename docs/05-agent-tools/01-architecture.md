@@ -743,4 +743,4 @@ ctx.notify_model(text);
 
 ---
 
-**上一篇** [04-agent-loop/07-edit-trust.md](../04-agent-loop/07-edit-trust.md)——编辑信任设计。**下一篇** [02-sandbox.md](02-sandbox.md)（沙箱设计）——除了「每次调用判一遍」，还有没有更硬的防线。
+**上一篇** [04-agent-runtime/07-edit-trust.md](../04-agent-runtime/07-edit-trust.md)——编辑信任设计。**下一篇** [02-sandbox.md](02-sandbox.md)（沙箱设计）——除了「每次调用判一遍」，还有没有更硬的防线。

@@ -22,7 +22,7 @@ Wem 的形态是「daemon 是唯一真相，界面可以有多个」。现在有
 先把边界划清楚，免得把不该塞进来的东西塞进来：
 
 - **不是另一个 agent**。模型调用、工具执行、会话状态全在 daemon，插件不另存这些。插件自己的功能（编辑器集成、命令、视图）在它自己进程里——与 Electron 端「main 保持薄」同一条纪律。
-- **一期不做编辑器内自动编辑**（inline diff、逐 hunk 接受/拒绝、代码补全式交互）。审查能力（hunk 接受/拒绝）属于编辑信任设计（[08-edit-trust.md](../../04-agent-loop/08-edit-trust.md)），排在 v0.2。
+- **一期不做编辑器内自动编辑**（inline diff、逐 hunk 接受/拒绝、代码补全式交互）。审查能力（hunk 接受/拒绝）属于编辑信任设计（[07-edit-trust.md](../../04-agent-runtime/07-edit-trust.md)），排在 v0.2。
 - **不做第二套 UI 体系**。聊天渲染复用 wem-web 已有的 React 栈（见 [02-ui-interaction.md](02-ui-interaction.md) 的复用策略），不重写一套 VSCode 专用组件。
 
 ## 参考了哪些现成的实现

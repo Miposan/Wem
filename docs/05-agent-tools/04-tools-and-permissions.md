@@ -99,7 +99,7 @@ Pi 走的是代码级扩展路线：七类注册面（工具、命令、事件�
 | task_list / task_output / task_terminate | 任务 | 长任务控制面（后台命令 / 持久进程 / 子 agent 共用一张表） |
 | MCP 工具 | 外部 | wem.json 的 mcp_servers 连接，经统一注册表进同一白名单体系 |
 
-（**会话域的 agent 工具** `spawn_agent` / `fork_current` / `release_agent` / `send_to_agent` 在装配期由 `SessionManager` 单独注册，见 04-agent-loop/05。）
+（**会话域的 agent 工具** `spawn_agent` / `fork_current` / `release_agent` / `send_to_agent` 在装配期由 `SessionManager` 单独注册，见 [04-agent-runtime/04-background-execution.md](../04-agent-runtime/04-background-execution.md)。）
 
 ### shell_exec 的防挂死
 
@@ -112,7 +112,7 @@ Pi 走的是代码级扩展路线：七类注册面（工具、命令、事件�
 - 只有超时一路的话，用户 Ctrl+C 后 loop 退了但 shell 还在傻等到超时，一个 19 分钟的命令锁死整个对话，后续每条消息都排队被取消——所以要认取消信号。
 - `timeout_secs` 不设上限的话，模型可以设超长超时绕过保护——所以有上限。
 
-长任务的正道是 run_in_background：立即返回任务 id，完成后 SystemNotice 通知加新 loop（见 04-agent-loop/01-architecture.md 的后台任务节）。
+长任务的正道是 run_in_background：立即返回任务 id，完成后 SystemNotice 通知进待投递队列、由它续起新 loop（见 [04-agent-runtime/01-architecture.md](../04-agent-runtime/01-architecture.md) 的「后台任务」与「消息入口与排队」两节）。
 
 ### web_fetch 的 SSRF 防线
 
@@ -227,9 +227,9 @@ PermissionEngine 返回 Ask → loop 广播 PermissionRequired 事件（带规�
 
 hook 执行器是真实实现的（hooks.rs）：daemon 启动时从 wem.json 的 [agent].hooks 建引擎，热重载整体重建；AgentLoop 持有引擎，在工具执行前后各调一次。exit code 2 = Block 的语义已经在跑，payload 带工具名与完整参数（不是只有工具名）。
 
-2026-10-02 起 PostToolUse 的 stdout 不再丢弃：作为附加内容回灌该工具的 result（「改完自动检查」靠的就是这个口子，见 04-agent-loop/06-behavior.md 设计三）。
+2026-10-02 起 PostToolUse 的 stdout 不再丢弃：作为附加内容回灌该工具的 result（「改完自动检查」靠的就是这个口子，见 [04-agent-runtime/06-behavior.md](../04-agent-runtime/06-behavior.md) 的验证闭环）。
 
-仍缺（下文的协议升级与事件扩展设计仍然有效）：stdout JSON 三值决策（block/approve/ask 与参数改写、上下文注入）、事件集扩展（Stop / UserPromptSubmit / PreCompact / SessionStart）、hook 执行超时（现在脚本挂死仍会拖住工具批次）。
+协议升级与最小事件集也已落地（2026-10-02）：stdout JSON 决策（block/ask/additionalContext）、Stop 与 UserPromptSubmit 事件、单 hook 10s 超时。仍缺：PreCompact / SessionStart 等其余事件（机制已就位，加枚举值即可）。下文的设计一节保留作为当时的设计记录。
 
 ### 设计一：hook 协议升级（先立协议，再扩事件）
 

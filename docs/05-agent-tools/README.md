@@ -41,7 +41,7 @@
 
 ## 关联
 
-- 工具调用发生在 **agent 循环**里（模型 → 工具 → 再问模型），循环怎么转见 [04-agent-loop/01-architecture.md](../04-agent-loop/01-architecture.md)。
+- 工具调用发生在 **agent 循环**里（模型 → 工具 → 再问模型），循环怎么转见 [04-agent-runtime/01-architecture.md](../04-agent-runtime/01-architecture.md)。
 - 工具的**权限判定**和**审批交互**跨到客户端：权限怎么判在本组第 04 篇，审批卡片怎么显示在 [09-clients/tui/05-interaction.md](../09-clients/tui/05-interaction.md)。
 - 一次调用的**事件**（`ToolCallBegin` / `ToolCallEnd` 等）在协议层 [02-protocol/01-protocol.md](../02-protocol/01-protocol.md)。
 

@@ -33,7 +33,7 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
  02 协议              两边的契约：装什么、怎么说话（含逐方法参考）
       │
  ┌────┴──── 内核（core）─────────────────────────┐
- 03 会话模型  04 agent 循环  05 工具系统
+ 03 会话模型  04 agent 内核  05 工具系统
  06 模型接入  07 知识库
       │
  08 daemon            把内核立成一个常驻服务
@@ -76,24 +76,24 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [03-session/01-session-model.md](03-session/01-session-model.md) | 一段对话怎么存、参与者结构、「事件流是唯一真相」怎么落地、会话的生命周期 | 定稿 |
+| [03-session/01-session-model.md](03-session/01-session-model.md) | 一段对话怎么存、成员结构、历史消息流是唯一真相怎么落地、会话的生命周期 | 定稿 |
 | [03-session/02-persistence.md](03-session/02-persistence.md) | 会话落盘：流里装什么、什么不落盘、压缩与清空怎么留痕、怎么恢复 | 设计稿 |
-| [03-session/message-model.md](03-session/message-model.md) | 消息是什么、来源清单、消息与历史的关系、上下文管理器的输入输出 | 设计稿 |
+| [03-session/message-model.md](03-session/message-model.md) | 两种消息（内部消息与上下文消息）、来源清单、投影规则、消息的旅程 | 设计稿 |
 
 ### 04 agent 内核
 
-先读 [04-agent-loop/README.md](04-agent-loop/README.md)（这组的入口，含阅读顺序）。七篇按编号读。
+先读 [04-agent-runtime/README.md](04-agent-runtime/README.md)（这组的入口，含阅读顺序）。八篇按编号读。
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [04-agent-loop/01-architecture.md](04-agent-loop/01-architecture.md) | 内核架构：核心类型怎么分、一轮对话的完整流程、取消、工具批次、排队与派发 | 实施蓝图 |
-| [04-agent-loop/02-context-manager.md](04-agent-loop/02-context-manager.md) | 上下文管理器：组装 / 校验 / 压缩 / 计量四件事合一个 | 定稿 |
-| [04-agent-loop/03-persistence.md](04-agent-loop/03-persistence.md) | 持久化：内核怎么读写事件流（物化、写入路径、派生、装载） | 定稿 |
-| [04-agent-loop/04-background-execution.md](04-agent-loop/04-background-execution.md) | 后台执行：子 agent 和后台命令怎么生、怎么管、怎么把结果收回 | 已实施 |
-| [04-agent-loop/05-resilience.md](04-agent-loop/05-resilience.md) | 出错时的兜底：超窗、断流、崩溃、取消盲区 | 定稿（已实施） |
-| [04-agent-loop/06-behavior.md](04-agent-loop/06-behavior.md) | 行为框架：怎么给 agent 立规矩、怎么让它先问再动手 | 定稿（已实施） |
-| [04-agent-loop/07-edit-trust.md](04-agent-loop/07-edit-trust.md) | 编辑信任：改动前的守卫、可撤销的快照、改动后的审查 | 守卫已实施 |
-| [04-agent-loop/08-pending-messages.md](04-agent-loop/08-pending-messages.md) | 待投递的消息：忙时输入的一条队列、两档投递时机、记账与崩溃恢复 | 设计稿 |
+| [04-agent-runtime/01-architecture.md](04-agent-runtime/01-architecture.md) | 内核架构：核心类型怎么分、一轮对话的完整流程、取消、工具批次、消息入口与 fork | 实施蓝图 |
+| [04-agent-runtime/02-context-manager.md](04-agent-runtime/02-context-manager.md) | 上下文管理器：组装 / 验证 / 压缩 / 计量四件事合一个 | 定稿 |
+| [04-agent-runtime/03-persistence.md](04-agent-runtime/03-persistence.md) | 持久化：内核怎么读写历史消息流（物化、写入路径、派生、装载） | 定稿 |
+| [04-agent-runtime/04-background-execution.md](04-agent-runtime/04-background-execution.md) | 后台执行：子 agent 池和后台命令怎么生、怎么管、怎么把结果收回 | 已实施 |
+| [04-agent-runtime/05-resilience.md](04-agent-runtime/05-resilience.md) | 出错时的兜底：超窗、断流、崩溃、取消盲区 | 定稿（已实施） |
+| [04-agent-runtime/06-behavior.md](04-agent-runtime/06-behavior.md) | 行为框架：准则、验证闭环、项目说明书、提问工具、请求前缀 | 定稿（已实施） |
+| [04-agent-runtime/07-edit-trust.md](04-agent-runtime/07-edit-trust.md) | 编辑信任：改动前的守卫、可撤销的快照、改动后的审查 | 守卫与撤销已实施 |
+| [04-agent-runtime/08-pending-messages.md](04-agent-runtime/08-pending-messages.md) | 待投递的消息：忙时输入的一条队列、两档投递时机、记账与崩溃恢复 | 已实施 |
 
 ### 05 工具系统
 
@@ -101,7 +101,7 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [05-agent-tools/01-architecture.md](05-agent-tools/01-architecture.md) | 工具系统架构：工具的注册、调度、结果回流 | 已实施 |
+| [05-agent-tools/01-architecture.md](05-agent-tools/01-architecture.md) | 工具系统架构：全景与工具台、一次调用的四道、长任务与结果回流 | 已实施 |
 | [05-agent-tools/02-sandbox.md](05-agent-tools/02-sandbox.md) | 沙箱设计（独立立项，不在当前批次） | 草案 |
 | [05-agent-tools/03-code-editing.md](05-agent-tools/03-code-editing.md) | 代码编辑策略：改动怎么做 | 定稿 |
 | [05-agent-tools/04-tools-and-permissions.md](05-agent-tools/04-tools-and-permissions.md) | 工具清单、权限判定链、干预面（hook、审批） | 实施蓝图 |
@@ -149,6 +149,7 @@ Wem 是一个**跑在你自己机器上的 AI 工作台**。你在终端里、�
 | [11-notes/pi-agent.md](11-notes/pi-agent.md) | 对 Pi 这个参考项目的调研笔记 | 笔记 |
 | [11-notes/zcode-session-model.md](11-notes/zcode-session-model.md) | zcode 的会话模型分析：三个对象、SQLite 表结构、输入账本、快照加增量的客户端协议 | 调查稿 |
 | [11-notes/reference-context-compaction.md](11-notes/reference-context-compaction.md) | 上下文的压缩与计量：Codex / Claude Code / dsh / Pi 四家怎么做 | 调查稿 |
+| [11-notes/tui-audit-2026-10-03.md](11-notes/tui-audit-2026-10-03.md) | TUI 专项审查：对照 Claude Code / Codex 的交互基准与七维代码审查（75 条发现与复核记录） | 笔记 |
 | [11-notes/tui-visual-refinement.md](11-notes/tui-visual-refinement.md) | TUI 视觉与信息架构打磨的设计记录 | 笔记 |
 | [11-notes/audit-2026-09-25.md](11-notes/audit-2026-09-25.md) | 一次整体审计的记录 | 笔记 |
 

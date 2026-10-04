@@ -24,7 +24,7 @@ Session（绑定 workspace）
 
 一句判据：**会话管「哪些东西以它为归属、它什么时候出生和消失、以它为范围的操作从哪进」，不管「这些操作具体怎么做」。**
 
-代码、协议、表名、RPC 里一律用 session 这个词（`Session` / `sessions` / `session_events` / `sessions.*` / `session.*`）。
+代码、协议、表名、RPC 里一律用 session 这个词（`Session` / `sessions` / `session_messages` / `sessions.*` / `session.*`）。
 
 ## Session 这个对象
 
@@ -157,9 +157,9 @@ pub struct SessionManager {
 
 只有消息。压缩和清空也是消息的一种形态——一条消息，另外带一句「遮蔽到哪」：压缩带摘要，清空没有。
 
-**谁产生的只记一处**：消息的 `actor` 列，取值是 `user`、某个 agent 的 id 或系统。子 agent 的消息另带 `agent_id`，主 agent 派生时据此只取属于自己视角的那条。
+**谁产生的只记一处**：消息的 `actor` 列，取值是 `user`、某个 agent 的 id 或系统。子 agent 的消息落在自己的流里（键 = agent_id），主 agent 派生时只取自己这条流。
 
-用户中途插话走投递模式（steer / followUp），不是流里的字段：steer 的语义是在下一个 step 边界注入当前 loop。
+用户中途插话走投递档位（steer / followUp），不是流里的字段：steer 在下一个 step 边界并入当前轮。
 
 ## 一个会话从生到死
 
@@ -184,7 +184,7 @@ pub struct SessionManager {
 ## 它在整条链路上的位置
 
 ```
-材料层   session_events（历史）+ knowledge（记忆）+ 规则（权限、预算、白名单）
+材料层   session_messages（历史）+ knowledge（记忆）+ 规则（权限、预算、白名单）
 组装层   ContextManager：按 agent 视角从材料里派生 + 注入环境（git、IDE），做预算仲裁
 执行层   AgentRuntime：拿着组装好的上下文跑循环
 ```
@@ -195,11 +195,13 @@ pub struct SessionManager {
 
 会话按 workspace 分组，`sessions.list` 支持按 workspace 过滤，`projects.list` 把项目聚合出来（每个项目有多少会话、最近活跃时间）。目录在进库之前先过一遍 `normalize_workspace` 归一（canonicalize，再去掉 Windows 的 verbatim 前缀），保证同一个目录的不同写法归到同一个字符串。这些函数和工作区的形状（`WorkspaceInfo`）都在协议层，三个端共用。
 
-## 现状
+## 与实现的差异
 
-**已落地**：会话生命周期（惰性物化、冷启动、惰性恢复、崩溃修复）、全端命名统一、单主 agent 的行为路径、子 agent 池（派发 / fork / 发消息 / 释放，待机与休眠唤醒）、steer 与排队、项目锚定。
+设计先行、代码随后，这一节记两者当前的距离。
 
-**未落地**：本文的落盘模型（流里只装消息）——现有实现把轮次、配置、任务、排队也记进了流，要按 [02-persistence.md](02-persistence.md) 收拢；多主 agent 并行跑各自的 loop；空闲会话的 LRU 卸载。
+**已落地**：会话生命周期（惰性物化、冷启动、惰性恢复）、单主 agent 的行为路径、子 agent 池（派发 / fork / 发消息 / 释放，待机与休眠唤醒）、投递入口与排队、项目锚定。
+
+**未落地**：本文的落盘模型（流里只装消息）——现有实现把轮次配置、任务登记、排队账也记进了同一条流（表名仍是 session_events），要按 [02-persistence.md](02-persistence.md) 收拢；崩溃中断的装载推断还没写；空闲会话的 LRU 卸载。
 
 ---
 
