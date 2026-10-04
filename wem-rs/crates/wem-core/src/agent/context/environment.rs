@@ -1,6 +1,6 @@
 //! 环境 — 采集（git/文档/IDE）+ 初始快照 + 变化 update 注入
 //!
-//! 注入规则（docs/07-context-manager.md §四，频率 × 时效敏感性两维）：
+//! 注入规则（docs/04-agent-runtime/02-context-manager.md，频率 × 时效敏感性两维）：
 //! - 首次组装：低频项快照进 system 静态段（缓存友好）
 //! - 变化时：<environment-update> 消息注入会话流（actor=system，受控追加）
 //! - 时间：不注入（current_time 工具自查）

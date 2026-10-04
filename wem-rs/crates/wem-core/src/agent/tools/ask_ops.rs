@@ -86,7 +86,7 @@ impl Tool for AskUser {
          - Put the recommended option first and suffix its label with \"(Recommended)\".\n\
          - Give each question a stable snake_case `id` — answers are keyed by it.\n\
          - Keep `header` short (≤12 chars) and questions specific; use `detail` for extra context.\n\
-         - Set `multiSelect: true` when the choices are not mutually exclusive.\n\
+         - Set `multi_select: true` when the choices are not mutually exclusive.\n\
          - Set `autoResolutionMs` (60000-240000) only for non-blocking questions — if the user \
            does not answer in time, the UI picks the recommended option so you can continue.\n\
          - Do NOT add an \"Other\" option yourself — the client adds one automatically.\n\

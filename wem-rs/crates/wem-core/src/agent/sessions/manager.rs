@@ -8,10 +8,10 @@
 //!
 //! 会话自己的事 Session 答（session.rs）；监听循环在 watchers.rs（独立函数）、
 //! 工具回调路由在 control.rs。设计要点
-//! （见 docs/02-chat-session-model.md）：
+//! （见 docs/03-session/01-session-model.md）：
 //! - 惰性物化：create_session 只建内存态；首条用户消息 append 时才落盘
 //! - 冷启动：daemon 重启后不预装载任何会话；load_session 按需从事件流派生
-//! - 崩溃修复：with_db 时合成未闭合的 loop_end(interrupted)
+//! - 崩溃中断：轮次边界已不落流，按消息序列尾部推断（设计见 docs/03-session/02-persistence.md）
 
 use std::sync::Arc;
 

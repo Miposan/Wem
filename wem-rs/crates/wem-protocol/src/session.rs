@@ -28,7 +28,7 @@ pub struct AgentConfig {
     #[serde(default)]
     pub system_prompt_override: Option<String>,
     pub working_dir: PathBuf,
-    /// 上下文策略（None = 用全局默认；见 docs/07-context-manager.md）
+    /// 上下文策略（None = 用全局默认；见 docs/04-agent-runtime/02-context-manager.md）
     #[serde(default)]
     pub context_policy: Option<crate::context::ContextPolicy>,
     /// 全局助手会话（桌面端 ✦ 入口）：workspace 归 NULL、working_dir 落
