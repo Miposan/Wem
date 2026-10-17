@@ -28,7 +28,7 @@ pub struct AgentConfig {
     #[serde(default)]
     pub system_prompt_override: Option<String>,
     pub working_dir: PathBuf,
-    /// 上下文策略（None = 用全局默认；见 docs/04-agent-runtime/02-context-manager.md）
+    /// 上下文策略（None = 用全局默认）
     #[serde(default)]
     pub context_policy: Option<crate::context::ContextPolicy>,
     /// 全局助手会话（桌面端 ✦ 入口）：workspace 归 NULL、working_dir 落
@@ -64,7 +64,6 @@ impl Default for AgentConfig {
         }
     }
 }
-
 
 /// 历史会话摘要（列表 / 恢复用）
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,7 +184,7 @@ impl std::fmt::Display for MessageSource {
 }
 
 /// 消息投递模式（忙时生效；会话空闲时两种都直接开工）。
-/// 语义见 docs/04-agent-runtime/08-pending-messages.md（两档投递时机）
+/// 语义：两档投递时机
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryMode {

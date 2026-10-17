@@ -2,7 +2,7 @@
 //!
 //! 这是产品侧的编排，不属于 provider 模块：把全局默认与每个服务商的局域
 //! 配置合流成「已解析的构造参数」（ClientConfig），交给 provider 构造客户端，
-//! 再组装成路由表。配置的读取、编辑与热重载见 docs/08-daemon/03-config.md；
+//! 再组装成路由表。配置文件的读取与热重载在 daemon 层；
 //! provider 模块本身只收合流后的参数，不认识 AgentSettings。
 
 use std::sync::Arc;

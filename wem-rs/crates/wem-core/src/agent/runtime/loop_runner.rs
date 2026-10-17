@@ -405,7 +405,7 @@ impl AgentLoop {
             let output = match self.stream_model_response(&input).await {
                 Ok(output) => output,
                 Err(AgentError::ContextTooLong(msg)) => {
-                    // 超窗兜底（06-resilience 设计一）：填账 → 就地压缩 →
+                    // 超窗兜底（04-resilience 设计一）：填账 → 就地压缩 →
                     // 重新组装（旧组装产物已超长，必须重来）→ 重发一次；
                     // 任一子步不成就走普通失败路径，不做重发（防空转）
                     tracing::warn!(%msg, "上下文超长：填账 + 就地压缩后重发一次");
@@ -424,7 +424,7 @@ impl AgentLoop {
                     }
                 }
                 Err(AgentError::StreamInterrupted { text, thinking }) => {
-                    // 断流保全（06-resilience 设计二）：已产出内容落盘为
+                    // 断流保全（04-resilience 设计二）：已产出内容落盘为
                     // assistant 消息（保住内容），轮次以可恢复错误收尾——
                     // 用户回「继续」即可接续。不自动重放：内容会重复
                     let mut content_blocks = Vec::new();
@@ -782,7 +782,7 @@ impl AgentLoop {
         let model = model_name;
         let overrides = input.overrides.as_ref();
 
-        // 建立 + 读流（06-resilience 设计二的落点）：
+        // 建立 + 读流（04-resilience 设计二的落点）：
         // - 建立失败：可重试错误按策略重试；超长错误上抛给 run 层兜底恢复
         // - 流中断且尚无产出：整请求重试（对用户无感）
         // - 流中断但已有产出：不重放，以 StreamInterrupted 上抛——
@@ -1100,7 +1100,7 @@ impl AgentLoop {
         })
     }
 
-    /// 超窗恢复（06-resilience 设计一）：填账 → 就地压缩。重发由调用方做——
+    /// 超窗恢复（04-resilience 设计一）：填账 → 就地压缩。重发由调用方做——
     /// 压缩改变的是管理器的内存上下文，必须重新组装（旧组装产物已超长）。
     /// 返回是否完成；未完成时调用方走普通失败路径，不做重发
     async fn recover_context_overflow(&self, input: &StepInput) -> bool {

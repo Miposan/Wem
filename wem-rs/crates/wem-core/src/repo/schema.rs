@@ -13,7 +13,7 @@
 //! | knowledge_blocks_fts | 全文搜索虚拟表 |
 //!
 //! 会话模型：事件流（session_events）是唯一真相，消息/摘要/内存态全是投影
-//! （见 docs/03-session/01-session-model.md）。老 agent_sessions/agent_messages 已退役。
+//! 老 agent_sessions/agent_messages 已退役。
 
 // ─── PRAGMA 配置 ────────────────────────────────────────────────
 
@@ -75,7 +75,7 @@ pub(crate) const CREATE_SESSION_EVENTS_INDEXES: &[&str] = &[
 
 /// 后台 bash 的元数据登记（无事件流——哑进程没有事件，元数据行足够）。
 /// 智能后台单元（Sub agent）不走本表：登记在 agents 表，执行存档走
-/// session_events（键 = 子 agent id，见 docs/04-agent-runtime/04-background-execution.md）。
+/// session_events（键 = 子 agent id）。
 /// 重启恢复：running 行 → interrupted（进程随旧 daemon 已死，kill_on_drop）
 pub(crate) const CREATE_BACKGROUND_TASKS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS background_tasks (
@@ -176,7 +176,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_blocks_fts USING fts5(
 // ─── agents 表（子 agent 登记）─────────────────────────────
 
 /// 子 agent 登记（枚举与重启恢复）。与 background_tasks 解耦——
-/// 智能执行体与哑进程是两个概念，见 docs/04-agent-runtime/04-background-execution.md。
+/// 智能执行体与哑进程是两个概念。
 /// 重启恢复：running 行 → interrupted（执行随旧 daemon 已死）
 pub(crate) const CREATE_AGENTS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS agents (

@@ -82,7 +82,7 @@ pub enum ProviderError {
     #[error("Rate limited, retry after {retry_after_ms:?}ms")]
     RateLimited { retry_after_ms: Option<u64> },
     /// 上下文超长（provider 明确报告）。不是重试错误——由 loop 层的兜底
-    /// 恢复处理：填账 + 就地压缩 + 重发一次（见 06-resilience 设计一）
+    /// 恢复处理：填账 + 就地压缩 + 重发一次（见 04-resilience 设计一）
     #[error("Context too long: {message}")]
     ContextTooLong { message: String },
     #[error("Serialization error: {0}")]

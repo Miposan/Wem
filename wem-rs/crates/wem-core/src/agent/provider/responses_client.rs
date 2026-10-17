@@ -17,9 +17,10 @@
 //! - parallel_tool_calls 被忽略，恒并行——并行多调用必须按 item_id 分槽累积
 //! - 思考链回传：{type:"reasoning", content:[{type:"reasoning_text"}]} 明文支持
 //!   （summary / encrypted_content 不支持）；reasoning.effort 支持
-//! - 流以 response.completed / incomplete / failed 结束，无 data: [DONE]
+//! - 流以 response.completed / incomplete / failed 结束；deepseek 官方参考写明末尾
+//!   还会补一个 data: [DONE]（OpenAI 官方没有）——解析器对它忽略，终端事件才是权威收尾
 //! - instructions 支持（作为第一条 system 消息）——Wem 直接在 input 首条发 system，等价
-//! - 模型：仅 deepseek-v4-flash（v4-pro 官方称 2026-08 初支持）
+//! - 模型：deepseek-flash（旧名 deepseek-v4-flash 仍接受）、deepseek-v4-pro
 //! - 不支持的参数静默忽略，不报错
 //!
 //! 【协议屏蔽】
@@ -416,6 +417,12 @@ fn effective_temperature(agent_value: f32, options: &RequestOptions) -> Option<f
 fn parse_stream_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
     let mut events: Vec<Result<StreamEvent, ProviderError>> = Vec::new();
 
+    // [DONE] 尾巴：deepseek 的 Responses 流末尾会补一个（官方参考明说；OpenAI 官方没有）。
+    // 它不携带信息，终端事件（completed/incomplete/failed）才是权威收尾——忽略即可
+    if data.trim() == "[DONE]" {
+        return events;
+    }
+
     let json: Value = match serde_json::from_str(data) {
         Ok(v) => v,
         Err(e) => {
@@ -654,6 +661,13 @@ mod tests {
         let data = r#"{"type":"response.failed","response":{"error":{"message":"boom"}}}"#;
         let events = parse_stream_event(data);
         assert!(matches!(events[0], Err(ProviderError::Api { .. })));
+    }
+
+    #[test]
+    fn parse_done_marker_ignored() {
+        // deepseek 的 Responses 流末尾带 data: [DONE]（OpenAI 官方没有），应静默忽略
+        let events = parse_stream_event("[DONE]");
+        assert!(events.is_empty(), "[DONE] 应被忽略: {events:?}");
     }
 
     #[test]

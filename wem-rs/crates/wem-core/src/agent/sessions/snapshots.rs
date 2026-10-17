@@ -1,4 +1,4 @@
-//! Snapshots — 编辑快照（撤销的数据层，08-edit-trust 设计二）
+//! Snapshots — 编辑快照（撤销的数据层，05-edit-trust 设计二）
 //!
 //! 快照点 = 一轮（一次 run / 一个 AgentLoop 实例）编辑前的原文集合。
 //! 存储：<data_root>/sessions/<session_id>/snapshots/<point>/

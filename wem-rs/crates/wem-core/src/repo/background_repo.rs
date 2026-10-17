@@ -2,7 +2,7 @@
 //!
 //! 出生 insert running、落定 settle；daemon 启动恢复把残留 running 标
 //! interrupted（进程随旧 daemon 已死）。智能后台单元（Sub agent）不走本表
-//! ——登记在 agents 表，见 docs/04-agent-runtime/04-background-execution.md
+//! ——登记在 agents 表
 
 use rusqlite::params;
 
@@ -109,7 +109,6 @@ pub fn list_by_session(db: &Db, session_id: &str) -> Vec<BackgroundTaskRow> {
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {

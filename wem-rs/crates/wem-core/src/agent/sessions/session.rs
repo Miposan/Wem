@@ -494,7 +494,7 @@ impl Session {
         }
     }
 
-    /// 撤销到快照点（/rewind，08-edit-trust 设计二）：先把点内记录的文件的
+    /// 撤销到快照点（/rewind，05-edit-trust 设计二）：先把点内记录的文件的
     /// 当前状态另存为「撤销前」点（本次恢复自身可再撤销），再把原文写回。
     /// 返回恢复的文件数
     pub async fn rewind_to_snapshot(&self, point: &str) -> Result<usize, String> {

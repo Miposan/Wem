@@ -48,7 +48,6 @@ pub struct PendingQuestion {
 
 /// 待投递的消息：内容 + 投递时机（来源长在消息自己身上）。
 /// 三种来源共用这一条队列，投递点只有一个（step 边界）。
-/// 设计见 docs/04-agent-runtime/08-pending-messages.md
 #[derive(Debug, Clone)]
 pub struct PendingMessage {
     /// 入队账（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
@@ -123,7 +122,7 @@ pub type DoneCallback = Arc<
 /// 执行实体（主/子 agent 同型；每个活跃 agent 一个实例）
 ///
 /// 权限差异不靠新标识：受限工具集走 config.allowed_tools，不写主历史走
-/// persist_fn。设计详见 docs/04-agent-runtime/01-architecture.md「执行实体」节。
+/// persist_fn。
 pub struct AgentRuntime {
     /// 会话内唯一身份：主 agent 恒为 "main"，子 agent 派发时分配
     pub id: String,
@@ -282,7 +281,6 @@ impl AgentRuntime {
     ///
     /// 判忙闲在这里、不在调用方：调用方（会话）只管校验与路由。
     /// 入队与投递各自落账（InputQueued / InputClaimed），崩溃恢复靠重放。
-    /// 见 docs/04-agent-runtime/08-pending-messages.md
     pub async fn deliver(
         runtime: &Arc<Mutex<Self>>,
         session_id: &str,

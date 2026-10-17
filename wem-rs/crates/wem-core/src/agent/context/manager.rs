@@ -3,10 +3,8 @@
 //! 为 agent 服务的特殊实体：每次 agent 行动（loop）前的上下文由它全权处理。
 //! 本文件只放实体定义与门面方法，三个职责的实现管线在兄弟模块：
 //! super::pipeline（组装）、super::compact（压缩）、super::usage（计量）。
-//! 设计蓝图见 docs/04-agent-runtime/02-context-manager.md。
 
 use std::sync::Arc;
-
 
 use wem_protocol::session::{AgentConfig, MessageSource, UserContext};
 use wem_protocol::context::{CompactStatus, ContextPolicy};

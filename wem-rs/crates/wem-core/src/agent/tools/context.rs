@@ -51,7 +51,7 @@ pub trait AskSink: Send + Sync {
 }
 
 /// 快照出口（编辑工具落盘前调用）：把目标文件原文存入本轮编辑快照点
-///（撤销的数据层，见 08-edit-trust 设计二）。同一轮内同一文件只存一次；
+///（撤销的数据层，见 05-edit-trust 设计二）。同一轮内同一文件只存一次；
 /// 实现归 runtime（会话数据目录的 SnapshotStore）——工具域零存储知识
 pub type SnapshotSink = Arc<dyn Fn(&std::path::Path) + Send + Sync>;
 

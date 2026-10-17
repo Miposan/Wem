@@ -1,6 +1,6 @@
 //! Agent — AI Agent 子系统
 //!
-//! 对象结构（详见 docs/04-agent-runtime/01-architecture.md「模块边界」）：
+//! 对象结构：
 //! - sessions — 会话域：Session（自足的会话对象：编排/池/审批）+ SessionManager
 //!   （集合 + 装配 + 全局资源）+ ExecContext（注入 Session 的执行资源）+ events（事件类型）
 //! - runtime — 执行域：AgentRuntime（实体，主/子同型，持有 RuntimeDeps 自足 run）

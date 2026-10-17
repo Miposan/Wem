@@ -2,7 +2,7 @@
 //!
 //! 只放文案模板（identity / tools / rules / safety），不放编排——
 //! 组合规则（模板 + 工具指南 + 环境段 + override）在 context::system
-//! （上下文管理域），见 docs/04-agent-runtime/02-context-manager.md。
+//! （上下文管理域）。
 
 /// Agent 身份段：角色定义 + 工作目录。
 /// 不放当前时间——秒级时间戳会让 system 每步都变、前缀缓存永远命不中；
