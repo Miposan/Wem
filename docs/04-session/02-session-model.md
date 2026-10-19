@@ -150,17 +150,46 @@ flowchart LR
 
 子 agent 休眠时，它名下的后台任务继续由 Session 的任务登记托管，完成后按 `agent_id` 唤醒对应的子 agent（从事件流重建运行时）。
 
+主 agent 管理子 agent 的动作有：`spawn_agent` 派发新任务，`fork_current` 把当前执行转到后台，`send_to_agent` 追加指令，`cancel_agent` 中止当前 Run，`release_agent` 删除成员；`roster` 从成员表和任务登记生成当前执行单元列表。
+
 一个 Agent 同一时间只有一个 Run。Run 在空闲时收到输入就开始，忙时输入进入队列，等安全边界再处理。Run 在模型不再要工具、并且“等本轮结束”的队列为空时落定。
 
 取消分四级：Session 销毁取消全部；Agent 停止取消当前 Run；当前 Run 取消只停这一轮；工具取消只停当前工具调用。
 
 进程崩溃后，下次打开会话会从事件流恢复事实，并把停在半轮的地方标成中断。用户按停只影响当前 Run；子 agent 休眠只销毁运行时；Session 冷却只移出内存；Session 销毁才清理所有事实和附属数据。
 
+## 环境、资料和设置
+
+Session 绑定一个 workspace，实际执行目录来自主 agent 的 `AgentConfig.working_dir`。环境是每一步组装出来的：ContextManager 采集 git 分支、脏文件、IDE 上下文（`UserContext`）和本地环境信息，拼进这次模型输入。环境变化只影响当前上下文，不写进事件流。
+
+资料按归属分成三类：
+
+- 用户上传的附件在 `start_chat` 时复制到 `sessions/<id>/uploads/`，消息里保存路径；
+- 项目说明书 `AGENTS.md`（项目里的规则文件）从工作目录加载，ContextManager 在 AgentRuntime 的首个 step 缓存；
+- 知识库文档归全局知识库，通过 `document_*` 工具访问。
+
+大工具输出写到 `sessions/<id>/tools/`，编辑快照写到 `sessions/<id>/snapshots/`。
+
+设置放在两层：
+
+- `AgentConfig` 保存模型、思考档位、工具白名单、工作目录和上下文策略，随 `session_meta` 持久化；`set_model` 和 `set_thinking` 追加一条新的 `session_meta`。
+- 权限规则在 `AgentRuntime` 的 `PermissionEngine` 里；模型路由、全局上下文策略和工具表由 `ExecContext` 注入。
+
+| 内容 | 归属 | 存放位置 |
+|---|---|---|
+| workspace 和 working_dir | Session / AgentConfig | 会话元数据和运行配置 |
+| 用户附件 | Session | `sessions/<id>/uploads/` |
+| 项目说明书 | 工作区 | `AGENTS.md` / `.wem/AGENTS.md` |
+| 知识库资料 | 全局知识库 | `SqliteStore` |
+| 模型、思考档位、工具白名单 | AgentConfig | `session_meta` |
+| 权限规则 | AgentRuntime | `PermissionEngine` |
+| 环境快照 | ContextManager | 内存，随 step 组装 |
+
 ## 一条消息怎么走
 
-用户输入先到 Session。Session 做两件事：确认会话还在、附件能物化，然后决定这条消息交给哪个 Agent。默认交给 main。
+用户输入先到 Session。Session 用请求里的 `request_id` 做幂等检查，把图片附件复制进会话目录，把文本和附件路径拼成一条 `Message`，再决定这条消息交给哪个 Agent。默认交给 main。
 
-接着进入 main 的 AgentRuntime。它看当前有没有 Run：空闲就起一轮，忙就把消息放进队列，等下一个安全边界。
+接着进入 main 的 AgentRuntime。它看当前有没有 Run：空闲就起一轮，忙就把消息放进队列，等下一个安全边界。模型的当前设置来自 `AgentConfig`，实际执行目录来自 `working_dir`。
 
 ```mermaid
 flowchart LR
@@ -182,9 +211,27 @@ Loop 每一步先让 ContextManager 组装系统提示、这个 agent 视角下�
 
 主 agent 正在跑长任务、用户又有新问题时，可以 fork：把当前执行转到后台子 agent，前台 main 回到空闲，继续接用户输入。用户看到的仍然是同一条对话。
 
+## 工具和后台任务
+
+工具定义和工具实现放在进程级 `ToolRegistry` 里，由所有会话共享。一次工具调用由执行链现场构造 `ToolContext`，带上 `session_id`、`agent_id`、`working_dir`、本轮取消令牌和会话级取消令牌。调用结束后，`ToolContext` 不保留。
+
+文件读取追踪按 `session_id` 记录，用来保证 `apply_patch` 前文件没有被外部改过。编辑快照按会话存放在 `sessions/<id>/snapshots/`。
+
+长执行单元按会话登记在 `TaskRegistry`，包括后台命令、持久进程和子 agent。每条登记有 id、状态、输出源和停止入口：
+
+| 执行单元 | 登记 | 输出 |
+|---|---|---|
+| 后台命令 | `TaskRegistry` + `background_tasks` 表 | `sessions/<id>/tools/bg-<id>.txt` |
+| 持久进程 | `TaskRegistry` + `ExecManager` | 进程缓冲，按需读取 |
+| 子 agent | `TaskRegistry` + `agents` 表 | 子 agent 事件流 |
+
+任务完成时，`TaskRegistry` 发出通知，按 `session_id` 找到会话并唤醒对应 agent。子 agent 休眠只销毁运行时，任务登记仍在；Session 销毁会取消执行、清任务登记，并删除会话数据目录。
+
 ## 记录、恢复和界面
 
 主事件流的键是会话 id，子 agent 事件流的键是 agent id。一条事件流里只放需要恢复的事实，流内用 `seq` 保持顺序；不同流之间以时间戳和 `agent_id` 区分，全序只在单条流内成立。
+
+打开会话时，`SessionManager` 先读最后一条 `session_meta`，恢复工作目录和主 agent 配置；再从 main 的事件流还原消息窗口（这一步要发给模型的材料）；然后从 `agents` 表把子 agent 以休眠态放回成员表；未领取的排队输入重新投递；停在半轮的执行标成中断。
 
 | 事件                 | 记什么                                   |
 | -------------------- | ---------------------------------------- |
@@ -200,6 +247,8 @@ Loop 每一步先让 ContextManager 组装系统提示、这个 agent 视角下�
 AgentEvent 是运行中的实时事件，比如文字增量、思考片段、工具进度和阶段变化。这些只走实时通道，事实以事件流为准；断线后重新取一次当前状态即可。
 
 ContextManager 从事件流生成上下文窗口。遇到 `compact_boundary`，跳过被摘要遮住的段，把摘要放在头部；遇到 `cleared`，从这里重新开始；其余消息按 `seq` 保留。压缩只能落在 `tool_use` 和 `tool_result` 配对完整的边界上，否则 Anthropic 系端点会拒收。
+
+历史浏览和检索走 `AgentStream` 的 `messages` / `search`；编辑快照回退走 `SnapshotStore`，恢复文件后追加一条系统通知，原始事件仍然保留。
 
 忙碌输入先写 `input_queued`，进入 AgentRuntime 的内存队列；被消费或撤销时写 `input_claimed`。打开会话时，已排队但没有领取的输入会重新投递，避免崩溃后静默丢失。
 

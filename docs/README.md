@@ -87,7 +87,7 @@ flowchart TB
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [04-session/01-session-design-research.md](04-session/01-session-design-research.md) | 其他 coding agent 的 session 与 agent 对象设计：Codex、Claude Code、zcode、Pi 的档案、运行现场、投影、会话树与子 agent 对比 | 调研 |
-| [04-session/02-session-model.md](04-session/02-session-model.md) | 会话的定位、术语与命名、对象模型、状态归属、生命周期、事件与投影 | 定稿 |
+| [04-session/02-session-model.md](04-session/02-session-model.md) | 会话的定位、对象模型、生命周期、环境与设置、历史与恢复、工具与后台任务、读侧投影 | 定稿 |
 | [04-session/03-message-model.md](04-session/03-message-model.md) | 两种消息（内部消息与上下文消息）、来源清单、投影规则、消息的旅程 | 设计稿 |
 
 ### 05 存储层
