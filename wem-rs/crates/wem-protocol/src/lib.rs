@@ -31,7 +31,7 @@ pub use config::{
     AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig,
 };
 pub use audio::{AudioConfig, AudioProvider, AudioWire, TranscribeParams, TranscribeResponse};
-pub use event::{AgentEvent, AgentEventNotification, Phase, AgentState};
+pub use event::{AgentEvent, AgentEventNotification, AgentLifecycle, Phase, RunState};
 pub use hooks::{HookConfig, HookEvent};
 pub use injection::{ContextFragment, SimpleFragment};
 pub use knowledge::{Block, BlockProperties, BlockTreeIndex, BlockType, Document, MoveTarget};
@@ -41,5 +41,8 @@ pub use permission::{
     RuleSource, RuleUpdate, RuleValue,
 };
 pub use provider::{ModelInfo, ProviderInfo, WireApi, normalize_model};
-pub use session::{AgentConfig, AgentKind, CreateSessionRequest, RosterEntry, SessionRoster, SessionSummary, UserContext};
+pub use session::{
+    AgentConfig, AgentKind, CreateSessionRequest, QueuedInput, RosterEntry, SessionContent,
+    SessionRoster, SessionSummary, SessionView, UserContext,
+};
 pub use stats::{StatsSnapshot, ToolStat};

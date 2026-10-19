@@ -12,7 +12,7 @@ use futures::{FutureExt, StreamExt};
 use tokio::sync::Mutex;
 
 use super::loop_runner::{AgentLoop, PendingToolCall, MAX_TOOL_CONCURRENCY};
-use wem_protocol::event::{AgentEvent, AgentState};
+use wem_protocol::event::{AgentEvent, RunState};
 use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason};
 
 use crate::agent::permission::ToolCall;
@@ -485,7 +485,7 @@ impl AgentLoop {
                 args: args_val.clone(),
                 tx: approval_tx,
             });
-            rt.set_state(AgentState::WaitingApproval);
+            rt.set_state(RunState::WaitingApproval);
         }
 
         let _ = self.event_tx.send(AgentEvent::PermissionRequired {
@@ -508,8 +508,8 @@ impl AgentLoop {
         {
             let mut rt = self.runtime.lock().await;
             rt.pending_approval = None;
-            if rt.state == AgentState::WaitingApproval {
-                rt.set_state(AgentState::Running);
+            if rt.state == RunState::WaitingApproval {
+                rt.set_state(RunState::Running);
             }
         }
 
@@ -629,7 +629,7 @@ impl crate::agent::tools::AskSink for LoopAskSink {
                 return None;
             }
             rt.pending_question = Some(PendingQuestion { tx });
-            rt.set_state(AgentState::WaitingApproval);
+            rt.set_state(RunState::WaitingApproval);
         }
         // auto_resolution_ms 交给客户端：非阻塞问题到点由 UI 用「推荐项 / 最佳判断」
         // 自动解决（可被用户的任何输入打断）。引擎侧只做长兜底超时
@@ -646,8 +646,8 @@ impl crate::agent::tools::AskSink for LoopAskSink {
         {
             let mut rt = self.runtime.lock().await;
             rt.pending_question = None;
-            if rt.state == AgentState::WaitingApproval {
-                rt.set_state(AgentState::Running);
+            if rt.state == RunState::WaitingApproval {
+                rt.set_state(RunState::Running);
             }
         }
         answer

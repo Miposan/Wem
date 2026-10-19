@@ -263,7 +263,7 @@ impl Default for UnitsState {
     }
 }
 
-/// 执行单元状态。内核给的是字符串（子 agent 是 AgentState 的 Debug 小写、
+/// 执行单元状态。内核给的是字符串（子 agent 是 RunState 的 Debug 小写、
 /// 任务是 TaskStatus::label()），界面这边解析一次，**词 / 字形 / 是否在跑**都
 /// 从它派生——此前同一个状态域有四五份判断（两条各自 starts_with 的 if 链、
 /// 两处 == "running"、一处 status_word），内核新增或改名一个状态时只改一处
@@ -290,7 +290,7 @@ impl EntityStatus {
             Self::Idle
         } else if status == "hibernated" {
             Self::Hibernated
-        } else if status == "completed" || status.starts_with("done") {
+        } else if status == "settled" || status == "completed" || status.starts_with("done") {
             Self::Completed
         } else if status == "error" || status.starts_with("failed") {
             Self::Failed

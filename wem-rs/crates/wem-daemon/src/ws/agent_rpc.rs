@@ -368,10 +368,14 @@ async fn handle_sessions(
         wem_protocol::rpc::methods::SESSIONS_GET => {
             let p: SessionIdParams = decode(params)?;
             let snapshot = hub
-                .session_snapshot(&p.session_id)
+                .session_content(&p.session_id)
                 .await
                 .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
             to_value(snapshot)
+        }
+        wem_protocol::rpc::methods::SESSIONS_UNLOAD => {
+            let p: SessionIdParams = decode(params)?;
+            to_value(json!({ "ok": hub.unload_session(&p.session_id).await }))
         }
         wem_protocol::rpc::methods::SESSIONS_DESTROY => {
             let p: SessionIdParams = decode(params)?;
@@ -580,6 +584,14 @@ async fn handle_session(
                 .await
                 .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
             to_value(json!({ "roster": roster }))
+        }
+        wem_protocol::rpc::methods::SESSION_VIEW => {
+            let p: SessionIdParams = decode(params)?;
+            let view = hub
+                .session_view(&p.session_id)
+                .await
+                .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
+            to_value(view)
         }
         _ => Err(AppError::BadRequest(format!(
             "未知 method: session.{method}（METHOD_NOT_FOUND）"

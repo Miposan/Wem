@@ -22,25 +22,35 @@
 //! ToolCallBegin.id ↔ ToolCallEnd.id 靠 id 对应，思路与
 //! ToolUse/ToolResult 配对一致。
 //!
-//! ## 两个状态枚举的层次
+//! ## 状态枚举的层次
 //!
-//! - AgentState：主 agent 的粗粒度运行状态（闲着/干活/等批准/出错）
+//! - AgentLifecycle：成员在会话里的生命周期（活跃/待机/休眠/已释放）
+//! - RunState：一个 Agent 当前 Run 的执行状态（空闲/运行/等确认/落定）
 //! - Phase：一轮之内的细粒度阶段（准备/等模型/执行工具/完成）
 
 use serde::{Deserialize, Serialize};
 
 use crate::permission::{DecisionReason, RuleUpdate};
 
-/// 主 agent 的运行状态（状态门：Running/WaitingApproval 期间不收新输入）
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// Agent 在会话里的生命周期。休眠只销毁运行时，身份和事件流仍在。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum AgentState {
+pub enum AgentLifecycle {
+    Active,
+    Idle,
+    Hibernated,
+    Released,
+}
+
+/// 一个 Agent 当前 Run 的执行状态。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
     Idle,
     Running,
     WaitingApproval,
-    /// 休眠：子 agent 被换出到磁盘（checkpoint），唤醒后回 Idle 接活
-    Hibernated,
-    Completed,
+    Settled,
+    Cancelled,
     Error,
 }
 

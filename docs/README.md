@@ -47,7 +47,7 @@ flowchart TB
 
 想把整个系统串起来，按这个顺序读就够了：**01 → 02 → 03 → 04 → 05 → 06 → 09 → 10**。
 
-- 01 讲清「是什么、形状如何」；
+- 01 讲清「是什么、形状如何」，以及 agent 这套框架由哪几块组成；
 - 02 讲「契约里有什么、三端怎么跟内核说话」；
 - 03 讲怎么问模型：三家协议各自长什么样，以及我们怎么把它们收成一种事件；
 - 04、05 讲对话怎么存、存在盘上长什么样；
@@ -64,6 +64,7 @@ flowchart TB
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [01-overview/01-overview.md](01-overview/01-overview.md) | Wem 的定位、整体形状、为什么分出这几个部分、多设备方向与当前进度 | 定稿 |
+| [01-overview/02-agent-framework.md](01-overview/02-agent-framework.md) | agent 的框架：会话、执行体、循环各管什么，一轮对话怎么走完，四样外部能力与不能破的几条 | 定稿 |
 
 ### 02 协议
 
@@ -85,8 +86,9 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [04-session/01-session-model.md](04-session/01-session-model.md) | 一段对话怎么存、成员结构、历史消息流是唯一真相怎么落地、会话的生命周期 | 定稿 |
-| [04-session/02-message-model.md](04-session/02-message-model.md) | 两种消息（内部消息与上下文消息）、来源清单、投影规则、消息的旅程 | 设计稿 |
+| [04-session/01-session-design-research.md](04-session/01-session-design-research.md) | 其他 coding agent 的 session 与 agent 对象设计：Codex、Claude Code、zcode、Pi 的档案、运行现场、投影、会话树与子 agent 对比 | 调研 |
+| [04-session/02-session-model.md](04-session/02-session-model.md) | 会话的定位、术语与命名、对象模型、状态归属、生命周期、事件与投影 | 定稿 |
+| [04-session/03-message-model.md](04-session/03-message-model.md) | 两种消息（内部消息与上下文消息）、来源清单、投影规则、消息的旅程 | 设计稿 |
 
 ### 05 存储层
 

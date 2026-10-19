@@ -62,3 +62,22 @@ impl FileReadTracker {
         files.retain(|(sid, _), _| sid != session_id);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_session_only_removes_that_session() {
+        let tracker = FileReadTracker::new();
+        let path = PathBuf::from("tracked.txt");
+        let mtime = SystemTime::now();
+        tracker.touch("s1", path.clone(), mtime);
+        tracker.touch("s2", path.clone(), mtime);
+
+        tracker.clear_session("s1");
+
+        assert!(tracker.verify("s1", &path, mtime).is_err());
+        assert!(tracker.verify("s2", &path, mtime).is_ok());
+    }
+}

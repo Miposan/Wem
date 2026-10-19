@@ -46,7 +46,7 @@ use crate::agent::permission::PermissionEngine;
 
 use crate::agent::provider::{ContentBlock, Message, ProviderError, StreamEvent, TokenUsage};
 use crate::agent::provider::retry::{self, RetryPolicy};
-use wem_protocol::event::{AgentEvent, Phase, AgentState};
+use wem_protocol::event::{AgentEvent, Phase, RunState};
 
 use crate::agent::sessions::events::SessionEvent;
 use crate::agent::sessions::{MAIN_ACTOR, USER_ACTOR};
@@ -364,7 +364,7 @@ impl AgentLoop {
                 (self.persist_fn)(USER_ACTOR, SessionEvent::Message { message: msg.clone() });
                 self.context_manager.lock().await.append_message(msg);
             }
-            self.runtime.lock().await.set_state(AgentState::Running);
+            self.runtime.lock().await.set_state(RunState::Running);
         }
         self.advance_phase(&mut phase, Phase::PreparingStep)?;
 
@@ -1016,7 +1016,7 @@ impl AgentLoop {
 
     async fn finish_completed(&self) {
         self.runtime.lock().await.finish_request();
-        self.runtime.lock().await.set_state(AgentState::Completed);
+        self.runtime.lock().await.set_state(RunState::Settled);
         let _ = self.event_tx.send(AgentEvent::RunSettled);
     }
 
@@ -1128,7 +1128,7 @@ impl AgentLoop {
     async fn fail_session(&self, err: AgentError) -> AgentError {
         {
             self.runtime.lock().await.finish_request();
-            self.runtime.lock().await.set_state(AgentState::Error);
+            self.runtime.lock().await.set_state(RunState::Error);
         }
         let _ = self.event_tx.send(AgentEvent::Error {
             message: err.to_string(),

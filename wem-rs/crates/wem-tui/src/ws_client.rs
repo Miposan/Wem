@@ -30,7 +30,8 @@ use wem_protocol::knowledge::{Block, Document};
 use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
-    CreateSessionRequest, SessionRoster, SessionRosterNotification, SessionSnapshot, SessionSummary,
+    CreateSessionRequest, SessionContent, SessionRoster, SessionRosterNotification, SessionSummary,
+    SessionView,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -563,12 +564,32 @@ impl DaemonApi for AgentClient {
         serde_json::from_value(r["sessions"].clone()).map_err(|e| e.to_string())
     }
 
-    /// 取会话快照（消息投影 + 配置；供 /resume 重建消息并还原模型）。
-    async fn get_session(&self, session_id: &str) -> Result<SessionSnapshot, String> {
+    /// 取会话内容（消息投影 + 配置；供 /resume 重建消息并还原模型）。
+    async fn get_session(&self, session_id: &str) -> Result<SessionContent, String> {
         let r = self
             .rpc::<Value>(wem_protocol::rpc::methods::SESSIONS_GET, json!({ "session_id": session_id }))
             .await?;
         serde_json::from_value(r).map_err(|e| e.to_string())
+    }
+
+    async fn session_view(&self, session_id: &str) -> Result<SessionView, String> {
+        let r = self
+            .rpc::<Value>(
+                wem_protocol::rpc::methods::SESSION_VIEW,
+                json!({ "session_id": session_id }),
+            )
+            .await?;
+        serde_json::from_value(r).map_err(|e| e.to_string())
+    }
+
+    async fn unload_session(&self, session_id: &str) -> Result<bool, String> {
+        let r = self
+            .rpc::<Value>(
+                wem_protocol::rpc::methods::SESSIONS_UNLOAD,
+                json!({ "session_id": session_id }),
+            )
+            .await?;
+        Ok(r["ok"].as_bool().unwrap_or(false))
     }
 
     async fn update_context(

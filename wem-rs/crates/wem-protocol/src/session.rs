@@ -77,12 +77,32 @@ pub struct SessionSummary {
     pub workspace: Option<String>,
 }
 
-/// 会话快照（sessions.get）：消息投影 + 当前配置。客户端恢复会话时据此
+/// 会话内容（sessions.get）：消息投影 + 当前配置。客户端恢复会话时据此
 /// 还原「这个会话在用什么模型」——与落流里最后一条 Meta 一致，而非全局默认
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SessionSnapshot {
+pub struct SessionContent {
     pub messages: Vec<Message>,
     pub config: AgentConfig,
+}
+
+/// 排队等待投递的一条输入。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueuedInput {
+    pub id: String,
+    pub text: String,
+    /// "next_step" 或 "next_turn"
+    pub timing: String,
+}
+
+/// 会话的完整读模型：内容、成员、队列和等待用户处理的交互。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionView {
+    pub session_id: String,
+    pub content: SessionContent,
+    pub roster: SessionRoster,
+    pub queued_inputs: Vec<QueuedInput>,
+    pub pending_approval: bool,
+    pub pending_question: bool,
 }
 
 /// 创建会话的请求（客户端发给服务端，可选字段覆盖默认 AgentConfig）
@@ -207,7 +227,7 @@ pub struct RosterEntry {
     pub name: String,
     /// 用户可见摘要（主 agent = 状态描述；Sub = 任务摘要；bash = 命令串）
     pub summary: String,
-    /// 状态字串（主 agent 用 AgentState 序列化名；bash 用登记状态列）
+    /// 状态字串（主 agent 用 RunState 序列化名；bash 用登记状态列）
     pub status: String,
 }
 

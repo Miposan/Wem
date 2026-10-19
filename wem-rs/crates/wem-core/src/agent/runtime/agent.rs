@@ -27,7 +27,7 @@ use crate::agent::stats::AgentStats;
 use crate::agent::tools::ToolRegistry;
 use crate::agent::sessions::events::{SessionEvent, USER_ACTOR};
 use wem_protocol::context::ContextPolicy;
-use wem_protocol::event::{AgentEvent, AgentState};
+use wem_protocol::event::{AgentEvent, RunState};
 use wem_protocol::message::Message;
 use wem_protocol::session::{AgentConfig, AgentKind};
 
@@ -138,7 +138,7 @@ pub struct AgentRuntime {
     /// 组装期间审批/去重等运行时操作不被阻塞）
     pub context_manager: Arc<Mutex<ContextManager>>,
     /// 当前运行状态
-    pub state: AgentState,
+    pub state: RunState,
     /// 当前等待审批的工具调用
     pub pending_approval: Option<PendingApproval>,
     /// 当前等待回答的提问（ask_user）
@@ -188,7 +188,7 @@ impl AgentRuntime {
             config,
             permission,
             context_manager,
-            state: AgentState::Idle,
+            state: RunState::Idle,
             pending_approval: None,
             pending_question: None,
             pending: std::collections::VecDeque::new(),
@@ -265,7 +265,7 @@ impl AgentRuntime {
             {
                 let mut rt = me.lock().await;
                 if rt.run_generation == generation {
-                    rt.set_state(AgentState::Idle);
+                    rt.set_state(RunState::Idle);
                 }
             }
             if let Some(cb) = on_done {
@@ -274,7 +274,7 @@ impl AgentRuntime {
         });
     }
 
-    pub fn set_state(&mut self, state: AgentState) { self.state = state; }
+    pub fn set_state(&mut self, state: RunState) { self.state = state; }
 
     /// 唯一入口：收下一条待投递的消息。先入队，再看自身状态——
     /// 空闲就把它（连同队列积压）随新一轮带上；忙就挂着，等投递边界。
@@ -292,11 +292,11 @@ impl AgentRuntime {
         let (start_now, position) = {
             let mut rt = runtime.lock().await;
             let position = rt.enqueue(mode.into(), id.clone(), message.clone());
-            let busy = matches!(rt.state, AgentState::Running | AgentState::WaitingApproval);
+            let busy = matches!(rt.state, RunState::Running | RunState::WaitingApproval);
             if !busy && wake {
                 // 空闲：队列里积压的条目比这条更早，一起提前到本轮
                 rt.promote_all_to_next_step();
-                rt.set_state(AgentState::Running);
+                rt.set_state(RunState::Running);
                 rt.run_generation += 1;
                 // 幂等对账键（只用户消息有）：忙时入队不碰它，
                 // 起轮才记——「正在处理的请求」是轮一级的事实

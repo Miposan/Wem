@@ -26,26 +26,26 @@
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Running : spawn_agent / fork_current
-    Running --> Idle : 干完一轮（待机：留在内存，可反复派活）
+[*] --> Active : spawn_agent / fork_current
+    Active --> Idle : 干完一轮（待机：留在内存，可反复派活）
     Idle --> Hibernated : 空闲超过 idle_timeout_secs（默认 300 秒）<br/>销毁 runtime，状态留在历史消息流
-    Idle --> Running : 派活
-    Hibernated --> Running : 派活（透明唤醒：从流重放重建 runtime）
+    Idle --> Active : 派活
+    Hibernated --> Active : 派活（透明唤醒：从流重放重建 runtime）
     Idle --> [*] : release_agent / 会话销毁
     Hibernated --> [*] : release_agent / 会话销毁
 ```
 
-**池里会经过的三种状态**（取自 `AgentState`）：
+**池里会经过的三种状态**（取自 `AgentLifecycle`）：
 
 | 状态 | 含义 | 内存 |
 |---|---|---|
 | `Idle` | 待机，等派活 | 在内存 |
-| `Running` | 干活 | 在内存 |
+| `Active` | 干活 | 在内存 |
 | `Hibernated` | 休眠，销毁 runtime（状态在历史消息流） | 换出 |
 
 **生命周期**：
 
-- 新建（spawn / fork）→ `Running`
+- 新建（spawn / fork）→ `Active`
 - 干完一轮 → `Idle`（待机，不落定）
 - 空闲超时（可配）→ `Hibernated`（销毁 runtime，释放内存；状态在历史消息流）
 - 派活 → 目标 `Hibernated` 先从流重放再派（透明唤醒）

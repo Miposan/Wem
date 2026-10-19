@@ -128,6 +128,17 @@ pub trait Provider: Send + Sync {
 
 ### 把一次调用从头走一遍
 
+```mermaid
+flowchart LR
+    up["上层：循环"] -->|stream（上下文）| reg["模型注册表<br/>模型名 → 端点"]
+    reg --> tr["翻译器<br/>拼成那家的请求"]
+    tr --> api["那家的接口<br/>SSE 逐块回来"]
+    api --> tr
+    tr -->|统一事件| up
+    api -.->|网络 / 5xx / 429| retry["重试"]
+    api -.->|上下文超长| back["交回循环<br/>填账 → 压缩 → 重发一次"]
+```
+
 1. **上层来调用**——agent 循环拿着组装好的上下文（system、消息、工具声明）调 `Provider::stream`，它只认这一个接口；
 2. **模型名定端点**——`ModelRegistry` 把模型名解析成某个端点的客户端实例；
 3. **翻译请求体**——客户端按方言把统一调用翻译成那一家协议的请求形状；

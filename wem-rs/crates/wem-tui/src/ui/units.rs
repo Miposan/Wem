@@ -209,6 +209,7 @@ mod tests {
             ("running", true),
             ("waitingapproval", false),
             ("completed", false),
+            ("settled", false),
             ("done (exit 0)", false),
             ("failed (exit 1)", false),
             ("idle", false),

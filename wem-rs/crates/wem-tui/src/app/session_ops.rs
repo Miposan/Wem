@@ -214,7 +214,7 @@ impl App {
         let Some(id) = self.picker.pending_resume.take() else {
             return;
         };
-        let snapshot = match self.agent.client.get_session(&id).await {
+        let content = match self.agent.client.get_session(&id).await {
             Ok(v) => v,
             Err(e) => {
                 self.main.chat.push_entry(ChatEntry::Error {
@@ -224,11 +224,11 @@ impl App {
                 return;
             }
         };
-        let entries = rebuild_entries(&snapshot.messages);
+        let entries = rebuild_entries(&content.messages);
         // 还原该会话的模型：会话级覆盖可能不同于全局默认，不还原的话
         // 顶部芯片显示的是全局默认（此前 /resume 后「模型又回去了」的来源）
-        if !snapshot.config.model.is_empty() {
-            self.env.model = snapshot.config.model.clone();
+        if !content.config.model.is_empty() {
+            self.env.model = content.config.model.clone();
         }
         self.agent.session_id = id.clone();
         // 事件流按会话过滤：焦点跟着切（否则新会话的 roster 推送与系统

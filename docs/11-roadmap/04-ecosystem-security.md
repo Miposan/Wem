@@ -73,7 +73,7 @@
 
 ## 3.6 历史检索接线
 
-- **现状**：`MessageStream::search`（sessions/message_stream.rs）与 `search_messages`（`session_repo.rs`）有实现、零调用方；无 RPC、无 UI 入口；跨会话检索未做（注释留着 FTS 的位置）。
+- **现状**：`AgentStream::search`（sessions/agent_stream.rs）与 `search_messages`（`session_repo.rs`）有实现、零调用方；无 RPC、无 UI 入口；跨会话检索未做（注释留着 FTS 的位置）。
 - **动作**：加 `sessions.search` RPC（单会话 + 跨会话两档，后者用 FTS5）；TUI 加 `/search` 浮层；VSCode 面板加搜索入口。
 - **落点**：repo（FTS 表）、ws、两端 UI。
 - **验收**：搜一个上周用过的词，命中消息可跳回所在会话。

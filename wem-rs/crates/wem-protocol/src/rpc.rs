@@ -27,6 +27,7 @@ pub const BLOCKS_PREFIX: &str = "blocks.";
 pub const SESSIONS_CREATE: &str = "sessions.create";
 pub const SESSIONS_LIST: &str = "sessions.list";
 pub const SESSIONS_GET: &str = "sessions.get";
+pub const SESSIONS_UNLOAD: &str = "sessions.unload";
 pub const SESSIONS_DESTROY: &str = "sessions.destroy";
 pub const SESSIONS_SET_MODEL: &str = "sessions.set_model";
 
@@ -50,6 +51,7 @@ pub const SESSION_SNAPSHOTS: &str = "session.snapshots";
 pub const SESSION_TASK_OUTPUT: &str = "session.task_output";
 pub const SESSION_TASK_TERMINATE: &str = "session.task_terminate";
 pub const SESSION_UPDATE_CONTEXT: &str = "session.update_context";
+pub const SESSION_VIEW: &str = "session.view";
 
 // ─── agent 级（agent.*）──────────────────────────────────────
 
@@ -106,6 +108,7 @@ pub const ALL: &[&str] = &[
     SESSIONS_CREATE,
     SESSIONS_LIST,
     SESSIONS_GET,
+    SESSIONS_UNLOAD,
     SESSIONS_DESTROY,
     SESSIONS_SET_MODEL,
     SESSION_CLEAR,
@@ -125,6 +128,7 @@ pub const ALL: &[&str] = &[
     SESSION_TASK_OUTPUT,
     SESSION_TASK_TERMINATE,
     SESSION_UPDATE_CONTEXT,
+    SESSION_VIEW,
     AGENT_CANCEL,
     AGENT_LOG,
     AGENT_MODEL_LIST,

@@ -100,7 +100,7 @@ flowchart TB
 
 - **AgentRuntime** —— 主 agent，执行实体：身份、配置、权限、上下文、运行状态都挂在它身上。
   - **ContextManager** —— 内存上下文的拥有者。每个 step 组装前，把消息、系统提示、环境注入合成本次要发给模型的上下文；超预算时压缩，每一步用 provider 返回的真实用量校准计量。
-  - **AgentState** —— agent 的运行状态，取值 Idle / Running / WaitingApproval / Hibernated / Completed / Error。主 agent 用它做新输入的准入门（Running / WaitingApproval 期间不接受新消息）；子 agent 的 Hibernated 是休眠（销毁 runtime、状态在历史消息流），派活时从流重放唤醒。
+  - **RunState** —— 当前 Run 的执行状态，取值 Idle / Running / WaitingApproval / Settled / Cancelled / Error。主 agent 用它做新输入的准入门（Running / WaitingApproval 期间不接受新消息）。成员的生命周期由 `AgentEntry.status` 的 `AgentLifecycle` 表示：Active / Idle / Hibernated / Released。
   - **待投递队列** —— 见「消息入口与排队」一节；名下子 agent 与后台任务的登记在会话的成员表和任务表里。
   - **AgentLoop** —— 一个 loop 的执行体。起 loop 时新建，跑到模型不再要工具为止，跑完即弃，不跨 loop 复用。
     - **StepInput** —— 每步发给模型的东西。模型路由、上下文（组装产物）在采样前收进它，消费即弃。
@@ -129,7 +129,7 @@ flowchart TB
 
 它的字段、方法分组、成员登记表的规则、工具箱的装配约定、以及它和数据库两张表的关系，这里不重复。
 
-**流在代码里有一个对象：MessageStream**（sessions/message_stream.rs）。一条流 = 表里键相同的全部行，键是会话 id 或子 agent 的 id。追加、重放（派生消息窗口）、读最后一条 Meta、分页读消息、关键词检索、删除都是它的方法。真相只在表里，它不持有消息列表——展示和检索走方法加 SQL 现查；装载会话时 Session 对象还不存在，所以它不依赖 Session，谁都能构造。
+**流在代码里有一个对象：AgentStream**（sessions/agent_stream.rs）。一条流 = 表里键相同的全部行，键是会话 id 或子 agent 的 id。追加、重放（派生消息窗口）、读最后一条 Meta、分页读消息、关键词检索、删除都是它的方法。真相只在表里，它不持有消息列表——展示和检索走方法加 SQL 现查；装载会话时 Session 对象还不存在，所以它不依赖 Session，谁都能构造。
 
 ## 执行实体：AgentRuntime
 
@@ -143,7 +143,7 @@ struct AgentRuntime {
     config: AgentConfig,                      // agent 能力：模型、工具白名单、工作目录…
     permission: Arc<Mutex<PermissionEngine>>, // 权限引擎
     context_manager: Arc<Mutex<ContextManager>>, // 上下文管理器（user_context 也归它）
-    state: AgentState,                        // 粗粒度运行状态（取值见「两个状态枚举」节）
+    state: RunState,                          // 当前 Run 的执行状态（取值见「三个状态枚举」节）
     pending_approval: Option<PendingApproval>,// 等待审批的工具调用（oneshot 传决定）
     pending_question: Option<PendingQuestion>,// 等待回答的提问（ask_user）
     pending: VecDeque<PendingMessage>,        // 待投递队列：消息带档位排队，等 step 边界
@@ -224,13 +224,16 @@ pub(crate) struct PendingToolCall {
 
 为什么需要它单独成类型，见「工具批次执行」节的深坑——deepseek 并行流下工具调用交错到达，靠它按 id 分槽，才不会把参数张冠李戴。
 
-## 两个状态枚举：Phase 与 AgentState
+## 三个状态枚举：Phase、AgentLifecycle 与 RunState
 
-先澄清控制流：循环不是状态机驱动的，下一步做什么由代码顺序和分支决定，见「先看全景」一节的 loop 结构。两个枚举是状态的可观测面，不参与驱动：Phase 标记循环内部的细粒度阶段并广播给客户端，AgentState 标记主 agent 的粗粒度运行状态，后者控制谁可以开工。两者定义在协议层 event.rs：
+先澄清控制流：循环不是状态机驱动的，下一步做什么由代码顺序和分支决定，见「先看全景」一节的 loop 结构。枚举是状态的可观测面，不参与驱动：Phase 标记循环内部的细粒度阶段并广播给客户端；AgentLifecycle 标记成员生命周期；RunState 标记当前 Run 的执行状态，后者控制谁可以开工。它们定义在协议层 event.rs：
 
 ```rust
-/// 主 agent 的运行状态（AgentRuntime 持有，控制谁可以开工）
-enum AgentState { Idle, Running, WaitingApproval, Hibernated, Completed, Error }
+/// 成员生命周期（AgentEntry 持有）
+enum AgentLifecycle { Active, Idle, Hibernated, Released }
+
+/// 当前 Run 的执行状态（AgentRuntime 持有，控制谁可以开工）
+enum RunState { Idle, Running, WaitingApproval, Settled, Cancelled, Error }
 
 /// AgentLoop 内部阶段，经 PhaseChanged 事件广播给客户端
 enum Phase { Initializing, PreparingStep, StreamingModel,

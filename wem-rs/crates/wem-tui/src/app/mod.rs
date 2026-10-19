@@ -235,7 +235,7 @@ impl App {
         // 否则顶部芯片显示的是全局默认，看起来「模型没保住」
         let (session_id, resumed_entries, resumed_model) = match resume_id {
             Some(id) => {
-                let snapshot = client.get_session(&id).await.unwrap_or_default();
+                let content = client.get_session(&id).await.unwrap_or_default();
                 session_ops::save_tui_state(
                     &id,
                     &ws_str,
@@ -243,7 +243,7 @@ impl App {
                     &state.history,
                     &state.theme,
                 ); // 启动路径：state 尚未挂到 App，直接调函数
-                (id, session_ops::rebuild_entries(&snapshot.messages), snapshot.config.model)
+                (id, session_ops::rebuild_entries(&content.messages), content.config.model)
             }
             None => {
                 let opts = wem_protocol::session::CreateSessionRequest {

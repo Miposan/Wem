@@ -26,7 +26,7 @@ pub const USER_ACTOR: &str = "user";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SessionEvent {
-    /// 会话元信息（落盘物化标志：首条用户消息时写）。
+    /// 会话元信息（创建时写；列表索引行等首条用户消息才物化）。
     /// 会话定格的全部事实：工作目录 + 主 agent 配置——resume 时一个事件
     /// 读全（执行能力恢复的真相来源）。成员机制的群聊语义已撤：固定
     /// user / main 两个角色，隐含在事件的 actor 约定里，不单独登记
