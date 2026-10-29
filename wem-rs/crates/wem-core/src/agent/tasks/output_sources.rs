@@ -2,7 +2,7 @@
 //!
 //! 创建者在出生时声明自己的行为：输出在哪、怎么读（TaskOutputSource），
 //! 怎么停（TaskStop）。task_output / task_terminate 统一调它们，
-//! 不按种类分派——工具域因此不认识任何实体的内部（02 持久性工具章）。
+//! 不按种类分派——工具域因此不认识任何实体的内部。
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,8 +54,11 @@ impl TaskOutputSource for ProcessOutput {
             return "(进程已结束或被清理)".to_string();
         };
         let out = proc.yield_output(std::time::Duration::from_millis(0)).await;
-        let state = if out.running { "running".to_string() }
-            else { format!("exited ({:?})", out.exit_code) };
+        let state = if out.running {
+            "running".to_string()
+        } else {
+            format!("exited ({:?})", out.exit_code)
+        };
         if out.output.is_empty() {
             format!("(process {}, {}, no new output)", out.process_id, state)
         } else {
@@ -64,16 +67,16 @@ impl TaskOutputSource for ProcessOutput {
     }
 }
 
-/// 子 agent：存档尾部（session_events 流的尾 n 条投影成文本——
+/// 子 agent：存档尾部（事件日志的尾 n 条投影成文本——
 /// 复用 Session::agent_log_tail 的投影逻辑，但作为输出源不依赖 Session）
 pub struct AgentLogSource {
-    /// 流的键（= agent id）已在 AgentStream 里，无需重复持有
-    agent_stream: crate::agent::sessions::agent_stream::AgentStream,
+    /// 日志键（= agent id）已在 AgentEventLog 里，无需重复持有
+    event_log: crate::agent::sessions::agent_event_log::AgentEventLog,
 }
 
 impl AgentLogSource {
-    pub fn new(agent_stream: crate::agent::sessions::agent_stream::AgentStream) -> Self {
-        Self { agent_stream }
+    pub fn new(event_log: crate::agent::sessions::agent_event_log::AgentEventLog) -> Self {
+        Self { event_log }
     }
 }
 
@@ -83,7 +86,7 @@ const TAIL_EVENTS: usize = 10;
 impl TaskOutputSource for AgentLogSource {
     async fn read(&self, _offset: Option<usize>) -> String {
         // offset 续读对存档尾部无意义（尾部随时间移动），忽略并返回当前尾部
-        let events = self.agent_stream.tail(TAIL_EVENTS);
+        let events = self.event_log.tail(TAIL_EVENTS);
         let mut lines = Vec::with_capacity(events.len());
         for event in events {
             use crate::agent::sessions::events::SessionEvent;
@@ -98,8 +101,14 @@ impl TaskOutputSource for AgentLogSource {
                 },
                 SessionEvent::CompactBoundary { .. } => lines.push("── 上下文压缩 ──".to_string()),
                 SessionEvent::Cleared { .. } => lines.push("── 对话已清空 ──".to_string()),
+                SessionEvent::Rewound { reason, .. } => {
+                    lines.push(format!("── 对话已回退：{reason} ──"));
+                }
                 SessionEvent::InputQueued { message, .. } => match message.text_content() {
-                    Some(text) => lines.push(format!("[排队] {}", crate::util::truncate_chars(text.trim(), 200))),
+                    Some(text) => lines.push(format!(
+                        "[排队] {}",
+                        crate::util::truncate_chars(text.trim(), 200)
+                    )),
                     None => continue,
                 },
                 SessionEvent::Meta { .. }
@@ -111,8 +120,10 @@ impl TaskOutputSource for AgentLogSource {
         if lines.is_empty() {
             "(暂无存档)".to_string()
         } else {
-            lines.join("
-")
+            lines.join(
+                "
+",
+            )
         }
     }
 }
@@ -147,8 +158,16 @@ pub struct ProcessStop {
 }
 
 impl ProcessStop {
-    pub fn new(manager: Arc<crate::agent::exec::ExecManager>, session_id: String, pid: u64) -> Self {
-        Self { manager, session_id, pid }
+    pub fn new(
+        manager: Arc<crate::agent::exec::ExecManager>,
+        session_id: String,
+        pid: u64,
+    ) -> Self {
+        Self {
+            manager,
+            session_id,
+            pid,
+        }
     }
 }
 
@@ -168,14 +187,19 @@ pub struct SubAgentStop {
 
 impl SubAgentStop {
     pub fn new(session: &Arc<crate::agent::sessions::session::Session>, agent_id: String) -> Self {
-        Self { session: Arc::downgrade(session), agent_id }
+        Self {
+            session: Arc::downgrade(session),
+            agent_id,
+        }
     }
 }
 
 #[async_trait]
 impl TaskStop for SubAgentStop {
     async fn stop(&self) -> bool {
-        let Some(session) = self.session.upgrade() else { return false };
+        let Some(session) = self.session.upgrade() else {
+            return false;
+        };
         session.cancel_sub_agent(&self.agent_id).await.is_ok()
     }
 }

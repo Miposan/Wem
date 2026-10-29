@@ -2,7 +2,7 @@
 //!
 //! 流程：快照消息（短锁 clone 后立即放锁，摘要全程不持任何锁）→ LLM 摘要
 //! （网络等待，秒到分钟级）→ 结果入 ContextManager 待应用槽，等下一个
-//! step 边界（assemble 开头）应用。执行期间 loop 照常跑、消息照常落流——
+//! step 边界（assemble 开头）应用。执行期间 loop 照常跑、消息照常写入事件日志——
 //! 差量安全由 CompactOutcome.base_len 保证（应用时快照之后新增的消息原样保留）。
 //!
 //! 生命周期挂会话级令牌（job.cancel）：轮级 abort 不取消——压缩是维护任务
@@ -15,8 +15,8 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use super::compact::summarize;
 use super::ContextManager;
+use super::compact::summarize;
 use crate::agent::provider::Provider;
 
 /// 后台压缩任务的全部依赖（触发点打包，spawn 带走）。

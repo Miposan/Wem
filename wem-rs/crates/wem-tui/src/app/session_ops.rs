@@ -141,26 +141,20 @@ impl App {
         }
     }
 
-    /// 打开 /rewind 浮层（tick 拉快照点列表后开）
+    /// 打开 /rewind 浮层（tick 拉统一回退点后开）
     pub async fn open_rewind_picker(&mut self) {
         match self
             .agent
             .client
-            .list_snapshots(&self.agent.session_id)
+            .list_rewind_points(&self.agent.session_id)
             .await
         {
             Ok(items) => {
-                self.picker.snapshots = items
-                    .into_iter()
-                    .map(|(id, created_at, files)| super::overlay::RewindItem {
-                        id,
-                        created_at,
-                        files,
-                    })
-                    .collect();
-                if self.picker.snapshots.is_empty() {
+                self.picker.rewind_points = items;
+                self.picker.rewind_points.reverse();
+                if self.picker.rewind_points.is_empty() {
                     self.main.chat.push_entry(ChatEntry::SystemInfo {
-                        text: "本会话尚无编辑快照（agent 改过文件后才有）".into(),
+                        text: "本会话尚无可回退的对话边界".into(),
                     });
                     return;
                 }
@@ -168,7 +162,7 @@ impl App {
                 self.picker.open(super::OverlayKind::Rewind);
             }
             Err(e) => self.main.chat.push_entry(ChatEntry::Error {
-                text: format!("快照列表拉取失败：{e}"),
+                text: format!("回退点列表拉取失败：{e}"),
             }),
         }
     }
@@ -176,13 +170,13 @@ impl App {
     /// 执行 /rewind（tick 消费 pending_rewind）。成功提示由服务端
     /// SystemNotice 回来（撤销是状态变化，单一路径广播）
     pub async fn apply_pending_rewind(&mut self) {
-        let Some(point) = self.picker.pending_rewind.take() else {
+        let Some(target) = self.picker.pending_rewind.take() else {
             return;
         };
         if let Err(e) = self
             .agent
             .client
-            .rewind_to_snapshot(&self.agent.session_id, &point)
+            .rewind_conversation(&self.agent.session_id, &target.point_id, "tui rewind")
             .await
         {
             self.main.chat.push_entry(ChatEntry::Error {

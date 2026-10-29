@@ -262,7 +262,12 @@ impl App {
                 // 消息进对话流——排队中不推进对话流（提交路径也没推），所以这里是
                 // 「排队输入何时出现在对话里」的**唯一**入口。取回（Alt+↑）走的是
                 // RPC（不经事件），此分支只匹配服务端 push 的 InputClaimed
-                if let Some(pos) = self.agent.queued_inputs.iter().position(|(qid, _)| *qid == id) {
+                if let Some(pos) = self
+                    .agent
+                    .queued_inputs
+                    .iter()
+                    .position(|(qid, _)| *qid == id)
+                {
                     let (_, text) = self.agent.queued_inputs.remove(pos);
                     // 先落定上一轮的助手回复：followUp 被消费时 loop 在继续、**不发
                     // RunSettled**，上一轮回复还留在流式缓冲里；而流式缓冲渲染在
@@ -278,7 +283,7 @@ impl App {
             }
             AgentEvent::PhaseChanged { phase } => match phase {
                 Phase::PreparingStep => self.phase = AppPhase::Thinking,
-                Phase::StreamingModel => self.phase = AppPhase::Streaming,
+                Phase::GeneratingModel => self.phase = AppPhase::Streaming,
                 Phase::ExecutingTools => self.phase = AppPhase::ExecutingTools,
                 _ => {}
             },
@@ -722,11 +727,9 @@ mod tests {
             text: "后台任务完成".into(),
         });
         assert!(
-            app.main
-                .chat
-                .entries
-                .iter()
-                .any(|e| matches!(e, ChatEntry::SystemInfo { text } if text.contains("后台任务完成"))),
+            app.main.chat.entries.iter().any(
+                |e| matches!(e, ChatEntry::SystemInfo { text } if text.contains("后台任务完成"))
+            ),
             "其余系统提示照常显示"
         );
     }
@@ -810,13 +813,15 @@ mod tests {
             app.main.chat.streaming_text.is_empty(),
             "上一轮回复应已落定（流式缓冲清空）"
         );
-        let pos = |pred: &dyn Fn(&ChatEntry) -> bool| {
-            app.main.chat.entries.iter().position(pred)
-        };
-        let resp = pos(&|e| matches!(e, ChatEntry::AssistantText { text, .. } if text == "上一轮的回复"))
-            .expect("上一轮回复应落定为条目");
+        let pos = |pred: &dyn Fn(&ChatEntry) -> bool| app.main.chat.entries.iter().position(pred);
+        let resp =
+            pos(&|e| matches!(e, ChatEntry::AssistantText { text, .. } if text == "上一轮的回复"))
+                .expect("上一轮回复应落定为条目");
         let user = pos(&|e| matches!(e, ChatEntry::UserMessage { text } if text == "排队消息"))
             .expect("排队消息应进对话流");
-        assert!(resp < user, "助手回复应排在用户消息之前: 回复@{resp} 用户@{user}");
+        assert!(
+            resp < user,
+            "助手回复应排在用户消息之前: 回复@{resp} 用户@{user}"
+        );
     }
 }

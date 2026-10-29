@@ -13,23 +13,80 @@ pub struct BuiltinCommand {
 
 /// 内置命令全集（增删只改这里）
 pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
-    BuiltinCommand { name: "/help", desc: "Show commands & keys" },
-    BuiltinCommand { name: "/quit", desc: "Exit" },
-    BuiltinCommand { name: "/exit", desc: "Exit" },
-    BuiltinCommand { name: "/clear", desc: "Clear conversation" },
-    BuiltinCommand { name: "/new", desc: "Start a new session" },
-    BuiltinCommand { name: "/resume", desc: "Resume a session" },
-    BuiltinCommand { name: "/model", desc: "Switch model; /model default = global" },
-    BuiltinCommand { name: "/config", desc: "Model settings" },
-    BuiltinCommand { name: "/theme", desc: "Show / switch color theme" },
-    BuiltinCommand { name: "/cost", desc: "Show token usage" },
-    BuiltinCommand { name: "/stats", desc: "Show agent run stats" },
-    BuiltinCommand { name: "/status", desc: "Session status summary" },
-    BuiltinCommand { name: "/compact", desc: "Compact context now" },
-    BuiltinCommand { name: "/permissions", desc: "Show permission rules" },
-    BuiltinCommand { name: "/rewind", desc: "Undo agent edits (snapshots)" },
-    BuiltinCommand { name: "/search", desc: "Search this session's history" },
-    BuiltinCommand { name: "/diff", desc: "Show working-dir changes" },
-    BuiltinCommand { name: "/init", desc: "Generate AGENTS.md for this project" },
-    BuiltinCommand { name: "/history", desc: "Show entry count" },
+    BuiltinCommand {
+        name: "/help",
+        desc: "Show commands & keys",
+    },
+    BuiltinCommand {
+        name: "/quit",
+        desc: "Exit",
+    },
+    BuiltinCommand {
+        name: "/exit",
+        desc: "Exit",
+    },
+    BuiltinCommand {
+        name: "/clear",
+        desc: "Clear conversation",
+    },
+    BuiltinCommand {
+        name: "/new",
+        desc: "Start a new session",
+    },
+    BuiltinCommand {
+        name: "/resume",
+        desc: "Resume a session",
+    },
+    BuiltinCommand {
+        name: "/model",
+        desc: "Switch model; /model default = global",
+    },
+    BuiltinCommand {
+        name: "/config",
+        desc: "Model settings",
+    },
+    BuiltinCommand {
+        name: "/theme",
+        desc: "Show / switch color theme",
+    },
+    BuiltinCommand {
+        name: "/cost",
+        desc: "Show token usage",
+    },
+    BuiltinCommand {
+        name: "/stats",
+        desc: "Show agent run stats",
+    },
+    BuiltinCommand {
+        name: "/status",
+        desc: "Session status summary",
+    },
+    BuiltinCommand {
+        name: "/compact",
+        desc: "Compact context now",
+    },
+    BuiltinCommand {
+        name: "/permissions",
+        desc: "Show permission rules",
+    },
+    BuiltinCommand {
+        name: "/rewind",
+        desc: "Rewind conversation and bound edits",
+    },
+    BuiltinCommand {
+        name: "/search",
+        desc: "Search this session's history",
+    },
+    BuiltinCommand {
+        name: "/diff",
+        desc: "Show working-dir changes",
+    },
+    BuiltinCommand {
+        name: "/init",
+        desc: "Generate AGENTS.md for this project",
+    },
+    BuiltinCommand {
+        name: "/history",
+        desc: "Show entry count",
+    },
 ];

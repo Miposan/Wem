@@ -150,15 +150,24 @@ mod tests {
         ];
         ensure_tool_pairing(&mut viewed);
         assert!(
-            !viewed[0].content.iter().any(|b| matches!(b, ContentBlock::ToolUse { .. })),
+            !viewed[0]
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::ToolUse { .. })),
             "没有紧邻结果的 tool_use 要移除"
         );
         assert!(
-            viewed[2].content.iter().all(|b| !matches!(b, ContentBlock::ToolResult { .. })),
+            viewed[2]
+                .content
+                .iter()
+                .all(|b| !matches!(b, ContentBlock::ToolResult { .. })),
             "失去调用的 tool_result 不能留在输出里（服务端会 400）"
         );
         assert!(
-            viewed[2].content.iter().any(|b| matches!(b, ContentBlock::Text { .. })),
+            viewed[2]
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Text { .. })),
             "换成一行业务备注，别让模型完全看不见这里发生过什么"
         );
     }
@@ -224,7 +233,10 @@ mod tests {
         // 下一条是纯文本 user（无 tool_result）→ 全部 tool_use 是孤儿
         let mut msgs = vec![
             tool_use_msg(&["t1"]),
-            Message { source: MessageSource::User, content: vec![ContentBlock::Text { text: "hi".into() }] },
+            Message {
+                source: MessageSource::User,
+                content: vec![ContentBlock::Text { text: "hi".into() }],
+            },
         ];
         ensure_tool_pairing(&mut msgs);
         assert!(tool_use_ids(&msgs[0]).is_empty());
@@ -246,8 +258,12 @@ mod tests {
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "t1".into(),
                 content: vec![
-                    ContentBlock::Text { text: "a".repeat(10_000) },
-                    ContentBlock::Image { path: "x.png".into() },
+                    ContentBlock::Text {
+                        text: "a".repeat(10_000),
+                    },
+                    ContentBlock::Image {
+                        path: "x.png".into(),
+                    },
                 ],
                 is_error: false,
             }],
@@ -255,18 +271,27 @@ mod tests {
         // 用户消息带同体量的 ToolResult 块（历史遗留形态）→ 来源不是 ToolResult，不截
         let user_msg_with_result = Message {
             source: MessageSource::User,
-            content: vec![ContentBlock::Text { text: "a".repeat(10_000) }],
+            content: vec![ContentBlock::Text {
+                text: "a".repeat(10_000),
+            }],
         };
         let mut msgs = vec![long_result, user_msg_with_result];
         truncate_tool_results(&mut msgs, 100_000); // limit = 8_000
         let ContentBlock::ToolResult { content, .. } = &msgs[0].content[0] else {
             panic!("应仍是 ToolResult");
         };
-        let ContentBlock::Text { text } = &content[0] else { panic!("首块应是 Text") };
+        let ContentBlock::Text { text } = &content[0] else {
+            panic!("首块应是 Text")
+        };
         assert!(text.len() < 10_000, "超长 Text 应被截断");
         assert!(text.contains("[truncated:"), "应标注截断");
-        assert!(matches!(content[1], ContentBlock::Image { .. }), "Image 块不截");
-        let ContentBlock::Text { text } = &msgs[1].content[0] else { panic!() };
+        assert!(
+            matches!(content[1], ContentBlock::Image { .. }),
+            "Image 块不截"
+        );
+        let ContentBlock::Text { text } = &msgs[1].content[0] else {
+            panic!()
+        };
         assert_eq!(text.len(), 10_000, "User 来源的消息不截");
     }
 }

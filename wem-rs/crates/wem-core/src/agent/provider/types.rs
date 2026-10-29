@@ -4,10 +4,10 @@
 //! 消息模型（Role/ContentBlock/Message）是客户端↔服务端协议，在 wem-protocol。
 
 use async_trait::async_trait;
-use wem_protocol::provider::RequestOptions;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
+use wem_protocol::provider::RequestOptions;
 
 // 消息模型（协议类型，re-export）
 pub use wem_protocol::message::{ContentBlock, ContextMessage, Message, Role};
@@ -21,21 +21,37 @@ pub struct ToolDef {
     pub input_schema: serde_json::Value,
 }
 
-// ─── 流式事件 ──────────────────────────────────────────────
+// ─── 模型生成事件 ─────────────────────────────────────────
 
-/// 所有 Provider 统一输出的流式事件枚举（服务端↔LLM）
+/// Provider 统一输出的模型生成事件。事件可能来自流式响应，也可能由一次性响应拆分而来。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum StreamEvent {
-    TextDelta { text: String },
-    ToolCallBegin { id: String, name: String },
-    ToolCallDelta { id: String, args_json: String },
-    ToolCallEnd { id: String },
-    ThinkingDelta { text: String },
-    /// 思考块的签名（Anthropic 系：签名在流里单独送一次；捕获后随
+pub enum GenerationEvent {
+    TextDelta {
+        text: String,
+    },
+    ToolCallBegin {
+        id: String,
+        name: String,
+    },
+    ToolCallDelta {
+        id: String,
+        args_json: String,
+    },
+    ToolCallEnd {
+        id: String,
+    },
+    ThinkingDelta {
+        text: String,
+    },
+    /// 思考块的签名（Anthropic 系：签名在生成过程中单独送一次；捕获后随
     /// Thinking 块落盘，回传时原样带回）
-    ThinkingSignature { signature: String },
-    Done { usage: TokenUsage },
+    ThinkingSignature {
+        signature: String,
+    },
+    Done {
+        usage: TokenUsage,
+    },
 }
 
 /// Token 用量统计
@@ -81,8 +97,7 @@ pub enum ProviderError {
     Api { status: u16, message: String },
     #[error("Rate limited, retry after {retry_after_ms:?}ms")]
     RateLimited { retry_after_ms: Option<u64> },
-    /// 上下文超长（provider 明确报告）。不是重试错误——由 loop 层的兜底
-    /// 恢复处理：填账 + 就地压缩 + 重发一次（见 04-resilience 设计一）
+    /// 上下文超长（provider 明确报告）。不是重试错误，由 loop 层压缩上下文后重发。
     #[error("Context too long: {message}")]
     ContextTooLong { message: String },
     #[error("Serialization error: {0}")]
@@ -108,7 +123,8 @@ fn looks_like_context_too_long(message: &str) -> bool {
     CONTEXT_TOO_LONG_MARKERS.iter().any(|m| lower.contains(m))
 }
 
-pub type StreamResult = Pin<Box<dyn Stream<Item = Result<StreamEvent, ProviderError>> + Send>>;
+pub type GenerationEventStream =
+    Pin<Box<dyn Stream<Item = Result<GenerationEvent, ProviderError>> + Send>>;
 
 /// 构造 API 错误的统一入口。401/403 说明 key 配错了（不会自己好），在原始
 /// 报错后面补一句怎么修，免得用户对着 "Authentication Fails" 猜半天。
@@ -129,6 +145,36 @@ pub fn api_error(status: u16, message: String) -> ProviderError {
     }
 }
 
+/// 429 错误的统一构造：优先读取标准 `Retry-After`，支持秒数和 HTTP 日期。
+/// 缺失或无法解析时返回 None，由调用方使用指数退避。
+pub fn rate_limit_error(retry_after: Option<&str>) -> ProviderError {
+    ProviderError::RateLimited {
+        retry_after_ms: retry_after.and_then(parse_retry_after_ms),
+    }
+}
+
+/// 从响应头读取 `Retry-After`，读取本身不消费响应体。
+pub fn response_retry_after(response: &reqwest::Response) -> Option<String> {
+    response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+}
+
+fn parse_retry_after_ms(value: &str) -> Option<u64> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds.saturating_mul(1000));
+    }
+    let deadline = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+    let millis = deadline
+        .with_timezone(&chrono::Utc)
+        .signed_duration_since(chrono::Utc::now())
+        .num_milliseconds();
+    Some(millis.max(0) as u64)
+}
+
 impl super::retry::Retryable for ProviderError {
     fn is_retryable(&self) -> bool {
         match self {
@@ -144,9 +190,9 @@ impl super::retry::Retryable for ProviderError {
 
     fn retry_after(&self) -> Option<std::time::Duration> {
         match self {
-            ProviderError::RateLimited { retry_after_ms: Some(ms) } => {
-                Some(std::time::Duration::from_millis(*ms))
-            }
+            ProviderError::RateLimited {
+                retry_after_ms: Some(ms),
+            } => Some(std::time::Duration::from_millis(*ms)),
             _ => None,
         }
     }
@@ -159,7 +205,8 @@ impl super::retry::Retryable for ProviderError {
 /// （会话 > provider > 全局）的会话一极全部经参数传递，client 不持有会话状态。
 #[async_trait]
 pub trait Provider: Send + Sync {
-    async fn stream(
+    /// 发起流式生成，返回可继续读取的生成事件流。
+    async fn stream_generation(
         &self,
         system: &str,
         messages: &[ContextMessage],
@@ -167,9 +214,10 @@ pub trait Provider: Send + Sync {
         temperature: f32,
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
-    ) -> Result<StreamResult, ProviderError>;
+    ) -> Result<GenerationEventStream, ProviderError>;
 
-    async fn complete(
+    /// 发起一次性生成，等待并返回完整文本。
+    async fn complete_generation(
         &self,
         system: &str,
         messages: &[ContextMessage],
@@ -261,24 +309,30 @@ pub(super) fn read_image_data(path: &str) -> Result<ImageData, String> {
     let cache = IMAGE_CACHE.get_or_init(Default::default);
     // mtime 可得才走缓存（平台不支持 mtime 时直接读）
     if let Ok(meta) = std::fs::metadata(path)
-        && let Ok(mtime) = meta.modified() {
-            let key = (path.to_string(), mtime);
-            if let Ok(c) = cache.lock()
-                && let Some((mime, b64)) = c.get(&key) {
-                    return Ok(ImageData { mime: mime.clone(), base64: b64.clone() });
-                }
-            let (mime, bytes) = load()?;
-            let encoded = std::sync::Arc::new(
-                base64::engine::general_purpose::STANDARD.encode(bytes),
-            );
-            if let Ok(mut c) = cache.lock() {
-                if c.len() >= 64 {
-                    c.clear();
-                }
-                c.insert(key, (mime.clone(), encoded.clone()));
-            }
-            return Ok(ImageData { mime, base64: encoded });
+        && let Ok(mtime) = meta.modified()
+    {
+        let key = (path.to_string(), mtime);
+        if let Ok(c) = cache.lock()
+            && let Some((mime, b64)) = c.get(&key)
+        {
+            return Ok(ImageData {
+                mime: mime.clone(),
+                base64: b64.clone(),
+            });
         }
+        let (mime, bytes) = load()?;
+        let encoded = std::sync::Arc::new(base64::engine::general_purpose::STANDARD.encode(bytes));
+        if let Ok(mut c) = cache.lock() {
+            if c.len() >= 64 {
+                c.clear();
+            }
+            c.insert(key, (mime.clone(), encoded.clone()));
+        }
+        return Ok(ImageData {
+            mime,
+            base64: encoded,
+        });
+    }
     let (mime, bytes) = load()?;
     Ok(ImageData {
         mime,
@@ -308,7 +362,10 @@ mod tests {
 
     #[test]
     fn image_data_url_format() {
-        let img = ImageData { mime: "image/png".to_string(), base64: std::sync::Arc::new("QUJD".to_string()) };
+        let img = ImageData {
+            mime: "image/png".to_string(),
+            base64: std::sync::Arc::new("QUJD".to_string()),
+        };
         assert_eq!(img.data_url(), "data:image/png;base64,QUJD");
     }
 
@@ -316,10 +373,16 @@ mod tests {
     #[test]
     fn api_error_classifies_context_too_long() {
         // Anthropic 措辞
-        let e = api_error(400, "prompt is too long: 210000 tokens > 200000 maximum".into());
+        let e = api_error(
+            400,
+            "prompt is too long: 210000 tokens > 200000 maximum".into(),
+        );
         assert!(matches!(e, ProviderError::ContextTooLong { .. }), "{e:?}");
         // OpenAI / DeepSeek 兼容措辞
-        let e = api_error(400, "This model's maximum context length is 65536 tokens".into());
+        let e = api_error(
+            400,
+            "This model's maximum context length is 65536 tokens".into(),
+        );
         assert!(matches!(e, ProviderError::ContextTooLong { .. }), "{e:?}");
         // 普通 400 不误判
         let e = api_error(400, "invalid model name".into());
@@ -330,5 +393,33 @@ mod tests {
         // 413 也算（个别端点用 Request Entity Too Large）
         let e = api_error(413, "context_length_exceeded".into());
         assert!(matches!(e, ProviderError::ContextTooLong { .. }), "{e:?}");
+    }
+
+    #[test]
+    fn retry_after_accepts_seconds_and_http_dates() {
+        let ProviderError::RateLimited { retry_after_ms } = rate_limit_error(Some("7")) else {
+            panic!("expected rate limit error");
+        };
+        assert_eq!(retry_after_ms, Some(7000));
+
+        let future = (chrono::Utc::now() + chrono::Duration::seconds(30)).to_rfc2822();
+        let ProviderError::RateLimited { retry_after_ms } = rate_limit_error(Some(&future)) else {
+            panic!("expected rate limit error");
+        };
+        assert!(retry_after_ms.is_some_and(|ms| ms > 0));
+    }
+
+    #[test]
+    fn retry_after_missing_or_invalid_uses_backoff() {
+        let ProviderError::RateLimited { retry_after_ms } = rate_limit_error(None) else {
+            panic!("expected rate limit error");
+        };
+        assert_eq!(retry_after_ms, None);
+
+        let ProviderError::RateLimited { retry_after_ms } = rate_limit_error(Some("not-a-time"))
+        else {
+            panic!("expected rate limit error");
+        };
+        assert_eq!(retry_after_ms, None);
     }
 }

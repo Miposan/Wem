@@ -4,19 +4,19 @@
 //! 这个文件实现了 Provider trait，专门对接 Anthropic Claude API。
 //!
 //! 【为什么不直接用 SDK 的 streaming？】
-//! SDK 的流式接口借用 &self 和 &body，生命周期无法满足 Provider::stream()
+//! SDK 的流式接口借用 &self 和 &body，生命周期无法满足 Provider::stream_generation()
 //! 返回 'static stream 的要求。所以手动实现：HTTP 层用 reqwest +
 //! eventsource-stream 自己管理，SSE 事件 JSON 用 serde_json::Value 解析。
 //!
 //! 【数据流】
 //! ```text
-//! Provider::stream()
+//! Provider::stream_generation()
 //!   │
 //!   ├─ 1. 把内部 Message 转成 Anthropic JSON 格式
 //!   ├─ 2. reqwest POST → Anthropic API
 //!   ├─ 3. byte stream → SSE 事件流 (eventsource_stream)
-//!   ├─ 4. SSE JSON → SDK StreamEvent (serde 反序列化)
-//!   └─ 5. SDK StreamEvent → 我们的 StreamEvent (统一输出)
+//!   ├─ 4. SSE JSON → SDK GenerationEvent (serde 反序列化)
+//!   └─ 5. SDK GenerationEvent → 我们的 GenerationEvent (统一输出)
 //! ```
 
 //! 【deepseek Anthropic 端点（官方文档，2026-08）】
@@ -32,12 +32,15 @@
 
 use async_trait::async_trait;
 use eventsource_stream::Eventsource; // 把 reqwest byte stream 解析为 SSE 事件
-use futures::StreamExt;              // 提供 .map() 等流操作
-use reqwest::Client;                 // HTTP 客户端，手动发请求
+use futures::StreamExt; // 提供 .map() 等流操作
+use reqwest::Client; // HTTP 客户端，手动发请求
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{ClientConfig, ContextMessage, Provider, ProviderError, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
+use super::{
+    ClientConfig, ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderError,
+    TokenUsage, ToolDef, normalize_model,
+};
 use wem_protocol::provider::RequestOptions;
 
 // ─── Anthropic API 请求结构 ───────────────────────────────────────
@@ -46,17 +49,17 @@ use wem_protocol::provider::RequestOptions;
 
 #[derive(Debug, Serialize)]
 struct MessagesRequest {
-    model: String,            // 模型名，如 "claude-sonnet-4-20250514"
-    max_tokens: u32,          // 最大输出 token 数
+    model: String,   // 模型名，如 "claude-sonnet-4-20250514"
+    max_tokens: u32, // 最大输出 token 数
     // System Prompt（顶层字段，不在 messages 里）。字符串或 block 数组两种形态：
     // 数组形态用于挂缓存断点（cache_control 只能加在块上）
     system: serde_json::Value,
     messages: Vec<serde_json::Value>, // 对话历史
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    tools: Vec<serde_json::Value>,   // 可调用的工具列表
+    tools: Vec<serde_json::Value>, // 可调用的工具列表
     #[serde(skip_serializing_if = "Option::is_none")]
-    temperature: Option<f32>,        // 0.0 ~ 1.0，None 则用 API 默认值
-    stream: bool,                    // true = SSE 流式返回，false = 一次性返回
+    temperature: Option<f32>, // 0.0 ~ 1.0，None 则用 API 默认值
+    stream: bool,                     // true = SSE 流式返回，false = 一次性返回
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<serde_json::Value>, // 扩展思考（{"type":"enabled","budget_tokens":N}）
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,11 +70,11 @@ struct MessagesRequest {
 // 持有 HTTP 客户端和 API 配置，实现 Provider trait
 
 pub struct AnthropicClient {
-    client: Client,       // reqwest HTTP 客户端（可复用连接池）
-    api_key: String,      // Anthropic API Key
-    base_url: String,     // API 基地址，默认 https://api.anthropic.com/v1
-    model: String,        // 默认模型
-    max_tokens: u32,      // 默认最大输出 token
+    client: Client,          // reqwest HTTP 客户端（可复用连接池）
+    api_key: String,         // Anthropic API Key
+    base_url: String,        // API 基地址，默认 https://api.anthropic.com/v1
+    model: String,           // 默认模型
+    max_tokens: u32,         // 默认最大输出 token
     options: RequestOptions, // 请求选项（thinking 开关/预算/思考强度）
     // vision 模型 id 集合（normalize 后）——不在集合内的模型投影时图片降级为文字（防 400）
     vision_models: std::collections::HashSet<String>,
@@ -82,7 +85,16 @@ pub struct AnthropicClient {
 impl AnthropicClient {
     /// 构造：ClientConfig（端点参数）
     pub fn new(cfg: ClientConfig) -> Self {
-        let ClientConfig { api_key, base_url, model, max_tokens, headers: custom_headers, options, vision_models, allow_empty_signature } = cfg;
+        let ClientConfig {
+            api_key,
+            base_url,
+            model,
+            max_tokens,
+            headers: custom_headers,
+            options,
+            vision_models,
+            allow_empty_signature,
+        } = cfg;
         let client = if custom_headers.is_empty() {
             Client::new()
         } else {
@@ -153,8 +165,13 @@ impl AnthropicClient {
         let resp = self.post_messages(url, body).await?;
         let status = resp.status();
         if !status.is_success() {
+            let retry_after = super::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
-            return Err(super::api_error(status.as_u16(), body_text));
+            return Err(stream_error(
+                status.as_u16(),
+                retry_after.as_deref(),
+                body_text,
+            ));
         }
         resp.text()
             .await
@@ -188,67 +205,83 @@ impl AnthropicClient {
                     super::Role::User | super::Role::System => "user",
                     super::Role::Assistant => "assistant",
                 };
-                let blocks: Vec<serde_json::Value> = m.content.iter().filter_map(|b| match b {
-                    super::ContentBlock::Thinking { text, signature } => {
-                        if !replay_thinking || (text.trim().is_empty() && signature.is_none()) {
-                            // 不回传（短途请求），或空思考且无签名：跳过
-                            None
-                        } else if let Some(sig) = signature {
-                            // 带签名：原样带回（签名是端点的加密凭证，一个字不能改）
-                            Some(serde_json::json!({
-                                "type": "thinking",
-                                "thinking": text,
-                                "signature": sig,
-                            }))
-                        } else if allow_empty_signature {
-                            // 兼容端点（配置里标了标志）：接受空签名，按 thinking 形态保留
-                            Some(serde_json::json!({
-                                "type": "thinking",
-                                "thinking": text,
-                                "signature": "",
-                            }))
-                        } else {
-                            // 默认：转成普通文本块——内容不丢，也不触发真 Anthropic 的拒收
-                            Some(serde_json::json!({ "type": "text", "text": text }))
+                let blocks: Vec<serde_json::Value> = m
+                    .content
+                    .iter()
+                    .filter_map(|b| match b {
+                        super::ContentBlock::Thinking { text, signature } => {
+                            if !replay_thinking || (text.trim().is_empty() && signature.is_none()) {
+                                // 不回传（短途请求），或空思考且无签名：跳过
+                                None
+                            } else if let Some(sig) = signature {
+                                // 带签名：原样带回（签名是端点的加密凭证，一个字不能改）
+                                Some(serde_json::json!({
+                                    "type": "thinking",
+                                    "thinking": text,
+                                    "signature": sig,
+                                }))
+                            } else if allow_empty_signature {
+                                // 兼容端点（配置里标了标志）：接受空签名，按 thinking 形态保留
+                                Some(serde_json::json!({
+                                    "type": "thinking",
+                                    "thinking": text,
+                                    "signature": "",
+                                }))
+                            } else {
+                                // 默认：转成普通文本块——内容不丢，也不触发真 Anthropic 的拒收
+                                Some(serde_json::json!({ "type": "text", "text": text }))
+                            }
                         }
-                    }
-                    super::ContentBlock::Text { text } => Some(serde_json::json!({
-                        "type": "text",
-                        "text": text,
-                    })),
-                    super::ContentBlock::ToolUse { id, name, input } => Some(serde_json::json!({
-                        "type": "tool_use",
-                        "id": id,
-                        "name": name,
-                        "input": input,
-                    })),
-                    super::ContentBlock::ToolResult { tool_use_id, content, is_error } => {
-                        // 子块投影：Text 形状同构直出，Image 物化成 Anthropic image 块
-                        //（executor 恒产 Text 块，subs 不会为空）
-                        let subs: Vec<serde_json::Value> = content.iter().filter_map(|b| match b {
-                            super::ContentBlock::Text { text } => Some(serde_json::json!({
-                                "type": "text",
-                                "text": text,
-                            })),
-                            super::ContentBlock::Image { path } => Some(anthropic_image_block(path, vision)),
-                            _ => None,
-                        }).collect();
-                        Some(serde_json::json!({
-                            "type": "tool_result",
-                            "tool_use_id": tool_use_id,
-                            "content": subs,
-                            "is_error": is_error,
-                        }))
-                    }
-                    super::ContentBlock::Image { path } => Some(anthropic_image_block(path, vision)),
-                }).collect();
+                        super::ContentBlock::Text { text } => Some(serde_json::json!({
+                            "type": "text",
+                            "text": text,
+                        })),
+                        super::ContentBlock::ToolUse { id, name, input } => {
+                            Some(serde_json::json!({
+                                "type": "tool_use",
+                                "id": id,
+                                "name": name,
+                                "input": input,
+                            }))
+                        }
+                        super::ContentBlock::ToolResult {
+                            tool_use_id,
+                            content,
+                            is_error,
+                        } => {
+                            // 子块投影：Text 形状同构直出，Image 物化成 Anthropic image 块
+                            //（executor 恒产 Text 块，subs 不会为空）
+                            let subs: Vec<serde_json::Value> = content
+                                .iter()
+                                .filter_map(|b| match b {
+                                    super::ContentBlock::Text { text } => Some(serde_json::json!({
+                                        "type": "text",
+                                        "text": text,
+                                    })),
+                                    super::ContentBlock::Image { path } => {
+                                        Some(anthropic_image_block(path, vision))
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            Some(serde_json::json!({
+                                "type": "tool_result",
+                                "tool_use_id": tool_use_id,
+                                "content": subs,
+                                "is_error": is_error,
+                            }))
+                        }
+                        super::ContentBlock::Image { path } => {
+                            Some(anthropic_image_block(path, vision))
+                        }
+                    })
+                    .collect();
                 if blocks.is_empty() {
                     // 剥离后空消息（纯思考轮）：整条跳过——空 content 会被 Anthropic 400
                     return None;
                 }
                 // 单 text 块简化为纯字符串（Anthropic 两种形态等价，字符串更省字节）
-                let content = if blocks.len() == 1
-                    && blocks[0]["type"].as_str() == Some("text") {
+                let content = if blocks.len() == 1 && blocks[0]["type"].as_str() == Some("text") {
                     blocks[0]["text"].clone()
                 } else {
                     serde_json::Value::Array(blocks)
@@ -291,15 +324,17 @@ impl AnthropicClient {
 
         // tools：末元素打断点（断点一覆盖 system + 全部工具定义）
         let mut tools_value = sdk_tools.to_vec();
-        if cache
-            && let Some(last) = tools_value.last_mut()
-        {
+        if cache && let Some(last) = tools_value.last_mut() {
             last["cache_control"] = serde_json::json!({ "type": "ephemeral" });
         }
 
         // messages：最后一条的最后一个块打断点（断点二覆盖到目前为止的全部历史）
-        let mut messages_value =
-            Self::convert_messages(messages, vision, replay_thinking, self.allow_empty_signature);
+        let mut messages_value = Self::convert_messages(
+            messages,
+            vision,
+            replay_thinking,
+            self.allow_empty_signature,
+        );
         if cache {
             mark_last_block_cache_breakpoint(&mut messages_value);
         }
@@ -318,17 +353,19 @@ impl AnthropicClient {
                 let budget = options.thinking_budget.unwrap_or(4096);
                 serde_json::json!({ "type": "enabled", "budget_tokens": budget })
             }),
-            output_config: options.reasoning_effort.as_ref().map(|e| serde_json::json!({ "effort": e })),
+            output_config: options
+                .reasoning_effort
+                .as_ref()
+                .map(|e| serde_json::json!({ "effort": e })),
         }
     }
 }
 
 /// 非 2xx 响应的统一映射：429 特殊处理（携带建议重试间隔），其余走 api_error。
 /// 流式与非流式路径共用（非流式的 404 壳判断在各自调用点先做）。
-fn stream_error(status: u16, body_text: String) -> ProviderError {
+fn stream_error(status: u16, retry_after: Option<&str>, body_text: String) -> ProviderError {
     if status == 429 {
-        let retry_ms = body_text.contains("rate_limit").then_some(5000u64);
-        ProviderError::RateLimited { retry_after_ms: retry_ms }
+        super::rate_limit_error(retry_after)
     } else {
         super::api_error(status, body_text)
     }
@@ -338,8 +375,12 @@ fn stream_error(status: u16, body_text: String) -> ProviderError {
 /// content 有两种形态：单文本块的简化字符串、或 block 数组——两种都覆盖：
 /// 字符串形态就地转成带断点的数组形态（两种形态等价）。
 fn mark_last_block_cache_breakpoint(messages: &mut [serde_json::Value]) {
-    let Some(last) = messages.last_mut() else { return };
-    let Some(content) = last.get_mut("content") else { return };
+    let Some(last) = messages.last_mut() else {
+        return;
+    };
+    let Some(content) = last.get_mut("content") else {
+        return;
+    };
     match content {
         serde_json::Value::String(text) => {
             *content = serde_json::json!([{
@@ -350,7 +391,10 @@ fn mark_last_block_cache_breakpoint(messages: &mut [serde_json::Value]) {
         }
         serde_json::Value::Array(blocks) => {
             if let Some(serde_json::Value::Object(obj)) = blocks.last_mut() {
-                obj.insert("cache_control".into(), serde_json::json!({ "type": "ephemeral" }));
+                obj.insert(
+                    "cache_control".into(),
+                    serde_json::json!({ "type": "ephemeral" }),
+                );
             }
         }
         _ => {}
@@ -381,7 +425,7 @@ fn anthropic_image_block(path: &str, vision: bool) -> serde_json::Value {
 
 #[async_trait]
 impl Provider for AnthropicClient {
-    async fn stream(
+    async fn stream_generation(
         &self,
         system: &str,
         messages: &[ContextMessage],
@@ -389,10 +433,12 @@ impl Provider for AnthropicClient {
         temperature: f32,
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
-    ) -> Result<StreamResult, ProviderError> {
+    ) -> Result<GenerationEventStream, ProviderError> {
         // 如果调用方指定了 model 且非空，用它；否则用实例默认模型
         let selected_model = normalize_model(
-            model.filter(|m| !m.trim().is_empty()).unwrap_or(&self.model),
+            model
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or(&self.model),
         );
         let vision = self.vision_models.contains(&selected_model);
         // 会话级覆盖合流（三级配置：会话 > provider > 全局）
@@ -401,16 +447,26 @@ impl Provider for AnthropicClient {
         // 把内部 ToolDef 转为 Anthropic 工具 JSON 格式
         let sdk_tools: Vec<serde_json::Value> = tools
             .iter()
-            .map(|t| serde_json::json!({
-                "name": t.name,
-                "description": t.description,
-                "input_schema": t.input_schema,
-            }))
+            .map(|t| {
+                serde_json::json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "input_schema": t.input_schema,
+                })
+            })
             .collect();
 
         // 请求体默认打缓存断点（system 尾 / tools 尾 / 最后一条消息）且回传思考（见 build_body）
         let body = self.build_body(
-            &selected_model, system, messages, vision, &sdk_tools, temperature, &options, true, true,
+            &selected_model,
+            system,
+            messages,
+            vision,
+            &sdk_tools,
+            temperature,
+            &options,
+            true,
+            true,
         );
 
         // ── 发送 HTTP 请求（anthropic 兼容端点候选：不带 /v1 时先试
@@ -431,47 +487,53 @@ impl Provider for AnthropicClient {
         // 去断点重发一次——缓存是优化不是依赖，不接受优化时退回无缓存请求
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
+            let retry_after = super::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
             if status_code == 400 && body_text.contains("cache_control") {
                 let plain = self.build_body(
-                    &selected_model, system, messages, vision, &sdk_tools, temperature, &options,
-                    false, true,
+                    &selected_model,
+                    system,
+                    messages,
+                    vision,
+                    &sdk_tools,
+                    temperature,
+                    &options,
+                    false,
+                    true,
                 );
                 resp = self.post_messages(&endpoints[endpoint_idx], &plain).await?;
             } else {
-                return Err(stream_error(status_code, body_text));
+                return Err(stream_error(status_code, retry_after.as_deref(), body_text));
             }
         }
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
+            let retry_after = super::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
-            return Err(stream_error(status_code, body_text));
+            return Err(stream_error(status_code, retry_after.as_deref(), body_text));
         }
 
         // ── 流式处理管道 ──
-        // byte stream → SSE → 手动 JSON 解析 → StreamEvent（与 responses_client / chat_client 同风格）。
+        // byte stream → SSE → 手动 JSON 解析 → GenerationEvent（与 responses_client / chat_client 同风格）。
         // 解析器跨事件有状态（content block index → tool_use id 映射），用 Mutex 持有
         let parser = std::sync::Mutex::new(AnthropicStreamParser::new());
-        let stream = resp
-            .bytes_stream()
-            .eventsource()
-            .flat_map(move |result| {
-                let events: Vec<Result<StreamEvent, ProviderError>> = match result {
-                    Ok(event) => match parser.lock() {
-                        Ok(mut p) => p.parse_event(&event.data),
-                        Err(_) => vec![Err(ProviderError::StreamParse("parser poisoned".into()))],
-                    },
-                    Err(e) => vec![Err(ProviderError::StreamParse(e.to_string()))],
-                };
-                futures::stream::iter(events)
-            });
+        let stream = resp.bytes_stream().eventsource().flat_map(move |result| {
+            let events: Vec<Result<GenerationEvent, ProviderError>> = match result {
+                Ok(event) => match parser.lock() {
+                    Ok(mut p) => p.parse_event(&event.data),
+                    Err(_) => vec![Err(ProviderError::StreamParse("parser poisoned".into()))],
+                },
+                Err(e) => vec![Err(ProviderError::Network(e.to_string()))],
+            };
+            futures::stream::iter(events)
+        });
 
         Ok(Box::pin(stream))
     }
 
     /// 非流式调用 — 一次性返回完整文本
     /// 主要供 ContextManager 做上下文压缩/摘要时使用
-    async fn complete(
+    async fn complete_generation(
         &self,
         system: &str,
         messages: &[ContextMessage],
@@ -480,7 +542,9 @@ impl Provider for AnthropicClient {
         overrides: Option<&RequestOptions>,
     ) -> Result<String, ProviderError> {
         let selected_model = normalize_model(
-            model.filter(|m| !m.trim().is_empty()).unwrap_or(&self.model),
+            model
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or(&self.model),
         );
         let vision = self.vision_models.contains(&selected_model);
         let options = self.options.effective(overrides);
@@ -572,15 +636,20 @@ struct AnthropicStreamParser {
 
 impl AnthropicStreamParser {
     fn new() -> Self {
-        Self { tool_ids: std::collections::HashMap::new() }
+        Self {
+            tool_ids: std::collections::HashMap::new(),
+        }
     }
 
-    /// 解析一个 SSE data（Anthropic Messages 事件 JSON 或 "[DONE]"）→ StreamEvent 列表
-    fn parse_event(&mut self, data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
+    /// 解析一个 SSE data（Anthropic Messages 事件 JSON 或 "[DONE]"）→ GenerationEvent 列表
+    fn parse_event(&mut self, data: &str) -> Vec<Result<GenerationEvent, ProviderError>> {
         let mut events = Vec::new();
         if data.trim() == "[DONE]" {
-            events.push(Ok(StreamEvent::Done {
-                usage: TokenUsage { input_tokens: 0, output_tokens: 0 },
+            events.push(Ok(GenerationEvent::Done {
+                usage: TokenUsage {
+                    input_tokens: 0,
+                    output_tokens: 0,
+                },
             }));
             return events;
         }
@@ -596,9 +665,10 @@ impl AnthropicStreamParser {
                     && let (Some(id), Some(name)) = (
                         json["content_block"]["id"].as_str(),
                         json["content_block"]["name"].as_str(),
-                    ) {
+                    )
+                {
                     self.tool_ids.insert(index, id.to_string());
-                    events.push(Ok(StreamEvent::ToolCallBegin {
+                    events.push(Ok(GenerationEvent::ToolCallBegin {
                         id: id.to_string(),
                         name: name.to_string(),
                     }));
@@ -607,7 +677,7 @@ impl AnthropicStreamParser {
                     && !sig.is_empty()
                 {
                     // 个别端点把签名放在块开头（标准位置是后面的 signature_delta）
-                    events.push(Ok(StreamEvent::ThinkingSignature {
+                    events.push(Ok(GenerationEvent::ThinkingSignature {
                         signature: sig.to_string(),
                     }));
                 }
@@ -617,12 +687,14 @@ impl AnthropicStreamParser {
                 match delta["type"].as_str() {
                     Some("text_delta") => {
                         if let Some(text) = delta["text"].as_str() {
-                            events.push(Ok(StreamEvent::TextDelta { text: text.to_string() }));
+                            events.push(Ok(GenerationEvent::TextDelta {
+                                text: text.to_string(),
+                            }));
                         }
                     }
                     Some("input_json_delta") => {
                         if let Some(partial) = delta["partial_json"].as_str() {
-                            events.push(Ok(StreamEvent::ToolCallDelta {
+                            events.push(Ok(GenerationEvent::ToolCallDelta {
                                 id: self.tool_ids.get(&index).cloned().unwrap_or_default(),
                                 args_json: partial.to_string(),
                             }));
@@ -630,7 +702,9 @@ impl AnthropicStreamParser {
                     }
                     Some("thinking_delta") => {
                         if let Some(thinking) = delta["thinking"].as_str() {
-                            events.push(Ok(StreamEvent::ThinkingDelta { text: thinking.to_string() }));
+                            events.push(Ok(GenerationEvent::ThinkingDelta {
+                                text: thinking.to_string(),
+                            }));
                         }
                     }
                     Some("signature_delta") => {
@@ -638,7 +712,7 @@ impl AnthropicStreamParser {
                         if let Some(sig) = delta["signature"].as_str()
                             && !sig.is_empty()
                         {
-                            events.push(Ok(StreamEvent::ThinkingSignature {
+                            events.push(Ok(GenerationEvent::ThinkingSignature {
                                 signature: sig.to_string(),
                             }));
                         }
@@ -648,17 +722,23 @@ impl AnthropicStreamParser {
             }
             "content_block_stop" => {
                 let id = self.tool_ids.get(&index).cloned().unwrap_or_default();
-                events.push(Ok(StreamEvent::ToolCallEnd { id }));
+                events.push(Ok(GenerationEvent::ToolCallEnd { id }));
             }
             "message_delta" => {
                 let output = json["usage"]["output_tokens"].as_u64().unwrap_or(0) as u32;
-                events.push(Ok(StreamEvent::Done {
-                    usage: TokenUsage { input_tokens: 0, output_tokens: output },
+                events.push(Ok(GenerationEvent::Done {
+                    usage: TokenUsage {
+                        input_tokens: 0,
+                        output_tokens: output,
+                    },
                 }));
             }
             "message_stop" => {
-                events.push(Ok(StreamEvent::Done {
-                    usage: TokenUsage { input_tokens: 0, output_tokens: 0 },
+                events.push(Ok(GenerationEvent::Done {
+                    usage: TokenUsage {
+                        input_tokens: 0,
+                        output_tokens: 0,
+                    },
                 }));
             }
             "error" => {
@@ -689,7 +769,12 @@ mod tests {
         let on = AnthropicClient::convert_messages(&msgs, true, true, false);
         assert_eq!(on[0]["content"][0]["type"], "image");
         assert_eq!(on[0]["content"][0]["source"]["media_type"], "image/png");
-        assert!(!on[0]["content"][0]["source"]["data"].as_str().unwrap().is_empty());
+        assert!(
+            !on[0]["content"][0]["source"]["data"]
+                .as_str()
+                .unwrap()
+                .is_empty()
+        );
         // vision=false：降级 text 块 → 单 text 块简化为字符串
         let off = AnthropicClient::convert_messages(&msgs, false, true, false);
         assert!(off[0]["content"].as_str().unwrap().contains("no vision"));
@@ -699,13 +784,16 @@ mod tests {
     fn tool_result_sub_blocks_stay_in_same_message() {
         // 工具结果子块：Text 直通 + Image 物化，全部留在同一条 user 消息的
         // tool_result.content 数组里（Anthropic 原生支持，无需拆消息）
-        let path = crate::agent::provider::test_support::write_test_png("wem_test_anthropic_tool.png");
+        let path =
+            crate::agent::provider::test_support::write_test_png("wem_test_anthropic_tool.png");
         let msgs = vec![ContextMessage {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "t1".into(),
                 content: vec![
-                    ContentBlock::Text { text: "shot ok".into() },
+                    ContentBlock::Text {
+                        text: "shot ok".into(),
+                    },
                     ContentBlock::Image { path: path.clone() },
                 ],
                 is_error: false,
@@ -727,7 +815,7 @@ mod tests {
             r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-xyz"}}"#,
         );
         assert!(
-            matches!(&delta[0], Ok(StreamEvent::ThinkingSignature { signature }) if signature == "sig-xyz"),
+            matches!(&delta[0], Ok(GenerationEvent::ThinkingSignature { signature }) if signature == "sig-xyz"),
             "{delta:?}"
         );
 
@@ -735,7 +823,7 @@ mod tests {
             r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":"sig-abc"}}"#,
         );
         assert!(
-            matches!(&start[0], Ok(StreamEvent::ThinkingSignature { signature }) if signature == "sig-abc"),
+            matches!(&start[0], Ok(GenerationEvent::ThinkingSignature { signature }) if signature == "sig-abc"),
             "{start:?}"
         );
     }
@@ -748,9 +836,18 @@ mod tests {
         let msgs = vec![ContextMessage {
             role: Role::Assistant,
             content: vec![
-                ContentBlock::Thinking { text: "先看看文件".into(), signature: Some("sig-1".into()) },
-                ContentBlock::Thinking { text: "没签名的思考".into(), signature: None },
-                ContentBlock::Thinking { text: String::new(), signature: None },
+                ContentBlock::Thinking {
+                    text: "先看看文件".into(),
+                    signature: Some("sig-1".into()),
+                },
+                ContentBlock::Thinking {
+                    text: "没签名的思考".into(),
+                    signature: None,
+                },
+                ContentBlock::Thinking {
+                    text: String::new(),
+                    signature: None,
+                },
                 ContentBlock::Text { text: "ok".into() },
             ],
         }];
@@ -781,10 +878,19 @@ mod tests {
     fn cache_breakpoints_marked_or_plain() {
         let client = AnthropicClient::new(ClientConfig::default());
         let msgs = vec![
-            ContextMessage { role: Role::User, content: vec![ContentBlock::Text { text: "hi".into() }] },
-            ContextMessage { role: Role::Assistant, content: vec![ContentBlock::Text { text: "ok".into() }] },
+            ContextMessage {
+                role: Role::User,
+                content: vec![ContentBlock::Text { text: "hi".into() }],
+            },
+            ContextMessage {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text { text: "ok".into() }],
+            },
         ];
-        let tools = vec![serde_json::json!({ "name": "a" }), serde_json::json!({ "name": "b" })];
+        let tools = vec![
+            serde_json::json!({ "name": "a" }),
+            serde_json::json!({ "name": "b" }),
+        ];
         let opts = RequestOptions::default();
 
         let cached = client.build_body("m", "SYS", &msgs, false, &tools, 0.7, &opts, true, true);
@@ -795,13 +901,20 @@ mod tests {
         assert_eq!(json["tools"][1]["cache_control"]["type"], "ephemeral");
         assert!(json["tools"][0].get("cache_control").is_none());
         // 最后一条消息的最后一个块带断点
-        assert_eq!(json["messages"][1]["content"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(
+            json["messages"][1]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
 
         let plain = client.build_body("m", "SYS", &msgs, false, &tools, 0.7, &opts, false, true);
         let json = serde_json::to_value(&plain).unwrap();
         assert_eq!(json["system"], "SYS");
         assert!(json["tools"][1].get("cache_control").is_none());
-        assert!(json["messages"][1]["content"][0].get("cache_control").is_none());
+        assert!(
+            json["messages"][1]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
     }
 
     /// 字符串形态的 content 打断点时转数组形态（断点只能挂块上）；
@@ -812,7 +925,10 @@ mod tests {
         mark_last_block_cache_breakpoint(&mut messages);
         assert_eq!(messages[0]["content"][0]["type"], "text");
         assert_eq!(messages[0]["content"][0]["text"], "hi");
-        assert_eq!(messages[0]["content"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(
+            messages[0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
 
         let mut empty: Vec<serde_json::Value> = vec![];
         mark_last_block_cache_breakpoint(&mut empty);
@@ -845,9 +961,13 @@ mod tests {
     #[test]
     fn is_404_shell_detects_zhipu_wrapped_404() {
         // 智谱 404 壳：HTTP 200 但 body 是错误 JSON
-        assert!(is_404_shell_body(r#"{"code":500,"msg":"404 NOT_FOUND","success":false}"#));
+        assert!(is_404_shell_body(
+            r#"{"code":500,"msg":"404 NOT_FOUND","success":false}"#
+        ));
         // 正常响应：有 content 数组，不算壳
-        assert!(!is_404_shell_body(r#"{"id":"m1","content":[{"type":"text","text":"hi"}]}"#));
+        assert!(!is_404_shell_body(
+            r#"{"id":"m1","content":[{"type":"text","text":"hi"}]}"#
+        ));
         // 非 JSON body 不算壳
         assert!(!is_404_shell_body("Internal Server Error"));
     }

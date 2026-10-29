@@ -79,7 +79,7 @@ flowchart TB
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [03-provider/01-wire-protocols.md](03-provider/01-wire-protocols.md) | 三大协议：Chat Completions / Responses / Messages 各自长什么样，放一起看时的四处分歧 | 定稿 |
-| [03-provider/02-provider.md](03-provider/02-provider.md) | 模型接入层：一个接口、一组事件、三个翻译器；收流、图片与重试、兼容账本、模块边界 | 定稿 |
+| [03-provider/02-provider.md](03-provider/02-provider.md) | 模型接入层：向上接口、路由规则、三种 wire 协议实现、错误归属与扩展方式 | 定稿 |
 | [03-provider/03-protocol-gaps.md](03-provider/03-protocol-gaps.md) | 三项补齐设计：思考字段探测、用量缓存分账、缓存路由 key | 设计稿 |
 
 ### 04 会话
@@ -89,6 +89,7 @@ flowchart TB
 | [04-session/01-session-design-research.md](04-session/01-session-design-research.md) | 其他 coding agent 的 session 与 agent 对象设计：Codex、Claude Code、zcode、Pi 的档案、运行现场、投影、会话树与子 agent 对比 | 调研 |
 | [04-session/02-session-model.md](04-session/02-session-model.md) | 会话的定位、对象模型、生命周期、环境与设置、历史与恢复、工具与后台任务、读侧投影 | 定稿 |
 | [04-session/03-message-model.md](04-session/03-message-model.md) | 两种消息（内部消息与上下文消息）、来源清单、投影规则、消息的旅程 | 设计稿 |
+| [04-session/04-rewind.md](04-session/04-rewind.md) | 对话回退：物理日志、有效历史、统一回退点、文件快照绑定、任务边界与客户端接口 | 已实施 |
 
 ### 05 存储层
 

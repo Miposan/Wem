@@ -11,8 +11,8 @@ use wem_protocol::message::{ContentBlock, ContextMessage, Message};
 use wem_protocol::session::MessageSource;
 
 use super::ContextManager;
-use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::provider::Provider;
+use crate::agent::runtime::loop_runner::PersistFn;
 
 /// 摘要生成超时：LLM 网络调用可能长时间无响应，不能永久挂起——
 /// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。
@@ -115,14 +115,18 @@ pub(crate) async fn summarize(
     let summary = timeout(
         COMPACT_SUMMARIZE_TIMEOUT,
         // 摘要调用不带会话覆盖：非流式路径不开思考（与 anthropic complete 的既定语义一致）
-        provider.complete(system, &summary_prompt, 0.3, Some(model), None),
+        provider.complete_generation(system, &summary_prompt, 0.3, Some(model), None),
     )
     .await
     .map_err(|_| format!("摘要生成超时（{}s）", COMPACT_SUMMARIZE_TIMEOUT.as_secs()))?
     .map_err(|e| format!("摘要生成失败: {e}"))?;
     let summary_msg = Message::user(format!("[Summary of earlier conversation: {summary}]"));
 
-    Ok(CompactOutcome { summary: summary_msg, retained_tail, base_len: messages.len() })
+    Ok(CompactOutcome {
+        summary: summary_msg,
+        retained_tail,
+        base_len: messages.len(),
+    })
 }
 
 /// 压缩入口：摘要 → 追加 boundary 事件（账本）→ 折叠管理器自己的内存上下文。
@@ -138,17 +142,20 @@ pub(crate) async fn compact(
     let messages: Vec<Message> = cm.window().to_vec();
     let keep_tail = cm.policy().compact_keep_tail;
     let outcome = summarize(&messages, "", provider, model, keep_tail).await?;
-    // 先折叠后落流（顺序对齐 pipeline 应用点：折叠被守卫拒绝时不留假账）。
-    // 同步压缩 base_len 即当前长度，守卫必过。保留尾部随事件落流：
+    // 先折叠后写日志（顺序对齐 pipeline 应用点：折叠被守卫拒绝时不留假账）。
+    // 同步压缩 base_len 即当前长度，守卫必过。保留尾部随事件写日志：
     // 账本顺序分不清「遮蔽」与「保留」，不带则重放丢尾部
     if !cm.apply_compact_to_window(&outcome) {
         return Err("压缩结果已过期（上下文与快照不一致）".to_string());
     }
-    persist(actor, crate::agent::sessions::events::SessionEvent::CompactBoundary {
-        agent_id: None,
-        summary: outcome.summary.clone(),
-        retained_tail: outcome.retained_tail.clone(),
-    });
+    persist(
+        actor,
+        crate::agent::sessions::events::SessionEvent::CompactBoundary {
+            agent_id: None,
+            summary: outcome.summary.clone(),
+            retained_tail: outcome.retained_tail.clone(),
+        },
+    );
     Ok(())
 }
 
@@ -191,7 +198,11 @@ fn summary_input(messages: &[Message]) -> String {
                 ContentBlock::ToolResult {
                     content, is_error, ..
                 } => {
-                    let tag = if *is_error { "tool_error" } else { "tool_result" };
+                    let tag = if *is_error {
+                        "tool_error"
+                    } else {
+                        "tool_result"
+                    };
                     for sub in content {
                         match sub {
                             ContentBlock::Text { text } => {
@@ -220,9 +231,10 @@ fn extract_file_paths(messages: &[Message]) -> String {
     for msg in messages {
         for block in &msg.content {
             if let ContentBlock::ToolUse { input, .. } = block
-                && let Some(p) = input.get("path").and_then(|v| v.as_str()) {
-                    paths.insert(p.to_string());
-                }
+                && let Some(p) = input.get("path").and_then(|v| v.as_str())
+            {
+                paths.insert(p.to_string());
+            }
         }
     }
     if paths.is_empty() {

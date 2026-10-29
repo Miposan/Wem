@@ -204,6 +204,7 @@ impl Tool for ShellExec {
                 command.clone(),
                 args.description.clone(),
                 ctx.ident.session_id.clone(),
+                ctx.ident.agent_id.clone(),
                 &ctx.env.working_dir,
                 ctx.env.session_cancel.clone(),
             );

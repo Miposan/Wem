@@ -60,7 +60,8 @@ pub enum RunState {
 pub enum Phase {
     Initializing,
     PreparingStep,
-    StreamingModel,
+    #[serde(rename = "streaming_model")]
+    GeneratingModel,
     ExecutingTools,
     Completed,
     Cancelled,
@@ -72,12 +73,30 @@ impl std::fmt::Display for Phase {
         f.write_str(match self {
             Phase::Initializing => "initializing",
             Phase::PreparingStep => "preparing_step",
-            Phase::StreamingModel => "streaming_model",
+            Phase::GeneratingModel => "streaming_model",
             Phase::ExecutingTools => "executing_tools",
             Phase::Completed => "completed",
             Phase::Cancelled => "cancelled",
             Phase::Failed => "failed",
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Phase;
+
+    #[test]
+    fn generating_model_keeps_wire_name() {
+        assert_eq!(
+            serde_json::to_string(&Phase::GeneratingModel).unwrap(),
+            r#""streaming_model""#
+        );
+        assert_eq!(
+            serde_json::from_str::<Phase>(r#""streaming_model""#).unwrap(),
+            Phase::GeneratingModel
+        );
+        assert_eq!(Phase::GeneratingModel.to_string(), "streaming_model");
     }
 }
 
@@ -133,18 +152,34 @@ pub struct QuestionAnswer {
 /// 客户端主要消费：UI 逐字渲染、进度显示、恢复输入态。
 pub enum AgentEvent {
     /// 模型输出的文本增量（流式逐段到达），UI 逐字拼接渲染
-    TextDelta { text: String },
+    TextDelta {
+        text: String,
+    },
     /// 输入入队（忙时投递）：客户端据此维护排队列表，支持回退编辑
-    InputQueued { id: String, text: String },
+    InputQueued {
+        id: String,
+        text: String,
+    },
     /// 输入出队（被消费或用户取回）：客户端从排队列表移除
-    InputClaimed { id: String },
+    InputClaimed {
+        id: String,
+    },
     /// 思考链增量（扩展思考），UI 渲染为独立的思考块
-    ThinkingDelta { text: String },
+    ThinkingDelta {
+        text: String,
+    },
     /// 模型发起一个工具调用，即将开始执行（id 用于与 ToolCallEnd 配对）
-    ToolCallBegin { id: String, name: String, args: serde_json::Value },
+    ToolCallBegin {
+        id: String,
+        name: String,
+        args: serde_json::Value,
+    },
     /// 工具执行中给人的进度（「编译 50%」「端口就绪」）：不进上下文、不限次数，
-    /// call_id 用于挂到对应的工具卡片上（02 第七章 emit 出口）
-    ToolProgress { call_id: String, text: String },
+    /// call_id 用于挂到对应的工具卡片上
+    ToolProgress {
+        call_id: String,
+        text: String,
+    },
     /// 一个工具执行完成，带结果内容截断（result_summary，UI 渲染 diff 等用）
     /// 和工具生成的界面摘要（summary，一句话说这次干了什么；客户端直接画）
     ToolCallEnd {
@@ -167,9 +202,14 @@ pub enum AgentEvent {
         suggestions: Vec<RuleUpdate>,
     },
     /// 循环进度：当前第几圈。max_steps 恒为 0 = 不限圈数（只显示用）
-    StepProgress { step: u32, max_steps: u32 },
+    StepProgress {
+        step: u32,
+        max_steps: u32,
+    },
     /// 循环阶段切换（见 Phase 枚举），UI 的过程状态显示
-    PhaseChanged { phase: Phase },
+    PhaseChanged {
+        phase: Phase,
+    },
     /// token 用量：本次调用的输入/输出 token（provider 返回时才有），
     /// 加上下文占用估算与窗口上限（估算值，provider 不返回时也能更新），
     /// 加后台压缩状态（状态栏轻量标记：Running=后台摘要中，Pending=待应用）
@@ -185,7 +225,9 @@ pub enum AgentEvent {
         by_source: Vec<(crate::session::MessageSource, u32)>,
     },
     /// 系统提示（后台任务完成通知等非对话方来源的可见信息；客户端按提示条渲染）
-    SystemNotice { text: String },
+    SystemNotice {
+        text: String,
+    },
     /// 结构化提问（ask_user）：客户端浮层呈现选项，回执经
     /// session.resolve_question 送回（每问的答案，按 id 映射）。
     /// auto_resolution_ms = 非阻塞问题的自动解决窗口：客户端到点若用户未答，
@@ -201,7 +243,9 @@ pub enum AgentEvent {
     /// 整个运行尘埃落定：自动重试、压缩、排队续跑都不会再发生。
     /// UI 恢复可输入用这个（对齐 Pi 的 agent_settled 语义）
     RunSettled,
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 /// agent.event notification 的通知体（WS 推送层 = 会话 + 事件）。

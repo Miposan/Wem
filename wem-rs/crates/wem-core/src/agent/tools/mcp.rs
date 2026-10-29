@@ -26,8 +26,8 @@ use async_trait::async_trait;
 use rmcp::ServiceExt;
 use tokio::sync::Mutex;
 
-use crate::config::McpServerConfig;
 use super::{Tool, ToolContext, ToolResult};
+use crate::config::McpServerConfig;
 
 // ─── Discovered Tool Info ──────────────────────────────────────────
 
@@ -36,7 +36,7 @@ struct DiscoveredTool {
     description: String,
     input_schema: serde_json::Value,
     /// MCP destructiveHint 注解（由对方填，不可验证）——只用于收严：
-    /// 为真则调用前问用户（02 第三章）
+    /// 为真则调用前问用户
     destructive: bool,
     /// MCP readOnlyHint 注解：为真则该工具可并发（只读在并发批里跑，
     /// 不再一轮里逐个串行等待）
@@ -51,13 +51,19 @@ pub struct McpTool {
     service: Arc<McpServiceHandle>,
 }
 
-/// 外部工具名规范化（02 第三章）：非法字符替换、过长截断加哈希后缀
+/// 外部工具名规范化：非法字符替换、过长截断加哈希后缀
 /// （防不同的长名字截断后撞车）
 fn sanitize_name(name: &str) -> String {
     const MAX_LEN: usize = 96;
     let cleaned: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if cleaned.chars().count() <= MAX_LEN {
         return cleaned;
@@ -87,7 +93,10 @@ impl McpServiceHandle {
         if let Some(url) = &cfg.url {
             let transport = rmcp::transport::StreamableHttpClientTransport::from_uri(url.clone());
             return ().serve(transport).await.map_err(|e| {
-                format!("initialize MCP connection to '{}' ({url}) failed: {}", cfg.name, e)
+                format!(
+                    "initialize MCP connection to '{}' ({url}) failed: {}",
+                    cfg.name, e
+                )
             });
         }
         let mut cmd = tokio::process::Command::new(&cfg.command);
@@ -100,9 +109,9 @@ impl McpServiceHandle {
         }
         let transport = rmcp::transport::child_process::TokioChildProcess::new(cmd)
             .map_err(|e| format!("spawn '{}' failed: {}", cfg.command, e))?;
-        ().serve(transport).await.map_err(|e| {
-            format!("initialize MCP connection to '{}' failed: {}", cfg.name, e)
-        })
+        ().serve(transport)
+            .await
+            .map_err(|e| format!("initialize MCP connection to '{}' failed: {}", cfg.name, e))
     }
 
     /// 确保连接可用：未连接则重连（重连期间持锁，并发调用自然串行等待）
@@ -214,7 +223,7 @@ impl Tool for McpTool {
 }
 
 impl McpTool {
-    /// 静态判定（02 第三章）：destructiveHint 只用于收严——对方声明
+    /// 静态判定：destructiveHint 只用于收严——对方声明
     /// destructive 就调用前问用户；readOnlyHint 不用于放宽。注册时读一次
     pub fn verdict(&self) -> Option<super::ToolVerdict> {
         self.info.destructive.then(|| super::ToolVerdict::Confirm {
@@ -235,7 +244,10 @@ impl McpTool {
         let Some(ref service) = *service else {
             return Err("service not connected".to_string());
         };
-        service.call_tool(request.clone()).await.map_err(|e| e.to_string())
+        service
+            .call_tool(request.clone())
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -253,7 +265,9 @@ impl Default for McpManager {
 
 impl McpManager {
     pub fn new() -> Self {
-        Self { servers: Vec::new() }
+        Self {
+            servers: Vec::new(),
+        }
     }
 
     /// 连接全部配置的 MCP server（容错：单个失败记 warn 跳过，不拖垮其他
@@ -274,7 +288,8 @@ impl McpManager {
                     );
 
                     for dt in discovered {
-                        let prefixed_name = format!("mcp__{}__{}", server_name, sanitize_name(&dt.original_name));
+                        let prefixed_name =
+                            format!("mcp__{}__{}", server_name, sanitize_name(&dt.original_name));
                         tools.push(Arc::new(McpTool {
                             prefixed_name,
                             info: dt,
@@ -317,9 +332,7 @@ impl McpManager {
                     .description
                     .map(|d: Cow<'static, str>| d.to_string())
                     .unwrap_or_default(),
-                input_schema: serde_json::Value::Object(
-                    (*t.input_schema).clone(),
-                ),
+                input_schema: serde_json::Value::Object((*t.input_schema).clone()),
                 destructive: t
                     .annotations
                     .as_ref()

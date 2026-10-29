@@ -6,16 +6,16 @@
 
 use std::sync::Arc;
 
-use wem_protocol::session::{AgentConfig, MessageSource, UserContext};
 use wem_protocol::context::{CompactStatus, ContextPolicy};
 use wem_protocol::message::Message;
+use wem_protocol::session::{AgentConfig, MessageSource, UserContext};
 
-use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::provider::{Provider, ToolDef};
+use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::tools::ToolRegistry;
 
-use super::usage::{UsageSnapshot, UsageState};
 use super::compact::{self, CompactOutcome};
+use super::usage::{UsageSnapshot, UsageState};
 use super::{EnvironmentSnapshot, pipeline};
 
 /// 组装请求：一次 agent 行动所需的全部输入（调用方 = AgentLoop）
@@ -31,7 +31,7 @@ pub struct AssembleRequest {
     pub provider: Option<Arc<dyn Provider>>,
     /// 模型名（压缩摘要请求用）
     pub model: String,
-    /// 会话事件写入回调（boundary 落流走账本唯一写路径）
+    /// 会话事件写入回调（boundary 写日志走账本唯一写路径）
     pub persist: PersistFn,
 }
 
@@ -47,13 +47,13 @@ pub struct AssembledContext {
 }
 
 /// 后台压缩的状态（v2：后台预备 + step 边界替换；全部内存态，不持久化——
-/// boundary 落流才是持久事实，这里只管「跑没跑、有没有就绪结果」）
+/// boundary 写日志才是持久事实，这里只管「跑没跑、有没有就绪结果」）
 #[derive(Default)]
 pub(crate) struct CompactState {
     /// 后台摘要任务进行中（触发去重：进行中不再起第二个）
     in_flight: bool,
     /// 待应用：摘要完成，等下一个 assemble 开头（step 边界）消费。
-    /// 摘要结果不能在完成时刻直接落流——配对不变量要求 boundary 只落在
+    /// 摘要结果不能在完成时刻直接写日志——配对不变量要求 boundary 只落在
     /// tool_use↔tool_result 配对完整边界，step 开始处天然安全
     pending: Option<CompactOutcome>,
     /// 连续压不动计数：应用压缩后用量仍超 soft 线则 +1，低于则清零；
@@ -65,8 +65,8 @@ pub(crate) struct CompactState {
 
 /// 上下文管理器（per-agent 实例，由 AgentRuntime 持有）——内存上下文的
 /// 拥有者：治理者拥有治理对象。context 是带来源的消息投影（流经折叠规则的
-/// 派生物，非权威——真相在 session 事件流，恢复时重放重建喂回这里）；
-/// 注入区（环境/hook）在组装时现场合成，不落流
+/// 派生物，非权威——真相在 session 事件日志，恢复时重放重建喂回这里）；
+/// 注入区（环境/hook）在组装时现场合成，不写日志
 pub struct ContextManager {
     policy: ContextPolicy,
     max_context_tokens: u32,
@@ -137,7 +137,7 @@ impl ContextManager {
     // ─── 内存上下文的维护（产生点一个动作两步：persist 账本 + 这里 append）──
 
     /// 追加一条消息（用户输入 / 工具结果 / 助手回复）。
-    /// 落流由调用方经 persist 完成（账本唯一写路径），本方法只动内存上下文
+    /// 写日志由调用方经 persist 完成（账本唯一写路径），本方法只动内存上下文
     pub(crate) fn append_message(&mut self, message: Message) {
         self.window.push(message);
     }
@@ -167,11 +167,15 @@ impl ContextManager {
         if outcome.base_len > self.window.len() {
             return false;
         }
-        let appended: Vec<Message> =
-            self.window.get(outcome.base_len..).unwrap_or_default().to_vec();
+        let appended: Vec<Message> = self
+            .window
+            .get(outcome.base_len..)
+            .unwrap_or_default()
+            .to_vec();
         // 尾部来源找回：尾部在快照中的位置是 [base_len - tail.len() .. base_len]
         // （summarize 的切分：split_point = base_len - keep_tail）
-        let tail_sources: Vec<MessageSource> = self.window
+        let tail_sources: Vec<MessageSource> = self
+            .window
             .get(outcome.base_len.saturating_sub(outcome.retained_tail.len())..outcome.base_len)
             .unwrap_or_default()
             .iter()
@@ -207,7 +211,8 @@ impl ContextManager {
 
     /// 快照：TUI ctx% 与 AgentEvent::Usage 的单一来源（含后台压缩状态）
     pub fn snapshot(&self) -> UsageSnapshot {
-        self.usage_state.snapshot(self.max_context_tokens, self.compact_status())
+        self.usage_state
+            .snapshot(self.max_context_tokens, self.compact_status())
     }
 
     /// 记账填满（超窗兜底：provider 报告超长后由 loop 调用，见 usage.rs 的同名方法）
@@ -220,7 +225,10 @@ impl ContextManager {
     /// 是否该起后台压缩：用量达 soft 线、无进行中任务、无待应用结果、未达压不动上限。
     /// 触发源两个（calibrate 真实 usage / assemble 出口估算），调用方共用本检查
     pub(crate) fn should_schedule_compact(&self) -> bool {
-        let used = self.usage_state.snapshot(self.max_context_tokens, CompactStatus::Idle).used;
+        let used = self
+            .usage_state
+            .snapshot(self.max_context_tokens, CompactStatus::Idle)
+            .used;
         let soft = (self.max_context_tokens as f32 * self.policy.compact_soft_threshold) as u32;
         used >= soft
             && !self.compact_state.in_flight
@@ -264,7 +272,10 @@ impl ContextManager {
     /// 仍超 soft 线 = 压不动（+1），低于则清零。达上限时置警告标记
     /// （此后 should_schedule_compact 拒绝再触发，标记由 loop 取走广播）
     pub(crate) fn record_compact_effect(&mut self) {
-        let used = self.usage_state.snapshot(self.max_context_tokens, CompactStatus::Idle).used;
+        let used = self
+            .usage_state
+            .snapshot(self.max_context_tokens, CompactStatus::Idle)
+            .used;
         let soft = (self.max_context_tokens as f32 * self.policy.compact_soft_threshold) as u32;
         if used >= soft {
             self.compact_state.no_progress += 1;
@@ -292,8 +303,8 @@ impl ContextManager {
     /// 按当前模型设置窗口上限。解析规则（模型声明 > 全局默认）归上下文域——
     /// loop 只传 registry 查到的模型声明值，切模型后每轮重设、窗口跟着走
     pub fn set_window_for_model(&mut self, model_declared: Option<u32>) {
-        self.max_context_tokens = model_declared
-            .unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS);
+        self.max_context_tokens =
+            model_declared.unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS);
     }
 
     /// 对话清空（/clear）：内存上下文、计量、压缩状态、待注入队列一起归零。
@@ -314,10 +325,7 @@ impl ContextManager {
     /// 于是基线永远不存在，每步都把**当前**环境重拼进 system 尾部（system 是
     /// 整段请求的字节前缀，尾部一变后面所有历史的缓存全废），注入分支成了
     /// 死代码。状态机收进这一个方法，调用方没法写错
-    pub(crate) fn observe_environment(
-        &mut self,
-        next: &EnvironmentSnapshot,
-    ) -> EnvironmentDelta {
+    pub(crate) fn observe_environment(&mut self, next: &EnvironmentSnapshot) -> EnvironmentDelta {
         let delta = match &self.last_environment {
             None => EnvironmentDelta::First,
             Some(prev) if prev != next => EnvironmentDelta::Changed(next.update_section()),
@@ -459,7 +467,9 @@ mod tests {
             base_len: 6,
         };
         assert!(cm.apply_compact_to_window(&outcome));
-        let texts: Vec<String> = cm.window().iter()
+        let texts: Vec<String> = cm
+            .window()
+            .iter()
             .filter_map(|m| m.text_content().map(str::to_string))
             .collect();
         assert_eq!(texts, vec!["summary", "m4", "m5", "after-1", "after-2"]);

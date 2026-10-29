@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, RwLock};
 
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{Mutex, broadcast};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::context::ContextManager;
@@ -23,9 +23,9 @@ use crate::agent::hooks::HookEngine;
 use crate::agent::permission::PermissionEngine;
 use crate::agent::provider::ModelRegistry;
 use crate::agent::runtime::loop_runner::{AgentLoop, PersistFn};
+use crate::agent::sessions::events::{SessionEvent, USER_ACTOR};
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::ToolRegistry;
-use crate::agent::sessions::events::{SessionEvent, USER_ACTOR};
 use wem_protocol::context::ContextPolicy;
 use wem_protocol::event::{AgentEvent, RunState};
 use wem_protocol::message::Message;
@@ -52,7 +52,7 @@ pub struct PendingQuestion {
 pub struct PendingMessage {
     /// 入队账（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
     pub id: String,
-    /// 完整消息（含多模态附件块——入队时就已构造好，投递直接落流）
+    /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入事件日志）
     pub message: wem_protocol::message::Message,
     /// 最早什么时候能投递
     pub timing: DeliveryTiming,
@@ -60,7 +60,7 @@ pub struct PendingMessage {
 
 /// 一次投递请求：要投的消息 + 它的投递参数
 pub struct Delivery {
-    /// 完整消息（含多模态附件块——入队时就已构造好，投递直接落流）
+    /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入事件日志）
     pub message: wem_protocol::message::Message,
     /// 投递档位：并入当前轮 / 等本轮结束
     pub mode: wem_protocol::session::DeliveryMode,
@@ -115,9 +115,8 @@ pub struct RuntimeDeps {
 }
 
 /// loop 跑完后的回调（子 agent 用它回待机；主 agent 无）
-pub type DoneCallback = Arc<
-    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync,
->;
+pub type DoneCallback =
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
 /// 执行实体（主/子 agent 同型；每个活跃 agent 一个实例）
 ///
@@ -158,7 +157,7 @@ pub struct AgentRuntime {
     recent_request_ids: VecDeque<String>,
     /// 执行代数：每次「起一轮执行」加一。迟到的收尾（上一轮的执行结束
     /// 回调）只清自己那代的状态——不加区分会盖掉新一轮刚置的 Running，
-    /// busy 门失效、两轮执行并发写同一条流
+    /// busy 门失效、两轮执行并发写同一份事件日志
     pub run_generation: u64,
 }
 
@@ -176,7 +175,9 @@ impl AgentRuntime {
         deps: RuntimeDeps,
     ) -> Self {
         let permission = Arc::new(Mutex::new(PermissionEngine::new(&config.working_dir)));
-        let policy = config.context_policy.clone()
+        let policy = config
+            .context_policy
+            .clone()
             .unwrap_or_else(|| global_policy.clone());
         let mut cm = ContextManager::new(policy);
         cm.set_window(initial_context);
@@ -240,7 +241,14 @@ impl AgentRuntime {
                 AgentKind::Main => None,
                 AgentKind::Sub => Some(rt.id.clone()),
             };
-            (agent_id, rt.cancel.clone(), rt.deps.clone(), rt.context_manager.clone(), rt.permission.clone(), rt.run_generation)
+            (
+                agent_id,
+                rt.cancel.clone(),
+                rt.deps.clone(),
+                rt.context_manager.clone(),
+                rt.permission.clone(),
+                rt.run_generation,
+            )
         };
         let loop_runner = AgentLoop::new(
             session_id,
@@ -274,7 +282,9 @@ impl AgentRuntime {
         });
     }
 
-    pub fn set_state(&mut self, state: RunState) { self.state = state; }
+    pub fn set_state(&mut self, state: RunState) {
+        self.state = state;
+    }
 
     /// 唯一入口：收下一条待投递的消息。先入队，再看自身状态——
     /// 空闲就把它（连同队列积压）随新一轮带上；忙就挂着，等投递边界。
@@ -286,7 +296,13 @@ impl AgentRuntime {
         session_id: &str,
         delivery: Delivery,
     ) -> Delivered {
-        let Delivery { message, mode, request_id, on_done, wake } = delivery;
+        let Delivery {
+            message,
+            mode,
+            request_id,
+            on_done,
+            wake,
+        } = delivery;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let text = message.text_content().unwrap_or_default().to_string();
         let (start_now, position) = {
@@ -312,11 +328,14 @@ impl AgentRuntime {
         // 空闲路径也走同一笔账——「入队」与「投递」是两次独立的事实
         {
             let rt = runtime.lock().await;
-            (rt.deps.persist_fn)(USER_ACTOR, SessionEvent::InputQueued {
-                id: id.clone(),
-                delivery: mode,
-                message,
-            });
+            (rt.deps.persist_fn)(
+                USER_ACTOR,
+                SessionEvent::InputQueued {
+                    id: id.clone(),
+                    delivery: mode,
+                    message,
+                },
+            );
             let _ = rt.deps.event_tx.send(AgentEvent::InputQueued { id, text });
         }
 
@@ -335,7 +354,11 @@ impl AgentRuntime {
         id: String,
         message: wem_protocol::message::Message,
     ) -> usize {
-        self.pending.push_back(PendingMessage { id, message, timing });
+        self.pending.push_back(PendingMessage {
+            id,
+            message,
+            timing,
+        });
         self.pending.len()
     }
 
@@ -360,7 +383,11 @@ impl AgentRuntime {
         let mut taken = Vec::new();
         let mut rest = std::collections::VecDeque::new();
         for item in self.pending.drain(..) {
-            if take(item.timing) { taken.push(item) } else { rest.push_back(item) }
+            if take(item.timing) {
+                taken.push(item)
+            } else {
+                rest.push_back(item)
+            }
         }
         self.pending = rest;
         taken
@@ -392,16 +419,24 @@ impl AgentRuntime {
         cleared
     }
 
-    pub fn begin_request(&mut self, request_id: Option<String>) { self.active_request_id = request_id; }
-    pub fn active_request_id(&self) -> Option<&str> { self.active_request_id.as_deref() }
+    pub fn begin_request(&mut self, request_id: Option<String>) {
+        self.active_request_id = request_id;
+    }
+    pub fn active_request_id(&self) -> Option<&str> {
+        self.active_request_id.as_deref()
+    }
 
     pub fn is_request_processed(&self, request_id: &str) -> bool {
         self.recent_request_ids.iter().any(|id| id == request_id)
     }
 
     pub fn finish_request(&mut self) {
-        let Some(request_id) = self.active_request_id.take() else { return };
-        if self.recent_request_ids.iter().any(|id| id == &request_id) { return };
+        let Some(request_id) = self.active_request_id.take() else {
+            return;
+        };
+        if self.recent_request_ids.iter().any(|id| id == &request_id) {
+            return;
+        };
         self.recent_request_ids.push_back(request_id);
         while self.recent_request_ids.len() > MAX_RECENT_REQUEST_IDS {
             self.recent_request_ids.pop_front();

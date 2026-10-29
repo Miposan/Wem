@@ -4,17 +4,21 @@
 //! 消息视图的折叠派生、索引行（sessions）维护与崩溃修复。
 //! 老的 agent_sessions/agent_messages 全量重写模式已随 Session 模型退役。
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 use wem_protocol::message::{ContentBlock, Message};
-use wem_protocol::session::{AgentConfig, MessageSource, SessionSummary};
+use wem_protocol::session::{
+    AgentConfig, MessageSource, RewindPoint, RewindPointKind, SessionSummary,
+};
 
 use crate::agent::sessions::events::SessionEvent;
 
 /// 事件行（读出形态；data 已解析为 SessionEvent）
+#[derive(Clone)]
 pub struct EventRow {
     pub seq: i64,
     pub actor: Option<String>,
+    pub created_at: String,
     pub event: SessionEvent,
 }
 
@@ -25,11 +29,7 @@ pub struct EventRow {
 /// Meta 拿 workspace 与配置（含出生后、首条消息前的修改）。
 /// 此前 create 只存在于内存；流里有 Meta 但没聊过的会话不进列表（列表
 /// 读索引行），惰性语义不变
-pub fn materialize(
-    conn: &Connection,
-    session_id: &str,
-    now: &str,
-) -> Result<(), rusqlite::Error> {
+pub fn materialize(conn: &Connection, session_id: &str, now: &str) -> Result<(), rusqlite::Error> {
     let (workspace, _config) = match last_meta(conn, session_id) {
         Some((ws, cfg)) => (ws, cfg),
         None => (None, AgentConfig::default()), // 旧版数据无 Meta：按默认建行，恢复再兜底
@@ -117,7 +117,7 @@ fn first_text(msg: &Message) -> String {
 /// 读全部事件（按 seq 升序；坏行容错跳过）
 pub fn load_events(conn: &Connection, session_id: &str) -> Result<Vec<EventRow>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT seq, actor, data FROM session_events
+        "SELECT seq, actor, created_at, data FROM session_events
          WHERE session_id = ?1 ORDER BY seq",
     )?;
     let rows = stmt.query_map(params![session_id], |row| {
@@ -125,16 +125,24 @@ pub fn load_events(conn: &Connection, session_id: &str) -> Result<Vec<EventRow>,
             row.get::<_, i64>(0)?,
             row.get::<_, Option<String>>(1)?,
             row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
         ))
     })?;
     let mut out = Vec::new();
     for r in rows {
-        let (seq, actor, data) = r?;
+        let (seq, actor, created_at, data) = r?;
         // 未知事件类型跳过（前向兼容：新版本写入的事件旧版本读取不炸）。
         // 反序列化失败要告警——静默跳过会留下孤儿 tool_use（协议 400）且无从排查
         match serde_json::from_str::<SessionEvent>(&data) {
-            Ok(event) => out.push(EventRow { seq, actor, event }),
-            Err(e) => tracing::warn!(seq, error = %e, "session 事件反序列化失败，已跳过（schema 变更前的旧数据或损坏行）"),
+            Ok(event) => out.push(EventRow {
+                seq,
+                actor,
+                created_at,
+                event,
+            }),
+            Err(e) => {
+                tracing::warn!(seq, error = %e, "session 事件反序列化失败，已跳过（schema 变更前的旧数据或损坏行）")
+            }
         }
     }
     Ok(out)
@@ -143,9 +151,9 @@ pub fn load_events(conn: &Connection, session_id: &str) -> Result<Vec<EventRow>,
 /// 读事件流尾部 N 条（agent_log 用；seq 降序取再翻回升序）。
 /// 子 agent 的流也用本函数——session_id 传 agent_id
 pub fn tail_events(conn: &Connection, session_id: &str, n: usize) -> Vec<SessionEvent> {
-    let mut stmt = match conn.prepare(
-        "SELECT data FROM session_events WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2",
-    ) {
+    let mut stmt = match conn
+        .prepare("SELECT data FROM session_events WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2")
+    {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!("事件流尾部读取失败: {e}");
@@ -182,6 +190,18 @@ pub fn has_events(conn: &Connection, session_id: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// 流里最大的事件序号（rewind 边界校验用：回退点必须是已有事件）。
+/// 无任何事件行时返回 None
+pub fn max_seq(conn: &Connection, session_id: &str) -> Option<i64> {
+    conn.query_row(
+        "SELECT MAX(seq) FROM session_events WHERE session_id = ?1",
+        [session_id],
+        |row| row.get::<_, Option<i64>>(0),
+    )
+    .ok()
+    .flatten()
+}
+
 /// 未消费的排队输入（崩溃恢复重投用）：按 seq 重放 input_queued / input_claimed
 /// 对账，未销账的条目按入队序返回。它们从未被处理过——重投为普通用户消息是安全的
 pub fn pending_queued_inputs(conn: &Connection, session_id: &str) -> Vec<(String, Message)> {
@@ -194,7 +214,10 @@ pub fn pending_queued_inputs(conn: &Connection, session_id: &str) -> Vec<(String
     let rows = stmt.query_map(params![session_id], |row| row.get::<_, String>(0));
     let datas = match rows {
         Ok(r) => r.flatten().collect::<Vec<_>>(),
-        Err(e) => { tracing::warn!("排队输入读取失败: {e}"); return Vec::new(); }
+        Err(e) => {
+            tracing::warn!("排队输入读取失败: {e}");
+            return Vec::new();
+        }
     };
     let mut pending: Vec<(String, Message)> = Vec::new();
     for d in datas {
@@ -210,77 +233,159 @@ pub fn pending_queued_inputs(conn: &Connection, session_id: &str) -> Vec<(String
 }
 
 /// 读消息事件（展示用：只取 Message 事件，按 seq 升序分页）。offset 从 0 起。
-/// 不做折叠——展示要的是原始历史，不是发给模型的视图
+/// 不折叠压缩/清空边界——展示要的是原始历史，不是发给模型的视图；但对话回退
+/// （Rewound）要截断：回退掉的消息不再出现在当前对话里，旧行仍保留在盘上。
 pub fn messages(conn: &Connection, session_id: &str, offset: i64, limit: i64) -> Vec<Message> {
-    let mut stmt = match conn.prepare(
-        "SELECT data FROM session_events WHERE session_id = ?1 AND type = ?2 ORDER BY seq LIMIT ?3 OFFSET ?4",
-    ) {
-        Ok(s) => s,
-        Err(e) => { tracing::warn!("消息读取失败: {e}"); return Vec::new(); }
+    let events = match load_events(conn, session_id) {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::warn!("消息读取失败: {e}");
+            return Vec::new();
+        }
     };
-    let rows = stmt.query_map(
-        params![session_id, SessionEvent::MESSAGE_TYPE_NAME, limit, offset],
-        |row| row.get::<_, String>(0),
-    );
-    let datas = match rows {
-        Ok(r) => r.flatten().collect::<Vec<_>>(),
-        Err(e) => { tracing::warn!("消息读取失败: {e}"); return Vec::new(); }
-    };
-    datas.into_iter().filter_map(|d| {
-        serde_json::from_str::<SessionEvent>(&d).ok().and_then(|e| match e {
-            SessionEvent::Message { message, .. } => Some(message),
-            _ => None,
+    let view = display_message_rows(&events)
+        .into_iter()
+        .map(|row| match &row.event {
+            SessionEvent::Message { message } => message.clone(),
+            _ => unreachable!("display message rows only contain message events"),
         })
-    }).collect()
+        .collect::<Vec<_>>();
+    view.into_iter()
+        .skip(offset.max(0) as usize)
+        .take(limit.max(0) as usize)
+        .collect()
 }
 
 /// 检索消息（关键词模糊匹配消息文本，按 seq 升序，最多 limit 条）。
 /// SQL 只取 message 事件，文本匹配在 Rust 侧做——data 列是 JSON，SQL 的
 /// LIKE 会误匹配字段名，精筛必须落在文本内容上。单会话量级够用；
 /// 将来要跨会话全局检索再上 FTS
-pub fn search_messages(conn: &Connection, session_id: &str, query: &str, limit: i64) -> Vec<Message> {
-    let mut stmt = match conn.prepare(
-        "SELECT data FROM session_events WHERE session_id = ?1 AND type = ?2 ORDER BY seq",
-    ) {
-        Ok(s) => s,
-        Err(e) => { tracing::warn!("消息检索失败: {e}"); return Vec::new(); }
-    };
-    let rows = stmt.query_map(params![session_id, SessionEvent::MESSAGE_TYPE_NAME], |row| row.get::<_, String>(0));
-    let datas = match rows {
-        Ok(r) => r.flatten().collect::<Vec<_>>(),
-        Err(e) => { tracing::warn!("消息检索失败: {e}"); return Vec::new(); }
+pub fn search_messages(
+    conn: &Connection,
+    session_id: &str,
+    query: &str,
+    limit: i64,
+) -> Vec<Message> {
+    let events = match load_events(conn, session_id) {
+        Ok(events) => events,
+        Err(e) => {
+            tracing::warn!("消息检索失败: {e}");
+            return Vec::new();
+        }
     };
     let mut out = Vec::new();
-    for d in datas {
-        if let Ok(SessionEvent::Message { message, .. }) = serde_json::from_str::<SessionEvent>(&d)
-            && message.text_content().map(|t| t.contains(query)).unwrap_or(false)
+    for row in display_message_rows(&events) {
+        if let SessionEvent::Message { message } = &row.event
+            && message
+                .text_content()
+                .map(|t| t.contains(query))
+                .unwrap_or(false)
         {
-            out.push(message);
-            if out.len() >= limit as usize { break; }
+            out.push(message.clone());
+            if out.len() >= limit as usize {
+                break;
+            }
         }
     }
     out
 }
 
-/// 折叠派生消息视图（全会话视角）：
-/// 取最新 compact_boundary，其摘要作为头部，之前的消息全部跳过，
-/// 之后的消息原样输出。tool 配对不变量由写入侧保证（boundary 只落在配对完整边界）。
-/// 派生带来源的消息视图（重放 + 折叠规则；恢复时喂给 ContextManager）。
-/// 从消息流派生出这个视角的消息窗口：应用压缩/清空边界，跳过环境消息
+/// 回退目标是否仍在当前展示视图里。已被 earlier Rewound 遮蔽的事件不能再作为
+/// 新目标，否则会把已经放弃的路径复活。
+pub fn rewind_target_visible(conn: &Connection, session_id: &str, target_seq: i64) -> bool {
+    let Ok(events) = load_events(conn, session_id) else {
+        return false;
+    };
+    display_message_rows(&events)
+        .iter()
+        .any(|row| row.seq == target_seq)
+}
+
+/// 列出当前有效历史里的安全回退点。只把用户可理解的边界交给客户端；
+/// 排队输入、任务边界与压缩事件仍留在内核轨迹里。
+/// 内核内部使用的回退候选：协议读模型加上当前线性存储的边界序号。
+#[derive(Clone)]
+pub struct RewindCandidate {
+    pub point: RewindPoint,
+    pub target_seq: i64,
+}
+
+pub fn rewind_candidates(conn: &Connection, session_id: &str) -> Vec<RewindCandidate> {
+    let Ok(events) = load_events(conn, session_id) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for row in display_message_rows(&events) {
+        let SessionEvent::Message { message } = &row.event else {
+            continue;
+        };
+        if !matches!(
+            message.source,
+            MessageSource::User | MessageSource::Assistant
+        ) {
+            continue;
+        }
+
+        let Some(original_idx) = events.iter().position(|event| event.seq == row.seq) else {
+            continue;
+        };
+        let projected = fold_messages(&events[..=original_idx]);
+        if !tool_pairs_complete(&projected) {
+            continue;
+        }
+        let prefix = if message.source == MessageSource::User {
+            "用户"
+        } else {
+            "助手"
+        };
+        let preview = message.text_content().unwrap_or("（无文本预览）").trim();
+        let target_seq = row.seq;
+        let point = RewindPoint {
+            id: format!("seq-{target_seq}"),
+            kind: if message.source == MessageSource::User {
+                RewindPointKind::UserMessage
+            } else {
+                RewindPointKind::AssistantMessage
+            },
+            created_at: row.created_at.clone(),
+            label: format!("{prefix}：{}", crate::util::truncate_chars(preview, 80)),
+            snapshot_point: None,
+            files: Vec::new(),
+        };
+        out.push(RewindCandidate { point, target_seq });
+    }
+    out
+}
+
+/// 折叠派生消息视图（全会话视角）：按 seq 顺序应用 Message / 压缩边界 /
+/// 清空边界 / 对话回退，得到「当前有效」的消息窗口。tool 配对不变量由
+/// 写入侧保证（boundary 只落在配对完整边界）。重放产物喂给 ContextManager。
 pub fn derive_messages(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Vec<Message>, rusqlite::Error> {
     let events = load_events(conn, session_id)?;
-    // 最新的一条「边界」决定重放起点：压缩边界（摘要 + 保留尾部）或清空边界
-    //（什么都没有，从头来）
-    let boundary = events.iter().rposition(|r| {
-        matches!(
-            &r.event,
-            SessionEvent::CompactBoundary { .. } | SessionEvent::Cleared { .. }
-        )
-    });
-    let mut out = Vec::new();
+    Ok(fold_messages(&events))
+}
+
+/// 截至某序号（含）的折叠派生——rewind 边界校验用（回退后的模型视角先算
+/// 一遍，检查工具配对是否完整再落账）
+pub fn derive_messages_up_to(
+    conn: &Connection,
+    session_id: &str,
+    up_to_seq: i64,
+) -> Result<Vec<Message>, rusqlite::Error> {
+    let mut events = load_events(conn, session_id)?;
+    events.retain(|e| e.seq <= up_to_seq);
+    Ok(fold_messages(&events))
+}
+
+/// 折叠事件为「当前有效消息视图」。
+/// 规则：Message 追加（Environment 不进模型窗口）；Cleared 清空；
+/// CompactBoundary 换成摘要 + 保留尾部；Rewound 把视图回退为
+/// 「截至 target_seq（含）的折叠结果」。
+fn fold_messages(events: &[EventRow]) -> Vec<Message> {
+    let mut out: Vec<Message> = Vec::new();
     let push = |out: &mut Vec<Message>, r: &EventRow| {
         if let SessionEvent::Message { message } = &r.event {
             if message.source == MessageSource::Environment {
@@ -289,31 +394,78 @@ pub fn derive_messages(
             out.push(message.clone());
         }
     };
-    match boundary {
-        Some(idx) => {
-            match &events[idx].event {
-                SessionEvent::CompactBoundary { summary, retained_tail, .. } => {
-                    let mut summary = summary.clone();
-                    summary.source = MessageSource::Compact;
-                    out.push(summary);
-                    // 保留尾部来自事件（boundary 之前的尾部消息无法从账本顺序区分）
-                    out.extend(retained_tail.iter().cloned());
-                }
-                // 清空边界：前面全部作废，从这里往后重放
-                SessionEvent::Cleared { .. } => {}
-                _ => {}
+    for r in events {
+        match &r.event {
+            SessionEvent::Message { .. } => push(&mut out, r),
+            SessionEvent::Cleared { .. } => out.clear(),
+            SessionEvent::CompactBoundary {
+                summary,
+                retained_tail,
+                ..
+            } => {
+                let mut head = summary.clone();
+                head.source = MessageSource::Compact;
+                out.clear();
+                out.push(head);
+                out.extend(retained_tail.iter().cloned());
             }
-            for r in &events[idx + 1..] {
-                push(&mut out, r);
+            SessionEvent::Rewound { target_seq, .. } => {
+                // 回退到 target_seq 之前的折叠结果；找不到就当从头开始。
+                // target_seq 恒小于本事件序号（写入侧保证），递归深度有界
+                let idx = events.iter().position(|e| e.seq == *target_seq);
+                out = match idx {
+                    Some(i) => fold_messages(&events[..=i]),
+                    None => Vec::new(),
+                };
             }
+            _ => {}
         }
-        None => {
-            for r in &events {
-                push(&mut out, r);
+    }
+    out
+}
+
+/// 展示视图：保留原始 Message，但应用清空与 Rewound 边界；压缩不做折叠，
+/// 展示仍能看到压缩前的原文。
+fn display_message_rows(events: &[EventRow]) -> Vec<EventRow> {
+    let mut out: Vec<EventRow> = Vec::new();
+    for r in events {
+        match &r.event {
+            SessionEvent::Message { .. } => out.push(r.clone()),
+            SessionEvent::Rewound { target_seq, .. } => {
+                let idx = events.iter().position(|e| e.seq == *target_seq);
+                out = match idx {
+                    Some(i) => display_message_rows(&events[..=i]),
+                    None => Vec::new(),
+                };
+            }
+            SessionEvent::Cleared { .. } => out.clear(),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 工具调用与结果的配对完整性：截断后的消息里每个 ToolUse 都有对应的
+/// ToolResult，反之亦然。rewind 边界校验用——拆散配对会导致
+/// Anthropic/DeepSeek 端点 400
+pub(crate) fn tool_pairs_complete(messages: &[Message]) -> bool {
+    use std::collections::HashSet;
+    let mut uses: HashSet<&str> = HashSet::new();
+    let mut results: HashSet<&str> = HashSet::new();
+    for m in messages {
+        for b in &m.content {
+            match b {
+                ContentBlock::ToolUse { id, .. } => {
+                    uses.insert(id.as_str());
+                }
+                ContentBlock::ToolResult { tool_use_id, .. } => {
+                    results.insert(tool_use_id.as_str());
+                }
+                _ => {}
             }
         }
     }
-    Ok(out)
+    uses == results
 }
 
 /// 是否已物化（索引行存在 = 有历史）
@@ -342,8 +494,7 @@ pub fn list_session_summaries(
             updated_at: row.get(4)?,
         })
     };
-    const SELECT: &str =
-        "SELECT id, workspace, title, message_count, updated_at FROM sessions";
+    const SELECT: &str = "SELECT id, workspace, title, message_count, updated_at FROM sessions";
     match workspace {
         Some(w) => {
             let sql = format!("{SELECT} WHERE workspace = ?1 ORDER BY updated_at DESC");
@@ -364,7 +515,9 @@ pub fn list_session_summaries(
 
 /// 项目聚合（projects.list）：distinct workspace + 会话数 + 最近活跃，按活跃倒序。
 /// 全局会话（workspace 为空串）不参与——项目 = 有归属目录的会话活动。
-pub fn list_projects(conn: &Connection) -> Result<Vec<wem_protocol::project::ProjectSummary>, rusqlite::Error> {
+pub fn list_projects(
+    conn: &Connection,
+) -> Result<Vec<wem_protocol::project::ProjectSummary>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT workspace, COUNT(*), MAX(updated_at) FROM sessions \
          WHERE workspace != '' GROUP BY workspace ORDER BY MAX(updated_at) DESC",
@@ -381,7 +534,10 @@ pub fn list_projects(conn: &Connection) -> Result<Vec<wem_protocol::project::Pro
 
 /// 删除会话（事件 + 成员 + 索引行）
 pub fn delete_session(conn: &Connection, session_id: &str) -> Result<(), rusqlite::Error> {
-    conn.execute("DELETE FROM session_events WHERE session_id = ?1", params![session_id])?;
+    conn.execute(
+        "DELETE FROM session_events WHERE session_id = ?1",
+        params![session_id],
+    )?;
     conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
     Ok(())
 }
@@ -396,7 +552,9 @@ mod tests {
     fn cleared_boundary_resets_replay() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let msg = |text: &str| SessionEvent::Message { message: Message::user(text) };
+        let msg = |text: &str| SessionEvent::Message {
+            message: Message::user(text),
+        };
         append(&conn, "s1", Some("user"), &msg("清空前的话"), "t").unwrap();
         append(
             &conn,
@@ -415,6 +573,10 @@ mod tests {
             Some("清空后的话"),
             "清空边界之前的消息不能重放回来"
         );
+
+        let shown = messages(&conn, "s1", 0, 100);
+        assert_eq!(shown.len(), 1, "展示和搜索同样以清空后的对话为准");
+        assert!(search_messages(&conn, "s1", "清空前", 10).is_empty());
     }
 
     /// 排队输入对账：queued 未销账按序返回、claimed 销账后清空——
@@ -437,8 +599,16 @@ mod tests {
         assert_eq!(pending[0].1.text_content(), Some("hello"));
 
         // q1 被消费（销账）→ 只剩 q2
-        append(&conn, "s1", Some("main"), &SessionEvent::InputClaimed { ids: vec!["q1".into()] }, "t")
-            .unwrap();
+        append(
+            &conn,
+            "s1",
+            Some("main"),
+            &SessionEvent::InputClaimed {
+                ids: vec!["q1".into()],
+            },
+            "t",
+        )
+        .unwrap();
         let pending = pending_queued_inputs(&conn, "s1");
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].0, "q2");
@@ -451,14 +621,28 @@ mod tests {
     fn materialize_reads_workspace_and_config_from_meta() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let cfg = AgentConfig { model: "m1".into(), ..Default::default() };
-        append(&conn, "room-1", Some("system"), &SessionEvent::Meta {
-            workspace: Some("L:\\proj".into()),
-            main_agent: cfg,
-        }, "t0").unwrap();
+        let cfg = AgentConfig {
+            model: "m1".into(),
+            ..Default::default()
+        };
+        append(
+            &conn,
+            "room-1",
+            Some("system"),
+            &SessionEvent::Meta {
+                workspace: Some("L:\\proj".into()),
+                main_agent: cfg,
+            },
+            "t0",
+        )
+        .unwrap();
         materialize(&conn, "room-1", "t1").unwrap();
         let ws: String = conn
-            .query_row("SELECT workspace FROM sessions WHERE id = ?1", params!["room-1"], |r| r.get(0))
+            .query_row(
+                "SELECT workspace FROM sessions WHERE id = ?1",
+                params!["room-1"],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(ws, "L:\\proj", "物化的 workspace 来自 Meta 事件");
 
@@ -466,5 +650,190 @@ mod tests {
         let (ws2, cfg2) = last_meta(&conn, "room-1").expect("meta 应可读回");
         assert_eq!(ws2.as_deref(), Some("L:\\proj"));
         assert_eq!(cfg2.model, "m1");
+    }
+
+    /// 对话回退：物理行全保留、有效视图截断到目标边界、回退后还能继续追加。
+    /// 这是 rewind 的核心不变量——不删旧事件，只改变派生视图
+    #[test]
+    fn rewind_truncates_effective_history_and_keeps_physical_rows() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        let msg = |text: &str| SessionEvent::Message {
+            message: Message::user(text),
+        };
+
+        let seq_a = append(&conn, "s1", Some("user"), &msg("A"), "t").unwrap();
+        let seq_b = append(&conn, "s1", Some("user"), &msg("B"), "t").unwrap();
+        let seq_c = append(&conn, "s1", Some("user"), &msg("C"), "t").unwrap();
+        // 回退到 B（含），把 C 回退掉
+        append(
+            &conn,
+            "s1",
+            Some("main"),
+            &SessionEvent::Rewound {
+                target_seq: seq_b,
+                snapshot_point: None,
+                reason: "undo".into(),
+            },
+            "t",
+        )
+        .unwrap();
+        // 回退后继续追加：D 应该接在 B 之后
+        let seq_d = append(&conn, "s1", Some("user"), &msg("D"), "t").unwrap();
+
+        // 有效视图 = A, B, D（C 被回退掉，D 续上）
+        let derived = derive_messages(&conn, "s1").unwrap();
+        let texts: Vec<&str> = derived.iter().filter_map(|m| m.text_content()).collect();
+        assert_eq!(
+            texts,
+            vec!["A", "B", "D"],
+            "回退后有效视图不对: {derived:?}"
+        );
+
+        // 物理行全保留：5 条都在（A/B/C/Rewound/D）
+        let events = load_events(&conn, "s1").unwrap();
+        assert_eq!(events.len(), 5, "旧事件不得物理删除");
+        assert!(events.iter().any(|e| e.seq == seq_a));
+        assert!(events.iter().any(|e| e.seq == seq_b));
+        assert!(events.iter().any(|e| e.seq == seq_c), "被回退的 C 仍在盘上");
+
+        // 展示视图也截断（不展示被回退掉的 C）
+        let shown = messages(&conn, "s1", 0, 100);
+        let shown_texts: Vec<&str> = shown.iter().filter_map(|m| m.text_content()).collect();
+        assert_eq!(
+            shown_texts,
+            vec!["A", "B", "D"],
+            "展示视图也要截断: {shown:?}"
+        );
+
+        // 搜索与回退目标都基于当前有效视图：C 物理存在，但不能被找回或复活
+        assert!(search_messages(&conn, "s1", "C", 10).is_empty());
+        assert_eq!(search_messages(&conn, "s1", "D", 10).len(), 1);
+        assert!(!rewind_target_visible(&conn, "s1", seq_c));
+        assert!(rewind_target_visible(&conn, "s1", seq_b));
+
+        let points = rewind_candidates(&conn, "s1");
+        let targets: Vec<i64> = points.iter().map(|point| point.target_seq).collect();
+        assert_eq!(
+            targets,
+            vec![seq_a, seq_b, seq_d],
+            "回退点只来自当前有效视图，最后一条完整消息也可选"
+        );
+        assert!(
+            points
+                .iter()
+                .all(|point| point.point.id == format!("seq-{}", point.target_seq))
+        );
+    }
+
+    /// 回退边界不能拆散 tool_use ↔ tool_result 配对；完整的才放行
+    #[test]
+    fn rewind_boundary_respects_tool_pairs() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+
+        // 一轮完整工具交互：assistant tool_use + tool_result
+        let use_msg = Message {
+            source: wem_protocol::session::MessageSource::Assistant,
+            content: vec![ContentBlock::ToolUse {
+                id: "call_1".into(),
+                name: "file_read".into(),
+                input: serde_json::json!({}),
+            }],
+        };
+        let result_msg = Message {
+            source: wem_protocol::session::MessageSource::ToolResult,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "call_1".into(),
+                content: vec![ContentBlock::Text { text: "ok".into() }],
+                is_error: false,
+            }],
+        };
+        append(
+            &conn,
+            "s1",
+            Some("user"),
+            &SessionEvent::Message {
+                message: Message::user("hi"),
+            },
+            "t",
+        )
+        .unwrap();
+        let seq_use = append(
+            &conn,
+            "s1",
+            Some("main"),
+            &SessionEvent::Message { message: use_msg },
+            "t",
+        )
+        .unwrap();
+        let seq_result = append(
+            &conn,
+            "s1",
+            Some("main"),
+            &SessionEvent::Message {
+                message: result_msg,
+            },
+            "t",
+        )
+        .unwrap();
+
+        // 截到 tool_use 之后、tool_result 之前 → 孤儿 tool_use，不完整
+        let mid = derive_messages_up_to(&conn, "s1", seq_use).unwrap();
+        assert!(!tool_pairs_complete(&mid), "截在配对中间应判不完整");
+        // 截到 tool_result 之后 → 完整
+        let whole = derive_messages_up_to(&conn, "s1", seq_result).unwrap();
+        assert!(tool_pairs_complete(&whole), "整轮工具交互应判完整");
+
+        let points = rewind_candidates(&conn, "s1");
+        assert!(
+            points.iter().all(|point| point.target_seq != seq_use),
+            "不能提供拆散工具配对的回退点"
+        );
+    }
+
+    /// 多条 rewind 事件按 seq 顺序依次折叠，后一条以「当时」的投影为基准
+    #[test]
+    fn rewind_stacks_in_order() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        let msg = |text: &str| SessionEvent::Message {
+            message: Message::user(text),
+        };
+
+        let seq_a = append(&conn, "s1", Some("user"), &msg("A"), "t").unwrap();
+        let seq_b = append(&conn, "s1", Some("user"), &msg("B"), "t").unwrap();
+        let seq_c = append(&conn, "s1", Some("user"), &msg("C"), "t").unwrap();
+        append(
+            &conn,
+            "s1",
+            Some("main"),
+            &SessionEvent::Rewound {
+                target_seq: seq_b,
+                snapshot_point: None,
+                reason: "undo".into(),
+            },
+            "t",
+        )
+        .unwrap();
+        append(&conn, "s1", Some("user"), &msg("D"), "t").unwrap();
+        // 再回退到 A：A/B/C/D 全被截掉，只剩 A
+        append(
+            &conn,
+            "s1",
+            Some("main"),
+            &SessionEvent::Rewound {
+                target_seq: seq_a,
+                snapshot_point: None,
+                reason: "further".into(),
+            },
+            "t",
+        )
+        .unwrap();
+
+        let derived = derive_messages(&conn, "s1").unwrap();
+        let texts: Vec<&str> = derived.iter().filter_map(|m| m.text_content()).collect();
+        assert_eq!(texts, vec!["A"], "多条回退按序折叠: {derived:?}");
+        assert!(seq_c > seq_b, "测试前提：seq 单调递增");
     }
 }

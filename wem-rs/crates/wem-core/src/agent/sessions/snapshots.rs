@@ -1,12 +1,12 @@
-//! Snapshots — 编辑快照（撤销的数据层，05-edit-trust 设计二）
+//! Snapshots — 编辑快照（撤销的数据层）
 //!
 //! 快照点 = 一轮（一次 run / 一个 AgentLoop 实例）编辑前的原文集合。
 //! 存储：<data_root>/sessions/<session_id>/snapshots/<point>/
 //!   manifest.json   { created_at, files: [{ path(绝对), stored, size }] }
 //!   f0 / f1 / ...   原文按序号存（原文件名可能含非法字符或重名，序号最稳）
 //!
-//! 与事件流的关系：快照是附属数据（与 tools/ 落盘同一生命周期），不落
-//! 事件流——恢复动作经 SystemNotice 进流告知模型；会话销毁随数据目录清理。
+//! 与事件日志的关系：快照是附属数据（与 tools/ 落盘同一生命周期），不写
+//! 事件日志——恢复动作经 SystemNotice 写日志告知模型；会话销毁随数据目录清理。
 //! 全部保留到会话销毁，不做中途淘汰（简单可预期；有真实磁盘压力再加）。
 
 use std::path::{Path, PathBuf};
@@ -48,18 +48,26 @@ impl SnapshotStore {
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
             .as_millis();
-        let id = format!("{millis}-{}", &uuid::Uuid::new_v4().simple().to_string()[..4]);
+        let id = format!(
+            "{millis}-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..4]
+        );
         std::fs::create_dir_all(self.root.join(&id)).ok()?;
-        self.write_manifest(&id, &SnapshotManifest {
-            created_at: crate::util::now_iso(),
-            files: Vec::new(),
-        });
+        self.write_manifest(
+            &id,
+            &SnapshotManifest {
+                created_at: crate::util::now_iso(),
+                files: Vec::new(),
+            },
+        );
         Some(id)
     }
 
     /// 保存一个文件的当前原文到点（返回是否成功；失败不阻塞编辑）
     pub fn save_file(&self, point: &str, path: &Path) -> bool {
-        let Ok(content) = std::fs::read(path) else { return false };
+        let Ok(content) = std::fs::read(path) else {
+            return false;
+        };
         let mut manifest = self.read_manifest(point).unwrap_or(SnapshotManifest {
             created_at: crate::util::now_iso(),
             files: Vec::new(),
@@ -79,7 +87,9 @@ impl SnapshotStore {
 
     /// 点列表（按 id 倒序 = 时间倒序）；同时返回 manifest 供 UI 展示文件数
     pub fn list_points(&self) -> Vec<(String, SnapshotManifest)> {
-        let Ok(entries) = std::fs::read_dir(&self.root) else { return Vec::new() };
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
         let mut out: Vec<(String, SnapshotManifest)> = entries
             .flatten()
             .filter(|e| e.path().is_dir())
@@ -105,7 +115,9 @@ impl SnapshotStore {
             .ok_or_else(|| format!("快照点不存在：{point}"))?;
         let mut restored = 0usize;
         for entry in &manifest.files {
-            let Some(content) = self.read_stored(point, entry) else { continue };
+            let Some(content) = self.read_stored(point, entry) else {
+                continue;
+            };
             // 目标目录可能已不在：重建
             if let Some(parent) = Path::new(&entry.path).parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -154,7 +166,10 @@ mod tests {
         let point = store.open_point().expect("开点");
         assert!(store.save_file(&point, &a));
         assert!(store.save_file(&point, &b));
-        assert!(!store.save_file(&point, &dir.join("missing.txt")), "缺文件不落点");
+        assert!(
+            !store.save_file(&point, &dir.join("missing.txt")),
+            "缺文件不落点"
+        );
 
         let list = store.list_points();
         assert!(list.iter().any(|(id, _)| id == &point));

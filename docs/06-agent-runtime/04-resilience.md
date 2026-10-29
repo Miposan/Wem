@@ -34,7 +34,7 @@ flowchart TB
 
 **错误识别放在 provider 层**。三家协议的超长错误形状不同但特征稳定（Anthropic：400 + `prompt is too long`；OpenAI 兼容与 DeepSeek：400 + `context_length_exceeded` / `maximum context length`），所以 `AgentError` 里有一个 `ContextTooLong` 变体，各客户端把响应体解析到它。识别用「状态码 + 关键词表」，表放 provider 层集中维护，新端点补词只改一处。识别不出来就退化成普通 400 错误——不比没有这道防线更坏。
 
-**恢复流程**（在 stream_model_response 的错误分支）：
+**恢复流程**（在 generate_model_output 的错误分支）：
 
 1. 收到 `ContextTooLong` → **填账**：本地估算账直接填到窗口上限（`UsageState` 记录 used = max_context_tokens）。这一步防的是「同一条超长请求被反复重发」——Codex 的教训：不填账就分不清「压缩后还超」和「估算没跟上」。
 2. **就地压缩**：走 hard 线的同步压缩路径（现有入口，后台压缩结果若已就绪则直接应用）。

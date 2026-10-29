@@ -91,6 +91,10 @@ fn init_connection(conn: &Connection, enable_pragmas: bool) -> Result<(), AppErr
         conn.execute_batch(idx_sql)
             .map_err(|e| AppError::Internal(format!("建 background_tasks 索引失败: {}", e)))?;
     }
+    // 迁移：早期表没有 origin_agent。旧后台任务默认归 main。
+    let _ = conn.execute_batch(
+        "ALTER TABLE background_tasks ADD COLUMN origin_agent TEXT NOT NULL DEFAULT 'main'",
+    );
 
     // ─── 子 agent：登记（执行流走 session_events，不单开表）────
 

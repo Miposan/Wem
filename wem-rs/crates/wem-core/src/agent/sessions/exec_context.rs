@@ -18,8 +18,8 @@ use wem_protocol::event::AgentEvent;
 
 use crate::agent::hooks::HookEngine;
 use crate::agent::provider::ModelRegistry;
-use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::runtime::RuntimeDeps;
+use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::ToolRegistry;
 use crate::repo::Db;
@@ -53,16 +53,16 @@ pub struct ExecContext {
 }
 
 impl ExecContext {
-    /// 取一条事件流（键：主会话 = 会话 id，子 agent = agent id）。
-    /// 追加、重放、删除都归 AgentStream；无 DB 时写入丢弃、读取返回空
-    pub(crate) fn agent_stream(&self, key: &str) -> super::agent_stream::AgentStream {
-        super::agent_stream::AgentStream::new(key.to_string(), self.db.clone())
+    /// 取一份事件日志（键：主会话 = 会话 id，子 agent = agent id）。
+    /// 追加、重放、删除都归 AgentEventLog；无 DB 时写入丢弃、读取返回空
+    pub(crate) fn agent_event_log(&self, key: &str) -> super::agent_event_log::AgentEventLog {
+        super::agent_event_log::AgentEventLog::new(key.to_string(), self.db.clone())
     }
 
     /// 主会话流的 persist：首条用户消息触发物化（建 sessions 索引行，
     /// 配置从流里最后一条 Meta 读），其余照常追加
     pub(crate) fn main_persist_fn(&self, session_id: String) -> PersistFn {
-        let stream = self.agent_stream(&session_id);
+        let stream = self.agent_event_log(&session_id);
         // 物化只可能发生在首条用户消息上：查一次记住结果，之后每条用户消息
         // 不再白跑一次 exists 查询。失败不置位——下次还能再试
         let materialized = std::sync::atomic::AtomicBool::new(false);
@@ -72,9 +72,7 @@ impl ExecContext {
                 (SessionEvent::Message { message }, USER_ACTOR)
                     if message.source == wem_protocol::session::MessageSource::User
             );
-            if is_user_message
-                && !materialized.load(std::sync::atomic::Ordering::Relaxed)
-            {
+            if is_user_message && !materialized.load(std::sync::atomic::Ordering::Relaxed) {
                 match stream.materialize() {
                     Ok(()) => materialized.store(true, std::sync::atomic::Ordering::Relaxed),
                     Err(e) => {
@@ -90,7 +88,7 @@ impl ExecContext {
     /// 子 agent 流的 persist：裸追加（键 = agent_id 固化进闭包；
     /// 不进 sessions 索引表、无物化）
     pub(crate) fn sub_persist_fn(&self, agent_id: String) -> PersistFn {
-        let stream = self.agent_stream(&agent_id);
+        let stream = self.agent_event_log(&agent_id);
         Arc::new(move |actor: &str, event: SessionEvent| {
             stream.append(actor, &event);
         })
@@ -111,7 +109,9 @@ impl ExecContext {
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
-                    Ok(ev) => { let _ = global.send((session_id.clone(), agent_id.clone(), ev)); }
+                    Ok(ev) => {
+                        let _ = global.send((session_id.clone(), agent_id.clone(), ev));
+                    }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 }

@@ -16,7 +16,7 @@ use wem_protocol::knowledge::{Block, Document};
 use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
-    CreateSessionRequest, SessionContent, SessionRoster, SessionSummary, SessionView,
+    CreateSessionRequest, RewindPoint, SessionContent, SessionRoster, SessionSummary, SessionView,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -96,28 +96,21 @@ impl DaemonApi for MemoryDaemon {
             .map_err(|e| format!("{e:?}"))
     }
 
-    async fn list_snapshots(
-        &self,
-        session_id: &str,
-    ) -> Result<Vec<(String, String, Vec<String>)>, String> {
-        let list = self
-            .runtime
-            .list_snapshots(session_id)
-            .ok_or_else(|| "会话不存在".to_string())?;
-        Ok(list
-            .into_iter()
-            .map(|(id, m)| {
-                (
-                    id,
-                    m.created_at,
-                    m.files.into_iter().map(|f| f.path).collect(),
-                )
-            })
-            .collect())
+    async fn list_rewind_points(&self, session_id: &str) -> Result<Vec<RewindPoint>, String> {
+        self.runtime
+            .list_rewind_points(session_id)
+            .ok_or_else(|| "会话不存在".to_string())
     }
 
-    async fn rewind_to_snapshot(&self, session_id: &str, point: &str) -> Result<usize, String> {
-        self.runtime.rewind_to_snapshot(session_id, point).await
+    async fn rewind_conversation(
+        &self,
+        session_id: &str,
+        point_id: &str,
+        reason: &str,
+    ) -> Result<(), String> {
+        self.runtime
+            .rewind_conversation(session_id, point_id, reason)
+            .await
     }
 
     async fn search_history(&self, session_id: &str, query: &str) -> Result<Vec<String>, String> {

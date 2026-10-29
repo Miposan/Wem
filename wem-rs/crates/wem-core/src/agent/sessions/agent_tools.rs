@@ -1,4 +1,4 @@
-//! Agent 工具 — 子 agent 的模型侧界面（归属会话域，02 持久性工具章）
+//! Agent 工具 — 子 agent 的模型侧界面（归属会话域）
 //!
 //! 四个工具：spawn_agent（创建）、send_to_agent（复用——发消息/派活）、
 //! fork_current（fork 出生）、release_agent（释放池位）。
@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::agent::tools::{Tool, ToolContext, ToolResult, schema_for, parse_tool_args};
+use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 /// agent 管理回调（SessionControl 实现；工具域只认这个面）
 #[async_trait]
@@ -42,7 +42,6 @@ pub trait AgentControl: Send + Sync {
         target_id: &str,
         message: &str,
     ) -> Result<(), String>;
-
 }
 
 // ─── spawn_agent ─────────────────────────────────────────────
@@ -67,14 +66,18 @@ pub struct SpawnAgent {
 
 #[async_trait]
 impl Tool for SpawnAgent {
-    fn name(&self) -> &str { "spawn_agent" }
+    fn name(&self) -> &str {
+        "spawn_agent"
+    }
 
     fn description(&self) -> &str {
         "Dispatch a sub agent to execute a task asynchronously. Returns agent_id immediately; \
          the result arrives as a [sub agent ... 完成] message when it finishes"
     }
 
-    fn input_schema(&self) -> serde_json::Value { schema_for::<SpawnAgentArgs>() }
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<SpawnAgentArgs>()
+    }
 
     fn prompt(&self) -> &str {
         "Dispatch a self-contained task to a sub agent that runs in the background with its own context.\n\
@@ -90,15 +93,30 @@ impl Tool for SpawnAgent {
     }
 
     fn summary(&self, _args: &serde_json::Value, result: &ToolResult) -> String {
-        if result.is_error() { "派发子 agent 失败".into() } else { "派发子 agent".into() }
+        if result.is_error() {
+            "派发子 agent 失败".into()
+        } else {
+            "派发子 agent".into()
+        }
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        let a = match parse_tool_args::<SpawnAgentArgs>(args) { Ok(v) => v, Err(e) => return ToolResult::error(e) };
+        let a = match parse_tool_args::<SpawnAgentArgs>(args) {
+            Ok(v) => v,
+            Err(e) => return ToolResult::error(e),
+        };
         let ctrl = &self.control;
         // 名字标签先算好（a.name 随后被移进 spawn 调用）
-        let label = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(|n| format!("「{n}」"));
-        match ctrl.spawn_sub_agent(&ctx.ident.session_id, &a.task, a.tools, a.name).await {
+        let label = a
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(|n| format!("「{n}」"));
+        match ctrl
+            .spawn_sub_agent(&ctx.ident.session_id, &a.task, a.tools, a.name)
+            .await
+        {
             Ok(id) => {
                 let label = label.unwrap_or_else(|| id.clone());
                 ToolResult::ok(format!(
@@ -122,13 +140,17 @@ pub struct ForkCurrent {
 
 #[async_trait]
 impl Tool for ForkCurrent {
-    fn name(&self) -> &str { "fork_current" }
+    fn name(&self) -> &str {
+        "fork_current"
+    }
 
     fn description(&self) -> &str {
         "Fork the current task to a background sub agent (frees the foreground for new input)"
     }
 
-    fn input_schema(&self) -> serde_json::Value { schema_for::<ForkCurrentArgs>() }
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<ForkCurrentArgs>()
+    }
 
     fn prompt(&self) -> &str {
         "Fork your current work to a background sub agent and free yourself for new input.\n\
@@ -165,13 +187,17 @@ pub struct ReleaseAgent {
 
 #[async_trait]
 impl Tool for ReleaseAgent {
-    fn name(&self) -> &str { "release_agent" }
+    fn name(&self) -> &str {
+        "release_agent"
+    }
 
     fn description(&self) -> &str {
         "Permanently delete a sub agent (frees a slot in the agent pool)"
     }
 
-    fn input_schema(&self) -> serde_json::Value { schema_for::<ReleaseAgentArgs>() }
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<ReleaseAgentArgs>()
+    }
 
     fn prompt(&self) -> &str {
         "Permanently delete a sub agent and free its slot in the agent pool (limited to a few slots).\n\
@@ -185,9 +211,15 @@ impl Tool for ReleaseAgent {
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        let a = match parse_tool_args::<ReleaseAgentArgs>(args) { Ok(v) => v, Err(e) => return ToolResult::error(e) };
+        let a = match parse_tool_args::<ReleaseAgentArgs>(args) {
+            Ok(v) => v,
+            Err(e) => return ToolResult::error(e),
+        };
         let ctrl = &self.control;
-        match ctrl.release_sub_agent(&ctx.ident.session_id, &a.agent_id).await {
+        match ctrl
+            .release_sub_agent(&ctx.ident.session_id, &a.agent_id)
+            .await
+        {
             Ok(()) => ToolResult::ok(format!("Sub agent {} released.", a.agent_id)),
             Err(e) => ToolResult::error(e),
         }
@@ -211,7 +243,9 @@ pub struct SendToAgent {
 
 #[async_trait]
 impl Tool for SendToAgent {
-    fn name(&self) -> &str { "send_to_agent" }
+    fn name(&self) -> &str {
+        "send_to_agent"
+    }
 
     fn description(&self) -> &str {
         "Send a message to another agent: the main agent steers a sub agent (instruction read at \
@@ -219,7 +253,9 @@ impl Tool for SendToAgent {
          announces its completion"
     }
 
-    fn input_schema(&self) -> serde_json::Value { schema_for::<SendToAgentArgs>() }
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<SendToAgentArgs>()
+    }
 
     fn prompt(&self) -> &str {
         "Send a message to another agent in this session. Direction depends on who you are:\n\
@@ -232,14 +268,28 @@ impl Tool for SendToAgent {
     }
 
     fn summary(&self, args: &serde_json::Value, _result: &ToolResult) -> String {
-        let id = args.get("target_id").and_then(|v| v.as_str()).unwrap_or("?");
+        let id = args
+            .get("target_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("?");
         format!("发消息给 agent {id}")
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        let a = match parse_tool_args::<SendToAgentArgs>(args) { Ok(v) => v, Err(e) => return ToolResult::error(e) };
+        let a = match parse_tool_args::<SendToAgentArgs>(args) {
+            Ok(v) => v,
+            Err(e) => return ToolResult::error(e),
+        };
         let ctrl = &self.control;
-        match ctrl.send_message(&ctx.ident.session_id, &ctx.ident.agent_id, &a.target_id, &a.message).await {
+        match ctrl
+            .send_message(
+                &ctx.ident.session_id,
+                &ctx.ident.agent_id,
+                &a.target_id,
+                &a.message,
+            )
+            .await
+        {
             Ok(()) => ToolResult::ok(format!("Message queued for agent {}.", a.target_id)),
             Err(e) => ToolResult::error(e),
         }
@@ -254,8 +304,14 @@ pub fn register_agent_tools(
     reg: &mut crate::agent::tools::ToolRegistry,
     control: std::sync::Arc<dyn AgentControl>,
 ) {
-    reg.register(std::sync::Arc::new(SpawnAgent { control: control.clone() }));
-    reg.register(std::sync::Arc::new(ReleaseAgent { control: control.clone() }));
-    reg.register(std::sync::Arc::new(ForkCurrent { control: control.clone() }));
+    reg.register(std::sync::Arc::new(SpawnAgent {
+        control: control.clone(),
+    }));
+    reg.register(std::sync::Arc::new(ReleaseAgent {
+        control: control.clone(),
+    }));
+    reg.register(std::sync::Arc::new(ForkCurrent {
+        control: control.clone(),
+    }));
     reg.register(std::sync::Arc::new(SendToAgent { control }));
 }

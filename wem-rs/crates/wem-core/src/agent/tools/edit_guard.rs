@@ -1,7 +1,7 @@
 //! EditGuard — 编辑类工具（apply_patch / file_write）共用的守卫与回显
 //!
 //! 两件事只此一份，不留给第三份实现的机会：
-//! - 编辑前校验：文件已存在时须「本会话读过且 mtime 未变」，否则拒绝
+//! - 编辑前校验：文件已存在时须「本 agent 读过且 mtime 未变」，否则拒绝
 //!   （防覆盖用户手改；file_write 不再有绕过守卫的特殊地位）
 //! - 落盘后回带行级 diff（模型与 UI 都能看到确切改了什么）
 //!
@@ -13,7 +13,7 @@ use std::path::Path;
 
 use super::ToolContext;
 
-/// 编辑前校验：文件已存在时必须「本会话读过且 mtime 未变」——未读过或
+/// 编辑前校验：文件已存在时必须「本 agent 读过且 mtime 未变」——未读过或
 /// 被外部改过一律拒绝并要求先 file_read；文件不存在（新建）直接放行。
 pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result<(), String> {
     let Ok(meta) = tokio::fs::metadata(path).await else {
@@ -24,7 +24,7 @@ pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result
     };
     ctx.resources
         .file_tracker
-        .verify(&ctx.ident.session_id, path, mtime)
+        .verify(&ctx.ident.session_id, &ctx.ident.agent_id, path, mtime)
 }
 
 /// 落盘后记录 mtime（agent 知道文件当前状态，后续编辑不误报「被外部改过」）
@@ -34,7 +34,12 @@ pub(super) async fn touch_after_edit(ctx: &ToolContext, path: &Path) {
     {
         ctx.resources
             .file_tracker
-            .touch(&ctx.ident.session_id, path.to_path_buf(), mtime);
+            .touch(
+                &ctx.ident.session_id,
+                &ctx.ident.agent_id,
+                path.to_path_buf(),
+                mtime,
+            );
     }
 }
 

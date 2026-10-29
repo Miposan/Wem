@@ -1,7 +1,7 @@
 //! TaskOps — 长任务控制面（02 阶段七）
 //!
 //! 三个动作覆盖三种长任务（后台命令 / 持久进程 / 子 agent）：
-//! - task_list     列出本会话的长任务（统一登记表）
+//! - task_list     列出本 agent 的长任务（统一登记表）
 //! - task_output   读某个任务的输出（后台命令=落盘文件续读；进程=缓冲快照；子 agent=存档尾部）
 //! - task_terminate 终止某个任务（任务自己的令牌/进程句柄，不动别的）
 
@@ -31,7 +31,7 @@ struct TaskListArgs {}
 impl Tool for TaskList {
     fn name(&self) -> &str { "task_list" }
     fn description(&self) -> &str {
-        "List this session's long-running tasks (background commands, persistent processes, \
+        "List this agent's long-running tasks (background commands, persistent processes, \
          sub agents) with status and output hints"
     }
     fn input_schema(&self) -> Value { schema_for::<TaskListArgs>() }
@@ -50,7 +50,7 @@ impl Tool for TaskList {
     fn is_concurrency_safe(&self, _: &Value) -> bool { true }
 
     async fn execute(&self, _args: Value, ctx: &ToolContext) -> ToolResult {
-        let tasks = registry(ctx).list(&ctx.ident.session_id);
+        let tasks = registry(ctx).list_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id);
         if tasks.is_empty() {
             return ToolResult::ok("No long-running tasks.");
         }
@@ -127,7 +127,11 @@ impl Tool for TaskOutput {
             Ok(a) => a,
             Err(e) => return ToolResult::error(e),
         };
-        let Some(task) = registry(ctx).find(&ctx.ident.session_id, &a.task_id) else {
+        let Some(task) = registry(ctx).find_for_agent(
+            &ctx.ident.session_id,
+            &ctx.ident.agent_id,
+            &a.task_id,
+        ) else {
             return ToolResult::soft_error(format!("任务 {} 不存在（用 task_list 查）", a.task_id));
         };
         // 统一读法：登记行自带的输出源（创建时声明），不按种类分派——
@@ -182,7 +186,11 @@ impl Tool for TaskTerminate {
             Ok(a) => a,
             Err(e) => return ToolResult::error(e),
         };
-        let Some(task) = registry(ctx).find(&ctx.ident.session_id, &a.task_id) else {
+        let Some(task) = registry(ctx).find_for_agent(
+            &ctx.ident.session_id,
+            &ctx.ident.agent_id,
+            &a.task_id,
+        ) else {
             return ToolResult::soft_error(format!("任务 {} 不存在（用 task_list 查）", a.task_id));
         };
         if task.status.is_terminal() {

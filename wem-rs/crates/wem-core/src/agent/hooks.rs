@@ -1,6 +1,6 @@
 //! 生命周期 Hooks —— 对标 Claude Code 的 registeredHooks
 //!
-//! 协议（06-tools-and-permissions.md 设计一，已实施）：
+//! 协议：
 //! - stdin 喂完整 payload：{"event", "session_id", "cwd", "tool", "tool_input", "tool_result"?}
 //! - 退出码三级：0 = 放行；1 = 给用户看的错误（显示不阻断）；2 = 给模型的阻塞错误
 //! - stdout 以 `{` 开头时尝试 JSON 决策：
@@ -33,7 +33,11 @@ pub struct HookOutcome {
 impl HookOutcome {
     /// 放行（无输出）
     pub fn pass() -> Self {
-        Self { decision: HookDecision::Pass, output: None, additional_context: None }
+        Self {
+            decision: HookDecision::Pass,
+            output: None,
+            additional_context: None,
+        }
     }
 }
 
@@ -64,7 +68,9 @@ impl HookEngine {
     }
 
     pub fn empty() -> Self {
-        Self { by_event: HashMap::new() }
+        Self {
+            by_event: HashMap::new(),
+        }
     }
 
     /// 该事件是否配置了 hook（Stop 等路径避免无谓构造 payload）
@@ -89,9 +95,10 @@ impl HookEngine {
         let mut ask: Option<String> = None;
         for h in hooks {
             if let (Some(m), Some(tn)) = (&h.matcher, tool_name)
-                && !glob_match(m, tn) {
-                    continue;
-                }
+                && !glob_match(m, tn)
+            {
+                continue;
+            }
             match run_hook(&h.command, payload).await {
                 Ok(outcome) => {
                     match outcome.decision {
@@ -186,7 +193,8 @@ fn classify_output(stdout: &str, code: Option<i32>) -> HookOutcome {
             // 0 或其他：stdout 以 { 开头尝试 JSON 决策
             let mut outcome = HookOutcome {
                 decision: HookDecision::Pass,
-                output: (!stdout.is_empty() && !stdout.starts_with('{')).then(|| stdout.to_string()),
+                output: (!stdout.is_empty() && !stdout.starts_with('{'))
+                    .then(|| stdout.to_string()),
                 additional_context: None,
             };
             if stdout.starts_with('{')
@@ -243,7 +251,10 @@ mod tests {
             other => panic!("应 Block: {other:?}"),
         }
         // exit 1 → 放行（显示不阻断）
-        assert!(matches!(classify_output("warn", Some(1)).decision, HookDecision::Pass));
+        assert!(matches!(
+            classify_output("warn", Some(1)).decision,
+            HookDecision::Pass
+        ));
 
         // exit 0 + stdout JSON decision=block
         let out = classify_output(r#"{"decision":"block","reason":"no"}"#, Some(0));
@@ -281,6 +292,9 @@ mod tests {
         let out = run_hook(cmd, &serde_json::json!({})).await.unwrap();
         assert!(matches!(out.decision, HookDecision::Pass), "超时按放行");
         // 不应真的等满 30s（10s 超时 + 宽限）
-        assert!(started.elapsed() < std::time::Duration::from_secs(20), "超时应生效");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "超时应生效"
+        );
     }
 }

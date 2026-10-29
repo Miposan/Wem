@@ -2,7 +2,7 @@
 //!
 //! 分层：⓪ step 边界应用（后台压缩就绪结果）
 //!      ① 静态基底（prompt 模板 + 工具说明 + 初始环境快照）
-//!      ② 注入区（环境更新 / hook——状态类信息，不落流，现采现合）
+//!      ② 注入区（环境更新 / hook——状态类信息，不写日志，现采现合）
 //!      ③ 预算预判（hard 线同步兜底压缩——永远不带超限上下文调 LLM）
 //!      ④ 计量（全量重估 + 按来源分账）
 //!
@@ -12,9 +12,9 @@
 use wem_protocol::message::{ContextMessage, Message, Role};
 use wem_protocol::session::MessageSource;
 
-use super::{AssembledContext, AssembleRequest, ContextManager};
-use crate::agent::sessions::events::SessionEvent;
+use super::{AssembleRequest, AssembledContext, ContextManager};
 use crate::agent::sessions::MAIN_ACTOR;
+use crate::agent::sessions::events::SessionEvent;
 
 pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> AssembledContext {
     let AssembleRequest {
@@ -33,11 +33,14 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
     let mut compact_applied = false;
     if let Some(outcome) = cm.take_pending_compact() {
         if cm.apply_compact_to_window(&outcome) {
-            persist(MAIN_ACTOR, SessionEvent::CompactBoundary {
-                agent_id: None,
-                summary: outcome.summary.clone(),
-                retained_tail: outcome.retained_tail.clone(),
-            });
+            persist(
+                MAIN_ACTOR,
+                SessionEvent::CompactBoundary {
+                    agent_id: None,
+                    summary: outcome.summary.clone(),
+                    retained_tail: outcome.retained_tail.clone(),
+                },
+            );
             compact_applied = true;
         } else {
             tracing::warn!(
@@ -51,7 +54,11 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
     // 压缩需要 provider；模型未注册（None）时跳过压缩，其余照常组装
     if let Some(provider) = provider.as_ref() {
         loop {
-            let estimated: u32 = cm.window().iter().map(|m| super::estimate_tokens(std::slice::from_ref(m))).sum();
+            let estimated: u32 = cm
+                .window()
+                .iter()
+                .map(|m| super::estimate_tokens(std::slice::from_ref(m)))
+                .sum();
             let threshold = (cm.max_context_tokens() as f32 * cm.policy().compact_threshold) as u32;
             if estimated <= threshold {
                 break;
@@ -59,7 +66,9 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
             let before = cm.window().len();
             // 压缩失败（消息太少/摘要失败/超时）：保持现状带现状走——
             // 下面的 after >= before 检查兜底防死循环
-            let _ = cm.compact(MAIN_ACTOR, provider.as_ref(), &model, &persist).await;
+            let _ = cm
+                .compact(MAIN_ACTOR, provider.as_ref(), &model, &persist)
+                .await;
             if cm.window().len() >= before {
                 break; // 压缩无进展：带现状走，避免死循环
             }
@@ -68,7 +77,7 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
 
     // ── ①② 环境层 + 注入区 ────────────────────────────────────────
     // 环境：首次组装 → 快照进 system 静态尾部（缓存友好）；
-    // 变化 → 注入区（ViewedMessage{source:Environment}，不落流——
+    // 变化 → 注入区（ViewedMessage{source:Environment}，不写日志——
     // 环境是当前状态不是历史事实，旧值没有理由占账本）
     let mut environment_section = String::new();
     let mut inject: Vec<Message> = Vec::new();
@@ -137,5 +146,8 @@ fn project(message: Message) -> ContextMessage {
         MessageSource::System => Role::System,
         _ => Role::User,
     };
-    ContextMessage { role, content: message.content }
+    ContextMessage {
+        role,
+        content: message.content,
+    }
 }

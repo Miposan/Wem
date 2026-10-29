@@ -51,7 +51,7 @@ pub trait AskSink: Send + Sync {
 }
 
 /// 快照出口（编辑工具落盘前调用）：把目标文件原文存入本轮编辑快照点
-///（撤销的数据层，见 05-edit-trust 设计二）。同一轮内同一文件只存一次；
+///（撤销的数据层）。同一轮内同一文件只存一次；
 /// 实现归 runtime（会话数据目录的 SnapshotStore）——工具域零存储知识
 pub type SnapshotSink = Arc<dyn Fn(&std::path::Path) + Send + Sync>;
 
@@ -84,7 +84,7 @@ pub struct ToolContext {
 
 impl ToolContext {
     /// 给人看：工具执行中的进度（「编译 50%」「端口就绪」）。
-    /// 不进上下文、不限次数——UI 实时显示，不占模型窗口（02 第七章）
+    /// 不进上下文、不限次数——UI 实时显示，不占模型窗口
     pub fn emit(&self, text: impl Into<String>) {
         let _ = self.progress.send(AgentEvent::ToolProgress {
             call_id: self.ident.call_id.clone(),
@@ -98,6 +98,7 @@ impl ToolContext {
     pub fn notify_model(&self, text: impl Into<String>) {
         self.resources.tasks.notify(crate::agent::tasks::Notice {
             session_id: self.ident.session_id.clone(),
+            target_agent_id: Some(self.ident.agent_id.clone()),
             text: text.into(),
             scheduled: false,
             source: wem_protocol::session::MessageSource::Notice,

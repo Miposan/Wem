@@ -1,6 +1,6 @@
 //! TaskRegistry — 按会话组织的实体登记表 + 出生通道 + 统一通知通道
 //!
-//! 实体生命周期管理的唯一家（02 第六章「出生通道」）：工具只声明生什么
+//! 实体生命周期管理的唯一家：工具只声明生什么
 //! （spawn），登记、落库、任务令牌、终态防护（CAS）、通知、淘汰全在这里。
 //! settle 只在 Running 时生效——任何迟到的写（如被终止进程的退出 watcher）
 //! 都覆盖不了先到的终态，竞态从数据层防住，不靠调用方小心。
@@ -36,11 +36,13 @@ impl TaskKind {
 #[derive(Debug, Clone)]
 pub enum TaskStatus {
     Running,
-    /// 子 agent 待机：一轮干完、活着、随时能再派（02 持久性工具章）。
+    /// 子 agent 待机：一轮干完、活着、随时能再派。
     /// 不是终态——task_list 里模型看到 idle 知道这个子 agent 还能用
     Idle,
     /// 自然结束（exit 为 None = 被信号杀死或无法取码）
-    Done { exit: Option<i32> },
+    Done {
+        exit: Option<i32>,
+    },
     Failed(String),
     Cancelled,
 }
@@ -82,6 +84,8 @@ pub trait TaskOutputSource: Send + Sync {
 /// 一条登记行
 pub struct TaskRecord {
     pub id: String,
+    /// 发起/拥有这个执行单元的 agent；子 agent 任务归主 agent 所有
+    pub agent_id: String,
     pub kind: TaskKind,
     /// 展示名字（子 agent 由主 agent 命名；命令 / 进程为空）。task_list 与
     /// task_output / task_terminate 的寻址都接受它（空 = 无名，只认 id）
@@ -104,6 +108,8 @@ pub type OutputSourceFor = Arc<dyn Fn(&str) -> Arc<dyn TaskOutputSource> + Send 
 
 /// 出生说明：登记行的内容。监视与终态由持 guard 的一方报。
 pub struct TaskSpawn {
+    /// 发起/拥有这个执行单元的 agent
+    pub agent_id: String,
     pub kind: TaskKind,
     /// 展示名字（子 agent 用；命令 / 进程留空）
     pub name: String,
@@ -122,6 +128,7 @@ pub struct TaskGuard {
     pub id: String,
     registry: Arc<TaskRegistry>,
     session_id: String,
+    agent_id: String,
 }
 
 impl TaskGuard {
@@ -137,6 +144,7 @@ impl TaskGuard {
         if self.settle(status) {
             self.registry.notify(Notice {
                 session_id: self.session_id.clone(),
+                target_agent_id: Some(self.agent_id.clone()),
                 text: notice,
                 // 自发型：受唤醒预算管（定时器等约定型不经过这里）
                 scheduled: false,
@@ -149,6 +157,10 @@ impl TaskGuard {
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
+
+    pub fn agent_id(&self) -> &str {
+        &self.agent_id
+    }
 }
 
 /// 统一通知（tasks/tools/timer 的生产者 → 注入监听循环）。
@@ -157,12 +169,14 @@ impl TaskGuard {
 /// （预算不管）与自发型（预算管）
 pub struct Notice {
     pub session_id: String,
+    /// 通知目标 agent；None 表示主 agent
+    pub target_agent_id: Option<String>,
     pub text: String,
     pub scheduled: bool,
     pub source: wem_protocol::session::MessageSource,
 }
 
-/// 统一登记表：session_id → 该会话的全部实体。
+/// 统一登记表：session_id → 该会话的全部实体；实体行记录所属 agent。
 /// 出生走 spawn（工具侧的唯一入口）；register 仅限框架内部
 /// （子 agent 的出生与再次派活在会话域，直接操作）
 pub struct TaskRegistry {
@@ -218,18 +232,32 @@ impl TaskRegistry {
 
     /// 指定 id 的出生（进程用 pid、子 agent 用自己的 agent_id——
     /// 登记行 id 与实体的自然句柄一致，task_output/task_terminate 不用翻译）
-    pub fn spawn_with_id(self: Arc<Self>, session_id: &str, id: &str, spec: TaskSpawn) -> TaskGuard {
-        self.register(session_id, TaskRecord {
+    pub fn spawn_with_id(
+        self: Arc<Self>,
+        session_id: &str,
+        id: &str,
+        spec: TaskSpawn,
+    ) -> TaskGuard {
+        self.register(
+            session_id,
+            TaskRecord {
+                id: id.to_string(),
+                agent_id: spec.agent_id.clone(),
+                kind: spec.kind,
+                name: spec.name,
+                summary: spec.summary,
+                status: TaskStatus::Running,
+                output: spec.output.map(|f| f(id)),
+                stop: spec.stop,
+                started_at: crate::util::now_iso(),
+            },
+        );
+        TaskGuard {
             id: id.to_string(),
-            kind: spec.kind,
-            name: spec.name,
-            summary: spec.summary,
-            status: TaskStatus::Running,
-            output: spec.output.map(|f| f(id)),
-            stop: spec.stop,
-            started_at: crate::util::now_iso(),
-        });
-        TaskGuard { id: id.to_string(), registry: self, session_id: session_id.to_string() }
+            registry: self,
+            session_id: session_id.to_string(),
+            agent_id: spec.agent_id,
+        }
     }
 
     /// 名字是否已被本会话的某个任务占用（子 agent 命名唯一性判定用；
@@ -248,9 +276,7 @@ impl TaskRegistry {
     /// 框架内部入口：子 agent 的出生在会话域；工具侧走 spawn
     pub(crate) fn register(&self, session_id: &str, record: TaskRecord) {
         let id = record.id.clone();
-        let mut tasks = self.sessions
-            .entry(session_id.to_string())
-            .or_default();
+        let mut tasks = self.sessions.entry(session_id.to_string()).or_default();
         tasks.value_mut().retain(|r| r.id != id);
         tasks.value_mut().push(Arc::new(record));
         drop(tasks);
@@ -263,7 +289,9 @@ impl TaskRegistry {
     pub fn settle(&self, session_id: &str, task_id: &str, status: TaskStatus) -> bool {
         if let Some(mut tasks) = self.sessions.get_mut(session_id) {
             let v = tasks.value_mut();
-            let Some(idx) = v.iter().position(|r| r.id == task_id) else { return false };
+            let Some(idx) = v.iter().position(|r| r.id == task_id) else {
+                return false;
+            };
             if v[idx].status.is_terminal() {
                 return false;
             }
@@ -271,6 +299,7 @@ impl TaskRegistry {
             // Arc 行不可原地改（可能共享中），替换为新行
             let row = TaskRecord {
                 id: v[idx].id.clone(),
+                agent_id: v[idx].agent_id.clone(),
                 kind: v[idx].kind,
                 name: v[idx].name.clone(),
                 summary: v[idx].summary.clone(),
@@ -300,12 +329,15 @@ impl TaskRegistry {
     pub fn rearm(&self, session_id: &str, task_id: &str, summary: String) -> bool {
         if let Some(mut tasks) = self.sessions.get_mut(session_id) {
             let v = tasks.value_mut();
-            let Some(idx) = v.iter().position(|r| r.id == task_id) else { return false };
+            let Some(idx) = v.iter().position(|r| r.id == task_id) else {
+                return false;
+            };
             if v[idx].status.is_terminal() {
                 return false;
             }
             let row = TaskRecord {
                 id: v[idx].id.clone(),
+                agent_id: v[idx].agent_id.clone(),
                 kind: v[idx].kind,
                 name: v[idx].name.clone(),
                 summary,
@@ -337,6 +369,17 @@ impl TaskRegistry {
         rows.iter().find(|r| r.name == needle).cloned()
     }
 
+    /// 只查某个 agent 拥有的执行单元。
+    pub fn find_for_agent(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        needle: &str,
+    ) -> Option<Arc<TaskRecord>> {
+        self.find(session_id, needle)
+            .filter(|task| task.agent_id == agent_id)
+    }
+
     /// 本会话的任务清单（running 在前，其余按启动时间倒序；Arc 共享）
     pub fn list(&self, session_id: &str) -> Vec<Arc<TaskRecord>> {
         let mut all: Vec<Arc<TaskRecord>> = self
@@ -353,11 +396,23 @@ impl TaskRegistry {
         all
     }
 
+    /// 只列某个 agent 拥有的执行单元。
+    pub fn list_for_agent(&self, session_id: &str, agent_id: &str) -> Vec<Arc<TaskRecord>> {
+        self.list(session_id)
+            .into_iter()
+            .filter(|task| task.agent_id == agent_id)
+            .collect()
+    }
+
     /// 淘汰终态登记行：Running 全保留；终态行按 started_at 保留最近 keep 条。
     /// 返回被淘汰的行（调用方清理关联资源，如后台命令的输出文件）
     pub fn prune(&self, session_id: &str, keep: usize) -> Vec<Arc<TaskRecord>> {
-        let Some(mut tasks) = self.sessions.get_mut(session_id) else { return Vec::new() };
-        let mut terminal: Vec<Arc<TaskRecord>> = tasks.value().iter()
+        let Some(mut tasks) = self.sessions.get_mut(session_id) else {
+            return Vec::new();
+        };
+        let mut terminal: Vec<Arc<TaskRecord>> = tasks
+            .value()
+            .iter()
             .filter(|r| r.status.is_terminal())
             .cloned()
             .collect();
@@ -389,10 +444,15 @@ mod tests {
     fn rec(id: &str, started: &str, running: bool) -> TaskRecord {
         TaskRecord {
             id: id.to_string(),
+            agent_id: "main".into(),
             kind: TaskKind::BackgroundCommand,
             name: String::new(),
             summary: format!("cmd {id}"),
-            status: if running { TaskStatus::Running } else { TaskStatus::Done { exit: Some(0) } },
+            status: if running {
+                TaskStatus::Running
+            } else {
+                TaskStatus::Done { exit: Some(0) }
+            },
             output: None,
             stop: None,
             started_at: started.to_string(),
@@ -411,8 +471,26 @@ mod tests {
         assert_eq!(list[0].id, "b"); // running 在前
 
         assert!(reg.settle("s", "b", TaskStatus::Failed("boom".into())));
-        assert!(matches!(reg.find("s", "b").unwrap().status, TaskStatus::Failed(_)));
+        assert!(matches!(
+            reg.find("s", "b").unwrap().status,
+            TaskStatus::Failed(_)
+        ));
         assert!(reg.find("s", "nope").is_none());
+    }
+
+    #[test]
+    fn task_owner_filters_list_and_find() {
+        let reg = TaskRegistry::new();
+        reg.register("s", rec("main-task", "10:00", true));
+        let mut sub_task = rec("sub-task", "10:01", true);
+        sub_task.agent_id = "sub-1".into();
+        reg.register("s", sub_task);
+
+        let sub_tasks = reg.list_for_agent("s", "sub-1");
+        assert_eq!(sub_tasks.len(), 1);
+        assert_eq!(sub_tasks[0].id, "sub-task");
+        assert!(reg.find_for_agent("s", "sub-1", "sub-task").is_some());
+        assert!(reg.find_for_agent("s", "main", "sub-task").is_none());
     }
 
     /// CAS：先到的终态不被迟到的写覆盖（被终止进程的退出 watcher 竞态）
@@ -424,7 +502,10 @@ mod tests {
         reg.settle("s", "a", TaskStatus::Cancelled);
         // 退出 watcher 迟到：想写 Done——必须被拒
         reg.settle("s", "a", TaskStatus::Done { exit: Some(0) });
-        assert!(matches!(reg.find("s", "a").unwrap().status, TaskStatus::Cancelled));
+        assert!(matches!(
+            reg.find("s", "a").unwrap().status,
+            TaskStatus::Cancelled
+        ));
     }
 
     /// 出生通道：spawn 发 guard（登记 + 令牌），finish 落定，terminate 幂等
@@ -432,25 +513,33 @@ mod tests {
     async fn spawn_guard_finish_cycle() {
         let reg = Arc::new(TaskRegistry::new());
         let mut rx = reg.take_receiver().await.unwrap();
-        let guard = reg.clone().spawn("s1", TaskSpawn {
-            kind: TaskKind::BackgroundCommand,
-            name: String::new(),
-            summary: "cargo build".into(),
-            output: None,
-            stop: None,
-        });
+        let guard = reg.clone().spawn(
+            "s1",
+            TaskSpawn {
+                agent_id: "main".into(),
+                kind: TaskKind::BackgroundCommand,
+                name: String::new(),
+                summary: "cargo build".into(),
+                output: None,
+                stop: None,
+            },
+        );
         // 出生即登记
         assert_eq!(reg.list("s1")[0].summary, "cargo build");
         // 通知通道连通
         let guard_id = guard.id.clone();
         guard.finish(TaskStatus::Done { exit: Some(0) }, "build ok".into());
         let got = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-            .await.expect("通知应到达").expect("通道开");
+            .await
+            .expect("通知应到达")
+            .expect("通道开");
         assert_eq!(got.text, "build ok");
         assert!(!got.scheduled);
-        assert!(matches!(reg.find("s1", &guard_id).unwrap().status, TaskStatus::Done { .. }));
+        assert!(matches!(
+            reg.find("s1", &guard_id).unwrap().status,
+            TaskStatus::Done { .. }
+        ));
     }
-
 
     /// 停止入口：创建时声明，tool 统一调用（这里验证约定：stop 一次返回
     /// true，实体自报已停则 false——由创建者的实现保证幂等）
@@ -466,13 +555,17 @@ mod tests {
         }
         let hits = Arc::new(AtomicUsize::new(0));
         let reg = Arc::new(TaskRegistry::new());
-        reg.clone().spawn("s", TaskSpawn {
-            kind: TaskKind::Process,
-            name: String::new(),
-            summary: "x".into(),
-            output: None,
-            stop: Some(Arc::new(Counting(hits.clone()))),
-        });
+        reg.clone().spawn(
+            "s",
+            TaskSpawn {
+                agent_id: "main".into(),
+                kind: TaskKind::Process,
+                name: String::new(),
+                summary: "x".into(),
+                output: None,
+                stop: Some(Arc::new(Counting(hits.clone()))),
+            },
+        );
         let row = reg.find("s", &reg.list("s")[0].id).unwrap();
         let stop = row.stop.clone().expect("停止入口应登记");
         assert!(stop.stop().await, "首次停止生效");

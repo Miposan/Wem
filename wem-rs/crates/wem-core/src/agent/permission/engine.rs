@@ -8,10 +8,10 @@
 
 use std::path::{Path, PathBuf};
 
-use wem_protocol::permission::{Behavior, PermissionRule, RuleSource, RuleValue};
 use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason, RuleUpdate};
+use wem_protocol::permission::{Behavior, PermissionRule, RuleSource, RuleValue};
 
-use super::config::{global_config_path, project_config_path, LoadedRule, PermissionConfig};
+use super::config::{LoadedRule, PermissionConfig, global_config_path, project_config_path};
 use super::rule::{command_matches, path_matches};
 use super::safety::check_path_safety;
 use crate::agent::tools::ToolVerdict;
@@ -177,7 +177,9 @@ impl PermissionEngine {
         loaded.extend(global.to_rules(RuleSource::Global));
         loaded.extend(project.to_rules(RuleSource::Project));
 
-        Self { rules: RuleSet::from_loaded(loaded) }
+        Self {
+            rules: RuleSet::from_loaded(loaded),
+        }
     }
 
     /// 用显式配置构造（测试 / 注入用）
@@ -216,7 +218,7 @@ impl PermissionEngine {
             };
         }
 
-        // 3. session allow 豁免（06 设计三的定序）：allow 压在 ask 与危险路径
+        // 3. session allow 豁免：allow 压在 ask 与危险路径
         // 之前——只认 Session 层（Global/Project 的 allow 加载时已丢弃：bypass
         // 下无意义）。用户对某命令/某路径「以后都允许」一次，本会话不再打扰
         if let Some(rule) = self
@@ -248,13 +250,12 @@ impl PermissionEngine {
             if let Some(reason) = check_path_safety(path) {
                 return Decision::Ask {
                     message: format!("⚠ 危险路径，需手动确认：{}", reason),
-                    reason: DecisionReason::SafetyCheck { reason: reason.to_string() },
+                    reason: DecisionReason::SafetyCheck {
+                        reason: reason.to_string(),
+                    },
                     suggestions: vec![RuleUpdate::AddRules {
                         destination: RuleSource::Session,
-                        rules: vec![RuleValue::with_content(
-                            call.name,
-                            path.to_string_lossy(),
-                        )],
+                        rules: vec![RuleValue::with_content(call.name, path.to_string_lossy())],
                         behavior: Behavior::Allow,
                     }],
                 };
@@ -269,7 +270,10 @@ impl PermissionEngine {
                 value: RuleValue::with_content(call.name, allow_key),
             };
             if matcher.matches(&allow_rule)
-                && self.rules.find_match(&matcher, Behavior::Allow).is_some_and(|r| r.value == allow_rule.value)
+                && self
+                    .rules
+                    .find_match(&matcher, Behavior::Allow)
+                    .is_some_and(|r| r.value == allow_rule.value)
             {
                 return Decision::Allow {
                     reason: DecisionReason::Rule { rule: allow_rule },
@@ -277,7 +281,9 @@ impl PermissionEngine {
             }
             return Decision::Ask {
                 message: format!("⚠ 危险命令，需确认：{reason}"),
-                reason: DecisionReason::SafetyCheck { reason: reason.clone() },
+                reason: DecisionReason::SafetyCheck {
+                    reason: reason.clone(),
+                },
                 suggestions: vec![RuleUpdate::AddRules {
                     destination: RuleSource::Session,
                     rules: vec![RuleValue::with_content(call.name, allow_key)],
@@ -287,7 +293,9 @@ impl PermissionEngine {
         }
 
         // 8. 未命中任何拦截 → 放行（缺省放行：规则表达一切，无模式开关）
-        Decision::Allow { reason: DecisionReason::Default }
+        Decision::Allow {
+            reason: DecisionReason::Default,
+        }
     }
 
     /// 应用用户审批决定（弹窗选择）。
@@ -300,9 +308,7 @@ impl PermissionEngine {
             ApprovalDecision::AllowAlways { rule } => {
                 self.rules.add_session(rule.clone(), Behavior::Allow);
             }
-            ApprovalDecision::AllowOnce | ApprovalDecision::Deny => {
-                /* 不落规则 */
-            }
+            ApprovalDecision::AllowOnce | ApprovalDecision::Deny => { /* 不落规则 */ }
         }
     }
 
@@ -310,14 +316,22 @@ impl PermissionEngine {
     /// 注：Session 规则即时生效；Global/Project 落盘为 P2（规则管理 UI）
     pub fn apply_rule_update(&mut self, update: &RuleUpdate) {
         match update {
-            RuleUpdate::AddRules { destination, rules, behavior } => {
+            RuleUpdate::AddRules {
+                destination,
+                rules,
+                behavior,
+            } => {
                 if *destination == RuleSource::Session {
                     for r in rules {
                         self.rules.add_session(r.clone(), *behavior);
                     }
                 }
             }
-            RuleUpdate::RemoveRules { destination, rules, behavior } => {
+            RuleUpdate::RemoveRules {
+                destination,
+                rules,
+                behavior,
+            } => {
                 if *destination == RuleSource::Session {
                     for r in rules {
                         self.rules.remove(RuleSource::Session, r, *behavior);
@@ -338,11 +352,25 @@ mod tests {
     fn list_rules_order_deny_ask_allow() {
         // list 输出：deny、ask、allow 组依次；组内 Session > Project > Global
         let mut set = RuleSet::from_loaded(vec![
-            LoadedRule { source: RuleSource::Global, behavior: Behavior::Ask, value: RuleValue::tool("shell_exec") },
-            LoadedRule { source: RuleSource::Project, behavior: Behavior::Deny, value: RuleValue::tool("file_write") },
+            LoadedRule {
+                source: RuleSource::Global,
+                behavior: Behavior::Ask,
+                value: RuleValue::tool("shell_exec"),
+            },
+            LoadedRule {
+                source: RuleSource::Project,
+                behavior: Behavior::Deny,
+                value: RuleValue::tool("file_write"),
+            },
         ]);
-        set.add_session(RuleValue::with_content("shell_exec", "rm -rf:*"), Behavior::Deny);
-        set.add_session(RuleValue::with_content("shell_exec", "git push:*"), Behavior::Allow);
+        set.add_session(
+            RuleValue::with_content("shell_exec", "rm -rf:*"),
+            Behavior::Deny,
+        );
+        set.add_session(
+            RuleValue::with_content("shell_exec", "git push:*"),
+            Behavior::Allow,
+        );
         let engine = PermissionEngine::with_config(set);
 
         let rules = engine.list_rules();
@@ -405,7 +433,9 @@ mod tests {
         // 即使落了 tool-wide allow 规则，Forbid 仍拒绝（硬阻断）
         rules.add_session(RuleValue::tool("shell_exec"), Behavior::Allow);
         let mut eng = PermissionEngine::with_config(rules);
-        let v = Some(ToolVerdict::Forbid { reason: "禁止".into() });
+        let v = Some(ToolVerdict::Forbid {
+            reason: "禁止".into(),
+        });
         assert!(matches!(
             eng.check(&call_bash("anything", v)),
             Decision::Deny { .. }
@@ -436,7 +466,7 @@ mod tests {
             Decision::Ask { .. }
         ));
         // 4. allow 豁免不碰 deny（红线在链首）；ask 与危险路径则被 session
-        // allow 豁免（设计三定序——见下一个测试）
+        // allow 豁免定序（见下一个测试）
         eng.apply_rule_update(&RuleUpdate::AddRules {
             destination: RuleSource::Session,
             rules: vec![RuleValue::with_content("shell_exec", "rm -rf:*")],
@@ -448,7 +478,7 @@ mod tests {
         ));
     }
 
-    /// 设计三定序：session allow 压在 ask 规则与危险路径之前——
+    /// 定序：session allow 压在 ask 规则与危险路径之前——
     /// 用户「以后都允许」一次，本会话同类调用不再弹窗；建议精确到
     /// 本次调用的目标（命令整条 / 命中路径）
     #[test]
@@ -513,7 +543,10 @@ mod tests {
         ));
         // 多路径：任何一条命中即问
         assert!(matches!(
-            eng.check(&call_read(&[PathBuf::from("src/main.rs"), PathBuf::from(".wem/permissions.json")])),
+            eng.check(&call_read(&[
+                PathBuf::from("src/main.rs"),
+                PathBuf::from(".wem/permissions.json")
+            ])),
             Decision::Ask { .. }
         ));
     }
@@ -531,12 +564,18 @@ mod tests {
     #[test]
     fn ask_rules_still_intercept_in_bypass() {
         let mut eng = PermissionEngine::with_config(RuleSet::default());
-        assert!(matches!(eng.check(&call_bash("npm run dev", None)), Decision::Allow { .. }));
+        assert!(matches!(
+            eng.check(&call_bash("npm run dev", None)),
+            Decision::Allow { .. }
+        ));
         eng.apply_rule_update(&RuleUpdate::AddRules {
             destination: RuleSource::Session,
             rules: vec![RuleValue::with_content("shell_exec", "npm run:*")],
             behavior: Behavior::Ask,
         });
-        assert!(matches!(eng.check(&call_bash("npm run dev", None)), Decision::Ask { .. }));
+        assert!(matches!(
+            eng.check(&call_bash("npm run dev", None)),
+            Decision::Ask { .. }
+        ));
     }
 }

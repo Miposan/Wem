@@ -41,7 +41,7 @@ AgentRuntime 是一个 agent 的**执行体**：agent 干活时，由它承载�
 flowchart TB
     rt["AgentRuntime（执行实体：跨轮运行状态 + 待投递队列）"]
     lp["AgentLoop.run()"]
-    sm["stream_model_response()<br/>流式解析，边收边拼 PendingToolCall（文本/思考直接广播）"]
+    sm["generate_model_output()<br/>流式解析，边收边拼 PendingToolCall（文本/思考直接广播）"]
     mo["ModelOutput"]
     ex["execute_tools()（tool_executor）"]
     fin["落库、查队列、落定"]
@@ -59,7 +59,7 @@ flowchart TB
 flowchart TB
     deliver["deliver 收下消息<br/>空闲：换新取消令牌、run_generation 加一、起一轮并置 Running<br/>忙：只入队，等 step 边界"]
     prep["PreparingStep<br/>prepare_step()：读配置、定路由、组装上下文"]
-    stream["StreamingModel<br/>stream_model_response()：收流、拼 PendingToolCall"]
+    stream["GeneratingModel<br/>generate_model_output()：收流、拼 PendingToolCall"]
     tools["ExecutingTools<br/>判定 → 执行 → 落库，广播 LoopEnd"]
     check{"「等本轮结束」<br/>队列非空？"}
     done["Completed<br/>RunSettled → 收尾回 Idle"]
@@ -84,7 +84,7 @@ flowchart TB
 
 产出一个 StepInput：模型、端点、system、消息列表、工具定义。这个结构在每步组装时定格——同一步里组装计量和实际请求对着同一个端点，热重载落在中途时不会错位。
 
-**第 3 步：stream_model_response。** 调 provider 的 stream()，收三种流式事件：文本增量（立即广播 TextDelta，UI 实时渲染）、思考链（Thinking 事件）、工具调用（跨多个 delta 拼参数 JSON，结束后广播 ToolCallBegin）。网络失败走重试（指数退避，重试策略在 retry.rs），带 usage 校准上下文计量。
+**第 3 步：generate_model_output。** 调 provider 的 stream_generation()，收三种生成事件：文本增量（立即广播 TextDelta，UI 实时渲染）、思考链（Thinking 事件）、工具调用（跨多个 delta 拼参数 JSON，结束后广播 ToolCallBegin）。网络失败走重试（指数退避，重试策略在 retry.rs），带 usage 校准上下文计量。
 
 **第 4 步：没有工具调用，检查队列。** 模型给了纯文本回答，先落库；「等本轮结束」档若排着条目，按序取出来继续跑（模型看到新输入接着干）；队列为空才落定——phase 转 Completed、发 RunSettled，这一轮到此为止。
 
@@ -106,7 +106,7 @@ flowchart TB
     - **StepInput** —— 每步发给模型的东西。模型路由、上下文（组装产物）在采样前收进它，消费即弃。
     - **ModelOutput** —— 模型回来的东西。一次采样解析后的产物：文本回复、思考链、工具调用列表、token 用量。
     - **PendingToolCall** —— 流式响应里累积中的工具调用。参数跨多个 delta 到达，按 tool_use_id 分槽拼接，拼完才可执行。
-    - **Phase** —— loop 内每步的阶段标记，取值 Initializing / PreparingStep / StreamingModel / ExecutingTools 加三个终态。它广播给客户端显示进度，不参与驱动循环。
+    - **Phase** —— loop 内每步的阶段标记，取值 Initializing / PreparingStep / GeneratingModel / ExecutingTools 加三个终态。它广播给客户端显示进度，不参与驱动循环；GeneratingModel 的协议值仍是 `streaming_model`。
 
 **依赖** —— daemon 级设施。agent 不拥有它们，但跑起来必需：由 daemon 装配注入，热重载时共享替换。
 
@@ -129,7 +129,7 @@ flowchart TB
 
 它的字段、方法分组、成员登记表的规则、工具箱的装配约定、以及它和数据库两张表的关系，这里不重复。
 
-**流在代码里有一个对象：AgentStream**（sessions/agent_stream.rs）。一条流 = 表里键相同的全部行，键是会话 id 或子 agent 的 id。追加、重放（派生消息窗口）、读最后一条 Meta、分页读消息、关键词检索、删除都是它的方法。真相只在表里，它不持有消息列表——展示和检索走方法加 SQL 现查；装载会话时 Session 对象还不存在，所以它不依赖 Session，谁都能构造。
+**事件日志在代码里有一个对象：AgentEventLog**（sessions/agent_event_log.rs）。一份日志 = 表里键相同的全部行，键是会话 id 或子 agent 的 id。追加、重放（派生消息窗口）、读最后一条 Meta、分页读消息、关键词检索、删除都是它的方法。真相只在表里，它不持有消息列表——展示和检索走方法加 SQL 现查；装载会话时 Session 对象还不存在，所以它不依赖 Session，谁都能构造。
 
 ## 执行实体：AgentRuntime
 
@@ -236,7 +236,7 @@ enum AgentLifecycle { Active, Idle, Hibernated, Released }
 enum RunState { Idle, Running, WaitingApproval, Settled, Cancelled, Error }
 
 /// AgentLoop 内部阶段，经 PhaseChanged 事件广播给客户端
-enum Phase { Initializing, PreparingStep, StreamingModel,
+enum Phase { Initializing, PreparingStep, GeneratingModel,
              ExecutingTools, Completed, Cancelled, Failed }
 ```
 
@@ -246,10 +246,10 @@ Phase 的推进带守卫，转换受一张有向图约束，实现是 loop_runne
 // 允许的转换（can_transition 的全文；from == to 恒真，未列入）
 (Initializing, PreparingStep)
 | (Initializing, Cancelled) | (Initializing, Failed)
-| (PreparingStep, StreamingModel)
+| (PreparingStep, GeneratingModel)
 | (PreparingStep, Completed) | (PreparingStep, Cancelled) | (PreparingStep, Failed)
-| (StreamingModel, ExecutingTools)
-| (StreamingModel, Completed) | (StreamingModel, Cancelled) | (StreamingModel, Failed)
+| (GeneratingModel, ExecutingTools)
+| (GeneratingModel, Completed) | (GeneratingModel, Cancelled) | (GeneratingModel, Failed)
 | (ExecutingTools, PreparingStep)   // 工具执行完 → 回 PreparingStep 再来一步
 | (ExecutingTools, Cancelled) | (ExecutingTools, Failed)
 ```
@@ -267,7 +267,7 @@ flowchart TB
     s["Session::abort"]
     cancel["runtime.cancel.cancel()"]
     p1["检查点一：每个 loop 开始"]
-    p2["检查点二：流式 select（stream_model_response）"]
+    p2["检查点二：流式 select（generate_model_output）"]
     p3["检查点三：工具执行 select（execute_tools）"]
     end_["中断收尾"]
     tui --> sm --> s --> cancel
@@ -326,7 +326,7 @@ flowchart TB
 
 场景：模型跑 cargo test，预计 10 分钟，它选了 run_in_background。
 
-shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager（exec/background.rs）托管进程：输出落文件，完成时经任务通知通道触发常驻循环 watch_background_tasks——广播 SystemNotice（UI 提示条「任务 xxx 完成」），并把完成通知经投递入口送进主 agent 的待投递队列，由它续起新 loop 让模型消化结果。
+shell_exec 立即返回任务 id，模型继续干别的。BackgroundTaskManager（exec/background.rs）托管进程：输出落文件，完成时经任务通知通道触发常驻循环 watch_background_tasks——广播 SystemNotice（UI 提示条「任务 xxx 完成」），并把完成通知经投递入口送回发起这个任务的 agent，由它续起新 loop 让模型消化结果。
 
 后台 bash 与子 agent 不是一个东西——前者哑进程、后者智能执行体——但托管、通知、回流机制两者共用。
 

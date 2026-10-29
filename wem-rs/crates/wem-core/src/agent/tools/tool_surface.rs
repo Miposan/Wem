@@ -1,4 +1,4 @@
-//! 工具面裁剪（02 第四章）——「这个 agent 能看到哪些工具」的唯一答案。
+//! 工具面裁剪——「这个 agent 能看到哪些工具」的唯一答案。
 //!
 //! 会话建立、子 agent 出生、配置变化都调 effective_tools，
 //! 裁剪依据不再散在各调用点的 retain 里。
@@ -54,7 +54,13 @@ mod tests {
 
     #[test]
     fn sub_agent_never_dispatches() {
-        let all = s(&["file_read", "spawn_agent", "fork_current", "ask_user", "shell_exec"]);
+        let all = s(&[
+            "file_read",
+            "spawn_agent",
+            "fork_current",
+            "ask_user",
+            "shell_exec",
+        ]);
         let got = effective_tools(ToolRole::SubAgent, &[], &all);
         assert_eq!(got, s(&["file_read", "shell_exec"]));
         // 显式指定也绕不过（树状不生图是不变量）

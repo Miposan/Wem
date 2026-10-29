@@ -11,22 +11,22 @@
 //! - validate — 验证（组装出口产物质检：tool 配对 / 截断修正）
 //! - usage — 计量（字符估算 + provider 真实 usage 校准）
 //! - environment — 环境采集（git/文档/IDE）+ 初始快照 + 变化 update 注入
-//! - project_doc — 项目说明书加载（AGENTS.md 系列；05-behavior 设计四）
+//! - project_doc — 项目说明书加载（AGENTS.md 系列）
 
 mod background;
 mod compact;
 mod environment;
-mod prompt;
 mod manager;
 mod pipeline;
 mod project_doc;
+mod prompt;
 mod system;
 mod usage;
 mod validate;
 
+pub(crate) use background::{BackgroundCompactJob, schedule_compact};
 pub use environment::{EnvironmentSnapshot, collect_environment};
-pub(crate) use background::{schedule_compact, BackgroundCompactJob};
-pub use manager::{AssembledContext, AssembleRequest, ContextManager};
 pub(crate) use manager::EnvironmentDelta;
+pub use manager::{AssembleRequest, AssembledContext, ContextManager};
 pub(crate) use prompt::sub_agent_identity_section;
 pub use usage::{UsageSnapshot, estimate_tokens};

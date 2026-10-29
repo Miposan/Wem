@@ -62,7 +62,7 @@ impl App {
             super::OverlayKind::Session => self.picker.filtered_sessions().len(),
             super::OverlayKind::Model => self.agent.models.len(),
             super::OverlayKind::History => self.picker.filtered_history(&self.input.history).len(),
-            super::OverlayKind::Rewind => self.picker.snapshots.len(),
+            super::OverlayKind::Rewind => self.picker.rewind_points.len(),
             super::OverlayKind::Config | super::OverlayKind::Help => return,
         };
         if n == 0 {
@@ -130,8 +130,7 @@ impl App {
             .mouse_down
             .take()
             .map(|(dc, dr)| {
-                (dc as isize - col as isize).abs() <= 2
-                    && (dr as isize - row as isize).abs() <= 2
+                (dc as isize - col as isize).abs() <= 2 && (dr as isize - row as isize).abs() <= 2
             })
             .unwrap_or(false);
         if let Some(s) = self.active_scroll_mut() {
@@ -274,6 +273,7 @@ mod tests {
         let mut app = test_app().await;
         let e = |id: &str, status: &str| RosterEntry {
             id: id.into(),
+            agent_id: Some(id.into()),
             name: String::new(),
             summary: format!("任务 {id}"),
             status: status.into(),

@@ -30,8 +30,17 @@ pub async fn watch_background_tasks(
     };
     while let Some(notice) = rx.recv().await {
         if let Some(session) = sessions.get(&notice.session_id).map(|e| e.value().clone()) {
-            let _ = session.event_sender().send(AgentEvent::SystemNotice { text: notice.text.clone() });
-            session.inject_and_start(&notice.text, notice.source, notice.scheduled).await;
+            let _ = session.event_sender().send(AgentEvent::SystemNotice {
+                text: notice.text.clone(),
+            });
+            session
+                .inject_notice(
+                    notice.target_agent_id.as_deref(),
+                    &notice.text,
+                    notice.source,
+                    notice.scheduled,
+                )
+                .await;
         }
     }
 }
@@ -39,12 +48,12 @@ pub async fn watch_background_tasks(
 /// 子 agent 空闲休眠循环：周期扫描全部会话的成员表（Idle 且超时 → 真休眠）。
 /// 扫描周期取超时 1/3（下限 30s、上限 300s）——换出是低频维护，
 /// 不需要高精度
-pub async fn watch_sub_agent_idle(
-    sessions: Arc<DashMap<String, Arc<Session>>>,
-    exec: ExecContext,
-) {
+pub async fn watch_sub_agent_idle(sessions: Arc<DashMap<String, Arc<Session>>>, exec: ExecContext) {
     loop {
-        let timeout = *exec.idle_timeout_secs.read().expect("idle_timeout_secs lock poisoned");
+        let timeout = *exec
+            .idle_timeout_secs
+            .read()
+            .expect("idle_timeout_secs lock poisoned");
         let scan = (timeout / 3).clamp(30, 300);
         tokio::time::sleep(Duration::from_secs(scan)).await;
         let timeout_dur = Duration::from_secs(timeout);

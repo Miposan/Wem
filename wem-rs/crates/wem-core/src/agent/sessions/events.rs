@@ -1,5 +1,4 @@
-//! SessionEvent — 会话事件类型（事件流本体的载荷模型）
-
+//! SessionEvent — 会话事件类型（事件日志的载荷模型）
 
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +16,7 @@ pub enum TaskOutcome {
     Interrupted,
 }
 
-/// 主 agent 的固定 actor 标识（事件流 actor 列的约定值；主 agent 恒为它）
+/// 主 agent 的固定 actor 标识（事件日志 actor 列的约定值；主 agent 恒为它）
 pub const MAIN_ACTOR: &str = "main";
 /// 用户参与者的固定 actor 标识
 pub const USER_ACTOR: &str = "user";
@@ -37,9 +36,7 @@ pub enum SessionEvent {
     },
     /// 对话消息（来源在 Message 自己身上；tool_use/tool_result 在内容块里）。
     /// actor 列区分发言人（"user" 或 agent_id）
-    Message {
-        message: Message,
-    },
+    Message { message: Message },
     /// 压缩投影标记：此前（该 agent 视角的）全部消息被摘要遮蔽。
     /// 不改写历史——原始事件永在盘上，派生时跳过被遮蔽段。
     /// 只落在 tool_use↔tool_result 配对完整边界。
@@ -48,7 +45,7 @@ pub enum SessionEvent {
         agent_id: Option<String>,
         /// 摘要消息（派生时作为历史头部插入）
         summary: Message,
-        /// 保留尾部（compact_keep_tail 条）：事件按落流顺序无法区分「被遮蔽」
+        /// 保留尾部（compact_keep_tail 条）：事件按写入顺序无法区分「被遮蔽」
         /// 与「保留」，不带上它重放会丢掉压缩特意留下的近期上下文。
         /// 旧流无此字段（serde default 空）——旧会话重启后尾部缺失，按不兼容原则接受
         #[serde(default)]
@@ -64,10 +61,7 @@ pub enum SessionEvent {
     /// fork 出生：主 agent 的执行封装为 Sub agent 送后台（边界事件，
     /// session 流里的唯一足迹；执行细节进任务私有流）。
     /// 变体已定义、写入路径随 fork 实施接线
-    TaskForked {
-        task_id: String,
-        summary: String,
-    },
+    TaskForked { task_id: String, summary: String },
     /// 后台单元落定（fork 型 Sub；派发型 Sub 用交回事件，随子 agent 立项定义）。
     /// 变体已定义、写入路径随 fork 实施接线
     TaskSettled {
@@ -83,9 +77,20 @@ pub enum SessionEvent {
         message: Message,
     },
     /// 输入出队（排空落账）：被消费条目的 id 清单。消息内容本身会另以
-    /// 正常 user 消息落流（排空不单独广播——03 末节排空语义）
-    InputClaimed {
-        ids: Vec<String>,
+    /// 正常 user 消息写入日志（排空不单独广播）
+    InputClaimed { ids: Vec<String> },
+    /// 对话回退（rewind）：把有效历史截回 target_seq（含）之前的投影，之后
+    /// 继续追加。不改写也不删除物理行——旧事件永在盘上，派生时遇到本事件
+    /// 即折叠回目标边界。snapshot_point 是本次回退顺带恢复的编辑快照点，
+    /// 无则 None；reason 是给 UI 与审计看的原因。
+    Rewound {
+        /// 回退到的目标事件序号（session_events.seq；边界含该事件）
+        target_seq: i64,
+        /// 附带恢复的编辑快照点 id（纯对话回退为 None）
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot_point: Option<String>,
+        /// 回退原因（展示 / 审计）
+        reason: String,
     },
 }
 
@@ -98,6 +103,8 @@ impl SessionEvent {
     /// 清空边界的事件类型名
     pub const CLEARED_TYPE_NAME: &str = "cleared";
     pub const MESSAGE_TYPE_NAME: &str = "message";
+    /// 对话回退的事件类型名
+    pub const REWOUND_TYPE_NAME: &str = "rewound";
 
     /// 事件类型标识（存 type 列；Self::type_name 的逆）
     pub fn type_name(&self) -> &'static str {
@@ -110,6 +117,7 @@ impl SessionEvent {
             Self::TaskSettled { .. } => "task_settled",
             Self::InputQueued { .. } => "input_queued",
             Self::InputClaimed { .. } => "input_claimed",
+            Self::Rewound { .. } => Self::REWOUND_TYPE_NAME,
         }
     }
 
@@ -129,11 +137,18 @@ mod tests {
     #[test]
     fn type_name_constants_stay_in_sync() {
         assert_eq!(
-            SessionEvent::Meta { workspace: None, main_agent: Default::default() }.type_name(),
+            SessionEvent::Meta {
+                workspace: None,
+                main_agent: Default::default()
+            }
+            .type_name(),
             SessionEvent::META_TYPE_NAME,
         );
         assert_eq!(
-            SessionEvent::Message { message: Message::user("x") }.type_name(),
+            SessionEvent::Message {
+                message: Message::user("x")
+            }
+            .type_name(),
             SessionEvent::MESSAGE_TYPE_NAME,
         );
         assert_eq!(

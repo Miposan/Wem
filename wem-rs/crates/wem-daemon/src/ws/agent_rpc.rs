@@ -3,7 +3,7 @@
 //! 一个 method 一个 arm，参数 struct 就近定义（与 handler 同文件，改协议时不用跨文件跳）。
 
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::handler::{mask_api_key, restore_api_keys};
 
@@ -11,7 +11,7 @@ use wem_core::error::AppError;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{CreateSessionRequest, UserContext};
 
-use super::{decode, push_chat, to_value, WsSink, WsState};
+use super::{WsSink, WsState, decode, push_chat, to_value};
 
 // ─── 参数类型 ────────────────────────────────────────────────────
 
@@ -55,6 +55,15 @@ struct RewindParams {
     session_id: String,
     /// 快照点 id（session.snapshots 列表里的 id）
     point: String,
+}
+
+#[derive(Deserialize)]
+struct RewindConversationParams {
+    session_id: String,
+    /// session.rewind_points 返回的 opaque id
+    point_id: String,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// 撤回排队输入（Alt+↑ 取回编辑）
@@ -151,11 +160,7 @@ fn saved_provider_infos() -> Vec<wem_protocol::provider::ProviderInfo> {
     let Ok(cfg) = crate::config_file::read_config_value() else {
         return Vec::new();
     };
-    let Some(providers) = cfg
-        .get("agent")
-        .and_then(|a| a.get("providers"))
-        .cloned()
-    else {
+    let Some(providers) = cfg.get("agent").and_then(|a| a.get("providers")).cloned() else {
         return Vec::new();
     };
     serde_json::from_value(providers).unwrap_or_default()
@@ -211,7 +216,8 @@ pub(super) async fn handle(
         "agent.stats" => to_value(hub.stats()),
         // 模型配置读（配置界面表单数据源；api_key 打码成 ***尾4，原文不外泄）
         "agent.config.read" => {
-            let mut value = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
+            let mut value =
+                crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
             if let Some(providers) = value
                 .get_mut("agent")
                 .and_then(|a| a.get_mut("providers"))
@@ -231,7 +237,9 @@ pub(super) async fn handle(
         // 配置错误当场回报给表单，不用等 watcher 防抖
         "agent.config.write" => {
             #[derive(Deserialize)]
-            struct WriteParams { agent: Value }
+            struct WriteParams {
+                agent: Value,
+            }
             let p: WriteParams = decode(params)?;
             let mut full = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
             if !full.is_object() {
@@ -252,7 +260,9 @@ pub(super) async fn handle(
             if let Some(t) = p.agent.get("max_tokens") {
                 new_agent["max_tokens"] = t.clone();
             }
-            full.as_object_mut().expect("已确认是对象").insert("agent".into(), new_agent);
+            full.as_object_mut()
+                .expect("已确认是对象")
+                .insert("agent".into(), new_agent);
             crate::config_file::write_config_value(&full).map_err(AppError::BadRequest)?;
             let cfg = crate::config_file::read_config().map_err(AppError::BadRequest)?;
             let summary = hub.reload_config(&cfg).map_err(AppError::BadRequest)?;
@@ -268,7 +278,9 @@ pub(super) async fn handle(
         // 地址和 key 都配对了（兼作连接测试），失败人话错误带回表单
         "agent.provider.models" => {
             #[derive(Deserialize)]
-            struct ProbeParams { provider: ProbeProvider }
+            struct ProbeParams {
+                provider: ProbeProvider,
+            }
             let p: ProbeParams = decode(params)?;
             let info = resolve_probe_provider(&p.provider, &saved_provider_infos());
             let models = wem_core::agent::provider::discovery::fetch_model_list(&info)
@@ -290,7 +302,9 @@ pub(super) async fn handle(
                 #[serde(default = "default_log_limit")]
                 limit: usize,
             }
-            fn default_log_limit() -> usize { 200 }
+            fn default_log_limit() -> usize {
+                200
+            }
             let p: LogParams = decode(params)?;
             let messages = hub.agent_log(&p.agent_id, p.limit).unwrap_or_default();
             to_value(json!({ "messages": messages }))
@@ -298,9 +312,13 @@ pub(super) async fn handle(
         // 取消运行中的子 agent
         "agent.cancel" => {
             #[derive(Deserialize)]
-            struct CancelParams { session_id: String, agent_id: String }
+            struct CancelParams {
+                session_id: String,
+                agent_id: String,
+            }
             let p: CancelParams = decode(params)?;
-            hub.cancel_sub_agent(&p.session_id, &p.agent_id).await
+            hub.cancel_sub_agent(&p.session_id, &p.agent_id)
+                .await
                 .map_err(AppError::BadRequest)?;
             to_value(json!({ "ok": true }))
         }
@@ -328,16 +346,14 @@ pub(super) async fn handle(
             .map_err(|e| AppError::Internal(format!("工作区信息采集失败: {e}")))?;
             to_value(json!({ "name": name, "git_branch": branch, "git_dirty": dirty }))
         }
-        _ => Err(AppError::BadRequest(format!("未知 method: {method}（METHOD_NOT_FOUND）"))),
+        _ => Err(AppError::BadRequest(format!(
+            "未知 method: {method}（METHOD_NOT_FOUND）"
+        ))),
     }
 }
 
 /// sessions.<method>（会话生命周期）
-async fn handle_sessions(
-    method: &str,
-    params: &Value,
-    state: &WsState,
-) -> Result<Value, AppError> {
+async fn handle_sessions(method: &str, params: &Value, state: &WsState) -> Result<Value, AppError> {
     let hub = &state.daemon.session_manager;
     match method {
         wem_protocol::rpc::methods::SESSIONS_CREATE => {
@@ -396,14 +412,12 @@ async fn handle_sessions(
                 )));
             }
             if let Some(m) = &p.model {
-                hub
-                    .set_session_model(&p.session_id, m.clone())
+                hub.set_session_model(&p.session_id, m.clone())
                     .await
                     .map_err(AppError::BadRequest)?;
             }
             if let Some(t) = p.thinking {
-                hub
-                    .set_session_thinking(&p.session_id, t)
+                hub.set_session_thinking(&p.session_id, t)
                     .await
                     .map_err(AppError::BadRequest)?;
             }
@@ -429,7 +443,16 @@ async fn handle_session(
             let hub = hub.clone();
             let sink = sink.clone();
             tokio::spawn(async move {
-                push_chat(hub, &p.session_id, p.message, p.request_id, p.delivery, p.attachments, sink).await;
+                push_chat(
+                    hub,
+                    &p.session_id,
+                    p.message,
+                    p.request_id,
+                    p.delivery,
+                    p.attachments,
+                    sink,
+                )
+                .await;
             });
             to_value(json!({ "ok": true }))
         }
@@ -453,8 +476,7 @@ async fn handle_session(
         // 手动压缩（/compact：与自动压缩同一条管线）
         wem_protocol::rpc::methods::SESSION_COMPACT => {
             let p: SessionIdParams = decode(params)?;
-            hub
-                .force_compact(&p.session_id)
+            hub.force_compact(&p.session_id)
                 .await
                 .map_err(AppError::BadRequest)?;
             to_value(json!({ "ok": true }))
@@ -487,6 +509,26 @@ async fn handle_session(
                 .await
                 .map_err(AppError::BadRequest)?;
             to_value(json!({ "restored": restored }))
+        }
+        // 统一回退点列表：有效消息边界 + 可绑定的编辑快照
+        wem_protocol::rpc::methods::SESSION_REWIND_POINTS => {
+            let p: SessionIdParams = decode(params)?;
+            let points = hub
+                .list_rewind_points(&p.session_id)
+                .ok_or_else(|| AppError::BadRequest("会话不存在".to_string()))?;
+            to_value(json!({ "points": points }))
+        }
+        // 对话回退；snapshot_point 存在时同一事务序列里恢复文件
+        wem_protocol::rpc::methods::SESSION_REWIND_CONVERSATION => {
+            let p: RewindConversationParams = decode(params)?;
+            hub.rewind_conversation(
+                &p.session_id,
+                &p.point_id,
+                p.reason.as_deref().unwrap_or("user rewind"),
+            )
+            .await
+            .map_err(AppError::BadRequest)?;
+            to_value(json!({ "ok": true }))
         }
         // 终止长任务（/agents 面板；与模型侧 task_terminate 同一入口）
         wem_protocol::rpc::methods::SESSION_TASK_TERMINATE => {
@@ -549,16 +591,14 @@ async fn handle_session(
         }
         wem_protocol::rpc::methods::SESSION_RESOLVE_PERMISSION => {
             let p: ResolvePermissionParams = decode(params)?;
-            hub
-                .resolve_permission(&p.session_id, p.decision)
+            hub.resolve_permission(&p.session_id, p.decision)
                 .await
                 .map_err(|e| AppError::Internal(format!("{e}")))?;
             to_value(json!({ "ok": true }))
         }
         wem_protocol::rpc::methods::SESSION_RESOLVE_QUESTION => {
             let p: ResolveQuestionParams = decode(params)?;
-            hub
-                .resolve_question(&p.session_id, p.answers)
+            hub.resolve_question(&p.session_id, p.answers)
                 .await
                 .map_err(|e| AppError::Internal(format!("{e}")))?;
             to_value(json!({ "ok": true }))
@@ -570,8 +610,7 @@ async fn handle_session(
         }
         wem_protocol::rpc::methods::SESSION_UPDATE_CONTEXT => {
             let p: UpdateContextParams = decode(params)?;
-            hub
-                .update_user_context(&p.session_id, p.context)
+            hub.update_user_context(&p.session_id, p.context)
                 .await
                 .map_err(|e| AppError::Internal(format!("{e}")))?;
             to_value(json!({ "ok": true }))
@@ -637,14 +676,17 @@ mod tests {
     #[test]
     fn set_model_params_distinguishes_null_from_missing() {
         // 缺失 thinking = 不改（外层 None）
-        let p: SetModelParams = serde_json::from_value(json!({ "session_id": "s", "model": "m" })).unwrap();
+        let p: SetModelParams =
+            serde_json::from_value(json!({ "session_id": "s", "model": "m" })).unwrap();
         assert_eq!(p.model.as_deref(), Some("m"));
         assert!(p.thinking.is_none());
         // 显式 null = 恢复默认（Some(None)）——serde 默认会坍缩，double_option 保住三态
-        let p: SetModelParams = serde_json::from_value(json!({ "session_id": "s", "thinking": null })).unwrap();
+        let p: SetModelParams =
+            serde_json::from_value(json!({ "session_id": "s", "thinking": null })).unwrap();
         assert_eq!(p.thinking, Some(None));
         // 设档 = Some(Some(档位))
-        let p: SetModelParams = serde_json::from_value(json!({ "session_id": "s", "thinking": "high" })).unwrap();
+        let p: SetModelParams =
+            serde_json::from_value(json!({ "session_id": "s", "thinking": "high" })).unwrap();
         assert_eq!(p.thinking, Some(Some("high".into())));
     }
 

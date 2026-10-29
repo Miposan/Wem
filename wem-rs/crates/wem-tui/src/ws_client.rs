@@ -30,8 +30,8 @@ use wem_protocol::knowledge::{Block, Document};
 use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
-    CreateSessionRequest, SessionContent, SessionRoster, SessionRosterNotification, SessionSummary,
-    SessionView,
+    CreateSessionRequest, RewindPointsResponse, SessionContent, SessionRoster,
+    SessionRosterNotification, SessionSummary, SessionView,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -417,49 +417,35 @@ impl DaemonApi for AgentClient {
         .map(|_| ())
     }
 
-    async fn list_snapshots(
+    async fn list_rewind_points(
         &self,
         session_id: &str,
-    ) -> Result<Vec<(String, String, Vec<String>)>, String> {
-        let v = self
-            .rpc::<Value>(wem_protocol::rpc::methods::SESSION_SNAPSHOTS, json!({ "session_id": session_id }))
-            .await?;
-        let mut out = Vec::new();
-        if let Some(items) = v.get("snapshots").and_then(Value::as_array) {
-            for it in items {
-                let id = it
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let created = it
-                    .get("created_at")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let files = it
-                    .get("files")
-                    .and_then(Value::as_array)
-                    .map(|fs| {
-                        fs.iter()
-                            .filter_map(|f| f.get("path").and_then(Value::as_str).map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                out.push((id, created, files));
-            }
-        }
-        Ok(out)
-    }
-
-    async fn rewind_to_snapshot(&self, session_id: &str, point: &str) -> Result<usize, String> {
-        let v = self
-            .rpc::<Value>(
-                wem_protocol::rpc::methods::SESSION_REWIND,
-                json!({ "session_id": session_id, "point": point }),
+    ) -> Result<Vec<wem_protocol::session::RewindPoint>, String> {
+        let response = self
+            .rpc::<RewindPointsResponse>(
+                wem_protocol::rpc::methods::SESSION_REWIND_POINTS,
+                json!({ "session_id": session_id }),
             )
             .await?;
-        Ok(v.get("restored").and_then(Value::as_u64).unwrap_or(0) as usize)
+        Ok(response.points)
+    }
+
+    async fn rewind_conversation(
+        &self,
+        session_id: &str,
+        point_id: &str,
+        reason: &str,
+    ) -> Result<(), String> {
+        self.rpc::<Value>(
+            wem_protocol::rpc::methods::SESSION_REWIND_CONVERSATION,
+            json!({
+                "session_id": session_id,
+                "point_id": point_id,
+                "reason": reason,
+            }),
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn search_history(&self, session_id: &str, query: &str) -> Result<Vec<String>, String> {
@@ -530,19 +516,27 @@ impl DaemonApi for AgentClient {
     }
 
     async fn abort_session(&self, session_id: &str) -> Result<(), String> {
-        self.rpc::<Value>(wem_protocol::rpc::methods::SESSION_ABORT, json!({ "session_id": session_id }))
-            .await
-            .map(|_| ())
+        self.rpc::<Value>(
+            wem_protocol::rpc::methods::SESSION_ABORT,
+            json!({ "session_id": session_id }),
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn destroy_session(&self, session_id: &str) -> Result<(), String> {
-        self.rpc::<Value>(wem_protocol::rpc::methods::SESSIONS_DESTROY, json!({ "session_id": session_id }))
-            .await
-            .map(|_| ())
+        self.rpc::<Value>(
+            wem_protocol::rpc::methods::SESSIONS_DESTROY,
+            json!({ "session_id": session_id }),
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn list_models(&self) -> Result<Vec<String>, String> {
-        let r = self.rpc::<Value>(wem_protocol::rpc::methods::AGENT_MODEL_LIST, Value::Null).await?;
+        let r = self
+            .rpc::<Value>(wem_protocol::rpc::methods::AGENT_MODEL_LIST, Value::Null)
+            .await?;
         r["models"]
             .as_array()
             .map(|a| {
@@ -559,7 +553,10 @@ impl DaemonApi for AgentClient {
     ) -> Result<Vec<SessionSummary>, String> {
         let ws = workspace.filter(|w| !w.is_empty());
         let r = self
-            .rpc::<Value>(wem_protocol::rpc::methods::SESSIONS_LIST, json!({ "workspace": ws }))
+            .rpc::<Value>(
+                wem_protocol::rpc::methods::SESSIONS_LIST,
+                json!({ "workspace": ws }),
+            )
             .await?;
         serde_json::from_value(r["sessions"].clone()).map_err(|e| e.to_string())
     }
@@ -567,7 +564,10 @@ impl DaemonApi for AgentClient {
     /// 取会话内容（消息投影 + 配置；供 /resume 重建消息并还原模型）。
     async fn get_session(&self, session_id: &str) -> Result<SessionContent, String> {
         let r = self
-            .rpc::<Value>(wem_protocol::rpc::methods::SESSIONS_GET, json!({ "session_id": session_id }))
+            .rpc::<Value>(
+                wem_protocol::rpc::methods::SESSIONS_GET,
+                json!({ "session_id": session_id }),
+            )
             .await?;
         serde_json::from_value(r).map_err(|e| e.to_string())
     }
@@ -615,7 +615,8 @@ impl DaemonApi for AgentClient {
     }
 
     async fn stats(&self) -> Result<StatsSnapshot, String> {
-        self.rpc::<StatsSnapshot>(wem_protocol::rpc::methods::AGENT_STATS, Value::Null).await
+        self.rpc::<StatsSnapshot>(wem_protocol::rpc::methods::AGENT_STATS, Value::Null)
+            .await
     }
 
     async fn workspace_info(
@@ -630,7 +631,9 @@ impl DaemonApi for AgentClient {
     }
 
     async fn server_version(&self) -> Result<String, String> {
-        let r = self.rpc::<Value>(wem_protocol::rpc::methods::SERVER_INFO, Value::Null).await?;
+        let r = self
+            .rpc::<Value>(wem_protocol::rpc::methods::SERVER_INFO, Value::Null)
+            .await?;
         r["version"]
             .as_str()
             .map(String::from)
@@ -638,14 +641,19 @@ impl DaemonApi for AgentClient {
     }
 
     async fn read_agent_settings(&self) -> Result<serde_json::Value, String> {
-        let r = self.rpc::<Value>(wem_protocol::rpc::methods::AGENT_CONFIG_READ, Value::Null).await?;
+        let r = self
+            .rpc::<Value>(wem_protocol::rpc::methods::AGENT_CONFIG_READ, Value::Null)
+            .await?;
         Ok(r["agent"].clone())
     }
 
     async fn write_agent_settings(&self, agent: &serde_json::Value) -> Result<(), String> {
-        self.rpc::<Value>(wem_protocol::rpc::methods::AGENT_CONFIG_WRITE, json!({ "agent": agent }))
-            .await
-            .map(|_| ())
+        self.rpc::<Value>(
+            wem_protocol::rpc::methods::AGENT_CONFIG_WRITE,
+            json!({ "agent": agent }),
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn list_provider_models(
@@ -657,7 +665,10 @@ impl DaemonApi for AgentClient {
             models: Vec<String>,
         }
         let r: R = self
-            .rpc::<R>(wem_protocol::rpc::methods::AGENT_PROVIDER_MODELS, json!({ "provider": provider }))
+            .rpc::<R>(
+                wem_protocol::rpc::methods::AGENT_PROVIDER_MODELS,
+                json!({ "provider": provider }),
+            )
             .await?;
         Ok(r.models)
     }
@@ -692,14 +703,20 @@ impl DaemonApi for AgentClient {
 
     async fn session_roster(&self, session_id: &str) -> Result<SessionRoster, String> {
         let r = self
-            .rpc::<Value>(wem_protocol::rpc::methods::SESSION_ROSTER, json!({ "session_id": session_id }))
+            .rpc::<Value>(
+                wem_protocol::rpc::methods::SESSION_ROSTER,
+                json!({ "session_id": session_id }),
+            )
             .await?;
         serde_json::from_value(r["roster"].clone()).map_err(|e| e.to_string())
     }
 
     async fn agent_log(&self, agent_id: &str, limit: usize) -> Result<Vec<Message>, String> {
         let r = self
-            .rpc::<Value>(wem_protocol::rpc::methods::AGENT_LOG, json!({ "agent_id": agent_id, "limit": limit }))
+            .rpc::<Value>(
+                wem_protocol::rpc::methods::AGENT_LOG,
+                json!({ "agent_id": agent_id, "limit": limit }),
+            )
             .await?;
         serde_json::from_value(r["messages"].clone()).map_err(|e| e.to_string())
     }
@@ -724,13 +741,18 @@ impl DaemonApi for AgentClient {
     // ─── knowledge 业务（docs 视图）──────────────────────────
 
     async fn list_documents(&self) -> Result<Vec<Document>, String> {
-        let r = self.rpc::<Value>(wem_protocol::rpc::methods::DOCUMENTS_LIST, Value::Null).await?;
+        let r = self
+            .rpc::<Value>(wem_protocol::rpc::methods::DOCUMENTS_LIST, Value::Null)
+            .await?;
         serde_json::from_value(r["documents"].clone()).map_err(|e| e.to_string())
     }
 
     async fn list_blocks(&self, doc_id: &str) -> Result<Vec<Block>, String> {
         let r = self
-            .rpc::<Value>(wem_protocol::rpc::methods::BLOCKS_LIST, json!({ "doc_id": doc_id }))
+            .rpc::<Value>(
+                wem_protocol::rpc::methods::BLOCKS_LIST,
+                json!({ "doc_id": doc_id }),
+            )
             .await?;
         serde_json::from_value(r["blocks"].clone()).map_err(|e| e.to_string())
     }
@@ -745,9 +767,12 @@ impl DaemonApi for AgentClient {
     }
 
     async fn delete_document(&self, doc_id: &str) -> Result<(), String> {
-        self.rpc::<Value>(wem_protocol::rpc::methods::DOCUMENTS_DELETE, json!({ "id": doc_id }))
-            .await
-            .map(|_| ())
+        self.rpc::<Value>(
+            wem_protocol::rpc::methods::DOCUMENTS_DELETE,
+            json!({ "id": doc_id }),
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn replace_doc_blocks(&self, doc_id: &str, blocks: &[Block]) -> Result<(), String> {

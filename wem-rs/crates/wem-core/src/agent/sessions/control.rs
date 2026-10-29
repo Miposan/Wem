@@ -59,5 +59,4 @@ impl super::agent_tools::AgentControl for SessionControl {
             s.send_to_sub_agent(target_id, message).await
         }
     }
-
 }

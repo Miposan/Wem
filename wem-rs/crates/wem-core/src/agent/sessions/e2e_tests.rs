@@ -12,7 +12,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::stream;
 
-use crate::agent::provider::{Provider, ProviderError, StreamEvent, StreamResult, TokenUsage};
+use crate::agent::provider::{
+    GenerationEvent, GenerationEventStream, Provider, ProviderError, TokenUsage,
+};
 use crate::agent::sessions::SessionManager;
 
 // ─── Mock provider（按脚本吐事件）─────────────────────────────
@@ -21,7 +23,10 @@ enum Step {
     /// 一整段文本 + Done
     Text(String),
     /// 一次工具调用（Begin/Delta/End）+ Done
-    ToolCall { name: String, args: serde_json::Value },
+    ToolCall {
+        name: String,
+        args: serde_json::Value,
+    },
     /// 建立阶段失败
     Fail(ProviderError),
     /// 流中途断（吐了一段文本后 Err）
@@ -36,7 +41,10 @@ struct MockProvider {
 
 impl MockProvider {
     fn new(steps: Vec<Step>) -> Self {
-        Self { steps: Mutex::new(steps.into()), call_log: Mutex::new(Vec::new()) }
+        Self {
+            steps: Mutex::new(steps.into()),
+            call_log: Mutex::new(Vec::new()),
+        }
     }
     fn call_count(&self) -> usize {
         self.call_log.lock().unwrap().len()
@@ -45,7 +53,7 @@ impl MockProvider {
 
 #[async_trait]
 impl Provider for MockProvider {
-    async fn stream(
+    async fn stream_generation(
         &self,
         _system: &str,
         messages: &[wem_protocol::message::ContextMessage],
@@ -53,26 +61,37 @@ impl Provider for MockProvider {
         _temperature: f32,
         _model: Option<&str>,
         _overrides: Option<&wem_protocol::provider::RequestOptions>,
-    ) -> Result<StreamResult, ProviderError> {
+    ) -> Result<GenerationEventStream, ProviderError> {
         self.call_log.lock().unwrap().push(messages.len());
         let step = self.steps.lock().unwrap().pop_front();
         let done = || {
-            Ok(StreamEvent::Done { usage: TokenUsage { input_tokens: 10, output_tokens: 5 } })
+            Ok(GenerationEvent::Done {
+                usage: TokenUsage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                },
+            })
         };
         match step {
             Some(Step::Fail(e)) => Err(e),
             Some(Step::Text(t)) => Ok(Box::pin(stream::iter(vec![
-                Ok(StreamEvent::TextDelta { text: t }),
+                Ok(GenerationEvent::TextDelta { text: t }),
                 done(),
             ]))),
             Some(Step::ToolCall { name, args }) => Ok(Box::pin(stream::iter(vec![
-                Ok(StreamEvent::ToolCallBegin { id: "call-1".into(), name }),
-                Ok(StreamEvent::ToolCallDelta { id: "call-1".into(), args_json: args.to_string() }),
-                Ok(StreamEvent::ToolCallEnd { id: String::new() }),
+                Ok(GenerationEvent::ToolCallBegin {
+                    id: "call-1".into(),
+                    name,
+                }),
+                Ok(GenerationEvent::ToolCallDelta {
+                    id: "call-1".into(),
+                    args_json: args.to_string(),
+                }),
+                Ok(GenerationEvent::ToolCallEnd { id: String::new() }),
                 done(),
             ]))),
             Some(Step::BrokenStream(t)) => Ok(Box::pin(stream::iter(vec![
-                Ok(StreamEvent::TextDelta { text: t }),
+                Ok(GenerationEvent::TextDelta { text: t }),
                 Err(ProviderError::StreamParse("connection reset".into())),
             ]))),
             // 脚本耗尽：安静收尾（模型不再调用工具）
@@ -80,7 +99,7 @@ impl Provider for MockProvider {
         }
     }
 
-    async fn complete(
+    async fn complete_generation(
         &self,
         _system: &str,
         _messages: &[wem_protocol::message::ContextMessage],
@@ -101,7 +120,8 @@ fn build_hub(provider: Arc<MockProvider>) -> Arc<SessionManager> {
     let registry = crate::agent::provider::ModelRegistry::from_providers(
         vec![(provider as Arc<dyn Provider>, info)],
         "mock-1".to_string(),
-    );
+    )
+    .expect("mock registry");
     let db = crate::repo::init_memory_db();
     let tools = crate::agent::tools::ToolRegistry::new();
     let hooks = crate::agent::hooks::HookEngine::empty();
@@ -132,7 +152,11 @@ fn new_session(hub: &Arc<SessionManager>, dir: &std::path::Path) -> String {
 
 /// 收事件直到 RunSettled（或超时失败）；返回 (是否见工具完成, 全文, 是否见错误)
 async fn drain_until_settled(
-    events: &mut tokio::sync::broadcast::Receiver<(String, Option<String>, wem_protocol::event::AgentEvent)>,
+    events: &mut tokio::sync::broadcast::Receiver<(
+        String,
+        Option<String>,
+        wem_protocol::event::AgentEvent,
+    )>,
     timeout_secs: u64,
 ) -> (bool, String, Option<String>) {
     let mut tool_done = false;
@@ -141,7 +165,7 @@ async fn drain_until_settled(
     loop {
         let ev = tokio::time::timeout(Duration::from_secs(timeout_secs), events.recv())
             .await
-            .expect("事件流超时（应为 RunSettled/Error 收口）")
+            .expect("事件通道超时（应为 RunSettled/Error 收口）")
             .expect("广播通道关闭");
         match ev.2 {
             wem_protocol::event::AgentEvent::ToolCallEnd { .. } => tool_done = true,
@@ -167,13 +191,18 @@ async fn tool_call_roundtrip_end_to_end() {
     std::fs::write(dir.join("a.txt"), "hello-e2e").unwrap();
 
     let provider = Arc::new(MockProvider::new(vec![
-        Step::ToolCall { name: "file_read".into(), args: serde_json::json!({"path": "a.txt"}) },
+        Step::ToolCall {
+            name: "file_read".into(),
+            args: serde_json::json!({"path": "a.txt"}),
+        },
         Step::Text("我已经读完了".into()),
     ]));
     let hub = build_hub(provider.clone());
     let mut events = hub.subscribe_all_events();
     let id = new_session(&hub, &dir);
-    hub.start_chat_stream(&id, "读文件".into(), None, None, Vec::new()).await.unwrap();
+    hub.start_chat_stream(&id, "读文件".into(), None, None, Vec::new())
+        .await
+        .unwrap();
 
     let (tool_done, text, error) = drain_until_settled(&mut events, 15).await;
     assert!(error.is_none(), "不应有错误: {error:?}");
@@ -216,7 +245,10 @@ async fn context_overflow_recovers_via_compaction() {
         .unwrap();
     let (_, text, error) = drain_until_settled(&mut events, 15).await;
     assert!(error.is_none(), "超窗应被兜底而非失败: {error:?}");
-    assert!(text.contains("恢复后的答复"), "重发后的答复应到达: {text:?}");
+    assert!(
+        text.contains("恢复后的答复"),
+        "重发后的答复应到达: {text:?}"
+    );
     // 3 轮预热 + 首败 + 压缩重发
     assert_eq!(provider.call_count(), 5, "应压缩后重发一次");
 
@@ -228,11 +260,15 @@ async fn context_overflow_recovers_via_compaction() {
 #[tokio::test(flavor = "multi_thread")]
 async fn broken_stream_preserves_partial_output() {
     let dir = work_dir("broken");
-    let provider = Arc::new(MockProvider::new(vec![Step::BrokenStream("部分内容".into())]));
+    let provider = Arc::new(MockProvider::new(vec![Step::BrokenStream(
+        "部分内容".into(),
+    )]));
     let hub = build_hub(provider.clone());
     let mut events = hub.subscribe_all_events();
     let id = new_session(&hub, &dir);
-    hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new()).await.unwrap();
+    hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new())
+        .await
+        .unwrap();
 
     let (_, _, error) = drain_until_settled(&mut events, 15).await;
     let err = error.expect("断流应以错误收尾");
@@ -268,7 +304,9 @@ async fn budget_stops_the_run() {
         budget_tokens: Some(5), // 每次调用 usage 10+5=15 > 5：第一步即超
         ..Default::default()
     });
-    hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new()).await.unwrap();
+    hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new())
+        .await
+        .unwrap();
 
     let (_, _, error) = drain_until_settled(&mut events, 15).await;
     let err = error.expect("超预算应暂停");

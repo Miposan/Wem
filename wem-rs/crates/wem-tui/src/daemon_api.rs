@@ -14,7 +14,7 @@ use wem_protocol::knowledge::{Block, Document};
 use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
-    CreateSessionRequest, SessionContent, SessionRoster, SessionSummary, SessionView,
+    CreateSessionRequest, RewindPoint, SessionContent, SessionRoster, SessionSummary, SessionView,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -67,14 +67,16 @@ pub trait DaemonApi: Send + Sync {
         answers: Option<Vec<wem_protocol::event::QuestionAnswer>>,
     ) -> Result<(), String>;
 
-    /// 编辑快照点列表（/rewind）：(id, created_at, 文件路径列表)
-    async fn list_snapshots(
+    /// 统一回退点：有效消息边界 + 可选编辑快照
+    async fn list_rewind_points(&self, session_id: &str) -> Result<Vec<RewindPoint>, String>;
+
+    /// 按 opaque id 回退对话；内核决定是否同时恢复绑定文件
+    async fn rewind_conversation(
         &self,
         session_id: &str,
-    ) -> Result<Vec<(String, String, Vec<String>)>, String>;
-
-    /// 撤销到快照点（/rewind）；返回恢复的文件数
-    async fn rewind_to_snapshot(&self, session_id: &str, point: &str) -> Result<usize, String>;
+        point_id: &str,
+        reason: &str,
+    ) -> Result<(), String>;
 
     /// 会话内历史检索（/search）；返回命中消息文本
     async fn search_history(&self, session_id: &str, query: &str) -> Result<Vec<String>, String>;

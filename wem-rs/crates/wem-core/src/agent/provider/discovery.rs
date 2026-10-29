@@ -85,9 +85,10 @@ pub async fn fetch_model_list(info: &ProviderInfo) -> Result<Vec<String>, String
                 }
             }
         }
-        let resp = req.send().await.map_err(|e| {
-            format!("连接失败: {e}（请求 {url}；检查接口地址和网络）")
-        })?;
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("连接失败: {e}（请求 {url}；检查接口地址和网络）"))?;
         let status = resp.status();
         if !status.is_success() {
             let body_text = resp.text().await.unwrap_or_default();
@@ -142,8 +143,14 @@ mod tests {
 
     #[test]
     fn models_url_trims_trailing_slash() {
-        assert_eq!(models_url("https://api.deepseek.com"), "https://api.deepseek.com/models");
-        assert_eq!(models_url("https://api.openai.com/v1/"), "https://api.openai.com/v1/models");
+        assert_eq!(
+            models_url("https://api.deepseek.com"),
+            "https://api.deepseek.com/models"
+        );
+        assert_eq!(
+            models_url("https://api.openai.com/v1/"),
+            "https://api.openai.com/v1/models"
+        );
     }
 
     #[test]
@@ -183,8 +190,8 @@ mod tests {
     /// 带 /v1 的端点返回真实模型。验证 fetch 能兜底到 /v1。
     #[tokio::test]
     async fn fetch_falls_back_to_v1_when_plain_returns_empty_shell() {
-        use tokio::net::TcpListener;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -222,5 +229,4 @@ mod tests {
 
         server.abort();
     }
-
 }

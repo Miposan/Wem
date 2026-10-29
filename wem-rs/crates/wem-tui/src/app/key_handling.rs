@@ -36,7 +36,9 @@ fn toggle_selected(sel: &mut Vec<usize>, idx: usize) {
 }
 
 /// 前进到下一题；已是最后一题则整批提交（None = 继续留浮层）
-fn advance(q: &mut super::agent_comm::PendingQuestionCtx) -> Option<super::agent_comm::QuestionAnswer> {
+fn advance(
+    q: &mut super::agent_comm::PendingQuestionCtx,
+) -> Option<super::agent_comm::QuestionAnswer> {
     if q.current + 1 < q.questions.len() {
         q.current += 1;
         q.cursor = 0;
@@ -493,22 +495,24 @@ impl App {
         }
     }
 
-    /// /rewind 快照点列表：导航 + Enter 撤销（执行走 tick 的 pending_rewind）。
+    /// /rewind 回退点列表：导航 + Enter 回退（执行走 tick 的 pending_rewind）。
     /// 无过滤词，导航走公共实现
     fn handle_rewind_key(&mut self, key: KeyEvent) {
-        let len = self.picker.snapshots.len();
+        let len = self.picker.rewind_points.len();
         if super::overlay::list_nav_key(key, &mut self.picker.selected, len, None, &[]) {
             return;
         }
         match key.code {
             KeyCode::Enter => {
-                let id = self
+                let target = self
                     .picker
-                    .snapshots
+                    .rewind_points
                     .get(self.picker.selected)
-                    .map(|item| item.id.clone());
-                if let Some(id) = id {
-                    self.picker.pending_rewind = Some(id);
+                    .map(|item| super::overlay::PendingRewind {
+                        point_id: item.id.clone(),
+                    });
+                if let Some(target) = target {
+                    self.picker.pending_rewind = Some(target);
                 }
                 self.picker.close();
             }
@@ -980,9 +984,9 @@ impl App {
         // 发给主 agent 且空闲：立即进对话流（忙时只排队，见 agent_events）。子 agent 的
         // 输入进它自己的观察视图（存档 + 实时事件），不进主对话流
         if outgoing.agent.is_none() && self.phase == AppPhase::Idle {
-            self.main
-                .chat
-                .push_entry(ChatEntry::UserMessage { text: outgoing.text.clone() });
+            self.main.chat.push_entry(ChatEntry::UserMessage {
+                text: outgoing.text.clone(),
+            });
             self.phase = AppPhase::Thinking;
             self.main.chat.streaming_text.clear();
             self.main.chat.streaming_thinking.clear();
@@ -1086,7 +1090,10 @@ mod tests {
         app.input.text = "第一行\n第二行".into();
         app.input.cursor = app.input.text.len();
         app.handle_key(key(KeyCode::Up));
-        assert_eq!(app.input.text, "第一行\n第二行", "多行草稿未到首行 ↑ 不应翻历史");
+        assert_eq!(
+            app.input.text, "第一行\n第二行",
+            "多行草稿未到首行 ↑ 不应翻历史"
+        );
         // 已在首行，再 ↑ 转历史：翻出上一条
         app.handle_key(key(KeyCode::Up));
         assert_eq!(app.input.text, "旧消息", "多行草稿到首行后 ↑ 应翻出历史");

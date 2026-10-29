@@ -444,6 +444,7 @@ mod tests {
     fn entry(id: &str, status: &str) -> RosterEntry {
         RosterEntry {
             id: id.into(),
+            agent_id: Some(id.into()),
             name: String::new(),
             summary: format!("任务 {id}"),
             status: status.into(),

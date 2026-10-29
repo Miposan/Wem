@@ -312,9 +312,54 @@ agent 用 ask_user 工具向你提问的时候（比如让你从几个选项里�
 
 **返回体**：`{ "ok": true }`
 
-### `session.rewind` — 撤销到某个快照点（改动前的存档）
+### `session.rewind_points` — 列出可用的对话回退点
+
+返回当前有效历史里用户可选的回退边界。每个点带 opaque `id`、类型、时间、标题；如果这个边界绑定了该轮编辑快照，还会带 `snapshot_point` 和涉及的文件列表。
+
+**请求参数**：`{ "session_id": "s1" }`
+
+**返回体**
+
+```json
+{
+  "points": [
+    {
+      "id": "seq-12",
+      "kind": "user_message",
+      "created_at": "2026-10-30T10:30:00Z",
+      "label": "用户：帮我修失败的主干测试",
+      "snapshot_point": "176...-a1",
+      "files": ["src/main.rs"]
+    }
+  ]
+}
+```
+
+`kind` 是 `user_message` 或 `assistant_message`。客户端不解析 `id` 的编码，只把它原样传给执行接口。
+
+### `session.rewind_conversation` — 回退当前对话
+
+把当前有效历史折回 `session.rewind_points` 返回的某个边界。若该边界绑定编辑快照，daemon 会先保存当前文件状态，再恢复对应快照，并追加系统消息告知模型。
+
+**请求参数**
+
+```json
+{
+  "session_id": "s1",
+  "point_id": "seq-12",
+  "reason": "tui rewind"
+}
+```
+
+**返回体**：`{ "ok": true }`
+
+**错误**：会话不存在、回退点已失效、会话仍在运行、还有排队输入 / 待审批 / 待提问 / Running 后台任务 / 未释放子 agent 时返回错误。
+
+### `session.rewind` — 只恢复某个编辑快照
 
 agent 改过的东西可以退回去——先用 `session.snapshots` 拿到快照点，再调它退回去。
+
+这是文件快照的底层入口，不截断对话投影；日常客户端使用 `session.rewind_points` 加 `session.rewind_conversation`。
 
 **请求参数**
 
@@ -348,9 +393,9 @@ agent 改过的东西可以退回去——先用 `session.snapshots` 拿到快�
 
 ```json
 { "roster": {
-  "main_agent": { "id": "…", "name": "",       "summary": "思考中",   "status": "running" },
-  "sub_agents": [ { "id": "…", "name": "helper", "summary": "改测试",  "status": "…" } ],
-  "tasks":      [ { "id": "…", "name": "",       "summary": "cargo test", "status": "…" } ]
+  "main_agent": { "id": "…", "agent_id": "main", "name": "",       "summary": "思考中",   "status": "running" },
+  "sub_agents": [ { "id": "…", "agent_id": "sub-…", "name": "helper", "summary": "改测试",  "status": "…" } ],
+  "tasks":      [ { "id": "…", "agent_id": "main", "name": "",       "summary": "cargo test", "status": "…" } ]
 } }
 ```
 

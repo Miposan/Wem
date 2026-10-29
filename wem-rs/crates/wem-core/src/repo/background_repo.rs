@@ -13,6 +13,7 @@ use crate::repo::Db;
 pub struct BackgroundTaskRow {
     pub id: String,
     pub origin_session: String,
+    pub origin_agent: String,
     pub summary: String,
     pub status: String,
     pub started_at: String,
@@ -24,14 +25,18 @@ pub fn insert_running(
     db: &Db,
     id: &str,
     origin_session: &str,
+    origin_agent: &str,
     summary: &str,
     started_at: &str,
 ) {
     let conn = crate::repo::init::lock_db(db);
-    let sql = "INSERT INTO background_tasks (id, origin_session, summary, status, started_at)
-               VALUES (?1, ?2, ?3, 'running', ?4)
+    let sql = "INSERT INTO background_tasks (id, origin_session, origin_agent, summary, status, started_at)
+               VALUES (?1, ?2, ?3, ?4, 'running', ?5)
                ON CONFLICT(id) DO NOTHING";
-    if let Err(e) = conn.execute(sql, params![id, origin_session, summary, started_at]) {
+    if let Err(e) = conn.execute(
+        sql,
+        params![id, origin_session, origin_agent, summary, started_at],
+    ) {
         tracing::warn!("后台任务登记失败: {e}");
     }
 }
@@ -81,7 +86,7 @@ pub fn delete_by_session(db: &Db, session_id: &str) {
 pub fn list_by_session(db: &Db, session_id: &str) -> Vec<BackgroundTaskRow> {
     let conn = crate::repo::init::lock_db(db);
     let mut stmt = match conn.prepare(
-        "SELECT id, origin_session, summary, status, started_at, settled_at
+        "SELECT id, origin_session, origin_agent, summary, status, started_at, settled_at
          FROM background_tasks WHERE origin_session = ?1
          ORDER BY started_at DESC",
     ) {
@@ -95,10 +100,11 @@ pub fn list_by_session(db: &Db, session_id: &str) -> Vec<BackgroundTaskRow> {
         Ok(BackgroundTaskRow {
             id: row.get(0)?,
             origin_session: row.get(1)?,
-            summary: row.get(2)?,
-            status: row.get(3)?,
-            started_at: row.get(4)?,
-            settled_at: row.get(5)?,
+            origin_agent: row.get(2)?,
+            summary: row.get(3)?,
+            status: row.get(4)?,
+            started_at: row.get(5)?,
+            settled_at: row.get(6)?,
         })
     });
     match rows {
@@ -122,9 +128,9 @@ mod tests {
     #[test]
     fn insert_settle_list_roundtrip() {
         let db = mem_db();
-        insert_running(&db, "t1", "s1", "cargo build", "2026-09-23T10:00:00");
-        insert_running(&db, "t2", "s1", "cargo test", "2026-09-23T10:01:00");
-        insert_running(&db, "t3", "s2", "other session", "2026-09-23T10:02:00");
+        insert_running(&db, "t1", "s1", "main", "cargo build", "2026-09-23T10:00:00");
+        insert_running(&db, "t2", "s1", "sub-1", "cargo test", "2026-09-23T10:01:00");
+        insert_running(&db, "t3", "s2", "main", "other session", "2026-09-23T10:02:00");
 
         settle(&db, "t1", "done", "exit 0", "2026-09-23T10:05:00");
 
@@ -140,10 +146,10 @@ mod tests {
     #[test]
     fn recover_marks_running_interrupted() {
         let db = mem_db();
-        insert_running(&db, "t1", "s1", "cargo build", "2026-09-23T10:00:00");
+        insert_running(&db, "t1", "s1", "main", "cargo build", "2026-09-23T10:00:00");
         settle(&db, "t2", "done", "exit 0", "2026-09-23T10:01:00");
         // t2 没插入过（settle 落空）——先补一条 running 再落定，凑两条记录
-        insert_running(&db, "t2", "s1", "cargo test", "2026-09-23T10:00:30");
+        insert_running(&db, "t2", "s1", "main", "cargo test", "2026-09-23T10:00:30");
         settle(&db, "t2", "done", "exit 0", "2026-09-23T10:01:00");
 
         let n = recover_interrupted(&db);

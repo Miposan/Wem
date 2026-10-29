@@ -7,7 +7,7 @@
 //!
 //! 数据留在原处（resume_items / agent.models），浮层只持选中索引与过滤词。
 
-use wem_protocol::session::SessionSummary;
+use wem_protocol::session::{RewindPoint, SessionSummary};
 
 /// 浮层内容类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,17 +22,15 @@ pub enum OverlayKind {
     Config,
     /// Ctrl+R 历史搜索（数据源 input.history）
     History,
-    /// /rewind 编辑快照点列表（数据源 picker.snapshots）
+    /// /rewind 回退点列表（数据源 picker.rewind_points）
     Rewind,
 }
 
-/// 快照点列表项（/rewind 浮层数据源）
+/// 用户选中的回退目标。快照点由服务端预先绑定到消息边界，
+/// 客户端不根据时间自行推断。
 #[derive(Debug, Clone)]
-pub struct RewindItem {
-    pub id: String,
-    pub created_at: String,
-    /// 涉及文件的绝对路径（展示用；过长的由渲染层截断）
-    pub files: Vec<String>,
+pub struct PendingRewind {
+    pub point_id: String,
 }
 
 /// Session 浮层的列表范围（对齐 Codex 的 Cwd ↔ All；Tab 切换）
@@ -75,10 +73,10 @@ pub struct OverlayState {
     pub pending_permissions: bool,
     pub pending_compact: bool,
     pub pending_diff: bool,
-    /// /rewind 快照点列表（拉取后常驻）
-    pub snapshots: Vec<RewindItem>,
+    /// /rewind 回退点列表（拉取后常驻）
+    pub rewind_points: Vec<RewindPoint>,
     /// /rewind 选中后待执行的恢复（tick 异步消费）
-    pub pending_rewind: Option<String>,
+    pub pending_rewind: Option<PendingRewind>,
     /// /rewind 打开请求（tick 拉列表后开浮层）
     pub pending_rewind_picker: bool,
 }
@@ -103,7 +101,7 @@ impl OverlayState {
             pending_permissions: false,
             pending_compact: false,
             pending_diff: false,
-            snapshots: Vec::new(),
+            rewind_points: Vec::new(),
             pending_rewind: None,
             pending_rewind_picker: false,
         }
@@ -235,9 +233,21 @@ mod tests {
     fn list_nav_key_covers_common_semantics() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let mut sel = 0usize;
-        assert!(list_nav_key(KeyEvent::from(KeyCode::Down), &mut sel, 3, None, &[]));
+        assert!(list_nav_key(
+            KeyEvent::from(KeyCode::Down),
+            &mut sel,
+            3,
+            None,
+            &[]
+        ));
         assert_eq!(sel, 1);
-        assert!(list_nav_key(KeyEvent::from(KeyCode::Up), &mut sel, 3, None, &[]));
+        assert!(list_nav_key(
+            KeyEvent::from(KeyCode::Up),
+            &mut sel,
+            3,
+            None,
+            &[]
+        ));
         assert_eq!(sel, 0);
         assert!(
             list_nav_key(KeyEvent::from(KeyCode::Up), &mut sel, 3, None, &[]),

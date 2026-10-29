@@ -17,7 +17,7 @@ pub fn build_registry(
     cfg: &crate::config::AgentSettings,
 ) -> Result<ModelRegistry, String> {
     let providers = build_endpoints(cfg)?;
-    Ok(ModelRegistry::from_providers(providers, cfg.default_model.clone()))
+    ModelRegistry::from_providers(providers, cfg.default_model.clone())
 }
 
 /// 端点条目：客户端实例 + 它的端点描述

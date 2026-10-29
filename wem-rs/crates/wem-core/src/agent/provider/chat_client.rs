@@ -6,11 +6,11 @@
 //!
 //! 【数据流】
 //! ```text
-//! Provider::stream()
+//! Provider::stream_generation()
 //!   ├─ convert_messages: Message → OpenAI JSON（思考链回传 reasoning_content 等顶层字段）
 //!   ├─ reqwest POST {base_url}/chat/completions (stream:true)
 //!   ├─ bytes_stream → eventsource → SSE event
-//!   └─ ChatStreamParser: delta.{reasoning_content,content,tool_calls} → StreamEvent
+//!   └─ ChatStreamParser: delta.{reasoning_content,content,tool_calls} → GenerationEvent
 //! ```
 
 use async_trait::async_trait;
@@ -19,8 +19,11 @@ use futures::StreamExt;
 use reqwest::Client;
 use serde_json::{Value, json};
 
+use super::{
+    ClientConfig, ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderError,
+    Role, TokenUsage, ToolDef, normalize_model,
+};
 use wem_protocol::provider::RequestOptions;
-use super::{ClientConfig, ContextMessage, Provider, ProviderError, Role, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
 
 /// Chat 兼容端点思考链的字段名（delta 解析与 assistant 回传共用）。
 /// deepseek/glm/kimi/qwen3 一致的事实标准——内建常量而非配置项，出现别名实现再加配置
@@ -44,7 +47,16 @@ pub struct ChatClient {
 impl ChatClient {
     /// 构造：ClientConfig（端点参数）
     pub fn new(cfg: ClientConfig) -> Self {
-        let ClientConfig { api_key, base_url, model, max_tokens, headers: custom_headers, options, vision_models, allow_empty_signature: _ } = cfg;
+        let ClientConfig {
+            api_key,
+            base_url,
+            model,
+            max_tokens,
+            headers: custom_headers,
+            options,
+            vision_models,
+            allow_empty_signature: _,
+        } = cfg;
         // headers 若含 Authorization，视为用户接管鉴权（Azure api-key 等），不再自动加 Bearer
         let has_custom_auth = custom_headers
             .keys()
@@ -66,7 +78,16 @@ impl ChatClient {
                 .build()
                 .unwrap_or_else(|_| Client::new())
         };
-        Self { http, api_key, base_url, model, max_tokens, has_custom_auth, options, vision_models }
+        Self {
+            http,
+            api_key,
+            base_url,
+            model,
+            max_tokens,
+            has_custom_auth,
+            options,
+            vision_models,
+        }
     }
 
     /// 给请求加 Authorization Bearer，除非：
@@ -108,7 +129,11 @@ impl ChatClient {
                             super::ContentBlock::Image { path } => {
                                 deferred_images.push(chat_image_message(path, vision));
                             }
-                            super::ContentBlock::ToolResult { tool_use_id, content, .. } => {
+                            super::ContentBlock::ToolResult {
+                                tool_use_id,
+                                content,
+                                ..
+                            } => {
                                 // 文字子块拼进 role:tool 的 content（保持字符串形态——
                                 // 兼容端点对 tool 消息的 content 数组支持面不明）；
                                 // 图片子块拆后续 user 消息发（user 的 image_url 是
@@ -138,12 +163,20 @@ impl ChatClient {
                     out.extend(deferred_images);
                 }
                 Role::Assistant => {
-                    let has_tool = msg.content.iter().any(|b| matches!(b, super::ContentBlock::ToolUse { .. }));
+                    let has_tool = msg
+                        .content
+                        .iter()
+                        .any(|b| matches!(b, super::ContentBlock::ToolUse { .. }));
                     // 思考链回传（deepseek 官方规矩，见 message.rs 头注释）
-                    let thinking_text: String = msg.content.iter().filter_map(|b| match b {
-                        super::ContentBlock::Thinking { text, .. } => Some(text.as_str()),
-                        _ => None,
-                    }).collect::<Vec<_>>().join("");
+                    let thinking_text: String = msg
+                        .content
+                        .iter()
+                        .filter_map(|b| match b {
+                            super::ContentBlock::Thinking { text, .. } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("");
                     let thinking_kv = (!thinking_text.is_empty())
                         .then(|| (CHAT_THINKING_FIELD, json!(thinking_text)));
                     if has_tool {
@@ -151,7 +184,9 @@ impl ChatClient {
                         let mut tool_calls: Vec<Value> = Vec::new();
                         for block in &msg.content {
                             match block {
-                                super::ContentBlock::Text { text } => text_parts.push(text.as_str()),
+                                super::ContentBlock::Text { text } => {
+                                    text_parts.push(text.as_str())
+                                }
                                 super::ContentBlock::ToolUse { id, name, input } => {
                                     tool_calls.push(json!({
                                         "id": id,
@@ -167,11 +202,15 @@ impl ChatClient {
                             "content": if text_parts.is_empty() { Value::Null } else { Value::String(text_parts.join("")) },
                             "tool_calls": tool_calls,
                         });
-                        if let Some((k, v)) = thinking_kv { obj[k] = v; }
+                        if let Some((k, v)) = thinking_kv {
+                            obj[k] = v;
+                        }
                         out.push(obj);
                     } else if let Some(t) = msg.text_content() {
                         let mut obj = json!({ "role": "assistant", "content": t });
-                        if let Some((k, v)) = thinking_kv { obj[k] = v; }
+                        if let Some((k, v)) = thinking_kv {
+                            obj[k] = v;
+                        }
                         out.push(obj);
                     } else if let Some((k, v)) = thinking_kv {
                         // 纯思考轮（无正文无工具，流被截断时出现）：思考链照样回传，
@@ -190,14 +229,16 @@ impl ChatClient {
     fn convert_tools(tools: &[ToolDef]) -> Vec<Value> {
         tools
             .iter()
-            .map(|t| json!({
-                "type": "function",
-                "function": {
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.input_schema,
-                }
-            }))
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.input_schema,
+                    }
+                })
+            })
             .collect()
     }
 
@@ -216,8 +257,12 @@ impl ChatClient {
         temperature: f32,
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
-    ) -> Result<StreamResult, ProviderError> {
-        let selected_model = normalize_model(model.filter(|m| !m.trim().is_empty()).unwrap_or(self.model.as_str()));
+    ) -> Result<GenerationEventStream, ProviderError> {
+        let selected_model = normalize_model(
+            model
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or(self.model.as_str()),
+        );
         let vision = self.vision_models.contains(&selected_model);
         // 会话级覆盖合流（三级配置：会话 > provider > 全局）
         let options = self.options.effective(overrides);
@@ -268,29 +313,27 @@ impl ChatClient {
         let status = resp.status();
         if !status.is_success() {
             let code = status.as_u16();
+            let retry_after = super::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
             if code == 429 {
-                return Err(ProviderError::RateLimited { retry_after_ms: Some(5000) });
+                return Err(super::rate_limit_error(retry_after.as_deref()));
             }
             return Err(super::api_error(code, body_text));
         }
 
-        // byte stream → SSE → 解析每个 chunk → StreamEvent（一个 chunk 可产出多个事件）。
+        // byte stream → SSE → 解析每个 chunk → GenerationEvent（一个 chunk 可产出多个事件）。
         // 解析器跨 chunk 有状态（tool_calls 的 index→id 映射），用 Mutex 持有
         let parser = std::sync::Mutex::new(ChatStreamParser::new());
-        let stream = resp
-            .bytes_stream()
-            .eventsource()
-            .flat_map(move |result| {
-                let events: Vec<Result<StreamEvent, ProviderError>> = match result {
-                    Ok(event) => match parser.lock() {
-                        Ok(mut p) => p.parse_event(&event.data),
-                        Err(_) => vec![Err(ProviderError::StreamParse("parser poisoned".into()))],
-                    },
-                    Err(e) => vec![Err(ProviderError::StreamParse(e.to_string()))],
-                };
-                futures::stream::iter(events)
-            });
+        let stream = resp.bytes_stream().eventsource().flat_map(move |result| {
+            let events: Vec<Result<GenerationEvent, ProviderError>> = match result {
+                Ok(event) => match parser.lock() {
+                    Ok(mut p) => p.parse_event(&event.data),
+                    Err(_) => vec![Err(ProviderError::StreamParse("parser poisoned".into()))],
+                },
+                Err(e) => vec![Err(ProviderError::Network(e.to_string()))],
+            };
+            futures::stream::iter(events)
+        });
 
         Ok(Box::pin(stream))
     }
@@ -304,7 +347,11 @@ impl ChatClient {
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
     ) -> Result<String, ProviderError> {
-        let selected_model = normalize_model(model.filter(|m| !m.trim().is_empty()).unwrap_or(self.model.as_str()));
+        let selected_model = normalize_model(
+            model
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or(self.model.as_str()),
+        );
         let vision = self.vision_models.contains(&selected_model);
         let options = self.options.effective(overrides);
         let temperature = options.temperature.unwrap_or(temperature);
@@ -331,11 +378,18 @@ impl ChatClient {
         let status = resp.status();
         if !status.is_success() {
             let code = status.as_u16();
+            let retry_after = super::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
+            if code == 429 {
+                return Err(super::rate_limit_error(retry_after.as_deref()));
+            }
             return Err(super::api_error(code, body_text));
         }
 
-        let json: Value = resp.json().await.map_err(|e| ProviderError::Serialization(e.to_string()))?;
+        let json: Value = resp
+            .json()
+            .await
+            .map_err(|e| ProviderError::Serialization(e.to_string()))?;
         Ok(json["choices"]
             .get(0)
             .and_then(|c| c["message"]["content"].as_str())
@@ -346,7 +400,7 @@ impl ChatClient {
 
 #[async_trait]
 impl Provider for ChatClient {
-    async fn stream(
+    async fn stream_generation(
         &self,
         system: &str,
         messages: &[ContextMessage],
@@ -354,11 +408,12 @@ impl Provider for ChatClient {
         temperature: f32,
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
-    ) -> Result<StreamResult, ProviderError> {
-        self.stream_chat(system, messages, tools, temperature, model, overrides).await
+    ) -> Result<GenerationEventStream, ProviderError> {
+        self.stream_chat(system, messages, tools, temperature, model, overrides)
+            .await
     }
 
-    async fn complete(
+    async fn complete_generation(
         &self,
         system: &str,
         messages: &[ContextMessage],
@@ -366,7 +421,8 @@ impl Provider for ChatClient {
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
     ) -> Result<String, ProviderError> {
-        self.complete_chat(system, messages, temperature, model, overrides).await
+        self.complete_chat(system, messages, temperature, model, overrides)
+            .await
     }
 }
 
@@ -415,17 +471,23 @@ struct ChatStreamParser {
 
 impl ChatStreamParser {
     fn new() -> Self {
-        Self { thinking_key: CHAT_THINKING_FIELD, tool_ids: std::collections::HashMap::new() }
+        Self {
+            thinking_key: CHAT_THINKING_FIELD,
+            tool_ids: std::collections::HashMap::new(),
+        }
     }
 
-    /// 解析一个 SSE data payload（OpenAI Chat chunk JSON 或 "[DONE]"）→ StreamEvent 列表
-    fn parse_event(&mut self, data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
-        let mut events: Vec<Result<StreamEvent, ProviderError>> = Vec::new();
+    /// 解析一个 SSE data payload（OpenAI Chat chunk JSON 或 "[DONE]"）→ GenerationEvent 列表
+    fn parse_event(&mut self, data: &str) -> Vec<Result<GenerationEvent, ProviderError>> {
+        let mut events: Vec<Result<GenerationEvent, ProviderError>> = Vec::new();
 
         // [DONE] 标记：usage 应已在前一个 chunk 发出；若无则补空 Done
         if data.trim() == "[DONE]" {
-            events.push(Ok(StreamEvent::Done {
-                usage: TokenUsage { input_tokens: 0, output_tokens: 0 },
+            events.push(Ok(GenerationEvent::Done {
+                usage: TokenUsage {
+                    input_tokens: 0,
+                    output_tokens: 0,
+                },
             }));
             return events;
         }
@@ -447,15 +509,21 @@ impl ChatStreamParser {
 
                 // 思考链 → Thinking
                 if let Some(t) = delta[self.thinking_key].as_str()
-                    && !t.is_empty() {
-                            events.push(Ok(StreamEvent::ThinkingDelta { text: t.to_string() }));
-                        }
+                    && !t.is_empty()
+                {
+                    events.push(Ok(GenerationEvent::ThinkingDelta {
+                        text: t.to_string(),
+                    }));
+                }
 
                 // 正文 → TextDelta
                 if let Some(c) = delta["content"].as_str()
-                    && !c.is_empty() {
-                        events.push(Ok(StreamEvent::TextDelta { text: c.to_string() }));
-                    }
+                    && !c.is_empty()
+                {
+                    events.push(Ok(GenerationEvent::TextDelta {
+                        text: c.to_string(),
+                    }));
+                }
 
                 // 工具调用增量
                 if let Some(tcs) = delta["tool_calls"].as_array() {
@@ -463,42 +531,46 @@ impl ChatStreamParser {
                         let index = tc["index"].as_u64().unwrap_or(0) as u32;
                         // id + function.name 同时出现 → 新调用开始（学习 index→id）
                         if let Some(id) = tc["id"].as_str()
-                            && let Some(name) = tc["function"]["name"].as_str() {
-                                self.tool_ids.insert(index, id.to_string());
-                                events.push(Ok(StreamEvent::ToolCallBegin {
-                                    id: id.to_string(),
-                                    name: name.to_string(),
-                                }));
-                            }
+                            && let Some(name) = tc["function"]["name"].as_str()
+                        {
+                            self.tool_ids.insert(index, id.to_string());
+                            events.push(Ok(GenerationEvent::ToolCallBegin {
+                                id: id.to_string(),
+                                name: name.to_string(),
+                            }));
+                        }
                         // function.arguments 片段 → ToolCallDelta（id 查映射，并行调用不串槽）
                         if let Some(args) = tc["function"]["arguments"].as_str()
-                            && !args.is_empty() {
-                                events.push(Ok(StreamEvent::ToolCallDelta {
-                                    id: self.tool_ids.get(&index).cloned().unwrap_or_default(),
-                                    args_json: args.to_string(),
-                                }));
-                            }
+                            && !args.is_empty()
+                        {
+                            events.push(Ok(GenerationEvent::ToolCallDelta {
+                                id: self.tool_ids.get(&index).cloned().unwrap_or_default(),
+                                args_json: args.to_string(),
+                            }));
+                        }
                     }
                 }
 
                 // finish_reason
                 if let Some(fr) = choice["finish_reason"].as_str()
-                    && fr == "tool_calls" {
-                        events.push(Ok(StreamEvent::ToolCallEnd { id: String::new() }));
-                    }
+                    && fr == "tool_calls"
+                {
+                    events.push(Ok(GenerationEvent::ToolCallEnd { id: String::new() }));
+                }
             }
         }
 
         // usage（include_usage 的末尾 chunk，choices 可能为空）
         if let Some(u) = json.get("usage")
-            && !u.is_null() {
-                events.push(Ok(StreamEvent::Done {
-                    usage: TokenUsage {
-                        input_tokens: u["prompt_tokens"].as_u64().unwrap_or(0) as u32,
-                        output_tokens: u["completion_tokens"].as_u64().unwrap_or(0) as u32,
-                    },
-                }));
-            }
+            && !u.is_null()
+        {
+            events.push(Ok(GenerationEvent::Done {
+                usage: TokenUsage {
+                    input_tokens: u["prompt_tokens"].as_u64().unwrap_or(0) as u32,
+                    output_tokens: u["completion_tokens"].as_u64().unwrap_or(0) as u32,
+                },
+            }));
+        }
 
         events
     }
@@ -513,7 +585,7 @@ mod tests {
     fn parse_text_delta() {
         let data = r#"{"choices":[{"delta":{"content":"hello"}}]}"#;
         let events = ChatStreamParser::new().parse_event(data);
-        assert!(matches!(events[0], Ok(StreamEvent::TextDelta { .. })));
+        assert!(matches!(events[0], Ok(GenerationEvent::TextDelta { .. })));
     }
 
     #[test]
@@ -521,27 +593,33 @@ mod tests {
         // GLM/DeepSeek 思考链：reasoning_content（事实标准字段名）
         let data = r#"{"choices":[{"delta":{"reasoning_content":"思考中..."}}]}"#;
         let events = ChatStreamParser::new().parse_event(data);
-        assert!(matches!(events[0], Ok(StreamEvent::ThinkingDelta { .. })));
+        assert!(matches!(
+            events[0],
+            Ok(GenerationEvent::ThinkingDelta { .. })
+        ));
     }
 
     #[test]
     fn parse_tool_call_begin() {
         let data = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"name":"file_read"}}]}}]}"#;
         let events = ChatStreamParser::new().parse_event(data);
-        assert!(matches!(events[0], Ok(StreamEvent::ToolCallBegin { .. })));
+        assert!(matches!(
+            events[0],
+            Ok(GenerationEvent::ToolCallBegin { .. })
+        ));
     }
 
     #[test]
     fn parse_usage_done() {
         let data = r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":50}}"#;
         let events = ChatStreamParser::new().parse_event(data);
-        assert!(matches!(events[0], Ok(StreamEvent::Done { .. })));
+        assert!(matches!(events[0], Ok(GenerationEvent::Done { .. })));
     }
 
     #[test]
     fn parse_done_marker() {
         let events = ChatStreamParser::new().parse_event("[DONE]");
-        assert!(matches!(events[0], Ok(StreamEvent::Done { .. })));
+        assert!(matches!(events[0], Ok(GenerationEvent::Done { .. })));
     }
 
     #[test]
@@ -566,8 +644,8 @@ mod tests {
         let d3 = p.parse_event(
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\":\"a.rs\"}"}}]}}]}"#,
         );
-        let delta_id = |e: &Result<StreamEvent, ProviderError>| match e {
-            Ok(StreamEvent::ToolCallDelta { id, .. }) => id.clone(),
+        let delta_id = |e: &Result<GenerationEvent, ProviderError>| match e {
+            Ok(GenerationEvent::ToolCallDelta { id, .. }) => id.clone(),
             _ => String::new(),
         };
         assert_eq!(delta_id(&d1[0]), "call_a");
@@ -582,8 +660,15 @@ mod tests {
         let msgs = vec![ContextMessage {
             role: Role::Assistant,
             content: vec![
-                ContentBlock::Thinking { text: "需要先读文件".into(), signature: None },
-                ContentBlock::ToolUse { id: "call_1".into(), name: "file_read".into(), input: serde_json::json!({"path":"a.rs"}) },
+                ContentBlock::Thinking {
+                    text: "需要先读文件".into(),
+                    signature: None,
+                },
+                ContentBlock::ToolUse {
+                    id: "call_1".into(),
+                    name: "file_read".into(),
+                    input: serde_json::json!({"path":"a.rs"}),
+                },
             ],
         }];
         let out = ChatClient::convert_messages("sys", &msgs, false);
@@ -601,12 +686,18 @@ mod tests {
         // vision=true：content 数组 + image_url 块（data URL 内嵌 base64）
         let on = ChatClient::convert_messages("sys", &msgs, true);
         assert_eq!(on[1]["content"][0]["type"], "image_url");
-        assert!(on[1]["content"][0]["image_url"]["url"]
-            .as_str().unwrap()
-            .starts_with("data:image/png;base64,"));
+        assert!(
+            on[1]["content"][0]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
         // vision=false：降级文字占位（纯文本模型收图会 400）
         let off = ChatClient::convert_messages("sys", &msgs, false);
-        assert_eq!(off[1]["content"].as_str().unwrap(), "[image omitted: this model has no vision support]");
+        assert_eq!(
+            off[1]["content"].as_str().unwrap(),
+            "[image omitted: this model has no vision support]"
+        );
     }
 
     #[test]
@@ -618,7 +709,9 @@ mod tests {
             content: vec![crate::agent::provider::ContentBlock::ToolResult {
                 tool_use_id: "call_1".into(),
                 content: vec![
-                    crate::agent::provider::ContentBlock::Text { text: "(image: a.png, 0.1 KB)".into() },
+                    crate::agent::provider::ContentBlock::Text {
+                        text: "(image: a.png, 0.1 KB)".into(),
+                    },
                     crate::agent::provider::ContentBlock::Image { path: path.clone() },
                 ],
                 is_error: false,
@@ -627,7 +720,10 @@ mod tests {
         let out = ChatClient::convert_messages("sys", &msgs, true);
         assert_eq!(out[1]["role"], "tool");
         assert_eq!(out[1]["tool_call_id"], "call_1");
-        assert_eq!(out[1]["content"].as_str().unwrap(), "(image: a.png, 0.1 KB)");
+        assert_eq!(
+            out[1]["content"].as_str().unwrap(),
+            "(image: a.png, 0.1 KB)"
+        );
         assert_eq!(out[2]["content"][0]["type"], "image_url");
     }
 
@@ -643,14 +739,18 @@ mod tests {
                 ContentBlock::ToolResult {
                     tool_use_id: "call_a".into(),
                     content: vec![
-                        ContentBlock::Text { text: "read image".into() },
+                        ContentBlock::Text {
+                            text: "read image".into(),
+                        },
                         ContentBlock::Image { path },
                     ],
                     is_error: false,
                 },
                 ContentBlock::ToolResult {
                     tool_use_id: "call_b".into(),
-                    content: vec![ContentBlock::Text { text: "plain".into() }],
+                    content: vec![ContentBlock::Text {
+                        text: "plain".into(),
+                    }],
                     is_error: false,
                 },
             ],

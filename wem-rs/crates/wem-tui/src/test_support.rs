@@ -51,7 +51,8 @@ pub(crate) async fn test_app() -> App {
         models: vec![ModelInfo::Id("test".into())],
         allow_empty_signature: false,
     };
-    let registry = ModelRegistry::from_providers(vec![(provider, info)], "test".into());
+    let registry =
+        ModelRegistry::from_providers(vec![(provider, info)], "test".into()).expect("test registry");
     let runtime = Arc::new(SessionManager::with_db(
         db,
         wem_protocol::context::ContextPolicy::default(),

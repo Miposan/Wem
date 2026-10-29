@@ -31,8 +31,8 @@ flowchart TB
     s["Session<br/>会话"]
     m["Agent: main<br/>主 agent"]
     a["Agent: sub<br/>子 agent"]
-    ms["AgentStream: main"]
-    as["AgentStream: sub"]
+    ms["AgentEventLog: main"]
+    as["AgentEventLog: sub"]
     mr["AgentRuntime: main<br/>常驻"]
     ar["AgentRuntime: sub<br/>可休眠"]
     run["Run / Loop / Step"]
@@ -54,7 +54,8 @@ flowchart TB
 pub struct Session {
     pub id: String,
     pub workspace: Option<String>,
-    pub(crate) agents: Arc<DashMap<String, AgentEntry>>,
+    pub(crate) main_agent: AgentEntry,
+    pub(crate) sub_agents: Arc<DashMap<String, AgentEntry>>,
     pub session_cancel: CancellationToken,
     event_tx: broadcast::Sender<AgentEvent>,
     pub(crate) exec: ExecContext,
@@ -83,16 +84,18 @@ pub struct AgentRuntime {
 }
 ```
 
+Session 用 `main_agent` 和 `sub_agents` 两个字段区分主/子成员，休眠成员也留在自己的字段里；对外的 `SessionRoster` 同样用 `main_agent` 和 `sub_agents` 分开，客户端直接按字段显示。
+
 状态归属如下：
 
 | 状态               | 归谁                          | 是否落盘                       |
 | ------------------ | ----------------------------- | ------------------------------ |
 | 会话 id、workspace | Session                       | 是                             |
 | 成员表             | Session                       | 是                             |
-| 主对话消息         | main 的 AgentStream           | 是                             |
-| 子 agent 消息      | sub 的 AgentStream            | 是                             |
+| 主对话消息         | main 的 AgentEventLog           | 是                             |
+| 子 agent 消息      | sub 的 AgentEventLog            | 是                             |
 | Agent 配置         | Agent 身份                    | 是                             |
-| 上下文窗口         | AgentRuntime / ContextManager | 否，从事件流算出来             |
+| 上下文窗口         | AgentRuntime / ContextManager | 否，从事件日志算出来           |
 | 待投递队列         | AgentRuntime                  | 入队和领取事件落盘，顺序在内存 |
 | 当前 Run 状态      | AgentRuntime / Run            | 否，运行态                     |
 | 后台任务登记       | Session 的任务登记            | 是                             |
@@ -168,22 +171,22 @@ Session 绑定一个 workspace，实际执行目录来自主 agent 的 `AgentCon
 - 项目说明书 `AGENTS.md`（项目里的规则文件）从工作目录加载，ContextManager 在 AgentRuntime 的首个 step 缓存；
 - 知识库文档归全局知识库，通过 `document_*` 工具访问。
 
-大工具输出写到 `sessions/<id>/tools/`，编辑快照写到 `sessions/<id>/snapshots/`。
+大工具输出写到会话的 `sessions/<id>/tools/`，编辑快照写到 `sessions/<id>/snapshots/`；后台命令输出写到 `sessions/<id>/agents/<agent_id>/tools/`。
 
 设置放在两层：
 
 - `AgentConfig` 保存模型、思考档位、工具白名单、工作目录和上下文策略，随 `session_meta` 持久化；`set_model` 和 `set_thinking` 追加一条新的 `session_meta`。
 - 权限规则在 `AgentRuntime` 的 `PermissionEngine` 里；模型路由、全局上下文策略和工具表由 `ExecContext` 注入。
 
-| 内容 | 归属 | 存放位置 |
-|---|---|---|
-| workspace 和 working_dir | Session / AgentConfig | 会话元数据和运行配置 |
-| 用户附件 | Session | `sessions/<id>/uploads/` |
-| 项目说明书 | 工作区 | `AGENTS.md` / `.wem/AGENTS.md` |
-| 知识库资料 | 全局知识库 | `SqliteStore` |
-| 模型、思考档位、工具白名单 | AgentConfig | `session_meta` |
-| 权限规则 | AgentRuntime | `PermissionEngine` |
-| 环境快照 | ContextManager | 内存，随 step 组装 |
+| 内容                       | 归属                  | 存放位置                           |
+| -------------------------- | --------------------- | ---------------------------------- |
+| workspace 和 working_dir   | Session / AgentConfig | 会话元数据和运行配置               |
+| 用户附件                   | Session               | `sessions/<id>/uploads/`         |
+| 项目说明书                 | 工作区                | `AGENTS.md` / `.wem/AGENTS.md` |
+| 知识库资料                 | 全局知识库            | `SqliteStore`                    |
+| 模型、思考档位、工具白名单 | AgentConfig           | `session_meta`                   |
+| 权限规则                   | AgentRuntime          | `PermissionEngine`               |
+| 环境快照                   | ContextManager        | 内存，随 step 组装                 |
 
 ## 一条消息怎么走
 
@@ -196,18 +199,18 @@ flowchart LR
     u["用户输入"] --> s["Session<br/>校验并路由"]
     s --> d["main 的 AgentRuntime<br/>空闲起 Run，忙入队"]
     d --> l["Loop<br/>组装 / 问模型 / 执行工具"]
-    l --> ms["main 的 AgentStream"]
+    l --> ms["main 的 AgentEventLog"]
     ms --> v["SessionView<br/>当前状态"]
     v --> ui["界面"]
 
     l -.->|派发| sub["sub 的 AgentRuntime"]
-    sub --> ss["sub 的 AgentStream"]
+    sub --> ss["sub 的 AgentEventLog"]
     ss -.->|汇报结果| ms
 ```
 
-Loop 每一步先让 ContextManager 组装系统提示、这个 agent 视角下的历史、环境信息和工具声明，再调模型。模型要工具时，执行工具并把结果写回事件流；模型不再要工具时，Run 看队列是否为空，空了就落定。
+Loop 每一步先让 ContextManager 组装系统提示、这个 agent 视角下的历史、环境信息和工具声明，再调模型。模型要工具时，执行工具并把结果写回事件日志；模型不再要工具时，Run 看队列是否为空，空了就落定。
 
-子 agent 的输入来自 main。它有自己的 AgentRuntime 和 AgentStream，完整过程留在自己的流里；完成后向 main 发一条带 `agent_id` 的汇报，main 的主对话只看到这条汇报。
+子 agent 的输入来自 main。它有自己的 AgentRuntime 和 AgentEventLog，完整过程留在自己的日志里；完成后向 main 发一条带 `agent_id` 的汇报，main 的主对话只看到这条汇报。
 
 主 agent 正在跑长任务、用户又有新问题时，可以 fork：把当前执行转到后台子 agent，前台 main 回到空闲，继续接用户输入。用户看到的仍然是同一条对话。
 
@@ -215,17 +218,17 @@ Loop 每一步先让 ContextManager 组装系统提示、这个 agent 视角下�
 
 工具定义和工具实现放在进程级 `ToolRegistry` 里，由所有会话共享。一次工具调用由执行链现场构造 `ToolContext`，带上 `session_id`、`agent_id`、`working_dir`、本轮取消令牌和会话级取消令牌。调用结束后，`ToolContext` 不保留。
 
-文件读取追踪按 `session_id` 记录，用来保证 `apply_patch` 前文件没有被外部改过。编辑快照按会话存放在 `sessions/<id>/snapshots/`。
+文件读取追踪按 `(session_id, agent_id)` 记录，用来保证 `apply_patch` 前这个 agent 在当前会话里确实读过文件。编辑快照按会话存放在 `sessions/<id>/snapshots/`。
 
-长执行单元按会话登记在 `TaskRegistry`，包括后台命令、持久进程和子 agent。每条登记有 id、状态、输出源和停止入口：
+长执行单元按会话登记在 `TaskRegistry`，包括后台命令、持久进程和子 agent。每条登记有 id、所属 agent、状态、输出源和停止入口；`task_list`、`task_output`、`task_terminate` 按当前 agent 过滤。
 
-| 执行单元 | 登记 | 输出 |
-|---|---|---|
-| 后台命令 | `TaskRegistry` + `background_tasks` 表 | `sessions/<id>/tools/bg-<id>.txt` |
-| 持久进程 | `TaskRegistry` + `ExecManager` | 进程缓冲，按需读取 |
-| 子 agent | `TaskRegistry` + `agents` 表 | 子 agent 事件流 |
+| 执行单元 | 登记                                       | 输出                                |
+| -------- | ------------------------------------------ | ----------------------------------- |
+| 后台命令 | `TaskRegistry` + `background_tasks` 表（带 `origin_agent`） | `sessions/<id>/agents/<agent_id>/tools/bg-<id>.txt` |
+| 持久进程 | `TaskRegistry` + `ExecManager`（带所属 agent） | 进程缓冲，按需读取 |
+| 子 agent | `TaskRegistry` + `agents` 表（任务归主 agent） | 子 agent 事件流 |
 
-任务完成时，`TaskRegistry` 发出通知，按 `session_id` 找到会话并唤醒对应 agent。子 agent 休眠只销毁运行时，任务登记仍在；Session 销毁会取消执行、清任务登记，并删除会话数据目录。
+任务完成时，`TaskRegistry` 发出带目标 agent 的通知，按 `session_id` 找到会话并唤醒任务发起者。子 agent 休眠只销毁运行时，任务登记仍在；Session 销毁会取消执行、清任务登记，并删除会话数据目录。
 
 ## 记录、恢复和界面
 
@@ -243,16 +246,17 @@ Loop 每一步先让 ContextManager 组装系统提示、这个 agent 视角下�
 | `input_claimed`    | 输入被消费或主动撤销                     |
 | `task_forked`      | fork 型长执行单元出生                    |
 | `task_settled`     | 长执行单元落定                           |
+| `rewound`          | 对话回退边界与本次使用的编辑快照         |
 
-AgentEvent 是运行中的实时事件，比如文字增量、思考片段、工具进度和阶段变化。这些只走实时通道，事实以事件流为准；断线后重新取一次当前状态即可。
+AgentEvent 是运行中的实时事件，比如文字增量、思考片段、工具进度和阶段变化。这些只走实时通道，事实以事件日志为准；断线后重新取一次当前状态即可。
 
-ContextManager 从事件流生成上下文窗口。遇到 `compact_boundary`，跳过被摘要遮住的段，把摘要放在头部；遇到 `cleared`，从这里重新开始；其余消息按 `seq` 保留。压缩只能落在 `tool_use` 和 `tool_result` 配对完整的边界上，否则 Anthropic 系端点会拒收。
+ContextManager 从事件日志生成上下文窗口。遇到 `compact_boundary`，跳过被摘要遮住的段，把摘要放在头部；遇到 `cleared`，从这里重新开始；其余消息按 `seq` 保留。压缩只能落在 `tool_use` 和 `tool_result` 配对完整的边界上，否则 Anthropic 系端点会拒收。
 
-历史浏览和检索走 `AgentStream` 的 `messages` / `search`；编辑快照回退走 `SnapshotStore`，恢复文件后追加一条系统通知，原始事件仍然保留。
+历史浏览和检索走 `AgentEventLog` 的 `messages` / `search`。对话回退会把一条 `Rewound` 边界写进日志，文件正文由 `SnapshotStore` 恢复；物理事件保留，当前有效历史从回退边界之后继续。
 
 忙碌输入先写 `input_queued`，进入 AgentRuntime 的内存队列；被消费或撤销时写 `input_claimed`。打开会话时，已排队但没有领取的输入会重新投递，避免崩溃后静默丢失。
 
-客户端从 SessionView 读当前状态。SessionView 由事件流、成员表和任务登记算出来，包含消息、成员、运行状态、队列、待确认事项和任务。初次连接发 SessionSnapshot，之后发 SessionDelta；事件流是事实来源，SessionView 负责显示。
+客户端从 SessionView 读当前状态。SessionView 由事件日志、成员表和任务登记算出来，包含消息、成员、运行状态、队列、待确认事项和任务。初次连接发 SessionSnapshot，之后发 SessionDelta；事件日志是事实来源，SessionView 负责显示。
 
 ## 名字
 
@@ -263,7 +267,7 @@ ContextManager 从事件流生成上下文窗口。遇到 `compact_boundary`，�
 | 逻辑参与者     | Agent / AgentId / AgentKind | 主 agent 或子 agent 的身份         |
 | 成员表的一行   | AgentEntry                  | 身份、状态和可选运行时             |
 | Agent 的活体   | AgentRuntime                | 配置、上下文、队列、取消和运行状态 |
-| Agent 的事件流 | AgentStream                 | 只追加的事实事件                   |
+| Agent 的事件日志 | AgentEventLog                 | 只追加的事实事件                   |
 | 事实事件       | SessionEvent                | 需要恢复的消息、输入和任务边界     |
 | 实时事件       | AgentEvent                  | 只在运行中推送的事件               |
 | 一次运转       | Run / RunState              | 一轮从开始到落定                   |
@@ -273,4 +277,4 @@ ContextManager 从事件流生成上下文窗口。遇到 `compact_boundary`，�
 | 整份状态       | SessionSnapshot             | 初次连接时的完整状态               |
 | 增量状态       | SessionDelta                | 后续只发生变化的补丁               |
 
-Agent 是逻辑身份，AgentEntry 是成员表里的一行，AgentRuntime 是这个身份的活体。AgentLifecycle 管成员生命周期，RunState 管执行状态。事件流统一叫 AgentStream，里面装 SessionEvent；AgentEvent 专指实时事件。
+Agent 是逻辑身份，AgentEntry 是成员表里的一行，AgentRuntime 是这个身份的活体。AgentLifecycle 管成员生命周期，RunState 管执行状态。事件日志统一叫 AgentEventLog，里面装 SessionEvent；AgentEvent 专指实时事件。

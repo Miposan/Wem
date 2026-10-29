@@ -8,7 +8,7 @@
 //!   工具结果通过 call_id 与上一轮 function_call 配对（由消息序列保证紧跟）。
 //! - 工具调用：流式 response.function_call_arguments.delta；完整参数在 response.output_item.done 里。
 //! - reasoning：response.reasoning_text.delta（deepseek）或 response.reasoning_summary_text.delta（OpenAI 官方）——
-//!   统一解析为 StreamEvent::Thinking（Responses 协议标准化了 reasoning 事件，无字段名分歧）
+//!   统一解析为 GenerationEvent::Thinking（Responses 协议标准化了 reasoning 事件，无字段名分歧）
 //! - usage：response.completed / response.incomplete 事件里的 response.usage（两者都带完整对象）。
 //!
 //! 【deepseek Responses 兼容性（官方文档，2026-08）】
@@ -24,7 +24,7 @@
 //! - 不支持的参数静默忽略，不报错
 //!
 //! 【协议屏蔽】
-//! 上层（AgentLoop / Session / TUI）只依赖 Provider trait + StreamEvent，完全无感底层是
+//! 上层（AgentLoop / Session / TUI）只依赖 Provider trait + GenerationEvent，完全无感底层是
 //! Responses / Chat / Anthropic 中的哪一种 —— 本客户端就是 wire 差异的收敛点（用户要求）。
 
 use async_trait::async_trait;
@@ -33,7 +33,10 @@ use futures::StreamExt;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use super::{ClientConfig, ContentBlock, ContextMessage, Provider, ProviderError, Role, StreamEvent, StreamResult, TokenUsage, ToolDef, normalize_model};
+use super::{
+    ClientConfig, ContentBlock, ContextMessage, GenerationEvent, GenerationEventStream, Provider,
+    ProviderError, Role, TokenUsage, ToolDef, normalize_model,
+};
 use wem_protocol::provider::RequestOptions;
 
 /// OpenAI Responses API 客户端
@@ -56,7 +59,16 @@ pub struct ResponsesClient {
 impl ResponsesClient {
     /// 构造：ClientConfig（端点参数）
     pub fn new(cfg: ClientConfig) -> Self {
-        let ClientConfig { api_key, base_url, model, max_tokens, headers: custom_headers, options, vision_models, allow_empty_signature: _ } = cfg;
+        let ClientConfig {
+            api_key,
+            base_url,
+            model,
+            max_tokens,
+            headers: custom_headers,
+            options,
+            vision_models,
+            allow_empty_signature: _,
+        } = cfg;
         let has_custom_auth = custom_headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("authorization"));
@@ -77,7 +89,16 @@ impl ResponsesClient {
                 .build()
                 .unwrap_or_else(|_| Client::new())
         };
-        Self { http, api_key, base_url, model, max_tokens, has_custom_auth, options, vision_models }
+        Self {
+            http,
+            api_key,
+            base_url,
+            model,
+            max_tokens,
+            has_custom_auth,
+            options,
+            vision_models,
+        }
     }
 
     /// 加 Authorization Bearer（api_key 为空 / custom_headers 已接管鉴权时不加）
@@ -127,7 +148,11 @@ impl ResponsesClient {
                             ContentBlock::Image { path } => {
                                 deferred_images.push(responses_image_message(path, vision));
                             }
-                            ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+                            ContentBlock::ToolResult {
+                                tool_use_id,
+                                content,
+                                is_error,
+                            } => {
                                 // 文字子块拼进 output（纯字符串）；图片子块拆后续
                                 // user 消息发（见函数头注释）
                                 let mut text = content
@@ -195,12 +220,14 @@ impl ResponsesClient {
     fn convert_tools(tools: &[ToolDef]) -> Vec<Value> {
         tools
             .iter()
-            .map(|t| json!({
-                "type": "function",
-                "name": t.name,
-                "description": t.description,
-                "parameters": t.input_schema,
-            }))
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.input_schema,
+                })
+            })
             .collect()
     }
 
@@ -218,8 +245,12 @@ impl ResponsesClient {
         temperature: f32,
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
-    ) -> Result<StreamResult, ProviderError> {
-        let selected_model = normalize_model(model.filter(|m| !m.trim().is_empty()).unwrap_or(self.model.as_str()));
+    ) -> Result<GenerationEventStream, ProviderError> {
+        let selected_model = normalize_model(
+            model
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or(self.model.as_str()),
+        );
         let vision = self.vision_models.contains(&selected_model);
         // 会话级覆盖合流（三级配置：会话 > provider > 全局）
         let options = self.options.effective(overrides);
@@ -257,24 +288,22 @@ impl ResponsesClient {
         let status = resp.status();
         if !status.is_success() {
             let code = status.as_u16();
+            let retry_after = super::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
             if code == 429 {
-                return Err(ProviderError::RateLimited { retry_after_ms: Some(5000) });
+                return Err(super::rate_limit_error(retry_after.as_deref()));
             }
             return Err(super::api_error(code, body_text));
         }
 
-        // byte stream → SSE → 每个 data 解析成 StreamEvent（一个事件可产出多个事件）
-        let stream = resp
-            .bytes_stream()
-            .eventsource()
-            .flat_map(|result| {
-                let events: Vec<Result<StreamEvent, ProviderError>> = match result {
-                    Ok(event) => parse_stream_event(&event.data),
-                    Err(e) => vec![Err(ProviderError::StreamParse(e.to_string()))],
-                };
-                futures::stream::iter(events)
-            });
+        // byte stream → SSE → 每个 data 解析成 GenerationEvent（一个事件可产出多个事件）
+        let stream = resp.bytes_stream().eventsource().flat_map(|result| {
+            let events: Vec<Result<GenerationEvent, ProviderError>> = match result {
+                Ok(event) => parse_stream_event(&event.data),
+                Err(e) => vec![Err(ProviderError::Network(e.to_string()))],
+            };
+            futures::stream::iter(events)
+        });
 
         Ok(Box::pin(stream))
     }
@@ -288,7 +317,11 @@ impl ResponsesClient {
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
     ) -> Result<String, ProviderError> {
-        let selected_model = normalize_model(model.filter(|m| !m.trim().is_empty()).unwrap_or(self.model.as_str()));
+        let selected_model = normalize_model(
+            model
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or(self.model.as_str()),
+        );
         let vision = self.vision_models.contains(&selected_model);
         let options = self.options.effective(overrides);
         let body = json!({
@@ -313,14 +346,18 @@ impl ResponsesClient {
         let status = resp.status();
         if !status.is_success() {
             let code = status.as_u16();
+            let retry_after = super::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
             if code == 429 {
-                return Err(ProviderError::RateLimited { retry_after_ms: Some(5000) });
+                return Err(super::rate_limit_error(retry_after.as_deref()));
             }
             return Err(super::api_error(code, body_text));
         }
 
-        let json: Value = resp.json().await.map_err(|e| ProviderError::Serialization(e.to_string()))?;
+        let json: Value = resp
+            .json()
+            .await
+            .map_err(|e| ProviderError::Serialization(e.to_string()))?;
         let text = json["output"]
             .as_array()
             .map(|items| {
@@ -373,7 +410,7 @@ fn responses_image_message(path: &str, vision: bool) -> Value {
 
 #[async_trait]
 impl Provider for ResponsesClient {
-    async fn stream(
+    async fn stream_generation(
         &self,
         system: &str,
         messages: &[ContextMessage],
@@ -381,11 +418,12 @@ impl Provider for ResponsesClient {
         temperature: f32,
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
-    ) -> Result<StreamResult, ProviderError> {
-        self.stream_responses(system, messages, tools, temperature, model, overrides).await
+    ) -> Result<GenerationEventStream, ProviderError> {
+        self.stream_responses(system, messages, tools, temperature, model, overrides)
+            .await
     }
 
-    async fn complete(
+    async fn complete_generation(
         &self,
         system: &str,
         messages: &[ContextMessage],
@@ -393,7 +431,8 @@ impl Provider for ResponsesClient {
         model: Option<&str>,
         overrides: Option<&RequestOptions>,
     ) -> Result<String, ProviderError> {
-        self.complete_responses(system, messages, temperature, model, overrides).await
+        self.complete_responses(system, messages, temperature, model, overrides)
+            .await
     }
 }
 
@@ -403,7 +442,7 @@ fn effective_temperature(agent_value: f32, options: &RequestOptions) -> Option<f
     (t > 0.0).then_some(t)
 }
 
-/// 解析一个 SSE data（Responses API 流式事件 JSON）→ StreamEvent 列表
+/// 解析一个 SSE data（Responses API 流式事件 JSON）→ GenerationEvent 列表
 ///
 /// 处理的事件类型（deepseek 实测返回，标准 Responses 协议）：
 /// - response.reasoning_text.delta / response.reasoning_summary_text.delta → Thinking
@@ -414,8 +453,8 @@ fn effective_temperature(agent_value: f32, options: &RequestOptions) -> Option<f
 /// - response.completed → Done（usage 在 response.usage）
 /// - response.failed → Err
 /// - 其余（response.created / in_progress / content_part.* 等）忽略
-fn parse_stream_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
-    let mut events: Vec<Result<StreamEvent, ProviderError>> = Vec::new();
+fn parse_stream_event(data: &str) -> Vec<Result<GenerationEvent, ProviderError>> {
+    let mut events: Vec<Result<GenerationEvent, ProviderError>> = Vec::new();
 
     // [DONE] 尾巴：deepseek 的 Responses 流末尾会补一个（官方参考明说；OpenAI 官方没有）。
     // 它不携带信息，终端事件（completed/incomplete/failed）才是权威收尾——忽略即可
@@ -426,7 +465,9 @@ fn parse_stream_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
     let json: Value = match serde_json::from_str(data) {
         Ok(v) => v,
         Err(e) => {
-            events.push(Err(ProviderError::StreamParse(format!("chunk parse failed: {e}"))));
+            events.push(Err(ProviderError::StreamParse(format!(
+                "chunk parse failed: {e}"
+            ))));
             return events;
         }
     };
@@ -436,18 +477,24 @@ fn parse_stream_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
         // ── 思考链（deepseek 用 reasoning_text.delta；OpenAI 官方用 reasoning_summary_text.delta）──
         "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
             if let Some(delta) = json["delta"].as_str()
-                && !delta.is_empty() {
-                    events.push(Ok(StreamEvent::ThinkingDelta { text: delta.to_string() }));
-                }
+                && !delta.is_empty()
+            {
+                events.push(Ok(GenerationEvent::ThinkingDelta {
+                    text: delta.to_string(),
+                }));
+            }
         }
         // ── 正文 ──
         // 注意：正文增量在 delta 字段（OpenAI/DeepSeek Responses 协议统一如此，
         // 与 reasoning_text.delta 同构）——不能用 text，否则默认 provider 无文本输出。
         "response.output_text.delta" => {
             if let Some(delta) = json["delta"].as_str()
-                && !delta.is_empty() {
-                    events.push(Ok(StreamEvent::TextDelta { text: delta.to_string() }));
-                }
+                && !delta.is_empty()
+            {
+                events.push(Ok(GenerationEvent::TextDelta {
+                    text: delta.to_string(),
+                }));
+            }
         }
         // ── 工具调用开始：output_item.added 且 item.type=function_call ──
         "response.output_item.added" => {
@@ -455,34 +502,37 @@ fn parse_stream_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
                 && let (Some(id), Some(name)) = (
                     json["item"]["call_id"].as_str(),
                     json["item"]["name"].as_str(),
-                ) {
-                    events.push(Ok(StreamEvent::ToolCallBegin {
-                        id: id.to_string(),
-                        name: name.to_string(),
-                    }));
-                }
+                )
+            {
+                events.push(Ok(GenerationEvent::ToolCallBegin {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                }));
+            }
         }
         // ── 工具参数增量（item_id 标识归属的 function_call，并行多调用靠它分槽）──
         "response.function_call_arguments.delta" => {
             if let Some(delta) = json["delta"].as_str()
-                && !delta.is_empty() {
-                    events.push(Ok(StreamEvent::ToolCallDelta {
-                        id: json["item_id"].as_str().unwrap_or_default().to_string(),
-                        args_json: delta.to_string(),
-                    }));
-                }
+                && !delta.is_empty()
+            {
+                events.push(Ok(GenerationEvent::ToolCallDelta {
+                    id: json["item_id"].as_str().unwrap_or_default().to_string(),
+                    args_json: delta.to_string(),
+                }));
+            }
         }
         // ── 工具调用结束：output_item.done 且 item.type=function_call ──
         "response.output_item.done" => {
             if json["item"]["type"].as_str() == Some("function_call")
-                && let Some(id) = json["item"]["call_id"].as_str() {
-                    events.push(Ok(StreamEvent::ToolCallEnd { id: id.to_string() }));
-                }
+                && let Some(id) = json["item"]["call_id"].as_str()
+            {
+                events.push(Ok(GenerationEvent::ToolCallEnd { id: id.to_string() }));
+            }
         }
         // ── 响应完成（usage 在 response.usage）──
         "response.completed" => {
             let usage = &json["response"]["usage"];
-            events.push(Ok(StreamEvent::Done {
+            events.push(Ok(GenerationEvent::Done {
                 usage: TokenUsage {
                     input_tokens: usage["input_tokens"].as_u64().unwrap_or(0) as u32,
                     output_tokens: usage["output_tokens"].as_u64().unwrap_or(0) as u32,
@@ -493,7 +543,7 @@ fn parse_stream_event(data: &str) -> Vec<Result<StreamEvent, ProviderError>> {
         //    incomplete 同样携带完整 response 对象（deepseek 官方文档），usage 照常解析 ──
         "response.incomplete" => {
             let usage = &json["response"]["usage"];
-            events.push(Ok(StreamEvent::Done {
+            events.push(Ok(GenerationEvent::Done {
                 usage: TokenUsage {
                     input_tokens: usage["input_tokens"].as_u64().unwrap_or(0) as u32,
                     output_tokens: usage["output_tokens"].as_u64().unwrap_or(0) as u32,
@@ -574,7 +624,10 @@ mod tests {
     fn parse_reasoning_delta() {
         let data = r#"{"type":"response.reasoning_text.delta","delta":"思考中","item_id":"x"}"#;
         let events = parse_stream_event(data);
-        assert!(matches!(events[0], Ok(StreamEvent::ThinkingDelta { .. })));
+        assert!(matches!(
+            events[0],
+            Ok(GenerationEvent::ThinkingDelta { .. })
+        ));
     }
 
     #[test]
@@ -582,7 +635,7 @@ mod tests {
         // 正文增量在 delta 字段（OpenAI/DeepSeek 协议），不在 text
         let data = r#"{"type":"response.output_text.delta","delta":"hello","item_id":"x"}"#;
         let events = parse_stream_event(data);
-        assert!(matches!(&events[0], Ok(StreamEvent::TextDelta { text }) if text == "hello"));
+        assert!(matches!(&events[0], Ok(GenerationEvent::TextDelta { text }) if text == "hello"));
     }
 
     #[test]
@@ -597,27 +650,33 @@ mod tests {
     fn parse_function_call_added_and_done() {
         let added = r#"{"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_00_abc","name":"get_weather","arguments":""}}"#;
         let events = parse_stream_event(added);
-        assert!(matches!(&events[0], Ok(StreamEvent::ToolCallBegin { id, name })
-            if id.as_str() == "call_00_abc" && name.as_str() == "get_weather"));
+        assert!(
+            matches!(&events[0], Ok(GenerationEvent::ToolCallBegin { id, name })
+            if id.as_str() == "call_00_abc" && name.as_str() == "get_weather")
+        );
 
         let done = r#"{"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_00_abc","name":"get_weather","arguments":"{}"}}"#;
         let events = parse_stream_event(done);
-        assert!(matches!(&events[0], Ok(StreamEvent::ToolCallEnd { id }) if id.as_str() == "call_00_abc"));
+        assert!(
+            matches!(&events[0], Ok(GenerationEvent::ToolCallEnd { id }) if id.as_str() == "call_00_abc")
+        );
     }
 
     #[test]
     fn parse_args_delta() {
         let data = r#"{"type":"response.function_call_arguments.delta","delta":"{\"city\":","item_id":"x"}"#;
         let events = parse_stream_event(data);
-        assert!(matches!(&events[0], Ok(StreamEvent::ToolCallDelta { args_json, .. })
-            if args_json.as_str() == r#"{"city":"#));
+        assert!(
+            matches!(&events[0], Ok(GenerationEvent::ToolCallDelta { args_json, .. })
+            if args_json.as_str() == r#"{"city":"#)
+        );
     }
 
     #[test]
     fn parse_completed_usage() {
         let data = r#"{"type":"response.completed","response":{"usage":{"input_tokens":100,"output_tokens":50,"total_tokens":150}}}"#;
         let events = parse_stream_event(data);
-        assert!(matches!(&events[0], Ok(StreamEvent::Done { usage })
+        assert!(matches!(&events[0], Ok(GenerationEvent::Done { usage })
             if usage.input_tokens == 100 && usage.output_tokens == 50));
     }
 
@@ -626,17 +685,20 @@ mod tests {
         // incomplete（max_output_tokens 截断）同样带 usage（deepseek 官方文档）
         let data = r#"{"type":"response.incomplete","response":{"usage":{"input_tokens":80,"output_tokens":40}}}"#;
         let events = parse_stream_event(data);
-        assert!(matches!(&events[0], Ok(StreamEvent::Done { usage })
+        assert!(matches!(&events[0], Ok(GenerationEvent::Done { usage })
             if usage.input_tokens == 80 && usage.output_tokens == 40));
     }
 
     #[test]
     fn parse_args_delta_routes_by_item_id() {
         // 并行多调用：arguments.delta 靠 item_id 标识归属（deepseek 恒并行场景）
-        let data = r#"{"type":"response.function_call_arguments.delta","item_id":"fc_2","delta":"{\"pa"}"#;
+        let data =
+            r#"{"type":"response.function_call_arguments.delta","item_id":"fc_2","delta":"{\"pa"}"#;
         let events = parse_stream_event(data);
-        assert!(matches!(&events[0], Ok(StreamEvent::ToolCallDelta { id, args_json })
-            if id == "fc_2" && args_json == "{\"pa"));
+        assert!(
+            matches!(&events[0], Ok(GenerationEvent::ToolCallDelta { id, args_json })
+            if id == "fc_2" && args_json == "{\"pa")
+        );
     }
 
     #[test]
@@ -645,8 +707,15 @@ mod tests {
         let msgs = vec![ContextMessage {
             role: Role::Assistant,
             content: vec![
-                ContentBlock::Thinking { text: "需要先读文件".into(), signature: None },
-                ContentBlock::ToolUse { id: "call_1".into(), name: "file_read".into(), input: serde_json::json!({"path":"a.rs"}) },
+                ContentBlock::Thinking {
+                    text: "需要先读文件".into(),
+                    signature: None,
+                },
+                ContentBlock::ToolUse {
+                    id: "call_1".into(),
+                    name: "file_read".into(),
+                    input: serde_json::json!({"path":"a.rs"}),
+                },
             ],
         }];
         let out = ResponsesClient::convert_messages("sys", &msgs, false);
@@ -691,23 +760,34 @@ mod tests {
         // vision=true：input_image（data URL）
         let on = ResponsesClient::convert_messages("sys", &msgs, true);
         assert_eq!(on[1]["content"][0]["type"], "input_image");
-        assert!(on[1]["content"][0]["image_url"]
-            .as_str().unwrap()
-            .starts_with("data:image/png;base64,"));
+        assert!(
+            on[1]["content"][0]["image_url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
         // vision=false：降级 input_text
         let off = ResponsesClient::convert_messages("sys", &msgs, false);
         assert_eq!(off[1]["content"][0]["type"], "input_text");
-        assert!(off[1]["content"][0]["text"].as_str().unwrap().contains("no vision"));
+        assert!(
+            off[1]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("no vision")
+        );
     }
 
     #[test]
     fn tool_result_image_split_to_user_message() {
         // 工具结果图片：output 只装文字，图拆相邻 user 消息（function_call_output 塞不进图）
-        let path = crate::agent::provider::test_support::write_test_png("wem_test_responses_tool.png");
+        let path =
+            crate::agent::provider::test_support::write_test_png("wem_test_responses_tool.png");
         let msgs = vec![ContextMessage::tool_result_blocks(
             "call_1",
             vec![
-                ContentBlock::Text { text: "shot ok".into() },
+                ContentBlock::Text {
+                    text: "shot ok".into(),
+                },
                 ContentBlock::Image { path: path.clone() },
             ],
             false,
@@ -729,14 +809,18 @@ mod tests {
                 ContentBlock::ToolResult {
                     tool_use_id: "call_a".into(),
                     content: vec![
-                        ContentBlock::Text { text: "shot".into() },
+                        ContentBlock::Text {
+                            text: "shot".into(),
+                        },
                         ContentBlock::Image { path },
                     ],
                     is_error: false,
                 },
                 ContentBlock::ToolResult {
                     tool_use_id: "call_b".into(),
-                    content: vec![ContentBlock::Text { text: "plain".into() }],
+                    content: vec![ContentBlock::Text {
+                        text: "plain".into(),
+                    }],
                     is_error: false,
                 },
             ],

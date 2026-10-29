@@ -34,8 +34,8 @@ impl BackgroundTaskManager {
     }
 
     /// 后台执行命令：起进程立即返回 task_id。
-    /// 输出写会话数据目录 sessions/<sid>/tools/bg-<id>.txt；完成时经
-    /// 通知管线注入所属会话。终态的落定走 guard（CAS：用户先终止的话
+    /// 输出写 sessions/<sid>/agents/<agent_id>/tools/bg-<id>.txt；完成时经
+    /// 通知管线送回发起 agent。终态的落定走 guard（CAS：用户先终止的话
     /// 自然完成的写被拒绝、不发通知）
     /// summary：界面上这条任务的摘要（模型给的一句话说明优先；None = 用命令串）。
     /// 执行单元条读它——「跑测试套件」比一长串 cargo 参数好认
@@ -44,30 +44,41 @@ impl BackgroundTaskManager {
         command: String,
         summary: Option<String>,
         session_id: String,
+        agent_id: String,
         working_dir: &std::path::Path,
         session_cancel: tokio_util::sync::CancellationToken,
     ) -> String {
         // 出生后 id 才有，输出源给定位闭包（读法 = 读落盘文件）
         let sid = session_id.clone();
+        let owner = agent_id.clone();
+        let output_owner = owner.clone();
         let task_token = tokio_util::sync::CancellationToken::new();
         let stop_token = task_token.clone();
         let guard = self.registry.clone().spawn(&session_id, TaskSpawn {
+            agent_id: agent_id.clone(),
             kind: TaskKind::BackgroundCommand,
             name: String::new(),
             summary: summary.unwrap_or_else(|| command.clone()),
             output: Some(std::sync::Arc::new(move |id: &str| {
                 std::sync::Arc::new(crate::agent::tasks::output_sources::FileOutput::new(
-                    output_path_for(&sid, id),
+                    output_path_for(&sid, &output_owner, id),
                 ))
             })),
             stop: Some(std::sync::Arc::new(
                 crate::agent::tasks::output_sources::TokenStop::new(stop_token),
             )),
         });
-        let out_path = output_path_for(&session_id, &guard.id);
+        let out_path = output_path_for(&session_id, &owner, &guard.id);
         let started_at = crate::util::now_iso();
         if let Some(db) = &self.db {
-            crate::repo::background_repo::insert_running(db, &guard.id, &session_id, &command, &started_at);
+            crate::repo::background_repo::insert_running(
+                db,
+                &guard.id,
+                &session_id,
+                &owner,
+                &command,
+                &started_at,
+            );
         }
         let db = self.db.clone();
 
@@ -167,10 +178,12 @@ fn settle_db(db: &Option<crate::repo::Db>, id: &str, status: &str, outcome: &str
 }
 
 /// 后台任务输出落会话数据目录（与工具超大输出落盘同一处，重启后路径仍有效）
-fn output_path_for(session_id: &str, id: &str) -> PathBuf {
+fn output_path_for(session_id: &str, agent_id: &str, id: &str) -> PathBuf {
     wem_protocol::paths::data_root()
         .join("sessions")
         .join(session_id)
+        .join("agents")
+        .join(agent_id)
         .join("tools")
         .join(format!("bg-{id}.txt"))
 }
@@ -201,6 +214,7 @@ mod tests {
             cmd.to_string(),
             None,
             "session-1".into(),
+            "sub-worker".into(),
             &std::env::temp_dir(),
             tokio_util::sync::CancellationToken::new(),
         );
@@ -208,6 +222,7 @@ mod tests {
         // 出生即登记
         let list = registry.list("session-1");
         assert_eq!(list.len(), 1);
+        assert_eq!(list[0].agent_id, "sub-worker");
         assert_eq!(list[0].kind, TaskKind::BackgroundCommand);
         assert!(matches!(list[0].status, TaskStatus::Running));
 
@@ -216,6 +231,7 @@ mod tests {
             .expect("timed out waiting for completion")
             .expect("channel closed");
         assert_eq!(done.session_id, "session-1");
+        assert_eq!(done.target_agent_id.as_deref(), Some("sub-worker"));
         assert!(done.text.contains("Background task completed"), "notice: {}", done.text);
 
         // 完成后落定

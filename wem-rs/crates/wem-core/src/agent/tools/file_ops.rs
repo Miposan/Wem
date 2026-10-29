@@ -132,7 +132,12 @@ impl Tool for FileRead {
         // 记录 mtime，供 apply_patch 做修改检测
         if let Ok(meta) = tokio::fs::metadata(&path).await
             && let Ok(mtime) = meta.modified() {
-                ctx.resources.file_tracker.touch(&ctx.ident.session_id, path.clone(), mtime);
+                ctx.resources.file_tracker.touch(
+                    &ctx.ident.session_id,
+                    &ctx.ident.agent_id,
+                    path.clone(),
+                    mtime,
+                );
             }
         ToolResult::ok(out)
     }
@@ -288,7 +293,9 @@ mod tests {
 
         // 标记读过 → 覆盖成功且回带 diff
         let mtime = std::fs::metadata(&target).unwrap().modified().unwrap();
-        ctx.resources.file_tracker.touch("test", target.clone(), mtime);
+        ctx.resources
+            .file_tracker
+            .touch("test", "main", target.clone(), mtime);
         let r = FileWrite
             .execute(serde_json::json!({"path": "a.txt", "content": "new\n"}), &ctx)
             .await;

@@ -39,7 +39,13 @@ impl ExecManager {
 
     /// 起新进程并注册（统一任务表出生登记 + 退出 watcher 发完成通知）。
     /// 超上限时拒绝。
-    pub async fn spawn(self: &Arc<Self>, session_id: &str, command: &str, workdir: Option<&Path>) -> Result<u64, String> {
+    pub async fn spawn(
+        self: &Arc<Self>,
+        session_id: &str,
+        agent_id: &str,
+        command: &str,
+        workdir: Option<&Path>,
+    ) -> Result<u64, String> {
         self.reap_exited();
         {
             let procs = self.processes.lock().unwrap_or_else(|e| e.into_inner()); // 锁毒化不放大：恢复数据继续
@@ -54,6 +60,7 @@ impl ExecManager {
         // 句柄即 pid，不用翻译）；输出源 = 内存缓冲快照
         let exec_mgr = Arc::clone(self);
         let guard = self.registry.clone().spawn_with_id(session_id, &id.to_string(), TaskSpawn {
+            agent_id: agent_id.to_string(),
             kind: TaskKind::Process,
             name: String::new(),
             summary: command.to_string(),
@@ -134,7 +141,10 @@ mod tests {
     #[tokio::test]
     async fn spawn_yields_then_reports_exit() {
         let manager = Arc::new(ExecManager::new(Arc::new(TaskRegistry::new())));
-        let pid = manager.spawn("s", slow_cmd(), None).await.expect("spawn 应成功");
+        let pid = manager
+            .spawn("s", "main", slow_cmd(), None)
+            .await
+            .expect("spawn 应成功");
         let proc = manager.get(pid).expect("刚 spawn 的进程应可查");
 
         let out = proc.yield_output(Duration::from_millis(100)).await;
@@ -153,7 +163,10 @@ mod tests {
     #[tokio::test]
     async fn write_stdin_interacts_with_process() {
         let manager = Arc::new(ExecManager::new(Arc::new(TaskRegistry::new())));
-        let pid = manager.spawn("s", "sh -c 'cat'", None).await.expect("spawn");
+        let pid = manager
+            .spawn("s", "main", "sh -c 'cat'", None)
+            .await
+            .expect("spawn");
         let proc = manager.get(pid).unwrap();
 
         let out = proc.write_stdin("hello\n").await.expect("写入 stdin");

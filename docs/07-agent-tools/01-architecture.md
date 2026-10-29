@@ -451,13 +451,14 @@ pub enum Outcome {
 
 三套字符串句柄（`process_id`、`task_id`、`agent_id`）要合并成一个类型（`TaskHandle`）——这是实体化实施批次里的事。
 
-### 一份登记，按会话组织
+### 一份登记，按会话组织，任务行带 agent 归属
 
 实体的生命周期管理收进登记表，工具只声明创建什么。创建说明和创建句柄：
 
 ```rust
 /// 创建说明：登记行的内容（路径含任务 id 才能定，所以给闭包）
 pub struct TaskSpawn {
+    pub agent_id: String,
     pub kind: TaskKind,
     pub summary: String,
     pub output_path: Option<OutputPathFor>,
@@ -478,7 +479,7 @@ pub struct TaskGuard {
 ```rust
 pub struct TaskRecord {
     pub id: String,             // 句柄：task_list / task_output / task_terminate 的凭据
-    pub session_id: String,     // 按会话组织：查询与回收都按它划界
+    pub agent_id: String,       // 发起/拥有这个任务的 agent
     pub kind: TaskKind,         // 后台命令 / 持久进程 / 子 agent
     pub summary: String,        // 命令或说明（给人看）
     pub status: TaskStatus,
@@ -502,7 +503,7 @@ pub enum TaskStatus {
 
 `output` 与 `stop` 这两个字段就是「差异的正确安放处」：三种实体的输出位置与停止方式都不同，但控制面不需要知道——`task_output` 调行上的读法、`task_terminate` 调行上的停法，都不按种类分派（第七节展开讲这条边界的由来）。
 
-登记表按会话组织，状态只有这一份；数据库表是持久层（重启后能查、能恢复状态），查询入口归会话——「这个会话在跑什么」自然只有一个答案，也不存在跨会话看到别人任务的口子。会话销毁时登记行清空、名下持久进程随会话终止。
+登记表按会话组织，任务行记录所属 agent；数据库表是持久层（重启后能查、能恢复状态）。`task_list`、`task_output`、`task_terminate` 按当前 agent 过滤，子 agent 任务是主 agent 发起的，所以归主 agent。会话销毁时登记行清空、名下持久进程随会话终止。
 
 两条防护写在数据层，不靠调用方小心：
 
@@ -530,7 +531,7 @@ pub enum TaskStatus {
 
 | 工具               | 干什么                                         |
 | ------------------ | ---------------------------------------------- |
-| `task_list`      | 列出本会话的全部实体，运行中在前，待机的子 agent 也列 |
+| `task_list`      | 列出本 agent 的全部实体，运行中在前，待机的子 agent 也列 |
 | `task_output`    | 读某个实体的输出，按种类取（后台命令续读、进程快照、子 agent 存档尾部） |
 | `task_terminate` | 终止某个实体                                   |
 

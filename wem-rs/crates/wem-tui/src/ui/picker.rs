@@ -39,7 +39,7 @@ pub fn render(f: &mut Frame, app: &App) {
     }
 }
 
-/// /rewind：编辑快照点列表（时间倒序；Enter 撤销到该点）
+/// /rewind：统一回退点列表（时间倒序；Enter 回退对话与绑定文件）
 fn render_rewind(f: &mut Frame, app: &App) {
     let area = super::layout::centered_rect(72, 60, f.area());
     f.render_widget(Clear, area);
@@ -50,27 +50,27 @@ fn render_rewind(f: &mut Frame, app: &App) {
         .title(Line::from(vec![
             Span::raw(" "),
             Span::styled(
-                "撤销编辑",
+                "回退对话",
                 Style::default()
                     .fg(theme::accent())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled("  快照点  /rewind", Style::default().fg(theme::subtle())),
+            Span::styled("  回退点  /rewind", Style::default().fg(theme::subtle())),
             Span::raw(" "),
         ]));
     let inner = block.inner(area);
     f.render_widget(block, area);
 
     let subtle = Style::default().fg(theme::subtle());
-    let items = &app.picker.snapshots;
+    let items = &app.picker.rewind_points;
     let mut lines: Vec<Line> = Vec::new();
     if items.is_empty() {
-        lines.push(Line::from(Span::styled("  （无快照点）", subtle)));
+        lines.push(Line::from(Span::styled("  （无可回退的对话边界）", subtle)));
         f.render_widget(Paragraph::new(lines), inner);
         return;
     }
-    // 每项两行（时间行 + 文件预览行），窗口按选中项滚动
-    let rows = (inner.height.saturating_sub(2) as usize / 2).max(1);
+    // 每项两到三行（标题 + 时间 + 文件预览），窗口按选中项滚动
+    let rows = (inner.height.saturating_sub(2) as usize / 3).max(1);
     let start = window_start(app.picker.selected, items.len(), rows);
     for (i, item) in items.iter().enumerate().skip(start).take(rows) {
         let selected = i == app.picker.selected;
@@ -82,9 +82,18 @@ fn render_rewind(f: &mut Frame, app: &App) {
         } else {
             Style::default().fg(theme::text())
         };
+        lines.push(Line::from(vec![Span::styled(
+            format!(" {marker}{}", item.label),
+            style,
+        )]));
+        let file_label = if item.files.is_empty() {
+            "纯对话回退".to_string()
+        } else {
+            format!("{} 个文件", item.files.len())
+        };
         lines.push(Line::from(vec![
-            Span::styled(format!(" {marker}{}", item.created_at), style),
-            Span::styled(format!("  {} 个文件", item.files.len()), subtle),
+            Span::styled(format!("     {}", item.created_at), subtle),
+            Span::styled(format!("  {file_label}"), subtle),
         ]));
         let preview: Vec<&str> = item
             .files
@@ -97,10 +106,12 @@ fn render_rewind(f: &mut Frame, app: &App) {
                     .unwrap_or(p.as_str())
             })
             .collect();
-        lines.push(Line::from(Span::styled(
-            format!("     {}", preview.join("、")),
-            subtle,
-        )));
+        if !preview.is_empty() {
+            lines.push(Line::from(Span::styled(
+                format!("     {}", preview.join("、")),
+                subtle,
+            )));
+        }
     }
     lines.push(Line::raw(""));
     // 键位与 footer 同源（hints 表）
@@ -190,10 +201,7 @@ fn render_session(f: &mut Frame, app: &App) {
     // scope 徽标：● 本项目（accent）/ ◇ 全部（subtle）——Tab 切换
     let (scope_mark, scope_color) = match app.picker.scope {
         OverlayScope::Project => (
-            format!(
-                "  ● {}",
-                app.env.project_name.clone()
-            ),
+            format!("  ● {}", app.env.project_name.clone()),
             theme::accent(),
         ),
         OverlayScope::All => ("  ◇ 全部项目".to_string(), theme::subtle()),

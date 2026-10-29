@@ -13,7 +13,7 @@
 | 上下文         | 任务指令（派发）或主 agent 快照（fork）        | 无                                 |
 | 能力           | 默认继承主 agent 工具集（剔除派发类），可配置  | 发起时的一次审批                   |
 | 产出           | 结果交回主 agent                               | 输出落文件                         |
-| 登记           | agents 表                                      | background_tasks 表                |
+| 登记           | agents 表                                      | background_tasks 表（含发起 agent） |
 | 存档           | 历史消息流（同一张消息表，键 = agent_id）      | 无——哑进程没有事件                 |
 | 观察           | 实时广播（自己的通道）+ 存档                   | 输出文件                           |
 | 回流           | 完成通知进主 agent 上下文                      | 完成通知进主 agent 上下文          |
@@ -170,6 +170,7 @@ flowchart TB
 CREATE TABLE agents (            -- 子 agent 登记
     id              TEXT PRIMARY KEY,
     origin_session  TEXT NOT NULL,   -- 归属会话
+    origin_agent    TEXT NOT NULL,   -- 发起后台命令的 agent
     parent          TEXT NOT NULL,   -- 启动者 agent id（恒 "main"）
     name            TEXT NOT NULL,   -- 主 agent 给的名字（展示 + 寻址；空 = 无名）
     summary         TEXT NOT NULL,   -- 任务摘要（列表展示）
