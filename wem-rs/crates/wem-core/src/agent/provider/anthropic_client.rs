@@ -38,10 +38,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    ClientConfig, ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderError,
+    ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError,
     TokenUsage, ToolDef, normalize_model,
 };
-use wem_protocol::provider::RequestOptions;
+use wem_protocol::provider::GenerationOptions;
 
 // ─── Anthropic API 请求结构 ───────────────────────────────────────
 // 对应 POST /v1/messages 的请求体
@@ -73,9 +73,9 @@ pub struct AnthropicClient {
     client: Client,          // reqwest HTTP 客户端（可复用连接池）
     api_key: String,         // Anthropic API Key
     base_url: String,        // API 基地址，默认 https://api.anthropic.com/v1
-    model: String,           // 默认模型
+    default_model: String,   // 默认模型
     max_tokens: u32,         // 默认最大输出 token
-    options: RequestOptions, // 请求选项（thinking 开关/预算/思考强度）
+    generation: GenerationOptions, // 生成选项（思考开关、预算和强度）
     // vision 模型 id 集合（normalize 后）——不在集合内的模型投影时图片降级为文字（防 400）
     vision_models: std::collections::HashSet<String>,
     // 思考回传用空签名形态（端点配置；见 convert_messages 的回传规则）
@@ -83,23 +83,23 @@ pub struct AnthropicClient {
 }
 
 impl AnthropicClient {
-    /// 构造：ClientConfig（端点参数）
-    pub fn new(cfg: ClientConfig) -> Self {
-        let ClientConfig {
+    /// 构造：ProviderConfig（端点参数）
+    pub fn new(cfg: ProviderConfig) -> Self {
+        let ProviderConfig {
             api_key,
             base_url,
-            model,
+            default_model,
             max_tokens,
-            headers: custom_headers,
-            options,
+            http_headers,
+            generation,
             vision_models,
             allow_empty_signature,
         } = cfg;
-        let client = if custom_headers.is_empty() {
+        let client = if http_headers.is_empty() {
             Client::new()
         } else {
             let mut headers = reqwest::header::HeaderMap::new();
-            for (k, v) in &custom_headers {
+            for (k, v) in &http_headers {
                 if let (Ok(name), Ok(value)) = (
                     reqwest::header::HeaderName::from_bytes(k.as_bytes()),
                     reqwest::header::HeaderValue::from_str(v),
@@ -116,9 +116,9 @@ impl AnthropicClient {
             client,
             api_key,
             base_url,
-            model,
+            default_model,
             max_tokens,
-            options,
+            generation,
             vision_models,
             allow_empty_signature,
         }
@@ -307,7 +307,7 @@ impl AnthropicClient {
         vision: bool,
         sdk_tools: &[serde_json::Value],
         temperature: f32,
-        options: &RequestOptions,
+        options: &GenerationOptions,
         cache: bool,
         replay_thinking: bool,
     ) -> MessagesRequest {
@@ -432,17 +432,17 @@ impl Provider for AnthropicClient {
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
-        overrides: Option<&RequestOptions>,
+        overrides: Option<&GenerationOptions>,
     ) -> Result<GenerationEventStream, ProviderError> {
         // 如果调用方指定了 model 且非空，用它；否则用实例默认模型
         let selected_model = normalize_model(
             model
                 .filter(|m| !m.trim().is_empty())
-                .unwrap_or(&self.model),
+                .unwrap_or(&self.default_model),
         );
         let vision = self.vision_models.contains(&selected_model);
         // 会话级覆盖合流（三级配置：会话 > provider > 全局）
-        let options = self.options.effective(overrides);
+        let options = self.generation.effective(overrides);
 
         // 把内部 ToolDef 转为 Anthropic 工具 JSON 格式
         let sdk_tools: Vec<serde_json::Value> = tools
@@ -539,15 +539,15 @@ impl Provider for AnthropicClient {
         messages: &[ContextMessage],
         temperature: f32,
         model: Option<&str>,
-        overrides: Option<&RequestOptions>,
+        overrides: Option<&GenerationOptions>,
     ) -> Result<String, ProviderError> {
         let selected_model = normalize_model(
             model
                 .filter(|m| !m.trim().is_empty())
-                .unwrap_or(&self.model),
+                .unwrap_or(&self.default_model),
         );
         let vision = self.vision_models.contains(&selected_model);
-        let options = self.options.effective(overrides);
+        let options = self.generation.effective(overrides);
 
         // 摘要是一次性调用，不打缓存断点（无重复前缀可缓存）
         let body = MessagesRequest {
@@ -876,7 +876,7 @@ mod tests {
     /// cache=false（兼容端点降级路径）干净无断点、system 回字符串形态
     #[test]
     fn cache_breakpoints_marked_or_plain() {
-        let client = AnthropicClient::new(ClientConfig::default());
+        let client = AnthropicClient::new(ProviderConfig::default());
         let msgs = vec![
             ContextMessage {
                 role: Role::User,
@@ -891,7 +891,7 @@ mod tests {
             serde_json::json!({ "name": "a" }),
             serde_json::json!({ "name": "b" }),
         ];
-        let opts = RequestOptions::default();
+        let opts = GenerationOptions::default();
 
         let cached = client.build_body("m", "SYS", &msgs, false, &tools, 0.7, &opts, true, true);
         let json = serde_json::to_value(&cached).unwrap();

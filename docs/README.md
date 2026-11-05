@@ -79,7 +79,7 @@ flowchart TB
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [03-provider/01-wire-protocols.md](03-provider/01-wire-protocols.md) | 三大协议：Chat Completions / Responses / Messages 各自长什么样，放一起看时的四处分歧 | 定稿 |
-| [03-provider/02-provider.md](03-provider/02-provider.md) | 模型接入层：向上接口、路由规则、三种 wire 协议实现、错误归属与扩展方式 | 定稿 |
+| [03-provider/02-provider.md](03-provider/02-provider.md) | 模型接入层使用指南：端点配置、RPC、装配、模型路由、生成调用与错误归属 | 定稿 |
 | [03-provider/03-protocol-gaps.md](03-provider/03-protocol-gaps.md) | 三项补齐设计：思考字段探测、用量缓存分账、缓存路由 key | 设计稿 |
 
 ### 04 会话
@@ -95,7 +95,7 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [05-storage/01-落盘与恢复.md](05-storage/01-落盘与恢复.md) | 流里装什么、什么不落盘、库里有哪几张表、内核什么时候写、崩了怎么恢复 | 定稿 |
+| [05-storage/01-agent-event-log.md](05-storage/01-agent-event-log.md) | 会话历史与子 Agent 执行历史怎么从 Agent 事件日志重放、库里有哪些表、内核什么时候写、崩溃后怎么恢复 | 定稿 |
 
 ### 06 agent 内核
 
@@ -112,11 +112,12 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [07-agent-tools/01-architecture.md](07-agent-tools/01-architecture.md) | 工具系统架构：全景与台面、一次调用的四道、长任务与结果回流 | 已实施（台面一节为设计稿） |
+| [07-agent-tools/01-architecture.md](07-agent-tools/01-architecture.md) | 工具系统架构：全景与工具面、一次调用的四道、长任务与结果回流 | 已实施（工具来源动态刷新未实施） |
 | [07-agent-tools/02-code-editing.md](07-agent-tools/02-code-editing.md) | 代码编辑策略：改动怎么做才算稳 | 定稿 |
 | [07-agent-tools/03-sandbox.md](07-agent-tools/03-sandbox.md) | 沙箱设计（独立立项，不在当前批次） | 草案 |
 | [07-agent-tools/04-tools-and-permissions.md](07-agent-tools/04-tools-and-permissions.md) | 工具清单、权限判定链、干预面（hook、审批） | 实施蓝图 |
 | [07-agent-tools/05-edit-trust.md](07-agent-tools/05-edit-trust.md) | 编辑信任：改动前的守卫、可撤销的快照、改动后的审查 | 守卫与撤销已实施 |
+| [07-agent-tools/06-tool-plugins.md](07-agent-tools/06-tool-plugins.md) | Agent 工具插件化：Provider、来源与 generation、MCP 扩展、manifest、权限与执行契约 | 设计稿（来源化第一阶段已实施） |
 
 ### 08 知识库
 

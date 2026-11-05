@@ -44,6 +44,8 @@ pub struct AssembledContext {
     pub system: String,
     pub messages: Vec<wem_protocol::message::ContextMessage>,
     pub tool_defs: Vec<ToolDef>,
+    /// 组装时的工具注册表 generation。后续接入动态工具面时以此校验集合未漂移。
+    pub tool_generation: u64,
 }
 
 /// 后台压缩的状态（v2：后台预备 + step 边界替换；全部内存态，不持久化——

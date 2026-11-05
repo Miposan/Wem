@@ -34,10 +34,10 @@ use reqwest::Client;
 use serde_json::{Value, json};
 
 use super::{
-    ClientConfig, ContentBlock, ContextMessage, GenerationEvent, GenerationEventStream, Provider,
+    ContentBlock, ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderConfig,
     ProviderError, Role, TokenUsage, ToolDef, normalize_model,
 };
-use wem_protocol::provider::RequestOptions;
+use wem_protocol::provider::GenerationOptions;
 
 /// OpenAI Responses API 客户端
 pub struct ResponsesClient {
@@ -46,37 +46,37 @@ pub struct ResponsesClient {
     /// base_url（如 https://api.deepseek.com）；endpoint = {base_url}/responses
     base_url: String,
     /// 端点默认模型（实际由 session model 经路由层覆盖）
-    model: String,
+    default_model: String,
     max_tokens: u32,
-    /// custom_headers 是否已含 Authorization —— 有则不再自动加 Bearer（Azure 等自定义鉴权）
-    has_custom_auth: bool,
-    /// 请求选项（Responses 只用 reasoning_effort；无思考开关，由 effort 控制）
-    options: RequestOptions,
+    /// HTTP headers 是否已含 Authorization —— 有则不再自动加 Bearer（Azure 等自定义鉴权）
+    has_authorization_header: bool,
+    /// 生成选项（Responses 只用 reasoning_effort；无思考开关，由 effort 控制）
+    generation: GenerationOptions,
     /// vision 模型 id 集合（normalize 后）——不在集合内的模型投影时图片降级为文字（防 400）
     vision_models: std::collections::HashSet<String>,
 }
 
 impl ResponsesClient {
-    /// 构造：ClientConfig（端点参数）
-    pub fn new(cfg: ClientConfig) -> Self {
-        let ClientConfig {
+    /// 构造：ProviderConfig（端点参数）
+    pub fn new(cfg: ProviderConfig) -> Self {
+        let ProviderConfig {
             api_key,
             base_url,
-            model,
+            default_model,
             max_tokens,
-            headers: custom_headers,
-            options,
+            http_headers,
+            generation,
             vision_models,
             allow_empty_signature: _,
         } = cfg;
-        let has_custom_auth = custom_headers
+        let has_authorization_header = http_headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("authorization"));
-        let http = if custom_headers.is_empty() {
+        let http = if http_headers.is_empty() {
             Client::new()
         } else {
             let mut headers = reqwest::header::HeaderMap::new();
-            for (k, v) in &custom_headers {
+            for (k, v) in &http_headers {
                 if let (Ok(name), Ok(value)) = (
                     reqwest::header::HeaderName::from_bytes(k.as_bytes()),
                     reqwest::header::HeaderValue::from_str(v),
@@ -93,17 +93,17 @@ impl ResponsesClient {
             http,
             api_key,
             base_url,
-            model,
+            default_model,
             max_tokens,
-            has_custom_auth,
-            options,
+            has_authorization_header,
+            generation,
             vision_models,
         }
     }
 
-    /// 加 Authorization Bearer（api_key 为空 / custom_headers 已接管鉴权时不加）
+    /// 加 Authorization Bearer（api_key 为空 / http_headers 已接管鉴权时不加）
     fn auth_req(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        if !self.has_custom_auth && !self.api_key.is_empty() {
+        if !self.has_authorization_header && !self.api_key.is_empty() {
             req.header("Authorization", format!("Bearer {}", self.api_key))
         } else {
             req
@@ -244,16 +244,16 @@ impl ResponsesClient {
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
-        overrides: Option<&RequestOptions>,
+        overrides: Option<&GenerationOptions>,
     ) -> Result<GenerationEventStream, ProviderError> {
         let selected_model = normalize_model(
             model
                 .filter(|m| !m.trim().is_empty())
-                .unwrap_or(self.model.as_str()),
+                .unwrap_or(self.default_model.as_str()),
         );
         let vision = self.vision_models.contains(&selected_model);
         // 会话级覆盖合流（三级配置：会话 > provider > 全局）
-        let options = self.options.effective(overrides);
+        let options = self.generation.effective(overrides);
 
         let mut body = json!({
             "model": selected_model,
@@ -315,15 +315,15 @@ impl ResponsesClient {
         messages: &[ContextMessage],
         temperature: f32,
         model: Option<&str>,
-        overrides: Option<&RequestOptions>,
+        overrides: Option<&GenerationOptions>,
     ) -> Result<String, ProviderError> {
         let selected_model = normalize_model(
             model
                 .filter(|m| !m.trim().is_empty())
-                .unwrap_or(self.model.as_str()),
+                .unwrap_or(self.default_model.as_str()),
         );
         let vision = self.vision_models.contains(&selected_model);
-        let options = self.options.effective(overrides);
+        let options = self.generation.effective(overrides);
         let body = json!({
             "model": selected_model,
             "input": Self::convert_messages(system, messages, vision),
@@ -417,7 +417,7 @@ impl Provider for ResponsesClient {
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
-        overrides: Option<&RequestOptions>,
+        overrides: Option<&GenerationOptions>,
     ) -> Result<GenerationEventStream, ProviderError> {
         self.stream_responses(system, messages, tools, temperature, model, overrides)
             .await
@@ -429,16 +429,16 @@ impl Provider for ResponsesClient {
         messages: &[ContextMessage],
         temperature: f32,
         model: Option<&str>,
-        overrides: Option<&RequestOptions>,
+        overrides: Option<&GenerationOptions>,
     ) -> Result<String, ProviderError> {
         self.complete_responses(system, messages, temperature, model, overrides)
             .await
     }
 }
 
-/// 局域温度覆盖：provider 配置（RequestOptions.temperature）优先于 agent 层全局温度
-fn effective_temperature(agent_value: f32, options: &RequestOptions) -> Option<f32> {
-    let t = options.temperature.unwrap_or(agent_value);
+/// 局域温度覆盖：ProviderConfig 的生成温度优先于 agent 层全局温度
+fn effective_temperature(agent_value: f32, generation: &GenerationOptions) -> Option<f32> {
+    let t = generation.temperature.unwrap_or(agent_value);
     (t > 0.0).then_some(t)
 }
 

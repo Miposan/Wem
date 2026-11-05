@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
 use std::pin::Pin;
-use wem_protocol::provider::RequestOptions;
+use wem_protocol::provider::GenerationOptions;
 
 // 消息模型（协议类型，re-export）
 pub use wem_protocol::message::{ContentBlock, ContextMessage, Message, Role};
@@ -61,25 +61,25 @@ pub struct TokenUsage {
     pub output_tokens: u32,
 }
 
-// ─── 客户端构造参数 ─────────────────────────────────────────
+// ─── Provider 构造参数 ──────────────────────────────────────
 
-/// 端点客户端的构造参数（产品侧装配合流一次，三个 client 共用）。
+/// Provider 的构造参数（产品侧装配合流一次，三个 wire 实现共用）。
 /// 集中成 struct 的原因：配置项只会越加越多，平铺参数会让构造函数膨胀
-/// （RequestOptions 已经是第一次收敛，vision 是第二次）。
+/// （GenerationOptions 已经是第一次收敛，vision 是第二次）。
 #[derive(Debug, Clone, Default)]
-pub struct ClientConfig {
+pub struct ProviderConfig {
     /// API key（空 = ollama/vLLM 等本地 provider 无鉴权）
     pub api_key: String,
     /// API base URL
     pub base_url: String,
-    /// 端点默认模型
-    pub model: String,
+    /// 端点默认模型（单次调用可覆盖）
+    pub default_model: String,
     /// 最大输出 token（两级配置合流后的值）
     pub max_tokens: u32,
     /// 额外 HTTP headers（env 解析后；含 Authorization = 用户接管鉴权）
-    pub headers: std::collections::HashMap<String, String>,
-    /// 请求选项（两级配置合流产物）
-    pub options: RequestOptions,
+    pub http_headers: std::collections::HashMap<String, String>,
+    /// 生成选项（两级配置合流产物）
+    pub generation: GenerationOptions,
     /// vision 模型 id 集合（normalize 后；不在集合内的模型投影时图片降级文字）
     pub vision_models: std::collections::HashSet<String>,
     /// 思考回传用空签名形态（对齐 Pi 的 compat.allowEmptySignature）：
@@ -201,8 +201,8 @@ impl super::retry::Retryable for ProviderError {
 /// Provider 必须实现的接口
 ///
 /// temperature / model / overrides 都是「会话级」调用参数（覆盖端点默认），
-/// 与构造时烘焙进 client 的端点配置（ClientConfig）相对——三级配置
-/// （会话 > provider > 全局）的会话一极全部经参数传递，client 不持有会话状态。
+/// 与构造时烘焙进 Provider 的端点配置（ProviderConfig）相对——三级配置
+/// （会话 > provider > 全局）的会话一极全部经参数传递，Provider 不持有会话状态。
 #[async_trait]
 pub trait Provider: Send + Sync {
     /// 发起流式生成，返回可继续读取的生成事件流。
@@ -213,7 +213,7 @@ pub trait Provider: Send + Sync {
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
-        overrides: Option<&RequestOptions>,
+        overrides: Option<&GenerationOptions>,
     ) -> Result<GenerationEventStream, ProviderError>;
 
     /// 发起一次性生成，等待并返回完整文本。
@@ -223,14 +223,14 @@ pub trait Provider: Send + Sync {
         messages: &[ContextMessage],
         temperature: f32,
         model: Option<&str>,
-        overrides: Option<&RequestOptions>,
+        overrides: Option<&GenerationOptions>,
     ) -> Result<String, ProviderError>;
 }
 
 // ─── 模型名规范化 ──────────────────────────────────────────
 
 // normalize_model 定义在 wem-protocol::provider（模型名规范跟着模型条目定义走），
-// 此处经 provider/mod.rs re-export，clients 沿用 super::normalize_model 引用。
+// 此处经 provider/mod.rs re-export，各 wire 实现沿用 super::normalize_model 引用。
 
 // ─── 图片块物化（多模态投影共用）───────────────────────────
 

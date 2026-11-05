@@ -187,7 +187,7 @@ struct StepInput {
     provider: Option<Arc<dyn Provider>>,        // 路由结果；loop 内不再二次解析
                                                 //   None = 模型未注册，调用时报错
     temperature: f32,                           // 采样温度
-    overrides: Option<RequestOptions>,          // 会话级覆盖（思考档位；None = 端点默认）
+    overrides: Option<GenerationOptions>,       // 会话级覆盖（思考档位；None = 端点默认）
 
     // 给模型什么（ContextManager 组装产物整体收进来）
     context: AssembledContext,                  // 含 system / messages / tool_defs

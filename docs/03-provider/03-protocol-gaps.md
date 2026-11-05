@@ -1,6 +1,6 @@
 # 三项补齐：思考字段探测、用量缓存分账、缓存路由 key
 
-这一篇是一次查缺的结果：拿 Pi 的 provider 层对照我们的三个客户端，找出「协议里已经存在、我们没收进来」的能力。筛掉所有「等真实需求再说」的（provider 广度、OAuth、compat 开关体系），剩下三件——每件都是小改动、真实收益、互相独立可分批做。先写设计，审完再动代码。
+这一篇是一次查缺的结果：拿 Pi 的 provider 层对照我们的三个 wire 实现，找出「协议里已经存在、我们没收进来」的能力。筛掉所有「等真实需求再说」的（provider 广度、OAuth、compat 开关体系），剩下三件——每件都是小改动、真实收益、互相独立可分批做。先写设计，审完再动代码。
 
 ## 一、思考字段探测（Chat）
 
@@ -27,7 +27,7 @@
 
 - TokenUsage 加两字段：`cache_read_tokens`（命中）、`cache_creation_tokens`（写入），u32，默认 0。
 - 内部语义定为**四路分账**：`cache_read`（缓存命中）、`cache_creation`（缓存写入）、`input`（未命中的新鲜输入）、`output`。总输入 = 三者相加。
-- wire 语义差异在 client 层抹平，各家的原始含义不同：
+- wire 语义差异在具体实现中抹平，各家的原始含义不同：
 
 | 协议 | wire 语义 | 投影 |
 |---|---|---|
@@ -44,18 +44,18 @@
 
 ## 三、缓存路由 key（Chat 与 Responses）
 
-**现状。** 两个客户端都不发 `prompt_cache_key`。
+**现状。** Chat 和 Responses 实现都不发 `prompt_cache_key`。
 
 **为什么是问题。** OpenAI 官方按这个 key 做缓存路由粘性：同 key 的请求尽量落到同一台缓存机器，前缀命中率比纯自动匹配稳。Pi 每次请求都带（拿 sessionId 当 key），这是它对 Chat/Responses 侧缓存利用的标配。不发等于白丢一份官方红利。
 
 **方案。**
 
-- `RequestOptions` 加 `cache_key: Option<String>`（wem-protocol 的 provider.rs，三级配置的既有通道）；loop_runner 发请求时填**会话 id**。
+- `GenerationOptions` 加 `cache_key: Option<String>`（wem-protocol 的 provider.rs，三级配置的既有通道）；loop_runner 发请求时填**会话 id**。
 - Chat 与 Responses 的请求投影为 `prompt_cache_key`；Anthropic 不发——显式断点是它自己的缓存语言，两套不混。
 - `prompt_cache_retention` 不发（默认缓存时长够用；Pi 也只对 api.openai.com 发）。
 - deepseek 参数表没有这个字段，静默忽略，无害。
 
-**设计决策：为什么走 RequestOptions 而不是端点配置。** key 的正确粒度是**会话**：同会话的前缀才可能命中，所以 key 必须一会话一个。放 ClientConfig 会变成「这个端点所有会话共用一个 key」，不同会话的请求互相挤兑同一台缓存节点，反而降命中。会话级动态值，只有 RequestOptions 这条通道能带。
+**设计决策：为什么走 GenerationOptions 而不是端点配置。** key 的正确粒度是**会话**：同会话的前缀才可能命中，所以 key 必须一会话一个。放 ProviderConfig 会变成「这个端点所有会话共用一个 key」，不同会话的请求互相挤兑同一台缓存节点，反而降命中。会话级动态值，只有 GenerationOptions 这条通道能带。
 
 **验收。** 带 cache_key 时请求体含 `prompt_cache_key`；不配时字段不出现；Anthropic 请求体不出现该字段。
 
@@ -63,7 +63,7 @@
 
 | 文件 | 改什么 |
 |---|---|
-| wem-protocol/src/provider.rs | RequestOptions 加 `cache_key`；ProviderInfo 加 `thinking_field`（都 serde default） |
+| wem-protocol/src/provider.rs | GenerationOptions 加 `cache_key`；ProviderInfo 加 `thinking_field`（都 serde default） |
 | wem-protocol/src/event.rs | Usage 事件加 `cache_read_tokens` / `cache_creation_tokens`（serde default） |
 | wem-core provider/types.rs | TokenUsage 加两字段 |
 | wem-core provider/chat_client.rs | delta 三 key 探测；回传 thinking_field；usage 解析 cached 双形态；发 prompt_cache_key |

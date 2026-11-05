@@ -1,282 +1,360 @@
-# 模型接入：从一次模型调用到三种 wire 协议
+# 模型接入：上层怎样配置、路由和调用
 
-AgentRuntime 准备调用模型时，手里已经有三样东西：system 提示、上下文消息和工具声明。它要做的事情很具体：找到该用的模型，把请求发出去，然后持续拿回正文、思考或工具调用。
+用户在对话框里选择 `deepseek-v4-flash`，输入“帮我修一下这个报错”，然后点击发送。屏幕上会逐字出现回答；如果模型决定读取文件，中间还会出现一次工具调用。
 
-这件事麻烦在下游。OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages 对消息、工具、流式事件各有自己的形状；如果这些差异漏到 AgentRuntime，循环里的每一步都要判断“今天是哪家协议”。Provider 组件把它们收在下面，向上只保留一种调用方式和一种事件流。
+这段过程背后有四步：
+
+1. daemon 从 `wem.json` 找到 `deepseek-v4-flash` 属于哪个模型服务；
+2. 读取这个服务的地址、密钥和请求格式；
+3. 带上当前对话和可用工具，向服务发起请求；
+4. 接收正文、思考和工具调用，交给 AgentRuntime 继续处理。
+
+真正与模型服务通信的是 `Provider`，它负责第 3～4 步；第 1～2 步由 daemon 读取并装配配置完成。`Provider` 不保存会话历史，每次调用都由 AgentRuntime 把当前上下文传进来；它也不决定失败后是否重试，重试策略仍由 AgentRuntime 负责。
 
 ```mermaid
 flowchart LR
-    runtime["AgentRuntime"] -->|"模型名 + stream_generation / complete_generation"| provider["Provider"]
-    provider -->|"原生协议请求"| upstream["上游模型 API"]
-    upstream -->|"SSE 分块"| provider
-    provider -->|"Result<GenerationEvent, ProviderError>"| runtime
+    user["用户选择模型并发送消息"] --> client["TUI / Web / VSCode"]
+    client --> daemon["daemon"]
+    daemon --> config["从 wem.json 读取服务地址、密钥和协议"]
+    config --> assembly["合流全局配置和端点配置"]
+    assembly --> registry["ModelRegistry 查出模型对应的 Provider"]
+    assembly --> provider["Provider 按服务要求生成请求"]
+    registry --> runtime["AgentRuntime 带上对话和工具"]
+    runtime --> provider
+    provider -->|"HTTP / SSE"| upstream["模型 API"]
+    upstream -->|"SSE / JSON"| provider
+    provider -->|"转换后的正文、思考、工具调用"| runtime
 ```
 
-这篇按调用路径推进：先跟着一次请求走，看清 Provider 在两端各做什么；再弄清模型名如何路由到端点；然后看 Provider 暴露的调用接口，回到配置装配；最后进入三种协议的投影、流解析和错误归类。
+这里有四个名字需要分清：
 
-## 一、先跟着一次调用走
+- `ProviderConfig` 是构造 Provider 时传入的端点参数；
+- `GenerationOptions` 是单次生成使用的温度、思考强度等选项；
+- `Provider` 是统一生成接口，`ChatClient` 等类型是它的具体 wire 实现；
+- `ModelRegistry` 保存“模型名对应哪个 Provider”的关系。
 
-从 AgentRuntime 的视角看，一次调用先查路由，再进入具体的协议客户端。路由表把模型名换成一个可调用的 Provider；协议客户端把统一消息换成上游协议要的请求，再把上游的流式分块折回统一事件。
+下文先写端点配置，再看它怎样变成 `ProviderConfig`、`Provider` 和 `ModelRegistry`，最后说明怎样调用。
+
+## 一、先配置一个端点
+
+可用配置放在 `wem.json` 的 `agent` 段。下面配置了两个端点：一个远程 Messages 服务，一个本地 Chat 服务。
+
+```json
+{
+  "agent": {
+    "default_model": "deepseek-v4-flash",
+    "max_tokens": 8192,
+    "temperature": 0.3,
+    "providers": [
+      {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "wire": "anthropic_messages",
+        "base_url": "https://api.deepseek.com/anthropic",
+        "env_key": "DEEPSEEK_API_KEY",
+        "reasoning_effort": "high",
+        "models": [
+          { "id": "deepseek-v4-flash", "ctx": 1000000 },
+          { "id": "deepseek-v4-pro", "ctx": 1000000 }
+        ]
+      },
+      {
+        "id": "local-qwen",
+        "name": "Local Qwen",
+        "wire": "chat",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "models": [
+          { "id": "qwen3-coder", "ctx": 131072 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`agent` 下的三个字段先决定全局取值：
+
+| 字段 | 作用 | 缺省 |
+|---|---|---|
+| `default_model` | 会话没有指定模型时使用的模型名 | 空字符串 |
+| `max_tokens` | 所有端点的最大输出 token 默认值 | `16384` |
+| `temperature` | AgentRuntime 传给 Provider 的默认采样温度 | `0.3` |
+
+每个 `providers[]` 条目描述一个端点。以下字段直接决定请求发往哪里：
+
+| 字段 | 含义 |
+|---|---|
+| `id` | 端点标识，配置界面和日志用它区分端点 |
+| `name` | 给人看的端点名称 |
+| `base_url` | 模型 API 的根地址 |
+| `wire` | 端点说哪种协议：`chat`、`responses` 或 `anthropic_messages` |
+| `models` | 这个端点可路由的模型列表 |
+
+`wire` 同时决定运行时使用哪个 Provider 实现：
+
+| `wire` | Provider 实现 | 请求落点 |
+|---|---|---|
+| `chat` | `ChatClient` | `{base_url}/chat/completions` |
+| `responses` | `ResponsesClient` | `{base_url}/responses` |
+| `anthropic_messages` | `AnthropicClient` | `{base_url}/messages`，部分服务需要 `{base_url}/v1/messages` |
+
+鉴权有两条配置路径。`api_key` 直接写明文 key；`env_key` 写环境变量名，运行时读取对应环境变量，结果进入 `ProviderConfig.api_key`。两者同时存在时，非空 `api_key` 优先。本地无鉴权端点可以不写这两个字段。
+
+`models` 允许字符串和对象两种写法：
+
+```json
+{
+  "models": [
+    "legacy-model",
+    { "id": "vision-model", "vision": true, "ctx": 200000 }
+  ]
+}
+```
+
+对象写法可以声明两项能力：`vision` 表示模型能否接收图片，缺省是 `false`；`ctx` 是该模型的上下文窗口，缺省使用 `DEFAULT_MAX_CONTEXT_TOKENS`，当前值是 `200000`。没有声明 `vision` 的模型遇到图片时会收到文字占位，不会被发送图片块。
+
+模型名允许带 `[1M]` 之类的展示后缀。`normalize_model` 会在路由、能力查询和上游请求前去掉 `[...]`，所以展示名可以比 API 名多出上下文标注。
+
+### 端点覆盖全局值
+
+端点还可以设置一组覆盖参数。它们只影响当前端点，未填写时使用全局 agent 配置：
+
+| 端点字段 | 用途 | 合流规则 |
+|---|---|---|
+| `max_tokens` | 该端点的最大输出 token | 端点值优先，否则用 `agent.max_tokens` |
+| `temperature` | 该端点的采样温度 | 端点值优先，否则用运行时传入的 `agent.temperature` |
+| `reasoning_effort` | 思考强度 | 端点值优先，否则用全局值 |
+| `thinking_enabled` | 是否开启思考 | 端点值优先，否则用全局值 |
+| `thinking_budget` | 思考 token 预算 | 端点值优先，否则用全局值 |
+| `http_headers` | 静态 HTTP 请求头 | 与全局 `custom_headers` 按字段补齐 |
+| `env_http_headers` | 从环境变量读取请求头 | 读取后覆盖同名的静态头 |
+| `allow_empty_signature` | Anthropic 无签名思考块的兼容开关 | 端点自己的布尔值 |
+
+请求头按组分层。端点自己的 `http_headers` 和 `env_http_headers` 先进入运行时；全局 `custom_headers` 只补齐端点没有的同名项。端点提供了 `Authorization` 时，Provider 实现不会自动添加 Bearer 头。
+
+## 二、上层用 RPC 管理配置
+
+TUI、网页桌面端和 VSCode 插件不直接读 `wem.json`。它们通过 daemon 的四个 RPC 使用模型配置：
+
+| RPC | 参数 | 返回或用途 |
+|---|---|---|
+| `agent.config.read` | `{}` | 返回 `{"agent": ...}`，其中 `api_key` 已打码 |
+| `agent.config.write` | `{"agent": ...}` | 合并写入模型配置，立即触发热重载 |
+| `agent.model.list` | `{}` | 返回当前可路由的模型名 |
+| `agent.provider.models` | `{"provider": {"id": "...", "wire": "...", "base_url": "...", "api_key": "..."}}` | 探测远端模型列表，也用于验证地址和凭据 |
+
+`agent.config.write` 负责配置界面的三个基础字段：`providers`、`default_model`、`max_tokens`。它做合并写入，不会替换同一文件里的 `hooks`、`mcp_servers` 等其它配置。写入前先校验完整 JSON，再通过临时文件和 rename 原子落盘。
+
+端点的思考参数、额外请求头、`vision`、`ctx` 等高级设置直接维护在 `wem.json`。无论是 RPC 写入还是手工编辑文件，daemon 最终都从同一份 `Config` 构建运行时对象。
+
+手工保存文件后，`config_watcher` 等待 `300ms` 防抖窗口，然后读取并装配新配置。配置有效时替换共享 registry；解析或装配失败时保留旧配置，等待下一次保存。已经执行的请求继续使用捕获到的旧 `Provider`，下一步从新的 `ModelRegistry` 取路由。
+
+### 从配置到可调用对象
+
+`agent::endpoints::build_registry` 是产品配置进入 Provider 模块的装配入口：
+
+```rust
+let registry = wem_core::agent::endpoints::build_registry(&config.agent)?;
+```
+
+这个函数完成三件事：
+
+1. 从每个端点配置解析 API key、HTTP 请求头和生成选项；
+2. 与全局 agent 配置合流成 `ProviderConfig`；
+3. 调用 `build_provider(wire, cfg)` 创建 Provider 实例，再交给 `ModelRegistry::from_providers`。
+
+```mermaid
+flowchart TB
+    config["全局 agent 配置<br/>default_model / max_tokens / temperature"]
+    info["端点配置<br/>连接 / 鉴权 / 模型 / 端点覆盖"]
+    providerConfig["ProviderConfig<br/>已合流的构造参数"]
+    provider["Provider<br/>ChatClient / ResponsesClient / AnthropicClient"]
+    registry["ModelRegistry<br/>模型名 → Provider"]
+
+    config --> providerConfig
+    info --> providerConfig
+    providerConfig --> provider
+    info --> registry
+    provider --> registry
+```
+
+`ProviderConfig` 是 Provider 模块的构造输入，包含：
+
+```text
+api_key
+base_url
+default_model
+max_tokens
+http_headers
+generation
+vision_models
+allow_empty_signature
+```
+
+Provider 实例构造完成后，只保存不会随单次会话变化的端点配置。会话温度、模型名和思考设置仍由每次调用传入，因此同一个 `Provider` 实例可以同时服务多个会话。
+
+## 三、按模型名找到对应端点
+
+`ModelRegistry` 是一张“模型名到 Provider”的注册表。它不改写请求，也不执行重试；调用方先问它“这个模型交给谁”。
+
+```rust
+let (model, provider) = registry.resolve_route("deepseek-v4-flash")?;
+```
+
+返回值里的 `model` 是配置中实际注册的模型名，`provider` 是 `Arc<dyn Provider>`。路由规则只有三条：
+
+1. 传入非空模型名时，按 `normalize_model` 后的名字查表；
+2. 传入空字符串时，先用 `default_model`；
+3. 默认模型没有注册时，回退到第一个成功注册的模型。
+
+注册时按规范化模型名去重。同一个模型名出现在两个端点会直接返回装配错误，错误信息包含两个端点 id 和模型名。没有一个可路由模型时，`resolve_route` 返回“模型未注册”。
+
+AgentRuntime 先用 `resolve_route` 取得模型对应的 Provider，再发起生成；它用 `registry.context_window(model)` 读取模型声明的上下文窗口。配置界面通过 `list_models` 展示可选模型；热重载摘要通过 `provider_count` 统计端点数。
+
+切换备选模型同样由 AgentRuntime 决定。`ModelRegistry` 只负责把 `fallback_model` 再解析成对应 Provider。
+
+## 四、调用一次流式生成
+
+AgentRuntime 的主要入口是 `Provider::stream_generation`：
+
+```rust
+let (model, provider) = registry.resolve_route(&selected_model)?;
+let mut events = provider
+    .stream_generation(
+        &context.system,
+        &context.messages,
+        &context.tool_defs,
+        temperature,
+        Some(&model),
+        overrides,
+    )
+    .await?;
+
+while let Some(item) = events.next().await {
+    let event = item?;
+    // 处理 TextDelta、ToolCallBegin、ToolCallDelta、ToolCallEnd 等事件
+}
+```
+
+六个参数分别由上层提供：
+
+| 参数 | 上层来源 |
+|---|---|
+| `system` | `ContextManager` 组装后的系统提示 |
+| `messages` | `ContextManager` 当前窗口中的 `ContextMessage` |
+| `tools` | 本步可用的 `ToolDef` 声明 |
+| `temperature` | 会话的 agent 配置 |
+| `model` | `resolve_route` 返回的实际模型名 |
+| `overrides` | 会话级思考设置等 `GenerationOptions` 覆盖 |
+
+第一次 `await` 返回外层 `Result`。连接、鉴权或请求序列化在建立阶段失败时，错误直接落在这里。流建立之后，解析失败或网络中断会作为 `GenerationEventStream` 中的错误项继续产生，因此消费循环仍要逐项处理 `Result`。
+
+```rust
+pub type GenerationEventStream =
+    Pin<Box<dyn Stream<Item = Result<GenerationEvent, ProviderError>> + Send>>;
+```
+
+一组典型事件如下：
+
+| 事件 | 上层动作 |
+|---|---|
+| `TextDelta` | 立即推给界面，同时累积最终正文 |
+| `ThinkingDelta` | 显示思考过程，并累积到思考块 |
+| `ThinkingSignature` | 与当前思考块一起保存，下一轮原样回传 |
+| `ToolCallBegin` | 建立一次工具调用槽 |
+| `ToolCallDelta` | 按调用 id 追加参数 JSON 片段 |
+| `ToolCallEnd` | 参数已经完整，可以解析并执行工具 |
+| `Done { usage }` | 记录输入、输出 token 用量，结束本次生成 |
 
 ```mermaid
 sequenceDiagram
     participant R as AgentRuntime
-    participant M as 模型路由
-    participant P as Provider 客户端
+    participant M as ModelRegistry
+    participant P as Provider
     participant U as 上游模型 API
 
-    R->>M: resolve_route(模型名)
-    M-->>R: 实际模型名 + Provider
-    R->>P: stream_generation(system, messages, tools, temperature, model, overrides)
-    Note over R,P: messages 是 ContextMessage 列表<br/>stream_generation 指定流式生成方式
-    P->>P: 合并端点参数与会话覆盖
-    P->>P: 把统一消息投影成上游协议
-    P->>U: 发送流式请求
-    U-->>P: SSE 数据块
-    P->>P: 解析文本、思考、工具参数与结束信号
+    R->>M: resolve_route(selected_model)
+    M-->>R: model + Arc<dyn Provider>
+    R->>P: stream_generation(system, messages, tools, ...)
+    P->>P: 合并端点配置和本次会话设置
+    P->>P: 转换成服务要求的请求格式
+    P->>U: POST 并请求流式响应
+    U-->>P: SSE / typed events
     P-->>R: GenerationEvent
     P-->>R: GenerationEvent
     P-->>R: Done { usage }
 ```
 
-请求向下走时，Provider 客户端完成四件事：
+`complete_generation` 是另一条调用路径，用于只关心最终全文的请求。它接收 `system`、`messages`、`temperature`、`model` 和 `overrides`，没有 `tools`，返回 `Result<String, ProviderError>`。上下文压缩摘要走这条路径。
 
-1. 用 `RequestOptions::effective` 合并端点默认值和本次请求覆盖值。
-2. 把 `ContextMessage` 转换成目标协议的消息形状。
-3. 把 `ToolDef` 转换成目标协议的工具声明。
-4. 根据模型能力处理图片，写入鉴权头和请求级参数。
+## 五、会话怎样覆盖端点设置
 
-其中“投影”是把内部消息改写成目标协议要求的形状。例如同一次工具调用，Chat 要放在 assistant 消息的 `tool_calls` 里，Messages 要变成 `tool_use` 内容块；AgentRuntime 只保留一种内部表达，改写只发生在客户端内部。
+同一个生成参数可能来自三层，优先级从高到低：
 
-响应向上走时，客户端把目标协议的流式格式折叠成 `GenerationEvent`：
+1. 会话调用参数，例如模型、温度和 `GenerationOptions`；
+2. 当前端点配置；
+3. 全局 agent 配置的默认值。
 
-| 事件 | 含义 | 上层用途 |
-|---|---|---|
-| `TextDelta` | 一段正文增量 | 实时显示并累积最终回答 |
-| `ThinkingDelta` | 一段思考增量 | 显示思考过程，并在工具轮保留上下文 |
-| `ThinkingSignature` | Anthropic 思考块签名 | 随思考块保存，下一轮原样回传 |
-| `ToolCallBegin` | 一次工具调用开始 | 建立调用槽，记录 id 和工具名 |
-| `ToolCallDelta` | 工具参数 JSON 的一段 | 按 id 追加到对应调用槽 |
-| `ToolCallEnd` | 一次调用的参数结束 | 解析参数并执行工具 |
-| `Done { usage }` | 本轮生成结束 | 计入 token 用量并收流 |
+会话思考档位由 `GenerationOptions::from_thinking` 转换：`"off"` 会显式关闭思考并清掉端点 `reasoning_effort`；`"low"`、`"medium"`、`"high"` 会开启思考并设置对应档位。未知值生成空覆盖，由上层校验。
 
-工具参数到达时通常只是半截 JSON。它可能分散在多个数据块里，甚至在协议里只携带块下标而不携带调用 id。Provider 在客户端内部维护这些映射并拼出完整参数，AgentRuntime 收到 `ToolCallEnd` 后只处理完整调用。
-
-走完这条路径，Provider 的职责能分成两半：向下游说目标协议的语言，向上游说 AgentRuntime 的语言。接下来先看模型路由的规则，再看 Provider 暴露的调用接口，最后回到配置装配。
-
-## 二、ModelRegistry：模型名先变成端点
-
-时序图第一步的“模型路由”，在代码里叫 `ModelRegistry`。它是一张模型名到端点的注册表：输入会话选择的模型名，输出实际使用的模型名和对应的 Provider 客户端。它不发起请求，也不决定失败后是否换模型，只回答“这个名字交给谁处理”。
-
-`ModelRegistry::resolve_route(model)` 返回实际使用的模型名和对应的 `Arc<dyn Provider>`。路由键使用去掉展示后缀后的规范模型名。查找分三种情况：
-
-- 会话给出模型名时，按该名字查路由表。
-- 模型名为空时，使用配置中的 `default_model`。
-- 默认模型没有注册时，回退到配置中第一个注册的模型。
-
-同一个规范模型只能注册一次。两个端点声明了同一个模型时，`from_providers` 返回错误并指出冲突的端点，避免后注册项静默覆盖前一项。模型路由只决定“请求交给谁”；调用失败后是否换模型，由 AgentRuntime 的循环决定。
-
-## 三、Provider 向上的两个方法
-
-路由确定后，上层依赖可以收得非常小。`Provider::stream_generation` 负责流式生成，`Provider::complete_generation` 负责一次性生成。`stream_generation` 是 agent 循环的主路径；`complete_generation` 服务压缩摘要这类只需要最终全文的调用。
-
-```rust
-pub trait Provider: Send + Sync {
-    async fn stream_generation(
-        &self,
-        system: &str,
-        messages: &[ContextMessage],
-        tools: &[ToolDef],
-        temperature: f32,
-        model: Option<&str>,
-        overrides: Option<&RequestOptions>,
-    ) -> Result<GenerationEventStream, ProviderError>;
-
-    async fn complete_generation(
-        &self,
-        system: &str,
-        messages: &[ContextMessage],
-        temperature: f32,
-        model: Option<&str>,
-        overrides: Option<&RequestOptions>,
-    ) -> Result<String, ProviderError>;
-}
-```
-
-`stream_generation` 返回 `GenerationEventStream`，其中每一项都是 `Result<GenerationEvent, ProviderError>`。建立连接时的错误通过外层 `Result` 返回；流建立之后发生的解析错误或连接中断，则作为流中的错误项交给调用方。
-
-`complete_generation` 用于压缩摘要等只需要最终全文的调用。它没有 `tools` 参数，也不产生增量事件。
-
-端点配置在构造 Provider 时固定，模型、温度、思考选项等单次请求参数逐次传入。因此一个 Provider 实例可以同时服务多个会话，路由表热重载后，新请求会使用新的实例。
-
-## 四、端点配置：数据决定路由与能力
-
-接口和路由都依赖已经装配好的对象。再往下追一步，就要回答这些对象从哪里来：每个模型端点用一组可序列化数据描述，运行时用到的端点事实放在 `ProviderInfo` 中，定义在 `wem-protocol/src/provider.rs`。
-
-```mermaid
-flowchart TB
-    info["ProviderInfo"]
-    info --> identity["身份<br/>id / name"]
-    info --> endpoint["连接<br/>base_url / wire"]
-    info --> auth["凭据<br/>api_key / env_key<br/>http_headers / env_http_headers"]
-    info --> defaults["端点默认值<br/>model / max_tokens / temperature<br/>reasoning / thinking"]
-    info --> models["模型目录<br/>id / vision / ctx"]
-    info --> compat["兼容标志<br/>allow_empty_signature"]
-```
-
-这些字段回答的是不同问题：
-
-| 关注点 | 字段 | 消费者 |
-|---|---|---|
-| 身份 | `id`、`name` | 配置重载、日志和界面展示 |
-| 连接 | `base_url`、`wire` | 构造客户端和拼接请求 URL |
-| 鉴权 | `api_key`、`env_key`、`http_headers`、`env_http_headers` | 请求头与模型发现 |
-| 请求默认值 | `max_tokens`、`temperature`、思考选项 | `ClientConfig` 与会话请求覆盖 |
-| 模型能力 | `models[].id`、`vision`、`ctx` | 路由、图片投影、压缩阈值和截断上限 |
-| 已知兼容行为 | `allow_empty_signature` | Anthropic 思考块投影 |
-
-Provider 只消费连接、鉴权、协议、模型能力和请求默认值。名称用于配置与日志展示；配置界面如何组织这些端点，不影响运行时调用路径。
-
-### 配置怎样变成运行对象
+调用 `Provider` 时，具体实现先用 `GenerationOptions::effective` 合并端点设置和本次会话覆盖，再按 `wire` 把内部消息转换成该服务要求的请求格式。AgentRuntime 和会话层始终只处理 `ContextMessage`、`ToolDef` 与 `GenerationEvent`。
 
 ```mermaid
 flowchart LR
-    json["wem.json<br/>providers"] --> info["Vec<ProviderInfo>"]
-    settings["AgentSettings<br/>全局默认值"] --> build["agent::endpoints<br/>build_registry"]
-    info --> build
-    build --> client["ClientConfig<br/>已合并的端点参数"]
-    client --> factory["provider::factory<br/>build_client(wire)"]
-    factory --> provider["具体 Provider 实例"]
-    info --> registry["ModelRegistry<br/>模型名 → Provider"]
-    provider --> registry
-    registry --> runtime["AgentRuntime"]
+    global["全局 agent 配置<br/>默认值"] --> endpoint["端点配置<br/>局部覆盖"]
+    endpoint --> providerConfig["ProviderConfig"]
+    session["本次请求<br/>model / temperature / overrides"] --> provider["Provider"]
+    providerConfig --> provider
+    provider --> request["服务要求的请求格式"]
 ```
 
-`build_registry` 在 `agent/endpoints.rs` 中把全局设置和端点局部设置合流。端点的 `max_tokens`、思考选项和请求头优先，全局 `AgentSettings` 提供缺省值。合流结果是 `ClientConfig`：
+端点配置在构造时固定，生成参数在调用时传入。这样切换模型、修改思考档位或让多个会话共享同一个 Provider 时，不需要复制端点连接配置。
 
-```text
-api_key
-base_url
-model
-max_tokens
-headers
-options
-vision_models
-allow_empty_signature
-```
+## 六、失败由 Provider 分类，重试由 Runtime 决定
 
-`build_client(wire, ClientConfig)` 再按 `WireApi` 选择 Chat、Responses 或 Anthropic Messages 客户端。Provider 模块从拿到 `ClientConfig` 开始，产品配置的读取、默认值合流和热重载留在装配层。
+Provider 把网络和协议错误归为 `ProviderError`：
 
-## 五、三种 wire 协议怎样实现
-
-装配层只决定把请求交给哪个客户端；真正开始说上游协议，是在进入客户端之后。三个客户端共享 `Provider` 接口和事件类型，分别实现请求投影与流式解析。
-
-先看它们对应的请求路径，再看同一份内部消息在三种协议里的不同落点。
-
-| 客户端 | `WireApi` | 请求路径 | 主要使用场景 |
-|---|---|---|---|
-| `ChatClient` | `Chat` | `POST {base_url}/chat/completions` | OpenAI Chat 兼容服务、GLM、Kimi、Qwen、Ollama |
-| `ResponsesClient` | `Responses` | `POST {base_url}/responses` | OpenAI Responses、DeepSeek Responses |
-| `AnthropicClient` | `AnthropicMessages` | `POST {base_url}/messages` 或 `/v1/messages` | Anthropic 官方和 Messages 兼容服务 |
-
-同一份内部消息在不同协议中会变成不同形状：
-
-| 内容 | Chat | Responses | Messages |
-|---|---|---|---|
-| system | `messages` 首条 | `instructions` 或顶层消息 | 顶层 `system` |
-| 工具调用 | assistant 的 `tool_calls` | 独立的 `function_call` item | `tool_use` 内容块 |
-| 工具结果 | `role: "tool"` 消息 | `function_call_output` item | `tool_result` 内容块 |
-| 思考回传 | `reasoning_content` 等扩展字段 | `reasoning` item | 带签名的 `thinking` 块 |
-| 流结束 | `finish_reason`、usage、`[DONE]` | 带类型的事件 | `message_delta`、`message_stop` |
-
-### 工具参数与图片都在客户端收口
-
-表里的差异还只是静态形状。流式响应里最容易被拆碎的是工具参数：Chat 的后续片块可能只带 `index`，Responses 使用事件自身的 `item_id`，Messages 的 `input_json_delta` 只带内容块下标。拼接由对应客户端完成，客户端在内部把下标映射回调用 id，再持续写出 `ToolCallDelta`。
-
-图片在内部消息里保存路径，投影时由共享的物化逻辑读取、编码并按需缩放。模型能力通过 `models[].vision` 声明：
-
-- 支持图片的模型收到协议规定的图片块。
-- 不在 `vision_models` 中的模型收到 `[image omitted]` 占位文字。
-- 文件已经无法读取时收到 `[image unavailable]` 占位文字。
-
-物化结果按“路径 + 修改时间”缓存，避免每轮请求重复读取和编码历史图片。原始图片超过 3.75 MB 时会先缩到最长边 1568 px，再编码为 PNG。
-
-### 协议差异尽量由运行时信号判断
-
-Provider 中的协议差异按优先级分为三类：
-
-1. 协议本身已经给出足够信号，就直接按信号处理。例如流式响应先检查 `content-type`，避免把 HTTP 200 的空壳错误当成正常 SSE。
-2. 某个协议存在稳定差异，就在对应的共享客户端中处理。例如 Anthropic 模型的列表接口会尝试带 `/v1` 和不带 `/v1` 的候选路径。
-3. 服务端行为无法从响应中判断，才增加显式配置。例如 `allow_empty_signature` 控制无签名思考块按空签名回传，还是降级成普通文本。
-
-现有特殊处理集中在三个客户端和 `discovery.rs` 中，包括缺少 usage、用户自设 `Authorization`、端点拒绝 `cache_control`、空模型列表，以及 Anthropic 对无签名思考块的拒绝。
-
-这些处理只针对 wire 协议中可识别、可测试的行为。端点差异由 `ProviderInfo` 表达，协议客户端只按 `WireApi` 分发。
-
-## 六、错误与重试由谁负责
-
-请求能发出去不代表调用一定成功。失败可能发生在建立连接时、收到非 2xx 响应时，也可能发生在读取流的过程中。Provider 先把这些网络和协议层面的失败归类为 `ProviderError`：
-
-| 错误 | 含义 | 后续处置 |
+| 错误 | 含义 | Runtime 的后续动作 |
 |---|---|---|
-| `Network` | 建立连接或读取响应流时发生传输失败 | 可重试 |
-| `Api { status, message }` | 非 2xx 响应 | 5xx 可重试，4xx 通常需要修正配置或请求 |
-| `RateLimited` | 429 限流 | 优先按 `Retry-After` 等待；缺失时指数退避 |
-| `ContextTooLong` | 报文明确表示上下文超长 | 交给 AgentRuntime 压缩后重发 |
-| `Serialization` | 响应对象无法按预期反序列化 | 通常停止本轮 |
-| `StreamParse` | SSE 数据块无法解析 | 通常停止本轮 |
+| `Network` | 建连或读流时发生传输失败 | 可重试；已经输出正文时保留内容 |
+| `Api { status, message }` | 非 2xx 响应 | `5xx` 可重试；`401`、`403` 通常需要修正凭据 |
+| `RateLimited` | 429 限流 | 优先使用 `Retry-After`，否则指数退避 |
+| `ContextTooLong` | 服务端明确报告上下文超窗 | 压缩上下文并重新组装后重发一次 |
+| `Serialization` | 请求或响应无法序列化 | 结束本次生成 |
+| `StreamParse` | 流式数据无法解析 | 结束本次生成 |
 
-`api_error` 统一构造 API 错误。401/403 会附带凭据检查提示；400/413 只有在状态码和超长关键词同时命中时才归为 `ContextTooLong`，避免把所有 400 都误判成上下文问题。`response_retry_after` 读取标准 `Retry-After` 响应头，`rate_limit_error` 同时支持秒数和 HTTP 日期。
+`ProviderError` 实现 `Retryable`：`Network`、`RateLimited` 和 `5xx` 属于可重试错误；超长、序列化和流解析错误不可按同一请求重试。`RetryPolicy::default` 定义为最多重试三次，首次退避一秒，单次退避上限三十秒，并带 ±20% 抖动。
 
 ```mermaid
 flowchart TD
-    fail["ProviderError"] --> retryable{"可按同一请求重试？"}
-    retryable -->|"Network / 5xx / 429"| retry["AgentRuntime 调用 retry"]
-    retry --> same["重新发起请求"]
+    error["ProviderError"] --> retryable{"同一请求可重试？"}
+    retryable -->|"Network / 5xx / 429"| retry["RetryPolicy 退避重试"]
+    retry --> request["重新调用 Provider"]
     retryable -->|"ContextTooLong"| compact["压缩上下文<br/>重新组装请求"]
-    compact --> same
-    retryable -->|"401 / 403 / 序列化 / 解析"| stop["结束本轮并报告具体原因"]
-    same --> result["成功则继续消费 GenerationEvent"]
+    compact --> request
+    retryable -->|"401 / 403 / 解析 / 序列化"| stop["结束本次生成"]
+    request -->|"仍失败"| fallback["Runtime 可切 fallback_model 一次"]
+    request -->|"成功"| events["继续消费 GenerationEvent"]
 ```
 
-`ProviderError` 只描述失败，重试次数、退避时间、是否切换备选模型以及压缩多少上下文，由 AgentRuntime 决定。`provider/retry.rs` 提供共享的 `RetryPolicy` 和退避算法，实际的调用包装发生在 `loop_runner`。
+重试策略和模型回退都属于 AgentRuntime。流已经产生正文后再中断时，Runtime 保存已有正文，把本次运行收束成可恢复错误，不自动重放整段请求。
 
-流已经产生正文后再中断时，Provider 以错误项结束该流；AgentRuntime 保留已经收到的事件内容，并把本轮收束为可恢复错误，避免重复输出。
+## 七、接一个新的模型端点
 
-## 七、接入一个模型端点
+如果服务已经说其中一种 `wire`，上层只需要改配置：
 
-看清三层分工后，接入新端点就有两条路径。如果新端点属于现有三种协议，改动只发生在配置：
+1. 填写 `id`、`name`、`base_url` 和 `wire`；
+2. 选择 `api_key`、`env_key` 或自定义请求头；
+3. 在 `models` 中填写 API 模型名；
+4. 为支持图片的模型加 `"vision": true`；
+5. 填写准确的 `ctx`，否则上下文管理会按 `200000` 处理；
+6. 设置端点默认模型和需要的思考参数；
+7. 用 `agent.provider.models` 验证地址与凭据，再发起一次真实流式对话。
 
-1. 填写 `id`、`name` 和 `base_url`。
-2. 选择 `wire`，确定请求路径与消息投影格式。
-3. 选择凭据来源：`api_key` 或 `env_key`；需要自定义鉴权时填写请求头。
-4. 声明可用模型，并为每个模型填写 `vision`、`ctx` 等能力。
-5. 设置端点默认模型、输出上限和思考选项。
-6. 调用模型发现接口确认地址和凭据，再用一次真实对话验证流式正文；涉及工具时再验证思考回传和工具参数拼接。
+如果服务使用新的请求协议，需要同时增加三处：
 
-如果端点使用第四种请求协议，需要改动三个位置：
+1. 在 `WireApi` 中增加协议值；
+2. 实现一个满足 `Provider` 的类型，把内部消息投影成新协议并解析成 `GenerationEvent`；
+3. 在 `build_provider` 中按新 `WireApi` 创建 Provider 实例。
 
-1. 在 `WireApi` 中增加协议值。
-2. 实现一个满足 `Provider` 的客户端，负责请求投影、流式解析和错误映射。
-3. 在 `build_client` 的分发中注册新客户端。
-
-AgentRuntime、会话、工具执行和模型路由继续使用原有接口。
-
-## 八、组件边界
-
-最后把整条链路放回系统里，Provider 的位置会更清楚。
-
-```mermaid
-flowchart LR
-    config["daemon<br/>读取与热重载配置"] --> assembly["core::agent::endpoints<br/>合流与装配"]
-    protocol["wem-protocol<br/>消息、工具、端点配置"]
-    assembly --> provider["provider<br/>路由、请求投影、流解析"]
-    provider --> upstream["模型服务"]
-    runtime["AgentRuntime<br/>会话历史、工具执行、压缩与重试"] --> provider
-    provider --> protocol
-    assembly --> protocol
-```
-
-Provider 的输入是已经构造好的 `ClientConfig` 和单次请求参数，输出是 `GenerationEvent` 或 `ProviderError`。会话历史、模型回退、压缩策略、工具审批和事件持久化分别由 AgentRuntime 与更上层的会话对象管理。
-
-这层依赖 `wem-protocol` 的消息和配置类型；具体协议实现集中在三个客户端文件中，外部只需要通过 `ModelRegistry` 和 `Provider` 调用模型。
+完成这三处后，配置、`ModelRegistry`、AgentRuntime 和客户端 RPC 继续使用原有接口。

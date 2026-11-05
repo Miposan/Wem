@@ -26,6 +26,7 @@ use async_trait::async_trait;
 use rmcp::ServiceExt;
 use tokio::sync::Mutex;
 
+use super::provider::{ToolProvider, ToolProviderInfo};
 use super::{Tool, ToolContext, ToolResult};
 use crate::config::McpServerConfig;
 
@@ -257,6 +258,34 @@ pub struct McpManager {
     servers: Vec<(McpServerConfig, Arc<McpServiceHandle>)>,
 }
 
+/// 一个 MCP server 在装配面上的呈现：server 名 + 本次发现的工具。
+/// ToolRegistry 按 name 替换整个来源，后续动态刷新也复用这个边界。
+pub struct McpToolProvider {
+    pub name: String,
+    pub tools: Vec<Arc<McpTool>>,
+}
+
+impl ToolProvider for McpToolProvider {
+    fn info(&self) -> ToolProviderInfo {
+        ToolProviderInfo {
+            id: self.name.clone(),
+            origin: super::ToolOrigin::Mcp {
+                server: self.name.clone(),
+            },
+        }
+    }
+
+    fn install(&self, registry: &mut super::ToolRegistry) -> Result<(), String> {
+        let tools: Vec<_> = self
+            .tools
+            .iter()
+            .map(|tool| tool.clone() as std::sync::Arc<dyn Tool>)
+            .collect();
+        let verdicts: Vec<_> = self.tools.iter().map(|tool| tool.verdict()).collect();
+        registry.replace_mcp_tools(&self.name, tools, verdicts)
+    }
+}
+
 impl Default for McpManager {
     fn default() -> Self {
         Self::new()
@@ -273,9 +302,9 @@ impl McpManager {
     /// 连接全部配置的 MCP server（容错：单个失败记 warn 跳过，不拖垮其他
     /// server；全部失败也正常返回——只是没有 MCP 工具可用）。
     /// 工具集只在启动时固定；运行期断线由 McpTool 按需重连恢复。
-    pub async fn connect_all(configs: &[McpServerConfig]) -> (Self, Vec<Arc<McpTool>>) {
+    pub async fn connect_all(configs: &[McpServerConfig]) -> (Self, Vec<McpToolProvider>) {
         let mut manager = Self::new();
-        let mut tools = Vec::new();
+        let mut providers = Vec::new();
 
         for cfg in configs {
             match Self::connect_server(cfg).await {
@@ -287,6 +316,7 @@ impl McpManager {
                         discovered.len()
                     );
 
+                    let mut tools = Vec::new();
                     for dt in discovered {
                         let prefixed_name =
                             format!("mcp__{}__{}", server_name, sanitize_name(&dt.original_name));
@@ -296,6 +326,10 @@ impl McpManager {
                             service: handle.clone(),
                         }));
                     }
+                    providers.push(McpToolProvider {
+                        name: server_name,
+                        tools,
+                    });
 
                     manager.servers.push((cfg.clone(), handle));
                 }
@@ -310,7 +344,7 @@ impl McpManager {
             }
         }
 
-        (manager, tools)
+        (manager, providers)
     }
 
     /// 首次连接：握手 + 工具发现（重连路径不走这里——工具签名已固定）

@@ -50,7 +50,7 @@ impl WireApi {
 #[serde(untagged)]
 pub enum ModelInfo {
     Id(String),
-    Info {
+    Detailed {
         id: String,
         /// 是否支持图片输入（多模态）。false 的模型投影时图片块降级为文字（防 400）
         #[serde(default)]
@@ -66,19 +66,19 @@ impl ModelInfo {
     pub fn id(&self) -> &str {
         match self {
             ModelInfo::Id(s) => s,
-            ModelInfo::Info { id, .. } => id,
+            ModelInfo::Detailed { id, .. } => id,
         }
     }
 
     pub fn vision(&self) -> bool {
-        matches!(self, ModelInfo::Info { vision: true, .. })
+        matches!(self, ModelInfo::Detailed { vision: true, .. })
     }
 
     /// 声明的上下文窗口（未声明返回 None，用全局默认）
     pub fn context_window(&self) -> Option<u32> {
         match self {
             ModelInfo::Id(_) => None,
-            ModelInfo::Info { ctx, .. } => *ctx,
+            ModelInfo::Detailed { ctx, .. } => *ctx,
         }
     }
 }
@@ -93,14 +93,14 @@ pub fn normalize_model(name: &str) -> String {
     }
 }
 
-// ─── 请求选项（ProviderInfo → 客户端构造参数）─────────────────
+// ─── 生成选项（ProviderInfo → ProviderConfig）────────────────
 
-/// provider 客户端的请求选项。由 ProviderInfo 的局域字段与 crate::config::AgentSettings
-/// 的全局默认合并而来（局域优先），构造 client 时传入——既避免构造函数随配置项膨胀，
+/// Provider 的生成选项。由 ProviderInfo 的局域字段与 crate::config::AgentSettings
+/// 的全局默认合并而来（局域优先），填入 ProviderConfig——既避免构造函数随配置项膨胀，
 /// 又是两级配置的合流点（合并逻辑在 wem-core 的 agent::endpoints::build_registry）。
 /// 三协议各自决定每个选项的投影方式（无对应字段的协议忽略，见各字段文档）。
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct RequestOptions {
+pub struct GenerationOptions {
     /// 思考强度（Chat → reasoning_effort；Responses → reasoning.effort;
     /// Anthropic → output_config.effort）
     pub reasoning_effort: Option<String>,
@@ -113,8 +113,8 @@ pub struct RequestOptions {
     pub temperature: Option<f32>,
 }
 
-impl RequestOptions {
-    /// 会话级思考档位 → 请求选项（用户单旋钮到协议字段的唯一映射点）。
+impl GenerationOptions {
+    /// 会话级思考档位 → 生成选项（用户单旋钮到协议字段的唯一映射点）。
     /// "off" → 显式关思考；"low"/"medium"/"high" → effort 档 + 开思考；
     /// 未知值 → 空覆盖（等价没传，容错由调用方校验兜底）。
     pub fn from_thinking(thinking: &str) -> Self {
@@ -132,7 +132,7 @@ impl RequestOptions {
         }
     }
 
-    /// 端点选项 + 会话覆盖 → 实际请求选项（三级配置的 client 侧入口）。
+    /// 端点生成选项 + 会话覆盖 → 实际生成选项（三级配置的 Provider 侧入口）。
     /// None = 无覆盖，直接借用端点结果（零拷贝）。三协议 client 的
     /// stream/complete 入口统一调用，合流逻辑不散进 client。
     pub fn effective<'a>(&'a self, overrides: Option<&Self>) -> std::borrow::Cow<'a, Self> {
@@ -240,7 +240,7 @@ impl ProviderInfo {
         }
     }
 
-    /// 该端点全部 vision 模型的 id 集合（normalize 后；构造 client 时传入，
+    /// 该端点全部 vision 模型的 id 集合（normalize 后；构造 Provider 时传入，
     /// 投影层据此决定发图还是降级文字）
     pub fn vision_models(&self) -> std::collections::HashSet<String> {
         self.models
@@ -263,7 +263,7 @@ impl ProviderInfo {
     }
 
     /// headers 合并为 HashMap（静态 http_headers + 解析 env_http_headers）。
-    /// 供装配合流进 ClientConfig.headers。
+    /// 供装配合流进 ProviderConfig.http_headers。
     pub fn headers_hashmap(&self) -> HashMap<String, String> {
         let mut m = self.http_headers.clone();
         for (header, env_var) in &self.env_http_headers {
@@ -354,7 +354,7 @@ mod tests {
         // 声明按 normalize 后形态进集合（[1M] 标注不影响能力判断）
         let mut p = info();
         p.models = vec![
-            ModelInfo::Info { id: "gpt-4o[1M]".into(), vision: true, ctx: None },
+            ModelInfo::Detailed { id: "gpt-4o[1M]".into(), vision: true, ctx: None },
             ModelInfo::Id("deepseek-v4-flash".into()),
         ];
         let vision_set = p.vision_models();
@@ -373,41 +373,41 @@ mod tests {
     }
 
     #[test]
-    fn thinking_knob_maps_to_options() {
+    fn thinking_knob_maps_to_generation_options() {
         // off = 显式关（effort 清空，不让端点默认 effort 漏进来）
         assert_eq!(
-            RequestOptions::from_thinking("off"),
-            RequestOptions {
+            GenerationOptions::from_thinking("off"),
+            GenerationOptions {
                 thinking_enabled: Some(false),
-                ..RequestOptions::default()
+                ..GenerationOptions::default()
             }
         );
         // 档位 = effort + 开思考
         assert_eq!(
-            RequestOptions::from_thinking("high"),
-            RequestOptions {
+            GenerationOptions::from_thinking("high"),
+            GenerationOptions {
                 reasoning_effort: Some("high".into()),
                 thinking_enabled: Some(true),
-                ..RequestOptions::default()
+                ..GenerationOptions::default()
             }
         );
         // 未知值 = 空覆盖
-        assert_eq!(RequestOptions::from_thinking("bogus"), RequestOptions::default());
+        assert_eq!(GenerationOptions::from_thinking("bogus"), GenerationOptions::default());
     }
 
     #[test]
     fn session_overrides_win_fieldwise() {
-        let endpoint = RequestOptions {
+        let endpoint = GenerationOptions {
             reasoning_effort: Some("low".into()),
             thinking_enabled: Some(true),
             thinking_budget: Some(4096),
             temperature: Some(0.2),
         };
         // 会话只覆盖 effort：其余沿用端点
-        let session = RequestOptions::from_thinking("high");
+        let session = GenerationOptions::from_thinking("high");
         assert_eq!(
             endpoint.clone().with_overrides(&session),
-            RequestOptions {
+            GenerationOptions {
                 reasoning_effort: Some("high".into()),
                 thinking_enabled: Some(true),
                 thinking_budget: Some(4096),
@@ -415,7 +415,7 @@ mod tests {
             }
         );
         // 会话关思考：开关翻转，端点 effort 被清掉（关了就不该再发 effort）
-        let off = RequestOptions::from_thinking("off");
+        let off = GenerationOptions::from_thinking("off");
         let merged = endpoint.with_overrides(&off);
         assert_eq!(merged.thinking_enabled, Some(false));
         assert_eq!(merged.reasoning_effort, None);

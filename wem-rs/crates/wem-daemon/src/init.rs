@@ -7,7 +7,7 @@ use std::sync::Arc;
 use wem_core::agent::hooks::HookEngine;
 use wem_core::agent::provider::ModelRegistry;
 use wem_core::agent::SessionManager;
-use wem_core::agent::tools::ToolRegistry;
+use wem_core::agent::tools::{ToolProvider, ToolRegistry};
 use wem_core::config::Config;
 use wem_core::knowledge::storage::SqliteStore;
 use wem_core::repo::Db;
@@ -100,10 +100,12 @@ async fn build_tools(cfg: &Config, store: Arc<SqliteStore>, db: &wem_core::repo:
     }
     if !cfg.agent.mcp_servers.is_empty() {
         // connect_all 自带容错：单个 server 失败只跳过该 server（warn 日志）
-        let (_manager, mcp_tools) =
+        let (_manager, providers) =
             wem_core::agent::tools::mcp::McpManager::connect_all(&cfg.agent.mcp_servers).await;
-        for tool in mcp_tools {
-            registry.register_with_verdict(tool.clone(), tool.verdict());
+        for provider in providers {
+            if let Err(e) = provider.install(&mut registry) {
+                tracing::warn!("MCP provider '{}' installation failed: {e}", provider.name);
+            }
         }
     }
     registry

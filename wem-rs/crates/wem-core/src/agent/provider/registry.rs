@@ -175,7 +175,7 @@ mod tests {
             _tools: &[super::super::ToolDef],
             _temperature: f32,
             _model: Option<&str>,
-            _overrides: Option<&wem_protocol::provider::RequestOptions>,
+            _overrides: Option<&wem_protocol::provider::GenerationOptions>,
         ) -> Result<GenerationEventStream, ProviderError> {
             Err(ProviderError::Network("unused".into()))
         }
@@ -186,7 +186,7 @@ mod tests {
             _messages: &[super::super::ContextMessage],
             _temperature: f32,
             _model: Option<&str>,
-            _overrides: Option<&wem_protocol::provider::RequestOptions>,
+            _overrides: Option<&wem_protocol::provider::GenerationOptions>,
         ) -> Result<String, ProviderError> {
             Err(ProviderError::Network("unused".into()))
         }
@@ -260,7 +260,7 @@ mod tests {
                 provider(),
                 info(
                     "test",
-                    vec![ModelInfo::Info {
+                    vec![ModelInfo::Detailed {
                         id: "deepseek-v4[1M]".into(),
                         vision: false,
                         ctx: Some(1_000_000),

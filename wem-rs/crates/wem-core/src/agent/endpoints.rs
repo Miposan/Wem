@@ -1,15 +1,15 @@
 //! 端点装配 —— 产品配置（[agent] 段 + providers 列表）→ 模型注册表
 //!
 //! 这是产品侧的编排，不属于 provider 模块：把全局默认与每个服务商的局域
-//! 配置合流成「已解析的构造参数」（ClientConfig），交给 provider 构造客户端，
+//! 配置合流成 ProviderConfig，交给 Provider 构造入口，
 //! 再组装成路由表。配置文件的读取与热重载在 daemon 层；
 //! provider 模块本身只收合流后的参数，不认识 AgentSettings。
 
 use std::sync::Arc;
 
-use wem_protocol::provider::{ProviderInfo, RequestOptions};
+use wem_protocol::provider::{GenerationOptions, ProviderInfo};
 
-use crate::agent::provider::{ClientConfig, ModelRegistry, Provider, build_client};
+use crate::agent::provider::{ModelRegistry, Provider, ProviderConfig, build_provider};
 
 /// 从产品的 agent 配置构建模型注册表（装配链唯一入口：
 /// daemon 启动装配与 core 热重载都走它）。
@@ -35,19 +35,19 @@ fn build_endpoints(cfg: &crate::config::AgentSettings) -> Result<Vec<EndpointPro
             .map(|m| m.id().to_string())
             .unwrap_or_else(|| cfg.default_model.clone());
         // 两级配置合流成端点构造参数（局域优先，全局兜底）
-        let client_cfg = ClientConfig {
+        let provider_cfg = ProviderConfig {
             api_key: info.api_key().unwrap_or_default(),
             base_url: info.base_url.clone(),
-            model: endpoint_model,
+            default_model: endpoint_model,
             max_tokens: info.max_tokens.unwrap_or(cfg.max_tokens),
-            headers: merge_headers(cfg, &info),
-            options: merge_options(cfg, &info),
+            http_headers: merge_headers(cfg, &info),
+            generation: merge_generation_options(cfg, &info),
             // vision 声明随模型条目（未声明 = 纯文本模型，图片投影降级为文字）
             vision_models: info.vision_models(),
             allow_empty_signature: info.allow_empty_signature,
         };
 
-        providers.push((build_client(info.wire, client_cfg), info));
+        providers.push((build_provider(info.wire, provider_cfg), info));
     }
     Ok(providers)
 }
@@ -74,9 +74,12 @@ fn merge_headers(
     headers
 }
 
-/// 请求选项合流：思考类参数局域优先、全局兜底；温度覆盖在请求体内生效
-fn merge_options(cfg: &crate::config::AgentSettings, info: &ProviderInfo) -> RequestOptions {
-    RequestOptions {
+/// 生成选项合流：思考类参数局域优先、全局兜底；温度覆盖在请求体内生效
+fn merge_generation_options(
+    cfg: &crate::config::AgentSettings,
+    info: &ProviderInfo,
+) -> GenerationOptions {
+    GenerationOptions {
         reasoning_effort: info.reasoning_effort.clone().or_else(|| cfg.reasoning_effort.clone()),
         thinking_enabled: info.thinking_enabled.or(cfg.thinking_enabled),
         thinking_budget: info.thinking_budget.or(cfg.thinking_budget),
@@ -137,17 +140,17 @@ mod tests {
     }
 
     #[test]
-    fn options_local_overrides_global() {
+    fn generation_options_local_override_global() {
         let mut cfg = settings();
         cfg.reasoning_effort = Some("high".into());
         cfg.thinking_budget = Some(2048);
         let mut info = deepseek_like();
         info.reasoning_effort = Some("max".into());
 
-        let o = merge_options(&cfg, &info);
+        let generation = merge_generation_options(&cfg, &info);
         // 局域有值 → 局域赢
-        assert_eq!(o.reasoning_effort.as_deref(), Some("max"));
+        assert_eq!(generation.reasoning_effort.as_deref(), Some("max"));
         // 局域 None → 全局兜底
-        assert_eq!(o.thinking_budget, Some(2048));
+        assert_eq!(generation.thinking_budget, Some(2048));
     }
 }

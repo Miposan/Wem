@@ -54,7 +54,7 @@ pub async fn fetch_model_list(info: &ProviderInfo) -> Result<Vec<String>, String
         .map_err(|e| format!("HTTP 客户端构造失败: {e}"))?;
     // 自定义 header 先垫底（含 Authorization = 用户接管鉴权，不再自动加 Bearer）
     let headers = info.headers_hashmap();
-    let has_custom_auth = headers
+    let has_authorization_header = headers
         .keys()
         .any(|k| k.eq_ignore_ascii_case("authorization"));
     let api_key = info.api_key().unwrap_or_default();
@@ -80,7 +80,7 @@ pub async fn fetch_model_list(info: &ProviderInfo) -> Result<Vec<String>, String
                     .header("anthropic-version", "2023-06-01");
             }
             WireApi::Chat | WireApi::Responses => {
-                if !api_key.is_empty() && !has_custom_auth {
+                if !api_key.is_empty() && !has_authorization_header {
                     req = req.header("Authorization", format!("Bearer {api_key}"));
                 }
             }

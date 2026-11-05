@@ -122,7 +122,7 @@ struct StepInput {
     provider: Option<Arc<dyn crate::agent::provider::Provider>>,
     temperature: f32, // 采样温度
     /// 会话级请求覆盖（目前只有思考档位）。None = 用端点默认。
-    overrides: Option<wem_protocol::provider::RequestOptions>,
+    overrides: Option<wem_protocol::provider::GenerationOptions>,
 
     /// 给模型什么：ContextManager 的组装产物整体收进来（system + messages
     /// + tool_defs）。不拆成散件——上下文是一件事，拆分等于重复一遍组装
@@ -178,15 +178,15 @@ pub(crate) type SnapshotTurnState = Option<(String, std::collections::HashSet<st
 
 impl AgentLoop {
     /// AgentConfig.thinking（如 "high"）转成请求级覆盖。
-    /// 字符串到 RequestOptions 各字段的映射集中在 RequestOptions::from_thinking
+    /// 字符串到 GenerationOptions 各字段的映射集中在 GenerationOptions::from_thinking
     /// 一个地方，这里只负责 thinking 没设时返回 None。
     fn session_overrides(
         config: &wem_protocol::session::AgentConfig,
-    ) -> Option<wem_protocol::provider::RequestOptions> {
+    ) -> Option<wem_protocol::provider::GenerationOptions> {
         config
             .thinking
             .as_deref()
-            .map(wem_protocol::provider::RequestOptions::from_thinking)
+            .map(wem_protocol::provider::GenerationOptions::from_thinking)
     }
 
     /// 循环阶段的转换守卫：advance_phase 每次推进前检查，只允许相邻阶段

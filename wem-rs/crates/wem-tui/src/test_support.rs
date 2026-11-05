@@ -24,13 +24,13 @@ pub(crate) async fn test_app() -> App {
     let db = init_memory_db();
     let store = Arc::new(SqliteStore::new(db.clone()));
     let provider: Arc<dyn Provider> =
-        Arc::new(ChatClient::new(wem_core::agent::provider::ClientConfig {
+        Arc::new(ChatClient::new(wem_core::agent::provider::ProviderConfig {
             api_key: "k".into(),
             base_url: "http://localhost".into(),
-            model: "test".into(),
+            default_model: "test".into(),
             max_tokens: 1000,
-            headers: HashMap::new(),
-            options: Default::default(),
+            http_headers: HashMap::new(),
+            generation: Default::default(),
             vision_models: Default::default(),
             allow_empty_signature: false,
         }));

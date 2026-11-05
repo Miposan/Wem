@@ -21,14 +21,14 @@
 
 - **3.1 鉴权**：已实施——`/ws` 握手校验 Origin（无 Origin 的非浏览器客户端放行；浏览器来源限本机与 vscode-webview 前缀），三类来源单测覆盖。
 - **3.2 敏感文件**：已实施——名单扩至凭据族（.env*/id_rsa* 前缀、*.pem/*.key/*.p12/*.pfx 后缀、.netrc/.npmrc/.pypirc/.envrc）+ 凭据目录（.ssh/.aws/.gnupg）；danger.rs 新增「读取敏感文件」形态（cat/head/Get-Content 等读命令触及敏感路径 → 询问，带命中/不该命中样例）。
-- **3.3 扩展面**：**部分实施**——命令表下沉 wem-protocol（单一来源）+ `agent.commands` RPC 已做；skills / 自定义子 agent / 项目级 hooks / 自定义命令上收**留后续独立立项**（它们是产品级功能：涉及 prompt 组装层、工具面、加载器与配套文档，塞进本批会掉质量；命令表与 daemon 加载器是它们的共同地基，已先行）。
+- **3.3 扩展面**：**部分实施**——命令表下沉 `wem-protocol`；Agent 工具注册表已支持来源与 generation，MCP 按来源装配。Skills、项目级 hooks、自定义命令上收、自定义子 agent 和插件 manifest 仍未实施，作为工具插件化后续批次推进。
 - **3.4 容灾与成本**：已实施——fallback 链（主模型失败切备一次，配置 `[agent].fallback_model`，会话级可覆盖）、会话 token 预算（超限暂停 + 可操作提示，`[agent].budget_tokens`）；代理经标准环境变量（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY）由 reqwest 自动生效，不再加显式配置项。e2e 场景覆盖预算熔断。
 - **3.5 hook 事件集**：已实施（协议升级 + 最小事件集）——payload 扩全（event/session_id/cwd/tool/tool_input/tool_result）、退出码三级（0/1/2）、stdout JSON 决策（block/ask/additionalContext；approve 记录但忽略——自检只能收紧）、单 hook 10s 超时（kill_on_drop 防孤儿）、**Stop**（连续 3 次拒绝后强制放行防锁死）与 **UserPromptSubmit**（block 拒收 / additionalContext 附加）。PreCompact/SessionStart 等事件随 hook 需求再扩（机制已就位，加枚举值即可）。
 - **3.6 检索**：已实施——`sessions.search` RPC + TUI `/search <词>`（命中消息文本进聊天区；跨会话 FTS 留后续）。
 - **3.7 headless**：已实施——`wem run -p "<prompt>"`（stdout 流式、stderr 会话 id/状态、退出码反映成败；审批自动拒绝并置失败位）+ `wem --version`。
 - **3.8 e2e**：已实施（首批四场景）——mock provider + 完整装配（内存 DB + mock 路由 + 真实工具集），覆盖：工具调用全链路、超窗压缩重发、断流保全、预算熔断。取消配对/子 agent 派发等场景随稳定性需求再扩（设施已就位）。
 - **3.9 可观测**：已实施（关键节点）——loop 起止（耗时/成败）、每次工具（名称/耗时/成败/字节）、权限判定（deny/ask 走 info）、压缩触发（前后用量）。
-- **3.10 MCP**：部分实施——readOnlyHint 进并发分类（只读工具可并发）、HTTP 形态（Streamable HTTP 端点，配置 `url` 字段）；运行期工具表刷新（list_changed）未做——重连只恢复可用性、列表变更需重启（与既有文档口径一致）。
+- **3.10 MCP**：部分实施——readOnlyHint 进并发分类（只读工具可并发）、HTTP 形态（Streamable HTTP 端点，配置 `url` 字段）、工具按 server 来源注册；运行期工具表刷新（list_changed）未做——重连只恢复可用性、列表变更需重启。
 - **3.11 工具长尾**：已实施——grep 增强（output_mode/head_limit/case_insensitive、点目录跳过（.git 不再进搜索面）、spawn_blocking + 取消检查、单文件 5MB 上限、截断给总数）、file_read 分页提示（默认 2000 行、超长行截断、续读指引）、apply_patch（Add File 剥前导 +、纯插入 hunk 明确报错、失败信息带 hunk 首行）、知识库工具模型面文案统一英文、shell 可配置（`[agent].shell`）、单条截断落盘挪进会话数据目录。
 - **3.12 沙箱**：设计稿已立，实装独立立项。
 
@@ -48,14 +48,13 @@
 
 ## 3.3 声明式扩展面
 
-- **现状**：没有 skills（全库零命中）；没有自定义子 agent 定义（spawn_agent 只接自由文本）；hooks 只从全局 wem.json 加载（无项目级 .wem/hooks）；`.wem/commands/*.md` 只在 TUI 本地展开（daemon 看不到，Web / VSCode / 模型都够不到）；命令表 TUI 与 Web 两份维护。
-- **动作**：分四件（可分别立项）——
-  1. **命令表协议下发**：daemon 提供命令清单 RPC，三端渲染统一。
-  2. **自定义命令上收**：`.wem/commands/*.md` 由 daemon 加载并对所有客户端可见；模型可通过一个轻量工具列出/展开（等价 Claude Code 的 slash command 面）。
-  3. **skills**：`.wem/skills/*/SKILL.md`（兼容 `.claude/skills`），按需检索注入上下文 + 模型可主动调用。
-  4. **自定义子 agent**：`.wem/agents/*.md`（角色提示 + 工具集 + 可选模型），spawn_agent 支持按名派发。
-- **落点**：protocol（新 RPC）、daemon（加载器）、core（注入与工具）、三端。
-- **验收**：各一件端到端——命令表三端一致；自定义命令在 Web 可用；一个 skill 被模型按需调用；一个自定义 agent 被 spawn_agent 按名派出。
+**现状**：命令清单已由 `wem-protocol` 统一；Agent 工具注册表记录来源并在集合变化时递增 generation，MCP 工具按 server 来源装配。Skills、项目级 hooks、自定义命令上收、自定义子 agent 和插件 manifest 仍没有实施。
+
+**动作**：沿工具插件化路线继续推进——先完成 MCP Provider 动态刷新，再做插件 manifest、安装授权与能力代理；Skill、命令和子 agent 分开实现，不混进 Tool Provider。
+
+**落点**：tools/registry、tools/mcp、daemon 装配、protocol 审计字段。
+
+**验收**：MCP server 运行期工具变化后在下一步可见；插件安装前展示能力申请；一个外部工具端到端调用成功并留下来源与版本审计。
 
 ## 3.4 模型容灾、成本与网络
 
@@ -101,10 +100,13 @@
 
 ## 3.10 MCP 动态化
 
-- **现状**：工具集启动时抓一次固定（`mcp.rs` 注释自认）；运行期断线只重连不重新发现；无 HTTP/SSE transport；readOnlyHint 被丢（MCP 工具一律按写分类，并发度为 1）。
-- **动作**：工具表变更的通知处理（tools/list_changed）→ 会话工具面刷新；transport 加 HTTP/SSE；readOnlyHint 进分类（is_concurrency_safe）。
-- **落点**：tools/mcp.rs、初始化装配。
-- **验收**：MCP server 运行期加工具 → 会话内新工具可用；只读 MCP 工具并发执行。
+**现状**：工具按 server 来源注册，readOnlyHint 已参与并发分类，HTTP transport 已支持；工具列表仍在启动时发现，重连只恢复既有工具的可用性。
+
+**动作**：处理 `tools/list_changed`，重新发现工具并按 server 原子替换注册表集合，然后在下一个 Step 消费新 generation 并通知客户端。
+
+**落点**：tools/mcp.rs、ToolRegistry、daemon 装配、客户端事件。
+
+**验收**：MCP server 运行期增加和删除工具，会话下一步的工具声明同步变化；正在执行的旧调用不被中途替换。
 
 ## 3.11 工具面长尾
 

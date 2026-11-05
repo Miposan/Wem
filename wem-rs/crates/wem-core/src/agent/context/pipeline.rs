@@ -135,6 +135,7 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
         system,
         messages,
         tool_defs,
+        tool_generation: tools.generation(),
     }
 }
 

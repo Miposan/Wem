@@ -36,7 +36,7 @@ pub struct AgentConfig {
     #[serde(default)]
     pub is_global: bool,
     /// 会话级思考档位（三级配置最细一级：会话 > provider > 全局）。
-    /// 取值见 provider::RequestOptions::from_thinking；None = 沿用端点合流结果。
+    /// 取值见 provider::GenerationOptions::from_thinking；None = 沿用端点合流结果。
     /// 随 agent_joined 事件持久化（会话恢复不掉档）。
     #[serde(default)]
     pub thinking: Option<String>,

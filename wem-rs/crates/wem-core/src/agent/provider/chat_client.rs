@@ -20,10 +20,10 @@ use reqwest::Client;
 use serde_json::{Value, json};
 
 use super::{
-    ClientConfig, ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderError,
+    ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError,
     Role, TokenUsage, ToolDef, normalize_model,
 };
-use wem_protocol::provider::RequestOptions;
+use wem_protocol::provider::GenerationOptions;
 
 /// Chat 兼容端点思考链的字段名（delta 解析与 assistant 回传共用）。
 /// deepseek/glm/kimi/qwen3 一致的事实标准——内建常量而非配置项，出现别名实现再加配置
@@ -34,38 +34,38 @@ pub struct ChatClient {
     http: Client,
     api_key: String,
     base_url: String,
-    model: String,
+    default_model: String,
     max_tokens: u32,
-    /// custom_headers 是否已含 Authorization —— 有则不再自动加 Bearer（Azure 等自定义鉴权）
-    has_custom_auth: bool,
-    /// 请求选项（思考强度/思考开关；三协议各取所需）
-    options: RequestOptions,
+    /// HTTP headers 是否已含 Authorization —— 有则不再自动加 Bearer（Azure 等自定义鉴权）
+    has_authorization_header: bool,
+    /// 生成选项（思考强度和思考开关；三协议各取所需）
+    generation: GenerationOptions,
     /// vision 模型 id 集合（normalize 后）——不在集合内的模型投影时图片降级为文字（防 400）
     vision_models: std::collections::HashSet<String>,
 }
 
 impl ChatClient {
-    /// 构造：ClientConfig（端点参数）
-    pub fn new(cfg: ClientConfig) -> Self {
-        let ClientConfig {
+    /// 构造：ProviderConfig（端点参数）
+    pub fn new(cfg: ProviderConfig) -> Self {
+        let ProviderConfig {
             api_key,
             base_url,
-            model,
+            default_model,
             max_tokens,
-            headers: custom_headers,
-            options,
+            http_headers,
+            generation,
             vision_models,
             allow_empty_signature: _,
         } = cfg;
         // headers 若含 Authorization，视为用户接管鉴权（Azure api-key 等），不再自动加 Bearer
-        let has_custom_auth = custom_headers
+        let has_authorization_header = http_headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("authorization"));
-        let http = if custom_headers.is_empty() {
+        let http = if http_headers.is_empty() {
             Client::new()
         } else {
             let mut headers = reqwest::header::HeaderMap::new();
-            for (k, v) in &custom_headers {
+            for (k, v) in &http_headers {
                 if let (Ok(name), Ok(value)) = (
                     reqwest::header::HeaderName::from_bytes(k.as_bytes()),
                     reqwest::header::HeaderValue::from_str(v),
@@ -82,19 +82,19 @@ impl ChatClient {
             http,
             api_key,
             base_url,
-            model,
+            default_model,
             max_tokens,
-            has_custom_auth,
-            options,
+            has_authorization_header,
+            generation,
             vision_models,
         }
     }
 
     /// 给请求加 Authorization Bearer，除非：
     /// - api_key 为空（ollama/vLLM 等本地 provider 不需要 key，发空 Bearer 会被严格网关 401）
-    /// - custom_headers 已含 Authorization（用户接管鉴权，避免同名 header 冲突）
+    /// - http_headers 已含 Authorization（用户接管鉴权，避免同名 header 冲突）
     fn auth_req(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        if !self.has_custom_auth && !self.api_key.is_empty() {
+        if !self.has_authorization_header && !self.api_key.is_empty() {
             req.header("Authorization", format!("Bearer {}", self.api_key))
         } else {
             req
@@ -256,16 +256,16 @@ impl ChatClient {
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
-        overrides: Option<&RequestOptions>,
+        overrides: Option<&GenerationOptions>,
     ) -> Result<GenerationEventStream, ProviderError> {
         let selected_model = normalize_model(
             model
                 .filter(|m| !m.trim().is_empty())
-                .unwrap_or(self.model.as_str()),
+                .unwrap_or(self.default_model.as_str()),
         );
         let vision = self.vision_models.contains(&selected_model);
         // 会话级覆盖合流（三级配置：会话 > provider > 全局）
-        let options = self.options.effective(overrides);
+        let options = self.generation.effective(overrides);
 
         // 同时发 max_tokens（glm/deepseek/kimi 等）与 max_completion_tokens（OpenAI o1/o3 系列只认后者）；
         // 严格忽略未知字段的 provider 会各取所需，互不冲突
@@ -345,15 +345,15 @@ impl ChatClient {
         messages: &[ContextMessage],
         temperature: f32,
         model: Option<&str>,
-        overrides: Option<&RequestOptions>,
+        overrides: Option<&GenerationOptions>,
     ) -> Result<String, ProviderError> {
         let selected_model = normalize_model(
             model
                 .filter(|m| !m.trim().is_empty())
-                .unwrap_or(self.model.as_str()),
+                .unwrap_or(self.default_model.as_str()),
         );
         let vision = self.vision_models.contains(&selected_model);
-        let options = self.options.effective(overrides);
+        let options = self.generation.effective(overrides);
         let temperature = options.temperature.unwrap_or(temperature);
         let body = json!({
             "model": selected_model,
@@ -407,7 +407,7 @@ impl Provider for ChatClient {
         tools: &[ToolDef],
         temperature: f32,
         model: Option<&str>,
-        overrides: Option<&RequestOptions>,
+        overrides: Option<&GenerationOptions>,
     ) -> Result<GenerationEventStream, ProviderError> {
         self.stream_chat(system, messages, tools, temperature, model, overrides)
             .await
@@ -419,7 +419,7 @@ impl Provider for ChatClient {
         messages: &[ContextMessage],
         temperature: f32,
         model: Option<&str>,
-        overrides: Option<&RequestOptions>,
+        overrides: Option<&GenerationOptions>,
     ) -> Result<String, ProviderError> {
         self.complete_chat(system, messages, temperature, model, overrides)
             .await
