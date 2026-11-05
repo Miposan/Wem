@@ -23,7 +23,6 @@ use crate::agent::provider::Provider;
 /// cm 不在这里——schedule_compact 的参数是唯一来源（单通道传依赖）
 pub(crate) struct BackgroundCompactJob {
     pub provider: Arc<dyn Provider>,
-    pub model: String,
     pub keep_tail: usize,
     /// 会话级取消令牌（destroy 时 cancel；轮级 abort 不碰）
     pub cancel: CancellationToken,
@@ -40,12 +39,7 @@ pub(crate) async fn schedule_compact(cm: &Arc<Mutex<ContextManager>>, job: Backg
         }
         // 压缩触发留痕（可观测 3.9）：前后用量事后从 Usage 事件可对
         let snap = guard.snapshot();
-        tracing::info!(
-            used = snap.used,
-            max = snap.max,
-            model = %job.model,
-            "compact scheduled"
-        );
+        tracing::info!(used = snap.used, max = snap.max, "compact scheduled");
         guard.mark_compact_started();
     }
     tokio::spawn(run(cm.clone(), job));
@@ -62,7 +56,7 @@ async fn run(cm: Arc<Mutex<ContextManager>>, job: BackgroundCompactJob) {
     };
     let result = tokio::select! {
         _ = job.cancel.cancelled() => None,
-        r = summarize(&messages, "", job.provider.as_ref(), &job.model, job.keep_tail) => Some(r),
+        r = summarize(&messages, "", job.provider.as_ref(), job.keep_tail) => Some(r),
     };
     let mut guard = cm.lock().await;
     match result {

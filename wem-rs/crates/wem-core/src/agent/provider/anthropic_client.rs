@@ -38,10 +38,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError,
-    TokenUsage, ToolDef, normalize_model,
+    ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderConfig,
+    ProviderError, TokenUsage, ToolDef, normalize_model,
 };
-use wem_protocol::provider::GenerationOptions;
 
 // ─── Anthropic API 请求结构 ───────────────────────────────────────
 // 对应 POST /v1/messages 的请求体
@@ -70,36 +69,18 @@ struct MessagesRequest {
 // 持有 HTTP 客户端和 API 配置，实现 Provider trait
 
 pub struct AnthropicClient {
-    client: Client,          // reqwest HTTP 客户端（可复用连接池）
-    api_key: String,         // Anthropic API Key
-    base_url: String,        // API 基地址，默认 https://api.anthropic.com/v1
-    default_model: String,   // 默认模型
-    max_tokens: u32,         // 默认最大输出 token
-    generation: GenerationOptions, // 生成选项（思考开关、预算和强度）
-    // vision 模型 id 集合（normalize 后）——不在集合内的模型投影时图片降级为文字（防 400）
-    vision_models: std::collections::HashSet<String>,
-    // 思考回传用空签名形态（端点配置；见 convert_messages 的回传规则）
-    allow_empty_signature: bool,
+    client: Client,
+    config: ProviderConfig,
 }
 
 impl AnthropicClient {
     /// 构造：ProviderConfig（端点参数）
     pub fn new(cfg: ProviderConfig) -> Self {
-        let ProviderConfig {
-            api_key,
-            base_url,
-            default_model,
-            max_tokens,
-            http_headers,
-            generation,
-            vision_models,
-            allow_empty_signature,
-        } = cfg;
-        let client = if http_headers.is_empty() {
+        let client = if cfg.http_headers.is_empty() {
             Client::new()
         } else {
             let mut headers = reqwest::header::HeaderMap::new();
-            for (k, v) in &http_headers {
+            for (k, v) in &cfg.http_headers {
                 if let (Ok(name), Ok(value)) = (
                     reqwest::header::HeaderName::from_bytes(k.as_bytes()),
                     reqwest::header::HeaderValue::from_str(v),
@@ -114,13 +95,7 @@ impl AnthropicClient {
         };
         Self {
             client,
-            api_key,
-            base_url,
-            default_model,
-            max_tokens,
-            generation,
-            vision_models,
-            allow_empty_signature,
+            config: cfg,
         }
     }
 
@@ -146,7 +121,7 @@ impl AnthropicClient {
     ) -> Result<reqwest::Response, ProviderError> {
         self.client
             .post(url)
-            .header("x-api-key", &self.api_key)
+            .header("x-api-key", &self.config.api_key)
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
             .json(body)
@@ -301,13 +276,10 @@ impl AnthropicClient {
     #[allow(clippy::too_many_arguments)]
     fn build_body(
         &self,
-        model: &str,
         system: &str,
         messages: &[ContextMessage],
         vision: bool,
         sdk_tools: &[serde_json::Value],
-        temperature: f32,
-        options: &GenerationOptions,
         cache: bool,
         replay_thinking: bool,
     ) -> MessagesRequest {
@@ -333,27 +305,30 @@ impl AnthropicClient {
             messages,
             vision,
             replay_thinking,
-            self.allow_empty_signature,
+            self.config.allow_empty_signature,
         );
         if cache {
             mark_last_block_cache_breakpoint(&mut messages_value);
         }
 
         MessagesRequest {
-            model: model.to_string(),
-            max_tokens: self.max_tokens,
+            model: normalize_model(&self.config.model),
+            max_tokens: self.config.max_tokens,
             system: system_value,
             messages: messages_value,
             tools: tools_value,
-            temperature: (options.temperature.unwrap_or(temperature) != 0.0)
-                .then(|| options.temperature.unwrap_or(temperature)),
+            temperature: self
+                .config
+                .temperature
+                .filter(|temperature| *temperature != 0.0),
             stream: true,
             // 扩展思考：开关未显式关闭就开（Some(false) 才关）；预算可配，默认 4096
-            thinking: (options.thinking_enabled != Some(false)).then(|| {
-                let budget = options.thinking_budget.unwrap_or(4096);
+            thinking: (self.config.thinking_enabled != Some(false)).then(|| {
+                let budget = self.config.thinking_budget.unwrap_or(4096);
                 serde_json::json!({ "type": "enabled", "budget_tokens": budget })
             }),
-            output_config: options
+            output_config: self
+                .config
                 .reasoning_effort
                 .as_ref()
                 .map(|e| serde_json::json!({ "effort": e })),
@@ -430,19 +405,8 @@ impl Provider for AnthropicClient {
         system: &str,
         messages: &[ContextMessage],
         tools: &[ToolDef],
-        temperature: f32,
-        model: Option<&str>,
-        overrides: Option<&GenerationOptions>,
     ) -> Result<GenerationEventStream, ProviderError> {
-        // 如果调用方指定了 model 且非空，用它；否则用实例默认模型
-        let selected_model = normalize_model(
-            model
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or(&self.default_model),
-        );
-        let vision = self.vision_models.contains(&selected_model);
-        // 会话级覆盖合流（三级配置：会话 > provider > 全局）
-        let options = self.generation.effective(overrides);
+        let vision = self.config.vision_models.contains(&self.config.model);
 
         // 把内部 ToolDef 转为 Anthropic 工具 JSON 格式
         let sdk_tools: Vec<serde_json::Value> = tools
@@ -457,21 +421,11 @@ impl Provider for AnthropicClient {
             .collect();
 
         // 请求体默认打缓存断点（system 尾 / tools 尾 / 最后一条消息）且回传思考（见 build_body）
-        let body = self.build_body(
-            &selected_model,
-            system,
-            messages,
-            vision,
-            &sdk_tools,
-            temperature,
-            &options,
-            true,
-            true,
-        );
+        let body = self.build_body(system, messages, vision, &sdk_tools, true, true);
 
         // ── 发送 HTTP 请求（anthropic 兼容端点候选：不带 /v1 时先试
         // {base}/messages，返回 404 壳（智谱）再切 {base}/v1/messages）──
-        let endpoints = Self::messages_endpoints(&self.base_url);
+        let endpoints = Self::messages_endpoints(&self.config.base_url);
         // 记住实际生效的候选端点：降级重发要发给它，不能打回壳端点
         let mut endpoint_idx = 0usize;
         let mut resp = self.post_messages(&endpoints[0], &body).await?;
@@ -490,17 +444,7 @@ impl Provider for AnthropicClient {
             let retry_after = super::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
             if status_code == 400 && body_text.contains("cache_control") {
-                let plain = self.build_body(
-                    &selected_model,
-                    system,
-                    messages,
-                    vision,
-                    &sdk_tools,
-                    temperature,
-                    &options,
-                    false,
-                    true,
-                );
+                let plain = self.build_body(system, messages, vision, &sdk_tools, false, true);
                 resp = self.post_messages(&endpoints[endpoint_idx], &plain).await?;
             } else {
                 return Err(stream_error(status_code, retry_after.as_deref(), body_text));
@@ -537,27 +481,26 @@ impl Provider for AnthropicClient {
         &self,
         system: &str,
         messages: &[ContextMessage],
-        temperature: f32,
-        model: Option<&str>,
-        overrides: Option<&GenerationOptions>,
     ) -> Result<String, ProviderError> {
-        let selected_model = normalize_model(
-            model
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or(&self.default_model),
-        );
-        let vision = self.vision_models.contains(&selected_model);
-        let options = self.generation.effective(overrides);
+        let selected_model = normalize_model(&self.config.model);
+        let vision = self.config.vision_models.contains(&selected_model);
 
         // 摘要是一次性调用，不打缓存断点（无重复前缀可缓存）
         let body = MessagesRequest {
             model: selected_model.to_string(),
-            max_tokens: self.max_tokens,
+            max_tokens: self.config.max_tokens,
             system: serde_json::Value::String(system.to_string()),
-            messages: Self::convert_messages(messages, vision, false, self.allow_empty_signature),
+            messages: Self::convert_messages(
+                messages,
+                vision,
+                false,
+                self.config.allow_empty_signature,
+            ),
             tools: vec![],
-            temperature: (options.temperature.unwrap_or(temperature) != 0.0)
-                .then(|| options.temperature.unwrap_or(temperature)),
+            temperature: self
+                .config
+                .temperature
+                .filter(|temperature| *temperature != 0.0),
             stream: false,
             thinking: None, // 非流式（摘要用）不开 thinking
             output_config: None,
@@ -566,7 +509,7 @@ impl Provider for AnthropicClient {
         // ── 发送 HTTP 请求（anthropic 兼容端点候选）──
         // 非流式成功响应也是 application/json，不能像 stream 那样看 content-type
         // 判断 404 壳；只能读 body：{"code":500,"msg":"404 NOT_FOUND"} 即壳
-        let endpoints = Self::messages_endpoints(&self.base_url);
+        let endpoints = Self::messages_endpoints(&self.config.base_url);
         let mut body_text = self.send_and_read(&endpoints[0], &body).await?;
         if endpoints.len() > 1 && is_404_shell_body(&body_text) {
             body_text = self.send_and_read(&endpoints[1], &body).await?;
@@ -876,7 +819,11 @@ mod tests {
     /// cache=false（兼容端点降级路径）干净无断点、system 回字符串形态
     #[test]
     fn cache_breakpoints_marked_or_plain() {
-        let client = AnthropicClient::new(ProviderConfig::default());
+        let client = AnthropicClient::new(ProviderConfig {
+            model: "m".into(),
+            temperature: Some(0.7),
+            ..ProviderConfig::default()
+        });
         let msgs = vec![
             ContextMessage {
                 role: Role::User,
@@ -891,9 +838,7 @@ mod tests {
             serde_json::json!({ "name": "a" }),
             serde_json::json!({ "name": "b" }),
         ];
-        let opts = GenerationOptions::default();
-
-        let cached = client.build_body("m", "SYS", &msgs, false, &tools, 0.7, &opts, true, true);
+        let cached = client.build_body("SYS", &msgs, false, &tools, true, true);
         let json = serde_json::to_value(&cached).unwrap();
         // system：数组形态 + 断点
         assert_eq!(json["system"][0]["cache_control"]["type"], "ephemeral");
@@ -906,7 +851,7 @@ mod tests {
             "ephemeral"
         );
 
-        let plain = client.build_body("m", "SYS", &msgs, false, &tools, 0.7, &opts, false, true);
+        let plain = client.build_body("SYS", &msgs, false, &tools, false, true);
         let json = serde_json::to_value(&plain).unwrap();
         assert_eq!(json["system"], "SYS");
         assert!(json["tools"][1].get("cache_control").is_none());

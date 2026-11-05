@@ -22,7 +22,6 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
         agent_config,
         tools,
         provider,
-        model,
         persist,
     } = req;
 
@@ -66,9 +65,7 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
             let before = cm.window().len();
             // 压缩失败（消息太少/摘要失败/超时）：保持现状带现状走——
             // 下面的 after >= before 检查兜底防死循环
-            let _ = cm
-                .compact(MAIN_ACTOR, provider.as_ref(), &model, &persist)
-                .await;
+            let _ = cm.compact(MAIN_ACTOR, provider.as_ref(), &persist).await;
             if cm.window().len() >= before {
                 break; // 压缩无进展：带现状走，避免死循环
             }

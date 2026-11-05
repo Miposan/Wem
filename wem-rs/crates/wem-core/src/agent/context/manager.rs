@@ -29,8 +29,6 @@ pub struct AssembleRequest {
     /// 摘要压缩用的 provider（按会话当前模型路由）。None = 模型未注册：
     /// 跳过压缩，其余照常组装——上下文组装本身不依赖 provider
     pub provider: Option<Arc<dyn Provider>>,
-    /// 模型名（压缩摘要请求用）
-    pub model: String,
     /// 会话事件写入回调（boundary 写日志走账本唯一写路径）
     pub persist: PersistFn,
 }
@@ -342,10 +340,9 @@ impl ContextManager {
         &mut self,
         actor: &str,
         provider: &dyn Provider,
-        model: &str,
         persist: &PersistFn,
     ) -> Result<(), String> {
-        compact::compact(self, actor, provider, model, persist).await
+        compact::compact(self, actor, provider, persist).await
     }
 
     /// 计量全量重估（pipeline 组装末尾调用；按来源分账）

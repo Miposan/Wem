@@ -7,8 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use wem_core::agent::hooks::HookEngine;
-use wem_core::agent::provider::chat_client::ChatClient;
-use wem_core::agent::provider::{ModelRegistry, Provider};
+use wem_core::agent::provider::ModelRegistry;
 use wem_core::agent::sessions::SessionManager;
 use wem_core::agent::tools::ToolRegistry;
 use wem_core::knowledge::storage::SqliteStore;
@@ -23,17 +22,20 @@ use crate::memory_daemon::MemoryDaemon;
 pub(crate) async fn test_app() -> App {
     let db = init_memory_db();
     let store = Arc::new(SqliteStore::new(db.clone()));
-    let provider: Arc<dyn Provider> =
-        Arc::new(ChatClient::new(wem_core::agent::provider::ProviderConfig {
-            api_key: "k".into(),
-            base_url: "http://localhost".into(),
-            default_model: "test".into(),
-            max_tokens: 1000,
-            http_headers: HashMap::new(),
-            generation: Default::default(),
-            vision_models: Default::default(),
-            allow_empty_signature: false,
-        }));
+    let provider = wem_core::agent::provider::ProviderConfig {
+        wire: WireApi::Chat,
+        api_key: "k".into(),
+        base_url: "http://localhost".into(),
+        model: "test".into(),
+        max_tokens: 1000,
+        http_headers: HashMap::new(),
+        temperature: None,
+        reasoning_effort: None,
+        thinking_enabled: None,
+        thinking_budget: None,
+        vision_models: Default::default(),
+        allow_empty_signature: false,
+    };
     let info = ProviderInfo {
         id: "test".into(),
         name: "test".into(),
@@ -51,8 +53,8 @@ pub(crate) async fn test_app() -> App {
         models: vec![ModelInfo::Id("test".into())],
         allow_empty_signature: false,
     };
-    let registry =
-        ModelRegistry::from_providers(vec![(provider, info)], "test".into()).expect("test registry");
+    let registry = ModelRegistry::from_providers(vec![(provider, info)], "test".into())
+        .expect("test registry");
     let runtime = Arc::new(SessionManager::with_db(
         db,
         wem_protocol::context::ContextPolicy::default(),

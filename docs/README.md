@@ -79,7 +79,7 @@ flowchart TB
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [03-provider/01-wire-protocols.md](03-provider/01-wire-protocols.md) | 三大协议：Chat Completions / Responses / Messages 各自长什么样，放一起看时的四处分歧 | 定稿 |
-| [03-provider/02-provider.md](03-provider/02-provider.md) | 模型接入层使用指南：端点配置、RPC、装配、模型路由、生成调用与错误归属 | 定稿 |
+| [03-provider/02-provider.md](03-provider/02-provider.md) | 模型接入层使用指南：端点配置、RPC、Turn 级配置快照、模型路由、生成调用与错误归属 | 定稿 |
 | [03-provider/03-protocol-gaps.md](03-provider/03-protocol-gaps.md) | 三项补齐设计：思考字段探测、用量缓存分账、缓存路由 key | 设计稿 |
 
 ### 04 会话

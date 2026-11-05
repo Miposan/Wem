@@ -12,8 +12,8 @@ use super::types::{Provider, ProviderConfig};
 use super::{anthropic_client, chat_client, responses_client};
 
 /// 按 wire 协议构造 Provider 实例（模块唯一的构造入口）
-pub fn build_provider(wire: WireApi, cfg: ProviderConfig) -> Arc<dyn Provider> {
-    match wire {
+pub fn build_provider(cfg: ProviderConfig) -> Arc<dyn Provider> {
+    match cfg.wire {
         WireApi::Chat => Arc::new(chat_client::ChatClient::new(cfg)),
         WireApi::Responses => Arc::new(responses_client::ResponsesClient::new(cfg)),
         WireApi::AnthropicMessages => Arc::new(anthropic_client::AnthropicClient::new(cfg)),

@@ -1,28 +1,28 @@
 //! ModelRegistry — 模型路由表
 //!
-//! 从多个 provider（端点）的模型列表构建路由表：model_name → (provider, 端点信息)。
-//! Agent 按会话选定的模型名路由到对应端点（对标 Codex：模型选择 → 路由到 provider）。
-//!
-//! 注册依据：每个 provider 的 ProviderInfo.models（该端点可用模型）；
-//! default_model 必须存在于某 provider 的 models 中。
+//! 从各 ProviderInfo 构建 `model_name → ProviderConfig` 路由。每个 Turn 开始时
+//! 取一份配置模板，写入本次模型和会话级生成参数，再构造该 Turn 的 Provider。
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::Provider;
+use super::{Provider, ProviderConfig, build_provider};
 use wem_protocol::provider::{ProviderInfo, normalize_model};
+use wem_protocol::session::AgentConfig;
 
-/// 一个已注册模型对应的执行端点
+/// 一个已注册模型对应的端点配置模板
 #[derive(Clone)]
 pub struct ModelEntry {
-    pub provider: Arc<dyn Provider>,
+    config: ProviderConfig,
+    #[cfg(test)]
+    provider: Option<Arc<dyn Provider>>,
     pub info: ProviderInfo,
     model: String,
 }
 
 #[derive(Clone)]
 pub struct ModelRegistry {
-    /// 规范化模型名 → 执行端点
+    /// 规范化模型名 → 端点配置
     entries: HashMap<String, ModelEntry>,
     default_model: String,
     /// 第一个成功注册的模型；默认模型未命中时稳定回退到它
@@ -39,16 +39,16 @@ impl ModelRegistry {
         }
     }
 
-    /// 从多个已构建的 provider（+ 端点信息）构建路由表。
-    /// 每个 provider 的 info.models 里的模型注册到该端点。模型名按 API
+    /// 从多个端点配置构建路由表。
+    /// 每个 ProviderInfo 的模型映射到同一份 ProviderConfig 模板；模型名按 API
     /// 使用的规范名去重；同名模型来自多个端点时拒绝构建，避免静默覆盖。
     pub fn from_providers(
-        providers: Vec<(Arc<dyn Provider>, ProviderInfo)>,
+        providers: Vec<(ProviderConfig, ProviderInfo)>,
         default_model: String,
     ) -> Result<Self, String> {
         let mut entries: HashMap<String, ModelEntry> = HashMap::new();
         let mut fallback_key = None;
-        for (provider, info) in providers {
+        for (config, info) in providers {
             for m in &info.models {
                 let model = m.id().to_string();
                 let key = normalize_model(&model);
@@ -62,7 +62,9 @@ impl ModelRegistry {
                 entries.insert(
                     key,
                     ModelEntry {
-                        provider: Arc::clone(&provider),
+                        config: config.clone(),
+                        #[cfg(test)]
+                        provider: None,
                         info: info.clone(),
                         model,
                     },
@@ -76,9 +78,7 @@ impl ModelRegistry {
         })
     }
 
-    /// 按模型名路由到端点；未注册返回 None。
-    /// 空模型名（会话未指定，如 daemon/WS 创建 session 时省略 model）回退默认模型
-    /// —— 恢复旧实现的"未指定则用默认模型"语义，避免路由层回归报错。
+    /// 按模型名找到端点；未注册返回 None。空模型名回退默认模型。
     pub fn resolve(&self, model: &str) -> Option<&ModelEntry> {
         if model.is_empty() {
             return self.resolve_default();
@@ -86,12 +86,13 @@ impl ModelRegistry {
         self.entries.get(&normalize_model(model))
     }
 
-    /// 路由解析（空名回退默认模型），返回（实际模型名, provider）。
-    /// 统一错误文案；loop/手动压缩/切模型共这一处（原来三处各写一份已开始漂移）
+    /// 为一个 Turn 构造 Provider。模型、温度和思考档位在这里一次性写入
+    /// ProviderConfig；该 Provider 随这个 Turn 的生命周期存在。
     pub fn resolve_route(
         &self,
         model: &str,
-    ) -> Result<(String, Arc<dyn crate::agent::provider::Provider>), String> {
+        agent: &AgentConfig,
+    ) -> Result<(String, Arc<dyn Provider>), String> {
         let requested = if model.is_empty() {
             self.default_model.as_str()
         } else {
@@ -100,7 +101,45 @@ impl ModelRegistry {
         let entry = self
             .resolve(model)
             .ok_or_else(|| format!("模型 '{requested}' 未注册（无对应 provider 端点）"))?;
-        Ok((entry.model.clone(), entry.provider.clone()))
+        let config = entry.config.clone().for_turn(
+            entry.model.clone(),
+            agent.temperature,
+            agent.thinking.as_deref(),
+        );
+        #[cfg(test)]
+        if let Some(provider) = &entry.provider {
+            return Ok((entry.model.clone(), provider.clone()));
+        }
+        Ok((entry.model.clone(), build_provider(config)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_provider(
+        provider: Arc<dyn Provider>,
+        info: ProviderInfo,
+        default_model: String,
+    ) -> Self {
+        let mut entries = HashMap::new();
+        let mut fallback_key = None;
+        for model in &info.models {
+            let model = model.id().to_string();
+            let key = normalize_model(&model);
+            fallback_key.get_or_insert_with(|| key.clone());
+            entries.insert(
+                key,
+                ModelEntry {
+                    config: ProviderConfig::default(),
+                    provider: Some(provider.clone()),
+                    info: info.clone(),
+                    model,
+                },
+            );
+        }
+        Self {
+            entries,
+            default_model,
+            fallback_key,
+        }
     }
 
     /// 回退链：default_model 命中 → 否则第一个注册模型（顺序稳定）
@@ -115,8 +154,6 @@ impl ModelRegistry {
     }
 
     /// 默认模型的路由条目；registry 为空时返回 None。
-    /// 不 panic 是刻意的：热重载可能遇到「providers 都在、但还没有一个声明模型」
-    /// 的中间态（表单先存端点、后拉模型），这时重载应当照常完成并等下一次修复
     pub fn default_entry(&self) -> Option<&ModelEntry> {
         self.resolve_default()
     }
@@ -137,7 +174,6 @@ impl ModelRegistry {
     }
 
     /// 模型声明的上下文窗口（配置里没写返回 None，调用方用全局默认）。
-    /// 名字按 normalize 后形态匹配（[1M] 标注不影响查找）
     pub fn context_window(&self, model: &str) -> Option<u32> {
         let name = normalize_model(model);
         self.entries.get(&name)?.info.models.iter().find_map(|m| {
@@ -160,46 +196,16 @@ impl ModelRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::provider::{GenerationEventStream, ProviderError};
-    use async_trait::async_trait;
-    use wem_protocol::provider::{ModelInfo, ProviderInfo};
+    use wem_protocol::provider::ModelInfo;
 
-    struct DummyProvider;
-
-    #[async_trait]
-    impl Provider for DummyProvider {
-        async fn stream_generation(
-            &self,
-            _system: &str,
-            _messages: &[super::super::ContextMessage],
-            _tools: &[super::super::ToolDef],
-            _temperature: f32,
-            _model: Option<&str>,
-            _overrides: Option<&wem_protocol::provider::GenerationOptions>,
-        ) -> Result<GenerationEventStream, ProviderError> {
-            Err(ProviderError::Network("unused".into()))
-        }
-
-        async fn complete_generation(
-            &self,
-            _system: &str,
-            _messages: &[super::super::ContextMessage],
-            _temperature: f32,
-            _model: Option<&str>,
-            _overrides: Option<&wem_protocol::provider::GenerationOptions>,
-        ) -> Result<String, ProviderError> {
-            Err(ProviderError::Network("unused".into()))
-        }
+    fn config() -> ProviderConfig {
+        ProviderConfig::default()
     }
 
     fn info(id: &str, models: Vec<ModelInfo>) -> ProviderInfo {
         let mut info = ProviderInfo::blank(id);
         info.models = models;
         info
-    }
-
-    fn provider() -> Arc<dyn Provider> {
-        Arc::new(DummyProvider)
     }
 
     fn registry_error(result: Result<ModelRegistry, String>) -> String {
@@ -214,11 +220,11 @@ mod tests {
         let error = registry_error(ModelRegistry::from_providers(
             vec![
                 (
-                    provider(),
+                    config(),
                     info("official", vec![ModelInfo::Id("deepseek-v4".into())]),
                 ),
                 (
-                    provider(),
+                    config(),
                     info("gateway", vec![ModelInfo::Id("deepseek-v4[1M]".into())]),
                 ),
             ],
@@ -234,7 +240,7 @@ mod tests {
     fn missing_default_uses_first_registered_model() {
         let registry = ModelRegistry::from_providers(
             vec![(
-                provider(),
+                config(),
                 info(
                     "test",
                     vec![
@@ -257,7 +263,7 @@ mod tests {
     fn normalized_name_finds_model_and_context_window() {
         let registry = ModelRegistry::from_providers(
             vec![(
-                provider(),
+                config(),
                 info(
                     "test",
                     vec![ModelInfo::Detailed {
@@ -270,8 +276,14 @@ mod tests {
             "deepseek-v4".into(),
         )
         .expect("registry");
+        let agent = AgentConfig {
+            model: "deepseek-v4".into(),
+            ..AgentConfig::default()
+        };
 
-        let (model, _) = registry.resolve_route("deepseek-v4").expect("route");
+        let (model, _) = registry
+            .resolve_route("deepseek-v4", &agent)
+            .expect("route");
         assert_eq!(model, "deepseek-v4[1M]");
         assert_eq!(registry.context_window("deepseek-v4"), Some(1_000_000));
     }

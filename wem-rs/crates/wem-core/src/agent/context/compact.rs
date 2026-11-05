@@ -33,7 +33,6 @@ pub(crate) async fn summarize(
     messages: &[Message],
     system: &str,
     provider: &dyn Provider,
-    model: &str,
     keep_tail: usize,
 ) -> Result<CompactOutcome, String> {
     if messages.len() <= keep_tail {
@@ -114,8 +113,7 @@ pub(crate) async fn summarize(
     ))];
     let summary = timeout(
         COMPACT_SUMMARIZE_TIMEOUT,
-        // 摘要调用不带会话覆盖：非流式路径不开思考（与 anthropic complete 的既定语义一致）
-        provider.complete_generation(system, &summary_prompt, 0.3, Some(model), None),
+        provider.complete_generation(system, &summary_prompt),
     )
     .await
     .map_err(|_| format!("摘要生成超时（{}s）", COMPACT_SUMMARIZE_TIMEOUT.as_secs()))?
@@ -136,12 +134,11 @@ pub(crate) async fn compact(
     cm: &mut ContextManager,
     actor: &str,
     provider: &dyn Provider,
-    model: &str,
     persist: &PersistFn,
 ) -> Result<(), String> {
     let messages: Vec<Message> = cm.window().to_vec();
     let keep_tail = cm.policy().compact_keep_tail;
-    let outcome = summarize(&messages, "", provider, model, keep_tail).await?;
+    let outcome = summarize(&messages, "", provider, keep_tail).await?;
     // 先折叠后写日志（顺序对齐 pipeline 应用点：折叠被守卫拒绝时不留假账）。
     // 同步压缩 base_len 即当前长度，守卫必过。保留尾部随事件写日志：
     // 账本顺序分不清「遮蔽」与「保留」，不带则重放丢尾部

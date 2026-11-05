@@ -37,46 +37,27 @@ use super::{
     ContentBlock, ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderConfig,
     ProviderError, Role, TokenUsage, ToolDef, normalize_model,
 };
-use wem_protocol::provider::GenerationOptions;
 
 /// OpenAI Responses API 客户端
 pub struct ResponsesClient {
     http: Client,
-    api_key: String,
-    /// base_url（如 https://api.deepseek.com）；endpoint = {base_url}/responses
-    base_url: String,
-    /// 端点默认模型（实际由 session model 经路由层覆盖）
-    default_model: String,
-    max_tokens: u32,
+    config: ProviderConfig,
     /// HTTP headers 是否已含 Authorization —— 有则不再自动加 Bearer（Azure 等自定义鉴权）
     has_authorization_header: bool,
-    /// 生成选项（Responses 只用 reasoning_effort；无思考开关，由 effort 控制）
-    generation: GenerationOptions,
-    /// vision 模型 id 集合（normalize 后）——不在集合内的模型投影时图片降级为文字（防 400）
-    vision_models: std::collections::HashSet<String>,
 }
 
 impl ResponsesClient {
     /// 构造：ProviderConfig（端点参数）
     pub fn new(cfg: ProviderConfig) -> Self {
-        let ProviderConfig {
-            api_key,
-            base_url,
-            default_model,
-            max_tokens,
-            http_headers,
-            generation,
-            vision_models,
-            allow_empty_signature: _,
-        } = cfg;
-        let has_authorization_header = http_headers
+        let has_authorization_header = cfg
+            .http_headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("authorization"));
-        let http = if http_headers.is_empty() {
+        let http = if cfg.http_headers.is_empty() {
             Client::new()
         } else {
             let mut headers = reqwest::header::HeaderMap::new();
-            for (k, v) in &http_headers {
+            for (k, v) in &cfg.http_headers {
                 if let (Ok(name), Ok(value)) = (
                     reqwest::header::HeaderName::from_bytes(k.as_bytes()),
                     reqwest::header::HeaderValue::from_str(v),
@@ -91,20 +72,15 @@ impl ResponsesClient {
         };
         Self {
             http,
-            api_key,
-            base_url,
-            default_model,
-            max_tokens,
+            config: cfg,
             has_authorization_header,
-            generation,
-            vision_models,
         }
     }
 
     /// 加 Authorization Bearer（api_key 为空 / http_headers 已接管鉴权时不加）
     fn auth_req(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        if !self.has_authorization_header && !self.api_key.is_empty() {
-            req.header("Authorization", format!("Bearer {}", self.api_key))
+        if !self.has_authorization_header && !self.config.api_key.is_empty() {
+            req.header("Authorization", format!("Bearer {}", self.config.api_key))
         } else {
             req
         }
@@ -233,7 +209,7 @@ impl ResponsesClient {
 
     /// endpoint：{base_url}/responses（deepseek 实测 /responses 与 /v1/responses 均有效）
     fn endpoint(&self) -> String {
-        format!("{}/responses", self.base_url.trim_end_matches('/'))
+        format!("{}/responses", self.config.base_url.trim_end_matches('/'))
     }
 
     /// 流式调用核心：POST + SSE 解析
@@ -242,32 +218,23 @@ impl ResponsesClient {
         system: &str,
         messages: &[ContextMessage],
         tools: &[ToolDef],
-        temperature: f32,
-        model: Option<&str>,
-        overrides: Option<&GenerationOptions>,
     ) -> Result<GenerationEventStream, ProviderError> {
-        let selected_model = normalize_model(
-            model
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or(self.default_model.as_str()),
-        );
-        let vision = self.vision_models.contains(&selected_model);
-        // 会话级覆盖合流（三级配置：会话 > provider > 全局）
-        let options = self.generation.effective(overrides);
+        let selected_model = normalize_model(&self.config.model);
+        let vision = self.config.vision_models.contains(&selected_model);
 
         let mut body = json!({
             "model": selected_model,
             "input": Self::convert_messages(system, messages, vision),
-            "temperature": effective_temperature(temperature, &options),
+            "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
             // Responses API 的 token 上限字段（非 Chat 的 max_tokens）
-            "max_output_tokens": self.max_tokens,
+            "max_output_tokens": self.config.max_tokens,
             "stream": true,
             // 请求串行工具调用（对支持该参数的 provider 生效）。deepseek 官方明说
             // 此参数被忽略、恒并行——真正的防线在累积端按 item_id 分槽
             "parallel_tool_calls": false,
         });
         // 思考强度投影为 reasoning.effort（deepseek 支持 effort；summary 不支持不生成）
-        if let Some(effort) = &options.reasoning_effort {
+        if let Some(effort) = &self.config.reasoning_effort {
             body["reasoning"] = json!({ "effort": effort });
         }
         if !tools.is_empty() {
@@ -313,22 +280,14 @@ impl ResponsesClient {
         &self,
         system: &str,
         messages: &[ContextMessage],
-        temperature: f32,
-        model: Option<&str>,
-        overrides: Option<&GenerationOptions>,
     ) -> Result<String, ProviderError> {
-        let selected_model = normalize_model(
-            model
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or(self.default_model.as_str()),
-        );
-        let vision = self.vision_models.contains(&selected_model);
-        let options = self.generation.effective(overrides);
+        let selected_model = normalize_model(&self.config.model);
+        let vision = self.config.vision_models.contains(&selected_model);
         let body = json!({
             "model": selected_model,
             "input": Self::convert_messages(system, messages, vision),
-            "temperature": effective_temperature(temperature, &options),
-            "max_output_tokens": self.max_tokens,
+            "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
+            "max_output_tokens": self.config.max_tokens,
             "stream": false,
         });
 
@@ -415,31 +374,17 @@ impl Provider for ResponsesClient {
         system: &str,
         messages: &[ContextMessage],
         tools: &[ToolDef],
-        temperature: f32,
-        model: Option<&str>,
-        overrides: Option<&GenerationOptions>,
     ) -> Result<GenerationEventStream, ProviderError> {
-        self.stream_responses(system, messages, tools, temperature, model, overrides)
-            .await
+        self.stream_responses(system, messages, tools).await
     }
 
     async fn complete_generation(
         &self,
         system: &str,
         messages: &[ContextMessage],
-        temperature: f32,
-        model: Option<&str>,
-        overrides: Option<&GenerationOptions>,
     ) -> Result<String, ProviderError> {
-        self.complete_responses(system, messages, temperature, model, overrides)
-            .await
+        self.complete_responses(system, messages).await
     }
-}
-
-/// 局域温度覆盖：ProviderConfig 的生成温度优先于 agent 层全局温度
-fn effective_temperature(agent_value: f32, generation: &GenerationOptions) -> Option<f32> {
-    let t = generation.temperature.unwrap_or(agent_value);
-    (t > 0.0).then_some(t)
 }
 
 /// 解析一个 SSE data（Responses API 流式事件 JSON）→ GenerationEvent 列表

@@ -5,26 +5,22 @@
 //! 再组装成路由表。配置文件的读取与热重载在 daemon 层；
 //! provider 模块本身只收合流后的参数，不认识 AgentSettings。
 
-use std::sync::Arc;
+use wem_protocol::provider::ProviderInfo;
 
-use wem_protocol::provider::{GenerationOptions, ProviderInfo};
-
-use crate::agent::provider::{ModelRegistry, Provider, ProviderConfig, build_provider};
+use crate::agent::provider::{ModelRegistry, ProviderConfig};
 
 /// 从产品的 agent 配置构建模型注册表（装配链唯一入口：
 /// daemon 启动装配与 core 热重载都走它）。
-pub fn build_registry(
-    cfg: &crate::config::AgentSettings,
-) -> Result<ModelRegistry, String> {
+pub fn build_registry(cfg: &crate::config::AgentSettings) -> Result<ModelRegistry, String> {
     let providers = build_endpoints(cfg)?;
     ModelRegistry::from_providers(providers, cfg.default_model.clone())
 }
 
-/// 端点条目：客户端实例 + 它的端点描述
-type EndpointProvider = (Arc<dyn Provider>, ProviderInfo);
+/// 端点条目：ProviderConfig 模板 + 它的端点描述
+type EndpointRoute = (ProviderConfig, ProviderInfo);
 
-/// 逐个服务商合流并构造端点实例
-fn build_endpoints(cfg: &crate::config::AgentSettings) -> Result<Vec<EndpointProvider>, String> {
+/// 逐个服务商合流出 Turn 配置模板
+fn build_endpoints(cfg: &crate::config::AgentSettings) -> Result<Vec<EndpointRoute>, String> {
     let infos = resolve_infos(cfg)?;
 
     let mut providers = Vec::new();
@@ -35,19 +31,24 @@ fn build_endpoints(cfg: &crate::config::AgentSettings) -> Result<Vec<EndpointPro
             .map(|m| m.id().to_string())
             .unwrap_or_else(|| cfg.default_model.clone());
         // 两级配置合流成端点构造参数（局域优先，全局兜底）
-        let provider_cfg = ProviderConfig {
+        let mut provider_cfg = ProviderConfig {
+            wire: info.wire,
             api_key: info.api_key().unwrap_or_default(),
             base_url: info.base_url.clone(),
-            default_model: endpoint_model,
+            model: endpoint_model,
             max_tokens: info.max_tokens.unwrap_or(cfg.max_tokens),
             http_headers: merge_headers(cfg, &info),
-            generation: merge_generation_options(cfg, &info),
+            temperature: None,
+            reasoning_effort: None,
+            thinking_enabled: None,
+            thinking_budget: None,
             // vision 声明随模型条目（未声明 = 纯文本模型，图片投影降级为文字）
             vision_models: info.vision_models(),
             allow_empty_signature: info.allow_empty_signature,
         };
+        apply_generation_defaults(&mut provider_cfg, cfg, &info);
 
-        providers.push((build_provider(info.wire, provider_cfg), info));
+        providers.push((provider_cfg, info));
     }
     Ok(providers)
 }
@@ -74,17 +75,19 @@ fn merge_headers(
     headers
 }
 
-/// 生成选项合流：思考类参数局域优先、全局兜底；温度覆盖在请求体内生效
-fn merge_generation_options(
+/// 生成参数合流：思考类参数局域优先、全局兜底
+fn apply_generation_defaults(
+    provider: &mut ProviderConfig,
     cfg: &crate::config::AgentSettings,
     info: &ProviderInfo,
-) -> GenerationOptions {
-    GenerationOptions {
-        reasoning_effort: info.reasoning_effort.clone().or_else(|| cfg.reasoning_effort.clone()),
-        thinking_enabled: info.thinking_enabled.or(cfg.thinking_enabled),
-        thinking_budget: info.thinking_budget.or(cfg.thinking_budget),
-        temperature: info.temperature,
-    }
+) {
+    provider.reasoning_effort = info
+        .reasoning_effort
+        .clone()
+        .or_else(|| cfg.reasoning_effort.clone());
+    provider.thinking_enabled = info.thinking_enabled.or(cfg.thinking_enabled);
+    provider.thinking_budget = info.thinking_budget.or(cfg.thinking_budget);
+    provider.temperature = info.temperature;
 }
 
 #[cfg(test)]
@@ -140,17 +143,18 @@ mod tests {
     }
 
     #[test]
-    fn generation_options_local_override_global() {
+    fn provider_config_local_overrides_global() {
         let mut cfg = settings();
         cfg.reasoning_effort = Some("high".into());
         cfg.thinking_budget = Some(2048);
         let mut info = deepseek_like();
         info.reasoning_effort = Some("max".into());
 
-        let generation = merge_generation_options(&cfg, &info);
+        let mut provider = ProviderConfig::default();
+        apply_generation_defaults(&mut provider, &cfg, &info);
         // 局域有值 → 局域赢
-        assert_eq!(generation.reasoning_effort.as_deref(), Some("max"));
+        assert_eq!(provider.reasoning_effort.as_deref(), Some("max"));
         // 局域 None → 全局兜底
-        assert_eq!(generation.thinking_budget, Some(2048));
+        assert_eq!(provider.thinking_budget, Some(2048));
     }
 }

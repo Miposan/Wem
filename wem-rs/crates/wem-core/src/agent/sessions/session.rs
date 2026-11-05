@@ -849,21 +849,22 @@ impl Session {
 
         // 路由：policy.compact_model 优先（provider 成对换；对齐后台压缩的路由），
         // 未配置或查不到回退会话当前模型
-        let session_model = runtime.lock().await.config.model.clone();
+        let agent_config = runtime.lock().await.config.clone();
+        let session_model = agent_config.model.clone();
         let compact_model = cm.lock().await.policy().compact_model.clone();
         let route = {
             let registry = self.exec.registry.read().expect("registry lock poisoned");
             match compact_model.filter(|m| registry.resolve(m).is_some()) {
-                Some(m) => registry.resolve_route(&m),
-                None => registry.resolve_route(&session_model),
+                Some(m) => registry.resolve_route(&m, &agent_config),
+                None => registry.resolve_route(&session_model, &agent_config),
             }
         };
         let persist: PersistFn = self.exec.main_persist_fn(self.id.clone());
         let result = match route {
-            Ok((model, provider)) => {
+            Ok((_model, provider)) => {
                 cm.lock()
                     .await
-                    .compact(MAIN_ACTOR, provider.as_ref(), &model, &persist)
+                    .compact(MAIN_ACTOR, provider.as_ref(), &persist)
                     .await
             }
             Err(e) => Err(e),
@@ -1048,11 +1049,17 @@ impl Session {
 
     pub async fn set_model(&self, model: String) -> Result<(), String> {
         let runtime = self.runtime();
-        self.exec
-            .registry
-            .read()
-            .expect("registry lock poisoned")
-            .resolve_route(&model)?;
+        {
+            let registry = self.exec.registry.read().expect("registry lock poisoned");
+            let requested = if model.is_empty() {
+                registry.default_model()
+            } else {
+                &model
+            };
+            if registry.resolve(&model).is_none() {
+                return Err(format!("模型 '{requested}' 未注册（无对应 provider 端点）"));
+            }
+        }
         let new_config = {
             let mut rt = runtime.lock().await;
             rt.config.model = model;

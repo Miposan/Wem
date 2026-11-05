@@ -20,10 +20,9 @@ use reqwest::Client;
 use serde_json::{Value, json};
 
 use super::{
-    ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError,
-    Role, TokenUsage, ToolDef, normalize_model,
+    ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderConfig,
+    ProviderError, Role, TokenUsage, ToolDef, normalize_model,
 };
-use wem_protocol::provider::GenerationOptions;
 
 /// Chat 兼容端点思考链的字段名（delta 解析与 assistant 回传共用）。
 /// deepseek/glm/kimi/qwen3 一致的事实标准——内建常量而非配置项，出现别名实现再加配置
@@ -32,40 +31,24 @@ const CHAT_THINKING_FIELD: &str = "reasoning_content";
 /// 统一的 OpenAI 兼容协议客户端
 pub struct ChatClient {
     http: Client,
-    api_key: String,
-    base_url: String,
-    default_model: String,
-    max_tokens: u32,
+    config: ProviderConfig,
     /// HTTP headers 是否已含 Authorization —— 有则不再自动加 Bearer（Azure 等自定义鉴权）
     has_authorization_header: bool,
-    /// 生成选项（思考强度和思考开关；三协议各取所需）
-    generation: GenerationOptions,
-    /// vision 模型 id 集合（normalize 后）——不在集合内的模型投影时图片降级为文字（防 400）
-    vision_models: std::collections::HashSet<String>,
 }
 
 impl ChatClient {
     /// 构造：ProviderConfig（端点参数）
     pub fn new(cfg: ProviderConfig) -> Self {
-        let ProviderConfig {
-            api_key,
-            base_url,
-            default_model,
-            max_tokens,
-            http_headers,
-            generation,
-            vision_models,
-            allow_empty_signature: _,
-        } = cfg;
         // headers 若含 Authorization，视为用户接管鉴权（Azure api-key 等），不再自动加 Bearer
-        let has_authorization_header = http_headers
+        let has_authorization_header = cfg
+            .http_headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("authorization"));
-        let http = if http_headers.is_empty() {
+        let http = if cfg.http_headers.is_empty() {
             Client::new()
         } else {
             let mut headers = reqwest::header::HeaderMap::new();
-            for (k, v) in &http_headers {
+            for (k, v) in &cfg.http_headers {
                 if let (Ok(name), Ok(value)) = (
                     reqwest::header::HeaderName::from_bytes(k.as_bytes()),
                     reqwest::header::HeaderValue::from_str(v),
@@ -80,13 +63,8 @@ impl ChatClient {
         };
         Self {
             http,
-            api_key,
-            base_url,
-            default_model,
-            max_tokens,
+            config: cfg,
             has_authorization_header,
-            generation,
-            vision_models,
         }
     }
 
@@ -94,8 +72,8 @@ impl ChatClient {
     /// - api_key 为空（ollama/vLLM 等本地 provider 不需要 key，发空 Bearer 会被严格网关 401）
     /// - http_headers 已含 Authorization（用户接管鉴权，避免同名 header 冲突）
     fn auth_req(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        if !self.has_authorization_header && !self.api_key.is_empty() {
-            req.header("Authorization", format!("Bearer {}", self.api_key))
+        if !self.has_authorization_header && !self.config.api_key.is_empty() {
+            req.header("Authorization", format!("Bearer {}", self.config.api_key))
         } else {
             req
         }
@@ -244,7 +222,7 @@ impl ChatClient {
 
     /// endpoint：{base_url}/chat/completions
     fn endpoint(&self) -> String {
-        let base = self.base_url.trim_end_matches('/');
+        let base = self.config.base_url.trim_end_matches('/');
         format!("{}/chat/completions", base)
     }
 
@@ -254,29 +232,18 @@ impl ChatClient {
         system: &str,
         messages: &[ContextMessage],
         tools: &[ToolDef],
-        temperature: f32,
-        model: Option<&str>,
-        overrides: Option<&GenerationOptions>,
     ) -> Result<GenerationEventStream, ProviderError> {
-        let selected_model = normalize_model(
-            model
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or(self.default_model.as_str()),
-        );
-        let vision = self.vision_models.contains(&selected_model);
-        // 会话级覆盖合流（三级配置：会话 > provider > 全局）
-        let options = self.generation.effective(overrides);
+        let selected_model = normalize_model(&self.config.model);
+        let vision = self.config.vision_models.contains(&selected_model);
 
         // 同时发 max_tokens（glm/deepseek/kimi 等）与 max_completion_tokens（OpenAI o1/o3 系列只认后者）；
         // 严格忽略未知字段的 provider 会各取所需，互不冲突
-        // 局域温度覆盖（provider 配置优先于 agent 层全局温度）
-        let temperature = options.temperature.unwrap_or(temperature);
         let mut body = json!({
             "model": selected_model,
             "messages": Self::convert_messages(system, messages, vision),
-            "temperature": if temperature > 0.0 { Some(temperature) } else { None },
-            "max_tokens": self.max_tokens,
-            "max_completion_tokens": self.max_tokens,
+            "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
+            "max_tokens": self.config.max_tokens,
+            "max_completion_tokens": self.config.max_tokens,
             "stream": true,
             // 末尾返回 usage（状态栏 token 统计必需）；glm/deepseek/OpenAI 均支持。
             // 极少数不支持 stream_options 的 provider（部分旧版 vLLM）需后续 capability 驱动降级。
@@ -287,11 +254,11 @@ impl ChatClient {
             "parallel_tool_calls": false,
         });
         // 思考强度（deepseek 档位 high/max；None = 不发，用服务端默认）
-        if let Some(effort) = &options.reasoning_effort {
+        if let Some(effort) = &self.config.reasoning_effort {
             body["reasoning_effort"] = json!(effort);
         }
         // 思考开关（deepseek/glm 格式 {"type":"enabled"/"disabled"}；None = 不发用默认）
-        if let Some(enabled) = options.thinking_enabled {
+        if let Some(enabled) = self.config.thinking_enabled {
             body["thinking"] = json!({ "type": if enabled { "enabled" } else { "disabled" } });
         }
         // tools 仅在非空时插入字段（空时发 "tools": null 会被严格 provider 拒绝）
@@ -343,24 +310,15 @@ impl ChatClient {
         &self,
         system: &str,
         messages: &[ContextMessage],
-        temperature: f32,
-        model: Option<&str>,
-        overrides: Option<&GenerationOptions>,
     ) -> Result<String, ProviderError> {
-        let selected_model = normalize_model(
-            model
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or(self.default_model.as_str()),
-        );
-        let vision = self.vision_models.contains(&selected_model);
-        let options = self.generation.effective(overrides);
-        let temperature = options.temperature.unwrap_or(temperature);
+        let selected_model = normalize_model(&self.config.model);
+        let vision = self.config.vision_models.contains(&selected_model);
         let body = json!({
             "model": selected_model,
             "messages": Self::convert_messages(system, messages, vision),
-            "temperature": if temperature > 0.0 { Some(temperature) } else { None },
-            "max_tokens": self.max_tokens,
-            "max_completion_tokens": self.max_tokens,
+            "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
+            "max_tokens": self.config.max_tokens,
+            "max_completion_tokens": self.config.max_tokens,
             "stream": false,
         });
 
@@ -405,24 +363,16 @@ impl Provider for ChatClient {
         system: &str,
         messages: &[ContextMessage],
         tools: &[ToolDef],
-        temperature: f32,
-        model: Option<&str>,
-        overrides: Option<&GenerationOptions>,
     ) -> Result<GenerationEventStream, ProviderError> {
-        self.stream_chat(system, messages, tools, temperature, model, overrides)
-            .await
+        self.stream_chat(system, messages, tools).await
     }
 
     async fn complete_generation(
         &self,
         system: &str,
         messages: &[ContextMessage],
-        temperature: f32,
-        model: Option<&str>,
-        overrides: Option<&GenerationOptions>,
     ) -> Result<String, ProviderError> {
-        self.complete_chat(system, messages, temperature, model, overrides)
-            .await
+        self.complete_chat(system, messages).await
     }
 }
 

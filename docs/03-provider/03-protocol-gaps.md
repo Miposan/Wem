@@ -50,12 +50,12 @@
 
 **方案。**
 
-- `GenerationOptions` 加 `cache_key: Option<String>`（wem-protocol 的 provider.rs，三级配置的既有通道）；loop_runner 发请求时填**会话 id**。
+- `ProviderConfig` 加 `cache_key: Option<String>`；Turn 开始时由 AgentRuntime 填入**会话 id**，随该 Turn 的 Provider 快照固定。
 - Chat 与 Responses 的请求投影为 `prompt_cache_key`；Anthropic 不发——显式断点是它自己的缓存语言，两套不混。
 - `prompt_cache_retention` 不发（默认缓存时长够用；Pi 也只对 api.openai.com 发）。
 - deepseek 参数表没有这个字段，静默忽略，无害。
 
-**设计决策：为什么走 GenerationOptions 而不是端点配置。** key 的正确粒度是**会话**：同会话的前缀才可能命中，所以 key 必须一会话一个。放 ProviderConfig 会变成「这个端点所有会话共用一个 key」，不同会话的请求互相挤兑同一台缓存节点，反而降命中。会话级动态值，只有 GenerationOptions 这条通道能带。
+**设计决策：为什么 cache key 放在 Turn 级 ProviderConfig。** key 的正确粒度是**会话**：同会话的前缀才可能命中，所以 key 必须一会话一个。全局端点模板不能写死 key；构造 Turn 快照时写入会话 id，才能既保持 Provider 配置单一，又避免不同会话挤兑同一台缓存节点。
 
 **验收。** 带 cache_key 时请求体含 `prompt_cache_key`；不配时字段不出现；Anthropic 请求体不出现该字段。
 
@@ -63,7 +63,8 @@
 
 | 文件 | 改什么 |
 |---|---|
-| wem-protocol/src/provider.rs | GenerationOptions 加 `cache_key`；ProviderInfo 加 `thinking_field`（都 serde default） |
+| wem-core/src/agent/provider/types.rs | ProviderConfig 加 `cache_key` |
+| wem-protocol/src/provider.rs | ProviderInfo 加 `thinking_field`（serde default） |
 | wem-protocol/src/event.rs | Usage 事件加 `cache_read_tokens` / `cache_creation_tokens`（serde default） |
 | wem-core provider/types.rs | TokenUsage 加两字段 |
 | wem-core provider/chat_client.rs | delta 三 key 探测；回传 thinking_field；usage 解析 cached 双形态；发 prompt_cache_key |

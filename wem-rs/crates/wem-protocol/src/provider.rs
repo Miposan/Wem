@@ -23,7 +23,11 @@ pub enum WireApi {
 
 impl WireApi {
     /// 全部变体（客户端做 ←→ 切换、表单校验用它，别再手抄一份）
-    pub const ALL: [WireApi; 3] = [WireApi::Chat, WireApi::Responses, WireApi::AnthropicMessages];
+    pub const ALL: [WireApi; 3] = [
+        WireApi::Chat,
+        WireApi::Responses,
+        WireApi::AnthropicMessages,
+    ];
 
     /// 线上的名字（= serde 名）。展示层要这个名字，且必须与序列化一致——
     /// 有两处手抄的年代，加了新协议不会有人提醒
@@ -90,76 +94,6 @@ pub fn normalize_model(name: &str) -> String {
     match name.find('[') {
         Some(idx) if name.ends_with(']') => name[..idx].to_string(),
         _ => name.to_string(),
-    }
-}
-
-// ─── 生成选项（ProviderInfo → ProviderConfig）────────────────
-
-/// Provider 的生成选项。由 ProviderInfo 的局域字段与 crate::config::AgentSettings
-/// 的全局默认合并而来（局域优先），填入 ProviderConfig——既避免构造函数随配置项膨胀，
-/// 又是两级配置的合流点（合并逻辑在 wem-core 的 agent::endpoints::build_registry）。
-/// 三协议各自决定每个选项的投影方式（无对应字段的协议忽略，见各字段文档）。
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct GenerationOptions {
-    /// 思考强度（Chat → reasoning_effort；Responses → reasoning.effort;
-    /// Anthropic → output_config.effort）
-    pub reasoning_effort: Option<String>,
-    /// 思考模式开关（Chat → thinking.type；Anthropic → 发/不发 thinking 参数；
-    /// Responses 无开关）
-    pub thinking_enabled: Option<bool>,
-    /// 思考预算（Anthropic → thinking.budget_tokens；其他协议忽略）
-    pub thinking_budget: Option<u32>,
-    /// 采样温度覆盖（None = 用调用方传入值，即 agent 层全局温度）
-    pub temperature: Option<f32>,
-}
-
-impl GenerationOptions {
-    /// 会话级思考档位 → 生成选项（用户单旋钮到协议字段的唯一映射点）。
-    /// "off" → 显式关思考；"low"/"medium"/"high" → effort 档 + 开思考；
-    /// 未知值 → 空覆盖（等价没传，容错由调用方校验兜底）。
-    pub fn from_thinking(thinking: &str) -> Self {
-        match thinking {
-            "off" => Self {
-                thinking_enabled: Some(false),
-                ..Self::default()
-            },
-            level @ ("low" | "medium" | "high") => Self {
-                reasoning_effort: Some(level.to_string()),
-                thinking_enabled: Some(true),
-                ..Self::default()
-            },
-            _ => Self::default(),
-        }
-    }
-
-    /// 端点生成选项 + 会话覆盖 → 实际生成选项（三级配置的 Provider 侧入口）。
-    /// None = 无覆盖，直接借用端点结果（零拷贝）。三协议 client 的
-    /// stream/complete 入口统一调用，合流逻辑不散进 client。
-    pub fn effective<'a>(&'a self, overrides: Option<&Self>) -> std::borrow::Cow<'a, Self> {
-        match overrides {
-            Some(o) => std::borrow::Cow::Owned(self.clone().with_overrides(o)),
-            None => std::borrow::Cow::Borrowed(self),
-        }
-    }
-
-    /// 会话级覆盖合流进端点结果（三级配置第三级：会话字段优先，None 沿用端点值）。
-    /// 供各 client 在 stream/complete 入口统一调用，合流逻辑不进 client。
-    /// 例外规则：关思考时 effort 一并清除——Responses 协议 effort 即思考开关，
-    /// 残留端点档位会把「off」顶回去。
-    pub fn with_overrides(self, session: &Self) -> Self {
-        let mut merged = Self {
-            reasoning_effort: session
-                .reasoning_effort
-                .clone()
-                .or(self.reasoning_effort),
-            thinking_enabled: session.thinking_enabled.or(self.thinking_enabled),
-            thinking_budget: session.thinking_budget.or(self.thinking_budget),
-            temperature: session.temperature.or(self.temperature),
-        };
-        if merged.thinking_enabled == Some(false) {
-            merged.reasoning_effort = None;
-        }
-        merged
     }
 }
 
@@ -253,9 +187,10 @@ impl ProviderInfo {
     /// 读 API key：优先明文 api_key 字段，其次 env_key 环境变量
     pub fn api_key(&self) -> Option<String> {
         if let Some(k) = &self.api_key
-            && !k.is_empty() {
-                return Some(k.clone());
-            }
+            && !k.is_empty()
+        {
+            return Some(k.clone());
+        }
         self.env_key
             .as_ref()
             .and_then(|k| std::env::var(k).ok())
@@ -327,9 +262,21 @@ mod tests {
             ..Default::default()
         };
         // 局域有值 → 局域赢；局域 None → 全局兜底
-        assert_eq!(local.reasoning_effort.or(global.reasoning_effort.clone()).as_deref(), Some("max"));
+        assert_eq!(
+            local
+                .reasoning_effort
+                .or(global.reasoning_effort.clone())
+                .as_deref(),
+            Some("max")
+        );
         let no_local = info();
-        assert_eq!(no_local.reasoning_effort.or(global.reasoning_effort.clone()).as_deref(), Some("high"));
+        assert_eq!(
+            no_local
+                .reasoning_effort
+                .or(global.reasoning_effort.clone())
+                .as_deref(),
+            Some("high")
+        );
         // max_tokens：局域覆盖，None 用全局
         assert_eq!(Some(8192u32), Some(8192).or(Some(global.max_tokens)));
         assert_eq!(None.or(Some(global.max_tokens)), Some(global.max_tokens));
@@ -354,7 +301,11 @@ mod tests {
         // 声明按 normalize 后形态进集合（[1M] 标注不影响能力判断）
         let mut p = info();
         p.models = vec![
-            ModelInfo::Detailed { id: "gpt-4o[1M]".into(), vision: true, ctx: None },
+            ModelInfo::Detailed {
+                id: "gpt-4o[1M]".into(),
+                vision: true,
+                ctx: None,
+            },
             ModelInfo::Id("deepseek-v4-flash".into()),
         ];
         let vision_set = p.vision_models();
@@ -366,58 +317,15 @@ mod tests {
 
     #[test]
     fn normalize_model_strips_context_suffix() {
-        assert_eq!(normalize_model("deepseek-v4-flash[1M]"), "deepseek-v4-flash");
-        assert_eq!(normalize_model("claude-sonnet-4-5[200k]"), "claude-sonnet-4-5");
+        assert_eq!(
+            normalize_model("deepseek-v4-flash[1M]"),
+            "deepseek-v4-flash"
+        );
+        assert_eq!(
+            normalize_model("claude-sonnet-4-5[200k]"),
+            "claude-sonnet-4-5"
+        );
         // 无标注的原样返回
         assert_eq!(normalize_model("deepseek-v4-flash"), "deepseek-v4-flash");
-    }
-
-    #[test]
-    fn thinking_knob_maps_to_generation_options() {
-        // off = 显式关（effort 清空，不让端点默认 effort 漏进来）
-        assert_eq!(
-            GenerationOptions::from_thinking("off"),
-            GenerationOptions {
-                thinking_enabled: Some(false),
-                ..GenerationOptions::default()
-            }
-        );
-        // 档位 = effort + 开思考
-        assert_eq!(
-            GenerationOptions::from_thinking("high"),
-            GenerationOptions {
-                reasoning_effort: Some("high".into()),
-                thinking_enabled: Some(true),
-                ..GenerationOptions::default()
-            }
-        );
-        // 未知值 = 空覆盖
-        assert_eq!(GenerationOptions::from_thinking("bogus"), GenerationOptions::default());
-    }
-
-    #[test]
-    fn session_overrides_win_fieldwise() {
-        let endpoint = GenerationOptions {
-            reasoning_effort: Some("low".into()),
-            thinking_enabled: Some(true),
-            thinking_budget: Some(4096),
-            temperature: Some(0.2),
-        };
-        // 会话只覆盖 effort：其余沿用端点
-        let session = GenerationOptions::from_thinking("high");
-        assert_eq!(
-            endpoint.clone().with_overrides(&session),
-            GenerationOptions {
-                reasoning_effort: Some("high".into()),
-                thinking_enabled: Some(true),
-                thinking_budget: Some(4096),
-                temperature: Some(0.2),
-            }
-        );
-        // 会话关思考：开关翻转，端点 effort 被清掉（关了就不该再发 effort）
-        let off = GenerationOptions::from_thinking("off");
-        let merged = endpoint.with_overrides(&off);
-        assert_eq!(merged.thinking_enabled, Some(false));
-        assert_eq!(merged.reasoning_effort, None);
     }
 }

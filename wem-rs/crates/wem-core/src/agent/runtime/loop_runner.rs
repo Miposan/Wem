@@ -112,21 +112,26 @@ pub(crate) struct PendingToolCall {
 }
 
 /// 一次模型调用的完整输入（step 级定格快照）。
-/// 只装模型调用要的：调用设置 + 上下文。工具执行要的（工作目录、白名单）
+/// 装本 Turn 已解析的 Provider 与本 Step 的上下文。工具执行要的（工作目录、白名单）
 /// 由执行侧从 runtime 现取，不搭这趟车
 struct StepInput {
     // 怎么调（本步定格）
-    model: String, // 本次使用的模型（空名在 prepare_step 回退默认）
-    /// 模型对应的 provider 实例。loop 开始时按模型名查一次，整个 loop 不变；
-    /// None = 模型未注册（generate_model_output 报错）
+    model: String,
+    /// 本 Turn 解析出的 Provider；None = 模型未注册
     provider: Option<Arc<dyn crate::agent::provider::Provider>>,
-    temperature: f32, // 采样温度
-    /// 会话级请求覆盖（目前只有思考档位）。None = 用端点默认。
-    overrides: Option<wem_protocol::provider::GenerationOptions>,
 
     /// 给模型什么：ContextManager 的组装产物整体收进来（system + messages
     /// + tool_defs）。不拆成散件——上下文是一件事，拆分等于重复一遍组装
     context: crate::agent::context::AssembledContext,
+}
+
+/// 一个 Turn 固定的模型路由与生成配置。Turn 内的所有 Step 共用；
+/// 外部修改会话模型或思考档位只影响下一个 Turn。
+struct TurnModel {
+    model: String,
+    provider: Option<Arc<dyn crate::agent::provider::Provider>>,
+    context_window: Option<u32>,
+    agent_config: wem_protocol::session::AgentConfig,
 }
 
 /// LLM 单次响应的解析结果
@@ -146,7 +151,7 @@ pub struct AgentLoop {
     session_id: String,
     /// 本 loop 属于哪个 agent（None = 主 agent；子 agent 写日志与广播都带它）
     pub(crate) agent_id: Option<String>,
-    /// 模型路由表（模型名 → 端点 provider；daemon 级，热重载原地换）
+    /// 模型路由表（模型名 → ProviderConfig 模板；daemon 级，热重载原地换）
     registry: Arc<std::sync::RwLock<ModelRegistry>>,
     /// 工具注册表，按名称查找工具（daemon 级）
     pub(crate) tools: Arc<ToolRegistry>,
@@ -177,16 +182,38 @@ pub struct AgentLoop {
 pub(crate) type SnapshotTurnState = Option<(String, std::collections::HashSet<std::path::PathBuf>)>;
 
 impl AgentLoop {
-    /// AgentConfig.thinking（如 "high"）转成请求级覆盖。
-    /// 字符串到 GenerationOptions 各字段的映射集中在 GenerationOptions::from_thinking
-    /// 一个地方，这里只负责 thinking 没设时返回 None。
-    fn session_overrides(
-        config: &wem_protocol::session::AgentConfig,
-    ) -> Option<wem_protocol::provider::GenerationOptions> {
-        config
-            .thinking
-            .as_deref()
-            .map(wem_protocol::provider::GenerationOptions::from_thinking)
+    /// 在 Turn 开始时冻结 Provider、模型、上下文窗口和生成参数。
+    /// 运行期间修改会话配置，只影响下一个 Turn。
+    async fn resolve_turn_model(&self) -> TurnModel {
+        let agent_config = {
+            let rt = self.runtime.lock().await;
+            rt.config.clone()
+        };
+        let (model, provider, context_window) = {
+            let registry = self.registry.read().expect("registry lock poisoned");
+            let requested = if agent_config.model.is_empty() {
+                registry.default_model().to_string()
+            } else {
+                agent_config.model.clone()
+            };
+            match registry.resolve_route(&requested, &agent_config) {
+                Ok((model, provider)) => {
+                    let context_window = registry.context_window(&model);
+                    (model, Some(provider), context_window)
+                }
+                Err(_) => (
+                    requested,
+                    None,
+                    registry.context_window(&agent_config.model),
+                ),
+            }
+        };
+        TurnModel {
+            model,
+            provider,
+            context_window,
+            agent_config,
+        }
     }
 
     /// 循环阶段的转换守卫：advance_phase 每次推进前检查，只允许相邻阶段
@@ -373,6 +400,7 @@ impl AgentLoop {
             }
             self.runtime.lock().await.set_state(RunState::Running);
         }
+        let mut turn_model = self.resolve_turn_model().await;
         self.advance_phase(&mut phase, Phase::PreparingStep)?;
 
         // 不限执行步数：靠"模型不再调用工具"结束（编码 agent 不设硬上限）。
@@ -401,7 +429,7 @@ impl AgentLoop {
             let steered = { self.runtime.lock().await.claim_next_step() };
             self.persist_queued_inputs(steered).await;
 
-            let input = self.prepare_step().await;
+            let input = self.prepare_step(&turn_model).await;
 
             // max_steps = 0 表示不限（UI 只显示当前 step）
             let _ = self
@@ -419,7 +447,7 @@ impl AgentLoop {
                     // 任一子步不成就走普通失败路径，不做重发（防空转）
                     tracing::warn!(%msg, "上下文超长：填账 + 就地压缩后重发一次");
                     let retry = if self.recover_context_overflow(&input).await {
-                        let retry_input = self.prepare_step().await;
+                        let retry_input = self.prepare_step(&turn_model).await;
                         self.generate_model_output(&retry_input).await
                     } else {
                         Err(AgentError::ContextTooLong(msg))
@@ -465,12 +493,15 @@ impl AgentLoop {
                         ))
                         .await);
                 }
-                Err(e) if !fallback_tried && self.fallback_input(&input).await.is_some() => {
+                Err(e)
+                    if !fallback_tried
+                        && self.fallback_input(&input, &turn_model).await.is_some() =>
+                {
                     // 容灾（3.4）：主模型失败（重试已耗尽）且配了备选——切备
                     // 重试一次（同一份组装产物；备选也败则走普通失败）。只切一次
                     fallback_tried = true;
                     let retry_input = self
-                        .fallback_input(&input)
+                        .fallback_input(&input, &turn_model)
                         .await
                         .expect("fallback_input 上面刚判过 Some");
                     tracing::warn!(error = %e, fallback = %retry_input.model, "主模型失败，切备选模型重试");
@@ -547,7 +578,7 @@ impl AgentLoop {
             });
             // 触发点 1（真实 usage）：校准刚完成，用量是最准的——达 soft 线
             // 即起后台压缩，下一个 step 边界应用（无感替换）
-            self.maybe_schedule_compact(&input.provider, &input.model)
+            self.maybe_schedule_compact(&input.provider, &turn_model.agent_config)
                 .await;
 
             if output.tool_calls.is_empty() {
@@ -556,6 +587,8 @@ impl AgentLoop {
                 let follows = { self.runtime.lock().await.claim_next_turn() };
                 if !follows.is_empty() {
                     self.persist_queued_inputs(follows).await;
+                    turn_model = self.resolve_turn_model().await;
+                    fallback_tried = false;
                     continue;
                 }
                 // Stop hook（「测试不过不许停」的闸门）：block = 强制继续。
@@ -686,31 +719,17 @@ impl AgentLoop {
     /// 准备一步 LLM 调用的输入。上下文怎么组装、超限怎么压、token 怎么
     /// 计量，全部委托 ContextManager（见 context 模块）；这里只做两件事：
     /// 按模型名查 provider、把组装产物转成 StepInput。
-    async fn prepare_step(&self) -> StepInput {
-        // 模型路由（空模型回退默认）
-        let agent_config = {
-            let rt = self.runtime.lock().await;
-            rt.config.clone()
-        };
+    async fn prepare_step(&self, turn_model: &TurnModel) -> StepInput {
+        let agent_config = turn_model.agent_config.clone();
         // 用户上下文归 ContextManager（环境层），不再挂 AgentRuntime
         let user_context = self.context_manager.lock().await.user_context().clone();
-        // 块作用域持锁取路由（guard 不跨 await；热重载后下一步 read 到新 registry）
-        let (model, provider, model_ctx) = {
-            let registry = self.registry.read().expect("registry lock poisoned");
-            let model = if agent_config.model.is_empty() {
-                registry.default_model().to_string()
-            } else {
-                agent_config.model.clone()
-            };
-            let provider = registry.resolve(&model).map(|e| e.provider.clone());
-            let model_ctx = registry.context_window(&model);
-            (model, provider, model_ctx)
-        };
+        let model = turn_model.model.clone();
+        let provider = turn_model.provider.clone();
         // 上下文窗口上限按当前模型重设（优先用模型声明，没有则全局默认）
         self.context_manager
             .lock()
             .await
-            .set_window_for_model(model_ctx);
+            .set_window_for_model(turn_model.context_window);
 
         // 上下文只有一个出口：统一走组装器。模型未注册时 provider 为 None，
         // 组装照常产出合法上下文，到 generate_model_output 再报「模型未注册」
@@ -723,7 +742,6 @@ impl AgentLoop {
                 agent_config: agent_config.clone(),
                 tools: self.tools.clone(),
                 provider: provider.clone(),
-                model: model.clone(),
                 persist: self.persist_fn.clone(),
             })
             .await;
@@ -738,14 +756,11 @@ impl AgentLoop {
             });
         }
         // 触发点 2（assemble 出口估算）：冷启动首步没有真实 usage 时的兜底信号
-        self.maybe_schedule_compact(&provider, &model).await;
+        self.maybe_schedule_compact(&provider, &agent_config).await;
 
         StepInput {
-            // 调用设置
             model,
             provider,
-            temperature: agent_config.temperature,
-            overrides: Self::session_overrides(&agent_config),
             // 上下文（组装器产物整体透传）
             context: assembled,
         }
@@ -758,7 +773,7 @@ impl AgentLoop {
     async fn maybe_schedule_compact(
         &self,
         provider: &Option<Arc<dyn crate::agent::provider::Provider>>,
-        model: &str,
+        agent_config: &wem_protocol::session::AgentConfig,
     ) {
         let Some(session_provider) = provider.clone() else {
             return;
@@ -774,21 +789,20 @@ impl AgentLoop {
         // compact_model 优先：provider 必须跟着模型一起换——模型与 provider
         // 是注册表里成对的路由信息，沿用会话 provider 调别家模型只会
         // 反复 400（无限重试烧钱）。查不到回退会话当前模型
-        let (provider, model) = match compact_model {
+        let provider = match compact_model {
             Some(m) => {
                 let registry = self.registry.read().expect("registry lock poisoned");
-                match registry.resolve(&m) {
-                    Some(entry) => (entry.provider.clone(), m),
-                    None => (session_provider, model.to_string()),
-                }
+                registry
+                    .resolve_route(&m, agent_config)
+                    .map(|(_, provider)| provider)
+                    .unwrap_or(session_provider)
             }
-            None => (session_provider, model.to_string()),
+            None => session_provider,
         };
         crate::agent::context::schedule_compact(
             &self.context_manager,
             crate::agent::context::BackgroundCompactJob {
                 provider,
-                model,
                 keep_tail,
                 cancel: session_cancel,
             },
@@ -803,11 +817,10 @@ impl AgentLoop {
     async fn generate_model_output(&self, input: &StepInput) -> Result<ModelOutput, AgentError> {
         // provider 从 StepInput 拿（为什么不现查：见其字段注释）；
         // None = 模型未注册，这里报错
-        let model_name = input.model.as_str();
         let provider = input.provider.clone().ok_or_else(|| {
             AgentError::ProviderError(format!(
                 "模型 '{}' 未注册（无对应 provider 端点）",
-                model_name
+                input.model
             ))
         })?;
         // 上下文**借用**组装产物（ContextManager 是唯一出口）。此前这里整份
@@ -817,10 +830,6 @@ impl AgentLoop {
         let system = &input.context.system;
         let messages = &input.context.messages;
         let tool_defs = &input.context.tool_defs;
-        let temperature = input.temperature;
-        let model = model_name;
-        let overrides = input.overrides.as_ref();
-
         // 建立 + 读流：
         // - 建立失败：可重试错误按策略重试；超长错误上抛给 run 层兜底恢复
         // - 流中断且尚无产出：整请求重试（对用户无感）
@@ -832,17 +841,7 @@ impl AgentLoop {
                 // 每次尝试只 clone Arc（provider），上下文按引用传——
                 // 重试不该把整份上下文再拷一遍
                 let p = provider.clone();
-                Box::pin(async move {
-                    p.stream_generation(
-                        system,
-                        messages,
-                        tool_defs,
-                        temperature,
-                        Some(model),
-                        overrides,
-                    )
-                    .await
-                })
+                Box::pin(async move { p.stream_generation(system, messages, tool_defs).await })
             })
             .await
             {
@@ -1178,23 +1177,20 @@ impl AgentLoop {
 
     /// 备选模型的 StepInput（容灾切备用）。无备选、备选未注册、或当前
     /// 已是备选时返回 None——同一份组装产物复用，不重新组装
-    async fn fallback_input(&self, input: &StepInput) -> Option<StepInput> {
-        let fb_model = {
-            let rt = self.runtime.lock().await;
-            rt.config.fallback_model.clone()?
-        };
+    async fn fallback_input(&self, input: &StepInput, turn_model: &TurnModel) -> Option<StepInput> {
+        let fb_model = turn_model.agent_config.fallback_model.clone()?;
         if fb_model == input.model {
             return None;
         }
-        let provider = {
+        let (model, provider) = {
             let registry = self.registry.read().expect("registry lock poisoned");
-            registry.resolve(&fb_model)?.provider.clone()
+            registry
+                .resolve_route(&fb_model, &turn_model.agent_config)
+                .ok()?
         };
         Some(StepInput {
-            model: fb_model,
+            model,
             provider: Some(provider),
-            temperature: input.temperature,
-            overrides: input.overrides.clone(),
             context: input.context.clone(),
         })
     }
@@ -1209,13 +1205,12 @@ impl AgentLoop {
         // 填账：provider 报告超长说明真实用量已到边际，把账填满到窗口上限——
         // 压缩后的重新组装在 hard 线预判里据此正确判断
         self.context_manager.lock().await.usage_fill_to_max();
-        let model = input.model.clone();
         let persist = self.persist_fn.clone();
         match self
             .context_manager
             .lock()
             .await
-            .compact(MAIN_ACTOR, provider.as_ref(), &model, &persist)
+            .compact(MAIN_ACTOR, provider.as_ref(), &persist)
             .await
         {
             Ok(()) => true,

@@ -7,7 +7,7 @@
 //!
 //! 共享类型（Message/ContentBlock/GenerationEvent/Provider trait）在 types；
 //! factory — 构造入口（按 wire 把已合流的构造参数变成 Provider 实例）；
-//! registry — 模型路由（模型名 → 端点 + 默认模型 + ctx 声明）；
+//! registry — 模型路由（模型名 → Provider 配置模板 + ctx 声明）；
 //! retry — 指数退避重试（Provider 调用的建立阶段与 loop 的流内重试共用同一退避口径）。
 //!
 //! 模块只收「已解析的输入」（ProviderConfig / ProviderInfo），不认识产品配置

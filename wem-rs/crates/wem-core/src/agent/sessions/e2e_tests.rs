@@ -58,9 +58,6 @@ impl Provider for MockProvider {
         _system: &str,
         messages: &[wem_protocol::message::ContextMessage],
         _tools: &[crate::agent::provider::ToolDef],
-        _temperature: f32,
-        _model: Option<&str>,
-        _overrides: Option<&wem_protocol::provider::GenerationOptions>,
     ) -> Result<GenerationEventStream, ProviderError> {
         self.call_log.lock().unwrap().push(messages.len());
         let step = self.steps.lock().unwrap().pop_front();
@@ -103,9 +100,6 @@ impl Provider for MockProvider {
         &self,
         _system: &str,
         _messages: &[wem_protocol::message::ContextMessage],
-        _temperature: f32,
-        _model: Option<&str>,
-        _overrides: Option<&wem_protocol::provider::GenerationOptions>,
     ) -> Result<String, ProviderError> {
         // 压缩摘要的 mock 产出
         Ok("(mock compact summary)".to_string())
@@ -117,11 +111,11 @@ impl Provider for MockProvider {
 fn build_hub(provider: Arc<MockProvider>) -> Arc<SessionManager> {
     let mut info = wem_protocol::provider::ProviderInfo::blank("mock");
     info.models = vec![wem_protocol::provider::ModelInfo::Id("mock-1".to_string())];
-    let registry = crate::agent::provider::ModelRegistry::from_providers(
-        vec![(provider as Arc<dyn Provider>, info)],
+    let registry = crate::agent::provider::ModelRegistry::from_test_provider(
+        provider,
+        info,
         "mock-1".to_string(),
-    )
-    .expect("mock registry");
+    );
     let db = crate::repo::init_memory_db();
     let tools = crate::agent::tools::ToolRegistry::new();
     let hooks = crate::agent::hooks::HookEngine::empty();

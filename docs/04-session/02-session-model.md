@@ -178,6 +178,8 @@ Session 绑定一个 workspace，实际执行目录来自主 agent 的 `AgentCon
 - `AgentConfig` 保存模型、思考档位、工具白名单、工作目录和上下文策略，随 `session_meta` 持久化；`set_model` 和 `set_thinking` 追加一条新的 `session_meta`。
 - 权限规则在 `AgentRuntime` 的 `PermissionEngine` 里；模型路由、全局上下文策略和工具表由 `ExecContext` 注入。
 
+每个 Turn 开始时，AgentRuntime 根据当时的 `AgentConfig` 和模型路由生成一份完整的 `ProviderConfig`；Provider、模型、温度和 thinking 在当前 Turn 内固定。运行中的修改先写入 `AgentConfig`，从下一个 Turn 开始生效。
+
 | 内容                       | 归属                  | 存放位置                           |
 | -------------------------- | --------------------- | ---------------------------------- |
 | workspace 和 working_dir   | Session / AgentConfig | 会话元数据和运行配置               |
@@ -192,7 +194,7 @@ Session 绑定一个 workspace，实际执行目录来自主 agent 的 `AgentCon
 
 用户输入先到 Session。Session 用请求里的 `request_id` 做幂等检查，把图片附件复制进会话目录，把文本和附件路径拼成一条 `Message`，再决定这条消息交给哪个 Agent。默认交给 main。
 
-接着进入 main 的 AgentRuntime。它看当前有没有 Run：空闲就起一轮，忙就把消息放进队列，等下一个安全边界。模型的当前设置来自 `AgentConfig`，实际执行目录来自 `working_dir`。
+接着进入 main 的 AgentRuntime。它看当前有没有 Run：空闲就起一轮，忙就把消息放进队列，等下一个安全边界。新一轮开始时从 `AgentConfig` 和模型路由生成 `ProviderConfig`。实际执行目录来自 `working_dir`。
 
 ```mermaid
 flowchart LR

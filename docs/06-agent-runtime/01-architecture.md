@@ -110,7 +110,7 @@ flowchart TB
 
 **依赖** —— daemon 级设施。agent 不拥有它们，但跑起来必需：由 daemon 装配注入，热重载时共享替换。
 
-- **ModelRegistry** —— 模型路由。模型名解析到端点 provider，带默认模型与各模型的窗口声明。
+- **ModelRegistry** —— 模型路由。模型名解析到对应 ProviderConfig 模板；Turn 开始时用模板构造 Provider。
 - **ToolRegistry** —— 工具注册表。按白名单过滤，生成发给模型的工具定义，执行时按名查找。
 - **PermissionEngine** —— 权限引擎。deny / ask 规则加危险路径保护，bypass 模式下 deny 规则仍然拦截。
 - **HookEngine** —— 生命周期钩子。PreToolUse 与 PostToolUse 两个时机，热重载生效。
@@ -176,25 +176,27 @@ struct AgentRuntime {
 
 一个 loop 一个实例：起 loop 时新建，跑到模型不再要工具为止，跑完即弃。它不持有跨 loop 的状态，计量、审批、队列都在 AgentRuntime 上；自己持有的全是共享引用，包括模型路由、工具、上下文管理器、权限引擎、hooks、统计、runtime，另有本轮的取消令牌与事件发送端，以及本轮的编辑快照状态（`snapshot_state`——改文件前先把原文存一份、好退回；它与实例同生命周期，一个实例跑一轮，实例新建即新一轮）。
 
-## 一次模型调用的边界：StepInput 与 ModelOutput
+## Turn 配置与单步输入：TurnModel / StepInput / ModelOutput
 
-`StepInput` 是「发给模型的东西」，每步采样前组装、消费即弃——寿命是一个 step。它只装模型调用要的：调用设置 + 上下文。组装次序是 ContextManager 先产出完整上下文（AssembledContext），再把两者一起收进 StepInput；上下文以整体出现，不拆成散件——拆了等于在这里重复一遍组装。
+`TurnModel` 在用户的一轮请求开始时创建，冻结本 Turn 的模型、Provider、上下文窗口和 AgentConfig。Turn 内的所有 Step 共用它；运行中修改配置只影响下一个 Turn。
 
 ```rust
-struct StepInput {
-    // 怎么调（本步定格）
-    model: String,                              // 本次使用的模型（空名已在 prepare 回退默认）
-    provider: Option<Arc<dyn Provider>>,        // 路由结果；loop 内不再二次解析
-                                                //   None = 模型未注册，调用时报错
-    temperature: f32,                           // 采样温度
-    overrides: Option<GenerationOptions>,       // 会话级覆盖（思考档位；None = 端点默认）
+struct TurnModel {
+    model: String,
+    provider: Option<Arc<dyn Provider>>,
+    context_window: Option<u32>,
+    agent_config: AgentConfig,
+}
 
+struct StepInput {
+    model: String,
+    provider: Option<Arc<dyn Provider>>,
     // 给模型什么（ContextManager 组装产物整体收进来）
     context: AssembledContext,                  // 含 system / messages / tool_defs
 }
 ```
 
-工具执行要的东西不在其中：`working_dir`（执行环境）与工具白名单都由 execute_tools 从 runtime 现取——它们是 agent 级配置，与「模型调用的输入」无关。
+`StepInput` 每步采样前组装、消费即弃。它只装 ContextManager 产出的完整上下文；Provider 的模型、温度、thinking 和连接参数已经写入本 Turn 构造的 `ProviderConfig`，不随每个 Step 重复传递。
 
 `ModelOutput` 是「模型回来的东西」，一次采样解析的最终产物，定义在 `loop_runner.rs` 的 `struct ModelOutput`（搜这个符号即到）：
 
@@ -398,7 +400,7 @@ pub async fn deliver(
 | session/manager          | 事件落库（persist 回调）、runtime 状态（令牌、配置）                                                                                          |
 | context/*                | 一切组装相关：prompt（文案模板）、历史视图、压缩、计量。loop 只调 assemble 拿 StepInput                                                       |
 | provider/*               | 模型域：协议适配 + registry（模型路由，原 model_registry.rs）+ retry（流式重试）；tools/mcp 为外部工具来源（原 agent/mcp.rs）——三处同批归域 |
-| endpoints                | 端点装配：产品配置（[agent] 段 + providers 列表）合流成 ModelRegistry——provider 模块的注入口，daemon 启动与热重载共用 |
+| endpoints                | 端点装配：产品配置（[agent] 段 + providers 列表）合流成 ProviderConfig 模板与 ModelRegistry——provider 模块的注入口，daemon 启动与热重载共用 |
 
 ### 对象结构
 
