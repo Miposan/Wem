@@ -1,36 +1,38 @@
 //! ShellOps — Shell 命令执行工具
 //!
-//! 走 register_shell：command_target 供权限引擎做命令规则匹配，
-//! verdict 走危险识别器（tools::danger），命中降级成询问。
+//! 走 register_shell：command_target 只交出命令事实；命令规则匹配与危险
+//! 识别统一由 PermissionEngine 完成。
 //! 所有 shell 命令按写操作对待（is_concurrency_safe 默认 false），单独判定。
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{ShellTool, Tool, ToolContext, ToolResult, schema_for, parse_tool_args};
+use super::{ShellTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
+use crate::agent::tasks::TaskStatus;
 
 /// 从 args 提取 command 字段
 fn extract_command(args: &serde_json::Value) -> Option<String> {
-    args.get("command").and_then(|v| v.as_str()).map(String::from)
+    args.get("command")
+        .and_then(|v| v.as_str())
+        .map(String::from)
 }
 
-/// 超时后按 pid 终止进程树（防孤儿进程继续跑）
-#[cfg(target_os = "windows")]
-fn kill_process_tree(pid: u32) {
-    let _ = std::process::Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .status();
-}
-#[cfg(not(target_os = "windows"))]
-fn kill_process_tree(pid: u32) {
-    let _ = std::process::Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status();
+fn summary_label(result: &ToolResult) -> &'static str {
+    if result.is_error() {
+        "失败"
+    } else if result.content.starts_with("Started background task")
+        || result.content.starts_with("Command is still running")
+    {
+        "转后台"
+    } else {
+        "完成"
+    }
 }
 
-/// 前台命令超时上限（模型设 timeout_secs 也钳到这一档——无限时/超长超时会
-/// 让一个卡死命令把整个 agent loop 锁死，用户只能靠 Ctrl+C 硬杀）
+/// 前台等待 5 秒后自动转后台，避免一条长构建阻塞整个 AgentLoop。
+const DEFAULT_TIMEOUT_SECS: u64 = 5;
+/// 前台等待上限（模型设 timeout_secs 也钳到这一档；超过后转后台）
 const MAX_TIMEOUT_SECS: u64 = 300;
 
 pub struct ShellExec;
@@ -57,12 +59,12 @@ struct ShellExecArgs {
     /// Newline is NOT added automatically — include "\n" to submit a line.
     #[serde(default)]
     stdin: Option<String>,
-    /// Seconds to wait for a new command (default 30, capped at 300). On timeout
-    /// the process is killed.
+    /// Seconds to wait before a new command moves to the background (default 5,
+    /// capped at 300). It keeps running and sends a completion notice.
     #[serde(default)]
     timeout_secs: Option<u64>,
-    /// Start the command and return a process handle immediately instead of
-    /// waiting. Read output later with `process_id` (or `task_output`).
+    /// Start the command and return a task handle immediately instead of
+    /// waiting. Read output later with `task_output`.
     #[serde(default)]
     run_in_background: bool,
     /// Working directory (relative to the session working dir, or absolute).
@@ -89,13 +91,23 @@ pub(crate) fn build_shell_command(
     command: &str,
     working_dir: &std::path::Path,
 ) -> tokio::process::Command {
-    let exe = SHELL_OVERRIDE
-        .get()
-        .and_then(|o| o.as_deref())
-        .unwrap_or(if cfg!(target_os = "windows") { "powershell" } else { "sh" });
+    let exe =
+        SHELL_OVERRIDE
+            .get()
+            .and_then(|o| o.as_deref())
+            .unwrap_or(if cfg!(target_os = "windows") {
+                "powershell"
+            } else {
+                "sh"
+            });
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = tokio::process::Command::new(exe);
-        c.args(["-NoProfile", "-NonInteractive", "-Command", &wrap_powershell(command)]);
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &wrap_powershell(command),
+        ]);
         c
     } else {
         let mut c = tokio::process::Command::new(exe);
@@ -126,15 +138,22 @@ fn wrap_powershell(command: &str) -> String {
 
 #[async_trait]
 impl Tool for ShellExec {
-    fn name(&self) -> &str { "shell_exec" }
-    fn description(&self) -> &str { "Execute a shell command and return output" }
-    fn input_schema(&self) -> serde_json::Value { schema_for::<ShellExecArgs>() }
+    fn name(&self) -> &str {
+        "shell_exec"
+    }
+    fn description(&self) -> &str {
+        "Execute a shell command and return output"
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<ShellExecArgs>()
+    }
     fn prompt(&self) -> &str {
         "Run a shell command, or continue one that is already running.\n\
          **Three uses** (all through this one tool):\n\
-         - `command` — run a command and wait for it (default 30s; on timeout it is killed).\n\
+         - `command` — wait up to `timeout_secs`; if it is still running, it moves to\n\
+           the background and returns a task id.\n\
          - `command` + `run_in_background: true` — start it and return a handle immediately;\n\
-           read output later with `process_id`, and a completion notice arrives when it ends.\n\
+           read output later with `task_output`, and a completion notice arrives when it ends.\n\
          - `process_id` (+ optional `stdin`) — read the process's new output; with `stdin`\n\
            you can answer an interactive prompt or drive a REPL / debugger.\n\
          **When to use**: Build tools, package managers, git, or other CLI utilities.\n\
@@ -144,10 +163,11 @@ impl Tool for ShellExec {
          - Working directory is the session's working dir.\n\
          - Default shell: `sh` on Unix, **PowerShell on Windows** — write commands in the\n\
            corresponding syntax (e.g. on Windows use `$_.Name` in ForEach-Object).\n\
-         - Default timeout 30s; use `timeout_secs` for long-running commands.\n\
-         - Long builds/tests: set `run_in_background: true` to get a task id immediately;\n\
-           a completion notice (with output tail) arrives when it finishes.\n\
-         - Avoid interactive commands (they hang until timeout).\n\
+         - The default foreground wait is 5s; longer commands automatically become background tasks.\n\
+         - Use `run_in_background: true` when you know a command is long and can start\n\
+           other work immediately.\n\
+         - Do not use a plain command for interactive programs; after it moves to the\n\
+           background it cannot receive later stdin.\n\
          - Dangerous commands (rm -rf, git push --force, etc.) trigger a confirmation\n\
            prompt before running — describe the consequences when proposing one.\n\
          - For searching files by content use `grep`; by name use `glob` — more reliable than shelling out."
@@ -162,12 +182,12 @@ impl Tool for ShellExec {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let label = if result.is_error() { "失败" } else { "完成" };
+            let label = summary_label(result);
             return format!("{label}：{desc}");
         }
         let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("?");
         let head = cmd.floor_char_boundary(cmd.len().min(60));
-        let label = if result.is_error() { "失败" } else { "完成" };
+        let label = summary_label(result);
         format!("运行 {label}：{}", &cmd[..head])
     }
 
@@ -196,16 +216,16 @@ impl Tool for ShellExec {
             );
         };
 
-        // 后台模式：spawn 后立即返回 task_id，完成时通知（状态经 task_list、输出经 task_output 查）。
-        // 持会话令牌（02 阶段四）：轮级中断/主 agent 让出不带走后台任务，
-        // 会话销毁时任务随会话终止
+        // 工作目录：给了就按它（相对路径相对会话工作目录），否则会话工作目录
+        let workdir = resolve_workdir(&args, ctx);
+
         if args.run_in_background {
             let task_id = ctx.resources.background.spawn(
                 command.clone(),
                 args.description.clone(),
                 ctx.ident.session_id.clone(),
                 ctx.ident.agent_id.clone(),
-                &ctx.env.working_dir,
+                &workdir,
                 ctx.env.session_cancel.clone(),
             );
             return ToolResult::ok(format!(
@@ -213,69 +233,94 @@ impl Tool for ShellExec {
             ));
         }
 
-        // 超时钳制到上限：模型设超长 timeout_secs 不再合法（见 MAX_TIMEOUT_SECS）
-        let timeout = tokio::time::Duration::from_secs(args.timeout_secs.unwrap_or(30).min(MAX_TIMEOUT_SECS));
-        // 工作目录：给了就按它（相对路径相对会话工作目录），否则会话工作目录
-        let workdir = match args.workdir.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
-            Some(w) => {
-                let p = std::path::Path::new(w);
-                if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    ctx.env.working_dir.join(p)
-                }
+        // 前台命令同样走后台执行体：等待期内完成则直接返回输出；超过等待期
+        // 不重启、不杀死，而是把同一任务的句柄交回模型，完成时走统一通知。
+        let mut task = ctx.resources.background.spawn_for_foreground(
+            command.clone(),
+            args.description.clone(),
+            ctx.ident.session_id.clone(),
+            ctx.ident.agent_id.clone(),
+            &workdir,
+            ctx.env.session_cancel.clone(),
+        );
+        let wait = tokio::time::Duration::from_secs(
+            args.timeout_secs
+                .unwrap_or(DEFAULT_TIMEOUT_SECS)
+                .min(MAX_TIMEOUT_SECS),
+        );
+        tokio::select! {
+            completion = &mut task.completion => {
+                let Ok(completion) = completion else {
+                    return ToolResult::soft_error("Background command watcher stopped".to_string());
+                };
+                foreground_completion(completion)
             }
-            None => ctx.env.working_dir.clone(),
-        };
-        let mut cmd = build_shell_command(&command, &workdir);
-        cmd.stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-
-        // spawn + wait_with_output（而非 Command::output()）：超时/cancel 后按 pid 杀
-        // 子进程，避免"只放弃等待、子进程成孤儿继续跑"的资源泄漏/脏状态问题。
-        // select 三路：命令完成 / 用户 cancel（Ctrl+C）/ 超时——cancel 也必须能
-        // 杀掉 shell（此前只等 timeout，用户中断后命令继续跑到超时才返回）。
-        let output = match cmd.spawn() {
-            Ok(child) => {
-                let pid = child.id();
-                tokio::select! {
-                    r = child.wait_with_output() => match r {
-                        Ok(o) => o,
-                        Err(e) => return ToolResult::soft_error(format!("Failed to wait: {}", e)),
-                    },
-                    _ = ctx.env.cancel.cancelled() => {
-                        if let Some(pid) = pid {
-                            kill_process_tree(pid);
-                        }
-                        return ToolResult::soft_error("Command cancelled".to_string());
-                    }
-                    _ = tokio::time::sleep(timeout) => {
-                        // 超时：按 pid 终止进程树（防孤儿，如卡住的 npm install 卡住）
-                        if let Some(pid) = pid {
-                            kill_process_tree(pid);
-                        }
-                        return ToolResult::soft_error(format!(
-                            "Command timed out after {}s (process killed)",
-                            timeout.as_secs()
-                        ));
-                    }
+            _ = tokio::time::sleep(wait) => {
+                let completion_already_arrived = ctx
+                    .resources
+                    .background
+                    .promote_to_background(&task);
+                if completion_already_arrived {
+                    let Ok(completion) = task.completion.await else {
+                        return ToolResult::soft_error(
+                            "Background command watcher stopped".to_string(),
+                        );
+                    };
+                    return foreground_completion(completion);
                 }
+                ToolResult::ok(format!(
+                    "Command is still running after {}s; moved to background task {}. \
+                     Use task_list to check status, task_output to read output, and \
+                     task_terminate to stop it. A completion notice will arrive when it ends.",
+                    wait.as_secs(),
+                    task.task_id,
+                ))
             }
-            Err(e) => return ToolResult::soft_error(format!("Failed to execute: {}", e)),
-        };
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if output.status.success() {
-            ToolResult::ok(stdout.to_string())
-        } else {
-            ToolResult::soft_error(format!(
-                "exit code {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
-                output.status.code().unwrap_or(-1),
-                stdout,
-                stderr,
-            ))
+            _ = ctx.env.cancel.cancelled() => {
+                stop_task(ctx, &task.task_id).await;
+                ToolResult::soft_error("Command cancelled".to_string())
+            }
         }
+    }
+}
+
+fn foreground_completion(
+    completion: crate::agent::exec::background::ForegroundCompletion,
+) -> ToolResult {
+    let successful = matches!(completion.status, TaskStatus::Done { exit: Some(0) });
+    if successful {
+        ToolResult::ok(completion.output)
+    } else {
+        ToolResult::soft_error(completion.output)
+    }
+}
+
+fn resolve_workdir(args: &ShellExecArgs, ctx: &ToolContext) -> std::path::PathBuf {
+    args.workdir
+        .as_deref()
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let p = std::path::Path::new(w);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                ctx.env.working_dir.join(p)
+            }
+        })
+        .unwrap_or_else(|| ctx.env.working_dir.clone())
+}
+
+async fn stop_task(ctx: &ToolContext, task_id: &str) {
+    let Some(task) =
+        ctx.resources
+            .tasks
+            .find_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id, task_id)
+    else {
+        return;
+    };
+    if let Some(stop) = &task.stop {
+        stop.stop().await;
     }
 }
 
@@ -284,9 +329,7 @@ impl Tool for ShellExec {
 /// 同一条命令工具的 process_id / stdin 参数承担
 async fn continue_process(pid: u64, stdin: Option<&str>, ctx: &ToolContext) -> ToolResult {
     let Some(proc) = ctx.resources.exec.get(pid) else {
-        return ToolResult::soft_error(format!(
-            "process_id {pid} 不存在（已结束或被清理）"
-        ));
+        return ToolResult::soft_error(format!("process_id {pid} 不存在（已结束或被清理）"));
     };
     match proc.write_stdin(stdin.unwrap_or("")).await {
         Ok(out) => ToolResult::ok(serde_json::to_string(&out).unwrap_or_default()),
@@ -351,6 +394,75 @@ mod tests {
         let text = format!("{out:?}");
         assert!(text.contains("command"), "错误要说清两种用法: {text}");
         assert!(text.contains("process_id"), "{text}");
+    }
+
+    /// 前台命令在等待期内完成：输出直接作为工具结果返回，不产生后台
+    /// 完成通知，也不留下长任务登记行。
+    #[tokio::test]
+    async fn quick_foreground_command_returns_without_duplicate_notice() {
+        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir(), None);
+        let mut notices = ctx.resources.tasks.take_receiver().await.unwrap();
+        let command = if cfg!(target_os = "windows") {
+            "Write-Output ok"
+        } else {
+            "echo ok"
+        };
+
+        let out = ShellExec
+            .execute(
+                serde_json::json!({
+                    "command": command,
+                    "description": "验证前台返回",
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!out.is_error(), "{out:?}");
+        assert!(out.content.contains("ok"), "{out:?}");
+        assert!(notices.try_recv().is_err(), "等待期内完成不应再发通知");
+        let tasks = ctx
+            .resources
+            .tasks
+            .list_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id);
+        assert!(tasks.is_empty(), "快速前台命令不应留下长任务登记行");
+    }
+
+    /// 超过前台等待期时不杀命令、不重启命令，而是把同一任务转成后台句柄。
+    #[tokio::test]
+    async fn slow_foreground_command_moves_to_background() {
+        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir(), None);
+        let command = if cfg!(target_os = "windows") {
+            "Start-Sleep -Seconds 15"
+        } else {
+            "sleep 15"
+        };
+
+        let out = ShellExec
+            .execute(
+                serde_json::json!({
+                    "command": command,
+                    "description": "验证自动转后台",
+                    "timeout_secs": 0,
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(!out.is_error(), "{out:?}");
+        assert!(out.content.contains("moved to background task"), "{out:?}");
+        let tasks = ctx
+            .resources
+            .tasks
+            .list_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id);
+        assert_eq!(tasks.len(), 1, "自动转后台应复用同一个任务登记行");
+        let task = &tasks[0];
+        assert_eq!(task.kind, crate::agent::tasks::TaskKind::BackgroundCommand);
+        assert!(!task.status.is_terminal(), "长命令应继续运行");
+
+        if let Some(stop) = &task.stop {
+            stop.stop().await;
+        }
     }
 
     /// Windows 包装命令必须以「退出码归一」收尾：PowerShell 在管道被

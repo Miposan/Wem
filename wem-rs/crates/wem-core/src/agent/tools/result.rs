@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub enum Outcome {
     /// 工具没干成：参数错、内部异常——计入连续失败保护
     Fault,
-    /// 被拦下：权限拒绝、不在白名单、审批被拒。给模型标红，
+    /// 被拦下：权限拒绝、不在当前可用集合、审批被拒。给模型标红，
     /// 但不计入连续失败（用户把关是正常路径，不是模型出错）
     Denied,
     /// 工具干完了，结果可能不好（命令退出码非零、文件没找到、网络失败）——不计入
@@ -55,7 +55,7 @@ impl ToolResult {
     pub fn error(content: impl Into<String>) -> Self {
         Self { content: content.into(), images: Vec::new(), outcome: Outcome::Fault }
     }
-    /// 被拦下（权限拒绝、不在白名单、审批被拒）——标红但不计入连续失败
+    /// 被拦下（权限拒绝、不在当前可用集合、审批被拒）——标红但不计入连续失败
     pub fn denied(content: impl Into<String>) -> Self {
         Self { content: content.into(), images: Vec::new(), outcome: Outcome::Denied }
     }

@@ -112,10 +112,10 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [07-agent-tools/01-architecture.md](07-agent-tools/01-architecture.md) | 工具系统架构：全景与工具面、一次调用的四道、长任务与结果回流 | 已实施（工具来源动态刷新未实施） |
+| [07-agent-tools/01-architecture.md](07-agent-tools/01-architecture.md) | 工具系统总览：AI 会用到什么工具、工具池与 Agent 可用工具、声明、执行、长任务、运行时安装与卸载 | 已实施（工具来源动态刷新未实施） |
 | [07-agent-tools/02-code-editing.md](07-agent-tools/02-code-editing.md) | 代码编辑策略：改动怎么做才算稳 | 定稿 |
 | [07-agent-tools/03-sandbox.md](07-agent-tools/03-sandbox.md) | 沙箱设计（独立立项，不在当前批次） | 草案 |
-| [07-agent-tools/04-tools-and-permissions.md](07-agent-tools/04-tools-and-permissions.md) | 工具清单、权限判定链、干预面（hook、审批） | 实施蓝图 |
+| [07-agent-tools/04-tools-and-permissions.md](07-agent-tools/04-tools-and-permissions.md) | 权限规则、判定顺序、危险路径与命令、审批和 Hook 的实际接入范围 | 已实施（PreToolUse Ask 未接通） |
 | [07-agent-tools/05-edit-trust.md](07-agent-tools/05-edit-trust.md) | 编辑信任：改动前的守卫、可撤销的快照、改动后的审查 | 守卫与撤销已实施 |
 | [07-agent-tools/06-tool-plugins.md](07-agent-tools/06-tool-plugins.md) | Agent 工具插件化：Provider、来源与 generation、MCP 扩展、manifest、权限与执行契约 | 设计稿（来源化第一阶段已实施） |
 

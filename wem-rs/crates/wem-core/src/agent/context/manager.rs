@@ -10,9 +10,9 @@ use wem_protocol::context::{CompactStatus, ContextPolicy};
 use wem_protocol::message::Message;
 use wem_protocol::session::{AgentConfig, MessageSource, UserContext};
 
-use crate::agent::provider::{Provider, ToolDef};
+use crate::agent::provider::Provider;
 use crate::agent::runtime::loop_runner::PersistFn;
-use crate::agent::tools::ToolRegistry;
+use crate::agent::tools::{AgentToolSet, ToolRegistry, ToolRole};
 
 use super::compact::{self, CompactOutcome};
 use super::usage::{UsageSnapshot, UsageState};
@@ -22,10 +22,12 @@ use super::{EnvironmentSnapshot, pipeline};
 pub struct AssembleRequest {
     /// 用户上下文（打开的文档 / IDE 集成状态；环境层的文档来源）
     pub user_context: UserContext,
-    /// agent 能力（工具白名单 → tool_defs；policy 覆盖）
+    /// agent 配置（含工具筛选策略和 prompt 覆盖）
     pub agent_config: AgentConfig,
-    /// 工具注册表（tool_defs 生成 + 预算计量）
+    /// 进程级工具箱，本 Step 从这里解析出 AgentToolSet
     pub tools: Arc<ToolRegistry>,
+    /// 当前 agent 的工具角色，用于解析本 Step 的 AgentToolSet
+    pub tool_role: ToolRole,
     /// 摘要压缩用的 provider（按会话当前模型路由）。None = 模型未注册：
     /// 跳过压缩，其余照常组装——上下文组装本身不依赖 provider
     pub provider: Option<Arc<dyn Provider>>,
@@ -34,16 +36,15 @@ pub struct AssembleRequest {
 }
 
 /// 组装产物：本次行动发给 LLM 的上下文。只装给模型的东西（system /
-/// messages / tool_defs）——计量快照与压缩警告位不在这里：前者按需从
+/// messages / tool_set）——计量快照与压缩警告位不在这里：前者按需从
 /// snapshot() 取，后者由 take_compact_stalled() 取走。
 /// Clone：容灾切备选模型时复用同一份组装产物（不重新组装）
 #[derive(Clone)]
 pub struct AssembledContext {
     pub system: String,
     pub messages: Vec<wem_protocol::message::ContextMessage>,
-    pub tool_defs: Vec<ToolDef>,
-    /// 组装时的工具注册表 generation。后续接入动态工具面时以此校验集合未漂移。
-    pub tool_generation: u64,
+    /// 本 Step 冻结的工具集：声明和执行共用同一份。
+    pub tool_set: AgentToolSet,
 }
 
 /// 后台压缩的状态（v2：后台预备 + step 边界替换；全部内存态，不持久化——

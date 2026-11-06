@@ -51,7 +51,7 @@ use wem_protocol::event::{AgentEvent, Phase, RunState};
 use super::tool_executor::ToolCallOutcome;
 use crate::agent::sessions::events::SessionEvent;
 use crate::agent::sessions::{MAIN_ACTOR, USER_ACTOR};
-use crate::agent::tools::{ToolRegistry, ToolResult};
+use crate::agent::tools::{ToolRegistry, ToolResult, ToolRole};
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
 pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
@@ -112,8 +112,8 @@ pub(crate) struct PendingToolCall {
 }
 
 /// 一次模型调用的完整输入（step 级定格快照）。
-/// 装本 Turn 已解析的 Provider 与本 Step 的上下文。工具执行要的（工作目录、白名单）
-/// 由执行侧从 runtime 现取，不搭这趟车
+/// 装本 Turn 已解析的 Provider 与本 Step 的上下文。工作目录仍由执行侧从
+/// runtime 现取；工具集合随上下文冻结，声明与执行共用同一份
 struct StepInput {
     // 怎么调（本步定格）
     model: String,
@@ -121,7 +121,7 @@ struct StepInput {
     provider: Option<Arc<dyn crate::agent::provider::Provider>>,
 
     /// 给模型什么：ContextManager 的组装产物整体收进来（system + messages
-    /// + tool_defs）。不拆成散件——上下文是一件事，拆分等于重复一遍组装
+    /// + AgentToolSet）。不拆成散件——上下文是一件事，拆分等于重复一遍组装
     context: crate::agent::context::AssembledContext,
 }
 
@@ -657,7 +657,9 @@ impl AgentLoop {
                     });
                 }
             }
-            let executed = self.execute_tools(&runnable, &session_id).await;
+            let executed = self
+                .execute_tools(&runnable, &session_id, &input.context.tool_set)
+                .await;
             results.extend(executed);
             // 并发执行的结果按完成先后返回，顺序是乱的；Anthropic 系协议
             // 要求结果必须按调用的原始顺序排列，乱了端点直接拒绝请求。
@@ -741,6 +743,11 @@ impl AgentLoop {
                 user_context,
                 agent_config: agent_config.clone(),
                 tools: self.tools.clone(),
+                tool_role: if self.agent_id.is_some() {
+                    ToolRole::SubAgent
+                } else {
+                    ToolRole::Main
+                },
                 provider: provider.clone(),
                 persist: self.persist_fn.clone(),
             })
@@ -824,12 +831,12 @@ impl AgentLoop {
             ))
         })?;
         // 上下文**借用**组装产物（ContextManager 是唯一出口）。此前这里整份
-        // clone 一遍 system/messages/tool_defs，重试闭包里每次尝试再 clone
+        // clone 一遍 system/messages/工具声明，重试闭包里每次尝试再 clone
         // 一遍——一份几百 KB 的上下文每步白拷两三遍。provider.stream 收的是
         // 引用，闭包捕获引用即可（返回的 stream 是 'static，借用不外逃）
         let system = &input.context.system;
         let messages = &input.context.messages;
-        let tool_defs = &input.context.tool_defs;
+        let tool_defs = input.context.tool_set.defs();
         // 建立 + 读流：
         // - 建立失败：可重试错误按策略重试；超长错误上抛给 run 层兜底恢复
         // - 流中断且尚无产出：整请求重试（对用户无感）

@@ -1,9 +1,8 @@
 //! PermissionEngine — 权限引擎实现
 //!
-//! 判定链（check 方法，顺序是不变量——任何一步只能收紧成询问或拒绝，
-//! 没有哪一步能「放行并跳过后面的规则」）：
-//! 工具 Forbid → deny 规则 → ask 规则 → 危险路径 → allow 规则命中则跳过
-//! 工具 Confirm → 工具 Confirm → 放行
+//! 判定链（check 方法，顺序是不变量）：
+//! 合并风险结论中的 Forbid → deny → Session allow → ask → 危险路径 →
+//! 合并风险结论中的 Confirm → 默认放行。
 //!
 
 use std::path::{Path, PathBuf};
@@ -12,19 +11,32 @@ use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason, RuleU
 use wem_protocol::permission::{Behavior, PermissionRule, RuleSource, RuleValue};
 
 use super::config::{LoadedRule, PermissionConfig, global_config_path, project_config_path};
+use super::danger::confirm_for;
 use super::rule::{command_matches, path_matches};
 use super::safety::check_path_safety;
-use crate::agent::tools::ToolVerdict;
+use super::verdict::ToolVerdict;
 
-/// 一次工具调用的判定输入（由 loop_runner 从 ToolEntry 的能力面提取）
-pub struct ToolCall<'a> {
+/// 检查引擎的输入事实。执行器负责提取，权限引擎负责解释和裁决。
+pub struct ToolFacts<'a> {
     pub name: &'a str,
     /// 要碰的路径（FsTool::path_targets，已按会话工作目录解析为绝对路径）
     pub paths: &'a [PathBuf],
     /// 要跑的命令（ShellTool::command_target）
     pub command: Option<&'a str>,
-    /// 工具自检（ShellTool::verdict：Forbid 在链首定案，Confirm 在链尾询问）
-    pub verdict: Option<ToolVerdict>,
+    /// 外部来源给出的风险提示；只能收紧，不能放宽规则
+    pub provider_verdict: Option<ToolVerdict>,
+}
+
+/// 合并动态命令识别与来源提示。Forbid 是最保守结论；同档时动态命令
+/// 识别优先，因为它绑定本次调用的具体参数。
+fn combined_verdict(call: &ToolFacts<'_>) -> Option<ToolVerdict> {
+    let command_verdict = call.command.and_then(confirm_for);
+    let provider_verdict = call.provider_verdict.clone();
+    if matches!(provider_verdict, Some(ToolVerdict::Forbid { .. })) {
+        provider_verdict
+    } else {
+        command_verdict.or(provider_verdict)
+    }
 }
 
 // ─── RuleSet ───────────────────────────────────────────────────
@@ -71,7 +83,7 @@ impl<'a> RuleMatcher<'a> {
 }
 
 /// 规则集 — deny / ask / allow 三组。
-/// allow 组豁免工具自检的 Confirm 档（「以后都允许」落的规则），
+/// allow 组豁免合并风险结论中的 Confirm 档（「以后都允许」落的规则），
 /// 不豁免 deny、ask 规则和危险路径。组内按 source 优先级降序（Session 在前）。
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RuleSet {
@@ -159,7 +171,7 @@ impl RuleSet {
 // ─── PermissionEngine ──────────────────────────────────────────
 
 /// 权限引擎 — 持有模式与规则集（bypass 模型：deny/ask 黑名单 + 危险路径拦截 +
-/// allow 组豁免工具自检的 Confirm 档）
+/// allow 组豁免合并风险结论中的 Confirm 档）
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PermissionEngine {
     rules: RuleSet,
@@ -193,7 +205,7 @@ impl PermissionEngine {
     }
 
     /// 核心决策入口。链序见模块注释；每一步只能收紧，没有「放行并跳过」。
-    pub fn check(&mut self, call: &ToolCall<'_>) -> Decision {
+    pub fn check(&mut self, call: &ToolFacts<'_>) -> Decision {
         let matcher = RuleMatcher {
             tool_name: call.name,
             // 多路径时规则匹配用第一条（规则匹配关心的是「哪个工具碰哪个东西」；
@@ -201,9 +213,10 @@ impl PermissionEngine {
             path: call.paths.first().map(PathBuf::as_path),
             command: call.command,
         };
+        let verdict = combined_verdict(call);
 
         // 1. 工具 Forbid：硬阻断，任何规则豁免不了
-        if let Some(ToolVerdict::Forbid { reason }) = &call.verdict {
+        if let Some(ToolVerdict::Forbid { reason }) = &verdict {
             return Decision::Deny {
                 message: reason.clone(),
                 reason: DecisionReason::Default,
@@ -263,7 +276,7 @@ impl PermissionEngine {
         }
 
         // 6-7. 工具 Confirm：allow 规则命中其豁免键则跳过，否则询问
-        if let Some(ToolVerdict::Confirm { reason, allow_key }) = &call.verdict {
+        if let Some(ToolVerdict::Confirm { reason, allow_key }) = &verdict {
             let allow_rule = PermissionRule {
                 source: RuleSource::Session, // 占位：匹配只看 value
                 behavior: Behavior::Allow,
@@ -382,21 +395,21 @@ mod tests {
         assert_eq!(rules[3].behavior, Behavior::Allow); // allow 组最后
     }
 
-    fn call_read(paths: &[PathBuf]) -> ToolCall<'_> {
-        ToolCall {
+    fn call_read(paths: &[PathBuf]) -> ToolFacts<'_> {
+        ToolFacts {
             name: "file_read",
             paths,
             command: None,
-            verdict: None,
+            provider_verdict: None,
         }
     }
 
-    fn call_bash(cmd: &str, verdict: Option<ToolVerdict>) -> ToolCall<'_> {
-        ToolCall {
+    fn call_bash(cmd: &str, provider_verdict: Option<ToolVerdict>) -> ToolFacts<'_> {
+        ToolFacts {
             name: "shell_exec",
             paths: &[],
             command: Some(cmd),
-            verdict,
+            provider_verdict,
         }
     }
 
@@ -440,6 +453,38 @@ mod tests {
             eng.check(&call_bash("anything", v)),
             Decision::Deny { .. }
         ));
+    }
+
+    #[test]
+    fn command_danger_is_assessed_by_permission_engine() {
+        let mut eng = PermissionEngine::with_config(RuleSet::default());
+        let decision = eng.check(&call_bash("git push --force origin main", None));
+        let Decision::Ask { suggestions, .. } = decision else {
+            panic!("危险命令应由引擎识别并询问: {decision:?}");
+        };
+        assert_eq!(suggestions.len(), 1);
+    }
+
+    #[test]
+    fn provider_forbid_wins_over_command_confirm() {
+        let mut eng = PermissionEngine::with_config(RuleSet::default());
+        let provider_verdict = Some(ToolVerdict::Forbid {
+            reason: "来源声明该操作禁止".into(),
+        });
+        let decision = eng.check(&call_bash("git push --force origin main", provider_verdict));
+        assert!(matches!(decision, Decision::Deny { .. }));
+    }
+
+    #[test]
+    fn provider_confirm_asks_for_tool_without_command_fact() {
+        let mut eng = PermissionEngine::with_config(RuleSet::default());
+        let facts = ToolFacts {
+            name: "mcp__github__delete_issue",
+            paths: &[],
+            command: None,
+            provider_verdict: confirm("issue:12"),
+        };
+        assert!(matches!(eng.check(&facts), Decision::Ask { .. }));
     }
 
     #[test]

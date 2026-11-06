@@ -226,11 +226,13 @@ impl Tool for McpTool {
 impl McpTool {
     /// 静态判定：destructiveHint 只用于收严——对方声明
     /// destructive 就调用前问用户；readOnlyHint 不用于放宽。注册时读一次
-    pub fn verdict(&self) -> Option<super::ToolVerdict> {
-        self.info.destructive.then(|| super::ToolVerdict::Confirm {
-            reason: "MCP 工具自声明为破坏性操作（destructiveHint）".to_string(),
-            allow_key: format!("{}:*", self.prefixed_name),
-        })
+    pub fn verdict(&self) -> Option<crate::agent::permission::ToolVerdict> {
+        self.info
+            .destructive
+            .then(|| crate::agent::permission::ToolVerdict::Confirm {
+                reason: "MCP 工具自声明为破坏性操作（destructiveHint）".to_string(),
+                allow_key: format!("{}:*", self.prefixed_name),
+            })
     }
 }
 

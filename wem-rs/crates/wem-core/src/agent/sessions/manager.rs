@@ -142,14 +142,7 @@ impl SessionManager {
         // 全局助手：归属 NULL（不进项目列表），锚点强制 ~/.wem/workspace
         //（首次创建即落盘；请求方传的 working_dir 对助手无意义，忽略）
         let mut config = config;
-        // 工具面走统一裁剪（tools::tool_surface）：显式列表对齐注册表并去重，
-        // 未指定即全部——「这个 agent 能看到哪些工具」只有一个答案
-        let all = self.exec.tools.all_names();
-        config.allowed_tools = crate::agent::tools::tool_surface::effective_tools(
-            crate::agent::tools::tool_surface::ToolRole::Main,
-            &config.allowed_tools,
-            &all,
-        );
+        // allowed_tools 保留为筛选策略；每个 Step 再与工具箱解析成 AgentToolSet。
         if config.is_global {
             let ws = wem_protocol::project::assistant_workspace();
             let _ = std::fs::create_dir_all(&ws);
@@ -792,6 +785,19 @@ mod tests {
         let proj_rt = mgr.get_runtime(&proj).unwrap();
         let pr = proj_rt.lock().await;
         assert!(!pr.config.working_dir.as_os_str().is_empty());
+    }
+
+    #[tokio::test]
+    async fn session_keeps_tool_policy_without_materializing_the_registry() {
+        let mgr = SessionManager::new();
+        let expected = vec!["file_read".to_string(), "not_installed_yet".to_string()];
+        let id = mgr.create_session(AgentConfig {
+            allowed_tools: expected.clone(),
+            ..Default::default()
+        });
+
+        let runtime = mgr.get_runtime(&id).unwrap();
+        assert_eq!(runtime.lock().await.config.allowed_tools, expected);
     }
 
     /// 排队投递：忙时 start_chat 入队（不拒绝）；abort 清「并入当前轮」的、

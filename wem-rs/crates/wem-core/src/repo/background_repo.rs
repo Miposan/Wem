@@ -82,6 +82,19 @@ pub fn delete_by_session(db: &Db, session_id: &str) {
     }
 }
 
+/// 删除多条已被内存登记表淘汰的终态行。
+pub fn delete_many(db: &Db, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let conn = crate::repo::init::lock_db(db);
+    for id in ids {
+        if let Err(e) = conn.execute("DELETE FROM background_tasks WHERE id = ?1", params![id]) {
+            tracing::warn!("后台任务登记淘汰失败: {e}");
+        }
+    }
+}
+
 /// 按会话查登记行（编队枚举：Session::roster 用），启动时间倒序
 pub fn list_by_session(db: &Db, session_id: &str) -> Vec<BackgroundTaskRow> {
     let conn = crate::repo::init::lock_db(db);
@@ -128,9 +141,30 @@ mod tests {
     #[test]
     fn insert_settle_list_roundtrip() {
         let db = mem_db();
-        insert_running(&db, "t1", "s1", "main", "cargo build", "2026-09-23T10:00:00");
-        insert_running(&db, "t2", "s1", "sub-1", "cargo test", "2026-09-23T10:01:00");
-        insert_running(&db, "t3", "s2", "main", "other session", "2026-09-23T10:02:00");
+        insert_running(
+            &db,
+            "t1",
+            "s1",
+            "main",
+            "cargo build",
+            "2026-09-23T10:00:00",
+        );
+        insert_running(
+            &db,
+            "t2",
+            "s1",
+            "sub-1",
+            "cargo test",
+            "2026-09-23T10:01:00",
+        );
+        insert_running(
+            &db,
+            "t3",
+            "s2",
+            "main",
+            "other session",
+            "2026-09-23T10:02:00",
+        );
 
         settle(&db, "t1", "done", "exit 0", "2026-09-23T10:05:00");
 
@@ -146,7 +180,14 @@ mod tests {
     #[test]
     fn recover_marks_running_interrupted() {
         let db = mem_db();
-        insert_running(&db, "t1", "s1", "main", "cargo build", "2026-09-23T10:00:00");
+        insert_running(
+            &db,
+            "t1",
+            "s1",
+            "main",
+            "cargo build",
+            "2026-09-23T10:00:00",
+        );
         settle(&db, "t2", "done", "exit 0", "2026-09-23T10:01:00");
         // t2 没插入过（settle 落空）——先补一条 running 再落定，凑两条记录
         insert_running(&db, "t2", "s1", "main", "cargo test", "2026-09-23T10:00:30");

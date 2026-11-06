@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS background_tasks (
     origin_session  TEXT NOT NULL,             -- 归属会话（回流目标 / 编队枚举键）
     origin_agent    TEXT NOT NULL DEFAULT 'main', -- 发起后台命令的 agent
     summary         TEXT NOT NULL,             -- 用户可见摘要（bash = 命令串）
-    status          TEXT NOT NULL,             -- running / idle / hibernated / interrupted（池语义：非终态）
+    status          TEXT NOT NULL,             -- running / done / failed / cancelled / interrupted
     outcome_summary TEXT,                      -- 落定说明（输出尾部等）
     started_at      TEXT NOT NULL,             -- ISO 8601
     settled_at      TEXT                       -- ISO 8601

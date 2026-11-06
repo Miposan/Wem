@@ -21,6 +21,7 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
         user_context,
         agent_config,
         tools,
+        tool_role,
         provider,
         persist,
     } = req;
@@ -106,18 +107,16 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
     // system：静态模板（override 或默认结构）+ 项目说明书 + 初始环境段。
     // 说明书首个 step 加载一次（cm 内缓存），之后零 IO
     let project_doc = cm.project_doc(&agent_config.working_dir).await.to_string();
+    let tool_set =
+        crate::agent::tools::AgentToolSet::resolve(&tools, tool_role, &agent_config.allowed_tools);
     let system = super::system::assemble(
-        &agent_config.allowed_tools,
-        &tools,
+        &tool_set,
         &agent_config.working_dir,
         agent_config.system_prompt_override.as_deref(),
         &project_doc,
         &environment_section,
         agent_config.is_global,
     );
-
-    // 工具定义（能力随白名单；token 上与上下文同窗口结算）
-    let tool_defs = tools.tool_defs(&agent_config.allowed_tools);
 
     // ── ④ 计量：全量重估 + 分账；出口投影剥掉来源 ─────────────────
     cm.usage_state_reestimate(&viewed, &system);
@@ -131,8 +130,7 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
     AssembledContext {
         system,
         messages,
-        tool_defs,
-        tool_generation: tools.generation(),
+        tool_set,
     }
 }
 

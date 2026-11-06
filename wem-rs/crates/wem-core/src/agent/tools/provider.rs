@@ -1,7 +1,7 @@
 //! Tool Provider — 工具来源的安装面。
 //!
 //! Provider 不直接执行工具，也不绕过权限；它只把一个来源的工具集合装进
-//! ToolRegistry。执行仍走 ToolExecutor，权限仍走 PermissionEngine。
+//! ToolRegistry。执行仍走 AgentLoop 的统一工具执行链，权限仍走 PermissionEngine。
 
 use super::{ToolOrigin, ToolRegistry};
 

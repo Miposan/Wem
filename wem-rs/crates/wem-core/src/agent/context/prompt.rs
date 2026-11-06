@@ -48,7 +48,7 @@ pub(crate) fn assistant_rules_section() -> String {
         .to_string()
 }
 
-/// 工具指南段：白名单内各工具的 usage 说明
+/// 工具指南段：本 Step 可用工具的使用说明
 pub(crate) fn tools_section(guides: &[(&str, &str)]) -> String {
     let mut section = "## Available Tools\n".to_string();
     for (name, guide) in guides {

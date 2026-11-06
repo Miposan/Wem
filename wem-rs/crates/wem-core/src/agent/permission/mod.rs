@@ -4,7 +4,9 @@
 //! 对 Bypass 免疫。详见 engine 的 check 方法文档。
 //!
 //! 模块组织：
-//! - engine — PermissionEngine（决策引擎）+ ToolCall + RuleSet
+//! - engine — PermissionEngine（决策引擎）+ ToolFacts + RuleSet
+//! - verdict — Forbid / Confirm 风险结论
+//! - danger — 危险命令识别器
 //! - safety — 危险路径保护（bypass-immune）
 //! - rule — 规则解析与匹配
 //! - config — .wem/permissions.json 加载
@@ -13,11 +15,14 @@
 //! wem-protocol::permission，使用方直接从那里 import。
 
 pub mod config;
+pub mod danger;
 pub mod engine;
 pub mod rule;
 pub mod safety;
+pub mod verdict;
 
-pub use config::{global_config_path, home_dir, project_config_path, LoadedRule, PermissionConfig};
-pub use engine::{PermissionEngine, ToolCall};
+pub use config::{LoadedRule, PermissionConfig, global_config_path, home_dir, project_config_path};
+pub use engine::{PermissionEngine, ToolFacts};
 pub use rule::{command_matches, parse_rule, path_matches, rule_to_string};
 pub use safety::{check_path_safety, contains_path_traversal};
+pub use verdict::ToolVerdict;

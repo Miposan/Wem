@@ -33,9 +33,6 @@ use super::types::{
 };
 use super::{RosterEntry, SessionRoster};
 
-/// 派发类工具名——子 agent 的默认工具集里排除（树状不生图）
-use crate::agent::tools::tool_surface::{ToolRole, effective_tools};
-
 /// 成员登记表的一行。子 agent 池语义：持久执行体，待机 / 运行 / 休眠三态。
 /// 真休眠 = runtime 对象销毁（None），状态只留在 session_events 消息流；
 /// 唤醒时从流重放重新实例化
@@ -1128,19 +1125,24 @@ impl Session {
                 max
             ));
         }
-        // 工具集：显式指定用指定的；缺省继承主 agent。两条路都要剔除派发类
-        // ——树状不生图是不变量，不受显式指定影响
-        // 工具面走统一裁剪：显式指定对齐主 agent 的可用集，缺省继承；
-        // 子角色一律剔除派发工具（树状不生图是不变量）
-        let base = config.allowed_tools.clone();
-        config.allowed_tools = effective_tools(
-            ToolRole::SubAgent,
-            tools_override
-                .filter(|t| !t.is_empty())
-                .as_deref()
-                .unwrap_or(&base),
-            &base,
-        );
+        // 工具配置只保存筛选策略。显式列表只能缩窄主 agent 的可用范围；
+        // 缺省直接继承策略。子角色特有的排除项在每次 Step 组装时统一应用。
+        let inherited = config.allowed_tools.clone();
+        config.allowed_tools = match tools_override.filter(|tools| !tools.is_empty()) {
+            None => inherited,
+            Some(requested) if inherited.is_empty() => requested,
+            Some(requested) => {
+                let narrowed: Vec<String> = inherited
+                    .iter()
+                    .filter(|name| requested.iter().any(|item| item == *name))
+                    .cloned()
+                    .collect();
+                if narrowed.is_empty() {
+                    return Err("子 agent 的工具列表与主 agent 的可用范围没有交集".to_string());
+                }
+                narrowed
+            }
+        };
         // 专用 system prompt：身份段写明子 agent 职责，工具/环境段组装时自动追加
         config.system_prompt_override = Some(crate::agent::context::sub_agent_identity_section(
             MAIN_ACTOR, task,
@@ -1461,17 +1463,12 @@ impl Session {
                 max
             ));
         }
-        // 克隆主 runtime 状态，改身份成子 agent（id/parent/kind），
-        // 并剔除派发工具——树状不生图是不变量，fork 的子 agent 也不能再派
+        // 克隆主 runtime 状态，改身份成子 agent（id/parent/kind）。
+        // 工具筛选策略原样继承，子角色排除项由 Step 组装统一应用。
         let mut cp = main_runtime.lock().await.checkpoint().await;
         cp.id = agent_id.clone();
         cp.parent = Some(MAIN_ACTOR.to_string());
         cp.kind = AgentKind::Sub;
-        cp.config.allowed_tools = effective_tools(
-            ToolRole::SubAgent,
-            &cp.config.allowed_tools,
-            &cp.config.allowed_tools,
-        );
         // 子 agent 的执行端与主分流：自己的事件通道 + 子流 persist
         let (sub_tx, _) = broadcast::channel(256);
         self.exec
@@ -1622,7 +1619,7 @@ impl Session {
                 .sub_agents
                 .get(&agent_id)
                 .ok_or_else(|| format!("子 agent {agent_id} 不存在"))?;
-            entry.value().status.clone()
+            entry.value().status
         };
         use wem_protocol::session::DeliveryMode;
         // 统一入口投递：忙则入队等边界、空闲则起一轮。不再直插上下文——

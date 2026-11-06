@@ -4,7 +4,7 @@ Wem 的工具扩展要解决一个矛盾：内核必须稳定、可审计、可�
 
 这篇采用分层答案：
 
-> 工具声明统一进 `ToolRegistry`；工具执行归 Provider；外部扩展先走 MCP 进程；权限、命名和生命周期归内核。
+> 工具声明统一进 `ToolRegistry`；`ToolProvider` 只负责安装；所有执行仍走统一的工具执行链；外部扩展先走 MCP 进程。
 
 ## 一、先分清四种扩展
 
@@ -19,27 +19,27 @@ Agent 工具插件只解决“模型能调用一个新工具”。其它扩展�
 
 同一个包可以同时提供这四类扩展，但 manifest 里必须分开声明，内核也分开通用。
 
-## 二、三层 Provider
+## 二、三类工具来源
 
 ```mermaid
 flowchart TB
     model["Model Tool Call"] --> executor["Tool Executor"]
     executor --> permission["Permission Engine"]
     permission --> registry["Tool Registry<br/>origin + generation"]
-    registry --> builtin["Built-in Provider<br/>Rust tools"]
+    registry --> builtin["Built-in source<br/>Rust tools"]
     registry --> mcp["MCP Provider<br/>external process"]
-    registry --> future["受限 Provider<br/>WASM / future"]
+    registry --> future["受限来源<br/>WASM / future"]
 
     builtin --> core["Core capabilities<br/>fs / shell / tasks / ask"]
     mcp --> process["Plugin process"]
     future --> sandbox["Sandbox"]
 ```
 
-### Built-in Provider
+### 内置来源
 
 文件、搜索、补丁、shell、任务、ask_user 等内置工具继续编译进 `wem-core`。它们是可信代码，可以实现 `FsTool`、`ShellTool` 这类能力面，把路径和命令交给权限引擎。
 
-内置工具逻辑上是 Provider，物理上不需要动态加载。
+内置工具直接由 `ToolRegistry` 注册，不需要动态加载。
 
 ### MCP Provider
 
@@ -52,7 +52,7 @@ flowchart TB
 
 MCP 是进程边界。插件崩溃、阻塞或失控时，daemon 仍能继续服务。
 
-### 受限 Provider
+### 受限来源
 
 未来若需要纯计算、格式转换、小型本地工具，再引入 WASM。它解决沙箱内的 CPU 型扩展，不适合作为第一版通用插件运行时。
 
@@ -75,7 +75,7 @@ enum ToolOrigin {
 3. Agent 工具面按来源过滤；
 4. 历史审计知道当时调用的是哪个来源。
 
-注册表每次增删工具都会生成新的 `generation`。一个 Step 开始时捕获当前 generation；Step 内工具集不变，下一个 Step 才使用新集合。这样模型看到的工具声明和实际执行入口不会在同一步内漂移。
+注册表每次增删工具都会生成新的 `generation`。一个 Step 开始时把注册表和 Agent 筛选策略解析成 `AgentToolSet`；Step 内声明与执行都使用这份快照，下一个 Step 才重新解析。这样模型看到的工具声明和实际执行入口不会在同一步内漂移。
 
 ## 四、命名与版本
 
@@ -132,7 +132,7 @@ manifest 声明插件需要的能力：
 
 ### 调用判定
 
-具体调用仍进入 Permission Engine。MCP 的 `destructiveHint` 只能收严，不能放宽；`readOnlyHint` 不自动授予并发或免审批。外部系统写入、网络变更、敏感路径访问，默认询问。
+具体调用仍进入 Permission Engine。MCP 的 `destructiveHint` 只能收严，不能放宽；`readOnlyHint` 可以让工具进入并发批次，但不会免审批。外部系统写入、网络变更、敏感路径访问，默认询问。
 
 第三方插件不能直接拿到 `ToolContext`。它获得的是窄上下文和受控能力代理：
 
@@ -229,7 +229,7 @@ cancel token
 结果大小上限
 ```
 
-Provider 必须支持：
+插件运行时和对应 ToolProvider 必须支持：
 
 - 超时；
 - 取消；
@@ -245,17 +245,17 @@ Provider 必须支持：
 
 已实施：
 
-- `ToolEntry` 记录 `ToolOrigin`；
+- `ToolEntry` 记录 `ToolSource`，其中包含来源身份与外部风险提示；
 - 注册表维护来源清单与 generation；
 - 内置工具标记为 BuiltIn；
 - MCP 工具按 server 标记来源；
 - `ToolProvider` 提供来源安装面；
 - MCP Provider 通过该接口按 server 原子替换工具集；
-- `AssembledContext` 捕获组装时的工具 generation。
+- `AssembledContext.tool_set` 保存本 Step 的工具集与 generation。
 
-### 第二阶段：MCP Provider 化
+### 第二阶段：MCP 生命周期
 
-- `McpManager` 变成真正的 Tool Provider；
+- `McpToolProvider` 已提供来源安装面；
 - 支持健康检查、重连、重新发现；
 - 处理 `tools/list_changed`；
 - 工具集变更广播给客户端。

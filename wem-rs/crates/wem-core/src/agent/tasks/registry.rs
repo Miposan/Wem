@@ -430,6 +430,18 @@ impl TaskRegistry {
         removed
     }
 
+    /// 删除单个登记行。只用于“前台等待期内完成、从未成为后台任务”的
+    /// 短命令；长任务仍保留终态行供 task_output 和审计使用。
+    pub fn remove_task(&self, session_id: &str, task_id: &str) -> Option<Arc<TaskRecord>> {
+        let mut tasks = self.sessions.get_mut(session_id)?;
+        let idx = tasks.value().iter().position(|r| r.id == task_id)?;
+        let removed = Arc::clone(&tasks.value()[idx]);
+        tasks.value_mut().remove(idx);
+        drop(tasks);
+        self.announce(session_id);
+        Some(removed)
+    }
+
     /// 会话销毁：登记行全部清掉（daemon 长跑不积死行）
     pub fn remove_session(&self, session_id: &str) {
         self.sessions.remove(session_id);
