@@ -12,6 +12,7 @@ use async_trait::async_trait;
 
 use super::context::ToolContext;
 use super::result::ToolResult;
+use super::spec::ToolSpec;
 
 /// 所有 Agent 工具的基座。身份方法（name/description/input_schema）给模型看，
 /// summary 给人看（无默认实现，每个工具必须写），其余可选方法全部保守默认。
@@ -22,6 +23,17 @@ pub trait Tool: Send + Sync {
     fn input_schema(&self) -> serde_json::Value;
     fn prompt(&self) -> &str {
         ""
+    }
+
+    /// 统一模型可见规格。工具可覆盖以补充标题、摘要和标签；默认值由现有
+    /// 声明生成，保证所有内置、MCP 与插件 operation 使用同一格式。
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::from_parts(
+            self.name(),
+            self.description(),
+            self.input_schema(),
+            self.prompt(),
+        )
     }
 
     /// 给人看的界面摘要：这一次干了什么（如「读取 src/foo.rs（120 行）」）。
@@ -120,7 +132,7 @@ mod tests {
             let Some(entry) = registry.get(&name) else {
                 continue;
             };
-            let schema = &entry.def.input_schema;
+            let schema = &entry.spec.input_schema;
             for r in collect_refs(schema) {
                 let ptr = r.strip_prefix('#').unwrap_or(&r).to_string();
                 assert!(
@@ -141,7 +153,7 @@ mod tests {
             let Some(entry) = registry.get(&name) else {
                 continue;
             };
-            let refs = collect_refs(&entry.def.input_schema);
+            let refs = collect_refs(&entry.spec.input_schema);
             assert!(refs.is_empty(), "工具 {name} 仍在发引用: {refs:?}");
         }
     }
@@ -152,7 +164,7 @@ mod tests {
     fn nested_args_are_inlined_into_the_schema() {
         let registry = ToolRegistry::new();
         let entry = registry.get("ask_user").expect("ask_user 应在注册表里");
-        let schema = &entry.def.input_schema;
+        let schema = &entry.spec.input_schema;
         let item = schema
             .pointer("/properties/questions/items")
             .expect("questions 的元素 schema 应在同一份文档里");

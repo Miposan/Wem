@@ -38,7 +38,10 @@ pub fn insert_running(
     let sql = "INSERT INTO agents (id, origin_session, parent, name, summary, status, started_at)
                VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6)
                ON CONFLICT(id) DO NOTHING";
-    if let Err(e) = conn.execute(sql, params![id, origin_session, parent, name, summary, started_at]) {
+    if let Err(e) = conn.execute(
+        sql,
+        params![id, origin_session, parent, name, summary, started_at],
+    ) {
         tracing::warn!("子 agent 登记失败: {e}");
     }
 }
@@ -78,7 +81,7 @@ pub fn list_by_session(db: &Db, session_id: &str) -> Vec<AgentRow> {
     rows.map(|r| r.flatten().collect()).unwrap_or_default()
 }
 
-/// 按 id 查单行（cancel_agent 校验归属用）
+/// 按 id 查单行（task_terminate 校验归属用）
 pub fn get(db: &Db, id: &str) -> Option<AgentRow> {
     let conn = crate::repo::init::lock_db(db);
     let mut stmt = conn
@@ -123,14 +126,16 @@ pub fn recover_interrupted(db: &Db) -> usize {
     }
 }
 
-
 // 子 agent 的执行流不在此模块——它走 session_events（session_id = agent_id），
 // 读取用 session_repo::tail_events / load_events / derive_messages。这里只管登记。
 
 /// 会话销毁时连带删除该会话全部子 agent 的登记（执行流随 session_events 删除）
 pub fn delete_by_session(db: &Db, session_id: &str) {
     let conn = crate::repo::init::lock_db(db);
-    if let Err(e) = conn.execute("DELETE FROM agents WHERE origin_session = ?1", params![session_id]) {
+    if let Err(e) = conn.execute(
+        "DELETE FROM agents WHERE origin_session = ?1",
+        params![session_id],
+    ) {
         tracing::warn!("删除子 agent 登记失败: {e}");
     }
 }
@@ -174,7 +179,10 @@ mod tests {
 
         assert_eq!(recover_interrupted(&db), 1);
         let rows = list_by_session(&db, "s1");
-        assert_eq!(rows.iter().find(|r| r.id == "a1").unwrap().status, "interrupted");
+        assert_eq!(
+            rows.iter().find(|r| r.id == "a1").unwrap().status,
+            "interrupted"
+        );
         assert_eq!(rows.iter().find(|r| r.id == "a2").unwrap().status, "idle");
     }
 }

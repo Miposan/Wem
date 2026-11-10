@@ -12,7 +12,37 @@ flowchart LR
     safety --> decision["Allow / Ask / Deny"]
 ```
 
-## 一、规则来源
+## 一、App 状态不改变权限
+
+`app_list` 和 `app_get` 是两个只读 operation。它们可以告诉模型：
+
+```text
+有哪些 App
+某个 App 当前是否 Ready / NeedsConfig
+有哪些 operation
+某个 operation 为什么不可用
+```
+
+但它们不提供任何裁决权：
+
+```text
+App 出现在目录中 ≠ 授权
+operation 被列出 ≠ 当前 Step 已声明
+operation available = true ≠ 本次允许执行
+```
+
+真正执行仍要走完整链条：
+
+```text
+AgentToolSet 成员判断
+参数校验
+ToolFacts 收集
+PermissionEngine::check
+审批
+```
+
+App 状态只解释能力面，权限系统仍只认工具名、路径、命令和来源风险事实。
+## 二、规则来源
 
 权限规则分成三层：
 
@@ -53,7 +83,7 @@ shell_exec(git push:*)
 
 同一组规则按 `Session > Project > Global` 的优先级匹配。
 
-## 二、一次权限判定
+## 三、一次权限判定
 
 `PermissionEngine::check` 接收：
 
@@ -82,7 +112,7 @@ Session allow 位于 ask 和危险路径之前。用户对某条具体命令或�
 
 多路径调用会逐条检查危险路径。规则匹配取第一条路径，危险路径检查和实际执行仍覆盖全部目标路径。
 
-## 三、危险路径
+## 四、危险路径
 
 危险路径检查不依赖普通规则，即使没有 deny/ask 规则，命中也会进入审批。
 
@@ -132,7 +162,7 @@ id_ecdsa*
 
 路径比较会同时检查原始路径和解析符号链接后的路径。Windows 还拦截 UNC、长路径前缀、备用数据流、8.3 短名、尾点空格和 DOS 设备名等绕过形式。
 
-## 四、危险命令
+## 五、危险命令
 
 `PermissionEngine` 从 `ToolFacts.command` 取得命令，并在内部调用危险命令识别。当前识别这些形态：
 
@@ -156,7 +186,7 @@ id_ecdsa*
 
 真正的硬边界仍由 deny 规则、危险路径和后续 OS 沙箱承担。
 
-## 五、审批
+## 六、审批
 
 权限引擎返回 `Ask` 后，AgentRuntime：
 
@@ -176,7 +206,7 @@ id_ecdsa*
 
 审批等待最长 120 秒。取消、超时或通道关闭都按拒绝处理。
 
-## 六、Hook
+## 七、Hook
 
 Hook 在固定生命周期点运行用户脚本。当前事件有：
 
@@ -259,7 +289,7 @@ stdout 可以是普通文本，也可以是 JSON：
 - `Block` 要求 Agent 继续；
 - 连续拒绝最多 3 次，第 4 次强制结束。
 
-## 七、权限与工具职责
+## 八、权限与工具职责
 
 工具负责如实交出路径和命令：
 

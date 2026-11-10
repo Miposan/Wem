@@ -28,7 +28,7 @@ pub(crate) fn sub_agent_identity_section(parent: &str, task_summary: &str) -> St
          - Execute the task autonomously with the tools available to you.\n\
          - Your final message is returned to the dispatching agent as the result. \
            Make it a direct, structured answer — no greetings, no user-facing pleasantries.\n\
-         - Use send_to_agent(target_id=\"main\") to ask a blocking question when genuinely \
+         - Use send_to_main to ask a blocking question when genuinely \
            stuck, or to announce the task is finished; otherwise finish and return the result."
     )
 }
@@ -91,7 +91,7 @@ pub(crate) fn sub_agent_rules_section() -> String {
      - Read before write — always read a file before editing it.\n\
      - Minimal edits — change only what the task needs.\n\
      - Verify your changes with the project's check command before finishing; report the result honestly.\n\
-     - Destructive operations: stop and ask the dispatching agent via send_to_agent before proceeding.\n\
+     - Destructive operations: stop and ask the dispatching agent via send_to_main before proceeding.\n\
      - Keep your final message structured (what you did, findings, open points) — it is returned as the result."
         .to_string()
 }

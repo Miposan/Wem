@@ -63,14 +63,14 @@ impl DaemonApi for MemoryDaemon {
             .ok_or_else(|| "会话不存在".to_string())
     }
 
-    async fn send_to_agent(
+    async fn send_to_sub_agent(
         &self,
         session_id: &str,
         agent_id: &str,
         message: &str,
     ) -> Result<(), String> {
         self.runtime
-            .send_to_agent(session_id, agent_id, message)
+            .send_to_sub_agent(session_id, agent_id, message)
             .await
     }
 

@@ -23,39 +23,46 @@ flowchart TB
 
 文档按**依赖方向**排，一组只用到它前面各组：读每一组时，它站的东西都已经讲过了。所以顺序是递进的，不是按重要性排的。
 
-最早的三组是地基：**协议**是两边的类型契约，**模型接入**是「怎么跟模型说话」，**会话与存储层**是「对话存在哪」。地基铺完，才进内核。
+最早的几组是地基：**协议**是两边的类型契约，**模型接入**是「怎么跟模型说话」，**会话**是对话的所有权边界，**上下文管理**决定这一步发给模型什么，**存储层**说明事实落在哪里。地基铺完，才进内核。
 
 ```mermaid
 flowchart TB
     o["01 总览<br/>先知道 Wem 是什么、长什么样"] --> p["02 协议<br/>两边的契约：装什么、怎么说话"]
     p --> prov["03 模型接入<br/>怎么问模型：三家方言 → 一种事件"]
-    prov --> sess["04 会话 · 05 存储层<br/>对话怎么存、存在盘上长什么样"]
-    sess --> core
+    prov --> sess["04 会话<br/>对话的所有权与生命周期"]
+    sess --> ctx["05 上下文管理<br/>这一步发给模型什么"]
+    ctx --> store["06 存储层<br/>事实怎么落盘"]
+    store --> core
     subgraph core["内核（core）"]
         direction LR
-        k["06 agent 内核"]
-        t["07 工具系统"]
-        kn["08 知识库"]
+        k["07 agent 内核"]
+        t["08 工具系统"]
+        sa["09 子 Agent"]
+        kn["10 知识库"]
     end
-    core --> d["09 daemon<br/>把内核立成一个常驻服务"]
-    d --> c["10 客户端<br/>TUI / 网页 / VSCode 三个界面"]
-    c --> r["11 路线图<br/>还要做什么"]
-    c --> n["12 调查笔记<br/>设计时的调研与权衡记录"]
+    core --> d["11 daemon<br/>把内核立成一个常驻服务"]
+    d --> c["12 客户端<br/>TUI / 网页 / VSCode 三个界面"]
+    c --> r["13 路线图<br/>还要做什么"]
+    c --> n["14 调查笔记<br/>设计时的调研与权衡记录"]
 ```
 
 ## 从头读一遍
 
-想把整个系统串起来，按这个顺序读就够了：**01 → 02 → 03 → 04 → 05 → 06 → 09 → 10**。
+想把整个系统串起来，按这个顺序读就够了：**01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 11 → 12**。
 
 - 01 讲清「是什么、形状如何」，以及 agent 这套框架由哪几块组成；
 - 02 讲「契约里有什么、三端怎么跟内核说话」；
 - 03 讲怎么问模型：三家协议各自长什么样，以及我们怎么把它们收成一种事件；
-- 04、05 讲对话怎么存、存在盘上长什么样；
-- 06 讲内核的核心：一轮对话怎么跑，以及它周边的上下文、失败路径、行为框架；
-- 09 讲内核怎么变成服务；
-- 10 讲三个界面各自怎么工作。
+- 04 讲会话对象和历史边界；
+- 05 讲上下文怎么组装、压缩和计量；
+- 06 讲事件日志和落盘恢复；
+- 07 讲内核的核心：一轮对话怎么跑，以及它周边的失败路径和行为框架；
+- 08 讲 Agent 能调用什么，App 与 operation 怎么组织；
+- 09 讲子 Agent 怎么出生、休眠、唤醒、通信和恢复；
+- 11 讲内核怎么变成服务；
+- 12 讲三个界面各自怎么工作。
 
-想看得更细（工具、知识库、存储表结构），再进 07、08 和 05。
+想看得更细（工具、子 Agent、知识库、存储表结构），再进 08、09、10 和 06。
 
 ## 全部文档
 
@@ -87,105 +94,115 @@ flowchart TB
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [04-session/01-session-design-research.md](04-session/01-session-design-research.md) | 其他 coding agent 的 session 与 agent 对象设计：Codex、Claude Code、zcode、Pi 的档案、运行现场、投影、会话树与子 agent 对比 | 调研 |
-| [04-session/02-session-model.md](04-session/02-session-model.md) | 会话的定位、对象模型、生命周期、环境与设置、历史与恢复、工具与后台任务、读侧投影 | 定稿 |
+| [04-session/02-session-model.md](04-session/02-session-model.md) | 会话的定位、对象模型、生命周期、环境与设置、历史与恢复、工具与后台对象、读侧投影 | 定稿 |
 | [04-session/03-message-model.md](04-session/03-message-model.md) | 两种消息（内部消息与上下文消息）、来源清单、投影规则、消息的旅程 | 设计稿 |
 | [04-session/04-rewind.md](04-session/04-rewind.md) | 对话回退：物理日志、有效历史、统一回退点、文件快照绑定、任务边界与客户端接口 | 已实施 |
 
-### 05 存储层
+### 05 上下文管理
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [05-storage/01-agent-event-log.md](05-storage/01-agent-event-log.md) | 会话历史与子 Agent 执行历史怎么从 Agent 事件日志重放、库里有哪些表、内核什么时候写、崩溃后怎么恢复 | 定稿 |
+| [05-context-management/01-context-manager.md](05-context-management/01-context-manager.md) | 上下文管理：组装、验证、压缩、计量，以及消息窗口与上下文投影的边界 | 定稿 |
 
-### 06 agent 内核
-
-| 文档 | 讲什么 | 状态 |
-|---|---|---|
-| [06-agent-runtime/01-architecture.md](06-agent-runtime/01-architecture.md) | 内核架构：核心类型怎么分、一轮对话的完整流程、取消、工具批次、消息入口与 fork | 实施蓝图 |
-| [06-agent-runtime/02-context-manager.md](06-agent-runtime/02-context-manager.md) | 上下文管理器：组装 / 验证 / 压缩 / 计量四件事合一个 | 定稿 |
-| [06-agent-runtime/03-background-execution.md](06-agent-runtime/03-background-execution.md) | 后台执行：子 agent 池和后台命令怎么生、怎么管、怎么把结果收回 | 已实施 |
-| [06-agent-runtime/04-resilience.md](06-agent-runtime/04-resilience.md) | 出错时的兜底：超窗、断流、崩溃、取消盲区 | 定稿（已实施） |
-| [06-agent-runtime/05-behavior.md](06-agent-runtime/05-behavior.md) | 行为框架：准则、验证闭环、项目说明书、提问工具、请求前缀 | 定稿（已实施） |
-| [06-agent-runtime/06-pending-messages.md](06-agent-runtime/06-pending-messages.md) | 待投递的消息：忙时输入的一条队列、两档投递时机、记账与崩溃恢复 | 已实施 |
-
-### 07 工具系统
+### 06 存储层
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [07-agent-tools/01-architecture.md](07-agent-tools/01-architecture.md) | 工具系统总览：AI 会用到什么工具、工具池与 Agent 可用工具、声明、执行、长任务、运行时安装与卸载 | 已实施（工具来源动态刷新未实施） |
-| [07-agent-tools/02-code-editing.md](07-agent-tools/02-code-editing.md) | 代码编辑策略：改动怎么做才算稳 | 定稿 |
-| [07-agent-tools/03-sandbox.md](07-agent-tools/03-sandbox.md) | 沙箱设计（独立立项，不在当前批次） | 草案 |
-| [07-agent-tools/04-tools-and-permissions.md](07-agent-tools/04-tools-and-permissions.md) | 权限规则、判定顺序、危险路径与命令、审批和 Hook 的实际接入范围 | 已实施（PreToolUse Ask 未接通） |
-| [07-agent-tools/05-edit-trust.md](07-agent-tools/05-edit-trust.md) | 编辑信任：改动前的守卫、可撤销的快照、改动后的审查 | 守卫与撤销已实施 |
-| [07-agent-tools/06-tool-plugins.md](07-agent-tools/06-tool-plugins.md) | Agent 工具插件化：Provider、来源与 generation、MCP 扩展、manifest、权限与执行契约 | 设计稿（来源化第一阶段已实施） |
+| [06-storage/01-agent-event-log.md](06-storage/01-agent-event-log.md) | 会话历史与子 Agent 执行历史怎么从 Agent 事件日志重放、库里有哪些表、内核什么时候写、崩溃后怎么恢复 | 定稿 |
 
-### 08 知识库
+### 07 agent 内核
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [08-knowledge/01-knowledge.md](08-knowledge/01-knowledge.md) | 知识库：块怎么存（平铺 + 派生树）、排序、SQLite 权威 + 可选 CRDT 同步 | 定稿 |
+| [07-agent-runtime/01-architecture.md](07-agent-runtime/01-architecture.md) | 内核架构：核心类型怎么分、一轮对话的完整流程、取消、工具批次、消息入口与 fork | 实施蓝图 |
+| [07-agent-runtime/02-resilience.md](07-agent-runtime/02-resilience.md) | 出错时的兜底：超窗、断流、崩溃、取消盲区 | 定稿（已实施） |
+| [07-agent-runtime/03-behavior.md](07-agent-runtime/03-behavior.md) | 行为框架：准则、验证闭环、项目说明书、提问工具、请求前缀 | 定稿（已实施） |
+| [07-agent-runtime/04-pending-messages.md](07-agent-runtime/04-pending-messages.md) | 待投递的消息：忙时输入的一条队列、两档投递时机、记账与崩溃恢复 | 已实施 |
 
-### 09 daemon
-
-| 文档 | 讲什么 | 状态 |
-|---|---|---|
-| [09-daemon/01-daemon.md](09-daemon/01-daemon.md) | daemon 服务形态：进程模型、生命周期（退休）、访问边界、接口面 | 定稿 |
-| [09-daemon/02-realtime-push.md](09-daemon/02-realtime-push.md) | 实时播报：事件从内核到界面的四站链路、广播范围、漏收与对齐方案 | 设计稿 |
-| [09-daemon/03-config.md](09-daemon/03-config.md) | 配置：wem.json 在哪、长什么样、两条改法（编辑文件 / 配置界面）、怎么生效（热重载两阶段） | 定稿 |
-
-### 10 客户端
+### 08 工具系统
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [10-clients/01-总览.md](10-clients/01-总览.md) | 三端总览：共同的地方、不同的地方 | 定稿 |
-| [10-clients/02-web.md](10-clients/02-web.md) | 网页桌面端（wem-web，Electron） | 定稿 |
+| [08-agent-tools/01-architecture.md](08-agent-tools/01-architecture.md) | 工具系统总览：App 与 operation、AppView 查询、ToolSpec、AgentToolSet、执行链、TaskRegistry 和来源安装 | 已实施（工具来源动态刷新未实施） |
+| [08-agent-tools/02-code-editing.md](08-agent-tools/02-code-editing.md) | 代码编辑策略：改动怎么做才算稳 | 定稿 |
+| [08-agent-tools/03-sandbox.md](08-agent-tools/03-sandbox.md) | 沙箱设计（独立立项，不在当前批次） | 草案 |
+| [08-agent-tools/04-tools-and-permissions.md](08-agent-tools/04-tools-and-permissions.md) | 权限规则、判定顺序、危险路径与命令、审批和 Hook 的实际接入范围 | 已实施（PreToolUse Ask 未接通） |
+| [08-agent-tools/05-edit-trust.md](08-agent-tools/05-edit-trust.md) | 编辑信任：改动前的守卫、可撤销的快照、改动后的审查 | 守卫与撤销已实施 |
+| [08-agent-tools/06-tool-plugins.md](08-agent-tools/06-tool-plugins.md) | App 协议与工具扩展：当前边界、来源映射、Provider、generation、MCP 扩展、复杂对象与未来插件 | 设计稿（来源化第一阶段已实施） |
+
+### 09 子 Agent
+
+| 文档 | 讲什么 | 状态 |
+|---|---|---|
+| [09-sub-agents/01-sub-agents.md](09-sub-agents/01-sub-agents.md) | 子 Agent：对象拆分、生命周期、spawn 与 fork、单向通信、独立事件流、观察停止与恢复 | 已实施 |
+
+### 10 知识库
+
+| 文档 | 讲什么 | 状态 |
+|---|---|---|
+| [10-knowledge/01-knowledge.md](10-knowledge/01-knowledge.md) | 知识库：块怎么存（平铺 + 派生树）、排序、SQLite 权威 + 可选 CRDT 同步 | 定稿 |
+
+### 11 daemon
+
+| 文档 | 讲什么 | 状态 |
+|---|---|---|
+| [11-daemon/01-daemon.md](11-daemon/01-daemon.md) | daemon 服务形态：进程模型、生命周期（退休）、访问边界、接口面 | 定稿 |
+| [11-daemon/02-realtime-push.md](11-daemon/02-realtime-push.md) | 实时播报：事件从内核到界面的四站链路、广播范围、漏收与对齐方案 | 设计稿 |
+| [11-daemon/03-config.md](11-daemon/03-config.md) | 配置：wem.json 在哪、长什么样、两条改法（编辑文件 / 配置界面）、怎么生效（热重载两阶段） | 定稿 |
+
+### 12 客户端
+
+| 文档 | 讲什么 | 状态 |
+|---|---|---|
+| [12-clients/01-总览.md](12-clients/01-总览.md) | 三端总览：共同的地方、不同的地方 | 定稿 |
+| [12-clients/02-web.md](12-clients/02-web.md) | 网页桌面端（wem-web，Electron） | 定稿 |
 
 **终端界面（wem-tui）**，一组八篇：
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [10-clients/tui/01-architecture.md](10-clients/tui/01-architecture.md) | 一次按键的旅程：三层各管什么、怎么跟 daemon 打交道 | 定稿 |
-| [10-clients/tui/02-event-loop.md](10-clients/tui/02-event-loop.md) | 事件循环：三个来源的事件怎么汇到一起、定时器与重画条件 | 定稿 |
-| [10-clients/tui/03-render-pipeline.md](10-clients/tui/03-render-pipeline.md) | 渲染管线：一条消息怎么变成屏幕上的几行字 | 定稿 |
-| [10-clients/tui/04-performance.md](10-clients/tui/04-performance.md) | 性能：两个卡顿的故事与实测对照 | 定稿 |
-| [10-clients/tui/05-interaction.md](10-clients/tui/05-interaction.md) | 交互：一个按键该由谁来管，焦点、浮层、排队、提问 | 定稿 |
-| [10-clients/tui/06-visuals.md](10-clients/tui/06-visuals.md) | 视觉：符号、状态词、颜色为什么各自只有一个定义处 | 定稿 |
-| [10-clients/tui/07-units-and-views.md](10-clients/tui/07-units-and-views.md) | 执行单元与观察视图：谁在跑、跑到哪 | 定稿 |
-| [10-clients/tui/08-sessions-and-state.md](10-clients/tui/08-sessions-and-state.md) | 会话、本地状态与其它视图：怎么接上上次那次对话 | 定稿 |
+| [12-clients/tui/01-architecture.md](12-clients/tui/01-architecture.md) | 一次按键的旅程：三层各管什么、怎么跟 daemon 打交道 | 定稿 |
+| [12-clients/tui/02-event-loop.md](12-clients/tui/02-event-loop.md) | 事件循环：三个来源的事件怎么汇到一起、定时器与重画条件 | 定稿 |
+| [12-clients/tui/03-render-pipeline.md](12-clients/tui/03-render-pipeline.md) | 渲染管线：一条消息怎么变成屏幕上的几行字 | 定稿 |
+| [12-clients/tui/04-performance.md](12-clients/tui/04-performance.md) | 性能：两个卡顿的故事与实测对照 | 定稿 |
+| [12-clients/tui/05-interaction.md](12-clients/tui/05-interaction.md) | 交互：一个按键该由谁来管，焦点、浮层、排队、提问 | 定稿 |
+| [12-clients/tui/06-visuals.md](12-clients/tui/06-visuals.md) | 视觉：符号、状态词、颜色为什么各自只有一个定义处 | 定稿 |
+| [12-clients/tui/07-units-and-views.md](12-clients/tui/07-units-and-views.md) | 执行单元与观察视图：谁在跑、跑到哪 | 定稿 |
+| [12-clients/tui/08-sessions-and-state.md](12-clients/tui/08-sessions-and-state.md) | 会话、本地状态与其它视图：怎么接上上次那次对话 | 定稿 |
 
 **VSCode 插件端（wem-vscode）**，一组四篇：
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [10-clients/vscode/01-architecture.md](10-clients/vscode/01-architecture.md) | 为什么要做这一端、进程与连接、daemon 生命周期托管 | 设计定稿 |
-| [10-clients/vscode/02-ui-interaction.md](10-clients/vscode/02-ui-interaction.md) | 界面与交互：聊天栈怎么复用、审批、状态栏 | 设计定稿 |
-| [10-clients/vscode/03-editor-integration.md](10-clients/vscode/03-editor-integration.md) | 编辑器集成：上下文采集与两条去向、选区动作 | 设计定稿 |
-| [10-clients/vscode/04-engineering.md](10-clients/vscode/04-engineering.md) | 工程：目录、构建打包、版本协商、开发流程与分期 | 设计定稿 |
+| [12-clients/vscode/01-architecture.md](12-clients/vscode/01-architecture.md) | 为什么要做这一端、进程与连接、daemon 生命周期托管 | 设计定稿 |
+| [12-clients/vscode/02-ui-interaction.md](12-clients/vscode/02-ui-interaction.md) | 界面与交互：聊天栈怎么复用、审批、状态栏 | 设计定稿 |
+| [12-clients/vscode/03-editor-integration.md](12-clients/vscode/03-editor-integration.md) | 编辑器集成：上下文采集与两条去向、选区动作 | 设计定稿 |
+| [12-clients/vscode/04-engineering.md](12-clients/vscode/04-engineering.md) | 工程：目录、构建打包、版本协商、开发流程与分期 | 设计定稿 |
 
 （移动端在规划中，方向见路线图。）
 
-### 11 路线图
+### 13 路线图
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [11-roadmap/01-总览.md](11-roadmap/01-总览.md) | 三批（可用 / 好用 / 生态与安全）的划分，以及跨设备这条线 | — |
-| [11-roadmap/02-available.md](11-roadmap/02-available.md) | 第一批「可用」 | 已完成 |
-| [11-roadmap/03-usable.md](11-roadmap/03-usable.md) | 第二批「好用」 | 已完成 |
-| [11-roadmap/04-ecosystem-security.md](11-roadmap/04-ecosystem-security.md) | 第三批「生态与安全」 | 大部分已实施 |
+| [13-roadmap/01-总览.md](13-roadmap/01-总览.md) | 三批（可用 / 好用 / 生态与安全）的划分，以及跨设备这条线 | — |
+| [13-roadmap/02-available.md](13-roadmap/02-available.md) | 第一批「可用」 | 已完成 |
+| [13-roadmap/03-usable.md](13-roadmap/03-usable.md) | 第二批「好用」 | 已完成 |
+| [13-roadmap/04-ecosystem-security.md](13-roadmap/04-ecosystem-security.md) | 第三批「生态与安全」 | 大部分已实施 |
 
-### 12 调查笔记
+### 14 调查笔记
 
 | 文档 | 讲什么 |
 |---|---|
-| [12-notes/reference-agent-loops.md](12-notes/reference-agent-loops.md) | agent 循环的参照设计：Codex / Claude Code / dsh 三家源码走读 |
-| [12-notes/reference-tool-systems.md](12-notes/reference-tool-systems.md) | 工具系统的参照调研：别家怎么做工具 |
-| [12-notes/reference-context-compaction.md](12-notes/reference-context-compaction.md) | 上下文的压缩与计量：Codex / Claude Code / dsh / Pi 四家怎么做 |
-| [12-notes/multi-client-architecture.md](12-notes/multi-client-architecture.md) | 多客户端架构的调研笔记 |
-| [12-notes/pi-agent.md](12-notes/pi-agent.md) | 对 Pi 这个参考项目的调研笔记 |
-| [12-notes/zcode-session-model.md](12-notes/zcode-session-model.md) | zcode 的会话模型分析：三个对象、SQLite 表结构、输入账本、快照加增量的客户端协议 |
-| [12-notes/tui-audit-2026-10-03.md](12-notes/tui-audit-2026-10-03.md) | TUI 专项审查：对照 Claude Code / Codex 的交互基准与七维代码审查 |
-| [12-notes/tui-visual-refinement.md](12-notes/tui-visual-refinement.md) | TUI 视觉与信息架构打磨的设计记录 |
-| [12-notes/audit-2026-09-25.md](12-notes/audit-2026-09-25.md) | 一次整体审计的记录 |
+| [14-notes/reference-agent-loops.md](14-notes/reference-agent-loops.md) | agent 循环的参照设计：Codex / Claude Code / dsh 三家源码走读 |
+| [14-notes/reference-tool-systems.md](14-notes/reference-tool-systems.md) | 工具系统的参照调研：别家怎么做工具 |
+| [14-notes/reference-context-compaction.md](14-notes/reference-context-compaction.md) | 上下文的压缩与计量：Codex / Claude Code / dsh / Pi 四家怎么做 |
+| [14-notes/multi-client-architecture.md](14-notes/multi-client-architecture.md) | 多客户端架构的调研笔记 |
+| [14-notes/pi-agent.md](14-notes/pi-agent.md) | 对 Pi 这个参考项目的调研笔记 |
+| [14-notes/zcode-session-model.md](14-notes/zcode-session-model.md) | zcode 的会话模型分析：三个对象、SQLite 表结构、输入账本、快照加增量的客户端协议 |
+| [14-notes/tui-audit-2026-10-03.md](14-notes/tui-audit-2026-10-03.md) | TUI 专项审查：对照 Claude Code / Codex 的交互基准与七维代码审查 |
+| [14-notes/tui-visual-refinement.md](14-notes/tui-visual-refinement.md) | TUI 视觉与信息架构打磨的设计记录 |
+| [14-notes/audit-2026-09-25.md](14-notes/audit-2026-09-25.md) | 一次整体审计的记录 |
 
 ## 写这些文档的约定
 

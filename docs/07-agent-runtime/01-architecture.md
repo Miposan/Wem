@@ -111,9 +111,10 @@ flowchart TB
 **依赖** —— daemon 级设施。agent 不拥有它们，但跑起来必需：由 daemon 装配注入，热重载时共享替换。
 
 - **ModelRegistry** —— 模型路由。模型名解析到对应 ProviderConfig 模板；Turn 开始时用模板构造 Provider。
-- **ToolRegistry** —— 工具注册表。按白名单过滤，生成发给模型的工具定义，执行时按名查找。
+- **ToolRegistry** —— 进程级工具池。按 App 归组已安装的 operation，保存 `ToolSpec` 与来源；每个 Step 再结合白名单和 Agent 角色生成 `AgentToolSet`，模型声明与执行都使用这份快照。`AppView` 也从这里派生，供 `app_list / app_get` 查询。
 - **PermissionEngine** —— 权限引擎。deny / ask 规则加危险路径保护，bypass 模式下 deny 规则仍然拦截。
 - **HookEngine** —— 生命周期钩子。PreToolUse 与 PostToolUse 两个时机，热重载生效。
+- **TaskRegistry** —— 长期对象控制面。统一登记后台命令、持久进程、子 Agent 和未来 App 复杂对象，提供状态、进度、输出、停止和完成通知。
 - **AgentStats** —— 全局统计。跨会话累计步数、token 用量、工具调用次数。
 
 一进一出就是一步：造一个 StepInput 发给模型，取回一个 ModelOutput；有工具调用就执行、结果放回上下文再来一步，没有就结束。

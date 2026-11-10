@@ -156,8 +156,10 @@ pub struct AssembleRequest {
     pub user_context: UserContext,
     /// 这个 agent 的能力：工具白名单影响工具声明，上下文策略在这里覆盖
     pub agent_config: AgentConfig,
-    /// 工具注册表：生成工具声明，并参与预算计量
+    /// 进程级工具池：本 Step 从这里解析出 AgentToolSet
     pub tools: Arc<ToolRegistry>,
+    /// 当前 agent 的角色：主 Agent 或子 Agent
+    pub tool_role: ToolRole,
     /// 摘要压缩用的模型客户端；None = 模型未注册，跳过压缩，其余照常组装
     /// （组装本身不依赖 provider）
     pub provider: Option<Arc<dyn Provider>>,
@@ -174,8 +176,8 @@ pub struct AssembledContext {
     pub system: String,
     /// 待发消息（角色已定、来源已剥；模型只见到这一形态）
     pub messages: Vec<ContextMessage>,
-    /// 工具声明：这次能调用的工具及其参数说明
-    pub tool_defs: Vec<ToolDef>,
+    /// 本 Step 冻结的工具集：声明和执行共用同一份
+    pub tool_set: AgentToolSet,
 }
 ```
 

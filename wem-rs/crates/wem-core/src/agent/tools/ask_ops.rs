@@ -2,7 +2,7 @@
 //!
 //! 需求有歧义且猜测代价高时，把问题连同选项一次推给用户（复用审批的
 //! 挂起/等待机制），答案作为工具结果回给模型——多轮澄清一次调用完成。
-//! 只给主 agent（子 agent 卡住走 send_to_agent 问主 agent 的既有通道）。
+//! 只给主 agent（子 agent 卡住走 send_to_main 问主 agent 的既有通道）。
 //!
 //! 对齐成熟 agent（Claude Code / Codex / DeepSeek harness）的四件事：
 //!   - 「其它」自由文本：选项之外用户总能自己输入；客户端自动追加，模型别写
@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{Tool, ToolContext, ToolResult, schema_for, parse_tool_args};
+use super::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 use wem_protocol::event::{QuestionAnswer, QuestionOption, UserQuestion};
 
 /// auto_resolution_ms 的合法区间（与 Codex 对齐：1-4 分钟）
@@ -132,9 +132,9 @@ impl Tool for AskUser {
             }
         }
         // auto_resolution_ms 落在合法区间（越界钳位，不报错）
-        let auto_resolution_ms = args.auto_resolution_ms.map(|ms| {
-            ms.clamp(AUTO_RESOLUTION_MIN_MS, AUTO_RESOLUTION_MAX_MS)
-        });
+        let auto_resolution_ms = args
+            .auto_resolution_ms
+            .map(|ms| ms.clamp(AUTO_RESOLUTION_MIN_MS, AUTO_RESOLUTION_MAX_MS));
 
         let questions: Vec<UserQuestion> = args
             .questions
@@ -156,7 +156,12 @@ impl Tool for AskUser {
             })
             .collect();
 
-        match ctx.resources.ask.ask(questions.clone(), auto_resolution_ms).await {
+        match ctx
+            .resources
+            .ask
+            .ask(questions.clone(), auto_resolution_ms)
+            .await
+        {
             Some(answers) => ToolResult::ok(encode_answers(&questions, &answers)),
             None => ToolResult::ok(
                 "No answer (the user did not respond). Proceed as you see fit or finish your \
@@ -262,7 +267,11 @@ mod tests {
             )
             .await;
         assert!(!ok.is_error(), "{}", ok.content);
-        assert!(ok.content.contains("Scope: break compat（cleaner）"), "{}", ok.content);
+        assert!(
+            ok.content.contains("Scope: break compat（cleaner）"),
+            "{}",
+            ok.content
+        );
 
         // 未回答
         ctx.resources.ask = std::sync::Arc::new(Fixed(None));
@@ -276,6 +285,10 @@ mod tests {
             )
             .await;
         assert!(!no_answer.is_error());
-        assert!(no_answer.content.contains("No answer"), "{}", no_answer.content);
+        assert!(
+            no_answer.content.contains("No answer"),
+            "{}",
+            no_answer.content
+        );
     }
 }

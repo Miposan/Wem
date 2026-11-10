@@ -1,0 +1,229 @@
+# 子 Agent
+
+为了高效专一的进行多Agent协作，内部的多Agent不走工具管理，而是走专门模块的。
+
+基本思路是主从思路，由主Agent负责交互、流转、路由、统筹，子Agent负责完成分任务，并进行汇报。这个系统比较特别的是fork机制，因为响应用户的优先级比较高，为了优先回复用户的对话而不打乱推进节奏，采用fork机制，获得分身来解决问题。
+
+主 Agent 在一条对话里干活时，可能需要同时推进另一件事：查一组依赖、读长文档、验证一个猜测，或者把当前未完成的执行转到后台。子 Agent 就是为这些场景准备的执行者。
+
+它不是工具 App，也不是 `TaskRegistry` 里的一条哑任务。子 Agent 是会话域的一等对象：有自己的身份、上下文、事件流和生命周期。`TaskRegistry` 只登记它的外部观察和控制入口。
+
+```mermaid
+flowchart TB
+    main["主 AgentRuntime"] --> spawn["spawn_agent / fork_current"]
+    spawn --> entry["AgentEntry<br/>成员身份"]
+    entry --> runtime["Sub AgentRuntime<br/>可选运行时"]
+    entry --> log["AgentEventLog<br/>key = agent_id"]
+    entry --> task["TaskRegistry<br/>观察 / 输出 / 停止 / 通知"]
+
+    runtime --> loop["AgentLoop"]
+    loop --> log
+    runtime --> main2["send_to_main<br/>汇报或提问"]
+```
+
+## 一、对象拆分
+
+一个子 Agent 由四份东西组成。
+
+| 对象                | 回答什么                           | 存在哪                            |
+| ------------------- | ---------------------------------- | --------------------------------- |
+| AgentEntry          | 身份、父级、名字、生命周期         | Session 成员表 + `agents` 表    |
+| AgentRuntime        | 当前活体和运行状态                 | 内存；休眠时为空                  |
+| AgentEventLog       | 它说过什么、做过什么               | `session_events`，键为 agent id |
+| TaskRegistry 登记行 | 外部怎么观察、读输出、停止、收通知 | 内存控制面                        |
+
+这样拆分的直接原因是：身份和事实要长期存在，运行现场只需要活着时存在。休眠销毁 `AgentRuntime`，不丢历史；再次派活时从事件流重建运行时。
+
+## 二、生命周期
+
+```mermaid
+stateDiagram-v2
+    [*] --> Active : spawn_agent / fork_current
+    Active --> Idle : 一轮完成
+    Idle --> Active : 派活
+    Idle --> Hibernated : 空闲超时
+    Hibernated --> Active : 唤醒并派活
+    Active --> Released : release_agent / 会话销毁
+    Idle --> Released : release_agent / 会话销毁
+    Hibernated --> Released : release_agent / 会话销毁
+```
+
+状态含义：
+
+| 状态       | 含义                 | AgentRuntime |
+| ---------- | -------------------- | ------------ |
+| Active     | 正在执行一轮         | 在内存       |
+| Idle       | 一轮完成，可继续派活 | 在内存       |
+| Hibernated | 空闲过久，换出运行时 | 为空         |
+| Released   | 成员身份删除         | 为空         |
+
+配置默认值：
+
+```text
+max_sub_agents = 10
+idle_timeout_secs = 300
+```
+
+池上限统计 Active、Idle 和 Hibernated。到达上限时，主 Agent 需要释放一个成员，或自己执行当前工作。
+
+## 三、两种出生方式
+
+### spawn_agent：另起一个任务
+
+```text
+spawn_agent(task, tools?, name?)
+  → 分配 agent id
+  → 创建 Sub AgentRuntime
+  → 初始上下文 = 任务指令
+  → 写成员表
+  → 写 TaskRegistry 登记行
+  → 启动 AgentLoop
+  → 返回 agent_id
+```
+
+任务描述是子 Agent 的唯一初始输入。它必须写清目标、边界和期望产出，否则子 Agent 只能猜。
+
+`tools` 缺省继承主 Agent 的候选工具，再应用子 Agent 角色过滤。显式列表只能缩窄主 Agent 已有范围，不能扩展权限。
+
+### fork_current：当前执行让位
+
+```text
+fork_current()
+  → 克隆主 Agent 当前上下文
+  → 原 main 变成后台子 Agent
+  → 前台 main 回到空闲
+  → 用户继续输入
+```
+
+spawn 是“另起一条线”，fork 是“这条线转后台，前台腾出来”。用户看到的仍是同一条会话。
+
+## 四、控制协议
+
+子 Agent 控制动作由会话运行时注入，不属于工具 App 目录：
+
+```text
+主 Agent：
+  spawn_agent
+  fork_current
+  send_to_sub_agent
+  release_agent
+
+子 Agent：
+  send_to_main
+```
+
+这些动作必须以 tool call 形式发给模型，因为模型接口只有这个调用面；实现上它们是 `Runtime` 协议操作，不随 BuiltIn / MCP / Plugin 安装或卸载。
+
+工具面规则：
+
+```text
+主 Agent 看不到 send_to_main
+子 Agent 看不到 spawn_agent / fork_current / release_agent
+子 Agent 看不到 send_to_sub_agent
+子 Agent 看不到 ask_user
+```
+
+子 Agent 需要用户决策时，通过 `send_to_main` 交给主 Agent，由主 Agent 决定是否提问。
+
+## 五、通信
+
+主到子和子到主都是单向消息，不支持子 Agent 之间直接通信。
+
+```mermaid
+flowchart LR
+    main["主 Agent"] -->|"send_to_sub_agent"| queue1["子 Agent 待投递队列"]
+    sub["子 Agent"] -->|"send_to_main"| queue2["主 Agent 待投递队列"]
+    queue1 --> subloop["子 Agent 下一个 Step"]
+    queue2 --> mainloop["主 Agent 下一个 Step"]
+```
+
+消息不中断当前 Step。接收方在下一个决策边界读到它，避免拆散 `tool_use` 和 `tool_result` 配对。
+
+主 Agent 给子 Agent 发消息时，目标状态透明分流：
+
+```text
+Running / WaitingApproval：追加指令
+Idle：派活并启动
+Hibernated：从事件流重建 Runtime，再派活
+```
+
+## 六、上下文与历史
+
+子 Agent 有自己的消息窗口和事件流。主对话只看到汇报摘要，不直接展开子 Agent 的完整过程。
+
+```text
+主 Agent 事件流：
+  用户输入
+  主 Agent 回复
+  子 Agent 汇报摘要
+
+子 Agent 事件流：
+  任务指令
+  每一轮模型回复
+  每一次工具调用和结果
+  生命周期事实
+```
+
+想看完整过程时，通过 `task_output` 读取子 Agent 事件流尾部。观察视图可以实时订阅子 Agent 事件，主对话窗口不被长过程撑爆。
+
+## 七、观察与停止
+
+`Session::roster()` 把子 Agent、后台命令、持久进程和主 Agent 聚合成当前执行单元列表。客户端的执行单元条据此渲染。
+
+统一控制入口：
+
+```text
+task_list       列出子 Agent 和其它长期对象
+task_output     读子 Agent 事件流
+task_terminate  中断子 Agent 当前轮
+release_agent   删除成员身份
+```
+
+`task_terminate` 只中断当前执行，子 Agent 回到 Idle，成员身份仍保留；`release_agent` 才释放池位并删除成员。
+
+## 八、持久化与恢复
+
+落盘位置：
+
+```text
+agents              成员登记
+session_events      子 Agent 事件流
+TaskRegistry        内存控制面，不单独落库
+```
+
+daemon 重启时：
+
+```text
+running 子 Agent → interrupted
+休眠子 Agent → 随会话装载回到 Hibernated
+runtime → 不重建
+```
+
+下次派活时读取子 Agent 事件流，重建上下文和运行时。恢复的是身份与事实，不假装原执行现场仍在内存。
+
+Session 销毁时取消子 Agent、清理成员登记和任务登记，并删除会话数据目录。
+
+## 九、当前边界
+
+已实施：
+
+```text
+主/子同型 AgentRuntime
+一层子 Agent 池
+spawn / fork / release
+单向通信
+Idle / Hibernated / 唤醒
+独立事件流
+TaskRegistry 观察与停止入口
+roster 聚合
+```
+
+刻意不做：
+
+```text
+子 Agent 再派生子 Agent
+子 Agent 之间直接通信
+子 Agent 直接 ask_user
+把子 Agent 归入工具 App
+把子 Agent 完整上下文塞进主对话
+```

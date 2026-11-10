@@ -35,7 +35,7 @@ pub mod methods {
 
     pub const SESSION_CLEAR: &str = "session.clear";
     pub const SESSION_SEND: &str = "session.send";
-    pub const SESSION_SEND_TO_AGENT: &str = "session.send_to_agent";
+    pub const SESSION_SEND_TO_SUB_AGENT: &str = "session.send_to_sub_agent";
     pub const SESSION_ABORT: &str = "session.abort";
     pub const SESSION_COMPACT: &str = "session.compact";
     pub const SESSION_DEQUEUE: &str = "session.dequeue";
@@ -115,6 +115,7 @@ pub mod methods {
         SESSIONS_SET_MODEL,
         SESSION_CLEAR,
         SESSION_SEND,
+        SESSION_SEND_TO_SUB_AGENT,
         SESSION_ABORT,
         SESSION_COMPACT,
         SESSION_DEQUEUE,

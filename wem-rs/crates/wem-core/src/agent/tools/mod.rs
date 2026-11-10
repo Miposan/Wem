@@ -11,6 +11,7 @@
 //!
 //!（agent 管理工具在会话域：sessions/agent_tools.rs）
 
+pub mod app_ops;
 pub mod apply_patch;
 pub mod ask_ops;
 pub mod context;
@@ -26,6 +27,7 @@ pub mod registry;
 pub mod result;
 pub mod search_ops;
 pub mod shell_ops;
+pub mod spec;
 pub mod task_ops;
 pub mod tool_surface;
 pub mod web_ops;
@@ -33,9 +35,10 @@ pub mod web_ops;
 #[cfg(test)]
 mod test_support;
 
-pub use context::{AskSink, SnapshotSink, ToolContext, ToolEnv, ToolIdent, ToolResources};
+pub use context::{AppViewSource, AskSink, SnapshotSink, ToolContext, ToolEnv, ToolIdent, ToolResources};
 pub use interface::{FsTool, ShellTool, Tool, parse_tool_args, schema_for};
 pub use provider::{ToolProvider, ToolProviderInfo};
 pub use registry::{ToolEntry, ToolHandler, ToolOrigin, ToolRegistry, ToolSource};
 pub use result::{Outcome, ToolResult, plain_summary, spill_content};
+pub use spec::{ToolAppId, ToolAppStatus, ToolAppView, ToolOperationView, ToolSpec};
 pub use tool_surface::{AgentToolSet, ToolRole};

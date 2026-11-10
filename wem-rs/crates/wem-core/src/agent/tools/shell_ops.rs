@@ -457,7 +457,7 @@ mod tests {
             .list_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id);
         assert_eq!(tasks.len(), 1, "自动转后台应复用同一个任务登记行");
         let task = &tasks[0];
-        assert_eq!(task.kind, crate::agent::tasks::TaskKind::BackgroundCommand);
+        assert_eq!(task.kind, crate::agent::tasks::TaskKind::background_command());
         assert!(!task.status.is_terminal(), "长命令应继续运行");
 
         if let Some(stop) = &task.stop {

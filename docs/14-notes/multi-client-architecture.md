@@ -144,4 +144,4 @@ Wem 已落地此机制（宽限 10 秒，wem-daemon/src/server.rs 的 retirement
 
 ---
 
-**这一组笔记的清单**见 [docs/README.md](../README.md) 的「10 路线图 / 11 笔记」一节。**下一篇** [pi-agent.md](pi-agent.md) 是对另一个参考项目 Pi 的调研笔记：它的循环怎么组织、压缩怎么做、模块怎么切。
+**这一组笔记的清单**见 [docs/README.md](../README.md) 的「13 路线图 / 14 调查笔记」一节。**下一篇** [pi-agent.md](pi-agent.md) 是对另一个参考项目 Pi 的调研笔记：它的循环怎么组织、压缩怎么做、模块怎么切。

@@ -1,12 +1,12 @@
 //! Agent 工具 — 子 agent 的模型侧界面（归属会话域）
 //!
-//! 四个工具：spawn_agent（创建）、send_to_agent（复用——发消息/派活）、
-//! fork_current（fork 出生）、release_agent（释放池位）。
+//! 五个工具：spawn_agent（创建）、send_to_sub_agent（主→子）、
+//! send_to_main（子→主）、fork_current（fork 出生）、release_agent（释放池位）。
 //! 查看/读输出/终止走通用控制面（task_list / task_output / task_terminate），
 //! 本域不重复提供。
 //!
-//! 工具在构造时捕获 AgentControl 回调（注册由 SessionManager 装配时注入），
-//! 不经 ToolContext——工具系统对子 agent 的知识为零。
+//! 这些是 Agent 运行时协议操作：实现复用工具执行链，但子 Agent 本体由会话域管理，
+//! 不作为工具 App 安装。回调在构造时捕获，不经 ToolContext。
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -32,14 +32,19 @@ pub trait AgentControl: Send + Sync {
     /// fork 当前主 agent 到后台（克隆 runtime 成子 agent，主 agent 让出前台）
     async fn fork_current(&self, session_id: &str) -> Result<String, String>;
 
-    /// agent 间通信（双向）：from → target 的消息。
-    /// 主 → 子：追加指令（下个 step 边界看到）；子 → 主：询问或通告结束
-    ///（注入主 agent 上下文，带轮次上限——调用方从工具层检查 allowance）
-    async fn send_message(
+    /// 主 → 子：派遣、追加指令或唤醒；目标状态由会话域透明处理。
+    async fn send_to_sub_agent(
+        &self,
+        session_id: &str,
+        target_id: &str,
+        message: &str,
+    ) -> Result<(), String>;
+
+    /// 子 → 主：提问、汇报或通告结束。
+    async fn send_to_main(
         &self,
         session_id: &str,
         from_id: &str,
-        target_id: &str,
         message: &str,
     ) -> Result<(), String>;
 }
@@ -51,7 +56,7 @@ struct SpawnAgentArgs {
     /// 完整的任务描述（子 agent 的唯一输入——写清楚目标、边界、期望产出格式）
     task: String,
     /// 给这个子 agent 起个简短名字（2–6 词，如「文档审计」）——TUI 执行单元条、
-    /// 完成通知与 task_list 都显示它，之后可用它代替 id 寻址（send_to_agent /
+    /// 完成通知与 task_list 都显示它，之后可用它代替 id 寻址（send_to_sub_agent /
     /// task_output / task_terminate / release_agent）。本会话内需唯一；省略则用任务摘要兜底
     #[serde(default)]
     name: Option<String>,
@@ -88,7 +93,7 @@ impl Tool for SpawnAgent {
          this agent apart from its siblings — it shows on the task bar and in messages, and you \
          can address the agent by that name later. It returns its final message to you as the result.\n\
          Track it with task_list (the same control plane as other long-running work) and \
-         read its archive with task_output; steer it with send_to_agent; stop it with \
+         read its archive with task_output; steer it with send_to_sub_agent; stop it with \
          task_terminate. The pool is limited — release_agent frees a slot you won't reuse."
     }
 
@@ -226,45 +231,41 @@ impl Tool for ReleaseAgent {
     }
 }
 
-// ─── send_to_agent（双向通信）────────────────────────────────
+// ─── send_to_sub_agent（主 → 子）──────────────────────────────
 
 #[derive(Deserialize, JsonSchema)]
-struct SendToAgentArgs {
-    /// 目标 agent：主 agent 发给子 agent（**id 或派发时给的名字**，如「文档审计」）；
-    /// 子 agent 发回 "main"（询问 / 通告结束）
+struct SendToSubAgentArgs {
+    /// 目标子 agent 的 id 或派发时给的名字
     target_id: String,
-    /// 消息内容（接收方在下一个决策边界读到，不打断当前执行）
+    /// 消息内容（目标在下一个决策边界读到，不打断当前 Step）
     message: String,
 }
 
-pub struct SendToAgent {
+pub struct SendToSubAgent {
     control: std::sync::Arc<dyn AgentControl>,
 }
 
 #[async_trait]
-impl Tool for SendToAgent {
+impl Tool for SendToSubAgent {
     fn name(&self) -> &str {
-        "send_to_agent"
+        "send_to_sub_agent"
     }
 
     fn description(&self) -> &str {
-        "Send a message to another agent: the main agent steers a sub agent (instruction read at \
-         its next decision boundary); a sub agent asks the main agent a blocking question or \
-         announces its completion"
+        "Send a message to an existing sub agent: dispatch new work, steer a running one, or wake \
+         a hibernated one. The message is read at the target's next decision boundary"
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        schema_for::<SendToAgentArgs>()
+        schema_for::<SendToSubAgentArgs>()
     }
 
     fn prompt(&self) -> &str {
-        "Send a message to another agent in this session. Direction depends on who you are:\n\
-         - Main agent → sub agent id: mid-course correction ('skip the benchmarks'). \
-         Does NOT interrupt the current step — read at the next decision boundary.\n\
-         - Sub agent → 'main': ask a blocking question when genuinely stuck (ambiguous \
-         requirement, destructive action, missing credentials), or announce your task is \
-         finished.\n\
-         The reply (if any) arrives at your next decision boundary."
+        "Send a message to an existing sub agent in this session.\n\
+         **When to use**: continue a finished sub agent, steer a running one, or wake a \
+         hibernated one. Use the agent id returned by spawn_agent or a name from task_list.\n\
+         The message does not interrupt the current step; it is read at the next decision boundary.\n\
+         If there is no matching sub agent, the call fails and the current tool set is unchanged."
     }
 
     fn summary(&self, args: &serde_json::Value, _result: &ToolResult) -> String {
@@ -272,25 +273,74 @@ impl Tool for SendToAgent {
             .get("target_id")
             .and_then(|v| v.as_str())
             .unwrap_or("?");
-        format!("发消息给 agent {id}")
+        format!("发消息给子 agent {id}")
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        let a = match parse_tool_args::<SendToAgentArgs>(args) {
+        let a = match parse_tool_args::<SendToSubAgentArgs>(args) {
             Ok(v) => v,
             Err(e) => return ToolResult::error(e),
         };
         let ctrl = &self.control;
         match ctrl
-            .send_message(
-                &ctx.ident.session_id,
-                &ctx.ident.agent_id,
-                &a.target_id,
-                &a.message,
-            )
+            .send_to_sub_agent(&ctx.ident.session_id, &a.target_id, &a.message)
             .await
         {
-            Ok(()) => ToolResult::ok(format!("Message queued for agent {}.", a.target_id)),
+            Ok(()) => ToolResult::ok(format!("Message queued for sub agent {}.", a.target_id)),
+            Err(e) => ToolResult::error(e),
+        }
+    }
+}
+
+// ─── send_to_main（子 → 主）──────────────────────────────────
+
+#[derive(Deserialize, JsonSchema)]
+struct SendToMainArgs {
+    /// 给主 agent 的消息：提问、阶段汇报或完成通告
+    message: String,
+}
+
+pub struct SendToMain {
+    control: std::sync::Arc<dyn AgentControl>,
+}
+
+#[async_trait]
+impl Tool for SendToMain {
+    fn name(&self) -> &str {
+        "send_to_main"
+    }
+
+    fn description(&self) -> &str {
+        "Send a message to the main agent: ask a blocking question, report progress, or announce \
+         completion. It is delivered at the main agent's next decision boundary"
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<SendToMainArgs>()
+    }
+
+    fn prompt(&self) -> &str {
+        "Send a message to the main agent that dispatched you.\n\
+         **When to use**: ask when genuinely blocked by ambiguity, a destructive action, missing \
+         credentials, or report a result that the main agent must act on. Do not address the user directly.\n\
+         The message is queued; it does not interrupt the main agent's current step."
+    }
+
+    fn summary(&self, _args: &serde_json::Value, _result: &ToolResult) -> String {
+        "报告主 agent".to_string()
+    }
+
+    async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        let a = match parse_tool_args::<SendToMainArgs>(args) {
+            Ok(v) => v,
+            Err(e) => return ToolResult::error(e),
+        };
+        match self
+            .control
+            .send_to_main(&ctx.ident.session_id, &ctx.ident.agent_id, &a.message)
+            .await
+        {
+            Ok(()) => ToolResult::ok("Message queued for main agent.".to_string()),
             Err(e) => ToolResult::error(e),
         }
     }
@@ -304,14 +354,30 @@ pub fn register_agent_tools(
     reg: &mut crate::agent::tools::ToolRegistry,
     control: std::sync::Arc<dyn AgentControl>,
 ) {
-    reg.register(std::sync::Arc::new(SpawnAgent {
-        control: control.clone(),
-    }));
-    reg.register(std::sync::Arc::new(ReleaseAgent {
-        control: control.clone(),
-    }));
-    reg.register(std::sync::Arc::new(ForkCurrent {
-        control: control.clone(),
-    }));
-    reg.register(std::sync::Arc::new(SendToAgent { control }));
+    let app = crate::agent::tools::ToolAppId::runtime("agent-control");
+    reg.register_runtime(
+        app.clone(),
+        std::sync::Arc::new(SpawnAgent {
+            control: control.clone(),
+        }),
+    );
+    reg.register_runtime(
+        app.clone(),
+        std::sync::Arc::new(ReleaseAgent {
+            control: control.clone(),
+        }),
+    );
+    reg.register_runtime(
+        app.clone(),
+        std::sync::Arc::new(ForkCurrent {
+            control: control.clone(),
+        }),
+    );
+    reg.register_runtime(
+        app.clone(),
+        std::sync::Arc::new(SendToSubAgent {
+            control: control.clone(),
+        }),
+    );
+    reg.register_runtime(app, std::sync::Arc::new(SendToMain { control }));
 }

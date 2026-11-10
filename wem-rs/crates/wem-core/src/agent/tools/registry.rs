@@ -1,7 +1,7 @@
 //! ToolRegistry — 工具注册表
 //!
 //! 「必须提供哪些能力」做进注册入口的泛型约束：
-//! - register       一般工具
+//! - register_in    普通工具，必须声明所属应用
 //! - register_fs    文件工具（必须实现 FsTool，交出路径）
 //! - register_shell 命令工具（必须实现 ShellTool，交出命令）
 //!
@@ -11,10 +11,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use super::{FsTool, ShellTool, Tool};
+use super::{
+    FsTool, ShellTool, Tool, ToolAppId, ToolAppStatus, ToolAppView, ToolOperationView, ToolSpec,
+};
 use crate::agent::exec::ExecManager;
 use crate::agent::permission::ToolVerdict;
-use crate::agent::provider::ToolDef;
 use crate::agent::tools::file_tracker::FileReadTracker;
 
 /// 工具执行形态。普通工具没有路径/命令事实；文件和命令工具在注册入口
@@ -46,6 +47,9 @@ impl ToolHandler {
 #[derive(Clone)]
 pub enum ToolSource {
     BuiltIn,
+    /// 会话 / Agent 运行时注入的协议操作。它们借用工具执行链发给模型，
+    /// 但不参与 App 目录和来源安装生命周期。
+    Runtime,
     Provider {
         origin: ToolOrigin,
         provider_verdict: Option<ToolVerdict>,
@@ -56,13 +60,14 @@ impl ToolSource {
     fn origin(&self) -> &ToolOrigin {
         match self {
             Self::BuiltIn => &ToolOrigin::BuiltIn,
+            Self::Runtime => &ToolOrigin::Runtime,
             Self::Provider { origin, .. } => origin,
         }
     }
 
     fn provider_verdict(&self) -> Option<&ToolVerdict> {
         match self {
-            Self::BuiltIn => None,
+            Self::BuiltIn | Self::Runtime => None,
             Self::Provider {
                 provider_verdict, ..
             } => provider_verdict.as_ref(),
@@ -70,13 +75,15 @@ impl ToolSource {
     }
 }
 
-/// 一个工具的注册条目：执行形态、来源和模型可见定义。
+/// 一个 operation 的注册条目：所属应用、执行形态、安装来源和统一规格。
 #[derive(Clone)]
 pub struct ToolEntry {
+    /// 所属应用。一个应用可以拥有多个 operation。
+    pub app_id: ToolAppId,
     pub handler: ToolHandler,
     pub source: ToolSource,
-    /// 注册时生成一次；工具不可变，schemars 反射不该每步组装都跑
-    pub def: ToolDef,
+    /// 注册时生成一次的统一规格，目录、披露和执行声明共用。
+    pub spec: ToolSpec,
 }
 
 impl ToolEntry {
@@ -162,6 +169,10 @@ mod tests {
             registry.get("mcp__github__create_issue").unwrap().source,
             ToolSource::Provider { .. }
         ));
+        assert_eq!(
+            registry.app_operations(&ToolAppId::mcp("github")),
+            vec!["mcp__github__create_issue"]
+        );
     }
 
     #[test]
@@ -235,12 +246,53 @@ mod tests {
                 .is_empty()
         );
     }
+
+    #[test]
+    fn builtin_operations_are_grouped_by_app() {
+        let registry = ToolRegistry::new();
+        assert_eq!(
+            registry.app_operations(&ToolAppId::builtin("filesystem")),
+            vec!["apply_patch", "file_read", "file_write"]
+        );
+        assert_eq!(
+            registry.app_operations(&ToolAppId::builtin("search")),
+            vec!["glob", "grep"]
+        );
+        assert_eq!(
+            registry.app_operations(&ToolAppId::builtin("shell")),
+            vec!["shell_exec"]
+        );
+
+        let file_read = registry.get("file_read").unwrap();
+        assert_eq!(file_read.app_id, ToolAppId::builtin("filesystem"));
+        assert!(!file_read.spec.overview.is_empty());
+        assert_eq!(file_read.spec.model_def().name, "file_read");
+    }
+
+    #[test]
+    fn every_operation_has_a_complete_spec() {
+        let registry = ToolRegistry::new();
+        for name in registry.all_names() {
+            let entry = registry.get(&name).expect("名称必须能取回条目");
+            assert_eq!(entry.spec.name, name);
+            assert!(!entry.spec.overview.trim().is_empty(), "{name} 缺少概述");
+            assert!(
+                !entry.spec.description.trim().is_empty(),
+                "{name} 缺少用途说明"
+            );
+            assert!(
+                entry.spec.input_schema.is_object(),
+                "{name} 的参数声明必须是 JSON 对象"
+            );
+        }
+    }
 }
 
 /// 工具来源。来源是工具面的生命周期单位：重建、卸载和权限展示都按它操作。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ToolOrigin {
     BuiltIn,
+    Runtime,
     Mcp { server: String },
     Plugin { id: String },
 }
@@ -249,6 +301,7 @@ impl ToolOrigin {
     fn key(&self) -> String {
         match self {
             Self::BuiltIn => "builtin".to_string(),
+            Self::Runtime => "runtime".to_string(),
             Self::Mcp { server } => format!("mcp:{server}"),
             Self::Plugin { id } => format!("plugin:{id}"),
         }
@@ -267,7 +320,7 @@ pub struct ToolRegistry {
     background: Arc<crate::agent::exec::BackgroundTaskManager>,
     file_tracker: Arc<FileReadTracker>,
     /// web_search 配置（daemon 注入；None = 不注册 web_search，web_fetch 不受影响）
-    web_search_config: Option<wem_protocol::config::WebSearchConfig>,
+
     /// 知识库存储（knowledge_ops 工具用；None = 未注入）
     store: Option<Arc<crate::knowledge::storage::SqliteStore>>,
 }
@@ -289,16 +342,23 @@ impl ToolRegistry {
             exec: Arc::new(ExecManager::new(tasks.clone())),
             background: Arc::new(crate::agent::exec::BackgroundTaskManager::new(tasks)),
             file_tracker: Arc::new(FileReadTracker::new()),
-            web_search_config: None,
+
             store: None,
         };
         reg.register_filesystem_tools();
         reg.register_search_tools();
         reg.register_shell_tools();
         reg.register_knowledge_tools();
-        reg.register(Arc::new(super::current_time::CurrentTime));
-        reg.register(Arc::new(super::ask_ops::AskUser));
+        reg.register_in(
+            ToolAppId::builtin("system"),
+            Arc::new(super::current_time::CurrentTime),
+        );
+        reg.register_in(
+            ToolAppId::builtin("interaction"),
+            Arc::new(super::ask_ops::AskUser),
+        );
         super::task_ops::register_all(&mut reg);
+        super::app_ops::register_all(&mut reg);
         // web_fetch 恒注册；web_search 的注册在 set_web_search_config（daemon 注入配置时）
         super::web_ops::register_web_fetch(&mut reg);
         reg
@@ -306,9 +366,8 @@ impl ToolRegistry {
 
     pub fn set_web_search_config(&mut self, cfg: wem_protocol::config::WebSearchConfig) {
         if let Some(tool) = super::web_ops::WebSearch::from_search_config(&cfg) {
-            self.register(Arc::new(tool));
+            self.register_in(ToolAppId::builtin("web"), Arc::new(tool));
         }
-        self.web_search_config = Some(cfg);
     }
 
     pub fn set_store(&mut self, store: Arc<crate::knowledge::storage::SqliteStore>) {
@@ -351,8 +410,14 @@ impl ToolRegistry {
     fn register_search_tools(&mut self) {
         // glob/grep 不走 register_fs：搜索根目录不是「要碰的目标文件」，
         // 危险路径检查管写目标；敏感目录的搜索靠 gitignore 感知遍历拦
-        self.register(Arc::new(super::search_ops::Glob));
-        self.register(Arc::new(super::search_ops::Grep));
+        self.register_in(
+            ToolAppId::builtin("search"),
+            Arc::new(super::search_ops::Glob),
+        );
+        self.register_in(
+            ToolAppId::builtin("search"),
+            Arc::new(super::search_ops::Grep),
+        );
     }
 
     fn register_shell_tools(&mut self) {
@@ -360,25 +425,39 @@ impl ToolRegistry {
     }
 
     fn register_knowledge_tools(&mut self) {
-        self.register(Arc::new(super::knowledge_ops::DocumentList));
-        self.register(Arc::new(super::knowledge_ops::DocumentRead));
-        self.register(Arc::new(super::knowledge_ops::DocumentAppendBlock));
-        self.register(Arc::new(super::knowledge_ops::DocumentUpdateBlock));
-        self.register(Arc::new(super::knowledge_ops::DocumentDeleteBlock));
+        for tool in [
+            Arc::new(super::knowledge_ops::DocumentList) as Arc<dyn Tool>,
+            Arc::new(super::knowledge_ops::DocumentRead),
+            Arc::new(super::knowledge_ops::DocumentAppendBlock),
+            Arc::new(super::knowledge_ops::DocumentUpdateBlock),
+            Arc::new(super::knowledge_ops::DocumentDeleteBlock),
+        ] {
+            self.register_in(ToolAppId::builtin("knowledge"), tool);
+        }
     }
 
     // ─── 三个注册入口：能力面的存在性由签名保证 ─────────────────
 
-    /// 一般工具：无文件/命令能力面
-    pub fn register(&mut self, tool: Arc<dyn Tool>) {
-        self.insert(ToolHandler::Plain(tool), ToolSource::BuiltIn);
+    /// 注册到指定应用的普通 operation。
+    pub fn register_in(&mut self, app_id: ToolAppId, tool: Arc<dyn Tool>) {
+        self.insert(app_id, ToolHandler::Plain(tool), ToolSource::BuiltIn);
     }
 
+    /// 注册运行时原生协议操作。操作会进入模型工具面，但 Runtime App
+    /// 不出现在 app_list / app_get 中。
+    pub fn register_runtime(&mut self, app_id: ToolAppId, tool: Arc<dyn Tool>) {
+        self.insert(app_id, ToolHandler::Plain(tool), ToolSource::Runtime);
+    }
     /// 文件系工具：必须实现 FsTool（交出要碰的路径，危险路径检查靠它）
     pub fn register_fs<T: FsTool + 'static>(&mut self, tool: T) {
+        self.register_fs_in(ToolAppId::builtin("filesystem"), tool);
+    }
+
+    pub fn register_fs_in<T: FsTool + 'static>(&mut self, app_id: ToolAppId, tool: T) {
         let a = Arc::new(tool);
         let entry = a.clone() as Arc<dyn Tool>;
         self.insert(
+            app_id,
             ToolHandler::Fs {
                 tool: entry,
                 facts: a,
@@ -390,10 +469,15 @@ impl ToolRegistry {
     /// shell 工具：必须实现 ShellTool（交出命令——危险判定由执行链
     /// 从命令查识别器，不需要工具自带方法）
     pub fn register_shell<T: ShellTool + 'static>(&mut self, tool: T) {
+        self.register_shell_in(ToolAppId::builtin("shell"), tool);
+    }
+
+    pub fn register_shell_in<T: ShellTool + 'static>(&mut self, app_id: ToolAppId, tool: T) {
         let a = Arc::new(tool);
         let base: Arc<dyn Tool> = a.clone();
         let cmd: Arc<dyn ShellTool> = a;
         self.insert(
+            app_id,
             ToolHandler::Shell {
                 tool: base,
                 facts: cmd,
@@ -424,6 +508,7 @@ impl ToolRegistry {
         self.origins.insert(origin.key(), origin.clone());
         for (tool, provider_verdict) in tools.into_iter().zip(verdicts) {
             self.insert(
+                ToolAppId::mcp(server),
                 ToolHandler::Plain(tool),
                 ToolSource::Provider {
                     origin: origin.clone(),
@@ -435,29 +520,22 @@ impl ToolRegistry {
         Ok(())
     }
 
-    fn insert(&mut self, handler: ToolHandler, source: ToolSource) {
-        let name = handler.tool().name().to_string();
-        let def = Self::def_of(handler.tool().as_ref());
+    fn insert(&mut self, app_id: ToolAppId, handler: ToolHandler, source: ToolSource) {
+        let spec = handler.tool().spec();
+        debug_assert_eq!(spec.name, handler.tool().name());
+        let name = spec.name.clone();
         let origin = source.origin().clone();
         self.origins.insert(origin.key(), origin);
         self.tools.insert(
             name,
             ToolEntry {
+                app_id,
                 handler,
                 source,
-                def,
+                spec,
             },
         );
         self.changed();
-    }
-
-    /// 工具的模型可见定义（注册时生成一次，缓存在 ToolEntry.def）
-    fn def_of(tool: &dyn Tool) -> ToolDef {
-        ToolDef {
-            name: tool.name().to_string(),
-            description: tool.description().to_string(),
-            input_schema: tool.input_schema(),
-        }
     }
 
     pub fn get(&self, name: &str) -> Option<ToolEntry> {
@@ -468,6 +546,110 @@ impl ToolRegistry {
         let mut names: Vec<String> = self.tools.keys().cloned().collect();
         names.sort_unstable();
         names
+    }
+
+    /// 当前安装的应用清单（有序）。
+    pub fn app_ids(&self) -> Vec<ToolAppId> {
+        let mut apps: Vec<ToolAppId> = self
+            .tools
+            .values()
+            .filter(|entry| !entry.app_id.is_runtime())
+            .map(|e| e.app_id.clone())
+            .collect();
+        apps.sort();
+        apps.dedup();
+        apps
+    }
+
+    /// App 的控制面投影（有序）。状态从注册表和配置派生，不新增存储。
+    pub fn app_views(&self) -> Vec<ToolAppView> {
+        self.app_ids()
+            .iter()
+            .filter_map(|app_id| self.app_view(app_id))
+            .collect()
+    }
+
+    /// 查询单个 App 的状态与 operation 目录。
+    pub fn app_view(&self, app_id: &ToolAppId) -> Option<ToolAppView> {
+        let specs = self.app_specs(app_id);
+        if specs.is_empty() {
+            return None;
+        }
+        let local = app_id.local_name();
+        let unavailable_all = (local == "knowledge" && self.store.is_none())
+            .then(|| "knowledge storage is not configured".to_string());
+        let mut operations = specs
+            .iter()
+            .map(|spec| {
+                let unavailable_reason = unavailable_all.clone().or_else(|| {
+                    (local == "web"
+                        && spec.name == "web_search"
+                        && !self.tools.contains_key(&spec.name))
+                    .then(|| "web_search requires Tavily configuration".to_string())
+                });
+                ToolOperationView {
+                    name: spec.name.clone(),
+                    overview: spec.overview.clone(),
+                    available: unavailable_reason.is_none(),
+                    unavailable_reason,
+                }
+            })
+            .collect::<Vec<_>>();
+        if local == "web" && !self.tools.contains_key("web_search") {
+            operations.push(ToolOperationView {
+                name: "web_search".into(),
+                overview: "Search the web".into(),
+                available: false,
+                unavailable_reason: Some("web_search requires Tavily configuration".into()),
+            });
+        }
+        let needs_config = operations.iter().any(|operation| !operation.available);
+        let detail = if local == "web" {
+            operations
+                .iter()
+                .find(|operation| !operation.available)
+                .and_then(|operation| operation.unavailable_reason.clone())
+        } else if local == "knowledge" {
+            unavailable_all
+        } else {
+            None
+        };
+        Some(ToolAppView {
+            id: app_id.clone(),
+            title: title_from_local_name(local),
+            overview: format!("{} installed operations", operations.len()),
+            status: if needs_config {
+                ToolAppStatus::NeedsConfig
+            } else {
+                ToolAppStatus::Ready
+            },
+            detail,
+            operations,
+        })
+    }
+
+    /// 一个应用提供的 operation 名称（有序）。
+    pub fn app_operations(&self, app_id: &ToolAppId) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .tools
+            .values()
+            .filter(|entry| entry.app_id == *app_id)
+            .map(|entry| entry.spec.name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// 一个应用的全部 operation 规格，按名称排序，供目录和渐进披露使用。
+    pub fn app_specs(&self, app_id: &ToolAppId) -> Vec<ToolSpec> {
+        let mut specs: Vec<ToolSpec> = self
+            .tools
+            .values()
+            .filter(|entry| entry.app_id == *app_id)
+            .map(|entry| entry.spec.clone())
+            .collect();
+        specs.sort_by(|a, b| a.name.cmp(&b.name));
+        specs
     }
 
     pub fn generation(&self) -> u64 {
@@ -499,4 +681,23 @@ impl ToolRegistry {
     fn changed(&mut self) {
         self.generation = self.generation.saturating_add(1);
     }
+}
+
+impl super::context::AppViewSource for ToolRegistry {
+    fn app_views(&self) -> Vec<ToolAppView> {
+        ToolRegistry::app_views(self)
+    }
+}
+fn title_from_local_name(local: &str) -> String {
+    local
+        .split(['-', '_'])
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }

@@ -9,17 +9,24 @@ use super::{ToolEntry, ToolRegistry};
 /// 裁剪时要考虑的角色
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolRole {
-    /// 主 agent：按会话配置筛选
+    /// 主 agent：按会话配置筛选，并移除仅子 Agent 使用的工具
     Main,
-    /// 子 agent：树状不生图是不变量——派发类工具一律剔除，
-    /// 不受显式指定的工具列表影响
+    /// 子 agent：只能给主 agent 发消息，不能管理其他 Agent
     SubAgent,
 }
 
-/// 子 agent 不能持有的工具：派发类（树状不生图的不变量，子 agent 再派
-/// 子 agent 会失控）+ 用户交互类（ask_user 的挂起槽只在主 runtime，
-/// 子 agent 卡住走 send_to_agent 问主 agent 的既有通道）
-pub const SUB_AGENT_EXCLUDED_TOOLS: &[&str] = &["spawn_agent", "fork_current", "ask_user"];
+/// 主 agent 不能持有的工具：子 Agent 向主 Agent 的单向通道。
+pub const MAIN_AGENT_EXCLUDED_TOOLS: &[&str] = &["send_to_main"];
+
+/// 子 agent 不能持有的工具：Agent 管理与用户交互只属于主 Agent；
+/// 子 Agent 之间不能直接派活或通信。
+pub const SUB_AGENT_EXCLUDED_TOOLS: &[&str] = &[
+    "spawn_agent",
+    "fork_current",
+    "release_agent",
+    "send_to_sub_agent",
+    "ask_user",
+];
 
 /// 算出这个 agent 能看到的工具名集合。
 ///
@@ -35,8 +42,12 @@ fn effective_tools(role: ToolRole, allowed: &[String], all: &[String]) -> Vec<St
             .cloned()
             .collect()
     };
-    if role == ToolRole::SubAgent {
-        v.retain(|name| !SUB_AGENT_EXCLUDED_TOOLS.contains(&name.as_str()));
+    let excluded = match role {
+        ToolRole::Main => MAIN_AGENT_EXCLUDED_TOOLS,
+        ToolRole::SubAgent => SUB_AGENT_EXCLUDED_TOOLS,
+    };
+    if !excluded.is_empty() {
+        v.retain(|name| !excluded.contains(&name.as_str()));
     }
     v
 }
@@ -59,7 +70,10 @@ impl AgentToolSet {
             .into_iter()
             .filter_map(|name| registry.get(&name).map(|entry| (name, entry)))
             .collect();
-        let defs = entries.values().map(|entry| entry.def.clone()).collect();
+        let defs = entries
+            .values()
+            .map(|entry| entry.spec.model_def())
+            .collect();
         Self {
             entries,
             defs,
@@ -82,10 +96,7 @@ impl AgentToolSet {
     pub fn prompts(&self) -> Vec<(&str, &str)> {
         self.entries
             .values()
-            .map(|entry| {
-                let tool = entry.tool();
-                (tool.name(), tool.prompt())
-            })
+            .map(|entry| (entry.spec.name.as_str(), entry.spec.usage.as_str()))
             .collect()
     }
 
@@ -109,20 +120,26 @@ mod tests {
     }
 
     #[test]
-    fn sub_agent_never_dispatches() {
+    fn role_specific_agent_tools_do_not_leak() {
         let all = s(&[
             "file_read",
             "spawn_agent",
             "fork_current",
+            "release_agent",
+            "send_to_sub_agent",
+            "send_to_main",
             "ask_user",
             "shell_exec",
         ]);
         let got = effective_tools(ToolRole::SubAgent, &[], &all);
-        assert_eq!(got, s(&["file_read", "shell_exec"]));
-        // 显式指定也绕不过（树状不生图是不变量）
-        let explicit = s(&["file_read", "spawn_agent"]);
+        assert_eq!(got, s(&["file_read", "send_to_main", "shell_exec"]));
+        let explicit = s(&["file_read", "spawn_agent", "send_to_sub_agent"]);
         let got = effective_tools(ToolRole::SubAgent, &explicit, &all);
         assert_eq!(got, s(&["file_read"]));
+
+        let got = effective_tools(ToolRole::Main, &[], &all);
+        assert!(!got.contains(&"send_to_main".to_string()));
+        assert!(got.contains(&"send_to_sub_agent".to_string()));
     }
 
     #[test]

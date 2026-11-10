@@ -1,7 +1,7 @@
 //! TaskRegistry — 按会话组织的实体登记表 + 出生通道 + 统一通知通道
 //!
 //! 实体生命周期管理的唯一家：工具只声明生什么
-//! （spawn），登记、落库、任务令牌、终态防护（CAS）、通知、淘汰全在这里。
+//! （spawn），登记、任务令牌、终态防护（CAS）、通知、淘汰全在这里。
 //! settle 只在 Running 时生效——任何迟到的写（如被终止进程的退出 watcher）
 //! 都覆盖不了先到的终态，竞态从数据层防住，不靠调用方小心。
 
@@ -11,27 +11,84 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use tokio::sync::{broadcast, mpsc};
 
-/// 长任务的种类（起它的工具不同，登记与控制面统一）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskKind {
-    /// shell_exec 的 run_in_background：起了就走，输出落盘
-    BackgroundCommand,
-    /// 持久进程（PTY/管道）：跨调用存活，可交互
-    Process,
-    /// spawn_agent / fork_current：独立执行流
-    SubAgent,
+use crate::agent::tools::ToolAppId;
+
+/// 受管对象所属的域。App 对象使用 ToolAppId；子 Agent 是会话域的一等
+/// 对象；shell 的后台命令和持久进程是执行域内置形态。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TaskDomain {
+    Shell,
+    Agent,
+    App(ToolAppId),
+}
+
+/// 受管对象的开放种类标识：domain 回答归属域，kind 回答对象形态。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TaskKind {
+    domain: TaskDomain,
+    kind: Arc<str>,
 }
 
 impl TaskKind {
-    pub fn label(&self) -> &'static str {
-        match self {
-            TaskKind::BackgroundCommand => "background",
-            TaskKind::Process => "process",
-            TaskKind::SubAgent => "sub-agent",
+    pub fn new(app_id: ToolAppId, kind: impl Into<Arc<str>>) -> Self {
+        Self {
+            domain: TaskDomain::App(app_id),
+            kind: kind.into(),
         }
     }
-}
 
+    pub fn background_command() -> Self {
+        Self {
+            domain: TaskDomain::Shell,
+            kind: "background-command".into(),
+        }
+    }
+
+    pub fn process() -> Self {
+        Self {
+            domain: TaskDomain::Shell,
+            kind: "process".into(),
+        }
+    }
+
+    pub fn sub_agent() -> Self {
+        Self {
+            domain: TaskDomain::Agent,
+            kind: "sub-agent".into(),
+        }
+    }
+
+    pub fn app_id(&self) -> Option<&ToolAppId> {
+        match &self.domain {
+            TaskDomain::App(app_id) => Some(app_id),
+            TaskDomain::Shell | TaskDomain::Agent => None,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.kind
+    }
+
+    pub fn label(&self) -> String {
+        match &self.domain {
+            TaskDomain::Shell => format!("shell.{}", self.kind),
+            TaskDomain::Agent => format!("agent.{}", self.kind),
+            TaskDomain::App(app_id) => format!("{app_id}.{}", self.kind),
+        }
+    }
+
+    pub fn is_background_command(&self) -> bool {
+        *self == Self::background_command()
+    }
+
+    pub fn is_process(&self) -> bool {
+        *self == Self::process()
+    }
+
+    pub fn is_sub_agent(&self) -> bool {
+        *self == Self::sub_agent()
+    }
+}
 /// 实体状态
 #[derive(Debug, Clone)]
 pub enum TaskStatus {
@@ -92,12 +149,35 @@ pub struct TaskRecord {
     pub name: String,
     /// 命令或任务说明
     pub summary: String,
+    /// 小进度投影；内部进度对象由创建者保存。
+    pub progress: Option<TaskProgress>,
+    /// App 私有状态定位；通用层不解释领域状态。
+    pub state_ref: Option<String>,
     pub status: TaskStatus,
     /// 读输出入口（创建时声明；None = 该实体没有可读输出）
     pub output: Option<Arc<dyn TaskOutputSource>>,
     /// 停止入口（创建时声明；None = 不可停止）
     pub stop: Option<Arc<dyn TaskStop>>,
     pub started_at: String,
+    pub updated_at: String,
+}
+
+/// 给控制面和模型看的小进度投影；不承载 App 的完整内部状态。
+#[derive(Debug, Clone)]
+pub struct TaskProgress {
+    pub message: String,
+    pub current: Option<u64>,
+    pub total: Option<u64>,
+}
+
+impl TaskProgress {
+    pub fn label(&self) -> String {
+        match (self.current, self.total) {
+            (Some(current), Some(total)) => format!("{} ({current}/{total})", self.message),
+            (Some(current), None) => format!("{} ({current})", self.message),
+            _ => self.message.clone(),
+        }
+    }
 }
 
 /// 输出路径定位闭包（task_id → 落盘路径）
@@ -114,6 +194,10 @@ pub struct TaskSpawn {
     /// 展示名字（子 agent 用；命令 / 进程留空）
     pub name: String,
     pub summary: String,
+    /// 小进度投影（出生时通常为 None，后续由 guard 更新）
+    pub progress: Option<TaskProgress>,
+    /// App 私有状态定位；通用层不解释这个引用
+    pub state_ref: Option<String>,
     /// 读输出入口的定位方式（创建者声明；None = 无可读输出）
     pub output: Option<OutputSourceFor>,
     /// 停止入口（创建者声明；None = 不可停止）
@@ -135,6 +219,12 @@ impl TaskGuard {
     /// 终态落定。返回 false = 登记行已是终态（迟到的写被 CAS 拒绝）
     pub fn settle(&self, status: TaskStatus) -> bool {
         self.registry.settle(&self.session_id, &self.id, status)
+    }
+
+    /// 更新进度投影。只改变控制面可见状态，不通知模型；终态仍走 finish。
+    pub fn progress(&self, progress: TaskProgress) -> bool {
+        self.registry
+            .update_progress(&self.session_id, &self.id, progress)
     }
 
     /// 落定 + 发完成通知（notice 是给模型的消息体，走注入管线）。
@@ -176,6 +266,29 @@ pub struct Notice {
     pub source: wem_protocol::session::MessageSource,
 }
 
+/// 复制登记行并替换控制面可变字段。Arc 行可能正被快照共享，因此所有
+/// 状态迁移都替换为新行；output / stop / state_ref 继续由创建者声明。
+fn replace_record(
+    row: &TaskRecord,
+    status: TaskStatus,
+    progress: Option<TaskProgress>,
+    summary: String,
+) -> TaskRecord {
+    TaskRecord {
+        id: row.id.clone(),
+        agent_id: row.agent_id.clone(),
+        kind: row.kind.clone(),
+        name: row.name.clone(),
+        summary,
+        progress,
+        state_ref: row.state_ref.clone(),
+        status,
+        output: row.output.clone(),
+        stop: row.stop.clone(),
+        started_at: row.started_at.clone(),
+        updated_at: crate::util::now_iso(),
+    }
+}
 /// 统一登记表：session_id → 该会话的全部实体；实体行记录所属 agent。
 /// 出生走 spawn（工具侧的唯一入口）；register 仅限框架内部
 /// （子 agent 的出生与再次派活在会话域，直接操作）
@@ -246,10 +359,13 @@ impl TaskRegistry {
                 kind: spec.kind,
                 name: spec.name,
                 summary: spec.summary,
+                progress: spec.progress,
+                state_ref: spec.state_ref,
                 status: TaskStatus::Running,
                 output: spec.output.map(|f| f(id)),
                 stop: spec.stop,
                 started_at: crate::util::now_iso(),
+                updated_at: crate::util::now_iso(),
             },
         );
         TaskGuard {
@@ -295,27 +411,37 @@ impl TaskRegistry {
             if v[idx].status.is_terminal() {
                 return false;
             }
-            let is_terminal = status.is_terminal();
-            // Arc 行不可原地改（可能共享中），替换为新行
-            let row = TaskRecord {
-                id: v[idx].id.clone(),
-                agent_id: v[idx].agent_id.clone(),
-                kind: v[idx].kind,
-                name: v[idx].name.clone(),
-                summary: v[idx].summary.clone(),
-                status,
-                output: v[idx].output.clone(),
-                stop: v[idx].stop.clone(),
-                started_at: v[idx].started_at.clone(),
-            };
+            // Arc 行不可原地改（可能共享中），替换为新行；终态清掉进度，
+            // 终态说明本身已经足够。
+            let row = replace_record(&v[idx], status, None, v[idx].summary.clone());
             v[idx] = Arc::new(row);
-            // 终态后停止入口不再被调用（task_terminate 对终态行幂等空返回）
-            let _ = is_terminal;
             drop(tasks);
             self.announce(session_id);
             return true;
         }
         false
+    }
+
+    /// 更新非终态任务的进度投影。进度只驱动界面和后续 task_list，
+    /// 不进入通知通道，避免高频进度打断当前执行。
+    pub fn update_progress(&self, session_id: &str, task_id: &str, progress: TaskProgress) -> bool {
+        let Some(mut tasks) = self.sessions.get_mut(session_id) else {
+            return false;
+        };
+        let v = tasks.value_mut();
+        let Some(idx) = v.iter().position(|r| r.id == task_id) else {
+            return false;
+        };
+        if v[idx].status.is_terminal() {
+            return false;
+        }
+        let summary = v[idx].summary.clone();
+        let status = v[idx].status.clone();
+        let row = replace_record(&v[idx], status, Some(progress), summary);
+        v[idx] = Arc::new(row);
+        drop(tasks);
+        self.announce(session_id);
+        true
     }
 
     /// 发通知（注入监听循环消费 → 注入/唤醒所属会话）。
@@ -335,17 +461,7 @@ impl TaskRegistry {
             if v[idx].status.is_terminal() {
                 return false;
             }
-            let row = TaskRecord {
-                id: v[idx].id.clone(),
-                agent_id: v[idx].agent_id.clone(),
-                kind: v[idx].kind,
-                name: v[idx].name.clone(),
-                summary,
-                status: TaskStatus::Running,
-                output: v[idx].output.clone(),
-                stop: v[idx].stop.clone(),
-                started_at: crate::util::now_iso(),
-            };
+            let row = replace_record(&v[idx], TaskStatus::Running, None, summary);
             v[idx] = Arc::new(row);
             drop(tasks);
             self.announce(session_id);
@@ -457,9 +573,11 @@ mod tests {
         TaskRecord {
             id: id.to_string(),
             agent_id: "main".into(),
-            kind: TaskKind::BackgroundCommand,
+            kind: TaskKind::background_command(),
             name: String::new(),
             summary: format!("cmd {id}"),
+            progress: None,
+            state_ref: None,
             status: if running {
                 TaskStatus::Running
             } else {
@@ -468,6 +586,7 @@ mod tests {
             output: None,
             stop: None,
             started_at: started.to_string(),
+            updated_at: started.to_string(),
         }
     }
 
@@ -529,9 +648,11 @@ mod tests {
             "s1",
             TaskSpawn {
                 agent_id: "main".into(),
-                kind: TaskKind::BackgroundCommand,
+                kind: TaskKind::background_command(),
                 name: String::new(),
                 summary: "cargo build".into(),
+                progress: None,
+                state_ref: None,
                 output: None,
                 stop: None,
             },
@@ -553,6 +674,47 @@ mod tests {
         ));
     }
 
+    /// 开放 kind 与进度投影：App 新增长期对象不需要修改 TaskKind 枚举；
+    /// 高频进度只更新控制面，不发模型通知。
+    #[test]
+    fn open_kind_tracks_progress_without_notice() {
+        let reg = Arc::new(TaskRegistry::new());
+        let guard = reg.clone().spawn(
+            "s",
+            TaskSpawn {
+                agent_id: "main".into(),
+                kind: TaskKind::new(crate::agent::tools::ToolAppId::builtin("indexer"), "build"),
+                name: String::new(),
+                summary: "build code index".into(),
+                progress: None,
+                state_ref: Some("apps/indexer/objects/index-1".into()),
+                output: None,
+                stop: None,
+            },
+        );
+        assert!(guard.progress(TaskProgress {
+            message: "scanning files".into(),
+            current: Some(12),
+            total: Some(30),
+        }));
+        let row = reg.find("s", &guard.id).unwrap();
+        assert_eq!(
+            row.kind.app_id().map(ToolAppId::as_str),
+            Some("builtin:indexer")
+        );
+        assert_eq!(row.kind.name(), "build");
+        assert_eq!(
+            row.state_ref.as_deref(),
+            Some("apps/indexer/objects/index-1")
+        );
+        assert_eq!(
+            row.progress.as_ref().unwrap().label(),
+            "scanning files (12/30)"
+        );
+
+        assert!(guard.settle(TaskStatus::Done { exit: None }));
+        assert!(reg.find("s", &guard.id).unwrap().progress.is_none());
+    }
     /// 停止入口：创建时声明，tool 统一调用（这里验证约定：stop 一次返回
     /// true，实体自报已停则 false——由创建者的实现保证幂等）
     #[tokio::test]
@@ -571,9 +733,11 @@ mod tests {
             "s",
             TaskSpawn {
                 agent_id: "main".into(),
-                kind: TaskKind::Process,
+                kind: TaskKind::process(),
                 name: String::new(),
                 summary: "x".into(),
+                progress: None,
+                state_ref: None,
                 output: None,
                 stop: Some(Arc::new(Counting(hits.clone()))),
             },

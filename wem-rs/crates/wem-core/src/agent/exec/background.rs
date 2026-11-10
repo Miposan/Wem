@@ -221,9 +221,11 @@ impl BackgroundTaskManager {
             &session_id,
             TaskSpawn {
                 agent_id: agent_id.clone(),
-                kind: TaskKind::BackgroundCommand,
+                kind: TaskKind::background_command(),
                 name: String::new(),
                 summary: summary.clone(),
+                progress: None,
+                state_ref: None,
                 output: Some(std::sync::Arc::new(move |id: &str| {
                     std::sync::Arc::new(crate::agent::tasks::output_sources::FileOutput::new(
                         output_path_for(&sid, &output_owner, id),
@@ -520,7 +522,7 @@ fn prune_background_tasks(registry: &TaskRegistry, db: &Option<crate::repo::Db>,
     let removed = registry.prune(session_id, MAX_TERMINAL_TASKS);
     let mut ids = Vec::new();
     for record in removed {
-        if record.kind != TaskKind::BackgroundCommand {
+        if !record.kind.is_background_command() {
             continue;
         }
         let _ = std::fs::remove_file(output_path_for(session_id, &record.agent_id, &record.id));
@@ -593,7 +595,7 @@ mod tests {
         let list = registry.list("session-1");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].agent_id, "sub-worker");
-        assert_eq!(list[0].kind, TaskKind::BackgroundCommand);
+        assert_eq!(list[0].kind, TaskKind::background_command());
         assert!(matches!(list[0].status, TaskStatus::Running));
 
         let done = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
@@ -762,13 +764,16 @@ mod tests {
                 crate::agent::tasks::TaskRecord {
                     id: id.clone(),
                     agent_id: "main".into(),
-                    kind: TaskKind::BackgroundCommand,
+                    kind: TaskKind::background_command(),
                     name: String::new(),
                     summary: id.clone(),
+                    progress: None,
+                    state_ref: None,
                     status: TaskStatus::Done { exit: Some(0) },
                     output: None,
                     stop: None,
                     started_at: format!("10:{i:02}"),
+                    updated_at: format!("10:{i:02}"),
                 },
             );
             crate::repo::background_repo::insert_running(

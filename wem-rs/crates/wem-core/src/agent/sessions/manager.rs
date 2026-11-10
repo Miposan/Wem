@@ -318,7 +318,7 @@ impl SessionManager {
         let task_registry = self.exec.tools.task_registry();
         let exec_mgr = self.exec.tools.exec_manager();
         for record in task_registry.list(id) {
-            if record.kind == crate::agent::tasks::TaskKind::Process
+            if record.kind.is_process()
                 && let Ok(pid) = record.id.parse::<u64>()
             {
                 exec_mgr.remove(id, pid);
@@ -513,11 +513,11 @@ impl SessionManager {
         session.terminate_task(task_id).await
     }
 
-    /// 发给指定子 agent（session.send_to_agent RPC）。TUI 观察某个子 agent 时
-    /// 输入的目标——与模型的 send_to_agent 工具同一条落地路径（Session::
+    /// 发给指定子 agent（session.send_to_sub_agent RPC）。TUI 观察某个子 agent 时
+    /// 输入的目标——与模型的 send_to_sub_agent 工具同一条落地路径（Session::
     /// send_to_sub_agent），透明分流：Running 追加指令 / Idle 派活 / Hibernated 唤醒。
     /// agent_id 可传 id 或名字
-    pub async fn send_to_agent(
+    pub async fn send_to_sub_agent(
         &self,
         id: &str,
         agent_id: &str,
@@ -798,6 +798,51 @@ mod tests {
 
         let runtime = mgr.get_runtime(&id).unwrap();
         assert_eq!(runtime.lock().await.config.allowed_tools, expected);
+    }
+
+    #[test]
+    fn agent_communication_tools_are_role_directional() {
+        let mgr = SessionManager::new();
+        let main = crate::agent::tools::AgentToolSet::resolve(
+            &mgr.exec.tools,
+            crate::agent::tools::ToolRole::Main,
+            &[],
+        );
+        assert!(main.contains("send_to_sub_agent"));
+        assert!(!main.contains("send_to_main"));
+        assert!(main.contains("release_agent"));
+        for name in [
+            "fork_current",
+            "release_agent",
+            "send_to_main",
+            "send_to_sub_agent",
+            "spawn_agent",
+        ] {
+            assert!(mgr.exec.tools.get(name).is_some(), "{name} 应注册");
+            assert!(
+                mgr.exec
+                    .tools
+                    .get(name)
+                    .is_some_and(|entry| entry.app_id.is_runtime()),
+                "{name} 应是运行时协议操作"
+            );
+        }
+        assert!(
+            !mgr.exec
+                .tools
+                .app_ids()
+                .iter()
+                .any(|app_id| app_id.is_runtime())
+        );
+
+        let sub = crate::agent::tools::AgentToolSet::resolve(
+            &mgr.exec.tools,
+            crate::agent::tools::ToolRole::SubAgent,
+            &[],
+        );
+        assert!(sub.contains("send_to_main"));
+        assert!(!sub.contains("send_to_sub_agent"));
+        assert!(!sub.contains("release_agent"));
     }
 
     /// 排队投递：忙时 start_chat 入队（不拒绝）；abort 清「并入当前轮」的、

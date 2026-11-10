@@ -974,7 +974,7 @@ impl App {
         // 记录历史 + 清空输入框：三条发送路径的公共收尾，只有一处
         self.input.push_history(&text);
         self.input.clear();
-        // 目标 = 输入栏当前跟的视图：观察子 agent 时发给它（send_to_agent 语义
+        // 目标 = 输入栏当前跟的视图：观察子 agent 时发给它（send_to_sub_agent 语义
         // ——运行中追加指令 / 待机派活 / 休眠唤醒），否则发给主 agent。斜杠命令
         // 不受影响（上面已返回）
         let outgoing = match &self.units.observe {

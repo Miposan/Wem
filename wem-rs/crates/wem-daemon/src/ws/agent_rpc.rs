@@ -36,7 +36,7 @@ struct ResolvePermissionParams {
 
 /// 发给指定子 agent（TUI 观察子 agent 时的输入；agent_id 可传 id 或名字）
 #[derive(Deserialize)]
-struct SendToAgentParams {
+struct SendToSubAgentParams {
     session_id: String,
     agent_id: String,
     message: String,
@@ -456,10 +456,10 @@ async fn handle_session(
             });
             to_value(json!({ "ok": true }))
         }
-        // 发给指定子 agent（TUI 观察子 agent 时的输入；与模型 send_to_agent 同一落地路径）
-        wem_protocol::rpc::methods::SESSION_SEND_TO_AGENT => {
-            let p: SendToAgentParams = decode(params)?;
-            hub.send_to_agent(&p.session_id, &p.agent_id, &p.message)
+        // 发给指定子 agent（TUI 观察子 agent 时的输入；与模型 send_to_sub_agent 同一落地路径）
+        wem_protocol::rpc::methods::SESSION_SEND_TO_SUB_AGENT => {
+            let p: SendToSubAgentParams = decode(params)?;
+            hub.send_to_sub_agent(&p.session_id, &p.agent_id, &p.message)
                 .await
                 .map_err(AppError::BadRequest)?;
             to_value(json!({ "ok": true }))

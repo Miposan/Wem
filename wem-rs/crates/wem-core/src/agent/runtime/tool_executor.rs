@@ -586,6 +586,7 @@ impl AgentLoop {
                 context_max: snap.max,
             },
             resources: ToolResources {
+                apps: self.tools.clone(),
                 exec: self.tools.exec_manager(),
                 background: self.tools.background_manager(),
                 tasks: self.tools.task_registry(),

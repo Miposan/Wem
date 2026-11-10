@@ -153,7 +153,7 @@ flowchart LR
 
 子 agent 休眠时，它名下的后台任务继续由 Session 的任务登记托管，完成后按 `agent_id` 唤醒对应的子 agent（从事件流重建运行时）。
 
-主 agent 管理子 agent 的动作有：`spawn_agent` 派发新任务，`fork_current` 把当前执行转到后台，`send_to_agent` 追加指令，`cancel_agent` 中止当前 Run，`release_agent` 删除成员；`roster` 从成员表和任务登记生成当前执行单元列表。
+主 agent 管理子 agent 的动作有：`spawn_agent` 派发新任务，`fork_current` 把当前执行转到后台，`send_to_sub_agent` 追加指令，`task_terminate` 中止当前任务，`release_agent` 删除成员；子 agent 通过 `send_to_main` 向主 agent 汇报。`roster` 从成员表和任务登记生成当前执行单元列表。
 
 一个 Agent 同一时间只有一个 Run。Run 在空闲时收到输入就开始，忙时输入进入队列，等安全边界再处理。Run 在模型不再要工具、并且“等本轮结束”的队列为空时落定。
 
@@ -216,22 +216,35 @@ Loop 每一步先让 ContextManager 组装系统提示、这个 agent 视角下�
 
 主 agent 正在跑长任务、用户又有新问题时，可以 fork：把当前执行转到后台子 agent，前台 main 回到空闲，继续接用户输入。用户看到的仍然是同一条对话。
 
-## 工具和后台任务
+## 工具、App 与后台对象
 
-工具定义和工具实现放在进程级 `ToolRegistry` 里，由所有会话共享。一次工具调用由执行链现场构造 `ToolContext`，带上 `session_id`、`agent_id`、`working_dir`、本轮取消令牌和会话级取消令牌。调用结束后，`ToolContext` 不保留。
+工具实现放在进程级 `ToolRegistry`，由所有会话共享。注册表按 App 归组 operation；每个 Agent 在每个 Step 根据工具策略和主/子角色解析出自己的 `AgentToolSet`。模型可以先用 `app_list / app_get` 了解能力包状态，但真正调用的仍是进入当前工具集的 operation。
 
-文件读取追踪按 `(session_id, agent_id)` 记录，用来保证 `apply_patch` 前这个 agent 在当前会话里确实读过文件。编辑快照按会话存放在 `sessions/<id>/snapshots/`。
+一次工具调用由执行链现场构造 `ToolContext`，带上 `session_id`、`agent_id`、`working_dir`、本轮取消令牌和会话级取消令牌。调用结束后，`ToolContext` 不保留。
 
-长执行单元按会话登记在 `TaskRegistry`，包括后台命令、持久进程和子 agent。每条登记有 id、所属 agent、状态、输出源和停止入口；`task_list`、`task_output`、`task_terminate` 按当前 agent 过滤。
+文件读取追踪按 `(session_id, agent_id)` 记录，用来保证 `apply_patch` 前这个 Agent 确实读过目标文件。编辑快照按会话存放在 `sessions/<id>/snapshots/`。
 
-| 执行单元 | 登记                                       | 输出                                |
-| -------- | ------------------------------------------ | ----------------------------------- |
-| 后台命令 | `TaskRegistry` + `background_tasks` 表（带 `origin_agent`） | `sessions/<id>/agents/<agent_id>/tools/bg-<id>.txt` |
-| 持久进程 | `TaskRegistry` + `ExecManager`（带所属 agent） | 进程缓冲，按需读取 |
-| 子 agent | `TaskRegistry` + `agents` 表（任务归主 agent） | 子 agent 事件流 |
+子 Agent 是会话域的一等对象，由成员表和事件流管理；`TaskRegistry` 只为它登记统一的观察、输出、停止和通知入口。其它长期对象按会话登记在 `TaskRegistry`：
 
-任务完成时，`TaskRegistry` 发出带目标 agent 的通知，按 `session_id` 找到会话并唤醒任务发起者。子 agent 休眠只销毁运行时，任务登记仍在；Session 销毁会取消执行、清任务登记，并删除会话数据目录。
+```text
+后台命令
+持久进程
+子 Agent
+未来 App 复杂对象
+```
 
+每条登记行有 id、所属 Agent、开放 kind、状态、进度、输出源、停止入口和可选 `state_ref`。`task_list` 可按 App 过滤，`task_output` 和 `task_terminate` 按当前 Agent 过滤。
+
+| 执行单元 | 登记 | 输出 |
+|---|---|---|
+| 后台命令 | `TaskRegistry` + `background_tasks` | `sessions/<id>/agents/<agent_id>/tools/bg-<id>.txt` |
+| 持久进程 | `TaskRegistry` + `ExecManager` | 进程内存缓冲，按需读取 |
+| 子 Agent | `TaskRegistry` + `agents` 表 | 子 Agent 事件流 |
+| App 复杂对象 | 当前仅内存 `TaskRegistry`；持久化待真实 App 需求出现 | App 声明的 `TaskOutputSource` |
+
+索引图、浏览器会话、构建图等领域状态由 App 自己存储，登记行里的 `state_ref` 只是指向这份私有状态的线索。当前没有通用 App 对象持久表；等第一个真实复杂 App 出现再设计。
+
+任务完成时，`TaskRegistry` 发出带目标 Agent 的通知，按 `session_id` 找到会话并唤醒任务发起者。子 Agent 休眠只销毁运行时，任务登记仍在。Session 销毁会取消执行、清理任务登记，并删除会话数据目录；App 私有状态是否保留由对应 App 决定。
 ## 记录、恢复和界面
 
 主事件流的键是会话 id，子 agent 事件流的键是 agent id。一条事件流里只放需要恢复的事实，流内用 `seq` 保持顺序；不同流之间以时间戳和 `agent_id` 区分，全序只在单条流内成立。

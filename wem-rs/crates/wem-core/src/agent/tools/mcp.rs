@@ -14,9 +14,7 @@
 //!
 //! ```rust,ignore
 //! let (manager, tools) = McpManager::connect_all(&configs).await?;
-//! for tool in tools {
-//!     registry.register(tool);  // 注册到 ToolRegistry
-//! }
+//! // ToolProvider 按 server 把每组工具原子替换进 ToolRegistry
 //! ```
 
 use std::borrow::Cow;

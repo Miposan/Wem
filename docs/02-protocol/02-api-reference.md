@@ -215,7 +215,7 @@
 { "ok": true }     // 只是「已受理」，不代表回答完成
 ```
 
-### `session.send_to_agent` — 给子 agent 发消息
+### `session.send_to_sub_agent` — 给子 agent 发消息
 
 当你在界面里「观察」某个子 agent、并给它发话的时候用它——话直接送到那个子 agent 手上；给主 agent 说话走 `session.send`。
 

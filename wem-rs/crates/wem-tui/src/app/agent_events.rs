@@ -456,13 +456,13 @@ impl App {
         }
     }
 
-    /// 发给某个子 agent（观察它时输入栏的落点）：走 session.send_to_agent RPC，
+    /// 发给某个子 agent（观察它时输入栏的落点）：走 session.send_to_sub_agent RPC，
     /// 错误回显在该子 agent 的观察视图里（用户正看着它）
     async fn send_to_sub_agent(&mut self, agent: &str, text: &str) {
         if let Err(e) = self
             .agent
             .client
-            .send_to_agent(&self.agent.session_id, agent, text)
+            .send_to_sub_agent(&self.agent.session_id, agent, text)
             .await
             && let Some(view) = self.units.views.get_mut(agent)
         {

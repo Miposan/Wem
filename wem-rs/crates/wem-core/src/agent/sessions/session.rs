@@ -157,7 +157,7 @@ impl Session {
     }
 
     /// 把「id 或名字」解析成成员表里的规范 id（寻址点统一入口：
-    /// send_to_agent 主→子、release_agent、cancel_agent）。id 命中优先；
+    /// send_to_sub_agent 主→子、release_agent、task_terminate）。id 命中优先；
     /// 否则按名字唯一匹配；都没有返回 None。主 agent 无名，只能按 "main" 命中
     fn resolve_agent(&self, needle: &str) -> Option<String> {
         if needle == MAIN_ACTOR {
@@ -248,7 +248,7 @@ impl Session {
                 .task_registry()
                 .list(&self.id)
                 .into_iter()
-                .filter(|r| r.kind != crate::agent::tasks::TaskKind::SubAgent)
+                .filter(|r| !r.kind.is_sub_agent())
                 .map(|r| RosterEntry {
                     status: r.status.label(),
                     id: r.id.clone(),
@@ -1366,9 +1366,11 @@ impl Session {
         let history = self.exec.agent_event_log(agent_id);
         crate::agent::tasks::TaskSpawn {
             agent_id: MAIN_ACTOR.to_string(),
-            kind: crate::agent::tasks::TaskKind::SubAgent,
+            kind: crate::agent::tasks::TaskKind::sub_agent(),
             name: name.to_string(),
             summary: crate::util::truncate_chars(task.trim(), 80),
+            progress: None,
+            state_ref: None,
             stop: Some(std::sync::Arc::new(
                 crate::agent::tasks::output_sources::SubAgentStop::new(self, agent_id.to_string()),
             )),
@@ -1380,7 +1382,7 @@ impl Session {
         }
     }
 
-    /// 中止子 agent 当前任务（cancel_agent 的内部实现）：取消执行，回待机。
+    /// 中止子 agent 当前任务（task_terminate 的内部实现）：取消执行，回待机。
     /// 不释放——子 agent 保留，可再次派活。提前标 Idle，执行退出闭包调
     /// complete 时守卫跳过，不覆盖这里的待机标记。agent_id 可传 id 或名字
     pub async fn cancel_sub_agent(&self, agent_id: &str) -> Result<(), String> {
@@ -1526,9 +1528,11 @@ impl Session {
                 &agent_id,
                 crate::agent::tasks::TaskSpawn {
                     agent_id: MAIN_ACTOR.to_string(),
-                    kind: crate::agent::tasks::TaskKind::SubAgent,
+                    kind: crate::agent::tasks::TaskKind::sub_agent(),
                     name: String::new(),
                     summary: "fork 自主 agent".into(),
+                    progress: None,
+                    state_ref: None,
                     stop: Some(std::sync::Arc::new(
                         crate::agent::tasks::output_sources::SubAgentStop::new(
                             self,
@@ -1593,7 +1597,7 @@ impl Session {
         }
     }
 
-    /// 主 agent 给子 agent 派活 / 追加指令（send_to_agent 主→子方向）。
+    /// 主 agent 给子 agent 派活 / 追加指令（send_to_sub_agent 主→子方向）。
     /// 透明处理三态：Active 追加指令、Idle 起执行派活、
     /// Hibernated 唤醒（从流重放重建 runtime）再派活。唤醒对上层透明
     pub async fn send_to_sub_agent(
@@ -1717,7 +1721,7 @@ impl Session {
         Ok(())
     }
 
-    /// 子 agent 发消息给主 agent（send_to_agent 子→主方向）：
+    /// 子 agent 发消息给主 agent（send_to_main 子→主方向）：
     /// 询问或通告结束。注入主 agent 上下文
     pub async fn sub_send_to_main(self: &Arc<Self>, from_id: &str, text: &str) {
         let notice = format!("[sub agent {}] {text}", self.agent_label(from_id));

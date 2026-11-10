@@ -42,21 +42,27 @@ impl super::agent_tools::AgentControl for SessionControl {
         s.fork_current().await
     }
 
-    async fn send_message(
+    async fn send_to_sub_agent(
         &self,
         session_id: &str,
-        from_id: &str,
         target_id: &str,
         message: &str,
     ) -> Result<(), String> {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
-        if target_id == super::MAIN_ACTOR {
-            // 子 → 主：询问或通告结束（注入主 agent 上下文）
-            s.sub_send_to_main(from_id, message).await;
-            Ok(())
-        } else {
-            // 主 → 子：追加指令（Running 追加 / Idle 派活 / Hibernated 唤醒）
-            s.send_to_sub_agent(target_id, message).await
+        s.send_to_sub_agent(target_id, message).await
+    }
+
+    async fn send_to_main(
+        &self,
+        session_id: &str,
+        from_id: &str,
+        message: &str,
+    ) -> Result<(), String> {
+        let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
+        if from_id == super::MAIN_ACTOR {
+            return Err("主 agent 不能使用 send_to_main".to_string());
         }
+        s.sub_send_to_main(from_id, message).await;
+        Ok(())
     }
 }

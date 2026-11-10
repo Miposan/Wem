@@ -32,8 +32,11 @@ pub(super) fn test_ctx(
             context_max: 0,
         },
         resources: ToolResources {
+            apps: Arc::new(crate::agent::tools::ToolRegistry::new()),
             exec: Arc::new(ExecManager::new(task_reg.clone())),
-            background: Arc::new(crate::agent::exec::BackgroundTaskManager::new(task_reg.clone())),
+            background: Arc::new(crate::agent::exec::BackgroundTaskManager::new(
+                task_reg.clone(),
+            )),
             tasks: task_reg,
             file_tracker: Arc::new(FileReadTracker::new()),
             store,

@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::agent::tasks::{TaskKind, TaskRegistry};
+use crate::agent::tasks::TaskRegistry;
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 /// 工具域对统一登记表的访问
@@ -25,21 +25,29 @@ fn registry(ctx: &ToolContext) -> Arc<TaskRegistry> {
 pub struct TaskList;
 
 #[derive(Deserialize, JsonSchema)]
-struct TaskListArgs {}
+struct TaskListArgs {
+    /// Optional app id from app_list, for example builtin:shell
+    #[serde(default)]
+    app_id: Option<String>,
+}
 
 #[async_trait]
 impl Tool for TaskList {
-    fn name(&self) -> &str { "task_list" }
-    fn description(&self) -> &str {
-        "List this agent's long-running tasks (background commands, persistent processes, \
-         sub agents) with status and output hints"
+    fn name(&self) -> &str {
+        "task_list"
     }
-    fn input_schema(&self) -> Value { schema_for::<TaskListArgs>() }
+    fn description(&self) -> &str {
+        "List this agent's managed tasks (commands, processes, sub agents, app objects), \
+         optionally filtered by app id"
+    }
+    fn input_schema(&self) -> Value {
+        schema_for::<TaskListArgs>()
+    }
     fn prompt(&self) -> &str {
         "List the long-running tasks of this session.\n\
          **When to use**: after starting a background command (shell_exec run_in_background) \
          or shell process; after a completion notice, to see what's still running.\n\
-         Three kinds are listed: background commands, persistent processes, sub agents.\n\
+         Pass app_id to inspect tasks owned by one app. Progress is shown when available.\n\
          Use task_output to read a task's output; task_terminate to stop one."
     }
 
@@ -47,10 +55,26 @@ impl Tool for TaskList {
         "列出长任务".into()
     }
 
-    fn is_concurrency_safe(&self, _: &Value) -> bool { true }
+    fn is_concurrency_safe(&self, _: &Value) -> bool {
+        true
+    }
 
-    async fn execute(&self, _args: Value, ctx: &ToolContext) -> ToolResult {
-        let tasks = registry(ctx).list_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id);
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
+        let a: TaskListArgs = match parse_tool_args(args) {
+            Ok(a) => a,
+            Err(e) => return ToolResult::error(e),
+        };
+        let tasks = registry(ctx)
+            .list_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id)
+            .into_iter()
+            .filter(|task| {
+                a.app_id.as_deref().is_none_or(|app_id| {
+                    task.kind
+                        .app_id()
+                        .is_some_and(|task_app| task_app.as_str() == app_id)
+                })
+            })
+            .collect::<Vec<_>>();
         if tasks.is_empty() {
             return ToolResult::ok("No long-running tasks.");
         }
@@ -64,11 +88,12 @@ impl Tool for TaskList {
                 format!("{} ({})", t.name, t.id)
             };
             out.push_str(&format!(
-                "[{}] {} — {} (started {}){}\n",
+                "[{}] {} — {} (started {}){}{}\n",
                 t.kind.label(),
                 handle,
                 t.status.label(),
                 t.started_at,
+                progress_suffix(&t),
                 summary_head(&t.summary),
             ));
         }
@@ -76,6 +101,12 @@ impl Tool for TaskList {
     }
 }
 
+fn progress_suffix(task: &crate::agent::tasks::TaskRecord) -> String {
+    task.progress
+        .as_ref()
+        .map(|progress| format!(" — {}", progress.label()))
+        .unwrap_or_default()
+}
 fn summary_head(s: &str) -> String {
     if s.is_empty() {
         String::new()
@@ -100,12 +131,16 @@ struct TaskOutputArgs {
 
 #[async_trait]
 impl Tool for TaskOutput {
-    fn name(&self) -> &str { "task_output" }
+    fn name(&self) -> &str {
+        "task_output"
+    }
     fn description(&self) -> &str {
         "Read a task's output: background command = spill file (resumable via offset), \
          persistent process = in-memory buffer snapshot, sub agent = archive tail"
     }
-    fn input_schema(&self) -> Value { schema_for::<TaskOutputArgs>() }
+    fn input_schema(&self) -> Value {
+        schema_for::<TaskOutputArgs>()
+    }
     fn prompt(&self) -> &str {
         "Read the output of a long-running task.\n\
          **When to use**: a completion notice arrived and the tail isn't enough; \
@@ -117,21 +152,25 @@ impl Tool for TaskOutput {
 
     fn summary(&self, args: &Value, result: &ToolResult) -> String {
         let id = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("?");
-        if result.is_error() { format!("读任务 {id} 输出失败") } else { format!("读任务 {id} 的输出") }
+        if result.is_error() {
+            format!("读任务 {id} 输出失败")
+        } else {
+            format!("读任务 {id} 的输出")
+        }
     }
 
-    fn is_concurrency_safe(&self, _: &Value) -> bool { true }
+    fn is_concurrency_safe(&self, _: &Value) -> bool {
+        true
+    }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> ToolResult {
         let a: TaskOutputArgs = match parse_tool_args(args) {
             Ok(a) => a,
             Err(e) => return ToolResult::error(e),
         };
-        let Some(task) = registry(ctx).find_for_agent(
-            &ctx.ident.session_id,
-            &ctx.ident.agent_id,
-            &a.task_id,
-        ) else {
+        let Some(task) =
+            registry(ctx).find_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id, &a.task_id)
+        else {
             return ToolResult::soft_error(format!("任务 {} 不存在（用 task_list 查）", a.task_id));
         };
         // 统一读法：登记行自带的输出源（创建时声明），不按种类分派——
@@ -140,12 +179,13 @@ impl Tool for TaskOutput {
             return ToolResult::soft_error(format!("任务 {} 没有可读输出", a.task_id));
         };
         let text = output.read(a.offset).await;
-        let suffix = match (&task.kind, a.offset) {
+        let suffix = if task.kind.is_background_command() && a.offset.is_some() {
             // 落盘文件支持续读，报 offset 信息帮模型续读
-            (TaskKind::BackgroundCommand, Some(_)) => "
+            "
 
-(offset 续读)",
-            _ => "",
+(offset 续读)"
+        } else {
+            ""
         };
         ToolResult::ok(format!("{}{}", text, suffix))
     }
@@ -163,17 +203,21 @@ struct TaskTerminateArgs {
 
 #[async_trait]
 impl Tool for TaskTerminate {
-    fn name(&self) -> &str { "task_terminate" }
+    fn name(&self) -> &str {
+        "task_terminate"
+    }
     fn description(&self) -> &str {
         "Terminate one long-running task (background command / process / sub agent) \
          by id — other tasks of the session are not affected"
     }
-    fn input_schema(&self) -> Value { schema_for::<TaskTerminateArgs>() }
+    fn input_schema(&self) -> Value {
+        schema_for::<TaskTerminateArgs>()
+    }
     fn prompt(&self) -> &str {
         "Terminate one long-running task.\n\
          **When to use**: the task became irrelevant, is stuck, or its output shows \
          it went the wrong way. Only this task stops — sibling tasks keep running.\n\
-         For idle sub agents you plan to reuse, prefer send_to_agent (dispatch new work); \n         use release_agent when the slot is no longer needed."
+         For idle sub agents you plan to reuse, prefer send_to_sub_agent (dispatch new work); \n         use release_agent when the slot is no longer needed."
     }
 
     fn summary(&self, args: &Value, _result: &ToolResult) -> String {
@@ -186,15 +230,17 @@ impl Tool for TaskTerminate {
             Ok(a) => a,
             Err(e) => return ToolResult::error(e),
         };
-        let Some(task) = registry(ctx).find_for_agent(
-            &ctx.ident.session_id,
-            &ctx.ident.agent_id,
-            &a.task_id,
-        ) else {
+        let Some(task) =
+            registry(ctx).find_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id, &a.task_id)
+        else {
             return ToolResult::soft_error(format!("任务 {} 不存在（用 task_list 查）", a.task_id));
         };
         if task.status.is_terminal() {
-            return ToolResult::ok(format!("任务 {} 已结束（{}），无需终止", a.task_id, task.status.label()));
+            return ToolResult::ok(format!(
+                "任务 {} 已结束（{}），无需终止",
+                a.task_id,
+                task.status.label()
+            ));
         }
         // 统一停止：调登记行上创建者声明的停止入口（不按种类分派——
         // 后台命令=取消令牌、进程=终止摘除、子 agent=打断当前轮），
@@ -213,7 +259,8 @@ impl Tool for TaskTerminate {
 // ─── 注册 ────────────────────────────────────────────────────
 
 pub fn register_all(reg: &mut super::registry::ToolRegistry) {
-    reg.register(Arc::new(TaskList));
-    reg.register(Arc::new(TaskOutput));
-    reg.register(Arc::new(TaskTerminate));
+    let app = super::ToolAppId::builtin("tasks");
+    reg.register_in(app.clone(), Arc::new(TaskList));
+    reg.register_in(app.clone(), Arc::new(TaskOutput));
+    reg.register_in(app, Arc::new(TaskTerminate));
 }

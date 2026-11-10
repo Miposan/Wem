@@ -110,4 +110,4 @@ footer                1
 
 ---
 
-**上一篇** [pi-agent.md](pi-agent.md)（Pi 调研笔记）。**下一篇** [audit-2026-09-25.md](audit-2026-09-25.md)（2026-09-25 那次整体审计的记录）。本方案落地的最终形态已写进 [09-clients/tui/06-visuals.md](../10-clients/tui/06-visuals.md) 那一组文档。
+**上一篇** [pi-agent.md](pi-agent.md)（Pi 调研笔记）。**下一篇** [audit-2026-09-25.md](audit-2026-09-25.md)（2026-09-25 那次整体审计的记录）。本方案落地的最终形态已写进 [12-clients/tui/06-visuals.md](../12-clients/tui/06-visuals.md) 那一组文档。

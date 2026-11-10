@@ -68,7 +68,7 @@ flowchart TB
 
 **机制**：复用审批的等待通道——事件 `UserQuestionRequired { questions, auto_resolution_ms }` → 客户端浮层（盖在界面上的一个小面板：TUI 逐题问、Web / VSCode 用按钮）→ oneshot 回执（每问 `QuestionAnswer { id, selected, custom }`）→ 作为工具结果回给模型。超时/取消语义与审批的 fail-safe 不同：审批超时按 Deny（安全方向），提问超时按「用户未回答」返回——模型据此自己决定（保守收尾或继续猜），没有安全含义。
 
-**工具面**：只给主 agent。子 agent 卡住时的既有通道是 `send_to_agent(target_id="main")` 问主 agent——保持这个分工，不开第二个口。
+**工具面**：只给主 agent。子 agent 卡住时的既有通道是 `send_to_main` 问主 agent——保持这个分工，不开第二个口。
 
 ## 请求前缀
 

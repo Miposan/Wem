@@ -7,6 +7,7 @@
 //! | 表 | 用途 |
 //! |----|------|
 //! | sessions / session_events | 会话：索引 + append-only 事件流本体 |
+//! | agents / background_tasks | 后台执行单元登记 |
 //! | knowledge_documents | 知识库文档树（Document 领域实体） |
 //! | knowledge_blocks | 文档内容块（Block，逻辑平铺存储） |
 //! | block_tree_index | 块树派生索引（可重建，非权威） |

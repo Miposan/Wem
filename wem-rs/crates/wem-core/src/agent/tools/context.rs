@@ -13,7 +13,7 @@ use wem_protocol::event::AgentEvent;
 use crate::agent::exec::{BackgroundTaskManager, ExecManager};
 use crate::agent::tasks::TaskRegistry;
 
-use super::file_tracker::FileReadTracker;
+use super::{ToolAppView, file_tracker::FileReadTracker};
 
 /// 这次调用的身份
 pub struct ToolIdent {
@@ -55,8 +55,15 @@ pub trait AskSink: Send + Sync {
 /// 实现归 runtime（会话数据目录的 SnapshotStore）——工具域零存储知识
 pub type SnapshotSink = Arc<dyn Fn(&std::path::Path) + Send + Sync>;
 
+/// App 目录的只读来源。工具执行面只需要查询 AppView，不需要完整 ToolRegistry。
+pub trait AppViewSource: Send + Sync {
+    fn app_views(&self) -> Vec<ToolAppView>;
+}
+
 /// 执行链注入的共享设施
 pub struct ToolResources {
+    /// App 目录与状态来源（app_list / app_get 使用）
+    pub apps: Arc<dyn AppViewSource>,
     /// 持久进程管理（shell_exec 的 process_id 分支 / task_output 用）
     pub exec: Arc<ExecManager>,
     /// 后台任务管理（shell_exec 的 run_in_background / task_terminate 用）

@@ -383,4 +383,4 @@ send(message, target, wakeup)
 
 ---
 
-**下一篇** [06-agent-runtime/01-architecture.md](../06-agent-runtime/01-architecture.md)——我们自己的循环：有哪些类型、一轮对话从头到尾经过哪些步骤、在上述四个问题上各自怎么选。
+**下一篇** [07-agent-runtime/01-architecture.md](../07-agent-runtime/01-architecture.md)——我们自己的循环：有哪些类型、一轮对话从头到尾经过哪些步骤、在上述四个问题上各自怎么选。

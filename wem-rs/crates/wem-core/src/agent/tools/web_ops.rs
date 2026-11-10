@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{Tool, ToolContext, ToolResult, schema_for, parse_tool_args};
+use super::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 /// 响应体读取上限（HTML 源码可达数 MB，超限截断防内存放大）
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -49,13 +49,17 @@ struct WebFetchArgs {
 
 #[async_trait]
 impl Tool for WebFetch {
-    fn name(&self) -> &str { "web_fetch" }
+    fn name(&self) -> &str {
+        "web_fetch"
+    }
 
     fn description(&self) -> &str {
         "Fetch a URL over http/https and return the page content converted to markdown"
     }
 
-    fn input_schema(&self) -> serde_json::Value { schema_for::<WebFetchArgs>() }
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<WebFetchArgs>()
+    }
 
     fn prompt(&self) -> &str {
         "Fetch a web page and get its content as clean markdown.\n\
@@ -66,9 +70,15 @@ impl Tool for WebFetch {
 
     fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
         let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("?");
-        if result.is_error() { format!("抓取 {url} 失败") } else { format!("抓取 {url}") }
+        if result.is_error() {
+            format!("抓取 {url} 失败")
+        } else {
+            format!("抓取 {url}")
+        }
     }
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { true }
+    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
+        true
+    }
 
     async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
         let args: WebFetchArgs = match parse_tool_args(args) {
@@ -87,8 +97,7 @@ impl Tool for WebFetch {
 /// 内网端点（云元数据、本机服务）——这是字面地址层面的 SSRF 硬拦截；
 /// 域名解析到私网（DNS rebinding）不在本层防护范围。
 fn validate_url(raw: &str) -> Result<url::Url, String> {
-    let url = url::Url::parse(raw.trim())
-        .map_err(|e| format!("Invalid URL ({e}): {raw}"))?;
+    let url = url::Url::parse(raw.trim()).map_err(|e| format!("Invalid URL ({e}): {raw}"))?;
     match url.scheme() {
         "http" | "https" => {}
         other => return Err(format!("URL scheme must be http/https, got: {other}")),
@@ -108,7 +117,9 @@ fn is_blocked_host(host: &str) -> bool {
     if h.is_empty() || h == "localhost" {
         return true;
     }
-    h.parse::<std::net::IpAddr>().map(is_private_ip).unwrap_or(false)
+    h.parse::<std::net::IpAddr>()
+        .map(is_private_ip)
+        .unwrap_or(false)
 }
 
 /// 私网/环回/链路本地/未指定地址（云元数据 169.254.169.254 在链路本地段内）
@@ -118,14 +129,21 @@ fn is_private_ip(ip: std::net::IpAddr) -> bool {
             v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
         }
         std::net::IpAddr::V6(v6) => {
-            v6.is_loopback() || v6.is_unspecified() || v6.is_unique_local() || v6.is_unicast_link_local()
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
         }
     }
 }
 
 async fn fetch_url(client: &reqwest::Client, raw: &str) -> Result<String, String> {
     let url = validate_url(raw)?;
-    let mut resp = client.get(url).send().await.map_err(|e| format!("Request failed: {e}"))?;
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Request failed: {e}"))?;
     let status = resp.status();
     let content_type = resp
         .headers()
@@ -139,7 +157,11 @@ async fn fetch_url(client: &reqwest::Client, raw: &str) -> Result<String, String
 
     // 限流读取：累计超 MAX_BODY_BYTES 即停（不 trust Content-Length）
     let mut body: Vec<u8> = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Read body failed: {e}"))? {
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Read body failed: {e}"))?
+    {
         if body.len() + chunk.len() > MAX_BODY_BYTES {
             body.extend_from_slice(&chunk[..MAX_BODY_BYTES - body.len()]);
             break;
@@ -202,13 +224,17 @@ impl WebSearch {
 
 #[async_trait]
 impl Tool for WebSearch {
-    fn name(&self) -> &str { "web_search" }
+    fn name(&self) -> &str {
+        "web_search"
+    }
 
     fn description(&self) -> &str {
         "Search the web and return a list of results with titles, URLs, and snippets"
     }
 
-    fn input_schema(&self) -> serde_json::Value { schema_for::<WebSearchArgs>() }
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<WebSearchArgs>()
+    }
 
     fn prompt(&self) -> &str {
         "Search the web with a query and get top results (title, URL, snippet).\n\
@@ -219,9 +245,15 @@ impl Tool for WebSearch {
 
     fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
         let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("?");
-        if result.is_error() { format!("搜索「{q}」失败") } else { format!("搜索「{q}」") }
+        if result.is_error() {
+            format!("搜索「{q}」失败")
+        } else {
+            format!("搜索「{q}」")
+        }
     }
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { true }
+    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
+        true
+    }
 
     async fn execute(&self, args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
         let args: WebSearchArgs = match parse_tool_args(args) {
@@ -257,7 +289,13 @@ impl Tool for WebSearch {
 
         let mut out = String::new();
         for (i, r) in tavily.results.iter().enumerate() {
-            out.push_str(&format!("{}. {}\n   {}\n   {}\n\n", i + 1, r.title, r.url, truncate_chars(&r.content, MAX_SNIPPET_CHARS)));
+            out.push_str(&format!(
+                "{}. {}\n   {}\n   {}\n\n",
+                i + 1,
+                r.title,
+                r.url,
+                truncate_chars(&r.content, MAX_SNIPPET_CHARS)
+            ));
         }
         ToolResult::ok(out.trim_end().to_string())
     }
@@ -279,7 +317,12 @@ fn truncate_chars(s: &str, max: usize) -> String {
 
 /// 注册网络工具：web_fetch 恒注册；web_search 按配置（未配置 env_key 则模型不可见）
 pub fn register_web_fetch(registry: &mut super::registry::ToolRegistry) {
-    registry.register(Arc::new(WebFetch { client: http_client() }));
+    registry.register_in(
+        super::ToolAppId::builtin("web"),
+        Arc::new(WebFetch {
+            client: http_client(),
+        }),
+    );
 }
 
 // Tests
