@@ -1,14 +1,14 @@
-//! ContextManager — 上下文管理器实体（组装 / 压缩 / 计量三合一的门面）
+//! ContextManager — 每个 Agent 的上下文门面
 //!
-//! 为 agent 服务的特殊实体：每次 agent 行动（loop）前的上下文由它全权处理。
-//! 本文件只放实体定义与门面方法，三个职责的实现管线在兄弟模块：
-//! super::pipeline（组装）、super::compact（压缩）、super::usage（计量）。
+//! 它持有 ContextWindow、用量状态和压缩状态，并在每个 Step 前产出
+//! AssembledContext。异步准备工作在 pipeline，纯投影在 composer，
+//! 摘要生成在 compact，估算和对账在 usage。
 
 use std::sync::Arc;
 
 use wem_protocol::context::{CompactStatus, ContextPolicy};
 use wem_protocol::message::Message;
-use wem_protocol::session::{AgentConfig, MessageSource, UserContext};
+use wem_protocol::session::{AgentConfig, UserContext};
 
 use crate::agent::provider::Provider;
 use crate::agent::runtime::loop_runner::PersistFn;
@@ -16,9 +16,10 @@ use crate::agent::tools::{AgentToolSet, ToolRegistry, ToolRole};
 
 use super::compact::{self, CompactOutcome};
 use super::usage::{UsageSnapshot, UsageState};
+use super::window::ContextWindow;
 use super::{EnvironmentSnapshot, pipeline};
 
-/// 组装请求：一次 agent 行动所需的全部输入（调用方 = AgentLoop）
+/// 组装请求：一个 Step 所需的全部输入（调用方 = AgentLoop）
 pub struct AssembleRequest {
     /// 用户上下文（打开的文档 / IDE 集成状态；环境层的文档来源）
     pub user_context: UserContext,
@@ -35,19 +36,20 @@ pub struct AssembleRequest {
     pub persist: PersistFn,
 }
 
-/// 组装产物：本次行动发给 LLM 的上下文。只装给模型的东西（system /
-/// messages / tool_set）——计量快照与压缩警告位不在这里：前者按需从
-/// snapshot() 取，后者由 take_compact_stalled() 取走。
-/// Clone：容灾切备选模型时复用同一份组装产物（不重新组装）
+/// 组装产物：本 Step 发给 Provider 的冻结输入。system、messages、tool_set
+/// 和本地估算在构造后不再变化；计量快照与压缩警告由 ContextManager 单独提供。
+/// Clone 供模型容灾切换时复用同一份输入。
 #[derive(Clone)]
 pub struct AssembledContext {
     pub system: String,
     pub messages: Vec<wem_protocol::message::ContextMessage>,
     /// 本 Step 冻结的工具集：声明和执行共用同一份。
     pub tool_set: AgentToolSet,
+    /// 本 Step 冻结时的本地估算；provider 返回真实用量后再校准。
+    pub estimated_tokens: u32,
 }
 
-/// 后台压缩的状态（v2：后台预备 + step 边界替换；全部内存态，不持久化——
+/// 后台压缩的状态（后台预备 + Step 边界替换；全部内存态，不持久化——
 /// boundary 写日志才是持久事实，这里只管「跑没跑、有没有就绪结果」）
 #[derive(Default)]
 pub(crate) struct CompactState {
@@ -64,18 +66,15 @@ pub(crate) struct CompactState {
     stalled: bool,
 }
 
-/// 上下文管理器（per-agent 实例，由 AgentRuntime 持有）——内存上下文的
-/// 拥有者：治理者拥有治理对象。context 是带来源的消息投影（流经折叠规则的
-/// 派生物，非权威——真相在 session 事件日志，恢复时重放重建喂回这里）；
-/// 注入区（环境/hook）在组装时现场合成，不写日志
+/// 上下文管理器，由 AgentRuntime 持有。ContextWindow 是事件日志重放出的
+/// 当前工作视图；环境更新等只影响本次请求的内容在组装时现场合成。
 pub struct ContextManager {
     policy: ContextPolicy,
     max_context_tokens: u32,
     usage_state: UsageState,
     compact_state: CompactState,
-    /// 内存上下文：带来源的消息列表（治理对象——追加 / 折叠 / 截断 / 分账
-    /// 都作用于它；组装出口投影剥掉来源，Vec<Message> 给模型）
-    window: Vec<Message>,
+    /// 内存工作视图：由事件流恢复，后续接收追加与压缩折叠。
+    window: ContextWindow,
     /// 上一轮环境快照（变化检测 → <environment-update> 注入）
     last_environment: Option<EnvironmentSnapshot>,
     /// 用户上下文（打开的文档 / IDE 集成；环境层的来源。归这里不归
@@ -109,7 +108,7 @@ impl ContextManager {
             max_context_tokens,
             usage_state: UsageState::default(),
             compact_state: CompactState::default(),
-            window: Vec::new(),
+            window: ContextWindow::new(),
             last_environment: None,
             user_context: wem_protocol::session::UserContext::default(),
             project_doc: None,
@@ -135,72 +134,46 @@ impl ContextManager {
         self.user_context = ctx;
     }
 
-    // ─── 内存上下文的维护（产生点一个动作两步：persist 账本 + 这里 append）──
+    // ─── ContextWindow 的维护（产生点一个动作两步：persist 账本 + 这里 append）──
 
     /// 追加一条消息（用户输入 / 工具结果 / 助手回复）。
     /// 写日志由调用方经 persist 完成（账本唯一写路径），本方法只动内存上下文
     pub(crate) fn append_message(&mut self, message: Message) {
-        self.window.push(message);
+        self.window.append(message);
     }
 
     /// 恢复时整表替换（derive_messages 的重放产物喂进来）
     pub(crate) fn set_window(&mut self, window: Vec<Message>) {
-        self.window = window;
+        self.window.set(window);
     }
 
-    /// 消息窗口（pipeline 组装读；治理全程带来源）
+    /// 工作窗口（pipeline 组装读；消息全程带来源）
     pub(crate) fn window(&self) -> &[Message] {
-        &self.window
+        self.window.as_slice()
     }
 
     /// 窗口里的消息（对外只读接口：session.get RPC 等 UI 侧回看历史用）
     pub fn window_messages(&self) -> Vec<Message> {
-        self.window.clone()
+        self.window.to_vec()
     }
 
-    /// 应用压缩折叠：context = 摘要 + 保留尾部（原样保来源）+ 快照之后新增的条目。
+    /// 应用压缩折叠：窗口变为摘要 + 保留尾部 + 快照之后新增的条目。
     /// retained_tail 是纯 Message（压缩产物）——尾部来源在快照中对应条目上，
     /// 折叠时从原上下文找回，避免压缩管线重复搬运来源信息。
     /// 过期守卫：base_len 超过当前长度说明快照之后发生过其他折叠（如 hard 线
     /// 同步兜底先落地），本结果基于的快照已不存在——应用会错切区间、丢消息，
     /// 丢弃返回 false（调用方记日志，不记应用效果）
     pub(crate) fn apply_compact_to_window(&mut self, outcome: &CompactOutcome) -> bool {
-        if outcome.base_len > self.window.len() {
-            return false;
+        if self.window.apply_compact(outcome) {
+            self.usage_state.reset_anchor();
+            true
+        } else {
+            false
         }
-        let appended: Vec<Message> = self
-            .window
-            .get(outcome.base_len..)
-            .unwrap_or_default()
-            .to_vec();
-        // 尾部来源找回：尾部在快照中的位置是 [base_len - tail.len() .. base_len]
-        // （summarize 的切分：split_point = base_len - keep_tail）
-        let tail_sources: Vec<MessageSource> = self
-            .window
-            .get(outcome.base_len.saturating_sub(outcome.retained_tail.len())..outcome.base_len)
-            .unwrap_or_default()
-            .iter()
-            .map(|m| m.source)
-            .collect();
-        let mut next = Vec::with_capacity(outcome.retained_tail.len() + appended.len() + 1);
-        let mut summary = outcome.summary.clone();
-        summary.source = MessageSource::Compact;
-        next.push(summary);
-        for (msg, source) in outcome.retained_tail.iter().zip(tail_sources) {
-            let mut m = msg.clone();
-            m.source = source;
-            next.push(m);
-        }
-        next.extend(appended);
-        self.window = next;
-        // 计量锚点失效：last_input_tokens 对应的输入（折叠前的大上下文）已不存在，
-        // 保留它会让 used = max(新估算, 旧锚点) 恒取旧值——每次成功压缩都被误判压不动
-        self.usage_state.reset_anchor();
-        true
     }
 
-    /// 行动前组装：预算预判（超阈值先压缩）→ 分层组装 → 计量。
-    /// 永远不带超限上下文去调 LLM。见 pipeline::assemble。
+    /// Step 前组装：应用就绪压缩、做预算兜底、准备环境与工具，再交给
+    /// Composer 投影。永远不带超限上下文去调 Provider。
     pub async fn assemble(&mut self, req: AssembleRequest) -> AssembledContext {
         pipeline::assemble(self, req).await
     }
@@ -221,7 +194,7 @@ impl ContextManager {
         self.usage_state.fill_to_max(self.max_context_tokens);
     }
 
-    // ─── 后台压缩（v2：后台预备 + step 边界替换）────────────────────
+    // ─── 后台压缩（后台预备 + Step 边界替换）────────────────────
 
     /// 是否该起后台压缩：用量达 soft 线、无进行中任务、无待应用结果、未达压不动上限。
     /// 触发源两个（calibrate 真实 usage / assemble 出口估算），调用方共用本检查
@@ -347,8 +320,8 @@ impl ContextManager {
     }
 
     /// 计量全量重估（pipeline 组装末尾调用；按来源分账）
-    pub(crate) fn usage_state_reestimate(&mut self, messages: &[Message], system: &str) {
-        self.usage_state.reestimate(messages, system);
+    pub(crate) fn usage_state_reestimate(&mut self, messages: &[Message], system: &str) -> u32 {
+        self.usage_state.reestimate(messages, system)
     }
 }
 
@@ -356,6 +329,7 @@ impl ContextManager {
 mod tests {
     use super::*;
     use wem_protocol::context::CompactStatus;
+    use wem_protocol::session::MessageSource;
 
     fn cm_with(policy: ContextPolicy) -> ContextManager {
         ContextManager::with_max(policy, 1000)

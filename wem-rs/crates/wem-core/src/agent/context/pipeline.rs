@@ -1,17 +1,19 @@
-//! 组装管线 — 每个 step 前的上下文组装
+//! 组装管线 — 每个 Step 前处理有状态和异步的准备工作
 //!
-//! 分层：⓪ step 边界应用（后台压缩就绪结果）
+//! 顺序：⓪ Step 边界应用（后台压缩就绪结果）
 //!      ① 静态基底（prompt 模板 + 工具说明 + 初始环境快照）
 //!      ② 注入区（环境更新 / hook——状态类信息，不写日志，现采现合）
 //!      ③ 预算预判（hard 线同步兜底压缩——永远不带超限上下文调 LLM）
-//!      ④ 计量（全量重估 + 按来源分账）
+//!      ④ 纯组装（出口验证、token 估算、协议消息投影）
+//!      ⑤ 计量（全量重估 + 按来源分账）
 //!
-//! 内存上下文（cm.context）是治理对象，全程带来源操作；
-//! 出口投影剥掉来源，Vec<Message> 给模型。
+//! ContextWindow 保存带来源的工作消息；Composer 产出冻结的
+//! AssembledContext；Provider 客户端只消费这份冻结产物。
 
-use wem_protocol::message::{ContextMessage, Message, Role};
+use wem_protocol::message::Message;
 use wem_protocol::session::MessageSource;
 
+use super::composer::{self, CompositionInput};
 use super::{AssembleRequest, AssembledContext, ContextManager};
 use crate::agent::sessions::MAIN_ACTOR;
 use crate::agent::sessions::events::SessionEvent;
@@ -95,14 +97,9 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
         }
     }
 
-    // ── 组装视图：内存上下文 + 注入区（全程带来源）─────────────────
-    let mut viewed: Vec<Message> = cm.window().to_vec();
-    viewed.extend(inject);
-
-    // 组装出口验证（作用于发送视图，不改内存上下文）：截断超长
-    // tool_result（只动 ToolResult 来源）+ 配对保证（孤儿 tool_use 一律移除）
-    super::validate::truncate_tool_results(&mut viewed, cm.max_context_tokens());
-    super::validate::ensure_tool_pairing(&mut viewed);
+    // ── 候选消息：ContextWindow + 注入区（全程带来源）───────────────
+    let mut candidate_messages: Vec<Message> = cm.window().to_vec();
+    candidate_messages.extend(inject);
 
     // system：静态模板（override 或默认结构）+ 项目说明书 + 初始环境段。
     // 说明书首个 step 加载一次（cm 内缓存），之后零 IO
@@ -118,32 +115,20 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
         agent_config.is_global,
     );
 
-    // ── ④ 计量：全量重估 + 分账；出口投影剥掉来源 ─────────────────
-    cm.usage_state_reestimate(&viewed, &system);
+    let composition = composer::compose(CompositionInput {
+        messages: candidate_messages,
+        system,
+        tool_set,
+        max_context_tokens: cm.max_context_tokens(),
+    });
+
+    // ── ⑤ 计量：全量重估 + 分账；AssembledContext 冻结本地估算 ─────
+    let estimated = cm.usage_state_reestimate(&composition.messages, &composition.context.system);
+    debug_assert_eq!(estimated, composition.context.estimated_tokens);
     // 本次应用过压缩才记录效果：仍超 soft 线 = 压不动（+1 累计），
     // 达上限时 cm 内部置警告标记（loop 组装完这一段后取走并广播）
     if compact_applied {
         cm.record_compact_effect();
     }
-    let messages: Vec<ContextMessage> = viewed.into_iter().map(project).collect();
-
-    AssembledContext {
-        system,
-        messages,
-        tool_set,
-    }
-}
-
-/// 投影：把消息翻译成发给模型的形态——按来源查表定角色，来源剥掉。
-/// 换协议改的是协议客户端的序列化，不是这张表
-fn project(message: Message) -> ContextMessage {
-    let role = match message.source {
-        MessageSource::Assistant => Role::Assistant,
-        MessageSource::System => Role::System,
-        _ => Role::User,
-    };
-    ContextMessage {
-        role,
-        content: message.content,
-    }
+    composition.context
 }

@@ -102,7 +102,7 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [05-context-management/01-context-manager.md](05-context-management/01-context-manager.md) | 上下文管理：组装、验证、压缩、计量，以及消息窗口与上下文投影的边界 | 定稿 |
+| [05-context-management/01-context-manager.md](05-context-management/01-context-manager.md) | 上下文管理：AgentEventLog、ContextWindow、Step 组装管线、纯投影与冻结输入的边界，以及压缩和计量 | 定稿 |
 
 ### 06 存储层
 

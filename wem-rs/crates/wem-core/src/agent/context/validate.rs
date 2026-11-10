@@ -29,9 +29,9 @@ fn tool_result_limit(max_tokens: u32) -> usize {
 ///
 /// 预算按整个工具结果算（不是单个 Text 子块）——多个子块各自贴线会合计超标。
 /// 只截 Text 子块；Image 子块不截（大小防线在产出侧，file_read 限 3.75MB）。
-pub(crate) fn truncate_tool_results(viewed: &mut [Message], max_tokens: u32) {
+pub(crate) fn truncate_tool_results(messages: &mut [Message], max_tokens: u32) {
     let limit = tool_result_limit(max_tokens);
-    for v in viewed.iter_mut() {
+    for v in messages.iter_mut() {
         // 只动 ToolResult 来源（按身份截断，不碰用户消息与其他来源）
         if v.source != MessageSource::ToolResult {
             continue;
@@ -70,18 +70,18 @@ pub(crate) fn truncate_tool_results(viewed: &mut [Message], max_tokens: u32) {
 ///   （不伪造结果，只删「没有结果的调用」）
 /// - 方向二：user 里的 tool_result 若在**上一条**消息里没有对应调用 → 换成一行
 ///   文本备注（直接删会让模型少看见一次工具结果，保留又会 400；备注是折中）
-pub(crate) fn ensure_tool_pairing(viewed: &mut [Message]) {
+pub(crate) fn ensure_tool_pairing(messages: &mut [Message]) {
     use std::collections::HashSet;
 
     // 方向一：孤儿 tool_use
     let mut i = 0;
-    while i < viewed.len() {
-        if viewed[i].source != MessageSource::Assistant {
+    while i < messages.len() {
+        if messages[i].source != MessageSource::Assistant {
             i += 1;
             continue;
         }
         // 下一条 user 消息里的 tool_result id 集合（owned，避免与 retain 的可变借用冲突）
-        let covered: HashSet<String> = viewed
+        let covered: HashSet<String> = messages
             .get(i + 1)
             .map(|next| {
                 next.content
@@ -93,7 +93,7 @@ pub(crate) fn ensure_tool_pairing(viewed: &mut [Message]) {
                     .collect()
             })
             .unwrap_or_default();
-        viewed[i].content.retain(|b| match b {
+        messages[i].content.retain(|b| match b {
             ContentBlock::ToolUse { id, .. } => covered.contains(id),
             _ => true,
         });
@@ -101,14 +101,14 @@ pub(crate) fn ensure_tool_pairing(viewed: &mut [Message]) {
     }
 
     // 方向二：孤儿 tool_result（上一条消息里没有对应 tool_use）
-    for i in 0..viewed.len() {
-        if viewed[i].source != MessageSource::ToolResult {
+    for i in 0..messages.len() {
+        if messages[i].source != MessageSource::ToolResult {
             continue;
         }
         let available: HashSet<String> = if i == 0 {
             HashSet::new()
         } else {
-            viewed[i - 1]
+            messages[i - 1]
                 .content
                 .iter()
                 .filter_map(|b| match b {
@@ -117,7 +117,7 @@ pub(crate) fn ensure_tool_pairing(viewed: &mut [Message]) {
                 })
                 .collect()
         };
-        for block in viewed[i].content.iter_mut() {
+        for block in messages[i].content.iter_mut() {
             if let ContentBlock::ToolResult { tool_use_id, .. } = block
                 && !available.contains(tool_use_id)
             {
@@ -143,28 +143,28 @@ mod tests {
     fn pairing_drops_both_sides_of_a_broken_pair() {
         // assistant(tool_use A) → 【注入的 user 文本】→ user(tool_result A)
         // 中间夹了一条消息：A 的结果不再「紧接」它的调用
-        let mut viewed = vec![
+        let mut messages = vec![
             tool_use_msg(&["A"]),
             Message::user("环境更新"),
             tool_result_msg(&["A"]),
         ];
-        ensure_tool_pairing(&mut viewed);
+        ensure_tool_pairing(&mut messages);
         assert!(
-            !viewed[0]
+            !messages[0]
                 .content
                 .iter()
                 .any(|b| matches!(b, ContentBlock::ToolUse { .. })),
             "没有紧邻结果的 tool_use 要移除"
         );
         assert!(
-            viewed[2]
+            messages[2]
                 .content
                 .iter()
                 .all(|b| !matches!(b, ContentBlock::ToolResult { .. })),
             "失去调用的 tool_result 不能留在输出里（服务端会 400）"
         );
         assert!(
-            viewed[2]
+            messages[2]
                 .content
                 .iter()
                 .any(|b| matches!(b, ContentBlock::Text { .. })),
@@ -175,10 +175,10 @@ mod tests {
     /// 完好的一对原样保留（校验不该动正常历史）
     #[test]
     fn pairing_keeps_intact_pairs() {
-        let mut viewed = vec![tool_use_msg(&["A", "B"]), tool_result_msg(&["A", "B"])];
-        ensure_tool_pairing(&mut viewed);
-        let uses = viewed[0].content.len();
-        let results = viewed[1].content.len();
+        let mut messages = vec![tool_use_msg(&["A", "B"]), tool_result_msg(&["A", "B"])];
+        ensure_tool_pairing(&mut messages);
+        let uses = messages[0].content.len();
+        let results = messages[1].content.len();
         assert_eq!((uses, results), (2, 2), "完好的一对不能被拆");
     }
 
