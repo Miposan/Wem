@@ -1,6 +1,6 @@
 //! Session 数据访问层
 //!
-//! 事件流（session_events）是唯一真相：本模块负责事件的追加、
+//! Agent 行为日志（agent_event_logs）是唯一真相：本模块负责事件的追加、
 //! 消息视图的折叠派生、索引行（sessions）维护与崩溃修复。
 //! 老的 agent_sessions/agent_messages 全量重写模式已随 Session 模型退役。
 
@@ -11,15 +11,14 @@ use wem_protocol::session::{
     AgentConfig, MessageSource, RewindPoint, RewindPointKind, SessionSummary,
 };
 
-use crate::agent::sessions::events::SessionEvent;
+use crate::agent::sessions::events::HistoryEvent;
 
-/// 事件行（读出形态；data 已解析为 SessionEvent）
+/// 事件行（读出形态；payload 已解析为 HistoryEvent）
 #[derive(Clone)]
 pub struct EventRow {
     pub seq: i64,
-    pub actor: Option<String>,
     pub created_at: String,
-    pub event: SessionEvent,
+    pub event: HistoryEvent,
 }
 
 // ─── 物化（首条用户消息时落盘）─────────────────────────────────
@@ -29,10 +28,15 @@ pub struct EventRow {
 /// Meta 拿 workspace 与配置（含出生后、首条消息前的修改）。
 /// 此前 create 只存在于内存；流里有 Meta 但没聊过的会话不进列表（列表
 /// 读索引行），惰性语义不变
-pub fn materialize(conn: &Connection, session_id: &str, now: &str) -> Result<(), rusqlite::Error> {
-    let (workspace, _config) = match last_meta(conn, session_id) {
+pub fn materialize(
+    conn: &Connection,
+    agent_id: &str,
+    session_id: &str,
+    now: &str,
+) -> Result<(), rusqlite::Error> {
+    let (workspace, _config) = match last_definition(conn, agent_id) {
         Some((ws, cfg)) => (ws, cfg),
-        None => (None, AgentConfig::default()), // 旧版数据无 Meta：按默认建行，恢复再兜底
+        None => (None, AgentConfig::default()),
     };
     conn.execute(
         "INSERT INTO sessions (id, workspace, title, message_count, created_at, updated_at)
@@ -45,19 +49,37 @@ pub fn materialize(conn: &Connection, session_id: &str, now: &str) -> Result<(),
 /// 读流里最后一条 Meta（workspace + 主 agent 配置）。
 /// 配置的持久真相在流的 Meta 事件里：出生写第一条、改配置追加，
 /// 恢复 / 唤醒 / 物化都取最后一个——主会话与子 agent 同一套机制
-pub fn last_meta(conn: &Connection, session_id: &str) -> Option<(Option<String>, AgentConfig)> {
-    conn.query_row(
-        "SELECT data FROM session_events WHERE session_id = ?1 AND type = ?2 ORDER BY seq DESC LIMIT 1",
-        params![session_id, SessionEvent::META_TYPE_NAME],
-        |row| row.get::<_, String>("data"),
-    )
-    .ok()
-    .and_then(|data| {
-        serde_json::from_str::<SessionEvent>(&data).ok().and_then(|e| match e {
-            SessionEvent::Meta { workspace, main_agent } => Some((workspace, main_agent)),
-            _ => None,
-        })
-    })
+pub fn last_definition(conn: &Connection, agent_id: &str) -> Option<(Option<String>, AgentConfig)> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT payload FROM agent_event_logs
+              WHERE agent_id = ?1
+                AND type IN ('agent_defined', 'session_meta', 'agent_config_updated')
+              ORDER BY seq",
+        )
+        .ok()?;
+    let payloads = stmt
+        .query_map(params![agent_id], |row| row.get::<_, String>(0))
+        .ok()?
+        .flatten()
+        .collect::<Vec<_>>();
+    let mut result = None;
+    for payload in payloads {
+        match serde_json::from_str::<HistoryEvent>(&payload).ok()? {
+            HistoryEvent::AgentDefined {
+                workspace, config, ..
+            } => {
+                result = Some((workspace, config));
+            }
+            HistoryEvent::AgentConfigUpdated { config } => {
+                if let Some((workspace, _)) = result {
+                    result = Some((workspace, config));
+                }
+            }
+            _ => {}
+        }
+    }
+    result
 }
 
 // ─── 事件追加（唯一写入路径）───────────────────────────────────
@@ -65,37 +87,62 @@ pub fn last_meta(conn: &Connection, session_id: &str) -> Option<(Option<String>,
 /// 追加单条事件（seq 取房内 MAX+1），message 事件同步维护索引行计数与 updated_at
 pub fn append(
     conn: &Connection,
-    session_id: &str,
-    actor: Option<&str>,
-    event: &SessionEvent,
+    agent_id: &str,
+    session_id: Option<&str>,
+    event: &HistoryEvent,
     now: &str,
 ) -> Result<i64, rusqlite::Error> {
-    let data = serde_json::to_string(event).unwrap_or_else(|_| "{}".into());
-    // seq 由 INSERT..SELECT 一条语句取（MAX(seq)+1 走 (session_id, seq) 索引）：
-    // 原来查一次再插一次是两次往返，而每个 step 会有好几条事件
-    let seq: i64 = conn.query_row(
-        "INSERT INTO session_events (session_id, seq, type, actor, data, created_at)
-         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4, ?5
-           FROM session_events WHERE session_id = ?1
+    let payload = serde_json::to_string(event).unwrap_or_else(|_| "{}".into());
+    let tx = conn.unchecked_transaction()?;
+    let seq: i64 = tx.query_row(
+        "INSERT INTO agent_event_logs (agent_id, seq, type, payload, created_at)
+         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4
+           FROM agent_event_logs WHERE agent_id = ?1
          RETURNING seq",
-        params![session_id, event.type_name(), actor, data, now],
+        params![agent_id, event.type_name(), payload, now],
         |row| row.get(0),
     )?;
-    // message 事件维护索引行（计数 + 时间戳；首条 user 消息派生 title）
-    if let SessionEvent::Message { message, .. } = event {
-        let title = first_text(message);
-        conn.execute(
-            "UPDATE sessions SET message_count = message_count + 1, updated_at = ?2,
-                title = CASE WHEN title = '' AND ?3 != '' THEN ?3 ELSE title END
-             WHERE id = ?1",
-            params![session_id, now, title],
+    if let Some(session_id) = session_id {
+        let session_exists = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+            [session_id],
+            |row| row.get::<_, bool>(0),
         )?;
-    } else {
-        conn.execute(
-            "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
-            params![session_id, now],
-        )?;
+        if !session_exists
+            && let HistoryEvent::MessageAppended { message, .. } = event
+            && message.source == MessageSource::User
+        {
+            let (workspace, _) =
+                last_definition(&tx, agent_id).unwrap_or((None, AgentConfig::default()));
+            tx.execute(
+                "INSERT INTO sessions (id, workspace, title, message_count, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 1, ?4, ?4)",
+                params![
+                    session_id,
+                    workspace.as_deref().unwrap_or(""),
+                    first_text(message),
+                    now
+                ],
+            )?;
+        } else if session_exists {
+            if let HistoryEvent::MessageAppended { message, .. } = event {
+                let title = first_text(message);
+                tx.execute(
+                    "UPDATE sessions
+                        SET message_count = message_count + 1, updated_at = ?2,
+                            title = CASE WHEN title = '' AND ?3 != '' THEN ?3 ELSE title END
+                      WHERE id = ?1",
+                    params![session_id, now, title],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
+                    params![session_id, now],
+                )?;
+            }
+        }
     }
+    tx.commit()?;
     Ok(seq)
 }
 
@@ -117,26 +164,24 @@ fn first_text(msg: &Message) -> String {
 /// 读全部事件（按 seq 升序；坏行容错跳过）
 pub fn load_events(conn: &Connection, session_id: &str) -> Result<Vec<EventRow>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT seq, actor, created_at, data FROM session_events
-         WHERE session_id = ?1 ORDER BY seq",
+        "SELECT seq, created_at, payload FROM agent_event_logs
+         WHERE agent_id = ?1 ORDER BY seq",
     )?;
     let rows = stmt.query_map(params![session_id], |row| {
         Ok((
             row.get::<_, i64>(0)?,
-            row.get::<_, Option<String>>(1)?,
+            row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
         ))
     })?;
     let mut out = Vec::new();
     for r in rows {
-        let (seq, actor, created_at, data) = r?;
+        let (seq, created_at, payload) = r?;
         // 未知事件类型跳过（前向兼容：新版本写入的事件旧版本读取不炸）。
         // 反序列化失败要告警——静默跳过会留下孤儿 tool_use（协议 400）且无从排查
-        match serde_json::from_str::<SessionEvent>(&data) {
+        match serde_json::from_str::<HistoryEvent>(&payload) {
             Ok(event) => out.push(EventRow {
                 seq,
-                actor,
                 created_at,
                 event,
             }),
@@ -150,10 +195,10 @@ pub fn load_events(conn: &Connection, session_id: &str) -> Result<Vec<EventRow>,
 
 /// 读事件流尾部 N 条（agent_log 用；seq 降序取再翻回升序）。
 /// 子 agent 的流也用本函数——session_id 传 agent_id
-pub fn tail_events(conn: &Connection, session_id: &str, n: usize) -> Vec<SessionEvent> {
-    let mut stmt = match conn
-        .prepare("SELECT data FROM session_events WHERE session_id = ?1 ORDER BY seq DESC LIMIT ?2")
-    {
+pub fn tail_events(conn: &Connection, session_id: &str, n: usize) -> Vec<HistoryEvent> {
+    let mut stmt = match conn.prepare(
+        "SELECT payload FROM agent_event_logs WHERE agent_id = ?1 ORDER BY seq DESC LIMIT ?2",
+    ) {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!("事件流尾部读取失败: {e}");
@@ -183,7 +228,7 @@ pub fn tail_events(conn: &Connection, session_id: &str, n: usize) -> Vec<Session
 /// （创建后从未发消息的会话：只有流里的 Meta 行，没有 sessions 索引行）
 pub fn has_events(conn: &Connection, session_id: &str) -> bool {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM session_events WHERE session_id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM agent_event_logs WHERE agent_id = ?1)",
         [session_id],
         |row| row.get::<_, bool>(0),
     )
@@ -194,7 +239,7 @@ pub fn has_events(conn: &Connection, session_id: &str) -> bool {
 /// 无任何事件行时返回 None
 pub fn max_seq(conn: &Connection, session_id: &str) -> Option<i64> {
     conn.query_row(
-        "SELECT MAX(seq) FROM session_events WHERE session_id = ?1",
+        "SELECT MAX(seq) FROM agent_event_logs WHERE agent_id = ?1",
         [session_id],
         |row| row.get::<_, Option<i64>>(0),
     )
@@ -202,11 +247,11 @@ pub fn max_seq(conn: &Connection, session_id: &str) -> Option<i64> {
     .flatten()
 }
 
-/// 未消费的排队输入（崩溃恢复重投用）：按 seq 重放 input_queued / input_claimed
+/// 未消费的排队输入（崩溃恢复重投用）：按 seq 重放 input_enqueued / input_claimed
 /// 对账，未销账的条目按入队序返回。它们从未被处理过——重投为普通用户消息是安全的
 pub fn pending_queued_inputs(conn: &Connection, session_id: &str) -> Vec<(String, Message)> {
     let mut stmt = match conn.prepare(
-        "SELECT data FROM session_events WHERE session_id = ?1 AND type IN ('input_queued', 'input_claimed') ORDER BY seq",
+        "SELECT payload FROM agent_event_logs WHERE agent_id = ?1 AND type IN ('input_enqueued', 'input_claimed') ORDER BY seq",
     ) {
         Ok(s) => s,
         Err(e) => { tracing::warn!("排队输入读取失败: {e}"); return Vec::new(); }
@@ -221,9 +266,9 @@ pub fn pending_queued_inputs(conn: &Connection, session_id: &str) -> Vec<(String
     };
     let mut pending: Vec<(String, Message)> = Vec::new();
     for d in datas {
-        match serde_json::from_str::<SessionEvent>(&d) {
-            Ok(SessionEvent::InputQueued { id, message, .. }) => pending.push((id, message)),
-            Ok(SessionEvent::InputClaimed { ids }) => {
+        match serde_json::from_str::<HistoryEvent>(&d) {
+            Ok(HistoryEvent::InputEnqueued { id, message, .. }) => pending.push((id, message)),
+            Ok(HistoryEvent::InputClaimed { ids }) => {
                 pending.retain(|(id, _)| !ids.contains(id));
             }
             _ => {}
@@ -246,7 +291,7 @@ pub fn messages(conn: &Connection, session_id: &str, offset: i64, limit: i64) ->
     let view = display_message_rows(&events)
         .into_iter()
         .map(|row| match &row.event {
-            SessionEvent::Message { message } => message.clone(),
+            HistoryEvent::MessageAppended { message, .. } => message.clone(),
             _ => unreachable!("display message rows only contain message events"),
         })
         .collect::<Vec<_>>();
@@ -275,7 +320,7 @@ pub fn search_messages(
     };
     let mut out = Vec::new();
     for row in display_message_rows(&events) {
-        if let SessionEvent::Message { message } = &row.event
+        if let HistoryEvent::MessageAppended { message, .. } = &row.event
             && message
                 .text_content()
                 .map(|t| t.contains(query))
@@ -316,7 +361,7 @@ pub fn rewind_candidates(conn: &Connection, session_id: &str) -> Vec<RewindCandi
     };
     let mut out = Vec::new();
     for row in display_message_rows(&events) {
-        let SessionEvent::Message { message } = &row.event else {
+        let HistoryEvent::MessageAppended { message, .. } = &row.event else {
             continue;
         };
         if !matches!(
@@ -387,7 +432,7 @@ pub fn derive_messages_up_to(
 fn fold_messages(events: &[EventRow]) -> Vec<Message> {
     let mut out: Vec<Message> = Vec::new();
     let push = |out: &mut Vec<Message>, r: &EventRow| {
-        if let SessionEvent::Message { message } = &r.event {
+        if let HistoryEvent::MessageAppended { message, .. } = &r.event {
             if message.source == MessageSource::Environment {
                 return; // 环境消息不进窗口（注入区现场重采）
             }
@@ -396,9 +441,9 @@ fn fold_messages(events: &[EventRow]) -> Vec<Message> {
     };
     for r in events {
         match &r.event {
-            SessionEvent::Message { .. } => push(&mut out, r),
-            SessionEvent::Cleared { .. } => out.clear(),
-            SessionEvent::CompactBoundary {
+            HistoryEvent::MessageAppended { .. } => push(&mut out, r),
+            HistoryEvent::ConversationCleared => out.clear(),
+            HistoryEvent::ConversationCompacted {
                 summary,
                 retained_tail,
                 ..
@@ -409,7 +454,7 @@ fn fold_messages(events: &[EventRow]) -> Vec<Message> {
                 out.push(head);
                 out.extend(retained_tail.iter().cloned());
             }
-            SessionEvent::Rewound { target_seq, .. } => {
+            HistoryEvent::ConversationRewound { target_seq, .. } => {
                 // 回退到 target_seq 之前的折叠结果；找不到就当从头开始。
                 // target_seq 恒小于本事件序号（写入侧保证），递归深度有界
                 let idx = events.iter().position(|e| e.seq == *target_seq);
@@ -430,15 +475,15 @@ fn display_message_rows(events: &[EventRow]) -> Vec<EventRow> {
     let mut out: Vec<EventRow> = Vec::new();
     for r in events {
         match &r.event {
-            SessionEvent::Message { .. } => out.push(r.clone()),
-            SessionEvent::Rewound { target_seq, .. } => {
+            HistoryEvent::MessageAppended { .. } => out.push(r.clone()),
+            HistoryEvent::ConversationRewound { target_seq, .. } => {
                 let idx = events.iter().position(|e| e.seq == *target_seq);
                 out = match idx {
                     Some(i) => display_message_rows(&events[..=i]),
                     None => Vec::new(),
                 };
             }
-            SessionEvent::Cleared { .. } => out.clear(),
+            HistoryEvent::ConversationCleared => out.clear(),
             _ => {}
         }
     }
@@ -535,10 +580,18 @@ pub fn list_projects(
 /// 删除会话（事件 + 成员 + 索引行）
 pub fn delete_session(conn: &Connection, session_id: &str) -> Result<(), rusqlite::Error> {
     conn.execute(
-        "DELETE FROM session_events WHERE session_id = ?1",
+        "DELETE FROM agent_event_logs WHERE agent_id = ?1",
         params![session_id],
     )?;
     conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
+    Ok(())
+}
+
+pub fn delete_agent_log(conn: &Connection, agent_id: &str) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "DELETE FROM agent_event_logs WHERE agent_id = ?1",
+        params![agent_id],
+    )?;
     Ok(())
 }
 
@@ -552,19 +605,17 @@ mod tests {
     fn cleared_boundary_resets_replay() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let msg = |text: &str| SessionEvent::Message {
-            message: Message::user(text),
-        };
-        append(&conn, "s1", Some("user"), &msg("清空前的话"), "t").unwrap();
+        let msg = |text: &str| HistoryEvent::message(Message::user(text));
+        append(&conn, "s1", Some("s1"), &msg("清空前的话"), "t").unwrap();
         append(
             &conn,
             "s1",
-            Some("system"),
-            &SessionEvent::Cleared { agent_id: None },
+            Some("s1"),
+            &HistoryEvent::ConversationCleared,
             "t",
         )
         .unwrap();
-        append(&conn, "s1", Some("user"), &msg("清空后的话"), "t").unwrap();
+        append(&conn, "s1", Some("s1"), &msg("清空后的话"), "t").unwrap();
 
         let derived = derive_messages(&conn, "s1").unwrap();
         assert_eq!(derived.len(), 1, "只该剩清空之后那条: {derived:?}");
@@ -585,13 +636,13 @@ mod tests {
     fn pending_queued_inputs_reconciles() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let queued = |id: &str, text: &str| SessionEvent::InputQueued {
+        let queued = |id: &str, text: &str| HistoryEvent::InputEnqueued {
             id: id.into(),
             delivery: wem_protocol::session::DeliveryMode::FollowUp,
             message: Message::user(text),
         };
-        append(&conn, "s1", Some("user"), &queued("q1", "hello"), "t").unwrap();
-        append(&conn, "s1", Some("user"), &queued("q2", "world"), "t").unwrap();
+        append(&conn, "s1", Some("s1"), &queued("q1", "hello"), "t").unwrap();
+        append(&conn, "s1", Some("s1"), &queued("q2", "world"), "t").unwrap();
 
         let pending = pending_queued_inputs(&conn, "s1");
         assert_eq!(pending.len(), 2);
@@ -602,8 +653,8 @@ mod tests {
         append(
             &conn,
             "s1",
-            Some("main"),
-            &SessionEvent::InputClaimed {
+            Some("s1"),
+            &HistoryEvent::InputClaimed {
                 ids: vec!["q1".into()],
             },
             "t",
@@ -628,15 +679,17 @@ mod tests {
         append(
             &conn,
             "room-1",
-            Some("system"),
-            &SessionEvent::Meta {
+            Some("room-1"),
+            &HistoryEvent::AgentDefined {
                 workspace: Some("L:\\proj".into()),
-                main_agent: cfg,
+                parent: None,
+                name: "main".into(),
+                config: cfg,
             },
             "t0",
         )
         .unwrap();
-        materialize(&conn, "room-1", "t1").unwrap();
+        materialize(&conn, "room-1", "room-1", "t1").unwrap();
         let ws: String = conn
             .query_row(
                 "SELECT workspace FROM sessions WHERE id = ?1",
@@ -647,7 +700,7 @@ mod tests {
         assert_eq!(ws, "L:\\proj", "物化的 workspace 来自 Meta 事件");
 
         // 恢复路径同源：last_meta 读回 workspace 与完整配置
-        let (ws2, cfg2) = last_meta(&conn, "room-1").expect("meta 应可读回");
+        let (ws2, cfg2) = last_definition(&conn, "room-1").expect("定义应可读回");
         assert_eq!(ws2.as_deref(), Some("L:\\proj"));
         assert_eq!(cfg2.model, "m1");
     }
@@ -658,19 +711,17 @@ mod tests {
     fn rewind_truncates_effective_history_and_keeps_physical_rows() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let msg = |text: &str| SessionEvent::Message {
-            message: Message::user(text),
-        };
+        let msg = |text: &str| HistoryEvent::message(Message::user(text));
 
-        let seq_a = append(&conn, "s1", Some("user"), &msg("A"), "t").unwrap();
-        let seq_b = append(&conn, "s1", Some("user"), &msg("B"), "t").unwrap();
-        let seq_c = append(&conn, "s1", Some("user"), &msg("C"), "t").unwrap();
+        let seq_a = append(&conn, "s1", Some("s1"), &msg("A"), "t").unwrap();
+        let seq_b = append(&conn, "s1", Some("s1"), &msg("B"), "t").unwrap();
+        let seq_c = append(&conn, "s1", Some("s1"), &msg("C"), "t").unwrap();
         // 回退到 B（含），把 C 回退掉
         append(
             &conn,
             "s1",
-            Some("main"),
-            &SessionEvent::Rewound {
+            Some("s1"),
+            &HistoryEvent::ConversationRewound {
                 target_seq: seq_b,
                 snapshot_point: None,
                 reason: "undo".into(),
@@ -679,7 +730,7 @@ mod tests {
         )
         .unwrap();
         // 回退后继续追加：D 应该接在 B 之后
-        let seq_d = append(&conn, "s1", Some("user"), &msg("D"), "t").unwrap();
+        let seq_d = append(&conn, "s1", Some("s1"), &msg("D"), "t").unwrap();
 
         // 有效视图 = A, B, D（C 被回退掉，D 续上）
         let derived = derive_messages(&conn, "s1").unwrap();
@@ -752,9 +803,10 @@ mod tests {
         append(
             &conn,
             "s1",
-            Some("user"),
-            &SessionEvent::Message {
+            Some("s1"),
+            &HistoryEvent::MessageAppended {
                 message: Message::user("hi"),
+                cause: None,
             },
             "t",
         )
@@ -762,17 +814,18 @@ mod tests {
         let seq_use = append(
             &conn,
             "s1",
-            Some("main"),
-            &SessionEvent::Message { message: use_msg },
+            Some("s1"),
+            &HistoryEvent::message(use_msg),
             "t",
         )
         .unwrap();
         let seq_result = append(
             &conn,
             "s1",
-            Some("main"),
-            &SessionEvent::Message {
+            Some("s1"),
+            &HistoryEvent::MessageAppended {
                 message: result_msg,
+                cause: None,
             },
             "t",
         )
@@ -797,18 +850,16 @@ mod tests {
     fn rewind_stacks_in_order() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let msg = |text: &str| SessionEvent::Message {
-            message: Message::user(text),
-        };
+        let msg = |text: &str| HistoryEvent::message(Message::user(text));
 
-        let seq_a = append(&conn, "s1", Some("user"), &msg("A"), "t").unwrap();
-        let seq_b = append(&conn, "s1", Some("user"), &msg("B"), "t").unwrap();
-        let seq_c = append(&conn, "s1", Some("user"), &msg("C"), "t").unwrap();
+        let seq_a = append(&conn, "s1", Some("s1"), &msg("A"), "t").unwrap();
+        let seq_b = append(&conn, "s1", Some("s1"), &msg("B"), "t").unwrap();
+        let seq_c = append(&conn, "s1", Some("s1"), &msg("C"), "t").unwrap();
         append(
             &conn,
             "s1",
-            Some("main"),
-            &SessionEvent::Rewound {
+            Some("s1"),
+            &HistoryEvent::ConversationRewound {
                 target_seq: seq_b,
                 snapshot_point: None,
                 reason: "undo".into(),
@@ -816,13 +867,13 @@ mod tests {
             "t",
         )
         .unwrap();
-        append(&conn, "s1", Some("user"), &msg("D"), "t").unwrap();
+        append(&conn, "s1", Some("s1"), &msg("D"), "t").unwrap();
         // 再回退到 A：A/B/C/D 全被截掉，只剩 A
         append(
             &conn,
             "s1",
-            Some("main"),
-            &SessionEvent::Rewound {
+            Some("s1"),
+            &HistoryEvent::ConversationRewound {
                 target_seq: seq_a,
                 snapshot_point: None,
                 reason: "further".into(),

@@ -1,4 +1,4 @@
-//! BlockStore 实现 —— 块 CRUD + 定位创建 + 整文档替换
+﻿//! BlockStore 实现 —— 块 CRUD + 定位创建 + 整文档替换
 
 use rusqlite::params;
 
@@ -7,7 +7,7 @@ use wem_protocol::knowledge::{Block, BlockProperties, BlockType, MoveTarget};
 use super::super::{BlockStore, StoreError, StoreEvent};
 use super::now_epoch_millis;
 use super::position::compute_position;
-use super::tree_index::{rebuild_tree_index, rebuild_tree_index_impl};
+use super::tree_index::rebuild_tree_index;
 
 // ─── Block ↔ SQL row ─────────────────────────────────────────────
 
@@ -75,51 +75,6 @@ impl super::SqliteStore {
         // 回读获取定位后的真实 sort（调用方按 sort 渲染顺序）
         self.get_block(&block.doc_id, &block.block_id)?
             .ok_or_else(|| StoreError::BlockNotFound(block.block_id.clone()))
-    }
-
-    /// 原子替换整个文档的块：单事务内删除旧块 + 写入新块 + 只重建一次索引。
-    /// 供 Markdown 编辑器保存（save_edit 全量重写）使用——避免逐块 autocommit
-    /// 的 O(n²) 索引重建，且中途失败自动回滚（不丢块）。
-    pub fn replace_doc_blocks(&self, doc_id: &str, blocks: &[Block]) -> Result<(), StoreError> {
-        let mut conn = self.conn();
-        let tx = conn
-            .transaction()
-            .map_err(|e| StoreError::Db(format!("replace_doc_blocks tx: {e}")))?;
-        // 清空旧块 + FTS（同一文档）
-        tx.execute(
-            "DELETE FROM knowledge_blocks WHERE doc_id = ?1",
-            params![doc_id],
-        )
-        .map_err(|e| StoreError::Db(format!("replace delete blocks: {e}")))?;
-        tx.execute(
-            "DELETE FROM knowledge_blocks_fts WHERE doc_id = ?1",
-            params![doc_id],
-        )
-        .map_err(|e| StoreError::Db(format!("replace delete fts: {e}")))?;
-        // 写入新块（保留输入顺序的 sort，按序追加）
-        for b in blocks {
-            let sort = compute_position(&tx, &b.doc_id, None, None)?;
-            tx.execute(
-                "INSERT INTO knowledge_blocks (block_id, doc_id, block_type, content, properties, ref_id, sort, indent, created, modified, author)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                rusqlite::params_from_iter(block_to_params(b, &sort).iter().map(|p| p.as_ref())),
-            )
-            .map_err(|e| StoreError::Db(format!("replace insert: {e}")))?;
-            if Self::is_indexable(&b.block_type) {
-                tx.execute(
-                    "INSERT INTO knowledge_blocks_fts (block_id, doc_id, content) VALUES (?1, ?2, ?3)",
-                    params![b.block_id, b.doc_id, b.content.as_deref().unwrap_or("")],
-                )
-                .map_err(|e| StoreError::Db(format!("replace insert fts: {e}")))?;
-            }
-        }
-        // 索引只重建一次（事务内复用事务体，不再嵌套 BEGIN）
-        rebuild_tree_index_impl(&tx, doc_id)?;
-        tx.commit()
-            .map_err(|e| StoreError::Db(format!("replace_doc_blocks commit: {e}")))?;
-        // 整文档替换：发一条 block 级变更（block_id 空），前端 refetch 整文档
-        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: String::new() });
-        Ok(())
     }
 }
 

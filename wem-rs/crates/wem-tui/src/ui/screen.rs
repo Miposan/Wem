@@ -14,10 +14,10 @@ use ratatui::{Frame, layout::Rect};
 
 use super::chat::full_visual_of;
 use super::{
-    approval, bands, chat, docs, footer, header, input, observe, picker, question, queue, selection,
+    approval, bands, chat, footer, header, input, observe, picker, question, queue, selection,
     units,
 };
-use crate::app::{App, AppView, ObserveTarget};
+use crate::app::{App, ObserveTarget};
 
 /// Header 高度（1 行：猫图标 + 核心状态）
 pub const HEADER_H: u16 = 1;
@@ -116,15 +116,8 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // ── 渲染顺序（从上到下）──
 
     header::render_header(f, header_area, app);
-    // 执行单元条常驻（文档视图下也在——它是会话级状态，与视图域正交）
+    // 执行单元条常驻（会话级状态）
     units::render(f, units_area, app);
-
-    // 文档视图：中间整块渲染文档浏览（无输入框，Tab/Esc 返回对话）
-    if app.view == AppView::Docs {
-        docs::render(f, app, chat_area);
-        footer::render_footer(f, footer_area, app);
-        return;
-    }
 
     // 主区跟随观察目标：Main = 聊天流；子 agent / 任务 = 观察视图
     match app.units.observe {

@@ -24,7 +24,7 @@ use crate::agent::stats::AgentStats;
 use crate::agent::tools::ToolRegistry;
 use crate::repo::Db;
 
-use super::events::{SessionEvent, USER_ACTOR};
+use super::events::HistoryEvent;
 
 /// 会话执行上下文：db + 模型路由 + 工具 + hooks + 统计 + 池参数 + 事件汇聚 + 控制面
 #[derive(Clone)]
@@ -53,45 +53,34 @@ pub struct ExecContext {
 }
 
 impl ExecContext {
-    /// 取一份事件日志（键：主会话 = 会话 id，子 agent = agent id）。
+    /// 取一份子 Agent 事件日志。
     /// 追加、重放、删除都归 AgentEventLog；无 DB 时写入丢弃、读取返回空
-    pub(crate) fn agent_event_log(&self, key: &str) -> super::agent_event_log::AgentEventLog {
-        super::agent_event_log::AgentEventLog::new(key.to_string(), self.db.clone())
+    pub(crate) fn agent_event_log(&self, agent_id: &str) -> super::agent_event_log::AgentEventLog {
+        super::agent_event_log::AgentEventLog::new(agent_id.to_string(), self.db.clone())
     }
 
-    /// 主会话流的 persist：首条用户消息触发物化（建 sessions 索引行，
-    /// 配置从流里最后一条 Meta 读），其余照常追加
-    pub(crate) fn main_persist_fn(&self, session_id: String) -> PersistFn {
-        let stream = self.agent_event_log(&session_id);
-        // 物化只可能发生在首条用户消息上：查一次记住结果，之后每条用户消息
-        // 不再白跑一次 exists 查询。失败不置位——下次还能再试
-        let materialized = std::sync::atomic::AtomicBool::new(false);
-        Arc::new(move |actor: &str, event: SessionEvent| {
-            let is_user_message = matches!(
-                (&event, actor),
-                (SessionEvent::Message { message }, USER_ACTOR)
-                    if message.source == wem_protocol::session::MessageSource::User
-            );
-            if is_user_message && !materialized.load(std::sync::atomic::Ordering::Relaxed) {
-                match stream.materialize() {
-                    Ok(()) => materialized.store(true, std::sync::atomic::Ordering::Relaxed),
-                    Err(e) => {
-                        tracing::warn!("物化会话失败: {e}");
-                        return;
-                    }
-                }
-            }
-            stream.append(actor, &event);
-        })
+    pub(crate) fn main_agent_event_log(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+    ) -> super::agent_event_log::AgentEventLog {
+        super::agent_event_log::AgentEventLog::main(
+            agent_id.to_string(),
+            session_id.to_string(),
+            self.db.clone(),
+        )
+    }
+
+    pub(crate) fn main_persist_fn(&self, main_agent_id: String, session_id: String) -> PersistFn {
+        let stream = self.main_agent_event_log(&main_agent_id, &session_id);
+        Arc::new(move |event: HistoryEvent| stream.append(&event).map(|_| ()))
     }
 
     /// 子 agent 流的 persist：裸追加（键 = agent_id 固化进闭包；
     /// 不进 sessions 索引表、无物化）
     pub(crate) fn sub_persist_fn(&self, agent_id: String) -> PersistFn {
         let stream = self.agent_event_log(&agent_id);
-        Arc::new(move |actor: &str, event: SessionEvent| {
-            stream.append(actor, &event);
-        })
+        Arc::new(move |event: HistoryEvent| stream.append(&event).map(|_| ()))
     }
 
     /// 起 agent 事件的转发任务：把单个 agent 自己通道里的事件，复制一份

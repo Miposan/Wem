@@ -10,7 +10,6 @@ use async_trait::async_trait;
 use tokio::sync::broadcast;
 
 use wem_protocol::event::AgentEvent;
-use wem_protocol::knowledge::{Block, Document};
 use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
@@ -191,16 +190,4 @@ pub trait DaemonApi: Send + Sync {
     /// 订阅 roster 推送（执行单元集合 / 状态变化的即时同步；条的数据源）。
     /// 订阅本身不 await
     fn subscribe_roster(&self) -> broadcast::Receiver<(String, SessionRoster)>;
-
-    // ─── knowledge（docs 视图）────────────────────────────
-
-    async fn list_documents(&self) -> Result<Vec<Document>, String>;
-
-    async fn list_blocks(&self, doc_id: &str) -> Result<Vec<Block>, String>;
-
-    async fn create_document(&self, doc: &Document) -> Result<(), String>;
-
-    async fn delete_document(&self, doc_id: &str) -> Result<(), String>;
-
-    async fn replace_doc_blocks(&self, doc_id: &str, blocks: &[Block]) -> Result<(), String>;
 }

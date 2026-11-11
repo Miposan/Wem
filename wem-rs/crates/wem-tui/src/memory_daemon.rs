@@ -1,6 +1,6 @@
 //! MemoryDaemon — DaemonApi 的内存实现（测试用，不连网）
 //!
-//! 包装 AgentRuntime + SqliteStore（内存库），让 App 的单测不依赖真实 daemon。
+//! 包装 AgentRuntime，让 App 的单测不依赖真实 daemon。
 //! 与 crate::ws_client::AgentClient（WS 实现）共享同一 DaemonApi 契约。
 
 use std::sync::Arc;
@@ -10,9 +10,7 @@ use tokio::sync::broadcast;
 
 use super::daemon_api::DaemonApi;
 use wem_core::agent::SessionManager;
-use wem_core::knowledge::storage::{BlockStore, DocumentStore, SqliteStore};
 use wem_protocol::event::AgentEvent;
-use wem_protocol::knowledge::{Block, Document};
 use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
@@ -20,15 +18,14 @@ use wem_protocol::session::{
 };
 use wem_protocol::stats::StatsSnapshot;
 
-/// DaemonApi 的内存实现（AgentRuntime + 内存 SqliteStore）
+/// DaemonApi 的内存实现（AgentRuntime + 内存库）
 pub struct MemoryDaemon {
     runtime: Arc<SessionManager>,
-    store: Arc<SqliteStore>,
 }
 
 impl MemoryDaemon {
-    pub fn new(runtime: Arc<SessionManager>, store: Arc<SqliteStore>) -> Self {
-        Self { runtime, store }
+    pub fn new(runtime: Arc<SessionManager>) -> Self {
+        Self { runtime }
     }
 }
 
@@ -152,8 +149,7 @@ impl DaemonApi for MemoryDaemon {
     }
 
     async fn abort_session(&self, session_id: &str) -> Result<(), String> {
-        self.runtime.abort_session(session_id).await;
-        Ok(())
+        self.runtime.abort_session(session_id).await
     }
 
     async fn list_models(&self) -> Result<Vec<String>, String> {
@@ -254,9 +250,7 @@ impl DaemonApi for MemoryDaemon {
     }
 
     async fn agent_log(&self, agent_id: &str, limit: usize) -> Result<Vec<Message>, String> {
-        self.runtime
-            .agent_log(agent_id, limit)
-            .ok_or_else(|| format!("子 agent {agent_id} 无存档"))
+        self.runtime.agent_log(agent_id, limit)
     }
 
     async fn cancel_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {
@@ -275,33 +269,5 @@ impl DaemonApi for MemoryDaemon {
         let (tx, rx) = broadcast::channel(1);
         drop(tx);
         rx
-    }
-
-    async fn list_documents(&self) -> Result<Vec<Document>, String> {
-        self.store
-            .list_all_documents()
-            .map_err(|e| format!("{e:?}"))
-    }
-
-    async fn list_blocks(&self, doc_id: &str) -> Result<Vec<Block>, String> {
-        self.store.list_blocks(doc_id).map_err(|e| format!("{e:?}"))
-    }
-
-    async fn create_document(&self, doc: &Document) -> Result<(), String> {
-        self.store
-            .create_document(doc)
-            .map_err(|e| format!("{e:?}"))
-    }
-
-    async fn delete_document(&self, doc_id: &str) -> Result<(), String> {
-        self.store
-            .delete_document(doc_id)
-            .map_err(|e| format!("{e:?}"))
-    }
-
-    async fn replace_doc_blocks(&self, doc_id: &str, blocks: &[Block]) -> Result<(), String> {
-        self.store
-            .replace_doc_blocks(doc_id, blocks)
-            .map_err(|e| format!("{e:?}"))
     }
 }

@@ -16,6 +16,8 @@ pub enum StartChatError {
     SessionBusy,
     #[error("Duplicate request")]
     DuplicateRequestId,
+    #[error("Event log write failed: {0}")]
+    EventLog(String),
 }
 
 #[derive(Debug, thiserror::Error)]

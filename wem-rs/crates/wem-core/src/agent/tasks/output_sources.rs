@@ -86,12 +86,12 @@ const TAIL_EVENTS: usize = 10;
 impl TaskOutputSource for AgentLogSource {
     async fn read(&self, _offset: Option<usize>) -> String {
         // offset 续读对存档尾部无意义（尾部随时间移动），忽略并返回当前尾部
-        let events = self.event_log.tail(TAIL_EVENTS);
+        let events = self.event_log.tail(TAIL_EVENTS).unwrap_or_default();
         let mut lines = Vec::with_capacity(events.len());
         for event in events {
-            use crate::agent::sessions::events::SessionEvent;
+            use crate::agent::sessions::events::HistoryEvent;
             match event {
-                SessionEvent::Message { message, .. } => match message.text_content() {
+                HistoryEvent::MessageAppended { message, .. } => match message.text_content() {
                     Some(text) => lines.push(format!(
                         "[{}] {}",
                         message.source,
@@ -99,22 +99,24 @@ impl TaskOutputSource for AgentLogSource {
                     )),
                     None => continue,
                 },
-                SessionEvent::CompactBoundary { .. } => lines.push("── 上下文压缩 ──".to_string()),
-                SessionEvent::Cleared { .. } => lines.push("── 对话已清空 ──".to_string()),
-                SessionEvent::Rewound { reason, .. } => {
+                HistoryEvent::ConversationCompacted { .. } => {
+                    lines.push("── 上下文压缩 ──".to_string())
+                }
+                HistoryEvent::ConversationCleared => lines.push("── 对话已清空 ──".to_string()),
+                HistoryEvent::ConversationRewound { reason, .. } => {
                     lines.push(format!("── 对话已回退：{reason} ──"));
                 }
-                SessionEvent::InputQueued { message, .. } => match message.text_content() {
+                HistoryEvent::InputEnqueued { message, .. } => match message.text_content() {
                     Some(text) => lines.push(format!(
                         "[排队] {}",
                         crate::util::truncate_chars(text.trim(), 200)
                     )),
                     None => continue,
                 },
-                SessionEvent::Meta { .. }
-                | SessionEvent::InputClaimed { .. }
-                | SessionEvent::TaskForked { .. }
-                | SessionEvent::TaskSettled { .. } => continue,
+                HistoryEvent::AgentDefined { .. }
+                | HistoryEvent::AgentConfigUpdated { .. }
+                | HistoryEvent::InputClaimed { .. }
+                | HistoryEvent::AgentReleased { .. } => continue,
             }
         }
         if lines.is_empty() {

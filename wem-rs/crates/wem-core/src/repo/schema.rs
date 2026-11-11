@@ -6,14 +6,14 @@
 //!
 //! | 表 | 用途 |
 //! |----|------|
-//! | sessions / session_events | 会话：索引 + append-only 事件流本体 |
+//! | sessions / agent_event_logs | 会话：索引 + append-only Agent 行为日志 |
 //! | agents / background_tasks | 后台执行单元登记 |
 //! | knowledge_documents | 知识库文档树（Document 领域实体） |
 //! | knowledge_blocks | 文档内容块（Block，逻辑平铺存储） |
 //! | block_tree_index | 块树派生索引（可重建，非权威） |
 //! | knowledge_blocks_fts | 全文搜索虚拟表 |
 //!
-//! 会话模型：事件流（session_events）是唯一真相，消息/摘要/内存态全是投影
+//! 会话模型：Agent 行为日志是唯一真相，消息/摘要/内存态全是投影
 //! 老 agent_sessions/agent_messages 已退役。
 
 // ─── PRAGMA 配置 ────────────────────────────────────────────────
@@ -52,25 +52,23 @@ pub(crate) const CREATE_SESSIONS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace);",
 ];
 
-// ─── session_events 表（事件流本体，唯一真相，只追加）──────────
+// ─── agent_event_logs 表（行为日志本体，唯一真相，只追加）──────
 
 /// 会话事件流：append-only，seq 单调递增，单 daemon 单写者（顺序即因果）。
 /// 消息/摘要/内存态全部是本表的投影；压缩以 compact_boundary 追加，不改写历史。
-pub(crate) const CREATE_SESSION_EVENTS_TABLE: &str = r#"
-CREATE TABLE IF NOT EXISTS session_events (
-    session_id TEXT NOT NULL,
-    seq        INTEGER NOT NULL,               -- 会话内单调递增
-    type       TEXT NOT NULL,                  -- session_meta / message / compact_boundary / cleared / input_* / task_*
-    actor      TEXT,                           -- 发言人："user" 或 "main"（控制事件可空）
-    data       TEXT NOT NULL,                  -- JSON: 事件载荷（Message / 元信息）
+pub(crate) const CREATE_AGENT_EVENT_LOGS_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_event_logs (
+    agent_id   TEXT NOT NULL,
+    seq        INTEGER NOT NULL,               -- Agent 内单调递增
+    type       TEXT NOT NULL,                  -- HistoryEvent type
+    payload    TEXT NOT NULL,                  -- JSON: HistoryEvent
     created_at TEXT NOT NULL,                  -- ISO 8601
-    PRIMARY KEY (session_id, seq)
+    PRIMARY KEY (agent_id, seq)
 );
 "#;
 
-pub(crate) const CREATE_SESSION_EVENTS_INDEXES: &[&str] = &[
-    "CREATE INDEX IF NOT EXISTS idx_session_events_type ON session_events(session_id, type);",
-];
+pub(crate) const CREATE_AGENT_EVENT_LOGS_INDEXES: &[&str] =
+    &["CREATE INDEX IF NOT EXISTS idx_agent_event_logs_type ON agent_event_logs(agent_id, type);"];
 
 // ─── background_tasks 表（后台 bash 登记，编队登记的哑进程一类）──
 
@@ -163,9 +161,8 @@ CREATE TABLE IF NOT EXISTS block_tree_index (
 );
 "#;
 
-pub(crate) const CREATE_BLOCK_TREE_INDEX_INDEXES: &[&str] = &[
-    "CREATE INDEX IF NOT EXISTS idx_tree_parent ON block_tree_index(parent_id);",
-];
+pub(crate) const CREATE_BLOCK_TREE_INDEX_INDEXES: &[&str] =
+    &["CREATE INDEX IF NOT EXISTS idx_tree_parent ON block_tree_index(parent_id);"];
 
 /// 知识库全文搜索虚拟表
 pub(crate) const CREATE_KNOWLEDGE_FTS_TABLE: &str = r#"
@@ -194,6 +191,5 @@ CREATE TABLE IF NOT EXISTS agents (
 );
 "#;
 
-pub(crate) const CREATE_AGENTS_INDEXES: &[&str] = &[
-    "CREATE INDEX IF NOT EXISTS idx_agents_session ON agents(origin_session);",
-];
+pub(crate) const CREATE_AGENTS_INDEXES: &[&str] =
+    &["CREATE INDEX IF NOT EXISTS idx_agents_session ON agents(origin_session);"];

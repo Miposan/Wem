@@ -104,7 +104,7 @@ Session 用 `main_agent` 和 `sub_agents` 两个字段区分主/子成员，休�
 
 ## 建立、休眠、恢复、销毁
 
-Session 创建时分配 id 和 main 身份，并写入 `session_meta`，里面是工作目录和主 agent 配置。列表里的会话行要等第一条用户消息才建立；空会话不会出现在列表里。
+Session 创建时分配 id 和 main 身份，并写入 `AgentDefined`，里面是工作目录和主 agent 配置。列表里的会话行要等第一条用户消息才建立；空会话不会出现在列表里。
 
 Session 活跃时，main 的 AgentRuntime 在内存里，子 agent 按需创建。没有活跃 Run、没有等待输入时，Session 可以冷却：把 AgentRuntime 从内存里卸掉，保留数据库里的事件流、成员登记和任务登记。下次打开会话时，再从这些事实重建 main 的运行时，子 agent 以休眠态恢复。
 
@@ -147,7 +147,7 @@ flowchart LR
     end
 ```
 
-主 agent 跟 Session 同生共死。Session 冷却时，main 的 AgentRuntime 也可以卸载；Session 重新打开时，再从 `session_meta` 和事件流重建。主 agent 只有冷却和销毁两种退出方式。
+主 agent 跟 Session 同生共死。Session 冷却时，main 的 AgentRuntime 也可以卸载；Session 重新打开时，再从 `AgentDefined`、`AgentConfigUpdated` 和事件流重建。主 agent 只有冷却和销毁两种退出方式。
 
 子 agent 由 main 派发或 fork 出来，派发深度限制在一层。子 agent 干完一轮回到 Idle；空闲超时后进入 Hibernated，AgentRuntime 被销毁；再次派活时从它自己的事件流重建上下文，回到 Active；明确释放后，身份、成员行和事件流一起删除。
 
@@ -175,7 +175,7 @@ Session 绑定一个 workspace，实际执行目录来自主 agent 的 `AgentCon
 
 设置放在两层：
 
-- `AgentConfig` 保存模型、思考档位、工具白名单、工作目录和上下文策略，随 `session_meta` 持久化；`set_model` 和 `set_thinking` 追加一条新的 `session_meta`。
+- `AgentConfig` 保存模型、思考档位、工具白名单、工作目录和上下文策略，随 `AgentDefined` 持久化；`set_model` 和 `set_thinking` 追加 `AgentConfigUpdated`。
 - 权限规则在 `AgentRuntime` 的 `PermissionEngine` 里；模型路由、全局上下文策略和工具表由 `ExecContext` 注入。
 
 每个 Turn 开始时，AgentRuntime 根据当时的 `AgentConfig` 和模型路由生成一份完整的 `ProviderConfig`；Provider、模型、温度和 thinking 在当前 Turn 内固定。运行中的修改先写入 `AgentConfig`，从下一个 Turn 开始生效。
@@ -186,7 +186,7 @@ Session 绑定一个 workspace，实际执行目录来自主 agent 的 `AgentCon
 | 用户附件                   | Session               | `sessions/<id>/uploads/`         |
 | 项目说明书                 | 工作区                | `AGENTS.md` / `.wem/AGENTS.md` |
 | 知识库资料                 | 全局知识库            | `SqliteStore`                    |
-| 模型、思考档位、工具白名单 | AgentConfig           | `session_meta`                   |
+| 模型、思考档位、工具白名单 | AgentConfig           | Agent 定义与配置更新事件          |
 | 权限规则                   | AgentRuntime          | `PermissionEngine`               |
 | 环境快照                   | ContextManager        | 内存，随 step 组装                 |
 
@@ -247,25 +247,13 @@ Loop 每一步先让 ContextManager 组装系统提示、这个 agent 视角下�
 任务完成时，`TaskRegistry` 发出带目标 Agent 的通知，按 `session_id` 找到会话并唤醒任务发起者。子 Agent 休眠只销毁运行时，任务登记仍在。Session 销毁会取消执行、清理任务登记，并删除会话数据目录；App 私有状态是否保留由对应 App 决定。
 ## 记录、恢复和界面
 
-主事件流的键是会话 id，子 agent 事件流的键是 agent id。一条事件流里只放需要恢复的事实，流内用 `seq` 保持顺序；不同流之间以时间戳和 `agent_id` 区分，全序只在单条流内成立。
+主事件流的键是 `main-{session_id}`，子 agent 事件流的键是 agent id。日志只记录重启后仍然成立的事实；流内用 `seq` 保持顺序，不同流之间不承诺全局顺序。上下文窗口、界面历史、回退点和输入对账都从这份日志派生。
 
-打开会话时，`SessionManager` 先读最后一条 `session_meta`，恢复工作目录和主 agent 配置；再从 main 的事件流还原消息窗口（这一步要发给模型的材料）；然后从 `agents` 表把子 agent 以休眠态放回成员表；未领取的排队输入重新投递；停在半轮的执行标成中断。
-
-| 事件                 | 记什么                                   |
-| -------------------- | ---------------------------------------- |
-| `session_meta`     | 工作目录和主 agent 配置                  |
-| `message`          | 用户、助手、工具结果和子 agent 汇报      |
-| `compact_boundary` | 压缩（把较早消息折成摘要）摘要和遮蔽范围 |
-| `cleared`          | 清空边界                                 |
-| `input_queued`     | 忙碌时输入入队                           |
-| `input_claimed`    | 输入被消费或主动撤销                     |
-| `task_forked`      | fork 型长执行单元出生                    |
-| `task_settled`     | 长执行单元落定                           |
-| `rewound`          | 对话回退边界与本次使用的编辑快照         |
+打开会话时，`SessionManager` 先读 Agent 定义和配置更新，恢复工作目录和主 agent 配置；再从 main 的事件流还原消息窗口（这一步要发给模型的材料）；然后从 `agents` 表把未释放的子 agent 以休眠态放回成员表；未领取的排队输入重新投递；停在半轮的执行标成中断。
 
 AgentEvent 是运行中的实时事件，比如文字增量、思考片段、工具进度和阶段变化。这些只走实时通道，事实以事件日志为准；断线后重新取一次当前状态即可。
 
-ContextManager 从事件日志生成上下文窗口。遇到 `compact_boundary`，跳过被摘要遮住的段，把摘要放在头部；遇到 `cleared`，从这里重新开始；其余消息按 `seq` 保留。压缩只能落在 `tool_use` 和 `tool_result` 配对完整的边界上，否则 Anthropic 系端点会拒收。
+ContextManager 从事件日志生成上下文窗口。压缩、清空和回退都是日志里的边界事实，不改写旧行；模型下一轮看到的是重放后的当前有效历史。
 
 历史浏览和检索走 `AgentEventLog` 的 `messages` / `search`。对话回退会把一条 `Rewound` 边界写进日志，文件正文由 `SnapshotStore` 恢复；物理事件保留，当前有效历史从回退边界之后继续。
 
@@ -283,7 +271,7 @@ ContextManager 从事件日志生成上下文窗口。遇到 `compact_boundary`�
 | 成员表的一行   | AgentEntry                  | 身份、状态和可选运行时             |
 | Agent 的活体   | AgentRuntime                | 配置、上下文、队列、取消和运行状态 |
 | Agent 的事件日志 | AgentEventLog                 | 只追加的事实事件                   |
-| 事实事件       | SessionEvent                | 需要恢复的消息、输入和任务边界     |
+| 事实事件       | HistoryEvent                | 需要恢复的消息、输入和对话边界     |
 | 实时事件       | AgentEvent                  | 只在运行中推送的事件               |
 | 一次运转       | Run / RunState              | 一轮从开始到落定                   |
 | 一次循环       | AgentLoop                   | 组装、模型、工具和回填             |
@@ -292,4 +280,4 @@ ContextManager 从事件日志生成上下文窗口。遇到 `compact_boundary`�
 | 整份状态       | SessionSnapshot             | 初次连接时的完整状态               |
 | 增量状态       | SessionDelta                | 后续只发生变化的补丁               |
 
-Agent 是逻辑身份，AgentEntry 是成员表里的一行，AgentRuntime 是这个身份的活体。AgentLifecycle 管成员生命周期，RunState 管执行状态。事件日志统一叫 AgentEventLog，里面装 SessionEvent；AgentEvent 专指实时事件。
+Agent 是逻辑身份，AgentEntry 是成员表里的一行，AgentRuntime 是这个身份的活体。AgentLifecycle 管成员生命周期，RunState 管执行状态。事件日志统一叫 AgentEventLog，里面装 HistoryEvent；AgentEvent 专指实时事件。

@@ -13,7 +13,6 @@ pub mod agent_comm;
 pub mod agent_events;
 pub mod chat;
 pub mod config_form;
-pub mod docs_state;
 pub mod env;
 pub mod input;
 pub mod key_handling;
@@ -38,17 +37,7 @@ pub use units::{ObserveTarget, UnitsState};
 
 use std::sync::Arc;
 
-use crossterm::event::KeyEvent;
-
-use crate::app::docs_state::DocsState;
-
 // ─── 常量/枚举/辅助 ─────────────────────────────────────────
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppView {
-    Chat,
-    Docs,
-}
 
 /// 回复进行到哪了。**只描述运行状态**——浮层的开合是另一件事，见
 /// OverlayState::open（此前把「浮层打开」也塞进这个枚举，两个正交维度
@@ -101,8 +90,6 @@ pub struct App {
     pub custom_cmds_checked_at: Option<std::time::Instant>,
 
     // 跨域
-    pub view: AppView,
-    pub docs: DocsState,
     pub phase: AppPhase,
     /// /search 的词（tick 消费执行检索）
     pub pending_search: Option<String>,
@@ -129,10 +116,7 @@ pub struct App {
     pub needs_redraw: bool,
     /// /clear 待办（tick 消费：通知服务端清空上下文）
     pub pending_clear_session: bool,
-    /// 文档视图按键队列（drain 一批进队、tick 循环消费——单槽会覆盖丢键）
-    pub pending_docs_keys: std::collections::VecDeque<KeyEvent>,
-    pub pending_docs_refresh: bool,
-    /// 本帧光标落点（谁在用输入就谁写：输入框 / 文档编辑器；无 = 本帧
+    /// 本帧光标落点（谁在用输入就谁写：输入框；无 = 本帧
     /// 不给光标，终端光标隐藏）。渲染层只记录，落位由 run.rs 在同步更新块
     /// **之外**执行——块内的光标指令在部分终端不生效（Windows Terminal /
     /// xterm.js 的同步输出实现），表现就是「输入框有焦点却看不到光标」
@@ -203,14 +187,12 @@ impl App {
         // 互不依赖的启动 RPC 并行（串行是 RTT×N，并行 ≈ 1 RTT）；工作区信息
         // 也在其中——项目名与 git 状态由内核采集，客户端不跑 git
         let ws_str = working_dir.to_string_lossy().into_owned();
-        let (models, docs, summaries, ws_info) = tokio::join!(
+        let (models, summaries, ws_info) = tokio::join!(
             client.list_models(),
-            client.list_documents(),
             client.list_session_summaries(None),
             client.workspace_info(&ws_str),
         );
         let models = models.unwrap_or_default();
-        let docs = docs.unwrap_or_default();
         let all = summaries.unwrap_or_default();
         let ws_info = ws_info.unwrap_or_default();
 
@@ -302,8 +284,6 @@ impl App {
             config_form: config_form::ConfigFormState::new(),
             command_stats: state.command_stats,
             env: EnvInfo::new(resumed_model, working_dir, ws_info, state.theme),
-            view: AppView::Chat,
-            docs: DocsState::new(docs),
             phase: AppPhase::Idle,
             running: true,
             tick_frame: 0,
@@ -315,8 +295,6 @@ impl App {
             toast: None,
             quit_armed_at: None,
             needs_redraw: true,
-            pending_docs_keys: std::collections::VecDeque::new(),
-            pending_docs_refresh: false,
             cursor_pos: None,
             input_focused: false,
             input_area: ratatui::layout::Rect::default(),

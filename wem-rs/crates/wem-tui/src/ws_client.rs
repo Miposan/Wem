@@ -26,7 +26,6 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use super::daemon_api::DaemonApi;
 use wem_protocol::event::{AgentEvent, AgentEventNotification};
-use wem_protocol::knowledge::{Block, Document};
 use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
@@ -736,51 +735,5 @@ impl DaemonApi for AgentClient {
 
     fn subscribe_roster(&self) -> broadcast::Receiver<(String, SessionRoster)> {
         self.state.roster_tx.subscribe()
-    }
-
-    // ─── knowledge 业务（docs 视图）──────────────────────────
-
-    async fn list_documents(&self) -> Result<Vec<Document>, String> {
-        let r = self
-            .rpc::<Value>(wem_protocol::rpc::methods::DOCUMENTS_LIST, Value::Null)
-            .await?;
-        serde_json::from_value(r["documents"].clone()).map_err(|e| e.to_string())
-    }
-
-    async fn list_blocks(&self, doc_id: &str) -> Result<Vec<Block>, String> {
-        let r = self
-            .rpc::<Value>(
-                wem_protocol::rpc::methods::BLOCKS_LIST,
-                json!({ "doc_id": doc_id }),
-            )
-            .await?;
-        serde_json::from_value(r["blocks"].clone()).map_err(|e| e.to_string())
-    }
-
-    async fn create_document(&self, doc: &Document) -> Result<(), String> {
-        self.rpc::<Value>(
-            wem_protocol::rpc::methods::DOCUMENTS_CREATE,
-            serde_json::to_value(doc).map_err(|e| e.to_string())?,
-        )
-        .await
-        .map(|_| ())
-    }
-
-    async fn delete_document(&self, doc_id: &str) -> Result<(), String> {
-        self.rpc::<Value>(
-            wem_protocol::rpc::methods::DOCUMENTS_DELETE,
-            json!({ "id": doc_id }),
-        )
-        .await
-        .map(|_| ())
-    }
-
-    async fn replace_doc_blocks(&self, doc_id: &str, blocks: &[Block]) -> Result<(), String> {
-        self.rpc::<Value>(
-            wem_protocol::rpc::methods::BLOCKS_REPLACE_ALL,
-            json!({ "doc_id": doc_id, "blocks": blocks }),
-        )
-        .await
-        .map(|_| ())
     }
 }

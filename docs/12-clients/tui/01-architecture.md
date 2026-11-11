@@ -85,9 +85,7 @@ pub struct App {
     pub units: UnitsState,        // 执行单元条（谁在跑的那一行）+ 观察视图（点开一个看它）
     pub picker: OverlayState,     // 浮层：会话列表 / 模型 / 历史搜索 / 快照
     pub config_form: ConfigFormState, // /config 那个四层表单
-    pub docs: DocsState,          // 按 Tab 进去的文档视图
     pub env: EnvInfo,             // 环境信息：模型、用了多少 token、git 状态
-    pub view: AppView,            // 当前在哪个视图：对话 / 文档
     pub phase: AppPhase,          // 当前阶段：空闲 / 思考 / 正在回复 / …
     // …还有光标落在哪、输入框有没有焦点这些「画屏幕时才产生」的东西
 }
@@ -127,7 +125,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App)  // 读状态，往 area 这
 ```mermaid
 flowchart TB
     header["header<br/>你在哪：wem + 模型 + 用了多少上下文 + git"]
-    main["主区<br/>对话流 / 观察视图 / 文档视图（中间一大块）"]
+    main["主区<br/>对话流 / 观察视图（中间一大块）"]
     queue["队列区<br/>queue：有排队消息时才显示"]
     panel["提问面板<br/>panel：模型提问时才显示"]
     input["输入框<br/>input"]

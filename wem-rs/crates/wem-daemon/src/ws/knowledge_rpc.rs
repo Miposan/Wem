@@ -114,12 +114,6 @@ struct BlockIdParams {
     block_id: String,
 }
 
-#[derive(Deserialize)]
-struct ReplaceBlocksParams {
-    doc_id: String,
-    blocks: Vec<Block>,
-}
-
 // ─── documents 分发 ──────────────────────────────────────────────
 
 /// documents.<method> 的 handler 入口（dispatch 已剥掉 documents. 前缀）。
@@ -235,11 +229,6 @@ pub(super) async fn handle_block(
         wem_protocol::rpc::methods::BLOCKS_DELETE => {
             let p: BlockIdParams = decode(params)?;
             store.delete_block(&p.doc_id, &p.block_id)?;
-            to_value(json!({ "ok": true }))
-        }
-        wem_protocol::rpc::methods::BLOCKS_REPLACE_ALL => {
-            let p: ReplaceBlocksParams = decode(params)?;
-            store.replace_doc_blocks(&p.doc_id, &p.blocks)?;
             to_value(json!({ "ok": true }))
         }
         _ => Err(AppError::BadRequest(format!(

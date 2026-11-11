@@ -81,7 +81,6 @@ pub mod methods {
     pub const BLOCKS_UPDATE_CONTENT: &str = "blocks.update_content";
     pub const BLOCKS_DELETE: &str = "blocks.delete";
     pub const BLOCKS_MOVE: &str = "blocks.move";
-    pub const BLOCKS_REPLACE_ALL: &str = "blocks.replace_all";
     pub const BLOCKS_SEARCH: &str = "blocks.search";
 
     // ─── 设置与语音（settings.* / audio.*）──────────────────────
@@ -154,7 +153,6 @@ pub mod methods {
         BLOCKS_UPDATE_CONTENT,
         BLOCKS_DELETE,
         BLOCKS_MOVE,
-        BLOCKS_REPLACE_ALL,
         BLOCKS_SEARCH,
         SETTINGS_GET,
         SETTINGS_SET,

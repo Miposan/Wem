@@ -1,8 +1,7 @@
 //! 鼠标/滚轮操作（impl App 扩展）
 //!
-//! 滚轮滚动（跨 scroll + docs）、选区、点击折叠行展开。
+//! 滚轮滚动、选区、点击折叠行展开。
 
-use crate::app::docs_state::DocsMode;
 use crate::app::{App, Modal};
 
 impl App {
@@ -17,32 +16,6 @@ impl App {
             Some(Modal::Approval) => return,
             Some(Modal::Question) => {}
             None => {}
-        }
-        if self.view == super::AppView::Docs {
-            let delta = 3usize;
-            if self.docs.mode == DocsMode::Edit {
-                if up {
-                    self.docs.block_scroll = self.docs.block_scroll.saturating_sub(delta);
-                } else {
-                    self.docs.block_scroll = self.docs.block_scroll.saturating_add(delta);
-                }
-                return;
-            }
-            if !self.docs.status.is_empty() {
-                if up {
-                    self.docs.status_scroll = self.docs.status_scroll.saturating_sub(delta);
-                } else {
-                    self.docs.status_scroll = self.docs.status_scroll.saturating_add(delta);
-                }
-            } else {
-                let n = self.docs.children_docs().len();
-                if up {
-                    self.docs.selected = self.docs.selected.saturating_sub(delta);
-                } else if n > 0 {
-                    self.docs.selected = (self.docs.selected + delta).min(n - 1);
-                }
-            }
-            return;
         }
         // 滚轮与键盘滚动键共用同一分派（主视图聊天区 / 子 agent 视图 /
         // 任务视图各滚自己的）
@@ -91,7 +64,7 @@ impl App {
             self.mouse_down = Some((col, row));
             return;
         }
-        if !self.input_editable() || self.view != super::AppView::Chat {
+        if !self.input_editable() {
             return;
         }
         let a = self.input_area;
@@ -115,7 +88,7 @@ impl App {
     }
 
     pub fn mouse_drag(&mut self, col: u16, row: u16) {
-        if !self.input_editable() || self.view != super::AppView::Chat {
+        if !self.input_editable() {
             return;
         }
         self.selection_update(col, row);

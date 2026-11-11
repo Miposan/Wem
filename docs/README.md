@@ -95,7 +95,7 @@ flowchart TB
 |---|---|---|
 | [04-session/01-session-design-research.md](04-session/01-session-design-research.md) | 其他 coding agent 的 session 与 agent 对象设计：Codex、Claude Code、zcode、Pi 的档案、运行现场、投影、会话树与子 agent 对比 | 调研 |
 | [04-session/02-session-model.md](04-session/02-session-model.md) | 会话的定位、对象模型、生命周期、环境与设置、历史与恢复、工具与后台对象、读侧投影 | 定稿 |
-| [04-session/03-message-model.md](04-session/03-message-model.md) | 两种消息（内部消息与上下文消息）、来源清单、投影规则、消息的旅程 | 设计稿 |
+| [04-session/03-agent-event-log.md](04-session/03-agent-event-log.md) | AgentEventLog：行为事实、事件分类、写入路径、重放读面、生命周期与外部数据边界 | 已实施 |
 | [04-session/04-rewind.md](04-session/04-rewind.md) | 对话回退：物理日志、有效历史、统一回退点、文件快照绑定、任务边界与客户端接口 | 已实施 |
 
 ### 05 上下文管理
@@ -103,12 +103,13 @@ flowchart TB
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [05-context-management/01-context-manager.md](05-context-management/01-context-manager.md) | 上下文管理：AgentEventLog、ContextWindow、Step 组装管线、纯投影与冻结输入的边界，以及压缩和计量 | 定稿 |
+| [05-context-management/02-message-model.md](05-context-management/02-message-model.md) | 内部消息与上下文消息、来源清单、投影规则、消息的旅程 | 设计稿 |
 
 ### 06 存储层
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [06-storage/01-agent-event-log.md](06-storage/01-agent-event-log.md) | 会话历史与子 Agent 执行历史怎么从 Agent 事件日志重放、库里有哪些表、内核什么时候写、崩溃后怎么恢复 | 定稿 |
+| [06-storage/01-session-storage.md](06-storage/01-session-storage.md) | 会话存储：事件表、列表索引、成员与任务登记、外部 artifact、删除范围和崩溃恢复 | 已实施 |
 
 ### 07 agent 内核
 
@@ -140,7 +141,15 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [10-knowledge/01-knowledge.md](10-knowledge/01-knowledge.md) | 知识库：块怎么存（平铺 + 派生树）、排序、SQLite 权威 + 可选 CRDT 同步 | 定稿 |
+| [10-knowledge/01-knowledge.md](10-knowledge/01-knowledge.md) | 知识库总览：定位、四层结构、与思源的结构分歧、架构不变量 | 设计稿 |
+| [10-knowledge/02-block-model.md](10-knowledge/02-block-model.md) | 块模型：邻接树、类型三族与源码渲染、容器规则、标题大纲、字段、位置键 | 设计稿 |
+| [10-knowledge/03-storage.md](10-knowledge/03-storage.md) | 存储：权威表与派生表、索引与外键、schema 版本与迁移、思源反面参照 | 设计稿 |
+| [10-knowledge/04-editing.md](10-knowledge/04-editing.md) | 编辑管道：四个原子操作、容器校验、事务执行、内核撤销、事务级广播 | 设计稿 |
+| [10-knowledge/05-refs-and-search.md](10-knowledge/05-refs-and-search.md) | 引用与搜索：引用语法与解析、反链与失效、FTS 现状与分词升级、属性查询 | 设计稿 |
+| [10-knowledge/06-assets-and-history.md](10-knowledge/06-assets-and-history.md) | 资源与历史：内容寻址、上传与清理、文档级快照与恢复 | 设计稿 |
+| [10-knowledge/07-markdown.md](10-knowledge/07-markdown.md) | Markdown 互操作：导出映射、导入规则、单一解析器、边界上丢什么 | 设计稿 |
+| [10-knowledge/08-ai-channel.md](10-knowledge/08-ai-channel.md) | AI 协同写作通道：共视共改、文档投影、锚点操作、子树替换、编辑器接入 | 设计稿 |
+| [10-knowledge/09-roadmap.md](10-knowledge/09-roadmap.md) | 路线图：四期范围与验收、与思源功能面对照、实施依赖顺序 | 设计稿 |
 
 ### 11 daemon
 

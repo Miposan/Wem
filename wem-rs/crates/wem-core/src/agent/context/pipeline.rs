@@ -15,10 +15,12 @@ use wem_protocol::session::MessageSource;
 
 use super::composer::{self, CompositionInput};
 use super::{AssembleRequest, AssembledContext, ContextManager};
-use crate::agent::sessions::MAIN_ACTOR;
-use crate::agent::sessions::events::SessionEvent;
+use crate::agent::sessions::events::HistoryEvent;
 
-pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> AssembledContext {
+pub(crate) async fn assemble(
+    cm: &mut ContextManager,
+    req: AssembleRequest,
+) -> Result<AssembledContext, String> {
     let AssembleRequest {
         user_context,
         agent_config,
@@ -35,14 +37,10 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
     let mut compact_applied = false;
     if let Some(outcome) = cm.take_pending_compact() {
         if cm.apply_compact_to_window(&outcome) {
-            persist(
-                MAIN_ACTOR,
-                SessionEvent::CompactBoundary {
-                    agent_id: None,
-                    summary: outcome.summary.clone(),
-                    retained_tail: outcome.retained_tail.clone(),
-                },
-            );
+            persist(HistoryEvent::ConversationCompacted {
+                summary: outcome.summary.clone(),
+                retained_tail: outcome.retained_tail.clone(),
+            })?;
             compact_applied = true;
         } else {
             tracing::warn!(
@@ -68,7 +66,7 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
             let before = cm.window().len();
             // 压缩失败（消息太少/摘要失败/超时）：保持现状带现状走——
             // 下面的 after >= before 检查兜底防死循环
-            let _ = cm.compact(MAIN_ACTOR, provider.as_ref(), &persist).await;
+            let _ = cm.compact(provider.as_ref(), &persist).await;
             if cm.window().len() >= before {
                 break; // 压缩无进展：带现状走，避免死循环
             }
@@ -130,5 +128,5 @@ pub(crate) async fn assemble(cm: &mut ContextManager, req: AssembleRequest) -> A
     if compact_applied {
         cm.record_compact_effect();
     }
-    composition.context
+    Ok(composition.context)
 }

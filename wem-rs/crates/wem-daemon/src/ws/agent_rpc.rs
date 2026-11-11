@@ -593,7 +593,7 @@ async fn handle_session(
             let p: ResolvePermissionParams = decode(params)?;
             hub.resolve_permission(&p.session_id, p.decision)
                 .await
-                .map_err(|e| AppError::Internal(format!("{e}")))?;
+                .map_err(|e| AppError::Internal(e.to_string()))?;
             to_value(json!({ "ok": true }))
         }
         wem_protocol::rpc::methods::SESSION_RESOLVE_QUESTION => {
@@ -605,7 +605,9 @@ async fn handle_session(
         }
         wem_protocol::rpc::methods::SESSION_ABORT => {
             let p: SessionIdParams = decode(params)?;
-            hub.abort_session(&p.session_id).await;
+            hub.abort_session(&p.session_id)
+                .await
+                .map_err(AppError::Internal)?;
             to_value(json!({ "ok": true }))
         }
         wem_protocol::rpc::methods::SESSION_UPDATE_CONTEXT => {

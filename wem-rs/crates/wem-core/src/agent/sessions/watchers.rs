@@ -33,14 +33,17 @@ pub async fn watch_background_tasks(
             let _ = session.event_sender().send(AgentEvent::SystemNotice {
                 text: notice.text.clone(),
             });
-            session
+            if let Err(error) = session
                 .inject_notice(
                     notice.target_agent_id.as_deref(),
                     &notice.text,
                     notice.source,
                     notice.scheduled,
                 )
-                .await;
+                .await
+            {
+                tracing::warn!(session = %notice.session_id, %error, "任务通知投递失败");
+            }
         }
     }
 }

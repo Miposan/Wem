@@ -1,4 +1,4 @@
-//! 派生索引重建 —— 标题区间/列表缩进推导树结构（parent/level/hpath）
+﻿//! 派生索引重建 —— 标题区间/列表缩进推导树结构（parent/level/hpath）
 //!
 //! block_tree_index 是从块数据派生的可重建索引：标题块划分区间、列表块按缩进
 //! 嵌套，普通块打断列表。写入路径（create/update/move/delete）调用方重建。
@@ -70,7 +70,6 @@ pub(super) fn rebuild_tree_index(conn: &Connection, doc_id: &str) -> Result<(), 
 }
 
 /// 重建派生索引的事务体（不含事务控制）：调用方负责 BEGIN/COMMIT。
-/// 供 rebuild_tree_index 与 replace_doc_blocks（已在事务中）共用。
 pub(super) fn rebuild_tree_index_impl(conn: &Connection, doc_id: &str) -> Result<(), StoreError> {
     let blocks: Vec<Block> = {
         let mut stmt = conn

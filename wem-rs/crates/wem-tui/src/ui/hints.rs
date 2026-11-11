@@ -17,7 +17,7 @@ use ratatui::text::{Line, Span};
 
 use super::theme;
 use crate::app::config_form::ConfigStage;
-use crate::app::{App, AppPhase, AppView, Modal, ObserveTarget, OverlayKind};
+use crate::app::{App, AppPhase, Modal, ObserveTarget, OverlayKind};
 
 /// 一条提示：键 + 说明
 pub type Hint = (&'static str, &'static str);
@@ -186,19 +186,10 @@ const OBSERVE_VIEW: &[Hint] = &[
     ("⇧↑↓", "滚动"),
     ("⌃C", "中断"),
 ];
-const DOCS_EDIT: &[Hint] = &[("Esc", "保存"), ("⇥", "保存并回对话")];
-const DOCS_STATUS: &[Hint] = &[("Esc", "清提示")];
-const DOCS_BROWSE: &[Hint] = &[
-    ("↑↓", "选择"),
-    ("⏎", "打开"),
-    ("?", "帮助"),
-    ("⇥", "回对话"),
-];
 const IDLE_EMPTY: &[Hint] = &[
     ("?", "帮助"),
     ("/cmd", "命令"),
     ("⌃R", "历史"),
-    ("⇥", "文档"),
     ("⇧↑↓", "滚动"),
 ];
 // 忙时的中断键（⌃C）已提到状态行固定显示（footer），此处不再重复——核心中断
@@ -210,15 +201,8 @@ const CANCELLING: &[Hint] = &[("⌃C", "强制退出等待")];
 /// 当前上下文的键位（浮层开着时用 overlay）
 pub(crate) fn context(app: &App) -> &'static [Hint] {
     // 观察视图（看子 agent / 任务）：提示切换与终止键，盖过常规提示
-    if app.view == AppView::Chat && app.units.observe != ObserveTarget::Main {
+    if app.units.observe != ObserveTarget::Main {
         return OBSERVE_VIEW;
-    }
-    if app.view == AppView::Docs {
-        return match app.docs.mode {
-            crate::app::docs_state::DocsMode::Edit => DOCS_EDIT,
-            crate::app::docs_state::DocsMode::Browse if !app.docs.status.is_empty() => DOCS_STATUS,
-            crate::app::docs_state::DocsMode::Browse => DOCS_BROWSE,
-        };
     }
     match app.phase {
         AppPhase::Idle if app.input.text.is_empty() => IDLE_EMPTY,

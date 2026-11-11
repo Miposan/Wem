@@ -1,4 +1,4 @@
-//! SqliteStore 单元测试（独立文件，覆盖 position / blocks / documents）
+﻿//! SqliteStore 单元测试（独立文件，覆盖 position / blocks / documents）
 
 use wem_protocol::knowledge::{Block, BlockProperties, BlockType, Document};
 
@@ -84,29 +84,6 @@ fn mid_position_chain_stays_sorted() {
 }
 
 // ─── blocks ─────────────────────────────────────────────────────
-
-/// replace_doc_blocks 原子替换：含空块、二次替换、ID 保持
-#[test]
-fn replace_doc_blocks_swaps_whole_doc() {
-    let store = SqliteStore::new(init_memory_db());
-    store.create_document(&doc("d1")).unwrap();
-
-    store
-        .replace_doc_blocks("d1", &[block("b1", "段落一"), block("b2", ""), block("b3", "段落二")])
-        .unwrap();
-    let got = store.list_blocks("d1").unwrap();
-    assert_eq!(got.len(), 3);
-    assert_eq!(got[0].block_id, "b1");
-    assert_eq!(got[1].content.as_deref(), Some(""), "空块（空行）应保留");
-    assert_eq!(got[2].block_id, "b3");
-
-    // 二次替换：旧块全清，新块就位
-    store.replace_doc_blocks("d1", &[block("b4", "新")]).unwrap();
-    let got = store.list_blocks("d1").unwrap();
-    assert_eq!(got.len(), 1);
-    assert_eq!(got[0].block_id, "b4");
-    assert_eq!(got[0].content.as_deref(), Some("新"));
-}
 
 /// create_block_at：定位创建（after/before）与定位目标校验
 #[test]

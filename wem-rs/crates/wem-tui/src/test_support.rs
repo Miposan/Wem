@@ -10,7 +10,6 @@ use wem_core::agent::hooks::HookEngine;
 use wem_core::agent::provider::ModelRegistry;
 use wem_core::agent::sessions::SessionManager;
 use wem_core::agent::tools::ToolRegistry;
-use wem_core::knowledge::storage::SqliteStore;
 use wem_core::repo::init_memory_db;
 use wem_protocol::provider::{ModelInfo, ProviderInfo, WireApi};
 
@@ -18,10 +17,9 @@ use crate::app::App;
 use crate::daemon_api::DaemonApi;
 use crate::memory_daemon::MemoryDaemon;
 
-/// 内存 App（MemoryDaemon + 内存 SqliteStore）：所有 UI 测试的起点
+/// 内存 App（MemoryDaemon + 内存库）：所有 UI 测试的起点
 pub(crate) async fn test_app() -> App {
     let db = init_memory_db();
-    let store = Arc::new(SqliteStore::new(db.clone()));
     let provider = wem_core::agent::provider::ProviderConfig {
         wire: WireApi::Chat,
         api_key: "k".into(),
@@ -64,7 +62,7 @@ pub(crate) async fn test_app() -> App {
         4,   // max_sub_agents
         300, // idle_timeout_secs
     ));
-    let daemon: Arc<dyn DaemonApi> = Arc::new(MemoryDaemon::new(runtime, store));
+    let daemon: Arc<dyn DaemonApi> = Arc::new(MemoryDaemon::new(runtime));
     App::new(daemon, "test".into(), std::env::temp_dir()).await
 }
 

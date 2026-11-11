@@ -13,6 +13,7 @@ use wem_protocol::session::MessageSource;
 use super::ContextManager;
 use crate::agent::provider::Provider;
 use crate::agent::runtime::loop_runner::PersistFn;
+use crate::agent::sessions::events::HistoryEvent;
 
 /// 摘要生成超时：LLM 网络调用可能长时间无响应，不能永久挂起——
 /// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。
@@ -132,7 +133,6 @@ pub(crate) async fn summarize(
 /// 手动压缩（/compact）把原因展示给用户。
 pub(crate) async fn compact(
     cm: &mut ContextManager,
-    actor: &str,
     provider: &dyn Provider,
     persist: &PersistFn,
 ) -> Result<(), String> {
@@ -145,14 +145,10 @@ pub(crate) async fn compact(
     if !cm.apply_compact_to_window(&outcome) {
         return Err("压缩结果已过期（上下文与快照不一致）".to_string());
     }
-    persist(
-        actor,
-        crate::agent::sessions::events::SessionEvent::CompactBoundary {
-            agent_id: None,
-            summary: outcome.summary.clone(),
-            retained_tail: outcome.retained_tail.clone(),
-        },
-    );
+    persist(HistoryEvent::ConversationCompacted {
+        summary: outcome.summary.clone(),
+        retained_tail: outcome.retained_tail.clone(),
+    })?;
     Ok(())
 }
 

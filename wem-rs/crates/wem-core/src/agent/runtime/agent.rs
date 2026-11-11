@@ -23,7 +23,7 @@ use crate::agent::hooks::HookEngine;
 use crate::agent::permission::PermissionEngine;
 use crate::agent::provider::ModelRegistry;
 use crate::agent::runtime::loop_runner::{AgentLoop, PersistFn};
-use crate::agent::sessions::events::{SessionEvent, USER_ACTOR};
+use crate::agent::sessions::events::HistoryEvent;
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::ToolRegistry;
 use wem_protocol::context::ContextPolicy;
@@ -295,7 +295,7 @@ impl AgentRuntime {
         runtime: &Arc<Mutex<Self>>,
         session_id: &str,
         delivery: Delivery,
-    ) -> Delivered {
+    ) -> Result<Delivered, String> {
         let Delivery {
             message,
             mode,
@@ -307,6 +307,11 @@ impl AgentRuntime {
         let text = message.text_content().unwrap_or_default().to_string();
         let (start_now, position) = {
             let mut rt = runtime.lock().await;
+            (rt.deps.persist_fn)(HistoryEvent::InputEnqueued {
+                id: id.clone(),
+                delivery: mode,
+                message: message.clone(),
+            })?;
             let position = rt.enqueue(mode.into(), id.clone(), message.clone());
             let busy = matches!(rt.state, RunState::Running | RunState::WaitingApproval);
             if !busy && wake {
@@ -328,22 +333,14 @@ impl AgentRuntime {
         // 空闲路径也走同一笔账——「入队」与「投递」是两次独立的事实
         {
             let rt = runtime.lock().await;
-            (rt.deps.persist_fn)(
-                USER_ACTOR,
-                SessionEvent::InputQueued {
-                    id: id.clone(),
-                    delivery: mode,
-                    message,
-                },
-            );
             let _ = rt.deps.event_tx.send(AgentEvent::InputQueued { id, text });
         }
 
         if start_now {
             Self::run(runtime.clone(), session_id.to_string(), None, on_done).await;
-            Delivered::Started
+            Ok(Delivered::Started)
         } else {
-            Delivered::Queued(position)
+            Ok(Delivered::Queued(position))
         }
     }
 

@@ -1,4 +1,4 @@
-//! Agentic Loop — 编排核心
+﻿//! Agentic Loop — 编排核心
 //!
 //! 给定一输入，驱动 "输入信息->LLM 思考 → 工具调用 → 结果反馈 → 再思考-" 的循环，直至LLM主动结束循环。
 //!
@@ -49,8 +49,7 @@ use crate::agent::provider::{ContentBlock, GenerationEvent, Message, ProviderErr
 use wem_protocol::event::{AgentEvent, Phase, RunState};
 
 use super::tool_executor::ToolCallOutcome;
-use crate::agent::sessions::events::SessionEvent;
-use crate::agent::sessions::{MAIN_ACTOR, USER_ACTOR};
+use crate::agent::sessions::events::HistoryEvent;
 use crate::agent::tools::{ToolRegistry, ToolResult, ToolRole};
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
@@ -65,7 +64,7 @@ const MAX_STOP_DENIALS: u32 = 3;
 /// 流事件写入回调（装配时注入：actor + 事件 → append-only 落库）。
 /// 落盘键（主 = 会话 id、子 = agent_id）在构造闭包时固化，不随调用传递——
 /// AgentLoop 不知道自己写哪条流，也不该知道。
-pub type PersistFn = Arc<dyn Fn(&str, SessionEvent) + Send + Sync>;
+pub type PersistFn = Arc<dyn Fn(HistoryEvent) -> Result<(), String> + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -74,6 +73,9 @@ pub enum AgentError {
 
     #[error("Provider request failed: {0}")]
     ProviderError(String),
+
+    #[error("Event log write failed: {0}")]
+    EventLog(String),
 
     #[error("Stream processing failed: {0}")]
     StreamError(String),
@@ -182,6 +184,16 @@ pub struct AgentLoop {
 pub(crate) type SnapshotTurnState = Option<(String, std::collections::HashSet<std::path::PathBuf>)>;
 
 impl AgentLoop {
+    fn persist(&self, event: HistoryEvent) -> Result<(), AgentError> {
+        (self.persist_fn)(event).map_err(AgentError::EventLog)
+    }
+
+    async fn persist_message(&self, message: Message) -> Result<(), AgentError> {
+        self.persist(HistoryEvent::message(message.clone()))?;
+        self.context_manager.lock().await.append_message(message);
+        Ok(())
+    }
+
     /// 在 Turn 开始时冻结 Provider、模型、上下文窗口和生成参数。
     /// 运行期间修改会话配置，只影响下一个 Turn。
     async fn resolve_turn_model(&self) -> TurnModel {
@@ -344,7 +356,7 @@ impl AgentLoop {
             // 先于本条消息落位，保持「排队的在前、新说的在后」时序。
             // 运行中新入队的由 step 边界排空处理
             let drained = { self.runtime.lock().await.claim_next_step() };
-            self.persist_queued_inputs(drained).await;
+            self.persist_queued_inputs(drained).await?;
             // 触发消息（含附件的多模态消息）；None = 消息已由调用方注入
             //（子 agent 落定通知 / bash 完成），这里只启动 loop，不再追加。
             // 一个动作两步：persist 落账本（首条用户消息在回调内部触发物化）
@@ -390,13 +402,7 @@ impl AgentLoop {
                 } else {
                     msg
                 };
-                (self.persist_fn)(
-                    USER_ACTOR,
-                    SessionEvent::Message {
-                        message: msg.clone(),
-                    },
-                );
-                self.context_manager.lock().await.append_message(msg);
+                self.persist_message(msg).await?;
             }
             self.runtime.lock().await.set_state(RunState::Running);
         }
@@ -427,9 +433,9 @@ impl AgentLoop {
             // 运行中/审批挂起期间入队的即时纠正，在这个安全点并入本轮输入。
             // 排空落 InputClaimed 对账；消息本身以正常 user 消息进流
             let steered = { self.runtime.lock().await.claim_next_step() };
-            self.persist_queued_inputs(steered).await;
+            self.persist_queued_inputs(steered).await?;
 
-            let input = self.prepare_step(&turn_model).await;
+            let input = self.prepare_step(&turn_model).await?;
 
             // max_steps = 0 表示不限（UI 只显示当前 step）
             let _ = self
@@ -447,7 +453,7 @@ impl AgentLoop {
                     // 任一子步不成就走普通失败路径，不做重发（防空转）
                     tracing::warn!(%msg, "上下文超长：填账 + 就地压缩后重发一次");
                     let retry = if self.recover_context_overflow(&input).await {
-                        let retry_input = self.prepare_step(&turn_model).await;
+                        let retry_input = self.prepare_step(&turn_model).await?;
                         self.generate_model_output(&retry_input).await
                     } else {
                         Err(AgentError::ContextTooLong(msg))
@@ -479,13 +485,7 @@ impl AgentLoop {
                         source: MessageSource::Assistant,
                         content: content_blocks,
                     };
-                    (self.persist_fn)(
-                        MAIN_ACTOR,
-                        SessionEvent::Message {
-                            message: msg.clone(),
-                        },
-                    );
-                    self.context_manager.lock().await.append_message(msg);
+                    self.persist_message(msg).await?;
                     self.advance_phase(&mut phase, Phase::Failed)?;
                     return Err(self
                         .fail_session(AgentError::ProviderError(
@@ -525,7 +525,7 @@ impl AgentLoop {
                 }
             };
 
-            self.persist_assistant_message(&output).await;
+            self.persist_assistant_message(&output).await?;
 
             // 流式被 Ctrl+C 中断（select 分支提前 break）：不再执行工具，直接收尾。
             // 但 assistant 可能已带 tool_use 落盘——补落「已取消」的 tool_result，
@@ -533,7 +533,7 @@ impl AgentLoop {
             if self.cancel.is_cancelled() {
                 if !output.tool_calls.is_empty() {
                     self.persist_cancelled_tool_results(&output.tool_calls)
-                        .await;
+                        .await?;
                 }
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed().await;
@@ -586,7 +586,7 @@ impl AgentLoop {
                 // 取全部作为新输入继续跑（按序），RunSettled 等队列空才发
                 let follows = { self.runtime.lock().await.claim_next_turn() };
                 if !follows.is_empty() {
-                    self.persist_queued_inputs(follows).await;
+                    self.persist_queued_inputs(follows).await?;
                     turn_model = self.resolve_turn_model().await;
                     fallback_tried = false;
                     continue;
@@ -613,13 +613,7 @@ impl AgentLoop {
                             if stop_denials <= MAX_STOP_DENIALS {
                                 // 强制继续：理由作为新输入并入
                                 let msg = Message::user(format!("[stop hook] {reason}"));
-                                (self.persist_fn)(
-                                    USER_ACTOR,
-                                    SessionEvent::Message {
-                                        message: msg.clone(),
-                                    },
-                                );
-                                self.context_manager.lock().await.append_message(msg);
+                                self.persist_message(msg).await?;
                                 continue;
                             }
                             let _ = self.event_tx.send(AgentEvent::SystemNotice {
@@ -701,7 +695,7 @@ impl AgentLoop {
             }
             if consecutive_failures >= MAX_CONSECUTIVE_TOOL_FAILURES {
                 // 先把失败结果落库（模型能"看到"为什么失败），再终止
-                self.persist_tool_results(results).await;
+                self.persist_tool_results(results).await?;
                 self.advance_phase(&mut phase, Phase::Failed)?;
                 return Err(self
                     .fail_session(AgentError::ProviderError(format!(
@@ -711,7 +705,7 @@ impl AgentLoop {
                     .await);
             }
 
-            self.persist_tool_results(results).await;
+            self.persist_tool_results(results).await?;
             // loop 边界信号（hook/扩展消费；UI 忽略）
             let _ = self.event_tx.send(AgentEvent::LoopEnd);
             self.advance_phase(&mut phase, Phase::PreparingStep)?;
@@ -721,7 +715,7 @@ impl AgentLoop {
     /// 准备一步 LLM 调用的输入。上下文怎么组装、超限怎么压、token 怎么
     /// 计量，全部委托 ContextManager（见 context 模块）；这里只做两件事：
     /// 按模型名查 provider、把组装产物转成 StepInput。
-    async fn prepare_step(&self, turn_model: &TurnModel) -> StepInput {
+    async fn prepare_step(&self, turn_model: &TurnModel) -> Result<StepInput, AgentError> {
         let agent_config = turn_model.agent_config.clone();
         // 用户上下文归 ContextManager（环境层），不再挂 AgentRuntime
         let user_context = self.context_manager.lock().await.user_context().clone();
@@ -751,7 +745,8 @@ impl AgentLoop {
                 provider: provider.clone(),
                 persist: self.persist_fn.clone(),
             })
-            .await;
+            .await
+            .map_err(AgentError::EventLog)?;
 
         // 压缩压不动（达 compact_max_retries）：警告一次，此后不再自动触发。
         // 标记住在 ContextManager（组装末尾置位），这里取走广播
@@ -765,12 +760,12 @@ impl AgentLoop {
         // 触发点 2（assemble 出口估算）：冷启动首步没有真实 usage 时的兜底信号
         self.maybe_schedule_compact(&provider, &agent_config).await;
 
-        StepInput {
+        Ok(StepInput {
             model,
             provider,
             // 上下文（组装器产物整体透传）
             context: assembled,
-        }
+        })
     }
 
     /// 触发后台压缩（压缩 v2）：用量达 soft 线且内部状态允许时 spawn 后台
@@ -977,12 +972,12 @@ impl AgentLoop {
     }
 
     /// 将 LLM 的回复（文本 + 工具调用）写入会话历史（事件追加 + 内存缓存）。
-    async fn persist_assistant_message(&self, output: &ModelOutput) {
+    async fn persist_assistant_message(&self, output: &ModelOutput) -> Result<(), AgentError> {
         if output.text_response.is_empty()
             && output.thinking.is_empty()
             && output.tool_calls.is_empty()
         {
-            return;
+            return Ok(());
         }
 
         let mut content_blocks = Vec::new();
@@ -1014,20 +1009,18 @@ impl AgentLoop {
             source: MessageSource::Assistant,
             content: content_blocks,
         };
-        (self.persist_fn)(
-            MAIN_ACTOR,
-            SessionEvent::Message {
-                message: msg.clone(),
-            },
-        );
-        self.context_manager.lock().await.append_message(msg);
+        self.persist_message(msg).await?;
+        Ok(())
     }
 
     /// 中断补配对：流式输出被取消时，assistant 消息里的 tool_use 可能已经
     /// 落盘，但工具没有执行。给每个未执行的调用补一条「已取消」的错误
     /// tool_result 落盘——Anthropic 系协议要求两者一一配对，缺了下次请求
     /// 直接被端点拒绝（背景见 run() 中断分支的注释）。
-    async fn persist_cancelled_tool_results(&self, tool_calls: &[PendingToolCall]) {
+    async fn persist_cancelled_tool_results(
+        &self,
+        tool_calls: &[PendingToolCall],
+    ) -> Result<(), AgentError> {
         let content: Vec<ContentBlock> = tool_calls
             .iter()
             .map(|tc| ContentBlock::ToolResult {
@@ -1042,16 +1035,11 @@ impl AgentLoop {
             source: MessageSource::ToolResult,
             content,
         };
-        (self.persist_fn)(
-            MAIN_ACTOR,
-            SessionEvent::Message {
-                message: msg.clone(),
-            },
-        );
-        self.context_manager.lock().await.append_message(msg);
+        self.persist_message(msg).await?;
+        Ok(())
     }
 
-    async fn persist_tool_results(&self, results: Vec<ToolCallOutcome>) {
+    async fn persist_tool_results(&self, results: Vec<ToolCallOutcome>) -> Result<(), AgentError> {
         // 同一步的全部 tool_result 合并进一条 user 消息（与 assistant 的 tool_use 一一对应相邻）；
         // 工具层 ToolResult（文字 + 图片路径）在此组装成协议层块列表（Text + Image 子块）
         let content: Vec<ContentBlock> = results
@@ -1078,13 +1066,7 @@ impl AgentLoop {
                 source: MessageSource::ToolResult,
                 content,
             };
-            (self.persist_fn)(
-                MAIN_ACTOR,
-                SessionEvent::Message {
-                    message: msg.clone(),
-                },
-            );
-            self.context_manager.lock().await.append_message(msg);
+            self.persist_message(msg).await?;
         }
         // 每个结果发事件：summary 是工具给的界面摘要（客户端只管画），
         // result_summary 是截断的内容（16KB 上限覆盖 apply_patch 的完整 diff；
@@ -1106,6 +1088,7 @@ impl AgentLoop {
                 is_error: o.result.is_error(),
             });
         }
+        Ok(())
     }
 
     async fn finish_completed(&self) {
@@ -1160,26 +1143,21 @@ impl AgentLoop {
     /// 逐条而不是批量：批量销账在中途崩溃时整批都算「未销」，重启重投，
     /// 已写日志的那条会重复出现一次。广播与手动取回（Session::dequeue_input）
     /// 一致：客户端据此清掉排队区
-    async fn persist_queued_inputs(&self, inputs: Vec<crate::agent::runtime::PendingMessage>) {
+    async fn persist_queued_inputs(
+        &self,
+        inputs: Vec<crate::agent::runtime::PendingMessage>,
+    ) -> Result<(), AgentError> {
         for input in inputs {
             let crate::agent::runtime::PendingMessage { id, message, .. } = input;
             // 入队时消息已构造完整（含多模态附件块）——投递直接写入事件日志
-            (self.persist_fn)(
-                USER_ACTOR,
-                SessionEvent::Message {
-                    message: message.clone(),
-                },
-            );
-            self.context_manager.lock().await.append_message(message);
+            self.persist_message(message).await?;
             // 写日志之后再销账：中途崩溃时未销的重投、已销的不重投
-            (self.persist_fn)(
-                MAIN_ACTOR,
-                SessionEvent::InputClaimed {
-                    ids: vec![id.clone()],
-                },
-            );
+            self.persist(HistoryEvent::InputClaimed {
+                ids: vec![id.clone()],
+            })?;
             let _ = self.event_tx.send(AgentEvent::InputClaimed { id });
         }
+        Ok(())
     }
 
     /// 备选模型的 StepInput（容灾切备用）。无备选、备选未注册、或当前
@@ -1217,7 +1195,7 @@ impl AgentLoop {
             .context_manager
             .lock()
             .await
-            .compact(MAIN_ACTOR, provider.as_ref(), &persist)
+            .compact(provider.as_ref(), &persist)
             .await
         {
             Ok(()) => true,

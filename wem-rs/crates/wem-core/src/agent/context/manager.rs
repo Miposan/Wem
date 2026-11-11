@@ -174,7 +174,7 @@ impl ContextManager {
 
     /// Step 前组装：应用就绪压缩、做预算兜底、准备环境与工具，再交给
     /// Composer 投影。永远不带超限上下文去调 Provider。
-    pub async fn assemble(&mut self, req: AssembleRequest) -> AssembledContext {
+    pub async fn assemble(&mut self, req: AssembleRequest) -> Result<AssembledContext, String> {
         pipeline::assemble(self, req).await
     }
 
@@ -312,11 +312,10 @@ impl ContextManager {
     /// 压缩（compact 模块入口）：追加 boundary（账本）+ 折叠内存上下文
     pub(crate) async fn compact(
         &mut self,
-        actor: &str,
         provider: &dyn Provider,
         persist: &PersistFn,
     ) -> Result<(), String> {
-        compact::compact(self, actor, provider, persist).await
+        compact::compact(self, provider, persist).await
     }
 
     /// 计量全量重估（pipeline 组装末尾调用；按来源分账）

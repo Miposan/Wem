@@ -26,7 +26,7 @@ use wem_protocol::session::{
 use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::runtime::{AgentRuntime, Delivered, Delivery, DoneCallback};
 
-use super::events::{MAIN_ACTOR, SessionEvent, USER_ACTOR};
+use super::events::{HistoryEvent, MAIN_ACTOR};
 use super::exec_context::ExecContext;
 use super::types::{
     ResolvePermissionError, ResolveQuestionError, StartChatError, UpdateContextError,
@@ -67,6 +67,8 @@ pub struct Session {
     wake_budget: std::sync::atomic::AtomicUsize,
     /// 会话 id（与 SessionManager 的 map key 同值）
     pub id: String,
+    /// 主 Agent 的持久日志键。对外逻辑 id 仍是 main；日志键必须全局唯一。
+    pub(crate) main_agent_id: String,
     /// 工作空间归属（None = 全局助手会话，不进项目列表）
     pub workspace: Option<String>,
     /// 会话级生命周期令牌：destroy 时取消，本会话全部 agent（含子 agent）
@@ -99,6 +101,7 @@ impl Session {
         event_tx: broadcast::Sender<AgentEvent>,
         exec: ExecContext,
     ) -> Self {
+        let main_agent_id = format!("main-{id}");
         let main_agent = AgentEntry {
             runtime: Some(main_runtime),
             name: String::new(),
@@ -108,6 +111,7 @@ impl Session {
         };
         Self {
             id,
+            main_agent_id,
             workspace,
             session_cancel,
             main_agent,
@@ -129,7 +133,8 @@ impl Session {
 
     /// 本会话的事件日志（完整交互历史的唯一真相）
     pub(crate) fn agent_event_log(&self) -> super::agent_event_log::AgentEventLog {
-        self.exec.agent_event_log(&self.id)
+        self.exec
+            .main_agent_event_log(&self.main_agent_id, &self.id)
     }
 
     /// 子 agent 登记表句柄（watchers / control 持有并发读写用）
@@ -317,7 +322,7 @@ impl Session {
             },
         )
         .await;
-        if let Delivered::Queued(position) = outcome {
+        if let Ok(Delivered::Queued(position)) = outcome {
             let hint = match mode {
                 DeliveryMode::Steer => "下一轮执行前生效",
                 DeliveryMode::FollowUp => "本任务结束后接续",
@@ -326,6 +331,7 @@ impl Session {
                 text: format!("已排队：第 {position} 位（{hint}）"),
             });
         }
+        outcome.map_err(StartChatError::EventLog)?;
         Ok(())
     }
 
@@ -340,13 +346,12 @@ impl Session {
             .dequeue(id)
             .ok_or_else(|| "排队条目不存在（可能已被消费）".to_string())?;
         let text = input.message.text_content().unwrap_or_default().to_string();
-        let persist: PersistFn = self.exec.main_persist_fn(self.id.clone());
-        persist(
-            USER_ACTOR,
-            SessionEvent::InputClaimed {
-                ids: vec![id.to_string()],
-            },
-        );
+        let persist: PersistFn = self
+            .exec
+            .main_persist_fn(self.main_agent_id.clone(), self.id.clone());
+        persist(HistoryEvent::InputClaimed {
+            ids: vec![id.to_string()],
+        })?;
         let _ = self
             .event_tx
             .send(AgentEvent::InputClaimed { id: id.to_string() });
@@ -408,7 +413,7 @@ impl Session {
 
     /// 中止当前正在进行的轮次：取消的是 runtime 里「这一轮」的令牌，不是
     /// 会话本身——下一轮 start 会换新令牌，会话可继续用
-    pub async fn abort(&self) {
+    pub async fn abort(&self) -> Result<(), String> {
         let runtime = self.runtime();
         let cleared = {
             let mut rt = runtime.lock().await;
@@ -420,24 +425,24 @@ impl Session {
         // 被清的条目逐条销账 + 广播：不销的话账本里仍是「已入队未投递」，
         // 重启装载时会被重投——被主动丢弃的消息就复活了；不广播则
         // 客户端的排队条永远挂着
-        let persist: PersistFn = self.exec.main_persist_fn(self.id.clone());
+        let persist: PersistFn = self
+            .exec
+            .main_persist_fn(self.main_agent_id.clone(), self.id.clone());
         for id in cleared {
-            persist(
-                MAIN_ACTOR,
-                SessionEvent::InputClaimed {
-                    ids: vec![id.clone()],
-                },
-            );
+            persist(HistoryEvent::InputClaimed {
+                ids: vec![id.clone()],
+            })?;
             let _ = self.event_tx.send(AgentEvent::InputClaimed { id });
         }
+        Ok(())
     }
 
     /// 会话内历史检索（/search；AgentEventLog::search 的实现接线到此）。
     /// 返回命中的消息文本（按流序，最多 limit 条）
     pub fn search_history(&self, query: &str, limit: usize) -> Vec<String> {
-        self.exec
-            .agent_event_log(&self.id)
+        self.agent_event_log()
             .search(query, limit)
+            .unwrap_or_default()
             .into_iter()
             .filter_map(|m| m.text_content().map(|t| t.to_string()))
             .collect()
@@ -451,8 +456,10 @@ impl Session {
     /// 当前可用的统一回退点：先从有效对话派生安全边界，再把该轮编辑快照
     /// 绑定到最近的用户消息边界。快照时间晚于用户消息、早于下一次用户输入，
     /// 因此恢复语义是“保留这次请求，撤掉这轮执行过程与文件改动”。
-    fn bound_rewind_candidates(&self) -> Vec<crate::repo::session_repo::RewindCandidate> {
-        let mut candidates = self.agent_event_log().rewind_candidates();
+    fn bound_rewind_candidates(
+        &self,
+    ) -> Result<Vec<crate::repo::session_repo::RewindCandidate>, String> {
+        let mut candidates = self.agent_event_log().rewind_candidates()?;
         let mut snapshots = self.list_snapshots();
         snapshots.reverse();
         for (point_id, manifest) in snapshots {
@@ -469,11 +476,12 @@ impl Session {
             target.point.snapshot_point = Some(point_id);
             target.point.files = manifest.files.into_iter().map(|entry| entry.path).collect();
         }
-        candidates
+        Ok(candidates)
     }
 
     pub fn list_rewind_points(&self) -> Vec<RewindPoint> {
         self.bound_rewind_candidates()
+            .unwrap_or_default()
             .into_iter()
             .map(|candidate| candidate.point)
             .collect()
@@ -482,10 +490,11 @@ impl Session {
     fn rewind_candidate(
         &self,
         point_id: &str,
-    ) -> Option<crate::repo::session_repo::RewindCandidate> {
-        self.bound_rewind_candidates()
+    ) -> Result<Option<crate::repo::session_repo::RewindCandidate>, String> {
+        let candidates = self.bound_rewind_candidates()?;
+        Ok(candidates
             .into_iter()
-            .find(|candidate| candidate.point.id == point_id)
+            .find(|candidate| candidate.point.id == point_id))
     }
 
     /// 终止长任务（/agents 面板的终止键；与模型侧 task_terminate 同一停止入口——
@@ -619,12 +628,8 @@ impl Session {
                 text: notice.clone(),
             }],
         };
-        self.agent_event_log().append(
-            MAIN_ACTOR,
-            &SessionEvent::Message {
-                message: msg.clone(),
-            },
-        );
+        self.agent_event_log()
+            .append(&HistoryEvent::message(msg.clone()))?;
         // 内存窗口同步：主 agent 立即看到这条系统消息
         {
             let runtime = self.runtime();
@@ -677,25 +682,25 @@ impl Session {
 
         let history = self.agent_event_log();
         let candidate = self
-            .rewind_candidate(point_id)
+            .rewind_candidate(point_id)?
             .ok_or_else(|| format!("回退点不存在或已失效：{point_id}"))?;
         let target_seq = candidate.target_seq;
         let snapshot_point = candidate.point.snapshot_point;
         let max = history
-            .max_seq()
+            .max_seq()?
             .ok_or_else(|| "会话还没有可回退的事件".to_string())?;
         if target_seq < 0 || target_seq > max {
             return Err(format!(
                 "回退点必须是已有事件（当前最大序号 {max}，目标 {target_seq}）"
             ));
         }
-        if !history.rewind_target_visible(target_seq) {
+        if !history.rewind_target_visible(target_seq)? {
             return Err("回退点不在当前对话里，不能复活已被回退的内容".to_string());
         }
 
         // 截断后的模型视角要先检查工具配对：拆散 tool_use↔tool_result 会让
         // Anthropic/DeepSeek 端点 400
-        let projected = history.derive_messages_up_to(target_seq);
+        let projected = history.derive_messages_up_to(target_seq)?;
         if !crate::repo::session_repo::tool_pairs_complete(&projected) {
             return Err(
                 "回退点落在一次工具调用的中间，会拆散工具调用与结果；换到本轮开始前".to_string(),
@@ -710,15 +715,14 @@ impl Session {
         };
 
         // 落账：持久事实，不删旧行
-        let persist = self.exec.main_persist_fn(self.id.clone());
-        persist(
-            MAIN_ACTOR,
-            SessionEvent::Rewound {
-                target_seq,
-                snapshot_point,
-                reason: reason.to_string(),
-            },
-        );
+        let persist = self
+            .exec
+            .main_persist_fn(self.main_agent_id.clone(), self.id.clone());
+        persist(HistoryEvent::ConversationRewound {
+            target_seq,
+            snapshot_point,
+            reason: reason.to_string(),
+        })?;
 
         // 模型也需要知道用户放弃了后续走向；这条消息随 Rewound 之后进入
         // 新的有效视图，不包含被回退掉的未来内容。
@@ -734,15 +738,10 @@ impl Session {
                 },
             }],
         };
-        persist(
-            MAIN_ACTOR,
-            SessionEvent::Message {
-                message: notice.clone(),
-            },
-        );
+        persist(HistoryEvent::message(notice.clone()))?;
 
         // 内存窗口同步：清空计量 / 压缩状态后填入回退后的有效视图
-        let new_view = history.derive_messages();
+        let new_view = history.derive_messages()?;
         let mut cm = rt.context_manager.lock().await;
         cm.clear_conversation();
         cm.set_window(new_view);
@@ -856,14 +855,11 @@ impl Session {
                 None => registry.resolve_route(&session_model, &agent_config),
             }
         };
-        let persist: PersistFn = self.exec.main_persist_fn(self.id.clone());
+        let persist: PersistFn = self
+            .exec
+            .main_persist_fn(self.main_agent_id.clone(), self.id.clone());
         let result = match route {
-            Ok((_model, provider)) => {
-                cm.lock()
-                    .await
-                    .compact(MAIN_ACTOR, provider.as_ref(), &persist)
-                    .await
-            }
+            Ok((_model, provider)) => cm.lock().await.compact(provider.as_ref(), &persist).await,
             Err(e) => Err(e),
         };
         // 恢复空闲（成功失败都恢复——占位只为了压缩期间的互斥）
@@ -874,9 +870,9 @@ impl Session {
     /// 清空对话（/clear）：先往流里写清空边界（持久事实），再清内存上下文。
     /// 只清内存会让「界面空了、恢复后又全回来」；只写事件不清内存则这一轮请求
     /// 还带着旧历史——曾经就是这样：清空后第一条消息仍撞同一个 400
-    pub async fn clear_conversation(&self) {
+    pub async fn clear_conversation(&self) -> Result<(), String> {
         self.agent_event_log()
-            .append("system", &SessionEvent::Cleared { agent_id: None });
+            .append(&HistoryEvent::ConversationCleared)?;
         let runtime = self.runtime();
         runtime
             .lock()
@@ -885,6 +881,7 @@ impl Session {
             .lock()
             .await
             .clear_conversation();
+        Ok(())
     }
 
     /// 注入消息到主 agent 上下文并按需启动执行——所有非用户输入的
@@ -893,7 +890,12 @@ impl Session {
     /// tool_use，直接 append 会破坏配对相邻性），下一个 step 边界排干。
     /// 空闲：注入 + 起新执行。scheduled = 约定型触发（定时器），不受
     /// 连续唤醒预算管；自发型（任务完成）预算只数它
-    pub async fn inject_and_start(&self, text: &str, source: MessageSource, scheduled: bool) {
+    pub async fn inject_and_start(
+        &self,
+        text: &str,
+        source: MessageSource,
+        scheduled: bool,
+    ) -> Result<(), String> {
         use wem_protocol::session::DeliveryMode;
         let runtime = self.runtime();
         // 唤醒预算：空闲时自发型通知连续唤醒到次数即停——防自激循环
@@ -925,7 +927,8 @@ impl Session {
                 wake,
             },
         )
-        .await;
+        .await?;
+        Ok(())
     }
 
     /// 把通知送到指定的 owner agent；None 或 main 走主 agent。
@@ -935,14 +938,10 @@ impl Session {
         text: &str,
         source: MessageSource,
         scheduled: bool,
-    ) {
+    ) -> Result<(), String> {
         match target_agent_id.unwrap_or(MAIN_ACTOR) {
             MAIN_ACTOR => self.inject_and_start(text, source, scheduled).await,
-            target => {
-                if let Err(e) = self.deliver_to_sub_agent(target, text, source).await {
-                    tracing::warn!("通知投递到子 agent {target} 失败: {e}");
-                }
-            }
+            target => self.deliver_to_sub_agent(target, text, source).await,
         }
     }
 
@@ -1063,31 +1062,22 @@ impl Session {
             rt.config.clone()
         };
         // 配置变更入流：恢复取流里最后一条 Meta，运行期修改重启后不丢
-        self.agent_event_log().append(
-            "system",
-            &SessionEvent::Meta {
-                workspace: self.workspace.clone(),
-                main_agent: new_config,
-            },
-        );
+        self.agent_event_log()
+            .append(&HistoryEvent::AgentConfigUpdated { config: new_config })?;
         Ok(())
     }
 
     /// 会话级思考档位（变更入流，重启后保持）
-    pub async fn set_thinking(&self, thinking: Option<String>) {
+    pub async fn set_thinking(&self, thinking: Option<String>) -> Result<(), String> {
         let runtime = self.runtime();
         let new_config = {
             let mut rt = runtime.lock().await;
             rt.config.thinking = thinking;
             rt.config.clone()
         };
-        self.agent_event_log().append(
-            "system",
-            &SessionEvent::Meta {
-                workspace: self.workspace.clone(),
-                main_agent: new_config,
-            },
-        );
+        self.agent_event_log()
+            .append(&HistoryEvent::AgentConfigUpdated { config: new_config })?;
+        Ok(())
     }
 
     // ─── 子 agent 池（出生 / 生命周期 / 通信 / 休眠 / 唤醒）──
@@ -1159,19 +1149,13 @@ impl Session {
         // 与主 agent 同一套机制）+ 任务指令（唤醒时上下文从流重放，
         // 只进内存的话休眠一轮任务就丢了）
         let sub_history = self.exec.agent_event_log(&agent_id);
-        sub_history.append(
-            MAIN_ACTOR,
-            &SessionEvent::Meta {
-                workspace: self.workspace.clone(),
-                main_agent: config,
-            },
-        );
-        sub_history.append(
-            MAIN_ACTOR,
-            &SessionEvent::Message {
-                message: Message::user(task.to_string()),
-            },
-        );
+        sub_history.append(&HistoryEvent::AgentDefined {
+            workspace: self.workspace.clone(),
+            parent: Some(self.main_agent_id.clone()),
+            name: name.clone(),
+            config,
+        })?;
+        sub_history.append(&HistoryEvent::message(Message::user(task.to_string())))?;
 
         // 登记：成员表 + agents 表
         let summary = crate::util::truncate_chars(task.trim(), 80);
@@ -1417,8 +1401,7 @@ impl Session {
         Ok(())
     }
 
-    /// 释放子 agent（release_agent 工具）：完全删除——移出成员表、删登记、
-    /// 删自己的执行流（session_events 里键 = agent_id 的行）。腾出池名额。
+    /// 释放子 agent：销毁运行时并移出活跃成员表，日志保留为归档。
     /// agent_id 可传 id 或名字
     pub async fn release_sub_agent(&self, agent_id: &str) -> Result<(), String> {
         let agent_id = self
@@ -1427,6 +1410,7 @@ impl Session {
         let Some(entry) = self.sub_agents.get(&agent_id) else {
             return Err(format!("子 agent {agent_id} 不存在"));
         };
+        let summary = entry.value().summary.clone();
         // 运行中的先取消执行，再移除（执行退出闭包 complete 会发现条目已删，安全返回）
         if entry.value().status == AgentLifecycle::Active
             && let Some(rt) = entry.value().runtime.as_ref()
@@ -1434,17 +1418,21 @@ impl Session {
             rt.lock().await.cancel.cancel();
         }
         drop(entry);
-        self.sub_agents.remove(&agent_id);
         if let Some(db) = self.exec.db.as_ref() {
-            crate::repo::agent_repo::delete_agent(db, &agent_id);
+            crate::repo::agent_repo::release_agent(
+                db,
+                &agent_id,
+                &HistoryEvent::AgentReleased {
+                    summary: summary.clone(),
+                },
+            )?;
         }
+        self.sub_agents.remove(&agent_id);
         self.exec.tools.task_registry().settle(
             &self.id,
             &agent_id,
             crate::agent::tasks::TaskStatus::Cancelled,
         );
-        // 执行流一并删（成员表没了它，留着就是无主数据）
-        self.exec.agent_event_log(&agent_id).delete();
         Ok(())
     }
 
@@ -1484,20 +1472,14 @@ impl Session {
         // fork 出生的 config 与继承的全部上下文都要入流（唤醒时从流重放，
         // 与 spawn 出生同构）：只进内存的话，休眠一轮继承的对话就全丢了
         let sub_history = self.exec.agent_event_log(&agent_id);
-        sub_history.append(
-            MAIN_ACTOR,
-            &SessionEvent::Meta {
-                workspace: self.workspace.clone(),
-                main_agent: cp.config,
-            },
-        );
+        sub_history.append(&HistoryEvent::AgentDefined {
+            workspace: self.workspace.clone(),
+            parent: Some(self.main_agent_id.clone()),
+            name: String::new(),
+            config: cp.config,
+        })?;
         for msg in &cp.context {
-            sub_history.append(
-                MAIN_ACTOR,
-                &SessionEvent::Message {
-                    message: msg.clone(),
-                },
-            );
+            sub_history.append(&HistoryEvent::message(msg.clone()))?;
         }
         // 登记 + 注册
         if let Some(db) = self.exec.db.as_ref() {
@@ -1653,7 +1635,7 @@ impl Session {
                         wake: true,
                     },
                 )
-                .await;
+                .await?;
             }
             // 待机：派活——登记置忙后投递，空闲路径会起执行
             AgentLifecycle::Idle => {
@@ -1680,17 +1662,17 @@ impl Session {
                         wake: true,
                     },
                 )
-                .await;
+                .await?;
             }
             // 休眠：唤醒——从流重建 runtime（Meta 恢复配置 + 派生恢复窗口），
             // 再走统一入口；指令经投递写日志，不由这里预写
             AgentLifecycle::Hibernated => {
                 let history = self.exec.agent_event_log(&agent_id);
                 let config = history
-                    .last_meta()
+                    .last_definition()?
                     .map(|(_, cfg)| cfg)
-                    .ok_or_else(|| "无 DB 或流无 Meta".to_string())?;
-                let viewed = history.derive_messages();
+                    .ok_or_else(|| "无 DB 或流无 AgentDefined".to_string())?;
+                let viewed = history.derive_messages()?;
                 let runtime = Arc::new(Mutex::new(
                     self.build_sub_runtime(agent_id.clone(), config, viewed)
                         .await,
@@ -1712,7 +1694,7 @@ impl Session {
                         wake: true,
                     },
                 )
-                .await;
+                .await?;
             }
             _ => {
                 return Err(format!("子 agent {agent_id} 状态异常（{:?}）", status));

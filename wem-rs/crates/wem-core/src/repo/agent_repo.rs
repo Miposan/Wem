@@ -1,12 +1,13 @@
 //! 子 agent 登记数据访问层（agents 表）
 //!
-//! 执行流走 session_events（session_id = agent_id），读取用 session_repo。
+//! 执行流走 agent_event_logs（agent_id），读取用 session_repo。
 //! 这里只管登记：出生 insert running、状态随生命周期 update（running /
 //! idle / hibernated）、释放删除。重启恢复把残留 running 标 interrupted。
 //! 与 background_tasks（哑进程）解耦。
 
 use rusqlite::params;
 
+use crate::agent::sessions::events::HistoryEvent;
 use crate::repo::Db;
 
 /// 登记行（读出形态）
@@ -18,6 +19,7 @@ pub struct AgentRow {
     pub name: String,
     pub summary: String,
     pub status: String,
+    pub outcome_summary: Option<String>,
     pub started_at: String,
     pub settled_at: Option<String>,
 }
@@ -64,11 +66,43 @@ pub fn delete_agent(db: &Db, id: &str) {
     }
 }
 
+/// 释放子 Agent：追加 AgentReleased 事实，并把登记行转为 released。
+/// 两步在同一个事务里完成；日志保留为归档。
+pub fn release_agent(db: &Db, id: &str, event: &HistoryEvent) -> Result<(), String> {
+    let conn = crate::repo::init::lock_db(db);
+    let payload = serde_json::to_string(event).map_err(|e| e.to_string())?;
+    let summary = match event {
+        HistoryEvent::AgentReleased { summary } => summary.as_str(),
+        _ => "released",
+    };
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("释放子 agent 开启事务失败: {e}"))?;
+    tx.execute(
+        "INSERT INTO agent_event_logs (agent_id, seq, type, payload, created_at)
+         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4
+           FROM agent_event_logs WHERE agent_id = ?1",
+        params![id, event.type_name(), payload, crate::util::now_iso()],
+    )
+    .map_err(|e| format!("写入子 agent 释放事实失败: {e}"))?;
+    tx.execute(
+        "UPDATE agents
+            SET status = 'released', settled_at = ?2,
+                outcome_summary = CASE WHEN outcome_summary IS NULL OR outcome_summary = ''
+                                       THEN ?3 ELSE outcome_summary END
+          WHERE id = ?1 AND status != 'released'",
+        params![id, crate::util::now_iso(), summary],
+    )
+    .map_err(|e| format!("更新子 agent 释放状态失败: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("提交子 agent 释放事务失败: {e}"))
+}
+
 /// 按会话查登记行（agent_log / list_agents / roster 用），启动时间倒序
 pub fn list_by_session(db: &Db, session_id: &str) -> Vec<AgentRow> {
     let conn = crate::repo::init::lock_db(db);
     let mut stmt = match conn.prepare(
-        "SELECT id, origin_session, parent, name, summary, status, started_at, settled_at
+        "SELECT id, origin_session, parent, name, summary, status, outcome_summary, started_at, settled_at
          FROM agents WHERE origin_session = ?1 ORDER BY started_at DESC",
     ) {
         Ok(s) => s,
@@ -86,7 +120,7 @@ pub fn get(db: &Db, id: &str) -> Option<AgentRow> {
     let conn = crate::repo::init::lock_db(db);
     let mut stmt = conn
         .prepare(
-            "SELECT id, origin_session, parent, name, summary, status, started_at, settled_at
+            "SELECT id, origin_session, parent, name, summary, status, outcome_summary, started_at, settled_at
              FROM agents WHERE id = ?1",
         )
         .ok()?;
@@ -104,8 +138,9 @@ fn map_agent_row(row: &rusqlite::Row) -> rusqlite::Result<AgentRow> {
         name: row.get(3)?,
         summary: row.get(4)?,
         status: row.get(5)?,
-        started_at: row.get(6)?,
-        settled_at: row.get(7)?,
+        outcome_summary: row.get(6)?,
+        started_at: row.get(7)?,
+        settled_at: row.get(8)?,
     })
 }
 
@@ -184,5 +219,32 @@ mod tests {
             "interrupted"
         );
         assert_eq!(rows.iter().find(|r| r.id == "a2").unwrap().status, "idle");
+    }
+
+    #[test]
+    fn release_keeps_agent_log_as_archive() {
+        let db = mem_db();
+        insert_running(&db, "a1", "s1", "main", "", "调查依赖", "10:00:00");
+
+        release_agent(
+            &db,
+            "a1",
+            &crate::agent::sessions::events::HistoryEvent::AgentReleased {
+                summary: "调查完成".to_string(),
+            },
+        )
+        .unwrap();
+
+        let row = get(&db, "a1").unwrap();
+        assert_eq!(row.status, "released");
+        assert_eq!(row.outcome_summary.as_deref(), Some("调查完成"));
+
+        let events =
+            crate::repo::session_repo::tail_events(&crate::repo::init::lock_db(&db), "a1", 10);
+        assert!(matches!(
+            events.as_slice(),
+            [crate::agent::sessions::events::HistoryEvent::AgentReleased { summary }]
+                if summary == "调查完成"
+        ));
     }
 }

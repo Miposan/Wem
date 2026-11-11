@@ -29,7 +29,7 @@ flowchart TB
 | ------------------- | ---------------------------------- | --------------------------------- |
 | AgentEntry          | 身份、父级、名字、生命周期         | Session 成员表 + `agents` 表    |
 | AgentRuntime        | 当前活体和运行状态                 | 内存；休眠时为空                  |
-| AgentEventLog       | 它说过什么、做过什么               | `session_events`，键为 agent id |
+| AgentEventLog       | 它说过什么、做过什么               | `agent_event_logs`，键为 agent id |
 | TaskRegistry 登记行 | 外部怎么观察、读输出、停止、收通知 | 内存控制面                        |
 
 这样拆分的直接原因是：身份和事实要长期存在，运行现场只需要活着时存在。休眠销毁 `AgentRuntime`，不丢历史；再次派活时从事件流重建运行时。
@@ -55,7 +55,7 @@ stateDiagram-v2
 | Active     | 正在执行一轮         | 在内存       |
 | Idle       | 一轮完成，可继续派活 | 在内存       |
 | Hibernated | 空闲过久，换出运行时 | 为空         |
-| Released   | 成员身份删除         | 为空         |
+| Released   | 活跃成员身份删除，日志归档 | 为空 |
 
 配置默认值：
 
@@ -176,18 +176,18 @@ Hibernated：从事件流重建 Runtime，再派活
 task_list       列出子 Agent 和其它长期对象
 task_output     读子 Agent 事件流
 task_terminate  中断子 Agent 当前轮
-release_agent   删除成员身份
+release_agent   释放池位并移出活跃成员表
 ```
 
-`task_terminate` 只中断当前执行，子 Agent 回到 Idle，成员身份仍保留；`release_agent` 才释放池位并删除成员。
+`task_terminate` 只中断当前执行，子 Agent 回到 Idle，成员身份仍保留；`release_agent` 才释放池位并移出活跃成员表。释放后的日志仍可通过归档登记读取。
 
 ## 八、持久化与恢复
 
 落盘位置：
 
 ```text
-agents              成员登记
-session_events      子 Agent 事件流
+agents              成员登记与归档索引
+agent_event_logs    子 Agent 事件流
 TaskRegistry        内存控制面，不单独落库
 ```
 

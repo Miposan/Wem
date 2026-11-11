@@ -10,8 +10,7 @@ use wem_protocol::permission::ApprovalDecision;
 
 use crate::app::agent_comm::{FreeText, Outgoing};
 use crate::app::config_form::ConfigStage;
-use crate::app::docs_state::DocsMode;
-use crate::app::{App, AppPhase, AppView, ChatEntry, Modal, ObserveTarget, OverlayKind};
+use crate::app::{App, AppPhase, ChatEntry, Modal, ObserveTarget, OverlayKind};
 
 /// 单行语义的文本归一：换行与回车压成空格（过滤词 / 字段值 / 单行答案共用）
 fn flatten_lines(text: &str) -> String {
@@ -75,16 +74,6 @@ fn enter_free_text(q: &mut super::agent_comm::PendingQuestionCtx, cur: usize) {
 impl App {
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            // 文档编辑中不退出：未保存的编辑会无声丢掉（Esc 才是保存并返回）。
-            // ⌃C 在 handle_key 最顶层拦截，不在这里分流就直接退出整个应用
-            if self.view == AppView::Docs && self.docs.mode == DocsMode::Edit {
-                self.toast = Some((
-                    "文档编辑中：Esc 保存并返回，⌃C 不退出".into(),
-                    Instant::now(),
-                ));
-                self.needs_redraw = true;
-                return;
-            }
             self.handle_ctrl_c();
             return;
         }
@@ -109,13 +98,8 @@ impl App {
             }
             None => {}
         }
-        // 执行单元环：Ctrl+←/→ 切换观察视图、Ctrl+X 终止当前单元。
-        // 在常规态与 Docs 视图下都可用（从文档直接入环）
+        // 执行单元环：Ctrl+←/→ 切换观察视图、Ctrl+X 终止当前单元
         if self.handle_observe_key(key) {
-            return;
-        }
-        if self.view == AppView::Docs {
-            self.pending_docs_keys.push_back(key);
             return;
         }
 
@@ -292,13 +276,6 @@ impl App {
             KeyCode::Tab if self.input_editable() && self.input.text.starts_with('/') => {
                 self.complete_command()
             }
-            KeyCode::Tab if self.input_editable() && !self.input.text.starts_with('/') => {
-                self.pending_docs_refresh = true;
-                self.docs.status.clear();
-                self.docs.new_title_active = false;
-                self.docs.mode = DocsMode::Browse;
-                self.view = AppView::Docs;
-            }
             KeyCode::Backspace => {
                 self.input.backspace();
                 self.input.cmd_selected = 0;
@@ -383,21 +360,15 @@ impl App {
     /// 粘贴事件（bracketed paste 整块到达；多行原样进输入框，不自动执行）。
     ///
     /// 路由判据与按键共用同一份（App::modal）：**粘贴跟随此刻真正持有输入位
-    /// 的那一处**。此前只特判配置表单、其余一律塞主输入框——提问答题、文档
-    /// 编辑、浮层过滤时文本掉进看不见的缓冲，模态一关，草稿里凭空多出一段
+    /// 的那一处**。此前只特判配置表单、其余一律塞主输入框——提问答题、浮层
+    /// 过滤时文本掉进看不见的缓冲，模态一关，草稿里凭空多出一段
     pub fn handle_paste(&mut self, text: &str) {
         match self.modal() {
             Some(Modal::Picker) => self.paste_into_picker(text),
             Some(Modal::Question) => self.paste_into_question(text),
             // 审批卡没有文本输入位：丢弃并明说（静默进隐藏缓冲最坏）
             Some(Modal::Approval) => self.note_paste_ignored(),
-            None => {
-                if self.view == AppView::Docs && self.docs.mode == DocsMode::Edit {
-                    self.docs.insert_text(text);
-                } else {
-                    self.input.insert_paste(text);
-                }
-            }
+            None => self.input.insert_paste(text),
         }
     }
 
@@ -467,9 +438,9 @@ impl App {
         }
     }
 
-    /// 执行单元环键：Ctrl+←/→ 循环切换观察视图（切入即离开 Docs 视图域）、
-    /// Ctrl+X 终止当前观察单元。Alt 组合同样接受——不同终端对 Ctrl+方向键
-    /// 的透传不一致（有的被宿主截获），Alt 作备用。其余键照常路由
+    /// 执行单元环键：Ctrl+←/→ 循环切换观察视图、Ctrl+X 终止当前观察单元。
+    /// Alt 组合同样接受——不同终端对 Ctrl+方向键的透传不一致（有的被宿主
+    /// 截获），Alt 作备用。其余键照常路由
     fn handle_observe_key(&mut self, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
@@ -479,12 +450,10 @@ impl App {
         match key.code {
             KeyCode::Left => {
                 self.units.cycle(-1);
-                self.view = AppView::Chat;
                 true
             }
             KeyCode::Right => {
                 self.units.cycle(1);
-                self.view = AppView::Chat;
                 true
             }
             KeyCode::Char('x') => {
@@ -838,8 +807,7 @@ impl App {
 
     fn handle_ctrl_c(&mut self) {
         // 有选区先复制——「当前视图」的选区，不是主视图的（观察子 agent 时
-        // 选中了内容再按 Ctrl+C，此前落到下面的停止分支，把这个子 agent
-        // 杀了；选区只有在 Chat 视图里才可能建立，Docs 视图已提前分流）
+        // 选中了内容再按 Ctrl+C，此前落到下面的停止分支，把这个子 agent 杀了）
         if let Some(s) = self.active_scroll()
             && s.selection.has_selection()
         {
@@ -865,7 +833,7 @@ impl App {
         }
         // 观察视图：看得见谁就停谁——Ctrl+C 与 Ctrl+X 同效，停当前观察的
         // 子 agent / 任务；主 agent 不受影响（回主视图再按才是停它）
-        if self.view == AppView::Chat && self.units.observe != crate::app::ObserveTarget::Main {
+        if self.units.observe != crate::app::ObserveTarget::Main {
             self.units.request_stop();
             return;
         }
@@ -1442,17 +1410,6 @@ mod tests {
         );
     }
 
-    /// 文档编辑中 ⌃C 不退出（未保存的编辑会丢；Esc 才是保存并返回）
-    #[tokio::test]
-    async fn ctrl_c_in_docs_edit_does_not_quit() {
-        let mut app = test_app().await;
-        app.view = AppView::Docs;
-        app.docs.mode = DocsMode::Edit;
-        app.handle_key(ctrl('c'));
-        assert!(app.running, "文档编辑中 ⌃C 不退出");
-        assert!(app.toast.is_some(), "应给一行提示");
-    }
-
     /// 恒可用换行：⌃J / 带修饰的 ⏎ 插行；裸 ⏎ 仍是提交
     #[tokio::test]
     async fn ctrl_j_and_modified_enter_insert_newline() {
@@ -1604,20 +1561,6 @@ mod tests {
             "粘贴应进「其它」编辑位"
         );
         assert!(app.input.text.is_empty(), "不该掉进隐藏的主输入框");
-    }
-
-    /// 文档编辑态：粘贴进文档缓冲（此前掉进主输入框，文档里一个字没有）
-    #[tokio::test]
-    async fn paste_routes_into_docs_editor() {
-        let mut app = test_app().await;
-        app.view = AppView::Docs;
-        app.docs.mode = DocsMode::Edit;
-        app.docs.edit_text = "第一行".into();
-        app.docs.edit_line = 0;
-        app.docs.edit_col = 3;
-        app.handle_paste("粘贴的\n第二行");
-        assert_eq!(app.docs.edit_text, "第一行粘贴的\n第二行");
-        assert!(app.input.text.is_empty(), "不该进主输入框");
     }
 
     /// 浮层过滤词收粘贴（会话 / 历史浮层各自的过滤输入位）

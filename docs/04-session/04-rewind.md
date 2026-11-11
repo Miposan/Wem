@@ -83,7 +83,7 @@ sequenceDiagram
 回退本身也是一条事实：
 
 ```rust
-SessionEvent::Rewound {
+HistoryEvent::ConversationRewound {
     target_seq,
     snapshot_point,
     reason,

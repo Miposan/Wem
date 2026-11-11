@@ -10,7 +10,7 @@ use crossterm::event::{
     Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-use crate::app::{App, AppView};
+use crate::app::App;
 use crate::ui;
 
 /// 事件线程轮询间隔（crossterm poll 的等待窗；事件到达即返回，非忙等）
@@ -299,26 +299,9 @@ pub async fn run(
             app.apply_pending_stop().await;
         }
         app.maybe_refresh_task_view();
-        if app.pending_docs_refresh {
-            app.pending_docs_refresh = false;
-            app.docs.refresh(app.agent.client.as_ref()).await;
-        }
-        while let Some(key) = app.pending_docs_keys.pop_front() {
-            if app.docs.handle_key(key, app.agent.client.as_ref()).await
-                == crate::app::docs_state::DocsAction::ExitView
-            {
-                app.view = AppView::Chat;
-                break;
-            }
-        }
 
-        // ── 绘制 ──（有输入 / 有人标记了 needs_redraw / 画面在动必画；
-        // Docs 视图维持「只输入时画」的原语义）
-        let should_draw = if app.view == AppView::Docs {
-            had_input
-        } else {
-            had_input || app.needs_redraw || animating
-        };
+        // ── 绘制 ──（有输入 / 有人标记了 needs_redraw / 画面在动必画）
+        let should_draw = had_input || app.needs_redraw || animating;
         if should_draw {
             app.needs_redraw = false;
             // synchronized output（BSU/ESU）：整帧原子提交防撕裂；

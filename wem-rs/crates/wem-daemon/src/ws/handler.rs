@@ -7,16 +7,16 @@
 //! 并发收发：axum 0.8 的 WebSocket 是 Stream + Sink，用 split 拆成
 //! sink（推送）+ stream（收请求），sink 用 Arc<Mutex> 共享给 agent.chat 推送 task。
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use dashmap::DashMap;
 use futures::sink::SinkExt;
 use futures::stream::{SplitSink, StreamExt};
-use serde_json::{json, Value};
-use tokio::sync::{broadcast, Mutex};
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, broadcast};
 use tokio_util::sync::CancellationToken;
 
 use wem_core::agent::SessionManager;
@@ -25,9 +25,9 @@ use wem_core::knowledge::storage::SqliteStore;
 use wem_protocol::event::{AgentEvent, AgentEventNotification};
 use wem_protocol::session::SessionRosterNotification;
 
-use wem_protocol::jsonrpc::{Id, NotificationRef, Request, Response};
 use super::{agent_rpc, audio_rpc, knowledge_rpc};
 use crate::DaemonState;
+use wem_protocol::jsonrpc::{Id, NotificationRef, Request, Response};
 
 /// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
 /// pub：server.rs 需要创建 Arc<DashMap<usize, WsSink>> 传给 store 广播器。
@@ -60,7 +60,9 @@ pub async fn ws_handler(
     headers: axum::http::HeaderMap,
     State(state): State<WsState>,
 ) -> axum::response::Response {
-    if let Some(origin) = headers.get(axum::http::header::ORIGIN).and_then(|v| v.to_str().ok())
+    if let Some(origin) = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
         && !origin_allowed(origin)
     {
         tracing::warn!(%origin, "WS 握手被拒：非本机来源");
@@ -196,7 +198,11 @@ async fn handle_text(text: &str, state: &WsState, sink: &WsSink) {
         Err(e) => {
             reply(
                 sink,
-                Response::error(Id::Num(0), wem_protocol::jsonrpc::PARSE_ERROR, format!("JSON 解析失败: {e}")),
+                Response::error(
+                    Id::Num(0),
+                    wem_protocol::jsonrpc::PARSE_ERROR,
+                    format!("JSON 解析失败: {e}"),
+                ),
             )
             .await;
             return;
@@ -237,13 +243,17 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
     let id = req.id.clone();
     let result = match namespace_of(&req.method) {
         Some("settings") => crate::settings::handle(
-            req.method.strip_prefix(wem_protocol::rpc::methods::SETTINGS_PREFIX).unwrap_or(""),
+            req.method
+                .strip_prefix(wem_protocol::rpc::methods::SETTINGS_PREFIX)
+                .unwrap_or(""),
             &req.params,
             &state.settings,
         ),
         Some("audio") => {
             audio_rpc::handle(
-                req.method.strip_prefix(wem_protocol::rpc::methods::AUDIO_PREFIX).unwrap_or(""),
+                req.method
+                    .strip_prefix(wem_protocol::rpc::methods::AUDIO_PREFIX)
+                    .unwrap_or(""),
                 &req.params,
                 &state.daemon,
             )
@@ -253,9 +263,7 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
         // 传**全名**（与 agent 组一致）：各组内的臂比的是全名常量，
         // 剥前缀再比全名会永远不命中——曾经这么错过一次，documents.* /
         // blocks.* 全部报「未知 method」
-        Some("documents") => {
-            knowledge_rpc::handle_document(&req.method, &req.params, state).await
-        }
+        Some("documents") => knowledge_rpc::handle_document(&req.method, &req.params, state).await,
         Some("blocks") => knowledge_rpc::handle_block(&req.method, &req.params, state).await,
         _ => Err(AppError::BadRequest(format!(
             "未知 method: {}（METHOD_NOT_FOUND）",
@@ -274,10 +282,18 @@ async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
 /// api_key 打码：非空则换成 *** + 尾 4 位（原文不发给任何客户端）
 pub(crate) fn mask_api_key(v: &mut Value) {
     if let Some(k) = v.as_str()
-        && !k.is_empty() {
-            let tail: String = k.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
-            *v = Value::String(format!("***{tail}"));
-        }
+        && !k.is_empty()
+    {
+        let tail: String = k
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        *v = Value::String(format!("***{tail}"));
+    }
 }
 
 /// 写回时还原：打码值（*** 开头）换回旧值，空串清掉（表单清空语义）。
@@ -292,7 +308,8 @@ pub(crate) fn restore_api_keys(new_providers: &mut [Value], old_section: &Value)
             Some(k) if wem_protocol::config::is_masked_key(k) => {
                 let old_key = old_list
                     .and_then(|arr| {
-                        arr.iter().find(|op| op.get("id").and_then(|i| i.as_str()) == Some(id.as_str()))
+                        arr.iter()
+                            .find(|op| op.get("id").and_then(|i| i.as_str()) == Some(id.as_str()))
                     })
                     .and_then(|op| op.get("api_key").cloned())
                     .unwrap_or(Value::Null);
@@ -321,8 +338,14 @@ fn app_error_to_response(id: Id, e: AppError) -> Response {
     let (code, msg) = match &e {
         AppError::BadRequest(m) => (wem_protocol::jsonrpc::INVALID_PARAMS, m.clone()),
         AppError::NotFound(m) => (wem_protocol::jsonrpc::NOT_FOUND, format!("未找到: {m}")),
-        AppError::VersionConflict(m) => (wem_protocol::jsonrpc::VERSION_CONFLICT, format!("版本冲突: {m}")),
-        AppError::CycleReference => (wem_protocol::jsonrpc::CYCLE_REFERENCE, "循环引用".to_string()),
+        AppError::VersionConflict(m) => (
+            wem_protocol::jsonrpc::VERSION_CONFLICT,
+            format!("版本冲突: {m}"),
+        ),
+        AppError::CycleReference => (
+            wem_protocol::jsonrpc::CYCLE_REFERENCE,
+            "循环引用".to_string(),
+        ),
         AppError::Internal(m) => (wem_protocol::jsonrpc::INTERNAL_ERROR, m.clone()),
     };
     Response::error(id, code, msg)
@@ -374,6 +397,9 @@ pub(crate) async fn push_chat(
             wem_core::agent::sessions::StartChatError::DuplicateRequestId => {
                 "重复的请求（相同 request_id 已处理）".to_string()
             }
+            wem_core::agent::sessions::StartChatError::EventLog(error) => {
+                format!("对话记录写入失败：{error}")
+            }
         };
         let _ = notify(
             &sink,
@@ -397,7 +423,10 @@ mod tests {
         for m in wem_protocol::rpc::methods::ALL {
             assert!(namespace_of(m).is_some(), "没有路由归属: {m}");
         }
-        assert!(namespace_of("nonsense.method").is_none(), "无关方法不该被路由");
+        assert!(
+            namespace_of("nonsense.method").is_none(),
+            "无关方法不该被路由"
+        );
     }
 
     /// Origin 三形态：本机来源放行（dev localhost / loadFile file:// /
