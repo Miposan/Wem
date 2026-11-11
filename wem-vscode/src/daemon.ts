@@ -3,8 +3,7 @@
  *
  * 1. 探测 health（2s 超时）——在线即复用（可能是 TUI 拉起的），退出不动它
  * 2. 未在线 → 按 wem.daemonPath → dev 目录 → PATH 找 wem 可执行文件，
- *    以 `wem daemon --managed` 拉起（--managed：最后一个客户端断开 60s 后
- *    自行退休——插件崩溃/强杀这些收不到钩子的场景由它兜底）
+ *    拉起 `wem daemon`（daemon 自带退休机制：客户端断开后自行退出）
  * 3. 轮询 health 等就绪（最多 10s）
  */
 import * as vscode from 'vscode'
@@ -84,10 +83,10 @@ export async function ensureDaemon(out: vscode.OutputChannel): Promise<boolean> 
     )
     return false
   }
-  out.appendLine(`[wem] 拉起 daemon：${bin} daemon --host ${DAEMON_HOST} --port ${DAEMON_PORT} --managed`)
+  out.appendLine(`[wem] 拉起 daemon：${bin} daemon --host ${DAEMON_HOST} --port ${DAEMON_PORT}`)
   const child = spawn(
     bin,
-    ['daemon', '--host', DAEMON_HOST, '--port', String(DAEMON_PORT), '--managed'],
+    ['daemon', '--host', DAEMON_HOST, '--port', String(DAEMON_PORT)],
     { stdio: ['ignore', 'pipe', 'pipe'] },
   )
   child.stdout?.on('data', (d) => out.append(String(d)))

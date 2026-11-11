@@ -10,12 +10,7 @@
     "skipLibCheck": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
-    "types": ["node", "vite/client"],
-    "baseUrl": ".",
-    "paths": {
-      "@/api/ws": ["./src/webview-ui/bridge.ts"],
-      "@/*": ["../wem-web/src/renderer/src/*"]
-    }
+    "types": ["node", "vite/client"]
   },
   "include": ["src", "vite.config.ts"]
 }

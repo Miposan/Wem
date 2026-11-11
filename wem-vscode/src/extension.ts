@@ -3,9 +3,10 @@
  *
  * 组装顺序：输出通道 → daemon 就绪（探测优先，不阻塞激活）→ RPC 连接 →
  * 编辑器上下文采集 → IPC server → 聊天视图 provider。
- * deactivate 只断开与停服——daemon 由 --managed 自行退休。
+ * deactivate 只断开与停服——daemon 由自身退休机制收尾。
  */
 import * as vscode from 'vscode'
+import path from 'node:path'
 import { RpcClient } from './rpc'
 import { ensureDaemon, killExternal, WS_URL } from './daemon'
 import { ChatViewProvider } from './host/provider'
@@ -32,6 +33,9 @@ export function activate(context: vscode.ExtensionContext): void {
     rpcClient,
     out,
     () => collector.current(),
+    context.extensionMode === vscode.ExtensionMode.Development
+      ? path.resolve(context.extensionUri.fsPath, '..')
+      : undefined,
   )
 
   // daemon 就绪（异步：探测 → 拉起 → 连接）
@@ -118,7 +122,7 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export function deactivate(): void {
-  // 不杀 daemon（--managed 自行退休）；只断开与停服
+  // 不杀 daemon（由 daemon 自身退休机制收尾）；只断开与停服
   ipcServer?.stop()
   rpc?.close()
 }

@@ -2,8 +2,8 @@
  * RpcClient — Node 侧 WS JSON-RPC 客户端
  *
  * 宿主持唯一一条到 daemon 的连接（所有 webview 的请求经它转发）。
- * 与 wem-web 的 WsClient 同语义：rpc 按 id 配对、notification 分发、
- * 指数退避重连。Node 22 起有全局 WebSocket，不再引 ws 包。
+ * daemon 的 JSON-RPC 客户端：rpc 按 id 配对、notification 分发、
+ * 断线指数退避重连。Node 22 起有全局 WebSocket，不需要 ws 包。
  */
 
 type NotificationHandler = (params: unknown, method: string) => void
@@ -51,7 +51,7 @@ export class RpcClient {
     ws.onclose = () => {
       this.ws = null
       this.emitState(false)
-      // 在飞请求立即回错（与 wem-web 的语义一致）
+      // 在飞请求立即回错，客户端重试时重新建立语义。
       for (const p of this.pending.values()) p.reject(new Error('daemon 连接已断开'))
       this.pending.clear()
       if (!this.closed) {

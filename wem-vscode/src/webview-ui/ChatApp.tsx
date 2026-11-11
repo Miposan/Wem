@@ -1,35 +1,55 @@
-/**
- * ChatApp — VSCode 面板的聊天组装
- *
- * 复用 wem-web 的 agentStore（会话状态机）+ ChatView（渲染）：
- * - 宿主告知 workspace 根后写进 projectStore，agentStore 按它锚定会话
- * - IDE 上下文经本组件节流上报（宿主采集、webview 上报——宿主不知道会话）
- * - 选区命令的 prefill 消息直接发送（引用块 + 问题）
- */
-import { useEffect, useState } from 'react'
-import { useAgentStore } from '@/stores/agentStore'
-import { useModelStore } from '@/stores/modelStore'
-import { useProjectStore } from '@/stores/projectStore'
-import { ChatView, type ChatCommand } from '@/components/agent/ChatView'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import {
+  abortSession,
+  compactSession,
+  createSession,
+  destroySession,
+  getSessionHistory,
+  listModels,
+  listSessions,
+  resolveApproval,
+  resolveQuestions,
+  sendMessage,
+  updateIdeContext,
+  updateSessionModel,
+} from './api'
+import {
+  applyChatEvent,
+  emptyChatState,
+  rebuildEntries,
+  resetChatIds,
+} from './chatState'
+import {
+  connect,
   currentHostState,
   onHostState,
   onIdeContext,
+  onNotification,
   onPrefill,
-  rpc,
-  setSessionId,
+  type HostState,
 } from './bridge'
+import type {
+  AgentErrorNotification,
+  AgentEventNotification,
+  ChatState,
+  Entry,
+  QuestionAnswer,
+} from './types'
 
-const COMMANDS: ChatCommand[] = [
-  { name: '/new', desc: '新建会话' },
-  { name: '/compact', desc: '压缩上下文' },
-  { name: '/permissions', desc: '查看权限规则' },
-  { name: '/clear', desc: '清空视图' },
-]
+const THINKING_OPTIONS = [
+  { value: 'default', label: '默认' },
+  { value: 'off', label: '关闭' },
+  { value: 'low', label: '低' },
+  { value: 'medium', label: '中' },
+  { value: 'high', label: '高' },
+] as const
 
-/** Codex 形状的 IDE 上下文 → <wem_context source="ide"> 文本块 */
-function renderIdeContext(ctx: unknown): string {
-  const c = ctx as {
+type ThinkingValue = (typeof THINKING_OPTIONS)[number]['value']
+
+function renderIdeContext(context: unknown): string {
+  const value = context as {
     activeFile?: {
       label: string
       path: string
@@ -39,121 +59,678 @@ function renderIdeContext(ctx: unknown): string {
     openTabs?: Array<{ path: string }>
   }
   const lines: string[] = []
-  if (c.activeFile) {
-    lines.push(`active_file: ${c.activeFile.label}`)
-    const sel = c.activeFile.activeSelectionContent
-    if (sel && sel.trim()) {
+  if (value.activeFile) {
+    lines.push(`active_file: ${value.activeFile.label}`)
+    if (value.activeFile.activeSelectionContent?.trim()) {
       lines.push('active_selection:')
-      lines.push(sel)
-    } else if (c.activeFile.selection) {
-      const s = c.activeFile.selection.start
-      lines.push(`cursor: ${c.activeFile.path} line ${s.line}, column ${s.character}`)
+      lines.push(value.activeFile.activeSelectionContent)
+    } else if (value.activeFile.selection) {
+      const start = value.activeFile.selection.start
+      lines.push(
+        `cursor: ${value.activeFile.path} line ${start.line}, column ${start.character}`,
+      )
     }
   }
-  if (c.openTabs && c.openTabs.length > 0) {
+  if (value.openTabs?.length) {
     lines.push('open_tabs:')
-    for (const t of c.openTabs.slice(0, 100)) lines.push(`- ${t.path}`)
+    lines.push(...value.openTabs.slice(0, 100).map((tab) => `- ${tab.path}`))
   }
-  if (lines.length === 0) return ''
-  return `<wem_context source="ide">\n${lines.join('\n')}\n</wem_context>`
+  return lines.length
+    ? `<wem_context source="ide">\n${lines.join('\n')}\n</wem_context>`
+    : ''
 }
 
 export function ChatApp(): React.ReactElement {
-  const store = useAgentStore()
-  const modelStore = useModelStore()
+  const [host, setHost] = useState<HostState>(currentHostState)
+  const [chat, setChat] = useState<ChatState>(() => emptyChatState())
+  const [sessions, setSessions] = useState<Array<{ id: string; title: string }>>([])
+  const [models, setModels] = useState<string[]>([])
+  const [model, setModel] = useState('')
+  const [thinking, setThinking] = useState<ThinkingValue>('default')
+  const [input, setInput] = useState('')
   const [ready, setReady] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [followOutput, setFollowOutput] = useState(true)
 
-  // 宿主状态：workspace 根写进 projectStore（agentStore 的会话锚定依赖它）
+  const chatRef = useRef(chat)
+  const messagesRef = useRef<HTMLDivElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const workspaceRef = useRef<string | null>(null)
+  const modelsRef = useRef<string[]>([])
+  const bootRef = useRef(false)
+  const settingsSyncRef = useRef<Promise<boolean>>(Promise.resolve(true))
   useEffect(() => {
-    let inited = false
-    const tryInit = (s: { workspace: string | null; daemon: string }): void => {
-      if (s.workspace) useProjectStore.setState({ dir: s.workspace })
-      if (s.daemon === 'connected' && s.workspace && !inited) {
-        inited = true
-        void useAgentStore
-          .getState()
-          .init()
-          .then(() => {
-            setSessionId(useAgentStore.getState().ctx.sessionId)
-            setReady(true)
-          })
-      }
+    chatRef.current = chat
+  }, [chat])
+  useEffect(() => {
+    modelsRef.current = models
+  }, [models])
+
+  useEffect(() => {
+    if (!followOutput) return
+    const el = messagesRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [chat.entries, chat.activity, chat.queuedInputs, followOutput])
+
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 150)}px`
+  }, [input])
+
+  useEffect(() => {
+    if (ready) textareaRef.current?.focus()
+  }, [ready, chat.sessionId])
+
+  const refreshSessions = async (workspace: string) => {
+    const summaries = await listSessions(workspace)
+    setSessions(summaries.map((item) => ({ id: item.id, title: item.title || item.id })))
+    return summaries
+  }
+
+  const openSession = async (sessionId: string) => {
+    const history = await getSessionHistory(sessionId)
+    resetChatIds()
+    settingsSyncRef.current = Promise.resolve(true)
+    if (history.model) setModel(history.model)
+    setChat({
+      ...emptyChatState(sessionId),
+      entries: rebuildEntries(history.messages),
+    })
+  }
+
+  const boot = async (workspace: string) => {
+    const modelList = await listModels()
+    setModels(modelList.models)
+    setModel((current) => current || modelList.defaultModel)
+    const summaries = await refreshSessions(workspace)
+    if (summaries.length > 0) {
+      await openSession(summaries[0].id)
+    } else {
+      const sessionId = await createSession({
+        workspace,
+        model: modelList.defaultModel,
+        thinking: thinking === 'default' ? null : thinking,
+      })
+      resetChatIds()
+      setChat(emptyChatState(sessionId))
+      await refreshSessions(workspace)
     }
-    const off = onHostState(tryInit)
-    tryInit(currentHostState())
-    return off
+    setReady(true)
+  }
+
+  useEffect(() => {
+    return onHostState((state) => {
+      setHost(state)
+      workspaceRef.current = state.workspace
+      if (state.daemon !== 'connected' || !state.workspace || bootRef.current) return
+      bootRef.current = true
+      void boot(state.workspace).catch((cause: unknown) => {
+        setError(cause instanceof Error ? cause.message : String(cause))
+      })
+    })
   }, [])
 
-  // 会话切换同步给 bridge（electronFS.readdir 的寻址）
   useEffect(() => {
-    setSessionId(store.ctx.sessionId)
-  }, [store.ctx.sessionId])
+    void connect().catch((cause: unknown) => {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    })
+  }, [])
 
-  // IDE 上下文上报（节流 800ms；会话存在才报）
+  useEffect(() => {
+    return onNotification((params, method) => {
+      if (method === 'agent.event') {
+        const notification = params as AgentEventNotification
+        if (notification.session_id !== chatRef.current.sessionId) return
+        setChat((current) => applyChatEvent(current, notification.event))
+        if (
+          notification.event.type === 'run_settled' &&
+          workspaceRef.current
+        ) {
+          void refreshSessions(workspaceRef.current).catch(() => {})
+        }
+        return
+      }
+      if (method === 'agent.error') {
+        const notification = params as AgentErrorNotification
+        if (notification.session_id !== chatRef.current.sessionId) return
+        setChat((current) =>
+          applyChatEvent(current, { type: 'error', message: notification.error }),
+        )
+      }
+    })
+  }, [])
+
   useEffect(() => {
     let last = 0
-    return onIdeContext((ctx) => {
-      const sid = useAgentStore.getState().ctx.sessionId
-      if (!sid) return
+    return onIdeContext((context) => {
+      const sessionId = chatRef.current.sessionId
+      const text = renderIdeContext(context)
+      if (!sessionId || !text) return
       const now = Date.now()
       if (now - last < 800) return
       last = now
-      const text = renderIdeContext(ctx)
-      if (!text) return
-      void rpc('session.update_context', {
-        session_id: sid,
-        context: { ide_context: text },
-      }).catch(() => {})
+      void updateIdeContext(sessionId, text).catch(() => {})
     })
   }, [])
 
-  // 选区命令的预填 → 直接发送（引用块消息）
   useEffect(() => {
     return onPrefill((text) => {
-      void useAgentStore.getState().send(text)
+      void send(text)
     })
   }, [])
 
+  async function send(text: string): Promise<void> {
+    const value = text.trim()
+    const sessionId = chatRef.current.sessionId
+    if (!sessionId || !value || chatRef.current.streaming) return
+    const settingsSynced = await settingsSyncRef.current
+    if (!settingsSynced) return
+    setFollowOutput(true)
+    setInput('')
+    setChat((current) => ({ ...current, streaming: true, activity: '思考中' }))
+    try {
+      await sendMessage(sessionId, value)
+    } catch (cause) {
+      setChat((current) =>
+        applyChatEvent(current, {
+          type: 'error',
+          message: cause instanceof Error ? cause.message : String(cause),
+        }),
+      )
+    }
+  }
+
+  async function newSession(): Promise<void> {
+    const workspace = workspaceRef.current
+    if (!workspace) return
+    const sessionId = await createSession({
+      workspace,
+      model: model || modelsRef.current[0],
+      thinking: thinking === 'default' ? null : thinking,
+    })
+    settingsSyncRef.current = Promise.resolve(true)
+    resetChatIds()
+    setChat(emptyChatState(sessionId))
+    await refreshSessions(workspace)
+  }
+
+  async function removeSession(id: string): Promise<void> {
+    await destroySession(id)
+    const workspace = workspaceRef.current
+    if (workspace) {
+      const summaries = await refreshSessions(workspace)
+      if (chatRef.current.sessionId === id) {
+        if (summaries[0]) await openSession(summaries[0].id)
+        else setChat(emptyChatState())
+      }
+    }
+  }
+
+  async function changeSession(id: string): Promise<void> {
+    await openSession(id)
+  }
+
+  async function changeModel(next: string): Promise<void> {
+    const previous = model
+    setModel(next)
+    const sessionId = chatRef.current.sessionId
+    if (!sessionId) return
+    const synced = await syncSessionSettings({ sessionId, model: next })
+    if (!synced) setModel(previous)
+  }
+
+  async function changeThinking(next: ThinkingValue): Promise<void> {
+    const previous = thinking
+    setThinking(next)
+    const sessionId = chatRef.current.sessionId
+    if (!sessionId) return
+    const synced = await syncSessionSettings({
+      sessionId,
+      thinking: next === 'default' ? null : next,
+    })
+    if (!synced) setThinking(previous)
+  }
+
+  function syncSessionSettings(input: {
+    sessionId: string
+    model?: string
+    thinking?: string | null
+  }): Promise<boolean> {
+    const operation = updateSessionModel(input)
+      .then(() => true)
+      .catch((cause: unknown) => {
+        const message = cause instanceof Error ? cause.message : String(cause)
+        setChat((current) =>
+          applyChatEvent(current, {
+            type: 'error',
+            message: `模型设置失败：${message}`,
+          }),
+        )
+        return false
+      })
+    settingsSyncRef.current = operation
+    return operation
+  }
+
+  async function decideApproval(
+    sessionId: string,
+    decision: 'allow_once' | 'deny',
+  ): Promise<void> {
+    try {
+      await resolveApproval(sessionId, { action: decision })
+      setChat((current) => ({ ...current, pendingApproval: null }))
+    } catch (cause) {
+      setChat((current) =>
+        applyChatEvent(current, {
+          type: 'error',
+          message: `审批提交失败：${cause instanceof Error ? cause.message : String(cause)}`,
+        }),
+      )
+    }
+  }
+
+  const currentSession = chat.sessionId
+  const currentSessionTitle = useMemo(
+    () => sessions.find((item) => item.id === currentSession)?.title ?? '新会话',
+    [currentSession, sessions],
+  )
+
+  if (error) return <div className="state-page error">初始化失败：{error}</div>
   if (!ready) {
-    const s = currentHostState()
-    const hint =
-      s.daemon === 'connected'
-        ? '正在准备会话…'
-        : s.error
-          ? `daemon 未连接：${s.error}`
-          : '正在连接 Wem daemon…'
-    return (
-      <div className="flex h-screen items-center justify-center p-4 text-sm text-muted-foreground">
-        {hint}
-      </div>
-    )
+    if (host.daemon !== 'connected') {
+      return <div className="state-page">正在连接 Wem daemon…</div>
+    }
+    if (!host.workspace) return <div className="state-page">请先打开一个工作区</div>
+    return <div className="state-page">正在准备会话…</div>
   }
 
   return (
-    <ChatView
-      ctx={store.ctx}
-      variant="project"
-      header={null}
-      commands={COMMANDS}
-      models={modelStore.models}
-      model={store.model}
-      thinking={store.thinking}
-      placeholder="给 Wem 下指令…（/ 命令 · @ 引用）"
-      emptyTitle="Wem"
-      emptyHint="描述任务、粘贴代码，或在编辑器里右键把选区发给它"
-      onSend={(t) => void store.send(t)}
-      onAbort={() => void store.abort()}
-      onApprove={(d) => void store.approve(d)}
-      onToggleEntry={store.toggleEntry}
-      onCommand={(name) => {
-        const s = useAgentStore.getState()
-        if (name === '/new') void s.newSession()
-        else if (name === '/compact') void s.compact()
-        else if (name === '/permissions') void s.showPermissions()
-        else if (name === '/clear') s.clearEntries()
-      }}
-      onSetModel={(m) => void store.setModel(m)}
-      onSetThinking={(l) => void store.setThinking(l)}
-    />
+    <div className="app">
+      <header className="toolbar">
+        <div className="brand-row">
+          <span className="codicon codicon-sparkle brand-icon" />
+          <div className="brand-copy">
+            <span className="brand">Wem</span>
+            <span className="brand-meta">{model || '默认模型'}</span>
+          </div>
+        </div>
+        <select
+          className="session-select"
+          value={currentSession ?? ''}
+          onChange={(event) => void changeSession(event.target.value)}
+          title={currentSessionTitle}
+        >
+          {sessions.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.title}
+            </option>
+          ))}
+        </select>
+        <button className="icon-button" onClick={() => void newSession()} title="新建会话">
+          <span className="codicon codicon-add" />
+        </button>
+        <button
+          className="icon-button danger"
+          onClick={() => currentSession && void removeSession(currentSession)}
+          title="删除当前会话"
+        >
+          <span className="codicon codicon-close" />
+        </button>
+      </header>
+
+      <main
+        className="messages"
+        ref={messagesRef}
+        onScroll={(event) => {
+          const el = event.currentTarget
+          const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+          setFollowOutput(distance < 48)
+        }}
+      >
+        {chat.entries.length === 0 && !chat.streaming && (
+          <div className="empty">
+            <span className="codicon codicon-sparkle empty-icon" />
+            <strong>让 Wem 接手一段工作</strong>
+            <span>描述任务、粘贴代码，或右键发送当前选区。</span>
+            <div className="quick-actions">
+              <button onClick={() => setInput('解释当前选中的代码')}>
+                <span className="codicon codicon-code" /> 解释选区
+              </button>
+              <button onClick={() => setInput('检查当前项目的未提交改动，列出风险')}>
+                <span className="codicon codicon-diff" /> 检查改动
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="timeline">
+          {chat.entries.map((entry) => (
+            <EntryView key={entry.id} entry={entry} />
+          ))}
+        </div>
+        {chat.streaming && (
+          <div className="activity">
+            <span className="spinner" />
+            {chat.activity ?? '处理中'}
+          </div>
+        )}
+        {!followOutput && (
+          <button
+            className="scroll-bottom"
+            onClick={() => {
+              setFollowOutput(true)
+              const el = messagesRef.current
+              if (el) el.scrollTop = el.scrollHeight
+            }}
+          >
+            <span className="codicon codicon-arrow-down" /> 最新
+          </button>
+        )}
+      </main>
+
+      {chat.pendingApproval && (
+        <section className="approval">
+          <header>
+            <strong>{chat.pendingApproval.toolName}</strong>
+            <span>请求批准</span>
+          </header>
+          <p>{chat.pendingApproval.message}</p>
+          <div className="actions">
+            <button
+              className="primary"
+              onClick={() =>
+                currentSession && void decideApproval(currentSession, 'allow_once')
+              }
+            >
+              允许
+            </button>
+            <button
+              className="danger"
+              onClick={() => currentSession && void decideApproval(currentSession, 'deny')}
+            >
+              拒绝
+            </button>
+          </div>
+        </section>
+      )}
+
+      {chat.pendingQuestions.length > 0 && currentSession && (
+        <QuestionPanel
+          sessionId={currentSession}
+          questions={chat.pendingQuestions}
+          onResolved={() =>
+            setChat((current) => ({ ...current, pendingQuestions: [] }))
+          }
+        />
+      )}
+
+      <footer className="composer">
+        {host.daemon !== 'connected' && (
+          <div className="composer-alert">daemon 已断开，正在重连…</div>
+        )}
+        {chat.queuedInputs.map((item) => (
+          <div key={item.id} className="queued-input">
+            <span className="codicon codicon-clock" />
+            {item.text}
+          </div>
+        ))}
+        {chat.notice && <div className="composer-note">{chat.notice}</div>}
+        <div className="composer-card">
+        <textarea
+          ref={textareaRef}
+          rows={1}
+          value={input}
+          placeholder={chat.streaming ? '追加指令，稍后继续执行…' : '给 Wem 下指令…'}
+          onChange={(event) => setInput(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault()
+              void send(input)
+            }
+            if (event.key === 'Escape' && chat.streaming && currentSession) {
+              event.preventDefault()
+              void abortSession(currentSession).catch(() => {})
+            }
+          }}
+        />
+        <div className="composer-bar">
+          <div className="composer-settings">
+            <select value={model} onChange={(event) => void changeModel(event.target.value)}>
+              {models.length === 0 && <option value="">默认模型</option>}
+              {models.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+            </select>
+            <select
+              value={thinking}
+              onChange={(event) => void changeThinking(event.target.value as ThinkingValue)}
+            >
+              {THINKING_OPTIONS.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="composer-actions">
+            {chat.usage && (
+              <span className="usage">{Math.round((chat.usage.used / chat.usage.max) * 100)}%</span>
+            )}
+            <button
+              className="icon-button"
+              disabled={!currentSession || chat.streaming}
+              onClick={() => currentSession && void compactSession(currentSession)}
+              title="压缩上下文"
+            >
+              <span className="codicon codicon-collapse-all" />
+            </button>
+            {chat.streaming ? (
+              <button
+                className="icon-button danger"
+                onClick={() =>
+                  currentSession && void abortSession(currentSession).catch(() => {})
+                }
+                title="停止（Esc）"
+              >
+                <span className="codicon codicon-debug-stop" />
+              </button>
+            ) : (
+              <button
+                className="icon-button primary"
+                disabled={!input.trim()}
+                onClick={() => void send(input)}
+                title="发送（Enter）"
+              >
+                <span className="codicon codicon-send" />
+              </button>
+            )}
+          </div>
+        </div>
+        </div>
+        <div className="composer-hint">Enter 发送 · Shift+Enter 换行 · Esc 停止</div>
+      </footer>
+    </div>
   )
+}
+
+function EntryView({ entry }: { entry: Entry }): React.ReactElement {
+  const [open, setOpen] = useState(false)
+  if (entry.kind === 'user') {
+    return (
+      <article className="message user">
+        <div className="entry-meta">
+          <span>You</span>
+        </div>
+        <p>{entry.content}</p>
+      </article>
+    )
+  }
+  if (entry.kind === 'assistant') {
+    return (
+      <article className="message assistant">
+        <header className="entry-meta">
+          <span>Wem</span>
+          {entry.thinking && (
+            <button className="disclosure" onClick={() => setOpen(!open)}>
+              <span className="codicon codicon-lightbulb" />
+              {open ? '收起思考' : '思考过程'}
+            </button>
+          )}
+        </header>
+        {open && entry.thinking && <pre className="thinking">{entry.thinking}</pre>}
+        <div className="markdown">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{entry.content}</ReactMarkdown>
+        </div>
+        {entry.content && <CopyButton text={entry.content} />}
+      </article>
+    )
+  }
+  if (entry.kind === 'tool') {
+    const icon =
+      entry.status === 'running'
+        ? 'codicon-sync spin'
+        : entry.status === 'error'
+          ? 'codicon-error'
+          : 'codicon-pass'
+    return (
+      <details className={`tool ${entry.status}`}>
+        <summary>
+          <span className={`codicon ${icon}`} />
+          <span className="tool-name">{entry.name}</span>
+          <span className="tool-args">{entry.argsSummary}</span>
+          <span className="tool-state">
+            {entry.status === 'running' ? '运行中' : entry.status === 'error' ? '失败' : '完成'}
+          </span>
+        </summary>
+        {entry.result && <pre>{entry.result}</pre>}
+      </details>
+    )
+  }
+  if (entry.kind === 'notice') return <div className="notice">{entry.text}</div>
+  return <div className="error">{entry.message}</div>
+}
+
+function CopyButton({ text }: { text: string }): React.ReactElement {
+  const [copied, setCopied] = useState(false)
+  async function copy(): Promise<void> {
+    await navigator.clipboard.writeText(text).catch(() => {})
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1200)
+  }
+  return (
+    <button className="entry-action" onClick={() => void copy()} title="复制">
+      <span className={`codicon ${copied ? 'codicon-pass' : 'codicon-copy'}`} />
+      {copied ? '已复制' : '复制'}
+    </button>
+  )
+}
+
+function QuestionPanel({
+  sessionId,
+  questions,
+  onResolved,
+}: {
+  sessionId: string
+  questions: ChatState['pendingQuestions']
+  onResolved(): void
+}): React.ReactElement {
+  const [selected, setSelected] = useState<number[][]>(() =>
+    questions.map(() => [0]),
+  )
+  const [custom, setCustom] = useState<string[]>(() => questions.map(() => ''))
+  const [error, setError] = useState<string | null>(null)
+
+  async function submit(): Promise<void> {
+    try {
+      const answers: QuestionAnswer[] = questions.map((question, index) => ({
+        id: question.id,
+        selected: selected[index],
+        custom: custom[index].trim() || undefined,
+      }))
+      await resolveQuestions(sessionId, answers)
+      onResolved()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  return (
+    <section className="questions">
+      {questions.map((question, questionIndex) => (
+        <div key={question.id} className="question">
+          <strong>{question.header}</strong>
+          <p>{question.question}</p>
+          {question.options.map((option, optionIndex) => {
+            const checked = selected[questionIndex].includes(optionIndex)
+            const toggle = (): void =>
+              setSelected((current) => {
+                const next = current.map((values) => [...values])
+                if (question.multi_select) {
+                  next[questionIndex] = valuesToggle(next[questionIndex], optionIndex)
+                } else {
+                  next[questionIndex] = [optionIndex]
+                }
+                return next
+              })
+            return (
+              <label key={option.label}>
+                <input
+                  type={question.multi_select ? 'checkbox' : 'radio'}
+                  checked={checked}
+                  onChange={toggle}
+                />
+                <span>{option.label}</span>
+              </label>
+            )
+          })}
+          <label>
+            <input
+              type={question.multi_select ? 'checkbox' : 'radio'}
+              checked={selected[questionIndex].includes(-1)}
+              onChange={() =>
+                setSelected((current) => {
+                  const next = current.map((values) => [...values])
+                  next[questionIndex] = question.multi_select
+                    ? valuesToggle(next[questionIndex], -1)
+                    : [-1]
+                  return next
+                })
+              }
+            />
+            <span>其它…</span>
+          </label>
+          <input
+            value={custom[questionIndex]}
+            placeholder="其它…"
+            onChange={(event) => {
+              setCustom((current) => {
+                const next = [...current]
+                next[questionIndex] = event.target.value
+                return next
+              })
+              if (!event.target.value.trim()) return
+              setSelected((current) => {
+                const next = current.map((values) => [...values])
+                if (!next[questionIndex].includes(-1)) next[questionIndex].push(-1)
+                return next
+              })
+            }}
+          />
+        </div>
+      ))}
+      {error && <div className="error">{error}</div>}
+      <button className="primary" onClick={() => void submit()}>
+        提交回答
+      </button>
+    </section>
+  )
+}
+
+function valuesToggle(values: number[], value: number): number[] {
+  return values.includes(value)
+    ? values.filter((item) => item !== value)
+    : [...values, value]
 }

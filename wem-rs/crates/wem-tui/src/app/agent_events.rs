@@ -693,6 +693,35 @@ mod tests {
         );
     }
 
+    /// 空闲输入同样先收到入队/销账事件。用户消息只能由 InputClaimed 生成；
+    /// 本地提交路径不得再乐观插入一份。
+    #[tokio::test]
+    async fn queued_and_claimed_input_renders_once() {
+        let mut app = test_app().await;
+        app.handle_agent_event(AgentEvent::InputQueued {
+            id: "q1".into(),
+            text: "你好".into(),
+        });
+        assert!(
+            !app.main
+                .chat
+                .entries
+                .iter()
+                .any(|e| matches!(e, ChatEntry::UserMessage { .. })),
+            "InputQueued 只进入排队区，不推进对话流"
+        );
+
+        app.handle_agent_event(AgentEvent::InputClaimed { id: "q1".into() });
+        let count = app
+            .main
+            .chat
+            .entries
+            .iter()
+            .filter(|e| matches!(e, ChatEntry::UserMessage { text } if text == "你好"))
+            .count();
+        assert_eq!(count, 1, "同一条输入只能显示一次");
+    }
+
     /// 队列里没有该 id（已被取回）：迟到的 InputClaimed 不误推用户消息
     #[tokio::test]
     async fn claimed_without_queued_entry_is_noop() {

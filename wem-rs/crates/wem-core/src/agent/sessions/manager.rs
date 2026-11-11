@@ -446,6 +446,15 @@ impl SessionManager {
             .list_models()
     }
 
+    pub fn default_model(&self) -> String {
+        self.exec
+            .registry
+            .read()
+            .expect("registry lock poisoned")
+            .default_model()
+            .to_string()
+    }
+
     pub fn stats(&self) -> crate::agent::stats::StatsSnapshot {
         self.exec.stats.snapshot()
     }

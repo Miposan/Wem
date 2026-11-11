@@ -36,7 +36,6 @@ flowchart TB
 | `wem-rs/crates/wem`          | **入口包**：把界面与服务装成主程序 `wem.exe`                                         | Rust       |
 | `wem-web/`                   | **网页桌面端**（Electron + React）                                                     | TypeScript |
 | `wem-vscode/`                | **VSCode 插件**                                                                        | TypeScript |
-| `wem-mobile/`                | 移动端（规划中）                                                                             | —         |
 
 编译出来**一个 `wem.exe`，这个启动器有两种启动方式**：敲 `wem` 进终端界面，敲 `wem daemon` 起服务，敲 `wem run -p "…"` 非交互跑一条指令。
 

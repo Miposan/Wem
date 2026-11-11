@@ -37,6 +37,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     private readonly out: vscode.OutputChannel,
     /** 取当前 IDE 上下文（Codex 形状 JSON；editor/context.ts 提供） */
     private readonly getIdeContext: () => unknown,
+    /** Extension Development Host 未打开 folder 时的源码仓库回退 */
+    private readonly fallbackWorkspace?: string,
   ) {
     // daemon 通知 → 全部转发给 webview（客户端按 focus 自行过滤——既有语义）
     this.rpc.onNotification((params, method) => {
@@ -93,6 +95,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         break
       }
       case 'ready':
+        if (!this.view) return
         this.pushHostState(this.rpc.connected)
         break
       case 'pickPath': {
@@ -118,7 +121,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   }
 
   private pushHostState(connected: boolean): void {
-    const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null
+    const workspace =
+      vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? this.fallbackWorkspace ?? null
+    if (connected) this.offlineError = undefined
+    else this.offlineError ??= 'daemon WebSocket 未打开'
     this.post({
       kind: 'host',
       state: {

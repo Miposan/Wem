@@ -141,7 +141,7 @@ TUI、网页桌面端和 VSCode 插件不直接读 `wem.json`。它们通过 dae
 | ------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------ |
 | `agent.config.read`     | `{}`                                                                              | 返回 `{"agent": ...}`，其中 `api_key` 已打码 |
 | `agent.config.write`    | `{"agent": ...}`                                                                  | 合并写入模型配置，立即触发热重载                 |
-| `agent.model.list`      | `{}`                                                                              | 返回当前可路由的模型名                           |
+| `agent.model.list`      | `{}`                                                                              | 返回当前可路由的模型名与默认模型                 |
 | `agent.provider.models` | `{"provider": {"id": "...", "wire": "...", "base_url": "...", "api_key": "..."}}` | 探测远端模型列表，也用于验证地址和凭据           |
 
 `agent.config.write` 负责配置界面的三个基础字段：`providers`、`default_model`、`max_tokens`。它做合并写入，不会替换同一文件里的 `hooks`、`mcp_servers` 等其它配置。写入前先校验完整 JSON，再通过临时文件和 rename 原子落盘。

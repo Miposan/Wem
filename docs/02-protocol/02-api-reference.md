@@ -480,7 +480,7 @@ agent 改过的东西可以退回去——先用 `session.snapshots` 拿到快�
 
 ### `agent.model.list` — 可用模型列表
 
-**请求参数**：`{}` · **返回体**：`{ "models": [ /* ModelInfo[] */ ] }`
+**请求参数**：`{}` · **返回体**：`{ "models": [ /* ModelInfo[] */ ], "default_model": "..." }`
 
 ### `agent.stats` — 统计快照
 

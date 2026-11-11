@@ -1,6 +1,6 @@
 # Wem
 
-个人 AI 工作台：AI coding agent + 知识库。一个常驻内核（wem-daemon），多端客户端（终端 TUI / Electron 桌面端 / 移动端规划中）共享同一份数据和会话。
+个人 AI 工作台：AI coding agent + 知识库。一个常驻内核（wem-daemon），多端客户端（终端 TUI / Electron 桌面端 / VSCode 插件）共享同一份数据和会话。
 
 ## 仓库结构
 
@@ -10,7 +10,7 @@
   - `crates/wem-daemon` — 服务模式库（HTTP/WS 服务器），由 wem 的 daemon 子命令链接
   - `crates/wem-tui` — 终端客户端 + 主二进制 `wem`（默认进 TUI；`wem daemon` 进服务模式）
 - `wem-web/` — Electron 桌面端（React + shadcn/ui）
-- `wem-mobile/` — 移动端（规划中：local-first + 云同步）
+- `wem-vscode/` — VSCode 插件
 - `docs/` — 设计文档（chat_room 模型、context manager、block 存储等）
 
 ## 启动

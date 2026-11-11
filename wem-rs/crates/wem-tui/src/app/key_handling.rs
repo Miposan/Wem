@@ -949,12 +949,10 @@ impl App {
             ObserveTarget::Sub(id) => Outgoing::to_sub(id.clone(), text),
             _ => Outgoing::to_main(text),
         };
-        // 发给主 agent 且空闲：立即进对话流（忙时只排队，见 agent_events）。子 agent 的
-        // 输入进它自己的观察视图（存档 + 实时事件），不进主对话流
+        // 主 agent 输入不本地回显：InputQueued / InputClaimed 是输入显示的
+        // 唯一来源。这里只进入等待态；用户消息由 agent_events 在 InputClaimed
+        // 时推进对话流。子 agent 输入进它自己的观察视图。
         if outgoing.agent.is_none() && self.phase == AppPhase::Idle {
-            self.main.chat.push_entry(ChatEntry::UserMessage {
-                text: outgoing.text.clone(),
-            });
             self.phase = AppPhase::Thinking;
             self.main.chat.streaming_text.clear();
             self.main.chat.streaming_thinking.clear();
@@ -991,22 +989,24 @@ mod tests {
         assert_eq!(out.text, "排队消息", "应交给服务端排队");
     }
 
-    /// 空闲提交照旧立即进对话流（此路径不受排队改动影响）
+    /// 提交只进入等待态；用户消息等待 InputClaimed 事件，避免本地回显后
+    /// 再被事件流重复插入一次。
     #[tokio::test]
-    async fn idle_submit_echoes_into_conversation() {
+    async fn idle_submit_waits_for_claimed_event() {
         let mut app = test_app().await;
         app.phase = AppPhase::Idle;
         app.input.text = "现在发".into();
         app.input.cursor = app.input.text.len();
         app.submit_input();
         assert!(
-            app.main
+            !app.main
                 .chat
                 .entries
                 .iter()
-                .any(|e| matches!(e, ChatEntry::UserMessage { text } if text == "现在发")),
-            "空闲提交应进对话流"
+                .any(|e| matches!(e, ChatEntry::UserMessage { .. })),
+            "空闲提交不应本地回显"
         );
+        assert_eq!(app.phase, AppPhase::Thinking, "提交后进入等待态");
     }
 
     /// 观察子 agent 时，输入栏跟随视图：回车发给该子 agent（pending_outgoing 带子 agent 目标），

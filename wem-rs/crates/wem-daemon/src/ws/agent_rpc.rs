@@ -212,7 +212,10 @@ pub(super) async fn handle(
     // ─── agent 级信息（agent.*：模型/统计/配置）───────────────
     let hub = &state.daemon.session_manager;
     match method {
-        "agent.model.list" => to_value(json!({ "models": hub.list_models() })),
+        "agent.model.list" => to_value(json!({
+            "models": hub.list_models(),
+            "default_model": hub.default_model(),
+        })),
         "agent.stats" => to_value(hub.stats()),
         // 模型配置读（配置界面表单数据源；api_key 打码成 ***尾4，原文不外泄）
         "agent.config.read" => {

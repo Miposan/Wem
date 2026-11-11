@@ -187,7 +187,6 @@ flowchart TB
 | [12-clients/vscode/03-editor-integration.md](12-clients/vscode/03-editor-integration.md) | 编辑器集成：上下文采集与两条去向、选区动作 | 设计定稿 |
 | [12-clients/vscode/04-engineering.md](12-clients/vscode/04-engineering.md) | 工程：目录、构建打包、版本协商、开发流程与分期 | 设计定稿 |
 
-（移动端在规划中，方向见路线图。）
 
 ### 13 路线图
 
