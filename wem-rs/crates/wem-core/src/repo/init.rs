@@ -83,6 +83,13 @@ fn init_connection(conn: &Connection, enable_pragmas: bool) -> Result<(), AppErr
             .map_err(|e| AppError::Internal(format!("建 agent_event_logs 索引失败: {}", e)))?;
     }
 
+    conn.execute_batch(schema::CREATE_AGENT_INPUTS_TABLE)
+        .map_err(|e| AppError::Internal(format!("建 agent_inputs 表失败: {}", e)))?;
+    for idx_sql in schema::CREATE_AGENT_INPUTS_INDEXES {
+        conn.execute_batch(idx_sql)
+            .map_err(|e| AppError::Internal(format!("建 agent_inputs 索引失败: {}", e)))?;
+    }
+
     // ─── agent 后台任务登记表 ─────────────────────────────────
 
     conn.execute_batch(schema::CREATE_BACKGROUND_TASKS_TABLE)
@@ -107,6 +114,13 @@ fn init_connection(conn: &Connection, enable_pragmas: bool) -> Result<(), AppErr
     // 迁移：早期 agents 表无 name 列。ADD COLUMN 非幂等，重复执行抛
     // 「duplicate column」——预期错误，忽略即可（新库已在建表语句里带 name）
     let _ = conn.execute_batch("ALTER TABLE agents ADD COLUMN name TEXT NOT NULL DEFAULT ''");
+    let _ = conn.execute_batch("ALTER TABLE agents ADD COLUMN kind TEXT NOT NULL DEFAULT 'sub'");
+    let _ = conn.execute_batch("ALTER TABLE agents ADD COLUMN config TEXT NOT NULL DEFAULT '{}'");
+    let _ = conn.execute_batch(
+        "ALTER TABLE agents ADD COLUMN updated_at TEXT NOT NULL DEFAULT '1970-01-01T00:00:00Z'",
+    );
+    backfill_agent_state(conn)?;
+    migrate_agent_inputs(conn)?;
 
     // ─── knowledge 系统表（SQLite 主存储）────────────────────
 
@@ -136,6 +150,145 @@ fn init_connection(conn: &Connection, enable_pragmas: bool) -> Result<(), AppErr
     conn.execute_batch(schema::CREATE_KNOWLEDGE_FTS_TABLE)
         .map_err(|e| AppError::Internal(format!("建 knowledge FTS 表失败: {}", e)))?;
 
+    Ok(())
+}
+
+/// 把旧日志中的配置事实回填到 agents 当前状态，然后清理非对话事件。
+fn backfill_agent_state(conn: &Connection) -> Result<(), AppError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT agent_id FROM agent_event_logs
+              WHERE type IN ('agent_defined', 'session_meta', 'agent_config_updated')",
+        )
+        .map_err(|e| AppError::Internal(format!("读取旧 Agent 配置失败: {e}")))?;
+    let agent_ids = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| AppError::Internal(format!("读取旧 Agent 配置失败: {e}")))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| AppError::Internal(format!("读取旧 Agent 配置失败: {e}")))?;
+    drop(stmt);
+
+    for agent_id in agent_ids {
+        let payload = conn
+            .query_row(
+                "SELECT payload FROM agent_event_logs
+                  WHERE agent_id = ?1
+                    AND type IN ('agent_defined', 'session_meta', 'agent_config_updated')
+                  ORDER BY seq DESC LIMIT 1",
+                [&agent_id],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|e| AppError::Internal(format!("读取 Agent {agent_id} 配置失败: {e}")))?;
+        let value: serde_json::Value = serde_json::from_str(&payload)
+            .map_err(|e| AppError::Internal(format!("解析 Agent {agent_id} 配置失败: {e}")))?;
+        let config_value = value.get("config").or_else(|| value.get("main_agent"));
+        let config = config_value
+            .and_then(|value| {
+                serde_json::from_value::<wem_protocol::session::AgentConfig>(value.clone()).ok()
+            })
+            .unwrap_or_default();
+        let session_id = if let Some(id) = agent_id.strip_prefix("main-") {
+            id.to_string()
+        } else {
+            conn.query_row(
+                "SELECT origin_session FROM agents WHERE id = ?1",
+                [&agent_id],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap_or_default()
+        };
+        let payload = serde_json::to_string(&config).unwrap_or_else(|_| "{}".into());
+        let now = crate::util::now_iso();
+        if agent_id.starts_with("main-") {
+            conn.execute(
+                "INSERT INTO agents (
+                    id, origin_session, parent, kind, name, summary, status,
+                    config, started_at, updated_at
+                 ) VALUES (?1, ?2, '', 'main', 'main', '', 'idle', ?3, ?4, ?4)
+                 ON CONFLICT(id) DO UPDATE SET
+                    kind = 'main',
+                    config = excluded.config,
+                    updated_at = excluded.updated_at",
+                rusqlite::params![agent_id, session_id, payload, now],
+            )
+            .map_err(|e| AppError::Internal(format!("回填主 Agent {agent_id} 状态失败: {e}")))?;
+        } else {
+            conn.execute(
+                "UPDATE agents SET config = ?2, updated_at = ?3 WHERE id = ?1",
+                rusqlite::params![agent_id, payload, now],
+            )
+            .map_err(|e| AppError::Internal(format!("回填子 Agent {agent_id} 配置失败: {e}")))?;
+        }
+    }
+
+    conn.execute_batch(
+        "DELETE FROM agent_event_logs
+          WHERE type IN (
+            'agent_defined', 'session_meta', 'agent_config_updated',
+            'agent_released', 'task_forked', 'task_settled'
+          )",
+    )
+    .map_err(|e| AppError::Internal(format!("清理非对话事件失败: {e}")))?;
+    Ok(())
+}
+
+/// 把旧对话日志中的输入账本迁到 agent_inputs。
+fn migrate_agent_inputs(conn: &Connection) -> Result<(), AppError> {
+    use crate::agent::sessions::events::HistoryEvent;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT agent_id, payload FROM agent_event_logs
+              WHERE type IN ('input_enqueued', 'input_claimed')
+              ORDER BY agent_id, seq",
+        )
+        .map_err(|e| AppError::Internal(format!("读取旧输入账本失败: {e}")))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| AppError::Internal(format!("读取旧输入账本失败: {e}")))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| AppError::Internal(format!("读取旧输入账本失败: {e}")))?;
+    drop(stmt);
+
+    for (agent_id, payload) in rows {
+        let Ok(event) = serde_json::from_str::<HistoryEvent>(&payload) else {
+            continue;
+        };
+        match event {
+            HistoryEvent::InputEnqueued {
+                id,
+                delivery,
+                message,
+            } => {
+                let delivery = serde_json::to_string(&delivery).unwrap_or_default();
+                let message = serde_json::to_string(&message).unwrap_or_else(|_| "{}".into());
+                conn.execute(
+                    "INSERT INTO agent_inputs (id, agent_id, delivery, message, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(id) DO UPDATE SET
+                        agent_id = excluded.agent_id,
+                        delivery = excluded.delivery,
+                        message = excluded.message",
+                    rusqlite::params![id, agent_id, delivery, message, crate::util::now_iso()],
+                )
+                .map_err(|e| AppError::Internal(format!("迁移输入 {id} 失败: {e}")))?;
+            }
+            HistoryEvent::InputClaimed { ids } => {
+                for id in ids {
+                    conn.execute("DELETE FROM agent_inputs WHERE id = ?1", [id])
+                        .map_err(|e| AppError::Internal(format!("迁移输入销账失败: {e}")))?;
+                }
+            }
+            _ => {}
+        }
+    }
+    conn.execute(
+        "DELETE FROM agent_event_logs WHERE type IN ('input_enqueued', 'input_claimed')",
+        [],
+    )
+    .map_err(|e| AppError::Internal(format!("清理旧输入账本失败: {e}")))?;
     Ok(())
 }
 

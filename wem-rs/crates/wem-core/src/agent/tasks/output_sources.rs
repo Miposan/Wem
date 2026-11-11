@@ -113,10 +113,7 @@ impl TaskOutputSource for AgentLogSource {
                     )),
                     None => continue,
                 },
-                HistoryEvent::AgentDefined { .. }
-                | HistoryEvent::AgentConfigUpdated { .. }
-                | HistoryEvent::InputClaimed { .. }
-                | HistoryEvent::AgentReleased { .. } => continue,
+                HistoryEvent::InputClaimed { .. } => continue,
             }
         }
         if lines.is_empty() {

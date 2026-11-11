@@ -7,8 +7,8 @@
 //!
 //! 本文件是 Session 概念的全部：定义 + AgentEntry（成员表的行）+ 按分栏
 //! 组织的全部方法（基础 / 执行 / 查询设置 / 子 agent 池）。
-//! 对外接口的数据形状（错误类型等）在 types.rs；数据侧在 session_events /
-//! sessions 表（唯一真相），集合与生命周期在 manager.rs。
+//! 对外接口的数据形状（错误类型等）在 types.rs；数据侧在 agent_event_logs /
+//! agents 和 sessions 表；集合与生命周期在 manager.rs。
 
 use std::sync::Arc;
 
@@ -34,7 +34,7 @@ use super::types::{
 use super::{RosterEntry, SessionRoster};
 
 /// 成员登记表的一行。子 agent 池语义：持久执行体，待机 / 运行 / 休眠三态。
-/// 真休眠 = runtime 对象销毁（None），状态只留在 session_events 消息流；
+/// 真休眠 = runtime 对象销毁（None），状态留在 agents 与对话日志；
 /// 唤醒时从流重放重新实例化
 pub(crate) struct AgentEntry {
     /// 休眠时为 None（runtime 已销毁，唤醒时从流重放重建）；
@@ -131,7 +131,7 @@ impl Session {
             .expect("主 agent 恒有运行时")
     }
 
-    /// 本会话的事件日志（完整交互历史的唯一真相）
+    /// 本会话的对话日志。
     pub(crate) fn agent_event_log(&self) -> super::agent_event_log::AgentEventLog {
         self.exec
             .main_agent_event_log(&self.main_agent_id, &self.id)
@@ -967,7 +967,7 @@ impl Session {
         cm.lock().await.window_messages()
     }
 
-    /// 主 agent 当前配置快照（session.get 恢复用）：与日志里最后一条 Meta 一致，
+    /// 主 agent 当前配置快照（session.get 恢复用）：与 agents.config 一致，
     /// 让客户端恢复会话后知道「这个会话在用什么模型」而不是全局默认
     pub async fn config(&self) -> wem_protocol::session::AgentConfig {
         self.runtime().lock().await.config.clone()
@@ -1056,28 +1056,40 @@ impl Session {
                 return Err(format!("模型 '{requested}' 未注册（无对应 provider 端点）"));
             }
         }
-        let new_config = {
+        let (old_config, new_config) = {
             let mut rt = runtime.lock().await;
+            let old_config = rt.config.clone();
             rt.config.model = model;
-            rt.config.clone()
+            (old_config, rt.config.clone())
         };
-        // 配置变更入流：恢复取流里最后一条 Meta，运行期修改重启后不丢
-        self.agent_event_log()
-            .append(&HistoryEvent::AgentConfigUpdated { config: new_config })?;
+        if let Err(error) = self.persist_main_config(&new_config) {
+            runtime.lock().await.config = old_config;
+            return Err(error);
+        }
         Ok(())
     }
 
     /// 会话级思考档位（变更入流，重启后保持）
     pub async fn set_thinking(&self, thinking: Option<String>) -> Result<(), String> {
         let runtime = self.runtime();
-        let new_config = {
+        let (old_config, new_config) = {
             let mut rt = runtime.lock().await;
+            let old_config = rt.config.clone();
             rt.config.thinking = thinking;
-            rt.config.clone()
+            (old_config, rt.config.clone())
         };
-        self.agent_event_log()
-            .append(&HistoryEvent::AgentConfigUpdated { config: new_config })?;
+        if let Err(error) = self.persist_main_config(&new_config) {
+            runtime.lock().await.config = old_config;
+            return Err(error);
+        }
         Ok(())
+    }
+
+    fn persist_main_config(&self, config: &AgentConfig) -> Result<(), String> {
+        let Some(db) = self.exec.db.as_ref() else {
+            return Ok(());
+        };
+        crate::repo::agent_repo::set_config(db, &self.main_agent_id, config)
     }
 
     // ─── 子 agent 池（出生 / 生命周期 / 通信 / 休眠 / 唤醒）──
@@ -1145,18 +1157,6 @@ impl Session {
                 .await,
         ));
 
-        // 子 agent 流的 Meta 事件（config 入流：唤醒时从流恢复 config，
-        // 与主 agent 同一套机制）+ 任务指令（唤醒时上下文从流重放，
-        // 只进内存的话休眠一轮任务就丢了）
-        let sub_history = self.exec.agent_event_log(&agent_id);
-        sub_history.append(&HistoryEvent::AgentDefined {
-            workspace: self.workspace.clone(),
-            parent: Some(self.main_agent_id.clone()),
-            name: name.clone(),
-            config,
-        })?;
-        sub_history.append(&HistoryEvent::message(Message::user(task.to_string())))?;
-
         // 登记：成员表 + agents 表
         let summary = crate::util::truncate_chars(task.trim(), 80);
         if let Some(db) = self.exec.db.as_ref() {
@@ -1164,12 +1164,17 @@ impl Session {
                 db,
                 &agent_id,
                 &self.id,
-                MAIN_ACTOR,
                 &name,
                 &summary,
+                &config,
                 &crate::util::now_iso(),
-            );
+            )?;
         }
+
+        // 当前状态就位后，任务消息才进入对话日志。
+        let sub_history = self.exec.agent_event_log(&agent_id);
+        sub_history.append(&HistoryEvent::message(Message::user(task.to_string())))?;
+
         self.sub_agents.insert(
             agent_id.clone(),
             AgentEntry {
@@ -1419,13 +1424,7 @@ impl Session {
         }
         drop(entry);
         if let Some(db) = self.exec.db.as_ref() {
-            crate::repo::agent_repo::release_agent(
-                db,
-                &agent_id,
-                &HistoryEvent::AgentReleased {
-                    summary: summary.clone(),
-                },
-            )?;
+            crate::repo::agent_repo::release_agent(db, &agent_id, &summary)?;
         }
         self.sub_agents.remove(&agent_id);
         self.exec.tools.task_registry().settle(
@@ -1469,30 +1468,24 @@ impl Session {
         let restored = AgentRuntime::from_checkpoint(cp.clone(), self.session_cancel.clone(), deps);
         let runtime = Arc::new(Mutex::new(restored));
 
-        // fork 出生的 config 与继承的全部上下文都要入流（唤醒时从流重放，
-        // 与 spawn 出生同构）：只进内存的话，休眠一轮继承的对话就全丢了
-        let sub_history = self.exec.agent_event_log(&agent_id);
-        sub_history.append(&HistoryEvent::AgentDefined {
-            workspace: self.workspace.clone(),
-            parent: Some(self.main_agent_id.clone()),
-            name: String::new(),
-            config: cp.config,
-        })?;
-        for msg in &cp.context {
-            sub_history.append(&HistoryEvent::message(msg.clone()))?;
-        }
-        // 登记 + 注册
+        // 先登记当前状态，再把继承的对话写入日志。
         if let Some(db) = self.exec.db.as_ref() {
             crate::repo::agent_repo::insert_running(
                 db,
                 &agent_id,
                 &self.id,
-                MAIN_ACTOR,
                 "",
                 "fork 自主 agent",
+                &cp.config,
                 &crate::util::now_iso(),
-            );
+            )?;
         }
+        let sub_history = self.exec.agent_event_log(&agent_id);
+        for msg in &cp.context {
+            sub_history.append(&HistoryEvent::message(msg.clone()))?;
+        }
+
+        // 注册内存成员与外部观察入口。
         self.sub_agents.insert(
             agent_id.clone(),
             AgentEntry {
@@ -1542,7 +1535,7 @@ impl Session {
     }
 
     /// 空闲休眠扫描（单个会话）：Idle 且超过 timeout → 真休眠（销毁 runtime，
-    /// 释放内存）。状态在 session_events 流（键 = agent_id），唤醒时
+    /// 释放内存）。配置在 agents，对话在 agent_event_logs，唤醒时
     /// 从流重放。由 watchers 的定时循环调用
     pub async fn hibernate_idle_sub_agents(&self, timeout: std::time::Duration) {
         // 两段式：先在迭代里筛出候选（迭代持有的读锁未释放时对同一分片
@@ -1664,14 +1657,16 @@ impl Session {
                 )
                 .await?;
             }
-            // 休眠：唤醒——从流重建 runtime（Meta 恢复配置 + 派生恢复窗口），
+            // 休眠：唤醒——从 agents 恢复配置、重放对话日志恢复窗口，
             // 再走统一入口；指令经投递写日志，不由这里预写
             AgentLifecycle::Hibernated => {
                 let history = self.exec.agent_event_log(&agent_id);
-                let config = history
-                    .last_definition()?
-                    .map(|(_, cfg)| cfg)
-                    .ok_or_else(|| "无 DB 或流无 AgentDefined".to_string())?;
+                let config = self
+                    .exec
+                    .db
+                    .as_ref()
+                    .and_then(|db| crate::repo::agent_repo::get_config(db, &agent_id))
+                    .ok_or_else(|| format!("子 Agent {agent_id} 缺少当前配置"))?;
                 let viewed = history.derive_messages()?;
                 let runtime = Arc::new(Mutex::new(
                     self.build_sub_runtime(agent_id.clone(), config, viewed)

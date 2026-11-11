@@ -1,15 +1,12 @@
 //! Session 数据访问层
 //!
-//! Agent 行为日志（agent_event_logs）是唯一真相：本模块负责事件的追加、
-//! 消息视图的折叠派生、索引行（sessions）维护与崩溃修复。
+//! 对话日志（agent_event_logs）与待处理输入（agent_inputs）的数据访问层。
 //! 老的 agent_sessions/agent_messages 全量重写模式已随 Session 模型退役。
 
 use rusqlite::{Connection, params};
 
 use wem_protocol::message::{ContentBlock, Message};
-use wem_protocol::session::{
-    AgentConfig, MessageSource, RewindPoint, RewindPointKind, SessionSummary,
-};
+use wem_protocol::session::{MessageSource, RewindPoint, RewindPointKind, SessionSummary};
 
 use crate::agent::sessions::events::HistoryEvent;
 
@@ -23,63 +20,21 @@ pub struct EventRow {
 
 // ─── 物化（首条用户消息时落盘）─────────────────────────────────
 
-/// 物化会话：建 sessions 索引行（会话列表从此可见）。
-/// 配置不在这里写——出生 Meta 在建会话时已入流，这里从流里读最后一条
-/// Meta 拿 workspace 与配置（含出生后、首条消息前的修改）。
-/// 此前 create 只存在于内存；流里有 Meta 但没聊过的会话不进列表（列表
-/// 读索引行），惰性语义不变
+/// 物化会话：从 Agent 当前配置取 workspace，建立列表索引行。
 pub fn materialize(
     conn: &Connection,
     agent_id: &str,
     session_id: &str,
     now: &str,
 ) -> Result<(), rusqlite::Error> {
-    let (workspace, _config) = match last_definition(conn, agent_id) {
-        Some((ws, cfg)) => (ws, cfg),
-        None => (None, AgentConfig::default()),
-    };
+    let config = crate::repo::agent_repo::get_config_conn(conn, agent_id).unwrap_or_default();
+    let workspace = crate::agent::sessions::session::Session::derive_workspace(&config);
     conn.execute(
         "INSERT INTO sessions (id, workspace, title, message_count, created_at, updated_at)
          VALUES (?1, ?2, '', 0, ?3, ?3)",
         params![session_id, workspace.as_deref().unwrap_or(""), now],
     )?;
     Ok(())
-}
-
-/// 读流里最后一条 Meta（workspace + 主 agent 配置）。
-/// 配置的持久真相在流的 Meta 事件里：出生写第一条、改配置追加，
-/// 恢复 / 唤醒 / 物化都取最后一个——主会话与子 agent 同一套机制
-pub fn last_definition(conn: &Connection, agent_id: &str) -> Option<(Option<String>, AgentConfig)> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT payload FROM agent_event_logs
-              WHERE agent_id = ?1
-                AND type IN ('agent_defined', 'session_meta', 'agent_config_updated')
-              ORDER BY seq",
-        )
-        .ok()?;
-    let payloads = stmt
-        .query_map(params![agent_id], |row| row.get::<_, String>(0))
-        .ok()?
-        .flatten()
-        .collect::<Vec<_>>();
-    let mut result = None;
-    for payload in payloads {
-        match serde_json::from_str::<HistoryEvent>(&payload).ok()? {
-            HistoryEvent::AgentDefined {
-                workspace, config, ..
-            } => {
-                result = Some((workspace, config));
-            }
-            HistoryEvent::AgentConfigUpdated { config } => {
-                if let Some((workspace, _)) = result {
-                    result = Some((workspace, config));
-                }
-            }
-            _ => {}
-        }
-    }
-    result
 }
 
 // ─── 事件追加（唯一写入路径）───────────────────────────────────
@@ -92,6 +47,34 @@ pub fn append(
     event: &HistoryEvent,
     now: &str,
 ) -> Result<i64, rusqlite::Error> {
+    match event {
+        HistoryEvent::InputEnqueued {
+            id,
+            delivery,
+            message,
+        } => {
+            let delivery = serde_json::to_string(delivery).unwrap_or_default();
+            let message = serde_json::to_string(message).unwrap_or_else(|_| "{}".into());
+            conn.execute(
+                "INSERT INTO agent_inputs (id, agent_id, delivery, message, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET
+                    agent_id = excluded.agent_id,
+                    delivery = excluded.delivery,
+                    message = excluded.message",
+                params![id, agent_id, delivery, message, now],
+            )?;
+            return Ok(0);
+        }
+        HistoryEvent::InputClaimed { ids } => {
+            for id in ids {
+                conn.execute("DELETE FROM agent_inputs WHERE id = ?1", [id])?;
+            }
+            return Ok(0);
+        }
+        _ => {}
+    }
+
     let payload = serde_json::to_string(event).unwrap_or_else(|_| "{}".into());
     let tx = conn.unchecked_transaction()?;
     let seq: i64 = tx.query_row(
@@ -112,8 +95,9 @@ pub fn append(
             && let HistoryEvent::MessageAppended { message, .. } = event
             && message.source == MessageSource::User
         {
-            let (workspace, _) =
-                last_definition(&tx, agent_id).unwrap_or((None, AgentConfig::default()));
+            let config =
+                crate::repo::agent_repo::get_config_conn(&tx, agent_id).unwrap_or_default();
+            let workspace = crate::agent::sessions::session::Session::derive_workspace(&config);
             tx.execute(
                 "INSERT INTO sessions (id, workspace, title, message_count, created_at, updated_at)
                  VALUES (?1, ?2, ?3, 1, ?4, ?4)",
@@ -247,34 +231,35 @@ pub fn max_seq(conn: &Connection, session_id: &str) -> Option<i64> {
     .flatten()
 }
 
-/// 未消费的排队输入（崩溃恢复重投用）：按 seq 重放 input_enqueued / input_claimed
-/// 对账，未销账的条目按入队序返回。它们从未被处理过——重投为普通用户消息是安全的
+/// 未消费的排队输入（崩溃恢复重投用）。
 pub fn pending_queued_inputs(conn: &Connection, session_id: &str) -> Vec<(String, Message)> {
     let mut stmt = match conn.prepare(
-        "SELECT payload FROM agent_event_logs WHERE agent_id = ?1 AND type IN ('input_enqueued', 'input_claimed') ORDER BY seq",
+        "SELECT id, message FROM agent_inputs
+          WHERE agent_id = ?1 ORDER BY rowid",
     ) {
         Ok(s) => s,
-        Err(e) => { tracing::warn!("排队输入读取失败: {e}"); return Vec::new(); }
-    };
-    let rows = stmt.query_map(params![session_id], |row| row.get::<_, String>(0));
-    let datas = match rows {
-        Ok(r) => r.flatten().collect::<Vec<_>>(),
         Err(e) => {
             tracing::warn!("排队输入读取失败: {e}");
             return Vec::new();
         }
     };
-    let mut pending: Vec<(String, Message)> = Vec::new();
-    for d in datas {
-        match serde_json::from_str::<HistoryEvent>(&d) {
-            Ok(HistoryEvent::InputEnqueued { id, message, .. }) => pending.push((id, message)),
-            Ok(HistoryEvent::InputClaimed { ids }) => {
-                pending.retain(|(id, _)| !ids.contains(id));
-            }
-            _ => {}
+    let rows = stmt.query_map(params![session_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    });
+    let rows = match rows {
+        Ok(rows) => rows.flatten().collect::<Vec<_>>(),
+        Err(e) => {
+            tracing::warn!("排队输入读取失败: {e}");
+            return Vec::new();
         }
-    }
-    pending
+    };
+    rows.into_iter()
+        .filter_map(|(id, message)| {
+            serde_json::from_str::<Message>(&message)
+                .ok()
+                .map(|message| (id, message))
+        })
+        .collect()
 }
 
 /// 读消息事件（展示用：只取 Message 事件，按 seq 升序分页）。offset 从 0 起。
@@ -595,9 +580,15 @@ pub fn delete_agent_log(conn: &Connection, agent_id: &str) -> Result<(), rusqlit
     Ok(())
 }
 
+pub fn delete_agent_inputs(conn: &Connection, agent_id: &str) -> Result<(), rusqlite::Error> {
+    conn.execute("DELETE FROM agent_inputs WHERE agent_id = ?1", [agent_id])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wem_protocol::session::AgentConfig;
 
     /// 清空边界：恢复会话时只重放清空之后的消息（/clear 的持久一半）。
     /// 只清内存不落边界，会让「界面空了、恢复后又全回来」
@@ -643,6 +634,10 @@ mod tests {
         };
         append(&conn, "s1", Some("s1"), &queued("q1", "hello"), "t").unwrap();
         append(&conn, "s1", Some("s1"), &queued("q2", "world"), "t").unwrap();
+        assert!(
+            load_events(&conn, "s1").unwrap().is_empty(),
+            "待处理输入属于输入账本，不属于对话日志"
+        );
 
         let pending = pending_queued_inputs(&conn, "s1");
         assert_eq!(pending.len(), 2);
@@ -663,32 +658,20 @@ mod tests {
         let pending = pending_queued_inputs(&conn, "s1");
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].0, "q2");
+        assert!(load_events(&conn, "s1").unwrap().is_empty());
     }
 
-    /// 物化从 Meta 读 workspace 与配置（回归：查询侧曾硬编码 'meta'，
-    /// 与写入侧的 'session_meta' 漂移——workspace 永远物化成空串、
-    /// 恢复读配置永远回落默认）
+    /// 物化从 Agent 当前配置读取 workspace。
     #[test]
-    fn materialize_reads_workspace_and_config_from_meta() {
+    fn materialize_reads_workspace_and_config_from_agent_state() {
         let db = crate::repo::init_memory_db();
-        let conn = crate::repo::init::lock_db(&db);
         let cfg = AgentConfig {
             model: "m1".into(),
+            working_dir: "L:\\proj".into(),
             ..Default::default()
         };
-        append(
-            &conn,
-            "room-1",
-            Some("room-1"),
-            &HistoryEvent::AgentDefined {
-                workspace: Some("L:\\proj".into()),
-                parent: None,
-                name: "main".into(),
-                config: cfg,
-            },
-            "t0",
-        )
-        .unwrap();
+        crate::repo::agent_repo::insert_main(&db, "room-1", "room-1", &cfg).unwrap();
+        let conn = crate::repo::init::lock_db(&db);
         materialize(&conn, "room-1", "room-1", "t1").unwrap();
         let ws: String = conn
             .query_row(
@@ -697,11 +680,9 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(ws, "L:\\proj", "物化的 workspace 来自 Meta 事件");
+        assert_eq!(ws, "L:\\proj", "物化的 workspace 来自 Agent 当前配置");
 
-        // 恢复路径同源：last_meta 读回 workspace 与完整配置
-        let (ws2, cfg2) = last_definition(&conn, "room-1").expect("定义应可读回");
-        assert_eq!(ws2.as_deref(), Some("L:\\proj"));
+        let cfg2 = crate::repo::agent_repo::get_config_conn(&conn, "room-1").unwrap();
         assert_eq!(cfg2.model, "m1");
     }
 

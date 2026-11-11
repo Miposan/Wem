@@ -8,7 +8,7 @@
 pub mod agent_repo;
 pub mod background_repo;
 pub(crate) mod init;
-pub mod session_repo;
 mod schema;
+pub mod session_repo;
 
 pub use init::{Db, init_db, init_memory_db, lock_db};

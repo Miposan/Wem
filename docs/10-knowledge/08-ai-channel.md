@@ -95,7 +95,7 @@ agent: update_block(锚点, content="flowchart TD\n  旧表-->新表\n  新表--
 
 **写 markdown 的捷径**——document_insert_block 带 markdown 参数时，内核用与导入同一份的解析器把文本编译成块序列再落库（「AI 写了一段带列表和代码的内容」落库是 list 族 + code_block，不是一个巨型 paragraph）。粘贴、导入、AI 写作共用一个解析器，行为永远一致。
 
-**读被引块**——投影里看到 ((h2026… "实验设计"))，document_get_block 取该块全文；要看它所在文档的完整结构，document_read 那篇。引用图的一跳遍历靠这两个工具组合，不需要专门的图查询接口。
+**读被引块**——投影里看到 [[实验设计#变量控制]]，document_get_block 取解析目标的块全文；要看它所在文档的完整结构，document_read 那篇。引用图的一跳遍历靠这两个工具组合，不需要专门的图查询接口。
 
 ## 四、权限与节奏
 
@@ -143,9 +143,9 @@ agent document_read（读到最新内容——共视）→ insert_block(list, ma
 ```
 维护场景：agent 巡检发现 refs 反连接有失效行
 1. agent 查维护面板数据（或人转述）→ 定位失效引用块 b77
-2. agent document_read(b77 所在文档) → 投影里 ((旧id "锚文本")) 已失效
+2. agent document_read(b77 所在文档) → 投影里 [[实验设计]] 显示失效
 3. agent 搜索替代目标（blocks.search）→ 拿到新块 id
-4. agent document_update_block(b77, content=改引用为 ((新id "锚文本")))
+4. agent document_update_block(b77, content=改引用为指向新文档的 [[新实验设计]])
    → refs 差集维护自动完成，反链面板即时更新
 ```
 

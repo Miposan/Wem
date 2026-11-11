@@ -126,17 +126,19 @@ CREATE INDEX idx_kattrs_name_value ON knowledge_attributes(name, value);
 
 从块的 properties JSON 拆 custom- 前缀键值写入（name 不带 custom- 前缀，查询面干净）。维护点：Update 的属性差集（先删该块全部行再回插，一行块的属性行数是个位数，先删后插最简）。消费：「按属性找块」（blocks.by_attribute RPC，第二期）。
 
-**knowledge_refs**：
+**knowledge_refs**（名字引用的快照 + 解析结果，语义在引用与搜索）:
 
 ```
 CREATE TABLE knowledge_refs (
-    block_id    TEXT NOT NULL,      -- 引用方
-    doc_id      TEXT NOT NULL,
-    def_block_id TEXT NOT NULL,     -- 被引用方
-    def_doc_id  TEXT NOT NULL,
-    anchor      TEXT NOT NULL DEFAULT '',
-    ref_type    TEXT NOT NULL DEFAULT 'block',   -- block | doc
-    PRIMARY KEY (block_id, def_block_id, ref_type)
+    block_id     TEXT NOT NULL,     -- 引用方
+    doc_id       TEXT NOT NULL,
+    ref_text     TEXT NOT NULL,     -- 名字快照（写入时的原始 [[...]] 串）
+    display      TEXT NOT NULL DEFAULT '',  -- 显示文字（| 后面那段）
+    def_doc_id   TEXT,              -- 解析结果：目标文档（解析失败为 NULL）
+    def_block_id TEXT,              -- 解析结果：目标块（文档级引用为 NULL）
+    ambiguous    INTEGER NOT NULL DEFAULT 0, -- 重名消歧标记（维护面板用）
+    ref_type     TEXT NOT NULL DEFAULT 'block',  -- block | doc
+    PRIMARY KEY (block_id, ref_text)
 );
 CREATE INDEX idx_krefs_def ON knowledge_refs(def_block_id);
 ```

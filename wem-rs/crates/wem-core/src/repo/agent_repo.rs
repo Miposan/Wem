@@ -7,8 +7,8 @@
 
 use rusqlite::params;
 
-use crate::agent::sessions::events::HistoryEvent;
 use crate::repo::Db;
+use wem_protocol::session::AgentConfig;
 
 /// 登记行（读出形态）
 #[derive(Debug, Clone)]
@@ -16,6 +16,7 @@ pub struct AgentRow {
     pub id: String,
     pub origin_session: String,
     pub parent: String,
+    pub kind: String,
     pub name: String,
     pub summary: String,
     pub status: String,
@@ -31,63 +32,126 @@ pub fn insert_running(
     db: &Db,
     id: &str,
     origin_session: &str,
-    parent: &str,
     name: &str,
     summary: &str,
+    config: &AgentConfig,
     started_at: &str,
-) {
+) -> Result<(), String> {
     let conn = crate::repo::init::lock_db(db);
-    let sql = "INSERT INTO agents (id, origin_session, parent, name, summary, status, started_at)
-               VALUES (?1, ?2, ?3, ?4, ?5, 'running', ?6)
-               ON CONFLICT(id) DO NOTHING";
-    if let Err(e) = conn.execute(
+    let config = serde_json::to_string(config).map_err(|e| e.to_string())?;
+    let parent = format!("main-{origin_session}");
+    let sql = "INSERT INTO agents (
+                   id, origin_session, parent, kind, name, summary, status,
+                   config, started_at, updated_at
+               ) VALUES (?1, ?2, ?3, 'sub', ?4, ?5, 'running', ?6, ?7, ?7)
+               ON CONFLICT(id) DO UPDATE SET
+                   status = excluded.status,
+                   config = excluded.config,
+                   updated_at = excluded.updated_at";
+    conn.execute(
         sql,
-        params![id, origin_session, parent, name, summary, started_at],
-    ) {
-        tracing::warn!("子 agent 登记失败: {e}");
+        params![
+            id,
+            origin_session,
+            parent,
+            name,
+            summary,
+            config,
+            started_at
+        ],
+    )
+    .map_err(|e| format!("子 agent 登记失败: {e}"))?;
+    Ok(())
+}
+
+pub fn insert_main(
+    db: &Db,
+    id: &str,
+    session_id: &str,
+    config: &AgentConfig,
+) -> Result<(), String> {
+    let conn = crate::repo::init::lock_db(db);
+    let config = serde_json::to_string(config).map_err(|e| e.to_string())?;
+    let now = crate::util::now_iso();
+    conn.execute(
+        "INSERT INTO agents (
+            id, origin_session, parent, kind, name, summary, status,
+            config, started_at, updated_at
+         ) VALUES (?1, ?2, '', 'main', 'main', '', 'idle', ?3, ?4, ?4)
+         ON CONFLICT(id) DO UPDATE SET
+            origin_session = excluded.origin_session,
+            kind = 'main',
+            config = excluded.config,
+            updated_at = excluded.updated_at",
+        params![id, session_id, config, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn set_config(db: &Db, id: &str, config: &AgentConfig) -> Result<(), String> {
+    let conn = crate::repo::init::lock_db(db);
+    let config = serde_json::to_string(config).map_err(|e| e.to_string())?;
+    let changed = conn
+        .execute(
+            "UPDATE agents SET config = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, config, crate::util::now_iso()],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("Agent {id} 不在当前状态表"));
     }
+    Ok(())
+}
+
+pub fn get_config(db: &Db, id: &str) -> Option<AgentConfig> {
+    let conn = crate::repo::init::lock_db(db);
+    get_config_conn(&conn, id)
+}
+
+pub fn get_config_conn(conn: &rusqlite::Connection, id: &str) -> Option<AgentConfig> {
+    let config = conn
+        .query_row("SELECT config FROM agents WHERE id = ?1", [id], |row| {
+            row.get::<_, String>(0)
+        })
+        .ok()?;
+    serde_json::from_str(&config).ok()
+}
+
+pub fn exists_conn(conn: &rusqlite::Connection, id: &str) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agents WHERE id = ?1)",
+        [id],
+        |row| row.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
 }
 
 /// 更新运行态（idle / hibernated / running 等；池语义下状态是持续的，非终态）。
 /// outcome_summary 记最近一轮的结果尾部
 pub fn update_status(db: &Db, id: &str, status: &str, outcome_summary: &str) {
     let conn = crate::repo::init::lock_db(db);
-    let sql = "UPDATE agents SET status = ?2, outcome_summary = ?3 WHERE id = ?1";
-    if let Err(e) = conn.execute(sql, params![id, status, outcome_summary]) {
+    let sql = "UPDATE agents SET status = ?2, outcome_summary = ?3, updated_at = ?4 WHERE id = ?1";
+    if let Err(e) = conn.execute(
+        sql,
+        params![id, status, outcome_summary, crate::util::now_iso()],
+    ) {
         tracing::warn!("子 agent 状态更新失败: {e}");
     }
 }
 
-/// 删除单个子 agent 的登记（执行流在 session_events，随会话流一并清理）
-pub fn delete_agent(db: &Db, id: &str) {
+/// 释放子 Agent：只更新当前状态，不写对话日志。日志保留为归档。
+pub fn release_agent(db: &Db, id: &str, summary: &str) -> Result<(), String> {
     let conn = crate::repo::init::lock_db(db);
-    if let Err(e) = conn.execute("DELETE FROM agents WHERE id = ?1", params![id]) {
-        tracing::warn!("删除子 agent 登记失败: {e}");
-    }
-}
-
-/// 释放子 Agent：追加 AgentReleased 事实，并把登记行转为 released。
-/// 两步在同一个事务里完成；日志保留为归档。
-pub fn release_agent(db: &Db, id: &str, event: &HistoryEvent) -> Result<(), String> {
-    let conn = crate::repo::init::lock_db(db);
-    let payload = serde_json::to_string(event).map_err(|e| e.to_string())?;
-    let summary = match event {
-        HistoryEvent::AgentReleased { summary } => summary.as_str(),
-        _ => "released",
-    };
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| format!("释放子 agent 开启事务失败: {e}"))?;
-    tx.execute(
-        "INSERT INTO agent_event_logs (agent_id, seq, type, payload, created_at)
-         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4
-           FROM agent_event_logs WHERE agent_id = ?1",
-        params![id, event.type_name(), payload, crate::util::now_iso()],
-    )
-    .map_err(|e| format!("写入子 agent 释放事实失败: {e}"))?;
+    tx.execute("DELETE FROM agent_inputs WHERE agent_id = ?1", [id])
+        .map_err(|e| format!("清理子 agent 待处理输入失败: {e}"))?;
     tx.execute(
         "UPDATE agents
             SET status = 'released', settled_at = ?2,
+                updated_at = ?2,
                 outcome_summary = CASE WHEN outcome_summary IS NULL OR outcome_summary = ''
                                        THEN ?3 ELSE outcome_summary END
           WHERE id = ?1 AND status != 'released'",
@@ -95,14 +159,15 @@ pub fn release_agent(db: &Db, id: &str, event: &HistoryEvent) -> Result<(), Stri
     )
     .map_err(|e| format!("更新子 agent 释放状态失败: {e}"))?;
     tx.commit()
-        .map_err(|e| format!("提交子 agent 释放事务失败: {e}"))
+        .map_err(|e| format!("提交子 agent 释放事务失败: {e}"))?;
+    Ok(())
 }
 
 /// 按会话查登记行（agent_log / list_agents / roster 用），启动时间倒序
 pub fn list_by_session(db: &Db, session_id: &str) -> Vec<AgentRow> {
     let conn = crate::repo::init::lock_db(db);
     let mut stmt = match conn.prepare(
-        "SELECT id, origin_session, parent, name, summary, status, outcome_summary, started_at, settled_at
+        "SELECT id, origin_session, parent, kind, name, summary, status, outcome_summary, started_at, settled_at
          FROM agents WHERE origin_session = ?1 ORDER BY started_at DESC",
     ) {
         Ok(s) => s,
@@ -120,7 +185,7 @@ pub fn get(db: &Db, id: &str) -> Option<AgentRow> {
     let conn = crate::repo::init::lock_db(db);
     let mut stmt = conn
         .prepare(
-            "SELECT id, origin_session, parent, name, summary, status, outcome_summary, started_at, settled_at
+            "SELECT id, origin_session, parent, kind, name, summary, status, outcome_summary, started_at, settled_at
              FROM agents WHERE id = ?1",
         )
         .ok()?;
@@ -135,12 +200,13 @@ fn map_agent_row(row: &rusqlite::Row) -> rusqlite::Result<AgentRow> {
         id: row.get(0)?,
         origin_session: row.get(1)?,
         parent: row.get(2)?,
-        name: row.get(3)?,
-        summary: row.get(4)?,
-        status: row.get(5)?,
-        outcome_summary: row.get(6)?,
-        started_at: row.get(7)?,
-        settled_at: row.get(8)?,
+        kind: row.get(3)?,
+        name: row.get(4)?,
+        summary: row.get(5)?,
+        status: row.get(6)?,
+        outcome_summary: row.get(7)?,
+        started_at: row.get(8)?,
+        settled_at: row.get(9)?,
     })
 }
 
@@ -149,8 +215,9 @@ pub fn recover_interrupted(db: &Db) -> usize {
     let conn = crate::repo::init::lock_db(db);
     let now = crate::util::now_iso();
     match conn.execute(
-        "UPDATE agents SET status = 'interrupted', outcome_summary = 'daemon 重启', settled_at = ?1
-         WHERE status = 'running'",
+        "UPDATE agents SET status = 'interrupted', outcome_summary = 'daemon 重启',
+                           settled_at = ?1, updated_at = ?1
+         WHERE kind = 'sub' AND status = 'running'",
         params![now],
     ) {
         Ok(n) => n,
@@ -186,9 +253,10 @@ mod tests {
     #[test]
     fn insert_settle_list_roundtrip() {
         let db = mem_db();
-        insert_running(&db, "a1", "s1", "main", "依赖调研", "调研依赖", "10:00:00");
-        insert_running(&db, "a2", "s1", "main", "", "整理文档", "10:01:00");
-        insert_running(&db, "a3", "s2", "main", "", "别的会话", "10:02:00");
+        let config = AgentConfig::default();
+        insert_running(&db, "a1", "s1", "依赖调研", "调研依赖", &config, "10:00:00").unwrap();
+        insert_running(&db, "a2", "s1", "", "整理文档", &config, "10:01:00").unwrap();
+        insert_running(&db, "a3", "s2", "", "别的会话", &config, "10:02:00").unwrap();
 
         update_status(&db, "a1", "idle", "找到了 3 个候选库");
 
@@ -208,8 +276,9 @@ mod tests {
     #[test]
     fn recover_marks_running_interrupted() {
         let db = mem_db();
-        insert_running(&db, "a1", "s1", "main", "", "跑着", "10:00:00");
-        insert_running(&db, "a2", "s1", "main", "", "干完", "10:00:30");
+        let config = AgentConfig::default();
+        insert_running(&db, "a1", "s1", "", "跑着", &config, "10:00:00").unwrap();
+        insert_running(&db, "a2", "s1", "", "干完", &config, "10:00:30").unwrap();
         update_status(&db, "a2", "idle", "ok");
 
         assert_eq!(recover_interrupted(&db), 1);
@@ -222,18 +291,44 @@ mod tests {
     }
 
     #[test]
+    fn main_and_sub_store_current_config_in_same_registry() {
+        let db = mem_db();
+        let main_config = AgentConfig {
+            model: "main-model".into(),
+            ..Default::default()
+        };
+        let sub_config = AgentConfig {
+            model: "sub-model".into(),
+            ..Default::default()
+        };
+        insert_main(&db, "main-s1", "s1", &main_config).unwrap();
+        insert_running(&db, "sub-1", "s1", "sub", "任务", &sub_config, "10:00:00").unwrap();
+
+        assert_eq!(get_config(&db, "main-s1").unwrap().model, "main-model");
+        assert_eq!(get_config(&db, "sub-1").unwrap().model, "sub-model");
+    }
+
+    #[test]
     fn release_keeps_agent_log_as_archive() {
         let db = mem_db();
-        insert_running(&db, "a1", "s1", "main", "", "调查依赖", "10:00:00");
-
-        release_agent(
+        insert_running(
             &db,
             "a1",
-            &crate::agent::sessions::events::HistoryEvent::AgentReleased {
-                summary: "调查完成".to_string(),
-            },
+            "s1",
+            "",
+            "调查依赖",
+            &AgentConfig::default(),
+            "10:00:00",
         )
         .unwrap();
+
+        crate::agent::sessions::agent_event_log::AgentEventLog::new("a1".into(), Some(db.clone()))
+            .append(&crate::agent::sessions::events::HistoryEvent::message(
+                wem_protocol::message::Message::user("调查过程"),
+            ))
+            .unwrap();
+
+        release_agent(&db, "a1", "调查完成").unwrap();
 
         let row = get(&db, "a1").unwrap();
         assert_eq!(row.status, "released");
@@ -241,10 +336,10 @@ mod tests {
 
         let events =
             crate::repo::session_repo::tail_events(&crate::repo::init::lock_db(&db), "a1", 10);
+        assert_eq!(events.len(), 1, "释放不能删除已有对话记录");
         assert!(matches!(
-            events.as_slice(),
-            [crate::agent::sessions::events::HistoryEvent::AgentReleased { summary }]
-                if summary == "调查完成"
+            events[0],
+            crate::agent::sessions::events::HistoryEvent::MessageAppended { .. }
         ));
     }
 }

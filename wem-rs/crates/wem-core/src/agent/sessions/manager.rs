@@ -8,7 +8,7 @@
 //!
 //! 会话自己的事 Session 答（session.rs）；监听循环在 watchers.rs（独立函数）、
 //! 工具回调路由在 control.rs。设计要点：
-//! - 创建写元信息：create_session 写 session_meta；列表索引行等首条用户消息才物化
+//! - 创建写入 agents 当前状态；列表索引行等首条用户消息才物化
 //! - 冷启动：daemon 重启后不预装载任何会话；load_session 按需从事件日志派生
 //! - 崩溃中断：轮次边界不写日志，按消息序列尾部推断
 
@@ -23,7 +23,7 @@ use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{AgentConfig, SessionRoster, SessionSummary, UserContext};
 
 use super::control::SessionControl;
-use super::events::{HistoryEvent, MAIN_ACTOR};
+use super::events::HistoryEvent;
 use super::exec_context::ExecContext;
 use super::session::Session;
 use super::types::{ReloadSummary, ResolvePermissionError, StartChatError, UpdateContextError};
@@ -134,7 +134,7 @@ impl SessionManager {
 
     // ─── 会话表与生命周期 ────────────────────────────────────
 
-    /// 新建会话：分配 id 并写 session_meta（配置的持久真相）；
+    /// 新建会话：分配 id，并在 agents 表写 main 当前状态与配置；
     /// 列表索引行等首条用户消息才物化。
     /// 默认成员：user + 一个主 agent（带能力配置，随事件日志持久化）
     pub fn create_session(&self, config: AgentConfig) -> String {
@@ -148,19 +148,12 @@ impl SessionManager {
             let _ = std::fs::create_dir_all(&ws);
             config.working_dir = ws;
         }
-        self.assemble_session(id.clone(), config.clone(), Vec::new());
-        // 出生配置入流（配置的持久真相是流里的 Meta：出生写第一条、
-        // 改配置追加、恢复取最后一个——与子 agent 同一套机制）。
-        // 没聊过的会话不建索引行，列表照样看不到，惰性语义不变
-        self.exec
-            .main_agent_event_log(&format!("main-{id}"), &id)
-            .append(&HistoryEvent::AgentDefined {
-                workspace: Session::derive_workspace(&config),
-                parent: None,
-                name: MAIN_ACTOR.to_string(),
-                config,
-            })
-            .expect("write main agent definition");
+        let main_agent_id = format!("main-{id}");
+        if let Some(db) = self.exec.db.as_ref() {
+            crate::repo::agent_repo::insert_main(db, &main_agent_id, &id, &config)
+                .expect("persist main agent config");
+        }
+        self.assemble_session(id.clone(), config, Vec::new());
         id
     }
 
@@ -217,7 +210,9 @@ impl SessionManager {
         // 装载；孤儿顺带补物化——重启后的 /resume 从此够得到它
         let indexed = crate::repo::session_repo::exists(&conn, id).unwrap_or(false);
         let main_agent_id = format!("main-{id}");
-        let orphan = !indexed && crate::repo::session_repo::has_events(&conn, &main_agent_id);
+        let has_config = crate::repo::agent_repo::exists_conn(&conn, &main_agent_id);
+        let orphan = !indexed
+            && (has_config || crate::repo::session_repo::has_events(&conn, &main_agent_id));
         if !indexed && !orphan {
             return false;
         }
@@ -230,7 +225,7 @@ impl SessionManager {
             );
         }
         drop(conn);
-        // 恢复 = 从表实例化：最后一条 Meta 恢复配置（无 Meta 的旧数据按默认走），
+        // 恢复 = 从表实例化：当前配置表恢复配置（无配置的旧数据按默认走），
         // 重放派生上下文（坏流按空上下文走，不阻断装载）
         let history = self.exec.main_agent_event_log(&main_agent_id, id);
         // 崩溃恢复重投（02 末节）：未消费的排队条目转正为普通用户消息——
@@ -258,11 +253,11 @@ impl SessionManager {
                 return false;
             }
         }
-        let config = history
-            .last_definition()
-            .ok()
-            .flatten()
-            .map(|(_, cfg)| cfg)
+        let config = self
+            .exec
+            .db
+            .as_ref()
+            .and_then(|db| crate::repo::agent_repo::get_config(db, &main_agent_id))
             .unwrap_or_default();
         let viewed = history.derive_messages().unwrap_or_default();
         self.assemble_session(id.to_string(), config, viewed);
@@ -274,7 +269,7 @@ impl SessionManager {
             if let Some(session) = session {
                 let agents_map = session.sub_agents_map();
                 for row in crate::repo::agent_repo::list_by_session(db, id) {
-                    if row.status == "released" {
+                    if row.kind != "sub" || row.status == "released" {
                         continue;
                     }
                     if agents_map.contains_key(&row.id) {
@@ -320,7 +315,7 @@ impl SessionManager {
     }
 
     /// 销毁会话：先取消全体成员的执行与后台维护任务，再卸载内存 + 删 DB。
-    /// 子 agent 的执行流（session_events 里键 = agent_id 的行）一并删——
+    /// 子 agent 的对话记录（agent_event_logs 里键 = agent_id 的行）一并删——
     /// 它们只被成员表引用，会话亡了就是无主数据
     pub fn destroy_session(&self, id: &str) -> bool {
         let main_agent_id = format!("main-{id}");
@@ -378,6 +373,9 @@ impl SessionManager {
                 crate::repo::agent_repo::delete_by_session(db, id);
                 crate::repo::background_repo::delete_by_session(db, id);
                 let conn = crate::repo::init::lock_db(db);
+                for agent_id in &agent_ids {
+                    let _ = crate::repo::session_repo::delete_agent_inputs(&conn, agent_id);
+                }
                 let _ = crate::repo::session_repo::delete_session(&conn, id);
             }
             remove_session_data_dir(id);
@@ -1165,5 +1163,28 @@ mod tests {
         assert!(mgr.unload_session(&id).await);
         assert!(mgr.load_session(&id));
         assert!(mgr.session_content(&id).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn config_update_changes_agent_state_without_writing_dialogue_log() {
+        let db = crate::repo::init_memory_db();
+        let mgr = SessionManager::with_db(
+            db.clone(),
+            wem_protocol::context::ContextPolicy::default(),
+            crate::agent::provider::ModelRegistry::empty(),
+            crate::agent::tools::ToolRegistry::new(),
+            crate::agent::hooks::HookEngine::new(Vec::new()),
+            10,
+            300,
+        );
+        let id = mgr.create_session(AgentConfig::default());
+        mgr.set_session_thinking(&id, Some("high".into()))
+            .await
+            .unwrap();
+
+        let session = mgr.get_session(&id).unwrap();
+        assert!(session.agent_event_log().tail(10).unwrap().is_empty());
+        let config = crate::repo::agent_repo::get_config(&db, &format!("main-{id}")).unwrap();
+        assert_eq!(config.thinking.as_deref(), Some("high"));
     }
 }

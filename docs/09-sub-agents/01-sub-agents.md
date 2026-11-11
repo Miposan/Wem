@@ -29,7 +29,8 @@ flowchart TB
 | ------------------- | ---------------------------------- | --------------------------------- |
 | AgentEntry          | 身份、父级、名字、生命周期         | Session 成员表 + `agents` 表    |
 | AgentRuntime        | 当前活体和运行状态                 | 内存；休眠时为空                  |
-| AgentEventLog       | 它说过什么、做过什么               | `agent_event_logs`，键为 agent id |
+| AgentEventLog       | 它的对话记录                       | `agent_event_logs`，键为 agent id |
+| AgentConfig         | 当前模型、工具策略和提示词配置     | `agents.config`                  |
 | TaskRegistry 登记行 | 外部怎么观察、读输出、停止、收通知 | 内存控制面                        |
 
 这样拆分的直接原因是：身份和事实要长期存在，运行现场只需要活着时存在。休眠销毁 `AgentRuntime`，不丢历史；再次派活时从事件流重建运行时。
@@ -187,7 +188,8 @@ release_agent   释放池位并移出活跃成员表
 
 ```text
 agents              成员登记与归档索引
-agent_event_logs    子 Agent 事件流
+agents.config       子 Agent 当前配置
+agent_event_logs    子 Agent 对话记录
 TaskRegistry        内存控制面，不单独落库
 ```
 

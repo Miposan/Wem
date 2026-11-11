@@ -6,14 +6,14 @@
 //!
 //! | 表 | 用途 |
 //! |----|------|
-//! | sessions / agent_event_logs | 会话：索引 + append-only Agent 行为日志 |
-//! | agents / background_tasks | 后台执行单元登记 |
+//! | sessions / agent_event_logs | 会话：索引 + append-only 对话日志 |
+//! | agents / background_tasks | Agent 当前状态与后台执行登记 |
 //! | knowledge_documents | 知识库文档树（Document 领域实体） |
 //! | knowledge_blocks | 文档内容块（Block，逻辑平铺存储） |
 //! | block_tree_index | 块树派生索引（可重建，非权威） |
 //! | knowledge_blocks_fts | 全文搜索虚拟表 |
 //!
-//! 会话模型：Agent 行为日志是唯一真相，消息/摘要/内存态全是投影
+//! 会话模型：对话日志只保存消息与投影边界；配置和生命周期走当前状态表
 //! 老 agent_sessions/agent_messages 已退役。
 
 // ─── PRAGMA 配置 ────────────────────────────────────────────────
@@ -52,10 +52,9 @@ pub(crate) const CREATE_SESSIONS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace);",
 ];
 
-// ─── agent_event_logs 表（行为日志本体，唯一真相，只追加）──────
+// ─── agent_event_logs 表（对话日志本体，只追加）────────────────
 
-/// 会话事件流：append-only，seq 单调递增，单 daemon 单写者（顺序即因果）。
-/// 消息/摘要/内存态全部是本表的投影；压缩以 compact_boundary 追加，不改写历史。
+/// 对话日志：append-only，seq 单调递增。只保存消息和对话投影边界。
 pub(crate) const CREATE_AGENT_EVENT_LOGS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_event_logs (
     agent_id   TEXT NOT NULL,
@@ -69,6 +68,22 @@ CREATE TABLE IF NOT EXISTS agent_event_logs (
 
 pub(crate) const CREATE_AGENT_EVENT_LOGS_INDEXES: &[&str] =
     &["CREATE INDEX IF NOT EXISTS idx_agent_event_logs_type ON agent_event_logs(agent_id, type);"];
+
+// ─── agent_inputs 表（待处理输入，非对话历史）──────────────────
+
+/// 忙时尚未进入对话的用户输入。领取后删除；对话事实另写 MessageAppended。
+pub(crate) const CREATE_AGENT_INPUTS_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_inputs (
+    id         TEXT PRIMARY KEY,
+    agent_id   TEXT NOT NULL,
+    delivery   TEXT NOT NULL,
+    message    TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"#;
+
+pub(crate) const CREATE_AGENT_INPUTS_INDEXES: &[&str] =
+    &["CREATE INDEX IF NOT EXISTS idx_agent_inputs_agent ON agent_inputs(agent_id, created_at);"];
 
 // ─── background_tasks 表（后台 bash 登记，编队登记的哑进程一类）──
 
@@ -172,21 +187,23 @@ CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_blocks_fts USING fts5(
 );
 "#;
 
-// ─── agents 表（子 agent 登记）─────────────────────────────
+// ─── agents 表（主/子 Agent 当前状态）──────────────────────
 
-/// 子 agent 登记（枚举与重启恢复）。与 background_tasks 解耦——
-/// 智能执行体与哑进程是两个概念。
-/// 重启恢复：running 行 → interrupted（执行随旧 daemon 已死）
+/// 主/子 Agent 的当前身份、配置和生命周期。执行历史走对话日志；
+/// 这里只保存最新状态。重启恢复：running 子 Agent → interrupted。
 pub(crate) const CREATE_AGENTS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS agents (
     id             TEXT PRIMARY KEY,
     origin_session TEXT NOT NULL,             -- 归属会话
-    parent         TEXT NOT NULL,             -- 启动者 agent id（恒 "main"）
+    parent         TEXT NOT NULL,             -- 启动者 agent id；main 为空串
+    kind           TEXT NOT NULL DEFAULT 'sub', -- main / sub
     name           TEXT NOT NULL DEFAULT '',  -- 主 agent 派发时给的名字（展示标签；空 = 无）
     summary        TEXT NOT NULL,             -- 任务摘要（列表展示）
-    status         TEXT NOT NULL,             -- running / idle / hibernated / interrupted（池语义：非终态）
+    status         TEXT NOT NULL,             -- active / idle / hibernated / interrupted / released
+    config         TEXT NOT NULL DEFAULT '{}',-- 当前 AgentConfig JSON
     outcome_summary TEXT,                     -- 落定摘要（结果尾部）
     started_at     TEXT NOT NULL,             -- ISO 8601
+    updated_at     TEXT NOT NULL,             -- ISO 8601
     settled_at     TEXT                       -- ISO 8601
 );
 "#;

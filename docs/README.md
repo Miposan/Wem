@@ -21,21 +21,21 @@ flowchart TB
 
 ## 这套文档怎么组织
 
-文档按**依赖方向**排，一组只用到它前面各组：读每一组时，它站的东西都已经讲过了。所以顺序是递进的，不是按重要性排的。
+文档按**阅读递进方向**排：先建立边界和对象，再看执行、上下文与落盘，最后进入工具、服务和客户端。它是阅读顺序，不严格等同于代码依赖图。
 
-最早的几组是地基：**协议**是两边的类型契约，**模型接入**是「怎么跟模型说话」，**会话**是对话的所有权边界，**上下文管理**决定这一步发给模型什么，**存储层**说明事实落在哪里。地基铺完，才进内核。
+最早的几组是地基：**协议**是两边的类型契约，**模型接入**是「怎么跟模型说话」，**会话**是对话的所有权边界，**agent 内核**执行这段对话，**上下文管理**决定每一步发给模型什么，**存储层**说明事实落在哪里。
 
 ```mermaid
 flowchart TB
     o["01 总览<br/>先知道 Wem 是什么、长什么样"] --> p["02 协议<br/>两边的契约：装什么、怎么说话"]
     p --> prov["03 模型接入<br/>怎么问模型：三家方言 → 一种事件"]
     prov --> sess["04 会话<br/>对话的所有权与生命周期"]
-    sess --> ctx["05 上下文管理<br/>这一步发给模型什么"]
-    ctx --> store["06 存储层<br/>事实怎么落盘"]
+    sess --> runtime["05 agent 内核<br/>一轮对话怎么执行"]
+    runtime --> ctx["06 上下文管理<br/>这一步发给模型什么"]
+    ctx --> store["07 存储层<br/>事实怎么落盘"]
     store --> core
     subgraph core["内核（core）"]
         direction LR
-        k["07 agent 内核"]
         t["08 工具系统"]
         sa["09 子 Agent"]
         kn["10 知识库"]
@@ -54,15 +54,15 @@ flowchart TB
 - 02 讲「契约里有什么、三端怎么跟内核说话」；
 - 03 讲怎么问模型：三家协议各自长什么样，以及我们怎么把它们收成一种事件；
 - 04 讲会话对象和历史边界；
-- 05 讲上下文怎么组装、压缩和计量；
-- 06 讲事件日志和落盘恢复；
-- 07 讲内核的核心：一轮对话怎么跑，以及它周边的失败路径和行为框架；
+- 05 讲内核的核心：一轮对话怎么跑，以及它周边的失败路径和行为框架；
+- 06 讲上下文怎么组装、压缩和计量；
+- 07 讲事件日志和落盘恢复；
 - 08 讲 Agent 能调用什么，App 与 operation 怎么组织；
 - 09 讲子 Agent 怎么出生、休眠、唤醒、通信和恢复；
 - 11 讲内核怎么变成服务；
 - 12 讲三个界面各自怎么工作。
 
-想看得更细（工具、子 Agent、知识库、存储表结构），再进 08、09、10 和 06。
+想看得更细（工具、子 Agent、知识库、存储表结构），再进 08、09、10 和 07。
 
 ## 全部文档
 
@@ -95,30 +95,30 @@ flowchart TB
 |---|---|---|
 | [04-session/01-session-design-research.md](04-session/01-session-design-research.md) | 其他 coding agent 的 session 与 agent 对象设计：Codex、Claude Code、zcode、Pi 的档案、运行现场、投影、会话树与子 agent 对比 | 调研 |
 | [04-session/02-session-model.md](04-session/02-session-model.md) | 会话的定位、对象模型、生命周期、环境与设置、历史与恢复、工具与后台对象、读侧投影 | 定稿 |
-| [04-session/03-agent-event-log.md](04-session/03-agent-event-log.md) | AgentEventLog：行为事实、事件分类、写入路径、重放读面、生命周期与外部数据边界 | 已实施 |
+| [04-session/03-agent-event-log.md](04-session/03-agent-event-log.md) | 对话日志（AgentEventLog）：只记录对话消息与投影边界，配置、生命周期和待处理输入分别存放 | 已实施 |
 | [04-session/04-rewind.md](04-session/04-rewind.md) | 对话回退：物理日志、有效历史、统一回退点、文件快照绑定、任务边界与客户端接口 | 已实施 |
 
-### 05 上下文管理
+### 05 agent 内核
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [05-context-management/01-context-manager.md](05-context-management/01-context-manager.md) | 上下文管理：AgentEventLog、ContextWindow、Step 组装管线、纯投影与冻结输入的边界，以及压缩和计量 | 定稿 |
-| [05-context-management/02-message-model.md](05-context-management/02-message-model.md) | 内部消息与上下文消息、来源清单、投影规则、消息的旅程 | 设计稿 |
+| [05-agent-runtime/01-architecture.md](05-agent-runtime/01-architecture.md) | 内核架构：核心类型怎么分、一轮对话的完整流程、取消、工具批次、消息入口与 fork | 实施蓝图 |
+| [05-agent-runtime/02-resilience.md](05-agent-runtime/02-resilience.md) | 出错时的兜底：超窗、断流、崩溃、取消盲区 | 定稿（已实施） |
+| [05-agent-runtime/03-behavior.md](05-agent-runtime/03-behavior.md) | 行为框架：准则、验证闭环、项目说明书、提问工具、请求前缀 | 定稿（已实施） |
+| [05-agent-runtime/04-pending-messages.md](05-agent-runtime/04-pending-messages.md) | 待投递的消息：忙时输入的一条队列、两档投递时机、记账与崩溃恢复 | 已实施 |
 
-### 06 存储层
-
-| 文档 | 讲什么 | 状态 |
-|---|---|---|
-| [06-storage/01-session-storage.md](06-storage/01-session-storage.md) | 会话存储：事件表、列表索引、成员与任务登记、外部 artifact、删除范围和崩溃恢复 | 已实施 |
-
-### 07 agent 内核
+### 06 上下文管理
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [07-agent-runtime/01-architecture.md](07-agent-runtime/01-architecture.md) | 内核架构：核心类型怎么分、一轮对话的完整流程、取消、工具批次、消息入口与 fork | 实施蓝图 |
-| [07-agent-runtime/02-resilience.md](07-agent-runtime/02-resilience.md) | 出错时的兜底：超窗、断流、崩溃、取消盲区 | 定稿（已实施） |
-| [07-agent-runtime/03-behavior.md](07-agent-runtime/03-behavior.md) | 行为框架：准则、验证闭环、项目说明书、提问工具、请求前缀 | 定稿（已实施） |
-| [07-agent-runtime/04-pending-messages.md](07-agent-runtime/04-pending-messages.md) | 待投递的消息：忙时输入的一条队列、两档投递时机、记账与崩溃恢复 | 已实施 |
+| [06-context-management/01-context-manager.md](06-context-management/01-context-manager.md) | 上下文管理：AgentEventLog、ContextWindow、Step 组装管线、纯投影与冻结输入的边界，以及压缩和计量 | 定稿 |
+| [06-context-management/02-message-model.md](06-context-management/02-message-model.md) | 内部消息与上下文消息、来源清单、投影规则、消息的旅程 | 设计稿 |
+
+### 07 存储层
+
+| 文档 | 讲什么 | 状态 |
+|---|---|---|
+| [07-storage/01-session-storage.md](07-storage/01-session-storage.md) | 会话存储：事件表、列表索引、成员与任务登记、外部 artifact、删除范围和崩溃恢复 | 已实施 |
 
 ### 08 工具系统
 
@@ -141,8 +141,7 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [10-knowledge/01-knowledge.md](10-knowledge/01-knowledge.md) | 知识库总览：定位、四层结构、与思源的结构分歧、架构不变量 | 设计稿 |
-| [10-knowledge/02-block-model.md](10-knowledge/02-block-model.md) | 块模型：邻接树、类型三族与源码渲染、容器规则、标题大纲、字段、位置键 | 设计稿 |
+| [10-knowledge/02-block-model.md](10-knowledge/02-block-model.md) | 块模型：邻接树、容器块与叶子块、类型参数、容器规则、标题大纲、字段、位置键 | 设计稿 |
 | [10-knowledge/03-storage.md](10-knowledge/03-storage.md) | 存储：权威表与派生表、索引与外键、schema 版本与迁移、思源反面参照 | 设计稿 |
 | [10-knowledge/04-editing.md](10-knowledge/04-editing.md) | 编辑管道：四个原子操作、容器校验、事务执行、内核撤销、事务级广播 | 设计稿 |
 | [10-knowledge/05-refs-and-search.md](10-knowledge/05-refs-and-search.md) | 引用与搜索：引用语法与解析、反链与失效、FTS 现状与分词升级、属性查询 | 设计稿 |

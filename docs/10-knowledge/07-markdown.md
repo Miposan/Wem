@@ -1,6 +1,6 @@
 # Markdown 互操作
 
-markdown 是交换格式，不是存储格式。库里存的是块树，markdown 只在两个边界出现：往外给（导出、分享、外部工具消费）和往里收（迁移存量笔记、粘贴、AI 写内容）。这一篇讲双向的映射规则、解析器的归属、以及边界上明确丢掉什么。
+markdown 是内容的基底：块模型以它为蓝本（类型集合、嵌套规则、行内语法都是 markdown 的），所以「块树 ↔ markdown」不是两个世界之间的翻译，是同一份内容的两种形态。这一篇讲两个形态怎么互转（遍历器和解析器）、解析器归谁管、以及边界上明确丢什么。
 
 ## 一、导出：块树 → markdown
 
@@ -17,6 +17,7 @@ markdown 是交换格式，不是存储格式。库里存的是块树，markdown
 | list_item（任务） | 容器序号/圆点 + 空格 + 标记 | `- [x] 已完成` |
 | blockquote | 每行 > 前缀，嵌套层层加 | `> 引用文字` |
 | callout | 引用块 + 类型标记行（GitHub alerts / Obsidian 同款约定） | `> [!WARNING]` |
+| super_block | Pandoc fenced divs 围栏 | `::: row` … `:::` |
 | code_block | 围栏，info 带 language | ` ```rust ` |
 | math_block | $$ 围栏 | `$$E=mc^2$$` |
 | diagram | 围栏，info 带 engine | ` ```mermaid ` |

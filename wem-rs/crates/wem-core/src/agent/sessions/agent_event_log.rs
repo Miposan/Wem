@@ -1,7 +1,6 @@
-//! AgentEventLog — 一个 Agent 的 append-only 行为日志。
+//! AgentEventLog — 一个 Agent 的 append-only 对话日志门面。
 
 use wem_protocol::message::Message;
-use wem_protocol::session::AgentConfig;
 
 use super::events::HistoryEvent;
 use crate::repo::Db;
@@ -107,17 +106,6 @@ impl AgentEventLog {
             .rewind_candidates()?
             .into_iter()
             .find(|candidate| candidate.point.id == point_id))
-    }
-
-    pub fn last_definition(&self) -> Result<Option<(Option<String>, AgentConfig)>, String> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(None);
-        };
-        let conn = crate::repo::init::lock_db(db);
-        Ok(crate::repo::session_repo::last_definition(
-            &conn,
-            &self.agent_id,
-        ))
     }
 
     pub fn pending_queued_inputs(&self) -> Result<Vec<(String, Message)>, String> {

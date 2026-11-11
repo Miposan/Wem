@@ -110,7 +110,7 @@ pub struct RuntimeDeps {
     pub stats: Arc<AgentStats>,
     /// 事件通道（主 agent 用会话的，子 agent 用自己新建的）
     pub event_tx: broadcast::Sender<AgentEvent>,
-    /// 落盘回调（主写 session_events，子写自己的流）
+    /// 对话日志回调（主/子都写自己的 agent_event_logs）
     pub persist_fn: PersistFn,
 }
 

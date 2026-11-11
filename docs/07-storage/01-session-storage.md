@@ -1,12 +1,13 @@
 # 会话存储与恢复
 
-会话存储分四类：Agent 行为事实、会话列表索引、控制面登记、外部 artifact。`agent_event_logs` 是行为事实；其余数据服务查询、恢复和大块内容读取。
+会话存储分四类：对话记录、Agent 当前状态、控制面登记、外部 artifact。`agent_event_logs` 只保存对话内容与投影边界。
 
 ```mermaid
 flowchart TB
-    logs["agent_event_logs<br/>主/子 Agent 行为日志"] --> replay["重放<br/>消息窗口 / 配置 / 输入账本"]
+    logs["agent_event_logs<br/>主/子 Agent 对话记录"] --> replay["重放<br/>消息窗口 / 回退点"]
+    inputs["agent_inputs<br/>待处理输入"] --> queue["运行时投递队列"]
     sessions["sessions<br/>列表索引"] --> list["会话列表"]
-    agents["agents<br/>子 Agent 登记"] --> roster["成员恢复"]
+    agents["agents<br/>主/子 Agent 当前状态与配置"] --> roster["成员与配置恢复"]
     tasks["background_tasks<br/>后台命令登记"] --> recovery["中断收尾"]
     data["sessions/&lt;id&gt;/<br/>快照 / 大输出 / 附件"] --> files["文件 artifact"]
 ```
@@ -15,7 +16,7 @@ flowchart TB
 
 ### agent_event_logs
 
-主 Agent 与子 Agent 共用这张表。主 Agent 的日志键是 `main-{session_id}`，子 Agent 是自己的 `agent_id`。
+主 Agent 与子 Agent 共用这张表。主 Agent 的日志键是 `main-{session_id}`，子 Agent 是自己的 `agent_id`。这里只写消息、压缩、清空和回退，不写配置、释放状态或待处理输入。
 
 ```sql
 CREATE TABLE agent_event_logs (
@@ -43,7 +44,7 @@ CREATE TABLE sessions (
 );
 ```
 
-这是列表索引。创建会话只写 `AgentDefined`；首条用户消息同时插入索引行，因此空会话不进入列表，首条消息与索引不会分叉。
+这是列表索引。创建会话只写 `agents` 的 main 行；首条用户消息同时插入索引行，因此空会话不进入列表，首条消息与索引不会分叉。
 
 ### agents
 
@@ -52,16 +53,33 @@ CREATE TABLE agents (
     id              TEXT PRIMARY KEY,
     origin_session  TEXT NOT NULL,
     parent          TEXT NOT NULL,
+    kind            TEXT NOT NULL,
     name            TEXT NOT NULL DEFAULT '',
     summary         TEXT NOT NULL,
     status          TEXT NOT NULL,
+    config          TEXT NOT NULL,
     outcome_summary TEXT,
     started_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
     settled_at      TEXT
 );
 ```
 
-这张表登记子 Agent 的身份、归属、任务摘要和状态。`released` 行是归档索引：活跃成员表不再包含它，但按 agent id 仍能找到它的日志。daemon 重启时把残留 `running` 改成 `interrupted`。
+这张表同时登记 main 与 sub Agent，保存身份、当前 `AgentConfig` 和生命周期。`released` 行是归档索引：活跃成员表不再包含它，但按 agent id 仍能找到它的对话日志。daemon 重启时把残留 running 子 Agent 改成 interrupted。
+
+### agent_inputs
+
+忙时尚未进入对话的用户输入写在这里。输入被消费或撤回后删除；进入对话时另写 `MessageAppended`。待处理输入需要恢复，但不是历史对话。
+
+```sql
+CREATE TABLE agent_inputs (
+    id         TEXT PRIMARY KEY,
+    agent_id   TEXT NOT NULL,
+    delivery   TEXT NOT NULL,
+    message    TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+```
 
 ### background_tasks
 
@@ -78,9 +96,9 @@ CREATE TABLE agents (
 
 ## 写入与删除
 
-事件只从 `AgentEventLog::append` 写入。写入失败返回错误，当前 Step 或调用方失败，不再先修改内存窗口后静默丢失事实。
+对话事件只从 `AgentEventLog::append` 写入；待处理输入由同一入口分流到 `agent_inputs`。写入失败返回错误，当前 Step 或调用方失败。
 
-释放子 Agent 时，`AgentReleased` 事件和 `agents.status = released` 在同一个事务里提交。成功后移除内存成员并释放池位；日志保留到会话销毁。
+释放子 Agent 时只更新 `agents.status = released`。成功后移除内存成员并释放池位；对话日志保留到会话销毁。
 
 会话销毁删除主日志、全部子日志（含已释放归档）、成员登记、后台任务登记、列表索引和会话数据目录。
 
@@ -96,12 +114,12 @@ sequenceDiagram
     participant R as AgentRuntime
 
     C->>M: open(session_id)
-    M->>DB: AgentDefined / AgentConfigUpdated
+    M->>DB: agents.config
     DB-->>M: workspace + AgentConfig
-    M->>DB: 重放主 Agent 日志
-    DB-->>M: 消息窗口 + 未领取输入
-    M->>DB: agents / background_tasks
-    DB-->>M: 成员与任务登记
+    M->>DB: 重放主 Agent 对话日志
+    DB-->>M: 消息窗口 + 回退点
+    M->>DB: agent_inputs / agents / background_tasks
+    DB-->>M: 待处理输入、成员配置与任务登记
     M->>R: 重建 ContextManager 与队列
     R-->>C: SessionSnapshot
 ```
