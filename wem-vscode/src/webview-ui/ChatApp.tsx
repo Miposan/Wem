@@ -36,6 +36,7 @@ import type {
   ChatState,
   Entry,
   QuestionAnswer,
+  SessionSummary,
 } from './types'
 
 const THINKING_OPTIONS = [
@@ -83,7 +84,8 @@ function renderIdeContext(context: unknown): string {
 export function ChatApp(): React.ReactElement {
   const [host, setHost] = useState<HostState>(currentHostState)
   const [chat, setChat] = useState<ChatState>(() => emptyChatState())
-  const [sessions, setSessions] = useState<Array<{ id: string; title: string }>>([])
+  const [sessions, setSessions] = useState<SessionSummary[]>([])
+  const [screen, setScreen] = useState<'home' | 'chat'>('home')
   const [models, setModels] = useState<string[]>([])
   const [model, setModel] = useState('')
   const [thinking, setThinking] = useState<ThinkingValue>('default')
@@ -125,7 +127,7 @@ export function ChatApp(): React.ReactElement {
 
   const refreshSessions = async (workspace: string) => {
     const summaries = await listSessions(workspace)
-    setSessions(summaries.map((item) => ({ id: item.id, title: item.title || item.id })))
+    setSessions(summaries)
     return summaries
   }
 
@@ -138,25 +140,14 @@ export function ChatApp(): React.ReactElement {
       ...emptyChatState(sessionId),
       entries: rebuildEntries(history.messages),
     })
+    setScreen('chat')
   }
 
   const boot = async (workspace: string) => {
     const modelList = await listModels()
     setModels(modelList.models)
     setModel((current) => current || modelList.defaultModel)
-    const summaries = await refreshSessions(workspace)
-    if (summaries.length > 0) {
-      await openSession(summaries[0].id)
-    } else {
-      const sessionId = await createSession({
-        workspace,
-        model: modelList.defaultModel,
-        thinking: thinking === 'default' ? null : thinking,
-      })
-      resetChatIds()
-      setChat(emptyChatState(sessionId))
-      await refreshSessions(workspace)
-    }
+    await refreshSessions(workspace)
     setReady(true)
   }
 
@@ -254,6 +245,7 @@ export function ChatApp(): React.ReactElement {
     resetChatIds()
     setChat(emptyChatState(sessionId))
     await refreshSessions(workspace)
+    setScreen('chat')
   }
 
   async function removeSession(id: string): Promise<void> {
@@ -263,13 +255,21 @@ export function ChatApp(): React.ReactElement {
       const summaries = await refreshSessions(workspace)
       if (chatRef.current.sessionId === id) {
         if (summaries[0]) await openSession(summaries[0].id)
-        else setChat(emptyChatState())
+        else {
+          setChat(emptyChatState())
+          setScreen('home')
+        }
       }
     }
   }
 
   async function changeSession(id: string): Promise<void> {
     await openSession(id)
+  }
+
+  async function goHome(): Promise<void> {
+    setScreen('home')
+    if (workspaceRef.current) await refreshSessions(workspaceRef.current)
   }
 
   async function changeModel(next: string): Promise<void> {
@@ -346,37 +346,39 @@ export function ChatApp(): React.ReactElement {
     return <div className="state-page">正在准备会话…</div>
   }
 
+  if (screen === 'home') {
+    return (
+      <SessionLanding
+        workspace={host.workspace}
+        daemon={host.daemon}
+        sessions={sessions}
+        onNew={() => void newSession()}
+        onOpen={(id) => void changeSession(id)}
+        onDelete={(id) => void removeSession(id)}
+      />
+    )
+  }
+
   return (
     <div className="app">
       <header className="toolbar">
-        <div className="brand-row">
-          <span className="codicon codicon-sparkle brand-icon" />
-          <div className="brand-copy">
-            <span className="brand">Wem</span>
-            <span className="brand-meta">{model || '默认模型'}</span>
-          </div>
+        <button className="icon-button" onClick={() => void goHome()} title="返回会话列表">
+          <span className="codicon codicon-arrow-left" />
+        </button>
+        <div className="chat-heading">
+          <span className="chat-title">{currentSessionTitle}</span>
+          <span className="brand-meta">{model || '默认模型'}</span>
         </div>
-        <select
-          className="session-select"
-          value={currentSession ?? ''}
-          onChange={(event) => void changeSession(event.target.value)}
-          title={currentSessionTitle}
-        >
-          {sessions.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.title}
-            </option>
-          ))}
-        </select>
         <button className="icon-button" onClick={() => void newSession()} title="新建会话">
           <span className="codicon codicon-add" />
         </button>
         <button
-          className="icon-button danger"
-          onClick={() => currentSession && void removeSession(currentSession)}
-          title="删除当前会话"
+          className="icon-button"
+          disabled={!currentSession || chat.streaming}
+          onClick={() => currentSession && void compactSession(currentSession)}
+          title="压缩上下文"
         >
-          <span className="codicon codicon-close" />
+          <span className="codicon codicon-collapse-all" />
         </button>
       </header>
 
@@ -519,14 +521,6 @@ export function ChatApp(): React.ReactElement {
             {chat.usage && (
               <span className="usage">{Math.round((chat.usage.used / chat.usage.max) * 100)}%</span>
             )}
-            <button
-              className="icon-button"
-              disabled={!currentSession || chat.streaming}
-              onClick={() => currentSession && void compactSession(currentSession)}
-              title="压缩上下文"
-            >
-              <span className="codicon codicon-collapse-all" />
-            </button>
             {chat.streaming ? (
               <button
                 className="icon-button danger"
@@ -554,6 +548,98 @@ export function ChatApp(): React.ReactElement {
       </footer>
     </div>
   )
+}
+
+function SessionLanding({
+  workspace,
+  daemon,
+  sessions,
+  onNew,
+  onOpen,
+  onDelete,
+}: {
+  workspace: string | null
+  daemon: HostState['daemon']
+  sessions: SessionSummary[]
+  onNew(): void
+  onOpen(id: string): void
+  onDelete(id: string): void
+}): React.ReactElement {
+  const projectName = workspace?.split(/[\\/]/).filter(Boolean).pop() ?? '当前目录'
+  return (
+    <div className="app landing-app">
+      <header className="landing-top">
+        <div className="brand-row">
+          <span className="codicon codicon-sparkle brand-icon" />
+          <span className="brand">Wem</span>
+        </div>
+        <span className={'connection-pill ' + daemon}>
+          {daemon === 'connected' ? '本地模式' : '连接中'}
+        </span>
+      </header>
+
+      <main className="landing">
+        <section className="landing-hero">
+          <span className="codicon codicon-sparkle hero-mark" />
+          <h1>从一段对话开始</h1>
+          <p>{projectName}</p>
+          {workspace && <code>{workspace}</code>}
+          <button className="new-session-button" onClick={onNew}>
+            <span className="codicon codicon-add" />
+            新会话
+          </button>
+        </section>
+
+        <section className="session-list-section">
+          <header>
+            <span>当前目录的会话</span>
+            <span className="session-count">{sessions.length}</span>
+          </header>
+          {sessions.length === 0 ? (
+            <div className="session-empty">
+              <span className="codicon codicon-history" />
+              <span>还没有会话。创建一个开始工作。</span>
+            </div>
+          ) : (
+            <div className="session-list">
+              {sessions.map((session) => (
+                <div className="session-card" key={session.id}>
+                  <button className="session-card-main" onClick={() => onOpen(session.id)}>
+                    <span className="session-card-title">{session.title || session.id}</span>
+                    <span className="session-card-meta">
+                      {session.message_count} 条消息 · {formatSessionTime(session.updated_at)}
+                    </span>
+                  </button>
+                  <button
+                    className="icon-button session-delete"
+                    onClick={() => onDelete(session.id)}
+                    title="删除会话"
+                  >
+                    <span className="codicon codicon-trash" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </main>
+
+      <footer className="landing-footer">
+        <span className="codicon codicon-folder" />
+        <span>{workspace ?? '未打开工作区'}</span>
+      </footer>
+    </div>
+  )
+}
+
+function formatSessionTime(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  const now = new Date()
+  if (date.toDateString() === now.toDateString()) {
+    return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+  }
+  return date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
 }
 
 function EntryView({ entry }: { entry: Entry }): React.ReactElement {

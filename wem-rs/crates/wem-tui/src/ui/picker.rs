@@ -195,7 +195,12 @@ fn render_history(f: &mut Frame, app: &App) {
 
 /// Session：过滤行 + 会话列表
 fn render_session(f: &mut Frame, app: &App) {
-    let area = super::layout::centered_rect(70, 70, f.area());
+    let startup = app.agent.session_id.is_empty();
+    let area = if startup {
+        f.area()
+    } else {
+        super::layout::centered_rect(70, 70, f.area())
+    };
     f.render_widget(Clear, area);
 
     // scope 徽标：● 本项目（accent）/ ◇ 全部（subtle）——Tab 切换
@@ -206,10 +211,20 @@ fn render_session(f: &mut Frame, app: &App) {
         ),
         OverlayScope::All => ("  ◇ 全部项目".to_string(), theme::subtle()),
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme::accent()))
-        .title(Line::from(vec![
+    let title = if startup {
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                "Wem",
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  选择会话或新建", Style::default().fg(theme::subtle())),
+            Span::raw(" "),
+        ])
+    } else {
+        Line::from(vec![
             Span::raw(" "),
             Span::styled(
                 "恢复会话",
@@ -220,11 +235,36 @@ fn render_session(f: &mut Frame, app: &App) {
             Span::styled("  /resume", Style::default().fg(theme::subtle())),
             Span::styled(scope_mark, Style::default().fg(scope_color)),
             Span::raw(" "),
-        ]));
+        ])
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme::accent()))
+        .title(title);
     let inner = block.inner(area);
     f.render_widget(block, area);
 
     let mut lines: Vec<Line> = Vec::new();
+
+    if startup {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(
+            format!("  {}", app.env.project_name),
+            Style::default()
+                .fg(theme::text())
+                .add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(Span::styled(
+            format!("  {}", app.env.working_dir.display()),
+            Style::default().fg(theme::subtle()),
+        )));
+        lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(
+            "  当前目录的会话",
+            Style::default().fg(theme::subtle()),
+        )));
+        lines.push(Line::raw(""));
+    }
 
     // 过滤行（有会话数据才显示，避免空列表场景误导输入）
     if !app.picker.resume_items.is_empty() {
@@ -532,5 +572,20 @@ fn format_time(iso: &str) -> String {
         format!("{} {}", &iso[5..10], &iso[11..16])
     } else {
         iso.to_string()
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::{OverlayKind, OverlayScope};
+    use crate::test_support::test_app_with_session_picker;
+
+    #[tokio::test]
+    async fn startup_opens_current_project_session_picker() {
+        let app = test_app_with_session_picker().await;
+        assert!(app.agent.session_id.is_empty(), "启动页不应预选会话");
+        assert!(app.picker.open, "启动页应直接打开会话列表");
+        assert_eq!(app.picker.kind, OverlayKind::Session);
+        assert_eq!(app.picker.scope, OverlayScope::Project);
     }
 }

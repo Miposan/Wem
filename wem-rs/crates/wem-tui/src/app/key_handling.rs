@@ -554,7 +554,7 @@ impl App {
             &mut self.picker.selected,
             len,
             Some(&mut self.picker.filter),
-            &['d'], // d 是会话浮层的「删除」保留键
+            &['d', 'n'], // d 删除，n 新建
         ) {
             return;
         }
@@ -568,6 +568,9 @@ impl App {
                 if let Some(id) = id {
                     self.picker.pending_resume = Some(id);
                 }
+            }
+            KeyCode::Char('n') if bare && !typing => {
+                self.picker.pending_new_session = true;
             }
             // d：删除选中会话——第一击进入确认态，第二击才真删（tick 异步
             // destroy 后从列表移除）。会话删除不可恢复，必须两段
@@ -587,7 +590,11 @@ impl App {
                     self.needs_redraw = true;
                 }
             }
-            KeyCode::Esc => self.picker.close(),
+            KeyCode::Esc => {
+                if !self.agent.session_id.is_empty() {
+                    self.picker.close();
+                }
+            }
             // Tab：本项目 ↔ 全部（对齐 Codex 的 Cwd/All 过滤切换）
             KeyCode::Tab => {
                 self.picker.scope = match self.picker.scope {

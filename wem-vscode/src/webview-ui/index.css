@@ -558,3 +558,208 @@ button:disabled { opacity: 0.42; cursor: default; }
   text-align: center;
   opacity: .75;
 }
+
+/* Session heading */
+.chat-heading {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+
+.chat-title {
+  overflow: hidden;
+  color: var(--vscode-sideBarTitle-foreground);
+  font-size: 12px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Session landing */
+.landing-app { background: var(--vscode-sideBar-background); }
+
+.landing-top {
+  display: flex;
+  min-height: 42px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.connection-pill {
+  padding: 3px 7px;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 999px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 10px;
+}
+
+.connection-pill.connected {
+  color: var(--vscode-charts-green, var(--vscode-sideBar-foreground));
+}
+
+.landing {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px 12px 14px;
+}
+
+.landing-hero {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  margin: 4px auto 24px;
+  text-align: center;
+}
+
+.hero-mark {
+  margin-bottom: 4px;
+  color: var(--vscode-focusBorder);
+  font-size: 30px;
+}
+
+.landing-hero h1 {
+  margin: 0;
+  color: var(--vscode-sideBarTitle-foreground);
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.landing-hero p {
+  margin: 0;
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+}
+
+.landing-hero code {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--vscode-descriptionForeground);
+  font-family: var(--vscode-editor-font-family);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: .72;
+}
+
+.new-session-button {
+  display: inline-flex;
+  min-width: 160px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 8px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+  font-size: 12px;
+}
+
+.new-session-button:hover { background: var(--vscode-button-hoverBackground); }
+
+.session-list-section {
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+.session-list-section > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 7px;
+  padding: 0 3px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+
+.session-count {
+  min-width: 20px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  text-align: center;
+  background: color-mix(in srgb, var(--vscode-sideBar-foreground) 7%, transparent);
+}
+
+.session-list {
+  display: grid;
+  gap: 4px;
+}
+
+.session-card {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  border-radius: 7px;
+  transition: background 100ms ease;
+}
+
+.session-card:hover { background: color-mix(in srgb, var(--vscode-sideBar-foreground) 6%, transparent); }
+
+.session-card-main {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 3px;
+  padding: 8px 9px;
+  text-align: left;
+}
+
+.session-card-title {
+  overflow: hidden;
+  color: var(--vscode-sideBarTitle-foreground);
+  font-size: 12px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-card-meta {
+  color: var(--vscode-descriptionForeground);
+  font-size: 10px;
+}
+
+.session-delete {
+  margin-right: 5px;
+  opacity: 0;
+}
+
+.session-card:hover .session-delete { opacity: 1; }
+
+.session-empty {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  padding: 26px 12px;
+  border: 1px dashed var(--vscode-panel-border);
+  border-radius: 8px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+}
+
+.session-empty .codicon { font-size: 20px; }
+
+.landing-footer {
+  display: flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  padding: 5px 10px;
+  border-top: 1px solid var(--vscode-panel-border);
+  color: var(--vscode-descriptionForeground);
+  font-size: 10px;
+}
+
+.landing-footer span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

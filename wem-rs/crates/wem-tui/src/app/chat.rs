@@ -467,9 +467,11 @@ impl ChatState {
     /// 版本号一推进整份 entries 布局缓存失效，而流式期间同一张卡每秒要收
     /// 上百个事件，其中绝大多数（文本增量）并不改卡内容。返回是否命中并修改
     pub fn update_sub_agent(&mut self, id: &str, f: impl FnOnce(&mut ChatEntry) -> bool) -> bool {
-        let Some(idx) = self.entries.iter().rposition(
-            |e| matches!(e, ChatEntry::SubAgentCard { id: cid, .. } if cid == id),
-        ) else {
+        let Some(idx) = self
+            .entries
+            .iter()
+            .rposition(|e| matches!(e, ChatEntry::SubAgentCard { id: cid, .. } if cid == id))
+        else {
             return false;
         };
         if f(&mut self.entries[idx]) {
@@ -949,7 +951,10 @@ mod tests {
         assert_eq!(args_description(&with).as_deref(), Some("跑一遍测试"));
         let blank = serde_json::json!({"command": "ls", "description": "   "});
         assert_eq!(args_description(&blank), None, "空白说明等于没给");
-        assert_eq!(args_description(&serde_json::json!({"command": "ls"})), None);
+        assert_eq!(
+            args_description(&serde_json::json!({"command": "ls"})),
+            None
+        );
     }
 
     /// 展开判据与翻转同源：翻转一次，判据必须跟着变。此前渲染（单卡 / 组头）
@@ -1012,7 +1017,10 @@ mod tests {
         c.toggle_thinking(ThinkingKey::Streaming);
         c.streaming_text = "答案".into();
         c.finalize_streaming();
-        assert!(c.thinking_open(ThinkingKey::Entry(0)), "展开应结转到落定的条目");
+        assert!(
+            c.thinking_open(ThinkingKey::Entry(0)),
+            "展开应结转到落定的条目"
+        );
         assert!(!c.thinking_open(ThinkingKey::Streaming), "流式槽位已复位");
 
         // 下一条流：默认折叠

@@ -323,7 +323,10 @@ impl Outgoing {
 
     /// 发给指定子 agent
     pub fn to_sub(agent: String, text: String) -> Self {
-        Self { agent: Some(agent), text }
+        Self {
+            agent: Some(agent),
+            text,
+        }
     }
 }
 

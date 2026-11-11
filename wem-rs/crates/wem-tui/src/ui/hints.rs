@@ -27,6 +27,7 @@ pub type Hint = (&'static str, &'static str);
 const SESSION: &[Hint] = &[
     ("↑↓", "选择"),
     ("⏎", "恢复"),
+    ("n", "新会话"),
     ("d", "删除"),
     ("字符", "过滤"),
     ("⇥", "切范围"),

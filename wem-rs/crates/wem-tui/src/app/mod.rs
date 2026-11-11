@@ -183,13 +183,15 @@ impl App {
         client: Arc<dyn crate::daemon_api::DaemonApi>,
         model: String,
         working_dir: std::path::PathBuf,
+        start_in_session_picker: bool,
     ) -> Self {
         // 互不依赖的启动 RPC 并行（串行是 RTT×N，并行 ≈ 1 RTT）；工作区信息
         // 也在其中——项目名与 git 状态由内核采集，客户端不跑 git
         let ws_str = working_dir.to_string_lossy().into_owned();
+        let summary_workspace = start_in_session_picker.then_some(ws_str.as_str());
         let (models, summaries, ws_info) = tokio::join!(
             client.list_models(),
-            client.list_session_summaries(None),
+            client.list_session_summaries(summary_workspace),
             client.workspace_info(&ws_str),
         );
         let models = models.unwrap_or_default();
@@ -200,7 +202,9 @@ impl App {
         // ① 同项目且上次会话仍在 → 接续；② 否则该项目最近会话；③ 都没有 → 新建（绑定目录）。
         // 换目录启动不再串到别的项目的会话。
         let state = session_ops::load_tui_state();
-        let resume_id = if state.workspace.as_deref() == Some(ws_str.as_str()) {
+        let resume_id = if start_in_session_picker {
+            None
+        } else if state.workspace.as_deref() == Some(ws_str.as_str()) {
             all.iter()
                 .find(|s| s.id == state.last_session_id)
                 .map(|s| s.id.clone())
@@ -225,8 +229,13 @@ impl App {
                     &state.history,
                     &state.theme,
                 ); // 启动路径：state 尚未挂到 App，直接调函数
-                (id, session_ops::rebuild_entries(&content.messages), content.config.model)
+                (
+                    id,
+                    session_ops::rebuild_entries(&content.messages),
+                    content.config.model,
+                )
             }
+            None if start_in_session_picker => (String::new(), Vec::new(), model.clone()),
             None => {
                 let opts = wem_protocol::session::CreateSessionRequest {
                     model: Some(model.clone()),
@@ -257,7 +266,9 @@ impl App {
 
         // 事件推送按会话过滤：启动即设焦点（接续场景不发消息也能收到
         // roster 推送与系统通知）
-        client.set_focus(&session_id);
+        if !session_id.is_empty() {
+            client.set_focus(&session_id);
+        }
 
         let mut chat = ChatState::new();
         chat.set_entries(resumed_entries);
@@ -271,6 +282,13 @@ impl App {
         let mut input = InputState::new();
         input.history = state.history;
 
+        let mut picker = OverlayState::new();
+        if start_in_session_picker {
+            picker.resume_items = all;
+            picker.scope = OverlayScope::Project;
+            picker.open(OverlayKind::Session);
+        }
+
         Self {
             input,
             main: ChatView {
@@ -278,7 +296,7 @@ impl App {
                 scroll: ScrollState::new(),
             },
             agent: AgentComm::new(client, models, session_id),
-            picker: OverlayState::new(),
+            picker,
             pending_clear_session: false,
             units: UnitsState::new(),
             config_form: config_form::ConfigFormState::new(),

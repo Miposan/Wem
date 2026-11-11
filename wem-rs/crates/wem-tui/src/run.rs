@@ -58,7 +58,7 @@ pub async fn run(
     // 从这里起终端进入特殊状态：守卫接管恢复（正常退出与异常路径同一份）
     let _terminal_guard = TerminalGuard;
 
-    let mut app = App::new(client, model, working_dir).await;
+    let mut app = App::new(client, model, working_dir, true).await;
 
     let running = Arc::new(AtomicBool::new(true));
     let running_clone = running.clone();

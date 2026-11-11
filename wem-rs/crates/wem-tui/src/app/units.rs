@@ -198,7 +198,13 @@ impl UnitsState {
         self.roster
             .as_ref()
             .and_then(|r| r.sub_agents.iter().find(|e| &e.id == id))
-            .map(|e| if e.name.is_empty() { e.summary.clone() } else { e.name.clone() })
+            .map(|e| {
+                if e.name.is_empty() {
+                    e.summary.clone()
+                } else {
+                    e.name.clone()
+                }
+            })
     }
 
     /// Ctrl+X：终止当前观察单元（Main 视图下无对象，忽略）

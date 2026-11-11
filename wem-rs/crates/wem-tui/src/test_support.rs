@@ -19,6 +19,15 @@ use crate::memory_daemon::MemoryDaemon;
 
 /// 内存 App（MemoryDaemon + 内存库）：所有 UI 测试的起点
 pub(crate) async fn test_app() -> App {
+    test_app_mode(false).await
+}
+
+/// 启动页测试：不自动恢复或新建，直接打开当前项目会话列表
+pub(crate) async fn test_app_with_session_picker() -> App {
+    test_app_mode(true).await
+}
+
+async fn test_app_mode(start_in_session_picker: bool) -> App {
     let db = init_memory_db();
     let provider = wem_core::agent::provider::ProviderConfig {
         wire: WireApi::Chat,
@@ -63,7 +72,13 @@ pub(crate) async fn test_app() -> App {
         300, // idle_timeout_secs
     ));
     let daemon: Arc<dyn DaemonApi> = Arc::new(MemoryDaemon::new(runtime));
-    App::new(daemon, "test".into(), std::env::temp_dir()).await
+    App::new(
+        daemon,
+        "test".into(),
+        std::env::temp_dir(),
+        start_in_session_picker,
+    )
+    .await
 }
 
 /// 记录后端：把 ratatui 对终端的光标指令记下来（TestBackend 不记录光标，
