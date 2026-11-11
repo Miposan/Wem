@@ -193,14 +193,141 @@ fn render_history(f: &mut Frame, app: &App) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+/// 启动页：当前目录会话列表。全屏、无弹窗边框，突出项目与会话内容。
+fn render_startup_landing(f: &mut Frame, app: &App) {
+    let area = f.area();
+    f.render_widget(Clear, area);
+
+    let inner_x = area.x.saturating_add(2);
+    let inner_w = area.width.saturating_sub(4) as usize;
+    if inner_w == 0 || area.height < 6 {
+        return;
+    }
+    let text = Style::default().fg(theme::text());
+    let subtle = Style::default().fg(theme::subtle());
+    let accent = Style::default()
+        .fg(theme::accent())
+        .add_modifier(Modifier::BOLD);
+    let selected_title = Style::default()
+        .fg(theme::select_fg())
+        .bg(theme::select_bg())
+        .add_modifier(Modifier::BOLD);
+    let selected_meta = Style::default()
+        .fg(theme::select_fg())
+        .bg(theme::select_bg());
+
+    let mut lines: Vec<Line> = Vec::new();
+    let header_style = Style::default()
+        .fg(theme::text())
+        .bg(theme::header_bg())
+        .add_modifier(Modifier::BOLD);
+    lines.push(Line::from(Span::styled(
+        super::text::pad_to_width("  ◇ Wem   LOCAL", inner_w),
+        header_style,
+    )));
+    lines.push(Line::from(Span::styled(
+        format!("  {}", app.env.working_dir.display()),
+        subtle,
+    )));
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled("  ✦ 从一段对话开始", accent)));
+    lines.push(Line::from(Span::styled(
+        format!("  {}", app.env.project_name),
+        text.add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from(vec![
+        Span::styled("  [ + 新建会话 ]", accent),
+        Span::styled("   n", subtle),
+    ]));
+    lines.push(Line::raw(""));
+
+    let scope = match app.picker.scope {
+        OverlayScope::Project => "当前项目",
+        OverlayScope::All => "全部项目",
+    };
+    let query = if app.picker.filter.is_empty() {
+        "搜索会话…".to_string()
+    } else {
+        app.picker.filter.clone()
+    };
+    lines.push(Line::from(vec![
+        Span::styled("  ⌕  ", subtle),
+        Span::styled(query, text),
+        Span::styled(format!("    [{scope}]  ⇥ 切换"), subtle),
+    ]));
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled("  会话", subtle)));
+
+    let visible = app.picker.filtered_sessions();
+    let remaining = (area.height as usize).saturating_sub(lines.len() + 2);
+    let max_items = (remaining / 2).max(1);
+    let start = window_start(app.picker.selected, visible.len(), max_items);
+    if visible.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(
+            if app.picker.resume_items.is_empty() {
+                "  还没有会话，按 n 创建一个"
+            } else {
+                "  没有匹配的会话"
+            },
+            subtle,
+        )));
+    } else {
+        let title_w = inner_w.saturating_sub(6).max(10);
+        for (i, item) in visible.iter().enumerate().skip(start).take(max_items) {
+            let selected = i == app.picker.selected;
+            let marker = if selected { "› " } else { "  " };
+            let title = format!(
+                "{marker}{}",
+                super::text::truncate_width(&item.title, title_w)
+            );
+            lines.push(Line::from(Span::styled(
+                super::text::pad_to_width(&title, inner_w),
+                if selected { selected_title } else { text },
+            )));
+            let project = match app.picker.scope {
+                OverlayScope::Project => String::new(),
+                OverlayScope::All => item
+                    .workspace
+                    .as_deref()
+                    .and_then(|p| std::path::Path::new(p).file_name())
+                    .and_then(|p| p.to_str())
+                    .map(|p| format!(" · {p}"))
+                    .unwrap_or_default(),
+            };
+            let meta = format!(
+                "    {} 条消息 · {}{project}",
+                item.message_count,
+                format_time(&item.updated_at),
+            );
+            lines.push(Line::from(Span::styled(
+                super::text::pad_to_width(&super::text::truncate_width(&meta, inner_w), inner_w),
+                if selected { selected_meta } else { subtle },
+            )));
+        }
+    }
+
+    while lines.len() + 2 < area.height as usize {
+        lines.push(Line::raw(""));
+    }
+    lines.push(super::hints::line(super::hints::overlay(app)));
+
+    let target = Rect {
+        x: inner_x,
+        y: area.y,
+        width: inner_w as u16,
+        height: area.height,
+    };
+    f.render_widget(Paragraph::new(lines), target);
+}
+
 /// Session：过滤行 + 会话列表
 fn render_session(f: &mut Frame, app: &App) {
-    let startup = app.agent.session_id.is_empty();
-    let area = if startup {
-        f.area()
-    } else {
-        super::layout::centered_rect(70, 70, f.area())
-    };
+    if app.agent.session_id.is_empty() {
+        render_startup_landing(f, app);
+        return;
+    }
+    let area = super::layout::centered_rect(70, 70, f.area());
     f.render_widget(Clear, area);
 
     // scope 徽标：● 本项目（accent）/ ◇ 全部（subtle）——Tab 切换
@@ -211,32 +338,18 @@ fn render_session(f: &mut Frame, app: &App) {
         ),
         OverlayScope::All => ("  ◇ 全部项目".to_string(), theme::subtle()),
     };
-    let title = if startup {
-        Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                "Wem",
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  选择会话或新建", Style::default().fg(theme::subtle())),
-            Span::raw(" "),
-        ])
-    } else {
-        Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                "恢复会话",
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  /resume", Style::default().fg(theme::subtle())),
-            Span::styled(scope_mark, Style::default().fg(scope_color)),
-            Span::raw(" "),
-        ])
-    };
+    let title = Line::from(vec![
+        Span::raw(" "),
+        Span::styled(
+            "恢复会话",
+            Style::default()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("  /resume", Style::default().fg(theme::subtle())),
+        Span::styled(scope_mark, Style::default().fg(scope_color)),
+        Span::raw(" "),
+    ]);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme::accent()))
@@ -245,26 +358,6 @@ fn render_session(f: &mut Frame, app: &App) {
     f.render_widget(block, area);
 
     let mut lines: Vec<Line> = Vec::new();
-
-    if startup {
-        lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled(
-            format!("  {}", app.env.project_name),
-            Style::default()
-                .fg(theme::text())
-                .add_modifier(Modifier::BOLD),
-        )));
-        lines.push(Line::from(Span::styled(
-            format!("  {}", app.env.working_dir.display()),
-            Style::default().fg(theme::subtle()),
-        )));
-        lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled(
-            "  当前目录的会话",
-            Style::default().fg(theme::subtle()),
-        )));
-        lines.push(Line::raw(""));
-    }
 
     // 过滤行（有会话数据才显示，避免空列表场景误导输入）
     if !app.picker.resume_items.is_empty() {
@@ -587,5 +680,40 @@ mod startup_tests {
         assert!(app.picker.open, "启动页应直接打开会话列表");
         assert_eq!(app.picker.kind, OverlayKind::Session);
         assert_eq!(app.picker.scope, OverlayScope::Project);
+    }
+
+    #[tokio::test]
+    async fn startup_renders_project_and_session_cards() {
+        let mut app = test_app_with_session_picker().await;
+        app.picker
+            .resume_items
+            .push(wem_protocol::session::SessionSummary {
+                id: "s1".into(),
+                workspace: Some(app.env.working_dir.to_string_lossy().into_owned()),
+                title: "整理登录模块".into(),
+                updated_at: "2026-11-11T12:34:56.000Z".into(),
+                message_count: 7,
+            });
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 28)).unwrap();
+        terminal.draw(|f| super::render(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let screen: String = (0..buffer.area.height)
+            .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+            .map(|(x, y)| buffer[(x, y)].symbol())
+            .filter(|c| !c.chars().all(char::is_whitespace))
+            .collect::<String>();
+        for expected in [
+            "Wem",
+            "从一段对话开始",
+            "新建会话",
+            "整理登录模块",
+            "7条消息",
+        ] {
+            assert!(
+                screen.contains(expected),
+                "启动页缺少 {expected:?}: {screen}"
+            );
+        }
     }
 }
