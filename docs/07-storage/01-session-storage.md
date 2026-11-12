@@ -122,7 +122,7 @@ sequenceDiagram
     DB-->>M: 待处理输入、成员配置与后台命令登记
     M->>M: 待处理输入转正式消息并销账
     M->>R: 用消息窗口重建 ContextManager
-    M-->>C: session.view / SessionView
+    M-->>C: session.subscribe / SessionSnapshot
 ```
 
 读取失败会让装载失败，不再把坏日志当作空历史。残留的 running 子 Agent 和后台任务改为 interrupted；环境快照、hook 注入和记忆检索在下一次上下文组装时重新获取。

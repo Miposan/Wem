@@ -53,6 +53,10 @@ pub enum HistoryEvent {
         snapshot_point: Option<String>,
         reason: String,
     },
+    #[serde(alias = "run_ended")]
+    RunEnded {
+        run: wem_protocol::session::RunEnded,
+    },
 }
 
 impl HistoryEvent {
@@ -62,6 +66,7 @@ impl HistoryEvent {
     pub const COMPACTED_TYPE_NAME: &'static str = "conversation_compacted";
     pub const CLEARED_TYPE_NAME: &'static str = "conversation_cleared";
     pub const REWOUND_TYPE_NAME: &'static str = "conversation_rewound";
+    pub const RUN_ENDED_TYPE_NAME: &'static str = "run_ended";
 
     pub fn type_name(&self) -> &'static str {
         match self {
@@ -71,6 +76,7 @@ impl HistoryEvent {
             Self::ConversationCompacted { .. } => Self::COMPACTED_TYPE_NAME,
             Self::ConversationCleared => Self::CLEARED_TYPE_NAME,
             Self::ConversationRewound { .. } => Self::REWOUND_TYPE_NAME,
+            Self::RunEnded { .. } => Self::RUN_ENDED_TYPE_NAME,
         }
     }
 

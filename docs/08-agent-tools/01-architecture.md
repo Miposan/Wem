@@ -36,7 +36,7 @@ TaskRegistry   长期任务与复杂对象控制面
 ```mermaid
 flowchart TB
     model["模型"] -->|"operation"| toolset["AgentToolSet"]
-    registry["ToolRegistry<br/>App + operation"] --> toolset
+    registry["AppRegistry<br/>App + operation"] --> toolset
     toolset --> executor["统一执行链"]
     executor --> result["ToolResult"]
     executor --> tasks["TaskRegistry"]
@@ -126,9 +126,9 @@ NeedsConfig
 
 查询目录不等于授权。`app_get` 列出的 operation 仍要进入当前 `AgentToolSet`，通过参数校验和权限引擎，才能执行。
 
-## 四、ToolRegistry 与 AgentToolSet
+## 四、AppRegistry 与 AgentToolSet
 
-`ToolRegistry` 是进程级工具池。每个条目包含：
+`AppRegistry` 是进程级工具池。每个条目包含：
 
 ```text
 ToolAppId          所属 App；运行时协议操作为 None
@@ -154,7 +154,7 @@ pub enum ToolOrigin {
 Agent 不直接面对整个工具池。每个 Step 用三样输入解析动作面：
 
 ```text
-ToolRegistry
+AppRegistry
 AgentConfig.allowed_tools
 ToolRole
 → AgentToolSet
@@ -379,7 +379,7 @@ external://service/resource-id
 ```rust
 pub trait ToolProvider: Send + Sync {
     fn info(&self) -> ToolProviderInfo;
-    fn install(&self, registry: &mut ToolRegistry) -> Result<(), String>;
+    fn install(&self, registry: &mut AppRegistry) -> Result<(), String>;
 }
 ```
 
@@ -419,7 +419,7 @@ generation 与来源原子替换
 尚未实施：
 
 ```text
-MCP 运行期重连
+MCP tools/list_changed 刷新
 tools/list_changed
 工具面变更广播
 allowed_apps 策略

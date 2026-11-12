@@ -13,7 +13,8 @@ use futures::{FutureExt, StreamExt};
 use tokio::sync::Mutex;
 
 use super::loop_runner::{AgentLoop, MAX_TOOL_CONCURRENCY, PendingToolCall};
-use wem_protocol::event::{AgentEvent, RunState};
+use super::stream::AgentEventStream;
+use wem_protocol::event::{AgentEvent, AgentRunState};
 use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason};
 
 use super::agent::{PendingApproval, PendingQuestion};
@@ -359,8 +360,13 @@ impl AgentLoop {
         let mut result = match &entry {
             Some(e) => {
                 let ctx = self
-                    .build_tool_context(working_dir, session_id, id.clone())
+                    .build_tool_context(working_dir, session_id, id.clone(), tool_set)
                     .await;
+                if let Some(app_id) = &e.app_id {
+                    ctx.resources
+                        .app_host
+                        .ensure_running(&wem_protocol::session::AppId::from_key(app_id.as_str()));
+                }
                 // 工具 panic 隔离：单个工具内部 panic 不拖垮整批与循环，
                 // 转成普通错误结果（配对、连续失败计数、UI 展示全部照常）
                 match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
@@ -474,9 +480,12 @@ impl AgentLoop {
                 approval_id: approval_id.clone(),
                 tool_name: tc.name.clone(),
                 args: args_val.clone(),
+                message: message.clone(),
+                reason: reason.clone(),
+                suggestions: suggestions.clone(),
                 tx: approval_tx,
             });
-            rt.set_state(RunState::WaitingApproval);
+            rt.set_state(AgentRunState::WaitingApproval);
         }
 
         let _ = self.event_tx.send(AgentEvent::PermissionRequired {
@@ -500,8 +509,8 @@ impl AgentLoop {
         {
             let mut rt = self.runtime.lock().await;
             rt.pending_approval = None;
-            if rt.state == RunState::WaitingApproval {
-                rt.set_state(RunState::Running);
+            if rt.state == AgentRunState::WaitingApproval {
+                rt.set_state(AgentRunState::Running);
             }
         }
 
@@ -527,8 +536,13 @@ impl AgentLoop {
         let result = match &entry {
             Some(e) => {
                 let ctx = self
-                    .build_tool_context(working_dir, session_id, tc.id.clone())
+                    .build_tool_context(working_dir, session_id, tc.id.clone(), tool_set)
                     .await;
+                if let Some(app_id) = &e.app_id {
+                    ctx.resources
+                        .app_host
+                        .ensure_running(&wem_protocol::session::AppId::from_key(app_id.as_str()));
+                }
                 e.tool().execute(args_val.clone(), &ctx).await
             }
             None => ToolResult::error(format!("Unknown tool: {}", tc.name)),
@@ -551,6 +565,7 @@ impl AgentLoop {
         working_dir: &std::path::Path,
         session_id: &str,
         call_id: String,
+        tool_set: &AgentToolSet,
     ) -> ToolContext {
         let snap = self.context_manager.lock().await.snapshot();
         let session_cancel = self.runtime.lock().await.session_cancel.clone();
@@ -569,6 +584,8 @@ impl AgentLoop {
             },
             resources: ToolResources {
                 apps: self.tools.clone(),
+                visible_apps: std::sync::Arc::new(tool_set.app_ids()),
+                app_host: self.execution.apps.clone(),
                 exec: self.execution.processes.clone(),
                 background: self.execution.background.clone(),
                 tasks: self.execution.tasks.clone(),
@@ -614,7 +631,7 @@ impl AgentLoop {
 /// 提问超时/取消按「未回答」返回（无安全含义，与审批的 fail-safe Deny 不同）
 struct LoopAskSink {
     runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
-    event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
+    event_tx: AgentEventStream,
     cancel: tokio_util::sync::CancellationToken,
 }
 
@@ -632,8 +649,12 @@ impl crate::agent::tools::AskSink for LoopAskSink {
             if rt.pending_question.is_some() || rt.pending_approval.is_some() {
                 return None;
             }
-            rt.pending_question = Some(PendingQuestion { tx });
-            rt.set_state(RunState::WaitingApproval);
+            rt.pending_question = Some(PendingQuestion {
+                tx,
+                questions: questions.clone(),
+                auto_resolution_ms,
+            });
+            rt.set_state(AgentRunState::WaitingApproval);
         }
         // auto_resolution_ms 交给客户端：非阻塞问题到点由 UI 用「推荐项 / 最佳判断」
         // 自动解决（可被用户的任何输入打断）。引擎侧只做长兜底超时
@@ -650,8 +671,8 @@ impl crate::agent::tools::AskSink for LoopAskSink {
         {
             let mut rt = self.runtime.lock().await;
             rt.pending_question = None;
-            if rt.state == RunState::WaitingApproval {
-                rt.set_state(RunState::Running);
+            if rt.state == AgentRunState::WaitingApproval {
+                rt.set_state(AgentRunState::Running);
             }
         }
         answer

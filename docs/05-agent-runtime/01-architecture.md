@@ -100,7 +100,7 @@ flowchart TB
 
 - **AgentRuntime** —— 主 agent，执行实体：身份、配置、权限、上下文、运行状态都挂在它身上。
   - **ContextManager** —— 内存上下文的拥有者。每个 step 组装前，把消息、系统提示、环境注入合成本次要发给模型的上下文；超预算时压缩，每一步用 provider 返回的真实用量校准计量。
-  - **RunState** —— 当前 Run 的执行状态，取值 Idle / Running / WaitingApproval / Settled / Cancelled / Error。主 agent 用它做新输入的准入门（Running / WaitingApproval 期间不接受新消息）。成员的生命周期由 `AgentEntry.status` 的 `AgentLifecycle` 表示：Active / Idle / Hibernated / Released。
+  - **AgentRunState** —— 当前 Run 的执行状态，取值 Idle / Running / WaitingApproval / Settled / Cancelled / Error。主 agent 用它做新输入的准入门（Running / WaitingApproval 期间不接受新消息）。成员的生命周期由 `AgentEntry.status` 的 `AgentMembershipState` 表示：Active / Idle / Hibernated / Released。
   - **待投递队列** —— 见「消息入口与排队」一节；名下子 agent 与后台任务的登记在会话的成员表和任务表里。
   - **AgentLoop** —— 一个 loop 的执行体。起 loop 时新建，跑到模型不再要工具为止，跑完即弃，不跨 loop 复用。
     - **StepInput** —— 每步发给模型的东西。模型路由、上下文（组装产物）在采样前收进它，消费即弃。
@@ -111,7 +111,7 @@ flowchart TB
 **依赖** —— daemon 级设施。agent 不拥有它们，但跑起来必需：由 daemon 装配注入，热重载时共享替换。
 
 - **ModelRegistry** —— 模型路由。模型名解析到对应 ProviderConfig 模板；Turn 开始时用模板构造 Provider。
-- **ToolRegistry** —— 进程级工具目录。按 App 归组已安装的 operation，保存 `ToolSpec` 与来源；每个 Step 再结合白名单和 Agent 角色生成 `AgentToolSet`，模型声明与执行都使用这份快照。`AppView` 也从这里派生，供 `app_list / app_get` 查询。
+- **AppRegistry** —— 进程级工具目录。按 App 归组已安装的 operation，保存 `ToolSpec` 与来源；每个 Step 再结合白名单和 Agent 角色生成 `AgentToolSet`，模型声明与执行都使用这份快照。`AppView` 也从这里派生，供 `app_list / app_get` 查询。
 - **ExecutionResources** —— 单个 Session 私有的运行资源。直接持有 `TaskRegistry`、`ExecManager`、`BackgroundTaskManager` 和 `FileReadTracker`，再由执行链注入 `ToolContext`；工具目录不负责创建或转交这些对象。
 - **PermissionEngine** —— 权限引擎。deny / ask 规则加危险路径保护，bypass 模式下 deny 规则仍然拦截。
 - **HookEngine** —— 生命周期钩子。PreToolUse 与 PostToolUse 两个时机，热重载生效。
@@ -145,7 +145,7 @@ struct AgentRuntime {
     config: AgentConfig,                      // agent 能力：模型、工具白名单、工作目录…
     permission: Arc<Mutex<PermissionEngine>>, // 权限引擎
     context_manager: Arc<Mutex<ContextManager>>, // 上下文管理器（user_context 也归它）
-    state: RunState,                          // 当前 Run 的执行状态（取值见「三个状态枚举」节）
+    state: AgentRunState,                          // 当前 Run 的执行状态（取值见「三个状态枚举」节）
     pending_approval: Option<PendingApproval>,// 等待审批的工具调用（oneshot 传决定）
     pending_question: Option<PendingQuestion>,// 等待回答的提问（ask_user）
     pending: VecDeque<PendingMessage>,        // 待投递队列：消息带档位排队，等 step 边界
@@ -228,16 +228,16 @@ pub(crate) struct PendingToolCall {
 
 为什么需要它单独成类型，见「工具批次执行」节的深坑——deepseek 并行流下工具调用交错到达，靠它按 id 分槽，才不会把参数张冠李戴。
 
-## 三个状态枚举：Phase、AgentLifecycle 与 RunState
+## 三个状态枚举：Phase、AgentMembershipState 与 AgentRunState
 
-先澄清控制流：循环不是状态机驱动的，下一步做什么由代码顺序和分支决定，见「先看全景」一节的 loop 结构。枚举是状态的可观测面，不参与驱动：Phase 标记循环内部的细粒度阶段并广播给客户端；AgentLifecycle 标记成员生命周期；RunState 标记当前 Run 的执行状态，后者控制谁可以开工。它们定义在协议层 event.rs：
+先澄清控制流：循环不是状态机驱动的，下一步做什么由代码顺序和分支决定，见「先看全景」一节的 loop 结构。枚举是状态的可观测面，不参与驱动：Phase 标记循环内部的细粒度阶段并广播给客户端；AgentMembershipState 标记成员生命周期；AgentRunState 标记当前 Run 的执行状态，后者控制谁可以开工。它们定义在协议层 event.rs：
 
 ```rust
 /// 成员生命周期（AgentEntry 持有）
-enum AgentLifecycle { Active, Idle, Hibernated, Released }
+enum AgentMembershipState { Active, Idle, Hibernated, Released }
 
 /// 当前 Run 的执行状态（AgentRuntime 持有，控制谁可以开工）
-enum RunState { Idle, Running, WaitingApproval, Settled, Cancelled, Error }
+enum AgentRunState { Idle, Running, WaitingApproval, Settled, Cancelled, Error }
 
 /// AgentLoop 内部阶段，经 PhaseChanged 事件广播给客户端
 enum Phase { Initializing, PreparingStep, GeneratingModel,

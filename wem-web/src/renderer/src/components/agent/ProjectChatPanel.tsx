@@ -120,6 +120,22 @@ function SessionHeader() {
           />
         </PopoverContent>
       </Popover>
+      {store.agents.length > 1 && (
+        <select
+          value={store.selectedAgent}
+          onChange={(event) => void store.selectAgent(event.target.value)}
+          className="shrink-0 max-w-[128px] rounded-md border border-border bg-background px-1.5 py-1 text-[11px]"
+          title="切换主/子 Agent"
+        >
+          {store.agents.map((agent) => (
+            <option key={agent.id} value={agent.id}>
+              {agent.id === 'main'
+                ? '主 Agent'
+                : agent.name || agent.summary || agent.id.slice(0, 8)}
+            </option>
+          ))}
+        </select>
+      )}
       <button
         onClick={() => void store.newSession()}
         title="新建会话"

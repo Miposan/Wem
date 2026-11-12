@@ -1,300 +1,91 @@
 # App 协议与工具扩展
 
-App 是工具系统的能力包协议。它回答三件事：
+## App 解决什么
 
-```text
-这组能力叫什么
-从哪里安装
-对外有哪些 operation
-```
-
-模型仍调用具体 operation；App 给系统提供目录、归组、状态和授权边界。所有执行继续走同一条工具执行链。
-
-## 一、当前边界
-
-当前已实施：
-
-```text
-ToolAppId
-ToolSpec
-ToolEntry
-ToolAppView
-app_list / app_get
-ToolOrigin
-Runtime 协议操作
-来源原子替换
-generation
-MCP 工具按 mcp:<server> 归组
-TaskRegistry 的开放 TaskKind（子 Agent 使用会话域，不用 ToolAppId）
-内存 TaskProgress 和 state_ref 字段
-```
-
-暂缓：
-
-```text
-插件 manifest
-安装授权
-MCP 运行期刷新
-通用 App 生命周期
-通用 App 对象持久表
-capability broker
-WASM 运行时
-```
-
-这些暂缓项等真实需求出现再设计。当前先把内置能力和 MCP 纳入同一目录与执行链。
-
-## 二、App 与 operation
-
-App 是稳定能力包，operation 是模型可调用的动作。
-
-```text
-builtin:filesystem
-  file_read
-  file_write
-  apply_patch
-
-builtin:shell
-  shell_exec
-
-builtin:tasks
-  task_list
-  task_output
-  task_terminate
-
-mcp:github
-  mcp__github__create_issue
-  mcp__github__list_pull_requests
-```
-
-这样拆分的收益很直接：
-
-1. App 目录适合人和系统理解；
-2. operation 保留精确 schema，适合模型调用；
-3. 权限规则仍按工具名和事实判定；
-4. 来源替换按 server 或插件单位执行。
-
-`ToolAppId` 的格式：
-
-```text
-builtin:<name>
-mcp:<server>
-plugin:<id>
-```
-
-运行时协议操作不属于 App，因此没有 `ToolAppId`。
-
-## 三、注册表条目
-
-每个 operation 在 `ToolRegistry` 中是一条 `ToolEntry`：
-
-```text
-ToolAppId          所属 App；运行时协议操作为 None
-ToolHandler        Plain / Fs / Shell 执行形态
-ToolOrigin         安装来源
-provider_verdict   外部工具附带的静态风险结论
-ToolSpec           name / overview / description / schema / usage
-```
-
-字段职责：
-
-| 字段 | 回答 |
-|---|---|
-| ToolAppId | 能力属于哪个 App；运行时协议操作没有 App |
-| ToolHandler | 执行前要交出什么事实 |
-| ToolOrigin | 从哪里安装、按什么单位替换 |
-| provider_verdict | 外部来源给出的静态风险结论 |
-| ToolSpec | 模型和目录看到什么 |
-
-`ToolHandler::Plain` 是普通工具。文件工具实现 `FsTool`，交出路径事实；命令工具实现 `ShellTool`，交出命令事实。权限引擎只消费这些事实，不让工具自判放行。
-
-`ToolOrigin` 是安装来源：
-
-```rust
-pub enum ToolOrigin {
-    BuiltIn,
-    Runtime,
-    Mcp { server: String },
-    Plugin { id: String },
-}
-```
-
-当前内置来源直接注册；MCP 来源在 daemon 启动时连接并安装；插件来源留给后续 manifest 阶段。
-
-## 四、App 状态目录
-
-`ToolRegistry` 派生 `ToolAppView`，模型通过两个只读工具查询：
-
-```text
-app_list    列出 App、标题和状态
-app_get     查询一个 App 的 operation 目录与不可用原因
-```
-
-当前状态只有两种：
-
-```text
-Ready          operation 可用
-NeedsConfig    存在配置缺口
-```
-
-例子：
-
-```text
-builtin:web
-  web_fetch     available
-  web_search    unavailable: missing Tavily configuration
-
-builtin:knowledge
-  document_*    unavailable: knowledge storage is not configured
-```
-
-查询目录不等于授权。真正执行仍要：
-
-```text
-进入当前 AgentToolSet
-通过参数校验
-通过 PermissionEngine
-必要时等待用户审批
-```
-
-App 状态只解释能力面，不改变权限。
-
-## 五、来源安装与替换
+App 是工具能力的发布单位。它把一组 operation 组织在一个稳定 id 下，向模型和客户端声明能力，向宿主声明并发和可见性。App 自己管理领域状态；宿主只管理目录、实例存活状态、调用句柄和外部控制面。
 
 ```mermaid
-sequenceDiagram
-    participant D as daemon
-    participant P as Provider
-    participant R as ToolRegistry
-    participant A as AgentRuntime
-
-    D->>P: connect
-    P-->>D: tools/list
-    D->>R: validate
-    R->>R: replace origin atomically
-    R-->>A: next Step resolves new AgentToolSet
+flowchart TB
+    model["模型"] -->|"operation 调用"| toolset["AgentToolSet<br/>当前 Step 快照"]
+    registry["AppRegistry<br/>App manifest + operation"] --> toolset
+    toolset --> executor["统一执行链"]
+    executor --> apphost["AppHost<br/>Session 内实例状态"]
+    executor --> permission["PermissionEngine"]
+    executor --> tasks["TaskRegistry<br/>外部控制面"]
 ```
 
-替换规则：
+子 Agent 的 `spawn_agent`、`send_to_sub_agent`、`send_to_main` 等运行时协议操作不属于 App，仍由会话域单独注入。
+
+## 语义协议
+
+核心协议对象在 `wem-protocol`：
 
 ```text
-校验名称、schema 与来源风险提示
-拒绝同一批内的重复名称和其他来源的同名冲突
-全部通过后移除同来源旧集合
-写入新集合；空集合同时下线来源
-只递增一次 generation
+AppManifest        App id、版本、标题和 operation 清单
+AppOperationSpec  operation 声明、可见性与并发类别
+AppInvokeOutcome  Completed(AppResult) / Accepted(handle)
+AppEvent          状态、进度、输出、通知、完成与失败
+AppState          Running / Stopped / Failed
 ```
 
-当前 Step 的工具声明和执行入口已经冻结，不受安装影响。下一个 Step 重新解析 `AgentToolSet`。
-
-MCP 当前只在启动时安装。运行期重连、`tools/list_changed`、连接状态展示和工具面广播尚未实施。
-
-## 六、长期对象接口
-
-未来有些 App 会创建有进度的对象：
+operation 可见性分三类：
 
 ```text
-索引构建
-浏览器会话
-下载任务
-构建图
+Model     进入 AgentToolSet，可被模型调用
+Client    只给客户端管理界面调用
+Internal  只给宿主或 App 自己使用
 ```
 
-这类对象分两层：
+并发声明分三类：
 
 ```text
-App 私有状态    索引图、tab 树、cookie、下载分片
-Task 控制面     id、状态、进度、输出、停止、归属
+Safe        可并入并发批
+Exclusive   同一 App 内串行
+Resource(k) 按资源 key 串行，不同资源可并发
 ```
 
-App operation 创建对象时可以登记到 `TaskRegistry`：
+内置实现当前仍复用既有 `Tool` 执行体，`AppRegistry` 负责把它们投影成 App manifest；`ToolApp` trait 是外部 App 的语义端口，不绑定 stdio 或 WebSocket 传输。
+
+## 实例与状态
+
+- 全局目录是 `AppRegistry`；
+- 每个 Session 有一个 `AppHost`；
+- 内置 App 常驻目录，首次 operation 调用时进入 `Running`；
+- App 内部状态和存储由 App 自己决定，宿主不提供 KV、snapshot 或恢复协议；
+- 卸载时有运行中调用则拒绝，旧 Step 快照继续执行完。
+
+`app_list` / `app_get` 只显示当前 `AgentToolSet` 可见的 App 与 operation；被角色或白名单隐藏的名称不下发。
+
+## Shell App
+
+`builtin:shell` 是第一个完整 App，保留唯一 operation：`shell_exec`。
+
+它支持三种使用方式：
 
 ```text
-TaskKind::new(ToolAppId, kind)
-summary
-TaskOutputSource
-TaskStop
-state_ref
+前台命令      等待一段时间，超时自动转后台
+后台命令      立即返回任务句柄，完成时通知 Agent
+持久进程      返回 process_id，可续写 stdin 与增量读取输出
 ```
 
-`TaskProgress` 是内存小投影：
+Windows 支持 PowerShell 与 cmd 两套参数模板，Unix 使用 `sh -c`。前台和持久进程按资源串行，后台任务独立运行；输出、状态和停止入口由 `TaskRegistry` 统一暴露。
+
+## MCP
+
+MCP 工具按 `mcp:<server>` 成为 App。连接失败不影响其他 App；调用失败会清理连接并重连一次。当前并发修复为：连接状态锁只用于取句柄，网络调用期间不持锁，多个只读 MCP operation 可以并发。
+
+运行期 `tools/list_changed` 刷新仍未实施；刷新完成后由 `AppsChanged` 更新 Session 元数据，当前 Step 继续使用旧快照，下一 Step 使用新 generation。
+
+## 外部 App 后续
+
+第三方 App 需要补：
 
 ```text
-message
-current
-total
+manifest 文件与签名
+安装授权与版本升级
+stdio / WS transport adapter
+文件、网络、secret 的能力代理
+卸载时的资源收降策略
 ```
 
-进度只给界面和 `task_list`，不唤醒模型；终态才由 `TaskGuard::finish` 通知 Agent。
-
-`state_ref` 指向 App 自己的状态存储，例如：
-
-```text
-apps/indexer/objects/index-1
-apps/browser/objects/browser-1
-```
-
-当前没有通用 App 对象持久表。后台命令继续写 `background_tasks`，子 Agent 继续写 `agents`。等第一个真实复杂 App 出现，再根据它的恢复需求设计持久化。
-
-## 七、未来插件要补什么
-
-插件阶段需要解决四类问题。
-
-### 1. 清单与安装授权
-
-manifest 至少要声明：
-
-```text
-插件 id 与版本
-运行方式
-提供的 App 与 operation
-需要的文件、网络、secret 权限
-```
-
-安装时向用户展示并确认。清单声明能力，不直接获得能力。
-
-### 2. MCP 生命周期
-
-需要补：
-
-```text
-运行期重连
-tools/list_changed
-连接状态
-工具面变更广播
-```
-
-### 3. 复杂对象恢复
-
-第一个真实 L2 App 出现后，再定义：
-
-```text
-App 私有状态存储
-持久控制面字段
-output / stop 恢复协议
-终态通知 claim
-```
-
-### 4. 能力代理
-
-第三方进程不能直接拿完整 `ToolContext`。未来文件、网络和 secret 应通过受控能力代理访问，并继续接受权限引擎判定。
-
-## 八、边界
-
-当前不做：
-
-```text
-不加载第三方 .so / .dll 进 daemon
-不让插件自判权限
-不把 Skill、Slash command、Hook 硬塞成 Tool
-不提前建通用任务持久表
-不提前实现通用 App 生命周期
-```
-
-插件化要保住四件事：
-
-```text
-内核稳定
-权限可信
-历史可审计
-多客户端看到同一个工具面
-```
+这些属于外部 App 阶段；内核先保持语义协议稳定，不把传输细节混进 App 生命周期。

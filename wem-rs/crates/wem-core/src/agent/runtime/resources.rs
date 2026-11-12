@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use tokio::sync::broadcast;
 
+use crate::agent::apps::AppHost;
 use crate::agent::exec::{BackgroundTaskManager, ExecManager};
 use crate::agent::tasks::TaskRegistry;
 use crate::agent::tools::file_tracker::FileReadTracker;
@@ -21,6 +22,7 @@ pub struct ExecutionResources {
     pub processes: Arc<ExecManager>,
     pub background: Arc<BackgroundTaskManager>,
     pub file_tracker: Arc<FileReadTracker>,
+    pub apps: Arc<AppHost>,
 }
 
 impl ExecutionResources {
@@ -45,6 +47,7 @@ impl ExecutionResources {
             background: Arc::new(background),
             tasks,
             file_tracker: Arc::new(FileReadTracker::new()),
+            apps: Arc::new(AppHost::new()),
         }
     }
 }

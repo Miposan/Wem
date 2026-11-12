@@ -15,7 +15,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, RwLock};
 
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::context::ContextManager;
@@ -24,11 +24,12 @@ use crate::agent::permission::PermissionEngine;
 use crate::agent::provider::ModelRegistry;
 use crate::agent::runtime::loop_runner::{AgentLoop, PersistFn};
 use crate::agent::runtime::resources::ExecutionResources;
+use crate::agent::runtime::stream::AgentEventStream;
 use crate::agent::sessions::events::HistoryEvent;
 use crate::agent::stats::AgentStats;
-use crate::agent::tools::ToolRegistry;
+use crate::agent::tools::AppRegistry;
 use wem_protocol::context::ContextPolicy;
-use wem_protocol::event::{AgentEvent, RunState};
+use wem_protocol::event::{AgentEvent, AgentRunState};
 use wem_protocol::message::Message;
 use wem_protocol::session::{AgentConfig, AgentKind};
 
@@ -40,6 +41,9 @@ pub struct PendingApproval {
     pub approval_id: String,
     pub tool_name: String,
     pub args: serde_json::Value,
+    pub message: String,
+    pub reason: wem_protocol::permission::DecisionReason,
+    pub suggestions: Vec<wem_protocol::permission::RuleUpdate>,
     pub tx: tokio::sync::oneshot::Sender<wem_protocol::permission::ApprovalDecision>,
 }
 
@@ -47,6 +51,8 @@ pub struct PendingApproval {
 pub struct PendingQuestion {
     /// 回执 = 每问的答案（按 id 映射；选中索引 + 「其它」自由文本）
     pub tx: tokio::sync::oneshot::Sender<Vec<wem_protocol::event::QuestionAnswer>>,
+    pub questions: Vec<wem_protocol::event::UserQuestion>,
+    pub auto_resolution_ms: Option<u64>,
 }
 
 /// 待投递的消息：内容 + 投递时机（来源长在消息自己身上）。
@@ -112,12 +118,12 @@ impl From<wem_protocol::session::DeliveryMode> for DeliveryTiming {
 #[derive(Clone)]
 pub struct RuntimeDeps {
     pub models: Arc<RwLock<ModelRegistry>>,
-    pub tools: Arc<ToolRegistry>,
+    pub tools: Arc<AppRegistry>,
     pub execution: Arc<ExecutionResources>,
     pub hooks: Arc<RwLock<HookEngine>>,
     pub stats: Arc<AgentStats>,
     /// 事件通道（主 agent 用会话的，子 agent 用自己新建的）
-    pub event_tx: broadcast::Sender<AgentEvent>,
+    pub event_tx: AgentEventStream,
     /// 对话日志回调（主/子都写自己的 agent_event_logs）
     pub persist_fn: PersistFn,
 }
@@ -209,7 +215,7 @@ impl PreparedRun {
             {
                 let mut rt = runtime.lock().await;
                 if rt.run_generation == generation {
-                    rt.set_state(RunState::Idle);
+                    rt.set_state(AgentRunState::Idle);
                 }
             }
             if let Some(cb) = on_done {
@@ -255,7 +261,7 @@ pub struct AgentRuntime {
     /// 组装期间审批/去重等运行时操作不被阻塞）
     pub context_manager: Arc<Mutex<ContextManager>>,
     /// 当前运行状态
-    pub state: RunState,
+    pub state: AgentRunState,
     /// 当前等待审批的工具调用
     pub pending_approval: Option<PendingApproval>,
     /// 当前等待回答的提问（ask_user）
@@ -280,6 +286,10 @@ pub struct AgentRuntime {
 }
 
 impl AgentRuntime {
+    pub fn event_stream(&self) -> AgentEventStream {
+        self.deps.event_tx.clone()
+    }
+
     /// 主 agent 构造。global_policy 是全局默认的 context 策略（wem.json
     /// [agent].context_policy），会话覆盖（config.context_policy）优先于它。
     /// initial_context 是恢复场景的重放产物（新建场景传空）。
@@ -311,7 +321,7 @@ impl AgentRuntime {
             config,
             permission,
             context_manager,
-            state: RunState::Idle,
+            state: AgentRunState::Idle,
             pending_approval: None,
             pending_question: None,
             pending: std::collections::VecDeque::new(),
@@ -401,7 +411,7 @@ impl AgentRuntime {
         }
     }
 
-    pub fn set_state(&mut self, state: RunState) {
+    pub fn set_state(&mut self, state: AgentRunState) {
         self.state = state;
     }
 
@@ -433,11 +443,14 @@ impl AgentRuntime {
                 message: message.clone(),
             })?;
             let position = rt.enqueue(mode.into(), id.clone(), message.clone());
-            let busy = matches!(rt.state, RunState::Running | RunState::WaitingApproval);
+            let busy = matches!(
+                rt.state,
+                AgentRunState::Running | AgentRunState::WaitingApproval
+            );
             let start = if !busy && wake {
                 // 空闲：队列里积压的条目比这条更早，一起提前到本轮
                 rt.promote_all_to_next_step();
-                rt.set_state(RunState::Running);
+                rt.set_state(AgentRunState::Running);
                 rt.run_generation += 1;
                 // 幂等对账键（只用户消息有）：忙时入队不碰它，
                 // 起轮才记——「正在处理的请求」是轮一级的事实

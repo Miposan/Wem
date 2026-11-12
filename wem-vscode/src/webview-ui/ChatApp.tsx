@@ -6,18 +6,22 @@ import {
   compactSession,
   createSession,
   destroySession,
-  getSessionHistory,
+  cancelAgent,
+  subscribeAgent,
+  subscribeSession,
   listModels,
   listSessions,
   resolveApproval,
   resolveQuestions,
   sendMessage,
+  sendSubAgentMessage,
   updateIdeContext,
   updateSessionModel,
 } from './api'
 import {
   applyChatEvent,
   emptyChatState,
+  protocolMessagesToSessionMessages,
   rebuildEntries,
   resetChatIds,
 } from './chatState'
@@ -32,12 +36,15 @@ import {
 } from './bridge'
 import type {
   AgentErrorNotification,
-  AgentEventNotification,
   ChatState,
   Entry,
   QuestionAnswer,
   SessionSummary,
 } from './types'
+import type { AgentStreamEvent } from './generated/AgentStreamEvent'
+import type { RosterEntry } from './generated/RosterEntry'
+import type { SessionMetadataNotification } from './generated/SessionMetadataNotification'
+import { rpcNotifications } from './generated/rpcMethods'
 
 const THINKING_OPTIONS = [
   { value: 'default', label: '默认' },
@@ -93,8 +100,11 @@ export function ChatApp(): React.ReactElement {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [followOutput, setFollowOutput] = useState(true)
+  const [agents, setAgents] = useState<RosterEntry[]>([])
+  const [selectedAgent, setSelectedAgent] = useState('main')
 
   const chatRef = useRef(chat)
+  const selectedAgentRef = useRef('main')
   const messagesRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const workspaceRef = useRef<string | null>(null)
@@ -104,6 +114,9 @@ export function ChatApp(): React.ReactElement {
   useEffect(() => {
     chatRef.current = chat
   }, [chat])
+  useEffect(() => {
+    selectedAgentRef.current = selectedAgent
+  }, [selectedAgent])
   useEffect(() => {
     modelsRef.current = models
   }, [models])
@@ -132,15 +145,48 @@ export function ChatApp(): React.ReactElement {
   }
 
   const openSession = async (sessionId: string) => {
-    const history = await getSessionHistory(sessionId)
+    const snapshot = await subscribeSession(sessionId)
+    const history = protocolMessagesToSessionMessages(
+      snapshot.main_agent.history.entries.flatMap((entry) =>
+        entry.type === 'message' ? [entry.message] : [],
+      ),
+    )
+    await subscribeAgent(sessionId, 'main')
     resetChatIds()
     settingsSyncRef.current = Promise.resolve(true)
-    if (history.model) setModel(history.model)
+    if (snapshot.config.model) setModel(snapshot.config.model)
     setChat({
       ...emptyChatState(sessionId),
-      entries: rebuildEntries(history.messages),
+      entries: rebuildEntries(history),
     })
+    setAgents([snapshot.roster.main_agent, ...snapshot.roster.sub_agents])
+    setSelectedAgent('main')
     setScreen('chat')
+  }
+
+  const switchAgent = async (agentId: string) => {
+    const sessionId = chatRef.current.sessionId
+    if (!sessionId) return
+    const snapshot = await subscribeAgent(sessionId, agentId)
+    const history = protocolMessagesToSessionMessages(
+      snapshot.history.entries.flatMap((entry) =>
+        entry.type === 'message' ? [entry.message] : [],
+      ),
+    )
+    resetChatIds()
+    setChat({
+      ...emptyChatState(sessionId),
+      entries: rebuildEntries(history),
+      pendingApproval: snapshot.pending_approval
+        ? {
+            approvalId: snapshot.pending_approval.approval_id,
+            toolName: snapshot.pending_approval.tool_name,
+            message: snapshot.pending_approval.message,
+          }
+        : null,
+      pendingQuestions: snapshot.pending_question?.questions ?? [],
+    })
+    setSelectedAgent(agentId)
   }
 
   const boot = async (workspace: string) => {
@@ -171,9 +217,14 @@ export function ChatApp(): React.ReactElement {
 
   useEffect(() => {
     return onNotification((params, method) => {
-      if (method === 'agent.event') {
-        const notification = params as AgentEventNotification
-        if (notification.session_id !== chatRef.current.sessionId) return
+      if (method === rpcNotifications.agent_event) {
+        const notification = params as AgentStreamEvent
+        if (
+          notification.session_id !== chatRef.current.sessionId ||
+          notification.agent_id !== selectedAgentRef.current
+        ) {
+          return
+        }
         setChat((current) => applyChatEvent(current, notification.event))
         if (
           notification.event.type === 'run_settled' &&
@@ -183,7 +234,13 @@ export function ChatApp(): React.ReactElement {
         }
         return
       }
-      if (method === 'agent.error') {
+      if (method === rpcNotifications.session_metadata) {
+        const notification = params as SessionMetadataNotification
+        if (notification.session_id !== chatRef.current.sessionId) return
+        setAgents([notification.roster.main_agent, ...notification.roster.sub_agents])
+        return
+      }
+      if (method === rpcNotifications.agent_error) {
         const notification = params as AgentErrorNotification
         if (notification.session_id !== chatRef.current.sessionId) return
         setChat((current) =>
@@ -222,7 +279,11 @@ export function ChatApp(): React.ReactElement {
     setInput('')
     setChat((current) => ({ ...current, streaming: true, activity: '思考中' }))
     try {
-      await sendMessage(sessionId, value)
+      if (selectedAgentRef.current === 'main') {
+        await sendMessage(sessionId, value)
+      } else {
+        await sendSubAgentMessage(sessionId, selectedAgentRef.current, value)
+      }
     } catch (cause) {
       setChat((current) =>
         applyChatEvent(current, {
@@ -241,9 +302,13 @@ export function ChatApp(): React.ReactElement {
       model: model || modelsRef.current[0],
       thinking: thinking === 'default' ? null : thinking,
     })
+    const snapshot = await subscribeSession(sessionId)
+    await subscribeAgent(sessionId, 'main')
     settingsSyncRef.current = Promise.resolve(true)
     resetChatIds()
     setChat(emptyChatState(sessionId))
+    setAgents(snapshot.roster.sub_agents)
+    setSelectedAgent('main')
     await refreshSessions(workspace)
     setScreen('chat')
   }
@@ -270,6 +335,16 @@ export function ChatApp(): React.ReactElement {
   async function goHome(): Promise<void> {
     setScreen('home')
     if (workspaceRef.current) await refreshSessions(workspaceRef.current)
+  }
+
+  async function stopCurrent(): Promise<void> {
+    const sessionId = chatRef.current.sessionId
+    if (!sessionId) return
+    if (selectedAgentRef.current === 'main') {
+      await abortSession(sessionId).catch(() => {})
+    } else {
+      await cancelAgent(sessionId, selectedAgentRef.current).catch(() => {})
+    }
   }
 
   async function changeModel(next: string): Promise<void> {
@@ -374,6 +449,20 @@ export function ChatApp(): React.ReactElement {
           <span className="chat-title">{currentSessionTitle}</span>
           <span className="brand-meta">{model || '默认模型'}</span>
         </div>
+        <select
+          className="agent-switcher"
+          value={selectedAgent}
+          onChange={(event) => void switchAgent(event.target.value)}
+          title="切换主/子 Agent"
+        >
+          {agents.map((agent) => (
+            <option key={agent.id} value={agent.id}>
+              {agent.id === 'main'
+                ? '主 Agent'
+                : agent.name || agent.summary || agent.id.slice(0, 8)}
+            </option>
+          ))}
+        </select>
         <button className="icon-button" onClick={() => void newSession()} title="新建会话">
           <span className="codicon codicon-add" />
         </button>
@@ -509,7 +598,7 @@ export function ChatApp(): React.ReactElement {
             }
             if (event.key === 'Escape' && chat.streaming && currentSession) {
               event.preventDefault()
-              void abortSession(currentSession).catch(() => {})
+              void stopCurrent()
             }
           }}
         />
@@ -542,7 +631,7 @@ export function ChatApp(): React.ReactElement {
               <button
                 className="icon-button danger"
                 onClick={() =>
-                  currentSession && void abortSession(currentSession).catch(() => {})
+                  currentSession && void stopCurrent()
                 }
                 title="停止（Esc）"
               >

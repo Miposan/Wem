@@ -43,15 +43,16 @@ use crate::agent::context::{AssembleRequest, ContextManager};
 use crate::agent::permission::PermissionEngine;
 use crate::agent::provider::ModelRegistry;
 use crate::agent::runtime::resources::ExecutionResources;
-use wem_protocol::session::MessageSource;
+use crate::agent::runtime::stream::AgentEventStream;
+use wem_protocol::session::{MessageSource, RunEnded, RunOutcome};
 
 use crate::agent::provider::retry::{self, RetryPolicy};
 use crate::agent::provider::{ContentBlock, GenerationEvent, Message, ProviderError, TokenUsage};
-use wem_protocol::event::{AgentEvent, Phase, RunState};
+use wem_protocol::event::{AgentEvent, AgentRunState, Phase};
 
 use super::tool_executor::ToolCallOutcome;
 use crate::agent::sessions::events::HistoryEvent;
-use crate::agent::tools::{ToolRegistry, ToolResult, ToolRole};
+use crate::agent::tools::{AppRegistry, ToolResult, ToolRole};
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
 pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
@@ -157,7 +158,7 @@ pub struct AgentLoop {
     /// 模型路由表（模型名 → ProviderConfig 模板；daemon 级，热重载原地换）
     models: Arc<std::sync::RwLock<ModelRegistry>>,
     /// 工具注册表，按名称查找工具（daemon 级）
-    pub(crate) tools: Arc<ToolRegistry>,
+    pub(crate) tools: Arc<AppRegistry>,
     /// 任务、进程、后台执行与文件追踪（daemon 级）
     pub(crate) execution: Arc<ExecutionResources>,
     /// 权限引擎（deny/ask 黑名单 + 危险路径保护；daemon 级）
@@ -167,7 +168,7 @@ pub struct AgentLoop {
     /// LLM 调用重试策略
     retry_policy: RetryPolicy,
     /// 事件广播发送端
-    pub(crate) event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
+    pub(crate) event_tx: AgentEventStream,
     /// 取消令牌：loop 级，start_chat_stream 每次发新的（一次性信号，不换会废掉会话）
     pub(crate) cancel: tokio_util::sync::CancellationToken,
     /// 会话事件写入回调（append-only；首条用户消息在回调内部触发会话物化）
@@ -267,9 +268,9 @@ impl AgentLoop {
         session_id: String,
         agent_id: Option<String>,
         models: Arc<std::sync::RwLock<ModelRegistry>>,
-        tools: Arc<ToolRegistry>,
+        tools: Arc<AppRegistry>,
         execution: Arc<ExecutionResources>,
-        event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
+        event_tx: AgentEventStream,
         cancel: tokio_util::sync::CancellationToken,
         persist_fn: PersistFn,
         context_manager: Arc<Mutex<ContextManager>>,
@@ -409,7 +410,7 @@ impl AgentLoop {
                 };
                 self.persist_message(msg).await?;
             }
-            self.runtime.lock().await.set_state(RunState::Running);
+            self.runtime.lock().await.set_state(AgentRunState::Running);
         }
         let mut turn_model = self.resolve_turn_model().await;
         self.advance_phase(&mut phase, Phase::PreparingStep)?;
@@ -429,7 +430,7 @@ impl AgentLoop {
         loop {
             if self.cancel.is_cancelled() {
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
-                self.finish_completed().await;
+                self.finish_completed(RunOutcome::Cancelled).await;
                 self.stats.record_cancelled();
                 return Ok(());
             }
@@ -541,7 +542,7 @@ impl AgentLoop {
                         .await?;
                 }
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
-                self.finish_completed().await;
+                self.finish_completed(RunOutcome::Cancelled).await;
                 self.stats.record_cancelled();
                 return Ok(());
             }
@@ -628,7 +629,7 @@ impl AgentLoop {
                     }
                 }
                 self.advance_phase(&mut phase, Phase::Completed)?;
-                self.finish_completed().await;
+                self.finish_completed(RunOutcome::Completed).await;
                 self.stats.record_completed();
                 return Ok(());
             }
@@ -1096,9 +1097,18 @@ impl AgentLoop {
         Ok(())
     }
 
-    async fn finish_completed(&self) {
+    async fn finish_completed(&self, outcome: RunOutcome) {
+        if let Err(error) = self.persist(HistoryEvent::RunEnded {
+            run: RunEnded {
+                outcome,
+                error: None,
+                at: crate::util::now_iso(),
+            },
+        }) {
+            tracing::warn!(%error, "RunEnded 写入失败");
+        }
         self.runtime.lock().await.finish_request();
-        self.runtime.lock().await.set_state(RunState::Settled);
+        self.runtime.lock().await.set_state(AgentRunState::Settled);
         let _ = self.event_tx.send(AgentEvent::RunSettled);
     }
 
@@ -1213,9 +1223,18 @@ impl AgentLoop {
     }
 
     async fn fail_session(&self, err: AgentError) -> AgentError {
+        if let Err(error) = self.persist(HistoryEvent::RunEnded {
+            run: RunEnded {
+                outcome: RunOutcome::Failed,
+                error: Some(err.to_string()),
+                at: crate::util::now_iso(),
+            },
+        }) {
+            tracing::warn!(%error, "RunEnded 写入失败");
+        }
         {
             self.runtime.lock().await.finish_request();
-            self.runtime.lock().await.set_state(RunState::Error);
+            self.runtime.lock().await.set_state(AgentRunState::Error);
         }
         let _ = self.event_tx.send(AgentEvent::Error {
             message: err.to_string(),

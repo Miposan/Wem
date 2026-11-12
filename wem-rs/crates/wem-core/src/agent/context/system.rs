@@ -72,7 +72,7 @@ mod tests {
     /// 同一输入两次组装逐字节相等，且不含当天日期串
     #[test]
     fn system_is_byte_stable() {
-        let tools = crate::agent::tools::ToolRegistry::new();
+        let tools = crate::agent::tools::AppRegistry::new();
         let tool_set = crate::agent::tools::AgentToolSet::resolve(
             &tools,
             crate::agent::tools::ToolRole::Main,

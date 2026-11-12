@@ -1,10 +1,11 @@
 //! Agent 工具面——把进程级工具箱解析成某个 Agent 在当前 Step 可用的工具。
 
 use std::collections::BTreeMap;
+use std::collections::HashSet;
 
 use crate::agent::provider::ToolDef;
 
-use super::{ToolEntry, ToolRegistry};
+use super::{AppRegistry, ToolEntry};
 
 /// 裁剪时要考虑的角色
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +55,7 @@ fn effective_tools(role: ToolRole, allowed: &[String], all: &[String]) -> Vec<St
 
 /// 某个 Agent 在某个 Step 实际可用的工具快照。
 ///
-/// `ToolRegistry` 是进程级工具箱，会随来源变化；`AgentToolSet` 在 Step
+/// `AppRegistry` 是进程级工具箱，会随来源变化；`AgentToolSet` 在 Step
 /// 组装开始时从工具箱解析一次，之后模型声明和工具执行都使用这份快照。
 #[derive(Clone)]
 pub struct AgentToolSet {
@@ -64,7 +65,7 @@ pub struct AgentToolSet {
 }
 
 impl AgentToolSet {
-    pub fn resolve(registry: &ToolRegistry, role: ToolRole, allowed: &[String]) -> Self {
+    pub fn resolve(registry: &AppRegistry, role: ToolRole, allowed: &[String]) -> Self {
         let names = effective_tools(role, allowed, &registry.all_names());
         let entries: BTreeMap<String, ToolEntry> = names
             .into_iter()
@@ -102,6 +103,13 @@ impl AgentToolSet {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub fn app_ids(&self) -> HashSet<String> {
+        self.entries
+            .values()
+            .filter_map(|entry| entry.app_id.as_ref().map(|id| id.as_str().to_string()))
+            .collect()
     }
 }
 
@@ -151,7 +159,7 @@ mod tests {
 
     #[test]
     fn agent_tool_set_is_a_snapshot() {
-        let mut registry = ToolRegistry::new();
+        let mut registry = AppRegistry::new();
         let generation = registry.generation();
         let set = AgentToolSet::resolve(&registry, ToolRole::Main, &[]);
         assert_eq!(set.generation(), generation);

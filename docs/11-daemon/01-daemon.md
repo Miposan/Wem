@@ -111,7 +111,7 @@ daemon 是**被客户端拉着用的**，生命周期跟着客户端走——它
 
 用户设置（`settings.json`）不走 HTTP，走 WebSocket 的 `settings.get` / `settings.set` 两个 RPC；三个界面都从同一条连接上读写它。所以 HTTP 面只剩 health 一个，没有鉴权中间件，也没有 CORS 配置。
 
-**WebSocket（`/ws`）承载其余一切**：方法名与事件的命名空间由协议层定义。协议允许客户端用 `session.watch` / `session.unwatch` 声明当前观察的会话；每条连接的转发任务在 daemon 侧先按订阅过滤，再序列化推送。启用订阅的客户端断线重连后重发 watch；断线期间发生的事件不补发，客户端靠重新取一次状态对齐。
+**WebSocket（`/ws`）承载其余一切**：方法名与事件的命名空间由协议层定义。客户端用 `session.subscribe` 订阅会话元数据，用 `agent.subscribe` 订阅具体 Agent 流；每条连接可同时订阅多个 Agent。断线后客户端重建订阅并重新取快照，过程事件不补发。
 每条连接只有一个观察目标，订阅不持久化；未发送 watch 的客户端默认收全部会话，`unwatch` 后不再收 `agent.event` / `session.roster`，但请求应答和其他广播不受影响。
 
 ## 目录里都有什么

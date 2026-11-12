@@ -3,7 +3,7 @@
 //! 模块组织：
 //! - interface — Tool + FsTool + ShellTool（工具声明面）
 //! - context / result — ToolContext（调用环境）与 ToolResult（结果三态）
-//! - registry — ToolRegistry（工具安装、来源与执行形态）
+//! - registry — AppRegistry（工具安装、来源与执行形态）
 //! - edit_guard — 编辑类工具共用的守卫（读过校验）与 diff 回显
 //! - mcp — 外部工具来源（MCP server 连接 → 工具注入注册表）
 //! - tool_surface — 从工具箱解析某个 Agent 在当前 Step 的可用工具
@@ -39,7 +39,7 @@ pub use context::{
 };
 pub use interface::{FsTool, ShellTool, Tool, parse_tool_args, schema_for};
 pub use provider::{ToolProvider, ToolProviderInfo};
-pub use registry::{ToolEntry, ToolHandler, ToolOrigin, ToolRegistry};
+pub use registry::{AppRegistry, ToolEntry, ToolHandler, ToolOrigin};
 pub use result::{Outcome, ToolResult, plain_summary, spill_content};
 pub use spec::{ToolAppId, ToolAppStatus, ToolAppView, ToolOperationView, ToolSpec};
 pub use tool_surface::{AgentToolSet, ToolRole};

@@ -12,7 +12,7 @@ use wem_protocol::session::{AgentConfig, UserContext};
 
 use crate::agent::provider::Provider;
 use crate::agent::runtime::loop_runner::PersistFn;
-use crate::agent::tools::{AgentToolSet, ToolRegistry, ToolRole};
+use crate::agent::tools::{AgentToolSet, AppRegistry, ToolRole};
 
 use super::compact::{self, CompactOutcome};
 use super::usage::{UsageSnapshot, UsageState};
@@ -26,7 +26,7 @@ pub struct AssembleRequest {
     /// agent 配置（含工具筛选策略和 prompt 覆盖）
     pub agent_config: AgentConfig,
     /// 进程级工具箱，本 Step 从这里解析出 AgentToolSet
-    pub tools: Arc<ToolRegistry>,
+    pub tools: Arc<AppRegistry>,
     /// 当前 agent 的工具角色，用于解析本 Step 的 AgentToolSet
     pub tool_role: ToolRole,
     /// 摘要压缩用的 provider（按会话当前模型路由）。None = 模型未注册：

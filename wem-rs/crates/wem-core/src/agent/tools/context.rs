@@ -4,14 +4,14 @@
 //! 窗口多满）、资源（执行链注入的共享设施）、出口（说话的通道）。
 //! 加新字段先进组，没有组再立组——不给它长回百宝箱的机会。
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tokio_util::sync::CancellationToken;
-use wem_protocol::event::AgentEvent;
-
 use crate::agent::exec::{BackgroundTaskManager, ExecManager};
 use crate::agent::tasks::TaskRegistry;
+use tokio_util::sync::CancellationToken;
+use wem_protocol::event::AgentEvent;
 
 use super::{ToolAppView, file_tracker::FileReadTracker};
 
@@ -55,7 +55,7 @@ pub trait AskSink: Send + Sync {
 /// 实现归 runtime（会话数据目录的 SnapshotStore）——工具域零存储知识
 pub type SnapshotSink = Arc<dyn Fn(&std::path::Path) + Send + Sync>;
 
-/// App 目录的只读来源。工具执行面只需要查询 AppView，不需要完整 ToolRegistry。
+/// App 目录的只读来源。工具执行面只需要查询 AppView，不需要完整 AppRegistry。
 pub trait AppViewSource: Send + Sync {
     fn app_views(&self) -> Vec<ToolAppView>;
 }
@@ -64,6 +64,10 @@ pub trait AppViewSource: Send + Sync {
 pub struct ToolResources {
     /// App 目录与状态来源（app_list / app_get 使用）
     pub apps: Arc<dyn AppViewSource>,
+    /// 当前 AgentToolSet 可见的 App id（目录查询不能泄露被策略隐藏的 App）。
+    pub visible_apps: Arc<HashSet<String>>,
+    /// 本 Session 的 App 实例存活状态。
+    pub app_host: Arc<crate::agent::apps::AppHost>,
     /// 持久进程管理（shell_exec 的 process_id 分支 / task_output 用）
     pub exec: Arc<ExecManager>,
     /// 后台任务管理（shell_exec 的 run_in_background / task_terminate 用）
@@ -84,7 +88,7 @@ pub struct ToolContext {
     pub env: ToolEnv,
     pub resources: ToolResources,
     /// 出口：事件通道（emit 底座）
-    pub progress: tokio::sync::broadcast::Sender<AgentEvent>,
+    pub progress: crate::agent::runtime::AgentEventStream,
 }
 
 impl ToolContext {

@@ -61,11 +61,12 @@
 //! 与 Anthropic API 的内容块格式一致，wire 层无需再转换。
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::session::MessageSource;
 
 /// 消息角色
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     System,
@@ -77,7 +78,7 @@ pub enum Role {
 ///
 /// Thinking 只出现在 Assistant 消息里（模型回答前的思考链），
 /// 回传规矩见文件头「思考链回传规矩」；Image 的投影规矩见文件头「多模态规矩」。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
     Text {
@@ -125,7 +126,7 @@ impl ContentBlock {
 }
 
 /// 一条消息：来源 + 内容块。盘上和消息窗口里的元素，不带角色
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Message {
     pub source: MessageSource,
     pub content: Vec<ContentBlock>,
@@ -133,7 +134,7 @@ pub struct Message {
 
 /// 上下文里的元素：角色 + 内容块。发给模型的那一份，来源已剥。
 /// 跟 Message 是两个结构体——投影是它们之间的翻译
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ContextMessage {
     pub role: Role,
     pub content: Vec<ContentBlock>,

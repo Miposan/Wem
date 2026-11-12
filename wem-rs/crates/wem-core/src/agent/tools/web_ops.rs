@@ -316,7 +316,7 @@ fn truncate_chars(s: &str, max: usize) -> String {
 // ─── 注册 ──────────────────────────────────────────────────────
 
 /// 注册网络工具：web_fetch 恒注册；web_search 按配置（未配置 env_key 则模型不可见）
-pub fn register_web_fetch(registry: &mut super::registry::ToolRegistry) {
+pub fn register_web_fetch(registry: &mut super::registry::AppRegistry) {
     match http_client() {
         Ok(client) => registry.register_in(
             super::ToolAppId::builtin("web"),

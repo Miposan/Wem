@@ -7,7 +7,7 @@ use std::sync::Arc;
 use wem_core::agent::SessionManager;
 use wem_core::agent::hooks::HookEngine;
 use wem_core::agent::provider::ModelRegistry;
-use wem_core::agent::tools::{ToolProvider, ToolRegistry};
+use wem_core::agent::tools::{AppRegistry, ToolProvider};
 use wem_core::config::Config;
 use wem_core::knowledge::storage::SqliteStore;
 use wem_core::repo::Db;
@@ -36,10 +36,11 @@ pub async fn init() -> DaemonContext {
     recover_interrupted_tasks(&db);
     let hub = build_runtime(&cfg, db, model_registry.clone(), tools);
     // 子 agent 空闲扫描循环（Idle 超时 → checkpoint 休眠换出）
-    tokio::spawn(wem_core::agent::sessions::watchers::watch_sub_agent_idle(
+    wem_core::agent::sessions::watchers::MaintenanceScheduler::new(
         hub.sessions_map(),
         hub.sub_agent_idle_timeout(),
-    ));
+    )
+    .spawn();
     let daemon_state = build_daemon_state(hub, &cfg);
 
     let asset_data_root = derive_asset_root(&cfg.database.path);
@@ -62,10 +63,10 @@ fn build_model_registry(cfg: &Config) -> ModelRegistry {
     }
 }
 
-async fn build_tools(cfg: &Config) -> ToolRegistry {
+async fn build_tools(cfg: &Config) -> AppRegistry {
     // shell 覆盖注入（wem.json [agent].shell；core 不读配置——装配方喂）
     wem_core::agent::tools::shell_ops::set_shell_override(cfg.agent.shell.clone());
-    let mut registry = ToolRegistry::new();
+    let mut registry = AppRegistry::new();
     if let Some(ws) = &cfg.agent.web_search {
         registry.set_web_search_config(ws.clone());
     }
@@ -95,7 +96,7 @@ fn build_runtime(
     cfg: &Config,
     db: Db,
     model_registry: ModelRegistry,
-    tools: ToolRegistry,
+    tools: AppRegistry,
 ) -> Arc<SessionManager> {
     let hooks = HookEngine::new(cfg.agent.hooks.clone());
     Arc::new(SessionManager::with_db(

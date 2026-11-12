@@ -4,6 +4,7 @@
 //! AgentConfig.context_policy（per-agent 覆盖）< 代码默认值（ContextPolicy::default）。
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// 默认上下文窗口上限（模型条目未声明 ctx 时的兜底）。窗口是模型属性：
 /// 每轮组装前按「模型声明 > 此默认」解析（见 loop_runner），会话不持有窗口
@@ -11,7 +12,7 @@ pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;
 
 /// 上下文策略：压缩阈值 / 保留长度 / 记忆检索 / 分层开关。
 /// 策略差异是参数级的（不是行为级）——组装流程结构性分叉出现前不抽 trait。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct ContextPolicy {
     /// hard 线：同步兜底压缩阈值（占窗口比例，assemble 预判——后台压缩
@@ -47,7 +48,7 @@ impl Default for ContextPolicy {
 }
 
 /// 后台压缩的状态（UsageSnapshot 携带 → Usage 事件 → 状态栏轻量标记）
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum CompactStatus {
     /// 无压缩活动

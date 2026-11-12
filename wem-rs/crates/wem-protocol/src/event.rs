@@ -24,18 +24,19 @@
 //!
 //! ## 状态枚举的层次
 //!
-//! - AgentLifecycle：成员在会话里的生命周期（活跃/待机/休眠/已释放）
-//! - RunState：一个 Agent 当前 Run 的执行状态（空闲/运行/等确认/落定）
+//! - AgentMembershipState：成员在会话里的生命周期（活跃/待机/休眠/已释放）
+//! - AgentRunState：一个 Agent 当前 Run 的执行状态（空闲/运行/等确认/落定）
 //! - Phase：一轮之内的细粒度阶段（准备/等模型/执行工具/完成）
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::permission::{DecisionReason, RuleUpdate};
 
 /// Agent 在会话里的生命周期。休眠只销毁运行时，身份和事件流仍在。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
-pub enum AgentLifecycle {
+pub enum AgentMembershipState {
     Active,
     Idle,
     Hibernated,
@@ -43,9 +44,9 @@ pub enum AgentLifecycle {
 }
 
 /// 一个 Agent 当前 Run 的执行状态。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
-pub enum RunState {
+pub enum AgentRunState {
     Idle,
     Running,
     WaitingApproval,
@@ -55,7 +56,7 @@ pub enum RunState {
 }
 
 /// AgentLoop 内部的阶段，通过事件广播给客户端
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
     Initializing,
@@ -102,7 +103,7 @@ mod tests {
 
 /// 结构化提问的一问（ask_user）：客户端浮层呈现。答案按 id 映射回——
 /// 稳定 id 让跳题 / 部分回答不错位（对标 Codex / DeepSeek）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct UserQuestion {
     /// 稳定标识（snake_case；答案按它映射回问题）
     pub id: String,
@@ -121,7 +122,7 @@ pub struct UserQuestion {
 }
 
 /// 提问选项
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct QuestionOption {
     pub label: String,
     /// 选项说明（浮层副文字；可空）
@@ -131,7 +132,7 @@ pub struct QuestionOption {
 
 /// 一问的答案（回执）：按 id 映射回问题。selected 是选中选项索引（多选可 >1），
 /// custom 是「其它」自由文本（选中自定义项 / 单选下覆盖所选）
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct QuestionAnswer {
     /// 对应 UserQuestion.id
     pub id: String,
@@ -144,7 +145,7 @@ pub struct QuestionAnswer {
 }
 
 /// 通过 broadcast channel 发出的事件
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 /// 循环对外广播的全部事件（一次 run 的可见过程）。
 /// 链路：AgentLoop 经 event_tx 发到会话通道 → 事件泵汇入全局通道 →
@@ -237,6 +238,7 @@ pub enum AgentEvent {
     UserQuestionRequired {
         questions: Vec<UserQuestion>,
         #[serde(default)]
+        #[ts(type = "number | null")]
         auto_resolution_ms: Option<u64>,
     },
     /// 单个 loop 结束（一次模型调用 + 工具执行批次完成；后面可能还有
@@ -248,16 +250,4 @@ pub enum AgentEvent {
     Error {
         message: String,
     },
-}
-
-/// agent.event notification 的通知体（WS 推送层 = 会话 + 事件）。
-/// 事件推送与连接解耦后，所有活跃连接收到所有会话的通知，客户端按
-/// 自己当前观察的会话过滤。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AgentEventNotification {
-    pub session_id: String,
-    /// 事件来自哪个 agent（None = 主 agent——客户端按它过滤子 agent 的事件流）
-    #[serde(default)]
-    pub agent_id: Option<String>,
-    pub event: AgentEvent,
 }

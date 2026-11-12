@@ -20,17 +20,17 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::sync::{Mutex, broadcast, oneshot};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use super::daemon_api::DaemonApi;
-use wem_protocol::event::{AgentEvent, AgentEventNotification};
+use wem_protocol::event::AgentEvent;
 use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
-    CreateSessionRequest, RewindPointsResponse, SessionContent, SessionRoster,
-    SessionRosterNotification, SessionSummary, SessionView,
+    AgentHistoryPage, AgentSnapshot, AgentStreamEvent, CreateSessionRequest, RewindPointsResponse,
+    SessionMetadataNotification, SessionRoster, SessionSnapshot, SessionSummary,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -69,19 +69,13 @@ struct ConnState {
     events_tx: broadcast::Sender<AgentEvent>,
     /// 子 agent 事件（agent_id → 事件）→ broadcast（App 的子 agent 观察数据源）
     sub_events_tx: broadcast::Sender<(String, AgentEvent)>,
-    /// session.roster 推送 → broadcast（执行单元条数据源）
+    /// Session 元数据推送 → roster broadcast
     roster_tx: broadcast::Sender<(String, SessionRoster)>,
     /// 当前观察的会话（daemon 广播所有会话的事件，TUI 单会话视角按此过滤；
     /// start_chat 发起时设置。同步锁：读路径在 async 读 task 里但无 await）
     focus: std::sync::RwLock<Option<String>>,
-    focus_tx: mpsc::UnboundedSender<FocusCommand>,
     /// 连接健康标志（header 状态点数据源）
     connected: AtomicBool,
-}
-
-struct FocusCommand {
-    session_id: Option<String>,
-    written: Option<oneshot::Sender<()>>,
 }
 
 #[derive(Clone)]
@@ -95,7 +89,6 @@ impl AgentClient {
         let (ws, _) = connect_async(url).await.map_err(|e| e.to_string())?;
         let (write, read) = ws.split();
 
-        let (focus_tx, focus_rx) = mpsc::unbounded_channel();
         let state = Arc::new(ConnState {
             url: url.to_string(),
             write: Arc::new(Mutex::new(Some(write))),
@@ -105,13 +98,11 @@ impl AgentClient {
             sub_events_tx: broadcast::channel::<(String, AgentEvent)>(256).0,
             roster_tx: broadcast::channel::<(String, SessionRoster)>(64).0,
             focus: std::sync::RwLock::new(None),
-            focus_tx,
             connected: AtomicBool::new(true),
         });
 
         tokio::spawn(supervise(state.clone(), read));
         tokio::spawn(keepalive(state.clone()));
-        tokio::spawn(focus_worker(state.clone(), focus_rx));
 
         Ok(Self { state })
     }
@@ -210,10 +201,20 @@ async fn supervise(state: Arc<ConnState>, first_read: WsRead) {
                     .read()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
-                let _ = state.focus_tx.send(FocusCommand {
-                    session_id: focus,
-                    written: None,
-                });
+                if let Some(session_id) = focus {
+                    send_subscription(
+                        &state,
+                        wem_protocol::rpc::methods::SESSION_SUBSCRIBE,
+                        json!({ "session_id": session_id }),
+                    )
+                    .await;
+                    send_subscription(
+                        &state,
+                        wem_protocol::rpc::methods::AGENT_SUBSCRIBE,
+                        json!({ "session_id": session_id, "agent_id": "main" }),
+                    )
+                    .await;
+                }
                 read = Some(r);
                 break;
             }
@@ -223,7 +224,7 @@ async fn supervise(state: Arc<ConnState>, first_read: WsRead) {
 
 /// 单次连接的读循环：response 匹配 pending、notification 转事件。
 /// 空闲窗口计数：连续 IDLE_WINDOW×2 无消息（含 pong）判死退出，触发重连。
-async fn run_read(state: &ConnState, mut read: WsRead) {
+async fn run_read(state: &Arc<ConnState>, mut read: WsRead) {
     let mut idle_rounds = 0u32;
     loop {
         let msg = match tokio::time::timeout(IDLE_WINDOW, read.next()).await {
@@ -270,84 +271,60 @@ async fn run_read(state: &ConnState, mut read: WsRead) {
         else if let Some(params) = v.get_mut("params").map(serde_json::Value::take)
             && let Some(method) = v.get("method").and_then(|m| m.as_str())
         {
-            // daemon 广播所有会话的事件，TUI 单会话视角按 focus 过滤。
-            // agent.error 是 chat 启动失败的异步通知（rpc 本身已返回 ok，
-            // 不消费它会永久卡在等待态）
-            let focused = |session: Option<&str>| match session {
-                Some(r) => {
-                    state
-                        .focus
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .as_deref()
-                        == Some(r)
-                }
-                None => false,
-            };
             // error 分支放最前：后面 agent.event 会 move 掉 params
             if method == wem_protocol::rpc::notifications::AGENT_ERROR
-                && focused(params.get("session_id").and_then(|r| r.as_str()))
                 && let Some(msg) = params.get("error").and_then(|e| e.as_str())
             {
                 let _ = state.events_tx.send(AgentEvent::Error {
                     message: msg.to_string(),
                 });
-            } else if method == wem_protocol::rpc::notifications::SESSION_ROSTER
-                && let Ok(n) = serde_json::from_value::<SessionRosterNotification>(params.clone())
-                && focused(Some(&n.session_id))
+            } else if method == wem_protocol::rpc::notifications::SESSION_METADATA
+                && let Ok(n) = serde_json::from_value::<SessionMetadataNotification>(params.clone())
             {
-                // roster 推送：执行单元条数据源（直接替换式消费；低频，
-                // clone 无碍）
+                let session_id = n.session_id.clone();
+                let sub_agents = n.roster.sub_agents.clone();
                 let _ = state.roster_tx.send((n.session_id, n.roster));
+                for agent in sub_agents {
+                    let state = state.clone();
+                    let session_id = session_id.clone();
+                    tokio::spawn(async move {
+                        send_subscription(
+                            &state,
+                            wem_protocol::rpc::methods::AGENT_SUBSCRIBE,
+                            json!({ "session_id": session_id, "agent_id": agent.id }),
+                        )
+                        .await;
+                    });
+                }
             } else if method == wem_protocol::rpc::notifications::AGENT_EVENT
-                && let Ok(n) = serde_json::from_value::<AgentEventNotification>(params)
-                && focused(Some(&n.session_id))
+                && let Ok(n) = serde_json::from_value::<AgentStreamEvent>(params)
             {
-                // 按 agent_id 分流：主 agent（None）进主对话流，
-                // 子 agent（Some）进观察流（不污染主对话）。此分支放
-                // 链尾并 move params——流式热路径上唯一能免掉深拷贝的
-                let AgentEventNotification {
-                    agent_id, event, ..
-                } = n;
-                match agent_id {
-                    Some(id) => {
-                        let _ = state.sub_events_tx.send((id, event));
-                    }
-                    None => {
-                        let _ = state.events_tx.send(event);
-                    }
+                // 显式订阅已经把流隔开；这里仍按 agent_id 分流，主对话
+                // 不可能收到子 Agent 事件。
+                if n.agent_id == wem_protocol::session::MAIN_AGENT_ID {
+                    let _ = state.events_tx.send(n.event);
+                } else {
+                    let _ = state.sub_events_tx.send((n.agent_id, n.event));
                 }
             }
         }
     }
 }
 
-/// 单写者同步 focus，保证 watch/unwatch 与后续业务 RPC 的发送顺序。
-async fn focus_worker(state: Arc<ConnState>, mut commands: mpsc::UnboundedReceiver<FocusCommand>) {
-    while let Some(command) = commands.recv().await {
-        let id = state.next_id.fetch_add(1, Ordering::Relaxed);
-        let request = match command.session_id.as_deref() {
-            Some(session_id) => wem_protocol::jsonrpc::Request::new(
-                wem_protocol::jsonrpc::Id::Num(id as i64),
-                wem_protocol::rpc::methods::SESSION_WATCH,
-                json!({ "session_id": session_id }),
-            ),
-            None => wem_protocol::jsonrpc::Request::new(
-                wem_protocol::jsonrpc::Id::Num(id as i64),
-                wem_protocol::rpc::methods::SESSION_UNWATCH,
-                Value::Null,
-            ),
-        };
-        if let Ok(text) = serde_json::to_string(&request) {
-            let mut write = state.write.lock().await;
-            if let Some(sink) = write.as_mut() {
-                let _ = tokio::time::timeout(SEND_TIMEOUT, sink.send(WsMessage::Text(text.into())))
-                    .await;
-            }
-        }
-        if let Some(written) = command.written {
-            let _ = written.send(());
-        }
+/// 发送不需要等待应答的订阅请求。用于重连恢复和 roster 新增成员时自动订阅。
+async fn send_subscription(state: &ConnState, method: &str, params: Value) {
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    let request = wem_protocol::jsonrpc::Request::new(
+        wem_protocol::jsonrpc::Id::Num(id as i64),
+        method,
+        params,
+    );
+    let Ok(text) = serde_json::to_string(&request) else {
+        return;
+    };
+    let mut write = state.write.lock().await;
+    if let Some(sink) = write.as_mut() {
+        let _ = tokio::time::timeout(SEND_TIMEOUT, sink.send(WsMessage::Text(text.into()))).await;
     }
 }
 
@@ -379,18 +356,10 @@ impl DaemonApi for AgentClient {
 
     fn set_focus(&self, session_id: &str) {
         *self.state.focus.write().unwrap_or_else(|e| e.into_inner()) = Some(session_id.to_string());
-        let _ = self.state.focus_tx.send(FocusCommand {
-            session_id: Some(session_id.to_string()),
-            written: None,
-        });
     }
 
     fn clear_focus(&self) {
         *self.state.focus.write().unwrap_or_else(|e| e.into_inner()) = None;
-        let _ = self.state.focus_tx.send(FocusCommand {
-            session_id: None,
-            written: None,
-        });
     }
 
     // ─── agent 业务 ──────────────────────────────────────────
@@ -424,18 +393,13 @@ impl DaemonApi for AgentClient {
         request_id: &str,
         attachments: Vec<String>,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
-        *self.state.focus.write().unwrap_or_else(|e| e.into_inner()) = Some(session_id.to_string());
-        let (written_tx, written_rx) = oneshot::channel();
-        self.state
-            .focus_tx
-            .send(FocusCommand {
-                session_id: Some(session_id.to_string()),
-                written: Some(written_tx),
-            })
-            .map_err(|_| "focus 通道已关闭".to_string())?;
-        written_rx
-            .await
-            .map_err(|_| "focus 写入确认通道已关闭".to_string())?;
+        self.set_focus(session_id);
+        send_subscription(
+            &self.state,
+            wem_protocol::rpc::methods::AGENT_SUBSCRIBE,
+            json!({ "session_id": session_id, "agent_id": "main" }),
+        )
+        .await;
         let rx = self.subscribe_events();
         self.rpc::<Value>(
             wem_protocol::rpc::methods::SESSION_SEND,
@@ -639,22 +603,61 @@ impl DaemonApi for AgentClient {
         serde_json::from_value(r["sessions"].clone()).map_err(|e| e.to_string())
     }
 
-    /// 取会话内容（消息投影 + 配置；进入会话时重建消息并还原模型）。
-    async fn get_session(&self, session_id: &str) -> Result<SessionContent, String> {
+    async fn subscribe_session(&self, session_id: &str) -> Result<SessionSnapshot, String> {
+        self.set_focus(session_id);
         let r = self
             .rpc::<Value>(
-                wem_protocol::rpc::methods::SESSIONS_GET,
+                wem_protocol::rpc::methods::SESSION_SUBSCRIBE,
                 json!({ "session_id": session_id }),
+            )
+            .await?;
+        let snapshot: SessionSnapshot = serde_json::from_value(r).map_err(|e| e.to_string())?;
+        send_subscription(
+            &self.state,
+            wem_protocol::rpc::methods::AGENT_SUBSCRIBE,
+            json!({ "session_id": session_id, "agent_id": "main" }),
+        )
+        .await;
+        Ok(snapshot)
+    }
+
+    async fn subscribe_agent(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<AgentSnapshot, String> {
+        let r = self
+            .rpc::<Value>(
+                wem_protocol::rpc::methods::AGENT_SUBSCRIBE,
+                json!({
+                    "session_id": session_id,
+                    "agent_id": agent_id,
+                    "cursor": cursor,
+                    "limit": limit,
+                }),
             )
             .await?;
         serde_json::from_value(r).map_err(|e| e.to_string())
     }
 
-    async fn session_view(&self, session_id: &str) -> Result<SessionView, String> {
+    async fn agent_history(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<AgentHistoryPage, String> {
         let r = self
             .rpc::<Value>(
-                wem_protocol::rpc::methods::SESSION_VIEW,
-                json!({ "session_id": session_id }),
+                wem_protocol::rpc::methods::AGENT_HISTORY,
+                json!({
+                    "session_id": session_id,
+                    "agent_id": agent_id,
+                    "cursor": cursor,
+                    "limit": limit,
+                }),
             )
             .await?;
         serde_json::from_value(r).map_err(|e| e.to_string())

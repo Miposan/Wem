@@ -10,9 +10,10 @@
 import type {
   AgentErrorNotification,
   AgentEvent,
-  AgentEventNotification,
-  SessionMessage,
+  ContentBlock,
+  MessageRole,
 } from '@/api/types'
+import type { Message as ProtocolMessage } from '@/api/generated/Message'
 
 // ─── 条目模型（渲染单元；稳定 id 作 React key） ─────────────────
 
@@ -97,6 +98,25 @@ export function resetEntrySeq(): void {
   entrySeq = 0
 }
 
+export function protocolMessagesToSessionMessages(
+  messages: ProtocolMessage[],
+): RebuildMessage[] {
+  return messages.map((message) => ({
+    role:
+      message.source === 'assistant'
+        ? 'assistant'
+        : message.source === 'system'
+          ? 'system'
+          : 'user',
+    content: message.content,
+  }))
+}
+
+export interface RebuildMessage {
+  role: MessageRole
+  content: ContentBlock[]
+}
+
 function formatArgs(args: unknown): string {
   if (args && typeof args === 'object' && !Array.isArray(args)) {
     return Object.entries(args as Record<string, unknown>)
@@ -110,7 +130,7 @@ function formatArgs(args: unknown): string {
 // ─── 历史重建（会话恢复） ──────────────────────────────────────
 
 /** 历史消息 → 渲染条目（工具配对回填；摘要消息落 notice） */
-export function rebuildEntries(messages: SessionMessage[]): Entry[] {
+export function rebuildEntries(messages: RebuildMessage[]): Entry[] {
   const entries: Entry[] = []
   const toolIndex = new Map<string, number>()
   for (const msg of messages) {
@@ -275,7 +295,7 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
 
 // ─── 通知体判别（两个 store 的订阅入口共用） ───────────────────
 
-export type { AgentEventNotification, AgentErrorNotification }
+export type { AgentErrorNotification }
 
 /** agent.error 通知 → 归约事件（send 的 rpc 已返回 ok、turn 启动失败的异步通知） */
 export function errorToEvent(n: AgentErrorNotification): AgentEvent {

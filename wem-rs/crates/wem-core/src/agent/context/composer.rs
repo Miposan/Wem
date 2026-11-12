@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     fn compose_projects_sources_and_freezes_the_estimate() {
-        let registry = crate::agent::tools::ToolRegistry::new();
+        let registry = crate::agent::tools::AppRegistry::new();
         let tool_set = crate::agent::tools::AgentToolSet::resolve(
             &registry,
             crate::agent::tools::ToolRole::Main,

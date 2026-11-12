@@ -14,7 +14,8 @@ use wem_protocol::event::AgentEvent;
 use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
-    CreateSessionRequest, RewindPoint, SessionContent, SessionRoster, SessionSummary, SessionView,
+    AgentHistoryPage, AgentSnapshot, CreateSessionRequest, RewindPoint, SessionRoster,
+    SessionSnapshot, SessionSummary,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -43,8 +44,18 @@ impl DaemonApi for MemoryDaemon {
         request_id: &str,
         attachments: Vec<String>,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
-        // 内存直连：启动 + per-session 直订（不经全局汇聚通道，天然按会话过滤）。
-        // delivery 缺省（followUp）——忙时服务端入队
+        // 内存直连：先订阅 per-agent 流，再启动，避免测试替身漏掉首事件。
+        let mut stream_rx = self
+            .runtime
+            .get_event_sender(session_id)
+            .ok_or_else(|| "会话不存在".to_string())?
+            .subscribe();
+        let (tx, rx) = broadcast::channel(256);
+        tokio::spawn(async move {
+            while let Ok(event) = stream_rx.recv().await {
+                let _ = tx.send(event.event);
+            }
+        });
         self.runtime
             .start_chat_stream(
                 session_id,
@@ -55,9 +66,7 @@ impl DaemonApi for MemoryDaemon {
             )
             .await
             .map_err(|e| format!("{e:?}"))?;
-        self.runtime
-            .subscribe_session_events(session_id)
-            .ok_or_else(|| "会话不存在".to_string())
+        Ok(rx)
     }
 
     async fn send_to_sub_agent(
@@ -170,26 +179,37 @@ impl DaemonApi for MemoryDaemon {
         Ok(self.runtime.list_session_summaries(workspace))
     }
 
-    async fn get_session(&self, session_id: &str) -> Result<SessionContent, String> {
-        let rt = self
-            .runtime
-            .get_runtime(session_id)
-            .ok_or_else(|| format!("session {session_id} 不存在"))?;
-        let guard = rt.lock().await;
-        let config = guard.config.clone();
-        let cm = guard.context_manager.clone();
-        drop(guard);
-        Ok(SessionContent {
-            messages: cm.lock().await.window_messages(),
-            config,
-        })
-    }
-
-    async fn session_view(&self, session_id: &str) -> Result<SessionView, String> {
+    async fn subscribe_session(&self, session_id: &str) -> Result<SessionSnapshot, String> {
         self.runtime
             .session_view(session_id)
             .await
             .ok_or_else(|| format!("session {session_id} 不存在"))
+    }
+
+    async fn subscribe_agent(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<AgentSnapshot, String> {
+        self.runtime
+            .agent_snapshot(session_id, agent_id, cursor, limit)
+            .await
+            .ok_or_else(|| format!("agent {agent_id} 不存在"))
+    }
+
+    async fn agent_history(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<AgentHistoryPage, String> {
+        self.runtime
+            .agent_history(session_id, agent_id, cursor, limit)
+            .await
+            .ok_or_else(|| format!("agent {agent_id} 不存在"))
     }
 
     async fn unload_session(&self, session_id: &str) -> Result<bool, String> {

@@ -13,7 +13,8 @@ import { create } from 'zustand'
 import { wsClient } from '@/api/ws'
 import {
   createSession,
-  getSession,
+  subscribeAgent,
+  subscribeSession,
   listSessionSummaries,
   sendMessage,
   abortSession,
@@ -31,11 +32,14 @@ import {
   nextId,
   rebuildEntries,
   resetEntrySeq,
+  protocolMessagesToSessionMessages,
   thinkingToRpc,
   errorToEvent,
   type Entry,
 } from '@/stores/chat-kit'
-import type { AgentEventNotification, AgentErrorNotification } from '@/api/types'
+import type { AgentErrorNotification } from '@/api/types'
+import type { AgentStreamEvent } from '@/api/generated/AgentStreamEvent'
+import { rpcNotifications } from '@/api/generated/rpcMethods'
 import type { ApprovalDecision } from '@/api/types'
 
 interface AssistantStore {
@@ -71,14 +75,14 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
     // rpc 在 WS 未 OPEN 时立即拒绝：先等建连（main.tsx 的 connect 不等待）
     await wsClient.connect().catch(() => {})
     // daemon 广播所有会话的事件：只认自己的 session_id
-    wsClient.onNotification('agent.event', (raw) => {
-      const n = raw as AgentEventNotification
+    wsClient.onNotification(rpcNotifications.agent_event, (raw) => {
+      const n = raw as AgentStreamEvent
       const { ctx } = get()
-      if (n.session_id === ctx.sessionId) {
+      if (n.session_id === ctx.sessionId && n.agent_id === 'main') {
         set({ ctx: applyEvent(ctx, n.event) })
       }
     })
-    wsClient.onNotification('agent.error', (raw) => {
+    wsClient.onNotification(rpcNotifications.agent_error, (raw) => {
       const n = raw as AgentErrorNotification
       const { ctx } = get()
       if (n.session_id === ctx.sessionId) {
@@ -95,7 +99,13 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
     const all = await listSessionSummaries().catch(() => [])
     const latest = all.find((s) => !s.workspace)
     if (latest) {
-      const { messages } = await getSession(latest.id)
+      const snapshot = await subscribeSession(latest.id)
+      const messages = protocolMessagesToSessionMessages(
+        snapshot.main_agent.history.entries.flatMap((entry) =>
+          entry.type === 'message' ? [entry.message] : [],
+        ),
+      )
+      await subscribeAgent(latest.id, 'main')
       resetEntrySeq()
       set({ ctx: { ...emptyContext(), sessionId: latest.id, entries: rebuildEntries(messages) } })
     } else {
@@ -105,6 +115,8 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
         model: get().model || undefined,
         thinking: thinkingToRpc(thinking) ?? undefined,
       })
+      await subscribeSession(sessionId)
+      await subscribeAgent(sessionId, 'main')
       resetEntrySeq()
       set({ ctx: { ...emptyContext(), sessionId } })
     }

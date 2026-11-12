@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
-use tokio::sync::{Mutex, broadcast};
-use wem_protocol::event::{AgentLifecycle, RunState};
+use tokio::sync::Mutex;
+use wem_protocol::event::{AgentMembershipState, AgentRunState};
 use wem_protocol::message::Message;
 use wem_protocol::session::{AgentConfig, AgentKind, MessageSource};
 
-use crate::agent::runtime::{AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion};
+use crate::agent::runtime::{
+    AgentEventStream, AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion,
+};
 
 use super::{AgentEntry, AgentTransition, MAIN_ACTOR, Session};
 
@@ -113,7 +115,7 @@ impl Session {
                 runtime: Some(runtime.clone()),
                 name: name.clone(),
                 summary,
-                status: AgentLifecycle::Active,
+                status: AgentMembershipState::Active,
                 last_active: std::time::Instant::now(),
                 run: Some(run),
                 transition: None,
@@ -136,9 +138,7 @@ impl Session {
         config: AgentConfig,
         initial_context: Vec<Message>,
     ) -> AgentRuntime {
-        let (sub_tx, _) = broadcast::channel(256);
-        self.deps
-            .forward_events(&self.id, Some(agent_id.clone()), &sub_tx);
+        let sub_tx = AgentEventStream::new(self.id.clone(), agent_id.clone());
         let deps = self.deps.runtime_deps(
             sub_tx,
             self.deps.sub_persist_fn(agent_id.clone()),
@@ -184,7 +184,7 @@ impl Session {
             return;
         };
         let mut entry = entry.lock().await;
-        if entry.status != AgentLifecycle::Active
+        if entry.status != AgentMembershipState::Active
             || matches!(
                 entry.transition,
                 Some(AgentTransition::Cancel | AgentTransition::Release)
@@ -214,11 +214,11 @@ impl Session {
         if rt.run_generation != completion.generation {
             return;
         }
-        entry.status = AgentLifecycle::Idle;
+        entry.status = AgentMembershipState::Idle;
         entry.last_active = std::time::Instant::now();
         entry.transition = None;
         // 执行收尾设了 Completed，这里覆盖回 Idle（子 agent 的常态是待机）
-        rt.set_state(RunState::Idle);
+        rt.set_state(AgentRunState::Idle);
         let outcome_summary = match &result {
             Ok(()) => summary.clone(),
             Err(reason) => {
@@ -343,7 +343,7 @@ impl Session {
         let (runtime, run) = {
             let mut entry = entry.lock().await;
             if entry.transition == Some(AgentTransition::Release)
-                || entry.status != AgentLifecycle::Active
+                || entry.status != AgentMembershipState::Active
             {
                 return Ok(());
             }
@@ -361,7 +361,7 @@ impl Session {
             if entry.transition != Some(AgentTransition::Cancel) {
                 return Ok(());
             }
-            entry.status = AgentLifecycle::Idle;
+            entry.status = AgentMembershipState::Idle;
             entry.transition = None;
             entry.last_active = std::time::Instant::now();
             if let Some(db) = self.deps.db.as_ref() {
@@ -415,7 +415,7 @@ impl Session {
         if let Some(run) = run {
             run.wait().await;
         }
-        entry.lock().await.status = AgentLifecycle::Released;
+        entry.lock().await.status = AgentMembershipState::Released;
         if let Some(db) = self.deps.db.as_ref() {
             crate::repo::agent_repo::release_agent(db, &agent_id, &summary)?;
         }
@@ -456,9 +456,7 @@ impl Session {
         cp.parent = Some(MAIN_ACTOR.to_string());
         cp.kind = AgentKind::Sub;
         // 子 agent 的执行端与主分流：自己的事件通道 + 子流 persist
-        let (sub_tx, _) = broadcast::channel(256);
-        self.deps
-            .forward_events(&self.id, Some(agent_id.clone()), &sub_tx);
+        let sub_tx = AgentEventStream::new(self.id.clone(), agent_id.clone());
         let deps = self.deps.runtime_deps(
             sub_tx,
             self.deps.sub_persist_fn(agent_id.clone()),
@@ -501,7 +499,7 @@ impl Session {
                     runtime: Some(runtime.clone()),
                     name: String::new(),
                     summary: "fork 自主 agent".into(),
-                    status: AgentLifecycle::Active,
+                    status: AgentMembershipState::Active,
                     last_active: std::time::Instant::now(),
                     run: Some(run),
                     transition: None,
@@ -560,7 +558,7 @@ impl Session {
         for (key, entry) in candidates {
             let run = {
                 let entry = entry.lock().await;
-                if entry.status != AgentLifecycle::Idle
+                if entry.status != AgentMembershipState::Idle
                     || entry.transition.is_some()
                     || entry.last_active.elapsed() < timeout
                 {
@@ -572,10 +570,10 @@ impl Session {
                 run.wait().await;
             }
             let mut entry = entry.lock().await;
-            if entry.status != AgentLifecycle::Idle || entry.transition.is_some() {
+            if entry.status != AgentMembershipState::Idle || entry.transition.is_some() {
                 continue;
             }
-            entry.status = AgentLifecycle::Hibernated;
+            entry.status = AgentMembershipState::Hibernated;
             entry.runtime = None;
             entry.run = None;
             if let Some(db) = self.deps.db.as_ref() {
@@ -631,7 +629,7 @@ impl Session {
 
         let outcome = match status {
             // 运行中 / 等审批：入队，下一个 step 边界生效（steer 语义）
-            AgentLifecycle::Active => {
+            AgentMembershipState::Active => {
                 let Some(runtime) = entry.runtime.clone() else {
                     return Err(format!("子 agent {agent_id} 状态异常"));
                 };
@@ -649,7 +647,7 @@ impl Session {
                 )
                 .await?
             }
-            AgentLifecycle::Idle => {
+            AgentMembershipState::Idle => {
                 let Some(runtime) = entry.runtime.clone() else {
                     return Err(format!("子 agent {agent_id} 状态异常"));
                 };
@@ -669,7 +667,7 @@ impl Session {
             }
             // 休眠：唤醒——从 agents 恢复配置、重放对话日志恢复窗口，
             // 再走统一入口；指令经投递写日志，不由这里预写
-            AgentLifecycle::Hibernated => {
+            AgentMembershipState::Hibernated => {
                 let history = self.deps.agent_event_log(&agent_id);
                 let config = self
                     .deps
@@ -698,7 +696,7 @@ impl Session {
                 entry.runtime = Some(runtime);
                 outcome
             }
-            AgentLifecycle::Released => {
+            AgentMembershipState::Released => {
                 return Err(format!("子 agent {agent_id} 已释放"));
             }
         };
@@ -707,8 +705,8 @@ impl Session {
         if let Delivered::Started(run) = outcome {
             entry.run = Some(run);
         }
-        if status != AgentLifecycle::Active {
-            entry.status = AgentLifecycle::Active;
+        if status != AgentMembershipState::Active {
+            entry.status = AgentMembershipState::Active;
             entry.last_active = std::time::Instant::now();
             self.rearm_sub_task(&agent_id, text, &name);
             if let Some(db) = self.deps.db.as_ref() {

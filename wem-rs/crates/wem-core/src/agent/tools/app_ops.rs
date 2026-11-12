@@ -49,16 +49,27 @@ impl Tool for AppList {
     }
 
     async fn execute(&self, _args: Value, ctx: &ToolContext) -> ToolResult {
-        let apps = ctx.resources.apps.app_views();
+        let apps = ctx
+            .resources
+            .apps
+            .app_views()
+            .into_iter()
+            .filter(|app| ctx.resources.visible_apps.contains(app.id.as_str()))
+            .collect::<Vec<_>>();
         if apps.is_empty() {
             return ToolResult::ok("No apps are installed.");
         }
         let mut out = String::new();
         for app in apps {
+            let runtime_state = ctx
+                .resources
+                .app_host
+                .state(&wem_protocol::session::AppId::from_key(app.id.as_str()));
             out.push_str(&format!(
-                "{} [{}] — {}\n",
+                "{} [{}; {}] — {}\n",
                 app.id,
                 app.status.label(),
+                format!("{runtime_state:?}").to_lowercase(),
                 app.title
             ));
             if let Some(detail) = app.detail {
@@ -111,7 +122,13 @@ impl Tool for AppGet {
             Ok(a) => a,
             Err(e) => return ToolResult::error(e),
         };
-        let apps = ctx.resources.apps.app_views();
+        let apps = ctx
+            .resources
+            .apps
+            .app_views()
+            .into_iter()
+            .filter(|app| ctx.resources.visible_apps.contains(app.id.as_str()))
+            .collect::<Vec<_>>();
         let Some(app) = apps.iter().find(|app| app.id.as_str() == a.app_id) else {
             return ToolResult::soft_error(format!(
                 "App {} 不存在；先用 app_list 查询可用 App",
@@ -119,10 +136,17 @@ impl Tool for AppGet {
             ));
         };
         let mut out = format!(
-            "{} — {} [{}]\n{}\n",
+            "{} — {} [{}; {}]\n{}\n",
             app.id,
             app.title,
             app.status.label(),
+            format!(
+                "{:?}",
+                ctx.resources
+                    .app_host
+                    .state(&wem_protocol::session::AppId::from_key(app.id.as_str()))
+            )
+            .to_lowercase(),
             app.overview
         );
         if let Some(detail) = &app.detail {
@@ -147,7 +171,7 @@ impl Tool for AppGet {
     }
 }
 
-pub fn register_all(reg: &mut super::registry::ToolRegistry) {
+pub fn register_all(reg: &mut super::registry::AppRegistry) {
     let app = super::ToolAppId::builtin("app-control");
     reg.register_in(app.clone(), std::sync::Arc::new(AppList));
     reg.register_in(app, std::sync::Arc::new(AppGet));
@@ -168,7 +192,7 @@ mod tests {
             list.content
         );
         assert!(
-            list.content.contains("builtin:web [NeedsConfig]"),
+            list.content.contains("builtin:web [NeedsConfig; stopped]"),
             "{}",
             list.content
         );

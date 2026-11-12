@@ -1,6 +1,7 @@
 //! AgentEventLog — 一个 Agent 的 append-only 对话日志门面。
 
 use wem_protocol::message::Message;
+use wem_protocol::session::AgentHistoryPage;
 
 use super::events::HistoryEvent;
 use crate::repo::Db;
@@ -179,6 +180,26 @@ impl AgentEventLog {
             &self.agent_id,
             offset as i64,
             limit as i64,
+        ))
+    }
+
+    pub fn history_page(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<AgentHistoryPage, String> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(AgentHistoryPage {
+                entries: Vec::new(),
+                next_cursor: None,
+            });
+        };
+        let conn = crate::repo::init::lock_db(db);
+        Ok(crate::repo::session_repo::history_page(
+            &conn,
+            &self.agent_id,
+            cursor,
+            limit,
         ))
     }
 

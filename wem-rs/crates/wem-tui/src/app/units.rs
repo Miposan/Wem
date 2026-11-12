@@ -246,7 +246,7 @@ impl Default for UnitsState {
     }
 }
 
-/// 执行单元状态。内核给的是字符串（子 agent 是 RunState 的 Debug 小写、
+/// 执行单元状态。内核给的是字符串（子 agent 是 AgentRunState 的 Debug 小写、
 /// 任务是 TaskStatus::label()），界面这边解析一次，**词 / 字形 / 是否在跑**都
 /// 从它派生——此前同一个状态域有四五份判断（两条各自 starts_with 的 if 链、
 /// 两处 == "running"、一处 status_word），内核新增或改名一个状态时只改一处

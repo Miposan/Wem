@@ -1,4 +1,4 @@
-//! ToolRegistry — 工具注册表
+//! AppRegistry — 工具 App 与 operation 注册表
 //!
 //! 「必须提供哪些能力」做进注册入口的泛型约束：
 //! - register_in    普通工具，必须声明所属应用
@@ -15,6 +15,9 @@ use super::{
     FsTool, ShellTool, Tool, ToolAppId, ToolAppStatus, ToolAppView, ToolOperationView, ToolSpec,
 };
 use crate::agent::permission::ToolVerdict;
+use wem_protocol::session::{
+    AppConcurrency, AppId, AppManifest, AppOperationSpec, AppOperationVisibility,
+};
 
 /// 工具执行形态。普通工具没有路径/命令事实；文件和命令工具在注册入口
 /// 由类型约束强制交出对应事实面。
@@ -104,7 +107,7 @@ mod tests {
 
     #[test]
     fn registry_tracks_builtin_and_mcp_origins() {
-        let mut registry = ToolRegistry::new();
+        let mut registry = AppRegistry::new();
         assert_eq!(registry.origin("file_read"), Some(ToolOrigin::BuiltIn));
         assert!(registry.origins().contains(&ToolOrigin::BuiltIn));
 
@@ -139,7 +142,7 @@ mod tests {
 
     #[test]
     fn replacing_mcp_origin_removes_old_tools_atomically() {
-        let mut registry = ToolRegistry::new();
+        let mut registry = AppRegistry::new();
         registry
             .replace_mcp_tools(
                 "github",
@@ -170,7 +173,7 @@ mod tests {
 
     #[test]
     fn mcp_replacement_rejects_mismatched_verdicts() {
-        let mut registry = ToolRegistry::new();
+        let mut registry = AppRegistry::new();
         let err = registry
             .replace_mcp_tools(
                 "github",
@@ -184,7 +187,7 @@ mod tests {
 
     #[test]
     fn mcp_replacement_rejects_collisions_before_mutating() {
-        let mut registry = ToolRegistry::new();
+        let mut registry = AppRegistry::new();
         let err = registry
             .replace_mcp_tools("github", vec![Arc::new(DummyTool("file_read"))], vec![None])
             .expect_err("外部工具不能覆盖其他来源的同名工具");
@@ -206,7 +209,7 @@ mod tests {
 
     #[test]
     fn empty_mcp_replacement_removes_the_origin() {
-        let mut registry = ToolRegistry::new();
+        let mut registry = AppRegistry::new();
         registry
             .replace_mcp_tools(
                 "github",
@@ -226,7 +229,7 @@ mod tests {
 
     #[test]
     fn handler_shape_follows_registration_entry() {
-        let registry = ToolRegistry::new();
+        let registry = AppRegistry::new();
 
         let plain = registry.get("current_time").unwrap();
         assert!(matches!(plain.handler, ToolHandler::Plain(_)));
@@ -253,7 +256,7 @@ mod tests {
 
     #[test]
     fn builtin_operations_are_grouped_by_app() {
-        let registry = ToolRegistry::new();
+        let registry = AppRegistry::new();
         assert_eq!(
             registry.app_operations(&ToolAppId::builtin("filesystem")),
             vec!["apply_patch", "file_read", "file_write"]
@@ -278,7 +281,7 @@ mod tests {
 
     #[test]
     fn every_operation_has_a_complete_spec() {
-        let registry = ToolRegistry::new();
+        let registry = AppRegistry::new();
         for name in registry.all_names() {
             let entry = registry.get(&name).expect("名称必须能取回条目");
             assert_eq!(entry.spec.name, name);
@@ -292,6 +295,24 @@ mod tests {
                 "{name} 的参数声明必须是 JSON 对象"
             );
         }
+    }
+
+    #[test]
+    fn manifests_expose_versioned_app_operations() {
+        let registry = AppRegistry::new();
+        let manifests = registry.app_manifests();
+        let shell = manifests
+            .iter()
+            .find(|manifest| manifest.id.as_str() == "builtin:shell")
+            .expect("shell app");
+        assert_eq!(shell.protocol_version, 1);
+        assert_eq!(shell.operations.len(), 1);
+        assert_eq!(shell.operations[0].name, "shell_exec");
+        assert_eq!(
+            shell.operations[0].visibility,
+            AppOperationVisibility::Model
+        );
+        assert_eq!(shell.operations[0].concurrency, AppConcurrency::Exclusive);
     }
 }
 
@@ -315,20 +336,20 @@ impl ToolOrigin {
     }
 }
 
-pub struct ToolRegistry {
+pub struct AppRegistry {
     tools: HashMap<String, ToolEntry>,
     origins: BTreeMap<String, ToolOrigin>,
     /// 每次工具集合变化递增。Step 组装时捕获该值，下一步才允许消费新集合。
     generation: u64,
 }
 
-impl Default for ToolRegistry {
+impl Default for AppRegistry {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl ToolRegistry {
+impl AppRegistry {
     pub fn new() -> Self {
         let mut reg = Self {
             tools: HashMap::new(),
@@ -553,6 +574,41 @@ impl ToolRegistry {
             .collect()
     }
 
+    /// App protocol 投影。当前内置/ MCP operation 默认对模型可见；
+    /// 运行时协议操作没有 App id，不会出现在这里。
+    pub fn app_manifests(&self) -> Vec<AppManifest> {
+        self.app_ids()
+            .into_iter()
+            .filter_map(|app_id| self.app_manifest(&app_id))
+            .collect()
+    }
+
+    pub fn app_manifest(&self, app_id: &ToolAppId) -> Option<AppManifest> {
+        let specs = self.app_specs(app_id);
+        if specs.is_empty() {
+            return None;
+        }
+        Some(AppManifest {
+            protocol_version: 1,
+            id: AppId::from_key(app_id.as_str()),
+            version: "builtin".to_string(),
+            title: title_from_local_name(app_id.local_name()),
+            overview: format!("{} installed operations", specs.len()),
+            operations: specs
+                .into_iter()
+                .map(|spec| AppOperationSpec {
+                    name: spec.name,
+                    overview: spec.overview,
+                    description: spec.description,
+                    input_schema: spec.input_schema,
+                    usage: spec.usage,
+                    visibility: AppOperationVisibility::Model,
+                    concurrency: AppConcurrency::Exclusive,
+                })
+                .collect(),
+        })
+    }
+
     /// 查询单个 App 的状态与 operation 目录。
     pub fn app_view(&self, app_id: &ToolAppId) -> Option<ToolAppView> {
         let specs = self.app_specs(app_id);
@@ -660,11 +716,12 @@ impl ToolRegistry {
     }
 }
 
-impl super::context::AppViewSource for ToolRegistry {
+impl super::context::AppViewSource for AppRegistry {
     fn app_views(&self) -> Vec<ToolAppView> {
-        ToolRegistry::app_views(self)
+        AppRegistry::app_views(self)
     }
 }
+
 fn title_from_local_name(local: &str) -> String {
     local
         .split(['-', '_'])

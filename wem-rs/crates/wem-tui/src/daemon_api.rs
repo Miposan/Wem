@@ -13,7 +13,8 @@ use wem_protocol::event::AgentEvent;
 use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
-    CreateSessionRequest, RewindPoint, SessionContent, SessionRoster, SessionSummary, SessionView,
+    AgentHistoryPage, AgentSnapshot, CreateSessionRequest, RewindPoint, SessionRoster,
+    SessionSnapshot, SessionSummary,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -27,8 +28,8 @@ pub trait DaemonApi: Send + Sync {
         true
     }
 
-    /// 设置事件过滤的焦点会话（daemon 广播所有会话的事件，客户端按此过滤
-    /// 出当前会话）。连接实现写过滤键；内存实现空操作
+    /// 设置当前会话焦点。实际事件订阅由 `subscribe_session`/`subscribe_agent`
+    /// 建立；这个标记只用于断线重连时恢复订阅。
     fn set_focus(&self, session_id: &str);
 
     /// 返回会话选择页时清掉事件焦点；会话本身仍留在 daemon 中供其它客户端使用
@@ -110,9 +111,25 @@ pub trait DaemonApi: Send + Sync {
         workspace: Option<&str>,
     ) -> Result<Vec<SessionSummary>, String>;
 
-    async fn get_session(&self, session_id: &str) -> Result<SessionContent, String>;
+    /// 原子建立 Session 元数据订阅并取得主 Agent 快照。
+    async fn subscribe_session(&self, session_id: &str) -> Result<SessionSnapshot, String>;
 
-    async fn session_view(&self, session_id: &str) -> Result<SessionView, String>;
+    /// 建立单个 Agent 的订阅并取得原子快照。
+    async fn subscribe_agent(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<AgentSnapshot, String>;
+
+    async fn agent_history(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<AgentHistoryPage, String>;
 
     async fn unload_session(&self, session_id: &str) -> Result<bool, String>;
 

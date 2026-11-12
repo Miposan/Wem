@@ -13,9 +13,12 @@ import {
   createSession,
   destroySession,
   listSessionSummaries,
-  getSession,
+  subscribeAgent,
+  subscribeSession,
   sendMessage,
+  sendSubAgentMessage,
   abortSession,
+  cancelAgent,
   compactSession,
   listPermissions,
   resolvePermission,
@@ -31,16 +34,16 @@ import {
   nextId,
   rebuildEntries,
   resetEntrySeq,
+  protocolMessagesToSessionMessages,
   thinkingToRpc,
   errorToEvent,
   type Entry,
 } from '@/stores/chat-kit'
-import type {
-  AgentErrorNotification,
-  AgentEventNotification,
-  ApprovalDecision,
-  SessionSummary,
-} from '@/api/types'
+import type { AgentErrorNotification, ApprovalDecision, SessionSummary } from '@/api/types'
+import type { AgentStreamEvent } from '@/api/generated/AgentStreamEvent'
+import type { RosterEntry } from '@/api/generated/RosterEntry'
+import type { SessionMetadataNotification } from '@/api/generated/SessionMetadataNotification'
+import { rpcNotifications } from '@/api/generated/rpcMethods'
 
 /** projectStore 的目录（项目会话绑定工作空间；惰性读快照） */
 function projectDir(): string | undefined {
@@ -53,6 +56,8 @@ interface AgentStore {
   sessions: SessionSummary[]
   model: string
   thinking: ThinkingLevel
+  agents: RosterEntry[]
+  selectedAgent: string
 
   /** 面板挂载入口：订阅事件 + 拉模型 + 恢复项目会话（幂等） */
   init(): Promise<void>
@@ -62,6 +67,7 @@ interface AgentStore {
   refreshSessions(scope?: 'project' | 'all'): Promise<void>
   switchProject(dir: string | null | undefined, opts?: { force?: boolean }): Promise<void>
   switchSession(id: string): Promise<void>
+  selectAgent(id: string): Promise<void>
   destroySession(id: string): Promise<void>
   send(text: string): Promise<void>
   abort(): Promise<void>
@@ -82,6 +88,8 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   sessions: [],
   model: '',
   thinking: 'default',
+  agents: [],
+  selectedAgent: 'main',
 
   async init() {
     if (initialized) return
@@ -89,14 +97,19 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     // rpc 在 WS 未 OPEN 时立即拒绝：先等建连（main.tsx 的 connect 不等待）
     await wsClient.connect().catch(() => {})
     // daemon 广播所有会话的事件：只认自己的 session_id（助手事件归 assistantStore）
-    wsClient.onNotification('agent.event', (raw) => {
-      const n = raw as AgentEventNotification
-      const { ctx } = get()
-      if (n.session_id === ctx.sessionId) {
+    wsClient.onNotification(rpcNotifications.agent_event, (raw) => {
+      const n = raw as AgentStreamEvent
+      const { ctx, selectedAgent } = get()
+      if (n.session_id === ctx.sessionId && n.agent_id === selectedAgent) {
         set({ ctx: applyEvent(ctx, n.event) })
       }
     })
-    wsClient.onNotification('agent.error', (raw) => {
+    wsClient.onNotification(rpcNotifications.session_metadata, (raw) => {
+      const n = raw as SessionMetadataNotification
+      if (n.session_id !== get().ctx.sessionId) return
+      set({ agents: [n.roster.main_agent, ...n.roster.sub_agents] })
+    })
+    wsClient.onNotification(rpcNotifications.agent_error, (raw) => {
       const n = raw as AgentErrorNotification
       const { ctx } = get()
       if (n.session_id === ctx.sessionId) {
@@ -128,8 +141,14 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       model: get().model || undefined,
       thinking: thinkingToRpc(thinking) ?? undefined,
     })
+    const snapshot = await subscribeSession(sessionId)
+    await subscribeAgent(sessionId, 'main')
     resetEntrySeq()
-    set({ ctx: { ...emptyContext(), sessionId } })
+    set({
+      ctx: { ...emptyContext(), sessionId },
+      agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
+      selectedAgent: 'main',
+    })
     await get().refreshSessions()
   },
 
@@ -154,14 +173,53 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     } else if (dir) {
       await get().newSession()
     } else {
-      set({ ctx: emptyContext() })
+      set({ ctx: emptyContext(), agents: [], selectedAgent: 'main' })
     }
   },
 
   async switchSession(id) {
-    const { messages } = await getSession(id)
+    const snapshot = await subscribeSession(id)
+    const messages = protocolMessagesToSessionMessages(
+      snapshot.main_agent.history.entries.flatMap((entry) =>
+        entry.type === 'message' ? [entry.message] : [],
+      ),
+    )
+    await subscribeAgent(id, 'main')
     resetEntrySeq()
-    set({ ctx: { ...emptyContext(), sessionId: id, entries: rebuildEntries(messages) } })
+    set({
+      ctx: { ...emptyContext(), sessionId: id, entries: rebuildEntries(messages) },
+      model: snapshot.config.model || get().model,
+      agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
+      selectedAgent: 'main',
+    })
+  },
+
+  async selectAgent(agentId) {
+    const { ctx, selectedAgent } = get()
+    if (!ctx.sessionId || agentId === selectedAgent) return
+    const snapshot = await subscribeAgent(ctx.sessionId, agentId)
+    const messages = protocolMessagesToSessionMessages(
+      snapshot.history.entries.flatMap((entry) =>
+        entry.type === 'message' ? [entry.message] : [],
+      ),
+    )
+    resetEntrySeq()
+    set({
+      ctx: {
+        ...emptyContext(),
+        sessionId: ctx.sessionId,
+        entries: rebuildEntries(messages),
+        pendingApproval: snapshot.pending_approval
+          ? {
+              approvalId: snapshot.pending_approval.approval_id,
+              toolName: snapshot.pending_approval.tool_name,
+              message: snapshot.pending_approval.message,
+              suggestions: snapshot.pending_approval.suggestions,
+            }
+          : null,
+      },
+      selectedAgent: agentId,
+    })
   },
 
   async destroySession(id) {
@@ -172,7 +230,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     // 删的是当前会话：回到「最近一条或空」
     if (ctx.sessionId === id) {
       if (rest.length > 0) await get().switchSession(rest[0].id)
-      else set({ ctx: emptyContext() })
+      else set({ ctx: emptyContext(), agents: [], selectedAgent: 'main' })
     }
   },
 
@@ -184,7 +242,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       ctx: { ...ctx, entries: [...ctx.entries, user], streaming: true, activity: '思考中…' },
     })
     try {
-      await sendMessage(ctx.sessionId, text.trim())
+      if (get().selectedAgent === 'main') {
+        await sendMessage(ctx.sessionId, text.trim())
+      } else {
+        await sendSubAgentMessage(ctx.sessionId, get().selectedAgent, text.trim())
+      }
     } catch (e) {
       console.error('[agent] send', e)
       const cur = get().ctx
@@ -202,7 +264,11 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   async abort() {
     const { ctx } = get()
     if (!ctx.sessionId) return
-    await abortSession(ctx.sessionId).catch(() => {})
+    if (get().selectedAgent === 'main') {
+      await abortSession(ctx.sessionId).catch(() => {})
+    } else {
+      await cancelAgent(ctx.sessionId, get().selectedAgent).catch(() => {})
+    }
     const cur = get().ctx
     // ZCode 式中止状态行（只在跑动中止时插；空闲点击不留痕）
     set({

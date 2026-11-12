@@ -29,7 +29,7 @@ pub mod stats;
 pub use audio::{AudioConfig, AudioProvider, AudioWire, TranscribeParams, TranscribeResponse};
 pub use config::{AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig};
 pub use context::ContextPolicy;
-pub use event::{AgentEvent, AgentEventNotification, AgentLifecycle, Phase, RunState};
+pub use event::{AgentEvent, AgentMembershipState, AgentRunState, Phase};
 pub use hooks::{HookConfig, HookEvent};
 pub use injection::{ContextFragment, SimpleFragment};
 pub use knowledge::{Block, BlockProperties, BlockTreeIndex, BlockType, Document, MoveTarget};
@@ -40,7 +40,11 @@ pub use permission::{
 };
 pub use provider::{ModelInfo, ProviderInfo, WireApi, normalize_model};
 pub use session::{
-    AgentConfig, AgentKind, CreateSessionRequest, QueuedInput, RosterEntry, SessionContent,
-    SessionRoster, SessionSummary, SessionView, UserContext,
+    AgentConfig, AgentHistoryEntry, AgentHistoryPage, AgentKind, AgentSnapshot, AgentStreamEvent,
+    AgentUsageSnapshot, AppConcurrency, AppEvent, AppId, AppInvocationHandle, AppInvokeOutcome,
+    AppManifest, AppOperationSpec, AppOperationVisibility, AppResult, AppResultOutcome, AppState,
+    CreateSessionRequest, PendingApprovalSnapshot, PendingQuestionSnapshot, QueuedInput,
+    RosterEntry, RunEnded, RunOutcome, SessionMetadataNotification, SessionRoster, SessionSnapshot,
+    SessionSummary, UserContext,
 };
 pub use stats::{StatsSnapshot, ToolStat};

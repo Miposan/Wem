@@ -79,7 +79,7 @@ flowchart TB
 |---|---|---|
 | [02-protocol/01-protocol.md](02-protocol/01-protocol.md) | 协议层：装什么、RPC 编解码与版本、模块清单 | 定稿 |
 | [02-protocol/02-api-reference.md](02-protocol/02-api-reference.md) | API 参考：客户端怎么连内核、每个方法传什么拿什么、内核主动推什么（面向要写客户端的人） | 定稿 |
-| [02-protocol/03-codegen.md](02-protocol/03-codegen.md) | 跨语言类型生成：让 Rust 与 TypeScript 两边只有一份定义 | 设计稿 |
+| [02-protocol/03-codegen.md](02-protocol/03-codegen.md) | 跨语言类型生成：Rust 生成 TypeScript 类型与 RPC 常量 | 已实施 |
 
 ### 03 模型接入
 
@@ -129,7 +129,7 @@ flowchart TB
 | [08-agent-tools/03-sandbox.md](08-agent-tools/03-sandbox.md) | 沙箱设计（独立立项，不在当前批次） | 草案 |
 | [08-agent-tools/04-tools-and-permissions.md](08-agent-tools/04-tools-and-permissions.md) | 权限规则、判定顺序、危险路径与命令、审批和 Hook 的实际接入范围 | 已实施（PreToolUse Ask 与正常用户输入的 UserPromptSubmit 未接通） |
 | [08-agent-tools/05-edit-trust.md](08-agent-tools/05-edit-trust.md) | 编辑信任：改动前的守卫、可撤销的快照、改动后的审查 | 守卫与撤销已实施 |
-| [08-agent-tools/06-tool-plugins.md](08-agent-tools/06-tool-plugins.md) | App 协议与工具扩展：当前边界、来源映射、Provider、generation、MCP 扩展、复杂对象与未来插件 | 设计稿（来源化第一阶段已实施） |
+| [08-agent-tools/06-tool-plugins.md](08-agent-tools/06-tool-plugins.md) | App 协议与工具扩展：语义端口、AppRegistry、AppHost、Shell 后端、MCP 与外部 App 后续 | 已实施（MCP 列表动态刷新未实施） |
 
 ### 09 子 Agent
 
@@ -155,7 +155,7 @@ flowchart TB
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [11-daemon/01-daemon.md](11-daemon/01-daemon.md) | daemon 服务形态：进程模型、生命周期（退休）、访问边界、接口面 | 定稿 |
-| [11-daemon/02-realtime-push.md](11-daemon/02-realtime-push.md) | 实时播报：事件从内核到界面的四站链路、广播范围、漏收与对齐方案 | 设计稿 |
+| [11-daemon/02-realtime-push.md](11-daemon/02-realtime-push.md) | 实时推送：Session/Agent 显式订阅、原子快照、序号与连接 writer | 已实施 |
 | [11-daemon/03-config.md](11-daemon/03-config.md) | 配置：wem.json 在哪、长什么样、两条改法（编辑文件 / 配置界面）、怎么生效（热重载两阶段） | 定稿 |
 
 ### 12 客户端

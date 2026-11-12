@@ -62,7 +62,7 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
 
 ### 两条容易搞错的规矩
 
-**一、可以声明当前观察的会话。** 协议提供 `session.watch` / `session.unwatch` 控制本连接收到的 `agent.event` 与 `session.roster`；未发送 watch 的客户端接收全部会话。`agent.error`、请求应答以及 `document.*` / `block.*` 广播不受这个过滤影响。
+**一、实时数据必须显式订阅。** 客户端先订阅 Session 元数据，再分别订阅需要的 Agent 流；daemon 不会把其他会话或其他 Agent 的事件广播给这条连接。请求应答以及 `document.*` / `block.*` 广播仍按各自通道送达。
 
 **二、发出消息不等于拿到结果。** 见下面的 `session.send`——它只回一句「收到了」，真正的回复内容是通过 `agent.event` 通知一路推回来的。这是异步的：一次回复可能持续几秒到几分钟，中间会夹杂工具调用、审批请求等等。
 
@@ -122,9 +122,9 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
 
 每条都是一个摘要：id、标题、最后更新时间、消息条数、所属项目。`workspace` 有可能不出现，那表示这是一个全局会话。
 
-### `sessions.get` — 读取一个会话的内容
+### `session.subscribe` — 打开会话并建立元数据订阅
 
-拿到这个会话的历史消息和当前配置。客户端恢复会话的时候调它，据此把聊天记录显示出来、把模型选择回填到界面上。
+原子返回会话元数据、roster、排队输入和主 Agent 的 `AgentSnapshot`。调用方拿到快照中的游标后再接收后续事件；不存在的会话返回 `-32001`。
 
 **请求参数**
 
@@ -136,12 +136,22 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
 
 ```json
 {
-  "messages": [ /* Message[]：完整历史 */ ],
-  "config": { /* AgentConfig：含这个会话当前在用的模型等 */ }
+  "session_id": "s1",
+  "workspace": "L:/proj",
+  "config": { "model": "deepseek-chat" },
+  "roster": { "main_agent": {}, "sub_agents": [], "tasks": [] },
+  "queued_inputs": [],
+  "apps_generation": 3,
+  "main_agent": {
+    "agent_id": "main",
+    "history": { "entries": [], "next_cursor": null },
+    "stream_epoch": "…",
+    "last_seq": 42
+  }
 }
 ```
 
-**错误**：`-32001` 会话 id 不存在。
+历史来自 `AgentEventLog` 的原始记录；模型上下文窗口不会通过这个响应泄露。
 
 ### `sessions.unload` — 冷却一个会话
 
@@ -189,31 +199,57 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
 
 ---
 
-## 订阅当前会话 — `session.watch` / `session.unwatch`
+## 实时订阅 — `session.subscribe` / `agent.subscribe`
 
-这两个方法只改变**当前 WebSocket 连接**的推送过滤器，不创建、读取或修改会话。每条连接只有一个观察目标，不持久化；断线重连后由客户端重新发送。
+每条 WebSocket 连接可以同时持有多个订阅。Session 订阅推送 roster、队列和 App generation；Agent 订阅推送单个 Agent 的有序事件流。两者都不持久化，断线重连后由客户端重新建立。
 
-### `session.watch` — 观察一个会话
+### `session.subscribe`
 
-切换当前会话时调用。之后这条连接只收到该会话的 `agent.event` 和 `session.roster`。
+请求：`{ "session_id": "s1" }`<br>
+返回：`SessionSnapshot`，同时开始推送 `session.metadata`。
 
-**请求参数**
+### `session.unsubscribe`
+
+请求：`{ "session_id": "s1" }`<br>
+返回：`{ "ok": true, "cancelled": true|false }`。
+
+### `agent.subscribe`
+
+请求：
 
 ```json
-{ "session_id": "s1" }     // string，必填且非空
+{
+  "session_id": "s1",
+  "agent_id": "main",
+  "cursor": null,
+  "limit": 100
+}
 ```
 
-**返回体**：`{ "ok": true }`
+`cursor` 用于加载更早历史；首拉省略。返回 `AgentSnapshot`，其中包含当前运行状态、完整审批/提问载荷、历史尾部、`stream_epoch` 和 `last_seq`。
 
-**错误**：`-32602`——缺少 `session_id` 或值为空。
+后续通知是 `agent.event`：
 
-### `session.unwatch` — 停止接收会话推送
+```json
+{
+  "session_id": "s1",
+  "agent_id": "main",
+  "epoch": "…",
+  "seq": 43,
+  "event": { "type": "text_delta", "text": "好" }
+}
+```
 
-回到会话列表、关闭会话视图或暂时不需要实时事件时调用。之后这条连接不再收到 `agent.event` 和 `session.roster`；请求应答与其他广播仍正常到达。
+`seq` 只在同一 `epoch` 内单调。客户端断线或发现游标不连续时重新订阅并替换快照；实时 token 事件不做补发。
 
-**请求参数**：省略或 `{}` · **返回体**：`{ "ok": true }`
+### `agent.unsubscribe`
 
-连接刚建立时默认是「全部会话」模式，供尚未发送 watch 的客户端兼容；当前桌面端与 VSCode 客户端未启用订阅过滤。一个连接需要同时观察多个会话时，应为每个会话分别建立连接；当前协议不提供多会话订阅集合。
+请求：`{ "session_id": "s1", "agent_id": "main" }`<br>
+返回：`{ "ok": true, "cancelled": true|false }`。
+
+### `agent.history`
+
+请求带 `session_id`、`agent_id`、可选 `cursor` 和 `limit`，返回 `AgentHistoryPage`。历史展示保留原始消息与压缩、清空、回退、`run_ended` 边界。
 
 ---
 
@@ -778,9 +814,9 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 
 | 通知                                        | `params`                                                    | 客户端拿它做什么                                                                          |
 | ------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `agent.event`                             | `{ "session_id":"s1", "agent_id":"helper", "event": {…} }` | 一次回复的全部过程：正文流、工具进度、状态、审批/提问请求……`agent_id` 缺省 = 主 agent |
+| `agent.event`                             | `{ "session_id":"s1", "agent_id":"helper", "epoch":"…", "seq":43, "event": {…} }` | 已订阅 Agent 的过程流：正文流、工具进度、状态、审批/提问请求。序号不连续时重取快照 |
 | `agent.error`                             | `{ "session_id":"s1", "error":"…" }`                       | 会话级错误（比如 chat 启动失败）。**必须消费**，否则客户端会一直等下去              |
-| `session.roster`                          | `{ "session_id":"s1", "roster": {…} }`                     | 执行单元条；收到就**整体替换**本地快照                                              |
+| `session.metadata`                        | `{ "session_id":"s1", "roster": {…}, "queued_inputs": [], "apps_generation": 1 }` | Session 元数据；收到就整体替换本地快照                                              |
 | `document.created`                        | `{ "document": {…} }`                                      | 文档新增                                                                                  |
 | `document.updated` / `document.deleted` | `{ "doc_id":"doc-1" }`                                      | 文档改了 / 删了                                                                           |
 | `block.created`                           | `{ "block": {…} }`                                         | 块新增                                                                                    |

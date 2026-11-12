@@ -97,6 +97,23 @@ impl ToolResult {
     }
 }
 
+impl From<wem_protocol::session::AppResult> for ToolResult {
+    fn from(result: wem_protocol::session::AppResult) -> Self {
+        use wem_protocol::session::AppResultOutcome;
+        let outcome = match result.outcome {
+            AppResultOutcome::Ok => Outcome::Done { bad: false },
+            AppResultOutcome::Error => Outcome::Fault,
+            AppResultOutcome::Denied => Outcome::Denied,
+            AppResultOutcome::Cancelled => Outcome::Done { bad: true },
+        };
+        Self {
+            content: result.content,
+            images: Vec::new(),
+            outcome,
+        }
+    }
+}
+
 // ─── 摘要兜底 ──────────────────────────────────────────────
 
 /// 内容截断摘要（无工具可问时的兜底：错误标头 + 截断正文）

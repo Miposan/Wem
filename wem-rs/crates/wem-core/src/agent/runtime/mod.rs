@@ -14,6 +14,7 @@ pub mod agent;
 pub mod checkpoint;
 pub mod loop_runner;
 pub mod resources;
+pub mod stream;
 pub mod tool_executor;
 
 pub use agent::{
@@ -21,3 +22,4 @@ pub use agent::{
     PendingMessage, RunCompletion, RunHandle, RuntimeDeps, WorkLease,
 };
 pub use resources::ExecutionResources;
+pub use stream::AgentEventStream;

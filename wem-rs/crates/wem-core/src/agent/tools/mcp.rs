@@ -14,7 +14,7 @@
 //!
 //! ```rust,ignore
 //! let (manager, tools) = McpManager::connect_all(&configs).await?;
-//! // ToolProvider 按 server 把每组工具原子替换进 ToolRegistry
+//! // ToolProvider 按 server 把每组工具原子替换进 AppRegistry
 //! ```
 
 use std::borrow::Cow;
@@ -78,17 +78,17 @@ fn sanitize_name(name: &str) -> String {
 }
 
 /// 单个 server 的连接态：config 自持（断线后按需重连），None = 未连接
+type RunningMcp = rmcp::service::RunningService<rmcp::RoleClient, ()>;
+
 struct McpServiceHandle {
     config: McpServerConfig,
-    inner: Mutex<Option<rmcp::service::RunningService<rmcp::RoleClient, ()>>>,
+    inner: Mutex<Option<Arc<RunningMcp>>>,
 }
 
 impl McpServiceHandle {
     /// 建立连接（重连与首次连接共用）。两种形态（url 优先）：
     /// HTTP（Streamable HTTP 端点）或 stdio（spawn 子进程）
-    async fn connect(
-        cfg: &McpServerConfig,
-    ) -> Result<rmcp::service::RunningService<rmcp::RoleClient, ()>, String> {
+    async fn connect(cfg: &McpServerConfig) -> Result<RunningMcp, String> {
         if let Some(url) = &cfg.url {
             let transport = rmcp::transport::StreamableHttpClientTransport::from_uri(url.clone());
             return ().serve(transport).await.map_err(|e| {
@@ -121,7 +121,7 @@ impl McpServiceHandle {
         }
         tracing::info!("MCP server '{}' 重连中…", self.config.name);
         let service = Self::connect(&self.config).await?;
-        *guard = Some(service);
+        *guard = Some(Arc::new(service));
         tracing::info!("MCP server '{}' 重连成功", self.config.name);
         Ok(())
     }
@@ -241,8 +241,8 @@ impl McpTool {
         request: &rmcp::model::CallToolRequestParam,
     ) -> Result<rmcp::model::CallToolResult, String> {
         self.service.ensure_connected().await?;
-        let service = self.service.inner.lock().await;
-        let Some(ref service) = *service else {
+        let service = self.service.inner.lock().await.clone();
+        let Some(service) = service else {
             return Err("service not connected".to_string());
         };
         service
@@ -259,7 +259,7 @@ pub struct McpManager {
 }
 
 /// 一个 MCP server 在装配面上的呈现：server 名 + 本次发现的工具。
-/// ToolRegistry 按 name 替换整个来源，后续动态刷新也复用这个边界。
+/// AppRegistry 按 name 替换整个来源，后续动态刷新也复用这个边界。
 pub struct McpToolProvider {
     pub name: String,
     pub tools: Vec<Arc<McpTool>>,
@@ -275,7 +275,7 @@ impl ToolProvider for McpToolProvider {
         }
     }
 
-    fn install(&self, registry: &mut super::ToolRegistry) -> Result<(), String> {
+    fn install(&self, registry: &mut super::AppRegistry) -> Result<(), String> {
         let tools: Vec<_> = self
             .tools
             .iter()
@@ -383,7 +383,7 @@ impl McpManager {
         Ok((
             Arc::new(McpServiceHandle {
                 config: cfg.clone(),
-                inner: Mutex::new(Some(service)),
+                inner: Mutex::new(Some(Arc::new(service))),
             }),
             discovered,
         ))

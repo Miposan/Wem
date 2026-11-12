@@ -7,46 +7,59 @@
 //! 并发收发：axum 0.8 的 WebSocket 是 Stream + Sink，用 split 拆成
 //! sink（推送）+ stream（收请求），sink 用 Arc<Mutex> 共享给 agent.chat 推送 task。
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use dashmap::DashMap;
 use futures::sink::SinkExt;
-use futures::stream::{SplitSink, StreamExt};
+use futures::stream::StreamExt;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use wem_core::agent::SessionManager;
 use wem_core::error::AppError;
 use wem_core::knowledge::storage::SqliteStore;
-use wem_protocol::event::{AgentEvent, AgentEventNotification};
-use wem_protocol::session::SessionRosterNotification;
+use wem_protocol::session::AgentStreamEvent;
 
 use super::{agent_rpc, audio_rpc, knowledge_rpc};
 use crate::DaemonState;
 use wem_protocol::jsonrpc::{Id, NotificationRef, Request, Response};
 
-/// 推送端类型（split 出来的 sink 半边，Arc<Mutex> 共享给推送 task）。
-/// pub：server.rs 需要创建 Arc<DashMap<usize, WsSink>> 传给 store 广播器。
-pub type WsSink = Arc<Mutex<SplitSink<WebSocket, Message>>>;
+/// 每条连接只有一个 writer 持有真实 socket；其他任务只向这个有界队列投递。
+pub type WsSink = mpsc::Sender<Message>;
+
+const CONNECTION_OUTBOX: usize = 256;
 
 #[derive(Clone)]
-enum SessionWatch {
-    All,
-    None,
-    Session(String),
+struct ConnectionSubscriptions {
+    entries: Arc<Mutex<HashMap<String, CancellationToken>>>,
 }
 
-impl SessionWatch {
-    fn matches(&self, session_id: &str) -> bool {
-        match self {
-            Self::All => true,
-            Self::None => false,
-            Self::Session(watched) => watched == session_id,
+impl ConnectionSubscriptions {
+    fn new() -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    async fn replace(&self, key: String, token: CancellationToken) {
+        let mut entries = self.entries.lock().await;
+        if let Some(old) = entries.insert(key, token) {
+            old.cancel();
+        }
+    }
+
+    async fn cancel(&self, key: &str) -> bool {
+        let token = self.entries.lock().await.remove(key);
+        if let Some(token) = token {
+            token.cancel();
+            true
+        } else {
+            false
         }
     }
 }
@@ -61,10 +74,6 @@ pub struct WsState {
     pub next_conn_id: Arc<AtomicUsize>,
     /// 用户设置持久化（settings.get/set RPC；settings.json 在数据目录）
     pub settings: crate::settings::SettingsState,
-    /// 名册变化广播：**算一次**（daemon 侧单一订阅者）后发给各连接。
-    /// 此前每个连接各自订阅变更、各自重算整份 roster——M 个连接就是 M 倍
-    /// 重复计算（锁主 agent runtime + 遍历成员表 + 克隆排序）
-    pub roster_tx: broadcast::Sender<(String, wem_protocol::session::SessionRoster)>,
 }
 
 // ─── socket 生命周期 ─────────────────────────────────────────────
@@ -109,33 +118,28 @@ fn origin_allowed(origin: &str) -> bool {
     }
 }
 
-/// 消息循环：split 出 sink 和 stream，sink 共享给推送 task。
-/// 每连接一个 agent 事件转发任务（订阅 hub 全局事件流 → 本连接 sink），
-/// 推送与发起连接解耦：断线重连后新连接自动接上流。
+/// 消息循环：每个 Session/Agent 只有在客户端显式订阅后才建立转发任务。
 async fn handle_socket(socket: WebSocket, state: WsState) {
-    let (sink, mut stream) = socket.split();
-    let sink: WsSink = Arc::new(Mutex::new(sink));
+    let (mut socket_sink, mut stream) = socket.split();
+    let (sink, mut outbox) = mpsc::channel(CONNECTION_OUTBOX);
     let conn_id = state.next_conn_id.fetch_add(1, Ordering::Relaxed);
     state.connections.insert(conn_id, sink.clone());
 
     let closed = CancellationToken::new();
-    let watch = Arc::new(RwLock::new(SessionWatch::All));
-    tokio::spawn(forward_agent_events(
-        state.daemon.session_manager.subscribe_all_events(),
-        sink.clone(),
-        watch.clone(),
-        closed.clone(),
-    ));
-    tokio::spawn(forward_roster_changes(
-        state.roster_tx.subscribe(),
-        sink.clone(),
-        watch.clone(),
-        closed.clone(),
-    ));
+    let subscriptions = ConnectionSubscriptions::new();
+    let writer_closed = closed.clone();
+    tokio::spawn(async move {
+        while let Some(message) = outbox.recv().await {
+            if socket_sink.send(message).await.is_err() {
+                break;
+            }
+        }
+        writer_closed.cancel();
+    });
 
     while let Some(msg) = stream.next().await {
         match msg {
-            Ok(Message::Text(t)) => handle_text(&t, &state, &sink, &watch).await,
+            Ok(Message::Text(t)) => handle_text(&t, &state, &sink, &subscriptions, &closed).await,
             Ok(Message::Close(_)) | Err(_) => break,
             _ => continue,
         }
@@ -144,64 +148,20 @@ async fn handle_socket(socket: WebSocket, state: WsState) {
     state.connections.remove(&conn_id);
 }
 
-/// agent 事件转发任务：全局事件流 → 本连接的 agent.event notification。
-/// lagged 只丢自己（消费太慢），不拖累其他连接；连接关闭（token）或
-/// sink 写死时退出。
+/// 单个 Agent 订阅的转发任务。
 async fn forward_agent_events(
-    mut events: broadcast::Receiver<(String, Option<String>, AgentEvent)>,
+    mut events: broadcast::Receiver<AgentStreamEvent>,
     sink: WsSink,
-    watch: Arc<RwLock<SessionWatch>>,
     closed: CancellationToken,
 ) {
     loop {
         tokio::select! {
             received = events.recv() => match received {
-                Ok((session_id, agent_id, event)) => {
-                    let matches = watch
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .matches(&session_id);
-                    if !matches {
-                        continue;
-                    }
-                    let n = AgentEventNotification { session_id, agent_id, event };
-                    if notify(&sink, wem_protocol::rpc::notifications::AGENT_EVENT, &n).await.is_err() {
-                        break;
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(_) => break,
-            },
-            _ = closed.cancelled() => break,
-        }
-    }
-}
-
-/// roster 变化转发任务：把**已算好**的名册推给本连接。名册在 daemon 侧
-/// 由单一订阅者算一次（见 spawn_roster_fanout），这里是纯转发——此前每个
-/// 连接各自算一遍，M 个连接 M 倍重复
-async fn forward_roster_changes(
-    mut rosters: broadcast::Receiver<(String, wem_protocol::session::SessionRoster)>,
-    sink: WsSink,
-    watch: Arc<RwLock<SessionWatch>>,
-    closed: CancellationToken,
-) {
-    loop {
-        tokio::select! {
-            received = rosters.recv() => match received {
-                Ok((session_id, roster)) => {
-                    let matches = watch
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .matches(&session_id);
-                    if !matches {
-                        continue;
-                    }
-                    let n = SessionRosterNotification { session_id, roster };
+                Ok(event) => {
                     if notify(
                         &sink,
-                        wem_protocol::rpc::notifications::SESSION_ROSTER,
-                        &n,
+                        wem_protocol::rpc::notifications::AGENT_EVENT,
+                        &event,
                     )
                     .await
                     .is_err()
@@ -217,34 +177,47 @@ async fn forward_roster_changes(
     }
 }
 
-/// 名册扇出：订阅名册变更，**算一次**，广播给各连接的转发任务。
-/// 与 agent 事件同构的处理（事件也是算一次、每连接转发）
-pub fn spawn_roster_fanout(
+async fn forward_session_metadata(
+    mut changes: broadcast::Receiver<String>,
     sessions: Arc<SessionManager>,
-    tx: broadcast::Sender<(String, wem_protocol::session::SessionRoster)>,
+    session_id: String,
+    sink: WsSink,
+    closed: CancellationToken,
 ) {
-    let mut changes = sessions.subscribe_roster_changes();
-    tokio::spawn(async move {
-        loop {
-            match changes.recv().await {
-                Ok(session_id) => {
-                    if let Some(roster) = sessions.session_roster(&session_id).await {
-                        let _ = tx.send((session_id, roster));
+    loop {
+        tokio::select! {
+            received = changes.recv() => match received {
+                Ok(changed) if changed == session_id => {
+                    let Some(session) = sessions.get_session(&changed) else {
+                        continue;
+                    };
+                    let n = session.metadata().await;
+                    if notify(
+                        &sink,
+                        wem_protocol::rpc::notifications::SESSION_METADATA,
+                        &n,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        break;
                     }
                 }
-                // 变化密集时落后：丢的是中间态（客户端替换式消费，最新一条到达即正确）
+                Ok(_) => continue,
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => break,
-            }
+            },
+            _ = closed.cancelled() => break,
         }
-    });
+    }
 }
 
 async fn handle_text(
     text: &str,
     state: &WsState,
     sink: &WsSink,
-    watch: &Arc<RwLock<SessionWatch>>,
+    subscriptions: &ConnectionSubscriptions,
+    closed: &CancellationToken,
 ) {
     let req: Request = match serde_json::from_str(text) {
         Ok(r) => r,
@@ -261,27 +234,172 @@ async fn handle_text(
             return;
         }
     };
-    let resp = if req.method == wem_protocol::rpc::methods::SESSION_WATCH {
-        match req
+    let resp = if req.method == wem_protocol::rpc::methods::SESSION_SUBSCRIBE {
+        let session_id = req
             .params
             .get("session_id")
             .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-        {
+            .filter(|id| !id.is_empty());
+        match session_id {
             Some(session_id) => {
-                *watch.write().unwrap_or_else(|e| e.into_inner()) =
-                    SessionWatch::Session(session_id.to_string());
-                Response::success(req.id, json!({ "ok": true }))
+                let Some(snapshot) = state.daemon.session_manager.session_view(session_id).await
+                else {
+                    return reply(
+                        sink,
+                        Response::error(
+                            req.id,
+                            wem_protocol::jsonrpc::NOT_FOUND,
+                            format!("session {session_id} 不存在"),
+                        ),
+                    )
+                    .await;
+                };
+                let Some(metadata) = state
+                    .daemon
+                    .session_manager
+                    .subscribe_session_metadata(session_id)
+                    .await
+                else {
+                    return reply(
+                        sink,
+                        Response::error(
+                            req.id,
+                            wem_protocol::jsonrpc::NOT_FOUND,
+                            format!("session {session_id} 不存在"),
+                        ),
+                    )
+                    .await;
+                };
+                let token = closed.child_token();
+                let key = format!("session:{session_id}");
+                subscriptions.replace(key, token.clone()).await;
+                tokio::spawn(forward_session_metadata(
+                    metadata,
+                    state.daemon.session_manager.clone(),
+                    session_id.to_string(),
+                    sink.clone(),
+                    token,
+                ));
+                Response::success(
+                    req.id,
+                    serde_json::to_value(snapshot).unwrap_or(Value::Null),
+                )
             }
             None => Response::error(
                 req.id,
                 wem_protocol::jsonrpc::INVALID_PARAMS,
-                "session.watch 需要 session_id".to_string(),
+                "session.subscribe 需要 session_id".to_string(),
             ),
         }
-    } else if req.method == wem_protocol::rpc::methods::SESSION_UNWATCH {
-        *watch.write().unwrap_or_else(|e| e.into_inner()) = SessionWatch::None;
-        Response::success(req.id, json!({ "ok": true }))
+    } else if req.method == wem_protocol::rpc::methods::SESSION_UNSUBSCRIBE {
+        let session_id = req
+            .params
+            .get("session_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        match session_id {
+            Some(session_id) => {
+                let cancelled = subscriptions.cancel(&format!("session:{session_id}")).await;
+                Response::success(req.id, json!({ "ok": true, "cancelled": cancelled }))
+            }
+            None => Response::error(
+                req.id,
+                wem_protocol::jsonrpc::INVALID_PARAMS,
+                "session.unsubscribe 需要 session_id".to_string(),
+            ),
+        }
+    } else if req.method == wem_protocol::rpc::methods::AGENT_SUBSCRIBE {
+        let session_id = req
+            .params
+            .get("session_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        let agent_id = req
+            .params
+            .get("agent_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        match (session_id, agent_id) {
+            (Some(session_id), Some(agent_id)) => {
+                let snapshot = state
+                    .daemon
+                    .session_manager
+                    .agent_snapshot(
+                        session_id,
+                        agent_id,
+                        req.params.get("cursor").and_then(Value::as_str),
+                        req.params
+                            .get("limit")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(100) as usize,
+                    )
+                    .await;
+                let Some(snapshot) = snapshot else {
+                    return reply(
+                        sink,
+                        Response::error(
+                            req.id,
+                            wem_protocol::jsonrpc::NOT_FOUND,
+                            format!("agent {agent_id} 不存在"),
+                        ),
+                    )
+                    .await;
+                };
+                let events = state
+                    .daemon
+                    .session_manager
+                    .subscribe_agent_events(session_id, agent_id)
+                    .await;
+                let Some(events) = events else {
+                    return reply(
+                        sink,
+                        Response::error(
+                            req.id,
+                            wem_protocol::jsonrpc::NOT_FOUND,
+                            format!("agent {agent_id} 不存在"),
+                        ),
+                    )
+                    .await;
+                };
+                let token = closed.child_token();
+                let key = format!("agent:{session_id}:{agent_id}");
+                subscriptions.replace(key, token.clone()).await;
+                tokio::spawn(forward_agent_events(events, sink.clone(), token));
+                Response::success(
+                    req.id,
+                    serde_json::to_value(snapshot).unwrap_or(Value::Null),
+                )
+            }
+            _ => Response::error(
+                req.id,
+                wem_protocol::jsonrpc::INVALID_PARAMS,
+                "agent.subscribe 需要 session_id 和 agent_id".to_string(),
+            ),
+        }
+    } else if req.method == wem_protocol::rpc::methods::AGENT_UNSUBSCRIBE {
+        let session_id = req
+            .params
+            .get("session_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        let agent_id = req
+            .params
+            .get("agent_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        match (session_id, agent_id) {
+            (Some(session_id), Some(agent_id)) => {
+                let cancelled = subscriptions
+                    .cancel(&format!("agent:{session_id}:{agent_id}"))
+                    .await;
+                Response::success(req.id, json!({ "ok": true, "cancelled": cancelled }))
+            }
+            _ => Response::error(
+                req.id,
+                wem_protocol::jsonrpc::INVALID_PARAMS,
+                "agent.unsubscribe 需要 session_id 和 agent_id".to_string(),
+            ),
+        }
     } else {
         dispatch(&req, state, sink).await
     };
@@ -431,7 +549,7 @@ async fn reply(sink: &WsSink, resp: Response) {
     let text = serde_json::to_string(&resp).unwrap_or_else(|_| {
         r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32603,"message":"响应序列化失败"}}"#.to_string()
     });
-    let _ = sink.lock().await.send(Message::Text(text.into())).await;
+    let _ = sink.send(Message::Text(text.into())).await;
 }
 
 pub(crate) async fn notify<T: serde::Serialize>(
@@ -442,7 +560,8 @@ pub(crate) async fn notify<T: serde::Serialize>(
     // 一次序列化：参数直接内联进通知（此前先 to_value 建 Value 树、再
     // to_string 遍历它——每条通知每连接两遍分配）
     let text = serde_json::to_string(&NotificationRef::new(method, params)).unwrap_or_default();
-    sink.lock().await.send(Message::Text(text.into())).await
+    sink.try_send(Message::Text(text.into()))
+        .map_err(|_| axum::Error::new(std::io::Error::other("websocket writer closed")))
 }
 
 // ─── 流式推送 ────────────────────────────────────────────────────

@@ -26,7 +26,8 @@ pub mod methods {
 
     pub const SESSIONS_CREATE: &str = "sessions.create";
     pub const SESSIONS_LIST: &str = "sessions.list";
-    pub const SESSIONS_GET: &str = "sessions.get";
+    pub const SESSION_SUBSCRIBE: &str = "session.subscribe";
+    pub const SESSION_UNSUBSCRIBE: &str = "session.unsubscribe";
     pub const SESSIONS_UNLOAD: &str = "sessions.unload";
     pub const SESSIONS_DESTROY: &str = "sessions.destroy";
     pub const SESSIONS_SET_MODEL: &str = "sessions.set_model";
@@ -54,13 +55,14 @@ pub mod methods {
     pub const SESSION_TASK_TERMINATE: &str = "session.task_terminate";
     pub const SESSION_UPDATE_CONTEXT: &str = "session.update_context";
     pub const SESSION_VIEW: &str = "session.view";
-    pub const SESSION_WATCH: &str = "session.watch";
-    pub const SESSION_UNWATCH: &str = "session.unwatch";
 
     // ─── agent 级（agent.*）──────────────────────────────────────
 
     pub const AGENT_CANCEL: &str = "agent.cancel";
     pub const AGENT_LOG: &str = "agent.log";
+    pub const AGENT_SUBSCRIBE: &str = "agent.subscribe";
+    pub const AGENT_UNSUBSCRIBE: &str = "agent.unsubscribe";
+    pub const AGENT_HISTORY: &str = "agent.history";
     pub const AGENT_MODEL_LIST: &str = "agent.model.list";
     pub const AGENT_STATS: &str = "agent.stats";
     pub const AGENT_CONFIG_READ: &str = "agent.config.read";
@@ -110,7 +112,8 @@ pub mod methods {
     pub const ALL: &[&str] = &[
         SESSIONS_CREATE,
         SESSIONS_LIST,
-        SESSIONS_GET,
+        SESSION_SUBSCRIBE,
+        SESSION_UNSUBSCRIBE,
         SESSIONS_UNLOAD,
         SESSIONS_DESTROY,
         SESSIONS_SET_MODEL,
@@ -135,10 +138,11 @@ pub mod methods {
         SESSION_TASK_TERMINATE,
         SESSION_UPDATE_CONTEXT,
         SESSION_VIEW,
-        SESSION_WATCH,
-        SESSION_UNWATCH,
         AGENT_CANCEL,
         AGENT_LOG,
+        AGENT_SUBSCRIBE,
+        AGENT_UNSUBSCRIBE,
+        AGENT_HISTORY,
         AGENT_MODEL_LIST,
         AGENT_STATS,
         AGENT_CONFIG_READ,
@@ -177,8 +181,8 @@ pub mod notifications {
     pub const AGENT_EVENT: &str = "agent.event";
     /// 会话级错误（chat 启动失败等；不消费会让客户端永久等下去）
     pub const AGENT_ERROR: &str = "agent.error";
-    /// 名册推送（执行单元条的数据源）
-    pub const SESSION_ROSTER: &str = "session.roster";
+    /// Session 元数据推送（roster、队列、App generation）
+    pub const SESSION_METADATA: &str = "session.metadata";
     /// 知识库变更（文档 / 块）
     pub const DOCUMENT_CREATED: &str = "document.created";
     pub const DOCUMENT_UPDATED: &str = "document.updated";
@@ -191,7 +195,7 @@ pub mod notifications {
     pub const ALL: &[&str] = &[
         AGENT_EVENT,
         AGENT_ERROR,
-        SESSION_ROSTER,
+        SESSION_METADATA,
         DOCUMENT_CREATED,
         DOCUMENT_UPDATED,
         DOCUMENT_DELETED,

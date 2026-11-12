@@ -17,11 +17,11 @@ use wem_protocol::event::{AgentEvent, QuestionAnswer};
 use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
-    CreateSessionRequest, RewindPoint, SessionContent, SessionRoster, SessionSummary,
+    CreateSessionRequest, RewindPoint, SessionRoster, SessionSnapshot, SessionSummary,
 };
 use wem_protocol::stats::StatsSnapshot;
 
-use crate::app::{App, AppPhase, ChatEntry, ObserveTarget};
+use crate::app::{App, AppPhase, ChatEntry, ObserveTarget, session_ops};
 use crate::daemon_api::DaemonApi;
 
 const LANE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -349,7 +349,7 @@ pub(crate) enum CommandOutcome {
     },
     SessionLoaded {
         session_id: String,
-        result: Result<SessionContent, String>,
+        result: Result<Box<SessionSnapshot>, String>,
     },
     SessionCreated(Result<String, String>),
     SessionDestroyed {
@@ -840,7 +840,7 @@ impl App {
     fn apply_loaded_session(
         &mut self,
         session_id: String,
-        content: Result<SessionContent, String>,
+        content: Result<Box<SessionSnapshot>, String>,
     ) -> bool {
         let content = match content {
             Ok(content) => content,
@@ -852,7 +852,8 @@ impl App {
                 return true;
             }
         };
-        let history_window = crate::app::session_ops::HistoryWindow::new(content.messages);
+        let history_window =
+            crate::app::session_ops::HistoryWindow::new(session_ops::snapshot_messages(&content));
         let entries = history_window.entries();
         let restored_truncated = history_window.has_older();
         if !content.config.model.is_empty() {
@@ -1236,7 +1237,7 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
             CommandOutcome::QuestionResolved { label, result }
         }
         BackendCommand::LoadSession { session_id } => {
-            let result = client.get_session(&session_id).await;
+            let result = client.subscribe_session(&session_id).await.map(Box::new);
             CommandOutcome::SessionLoaded { session_id, result }
         }
         BackendCommand::CreateSession { request } => {

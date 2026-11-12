@@ -22,11 +22,6 @@ const RETIRE_TICK: Duration = Duration::from_secs(2);
 pub fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsSink>>) -> Router {
     ws::spawn_store_broadcaster(ctx.store.clone(), connections.clone());
 
-    // 名册扇出：名册变化算一次，广播给各连接的转发任务（每连接各算一遍是
-    // M 倍重复计算）
-    let (roster_tx, _) = tokio::sync::broadcast::channel(64);
-    ws::spawn_roster_fanout(ctx.daemon_state.session_manager.clone(), roster_tx.clone());
-
     let ws_routes = Router::new()
         .route("/ws", get(ws::ws_handler))
         .with_state(ws::WsState {
@@ -37,7 +32,6 @@ pub fn build_app(ctx: &DaemonContext, connections: Arc<DashMap<usize, WsSink>>) 
             settings: settings::SettingsState {
                 data_dir: std::path::PathBuf::from(&ctx.asset_data_root),
             },
-            roster_tx,
         });
 
     Router::new()

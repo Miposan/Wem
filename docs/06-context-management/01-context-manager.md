@@ -26,7 +26,7 @@ flowchart LR
     window --> pipeline["pipeline<br/>有状态与异步准备"]
     env["环境快照<br/>git / 文档 / IDE"] --> pipeline
     doc["项目说明书<br/>AGENTS.md"] --> pipeline
-    store["ToolRegistry<br/>进程级工具箱"] --> pipeline
+    store["AppRegistry<br/>进程级工具箱"] --> pipeline
     pipeline --> composer["composer<br/>验证 / 估算 / 投影"]
     composer --> context["AssembledContext<br/>冻结的 Step 输入"]
     context --> provider["Provider 客户端"]
@@ -79,7 +79,7 @@ sequenceDiagram
 3. 检查 hard 线。估算超过窗口的 85% 时，先同步压缩再组装，避免发出一个已知超窗的请求。压缩没有进展时保留现状并继续，防止死循环。
 4. 采集环境。第一次组装把环境快照放进 system 尾部；之后环境变化生成一条更新消息，追加在候选消息末尾。稳定内容放前面是为了保住 prompt cache，变化内容放后面是为了少破坏缓存。
 5. 加载项目说明书。第一个 Step 读一次 `AGENTS.md` 系列文件，之后缓存在 ContextManager 里。
-6. 解析工具。进程级 `ToolRegistry` 按当前 Agent 的角色和白名单解析出 `AgentToolSet`。这个集合会被冻结进本次产物，模型看到的声明和后续执行使用同一份。
+6. 解析工具。进程级 `AppRegistry` 按当前 Agent 的角色和白名单解析出 `AgentToolSet`。这个集合会被冻结进本次产物，模型看到的声明和后续执行使用同一份。
 7. 组装 system。静态模板、工具说明、项目说明书和初始环境段合成为 `system` 字符串；配置了覆盖提示词时使用覆盖值。
 8. 纯组装。`composer` 截断过长的工具结果，修正孤儿工具调用和孤儿工具结果的配对，估算 token，再把带来源的内部消息投影为 Provider 使用的消息。
 9. 更新计量。Composer 冻结的估算写入 `AssembledContext`，ContextManager 同时按来源重算用量分布。Provider 返回真实 usage 后，再用 `calibrate` 校准估算漂移。

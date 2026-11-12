@@ -5,10 +5,23 @@
 use std::collections::HashMap;
 
 use wem_protocol::message::{ContentBlock, Message};
-use wem_protocol::session::MessageSource;
+use wem_protocol::session::{AgentHistoryEntry, MessageSource, SessionSnapshot};
 
 use crate::app::async_ops::BackendCommand;
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState};
+
+pub(crate) fn snapshot_messages(snapshot: &SessionSnapshot) -> Vec<Message> {
+    snapshot
+        .main_agent
+        .history
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            AgentHistoryEntry::Message { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .collect()
+}
 
 impl App {
     /// 主会话滚到顶部时再向前扩一页。未装载的更早消息只在用户明确回看时

@@ -23,7 +23,7 @@ flowchart TB
     history["AgentEventLog<br/>对话事实"]
     deps["SessionDeps<br/>daemon 注入的共享依赖"]
     execution["ExecutionResources<br/>任务 · 进程 · 后台 · 文件追踪"]
-    tools["ToolRegistry<br/>工具目录"]
+    tools["AppRegistry<br/>工具 App 目录"]
     tasks["TaskRegistry<br/>长任务观察与控制"]
     database["Database<br/>持久事实"]
     events["AgentEvent<br/>实时过程"]
@@ -67,7 +67,7 @@ pub(crate) struct AgentEntry {
     pub runtime: Option<Arc<Mutex<AgentRuntime>>>,
     pub name: String,
     pub summary: String,
-    pub status: AgentLifecycle,
+    pub status: AgentMembershipState,
     pub run: Option<RunHandle>,
 }
 ```
@@ -83,7 +83,7 @@ pub struct AgentRuntime {
     pub config: AgentConfig,
     pub permission: Arc<Mutex<PermissionEngine>>,
     pub context_manager: Arc<Mutex<ContextManager>>,
-    pub state: RunState,
+    pub state: AgentRunState,
     pub pending: VecDeque<PendingMessage>,
     pub cancel: CancellationToken,
 }
@@ -127,7 +127,7 @@ flowchart LR
     loop["Run / Loop / Step<br/>上下文 · 模型 · 工具"]
     history["AgentEventLog<br/>完整对话事实"]
     realtime["AgentEvent<br/>文字增量 · 工具进度 · 阶段变化"]
-    view["SessionView / SessionRoster<br/>当前读模型"]
+    view["SessionSnapshot / SessionRoster<br/>当前读模型"]
     screen["客户端界面"]
     child["子 AgentRuntime"]
     child_history["子 AgentEventLog"]
@@ -169,7 +169,7 @@ Loop 在每一步组装系统提示、当前 Agent 的有效历史、环境信�
 | 后台命令与进程     | `background_tasks` 与 `TaskRegistry` |
 | 附件、快照和大输出 | Session 数据目录                         |
 
-`ContextWindow` 是当前 Agent 从对话日志和投影边界派生出的模型输入。`SessionView` 汇总对话内容、当前配置、成员、排队输入和等待确认状态。`SessionRoster` 只展开当前主 Agent、子 Agent 和仍在运行的后台任务；已经结束的任务记录仍可查询，但不会继续显示为活动任务。
+`ContextWindow` 是当前 Agent 从对话日志和投影边界派生出的模型输入。`SessionSnapshot` 汇总会话配置、成员、排队输入、App generation 和主 Agent 快照；各 Agent 的完整对话快照由自己的 `AgentSnapshot` 提供。`SessionRoster` 只展开当前主 Agent、子 Agent 和仍在运行的后台任务；已经结束的任务记录仍可查询，但不会继续显示为活动任务。
 
 装载一个不在内存中的 Session 时，`SessionManager` 按以下顺序恢复：
 
@@ -180,7 +180,7 @@ Loop 在每一步组装系统提示、当前 Agent 的有效历史、环境信�
 5. 读取主 Agent 配置、后台任务和子 Agent 登记。
 6. 重新装配 Session 与主 AgentRuntime，把后台历史放回本 Session 的 TaskRegistry，把未释放的子 Agent 以休眠成员恢复。
 
-装载完成后，SessionView 可以随时生成。客户端先拉取 SessionView 校准当前画面，再持续消费 `agent.event` 实时事件和 `session.roster` 名册变化；客户端无需重放整份对话日志来重建界面。
+装载完成后，客户端先 `session.subscribe` 取得 `SessionSnapshot`，再 `agent.subscribe` 取得主 Agent 快照。实时过程来自对应 Agent 的 `agent.event`，元数据变化来自 `session.metadata`；客户端无需重放整份对话日志来重建界面。
 
 ```mermaid
 flowchart LR
@@ -194,7 +194,7 @@ flowchart LR
 
     subgraph projections["投影与读模型"]
         context["ContextWindow"]
-        view["SessionView"]
+        view["SessionSnapshot"]
         roster["SessionRoster"]
         content["消息中的附件路径"]
         screen["客户端画面"]
@@ -295,11 +295,11 @@ CLI、插件或桌面端可以选择不同的 Agent，并把客户端不自行�
 | ------------------ | ----------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | 会话               | `Session`                         | 保存身份、成员、关闭门、事件广播和执行上下文                | `wem-rs/crates/wem-core/src/agent/sessions/session.rs`                                                                  |
 | 会话管理           | `SessionManager`                  | 创建、装载、列出、冷却和销毁 Session                        | `wem-rs/crates/wem-core/src/agent/sessions/manager.rs`                                                                  |
-| 成员行             | `AgentEntry`、`AgentLifecycle`  | 标识主/子成员、保存生命周期与可选 Runtime                   | `wem-rs/crates/wem-core/src/agent/sessions/session.rs`、`wem-rs/crates/wem-protocol/src/event.rs`                     |
+| 成员行             | `AgentEntry`、`AgentMembershipState`  | 标识主/子成员、保存生命周期与可选 Runtime                   | `wem-rs/crates/wem-core/src/agent/sessions/session.rs`、`wem-rs/crates/wem-protocol/src/event.rs`                     |
 | 执行实体           | `AgentRuntime`                    | 保存单 Agent 的配置、上下文、队列、取消与 Run 状态          | `wem-rs/crates/wem-core/src/agent/runtime/agent.rs`                                                                     |
 | Run 等待与工作租约 | `RunHandle`、`WorkLease`        | 等待一轮执行退出，并参与 Session 的冷卸载/销毁同步          | `wem-rs/crates/wem-core/src/agent/runtime/agent.rs`                                                                     |
 | 会话依赖           | `SessionDeps`                     | 注入数据库、模型、工具目录、hooks、统计和事件                | `wem-rs/crates/wem-core/src/agent/sessions/session_deps.rs`                                                             |
 | Session 执行资源   | `ExecutionResources`              | 持有本会话的任务登记、进程管理、后台任务和文件追踪          | `wem-rs/crates/wem-core/src/agent/runtime/resources.rs`                                                                 |
 | 对话事实           | `AgentEventLog`、`HistoryEvent` | 追加和重放对话消息及有效历史边界                            | `wem-rs/crates/wem-core/src/agent/sessions/agent_event_log.rs`、`wem-rs/crates/wem-core/src/agent/sessions/events.rs` |
 | 长任务登记         | `TaskRegistry`                    | 提供后台命令、持久进程和子 Agent 的统一观察、输出与终止入口 | `wem-rs/crates/wem-core/src/agent/tasks/registry.rs`                                                                    |
-| 会话读模型         | `SessionView`、`SessionRoster`  | 向客户端提供对话、配置、成员、队列和活动任务投影            | `wem-rs/crates/wem-protocol/src/session.rs`                                                                             |
+| 会话读模型         | `SessionSnapshot`、`SessionRoster`  | 向客户端提供对话、配置、成员、队列和活动任务投影            | `wem-rs/crates/wem-protocol/src/session.rs`                                                                             |

@@ -7,7 +7,11 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use eventsource_stream::Eventsource;
+use futures::StreamExt;
 use reqwest::{Client, RequestBuilder};
+
+use super::types::{GenerationEvent, GenerationEventStream, ProviderError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -44,4 +48,37 @@ pub fn apply_headers(request: RequestBuilder, headers: &HashMap<String, String>)
             request
         }
     })
+}
+
+/// 发送 Provider 请求并统一 HTTP 状态映射。协议差异留在 body/parser；
+/// 429、retry-after、认证失败和普通 API 错误只有这一处。
+pub async fn send(request: RequestBuilder) -> Result<reqwest::Response, ProviderError> {
+    let response = request.send().await.map_err(super::network_error)?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let code = status.as_u16();
+    let retry_after = super::response_retry_after(&response);
+    let body = response.text().await.unwrap_or_default();
+    if code == 429 {
+        Err(super::rate_limit_error(retry_after.as_deref()))
+    } else {
+        Err(super::api_error(code, body))
+    }
+}
+
+/// 将 Provider 的原始字节流解析成统一 SSE 事件流。
+pub fn sse_stream<F>(response: reqwest::Response, mut parse: F) -> GenerationEventStream
+where
+    F: FnMut(&str) -> Vec<Result<GenerationEvent, ProviderError>> + Send + 'static,
+{
+    let stream = response.bytes_stream().eventsource().flat_map(move |item| {
+        let events = match item {
+            Ok(event) => parse(&event.data),
+            Err(error) => vec![Err(super::network_error(error))],
+        };
+        futures::stream::iter(events)
+    });
+    Box::pin(stream)
 }

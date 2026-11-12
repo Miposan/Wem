@@ -11,6 +11,7 @@
 //! - context — 装配域：组装/压缩/计量 + prompt 文案模板
 //! - permission — 权限引擎；exec — 子进程与后台任务；hooks / stats — 横切服务
 
+pub mod apps;
 pub mod context;
 pub mod endpoints;
 pub mod exec;

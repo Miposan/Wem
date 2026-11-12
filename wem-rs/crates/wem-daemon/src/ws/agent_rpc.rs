@@ -315,6 +315,28 @@ pub(super) async fn handle(
             let messages = hub.agent_log(&p.agent_id, p.limit).unwrap_or_default();
             to_value(json!({ "messages": messages }))
         }
+        wem_protocol::rpc::methods::AGENT_HISTORY => {
+            #[derive(Deserialize)]
+            struct HistoryParams {
+                session_id: String,
+                agent_id: String,
+                #[serde(default)]
+                cursor: Option<String>,
+                #[serde(default = "default_history_limit")]
+                limit: usize,
+            }
+            fn default_history_limit() -> usize {
+                100
+            }
+            let p: HistoryParams = decode(params)?;
+            let page = hub
+                .agent_history(&p.session_id, &p.agent_id, p.cursor.as_deref(), p.limit)
+                .await
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("agent {}:{}", p.session_id, p.agent_id))
+                })?;
+            to_value(page)
+        }
         // 取消运行中的子 agent
         wem_protocol::rpc::methods::AGENT_CANCEL => {
             #[derive(Deserialize)]
@@ -386,14 +408,6 @@ async fn handle_sessions(method: &str, params: &Value, state: &WsState) -> Resul
             let p: ListSessionsParams = decode(params).unwrap_or_default();
             let ws = p.workspace.as_deref().filter(|w| !w.is_empty());
             to_value(json!({ "sessions": hub.list_session_summaries(ws) }))
-        }
-        wem_protocol::rpc::methods::SESSIONS_GET => {
-            let p: SessionIdParams = decode(params)?;
-            let snapshot = hub
-                .session_content(&p.session_id)
-                .await
-                .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
-            to_value(snapshot)
         }
         wem_protocol::rpc::methods::SESSIONS_UNLOAD => {
             let p: SessionIdParams = decode(params)?;

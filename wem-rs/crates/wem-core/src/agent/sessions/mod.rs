@@ -19,6 +19,8 @@
 
 pub mod agent_event_log;
 pub mod agent_tools;
+pub mod catalog;
+pub mod commands;
 pub mod control;
 pub mod events;
 pub mod manager;
@@ -31,6 +33,8 @@ pub mod watchers;
 #[cfg(test)]
 mod e2e_tests;
 
+pub use catalog::SessionCatalog;
+pub use commands::SessionCommandService;
 pub use events::{HistoryEvent, MAIN_ACTOR, USER_ACTOR};
 pub use manager::SessionManager;
 pub use session::Session;

@@ -8,6 +8,9 @@
  * 不要写成外部标记（`{"TextDelta":{...}}`）——那是对 serde 行为的误判。
  */
 
+import type { AgentEvent as ProtocolAgentEvent } from './generated/AgentEvent'
+import type { ContentBlock as ProtocolContentBlock } from './generated/ContentBlock'
+
 // ─── Agent 流式事件（后端 AgentEvent） ─────────────────────────
 
 export type AgentPhase =
@@ -19,54 +22,41 @@ export type AgentPhase =
   | 'cancelled'
   | 'failed'
 
-export type AgentEvent =
-  | { type: 'text_delta'; text: string }
-  | { type: 'thinking_delta'; text: string }
-  | { type: 'tool_call_begin'; id: string; name: string; args: unknown }
-  | { type: 'tool_call_end'; id: string; result_summary: string }
-  | {
-      type: 'permission_required'
-      approval_id: string
-      tool_name: string
-      args: unknown
-      message: string
-      reason: DecisionReason
-      suggestions: RuleUpdate[]
-    }
-  | { type: 'step_progress'; step: number; max_steps: number }
-  | { type: 'phase_changed'; phase: AgentPhase }
-  | {
-      type: 'usage'
-      input_tokens: number
-      output_tokens: number
-      context_used: number
-      context_max: number
-      /** 后台压缩状态：idle | running（后台摘要中）| pending（待应用） */
-      compact?: 'idle' | 'running' | 'pending'
-      /** 按来源分账（降序）：[来源, token] */
-      by_source?: [string, number][]
-    }
-  /** 系统提示（后台任务完成通知等；客户端按提示条渲染，未适配端忽略） */
-  | { type: 'system_notice'; text: string }
-  | { type: 'loop_end' }
-  | { type: 'run_settled' }
-  | { type: 'error'; message: string }
-
-/** agent.event notification 的通知体（WS 推送层 = 会话 + 事件）。
- *  daemon 广播所有会话的事件，客户端按自己当前观察的会话过滤。
- *  对应后端 wem_protocol::event::AgentEventNotification */
-export interface AgentEventNotification {
-  session_id: string
-  /** 事件来自哪个 agent（null = 主 agent——Rust Option 序列化为 null，不是 undefined） */
-  agent_id: string | null
-  event: AgentEvent
-}
+export type AgentEvent = ProtocolAgentEvent
 
 /** agent.error notification 的通知体（session.send 启动失败的异步回执；
  *  rpc 本身已返回 ok，不消费会永久停在 streaming 态） */
 export interface AgentErrorNotification {
   session_id: string
   error: string
+}
+
+export interface RosterEntry {
+  id: string
+  agent_id?: string | null
+  name: string
+  summary: string
+  status: string
+}
+
+export interface SessionRoster {
+  main_agent: RosterEntry
+  sub_agents: RosterEntry[]
+  tasks: RosterEntry[]
+}
+
+export interface QuestionOption {
+  label: string
+  description?: string
+}
+
+export interface UserQuestion {
+  id: string
+  header: string
+  question: string
+  detail?: string
+  options: QuestionOption[]
+  multi_select?: boolean
 }
 
 // ─── 权限系统类型（后端 wem-protocol/src/permission.rs） ────────
@@ -130,17 +120,106 @@ export interface ProjectSummary {
 export type MessageRole = 'system' | 'user' | 'assistant'
 
 /** 内容块（后端 wem-protocol message.rs ContentBlock，tag="type" 内部标记） */
-export type ContentBlock =
-  | { type: 'text'; text: string }
-  | { type: 'thinking_delta'; text: string }
-  | { type: 'tool_use'; id: string; name: string; input: unknown }
-  /** 合法子块：text / image（与 Anthropic tool_result.content 同构） */
-  | { type: 'tool_result'; tool_use_id: string; content: ContentBlock[]; is_error: boolean }
-  /** 图片输入（本地路径，daemon 同机可直接渲染） */
-  | { type: 'image'; path: string }
+export type ContentBlock = ProtocolContentBlock
 
-/** 会话消息（sessions.get 返回） */
+/** UI 渲染用的会话消息（由协议 Message 投影而来） */
 export interface SessionMessage {
   role: MessageRole
   content: ContentBlock[]
+}
+
+export type RunOutcome = 'completed' | 'cancelled' | 'failed'
+
+export interface RunEnded {
+  outcome: RunOutcome
+  error?: string
+  at: string
+}
+
+export type AgentHistoryEntry =
+  | { type: 'message'; seq: number; message: SessionMessage }
+  | {
+      type: 'compact_boundary'
+      seq: number
+      summary: SessionMessage
+      retained_tail: SessionMessage[]
+    }
+  | { type: 'cleared'; seq: number }
+  | { type: 'rewound'; seq: number; target_seq: number; reason: string }
+  | { type: 'run_ended'; seq: number; run: RunEnded }
+
+export interface AgentHistoryPage {
+  entries: AgentHistoryEntry[]
+  next_cursor?: string
+}
+
+export interface PendingApprovalSnapshot {
+  approval_id: string
+  tool_name: string
+  args: unknown
+  message: string
+  reason: DecisionReason
+  suggestions: RuleUpdate[]
+}
+
+export interface PendingQuestionSnapshot {
+  questions: UserQuestion[]
+  auto_resolution_ms?: number
+}
+
+export interface AgentUsageSnapshot {
+  input_tokens: number
+  output_tokens: number
+  context_used: number
+  context_max: number
+}
+
+export interface AgentSnapshot {
+  session_id: string
+  agent_id: string
+  kind: 'main' | 'sub'
+  parent?: string
+  name: string
+  summary: string
+  lifecycle: 'active' | 'idle' | 'hibernated' | 'released'
+  run_state: string
+  config: {
+    model: string
+    temperature: number
+    working_dir: string
+    thinking?: string | null
+    [key: string]: unknown
+  }
+  history: AgentHistoryPage
+  stream_epoch: string
+  last_seq: number
+  pending_approval?: PendingApprovalSnapshot
+  pending_question?: PendingQuestionSnapshot
+  usage: AgentUsageSnapshot
+  last_run?: RunEnded
+}
+
+export interface AgentStreamEvent {
+  session_id: string
+  agent_id: string
+  epoch: string
+  seq: number
+  event: AgentEvent
+}
+
+export interface SessionSnapshot {
+  session_id: string
+  workspace: string | null
+  config: AgentSnapshot['config']
+  roster: SessionRoster
+  queued_inputs: Array<{ id: string; text: string; timing: string }>
+  apps_generation: number
+  main_agent: AgentSnapshot
+}
+
+export interface SessionMetadataNotification {
+  session_id: string
+  roster: SessionRoster
+  queued_inputs: Array<{ id: string; text: string; timing: string }>
+  apps_generation: number
 }

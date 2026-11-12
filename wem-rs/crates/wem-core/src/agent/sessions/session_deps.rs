@@ -11,18 +11,15 @@
 
 use std::sync::{Arc, RwLock};
 
-use tokio::sync::broadcast;
-
 use wem_protocol::context::ContextPolicy;
-use wem_protocol::event::AgentEvent;
 
 use crate::agent::hooks::HookEngine;
 use crate::agent::provider::ModelRegistry;
-use crate::agent::runtime::RuntimeDeps;
 use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::runtime::resources::ExecutionResources;
+use crate::agent::runtime::{AgentEventStream, RuntimeDeps};
 use crate::agent::stats::AgentStats;
-use crate::agent::tools::ToolRegistry;
+use crate::agent::tools::AppRegistry;
 use crate::repo::Db;
 
 use super::events::HistoryEvent;
@@ -35,7 +32,7 @@ pub struct SessionDeps {
     /// 模型路由（热重载原地换内容）
     pub models: Arc<RwLock<ModelRegistry>>,
     /// 工具注册表
-    pub tools: Arc<ToolRegistry>,
+    pub tools: Arc<AppRegistry>,
     /// 生命周期 hooks（热重载原地换内容）
     pub hooks: Arc<RwLock<HookEngine>>,
     /// 全局统计（跨会话累计）
@@ -46,12 +43,10 @@ pub struct SessionDeps {
     pub max_sub_agents: Arc<RwLock<usize>>,
     /// 子 agent 空闲多久自动休眠（秒；热重载共享）
     pub idle_timeout_secs: Arc<RwLock<u64>>,
-    /// 全局事件汇聚通道：各 agent 的泵把 per-agent 事件带 session_id + agent_id
-    /// 转发进来，daemon 每连接一个转发任务订阅——事件推送与连接解耦
-    pub all_events_tx: broadcast::Sender<(String, Option<String>, AgentEvent)>,
-    /// 名册变化广播；各 Session 的 TaskRegistry 共用一个出口
-    pub roster_tx: broadcast::Sender<String>,
 }
+
+/// 全局 Agent 服务集合。`SessionDeps` 是它在 Session 装配点的具体载体。
+pub type AgentServices = SessionDeps;
 
 impl SessionDeps {
     /// 取一份子 Agent 事件日志。
@@ -84,36 +79,11 @@ impl SessionDeps {
         Arc::new(move |event: HistoryEvent| stream.append(&event).map(|_| ()))
     }
 
-    /// 起 agent 事件的转发任务：把单个 agent 自己通道里的事件，复制一份
-    /// 转发到全局汇聚通道（带 session_id + agent_id）。主 agent 与每个子
-    /// agent 各一个；通道随 runtime 销毁关闭，转发任务自行结束
-    pub(crate) fn forward_events(
-        &self,
-        session_id: &str,
-        agent_id: Option<String>,
-        agent_tx: &broadcast::Sender<AgentEvent>,
-    ) {
-        let mut rx = agent_tx.subscribe();
-        let global = self.all_events_tx.clone();
-        let session_id = session_id.to_string();
-        tokio::spawn(async move {
-            loop {
-                match rx.recv().await {
-                    Ok(ev) => {
-                        let _ = global.send((session_id.clone(), agent_id.clone(), ev));
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
-    }
-
     /// 从执行上下文构造 runtime 依赖。主/子共用模型、工具、执行服务、hooks
     /// 和统计；事件通道与持久化目标由调用方决定。
     pub(crate) fn runtime_deps(
         &self,
-        event_tx: broadcast::Sender<AgentEvent>,
+        event_tx: AgentEventStream,
         persist_fn: PersistFn,
         execution: Arc<ExecutionResources>,
     ) -> RuntimeDeps {

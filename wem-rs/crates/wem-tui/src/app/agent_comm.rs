@@ -368,6 +368,8 @@ pub struct AgentComm {
     pub queued_inputs: Vec<(String, String)>,
     /// 连接失联起始时刻（loop 进行中断联超过阈值即放弃等待，防永久卡住）
     pub disconnected_since: Option<Instant>,
+    /// 连接恢复后需要重新拉取原子快照。
+    pub resync_needed: bool,
 }
 
 impl AgentComm {
@@ -388,6 +390,7 @@ impl AgentComm {
             cancel_started: None,
             queued_inputs: Vec::new(),
             disconnected_since: None,
+            resync_needed: false,
         }
     }
 }

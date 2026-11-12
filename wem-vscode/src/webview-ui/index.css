@@ -567,6 +567,17 @@ button:disabled { opacity: 0.42; cursor: default; }
   gap: 1px;
 }
 
+.agent-switcher {
+  max-width: 118px;
+  min-width: 86px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--vscode-dropdown-background);
+  color: var(--vscode-dropdown-foreground);
+  font-size: 10px;
+  padding: 3px 5px;
+}
+
 .chat-title {
   overflow: hidden;
   color: var(--vscode-sideBarTitle-foreground);

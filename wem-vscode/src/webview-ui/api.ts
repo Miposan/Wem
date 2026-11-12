@@ -5,6 +5,9 @@ import type {
   SessionMessage,
   SessionSummary,
 } from './types'
+import type { AgentSnapshot } from './generated/AgentSnapshot'
+import type { SessionSnapshot } from './generated/SessionSnapshot'
+import { rpcMethods } from './generated/rpcMethods'
 
 export interface ModelList {
   models: string[]
@@ -31,7 +34,7 @@ export async function createSession(input: {
   model?: string
   thinking?: string | null
 }): Promise<string> {
-  const result = await rpc<{ session_id: string }>('sessions.create', {
+  const result = await rpc<{ session_id: string }>(rpcMethods.sessions_create, {
     working_dir: input.workspace,
     model: input.model,
     thinking: input.thinking ?? undefined,
@@ -39,19 +42,22 @@ export async function createSession(input: {
   return result.session_id
 }
 
-export async function getSessionHistory(
+export async function subscribeSession(sessionId: string): Promise<SessionSnapshot> {
+  return rpc<SessionSnapshot>(rpcMethods.session_subscribe, { session_id: sessionId })
+}
+
+export async function subscribeAgent(
   sessionId: string,
-): Promise<{ messages: SessionMessage[]; model: string }> {
-  const result = await rpc<{
-    messages?: SessionMessage[]
-    config?: { model?: string }
-  }>('sessions.get', {
+  agentId: string,
+  cursor?: string,
+  limit = 100,
+): Promise<AgentSnapshot> {
+  return rpc<AgentSnapshot>(rpcMethods.agent_subscribe, {
     session_id: sessionId,
+    agent_id: agentId,
+    cursor,
+    limit,
   })
-  return {
-    messages: result.messages ?? [],
-    model: result.config?.model ?? '',
-  }
 }
 
 export async function destroySession(sessionId: string): Promise<void> {
@@ -62,7 +68,23 @@ export async function sendMessage(
   sessionId: string,
   message: string,
 ): Promise<void> {
-  await rpc('session.send', { session_id: sessionId, message })
+  await rpc(rpcMethods.session_send, { session_id: sessionId, message })
+}
+
+export async function sendSubAgentMessage(
+  sessionId: string,
+  agentId: string,
+  message: string,
+): Promise<void> {
+  await rpc(rpcMethods.session_send_to_sub_agent, {
+    session_id: sessionId,
+    agent_id: agentId,
+    message,
+  })
+}
+
+export async function cancelAgent(sessionId: string, agentId: string): Promise<void> {
+  await rpc(rpcMethods.agent_cancel, { session_id: sessionId, agent_id: agentId })
 }
 
 export async function abortSession(sessionId: string): Promise<void> {

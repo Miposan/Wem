@@ -122,7 +122,7 @@ impl TaskOutputSource for AgentLogSource {
                     )),
                     None => continue,
                 },
-                HistoryEvent::InputClaimed { .. } => continue,
+                HistoryEvent::InputClaimed { .. } | HistoryEvent::RunEnded { .. } => continue,
             }
         }
         if lines.is_empty() {

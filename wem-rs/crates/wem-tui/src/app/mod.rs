@@ -220,7 +220,15 @@ impl App {
         // 否则顶部芯片显示的是全局默认，看起来「模型没保住」
         let (session_id, resumed_messages, resumed_model) = match resume_id {
             Some(id) => {
-                let content = client.get_session(&id).await.unwrap_or_default();
+                let snapshot = client.subscribe_session(&id).await.ok();
+                let messages = snapshot
+                    .as_ref()
+                    .map(session_ops::snapshot_messages)
+                    .unwrap_or_default();
+                let resumed_model = snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.config.model.clone())
+                    .unwrap_or_default();
                 session_ops::save_tui_state(
                     &id,
                     &ws_str,
@@ -228,7 +236,7 @@ impl App {
                     &state.history,
                     &state.theme,
                 ); // 启动路径：state 尚未挂到 App，直接调函数
-                (id, content.messages, content.config.model)
+                (id, messages, resumed_model)
             }
             None if start_in_session_picker => (String::new(), Vec::new(), model.clone()),
             None => {

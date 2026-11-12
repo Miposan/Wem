@@ -11,9 +11,11 @@
 import { wsClient } from './ws'
 import type {
   ApprovalDecision,
-  SessionMessage,
   SessionSummary,
 } from './types'
+import type { AgentSnapshot } from './generated/AgentSnapshot'
+import type { SessionSnapshot } from './generated/SessionSnapshot'
+import { rpcMethods } from './generated/rpcMethods'
 
 // ─── 聊天消息（本地 UI 状态） ───
 
@@ -119,7 +121,7 @@ export interface CreateSessionOpts {
 
 /** 创建会话（后端返回 session_id；权限模式恒为 bypass，不再下发） */
 export async function createSession(opts?: CreateSessionOpts): Promise<{ sessionId: string }> {
-  const r = await wsClient.rpc<{ session_id: string }>('sessions.create', {
+  const r = await wsClient.rpc<{ session_id: string }>(rpcMethods.sessions_create, {
     model: opts?.model,
     temperature: opts?.temperature,
     system_prompt: opts?.systemPrompt,
@@ -137,7 +139,7 @@ export async function destroySession(id: string): Promise<void> {
 
 /** 会话摘要列表（workspace 过滤：传项目目录只看该项目；缺省全部） */
 export async function listSessionSummaries(workspace?: string): Promise<SessionSummary[]> {
-  const r = await wsClient.rpc<{ sessions: SessionSummary[] }>('sessions.list', {
+  const r = await wsClient.rpc<{ sessions: SessionSummary[] }>(rpcMethods.sessions_list, {
     workspace: workspace || undefined,
   })
   return r.sessions ?? []
@@ -153,10 +155,22 @@ export async function listProjects(): Promise<
   return r.projects ?? []
 }
 
-/** 取 session 历史（messages），供切换会话时重建对话 */
-export async function getSession(id: string): Promise<{ messages: SessionMessage[] }> {
-  return wsClient.rpc<{ messages: SessionMessage[] }>('sessions.get', {
-    session_id: id,
+/** 建立 Session 订阅并取原子快照。 */
+export async function subscribeSession(id: string): Promise<SessionSnapshot> {
+  return wsClient.rpc<SessionSnapshot>(rpcMethods.session_subscribe, { session_id: id })
+}
+
+export async function subscribeAgent(
+  sessionId: string,
+  agentId: string,
+  cursor?: string,
+  limit = 100,
+): Promise<AgentSnapshot> {
+  return wsClient.rpc<AgentSnapshot>(rpcMethods.agent_subscribe, {
+    session_id: sessionId,
+    agent_id: agentId,
+    cursor,
+    limit,
   })
 }
 
@@ -168,7 +182,23 @@ export async function abortSession(sessionId: string): Promise<void> {
 
 /** 发消息（事件经常驻 agent.event 订阅消费；request_id 缺省走无幂等路径） */
 export async function sendMessage(sessionId: string, message: string): Promise<void> {
-  await wsClient.rpc('session.send', { session_id: sessionId, message })
+  await wsClient.rpc(rpcMethods.session_send, { session_id: sessionId, message })
+}
+
+export async function sendSubAgentMessage(
+  sessionId: string,
+  agentId: string,
+  message: string,
+): Promise<void> {
+  await wsClient.rpc(rpcMethods.session_send_to_sub_agent, {
+    session_id: sessionId,
+    agent_id: agentId,
+    message,
+  })
+}
+
+export async function cancelAgent(sessionId: string, agentId: string): Promise<void> {
+  await wsClient.rpc(rpcMethods.agent_cancel, { session_id: sessionId, agent_id: agentId })
 }
 
 /** 手动压缩上下文（/compact） */

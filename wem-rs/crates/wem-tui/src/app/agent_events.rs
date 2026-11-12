@@ -45,6 +45,12 @@ fn drain_rx<T: Clone>(rx: &mut Option<broadcast::Receiver<T>>) -> Vec<T> {
 
 impl App {
     pub(crate) fn poll_agent_events(&mut self) {
+        if !self.agent.client.connected() {
+            self.agent.resync_needed = true;
+        } else if self.agent.resync_needed && !self.agent.session_id.is_empty() {
+            self.agent.resync_needed = false;
+            self.request_resume_session(self.agent.session_id.clone());
+        }
         self.check_cancel_timeout();
         self.check_connection_lost();
         // 主 agent 事件（主对话流）

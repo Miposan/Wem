@@ -1,9 +1,10 @@
 //! 权限协议 — 客户端展示权限决策、传审批决定所需的数据模型
 
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 /// 规则行为 — allow / deny / ask
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Behavior {
     Allow,
@@ -12,7 +13,7 @@ pub enum Behavior {
 }
 
 /// 规则值 — ToolName 或 ToolName(content)
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct RuleValue {
     pub tool_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -36,7 +37,7 @@ impl RuleValue {
 }
 
 /// 规则来源 — 决定优先级与落盘位置。优先级：Session > Project > Global。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleSource {
     Global,
@@ -55,7 +56,7 @@ impl RuleSource {
 }
 
 /// 一条完整规则
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
 pub struct PermissionRule {
     pub source: RuleSource,
     pub behavior: Behavior,
@@ -63,7 +64,7 @@ pub struct PermissionRule {
 }
 
 /// 决策原因 — 供 UI 呈现"为什么问/为什么允许"，也用于 bypass-immune 判定
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DecisionReason {
     Rule {
@@ -77,7 +78,7 @@ pub enum DecisionReason {
 }
 
 /// 决策输出 — 引擎 check() 的返回值
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, TS)]
 #[serde(tag = "behavior", rename_all = "snake_case")]
 pub enum Decision {
     Allow {
@@ -118,7 +119,7 @@ impl Decision {
 }
 
 /// 用户在弹窗选"始终允许/始终拒绝"时产生
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RuleUpdate {
     AddRules {
@@ -134,7 +135,7 @@ pub enum RuleUpdate {
 }
 
 /// 用户在权限弹窗的选择（四态）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ApprovalDecision {
     AllowOnce,

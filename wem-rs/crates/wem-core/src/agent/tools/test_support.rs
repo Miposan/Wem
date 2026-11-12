@@ -11,13 +11,19 @@ use crate::agent::runtime::ExecutionResources;
 /// 构造最小 ToolContext：独立的任务登记表与文件追踪器；
 /// progress 通道丢弃接收端（工具向无人听的通道 emit 是安全空操作）
 pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
-    let (progress, _) = tokio::sync::broadcast::channel(1);
+    let progress = crate::agent::runtime::AgentEventStream::new("test", "main");
     let (roster_tx, _) = tokio::sync::broadcast::channel(1);
     let execution = Arc::new(ExecutionResources::for_session(
         None,
         "test".into(),
         roster_tx,
     ));
+    let apps = Arc::new(crate::agent::tools::AppRegistry::new());
+    let visible_apps = apps
+        .app_ids()
+        .into_iter()
+        .map(|id| id.as_str().to_string())
+        .collect();
     ToolContext {
         ident: ToolIdent {
             call_id: "test-call".to_string(),
@@ -32,7 +38,9 @@ pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
             context_max: 0,
         },
         resources: ToolResources {
-            apps: Arc::new(crate::agent::tools::ToolRegistry::new()),
+            apps,
+            visible_apps: Arc::new(visible_apps),
+            app_host: Arc::new(crate::agent::apps::AppHost::new()),
             exec: execution.processes.clone(),
             background: execution.background.clone(),
             tasks: execution.tasks.clone(),

@@ -6,7 +6,10 @@
 use rusqlite::{Connection, params};
 
 use wem_protocol::message::{ContentBlock, Message};
-use wem_protocol::session::{MessageSource, RewindPoint, RewindPointKind, SessionSummary};
+use wem_protocol::session::{
+    AgentHistoryEntry, AgentHistoryPage, MessageSource, RewindPoint, RewindPointKind,
+    SessionSummary,
+};
 
 use crate::agent::sessions::events::HistoryEvent;
 
@@ -452,6 +455,90 @@ pub fn messages(conn: &Connection, session_id: &str, offset: i64, limit: i64) ->
         .skip(offset.max(0) as usize)
         .take(limit.max(0) as usize)
         .collect()
+}
+
+/// UI 历史分页：保留原始消息和压缩/清空/回退/RunEnded 边界。
+/// `cursor` 为空时取最新一页；返回的 `next_cursor` 用于继续向前翻旧记录。
+pub fn history_page(
+    conn: &Connection,
+    session_id: &str,
+    cursor: Option<&str>,
+    limit: usize,
+) -> AgentHistoryPage {
+    let events = match load_events(conn, session_id) {
+        Ok(events) => events,
+        Err(error) => {
+            tracing::warn!("历史读取失败: {error}");
+            return AgentHistoryPage::default();
+        }
+    };
+    let mut entries = Vec::new();
+    for row in events {
+        match row.event {
+            HistoryEvent::MessageAppended { message, .. } => {
+                if message.source != MessageSource::Environment {
+                    entries.push(AgentHistoryEntry::Message {
+                        seq: row.seq,
+                        message,
+                    });
+                }
+            }
+            HistoryEvent::ConversationCompacted {
+                summary,
+                retained_tail,
+                ..
+            } => entries.push(AgentHistoryEntry::CompactBoundary {
+                seq: row.seq,
+                summary,
+                retained_tail,
+            }),
+            HistoryEvent::ConversationCleared => {
+                entries.clear();
+                entries.push(AgentHistoryEntry::Cleared { seq: row.seq });
+            }
+            HistoryEvent::ConversationRewound {
+                target_seq, reason, ..
+            } => {
+                let keep = entries
+                    .iter()
+                    .position(|entry| history_entry_seq(entry) == target_seq)
+                    .map(|index| index + 1)
+                    .unwrap_or(0);
+                entries.truncate(keep);
+                entries.push(AgentHistoryEntry::Rewound {
+                    seq: row.seq,
+                    target_seq,
+                    reason,
+                });
+            }
+            HistoryEvent::RunEnded { run } => {
+                entries.push(AgentHistoryEntry::RunEnded { seq: row.seq, run });
+            }
+            HistoryEvent::InputEnqueued { .. } | HistoryEvent::InputClaimed { .. } => {}
+        }
+    }
+
+    let limit = limit.max(1);
+    let end = cursor
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(entries.len())
+        .min(entries.len());
+    let start = end.saturating_sub(limit);
+    let page = entries[start..end].to_vec();
+    AgentHistoryPage {
+        entries: page,
+        next_cursor: (start > 0).then(|| start.to_string()),
+    }
+}
+
+fn history_entry_seq(entry: &AgentHistoryEntry) -> i64 {
+    match entry {
+        AgentHistoryEntry::Message { seq, .. }
+        | AgentHistoryEntry::CompactBoundary { seq, .. }
+        | AgentHistoryEntry::Cleared { seq }
+        | AgentHistoryEntry::Rewound { seq, .. }
+        | AgentHistoryEntry::RunEnded { seq, .. } => *seq,
+    }
 }
 
 /// 检索消息（关键词模糊匹配消息文本，按 seq 升序，最多 limit 条）。

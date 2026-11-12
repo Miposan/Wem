@@ -30,8 +30,6 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
-use futures::StreamExt;
 use reqwest::Client;
 use serde_json::{Value, json};
 
@@ -228,39 +226,21 @@ impl ResponsesClient {
             body["tools"] = Value::Array(Self::convert_tools(tools));
         }
 
-        let resp = self
-            .auth_req(
+        let resp = super::http::send(
+            self.auth_req(
                 self.http
                     .post(self.endpoint())
                     .header("content-type", "application/json")
                     .json(&body),
-            )
-            .send()
-            .await
-            .map_err(super::network_error)?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let code = status.as_u16();
-            let retry_after = super::response_retry_after(&resp);
-            let body_text = resp.text().await.unwrap_or_default();
-            if code == 429 {
-                return Err(super::rate_limit_error(retry_after.as_deref()));
-            }
-            return Err(super::api_error(code, body_text));
-        }
+            ),
+        )
+        .await?;
 
         // byte stream → SSE → 每个 data 解析成 GenerationEvent（一个事件可产出多个事件）
         let mut parser = ResponseStreamState::default();
-        let stream = resp.bytes_stream().eventsource().flat_map(move |result| {
-            let events: Vec<Result<GenerationEvent, ProviderError>> = match result {
-                Ok(event) => parser.parse(&event.data),
-                Err(e) => vec![Err(super::network_error(e))],
-            };
-            futures::stream::iter(events)
-        });
-
-        Ok(Box::pin(stream))
+        Ok(super::http::sse_stream(resp, move |data| {
+            parser.parse(data)
+        }))
     }
 
     /// 非流式调用（ContextManager 摘要用）：拼接 output 里所有 output_text
@@ -279,27 +259,15 @@ impl ResponsesClient {
             "stream": false,
         });
 
-        let resp = self
-            .auth_req(
+        let resp = super::http::send(
+            self.auth_req(
                 self.http
                     .post(self.endpoint())
                     .header("content-type", "application/json")
                     .json(&body),
-            )
-            .send()
-            .await
-            .map_err(super::network_error)?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let code = status.as_u16();
-            let retry_after = super::response_retry_after(&resp);
-            let body_text = resp.text().await.unwrap_or_default();
-            if code == 429 {
-                return Err(super::rate_limit_error(retry_after.as_deref()));
-            }
-            return Err(super::api_error(code, body_text));
-        }
+            ),
+        )
+        .await?;
 
         let json: Value = resp
             .json()

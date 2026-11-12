@@ -351,7 +351,7 @@ impl Tool for SendToMain {
 /// 会话域的 agent 工具注册（SessionManager 装配尾部调用；control 在构造
 /// 时捕获，不经 ToolContext——工具系统对子 agent 的知识为零）
 pub fn register_agent_tools(
-    reg: &mut crate::agent::tools::ToolRegistry,
+    reg: &mut crate::agent::tools::AppRegistry,
     control: std::sync::Arc<dyn AgentControl>,
 ) {
     reg.register_runtime(std::sync::Arc::new(SpawnAgent {

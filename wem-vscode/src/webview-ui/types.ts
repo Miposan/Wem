@@ -1,42 +1,13 @@
-export type AgentEvent =
-  | { type: 'text_delta'; text: string }
-  | { type: 'input_queued'; id: string; text: string }
-  | { type: 'input_claimed'; id: string }
-  | { type: 'thinking_delta'; text: string }
-  | { type: 'tool_call_begin'; id: string; name: string; args: unknown }
-  | { type: 'tool_call_end'; id: string; result_summary: string }
-  | {
-      type: 'permission_required'
-      approval_id: string
-      tool_name: string
-      args: unknown
-      message: string
-      suggestions: unknown[]
-    }
-  | { type: 'step_progress'; step: number; max_steps: number }
-  | { type: 'phase_changed'; phase: string }
-  | {
-      type: 'usage'
-      input_tokens: number
-      output_tokens: number
-      context_used: number
-      context_max: number
-    }
-  | { type: 'system_notice'; text: string }
-  | { type: 'loop_end' }
-  | { type: 'run_settled' }
-  | { type: 'error'; message: string }
-  | {
-      type: 'user_question_required'
-      questions: UserQuestion[]
-      auto_resolution_ms?: number
-    }
+import type { AgentEvent as ProtocolAgentEvent } from './generated/AgentEvent'
+import type { ContentBlock as ProtocolContentBlock } from './generated/ContentBlock'
+
+export type AgentEvent = ProtocolAgentEvent
 
 export interface UserQuestion {
   id: string
   header: string
   question: string
-  detail?: string
+  detail?: string | null
   options: Array<{ label: string; description?: string }>
   multi_select?: boolean
 }
@@ -47,9 +18,11 @@ export interface QuestionAnswer {
   custom?: string
 }
 
-export interface AgentEventNotification {
+export interface AgentStreamEvent {
   session_id: string
-  agent_id: string | null
+  agent_id: string
+  epoch: string
+  seq: number
   event: AgentEvent
 }
 
@@ -70,20 +43,107 @@ export interface SessionSummary {
   message_count: number
 }
 
-export type ContentBlock =
-  | { type: 'text'; text: string }
-  | { type: 'tool_use'; id: string; name: string; input: unknown }
-  | {
-      type: 'tool_result'
-      tool_use_id: string
-      content: ContentBlock[]
-      is_error: boolean
-    }
-  | { type: 'image'; path: string }
+export type ContentBlock = ProtocolContentBlock
 
 export interface SessionMessage {
   role: 'system' | 'user' | 'assistant'
   content: ContentBlock[]
+}
+
+export type AgentHistoryEntry =
+  | { type: 'message'; seq: number; message: SessionMessage }
+  | {
+      type: 'compact_boundary'
+      seq: number
+      summary: SessionMessage
+      retained_tail: SessionMessage[]
+    }
+  | { type: 'cleared'; seq: number }
+  | { type: 'rewound'; seq: number; target_seq: number; reason: string }
+  | {
+      type: 'run_ended'
+      seq: number
+      run: { outcome: 'completed' | 'cancelled' | 'failed'; error?: string; at: string }
+    }
+
+export interface AgentHistoryPage {
+  entries: AgentHistoryEntry[]
+  next_cursor?: string
+}
+
+export interface RosterEntry {
+  id: string
+  agent_id?: string | null
+  name: string
+  summary: string
+  status: string
+}
+
+export interface SessionRoster {
+  main_agent: RosterEntry
+  sub_agents: RosterEntry[]
+  tasks: RosterEntry[]
+}
+
+export interface AgentSnapshot {
+  session_id: string
+  agent_id: string
+  kind: 'main' | 'sub'
+  parent?: string
+  name: string
+  summary: string
+  lifecycle: string
+  run_state: string
+  config: {
+    model: string
+    temperature: number
+    working_dir: string
+    thinking?: string | null
+    [key: string]: unknown
+  }
+  history: AgentHistoryPage
+  stream_epoch: string
+  last_seq: number
+  pending_approval?: {
+    approval_id: string
+    tool_name: string
+    args: unknown
+    message: string
+    reason: unknown
+    suggestions: unknown[]
+  }
+  pending_question?: {
+    questions: UserQuestion[]
+    auto_resolution_ms?: number
+  }
+  usage: {
+    input_tokens: number
+    output_tokens: number
+    context_used: number
+    context_max: number
+  }
+  last_run?: {
+    outcome: 'completed' | 'cancelled' | 'failed'
+    error?: string
+    at: string
+  }
+}
+
+export interface SessionSnapshot {
+  session_id: string
+  workspace: string | null
+  config: AgentSnapshot['config']
+  roster: SessionRoster
+  queued_inputs: Array<{ id: string; text: string; timing: string }>
+  apps_generation: number
+  main_agent: AgentSnapshot
+}
+
+export interface SessionMetadataNotification {
+  session_id: string
+  roster: SessionRoster
+  queued_inputs: Array<{ id: string; text: string; timing: string }>
+  apps_generation: number
 }
 
 export type Entry =

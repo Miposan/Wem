@@ -4,6 +4,7 @@ import type {
   Entry,
   SessionMessage,
 } from './types'
+import type { Message as ProtocolMessage } from './generated/Message'
 
 let entrySequence = 0
 
@@ -28,6 +29,20 @@ export function emptyChatState(sessionId: string | null = null): ChatState {
     queuedInputs: [],
     pendingQuestions: [],
   }
+}
+
+export function protocolMessagesToSessionMessages(
+  messages: ProtocolMessage[],
+): SessionMessage[] {
+  return messages.map((message) => ({
+    role:
+      message.source === 'assistant'
+        ? 'assistant'
+        : message.source === 'system'
+          ? 'system'
+          : 'user',
+    content: message.content as unknown as SessionMessage['content'],
+  }))
 }
 
 function formatArgs(args: unknown): string {

@@ -117,7 +117,7 @@ fn build_hub(provider: Arc<MockProvider>) -> Arc<SessionManager> {
         "mock-1".to_string(),
     );
     let db = crate::repo::init_memory_db();
-    let tools = crate::agent::tools::ToolRegistry::new();
+    let tools = crate::agent::tools::AppRegistry::new();
     let hooks = crate::agent::hooks::HookEngine::empty();
     Arc::new(SessionManager::with_db(
         db,
@@ -147,11 +147,7 @@ fn new_session(hub: &Arc<SessionManager>, dir: &std::path::Path) -> String {
 
 /// 收事件直到 RunSettled（或超时失败）；返回 (是否见工具完成, 全文, 是否见错误)
 async fn drain_until_settled(
-    events: &mut tokio::sync::broadcast::Receiver<(
-        String,
-        Option<String>,
-        wem_protocol::event::AgentEvent,
-    )>,
+    events: &mut tokio::sync::broadcast::Receiver<wem_protocol::session::AgentStreamEvent>,
     timeout_secs: u64,
 ) -> (bool, String, Option<String>) {
     let mut tool_done = false;
@@ -162,7 +158,7 @@ async fn drain_until_settled(
             .await
             .expect("事件通道超时（应为 RunSettled/Error 收口）")
             .expect("广播通道关闭");
-        match ev.2 {
+        match ev.event {
             wem_protocol::event::AgentEvent::ToolCallEnd { .. } => tool_done = true,
             wem_protocol::event::AgentEvent::TextDelta { text: t } => text.push_str(&t),
             wem_protocol::event::AgentEvent::RunSettled => break,
@@ -193,8 +189,8 @@ async fn tool_call_roundtrip_end_to_end() {
         Step::Text("我已经读完了".into()),
     ]));
     let hub = build_hub(provider.clone());
-    let mut events = hub.subscribe_all_events();
     let id = new_session(&hub, &dir);
+    let mut events = hub.subscribe_session_events(&id).unwrap();
     hub.start_chat_stream(&id, "读文件".into(), None, None, Vec::new())
         .await
         .unwrap();
@@ -224,8 +220,8 @@ async fn context_overflow_recovers_via_compaction() {
         Step::Text("恢复后的答复".into()),
     ]));
     let hub = build_hub(provider.clone());
-    let mut events = hub.subscribe_all_events();
     let id = new_session(&hub, &dir);
+    let mut events = hub.subscribe_session_events(&id).unwrap();
     for i in 0..3 {
         hub.start_chat_stream(&id, format!("问题{i}"), None, None, Vec::new())
             .await
@@ -259,8 +255,8 @@ async fn broken_stream_preserves_partial_output() {
         "部分内容".into(),
     )]));
     let hub = build_hub(provider.clone());
-    let mut events = hub.subscribe_all_events();
     let id = new_session(&hub, &dir);
+    let mut events = hub.subscribe_session_events(&id).unwrap();
     hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new())
         .await
         .unwrap();
@@ -292,7 +288,6 @@ async fn budget_stops_the_run() {
         Step::Text("第二段".into()),
     ]));
     let hub = build_hub(provider.clone());
-    let mut events = hub.subscribe_all_events();
     let id = hub
         .create_session(wem_protocol::session::AgentConfig {
             model: "mock-1".to_string(),
@@ -301,6 +296,7 @@ async fn budget_stops_the_run() {
             ..Default::default()
         })
         .expect("create session");
+    let mut events = hub.subscribe_session_events(&id).unwrap();
     hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new())
         .await
         .unwrap();

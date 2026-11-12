@@ -197,7 +197,7 @@ id_ecdsa*
 
 权限引擎返回 `Ask` 后，AgentRuntime：
 
-1. 设置 `RunState::WaitingApproval`；
+1. 设置 `AgentRunState::WaitingApproval`；
 2. 广播 `PermissionRequired`；
 3. 保存待审批工具名和参数；
 4. 等待客户端回传 `ApprovalDecision`。

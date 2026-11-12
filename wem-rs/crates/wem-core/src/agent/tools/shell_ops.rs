@@ -84,9 +84,8 @@ pub fn set_shell_override(shell: Option<String>) {
 }
 
 /// 构造跨平台 shell 命令（前台 shell_exec 与后台任务共用）。
-/// Windows 默认 shell 用 PowerShell（现代 Windows 默认；cmd /C 的引号解析会破坏
-/// $_.Name 等 PowerShell 语法——实测 cmd 包装后命令变成文本回显、$_ 丢失）；
-/// 两处 Windows 特有偏差由 wrap_powershell 抹平，Unix 侧原样 `sh -c`。
+/// Windows 的 PowerShell 与 cmd 使用不同参数模板；cmd 直接 `/C`，PowerShell
+/// 使用包装后的 `-Command`，Unix 侧原样 `sh -c`。
 pub(crate) fn build_shell_command(
     command: &str,
     working_dir: &std::path::Path,
@@ -102,12 +101,16 @@ pub(crate) fn build_shell_command(
             });
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = tokio::process::Command::new(exe);
-        c.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &wrap_powershell(command),
-        ]);
+        if exe.eq_ignore_ascii_case("cmd") || exe.eq_ignore_ascii_case("cmd.exe") {
+            c.args(["/D", "/S", "/C", command]);
+        } else {
+            c.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &wrap_powershell(command),
+            ]);
+        }
         c
     } else {
         let mut c = tokio::process::Command::new(exe);
@@ -350,7 +353,7 @@ mod tests {
     /// 工具名越少，模型选择越少、请求前缀越稳
     #[test]
     fn shell_tool_family_is_one_name() {
-        let names = crate::agent::tools::ToolRegistry::new().all_names();
+        let names = crate::agent::tools::AppRegistry::new().all_names();
         assert!(names.iter().any(|n| n == "shell_exec"));
         for gone in ["exec_command", "write_stdin"] {
             assert!(
