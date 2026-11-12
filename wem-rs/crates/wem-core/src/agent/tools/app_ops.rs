@@ -171,7 +171,7 @@ impl Tool for AppGet {
     }
 }
 
-pub fn register_all(reg: &mut super::registry::AppRegistry) {
+pub fn register_all(reg: &super::registry::AppRegistry) {
     let app = super::ToolAppId::builtin("app-control");
     reg.register_in(app.clone(), std::sync::Arc::new(AppList));
     reg.register_in(app, std::sync::Arc::new(AppGet));

@@ -21,8 +21,10 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rmcp::ServiceExt;
-use tokio::sync::Mutex;
+use rmcp::model::ClientInfo;
+use rmcp::service::{NotificationContext, RoleClient};
+use rmcp::{ClientHandler, ServiceExt};
+use tokio::sync::{Mutex, mpsc};
 
 use super::provider::{ToolProvider, ToolProviderInfo};
 use super::{Tool, ToolContext, ToolResult};
@@ -78,20 +80,44 @@ fn sanitize_name(name: &str) -> String {
 }
 
 /// 单个 server 的连接态：config 自持（断线后按需重连），None = 未连接
-type RunningMcp = rmcp::service::RunningService<rmcp::RoleClient, ()>;
+type RunningMcp = rmcp::service::RunningService<rmcp::RoleClient, McpChangeHandler>;
+
+#[derive(Clone)]
+struct McpChangeHandler {
+    server_name: String,
+    changes: mpsc::UnboundedSender<String>,
+}
+
+impl ClientHandler for McpChangeHandler {
+    fn on_tool_list_changed(
+        &self,
+        _context: NotificationContext<RoleClient>,
+    ) -> impl Future<Output = ()> + Send + '_ {
+        let _ = self.changes.send(self.server_name.clone());
+        std::future::ready(())
+    }
+
+    fn get_info(&self) -> ClientInfo {
+        ClientInfo::default()
+    }
+}
 
 struct McpServiceHandle {
     config: McpServerConfig,
     inner: Mutex<Option<Arc<RunningMcp>>>,
+    changes: mpsc::UnboundedSender<String>,
 }
 
 impl McpServiceHandle {
     /// 建立连接（重连与首次连接共用）。两种形态（url 优先）：
     /// HTTP（Streamable HTTP 端点）或 stdio（spawn 子进程）
-    async fn connect(cfg: &McpServerConfig) -> Result<RunningMcp, String> {
+    async fn connect(
+        cfg: &McpServerConfig,
+        handler: McpChangeHandler,
+    ) -> Result<RunningMcp, String> {
         if let Some(url) = &cfg.url {
             let transport = rmcp::transport::StreamableHttpClientTransport::from_uri(url.clone());
-            return ().serve(transport).await.map_err(|e| {
+            return handler.serve(transport).await.map_err(|e| {
                 format!(
                     "initialize MCP connection to '{}' ({url}) failed: {}",
                     cfg.name, e
@@ -108,9 +134,19 @@ impl McpServiceHandle {
         }
         let transport = rmcp::transport::child_process::TokioChildProcess::new(cmd)
             .map_err(|e| format!("spawn '{}' failed: {}", cfg.command, e))?;
-        ().serve(transport)
+        handler
+            .serve(transport)
             .await
             .map_err(|e| format!("initialize MCP connection to '{}' failed: {}", cfg.name, e))
+    }
+
+    async fn discover(&self) -> Result<Vec<DiscoveredTool>, String> {
+        self.ensure_connected().await?;
+        let service = self.inner.lock().await.clone();
+        let Some(service) = service else {
+            return Err("service not connected".to_string());
+        };
+        discover_tools(&service).await
     }
 
     /// 确保连接可用：未连接则重连（重连期间持锁，并发调用自然串行等待）
@@ -120,7 +156,11 @@ impl McpServiceHandle {
             return Ok(());
         }
         tracing::info!("MCP server '{}' 重连中…", self.config.name);
-        let service = Self::connect(&self.config).await?;
+        let handler = McpChangeHandler {
+            server_name: self.config.name.clone(),
+            changes: self.changes.clone(),
+        };
+        let service = Self::connect(&self.config, handler).await?;
         *guard = Some(Arc::new(service));
         tracing::info!("MCP server '{}' 重连成功", self.config.name);
         Ok(())
@@ -256,6 +296,8 @@ impl McpTool {
 
 pub struct McpManager {
     servers: Vec<(McpServerConfig, Arc<McpServiceHandle>)>,
+    changes: mpsc::UnboundedSender<String>,
+    change_rx: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
 }
 
 /// 一个 MCP server 在装配面上的呈现：server 名 + 本次发现的工具。
@@ -275,7 +317,7 @@ impl ToolProvider for McpToolProvider {
         }
     }
 
-    fn install(&self, registry: &mut super::AppRegistry) -> Result<(), String> {
+    fn install(&self, registry: &super::AppRegistry) -> Result<(), String> {
         let tools: Vec<_> = self
             .tools
             .iter()
@@ -294,9 +336,55 @@ impl Default for McpManager {
 
 impl McpManager {
     pub fn new() -> Self {
+        let (changes, change_rx) = mpsc::unbounded_channel();
         Self {
             servers: Vec::new(),
+            changes,
+            change_rx: Mutex::new(Some(change_rx)),
         }
+    }
+
+    /// 订阅 server 的 tools/list_changed，并原子刷新全局 AppRegistry。
+    pub fn spawn_refresh(self: Arc<Self>, registry: Arc<super::AppRegistry>) {
+        tokio::spawn(async move { self.run_refresh(registry).await });
+    }
+
+    async fn run_refresh(self: Arc<Self>, registry: Arc<super::AppRegistry>) {
+        let Some(mut changes) = self.change_rx.lock().await.take() else {
+            return;
+        };
+        while let Some(server) = changes.recv().await {
+            if let Err(error) = self.refresh_server(&server, &registry).await {
+                tracing::warn!("MCP server '{server}' 工具列表刷新失败: {error}");
+            }
+        }
+    }
+
+    async fn refresh_server(
+        &self,
+        server: &str,
+        registry: &super::AppRegistry,
+    ) -> Result<(), String> {
+        let handle = self
+            .servers
+            .iter()
+            .find(|(config, _)| config.name == server)
+            .map(|(_, handle)| handle.clone())
+            .ok_or_else(|| "server is not installed".to_string())?;
+        let discovered = handle.discover().await?;
+        let mut tools: Vec<Arc<dyn Tool>> = Vec::with_capacity(discovered.len());
+        let mut verdicts = Vec::with_capacity(discovered.len());
+        for info in discovered {
+            let prefixed_name = format!("mcp__{server}__{}", sanitize_name(&info.original_name));
+            let tool = Arc::new(McpTool {
+                prefixed_name,
+                info,
+                service: handle.clone(),
+            });
+            verdicts.push(tool.verdict());
+            tools.push(tool);
+        }
+        registry.replace_mcp_tools(server, tools, verdicts)
     }
 
     /// 连接全部配置的 MCP server（容错：单个失败记 warn 跳过，不拖垮其他
@@ -307,7 +395,7 @@ impl McpManager {
         let mut providers = Vec::new();
 
         for cfg in configs {
-            match Self::connect_server(cfg).await {
+            match Self::connect_server(cfg, manager.changes.clone()).await {
                 Ok((handle, discovered)) => {
                     let server_name = cfg.name.clone();
                     tracing::info!(
@@ -350,42 +438,48 @@ impl McpManager {
     /// 首次连接：握手 + 工具发现（重连路径不走这里——工具签名已固定）
     async fn connect_server(
         cfg: &McpServerConfig,
+        changes: mpsc::UnboundedSender<String>,
     ) -> Result<(Arc<McpServiceHandle>, Vec<DiscoveredTool>), String> {
-        let service = McpServiceHandle::connect(cfg).await?;
-
-        let mcp_tools = service
-            .list_all_tools()
-            .await
-            .map_err(|e| format!("list_tools from '{}' failed: {}", cfg.name, e))?;
-
-        let discovered = mcp_tools
-            .into_iter()
-            .map(|t| DiscoveredTool {
-                original_name: t.name.to_string(),
-                description: t
-                    .description
-                    .map(|d: Cow<'static, str>| d.to_string())
-                    .unwrap_or_default(),
-                input_schema: serde_json::Value::Object((*t.input_schema).clone()),
-                destructive: t
-                    .annotations
-                    .as_ref()
-                    .and_then(|a| a.destructive_hint)
-                    .unwrap_or(false),
-                read_only: t
-                    .annotations
-                    .as_ref()
-                    .and_then(|a| a.read_only_hint)
-                    .unwrap_or(false),
-            })
-            .collect();
+        let handler = McpChangeHandler {
+            server_name: cfg.name.clone(),
+            changes: changes.clone(),
+        };
+        let service = McpServiceHandle::connect(cfg, handler).await?;
+        let discovered = discover_tools(&service).await?;
 
         Ok((
             Arc::new(McpServiceHandle {
                 config: cfg.clone(),
                 inner: Mutex::new(Some(Arc::new(service))),
+                changes,
             }),
             discovered,
         ))
     }
+}
+
+async fn discover_tools(service: &RunningMcp) -> Result<Vec<DiscoveredTool>, String> {
+    let mcp_tools = service.list_all_tools().await.map_err(|e| e.to_string())?;
+    let discovered = mcp_tools
+        .into_iter()
+        .map(|t| DiscoveredTool {
+            original_name: t.name.to_string(),
+            description: t
+                .description
+                .map(|d: Cow<'static, str>| d.to_string())
+                .unwrap_or_default(),
+            input_schema: serde_json::Value::Object((*t.input_schema).clone()),
+            destructive: t
+                .annotations
+                .as_ref()
+                .and_then(|a| a.destructive_hint)
+                .unwrap_or(false),
+            read_only: t
+                .annotations
+                .as_ref()
+                .and_then(|a| a.read_only_hint)
+                .unwrap_or(false),
+        })
+        .collect();
+    Ok(discovered)
 }

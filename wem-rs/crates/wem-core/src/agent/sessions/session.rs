@@ -222,6 +222,26 @@ impl Session {
         self.task_notifications_cancel.cancel();
     }
 
+    /// App 目录变化进入本 Session 的元数据通道；Session 移出内存后任务退出。
+    pub(crate) fn watch_app_changes(self: &Arc<Self>) {
+        let mut changes = self.deps.tools.subscribe_changes();
+        let session = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                match changes.recv().await {
+                    Ok(_) => {
+                        let Some(session) = session.upgrade() else {
+                            break;
+                        };
+                        session.signal_metadata();
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
     /// 主 agent 运行时句柄（调用方自己 lock）。主 agent 恒在表里（构造
     /// 插入、无删除路径），expect 只在内存被破坏时触发
     pub fn runtime(&self) -> Arc<Mutex<AgentRuntime>> {
@@ -1356,7 +1376,7 @@ impl Session {
             config: self.config().await,
             roster: self.roster().await,
             queued_inputs: self.queued_inputs().await,
-            apps_generation: 0,
+            apps_generation: self.deps.tools.generation(),
             main_agent,
         }
     }
@@ -1367,7 +1387,7 @@ impl Session {
             session_id: self.id.clone(),
             roster: self.roster().await,
             queued_inputs: self.queued_inputs().await,
-            apps_generation: 0,
+            apps_generation: self.deps.tools.generation(),
         }
     }
 

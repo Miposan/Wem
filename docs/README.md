@@ -124,12 +124,12 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [08-agent-tools/01-architecture.md](08-agent-tools/01-architecture.md) | 工具系统总览：App 与 operation、AppView 查询、ToolSpec、AgentToolSet、执行链、TaskRegistry 和来源安装 | 已实施（工具来源动态刷新未实施） |
+| [08-agent-tools/01-architecture.md](08-agent-tools/01-architecture.md) | 工具系统总览：App 与 operation、AppView 查询、ToolSpec、AgentToolSet、执行链、TaskRegistry 和来源安装 | 已实施 |
 | [08-agent-tools/02-code-editing.md](08-agent-tools/02-code-editing.md) | 代码编辑策略：改动怎么做才算稳 | 定稿 |
 | [08-agent-tools/03-sandbox.md](08-agent-tools/03-sandbox.md) | 沙箱设计（独立立项，不在当前批次） | 草案 |
 | [08-agent-tools/04-tools-and-permissions.md](08-agent-tools/04-tools-and-permissions.md) | 权限规则、判定顺序、危险路径与命令、审批和 Hook 的实际接入范围 | 已实施（PreToolUse Ask 与正常用户输入的 UserPromptSubmit 未接通） |
 | [08-agent-tools/05-edit-trust.md](08-agent-tools/05-edit-trust.md) | 编辑信任：改动前的守卫、可撤销的快照、改动后的审查 | 守卫与撤销已实施 |
-| [08-agent-tools/06-tool-plugins.md](08-agent-tools/06-tool-plugins.md) | App 协议与工具扩展：语义端口、AppRegistry、AppHost、Shell 后端、MCP 与外部 App 后续 | 已实施（MCP 列表动态刷新未实施） |
+| [08-agent-tools/06-tool-plugins.md](08-agent-tools/06-tool-plugins.md) | App 协议与工具扩展：语义端口、AppRegistry、AppHost、Shell 后端、MCP 与外部 App 后续 | 已实施 |
 
 ### 09 子 Agent
 

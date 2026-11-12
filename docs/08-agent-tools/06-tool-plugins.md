@@ -74,7 +74,7 @@ Windows 支持 PowerShell 与 cmd 两套参数模板，Unix 使用 `sh -c`。前
 
 MCP 工具按 `mcp:<server>` 成为 App。连接失败不影响其他 App；调用失败会清理连接并重连一次。当前并发修复为：连接状态锁只用于取句柄，网络调用期间不持锁，多个只读 MCP operation 可以并发。
 
-运行期 `tools/list_changed` 刷新仍未实施；刷新完成后由 `AppsChanged` 更新 Session 元数据，当前 Step 继续使用旧快照，下一 Step 使用新 generation。
+运行期 `tools/list_changed` 会重新发现工具并按 server 原子替换；AppRegistry 递增 generation，Session 元数据收到新的 apps_generation。当前 Step 继续使用旧快照，下一 Step 使用新集合。
 
 ## 外部 App 后续
 

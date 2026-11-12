@@ -28,7 +28,7 @@
 - **3.7 headless**：已实施——`wem run -p "<prompt>"`（stdout 流式、stderr 会话 id/状态、退出码反映成败；审批自动拒绝并置失败位）+ `wem --version`。
 - **3.8 e2e**：已实施（首批四场景）——mock provider + 完整装配（内存 DB + mock 路由 + 真实工具集），覆盖：工具调用全链路、超窗压缩重发、断流保全、预算熔断。取消配对/子 agent 派发等场景随稳定性需求再扩（设施已就位）。
 - **3.9 可观测**：已实施（关键节点）——loop 起止（耗时/成败）、每次工具（名称/耗时/成败/字节）、权限判定（deny/ask 走 info）、压缩触发（前后用量）。
-- **3.10 MCP**：部分实施——readOnlyHint 进并发分类（只读工具可并发）、HTTP 形态（Streamable HTTP 端点，配置 `url` 字段）、工具按 server 来源注册；运行期工具表刷新（list_changed）未做——重连只恢复可用性、列表变更需重启。
+- **3.10 MCP**：部分实施——readOnlyHint 进并发分类（只读工具可并发）、HTTP 形态（Streamable HTTP 端点，配置 `url` 字段）、工具按 server 来源注册；运行期 `tools/list_changed` 会重新发现工具并原子替换注册表集合，当前 Step 继续使用旧快照，下一步使用新 generation。
 - **3.11 工具长尾**：已实施——grep 增强（output_mode/head_limit/case_insensitive、点目录跳过（.git 不再进搜索面）、spawn_blocking + 取消检查、单文件 5MB 上限、截断给总数）、file_read 分页提示（默认 2000 行、超长行截断、续读指引）、apply_patch（Add File 剥前导 +、纯插入 hunk 明确报错、失败信息带 hunk 首行）、知识库工具模型面文案统一英文、shell 可配置（`[agent].shell`）、单条截断落盘挪进会话数据目录。
 - **3.12 沙箱**：设计稿已立，实装独立立项。
 
@@ -50,7 +50,7 @@
 
 **现状**：命令清单已由 `wem-protocol` 统一；Agent 工具注册表记录来源并在集合变化时递增 generation，MCP 工具按 server 来源装配。Skills、项目级 hooks、自定义命令上收、自定义子 agent 和插件 manifest 仍没有实施。
 
-**动作**：沿工具插件化路线继续推进——先完成 MCP Provider 动态刷新，再做插件 manifest、安装授权与能力代理；Skill、命令和子 agent 分开实现，不混进 Tool Provider。
+**动作**：沿工具插件化路线继续推进——下一步做插件 manifest、安装授权与能力代理；Skill、命令和子 agent 分开实现，不混进 Tool Provider。
 
 **落点**：tools/registry、tools/mcp、daemon 装配、protocol 审计字段。
 
@@ -102,7 +102,7 @@
 
 **现状**：工具按 server 来源注册，readOnlyHint 已参与并发分类，HTTP transport 已支持；工具列表仍在启动时发现，重连只恢复既有工具的可用性。
 
-**动作**：处理 `tools/list_changed`，重新发现工具并按 server 原子替换注册表集合，然后在下一个 Step 消费新 generation 并通知客户端。
+**现状**：`tools/list_changed` 已重新发现工具并按 server 原子替换注册表集合，下一个 Step 消费新 generation，并通知客户端 Session 元数据。
 
 **落点**：tools/mcp.rs、AppRegistry、daemon 装配、客户端事件。
 

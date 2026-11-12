@@ -22,6 +22,6 @@ pub struct DaemonState {
     /// ASR provider 配置快照（wem.json audio 段；config_watcher 与
     /// audio.config.write 落盘后同步刷新，transcribe 请求读这里）
     pub audio: Arc<RwLock<AudioConfig>>,
-    /// 会话默认值快照（启动时取一次；变更需重启——与 MCP 同款纪律）
+    /// 会话默认值快照（启动时取一次；变更需重启——与 MCP server 列表同款纪律）
     pub agent_defaults: Arc<RwLock<AgentDefaults>>,
 }

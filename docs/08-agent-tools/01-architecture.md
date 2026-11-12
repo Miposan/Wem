@@ -412,16 +412,13 @@ AgentToolSet 快照
 开放 TaskKind
 内存 TaskProgress 与 state_ref
 task_list 按 App 过滤
-MCP 启动安装
+MCP 启动安装与 tools/list_changed 动态刷新
 generation 与来源原子替换
 ```
 
 尚未实施：
 
 ```text
-MCP tools/list_changed 刷新
-tools/list_changed
-工具面变更广播
 allowed_apps 策略
 渐进披露
 真实复杂 App Producer

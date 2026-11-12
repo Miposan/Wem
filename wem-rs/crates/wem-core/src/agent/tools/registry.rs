@@ -9,7 +9,8 @@
 //! 执行资源由 runtime 装配并注入，工具目录不负责创建它们。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 use super::{
     FsTool, ShellTool, Tool, ToolAppId, ToolAppStatus, ToolAppView, ToolOperationView, ToolSpec,
@@ -107,7 +108,7 @@ mod tests {
 
     #[test]
     fn registry_tracks_builtin_and_mcp_origins() {
-        let mut registry = AppRegistry::new();
+        let registry = AppRegistry::new();
         assert_eq!(registry.origin("file_read"), Some(ToolOrigin::BuiltIn));
         assert!(registry.origins().contains(&ToolOrigin::BuiltIn));
 
@@ -142,7 +143,7 @@ mod tests {
 
     #[test]
     fn replacing_mcp_origin_removes_old_tools_atomically() {
-        let mut registry = AppRegistry::new();
+        let registry = AppRegistry::new();
         registry
             .replace_mcp_tools(
                 "github",
@@ -173,7 +174,7 @@ mod tests {
 
     #[test]
     fn mcp_replacement_rejects_mismatched_verdicts() {
-        let mut registry = AppRegistry::new();
+        let registry = AppRegistry::new();
         let err = registry
             .replace_mcp_tools(
                 "github",
@@ -187,7 +188,7 @@ mod tests {
 
     #[test]
     fn mcp_replacement_rejects_collisions_before_mutating() {
-        let mut registry = AppRegistry::new();
+        let registry = AppRegistry::new();
         let err = registry
             .replace_mcp_tools("github", vec![Arc::new(DummyTool("file_read"))], vec![None])
             .expect_err("外部工具不能覆盖其他来源的同名工具");
@@ -209,7 +210,7 @@ mod tests {
 
     #[test]
     fn empty_mcp_replacement_removes_the_origin() {
-        let mut registry = AppRegistry::new();
+        let registry = AppRegistry::new();
         registry
             .replace_mcp_tools(
                 "github",
@@ -314,6 +315,30 @@ mod tests {
         );
         assert_eq!(shell.operations[0].concurrency, AppConcurrency::Exclusive);
     }
+
+    #[tokio::test]
+    async fn shared_registry_supports_live_mcp_replacement() {
+        let registry = Arc::new(AppRegistry::new());
+        let mut changes = registry.subscribe_changes();
+        let before = registry.generation();
+
+        registry
+            .replace_mcp_tools(
+                "live",
+                vec![Arc::new(DummyTool("mcp__live__probe"))],
+                vec![None],
+            )
+            .unwrap();
+        assert!(registry.get("mcp__live__probe").is_some());
+        assert_eq!(changes.recv().await.unwrap(), before + 1);
+
+        let after_install = registry.generation();
+        registry
+            .replace_mcp_tools("live", Vec::new(), Vec::new())
+            .unwrap();
+        assert!(registry.get("mcp__live__probe").is_none());
+        assert_eq!(changes.recv().await.unwrap(), after_install + 1);
+    }
 }
 
 /// 工具来源。来源是工具面的生命周期单位：重建、卸载和权限展示都按它操作。
@@ -336,11 +361,16 @@ impl ToolOrigin {
     }
 }
 
-pub struct AppRegistry {
+struct RegistryState {
     tools: HashMap<String, ToolEntry>,
     origins: BTreeMap<String, ToolOrigin>,
+}
+
+pub struct AppRegistry {
+    state: RwLock<RegistryState>,
     /// 每次工具集合变化递增。Step 组装时捕获该值，下一步才允许消费新集合。
-    generation: u64,
+    generation: AtomicU64,
+    changes: tokio::sync::broadcast::Sender<u64>,
 }
 
 impl Default for AppRegistry {
@@ -351,10 +381,14 @@ impl Default for AppRegistry {
 
 impl AppRegistry {
     pub fn new() -> Self {
-        let mut reg = Self {
-            tools: HashMap::new(),
-            origins: BTreeMap::from([("builtin".to_string(), ToolOrigin::BuiltIn)]),
-            generation: 0,
+        let (changes, _) = tokio::sync::broadcast::channel(64);
+        let reg = Self {
+            state: RwLock::new(RegistryState {
+                tools: HashMap::new(),
+                origins: BTreeMap::from([("builtin".to_string(), ToolOrigin::BuiltIn)]),
+            }),
+            generation: AtomicU64::new(0),
+            changes,
         };
         reg.register_filesystem_tools();
         reg.register_search_tools();
@@ -367,26 +401,30 @@ impl AppRegistry {
             ToolAppId::builtin("interaction"),
             Arc::new(super::ask_ops::AskUser),
         );
-        super::task_ops::register_all(&mut reg);
-        super::app_ops::register_all(&mut reg);
+        super::task_ops::register_all(&reg);
+        super::app_ops::register_all(&reg);
         // web_fetch 恒注册；web_search 的注册在 set_web_search_config（daemon 注入配置时）
-        super::web_ops::register_web_fetch(&mut reg);
+        super::web_ops::register_web_fetch(&reg);
         reg
     }
 
-    pub fn set_web_search_config(&mut self, cfg: wem_protocol::config::WebSearchConfig) {
+    pub fn subscribe_changes(&self) -> tokio::sync::broadcast::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    pub fn set_web_search_config(&self, cfg: wem_protocol::config::WebSearchConfig) {
         if let Some(tool) = super::web_ops::WebSearch::from_search_config(&cfg) {
             self.register_in(ToolAppId::builtin("web"), Arc::new(tool));
         }
     }
 
-    fn register_filesystem_tools(&mut self) {
+    fn register_filesystem_tools(&self) {
         self.register_fs(super::file_ops::FileRead);
         self.register_fs(super::file_ops::FileWrite);
         self.register_fs(super::apply_patch::ApplyPatch);
     }
 
-    fn register_search_tools(&mut self) {
+    fn register_search_tools(&self) {
         // glob/grep 不走 register_fs：搜索根目录不是「要碰的目标文件」，
         // 危险路径检查管写目标；敏感目录的搜索靠 gitignore 感知遍历拦
         self.register_in(
@@ -399,14 +437,14 @@ impl AppRegistry {
         );
     }
 
-    fn register_shell_tools(&mut self) {
+    fn register_shell_tools(&self) {
         self.register_shell(super::shell_ops::ShellExec);
     }
 
     // ─── 三个注册入口：能力面的存在性由签名保证 ─────────────────
 
     /// 注册到指定应用的普通 operation。
-    pub fn register_in(&mut self, app_id: ToolAppId, tool: Arc<dyn Tool>) {
+    pub fn register_in(&self, app_id: ToolAppId, tool: Arc<dyn Tool>) {
         self.insert(
             Some(app_id),
             ToolHandler::Plain(tool),
@@ -416,15 +454,16 @@ impl AppRegistry {
     }
 
     /// 注册运行时原生协议操作。操作会进入模型工具面，但不属于 App。
-    pub fn register_runtime(&mut self, tool: Arc<dyn Tool>) {
+    pub fn register_runtime(&self, tool: Arc<dyn Tool>) {
         self.insert(None, ToolHandler::Plain(tool), ToolOrigin::Runtime, None);
     }
+
     /// 文件系工具：必须实现 FsTool（交出要碰的路径，危险路径检查靠它）
-    pub fn register_fs<T: FsTool + 'static>(&mut self, tool: T) {
+    pub fn register_fs<T: FsTool + 'static>(&self, tool: T) {
         self.register_fs_in(ToolAppId::builtin("filesystem"), tool);
     }
 
-    pub fn register_fs_in<T: FsTool + 'static>(&mut self, app_id: ToolAppId, tool: T) {
+    pub fn register_fs_in<T: FsTool + 'static>(&self, app_id: ToolAppId, tool: T) {
         let tool = Arc::new(tool) as Arc<dyn FsTool>;
         self.insert(
             Some(app_id),
@@ -436,11 +475,11 @@ impl AppRegistry {
 
     /// shell 工具：必须实现 ShellTool（交出命令——危险判定由执行链
     /// 从命令查识别器，不需要工具自带方法）
-    pub fn register_shell<T: ShellTool + 'static>(&mut self, tool: T) {
+    pub fn register_shell<T: ShellTool + 'static>(&self, tool: T) {
         self.register_shell_in(ToolAppId::builtin("shell"), tool);
     }
 
-    pub fn register_shell_in<T: ShellTool + 'static>(&mut self, app_id: ToolAppId, tool: T) {
+    pub fn register_shell_in<T: ShellTool + 'static>(&self, app_id: ToolAppId, tool: T) {
         let tool = Arc::new(tool) as Arc<dyn ShellTool>;
         self.insert(
             Some(app_id),
@@ -452,7 +491,7 @@ impl AppRegistry {
 
     /// 注册 MCP 工具。同名 server 的旧集合会先移除，形成一次原子替换。
     pub fn replace_mcp_tools(
-        &mut self,
+        &self,
         server: &str,
         tools: Vec<Arc<dyn Tool>>,
         verdicts: Vec<Option<ToolVerdict>>,
@@ -489,7 +528,7 @@ impl AppRegistry {
                     spec.name
                 ));
             }
-            if let Some(existing) = self.tools.get(&spec.name)
+            if let Some(existing) = self.get(&spec.name)
                 && existing.origin != origin
             {
                 return Err(format!(
@@ -506,14 +545,18 @@ impl AppRegistry {
             });
         }
 
-        let removed = self.remove_origin_entries(&origin);
         let installed = !staged.is_empty();
-        if installed {
-            self.origins.insert(origin.key(), origin);
-        }
-        for entry in staged {
-            self.tools.insert(entry.spec.name.clone(), entry);
-        }
+        let removed = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let removed = Self::remove_origin_entries(&mut state, &origin);
+            if !staged.is_empty() {
+                state.origins.insert(origin.key(), origin.clone());
+            }
+            for entry in staged {
+                state.tools.insert(entry.spec.name.clone(), entry);
+            }
+            removed
+        };
         if removed || installed {
             self.changed();
         }
@@ -521,17 +564,17 @@ impl AppRegistry {
     }
 
     fn insert(
-        &mut self,
+        &self,
         app_id: Option<ToolAppId>,
         handler: ToolHandler,
         origin: ToolOrigin,
         provider_verdict: Option<ToolVerdict>,
     ) {
         let spec = handler.tool().spec();
-        debug_assert_eq!(spec.name, handler.tool().name());
         let name = spec.name.clone();
-        self.origins.insert(origin.key(), origin.clone());
-        self.tools.insert(
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        state.origins.insert(origin.key(), origin.clone());
+        state.tools.insert(
             name,
             ToolEntry {
                 app_id,
@@ -541,15 +584,28 @@ impl AppRegistry {
                 spec,
             },
         );
+        drop(state);
         self.changed();
     }
 
     pub fn get(&self, name: &str) -> Option<ToolEntry> {
-        self.tools.get(name).cloned()
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .tools
+            .get(name)
+            .cloned()
     }
 
     pub fn all_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.tools.keys().cloned().collect();
+        let mut names: Vec<String> = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .tools
+            .keys()
+            .cloned()
+            .collect();
         names.sort_unstable();
         names
     }
@@ -557,6 +613,9 @@ impl AppRegistry {
     /// 当前安装的应用清单（有序）。
     pub fn app_ids(&self) -> Vec<ToolAppId> {
         let mut apps: Vec<ToolAppId> = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
             .tools
             .values()
             .filter_map(|entry| entry.app_id.clone())
@@ -619,10 +678,9 @@ impl AppRegistry {
         let mut operations = specs
             .iter()
             .map(|spec| {
-                let unavailable_reason = (local == "web"
-                    && spec.name == "web_search"
-                    && !self.tools.contains_key(&spec.name))
-                .then(|| "web_search requires Tavily configuration".to_string());
+                let unavailable_reason =
+                    (local == "web" && spec.name == "web_search" && self.get(&spec.name).is_none())
+                        .then(|| "web_search requires Tavily configuration".to_string());
                 ToolOperationView {
                     name: spec.name.clone(),
                     overview: spec.overview.clone(),
@@ -631,7 +689,7 @@ impl AppRegistry {
                 }
             })
             .collect::<Vec<_>>();
-        if local == "web" && !self.tools.contains_key("web_search") {
+        if local == "web" && self.get("web_search").is_none() {
             operations.push(ToolOperationView {
                 name: "web_search".into(),
                 overview: "Search the web".into(),
@@ -665,6 +723,9 @@ impl AppRegistry {
     /// 一个应用提供的 operation 名称（有序）。
     pub fn app_operations(&self, app_id: &ToolAppId) -> Vec<String> {
         let mut names: Vec<String> = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
             .tools
             .values()
             .filter(|entry| entry.app_id.as_ref() == Some(app_id))
@@ -677,6 +738,9 @@ impl AppRegistry {
     /// 一个应用的全部 operation 规格，按名称排序，供目录和渐进披露使用。
     pub fn app_specs(&self, app_id: &ToolAppId) -> Vec<ToolSpec> {
         let mut specs: Vec<ToolSpec> = self
+            .state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
             .tools
             .values()
             .filter(|entry| entry.app_id.as_ref() == Some(app_id))
@@ -687,32 +751,43 @@ impl AppRegistry {
     }
 
     pub fn generation(&self) -> u64 {
-        self.generation
+        self.generation.load(Ordering::Acquire)
     }
 
     pub fn origins(&self) -> Vec<ToolOrigin> {
-        self.origins.values().cloned().collect()
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .origins
+            .values()
+            .cloned()
+            .collect()
     }
 
     pub fn origin(&self, tool_name: &str) -> Option<ToolOrigin> {
-        self.tools.get(tool_name).map(|entry| entry.origin.clone())
+        self.get(tool_name).map(|entry| entry.origin)
     }
 
     /// 移除一个来源的全部工具。来源本身也移除；空来源不再出现在工具面。
-    pub fn remove_origin(&mut self, origin: &ToolOrigin) {
-        if self.remove_origin_entries(origin) {
+    pub fn remove_origin(&self, origin: &ToolOrigin) {
+        let removed = {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            Self::remove_origin_entries(&mut state, origin)
+        };
+        if removed {
             self.changed();
         }
     }
 
-    fn remove_origin_entries(&mut self, origin: &ToolOrigin) -> bool {
-        let before = self.tools.len();
-        self.tools.retain(|_, entry| entry.origin != *origin);
-        self.origins.remove(&origin.key()).is_some() || before != self.tools.len()
+    fn remove_origin_entries(state: &mut RegistryState, origin: &ToolOrigin) -> bool {
+        let before = state.tools.len();
+        state.tools.retain(|_, entry| entry.origin != *origin);
+        state.origins.remove(&origin.key()).is_some() || before != state.tools.len()
     }
 
-    fn changed(&mut self) {
-        self.generation = self.generation.saturating_add(1);
+    fn changed(&self) {
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.changes.send(generation);
     }
 }
 

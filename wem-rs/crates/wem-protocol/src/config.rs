@@ -96,7 +96,7 @@ pub struct AgentSettings {
     pub temperature: f32,
     /// shell 可执行文件覆盖（如 "pwsh"、"bash"；缺省 = Windows 的 powershell /
     /// Unix 的 sh）。只换可执行文件，参数模板不变（-Command / -c）——
-    /// cmd 一类语法不同的解释器不支持。变更需重启 daemon（与 MCP 同款纪律）
+    /// cmd 一类语法不同的解释器不支持。变更需重启 daemon（与 MCP server 列表同款纪律）
     #[serde(default)]
     pub shell: Option<String>,
     /// 容灾备选模型（主模型重试耗尽后切它重试一次；缺省 = 无备选）。

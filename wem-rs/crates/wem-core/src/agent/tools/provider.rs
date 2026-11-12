@@ -17,5 +17,5 @@ pub trait ToolProvider: Send + Sync {
     fn info(&self) -> ToolProviderInfo;
 
     /// 将当前发现的工具集合安装进注册表。实现必须按 origin 原子替换。
-    fn install(&self, registry: &mut AppRegistry) -> Result<(), String>;
+    fn install(&self, registry: &AppRegistry) -> Result<(), String>;
 }

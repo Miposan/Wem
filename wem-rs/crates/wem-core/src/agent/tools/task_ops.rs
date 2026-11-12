@@ -255,7 +255,7 @@ impl Tool for TaskTerminate {
 
 // ─── 注册 ────────────────────────────────────────────────────
 
-pub fn register_all(reg: &mut super::registry::AppRegistry) {
+pub fn register_all(reg: &super::registry::AppRegistry) {
     let app = super::ToolAppId::builtin("tasks");
     reg.register_in(app.clone(), Arc::new(TaskList));
     reg.register_in(app.clone(), Arc::new(TaskOutput));

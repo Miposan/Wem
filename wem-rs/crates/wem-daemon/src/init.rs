@@ -32,9 +32,12 @@ pub async fn init() -> DaemonContext {
 
     let model_registry = build_model_registry(&cfg);
     let store = Arc::new(SqliteStore::new(db.clone()));
-    let tools = build_tools(&cfg).await;
+    let (tools, mcp_manager) = build_tools(&cfg).await;
     recover_interrupted_tasks(&db);
     let hub = build_runtime(&cfg, db, model_registry.clone(), tools);
+    if let Some(manager) = mcp_manager {
+        manager.spawn_refresh(hub.app_registry());
+    }
     // 子 agent 空闲扫描循环（Idle 超时 → checkpoint 休眠换出）
     wem_core::agent::sessions::watchers::MaintenanceScheduler::new(
         hub.sessions_map(),
@@ -63,24 +66,31 @@ fn build_model_registry(cfg: &Config) -> ModelRegistry {
     }
 }
 
-async fn build_tools(cfg: &Config) -> AppRegistry {
+async fn build_tools(
+    cfg: &Config,
+) -> (
+    AppRegistry,
+    Option<Arc<wem_core::agent::tools::mcp::McpManager>>,
+) {
     // shell 覆盖注入（wem.json [agent].shell；core 不读配置——装配方喂）
     wem_core::agent::tools::shell_ops::set_shell_override(cfg.agent.shell.clone());
-    let mut registry = AppRegistry::new();
+    let registry = AppRegistry::new();
     if let Some(ws) = &cfg.agent.web_search {
         registry.set_web_search_config(ws.clone());
     }
-    if !cfg.agent.mcp_servers.is_empty() {
-        // connect_all 自带容错：单个 server 失败只跳过该 server（warn 日志）
-        let (_manager, providers) =
-            wem_core::agent::tools::mcp::McpManager::connect_all(&cfg.agent.mcp_servers).await;
-        for provider in providers {
-            if let Err(e) = provider.install(&mut registry) {
-                tracing::warn!("MCP provider '{}' installation failed: {e}", provider.name);
-            }
+    if cfg.agent.mcp_servers.is_empty() {
+        return (registry, None);
+    }
+
+    // connect_all 自带容错：单个 server 失败只跳过该 server（warn 日志）
+    let (manager, providers) =
+        wem_core::agent::tools::mcp::McpManager::connect_all(&cfg.agent.mcp_servers).await;
+    for provider in providers {
+        if let Err(e) = provider.install(&registry) {
+            tracing::warn!("MCP provider '{}' installation failed: {e}", provider.name);
         }
     }
-    registry
+    (registry, Some(Arc::new(manager)))
 }
 
 fn recover_interrupted_tasks(db: &wem_core::repo::Db) {

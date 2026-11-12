@@ -159,7 +159,7 @@ mod tests {
 
     #[test]
     fn agent_tool_set_is_a_snapshot() {
-        let mut registry = AppRegistry::new();
+        let registry = AppRegistry::new();
         let generation = registry.generation();
         let set = AgentToolSet::resolve(&registry, ToolRole::Main, &[]);
         assert_eq!(set.generation(), generation);

@@ -136,7 +136,7 @@ impl SessionManager {
         db: Option<crate::repo::Db>,
         global_policy: wem_protocol::context::ContextPolicy,
         registry: crate::agent::provider::ModelRegistry,
-        mut tools: crate::agent::tools::AppRegistry,
+        tools: crate::agent::tools::AppRegistry,
         hooks: crate::agent::hooks::HookEngine,
         max_sub_agents: usize,
         idle_timeout_secs: u64,
@@ -147,7 +147,7 @@ impl SessionManager {
         // 注册必须发生在 registry 被 Arc 共享之前
         let control: Arc<dyn super::agent_tools::AgentControl> =
             Arc::new(SessionControl(catalog.shared_map()));
-        super::agent_tools::register_agent_tools(&mut tools, control);
+        super::agent_tools::register_agent_tools(&tools, control);
         let deps = SessionDeps {
             db,
             models: Arc::new(std::sync::RwLock::new(registry)),
@@ -176,6 +176,11 @@ impl SessionManager {
     /// 子 Agent 空闲休眠阈值（热重载共享）。
     pub fn sub_agent_idle_timeout(&self) -> Arc<std::sync::RwLock<u64>> {
         self.deps.idle_timeout_secs.clone()
+    }
+
+    /// 全局 App 目录。MCP 等外部来源运行期刷新时复用同一个句柄。
+    pub fn app_registry(&self) -> Arc<crate::agent::tools::AppRegistry> {
+        self.deps.tools.clone()
     }
 
     // ─── 会话表与生命周期 ────────────────────────────────────
@@ -245,6 +250,7 @@ impl SessionManager {
             deps: self.deps.clone(),
         }));
         session.start_task_notifications();
+        session.watch_app_changes();
         self.catalog.insert(id, session);
     }
 
