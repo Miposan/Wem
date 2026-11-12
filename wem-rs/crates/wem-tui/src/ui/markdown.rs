@@ -12,7 +12,10 @@ use ratatui::{
     text::{Line, Span},
 };
 use syntect::easy::HighlightLines;
-use syntect::highlighting::{Theme as SyntectTheme, ThemeSet};
+use syntect::highlighting::{
+    Color as SynColor, FontStyle, ScopeSelectors, StyleModifier, Theme as SyntectTheme, ThemeItem,
+    ThemeSettings,
+};
 use syntect::parsing::SyntaxSet;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -34,14 +37,82 @@ fn syntax_set() -> &'static SyntaxSet {
     SYNTAX_SET.get_or_init(SyntaxSet::load_defaults_newlines)
 }
 
+/// 未命中任何 scope 的代码文字（以及运算符、标点）用这个色：比正文略灰，
+/// 让着色部分跳出来
+const SYNTAX_FOREGROUND: u32 = 0xC0_C5_CE;
+
+/// 代码高亮配色表：(scope 选择器, 颜色, 是否斜体)。靠后的条目更具体，覆盖靠前的。
+///
+/// 色相取自 syntect 默认主题那一系的基色板（蓝给函数、绿给字符串），只把
+/// 常量与数字的**芥末黄**换成橙——黄压在深灰代码底上最刺眼，也是这次换色的
+/// 起因。类型名原本也在黄那一格，一并挪到青，避免换个名字继续黄。
+///
+/// 刻意不随界面主题切换：这份色板挑的是在六套深色底上都读得清的通用值；
+/// 而 ParsedMarkdown 把高亮后的颜色随解析结果一起缓存（ChatEntry 的 OnceCell），
+/// 跟着主题重建就得连缓存一起作废。真要按主题配色，那是「解析结果按主题分键」
+/// 的另一件事，不是这里加个参数能办到的
+const SYNTAX_PALETTE: &[(&str, u32, bool)] = &[
+    ("comment", 0x65_73_7E, true),
+    ("string.regexp", 0x96_B5_B4, false),
+    ("string", 0xA3_BE_8C, false),
+    ("constant.character.escape", 0x96_B5_B4, false),
+    ("constant.numeric", 0xD0_87_70, false),
+    ("constant", 0xD0_87_70, false),
+    ("keyword", 0xB4_8E_AD, false),
+    ("keyword.operator", SYNTAX_FOREGROUND, false),
+    ("storage", 0xB4_8E_AD, false),
+    ("support.macro", 0x8F_A1_B3, false),
+    ("entity.name.function", 0x8F_A1_B3, false),
+    ("support.function", 0x8F_A1_B3, false),
+    ("variable.function", 0x8F_A1_B3, false),
+    ("entity.name.tag", 0x8F_A1_B3, false),
+    ("entity.name.type", 0x96_B5_B4, false),
+    ("entity.name.class", 0x96_B5_B4, false),
+    ("entity.name.struct", 0x96_B5_B4, false),
+    ("entity.name.enum", 0x96_B5_B4, false),
+    ("entity.name.trait", 0x96_B5_B4, false),
+    ("support.type", 0x96_B5_B4, false),
+    ("support.class", 0x96_B5_B4, false),
+    ("entity.other.attribute-name", 0xD0_87_70, false),
+    ("variable.parameter", 0xD8_DE_E9, false),
+    ("invalid", 0xBF_61_6A, false),
+];
+
+fn syn_color(hex: u32) -> SynColor {
+    SynColor {
+        r: (hex >> 16) as u8,
+        g: (hex >> 8) as u8,
+        b: (hex & 0xFF) as u8,
+        a: 0xFF,
+    }
+}
+
+/// 自建高亮主题（见 SYNTAX_PALETTE 的说明），进程内只建一次
 fn syntax_theme() -> &'static SyntectTheme {
     SYNTAX_THEME.get_or_init(|| {
-        let t = ThemeSet::load_defaults();
-        t.themes
-            .get("base16-ocean.dark")
-            .or_else(|| t.themes.values().next())
-            .cloned()
-            .unwrap_or_default()
+        let scopes = SYNTAX_PALETTE
+            .iter()
+            .map(|(selector, hex, italic)| ThemeItem {
+                scope: selector
+                    .parse::<ScopeSelectors>()
+                    .expect("内置 scope 选择器是源码里的字面量，写错即编译期可知"),
+                style: StyleModifier {
+                    foreground: Some(syn_color(*hex)),
+                    background: None,
+                    font_style: italic.then_some(FontStyle::ITALIC),
+                },
+            })
+            .collect();
+        SyntectTheme {
+            name: Some("wem".to_string()),
+            author: None,
+            settings: ThemeSettings {
+                foreground: Some(syn_color(SYNTAX_FOREGROUND)),
+                background: None,
+                ..Default::default()
+            },
+            scopes,
+        }
     })
 }
 
@@ -264,14 +335,11 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                         pulldown_cmark::HeadingLevel::H5 => 5,
                         pulldown_cmark::HeadingLevel::H6 => 6,
                     });
-                    style_stack.push(Style::default().add_modifier(Modifier::BOLD).fg(
-                        match level {
-                            pulldown_cmark::HeadingLevel::H1 | pulldown_cmark::HeadingLevel::H2 => {
-                                theme::accent()
-                            }
-                            _ => theme::text(),
-                        },
-                    ));
+                    style_stack.push(
+                        Style::default()
+                            .add_modifier(Modifier::BOLD)
+                            .fg(theme::accent()),
+                    );
                 }
                 Tag::Strong => style_stack.push(
                     style_stack
@@ -405,7 +473,7 @@ pub fn parse(text: &str) -> ParsedMarkdown {
             }
             Event::Code(c) => spans.push(Span::styled(
                 c.into_string(),
-                Style::default().fg(theme::warning()),
+                Style::default().fg(theme::accent()).bg(theme::code_bg()),
             )),
             Event::SoftBreak => spans.push(Span::raw(" ")),
             Event::HardBreak => {
@@ -616,10 +684,10 @@ fn render_table(rows: &[Vec<String>], aligns: &[Alignment], width: usize) -> Vec
         *w = (*w).min(max_col_w);
     }
 
-    let border = Style::default().fg(theme::inactive());
+    let border = Style::default().fg(theme::border());
     let cell_style = Style::default().fg(theme::text());
     let head_style = Style::default()
-        .fg(theme::text())
+        .fg(theme::accent())
         .add_modifier(Modifier::BOLD);
 
     // 水平边框行：left + (─×w+2 + mid)* + right
@@ -681,8 +749,8 @@ fn render_table(rows: &[Vec<String>], aligns: &[Alignment], width: usize) -> Vec
             out.push(Line::from(spans));
         }
 
-        // 行间分隔 ├─┼─┤（每行之间都画）
-        if ri + 1 < last {
+        // 只分隔表头与正文；正文各行靠列宽和空白分组，避免满屏横线。
+        if ri == 0 && last > 1 {
             out.push(build_border_line("├", "┼", "┤"));
         }
     }
@@ -959,5 +1027,52 @@ mod tests {
         assert_eq!(stable_prefix_len("正文\n## 小节\n", 0), 7);
         // 续扫：从上次的边界往后看，没有新边界就停在起点
         assert_eq!(stable_prefix_len("- a\n- b\n", 5), 5);
+    }
+
+    /// 高亮配色表要真的生效：scope 选择器写错一个字，那一类词就整块退回
+    /// 默认色——屏幕上看起来是「高亮没了」，却不报错。顺带盯住换色这件事
+    /// 本身：常量/数字不再用 base16 的芥末黄（黄压在深灰代码底上最刺眼）
+    #[test]
+    fn syntax_palette_colors_each_token_class_distinctly() {
+        let lines = highlight_code("fn main() { let s = \"x\"; let n = 42; }", "rs");
+        let colors: std::collections::HashSet<_> =
+            lines[0].iter().filter_map(|s| s.style.fg).collect();
+        assert!(
+            colors.len() >= 4,
+            "关键字 / 函数名 / 字符串 / 数字应各有其色: {colors:?}"
+        );
+        assert!(
+            !colors.contains(&ratatui::style::Color::Rgb(235, 203, 139)),
+            "不再使用 base16-ocean 的芥末黄: {colors:?}"
+        );
+    }
+
+    #[test]
+    fn inline_code_uses_accent_on_code_surface() {
+        let parsed = parse("运行 `cargo check` 验证");
+        let MdBlock::Paragraph { spans } = &parsed.blocks[0] else {
+            panic!("expected paragraph");
+        };
+        let code = spans
+            .iter()
+            .find(|span| span.content.contains("cargo check"))
+            .expect("inline code span");
+        assert_eq!(code.style.fg, Some(theme::accent()));
+        assert_eq!(code.style.bg, Some(theme::code_bg()));
+    }
+
+    #[test]
+    fn table_keeps_only_the_header_separator() {
+        let rows = vec![
+            vec!["A".into(), "B".into()],
+            vec!["1".into(), "2".into()],
+            vec!["3".into(), "4".into()],
+        ];
+        let lines = render_table(&rows, &[], 80);
+        let separators = lines
+            .iter()
+            .filter(|line| line.spans.iter().any(|span| span.content.contains('├')))
+            .count();
+        assert_eq!(separators, 1, "正文行之间不再画满屏横线");
     }
 }

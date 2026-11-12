@@ -57,6 +57,7 @@ impl App {
         if let Some(s) = self.active_scroll_mut() {
             s.scroll_up(n as usize);
         }
+        self.load_older_history();
     }
 
     pub(crate) fn scroll_down_view(&mut self, n: u16) {
@@ -70,6 +71,7 @@ impl App {
         if let Some(s) = self.active_scroll_mut() {
             s.scroll_to_top();
         }
+        self.load_older_history();
         self.needs_redraw = true;
     }
 

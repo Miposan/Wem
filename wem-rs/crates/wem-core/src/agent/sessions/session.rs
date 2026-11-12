@@ -315,7 +315,7 @@ impl Session {
                 .exec
                 .tools
                 .task_registry()
-                .list(&self.id)
+                .list_active(&self.id)
                 .into_iter()
                 .filter(|r| !r.kind.is_sub_agent())
                 .map(|r| RosterEntry {

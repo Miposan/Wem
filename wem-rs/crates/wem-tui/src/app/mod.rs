@@ -78,6 +78,8 @@ pub struct App {
     pub input: InputState,
     /// 主对话视图（对话内容 + 滚动；与子 agent 观察视图同构）
     pub main: ChatView,
+    /// 已装载会话的完整消息与当前可见窗口（只投影尾部，向上滚动再扩页）
+    pub(crate) history_window: session_ops::HistoryWindow,
     pub agent: AgentComm,
     pub picker: OverlayState,
     pub landing_state: LandingState,
@@ -216,7 +218,7 @@ impl App {
 
         // 恢复会话时一并取回该会话的模型（会话级覆盖可能不同于全局默认）——
         // 否则顶部芯片显示的是全局默认，看起来「模型没保住」
-        let (session_id, resumed_entries, resumed_model) = match resume_id {
+        let (session_id, resumed_messages, resumed_model) = match resume_id {
             Some(id) => {
                 let content = client.get_session(&id).await.unwrap_or_default();
                 session_ops::save_tui_state(
@@ -226,11 +228,7 @@ impl App {
                     &state.history,
                     &state.theme,
                 ); // 启动路径：state 尚未挂到 App，直接调函数
-                (
-                    id,
-                    session_ops::rebuild_entries(&content.messages),
-                    content.config.model,
-                )
+                (id, content.messages, content.config.model)
             }
             None if start_in_session_picker => (String::new(), Vec::new(), model.clone()),
             None => {
@@ -260,6 +258,9 @@ impl App {
         } else {
             resumed_model
         };
+        let history_window = session_ops::HistoryWindow::new(resumed_messages);
+        let resumed_entries = history_window.entries();
+        let restored_truncated = history_window.has_older();
 
         // 事件推送按会话过滤：启动即设焦点（接续场景不发消息也能收到
         // roster 推送与系统通知）
@@ -292,6 +293,7 @@ impl App {
                 chat,
                 scroll: ScrollState::new(),
             },
+            history_window,
             agent: AgentComm::new(client, models, session_id),
             picker,
             landing_state,
@@ -307,7 +309,12 @@ impl App {
             run_started: None,
             run_had_tools: false,
             last_run_elapsed: None,
-            toast: None,
+            toast: restored_truncated.then(|| {
+                (
+                    "已显示最近记录；向上滚动继续加载更早历史".into(),
+                    std::time::Instant::now(),
+                )
+            }),
             quit_armed_at: None,
             needs_redraw: true,
             cursor_pos: None,

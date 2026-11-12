@@ -68,7 +68,7 @@ impl Theme {
             accent: Color::Rgb(88, 166, 255),    // 清爽蓝
             success: Color::Rgb(98, 210, 120),   // 明绿
             error: Color::Rgb(240, 95, 95),      // 标准红
-            warning: Color::Rgb(232, 176, 78),   // 琥珀黄
+            warning: Color::Rgb(214, 143, 98),   // 陶土橙，和正文蓝色层级分开
             user_msg_bg: Color::Rgb(26, 28, 35), // 纯净深灰
             select_bg: Color::Rgb(56, 56, 56),   // 中性灰
             select_fg: Color::Rgb(230, 232, 236),
@@ -91,7 +91,7 @@ impl Theme {
             accent: Color::Rgb(122, 162, 247),  // blue
             success: Color::Rgb(158, 206, 106), // green
             error: Color::Rgb(247, 118, 142),   // red
-            warning: Color::Rgb(224, 175, 104), // yellow
+            warning: Color::Rgb(224, 160, 110), // warm orange
             user_msg_bg: Color::Rgb(26, 27, 38),
             select_bg: Color::Rgb(36, 40, 71),
             select_fg: Color::Rgb(192, 202, 245),
@@ -114,7 +114,7 @@ impl Theme {
             accent: Color::Rgb(137, 180, 250),   // blue
             success: Color::Rgb(166, 227, 161),  // green
             error: Color::Rgb(243, 139, 168),    // red
-            warning: Color::Rgb(249, 226, 175),  // yellow
+            warning: Color::Rgb(229, 169, 120),  // peach
             user_msg_bg: Color::Rgb(24, 24, 37), // mantle
             select_bg: Color::Rgb(49, 50, 68),   // surface0
             select_fg: Color::Rgb(205, 214, 244),
@@ -137,7 +137,7 @@ impl Theme {
             accent: Color::Rgb(129, 161, 193),   // nord9
             success: Color::Rgb(163, 190, 140),  // nord14
             error: Color::Rgb(191, 97, 106),     // nord11
-            warning: Color::Rgb(235, 203, 139),  // nord13
+            warning: Color::Rgb(217, 154, 120),  // muted orange
             user_msg_bg: Color::Rgb(40, 45, 59),
             select_bg: Color::Rgb(46, 52, 64),
             select_fg: Color::Rgb(236, 239, 244),
@@ -160,7 +160,7 @@ impl Theme {
             accent: Color::Rgb(131, 165, 152),   // blue
             success: Color::Rgb(184, 187, 38),   // green
             error: Color::Rgb(251, 73, 52),      // red
-            warning: Color::Rgb(250, 189, 47),   // yellow
+            warning: Color::Rgb(254, 128, 25),   // orange
             user_msg_bg: Color::Rgb(40, 40, 40),
             select_bg: Color::Rgb(60, 56, 54),
             select_fg: Color::Rgb(235, 219, 178),
@@ -183,7 +183,7 @@ impl Theme {
             accent: Color::Rgb(97, 175, 239),   // blue
             success: Color::Rgb(152, 195, 121), // green
             error: Color::Rgb(224, 108, 117),   // red
-            warning: Color::Rgb(229, 192, 122), // yellow
+            warning: Color::Rgb(215, 155, 114), // caramel
             user_msg_bg: Color::Rgb(33, 37, 43),
             select_bg: Color::Rgb(50, 56, 70),
             select_fg: Color::Rgb(171, 178, 191),

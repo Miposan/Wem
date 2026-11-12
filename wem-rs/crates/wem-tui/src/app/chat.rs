@@ -13,7 +13,7 @@ use crate::ui::markdown::ParsedMarkdown;
 use wem_protocol::event::AgentEvent;
 
 use super::scroll::ScrollState;
-use super::tool_display::{is_coalescable_tool, is_edit_tool, key_arg};
+use super::tool_display::{is_edit_tool, is_explore_tool, key_arg};
 
 /// 对话条目（对齐 TUI 的 ChatEntry）
 #[derive(Debug, Clone)]
@@ -69,49 +69,49 @@ pub enum ToolCallStatus {
     Error,
 }
 
-/// idx 处的卡所属的「同类工具组」：相邻（中间无其他条目）、同名、数量 ≥2
-/// 的一串工具卡。返回 (组首 idx, 组长)；不成组返回 None。渲染（折叠行）
-/// 和点击（toggle 组）共用，保证两边对「谁是组首」判断一致
+/// idx 处的卡所属的「探索组」：相邻（中间无其他条目）、同属探索类
+/// （读 / 搜 / 列 / 抓）、数量 ≥2 的一串工具卡。返回 (组首 idx, 组长)；
+/// 不成组返回 None。渲染（组行 + 条目列表）和点击（toggle 组）共用，
+/// 保证两边对「谁是组首」判断一致。
+///
+/// 判据是「同类动作」而不是「同一个工具」：读文件和搜内容本来就是同一件事
+/// 的两种手段，模型一轮里常常交替着来（读 → 搜 → 再读）。按工具名分组会把
+/// 这一串切成好几组，每组各占一行组头，屏幕照样被占满
 pub fn tool_group_at(entries: &[ChatEntry], idx: usize) -> Option<(usize, usize)> {
-    let ChatEntry::ToolCard { name, .. } = entries.get(idx)? else {
-        return None;
-    };
-    if !is_coalescable_tool(name) {
+    if !is_explore(entries.get(idx)?) {
         return None;
     }
-    let same = |e: &ChatEntry| matches!(e, ChatEntry::ToolCard { name: n, .. } if n == name);
     let mut start = idx;
-    while start > 0 && same(&entries[start - 1]) {
+    while start > 0 && is_explore(&entries[start - 1]) {
         start -= 1;
     }
     let mut end = idx;
-    while entries.get(end + 1).is_some_and(same) {
+    while entries.get(end + 1).is_some_and(is_explore) {
         end += 1;
     }
     let len = end - start + 1;
     (len >= 2).then_some((start, len))
 }
 
-/// 单趟算出每个 entry 所属的同类工具组（渲染整份列表时用）。逐个条目调
-/// tool_group_at 是 O(N²)：一组 N 张同名卡会被算 N 次，每次还向两侧扫一遍。
+/// 这张卡是不是探索类（读 / 搜 / 列 / 抓这类只读动作）
+fn is_explore(entry: &ChatEntry) -> bool {
+    matches!(entry, ChatEntry::ToolCard { name, .. } if is_explore_tool(name))
+}
+
+/// 单趟算出每个 entry 所属的探索组（渲染整份列表时用）。逐个条目调
+/// tool_group_at 是 O(N²)：一组 N 张卡会被算 N 次，每次还向两侧扫一遍。
 /// 语义与 tool_group_at 必须一致——有测试盯着两者
 pub fn tool_groups(entries: &[ChatEntry]) -> Vec<Option<(usize, usize)>> {
     let mut out: Vec<Option<(usize, usize)>> = vec![None; entries.len()];
     let mut i = 0;
     while i < entries.len() {
-        let ChatEntry::ToolCard { name, .. } = &entries[i] else {
-            i += 1;
-            continue;
-        };
-        // 非信息收集类（命令 / 写入）逐条可见，不并组
-        if !is_coalescable_tool(name) {
+        // 非探索类（命令 / 写入）逐条可见，不并组
+        if !is_explore(&entries[i]) {
             i += 1;
             continue;
         }
         let mut j = i;
-        while j + 1 < entries.len()
-            && matches!(&entries[j + 1], ChatEntry::ToolCard { name: n, .. } if n == name)
-        {
+        while entries.get(j + 1).is_some_and(is_explore) {
             j += 1;
         }
         let len = j - i + 1;
@@ -218,6 +218,10 @@ pub struct BlockKey {
     /// 秒级时间戳：**仅当块含运行中的工具卡时才参与比较**（卡上耗时文本一秒一变，
     /// 需要每秒重建该块）；静态块恒为 0，不因此重建
     pub secs: u64,
+    /// 块首要不要空一行（与前一块的种类决定，见 ui::chat 的空行规则）。
+    /// 空行算块自己的首行、不算前一块的尾巴——块是独立缓存的，尾巴依赖
+    /// 「下一块是谁」就等于把缓存键绑到邻居身上
+    pub lead_blank: bool,
 }
 
 /// 逐块渲染缓存的容器（挂在 ChatState 上，render_view 每帧重建）
@@ -372,6 +376,30 @@ impl ChatState {
                 self.rev_seq
             })
             .collect();
+        self.touch();
+    }
+
+    /// 向历史前端追加一页。索引整体后移，展开集合按旧下标已经失效；
+    /// 清掉它们并让下一帧按新表重建块缓存。
+    pub fn prepend_entries(&mut self, entries: Vec<ChatEntry>) {
+        if entries.is_empty() {
+            return;
+        }
+        let count = entries.len();
+        let mut revs = Vec::with_capacity(count);
+        for _ in 0..count {
+            self.rev_seq += 1;
+            revs.push(self.rev_seq);
+        }
+        self.entry_rev.splice(0..0, revs);
+        self.entries.splice(0..0, entries);
+        self.thinking_expanded.clear();
+        self.thinking_collapsed.clear();
+        self.tool_expanded.clear();
+        self.tool_collapsed.clear();
+        self.tool_groups_open.clear();
+        self.tool_groups_collapsed.clear();
+        self.render.blocks.clear();
         self.touch();
     }
 
@@ -885,8 +913,10 @@ mod tests {
         }
     }
 
+    /// 分组判据是「探索类」而不是「同一个工具」：连着读、搜、列是同一件事
+    /// 的不同手段，按名字分组会把这一串切成好几组，每组各占一行组头
     #[test]
-    fn tool_group_at_groups_adjacent_same_name() {
+    fn tool_group_at_groups_adjacent_explore_calls() {
         let entries = vec![
             card("file_read"),
             card("file_read"),
@@ -900,11 +930,26 @@ mod tests {
         // 三连：任意位置问都得到同一组 (0, 3)
         assert_eq!(tool_group_at(&entries, 0), Some((0, 3)));
         assert_eq!(tool_group_at(&entries, 2), Some((0, 3)));
-        // 被打断的单张：不成组
-        assert_eq!(tool_group_at(&entries, 4), None);
-        assert_eq!(tool_group_at(&entries, 5), None);
+        // 被打断之后：读 + 搜仍是一组（跨工具名）
+        assert_eq!(tool_group_at(&entries, 4), Some((4, 2)));
+        assert_eq!(tool_group_at(&entries, 5), Some((4, 2)));
         // 非工具条目：None
         assert_eq!(tool_group_at(&entries, 3), None);
+    }
+
+    /// 执行类（命令）与写入类（apply_patch）永远不成组：折成「×2」会把
+    /// 「在跑什么 / 改了哪个文件」藏起来
+    #[test]
+    fn write_and_shell_calls_never_group() {
+        let entries = vec![
+            card("file_read"),
+            card("shell_exec"),
+            card("apply_patch"),
+            card("shell_exec"),
+        ];
+        for i in [1, 2, 3] {
+            assert_eq!(tool_group_at(&entries, i), None, "第 {i} 条不该成组");
+        }
     }
 
     #[test]

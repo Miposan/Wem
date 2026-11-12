@@ -1,7 +1,7 @@
 //! TaskOps — 长任务控制面（02 阶段七）
 //!
 //! 三个动作覆盖三种长任务（后台命令 / 持久进程 / 子 agent）：
-//! - task_list     列出本 agent 的长任务（统一登记表）
+//! - task_list     列出本 agent 仍在运行或待机的对象
 //! - task_output   读某个任务的输出（后台命令=落盘文件续读；进程=缓冲快照；子 agent=存档尾部）
 //! - task_terminate 终止某个任务（任务自己的令牌/进程句柄，不动别的）
 
@@ -37,16 +37,17 @@ impl Tool for TaskList {
         "task_list"
     }
     fn description(&self) -> &str {
-        "List this agent's managed tasks (commands, processes, sub agents, app objects), \
+        "List this agent's active tasks (running commands/processes and reusable sub agents), \
          optionally filtered by app id"
     }
     fn input_schema(&self) -> Value {
         schema_for::<TaskListArgs>()
     }
     fn prompt(&self) -> &str {
-        "List the long-running tasks of this session.\n\
+        "List the active long-running tasks of this session.\n\
          **When to use**: after starting a background command (shell_exec run_in_background) \
-         or shell process; after a completion notice, to see what's still running.\n\
+         or shell process. Finished tasks are omitted; their completion message still contains \
+         the task id, and task_output can read that id directly.\n\
          Pass app_id to inspect tasks owned by one app. Progress is shown when available.\n\
          Use task_output to read a task's output; task_terminate to stop one."
     }
@@ -65,7 +66,7 @@ impl Tool for TaskList {
             Err(e) => return ToolResult::error(e),
         };
         let tasks = registry(ctx)
-            .list_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id)
+            .list_active_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id)
             .into_iter()
             .filter(|task| {
                 a.app_id.as_deref().is_none_or(|app_id| {
@@ -171,7 +172,7 @@ impl Tool for TaskOutput {
         let Some(task) =
             registry(ctx).find_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id, &a.task_id)
         else {
-            return ToolResult::soft_error(format!("任务 {} 不存在（用 task_list 查）", a.task_id));
+            return ToolResult::soft_error(format!("任务 {} 不存在", a.task_id));
         };
         // 统一读法：登记行自带的输出源（创建时声明），不按种类分派——
         // 本工具因此不认识任何实体的内部
@@ -233,7 +234,7 @@ impl Tool for TaskTerminate {
         let Some(task) =
             registry(ctx).find_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id, &a.task_id)
         else {
-            return ToolResult::soft_error(format!("任务 {} 不存在（用 task_list 查）", a.task_id));
+            return ToolResult::soft_error(format!("任务 {} 不存在", a.task_id));
         };
         if task.status.is_terminal() {
             return ToolResult::ok(format!(

@@ -85,7 +85,17 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
         acc += b.visual.len();
     }
     let entries_len = acc;
-    let total = entries_len + stream_thinking.len() + body_committed.len() + body_tail.len();
+    // 空行分隔：entities 与流式内容之间（条目块自己的空行只归属块首）。
+    // 流式正文紧接最后一条助手条目时贴在一起，读起来像同一条消息没写完
+    let stream_pad: Vec<Line> = if entries_len > 0
+        && !(stream_thinking.is_empty() && body_committed.is_empty() && body_tail.is_empty())
+    {
+        vec![Line::raw("")]
+    } else {
+        Vec::new()
+    };
+    let stream_start = entries_len + stream_pad.len();
+    let total = stream_start + stream_thinking.len() + body_committed.len() + body_tail.len();
 
     // ── ③ 滚动偏移：auto_scroll 贴底；手动滚动 clamp 到 [0, max_scroll] ──
     let max_scroll = total.saturating_sub(visible);
@@ -113,10 +123,10 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
             }
         }
     }
-    // 流式 thinking 折叠行：它的首行就是 stream_thinking 的第 0 行，视觉行号 = entries 行数
-    if !stream_thinking.is_empty() && in_window(entries_len) {
+    // 流式 thinking 折叠行：它的首行就是 stream_thinking 的第 0 行
+    if !stream_thinking.is_empty() && in_window(stream_start) {
         chat.thinking_click_rows
-            .push((term_row(entries_len), ThinkingKey::Streaming));
+            .push((term_row(stream_start), ThinkingKey::Streaming));
     }
     chat.tool_click_rows.clear();
     for (i, b) in blocks.iter().enumerate() {
@@ -131,6 +141,7 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
     // ── ⑤ 虚拟窗口：各段取可见部分（只 clone 可见的几十行）──
     let mut segs: Vec<&[Line]> = Vec::with_capacity(blocks.len() + 3);
     segs.extend(blocks.iter().map(|b| b.visual.as_slice()));
+    segs.push(&stream_pad);
     segs.push(&stream_thinking);
     segs.push(body_committed);
     segs.push(&body_tail);
@@ -271,26 +282,45 @@ fn collect_window(
     out
 }
 
-/// 渲染单元：一个非工具条目，或一个同类工具组（组首 + 组员）。逐块缓存的粒度。
+/// 渲染单元：一个非工具条目，或一个探索组（组首 + 组员）。逐块缓存的粒度。
+///
+/// `lead_blank`：块首要不要空一行。空行归属「下一块的首行」而不是「上一块
+/// 的尾巴」——块各自独立缓存，尾巴要靠「下一块是谁」才能决定的话，缓存键
+/// 就得跟着邻居变。规则只有一条：**前后都是工具卡时不空行，其余情况空一行**
+///（连续的读 / 搜 / 跑本来就是一件事的步骤，中间的空行只是把屏占满）
 struct Region {
     start: usize,
     len: usize,
+    lead_blank: bool,
 }
 
-/// 把 entries 切成渲染单元。工具组整组算一个单元（组首 + 组员）；其余条目各一个。
+/// 把 entries 切成渲染单元。探索组整组算一个单元（组首 + 组员）；其余条目各一个。
 fn regions(entries: &[ChatEntry]) -> Vec<Region> {
     let groups = tool_groups(entries);
     let mut out = Vec::new();
+    let is_tool = |i: Option<usize>| {
+        i.and_then(|i| entries.get(i))
+            .is_some_and(|e| matches!(e, ChatEntry::ToolCard { .. }))
+    };
     let mut i = 0;
     while i < entries.len() {
         match groups.get(i).copied().flatten() {
             Some((start, len)) if start == i => {
-                out.push(Region { start, len });
+                // 组本身就是一串工具卡：前一块也是工具卡时不空行
+                out.push(Region {
+                    start,
+                    len,
+                    lead_blank: i > 0 && !is_tool(i.checked_sub(1)),
+                });
                 i += len;
             }
             Some(_) => i += 1, // 组员（正常不会走到：组首已按 len 跳过）
             None => {
-                out.push(Region { start: i, len: 1 });
+                out.push(Region {
+                    start: i,
+                    len: 1,
+                    lead_blank: i > 0 && !(is_tool(Some(i)) && is_tool(i.checked_sub(1))),
+                });
                 i += 1;
             }
         }
@@ -343,6 +373,7 @@ fn block_key_at(chat: &ChatState, region: &Region, width: usize, now: u64) -> Bl
         open,
         span: (region.start, region.len),
         secs: if animating { now } else { 0 },
+        lead_blank: region.lead_blank,
     }
 }
 
@@ -489,8 +520,14 @@ fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> 
     let mut user_targets: Vec<LineTarget> = Vec::new();
     let mut spinner_rows: Vec<usize> = Vec::new();
 
+    // 块间空行（归属本块首行，见 Region::lead_blank）
+    if region.lead_blank {
+        lines.push(Line::raw(""));
+    }
+
     if region.len > 1 {
-        // 同类工具组：组行 +（展开时）逐卡。分组展开判据与点击翻转同源
+        // 探索组：组行 + 条目列表（折叠态）/ 逐卡明细（展开态）。
+        // 分组展开判据与点击翻转同源
         let open = chat.group_open(
             region.start,
             group_is_edit(&chat.entries, region.start, region.len),
@@ -513,8 +550,10 @@ fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> 
                     &chat.entries[i],
                 );
             }
+        } else {
+            // 折叠态就把「做了什么」列出来：折叠只该省结果，不该省动作
+            explore_items(&mut lines, chat, region.start, region.len, width);
         }
-        lines.push(Line::raw(""));
     } else {
         let idx = region.start;
         match &chat.entries[idx] {
@@ -540,13 +579,11 @@ fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> 
                 // ── 前缀弱化（分隔线角色），内容与正文同列
                 let style = Style::default().fg(theme::subtle());
                 lines.extend(multiline_prefixed(text, "── ", style, style));
-                lines.push(Line::raw(""));
             }
             ChatEntry::Error { text } => {
                 let text_style = Style::default().fg(theme::error());
                 let prefix_style = text_style.add_modifier(Modifier::BOLD);
                 lines.extend(multiline_prefixed(text, "! ", prefix_style, text_style));
-                lines.push(Line::raw(""));
             }
             ChatEntry::ToolCard { .. } => {
                 line_sink(&mut lines, &mut tool_targets, &mut spinner_rows).tool_card(
@@ -556,7 +593,6 @@ fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> 
                     idx,
                     &chat.entries[idx],
                 );
-                lines.push(Line::raw(""));
             }
         }
     }
@@ -652,7 +688,6 @@ fn push_user_message(
         // 空消息：仅 ❯
         lines.push(Line::from(vec![Span::styled("❯ ", prompt_style)]));
     }
-    lines.push(Line::raw(""));
 }
 
 /// 助手消息：已完成 thinking（默认折叠摘要，点击展开）+ markdown 正文（● gutter）。
@@ -731,7 +766,6 @@ fn push_assistant(
     }
     streaming::apply_gutter(&mut md, true);
     lines.extend(md);
-    lines.push(Line::raw(""));
 }
 
 /// 子 agent 卡：树形两行（对标 Claude Code 的 AgentProgressLine）——运行中
@@ -790,7 +824,6 @@ fn push_sub_agent(lines: &mut Vec<Line<'static>>, entry: &ChatEntry) {
             ),
         ]));
     }
-    lines.push(Line::raw(""));
 }
 
 /// 完整视觉行（任意对话视图的选区文本提取源；跨窗口选中也能完整复制）。
@@ -827,12 +860,8 @@ pub fn full_visual_of(chat: &mut ChatState, tick: u32, width: usize) -> Vec<Line
     visual
 }
 
-// ─── 工具卡渲染（单卡 + 同类组）────────────────────────────────
+// ─── 工具卡渲染（单卡 + 探索组）────────────────────────────────
 
-/// 同类工具组的组行：状态点 + ▸/▾ + name ×N（+ 失败数 / 进行中耗时）。
-/// 点击组行 toggle 整组（target 在调用处登记）
-/// 整行着卡片底色并铺满到内容宽（工具卡的状态底色编码——Pi/Codex 同款；
-/// diff 变更行自带底色，不走这里）
 /// 多行文本逐行加前缀（系统提示 / 错误）。整段塞进一个 span 的话，超宽由
 /// wrap 断行，续行不带前缀、落到第 1 列——破了「所有消息类型的内容从同一列
 /// 开始」的全局约定（/permissions 这类多行输出整段错列）
@@ -856,7 +885,7 @@ fn multiline_prefixed(
 }
 
 /// 展开态单卡最多铺多少视觉行（含折行后的续行）：约一屏上下。超出的收进
-/// 「还有 N 行」提示；Ctrl+O（展开全部）不设上限
+/// 「… +N 行」提示；Ctrl+O（展开全部）不设上限
 const EXPANDED_MAX_ROWS: usize = 20;
 
 /// 带前缀的行入列：首行用 first_prefix（`  ⎿ ` 结果 / `  $ ` 命令），折行
@@ -906,6 +935,67 @@ fn push_command_line(lines: &mut Vec<Line<'static>>, cmd: &str, width: usize) {
     }
 }
 
+/// 探索组的条目列表（折叠态）：一行一个动作，同一动作的多次调用合并去重——
+/// 连着读三个文件写成 `Read a.rs, b.rs, c.rs`，而不是三行。
+///
+/// 折叠只该省「结果」，不该省「做了什么」：此前折叠态只有一行 `Read ×3`，
+/// 谁也看不出读了哪三个文件，于是没人敢折，只能一直摊开占屏。
+/// 说法（Read / Searching）与时态跟组头同源，取工具展示表的动词
+fn explore_items(
+    lines: &mut Vec<Line<'static>>,
+    chat: &ChatState,
+    start: usize,
+    len: usize,
+    width: usize,
+) {
+    // 相邻的同说法调用并成一条：(说法, 去重后的参数列表)
+    let mut items: Vec<(String, Vec<String>)> = Vec::new();
+    for e in &chat.entries[start..start + len] {
+        let ChatEntry::ToolCard {
+            name,
+            args_summary,
+            status,
+            ..
+        } = e
+        else {
+            continue;
+        };
+        let verb = tool_verb(name, matches!(status, ToolCallStatus::Running));
+        // 表外工具动词是通用值（Read / Ran 之外只剩「Running」），补上工具名
+        let label = if is_known(name) {
+            verb.to_string()
+        } else {
+            format!("{verb} {name}")
+        };
+        let arg = args_summary.trim();
+        match items.last_mut() {
+            Some((last, args)) if *last == label => {
+                if !arg.is_empty() && !args.iter().any(|a| a == arg) {
+                    args.push(arg.to_string());
+                }
+            }
+            _ => items.push((
+                label,
+                if arg.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![arg.to_string()]
+                },
+            )),
+        }
+    }
+    let style = Style::default().fg(theme::subtle());
+    for (i, (label, args)) in items.iter().enumerate() {
+        let text = if args.is_empty() {
+            label.clone()
+        } else {
+            format!("{label} {}", args.join(", "))
+        };
+        // 首条挂 `  └ `（树形收口），其余与续行同列
+        push_prefixed(lines, &text, style, width, i == 0, "  └ ");
+    }
+}
+
 /// diff 行样式：首行（统计 / 说明）与含 U+2212 的统计行一律弱色，@@ 头高亮，
 /// +/- 行着色，其余上下文行 inactive。历史格式里统计行混在第 2 行，曾被当
 /// 「新增行」整行染绿
@@ -951,8 +1041,12 @@ fn line_sink<'a>(
 }
 
 impl LineSink<'_> {
-    /// 同类工具组的组行：状态点 + ▸/▾ + name ×N（+ 失败数 / 进行中耗时）。
+    /// 探索组的组行：状态点 + ▸/▾ + Explored ×N（+ 失败数 / 进行中耗时）。
     /// 点击组行 toggle 整组（target 在调用处登记）
+    ///
+    /// 组头只说「探索了 N 下」，不说读了什么——做了什么由下面的条目行逐条
+    /// 交代（见 explore_items）。组内混着读 / 搜 / 列，点名某个工具名反而是
+    /// 以偏概全
     fn group_header(&mut self, chat: &ChatState, tick: u32, start: usize, len: usize, open: bool) {
         let LineSink {
             lines,
@@ -961,13 +1055,8 @@ impl LineSink<'_> {
         } = self;
         let mut running = false;
         let mut errors = 0u32;
-        let mut name = "";
         for e in &chat.entries[start..start + len] {
-            if let ChatEntry::ToolCard {
-                name: n, status, ..
-            } = e
-            {
-                name = n;
+            if let ChatEntry::ToolCard { status, .. } = e {
                 match status {
                     ToolCallStatus::Running => running = true,
                     ToolCallStatus::Error => errors += 1,
@@ -990,14 +1079,8 @@ impl LineSink<'_> {
         let name_style = Style::default()
             .fg(theme::text())
             .add_modifier(Modifier::BOLD);
-        // 组头用动词（时态随组内是否有卡在跑）：`▸ Read ×3`——与单卡标题同源。
-        // 表外工具动词是通用值，补上工具名才不会只剩「Ran ×3」
-        let verb = tool_verb(name, running);
-        let head = if is_known(name) {
-            format!("{arrow} {verb} ×{len}")
-        } else {
-            format!("{arrow} {verb} {name} ×{len}")
-        };
+        let verb = if running { "Exploring" } else { "Explored" };
+        let head = format!("{arrow} {verb} ×{len}");
         let mut spans = vec![
             Span::styled(format!("{dot} "), dot_style),
             Span::styled(head, name_style),
@@ -1032,10 +1115,9 @@ impl LineSink<'_> {
         lines.push(Line::from(spans));
     }
 
-    /// 单张工具卡：标题行（状态点 + 工具名 + 参数摘要，点击折叠/展开）+
-    /// 结果区（折叠 = 单行摘要 ▲⎿；展开 = diff 着色或前几行）+ 尾部空行
-    /// 单张工具卡：标题行（状态点 + 工具名 + 参数摘要，点击折叠/展开）+
-    /// 结果区（折叠 = 单行摘要；展开 = diff 着色或前几行）+ 尾部空行
+    /// 单张工具卡：标题行（状态点 + 动词 + 摘要/参数；shell 卡再带命令）+
+    /// 结果区（折叠 = 单行摘要；展开 = diff 着色或前几行，超出收进「… +N 行」）。
+    /// 卡尾不留空行：连续两张工具卡之间不空行（见 Region::lead_blank）
     fn tool_card(
         &mut self,
         chat: &ChatState,
@@ -1138,12 +1220,28 @@ impl LineSink<'_> {
                 Style::default().fg(name_color),
             ));
         }
+        // shell 卡：标题 = 动词 + 模型给的一句话说明，命令紧随其后写在**同一行**
+        //（`● Ran 跑一遍测试 · cargo test`）——放不下才另起 `  $ 命令` 行。
+        // 命令永远当场可见（运行中也看得见在跑什么），且不再固定白占一行
+        let cmd_inline = is_shell
+            && !args_summary.is_empty()
+            && title_spans.iter().map(Span::width).sum::<usize>()
+                + elapsed_span.width()
+                + 3
+                + UnicodeWidthStr::width(args_summary.as_str())
+                <= width;
         if is_shell {
             // 动词后跟摘要（模型给的一句话说明最人类可读）
             if !card_summary.is_empty() {
                 title_spans.push(Span::styled(
                     format!(" {card_summary}"),
                     Style::default().fg(name_color),
+                ));
+            }
+            if cmd_inline {
+                title_spans.push(Span::styled(
+                    format!(" · {args_summary}"),
+                    Style::default().fg(theme::text()),
                 ));
             }
         } else if !args_summary.is_empty() {
@@ -1169,16 +1267,16 @@ impl LineSink<'_> {
             && let Some(p) = progress
         {
             lines.push(Line::from(vec![
-                Span::styled("  · ", Style::default().fg(theme::warning())),
+                Span::styled("  · ", Style::default().fg(theme::subtle())),
                 Span::styled(
                     super::text::truncate_width(p, 80),
                     Style::default().fg(theme::subtle()),
                 ),
             ]));
         }
-        // shell 命令：`  $ <命令>` 紧贴标题给出——运行中也看得见在跑什么，不必等
-        // 有结果。与标题行同为一处开合入口（有结果时点击它也能展开/收起）
-        if let Some(cmd) = is_shell
+        // 命令放不进标题时另起 `  $ <命令>` 行。与标题行同为一处开合入口
+        //（有结果时点击它也能展开/收起）
+        if let Some(cmd) = (is_shell && !cmd_inline)
             .then_some(args_summary.as_str())
             .filter(|c| !c.is_empty())
         {
@@ -1268,15 +1366,13 @@ impl LineSink<'_> {
                     lines.push(Line::from(vec![
                         Span::styled("  ⎿ ", Style::default().fg(theme::subtle())),
                         Span::styled(
-                            format!("… 还有 {hidden} 行（⌃O 展开全部）"),
+                            format!("… +{hidden} 行（⌃O 展开）"),
                             Style::default().fg(theme::inactive()),
                         ),
                     ]));
                 }
             }
         }
-        // 工具调用后 1 空行：与下一块分隔
-        lines.push(Line::raw(""));
     }
 }
 
@@ -1504,10 +1600,8 @@ let a = 1;
             capped.len()
         );
         assert!(
-            capped
-                .iter()
-                .any(|l| l.contains("还有") && l.contains("行")),
-            "要说明还剩多少行: {capped:?}"
+            capped.iter().any(|l| l.contains('+') && l.contains('行')),
+            "要说明还剩多少行（… +N 行）: {capped:?}"
         );
 
         // 展开全部：100 行结果一行不少
@@ -1581,8 +1675,8 @@ let a = 1;
         );
     }
 
-    /// shell 卡：标题 = **模型给的人类可读摘要**（`完成：…`），命令另起 `$ 命令` 行；
-    /// 展开 = 摘要 + 命令 + 完整输出。这是用户确认「对人类阅读友好」的形态
+    /// shell 卡：标题 = 模型给的人类可读摘要（`完成：…`）+ 命令同行（`· 命令`）；
+    /// 展开 = 标题 + 完整输出。摘要是「为什么跑」，命令是「跑了什么」，一行给全
     #[tokio::test]
     async fn shell_card_shows_summary_and_command_then_output() {
         let mut app = test_app().await;
@@ -1604,7 +1698,7 @@ let a = 1;
                 .collect()
         };
         let folded = rows(&app.main.chat);
-        // 标题 = 摘要（shell 卡工具名冗余，不出现）
+        // 标题 = 摘要 + 命令（shell 卡工具名冗余，不出现）
         assert!(
             folded[0].contains("完成：跑一遍测试"),
             "标题应是摘要: {folded:?}"
@@ -1613,29 +1707,28 @@ let a = 1;
             !folded[0].contains("shell_exec"),
             "shell 标题不该出现工具名: {folded:?}"
         );
-        // 命令另起 `$ 命令` 行
         assert!(
-            folded.iter().any(|l| l.contains("$ cargo test --all")),
-            "应有 `$ 命令` 行: {folded:?}"
+            folded[0].contains("cargo test --all"),
+            "命令放得下就与标题同行，不再固定白占一行: {folded:?}"
         );
         assert!(
             !folded.iter().any(|l| l.contains("test result")),
             "折叠态不铺输出: {folded:?}"
         );
 
-        // 展开：摘要 + 命令 + 完整输出
+        // 展开：标题 + 完整输出
         app.main.chat.tool_expanded.insert(0);
         let expanded = rows(&app.main.chat);
         assert!(expanded.iter().any(|l| l.contains("完成：跑一遍测试")));
-        assert!(expanded.iter().any(|l| l.contains("$ cargo test --all")));
+        assert!(expanded.iter().any(|l| l.contains("cargo test --all")));
         assert!(
             expanded.iter().any(|l| l.contains("test result")),
             "展开含完整输出: {expanded:?}"
         );
     }
 
-    /// 运行中的 shell 卡：标题是动词 `Running`（尚无摘要），**命令立刻可见**
-    ///（`$ 命令` 行），不必等有结果——此前只给一个光秃秃的动词，看不出在跑什么
+    /// 运行中的 shell 卡：标题是动词 `Running` + 摘要 + 命令，**命令当场可见**
+    ///——此前只给一个光秃秃的动词，看不出在跑什么
     #[tokio::test]
     async fn running_shell_card_shows_command() {
         let mut app = test_app().await;
@@ -1655,7 +1748,6 @@ let a = 1;
             .iter()
             .map(|l| l.to_string())
             .collect();
-        let joined = lines.join("\n");
         assert!(
             lines[0].contains("Running"),
             "运行中 shell 标题是动词 Running: {lines:?}"
@@ -1665,8 +1757,8 @@ let a = 1;
             "运行中就要显示摘要（description）: {lines:?}"
         );
         assert!(
-            joined.contains("$ cargo test --all"),
-            "运行中也要看得见命令: {lines:?}"
+            lines[0].contains("cargo test --all"),
+            "运行中也要看得见命令（与标题同行）: {lines:?}"
         );
     }
 
@@ -1700,8 +1792,8 @@ let a = 1;
         );
     }
 
-    /// 完成态 shell 卡可点击开合（用户要求「支持点击折叠展开细节」）：标题行与
-    /// `$ 命令` 行都要登记为开合入口
+    /// 完成态 shell 卡可点击开合：标题行是开合入口；命令放不进标题、另起
+    /// `$ 命令` 行时，那行也是入口
     #[tokio::test]
     async fn shell_card_is_clickable_when_done() {
         let mut app = test_app().await;
@@ -1716,13 +1808,37 @@ let a = 1;
             started: std::time::Instant::now(),
         });
         let LogicalLines { tool_targets, .. } = build_entries_lines(&app.main.chat, 0, 80);
-        assert!(
-            tool_targets.len() >= 2,
-            "标题行与 `$ 命令` 行都应可点击开合: {tool_targets:?}"
-        );
+        assert_eq!(tool_targets.len(), 1, "命令已并入标题，只剩标题一个入口");
         // 点击 → 展开（toggle 走同一份判据）
         app.main.chat.toggle_tool(0, "shell_exec");
         assert!(app.main.chat.tool_open(0, "shell_exec"), "点击后应展开");
+
+        // 长命令放不进标题 → 另起 `$ 命令` 行，两个入口
+        let mut wide = test_app().await;
+        wide.main.chat.push_entry(ChatEntry::ToolCard {
+            id: "t2".into(),
+            name: "shell_exec".into(),
+            args_summary: "cargo test --all -- --nocapture --test-threads=1".into(),
+            status: ToolCallStatus::Done,
+            result: Some("ok".into()),
+            summary: None,
+            progress: None,
+            started: std::time::Instant::now(),
+        });
+        let LogicalLines {
+            lines,
+            tool_targets,
+            ..
+        } = build_entries_lines(&wide.main.chat, 0, 40);
+        assert_eq!(
+            tool_targets.len(),
+            2,
+            "长命令另起 `$ 命令` 行，与标题同为入口: {tool_targets:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.to_string().contains("$ cargo test")),
+            "长命令应另起 `$ 命令` 行"
+        );
     }
 
     /// shell 命令**不成组**：两条不同的命令各自成行（折成「Running ×2」会把命令
@@ -1890,8 +2006,16 @@ let a = 1;
         app.main.chat.push_entry(ChatEntry::SystemInfo {
             text: "note".into(),
         });
-        let running = Region { start: 0, len: 1 };
-        let stat = Region { start: 1, len: 1 };
+        let running = Region {
+            start: 0,
+            len: 1,
+            lead_blank: false,
+        };
+        let stat = Region {
+            start: 1,
+            len: 1,
+            lead_blank: true,
+        };
         assert_ne!(
             block_key_at(&app.main.chat, &running, 80, 1),
             block_key_at(&app.main.chat, &running, 80, 2),
@@ -1904,14 +2028,23 @@ let a = 1;
         );
     }
 
+    /// 探索组折叠态：一行组头 + 条目列表。**折叠只省结果，不省做了什么**——
+    /// 此前折叠态只有 `Read ×3`，看不出读了哪三个文件，于是没人敢折
     #[tokio::test]
-    async fn same_name_tools_collapse_into_group_row() {
+    async fn explore_group_lists_items_when_collapsed() {
         let mut app = test_app().await;
-        for (i, file) in ["a.md", "b.md", "c.md"].iter().enumerate() {
+        for (i, (name, arg)) in [
+            ("file_read", "a.md"),
+            ("file_read", "b.md"),
+            ("grep", "tool_group_at"),
+        ]
+        .iter()
+        .enumerate()
+        {
             app.main.chat.push_entry(ChatEntry::ToolCard {
                 id: format!("t{i}"),
-                name: "file_read".into(),
-                args_summary: file.to_string(),
+                name: name.to_string(),
+                args_summary: arg.to_string(),
                 status: ToolCallStatus::Done,
                 result: Some("  1\thello\n".into()),
                 summary: None,
@@ -1919,17 +2052,26 @@ let a = 1;
                 started: std::time::Instant::now(),
             });
         }
-        // 默认折叠：一行组头（×3），唯一 target 指向组首
+        // 默认折叠：组头 ×3 + 两条条目（读合成一行，搜另起一行）
         let LogicalLines {
             lines,
             tool_targets,
             ..
         } = build_entries_lines(&app.main.chat, app.tick_frame, 80);
-        let group_line = lines
-            .iter()
-            .find(|l| l.spans.iter().any(|s| s.content.contains("×3")))
-            .expect("应渲染组行 ×3");
-        assert!(group_line.spans.iter().any(|s| s.content.contains("Read")));
+        let rows: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        let group_row = rows.iter().position(|l| l.contains("×3")).expect("组行");
+        assert!(
+            rows[group_row].contains("Explored"),
+            "组头只说探索了几次，不点名单个工具: {rows:?}"
+        );
+        assert!(
+            rows[group_row + 1].contains("Read a.md, b.md"),
+            "同名调用合并成一行、参数去重: {rows:?}"
+        );
+        assert!(
+            rows[group_row + 2].contains("Searched tool_group_at"),
+            "换个动作另起一行: {rows:?}"
+        );
         assert_eq!(
             tool_targets.len(),
             1,
@@ -1946,6 +2088,38 @@ let a = 1;
             7,
             "组头 1 + 每卡 2（标题+摘要）: {tool_targets:?}"
         );
+    }
+
+    /// 块间空行：相邻工具卡之间不空行（连续的读 / 搜 / 跑是一件事的步骤），
+    /// 工具卡与消息之间空一行。空行归属后一块的首行，块各自独立缓存
+    #[tokio::test]
+    async fn tool_blocks_hug_each_other_but_message_blocks_keep_a_blank() {
+        let mut app = test_app().await;
+        for (i, cmd) in ["cargo build", "cargo test"].iter().enumerate() {
+            app.main.chat.push_entry(ChatEntry::ToolCard {
+                id: format!("t{i}"),
+                name: "shell_exec".into(),
+                args_summary: cmd.to_string(),
+                status: ToolCallStatus::Done,
+                result: Some("ok".into()),
+                summary: None,
+                progress: None,
+                started: std::time::Instant::now(),
+            });
+        }
+        app.main.chat.push_entry(ChatEntry::UserMessage {
+            text: "接着说".into(),
+        });
+        let rows: Vec<String> = build_entries_lines(&app.main.chat, app.tick_frame, 80)
+            .lines
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        let first = rows.iter().position(|l| l.contains("cargo build")).unwrap();
+        let second = rows.iter().position(|l| l.contains("cargo test")).unwrap();
+        assert_eq!(second, first + 1, "两张工具卡之间不空行: {rows:?}");
+        let user = rows.iter().position(|l| l.contains("接着说")).unwrap();
+        assert_eq!(rows[user - 1], "", "工具卡与消息之间要空一行: {rows:?}");
     }
 
     #[tokio::test]

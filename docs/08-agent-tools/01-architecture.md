@@ -349,7 +349,7 @@ pub trait TaskStop: Send + Sync {
 }
 ```
 
-`task_list` 可按 App 过滤，`task_output` 和 `task_terminate` 统一调用登记行入口，不理解对象内部实现。
+`task_list` 只列当前仍有生命周期的对象，可按 App 过滤；终态登记行仍保留在表里，`task_output` 用完成消息里的 id 继续读取结果。`task_output` 和 `task_terminate` 统一调用登记行入口，不理解对象内部实现。
 
 ## 八、App 私有状态
 

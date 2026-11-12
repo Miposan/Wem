@@ -472,7 +472,10 @@ impl AsyncState {
             return false;
         }
         if let Some(key) = &result.key
-            && self.latest.get(key) != Some(&result.request_id)
+            && self
+                .latest
+                .get(key)
+                .is_some_and(|latest| *latest != result.request_id)
         {
             return false;
         }
@@ -688,9 +691,12 @@ impl App {
             }
             CommandOutcome::SessionCleared(result) => {
                 match result {
-                    Ok(()) => self.main.chat.push_entry(ChatEntry::SystemInfo {
-                        text: "已清空对话".into(),
-                    }),
+                    Ok(()) => {
+                        self.history_window.clear();
+                        self.main.chat.push_entry(ChatEntry::SystemInfo {
+                            text: "已清空对话".into(),
+                        });
+                    }
                     Err(e) => self.main.chat.push_entry(ChatEntry::Error {
                         text: format!("清空服务端上下文失败：{e}（本地已清，切换会话可对齐）"),
                     }),
@@ -846,7 +852,9 @@ impl App {
                 return true;
             }
         };
-        let entries = crate::app::session_ops::rebuild_entries(&content.messages);
+        let history_window = crate::app::session_ops::HistoryWindow::new(content.messages);
+        let entries = history_window.entries();
+        let restored_truncated = history_window.has_older();
         if !content.config.model.is_empty() {
             self.env.model = content.config.model;
         }
@@ -860,6 +868,7 @@ impl App {
         self.env.reset_usage();
         self.save_state();
         self.main.chat.set_entries(entries);
+        self.history_window = history_window;
         self.main.chat.streaming_text.clear();
         self.main.chat.streaming_thinking.clear();
         self.input.clear();
@@ -873,6 +882,12 @@ impl App {
         self.main.chat.push_entry(ChatEntry::SystemInfo {
             text: "✓ 会话已就绪".into(),
         });
+        if restored_truncated {
+            self.toast = Some((
+                "已显示最近记录；向上滚动继续加载更早历史".into(),
+                std::time::Instant::now(),
+            ));
+        }
         true
     }
 
@@ -1409,5 +1424,57 @@ fn observe_target_key(target: &ObserveTarget) -> String {
         ObserveTarget::Main => "main".into(),
         ObserveTarget::Sub(id) => format!("sub:{id}"),
         ObserveTarget::Task(id) => format!("task:{id}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_flight_result_is_not_rejected_by_latest_tracking() {
+        let mut state = AsyncState::default();
+        assert!(state.enqueue(BackendCommand::Question {
+            session_id: "s1".into(),
+            answers: Some(Vec::new()),
+        }));
+        let envelope = state.outbox.pop().expect("question command");
+        let result = CommandResult {
+            request_id: envelope.request_id,
+            session_generation: envelope.session_generation,
+            key: envelope.key,
+            outcome: CommandOutcome::QuestionResolved {
+                label: "answered".into(),
+                result: Ok(()),
+            },
+        };
+
+        assert!(state.finish(&result));
+        assert!(state.in_flight.is_empty());
+    }
+
+    #[test]
+    fn latest_policy_rejects_an_older_result() {
+        let mut state = AsyncState::default();
+        assert!(state.enqueue(BackendCommand::LoadSession {
+            session_id: "s1".into(),
+        }));
+        let old = state.outbox.pop().expect("old load");
+        assert!(state.enqueue(BackendCommand::LoadSession {
+            session_id: "s2".into(),
+        }));
+        let new = state.outbox.pop().expect("new load");
+        let result = |envelope: CommandEnvelope| CommandResult {
+            request_id: envelope.request_id,
+            session_generation: envelope.session_generation,
+            key: envelope.key,
+            outcome: CommandOutcome::SessionLoaded {
+                session_id: "s2".into(),
+                result: Err("not used".into()),
+            },
+        };
+
+        assert!(!state.finish(&result(old)));
+        assert!(state.finish(&result(new)));
     }
 }

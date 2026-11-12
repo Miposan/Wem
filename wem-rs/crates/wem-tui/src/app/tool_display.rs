@@ -1,6 +1,6 @@
 //! 工具展示语义 —— 工具在界面上长什么样，只在这里定义
 //!
-//! 工具的「展示语义」（能不能折叠成组、动词怎么随时态变、哪个参数是关键）
+//! 工具的「展示语义」（是不是探索类、动词怎么随时态变、哪个参数是关键）
 //! 此前散在四处硬编码：分组谓词、动词表、shell 特判、参数键优先级，加上
 //! 两份重叠的参数键列表。新增一个工具要人肉对齐四处，漏一处的表现是卡片
 //! 样子不一致；而没进动词表的工具连名字都丢了——屏幕上是「Ran (x)」，
@@ -13,35 +13,38 @@
 
 /// 一个工具的展示定义
 pub struct ToolDisplay {
-    /// 信息收集类：相邻的连续调用可折叠成一组（对标参考产品的 Exploring 组）。
-    /// 执行类与写入类不成组——折成「×2」会把「在跑什么 / 改了哪个文件」藏起来
-    pub coalescable: bool,
+    /// 探索类：只读的信息收集动作（读文件 / 搜内容 / 列文件 / 抓网页）。
+    /// 相邻的探索类调用合并成一组——它们本来就是同一件事的不同手段，
+    /// 逐个占一张卡只是把屏占满。执行类与写入类不成组：折成「×2」会把
+    /// 「在跑什么 / 改了哪个文件」藏起来
+    pub explore: bool,
     /// 改动类：结果是 diff / 整文件，卡片默认展开并逐行着色
     pub edit: bool,
     /// 命令执行类：标题用模型给的一句话说明打头，命令另起一行
     pub shell: bool,
-    /// 动词（进行时, 完成时）——参考产品都用时态表达「在跑 / 跑完了」
+    /// 动词（进行时, 完成时）——参考产品都用时态表达「在跑 / 跑完了」。
+    /// 完成时那一格同时是组内条目的说法（`Read a.rs`）
     pub verb: (&'static str, &'static str),
     /// 关键参数键（按序取第一个命中的）：卡片摘要与审批卡共用同一份
     pub key_args: &'static [&'static str],
 }
 
 const FILE_READ: ToolDisplay = ToolDisplay {
-    coalescable: true,
+    explore: true,
     edit: false,
     shell: false,
     verb: ("Reading", "Read"),
     key_args: &["path", "file_path"],
 };
 const FILE_WRITE: ToolDisplay = ToolDisplay {
-    coalescable: false,
+    explore: false,
     edit: true,
     shell: false,
     verb: ("Writing", "Wrote"),
     key_args: &["path", "file_path"],
 };
 const APPLY_PATCH: ToolDisplay = ToolDisplay {
-    coalescable: false,
+    explore: false,
     edit: true,
     shell: false,
     verb: ("Editing", "Edited"),
@@ -49,70 +52,70 @@ const APPLY_PATCH: ToolDisplay = ToolDisplay {
     key_args: &["path", "file_path", "patch"],
 };
 const GREP: ToolDisplay = ToolDisplay {
-    coalescable: true,
+    explore: true,
     edit: false,
     shell: false,
     verb: ("Searching", "Searched"),
     key_args: &["pattern", "query"],
 };
 const GLOB: ToolDisplay = ToolDisplay {
-    coalescable: true,
+    explore: true,
     edit: false,
     shell: false,
     verb: ("Listing", "Listed"),
     key_args: &["pattern"],
 };
 const WEB_FETCH: ToolDisplay = ToolDisplay {
-    coalescable: true,
+    explore: true,
     edit: false,
     shell: false,
     verb: ("Fetching", "Fetched"),
     key_args: &["url"],
 };
 const WEB_SEARCH: ToolDisplay = ToolDisplay {
-    coalescable: true,
+    explore: true,
     edit: false,
     shell: false,
     verb: ("Searching the web", "Searched the web"),
     key_args: &["query"],
 };
 const SHELL_EXEC: ToolDisplay = ToolDisplay {
-    coalescable: false,
+    explore: false,
     edit: false,
     shell: true,
     verb: ("Running", "Ran"),
     key_args: &["command"],
 };
 const CURRENT_TIME: ToolDisplay = ToolDisplay {
-    coalescable: false,
+    explore: false,
     edit: false,
     shell: false,
     verb: ("Checking the time", "Checked the time"),
     key_args: &[],
 };
 const TASK_LIST: ToolDisplay = ToolDisplay {
-    coalescable: false,
+    explore: false,
     edit: false,
     shell: false,
     verb: ("Listing tasks", "Listed tasks"),
     key_args: &[],
 };
 const TASK_OUTPUT: ToolDisplay = ToolDisplay {
-    coalescable: false,
+    explore: false,
     edit: false,
     shell: false,
     verb: ("Reading task output", "Read task output"),
     key_args: &["task_id"],
 };
 const TASK_TERMINATE: ToolDisplay = ToolDisplay {
-    coalescable: false,
+    explore: false,
     edit: false,
     shell: false,
     verb: ("Stopping task", "Stopped task"),
     key_args: &["task_id"],
 };
 const ASK_USER: ToolDisplay = ToolDisplay {
-    coalescable: false,
+    explore: false,
     edit: false,
     shell: false,
     verb: ("Asking", "Asked"),
@@ -150,9 +153,9 @@ pub fn is_edit_tool(name: &str) -> bool {
     display_of(name).is_some_and(|d| d.edit)
 }
 
-/// 信息收集类工具（相邻连续调用可折叠成组）
-pub fn is_coalescable_tool(name: &str) -> bool {
-    display_of(name).is_some_and(|d| d.coalescable)
+/// 探索类工具（只读信息收集；相邻连续调用合并成一组）
+pub fn is_explore_tool(name: &str) -> bool {
+    display_of(name).is_some_and(|d| d.explore)
 }
 
 /// 命令执行类工具（标题用一句话说明打头、命令另起一行）
@@ -191,7 +194,6 @@ pub fn key_arg_label(key: &str) -> &'static str {
         "query" => "查询",
         "pattern" => "模式",
         "url" => "地址",
-        "doc_id" => "文档",
         "task_id" => "任务",
         _ => "参数",
     }
@@ -201,11 +203,12 @@ pub fn key_arg_label(key: &str) -> &'static str {
 mod tests {
     use super::*;
 
-    /// 表驱动：分组 / 编辑类 / shell 类三个谓词都从同一张表派生
+    /// 表驱动：探索 / 编辑 / 命令三个谓词都从同一张表派生
     #[test]
     fn predicates_come_from_one_table() {
-        assert!(is_coalescable_tool("file_read"));
-        assert!(!is_coalescable_tool("shell_exec"), "命令不成组");
+        assert!(is_explore_tool("file_read"));
+        assert!(is_explore_tool("grep"), "读和搜是同类，一起成组");
+        assert!(!is_explore_tool("shell_exec"), "命令不成组");
         assert!(is_edit_tool("apply_patch"));
         assert!(is_edit_tool("file_write"));
         assert!(!is_edit_tool("file_read"));

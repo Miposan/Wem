@@ -11,6 +11,23 @@ use crate::app::async_ops::BackendCommand;
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState};
 
 impl App {
+    /// 主会话滚到顶部时再向前扩一页。未装载的更早消息只在用户明确回看时
+    /// 投影，TUI 启动不再为整段历史解析 Markdown。
+    pub(crate) fn load_older_history(&mut self) {
+        if !matches!(self.units.observe, crate::app::ObserveTarget::Main)
+            || self.main.scroll.offset != 0
+        {
+            return;
+        }
+        let Some(entries) = self.history_window.load_older() else {
+            return;
+        };
+        self.main.chat.prepend_entries(entries);
+        self.main.scroll.auto_follow = false;
+        self.toast = Some(("已加载更早记录".into(), std::time::Instant::now()));
+        self.needs_redraw = true;
+    }
+
     /// 会话还有未落定的工作时，不能清空、回退或离开。斜杠命令会绕过 Esc
     /// 的分层处理，这里守住同一条边界
     pub(crate) fn session_has_unsettled_work(&self) -> bool {
@@ -38,6 +55,7 @@ impl App {
         self.agent.client.clear_focus();
         self.agent.session_id.clear();
         self.main.chat.clear();
+        self.history_window.clear();
         self.main.scroll.offset = 0;
         self.main.scroll.auto_follow = true;
         self.units = UnitsState::new();
@@ -267,6 +285,121 @@ pub(crate) fn load_tui_state() -> TuiState {
 
 // ─── 会话恢复重建（从 mod.rs 迁入）─────────────────────────
 
+const HISTORY_INITIAL_MESSAGES: usize = 160;
+const HISTORY_INITIAL_BYTES: usize = 192 * 1024;
+const HISTORY_PAGE_MESSAGES: usize = 80;
+const HISTORY_PAGE_BYTES: usize = 96 * 1024;
+
+/// 恢复会话时保留的完整消息集与当前可见窗口。TUI 启动不需要把几年的对话
+/// 一次性解析成 Markdown；先投影最近一段，用户滚到顶端再向前追加。
+#[derive(Default)]
+pub(crate) struct HistoryWindow {
+    messages: Vec<Message>,
+    start: usize,
+}
+
+impl HistoryWindow {
+    pub(crate) fn new(messages: Vec<Message>) -> Self {
+        let start = choose_history_start(
+            &messages,
+            messages.len(),
+            HISTORY_INITIAL_MESSAGES,
+            HISTORY_INITIAL_BYTES,
+        );
+        Self { messages, start }
+    }
+
+    pub(crate) fn entries(&self) -> Vec<ChatEntry> {
+        rebuild_entries(&self.messages[self.start..])
+    }
+
+    pub(crate) fn has_older(&self) -> bool {
+        self.start > 0
+    }
+
+    /// 向前扩一页，返回需要插到现有 ChatState 顶部的条目。
+    pub(crate) fn load_older(&mut self) -> Option<Vec<ChatEntry>> {
+        if !self.has_older() {
+            return None;
+        }
+        let end = self.start;
+        let start = choose_history_start(
+            &self.messages,
+            end,
+            HISTORY_PAGE_MESSAGES,
+            HISTORY_PAGE_BYTES,
+        );
+        if start == end {
+            self.start = 0;
+            return Some(rebuild_entries(&self.messages[..end]));
+        }
+        self.start = start;
+        Some(rebuild_entries(&self.messages[start..end]))
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.messages.clear();
+        self.start = 0;
+    }
+}
+
+fn choose_history_start(
+    messages: &[Message],
+    end: usize,
+    max_messages: usize,
+    max_bytes: usize,
+) -> usize {
+    let mut start = end;
+    let mut bytes: usize = 0;
+    while start > 0 {
+        let cost = message_cost(&messages[start - 1]);
+        let enough =
+            end - start >= max_messages || (start < end && bytes.saturating_add(cost) > max_bytes);
+        if enough {
+            break;
+        }
+        bytes = bytes.saturating_add(cost);
+        start -= 1;
+    }
+    // 从一轮用户输入之前开始，避免只恢复半轮或让工具 result 落空。
+    while start > 0 && !is_user_turn_start(&messages[start]) {
+        start -= 1;
+    }
+    start
+}
+
+fn is_user_turn_start(message: &Message) -> bool {
+    message.source == MessageSource::User
+        && message
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Text { .. }))
+        && !message
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
+}
+
+fn message_cost(message: &Message) -> usize {
+    message
+        .content
+        .iter()
+        .map(|block| match block {
+            ContentBlock::Text { text } | ContentBlock::Thinking { text, .. } => text.len(),
+            ContentBlock::ToolUse { input, name, .. } => name.len() + input.to_string().len(),
+            ContentBlock::ToolResult { content, .. } => content
+                .iter()
+                .map(|sub| match sub {
+                    ContentBlock::Text { text } => text.len(),
+                    ContentBlock::Image { path } => path.len(),
+                    _ => 0,
+                })
+                .sum(),
+            ContentBlock::Image { path } => path.len(),
+        })
+        .sum()
+}
+
 /// 把会话历史消息重建为 UI 条目（恢复会话时的画面重建）
 pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
     let mut entries = Vec::new();
@@ -462,7 +595,9 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::{HistoryWindow, is_user_turn_start};
     use crate::test_support::test_app;
+    use wem_protocol::message::Message;
     use wem_protocol::session::CreateSessionRequest;
 
     /// 恢复会话把 env.model 同步为「该会话的模型」：会话级覆盖可能不同于全局
@@ -489,5 +624,29 @@ mod tests {
         let result = bus.result().await.expect("后台结果");
         app.apply_backend_result(result);
         assert_eq!(app.env.model, "test", "恢复会话应把模型同步为会话配置里的");
+    }
+
+    #[test]
+    fn history_window_starts_on_a_user_turn_and_pages_backward() {
+        let mut messages = Vec::new();
+        for i in 0..300 {
+            messages.push(Message::user(format!("user-{i}")));
+            messages.push(Message::assistant(format!("assistant-{i}")));
+        }
+
+        let mut history = HistoryWindow::new(messages);
+        assert!(history.has_older());
+        assert!(
+            is_user_turn_start(&history.messages[history.start]),
+            "恢复窗口必须从完整用户轮次开始"
+        );
+        let old_start = history.start;
+        let older = history.load_older().expect("应能加载更早一页");
+        assert!(!older.is_empty());
+        assert!(history.start < old_start);
+        assert!(
+            is_user_turn_start(&history.messages[history.start]),
+            "扩页后仍从用户轮次开始"
+        );
     }
 }

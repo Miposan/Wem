@@ -572,9 +572,25 @@ impl TaskRegistry {
         all
     }
 
+    /// 当前仍有生命周期的任务。终态行留在登记表里供 `task_output` 和审计，
+    /// 但 roster / `task_list` 不再把它们当作正在运行的对象。
+    pub fn list_active(&self, session_id: &str) -> Vec<Arc<TaskRecord>> {
+        self.list(session_id)
+            .into_iter()
+            .filter(|task| !task.status.is_terminal())
+            .collect()
+    }
+
     /// 只列某个 agent 拥有的执行单元。
     pub fn list_for_agent(&self, session_id: &str, agent_id: &str) -> Vec<Arc<TaskRecord>> {
         self.list(session_id)
+            .into_iter()
+            .filter(|task| task.agent_id == agent_id)
+            .collect()
+    }
+
+    pub fn list_active_for_agent(&self, session_id: &str, agent_id: &str) -> Vec<Arc<TaskRecord>> {
+        self.list_active(session_id)
             .into_iter()
             .filter(|task| task.agent_id == agent_id)
             .collect()
@@ -671,6 +687,22 @@ mod tests {
             TaskStatus::Failed(_)
         ));
         assert!(reg.find("s", "nope").is_none());
+    }
+
+    #[test]
+    fn active_projection_hides_terminal_rows_but_keeps_them_addressable() {
+        let reg = TaskRegistry::new();
+        reg.register("s", rec("running", "10:00", true));
+        reg.register("s", rec("finished", "10:01", false));
+
+        assert_eq!(reg.list("s").len(), 2);
+        let active = reg.list_active("s");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, "running");
+        assert!(
+            reg.find("s", "finished").is_some(),
+            "终态行仍可 task_output"
+        );
     }
 
     #[test]
