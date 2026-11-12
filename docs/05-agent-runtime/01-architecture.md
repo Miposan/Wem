@@ -239,7 +239,7 @@ enum AgentMembershipState { Active, Idle, Hibernated, Released }
 /// 当前 Run 的执行状态（AgentRuntime 持有，控制谁可以开工）
 enum AgentRunState { Idle, Running, WaitingApproval, Settled, Cancelled, Error }
 
-/// AgentLoop 内部阶段，经 PhaseChanged 事件广播给客户端
+/// AgentLoop 内部阶段，经 PhaseChanged 事件发送到本 Agent 的事件流
 enum Phase { Initializing, PreparingStep, GeneratingModel,
              ExecutingTools, Completed, Cancelled, Failed }
 ```
@@ -396,7 +396,7 @@ pub async fn deliver(
 
 | 模块                     | 职责边界                                                                                                                                      |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| loop_runner              | 循环本体：loop 编排、事件广播、取消响应、失败保护                                                                                             |
+| loop_runner              | 循环本体：loop 编排、事件发送、取消响应、失败保护                                                                                             |
 | tool_executor            | execute_tools：权限检查、并发执行、重排                                                                                                       |
 | Session / SessionManager | Session 起 loop 编排；Manager 集合与装配（RPC 面转发壳在 Manager）                                                                            |
 | session/manager          | 事件落库（persist 回调）、runtime 状态（令牌、配置）                                                                                          |
@@ -412,10 +412,10 @@ pub async fn deliver(
 | ---------------------------------- | -------------------------------- | --------------------------------------------------------------------------------- | --------------------------- |
 | **DaemonState**              | daemon 进程共享态                | SessionManager 引用 + audio 配置                                                  | 不碰业务逻辑                |
 | **Session**                  | 会话（自足）                     | 起 run 编排 + 子 agent 池 + 审批/查询/压缩 + 后台回流注入（SessionDeps 注入共享依赖） | 不做 loop 内部步骤          |
-| **SessionManager**           | 薄中枢                           | 会话集合与生命周期 + 装配（SessionDeps）+ 全局操作（reload/models/stats）+ 全局泵 | 不做会话内部编排            |
+| **SessionManager**           | 薄中枢                           | 会话集合与生命周期 + 装配（SessionDeps）+ 全局操作（reload/models/stats） | 不做会话内部编排            |
 | **ExecutionResources**       | Session 私有执行资源             | 持有本会话的任务、进程、后台任务和文件追踪，向 AgentLoop 注入                       | 不负责工具声明与安装        |
 | **Session + ContextManager** | 数据侧                           | 历史消息流、上下文组装                                                            | 不管执行                    |
-| **AgentRuntime**             | 执行实体（「agent」，主/子同型） | 身份、待投递队列、取消令牌、运转状态（run）与落定判断；历史经 AgentEventLog 读取 |
+| **AgentRuntime**             | 执行实体（「agent」，主/子同型） | 身份、待投递队列、取消令牌、运转状态（run）、AgentEventStream 与落定判断；历史经 AgentEventLog 读取 |
 | **AgentLoop**                | loop 执行体                      | 一段模型连续决策，spawn 后自灭                                                    | 无身份、无跨步状态          |
 
 ## 长期方向

@@ -11,7 +11,7 @@ agent 框架的全部工作，就是把这件只会说话的东西变成一个�
 ```mermaid
 flowchart TB
     s["会话（Session）<br/>所有权与生命周期边界"]
-    hist["事件流<br/>这段对话本身，只追加"]
+    hist["对话日志<br/>这段对话的事实，只追加"]
     roster["成员表<br/>主 agent + 子 agent"]
     s -->|归属| hist
     s -->|归属| roster
@@ -23,7 +23,7 @@ flowchart TB
     loop["循环（AgentLoop）<br/>一轮对话，跑完即弃"]
     prov["模型接入<br/>统一接口 + 一组事件"]
     tools["工具系统<br/>有哪些 / 怎么声明 / 怎么执行"]
-    store["存储<br/>事件流 · 索引行 · 运行期登记"]
+    store["存储<br/>对话日志 · 索引行 · 运行期登记"]
     s --> rt
     rt --> loop
     loop --> cm
