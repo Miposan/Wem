@@ -106,9 +106,9 @@ export function protocolMessagesToSessionMessages(
 ): RebuildMessage[] {
   return messages.map((message) => ({
     role:
-      message.source === 'assistant'
+      message.kind === 'assistant'
         ? 'assistant'
-        : message.source === 'system'
+        : message.sender === 'system'
           ? 'system'
           : 'user',
     content: message.content,

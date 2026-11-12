@@ -17,6 +17,11 @@ impl App {
                 self.overlay_wheel(up);
                 return;
             }
+            Some(Modal::Context) => {
+                self.context_view.scroll_by(if up { -3 } else { 3 });
+                self.needs_redraw = true;
+                return;
+            }
             Some(Modal::Approval) => return,
             Some(Modal::Question) => {}
             None => {}
@@ -62,6 +67,9 @@ impl App {
     /// body）**→ 输入失焦，此后方向键与滚轮滚对话流而不是翻输入历史。这是终端把
     /// 滚轮转成方向键时「滚轮想滚对话、却在翻历史」的正解
     pub fn mouse_press(&mut self, col: u16, row: u16) {
+        if matches!(self.modal(), Some(Modal::Context)) {
+            return;
+        }
         // 条点击优先（条常驻、与视图无关）：命中即记落点返回
         if self.units.hit_test(col, row).is_some() {
             self.mouse_down = Some((col, row));

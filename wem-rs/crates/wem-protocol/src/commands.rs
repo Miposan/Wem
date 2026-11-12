@@ -62,6 +62,10 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         desc: "Session status summary",
     },
     BuiltinCommand {
+        name: "/context",
+        desc: "Inspect current context window",
+    },
+    BuiltinCommand {
         name: "/compact",
         desc: "Compact context now",
     },

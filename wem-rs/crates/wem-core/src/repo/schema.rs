@@ -6,14 +6,14 @@
 //!
 //! | 表 | 用途 |
 //! |----|------|
-//! | sessions / agent_event_logs | 会话：索引 + append-only 对话日志 |
+//! | sessions / agent_messages | 会话：索引 + append-only 消息历史 |
 //! | agents / background_tasks | Agent 当前状态与后台执行登记 |
 //! | knowledge_documents | 知识库文档树（Document 领域实体） |
 //! | knowledge_blocks | 文档内容块（Block，逻辑平铺存储） |
 //! | block_tree_index | 块树派生索引（可重建，非权威） |
 //! | knowledge_blocks_fts | 全文搜索虚拟表 |
 //!
-//! 会话模型：对话日志只保存消息与投影边界；配置和生命周期走当前状态表
+//! 会话模型：消息历史只保存消息与投影边界；配置和生命周期走当前状态表
 //! 老 agent_sessions/agent_messages 已退役。
 
 // ─── PRAGMA 配置 ────────────────────────────────────────────────
@@ -52,26 +52,48 @@ pub(crate) const CREATE_SESSIONS_INDEXES: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace);",
 ];
 
-// ─── agent_event_logs 表（对话日志本体，只追加）────────────────
+// ─── agent_messages 表（Message 历史本体，只追加）────────────
 
-/// 对话日志：append-only，seq 单调递增。只保存消息和对话投影边界。
-pub(crate) const CREATE_AGENT_EVENT_LOGS_TABLE: &str = r#"
-CREATE TABLE IF NOT EXISTS agent_event_logs (
+/// Message 历史：append-only，seq 单调递增。
+pub(crate) const CREATE_AGENT_MESSAGE_LOG_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_messages (
     agent_id   TEXT NOT NULL,
     seq        INTEGER NOT NULL,               -- Agent 内单调递增
-    type       TEXT NOT NULL,                  -- HistoryEvent type
-    payload    TEXT NOT NULL,                  -- JSON: HistoryEvent
+    type       TEXT NOT NULL,                  -- Message kind（查询索引）
+    payload    TEXT NOT NULL,                  -- JSON: Message
     created_at TEXT NOT NULL,                  -- ISO 8601
+    created_at_ms INTEGER NOT NULL DEFAULT 0,  -- UTC Unix 毫秒（筛选索引）
     PRIMARY KEY (agent_id, seq)
 );
 "#;
 
-pub(crate) const CREATE_AGENT_EVENT_LOGS_INDEXES: &[&str] =
-    &["CREATE INDEX IF NOT EXISTS idx_agent_event_logs_type ON agent_event_logs(agent_id, type);"];
+pub(crate) const CREATE_AGENT_MESSAGE_LOG_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS idx_agent_messages_type ON agent_messages(agent_id, type);",
+    "CREATE INDEX IF NOT EXISTS idx_agent_messages_time ON agent_messages(agent_id, created_at_ms);",
+];
+
+// ─── agent_history_ops 表（辅助历史操作，不是 Message）──────────
+
+pub(crate) const CREATE_AGENT_HISTORY_OPS_TABLE: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_history_ops (
+    agent_id     TEXT NOT NULL,
+    seq          INTEGER NOT NULL,
+    at_seq       INTEGER NOT NULL,
+    type         TEXT NOT NULL,
+    payload      TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (agent_id, seq)
+);
+"#;
+
+pub(crate) const CREATE_AGENT_HISTORY_OPS_INDEXES: &[&str] = &[
+    "CREATE INDEX IF NOT EXISTS idx_agent_history_ops_at ON agent_history_ops(agent_id, at_seq, seq);",
+];
 
 // ─── agent_inputs 表（待处理输入，非对话历史）──────────────────
 
-/// 忙时尚未进入对话的用户输入。领取后删除；对话事实另写 MessageAppended。
+/// 忙时尚未进入对话的用户输入。领取后删除；进入对话时另写 Message。
 pub(crate) const CREATE_AGENT_INPUTS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_inputs (
     id         TEXT PRIMARY KEY,
@@ -189,7 +211,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_blocks_fts USING fts5(
 
 // ─── agents 表（主/子 Agent 当前状态）──────────────────────
 
-/// 主/子 Agent 的当前身份、配置和生命周期。执行历史走对话日志；
+/// 主/子 Agent 的当前身份、配置和生命周期。执行历史走消息历史；
 /// 这里只保存最新状态。重启恢复：running 子 Agent → interrupted。
 pub(crate) const CREATE_AGENTS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS agents (

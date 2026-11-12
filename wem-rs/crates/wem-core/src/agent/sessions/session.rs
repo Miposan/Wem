@@ -7,7 +7,7 @@
 //!
 //! 本文件是 Session 概念的全部：定义 + AgentEntry（成员表的行）+ 按分栏
 //! 组织的基础、执行与查询方法；子 agent 池实现在 session/subagents.rs。
-//! 对外接口的数据形状（错误类型等）在 types.rs；数据侧在 agent_event_logs /
+//! 对外接口的数据形状（错误类型等）在 types.rs；数据侧在 agent_messages /
 //! agents 和 sessions 表；集合与生命周期在 manager.rs。
 
 use std::sync::Arc;
@@ -15,21 +15,23 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use tokio::sync::{Mutex, RwLock, broadcast};
 
+use wem_protocol::context::{ContextInspection, ContextMessageStats};
 use wem_protocol::event::{AgentEvent, AgentMembershipState, AgentRunState};
-use wem_protocol::message::Message;
+use wem_protocol::message::{Message, MessageKind, MessageSender};
 use wem_protocol::permission::{ApprovalDecision, PermissionRule};
 use wem_protocol::session::{
     AgentConfig, AgentHistoryEntry, AgentHistoryPage, AgentKind, AgentSnapshot, AgentUsageSnapshot,
-    MessageSource, PendingApprovalSnapshot, PendingQuestionSnapshot, QueuedInput, RewindPoint,
-    RewindPointKind, SessionSnapshot, UserContext, main_agent_key,
+    PendingApprovalSnapshot, PendingQuestionSnapshot, QueuedInput, RewindPoint, RewindPointKind,
+    SessionSnapshot, UserContext, main_agent_key,
 };
 
-use crate::agent::runtime::loop_runner::PersistFn;
+use crate::agent::runtime::loop_runner::{InputPersistFn, PersistFn};
 use crate::agent::runtime::{
     AgentEventStream, AgentRuntime, Delivered, Delivery, ExecutionResources, RunHandle, WorkLease,
 };
 
-use super::events::{HistoryEvent, MAIN_ACTOR};
+use super::history::HistoryWrite;
+use super::input_commands::{InputCommand, MAIN_ACTOR};
 use super::session_deps::SessionDeps;
 use super::types::{
     ResolvePermissionError, ResolveQuestionError, StartChatError, UpdateContextError,
@@ -39,7 +41,7 @@ use super::{RosterEntry, SessionRoster};
 mod subagents;
 
 /// 成员登记表的一行。子 agent 池语义：持久执行体，待机 / 运行 / 休眠三态。
-/// 真休眠 = runtime 对象销毁（None），状态留在 agents 与对话日志；
+/// 真休眠 = runtime 对象销毁（None），状态留在 agents 与消息历史；
 /// 唤醒时从流重放重新实例化
 pub(crate) struct AgentEntry {
     /// 休眠时为 None（runtime 已销毁，唤醒时从流重放重建）；
@@ -203,7 +205,8 @@ impl Session {
                     .inject_notice(
                         notice.target_agent_id.as_deref(),
                         &notice.text,
-                        notice.source,
+                        notice.kind,
+                        notice.sender,
                         notice.scheduled,
                     )
                     .await
@@ -251,10 +254,10 @@ impl Session {
             .expect("主 agent 恒有运行时")
     }
 
-    /// 本会话的对话日志。
-    pub(crate) fn agent_event_log(&self) -> super::agent_event_log::AgentEventLog {
+    /// 本会话的消息历史。
+    pub(crate) fn agent_message_log(&self) -> super::agent_message_log::AgentMessageLog {
         self.deps
-            .main_agent_event_log(&self.main_agent_id, &self.id)
+            .main_agent_message_log(&self.main_agent_id, &self.id)
     }
 
     /// 子 agent 登记表句柄（watchers / control 持有并发读写用）
@@ -377,14 +380,45 @@ impl Session {
         limit: usize,
     ) -> Option<AgentHistoryPage> {
         let log = if agent_id == MAIN_ACTOR {
-            self.agent_event_log()
+            self.agent_message_log()
         } else {
-            self.deps.agent_event_log(agent_id)
+            self.deps.agent_message_log(agent_id)
         };
         log.history_page(cursor, limit).ok()
     }
 
-    /// 构造可订阅的 Agent 快照。历史来自 AgentEventLog，而不是模型上下文窗口。
+    /// 当前 Agent 的 ContextWindow 明细与汇总。
+    pub async fn context_inspection(&self, agent_id: &str) -> Option<ContextInspection> {
+        let runtime = if agent_id == MAIN_ACTOR {
+            self.runtime()
+        } else {
+            let entry = self
+                .sub_agents
+                .get(agent_id)
+                .map(|entry| entry.value().clone())?;
+            entry.lock().await.runtime.clone()?
+        };
+        let context_manager = runtime.lock().await.context_manager.clone();
+        let cm = context_manager.lock().await;
+        let messages = cm.window_messages();
+        let index = cm.window_index();
+        let usage = cm.snapshot();
+        Some(ContextInspection {
+            session_id: self.id.clone(),
+            agent_id: agent_id.to_string(),
+            messages,
+            stats: ContextMessageStats {
+                message_count: index.message_count,
+                by_kind: index.by_kind.into_iter().collect(),
+                by_sender: index.by_sender.into_iter().collect(),
+            },
+            used_tokens: usage.used,
+            max_tokens: usage.max,
+            compact: usage.compact,
+        })
+    }
+
+    /// 构造可订阅的 Agent 快照。历史来自 AgentMessageLog，而不是模型上下文窗口。
     pub async fn agent_snapshot(
         &self,
         agent_id: &str,
@@ -645,10 +679,10 @@ impl Session {
             .dequeue(id)
             .ok_or_else(|| "排队条目不存在（可能已被消费）".to_string())?;
         let text = input.message.text_content().unwrap_or_default().to_string();
-        let persist: PersistFn = self
+        let persist: InputPersistFn = self
             .deps
-            .main_persist_fn(self.main_agent_id.clone(), self.id.clone());
-        persist(HistoryEvent::InputClaimed {
+            .main_input_persist_fn(self.main_agent_id.clone(), self.id.clone());
+        persist(InputCommand::Claim {
             ids: vec![id.to_string()],
         })?;
         let _ = self
@@ -676,10 +710,11 @@ impl Session {
         for p in paths {
             content.push(wem_protocol::message::ContentBlock::Image { path: p });
         }
-        (!content.is_empty()).then_some(Message {
-            source: MessageSource::User,
+        (!content.is_empty()).then_some(Message::from_parts(
+            MessageSender::new(MessageSender::USER),
+            MessageKind::User,
             content,
-        })
+        ))
     }
 
     /// 附件物化：复制进会话数据目录（原路径可能被移动/删除，历史里的图要
@@ -730,11 +765,11 @@ impl Session {
         // 被清的条目逐条销账 + 广播：不销的话账本里仍是「已入队未投递」，
         // 重启装载时会被重投——被主动丢弃的消息就复活了；不广播则
         // 客户端的排队条永远挂着
-        let persist: PersistFn = self
+        let persist: InputPersistFn = self
             .deps
-            .main_persist_fn(self.main_agent_id.clone(), self.id.clone());
+            .main_input_persist_fn(self.main_agent_id.clone(), self.id.clone());
         for id in cleared {
-            persist(HistoryEvent::InputClaimed {
+            persist(InputCommand::Claim {
                 ids: vec![id.clone()],
             })?;
             let _ = self.event_tx.send(AgentEvent::InputClaimed { id });
@@ -743,10 +778,10 @@ impl Session {
         Ok(())
     }
 
-    /// 会话内历史检索（/search；AgentEventLog::search 的实现接线到此）。
+    /// 会话内历史检索（/search；AgentMessageLog::search 的实现接线到此）。
     /// 返回命中的消息文本（按流序，最多 limit 条）
     pub fn search_history(&self, query: &str, limit: usize) -> Vec<String> {
-        self.agent_event_log()
+        self.agent_message_log()
             .search(query, limit)
             .unwrap_or_default()
             .into_iter()
@@ -765,7 +800,7 @@ impl Session {
     fn bound_rewind_candidates(
         &self,
     ) -> Result<Vec<crate::repo::session_repo::RewindCandidate>, String> {
-        let mut candidates = self.agent_event_log().rewind_candidates()?;
+        let mut candidates = self.agent_message_log().rewind_candidates()?;
         let mut snapshots = self.list_snapshots();
         snapshots.reverse();
         for (point_id, manifest) in snapshots {
@@ -947,14 +982,14 @@ impl Session {
         // 否则会基于错误认知继续干活）与 UI
         let notice = format!("已撤销到快照点 {point}（恢复 {restored} 个文件；本次撤销可再撤销）");
         // 持久事实：模型在后续轮次也要知道自己改动的文件被回退了
-        let msg = Message {
-            source: MessageSource::System,
-            content: vec![wem_protocol::message::ContentBlock::Text {
+        let msg = Message::from_parts(
+            MessageSender::new(MessageSender::SYSTEM),
+            MessageKind::Notice,
+            vec![wem_protocol::message::ContentBlock::Text {
                 text: notice.clone(),
             }],
-        };
-        self.agent_event_log()
-            .append(&HistoryEvent::message(msg.clone()))?;
+        );
+        self.agent_message_log().append(&msg)?;
         // 内存窗口同步：主 agent 立即看到这条系统消息
         {
             let runtime = self.runtime();
@@ -1009,7 +1044,7 @@ impl Session {
             return Err("还有未释放子 agent，先释放后再回退".to_string());
         }
 
-        let history = self.agent_event_log();
+        let history = self.agent_message_log();
         let candidate = self
             .rewind_candidate(point_id)?
             .ok_or_else(|| format!("回退点不存在或已失效：{point_id}"))?;
@@ -1029,7 +1064,7 @@ impl Session {
 
         // 截断后的模型视角要先检查工具配对：拆散 tool_use↔tool_result 会让
         // Anthropic/DeepSeek 端点 400
-        let projected = history.derive_messages_up_to(target_seq)?;
+        let projected = history.effective_messages_up_to(target_seq)?;
         if !crate::repo::session_repo::tool_pairs_complete(&projected) {
             return Err(
                 "回退点落在一次工具调用的中间，会拆散工具调用与结果；换到本轮开始前".to_string(),
@@ -1048,9 +1083,10 @@ impl Session {
 
         // 模型也需要知道用户放弃了后续走向；这条消息随 Rewound 之后进入
         // 新的有效视图，不包含被回退掉的未来内容。
-        let notice = Message {
-            source: MessageSource::System,
-            content: vec![wem_protocol::message::ContentBlock::Text {
+        let notice = Message::from_parts(
+            MessageSender::new(MessageSender::SYSTEM),
+            MessageKind::Notice,
+            vec![wem_protocol::message::ContentBlock::Text {
                 text: if restored_files == 0 {
                     "对话已回退到指定位置，后续内容不再作为上下文。".to_string()
                 } else {
@@ -1059,9 +1095,14 @@ impl Session {
                     )
                 },
             }],
-        };
+        );
 
-        if let Err(error) = history.append_rewind(target_seq, snapshot_point, reason, &notice) {
+        if let Err(error) = history.write(&HistoryWrite::Rewind {
+            target_seq,
+            snapshot_point,
+            reason: reason.to_string(),
+            notice,
+        }) {
             if let Some((intent, _)) = restore {
                 if let Err(rollback_error) = store.rollback_restore_intent(&intent) {
                     tracing::error!(session = %self.id, %rollback_error, "回退失败后恢复文件失败");
@@ -1076,7 +1117,7 @@ impl Session {
         }
 
         // 内存窗口同步：清空计量 / 压缩状态后填入回退后的有效视图
-        let new_view = history.derive_messages()?;
+        let new_view = history.effective_messages()?;
         let mut cm = rt.context_manager.lock().await;
         cm.clear_conversation();
         cm.set_window(new_view);
@@ -1243,8 +1284,7 @@ impl Session {
                 return Err("会话空闲且没有排队输入后才能清空".to_string());
             }
             let cm = rt.context_manager.clone();
-            self.agent_event_log()
-                .append(&HistoryEvent::ConversationCleared)?;
+            self.agent_message_log().write(&HistoryWrite::Clear)?;
             cm.lock().await.clear_conversation();
         }
         Ok(())
@@ -1259,7 +1299,8 @@ impl Session {
     pub async fn inject_and_start(
         &self,
         text: &str,
-        source: MessageSource,
+        kind: MessageKind,
+        sender: MessageSender,
         scheduled: bool,
     ) -> Result<(), String> {
         use wem_protocol::session::DeliveryMode;
@@ -1284,8 +1325,13 @@ impl Session {
             tracing::info!("连续唤醒预算用完，通知只入队、不唤醒");
         }
 
-        let mut msg = Message::user(text.to_string());
-        msg.source = source;
+        let msg = Message::from_parts(
+            sender,
+            kind,
+            vec![wem_protocol::message::ContentBlock::Text {
+                text: text.to_string(),
+            }],
+        );
         AgentRuntime::deliver(
             &runtime,
             &self.id,
@@ -1307,12 +1353,13 @@ impl Session {
         self: &Arc<Self>,
         target_agent_id: Option<&str>,
         text: &str,
-        source: MessageSource,
+        kind: MessageKind,
+        sender: MessageSender,
         scheduled: bool,
     ) -> Result<(), String> {
         match target_agent_id.unwrap_or(MAIN_ACTOR) {
-            MAIN_ACTOR => self.inject_and_start(text, source, scheduled).await,
-            target => self.deliver_to_sub_agent(target, text, source).await,
+            MAIN_ACTOR => self.inject_and_start(text, kind, sender, scheduled).await,
+            target => self.deliver_to_sub_agent(target, text, kind, sender).await,
         }
     }
 

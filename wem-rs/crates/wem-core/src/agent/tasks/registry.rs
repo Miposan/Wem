@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::agent::tools::ToolAppId;
+use wem_protocol::message::{MessageKind, MessageSender};
 
 /// 受管对象所属的域。App 对象使用 ToolAppId；子 Agent 是会话域的一等
 /// 对象；shell 的后台命令和持久进程是执行域内置形态。
@@ -293,7 +294,8 @@ impl TaskGuard {
                 text: notice,
                 // 自发型：受唤醒预算管（定时器等约定型不经过这里）
                 scheduled: false,
-                source: wem_protocol::session::MessageSource::Notice,
+                kind: MessageKind::Notice,
+                sender: MessageSender::new(format!("task:{}", self.id)),
             });
         }
     }
@@ -308,7 +310,8 @@ pub struct Notice {
     pub target_agent_id: Option<String>,
     pub text: String,
     pub scheduled: bool,
-    pub source: wem_protocol::session::MessageSource,
+    pub kind: MessageKind,
+    pub sender: MessageSender,
 }
 
 /// 复制登记行并替换控制面可变字段。Arc 行可能正被快照共享，因此所有

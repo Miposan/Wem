@@ -56,7 +56,7 @@ impl Provider for MockProvider {
     async fn stream_generation(
         &self,
         _system: &str,
-        messages: &[wem_protocol::message::ContextMessage],
+        messages: &[wem_protocol::message::ProviderMessage],
         _tools: &[crate::agent::provider::ToolDef],
     ) -> Result<GenerationEventStream, ProviderError> {
         self.call_log.lock().unwrap().push(messages.len());
@@ -99,7 +99,7 @@ impl Provider for MockProvider {
     async fn complete_generation(
         &self,
         _system: &str,
-        _messages: &[wem_protocol::message::ContextMessage],
+        _messages: &[wem_protocol::message::ProviderMessage],
     ) -> Result<String, ProviderError> {
         // 压缩摘要的 mock 产出
         Ok("(mock compact summary)".to_string())

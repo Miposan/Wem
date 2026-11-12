@@ -2,7 +2,7 @@
 
 一次编码任务走偏时，用户需要的不只是撤回几个文件。模型上下文里可能已经留着失败方案、误判的工具结果和一轮轮追问；如果只把磁盘改回去，模型下一轮仍会沿着旧思路继续。回退要同时处理这两件事：当前对话从哪里重新开始，工作区恢复成什么样子。
 
-Wem 的回退是线性轨迹上的投影操作。事件日志继续追加，旧事实不删除；`Rewound` 事件把当前有效历史折回一个安全边界。这个设计先服务“回到那个点继续聊”，不做多个分支并行和切换。
+Wem 的回退是线性轨迹上的投影操作。消息历史继续追加，旧事实不删除；`Rewound` 事件把当前有效历史折回一个安全边界。这个设计先服务“回到那个点继续聊”，不做多个分支并行和切换。
 
 ## 一、三个层次先分开
 
@@ -34,7 +34,7 @@ sequenceDiagram
     participant TUI as /rewind 选择器
     participant D as daemon
     participant S as Session
-    participant L as AgentEventLog
+    participant L as AgentMessageLog
     participant W as SnapshotStore
 
     U->>TUI: 打开回退点列表
@@ -65,7 +65,7 @@ sequenceDiagram
 
 ## 三、回退点从哪里来
 
-`AgentEventLog` 先重放当前有效历史，只保留用户能理解的边界：
+`AgentMessageLog` 先重放当前有效历史，只保留用户能理解的边界：
 
 | 边界 | 含义 | 适用场景 |
 |---|---|---|
@@ -83,7 +83,7 @@ sequenceDiagram
 回退本身也是一条事实：
 
 ```rust
-HistoryEvent::ConversationRewound {
+HistoryAction::Rewind {
     target_seq,
     snapshot_point,
     reason,
@@ -123,7 +123,7 @@ flowchart TB
 
 ## 五、文件回退与对话回退的配合
 
-文件状态不在对话日志里复制一份。每轮编辑的原文由 `SnapshotStore` 保存，日志里的 `Rewound` 只记录这次使用了哪个快照点。
+文件状态不在消息历史里复制一份。每轮编辑的原文由 `SnapshotStore` 保存，日志里的 `Rewound` 只记录这次使用了哪个快照点。
 
 恢复文件前，内核先把待恢复文件的当前状态另存为一个新快照。因此这次回退自身也可以再撤销；用户尝试另一个方向时不会丢掉刚才的实际状态。
 

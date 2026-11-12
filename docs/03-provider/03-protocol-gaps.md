@@ -37,7 +37,7 @@
 
   `cache_creation` 只有 Anthropic 有；它的 `ephemeral_5m` / `ephemeral_1h` 两档细分本期不单独暴露，加总即可。
 
-- 流向：loop_runner 发的 Usage 事件（wem-protocol 的 event.rs）照 `compact` / `by_source` 的既有先例加两字段（`serde(default)`），旧事件流反序列化不受影响。TUI 状态栏本期最小消费：累计数加上，footer 显示「缓存命中」一行，不做更多。
+- 流向：loop_runner 发的 Usage 事件（wem-protocol 的 event.rs）照 `compact` / `by_kind` 的既有先例加两字段（`serde(default)`），旧事件流反序列化不受影响。TUI 状态栏本期最小消费：累计数加上，footer 显示「缓存命中」一行，不做更多。
 - **calibrate 口径要跟着改**：上下文计量锚点应该对准「模型看到的全量输入」，即 `input + cache_read + cache_creation`。现在的 calibrate 只吃 input_tokens——Anthropic 端 input 不含缓存，锚点会系统性偏小，context% 低估。这是正确性问题，不是可选项。
 
 **验收。** 三家 usage 样例的解析测试（含 OpenAI 子集减法、deepseek 两字段）；旧事件（无新字段）反序列化兼容测试；calibrate 锚点按总输入的测试。

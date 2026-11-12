@@ -11,8 +11,7 @@
 //! - tool_use↔tool_result 配对（Anthropic 端点严格要求 assistant 的每个
 //!   tool_use 在下一条 user 消息里有对应 tool_result，孤儿直接 400）
 
-use wem_protocol::message::{ContentBlock, Message};
-use wem_protocol::session::MessageSource;
+use wem_protocol::message::{ContentBlock, Message, MessageKind};
 
 /// Tool result 截断阈值（**字节**）：随上下文窗口分档（窗口大小的派生函数，
 /// 不暴露配置）。注意单位是字节——早先这里与调用侧的口径都含糊，实际
@@ -33,7 +32,7 @@ pub(crate) fn truncate_tool_results(messages: &mut [Message], max_tokens: u32) {
     let limit = tool_result_limit(max_tokens);
     for v in messages.iter_mut() {
         // 只动 ToolResult 来源（按身份截断，不碰用户消息与其他来源）
-        if v.source != MessageSource::ToolResult {
+        if v.kind != MessageKind::ToolResult {
             continue;
         }
         for block in v.content.iter_mut() {
@@ -76,7 +75,7 @@ pub(crate) fn ensure_tool_pairing(messages: &mut [Message]) {
     // 方向一：孤儿 tool_use
     let mut i = 0;
     while i < messages.len() {
-        if messages[i].source != MessageSource::Assistant {
+        if messages[i].kind != MessageKind::Assistant {
             i += 1;
             continue;
         }
@@ -102,7 +101,7 @@ pub(crate) fn ensure_tool_pairing(messages: &mut [Message]) {
 
     // 方向二：孤儿 tool_result（上一条消息里没有对应 tool_use）
     for i in 0..messages.len() {
-        if messages[i].source != MessageSource::ToolResult {
+        if messages[i].kind != MessageKind::ToolResult {
             continue;
         }
         let available: HashSet<String> = if i == 0 {
@@ -183,31 +182,33 @@ mod tests {
     }
 
     fn tool_use_msg(ids: &[&str]) -> Message {
-        Message {
-            source: MessageSource::Assistant,
-            content: ids
-                .iter()
+        Message::from_parts(
+            wem_protocol::message::MessageSender::new(
+                wem_protocol::message::MessageSender::ASSISTANT,
+            ),
+            MessageKind::Assistant,
+            ids.iter()
                 .map(|id| ContentBlock::ToolUse {
                     id: id.to_string(),
                     name: "x".into(),
                     input: serde_json::json!({}),
                 })
                 .collect(),
-        }
+        )
     }
 
     fn tool_result_msg(ids: &[&str]) -> Message {
-        Message {
-            source: MessageSource::ToolResult,
-            content: ids
-                .iter()
+        Message::from_parts(
+            wem_protocol::message::MessageSender::new(wem_protocol::message::MessageSender::TOOL),
+            MessageKind::ToolResult,
+            ids.iter()
                 .map(|id| ContentBlock::ToolResult {
                     tool_use_id: id.to_string(),
                     content: vec![ContentBlock::Text { text: "ok".into() }],
                     is_error: false,
                 })
                 .collect(),
-        }
+        )
     }
 
     fn tool_use_ids(msg: &Message) -> Vec<&str> {
@@ -231,13 +232,7 @@ mod tests {
     #[test]
     fn tool_use_without_tool_result_message_removed() {
         // 下一条是纯文本 user（无 tool_result）→ 全部 tool_use 是孤儿
-        let mut msgs = vec![
-            tool_use_msg(&["t1"]),
-            Message {
-                source: MessageSource::User,
-                content: vec![ContentBlock::Text { text: "hi".into() }],
-            },
-        ];
+        let mut msgs = vec![tool_use_msg(&["t1"]), Message::user("hi")];
         ensure_tool_pairing(&mut msgs);
         assert!(tool_use_ids(&msgs[0]).is_empty());
     }
@@ -253,9 +248,10 @@ mod tests {
     #[test]
     fn truncate_caps_long_text_and_marks() {
         // 超阈值截断并标注，Image 子块不动；只动 ToolResult 来源（按身份截断）
-        let long_result = Message {
-            source: MessageSource::ToolResult,
-            content: vec![ContentBlock::ToolResult {
+        let long_result = Message::from_parts(
+            wem_protocol::message::MessageSender::new(wem_protocol::message::MessageSender::TOOL),
+            MessageKind::ToolResult,
+            vec![ContentBlock::ToolResult {
                 tool_use_id: "t1".into(),
                 content: vec![
                     ContentBlock::Text {
@@ -267,14 +263,9 @@ mod tests {
                 ],
                 is_error: false,
             }],
-        };
+        );
         // 用户消息带同体量的 ToolResult 块（历史遗留形态）→ 来源不是 ToolResult，不截
-        let user_msg_with_result = Message {
-            source: MessageSource::User,
-            content: vec![ContentBlock::Text {
-                text: "a".repeat(10_000),
-            }],
-        };
+        let user_msg_with_result = Message::user("a".repeat(10_000));
         let mut msgs = vec![long_result, user_msg_with_result];
         truncate_tool_results(&mut msgs, 100_000); // limit = 8_000
         let ContentBlock::ToolResult { content, .. } = &msgs[0].content[0] else {

@@ -3,7 +3,7 @@
 /**
  * 排队等待投递的一条输入。
  */
-export type QueuedInput = { id: string, text: string, 
+export type QueuedInput = { id: string, text: string,
 /**
  * "next_step" 或 "next_turn"
  */

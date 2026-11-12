@@ -9,7 +9,7 @@
 //! 会话自己的事 Session 答（session.rs）；监听循环在 watchers.rs（独立函数）、
 //! 工具回调路由在 control.rs。设计要点：
 //! - 创建写入 agents 当前状态；列表索引行等首条用户消息才物化
-//! - 冷启动：daemon 重启后不预装载任何会话；load_session 按需从事件日志派生
+//! - 冷启动：daemon 重启后不预装载任何会话；load_session 按需从消息历史派生
 //! - 崩溃中断：轮次边界不写日志，按消息序列尾部推断
 
 use std::sync::Arc;
@@ -25,7 +25,6 @@ use wem_protocol::session::{
 
 use super::catalog::SessionCatalog;
 use super::control::SessionControl;
-use super::events::HistoryEvent;
 use super::session::Session;
 use super::session_deps::SessionDeps;
 use super::types::{ReloadSummary, ResolvePermissionError, StartChatError, UpdateContextError};
@@ -187,7 +186,7 @@ impl SessionManager {
 
     /// 新建会话：分配 id，并在 agents 表写 main 当前状态与配置；
     /// 列表索引行等首条用户消息才物化。
-    /// 默认成员：user + 一个主 agent（带能力配置，随事件日志持久化）
+    /// 默认成员：user + 一个主 agent（带能力配置，随消息历史持久化）
     pub fn create_session(&self, config: AgentConfig) -> Result<String, String> {
         let id = uuid::Uuid::new_v4().to_string();
         // 全局助手：归属 NULL（不进项目列表），锚点强制 ~/.wem/workspace
@@ -230,6 +229,8 @@ impl SessionManager {
         let deps = self.deps.runtime_deps(
             event_tx.clone(),
             self.deps.main_persist_fn(main_agent_id.clone(), id.clone()),
+            self.deps
+                .main_input_persist_fn(main_agent_id.clone(), id.clone()),
             execution.clone(),
         );
         let main_runtime = Arc::new(Mutex::new(AgentRuntime::new(
@@ -254,7 +255,7 @@ impl SessionManager {
         self.catalog.insert(id, session);
     }
 
-    /// 惰性装载：DB 有此会话且不在内存 → 重放事件日志恢复 → 驻留。
+    /// 惰性装载：DB 有此会话且不在内存 → 重放消息历史恢复 → 驻留。
     /// 已活跃直接成功；DB 无此会话返回 false。消息投影在主 agent 的
     /// ContextManager 里，要内容走 Session::messages / session_messages
     pub async fn load_session(&self, id: &str) -> bool {
@@ -279,13 +280,13 @@ impl SessionManager {
             return false;
         };
         let conn = crate::repo::init::lock_db(db);
-        // 索引行存在（正常）或有事件日志（孤儿：创建后从未发消息、索引行缺）都
+        // 索引行存在（正常）或有消息历史（孤儿：创建后从未发消息、索引行缺）都
         // 装载；孤儿顺带补物化——重启后的 /resume 从此够得到它
         let indexed = crate::repo::session_repo::exists(&conn, id).unwrap_or(false);
         let main_agent_id = main_agent_key(id);
         let has_config = crate::repo::agent_repo::exists_conn(&conn, &main_agent_id);
         let orphan = !indexed
-            && (has_config || crate::repo::session_repo::has_events(&conn, &main_agent_id));
+            && (has_config || crate::repo::session_repo::has_messages(&conn, &main_agent_id));
         if !indexed && !orphan {
             return false;
         }
@@ -300,7 +301,7 @@ impl SessionManager {
         drop(conn);
         // 恢复 = 从表实例化：当前配置表恢复配置；日志派生失败时拒绝装载，
         // 不把坏流伪装成空会话
-        let history = self.deps.main_agent_event_log(&main_agent_id, id);
+        let history = self.deps.main_agent_message_log(&main_agent_id, id);
         let snapshot_store = crate::agent::sessions::SnapshotStore::new(id);
         let pending_restore = match snapshot_store.pending_restore() {
             Ok(intent) => intent,
@@ -327,10 +328,10 @@ impl SessionManager {
                 return false;
             }
         }
-        let mut viewed = match history.derive_messages() {
+        let mut viewed = match history.effective_messages() {
             Ok(viewed) => viewed,
             Err(error) => {
-                tracing::error!(session = %id, %error, "装载会话：对话日志损坏");
+                tracing::error!(session = %id, %error, "装载会话：消息历史损坏");
                 return false;
             }
         };
@@ -474,7 +475,7 @@ impl SessionManager {
     /// 销毁会话：热会话先关闭入口、取消执行，并等待真实 Run 任务释放读租约；
     /// 取得生命周期写租约后才提交“删 DB + 删内存 + 删数据目录”。冷会话没有
     /// 运行期对象可等待，直接在同一装载门内删除持久事实。
-    /// 子 agent 的对话记录（agent_event_logs 里键 = agent_id 的行）一并删——
+    /// 子 agent 的对话记录（agent_messages 里键 = agent_id 的行）一并删——
     /// 它们只被成员表引用，会话亡了就是无主数据。
     pub async fn destroy_session(&self, id: &str) -> bool {
         let ticket = self.begin_load(id);
@@ -587,8 +588,8 @@ impl SessionManager {
         let conn = crate::repo::init::lock_db(db);
         let indexed = crate::repo::session_repo::exists(&conn, id).unwrap_or(false);
         let has_main = crate::repo::agent_repo::exists_conn(&conn, &main_agent_id);
-        let has_events = crate::repo::session_repo::has_events(&conn, &main_agent_id);
-        if !indexed && !has_main && !has_events && !has_agents && !has_background {
+        let has_messages = crate::repo::session_repo::has_messages(&conn, &main_agent_id);
+        if !indexed && !has_main && !has_messages && !has_agents && !has_background {
             return false;
         }
         if let Err(error) = crate::repo::session_repo::delete_session_facts(&conn, id, &agent_ids) {
@@ -684,13 +685,10 @@ impl SessionManager {
     ) -> Result<Vec<wem_protocol::message::Message>, String> {
         Ok(self
             .deps
-            .agent_event_log(agent_id)
+            .agent_message_log(agent_id)
             .tail(n)?
             .into_iter()
-            .filter_map(|e| match e {
-                HistoryEvent::MessageAppended { message, .. } => Some(message),
-                _ => None,
-            })
+            .filter(|message| message.kind.is_context_visible())
             .collect())
     }
     // ─── 对外服务窗口（RPC / 直连的会话级入口，一行转发壳）──
@@ -918,7 +916,7 @@ impl SessionManager {
             .await
     }
 
-    /// 冷卸载：只移除内存里的 Session，事件日志、成员登记和任务事实保留在持久层。
+    /// 冷卸载：只移除内存里的 Session，消息历史、成员登记和任务事实保留在持久层。
     /// 有活跃 Run、排队输入、等待确认或运行中的后台任务时拒绝卸载。
     pub async fn unload_session(&self, id: &str) -> bool {
         let ticket = self.begin_load(id);
@@ -1266,8 +1264,6 @@ mod tests {
 
     #[tokio::test]
     async fn task_notice_is_consumed_only_by_owning_session() {
-        use wem_protocol::session::MessageSource;
-
         let mgr = SessionManager::new();
         let first = mgr
             .create_session(AgentConfig::default())
@@ -1290,7 +1286,8 @@ mod tests {
                 target_agent_id: None,
                 text: "first finished".into(),
                 scheduled: false,
-                source: MessageSource::Notice,
+                kind: wem_protocol::message::MessageKind::Notice,
+                sender: wem_protocol::message::MessageSender::new("task:test"),
             });
 
         let event = tokio::time::timeout(std::time::Duration::from_secs(2), first_events.recv())
@@ -1376,12 +1373,10 @@ mod tests {
             .create_session(AgentConfig::default())
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
-        let log = session.agent_event_log();
-        log.append(&HistoryEvent::message(
-            wem_protocol::message::Message::user("hello"),
-        ))
-        .unwrap();
-        log.append(&HistoryEvent::RunEnded {
+        let log = session.agent_message_log();
+        log.append(&wem_protocol::message::Message::user("hello"))
+            .unwrap();
+        log.write(&crate::agent::sessions::history::HistoryWrite::RunEnded {
             run: wem_protocol::session::RunEnded {
                 outcome: wem_protocol::session::RunOutcome::Failed,
                 error: Some("boom".into()),
@@ -1434,14 +1429,10 @@ mod tests {
             .create_session(AgentConfig::default())
             .expect("create session");
         let session = mgr.get_session(&id).unwrap();
-        let history = session.agent_event_log();
+        let history = session.agent_message_log();
 
-        history.append(&HistoryEvent::message(
-            wem_protocol::message::Message::user("帮我改文件"),
-        ))?;
-        history.append(&HistoryEvent::message(
-            wem_protocol::message::Message::assistant("已经改完"),
-        ))?;
+        history.append(&wem_protocol::message::Message::user("帮我改文件"))?;
+        history.append(&wem_protocol::message::Message::assistant("已经改完"))?;
 
         let dir = std::env::temp_dir().join(format!("wem_rewind_bind_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1466,7 +1457,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
-        let effective = history.derive_messages()?;
+        let effective = history.effective_messages()?;
         let texts: Vec<&str> = effective.iter().filter_map(|m| m.text_content()).collect();
         assert!(
             texts.iter().any(|text| text.contains("帮我改文件")),
@@ -1550,7 +1541,7 @@ mod tests {
             .unwrap();
 
         let session = mgr.get_session(&id).unwrap();
-        assert!(session.agent_event_log().tail(10).unwrap().is_empty());
+        assert!(session.agent_message_log().tail(10).unwrap().is_empty());
         let config = crate::repo::agent_repo::get_config(&db, &main_agent_key(&id)).unwrap();
         assert_eq!(config.thinking.as_deref(), Some("high"));
     }

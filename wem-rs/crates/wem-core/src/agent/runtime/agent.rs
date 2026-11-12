@@ -22,10 +22,10 @@ use crate::agent::context::ContextManager;
 use crate::agent::hooks::HookEngine;
 use crate::agent::permission::PermissionEngine;
 use crate::agent::provider::ModelRegistry;
-use crate::agent::runtime::loop_runner::{AgentLoop, PersistFn};
+use crate::agent::runtime::loop_runner::{AgentLoop, InputPersistFn, PersistFn};
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::runtime::stream::AgentEventStream;
-use crate::agent::sessions::events::HistoryEvent;
+use crate::agent::sessions::input_commands::InputCommand;
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::AppRegistry;
 use wem_protocol::context::ContextPolicy;
@@ -61,7 +61,7 @@ pub struct PendingQuestion {
 pub struct PendingMessage {
     /// 入队账（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
     pub id: String,
-    /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入事件日志）
+    /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
     pub message: wem_protocol::message::Message,
     /// 最早什么时候能投递
     pub timing: DeliveryTiming,
@@ -69,7 +69,7 @@ pub struct PendingMessage {
 
 /// 一次投递请求：要投的消息 + 它的投递参数
 pub struct Delivery {
-    /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入事件日志）
+    /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
     pub message: wem_protocol::message::Message,
     /// 投递档位：并入当前轮 / 等本轮结束
     pub mode: wem_protocol::session::DeliveryMode,
@@ -124,8 +124,10 @@ pub struct RuntimeDeps {
     pub stats: Arc<AgentStats>,
     /// 事件通道（主 agent 用会话的，子 agent 用自己新建的）
     pub event_tx: AgentEventStream,
-    /// 对话日志回调（主/子都写自己的 agent_event_logs）
+    /// 消息历史回调（主/子都写自己的 agent_messages）
     pub persist_fn: PersistFn,
+    /// 待处理输入队列回调；不进入对话历史。
+    pub input_persist_fn: InputPersistFn,
 }
 
 /// 实际执行或持久维护操作的会话读租约，同时计入会话的 active work。
@@ -281,7 +283,7 @@ pub struct AgentRuntime {
     recent_request_ids: VecDeque<String>,
     /// 执行代数：每次「起一轮执行」加一。迟到的收尾（上一轮的执行结束
     /// 回调）只清自己那代的状态——不加区分会盖掉新一轮刚置的 Running，
-    /// busy 门失效、两轮执行并发写同一份事件日志
+    /// busy 门失效、两轮执行并发写同一份消息历史
     pub run_generation: u64,
 }
 
@@ -394,6 +396,7 @@ impl AgentRuntime {
             rt.deps.event_tx.clone(),
             rt.cancel.clone(),
             rt.deps.persist_fn.clone(),
+            rt.deps.input_persist_fn.clone(),
             rt.context_manager.clone(),
             rt.permission.clone(),
             rt.deps.hooks.clone(),
@@ -437,7 +440,7 @@ impl AgentRuntime {
         let text = message.text_content().unwrap_or_default().to_string();
         let (start, position) = {
             let mut rt = runtime.lock().await;
-            (rt.deps.persist_fn)(HistoryEvent::InputEnqueued {
+            (rt.deps.input_persist_fn)(InputCommand::Enqueue {
                 id: id.clone(),
                 delivery: mode,
                 message: message.clone(),

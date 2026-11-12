@@ -1,11 +1,10 @@
 //! ContextWindow — 当前 Agent 的内存工作视图。
 //!
-//! 历史事实在 AgentEventLog；这里只保存恢复/追加/折叠后的有效消息。窗口
+//! 历史事实在 AgentMessageLog；这里只保存恢复/追加/折叠后的有效消息。窗口
 //! 是 ContextManager 的治理对象，不直接暴露可变 Vec，避免调用方绕过折叠
 //! 和恢复规则。
 
-use wem_protocol::message::Message;
-use wem_protocol::session::MessageSource;
+use wem_protocol::message::{Message, MessageKind};
 
 use super::compact::CompactOutcome;
 
@@ -54,21 +53,21 @@ impl ContextWindow {
             .unwrap_or_default()
             .to_vec();
         let tail_start = outcome.base_len.saturating_sub(outcome.retained_tail.len());
-        let tail_sources: Vec<MessageSource> = self
+        let tail_kinds: Vec<MessageKind> = self
             .messages
             .get(tail_start..outcome.base_len)
             .unwrap_or_default()
             .iter()
-            .map(|message| message.source)
+            .map(|message| message.kind)
             .collect();
 
         let mut next = Vec::with_capacity(outcome.retained_tail.len() + appended.len() + 1);
         let mut summary = outcome.summary.clone();
-        summary.source = MessageSource::Compact;
+        summary.kind = MessageKind::Compact;
         next.push(summary);
-        for (message, source) in outcome.retained_tail.iter().zip(tail_sources) {
+        for (message, kind) in outcome.retained_tail.iter().zip(tail_kinds) {
             let mut message = message.clone();
-            message.source = source;
+            message.kind = kind;
             next.push(message);
         }
         next.extend(appended);

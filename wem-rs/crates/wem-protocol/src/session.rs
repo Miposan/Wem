@@ -513,51 +513,6 @@ pub struct UserContext {
     pub ide_context: Option<String>,
 }
 
-/// 消息进入上下文的来源（账本标注：SessionEvent::Message 落流时随事件持久，
-/// 重放不丢）。回答「内容从哪来」——投递方式（排队/直发）是队列事件的维度，
-/// 不进来源标记。Option::None 表示 assistant 消息（模型产出，非输入，role 已表达）。
-/// Compact 值只用于派生 boundary 摘要（管理器生成、重放恢复），外部输入无此来源
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum MessageSource {
-    /// 用户输入（含排队 steer/followUp 投递后并入的——来源是用户说的话）
-    User,
-    /// 模型自己的产出（助手回复、工具调用）
-    Assistant,
-    /// 工具执行结果（含子 agent 交回，将来同形态）
-    ToolResult,
-    /// 环境更新注入（不落流，注入区合成；此值仅组装视图内使用）
-    Environment,
-    /// hook 注入的上下文（不落流）
-    Hook,
-    /// 压缩摘要（派生 boundary 时的头部消息）
-    Compact,
-    /// 子 agent 的汇报与落定通知（进主 agent 上下文）
-    SubAgent,
-    /// 系统通知（维护提示等非对话方来源）
-    System,
-    /// 异步通知（任务完成、定时器触发、工具执行中的 notify）——
-    /// 进模型上下文，分账里通知开销单独可见
-    Notice,
-}
-
-impl std::fmt::Display for MessageSource {
-    /// 与 serde 序列化同名（snake_case）——UI 显示与线上协议一致
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::User => "user",
-            Self::Assistant => "assistant",
-            Self::ToolResult => "tool_result",
-            Self::Environment => "environment",
-            Self::Hook => "hook",
-            Self::Compact => "compact",
-            Self::SubAgent => "sub_agent",
-            Self::System => "system",
-            Self::Notice => "notice",
-        })
-    }
-}
-
 /// 消息投递模式（忙时生效；会话空闲时两种都直接开工）。
 /// 语义：两档投递时机
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, TS)]

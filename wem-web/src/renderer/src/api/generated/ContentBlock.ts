@@ -7,12 +7,12 @@ import type { JsonValue } from "./serde_json/JsonValue";
  * Thinking 只出现在 Assistant 消息里（模型回答前的思考链），
  * 回传规矩见文件头「思考链回传规矩」；Image 的投影规矩见文件头「多模态规矩」。
  */
-export type ContentBlock = { "type": "text", text: string, } | { "type": "thinking", text: string, 
+export type ContentBlock = { "type": "text", text: string, } | { "type": "thinking", text: string,
 /**
  * Anthropic 系端点的思考签名：收到时随流捕获、原样落盘，回传时随块
  * 带回（见文件头「思考链回传规矩」）；其他协议恒 None
  */
-signature: string | null, } | { "type": "tool_use", id: string, name: string, input: JsonValue, } | { "type": "tool_result", tool_use_id: string, 
+signature: string | null, } | { "type": "tool_use", id: string, name: string, input: JsonValue, } | { "type": "tool_result", tool_use_id: string,
 /**
  * 结果块列表（合法子块：Text / Image，与 Anthropic tool_result.content 同构）
  */

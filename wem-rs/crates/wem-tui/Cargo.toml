@@ -28,6 +28,9 @@ async-trait = "0.1"
 # 稳定 ID 生成（block/doc 主键）
 uuid = { version = "1", features = ["v7"] }
 
+# 消息时间戳按本地时区展示
+chrono = "0.4"
+
 # CLI TUI
 ratatui = "0.30"
 crossterm = "0.29"

@@ -222,6 +222,7 @@ impl App {
                 });
             }
             "/stats" => self.request_stats(),
+            "/context" => self.request_context(),
             "/status" => {
                 // 会话状态汇总（数据全在 env：模型/上下文/token/git，纯同步展示）
                 let ctx = if self.env.context_max > 0 {
@@ -242,19 +243,13 @@ impl App {
                 };
                 let branch = self.env.git_branch.clone().unwrap_or_else(|| "-".into());
                 // 按来源分账：「上下文被什么吃掉了」（降序，占比 ≥1% 才显示）
-                let breakdown = if self.env.by_source.is_empty() {
+                let breakdown = if self.env.by_kind.is_empty() {
                     String::new()
                 } else {
-                    let total = self
-                        .env
-                        .by_source
-                        .iter()
-                        .map(|(_, v)| v)
-                        .sum::<u32>()
-                        .max(1);
+                    let total = self.env.by_kind.iter().map(|(_, v)| v).sum::<u32>().max(1);
                     let parts: Vec<String> = self
                         .env
-                        .by_source
+                        .by_kind
                         .iter()
                         .filter(|(_, v)| *v * 100 / total >= 1)
                         .map(|(s, v)| format!("{} {}", s, v))

@@ -663,6 +663,20 @@ impl DaemonApi for AgentClient {
         serde_json::from_value(r).map_err(|e| e.to_string())
     }
 
+    async fn context_inspection(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+    ) -> Result<wem_protocol::context::ContextInspection, String> {
+        let r = self
+            .rpc::<Value>(
+                wem_protocol::rpc::methods::AGENT_CONTEXT,
+                json!({ "session_id": session_id, "agent_id": agent_id }),
+            )
+            .await?;
+        serde_json::from_value(r).map_err(|e| e.to_string())
+    }
+
     async fn unload_session(&self, session_id: &str) -> Result<bool, String> {
         let r = self
             .rpc::<Value>(

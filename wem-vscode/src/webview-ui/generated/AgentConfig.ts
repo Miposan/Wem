@@ -4,26 +4,26 @@ import type { ContextPolicy } from "./ContextPolicy";
 /**
  * Agent 配置（描述「干活的人」的能力：模型/工具/工作目录）
  */
-export type AgentConfig = { model: string, temperature: number, allowed_tools: Array<string>, system_prompt_override: string | null, working_dir: string, 
+export type AgentConfig = { model: string, temperature: number, allowed_tools: Array<string>, system_prompt_override: string | null, working_dir: string,
 /**
  * 上下文策略（None = 用全局默认）
  */
-context_policy: ContextPolicy | null, 
+context_policy: ContextPolicy | null,
 /**
  * 全局助手会话（桌面端 ✦ 入口）：workspace 归 NULL、working_dir 落
  * ~/.wem/workspace。随 agent_joined 事件持久化，resume 自动恢复。
  */
-is_global: boolean, 
+is_global: boolean,
 /**
  * 会话级思考档位（三级配置最细一级：会话 > provider > 全局）。
  * "off"/"low"/"medium"/"high"；None = 沿用 ProviderConfig 的端点默认值。
  * 随 agent_joined 事件持久化（会话恢复不掉档）。
  */
-thinking: string | null, 
+thinking: string | null,
 /**
  * 容灾备选模型（主模型重试耗尽后切它重试一次；取消会话级创建设置）
  */
-fallback_model: string | null, 
+fallback_model: string | null,
 /**
  * 会话 token 预算（input+output 累计；超限暂停本轮）
  */

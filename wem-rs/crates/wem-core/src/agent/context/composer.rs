@@ -4,8 +4,7 @@
 //! 说明书加载和压缩兜底留在 pipeline；本模块只负责出口验证、角色投影和
 //! 组装产物构造，便于用同样输入做确定性测试。
 
-use wem_protocol::message::{ContextMessage, Message, Role};
-use wem_protocol::session::MessageSource;
+use wem_protocol::message::{Message, MessageKind, ProviderMessage, Role};
 
 use super::{AssembledContext, estimate_tokens};
 use crate::agent::tools::AgentToolSet;
@@ -43,13 +42,12 @@ pub(crate) fn compose(input: CompositionInput) -> CompositionOutput {
     }
 }
 
-fn project(message: &Message) -> ContextMessage {
-    let role = match message.source {
-        MessageSource::Assistant => Role::Assistant,
-        MessageSource::System => Role::System,
+fn project(message: &Message) -> ProviderMessage {
+    let role = match message.kind {
+        MessageKind::Assistant => Role::Assistant,
         _ => Role::User,
     };
-    ContextMessage {
+    ProviderMessage {
         role,
         content: message.content.clone(),
     }
@@ -68,10 +66,7 @@ mod tests {
             &[],
         );
         let text = "1234567890".to_string();
-        let assistant = Message {
-            source: MessageSource::Assistant,
-            content: vec![wem_protocol::message::ContentBlock::Text { text: text.clone() }],
-        };
+        let assistant = Message::assistant(text.clone());
         let output = compose(CompositionInput {
             messages: vec![Message::user(text.clone()), assistant],
             system: text.clone(),

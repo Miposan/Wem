@@ -1,108 +1,129 @@
-# 内部消息与上下文消息
+# 消息模型
 
-## 两种消息
+Agent 的内部内容记录只有一种：`Message`。清空、回退和运行结束属于辅助历史索引，不是内容消息。
 
-同一段对话，在两个地方以两种样子出现：**存的时候**和**发给模型的时候**。
-
-存的那一份要记清「这句话是谁说的」——用户说的、模型回的、工具跑的、子 agent 交回的，来源不同，管理方式也不同（谁能被截断、预算不够时先砍谁）。发出去的那一份恰恰相反：模型接口只认固定几个角色（`system` / `user` / `assistant`），根本不在乎这句话内部是哪个来源产生的。两种需求冲突，所以有两个结构体：
-
-- **`Message`**（内部消息）：事件日志和 `ContextWindow` 里的元素。来源记得细——谁说的、进不进历史、能不能被截断，都由它决定。
-- **`ContextMessage`**（上下文消息）：真要发给模型的那一条，角色已定、来源已剥。
-
-从前者到后者的翻译叫**投影**，见下面「投影」一节。
-
-## 两种消息的结构体
+## 一条 Message
 
 ```rust
-/// 一条消息：来源 + 内容块。事件日志和 ContextWindow 里的元素
 pub struct Message {
-    pub source: MessageSource,       // 这段内容从哪来（取值见下面的来源表）
-    pub content: Vec<ContentBlock>,  // 这一段由哪些块组成
-}
-
-/// 上下文里的元素：要发给模型的那一条。角色已定、来源已剥
-pub struct ContextMessage {
-    pub role: Role,                  // 以谁的身份发：user / assistant / system
-    pub content: Vec<ContentBlock>,  // 同一组块，一字不动
-}
-
-/// 内容块：一段内容的最小单位
-pub enum ContentBlock {
-    Text { text: String },           // 正文
-    Thinking {                       // 模型的思考过程
-        text: String,
-        signature: Option<String>,   // Anthropic 系端点的思考签名：随流捕获、原样回传（其他协议恒 None）
-    },
-    ToolUse {                        // 模型要调一个工具
-        id: String,                  // 这次调用的编号，工具结果靠它配回来
-        name: String,
-        input: serde_json::Value,
-    },
-    ToolResult {                     // 一次工具调用的结果
-        tool_use_id: String,         // 指回发起它的那次调用
-        content: Vec<ContentBlock>,  // 结果本身也是块；合法子块只有 Text 和 Image
-        is_error: bool,              // 这次调用是否以失败结束
-    },
-    Image { path: String },          // 一张图，只存文件路径；真要发出去时才读文件编码
+    pub sender: MessageSender,
+    pub kind: MessageKind,
+    pub content: Vec<ContentBlock>,
+    pub created_at_ms: i64,
 }
 ```
 
-（两个结构体与内容块在 `wem-protocol/src/message.rs`；来源枚举 `MessageSource` 在同 crate 的 `session.rs`。）
+`sender` 回答“谁发的”。它是开放字符串，App、工具、子 Agent 和插件可以定义自己的命名空间。`kind` 回答“这条消息在上下文里是什么”，它保持封闭，因为 Provider 投影和恢复逻辑只理解有限几种语义。
 
-一条消息可以混装多种块：模型的一次回复通常是「一段思考 + 一段正文 + 若干个工具调用」装在一条消息里。
+```rust
+pub enum MessageKind {
+    User,
+    Assistant,
+    ToolResult,
+    Environment,
+    Hook,
+    Compact,
+    SubAgent,
+    Notice,
+}
+```
 
-两个字段回答两个不同的问题：
+`created_at_ms` 是 UTC Unix 毫秒。时间属于消息本身，不依赖数据库行；消息进入内存窗口、输入队列或未来 App 通道后仍可排序和筛选。
 
-- **来源**回答「这段内容从哪来」——它是内容自身的属性。工具跑出来的结果，这个事实永远不变；
-- **角色**回答「以谁的身份发」——它是模型接口规定的，跟内容本身没关系。
+## 内容块
 
-来源是 `Message` 的核心数据：**谁产生、进不进历史、投影成什么角色、预算不够时先砍谁**，都由它决定。
+```rust
+pub enum ContentBlock {
+    Text {
+        text: String,
+    },
+    Thinking {
+        text: String,
+        signature: Option<String>,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        content: Vec<ContentBlock>,
+        is_error: bool,
+    },
+    Image {
+        path: String,
+    },
+}
+```
 
-| 来源            | 谁产生                                                   | 进历史               | 预算不够时先砍谁       |
-| --------------- | -------------------------------------------------------- | -------------------- | ---------------------- |
-| `User`        | 用户（含排队并入的）                                     | 是                   | 永不砍                 |
-| `Assistant`   | 模型                                                     | 是                   | ——（它本身就是对话） |
-| `ToolResult`  | 工具执行链                                               | 是                   | 可截断、可再压缩       |
-| `SubAgent`    | 子 agent 落定时                                          | 是                   | 可再压缩               |
-| `Compact`     | 上下文管理器                                             | 是（派生历史的头部） | 最底（再压缩的原料）   |
-| `Notice`      | 任务登记表（任务完成、定时器触发）                       | 是                   | 可压缩                 |
-| `Environment` | 组装时现场采集                                           | 否                   | 先砍（旧值过期无害）   |
-| `Hook`        | 保留：暂无写入点（当前 hook 回灌并入用户消息与工具结果） | 否                   | 按注入方声明           |
-| `System`      | 保留：非对话方来源，暂无写入点                           | 否                   | 不动                   |
+一条消息可以混合多种块。模型的一次回复通常是“思考 + 正文 + 若干工具调用”；同一轮的工具结果合并进一条 `ToolResult` 消息。
 
-还有两样不走消息这条路：**系统提示和工具说明**。它们是提示词里基本不变的部分，组装时直接拼进 system 段——不参与来源分账、不进消息列表、也不落盘。
+## 进入模型前的投影
 
-两条规则：
+`ProviderMessage` 只存在于 Provider 边界：
 
-**一、进不进历史由来源决定。** 同一条通知，忙的时候先排队、空闲时立刻注入，这是投递时机的差别；两条路最终都进历史。判定一个来源进不进历史，只看一条：**它是不是这段对话发生过的事**。用户说的、模型回的、工具跑的、子 agent 报的，是；环境快照、hook 塞进来的指令、检索到的资料，不是。
+```rust
+pub struct ProviderMessage {
+    pub role: Role,
+    pub content: Vec<ContentBlock>,
+}
+```
 
-**二、每个来源都要有写入点。** 声明了来源却没有任何一处产生它，就是空声明——要么接上线，要么在表里明确标成保留。
+投影规则固定：
 
-## 投影：两种消息之间的翻译
+| `MessageKind` | Provider role |
+|---|---|
+| `assistant` | `assistant` |
+| 其余上下文消息 | `user` |
 
-从 `Message` 到 `ContextMessage` 的转换叫**投影**。来源到角色是一张固定的表：
+系统提示不属于 Message，也不参与这条投影。它由 `AssembledContext.system` 单独保存，再交给 Provider。
 
-| 来源                                                                               | 投影成什么角色 |
-| ---------------------------------------------------------------------------------- | -------------- |
-| `Assistant`（模型回复）                                                          | assistant      |
-| `System`（保留，暂无写入点）                                                     | system         |
-| 其余全部（用户输入、工具结果、子 agent 交回、压缩摘要、通知、环境更新、hook 注入） | user           |
+## 历史操作
 
-规律很简单：**模型自己的产出投成 assistant，其余一律 user**。因为能出现在历史中间的只有 user 和 assistant 两个位置——工具结果按 Anthropic 的规矩要挂在 user 上，中途插进来的环境、hook、通知同理，它们没有别的身份可用。
+清空、回退和运行结束保存在辅助历史索引中，不属于 `MessageKind`：
 
-投影在上下文管理器的出口做，每走一步（每次向模型提问之前）跑一次。
+```rust
+pub enum HistoryAction {
+    Compact {
+        summary_seq: i64,
+        base_len: usize,
+        retained_tail: Vec<Message>,
+    },
+    Clear,
+    Rewind {
+        target_seq: i64,
+        snapshot_point: Option<String>,
+        reason: String,
+    },
+    RunEnded {
+        run: RunEnded,
+    },
+}
+```
 
-## 消息的旅程
+`Compact` 的摘要本身仍是一条 `Message`；压缩边界和保留尾部属于 `HistoryAction`。Message 列表保存内容，历史操作只改变读取这份列表的方式。
 
-**产生。** 每条消息都有一个产生者，产生者按自己的来源标记它，然后走两条路之一：
+## 发送者扩展
 
-- **写入事件日志**——成为持久事实：用户输入、模型回复、工具结果、子 agent 交回、压缩摘要、通知；
-- **只进本次候选消息**——现场那一路：环境更新（hook 注入与记忆检索尚未接线）。
+标准发送者：
 
-**进入组装。** 事件日志按这个 agent 的视角重放出 `ContextWindow`；现场消息在 Step 组装时追加到候选消息末尾。凡是要发给模型的材料都在这里汇齐，出口只有 Composer 的投影一个。现场消息不落盘，下一步重新采集。
+```text
+user
+assistant
+system
+tool
+environment
+hook
+```
 
-**投影。** 每走一步：先过出口质检（截断超长的工具结果、保证工具调用与结果配对），再把窗口里的消息翻译成 `ContextMessage`——按来源查表定角色，剥掉来源。产物就是这次发给模型的那一段。
+扩展发送者使用带前缀的 id：
 
-**消费。** 上下文管理器是消息通向模型的唯一出口。它收集、按来源分层、按预算裁剪、翻译，输出最终要发出去的那一串。
+```text
+app:shell
+tool:mcp/github
+agent:sub-123
+plugin:review
+```
 
-**工具声明与消息的区别**：工具声明是模型按 schema 解析的结构化数据，没有来源也没有内容块，所以它不算消息；「这些工具怎么用」那段自然语言（工具说明）同样不算消息——它拼进 system 段，不参与来源分账。
+Provider 不读取 `sender` 决定角色，只看 `kind`。这样工具和 App 可以增加发送者，不会破坏 Anthropic、Chat 和 Responses 的消息约束；客户端仍可以根据 `sender` 分类显示、筛选和统计。

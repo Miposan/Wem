@@ -1,0 +1,144 @@
+# 对话历史（AgentMessageLog）
+
+`AgentMessageLog` 是一个 Agent 的有序消息历史。主 Agent 和每个子 Agent 各有一份，键都是 `agent_id`。消息列表只保存实际内容；清空、回退和运行结束作为辅助历史操作单独保存。
+
+## Message
+
+```rust
+pub struct Message {
+    pub sender: MessageSender,
+    pub kind: MessageKind,
+    pub content: Vec<ContentBlock>,
+    pub created_at_ms: i64,
+}
+```
+
+`sender` 表示谁发出了这条消息。标准发送者是 `user`、`assistant`、`system`、`tool`、`environment` 和 `hook`；App、工具、子 Agent 和插件可以传自定义 id，例如 `app:shell`、`tool:mcp/github`、`agent:sub-123`。
+
+`kind` 表示消息在上下文里的语义。它必须是有限集合，因为 Provider 角色、压缩、清空和回退都依赖它：
+
+| `kind` | 作用 |
+|---|---|
+| `user` | 用户输入 |
+| `assistant` | 模型正文、思考和工具调用 |
+| `tool_result` | 工具执行结果 |
+| `environment` | 本次组装使用的环境信息 |
+| `hook` | Hook 注入 |
+| `sub_agent` | 子 Agent 汇报 |
+| `notice` | 系统、任务或 App 的通知 |
+| `compact` | 压缩后生成的摘要消息 |
+
+系统提示和工具声明不是消息。它们属于 Provider 组装输入，继续放在 `AssembledContext.system` 和工具集合中。
+
+`created_at_ms` 是 UTC Unix 毫秒。消息离开数据库后仍然保留时间，因此内存窗口、输入队列、App 通道和未来检索都可以按同一时间轴处理。数据库同步保存该字段并建立时间索引。
+
+## 历史操作
+
+清空、回退、压缩边界和运行结束不是 Message。它们保存在辅助历史操作表中：
+
+```rust
+pub enum HistoryAction {
+    Compact {
+        summary_seq: i64,
+        base_len: usize,
+        retained_tail: Vec<Message>,
+    },
+    Clear,
+    Rewind {
+        target_seq: i64,
+        snapshot_point: Option<String>,
+        reason: String,
+    },
+    RunEnded {
+        run: RunEnded,
+    },
+}
+```
+
+`Compact` 的摘要内容本身仍写入 `agent_messages`，操作只记录压缩边界和保留尾部。回退只改变有效视图，不制造一条“回退消息”。
+
+## 消息列表和索引
+
+历史的事实来源只有一份 `Vec<Message>`。`MessageIndex` 是从它派生的辅助对象：
+
+```rust
+pub struct MessageIndex {
+    pub message_count: usize,
+    pub context_message_count: usize,
+    pub by_kind: BTreeMap<MessageKind, usize>,
+    pub by_sender: BTreeMap<String, usize>,
+}
+```
+
+索引可以随时从消息列表重建，不能保存独立的消息正文。它负责快速分类和统计；筛选正文仍以消息列表为准。
+
+历史操作不属于索引，而是与消息列表并列读取，按 `at_seq` 和操作顺序参与投影。
+
+```mermaid
+flowchart LR
+    append["追加 Message"] --> log["AgentMessageLog<br/>唯一事实"]
+    log --> index["MessageIndex<br/>可重建"]
+    log --> context["ContextWindow<br/>当前有效视图"]
+    log --> history["界面历史<br/>原文和边界"]
+    index --> stats["分类与统计"]
+```
+
+## 存储
+
+每个 Agent 的消息保存在 `agent_messages`：
+
+```sql
+CREATE TABLE agent_messages (
+    agent_id     TEXT NOT NULL,
+    seq          INTEGER NOT NULL,
+    type         TEXT NOT NULL,
+    payload      TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (agent_id, seq)
+);
+```
+
+`seq` 是 Agent 内单调顺序，也是回退目标。`created_at_ms` 用于时间范围筛选，并建立 `(agent_id, created_at_ms)` 索引。
+
+历史操作保存在 `agent_history_ops`：
+
+```sql
+CREATE TABLE agent_history_ops (
+    agent_id      TEXT NOT NULL,
+    seq           INTEGER NOT NULL,
+    at_seq        INTEGER NOT NULL,
+    type          TEXT NOT NULL,
+    payload       TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (agent_id, seq)
+);
+```
+
+`at_seq` 表示操作发生在哪条消息之后，`seq` 只用于同一位置的多个操作排序。消息与操作在同一事务中提交。
+
+旧库的 `agent_event_logs` 会在启动时迁移；旧消息转成 `Message`，旧压缩、清空、回退和运行结束转成 `HistoryAction`。
+
+## 读写边界
+
+写入历史只有一条路径：
+
+```rust
+impl AgentMessageLog {
+    pub fn append(&self, message: &Message) -> Result<i64, String>;
+    pub fn write(&self, write: &HistoryWrite) -> Result<(), String>;
+}
+```
+
+读取有三个入口：
+
+- `display_messages()`：当前展示消息，应用清空和回退，不折叠压缩；
+- `effective_messages()`：模型上下文视图，应用压缩、清空和回退；
+- `messages_between(start_ms, end_ms)`：按 UTC Unix 毫秒范围筛选。
+
+待处理输入不属于历史。入队和销账通过 `InputCommand` 写入 `agent_inputs`；输入真正被消费时，才把对应 `Message` 追加到 `agent_messages`。
+
+## 生命周期
+
+主 Agent 的消息历史随 Session 销毁。子 Agent 休眠不会删除历史；重新唤醒时从消息列表重建运行时。释放后的子 Agent 历史保留到 Session 销毁，用于归档查看。

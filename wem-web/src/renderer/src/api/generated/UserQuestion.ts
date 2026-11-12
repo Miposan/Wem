@@ -5,27 +5,27 @@ import type { QuestionOption } from "./QuestionOption";
  * 结构化提问的一问（ask_user）：客户端浮层呈现。答案按 id 映射回——
  * 稳定 id 让跳题 / 部分回答不错位（对标 Codex / DeepSeek）
  */
-export type UserQuestion = { 
+export type UserQuestion = {
 /**
  * 稳定标识（snake_case；答案按它映射回问题）
  */
-id: string, 
+id: string,
 /**
  * 短标题（浮层行首标签，≤12 字，如「范围」）
  */
-header: string, 
+header: string,
 /**
  * 完整问题文字
  */
-question: string, 
+question: string,
 /**
  * 辅助文本（随问题渲染，不进选项标签；可空）
  */
-detail: string | null, 
+detail: string | null,
 /**
  * 2-4 个选项（**不含「其它」**——客户端自动追加一个自由文本项）
  */
-options: Array<QuestionOption>, 
+options: Array<QuestionOption>,
 /**
  * 是否允许多选（缺省单选）
  */

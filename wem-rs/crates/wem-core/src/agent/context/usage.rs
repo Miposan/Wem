@@ -4,8 +4,7 @@
 //! input_tokens 时对账校准，快照是 context% 显示的唯一真数。
 
 use wem_protocol::context::CompactStatus;
-use wem_protocol::message::{ContentBlock, Message};
-use wem_protocol::session::MessageSource;
+use wem_protocol::message::{ContentBlock, Message, MessageKind};
 
 /// 单张图片的 token 粗估值（预算预判用；Anthropic (宽×高)/750、OpenAI 512px
 /// tile 制，典型截图 1000+ token）
@@ -23,7 +22,7 @@ pub struct UsageSnapshot {
     /// 后台压缩状态（状态栏轻量标记）
     pub compact: CompactStatus,
     /// 按来源分账（降序；「上下文被什么吃掉了」）
-    pub by_source: Vec<(MessageSource, u32)>,
+    pub by_kind: Vec<(MessageKind, u32)>,
 }
 
 impl UsageSnapshot {
@@ -41,7 +40,7 @@ pub(crate) struct UsageState {
     /// 最近一轮估算值（calibrate 之间的增量跟踪）
     last_estimated: u32,
     /// 按来源的分账（reestimate 时更新，降序；snapshot 携带）
-    by_source: Vec<(MessageSource, u32)>,
+    by_kind: Vec<(MessageKind, u32)>,
 }
 
 impl UsageState {
@@ -73,7 +72,7 @@ impl UsageState {
             max,
             remaining: max.saturating_sub(used),
             compact,
-            by_source: self.by_source.clone(),
+            by_kind: self.by_kind.clone(),
         }
     }
 
@@ -82,19 +81,19 @@ impl UsageState {
     /// 预算仲裁与压缩策略的依据
     pub(crate) fn reestimate(&mut self, messages: &[Message], system: &str) -> u32 {
         let mut total = estimate_text_tokens(system);
-        let mut by_source: Vec<(MessageSource, u32)> = Vec::new();
+        let mut by_kind: Vec<(MessageKind, u32)> = Vec::new();
         for msg in messages {
             let tokens = estimate_tokens(std::slice::from_ref(msg));
             total += tokens;
-            let key = msg.source;
-            match by_source.iter_mut().find(|(s, _)| *s == key) {
+            let key = msg.kind;
+            match by_kind.iter_mut().find(|(kind, _)| *kind == key) {
                 Some((_, v)) => *v += tokens,
-                None => by_source.push((key, tokens)),
+                None => by_kind.push((key, tokens)),
             }
         }
         // 降序——吃掉预算最多的来源排前面
-        by_source.sort_by_key(|(_, v)| std::cmp::Reverse(*v));
-        self.by_source = by_source;
+        by_kind.sort_by_key(|(_, v)| std::cmp::Reverse(*v));
+        self.by_kind = by_kind;
         self.last_estimated = total;
         total
     }

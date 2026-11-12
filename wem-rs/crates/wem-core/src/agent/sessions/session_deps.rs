@@ -15,14 +15,14 @@ use wem_protocol::context::ContextPolicy;
 
 use crate::agent::hooks::HookEngine;
 use crate::agent::provider::ModelRegistry;
-use crate::agent::runtime::loop_runner::PersistFn;
+use crate::agent::runtime::loop_runner::{InputPersistFn, PersistFn};
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::runtime::{AgentEventStream, RuntimeDeps};
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::AppRegistry;
 use crate::repo::Db;
 
-use super::events::HistoryEvent;
+use super::input_commands::InputCommand;
 
 /// 会话依赖：持久化、模型、工具目录、hooks、统计、池参数和事件汇聚
 #[derive(Clone)]
@@ -49,18 +49,21 @@ pub struct SessionDeps {
 pub type AgentServices = SessionDeps;
 
 impl SessionDeps {
-    /// 取一份子 Agent 事件日志。
-    /// 追加、重放、删除都归 AgentEventLog；无 DB 时写入丢弃、读取返回空
-    pub(crate) fn agent_event_log(&self, agent_id: &str) -> super::agent_event_log::AgentEventLog {
-        super::agent_event_log::AgentEventLog::new(agent_id.to_string(), self.db.clone())
+    /// 取一份子 Agent 的消息历史。
+    /// 追加、重放、删除都归 AgentMessageLog；无 DB 时写入丢弃、读取返回空
+    pub(crate) fn agent_message_log(
+        &self,
+        agent_id: &str,
+    ) -> super::agent_message_log::AgentMessageLog {
+        super::agent_message_log::AgentMessageLog::new(agent_id.to_string(), self.db.clone())
     }
 
-    pub(crate) fn main_agent_event_log(
+    pub(crate) fn main_agent_message_log(
         &self,
         agent_id: &str,
         session_id: &str,
-    ) -> super::agent_event_log::AgentEventLog {
-        super::agent_event_log::AgentEventLog::main(
+    ) -> super::agent_message_log::AgentMessageLog {
+        super::agent_message_log::AgentMessageLog::main(
             agent_id.to_string(),
             session_id.to_string(),
             self.db.clone(),
@@ -68,15 +71,29 @@ impl SessionDeps {
     }
 
     pub(crate) fn main_persist_fn(&self, main_agent_id: String, session_id: String) -> PersistFn {
-        let stream = self.main_agent_event_log(&main_agent_id, &session_id);
-        Arc::new(move |event: HistoryEvent| stream.append(&event).map(|_| ()))
+        let stream = self.main_agent_message_log(&main_agent_id, &session_id);
+        Arc::new(move |write| stream.write(&write).map(|_| ()))
     }
 
     /// 子 agent 流的 persist：裸追加（键 = agent_id 固化进闭包；
     /// 不进 sessions 索引表、无物化）
     pub(crate) fn sub_persist_fn(&self, agent_id: String) -> PersistFn {
-        let stream = self.agent_event_log(&agent_id);
-        Arc::new(move |event: HistoryEvent| stream.append(&event).map(|_| ()))
+        let stream = self.agent_message_log(&agent_id);
+        Arc::new(move |write| stream.write(&write).map(|_| ()))
+    }
+
+    pub(crate) fn main_input_persist_fn(
+        &self,
+        main_agent_id: String,
+        session_id: String,
+    ) -> InputPersistFn {
+        let stream = self.main_agent_message_log(&main_agent_id, &session_id);
+        Arc::new(move |command: InputCommand| stream.write_input(&command))
+    }
+
+    pub(crate) fn sub_input_persist_fn(&self, agent_id: String) -> InputPersistFn {
+        let stream = self.agent_message_log(&agent_id);
+        Arc::new(move |command: InputCommand| stream.write_input(&command))
     }
 
     /// 从执行上下文构造 runtime 依赖。主/子共用模型、工具、执行服务、hooks
@@ -85,6 +102,7 @@ impl SessionDeps {
         &self,
         event_tx: AgentEventStream,
         persist_fn: PersistFn,
+        input_persist_fn: InputPersistFn,
         execution: Arc<ExecutionResources>,
     ) -> RuntimeDeps {
         RuntimeDeps {
@@ -95,6 +113,7 @@ impl SessionDeps {
             stats: self.stats.clone(),
             event_tx,
             persist_fn,
+            input_persist_fn,
         }
     }
 }

@@ -63,6 +63,7 @@ pub mod methods {
     pub const AGENT_SUBSCRIBE: &str = "agent.subscribe";
     pub const AGENT_UNSUBSCRIBE: &str = "agent.unsubscribe";
     pub const AGENT_HISTORY: &str = "agent.history";
+    pub const AGENT_CONTEXT: &str = "agent.context";
     pub const AGENT_MODEL_LIST: &str = "agent.model.list";
     pub const AGENT_STATS: &str = "agent.stats";
     pub const AGENT_CONFIG_READ: &str = "agent.config.read";
@@ -143,6 +144,7 @@ pub mod methods {
         AGENT_SUBSCRIBE,
         AGENT_UNSUBSCRIBE,
         AGENT_HISTORY,
+        AGENT_CONTEXT,
         AGENT_MODEL_LIST,
         AGENT_STATS,
         AGENT_CONFIG_READ,

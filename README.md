@@ -8,7 +8,8 @@
   - `crates/wem-protocol` — 协议层：客户端与内核共享的类型、配置读写、数据路径、token
   - `crates/wem-core` — 内核：agent 循环、chat_room、provider（三协议接入）、工具、知识库
   - `crates/wem-daemon` — 服务模式库（HTTP/WS 服务器），由 wem 的 daemon 子命令链接
-  - `crates/wem-tui` — 终端客户端 + 主二进制 `wem`（默认进 TUI；`wem daemon` 进服务模式）
+  - `crates/wem-tui` — 终端客户端库
+  - `crates/wem` — 入口包与主二进制 `wem`（默认进 TUI；`wem daemon` 进服务模式）
 - `wem-web/` — Electron 桌面端（React + shadcn/ui）
 - `wem-vscode/` — VSCode 插件
 - `docs/` — 设计文档（chat_room 模型、context manager、block 存储等）
@@ -19,7 +20,7 @@
 
 ```bash
 cd wem-rs
-cargo run -p wem-tui
+cargo run -p wem
 ```
 
 编译产物只有一个 `wem.exe`（终端客户端与服务模式同一份二进制，对齐 Codex 的单二进制形态），一条命令全部编译到位。
@@ -48,7 +49,7 @@ npm run dev
 
 ```bash
 cd wem-rs
-cargo run -p wem-tui -- daemon --host 127.0.0.1 --port 6809
+cargo run -p wem -- daemon --host 127.0.0.1 --port 6809
 ```
 
 健康检查（免鉴权，带版本号）：`http://127.0.0.1:6809/api/v1/health`

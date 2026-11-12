@@ -334,14 +334,14 @@ impl App {
                 context_used,
                 context_max,
                 compact,
-                by_source,
+                by_kind,
             } => {
                 self.env.total_input_tokens += input_tokens as u64;
                 self.env.total_output_tokens += output_tokens as u64;
                 self.env.context_used = context_used;
                 self.env.context_max = context_max;
                 self.env.compact = compact;
-                self.env.by_source = by_source;
+                self.env.by_kind = by_kind;
             }
             AgentEvent::SystemNotice { text } => {
                 // 排队回执（服务端「已排队：第 N 位（…）」）由输入框上方的排队区
@@ -368,6 +368,7 @@ impl App {
                 auto_resolution_ms,
             } => {
                 self.phase = AppPhase::WaitingQuestion;
+                self.context_view.close();
                 let n = questions.len();
                 self.agent.pending_question = Some(super::agent_comm::PendingQuestionCtx {
                     questions,

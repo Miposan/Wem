@@ -88,6 +88,10 @@ impl App {
                 self.handle_picker_key(key);
                 return;
             }
+            Some(Modal::Context) => {
+                self.handle_context_key(key);
+                return;
+            }
             Some(Modal::Approval) => {
                 self.handle_approval_key(key);
                 return;
@@ -371,6 +375,7 @@ impl App {
         }
         match self.modal() {
             Some(Modal::Picker) => self.paste_into_picker(text),
+            Some(Modal::Context) => self.note_paste_ignored(),
             Some(Modal::Question) => self.paste_into_question(text),
             // 审批卡没有文本输入位：丢弃并明说（静默进隐藏缓冲最坏）
             Some(Modal::Approval) => self.note_paste_ignored(),
@@ -440,6 +445,25 @@ impl App {
             OverlayKind::History => self.handle_history_picker_key(key),
             OverlayKind::Rewind => self.handle_rewind_key(key),
         }
+    }
+
+    fn handle_context_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.context_view.close(),
+            KeyCode::Up | KeyCode::Char('k') => self.context_view.scroll_by(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.context_view.scroll_by(1),
+            KeyCode::PageUp => self
+                .context_view
+                .scroll_by(-(self.context_view.page_rows() as isize)),
+            KeyCode::PageDown => self
+                .context_view
+                .scroll_by(self.context_view.page_rows() as isize),
+            KeyCode::Home => self.context_view.scroll_to_top(),
+            KeyCode::End => self.context_view.scroll_to_end(),
+            KeyCode::Char('r') => self.request_context(),
+            _ => {}
+        }
+        self.needs_redraw = true;
     }
 
     /// 执行单元环键：Ctrl+←/→ 循环切换观察视图、Ctrl+X 终止当前观察单元。
@@ -1114,6 +1138,34 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::from(code)
+    }
+
+    fn context_inspection() -> wem_protocol::context::ContextInspection {
+        wem_protocol::context::ContextInspection {
+            session_id: "session-1".into(),
+            agent_id: "main".into(),
+            messages: vec![wem_protocol::message::Message::user("问题")],
+            stats: wem_protocol::context::ContextMessageStats {
+                message_count: 1,
+                by_kind: vec![(wem_protocol::message::MessageKind::User, 1)],
+                by_sender: vec![("user".into(), 1)],
+            },
+            used_tokens: 10,
+            max_tokens: 100,
+            compact: wem_protocol::context::CompactStatus::Idle,
+        }
+    }
+
+    #[tokio::test]
+    async fn context_page_closes_with_escape() {
+        let mut app = test_app().await;
+        app.context_view.open(context_inspection());
+        assert_eq!(app.modal(), Some(Modal::Context));
+
+        app.handle_key(key(KeyCode::Esc));
+
+        assert!(!app.context_view.open);
+        assert_eq!(app.modal(), None);
     }
 
     /// 单选：Enter 选当前项并进下一题；数字键直选；最后一题提交（按 id 映射）

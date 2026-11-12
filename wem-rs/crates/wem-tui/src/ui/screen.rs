@@ -14,7 +14,8 @@ use ratatui::{Frame, layout::Rect};
 
 use super::chat::full_visual_of;
 use super::{
-    approval, bands, chat, header, input, observe, picker, question, queue, selection, units,
+    approval, bands, chat, context_view, header, input, observe, picker, question, queue,
+    selection, units,
 };
 use crate::app::{App, ObserveTarget};
 
@@ -30,6 +31,19 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // 本帧光标落点由各视图写入（输入框 / 文档编辑器），这里先清空——
     // 没人写就是「本帧不给光标」
     app.cursor_pos = None;
+
+    // ContextWindow 是独立页面：直接绘制并返回，不为被完全遮住的对话区
+    // 重复构建 Markdown、工具卡和滚动缓存。
+    if app.context_view.open {
+        context_view::render(f, &mut app.context_view);
+        if app.picker.open {
+            picker::render(f, app);
+        }
+        if app.agent.pending_permission_ctx.is_some() {
+            approval::render_approval_modal(f, app, area);
+        }
+        return;
+    }
 
     // 内容宽度（内容宽 = 终端宽 - 2：留 1 列行首缩进 + 1 列末尾缓冲）。这是
     // 唯一算它的地方——回写进 InputState，供输入框高度（本处）、渲染（ui::input）

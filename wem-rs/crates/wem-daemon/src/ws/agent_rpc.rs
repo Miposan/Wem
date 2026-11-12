@@ -337,6 +337,24 @@ pub(super) async fn handle(
                 })?;
             to_value(page)
         }
+        wem_protocol::rpc::methods::AGENT_CONTEXT => {
+            #[derive(Deserialize)]
+            struct ContextParams {
+                session_id: String,
+                agent_id: String,
+            }
+            let p: ContextParams = decode(params)?;
+            let session = hub
+                .get_session(&p.session_id)
+                .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
+            let inspection = session
+                .context_inspection(&p.agent_id)
+                .await
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("agent {}:{}", p.session_id, p.agent_id))
+                })?;
+            to_value(inspection)
+        }
         // 取消运行中的子 agent
         wem_protocol::rpc::methods::AGENT_CANCEL => {
             #[derive(Deserialize)]

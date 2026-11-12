@@ -131,6 +131,12 @@ pub trait DaemonApi: Send + Sync {
         limit: usize,
     ) -> Result<AgentHistoryPage, String>;
 
+    async fn context_inspection(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+    ) -> Result<wem_protocol::context::ContextInspection, String>;
+
     async fn unload_session(&self, session_id: &str) -> Result<bool, String>;
 
     async fn set_session_model(&self, session_id: &str, model: &str) -> Result<(), String>;

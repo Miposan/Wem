@@ -2,7 +2,7 @@
 //!
 //! 流程：快照消息（短锁 clone 后立即放锁，摘要全程不持任何锁）→ LLM 摘要
 //! （网络等待，秒到分钟级）→ 结果入 ContextManager 待应用槽，等下一个
-//! step 边界（assemble 开头）应用。执行期间 loop 照常跑、消息照常写入事件日志——
+//! step 边界（assemble 开头）应用。执行期间 loop 照常跑、消息照常写入消息历史——
 //! 差量安全由 CompactOutcome.base_len 保证（应用时快照之后新增的消息原样保留）。
 //!
 //! 生命周期挂会话级令牌（job.cancel）：轮级 abort 不取消——压缩是维护任务

@@ -14,6 +14,7 @@ pub mod agent_events;
 pub mod async_ops;
 pub mod chat;
 pub mod config_form;
+pub mod context_view;
 pub mod env;
 pub mod input;
 pub mod key_handling;
@@ -31,6 +32,7 @@ pub use agent_comm::{AgentComm, PendingPermissionCtx};
 pub use chat::{
     ChatEntry, ChatState, ChatView, ThinkingKey, ToolCallStatus, args_description, summarize_args,
 };
+pub use context_view::ContextViewState;
 pub use env::EnvInfo;
 pub use input::InputState;
 pub use landing::{LandingScope, LandingState};
@@ -82,6 +84,8 @@ pub struct App {
     pub(crate) history_window: session_ops::HistoryWindow,
     pub agent: AgentComm,
     pub picker: OverlayState,
+    /// `/context` 的独立全屏页面；不占通用浮层状态。
+    pub context_view: ContextViewState,
     pub landing_state: LandingState,
     /// 独立启动页。true 时不渲染聊天托盘，也不把会话列表当浮层处理。
     pub landing: bool,
@@ -143,6 +147,8 @@ pub struct App {
 pub enum Modal {
     /// 浮层（会话 / 模型 / 帮助 / 配置 / 历史 / 快照）
     Picker,
+    /// ContextWindow 全屏观察页
+    Context,
     /// 权限审批卡
     Approval,
     /// 提问卡（ask_user）
@@ -163,6 +169,8 @@ impl App {
             Some(Modal::Approval)
         } else if self.agent.pending_question.is_some() {
             Some(Modal::Question)
+        } else if self.context_view.open {
+            Some(Modal::Context)
         } else {
             None
         }
@@ -304,6 +312,7 @@ impl App {
             history_window,
             agent: AgentComm::new(client, models, session_id),
             picker,
+            context_view: ContextViewState::default(),
             landing_state,
             landing: start_in_session_picker,
             units: UnitsState::new(),

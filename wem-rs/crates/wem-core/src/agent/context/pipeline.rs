@@ -10,12 +10,11 @@
 //! ContextWindow 保存带来源的工作消息；Composer 产出冻结的
 //! AssembledContext；Provider 客户端只消费这份冻结产物。
 
-use wem_protocol::message::Message;
-use wem_protocol::session::MessageSource;
+use wem_protocol::message::{Message, MessageKind, MessageSender};
 
 use super::composer::{self, CompositionInput};
 use super::{AssembleRequest, AssembledContext, ContextManager};
-use crate::agent::sessions::events::HistoryEvent;
+use crate::agent::sessions::history::HistoryWrite;
 
 pub(crate) async fn assemble(
     cm: &mut ContextManager,
@@ -46,7 +45,7 @@ pub(crate) async fn assemble(
                 "后台压缩结果已过期（期间发生过其他折叠），丢弃"
             );
         } else {
-            persist(HistoryEvent::ConversationCompacted {
+            persist(HistoryWrite::Compact {
                 summary: outcome.summary.clone(),
                 retained_tail: outcome.retained_tail.clone(),
                 base_len: outcome.base_len,
@@ -83,7 +82,7 @@ pub(crate) async fn assemble(
 
     // ── ①② 环境层 + 注入区 ────────────────────────────────────────
     // 环境：首次组装 → 快照进 system 静态尾部（缓存友好）；
-    // 变化 → 注入区（ViewedMessage{source:Environment}，不写日志——
+    // 变化 → 注入区（MessageKind::Environment，不写日志——
     // 环境是当前状态不是历史事实，旧值没有理由占账本）
     let mut environment_section = String::new();
     let mut inject: Vec<Message> = Vec::new();
@@ -94,10 +93,11 @@ pub(crate) async fn assemble(
                 environment_section = format!("\n\n{}", env.initial_section());
             }
             super::EnvironmentDelta::Changed(update) => {
-                inject.push(Message {
-                    source: MessageSource::Environment,
-                    content: vec![wem_protocol::message::ContentBlock::Text { text: update }],
-                });
+                inject.push(Message::from_parts(
+                    MessageSender::new(MessageSender::ENVIRONMENT),
+                    MessageKind::Environment,
+                    vec![wem_protocol::message::ContentBlock::Text { text: update }],
+                ));
             }
             super::EnvironmentDelta::Unchanged => {}
         }

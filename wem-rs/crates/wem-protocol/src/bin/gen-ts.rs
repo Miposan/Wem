@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use ts_rs::TS;
+use wem_protocol::context::ContextInspection;
 use wem_protocol::rpc::{methods, notifications};
 use wem_protocol::session::{
     AgentStreamEvent, AppManifest, SessionMetadataNotification, SessionSnapshot,
@@ -42,6 +43,13 @@ fn main() {
             eprintln!("generate AppManifest to {} failed: {error}", dir.display());
             std::process::exit(1);
         }
+        if let Err(error) = ContextInspection::export_all_to(&dir) {
+            eprintln!(
+                "generate ContextInspection to {} failed: {error}",
+                dir.display()
+            );
+            std::process::exit(1);
+        }
         let method_entries = methods::ALL
             .iter()
             .map(|value| format!("  {}: {:?},", ts_ident(value), value))
@@ -61,7 +69,41 @@ fn main() {
             eprintln!("generate rpc methods to {} failed: {error}", dir.display());
             std::process::exit(1);
         }
+        if let Err(error) = trim_trailing_whitespace(&dir) {
+            eprintln!(
+                "normalize generated files in {} failed: {error}",
+                dir.display()
+            );
+            std::process::exit(1);
+        }
     }
+}
+
+fn trim_trailing_whitespace(dir: &std::path::Path) -> std::io::Result<()> {
+    fn visit(dir: &std::path::Path) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                visit(&path)?;
+                continue;
+            }
+            if path.extension().and_then(|value| value.to_str()) != Some("ts") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path)?;
+            let normalized = source
+                .lines()
+                .map(str::trim_end)
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+            if source != normalized {
+                std::fs::write(path, normalized)?;
+            }
+        }
+        Ok(())
+    }
+    visit(dir)
 }
 
 fn ts_ident(value: &str) -> String {

@@ -33,6 +33,7 @@ export const rpcMethods = {
   agent_subscribe: "agent.subscribe",
   agent_unsubscribe: "agent.unsubscribe",
   agent_history: "agent.history",
+  agent_context: "agent.context",
   agent_model_list: "agent.model.list",
   agent_stats: "agent.stats",
   agent_config_read: "agent.config.read",

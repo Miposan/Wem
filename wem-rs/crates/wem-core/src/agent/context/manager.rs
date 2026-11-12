@@ -10,6 +10,7 @@ use wem_protocol::context::{CompactStatus, ContextPolicy};
 use wem_protocol::message::Message;
 use wem_protocol::session::{AgentConfig, UserContext};
 
+use crate::agent::message_index::MessageIndex;
 use crate::agent::provider::Provider;
 use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::tools::{AgentToolSet, AppRegistry, ToolRole};
@@ -42,7 +43,7 @@ pub struct AssembleRequest {
 #[derive(Clone)]
 pub struct AssembledContext {
     pub system: String,
-    pub messages: Vec<wem_protocol::message::ContextMessage>,
+    pub messages: Vec<wem_protocol::message::ProviderMessage>,
     /// 本 Step 冻结的工具集：声明和执行共用同一份。
     pub tool_set: AgentToolSet,
     /// 本 Step 冻结时的本地估算；provider 返回真实用量后再校准。
@@ -76,7 +77,7 @@ struct PendingCompact {
     outcome: CompactOutcome,
 }
 
-/// 上下文管理器，由 AgentRuntime 持有。ContextWindow 是事件日志重放出的
+/// 上下文管理器，由 AgentRuntime 持有。ContextWindow 是消息历史重放出的
 /// 当前工作视图；环境更新等只影响本次请求的内容在组装时现场合成。
 pub struct ContextManager {
     /// 全局默认策略。会话移除 override 后必须回到这份基线。
@@ -159,7 +160,7 @@ impl ContextManager {
         self.window.append(message);
     }
 
-    /// 恢复时整表替换（derive_messages 的重放产物喂进来）
+    /// 恢复时整表替换（effective_messages 的重放产物喂进来）
     pub(crate) fn set_window(&mut self, window: Vec<Message>) {
         self.window.set(window);
     }
@@ -172,6 +173,11 @@ impl ContextManager {
     /// 窗口里的消息（对外只读接口：session.get RPC 等 UI 侧回看历史用）
     pub fn window_messages(&self) -> Vec<Message> {
         self.window.to_vec()
+    }
+
+    /// 当前窗口的分类统计，不克隆消息正文。
+    pub fn window_index(&self) -> MessageIndex {
+        MessageIndex::from_messages(self.window.as_slice())
     }
 
     /// 应用压缩折叠：窗口变为摘要 + 保留尾部 + 快照之后新增的条目。
@@ -398,7 +404,7 @@ impl ContextManager {
 mod tests {
     use super::*;
     use wem_protocol::context::CompactStatus;
-    use wem_protocol::session::MessageSource;
+    use wem_protocol::message::MessageKind;
 
     fn cm_with(policy: ContextPolicy) -> ContextManager {
         ContextManager::with_max(policy, 1000)
@@ -563,7 +569,7 @@ mod tests {
         // 后台基于前 6 条做摘要（base_len=6，尾部保 m4/m5），压缩期间又落了 2 条
         cm.append_message(wem_protocol::message::Message::user("after-1"));
         let mut after2 = wem_protocol::message::Message::user("after-2");
-        after2.source = MessageSource::ToolResult;
+        after2.kind = MessageKind::ToolResult;
         cm.append_message(after2);
         let tail = vec![
             cm.window_messages()[4].clone(),
@@ -582,9 +588,9 @@ mod tests {
             .collect();
         assert_eq!(texts, vec!["summary", "m4", "m5", "after-1", "after-2"]);
         // 摘要来源 Compact；尾条来源原样找回；差量条目保原来源
-        assert_eq!(cm.window()[0].source, MessageSource::Compact);
-        assert_eq!(cm.window()[2].source, MessageSource::User);
-        assert_eq!(cm.window()[4].source, MessageSource::ToolResult);
+        assert_eq!(cm.window()[0].kind, MessageKind::Compact);
+        assert_eq!(cm.window()[2].kind, MessageKind::User);
+        assert_eq!(cm.window()[4].kind, MessageKind::ToolResult);
 
         // 过期守卫：base_len 超过当前长度（期间发生过其他折叠）→ 拒绝应用
         let stale = CompactOutcome {

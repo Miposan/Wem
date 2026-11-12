@@ -1,6 +1,6 @@
 //! 子 agent 登记数据访问层（agents 表）
 //!
-//! 执行流走 agent_event_logs（agent_id），读取用 session_repo。
+//! 执行流走 agent_messages（agent_id），读取用 session_repo。
 //! 这里只管登记：出生 insert running、状态随生命周期 update（running /
 //! idle / hibernated）、释放删除。重启恢复把残留 running 标 interrupted。
 //! 与 background_tasks（哑进程）解耦。
@@ -109,7 +109,7 @@ pub fn start_sub_agent(db: &Db, start: SubAgentStart<'_>) -> Result<(), String> 
             &tx,
             start.id,
             None,
-            &crate::agent::sessions::events::HistoryEvent::message(message.clone()),
+            message,
             start.started_at,
         )
         .map_err(|error| format!("子 agent 初始对话写入失败: {error}"))?;
@@ -207,7 +207,7 @@ pub fn update_status_checked(
     .map_err(|e| format!("子 agent 状态更新失败: {e}"))
 }
 
-/// 释放子 Agent：只更新当前状态，不写对话日志。日志保留为归档。
+/// 释放子 Agent：只更新当前状态，不写消息历史。日志保留为归档。
 pub fn release_agent(db: &Db, id: &str, summary: &str) -> Result<(), String> {
     let conn = crate::repo::init::lock_db(db);
     let tx = conn
@@ -295,7 +295,7 @@ pub fn recover_interrupted(db: &Db) -> usize {
 }
 
 // 子 agent 的执行流不在此模块——它走 session_events（session_id = agent_id），
-// 读取用 session_repo::tail_events / load_events / derive_messages。这里只管登记。
+// 读取用 session_repo::tail_events / load_events / effective_messages。这里只管登记。
 
 /// 会话销毁时连带删除该会话全部子 agent 的登记（执行流随 session_events 删除）
 pub fn delete_by_session(db: &Db, session_id: &str) {
@@ -388,11 +388,12 @@ mod tests {
         )
         .unwrap();
 
-        crate::agent::sessions::agent_event_log::AgentEventLog::new("a1".into(), Some(db.clone()))
-            .append(&crate::agent::sessions::events::HistoryEvent::message(
-                wem_protocol::message::Message::user("调查过程"),
-            ))
-            .unwrap();
+        crate::agent::sessions::agent_message_log::AgentMessageLog::new(
+            "a1".into(),
+            Some(db.clone()),
+        )
+        .append(&wem_protocol::message::Message::user("调查过程"))
+        .unwrap();
 
         release_agent(&db, "a1", "调查完成").unwrap();
 
@@ -400,12 +401,9 @@ mod tests {
         assert_eq!(row.status, "released");
         assert_eq!(row.outcome_summary.as_deref(), Some("调查完成"));
 
-        let events =
-            crate::repo::session_repo::tail_events(&crate::repo::init::lock_db(&db), "a1", 10);
-        assert_eq!(events.len(), 1, "释放不能删除已有对话记录");
-        assert!(matches!(
-            events[0],
-            crate::agent::sessions::events::HistoryEvent::MessageAppended { .. }
-        ));
+        let messages =
+            crate::repo::session_repo::tail_messages(&crate::repo::init::lock_db(&db), "a1", 10);
+        assert_eq!(messages.len(), 1, "释放不能删除已有对话记录");
+        assert_eq!(messages[0].kind, wem_protocol::message::MessageKind::User);
     }
 }

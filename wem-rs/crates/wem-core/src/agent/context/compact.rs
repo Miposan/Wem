@@ -7,13 +7,12 @@
 
 use tokio::time::{Duration, timeout};
 
-use wem_protocol::message::{ContentBlock, ContextMessage, Message};
-use wem_protocol::session::MessageSource;
+use wem_protocol::message::{ContentBlock, Message, MessageKind, ProviderMessage};
 
 use super::ContextManager;
 use crate::agent::provider::Provider;
 use crate::agent::runtime::loop_runner::PersistFn;
-use crate::agent::sessions::events::HistoryEvent;
+use crate::agent::sessions::history::HistoryWrite;
 
 /// 摘要生成超时：LLM 网络调用可能长时间无响应，不能永久挂起——
 /// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。
@@ -63,7 +62,7 @@ pub(crate) async fn summarize(
     let files = extract_file_paths(&messages[..split_point]);
     // 结构化 checkpoint（对齐 Pi：给「下一个接手的 LLM」用，固定节结构
     // 保证压缩产出可预期；二次压缩走同一格式自然形成增量更新）
-    let summary_prompt = vec![ContextMessage::user(format!(
+    let summary_prompt = vec![ProviderMessage::user(format!(
         concat!(
             "The messages above are a conversation to summarize. ",
             "Create a structured context checkpoint summary that another LLM will use to continue the work.
@@ -144,7 +143,7 @@ pub(crate) async fn compact(
     if outcome.base_len > cm.window().len() {
         return Err("压缩结果已过期（上下文与快照不一致）".to_string());
     }
-    persist(HistoryEvent::ConversationCompacted {
+    persist(HistoryWrite::Compact {
         summary: outcome.summary.clone(),
         retained_tail: outcome.retained_tail.clone(),
         base_len: outcome.base_len,
@@ -175,9 +174,8 @@ fn summary_input(messages: &[Message]) -> String {
 
     let mut out = String::new();
     for m in messages {
-        let role = match m.source {
-            MessageSource::Assistant => "assistant",
-            MessageSource::System => "system",
+        let role = match m.kind {
+            MessageKind::Assistant => "assistant",
             _ => "user",
         };
         for b in &m.content {
@@ -243,6 +241,7 @@ fn extract_file_paths(messages: &[Message]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use wem_protocol::message::MessageSender;
 
     /// 摘要输入必须包含工具调用与结果：「做过什么」的事实几乎都在工具轮里，
     /// 而 Message::text_content 只认第一个 Text 块——只取 Text 的话整段工具
@@ -252,9 +251,10 @@ mod tests {
     fn summary_input_includes_tool_activity() {
         let msgs = vec![
             Message::user("读一下 a.rs 并改掉那行"),
-            Message {
-                source: MessageSource::Assistant,
-                content: vec![
+            Message::from_parts(
+                MessageSender::new(MessageSender::ASSISTANT),
+                MessageKind::Assistant,
+                vec![
                     ContentBlock::Thinking {
                         text: "先看看文件".into(),
                         signature: None,
@@ -265,17 +265,18 @@ mod tests {
                         input: json!({"path": "a.rs"}),
                     },
                 ],
-            },
-            Message {
-                source: MessageSource::ToolResult,
-                content: vec![ContentBlock::ToolResult {
+            ),
+            Message::from_parts(
+                MessageSender::new(MessageSender::TOOL),
+                MessageKind::ToolResult,
+                vec![ContentBlock::ToolResult {
                     tool_use_id: "t1".into(),
                     content: vec![ContentBlock::Text {
                         text: "  1\thello".into(),
                     }],
                     is_error: false,
                 }],
-            },
+            ),
         ];
         let out = summary_input(&msgs);
         assert!(out.contains("读一下 a.rs"), "{out}");
@@ -289,14 +290,15 @@ mod tests {
     #[test]
     fn summary_input_clips_huge_blocks() {
         let big = "x".repeat(5_000);
-        let msgs = vec![Message {
-            source: MessageSource::Assistant,
-            content: vec![ContentBlock::ToolUse {
+        let msgs = vec![Message::from_parts(
+            MessageSender::new(MessageSender::ASSISTANT),
+            MessageKind::Assistant,
+            vec![ContentBlock::ToolUse {
                 id: "t".into(),
                 name: "shell_exec".into(),
                 input: json!({ "command": big }),
             }],
-        }];
+        )];
         let out = summary_input(&msgs);
         assert!(out.contains("截断"), "超长块要明确标注被截断");
         assert!(out.chars().count() < 4_000, "截断后不该还是全量");

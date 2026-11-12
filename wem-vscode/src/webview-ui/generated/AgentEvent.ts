@@ -2,7 +2,7 @@
 import type { CompactStatus } from "./CompactStatus";
 import type { DecisionReason } from "./DecisionReason";
 import type { JsonValue } from "./serde_json/JsonValue";
-import type { MessageSource } from "./MessageSource";
+import type { MessageKind } from "./MessageKind";
 import type { Phase } from "./Phase";
 import type { RuleUpdate } from "./RuleUpdate";
 import type { UserQuestion } from "./UserQuestion";
@@ -14,12 +14,12 @@ import type { UserQuestion } from "./UserQuestion";
  * 每个连接的转发任务推给客户端（agent.event notification）。
  * 客户端主要消费：UI 逐字渲染、进度显示、恢复输入态。
  */
-export type AgentEvent = { "type": "text_delta", text: string, } | { "type": "input_queued", id: string, text: string, } | { "type": "input_claimed", id: string, } | { "type": "thinking_delta", text: string, } | { "type": "tool_call_begin", id: string, name: string, args: JsonValue, } | { "type": "tool_progress", call_id: string, text: string, } | { "type": "tool_call_end", id: string, result_summary: string, 
+export type AgentEvent = { "type": "text_delta", text: string, } | { "type": "input_queued", id: string, text: string, } | { "type": "input_claimed", id: string, } | { "type": "thinking_delta", text: string, } | { "type": "tool_call_begin", id: string, name: string, args: JsonValue, } | { "type": "tool_progress", call_id: string, text: string, } | { "type": "tool_call_end", id: string, result_summary: string,
 /**
  * 工具给的界面摘要（旧客户端缺省为空）
  */
-summary: string, 
+summary: string,
 /**
  * 结果是否标红（结构化，客户端不必猜文案前缀；旧客户端缺省 false）
  */
-is_error: boolean, } | { "type": "permission_required", approval_id: string, tool_name: string, args: JsonValue, message: string, reason: DecisionReason, suggestions: Array<RuleUpdate>, } | { "type": "step_progress", step: number, max_steps: number, } | { "type": "phase_changed", phase: Phase, } | { "type": "usage", input_tokens: number, output_tokens: number, context_used: number, context_max: number, compact: CompactStatus, by_source: Array<[MessageSource, number]>, } | { "type": "system_notice", text: string, } | { "type": "user_question_required", questions: Array<UserQuestion>, auto_resolution_ms: number | null, } | { "type": "loop_end" } | { "type": "run_settled" } | { "type": "error", message: string, };
+is_error: boolean, } | { "type": "permission_required", approval_id: string, tool_name: string, args: JsonValue, message: string, reason: DecisionReason, suggestions: Array<RuleUpdate>, } | { "type": "step_progress", step: number, max_steps: number, } | { "type": "phase_changed", phase: Phase, } | { "type": "usage", input_tokens: number, output_tokens: number, context_used: number, context_max: number, compact: CompactStatus, by_kind: Array<[MessageKind, number]>, } | { "type": "system_notice", text: string, } | { "type": "user_question_required", questions: Array<UserQuestion>, auto_resolution_ms: number | null, } | { "type": "loop_end" } | { "type": "run_settled" } | { "type": "error", message: string, };

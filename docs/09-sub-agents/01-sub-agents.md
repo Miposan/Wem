@@ -13,7 +13,7 @@ flowchart TB
     main["主 AgentRuntime"] --> spawn["spawn_agent / fork_current"]
     spawn --> entry["AgentEntry<br/>成员身份"]
     entry --> runtime["Sub AgentRuntime<br/>可选运行时"]
-    entry --> log["AgentEventLog<br/>key = agent_id"]
+    entry --> log["AgentMessageLog<br/>key = agent_id"]
     entry --> task["TaskRegistry<br/>观察 / 输出 / 停止 / 通知"]
 
     runtime --> loop["AgentLoop"]
@@ -29,7 +29,7 @@ flowchart TB
 | ------------------- | ---------------------------------- | --------------------------------- |
 | AgentEntry          | 身份、父级、名字、生命周期         | Session 成员表 + `agents` 表    |
 | AgentRuntime        | 当前活体和运行状态                 | 内存；休眠时为空                  |
-| AgentEventLog       | 它的对话记录                       | `agent_event_logs`，键为 agent id |
+| AgentMessageLog       | 它的对话记录                       | `agent_messages`，键为 agent id |
 | AgentConfig         | 当前模型、工具策略和提示词配置     | `agents.config`                  |
 | TaskRegistry 登记行 | 外部怎么观察、读输出、停止、收通知 | 内存控制面                        |
 
@@ -189,7 +189,7 @@ release_agent   释放池位并移出活跃成员表
 ```text
 agents              成员登记与归档索引
 agents.config       子 Agent 当前配置
-agent_event_logs    子 Agent 对话记录
+agent_messages    子 Agent 对话记录
 TaskRegistry        内存控制面，不单独落库
 ```
 

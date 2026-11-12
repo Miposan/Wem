@@ -4,8 +4,9 @@
 
 use std::collections::HashMap;
 
+use wem_protocol::message::MessageKind;
 use wem_protocol::message::{ContentBlock, Message};
-use wem_protocol::session::{AgentHistoryEntry, MessageSource, SessionSnapshot};
+use wem_protocol::session::{AgentHistoryEntry, SessionSnapshot};
 
 use crate::app::async_ops::BackendCommand;
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState};
@@ -82,6 +83,7 @@ impl App {
         self.last_run_elapsed = None;
         self.env.reset_usage();
         self.picker.close();
+        self.context_view.close();
         self.landing_state.reset();
         self.input.clear();
         self.landing = true;
@@ -180,6 +182,28 @@ impl App {
 
     pub(crate) fn request_stats(&mut self) {
         let _ = self.request_backend(BackendCommand::Stats);
+    }
+
+    pub(crate) fn request_context(&mut self) {
+        if self.agent.session_id.is_empty() {
+            self.toast = Some(("尚未进入会话".into(), std::time::Instant::now()));
+            return;
+        }
+        let agent_id = match &self.units.observe {
+            crate::app::ObserveTarget::Main => wem_protocol::session::MAIN_AGENT_ID.to_string(),
+            crate::app::ObserveTarget::Sub(agent_id) => agent_id.clone(),
+            crate::app::ObserveTarget::Task(_) => {
+                self.toast = Some((
+                    "任务视图没有 ContextWindow；切回 Agent 后再查看".into(),
+                    std::time::Instant::now(),
+                ));
+                return;
+            }
+        };
+        let _ = self.request_backend(BackendCommand::Context {
+            session_id: self.agent.session_id.clone(),
+            agent_id,
+        });
     }
 
     pub(crate) fn apply_stats_result(
@@ -382,7 +406,7 @@ fn choose_history_start(
 }
 
 fn is_user_turn_start(message: &Message) -> bool {
-    message.source == MessageSource::User
+    message.kind == MessageKind::User
         && message
             .content
             .iter()
@@ -418,9 +442,11 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
     let mut entries = Vec::new();
     let mut tool_index: HashMap<String, usize> = HashMap::new();
     for msg in messages {
-        match msg.source {
-            MessageSource::System => {}
-            source if source != MessageSource::Assistant => {
+        if msg.sender.as_str() == wem_protocol::message::MessageSender::SYSTEM {
+            continue;
+        }
+        match msg.kind {
+            kind if kind != MessageKind::Assistant => {
                 for block in &msg.content {
                     match block {
                         ContentBlock::Text { text } => {
@@ -609,9 +635,64 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{HistoryWindow, is_user_turn_start};
+    use crate::app::ObserveTarget;
+    use crate::app::async_ops::BackendCommand;
     use crate::test_support::test_app;
     use wem_protocol::message::Message;
     use wem_protocol::session::CreateSessionRequest;
+
+    #[tokio::test]
+    async fn context_request_uses_the_observed_agent() {
+        let mut app = test_app().await;
+        app.units.set_observe(ObserveTarget::Sub("sub-1".into()));
+
+        app.request_context();
+
+        let command = app
+            .drain_backend_commands()
+            .pop()
+            .expect("应提交上下文请求");
+        assert!(matches!(
+            command.command,
+            BackendCommand::Context { agent_id, .. } if agent_id == "sub-1"
+        ));
+    }
+
+    #[tokio::test]
+    async fn context_request_is_not_sent_for_a_task_view() {
+        let mut app = test_app().await;
+        app.units.set_observe(ObserveTarget::Task("task-1".into()));
+
+        app.request_context();
+
+        assert!(app.drain_backend_commands().is_empty());
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|(text, _)| text.contains("任务视图没有 ContextWindow"))
+        );
+    }
+
+    #[tokio::test]
+    async fn context_result_opens_the_page() {
+        let mut app = test_app().await;
+        app.request_context();
+        let mut bus = crate::app::async_ops::CommandBus::spawn(app.agent.client.clone());
+        for command in app.drain_backend_commands() {
+            bus.send(command).unwrap();
+        }
+        let result = bus.result().await.expect("后台结果");
+        app.apply_backend_result(result);
+
+        assert!(app.context_view.open);
+        assert_eq!(
+            app.context_view
+                .inspection
+                .as_ref()
+                .map(|inspection| inspection.agent_id.as_str()),
+            Some(wem_protocol::session::MAIN_AGENT_ID)
+        );
+    }
 
     /// 恢复会话把 env.model 同步为「该会话的模型」：会话级覆盖可能不同于全局
     /// 默认——这正是「设了模型、重启后又回去」的来源

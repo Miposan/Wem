@@ -18,8 +18,8 @@ use reqwest::Client;
 use serde_json::{Value, json};
 
 use super::{
-    ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderConfig,
-    ProviderError, Role, TokenUsage, ToolDef, normalize_model,
+    GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError,
+    ProviderMessage, Role, TokenUsage, ToolDef, normalize_model,
 };
 
 /// Chat 兼容端点思考链的字段名（delta 解析与 assistant 回传共用）。
@@ -67,7 +67,7 @@ impl ChatClient {
     /// OpenAI 约定：system 作为 messages 第一条；tool 结果用 role="tool"；
     /// assistant 工具调用用 tool_calls 数组；思考链按 CHAT_THINKING_FIELD 回传到
     /// assistant 消息顶层字段（工具轮不回传会被 400，见 message.rs 头注释）。
-    fn convert_messages(system: &str, messages: &[ContextMessage], vision: bool) -> Vec<Value> {
+    fn convert_messages(system: &str, messages: &[ProviderMessage], vision: bool) -> Vec<Value> {
         let mut out = vec![json!({ "role": "system", "content": system })];
         for msg in messages {
             match msg.role {
@@ -213,7 +213,7 @@ impl ChatClient {
     async fn stream_chat(
         &self,
         system: &str,
-        messages: &[ContextMessage],
+        messages: &[ProviderMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationEventStream, ProviderError> {
         let selected_model = normalize_model(&self.config.model);
@@ -274,7 +274,7 @@ impl ChatClient {
     async fn complete_chat(
         &self,
         system: &str,
-        messages: &[ContextMessage],
+        messages: &[ProviderMessage],
     ) -> Result<String, ProviderError> {
         let selected_model = normalize_model(&self.config.model);
         let vision = self.config.vision_models.contains(&selected_model);
@@ -314,7 +314,7 @@ impl Provider for ChatClient {
     async fn stream_generation(
         &self,
         system: &str,
-        messages: &[ContextMessage],
+        messages: &[ProviderMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationEventStream, ProviderError> {
         self.stream_chat(system, messages, tools).await
@@ -323,7 +323,7 @@ impl Provider for ChatClient {
     async fn complete_generation(
         &self,
         system: &str,
-        messages: &[ContextMessage],
+        messages: &[ProviderMessage],
     ) -> Result<String, ProviderError> {
         self.complete_chat(system, messages).await
     }
@@ -560,7 +560,7 @@ mod tests {
     fn convert_thinking_roundtrip() {
         // 工具轮 assistant（含思考）→ 回传 reasoning_content 顶层字段（deepseek 官方规矩）
         use crate::agent::provider::ContentBlock;
-        let msgs = vec![ContextMessage {
+        let msgs = vec![ProviderMessage {
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking {
@@ -582,7 +582,7 @@ mod tests {
     #[test]
     fn image_projection_vision_on_off() {
         let path = crate::agent::provider::test_support::write_test_png("wem_test_chat.png");
-        let msgs = vec![ContextMessage {
+        let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![crate::agent::provider::ContentBlock::Image { path: path.clone() }],
         }];
@@ -607,7 +607,7 @@ mod tests {
     fn tool_result_image_split_to_user_message() {
         // 工具结果里的图片：文字进 role:tool（字符串），图拆相邻 user 消息发
         let path = crate::agent::provider::test_support::write_test_png("wem_test_chat_tool.png");
-        let msgs = vec![ContextMessage {
+        let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![crate::agent::provider::ContentBlock::ToolResult {
                 tool_use_id: "call_1".into(),
@@ -636,7 +636,7 @@ mod tests {
         // 图片消息必须排在全部 tool 消息之后——OpenAI 严格校验 assistant(tool_calls)
         // 后紧跟 tool 消息，中间插 user 会 400
         let path = crate::agent::provider::test_support::write_test_png("wem_test_chat_multi.png");
-        let msgs = vec![ContextMessage {
+        let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![
                 ContentBlock::ToolResult {

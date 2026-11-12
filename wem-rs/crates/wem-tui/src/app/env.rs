@@ -17,7 +17,7 @@ pub struct EnvInfo {
     /// 后台压缩状态（Usage 事件携带；/status 展示）
     pub compact: wem_protocol::context::CompactStatus,
     /// 按来源分账（Usage 事件携带；/status 展示「上下文被什么吃掉了」）
-    pub by_source: Vec<(wem_protocol::session::MessageSource, u32)>,
+    pub by_kind: Vec<(wem_protocol::message::MessageKind, u32)>,
     /// 界面主题名（tui-state.json 持久；空 = 默认）
     pub theme_name: String,
 }
@@ -41,7 +41,7 @@ impl EnvInfo {
             total_output_tokens: 0,
             context_used: 0,
             compact: wem_protocol::context::CompactStatus::Idle,
-            by_source: Vec::new(),
+            by_kind: Vec::new(),
             theme_name,
             // 初始用全局默认窗口：新会话首帧就能显示 ctx%（后续 Usage 事件
             // 校准为模型真实窗口——loop_runner 每轮按模型声明重算后广播）
@@ -57,6 +57,6 @@ impl EnvInfo {
         self.context_used = 0;
         self.context_max = wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS;
         self.compact = wem_protocol::context::CompactStatus::Idle;
-        self.by_source.clear();
+        self.by_kind.clear();
     }
 }

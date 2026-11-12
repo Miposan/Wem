@@ -131,7 +131,7 @@ flowchart TB
 
 它的字段、方法分组、成员登记表的规则、工具箱的装配约定、以及它和数据库两张表的关系，这里不重复。
 
-**事件日志在代码里有一个对象：AgentEventLog**（sessions/agent_event_log.rs）。一份日志 = 表里键相同的全部行，键是会话 id 或子 agent 的 id。追加、重放（派生消息窗口）、分页读消息、关键词检索、删除都是它的方法。表是事实来源，展示和检索按需查询；构造它只需要 agent id 和数据库句柄。
+**消息历史在代码里有一个对象：AgentMessageLog**（sessions/agent_message_log.rs）。一份历史 = 表里键相同的全部 Message，键是会话 id 或子 agent 的 id。追加、重放、索引、时间筛选、分页、检索和删除都是它的方法；`MessageIndex` 是可由消息列表重建的辅助索引。
 
 ## 执行实体：AgentRuntime
 
@@ -415,7 +415,7 @@ pub async fn deliver(
 | **SessionManager**           | 薄中枢                           | 会话集合与生命周期 + 装配（SessionDeps）+ 全局操作（reload/models/stats） | 不做会话内部编排            |
 | **ExecutionResources**       | Session 私有执行资源             | 持有本会话的任务、进程、后台任务和文件追踪，向 AgentLoop 注入                       | 不负责工具声明与安装        |
 | **Session + ContextManager** | 数据侧                           | 历史消息流、上下文组装                                                            | 不管执行                    |
-| **AgentRuntime**             | 执行实体（「agent」，主/子同型） | 身份、待投递队列、取消令牌、运转状态（run）、AgentEventStream 与落定判断；历史经 AgentEventLog 读取 |
+| **AgentRuntime**             | 执行实体（「agent」，主/子同型） | 身份、待投递队列、取消令牌、运转状态（run）、AgentEventStream 与落定判断；历史经 AgentMessageLog 读取 |
 | **AgentLoop**                | loop 执行体                      | 一段模型连续决策，spawn 后自灭                                                    | 无身份、无跨步状态          |
 
 ## 长期方向

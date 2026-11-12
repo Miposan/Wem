@@ -3,7 +3,7 @@
 /**
  * 提问选项
  */
-export type QuestionOption = { label: string, 
+export type QuestionOption = { label: string,
 /**
  * 选项说明（浮层副文字；可空）
  */

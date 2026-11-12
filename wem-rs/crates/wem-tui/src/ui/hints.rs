@@ -28,6 +28,13 @@ const HISTORY: &[Hint] = &[
     ("Esc", "关闭"),
 ];
 const REWIND: &[Hint] = &[("↑↓", "选择"), ("⏎", "撤销"), ("Esc", "关闭")];
+const CONTEXT: &[Hint] = &[
+    ("↑↓", "滚动"),
+    ("PgUp/PgDn", "翻页"),
+    ("Home/End", "首尾"),
+    ("r", "刷新"),
+    ("Esc", "返回"),
+];
 const CONFIG_LIST: &[Hint] = &[
     ("↑↓", "选择"),
     ("⏎", "进入"),
@@ -91,6 +98,10 @@ pub(crate) fn overlay(app: &App) -> &'static [Hint] {
     }
 }
 
+pub(crate) fn context() -> &'static [Hint] {
+    CONTEXT
+}
+
 /// 渲染成一行（浮层底行用）
 pub(crate) fn line(hints: &[Hint]) -> Line<'static> {
     let mut spans: Vec<Span> = vec![Span::raw(" ")];
@@ -124,6 +135,7 @@ mod tests {
             ("help", HELP),
             ("history", HISTORY),
             ("rewind", REWIND),
+            ("context", CONTEXT),
             ("config-list", CONFIG_LIST),
             ("config-edit", CONFIG_EDIT),
             ("config-pick", CONFIG_PICK),

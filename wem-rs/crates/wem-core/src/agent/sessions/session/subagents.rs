@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 use wem_protocol::event::{AgentMembershipState, AgentRunState};
-use wem_protocol::message::Message;
-use wem_protocol::session::{AgentConfig, AgentKind, MessageSource};
+use wem_protocol::message::{Message, MessageKind, MessageSender};
+use wem_protocol::session::{AgentConfig, AgentKind};
 
 use crate::agent::runtime::{
     AgentEventStream, AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion,
@@ -16,7 +16,7 @@ use super::{AgentEntry, AgentTransition, MAIN_ACTOR, Session};
 impl Session {
     /// 派发一个子 agent（spawn_agent 工具的内部实现）。
     /// 异步：立即返回 agent_id，子 agent 的执行在后台跑。
-    /// 任务指令作为初始上下文注入（source=User——对子 agent 来说主 agent 就是任务发起者）。
+    /// 任务指令作为初始上下文注入（kind=User，sender=agent:main）。
     /// name：主 agent 给的可读标签（展示 + 寻址）；空 = 无名。本会话内唯一
     pub async fn spawn_sub_agent(
         self: &Arc<Self>,
@@ -142,6 +142,7 @@ impl Session {
         let deps = self.deps.runtime_deps(
             sub_tx,
             self.deps.sub_persist_fn(agent_id.clone()),
+            self.deps.sub_input_persist_fn(agent_id.clone()),
             self.execution.clone(),
         );
         let mut sub = AgentRuntime::new_sub(
@@ -203,7 +204,7 @@ impl Session {
             cm.window()
                 .iter()
                 .rev()
-                .find(|m| m.source == MessageSource::Assistant)
+                .find(|m| m.kind == MessageKind::Assistant)
                 .and_then(|m| m.text_content().map(str::to_string))
                 .map(|t| crate::util::truncate_chars(t.trim(), 400))
                 .unwrap_or_else(|| "(无文本输出)".into())
@@ -267,7 +268,8 @@ impl Session {
             target_agent_id: Some(MAIN_ACTOR.to_string()),
             text: notice,
             scheduled: false,
-            source: MessageSource::SubAgent,
+            kind: MessageKind::SubAgent,
+            sender: MessageSender::agent(agent_id),
         });
     }
 
@@ -295,7 +297,7 @@ impl Session {
         task: &str,
         name: &str,
     ) -> crate::agent::tasks::TaskSpawn {
-        let history = self.deps.agent_event_log(agent_id);
+        let history = self.deps.agent_message_log(agent_id);
         crate::agent::tasks::TaskSpawn {
             agent_id: MAIN_ACTOR.to_string(),
             kind: crate::agent::tasks::TaskKind::sub_agent(),
@@ -460,6 +462,7 @@ impl Session {
         let deps = self.deps.runtime_deps(
             sub_tx,
             self.deps.sub_persist_fn(agent_id.clone()),
+            self.deps.sub_input_persist_fn(agent_id.clone()),
             self.execution.clone(),
         );
         let restored = AgentRuntime::from_checkpoint(cp.clone(), self.session_cancel.clone(), deps);
@@ -506,7 +509,7 @@ impl Session {
                 })),
             );
             {
-                let history = session.deps.agent_event_log(&agent_id);
+                let history = session.deps.agent_message_log(&agent_id);
                 session.execution.tasks.clone().spawn_with_id(
                     &agent_id,
                     crate::agent::tasks::TaskSpawn {
@@ -544,7 +547,7 @@ impl Session {
     }
 
     /// 空闲休眠扫描（单个会话）：Idle 且超过 timeout → 真休眠（销毁 runtime，
-    /// 释放内存）。配置在 agents，对话在 agent_event_logs，唤醒时
+    /// 释放内存）。配置在 agents，对话在 agent_messages，唤醒时
     /// 从流重放。由 watchers 的定时循环调用
     pub async fn hibernate_idle_sub_agents(&self, timeout: std::time::Duration) {
         let Some(_lease) = self.work_lease().await else {
@@ -590,15 +593,21 @@ impl Session {
         agent_id: &str,
         text: &str,
     ) -> Result<(), String> {
-        self.deliver_to_sub_agent(agent_id, text, MessageSource::User)
-            .await
+        self.deliver_to_sub_agent(
+            agent_id,
+            text,
+            MessageKind::User,
+            MessageSender::agent(MAIN_ACTOR),
+        )
+        .await
     }
 
     pub(crate) async fn deliver_to_sub_agent(
         self: &Arc<Self>,
         agent_id: &str,
         text: &str,
-        source: MessageSource,
+        kind: MessageKind,
+        sender: MessageSender,
     ) -> Result<(), String> {
         let run_lease = self
             .work_lease()
@@ -624,8 +633,13 @@ impl Session {
         // 统一入口投递：忙则入队等边界、空闲则起一轮。不再直插上下文——
         // 直插会落进「tool_use 已落、tool_result 未落」的执行窗口，撞散配对
         let on_done = Some(self.sub_done_callback(&agent_id));
-        let mut msg = Message::user(text.to_string());
-        msg.source = source;
+        let msg = Message::from_parts(
+            sender,
+            kind,
+            vec![wem_protocol::message::ContentBlock::Text {
+                text: text.to_string(),
+            }],
+        );
 
         let outcome = match status {
             // 运行中 / 等审批：入队，下一个 step 边界生效（steer 语义）
@@ -665,17 +679,17 @@ impl Session {
                 )
                 .await?
             }
-            // 休眠：唤醒——从 agents 恢复配置、重放对话日志恢复窗口，
+            // 休眠：唤醒——从 agents 恢复配置、重放消息历史恢复窗口，
             // 再走统一入口；指令经投递写日志，不由这里预写
             AgentMembershipState::Hibernated => {
-                let history = self.deps.agent_event_log(&agent_id);
+                let history = self.deps.agent_message_log(&agent_id);
                 let config = self
                     .deps
                     .db
                     .as_ref()
                     .and_then(|db| crate::repo::agent_repo::get_config(db, &agent_id))
                     .ok_or_else(|| format!("子 Agent {agent_id} 缺少当前配置"))?;
-                let viewed = history.derive_messages()?;
+                let viewed = history.effective_messages()?;
                 let runtime = Arc::new(Mutex::new(
                     self.build_sub_runtime(agent_id.clone(), config, viewed)
                         .await,
@@ -732,7 +746,8 @@ impl Session {
             target_agent_id: Some(MAIN_ACTOR.to_string()),
             text: notice,
             scheduled: false,
-            source: MessageSource::SubAgent,
+            kind: MessageKind::SubAgent,
+            sender: MessageSender::agent(from_id),
         });
     }
 }

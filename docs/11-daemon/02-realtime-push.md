@@ -24,7 +24,7 @@ flowchart LR
 
 ## 事件与快照
 
-`AgentSnapshot` 来自持久对话日志和当前运行态，包含：
+`AgentSnapshot` 来自持久消息历史和当前运行态，包含：
 
 ```text
 运行状态与配置
@@ -45,7 +45,7 @@ usage 与 last_run
 
 ## 历史读取
 
-`agent.history` 以 opaque cursor 分页读取 `AgentEventLog`。客户端历史显示原始消息和压缩、清空、回退、`run_ended` 边界；`ContextWindow` 只供模型下一轮使用，不作为界面历史来源。
+`agent.history` 以 opaque cursor 分页读取 `AgentMessageLog`。客户端历史显示原始消息和压缩、清空、回退、`run_ended` 边界；`ContextWindow` 只供模型下一轮使用，不作为界面历史来源。
 
 ## 连接出口
 

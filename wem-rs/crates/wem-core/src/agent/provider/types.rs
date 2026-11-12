@@ -10,7 +10,7 @@ use std::pin::Pin;
 use wem_protocol::provider::WireApi;
 
 // 消息模型（协议类型，re-export）
-pub use wem_protocol::message::{ContentBlock, ContextMessage, Message, Role};
+pub use wem_protocol::message::{ContentBlock, Message, ProviderMessage, Role};
 
 // ─── 工具定义 ──────────────────────────────────────────────
 
@@ -271,7 +271,7 @@ pub trait Provider: Send + Sync {
     async fn stream_generation(
         &self,
         system: &str,
-        messages: &[ContextMessage],
+        messages: &[ProviderMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationEventStream, ProviderError>;
 
@@ -279,7 +279,7 @@ pub trait Provider: Send + Sync {
     async fn complete_generation(
         &self,
         system: &str,
-        messages: &[ContextMessage],
+        messages: &[ProviderMessage],
     ) -> Result<String, ProviderError>;
 }
 

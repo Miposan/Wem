@@ -76,15 +76,15 @@ impl TaskOutputSource for ProcessOutput {
     }
 }
 
-/// 子 agent：存档尾部（事件日志的尾 n 条投影成文本——
+/// 子 agent：存档尾部（消息历史的尾 n 条投影成文本——
 /// 复用 Session::agent_log_tail 的投影逻辑，但作为输出源不依赖 Session）
 pub struct AgentLogSource {
-    /// 日志键（= agent id）已在 AgentEventLog 里，无需重复持有
-    event_log: crate::agent::sessions::agent_event_log::AgentEventLog,
+    /// 日志键（= agent id）已在 AgentMessageLog 里，无需重复持有
+    event_log: crate::agent::sessions::agent_message_log::AgentMessageLog,
 }
 
 impl AgentLogSource {
-    pub fn new(event_log: crate::agent::sessions::agent_event_log::AgentEventLog) -> Self {
+    pub fn new(event_log: crate::agent::sessions::agent_message_log::AgentMessageLog) -> Self {
         Self { event_log }
     }
 }
@@ -95,34 +95,15 @@ const TAIL_EVENTS: usize = 10;
 impl TaskOutputSource for AgentLogSource {
     async fn read(&self, _offset: Option<usize>) -> String {
         // offset 续读对存档尾部无意义（尾部随时间移动），忽略并返回当前尾部
-        let events = self.event_log.tail(TAIL_EVENTS).unwrap_or_default();
-        let mut lines = Vec::with_capacity(events.len());
-        for event in events {
-            use crate::agent::sessions::events::HistoryEvent;
-            match event {
-                HistoryEvent::MessageAppended { message, .. } => match message.text_content() {
-                    Some(text) => lines.push(format!(
-                        "[{}] {}",
-                        message.source,
-                        crate::util::truncate_chars(text.trim(), 200)
-                    )),
-                    None => continue,
-                },
-                HistoryEvent::ConversationCompacted { .. } => {
-                    lines.push("── 上下文压缩 ──".to_string())
-                }
-                HistoryEvent::ConversationCleared => lines.push("── 对话已清空 ──".to_string()),
-                HistoryEvent::ConversationRewound { reason, .. } => {
-                    lines.push(format!("── 对话已回退：{reason} ──"));
-                }
-                HistoryEvent::InputEnqueued { message, .. } => match message.text_content() {
-                    Some(text) => lines.push(format!(
-                        "[排队] {}",
-                        crate::util::truncate_chars(text.trim(), 200)
-                    )),
-                    None => continue,
-                },
-                HistoryEvent::InputClaimed { .. } | HistoryEvent::RunEnded { .. } => continue,
+        let messages = self.event_log.tail(TAIL_EVENTS).unwrap_or_default();
+        let mut lines = Vec::with_capacity(messages.len());
+        for message in messages {
+            if let Some(text) = message.text_content() {
+                lines.push(format!(
+                    "[{}] {}",
+                    message.sender,
+                    crate::util::truncate_chars(text.trim(), 200)
+                ))
             }
         }
         if lines.is_empty() {

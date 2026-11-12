@@ -244,7 +244,7 @@ Provider 方法只接收本次请求的内容，连接、模型和生成参数�
 | 参数         | 上层来源                                           |
 | ------------ | -------------------------------------------------- |
 | `system`   | `ContextManager` 组装后的系统提示                |
-| `messages` | `ContextManager` 当前窗口中的 `ContextMessage` |
+| `messages` | `ContextManager` 当前窗口中的 `ProviderMessage` |
 | `tools`    | 本步可用的 `ToolDef` 声明                        |
 
 第一次 `await` 返回外层 `Result`。连接、鉴权或请求序列化在建立阶段失败时，错误直接落在这里。流建立之后，解析失败或网络中断会作为 `GenerationEventStream` 中的错误项继续产生，因此消费循环仍要逐项处理 `Result`。

@@ -4,8 +4,9 @@
 //!
 //! ## 结构
 //!
-//! 一条消息（Message）= 角色（Role）+ 内容块列表（Vec<ContentBlock>）。
-//! 普通文字、思考链、工具调用、工具结果、图片各是一种块，可以混在同一条消息里。
+//! 一条消息（Message）= 发送者 + 语义类别 + 内容块 + 时间戳。
+//! 普通文字、思考链、工具调用、工具结果、图片各是一种块，可以混在同一条消息里；
+//! 清空、回退和运行结束是历史索引操作，不属于 Message。
 //!
 //! ## 工具配对铁律
 //!
@@ -63,7 +64,13 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::session::MessageSource;
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64
+}
 
 /// 消息角色
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
@@ -125,41 +132,164 @@ impl ContentBlock {
     }
 }
 
-/// 一条消息：来源 + 内容块。盘上和消息窗口里的元素，不带角色
+/// 消息发出者。
+///
+/// 标准发送者使用稳定短名；App、工具、子 Agent 和插件使用带命名空间的
+/// 自定义 id，例如 `app:shell`、`tool:mcp/github`、`agent:sub-123`。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(transparent)]
+pub struct MessageSender(String);
+
+impl MessageSender {
+    pub const USER: &'static str = "user";
+    pub const ASSISTANT: &'static str = "assistant";
+    pub const SYSTEM: &'static str = "system";
+    pub const ENVIRONMENT: &'static str = "environment";
+    pub const HOOK: &'static str = "hook";
+    pub const TOOL: &'static str = "tool";
+
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn app(id: impl AsRef<str>) -> Self {
+        Self(format!("app:{}", id.as_ref()))
+    }
+
+    pub fn tool(id: impl AsRef<str>) -> Self {
+        Self(format!("tool:{}", id.as_ref()))
+    }
+
+    pub fn agent(id: impl AsRef<str>) -> Self {
+        Self(format!("agent:{}", id.as_ref()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for MessageSender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&str> for MessageSender {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<String> for MessageSender {
+    fn from(value: String) -> Self {
+        Self::new(value)
+    }
+}
+
+/// 一条内容消息的类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageKind {
+    User,
+    Assistant,
+    ToolResult,
+    Environment,
+    Hook,
+    Compact,
+    SubAgent,
+    Notice,
+}
+
+impl MessageKind {
+    /// 是否参与 ContextWindow / Provider 投影。
+    pub fn is_context_visible(self) -> bool {
+        true
+    }
+
+    /// 是否属于用户可见的对话历史（控制记录和现场注入不算）。
+    pub fn is_history_visible(self) -> bool {
+        matches!(
+            self,
+            Self::User | Self::Assistant | Self::ToolResult | Self::SubAgent | Self::Notice
+        )
+    }
+}
+
+impl std::fmt::Display for MessageKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::ToolResult => "tool_result",
+            Self::Environment => "environment",
+            Self::Hook => "hook",
+            Self::Compact => "compact",
+            Self::SubAgent => "sub_agent",
+            Self::Notice => "notice",
+        })
+    }
+}
+
+/// 一条 Agent 信息。盘上和消息窗口都只使用这个结构。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Message {
-    pub source: MessageSource,
+    /// 谁发出了这条消息。该字段开放，供 App、工具和插件扩展。
+    #[serde(alias = "source")]
+    pub sender: MessageSender,
+    /// 消息在上下文中的语义类别。该字段封闭，驱动 Provider 投影和历史重放。
+    pub kind: MessageKind,
     pub content: Vec<ContentBlock>,
+    /// UTC Unix 毫秒。用于排序、时间范围筛选和索引；展示层负责转本地时间。
+    #[serde(default = "now_unix_ms")]
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
 }
 
 /// 上下文里的元素：角色 + 内容块。发给模型的那一份，来源已剥。
 /// 跟 Message 是两个结构体——投影是它们之间的翻译
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct ContextMessage {
+pub struct ProviderMessage {
     pub role: Role,
     pub content: Vec<ContentBlock>,
 }
 
 impl Message {
-    pub fn user(text: impl Into<String>) -> Self {
+    pub fn from_parts(
+        sender: impl Into<MessageSender>,
+        kind: MessageKind,
+        content: Vec<ContentBlock>,
+    ) -> Self {
         Self {
-            source: MessageSource::User,
-            content: vec![ContentBlock::Text { text: text.into() }],
+            sender: sender.into(),
+            kind,
+            content,
+            created_at_ms: now_unix_ms(),
         }
+    }
+
+    pub fn user(text: impl Into<String>) -> Self {
+        Self::from_parts(
+            MessageSender::new(MessageSender::USER),
+            MessageKind::User,
+            vec![ContentBlock::Text { text: text.into() }],
+        )
     }
 
     pub fn assistant(text: impl Into<String>) -> Self {
-        Self {
-            source: MessageSource::Assistant,
-            content: vec![ContentBlock::Text { text: text.into() }],
-        }
+        Self::from_parts(
+            MessageSender::new(MessageSender::ASSISTANT),
+            MessageKind::Assistant,
+            vec![ContentBlock::Text { text: text.into() }],
+        )
     }
 
     pub fn assistant_tool_calls(calls: Vec<ContentBlock>) -> Self {
-        Self {
-            source: MessageSource::Assistant,
-            content: calls,
-        }
+        Self::from_parts(
+            MessageSender::new(MessageSender::ASSISTANT),
+            MessageKind::Assistant,
+            calls,
+        )
     }
 
     /// 纯文字工具结果（常见路径的便捷构造，内部包成 Text 块）
@@ -184,14 +314,24 @@ impl Message {
         is_error: bool,
     ) -> Self {
         let tool_use_id = tool_use_id.into();
-        Self {
-            source: MessageSource::ToolResult,
-            content: vec![ContentBlock::ToolResult {
+        Self::from_parts(
+            MessageSender::new(MessageSender::TOOL),
+            MessageKind::ToolResult,
+            vec![ContentBlock::ToolResult {
                 tool_use_id,
                 content,
                 is_error,
             }],
-        }
+        )
+    }
+
+    pub fn is_context_visible(&self) -> bool {
+        self.kind.is_context_visible()
+    }
+
+    pub fn with_sender(mut self, sender: impl Into<MessageSender>) -> Self {
+        self.sender = sender.into();
+        self
     }
 
     pub fn text_content(&self) -> Option<&str> {
@@ -202,7 +342,7 @@ impl Message {
     }
 }
 
-impl ContextMessage {
+impl ProviderMessage {
     pub fn user(text: impl Into<String>) -> Self {
         Self {
             role: Role::User,
@@ -259,7 +399,7 @@ impl ContextMessage {
 
 #[cfg(test)]
 mod tests {
-    use super::ContentBlock;
+    use super::{ContentBlock, Message, MessageKind, MessageSender};
 
     #[test]
     fn image_media_type_cases() {
@@ -279,5 +419,23 @@ mod tests {
         assert_eq!(ContentBlock::image_media_type("noext"), None);
         // bmp 不在协议通吃清单（Anthropic 400），明确不识别
         assert_eq!(ContentBlock::image_media_type("old.bmp"), None);
+    }
+
+    #[test]
+    fn message_keeps_custom_sender_kind_and_timestamp() {
+        let mut message = Message::from_parts(
+            MessageSender::app("shell"),
+            MessageKind::Notice,
+            vec![ContentBlock::Text {
+                text: "command finished".into(),
+            }],
+        );
+        message.created_at_ms = 1234;
+
+        let encoded = serde_json::to_string(&message).unwrap();
+        let decoded: Message = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.sender.as_str(), "app:shell");
+        assert_eq!(decoded.kind, MessageKind::Notice);
+        assert_eq!(decoded.created_at_ms, 1234);
     }
 }

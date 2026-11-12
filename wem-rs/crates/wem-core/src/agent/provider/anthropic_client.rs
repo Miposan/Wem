@@ -38,8 +38,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    ContextMessage, GenerationEvent, GenerationEventStream, Provider, ProviderConfig,
-    ProviderError, TokenUsage, ToolDef, normalize_model,
+    GenerationEvent, GenerationEventStream, Provider, ProviderConfig, ProviderError,
+    ProviderMessage, TokenUsage, ToolDef, normalize_model,
 };
 
 // ─── Anthropic API 请求结构 ───────────────────────────────────────
@@ -148,7 +148,7 @@ impl AnthropicClient {
     ///   replay_thinking=false 时全部不传（摘要等短途请求不需要思考延续）
     /// - 图片（含工具结果里的）：tool_result.content 原生支持 image 块，子块直投影
     fn convert_messages(
-        messages: &[ContextMessage],
+        messages: &[ProviderMessage],
         vision: bool,
         replay_thinking: bool,
         allow_empty_signature: bool,
@@ -259,7 +259,7 @@ impl AnthropicClient {
     fn build_body(
         &self,
         system: &str,
-        messages: &[ContextMessage],
+        messages: &[ProviderMessage],
         vision: bool,
         sdk_tools: &[serde_json::Value],
         cache: bool,
@@ -385,7 +385,7 @@ impl Provider for AnthropicClient {
     async fn stream_generation(
         &self,
         system: &str,
-        messages: &[ContextMessage],
+        messages: &[ProviderMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationEventStream, ProviderError> {
         let selected_model = normalize_model(&self.config.model);
@@ -463,7 +463,7 @@ impl Provider for AnthropicClient {
     async fn complete_generation(
         &self,
         system: &str,
-        messages: &[ContextMessage],
+        messages: &[ProviderMessage],
     ) -> Result<String, ProviderError> {
         let selected_model = normalize_model(&self.config.model);
         let vision = self.config.vision_models.contains(&selected_model);
@@ -716,7 +716,7 @@ mod tests {
     #[test]
     fn image_block_vision_on_off() {
         let path = crate::agent::provider::test_support::write_test_png("wem_test_anthropic.png");
-        let msgs = vec![ContextMessage {
+        let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![ContentBlock::Image { path: path.clone() }],
         }];
@@ -741,7 +741,7 @@ mod tests {
         // tool_result.content 数组里（Anthropic 原生支持，无需拆消息）
         let path =
             crate::agent::provider::test_support::write_test_png("wem_test_anthropic_tool.png");
-        let msgs = vec![ContextMessage {
+        let msgs = vec![ProviderMessage {
             role: Role::User,
             content: vec![ContentBlock::ToolResult {
                 tool_use_id: "t1".into(),
@@ -824,7 +824,7 @@ mod tests {
     /// 按空签名形态保留；replay_thinking=false（摘要）全不传；空思考且无签名跳过
     #[test]
     fn thinking_replay_signed_verbatim_unsigned_to_text_or_empty_signature() {
-        let msgs = vec![ContextMessage {
+        let msgs = vec![ProviderMessage {
             role: Role::Assistant,
             content: vec![
                 ContentBlock::Thinking {
@@ -873,11 +873,11 @@ mod tests {
             ..ProviderConfig::default()
         });
         let msgs = vec![
-            ContextMessage {
+            ProviderMessage {
                 role: Role::User,
                 content: vec![ContentBlock::Text { text: "hi".into() }],
             },
-            ContextMessage {
+            ProviderMessage {
                 role: Role::Assistant,
                 content: vec![ContentBlock::Text { text: "ok".into() }],
             },

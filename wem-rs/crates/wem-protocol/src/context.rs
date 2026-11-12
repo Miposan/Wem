@@ -6,6 +6,28 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::message::{Message, MessageKind};
+
+/// 当前 Agent ContextWindow 的完整只读快照。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ContextInspection {
+    pub session_id: String,
+    pub agent_id: String,
+    pub messages: Vec<Message>,
+    pub stats: ContextMessageStats,
+    pub used_tokens: u32,
+    pub max_tokens: u32,
+    pub compact: CompactStatus,
+}
+
+/// 消息列表汇总，字段与 `messages` 使用同一时刻的数据计算。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct ContextMessageStats {
+    pub message_count: usize,
+    pub by_kind: Vec<(MessageKind, usize)>,
+    pub by_sender: Vec<(String, usize)>,
+}
+
 /// 默认上下文窗口上限（模型条目未声明 ctx 时的兜底）。窗口是模型属性：
 /// 每轮组装前按「模型声明 > 此默认」解析（见 loop_runner），会话不持有窗口
 pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;

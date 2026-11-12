@@ -2,7 +2,7 @@
 //!
 //! 这些类型没有行为归属，是本域对外接口的返回形状：api 层和 daemon
 //! 消费它们。有行为归属的类型各跟其概念同文件（Session 在 session.rs、
-//! SessionEvent 在 events.rs），这里只收接口形状。
+//! AgentMessageLog 在 agent_message_log.rs），这里只收接口形状。
 
 use serde::Serialize;
 

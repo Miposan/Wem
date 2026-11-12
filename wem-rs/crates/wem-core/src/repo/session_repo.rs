@@ -1,24 +1,24 @@
 //! Session 数据访问层
 //!
-//! 对话日志（agent_event_logs）与待处理输入（agent_inputs）的数据访问层。
-//! 老的 agent_sessions/agent_messages 全量重写模式已随 Session 模型退役。
+//! 消息历史（agent_messages）与待处理输入（agent_inputs）的数据访问层。
+//! 旧的 agent_sessions 全量重写模式已随 Session 模型退役。
 
 use rusqlite::{Connection, params};
 
-use wem_protocol::message::{ContentBlock, Message};
+use wem_protocol::message::{ContentBlock, Message, MessageKind};
 use wem_protocol::session::{
-    AgentHistoryEntry, AgentHistoryPage, MessageSource, RewindPoint, RewindPointKind,
-    SessionSummary,
+    AgentHistoryEntry, AgentHistoryPage, RewindPoint, RewindPointKind, SessionSummary,
 };
 
-use crate::agent::sessions::events::HistoryEvent;
+use crate::agent::sessions::history::{HistoryAction, HistoryActionRow, HistoryWrite};
+use crate::agent::sessions::input_commands::InputCommand;
 
-/// 事件行（读出形态；payload 已解析为 HistoryEvent）
+/// 一条持久化的 Message 及其存储位置。
 #[derive(Clone)]
-pub struct EventRow {
+pub struct MessageRow {
     pub seq: i64,
     pub created_at: String,
-    pub event: HistoryEvent,
+    pub message: Message,
 }
 
 // ─── 物化（首条用户消息时落盘）─────────────────────────────────
@@ -42,63 +42,41 @@ pub fn materialize(
 
 // ─── 事件追加（唯一写入路径）───────────────────────────────────
 
-/// 追加单条事件（seq 取房内 MAX+1），message 事件同步维护索引行计数与 updated_at
+/// 追加一条 Message（seq 取房内 MAX+1），并同步维护会话索引。
 pub fn append(
     conn: &Connection,
     agent_id: &str,
     session_id: Option<&str>,
-    event: &HistoryEvent,
+    message: &Message,
     now: &str,
 ) -> Result<i64, rusqlite::Error> {
     let tx = conn.unchecked_transaction()?;
-    let seq = append_in_transaction(&tx, agent_id, session_id, event, now)?;
+    let seq = append_in_transaction(&tx, agent_id, session_id, message, now)?;
     tx.commit()?;
     Ok(seq)
 }
 
-/// 在调用方的事务内追加事件；出生事务用它把登记行与首条消息一起提交。
+/// 在调用方的事务内追加 Message；出生事务用它把登记行与首条消息一起提交。
 pub(crate) fn append_in_transaction(
     conn: &Connection,
     agent_id: &str,
     session_id: Option<&str>,
-    event: &HistoryEvent,
+    message: &Message,
     now: &str,
 ) -> Result<i64, rusqlite::Error> {
-    match event {
-        HistoryEvent::InputEnqueued {
-            id,
-            delivery,
-            message,
-        } => {
-            let delivery = serde_json::to_string(delivery).unwrap_or_default();
-            let message = serde_json::to_string(message).unwrap_or_else(|_| "{}".into());
-            conn.execute(
-                "INSERT INTO agent_inputs (id, agent_id, delivery, message, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(id) DO UPDATE SET
-                    agent_id = excluded.agent_id,
-                    delivery = excluded.delivery,
-                    message = excluded.message",
-                params![id, agent_id, delivery, message, now],
-            )?;
-            return Ok(0);
-        }
-        HistoryEvent::InputClaimed { ids } => {
-            for id in ids {
-                conn.execute("DELETE FROM agent_inputs WHERE id = ?1", [id])?;
-            }
-            return Ok(0);
-        }
-        _ => {}
-    }
-
-    let payload = serde_json::to_string(event).unwrap_or_else(|_| "{}".into());
+    let payload = serde_json::to_string(message).unwrap_or_else(|_| "{}".into());
     let seq: i64 = conn.query_row(
-        "INSERT INTO agent_event_logs (agent_id, seq, type, payload, created_at)
-         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4
-           FROM agent_event_logs WHERE agent_id = ?1
+        "INSERT INTO agent_messages (agent_id, seq, type, payload, created_at, created_at_ms)
+         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4, ?5
+           FROM agent_messages WHERE agent_id = ?1
          RETURNING seq",
-        params![agent_id, event.type_name(), payload, now],
+        params![
+            agent_id,
+            message.kind.to_string(),
+            payload,
+            now,
+            message.created_at_ms
+        ],
         |row| row.get(0),
     )?;
     if let Some(session_id) = session_id {
@@ -107,10 +85,7 @@ pub(crate) fn append_in_transaction(
             [session_id],
             |row| row.get::<_, bool>(0),
         )?;
-        if !session_exists
-            && let HistoryEvent::MessageAppended { message, .. } = event
-            && message.source == MessageSource::User
-        {
+        if !session_exists && message.kind == MessageKind::User {
             let config =
                 crate::repo::agent_repo::get_config_conn(conn, agent_id).unwrap_or_default();
             let workspace = crate::agent::sessions::session::Session::derive_workspace(&config);
@@ -125,7 +100,7 @@ pub(crate) fn append_in_transaction(
                 ],
             )?;
         } else if session_exists {
-            if let HistoryEvent::MessageAppended { message, .. } = event {
+            if message.kind.is_history_visible() {
                 let title = first_text(message);
                 conn.execute(
                     "UPDATE sessions
@@ -145,51 +120,173 @@ pub(crate) fn append_in_transaction(
     Ok(seq)
 }
 
-/// 统一回退的两个事实（边界 + 后续提示）一次提交。文件恢复由外层的
-/// restore intent 兜底；这里保证日志不会出现半次回退。
-#[allow(clippy::too_many_arguments)]
-pub fn append_rewind(
+/// 写入一条 Message 或一条辅助历史操作。两者在同一事务中提交。
+pub fn write_history(
     conn: &Connection,
     agent_id: &str,
     session_id: Option<&str>,
-    target_seq: i64,
-    snapshot_point: Option<String>,
-    reason: &str,
-    notice: &Message,
+    write: &HistoryWrite,
     now: &str,
 ) -> Result<(), rusqlite::Error> {
-    let rewind = HistoryEvent::ConversationRewound {
-        target_seq,
-        snapshot_point,
-        reason: reason.to_string(),
-    };
-    let message = HistoryEvent::message(notice.clone());
-    let rewind_payload = serde_json::to_string(&rewind).unwrap_or_else(|_| "{}".into());
-    let message_payload = serde_json::to_string(&message).unwrap_or_else(|_| "{}".into());
     let tx = conn.unchecked_transaction()?;
-    tx.execute(
-        "INSERT INTO agent_event_logs (agent_id, seq, type, payload, created_at)
-         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4
-           FROM agent_event_logs WHERE agent_id = ?1",
-        params![agent_id, rewind.type_name(), rewind_payload, now],
+    write_history_in_transaction(&tx, agent_id, session_id, write, now)?;
+    tx.commit()
+}
+
+fn write_history_in_transaction(
+    conn: &Connection,
+    agent_id: &str,
+    session_id: Option<&str>,
+    write: &HistoryWrite,
+    now: &str,
+) -> Result<(), rusqlite::Error> {
+    let now_ms = crate::util::now_unix_ms();
+    match write {
+        HistoryWrite::Message(message) => {
+            append_in_transaction(conn, agent_id, session_id, message, now)?;
+        }
+        HistoryWrite::Compact {
+            summary,
+            retained_tail,
+            base_len,
+        } => {
+            let mut summary = summary.clone();
+            summary.kind = MessageKind::Compact;
+            let summary_seq = append_in_transaction(conn, agent_id, session_id, &summary, now)?;
+            insert_action(
+                conn,
+                agent_id,
+                summary_seq,
+                &HistoryAction::Compact {
+                    summary_seq,
+                    base_len: *base_len,
+                    retained_tail: retained_tail.clone(),
+                },
+                now,
+                now_ms,
+            )?;
+        }
+        HistoryWrite::Clear => {
+            insert_action(
+                conn,
+                agent_id,
+                current_max_seq(conn, agent_id),
+                &HistoryAction::Clear,
+                now,
+                now_ms,
+            )?;
+            touch_session(conn, session_id, now)?;
+        }
+        HistoryWrite::Rewind {
+            target_seq,
+            snapshot_point,
+            reason,
+            notice,
+        } => {
+            let at_seq = current_max_seq(conn, agent_id);
+            insert_action(
+                conn,
+                agent_id,
+                at_seq,
+                &HistoryAction::Rewind {
+                    target_seq: *target_seq,
+                    snapshot_point: snapshot_point.clone(),
+                    reason: reason.clone(),
+                },
+                now,
+                now_ms,
+            )?;
+            append_in_transaction(conn, agent_id, session_id, notice, now)?;
+        }
+        HistoryWrite::RunEnded { run } => {
+            insert_action(
+                conn,
+                agent_id,
+                current_max_seq(conn, agent_id),
+                &HistoryAction::RunEnded { run: run.clone() },
+                now,
+                now_ms,
+            )?;
+            touch_session(conn, session_id, now)?;
+        }
+    }
+    Ok(())
+}
+
+fn current_max_seq(conn: &Connection, agent_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(MAX(seq), -1) FROM agent_messages WHERE agent_id = ?1",
+        [agent_id],
+        |row| row.get(0),
+    )
+    .unwrap_or(-1)
+}
+
+fn insert_action(
+    conn: &Connection,
+    agent_id: &str,
+    at_seq: i64,
+    action: &HistoryAction,
+    now: &str,
+    now_ms: i64,
+) -> Result<(), rusqlite::Error> {
+    let payload = serde_json::to_string(action).unwrap_or_else(|_| "{}".into());
+    conn.execute(
+        "INSERT INTO agent_history_ops
+            (agent_id, seq, at_seq, type, payload, created_at, created_at_ms)
+         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4, ?5, ?6
+           FROM agent_history_ops WHERE agent_id = ?1",
+        params![agent_id, at_seq, action.type_name(), payload, now, now_ms],
     )?;
-    tx.execute(
-        "INSERT INTO agent_event_logs (agent_id, seq, type, payload, created_at)
-         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4
-           FROM agent_event_logs WHERE agent_id = ?1",
-        params![agent_id, message.type_name(), message_payload, now],
-    )?;
+    Ok(())
+}
+
+fn touch_session(
+    conn: &Connection,
+    session_id: Option<&str>,
+    now: &str,
+) -> Result<(), rusqlite::Error> {
     if let Some(session_id) = session_id {
-        let title = first_text(notice);
-        tx.execute(
-            "UPDATE sessions
-                SET message_count = message_count + 1, updated_at = ?2,
-                    title = CASE WHEN title = '' AND ?3 != '' THEN ?3 ELSE title END
-              WHERE id = ?1",
-            params![session_id, now, title],
+        conn.execute(
+            "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
+            params![session_id, now],
         )?;
     }
-    tx.commit()
+    Ok(())
+}
+
+/// 待处理输入进入/离开队列。队列是辅助存储，不写入 Message 历史。
+pub fn write_input(
+    conn: &Connection,
+    agent_id: &str,
+    command: &InputCommand,
+    now: &str,
+) -> Result<(), rusqlite::Error> {
+    match command {
+        InputCommand::Enqueue {
+            id,
+            delivery,
+            message,
+        } => {
+            let delivery = serde_json::to_string(delivery).unwrap_or_default();
+            let message = serde_json::to_string(message).unwrap_or_else(|_| "{}".into());
+            conn.execute(
+                "INSERT INTO agent_inputs (id, agent_id, delivery, message, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET
+                    agent_id = excluded.agent_id,
+                    delivery = excluded.delivery,
+                    message = excluded.message",
+                params![id, agent_id, delivery, message, now],
+            )?;
+        }
+        InputCommand::Claim { ids } => {
+            for id in ids {
+                conn.execute("DELETE FROM agent_inputs WHERE id = ?1", [id])?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 消息首块文本（title 派生：首条 user 消息截 80 字符）
@@ -207,10 +304,13 @@ fn first_text(msg: &Message) -> String {
 
 // ─── 读取与派生 ──────────────────────────────────────────────────
 
-/// 读全部事件（按 seq 升序；坏行容错跳过）
-pub fn load_events(conn: &Connection, session_id: &str) -> Result<Vec<EventRow>, rusqlite::Error> {
+/// 读全部 Message（按 seq 升序；坏行容错跳过）
+pub fn load_messages(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Vec<MessageRow>, rusqlite::Error> {
     let mut stmt = conn.prepare(
-        "SELECT seq, created_at, payload FROM agent_event_logs
+        "SELECT seq, created_at, payload FROM agent_messages
          WHERE agent_id = ?1 ORDER BY seq",
     )?;
     let rows = stmt.query_map(params![session_id], |row| {
@@ -225,25 +325,80 @@ pub fn load_events(conn: &Connection, session_id: &str) -> Result<Vec<EventRow>,
         let (seq, created_at, payload) = r?;
         // 未知事件类型跳过（前向兼容：新版本写入的事件旧版本读取不炸）。
         // 反序列化失败要告警——静默跳过会留下孤儿 tool_use（协议 400）且无从排查
-        match serde_json::from_str::<HistoryEvent>(&payload) {
-            Ok(event) => out.push(EventRow {
+        match serde_json::from_str::<Message>(&payload) {
+            Ok(message) => out.push(MessageRow {
                 seq,
                 created_at,
-                event,
+                message,
             }),
             Err(e) => {
-                tracing::warn!(seq, error = %e, "session 事件反序列化失败，已跳过（schema 变更前的旧数据或损坏行）")
+                tracing::warn!(seq, error = %e, "session Message 反序列化失败，已跳过（旧数据或损坏行）")
             }
         }
     }
     Ok(out)
 }
 
-/// 读事件流尾部 N 条（agent_log 用；seq 降序取再翻回升序）。
+pub fn load_actions(
+    conn: &Connection,
+    agent_id: &str,
+) -> Result<Vec<HistoryActionRow>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT seq, at_seq, payload FROM agent_history_ops
+          WHERE agent_id = ?1 ORDER BY at_seq, seq",
+    )?;
+    let rows = stmt.query_map(params![agent_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (seq, at_seq, payload) = row?;
+        match serde_json::from_str::<HistoryAction>(&payload) {
+            Ok(action) => out.push(HistoryActionRow {
+                seq,
+                at_seq,
+                action,
+            }),
+            Err(error) => tracing::warn!(seq, %error, "历史操作反序列化失败，已跳过"),
+        }
+    }
+    Ok(out)
+}
+
+/// 按 UTC Unix 毫秒范围读取 Message；左闭右开，`created_at_ms` 有索引。
+pub fn messages_between(
+    conn: &Connection,
+    agent_id: &str,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<Vec<Message>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT payload FROM agent_messages
+          WHERE agent_id = ?1 AND created_at_ms >= ?2 AND created_at_ms < ?3
+          ORDER BY seq",
+    )?;
+    let payloads = stmt.query_map(params![agent_id, start_ms, end_ms], |row| {
+        row.get::<_, String>(0)
+    })?;
+    let mut out = Vec::new();
+    for payload in payloads {
+        match serde_json::from_str::<Message>(&payload?) {
+            Ok(message) => out.push(message),
+            Err(error) => tracing::warn!(error = %error, "Message 时间范围反序列化失败"),
+        }
+    }
+    Ok(out)
+}
+
+/// 读 Message 尾部 N 条（agent_log 用；seq 降序取再翻回升序）。
 /// 子 agent 的流也用本函数——session_id 传 agent_id
-pub fn tail_events(conn: &Connection, session_id: &str, n: usize) -> Vec<HistoryEvent> {
+pub fn tail_messages(conn: &Connection, session_id: &str, n: usize) -> Vec<Message> {
     let mut stmt = match conn.prepare(
-        "SELECT payload FROM agent_event_logs WHERE agent_id = ?1 ORDER BY seq DESC LIMIT ?2",
+        "SELECT payload FROM agent_messages WHERE agent_id = ?1 ORDER BY seq DESC LIMIT ?2",
     ) {
         Ok(s) => s,
         Err(e) => {
@@ -264,7 +419,7 @@ pub fn tail_events(conn: &Connection, session_id: &str, n: usize) -> Vec<History
         .rev()
         .filter_map(|d| {
             serde_json::from_str(&d)
-                .map_err(|e| tracing::warn!("事件反序列化失败: {e}"))
+                .map_err(|e| tracing::warn!("Message 反序列化失败: {e}"))
                 .ok()
         })
         .collect()
@@ -279,15 +434,18 @@ pub fn rewind_committed_after(
     before_seq: i64,
 ) -> Result<bool, rusqlite::Error> {
     let mut stmt =
-        conn.prepare("SELECT payload FROM agent_event_logs WHERE agent_id = ?1 AND seq > ?2")?;
+        conn.prepare("SELECT payload FROM agent_history_ops WHERE agent_id = ?1 AND at_seq >= ?2")?;
     let payloads = stmt.query_map(params![agent_id, before_seq], |row| row.get::<_, String>(0))?;
     for payload in payloads {
-        let Ok(event) = serde_json::from_str::<HistoryEvent>(&payload?) else {
+        let Ok(action) = serde_json::from_str::<HistoryAction>(&payload?) else {
             continue;
         };
         if matches!(
-            event,
-            HistoryEvent::ConversationRewound { target_seq: event_seq, .. } if event_seq == target_seq
+            action,
+            HistoryAction::Rewind {
+                target_seq: event_seq,
+                ..
+            } if event_seq == target_seq
         ) {
             return Ok(true);
         }
@@ -295,22 +453,20 @@ pub fn rewind_committed_after(
     Ok(false)
 }
 
-/// 流是否存在（有任意事件行）——索引行缺失但流在的孤儿会话恢复用
-/// （创建后从未发消息的会话：只有流里的 Meta 行，没有 sessions 索引行）
-pub fn has_events(conn: &Connection, session_id: &str) -> bool {
+/// 消息历史是否存在——索引行缺失但消息在的孤儿会话恢复用。
+pub fn has_messages(conn: &Connection, session_id: &str) -> bool {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM agent_event_logs WHERE agent_id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM agent_messages WHERE agent_id = ?1)",
         [session_id],
         |row| row.get::<_, bool>(0),
     )
     .unwrap_or(false)
 }
 
-/// 流里最大的事件序号（rewind 边界校验用：回退点必须是已有事件）。
-/// 无任何事件行时返回 None
+/// 最大的消息序号（rewind 边界校验用）。
 pub fn max_seq(conn: &Connection, session_id: &str) -> Option<i64> {
     conn.query_row(
-        "SELECT MAX(seq) FROM agent_event_logs WHERE agent_id = ?1",
+        "SELECT MAX(seq) FROM agent_messages WHERE agent_id = ?1",
         [session_id],
         |row| row.get::<_, Option<i64>>(0),
     )
@@ -385,13 +541,18 @@ pub fn claim_pending_queued_inputs(
     }
 
     for (_, message) in &pending {
-        let event = HistoryEvent::message(message.clone());
-        let payload = serde_json::to_string(&event).map_err(|e| e.to_string())?;
+        let payload = serde_json::to_string(message).map_err(|e| e.to_string())?;
         tx.execute(
-            "INSERT INTO agent_event_logs (agent_id, seq, type, payload, created_at)
-             SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4
-               FROM agent_event_logs WHERE agent_id = ?1",
-            params![agent_id, event.type_name(), payload, now],
+            "INSERT INTO agent_messages (agent_id, seq, type, payload, created_at, created_at_ms)
+             SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4, ?5
+               FROM agent_messages WHERE agent_id = ?1",
+            params![
+                agent_id,
+                message.kind.to_string(),
+                payload,
+                now,
+                message.created_at_ms
+            ],
         )
         .map_err(|e| e.to_string())?;
 
@@ -403,7 +564,7 @@ pub fn claim_pending_queued_inputs(
             )
             .map_err(|e| e.to_string())?;
         let title = first_text(message);
-        if !session_exists && message.source == MessageSource::User {
+        if !session_exists && message.kind == MessageKind::User {
             let config =
                 crate::repo::agent_repo::get_config_conn(&tx, agent_id).unwrap_or_default();
             let workspace = crate::agent::sessions::session::Session::derive_workspace(&config);
@@ -436,20 +597,29 @@ pub fn claim_pending_queued_inputs(
 /// 读消息事件（展示用：只取 Message 事件，按 seq 升序分页）。offset 从 0 起。
 /// 不折叠压缩/清空边界——展示要的是原始历史，不是发给模型的视图；但对话回退
 /// （Rewound）要截断：回退掉的消息不再出现在当前对话里，旧行仍保留在盘上。
-pub fn messages(conn: &Connection, session_id: &str, offset: i64, limit: i64) -> Vec<Message> {
-    let events = match load_events(conn, session_id) {
+pub fn display_messages(
+    conn: &Connection,
+    session_id: &str,
+    offset: i64,
+    limit: i64,
+) -> Vec<Message> {
+    let rows = match load_messages(conn, session_id) {
         Ok(e) => e,
         Err(e) => {
             tracing::warn!("消息读取失败: {e}");
             return Vec::new();
         }
     };
-    let view = display_message_rows(&events)
+    let actions = match load_actions(conn, session_id) {
+        Ok(actions) => actions,
+        Err(error) => {
+            tracing::warn!("历史操作读取失败: {error}");
+            return Vec::new();
+        }
+    };
+    let view = display_message_rows(&rows, &actions)
         .into_iter()
-        .map(|row| match &row.event {
-            HistoryEvent::MessageAppended { message, .. } => message.clone(),
-            _ => unreachable!("display message rows only contain message events"),
-        })
+        .map(|row| row.message)
         .collect::<Vec<_>>();
     view.into_iter()
         .skip(offset.max(0) as usize)
@@ -465,57 +635,48 @@ pub fn history_page(
     cursor: Option<&str>,
     limit: usize,
 ) -> AgentHistoryPage {
-    let events = match load_events(conn, session_id) {
+    let rows = match load_messages(conn, session_id) {
         Ok(events) => events,
         Err(error) => {
             tracing::warn!("历史读取失败: {error}");
             return AgentHistoryPage::default();
         }
     };
-    let mut entries = Vec::new();
-    for row in events {
-        match row.event {
-            HistoryEvent::MessageAppended { message, .. } => {
-                if message.source != MessageSource::Environment {
-                    entries.push(AgentHistoryEntry::Message {
-                        seq: row.seq,
-                        message,
-                    });
-                }
-            }
-            HistoryEvent::ConversationCompacted {
-                summary,
-                retained_tail,
-                ..
-            } => entries.push(AgentHistoryEntry::CompactBoundary {
-                seq: row.seq,
-                summary,
-                retained_tail,
-            }),
-            HistoryEvent::ConversationCleared => {
-                entries.clear();
-                entries.push(AgentHistoryEntry::Cleared { seq: row.seq });
-            }
-            HistoryEvent::ConversationRewound {
-                target_seq, reason, ..
-            } => {
-                let keep = entries
-                    .iter()
-                    .position(|entry| history_entry_seq(entry) == target_seq)
-                    .map(|index| index + 1)
-                    .unwrap_or(0);
-                entries.truncate(keep);
-                entries.push(AgentHistoryEntry::Rewound {
-                    seq: row.seq,
-                    target_seq,
-                    reason,
-                });
-            }
-            HistoryEvent::RunEnded { run } => {
-                entries.push(AgentHistoryEntry::RunEnded { seq: row.seq, run });
-            }
-            HistoryEvent::InputEnqueued { .. } | HistoryEvent::InputClaimed { .. } => {}
+    let actions = match load_actions(conn, session_id) {
+        Ok(actions) => actions,
+        Err(error) => {
+            tracing::warn!("历史操作读取失败: {error}");
+            return AgentHistoryPage::default();
         }
+    };
+    let summaries = rows
+        .iter()
+        .filter(|row| row.message.kind == MessageKind::Compact)
+        .map(|row| (row.seq, row.message.clone()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut entries = Vec::new();
+    let first_seq = rows.first().map_or(i64::MAX, |row| row.seq);
+    let mut action_idx = 0;
+    while action_idx < actions.len() && actions[action_idx].at_seq < first_seq {
+        apply_action_to_entries(&mut entries, &actions[action_idx], &summaries);
+        action_idx += 1;
+    }
+    for row in rows {
+        if row.message.kind != MessageKind::Environment && row.message.kind != MessageKind::Compact
+        {
+            entries.push(AgentHistoryEntry::Message {
+                seq: row.seq,
+                message: row.message,
+            });
+        }
+        while action_idx < actions.len() && actions[action_idx].at_seq == row.seq {
+            apply_action_to_entries(&mut entries, &actions[action_idx], &summaries);
+            action_idx += 1;
+        }
+    }
+    while action_idx < actions.len() {
+        apply_action_to_entries(&mut entries, &actions[action_idx], &summaries);
+        action_idx += 1;
     }
 
     let limit = limit.max(1);
@@ -528,6 +689,53 @@ pub fn history_page(
     AgentHistoryPage {
         entries: page,
         next_cursor: (start > 0).then(|| start.to_string()),
+    }
+}
+
+fn apply_action_to_entries(
+    entries: &mut Vec<AgentHistoryEntry>,
+    row: &HistoryActionRow,
+    summaries: &std::collections::HashMap<i64, Message>,
+) {
+    match &row.action {
+        HistoryAction::Compact {
+            summary_seq,
+            retained_tail,
+            ..
+        } => {
+            if let Some(summary) = summaries.get(summary_seq) {
+                entries.push(AgentHistoryEntry::CompactBoundary {
+                    seq: row.seq,
+                    summary: summary.clone(),
+                    retained_tail: retained_tail.clone(),
+                });
+            }
+        }
+        HistoryAction::Clear => {
+            entries.clear();
+            entries.push(AgentHistoryEntry::Cleared { seq: row.seq });
+        }
+        HistoryAction::Rewind {
+            target_seq, reason, ..
+        } => {
+            let keep = entries
+                .iter()
+                .position(|entry| history_entry_seq(entry) == *target_seq)
+                .map(|index| index + 1)
+                .unwrap_or(0);
+            entries.truncate(keep);
+            entries.push(AgentHistoryEntry::Rewound {
+                seq: row.seq,
+                target_seq: *target_seq,
+                reason: reason.clone(),
+            });
+        }
+        HistoryAction::RunEnded { run } => {
+            entries.push(AgentHistoryEntry::RunEnded {
+                seq: row.seq,
+                run: run.clone(),
+            });
+        }
     }
 }
 
@@ -551,20 +759,21 @@ pub fn search_messages(
     query: &str,
     limit: i64,
 ) -> Vec<Message> {
-    let events = match load_events(conn, session_id) {
+    let rows = match load_messages(conn, session_id) {
         Ok(events) => events,
         Err(e) => {
             tracing::warn!("消息检索失败: {e}");
             return Vec::new();
         }
     };
+    let actions = load_actions(conn, session_id).unwrap_or_default();
     let mut out = Vec::new();
-    for row in display_message_rows(&events) {
-        if let HistoryEvent::MessageAppended { message, .. } = &row.event
-            && message
-                .text_content()
-                .map(|t| t.contains(query))
-                .unwrap_or(false)
+    for row in display_message_rows(&rows, &actions) {
+        let message = &row.message;
+        if message
+            .text_content()
+            .map(|t| t.contains(query))
+            .unwrap_or(false)
         {
             out.push(message.clone());
             if out.len() >= limit as usize {
@@ -578,10 +787,11 @@ pub fn search_messages(
 /// 回退目标是否仍在当前展示视图里。已被 earlier Rewound 遮蔽的事件不能再作为
 /// 新目标，否则会把已经放弃的路径复活。
 pub fn rewind_target_visible(conn: &Connection, session_id: &str, target_seq: i64) -> bool {
-    let Ok(events) = load_events(conn, session_id) else {
+    let Ok(rows) = load_messages(conn, session_id) else {
         return false;
     };
-    display_message_rows(&events)
+    let actions = load_actions(conn, session_id).unwrap_or_default();
+    display_message_rows(&rows, &actions)
         .iter()
         .any(|row| row.seq == target_seq)
 }
@@ -596,29 +806,30 @@ pub struct RewindCandidate {
 }
 
 pub fn rewind_candidates(conn: &Connection, session_id: &str) -> Vec<RewindCandidate> {
-    let Ok(events) = load_events(conn, session_id) else {
+    let Ok(rows) = load_messages(conn, session_id) else {
         return Vec::new();
     };
+    let actions = load_actions(conn, session_id).unwrap_or_default();
     let mut out = Vec::new();
-    for row in display_message_rows(&events) {
-        let HistoryEvent::MessageAppended { message, .. } = &row.event else {
-            continue;
-        };
-        if !matches!(
-            message.source,
-            MessageSource::User | MessageSource::Assistant
-        ) {
+    for row in display_message_rows(&rows, &actions) {
+        let message = &row.message;
+        if !matches!(message.kind, MessageKind::User | MessageKind::Assistant) {
             continue;
         }
 
-        let Some(original_idx) = events.iter().position(|event| event.seq == row.seq) else {
+        let Some(original_idx) = rows.iter().position(|event| event.seq == row.seq) else {
             continue;
         };
-        let projected = fold_messages(&events[..=original_idx]);
+        let prior_actions = actions
+            .iter()
+            .take_while(|action| action.at_seq < row.seq)
+            .cloned()
+            .collect::<Vec<_>>();
+        let projected = fold_messages(&rows[..=original_idx], &prior_actions);
         if !tool_pairs_complete(&projected) {
             continue;
         }
-        let prefix = if message.source == MessageSource::User {
+        let prefix = if message.kind == MessageKind::User {
             "用户"
         } else {
             "助手"
@@ -627,7 +838,7 @@ pub fn rewind_candidates(conn: &Connection, session_id: &str) -> Vec<RewindCandi
         let target_seq = row.seq;
         let point = RewindPoint {
             id: format!("seq-{target_seq}"),
-            kind: if message.source == MessageSource::User {
+            kind: if message.kind == MessageKind::User {
                 RewindPointKind::UserMessage
             } else {
                 RewindPointKind::AssistantMessage
@@ -645,93 +856,139 @@ pub fn rewind_candidates(conn: &Connection, session_id: &str) -> Vec<RewindCandi
 /// 折叠派生消息视图（全会话视角）：按 seq 顺序应用 Message / 压缩边界 /
 /// 清空边界 / 对话回退，得到「当前有效」的消息窗口。tool 配对不变量由
 /// 写入侧保证（boundary 只落在配对完整边界）。重放产物喂给 ContextManager。
-pub fn derive_messages(
+pub fn effective_messages(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Vec<Message>, rusqlite::Error> {
-    let events = load_events(conn, session_id)?;
-    Ok(fold_messages(&events))
+    let rows = load_messages(conn, session_id)?;
+    let actions = load_actions(conn, session_id)?;
+    Ok(fold_messages(&rows, &actions))
 }
 
 /// 截至某序号（含）的折叠派生——rewind 边界校验用（回退后的模型视角先算
 /// 一遍，检查工具配对是否完整再落账）
-pub fn derive_messages_up_to(
+pub fn effective_messages_up_to(
     conn: &Connection,
     session_id: &str,
     up_to_seq: i64,
 ) -> Result<Vec<Message>, rusqlite::Error> {
-    let mut events = load_events(conn, session_id)?;
-    events.retain(|e| e.seq <= up_to_seq);
-    Ok(fold_messages(&events))
+    let mut rows = load_messages(conn, session_id)?;
+    rows.retain(|row| row.seq <= up_to_seq);
+    let actions = load_actions(conn, session_id)?
+        .into_iter()
+        .filter(|action| action.at_seq <= up_to_seq)
+        .collect::<Vec<_>>();
+    Ok(fold_messages(&rows, &actions))
 }
 
-/// 折叠事件为「当前有效消息视图」。
-/// 规则：Message 追加（Environment 不进模型窗口）；Cleared 清空；
-/// CompactBoundary 换成摘要 + 保留尾部；Rewound 把视图回退为
-/// 「截至 target_seq（含）的折叠结果」。
-fn fold_messages(events: &[EventRow]) -> Vec<Message> {
+/// 折叠 Message 列表为「当前有效消息视图」。
+fn fold_messages(rows: &[MessageRow], actions: &[HistoryActionRow]) -> Vec<Message> {
+    let summaries = rows
+        .iter()
+        .filter(|row| row.message.kind == MessageKind::Compact)
+        .map(|row| (row.seq, row.message.clone()))
+        .collect::<std::collections::HashMap<_, _>>();
     let mut out: Vec<Message> = Vec::new();
-    let push = |out: &mut Vec<Message>, r: &EventRow| {
-        if let HistoryEvent::MessageAppended { message, .. } = &r.event {
-            if message.source == MessageSource::Environment {
-                return; // 环境消息不进窗口（注入区现场重采）
-            }
-            out.push(message.clone());
+    let mut action_idx = 0;
+    let first_seq = rows.first().map_or(i64::MAX, |row| row.seq);
+    while action_idx < actions.len() && actions[action_idx].at_seq < first_seq {
+        apply_action_to_view(&mut out, rows, actions, action_idx, &summaries);
+        action_idx += 1;
+    }
+    for row in rows {
+        if row.message.kind != MessageKind::Environment && row.message.kind != MessageKind::Compact
+        {
+            out.push(row.message.clone());
         }
-    };
-    for r in events {
-        match &r.event {
-            HistoryEvent::MessageAppended { .. } => push(&mut out, r),
-            HistoryEvent::ConversationCleared => out.clear(),
-            HistoryEvent::ConversationCompacted {
-                summary,
-                retained_tail,
-                base_len,
-            } => {
-                // 压缩事件可能晚于快照期间新增的消息写入。base_len 之前
-                // 是摘要覆盖范围，之后的条目必须保留，不能被边界重放吞掉。
-                let appended = out.get(*base_len..).unwrap_or_default().to_vec();
-                let mut head = summary.clone();
-                head.source = MessageSource::Compact;
-                out.clear();
-                out.push(head);
-                out.extend(retained_tail.iter().cloned());
-                out.extend(appended);
-            }
-            HistoryEvent::ConversationRewound { target_seq, .. } => {
-                // 回退到 target_seq 之前的折叠结果；找不到就当从头开始。
-                // target_seq 恒小于本事件序号（写入侧保证），递归深度有界
-                let idx = events.iter().position(|e| e.seq == *target_seq);
-                out = match idx {
-                    Some(i) => fold_messages(&events[..=i]),
-                    None => Vec::new(),
-                };
-            }
-            _ => {}
+        while action_idx < actions.len() && actions[action_idx].at_seq == row.seq {
+            apply_action_to_view(&mut out, rows, actions, action_idx, &summaries);
+            action_idx += 1;
         }
+    }
+    while action_idx < actions.len() {
+        apply_action_to_view(&mut out, rows, actions, action_idx, &summaries);
+        action_idx += 1;
     }
     out
 }
 
-/// 展示视图：保留原始 Message，但应用清空与 Rewound 边界；压缩不做折叠，
-/// 展示仍能看到压缩前的原文。
-fn display_message_rows(events: &[EventRow]) -> Vec<EventRow> {
-    let mut out: Vec<EventRow> = Vec::new();
-    for r in events {
-        match &r.event {
-            HistoryEvent::MessageAppended { .. } => out.push(r.clone()),
-            HistoryEvent::ConversationRewound { target_seq, .. } => {
-                let idx = events.iter().position(|e| e.seq == *target_seq);
-                out = match idx {
-                    Some(i) => display_message_rows(&events[..=i]),
-                    None => Vec::new(),
-                };
-            }
-            HistoryEvent::ConversationCleared => out.clear(),
-            _ => {}
+fn apply_action_to_view(
+    out: &mut Vec<Message>,
+    rows: &[MessageRow],
+    actions: &[HistoryActionRow],
+    action_idx: usize,
+    summaries: &std::collections::HashMap<i64, Message>,
+) {
+    match &actions[action_idx].action {
+        HistoryAction::Compact {
+            summary_seq,
+            base_len,
+            retained_tail,
+        } => {
+            let Some(summary) = summaries.get(summary_seq) else {
+                return;
+            };
+            let appended = out.get(*base_len..).unwrap_or_default().to_vec();
+            out.clear();
+            out.push(summary.clone());
+            out.extend(retained_tail.iter().cloned());
+            out.extend(appended);
+        }
+        HistoryAction::Clear => out.clear(),
+        HistoryAction::Rewind { target_seq, .. } => {
+            let Some(row_idx) = rows.iter().position(|row| row.seq == *target_seq) else {
+                out.clear();
+                return;
+            };
+            let scoped = actions[..action_idx]
+                .iter()
+                .filter(|action| action.at_seq <= *target_seq)
+                .cloned()
+                .collect::<Vec<_>>();
+            *out = fold_messages(&rows[..=row_idx], &scoped);
+        }
+        HistoryAction::RunEnded { .. } => {}
+    }
+}
+
+/// 展示视图：保留原始 Message，但应用清空与回退边界；压缩只影响模型视图。
+fn display_message_rows(rows: &[MessageRow], actions: &[HistoryActionRow]) -> Vec<MessageRow> {
+    let mut out: Vec<MessageRow> = Vec::new();
+    let mut action_idx = 0;
+    let first_seq = rows.first().map_or(i64::MAX, |row| row.seq);
+    while action_idx < actions.len() && actions[action_idx].at_seq < first_seq {
+        apply_action_to_display(&mut out, &actions[action_idx]);
+        action_idx += 1;
+    }
+    for row in rows {
+        if row.message.kind != MessageKind::Environment && row.message.kind != MessageKind::Compact
+        {
+            out.push(row.clone());
+        }
+        while action_idx < actions.len() && actions[action_idx].at_seq == row.seq {
+            apply_action_to_display(&mut out, &actions[action_idx]);
+            action_idx += 1;
         }
     }
+    while action_idx < actions.len() {
+        apply_action_to_display(&mut out, &actions[action_idx]);
+        action_idx += 1;
+    }
     out
+}
+
+fn apply_action_to_display(out: &mut Vec<MessageRow>, action: &HistoryActionRow) {
+    match &action.action {
+        HistoryAction::Clear => out.clear(),
+        HistoryAction::Rewind { target_seq, .. } => {
+            out.truncate(
+                out.iter()
+                    .position(|row| row.seq == *target_seq)
+                    .map_or(0, |index| index + 1),
+            );
+        }
+        HistoryAction::Compact { .. } | HistoryAction::RunEnded { .. } => {}
+    }
 }
 
 /// 工具调用与结果的配对完整性：截断后的消息里每个 ToolUse 都有对应的
@@ -824,7 +1081,11 @@ pub fn list_projects(
 /// 删除会话（事件 + 成员 + 索引行）
 pub fn delete_session(conn: &Connection, session_id: &str) -> Result<(), rusqlite::Error> {
     conn.execute(
-        "DELETE FROM agent_event_logs WHERE agent_id = ?1",
+        "DELETE FROM agent_messages WHERE agent_id = ?1",
+        params![session_id],
+    )?;
+    conn.execute(
+        "DELETE FROM agent_history_ops WHERE agent_id = ?1",
         params![session_id],
     )?;
     conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
@@ -839,14 +1100,20 @@ pub fn delete_session_facts(
 ) -> Result<(), rusqlite::Error> {
     let tx = conn.unchecked_transaction()?;
     for agent_id in agent_ids {
+        tx.execute("DELETE FROM agent_messages WHERE agent_id = ?1", [agent_id])?;
         tx.execute(
-            "DELETE FROM agent_event_logs WHERE agent_id = ?1",
+            "DELETE FROM agent_history_ops WHERE agent_id = ?1",
             [agent_id],
         )?;
         tx.execute("DELETE FROM agent_inputs WHERE agent_id = ?1", [agent_id])?;
     }
     tx.execute(
-        "DELETE FROM agent_event_logs
+        "DELETE FROM agent_messages
+          WHERE agent_id IN (SELECT id FROM agents WHERE origin_session = ?1)",
+        [session_id],
+    )?;
+    tx.execute(
+        "DELETE FROM agent_history_ops
           WHERE agent_id IN (SELECT id FROM agents WHERE origin_session = ?1)",
         [session_id],
     )?;
@@ -866,7 +1133,11 @@ pub fn delete_session_facts(
 
 pub fn delete_agent_log(conn: &Connection, agent_id: &str) -> Result<(), rusqlite::Error> {
     conn.execute(
-        "DELETE FROM agent_event_logs WHERE agent_id = ?1",
+        "DELETE FROM agent_messages WHERE agent_id = ?1",
+        params![agent_id],
+    )?;
+    conn.execute(
+        "DELETE FROM agent_history_ops WHERE agent_id = ?1",
         params![agent_id],
     )?;
     Ok(())
@@ -880,7 +1151,16 @@ pub fn delete_agent_inputs(conn: &Connection, agent_id: &str) -> Result<(), rusq
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wem_protocol::message::MessageSender;
     use wem_protocol::session::AgentConfig;
+
+    fn empty_notice() -> Message {
+        Message::from_parts(
+            MessageSender::new(MessageSender::SYSTEM),
+            MessageKind::Notice,
+            Vec::new(),
+        )
+    }
 
     /// 清空边界：恢复会话时只重放清空之后的消息（/clear 的持久一半）。
     /// 只清内存不落边界，会让「界面空了、恢复后又全回来」
@@ -888,19 +1168,11 @@ mod tests {
     fn cleared_boundary_resets_replay() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let msg = |text: &str| HistoryEvent::message(Message::user(text));
-        append(&conn, "s1", Some("s1"), &msg("清空前的话"), "t").unwrap();
-        append(
-            &conn,
-            "s1",
-            Some("s1"),
-            &HistoryEvent::ConversationCleared,
-            "t",
-        )
-        .unwrap();
-        append(&conn, "s1", Some("s1"), &msg("清空后的话"), "t").unwrap();
+        append(&conn, "s1", Some("s1"), &Message::user("清空前的话"), "t").unwrap();
+        write_history(&conn, "s1", Some("s1"), &HistoryWrite::Clear, "t").unwrap();
+        append(&conn, "s1", Some("s1"), &Message::user("清空后的话"), "t").unwrap();
 
-        let derived = derive_messages(&conn, "s1").unwrap();
+        let derived = effective_messages(&conn, "s1").unwrap();
         assert_eq!(derived.len(), 1, "只该剩清空之后那条: {derived:?}");
         assert_eq!(
             derived[0].text_content(),
@@ -908,7 +1180,7 @@ mod tests {
             "清空边界之前的消息不能重放回来"
         );
 
-        let shown = messages(&conn, "s1", 0, 100);
+        let shown = display_messages(&conn, "s1", 0, 100);
         assert_eq!(shown.len(), 1, "展示和搜索同样以清空后的对话为准");
         assert!(search_messages(&conn, "s1", "清空前", 10).is_empty());
     }
@@ -919,26 +1191,17 @@ mod tests {
     fn compact_replay_keeps_messages_added_after_snapshot() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let msg = |text: &str| HistoryEvent::message(Message::user(text));
-
         let snapshot: Vec<Message> = (0..6).map(|i| Message::user(format!("m{i}"))).collect();
         for message in &snapshot {
-            append(
-                &conn,
-                "s1",
-                Some("s1"),
-                &HistoryEvent::message(message.clone()),
-                "t",
-            )
-            .unwrap();
+            append(&conn, "s1", Some("s1"), message, "t").unwrap();
         }
-        append(&conn, "s1", Some("s1"), &msg("after-1"), "t").unwrap();
-        append(&conn, "s1", Some("s1"), &msg("after-2"), "t").unwrap();
-        append(
+        append(&conn, "s1", Some("s1"), &Message::user("after-1"), "t").unwrap();
+        append(&conn, "s1", Some("s1"), &Message::user("after-2"), "t").unwrap();
+        write_history(
             &conn,
             "s1",
             Some("s1"),
-            &HistoryEvent::ConversationCompacted {
+            &HistoryWrite::Compact {
                 summary: Message::user("summary"),
                 retained_tail: snapshot[4..].to_vec(),
                 base_len: snapshot.len(),
@@ -947,9 +1210,25 @@ mod tests {
         )
         .unwrap();
 
-        let derived = derive_messages(&conn, "s1").unwrap();
+        let derived = effective_messages(&conn, "s1").unwrap();
         let texts: Vec<&str> = derived.iter().filter_map(Message::text_content).collect();
         assert_eq!(texts, vec!["summary", "m4", "m5", "after-1", "after-2"]);
+    }
+
+    #[test]
+    fn message_time_filter_uses_persisted_millis() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        let mut first = Message::user("first");
+        first.created_at_ms = 1_000;
+        let mut second = Message::user("second");
+        second.created_at_ms = 2_000;
+        append(&conn, "s1", Some("s1"), &first, "t1").unwrap();
+        append(&conn, "s1", Some("s1"), &second, "t2").unwrap();
+
+        let found = messages_between(&conn, "s1", 1_500, 2_500).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].text_content(), Some("second"));
     }
 
     /// 排队输入对账：queued 未销账按序返回、claimed 销账后清空——
@@ -958,16 +1237,16 @@ mod tests {
     fn pending_queued_inputs_reconciles() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let queued = |id: &str, text: &str| HistoryEvent::InputEnqueued {
+        let queued = |id: &str, text: &str| InputCommand::Enqueue {
             id: id.into(),
             delivery: wem_protocol::session::DeliveryMode::FollowUp,
             message: Message::user(text),
         };
-        append(&conn, "s1", Some("s1"), &queued("q1", "hello"), "t").unwrap();
-        append(&conn, "s1", Some("s1"), &queued("q2", "world"), "t").unwrap();
+        write_input(&conn, "s1", &queued("q1", "hello"), "t").unwrap();
+        write_input(&conn, "s1", &queued("q2", "world"), "t").unwrap();
         assert!(
-            load_events(&conn, "s1").unwrap().is_empty(),
-            "待处理输入属于输入账本，不属于对话日志"
+            load_messages(&conn, "s1").unwrap().is_empty(),
+            "待处理输入属于输入账本，不属于消息历史"
         );
 
         let pending = pending_queued_inputs(&conn, "s1");
@@ -976,11 +1255,10 @@ mod tests {
         assert_eq!(pending[0].1.text_content(), Some("hello"));
 
         // q1 被消费（销账）→ 只剩 q2
-        append(
+        write_input(
             &conn,
             "s1",
-            Some("s1"),
-            &HistoryEvent::InputClaimed {
+            &InputCommand::Claim {
                 ids: vec!["q1".into()],
             },
             "t",
@@ -989,7 +1267,7 @@ mod tests {
         let pending = pending_queued_inputs(&conn, "s1");
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].0, "q2");
-        assert!(load_events(&conn, "s1").unwrap().is_empty());
+        assert!(load_messages(&conn, "s1").unwrap().is_empty());
     }
 
     /// 原子转正：第二次 claim 不再返回同一批输入，消息表也只写一份。
@@ -998,11 +1276,10 @@ mod tests {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
         for (id, text) in [("q1", "hello"), ("q2", "world")] {
-            append(
+            write_input(
                 &conn,
                 "s1",
-                Some("s1"),
-                &HistoryEvent::InputEnqueued {
+                &InputCommand::Enqueue {
                     id: id.into(),
                     delivery: wem_protocol::session::DeliveryMode::FollowUp,
                     message: Message::user(text),
@@ -1016,7 +1293,7 @@ mod tests {
         let second = claim_pending_queued_inputs(&conn, "s1", "s1", "t3").unwrap();
         assert_eq!(first.len(), 2);
         assert!(second.is_empty());
-        assert_eq!(derive_messages(&conn, "s1").unwrap().len(), 2);
+        assert_eq!(effective_messages(&conn, "s1").unwrap().len(), 2);
         assert!(pending_queued_inputs(&conn, "s1").is_empty());
     }
 
@@ -1051,29 +1328,28 @@ mod tests {
     fn rewind_truncates_effective_history_and_keeps_physical_rows() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let msg = |text: &str| HistoryEvent::message(Message::user(text));
-
-        let seq_a = append(&conn, "s1", Some("s1"), &msg("A"), "t").unwrap();
-        let seq_b = append(&conn, "s1", Some("s1"), &msg("B"), "t").unwrap();
-        let seq_c = append(&conn, "s1", Some("s1"), &msg("C"), "t").unwrap();
+        let seq_a = append(&conn, "s1", Some("s1"), &Message::user("A"), "t").unwrap();
+        let seq_b = append(&conn, "s1", Some("s1"), &Message::user("B"), "t").unwrap();
+        let seq_c = append(&conn, "s1", Some("s1"), &Message::user("C"), "t").unwrap();
         // 回退到 B（含），把 C 回退掉
-        append(
+        write_history(
             &conn,
             "s1",
             Some("s1"),
-            &HistoryEvent::ConversationRewound {
+            &HistoryWrite::Rewind {
                 target_seq: seq_b,
                 snapshot_point: None,
                 reason: "undo".into(),
+                notice: empty_notice(),
             },
             "t",
         )
         .unwrap();
         // 回退后继续追加：D 应该接在 B 之后
-        let seq_d = append(&conn, "s1", Some("s1"), &msg("D"), "t").unwrap();
+        let seq_d = append(&conn, "s1", Some("s1"), &Message::user("D"), "t").unwrap();
 
         // 有效视图 = A, B, D（C 被回退掉，D 续上）
-        let derived = derive_messages(&conn, "s1").unwrap();
+        let derived = effective_messages(&conn, "s1").unwrap();
         let texts: Vec<&str> = derived.iter().filter_map(|m| m.text_content()).collect();
         assert_eq!(
             texts,
@@ -1082,14 +1358,14 @@ mod tests {
         );
 
         // 物理行全保留：5 条都在（A/B/C/Rewound/D）
-        let events = load_events(&conn, "s1").unwrap();
+        let events = load_messages(&conn, "s1").unwrap();
         assert_eq!(events.len(), 5, "旧事件不得物理删除");
         assert!(events.iter().any(|e| e.seq == seq_a));
         assert!(events.iter().any(|e| e.seq == seq_b));
         assert!(events.iter().any(|e| e.seq == seq_c), "被回退的 C 仍在盘上");
 
         // 展示视图也截断（不展示被回退掉的 C）
-        let shown = messages(&conn, "s1", 0, 100);
+        let shown = display_messages(&conn, "s1", 0, 100);
         let shown_texts: Vec<&str> = shown.iter().filter_map(|m| m.text_content()).collect();
         assert_eq!(
             shown_texts,
@@ -1124,58 +1400,33 @@ mod tests {
         let conn = crate::repo::init::lock_db(&db);
 
         // 一轮完整工具交互：assistant tool_use + tool_result
-        let use_msg = Message {
-            source: wem_protocol::session::MessageSource::Assistant,
-            content: vec![ContentBlock::ToolUse {
+        let use_msg = Message::from_parts(
+            MessageSender::new(MessageSender::ASSISTANT),
+            MessageKind::Assistant,
+            vec![ContentBlock::ToolUse {
                 id: "call_1".into(),
                 name: "file_read".into(),
                 input: serde_json::json!({}),
             }],
-        };
-        let result_msg = Message {
-            source: wem_protocol::session::MessageSource::ToolResult,
-            content: vec![ContentBlock::ToolResult {
+        );
+        let result_msg = Message::from_parts(
+            MessageSender::new(MessageSender::TOOL),
+            MessageKind::ToolResult,
+            vec![ContentBlock::ToolResult {
                 tool_use_id: "call_1".into(),
                 content: vec![ContentBlock::Text { text: "ok".into() }],
                 is_error: false,
             }],
-        };
-        append(
-            &conn,
-            "s1",
-            Some("s1"),
-            &HistoryEvent::MessageAppended {
-                message: Message::user("hi"),
-                cause: None,
-            },
-            "t",
-        )
-        .unwrap();
-        let seq_use = append(
-            &conn,
-            "s1",
-            Some("s1"),
-            &HistoryEvent::message(use_msg),
-            "t",
-        )
-        .unwrap();
-        let seq_result = append(
-            &conn,
-            "s1",
-            Some("s1"),
-            &HistoryEvent::MessageAppended {
-                message: result_msg,
-                cause: None,
-            },
-            "t",
-        )
-        .unwrap();
+        );
+        append(&conn, "s1", Some("s1"), &Message::user("hi"), "t").unwrap();
+        let seq_use = append(&conn, "s1", Some("s1"), &use_msg, "t").unwrap();
+        let seq_result = append(&conn, "s1", Some("s1"), &result_msg, "t").unwrap();
 
         // 截到 tool_use 之后、tool_result 之前 → 孤儿 tool_use，不完整
-        let mid = derive_messages_up_to(&conn, "s1", seq_use).unwrap();
+        let mid = effective_messages_up_to(&conn, "s1", seq_use).unwrap();
         assert!(!tool_pairs_complete(&mid), "截在配对中间应判不完整");
         // 截到 tool_result 之后 → 完整
-        let whole = derive_messages_up_to(&conn, "s1", seq_result).unwrap();
+        let whole = effective_messages_up_to(&conn, "s1", seq_result).unwrap();
         assert!(tool_pairs_complete(&whole), "整轮工具交互应判完整");
 
         let points = rewind_candidates(&conn, "s1");
@@ -1190,39 +1441,39 @@ mod tests {
     fn rewind_stacks_in_order() {
         let db = crate::repo::init_memory_db();
         let conn = crate::repo::init::lock_db(&db);
-        let msg = |text: &str| HistoryEvent::message(Message::user(text));
-
-        let seq_a = append(&conn, "s1", Some("s1"), &msg("A"), "t").unwrap();
-        let seq_b = append(&conn, "s1", Some("s1"), &msg("B"), "t").unwrap();
-        let seq_c = append(&conn, "s1", Some("s1"), &msg("C"), "t").unwrap();
-        append(
+        let seq_a = append(&conn, "s1", Some("s1"), &Message::user("A"), "t").unwrap();
+        let seq_b = append(&conn, "s1", Some("s1"), &Message::user("B"), "t").unwrap();
+        let seq_c = append(&conn, "s1", Some("s1"), &Message::user("C"), "t").unwrap();
+        write_history(
             &conn,
             "s1",
             Some("s1"),
-            &HistoryEvent::ConversationRewound {
+            &HistoryWrite::Rewind {
                 target_seq: seq_b,
                 snapshot_point: None,
                 reason: "undo".into(),
+                notice: empty_notice(),
             },
             "t",
         )
         .unwrap();
-        append(&conn, "s1", Some("s1"), &msg("D"), "t").unwrap();
+        append(&conn, "s1", Some("s1"), &Message::user("D"), "t").unwrap();
         // 再回退到 A：A/B/C/D 全被截掉，只剩 A
-        append(
+        write_history(
             &conn,
             "s1",
             Some("s1"),
-            &HistoryEvent::ConversationRewound {
+            &HistoryWrite::Rewind {
                 target_seq: seq_a,
                 snapshot_point: None,
                 reason: "further".into(),
+                notice: empty_notice(),
             },
             "t",
         )
         .unwrap();
 
-        let derived = derive_messages(&conn, "s1").unwrap();
+        let derived = effective_messages(&conn, "s1").unwrap();
         let texts: Vec<&str> = derived.iter().filter_map(|m| m.text_content()).collect();
         assert_eq!(texts, vec!["A"], "多条回退按序折叠: {derived:?}");
         assert!(seq_c > seq_b, "测试前提：seq 单调递增");

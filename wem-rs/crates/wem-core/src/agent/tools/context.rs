@@ -109,7 +109,8 @@ impl ToolContext {
             target_agent_id: Some(self.ident.agent_id.clone()),
             text: text.into(),
             scheduled: false,
-            source: wem_protocol::session::MessageSource::Notice,
+            kind: wem_protocol::message::MessageKind::Notice,
+            sender: wem_protocol::message::MessageSender::tool(&self.ident.call_id),
         });
     }
 }

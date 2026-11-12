@@ -33,7 +33,7 @@ flowchart TB
 
 采集出来只是第一步，还得送到模型眼前。这条路是：
 
-插件宿主采集 → `session.update_context` RPC（`UserContext.ide_context` 字段）→ daemon 组装上下文时注入 `<ide-context>` 环境更新（`MessageSource::Environment`，不落流，每次组装现取现用——这是环境注入区本来就有的设计）。
+插件宿主采集 → `session.update_context` RPC（`UserContext.ide_context` 字段）→ daemon 组装上下文时注入 `<ide-context>` 环境更新（`MessageKind::Environment`，不落流，每次组装现取现用——这是环境注入区本来就有的设计）。
 
 **上报时机**：快照一变（防抖之后）就上报，而不是等到发消息的时候才报。为什么这么定？因为环境注入区本来就是为了「变化即时注入、下一轮生效」设计的（环境注入规则表里写着：时效敏感项变化时注入）。这样一来，模型无论什么时候被唤醒（用户发消息、任务通知），看到的都是最新的上下文，而不是「上次发消息时」那份旧快照。500ms 的防抖也让这条 RPC 的频率完全可接受——每次发的只是数十字节的增量。
 

@@ -225,7 +225,7 @@ pub enum AgentEvent {
         #[serde(default)]
         compact: crate::context::CompactStatus,
         #[serde(default)]
-        by_source: Vec<(crate::session::MessageSource, u32)>,
+        by_kind: Vec<(crate::message::MessageKind, u32)>,
     },
     /// 系统提示（后台任务完成通知等非对话方来源的可见信息；客户端按提示条渲染）
     SystemNotice {

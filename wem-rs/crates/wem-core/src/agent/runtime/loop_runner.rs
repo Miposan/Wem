@@ -44,14 +44,16 @@ use crate::agent::permission::PermissionEngine;
 use crate::agent::provider::ModelRegistry;
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::runtime::stream::AgentEventStream;
-use wem_protocol::session::{MessageSource, RunEnded, RunOutcome};
+use wem_protocol::message::{MessageKind, MessageSender};
+use wem_protocol::session::{RunEnded, RunOutcome};
 
 use crate::agent::provider::retry::{self, RetryPolicy};
 use crate::agent::provider::{ContentBlock, GenerationEvent, Message, ProviderError, TokenUsage};
+use crate::agent::sessions::history::HistoryWrite;
+use crate::agent::sessions::input_commands::InputCommand;
 use wem_protocol::event::{AgentEvent, AgentRunState, Phase};
 
 use super::tool_executor::ToolCallOutcome;
-use crate::agent::sessions::events::HistoryEvent;
 use crate::agent::tools::{AppRegistry, ToolResult, ToolRole};
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
@@ -66,7 +68,8 @@ const MAX_STOP_DENIALS: u32 = 3;
 /// 流事件写入回调（装配时注入：actor + 事件 → append-only 落库）。
 /// 落盘键（主 = 会话 id、子 = agent_id）在构造闭包时固化，不随调用传递——
 /// AgentLoop 不知道自己写哪条流，也不该知道。
-pub type PersistFn = Arc<dyn Fn(HistoryEvent) -> Result<(), String> + Send + Sync>;
+pub type PersistFn = Arc<dyn Fn(HistoryWrite) -> Result<(), String> + Send + Sync>;
+pub type InputPersistFn = Arc<dyn Fn(InputCommand) -> Result<(), String> + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -148,10 +151,10 @@ struct ModelOutput {
 }
 
 /// 一次消息的循环执行体：每条消息新建实例，跑完即弃（Session 的 start_chat
-/// spawn 后自生自灭）。跨步延续的状态（计量、审批等待、事件日志）不住在实例里，
+/// spawn 后自生自灭）。跨步延续的状态（计量、审批等待、消息历史）不住在实例里，
 /// 住在下面各字段指向的共享容器里——实例无状态，随手扔。
 pub struct AgentLoop {
-    /// 会话 id（事件日志寻址；Session 句柄已退役——运行期只需要 id）
+    /// 会话 id（消息历史寻址；Session 句柄已退役——运行期只需要 id）
     session_id: String,
     /// 本 loop 属于哪个 agent（None = 主 agent；子 agent 写日志与广播都带它）
     pub(crate) agent_id: Option<String>,
@@ -173,6 +176,8 @@ pub struct AgentLoop {
     pub(crate) cancel: tokio_util::sync::CancellationToken,
     /// 会话事件写入回调（append-only；首条用户消息在回调内部触发会话物化）
     pub(crate) persist_fn: PersistFn,
+    /// 待处理输入队列写入回调；队列不是对话历史。
+    pub(crate) input_persist_fn: InputPersistFn,
     /// 生命周期 hooks（PreToolUse/PostToolUse；daemon 级，共享可替换，热重载生效）
     pub(crate) hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
     /// 全局统计聚合器（daemon 级，跨 session 累计）
@@ -188,12 +193,12 @@ pub struct AgentLoop {
 pub(crate) type SnapshotTurnState = Option<(String, std::collections::HashSet<std::path::PathBuf>)>;
 
 impl AgentLoop {
-    fn persist(&self, event: HistoryEvent) -> Result<(), AgentError> {
-        (self.persist_fn)(event).map_err(AgentError::EventLog)
+    fn persist(&self, write: HistoryWrite) -> Result<(), AgentError> {
+        (self.persist_fn)(write).map_err(AgentError::EventLog)
     }
 
     async fn persist_message(&self, message: Message) -> Result<(), AgentError> {
-        self.persist(HistoryEvent::message(message.clone()))?;
+        self.persist(HistoryWrite::Message(message.clone()))?;
         self.context_manager.lock().await.append_message(message);
         Ok(())
     }
@@ -273,6 +278,7 @@ impl AgentLoop {
         event_tx: AgentEventStream,
         cancel: tokio_util::sync::CancellationToken,
         persist_fn: PersistFn,
+        input_persist_fn: InputPersistFn,
         context_manager: Arc<Mutex<ContextManager>>,
         permission: Arc<Mutex<PermissionEngine>>,
         hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
@@ -291,6 +297,7 @@ impl AgentLoop {
             event_tx,
             cancel,
             persist_fn,
+            input_persist_fn,
             hooks,
             stats,
             runtime,
@@ -399,8 +406,10 @@ impl AgentLoop {
                             }];
                             content.extend(msg.content);
                             Message {
-                                source: msg.source,
+                                sender: msg.sender,
+                                kind: msg.kind,
                                 content,
+                                created_at_ms: msg.created_at_ms,
                             }
                         }
                         None => msg,
@@ -487,10 +496,11 @@ impl AgentLoop {
                     if !text.is_empty() {
                         content_blocks.push(ContentBlock::Text { text });
                     }
-                    let msg = Message {
-                        source: MessageSource::Assistant,
-                        content: content_blocks,
-                    };
+                    let msg = Message::from_parts(
+                        MessageSender::new(MessageSender::ASSISTANT),
+                        MessageKind::Assistant,
+                        content_blocks,
+                    );
                     self.persist_message(msg).await?;
                     self.advance_phase(&mut phase, Phase::Failed)?;
                     return Err(self
@@ -580,7 +590,7 @@ impl AgentLoop {
                 context_used: snap.used,
                 context_max: snap.max,
                 compact: snap.compact,
-                by_source: snap.by_source,
+                by_kind: snap.by_kind,
             });
             // 触发点 1（真实 usage）：校准刚完成，用量是最准的——达 soft 线
             // 即起后台压缩，下一个 step 边界应用（无感替换）
@@ -1011,10 +1021,11 @@ impl AgentLoop {
             });
         }
 
-        let msg = Message {
-            source: MessageSource::Assistant,
-            content: content_blocks,
-        };
+        let msg = Message::from_parts(
+            MessageSender::new(MessageSender::ASSISTANT),
+            MessageKind::Assistant,
+            content_blocks,
+        );
         self.persist_message(msg).await?;
         Ok(())
     }
@@ -1037,10 +1048,11 @@ impl AgentLoop {
                 is_error: true,
             })
             .collect();
-        let msg = Message {
-            source: MessageSource::ToolResult,
+        let msg = Message::from_parts(
+            MessageSender::new(MessageSender::TOOL),
+            MessageKind::ToolResult,
             content,
-        };
+        );
         self.persist_message(msg).await?;
         Ok(())
     }
@@ -1068,10 +1080,11 @@ impl AgentLoop {
             })
             .collect();
         {
-            let msg = Message {
-                source: MessageSource::ToolResult,
+            let msg = Message::from_parts(
+                MessageSender::new(MessageSender::TOOL),
+                MessageKind::ToolResult,
                 content,
-            };
+            );
             self.persist_message(msg).await?;
         }
         // 每个结果发事件：summary 是工具给的界面摘要（客户端只管画），
@@ -1098,7 +1111,7 @@ impl AgentLoop {
     }
 
     async fn finish_completed(&self, outcome: RunOutcome) {
-        if let Err(error) = self.persist(HistoryEvent::RunEnded {
+        if let Err(error) = self.persist(HistoryWrite::RunEnded {
             run: RunEnded {
                 outcome,
                 error: None,
@@ -1165,12 +1178,13 @@ impl AgentLoop {
     ) -> Result<(), AgentError> {
         for input in inputs {
             let crate::agent::runtime::PendingMessage { id, message, .. } = input;
-            // 入队时消息已构造完整（含多模态附件块）——投递直接写入事件日志
+            // 入队时消息已构造完整（含多模态附件块）——投递直接写入消息历史
             self.persist_message(message).await?;
             // 写日志之后再销账：中途崩溃时未销的重投、已销的不重投
-            self.persist(HistoryEvent::InputClaimed {
+            (self.input_persist_fn)(InputCommand::Claim {
                 ids: vec![id.clone()],
-            })?;
+            })
+            .map_err(AgentError::EventLog)?;
             let _ = self.event_tx.send(AgentEvent::InputClaimed { id });
         }
         Ok(())
@@ -1223,7 +1237,7 @@ impl AgentLoop {
     }
 
     async fn fail_session(&self, err: AgentError) -> AgentError {
-        if let Err(error) = self.persist(HistoryEvent::RunEnded {
+        if let Err(error) = self.persist(HistoryWrite::RunEnded {
             run: RunEnded {
                 outcome: RunOutcome::Failed,
                 error: Some(err.to_string()),

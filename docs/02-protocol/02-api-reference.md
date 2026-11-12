@@ -151,7 +151,7 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
 }
 ```
 
-历史来自 `AgentEventLog` 的原始记录；模型上下文窗口不会通过这个响应泄露。
+历史来自 `AgentMessageLog` 的原始记录；模型上下文窗口不会通过这个响应泄露。
 
 ### `sessions.unload` — 冷却一个会话
 
@@ -250,6 +250,28 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
 ### `agent.history`
 
 请求带 `session_id`、`agent_id`、可选 `cursor` 和 `limit`，返回 `AgentHistoryPage`。历史展示保留原始消息与压缩、清空、回退、`run_ended` 边界。
+
+### `agent.context`
+
+请求带 `session_id` 和 `agent_id`，返回该 Agent 当前 ContextWindow 的只读快照。`messages` 是模型下一轮实际可见的 `Message` 列表；`stats` 在同一把 ContextManager 锁内按类别和发送者计数；`used_tokens`、`max_tokens` 与 `compact` 来自同一时刻的用量快照。
+
+```json
+{
+  "session_id": "s1",
+  "agent_id": "main",
+  "messages": [],
+  "stats": {
+    "message_count": 0,
+    "by_kind": [],
+    "by_sender": []
+  },
+  "used_tokens": 0,
+  "max_tokens": 200000,
+  "compact": "idle"
+}
+```
+
+这个方法读取模型上下文，不读取可恢复的对话历史。休眠中的子 Agent 没有运行时，因此没有可查询的 ContextWindow。
 
 ---
 

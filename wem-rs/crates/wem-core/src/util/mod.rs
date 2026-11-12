@@ -8,4 +8,4 @@ pub mod text;
 pub mod time;
 
 pub use text::truncate_chars;
-pub use time::now_iso;
+pub use time::{now_iso, now_unix_ms};

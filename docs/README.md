@@ -56,7 +56,7 @@ flowchart TB
 - 04 讲会话对象和历史边界；
 - 05 讲内核的核心：一轮对话怎么跑，以及它周边的失败路径和行为框架；
 - 06 讲上下文怎么组装、压缩和计量；
-- 07 讲事件日志和落盘恢复；
+- 07 讲消息历史和落盘恢复；
 - 08 讲 Agent 能调用什么，App 与 operation 怎么组织；
 - 09 讲子 Agent 怎么出生、休眠、唤醒、通信和恢复；
 - 11 讲内核怎么变成服务；
@@ -95,7 +95,7 @@ flowchart TB
 |---|---|---|
 | [04-session/01-session-design-research.md](04-session/01-session-design-research.md) | 其他 coding agent 的 session 与 agent 对象设计：Codex、Claude Code、zcode、Pi 的档案、运行现场、投影、会话树与子 agent 对比 | 调研 |
 | [04-session/02-session-model.md](04-session/02-session-model.md) | Session 的定义、组成、架构位置、运行链路、事实与恢复，以及建立、冷却和销毁 | 定稿 |
-| [04-session/03-agent-event-log.md](04-session/03-agent-event-log.md) | 对话日志（AgentEventLog）：只记录对话消息与投影边界，配置、生命周期和待处理输入分别存放 | 已实施 |
+| [04-session/03-agent-message-log.md](04-session/03-agent-message-log.md) | 对话历史（AgentMessageLog）：统一 Message、开放发送者、时间戳、历史操作、派生索引与恢复规则 | 已实施 |
 | [04-session/04-rewind.md](04-session/04-rewind.md) | 对话回退：物理日志、有效历史、统一回退点、文件快照绑定、任务边界与客户端接口 | 已实施 |
 
 ### 05 agent 内核
@@ -111,8 +111,8 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [06-context-management/01-context-manager.md](06-context-management/01-context-manager.md) | 上下文管理：AgentEventLog、ContextWindow、Step 组装管线、纯投影与冻结输入的边界，以及压缩和计量 | 定稿 |
-| [06-context-management/02-message-model.md](06-context-management/02-message-model.md) | 内部消息与上下文消息、来源清单、投影规则、消息的旅程 | 设计稿 |
+| [06-context-management/01-context-manager.md](06-context-management/01-context-manager.md) | 上下文管理：AgentMessageLog、ContextWindow、Step 组装管线、纯投影与冻结输入的边界，以及压缩和计量 | 定稿 |
+| [06-context-management/02-message-model.md](06-context-management/02-message-model.md) | 统一 Message、开放发送者、消息分类、时间戳、历史操作与 Provider 投影 | 已实施 |
 
 ### 07 存储层
 

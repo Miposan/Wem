@@ -2,7 +2,7 @@
 
 每个模型调用前，AgentRuntime 都要回答同一个问题：这一步发给模型什么。
 
-事件日志里是发生过的事实，不能原样当请求：rewind 和压缩之后，有些事实已经不再有效；环境是当前状态，恢复进程时拿不到旧值；工具声明必须和本轮执行使用同一份；请求还不能超过模型窗口。ContextManager 的工作就是把这些输入整理成一份合法、可预算、可重放的模型请求。
+消息历史里是发生过的事实，不能原样当请求：rewind 和压缩之后，有些事实已经不再有效；环境是当前状态，恢复进程时拿不到旧值；工具声明必须和本轮执行使用同一份；请求还不能超过模型窗口。ContextManager 的工作就是把这些输入整理成一份合法、可预算、可重放的模型请求。
 
 这里的 Step 指一次模型调用的准备与发送。模型返回工具调用后，工具执行会写入新的消息，下一次模型调用就是下一个 Step。
 
@@ -12,7 +12,7 @@
 
 | 名字 | 职责 |
 |---|---|
-| `AgentEventLog` | 持久事实账本，记录消息、压缩边界、清空和 rewind；恢复时重放出当前有效消息 |
+| `AgentMessageLog` | 持久 Message 列表，记录对话、压缩、清空、回退和运行结束；`MessageIndex` 是从列表派生的分类索引 |
 | `ContextWindow` | 一个 Agent 的内存工作窗口，保存恢复、追加和折叠后的有效消息 |
 | `pipeline` | Step 前的有状态准备：应用压缩结果、处理预算、采集环境、加载说明书、解析工具 |
 | `composer` | 纯组装：出口验证、token 估算、把内部消息投影成 Provider 消息 |
@@ -22,7 +22,7 @@
 
 ```mermaid
 flowchart LR
-    log["AgentEventLog<br/>append-only 事实"] -- "装载 / 重放" --> window["ContextWindow<br/>当前有效消息"]
+    log["AgentMessageLog<br/>append-only 事实"] -- "装载 / 重放" --> window["ContextWindow<br/>当前有效消息"]
     window --> pipeline["pipeline<br/>有状态与异步准备"]
     env["环境快照<br/>git / 文档 / IDE"] --> pipeline
     doc["项目说明书<br/>AGENTS.md"] --> pipeline
@@ -39,7 +39,7 @@ flowchart LR
 
 窗口有三个来源：
 
-1. 恢复时装载：重放 `AgentEventLog`，得到当前有效消息，然后调用 `set_window` 整体放入。
+1. 恢复时装载：读取 `AgentMessageLog` 的 Message 列表和历史操作，应用操作得到有效视图，然后调用 `set_window` 整体放入。
 2. 执行中追加：用户输入、助手回复、工具结果先写日志，再调用 `append_message` 进入窗口。
 3. 压缩折叠：窗口变成“摘要 + 保留尾部 + 压缩期间新增的消息”。
 
@@ -89,7 +89,7 @@ sequenceDiagram
 ```rust
 pub struct AssembledContext {
     pub system: String,
-    pub messages: Vec<ContextMessage>,
+    pub messages: Vec<ProviderMessage>,
     pub tool_set: AgentToolSet,
     pub estimated_tokens: u32,
 }
@@ -116,7 +116,7 @@ flowchart LR
 
 后台压缩拿 `base_len` 记录快照基准。摘要完成前如果窗口又追加了消息，应用时会保留 `base_len` 之后的新增部分。保留尾部的来源从原窗口对应位置找回，压缩产物本身不重复携带来源。
 
-每个后台任务是压缩代际里的一个任务 ID。手动压缩、清空、回退、模型切换和上下文策略切换都会推进代际；旧任务完成时如果代际已经不匹配，结果直接丢弃，不进入待应用槽，也不能覆盖新窗口。`ConversationCompacted` 持久化同一个 `base_len`，所以进程恢复后的重放与内存应用遵循同一差量语义。
+每个后台任务是压缩代际里的一个任务 ID。手动压缩、清空、回退、模型切换和上下文策略切换都会推进代际；旧任务完成时如果代际已经不匹配，结果直接丢弃，不进入待应用槽，也不能覆盖新窗口。`HistoryAction::Compact` 持久化同一个 `base_len`，所以进程恢复后的重放与内存应用遵循同一差量语义。
 
 如果应用压缩后用量仍高于 soft 线，说明这次压缩没有带来有效收益。连续两次无收益后发出警告，并停止自动压缩；继续压大概率只是重复消耗，换更大窗口的模型更合理。手动压缩仍然可以执行。
 

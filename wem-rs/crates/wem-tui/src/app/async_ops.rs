@@ -61,6 +61,7 @@ pub(crate) enum RequestKey {
     ConfigSave,
     Roster(String),
     AgentArchive(String, String),
+    Context(String, String),
     TaskOutput(String, String),
     Stop(String, String),
 }
@@ -163,6 +164,10 @@ pub(crate) enum BackendCommand {
         session_id: String,
         agent_id: String,
     },
+    Context {
+        session_id: String,
+        agent_id: String,
+    },
     TaskOutput {
         session_id: String,
         task_id: String,
@@ -211,6 +216,7 @@ impl BackendCommand {
             | Self::Diff { .. }
             | Self::ReadAgentConfig
             | Self::AgentArchive { .. }
+            | Self::Context { .. }
             | Self::StopObserved { .. } => Lane::Concurrent,
         }
     }
@@ -252,6 +258,10 @@ impl BackendCommand {
                 session_id.clone(),
                 agent_id.clone(),
             )),
+            Self::Context {
+                session_id,
+                agent_id,
+            } => Some(RequestKey::Context(session_id.clone(), agent_id.clone())),
             Self::TaskOutput {
                 session_id,
                 task_id,
@@ -306,6 +316,7 @@ impl BackendCommand {
             | Self::ProviderModels { .. }
             | Self::Roster { .. }
             | Self::AgentArchive { .. }
+            | Self::Context { .. }
             | Self::TaskOutput { .. }
             | Self::StopObserved { .. } => RequestPolicy::SingleFlight,
         }
@@ -393,6 +404,7 @@ pub(crate) enum CommandOutcome {
         agent_id: String,
         result: Result<Vec<Message>, String>,
     },
+    ContextLoaded(Result<wem_protocol::context::ContextInspection, String>),
     TaskOutputLoaded {
         task_id: String,
         result: Result<String, String>,
@@ -823,6 +835,28 @@ impl App {
                 self.apply_agent_archive(agent_id, result);
                 true
             }
+            CommandOutcome::ContextLoaded(result) => {
+                match result {
+                    Ok(inspection) => {
+                        self.context_view.open(inspection);
+                    }
+                    Err(error) => {
+                        let was_open = self.context_view.open;
+                        self.context_view.close();
+                        if was_open {
+                            self.toast = Some((
+                                format!("上下文刷新失败：{error}"),
+                                std::time::Instant::now(),
+                            ));
+                        } else {
+                            self.main.chat.push_entry(ChatEntry::Error {
+                                text: format!("上下文读取失败：{error}"),
+                            });
+                        }
+                    }
+                }
+                true
+            }
             CommandOutcome::TaskOutputLoaded { task_id, result } => {
                 self.apply_task_output(task_id, result);
                 true
@@ -862,6 +896,7 @@ impl App {
         self.agent.session_id = session_id.clone();
         self.agent.client.set_focus(&session_id);
         self.units = crate::app::UnitsState::new();
+        self.context_view.close();
         self.agent.queued_inputs.clear();
         self.run_started = None;
         self.run_had_tools = false;
@@ -1395,6 +1430,10 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
             let result = client.agent_log(&agent_id, 200).await;
             CommandOutcome::AgentArchiveLoaded { agent_id, result }
         }
+        BackendCommand::Context {
+            session_id,
+            agent_id,
+        } => CommandOutcome::ContextLoaded(client.context_inspection(&session_id, &agent_id).await),
         BackendCommand::TaskOutput {
             session_id,
             task_id,

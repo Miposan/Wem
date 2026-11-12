@@ -28,12 +28,12 @@ pub mod stats;
 
 pub use audio::{AudioConfig, AudioProvider, AudioWire, TranscribeParams, TranscribeResponse};
 pub use config::{AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig};
-pub use context::ContextPolicy;
+pub use context::{ContextInspection, ContextMessageStats, ContextPolicy};
 pub use event::{AgentEvent, AgentMembershipState, AgentRunState, Phase};
 pub use hooks::{HookConfig, HookEvent};
 pub use injection::{ContextFragment, SimpleFragment};
 pub use knowledge::{Block, BlockProperties, BlockTreeIndex, BlockType, Document, MoveTarget};
-pub use message::{ContentBlock, Message, Role};
+pub use message::{ContentBlock, Message, MessageKind, MessageSender, Role};
 pub use permission::{
     ApprovalDecision, Behavior, Decision, DecisionReason, PermissionRule, RuleSource, RuleUpdate,
     RuleValue,

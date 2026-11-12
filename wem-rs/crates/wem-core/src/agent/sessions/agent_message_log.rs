@@ -1,19 +1,29 @@
-//! AgentEventLog — 一个 Agent 的 append-only 对话日志门面。
+//! AgentMessageLog — 一个 Agent 的 append-only Message 历史门面。
 
 use wem_protocol::message::Message;
 use wem_protocol::session::AgentHistoryPage;
 
-use super::events::HistoryEvent;
+use super::history::{HistoryActionRow, HistoryWrite};
+use super::input_commands::InputCommand;
+use crate::agent::message_index::MessageIndex;
 use crate::repo::Db;
 
+/// 一份完整消息历史和由它派生的索引。
+#[derive(Debug, Clone)]
+pub struct MessageHistory {
+    pub messages: Vec<Message>,
+    pub index: MessageIndex,
+    pub actions: Vec<HistoryActionRow>,
+}
+
 #[derive(Clone)]
-pub struct AgentEventLog {
+pub struct AgentMessageLog {
     agent_id: String,
     session_id: Option<String>,
     db: Option<Db>,
 }
 
-impl AgentEventLog {
+impl AgentMessageLog {
     pub fn new(agent_id: String, db: Option<Db>) -> Self {
         Self {
             agent_id,
@@ -30,7 +40,7 @@ impl AgentEventLog {
         }
     }
 
-    pub fn append(&self, event: &HistoryEvent) -> Result<i64, String> {
+    pub fn append(&self, message: &Message) -> Result<i64, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(-1);
         };
@@ -39,31 +49,69 @@ impl AgentEventLog {
             &conn,
             &self.agent_id,
             self.session_id.as_deref(),
-            event,
+            message,
             &crate::util::now_iso(),
         )
         .map_err(|e| e.to_string())
     }
 
-    pub fn append_rewind(
-        &self,
-        target_seq: i64,
-        snapshot_point: Option<String>,
-        reason: &str,
-        notice: &Message,
-    ) -> Result<(), String> {
+    pub fn write(&self, write: &HistoryWrite) -> Result<(), String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(());
         };
         let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::append_rewind(
+        crate::repo::session_repo::write_history(
             &conn,
             &self.agent_id,
             self.session_id.as_deref(),
-            target_seq,
-            snapshot_point,
-            reason,
-            notice,
+            write,
+            &crate::util::now_iso(),
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    /// 返回完整消息列表及派生索引。
+    pub fn history(&self) -> Result<MessageHistory, String> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(MessageHistory {
+                messages: Vec::new(),
+                index: MessageIndex::default(),
+                actions: Vec::new(),
+            });
+        };
+        let conn = crate::repo::init::lock_db(db);
+        let rows = crate::repo::session_repo::load_messages(&conn, &self.agent_id)
+            .map_err(|error| error.to_string())?;
+        let messages = rows.into_iter().map(|row| row.message).collect::<Vec<_>>();
+        let index = MessageIndex::from_messages(&messages);
+        let actions = crate::repo::session_repo::load_actions(&conn, &self.agent_id)
+            .map_err(|error| error.to_string())?;
+        Ok(MessageHistory {
+            messages,
+            index,
+            actions,
+        })
+    }
+
+    /// 按时间筛选消息，范围为左闭右开的 UTC Unix 毫秒区间。
+    pub fn messages_between(&self, start_ms: i64, end_ms: i64) -> Result<Vec<Message>, String> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let conn = crate::repo::init::lock_db(db);
+        crate::repo::session_repo::messages_between(&conn, &self.agent_id, start_ms, end_ms)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn write_input(&self, command: &InputCommand) -> Result<(), String> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(());
+        };
+        let conn = crate::repo::init::lock_db(db);
+        crate::repo::session_repo::write_input(
+            &conn,
+            &self.agent_id,
+            command,
             &crate::util::now_iso(),
         )
         .map_err(|e| e.to_string())
@@ -83,20 +131,21 @@ impl AgentEventLog {
         .map_err(|e| e.to_string())
     }
 
-    pub fn derive_messages(&self) -> Result<Vec<Message>, String> {
+    pub fn effective_messages(&self) -> Result<Vec<Message>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
         let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::derive_messages(&conn, &self.agent_id).map_err(|e| e.to_string())
+        crate::repo::session_repo::effective_messages(&conn, &self.agent_id)
+            .map_err(|e| e.to_string())
     }
 
-    pub fn derive_messages_up_to(&self, up_to_seq: i64) -> Result<Vec<Message>, String> {
+    pub fn effective_messages_up_to(&self, up_to_seq: i64) -> Result<Vec<Message>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
         let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::derive_messages_up_to(&conn, &self.agent_id, up_to_seq)
+        crate::repo::session_repo::effective_messages_up_to(&conn, &self.agent_id, up_to_seq)
             .map_err(|e| e.to_string())
     }
 
@@ -158,24 +207,24 @@ impl AgentEventLog {
         )
     }
 
-    pub fn tail(&self, n: usize) -> Result<Vec<HistoryEvent>, String> {
+    pub fn tail(&self, n: usize) -> Result<Vec<Message>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
         let conn = crate::repo::init::lock_db(db);
-        Ok(crate::repo::session_repo::tail_events(
+        Ok(crate::repo::session_repo::tail_messages(
             &conn,
             &self.agent_id,
             n,
         ))
     }
 
-    pub fn messages(&self, offset: usize, limit: usize) -> Result<Vec<Message>, String> {
+    pub fn display_messages(&self, offset: usize, limit: usize) -> Result<Vec<Message>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
         let conn = crate::repo::init::lock_db(db);
-        Ok(crate::repo::session_repo::messages(
+        Ok(crate::repo::session_repo::display_messages(
             &conn,
             &self.agent_id,
             offset as i64,
