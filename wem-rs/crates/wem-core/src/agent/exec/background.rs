@@ -4,9 +4,9 @@
 //! 通知、淘汰都在登记表那边；这里只管执行——起进程、收输出（增量落盘，
 //! 运行中即可被 task_output 读到）、在进程结束时向 guard 报终态。
 //! 长命令不必阻塞 loop：spawn 后立即返回
-//! task_id，完成时经通知管线注入所属会话。
+//! task_id，完成时进入所属 Session 的通知管线。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -28,14 +28,15 @@ const PIPE_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2
 /// 单个任务在内存里保留的每个输出流上限。完整输出持续写文件，内存只保尾部。
 const OUTPUT_MEMORY_LIMIT: usize = 2 * 1024 * 1024;
 
-/// 后台任务管理器（daemon 全局单例；ToolRegistry 持有）。
-/// 执行体 + 持久层（background_tasks 表）；状态与令牌在统一登记表
+/// Session 私有的后台任务管理器。
+/// 执行体 + 持久层（background_tasks 表）；状态与令牌在本会话登记表
 pub struct BackgroundTaskManager {
     registry: std::sync::Arc<TaskRegistry>,
+    session_id: String,
     /// 持久登记（None = 测试态，内存自足）
     db: Option<crate::repo::Db>,
-    /// 每个会话的后台执行任务，销毁时必须等它们全部收尾。
-    trackers: Mutex<HashMap<String, TaskTracker>>,
+    /// 本会话的后台执行任务，销毁时必须等它们全部收尾。
+    tracker: Mutex<Option<TaskTracker>>,
 }
 
 /// 前台等待期的完成结果。任务在等待期内完成时直接交回工具调用，
@@ -51,7 +52,6 @@ pub struct ForegroundTask {
     pub completion: oneshot::Receiver<ForegroundCompletion>,
     command: String,
     summary: Option<String>,
-    session_id: String,
     agent_id: String,
     started_at: String,
     handoff: Arc<ForegroundHandoff>,
@@ -60,7 +60,6 @@ pub struct ForegroundTask {
 struct BackgroundLaunch {
     command: String,
     summary: Option<String>,
-    session_id: String,
     agent_id: String,
     working_dir: std::path::PathBuf,
     session_cancel: tokio_util::sync::CancellationToken,
@@ -128,11 +127,12 @@ impl ForegroundHandoff {
 }
 
 impl BackgroundTaskManager {
-    pub fn new(registry: std::sync::Arc<TaskRegistry>) -> Self {
+    pub fn new(session_id: String, registry: std::sync::Arc<TaskRegistry>) -> Self {
         Self {
             registry,
+            session_id,
             db: None,
-            trackers: Mutex::new(HashMap::new()),
+            tracker: Mutex::new(None),
         }
     }
 
@@ -141,33 +141,30 @@ impl BackgroundTaskManager {
         self.db = Some(db);
     }
 
-    fn spawn_task<F>(&self, session_id: &str, task: F) -> tokio::task::JoinHandle<F::Output>
+    fn spawn_task<F>(&self, task: F) -> tokio::task::JoinHandle<F::Output>
     where
         F: std::future::Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let mut trackers = self.trackers.lock().unwrap_or_else(|e| e.into_inner());
-        trackers
-            .entry(session_id.to_string())
-            .or_default()
-            .spawn(task)
+        let mut tracker = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        tracker.get_or_insert_with(TaskTracker::new).spawn(task)
     }
 
-    pub fn has_active_tasks(&self, session_id: &str) -> bool {
-        self.trackers
+    pub fn has_active_tasks(&self) -> bool {
+        self.tracker
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(session_id)
+            .as_ref()
             .is_some_and(|tracker| !tracker.is_empty())
     }
 
-    /// 关闭一个会话的后台任务入口并等待所有任务完成。
-    pub async fn shutdown_session(&self, session_id: &str) {
+    /// 关闭后台任务入口并等待所有任务完成。
+    pub async fn shutdown(&self) {
         let tracker = self
-            .trackers
+            .tracker
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(session_id);
+            .take();
         if let Some(tracker) = tracker {
             tracker.close();
             tracker.wait().await;
@@ -176,40 +173,33 @@ impl BackgroundTaskManager {
 
     /// 冷装载后恢复后台命令的登记行。进程随旧 daemon 消失，读侧事实仍在：
     /// 状态来自 background_tasks，输出仍绑定原落盘文件。
-    pub fn restore_history(
-        &self,
-        session_id: &str,
-        rows: &[crate::repo::background_repo::BackgroundTaskRow],
-    ) {
+    pub fn restore_history(&self, rows: &[crate::repo::background_repo::BackgroundTaskRow]) {
         let registry = self.registry.clone();
         for row in rows {
-            if registry.find(session_id, &row.id).is_some() {
+            if registry.find(&row.id).is_some() {
                 continue;
             }
-            let path = output_path_for(session_id, &row.origin_agent, &row.id);
+            let path = output_path_for(&self.session_id, &row.origin_agent, &row.id);
             let updated_at = row
                 .settled_at
                 .clone()
                 .unwrap_or_else(|| row.started_at.clone());
-            registry.register(
-                session_id,
-                crate::agent::tasks::TaskRecord {
-                    id: row.id.clone(),
-                    agent_id: row.origin_agent.clone(),
-                    kind: crate::agent::tasks::TaskKind::background_command(),
-                    name: String::new(),
-                    summary: row.summary.clone(),
-                    progress: None,
-                    state_ref: None,
-                    status: restored_status(row),
-                    output: Some(std::sync::Arc::new(
-                        crate::agent::tasks::output_sources::FileOutput::new(path),
-                    )),
-                    stop: None,
-                    started_at: row.started_at.clone(),
-                    updated_at,
-                },
-            );
+            registry.register(crate::agent::tasks::TaskRecord {
+                id: row.id.clone(),
+                agent_id: row.origin_agent.clone(),
+                kind: crate::agent::tasks::TaskKind::background_command(),
+                name: String::new(),
+                summary: row.summary.clone(),
+                progress: None,
+                state_ref: None,
+                status: restored_status(row),
+                output: Some(std::sync::Arc::new(
+                    crate::agent::tasks::output_sources::FileOutput::new(path),
+                )),
+                stop: None,
+                started_at: row.started_at.clone(),
+                updated_at,
+            });
         }
     }
 
@@ -223,7 +213,6 @@ impl BackgroundTaskManager {
         &self,
         command: String,
         summary: Option<String>,
-        session_id: String,
         agent_id: String,
         working_dir: &std::path::Path,
         session_cancel: tokio_util::sync::CancellationToken,
@@ -231,7 +220,6 @@ impl BackgroundTaskManager {
         self.launch(BackgroundLaunch {
             command,
             summary,
-            session_id,
             agent_id,
             working_dir: working_dir.to_path_buf(),
             session_cancel,
@@ -245,7 +233,6 @@ impl BackgroundTaskManager {
         &self,
         command: String,
         summary: Option<String>,
-        session_id: String,
         agent_id: String,
         working_dir: &std::path::Path,
         session_cancel: tokio_util::sync::CancellationToken,
@@ -255,12 +242,10 @@ impl BackgroundTaskManager {
         let started_at = crate::util::now_iso();
         let persisted_command = command.clone();
         let persisted_summary = summary.clone();
-        let persisted_session = session_id.clone();
         let persisted_agent = agent_id.clone();
         let task_id = self.launch(BackgroundLaunch {
             command,
             summary,
-            session_id,
             agent_id,
             working_dir: working_dir.to_path_buf(),
             session_cancel,
@@ -271,7 +256,6 @@ impl BackgroundTaskManager {
             completion: completion_rx,
             command: persisted_command,
             summary: persisted_summary,
-            session_id: persisted_session,
             agent_id: persisted_agent,
             started_at,
             handoff,
@@ -288,7 +272,7 @@ impl BackgroundTaskManager {
             crate::repo::background_repo::insert_running(
                 db,
                 &task.task_id,
-                &task.session_id,
+                &self.session_id,
                 &task.agent_id,
                 task.summary.as_deref().unwrap_or(&task.command),
                 &task.started_at,
@@ -301,12 +285,12 @@ impl BackgroundTaskManager {
         let BackgroundLaunch {
             command,
             summary,
-            session_id,
             agent_id,
             working_dir,
             session_cancel,
             foreground,
         } = launch;
+        let session_id = self.session_id.clone();
         // 出生后 id 才有，输出源给定位闭包（读法 = 读落盘文件）
         let sid = session_id.clone();
         let owner = agent_id.clone();
@@ -314,25 +298,22 @@ impl BackgroundTaskManager {
         let task_token = tokio_util::sync::CancellationToken::new();
         let stop_token = task_token.clone();
         let summary = summary.unwrap_or_else(|| command.clone());
-        let guard = self.registry.clone().spawn(
-            &session_id,
-            TaskSpawn {
-                agent_id: agent_id.clone(),
-                kind: TaskKind::background_command(),
-                name: String::new(),
-                summary: summary.clone(),
-                progress: None,
-                state_ref: None,
-                output: Some(std::sync::Arc::new(move |id: &str| {
-                    std::sync::Arc::new(crate::agent::tasks::output_sources::FileOutput::new(
-                        output_path_for(&sid, &output_owner, id),
-                    ))
-                })),
-                stop: Some(std::sync::Arc::new(
-                    crate::agent::tasks::output_sources::TokenStop::new(stop_token),
-                )),
-            },
-        );
+        let guard = self.registry.clone().spawn(TaskSpawn {
+            agent_id: agent_id.clone(),
+            kind: TaskKind::background_command(),
+            name: String::new(),
+            summary: summary.clone(),
+            progress: None,
+            state_ref: None,
+            output: Some(std::sync::Arc::new(move |id: &str| {
+                std::sync::Arc::new(crate::agent::tasks::output_sources::FileOutput::new(
+                    output_path_for(&sid, &output_owner, id),
+                ))
+            })),
+            stop: Some(std::sync::Arc::new(
+                crate::agent::tasks::output_sources::TokenStop::new(stop_token),
+            )),
+        });
         let out_path = output_path_for(&session_id, &owner, &guard.id);
         let started_at = crate::util::now_iso();
         if foreground.is_none()
@@ -358,9 +339,7 @@ impl BackgroundTaskManager {
         let task_id = guard.id.clone();
         let registry = self.registry.clone();
         let task_id_ret = guard.id.clone();
-        let tracker_session = session_id.clone();
-
-        self.spawn_task(&tracker_session, async move {
+        self.spawn_task(async move {
             // 输出聚合状态由异步锁串行推进；文件句柄是 tokio::fs::File，
             // 磁盘写入不占 tokio worker。内存聚合仍有界，等待写盘自然对
             // 管道施加背压。前台任务转后台前不落盘：等待期内快速完成的
@@ -381,7 +360,6 @@ impl BackgroundTaskManager {
                         guard,
                         foreground: foreground.as_ref(),
                         registry: &registry,
-                        session_id: &session_id,
                         task_id: &task_id,
                         status: TaskStatus::Failed(failure_for_status),
                         output: format!("Background command failed: {reason}"),
@@ -457,7 +435,7 @@ impl BackgroundTaskManager {
                             })
                         {
                             guard.settle(direct_status);
-                            registry.remove_task(&session_id, &task_id);
+                            registry.remove_task(&task_id);
                             return;
                         }
 
@@ -499,7 +477,6 @@ impl BackgroundTaskManager {
                             guard,
                             foreground: None,
                             registry: &registry,
-                            session_id: &session_id,
                             task_id: &task_id,
                             status: task_status,
                             output: String::new(),
@@ -525,7 +502,6 @@ impl BackgroundTaskManager {
                             guard,
                             foreground: foreground.as_ref(),
                             registry: &registry,
-                            session_id: &session_id,
                             task_id: &task_id,
                             status: TaskStatus::Failed(failure_for_status),
                             output: format!("Background command failed: {reason}"),
@@ -556,7 +532,6 @@ impl BackgroundTaskManager {
                         guard,
                         foreground: foreground.as_ref(),
                         registry: &registry,
-                        session_id: &session_id,
                         task_id: &task_id,
                         status: TaskStatus::Cancelled,
                         output: "Command cancelled".to_string(),
@@ -583,7 +558,6 @@ impl BackgroundTaskManager {
                         guard,
                         foreground: foreground.as_ref(),
                         registry: &registry,
-                        session_id: &session_id,
                         task_id: &task_id,
                         status: TaskStatus::Cancelled,
                         output: "Command cancelled".to_string(),
@@ -611,7 +585,6 @@ struct TaskFinalize<'a> {
     guard: TaskGuard,
     foreground: Option<&'a Arc<ForegroundHandoff>>,
     registry: &'a TaskRegistry,
-    session_id: &'a str,
     task_id: &'a str,
     status: TaskStatus,
     output: String,
@@ -626,7 +599,6 @@ fn finish_or_hand_back(task: TaskFinalize<'_>) -> bool {
         guard,
         foreground,
         registry,
-        session_id,
         task_id,
         status,
         output,
@@ -639,7 +611,7 @@ fn finish_or_hand_back(task: TaskFinalize<'_>) -> bool {
 
     if handed_back {
         guard.settle(status);
-        registry.remove_task(session_id, task_id);
+        registry.remove_task(task_id);
         return true;
     }
 
@@ -705,7 +677,7 @@ async fn prune_background_tasks(
     db: &Option<crate::repo::Db>,
     session_id: &str,
 ) {
-    let removed = registry.prune(session_id, MAX_TERMINAL_TASKS);
+    let removed = registry.prune(MAX_TERMINAL_TASKS);
     let mut ids = Vec::new();
     for record in removed {
         if !record.kind.is_background_command() {
@@ -1046,9 +1018,7 @@ async fn drain_pipe<R: tokio::io::AsyncRead + Unpin>(
 
 /// 后台任务输出落会话数据目录（与工具超大输出落盘同一处，重启后路径仍有效）
 fn output_path_for(session_id: &str, agent_id: &str, id: &str) -> PathBuf {
-    wem_protocol::paths::data_root()
-        .join("sessions")
-        .join(session_id)
+    wem_protocol::paths::session_dir(session_id)
         .join("agents")
         .join(agent_id)
         .join("tools")
@@ -1113,8 +1083,8 @@ mod tests {
     /// 出生通道视角：spawn 登记、完成落定（状态只在登记表一份）
     #[tokio::test]
     async fn spawn_registers_in_task_registry() {
-        let registry = std::sync::Arc::new(TaskRegistry::new());
-        let mgr = BackgroundTaskManager::new(registry.clone());
+        let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
+        let mgr = BackgroundTaskManager::new("session-1".into(), registry.clone());
         let mut rx = registry.take_receiver().await.unwrap();
         let cmd = if cfg!(target_os = "windows") {
             "Write-Output ok"
@@ -1124,14 +1094,13 @@ mod tests {
         mgr.spawn(
             cmd.to_string(),
             None,
-            "session-1".into(),
             "sub-worker".into(),
             &std::env::temp_dir(),
             tokio_util::sync::CancellationToken::new(),
         );
 
         // 出生即登记
-        let list = registry.list("session-1");
+        let list = registry.list();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].agent_id, "sub-worker");
         assert_eq!(list[0].kind, TaskKind::background_command());
@@ -1141,8 +1110,7 @@ mod tests {
             .await
             .expect("timed out waiting for completion")
             .expect("channel closed");
-        assert_eq!(done.session_id, "session-1");
-        assert_eq!(done.target_agent_id.as_deref(), Some("sub-worker"));
+        assert_eq!(done.target_agent_id, None);
         assert!(
             done.text.contains("Background task completed"),
             "notice: {}",
@@ -1150,7 +1118,7 @@ mod tests {
         );
 
         // 完成后落定
-        let list = registry.list("session-1");
+        let list = registry.list();
         assert!(
             matches!(list[0].status, TaskStatus::Done { .. }),
             "status = {:?}",
@@ -1161,8 +1129,8 @@ mod tests {
     /// 前台等待者放弃后，同一任务完成时回到后台通知路径。
     #[tokio::test]
     async fn foreground_task_notifies_after_waiter_drops() {
-        let registry = std::sync::Arc::new(TaskRegistry::new());
-        let mgr = BackgroundTaskManager::new(registry.clone());
+        let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
+        let mgr = BackgroundTaskManager::new("session-1".into(), registry.clone());
         let mut rx = registry.take_receiver().await.unwrap();
         let cmd = if cfg!(target_os = "windows") {
             "Write-Output ok"
@@ -1173,7 +1141,6 @@ mod tests {
         let task = mgr.spawn_for_foreground(
             cmd.to_string(),
             None,
-            "session-1".into(),
             "main".into(),
             &std::env::temp_dir(),
             tokio_util::sync::CancellationToken::new(),
@@ -1184,7 +1151,7 @@ mod tests {
             .await
             .expect("timed out waiting for completion")
             .expect("channel closed");
-        assert_eq!(done.target_agent_id.as_deref(), Some("main"));
+        assert_eq!(done.target_agent_id, None);
         assert!(
             done.text.contains("Background task completed"),
             "{}",
@@ -1216,9 +1183,12 @@ mod tests {
 
     #[tokio::test]
     async fn quick_foreground_command_does_not_create_persistent_task() {
-        let registry = std::sync::Arc::new(TaskRegistry::new());
+        let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
         let db = crate::repo::init_memory_db();
-        let mut manager = std::sync::Arc::new(BackgroundTaskManager::new(registry.clone()));
+        let mut manager = std::sync::Arc::new(BackgroundTaskManager::new(
+            "session-1".into(),
+            registry.clone(),
+        ));
         std::sync::Arc::get_mut(&mut manager)
             .expect("manager is uniquely owned")
             .set_db(db.clone());
@@ -1231,7 +1201,6 @@ mod tests {
         let task = manager.spawn_for_foreground(
             cmd.to_string(),
             Some("快速命令".to_string()),
-            "session-1".to_string(),
             "main".to_string(),
             &std::env::temp_dir(),
             tokio_util::sync::CancellationToken::new(),
@@ -1247,7 +1216,7 @@ mod tests {
         ));
 
         assert!(
-            registry.list_for_agent("session-1", "main").is_empty(),
+            registry.list_for_agent("main").is_empty(),
             "快速命令不应留下任务行"
         );
         assert!(
@@ -1264,9 +1233,12 @@ mod tests {
 
     #[tokio::test]
     async fn promoted_foreground_command_gets_persistent_task_row() {
-        let registry = std::sync::Arc::new(TaskRegistry::new());
+        let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
         let db = crate::repo::init_memory_db();
-        let mut manager = std::sync::Arc::new(BackgroundTaskManager::new(registry.clone()));
+        let mut manager = std::sync::Arc::new(BackgroundTaskManager::new(
+            "session-1".into(),
+            registry.clone(),
+        ));
         std::sync::Arc::get_mut(&mut manager)
             .expect("manager is uniquely owned")
             .set_db(db.clone());
@@ -1278,7 +1250,6 @@ mod tests {
         let task = manager.spawn_for_foreground(
             cmd.to_string(),
             Some("慢命令".to_string()),
-            "session-1".to_string(),
             "main".to_string(),
             &std::env::temp_dir(),
             tokio_util::sync::CancellationToken::new(),
@@ -1290,14 +1261,14 @@ mod tests {
         assert_eq!(rows[0].summary, "慢命令");
         assert_eq!(rows[0].status, "running");
 
-        let record = registry.find("session-1", &task.task_id).unwrap();
+        let record = registry.find(&task.task_id).unwrap();
         let stop = record.stop.clone().expect("background task should stop");
         stop.stop().await;
     }
 
     #[tokio::test]
     async fn pruning_removes_memory_db_and_output_together() {
-        let registry = TaskRegistry::new();
+        let registry = TaskRegistry::new_for_test();
         let db = crate::repo::init_memory_db();
         for i in 0..22 {
             let id = format!("t{i:02}");
@@ -1305,23 +1276,20 @@ mod tests {
             let mut output = OutputState::new(path);
             output.push_notice("ok").await;
             output.close().await;
-            registry.register(
-                "session-1",
-                crate::agent::tasks::TaskRecord {
-                    id: id.clone(),
-                    agent_id: "main".into(),
-                    kind: TaskKind::background_command(),
-                    name: String::new(),
-                    summary: id.clone(),
-                    progress: None,
-                    state_ref: None,
-                    status: TaskStatus::Done { exit: Some(0) },
-                    output: None,
-                    stop: None,
-                    started_at: format!("10:{i:02}"),
-                    updated_at: format!("10:{i:02}"),
-                },
-            );
+            registry.register(crate::agent::tasks::TaskRecord {
+                id: id.clone(),
+                agent_id: "main".into(),
+                kind: TaskKind::background_command(),
+                name: String::new(),
+                summary: id.clone(),
+                progress: None,
+                state_ref: None,
+                status: TaskStatus::Done { exit: Some(0) },
+                output: None,
+                stop: None,
+                started_at: format!("10:{i:02}"),
+                updated_at: format!("10:{i:02}"),
+            });
             crate::repo::background_repo::insert_running(
                 &db,
                 &id,
@@ -1335,7 +1303,7 @@ mod tests {
 
         prune_background_tasks(&registry, &Some(db.clone()), "session-1").await;
 
-        assert_eq!(registry.list("session-1").len(), MAX_TERMINAL_TASKS);
+        assert_eq!(registry.list().len(), MAX_TERMINAL_TASKS);
         assert_eq!(
             crate::repo::background_repo::list_by_session(&db, "session-1")
                 .unwrap()
@@ -1366,8 +1334,8 @@ mod tests {
     /// 输出文件读到已产出部分——task_output 读的就是这个文件
     #[tokio::test]
     async fn running_background_output_is_readable_from_file() {
-        let registry = std::sync::Arc::new(TaskRegistry::new());
-        let mgr = BackgroundTaskManager::new(registry.clone());
+        let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
+        let mgr = BackgroundTaskManager::new("session-stream".into(), registry.clone());
         let cmd = if cfg!(target_os = "windows") {
             "Write-Output early; Start-Sleep -Seconds 30"
         } else {
@@ -1377,7 +1345,6 @@ mod tests {
         let task_id = mgr.spawn(
             cmd.to_string(),
             None,
-            "session-stream".into(),
             "main".into(),
             &std::env::temp_dir(),
             token.clone(),
@@ -1399,9 +1366,7 @@ mod tests {
         assert!(saw, "任务运行中应能从落盘文件读到增量输出");
 
         // 收尾：停掉，别等 30 秒
-        let record = registry
-            .find("session-stream", &task_id)
-            .expect("登记行还在");
+        let record = registry.find(&task_id).expect("登记行还在");
         let stop = record.stop.clone().expect("后台任务应有停止入口");
         stop.stop().await;
         let _ = tokio::fs::remove_file(&path).await;

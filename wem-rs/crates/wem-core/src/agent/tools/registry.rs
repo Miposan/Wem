@@ -6,7 +6,7 @@
 //! - register_shell 命令工具（必须实现 ShellTool，交出命令）
 //!
 //! 持有进程当前安装的全部工具，并提供按名称读取。
-//! 持 ExecManager + FileReadTracker，供 AgentLoop 注入 ToolContext。
+//! 执行资源由 runtime 装配并注入，工具目录不负责创建它们。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -14,9 +14,7 @@ use std::sync::Arc;
 use super::{
     FsTool, ShellTool, Tool, ToolAppId, ToolAppStatus, ToolAppView, ToolOperationView, ToolSpec,
 };
-use crate::agent::exec::ExecManager;
 use crate::agent::permission::ToolVerdict;
-use crate::agent::tools::file_tracker::FileReadTracker;
 
 /// 工具执行形态。普通工具没有路径/命令事实；文件和命令工具在注册入口
 /// 由类型约束强制交出对应事实面。
@@ -322,12 +320,6 @@ pub struct ToolRegistry {
     origins: BTreeMap<String, ToolOrigin>,
     /// 每次工具集合变化递增。Step 组装时捕获该值，下一步才允许消费新集合。
     generation: u64,
-    /// 统一长任务登记（后台命令/持久进程/子 agent；watchers 经此拿完成通知通道）
-    pub tasks: Arc<crate::agent::tasks::TaskRegistry>,
-    exec: Arc<ExecManager>,
-    /// 后台任务管理器（shell_exec run_in_background）
-    background: Arc<crate::agent::exec::BackgroundTaskManager>,
-    file_tracker: Arc<FileReadTracker>,
 }
 
 impl Default for ToolRegistry {
@@ -338,15 +330,10 @@ impl Default for ToolRegistry {
 
 impl ToolRegistry {
     pub fn new() -> Self {
-        let tasks = Arc::new(crate::agent::tasks::TaskRegistry::new());
         let mut reg = Self {
             tools: HashMap::new(),
             origins: BTreeMap::from([("builtin".to_string(), ToolOrigin::BuiltIn)]),
             generation: 0,
-            tasks: tasks.clone(),
-            exec: Arc::new(ExecManager::new(tasks.clone())),
-            background: Arc::new(crate::agent::exec::BackgroundTaskManager::new(tasks)),
-            file_tracker: Arc::new(FileReadTracker::new()),
         };
         reg.register_filesystem_tools();
         reg.register_search_tools();
@@ -370,29 +357,6 @@ impl ToolRegistry {
         if let Some(tool) = super::web_ops::WebSearch::from_search_config(&cfg) {
             self.register_in(ToolAppId::builtin("web"), Arc::new(tool));
         }
-    }
-
-    /// 后台任务持久登记注入（构造期调用：Arc::get_mut 要求 background 计数为 1）
-    pub fn set_background_db(&mut self, db: crate::repo::Db) {
-        match Arc::get_mut(&mut self.background) {
-            Some(mgr) => mgr.set_db(db),
-            None => tracing::warn!("background manager 已共享，跳过登记注入"),
-        }
-    }
-
-    pub fn exec_manager(&self) -> Arc<ExecManager> {
-        self.exec.clone()
-    }
-    pub fn background_manager(&self) -> Arc<crate::agent::exec::BackgroundTaskManager> {
-        self.background.clone()
-    }
-
-    /// 统一长任务登记表
-    pub fn task_registry(&self) -> Arc<crate::agent::tasks::TaskRegistry> {
-        self.tasks.clone()
-    }
-    pub fn file_tracker(&self) -> Arc<FileReadTracker> {
-        self.file_tracker.clone()
     }
 
     fn register_filesystem_tools(&mut self) {

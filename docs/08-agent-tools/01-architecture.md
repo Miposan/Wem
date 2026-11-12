@@ -285,7 +285,7 @@ Hook
 结束后怎么通知
 ```
 
-`TaskRegistry` 保存外部控制面：
+每个 Session 拥有自己的 `TaskRegistry`；它保存本会话的外部控制面：
 
 ```text
 id

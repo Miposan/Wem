@@ -48,10 +48,7 @@ pub struct RestoreIntent {
 impl SnapshotStore {
     pub fn new(session_id: &str) -> Self {
         Self {
-            root: wem_protocol::paths::data_root()
-                .join("sessions")
-                .join(session_id)
-                .join("snapshots"),
+            root: wem_protocol::paths::session_dir(session_id).join("snapshots"),
         }
     }
 
@@ -296,11 +293,11 @@ mod tests {
     /// 恢复前状态另存（撤销自身可撤销）由调用方（Session::rewind）编排
     #[test]
     fn snapshot_roundtrip() {
-        // 独立会话 id 隔开测试与真实数据
-        let sid = format!("test-snap-{}", std::process::id());
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let sid = format!("test-snap-{nonce}");
         let store = SnapshotStore::new(&sid);
-        let dir = std::env::temp_dir().join(format!("wem_snap_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::env::temp_dir().join(format!("wem_snap_{nonce}"));
+        std::fs::create_dir(&dir).unwrap();
         let a = dir.join("a.txt");
         let b = dir.join("b.txt");
         std::fs::write(&a, "original-a").unwrap();
@@ -310,25 +307,31 @@ mod tests {
         assert!(store.save_file(&point, &a));
         assert!(store.save_file(&point, &b));
         assert!(
-            !store.save_file(&point, &dir.join("missing.txt")),
-            "缺文件不落点"
+            store.save_file(&point, &dir.join("missing.txt")),
+            "缺失也是可恢复状态"
         );
 
         let list = store.list_points();
         assert!(list.iter().any(|(id, _)| id == &point));
         let manifest = &list.iter().find(|(id, _)| id == &point).unwrap().1;
-        assert_eq!(manifest.files.len(), 2, "缺文件未进 manifest");
+        assert_eq!(manifest.files.len(), 3);
+        assert!(
+            manifest
+                .files
+                .iter()
+                .any(|entry| entry.path.ends_with("missing.txt") && !entry.existed)
+        );
 
         // 改动后恢复 → 原文回来
         std::fs::write(&a, "changed-a").unwrap();
         std::fs::write(&b, "changed-b").unwrap();
         let n = store.restore(&point).expect("恢复");
-        assert_eq!(n, 2);
+        assert_eq!(n, 3);
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "original-a");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "original-b");
 
         // 清理
         std::fs::remove_dir_all(&dir).ok();
-        std::fs::remove_dir_all(wem_protocol::paths::data_root().join("sessions").join(&sid)).ok();
+        std::fs::remove_dir_all(wem_protocol::paths::session_dir(&sid)).ok();
     }
 }

@@ -187,16 +187,17 @@ fn backfill_agent_state(conn: &Connection) -> Result<(), AppError> {
                 serde_json::from_value::<wem_protocol::session::AgentConfig>(value.clone()).ok()
             })
             .unwrap_or_default();
-        let session_id = if let Some(id) = agent_id.strip_prefix("main-") {
-            id.to_string()
-        } else {
-            conn.query_row(
-                "SELECT origin_session FROM agents WHERE id = ?1",
-                [&agent_id],
-                |row| row.get::<_, String>(0),
-            )
-            .unwrap_or_default()
-        };
+        let session_id =
+            if let Some(id) = agent_id.strip_prefix(wem_protocol::session::MAIN_AGENT_KEY_PREFIX) {
+                id.to_string()
+            } else {
+                conn.query_row(
+                    "SELECT origin_session FROM agents WHERE id = ?1",
+                    [&agent_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap_or_default()
+            };
         let payload = serde_json::to_string(&config).unwrap_or_else(|_| "{}".into());
         let now = crate::util::now_iso();
         if agent_id.starts_with("main-") {

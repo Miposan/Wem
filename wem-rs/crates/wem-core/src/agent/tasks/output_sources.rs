@@ -161,28 +161,19 @@ impl TaskStop for TokenStop {
 /// 持久进程：停止 = 终止并摘除（ExecManager::remove 内部落定 Cancelled）
 pub struct ProcessStop {
     manager: Arc<crate::agent::exec::ExecManager>,
-    session_id: String,
     pid: u64,
 }
 
 impl ProcessStop {
-    pub fn new(
-        manager: Arc<crate::agent::exec::ExecManager>,
-        session_id: String,
-        pid: u64,
-    ) -> Self {
-        Self {
-            manager,
-            session_id,
-            pid,
-        }
+    pub fn new(manager: Arc<crate::agent::exec::ExecManager>, pid: u64) -> Self {
+        Self { manager, pid }
     }
 }
 
 #[async_trait]
 impl TaskStop for ProcessStop {
     async fn stop(&self) -> bool {
-        self.manager.remove(&self.session_id, self.pid)
+        self.manager.remove(self.pid)
     }
 }
 

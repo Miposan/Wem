@@ -20,16 +20,17 @@ use wem_protocol::message::Message;
 use wem_protocol::permission::{ApprovalDecision, PermissionRule};
 use wem_protocol::session::{
     AgentConfig, AgentKind, MessageSource, QueuedInput, RewindPoint, RewindPointKind,
-    SessionContent, SessionView, UserContext,
+    SessionContent, SessionView, UserContext, main_agent_key,
 };
 
 use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::runtime::{
-    AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion, RunHandle, WorkLease,
+    AgentRuntime, Delivered, Delivery, DoneCallback, ExecutionResources, RunCompletion, RunHandle,
+    WorkLease,
 };
 
 use super::events::{HistoryEvent, MAIN_ACTOR};
-use super::exec_context::ExecContext;
+use super::session_deps::SessionDeps;
 use super::types::{
     ResolvePermissionError, ResolveQuestionError, StartChatError, UpdateContextError,
 };
@@ -93,6 +94,10 @@ pub struct Session {
     /// 的后台维护任务挂它。住这里而非 AgentRuntime——每个 agent 若各自
     /// new 一个，destroy 只取消了主 agent 的，子 agent 的取消不到
     pub session_cancel: tokio_util::sync::CancellationToken,
+    /// Session 独占的执行资源：任务、进程、后台任务和文件追踪
+    pub(crate) execution: Arc<ExecutionResources>,
+    /// 停止本 Session 的任务通知消费循环；卸载或销毁时触发
+    task_notifications_cancel: tokio_util::sync::CancellationToken,
     /// 主 agent 恒在
     pub(crate) main_agent: AgentEntry,
     /// 子 agent 池
@@ -102,7 +107,7 @@ pub struct Session {
     /// 事件广播：直接访问，无需锁（subscribe 不该阻塞）
     event_tx: broadcast::Sender<AgentEvent>,
     /// 执行上下文：装配时注入的外部资源，之后不再回调 SessionManager
-    pub(crate) exec: ExecContext,
+    pub(crate) deps: SessionDeps,
 }
 
 /// 连续唤醒预算默认值（用户输入时重置——用户重新参与就是新一轮对话）
@@ -119,9 +124,10 @@ impl Session {
         session_cancel: tokio_util::sync::CancellationToken,
         main_runtime: Arc<Mutex<AgentRuntime>>,
         event_tx: broadcast::Sender<AgentEvent>,
-        exec: ExecContext,
+        execution: Arc<ExecutionResources>,
+        deps: SessionDeps,
     ) -> Self {
-        let main_agent_id = format!("main-{id}");
+        let main_agent_id = main_agent_key(&id);
         let main_agent = AgentEntry {
             runtime: Some(main_runtime),
             name: String::new(),
@@ -136,16 +142,65 @@ impl Session {
             main_agent_id,
             workspace,
             session_cancel,
+            execution,
+            task_notifications_cancel: tokio_util::sync::CancellationToken::new(),
             main_agent,
             sub_agents: Arc::new(DashMap::new()),
             sub_pool_lock: Arc::new(Mutex::new(())),
             event_tx,
-            exec,
+            deps,
             wake_budget: std::sync::atomic::AtomicUsize::new(WAKE_BUDGET_DEFAULT),
             lifecycle: Arc::new(RwLock::new(())),
             active_work: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             closing: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// 消费本会话任务总线上的完成通知，注入所属 Agent。
+    /// Session 卸载或销毁时由取消令牌结束，不依赖其他会话。
+    pub(crate) fn start_task_notifications(self: &Arc<Self>) {
+        let tasks = self.execution.tasks.clone();
+        let cancel = self.task_notifications_cancel.clone();
+        let session = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let Some(mut notices) = tasks.take_receiver().await else {
+                return;
+            };
+            loop {
+                let notice = tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    notice = notices.recv() => match notice {
+                        Some(notice) => notice,
+                        None => break,
+                    },
+                };
+                let Some(session) = session.upgrade() else {
+                    break;
+                };
+                let _ = session.event_tx.send(AgentEvent::SystemNotice {
+                    text: notice.text.clone(),
+                });
+                if let Err(error) = session
+                    .inject_notice(
+                        notice.target_agent_id.as_deref(),
+                        &notice.text,
+                        notice.source,
+                        notice.scheduled,
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        session = %session.id,
+                        %error,
+                        "任务通知投递失败"
+                    );
+                }
+            }
+        });
+    }
+
+    pub(crate) fn stop_task_notifications(&self) {
+        self.task_notifications_cancel.cancel();
     }
 
     /// 主 agent 运行时句柄（调用方自己 lock）。主 agent 恒在表里（构造
@@ -159,7 +214,7 @@ impl Session {
 
     /// 本会话的对话日志。
     pub(crate) fn agent_event_log(&self) -> super::agent_event_log::AgentEventLog {
-        self.exec
+        self.deps
             .main_agent_event_log(&self.main_agent_id, &self.id)
     }
 
@@ -312,10 +367,9 @@ impl Session {
             },
             sub_agents,
             tasks: self
-                .exec
-                .tools
-                .task_registry()
-                .list_active(&self.id)
+                .execution
+                .tasks
+                .list_active()
                 .into_iter()
                 .filter(|r| !r.kind.is_sub_agent())
                 .map(|r| RosterEntry {
@@ -417,7 +471,7 @@ impl Session {
             .ok_or_else(|| "排队条目不存在（可能已被消费）".to_string())?;
         let text = input.message.text_content().unwrap_or_default().to_string();
         let persist: PersistFn = self
-            .exec
+            .deps
             .main_persist_fn(self.main_agent_id.clone(), self.id.clone());
         persist(HistoryEvent::InputClaimed {
             ids: vec![id.to_string()],
@@ -455,10 +509,7 @@ impl Session {
     /// 附件物化：复制进会话数据目录（原路径可能被移动/删除，历史里的图要
     /// 长期可引用）。仅接受图片扩展名；失败的跳过
     async fn materialize_uploads(&self, attachments: &[String]) -> Vec<String> {
-        let dir = wem_protocol::paths::data_root()
-            .join("sessions")
-            .join(&self.id)
-            .join("uploads");
+        let dir = wem_protocol::paths::session_dir(&self.id).join("uploads");
         if tokio::fs::create_dir_all(&dir).await.is_err() {
             return Vec::new();
         }
@@ -504,7 +555,7 @@ impl Session {
         // 重启装载时会被重投——被主动丢弃的消息就复活了；不广播则
         // 客户端的排队条永远挂着
         let persist: PersistFn = self
-            .exec
+            .deps
             .main_persist_fn(self.main_agent_id.clone(), self.id.clone());
         for id in cleared {
             persist(HistoryEvent::InputClaimed {
@@ -583,10 +634,9 @@ impl Session {
             .await
             .ok_or_else(|| "会话正在关闭，不能终止任务".to_string())?;
         let row = self
-            .exec
-            .tools
-            .task_registry()
-            .find(&self.id, task_id)
+            .execution
+            .tasks
+            .find(task_id)
             .ok_or_else(|| format!("任务不存在：{task_id}"))?;
         if row.status.is_terminal() {
             return Ok(false); // 已结束：幂等空操作
@@ -681,10 +731,9 @@ impl Session {
         offset: Option<usize>,
     ) -> Result<String, String> {
         let row = self
-            .exec
-            .tools
-            .task_registry()
-            .find(&self.id, task_id)
+            .execution
+            .tasks
+            .find(task_id)
             .ok_or_else(|| format!("任务不存在：{task_id}"))?;
         match &row.output {
             Some(src) => Ok(src.read(offset).await),
@@ -766,10 +815,9 @@ impl Session {
             return Err("还有待处理的审批或提问，先处理再回退".to_string());
         }
         if self
-            .exec
-            .tools
-            .task_registry()
-            .list(&self.id)
+            .execution
+            .tasks
+            .list()
             .iter()
             .any(|task| matches!(task.status, crate::agent::tasks::TaskStatus::Running))
         {
@@ -985,14 +1033,14 @@ impl Session {
         let session_model = agent_config.model.clone();
         let compact_model = cm.lock().await.policy().compact_model.clone();
         let route = {
-            let registry = self.exec.registry.read().unwrap_or_else(|e| e.into_inner());
+            let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
             match compact_model.filter(|m| registry.resolve(m).is_some()) {
                 Some(m) => registry.resolve_route(&m, &agent_config),
                 None => registry.resolve_route(&session_model, &agent_config),
             }
         };
         let persist: PersistFn = self
-            .exec
+            .deps
             .main_persist_fn(self.main_agent_id.clone(), self.id.clone());
         let result = match route {
             Ok((_model, provider)) => cm.lock().await.compact(provider.as_ref(), &persist).await,
@@ -1187,18 +1235,12 @@ impl Session {
                 return false;
             }
         }
-        if self
-            .exec
-            .tools
-            .background_manager()
-            .has_active_tasks(&self.id)
-        {
+        if self.execution.background.has_active_tasks() {
             return false;
         }
-        self.exec
-            .tools
-            .task_registry()
-            .list(&self.id)
+        self.execution
+            .tasks
+            .list()
             .iter()
             .all(|task| !matches!(task.status, crate::agent::tasks::TaskStatus::Running))
     }
@@ -1277,7 +1319,7 @@ impl Session {
             .ok_or_else(|| "会话正在关闭，不能切换模型".to_string())?;
         let runtime = self.runtime();
         let model = {
-            let registry = self.exec.registry.read().unwrap_or_else(|e| e.into_inner());
+            let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
             let model = if model.is_empty() {
                 registry.default_model().to_string()
             } else {
@@ -1322,7 +1364,7 @@ impl Session {
     }
 
     fn persist_main_config(&self, config: &AgentConfig) -> Result<(), String> {
-        let Some(db) = self.exec.db.as_ref() else {
+        let Some(db) = self.deps.db.as_ref() else {
             return Ok(());
         };
         crate::repo::agent_repo::set_config(db, &self.main_agent_id, config)
@@ -1348,7 +1390,7 @@ impl Session {
         let agent_id = format!("sub-{}", uuid::Uuid::new_v4().simple());
         // 名字：规范化后必须在本会话内唯一（寻址按名字唯一匹配的前提）
         let name = normalize_agent_name(name.as_deref());
-        if self.exec.tools.task_registry().name_taken(&self.id, &name) {
+        if self.execution.tasks.name_taken(&name) {
             return Err(format!(
                 "名字「{name}」已被本会话另一个子 agent 占用，换一个"
             ));
@@ -1357,7 +1399,7 @@ impl Session {
         let mut config = main_runtime.lock().await.config.clone();
         // 池上限：待机 + 运行 + 休眠都占名额，到顶需先释放一个（鼓励主动释放）
         let max = *self
-            .exec
+            .deps
             .max_sub_agents
             .read()
             .unwrap_or_else(|e| e.into_inner());
@@ -1408,7 +1450,7 @@ impl Session {
 
         // 登记：成员表 + agents 表
         let summary = crate::util::truncate_chars(task.trim(), 80);
-        if let Some(db) = self.exec.db.as_ref() {
+        if let Some(db) = self.deps.db.as_ref() {
             crate::repo::agent_repo::start_sub_agent(
                 db,
                 crate::repo::agent_repo::SubAgentStart {
@@ -1438,11 +1480,10 @@ impl Session {
             })),
         );
         // 统一任务表登记（规格与唤醒补登记共用一份）
-        self.exec.tools.task_registry().clone().spawn_with_id(
-            &self.id,
-            &agent_id,
-            self.sub_task_spawn(&agent_id, task, &name),
-        );
+        self.execution
+            .tasks
+            .clone()
+            .spawn_with_id(&agent_id, self.sub_task_spawn(&agent_id, task, &name));
         let _ = start_tx.send(());
         Ok(agent_id)
     }
@@ -1456,16 +1497,18 @@ impl Session {
         initial_context: Vec<Message>,
     ) -> AgentRuntime {
         let (sub_tx, _) = broadcast::channel(256);
-        self.exec
+        self.deps
             .forward_events(&self.id, Some(agent_id.clone()), &sub_tx);
-        let deps = self
-            .exec
-            .runtime_deps(sub_tx, self.exec.sub_persist_fn(agent_id.clone()));
+        let deps = self.deps.runtime_deps(
+            sub_tx,
+            self.deps.sub_persist_fn(agent_id.clone()),
+            self.execution.clone(),
+        );
         let mut sub = AgentRuntime::new_sub(
             agent_id,
             MAIN_ACTOR.to_string(),
             config,
-            &self.exec.global_policy,
+            &self.deps.global_policy,
             initial_context,
             self.session_cancel.clone(),
             deps,
@@ -1544,7 +1587,7 @@ impl Session {
         };
         // 持久登记更新为待机（状态列随生命周期走，不再是终态）；失败原因
         // 同时留在 outcome_summary，重启后仍能区分“没输出”与“执行失败”。
-        if let Some(db) = self.exec.db.as_ref() {
+        if let Some(db) = self.deps.db.as_ref() {
             crate::repo::agent_repo::update_status(db, agent_id, "idle", &outcome_summary);
         }
         let (task_status, notice) = match result {
@@ -1576,23 +1619,16 @@ impl Session {
             ),
         };
         // 统一任务表：成功回 Idle；失败保留结构化 Failed，不能报成完成。
-        self.exec
-            .tools
-            .task_registry()
-            .settle(&self.id, agent_id, task_status);
+        self.execution.tasks.settle(agent_id, task_status);
         drop(rt);
         // 通知主 agent（走统一通知通道，来源保持 SubAgent 分账可见；
         // 细节用 task_output 读存档）
-        self.exec
-            .tools
-            .task_registry()
-            .notify(crate::agent::tasks::Notice {
-                session_id: self.id.clone(),
-                target_agent_id: Some(MAIN_ACTOR.to_string()),
-                text: notice,
-                scheduled: false,
-                source: MessageSource::SubAgent,
-            });
+        self.execution.tasks.notify(crate::agent::tasks::Notice {
+            target_agent_id: Some(MAIN_ACTOR.to_string()),
+            text: notice,
+            scheduled: false,
+            source: MessageSource::SubAgent,
+        });
     }
 
     /// 子 agent 接新活：登记行回到 Active、说明换成新任务
@@ -1601,20 +1637,14 @@ impl Session {
     /// 即失）——行缺失（重启后唤醒重建的活体）则**补登记**：活着的执行体
     /// 绝不在册外（否则 task_list/task_output 全看不见它）
     fn rearm_sub_task(self: &Arc<Self>, agent_id: &str, task: &str, name: &str) {
-        let registry = self.exec.tools.task_registry();
-        if registry.rearm(
-            &self.id,
-            agent_id,
-            crate::util::truncate_chars(task.trim(), 80),
-        ) {
+        let registry = self.execution.tasks.clone();
+        if registry.rearm(agent_id, crate::util::truncate_chars(task.trim(), 80)) {
             return;
         }
         // 行缺失（重启后唤醒重建的活体）：补登记——名字从成员表取，不丢标签
-        registry.clone().spawn_with_id(
-            &self.id,
-            agent_id,
-            self.sub_task_spawn(agent_id, task, name),
-        );
+        registry
+            .clone()
+            .spawn_with_id(agent_id, self.sub_task_spawn(agent_id, task, name));
     }
 
     /// 子 agent 的登记规格（出生与唤醒补登记共用——一个实体一处定义）：
@@ -1625,7 +1655,7 @@ impl Session {
         task: &str,
         name: &str,
     ) -> crate::agent::tasks::TaskSpawn {
-        let history = self.exec.agent_event_log(agent_id);
+        let history = self.deps.agent_event_log(agent_id);
         crate::agent::tasks::TaskSpawn {
             agent_id: MAIN_ACTOR.to_string(),
             kind: crate::agent::tasks::TaskKind::sub_agent(),
@@ -1694,14 +1724,12 @@ impl Session {
             entry.status = AgentLifecycle::Idle;
             entry.transition = None;
             entry.last_active = std::time::Instant::now();
-            if let Some(db) = self.exec.db.as_ref() {
+            if let Some(db) = self.deps.db.as_ref() {
                 crate::repo::agent_repo::update_status(db, &agent_id, "idle", "被主 agent 中止");
             }
-            self.exec.tools.task_registry().settle(
-                &self.id,
-                &agent_id,
-                crate::agent::tasks::TaskStatus::Idle,
-            );
+            self.execution
+                .tasks
+                .settle(&agent_id, crate::agent::tasks::TaskStatus::Idle);
         }
         Ok(())
     }
@@ -1748,16 +1776,14 @@ impl Session {
             run.wait().await;
         }
         entry.lock().await.status = AgentLifecycle::Released;
-        if let Some(db) = self.exec.db.as_ref() {
+        if let Some(db) = self.deps.db.as_ref() {
             crate::repo::agent_repo::release_agent(db, &agent_id, &summary)?;
         }
         let _pool = self.sub_pool_lock.lock().await;
         self.sub_agents.remove(&agent_id);
-        self.exec.tools.task_registry().settle(
-            &self.id,
-            &agent_id,
-            crate::agent::tasks::TaskStatus::Cancelled,
-        );
+        self.execution
+            .tasks
+            .settle(&agent_id, crate::agent::tasks::TaskStatus::Cancelled);
         Ok(())
     }
 
@@ -1772,7 +1798,7 @@ impl Session {
         let main_runtime = self.runtime();
         let agent_id = format!("sub-{}", uuid::Uuid::new_v4().simple());
         let max = *self
-            .exec
+            .deps
             .max_sub_agents
             .read()
             .unwrap_or_else(|e| e.into_inner());
@@ -1791,11 +1817,13 @@ impl Session {
         cp.kind = AgentKind::Sub;
         // 子 agent 的执行端与主分流：自己的事件通道 + 子流 persist
         let (sub_tx, _) = broadcast::channel(256);
-        self.exec
+        self.deps
             .forward_events(&self.id, Some(agent_id.clone()), &sub_tx);
-        let deps = self
-            .exec
-            .runtime_deps(sub_tx, self.exec.sub_persist_fn(agent_id.clone()));
+        let deps = self.deps.runtime_deps(
+            sub_tx,
+            self.deps.sub_persist_fn(agent_id.clone()),
+            self.execution.clone(),
+        );
         let restored = AgentRuntime::from_checkpoint(cp.clone(), self.session_cancel.clone(), deps);
         let runtime = Arc::new(Mutex::new(restored));
         let prepared_run = AgentRuntime::prepare_run(
@@ -1810,7 +1838,7 @@ impl Session {
         let session = self.clone();
         tokio::spawn(async move {
             let _pool = _pool;
-            if let Some(db) = session.exec.db.as_ref() {
+            if let Some(db) = session.deps.db.as_ref() {
                 crate::repo::agent_repo::start_sub_agent(
                     db,
                     crate::repo::agent_repo::SubAgentStart {
@@ -1840,9 +1868,8 @@ impl Session {
                 })),
             );
             {
-                let history = session.exec.agent_event_log(&agent_id);
-                session.exec.tools.task_registry().clone().spawn_with_id(
-                    &session.id,
+                let history = session.deps.agent_event_log(&agent_id);
+                session.execution.tasks.clone().spawn_with_id(
                     &agent_id,
                     crate::agent::tasks::TaskSpawn {
                         agent_id: MAIN_ACTOR.to_string(),
@@ -1911,7 +1938,7 @@ impl Session {
             entry.status = AgentLifecycle::Hibernated;
             entry.runtime = None;
             entry.run = None;
-            if let Some(db) = self.exec.db.as_ref() {
+            if let Some(db) = self.deps.db.as_ref() {
                 crate::repo::agent_repo::update_status(db, &key, "hibernated", "");
             }
         }
@@ -2003,9 +2030,9 @@ impl Session {
             // 休眠：唤醒——从 agents 恢复配置、重放对话日志恢复窗口，
             // 再走统一入口；指令经投递写日志，不由这里预写
             AgentLifecycle::Hibernated => {
-                let history = self.exec.agent_event_log(&agent_id);
+                let history = self.deps.agent_event_log(&agent_id);
                 let config = self
-                    .exec
+                    .deps
                     .db
                     .as_ref()
                     .and_then(|db| crate::repo::agent_repo::get_config(db, &agent_id))
@@ -2044,12 +2071,12 @@ impl Session {
             entry.status = AgentLifecycle::Active;
             entry.last_active = std::time::Instant::now();
             self.rearm_sub_task(&agent_id, text, &name);
-            if let Some(db) = self.exec.db.as_ref() {
+            if let Some(db) = self.deps.db.as_ref() {
                 crate::repo::agent_repo::update_status(db, &agent_id, "running", &summary);
             }
         } else if started {
             self.rearm_sub_task(&agent_id, text, &name);
-            if let Some(db) = self.exec.db.as_ref() {
+            if let Some(db) = self.deps.db.as_ref() {
                 crate::repo::agent_repo::update_status(db, &agent_id, "running", &summary);
             }
         }
@@ -2063,16 +2090,18 @@ impl Session {
             return;
         };
         let notice = format!("[sub agent {}] {text}", self.agent_label(from_id).await);
-        self.exec
-            .tools
-            .task_registry()
-            .notify(crate::agent::tasks::Notice {
-                session_id: self.id.clone(),
-                target_agent_id: Some(MAIN_ACTOR.to_string()),
-                text: notice,
-                scheduled: false,
-                source: MessageSource::SubAgent,
-            });
+        self.execution.tasks.notify(crate::agent::tasks::Notice {
+            target_agent_id: Some(MAIN_ACTOR.to_string()),
+            text: notice,
+            scheduled: false,
+            source: MessageSource::SubAgent,
+        });
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.task_notifications_cancel.cancel();
     }
 }
 

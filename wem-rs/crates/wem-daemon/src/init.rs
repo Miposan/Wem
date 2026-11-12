@@ -32,17 +32,13 @@ pub async fn init() -> DaemonContext {
 
     let model_registry = build_model_registry(&cfg);
     let store = Arc::new(SqliteStore::new(db.clone()));
-    let tools = build_tools(&cfg, &db).await;
+    let tools = build_tools(&cfg).await;
+    recover_interrupted_tasks(&db);
     let hub = build_runtime(&cfg, db, model_registry.clone(), tools);
-    // 后台任务完成通知消费循环（广播 SystemNotice + 触发新 loop）
-    tokio::spawn(wem_core::agent::sessions::watchers::watch_background_tasks(
-        hub.sessions_map(),
-        hub.exec_ctx(),
-    ));
     // 子 agent 空闲扫描循环（Idle 超时 → checkpoint 休眠换出）
     tokio::spawn(wem_core::agent::sessions::watchers::watch_sub_agent_idle(
         hub.sessions_map(),
-        hub.exec_ctx(),
+        hub.sub_agent_idle_timeout(),
     ));
     let daemon_state = build_daemon_state(hub, &cfg);
 
@@ -66,17 +62,10 @@ fn build_model_registry(cfg: &Config) -> ModelRegistry {
     }
 }
 
-async fn build_tools(cfg: &Config, db: &wem_core::repo::Db) -> ToolRegistry {
+async fn build_tools(cfg: &Config) -> ToolRegistry {
     // shell 覆盖注入（wem.json [agent].shell；core 不读配置——装配方喂）
     wem_core::agent::tools::shell_ops::set_shell_override(cfg.agent.shell.clone());
     let mut registry = ToolRegistry::new();
-    // 后台 bash 持久登记 + 启动恢复（残留 running → interrupted：进程随旧 daemon 已死）
-    registry.set_background_db(db.clone());
-    let recovered = wem_core::repo::background_repo::recover_interrupted(db)
-        + wem_core::repo::agent_repo::recover_interrupted(db);
-    if recovered > 0 {
-        tracing::info!("后台任务恢复：{recovered} 个进行中任务标记为 interrupted");
-    }
     if let Some(ws) = &cfg.agent.web_search {
         registry.set_web_search_config(ws.clone());
     }
@@ -91,6 +80,15 @@ async fn build_tools(cfg: &Config, db: &wem_core::repo::Db) -> ToolRegistry {
         }
     }
     registry
+}
+
+fn recover_interrupted_tasks(db: &wem_core::repo::Db) {
+    // daemon 重启后，旧进程已经不存在，遗留 running 行统一标成 interrupted。
+    let recovered = wem_core::repo::background_repo::recover_interrupted(db)
+        + wem_core::repo::agent_repo::recover_interrupted(db);
+    if recovered > 0 {
+        tracing::info!("后台任务恢复：{recovered} 个进行中任务标记为 interrupted");
+    }
 }
 
 fn build_runtime(

@@ -85,6 +85,16 @@ pub fn default_db_path() -> PathBuf {
     data_root().join("wem.db")
 }
 
+/// 全部 Session 的数据根目录。
+pub fn sessions_root() -> PathBuf {
+    data_root().join("sessions")
+}
+
+/// 单个 Session 的数据目录。
+pub fn session_dir(session_id: &str) -> PathBuf {
+    sessions_root().join(session_id)
+}
+
 /// 找配置文件的位置：
 /// 1. 设了 WEM_CONFIG 环境变量 → 直接用它
 /// 2. 开发模式 → .wem_develop/wem.json（开发配置和数据放一起）

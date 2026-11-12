@@ -42,6 +42,7 @@ use tokio::sync::Mutex;
 use crate::agent::context::{AssembleRequest, ContextManager};
 use crate::agent::permission::PermissionEngine;
 use crate::agent::provider::ModelRegistry;
+use crate::agent::runtime::resources::ExecutionResources;
 use wem_protocol::session::MessageSource;
 
 use crate::agent::provider::retry::{self, RetryPolicy};
@@ -154,9 +155,11 @@ pub struct AgentLoop {
     /// 本 loop 属于哪个 agent（None = 主 agent；子 agent 写日志与广播都带它）
     pub(crate) agent_id: Option<String>,
     /// 模型路由表（模型名 → ProviderConfig 模板；daemon 级，热重载原地换）
-    registry: Arc<std::sync::RwLock<ModelRegistry>>,
+    models: Arc<std::sync::RwLock<ModelRegistry>>,
     /// 工具注册表，按名称查找工具（daemon 级）
     pub(crate) tools: Arc<ToolRegistry>,
+    /// 任务、进程、后台执行与文件追踪（daemon 级）
+    pub(crate) execution: Arc<ExecutionResources>,
     /// 权限引擎（deny/ask 黑名单 + 危险路径保护；daemon 级）
     pub(crate) permission: Arc<Mutex<PermissionEngine>>,
     /// 上下文管理器（组装/压缩/计量；会话级，跨 loop 存活，窗口上限从 snapshot 拿）
@@ -202,7 +205,7 @@ impl AgentLoop {
             rt.config.clone()
         };
         let (model, provider, context_window) = {
-            let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
+            let registry = self.models.read().unwrap_or_else(|e| e.into_inner());
             let requested = if agent_config.model.is_empty() {
                 registry.default_model().to_string()
             } else {
@@ -263,8 +266,9 @@ impl AgentLoop {
     pub fn new(
         session_id: String,
         agent_id: Option<String>,
-        registry: Arc<std::sync::RwLock<ModelRegistry>>,
+        models: Arc<std::sync::RwLock<ModelRegistry>>,
         tools: Arc<ToolRegistry>,
+        execution: Arc<ExecutionResources>,
         event_tx: tokio::sync::broadcast::Sender<AgentEvent>,
         cancel: tokio_util::sync::CancellationToken,
         persist_fn: PersistFn,
@@ -277,8 +281,9 @@ impl AgentLoop {
         Self {
             session_id,
             agent_id,
-            registry,
+            models,
             tools,
+            execution,
             permission,
             context_manager,
             retry_policy: RetryPolicy::default(),
@@ -793,7 +798,7 @@ impl AgentLoop {
         // 反复 400（无限重试烧钱）。查不到回退会话当前模型
         let provider = match compact_model {
             Some(m) => {
-                let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
+                let registry = self.models.read().unwrap_or_else(|e| e.into_inner());
                 registry
                     .resolve_route(&m, agent_config)
                     .map(|(_, provider)| provider)
@@ -1169,7 +1174,7 @@ impl AgentLoop {
             return None;
         }
         let (model, provider) = {
-            let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
+            let registry = self.models.read().unwrap_or_else(|e| e.into_inner());
             registry
                 .resolve_route(&fb_model, &turn_model.agent_config)
                 .ok()?

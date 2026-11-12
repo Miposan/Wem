@@ -223,7 +223,6 @@ impl Tool for ShellExec {
             let task_id = ctx.resources.background.spawn(
                 command.clone(),
                 args.description.clone(),
-                ctx.ident.session_id.clone(),
                 ctx.ident.agent_id.clone(),
                 &workdir,
                 ctx.env.session_cancel.clone(),
@@ -238,7 +237,6 @@ impl Tool for ShellExec {
         let mut task = ctx.resources.background.spawn_for_foreground(
             command.clone(),
             args.description.clone(),
-            ctx.ident.session_id.clone(),
             ctx.ident.agent_id.clone(),
             &workdir,
             ctx.env.session_cancel.clone(),
@@ -312,10 +310,10 @@ fn resolve_workdir(args: &ShellExecArgs, ctx: &ToolContext) -> std::path::PathBu
 }
 
 async fn stop_task(ctx: &ToolContext, task_id: &str) {
-    let Some(task) =
-        ctx.resources
-            .tasks
-            .find_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id, task_id)
+    let Some(task) = ctx
+        .resources
+        .tasks
+        .find_for_agent(&ctx.ident.agent_id, task_id)
     else {
         return;
     };
@@ -421,10 +419,7 @@ mod tests {
         assert!(!out.is_error(), "{out:?}");
         assert!(out.content.contains("ok"), "{out:?}");
         assert!(notices.try_recv().is_err(), "等待期内完成不应再发通知");
-        let tasks = ctx
-            .resources
-            .tasks
-            .list_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id);
+        let tasks = ctx.resources.tasks.list_for_agent(&ctx.ident.agent_id);
         assert!(tasks.is_empty(), "快速前台命令不应留下长任务登记行");
     }
 
@@ -451,10 +446,7 @@ mod tests {
 
         assert!(!out.is_error(), "{out:?}");
         assert!(out.content.contains("moved to background task"), "{out:?}");
-        let tasks = ctx
-            .resources
-            .tasks
-            .list_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id);
+        let tasks = ctx.resources.tasks.list_for_agent(&ctx.ident.agent_id);
         assert_eq!(tasks.len(), 1, "自动转后台应复用同一个任务登记行");
         let task = &tasks[0];
         assert_eq!(

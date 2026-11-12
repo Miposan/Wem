@@ -4,8 +4,8 @@
 //! 状态（state/pending_approval/cancel）都住这里；差异只在出生时填不同字段
 //! （new 填 main、new_sub 填 sub + 剔除派发工具），执行（run）完全复用。
 //!
-//! 执行资源经 RuntimeDeps 注入（registry/tools/hooks/stats/event_tx/persist_fn/
-//! control），run 用它起 AgentLoop——不靠外部 SessionManager 装配。
+//! 执行资源经 RuntimeDeps 注入（models/tools/execution/hooks/stats/event_tx/
+//! persist_fn），run 用它起 AgentLoop——不靠外部 SessionManager 装配。
 //!
 //! 数据侧的账本是 Session（历史可重放重建）；session_id 不挂这里——归属会话由
 //! Session 持有本对象表达，落盘键（流 id）是 AgentLoop 的字段；user_context 归
@@ -23,6 +23,7 @@ use crate::agent::hooks::HookEngine;
 use crate::agent::permission::PermissionEngine;
 use crate::agent::provider::ModelRegistry;
 use crate::agent::runtime::loop_runner::{AgentLoop, PersistFn};
+use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::sessions::events::HistoryEvent;
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::ToolRegistry;
@@ -110,8 +111,9 @@ impl From<wem_protocol::session::DeliveryMode> for DeliveryTiming {
 /// 主/子同型，run 复用；差异只在出生时的身份/能力/输出端
 #[derive(Clone)]
 pub struct RuntimeDeps {
-    pub registry: Arc<RwLock<ModelRegistry>>,
+    pub models: Arc<RwLock<ModelRegistry>>,
     pub tools: Arc<ToolRegistry>,
+    pub execution: Arc<ExecutionResources>,
     pub hooks: Arc<RwLock<HookEngine>>,
     pub stats: Arc<AgentStats>,
     /// 事件通道（主 agent 用会话的，子 agent 用自己新建的）
@@ -376,8 +378,9 @@ impl AgentRuntime {
         let loop_runner = AgentLoop::new(
             session_id,
             agent_id,
-            rt.deps.registry.clone(),
+            rt.deps.models.clone(),
             rt.deps.tools.clone(),
+            rt.deps.execution.clone(),
             rt.deps.event_tx.clone(),
             rt.cancel.clone(),
             rt.deps.persist_fn.clone(),

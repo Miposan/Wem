@@ -102,7 +102,6 @@ impl ToolContext {
     /// 只用于需要模型决策或知晓的状态变化；进度给人用 emit
     pub fn notify_model(&self, text: impl Into<String>) {
         self.resources.tasks.notify(crate::agent::tasks::Notice {
-            session_id: self.ident.session_id.clone(),
             target_agent_id: Some(self.ident.agent_id.clone()),
             text: text.into(),
             scheduled: false,

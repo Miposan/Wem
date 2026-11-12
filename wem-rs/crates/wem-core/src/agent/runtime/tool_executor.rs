@@ -569,10 +569,10 @@ impl AgentLoop {
             },
             resources: ToolResources {
                 apps: self.tools.clone(),
-                exec: self.tools.exec_manager(),
-                background: self.tools.background_manager(),
-                tasks: self.tools.task_registry(),
-                file_tracker: self.tools.file_tracker(),
+                exec: self.execution.processes.clone(),
+                background: self.execution.background.clone(),
+                tasks: self.execution.tasks.clone(),
+                file_tracker: self.execution.file_tracker.clone(),
                 ask: std::sync::Arc::new(LoopAskSink {
                     runtime: self.runtime.clone(),
                     event_tx: self.event_tx.clone(),

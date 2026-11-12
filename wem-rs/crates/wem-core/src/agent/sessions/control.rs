@@ -12,7 +12,7 @@ use dashmap::DashMap;
 
 use super::session::Session;
 
-/// 工具回调路由（ExecContext.control 的实现体）
+/// 工具回调路由：按 session_id 把 AgentControl 调用转给 Session。
 pub(crate) struct SessionControl(pub(crate) Arc<DashMap<String, Arc<Session>>>);
 
 fn session_of(map: &DashMap<String, Arc<Session>>, id: &str) -> Option<Arc<Session>> {

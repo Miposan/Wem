@@ -111,10 +111,11 @@ flowchart TB
 **依赖** —— daemon 级设施。agent 不拥有它们，但跑起来必需：由 daemon 装配注入，热重载时共享替换。
 
 - **ModelRegistry** —— 模型路由。模型名解析到对应 ProviderConfig 模板；Turn 开始时用模板构造 Provider。
-- **ToolRegistry** —— 进程级工具池。按 App 归组已安装的 operation，保存 `ToolSpec` 与来源；每个 Step 再结合白名单和 Agent 角色生成 `AgentToolSet`，模型声明与执行都使用这份快照。`AppView` 也从这里派生，供 `app_list / app_get` 查询。
+- **ToolRegistry** —— 进程级工具目录。按 App 归组已安装的 operation，保存 `ToolSpec` 与来源；每个 Step 再结合白名单和 Agent 角色生成 `AgentToolSet`，模型声明与执行都使用这份快照。`AppView` 也从这里派生，供 `app_list / app_get` 查询。
+- **ExecutionResources** —— 单个 Session 私有的运行资源。直接持有 `TaskRegistry`、`ExecManager`、`BackgroundTaskManager` 和 `FileReadTracker`，再由执行链注入 `ToolContext`；工具目录不负责创建或转交这些对象。
 - **PermissionEngine** —— 权限引擎。deny / ask 规则加危险路径保护，bypass 模式下 deny 规则仍然拦截。
 - **HookEngine** —— 生命周期钩子。PreToolUse 与 PostToolUse 两个时机，热重载生效。
-- **TaskRegistry** —— 长期对象控制面。统一登记后台命令、持久进程、子 Agent 和未来 App 复杂对象，提供状态、进度、输出、停止和完成通知。
+- **TaskRegistry** —— 单个 Session 的长期对象控制面，由该 Session 的 `ExecutionResources` 直接持有。统一登记本会话的后台命令、持久进程、子 Agent 和未来 App 复杂对象，提供状态、进度、输出、停止和完成通知。
 - **AgentStats** —— 全局统计。跨会话累计步数、token 用量、工具调用次数。
 
 一进一出就是一步：造一个 StepInput 发给模型，取回一个 ModelOutput；有工具调用就执行、结果放回上下文再来一步，没有就结束。
@@ -175,7 +176,7 @@ struct AgentRuntime {
 
 ## loop 执行体：AgentLoop
 
-一个 loop 一个实例：起 loop 时新建，跑到模型不再要工具为止，跑完即弃。跨 loop 的计量、审批和队列放在 AgentRuntime 上；本实例持有共享执行资源、本轮取消令牌、事件发送端和编辑快照状态（`snapshot_state`——改文件前先把原文存一份、好退回；它与实例同生命周期）。
+一个 loop 一个实例：起 loop 时新建，跑到模型不再要工具为止，跑完即弃。跨 loop 的计量、审批和队列放在 AgentRuntime 上；本实例持有本 Session 的执行资源、本轮取消令牌、事件发送端和编辑快照状态（`snapshot_state`——改文件前先把原文存一份、好退回；它与实例同生命周期）。
 
 ## Turn 配置与单步输入：TurnModel / StepInput / ModelOutput
 
@@ -410,8 +411,9 @@ pub async fn deliver(
 | 对象                               | 是什么                           | 管什么                                                                            | 明确不管                    |
 | ---------------------------------- | -------------------------------- | --------------------------------------------------------------------------------- | --------------------------- |
 | **DaemonState**              | daemon 进程共享态                | SessionManager 引用 + audio 配置                                                  | 不碰业务逻辑                |
-| **Session**                  | 会话（自足）                     | 起 run 编排 + 子 agent 池 + 审批/查询/压缩 + 后台回流注入（ExecContext 注入资源） | 不做 loop 内部步骤          |
-| **SessionManager**           | 薄中枢                           | 会话集合与生命周期 + 装配（ExecContext）+ 全局操作（reload/models/stats）+ 全局泵 | 不做会话内部编排            |
+| **Session**                  | 会话（自足）                     | 起 run 编排 + 子 agent 池 + 审批/查询/压缩 + 后台回流注入（SessionDeps 注入共享依赖） | 不做 loop 内部步骤          |
+| **SessionManager**           | 薄中枢                           | 会话集合与生命周期 + 装配（SessionDeps）+ 全局操作（reload/models/stats）+ 全局泵 | 不做会话内部编排            |
+| **ExecutionResources**       | Session 私有执行资源             | 持有本会话的任务、进程、后台任务和文件追踪，向 AgentLoop 注入                       | 不负责工具声明与安装        |
 | **Session + ContextManager** | 数据侧                           | 历史消息流、上下文组装                                                            | 不管执行                    |
 | **AgentRuntime**             | 执行实体（「agent」，主/子同型） | 身份、待投递队列、取消令牌、运转状态（run）与落定判断；历史经 AgentEventLog 读取 |
 | **AgentLoop**                | loop 执行体                      | 一段模型连续决策，spawn 后自灭                                                    | 无身份、无跨步状态          |

@@ -9,6 +9,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::message::Message;
 
+/// 主 Agent 的持久键前缀。会话内逻辑 id 仍是 `main`。
+pub const MAIN_AGENT_KEY_PREFIX: &str = "main-";
+
+/// 会话 id 对应的主 Agent 持久键。
+pub fn main_agent_key(session_id: &str) -> String {
+    format!("{MAIN_AGENT_KEY_PREFIX}{session_id}")
+}
+
 /// agent 角色：一个会话恒有一个 Main（唯一收用户输入、能派发），
 /// Sub 由 Main 派发且不能再派（树状不生图，Sub 数值上不会再出现第三态）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +206,11 @@ mod tests {
         let json = serde_json::to_string(&point).unwrap();
         assert!(json.contains("\"id\":\"seq-12\""));
         assert!(!json.contains("target_seq"), "客户端协议不暴露线性序号");
+    }
+
+    #[test]
+    fn main_agent_key_is_derived_from_session_id() {
+        assert_eq!(super::main_agent_key("session-1"), "main-session-1");
     }
 }
 

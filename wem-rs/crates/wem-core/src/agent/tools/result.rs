@@ -112,10 +112,7 @@ pub fn plain_summary(result: &ToolResult) -> String {
 
 /// 本会话的落盘目录：data_root/sessions/<session_id>/tools/
 async fn spill_dir(session_id: &str) -> std::path::PathBuf {
-    let dir = wem_protocol::paths::data_root()
-        .join("sessions")
-        .join(session_id)
-        .join("tools");
+    let dir = wem_protocol::paths::session_dir(session_id).join("tools");
     let _ = tokio::fs::create_dir_all(&dir).await;
     dir
 }

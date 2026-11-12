@@ -1,8 +1,8 @@
-//! ExecContext — 会话执行上下文（Session 自足所需的全部外部资源）
+//! SessionDeps — daemon 注入给 Session 的共享依赖
 //!
 //! SessionManager 装配：create/load 会话时一次性注入 Session，之后 Session
 //! 独立编排（起 loop / 子 agent 池 / 压缩 / 落盘），不再回调 SessionManager。
-//! 热重载经共享句柄生效：registry/hooks 是 Arc（替换内容），池参数是
+//! 热重载经共享句柄生效：models/hooks 是 Arc（替换内容），池参数是
 //! Arc<RwLock>（改值）——Session 读到的永远是当前配置。
 //!
 //! 持久化两条路：主会话流（首条用户消息触发物化，配置从会话创建时的快照读
@@ -20,19 +20,20 @@ use crate::agent::hooks::HookEngine;
 use crate::agent::provider::ModelRegistry;
 use crate::agent::runtime::RuntimeDeps;
 use crate::agent::runtime::loop_runner::PersistFn;
+use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::ToolRegistry;
 use crate::repo::Db;
 
 use super::events::HistoryEvent;
 
-/// 会话执行上下文：db + 模型路由 + 工具 + hooks + 统计 + 池参数 + 事件汇聚 + 控制面
+/// 会话依赖：持久化、模型、工具目录、hooks、统计、池参数和事件汇聚
 #[derive(Clone)]
-pub struct ExecContext {
+pub struct SessionDeps {
     /// 持久化句柄（事件写入唯一路径；None = 纯内存场景，事件丢弃）
     pub db: Option<Db>,
     /// 模型路由（热重载原地换内容）
-    pub registry: Arc<RwLock<ModelRegistry>>,
+    pub models: Arc<RwLock<ModelRegistry>>,
     /// 工具注册表
     pub tools: Arc<ToolRegistry>,
     /// 生命周期 hooks（热重载原地换内容）
@@ -48,11 +49,11 @@ pub struct ExecContext {
     /// 全局事件汇聚通道：各 agent 的泵把 per-agent 事件带 session_id + agent_id
     /// 转发进来，daemon 每连接一个转发任务订阅——事件推送与连接解耦
     pub all_events_tx: broadcast::Sender<(String, Option<String>, AgentEvent)>,
-    /// 工具回调面（AgentControl；按 session_id 路由到会话，见 control.rs）
-    pub control: Arc<dyn super::agent_tools::AgentControl>,
+    /// 名册变化广播；各 Session 的 TaskRegistry 共用一个出口
+    pub roster_tx: broadcast::Sender<String>,
 }
 
-impl ExecContext {
+impl SessionDeps {
     /// 取一份子 Agent 事件日志。
     /// 追加、重放、删除都归 AgentEventLog；无 DB 时写入丢弃、读取返回空
     pub(crate) fn agent_event_log(&self, agent_id: &str) -> super::agent_event_log::AgentEventLog {
@@ -108,17 +109,18 @@ impl ExecContext {
         });
     }
 
-    /// 从执行上下文构造 runtime 依赖。主/子共用的资源面（registry/tools/hooks/
-    /// stats/control）从这里来；差异项（event_tx 指向谁的通道、persist_fn 写哪条流）
-    /// 由调用方决定后传入
+    /// 从执行上下文构造 runtime 依赖。主/子共用模型、工具、执行服务、hooks
+    /// 和统计；事件通道与持久化目标由调用方决定。
     pub(crate) fn runtime_deps(
         &self,
         event_tx: broadcast::Sender<AgentEvent>,
         persist_fn: PersistFn,
+        execution: Arc<ExecutionResources>,
     ) -> RuntimeDeps {
         RuntimeDeps {
-            registry: self.registry.clone(),
+            models: self.models.clone(),
             tools: self.tools.clone(),
+            execution,
             hooks: self.hooks.clone(),
             stats: self.stats.clone(),
             event_tx,

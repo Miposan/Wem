@@ -94,7 +94,7 @@ flowchart TB
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [04-session/01-session-design-research.md](04-session/01-session-design-research.md) | 其他 coding agent 的 session 与 agent 对象设计：Codex、Claude Code、zcode、Pi 的档案、运行现场、投影、会话树与子 agent 对比 | 调研 |
-| [04-session/02-session-model.md](04-session/02-session-model.md) | 会话的定位、对象模型、生命周期、环境与设置、历史与恢复、工具与后台对象、读侧投影 | 定稿 |
+| [04-session/02-session-model.md](04-session/02-session-model.md) | Session 的定义、组成、架构位置、运行链路、事实与恢复，以及建立、冷却和销毁 | 定稿 |
 | [04-session/03-agent-event-log.md](04-session/03-agent-event-log.md) | 对话日志（AgentEventLog）：只记录对话消息与投影边界，配置、生命周期和待处理输入分别存放 | 已实施 |
 | [04-session/04-rewind.md](04-session/04-rewind.md) | 对话回退：物理日志、有效历史、统一回退点、文件快照绑定、任务边界与客户端接口 | 已实施 |
 

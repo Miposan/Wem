@@ -3,7 +3,7 @@
 //! 给 agent 提供能"活着"的进程：
 //! - 持久进程执行器：PTY/管道起进程，跨工具调用存活（shell_exec 的
 //!   process_id 参数续读 / 写输入，走的就是它）
-//! - background — shell_exec 的 run_in_background 后台任务（完成通知）
+//! - background — Session 私有的后台任务（完成通知进入本会话主 Agent）
 //!
 //! 模块组织：
 //! - manager — ExecManager 进程注册表（AgentLoop 持有，注入 ToolContext）

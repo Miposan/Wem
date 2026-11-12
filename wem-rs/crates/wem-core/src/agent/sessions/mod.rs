@@ -9,7 +9,7 @@
 //! - manager — SessionManager：会话表与生命周期 + 装配 + 全局操作 + 对外服务窗口
 //! - control — SessionControl：AgentControl 的实现（工具回调按 id 路由到会话）
 //! - watchers — 两个独立的监听循环（后台任务回流 / 子 agent 空闲休眠）
-//! - exec_context — ExecContext：装配时注入的外部资源，Session 自足的物质基础
+//! - session_deps — SessionDeps：装配时注入的会话依赖；与 Session 私有执行资源分开
 //! - events — HistoryEvent（事件日志载荷）+ 参与者常量
 //! - types — 对外接口的数据形状（错误类型 + 响应摘要）
 //!
@@ -21,9 +21,9 @@ pub mod agent_event_log;
 pub mod agent_tools;
 pub mod control;
 pub mod events;
-pub mod exec_context;
 pub mod manager;
 pub mod session;
+pub mod session_deps;
 pub mod snapshots;
 pub mod types;
 pub mod watchers;

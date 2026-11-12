@@ -40,7 +40,7 @@ pub fn insert_running(
 ) -> Result<(), String> {
     let conn = crate::repo::init::lock_db(db);
     let config = serde_json::to_string(config).map_err(|e| e.to_string())?;
-    let parent = format!("main-{origin_session}");
+    let parent = wem_protocol::session::main_agent_key(origin_session);
     let sql = "INSERT INTO agents (
                    id, origin_session, parent, kind, name, summary, status,
                    config, started_at, updated_at
@@ -83,7 +83,7 @@ pub fn start_sub_agent(db: &Db, start: SubAgentStart<'_>) -> Result<(), String> 
         .unchecked_transaction()
         .map_err(|error| format!("子 agent 出生事务开启失败: {error}"))?;
     let config = serde_json::to_string(start.config).map_err(|error| error.to_string())?;
-    let parent = format!("main-{}", start.origin_session);
+    let parent = wem_protocol::session::main_agent_key(start.origin_session);
     tx.execute(
         "INSERT INTO agents (
              id, origin_session, parent, kind, name, summary, status,

@@ -151,12 +151,9 @@ impl Tool for FileRead {
         if let Ok(meta) = tokio::fs::metadata(&path).await
             && let Ok(mtime) = meta.modified()
         {
-            ctx.resources.file_tracker.touch(
-                &ctx.ident.session_id,
-                &ctx.ident.agent_id,
-                path.clone(),
-                mtime,
-            );
+            ctx.resources
+                .file_tracker
+                .touch(&ctx.ident.agent_id, path.clone(), mtime);
         }
         ToolResult::ok(out)
     }
@@ -330,7 +327,7 @@ mod tests {
         let mtime = std::fs::metadata(&target).unwrap().modified().unwrap();
         ctx.resources
             .file_tracker
-            .touch("test", "main", target.clone(), mtime);
+            .touch("main", target.clone(), mtime);
         let r = FileWrite
             .execute(
                 serde_json::json!({"path": "a.txt", "content": "new\n"}),

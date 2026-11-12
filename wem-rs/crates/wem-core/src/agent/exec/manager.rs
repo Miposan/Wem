@@ -1,6 +1,6 @@
 //! ExecManager — 持久进程注册表（跨工具调用存活）
 //!
-//! 由 AgentLoop 持有，注入每个 crate::agent::tools::ToolContext；
+//! 由 ExecutionResources 持有并注入 AgentLoop；
 //! process_id → 进程 映射（上限 MAX_PROCESSES）。
 
 use std::collections::HashMap;
@@ -41,7 +41,6 @@ impl ExecManager {
     /// 超上限时拒绝。
     pub async fn spawn(
         self: &Arc<Self>,
-        session_id: &str,
         agent_id: &str,
         command: &str,
         workdir: Option<&Path>,
@@ -63,7 +62,6 @@ impl ExecManager {
         // 句柄即 pid，不用翻译）；输出源 = 内存缓冲快照
         let exec_mgr = Arc::clone(self);
         let guard = self.registry.clone().spawn_with_id(
-            session_id,
             &id.to_string(),
             TaskSpawn {
                 agent_id: agent_id.to_string(),
@@ -79,11 +77,7 @@ impl ExecManager {
                     ))
                 })),
                 stop: Some(std::sync::Arc::new(
-                    crate::agent::tasks::output_sources::ProcessStop::new(
-                        Arc::clone(self),
-                        session_id.to_string(),
-                        id,
-                    ),
+                    crate::agent::tasks::output_sources::ProcessStop::new(Arc::clone(self), id),
                 )),
             },
         );
@@ -125,7 +119,7 @@ Use task_output to read its final output.",
 
     /// 移除并终止进程：登记表落定 Cancelled（CAS——随后的退出 watcher
     /// 想写 Done 会被拒，不发幽灵通知）
-    pub fn remove(&self, session_id: &str, id: u64) -> bool {
+    pub fn remove(&self, id: u64) -> bool {
         if let Some(p) = self
             .processes
             .lock()
@@ -133,8 +127,7 @@ Use task_output to read its final output.",
             .remove(&id)
         {
             p.terminate();
-            self.registry
-                .settle(session_id, &id.to_string(), TaskStatus::Cancelled);
+            self.registry.settle(&id.to_string(), TaskStatus::Cancelled);
             true
         } else {
             false
@@ -166,9 +159,9 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_yields_then_reports_exit() {
-        let manager = Arc::new(ExecManager::new(Arc::new(TaskRegistry::new())));
+        let manager = Arc::new(ExecManager::new(Arc::new(TaskRegistry::new_for_test())));
         let pid = manager
-            .spawn("s", "main", slow_cmd(), None)
+            .spawn("main", slow_cmd(), None)
             .await
             .expect("spawn 应成功");
         let proc = manager.get(pid).expect("刚 spawn 的进程应可查");
@@ -177,7 +170,13 @@ mod tests {
         assert_eq!(out.process_id, pid);
         assert!(out.running, "短 yield 时命令应还在跑");
 
-        let out2 = proc.yield_output(Duration::from_secs(10)).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let out2 = loop {
+            let out = proc.yield_output(Duration::from_millis(100)).await;
+            if !out.running || tokio::time::Instant::now() >= deadline {
+                break out;
+            }
+        };
         assert!(
             out2.exit_code.is_some(),
             "命令结束后应有退出码, got: {out2:?}"
@@ -191,9 +190,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn write_stdin_interacts_with_process() {
-        let manager = Arc::new(ExecManager::new(Arc::new(TaskRegistry::new())));
+        let manager = Arc::new(ExecManager::new(Arc::new(TaskRegistry::new_for_test())));
         let pid = manager
-            .spawn("s", "main", "sh -c 'cat'", None)
+            .spawn("main", "sh -c 'cat'", None)
             .await
             .expect("spawn");
         let proc = manager.get(pid).unwrap();
@@ -211,7 +210,7 @@ mod tests {
 
     #[tokio::test]
     async fn manager_rejects_missing_process() {
-        let manager = Arc::new(ExecManager::new(Arc::new(TaskRegistry::new())));
+        let manager = Arc::new(ExecManager::new(Arc::new(TaskRegistry::new_for_test())));
         assert!(manager.get(999).is_none());
     }
 }

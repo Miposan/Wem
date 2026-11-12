@@ -1,66 +1,66 @@
-# session：一段对话的归属与生命周期
+# Session：一段对话的完整模型
 
-要回答问题：
+## 1. Session 是什么、有什么、架构是什么
 
-- 对话环境如何？信息资料如何管理？设置如何管理？
-- 如何管理历史记录？如何恢复对话？
-- 如何管理主、子agent？
-- 子 agent 的身份和它做过的事存在哪？
-- 工具状态/后台工具如何存储记录？
-- 用户消息如何给到会话，交由系统处理。
+会话（Session）是某个工作目录下的一段独立对话。你在项目里新建一个会话，之后发送的消息、启动的工具、派出的子 Agent 和产生的文件，都归到这段会话。关闭应用后再打开，仍然从这条记录继续。
 
-## 对象和职责
+同一目录可以有多段会话。它们共享项目目录，但每段会话的对话、模型配置、后台任务和附件互不影响。全局助手使用独立的工作目录，也是一段普通会话。
 
-一个会话，使用主从agent架构，主 agent 只有一个，子 agent 可以有多个。Agent 由三部分组成：
+从使用者的角度看，一个 Session 主要回答三件事：
 
-- 身份：id、主还是子、上级是谁、名字、摘要；
-- 事件流：这个 agent 说过什么、调用过什么、结果是什么；
-- 可选运行时：AgentRuntime，子 agent 休眠时为空。
+- 这段对话说过什么；
+- 现在有哪些 Agent 在工作；
+- 还有哪些后台任务没有结束。
 
-AgentRuntime 是 Agent 的活体。它持有这个 agent 的配置、权限、上下文管理器、待投递队列、当前 Run 的取消令牌（按“停”时打断执行的信号）和运行状态。Agent 休眠时，AgentRuntime 被销毁，身份和事件流保留；下次派活时再从事件流重建上下文。
-
-Run、Loop、Step 描述一次执行的三层：
-
-- Run：从一条输入被接受到本轮落定的完整过程；
-- Loop：Run 里的连续决策，循环做“组装上下文、问模型、执行工具、回填结果”；
-- Step：Loop 的一次迭代，一次模型调用加它要求的工具批次（一次模型调用要求的一组工具）。
+落到代码，这三件事分别落在对话记录、Agent 成员和任务登记中。Session 把它们组织在同一个会话 id 下。
 
 ```mermaid
 flowchart TB
-    sm["SessionManager<br/>会话注册表"]
-    s["Session<br/>会话"]
-    m["Agent: main<br/>主 agent"]
-    a["Agent: sub<br/>子 agent"]
-    ms["AgentEventLog: main"]
-    as["AgentEventLog: sub"]
-    mr["AgentRuntime: main<br/>常驻"]
-    ar["AgentRuntime: sub<br/>可休眠"]
-    run["Run / Loop / Step"]
+    manager["SessionManager<br/>会话表与装载入口"]
+    session["Session<br/>身份 · 成员 · 生命周期"]
+    entry["AgentEntry<br/>主 Agent 或子 Agent 成员"]
+    runtime["AgentRuntime<br/>配置 · 上下文 · 队列 · Run 状态"]
+    history["AgentEventLog<br/>对话事实"]
+    deps["SessionDeps<br/>daemon 注入的共享依赖"]
+    execution["ExecutionResources<br/>任务 · 进程 · 后台 · 文件追踪"]
+    tools["ToolRegistry<br/>工具目录"]
+    tasks["TaskRegistry<br/>长任务观察与控制"]
+    database["Database<br/>持久事实"]
+    events["AgentEvent<br/>实时过程"]
 
-    sm --> s
-    s --> m
-    s --> a
-    m --> ms
-    a --> as
-    m -.-> mr
-    a -.-> ar
-    mr --> run
-    ar --> run
+    manager --> session
+    session --> entry
+    entry --> runtime
+    entry --> history
+    session --> deps
+    session --> execution
+    deps --> tools
+    deps --> database
+    deps --> events
+    execution --> tasks
 ```
 
-三个最小类型如下。`Session` 只放归属和生死相关的字段；`AgentEntry` 是成员表里的一行；`AgentRuntime` 是运行期状态。
+`SessionManager` 是会话列表和装载入口。创建对话时，它分配 session id；打开历史对话时，它从持久事实恢复 Session；会话冷却和删除也由它统一协调。已经装进内存的 Session 之间彼此独立。
+
+下面是 `Session` 的核心字段摘录：
 
 ```rust
 pub struct Session {
     pub id: String,
+    pub(crate) main_agent_id: String,
     pub workspace: Option<String>,
     pub(crate) main_agent: AgentEntry,
-    pub(crate) sub_agents: Arc<DashMap<String, AgentEntry>>,
-    pub session_cancel: CancellationToken,
-    event_tx: broadcast::Sender<AgentEvent>,
-    pub(crate) exec: ExecContext,
+    pub(crate) sub_agents: Arc<DashMap<String, Arc<Mutex<AgentEntry>>>>,
+    pub(crate) execution: Arc<ExecutionResources>,
+    pub(crate) deps: SessionDeps,
 }
 ```
+
+`id` 区分具体对话，`workspace` 记录它属于哪个项目，`main_agent_id` 是主 Agent 对话日志的持久键。主 Agent 单独占一个字段，子 Agent 放在成员表中；`execution` 保存只属于这段对话的任务、进程、后台任务和文件追踪。
+
+一个 Session 内有一个主 Agent，可以有多个子 Agent。每个成员用 `AgentEntry` 表示，成员表负责回答“谁属于这段对话”。主 Agent 始终有可执行的 AgentRuntime；子 Agent 休眠时只保留成员记录和自己的对话日志，再次派活时恢复运行时。
+
+下面是 `AgentEntry` 的核心字段摘录，空闲时间和关闭动作标记由成员生命周期管理：
 
 ```rust
 pub(crate) struct AgentEntry {
@@ -68,9 +68,15 @@ pub(crate) struct AgentEntry {
     pub name: String,
     pub summary: String,
     pub status: AgentLifecycle,
-    pub last_active: Instant,
+    pub run: Option<RunHandle>,
 }
 ```
+
+`name` 和 `summary` 用于展示与寻址，`status` 表示成员在会话中的生命周期，`run` 让取消和释放操作等待当前 Run 真正退出。`runtime` 使用 `Option`，因为休眠的子 Agent 只需要保留成员身份和对话日志。
+
+AgentRuntime 是成员当前的执行实体。它接住用户或主 Agent 交来的工作，维护配置、上下文、输入队列和当前运行状态。AgentEventLog 保存每个 Agent 的对话事实，所以主 Agent 的历史与每个子 Agent 的历史各自独立。
+
+下面是 `AgentRuntime` 的执行现场字段：
 
 ```rust
 pub struct AgentRuntime {
@@ -80,210 +86,220 @@ pub struct AgentRuntime {
     pub state: RunState,
     pub pending: VecDeque<PendingMessage>,
     pub cancel: CancellationToken,
-    pub session_cancel: CancellationToken,
 }
 ```
 
-Session 用 `main_agent` 和 `sub_agents` 两个字段区分主/子成员，休眠成员也留在自己的字段里；对外的 `SessionRoster` 同样用 `main_agent` 和 `sub_agents` 分开，客户端直接按字段显示。
+`config` 决定这个 Agent 怎样工作，`context_manager` 维护下一轮模型输入，`pending` 保存忙碌时到达的输入，`state` 和 `cancel` 分别表示当前 Run 的状态与停止信号。
 
-状态归属如下：
+Session 通过 `SessionDeps` 取得数据库、模型、工具目录、hooks、统计和事件通道；任务登记、进程管理、后台任务和文件追踪放在 Session 自己的 `ExecutionResources` 中。工具执行时从 `ExecutionResources` 取运行服务，不从工具目录反向查找。
 
-| 状态               | 归谁                          | 是否落盘                          |
-| ------------------ | ----------------------------- | --------------------------------- |
-| 会话 id、workspace | Session                       | 是                                |
-| 成员表             | Session                       | 是                                |
-| 主对话消息         | main 的 AgentEventLog         | 是                                |
-| 子 agent 消息      | sub 的 AgentEventLog          | 是                                |
-| Agent 配置         | `agents` 当前状态           | 是                                |
-| 上下文窗口         | AgentRuntime / ContextManager | 否，从对话日志算出来              |
-| 待投递队列         | AgentRuntime                  | `agent_inputs` 落盘，顺序在内存 |
-| 当前 Run 状态      | AgentRuntime / Run            | 否，运行态                        |
-| 后台任务登记       | Session 的任务登记            | 是                                |
-| 文件快照、大结果   | Session 数据目录              | 是                                |
-| 界面看到的当前状态 | SessionView                   | 否，可从事实重建                  |
+这些数据按会话 id 关联，分散保存在数据库和会话目录中。Session 卸载后，历史记录、配置和任务登记仍然存在；再次打开时，`SessionManager` 重新装配出内存对象。
 
-## 建立、休眠、恢复、销毁
+因此，Session 在系统中承担三件事：标识一段对话，组织这段对话里的 Agent，并划定装载、冷却和销毁时的边界。
 
-Session 创建时分配 id 和 main 身份，并在 `agents` 表写入 main 当前状态与配置。列表里的会话行要等第一条用户消息才建立；空会话不会出现在列表里。
+## 2. Session 怎样运转
 
-Session 活跃时，main 的 AgentRuntime 在内存里，子 agent 按需创建。所有新 Run、通知投递、子 agent 派发和 fork 都先取得工作读租约；压缩、回退、清空和配置持久化也使用同一类租约。租约同时计入会话的活跃工作计数，因此请求已经进入会话、但还没把 Runtime 置为 Running 时，daemon 仍知道这里有工作在途。真正起 Run 时，入口把读租约移交给后台执行任务，直到 loop 和完成回调都结束才释放；只是忙时入队则立即释放。冷却先关闭入口并取得生命周期写租约，确认全部运行时空闲后移出内存。这样已在等待的新工作无法越过关闭检查继续启动。数据库里的事件流、成员登记和后台任务登记保留。下次打开会话时，再从这些事实重建 main 的运行时，子 agent 以休眠态恢复，后台命令历史重新进入任务登记表。
+一次对话从客户端提交输入开始。Session 只处理与整段对话有关的部分：确定输入属于哪个会话、避免重复提交、把附件变成会话内可长期引用的文件，再把消息交给目标成员。
 
-销毁 Session 时，先关闭入口并取消会话级令牌（各轮令牌继承该信号），再取消各成员当前 Run。随后等待生命周期写租约，确认实际 Run、收尾回调和维护操作都退出；后台命令由会话级任务跟踪器等待收尾，持久进程先终止。全部工作停下后，才原子清理事件流、成员登记、任务登记和会话数据目录。如果数据库删除失败，Session 保持 Closing，保留内存对象供重试，不会用已经取消的令牌假装恢复。会话不在内存时跳过运行期等待，直接在同一装载门内删除持久事实。
+### 2.1 输入进入 Session
 
-```mermaid
-flowchart LR
-    subgraph session["Session"]
-        s_active["Active<br/>活跃"]
-        s_cold["Cold<br/>冷却"]
-        s_dead["Destroyed<br/>已销毁"]
-        s_active -->|空闲且没有 Run| s_cold
-        s_cold -->|打开会话| s_active
-        s_active -->|销毁| s_dead
-        s_cold -->|销毁| s_dead
-    end
+客户端发送用户文本、附件路径和可选的 `request_id`。Session 先检查请求幂等性：已经处理过的 `request_id` 会被拒绝，正在处理的同一条请求按重试处理，不会再次启动执行。
 
-    subgraph agent["Agent"]
-        a_active["Active<br/>活跃"]
-        a_idle["Idle<br/>待机"]
-        a_hib["Hibernated<br/>休眠"]
-        a_rel["Released<br/>已释放"]
-        a_active -->|本轮结束| a_idle
-        a_idle -->|再派活| a_active
-        a_idle -->|空闲超时| a_hib
-        a_hib -->|派活，从事件流重建| a_active
-        a_active -->|释放| a_rel
-        a_hib -->|释放| a_rel
-    end
+图片附件会被复制到 `sessions/<session_id>/uploads/`，消息中保存复制后的路径。文本和有效附件组成一条用户 `Message`。普通用户消息默认交给主 Agent；派发、追加指令或终止子 Agent 的会话控制操作按 agent id 或唯一名称定位成员。
 
-    subgraph run["Run"]
-        r_idle["Idle<br/>空闲"]
-        r_running["Running<br/>运行中"]
-        r_wait["WaitingApproval<br/>等待用户确认"]
-        r_done["Settled / Cancelled / Error<br/>已落定 / 已取消 / 出错"]
-        r_idle -->|收到输入| r_running
-        r_running -->|等待确认| r_wait
-        r_wait -->|批准| r_running
-        r_running -->|队列空且不再要工具| r_done
-    end
-```
+### 2.2 Session 把工作交给成员
 
-主 agent 跟 Session 同生共死。Session 冷却时，main 的 AgentRuntime 也可以卸载；Session 重新打开时，从 `agents.config` 和对话日志重建。主 agent 只有冷却和销毁两种退出方式。
+主 Agent 是本段对话的默认执行者，也是用户输入的主要接收者。子 Agent 是额外成员，用来承担可以独立完成或需要隔离上下文的任务。每个子 Agent 拥有自己的 AgentRuntime 和 AgentEventLog，主对话只收到它的汇报与完成通知。
 
-子 agent 由 main 派发或 fork 出来，派发深度限制在一层。子 agent 干完一轮回到 Idle；空闲超时后进入 Hibernated，AgentRuntime 被销毁；再次派活时从它自己的事件流重建上下文，回到 Active；明确释放后，身份、成员行和事件流一起删除。每个子 agent 的 Runtime、生命周期和当前 RunHandle 放在同一个成员锁里，启动、派活、取消、休眠和释放按成员串行执行。出生时 `agents` 登记与初始对话在同一个数据库事务提交，成功后才进入内存成员表。空闲或休眠成员收到新指令时先完成投递，再提交 Active、任务登记和数据库状态；投递失败不会留下半个 Active。取消和释放先阻断新投递，再取消当前 Run 并等待 RunHandle，真实执行退出后才落定 Idle 或删除成员。
+Session 管理成员集合、成员状态和按成员串行的操作。它让同一成员的派发、取消、休眠和释放依次发生，并确保会话关闭时能看见全部成员。AgentRuntime 决定一次具体任务怎样执行；Session 决定这些执行者是否属于当前对话，以及它们还能否接收新工作。
 
-子 agent 的执行回调携带本轮代数与成功/失败结果。成功才发“完成”通知并把任务记为 Idle；失败把任务登记为 Failed、保留失败摘要，并发送失败通知；旧代数的迟到回调直接丢弃，不能覆盖已经接上的新一轮。
+### 2.3 一轮执行期间发生什么
 
-子 agent 休眠时，它名下的后台任务继续由 Session 的任务登记托管，完成后按 `agent_id` 唤醒对应的子 agent（从事件流重建运行时）。
+Agent 接受一条输入后，完整处理过程称为一个 Run。Run 内会反复执行 Loop，每轮 Loop 先组装上下文再请求模型；一次模型调用及其要求的工具批次称为一个 Step。
 
-主 agent 管理子 agent 的动作有：`spawn_agent` 派发新任务，`fork_current` 把当前执行转到后台，`send_to_sub_agent` 追加指令，`task_terminate` 中止当前任务，`release_agent` 删除成员；子 agent 通过 `send_to_main` 向主 agent 汇报。`roster` 从成员表和任务登记生成当前执行单元列表。
-
-一个 Agent 同一时间只有一个 Run。Run 在空闲时收到输入就开始，忙时输入进入队列，等安全边界再处理。Run 在模型不再要工具、并且“等本轮结束”的队列为空时落定。
-
-取消分四级：Session 销毁取消全部；Agent 停止取消当前 Run；当前 Run 取消只停这一轮；工具取消只停当前工具调用。
-
-进程崩溃后，下次打开会话会从事件流恢复事实，并把停在半轮的地方标成中断。用户按停只影响当前 Run；子 agent 休眠只销毁运行时；Session 冷却只移出内存；Session 销毁才清理所有事实和附属数据。
-
-## 环境、资料和设置
-
-Session 绑定一个 workspace，实际执行目录来自主 agent 的 `AgentConfig.working_dir`。环境是每一步组装出来的：ContextManager 采集 git 分支、脏文件、IDE 上下文（`UserContext`）和本地环境信息，拼进这次模型输入。环境变化只影响当前上下文，不写进事件流。
-
-资料按归属分成三类：
-
-- 用户上传的附件在 `start_chat` 时复制到 `sessions/<id>/uploads/`，消息里保存路径；
-- 项目说明书 `AGENTS.md`（项目里的规则文件）从工作目录加载，ContextManager 在 AgentRuntime 的首个 step 缓存；
-- 知识库文档归全局知识库，通过 `document_*` 工具访问。
-
-大工具输出写到会话的 `sessions/<id>/tools/`，编辑快照写到 `sessions/<id>/snapshots/`；后台命令输出写到 `sessions/<id>/agents/<agent_id>/tools/`。
-
-设置放在两层：
-
-- `AgentConfig` 保存模型、思考档位、工具白名单、工作目录和上下文策略，存放在 `agents.config`；`set_model` 和 `set_thinking` 更新这一行当前值。
-- 权限规则在 `AgentRuntime` 的 `PermissionEngine` 里；模型路由、全局上下文策略和工具表由 `ExecContext` 注入。
-
-每个 Turn 开始时，AgentRuntime 根据当时的 `AgentConfig` 和模型路由生成一份完整的 `ProviderConfig`；Provider、模型、温度和 thinking 在当前 Turn 内固定。运行中的修改先写入 `AgentConfig`，从下一个 Turn 开始生效。
-
-| 内容                       | 归属                  | 存放位置                           |
-| -------------------------- | --------------------- | ---------------------------------- |
-| workspace 和 working_dir   | Session / AgentConfig | 会话元数据和运行配置               |
-| 用户附件                   | Session               | `sessions/<id>/uploads/`         |
-| 项目说明书                 | 工作区                | `AGENTS.md` / `.wem/AGENTS.md` |
-| 知识库资料                 | 全局知识库            | `SqliteStore`                    |
-| 模型、思考档位、工具白名单 | AgentConfig           | `agents.config`                  |
-| 权限规则                   | AgentRuntime          | `PermissionEngine`               |
-| 环境快照                   | ContextManager        | 内存，随 step 组装                 |
-
-## 一条消息怎么走
-
-用户输入先到 Session。Session 用请求里的 `request_id` 做幂等检查，把图片附件复制进会话目录，把文本和附件路径拼成一条 `Message`，再决定这条消息交给哪个 Agent。默认交给 main。
-
-接着进入 main 的 AgentRuntime。它看当前有没有 Run：空闲就起一轮，忙就把消息放进队列，等下一个安全边界。新一轮开始时从 `AgentConfig` 和模型路由生成 `ProviderConfig`。实际执行目录来自 `working_dir`。
+消息进入目标 AgentRuntime 后，先判断当前是否已有 Run。空闲时直接启动一轮；忙碌时，输入进入队列，并按 `DeliveryMode` 分成下一个 Step 生效和本轮结束后续跑两种时机。
 
 ```mermaid
 flowchart LR
-    u["用户输入"] --> s["Session<br/>校验并路由"]
-    s --> d["main 的 AgentRuntime<br/>空闲起 Run，忙入队"]
-    d --> l["Loop<br/>组装 / 问模型 / 执行工具"]
-    l --> ms["main 的 AgentEventLog"]
-    ms --> v["SessionView<br/>当前状态"]
-    v --> ui["界面"]
+    client["客户端<br/>文本 · 附件 · request_id"]
+    session["Session<br/>幂等 · 附件物化 · 路由"]
+    runtime["目标 AgentRuntime<br/>空闲起 Run，忙时入队"]
+    loop["Run / Loop / Step<br/>上下文 · 模型 · 工具"]
+    history["AgentEventLog<br/>完整对话事实"]
+    realtime["AgentEvent<br/>文字增量 · 工具进度 · 阶段变化"]
+    view["SessionView / SessionRoster<br/>当前读模型"]
+    screen["客户端界面"]
+    child["子 AgentRuntime"]
+    child_history["子 AgentEventLog"]
 
-    l -.->|派发| sub["sub 的 AgentRuntime"]
-    sub --> ss["sub 的 AgentEventLog"]
-    ss -.->|汇报结果| ms
+    client --> session
+    session --> runtime
+    runtime --> loop
+    loop --> history
+    loop --> realtime
+    history --> view
+    view --> screen
+    realtime --> screen
+    loop -.->|"派发独立任务"| child
+    child --> child_history
+    child_history -.->|"汇报结果"| runtime
 ```
 
-Loop 每一步先让 ContextManager 组装系统提示、这个 agent 视角下的历史、环境信息和工具声明，再调模型。模型要工具时，执行工具并把结果写回事件日志；模型不再要工具时，Run 看队列是否为空，空了就落定。
+Loop 在每一步组装系统提示、当前 Agent 的有效历史、环境信息和工具声明，然后请求模型。模型要求调用工具时，运行时执行工具并把结果写回对话；模型不再要求工具且本轮续跑队列为空时，Run 落定，Agent 回到空闲。
 
-子 agent 有自己的 AgentRuntime 和 AgentEventLog，完整过程留在自己的日志里；完成后向 main 发一条带 `agent_id` 的汇报，main 的主对话只看到这条汇报。
+执行过程中产生两类输出。对话消息、工具结果和影响有效历史的边界写入 AgentEventLog；文字增量、思考片段、工具进度和阶段变化作为 AgentEvent 推送给客户端。完整事实用于恢复，实时事件用于显示正在发生的过程。
 
-主 agent 正在跑长任务、用户又有新问题时，可以 fork：把当前执行转到后台子 agent，前台 main 回到空闲，继续接用户输入。用户看到的仍然是同一条对话。
+### 2.4 超出当前一轮的工作
 
-## 工具、App 与后台对象
+工具执行可能超过当前 Step 或 Run。耗时命令可以转入后台，持久进程可以继续运行，二者的状态、输出和停止入口登记到本 Session 的 TaskRegistry，后台命令同时写入 `background_tasks`。Session 装载时启动自己的通知消费者；任务完成后，通知直接交给本会话主 Agent，不经过 daemon 或其他 Session。
 
-工具实现放在进程级 `ToolRegistry`，由所有会话共享。注册表按 App 归组 operation；每个 Agent 在每个 Step 根据工具策略和主/子角色解析出自己的 `AgentToolSet`。模型可以先用 `app_list / app_get` 了解能力包状态，但真正调用的仍是进入当前工具集的 operation。
+主 Agent 也可以把独立工作交给子 Agent。子 Agent 在 Session 中保留独立身份和 AgentEventLog，在 TaskRegistry 中提供统一的运行状态、输出和停止入口。子 Agent 完成后向主 Agent 汇报，主对话无需复制它的完整执行过程。
 
-一次工具调用由执行链现场构造 `ToolContext`，带上 `session_id`、`agent_id`、`working_dir`、本轮取消令牌和会话级取消令牌。调用结束后，`ToolContext` 不保留。
+因此，后台命令、持久进程和子 Agent 都会超出一次 AgentRuntime 的同步调用，却仍受同一个 Session 边界约束。Session 冷却时不能留下仍在执行的成员任务；Session 销毁时会取消 Run、停止持久进程、等待后台任务退出并清理登记。
 
-文件读取追踪按 `(session_id, agent_id)` 记录，用来保证 `apply_patch` 前这个 Agent 确实读过目标文件。编辑快照按会话存放在 `sessions/<id>/snapshots/`。
+## 3. Session 的事实、恢复与客户端视图
 
-子 Agent 是会话域的一等对象，由成员表和事件流管理；`TaskRegistry` 只为它登记统一的观察、输出、停止和通知入口。其它长期对象按会话登记在 `TaskRegistry`：
+事实是可以长期保存、用于恢复的行为记录和状态。投影是从事实与当前运行态计算出来、供模型或客户端读取的数据。恢复先装回事实，再建立运行时，最后按需生成投影。
 
-```text
-后台命令
-持久进程
-子 Agent
-未来 App 复杂对象
+| 客户端看到的内容   | 事实来源                                 |
+| ------------------ | ---------------------------------------- |
+| 对话消息           | `AgentEventLog`                        |
+| 当前模型与思考设置 | `agents` 表中的 `AgentConfig`        |
+| 排队输入           | `agent_inputs`                         |
+| 后台命令与进程     | `background_tasks` 与 `TaskRegistry` |
+| 附件、快照和大输出 | Session 数据目录                         |
+
+`ContextWindow` 是当前 Agent 从对话日志和投影边界派生出的模型输入。`SessionView` 汇总对话内容、当前配置、成员、排队输入和等待确认状态。`SessionRoster` 只展开当前主 Agent、子 Agent 和仍在运行的后台任务；已经结束的任务记录仍可查询，但不会继续显示为活动任务。
+
+装载一个不在内存中的 Session 时，`SessionManager` 按以下顺序恢复：
+
+1. 检查 `sessions` 索引和主 Agent 的事实，无法从数据库恢复的会话拒绝装载。
+2. 处理未完成的 rewind 恢复意向，确认日志与文件快照可以对上。
+3. 从主 AgentEventLog 重放有效对话。
+4. 把账本中尚未消费的输入转成正式用户消息并销账，不自动启动新一轮。
+5. 读取主 Agent 配置、后台任务和子 Agent 登记。
+6. 重新装配 Session 与主 AgentRuntime，把后台历史放回本 Session 的 TaskRegistry，把未释放的子 Agent 以休眠成员恢复。
+
+装载完成后，SessionView 可以随时生成。客户端先拉取 SessionView 校准当前画面，再持续消费 `agent.event` 实时事件和 `session.roster` 名册变化；客户端无需重放整份对话日志来重建界面。
+
+```mermaid
+flowchart LR
+    subgraph facts["事实"]
+        history["AgentEventLog"]
+        config["agents / AgentConfig"]
+        inputs["agent_inputs"]
+        tasks["background_tasks / TaskRegistry"]
+        files["Session 数据目录"]
+    end
+
+    subgraph projections["投影与读模型"]
+        context["ContextWindow"]
+        view["SessionView"]
+        roster["SessionRoster"]
+        content["消息中的附件路径"]
+        screen["客户端画面"]
+    end
+
+    events["AgentEvent 实时事件"]
+
+    history --> context
+    history --> view
+    config --> view
+    config --> roster
+    inputs --> view
+    tasks --> roster
+    files --> content
+    content --> view
+    view --> screen
+    roster --> screen
+    events --> screen
 ```
 
-每条登记行有 id、所属 Agent、开放 kind、状态、进度、输出源、停止入口和可选 `state_ref`。`task_list` 可按 App 过滤，`task_output` 和 `task_terminate` 按当前 Agent 过滤。
+## 4. Session 怎样建立、冷却和销毁
 
-| 执行单元     | 登记                                                   | 输出                                                  |
-| ------------ | ------------------------------------------------------ | ----------------------------------------------------- |
-| 后台命令     | `TaskRegistry` + `background_tasks`                | `sessions/<id>/agents/<agent_id>/tools/bg-<id>.txt` |
-| 持久进程     | `TaskRegistry` + `ExecManager`                     | 进程内存缓冲，按需读取                                |
-| 子 Agent     | `TaskRegistry` + `agents` 表                       | 子 Agent 事件流                                       |
-| App 复杂对象 | 当前仅内存 `TaskRegistry`；持久化待真实 App 需求出现 | App 声明的 `TaskOutputSource`                       |
+Session 有三个影响全生命周期的入口：创建、冷却和销毁。创建装出一段新对话的运行对象；冷却释放内存但保留事实；销毁终止全部工作并删除这段对话。
 
-索引图、浏览器会话、构建图等领域状态由 App 自己存储，登记行里的 `state_ref` 只是指向这份私有状态的线索。当前没有通用 App 对象持久表；等第一个真实复杂 App 出现再设计。
+### 4.1 建立
 
-任务完成时，`TaskRegistry` 发出带目标 Agent 的通知，按 `session_id` 找到会话并唤醒任务发起者。子 Agent 休眠只销毁运行时，任务登记仍在。Session 销毁会取消执行、等待后台命令任务全部退出、终止持久进程、清理任务登记，并删除会话数据目录；App 私有状态是否保留由对应 App 决定。
+`SessionManager::create_session` 分配会话 id 和主 Agent 的持久键，把主 Agent 的 `AgentConfig` 写入 `agents`，随后建立会话级取消令牌、事件通道、主 AgentRuntime 和 Session 对象。主 Agent 在 Session 建立时立即成为成员。
 
-## 记录、恢复和界面
+空的 Session 只存在于内存和主 Agent 配置中。第一条用户消息写入 AgentEventLog 并物化 `sessions` 列表行，之后这段对话才会出现在历史会话列表。
 
-主对话日志的键是 `main-{session_id}`，子 agent 日志的键是 agent id。日志只记录对话消息和投影边界；流内用 `seq` 保持顺序，不同流之间不承诺全局顺序。上下文窗口、界面历史、回退点都从这份日志派生，待处理输入走独立账本。
+### 4.2 活跃与关闭门
 
-打开会话时，`SessionManager` 先处理未完成的文件回退意向，再从 `agents` 表恢复工作目录和主 agent 配置；从 main 的对话日志还原消息窗口；从 `agents` 表把未释放的子 agent 以休眠态放回成员表；从 `background_tasks` 把后台命令历史放回任务登记表；把 `agent_inputs` 里未消费的输入转成正式用户消息并销账，但不自动起一轮；停在半轮的执行标成中断。
+所有真实工作先取得工作读租约：新 Run、维护任务、成员派发和持久配置更新都通过这一入口。未继续执行的工作在离开入口时释放租约；真正启动 Run 后，租约移交给后台执行任务，直到 Loop 和完成回调都结束才释放。
 
-AgentEvent 是运行中的实时事件，比如文字增量、思考片段、工具进度和阶段变化。这些只走实时通道；断线后重新取一次当前状态即可。
+冷却和销毁先设置 `closing`，阻止新工作进入，再等待生命周期写租约。写租约与全部工作读租约互斥，因此取得写租约时，Session 内不会再有已经越过关闭检查的执行。`active_work` 让管理器还能看见入口中已经计数、但 Runtime 尚未转为 Running 的工作。
 
-ContextManager 从对话日志生成上下文窗口。压缩、清空和回退都是日志里的投影边界，不改写旧行；模型下一轮看到的是重放后的当前有效历史。
+### 4.3 冷却与重新打开
 
-`ConversationCompacted` 同时保存摘要、保留尾部和 `base_len`。后台摘要基于快照运行，期间新增消息可能先于压缩事件落盘；重放时保留 `base_len` 之后的条目，再接上压缩事件之后的新消息，不能把快照后的增量一起清掉。
+`SessionManager::unload_session` 在会话装载门内调用 `Session::try_close`。关闭检查确认主成员和其他成员都没有运行中的 Run、排队输入、等待审批、待回答问题和活动后台任务后，Session 才会取得写租约并移出内存。
 
-压缩任务带单调推进的代际。手动压缩、清空、回退、模型切换或上下文策略切换都会推进代际并作废在途/待应用结果；旧任务即使晚到，也只能被丢弃，不能写入新代际的上下文。
+冷却成功后，事件日志、Agent 配置、输入账本、后台登记和会话文件都保留。内存中的 TaskRegistry 记录和文件读取追踪会清空；再次打开时，从持久事实重新装配。
 
-历史浏览和检索走 `AgentEventLog` 的 `messages` / `search`。对话回退会把一条 `ConversationRewound` 边界写进日志，文件正文由 `SnapshotStore` 恢复；旧记录保留，当前有效历史从回退边界继续。
+如果冷却过程中发现仍有工作，`try_close` 会撤销 `closing`，Session 留在内存继续服务。这样正在收尾的任务不会因为一次失败的冷却而失去归属。冷却成功后才停止通知消费者；活动任务存在时本就不会进入冷却。
 
-忙碌输入先写 `agent_inputs`，进入 AgentRuntime 的内存队列；被消费或撤销时删除对应行。崩溃后装载会话时，未消费输入转为正式用户消息并保留在窗口里，避免静默丢失；下一次输入再带动新一轮执行。
+### 4.4 销毁
 
-客户端从 SessionView 读当前状态。SessionView 由事件日志、成员表和任务登记算出来，包含消息、成员、运行状态、队列、待确认事项和任务。客户端先用 `session.view` 拉取这一份读态，之后接收 `agent.event` 实时事件和 `session.roster` 名册推送；事件日志是事实来源，SessionView 负责显示。
+销毁热 Session 时，先进入 Closing，取消会话级取消令牌，再取消主 Agent 和全部子 Agent 的当前 Run。会话级令牌是各轮令牌的父信号，因此关闭竞态中新启动的 Run 也会立即停止。
 
-## 名字
+取消只发出退出信号。销毁流程随后终止属于该 Session 的持久进程，等待生命周期写租约，关闭后台任务跟踪器，并等待真实 Loop、完成回调和后台命令退出。全部工作停下后，数据库在一个事务中删除会话索引、主/子 Agent 配置、对话日志、排队输入和后台任务记录；随后清理 TaskRegistry 与文件追踪，移除内存 Session，最后删除会话数据目录。
 
-| 概念             | 名字                        | 职责                               |
-| ---------------- | --------------------------- | ---------------------------------- |
-| 一段对话         | Session / SessionId         | 归属、成员和生命周期               |
-| 会话注册表       | SessionManager              | 建立、打开、冷却和销毁会话         |
-| 逻辑参与者       | Agent / AgentId / AgentKind | 主 agent 或子 agent 的身份         |
-| 成员表的一行     | AgentEntry                  | 身份、状态和可选运行时             |
-| Agent 的活体     | AgentRuntime                | 配置、上下文、队列、取消和运行状态 |
-| Agent 的对话日志 | AgentEventLog               | 只追加的对话记录                   |
-| 对话记录         | HistoryEvent                | 消息和影响对话投影的边界           |
-| 实时事件         | AgentEvent                  | 只在运行中推送的事件               |
-| 一次运转         | Run / RunState              | 一轮从开始到落定                   |
-| 一次循环         | AgentLoop                   | 组装、模型、工具和回填             |
-| 一次迭代         | Step                        | 一次模型调用和它的工具批次         |
-| 客户端读态       | SessionView                 | `session.view` 返回的当前投影    |
-| 名册推送         | SessionRosterNotification   | 成员与任务集合变化后的当前名册     |
+销毁冷 Session 时没有 Runtime 和任务对象可等待，装载门直接删除同一组持久事实，再清理内存投影和会话数据目录。
 
-Agent 是逻辑身份，AgentEntry 是成员表里的一行，AgentRuntime 是这个身份的活体。AgentLifecycle 管成员生命周期，RunState 管执行状态。对话日志统一叫 AgentEventLog，只持久化对话记录；AgentEvent 专指实时事件。
+### 4.5 失败与重试
+
+冷却失败只影响本次冷却，Session 会重新开放入口。销毁失败发生在数据库删除阶段时，Session 保持 Closing，已取消的成员停止接收新工作，内存对象保留下来供下一次销毁调用重试。会话级取消已经发出，因此这个 Session 不会恢复为活跃状态。
+
+```mermaid
+flowchart LR
+    none["不存在"] --> established["已建立"]
+    established --> active["活跃<br/>在内存中"]
+    active --> unloading["冷却中"]
+    unloading -->|"仍有工作，撤销冷却"| active
+    unloading -->|"工作已结束"| cold["不在内存"]
+    cold -->|"重新打开"| active
+    established --> closing["Closing"]
+    active --> closing
+    unloading --> closing
+    cold --> closing
+    closing -->|"事实和目录已删除"| destroyed["已销毁"]
+    closing -->|"删除失败，等待重试"| closing
+    destroyed --> none
+```
+
+## 5. 环境、设置和资料放在哪
+
+`workspace` 决定 Session 出现在哪个项目下，主 Agent 的 `AgentConfig.working_dir` 决定实际执行目录。全局助手 Session 的 workspace 为空，执行目录落在用户工作区。
+
+模型、温度、思考档位、工具白名单、上下文策略、fallback 和 token 预算属于单个 Agent 的 AgentConfig。主 Agent 和每个子 Agent 各自保存当前配置；从下一次 Turn 构造 Provider 请求时读取当前值。
+
+CLI、插件或桌面端可以选择不同的 Agent，并把客户端不自行保存的状态留在 SessionManager 中。配置写入 `agents` 当前行后即可在重新装载时恢复，对话日志只保存对话事实。
+
+| 内容                                                             | 作用域                               | 生命周期与恢复来源                                                                   |
+| ---------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------ |
+| `workspace`、`working_dir`                                   | Session 与 AgentConfig               | workspace 随会话索引保存；working_dir 从主/子 Agent 配置恢复                         |
+| 模型、温度、思考档位、工具范围、上下文策略、fallback、token 预算 | 单个 Agent                           | 保存到 `agents`；每次 Turn 读取当前配置                                            |
+| 权限规则                                                         | AgentRuntime 的 `PermissionEngine` | 全局与项目规则在 Runtime 建立时加载；Session allow 随 Runtime 生命周期结束           |
+| git、IDE、环境信息                                               | 当前 Step 的上下文                   | 每次组装环境时重新采集，不写入对话日志                                               |
+| 项目说明书                                                       | 工作区                               | 从工作目录中的 `AGENTS.md` 或 `.wem/AGENTS.md` 加载，进入当前 Agent 的模型上下文 |
+| 用户附件                                                         | Session                              | 保存在 `sessions/<session_id>/uploads/`，消息中引用复制后的路径                    |
+| 知识库                                                           | 共享知识库                           | 存在于全局知识库，通过文档工具查询                                                   |
+| 后台输出和大工具结果                                             | Agent 或 Session 数据目录            | 按会话和 agent id 定位，供 `task_output` 与后续读取使用                            |
+
+环境信息影响当前 Step 的模型输入，配置影响后续 Turn 如何发起模型请求，持久事实影响 Session 重新打开后能恢复什么。三者作用域不同，恢复方式也不同。
+
+## 6. 对象与代码落点
+
+| 规范名             | 代码符号                            | 职责                                                        | 源文件                                                                                                                    |
+| ------------------ | ----------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| 会话               | `Session`                         | 保存身份、成员、关闭门、事件广播和执行上下文                | `wem-rs/crates/wem-core/src/agent/sessions/session.rs`                                                                  |
+| 会话管理           | `SessionManager`                  | 创建、装载、列出、冷却和销毁 Session                        | `wem-rs/crates/wem-core/src/agent/sessions/manager.rs`                                                                  |
+| 成员行             | `AgentEntry`、`AgentLifecycle`  | 标识主/子成员、保存生命周期与可选 Runtime                   | `wem-rs/crates/wem-core/src/agent/sessions/session.rs`、`wem-rs/crates/wem-protocol/src/event.rs`                     |
+| 执行实体           | `AgentRuntime`                    | 保存单 Agent 的配置、上下文、队列、取消与 Run 状态          | `wem-rs/crates/wem-core/src/agent/runtime/agent.rs`                                                                     |
+| Run 等待与工作租约 | `RunHandle`、`WorkLease`        | 等待一轮执行退出，并参与 Session 的冷卸载/销毁同步          | `wem-rs/crates/wem-core/src/agent/runtime/agent.rs`                                                                     |
+| 会话依赖           | `SessionDeps`                     | 注入数据库、模型、工具目录、hooks、统计和事件                | `wem-rs/crates/wem-core/src/agent/sessions/session_deps.rs`                                                             |
+| Session 执行资源   | `ExecutionResources`              | 持有本会话的任务登记、进程管理、后台任务和文件追踪          | `wem-rs/crates/wem-core/src/agent/runtime/resources.rs`                                                                 |
+| 对话事实           | `AgentEventLog`、`HistoryEvent` | 追加和重放对话消息及有效历史边界                            | `wem-rs/crates/wem-core/src/agent/sessions/agent_event_log.rs`、`wem-rs/crates/wem-core/src/agent/sessions/events.rs` |
+| 长任务登记         | `TaskRegistry`                    | 提供后台命令、持久进程和子 Agent 的统一观察、输出与终止入口 | `wem-rs/crates/wem-core/src/agent/tasks/registry.rs`                                                                    |
+| 会话读模型         | `SessionView`、`SessionRoster`  | 向客户端提供对话、配置、成员、队列和活动任务投影            | `wem-rs/crates/wem-protocol/src/session.rs`                                                                             |
