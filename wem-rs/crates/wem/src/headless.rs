@@ -75,12 +75,16 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
                 failed = true;
             }
             Ok(AgentEvent::PermissionRequired {
-                tool_name, message, ..
+                approval_id,
+                tool_name,
+                message,
+                ..
             }) => {
                 eprintln!("\n[approval] {tool_name}: {message} — headless 模式自动拒绝");
                 let _ = client
                     .resolve_permission(
                         &session_id,
+                        &approval_id,
                         &wem_protocol::permission::ApprovalDecision::Deny,
                     )
                     .await;

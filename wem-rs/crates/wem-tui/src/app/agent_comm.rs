@@ -9,7 +9,6 @@ use std::time::Instant;
 use tokio::sync::broadcast;
 
 use wem_protocol::event::AgentEvent;
-use wem_protocol::permission::ApprovalDecision;
 
 use super::input::{
     byte_at_display_width, char_end_at, char_start_before, display_col, visual_row_of, wrap_rows,
@@ -19,6 +18,8 @@ use crate::daemon_api::DaemonApi;
 /// 待审批的权限请求上下文（供 CLI 渲染 y/a/n 提示）
 #[derive(Debug, Clone)]
 pub struct PendingPermissionCtx {
+    /// PermissionRequired 事件里的全局唯一审批 id；回执必须原样带回
+    pub approval_id: String,
     /// 工具名（事件字段直取，不再从说明文案里解析）
     pub tool_name: String,
     /// 调用参数（卡片里渲染 command / path 等关键字段——用户盲批的最小信息）
@@ -45,7 +46,20 @@ impl PendingPermissionCtx {
         reason: wem_protocol::permission::DecisionReason,
         suggestions: Vec<wem_protocol::permission::RuleUpdate>,
     ) -> Self {
+        Self::with_approval_id(String::new(), tool_name, args, message, reason, suggestions)
+    }
+
+    /// 由 PermissionRequired 事件构造：保留 approval_id 供回执精确路由。
+    pub fn with_approval_id(
+        approval_id: String,
+        tool_name: String,
+        args: serde_json::Value,
+        message: String,
+        reason: wem_protocol::permission::DecisionReason,
+        suggestions: Vec<wem_protocol::permission::RuleUpdate>,
+    ) -> Self {
         Self {
+            approval_id,
             tool_name,
             args,
             message,
@@ -342,25 +356,16 @@ pub struct AgentComm {
     /// roster 推送（session_id → 名册；执行单元条数据源；App::new 订阅）
     pub roster_rx: Option<broadcast::Receiver<(String, wem_protocol::session::SessionRoster)>>,
 
-    // pending（sync handle_key 设，async tick 消耗）
-    /// 待发送的输入（目标 + 文本）。sync 提交置位，tick 消费落到 WS——
-    /// 目标是主 agent 还是某个子 agent 由它自己带，发送入口只有一个
-    pub pending_outgoing: Option<Outgoing>,
-    pub pending_approval: Option<ApprovalDecision>,
+    /// 审批事件留下的界面上下文；回执本身由异步总线立即提交。
     pub pending_permission_ctx: Option<PendingPermissionCtx>,
     /// 待回答的提问（浮层状态；key_handling 推进，最后一题确认后整批提交）。
     /// 已作答待发送的状态在它自己的 submitted 字段里——同一份数据承载
     /// 「答题中 / 已答待发」两个阶段，面板的存续不另设判据
     pub pending_question: Option<PendingQuestionCtx>,
-    pub pending_model: Option<String>,
-    /// tick 消费：把当前模型写为全局默认（wem.json default_model；/model default）
-    pub pending_default_model: bool,
     pub cancel_started: Option<Instant>,
     /// 排队中的输入（id → 文本；InputQueued/InputClaimed 事件维护）——
     /// Alt+↑ 逐条撤回编辑
     pub queued_inputs: Vec<(String, String)>,
-    /// tick 消费：撤回全部排队输入
-    pub pending_dequeue_all: bool,
     /// 连接失联起始时刻（loop 进行中断联超过阈值即放弃等待，防永久卡住）
     pub disconnected_since: Option<Instant>,
 }
@@ -378,15 +383,10 @@ impl AgentComm {
             rx: None,
             sub_rx: Some(sub_rx),
             roster_rx: Some(roster_rx),
-            pending_outgoing: None,
-            pending_approval: None,
             pending_permission_ctx: None,
             pending_question: None,
-            pending_model: None,
-            pending_default_model: false,
             cancel_started: None,
             queued_inputs: Vec::new(),
-            pending_dequeue_all: false,
             disconnected_since: None,
         }
     }

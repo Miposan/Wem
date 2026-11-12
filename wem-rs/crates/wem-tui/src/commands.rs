@@ -136,21 +136,17 @@ impl App {
                 // 不清则这一轮请求还带着旧历史
                 self.main.chat.clear();
                 self.main.scroll.auto_follow = true;
-                self.pending_clear_session = true;
+                self.request_clear_session();
             }
-            "/new" => {
-                self.landing_state.pending_new_session = true;
-            }
+            "/new" => self.request_new_session(),
             "/sessions" => self.return_to_landing(),
             // 无参弹模型选择浮层（↑↓ 选、Enter 切换）
             "/model" => self.open_model_picker(),
             // 把当前会话模型写为全局默认（wem.json default_model）——
             // /model 是会话级覆盖，这条才是「一次设置，所有新会话都用它」
-            "/model default" => self.agent.pending_default_model = true,
+            "/model default" => self.request_default_model(),
             // 模型配置表单（懒打开：tick 异步拉 agent.config.read）
-            "/config" => {
-                self.config_form.pending_open = true;
-            }
+            "/config" => self.request_open_config_form(),
             cmd if cmd.starts_with("/model ") => {
                 let name = cmd[7..].trim().to_string();
                 if name.is_empty() {
@@ -163,7 +159,7 @@ impl App {
                         ),
                     });
                 } else if self.agent.models.iter().any(|m| m == &name) {
-                    self.agent.pending_model = Some(name);
+                    self.request_session_model(name);
                 } else {
                     self.main.chat.push_entry(ChatEntry::Error {
                         text: format!("模型 '{name}' 未注册（/model 查看可用）"),
@@ -225,9 +221,7 @@ impl App {
                     text: format!("{} entries", self.main.chat.entries.len()),
                 });
             }
-            "/stats" => {
-                self.picker.pending_stats = true;
-            }
+            "/stats" => self.request_stats(),
             "/status" => {
                 // 会话状态汇总（数据全在 env：模型/上下文/token/git，纯同步展示）
                 let ctx = if self.env.context_max > 0 {
@@ -289,19 +283,13 @@ entries  {}{}",
                     ),
                 });
             }
-            "/compact" => {
-                self.picker.pending_compact = true;
-            }
-            "/permissions" => {
-                self.picker.pending_permissions = true;
-            }
-            "/rewind" => {
-                self.picker.pending_rewind_picker = true;
-            }
+            "/compact" => self.request_compact(),
+            "/permissions" => self.request_permissions(),
+            "/rewind" => self.request_rewind_picker(),
             _ if cmd.starts_with("/search ") => {
                 let query = cmd["/search ".len()..].trim().to_string();
                 if !query.is_empty() {
-                    self.pending_search = Some(query);
+                    self.request_search(query);
                 }
             }
             "/search" => {
@@ -309,13 +297,11 @@ entries  {}{}",
                     text: "用法：/search <关键词>（在本会话历史里检索）".into(),
                 });
             }
-            "/diff" => {
-                self.picker.pending_diff = true;
-            }
+            "/diff" => self.request_diff(),
             "/init" => {
                 // 学 Claude Code /init：让 agent 分析项目生成 AGENTS.md（走普通消息链路，
                 // 工具/权限/上下文全套享受；已存在则先读再改进）
-                self.agent.pending_outgoing = Some(Outgoing::to_main(
+                self.request_outgoing(Outgoing::to_main(
                     "Analyze this codebase and create an AGENTS.md file at the working directory root. \
                      It should briefly cover: (1) build and test commands, (2) architecture overview \
                      (key modules and how they connect), (3) code conventions worth following. \
@@ -336,7 +322,7 @@ entries  {}{}",
                     self.main.chat.streaming_text.clear();
                     self.main.chat.streaming_thinking.clear();
                     self.main.scroll.auto_follow = true;
-                    self.agent.pending_outgoing = Some(Outgoing::to_main(text));
+                    self.request_outgoing(Outgoing::to_main(text));
                 } else {
                     self.main.chat.push_entry(ChatEntry::Error {
                         text: format!("未知命令：{cmd}"),
@@ -475,14 +461,27 @@ mod tests {
     /// 全局默认（写 wem.json），二者不串
     #[tokio::test]
     async fn model_command_routes_session_vs_global() {
+        use crate::app::async_ops::BackendCommand;
+
         let mut app = crate::test_support::test_app().await;
         app.handle_slash_command("/model test");
-        assert_eq!(app.agent.pending_model.as_deref(), Some("test"));
-        assert!(!app.agent.pending_default_model, "切会话不该动全局默认");
+        assert!(
+            matches!(
+                app.drain_backend_commands().pop().map(|command| command.command),
+                Some(BackendCommand::SetModel { model, .. }) if model == "test"
+            ),
+            "切会话应提交会话模型命令"
+        );
 
-        app.agent.pending_model = None;
         app.handle_slash_command("/model default");
-        assert!(app.agent.pending_default_model, "应置全局默认标记");
-        assert!(app.agent.pending_model.is_none(), "设默认不该切会话");
+        assert!(
+            matches!(
+                app.drain_backend_commands()
+                    .pop()
+                    .map(|command| command.command),
+                Some(BackendCommand::SetDefaultModel { .. })
+            ),
+            "设默认应提交全局配置命令"
+        );
     }
 }

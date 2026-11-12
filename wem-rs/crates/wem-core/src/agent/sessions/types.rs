@@ -55,6 +55,8 @@ pub struct DirEntryInfo {
 pub enum UpdateContextError {
     #[error("Session not found")]
     SessionNotFound,
+    #[error("Session is closing")]
+    SessionClosing,
 }
 
 // ─── reload 结果摘要（RPC 应答 + config_info 更新的数据源）─────

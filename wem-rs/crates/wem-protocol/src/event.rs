@@ -193,8 +193,10 @@ pub enum AgentEvent {
         is_error: bool,
     },
     /// 工具被权限引擎判为需要用户审批，循环挂起等待决定。
-    /// 决定经 session.resolve_permission 回来后继续或跳过该工具
+    /// approval_id 全局唯一；session.resolve_permission 必须原样回传它，
+    /// 由会话精确路由到主 agent 或对应子 agent 的 pending 槽
     PermissionRequired {
+        approval_id: String,
         tool_name: String,
         args: serde_json::Value,
         message: String,

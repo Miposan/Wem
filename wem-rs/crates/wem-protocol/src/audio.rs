@@ -57,9 +57,10 @@ impl AudioConfig {
     /// 本地 provider 兜底——本地小模型是出厂默认，API 是可选增强
     pub fn active(&self) -> Option<&AudioProvider> {
         if let Some(id) = &self.default
-            && let Some(p) = self.providers.iter().find(|p| &p.id == id) {
-                return Some(p);
-            }
+            && let Some(p) = self.providers.iter().find(|p| &p.id == id)
+        {
+            return Some(p);
+        }
         self.providers
             .iter()
             .find(|p| p.wire == AudioWire::Local)

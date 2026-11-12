@@ -143,6 +143,20 @@ impl AgentEventLog {
         ))
     }
 
+    /// 原子领取未消费输入：成功返回需要并入内存窗口的消息。
+    pub fn claim_pending_queued_inputs(&self, session_id: &str) -> Result<Vec<Message>, String> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let conn = crate::repo::init::lock_db(db);
+        crate::repo::session_repo::claim_pending_queued_inputs(
+            &conn,
+            &self.agent_id,
+            session_id,
+            &crate::util::now_iso(),
+        )
+    }
+
     pub fn tail(&self, n: usize) -> Result<Vec<HistoryEvent>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());

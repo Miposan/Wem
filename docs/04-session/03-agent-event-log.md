@@ -22,6 +22,7 @@ pub enum HistoryEvent {
     ConversationCompacted {
         summary: Message,
         retained_tail: Vec<Message>,
+        base_len: usize,
     },
     ConversationCleared,
     ConversationRewound {
@@ -111,7 +112,7 @@ pub struct ConversationHistory {
 重放规则：
 
 1. `MessageAppended` 进入消息历史；
-2. `ConversationCompacted` 把旧段替换为摘要和保留尾部；
+2. `ConversationCompacted` 把旧段替换为摘要和保留尾部，并保留当时投影里 `base_len` 之后的消息；这些消息来自摘要快照之后、压缩事件之前已经追加的条目；
 3. `ConversationCleared` 清空之前的有效消息；
 4. `ConversationRewound` 把有效历史折回目标边界。
 

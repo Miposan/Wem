@@ -9,7 +9,8 @@
 //! globset（ripgrep 同源）负责路径模式的高性能编译式匹配；
 //! 命令前缀语义不适用 glob，用专门的 token 边界检查实现。
 
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
 
 use globset::Glob;
 
@@ -100,16 +101,92 @@ fn preceding_backslashes(bytes: &[u8], i: usize) -> usize {
 
 // ─── 路径匹配（globset）──────────────────────────────────────
 
-/// 路径模式匹配 — 对照 matchingRuleForInput
+/// 路径模式匹配 — 对照 matchingRuleForInput。
+///
+/// 工具事实和规则先分别按 working_dir 解析为绝对路径，再做词法规范化。
+/// 因此项目规则 src/** 能匹配工具给出的 /work/src/a.rs，绝对规则也落在
+/// 同一个路径空间；不依赖调用方碰巧传相对还是绝对形式。
 ///
 /// pattern 支持 glob：src/**、*.ts、/abs/path、~/.wem/**。
-/// 无效模式返回 false（fail-closed：匹配失败 → 走默认 Ask，不会误放行）。
-pub fn path_matches(pattern: &str, path: &Path) -> bool {
-    let matcher = match Glob::new(pattern) {
+/// 无效模式返回 false（fail-closed：匹配失败 → 不会误放行）。
+pub fn path_matches(pattern: &str, path: &Path, working_dir: &Path) -> bool {
+    let working_dir = absolute_workdir(working_dir);
+    let path = resolve_in(&working_dir, path);
+    let pattern = resolve_in(&working_dir, &expand_tilde(pattern));
+    let pattern = if cfg!(windows) {
+        pattern.to_string_lossy().replace('\\', "/")
+    } else {
+        pattern.to_string_lossy().into_owned()
+    };
+    let matcher = match Glob::new(&pattern) {
         Ok(g) => g.compile_matcher(),
         Err(_) => return false,
     };
     matcher.is_match(path)
+}
+
+fn expand_tilde(pattern: &str) -> PathBuf {
+    if pattern == "~" {
+        return super::config::home_dir().unwrap_or_else(|| PathBuf::from(pattern));
+    }
+    if let Some(rest) = pattern
+        .strip_prefix("~/")
+        .or_else(|| pattern.strip_prefix("~\\"))
+        && let Some(home) = super::config::home_dir()
+    {
+        return home.join(rest);
+    }
+    PathBuf::from(pattern)
+}
+
+fn absolute_workdir(working_dir: &Path) -> PathBuf {
+    let absolute = if working_dir.is_absolute() {
+        working_dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(working_dir))
+            .unwrap_or_else(|_| working_dir.to_path_buf())
+    };
+    normalize_lexical(&absolute)
+}
+
+fn resolve_in(working_dir: &Path, path: &Path) -> PathBuf {
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        working_dir.join(path)
+    };
+    normalize_lexical(&resolved)
+}
+
+/// 消除 . 与 ..，不访问文件系统。工具事实可能指向尚未创建的文件，
+/// canonicalize 会失败；规则匹配必须对存在与不存在的目标采用同一种语义。
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut prefix = PathBuf::new();
+    let mut parts: Vec<OsString> = Vec::new();
+    let mut leading_parents = 0usize;
+
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => prefix.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if parts.pop().is_none() && !path.is_absolute() {
+                    leading_parents += 1;
+                }
+            }
+            Component::Normal(part) => parts.push(part.to_os_string()),
+        }
+    }
+
+    let mut out = prefix;
+    for _ in 0..leading_parents {
+        out.push("..");
+    }
+    for part in parts {
+        out.push(part);
+    }
+    out
 }
 
 // ─── 命令匹配（前缀语义 + token 边界）─────────────────────────
@@ -170,9 +247,28 @@ mod tests {
 
     #[test]
     fn path_glob() {
-        use std::path::PathBuf;
-        assert!(path_matches("src/**/*.ts", &PathBuf::from("src/a/b.ts")));
-        assert!(path_matches("*.env", &PathBuf::from(".env")));
-        assert!(!path_matches("*.env", &PathBuf::from("config.json")));
+        let cwd = std::env::current_dir().unwrap();
+        let ts = cwd.join("src").join("a").join("b.ts");
+        assert!(path_matches("src/**/*.ts", &ts, &cwd));
+        assert!(path_matches("*.env", Path::new(".env"), &cwd));
+        assert!(!path_matches("*.env", Path::new("config.json"), &cwd));
+        assert!(path_matches(
+            cwd.join("src/**/*.ts").to_string_lossy().as_ref(),
+            &ts,
+            &cwd
+        ));
+    }
+
+    #[test]
+    fn tilde_paths_expand_to_home() {
+        let Some(home) = super::super::config::home_dir() else {
+            return;
+        };
+        let target = home.join(".wem").join("permissions.json");
+        assert!(path_matches(
+            "~/.wem/*.json",
+            &target,
+            std::env::current_dir().unwrap().as_path()
+        ));
     }
 }

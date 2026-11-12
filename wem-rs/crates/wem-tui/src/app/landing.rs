@@ -13,11 +13,7 @@ pub struct LandingState {
     pub sessions: Vec<SessionSummary>,
     pub selected: usize,
     pub filter: String,
-    pub pending_reload: bool,
-    pub pending_resume: Option<String>,
-    pub pending_new_session: bool,
     pub confirm_delete: bool,
-    pub pending_destroy: Option<String>,
 }
 
 impl LandingState {
@@ -27,11 +23,7 @@ impl LandingState {
             sessions: Vec::new(),
             selected: 0,
             filter: String::new(),
-            pending_reload: false,
-            pending_resume: None,
-            pending_new_session: false,
             confirm_delete: false,
-            pending_destroy: None,
         }
     }
 
@@ -39,11 +31,7 @@ impl LandingState {
         self.scope = LandingScope::Project;
         self.selected = 0;
         self.filter.clear();
-        self.pending_reload = true;
-        self.pending_resume = None;
-        self.pending_new_session = false;
         self.confirm_delete = false;
-        self.pending_destroy = None;
     }
 
     pub fn filtered_sessions(&self) -> Vec<&SessionSummary> {

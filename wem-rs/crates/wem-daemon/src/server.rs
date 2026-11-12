@@ -65,7 +65,11 @@ pub async fn run_server(addr: &str, ctx: DaemonContext) -> Result<(), std::io::E
     let listener = tokio::net::TcpListener::bind(addr).await?;
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-    tokio::spawn(retirement_watchdog(connections.clone(), shutdown_tx));
+    tokio::spawn(retirement_watchdog(
+        connections.clone(),
+        ctx.daemon_state.session_manager.clone(),
+        shutdown_tx,
+    ));
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = shutdown_rx.await;
@@ -74,20 +78,20 @@ pub async fn run_server(addr: &str, ctx: DaemonContext) -> Result<(), std::io::E
     Ok(())
 }
 
-/// 退休监控：daemon 由客户端唤起使用，没有客户端就是没有存在理由。
-/// 判定只看连接数——WS 连接归零即开始倒计时，连续空置到宽限时长触发
-/// 优雅退出（在途请求处理完再走）。正在跑的任务 / 子 agent 不阻止退休
-///（2026-10-02 拍板：客户端全关即无人消费结果，留守就是孤儿；被中断的
-/// 任务由下次启动的孤儿修复收尾）
+/// 退休监控：WS 连接归零且没有活跃工作时才开始倒计时，连续空置到宽限
+/// 时长后优雅退出。连接断开时若仍有 Agent 工作，daemon 会等到工作收束，
+/// 避免在任务执行中直接结束进程。
 async fn retirement_watchdog(
     connections: Arc<DashMap<usize, WsSink>>,
+    sessions: Arc<wem_core::agent::SessionManager>,
     shutdown: tokio::sync::oneshot::Sender<()>,
 ) {
     let mut clock = RetirementClock::new(RETIRE_GRACE);
     let mut tick = tokio::time::interval(RETIRE_TICK);
     loop {
         tick.tick().await;
-        if clock.observe(connections.is_empty(), Instant::now()) {
+        let idle = connections.is_empty() && !sessions.has_active_work().await;
+        if clock.observe(idle, Instant::now()) {
             tracing::info!("无客户端连接超过 {}s，daemon 退休", RETIRE_GRACE.as_secs());
             let _ = shutdown.send(());
             return;
@@ -103,7 +107,10 @@ struct RetirementClock {
 
 impl RetirementClock {
     fn new(grace: Duration) -> Self {
-        Self { idle_since: None, grace }
+        Self {
+            idle_since: None,
+            grace,
+        }
     }
 
     /// 喂入当前是否空置；返回是否达到退休条件

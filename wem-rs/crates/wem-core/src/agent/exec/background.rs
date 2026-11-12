@@ -6,13 +6,17 @@
 //! 长命令不必阻塞 loop：spawn 后立即返回
 //! task_id，完成时经通知管线注入所属会话。
 
-use std::io::Write as _;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::oneshot;
+use tokio::io::AsyncWriteExt as _;
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
+use tokio_util::task::TaskTracker;
 
-use crate::agent::tasks::{TaskGuard, TaskKind, TaskRegistry, TaskSpawn, TaskStatus};
+use crate::agent::tasks::{
+    TaskFailureReason, TaskGuard, TaskKind, TaskRegistry, TaskSpawn, TaskStatus,
+};
 use crate::agent::tools::shell_ops::build_shell_command;
 
 /// 终态登记行保留条数上限（防无限增长；最旧的先出，输出文件一并清理）
@@ -21,6 +25,8 @@ const MAX_TERMINAL_TASKS: usize = 20;
 const NOTICE_TAIL_CHARS: usize = 2000;
 /// 终止/失败后排干管道的等待上限（孙进程继承管道写端不肯退时，别挂住收尾）
 const PIPE_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// 单个任务在内存里保留的每个输出流上限。完整输出持续写文件，内存只保尾部。
+const OUTPUT_MEMORY_LIMIT: usize = 2 * 1024 * 1024;
 
 /// 后台任务管理器（daemon 全局单例；ToolRegistry 持有）。
 /// 执行体 + 持久层（background_tasks 表）；状态与令牌在统一登记表
@@ -28,6 +34,8 @@ pub struct BackgroundTaskManager {
     registry: std::sync::Arc<TaskRegistry>,
     /// 持久登记（None = 测试态，内存自足）
     db: Option<crate::repo::Db>,
+    /// 每个会话的后台执行任务，销毁时必须等它们全部收尾。
+    trackers: Mutex<HashMap<String, TaskTracker>>,
 }
 
 /// 前台等待期的完成结果。任务在等待期内完成时直接交回工具调用，
@@ -121,12 +129,49 @@ impl ForegroundHandoff {
 
 impl BackgroundTaskManager {
     pub fn new(registry: std::sync::Arc<TaskRegistry>) -> Self {
-        Self { registry, db: None }
+        Self {
+            registry,
+            db: None,
+            trackers: Mutex::new(HashMap::new()),
+        }
     }
 
     /// 注入持久登记目标（daemon 构造期、Arc 化之前调用一次）
     pub fn set_db(&mut self, db: crate::repo::Db) {
         self.db = Some(db);
+    }
+
+    fn spawn_task<F>(&self, session_id: &str, task: F) -> tokio::task::JoinHandle<F::Output>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let mut trackers = self.trackers.lock().unwrap_or_else(|e| e.into_inner());
+        trackers
+            .entry(session_id.to_string())
+            .or_default()
+            .spawn(task)
+    }
+
+    pub fn has_active_tasks(&self, session_id: &str) -> bool {
+        self.trackers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .is_some_and(|tracker| !tracker.is_empty())
+    }
+
+    /// 关闭一个会话的后台任务入口并等待所有任务完成。
+    pub async fn shutdown_session(&self, session_id: &str) {
+        let tracker = self
+            .trackers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id);
+        if let Some(tracker) = tracker {
+            tracker.close();
+            tracker.wait().await;
+        }
     }
 
     /// 冷装载后恢复后台命令的登记行。进程随旧 daemon 消失，读侧事实仍在：
@@ -313,16 +358,16 @@ impl BackgroundTaskManager {
         let task_id = guard.id.clone();
         let registry = self.registry.clone();
         let task_id_ret = guard.id.clone();
+        let tracker_session = session_id.clone();
 
-        tokio::spawn(async move {
-            // 输出聚合 + 增量落盘：两条管道的字节流汇入这里，文件随产出
-            // 增量可读（task_output 运行中就能读）。前台任务转后台前不落盘：
-            // 等待期内快速完成的命令不产生输出文件（既有不变量）
-            let sink = Arc::new(Mutex::new(OutputSink::new(out_path.clone())));
+        self.spawn_task(&tracker_session, async move {
+            // 输出聚合状态由异步锁串行推进；文件句柄是 tokio::fs::File，
+            // 磁盘写入不占 tokio worker。内存聚合仍有界，等待写盘自然对
+            // 管道施加背压。前台任务转后台前不落盘：等待期内快速完成的
+            // 命令不产生输出文件（既有不变量）。
+            let output = Arc::new(AsyncMutex::new(OutputState::new(out_path.clone())));
             if foreground.is_none() {
-                sink.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .ensure_streaming();
+                output.lock().await.ensure_streaming().await;
             }
 
             let mut child = match cmd.spawn() {
@@ -330,14 +375,15 @@ impl BackgroundTaskManager {
                 Err(e) => {
                     // 起进程就失败：没有管道输出，失败说明直接进文件
                     let reason = format!("spawn failed: {e}");
-                    let reason_for_status = reason.clone();
+                    let failure = TaskFailureReason::command(reason.clone());
+                    let failure_for_status = failure.clone();
                     if finish_or_hand_back(TaskFinalize {
                         guard,
                         foreground: foreground.as_ref(),
                         registry: &registry,
                         session_id: &session_id,
                         task_id: &task_id,
-                        status: TaskStatus::Failed(reason_for_status),
+                        status: TaskStatus::Failed(failure_for_status),
                         output: format!("Background command failed: {reason}"),
                         notice: format!("Background task failed: {command}\n\nReason:\n{reason}"),
                         notify_after_waiter_drops: true,
@@ -345,13 +391,16 @@ impl BackgroundTaskManager {
                         return;
                     }
                     insert_db(&db, &task_id, &session_id, &owner, &summary, &started_at);
-                    sink.lock()
-                        .unwrap_or_else(|e| e.into_inner())
+                    let mut output = output.lock().await;
+                    output
                         .push_notice(&format!(
                             "Background task failed: {command}\n\nReason:\n{reason}"
-                        ));
-                    settle_db(&db, &task_id, "failed", &reason);
-                    prune_background_tasks(&registry, &db, &session_id);
+                        ))
+                        .await;
+                    output.close().await;
+                    drop(output);
+                    settle_failure_db(&db, &task_id, &failure);
+                    prune_background_tasks(&registry, &db, &session_id).await;
                     tracing::warn!("后台任务 {task_id}（{command}）失败: {reason}");
                     return;
                 }
@@ -363,13 +412,13 @@ impl BackgroundTaskManager {
                 // launch 已把两条管道接成 piped，take 必命中
                 child.stdout.take().expect("stdout piped in launch"),
                 StreamTag::Stdout,
-                sink.clone(),
+                output.clone(),
                 foreground.clone(),
             ));
             let stderr_task = tokio::spawn(drain_pipe(
                 child.stderr.take().expect("stderr piped in launch"),
                 StreamTag::Stderr,
-                sink.clone(),
+                output.clone(),
                 foreground.clone(),
             ));
 
@@ -382,50 +431,94 @@ impl BackgroundTaskManager {
                         let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stderr_task).await;
                         let exit_code = status.code();
                         // 全文只在等待者还可能收时才物化（回传按流分段）；
-                        // 纯后台/已转后台只出尾部，不整段拷贝
+                        // 纯后台/已转后台只出尾部，不整段拷贝。
                         let waiter_alive = foreground
                             .as_ref()
                             .is_some_and(|h| !h.is_background());
-                        let (tail, stdout_text, stderr_text) = {
-                            let s = sink.lock().unwrap_or_else(|e| e.into_inner());
-                            let tail = s.tail_text(NOTICE_TAIL_CHARS);
+                        let (stdout_text, stderr_text) = {
+                            let output = output.lock().await;
                             if waiter_alive {
-                                (tail, s.stdout_text(), s.stderr_text())
+                                (output.stdout_text(), output.stderr_text())
                             } else {
-                                (tail, String::new(), String::new())
+                                (String::new(), String::new())
                             }
+                        };
+
+                        // 先原子尝试交回前台。等待期内尚未开输出文件，快速命令
+                        // 直接返回时也不物化附属文件。交接失败（已转后台 /
+                        // 接收端消失）才进入后台持久化与失败判定。
+                        let direct_status = TaskStatus::Done { exit: exit_code };
+                        if waiter_alive
+                            && foreground.as_ref().is_some_and(|handoff| {
+                                handoff.complete(
+                                    direct_status.clone(),
+                                    foreground_output(exit_code, &stdout_text, &stderr_text),
+                                )
+                            })
+                        {
+                            guard.settle(direct_status);
+                            registry.remove_task(&session_id, &task_id);
+                            return;
+                        }
+
+                        let (tail, write_error) = {
+                            let mut output = output.lock().await;
+                            // 后台任务必须留下可读文件；转后台前的历史字节由
+                            // 有界内存快照补齐，随后封闭 writer。
+                            output.ensure_streaming().await;
+                            output.close().await;
+                            (output.tail_text(NOTICE_TAIL_CHARS), output.write_error.clone())
                         };
                         let exit_text = exit_code
                             .map(|c| c.to_string())
                             .unwrap_or_else(|| "unknown".into());
-                        if finish_or_hand_back(TaskFinalize {
+                        let (task_status, notice) = if let Some(error) = write_error {
+                            (
+                                TaskStatus::Failed(
+                                    TaskFailureReason::output_persistence(error.clone()),
+                                ),
+                                format!(
+                                    "Background task completed (exit {}): {}\n\nOutput persistence failed:\n{}",
+                                    exit_text, command, error,
+                                ),
+                            )
+                        } else {
+                            (
+                                TaskStatus::Done { exit: exit_code },
+                                format!(
+                                    "Background task completed (exit {}): {}\n\nOutput tail:\n{}",
+                                    exit_text, command, tail,
+                                ),
+                            )
+                        };
+                        let persisted_failure = match &task_status {
+                            TaskStatus::Failed(reason) => Some(reason.clone()),
+                            _ => None,
+                        };
+                        finish_or_hand_back(TaskFinalize {
                             guard,
-                            foreground: foreground.as_ref(),
+                            foreground: None,
                             registry: &registry,
                             session_id: &session_id,
                             task_id: &task_id,
-                            status: TaskStatus::Done { exit: exit_code },
-                            output: foreground_output(exit_code, &stdout_text, &stderr_text),
-                            notice: format!(
-                                "Background task completed (exit {}): {}\n\nOutput tail:\n{}",
-                                exit_text, command, tail,
-                            ),
+                            status: task_status,
+                            output: String::new(),
+                            notice,
                             notify_after_waiter_drops: true,
-                        }) {
-                            return;
-                        }
-                        // 兜底落盘：运行中已流式写全；这里补齐空输出（保证文件
-                        // 存在可读）与前台转后台场景的历史字节
-                        sink.lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .ensure_streaming();
+                        });
+                        // 输出已在终态判定前 flush + close；这里只补持久登记。
                         insert_db(&db, &task_id, &session_id, &owner, &summary, &started_at);
-                        settle_db(&db, &task_id, "done", &format!("exit {exit_text}"));
-                        prune_background_tasks(&registry, &db, &session_id);
+                        if let Some(failure) = persisted_failure {
+                            settle_failure_db(&db, &task_id, &failure);
+                        } else {
+                            settle_db(&db, &task_id, "done", &format!("exit {exit_text}"));
+                        }
+                        prune_background_tasks(&registry, &db, &session_id).await;
                     }
                     Err(reason) => {
                         // wait 失败：同样限时排干
-                        let reason_for_status = reason.clone();
+                        let failure = TaskFailureReason::command(reason.clone());
+                        let failure_for_status = failure.clone();
                         let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stdout_task).await;
                         let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stderr_task).await;
                         if finish_or_hand_back(TaskFinalize {
@@ -434,7 +527,7 @@ impl BackgroundTaskManager {
                             registry: &registry,
                             session_id: &session_id,
                             task_id: &task_id,
-                            status: TaskStatus::Failed(reason_for_status),
+                            status: TaskStatus::Failed(failure_for_status),
                             output: format!("Background command failed: {reason}"),
                             notice: format!("Background task failed: {command}\n\nReason:\n{reason}"),
                             notify_after_waiter_drops: true,
@@ -443,11 +536,14 @@ impl BackgroundTaskManager {
                         }
                         insert_db(&db, &task_id, &session_id, &owner, &summary, &started_at);
                         // 失败说明连同此前部分输出留在文件（时间序一体）
-                        sink.lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push_notice(&format!("Background task failed: {command}\n\nReason:\n{reason}"));
-                        settle_db(&db, &task_id, "failed", &reason);
-                        prune_background_tasks(&registry, &db, &session_id);
+                        let mut output = output.lock().await;
+                        output
+                            .push_notice(&format!("Background task failed: {command}\n\nReason:\n{reason}"))
+                            .await;
+                        output.close().await;
+                        drop(output);
+                        settle_failure_db(&db, &task_id, &failure);
+                        prune_background_tasks(&registry, &db, &session_id).await;
                         tracing::warn!("后台任务 {task_id}（{command}）失败: {reason}");
                     }
                 },
@@ -470,11 +566,13 @@ impl BackgroundTaskManager {
                         return;
                     }
                     insert_db(&db, &task_id, &session_id, &owner, &summary, &started_at);
-                    sink.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push_notice("terminated by user");
+                    {
+                        let mut output = output.lock().await;
+                        output.push_notice("terminated by user").await;
+                        output.close().await;
+                    }
                     settle_db(&db, &task_id, "cancelled", "terminated by user");
-                    prune_background_tasks(&registry, &db, &session_id);
+                    prune_background_tasks(&registry, &db, &session_id).await;
                 }
                 _ = session_cancel.cancelled() => {
                     // 会话销毁：任务随会话终止（杀进程），不通知（无处可送）
@@ -495,9 +593,11 @@ impl BackgroundTaskManager {
                         return;
                     }
                     insert_db(&db, &task_id, &session_id, &owner, &summary, &started_at);
-                    sink.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push_notice("cancelled: session destroyed");
+                    {
+                        let mut output = output.lock().await;
+                        output.push_notice("cancelled: session destroyed").await;
+                        output.close().await;
+                    }
                     settle_db(&db, &task_id, "cancelled", "session destroyed");
                 }
             }
@@ -571,6 +671,20 @@ fn settle_db(db: &Option<crate::repo::Db>, id: &str, status: &str, outcome: &str
     }
 }
 
+/// 持久层用稳定标签保存失败类别；详细原因仍放在 outcome_summary。
+fn failure_db_status(reason: &TaskFailureReason) -> &'static str {
+    match reason {
+        TaskFailureReason::CommandFailed { .. } => "failed-command",
+        TaskFailureReason::SubAgentFailed { .. } => "failed-subagent",
+        TaskFailureReason::OutputPersistenceFailed { .. } => "failed-output",
+        TaskFailureReason::DaemonInterrupted { .. } => "interrupted",
+    }
+}
+
+fn settle_failure_db(db: &Option<crate::repo::Db>, id: &str, reason: &TaskFailureReason) {
+    settle_db(db, id, failure_db_status(reason), reason.reason());
+}
+
 fn insert_db(
     db: &Option<crate::repo::Db>,
     id: &str,
@@ -586,14 +700,19 @@ fn insert_db(
     }
 }
 
-fn prune_background_tasks(registry: &TaskRegistry, db: &Option<crate::repo::Db>, session_id: &str) {
+async fn prune_background_tasks(
+    registry: &TaskRegistry,
+    db: &Option<crate::repo::Db>,
+    session_id: &str,
+) {
     let removed = registry.prune(session_id, MAX_TERMINAL_TASKS);
     let mut ids = Vec::new();
     for record in removed {
         if !record.kind.is_background_command() {
             continue;
         }
-        let _ = std::fs::remove_file(output_path_for(session_id, &record.agent_id, &record.id));
+        let path = output_path_for(session_id, &record.agent_id, &record.id);
+        let _ = tokio::fs::remove_file(path).await;
         ids.push(record.id.clone());
     }
     if let Some(db) = db {
@@ -615,120 +734,295 @@ enum StreamTag {
 /// 分段用）。落盘是增量的：任务运行中 task_output 就能读到已产出部分。
 /// 字节进字节出——不在块边界做 UTF-8 解码（切在多字节字符中间也不损坏，
 /// 文本视图在快照/读取时统一 lossy 转换）
-struct OutputSink {
+struct OutputState {
     path: PathBuf,
-    /// 已开始落盘（打开追加句柄、补写历史字节）。一旦打开不再关闭
+    sink: OutputSink,
+    /// 已开始落盘（打开追加句柄、补写历史字节）；运行期保持打开。
     streaming: bool,
-    file: Option<std::fs::File>,
-    /// chrono 中已写入文件的字节数
-    written: usize,
-    chrono: Vec<u8>,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    file: Option<tokio::fs::File>,
+    write_error: Option<String>,
+    /// 终态已封闭：迟到管道块只被忽略，不再重建或改写文件。
+    closed: bool,
+}
+
+/// 仅保存有界内存投影；文件 I/O 状态由外层 OutputState 管理。
+struct OutputSink {
+    chrono: BoundedBytes,
+    stdout: BoundedBytes,
+    stderr: BoundedBytes,
+}
+
+#[derive(Default)]
+struct BoundedBytes {
+    /// 从队首淘汰最旧字节，避免高输出时反复搬移整个 2 MiB 缓冲。
+    data: VecDeque<u8>,
+    dropped: usize,
+}
+
+impl BoundedBytes {
+    fn push(&mut self, bytes: &[u8]) {
+        self.data.extend(bytes.iter().copied());
+        if self.data.len() <= OUTPUT_MEMORY_LIMIT {
+            return;
+        }
+        let drop = self.data.len() - OUTPUT_MEMORY_LIMIT;
+        self.data.drain(..drop);
+        self.dropped = self.dropped.saturating_add(drop);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    fn to_vec(&self) -> Vec<u8> {
+        self.data.iter().copied().collect()
+    }
+
+    fn text(&self) -> String {
+        let mut text = String::new();
+        if self.dropped > 0 {
+            text.push_str(&format!(
+                "[... {} earlier output bytes omitted ...]\n",
+                self.dropped
+            ));
+        }
+        text.push_str(&String::from_utf8_lossy(&self.to_vec()));
+        text
+    }
 }
 
 impl OutputSink {
-    fn new(path: PathBuf) -> Self {
+    fn new() -> Self {
         Self {
-            path,
-            streaming: false,
-            file: None,
-            written: 0,
-            chrono: Vec::new(),
-            stdout: Vec::new(),
-            stderr: Vec::new(),
+            chrono: BoundedBytes::default(),
+            stdout: BoundedBytes::default(),
+            stderr: BoundedBytes::default(),
         }
     }
 
-    /// 一块输出到达：进时间序与所属分流；已落盘则顺带写文件
+    /// 一块输出到达：只推进有界内存投影。
     fn push(&mut self, tag: StreamTag, bytes: &[u8]) {
-        self.chrono.extend_from_slice(bytes);
+        self.chrono.push(bytes);
         match tag {
-            StreamTag::Stdout => self.stdout.extend_from_slice(bytes),
-            StreamTag::Stderr => self.stderr.extend_from_slice(bytes),
-        }
-        if self.streaming {
-            self.flush_new();
+            StreamTag::Stdout => {
+                self.stdout.push(bytes);
+            }
+            StreamTag::Stderr => {
+                self.stderr.push(bytes);
+            }
         }
     }
 
     /// 终态说明（失败原因 / 终止标记）：只进时间序文件，不进分流副本
-    ///（前台回传不该看到系统文字）；已有部分输出时换行隔开
-    fn push_notice(&mut self, text: &str) {
-        self.ensure_streaming();
+    ///（前台回传不该看到系统文字）；已有部分输出时换行隔开。
+    fn notice_bytes(&self, text: &str) -> Vec<u8> {
+        let mut notice = Vec::with_capacity(text.len() + 2);
         if !self.chrono.is_empty() {
-            self.chrono.push(b'\n');
+            notice.push(b'\n');
         }
-        self.chrono.extend_from_slice(text.as_bytes());
-        self.chrono.push(b'\n');
-        self.flush_new();
+        notice.extend_from_slice(text.as_bytes());
+        notice.push(b'\n');
+        notice
     }
 
-    /// 开始（或确认）落盘：建目录、开追加句柄、补写历史字节。幂等。
-    /// 目录/文件打不开只 warn——输出文件是尽力而为的附属品，不挡任务本体
-    fn ensure_streaming(&mut self) {
-        if self.streaming {
-            return;
-        }
-        if let Some(parent) = self.path.parent()
-            && let Err(e) = std::fs::create_dir_all(parent)
-        {
-            tracing::warn!("后台任务输出目录创建失败: {e}");
-            return;
-        }
-        match std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-        {
-            Ok(file) => {
-                self.file = Some(file);
-                self.streaming = true;
-                self.flush_new();
-            }
-            Err(e) => tracing::warn!("后台任务输出文件打开失败: {e}"),
-        }
+    fn push_notice_bytes(&mut self, notice: &[u8]) {
+        self.chrono.push(notice);
     }
 
-    /// 把 chrono 中未写的字节追进文件
-    fn flush_new(&mut self) {
-        let Some(file) = &mut self.file else { return };
-        let pending = &self.chrono[self.written..];
-        if let Err(e) = file.write_all(pending) {
-            tracing::warn!("后台任务输出落盘失败: {e}");
-            return;
+    fn chrono_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.chrono.data.len() + 64);
+        if self.chrono.dropped > 0 {
+            bytes.extend_from_slice(
+                format!(
+                    "[... {} earlier output bytes omitted ...]\n",
+                    self.chrono.dropped
+                )
+                .as_bytes(),
+            );
         }
-        self.written = self.chrono.len();
+        bytes.extend(self.chrono.data.iter().copied());
+        bytes
     }
 
     /// 时间序全文的尾部 max_chars 个字符（完成通知用）。按最坏 4 字节/字符
     /// 从尾部粗切再对齐 UTF-8 边界——不整段物化
     fn tail_text(&self, max_chars: usize) -> String {
-        let mut start = self.chrono.len().saturating_sub(max_chars * 4);
+        let len = self.chrono.data.len();
+        let mut start = len.saturating_sub(max_chars * 4);
+        let mut tail = self
+            .chrono
+            .data
+            .iter()
+            .skip(start)
+            .copied()
+            .collect::<Vec<_>>();
         // 切点落在多字节字符中间时前移到字符边界（跳过续字节）
-        while start < self.chrono.len() && self.chrono[start] & 0xC0 == 0x80 {
+        while start < len && tail.first().is_some_and(|byte| byte & 0xC0 == 0x80) {
+            tail.remove(0);
             start += 1;
         }
-        tail_chars(&String::from_utf8_lossy(&self.chrono[start..]), max_chars)
+        let mut text = String::new();
+        if self.chrono.dropped > 0 {
+            text.push_str(&format!(
+                "[... {} earlier output bytes omitted ...]\n",
+                self.chrono.dropped
+            ));
+        }
+        text.push_str(&tail_chars(&String::from_utf8_lossy(&tail), max_chars));
+        text
     }
 
     /// stdout 全文（lossy；前台回传按流分段用）
     fn stdout_text(&self) -> String {
-        String::from_utf8_lossy(&self.stdout).into_owned()
+        self.stdout.text()
     }
 
     /// stderr 全文（lossy；前台回传按流分段用）
     fn stderr_text(&self) -> String {
-        String::from_utf8_lossy(&self.stderr).into_owned()
+        self.stderr.text()
+    }
+}
+
+impl OutputState {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            sink: OutputSink::new(),
+            streaming: false,
+            file: None,
+            write_error: None,
+            closed: false,
+        }
+    }
+
+    /// 两块输出可能从 stdout/stderr 并发到达；异步锁同时保护内存账目和
+    /// 文件追加顺序，保证文件就是到达顺序。
+    async fn push(&mut self, tag: StreamTag, bytes: &[u8], should_stream: bool) {
+        if self.closed {
+            return;
+        }
+        let was_streaming = self.streaming;
+        self.sink.push(tag, bytes);
+        if was_streaming {
+            self.write(bytes).await;
+        } else if should_stream {
+            // 首次开始落盘时写入当前有界快照；本次 bytes 已在其中。
+            self.ensure_streaming().await;
+        }
+    }
+
+    async fn push_notice(&mut self, text: &str) {
+        if self.closed {
+            return;
+        }
+        let notice = self.sink.notice_bytes(text);
+        self.sink.push_notice_bytes(&notice);
+        if self.streaming {
+            self.write(&notice).await;
+        } else {
+            self.ensure_streaming().await;
+        }
+    }
+
+    /// 开始（或确认）落盘：建目录、开追加句柄、补写历史字节。幂等。
+    /// 首次失败后锁存错误，避免每个输出块重复尝试同一故障。
+    async fn ensure_streaming(&mut self) {
+        if self.closed || self.streaming || self.write_error.is_some() {
+            return;
+        }
+        if let Some(parent) = self.path.parent()
+            && let Err(e) = tokio::fs::create_dir_all(parent).await
+        {
+            tracing::warn!("后台任务输出目录创建失败: {e}");
+            self.write_error = Some(format!("创建输出目录失败: {e}"));
+            return;
+        }
+        let mut file = match tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .await
+        {
+            Ok(file) => file,
+            Err(e) => {
+                tracing::warn!("后台任务输出文件打开失败: {e}");
+                self.write_error = Some(format!("打开输出文件失败: {e}"));
+                return;
+            }
+        };
+        let pending = self.sink.chrono_bytes();
+        if let Err(e) = file.write_all(&pending).await {
+            tracing::warn!("后台任务输出落盘失败: {e}");
+            self.write_error = Some(format!("写入输出文件失败: {e}"));
+            return;
+        }
+        self.file = Some(file);
+        self.streaming = true;
+    }
+
+    async fn write(&mut self, bytes: &[u8]) {
+        if self.closed || self.write_error.is_some() {
+            return;
+        }
+        let result = match self.file.as_mut() {
+            Some(file) => file.write_all(bytes).await,
+            None => return,
+        };
+        if let Err(e) = result {
+            tracing::warn!("后台任务输出落盘失败: {e}");
+            self.file = None;
+            self.streaming = false;
+            self.write_error = Some(format!("写入输出文件失败: {e}"));
+        }
+    }
+
+    async fn flush(&mut self) {
+        let result = match self.file.as_mut() {
+            Some(file) => file.flush().await,
+            None => return,
+        };
+        if let Err(e) = result {
+            tracing::warn!("后台任务输出刷新失败: {e}");
+            self.file = None;
+            self.streaming = false;
+            self.write_error = Some(format!("刷新输出文件失败: {e}"));
+        }
+    }
+
+    /// 终态封闭 writer：刷新并释放句柄，迟到管道块只被忽略，不再改写文件。
+    async fn close(&mut self) {
+        self.flush().await;
+        self.file = None;
+        self.streaming = false;
+        self.closed = true;
+    }
+
+    #[cfg(test)]
+    async fn remove_file(&mut self) {
+        self.close().await;
+        let _ = tokio::fs::remove_file(&self.path).await;
+    }
+
+    fn tail_text(&self, max_chars: usize) -> String {
+        self.sink.tail_text(max_chars)
+    }
+
+    fn stdout_text(&self) -> String {
+        self.sink.stdout_text()
+    }
+
+    fn stderr_text(&self) -> String {
+        self.sink.stderr_text()
     }
 }
 
 /// 读一条管道到 EOF，字节块推进聚合态。前台任务在转后台后的第一个
-/// 字节块到达时补开落盘（等待期内的字节由 ensure 一次性补写）
+/// 字节块到达时补开落盘（等待期内的字节由 ensure 一次性补写）。
+/// 写入使用 tokio::fs，等待磁盘完成期间不会占用 tokio worker。
 async fn drain_pipe<R: tokio::io::AsyncRead + Unpin>(
     mut pipe: R,
     tag: StreamTag,
-    sink: Arc<Mutex<OutputSink>>,
+    output: Arc<AsyncMutex<OutputState>>,
     handoff: Option<Arc<ForegroundHandoff>>,
 ) {
     use tokio::io::AsyncReadExt;
@@ -737,11 +1031,14 @@ async fn drain_pipe<R: tokio::io::AsyncRead + Unpin>(
         match pipe.read(&mut buf).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
-                if !sink.streaming && handoff.as_ref().is_none_or(|h| h.is_background()) {
-                    sink.ensure_streaming();
-                }
-                sink.push(tag, &buf[..n]);
+                let should_stream = handoff
+                    .as_ref()
+                    .is_none_or(|handoff| handoff.is_background());
+                output
+                    .lock()
+                    .await
+                    .push(tag, &buf[..n], should_stream)
+                    .await;
             }
         }
     }
@@ -770,16 +1067,30 @@ fn restored_status(
                 .and_then(|text| text.parse::<i32>().ok());
             crate::agent::tasks::TaskStatus::Done { exit }
         }
-        "failed" => crate::agent::tasks::TaskStatus::Failed(
+        "failed-command" => crate::agent::tasks::TaskStatus::Failed(TaskFailureReason::command(
             row.outcome_summary
                 .clone()
-                .unwrap_or_else(|| "unknown failure".into()),
-        ),
-        "interrupted" => crate::agent::tasks::TaskStatus::Failed(
+                .unwrap_or_else(|| "unknown command failure".into()),
+        )),
+        "failed-subagent" => crate::agent::tasks::TaskStatus::Failed(TaskFailureReason::sub_agent(
             row.outcome_summary
                 .clone()
-                .unwrap_or_else(|| "daemon restarted".into()),
-        ),
+                .unwrap_or_else(|| "sub agent failed".into()),
+        )),
+        "failed-output" => {
+            crate::agent::tasks::TaskStatus::Failed(TaskFailureReason::output_persistence(
+                row.outcome_summary
+                    .clone()
+                    .unwrap_or_else(|| "output persistence failed".into()),
+            ))
+        }
+        "interrupted" => {
+            crate::agent::tasks::TaskStatus::Failed(TaskFailureReason::daemon_interrupted(
+                row.outcome_summary
+                    .clone()
+                    .unwrap_or_else(|| "daemon restarted".into()),
+            ))
+        }
         _ => crate::agent::tasks::TaskStatus::Cancelled,
     }
 }
@@ -940,10 +1251,15 @@ mod tests {
             "快速命令不应留下任务行"
         );
         assert!(
-            crate::repo::background_repo::list_by_session(&db, "session-1").is_empty(),
+            crate::repo::background_repo::list_by_session(&db, "session-1")
+                .unwrap()
+                .is_empty(),
             "快速命令不应写 background_tasks"
         );
-        assert!(!output_path.exists(), "快速命令不应写输出文件");
+        assert!(
+            !tokio::fs::try_exists(output_path).await.unwrap(),
+            "快速命令不应写输出文件"
+        );
     }
 
     #[tokio::test]
@@ -969,7 +1285,7 @@ mod tests {
         );
         assert!(!manager.promote_to_background(&task));
 
-        let rows = crate::repo::background_repo::list_by_session(&db, "session-1");
+        let rows = crate::repo::background_repo::list_by_session(&db, "session-1").unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].summary, "慢命令");
         assert_eq!(rows[0].status, "running");
@@ -979,14 +1295,16 @@ mod tests {
         stop.stop().await;
     }
 
-    #[test]
-    fn pruning_removes_memory_db_and_output_together() {
+    #[tokio::test]
+    async fn pruning_removes_memory_db_and_output_together() {
         let registry = TaskRegistry::new();
         let db = crate::repo::init_memory_db();
         for i in 0..22 {
             let id = format!("t{i:02}");
             let path = output_path_for("session-1", "main", &id);
-            OutputSink::new(path).push_notice("ok");
+            let mut output = OutputState::new(path);
+            output.push_notice("ok").await;
+            output.close().await;
             registry.register(
                 "session-1",
                 crate::agent::tasks::TaskRecord {
@@ -1015,17 +1333,24 @@ mod tests {
             crate::repo::background_repo::settle(&db, &id, "done", "exit 0", "10:01");
         }
 
-        prune_background_tasks(&registry, &Some(db.clone()), "session-1");
+        prune_background_tasks(&registry, &Some(db.clone()), "session-1").await;
 
         assert_eq!(registry.list("session-1").len(), MAX_TERMINAL_TASKS);
         assert_eq!(
-            crate::repo::background_repo::list_by_session(&db, "session-1").len(),
+            crate::repo::background_repo::list_by_session(&db, "session-1")
+                .unwrap()
+                .len(),
             MAX_TERMINAL_TASKS
         );
         for i in 0..2 {
-            assert!(!output_path_for("session-1", "main", &format!("t{i:02}")).exists());
+            let path = output_path_for("session-1", "main", &format!("t{i:02}"));
+            assert!(!tokio::fs::try_exists(path).await.unwrap());
         }
-        assert!(output_path_for("session-1", "main", "t21").exists());
+        assert!(
+            tokio::fs::try_exists(output_path_for("session-1", "main", "t21"))
+                .await
+                .unwrap()
+        );
     }
 
     #[test]
@@ -1063,7 +1388,7 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let mut saw = false;
         while std::time::Instant::now() < deadline {
-            if let Ok(text) = std::fs::read_to_string(&path)
+            if let Ok(text) = tokio::fs::read_to_string(&path).await
                 && text.contains("early")
             {
                 saw = true;
@@ -1079,32 +1404,36 @@ mod tests {
             .expect("登记行还在");
         let stop = record.stop.clone().expect("后台任务应有停止入口");
         stop.stop().await;
-        let _ = std::fs::remove_file(&path);
+        let _ = tokio::fs::remove_file(&path).await;
     }
 
-    /// OutputSink 账目：时间序与分流各自记账、终态说明不进分流、
+    /// OutputState 账目：时间序与分流各自记账、终态说明不进分流、
     /// ensure 幂等（重复调用不重复写）
-    #[test]
-    fn output_sink_keeps_streams_and_notice_separate() {
+    #[tokio::test]
+    async fn output_sink_keeps_streams_and_notice_separate() {
         let dir = std::env::temp_dir().join(format!("wem-sink-{}", uuid::Uuid::new_v4()));
         let path = dir.join("out.txt");
-        let mut sink = OutputSink::new(path.clone());
+        let mut output = OutputState::new(path.clone());
 
         // 未落盘阶段也能先聚合（前台等待期）
-        sink.push(StreamTag::Stdout, b"out-1 ");
-        sink.push(StreamTag::Stderr, b"err-1 ");
-        sink.ensure_streaming(); // 补写历史字节
-        sink.push(StreamTag::Stdout, b"out-2");
-        sink.push_notice("terminated by user");
+        output.push(StreamTag::Stdout, b"out-1 ", false).await;
+        output.push(StreamTag::Stderr, b"err-1 ", false).await;
+        output.ensure_streaming().await; // 补写历史字节
+        output.push(StreamTag::Stdout, b"out-2", true).await;
+        output.push_notice("terminated by user").await;
+        output.flush().await;
 
-        let file = std::fs::read_to_string(&path).expect("文件应已写出");
+        let file = tokio::fs::read_to_string(&path)
+            .await
+            .expect("文件应已写出");
         assert_eq!(file, "out-1 err-1 out-2\nterminated by user\n");
-        assert_eq!(sink.stdout, b"out-1 out-2".to_vec());
-        assert_eq!(sink.stderr, b"err-1 ".to_vec());
+        assert_eq!(output.sink.stdout.to_vec(), b"out-1 out-2");
+        assert_eq!(output.sink.stderr.to_vec(), b"err-1 ");
 
         // 幂等：重复 ensure 不产生重复内容
-        sink.ensure_streaming();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), file);
-        let _ = std::fs::remove_dir_all(&dir);
+        output.ensure_streaming().await;
+        assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), file);
+        output.remove_file().await;
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }

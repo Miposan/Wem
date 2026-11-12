@@ -56,7 +56,7 @@ async-trait = "0.1"
 dashmap = "6"
 
 # tokio 工具（CancellationToken）
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["rt"] }
 
 # JSON Schema 自动生成（Tool 参数定义）
 schemars = "0.8"

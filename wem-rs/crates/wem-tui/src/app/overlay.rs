@@ -11,23 +11,12 @@ pub enum OverlayKind {
     Rewind,
 }
 
-#[derive(Debug, Clone)]
-pub struct PendingRewind {
-    pub point_id: String,
-}
-
 pub struct OverlayState {
     pub open: bool,
     pub kind: OverlayKind,
     pub selected: usize,
     pub history_filter: String,
-    pub pending_stats: bool,
-    pub pending_permissions: bool,
-    pub pending_compact: bool,
-    pub pending_diff: bool,
     pub rewind_points: Vec<RewindPoint>,
-    pub pending_rewind: Option<PendingRewind>,
-    pub pending_rewind_picker: bool,
 }
 
 impl OverlayState {
@@ -37,13 +26,7 @@ impl OverlayState {
             kind: OverlayKind::Help,
             selected: 0,
             history_filter: String::new(),
-            pending_stats: false,
-            pending_permissions: false,
-            pending_compact: false,
-            pending_diff: false,
             rewind_points: Vec::new(),
-            pending_rewind: None,
-            pending_rewind_picker: false,
         }
     }
 

@@ -5,6 +5,8 @@
 //! 与 settings.rs 的区别：settings 是前端管 schema、后端仅做文件 I/O 的用户设置；
 //! 权限配置是后端安全核心，schema 由后端定义与校验——绝不允许前端随意写入绕过。
 
+use std::fmt;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -37,12 +39,33 @@ pub struct LoadedRule {
     pub source: RuleSource,
 }
 
+/// 权限配置无法读取或解析。引擎保留错误并 fail-closed，不能把损坏文件
+/// 当成“没有规则”；否则 deny/ask 会静默消失。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionConfigError {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+impl fmt::Display for PermissionConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.message)
+    }
+}
+
+impl std::error::Error for PermissionConfigError {}
+
 impl PermissionConfig {
-    /// 从文件加载（不存在或解析失败 → 默认空，fail-open 配置层，引擎层仍 fail-closed）
-    pub fn load(path: &Path) -> Self {
+    /// 从文件加载。文件不存在表示该层没有配置；读取或解析失败必须把
+    /// 错误交给引擎，由引擎统一拒绝，不能静默替换成空规则。
+    pub fn load(path: &Path) -> Result<Self, PermissionConfigError> {
         match std::fs::read_to_string(path) {
-            Ok(content) => serde_json::from_str(&content).unwrap_or_default(),
-            Err(_) => Self::default(),
+            Ok(content) => parse(path, &content),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(PermissionConfigError {
+                path: path.to_path_buf(),
+                message: format!("读取失败: {error}"),
+            }),
         }
     }
 
@@ -67,6 +90,13 @@ impl PermissionConfig {
     }
 }
 
+fn parse(path: &Path, content: &str) -> Result<PermissionConfig, PermissionConfigError> {
+    serde_json::from_str(content).map_err(|error| PermissionConfigError {
+        path: path.to_path_buf(),
+        message: format!("解析失败: {error}"),
+    })
+}
+
 // ─── 配置路径 ──────────────────────────────────────────────────
 
 /// 全局配置路径 ~/.wem/permissions.json
@@ -84,4 +114,15 @@ pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_config_is_an_error_not_empty_rules() {
+        let error = parse(Path::new(".wem/permissions.json"), "{").unwrap_err();
+        assert!(error.message.contains("解析失败"));
+    }
 }

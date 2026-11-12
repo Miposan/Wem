@@ -19,14 +19,15 @@ loop {
 
 所以真实的循环，要在两件事之间找平衡：**同时等好几个来源的事件**，以及**尽量少画**。下面看它是怎么做到的。
 
-## 三个来源的事件，汇到一句 wait 里
+## 四类事件，汇到一句 wait 里
 
-三种事件各有各的来路，最后都汇到主循环里的同一句 `select!`（意思是「哪个先到就先处理哪个」）：
+这些事件各有各的来路，最后都汇到主循环里的同一句 `select!`（意思是「哪个先到就先处理哪个」）：
 
 | 事件来源 | 怎么进来的 | 为什么这么安排 |
 |---|---|---|
 | 键盘 / 鼠标 / 窗口焦点 / 粘贴 / 窗口大小变化 | 用一个单独的线程去读，读到之后通过通道送进主循环 | crossterm 的读取是阻塞的；把它放到单独线程里「读」，主循环只负责「处理」，这样等待输入不会占住状态 |
 | daemon 推来的消息 | 广播通道（回复文字、子 agent 动态、执行单元名单） | 这些是后台异步到的，每一轮把它们取干净 |
+| 后台命令结果 | 命令总线把 RPC 结果送回独立通道 | UI 线程不等待网络；结果到达才改 App 并请求重绘 |
 | 定时器 | 快、慢两档 | 用来刷新动画，也定期醒过来看看有没有落下的活 |
 
 ```rust
@@ -36,6 +37,7 @@ tokio::select! {
     Some(mouse) = mouse_rx.recv() => { handle_mouse_event(&mut app, mouse); had_input = true; }
     Some(text) = paste_rx.recv()  => { app.handle_paste(&text); had_input = true; }
     Some(()) = focus_rx.recv()    => { /* 重新打开鼠标捕获 */ }
+    Some(result) = command_bus.result() => { app.apply_backend_result(result); }
     Some(()) = resize_rx.recv()   => { app.needs_redraw = true; }
     _ = fast_tick.tick(), if !idle => {}   // 画面在动时：每 80 毫秒一次
     _ = idle_tick.tick(), if idle  => {}   // 空闲时：每 500 毫秒一次
@@ -90,21 +92,41 @@ let should_draw = had_input          // ① 这一轮刚处理过输入
 
 另外，定时器从慢档切回快档时，不会把积压的定时器事件一次性补发出来（否则刚恢复画面就会连着猛画十几帧）。
 
-## 处理完事件之后：把攒着的活干完
+## 后台 RPC：命令/结果总线
 
-按键的处理代码里**不会直接去等网络返回**。因为一次网络往返就要花掉一帧的时间，动画就会卡一下。它们只留下一个「待办」标记，由主循环在画屏幕之前统一把这些待办干完：
+按键处理代码**不直接等待网络返回**。一次 RPC 最长可以有 30 秒的响应窗口；如果在主循环里 await，输入、窗口缩放和其他后台事件都会一起冻住。现在的分工是：
 
-```rust
-// run.rs（每一轮在画之前，节选）
-app.poll_agent_events();          // 把 daemon 推来的事件取干净
-app.poll_git_refresh();
-if app.agent.pending_outgoing.is_some() { app.send_pending_outgoing().await; }
-if app.agent.pending_approval.is_some() { app.send_pending_approval().await; }
-if app.picker.pending_resume.is_some()  { app.apply_pending_resume().await; }
-// …还有一批类似的「待办」
+1. 按键只修改 App 的表层状态，并把要做的事提交成 BackendCommand；
+2. CommandBus 在后台 actor 中执行 RPC；
+3. 结果通过独立通道回到主循环，apply_backend_result 回填 App 并设置 needs_redraw。
+
+```mermaid
+flowchart LR
+    input["键盘 / 鼠标 / 粘贴"] --> app["App 状态"]
+    app -->|"BackendCommand"| bus["CommandBus"]
+    bus -->|"同一 lane 保序"| lanes["会话 / 子对话 / 配置 / 观察"]
+    bus -->|"互不阻塞"| concurrent["并发 lane"]
+    lanes --> rpc["Daemon RPC"]
+    concurrent --> rpc
+    rpc -->|"CommandResult"| app
+    app -->|"需要时重绘"| screen["终端屏幕"]
 ```
 
-这叫做把「**想做**」和「**真的去做**」分开：按键的时候只记下「我想把这条消息发出去」，真正发送留到后面这一轮统一做。好处是按键的处理永远很快，不会把动画堵住。
+总线按 lane 调度：
+
+| lane | 内容 | 保证 |
+|---|---|---|
+| 会话有序 lane | 发消息、审批、问答、模型、清空、回退、压缩 | 同一会话按提交顺序执行 |
+| 主/子对话 lane | 主 agent 与各子 agent 的消息发送 | 同一目标内保序，不同目标可并发 |
+| 配置 lane | 配置保存、默认模型写入 | 写配置保序，避免后写被前写覆盖 |
+| 并发 lane | 会话列表、搜索、统计、权限、diff、中止、停止观察单元 | 慢请求互不排队 |
+| 观察 lane | roster、各任务输出 | 同类轮询 single-flight，慢请求期间不叠发 |
+
+每条请求带请求 id、会话代次和取消回合。single-flight 防止轮询或重复按键叠加；latest 让连续搜索 / 会话切换只有最后一次结果能回填。Ctrl+C / Esc 中断会提升取消回合，使尚未执行的发送、审批和问答命令失效；切换会话或返回启动页时，App 提升会话代次并清空未提交命令，因此旧会话晚到的响应会被静默丢弃。退出时会关闭总线并中止尚未完成的 RPC。
+
+会话、子 agent 和任务各自的 lane 在连续 30 秒没有新命令后退出，避免长期打开多个会话时后台任务和 sender 表只增不减。每个 lane worker 带独立代次，旧 worker 退出时不会误删刚重建的同名 lane。
+
+这套边界使 UI 主循环只做三件快事：消费事件、修改 App、发送不需要等待的命令。最长 30 秒的 RPC 只占用后台 lane，不再挡住一帧。
 
 ## 终端用完了得能恢复：一个收尾的看门人
 

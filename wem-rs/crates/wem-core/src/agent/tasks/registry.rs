@@ -89,6 +89,66 @@ impl TaskKind {
         *self == Self::sub_agent()
     }
 }
+
+/// 真正的执行失败原因。命令进程正常运行但以非零码退出仍属于
+/// `TaskStatus::Done { exit }`；这里只覆盖无法按“命令已完成”处理的情况。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskFailureReason {
+    /// 启动或等待命令进程失败，没能得到正常的进程退出结果。
+    CommandFailed { reason: String },
+    /// Agent 执行返回错误。
+    SubAgentFailed { reason: String },
+    /// 命令已经结束，但输出无法可靠持久化。
+    OutputPersistenceFailed { reason: String },
+    /// 旧 daemon 退出后从持久登记恢复：进程已随旧 daemon 消失。
+    DaemonInterrupted { reason: String },
+}
+
+impl TaskFailureReason {
+    pub fn command(reason: impl Into<String>) -> Self {
+        Self::CommandFailed {
+            reason: reason.into(),
+        }
+    }
+
+    pub fn output_persistence(reason: impl Into<String>) -> Self {
+        Self::OutputPersistenceFailed {
+            reason: reason.into(),
+        }
+    }
+
+    pub fn sub_agent(reason: impl Into<String>) -> Self {
+        Self::SubAgentFailed {
+            reason: reason.into(),
+        }
+    }
+
+    pub fn daemon_interrupted(reason: impl Into<String>) -> Self {
+        Self::DaemonInterrupted {
+            reason: reason.into(),
+        }
+    }
+
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::CommandFailed { reason }
+            | Self::SubAgentFailed { reason }
+            | Self::OutputPersistenceFailed { reason }
+            | Self::DaemonInterrupted { reason } => reason,
+        }
+    }
+
+    fn label(&self) -> String {
+        let kind = match self {
+            Self::CommandFailed { .. } => "command failed",
+            Self::SubAgentFailed { .. } => "sub agent failed",
+            Self::OutputPersistenceFailed { .. } => "output persistence failed",
+            Self::DaemonInterrupted { .. } => "daemon interrupted",
+        };
+        format!("failed ({kind}: {})", self.reason())
+    }
+}
+
 /// 实体状态
 #[derive(Debug, Clone)]
 pub enum TaskStatus {
@@ -100,7 +160,7 @@ pub enum TaskStatus {
     Done {
         exit: Option<i32>,
     },
-    Failed(String),
+    Failed(TaskFailureReason),
     Cancelled,
 }
 
@@ -111,7 +171,7 @@ impl TaskStatus {
             TaskStatus::Idle => "idle".to_string(),
             TaskStatus::Done { exit: Some(c) } => format!("done (exit {c})"),
             TaskStatus::Done { exit: None } => "done".to_string(),
-            TaskStatus::Failed(r) => format!("failed ({r})"),
+            TaskStatus::Failed(reason) => reason.label(),
             TaskStatus::Cancelled => "cancelled".to_string(),
         }
     }
@@ -294,8 +354,8 @@ fn replace_record(
 /// （子 agent 的出生与再次派活在会话域，直接操作）
 pub struct TaskRegistry {
     sessions: Arc<DashMap<String, Vec<Arc<TaskRecord>>>>,
-    notify_tx: mpsc::Sender<Notice>,
-    receiver: tokio::sync::Mutex<Option<mpsc::Receiver<Notice>>>,
+    notify_tx: mpsc::UnboundedSender<Notice>,
+    receiver: tokio::sync::Mutex<Option<mpsc::UnboundedReceiver<Notice>>>,
     /// 名册变化广播（载荷 session_id）：登记 / 落定 / 淘汰 / 销毁时发。
     /// 消费方（daemon）重算 roster 推给客户端——执行单元条的数据源。
     /// 只管「集合与状态变了」，不携带内容（消费方自己重算）
@@ -310,7 +370,7 @@ impl Default for TaskRegistry {
 
 impl TaskRegistry {
     pub fn new() -> Self {
-        let (tx, rx) = mpsc::channel(64);
+        let (tx, rx) = mpsc::unbounded_channel();
         let (change_tx, _) = broadcast::channel(64);
         Self {
             sessions: Arc::new(DashMap::new()),
@@ -331,7 +391,7 @@ impl TaskRegistry {
     }
 
     /// 一次性交出通知接收端（daemon 启动时 spawn 的注入监听循环拿走）
-    pub async fn take_receiver(&self) -> Option<mpsc::Receiver<Notice>> {
+    pub async fn take_receiver(&self) -> Option<mpsc::UnboundedReceiver<Notice>> {
         self.receiver.lock().await.take()
     }
 
@@ -445,9 +505,9 @@ impl TaskRegistry {
     }
 
     /// 发通知（注入监听循环消费 → 注入/唤醒所属会话）。
-    /// 通道满是丢弃——通知尽力而为，状态已在登记表，模型可 task_list 兜底
+    /// 完成通知必须保序到达；接收端已关闭时登记表仍保留最终状态。
     pub fn notify(&self, notice: Notice) {
-        let _ = self.notify_tx.try_send(notice);
+        let _ = self.notify_tx.send(notice);
     }
 
     /// 子 agent 再派活：非终态行回到 Running 并换说明（输出源不变）。
@@ -601,7 +661,11 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].id, "b"); // running 在前
 
-        assert!(reg.settle("s", "b", TaskStatus::Failed("boom".into())));
+        assert!(reg.settle(
+            "s",
+            "b",
+            TaskStatus::Failed(TaskFailureReason::command("boom"))
+        ));
         assert!(matches!(
             reg.find("s", "b").unwrap().status,
             TaskStatus::Failed(_)

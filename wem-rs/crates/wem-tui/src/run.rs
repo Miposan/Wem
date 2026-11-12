@@ -11,6 +11,7 @@ use crossterm::event::{
 };
 
 use crate::app::App;
+use crate::app::async_ops::CommandBus;
 use crate::ui;
 
 /// 事件线程轮询间隔（crossterm poll 的等待窗；事件到达即返回，非忙等）
@@ -59,6 +60,14 @@ pub async fn run(
     let _terminal_guard = TerminalGuard;
 
     let mut app = App::new(client, model, working_dir, true).await;
+    if !app.agent.session_id.is_empty() {
+        app.request_session_roster();
+    }
+    let mut command_bus = CommandBus::spawn_with_epochs(
+        app.agent.client.clone(),
+        app.session_generation_handle(),
+        app.cancel_epoch_handle(),
+    );
 
     let running = Arc::new(AtomicBool::new(true));
     let running_clone = running.clone();
@@ -126,6 +135,9 @@ pub async fn run(
     // 光标就"没了"
     while app.running {
         let mut had_input = false;
+        while let Some(result) = command_bus.try_result() {
+            app.apply_backend_result(result);
+        }
         loop {
             let mut drained = false;
             while let Ok(key) = key_rx.try_recv() {
@@ -153,6 +165,9 @@ pub async fn run(
                 break;
             }
         }
+        if !app.running || !dispatch_backend_commands(&mut app, &command_bus) {
+            break;
+        }
 
         // 按需帧调度（对标 Codex 的帧请求合并）：只有「画面在动」才需要
         // 节拍——spinner（条上运行单元 / 工具卡）与状态词点点（进行中的
@@ -174,6 +189,9 @@ pub async fn run(
                 let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
                 had_input = true;
             }
+            Some(result) = command_bus.result() => {
+                app.apply_backend_result(result);
+            }
             Some(()) = resize_rx.recv() => { app.needs_redraw = true; }
             _ = fast_tick.tick(), if !idle => {}
             _ = idle_tick.tick(), if idle => {}
@@ -181,121 +199,18 @@ pub async fn run(
 
         // ── Tick ──
         app.poll_agent_events();
-        app.consume_compact_result();
         if !app.running {
             break;
         }
         app.tick_frame = app.tick_frame.wrapping_add(1);
-        // git 状态：空闲时每 5 秒刷一次——git status 是子进程 + 仓库 IO，
-        // 干活中的交互潮里不抢（帧计数受双速 tick 影响，用时间戳限频）
-        if !app.landing
-            && idle
-            && app.git_rx.is_none()
-            && app
-                .git_refreshed_at
-                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5))
-        {
-            app.git_refreshed_at = Some(std::time::Instant::now());
-            app.spawn_git_refresh();
-        }
-        app.poll_git_refresh();
-        if app.agent.pending_outgoing.is_some() {
-            app.send_pending_outgoing().await;
-        }
-        if app.agent.pending_approval.is_some() {
-            app.send_pending_approval().await;
-        }
-        // 自动解决窗口到点（用户未答）：按下标 0 自动提交，再走下面统一发送
+        // 事件 / 输入推进出的命令在这里一次性交给后台总线。发送本身不做 I/O，
+        // 主循环不再等待任何 daemon RPC。
         app.maybe_auto_resolve_question();
-        // 已作答待发：判据是 ctx 自己的 submitted（答案与面板同一份数据）
-        if app
-            .agent
-            .pending_question
-            .as_ref()
-            .is_some_and(|q| q.submitted.is_some())
-        {
-            app.send_pending_question().await;
-        }
-        if app.landing_state.pending_resume.is_some() {
-            app.apply_pending_resume().await;
-        }
-        if app.picker.pending_rewind_picker {
-            app.picker.pending_rewind_picker = false;
-            app.open_rewind_picker().await;
-        }
-        if app.picker.pending_rewind.is_some() {
-            app.apply_pending_rewind().await;
-        }
-        if app.pending_search.is_some() {
-            app.apply_pending_search().await;
-        }
-        if app.landing_state.pending_destroy.is_some() {
-            app.destroy_pending_session().await;
-        }
-        if app.landing_state.pending_reload {
-            app.landing_state.pending_reload = false;
-            app.reload_session_list().await;
-        }
-        if app.agent.pending_model.is_some() {
-            app.apply_pending_model().await;
-        }
-        if app.agent.pending_default_model {
-            app.apply_pending_default_model().await;
-        }
-        if app.agent.pending_dequeue_all {
-            app.apply_pending_dequeue().await;
-        }
-        if app.pending_clear_session {
-            app.apply_pending_clear_session().await;
-        }
-        if app.landing_state.pending_new_session {
-            app.landing_state.pending_new_session = false;
-            app.create_new_session().await;
-        }
-        if app.config_form.pending_open {
-            app.config_form.pending_open = false;
-            app.open_config_form().await;
-        }
-        if app.config_form.pending_save {
-            app.config_form.pending_save = false;
-            app.save_config_form().await;
-        }
-        if app.config_form.pending_fetch {
-            app.config_form.pending_fetch = false;
-            app.fetch_provider_models().await;
-        }
-        if app.picker.pending_stats {
-            app.picker.pending_stats = false;
-            app.show_stats().await;
-        }
-        if app.picker.pending_permissions {
-            app.picker.pending_permissions = false;
-            app.show_permissions().await;
-        }
-        if app.picker.pending_compact {
-            app.picker.pending_compact = false;
-            app.do_compact();
-        }
-        if app.picker.pending_diff {
-            app.picker.pending_diff = false;
-            app.show_diff().await;
-        }
-        // 执行单元条与观察视图：初始拉取 / 存档 / 任务输出 / 终止
-        if app.units.pending_roster {
-            app.units.pending_roster = false;
-            app.fetch_initial_roster().await;
-        }
-        if let Some(id) = app.units.pending_archive.take() {
-            app.fetch_agent_archive(id).await;
-        }
-        if app.units.pending_task_fetch {
-            app.units.pending_task_fetch = false;
-            app.fetch_task_output().await;
-        }
-        if app.units.pending_stop.is_some() {
-            app.apply_pending_stop().await;
-        }
+        app.request_question_answer();
         app.maybe_refresh_task_view();
+        if !dispatch_backend_commands(&mut app, &command_bus) {
+            break;
+        }
 
         // ── 绘制 ──（有输入 / 有人标记了 needs_redraw / 画面在动必画）
         let should_draw = had_input || app.needs_redraw || animating;
@@ -366,11 +281,26 @@ pub async fn run(
         }
     }
 
+    command_bus.shutdown();
     running.store(false, Ordering::Relaxed);
     // 退出前落盘（会话 id + 命令统计 + 输入历史；Ctrl+R 历史跨启动可用）
     app.save_state();
     // 终端恢复由 TerminalGuard（drop 时）统一执行——正常退出与异常同一份
     Ok(())
+}
+
+/// 把 UI 线程刚产生的命令交给后台总线；发送是纯内存操作，不等待 RPC。
+fn dispatch_backend_commands(app: &mut App, command_bus: &CommandBus) -> bool {
+    for command in app.drain_backend_commands() {
+        if command_bus.send(command).is_err() {
+            app.main.chat.push_entry(crate::app::ChatEntry::Error {
+                text: "后台命令总线已停止".into(),
+            });
+            app.needs_redraw = true;
+            return false;
+        }
+    }
+    true
 }
 
 /// 鼠标事件分发（语义在 app::mouse_ops——模态归属、选区边界、命中判定

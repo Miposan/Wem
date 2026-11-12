@@ -35,7 +35,7 @@ impl FileReadTracker {
     pub fn touch(&self, session_id: &str, agent_id: &str, path: PathBuf, mtime: SystemTime) {
         self.files
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert((session_id.to_string(), agent_id.to_string(), path), mtime);
     }
 
@@ -50,7 +50,7 @@ impl FileReadTracker {
         path: &Path,
         current_mtime: SystemTime,
     ) -> Result<(), String> {
-        let files = self.files.lock().unwrap();
+        let files = self.files.lock().unwrap_or_else(|e| e.into_inner());
         match files.get(&(
             session_id.to_string(),
             agent_id.to_string(),
@@ -71,7 +71,7 @@ impl FileReadTracker {
 
     /// 清除指定 session 的所有追踪记录（session 结束时调用，防内存泄漏）。
     pub fn clear_session(&self, session_id: &str) {
-        let mut files = self.files.lock().unwrap();
+        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
         files.retain(|(sid, _, _), _| sid != session_id);
     }
 }

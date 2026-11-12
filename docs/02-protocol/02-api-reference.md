@@ -4,7 +4,9 @@
 
 **传输层是 WebSocket**，端点是 `ws://127.0.0.1:<port>/ws`；另外有一个 `GET /api/v1/health` 用来探活。两边说的话按 JSON-RPC 2.0 编解码。
 
-握手的时候，daemon 会校验两件事：这条连接是不是来自**回环地址**，以及 `Origin` 头合不合法。为什么要加这道校验？防的是「随便一个网页在后台偷偷连上你本地内核」这种事——服务跑在本机，不等于谁都能连。
+daemon 只监听**回环地址**，握手时再校验 `Origin`：没有 `Origin` 的本机 Node 客户端（TUI、VSCode 扩展宿主等）放行；带 `Origin` 的只允许结构化为本机回环 host 的 `http(s)`；`file://`、`null`、`vscode-webview://` 和其他来源一律拒绝。这道校验防的是「随便一个网页在后台偷偷连上你本地内核」——服务跑在本机，不等于谁都能连。
+
+Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daemon `/ws` 的 WebSocket 握手把 `Origin` 规范为 `http://127.0.0.1:6809`，同时禁止生产页跳转和新建外部窗口；daemon 仍只执行同一条回环 `http(s)` 规则，不为 `file://` 或 `null` 开口子。VSCode webview 不直连 daemon，它通过 `postMessage` 交给扩展宿主，后者用无 `Origin` 的本机 WebSocket 连接。
 
 ### 发来发去的消息只有三种形状
 
@@ -60,7 +62,7 @@
 
 ### 两条容易搞错的规矩
 
-**一、事件是广播出来的，筛选得客户端自己做。** 线协议上**没有「订阅某个会话」这一步**：daemon 把所有会话的事件推给每一条连接，客户端按事件里的 `session_id` 判断是不是自己正在看的那个会话，不是就丢掉。
+**一、可以声明当前观察的会话。** 协议提供 `session.watch` / `session.unwatch` 控制本连接收到的 `agent.event` 与 `session.roster`；未发送 watch 的客户端接收全部会话。`agent.error`、请求应答以及 `document.*` / `block.*` 广播不受这个过滤影响。
 
 **二、发出消息不等于拿到结果。** 见下面的 `session.send`——它只回一句「收到了」，真正的回复内容是通过 `agent.event` 通知一路推回来的。这是异步的：一次回复可能持续几秒到几分钟，中间会夹杂工具调用、审批请求等等。
 
@@ -187,6 +189,34 @@
 
 ---
 
+## 订阅当前会话 — `session.watch` / `session.unwatch`
+
+这两个方法只改变**当前 WebSocket 连接**的推送过滤器，不创建、读取或修改会话。每条连接只有一个观察目标，不持久化；断线重连后由客户端重新发送。
+
+### `session.watch` — 观察一个会话
+
+切换当前会话时调用。之后这条连接只收到该会话的 `agent.event` 和 `session.roster`。
+
+**请求参数**
+
+```json
+{ "session_id": "s1" }     // string，必填且非空
+```
+
+**返回体**：`{ "ok": true }`
+
+**错误**：`-32602`——缺少 `session_id` 或值为空。
+
+### `session.unwatch` — 停止接收会话推送
+
+回到会话列表、关闭会话视图或暂时不需要实时事件时调用。之后这条连接不再收到 `agent.event` 和 `session.roster`；请求应答与其他广播仍正常到达。
+
+**请求参数**：省略或 `{}` · **返回体**：`{ "ok": true }`
+
+连接刚建立时默认是「全部会话」模式，供尚未发送 watch 的客户端兼容；当前桌面端与 VSCode 客户端未启用订阅过滤。一个连接需要同时观察多个会话时，应为每个会话分别建立连接；当前协议不提供多会话订阅集合。
+
+---
+
 ## 会话内操作 — `session.*`
 
 这一组方法都是在某个会话里干活时用的：发消息、中止、回答审批（模型想动某些东西时先问你的那次询问）、回退快照（改动前的存档）、检索历史、管后台任务等等。它们都作用在某个会话上，所以**每个都要带 `session_id`**（下文的参数示例里不再重复解释）。
@@ -274,13 +304,18 @@
 
 ### `session.resolve_permission` — 回答权限审批
 
-agent 要执行敏感操作（跑命令、写文件）的时候会停下来等你批。这个方法把用户的选择发回去，agent 才继续。决策有四种：
+agent 要执行敏感操作（跑命令、写文件）的时候会停下来等你批。每次等待都会在
+`agent.event` 里发一条 `permission_required`，其中的 `approval_id` 全局唯一。
+这个方法把用户的选择发回去，agent 才继续；`approval_id` 必须原样回传，daemon
+据此精确找到主 agent 或对应子 agent 的挂起槽，不会按“第一个待审批”猜测。
+决策有四种：
 
 **请求参数**
 
 ```json
 {
   "session_id": "s1",
+  "approval_id": "6e4a2f9c8b7d4e10a3f15c2d9e8b7a61",
   "decision": { "action": "allow_once" }
   // decision 是下面四种之一：
   //   { "action": "allow_once" }                        这次允许
@@ -291,6 +326,8 @@ agent 要执行敏感操作（跑命令、写文件）的时候会停下来等�
 ```
 
 **返回体**：`{ "ok": true }`
+
+**错误**：`-32602`——缺少 `approval_id`，或该 id 不存在、已处理、不属于此会话。
 
 ### `session.resolve_question` — 回答提问
 
@@ -757,6 +794,7 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 { "type": "thinking_delta", "text": "…" }     // 思考增量（模型在「想」）
 { "type": "text_delta", "text": "…" }          // 正文增量（模型在「说」）——逐字推，界面拼接
 { "type": "tool_call_begin", "id": "…", "name": "file_read", … }   // 要调工具了
+{ "type": "permission_required", "approval_id": "…", "tool_name": "…", … } // 等审批；回执必须带同一 id
 { "type": "tool_call_end",   "id": "…", … }    // 工具调完了
 { "type": "phase_changed", "…" }               // 阶段变化（准备中 / 执行工具 / …）
 { "type": "usage", "input_tokens": 1200, "output_tokens": 300 }    // 本轮 token 用量

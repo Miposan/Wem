@@ -46,7 +46,12 @@ pub struct Request {
 
 impl Request {
     pub fn new(id: Id, method: &str, params: serde_json::Value) -> Self {
-        Self { jsonrpc: "2.0".into(), id, method: method.into(), params }
+        Self {
+            jsonrpc: "2.0".into(),
+            id,
+            method: method.into(),
+            params,
+        }
     }
 }
 
@@ -63,7 +68,12 @@ pub struct Response {
 
 impl Response {
     pub fn success(id: Id, result: serde_json::Value) -> Self {
-        Self { jsonrpc: "2.0".into(), id, result: Some(result), error: None }
+        Self {
+            jsonrpc: "2.0".into(),
+            id,
+            result: Some(result),
+            error: None,
+        }
     }
 
     pub fn error(id: Id, code: i64, message: String) -> Self {
@@ -92,7 +102,11 @@ pub struct Notification {
 
 impl Notification {
     pub fn new(method: &str, params: serde_json::Value) -> Self {
-        Self { jsonrpc: "2.0".into(), method: method.into(), params }
+        Self {
+            jsonrpc: "2.0".into(),
+            method: method.into(),
+            params,
+        }
     }
 }
 
@@ -108,7 +122,11 @@ pub struct NotificationRef<'a, T: serde::Serialize> {
 
 impl<'a, T: serde::Serialize> NotificationRef<'a, T> {
     pub fn new(method: &'a str, params: &'a T) -> Self {
-        Self { jsonrpc: "2.0", method, params }
+        Self {
+            jsonrpc: "2.0",
+            method,
+            params,
+        }
     }
 }
 
@@ -120,19 +138,34 @@ pub fn parse_frame(text: &str) -> Option<Frame> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
     v.get("jsonrpc").and_then(|j| j.as_str())?;
     let method = v.get("method").and_then(|m| m.as_str()).map(str::to_string);
-    let id = v.get("id").cloned().and_then(|i| serde_json::from_value::<Id>(i).ok());
+    let id = v
+        .get("id")
+        .cloned()
+        .and_then(|i| serde_json::from_value::<Id>(i).ok());
     match (id, method) {
         (Some(id), Some(method)) => {
             let params = v.get("params").cloned().unwrap_or(serde_json::Value::Null);
-            Some(Frame::Request(Request { jsonrpc: "2.0".into(), id, method, params }))
+            Some(Frame::Request(Request {
+                jsonrpc: "2.0".into(),
+                id,
+                method,
+                params,
+            }))
         }
         (None, Some(method)) => {
             let params = v.get("params").cloned().unwrap_or(serde_json::Value::Null);
-            Some(Frame::Notification(Notification { jsonrpc: "2.0".into(), method, params }))
+            Some(Frame::Notification(Notification {
+                jsonrpc: "2.0".into(),
+                method,
+                params,
+            }))
         }
         (Some(id), None) => {
             let result = v.get("result").cloned();
-            let error = v.get("error").cloned().and_then(|e| serde_json::from_value::<RpcError>(e).ok());
+            let error = v
+                .get("error")
+                .cloned()
+                .and_then(|e| serde_json::from_value::<RpcError>(e).ok());
             Some(Frame::Response(Response {
                 jsonrpc: "2.0".into(),
                 id,
@@ -159,18 +192,20 @@ mod tests {
 
     #[test]
     fn frame_roundtrip_all_shapes() {
-        let req = parse_frame(
-            r#"{"jsonrpc":"2.0","id":1,"method":"agent.model.list","params":null}"#,
-        )
-        .unwrap();
+        let req =
+            parse_frame(r#"{"jsonrpc":"2.0","id":1,"method":"agent.model.list","params":null}"#)
+                .unwrap();
         assert!(matches!(req, Frame::Request(ref r) if r.method == "agent.model.list"));
 
         let resp = parse_frame(r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#).unwrap();
         assert!(matches!(resp, Frame::Response(ref r) if r.result == Some(json!({"ok": true}))));
 
-        let err = parse_frame(r#"{"jsonrpc":"2.0","id":"a","error":{"code":-32001,"message":"nope"}}"#)
-            .unwrap();
-        assert!(matches!(err, Frame::Response(ref r) if r.error.as_ref().unwrap().code == NOT_FOUND));
+        let err =
+            parse_frame(r#"{"jsonrpc":"2.0","id":"a","error":{"code":-32001,"message":"nope"}}"#)
+                .unwrap();
+        assert!(
+            matches!(err, Frame::Response(ref r) if r.error.as_ref().unwrap().code == NOT_FOUND)
+        );
 
         let n = parse_frame(r#"{"jsonrpc":"2.0","method":"agent.event","params":{}}"#).unwrap();
         assert!(matches!(n, Frame::Notification(ref n) if n.method == "agent.event"));

@@ -1,4 +1,4 @@
-﻿//! Agentic Loop — 编排核心
+//! Agentic Loop — 编排核心
 //!
 //! 给定一输入，驱动 "输入信息->LLM 思考 → 工具调用 → 结果反馈 → 再思考-" 的循环，直至LLM主动结束循环。
 //!
@@ -202,7 +202,7 @@ impl AgentLoop {
             rt.config.clone()
         };
         let (model, provider, context_window) = {
-            let registry = self.registry.read().expect("registry lock poisoned");
+            let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
             let requested = if agent_config.model.is_empty() {
                 registry.default_model().to_string()
             } else {
@@ -363,7 +363,7 @@ impl AgentLoop {
             // + append 进管理器内存上下文（带来源）
             if let Some(msg) = initial_message {
                 // UserPromptSubmit hook：block = 拒收本轮；additionalContext = 附加上下文
-                let hooks = self.hooks.read().expect("hooks lock poisoned").clone();
+                let hooks = self.hooks.read().unwrap_or_else(|e| e.into_inner()).clone();
                 let msg = if hooks.has_hooks_for(crate::agent::hooks::HookEvent::UserPromptSubmit) {
                     let text = msg.text_content().unwrap_or_default().to_string();
                     let payload = serde_json::json!({
@@ -594,7 +594,7 @@ impl AgentLoop {
                 // Stop hook（「测试不过不许停」的闸门）：block = 强制继续。
                 // 防死循环：连续 3 次拒绝后第 4 次放行并广播（闸门有效但不锁死会话）
                 {
-                    let hooks = self.hooks.read().expect("hooks lock poisoned").clone();
+                    let hooks = self.hooks.read().unwrap_or_else(|e| e.into_inner()).clone();
                     if hooks.has_hooks_for(crate::agent::hooks::HookEvent::Stop) {
                         let cwd = {
                             let rt = self.runtime.lock().await;
@@ -662,7 +662,7 @@ impl AgentLoop {
             // 单条消息聚合上限（02 阶段五）：全部结果的字符数加总超 20 万时，
             // 从超出那一刻起的结果一律落盘 + 头 2KB 预览——单条上限四万，
             // 八个并发一起返回就是三十二万，一次塞进上下文
-            let results = Self::enforce_batch_budget(results, &session_id);
+            let results = Self::enforce_batch_budget(results, &session_id).await;
 
             // 统计：把结果按 id 配对回工具名，记录每个工具的调用/失败次数
             let tool_stats: Vec<(&str, bool)> = results
@@ -793,7 +793,7 @@ impl AgentLoop {
         // 反复 400（无限重试烧钱）。查不到回退会话当前模型
         let provider = match compact_model {
             Some(m) => {
-                let registry = self.registry.read().expect("registry lock poisoned");
+                let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
                 registry
                     .resolve_route(&m, agent_config)
                     .map(|(_, provider)| provider)
@@ -1102,7 +1102,7 @@ impl AgentLoop {
     const BATCH_RESULT_BUDGET: usize = 200_000;
     const BATCH_SPILL_PREVIEW: usize = 2_000;
 
-    fn enforce_batch_budget(
+    async fn enforce_batch_budget(
         mut results: Vec<ToolCallOutcome>,
         session_id: &str,
     ) -> Vec<ToolCallOutcome> {
@@ -1116,7 +1116,8 @@ impl AgentLoop {
                 session_id,
                 &o.result.content,
                 Self::BATCH_SPILL_PREVIEW,
-            );
+            )
+            .await;
         }
         results
     }
@@ -1168,7 +1169,7 @@ impl AgentLoop {
             return None;
         }
         let (model, provider) = {
-            let registry = self.registry.read().expect("registry lock poisoned");
+            let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
             registry
                 .resolve_route(&fb_model, &turn_model.agent_config)
                 .ok()?

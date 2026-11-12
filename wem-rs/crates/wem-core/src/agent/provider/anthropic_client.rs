@@ -388,7 +388,8 @@ impl Provider for AnthropicClient {
         messages: &[ContextMessage],
         tools: &[ToolDef],
     ) -> Result<GenerationEventStream, ProviderError> {
-        let vision = self.config.vision_models.contains(&self.config.model);
+        let selected_model = normalize_model(&self.config.model);
+        let vision = self.config.vision_models.contains(&selected_model);
 
         // 把内部 ToolDef 转为 Anthropic 工具 JSON 格式
         let sdk_tools: Vec<serde_json::Value> = tools
@@ -445,10 +446,10 @@ impl Provider for AnthropicClient {
         let parser = std::sync::Mutex::new(AnthropicStreamParser::new());
         let stream = resp.bytes_stream().eventsource().flat_map(move |result| {
             let events: Vec<Result<GenerationEvent, ProviderError>> = match result {
-                Ok(event) => match parser.lock() {
-                    Ok(mut p) => p.parse_event(&event.data),
-                    Err(_) => vec![Err(ProviderError::StreamParse("parser poisoned".into()))],
-                },
+                Ok(event) => parser
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .parse_event(&event.data),
                 Err(e) => vec![Err(super::network_error(e))],
             };
             futures::stream::iter(events)
@@ -557,25 +558,41 @@ fn is_404_shell_body(body: &str) -> bool {
 struct AnthropicStreamParser {
     /// content block index → tool_use id（content_block_start 学到）
     tool_ids: std::collections::HashMap<u32, String>,
+    input_tokens: u32,
+    output_tokens: u32,
+    done_emitted: bool,
 }
 
 impl AnthropicStreamParser {
     fn new() -> Self {
         Self {
             tool_ids: std::collections::HashMap::new(),
+            input_tokens: 0,
+            output_tokens: 0,
+            done_emitted: false,
         }
+    }
+
+    fn done_event(&mut self) -> Option<Result<GenerationEvent, ProviderError>> {
+        if self.done_emitted {
+            return None;
+        }
+        self.done_emitted = true;
+        Some(Ok(GenerationEvent::Done {
+            usage: TokenUsage {
+                input_tokens: self.input_tokens,
+                output_tokens: self.output_tokens,
+            },
+        }))
     }
 
     /// 解析一个 SSE data（Anthropic Messages 事件 JSON 或 "[DONE]"）→ GenerationEvent 列表
     fn parse_event(&mut self, data: &str) -> Vec<Result<GenerationEvent, ProviderError>> {
         let mut events = Vec::new();
         if data.trim() == "[DONE]" {
-            events.push(Ok(GenerationEvent::Done {
-                usage: TokenUsage {
-                    input_tokens: 0,
-                    output_tokens: 0,
-                },
-            }));
+            if let Some(done) = self.done_event() {
+                events.push(done);
+            }
             return events;
         }
         let json: Value = match serde_json::from_str(data) {
@@ -585,6 +602,14 @@ impl AnthropicStreamParser {
         let index = json["index"].as_u64().unwrap_or(0) as u32;
         let kind = json["type"].as_str().unwrap_or("");
         match kind {
+            "message_start" => {
+                if let Some(input) = json["message"]["usage"]["input_tokens"].as_u64() {
+                    self.input_tokens = input as u32;
+                }
+                if let Some(output) = json["message"]["usage"]["output_tokens"].as_u64() {
+                    self.output_tokens = output as u32;
+                }
+            }
             "content_block_start" => {
                 if json["content_block"]["type"].as_str() == Some("tool_use")
                     && let (Some(id), Some(name)) = (
@@ -619,10 +644,15 @@ impl AnthropicStreamParser {
                     }
                     Some("input_json_delta") => {
                         if let Some(partial) = delta["partial_json"].as_str() {
-                            events.push(Ok(GenerationEvent::ToolCallDelta {
-                                id: self.tool_ids.get(&index).cloned().unwrap_or_default(),
-                                args_json: partial.to_string(),
-                            }));
+                            match self.tool_ids.get(&index) {
+                                Some(id) => events.push(Ok(GenerationEvent::ToolCallDelta {
+                                    id: id.clone(),
+                                    args_json: partial.to_string(),
+                                })),
+                                None => events.push(Err(ProviderError::StreamParse(format!(
+                                    "input_json_delta arrived before tool_use block {index}"
+                                )))),
+                            }
                         }
                     }
                     Some("thinking_delta") => {
@@ -646,25 +676,25 @@ impl AnthropicStreamParser {
                 }
             }
             "content_block_stop" => {
-                let id = self.tool_ids.get(&index).cloned().unwrap_or_default();
-                events.push(Ok(GenerationEvent::ToolCallEnd { id }));
+                if let Some(id) = self.tool_ids.remove(&index) {
+                    events.push(Ok(GenerationEvent::ToolCallEnd { id }));
+                }
             }
             "message_delta" => {
-                let output = json["usage"]["output_tokens"].as_u64().unwrap_or(0) as u32;
-                events.push(Ok(GenerationEvent::Done {
-                    usage: TokenUsage {
-                        input_tokens: 0,
-                        output_tokens: output,
-                    },
-                }));
+                if let Some(input) = json["usage"]["input_tokens"].as_u64() {
+                    self.input_tokens = input as u32;
+                }
+                if let Some(output) = json["usage"]["output_tokens"].as_u64() {
+                    self.output_tokens = output as u32;
+                }
+                if let Some(done) = self.done_event() {
+                    events.push(done);
+                }
             }
             "message_stop" => {
-                events.push(Ok(GenerationEvent::Done {
-                    usage: TokenUsage {
-                        input_tokens: 0,
-                        output_tokens: 0,
-                    },
-                }));
+                if let Some(done) = self.done_event() {
+                    events.push(done);
+                }
             }
             "error" => {
                 let msg = json["error"]["message"]
@@ -751,6 +781,42 @@ mod tests {
             matches!(&start[0], Ok(GenerationEvent::ThinkingSignature { signature }) if signature == "sig-abc"),
             "{start:?}"
         );
+    }
+
+    #[test]
+    fn stream_usage_merges_start_and_delta_once() {
+        let mut p = AnthropicStreamParser::new();
+        assert!(p
+            .parse_event(
+                r#"{"type":"message_start","message":{"usage":{"input_tokens":100,"output_tokens":1}}}"#,
+            )
+            .is_empty());
+        let delta = p.parse_event(
+            r#"{"type":"message_delta","usage":{"output_tokens":20},"delta":{"stop_reason":"end_turn"}}"#,
+        );
+        assert!(matches!(
+            &delta[0],
+            Ok(GenerationEvent::Done { usage })
+                if usage.input_tokens == 100 && usage.output_tokens == 20
+        ));
+        assert!(p.parse_event(r#"{"type":"message_stop"}"#).is_empty());
+        assert!(p.parse_event("[DONE]").is_empty());
+    }
+
+    #[test]
+    fn content_block_stop_only_ends_tool_blocks() {
+        let mut p = AnthropicStreamParser::new();
+        let text_end = p.parse_event(r#"{"type":"content_block_stop","index":0}"#);
+        assert!(text_end.is_empty(), "文本块结束不能伪造成空 ID 的工具调用");
+
+        p.parse_event(
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_1","name":"file_read","input":{}}}"#,
+        );
+        let tool_end = p.parse_event(r#"{"type":"content_block_stop","index":1}"#);
+        assert!(matches!(
+            &tool_end[0],
+            Ok(GenerationEvent::ToolCallEnd { id }) if id == "call_1"
+        ));
     }
 
     /// 思考回传（对齐 Pi 的三种形态）：带签名原样带回；无签名默认转普通文本

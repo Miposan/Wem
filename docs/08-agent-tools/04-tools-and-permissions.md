@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart LR
-    permission_call["ToolFacts<br/>名称 / 路径 / 命令 / 来源提示"] --> forbid["合并风险结论"]
+    permission_call["ToolFacts + working_dir<br/>名称 / 绝对路径 / 命令 / 来源提示"] --> forbid["合并风险结论"]
     forbid --> deny["deny 规则"]
     deny --> allow["Session allow"]
     allow --> ask["ask 规则"]
@@ -68,6 +68,8 @@ App 状态只解释能力面，权限系统仍只认工具名、路径、命令�
 
 文件只提供 `deny` 和 `ask`。用户在审批框选择“以后都允许”或“以后都拒绝”时，产生的是 Session 级规则，只影响当前会话。
 
+配置文件不存在表示这一层没有规则；文件存在但读不出来或 JSON 解析失败时，`PermissionEngine` 保留错误并 fail-closed，拒绝所有工具调用。错误同时留在引擎的 `config_errors` 中，供启动日志和权限界面展示，不会静默降级成空规则。
+
 规则名有两种形式：
 
 ```text
@@ -83,9 +85,11 @@ shell_exec(git push:*)
 
 同一组规则按 `Session > Project > Global` 的优先级匹配。
 
+文件工具交给权限引擎的是按 `working_dir` 解析后的绝对路径。规则匹配时，相对规则会先解析到同一个 `working_dir` 下，再做词法规范化；绝对规则和绝对 tools 事实也落在同一路径空间。因此项目规则 `src/**` 能匹配工具事实 `/work/src/a.rs`，不依赖调用方碰巧传相对路径还是绝对路径。
+
 ## 三、一次权限判定
 
-`PermissionEngine::check` 接收：
+`PermissionEngine::check` 接收工具事实：
 
 ```rust
 pub struct ToolFacts<'a> {
@@ -98,19 +102,20 @@ pub struct ToolFacts<'a> {
 
 判定顺序固定：
 
-1. 动态命令识别或来源提示合并出的 `Forbid`：直接拒绝，任何 allow 规则都不能绕过；
-2. 命中 deny 规则：拒绝；
-3. 命中 Session allow：直接放行；
-4. 命中 ask 规则：询问；
-5. 任一目标路径命中危险路径：询问；
-6. 合并出的 `ToolVerdict::Confirm`：没有对应 Session allow 时询问；
-7. 其余调用放行。
+1. 权限配置有读取或解析错误：拒绝全部调用，避免损坏文件让 deny/ask 静默消失；
+2. 动态命令识别或来源提示合并出的 `Forbid`：直接拒绝，任何 allow 规则都不能绕过；
+3. 命中 deny 规则：拒绝；
+4. 命中 Session allow：直接放行；
+5. 命中 ask 规则：询问；
+6. 任一目标路径命中危险路径：询问；
+7. 合并出的 `ToolVerdict::Confirm`：没有对应 Session allow 时询问；
+8. 其余调用放行。
 
 危险命令识别由 `PermissionEngine` 在内部完成；MCP 工具的 `destructiveHint` 作为来源提示进入 `provider_verdict`。两者只收紧审批，不放宽任何规则。外部工具声明的 `readOnlyHint` 不会自动放行调用。
 
 Session allow 位于 ask 和危险路径之前。用户对某条具体命令或路径选择“以后都允许”后，同一会话再次命中该值时不再询问。它的作用范围由保存的 `RuleValue` 决定，精确命令或路径不会自动扩展成整个工具。
 
-多路径调用会逐条检查危险路径。规则匹配取第一条路径，危险路径检查和实际执行仍覆盖全部目标路径。
+多路径调用会逐条检查规则和危险路径。deny / ask 只要任一路径命中就收紧；Session allow 必须覆盖本次全部路径才可整体放行。审批里的“以后都允许”保存实际命中的那条路径，不会扩展成整个工具。
 
 ## 四、危险路径
 
@@ -168,7 +173,7 @@ id_ecdsa*
 
 | 形态 | 例子 |
 |---|---|
-| 递归强删 | `rm -rf build`、`Remove-Item -Recurse -Force dist` |
+| 递归强删 | `rm -rf build`、`rm -r -f build`、`rm --recursive --force build`、`Remove-Item -Recurse -Force dist`、`rd /s /q dist` |
 | 强推远端 | `git push --force`、`git push -f` |
 | 硬重置 | `git reset --hard` |
 | 清除未跟踪文件 | `git clean -fd` |
@@ -183,6 +188,8 @@ id_ecdsa*
 - 命令替换和脚本内部内容不解析；
 - 跨平台 shell 语法差异很大；
 - `rm -rf build` 和 `rm -rf /` 的共同前缀无法只靠字符串区分。
+
+递归删除按能力组合判断，而不是匹配整段命令字符串：Unix `rm` 必须同时出现递归与强制选项，短选项分离、合并、长选项混用都归一到同一语义；PowerShell `Remove-Item` 和 cmd.exe `del/erase/rd/rmdir` 同理。缺少其中一项（例如 `rm -r build` 或 `rd /s dist`）不按“递归强删”处理。
 
 真正的硬边界仍由 deny 规则、危险路径和后续 OS 沙箱承担。
 
@@ -281,8 +288,8 @@ stdout 可以是普通文本，也可以是 JSON：
 
 `UserPromptSubmit`：
 
-- `Block` 拒绝本轮输入；
-- `additionalContext` 拼在用户消息之前。
+- 当前实现只覆盖直接传入 `initial_message` 的内部执行入口；
+- 正常的 `Session::start_chat` / 排队投递路径尚未触发该 hook，因此配置后的阻止和附加上下文目前不生效。
 
 `Stop`：
 

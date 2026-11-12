@@ -20,28 +20,8 @@ impl ToolAppId {
         Self(format!("plugin:{}", id.into()))
     }
 
-    /// 运行时原生操作。它们必须以工具调用形式发给模型，但不属于工具 App
-    /// 目录，也不随 BuiltIn / MCP / Plugin 来源安装或卸载。
-    pub fn runtime(name: impl Into<String>) -> Self {
-        Self(format!("runtime:{}", name.into()))
-    }
-
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    /// 去掉来源前缀后的本地名：builtin:filesystem -> filesystem。
-    pub fn parse(value: &str) -> Option<Self> {
-        let (namespace, name) = value.split_once(':')?;
-        if matches!(namespace, "builtin" | "mcp" | "plugin" | "runtime") && !name.is_empty() {
-            Some(Self(value.to_string()))
-        } else {
-            None
-        }
-    }
-
-    pub fn is_runtime(&self) -> bool {
-        self.0.starts_with("runtime:")
     }
 
     pub fn local_name(&self) -> &str {

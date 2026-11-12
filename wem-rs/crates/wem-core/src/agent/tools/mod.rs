@@ -39,7 +39,7 @@ pub use context::{
 };
 pub use interface::{FsTool, ShellTool, Tool, parse_tool_args, schema_for};
 pub use provider::{ToolProvider, ToolProviderInfo};
-pub use registry::{ToolEntry, ToolHandler, ToolOrigin, ToolRegistry, ToolSource};
+pub use registry::{ToolEntry, ToolHandler, ToolOrigin, ToolRegistry};
 pub use result::{Outcome, ToolResult, plain_summary, spill_content};
 pub use spec::{ToolAppId, ToolAppStatus, ToolAppView, ToolOperationView, ToolSpec};
 pub use tool_surface::{AgentToolSet, ToolRole};

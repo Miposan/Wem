@@ -26,6 +26,7 @@ const RENDERER_URL = process.env['ELECTRON_RENDERER_URL']
 const BACKEND_HOST = '127.0.0.1'
 const BACKEND_PORT = 6809
 const BACKEND_ORIGIN = `http://${BACKEND_HOST}:${BACKEND_PORT}`
+const BACKEND_WS_URL = `ws://${BACKEND_HOST}:${BACKEND_PORT}/ws`
 // electron.vite.config 构建期注入的 git 版本（与 daemon 的 GIT_VERSION 同源）
 declare const __WEM_GIT_VERSION__: string
 
@@ -33,6 +34,33 @@ let mainWindow: BrowserWindow | null = null
 let backendProcess: ChildProcess | null = null
 /** 本次 Electron 是否自己拉起了 daemon（复用外部 daemon 时为 false，退出不 kill） */
 let spawnedBackend = false
+
+/**
+ * 生产窗口用 loadFile 加载，WebSocket 的浏览器 Origin 是本地文件来源
+ * （file://，Chromium 也可能表示为 null）；daemon 两者都不信任。这里只针对
+ * 本应用发往固定 daemon /ws 的握手，
+ * 把 Origin 规范成回环 HTTP 来源，仍由 daemon 执行同一套 Origin 校验。
+ */
+function configureRendererTransport(): void {
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    {
+      urls: [`ws://${BACKEND_HOST}:${BACKEND_PORT}/*`],
+      types: ['webSocket'],
+    },
+    (details, callback) => {
+      if (details.url !== BACKEND_WS_URL) {
+        callback({ requestHeaders: details.requestHeaders })
+        return
+      }
+      const requestHeaders = { ...details.requestHeaders }
+      for (const name of Object.keys(requestHeaders)) {
+        if (name.toLowerCase() === 'origin') delete requestHeaders[name]
+      }
+      requestHeaders.Origin = BACKEND_ORIGIN
+      callback({ requestHeaders })
+    },
+  )
+}
 
 // ─── 控制台输出编码（Windows 中文终端）──────────────────────
 
@@ -223,6 +251,11 @@ function createWindow(): void {
   mainWindow.on('closed', () => {
     mainWindow = null
   })
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  if (!RENDERER_URL) {
+    // 生产 renderer 始终是本地构建产物；禁止页面跳到远端后复用同一窗口。
+    mainWindow.webContents.on('will-navigate', (event) => event.preventDefault())
+  }
 
   if (RENDERER_URL) {
     mainWindow.loadURL(RENDERER_URL)
@@ -284,6 +317,7 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
     callback(permission === 'media')
   })
+  configureRendererTransport()
   // dev：先增量编译内核再拉 daemon（exe 永远跟随代码；打包版跳过）
   if (!app.isPackaged) await buildBackend()
   await ensureBackend()

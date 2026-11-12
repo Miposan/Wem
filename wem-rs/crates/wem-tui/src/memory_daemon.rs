@@ -33,7 +33,7 @@ impl MemoryDaemon {
 impl DaemonApi for MemoryDaemon {
     async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String> {
         let config = opts.map(Into::into).unwrap_or_default();
-        Ok(self.runtime.create_session(config))
+        self.runtime.create_session(config)
     }
 
     async fn start_chat(
@@ -74,10 +74,11 @@ impl DaemonApi for MemoryDaemon {
     async fn resolve_permission(
         &self,
         session_id: &str,
+        approval_id: &str,
         decision: &ApprovalDecision,
     ) -> Result<(), String> {
         self.runtime
-            .resolve_permission(session_id, decision.clone())
+            .resolve_permission(session_id, approval_id, decision.clone())
             .await
             .map_err(|e| format!("{e:?}"))
     }
@@ -96,6 +97,7 @@ impl DaemonApi for MemoryDaemon {
     async fn list_rewind_points(&self, session_id: &str) -> Result<Vec<RewindPoint>, String> {
         self.runtime
             .list_rewind_points(session_id)
+            .await
             .ok_or_else(|| "会话不存在".to_string())
     }
 
@@ -113,6 +115,7 @@ impl DaemonApi for MemoryDaemon {
     async fn search_history(&self, session_id: &str, query: &str) -> Result<Vec<String>, String> {
         self.runtime
             .search_history(session_id, query, 30)
+            .await
             .ok_or_else(|| "会话不存在".to_string())
     }
 
@@ -148,7 +151,7 @@ impl DaemonApi for MemoryDaemon {
     }
 
     async fn destroy_session(&self, session_id: &str) -> Result<(), String> {
-        self.runtime.destroy_session(session_id);
+        self.runtime.destroy_session(session_id).await;
         Ok(())
     }
 

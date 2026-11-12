@@ -11,7 +11,8 @@ use tokio::time::timeout;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
-type WsStream = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -21,10 +22,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("← 握手成功，HTTP {}\n", resp.status());
 
     // ── 同步 method ──
-    rpc(&mut socket, "documents.list",
-        r#"{"jsonrpc":"2.0","id":1,"method":"documents.list","params":{}}"#).await;
-    rpc(&mut socket, "unknown.method",
-        r#"{"jsonrpc":"2.0","id":2,"method":"unknown.method","params":{}}"#).await;
+    rpc(
+        &mut socket,
+        "documents.list",
+        r#"{"jsonrpc":"2.0","id":1,"method":"documents.list","params":{}}"#,
+    )
+    .await;
+    rpc(
+        &mut socket,
+        "unknown.method",
+        r#"{"jsonrpc":"2.0","id":2,"method":"unknown.method","params":{}}"#,
+    )
+    .await;
 
     // ── agent.chat 流式 ──
     println!("\n→ [agent.sessions.create] 建会话");
@@ -63,11 +72,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let ev = &v["params"];
                 let etype = ev.get("type").and_then(|t| t.as_str()).unwrap_or("");
                 if etype == "text_delta"
-                    && let Some(text) = ev.get("text").and_then(|t| t.as_str()) {
-                        agent_text.push_str(text);
-                    }
+                    && let Some(text) = ev.get("text").and_then(|t| t.as_str())
+                {
+                    agent_text.push_str(text);
+                }
                 if etype == "done" || etype == "error" {
-                    println!("← 收到终止事件 ({}): {}", etype, t.chars().take(100).collect::<String>());
+                    println!(
+                        "← 收到终止事件 ({}): {}",
+                        etype,
+                        t.chars().take(100).collect::<String>()
+                    );
                     break;
                 }
             }
@@ -87,6 +101,9 @@ async fn rpc(socket: &mut WsStream, label: &str, req: &str) {
     socket.send(Message::Text(req.into())).await.unwrap();
     if let Some(Ok(Message::Text(t))) = socket.next().await {
         let snippet: String = t.chars().take(140).collect();
-        println!("← [{label}] 响应: {snippet}{}\n", if t.len() > 140 { "..." } else { "" });
+        println!(
+            "← [{label}] 响应: {snippet}{}\n",
+            if t.len() > 140 { "..." } else { "" }
+        );
     }
 }

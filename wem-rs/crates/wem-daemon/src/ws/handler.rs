@@ -8,6 +8,7 @@
 //! sink（推送）+ stream（收请求），sink 用 Arc<Mutex> 共享给 agent.chat 推送 task。
 
 use std::sync::Arc;
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::extract::State;
@@ -33,6 +34,23 @@ use wem_protocol::jsonrpc::{Id, NotificationRef, Request, Response};
 /// pub：server.rs 需要创建 Arc<DashMap<usize, WsSink>> 传给 store 广播器。
 pub type WsSink = Arc<Mutex<SplitSink<WebSocket, Message>>>;
 
+#[derive(Clone)]
+enum SessionWatch {
+    All,
+    None,
+    Session(String),
+}
+
+impl SessionWatch {
+    fn matches(&self, session_id: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::None => false,
+            Self::Session(watched) => watched == session_id,
+        }
+    }
+}
+
 /// /ws 共享状态：agent runtime + knowledge 主存储（SQLite）+ 活跃连接注册表
 #[derive(Clone)]
 pub struct WsState {
@@ -52,39 +70,43 @@ pub struct WsState {
 // ─── socket 生命周期 ─────────────────────────────────────────────
 
 /// /ws 入口。daemon 只监听 127.0.0.1——回环绑定是访问边界；另校验 Origin：
-/// 浏览器发出的握手带 Origin（且可被网页伪造成任意值），只允许本机来源；
-/// 无 Origin 的（TUI / Electron 宿主 / VSCode 宿主等非浏览器客户端）放行。
+/// 浏览器发出的握手带自己的 Origin，页面脚本不能把它改成任意值，只允许本机来源；
+/// 无 Origin 的 TUI / VSCode 扩展宿主等本机 Node 客户端放行。Electron 生产页
+/// 由主进程把固定 /ws 的握手规范化成回环 HTTP 后再交给这里校验。
 /// 挡的是「本机恶意网页连回环端口借 agent 执行命令」——WebSocket 不受同源限制
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
     headers: axum::http::HeaderMap,
     State(state): State<WsState>,
 ) -> axum::response::Response {
-    if let Some(origin) = headers
-        .get(axum::http::header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        && !origin_allowed(origin)
-    {
-        tracing::warn!(%origin, "WS 握手被拒：非本机来源");
-        return axum::response::Response::builder()
-            .status(axum::http::StatusCode::FORBIDDEN)
-            .body(axum::body::Body::from("origin not allowed"))
-            .unwrap_or_else(|_| axum::response::Response::new(axum::body::Body::empty()));
+    if let Some(value) = headers.get(axum::http::header::ORIGIN) {
+        let origin = value.to_str().unwrap_or("<invalid>");
+        if value.to_str().is_err() || !origin_allowed(origin) {
+            tracing::warn!(%origin, "WS 握手被拒：非本机来源");
+            return axum::response::Response::builder()
+                .status(axum::http::StatusCode::FORBIDDEN)
+                .body(axum::body::Body::from("origin not allowed"))
+                .unwrap_or_else(|_| axum::response::Response::new(axum::body::Body::empty()));
+        }
     }
     ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
-/// 允许的浏览器来源：本机 http(s)（桌面端 dev / loadFile 的 file:// 与 ://localhost）、
-/// VSCode webview 的 vscode-webview://（将来 webview 直连时的白名单位）
+/// 允许的浏览器来源：仅结构化为回环 host 的 http(s)。
+/// Electron 生产页的 file:// 由主进程规范化；VSCode webview 不直连 daemon。
 fn origin_allowed(origin: &str) -> bool {
-    let o = origin.to_ascii_lowercase();
-    o == "file://"
-        || o.starts_with("file:///")
-        || o.starts_with("vscode-webview://")
-        || o.starts_with("http://localhost")
-        || o.starts_with("http://127.0.0.1")
-        || o.starts_with("https://localhost")
-        || o.starts_with("https://127.0.0.1")
+    let Ok(url) = url::Url::parse(origin) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(host)) => host.is_loopback(),
+        Some(url::Host::Ipv6(host)) => host.is_loopback(),
+        _ => false,
+    }
 }
 
 /// 消息循环：split 出 sink 和 stream，sink 共享给推送 task。
@@ -97,20 +119,23 @@ async fn handle_socket(socket: WebSocket, state: WsState) {
     state.connections.insert(conn_id, sink.clone());
 
     let closed = CancellationToken::new();
+    let watch = Arc::new(RwLock::new(SessionWatch::All));
     tokio::spawn(forward_agent_events(
         state.daemon.session_manager.subscribe_all_events(),
         sink.clone(),
+        watch.clone(),
         closed.clone(),
     ));
     tokio::spawn(forward_roster_changes(
         state.roster_tx.subscribe(),
         sink.clone(),
+        watch.clone(),
         closed.clone(),
     ));
 
     while let Some(msg) = stream.next().await {
         match msg {
-            Ok(Message::Text(t)) => handle_text(&t, &state, &sink).await,
+            Ok(Message::Text(t)) => handle_text(&t, &state, &sink, &watch).await,
             Ok(Message::Close(_)) | Err(_) => break,
             _ => continue,
         }
@@ -125,12 +150,20 @@ async fn handle_socket(socket: WebSocket, state: WsState) {
 async fn forward_agent_events(
     mut events: broadcast::Receiver<(String, Option<String>, AgentEvent)>,
     sink: WsSink,
+    watch: Arc<RwLock<SessionWatch>>,
     closed: CancellationToken,
 ) {
     loop {
         tokio::select! {
             received = events.recv() => match received {
                 Ok((session_id, agent_id, event)) => {
+                    let matches = watch
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .matches(&session_id);
+                    if !matches {
+                        continue;
+                    }
                     let n = AgentEventNotification { session_id, agent_id, event };
                     if notify(&sink, wem_protocol::rpc::notifications::AGENT_EVENT, &n).await.is_err() {
                         break;
@@ -150,12 +183,20 @@ async fn forward_agent_events(
 async fn forward_roster_changes(
     mut rosters: broadcast::Receiver<(String, wem_protocol::session::SessionRoster)>,
     sink: WsSink,
+    watch: Arc<RwLock<SessionWatch>>,
     closed: CancellationToken,
 ) {
     loop {
         tokio::select! {
             received = rosters.recv() => match received {
                 Ok((session_id, roster)) => {
+                    let matches = watch
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .matches(&session_id);
+                    if !matches {
+                        continue;
+                    }
                     let n = SessionRosterNotification { session_id, roster };
                     if notify(
                         &sink,
@@ -199,7 +240,12 @@ pub fn spawn_roster_fanout(
     });
 }
 
-async fn handle_text(text: &str, state: &WsState, sink: &WsSink) {
+async fn handle_text(
+    text: &str,
+    state: &WsState,
+    sink: &WsSink,
+    watch: &Arc<RwLock<SessionWatch>>,
+) {
     let req: Request = match serde_json::from_str(text) {
         Ok(r) => r,
         Err(e) => {
@@ -215,7 +261,30 @@ async fn handle_text(text: &str, state: &WsState, sink: &WsSink) {
             return;
         }
     };
-    let resp = dispatch(&req, state, sink).await;
+    let resp = if req.method == wem_protocol::rpc::methods::SESSION_WATCH {
+        match req
+            .params
+            .get("session_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        {
+            Some(session_id) => {
+                *watch.write().unwrap_or_else(|e| e.into_inner()) =
+                    SessionWatch::Session(session_id.to_string());
+                Response::success(req.id, json!({ "ok": true }))
+            }
+            None => Response::error(
+                req.id,
+                wem_protocol::jsonrpc::INVALID_PARAMS,
+                "session.watch 需要 session_id".to_string(),
+            ),
+        }
+    } else if req.method == wem_protocol::rpc::methods::SESSION_UNWATCH {
+        *watch.write().unwrap_or_else(|e| e.into_inner()) = SessionWatch::None;
+        Response::success(req.id, json!({ "ok": true }))
+    } else {
+        dispatch(&req, state, sink).await
+    };
     reply(sink, resp).await;
 }
 
@@ -436,14 +505,16 @@ mod tests {
         );
     }
 
-    /// Origin 三形态：本机来源放行（dev localhost / loadFile file:// /
-    /// webview 前缀），外部网页拒绝
+    /// Origin 只放行结构化解析后的回环 http(s) host。
     #[test]
     fn origin_gate() {
         assert!(origin_allowed("http://localhost:5173"));
         assert!(origin_allowed("http://127.0.0.1:8080"));
-        assert!(origin_allowed("file://"));
-        assert!(origin_allowed("vscode-webview://abc"));
+        assert!(origin_allowed("https://[::1]:6809"));
+        assert!(origin_allowed("http://127.0.0.2:6809"));
+        assert!(!origin_allowed("file://"));
+        assert!(!origin_allowed("vscode-webview://abc"));
+        assert!(!origin_allowed("https://localhost.evil.com"));
         assert!(!origin_allowed("https://evil.com"));
         assert!(!origin_allowed("http://192.168.1.10:6809"));
     }

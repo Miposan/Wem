@@ -68,9 +68,13 @@ pub struct WebSearchConfig {
     pub max_results: usize,
 }
 
-fn default_web_search_max_results() -> usize { 5 }
+fn default_web_search_max_results() -> usize {
+    5
+}
 
-fn default_idle_timeout_secs() -> u64 { 300 }
+fn default_idle_timeout_secs() -> u64 {
+    300
+}
 
 /// Agent 子系统配置（模型路由 + 工具 + hooks + MCP）——全局层。
 /// 两级配置模型：全局（本 struct，wem.json 的 agent 段）给默认值，
@@ -140,7 +144,11 @@ impl Default for DatabaseConfig {
     fn default() -> Self {
         // 固定放数据根：不管 daemon 从哪个目录被启动都读写同一个库
         // （否则 TUI 拉起的 daemon 和桌面端拉起的会各建各的库）
-        Self { path: crate::paths::default_db_path().to_string_lossy().into_owned() }
+        Self {
+            path: crate::paths::default_db_path()
+                .to_string_lossy()
+                .into_owned(),
+        }
     }
 }
 

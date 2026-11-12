@@ -1974,15 +1974,12 @@ let a = 1;
         );
     }
 
-    /// /compact 不得阻塞主循环：后台执行 + 结果回传 + 重复触发保护。
-    /// 新会话无消息 → daemon 报「消息太少」→ 展示 compact 失败原因
-    /// （回归：旧实现主循环同步 await LLM 摘要，画面冻结变白）。
+    /// /compact 走后台总线，不阻塞主循环；single-flight 阻止重复任务。
     #[tokio::test]
     async fn compact_runs_in_background_and_reports_result() {
         let mut app = test_app().await;
 
-        app.do_compact();
-        assert!(app.compact_result_rx.is_some(), "后台任务应挂起结果通道");
+        app.request_compact();
         assert!(
             app.main.chat.entries.iter().any(|e| matches!(
                 e,
@@ -1990,9 +1987,12 @@ let a = 1;
             )),
             "应入列压缩中提示"
         );
+        let command = app
+            .drain_backend_commands()
+            .pop()
+            .expect("应提交 compact 命令");
 
-        // 重复触发：不叠任务，提示已在后台
-        app.do_compact();
+        app.request_compact();
         assert!(
             app.main.chat.entries.iter().any(|e| matches!(
                 e,
@@ -2000,21 +2000,16 @@ let a = 1;
             )),
             "压缩进行中重复触发应提示"
         );
+        assert!(app.drain_backend_commands().is_empty());
 
-        // 轮询消费后台结果（新会话消息数 ≤ keep_tail → daemon 返回 Err）
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                app.consume_compact_result();
-                if app.compact_result_rx.is_none() {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("compact 后台结果应在 5s 内到达");
+        let mut bus = crate::app::async_ops::CommandBus::spawn(app.agent.client.clone());
+        bus.send(command).unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), bus.result())
+            .await
+            .expect("compact 后台结果应在 5s 内到达")
+            .expect("后台结果");
+        app.apply_backend_result(result);
 
-        assert!(app.compact_result_rx.is_none(), "结果消费后通道应清空");
         assert!(
             app.main.chat.entries.iter().any(|e| matches!(
                 e,

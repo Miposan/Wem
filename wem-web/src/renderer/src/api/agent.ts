@@ -189,8 +189,13 @@ export async function listPermissions(
 
 export async function resolvePermission(
   sessionId: string,
+  approvalId: string,
   decision: ApprovalDecision,
 ): Promise<void> {
-  await wsClient.rpc('session.resolve_permission', { session_id: sessionId, decision })
+  await wsClient.rpc('session.resolve_permission', {
+    session_id: sessionId,
+    approval_id: approvalId,
+    decision,
+  })
 }
 

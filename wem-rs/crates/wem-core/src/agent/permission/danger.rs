@@ -5,7 +5,7 @@
 //!   识别器眼里是同一条前缀，误报是必然的，误报的代价只能是多问一句
 //! - 不做 shell 解析：命令替换、变量展开、脚本文件里的命令不参与识别，
 //!   绕过面承认；最终拦住的是 deny 规则和危险路径两道防线
-//! - 统一规则：命令小写归一、按空白切 token、只做 token 级精确或前缀比较
+//! - 统一规则：命令小写归一、按空白切 token，再判断程序与能力选项组合
 //! - 每条形态带豁免键（allow_key）：用户点「以后都允许」时落的就是它
 
 /// 一条危险形态：判定函数 + 豁免键 + 自测样例
@@ -32,6 +32,33 @@ fn has_prefix(t: &[String], prefix: &str) -> bool {
     t.iter().any(|s| s.starts_with(prefix))
 }
 
+/// 程序名匹配（允许 Windows 的 .exe 后缀）
+fn has_program(t: &[String], program: &str) -> bool {
+    t.iter().any(|token| {
+        token == program
+            || token
+                .strip_suffix(".exe")
+                .is_some_and(|name| name == program)
+    })
+}
+
+/// 同时接受长选项和短选项族。短选项族覆盖分离写法与合并写法：
+/// -r -f、-rf、-fR、-rvf 都按能力解释，而不是枚举行字面量。
+fn has_flag(t: &[String], long: &str, short: char) -> bool {
+    t.iter().any(|token| {
+        token == long
+            || token
+                .strip_prefix('-')
+                .filter(|flags| !flags.is_empty() && !flags.starts_with('-'))
+                .is_some_and(|flags| flags.contains(short))
+    })
+}
+
+/// cmd.exe 风格斜杠选项（/s、/q）
+fn has_slash_flag(t: &[String], flag: &str) -> bool {
+    t.iter().any(|token| token == flag)
+}
+
 // ─── 七条形态 ──────────────────────────────────────────────
 
 pub const PATTERNS: &[DangerPattern] = &[
@@ -39,15 +66,37 @@ pub const PATTERNS: &[DangerPattern] = &[
         allow_key: "rm -rf:*",
         reason: "递归强删目录，删错路径不可恢复",
         matcher: |t, _| {
-            (has(t, "rm") && (has(t, "-rf") || has(t, "-fr")))
-                || (has(t, "remove-item") && has_prefix(t, "-r"))
+            let recursive = has_flag(t, "--recursive", 'r');
+            let force = has_flag(t, "--force", 'f');
+            let unix_rm = has_program(t, "rm") && recursive && force;
+            let powershell =
+                (has_program(t, "remove-item") || has_program(t, "ri")) && recursive && force;
+            let cmd_delete = (has_program(t, "del")
+                || has_program(t, "erase")
+                || has_program(t, "rd")
+                || has_program(t, "rmdir"))
+                && has_slash_flag(t, "/s")
+                && has_slash_flag(t, "/q");
+            unix_rm || powershell || cmd_delete
         },
         hits: &[
             "rm -rf build",
+            "rm -r -f build",
+            "rm -f -R build",
+            "rm --recursive --force build",
+            "rm -rfv build",
             "rm -fr /tmp/x",
             "Remove-Item -Recurse -Force dist",
+            "rd /s /q dist",
+            "del /s /q dist",
         ],
-        misses: &["rm file.txt", "rm -r", "remove-item single.txt"],
+        misses: &[
+            "rm file.txt",
+            "rm -r build",
+            "rm -f file.txt",
+            "remove-item single.txt",
+            "rd /s dist",
+        ],
     },
     DangerPattern {
         allow_key: "git push --force:*",

@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason, RuleUpdate};
 use wem_protocol::permission::{Behavior, PermissionRule, RuleSource, RuleValue};
 
-use super::config::{LoadedRule, PermissionConfig, global_config_path, project_config_path};
+use super::config::{
+    LoadedRule, PermissionConfig, PermissionConfigError, global_config_path, project_config_path,
+};
 use super::danger::confirm_for;
 use super::rule::{command_matches, path_matches};
 use super::safety::check_path_safety;
@@ -44,8 +46,9 @@ fn combined_verdict(call: &ToolFacts<'_>) -> Option<ToolVerdict> {
 /// 规则匹配器（持有本次调用的 path/command，供 RuleSet 匹配判断）
 struct RuleMatcher<'a> {
     tool_name: &'a str,
-    path: Option<&'a Path>,
+    paths: &'a [PathBuf],
     command: Option<&'a str>,
+    working_dir: &'a Path,
 }
 
 impl<'a> RuleMatcher<'a> {
@@ -57,10 +60,12 @@ impl<'a> RuleMatcher<'a> {
         match &rule.value.rule_content {
             None => true, // tool-wide 匹配所有
             Some(content) => {
-                if let Some(path) = self.path {
-                    path_matches(content, path)
-                } else if let Some(cmd) = self.command {
+                if let Some(cmd) = self.command {
                     command_matches(content, cmd)
+                } else if !self.paths.is_empty() {
+                    self.paths
+                        .iter()
+                        .any(|path| path_matches(content, path.as_path(), self.working_dir))
                 } else {
                     false
                 }
@@ -68,14 +73,16 @@ impl<'a> RuleMatcher<'a> {
         }
     }
 
-    /// 本次调用对应的具体规则值（「以后都允许」建议的载体）：
-    /// 命令优先（整条精确——用户确认的是这条命令，比前缀保守）、
-    /// 其次命中路径、最后 tool-wide（无路径无命令的工具）
-    fn suggested_value(&self) -> RuleValue {
+    /// 本次调用对应某条规则的具体值（「以后都允许」建议的载体）。
+    fn suggested_value(&self, rule: &PermissionRule) -> RuleValue {
         if let Some(cmd) = self.command {
             RuleValue::with_content(self.tool_name, cmd)
-        } else if let Some(path) = self.path {
-            RuleValue::with_content(self.tool_name, path.to_string_lossy())
+        } else if let Some(content) = &rule.value.rule_content {
+            self.paths
+                .iter()
+                .find(|path| path_matches(content, path.as_path(), self.working_dir))
+                .map(|path| RuleValue::with_content(self.tool_name, path.to_string_lossy()))
+                .unwrap_or_else(|| rule.value.clone())
         } else {
             RuleValue::tool(self.tool_name)
         }
@@ -136,6 +143,32 @@ impl RuleSet {
         self.group(behavior).iter().find(|r| m.matches(r))
     }
 
+    /// 本次调用的全部路径都被同一组 session allow 覆盖才返回规则。
+    /// 无路径调用（命令/普通工具）退化为普通单次匹配。
+    fn find_full_session_allow(&self, call: &RuleMatcher<'_>) -> Option<&PermissionRule> {
+        if call.paths.is_empty() {
+            return self
+                .group(Behavior::Allow)
+                .iter()
+                .find(|rule| rule.source == RuleSource::Session && call.matches(rule));
+        }
+        let mut covering = None;
+        for path in call.paths {
+            let one = RuleMatcher {
+                tool_name: call.tool_name,
+                paths: std::slice::from_ref(path),
+                command: call.command,
+                working_dir: call.working_dir,
+            };
+            let rule = self
+                .group(Behavior::Allow)
+                .iter()
+                .find(|rule| rule.source == RuleSource::Session && one.matches(rule))?;
+            covering.get_or_insert(rule);
+        }
+        covering
+    }
+
     /// 追加 Session 规则（最高优先级，插组首；去重）
     pub fn add_session(&mut self, value: RuleValue, behavior: Behavior) {
         let group = self.group_mut(behavior);
@@ -175,28 +208,59 @@ impl RuleSet {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PermissionEngine {
     rules: RuleSet,
+    /// 路径规则和工具事实共享的规范空间。工具给出的是按此目录解析后的
+    /// 绝对路径；相对规则必须在这里先转成同一空间再匹配。
+    working_dir: PathBuf,
+    /// 加载失败的配置。非空时引擎 fail-closed，拒绝所有工具调用。
+    #[serde(default)]
+    config_errors: Vec<PermissionConfigError>,
 }
 
 impl PermissionEngine {
     /// 从工作目录加载 Global + Project 配置构造
     pub fn new(working_dir: &Path) -> Self {
+        let mut config_errors = Vec::new();
         let global = global_config_path()
-            .map(|p| PermissionConfig::load(&p))
+            .map(|path| match PermissionConfig::load(&path) {
+                Ok(config) => config,
+                Err(error) => {
+                    tracing::error!(error = %error, "全局权限配置加载失败");
+                    config_errors.push(error);
+                    PermissionConfig::default()
+                }
+            })
             .unwrap_or_default();
-        let project = PermissionConfig::load(&project_config_path(working_dir));
+        let project = match PermissionConfig::load(&project_config_path(working_dir)) {
+            Ok(config) => config,
+            Err(error) => {
+                tracing::error!(error = %error, "项目权限配置加载失败");
+                config_errors.push(error);
+                PermissionConfig::default()
+            }
+        };
 
         let mut loaded = Vec::new();
         loaded.extend(global.to_rules(RuleSource::Global));
         loaded.extend(project.to_rules(RuleSource::Project));
 
-        Self {
-            rules: RuleSet::from_loaded(loaded),
-        }
+        Self::from_parts(RuleSet::from_loaded(loaded), working_dir, config_errors)
     }
 
     /// 用显式配置构造（测试 / 注入用）
     pub fn with_config(rules: RuleSet) -> Self {
-        Self { rules }
+        Self::from_parts(rules, Path::new("."), Vec::new())
+    }
+
+    fn from_parts(
+        rules: RuleSet,
+        working_dir: &Path,
+        config_errors: Vec<PermissionConfigError>,
+    ) -> Self {
+        Self {
+            rules,
+            working_dir: working_dir.to_path_buf(),
+            config_errors,
+        }
     }
 
     /// 规则快照（/permissions 展示用；deny 组在前）
@@ -204,16 +268,35 @@ impl PermissionEngine {
         self.rules.list()
     }
 
+    /// 权限配置读取/解析错误。调用方应展示给用户；非空时 check 会拒绝。
+    pub fn config_errors(&self) -> &[PermissionConfigError] {
+        &self.config_errors
+    }
+
     /// 核心决策入口。链序见模块注释；每一步只能收紧，没有「放行并跳过」。
     pub fn check(&mut self, call: &ToolFacts<'_>) -> Decision {
         let matcher = RuleMatcher {
             tool_name: call.name,
-            // 多路径时规则匹配用第一条（规则匹配关心的是「哪个工具碰哪个东西」；
-            // 安全检查下方对每条路径逐一过）
-            path: call.paths.first().map(PathBuf::as_path),
+            paths: call.paths,
             command: call.command,
+            working_dir: &self.working_dir,
         };
         let verdict = combined_verdict(call);
+
+        // 配置损坏时无法证明 deny/ask 名单完整，必须拒绝全部工具调用。
+        // 错误留在引擎里供 /permissions 或启动日志展示，不静默降级为空规则。
+        if !self.config_errors.is_empty() {
+            let detail = self
+                .config_errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Decision::Deny {
+                message: format!("权限配置加载失败，已拒绝全部工具调用：{detail}"),
+                reason: DecisionReason::Default,
+            };
+        }
 
         // 1. 工具 Forbid：硬阻断，任何规则豁免不了
         if let Some(ToolVerdict::Forbid { reason }) = &verdict {
@@ -234,11 +317,7 @@ impl PermissionEngine {
         // 3. session allow 豁免：allow 压在 ask 与危险路径
         // 之前——只认 Session 层（Global/Project 的 allow 加载时已丢弃：bypass
         // 下无意义）。用户对某命令/某路径「以后都允许」一次，本会话不再打扰
-        if let Some(rule) = self
-            .rules
-            .find_match(&matcher, Behavior::Allow)
-            .filter(|r| r.source == RuleSource::Session)
-        {
+        if let Some(rule) = self.rules.find_full_session_allow(&matcher) {
             return Decision::Allow {
                 reason: DecisionReason::Rule { rule: rule.clone() },
             };
@@ -251,7 +330,7 @@ impl PermissionEngine {
                 reason: DecisionReason::Rule { rule: rule.clone() },
                 suggestions: vec![RuleUpdate::AddRules {
                     destination: RuleSource::Session,
-                    rules: vec![matcher.suggested_value()],
+                    rules: vec![matcher.suggested_value(rule)],
                     behavior: Behavior::Allow,
                 }],
             };
@@ -452,6 +531,67 @@ mod tests {
         assert!(matches!(
             eng.check(&call_bash("anything", v)),
             Decision::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn config_error_fails_closed_and_is_exposed() {
+        let error = PermissionConfigError {
+            path: PathBuf::from(".wem/permissions.json"),
+            message: "解析失败".into(),
+        };
+        let mut engine =
+            PermissionEngine::from_parts(RuleSet::default(), Path::new("."), vec![error.clone()]);
+        assert_eq!(engine.config_errors(), std::slice::from_ref(&error));
+        assert!(matches!(
+            engine.check(&call_bash("cargo build", None)),
+            Decision::Deny { message, .. } if message.contains("权限配置加载失败")
+        ));
+    }
+
+    #[test]
+    fn multi_path_rules_require_all_paths_for_allow() {
+        let p1 = PathBuf::from("src/one.rs");
+        let p2 = PathBuf::from("src/two.rs");
+        let paths = vec![p1.clone(), p2.clone()];
+
+        let mut rules = RuleSet::default();
+        rules.add_session(
+            RuleValue::with_content("file_read", p2.to_string_lossy()),
+            Behavior::Deny,
+        );
+        let mut engine = PermissionEngine::with_config(rules);
+        assert!(matches!(
+            engine.check(&call_read(&paths)),
+            Decision::Deny { .. }
+        ));
+
+        let mut rules = RuleSet::default();
+        rules.add_session(
+            RuleValue::with_content("file_read", p1.to_string_lossy()),
+            Behavior::Allow,
+        );
+        rules.add_session(
+            RuleValue::with_content("file_read", p2.to_string_lossy()),
+            Behavior::Ask,
+        );
+        let mut engine = PermissionEngine::with_config(rules);
+        assert!(matches!(
+            engine.check(&call_read(&paths)),
+            Decision::Ask { .. }
+        ));
+
+        let mut rules = RuleSet::default();
+        for path in [&p1, &p2] {
+            rules.add_session(
+                RuleValue::with_content("file_read", path.to_string_lossy()),
+                Behavior::Allow,
+            );
+        }
+        let mut engine = PermissionEngine::with_config(rules);
+        assert!(matches!(
+            engine.check(&call_read(&paths)),
+            Decision::Allow { .. }
         ));
     }
 

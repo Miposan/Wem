@@ -8,6 +8,7 @@
 use rusqlite::params;
 
 use crate::repo::Db;
+use wem_protocol::message::Message;
 use wem_protocol::session::AgentConfig;
 
 /// 登记行（读出形态）
@@ -62,6 +63,59 @@ pub fn insert_running(
     )
     .map_err(|e| format!("子 agent 登记失败: {e}"))?;
     Ok(())
+}
+
+pub struct SubAgentStart<'a> {
+    pub id: &'a str,
+    pub origin_session: &'a str,
+    pub name: &'a str,
+    pub summary: &'a str,
+    pub config: &'a AgentConfig,
+    pub initial_messages: &'a [Message],
+    pub started_at: &'a str,
+}
+
+/// 原子地登记子 agent 并写入它的初始对话。调用方在事务成功后才把实体
+/// 放入内存成员表，因此失败不会留下只有登记行或只有日志的半出生状态。
+pub fn start_sub_agent(db: &Db, start: SubAgentStart<'_>) -> Result<(), String> {
+    let conn = crate::repo::init::lock_db(db);
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| format!("子 agent 出生事务开启失败: {error}"))?;
+    let config = serde_json::to_string(start.config).map_err(|error| error.to_string())?;
+    let parent = format!("main-{}", start.origin_session);
+    tx.execute(
+        "INSERT INTO agents (
+             id, origin_session, parent, kind, name, summary, status,
+             config, started_at, updated_at
+         ) VALUES (?1, ?2, ?3, 'sub', ?4, ?5, 'running', ?6, ?7, ?7)
+         ON CONFLICT(id) DO UPDATE SET
+             status = excluded.status,
+             config = excluded.config,
+             updated_at = excluded.updated_at",
+        params![
+            start.id,
+            start.origin_session,
+            parent,
+            start.name,
+            start.summary,
+            config,
+            start.started_at
+        ],
+    )
+    .map_err(|error| format!("子 agent 登记失败: {error}"))?;
+    for message in start.initial_messages {
+        crate::repo::session_repo::append_in_transaction(
+            &tx,
+            start.id,
+            None,
+            &crate::agent::sessions::events::HistoryEvent::message(message.clone()),
+            start.started_at,
+        )
+        .map_err(|error| format!("子 agent 初始对话写入失败: {error}"))?;
+    }
+    tx.commit()
+        .map_err(|error| format!("子 agent 出生事务提交失败: {error}"))
 }
 
 pub fn insert_main(
@@ -130,14 +184,27 @@ pub fn exists_conn(conn: &rusqlite::Connection, id: &str) -> bool {
 /// 更新运行态（idle / hibernated / running 等；池语义下状态是持续的，非终态）。
 /// outcome_summary 记最近一轮的结果尾部
 pub fn update_status(db: &Db, id: &str, status: &str, outcome_summary: &str) {
+    if let Err(error) = update_status_checked(db, id, status, outcome_summary) {
+        tracing::warn!("子 agent 状态更新失败: {error}");
+    }
+}
+
+/// 与 update_status 相同的单行状态迁移，但把错误交回事务调用方。
+/// 启动/投递回滚需要知道持久状态是否真的退回。
+pub fn update_status_checked(
+    db: &Db,
+    id: &str,
+    status: &str,
+    outcome_summary: &str,
+) -> Result<(), String> {
     let conn = crate::repo::init::lock_db(db);
     let sql = "UPDATE agents SET status = ?2, outcome_summary = ?3, updated_at = ?4 WHERE id = ?1";
-    if let Err(e) = conn.execute(
+    conn.execute(
         sql,
         params![id, status, outcome_summary, crate::util::now_iso()],
-    ) {
-        tracing::warn!("子 agent 状态更新失败: {e}");
-    }
+    )
+    .map(|_| ())
+    .map_err(|e| format!("子 agent 状态更新失败: {e}"))
 }
 
 /// 释放子 Agent：只更新当前状态，不写对话日志。日志保留为归档。
@@ -164,20 +231,19 @@ pub fn release_agent(db: &Db, id: &str, summary: &str) -> Result<(), String> {
 }
 
 /// 按会话查登记行（agent_log / list_agents / roster 用），启动时间倒序
-pub fn list_by_session(db: &Db, session_id: &str) -> Vec<AgentRow> {
+pub fn list_by_session(db: &Db, session_id: &str) -> Result<Vec<AgentRow>, String> {
     let conn = crate::repo::init::lock_db(db);
-    let mut stmt = match conn.prepare(
-        "SELECT id, origin_session, parent, kind, name, summary, status, outcome_summary, started_at, settled_at
-         FROM agents WHERE origin_session = ?1 ORDER BY started_at DESC",
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!("子 agent 查询失败: {e}");
-            return Vec::new();
-        }
-    };
-    let rows = stmt.query_map(params![session_id], map_agent_row);
-    rows.map(|r| r.flatten().collect()).unwrap_or_default()
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, origin_session, parent, kind, name, summary, status, outcome_summary, started_at, settled_at
+             FROM agents WHERE origin_session = ?1 ORDER BY started_at DESC",
+        )
+        .map_err(|error| format!("子 agent 查询失败: {error}"))?;
+    let rows = stmt
+        .query_map(params![session_id], map_agent_row)
+        .map_err(|error| format!("子 agent 查询失败: {error}"))?;
+    rows.map(|row| row.map_err(|error| format!("子 agent 行读取失败: {error}")))
+        .collect()
 }
 
 /// 按 id 查单行（task_terminate 校验归属用）
@@ -260,13 +326,13 @@ mod tests {
 
         update_status(&db, "a1", "idle", "找到了 3 个候选库");
 
-        let rows = list_by_session(&db, "s1");
+        let rows = list_by_session(&db, "s1").unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "a2", "启动时间倒序");
         assert_eq!(rows[1].status, "idle");
         assert_eq!(rows[1].summary, "调研依赖");
         assert_eq!(rows[1].name, "依赖调研");
-        assert_eq!(list_by_session(&db, "s2").len(), 1);
+        assert_eq!(list_by_session(&db, "s2").unwrap().len(), 1);
 
         let one = get(&db, "a3").unwrap();
         assert_eq!(one.origin_session, "s2");
@@ -282,7 +348,7 @@ mod tests {
         update_status(&db, "a2", "idle", "ok");
 
         assert_eq!(recover_interrupted(&db), 1);
-        let rows = list_by_session(&db, "s1");
+        let rows = list_by_session(&db, "s1").unwrap();
         assert_eq!(
             rows.iter().find(|r| r.id == "a1").unwrap().status,
             "interrupted"

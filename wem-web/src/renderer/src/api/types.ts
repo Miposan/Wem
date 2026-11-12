@@ -26,6 +26,7 @@ export type AgentEvent =
   | { type: 'tool_call_end'; id: string; result_summary: string }
   | {
       type: 'permission_required'
+      approval_id: string
       tool_name: string
       args: unknown
       message: string

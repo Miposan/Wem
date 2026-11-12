@@ -111,12 +111,12 @@ pub fn plain_summary(result: &ToolResult) -> String {
 // ─── 超大输出落盘（02 阶段五：会话数据目录）────────────────
 
 /// 本会话的落盘目录：data_root/sessions/<session_id>/tools/
-fn spill_dir(session_id: &str) -> std::path::PathBuf {
+async fn spill_dir(session_id: &str) -> std::path::PathBuf {
     let dir = wem_protocol::paths::data_root()
         .join("sessions")
         .join(session_id)
         .join("tools");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = tokio::fs::create_dir_all(&dir).await;
     dir
 }
 
@@ -124,38 +124,41 @@ fn spill_dir(session_id: &str) -> std::path::PathBuf {
 const MAX_SPILL_FILES: usize = 100;
 
 /// 淘汰旧落盘文件（mtime 最旧的先走）。文件名是 uuid，无法从名字排序。
-fn prune_spill_files(dir: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+async fn prune_spill_files(dir: &std::path::Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
         return;
     };
-    let mut files: Vec<(std::path::PathBuf, std::time::SystemTime)> = entries
-        .flatten()
-        .filter_map(|e| {
-            let meta = e.metadata().ok()?;
-            if !meta.is_file() {
-                return None;
-            }
-            Some((e.path(), meta.modified().ok()?))
-        })
-        .collect();
+    let mut files: Vec<(std::path::PathBuf, std::time::SystemTime)> = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let Ok(meta) = entry.metadata().await else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        files.push((entry.path(), modified));
+    }
     if files.len() <= MAX_SPILL_FILES {
         return;
     }
     files.sort_by_key(|(_, t)| *t);
     let excess = files.len() - MAX_SPILL_FILES;
     for (path, _) in files.into_iter().take(excess) {
-        let _ = std::fs::remove_file(path);
+        let _ = tokio::fs::remove_file(path).await;
     }
 }
 
 /// 超大输出落盘到会话数据目录，返回正文（预览 + 原始大小 + 文件路径）。
 /// 落盘失败退化为只截断（02：落盘失败绝不让一次成功的调用变成错误）。
-pub fn spill_content(session_id: &str, content: &str, keep_chars: usize) -> String {
-    let dir = spill_dir(session_id);
+pub async fn spill_content(session_id: &str, content: &str, keep_chars: usize) -> String {
+    let dir = spill_dir(session_id).await;
     let path = dir.join(format!("{}.txt", uuid::Uuid::new_v4()));
     let total = content.len();
-    let saved = std::fs::write(&path, content).is_ok();
-    prune_spill_files(&dir);
+    let saved = tokio::fs::write(&path, content).await.is_ok();
+    prune_spill_files(&dir).await;
     let cut = content.floor_char_boundary(keep_chars);
     if saved {
         format!(

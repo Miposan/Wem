@@ -21,11 +21,17 @@ pub struct RuleValue {
 
 impl RuleValue {
     pub fn tool(name: impl Into<String>) -> Self {
-        Self { tool_name: name.into(), rule_content: None }
+        Self {
+            tool_name: name.into(),
+            rule_content: None,
+        }
     }
 
     pub fn with_content(name: impl Into<String>, content: impl Into<String>) -> Self {
-        Self { tool_name: name.into(), rule_content: Some(content.into()) }
+        Self {
+            tool_name: name.into(),
+            rule_content: Some(content.into()),
+        }
     }
 }
 
@@ -60,8 +66,12 @@ pub struct PermissionRule {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DecisionReason {
-    Rule { rule: PermissionRule },
-    SafetyCheck { reason: String },
+    Rule {
+        rule: PermissionRule,
+    },
+    SafetyCheck {
+        reason: String,
+    },
     /// 无规则命中时的链尾放行（缺省放行模型——规则表达一切，无模式开关）
     Default,
 }
@@ -70,14 +80,19 @@ pub enum DecisionReason {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "behavior", rename_all = "snake_case")]
 pub enum Decision {
-    Allow { reason: DecisionReason },
+    Allow {
+        reason: DecisionReason,
+    },
     Ask {
         message: String,
         reason: DecisionReason,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         suggestions: Vec<RuleUpdate>,
     },
-    Deny { message: String, reason: DecisionReason },
+    Deny {
+        message: String,
+        reason: DecisionReason,
+    },
 }
 
 impl Decision {

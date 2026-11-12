@@ -59,6 +59,7 @@ pub trait DaemonApi: Send + Sync {
     async fn resolve_permission(
         &self,
         session_id: &str,
+        approval_id: &str,
         decision: &ApprovalDecision,
     ) -> Result<(), String>;
 

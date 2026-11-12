@@ -380,7 +380,3 @@ send(message, target, wakeup)
 ## 附：本调查未详细展开的参照
 
 除这三家外，调查还看过 badlogic 的 Pi（agent-loop.ts 只有 796 行，循环本身无状态，通过回调接收输入，「循环不拥有队列」这个观点出自它）和 Nous 的 hermes-agent（有预算控制、按错误类型切换服务商，但代码结构是反面教材）。它们的具体设计已经吸收到上面各节相关的讨论里；需要完整了解的话，参考 ../pi-agent.md 或查看本文历史版本。
-
----
-
-**下一篇** [05-agent-runtime/01-architecture.md](../05-agent-runtime/01-architecture.md)——我们自己的循环：有哪些类型、一轮对话从头到尾经过哪些步骤、在上述四个问题上各自怎么选。

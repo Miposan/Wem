@@ -53,12 +53,15 @@ pub struct AssembledContext {
 /// boundary 写日志才是持久事实，这里只管「跑没跑、有没有就绪结果」）
 #[derive(Default)]
 pub(crate) struct CompactState {
-    /// 后台摘要任务进行中（触发去重：进行中不再起第二个）
-    in_flight: bool,
+    /// 压缩代际。新任务、清空、回退、模型/策略切换都会推进它；
+    /// 迟到的旧任务即使成功，也不能写入新代际的待应用槽。
+    generation: u64,
+    /// 后台摘要任务进行中的任务 ID（触发去重：进行中不再起第二个）。
+    in_flight: Option<u64>,
     /// 待应用：摘要完成，等下一个 assemble 开头（step 边界）消费。
     /// 摘要结果不能在完成时刻直接写日志——配对不变量要求 boundary 只落在
     /// tool_use↔tool_result 配对完整边界，step 开始处天然安全
-    pending: Option<CompactOutcome>,
+    pending: Option<PendingCompact>,
     /// 连续压不动计数：应用压缩后用量仍超 soft 线则 +1，低于则清零；
     /// 达到 compact_max_retries 后不再自动触发（警告已发，需换大窗口模型）
     no_progress: usize,
@@ -66,9 +69,19 @@ pub(crate) struct CompactState {
     stalled: bool,
 }
 
+/// 已生成、待 step 边界应用的压缩结果。任务 ID 与结果绑定，
+/// 消费时再与当前代际核对，避免旧任务覆盖清空/回退后的状态。
+struct PendingCompact {
+    job_id: u64,
+    outcome: CompactOutcome,
+}
+
 /// 上下文管理器，由 AgentRuntime 持有。ContextWindow 是事件日志重放出的
 /// 当前工作视图；环境更新等只影响本次请求的内容在组装时现场合成。
 pub struct ContextManager {
+    /// 全局默认策略。会话移除 override 后必须回到这份基线。
+    default_policy: ContextPolicy,
+    /// 当前生效策略（会话 override 或全局默认）。
     policy: ContextPolicy,
     max_context_tokens: u32,
     usage_state: UsageState,
@@ -83,6 +96,8 @@ pub struct ContextManager {
     /// 项目说明书（AGENTS.md 系列）缓存：会话首个 step 加载一次，
     /// 之后组装热路径不再做文件 IO（说明书在会话期视作稳定）
     project_doc: Option<String>,
+    /// 最近一次组装看到的模型名。模型切换会废弃旧摘要任务。
+    turn_model: Option<String>,
 }
 
 /// 环境快照比对结果（ContextManager::observe_environment 的返回值）
@@ -104,6 +119,7 @@ impl ContextManager {
 
     pub fn with_max(policy: ContextPolicy, max_context_tokens: u32) -> Self {
         Self {
+            default_policy: policy.clone(),
             policy,
             max_context_tokens,
             usage_state: UsageState::default(),
@@ -112,6 +128,7 @@ impl ContextManager {
             last_environment: None,
             user_context: wem_protocol::session::UserContext::default(),
             project_doc: None,
+            turn_model: None,
         }
     }
 
@@ -205,35 +222,48 @@ impl ContextManager {
             .used;
         let soft = (self.max_context_tokens as f32 * self.policy.compact_soft_threshold) as u32;
         used >= soft
-            && !self.compact_state.in_flight
+            && self.compact_state.in_flight.is_none()
             && self.compact_state.pending.is_none()
             && self.compact_state.no_progress < self.policy.compact_max_retries
     }
 
-    /// 后台任务起跑（spawn 前置位；完成或失败都会复位 in_flight）
-    pub(crate) fn mark_compact_started(&mut self) {
-        self.compact_state.in_flight = true;
+    /// 后台任务起跑（spawn 前置位；完成或失败都会复位 in_flight）。
+    /// 返回本次任务 ID，完成回调必须带同一个 ID 才能写入待应用槽。
+    pub(crate) fn mark_compact_started(&mut self) -> u64 {
+        self.compact_state.generation += 1;
+        let job_id = self.compact_state.generation;
+        self.compact_state.in_flight = Some(job_id);
+        job_id
     }
 
-    /// 后台摘要成功：结果入待应用槽，等下一个 assemble 开头（step 边界）消费
-    pub(crate) fn mark_compact_done(&mut self, outcome: CompactOutcome) {
-        self.compact_state.in_flight = false;
-        self.compact_state.pending = Some(outcome);
+    /// 后台摘要成功：只有当前代际的在途任务才能进入待应用槽。
+    /// 返回 false 表示结果已因清空、回退、模型/策略切换或其他任务而失效。
+    pub(crate) fn mark_compact_done(&mut self, job_id: u64, outcome: CompactOutcome) -> bool {
+        if self.compact_state.in_flight != Some(job_id) || self.compact_state.generation != job_id {
+            return false;
+        }
+        self.compact_state.in_flight = None;
+        self.compact_state.pending = Some(PendingCompact { job_id, outcome });
+        true
     }
 
-    /// 后台摘要失败：复位进行中标记，下次触发可再试
-    pub(crate) fn mark_compact_failed(&mut self) {
-        self.compact_state.in_flight = false;
+    /// 后台摘要失败：只复位同一任务；旧任务的迟到失败不能清掉新任务。
+    pub(crate) fn mark_compact_failed(&mut self, job_id: u64) {
+        if self.compact_state.in_flight == Some(job_id) {
+            self.compact_state.in_flight = None;
+        }
     }
 
-    /// 取待应用结果（assemble 开头调用，取出即消费）
+    /// 取待应用结果（assemble 开头调用，取出即消费）。代际不一致的结果
+    /// 直接丢弃，避免状态重置后又把旧摘要应用回来。
     pub(crate) fn take_pending_compact(&mut self) -> Option<CompactOutcome> {
-        self.compact_state.pending.take()
+        let pending = self.compact_state.pending.take()?;
+        (pending.job_id == self.compact_state.generation).then_some(pending.outcome)
     }
 
     /// 压缩状态（快照携带 → Usage 事件 → 状态栏轻量标记）
     pub(crate) fn compact_status(&self) -> CompactStatus {
-        if self.compact_state.in_flight {
+        if self.compact_state.in_flight.is_some() {
             CompactStatus::Running
         } else if self.compact_state.pending.is_some() {
             CompactStatus::Pending
@@ -277,8 +307,44 @@ impl ContextManager {
     /// 按当前模型设置窗口上限。解析规则（模型声明 > 全局默认）归上下文域——
     /// loop 只传 registry 查到的模型声明值，切模型后每轮重设、窗口跟着走
     pub fn set_window_for_model(&mut self, model_declared: Option<u32>) {
-        self.max_context_tokens =
-            model_declared.unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS);
+        let next = model_declared.unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS);
+        if next != self.max_context_tokens {
+            self.max_context_tokens = next;
+            self.invalidate_compact();
+        }
+    }
+
+    /// 每个 Step 组装前记录当前模型与策略。模型名或策略发生变化时，
+    /// 旧快照的压缩结果已经不再属于新运行配置，必须整组作废。
+    pub(crate) fn observe_run_identity(
+        &mut self,
+        model: &str,
+        policy_override: Option<&ContextPolicy>,
+    ) {
+        let model_changed = self
+            .turn_model
+            .as_deref()
+            .is_some_and(|current| current != model);
+        let next_policy = policy_override
+            .cloned()
+            .unwrap_or_else(|| self.default_policy.clone());
+        let policy_changed = next_policy != self.policy;
+
+        if model_changed || policy_changed {
+            self.invalidate_compact();
+        }
+        self.policy = next_policy;
+        self.turn_model = Some(model.to_string());
+    }
+
+    /// 作废所有在途/待应用的压缩结果。代际单调推进，不能归零，
+    /// 否则旧任务 ID 可能在新状态里重新变得“有效”。
+    pub(crate) fn invalidate_compact(&mut self) {
+        self.compact_state.generation += 1;
+        self.compact_state.in_flight = None;
+        self.compact_state.pending = None;
+        self.compact_state.no_progress = 0;
+        self.compact_state.stalled = false;
     }
 
     /// 对话清空（/clear）：内存上下文、计量、压缩状态、待注入队列一起归零。
@@ -288,7 +354,11 @@ impl ContextManager {
     pub(crate) fn clear_conversation(&mut self) {
         self.window.clear();
         self.usage_state = UsageState::default();
-        self.compact_state = CompactState::default();
+        let next_generation = self.compact_state.generation + 1;
+        self.compact_state = CompactState {
+            generation: next_generation,
+            ..CompactState::default()
+        };
     }
 
     /// 环境快照比对（pipeline 每步调一次）：首次建基线、变了给注入文本、
@@ -383,20 +453,85 @@ mod tests {
         cm.calibrate(800, 10);
         assert!(cm.should_schedule_compact());
         // 进行中：去重
-        cm.mark_compact_started();
+        let job_id = cm.mark_compact_started();
         assert!(!cm.should_schedule_compact());
         assert_eq!(cm.compact_status(), CompactStatus::Running);
         // 待应用槽非空：同样不调度
-        cm.mark_compact_done(super::compact::CompactOutcome {
-            summary: wem_protocol::message::Message::user("s"),
-            retained_tail: vec![],
-            base_len: 10,
-        });
+        assert!(cm.mark_compact_done(
+            job_id,
+            super::compact::CompactOutcome {
+                summary: wem_protocol::message::Message::user("s"),
+                retained_tail: vec![],
+                base_len: 10,
+            }
+        ));
         assert!(!cm.should_schedule_compact());
         assert_eq!(cm.compact_status(), CompactStatus::Pending);
         // 取出即消费（状态回 Idle）
         assert!(cm.take_pending_compact().is_some());
         assert_eq!(cm.compact_status(), CompactStatus::Idle);
+    }
+
+    #[test]
+    fn stale_background_result_is_rejected_after_clear() {
+        let mut cm = cm_with(ContextPolicy::default());
+        cm.calibrate(800, 10);
+        let old_job = cm.mark_compact_started();
+        cm.clear_conversation();
+
+        assert!(!cm.mark_compact_done(
+            old_job,
+            super::compact::CompactOutcome {
+                summary: wem_protocol::message::Message::user("old"),
+                retained_tail: vec![],
+                base_len: 0,
+            }
+        ));
+        assert!(cm.take_pending_compact().is_none());
+        assert_eq!(cm.compact_status(), CompactStatus::Idle);
+    }
+
+    #[test]
+    fn model_or_policy_switch_rejects_stale_background_result() {
+        let mut policy = ContextPolicy::default();
+        let mut cm = cm_with(policy.clone());
+        cm.observe_run_identity("model-a", Some(&policy));
+        let old_job = cm.mark_compact_started();
+
+        cm.observe_run_identity("model-b", Some(&policy));
+        assert!(!cm.mark_compact_done(
+            old_job,
+            super::compact::CompactOutcome {
+                summary: wem_protocol::message::Message::user("old"),
+                retained_tail: vec![],
+                base_len: 0,
+            }
+        ));
+
+        let switched_job = cm.mark_compact_started();
+        policy.compact_keep_tail += 1;
+        cm.observe_run_identity("model-b", Some(&policy));
+        assert!(!cm.mark_compact_done(
+            switched_job,
+            super::compact::CompactOutcome {
+                summary: wem_protocol::message::Message::user("old"),
+                retained_tail: vec![],
+                base_len: 0,
+            }
+        ));
+    }
+
+    #[test]
+    fn removing_session_policy_override_restores_global_default() {
+        let global = ContextPolicy::default();
+        let mut override_policy = global.clone();
+        override_policy.compact_keep_tail += 1;
+        let mut cm = cm_with(global.clone());
+
+        cm.observe_run_identity("model-a", Some(&override_policy));
+        assert_eq!(cm.policy, override_policy);
+        cm.observe_run_identity("model-a", None);
+        assert_eq!(cm.policy, global);
     }
 
     #[test]

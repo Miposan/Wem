@@ -107,7 +107,3 @@ footer                1
 **仍建议单独排期**：绑定终端 scrollback（Codex 做法，范式级重写，本批不做）。
 
 **验证**：`cargo check -p wem-tui --all-targets` 零警告；`cargo test -p wem-tui` 106 通过（含本轮新增的 bands 3 条、queue 2 条渲染断言）。
-
----
-
-**上一篇** [pi-agent.md](pi-agent.md)（Pi 调研笔记）。**下一篇** [audit-2026-09-25.md](audit-2026-09-25.md)（2026-09-25 那次整体审计的记录）。本方案落地的最终形态已写进 [12-clients/tui/06-visuals.md](../12-clients/tui/06-visuals.md) 那一组文档。

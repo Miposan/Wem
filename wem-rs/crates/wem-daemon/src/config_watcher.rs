@@ -38,24 +38,25 @@ pub fn spawn(state: Arc<DaemonState>) {
         .expect("配置路径缺文件名");
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let mut watcher = match notify::recommended_watcher(move |ev: Result<notify::Event, notify::Error>| {
-        let Ok(ev) = ev else { return };
-        // 只关心目标文件的写入/重命名落地（create + rename 两种到达形态都算）
-        let hit = ev.paths.iter().any(|p| p.file_name() == Some(&file_name))
-            && matches!(
-                ev.kind,
-                notify::EventKind::Modify(_) | notify::EventKind::Create(_)
-            );
-        if hit {
-            let _ = tx.send(());
-        }
-    }) {
-        Ok(w) => w,
-        Err(e) => {
-            tracing::warn!("文件监听初始化失败（热重载不可用）: {e}");
-            return;
-        }
-    };
+    let mut watcher =
+        match notify::recommended_watcher(move |ev: Result<notify::Event, notify::Error>| {
+            let Ok(ev) = ev else { return };
+            // 只关心目标文件的写入/重命名落地（create + rename 两种到达形态都算）
+            let hit = ev.paths.iter().any(|p| p.file_name() == Some(&file_name))
+                && matches!(
+                    ev.kind,
+                    notify::EventKind::Modify(_) | notify::EventKind::Create(_)
+                );
+            if hit {
+                let _ = tx.send(());
+            }
+        }) {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!("文件监听初始化失败（热重载不可用）: {e}");
+                return;
+            }
+        };
 
     if let Err(e) = watcher.watch(&dir, notify::RecursiveMode::NonRecursive) {
         tracing::warn!("监听配置目录失败（热重载不可用）: {} — {e}", dir.display());
@@ -77,21 +78,20 @@ pub fn spawn(state: Arc<DaemonState>) {
                 }
                 // 窗口期内还有事件：继续等（防抖重置）
             }
-            let reload_result = crate::config_file::read_config()
-                .and_then(|cfg| {
-                    let result = state.session_manager.reload_config(&cfg);
-                    // ASR 配置跟随同一热重载（audio 段没有两阶段问题，直接换）
+            let reload_result = crate::config_file::read_config().and_then(|cfg| {
+                let result = state.session_manager.reload_config(&cfg);
+                // agent 与 audio 同属一次两阶段提交：构建全成后才一起换，
+                // 失败时两边都保留旧态。
+                if result.is_ok() {
                     state
                         .audio
                         .write()
-                        .expect("audio 配置锁中毒")
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .clone_from(&cfg.audio);
-                    // 构建成功才提交快照（两阶段提交收尾）
-                    if result.is_ok() {
-                        crate::config_file::commit_config(cfg);
-                    }
-                    result
-                });
+                    crate::config_file::commit_config(cfg);
+                }
+                result
+            });
             match reload_result {
                 Ok(summary) => {
                     tracing::info!(

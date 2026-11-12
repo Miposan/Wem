@@ -54,6 +54,8 @@ pub mod methods {
     pub const SESSION_TASK_TERMINATE: &str = "session.task_terminate";
     pub const SESSION_UPDATE_CONTEXT: &str = "session.update_context";
     pub const SESSION_VIEW: &str = "session.view";
+    pub const SESSION_WATCH: &str = "session.watch";
+    pub const SESSION_UNWATCH: &str = "session.unwatch";
 
     // ─── agent 级（agent.*）──────────────────────────────────────
 
@@ -133,6 +135,8 @@ pub mod methods {
         SESSION_TASK_TERMINATE,
         SESSION_UPDATE_CONTEXT,
         SESSION_VIEW,
+        SESSION_WATCH,
+        SESSION_UNWATCH,
         AGENT_CANCEL,
         AGENT_LOG,
         AGENT_MODEL_LIST,

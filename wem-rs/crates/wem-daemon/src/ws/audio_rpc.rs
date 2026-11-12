@@ -5,7 +5,7 @@
 //! config.read/write 与 agent.config.* 同一表单语义：api_key 打码外泄、
 //! 写回时打码值还原旧 key，原子落盘后同步刷新内存快照。
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use wem_core::error::AppError;
 use wem_protocol::audio::{TranscribeParams, TranscribeResponse};
@@ -15,7 +15,11 @@ use crate::DaemonState;
 
 // ─── 分发 ─────────────────────────────────────────────────────
 
-pub(crate) async fn handle(method: &str, params: &Value, state: &DaemonState) -> Result<Value, AppError> {
+pub(crate) async fn handle(
+    method: &str,
+    params: &Value,
+    state: &DaemonState,
+) -> Result<Value, AppError> {
     match method {
         "transcribe" => transcribe(params, state).await,
         "config.read" => config_read(),
@@ -27,7 +31,11 @@ pub(crate) async fn handle(method: &str, params: &Value, state: &DaemonState) ->
 
 /// 当前生效后端 + 本地模型就绪状态（core 统一接口，与转写同源）
 fn status(state: &DaemonState) -> Result<Value, AppError> {
-    let cfg = state.audio.read().expect("audio 配置锁中毒").clone();
+    let cfg = state
+        .audio
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     to_value(wem_core::audio::status(&cfg))
 }
 
@@ -37,7 +45,11 @@ async fn transcribe(params: &Value, state: &DaemonState) -> Result<Value, AppErr
     let p: TranscribeParams = decode(params)?;
     let audio = base64_engine_decode(&p.audio_b64)
         .map_err(|e| AppError::BadRequest(format!("audio_b64 解码失败: {e}")))?;
-    let cfg = state.audio.read().expect("audio 配置锁中毒").clone();
+    let cfg = state
+        .audio
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let segments = wem_core::audio::transcribe(&cfg, &audio)
         .await
         .map_err(audio_error)?;
@@ -114,9 +126,10 @@ fn config_write(params: &Value, state: &DaemonState) -> Result<Value, AppError> 
     if let Some(d) = p.audio.get("default") {
         new_audio["default"] = d.clone();
     }
-    full.as_object_mut()
-        .expect("已确认是对象")
-        .insert("audio".into(), new_audio);
+    let Some(object) = full.as_object_mut() else {
+        return Err(AppError::Internal("配置根节点不是 JSON 对象".into()));
+    };
+    object.insert("audio".into(), new_audio);
 
     crate::config_file::write_config_value(&full).map_err(AppError::BadRequest)?;
     let cfg = crate::config_file::read_config().map_err(AppError::BadRequest)?;
@@ -125,7 +138,7 @@ fn config_write(params: &Value, state: &DaemonState) -> Result<Value, AppError> 
     state
         .audio
         .write()
-        .expect("audio 配置锁中毒")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone_from(&cfg.audio);
     to_value(json!({ "ok": true, "provider_count": count, "active": active }))
 }

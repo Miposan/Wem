@@ -67,14 +67,20 @@ impl SnapshotStore {
             &uuid::Uuid::new_v4().simple().to_string()[..4]
         );
         std::fs::create_dir_all(self.root.join(&id)).ok()?;
-        self.write_manifest(
+        match self.write_manifest(
             &id,
             &SnapshotManifest {
                 created_at: crate::util::now_iso(),
                 files: Vec::new(),
             },
-        );
-        Some(id)
+        ) {
+            Ok(()) => Some(id),
+            Err(error) => {
+                tracing::warn!(point = %id, %error, "快照 manifest 初始化失败");
+                let _ = std::fs::remove_dir_all(self.root.join(&id));
+                None
+            }
+        }
     }
 
     /// 保存一个文件的当前原文到点（返回是否成功；失败不阻塞编辑）
@@ -99,12 +105,18 @@ impl SnapshotStore {
         }
         manifest.files.push(SnapshotEntry {
             path: path.to_string_lossy().into_owned(),
-            stored,
+            stored: stored.clone(),
             size: content.len() as u64,
             existed,
         });
-        self.write_manifest(point, &manifest);
-        Some(existed)
+        match self.write_manifest(point, &manifest) {
+            Ok(()) => Some(existed),
+            Err(error) => {
+                tracing::warn!(%point, %error, "快照 manifest 写入失败");
+                let _ = std::fs::remove_file(self.root.join(point).join(&stored));
+                None
+            }
+        }
     }
 
     /// 点列表（按 id 倒序 = 时间倒序）；同时返回 manifest 供 UI 展示文件数
@@ -151,7 +163,8 @@ impl SnapshotStore {
             };
             // 目标目录可能已不在：重建
             if let Some(parent) = Path::new(&entry.path).parent() {
-                let _ = std::fs::create_dir_all(parent);
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("创建 {} 失败: {error}", parent.display()))?;
             }
             std::fs::write(&entry.path, content)
                 .map_err(|error| format!("恢复 {} 失败: {error}", entry.path))?;
@@ -206,7 +219,11 @@ impl SnapshotStore {
     }
 
     pub fn finish_restore(&self, _intent: &RestoreIntent) {
-        let _ = std::fs::remove_file(self.restore_intent_path());
+        if let Err(error) = std::fs::remove_file(self.restore_intent_path())
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "删除恢复意向失败；下次装载会按已提交事件重放");
+        }
     }
 
     pub fn rollback_restore_intent(&self, intent: &RestoreIntent) -> Result<usize, String> {
@@ -236,10 +253,11 @@ impl SnapshotStore {
         serde_json::from_str(&text).ok()
     }
 
-    fn write_manifest(&self, point: &str, m: &SnapshotManifest) {
-        if let Ok(text) = serde_json::to_string_pretty(m) {
-            let _ = std::fs::write(self.manifest_path(point), text);
-        }
+    fn write_manifest(&self, point: &str, manifest: &SnapshotManifest) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(manifest)
+            .map_err(|error| format!("序列化快照 manifest 失败: {error}"))?;
+        write_atomic(&self.manifest_path(point), text.as_bytes())
+            .map_err(|error| format!("写入快照 manifest 失败: {error}"))
     }
 
     fn restore_intent_path(&self) -> PathBuf {
@@ -251,9 +269,23 @@ impl SnapshotStore {
             .map_err(|error| format!("序列化恢复意向失败: {error}"))?;
         std::fs::create_dir_all(&self.root)
             .map_err(|error| format!("创建快照目录失败: {error}"))?;
-        std::fs::write(self.restore_intent_path(), text)
+        write_atomic(&self.restore_intent_path(), text.as_bytes())
             .map_err(|error| format!("写入恢复意向失败: {error}"))
     }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]

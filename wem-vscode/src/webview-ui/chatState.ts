@@ -198,6 +198,7 @@ export function applyChatEvent(
       return {
         ...state,
         pendingApproval: {
+          approvalId: event.approval_id,
           toolName: event.tool_name,
           message: event.message,
         },

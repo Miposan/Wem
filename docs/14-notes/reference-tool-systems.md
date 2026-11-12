@@ -1340,7 +1340,3 @@ dsh 用「忙则注入、闲则唤醒加连续唤醒预算」，做得最完整�
 **第六章（验证）** 的测试实践，材料尤其少——四家怎么测自己的工具系统，本次调查几乎没有覆盖。
 
 **操作系统级隔离**只有 Codex 和 dsh 两家有材料，Claude Code 和 zcode 在这条轴上的情况不明——不代表它们没做，只代表本次调查没有覆盖到。
-
----
-
-**上一篇** [08-agent-tools/05-edit-trust.md](../08-agent-tools/05-edit-trust.md)（编辑信任）；**下一篇** [08-agent-tools/01-architecture.md](../08-agent-tools/01-architecture.md)——我们自己的工具系统架构：工具怎么声明、一次调用的完整流程、长任务怎么管。

@@ -58,4 +58,3 @@ pub enum CompactStatus {
     /// 摘要完成，等待下一个 step 边界应用
     Pending,
 }
-

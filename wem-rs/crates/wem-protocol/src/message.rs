@@ -80,7 +80,9 @@ pub enum Role {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
-    Text { text: String },
+    Text {
+        text: String,
+    },
     Thinking {
         text: String,
         /// Anthropic 系端点的思考签名：收到时随流捕获、原样落盘，回传时随块
@@ -101,7 +103,9 @@ pub enum ContentBlock {
         is_error: bool,
     },
     /// 图片输入（只存路径；投影时读文件转 base64，媒体类型按扩展名推断）
-    Image { path: String },
+    Image {
+        path: String,
+    },
 }
 
 impl ContentBlock {
@@ -137,26 +141,56 @@ pub struct ContextMessage {
 
 impl Message {
     pub fn user(text: impl Into<String>) -> Self {
-        Self { source: MessageSource::User, content: vec![ContentBlock::Text { text: text.into() }] }
+        Self {
+            source: MessageSource::User,
+            content: vec![ContentBlock::Text { text: text.into() }],
+        }
     }
 
     pub fn assistant(text: impl Into<String>) -> Self {
-        Self { source: MessageSource::Assistant, content: vec![ContentBlock::Text { text: text.into() }] }
+        Self {
+            source: MessageSource::Assistant,
+            content: vec![ContentBlock::Text { text: text.into() }],
+        }
     }
 
     pub fn assistant_tool_calls(calls: Vec<ContentBlock>) -> Self {
-        Self { source: MessageSource::Assistant, content: calls }
+        Self {
+            source: MessageSource::Assistant,
+            content: calls,
+        }
     }
 
     /// 纯文字工具结果（常见路径的便捷构造，内部包成 Text 块）
-    pub fn tool_result(tool_use_id: impl Into<String>, content: impl Into<String>, is_error: bool) -> Self {
-        Self::tool_result_blocks(tool_use_id.into(), vec![ContentBlock::Text { text: content.into() }], is_error)
+    pub fn tool_result(
+        tool_use_id: impl Into<String>,
+        content: impl Into<String>,
+        is_error: bool,
+    ) -> Self {
+        Self::tool_result_blocks(
+            tool_use_id.into(),
+            vec![ContentBlock::Text {
+                text: content.into(),
+            }],
+            is_error,
+        )
     }
 
     /// 块式工具结果（含图片时用；合法子块 Text / Image）
-    pub fn tool_result_blocks(tool_use_id: impl Into<String>, content: Vec<ContentBlock>, is_error: bool) -> Self {
+    pub fn tool_result_blocks(
+        tool_use_id: impl Into<String>,
+        content: Vec<ContentBlock>,
+        is_error: bool,
+    ) -> Self {
         let tool_use_id = tool_use_id.into();
-        Self { source: MessageSource::ToolResult, content: vec![ContentBlock::ToolResult { tool_use_id, content, is_error }] }
+        Self {
+            source: MessageSource::ToolResult,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            }],
+        }
     }
 
     pub fn text_content(&self) -> Option<&str> {
@@ -169,22 +203,49 @@ impl Message {
 
 impl ContextMessage {
     pub fn user(text: impl Into<String>) -> Self {
-        Self { role: Role::User, content: vec![ContentBlock::Text { text: text.into() }] }
+        Self {
+            role: Role::User,
+            content: vec![ContentBlock::Text { text: text.into() }],
+        }
     }
 
     pub fn assistant(text: impl Into<String>) -> Self {
-        Self { role: Role::Assistant, content: vec![ContentBlock::Text { text: text.into() }] }
+        Self {
+            role: Role::Assistant,
+            content: vec![ContentBlock::Text { text: text.into() }],
+        }
     }
 
     /// 纯文字工具结果（测试与手工构造用；生产路径的这条由投影产生）
-    pub fn tool_result(tool_use_id: impl Into<String>, content: impl Into<String>, is_error: bool) -> Self {
-        Self::tool_result_blocks(tool_use_id.into(), vec![ContentBlock::Text { text: content.into() }], is_error)
+    pub fn tool_result(
+        tool_use_id: impl Into<String>,
+        content: impl Into<String>,
+        is_error: bool,
+    ) -> Self {
+        Self::tool_result_blocks(
+            tool_use_id.into(),
+            vec![ContentBlock::Text {
+                text: content.into(),
+            }],
+            is_error,
+        )
     }
 
     /// 块式工具结果（含图片时用；合法子块 Text / Image）
-    pub fn tool_result_blocks(tool_use_id: impl Into<String>, content: Vec<ContentBlock>, is_error: bool) -> Self {
+    pub fn tool_result_blocks(
+        tool_use_id: impl Into<String>,
+        content: Vec<ContentBlock>,
+        is_error: bool,
+    ) -> Self {
         let tool_use_id = tool_use_id.into();
-        Self { role: Role::User, content: vec![ContentBlock::ToolResult { tool_use_id, content, is_error }] }
+        Self {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            }],
+        }
     }
 
     pub fn text_content(&self) -> Option<&str> {
@@ -201,9 +262,18 @@ mod tests {
 
     #[test]
     fn image_media_type_cases() {
-        assert_eq!(ContentBlock::image_media_type("a/b/c.PNG"), Some("image/png")); // 大写
-        assert_eq!(ContentBlock::image_media_type("photo.Jpg"), Some("image/jpeg"));
-        assert_eq!(ContentBlock::image_media_type("anim.webp"), Some("image/webp"));
+        assert_eq!(
+            ContentBlock::image_media_type("a/b/c.PNG"),
+            Some("image/png")
+        ); // 大写
+        assert_eq!(
+            ContentBlock::image_media_type("photo.Jpg"),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            ContentBlock::image_media_type("anim.webp"),
+            Some("image/webp")
+        );
         assert_eq!(ContentBlock::image_media_type("doc.pdf"), None);
         assert_eq!(ContentBlock::image_media_type("noext"), None);
         // bmp 不在协议通吃清单（Anthropic 400），明确不识别

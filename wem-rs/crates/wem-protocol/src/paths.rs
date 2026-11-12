@@ -37,7 +37,8 @@ pub fn is_dev() -> bool {
 /// prod = ~/.wem/）。首次访问创建目录。
 pub fn data_root() -> PathBuf {
     if let Ok(p) = std::env::var("WEM_DATA_ROOT")
-        && !p.is_empty() {
+        && !p.is_empty()
+    {
         let p = PathBuf::from(p);
         let _ = std::fs::create_dir_all(&p);
         return p;
@@ -91,7 +92,8 @@ pub fn default_db_path() -> PathBuf {
 ///    没有再用 ~/.wem/wem.json（个人默认配置）
 pub fn config_path() -> PathBuf {
     if let Ok(p) = std::env::var("WEM_CONFIG")
-        && !p.is_empty() {
+        && !p.is_empty()
+    {
         return PathBuf::from(p);
     }
     if is_dev() {
@@ -138,7 +140,11 @@ mod tests {
 
         // dev（debug 编译默认）：项目根（.git 所在处）的 .wem_develop
         let dev_root = data_root();
-        assert!(dev_root.ends_with(".wem_develop"), "got {}", dev_root.display());
+        assert!(
+            dev_root.ends_with(".wem_develop"),
+            "got {}",
+            dev_root.display()
+        );
         assert!(dev_root.is_dir(), "首次访问应创建目录");
         assert!(config_path().starts_with(&dev_root), "开发配置应在数据根下");
 

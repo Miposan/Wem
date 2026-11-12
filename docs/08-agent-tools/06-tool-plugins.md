@@ -79,27 +79,30 @@ mcp:github
 builtin:<name>
 mcp:<server>
 plugin:<id>
-runtime:<name>
 ```
+
+运行时协议操作不属于 App，因此没有 `ToolAppId`。
 
 ## 三、注册表条目
 
 每个 operation 在 `ToolRegistry` 中是一条 `ToolEntry`：
 
 ```text
-ToolAppId     所属 App
-ToolHandler   Plain / Fs / Shell 执行形态
-ToolSource    BuiltIn / Runtime / Provider 来源
-ToolSpec      name / overview / description / schema / usage
+ToolAppId          所属 App；运行时协议操作为 None
+ToolHandler        Plain / Fs / Shell 执行形态
+ToolOrigin         安装来源
+provider_verdict   外部工具附带的静态风险结论
+ToolSpec           name / overview / description / schema / usage
 ```
 
 字段职责：
 
 | 字段 | 回答 |
 |---|---|
-| ToolAppId | 能力属于哪个 App |
+| ToolAppId | 能力属于哪个 App；运行时协议操作没有 App |
 | ToolHandler | 执行前要交出什么事实 |
-| ToolSource | 从哪里安装、按什么单位替换 |
+| ToolOrigin | 从哪里安装、按什么单位替换 |
+| provider_verdict | 外部来源给出的静态风险结论 |
 | ToolSpec | 模型和目录看到什么 |
 
 `ToolHandler::Plain` 是普通工具。文件工具实现 `FsTool`，交出路径事实；命令工具实现 `ShellTool`，交出命令事实。权限引擎只消费这些事实，不让工具自判放行。
@@ -174,10 +177,11 @@ sequenceDiagram
 替换规则：
 
 ```text
-校验名称、schema、来源风险提示
-移除同来源旧集合
-写入新集合
-递增 generation
+校验名称、schema 与来源风险提示
+拒绝同一批内的重复名称和其他来源的同名冲突
+全部通过后移除同来源旧集合
+写入新集合；空集合同时下线来源
+只递增一次 generation
 ```
 
 当前 Step 的工具声明和执行入口已经冻结，不受安装影响。下一个 Step 重新解析 `AgentToolSet`。

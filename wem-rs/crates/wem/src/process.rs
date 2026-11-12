@@ -8,9 +8,27 @@
 
 /// 探活：TCP 能否连上本地端口（能连上 = daemon 在监听）。
 pub async fn is_daemon_running(port: u16) -> bool {
-    tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .is_ok()
+    tokio::time::timeout(std::time::Duration::from_secs(3), async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+            return false;
+        };
+        let request = format!(
+            "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+        if stream.write_all(request.as_bytes()).await.is_err() {
+            return false;
+        }
+        let mut response = Vec::new();
+        if stream.read_to_end(&mut response).await.is_err() {
+            return false;
+        }
+        let text = String::from_utf8_lossy(&response);
+        text.starts_with("HTTP/1.1 200") && text.contains("\"status\":\"ok\"")
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// 确保 daemon 在跑：探活失败则 spawn 自己（daemon 子命令 = 同一份 exe 的

@@ -56,7 +56,7 @@ pub async fn watch_sub_agent_idle(sessions: Arc<DashMap<String, Arc<Session>>>, 
         let timeout = *exec
             .idle_timeout_secs
             .read()
-            .expect("idle_timeout_secs lock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
         let scan = (timeout / 3).clamp(30, 300);
         tokio::time::sleep(Duration::from_secs(scan)).await;
         let timeout_dur = Duration::from_secs(timeout);

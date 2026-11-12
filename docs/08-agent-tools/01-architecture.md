@@ -69,14 +69,15 @@ mcp:github
 
 模型调用 operation，不调用“文件系统 App”或“Shell App”这样的抽象整体。App 负责目录、归组、状态和来源；operation 保留精确参数契约。
 
-`ToolAppId` 使用四种前缀。前三种是可安装的 App 来源；`runtime:` 只给会话运行时注入的协议操作使用，这类操作会进入模型工具面，但不会出现在 App 目录里：
+`ToolAppId` 使用三种前缀，且只标识真正的 App：
 
 ```text
 builtin:<name>
 mcp:<server>
 plugin:<id>
-runtime:<name>
 ```
+
+会话运行时注入的协议操作会进入模型工具面，但它们没有 `ToolAppId`，因此不会出现在 App 目录里。
 
 ## 三、App 查询控制面
 
@@ -130,13 +131,14 @@ NeedsConfig
 `ToolRegistry` 是进程级工具池。每个条目包含：
 
 ```text
-ToolAppId     所属 App
-ToolHandler   Plain / Fs / Shell 执行形态
-ToolSource    BuiltIn / Runtime / Provider 来源
-ToolSpec      operation 规格
+ToolAppId          所属 App；运行时协议操作为 None
+ToolHandler        Plain / Fs / Shell 执行形态
+ToolOrigin         安装来源
+provider_verdict   外部工具附带的静态风险结论
+ToolSpec           operation 规格
 ```
 
-文件工具实现 `FsTool`，交出路径事实；命令工具实现 `ShellTool`，交出命令事实。普通工具走 `Plain`。
+文件工具实现 `FsTool`，交出路径事实；命令工具实现 `ShellTool`，交出命令事实；普通工具走 `Plain`。同一个工具对象只保存一份。
 
 安装来源由 `ToolOrigin` 表示：
 
@@ -313,9 +315,13 @@ builtin:indexer / build    未来 App 对象
 Running
 Idle
 Done { exit }
-Failed(reason)
+Failed(TaskFailureReason)
 Cancelled
 ```
+
+`TaskFailureReason` 是结构化原因，区分为命令启动/等待失败、输出持久化失败和旧 daemon 中断。非零退出仍由 `Done { exit }` 表示；失败类别不靠解析错误文本判断。
+
+后台命令的完整输出持续写 `bg-<id>.txt`。stdout/stderr 由任务自己的异步输出状态串行追加，文件句柄是 `tokio::fs::File`；等待写盘时通过异步锁对管道施加背压，不占用 tokio worker。内存侧每个流只保留最后 2 MiB 和丢弃字节数，长构建不会按时间序、stdout、stderr 各保存一份无界全文。输出目录或文件写失败会把任务落定为 `Failed(OutputPersistenceFailed)`，不会一边丢失落盘结果一边报告 `Done`。
 
 `Idle` 是子 Agent 的可复用非终态。落定使用 CAS，迟到的退出或取消回调不能覆盖先到的终态。
 

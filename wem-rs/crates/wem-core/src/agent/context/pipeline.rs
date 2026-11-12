@@ -30,6 +30,10 @@ pub(crate) async fn assemble(
         persist,
     } = req;
 
+    // 模型或策略切换后，旧摘要基于的是另一套运行配置，不能进入本 Step。
+    // 必须在消费 pending 之前比较，否则刚切换后的第一个 Step 会误应用旧结果。
+    cm.observe_run_identity(&agent_config.model, agent_config.context_policy.as_ref());
+
     // ── ⓪ step 边界应用：后台压缩的就绪结果 ──────────────────────
     // 摘要完成于任意时刻，但落 boundary + 折叠必须等配对完整的安全边界
     // （step 开始处：工具结果全就位后）——这就是「无感替换」的应用点。
@@ -45,6 +49,7 @@ pub(crate) async fn assemble(
             persist(HistoryEvent::ConversationCompacted {
                 summary: outcome.summary.clone(),
                 retained_tail: outcome.retained_tail.clone(),
+                base_len: outcome.base_len,
             })?;
             if !cm.apply_compact_to_window(&outcome) {
                 return Err("压缩结果在写入账本后失效".to_string());

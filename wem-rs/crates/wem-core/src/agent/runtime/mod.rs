@@ -16,5 +16,5 @@ pub mod tool_executor;
 
 pub use agent::{
     AgentRuntime, Delivered, Delivery, DeliveryTiming, DoneCallback, PendingApproval,
-    PendingMessage, RuntimeDeps,
+    PendingMessage, RunCompletion, RunHandle, RuntimeDeps, WorkLease,
 };

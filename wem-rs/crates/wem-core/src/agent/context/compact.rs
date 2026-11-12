@@ -136,6 +136,8 @@ pub(crate) async fn compact(
     provider: &dyn Provider,
     persist: &PersistFn,
 ) -> Result<(), String> {
+    // 手动/硬线压缩也会改写窗口；先推进代际，迟到的后台结果不得再落地。
+    cm.invalidate_compact();
     let messages: Vec<Message> = cm.window().to_vec();
     let keep_tail = cm.policy().compact_keep_tail;
     let outcome = summarize(&messages, "", provider, keep_tail).await?;
@@ -145,6 +147,7 @@ pub(crate) async fn compact(
     persist(HistoryEvent::ConversationCompacted {
         summary: outcome.summary.clone(),
         retained_tail: outcome.retained_tail.clone(),
+        base_len: outcome.base_len,
     })?;
     if !cm.apply_compact_to_window(&outcome) {
         return Err("压缩结果在写入账本后失效".to_string());

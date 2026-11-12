@@ -142,6 +142,7 @@ fn new_session(hub: &Arc<SessionManager>, dir: &std::path::Path) -> String {
         working_dir: dir.to_path_buf(),
         ..Default::default()
     })
+    .expect("create session")
 }
 
 /// 收事件直到 RunSettled（或超时失败）；返回 (是否见工具完成, 全文, 是否见错误)
@@ -292,12 +293,14 @@ async fn budget_stops_the_run() {
     ]));
     let hub = build_hub(provider.clone());
     let mut events = hub.subscribe_all_events();
-    let id = hub.create_session(wem_protocol::session::AgentConfig {
-        model: "mock-1".to_string(),
-        working_dir: dir.clone(),
-        budget_tokens: Some(5), // 每次调用 usage 10+5=15 > 5：第一步即超
-        ..Default::default()
-    });
+    let id = hub
+        .create_session(wem_protocol::session::AgentConfig {
+            model: "mock-1".to_string(),
+            working_dir: dir.clone(),
+            budget_tokens: Some(5), // 每次调用 usage 10+5=15 > 5：第一步即超
+            ..Default::default()
+        })
+        .expect("create session");
     hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new())
         .await
         .unwrap();

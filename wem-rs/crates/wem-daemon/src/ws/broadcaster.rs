@@ -14,10 +14,7 @@ use wem_core::knowledge::storage::{SqliteStore, StoreEvent};
 use super::handler::{WsSink, notify};
 
 /// 订阅 store 变更并广播给所有活跃 WS 连接（daemon 启动时 spawn 一次）。
-pub fn spawn_store_broadcaster(
-    store: Arc<SqliteStore>,
-    connections: Arc<DashMap<usize, WsSink>>,
-) {
+pub fn spawn_store_broadcaster(store: Arc<SqliteStore>, connections: Arc<DashMap<usize, WsSink>>) {
     tokio::spawn(async move {
         let mut rx = store.subscribe();
         while let Ok(ev) = rx.recv().await {
@@ -30,22 +27,30 @@ pub fn spawn_store_broadcaster(
 /// StoreEvent → (notification method, params)。前端订阅这些 method（见 WemEditor / Sidebar）。
 fn store_event_to_notification(ev: &StoreEvent) -> (&'static str, serde_json::Value) {
     match ev {
-        StoreEvent::DocumentCreated { document } => {
-            (wem_protocol::rpc::notifications::DOCUMENT_CREATED, json!({ "document": document }))
-        }
-        StoreEvent::DocumentUpdated { doc_id } => {
-            (wem_protocol::rpc::notifications::DOCUMENT_UPDATED, json!({ "doc_id": doc_id }))
-        }
-        StoreEvent::DocumentDeleted { doc_id } => {
-            (wem_protocol::rpc::notifications::DOCUMENT_DELETED, json!({ "doc_id": doc_id }))
-        }
-        StoreEvent::BlockCreated { block } => (wem_protocol::rpc::notifications::BLOCK_CREATED, json!({ "block": block })),
-        StoreEvent::BlockUpdated { doc_id, block_id } => {
-            (wem_protocol::rpc::notifications::BLOCK_UPDATED, json!({ "doc_id": doc_id, "block_id": block_id }))
-        }
-        StoreEvent::BlockDeleted { doc_id, block_id } => {
-            (wem_protocol::rpc::notifications::BLOCK_DELETED, json!({ "doc_id": doc_id, "block_id": block_id }))
-        }
+        StoreEvent::DocumentCreated { document } => (
+            wem_protocol::rpc::notifications::DOCUMENT_CREATED,
+            json!({ "document": document }),
+        ),
+        StoreEvent::DocumentUpdated { doc_id } => (
+            wem_protocol::rpc::notifications::DOCUMENT_UPDATED,
+            json!({ "doc_id": doc_id }),
+        ),
+        StoreEvent::DocumentDeleted { doc_id } => (
+            wem_protocol::rpc::notifications::DOCUMENT_DELETED,
+            json!({ "doc_id": doc_id }),
+        ),
+        StoreEvent::BlockCreated { block } => (
+            wem_protocol::rpc::notifications::BLOCK_CREATED,
+            json!({ "block": block }),
+        ),
+        StoreEvent::BlockUpdated { doc_id, block_id } => (
+            wem_protocol::rpc::notifications::BLOCK_UPDATED,
+            json!({ "doc_id": doc_id, "block_id": block_id }),
+        ),
+        StoreEvent::BlockDeleted { doc_id, block_id } => (
+            wem_protocol::rpc::notifications::BLOCK_DELETED,
+            json!({ "doc_id": doc_id, "block_id": block_id }),
+        ),
     }
 }
 

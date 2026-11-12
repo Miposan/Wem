@@ -20,25 +20,23 @@ pub mod jsonrpc;
 pub mod knowledge;
 pub mod message;
 pub mod permission;
-pub mod rpc;
 pub mod project;
 pub mod provider;
+pub mod rpc;
 pub mod session;
 pub mod stats;
 
-pub use context::ContextPolicy;
-pub use config::{
-    AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig,
-};
 pub use audio::{AudioConfig, AudioProvider, AudioWire, TranscribeParams, TranscribeResponse};
+pub use config::{AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig};
+pub use context::ContextPolicy;
 pub use event::{AgentEvent, AgentEventNotification, AgentLifecycle, Phase, RunState};
 pub use hooks::{HookConfig, HookEvent};
 pub use injection::{ContextFragment, SimpleFragment};
 pub use knowledge::{Block, BlockProperties, BlockTreeIndex, BlockType, Document, MoveTarget};
 pub use message::{ContentBlock, Message, Role};
 pub use permission::{
-    ApprovalDecision, Behavior, Decision, DecisionReason, PermissionRule,
-    RuleSource, RuleUpdate, RuleValue,
+    ApprovalDecision, Behavior, Decision, DecisionReason, PermissionRule, RuleSource, RuleUpdate,
+    RuleValue,
 };
 pub use provider::{ModelInfo, ProviderInfo, WireApi, normalize_model};
 pub use session::{

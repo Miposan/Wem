@@ -8,7 +8,7 @@
 //! 持有进程当前安装的全部工具，并提供按名称读取。
 //! 持 ExecManager + FileReadTracker，供 AgentLoop 注入 ToolContext。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
@@ -23,54 +23,16 @@ use crate::agent::tools::file_tracker::FileReadTracker;
 #[derive(Clone)]
 pub enum ToolHandler {
     Plain(Arc<dyn Tool>),
-    Fs {
-        tool: Arc<dyn Tool>,
-        facts: Arc<dyn FsTool>,
-    },
-    Shell {
-        tool: Arc<dyn Tool>,
-        facts: Arc<dyn ShellTool>,
-    },
+    Fs(Arc<dyn FsTool>),
+    Shell(Arc<dyn ShellTool>),
 }
 
 impl ToolHandler {
-    fn tool(&self) -> &Arc<dyn Tool> {
+    fn tool(&self) -> &dyn Tool {
         match self {
-            Self::Plain(tool) => tool,
-            Self::Fs { tool, .. } | Self::Shell { tool, .. } => tool,
-        }
-    }
-}
-
-/// 工具来源。内置来源没有外部风险提示；Provider 来源可以携带 MCP、
-/// 插件给出的风险提示，提示只作为检查引擎输入。
-#[derive(Clone)]
-pub enum ToolSource {
-    BuiltIn,
-    /// 会话 / Agent 运行时注入的协议操作。它们借用工具执行链发给模型，
-    /// 但不参与 App 目录和来源安装生命周期。
-    Runtime,
-    Provider {
-        origin: ToolOrigin,
-        provider_verdict: Option<ToolVerdict>,
-    },
-}
-
-impl ToolSource {
-    fn origin(&self) -> &ToolOrigin {
-        match self {
-            Self::BuiltIn => &ToolOrigin::BuiltIn,
-            Self::Runtime => &ToolOrigin::Runtime,
-            Self::Provider { origin, .. } => origin,
-        }
-    }
-
-    fn provider_verdict(&self) -> Option<&ToolVerdict> {
-        match self {
-            Self::BuiltIn | Self::Runtime => None,
-            Self::Provider {
-                provider_verdict, ..
-            } => provider_verdict.as_ref(),
+            Self::Plain(tool) => tool.as_ref(),
+            Self::Fs(tool) => tool.as_ref(),
+            Self::Shell(tool) => tool.as_ref(),
         }
     }
 }
@@ -78,20 +40,19 @@ impl ToolSource {
 /// 一个 operation 的注册条目：所属应用、执行形态、安装来源和统一规格。
 #[derive(Clone)]
 pub struct ToolEntry {
-    /// 所属应用。一个应用可以拥有多个 operation。
-    pub app_id: ToolAppId,
+    /// 所属应用。运行时协议操作不属于 App，因此这里可以为空。
+    pub app_id: Option<ToolAppId>,
     pub handler: ToolHandler,
-    pub source: ToolSource,
+    pub origin: ToolOrigin,
+    /// 外部来源给出的静态风险提示；只作为检查引擎输入。
+    pub provider_verdict: Option<ToolVerdict>,
     /// 注册时生成一次的统一规格，目录、披露和执行声明共用。
     pub spec: ToolSpec,
 }
 
 impl ToolEntry {
-    pub fn tool(&self) -> &Arc<dyn Tool> {
-        match &self.handler {
-            ToolHandler::Plain(tool) => tool,
-            ToolHandler::Fs { tool, .. } | ToolHandler::Shell { tool, .. } => tool,
-        }
+    pub fn tool(&self) -> &dyn Tool {
+        self.handler.tool()
     }
 
     pub fn path_targets(
@@ -100,20 +61,20 @@ impl ToolEntry {
         working_dir: &std::path::Path,
     ) -> Vec<std::path::PathBuf> {
         match &self.handler {
-            ToolHandler::Fs { facts, .. } => facts.path_targets(args, working_dir),
-            ToolHandler::Plain(_) | ToolHandler::Shell { .. } => Vec::new(),
+            ToolHandler::Fs(tool) => tool.path_targets(args, working_dir),
+            ToolHandler::Plain(_) | ToolHandler::Shell(_) => Vec::new(),
         }
     }
 
     pub fn command_target(&self, args: &serde_json::Value) -> Option<String> {
         match &self.handler {
-            ToolHandler::Shell { facts, .. } => facts.command_target(args),
-            ToolHandler::Plain(_) | ToolHandler::Fs { .. } => None,
+            ToolHandler::Shell(tool) => tool.command_target(args),
+            ToolHandler::Plain(_) | ToolHandler::Fs(_) => None,
         }
     }
 
     pub fn provider_verdict(&self) -> Option<&ToolVerdict> {
-        self.source.provider_verdict()
+        self.provider_verdict.as_ref()
     }
 }
 
@@ -165,10 +126,13 @@ mod tests {
                 server: "github".into()
             })
         );
-        assert!(matches!(
-            registry.get("mcp__github__create_issue").unwrap().source,
-            ToolSource::Provider { .. }
-        ));
+        let entry = registry.get("mcp__github__create_issue").unwrap();
+        assert_eq!(
+            entry.origin,
+            ToolOrigin::Mcp {
+                server: "github".into()
+            }
+        );
         assert_eq!(
             registry.app_operations(&ToolAppId::mcp("github")),
             vec!["mcp__github__create_issue"]
@@ -221,12 +185,54 @@ mod tests {
     }
 
     #[test]
+    fn mcp_replacement_rejects_collisions_before_mutating() {
+        let mut registry = ToolRegistry::new();
+        let err = registry
+            .replace_mcp_tools("github", vec![Arc::new(DummyTool("file_read"))], vec![None])
+            .expect_err("外部工具不能覆盖其他来源的同名工具");
+        assert!(err.contains("conflicts"));
+        assert_eq!(registry.origin("file_read"), Some(ToolOrigin::BuiltIn));
+
+        let err = registry
+            .replace_mcp_tools(
+                "github",
+                vec![
+                    Arc::new(DummyTool("mcp__github__same")),
+                    Arc::new(DummyTool("mcp__github__same")),
+                ],
+                vec![None, None],
+            )
+            .expect_err("同一来源不能声明两个同名工具");
+        assert!(err.contains("duplicate"));
+    }
+
+    #[test]
+    fn empty_mcp_replacement_removes_the_origin() {
+        let mut registry = ToolRegistry::new();
+        registry
+            .replace_mcp_tools(
+                "github",
+                vec![Arc::new(DummyTool("mcp__github__tool"))],
+                vec![None],
+            )
+            .unwrap();
+        registry
+            .replace_mcp_tools("github", Vec::new(), Vec::new())
+            .unwrap();
+
+        assert!(registry.get("mcp__github__tool").is_none());
+        assert!(!registry.origins().contains(&ToolOrigin::Mcp {
+            server: "github".into()
+        }));
+    }
+
+    #[test]
     fn handler_shape_follows_registration_entry() {
         let registry = ToolRegistry::new();
 
         let plain = registry.get("current_time").unwrap();
         assert!(matches!(plain.handler, ToolHandler::Plain(_)));
-        assert!(matches!(plain.source, ToolSource::BuiltIn));
+        assert_eq!(plain.origin, ToolOrigin::BuiltIn);
         assert!(
             plain
                 .path_targets(&serde_json::json!({}), std::path::Path::new("."))
@@ -235,11 +241,11 @@ mod tests {
         assert!(plain.command_target(&serde_json::json!({})).is_none());
 
         let fs = registry.get("file_write").unwrap();
-        assert!(matches!(fs.handler, ToolHandler::Fs { .. }));
+        assert!(matches!(fs.handler, ToolHandler::Fs(_)));
         assert!(fs.command_target(&serde_json::json!({})).is_none());
 
         let shell = registry.get("shell_exec").unwrap();
-        assert!(matches!(shell.handler, ToolHandler::Shell { .. }));
+        assert!(matches!(shell.handler, ToolHandler::Shell(_)));
         assert!(
             shell
                 .path_targets(&serde_json::json!({}), std::path::Path::new("."))
@@ -264,7 +270,10 @@ mod tests {
         );
 
         let file_read = registry.get("file_read").unwrap();
-        assert_eq!(file_read.app_id, ToolAppId::builtin("filesystem"));
+        assert_eq!(
+            file_read.app_id.as_ref(),
+            Some(&ToolAppId::builtin("filesystem"))
+        );
         assert!(!file_read.spec.overview.is_empty());
         assert_eq!(file_read.spec.model_def().name, "file_read");
     }
@@ -413,13 +422,17 @@ impl ToolRegistry {
 
     /// 注册到指定应用的普通 operation。
     pub fn register_in(&mut self, app_id: ToolAppId, tool: Arc<dyn Tool>) {
-        self.insert(app_id, ToolHandler::Plain(tool), ToolSource::BuiltIn);
+        self.insert(
+            Some(app_id),
+            ToolHandler::Plain(tool),
+            ToolOrigin::BuiltIn,
+            None,
+        );
     }
 
-    /// 注册运行时原生协议操作。操作会进入模型工具面，但 Runtime App
-    /// 不出现在 app_list / app_get 中。
-    pub fn register_runtime(&mut self, app_id: ToolAppId, tool: Arc<dyn Tool>) {
-        self.insert(app_id, ToolHandler::Plain(tool), ToolSource::Runtime);
+    /// 注册运行时原生协议操作。操作会进入模型工具面，但不属于 App。
+    pub fn register_runtime(&mut self, tool: Arc<dyn Tool>) {
+        self.insert(None, ToolHandler::Plain(tool), ToolOrigin::Runtime, None);
     }
     /// 文件系工具：必须实现 FsTool（交出要碰的路径，危险路径检查靠它）
     pub fn register_fs<T: FsTool + 'static>(&mut self, tool: T) {
@@ -427,15 +440,12 @@ impl ToolRegistry {
     }
 
     pub fn register_fs_in<T: FsTool + 'static>(&mut self, app_id: ToolAppId, tool: T) {
-        let a = Arc::new(tool);
-        let entry = a.clone() as Arc<dyn Tool>;
+        let tool = Arc::new(tool) as Arc<dyn FsTool>;
         self.insert(
-            app_id,
-            ToolHandler::Fs {
-                tool: entry,
-                facts: a,
-            },
-            ToolSource::BuiltIn,
+            Some(app_id),
+            ToolHandler::Fs(tool),
+            ToolOrigin::BuiltIn,
+            None,
         );
     }
 
@@ -446,16 +456,12 @@ impl ToolRegistry {
     }
 
     pub fn register_shell_in<T: ShellTool + 'static>(&mut self, app_id: ToolAppId, tool: T) {
-        let a = Arc::new(tool);
-        let base: Arc<dyn Tool> = a.clone();
-        let cmd: Arc<dyn ShellTool> = a;
+        let tool = Arc::new(tool) as Arc<dyn ShellTool>;
         self.insert(
-            app_id,
-            ToolHandler::Shell {
-                tool: base,
-                facts: cmd,
-            },
-            ToolSource::BuiltIn,
+            Some(app_id),
+            ToolHandler::Shell(tool),
+            ToolOrigin::BuiltIn,
+            None,
         );
     }
 
@@ -477,34 +483,76 @@ impl ToolRegistry {
         let origin = ToolOrigin::Mcp {
             server: server.to_string(),
         };
-        self.remove_origin(&origin);
-        self.origins.insert(origin.key(), origin.clone());
+        let mut names = HashSet::new();
+        let mut staged = Vec::with_capacity(tools.len());
         for (tool, provider_verdict) in tools.into_iter().zip(verdicts) {
-            self.insert(
-                ToolAppId::mcp(server),
-                ToolHandler::Plain(tool),
-                ToolSource::Provider {
-                    origin: origin.clone(),
-                    provider_verdict,
-                },
-            );
+            let spec = tool.spec();
+            if spec.name != tool.name() {
+                return Err(format!(
+                    "MCP provider '{server}' returned a spec name that differs from its tool name"
+                ));
+            }
+            if spec.name.trim().is_empty() || !spec.input_schema.is_object() {
+                return Err(format!(
+                    "MCP provider '{server}' returned an invalid tool spec for '{}'",
+                    spec.name
+                ));
+            }
+            if !names.insert(spec.name.clone()) {
+                return Err(format!(
+                    "MCP provider '{server}' declares duplicate tool '{}'",
+                    spec.name
+                ));
+            }
+            if let Some(existing) = self.tools.get(&spec.name)
+                && existing.origin != origin
+            {
+                return Err(format!(
+                    "MCP provider '{server}' tool '{}' conflicts with another source",
+                    spec.name
+                ));
+            }
+            staged.push(ToolEntry {
+                app_id: Some(ToolAppId::mcp(server)),
+                handler: ToolHandler::Plain(tool),
+                origin: origin.clone(),
+                provider_verdict,
+                spec,
+            });
         }
-        self.changed();
+
+        let removed = self.remove_origin_entries(&origin);
+        let installed = !staged.is_empty();
+        if installed {
+            self.origins.insert(origin.key(), origin);
+        }
+        for entry in staged {
+            self.tools.insert(entry.spec.name.clone(), entry);
+        }
+        if removed || installed {
+            self.changed();
+        }
         Ok(())
     }
 
-    fn insert(&mut self, app_id: ToolAppId, handler: ToolHandler, source: ToolSource) {
+    fn insert(
+        &mut self,
+        app_id: Option<ToolAppId>,
+        handler: ToolHandler,
+        origin: ToolOrigin,
+        provider_verdict: Option<ToolVerdict>,
+    ) {
         let spec = handler.tool().spec();
         debug_assert_eq!(spec.name, handler.tool().name());
         let name = spec.name.clone();
-        let origin = source.origin().clone();
-        self.origins.insert(origin.key(), origin);
+        self.origins.insert(origin.key(), origin.clone());
         self.tools.insert(
             name,
             ToolEntry {
                 app_id,
                 handler,
-                source,
+                origin,
+                provider_verdict,
                 spec,
             },
         );
@@ -526,8 +574,7 @@ impl ToolRegistry {
         let mut apps: Vec<ToolAppId> = self
             .tools
             .values()
-            .filter(|entry| !entry.app_id.is_runtime())
-            .map(|e| e.app_id.clone())
+            .filter_map(|entry| entry.app_id.clone())
             .collect();
         apps.sort();
         apps.dedup();
@@ -600,7 +647,7 @@ impl ToolRegistry {
         let mut names: Vec<String> = self
             .tools
             .values()
-            .filter(|entry| entry.app_id == *app_id)
+            .filter(|entry| entry.app_id.as_ref() == Some(app_id))
             .map(|entry| entry.spec.name.clone())
             .collect();
         names.sort();
@@ -612,7 +659,7 @@ impl ToolRegistry {
         let mut specs: Vec<ToolSpec> = self
             .tools
             .values()
-            .filter(|entry| entry.app_id == *app_id)
+            .filter(|entry| entry.app_id.as_ref() == Some(app_id))
             .map(|entry| entry.spec.clone())
             .collect();
         specs.sort_by(|a, b| a.name.cmp(&b.name));
@@ -628,21 +675,20 @@ impl ToolRegistry {
     }
 
     pub fn origin(&self, tool_name: &str) -> Option<ToolOrigin> {
-        self.tools
-            .get(tool_name)
-            .map(|entry| entry.source.origin().clone())
+        self.tools.get(tool_name).map(|entry| entry.origin.clone())
     }
 
     /// 移除一个来源的全部工具。来源本身也移除；空来源不再出现在工具面。
     pub fn remove_origin(&mut self, origin: &ToolOrigin) {
-        let key = origin.key();
-        let before = self.tools.len();
-        self.tools
-            .retain(|_, entry| entry.source.origin() != origin);
-        let removed = before != self.tools.len();
-        if self.origins.remove(&key).is_some() || removed {
+        if self.remove_origin_entries(origin) {
             self.changed();
         }
+    }
+
+    fn remove_origin_entries(&mut self, origin: &ToolOrigin) -> bool {
+        let before = self.tools.len();
+        self.tools.retain(|_, entry| entry.origin != *origin);
+        self.origins.remove(&origin.key()).is_some() || before != self.tools.len()
     }
 
     fn changed(&mut self) {

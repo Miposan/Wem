@@ -43,9 +43,11 @@ pub fn init() {
 
 /// 清理超期日志（按天滚动的旧文件按修改时间判断）
 fn prune_old_logs(dir: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let cutoff = std::time::SystemTime::now()
-        - Duration::from_secs(60 * 60 * 24 * LOG_RETENTION_DAYS);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let cutoff =
+        std::time::SystemTime::now() - Duration::from_secs(60 * 60 * 24 * LOG_RETENTION_DAYS);
     for entry in entries.flatten() {
         let expired = entry
             .metadata()
@@ -71,7 +73,11 @@ mod tests {
         let old = dir.join("old.log");
         std::fs::write(&old, "").unwrap();
         let stale = std::time::SystemTime::now() - Duration::from_secs(60 * 60 * 24 * 8);
-        let _ = std::fs::File::options().write(true).open(&old).unwrap().set_modified(stale);
+        let _ = std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(stale);
         prune_old_logs(&dir);
         assert!(dir.join("keep.log").exists());
         assert!(!old.exists());

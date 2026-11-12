@@ -7,6 +7,7 @@ export type AgentEvent =
   | { type: 'tool_call_end'; id: string; result_summary: string }
   | {
       type: 'permission_required'
+      approval_id: string
       tool_name: string
       args: unknown
       message: string
@@ -107,6 +108,7 @@ export type Entry =
   | { kind: 'error'; id: string; message: string }
 
 export interface PendingApproval {
+  approvalId: string
   toolName: string
   message: string
 }

@@ -1,7 +1,7 @@
 //! Room 协议 — 会话（群聊式任务容器）的客户端↔服务端契约
 //!
-//! Session 是围绕一个任务/话题的共享工作空间：用户 + 多个平级主 agent +
-//! 各自从属的子 agent 共写一条 append-only 事件流。
+//! Session 是围绕一个任务/话题的共享工作空间：用户、唯一主 agent 及其
+//! 子 agent 共享会话归属；每个 Agent 维护自己的事件流。
 
 use std::path::PathBuf;
 

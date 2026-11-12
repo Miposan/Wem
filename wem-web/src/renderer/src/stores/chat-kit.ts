@@ -32,6 +32,7 @@ export type Entry =
   | { kind: 'error'; id: string; message: string }
 
 export interface PendingApproval {
+  approvalId: string
   toolName: string
   message: string
   suggestions: unknown[]
@@ -244,6 +245,7 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
       return {
         ...ctx,
         pendingApproval: {
+          approvalId: ev.approval_id,
           toolName: ev.tool_name,
           message: ev.message,
           suggestions: ev.suggestions,

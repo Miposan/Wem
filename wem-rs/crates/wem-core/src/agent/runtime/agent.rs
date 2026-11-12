@@ -35,6 +35,8 @@ const MAX_RECENT_REQUEST_IDS: usize = 128;
 
 /// 等待用户审批的工具调用（运行时状态，oneshot channel 将决定传回 AgentLoop）
 pub struct PendingApproval {
+    /// 本次审批的全局唯一 id；与 PermissionRequired 事件及回执参数一致
+    pub approval_id: String,
     pub tool_name: String,
     pub args: serde_json::Value,
     pub tx: tokio::sync::oneshot::Sender<wem_protocol::permission::ApprovalDecision>,
@@ -68,18 +70,22 @@ pub struct Delivery {
     pub request_id: Option<String>,
     /// 起轮后的完成回调（子 agent 回待机用；主 agent 无）
     pub on_done: Option<DoneCallback>,
+    /// 本次投递若真正起 Run，则由执行任务接管的会话读租约。忙时只入队，
+    /// 租约在函数返回时释放；空闲起轮时移动到后台任务，直到 loop 与回调
+    /// 都结束才释放。这样 destroy 的写租约等待的是执行本身。
+    pub run_lease: Option<WorkLease>,
     /// 空闲时要不要起一轮。false = 只入队（如唤醒预算耗尽的通知：
     /// 内容不丢，等下次有人带动）
     pub wake: bool,
 }
 
 /// 投递结果：调用方据此决定要不要提示用户「已排队」
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Delivered {
     /// 忙：已入队，等投递边界（位次 1-based）
     Queued(usize),
     /// 空闲：已起一轮（这条随本轮带上）
-    Started,
+    Started(RunHandle),
 }
 
 /// 投递时机：这条消息最早什么时候能进窗口
@@ -114,9 +120,119 @@ pub struct RuntimeDeps {
     pub persist_fn: PersistFn,
 }
 
-/// loop 跑完后的回调（子 agent 用它回待机；主 agent 无）
-pub type DoneCallback =
-    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
+/// 实际执行或持久维护操作的会话读租约，同时计入会话的 active work。
+pub struct WorkLease {
+    guard: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+    active_work: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl WorkLease {
+    pub fn new(
+        guard: tokio::sync::OwnedRwLockReadGuard<()>,
+        active_work: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        active_work.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self {
+            guard: Some(guard),
+            active_work,
+        }
+    }
+}
+
+impl Drop for WorkLease {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        self.active_work
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// 已启动的一轮执行。可被 cancel / release 同时等待。
+#[derive(Debug, Clone)]
+pub struct RunHandle {
+    done: tokio::sync::watch::Receiver<bool>,
+}
+
+impl RunHandle {
+    pub async fn wait(mut self) {
+        if *self.done.borrow() {
+            return;
+        }
+        let _ = self.done.changed().await;
+    }
+}
+
+/// 已准备好的 Run。到这里所有 await 都已完成；`spawn` 是纯同步提交点。
+pub(crate) struct PreparedRun {
+    runtime: Arc<Mutex<AgentRuntime>>,
+    loop_runner: AgentLoop,
+    generation: u64,
+    cancellation_probe: CancellationToken,
+    on_done: Option<DoneCallback>,
+    work_lease: Option<WorkLease>,
+    initial_message: Option<wem_protocol::message::Message>,
+}
+
+impl PreparedRun {
+    pub(crate) fn spawn(self) -> RunHandle {
+        let (start_tx, start_rx) = tokio::sync::oneshot::channel();
+        let run = self.spawn_after(start_rx);
+        let _ = start_tx.send(());
+        run
+    }
+
+    pub(crate) fn spawn_after(self, start: tokio::sync::oneshot::Receiver<()>) -> RunHandle {
+        let Self {
+            runtime,
+            loop_runner,
+            generation,
+            cancellation_probe,
+            on_done,
+            work_lease,
+            initial_message,
+        } = self;
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            let _ = start.await;
+            // 执行任务先接管读租约，再开始 loop。回调也在租约内执行：
+            // destroy 必须等子 agent 的待机/失败落库与通知发出后才能删除事实。
+            let _work_lease = work_lease;
+            let mut result = loop_runner
+                .run(initial_message)
+                .await
+                .map_err(|error| error.to_string());
+            if result.is_ok() && cancellation_probe.is_cancelled() {
+                result = Err("Run 已取消".to_string());
+            }
+            {
+                let mut rt = runtime.lock().await;
+                if rt.run_generation == generation {
+                    rt.set_state(RunState::Idle);
+                }
+            }
+            if let Some(cb) = on_done {
+                cb(RunCompletion { generation, result }).await;
+            }
+            let _ = done_tx.send(true);
+        });
+        RunHandle { done: done_rx }
+    }
+}
+
+/// 一轮 Run 的退出结果与代数。代数让迟到的旧轮回调无法覆盖已经接上的
+/// 新一轮。
+pub struct RunCompletion {
+    pub generation: u64,
+    pub result: Result<(), String>,
+}
+
+/// loop 跑完后的回调（子 agent 用它回待机；主 agent 无）。
+/// `RunCompletion.result`：Ok = 正常完成，Err = 失败或执行被取消。
+pub type DoneCallback = Arc<
+    dyn Fn(RunCompletion) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// 执行实体（主/子 agent 同型；每个活跃 agent 一个实例）
 ///
@@ -175,6 +291,10 @@ impl AgentRuntime {
         deps: RuntimeDeps,
     ) -> Self {
         let permission = Arc::new(Mutex::new(PermissionEngine::new(&config.working_dir)));
+        // 轮级令牌是会话令牌的子令牌：destroy 取消 session_cancel 时，
+        // 即使关闭竞态里刚好又起了一轮，新 Run 也会立即被同一信号取消。
+        // 子令牌仍可被 abort 单独取消，不影响兄弟轮次或后续轮次。
+        let cancel = session_cancel.child_token();
         let policy = config
             .context_policy
             .clone()
@@ -193,7 +313,7 @@ impl AgentRuntime {
             pending_approval: None,
             pending_question: None,
             pending: std::collections::VecDeque::new(),
-            cancel: CancellationToken::new(),
+            cancel,
             session_cancel,
             deps,
             active_request_id: None,
@@ -221,65 +341,61 @@ impl AgentRuntime {
         rt
     }
 
-    /// 起一个 AgentLoop 执行一轮 run。session_id 是会话身份（工具上下文寻址、
-    /// 后台任务登记；主/子都传所属会话的 id——落盘不经过它，persist 闭包自带键）。
-    /// 跑完回 Idle；on_done 是子 agent 的「回待机收尾」回调（主 agent 无）。
-    /// 关联函数而非方法：AgentRuntime 不知道自己在哪个 Arc<Mutex> 里，调用方
-    /// 持有 Arc<Mutex<AgentRuntime>>（Session.runtime / AgentEntry.runtime）传进来
-    pub async fn run(
+    /// 准备一轮执行所需数据。准备阶段不修改状态、不创建任务；调用方完成
+    /// 成员与持久登记后再同步 `spawn`，让提交状态和任务存在之间没有取消点。
+    pub(crate) async fn prepare_run(
         runtime: Arc<Mutex<Self>>,
         session_id: String,
-        // 触发消息（含附件的多模态消息）；None = 消息已由调用方注入
-        //（子 agent 落定通知 / bash 完成 / 排空迁移），这里只启动 loop
         initial_message: Option<wem_protocol::message::Message>,
         on_done: Option<DoneCallback>,
-    ) {
-        // 一次短锁取齐起 loop 要的东西（clone Arc 后立即放锁，不跨 await）
-        let (agent_id, cancel, deps, context_manager, permission, generation) = {
-            let rt = runtime.lock().await;
-            let agent_id = match rt.kind {
-                AgentKind::Main => None,
-                AgentKind::Sub => Some(rt.id.clone()),
-            };
-            (
-                agent_id,
-                rt.cancel.clone(),
-                rt.deps.clone(),
-                rt.context_manager.clone(),
-                rt.permission.clone(),
-                rt.run_generation,
-            )
+        work_lease: Option<WorkLease>,
+    ) -> PreparedRun {
+        let rt = runtime.lock().await;
+        Self::prepare_run_locked(
+            &rt,
+            runtime.clone(),
+            session_id,
+            initial_message,
+            on_done,
+            work_lease,
+        )
+    }
+
+    fn prepare_run_locked(
+        rt: &AgentRuntime,
+        runtime: Arc<Mutex<Self>>,
+        session_id: String,
+        initial_message: Option<wem_protocol::message::Message>,
+        on_done: Option<DoneCallback>,
+        work_lease: Option<WorkLease>,
+    ) -> PreparedRun {
+        let agent_id = match rt.kind {
+            AgentKind::Main => None,
+            AgentKind::Sub => Some(rt.id.clone()),
         };
         let loop_runner = AgentLoop::new(
             session_id,
             agent_id,
-            deps.registry.clone(),
-            deps.tools.clone(),
-            deps.event_tx.clone(),
-            cancel,
-            deps.persist_fn.clone(),
-            context_manager,
-            permission,
-            deps.hooks.clone(),
-            deps.stats.clone(),
+            rt.deps.registry.clone(),
+            rt.deps.tools.clone(),
+            rt.deps.event_tx.clone(),
+            rt.cancel.clone(),
+            rt.deps.persist_fn.clone(),
+            rt.context_manager.clone(),
+            rt.permission.clone(),
+            rt.deps.hooks.clone(),
+            rt.deps.stats.clone(),
             runtime.clone(),
         );
-        let me = runtime.clone();
-        tokio::spawn(async move {
-            let _ = loop_runner.run(initial_message).await;
-            // 收尾回 Idle（主/子都——下次 start 从 Idle 转 Running）。
-            // 带代数检查：这一轮结束后如果已经有人起新一轮（代数变了），
-            // 说明 Running 是新一轮的——不能盖
-            {
-                let mut rt = me.lock().await;
-                if rt.run_generation == generation {
-                    rt.set_state(RunState::Idle);
-                }
-            }
-            if let Some(cb) = on_done {
-                cb().await;
-            }
-        });
+        PreparedRun {
+            runtime,
+            loop_runner,
+            generation: rt.run_generation,
+            cancellation_probe: rt.cancel.clone(),
+            on_done,
+            work_lease,
+            initial_message,
+        }
     }
 
     pub fn set_state(&mut self, state: RunState) {
@@ -301,11 +417,12 @@ impl AgentRuntime {
             mode,
             request_id,
             on_done,
+            run_lease,
             wake,
         } = delivery;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let text = message.text_content().unwrap_or_default().to_string();
-        let (start_now, position) = {
+        let (start, position) = {
             let mut rt = runtime.lock().await;
             (rt.deps.persist_fn)(HistoryEvent::InputEnqueued {
                 id: id.clone(),
@@ -314,7 +431,7 @@ impl AgentRuntime {
             })?;
             let position = rt.enqueue(mode.into(), id.clone(), message.clone());
             let busy = matches!(rt.state, RunState::Running | RunState::WaitingApproval);
-            if !busy && wake {
+            let start = if !busy && wake {
                 // 空闲：队列里积压的条目比这条更早，一起提前到本轮
                 rt.promote_all_to_next_step();
                 rt.set_state(RunState::Running);
@@ -324,19 +441,28 @@ impl AgentRuntime {
                 rt.begin_request(request_id);
                 // 新一轮换全新的取消令牌（一次取消即永久，不换则上一轮
                 // abort 的旧令牌会让本轮执行一起步就退出）
-                rt.cancel = tokio_util::sync::CancellationToken::new();
-            }
-            // 广播放在同一把锁内：入队事件必须先于后续 claim 事件到达，
-            // 否则客户端可能最后残留一条已经消费掉的排队消息
-            let _ = rt.deps.event_tx.send(AgentEvent::InputQueued { id, text });
-            (!busy && wake, position)
+                rt.cancel = rt.session_cancel.child_token();
+                let prepared = Self::prepare_run_locked(
+                    &rt,
+                    runtime.clone(),
+                    session_id.to_string(),
+                    None,
+                    on_done,
+                    run_lease,
+                );
+                // 广播放在同一把锁内：入队事件必须先于后续 claim 事件到达。
+                let _ = rt.deps.event_tx.send(AgentEvent::InputQueued { id, text });
+                Some(prepared.spawn())
+            } else {
+                let _ = rt.deps.event_tx.send(AgentEvent::InputQueued { id, text });
+                None
+            };
+            (start, position)
         };
 
-        if start_now {
-            Self::run(runtime.clone(), session_id.to_string(), None, on_done).await;
-            Ok(Delivered::Started)
-        } else {
-            Ok(Delivered::Queued(position))
+        match start {
+            Some(run) => Ok(Delivered::Started(run)),
+            None => Ok(Delivered::Queued(position)),
         }
     }
 

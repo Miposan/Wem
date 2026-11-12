@@ -86,7 +86,7 @@ export class WsClient {
   }
 
   private doConnect(): Promise<void> {
-    // daemon 回环绑定即访问边界，握手无鉴权——直接建连
+    // daemon 校验回环绑定与握手 Origin；Electron 主进程负责规范化生产页面的 Origin
     return this.openSocket(this.url)
   }
 
@@ -182,8 +182,8 @@ export class WsClient {
 
 // ─── 单例（连本地 daemon /ws）──────────────────────────────────
 //
-// 通过页面同源的 /ws（Electron/Vite dev 代理到 daemon）。生产环境若 daemon 在
-// 其他地址，改为读取配置。
+// 构建时注入 VITE_WS_URL 直连回环 daemon；未配置时走页面同源 /ws
+//（Vite dev 代理）。Electron 生产页由主进程规范化握手 Origin。
 
 function buildWsUrl(): string {
   if (import.meta.env.VITE_WS_URL) return import.meta.env.VITE_WS_URL as string

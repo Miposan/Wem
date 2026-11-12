@@ -221,8 +221,9 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
   async approve(decision) {
     const { ctx } = get()
     if (!ctx.sessionId || !ctx.pendingApproval) return
+    const approvalId = ctx.pendingApproval.approvalId
     set({ ctx: { ...get().ctx, pendingApproval: null } })
-    await resolvePermission(ctx.sessionId, decision).catch((e) =>
+    await resolvePermission(ctx.sessionId, approvalId, decision).catch((e) =>
       console.error('[agent] resolvePermission', e),
     )
   },

@@ -124,7 +124,3 @@ Wem 的差距在一处：daemon 的 ws 模块和 TUI 的 ws_client 各自手拼 
 | 7 | 会话树 | 大 | 单独立项 |
 | 8 | jsonrpc 编解码下沉 wem-protocol | 小 | 无 |
 | 9 | PROTOCOL_VERSION 握手 | 小 | 无 |
-
----
-
-**上一篇** [multi-client-architecture.md](multi-client-architecture.md)（多端客户端架构调研）。**下一篇** [tui-visual-refinement.md](tui-visual-refinement.md)（TUI 视觉与信息架构打磨的设计记录）。这一组笔记的清单见 [docs/README.md](../README.md) 的「13 路线图 / 14 调查笔记」一节。

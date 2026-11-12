@@ -354,30 +354,17 @@ pub fn register_agent_tools(
     reg: &mut crate::agent::tools::ToolRegistry,
     control: std::sync::Arc<dyn AgentControl>,
 ) {
-    let app = crate::agent::tools::ToolAppId::runtime("agent-control");
-    reg.register_runtime(
-        app.clone(),
-        std::sync::Arc::new(SpawnAgent {
-            control: control.clone(),
-        }),
-    );
-    reg.register_runtime(
-        app.clone(),
-        std::sync::Arc::new(ReleaseAgent {
-            control: control.clone(),
-        }),
-    );
-    reg.register_runtime(
-        app.clone(),
-        std::sync::Arc::new(ForkCurrent {
-            control: control.clone(),
-        }),
-    );
-    reg.register_runtime(
-        app.clone(),
-        std::sync::Arc::new(SendToSubAgent {
-            control: control.clone(),
-        }),
-    );
-    reg.register_runtime(app, std::sync::Arc::new(SendToMain { control }));
+    reg.register_runtime(std::sync::Arc::new(SpawnAgent {
+        control: control.clone(),
+    }));
+    reg.register_runtime(std::sync::Arc::new(ReleaseAgent {
+        control: control.clone(),
+    }));
+    reg.register_runtime(std::sync::Arc::new(ForkCurrent {
+        control: control.clone(),
+    }));
+    reg.register_runtime(std::sync::Arc::new(SendToSubAgent {
+        control: control.clone(),
+    }));
+    reg.register_runtime(std::sync::Arc::new(SendToMain { control }));
 }

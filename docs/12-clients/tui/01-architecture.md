@@ -18,9 +18,11 @@ wem-tui 就是把这三件事各分成一层，再加一个把三层串起来的
 flowchart TB
     run["run.rs —— 事件循环<br/>读事件 → 交给 App → 需要时才画"]
     app["app/ 状态<br/>「现在是什么样」"]
+    bus["CommandBus<br/>后台 RPC · lane 保序 · 结果回填"]
     ui["ui/ 画屏幕<br/>「把它画出来」"]
     run -- "handle_key / 处理后台事件" --> app
     run -- "render（画屏幕）" --> ui
+    run -- "提交命令 / 收结果" --> bus
     app -- 被读取 --> ui
 ```
 
@@ -81,7 +83,7 @@ if should_draw { terminal.draw(|f| ui::render(f, &mut app))?; }
 pub struct App {
     pub input: InputState,        // 输入框：文字、光标、历史、命令补全
     pub main: ChatView,           // 主对话：对话内容 + 它自己的滚动位置
-    pub agent: AgentComm,         // 跟 daemon 通信：收事件、待发送的消息、排队、连接状态
+    pub agent: AgentComm,         // 跟 daemon 通信：事件订阅、会话、排队与连接状态
     pub units: UnitsState,        // 执行单元条（谁在跑的那一行）+ 观察视图（点开一个看它）
     pub landing: bool,            // 独立启动页：选择、新建或删除会话
     pub landing_state: LandingState, // 启动页数据：会话列表、过滤、范围与删除确认
@@ -146,18 +148,20 @@ TUI 自己不跟模型对话、也不执行工具。所有真正的工作都通�
 ```mermaid
 flowchart LR
     subgraph tuiside["TUI（纯客户端，只管显示和交互）"]
-        key["按键 → 改 App 状态"]
+        key["按键 / 鼠标 → 改 App 状态"]
+        bus["CommandBus<br/>按 lane 调度 RPC"]
     end
     subgraph dside["daemon（唯一真相，管所有状态）"]
         srv["开始一轮对话 / 批准 / 发送 …<br/>agent 的回复文字 / 思考 / 工具调用 / 要审批<br/>谁在跑（名单）"]
     end
-    key -- "发请求" --> srv
-    srv -- "收事件" --> key
+    key -- "BackendCommand" --> bus
+    bus -- "请求" --> srv
+    srv -- "结果" --> bus
+    bus -- "结果通道 → App 回填 + 重绘" --> key
+    srv -- "推送事件" --> key
 ```
 
-连 daemon 的接口被抽象成了一个 trait（`DaemonApi`），实际的网络实现在 `ws_client.rs`。测试的时候用 `memory_daemon.rs`——一个纯内存的假实现，不连网络。事件是通过广播通道送进来的，事件循环每一轮把它们取干净，交给 `App` 去处理。
-
-因为状态都在 daemon 里，三个界面（终端 / 桌面 / VSCode）看到的是**同一份**：先开哪个、后开哪个，效果都一样。
+连 daemon 的接口被抽象成了一个 trait（`DaemonApi`），实际的网络实现在 `ws_client.rs`。测试的时候用 `memory_daemon.rs`——一个纯内存的假实现，不连网络。事件通过广播通道进入主循环；RPC 由后台 `CommandBus` 执行，结果再通过独立通道回到 UI 线程。这样主循环既不等待 30 秒级的慢 RPC，也不会因为后台结果乱序而覆盖当前会话。
 
 ## 一处从头到尾都遵守的约定
 

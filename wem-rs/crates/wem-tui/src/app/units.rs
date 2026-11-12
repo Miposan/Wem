@@ -50,16 +50,6 @@ pub struct UnitsState {
     /// 上次任务输出拉取时刻（运行中限频：每秒一次）
     pub task_fetched_at: Option<Instant>,
 
-    // ─── tick 消费（sync 键处理只置位）──────────────────────
-    /// 初始拉取 roster（启动一次；此后靠推送）
-    pub pending_roster: bool,
-    /// 拉观察中子 agent 的存档投影
-    pub pending_archive: Option<String>,
-    /// 拉观察中任务的输出
-    pub pending_task_fetch: bool,
-    /// 终止当前观察单元（子 agent 取消 / 任务终止）
-    pub pending_stop: Option<ObserveTarget>,
-
     // ─── 渲染回写（鼠标点击命中）────────────────────────────
     /// 条的区域
     pub bar_area: Option<Rect>,
@@ -80,10 +70,6 @@ impl UnitsState {
             task_cache: crate::app::visual_cache::VisualCache::default(),
             task_version: 0,
             task_fetched_at: None,
-            pending_roster: true,
-            pending_archive: None,
-            pending_task_fetch: false,
-            pending_stop: None,
             bar_area: None,
             bar_segments: Vec::new(),
         }
@@ -121,11 +107,11 @@ impl UnitsState {
         self.set_observe(ring[next].clone());
     }
 
-    /// 切换观察目标：滚动位置随目标保存 / 恢复（切回时回到原处），
-    /// 并按目标类型触发数据拉取（存档 / 任务输出）
-    pub fn set_observe(&mut self, target: ObserveTarget) {
+    /// 切换观察目标：滚动位置随目标保存 / 恢复（切回时回到原处）。
+    /// 数据拉取由 App 的命令入口触发，UnitsState 不持有请求标记。
+    pub fn set_observe(&mut self, target: ObserveTarget) -> bool {
         if self.observe == target {
-            return;
+            return false;
         }
         // 滚动状态随视图常驻：子 agent 的在 ChatView 里，任务的在这张表里
         //（切走再切回，位置还在）。没有记忆的从贴底开始（ScrollState 默认）
@@ -136,16 +122,14 @@ impl UnitsState {
                 // 视图先建好（空）——滚动状态要有落点（否则存档到达前的滚动
                 // 落空）；存档到达后填内容，实时事件续接
                 self.views.entry(id.clone()).or_default();
-                // 存档每次进入都重拉（子 agent 存档小，省缓存一致性）
-                self.pending_archive = Some(id.clone());
             }
             ObserveTarget::Task(_) => {
                 self.task_offset = 0;
                 self.set_task_text(String::new());
                 self.task_fetched_at = None;
-                self.pending_task_fetch = true;
             }
         }
+        true
     }
 
     /// roster 更新（推送 / 拉取到达）：替换快照；观察目标已结束（不在新
@@ -205,13 +189,6 @@ impl UnitsState {
                     e.name.clone()
                 }
             })
-    }
-
-    /// Ctrl+X：终止当前观察单元（Main 视图下无对象，忽略）
-    pub fn request_stop(&mut self) {
-        if matches!(self.observe, ObserveTarget::Sub(_) | ObserveTarget::Task(_)) {
-            self.pending_stop = Some(self.observe.clone());
-        }
     }
 
     /// 任务输出内容版本（缓存键；渲染层读它）
@@ -312,37 +289,71 @@ impl EntityStatus {
     }
 }
 
-// ─── App 扩展：异步操作（tick 消费）────────────────────────────
+// ─── App 扩展：非阻塞观察请求 ───────────────────────────────
 
+use crate::app::async_ops::{BackendCommand, StopResult};
 use crate::app::{App, ChatEntry};
 
 impl App {
-    /// 初始拉取 roster（启动一次；此后由 daemon 推送维护）
-    pub async fn fetch_initial_roster(&mut self) {
-        match self
-            .agent
-            .client
-            .session_roster(&self.agent.session_id)
-            .await
-        {
-            Ok(roster) => self.units.apply_roster(roster),
-            Err(e) => {
-                self.main.chat.push_entry(ChatEntry::Error {
-                    text: format!("获取执行单元名单失败: {e}"),
-                });
-            }
+    pub(crate) fn request_session_roster(&mut self) {
+        let session_id = self.agent.session_id.clone();
+        if !session_id.is_empty() {
+            let _ = self.request_backend(BackendCommand::Roster { session_id });
         }
     }
 
-    /// 拉观察中子 agent 的存档（重建为对话条目进视图）。结果只在观察
-    /// 目标仍是它时落地（用户切换过快时丢弃过期结果）；实时事件在后续
-    /// 续接——set_entries 不动 streaming，正在流的那条不丢
-    pub async fn fetch_agent_archive(&mut self, agent_id: String) {
-        let messages = match self.agent.client.agent_log(&agent_id, 200).await {
-            Ok(m) => m,
+    pub(crate) fn request_observe(&mut self, target: ObserveTarget) {
+        if self.units.set_observe(target) {
+            self.needs_redraw = true;
+            self.request_observe_data();
+        }
+    }
+
+    pub(crate) fn cycle_observe(&mut self, delta: isize) {
+        self.units.cycle(delta);
+        self.request_observe_data();
+        self.needs_redraw = true;
+    }
+
+    fn request_observe_data(&mut self) {
+        match self.units.observe.clone() {
+            ObserveTarget::Main => {}
+            ObserveTarget::Sub(agent_id) => self.request_agent_archive(agent_id),
+            ObserveTarget::Task(_) => self.request_task_output(),
+        }
+    }
+
+    pub(crate) fn request_agent_archive(&mut self, agent_id: String) {
+        let session_id = self.agent.session_id.clone();
+        let _ = self.request_backend(BackendCommand::AgentArchive {
+            session_id,
+            agent_id,
+        });
+    }
+
+    pub(crate) fn request_task_output(&mut self) {
+        let ObserveTarget::Task(task_id) = &self.units.observe else {
+            return;
+        };
+        let task_id = task_id.clone();
+        let session_id = self.agent.session_id.clone();
+        let offset = (self.units.task_offset > 0).then_some(self.units.task_offset);
+        let _ = self.request_backend(BackendCommand::TaskOutput {
+            session_id,
+            task_id,
+            offset,
+        });
+    }
+
+    /// 结果只在观察目标仍是该子 agent 时落地；live 事件随后续接。
+    pub(crate) fn apply_agent_archive(
+        &mut self,
+        agent_id: String,
+        result: Result<Vec<wem_protocol::message::Message>, String>,
+    ) {
+        let messages = match result {
+            Ok(messages) => messages,
             Err(e) => {
-                // 失败不覆盖已有内容（此前 unwrap_or_default 把视图清成
-                // 「（暂无输出）」——一次瞬时失败看起来像子 agent 什么都没干）
                 if matches!(&self.units.observe, ObserveTarget::Sub(id) if *id == agent_id)
                     && let Some(view) = self.units.views.get_mut(&agent_id)
                 {
@@ -360,42 +371,26 @@ impl App {
         }
     }
 
-    /// 拉观察中任务的输出（tail 式增量；结果同样校验观察目标）：
-    /// 首拉从头（offset None），之后带已读偏移只拿增量——不每秒全量重拉
-    pub async fn fetch_task_output(&mut self) {
-        let ObserveTarget::Task(id) = &self.units.observe else {
+    pub(crate) fn apply_task_output(&mut self, task_id: String, result: Result<String, String>) {
+        if !matches!(&self.units.observe, ObserveTarget::Task(id) if *id == task_id) {
             return;
-        };
-        let id = id.clone();
-        let offset = (self.units.task_offset > 0).then_some(self.units.task_offset);
-        match self
-            .agent
-            .client
-            .task_output(&self.agent.session_id, &id, offset)
-            .await
-        {
+        }
+        match result {
             Ok(text) => {
-                if matches!(&self.units.observe, ObserveTarget::Task(t) if *t == id) {
-                    self.units.task_offset += text.chars().count();
-                    self.units.append_task_text(&text);
-                    self.units.task_fetched_at = Some(Instant::now());
-                }
+                self.units.task_offset += text.chars().count();
+                self.units.append_task_text(&text);
             }
             Err(e) => {
-                if matches!(&self.units.observe, ObserveTarget::Task(t) if *t == id) {
-                    self.units.set_task_text(format!("（读取输出失败：{e}）"));
-                    self.units.task_fetched_at = Some(Instant::now());
-                }
+                self.units.set_task_text(format!("（读取输出失败：{e}）"));
             }
         }
+        self.units.task_fetched_at = Some(Instant::now());
     }
 
-    /// tick：观察中的任务运行中且距上次拉取 ≥1s → 触发续读（tail 跟随）
-    pub fn maybe_refresh_task_view(&mut self) {
-        if !matches!(self.units.observe, ObserveTarget::Task(_))
-            || !self.units.observed_running()
-            || self.units.pending_task_fetch
-        {
+    /// 观察中的任务运行中且距上次回填 ≥1s 时再拉一次；single-flight 防止
+    /// 慢请求期间每帧叠加。
+    pub(crate) fn maybe_refresh_task_view(&mut self) {
+        if !matches!(self.units.observe, ObserveTarget::Task(_)) || !self.units.observed_running() {
             return;
         }
         let due = self
@@ -404,38 +399,44 @@ impl App {
             .map(|t| t.elapsed() >= Duration::from_secs(1))
             .unwrap_or(true);
         if due {
-            self.units.pending_task_fetch = true;
+            self.request_task_output();
         }
     }
 
-    /// 终止当前观察单元（Ctrl+X 的 tick 消费；与模型侧同一停止入口）
-    pub async fn apply_pending_stop(&mut self) {
-        let Some(target) = self.units.pending_stop.take() else {
+    pub(crate) fn request_stop(&mut self) {
+        let target = self.units.observe.clone();
+        if !matches!(target, ObserveTarget::Sub(_) | ObserveTarget::Task(_)) {
             return;
-        };
-        let sid = self.agent.session_id.clone();
-        match target {
-            ObserveTarget::Sub(agent_id) => {
-                if let Err(e) = self.agent.client.cancel_agent(&sid, &agent_id).await {
-                    self.main.chat.push_entry(ChatEntry::Error {
-                        text: format!("取消子 agent 失败: {e}"),
-                    });
-                }
+        }
+        let session_id = self.agent.session_id.clone();
+        let _ = self.request_backend(BackendCommand::StopObserved { session_id, target });
+    }
+
+    pub(crate) fn apply_stop_result(
+        &mut self,
+        target: ObserveTarget,
+        result: Result<StopResult, String>,
+    ) {
+        match (target, result) {
+            (_, Err(e)) => self.main.chat.push_entry(ChatEntry::Error {
+                text: format!("终止执行单元失败: {e}"),
+            }),
+            (ObserveTarget::Sub(_), Ok(StopResult::SubAgentCancelled)) => {
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: "已取消子 agent".into(),
+                });
             }
-            ObserveTarget::Task(task_id) => {
-                match self.agent.client.terminate_task(&sid, &task_id).await {
-                    Ok(true) => self.main.chat.push_entry(ChatEntry::SystemInfo {
-                        text: format!("已终止任务 {task_id}"),
-                    }),
-                    Ok(false) => self.main.chat.push_entry(ChatEntry::SystemInfo {
-                        text: format!("任务 {task_id} 已结束"),
-                    }),
-                    Err(e) => self.main.chat.push_entry(ChatEntry::Error {
-                        text: format!("终止任务失败：{e}"),
-                    }),
-                }
+            (ObserveTarget::Task(task_id), Ok(StopResult::TaskStopped(true))) => {
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: format!("已终止任务 {task_id}"),
+                });
             }
-            ObserveTarget::Main => {}
+            (ObserveTarget::Task(task_id), Ok(StopResult::TaskStopped(false))) => {
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: format!("任务 {task_id} 已结束"),
+                });
+            }
+            _ => {}
         }
     }
 }
@@ -557,14 +558,14 @@ mod tests {
         assert!(u.views.is_empty(), "结束的子 agent 观察视图被清理");
     }
 
-    /// 进入子 agent / 任务视图触发对应拉取；切回主视图滚动归零
+    /// 观察切换只改视图事实；拉取命令由 App 的 request_observe 提交。
     #[test]
-    fn set_observe_triggers_fetch() {
+    fn set_observe_reports_target_change() {
         let mut u = UnitsState::new();
-        u.set_observe(ObserveTarget::Sub("s9".into()));
-        assert_eq!(u.pending_archive.as_deref(), Some("s9"));
-        u.set_observe(ObserveTarget::Task("t9".into()));
-        assert!(u.pending_task_fetch);
+        assert!(u.set_observe(ObserveTarget::Sub("s9".into())));
+        assert!(u.views.contains_key("s9"));
+        assert!(!u.set_observe(ObserveTarget::Sub("s9".into())));
+        assert!(u.set_observe(ObserveTarget::Task("t9".into())));
         u.set_observe(ObserveTarget::Main);
         assert!(u.task_scrolls.is_empty(), "没滚过的任务不留状态");
     }
@@ -612,16 +613,5 @@ mod tests {
         assert_eq!(u.hit_test(15, 10), Some(ObserveTarget::Sub("s1".into())));
         assert_eq!(u.hit_test(11, 10), None, "段间空隙不算命中");
         assert_eq!(u.hit_test(3, 9), None, "行不匹配");
-    }
-
-    /// Ctrl+X：观察子 agent / 任务可终止；主视图无对象
-    #[test]
-    fn request_stop_only_for_observed_unit() {
-        let mut u = UnitsState::new();
-        u.request_stop();
-        assert!(u.pending_stop.is_none(), "主视图下无终止对象");
-        u.set_observe(ObserveTarget::Task("t1".into()));
-        u.request_stop();
-        assert_eq!(u.pending_stop, Some(ObserveTarget::Task("t1".into())));
     }
 }

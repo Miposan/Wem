@@ -329,7 +329,7 @@ impl AgentLoop {
         // hook 集合热重载：调用前克隆当前快照。clone-on-read 是有意设计——
         // 同一工具的 Pre/Post 判定用同一份 hook 集合（中途 reload 不影响进行中的
         // 工具），且 std RwLock guard 不能跨 await
-        let hooks = self.hooks.read().expect("hooks lock poisoned").clone();
+        let hooks = self.hooks.read().unwrap_or_else(|e| e.into_inner()).clone();
         let pre = hooks
             .run(
                 crate::agent::hooks::HookEvent::PreToolUse,
@@ -387,29 +387,8 @@ impl AgentLoop {
         if let Some(e) = &entry {
             let max = e.tool().max_result_chars();
             if result.content.len() > max {
-                // 全文写会话数据目录（与聚合 spill 同一生命周期：随会话销毁
-                // 清理；此前在系统临时目录、无清理且重启后路径失效）
-                let dir = wem_protocol::paths::data_root()
-                    .join("sessions")
-                    .join(session_id)
-                    .join("tools");
-                let saved = std::fs::create_dir_all(&dir)
-                    .and_then(|_| {
-                        let path = dir.join(format!("{}.txt", uuid::Uuid::new_v4()));
-                        std::fs::write(&path, &result.content).map(|_| path)
-                    })
-                    .ok();
-                if let Some(path) = saved {
-                    let total = result.content.len();
-                    let cut = result.content.floor_char_boundary(max);
-                    let preview = result.content[..cut].to_string();
-                    result.content = format!(
-                        "{}\n\n[... truncated ({} chars), full output saved to: {}]",
-                        preview,
-                        total,
-                        path.display()
-                    );
-                }
+                result.content =
+                    crate::agent::tools::spill_content(session_id, &result.content, max).await;
             }
         }
         // PostToolUse hook（对标 Claude Code，工具执行后通知）。
@@ -480,6 +459,7 @@ impl AgentLoop {
             _ => ("需要确认".to_string(), DecisionReason::Default, Vec::new()),
         };
 
+        let approval_id = uuid::Uuid::new_v4().simple().to_string();
         let (approval_tx, approval_rx) = tokio::sync::oneshot::channel::<ApprovalDecision>();
         {
             let mut rt = self.runtime.lock().await;
@@ -491,6 +471,7 @@ impl AgentLoop {
                 };
             }
             rt.pending_approval = Some(PendingApproval {
+                approval_id: approval_id.clone(),
                 tool_name: tc.name.clone(),
                 args: args_val.clone(),
                 tx: approval_tx,
@@ -499,6 +480,7 @@ impl AgentLoop {
         }
 
         let _ = self.event_tx.send(AgentEvent::PermissionRequired {
+            approval_id,
             tool_name: tc.name.clone(),
             args: args_val.clone(),
             message,

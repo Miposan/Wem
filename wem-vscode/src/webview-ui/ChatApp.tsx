@@ -316,11 +316,16 @@ export function ChatApp(): React.ReactElement {
 
   async function decideApproval(
     sessionId: string,
+    approvalId: string,
     decision: 'allow_once' | 'deny',
   ): Promise<void> {
     try {
-      await resolveApproval(sessionId, { action: decision })
-      setChat((current) => ({ ...current, pendingApproval: null }))
+      await resolveApproval(sessionId, approvalId, { action: decision })
+      setChat((current) =>
+        current.pendingApproval?.approvalId === approvalId
+          ? { ...current, pendingApproval: null }
+          : current,
+      )
     } catch (cause) {
       setChat((current) =>
         applyChatEvent(current, {
@@ -442,14 +447,26 @@ export function ChatApp(): React.ReactElement {
             <button
               className="primary"
               onClick={() =>
-                currentSession && void decideApproval(currentSession, 'allow_once')
+                currentSession &&
+                void decideApproval(
+                  currentSession,
+                  chat.pendingApproval!.approvalId,
+                  'allow_once',
+                )
               }
             >
               允许
             </button>
             <button
               className="danger"
-              onClick={() => currentSession && void decideApproval(currentSession, 'deny')}
+              onClick={() =>
+                currentSession &&
+                void decideApproval(
+                  currentSession,
+                  chat.pendingApproval!.approvalId,
+                  'deny',
+                )
+              }
             >
               拒绝
             </button>

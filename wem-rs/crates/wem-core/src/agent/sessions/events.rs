@@ -40,6 +40,9 @@ pub enum HistoryEvent {
     ConversationCompacted {
         summary: Message,
         retained_tail: Vec<Message>,
+        /// 摘要快照包含的消息数。重放时用它区分快照尾部与摘要期间
+        /// 已经追加的消息，后者必须原样接在折叠结果之后。
+        base_len: usize,
     },
     #[serde(alias = "cleared")]
     ConversationCleared,

@@ -6,6 +6,7 @@ import { execSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const DAEMON_WS_URL = 'ws://127.0.0.1:6809/ws'
 
 // git 版本标识（与 Rust 侧 wem-protocol build.rs 同规则：短哈希 + dirty）。
 // 注入 main 进程，用于和 daemon 的 /api/v1/health 版本对比（旧 daemon 提醒）。
@@ -49,6 +50,11 @@ export default defineConfig({
   renderer: {
     root: path.resolve(__dirname, 'src/renderer'),
     plugins: [react(), tailwindcss()],
+    define: {
+      // 生产窗口是 file://，没有可用的 location.host；显式直连回环 daemon。
+      // Electron 主进程会把这条 WS 的 Origin 规范成 http://127.0.0.1:6809。
+      'import.meta.env.VITE_WS_URL': JSON.stringify(DAEMON_WS_URL),
+    },
     resolve: {
       alias: { '@': path.resolve(__dirname, 'src/renderer/src') },
     },

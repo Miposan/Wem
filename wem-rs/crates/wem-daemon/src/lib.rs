@@ -8,14 +8,14 @@
 
 #![warn(unreachable_pub)]
 
-mod state;
 pub mod config_file;
 pub mod config_watcher;
 pub mod daemon_main;
 pub mod init;
 pub mod logging;
 pub mod server;
-pub mod ws;
 pub mod settings;
+mod state;
+pub mod ws;
 
 pub use state::DaemonState;

@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, broadcast, oneshot};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
@@ -74,10 +74,17 @@ struct ConnState {
     /// 当前观察的会话（daemon 广播所有会话的事件，TUI 单会话视角按此过滤；
     /// start_chat 发起时设置。同步锁：读路径在 async 读 task 里但无 await）
     focus: std::sync::RwLock<Option<String>>,
+    focus_tx: mpsc::UnboundedSender<FocusCommand>,
     /// 连接健康标志（header 状态点数据源）
     connected: AtomicBool,
 }
 
+struct FocusCommand {
+    session_id: Option<String>,
+    written: Option<oneshot::Sender<()>>,
+}
+
+#[derive(Clone)]
 pub struct AgentClient {
     state: Arc<ConnState>,
 }
@@ -88,6 +95,7 @@ impl AgentClient {
         let (ws, _) = connect_async(url).await.map_err(|e| e.to_string())?;
         let (write, read) = ws.split();
 
+        let (focus_tx, focus_rx) = mpsc::unbounded_channel();
         let state = Arc::new(ConnState {
             url: url.to_string(),
             write: Arc::new(Mutex::new(Some(write))),
@@ -97,11 +105,13 @@ impl AgentClient {
             sub_events_tx: broadcast::channel::<(String, AgentEvent)>(256).0,
             roster_tx: broadcast::channel::<(String, SessionRoster)>(64).0,
             focus: std::sync::RwLock::new(None),
+            focus_tx,
             connected: AtomicBool::new(true),
         });
 
         tokio::spawn(supervise(state.clone(), read));
         tokio::spawn(keepalive(state.clone()));
+        tokio::spawn(focus_worker(state.clone(), focus_rx));
 
         Ok(Self { state })
     }
@@ -146,7 +156,7 @@ impl AgentClient {
         }
 
         // 响应等待也要超时：daemon 侧某个 handler 卡住时不能把调用方永久
-        // 挂起——TUI 的 rpc 都在 tick 里串行 await，挂起即整屏冻结且无提示
+        // 挂起。TUI 后台总线据此把慢请求收敛为一条迟到错误，UI 线程照常响应
         const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
         match tokio::time::timeout(RESPONSE_TIMEOUT, rx).await {
             Ok(Ok(Ok(v))) => serde_json::from_value(v).map_err(|e| e.to_string()),
@@ -195,6 +205,15 @@ async fn supervise(state: Arc<ConnState>, first_read: WsRead) {
                 let (write, r) = ws.split();
                 *state.write.lock().await = Some(write);
                 state.connected.store(true, Ordering::Relaxed);
+                let focus = state
+                    .focus
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let _ = state.focus_tx.send(FocusCommand {
+                    session_id: focus,
+                    written: None,
+                });
                 read = Some(r);
                 break;
             }
@@ -255,11 +274,14 @@ async fn run_read(state: &ConnState, mut read: WsRead) {
             // agent.error 是 chat 启动失败的异步通知（rpc 本身已返回 ok，
             // 不消费它会永久卡在等待态）
             let focused = |session: Option<&str>| match session {
-                Some(r) => state
-                    .focus
-                    .read()
-                    .map(|f| f.as_deref() == Some(r))
-                    .unwrap_or(false),
+                Some(r) => {
+                    state
+                        .focus
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_deref()
+                        == Some(r)
+                }
                 None => false,
             };
             // error 分支放最前：后面 agent.event 会 move 掉 params
@@ -300,6 +322,35 @@ async fn run_read(state: &ConnState, mut read: WsRead) {
     }
 }
 
+/// 单写者同步 focus，保证 watch/unwatch 与后续业务 RPC 的发送顺序。
+async fn focus_worker(state: Arc<ConnState>, mut commands: mpsc::UnboundedReceiver<FocusCommand>) {
+    while let Some(command) = commands.recv().await {
+        let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+        let request = match command.session_id.as_deref() {
+            Some(session_id) => wem_protocol::jsonrpc::Request::new(
+                wem_protocol::jsonrpc::Id::Num(id as i64),
+                wem_protocol::rpc::methods::SESSION_WATCH,
+                json!({ "session_id": session_id }),
+            ),
+            None => wem_protocol::jsonrpc::Request::new(
+                wem_protocol::jsonrpc::Id::Num(id as i64),
+                wem_protocol::rpc::methods::SESSION_UNWATCH,
+                Value::Null,
+            ),
+        };
+        if let Ok(text) = serde_json::to_string(&request) {
+            let mut write = state.write.lock().await;
+            if let Some(sink) = write.as_mut() {
+                let _ = tokio::time::timeout(SEND_TIMEOUT, sink.send(WsMessage::Text(text.into())))
+                    .await;
+            }
+        }
+        if let Some(written) = command.written {
+            let _ = written.send(());
+        }
+    }
+}
+
 /// keepalive：每 IDLE_WINDOW 发 ping（服务端协议层自动回 pong，读循环借此
 /// 保持空闲窗口内有流量）。发送失败/超时只跳过本帧继续循环——断线时写半边
 /// 已死属预期，重连后 supervise 换上新 write 即恢复；若在此退出，重连后的
@@ -327,11 +378,19 @@ impl DaemonApi for AgentClient {
     }
 
     fn set_focus(&self, session_id: &str) {
-        *self.state.focus.write().expect("focus lock poisoned") = Some(session_id.to_string());
+        *self.state.focus.write().unwrap_or_else(|e| e.into_inner()) = Some(session_id.to_string());
+        let _ = self.state.focus_tx.send(FocusCommand {
+            session_id: Some(session_id.to_string()),
+            written: None,
+        });
     }
 
     fn clear_focus(&self) {
-        *self.state.focus.write().expect("focus lock poisoned") = None;
+        *self.state.focus.write().unwrap_or_else(|e| e.into_inner()) = None;
+        let _ = self.state.focus_tx.send(FocusCommand {
+            session_id: None,
+            written: None,
+        });
     }
 
     // ─── agent 业务 ──────────────────────────────────────────
@@ -365,7 +424,18 @@ impl DaemonApi for AgentClient {
         request_id: &str,
         attachments: Vec<String>,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
-        *self.state.focus.write().expect("focus lock poisoned") = Some(session_id.to_string());
+        *self.state.focus.write().unwrap_or_else(|e| e.into_inner()) = Some(session_id.to_string());
+        let (written_tx, written_rx) = oneshot::channel();
+        self.state
+            .focus_tx
+            .send(FocusCommand {
+                session_id: Some(session_id.to_string()),
+                written: Some(written_tx),
+            })
+            .map_err(|_| "focus 通道已关闭".to_string())?;
+        written_rx
+            .await
+            .map_err(|_| "focus 写入确认通道已关闭".to_string())?;
         let rx = self.subscribe_events();
         self.rpc::<Value>(
             wem_protocol::rpc::methods::SESSION_SEND,
@@ -397,11 +467,16 @@ impl DaemonApi for AgentClient {
     async fn resolve_permission(
         &self,
         session_id: &str,
+        approval_id: &str,
         decision: &ApprovalDecision,
     ) -> Result<(), String> {
         self.rpc::<Value>(
             wem_protocol::rpc::methods::SESSION_RESOLVE_PERMISSION,
-            json!({ "session_id": session_id, "decision": decision }),
+            json!({
+                "session_id": session_id,
+                "approval_id": approval_id,
+                "decision": decision,
+            }),
         )
         .await
         .map(|_| ())

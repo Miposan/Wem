@@ -11,6 +11,7 @@
 pub mod active_view;
 pub mod agent_comm;
 pub mod agent_events;
+pub mod async_ops;
 pub mod chat;
 pub mod config_form;
 pub mod env;
@@ -95,17 +96,10 @@ pub struct App {
     pub custom_cmds_checked_at: Option<std::time::Instant>,
 
     // 跨域
+    pub(crate) async_state: async_ops::AsyncState,
     pub phase: AppPhase,
-    /// /search 的词（tick 消费执行检索）
-    pub pending_search: Option<String>,
     pub running: bool,
     pub tick_frame: u32,
-    /// 上次 git 状态刷新时刻（空闲时按时间戳限频，帧计数受双速 tick 影响）
-    pub git_refreshed_at: Option<std::time::Instant>,
-    /// 后台工作区信息刷新回执（spawn_git_refresh 挂上，poll_git_refresh 收）
-    pub git_rx: Option<
-        tokio::sync::oneshot::Receiver<Result<wem_protocol::project::WorkspaceInfo, String>>,
-    >,
     /// 本轮 loop 起点与「做过工具」标记（轮次耗时本地计，不动协议）
     pub run_started: Option<std::time::Instant>,
     pub run_had_tools: bool,
@@ -119,8 +113,6 @@ pub struct App {
     /// 纯 UI 状态，与运行状态机无关
     pub quit_armed_at: Option<std::time::Instant>,
     pub needs_redraw: bool,
-    /// /clear 待办（tick 消费：通知服务端清空上下文）
-    pub pending_clear_session: bool,
     /// 本帧光标落点（谁在用输入就谁写：输入框；无 = 本帧
     /// 不给光标，终端光标隐藏）。渲染层只记录，落位由 run.rs 在同步更新块
     /// **之外**执行——块内的光标指令在部分终端不生效（Windows Terminal /
@@ -304,16 +296,14 @@ impl App {
             picker,
             landing_state,
             landing: start_in_session_picker,
-            pending_clear_session: false,
             units: UnitsState::new(),
             config_form: config_form::ConfigFormState::new(),
             command_stats: state.command_stats,
             env: EnvInfo::new(resumed_model, working_dir, ws_info, state.theme),
+            async_state: async_ops::AsyncState::default(),
             phase: AppPhase::Idle,
             running: true,
             tick_frame: 0,
-            git_refreshed_at: None,
-            git_rx: None,
             run_started: None,
             run_had_tools: false,
             last_run_elapsed: None,
@@ -328,7 +318,6 @@ impl App {
             custom_commands: Vec::new(),
             custom_cmds_sig: Vec::new(),
             custom_cmds_checked_at: None,
-            pending_search: None,
         }
     }
 }

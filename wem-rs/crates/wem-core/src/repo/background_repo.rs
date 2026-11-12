@@ -97,38 +97,31 @@ pub fn delete_many(db: &Db, ids: &[String]) {
 }
 
 /// 按会话查登记行（编队枚举：Session::roster 用），启动时间倒序
-pub fn list_by_session(db: &Db, session_id: &str) -> Vec<BackgroundTaskRow> {
+pub fn list_by_session(db: &Db, session_id: &str) -> Result<Vec<BackgroundTaskRow>, String> {
     let conn = crate::repo::init::lock_db(db);
-    let mut stmt = match conn.prepare(
-        "SELECT id, origin_session, origin_agent, summary, status, started_at, settled_at, outcome_summary
-         FROM background_tasks WHERE origin_session = ?1
-         ORDER BY started_at DESC",
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!("后台任务查询失败: {e}");
-            return Vec::new();
-        }
-    };
-    let rows = stmt.query_map(params![session_id], |row| {
-        Ok(BackgroundTaskRow {
-            id: row.get(0)?,
-            origin_session: row.get(1)?,
-            origin_agent: row.get(2)?,
-            summary: row.get(3)?,
-            status: row.get(4)?,
-            started_at: row.get(5)?,
-            settled_at: row.get(6)?,
-            outcome_summary: row.get(7)?,
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, origin_session, origin_agent, summary, status, started_at, settled_at, outcome_summary
+             FROM background_tasks WHERE origin_session = ?1
+             ORDER BY started_at DESC",
+        )
+        .map_err(|error| format!("后台任务查询失败: {error}"))?;
+    let rows = stmt
+        .query_map(params![session_id], |row| {
+            Ok(BackgroundTaskRow {
+                id: row.get(0)?,
+                origin_session: row.get(1)?,
+                origin_agent: row.get(2)?,
+                summary: row.get(3)?,
+                status: row.get(4)?,
+                started_at: row.get(5)?,
+                settled_at: row.get(6)?,
+                outcome_summary: row.get(7)?,
+            })
         })
-    });
-    match rows {
-        Ok(rows) => rows.flatten().collect(),
-        Err(e) => {
-            tracing::warn!("后台任务查询失败: {e}");
-            Vec::new()
-        }
-    }
+        .map_err(|error| format!("后台任务查询失败: {error}"))?;
+    rows.map(|row| row.map_err(|error| format!("后台任务行读取失败: {error}")))
+        .collect()
 }
 
 #[cfg(test)]
@@ -170,13 +163,13 @@ mod tests {
 
         settle(&db, "t1", "done", "exit 0", "2026-09-23T10:05:00");
 
-        let rows = list_by_session(&db, "s1");
+        let rows = list_by_session(&db, "s1").unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].id, "t2", "启动时间倒序");
         assert_eq!(rows[1].id, "t1");
         assert_eq!(rows[1].status, "done");
         assert_eq!(rows[1].settled_at.as_deref(), Some("2026-09-23T10:05:00"));
-        assert_eq!(list_by_session(&db, "s2").len(), 1);
+        assert_eq!(list_by_session(&db, "s2").unwrap().len(), 1);
     }
 
     #[test]
@@ -197,7 +190,7 @@ mod tests {
 
         let n = recover_interrupted(&db);
         assert_eq!(n, 1, "只有 running 的 t1 被恢复标记");
-        let rows = list_by_session(&db, "s1");
+        let rows = list_by_session(&db, "s1").unwrap();
         let t1 = rows.iter().find(|r| r.id == "t1").unwrap();
         assert_eq!(t1.status, "interrupted");
         let t2 = rows.iter().find(|r| r.id == "t2").unwrap();

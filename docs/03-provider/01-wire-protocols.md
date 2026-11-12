@@ -259,6 +259,8 @@ item 家族还有几样我们用不到的：`custom_tool_call` / `custom_tool_ca
 
 官方事件全集里还有 `response.queued`（排队）、`refusal.delta`（拒答增量）、各类 `.done` 事件（整段成形）和服务端工具（联网搜索、代码解释器）的事件——上面这些是 Wem 实际消费的子集。
 
+工具调用有两个编号：`item_id` 标识流里的这一条 function_call，`call_id` 标识模型发起的这一次调用。参数增量只带 `item_id`，后续 `function_call_output` 和 Wem 的工具执行事件使用 `call_id`。因此解析器在 `output_item.added` 时记住两者的对应关系，参数增量、条目完成和工具结果都统一改用 `call_id`。
+
 **OpenAI 官方的流没有 `data: [DONE]`**，结束由最后一个事件宣告；deepseek 的实现却在末尾补了一个 `[DONE]`（官方参考明说）——收方两种收尾都要认。
 
 协议还提供 `store` / `previous_response_id` 这类**有状态**能力：让服务端记住上一次的回答，下次只发增量；`include` 里还能要思考的加密形态跨请求携带（`reasoning.encrypted_content`）。兼容端点大多没有这些（deepseek 官方参数表里没有这几个字段）；我们走无状态全量，连 `store` 字段都不发。一个脾气值得单记：**不支持的参数被静默忽略**——打错字段不会报错，只会没效果。
@@ -374,6 +376,8 @@ POST {base_url}/messages
 | `context_management` / `mcp_servers` | 服务端自动压缩 / 服务端 MCP 连接（较新的能力） | 不发 |
 
 usage 分两处送：`message_start` 带输入侧——`input_tokens`、`cache_creation_input_tokens`、`cache_read_input_tokens`（cache_creation 还有 `ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens` 两档细分）；`message_delta` 带输出侧——`output_tokens`（思考含在内）。
+
+解析器按整个流保存这两段用量：`message_start` 只记账，不结束生成；`message_delta` 用累计后的输入、输出发一次 `Done`；后续 `message_stop` 或兼容端点的 `[DONE]` 不再重复发终态。
 
 ## 四、放一起看
 

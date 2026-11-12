@@ -4,13 +4,13 @@
 //! 在 store 层（SqliteStore::create_block_at 等），这里不含业务逻辑。
 
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use wem_core::error::AppError;
 use wem_core::knowledge::storage::{BlockStore, DocumentStore};
 use wem_protocol::knowledge::{Block, BlockProperties, BlockType, Document, MoveTarget};
 
-use super::{decode, to_value, WsState};
+use super::{WsState, decode, to_value};
 
 // ─── documents 参数 ──────────────────────────────────────────────
 
@@ -124,7 +124,9 @@ pub(super) async fn handle_document(
 ) -> Result<Value, AppError> {
     let store = &state.store;
     match method {
-        wem_protocol::rpc::methods::DOCUMENTS_LIST => to_value(json!({ "documents": store.list_all_documents()? })),
+        wem_protocol::rpc::methods::DOCUMENTS_LIST => {
+            to_value(json!({ "documents": store.list_all_documents()? }))
+        }
         wem_protocol::rpc::methods::DOCUMENTS_CREATE => {
             let p: CreateDocumentParams = decode(params)?;
             let doc = build_document(p);
@@ -172,7 +174,11 @@ pub(super) async fn handle_block(
         }
         wem_protocol::rpc::methods::BLOCKS_SEARCH => {
             let p: SearchParams = decode(params)?;
-            let blocks = store.search_blocks(&p.query, p.doc_id.as_deref(), p.limit.unwrap_or(DEFAULT_SEARCH_LIMIT))?;
+            let blocks = store.search_blocks(
+                &p.query,
+                p.doc_id.as_deref(),
+                p.limit.unwrap_or(DEFAULT_SEARCH_LIMIT),
+            )?;
             to_value(json!({ "blocks": blocks }))
         }
         wem_protocol::rpc::methods::BLOCKS_GET => {
@@ -197,8 +203,10 @@ pub(super) async fn handle_block(
         wem_protocol::rpc::methods::BLOCKS_UPDATE => {
             let p: UpdateBlockParams = decode(params)?;
             let block_type: Option<BlockType> = match &p.block_type {
-                Some(bt) => Some(BlockType::from_tag(bt)
-                    .ok_or_else(|| AppError::BadRequest(format!("未知 block_type {bt}")))?),
+                Some(bt) => Some(
+                    BlockType::from_tag(bt)
+                        .ok_or_else(|| AppError::BadRequest(format!("未知 block_type {bt}")))?,
+                ),
                 None => None,
             };
             // 一次 commit（原子更新：type/content/properties 同时落盘）
@@ -217,7 +225,11 @@ pub(super) async fn handle_block(
             let target = match (p.after.as_deref(), p.before.as_deref()) {
                 (Some(after), _) => MoveTarget::After(after.to_string()),
                 (_, Some(before)) => MoveTarget::Before(before.to_string()),
-                _ => return Err(AppError::BadRequest("blocks.move 需要 after 或 before".into())),
+                _ => {
+                    return Err(AppError::BadRequest(
+                        "blocks.move 需要 after 或 before".into(),
+                    ));
+                }
             };
             store.move_block(&p.doc_id, &p.block_id, target)?;
             // indent 可选（重排的同时调整缩进，单独走 set_block_indent）

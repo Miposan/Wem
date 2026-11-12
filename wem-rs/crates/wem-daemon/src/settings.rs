@@ -24,18 +24,26 @@ pub fn set(state: &SettingsState, value: Value) -> Result<(), String> {
 }
 
 /// settings.<method> 分发（无参数读 / 带参数写）
-pub fn handle(method: &str, params: &Value, state: &SettingsState) -> Result<Value, wem_core::error::AppError> {
+pub fn handle(
+    method: &str,
+    params: &Value,
+    state: &SettingsState,
+) -> Result<Value, wem_core::error::AppError> {
     match method {
         "get" => Ok(get(state)),
         "set" => {
             #[derive(serde::Deserialize)]
-            struct SetParams { settings: Value }
+            struct SetParams {
+                settings: Value,
+            }
             let p: SetParams = serde_json::from_value(params.clone())
                 .map_err(|e| wem_core::error::AppError::BadRequest(format!("参数错误: {e}")))?;
             set(state, p.settings).map_err(wem_core::error::AppError::BadRequest)?;
             Ok(serde_json::json!({ "ok": true }))
         }
-        _ => Err(wem_core::error::AppError::BadRequest(format!("未知 method: settings.{method}"))),
+        _ => Err(wem_core::error::AppError::BadRequest(format!(
+            "未知 method: settings.{method}"
+        ))),
     }
 }
 

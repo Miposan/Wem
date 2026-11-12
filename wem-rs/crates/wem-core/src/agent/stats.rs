@@ -48,7 +48,7 @@ impl AgentStats {
     }
 
     pub(crate) fn record_tools(&self, tools: &[(&str, bool)]) {
-        let mut map = self.tool_stats.lock().unwrap();
+        let mut map = self.tool_stats.lock().unwrap_or_else(|e| e.into_inner());
         for (name, is_error) in tools {
             let stat = map.entry((*name).to_string()).or_default();
             stat.calls += 1;
@@ -71,7 +71,7 @@ impl AgentStats {
     }
 
     pub fn snapshot(&self) -> StatsSnapshot {
-        let tool_stats = self.tool_stats.lock().unwrap();
+        let tool_stats = self.tool_stats.lock().unwrap_or_else(|e| e.into_inner());
         let mut tools: Vec<(String, u64, u64)> = tool_stats
             .iter()
             .map(|(name, s)| (name.clone(), s.calls, s.errors))

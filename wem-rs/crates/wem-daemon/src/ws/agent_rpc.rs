@@ -31,6 +31,8 @@ struct ChatParams {
 #[derive(Deserialize)]
 struct ResolvePermissionParams {
     session_id: String,
+    /// PermissionRequired 事件里的全局唯一审批 id
+    approval_id: String,
     decision: ApprovalDecision,
 }
 
@@ -263,9 +265,10 @@ pub(super) async fn handle(
             if let Some(t) = p.agent.get("max_tokens") {
                 new_agent["max_tokens"] = t.clone();
             }
-            full.as_object_mut()
-                .expect("已确认是对象")
-                .insert("agent".into(), new_agent);
+            let Some(object) = full.as_object_mut() else {
+                return Err(AppError::Internal("配置根节点不是 JSON 对象".into()));
+            };
+            object.insert("agent".into(), new_agent);
             crate::config_file::write_config_value(&full).map_err(AppError::BadRequest)?;
             let cfg = crate::config_file::read_config().map_err(AppError::BadRequest)?;
             let summary = hub.reload_config(&cfg).map_err(AppError::BadRequest)?;
@@ -368,7 +371,7 @@ async fn handle_sessions(method: &str, params: &Value, state: &WsState) -> Resul
                     .daemon
                     .agent_defaults
                     .read()
-                    .expect("agent_defaults lock poisoned");
+                    .unwrap_or_else(|e| e.into_inner());
                 if config.fallback_model.is_none() {
                     config.fallback_model = defaults.fallback_model.clone();
                 }
@@ -376,7 +379,7 @@ async fn handle_sessions(method: &str, params: &Value, state: &WsState) -> Resul
                     config.budget_tokens = defaults.budget_tokens;
                 }
             }
-            let id = hub.create_session(config);
+            let id = hub.create_session(config).map_err(AppError::Internal)?;
             to_value(json!({ "session_id": id }))
         }
         wem_protocol::rpc::methods::SESSIONS_LIST => {
@@ -398,7 +401,7 @@ async fn handle_sessions(method: &str, params: &Value, state: &WsState) -> Resul
         }
         wem_protocol::rpc::methods::SESSIONS_DESTROY => {
             let p: SessionIdParams = decode(params)?;
-            to_value(json!({ "ok": hub.destroy_session(&p.session_id) }))
+            to_value(json!({ "ok": hub.destroy_session(&p.session_id).await }))
         }
         wem_protocol::rpc::methods::SESSIONS_SET_MODEL => {
             let p: SetModelParams = decode(params)?;
@@ -489,6 +492,7 @@ async fn handle_session(
             let p: SessionIdParams = decode(params)?;
             let list = hub
                 .list_snapshots(&p.session_id)
+                .await
                 .ok_or_else(|| AppError::BadRequest("会话不存在".to_string()))?;
             let items: Vec<serde_json::Value> = list
                 .into_iter()
@@ -518,6 +522,7 @@ async fn handle_session(
             let p: SessionIdParams = decode(params)?;
             let points = hub
                 .list_rewind_points(&p.session_id)
+                .await
                 .ok_or_else(|| AppError::BadRequest("会话不存在".to_string()))?;
             to_value(json!({ "points": points }))
         }
@@ -572,6 +577,7 @@ async fn handle_session(
             let p: SearchParams = decode(params)?;
             let hits = hub
                 .search_history(&p.session_id, &p.query, p.limit.unwrap_or(30))
+                .await
                 .ok_or_else(|| AppError::BadRequest("会话不存在".to_string()))?;
             to_value(json!({ "hits": hits }))
         }
@@ -594,9 +600,14 @@ async fn handle_session(
         }
         wem_protocol::rpc::methods::SESSION_RESOLVE_PERMISSION => {
             let p: ResolvePermissionParams = decode(params)?;
-            hub.resolve_permission(&p.session_id, p.decision)
+            hub.resolve_permission(&p.session_id, &p.approval_id, p.decision)
                 .await
-                .map_err(|e| AppError::Internal(e.to_string()))?;
+                .map_err(|e| {
+                    AppError::BadRequest(format!(
+                        "审批 ID 不存在、已处理或不属于该会话：{}（{e}）",
+                        p.approval_id
+                    ))
+                })?;
             to_value(json!({ "ok": true }))
         }
         wem_protocol::rpc::methods::SESSION_RESOLVE_QUESTION => {

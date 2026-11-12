@@ -76,7 +76,12 @@ impl BlockType {
     pub fn is_structural(self) -> bool {
         matches!(
             self,
-            Self::Heading | Self::List | Self::ListItem | Self::Blockquote | Self::Callout | Self::Table
+            Self::Heading
+                | Self::List
+                | Self::ListItem
+                | Self::Blockquote
+                | Self::Callout
+                | Self::Table
         )
     }
 
@@ -92,8 +97,14 @@ impl BlockType {
     pub fn is_resource_ref(self) -> bool {
         matches!(
             self,
-            Self::Image | Self::Audio | Self::Video | Self::Iframe | Self::Embed
-                | Self::File | Self::DocumentRef | Self::DatabaseRef
+            Self::Image
+                | Self::Audio
+                | Self::Video
+                | Self::Iframe
+                | Self::Embed
+                | Self::File
+                | Self::DocumentRef
+                | Self::DatabaseRef
         )
     }
 
@@ -174,7 +185,11 @@ pub struct Block {
 
 impl Block {
     /// 新建一个段落 block（最常用）；时间戳由 storage 层补
-    pub fn paragraph(block_id: impl Into<String>, doc_id: impl Into<String>, author: impl Into<String>) -> Self {
+    pub fn paragraph(
+        block_id: impl Into<String>,
+        doc_id: impl Into<String>,
+        author: impl Into<String>,
+    ) -> Self {
         Self {
             block_id: block_id.into(),
             block_type: BlockType::Paragraph,
@@ -263,7 +278,11 @@ pub struct Document {
 
 impl Document {
     /// 新建一个 document（storage 层负责补时间戳/id）
-    pub fn new(doc_id: impl Into<String>, title: impl Into<String>, author: impl Into<String>) -> Self {
+    pub fn new(
+        doc_id: impl Into<String>,
+        title: impl Into<String>,
+        author: impl Into<String>,
+    ) -> Self {
         Self {
             doc_id: doc_id.into(),
             title: title.into(),

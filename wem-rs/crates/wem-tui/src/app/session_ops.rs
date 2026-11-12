@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use wem_protocol::message::{ContentBlock, Message};
 use wem_protocol::session::MessageSource;
 
+use crate::app::async_ops::BackendCommand;
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState};
 
 impl App {
@@ -41,8 +42,6 @@ impl App {
         self.main.scroll.auto_follow = true;
         self.units = UnitsState::new();
         self.agent.queued_inputs.clear();
-        self.agent.pending_dequeue_all = false;
-        self.agent.pending_outgoing = None;
         self.agent.pending_permission_ctx = None;
         self.agent.pending_question = None;
         self.agent.cancel_started = None;
@@ -55,6 +54,8 @@ impl App {
         self.landing_state.reset();
         self.input.clear();
         self.landing = true;
+        self.invalidate_session_requests();
+        self.request_reload_sessions();
         self.needs_redraw = true;
     }
 
@@ -70,22 +71,15 @@ impl App {
         );
     }
 
-    /// 按 scope 重新拉会话列表（本项目 = working_dir 过滤；全部 = 不过滤）
-    pub(crate) async fn reload_session_list(&mut self) {
-        let ws = match self.landing_state.scope {
+    /// 按 scope 重新拉会话列表；结果回填时同时校验 scope，旧列表不会串页。
+    pub(crate) fn request_reload_sessions(&mut self) {
+        let workspace = match self.landing_state.scope {
             crate::app::LandingScope::Project => {
                 Some(self.env.working_dir.to_string_lossy().into_owned())
             }
             crate::app::LandingScope::All => None,
         };
-        self.landing_state.sessions = self
-            .agent
-            .client
-            .list_session_summaries(ws.as_deref())
-            .await
-            .unwrap_or_default();
-        self.landing_state.selected = 0;
-        self.landing_state.filter.clear();
+        let _ = self.request_backend(BackendCommand::ListSessions { workspace });
     }
 
     /// /model 无参：模型选择浮层（选中项定位到当前模型）
@@ -112,217 +106,70 @@ impl App {
         self.picker.open(crate::app::OverlayKind::Help);
     }
 
-    /// 会话选择页的 d 删除（tick 消费）：destroy + 本地列表移除 + 索引钳位。
-    /// 删的是当前会话时立即走新建管线（session_id 不留悬空值——发送路径
-    /// 不做「死了再自动开新」的隐式恢复，显式管线的状态永远一致）
-    pub(crate) async fn destroy_pending_session(&mut self) {
-        let Some(id) = self.landing_state.pending_destroy.take() else {
-            return;
-        };
-        // 失败不假成功：此前 let _ 吞错后照样本地移除列表项、甚至为「已删除」
-        // 的当前会话新建会话——RPC 失败时用户收到的是假回执
-        if let Err(e) = self.agent.client.destroy_session(&id).await {
-            self.main.chat.push_entry(ChatEntry::Error {
-                text: format!("删除会话失败：{e}"),
-            });
-            return;
-        }
-        self.landing_state.sessions.retain(|s| s.id != id);
-        if self.agent.session_id == id {
-            self.landing_state.pending_new_session = true;
-            self.main.chat.push_entry(ChatEntry::SystemInfo {
-                text: "当前会话已删除，正在开启新会话…".into(),
-            });
-        }
-        let n = self.landing_state.filtered_sessions().len();
-        if n == 0 {
-            self.picker.close();
-        } else if self.landing_state.selected >= n {
-            self.landing_state.selected = n - 1;
-        }
+    pub(crate) fn request_destroy_session(&mut self, session_id: String) {
+        let _ = self.request_backend(BackendCommand::DestroySession { session_id });
     }
 
-    /// 会话内历史检索（/search <词>；tick 消费）
-    pub async fn apply_pending_search(&mut self) {
-        let Some(q) = self.pending_search.take() else {
-            return;
-        };
-        match self
-            .agent
-            .client
-            .search_history(&self.agent.session_id, &q)
-            .await
-        {
-            Ok(hits) if hits.is_empty() => self.main.chat.push_entry(ChatEntry::SystemInfo {
-                text: format!("🔍 未找到：{q}"),
-            }),
-            Ok(hits) => {
-                let mut text = format!("🔍 「{q}」命中 {} 条：", hits.len());
-                for (i, h) in hits.iter().take(10).enumerate() {
-                    let one = h.replace('\n', " ");
-                    let cut = one.floor_char_boundary(one.len().min(120));
-                    text.push_str(&format!("\n  {}. {}", i + 1, &one[..cut]));
-                }
-                if hits.len() > 10 {
-                    text.push_str("\n  …（只显示前 10 条）");
-                }
-                self.main.chat.push_entry(ChatEntry::SystemInfo { text });
-                self.main.scroll.auto_follow = true;
-            }
-            Err(e) => self.main.chat.push_entry(ChatEntry::Error {
-                text: format!("检索失败：{e}"),
-            }),
-        }
+    pub(crate) fn request_search(&mut self, query: String) {
+        let session_id = self.agent.session_id.clone();
+        let _ = self.request_backend(BackendCommand::Search { session_id, query });
     }
 
-    /// 打开 /rewind 浮层（tick 拉统一回退点后开）
-    pub async fn open_rewind_picker(&mut self) {
-        match self
-            .agent
-            .client
-            .list_rewind_points(&self.agent.session_id)
-            .await
-        {
-            Ok(items) => {
-                self.picker.rewind_points = items;
-                self.picker.rewind_points.reverse();
-                if self.picker.rewind_points.is_empty() {
-                    self.main.chat.push_entry(ChatEntry::SystemInfo {
-                        text: "本会话尚无可回退的对话边界".into(),
-                    });
-                    return;
-                }
-                self.picker.selected = 0;
-                self.picker.open(super::OverlayKind::Rewind);
-            }
-            Err(e) => self.main.chat.push_entry(ChatEntry::Error {
-                text: format!("回退点列表拉取失败：{e}"),
-            }),
-        }
+    pub(crate) fn request_rewind_picker(&mut self) {
+        let session_id = self.agent.session_id.clone();
+        let _ = self.request_backend(BackendCommand::RewindPoints { session_id });
     }
 
-    /// 执行 /rewind（tick 消费 pending_rewind）。成功提示由服务端
-    /// SystemNotice 回来（撤销是状态变化，单一路径广播）
-    pub async fn apply_pending_rewind(&mut self) {
-        let Some(target) = self.picker.pending_rewind.take() else {
-            return;
-        };
-        if let Err(e) = self
-            .agent
-            .client
-            .rewind_conversation(&self.agent.session_id, &target.point_id, "tui rewind")
-            .await
-        {
-            self.main.chat.push_entry(ChatEntry::Error {
-                text: format!("撤销失败：{e}"),
-            });
-        }
-    }
-
-    /// /clear 的服务端一半：清空边界落流 + 清上下文。失败进主流程——这种
-    /// 失败少见且要紧（界面已经空了，服务端还留着旧历史）
-    pub async fn apply_pending_clear_session(&mut self) {
-        self.pending_clear_session = false;
-        match self
-            .agent
-            .client
-            .clear_session(&self.agent.session_id)
-            .await
-        {
-            Ok(()) => self.main.chat.push_entry(ChatEntry::SystemInfo {
-                text: "已清空对话".into(),
-            }),
-            Err(e) => self.main.chat.push_entry(ChatEntry::Error {
-                text: format!("清空服务端上下文失败：{e}（本地已清，切换会话可对齐）"),
-            }),
-        }
-    }
-
-    pub async fn apply_pending_resume(&mut self) {
-        let Some(id) = self.landing_state.pending_resume.take() else {
-            return;
-        };
-        let content = match self.agent.client.get_session(&id).await {
-            Ok(v) => v,
-            Err(e) => {
-                self.main.chat.push_entry(ChatEntry::Error {
-                    text: format!("会话不存在：{e}"),
-                });
-                self.picker.close();
-                return;
-            }
-        };
-        let entries = rebuild_entries(&content.messages);
-        // 还原该会话的模型：会话级覆盖可能不同于全局默认，不还原的话
-        // 顶部芯片显示的是全局默认（此前恢复会话后「模型又回去了」的来源）
-        if !content.config.model.is_empty() {
-            self.env.model = content.config.model.clone();
-        }
-        self.agent.session_id = id.clone();
-        // 事件流按会话过滤：焦点跟着切（否则新会话的 roster 推送与系统
-        // 通知在发首条消息前被丢）
-        self.agent.client.set_focus(&id);
-        // 执行单元状态随会话走：旧会话的子 agent / 任务观察全部作废，
-        // 重置后 pending_roster 自动拉新会话的名册
-        self.units = UnitsState::new();
-        // 排队输入同理：那些 id 属于旧会话的服务端队列，跟着人走会在输入框
-        // 标题挂一个永远清不掉的「⌛N 排队」（拿旧 id 对新会话 dequeue 必失败）
-        self.agent.queued_inputs.clear();
-        self.agent.pending_dequeue_all = false;
-        // 轮次计时/标记清掉（上一会话的耗时不该标在新会话上）
-        self.run_started = None;
-        self.run_had_tools = false;
-        self.last_run_elapsed = None;
-        // 用量统计按会话归零：/cost 与上下文占比都描述当前会话
-        self.env.reset_usage();
-        self.save_state();
-        self.main.chat.set_entries(entries);
-        self.main.chat.streaming_text.clear();
-        self.main.chat.streaming_thinking.clear();
-        self.input.clear();
-        self.main.scroll.offset = 0;
-        self.main.scroll.auto_follow = true;
-        // 会话切换只关浮层，不动运行状态——新会话从空闲开始（上面的重置
-        // 已经把上一会话的轮次状态清掉了）
-        self.picker.close();
-        self.landing = false;
-        self.phase = AppPhase::Idle;
-        self.main.chat.push_entry(ChatEntry::SystemInfo {
-            text: "✓ 会话已就绪".into(),
+    pub(crate) fn request_rewind(&mut self, point_id: String) {
+        let session_id = self.agent.session_id.clone();
+        let _ = self.request_backend(BackendCommand::Rewind {
+            session_id,
+            point_id,
         });
     }
 
-    pub async fn create_new_session(&mut self) {
-        let opts = wem_protocol::session::CreateSessionRequest {
+    /// 本地先清保证即时反馈；服务端清空在有序会话 lane 中执行。
+    pub(crate) fn request_clear_session(&mut self) {
+        let session_id = self.agent.session_id.clone();
+        let _ = self.request_backend(BackendCommand::Clear { session_id });
+    }
+
+    pub(crate) fn request_resume_session(&mut self, session_id: String) {
+        let _ = self.request_backend(BackendCommand::LoadSession { session_id });
+    }
+
+    pub(crate) fn request_new_session(&mut self) {
+        let request = wem_protocol::session::CreateSessionRequest {
             model: Some(self.env.model.clone()),
-            // 绑定当前目录：会话归属项目（列表过滤 / 多端可见性都依赖它）
             working_dir: Some(self.env.working_dir.to_string_lossy().into_owned()),
             ..Default::default()
         };
-        match self.agent.client.create_session(Some(opts)).await {
-            Ok(new_id) => self.landing_state.pending_resume = Some(new_id),
-            Err(e) => self.main.chat.push_entry(ChatEntry::Error {
-                text: format!("创建会话失败：{e}"),
-            }),
-        }
+        let _ = self.request_backend(BackendCommand::CreateSession { request });
     }
 
-    pub async fn show_stats(&mut self) {
-        match self.agent.client.stats().await {
-            Ok(s) => {
+    pub(crate) fn request_stats(&mut self) {
+        let _ = self.request_backend(BackendCommand::Stats);
+    }
+
+    pub(crate) fn apply_stats_result(
+        &mut self,
+        result: Result<wem_protocol::stats::StatsSnapshot, String>,
+    ) {
+        match result {
+            Ok(stats) => {
                 let mut lines = vec![
                     format!(
                         "步数 {} · 完成 {} · 出错 {} · 取消 {}",
-                        s.total_steps, s.completed, s.errors, s.cancelled
+                        stats.total_steps, stats.completed, stats.errors, stats.cancelled
                     ),
                     format!(
                         "Tokens — in {} · out {}",
-                        s.total_tokens_in, s.total_tokens_out
+                        stats.total_tokens_in, stats.total_tokens_out
                     ),
                 ];
-                if !s.tools.is_empty() {
+                if !stats.tools.is_empty() {
                     lines.push("工具调用:".to_string());
-                    for (name, calls, errors) in &s.tools {
+                    for (name, calls, errors) in &stats.tools {
                         let err = if *errors > 0 {
                             format!("（{} 失败）", errors)
                         } else {
@@ -339,54 +186,6 @@ impl App {
                 text: format!("stats 失败: {e}"),
             }),
         }
-    }
-
-    /// 同步刷新工作区信息（项目名 + git；启动时用——那时还没有循环可挂）
-    pub async fn refresh_git(&mut self) {
-        let dir = self.env.working_dir.to_string_lossy().into_owned();
-        if let Ok(info) = self.agent.client.workspace_info(&dir).await {
-            self.apply_workspace_info(info);
-        }
-    }
-
-    /// 后台刷新工作区信息：采集在内核做（一次 git 子进程 + 仓库 IO，大仓库
-    /// 上百毫秒）。循环里 inline await 会让主循环停摆，改成挂后台跑，结果由
-    /// poll_git_refresh 收
-    pub fn spawn_git_refresh(&mut self) {
-        let client = self.agent.client.clone();
-        let dir = self.env.working_dir.to_string_lossy().into_owned();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
-            let _ = tx.send(client.workspace_info(&dir).await);
-        });
-        self.git_rx = Some(rx);
-    }
-
-    /// 收后台结果（非阻塞：没回来就什么都不做）
-    pub fn poll_git_refresh(&mut self) {
-        let Some(rx) = self.git_rx.as_mut() else {
-            return;
-        };
-        match rx.try_recv() {
-            Ok(Ok(info)) => {
-                self.apply_workspace_info(info);
-                self.git_rx = None;
-                self.needs_redraw = true;
-            }
-            // 采集失败：保留上一次的值（显示旧状态好过显示空白）
-            Ok(Err(_)) => self.git_rx = None,
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
-            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => self.git_rx = None,
-        }
-    }
-
-    /// 应用工作区信息（项目名 + git 状态）
-    fn apply_workspace_info(&mut self, info: wem_protocol::project::WorkspaceInfo) {
-        if !info.name.is_empty() {
-            self.env.project_name = info.name;
-        }
-        self.env.git_branch = info.git_branch;
-        self.env.git_dirty = info.git_dirty;
     }
 }
 
@@ -593,36 +392,42 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
 // ─── 命令后台执行（/permissions /compact /diff）────────────
 
 impl App {
-    /// /permissions：会话权限规则快照（deny 组在前；bypass 模型下 allow 无增量不存）
-    pub async fn show_permissions(&mut self) {
-        let id = self.agent.session_id.clone();
-        match self.agent.client.list_permissions(&id).await {
+    pub(crate) fn request_permissions(&mut self) {
+        let session_id = self.agent.session_id.clone();
+        let _ = self.request_backend(BackendCommand::Permissions { session_id });
+    }
+
+    pub(crate) fn apply_permissions_result(
+        &mut self,
+        result: Result<Vec<wem_protocol::permission::PermissionRule>, String>,
+    ) {
+        match result {
             Ok(rules) => {
                 let mut lines =
                     vec!["权限规则（deny 组在前，组内 Session > Project > Global）".to_string()];
                 if rules.is_empty() {
                     lines.push("  （无 deny/ask 规则 — bypass 默认放行 + 危险路径硬拦截）".into());
                 }
-                for r in &rules {
-                    let behavior = match r.behavior {
+                for rule in &rules {
+                    let behavior = match rule.behavior {
                         wem_protocol::permission::Behavior::Deny => "deny",
                         wem_protocol::permission::Behavior::Ask => "ask",
                         wem_protocol::permission::Behavior::Allow => "allow",
                     };
-                    let source = match r.source {
+                    let source = match rule.source {
                         wem_protocol::permission::RuleSource::Global => "global",
                         wem_protocol::permission::RuleSource::Project => "project",
                         wem_protocol::permission::RuleSource::Session => "session",
                     };
-                    let content = r
+                    let content = rule
                         .value
                         .rule_content
                         .as_deref()
-                        .map(|c| format!("({c})"))
+                        .map(|content| format!("({content})"))
                         .unwrap_or_default();
                     lines.push(format!(
                         "  {:<5} {:<8} {}{}",
-                        behavior, source, r.value.tool_name, content
+                        behavior, source, rule.value.tool_name, content
                     ));
                 }
                 self.main.chat.push_entry(ChatEntry::SystemInfo {
@@ -635,88 +440,23 @@ impl App {
         }
     }
 
-    /// /compact：手动触发压缩（与自动压缩同一条管线）。
-    /// LLM 摘要耗时不定（网络调用可达数十秒），同步 await 会冻结整个
-    /// 主循环（画面卡住无响应）——改成后台 task 执行，结果经 channel
-    /// 回传，tick 消费（consume_compact_result）。期间可再次输入命令。
-    pub fn do_compact(&mut self) {
-        if self.compact_result_rx.is_some() {
+    /// /compact 走独立命令。single-flight 由总线保证，重复触发只提示。
+    pub(crate) fn request_compact(&mut self) {
+        let session_id = self.agent.session_id.clone();
+        if self.request_backend(BackendCommand::Compact { session_id }) {
+            self.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: "正在压缩上下文（LLM 摘要，可能耗时数十秒）…".into(),
+            });
+        } else {
             self.main.chat.push_entry(ChatEntry::SystemInfo {
                 text: "压缩已在后台进行，请稍候".into(),
             });
-            return;
         }
-        let id = self.agent.session_id.clone();
-        let client = self.agent.client.clone();
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        self.compact_result_rx = Some(rx);
-        tokio::spawn(async move {
-            let res = client.compact(&id).await;
-            let _ = tx.send(res);
-        });
-        self.main.chat.push_entry(ChatEntry::SystemInfo {
-            text: "正在压缩上下文（LLM 摘要，可能耗时数十秒）…".into(),
-        });
-        self.needs_redraw = true;
     }
 
-    /// tick 消费 /compact 后台结果（run.rs 每轮调用；结果到达即展示）
-    pub fn consume_compact_result(&mut self) {
-        let Some(rx) = &mut self.compact_result_rx else {
-            return;
-        };
-        let Ok(res) = rx.try_recv() else { return };
-        self.compact_result_rx = None;
-        match res {
-            Ok(()) => self.main.chat.push_entry(ChatEntry::SystemInfo {
-                text: "✓ 上下文已压缩：旧对话收进摘要，窗口已释放".into(),
-            }),
-            Err(e) => self.main.chat.push_entry(ChatEntry::Error {
-                text: format!("compact 失败: {e}"),
-            }),
-        }
-        self.needs_redraw = true;
-    }
-
-    /// /diff：working_dir 的未提交改动（git diff --stat + 未跟踪文件）
-    pub async fn show_diff(&mut self) {
-        let dir = self.env.working_dir.clone();
-        let out = tokio::task::spawn_blocking(move || {
-            let stat = std::process::Command::new("git")
-                .args(["diff", "--stat", "HEAD"])
-                .current_dir(&dir)
-                .output()
-                .ok()?;
-            let untracked = std::process::Command::new("git")
-                .args(["status", "--porcelain"])
-                .current_dir(&dir)
-                .output()
-                .ok()?;
-            let stat_s = String::from_utf8_lossy(&stat.stdout).trim().to_string();
-            let untracked_s = String::from_utf8_lossy(&untracked.stdout)
-                .lines()
-                .filter(|l| l.starts_with("??"))
-                .map(|l| l.to_string())
-                .collect::<Vec<_>>()
-                .join("\n");
-            let mut parts = Vec::new();
-            if !stat_s.is_empty() {
-                parts.push(stat_s);
-            }
-            if !untracked_s.is_empty() {
-                parts.push(format!("untracked:\n{}", untracked_s));
-            }
-            (!parts.is_empty()).then(|| parts.join("\n"))
-        })
-        .await
-        .unwrap_or(None);
-
-        match out {
-            Some(text) => self.main.chat.push_entry(ChatEntry::SystemInfo { text }),
-            None => self.main.chat.push_entry(ChatEntry::SystemInfo {
-                text: "无未提交改动（或非 git 仓库）".into(),
-            }),
-        }
+    pub(crate) fn request_diff(&mut self) {
+        let working_dir = self.env.working_dir.clone();
+        let _ = self.request_backend(BackendCommand::Diff { working_dir });
     }
 }
 
@@ -741,8 +481,13 @@ mod tests {
             }))
             .await
             .expect("建会话应成功");
-        app.landing_state.pending_resume = Some(id);
-        app.apply_pending_resume().await;
+        app.request_resume_session(id);
+        let mut bus = crate::app::async_ops::CommandBus::spawn(app.agent.client.clone());
+        for command in app.drain_backend_commands() {
+            bus.send(command).unwrap();
+        }
+        let result = bus.result().await.expect("后台结果");
+        app.apply_backend_result(result);
         assert_eq!(app.env.model, "test", "恢复会话应把模型同步为会话配置里的");
     }
 }

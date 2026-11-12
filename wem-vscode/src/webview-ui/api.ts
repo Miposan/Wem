@@ -75,10 +75,12 @@ export async function compactSession(sessionId: string): Promise<void> {
 
 export async function resolveApproval(
   sessionId: string,
+  approvalId: string,
   decision: ApprovalDecision,
 ): Promise<void> {
   await rpc('session.resolve_permission', {
     session_id: sessionId,
+    approval_id: approvalId,
     decision,
   })
 }

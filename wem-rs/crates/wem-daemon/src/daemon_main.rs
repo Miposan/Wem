@@ -7,10 +7,7 @@
 //! 不阻止退休（客户端不在即无人消费结果），中断由下次启动的孤儿修复收尾。
 
 /// 启动 daemon 服务（阻塞常驻）。参数由 wem 主入口解析后传入。
-pub async fn run_daemon(
-    host: &str,
-    port: u16,
-) -> Result<(), std::io::Error> {
+pub async fn run_daemon(host: &str, port: u16) -> Result<(), std::io::Error> {
     crate::logging::init();
     let ctx = crate::init::init().await;
     // wem.json 变更自动热重载（providers/hooks 下一轮 loop 生效，无感）

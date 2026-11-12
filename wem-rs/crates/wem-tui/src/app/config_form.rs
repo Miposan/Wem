@@ -186,12 +186,6 @@ pub struct ConfigFormState {
     pub dirty: bool,
     /// 退出确认已解锁（有未保存改动时第二次 Esc 才真退出）
     exit_armed: bool,
-    /// 保存动作的 pending 标记（tick 异步执行 RPC）
-    pub pending_save: bool,
-    /// 打开表单的懒加载标记（tick 异步拉配置）
-    pub pending_open: bool,
-    /// 拉取模型列表的 pending 标记（tick 异步执行 RPC）
-    pub pending_fetch: bool,
 }
 
 impl ConfigFormState {
@@ -209,9 +203,6 @@ impl ConfigFormState {
             message: None,
             dirty: false,
             exit_armed: false,
-            pending_save: false,
-            pending_open: false,
-            pending_fetch: false,
         }
     }
 
@@ -603,7 +594,7 @@ impl App {
                 }
             }
             KeyCode::Char('s') => {
-                self.config_form.pending_save = true;
+                self.request_config_save();
             }
             // 有未保存改动时二次确认（第二次 Esc 才真退出）
             KeyCode::Esc => {
@@ -730,7 +721,7 @@ impl App {
                     .get(pi)
                     .is_some_and(|p| !p.id.trim().is_empty() && !p.base_url.trim().is_empty());
                 if ready {
-                    self.config_form.pending_fetch = true;
+                    self.request_provider_models();
                     self.config_form.message = Some("正在从服务商拉取模型列表…".into());
                 } else {
                     self.config_form.message = Some("先填好标识和接口地址再拉取".into());
@@ -738,7 +729,7 @@ impl App {
             }
             // s：保存（与列表页同一动作；编辑态下 s 是普通字符，走不到这里）
             KeyCode::Char('s') => {
-                self.config_form.pending_save = true;
+                self.request_config_save();
             }
             KeyCode::Esc => {
                 self.config_form.stage = ConfigStage::List;
@@ -811,106 +802,33 @@ impl App {
     }
 }
 
-// ─── 异步管线（impl App；tick 消费 pending 标记）──────────────
+// ─── 异步请求（ui 线程只提交，结果由 async_ops 回填）──────────
 
 impl App {
-    /// /config 打开（tick 消费）：拉配置填表单，进浮层
-    pub(crate) async fn open_config_form(&mut self) {
-        match self.agent.client.read_agent_settings().await {
-            Ok(agent) => {
-                self.config_form = from_json(&agent);
-                self.picker.open(crate::app::OverlayKind::Config);
-            }
-            Err(e) => {
-                self.main.chat.push_entry(crate::app::ChatEntry::Error {
-                    text: format!("读取模型配置失败: {e}"),
-                });
-            }
-        }
+    pub(crate) fn request_open_config_form(&mut self) {
+        let _ = self.request_backend(crate::app::async_ops::BackendCommand::ReadAgentConfig);
     }
 
-    /// 保存（tick 消费）：先本地校验，再表单 → 服务端；成功后重拉（刷新
-    /// 打码 key）并清未保存标记，失败把错误显示在表单里
-    pub(crate) async fn save_config_form(&mut self) {
+    pub(crate) fn request_config_save(&mut self) {
         if let Some(e) = self.config_form.validate() {
             self.config_form.message = Some(format!("✗ 保存失败：{e}"));
             return;
         }
-        let payload = to_json(&self.config_form);
-        // 保存前记录旧默认模型——default_model 变了才自动切换当前会话
-        // （用户改了默认模型通常是想立即用上；其他字段变更不误切）
         let old_default = self.config_form.default_model.clone();
-        match self.agent.client.write_agent_settings(&payload).await {
-            Ok(()) => {
-                self.config_form.dirty = false;
-                self.config_form.exit_armed = false;
-                self.config_form.message = Some("✓ 已保存，下一轮对话生效".into());
-                if let Ok(agent) = self.agent.client.read_agent_settings().await {
-                    let stage = self.config_form.stage;
-                    let list_row = self.config_form.list_row;
-                    let field = self.config_form.field;
-                    // 重拉数据换掉 providers/default_model 即可——状态字段
-                    // （message/dirty/exit_armed）保留，否则「已保存」回显
-                    // 被 from_json 的清空覆盖，用户看不到任何成功提示
-                    let message = self.config_form.message.clone();
-                    let dirty = self.config_form.dirty;
-                    let exit_armed = self.config_form.exit_armed;
-                    self.config_form = from_json(&agent);
-                    self.config_form.message = message;
-                    self.config_form.dirty = dirty;
-                    self.config_form.exit_armed = exit_armed;
-                    self.config_form.stage = stage;
-                    // 行位置恢复（providers 数量未变，钳位只是防御）
-                    self.config_form.list_row = match list_row {
-                        row @ ListRow::DefaultModel => row,
-                        ListRow::Provider(i) => ListRow::Provider(
-                            i.min(self.config_form.providers.len().saturating_sub(1)),
-                        ),
-                    };
-                    self.config_form.field = field;
-                }
-                // 重拉模型列表（provider 可能新增/删减；/model 列表与
-                // 自动切换都依赖它是最新的）
-                if let Ok(models) = self.agent.client.list_models().await
-                    && !models.is_empty()
-                {
-                    self.agent.models = models;
-                }
-                // default_model 变了且新默认可用 → 自动切换当前会话模型，
-                // 右上角（env.model）立即更新，不必等新会话
-                let new_default = self.config_form.default_model.clone();
-                if old_default != new_default
-                    && !new_default.is_empty()
-                    && self.agent.models.contains(&new_default)
-                {
-                    match self
-                        .agent
-                        .client
-                        .set_session_model(&self.agent.session_id, &new_default)
-                        .await
-                    {
-                        Ok(()) => {
-                            self.env.model = new_default.clone();
-                            self.config_form.message =
-                                Some(format!("✓ 已保存，模型已切换 → {new_default}"));
-                        }
-                        Err(e) => {
-                            self.config_form.message =
-                                Some(format!("✓ 已保存（但切换会话模型失败：{e}）"));
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                self.config_form.message = Some(format!("✗ 保存失败：{e}"));
-            }
-        }
+        let payload = to_json(&self.config_form);
+        let session_id = self.agent.session_id.clone();
+        let _ = self.request_backend(crate::app::async_ops::BackendCommand::WriteAgentConfig {
+            session_id,
+            agent: payload,
+            old_default,
+        });
+        // 请求期间若继续编辑，key handler 会把 dirty 重新置 true；保存回填据此
+        // 不覆盖用户的新改动。
+        self.config_form.dirty = false;
+        self.config_form.message = Some("正在保存…".into());
     }
 
-    /// 拉取模型列表（tick 消费）：表单当前 provider 的地址/协议/打码 key →
-    /// 服务端探测（key 还原成真值，不出 daemon）。成功进拉取结果层，
-    /// 失败把人话错误显示在表单里
-    pub(crate) async fn fetch_provider_models(&mut self) {
+    pub(crate) fn request_provider_models(&mut self) {
         let pi = match self.config_form.list_row {
             ListRow::Provider(i) => i,
             ListRow::DefaultModel => return,
@@ -928,7 +846,93 @@ impl App {
             "base_url": p.base_url,
             "api_key": p.api_key,
         });
-        match self.agent.client.list_provider_models(&payload).await {
+        if self.request_backend(crate::app::async_ops::BackendCommand::ProviderModels {
+            provider: payload,
+        }) {
+            self.config_form.message = Some("正在从服务商拉取模型列表…".into());
+        }
+    }
+
+    pub(crate) fn apply_agent_config(&mut self, result: Result<Value, String>) {
+        match result {
+            Ok(agent) => {
+                self.config_form = from_json(&agent);
+                self.picker.open(crate::app::OverlayKind::Config);
+            }
+            Err(e) => self.main.chat.push_entry(crate::app::ChatEntry::Error {
+                text: format!("读取模型配置失败: {e}"),
+            }),
+        }
+    }
+
+    pub(crate) fn apply_saved_config(
+        &mut self,
+        write: Result<(), String>,
+        refreshed: Option<Value>,
+        models: Option<Vec<String>>,
+        switched: Option<(String, Result<(), String>)>,
+    ) {
+        if let Err(e) = write {
+            self.config_form.dirty = true;
+            self.config_form.message = Some(format!("✗ 保存失败：{e}"));
+            return;
+        }
+        let edited_after_request = self.config_form.dirty;
+        if !edited_after_request {
+            self.config_form.dirty = false;
+            self.config_form.exit_armed = false;
+            self.config_form.message = Some("✓ 已保存，下一轮对话生效".into());
+        }
+        if let Some(agent) = refreshed
+            && !edited_after_request
+        {
+            let stage = self.config_form.stage;
+            let list_row = self.config_form.list_row;
+            let field = self.config_form.field;
+            let message = self.config_form.message.clone();
+            let dirty = self.config_form.dirty;
+            let exit_armed = self.config_form.exit_armed;
+            self.config_form = from_json(&agent);
+            self.config_form.message = message;
+            self.config_form.dirty = dirty;
+            self.config_form.exit_armed = exit_armed;
+            self.config_form.stage = stage;
+            self.config_form.list_row = match list_row {
+                row @ ListRow::DefaultModel => row,
+                ListRow::Provider(i) => {
+                    ListRow::Provider(i.min(self.config_form.providers.len().saturating_sub(1)))
+                }
+            };
+            self.config_form.field = field;
+        }
+        if let Some(models) = models
+            && !models.is_empty()
+        {
+            self.agent.models = models;
+        }
+        match switched {
+            Some((model, Ok(()))) => {
+                self.env.model = model.clone();
+                self.config_form.message = Some(format!("✓ 已保存，模型已切换 → {model}"));
+            }
+            Some((_, Err(e))) => {
+                self.config_form.message = Some(format!("✓ 已保存（但切换会话模型失败：{e}）"));
+            }
+            None => {}
+        }
+        if edited_after_request {
+            self.config_form.message = Some("✓ 已保存（之后的表单修改尚未保存）".into());
+        }
+    }
+
+    pub(crate) fn apply_provider_models(&mut self, result: Result<Vec<String>, String>) {
+        if !self.picker.open
+            || self.picker.kind != crate::app::OverlayKind::Config
+            || self.config_form.stage != ConfigStage::Edit
+        {
+            return;
+        }
+        match result {
             Ok(models) => {
                 self.config_form.pick_items = models;
                 self.config_form.pick_selected = 0;

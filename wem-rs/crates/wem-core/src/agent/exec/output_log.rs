@@ -30,16 +30,18 @@ impl OutputLog {
         }
     }
 
+    pub(crate) fn has_unread(&self) -> bool {
+        self.read_at < self.data.len() || self.dropped_head > 0
+    }
+
     /// 自上次调用以来的新输出（若发生过丢弃，前面补省略标记）
     pub(crate) fn drain_increment(&mut self) -> String {
         let start = self.read_at;
         self.read_at = self.data.len();
+        let dropped = std::mem::take(&mut self.dropped_head);
         let mut out = String::new();
-        if self.dropped_head > 0 {
-            out.push_str(&format!(
-                "\n[... {} bytes earlier omitted ...]\n",
-                self.dropped_head
-            ));
+        if dropped > 0 {
+            out.push_str(&format!("\n[... {} bytes earlier omitted ...]\n", dropped));
         }
         out.push_str(&String::from_utf8_lossy(&self.data[start..]));
         out

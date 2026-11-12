@@ -19,7 +19,7 @@
 
 这一节是实施完成之后补的记录，写清每一项最终落地成什么样。
 
-- **3.1 鉴权**：已实施——`/ws` 握手校验 Origin（无 Origin 的非浏览器客户端放行；浏览器来源限本机与 vscode-webview 前缀），三类来源单测覆盖。
+- **3.1 鉴权**：已实施——`/ws` 握手校验 Origin（无 Origin 的本机 Node 客户端放行；带 Origin 的只允许回环 `http(s)`，`file://` / `vscode-webview://` / `null` 拒绝）。Electron 生产 `loadFile` 由主进程只对固定 daemon `/ws` 规范化 Origin，VSCode webview 始终经扩展宿主转发。
 - **3.2 敏感文件**：已实施——名单扩至凭据族（.env*/id_rsa* 前缀、*.pem/*.key/*.p12/*.pfx 后缀、.netrc/.npmrc/.pypirc/.envrc）+ 凭据目录（.ssh/.aws/.gnupg）；danger.rs 新增「读取敏感文件」形态（cat/head/Get-Content 等读命令触及敏感路径 → 询问，带命中/不该命中样例）。
 - **3.3 扩展面**：**部分实施**——命令表下沉 `wem-protocol`；Agent 工具注册表已支持来源与 generation，MCP 按来源装配。Skills、项目级 hooks、自定义命令上收、自定义子 agent 和插件 manifest 仍未实施，作为工具插件化后续批次推进。
 - **3.4 容灾与成本**：已实施——fallback 链（主模型失败切备一次，配置 `[agent].fallback_model`，会话级可覆盖）、会话 token 预算（超限暂停 + 可操作提示，`[agent].budget_tokens`）；代理经标准环境变量（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY）由 reqwest 自动生效，不再加显式配置项。e2e 场景覆盖预算熔断。
@@ -34,10 +34,10 @@
 
 ## 3.1 daemon 鉴权
 
-- **现状**：`/ws` 握手不校验身份，回环绑定是唯一边界；本机任意进程（包括浏览器网页，WebSocket 不受同源限制）可连 6809 调 `session.send` 让 agent 跑命令，而默认还是 bypass 模式。`--host` 一旦改成 0.0.0.0 则完全裸奔。
-- **动作**：按 daemon 已给的最小方案做——握手校验 Origin 头：无 Origin 的请求放行（TUI / Electron 宿主 / VSCode 宿主等非浏览器客户端），有 Origin 的只允许本机来源（localhost / 127.0.0.1 端口、vscode-webview 前缀），其余拒绝。不做 token 文件（历史包袱已移除，不必恢复）。
+- **现状（立项时）**：`/ws` 握手不校验身份，回环绑定是唯一边界；本机任意进程（包括浏览器网页，WebSocket 不受同源限制）可连 6809 调 `session.send` 让 agent 跑命令，而默认还是 bypass 模式。`--host` 一旦改成 0.0.0.0 则完全裸奔。
+- **动作**：保持回环绑定，并在握手校验 Origin：无 Origin 的本机 Node 请求放行（TUI / VSCode 扩展宿主等），有 Origin 的只允许结构化解析后的回环 `http(s)` host。Electron 生产 renderer 的 `file://` Origin 不让 daemon 特判，而由 Electron 主进程只对固定 `/ws` 握手规范化；VSCode webview 不直连 daemon。不做 token 文件、命名管道或其他新凭据机制。
 - **落点**：ws/handler.rs 握手路径。
-- **验收**：浏览器页面里连 6809 被拒；TUI / Electron / VSCode 正常；单测覆盖三种 Origin 形态。
+- **验收**：非回环网页、`file://`、`null`、`vscode-webview://` 和前缀伪装域名被拒；回环 `http(s)`、无 Origin 的 Node 客户端通过；Electron 生产 `loadFile` 经主进程规范化后可连接。单测覆盖 IPv4 / IPv6 / localhost / file / vscode-webview / 伪装域名。
 
 ## 3.2 敏感文件名单与凭据读保护
 

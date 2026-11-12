@@ -13,7 +13,7 @@ static CONFIG: OnceLock<RwLock<Arc<Config>>> = OnceLock::new();
 /// 读当前配置快照（首次调用从文件加载；之后返回 reload 后的最新值）
 pub fn load() -> Arc<Config> {
     let cell = CONFIG.get_or_init(|| RwLock::new(Arc::new(load_initial())));
-    cell.read().expect("config lock poisoned").clone()
+    cell.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// 热更新构建阶段：重读配置文件并解析（不动进程内快照）。
@@ -32,10 +32,9 @@ pub fn read_config() -> Result<Arc<Config>, String> {
 /// 读配置文件原文为 JSON（配置界面用：保留未知字段，编辑不丢用户手写内容）
 pub fn read_config_value() -> Result<serde_json::Value, String> {
     let path = wem_protocol::paths::config_path();
-    let content = std::fs::read_to_string(&path)
-        .map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
-    serde_json::from_str(&content)
-        .map_err(|e| format!("解析 {} 失败: {e}", path.display()))
+    let content =
+        std::fs::read_to_string(&path).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
+    serde_json::from_str(&content).map_err(|e| format!("解析 {} 失败: {e}", path.display()))
 }
 
 /// 写回配置文件：先按 Config 校验，临时文件 + rename 原子落盘
@@ -53,7 +52,8 @@ pub fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
     }
     let path = wem_protocol::paths::config_path();
     if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty() {
+        && !parent.as_os_str().is_empty()
+    {
         let _ = std::fs::create_dir_all(parent);
     }
     let pretty = serde_json::to_string_pretty(v).map_err(|e| format!("序列化失败: {e}"))?;
@@ -66,7 +66,7 @@ pub fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
 /// 热更新落盘阶段：替换进程内快照
 pub fn commit_config(cfg: Arc<Config>) {
     let cell = CONFIG.get_or_init(|| RwLock::new(Arc::new(load_initial())));
-    *cell.write().expect("config lock poisoned") = cfg;
+    *cell.write().unwrap_or_else(|e| e.into_inner()) = cfg;
 }
 
 /// 首次加载：宽松策略——失败回退默认值（保进程可启动）
@@ -101,7 +101,8 @@ fn apply_env_overrides(config: &mut Config) {
         config.agent.default_model = model;
     }
     if let Ok(port) = std::env::var("WEM_PORT")
-        && let Ok(p) = port.parse::<u16>() {
-            config.server.port = p;
-        }
+        && let Ok(p) = port.parse::<u16>()
+    {
+        config.server.port = p;
+    }
 }

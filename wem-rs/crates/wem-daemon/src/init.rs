@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
+use wem_core::agent::SessionManager;
 use wem_core::agent::hooks::HookEngine;
 use wem_core::agent::provider::ModelRegistry;
-use wem_core::agent::SessionManager;
 use wem_core::agent::tools::{ToolProvider, ToolRegistry};
 use wem_core::config::Config;
 use wem_core::knowledge::storage::SqliteStore;
@@ -25,7 +25,6 @@ pub struct DaemonContext {
 /// 从配置文件初始化全部组件。失败时打印错误并 exit(1)。
 pub async fn init() -> DaemonContext {
     let cfg = crate::config_file::load();
-    warn_legacy_db(&cfg);
     let db = wem_core::repo::init_db(&cfg.database.path).unwrap_or_else(|e| {
         tracing::error!("数据库初始化失败: {e}");
         std::process::exit(1);
@@ -37,11 +36,13 @@ pub async fn init() -> DaemonContext {
     let hub = build_runtime(&cfg, db, model_registry.clone(), tools);
     // 后台任务完成通知消费循环（广播 SystemNotice + 触发新 loop）
     tokio::spawn(wem_core::agent::sessions::watchers::watch_background_tasks(
-        hub.sessions_map(), hub.exec_ctx(),
+        hub.sessions_map(),
+        hub.exec_ctx(),
     ));
     // 子 agent 空闲扫描循环（Idle 超时 → checkpoint 休眠换出）
     tokio::spawn(wem_core::agent::sessions::watchers::watch_sub_agent_idle(
-        hub.sessions_map(), hub.exec_ctx(),
+        hub.sessions_map(),
+        hub.exec_ctx(),
     ));
     let daemon_state = build_daemon_state(hub, &cfg);
 
@@ -62,24 +63,6 @@ fn build_model_registry(cfg: &Config) -> ModelRegistry {
             tracing::error!("{e}");
             std::process::exit(1);
         }
-    }
-}
-
-/// 旧版数据提示：旧版本的数据库默认建在「启动目录/wem-data/」下面。启动时
-/// 如果发现那里有旧库、而新路径（~/.wem/wem.db）还没有库，就在日志里提醒
-/// 用户搬移。只提醒，不自动搬——不替用户动文件。
-fn warn_legacy_db(cfg: &Config) {
-    let legacy = std::path::Path::new("wem-data").join("wem.db");
-    let current = std::path::Path::new(&cfg.database.path);
-    if legacy.is_file()
-        && !current.exists()
-        && cfg.database.path == wem_protocol::paths::default_db_path().to_string_lossy() {
-        tracing::warn!(
-            legacy = %legacy.canonicalize().map(|p| p.display().to_string()).unwrap_or_default(),
-            current = %current.display(),
-            "检测到旧版 cwd 相对路径的数据库；历史会话在旧库中。\
-             需要保留请手动搬移，或设 WEM_DB_PATH 指向旧库（不自动迁移）"
-        );
     }
 }
 

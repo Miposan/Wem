@@ -107,19 +107,31 @@ Use task_output to read its final output.",
                 ),
             );
         });
-        self.processes.lock().unwrap().insert(id, process);
+        self.processes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, process);
         Ok(id)
     }
 
     /// 按 id 取进程
     pub fn get(&self, id: u64) -> Option<Arc<ExecProcess>> {
-        self.processes.lock().unwrap().get(&id).cloned()
+        self.processes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .cloned()
     }
 
     /// 移除并终止进程：登记表落定 Cancelled（CAS——随后的退出 watcher
     /// 想写 Done 会被拒，不发幽灵通知）
     pub fn remove(&self, session_id: &str, id: u64) -> bool {
-        if let Some(p) = self.processes.lock().unwrap().remove(&id) {
+        if let Some(p) = self
+            .processes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id)
+        {
             p.terminate();
             self.registry
                 .settle(session_id, &id.to_string(), TaskStatus::Cancelled);
@@ -131,7 +143,7 @@ Use task_output to read its final output.",
 
     /// 清理所有已结束的进程
     pub fn reap_exited(&self) {
-        let mut procs = self.processes.lock().unwrap();
+        let mut procs = self.processes.lock().unwrap_or_else(|e| e.into_inner());
         procs.retain(|_, p| !p.has_exited());
     }
 }

@@ -21,7 +21,7 @@ const MAX_OUTPUT_CHARS: usize = 40_000;
 const MAX_SNIPPET_CHARS: usize = 500;
 const REQUEST_TIMEOUT_SECS: u64 = 30;
 
-fn http_client() -> reqwest::Client {
+fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
         // 重定向目标同样过私网检查——公网 URL 302 到内网是绕过首查的常规路径
@@ -32,7 +32,7 @@ fn http_client() -> reqwest::Client {
             attempt.follow()
         }))
         .build()
-        .expect("reqwest client build")
+        .map_err(|e| format!("HTTP client build failed: {e}"))
 }
 
 // ─── web_fetch ─────────────────────────────────────────────────
@@ -215,7 +215,7 @@ impl WebSearch {
             return None;
         }
         Some(Self {
-            client: http_client(),
+            client: http_client().ok()?,
             api_key,
             max_results: ws.max_results,
         })
@@ -317,12 +317,13 @@ fn truncate_chars(s: &str, max: usize) -> String {
 
 /// 注册网络工具：web_fetch 恒注册；web_search 按配置（未配置 env_key 则模型不可见）
 pub fn register_web_fetch(registry: &mut super::registry::ToolRegistry) {
-    registry.register_in(
-        super::ToolAppId::builtin("web"),
-        Arc::new(WebFetch {
-            client: http_client(),
-        }),
-    );
+    match http_client() {
+        Ok(client) => registry.register_in(
+            super::ToolAppId::builtin("web"),
+            Arc::new(WebFetch { client }),
+        ),
+        Err(error) => tracing::error!(%error, "web_fetch registration skipped"),
+    }
 }
 
 // Tests

@@ -235,9 +235,8 @@ async fn connect_stream(path: &str) -> Option<IoStream> {
 /// 拉取 IDE 上下文。并行探测所有候选路径，取第一个成功；全部失败/超时 → None。
 ///
 /// 并行探测所有候选路径，整批限时 300ms——本地 IPC 的正常响应是毫秒级，
-/// 300ms 无响应即可视为没有 IDE（此前单路径 5s：发送消息路径上的 inline
-/// await 会把 TUI 主循环按住数秒，注释自称「不阻塞」与事实不符）。
-/// 用 JoinSet 零新依赖。
+/// 300ms 无响应即可视为没有 IDE。调用方在 TUI 后台命令的会话 lane 中执行，
+/// 即使探测变慢也不会阻塞 UI 主循环。用 JoinSet 零新依赖。
 pub async fn fetch_ide_context(workspace_root: &str) -> Option<IdeContext> {
     let mut set = tokio::task::JoinSet::new();
     for path in candidate_paths() {

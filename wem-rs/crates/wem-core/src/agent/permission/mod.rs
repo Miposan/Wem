@@ -21,7 +21,10 @@ pub mod rule;
 pub mod safety;
 pub mod verdict;
 
-pub use config::{LoadedRule, PermissionConfig, global_config_path, home_dir, project_config_path};
+pub use config::{
+    LoadedRule, PermissionConfig, PermissionConfigError, global_config_path, home_dir,
+    project_config_path,
+};
 pub use engine::{PermissionEngine, ToolFacts};
 pub use rule::{command_matches, parse_rule, path_matches, rule_to_string};
 pub use safety::{check_path_safety, contains_path_traversal};

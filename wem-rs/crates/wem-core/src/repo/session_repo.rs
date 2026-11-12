@@ -47,6 +47,20 @@ pub fn append(
     event: &HistoryEvent,
     now: &str,
 ) -> Result<i64, rusqlite::Error> {
+    let tx = conn.unchecked_transaction()?;
+    let seq = append_in_transaction(&tx, agent_id, session_id, event, now)?;
+    tx.commit()?;
+    Ok(seq)
+}
+
+/// 在调用方的事务内追加事件；出生事务用它把登记行与首条消息一起提交。
+pub(crate) fn append_in_transaction(
+    conn: &Connection,
+    agent_id: &str,
+    session_id: Option<&str>,
+    event: &HistoryEvent,
+    now: &str,
+) -> Result<i64, rusqlite::Error> {
     match event {
         HistoryEvent::InputEnqueued {
             id,
@@ -76,8 +90,7 @@ pub fn append(
     }
 
     let payload = serde_json::to_string(event).unwrap_or_else(|_| "{}".into());
-    let tx = conn.unchecked_transaction()?;
-    let seq: i64 = tx.query_row(
+    let seq: i64 = conn.query_row(
         "INSERT INTO agent_event_logs (agent_id, seq, type, payload, created_at)
          SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4
            FROM agent_event_logs WHERE agent_id = ?1
@@ -86,7 +99,7 @@ pub fn append(
         |row| row.get(0),
     )?;
     if let Some(session_id) = session_id {
-        let session_exists = tx.query_row(
+        let session_exists = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
             [session_id],
             |row| row.get::<_, bool>(0),
@@ -96,9 +109,9 @@ pub fn append(
             && message.source == MessageSource::User
         {
             let config =
-                crate::repo::agent_repo::get_config_conn(&tx, agent_id).unwrap_or_default();
+                crate::repo::agent_repo::get_config_conn(conn, agent_id).unwrap_or_default();
             let workspace = crate::agent::sessions::session::Session::derive_workspace(&config);
-            tx.execute(
+            conn.execute(
                 "INSERT INTO sessions (id, workspace, title, message_count, created_at, updated_at)
                  VALUES (?1, ?2, ?3, 1, ?4, ?4)",
                 params![
@@ -111,7 +124,7 @@ pub fn append(
         } else if session_exists {
             if let HistoryEvent::MessageAppended { message, .. } = event {
                 let title = first_text(message);
-                tx.execute(
+                conn.execute(
                     "UPDATE sessions
                         SET message_count = message_count + 1, updated_at = ?2,
                             title = CASE WHEN title = '' AND ?3 != '' THEN ?3 ELSE title END
@@ -119,14 +132,13 @@ pub fn append(
                     params![session_id, now, title],
                 )?;
             } else {
-                tx.execute(
+                conn.execute(
                     "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
                     params![session_id, now],
                 )?;
             }
         }
     }
-    tx.commit()?;
     Ok(seq)
 }
 
@@ -334,6 +346,90 @@ pub fn pending_queued_inputs(conn: &Connection, session_id: &str) -> Vec<(String
         .collect()
 }
 
+/// 把未消费输入原样转成正式消息并销账：读账本、追加消息、更新会话索引和
+/// 删除账本行在同一个 SQLite 事务里完成。并发装载或中途崩溃都不会重投两次。
+pub fn claim_pending_queued_inputs(
+    conn: &Connection,
+    agent_id: &str,
+    session_id: &str,
+    now: &str,
+) -> Result<Vec<Message>, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let pending = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT id, message FROM agent_inputs
+                  WHERE agent_id = ?1 ORDER BY rowid",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![agent_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        rows.into_iter()
+            .map(|(id, payload)| -> Result<(String, Message), String> {
+                let message = serde_json::from_str::<Message>(&payload)
+                    .map_err(|e| format!("解析排队输入 {id} 失败: {e}"))?;
+                Ok((id, message))
+            })
+            .collect::<Result<Vec<_>, String>>()?
+    };
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    for (_, message) in &pending {
+        let event = HistoryEvent::message(message.clone());
+        let payload = serde_json::to_string(&event).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO agent_event_logs (agent_id, seq, type, payload, created_at)
+             SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4
+               FROM agent_event_logs WHERE agent_id = ?1",
+            params![agent_id, event.type_name(), payload, now],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let session_exists = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+                [session_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let title = first_text(message);
+        if !session_exists && message.source == MessageSource::User {
+            let config =
+                crate::repo::agent_repo::get_config_conn(&tx, agent_id).unwrap_or_default();
+            let workspace = crate::agent::sessions::session::Session::derive_workspace(&config);
+            tx.execute(
+                "INSERT INTO sessions (id, workspace, title, message_count, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, 1, ?4, ?4)",
+                params![session_id, workspace.as_deref().unwrap_or(""), title, now],
+            )
+            .map_err(|e| e.to_string())?;
+        } else if session_exists {
+            tx.execute(
+                "UPDATE sessions
+                    SET message_count = message_count + 1, updated_at = ?2,
+                        title = CASE WHEN title = '' AND ?3 != '' THEN ?3 ELSE title END
+                  WHERE id = ?1",
+                params![session_id, now, title],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+
+    for (id, _) in &pending {
+        tx.execute("DELETE FROM agent_inputs WHERE id = ?1", [id])
+            .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(pending.into_iter().map(|(_, message)| message).collect())
+}
+
 /// 读消息事件（展示用：只取 Message 事件，按 seq 升序分页）。offset 从 0 起。
 /// 不折叠压缩/清空边界——展示要的是原始历史，不是发给模型的视图；但对话回退
 /// （Rewound）要截断：回退掉的消息不再出现在当前对话里，旧行仍保留在盘上。
@@ -503,13 +599,17 @@ fn fold_messages(events: &[EventRow]) -> Vec<Message> {
             HistoryEvent::ConversationCompacted {
                 summary,
                 retained_tail,
-                ..
+                base_len,
             } => {
+                // 压缩事件可能晚于快照期间新增的消息写入。base_len 之前
+                // 是摘要覆盖范围，之后的条目必须保留，不能被边界重放吞掉。
+                let appended = out.get(*base_len..).unwrap_or_default().to_vec();
                 let mut head = summary.clone();
                 head.source = MessageSource::Compact;
                 out.clear();
                 out.push(head);
                 out.extend(retained_tail.iter().cloned());
+                out.extend(appended);
             }
             HistoryEvent::ConversationRewound { target_seq, .. } => {
                 // 回退到 target_seq 之前的折叠结果；找不到就当从头开始。
@@ -644,6 +744,39 @@ pub fn delete_session(conn: &Connection, session_id: &str) -> Result<(), rusqlit
     Ok(())
 }
 
+/// 会话销毁的事实面一次删除。文件目录由上层在事务成功后再清理。
+pub fn delete_session_facts(
+    conn: &Connection,
+    session_id: &str,
+    agent_ids: &[String],
+) -> Result<(), rusqlite::Error> {
+    let tx = conn.unchecked_transaction()?;
+    for agent_id in agent_ids {
+        tx.execute(
+            "DELETE FROM agent_event_logs WHERE agent_id = ?1",
+            [agent_id],
+        )?;
+        tx.execute("DELETE FROM agent_inputs WHERE agent_id = ?1", [agent_id])?;
+    }
+    tx.execute(
+        "DELETE FROM agent_event_logs
+          WHERE agent_id IN (SELECT id FROM agents WHERE origin_session = ?1)",
+        [session_id],
+    )?;
+    tx.execute(
+        "DELETE FROM agent_inputs
+          WHERE agent_id IN (SELECT id FROM agents WHERE origin_session = ?1)",
+        [session_id],
+    )?;
+    tx.execute("DELETE FROM agents WHERE origin_session = ?1", [session_id])?;
+    tx.execute(
+        "DELETE FROM background_tasks WHERE origin_session = ?1",
+        [session_id],
+    )?;
+    tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
+    tx.commit()
+}
+
 pub fn delete_agent_log(conn: &Connection, agent_id: &str) -> Result<(), rusqlite::Error> {
     conn.execute(
         "DELETE FROM agent_event_logs WHERE agent_id = ?1",
@@ -693,6 +826,45 @@ mod tests {
         assert!(search_messages(&conn, "s1", "清空前", 10).is_empty());
     }
 
+    /// 压缩边界晚于快照期间新增消息写入时，base_len 之后的条目重放必须保留。
+    /// 只保存摘要和尾部会把边界之前的后加消息一起清掉，恢复后静默丢历史。
+    #[test]
+    fn compact_replay_keeps_messages_added_after_snapshot() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        let msg = |text: &str| HistoryEvent::message(Message::user(text));
+
+        let snapshot: Vec<Message> = (0..6).map(|i| Message::user(format!("m{i}"))).collect();
+        for message in &snapshot {
+            append(
+                &conn,
+                "s1",
+                Some("s1"),
+                &HistoryEvent::message(message.clone()),
+                "t",
+            )
+            .unwrap();
+        }
+        append(&conn, "s1", Some("s1"), &msg("after-1"), "t").unwrap();
+        append(&conn, "s1", Some("s1"), &msg("after-2"), "t").unwrap();
+        append(
+            &conn,
+            "s1",
+            Some("s1"),
+            &HistoryEvent::ConversationCompacted {
+                summary: Message::user("summary"),
+                retained_tail: snapshot[4..].to_vec(),
+                base_len: snapshot.len(),
+            },
+            "t",
+        )
+        .unwrap();
+
+        let derived = derive_messages(&conn, "s1").unwrap();
+        let texts: Vec<&str> = derived.iter().filter_map(Message::text_content).collect();
+        assert_eq!(texts, vec!["summary", "m4", "m5", "after-1", "after-2"]);
+    }
+
     /// 排队输入对账：queued 未销账按序返回、claimed 销账后清空——
     /// 崩溃恢复重投的依据（02 末节）
     #[test]
@@ -731,6 +903,34 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].0, "q2");
         assert!(load_events(&conn, "s1").unwrap().is_empty());
+    }
+
+    /// 原子转正：第二次 claim 不再返回同一批输入，消息表也只写一份。
+    #[test]
+    fn claim_pending_inputs_is_idempotent_across_crashes() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        for (id, text) in [("q1", "hello"), ("q2", "world")] {
+            append(
+                &conn,
+                "s1",
+                Some("s1"),
+                &HistoryEvent::InputEnqueued {
+                    id: id.into(),
+                    delivery: wem_protocol::session::DeliveryMode::FollowUp,
+                    message: Message::user(text),
+                },
+                "t",
+            )
+            .unwrap();
+        }
+
+        let first = claim_pending_queued_inputs(&conn, "s1", "s1", "t2").unwrap();
+        let second = claim_pending_queued_inputs(&conn, "s1", "s1", "t3").unwrap();
+        assert_eq!(first.len(), 2);
+        assert!(second.is_empty());
+        assert_eq!(derive_messages(&conn, "s1").unwrap().len(), 2);
+        assert!(pending_queued_inputs(&conn, "s1").is_empty());
     }
 
     /// 物化从 Agent 当前配置读取 workspace。

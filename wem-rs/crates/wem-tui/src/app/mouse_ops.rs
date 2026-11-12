@@ -126,8 +126,7 @@ impl App {
     /// 在状态里的行号不该再被点到（此前会展开看不见的折叠行）
     fn click_at(&mut self, col: u16, row: u16) {
         if let Some(target) = self.units.hit_test(col, row) {
-            self.units.set_observe(target);
-            self.needs_redraw = true;
+            self.request_observe(target);
             return;
         }
         // 任务视图：纯文本流，没有折叠行也没有跳底按钮

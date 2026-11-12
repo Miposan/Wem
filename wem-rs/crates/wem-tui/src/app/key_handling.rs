@@ -10,7 +10,7 @@ use wem_protocol::permission::ApprovalDecision;
 
 use crate::app::agent_comm::{FreeText, Outgoing};
 use crate::app::config_form::ConfigStage;
-use crate::app::{App, AppPhase, ChatEntry, Modal, ObserveTarget, OverlayKind};
+use crate::app::{App, AppPhase, Modal, ObserveTarget, OverlayKind};
 
 /// 单行语义的文本归一：换行与回车压成空格（过滤词 / 字段值 / 单行答案共用）
 fn flatten_lines(text: &str) -> String {
@@ -238,9 +238,7 @@ impl App {
                 }
                 // Alt+↑：取回排队的输入（Pi 的 edit-queued 范式）
                 KeyCode::Up => {
-                    if !self.agent.queued_inputs.is_empty() {
-                        self.agent.pending_dequeue_all = true;
-                    }
+                    self.request_dequeue_all();
                     return;
                 }
                 _ => {}
@@ -455,22 +453,22 @@ impl App {
         }
         match key.code {
             KeyCode::Left => {
-                self.units.cycle(-1);
+                self.cycle_observe(-1);
                 true
             }
             KeyCode::Right => {
-                self.units.cycle(1);
+                self.cycle_observe(1);
                 true
             }
             KeyCode::Char('x') => {
-                self.units.request_stop();
+                self.request_stop();
                 true
             }
             _ => false,
         }
     }
 
-    /// /rewind 回退点列表：导航 + Enter 回退（执行走 tick 的 pending_rewind）。
+    /// /rewind 回退点列表：导航 + Enter 立即提交回退命令。
     /// 无过滤词，导航走公共实现
     fn handle_rewind_key(&mut self, key: KeyEvent) {
         let len = self.picker.rewind_points.len();
@@ -479,15 +477,13 @@ impl App {
         }
         match key.code {
             KeyCode::Enter => {
-                let target = self
+                let point_id = self
                     .picker
                     .rewind_points
                     .get(self.picker.selected)
-                    .map(|item| super::overlay::PendingRewind {
-                        point_id: item.id.clone(),
-                    });
-                if let Some(target) = target {
-                    self.picker.pending_rewind = Some(target);
+                    .map(|item| item.id.clone());
+                if let Some(point_id) = point_id {
+                    self.request_rewind(point_id);
                 }
                 self.picker.close();
             }
@@ -547,68 +543,72 @@ impl App {
         let bare = !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-        // 删除确认态：除再次 d（确认）与 Esc（关闭）外，任何键都先退出确认态
-        // 再按正常语义处理——不留一个「沉默的确认态」把后续按键变成删除
-        let landing = &mut self.landing_state;
-        if landing.confirm_delete && !matches!(key.code, KeyCode::Char('d') | KeyCode::Esc) {
-            landing.confirm_delete = false;
-        }
-        let len = landing.filtered_sessions().len();
-        let typing = !landing.filter.is_empty();
-        // 公共导航（↑↓ / jk / 过滤 / 退格）在 overlay::list_nav_key 一处定义
-        if super::overlay::list_nav_key(
-            key,
-            &mut landing.selected,
-            len,
-            Some(&mut landing.filter),
-            &['d', 'n'], // d 删除，n 新建
-        ) {
-            return;
-        }
-        match key.code {
-            KeyCode::Enter => {
-                let id = landing
-                    .filtered_sessions()
-                    .get(landing.selected)
-                    .map(|item| item.id.clone());
-                if let Some(id) = id {
-                    landing.pending_resume = Some(id);
-                }
+        let (resume, create, destroy, reload) = {
+            let landing = &mut self.landing_state;
+            if landing.confirm_delete && !matches!(key.code, KeyCode::Char('d') | KeyCode::Esc) {
+                landing.confirm_delete = false;
             }
-            KeyCode::Char('n') if bare && !typing => {
-                landing.pending_new_session = true;
+            let len = landing.filtered_sessions().len();
+            let typing = !landing.filter.is_empty();
+            if super::overlay::list_nav_key(
+                key,
+                &mut landing.selected,
+                len,
+                Some(&mut landing.filter),
+                &['d', 'n'],
+            ) {
+                return;
             }
-            // d：删除选中会话——第一击进入确认态，第二击才真删（tick 异步
-            // destroy 后从列表移除）。会话删除不可恢复，必须两段
-            KeyCode::Char('d') if bare && !typing => {
-                if landing.confirm_delete {
-                    let id = landing
+            let mut resume = None;
+            let mut create = false;
+            let mut destroy = None;
+            let mut reload = false;
+            match key.code {
+                KeyCode::Enter => {
+                    resume = landing
                         .filtered_sessions()
                         .get(landing.selected)
                         .map(|item| item.id.clone());
-                    if let Some(id) = id {
-                        landing.pending_destroy = Some(id);
-                    }
-                    landing.confirm_delete = false;
-                } else {
-                    landing.confirm_delete = true;
-                    self.needs_redraw = true;
                 }
+                KeyCode::Char('n') if bare && !typing => create = true,
+                KeyCode::Char('d') if bare && !typing => {
+                    if landing.confirm_delete {
+                        destroy = landing
+                            .filtered_sessions()
+                            .get(landing.selected)
+                            .map(|item| item.id.clone());
+                        landing.confirm_delete = false;
+                    } else {
+                        landing.confirm_delete = true;
+                    }
+                }
+                KeyCode::Tab => {
+                    landing.scope = match landing.scope {
+                        crate::app::LandingScope::Project => crate::app::LandingScope::All,
+                        crate::app::LandingScope::All => crate::app::LandingScope::Project,
+                    };
+                    reload = true;
+                }
+                _ => {}
             }
-            // 启动页没有可返回的上一屏；Esc 不关闭独立页面。
-            // Tab：本项目 ↔ 全部（对齐 Codex 的 Cwd/All 过滤切换）
-            KeyCode::Tab => {
-                landing.scope = match landing.scope {
-                    crate::app::LandingScope::Project => crate::app::LandingScope::All,
-                    crate::app::LandingScope::All => crate::app::LandingScope::Project,
-                };
-                landing.pending_reload = true;
-            }
-            _ => {}
+            (resume, create, destroy, reload)
+        };
+        if let Some(session_id) = resume {
+            self.request_resume_session(session_id);
         }
+        if create {
+            self.request_new_session();
+        }
+        if let Some(session_id) = destroy {
+            self.request_destroy_session(session_id);
+        }
+        if reload {
+            self.request_reload_sessions();
+        }
+        self.needs_redraw = true;
     }
 
-    /// Model 浮层：导航 + 切换（选中项走既有 pending_model 管线）。
+    /// Model 浮层：导航 + 切换（选中项立即提交会话模型命令）。
     /// 无过滤词（模型列表不接受过滤输入），导航走公共实现
     fn handle_model_picker_key(&mut self, key: KeyEvent) {
         let len = self.agent.models.len();
@@ -619,7 +619,7 @@ impl App {
             KeyCode::Enter => {
                 let picked = self.agent.models.get(self.picker.selected).cloned();
                 if let Some(model) = picked {
-                    self.agent.pending_model = Some(model);
+                    self.request_session_model(model);
                     self.picker.close();
                 }
             }
@@ -646,7 +646,7 @@ impl App {
         }
         match key.code {
             KeyCode::Char('y') | KeyCode::Enter => {
-                self.agent.pending_approval = Some(ApprovalDecision::AllowOnce)
+                self.request_permission(ApprovalDecision::AllowOnce);
             }
             KeyCode::Char('a') => {
                 let dec = self
@@ -656,7 +656,7 @@ impl App {
                     .and_then(|c| c.suggested_rule())
                     .map(|rule| ApprovalDecision::AllowAlways { rule })
                     .unwrap_or(ApprovalDecision::AllowOnce);
-                self.agent.pending_approval = Some(dec);
+                self.request_permission(dec);
             }
             // d：拒绝并始终（同一建议规则值，方向为 deny）
             KeyCode::Char('d') => {
@@ -667,10 +667,10 @@ impl App {
                     .and_then(|c| c.suggested_rule())
                     .map(|rule| ApprovalDecision::DenyAlways { rule })
                     .unwrap_or(ApprovalDecision::Deny);
-                self.agent.pending_approval = Some(dec);
+                self.request_permission(dec);
             }
             KeyCode::Char('n') | KeyCode::Esc => {
-                self.agent.pending_approval = Some(ApprovalDecision::Deny)
+                self.request_permission(ApprovalDecision::Deny);
             }
             _ => {}
         }
@@ -811,6 +811,7 @@ impl App {
             q.submitted = Some(answer);
         }
         self.agent.pending_question = Some(q);
+        self.request_question_answer();
     }
 
     fn handle_ctrl_c(&mut self) {
@@ -835,14 +836,13 @@ impl App {
         if matches!(self.modal(), Some(Modal::Approval | Modal::Question)) {
             self.agent.pending_permission_ctx = None;
             self.agent.pending_question = None;
-            self.agent.pending_approval = None;
             self.begin_cancel();
             return;
         }
         // 观察视图：看得见谁就停谁——Ctrl+C 与 Ctrl+X 同效，停当前观察的
         // 子 agent / 任务；主 agent 不受影响（回主视图再按才是停它）
         if self.units.observe != crate::app::ObserveTarget::Main {
-            self.units.request_stop();
+            self.request_stop();
             return;
         }
         match self.phase {
@@ -866,7 +866,7 @@ impl App {
             return;
         }
         if !self.agent.queued_inputs.is_empty() {
-            self.agent.pending_dequeue_all = true;
+            self.request_dequeue_all();
             return;
         }
         if !self.input.text.is_empty() {
@@ -911,17 +911,7 @@ impl App {
     /// 取消本轮：中止服务端 loop、落定流式缓冲、写入取消回执、进入取消等待态。
     /// 三个取消入口（审批中 / 提问中 / 运行中）共用——此前是三份逐字复制
     fn begin_cancel(&mut self) {
-        let client = self.agent.client.clone();
-        let sid = self.agent.session_id.clone();
-        tokio::spawn(async move {
-            let _ = client.abort_session(&sid).await;
-        });
-        self.main.chat.finalize_streaming();
-        self.main.chat.push_entry(ChatEntry::SystemInfo {
-            text: "（已取消）".into(),
-        });
-        self.phase = AppPhase::Cancelling;
-        self.agent.cancel_started = Some(Instant::now());
+        self.request_abort();
     }
 
     fn submit_input(&mut self) {
@@ -968,13 +958,15 @@ impl App {
             self.main.chat.streaming_thinking.clear();
             self.main.scroll.auto_follow = true;
         }
-        self.agent.pending_outgoing = Some(outgoing);
+        self.request_outgoing(outgoing);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::ChatEntry;
+    use crate::app::async_ops::BackendCommand;
     use crate::test_support::test_app;
 
     /// 忙时提交的消息**不进对话流**（只排队，由排队区显示）——回归：此前提交即推
@@ -994,9 +986,13 @@ mod tests {
                 .any(|e| matches!(e, ChatEntry::UserMessage { .. })),
             "忙时提交不应推进对话流"
         );
-        let out = app.agent.pending_outgoing.as_ref().expect("应置位待发送");
-        assert!(out.agent.is_none(), "目标是主 agent");
-        assert_eq!(out.text, "排队消息", "应交给服务端排队");
+        let command = app.drain_backend_commands().pop().expect("应提交后台命令");
+        match command.command {
+            BackendCommand::Chat { text, .. } => {
+                assert_eq!(text, "排队消息", "应交给服务端排队");
+            }
+            _ => panic!("主输入应提交 Chat 命令"),
+        }
     }
 
     /// 提交只进入等待态；用户消息等待 InputClaimed 事件，避免本地回显后
@@ -1019,7 +1015,7 @@ mod tests {
         assert_eq!(app.phase, AppPhase::Thinking, "提交后进入等待态");
     }
 
-    /// 观察子 agent 时，输入栏跟随视图：回车发给该子 agent（pending_outgoing 带子 agent 目标），
+    /// 观察子 agent 时，输入栏跟随视图：回车提交带子 agent 目标的命令，
     /// **不进**主对话流
     #[tokio::test]
     async fn submit_while_observing_sub_routes_to_that_agent() {
@@ -1028,9 +1024,14 @@ mod tests {
         app.input.text = "给子 agent 的指令".into();
         app.input.cursor = app.input.text.len();
         app.submit_input();
-        let out = app.agent.pending_outgoing.as_ref().expect("应置位待发送");
-        assert_eq!(out.agent.as_deref(), Some("s1"), "目标是该子 agent");
-        assert_eq!(out.text, "给子 agent 的指令");
+        let command = app.drain_backend_commands().pop().expect("应提交后台命令");
+        match command.command {
+            BackendCommand::SubAgentChat { agent_id, text, .. } => {
+                assert_eq!(agent_id, "s1", "目标是该子 agent");
+                assert_eq!(text, "给子 agent 的指令");
+            }
+            _ => panic!("观察子 agent 时应提交 SubAgentChat 命令"),
+        }
         assert!(
             !app.main
                 .chat
@@ -1375,7 +1376,16 @@ mod tests {
             .queued_inputs
             .push(("q1".into(), "排队消息".into()));
         app.handle_key(key(KeyCode::Esc));
-        assert!(app.agent.pending_dequeue_all, "有排队时 Esc 应取回");
+        assert!(app.agent.queued_inputs.is_empty(), "取回后排队区先清空");
+        assert!(
+            matches!(
+                app.drain_backend_commands()
+                    .pop()
+                    .map(|command| command.command),
+                Some(BackendCommand::Dequeue { .. })
+            ),
+            "有排队时 Esc 应提交取回命令"
+        );
 
         let mut app = test_app().await;
         app.phase = AppPhase::Idle;
@@ -1466,7 +1476,7 @@ mod tests {
         ));
         app.handle_approval_key(key(KeyCode::Enter));
         assert!(
-            app.agent.pending_approval.is_none(),
+            app.drain_backend_commands().is_empty(),
             "防误触窗口内的回车不判为「允许」"
         );
     }
@@ -1519,14 +1529,16 @@ mod tests {
         app.handle_key(key(KeyCode::Char('d')));
         assert!(app.landing_state.confirm_delete, "第一击进确认态");
         assert!(
-            app.landing_state.pending_destroy.is_none(),
+            app.drain_backend_commands().is_empty(),
             "确认前不删（不可恢复）"
         );
         app.handle_key(key(KeyCode::Char('d')));
-        assert_eq!(
-            app.landing_state.pending_destroy.as_deref(),
-            Some("s1"),
-            "第二击才真删"
+        assert!(
+            matches!(
+                app.drain_backend_commands().pop().map(|command| command.command),
+                Some(BackendCommand::DestroySession { session_id }) if session_id == "s1"
+            ),
+            "第二击才提交删除"
         );
     }
 
@@ -1538,7 +1550,7 @@ mod tests {
         app.handle_key(key(KeyCode::Char('d')));
         app.handle_key(key(KeyCode::Down)); // 其它键：取消确认
         assert!(!app.landing_state.confirm_delete);
-        assert!(app.landing_state.pending_destroy.is_none(), "取消后不删");
+        assert!(app.drain_backend_commands().is_empty(), "取消后不删");
     }
 
     /// ⌃D 不删会话也不进过滤词（终端 EOF 习惯键；此前命中的正是裸 d 的删除分支）
@@ -1548,7 +1560,7 @@ mod tests {
         session_picker_with_one_item(&mut app);
         app.handle_key(ctrl('d'));
         assert!(!app.landing_state.confirm_delete, "不进确认态");
-        assert!(app.landing_state.pending_destroy.is_none(), "不删");
+        assert!(app.drain_backend_commands().is_empty(), "不删");
         assert!(app.landing_state.filter.is_empty(), "也不进过滤词");
     }
 
