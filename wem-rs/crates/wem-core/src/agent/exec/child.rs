@@ -8,7 +8,7 @@
 //! 3. master 提前 drop 关闭 ConPTY，生命周期脆弱
 
 #[cfg(not(target_os = "windows"))]
-use portable_pty::{Child as PtyChild};
+use portable_pty::Child as PtyChild;
 
 /// 统一子进程句柄
 pub(crate) enum ProcChild {

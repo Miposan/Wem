@@ -50,10 +50,18 @@ impl PermissionConfig {
     pub fn to_rules(&self, source: RuleSource) -> Vec<LoadedRule> {
         let mut out = Vec::new();
         for s in &self.deny {
-            out.push(LoadedRule { value: parse_rule(s), behavior: Behavior::Deny, source });
+            out.push(LoadedRule {
+                value: parse_rule(s),
+                behavior: Behavior::Deny,
+                source,
+            });
         }
         for s in &self.ask {
-            out.push(LoadedRule { value: parse_rule(s), behavior: Behavior::Ask, source });
+            out.push(LoadedRule {
+                value: parse_rule(s),
+                behavior: Behavior::Ask,
+                source,
+            });
         }
         out
     }

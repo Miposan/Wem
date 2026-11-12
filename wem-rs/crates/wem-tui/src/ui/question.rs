@@ -25,8 +25,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::text::{fill_bg, truncate_width};
 use super::theme;
-use crate::app::input::wrap_rows;
 use crate::app::App;
+use crate::app::input::wrap_rows;
 
 /// 「其它…」项前缀「 ✎ 其它… 」的显示宽度：自由文本折行续行缩进到此列，
 /// 光标列也从这一列起算
@@ -50,7 +50,9 @@ struct Panel {
 /// 选项行主色：选中行用高对比前景（配整行 select_bg 底色），其余用正文色
 fn option_style(at_cursor: bool) -> Style {
     if at_cursor {
-        Style::default().fg(theme::select_fg()).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(theme::select_fg())
+            .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(theme::text())
     }
@@ -137,7 +139,10 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
     // 行构建全部在只读借用里完成，光标落点一并算出；出作用域后再写回
     // app.cursor_pos（输入态才给——IME 预编辑窗口锚在真实光标上）
     let (title, lines, cursor) = {
-        let full = Rect { height: full_h, ..area };
+        let full = Rect {
+            height: full_h,
+            ..area
+        };
         let Some((panel, question)) = panel_metrics(app, full) else {
             return;
         };
@@ -211,9 +216,7 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
         let start = if total <= shown || shown == 0 {
             0
         } else {
-            (cursor_line + 1)
-                .saturating_sub(shown)
-                .min(total - shown)
+            (cursor_line + 1).saturating_sub(shown).min(total - shown)
         };
 
         let selected = q.selected.get(q.current).cloned().unwrap_or_default();
@@ -225,7 +228,11 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
                 let opt = &question.options[line];
                 let at_cursor = line == q.cursor;
                 let marker = if question.multi_select {
-                    if selected.contains(&line) { "[x]" } else { "[ ]" }
+                    if selected.contains(&line) {
+                        "[x]"
+                    } else {
+                        "[ ]"
+                    }
                 } else if at_cursor {
                     "▸"
                 } else {
@@ -265,7 +272,10 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
                         Span::styled(" ✎ 其它… ".to_string(), option_style(true))
                     } else if hidden_above {
                         // 缩进末位换成省略号：占位同宽，文本仍对齐到文本列
-                        Span::styled("        …".to_string(), Style::default().fg(theme::subtle()))
+                        Span::styled(
+                            "        …".to_string(),
+                            Style::default().fg(theme::subtle()),
+                        )
                     } else {
                         Span::raw(" ".repeat(OTHER_PREFIX_W))
                     });

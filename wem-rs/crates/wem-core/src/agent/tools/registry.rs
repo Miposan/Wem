@@ -319,10 +319,6 @@ pub struct ToolRegistry {
     /// 后台任务管理器（shell_exec run_in_background）
     background: Arc<crate::agent::exec::BackgroundTaskManager>,
     file_tracker: Arc<FileReadTracker>,
-    /// web_search 配置（daemon 注入；None = 不注册 web_search，web_fetch 不受影响）
-
-    /// 知识库存储（knowledge_ops 工具用；None = 未注入）
-    store: Option<Arc<crate::knowledge::storage::SqliteStore>>,
 }
 
 impl Default for ToolRegistry {
@@ -342,13 +338,10 @@ impl ToolRegistry {
             exec: Arc::new(ExecManager::new(tasks.clone())),
             background: Arc::new(crate::agent::exec::BackgroundTaskManager::new(tasks)),
             file_tracker: Arc::new(FileReadTracker::new()),
-
-            store: None,
         };
         reg.register_filesystem_tools();
         reg.register_search_tools();
         reg.register_shell_tools();
-        reg.register_knowledge_tools();
         reg.register_in(
             ToolAppId::builtin("system"),
             Arc::new(super::current_time::CurrentTime),
@@ -370,20 +363,12 @@ impl ToolRegistry {
         }
     }
 
-    pub fn set_store(&mut self, store: Arc<crate::knowledge::storage::SqliteStore>) {
-        self.store = Some(store);
-    }
-
     /// 后台任务持久登记注入（构造期调用：Arc::get_mut 要求 background 计数为 1）
     pub fn set_background_db(&mut self, db: crate::repo::Db) {
         match Arc::get_mut(&mut self.background) {
             Some(mgr) => mgr.set_db(db),
             None => tracing::warn!("background manager 已共享，跳过登记注入"),
         }
-    }
-
-    pub fn store(&self) -> Option<Arc<crate::knowledge::storage::SqliteStore>> {
-        self.store.clone()
     }
 
     pub fn exec_manager(&self) -> Arc<ExecManager> {
@@ -422,18 +407,6 @@ impl ToolRegistry {
 
     fn register_shell_tools(&mut self) {
         self.register_shell(super::shell_ops::ShellExec);
-    }
-
-    fn register_knowledge_tools(&mut self) {
-        for tool in [
-            Arc::new(super::knowledge_ops::DocumentList) as Arc<dyn Tool>,
-            Arc::new(super::knowledge_ops::DocumentRead),
-            Arc::new(super::knowledge_ops::DocumentAppendBlock),
-            Arc::new(super::knowledge_ops::DocumentUpdateBlock),
-            Arc::new(super::knowledge_ops::DocumentDeleteBlock),
-        ] {
-            self.register_in(ToolAppId::builtin("knowledge"), tool);
-        }
     }
 
     // ─── 三个注册入口：能力面的存在性由签名保证 ─────────────────
@@ -576,17 +549,13 @@ impl ToolRegistry {
             return None;
         }
         let local = app_id.local_name();
-        let unavailable_all = (local == "knowledge" && self.store.is_none())
-            .then(|| "knowledge storage is not configured".to_string());
         let mut operations = specs
             .iter()
             .map(|spec| {
-                let unavailable_reason = unavailable_all.clone().or_else(|| {
-                    (local == "web"
-                        && spec.name == "web_search"
-                        && !self.tools.contains_key(&spec.name))
-                    .then(|| "web_search requires Tavily configuration".to_string())
-                });
+                let unavailable_reason = (local == "web"
+                    && spec.name == "web_search"
+                    && !self.tools.contains_key(&spec.name))
+                    .then(|| "web_search requires Tavily configuration".to_string());
                 ToolOperationView {
                     name: spec.name.clone(),
                     overview: spec.overview.clone(),
@@ -609,8 +578,6 @@ impl ToolRegistry {
                 .iter()
                 .find(|operation| !operation.available)
                 .and_then(|operation| operation.unavailable_reason.clone())
-        } else if local == "knowledge" {
-            unavailable_all
         } else {
             None
         };

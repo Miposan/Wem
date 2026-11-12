@@ -94,7 +94,9 @@ mod tests {
         app.agent.queued_inputs.push(("q0".into(), "one".into()));
         assert_eq!(height(&app), 2, "1 条 = 2 行");
         for i in 1..6 {
-            app.agent.queued_inputs.push((format!("q{i}"), format!("m{i}")));
+            app.agent
+                .queued_inputs
+                .push((format!("q{i}"), format!("m{i}")));
         }
         assert_eq!(height(&app), 2, "多条仍封顶 2 行");
     }

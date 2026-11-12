@@ -7,7 +7,7 @@
 //! - edit_guard — 编辑类工具共用的守卫（读过校验）与 diff 回显
 //! - mcp — 外部工具来源（MCP server 连接 → 工具注入注册表）
 //! - tool_surface — 从工具箱解析某个 Agent 在当前 Step 的可用工具
-//! - 各工具实现文件（file_ops / shell_ops / search_ops / knowledge_ops / ...）
+//! - 各工具实现文件（file_ops / shell_ops / search_ops / ...）
 //!
 //!（agent 管理工具在会话域：sessions/agent_tools.rs）
 
@@ -20,7 +20,6 @@ pub mod edit_guard;
 pub mod file_ops;
 pub mod file_tracker;
 pub mod interface;
-pub mod knowledge_ops;
 pub mod mcp;
 pub mod provider;
 pub mod registry;
@@ -35,7 +34,9 @@ pub mod web_ops;
 #[cfg(test)]
 mod test_support;
 
-pub use context::{AppViewSource, AskSink, SnapshotSink, ToolContext, ToolEnv, ToolIdent, ToolResources};
+pub use context::{
+    AppViewSource, AskSink, SnapshotSink, ToolContext, ToolEnv, ToolIdent, ToolResources,
+};
 pub use interface::{FsTool, ShellTool, Tool, parse_tool_args, schema_for};
 pub use provider::{ToolProvider, ToolProviderInfo};
 pub use registry::{ToolEntry, ToolHandler, ToolOrigin, ToolRegistry, ToolSource};

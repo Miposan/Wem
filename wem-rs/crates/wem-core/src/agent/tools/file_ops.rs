@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{FsTool, Tool, ToolContext, ToolResult, schema_for, parse_tool_args};
+use super::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 use wem_protocol::message::ContentBlock;
 
 /// file_read 缺省分页上限（不显式传 limit 时的最大行数；对齐 Claude Code 的 2000）
@@ -21,7 +21,11 @@ const MAX_LINE_CHARS: usize = 2000;
 /// 相对路径解析到 working_dir，绝对路径原样返回
 pub fn resolve_path(path: &str, working_dir: &Path) -> PathBuf {
     let p = Path::new(path);
-    if p.is_absolute() { p.to_path_buf() } else { working_dir.join(p) }
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        working_dir.join(p)
+    }
 }
 
 /// 从 args 提取 path 字段（权限检查在 execute 前，避免完整反序列化）
@@ -47,9 +51,15 @@ struct FileReadArgs {
 
 #[async_trait]
 impl Tool for FileRead {
-    fn name(&self) -> &str { "file_read" }
-    fn description(&self) -> &str { "Read file content with line numbers" }
-    fn input_schema(&self) -> serde_json::Value { schema_for::<FileReadArgs>() }
+    fn name(&self) -> &str {
+        "file_read"
+    }
+    fn description(&self) -> &str {
+        "Read file content with line numbers"
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<FileReadArgs>()
+    }
     fn prompt(&self) -> &str {
         "Read file content from disk, returned with line numbers.\n\
          **When to use**: Inspect file content before editing, or answer questions about files.\n\
@@ -74,7 +84,9 @@ impl Tool for FileRead {
         }
     }
 
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { true }
+    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
+        true
+    }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args: FileReadArgs = match parse_tool_args(args) {
@@ -89,7 +101,9 @@ impl Tool for FileRead {
         }
         let content = match tokio::fs::read_to_string(&path).await {
             Ok(c) => c,
-            Err(e) => return ToolResult::soft_error(format!("Failed to read {}: {}", path.display(), e)),
+            Err(e) => {
+                return ToolResult::soft_error(format!("Failed to read {}: {}", path.display(), e));
+            }
         };
         let lines: Vec<&str> = content.lines().collect();
         let total = lines.len();
@@ -113,7 +127,11 @@ impl Tool for FileRead {
                     .nth(MAX_LINE_CHARS)
                     .map(|(idx, _)| idx)
                     .unwrap_or(line.len());
-                format!("{}... [line truncated at {MAX_LINE_CHARS} chars]", &line[..cut]).into()
+                format!(
+                    "{}... [line truncated at {MAX_LINE_CHARS} chars]",
+                    &line[..cut]
+                )
+                .into()
             } else {
                 (*line).into()
             };
@@ -131,14 +149,15 @@ impl Tool for FileRead {
         }
         // 记录 mtime，供 apply_patch 做修改检测
         if let Ok(meta) = tokio::fs::metadata(&path).await
-            && let Ok(mtime) = meta.modified() {
-                ctx.resources.file_tracker.touch(
-                    &ctx.ident.session_id,
-                    &ctx.ident.agent_id,
-                    path.clone(),
-                    mtime,
-                );
-            }
+            && let Ok(mtime) = meta.modified()
+        {
+            ctx.resources.file_tracker.touch(
+                &ctx.ident.session_id,
+                &ctx.ident.agent_id,
+                path.clone(),
+                mtime,
+            );
+        }
         ToolResult::ok(out)
     }
 }
@@ -165,9 +184,15 @@ struct FileWriteArgs {
 
 #[async_trait]
 impl Tool for FileWrite {
-    fn name(&self) -> &str { "file_write" }
-    fn description(&self) -> &str { "Write content to a file (creates or overwrites)" }
-    fn input_schema(&self) -> serde_json::Value { schema_for::<FileWriteArgs>() }
+    fn name(&self) -> &str {
+        "file_write"
+    }
+    fn description(&self) -> &str {
+        "Write content to a file (creates or overwrites)"
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<FileWriteArgs>()
+    }
     fn prompt(&self) -> &str {
         "Write content to a file (creates or overwrites).\n\
          **When to use**: Creating new files or doing a full rewrite.\n\
@@ -205,9 +230,10 @@ impl Tool for FileWrite {
         let original = tokio::fs::read_to_string(&path).await.ok();
 
         if let Some(parent) = path.parent()
-            && let Err(e) = tokio::fs::create_dir_all(parent).await {
-                return ToolResult::soft_error(format!("Failed to create dirs: {}", e));
-            }
+            && let Err(e) = tokio::fs::create_dir_all(parent).await
+        {
+            return ToolResult::soft_error(format!("Failed to create dirs: {}", e));
+        }
         match tokio::fs::write(&path, &args.content).await {
             Ok(()) => {
                 super::edit_guard::touch_after_edit(ctx, &path).await;
@@ -254,7 +280,9 @@ const MAX_IMAGE_BYTES: u64 = 52_428_800; // 50 MB
 async fn read_image(path: &Path) -> ToolResult {
     let meta = match tokio::fs::metadata(path).await {
         Ok(m) => m,
-        Err(e) => return ToolResult::soft_error(format!("Failed to read {}: {}", path.display(), e)),
+        Err(e) => {
+            return ToolResult::soft_error(format!("Failed to read {}: {}", path.display(), e));
+        }
     };
     if meta.len() > MAX_IMAGE_BYTES {
         return ToolResult::soft_error(format!(
@@ -264,7 +292,11 @@ async fn read_image(path: &Path) -> ToolResult {
         ));
     }
     ToolResult::ok_with_images(
-        format!("(image: {}, {:.1} KB)", path.display(), meta.len() as f64 / 1024.0),
+        format!(
+            "(image: {}, {:.1} KB)",
+            path.display(),
+            meta.len() as f64 / 1024.0
+        ),
         vec![path.to_string_lossy().into_owned()],
     )
 }
@@ -282,11 +314,14 @@ mod tests {
         let target = dir.join("a.txt");
         std::fs::write(&target, "old\n").unwrap();
 
-        let ctx = super::super::test_support::test_ctx(&dir, None);
+        let ctx = super::super::test_support::test_ctx(&dir);
 
         // 未读过：拒绝，提示先读
         let r = FileWrite
-            .execute(serde_json::json!({"path": "a.txt", "content": "new\n"}), &ctx)
+            .execute(
+                serde_json::json!({"path": "a.txt", "content": "new\n"}),
+                &ctx,
+            )
             .await;
         assert!(r.is_error(), "未读过应拒绝");
         assert!(r.content.contains("has not been read"), "{}", r.content);
@@ -297,7 +332,10 @@ mod tests {
             .file_tracker
             .touch("test", "main", target.clone(), mtime);
         let r = FileWrite
-            .execute(serde_json::json!({"path": "a.txt", "content": "new\n"}), &ctx)
+            .execute(
+                serde_json::json!({"path": "a.txt", "content": "new\n"}),
+                &ctx,
+            )
             .await;
         assert!(!r.is_error(), "读过应放行: {}", r.content);
         assert!(r.content.contains("+1 −1"), "回带 diff: {}", r.content);

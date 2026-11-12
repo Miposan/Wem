@@ -127,7 +127,7 @@ impl AnthropicClient {
             .json(body)
             .send()
             .await
-            .map_err(|e| ProviderError::Network(e.to_string()))
+            .map_err(super::network_error)
     }
 
     /// 发送消息请求并读取完整响应体（非流式用）。非 2xx 报错；
@@ -148,9 +148,7 @@ impl AnthropicClient {
                 body_text,
             ));
         }
-        resp.text()
-            .await
-            .map_err(|e| ProviderError::Network(e.to_string()))
+        resp.text().await.map_err(super::network_error)
     }
 
     /// 将内部 Message 列表转换为 Anthropic API 要求的 JSON 格式
@@ -467,7 +465,7 @@ impl Provider for AnthropicClient {
                     Ok(mut p) => p.parse_event(&event.data),
                     Err(_) => vec![Err(ProviderError::StreamParse("parser poisoned".into()))],
                 },
-                Err(e) => vec![Err(ProviderError::Network(e.to_string()))],
+                Err(e) => vec![Err(super::network_error(e))],
             };
             futures::stream::iter(events)
         });

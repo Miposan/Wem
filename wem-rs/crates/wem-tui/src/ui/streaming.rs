@@ -49,10 +49,7 @@ pub fn thinking_lines(text: &str, width: usize, open: bool) -> Vec<Line<'static>
     if open {
         lines.push(Line::from(vec![
             Span::styled("∴ ", Style::default().fg(theme::subtle())),
-            Span::styled(
-                format!("Thinking…（{} 行 ▾）", text.lines().count()),
-                style,
-            ),
+            Span::styled(format!("Thinking…（{} 行 ▾）", text.lines().count()), style),
         ]));
         for line in text.lines() {
             lines.push(Line::from(Span::styled(format!("  {}", line), style)));
@@ -180,7 +177,9 @@ fn render_open_fence(
     if fresh {
         state.fence = Some(FenceRender {
             lang,
-            hl: Some(markdown::IncrementalHighlighter::new(&fence_lang(open_line))),
+            hl: Some(markdown::IncrementalHighlighter::new(&fence_lang(
+                open_line,
+            ))),
             body: Vec::new(),
             consumed: 0,
             content_w: 4,
@@ -227,7 +226,10 @@ fn render_open_fence(
     }
     lines.push(markdown::code_bottom_line(content_w));
 
-    apply_gutter(&mut lines, state.committed_visual.is_empty() && out.is_empty());
+    apply_gutter(
+        &mut lines,
+        state.committed_visual.is_empty() && out.is_empty(),
+    );
     out.extend(lines);
 }
 
@@ -257,7 +259,10 @@ fn last_open_fence(src: &str) -> Option<usize> {
 fn fence_lang(open_line: &str) -> String {
     let t = open_line.trim_start();
     let rest = t.trim_start_matches(['`', '~']);
-    rest.split([' ', '\t', ',']).next().unwrap_or("").to_string()
+    rest.split([' ', '\t', ','])
+        .next()
+        .unwrap_or("")
+        .to_string()
 }
 
 #[cfg(test)]
@@ -276,7 +281,10 @@ mod tests {
         let mut text = String::from("```rust\nfn main() {\n");
         let first = update_body(&mut state, &text, 80);
         // 顶框 + 1 正文行 + 底框 + 光标
-        assert!(first.iter().any(|l| l.to_string().contains("rust")), "应显示语言");
+        assert!(
+            first.iter().any(|l| l.to_string().contains("rust")),
+            "应显示语言"
+        );
         assert!(first.iter().any(|l| l.to_string().contains("fn main")));
         assert_eq!(state.fence.as_ref().unwrap().body.len(), 1);
 
@@ -285,15 +293,24 @@ mod tests {
         let _ = update_body(&mut state, &text, 80);
         assert_eq!(state.fence.as_ref().unwrap().body.len(), 2);
         // 已消费字节数 = 尾部到最后一个换行
-        assert_eq!(state.fence.as_ref().unwrap().consumed, text.find('\n').map(|_| {
-            // body_src 长度即 text 去掉开启行
-            text.len() - text.find('\n').unwrap() - 1
-        }).unwrap());
+        assert_eq!(
+            state.fence.as_ref().unwrap().consumed,
+            text.find('\n')
+                .map(|_| {
+                    // body_src 长度即 text 去掉开启行
+                    text.len() - text.find('\n').unwrap() - 1
+                })
+                .unwrap()
+        );
 
         // 追加快捷（无换行的未完行）不推进高亮状态、不改 body 行数
         text.push_str("    let y = 2;");
         let out = update_body(&mut state, &text, 80);
-        assert_eq!(state.fence.as_ref().unwrap().body.len(), 2, "未完行不进高亮器");
+        assert_eq!(
+            state.fence.as_ref().unwrap().body.len(),
+            2,
+            "未完行不进高亮器"
+        );
         assert!(out.iter().any(|l| l.to_string().contains("let y = 2")));
     }
 

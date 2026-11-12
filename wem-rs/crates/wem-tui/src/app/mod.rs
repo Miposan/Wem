@@ -77,6 +77,8 @@ pub struct App {
     pub main: ChatView,
     pub agent: AgentComm,
     pub picker: OverlayState,
+    /// 独立启动页。true 时不渲染聊天托盘，也不把会话列表当浮层处理。
+    pub landing: bool,
     /// 执行单元条与观察视图状态（roster + 实时缓冲 + 观察目标）
     pub units: UnitsState,
     pub config_form: config_form::ConfigFormState,
@@ -286,7 +288,6 @@ impl App {
         if start_in_session_picker {
             picker.resume_items = all;
             picker.scope = OverlayScope::Project;
-            picker.open(OverlayKind::Session);
         }
 
         Self {
@@ -297,6 +298,7 @@ impl App {
             },
             agent: AgentComm::new(client, models, session_id),
             picker,
+            landing: start_in_session_picker,
             pending_clear_session: false,
             units: UnitsState::new(),
             config_form: config_form::ConfigFormState::new(),

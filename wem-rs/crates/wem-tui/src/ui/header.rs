@@ -1,7 +1,6 @@
 //! Header 状态栏（1 行）—— 对标 Claude Code / CodeWhale HeaderWidget
 //!
-//! 职责：你在哪 + 用什么 — 品牌 + 项目名 + 环境（model / context% / git）。
-//! 动态状态（status / tokens / hints）在 footer，不在此重复。
+//! 职责：你在哪 + 用什么 — 品牌 + 连接状态 + 环境（model / context%）。
 
 use ratatui::{
     Frame,
@@ -47,12 +46,11 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         ));
     }
 
-    // 右侧环境芯片：model / context% / git，按**显示顺序**建表
+    // 右侧环境芯片：model / context%，按**显示顺序**建表
     // 每项带优先级（数值小 = 重要）：宽度不够时从最不重要的开始丢，而不是
     // 整组不画——此前 60 列上一个长分支名就能把 model 和红色 ctx 预警一起
     // 吞掉，屏幕上只剩项目名
-    //   0 = ctx 预警（≥80%，越界风险最该看见）、1 = model、
-    //   2 = 普通 ctx%、3 = 分支、4 = 改动数
+    //   0 = ctx 预警（≥80%，越界风险最该看见）、1 = model、2 = 普通 ctx%
     let mut chips: Vec<(u8, String, Style)> = Vec::new();
     if app.env.context_max > 0 {
         let pct = (app.env.context_used * 100)
@@ -72,17 +70,6 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         app.env.model.clone(),
         Style::default().fg(theme::accent()),
     ));
-    if let Some(branch) = app.env.git_branch.clone() {
-        if app.env.git_dirty > 0 {
-            chips.push((
-                4,
-                format!("●{}", app.env.git_dirty),
-                Style::default().fg(theme::warning()),
-            ));
-        }
-        chips.push((3, branch, Style::default().fg(theme::text())));
-    }
-
     // 取舍：先丢优先级最低的，至少留一项
     let left_w: usize = spans.iter().map(|s| s.width()).sum();
     let budget = w.saturating_sub(left_w + 1); // 至少 1 空格间隔

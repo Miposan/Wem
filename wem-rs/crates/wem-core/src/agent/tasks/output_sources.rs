@@ -25,12 +25,21 @@ impl FileOutput {
 #[async_trait]
 impl TaskOutputSource for FileOutput {
     async fn read(&self, offset: Option<usize>) -> String {
-        let Ok(content) = tokio::fs::read_to_string(&self.path).await else {
-            return "(输出文件不可读)".to_string();
+        // 字节读 + lossy：运行中的文件尾部可能正好切在多字节字符中间，
+        // read_to_string 会整段报错。文件不存在 = 前台等待期（按约定不落盘）
+        // 或任务尚无产出——如实说明，不说「不可读」
+        let Ok(bytes) = tokio::fs::read(&self.path).await else {
+            return "(暂无落盘输出：任务可能仍在前台等待期，或还没有产出)".to_string();
         };
-        match offset {
-            None => content,
-            Some(skip) => content.chars().skip(skip).collect(),
+        let content = match offset {
+            None => String::from_utf8_lossy(&bytes).into_owned(),
+            // offset 按字符数跳（与通知里「skip N chars」的语义一致）
+            Some(skip) => String::from_utf8_lossy(&bytes).chars().skip(skip).collect(),
+        };
+        if content.is_empty() {
+            "(尚无输出)".to_string()
+        } else {
+            content
         }
     }
 }
@@ -200,5 +209,31 @@ impl TaskStop for SubAgentStop {
             return false;
         };
         session.cancel_sub_agent(&self.agent_id).await.is_ok()
+    }
+}
+
+// ─── 单元测试 ──────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 文件不存在（前台等待期 / 尚无产出）：如实说明，不说「不可读」
+    #[tokio::test]
+    async fn missing_file_reports_no_output_yet() {
+        let path = std::env::temp_dir().join(format!("nope-{}.txt", uuid::Uuid::new_v4()));
+        let src = FileOutput::new(path);
+        let text = src.read(None).await;
+        assert!(text.contains("暂无"), "应说明暂无输出而非不可读: {text}");
+    }
+
+    /// offset 按字符续读：中文按字符数跳，不按字节切
+    #[tokio::test]
+    async fn offset_skips_chars_not_bytes() {
+        let path = std::env::temp_dir().join(format!("sink-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "你好世界").unwrap();
+        let src = FileOutput::new(path.clone());
+        assert_eq!(src.read(Some(2)).await, "世界");
+        let _ = std::fs::remove_file(&path);
     }
 }

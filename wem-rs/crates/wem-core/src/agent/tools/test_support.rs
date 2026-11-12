@@ -8,13 +8,11 @@ use std::sync::Arc;
 use super::{ToolContext, ToolEnv, ToolIdent, ToolResources};
 use crate::agent::exec::ExecManager;
 use crate::agent::tools::file_tracker::FileReadTracker;
-use crate::knowledge::storage::SqliteStore;
 
 /// 构造最小 ToolContext：独立的任务登记表与文件追踪器；
 /// progress 通道丢弃接收端（工具向无人听的通道 emit 是安全空操作）
 pub(super) fn test_ctx(
     working_dir: &std::path::Path,
-    store: Option<Arc<SqliteStore>>,
 ) -> ToolContext {
     let (progress, _) = tokio::sync::broadcast::channel(1);
     let task_reg = Arc::new(crate::agent::tasks::TaskRegistry::new());
@@ -39,7 +37,6 @@ pub(super) fn test_ctx(
             )),
             tasks: task_reg,
             file_tracker: Arc::new(FileReadTracker::new()),
-            store,
             // 默认按「未回答」返回；需要断言回答的测试自行替换（见 ask_ops 测试）
             ask: Arc::new(NoAnswer),
             // 默认不落快照（测试不触碰真实数据目录）

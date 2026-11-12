@@ -50,7 +50,10 @@ impl ExecManager {
         {
             let procs = self.processes.lock().unwrap_or_else(|e| e.into_inner()); // 锁毒化不放大：恢复数据继续
             if procs.len() >= self.max {
-                return Err(format!("并发进程已达上限 {}（可先终止部分进程再重试）", self.max));
+                return Err(format!(
+                    "并发进程已达上限 {}（可先终止部分进程再重试）",
+                    self.max
+                ));
             }
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -59,24 +62,31 @@ impl ExecManager {
         // 出生通道：登记 id = pid 字符串（task_output/task_terminate 的
         // 句柄即 pid，不用翻译）；输出源 = 内存缓冲快照
         let exec_mgr = Arc::clone(self);
-        let guard = self.registry.clone().spawn_with_id(session_id, &id.to_string(), TaskSpawn {
-            agent_id: agent_id.to_string(),
-            kind: TaskKind::process(),
-            name: String::new(),
-            summary: command.to_string(),
-            progress: None,
-            state_ref: None,
-            output: Some(std::sync::Arc::new(move |_task_id: &str| {
-                std::sync::Arc::new(crate::agent::tasks::output_sources::ProcessOutput::new(
-                    exec_mgr.clone(), id,
-                ))
-            })),
-            stop: Some(std::sync::Arc::new(
-                crate::agent::tasks::output_sources::ProcessStop::new(
-                    Arc::clone(self), session_id.to_string(), id,
-                ),
-            )),
-        });
+        let guard = self.registry.clone().spawn_with_id(
+            session_id,
+            &id.to_string(),
+            TaskSpawn {
+                agent_id: agent_id.to_string(),
+                kind: TaskKind::process(),
+                name: String::new(),
+                summary: command.to_string(),
+                progress: None,
+                state_ref: None,
+                output: Some(std::sync::Arc::new(move |_task_id: &str| {
+                    std::sync::Arc::new(crate::agent::tasks::output_sources::ProcessOutput::new(
+                        exec_mgr.clone(),
+                        id,
+                    ))
+                })),
+                stop: Some(std::sync::Arc::new(
+                    crate::agent::tasks::output_sources::ProcessStop::new(
+                        Arc::clone(self),
+                        session_id.to_string(),
+                        id,
+                    ),
+                )),
+            },
+        );
         // 退出 watcher：自然退出报 finish。用户先 remove 的话 Cancelled 已
         // 落定，这里的 Done 被 CAS 拒绝、不发幽灵通知——防护在登记表数据层
         let proc = Arc::clone(&process);
@@ -92,7 +102,8 @@ impl ExecManager {
                 format!(
                     "Process {pid} finished (exit {}): {command}
 Use task_output to read its final output.",
-                    exit.map(|c| c.to_string()).unwrap_or_else(|| "unknown".into()),
+                    exit.map(|c| c.to_string())
+                        .unwrap_or_else(|| "unknown".into()),
                 ),
             );
         });
@@ -110,7 +121,8 @@ Use task_output to read its final output.",
     pub fn remove(&self, session_id: &str, id: u64) -> bool {
         if let Some(p) = self.processes.lock().unwrap().remove(&id) {
             p.terminate();
-            self.registry.settle(session_id, &id.to_string(), TaskStatus::Cancelled);
+            self.registry
+                .settle(session_id, &id.to_string(), TaskStatus::Cancelled);
             true
         } else {
             false
@@ -154,7 +166,10 @@ mod tests {
         assert!(out.running, "短 yield 时命令应还在跑");
 
         let out2 = proc.yield_output(Duration::from_secs(10)).await;
-        assert!(out2.exit_code.is_some(), "命令结束后应有退出码, got: {out2:?}");
+        assert!(
+            out2.exit_code.is_some(),
+            "命令结束后应有退出码, got: {out2:?}"
+        );
         assert!(!out2.running);
 
         let out3 = proc.yield_output(Duration::from_millis(50)).await;
@@ -172,7 +187,11 @@ mod tests {
         let proc = manager.get(pid).unwrap();
 
         let out = proc.write_stdin("hello\n").await.expect("写入 stdin");
-        assert!(out.output.contains("hello"), "cat 应 echo 输入, got: {:?}", out.output);
+        assert!(
+            out.output.contains("hello"),
+            "cat 应 echo 输入, got: {:?}",
+            out.output
+        );
 
         proc.terminate();
         assert!(proc.has_exited());

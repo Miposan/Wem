@@ -35,7 +35,10 @@ fn content_dir(data_root: &Path) -> PathBuf {
 fn content_path(data_root: &Path, doc_id: &str) -> PathBuf {
     // 防 path traversal：doc_id 只允许 [a-zA-Z0-9-]（UUID 格式或 "index"）
     debug_assert!(
-        !doc_id.is_empty() && doc_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+        !doc_id.is_empty()
+            && doc_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-'),
         "invalid doc_id for content_path: {doc_id}"
     );
     content_dir(data_root).join(format!("{doc_id}.loro"))
@@ -56,7 +59,8 @@ fn read_snapshot(path: &Path, doc: &LoroDoc) -> Result<bool, StoreError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(StoreError::Db(e.to_string())),
     };
-    doc.import(&bytes).map_err(|e| StoreError::Loro(format!("{e:?}")))?;
+    doc.import(&bytes)
+        .map_err(|e| StoreError::Loro(format!("{e:?}")))?;
     Ok(true)
 }
 

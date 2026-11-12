@@ -159,7 +159,7 @@ mod tests {
 
     #[tokio::test]
     async fn app_control_lists_and_gets_installed_apps() {
-        let ctx = super::super::test_support::test_ctx(std::path::Path::new("."), None);
+        let ctx = super::super::test_support::test_ctx(std::path::Path::new("."));
         let list = AppList.execute(serde_json::json!({}), &ctx).await;
         assert!(!list.is_error(), "{}", list.content);
         assert!(
@@ -183,7 +183,7 @@ mod tests {
 
     #[tokio::test]
     async fn app_get_rejects_unknown_app() {
-        let ctx = super::super::test_support::test_ctx(std::path::Path::new("."), None);
+        let ctx = super::super::test_support::test_ctx(std::path::Path::new("."));
         let got = AppGet
             .execute(serde_json::json!({"app_id": "builtin:nope"}), &ctx)
             .await;

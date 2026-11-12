@@ -6,7 +6,7 @@
 //!
 //! 领域实体（Document / Block / BlockType）定义在 wem-protocol::knowledge
 //! （客户端↔服务端共享），使用方直接从那里 import。
-//! agent 通过 doc_* 工具读写知识库（见 agent/tools/knowledge_ops.rs）。
+//! 读写方：daemon 的 ws knowledge RPC（前端编辑器直连，不经 agent 工具）。
 
 pub mod storage;
 

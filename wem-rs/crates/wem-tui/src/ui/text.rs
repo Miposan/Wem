@@ -228,17 +228,6 @@ pub(crate) fn spinner_char(frame: u32) -> &'static str {
     SPINNER_FRAMES[frame as usize % SPINNER_FRAMES.len()]
 }
 
-/// token 数的紧凑格式（footer 用量显示）
-pub(crate) fn fmt_tokens(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{:.1}k", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
-    }
-}
-
 // Tests
 
 #[cfg(test)]

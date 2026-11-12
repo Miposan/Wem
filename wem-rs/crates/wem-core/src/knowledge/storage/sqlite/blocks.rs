@@ -1,4 +1,4 @@
-﻿//! BlockStore 实现 —— 块 CRUD + 定位创建 + 整文档替换
+//! BlockStore 实现 —— 块 CRUD + 定位创建 + 整文档替换
 
 use rusqlite::params;
 
@@ -63,14 +63,23 @@ impl super::SqliteStore {
     ) -> Result<Block, StoreError> {
         // 校验定位目标存在（不存在则整单失败，不留半成品）
         if let Some(sib) = after.or(before)
-            && self.get_block(&block.doc_id, sib)?.is_none() {
-                return Err(StoreError::BlockNotFound(sib.to_string()));
-            }
+            && self.get_block(&block.doc_id, sib)?.is_none()
+        {
+            return Err(StoreError::BlockNotFound(sib.to_string()));
+        }
         self.create_block(block)?;
         if let Some(sibling) = after {
-            self.move_block(&block.doc_id, &block.block_id, MoveTarget::After(sibling.to_string()))?;
+            self.move_block(
+                &block.doc_id,
+                &block.block_id,
+                MoveTarget::After(sibling.to_string()),
+            )?;
         } else if let Some(sibling) = before {
-            self.move_block(&block.doc_id, &block.block_id, MoveTarget::Before(sibling.to_string()))?;
+            self.move_block(
+                &block.doc_id,
+                &block.block_id,
+                MoveTarget::Before(sibling.to_string()),
+            )?;
         }
         // 回读获取定位后的真实 sort（调用方按 sort 渲染顺序）
         self.get_block(&block.doc_id, &block.block_id)?
@@ -95,13 +104,19 @@ impl BlockStore for super::SqliteStore {
         if Self::is_indexable(&block.block_type) {
             conn.execute(
                 "INSERT INTO knowledge_blocks_fts (block_id, doc_id, content) VALUES (?1, ?2, ?3)",
-                params![block.block_id, block.doc_id, block.content.as_deref().unwrap_or("")],
+                params![
+                    block.block_id,
+                    block.doc_id,
+                    block.content.as_deref().unwrap_or("")
+                ],
             )
             .map_err(|e| StoreError::Db(format!("FTS insert: {e}")))?;
         }
         // 重建派生索引（标题/缩进可能变化）
         rebuild_tree_index(&conn, &block.doc_id)?;
-        self.emit(StoreEvent::BlockCreated { block: block.clone() });
+        self.emit(StoreEvent::BlockCreated {
+            block: block.clone(),
+        });
         Ok(())
     }
 
@@ -113,7 +128,9 @@ impl BlockStore for super::SqliteStore {
         let mut rows = stmt
             .query_map(params![doc_id, block_id], row_to_block)
             .map_err(|e| StoreError::Db(e.to_string()))?;
-        rows.next().transpose().map_err(|e| StoreError::Db(e.to_string()))
+        rows.next()
+            .transpose()
+            .map_err(|e| StoreError::Db(e.to_string()))
     }
 
     fn update_block(
@@ -148,11 +165,19 @@ impl BlockStore for super::SqliteStore {
         }
         // type/content/properties 变化都可能影响树结构（标题区间/列表嵌套/hpath）→ 重建
         rebuild_tree_index(&conn, doc_id)?;
-        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
+        self.emit(StoreEvent::BlockUpdated {
+            doc_id: doc_id.to_string(),
+            block_id: block_id.to_string(),
+        });
         Ok(())
     }
 
-    fn update_block_content(&self, doc_id: &str, block_id: &str, content: &str) -> Result<(), StoreError> {
+    fn update_block_content(
+        &self,
+        doc_id: &str,
+        block_id: &str,
+        content: &str,
+    ) -> Result<(), StoreError> {
         let conn = self.conn();
         let now = now_epoch_millis();
         conn.execute(
@@ -162,11 +187,19 @@ impl BlockStore for super::SqliteStore {
         self.refresh_fts_row(&conn, doc_id, block_id, content)?;
         // 内容变化 → hpath 可能变 → 重建派生索引
         rebuild_tree_index(&conn, doc_id)?;
-        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
+        self.emit(StoreEvent::BlockUpdated {
+            doc_id: doc_id.to_string(),
+            block_id: block_id.to_string(),
+        });
         Ok(())
     }
 
-    fn move_block(&self, doc_id: &str, block_id: &str, target: MoveTarget) -> Result<(), StoreError> {
+    fn move_block(
+        &self,
+        doc_id: &str,
+        block_id: &str,
+        target: MoveTarget,
+    ) -> Result<(), StoreError> {
         let conn = self.conn();
         let now = now_epoch_millis();
         // 平铺语义：只重排线性 sort（before/after 中点法）
@@ -180,11 +213,19 @@ impl BlockStore for super::SqliteStore {
             params![doc_id, block_id, new_sort, now],
         ).map_err(|e| StoreError::Db(e.to_string()))?;
         rebuild_tree_index(&conn, doc_id)?;
-        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
+        self.emit(StoreEvent::BlockUpdated {
+            doc_id: doc_id.to_string(),
+            block_id: block_id.to_string(),
+        });
         Ok(())
     }
 
-    fn set_block_indent(&self, doc_id: &str, block_id: &str, indent: u32) -> Result<(), StoreError> {
+    fn set_block_indent(
+        &self,
+        doc_id: &str,
+        block_id: &str,
+        indent: u32,
+    ) -> Result<(), StoreError> {
         let conn = self.conn();
         let now = now_epoch_millis();
         conn.execute(
@@ -194,7 +235,10 @@ impl BlockStore for super::SqliteStore {
         .map_err(|e| StoreError::Db(e.to_string()))?;
         // 缩进变化 → 列表树结构变化 → 重建派生索引
         rebuild_tree_index(&conn, doc_id)?;
-        self.emit(StoreEvent::BlockUpdated { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
+        self.emit(StoreEvent::BlockUpdated {
+            doc_id: doc_id.to_string(),
+            block_id: block_id.to_string(),
+        });
         Ok(())
     }
 
@@ -204,13 +248,18 @@ impl BlockStore for super::SqliteStore {
         conn.execute(
             "DELETE FROM knowledge_blocks WHERE doc_id = ?1 AND block_id = ?2",
             params![doc_id, block_id],
-        ).map_err(|e| StoreError::Db(e.to_string()))?;
+        )
+        .map_err(|e| StoreError::Db(e.to_string()))?;
         conn.execute(
             "DELETE FROM knowledge_blocks_fts WHERE block_id = ?1",
             params![block_id],
-        ).map_err(|e| StoreError::Db(e.to_string()))?;
+        )
+        .map_err(|e| StoreError::Db(e.to_string()))?;
         rebuild_tree_index(&conn, doc_id)?;
-        self.emit(StoreEvent::BlockDeleted { doc_id: doc_id.to_string(), block_id: block_id.to_string() });
+        self.emit(StoreEvent::BlockDeleted {
+            doc_id: doc_id.to_string(),
+            block_id: block_id.to_string(),
+        });
         Ok(())
     }
 

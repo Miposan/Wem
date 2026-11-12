@@ -1,8 +1,6 @@
-//! 居中浮层 — 会话恢复 / 模型选择 / 帮助速查（kind 分发渲染）。
+//! 居中浮层 — 模型选择 / 帮助速查 / 历史 / 回退（kind 分发渲染）。
 //!
-//! 设计对标 Claude Code 的 /resume：标题（首条用户消息）+ 消息数 + 时间，
-//! ↑↓/jk 导航，Enter 确认，Esc 取消。覆盖在正常布局之上。
-//! Session 支持 title 过滤输入与 d 删除；Help 只读。
+//! 启动时的会话列表是独立首屏，不再作为浮层存在。
 
 use super::theme;
 use unicode_width::UnicodeWidthStr;
@@ -17,8 +15,7 @@ use ratatui::{
 
 use crate::app::{App, OverlayKind, OverlayScope};
 
-/// 列表窗口起点：选中项居中并夹进 [0, total-rows]。Rewind / Session /
-/// History 三处列表共用——此前 Session 无窗口、History 只 take 无 offset，
+/// 列表窗口起点：选中项居中并夹进 [0, total-rows]。
 /// 选中行会移出可视区，Enter/d 作用在看不见的行上
 pub(crate) fn window_start(selected: usize, total: usize, rows: usize) -> usize {
     if total <= rows {
@@ -28,9 +25,12 @@ pub(crate) fn window_start(selected: usize, total: usize, rows: usize) -> usize 
 }
 
 /// 渲染浮层（覆盖在正常布局之上；kind 决定内容）
+pub(crate) fn render_landing(f: &mut Frame, app: &App) {
+    render_startup_landing(f, app)
+}
+
 pub fn render(f: &mut Frame, app: &App) {
     match app.picker.kind {
-        OverlayKind::Session => render_session(f, app),
         OverlayKind::Model => render_model(f, app),
         OverlayKind::Help => render_help(f),
         OverlayKind::Config => super::config_form::render(f, app),
@@ -307,10 +307,9 @@ fn render_startup_landing(f: &mut Frame, app: &App) {
         }
     }
 
-    while lines.len() + 2 < area.height as usize {
+    while lines.len() < area.height as usize {
         lines.push(Line::raw(""));
     }
-    lines.push(super::hints::line(super::hints::overlay(app)));
 
     let target = Rect {
         x: inner_x,
@@ -319,107 +318,6 @@ fn render_startup_landing(f: &mut Frame, app: &App) {
         height: area.height,
     };
     f.render_widget(Paragraph::new(lines), target);
-}
-
-/// Session：过滤行 + 会话列表
-fn render_session(f: &mut Frame, app: &App) {
-    if app.agent.session_id.is_empty() {
-        render_startup_landing(f, app);
-        return;
-    }
-    let area = super::layout::centered_rect(70, 70, f.area());
-    f.render_widget(Clear, area);
-
-    // scope 徽标：● 本项目（accent）/ ◇ 全部（subtle）——Tab 切换
-    let (scope_mark, scope_color) = match app.picker.scope {
-        OverlayScope::Project => (
-            format!("  ● {}", app.env.project_name.clone()),
-            theme::accent(),
-        ),
-        OverlayScope::All => ("  ◇ 全部项目".to_string(), theme::subtle()),
-    };
-    let title = Line::from(vec![
-        Span::raw(" "),
-        Span::styled(
-            "恢复会话",
-            Style::default()
-                .fg(theme::accent())
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("  /resume", Style::default().fg(theme::subtle())),
-        Span::styled(scope_mark, Style::default().fg(scope_color)),
-        Span::raw(" "),
-    ]);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme::accent()))
-        .title(title);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    let mut lines: Vec<Line> = Vec::new();
-
-    // 过滤行（有会话数据才显示，避免空列表场景误导输入）
-    if !app.picker.resume_items.is_empty() {
-        lines.push(Line::from(vec![
-            Span::styled(" /", Style::default().fg(theme::subtle())),
-            Span::styled(
-                app.picker.filter.clone(),
-                Style::default().fg(theme::accent()),
-            ),
-            Span::styled("  过滤…", Style::default().fg(theme::subtle())),
-        ]));
-        lines.push(Line::raw(""));
-    }
-
-    let visible = app.picker.filtered_sessions();
-    if visible.is_empty() {
-        lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled(
-            if app.picker.resume_items.is_empty() {
-                "  没有历史会话"
-            } else {
-                "  无匹配会话"
-            },
-            Style::default().fg(theme::subtle()),
-        )));
-    } else {
-        // 标题列宽 = 浮层内宽 - 尾部统计列（约 34）；窗口按选中项滚动
-        // （可用行数扣掉标题/过滤/提示的行预算）
-        let title_w = (inner.width as usize).saturating_sub(34).max(16);
-        let rows = (inner.height as usize).saturating_sub(4).max(1);
-        let start = window_start(app.picker.selected, visible.len(), rows);
-        for (i, item) in visible.iter().enumerate().skip(start).take(rows) {
-            let selected = i == app.picker.selected;
-            let marker = if selected { "● " } else { "  " };
-            let title = super::text::pad_to_width(
-                &super::text::truncate_width(&item.title, title_w),
-                title_w,
-            );
-            let count = format!("{}条", item.message_count);
-            let time = format_time(&item.updated_at);
-            let title_style = if selected {
-                Style::default()
-                    .fg(theme::text())
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme::inactive())
-            };
-            lines.push(Line::from(vec![
-                Span::styled(marker, Style::default().fg(theme::accent())),
-                Span::styled(title, title_style),
-                Span::raw("  "),
-                Span::styled(count, Style::default().fg(theme::subtle())),
-                Span::raw("  "),
-                Span::styled(time, Style::default().fg(theme::subtle())),
-            ]));
-        }
-    }
-
-    lines.push(Line::raw(""));
-    lines.push(super::hints::line(super::hints::overlay(app)));
-
-    f.render_widget(Paragraph::new(lines), inner);
 }
 
 /// Model：模型列表（当前模型行标注）
@@ -677,8 +575,8 @@ mod startup_tests {
     async fn startup_opens_current_project_session_picker() {
         let app = test_app_with_session_picker().await;
         assert!(app.agent.session_id.is_empty(), "启动页不应预选会话");
-        assert!(app.picker.open, "启动页应直接打开会话列表");
-        assert_eq!(app.picker.kind, OverlayKind::Session);
+        assert!(app.landing, "启动页应是独立 screen");
+        assert!(!app.picker.open, "启动页不应使用浮层");
         assert_eq!(app.picker.scope, OverlayScope::Project);
     }
 
@@ -696,7 +594,7 @@ mod startup_tests {
             });
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 28)).unwrap();
-        terminal.draw(|f| super::render(f, &app)).unwrap();
+        terminal.draw(|f| super::render_landing(f, &app)).unwrap();
         let buffer = terminal.backend().buffer();
         let screen: String = (0..buffer.area.height)
             .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))

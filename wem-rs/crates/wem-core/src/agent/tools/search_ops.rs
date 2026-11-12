@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{Tool, ToolContext, ToolResult, schema_for, parse_tool_args};
+use super::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 /// Glob 结果上限
 const MAX_GLOB_RESULTS: usize = 200;
@@ -33,9 +33,15 @@ struct GlobArgs {
 
 #[async_trait]
 impl Tool for Glob {
-    fn name(&self) -> &str { "glob" }
-    fn description(&self) -> &str { "Find files by name/path pattern (gitignore-aware)" }
-    fn input_schema(&self) -> serde_json::Value { schema_for::<GlobArgs>() }
+    fn name(&self) -> &str {
+        "glob"
+    }
+    fn description(&self) -> &str {
+        "Find files by name/path pattern (gitignore-aware)"
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<GlobArgs>()
+    }
     fn prompt(&self) -> &str {
         "Find files matching a glob pattern.\n\
          **When to use**: Locate files by name/path (not content).\n\
@@ -47,10 +53,20 @@ impl Tool for Glob {
     }
     fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
         let pattern = args.get("pattern").and_then(|v| v.as_str()).unwrap_or("?");
-        let n = result.content.lines().filter(|l| !l.starts_with("...")).count();
-        if result.content.starts_with("No files") { format!("glob {pattern}：无匹配") } else { format!("glob {pattern}：{n} 个文件") }
+        let n = result
+            .content
+            .lines()
+            .filter(|l| !l.starts_with("..."))
+            .count();
+        if result.content.starts_with("No files") {
+            format!("glob {pattern}：无匹配")
+        } else {
+            format!("glob {pattern}：{n} 个文件")
+        }
     }
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { true }
+    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
+        true
+    }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args: GlobArgs = match parse_tool_args(args) {
@@ -91,9 +107,10 @@ impl Tool for Glob {
                 }
                 let rel = entry.path().strip_prefix(&root).unwrap_or(entry.path());
                 if glob.is_match(rel)
-                    && let Some(s) = rel.to_str() {
-                        hits.push(s.to_string());
-                    }
+                    && let Some(s) = rel.to_str()
+                {
+                    hits.push(s.to_string());
+                }
                 if hits.len() >= MAX_GLOB_RESULTS {
                     truncated = true;
                     break;
@@ -108,11 +125,17 @@ impl Tool for Glob {
             Err(_) => return ToolResult::error("glob 任务失败".to_string()),
         };
         if hits.is_empty() {
-            return ToolResult::ok(if cancelled { "已取消。" } else { "No files matched." });
+            return ToolResult::ok(if cancelled {
+                "已取消。"
+            } else {
+                "No files matched."
+            });
         }
         let mut out = hits.join("\n");
         if truncated {
-            out.push_str(&format!("\n... (at least {MAX_GLOB_RESULTS} files, refine pattern)"));
+            out.push_str(&format!(
+                "\n... (at least {MAX_GLOB_RESULTS} files, refine pattern)"
+            ));
         }
         if cancelled {
             out.push_str("\n(cancelled)");
@@ -151,9 +174,15 @@ struct GrepArgs {
 
 #[async_trait]
 impl Tool for Grep {
-    fn name(&self) -> &str { "grep" }
-    fn description(&self) -> &str { "Search file contents by regex (gitignore-aware)" }
-    fn input_schema(&self) -> serde_json::Value { schema_for::<GrepArgs>() }
+    fn name(&self) -> &str {
+        "grep"
+    }
+    fn description(&self) -> &str {
+        "Search file contents by regex (gitignore-aware)"
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<GrepArgs>()
+    }
     fn prompt(&self) -> &str {
         "Search file contents by regex.\n\
          **When to use**: Find where text/pattern appears in files.\n\
@@ -175,13 +204,16 @@ impl Tool for Grep {
         }
         // 末行的统计提示（"... N hits total ..."）优先；否则粗数行
         if let Some(last) = result.content.lines().last()
-            && let Some(rest) = last.strip_prefix("... ") {
-                return format!("grep {pattern}：{rest}");
-            }
+            && let Some(rest) = last.strip_prefix("... ")
+        {
+            return format!("grep {pattern}：{rest}");
+        }
         let n = result.content.lines().filter(|l| l.contains(':')).count();
         format!("grep {pattern}：{n} 处命中")
     }
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { true }
+    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
+        true
+    }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args: GrepArgs = match parse_tool_args(args) {
@@ -241,15 +273,22 @@ impl Tool for Grep {
                     continue;
                 }
                 // 单文件上限：超大文件（生成代码/压缩产物）跳过
-                if entry.metadata().map(|m| m.len() > MAX_FILE_BYTES).unwrap_or(false) {
+                if entry
+                    .metadata()
+                    .map(|m| m.len() > MAX_FILE_BYTES)
+                    .unwrap_or(false)
+                {
                     continue;
                 }
                 let rel = entry.path().strip_prefix(&root).unwrap_or(entry.path());
                 if let Some(ref fg) = file_glob
-                    && !fg.is_match(rel) {
-                        continue;
-                    }
-                let Ok(content) = std::fs::read_to_string(entry.path()) else { continue };
+                    && !fg.is_match(rel)
+                {
+                    continue;
+                }
+                let Ok(content) = std::fs::read_to_string(entry.path()) else {
+                    continue;
+                };
                 let rel_s = rel.to_str().unwrap_or("?").to_string();
                 let lines: Vec<&str> = content.lines().collect();
                 let mut file_hits = 0usize;
@@ -281,7 +320,11 @@ impl Tool for Grep {
                                     let mut block = String::new();
                                     for (j, l) in lines.iter().enumerate().take(end).skip(start) {
                                         let marker = if j == i { ">" } else { "-" };
-                                        block.push_str(&format!("{rel_s}:{}: {marker} {}\n", j + 1, l));
+                                        block.push_str(&format!(
+                                            "{rel_s}:{}: {marker} {}\n",
+                                            j + 1,
+                                            l
+                                        ));
                                     }
                                     hits.push(block.trim_end().to_string());
                                 }
@@ -323,16 +366,26 @@ impl Tool for Grep {
                     .collect::<Vec<_>>()
                     .join("\n");
                 if !s.is_empty() {
-                    s.push_str(&format!("\n({} matches across {} files)", total, counts.len()));
+                    s.push_str(&format!(
+                        "\n({} matches across {} files)",
+                        total,
+                        counts.len()
+                    ));
                 }
                 s
             }
             _ => hits.join("\n"),
         };
         if out.is_empty() {
-            out = if cancelled { "已取消。".to_string() } else { "No matches.".to_string() };
+            out = if cancelled {
+                "已取消。".to_string()
+            } else {
+                "No matches.".to_string()
+            };
         } else if truncated {
-            out.push_str(&format!("\n... {total} hits total, showing first {limit}——narrow the pattern"));
+            out.push_str(&format!(
+                "\n... {total} hits total, showing first {limit}——narrow the pattern"
+            ));
         } else if total > 0 && mode != "count" {
             out.push_str(&format!("\n... {total} hits total"));
         }

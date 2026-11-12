@@ -6,6 +6,10 @@ use crate::app::{App, Modal};
 
 impl App {
     pub fn wheel_scroll(&mut self, up: bool) {
+        if self.landing {
+            self.overlay_wheel(up);
+            return;
+        }
         // 滚轮归属与按键同一判据：浮层里滚列表；审批卡是静态选择（滚轮无效，
         // 也不该滚到背后的聊天流）；**提问面板占底部、历史照读，滚轮照滚历史**
         match self.modal() {
@@ -32,7 +36,6 @@ impl App {
     fn overlay_wheel(&mut self, up: bool) {
         const DELTA: usize = 3;
         let n = match self.picker.kind {
-            super::OverlayKind::Session => self.picker.filtered_sessions().len(),
             super::OverlayKind::Model => self.agent.models.len(),
             super::OverlayKind::History => self.picker.filtered_history(&self.input.history).len(),
             super::OverlayKind::Rewind => self.picker.rewind_points.len(),

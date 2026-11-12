@@ -13,7 +13,6 @@
 
 pub mod context;
 pub mod endpoints;
-pub mod tasks;
 pub mod exec;
 pub mod hooks;
 pub mod permission;
@@ -21,6 +20,7 @@ pub mod provider;
 pub mod runtime;
 pub mod sessions;
 pub mod stats;
+pub mod tasks;
 pub mod tools;
 
 pub use runtime::{AgentRuntime, PendingApproval};

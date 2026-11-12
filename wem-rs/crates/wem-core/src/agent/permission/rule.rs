@@ -60,7 +60,9 @@ pub fn rule_to_string(v: &RuleValue) -> String {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)")
+    s.replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)")
 }
 
 /// 反转义：先还原括号，再还原反斜杠（顺序与 escape 相反）
@@ -74,7 +76,8 @@ fn unescape(s: &str) -> String {
 /// target 为 ASCII，在 UTF-8 中不会出现在多字节序列的续字节位置，字节索引安全。
 fn find_first_unescaped(s: &str, target: u8) -> Option<usize> {
     let bytes = s.as_bytes();
-    (0..bytes.len()).find(|&i| bytes[i] == target && preceding_backslashes(bytes, i).is_multiple_of(2))
+    (0..bytes.len())
+        .find(|&i| bytes[i] == target && preceding_backslashes(bytes, i).is_multiple_of(2))
 }
 
 /// 找最后一个未转义的目标字符

@@ -4,7 +4,7 @@
 //! 此前散在四处硬编码：分组谓词、动词表、shell 特判、参数键优先级，加上
 //! 两份重叠的参数键列表。新增一个工具要人肉对齐四处，漏一处的表现是卡片
 //! 样子不一致；而没进动词表的工具连名字都丢了——屏幕上是「Ran (x)」，
-//! 看不出是哪个工具（web_search / task_* / document_* 都在此列）。
+//! 看不出是哪个工具（web_search / task_* 都在此列）。
 //!
 //! 现在收成一张表：新工具加一行，分组、动词、关键参数随之派生。**表外工具
 //! 走回退：显示工具名本身 + 通用动词**——宁可朴素，不可丢信息。
@@ -111,41 +111,6 @@ const TASK_TERMINATE: ToolDisplay = ToolDisplay {
     verb: ("Stopping task", "Stopped task"),
     key_args: &["task_id"],
 };
-const DOCUMENT_LIST: ToolDisplay = ToolDisplay {
-    coalescable: false,
-    edit: false,
-    shell: false,
-    verb: ("Listing docs", "Listed docs"),
-    key_args: &[],
-};
-const DOCUMENT_READ: ToolDisplay = ToolDisplay {
-    coalescable: true,
-    edit: false,
-    shell: false,
-    verb: ("Reading doc", "Read doc"),
-    key_args: &["doc_id"],
-};
-const DOCUMENT_APPEND: ToolDisplay = ToolDisplay {
-    coalescable: false,
-    edit: true,
-    shell: false,
-    verb: ("Appending to doc", "Appended to doc"),
-    key_args: &["doc_id"],
-};
-const DOCUMENT_UPDATE: ToolDisplay = ToolDisplay {
-    coalescable: false,
-    edit: true,
-    shell: false,
-    verb: ("Updating doc", "Updated doc"),
-    key_args: &["doc_id"],
-};
-const DOCUMENT_DELETE: ToolDisplay = ToolDisplay {
-    coalescable: false,
-    edit: true,
-    shell: false,
-    verb: ("Deleting block", "Deleted block"),
-    key_args: &["doc_id"],
-};
 const ASK_USER: ToolDisplay = ToolDisplay {
     coalescable: false,
     edit: false,
@@ -169,11 +134,6 @@ pub fn display_of(name: &str) -> Option<&'static ToolDisplay> {
         "task_list" => Some(&TASK_LIST),
         "task_output" => Some(&TASK_OUTPUT),
         "task_terminate" => Some(&TASK_TERMINATE),
-        "document_list" => Some(&DOCUMENT_LIST),
-        "document_read" => Some(&DOCUMENT_READ),
-        "document_append_block" => Some(&DOCUMENT_APPEND),
-        "document_update_block" => Some(&DOCUMENT_UPDATE),
-        "document_delete_block" => Some(&DOCUMENT_DELETE),
         "ask_user" => Some(&ASK_USER),
         _ => None,
     }

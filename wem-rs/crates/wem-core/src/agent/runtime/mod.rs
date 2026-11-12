@@ -14,4 +14,7 @@ pub mod checkpoint;
 pub mod loop_runner;
 pub mod tool_executor;
 
-pub use agent::{AgentRuntime, Delivered, Delivery, DeliveryTiming, DoneCallback, PendingApproval, PendingMessage, RuntimeDeps};
+pub use agent::{
+    AgentRuntime, Delivered, Delivery, DeliveryTiming, DoneCallback, PendingApproval,
+    PendingMessage, RuntimeDeps,
+};

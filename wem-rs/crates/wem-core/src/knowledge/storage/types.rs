@@ -29,9 +29,20 @@ pub trait BlockStore: Send + Sync {
         content: Option<&str>,
         properties: Option<&BlockProperties>,
     ) -> Result<(), StoreError>;
-    fn update_block_content(&self, doc_id: &str, block_id: &str, content: &str) -> Result<(), StoreError>;
-    fn move_block(&self, doc_id: &str, block_id: &str, target: MoveTarget) -> Result<(), StoreError>;
-    fn set_block_indent(&self, doc_id: &str, block_id: &str, indent: u32) -> Result<(), StoreError>;
+    fn update_block_content(
+        &self,
+        doc_id: &str,
+        block_id: &str,
+        content: &str,
+    ) -> Result<(), StoreError>;
+    fn move_block(
+        &self,
+        doc_id: &str,
+        block_id: &str,
+        target: MoveTarget,
+    ) -> Result<(), StoreError>;
+    fn set_block_indent(&self, doc_id: &str, block_id: &str, indent: u32)
+    -> Result<(), StoreError>;
     fn delete_block(&self, doc_id: &str, block_id: &str) -> Result<(), StoreError>;
     fn list_blocks(&self, doc_id: &str) -> Result<Vec<Block>, StoreError>;
 }

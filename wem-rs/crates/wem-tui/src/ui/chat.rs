@@ -85,8 +85,7 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
         acc += b.visual.len();
     }
     let entries_len = acc;
-    let total =
-        entries_len + stream_thinking.len() + body_committed.len() + body_tail.len();
+    let total = entries_len + stream_thinking.len() + body_committed.len() + body_tail.len();
 
     // ── ③ 滚动偏移：auto_scroll 贴底；手动滚动 clamp 到 [0, max_scroll] ──
     let max_scroll = total.saturating_sub(visible);
@@ -327,7 +326,15 @@ fn block_key_at(chat: &ChatState, region: &Region, width: usize, now: u64) -> Bl
     // 含运行中工具卡的块才带上秒级戳（耗时文本一秒一变）；其余恒 0，不因此重建
     let animating = chat.entries[region.start..region.start + region.len]
         .iter()
-        .any(|e| matches!(e, ChatEntry::ToolCard { status: ToolCallStatus::Running, .. }));
+        .any(|e| {
+            matches!(
+                e,
+                ChatEntry::ToolCard {
+                    status: ToolCallStatus::Running,
+                    ..
+                }
+            )
+        });
     BlockKey {
         width,
         theme: theme::current_name_static(),
@@ -352,7 +359,8 @@ fn secs_now() -> u64 {
 fn ensure_blocks(chat: &mut ChatState, tick: u32, width: usize) {
     let regions = regions(&chat.entries);
     if chat.render.blocks.len() != regions.len() {
-        chat.render.blocks
+        chat.render
+            .blocks
             .resize_with(regions.len(), VisualBlock::default);
     }
     for (i, region) in regions.iter().enumerate() {
@@ -488,12 +496,22 @@ fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> 
             group_is_edit(&chat.entries, region.start, region.len),
         );
         tool_targets.push((lines.len(), region.start));
-        line_sink(&mut lines, &mut tool_targets, &mut spinner_rows)
-            .group_header(chat, tick, region.start, region.len, open);
+        line_sink(&mut lines, &mut tool_targets, &mut spinner_rows).group_header(
+            chat,
+            tick,
+            region.start,
+            region.len,
+            open,
+        );
         if open {
             for i in region.start..region.start + region.len {
-                line_sink(&mut lines, &mut tool_targets, &mut spinner_rows)
-                    .tool_card(chat, tick, width, i, &chat.entries[i]);
+                line_sink(&mut lines, &mut tool_targets, &mut spinner_rows).tool_card(
+                    chat,
+                    tick,
+                    width,
+                    i,
+                    &chat.entries[i],
+                );
             }
         }
         lines.push(Line::raw(""));
@@ -531,8 +549,13 @@ fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> 
                 lines.push(Line::raw(""));
             }
             ChatEntry::ToolCard { .. } => {
-                line_sink(&mut lines, &mut tool_targets, &mut spinner_rows)
-                    .tool_card(chat, tick, width, idx, &chat.entries[idx]);
+                line_sink(&mut lines, &mut tool_targets, &mut spinner_rows).tool_card(
+                    chat,
+                    tick,
+                    width,
+                    idx,
+                    &chat.entries[idx],
+                );
                 lines.push(Line::raw(""));
             }
         }
@@ -677,7 +700,11 @@ fn push_assistant(
                     break;
                 }
             }
-            let ellipsis = if preview.chars().count() > 50 { "…" } else { "" };
+            let ellipsis = if preview.chars().count() > 50 {
+                "…"
+            } else {
+                ""
+            };
             preview = preview.chars().take(50).collect();
             lines.push(Line::from(vec![
                 Span::styled("∴ ", Style::default().fg(theme::subtle())),
@@ -779,7 +806,11 @@ pub fn full_visual_of(chat: &mut ChatState, tick: u32, width: usize) -> Vec<Line
     // 思考段（生成中）
     if !chat.streaming_thinking.is_empty() {
         let open = chat.thinking_open(ThinkingKey::Streaming);
-        visual.extend(streaming::thinking_lines(&chat.streaming_thinking, width, open));
+        visual.extend(streaming::thinking_lines(
+            &chat.streaming_thinking,
+            width,
+            open,
+        ));
     }
     // 正文（稳定前缀 + 可变尾部）
     if !chat.streaming_text.is_empty() {
@@ -922,14 +953,7 @@ fn line_sink<'a>(
 impl LineSink<'_> {
     /// 同类工具组的组行：状态点 + ▸/▾ + name ×N（+ 失败数 / 进行中耗时）。
     /// 点击组行 toggle 整组（target 在调用处登记）
-    fn group_header(
-        &mut self,
-        chat: &ChatState,
-        tick: u32,
-        start: usize,
-        len: usize,
-        open: bool,
-    ) {
+    fn group_header(&mut self, chat: &ChatState, tick: u32, start: usize, len: usize, open: bool) {
         let LineSink {
             lines,
             spinner_rows,
@@ -1128,7 +1152,10 @@ impl LineSink<'_> {
                 .saturating_sub(2 + 2 + UnicodeWidthStr::width(verb) + elapsed_span.width() + 3)
                 .max(8);
             title_spans.push(Span::styled(
-                format!(" ({})", super::text::truncate_path(args_summary, args_budget)),
+                format!(
+                    " ({})",
+                    super::text::truncate_path(args_summary, args_budget)
+                ),
                 Style::default().fg(theme::subtle()),
             ));
         }
@@ -1648,11 +1675,13 @@ let a = 1;
     #[tokio::test]
     async fn tool_begin_seeds_summary_from_description() {
         let mut app = test_app().await;
-        app.main.chat.apply_event(&wem_protocol::event::AgentEvent::ToolCallBegin {
-            id: "t1".into(),
-            name: "shell_exec".into(),
-            args: serde_json::json!({"command": "cargo test", "description": "跑一遍测试"}),
-        });
+        app.main
+            .chat
+            .apply_event(&wem_protocol::event::AgentEvent::ToolCallBegin {
+                id: "t1".into(),
+                name: "shell_exec".into(),
+                args: serde_json::json!({"command": "cargo test", "description": "跑一遍测试"}),
+            });
         let summary = app
             .main
             .chat
@@ -1693,10 +1722,7 @@ let a = 1;
         );
         // 点击 → 展开（toggle 走同一份判据）
         app.main.chat.toggle_tool(0, "shell_exec");
-        assert!(
-            app.main.chat.tool_open(0, "shell_exec"),
-            "点击后应展开"
-        );
+        assert!(app.main.chat.tool_open(0, "shell_exec"), "点击后应展开");
     }
 
     /// shell 命令**不成组**：两条不同的命令各自成行（折成「Running ×2」会把命令
@@ -1861,9 +1887,9 @@ let a = 1;
             progress: None,
             started: std::time::Instant::now(),
         });
-        app.main
-            .chat
-            .push_entry(ChatEntry::SystemInfo { text: "note".into() });
+        app.main.chat.push_entry(ChatEntry::SystemInfo {
+            text: "note".into(),
+        });
         let running = Region { start: 0, len: 1 };
         let stat = Region { start: 1, len: 1 };
         assert_ne!(
@@ -1903,12 +1929,7 @@ let a = 1;
             .iter()
             .find(|l| l.spans.iter().any(|s| s.content.contains("×3")))
             .expect("应渲染组行 ×3");
-        assert!(
-            group_line
-                .spans
-                .iter()
-                .any(|s| s.content.contains("Read"))
-        );
+        assert!(group_line.spans.iter().any(|s| s.content.contains("Read")));
         assert_eq!(
             tool_targets.len(),
             1,

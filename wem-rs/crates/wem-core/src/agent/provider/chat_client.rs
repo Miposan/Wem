@@ -275,7 +275,7 @@ impl ChatClient {
             )
             .send()
             .await
-            .map_err(|e| ProviderError::Network(e.to_string()))?;
+            .map_err(super::network_error)?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -297,7 +297,7 @@ impl ChatClient {
                     Ok(mut p) => p.parse_event(&event.data),
                     Err(_) => vec![Err(ProviderError::StreamParse("parser poisoned".into()))],
                 },
-                Err(e) => vec![Err(ProviderError::Network(e.to_string()))],
+                Err(e) => vec![Err(super::network_error(e))],
             };
             futures::stream::iter(events)
         });
@@ -331,7 +331,7 @@ impl ChatClient {
             )
             .send()
             .await
-            .map_err(|e| ProviderError::Network(e.to_string()))?;
+            .map_err(super::network_error)?;
 
         let status = resp.status();
         if !status.is_success() {

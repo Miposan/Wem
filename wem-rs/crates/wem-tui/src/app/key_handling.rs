@@ -77,6 +77,10 @@ impl App {
             self.handle_ctrl_c();
             return;
         }
+        if self.landing {
+            self.handle_landing_key(key);
+            return;
+        }
         // 浮层 / 审批 / 提问挂起时按键归它们（模态交互优先）。判据与
         // 「输入框能不能打字」同一个（App::modal）——各列一遍必漂移
         match self.modal() {
@@ -363,6 +367,10 @@ impl App {
     /// 的那一处**。此前只特判配置表单、其余一律塞主输入框——提问答题、浮层
     /// 过滤时文本掉进看不见的缓冲，模态一关，草稿里凭空多出一段
     pub fn handle_paste(&mut self, text: &str) {
+        if self.landing {
+            self.picker.filter.push_str(&flatten_lines(text));
+            return;
+        }
         match self.modal() {
             Some(Modal::Picker) => self.paste_into_picker(text),
             Some(Modal::Question) => self.paste_into_question(text),
@@ -389,7 +397,6 @@ impl App {
                     self.note_paste_ignored();
                 }
             }
-            OverlayKind::Session => self.picker.filter.push_str(&flat),
             OverlayKind::History => self.picker.history_filter.push_str(&flat),
             _ => self.note_paste_ignored(),
         }
@@ -422,7 +429,6 @@ impl App {
     /// 浮层按键路由（kind 决定行为）
     fn handle_picker_key(&mut self, key: KeyEvent) {
         match self.picker.kind {
-            OverlayKind::Session => self.handle_session_picker_key(key),
             OverlayKind::Model => self.handle_model_picker_key(key),
             OverlayKind::Help => {
                 if matches!(
@@ -533,11 +539,11 @@ impl App {
         }
     }
 
-    /// Session 浮层：过滤输入 + 导航 + 恢复/删除（删除两段确认）。
+    /// 独立启动页：过滤输入 + 导航 + 进入/新建/删除（删除两段确认）。
     /// vim 键 j/k/d 只在未输入过滤、且不带修饰键时生效——过滤中它们是普通
     /// 字符（否则含这三个字母的标题永远无法输入）；带 ⌃/⌥ 的组合一律不进
     /// 动作也不进过滤词（对齐主输入框的既有守卫，此前 ⌃D 会直接删会话）
-    fn handle_session_picker_key(&mut self, key: KeyEvent) {
+    fn handle_landing_key(&mut self, key: KeyEvent) {
         let bare = !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
@@ -590,11 +596,7 @@ impl App {
                     self.needs_redraw = true;
                 }
             }
-            KeyCode::Esc => {
-                if !self.agent.session_id.is_empty() {
-                    self.picker.close();
-                }
-            }
+            // 启动页没有可返回的上一屏；Esc 不关闭独立页面。
             // Tab：本项目 ↔ 全部（对齐 Codex 的 Cwd/All 过滤切换）
             KeyCode::Tab => {
                 self.picker.scope = match self.picker.scope {
@@ -855,7 +857,7 @@ impl App {
     }
 
     /// Esc 优先级链（主对话视图）：运行中＝中断本轮；空闲有排队＝取回排队；
-    /// 空闲有草稿＝清空草稿（可 ↑ 找回）；空草稿空闲＝不抢键。
+    /// 空闲有草稿＝清空草稿（可 ↑ 找回）；空草稿空闲＝返回启动页。
     ///
     /// 「停」与「退」分给两个键是参考产品的一致做法（Codex 的 Esc 默认就是
     /// interrupt_turn）——此前 Esc 无绑定，想中断只能按空闲会退出的 ⌃C
@@ -870,7 +872,9 @@ impl App {
         }
         if !self.input.text.is_empty() {
             self.stash_draft("草稿已存入历史（↑ 可找回）");
+            return;
         }
+        self.return_to_landing();
     }
 
     /// 退出守卫（空闲态 ⌃C）：草稿非空先把草稿收进历史、不退出；草稿空则进入
@@ -1496,7 +1500,7 @@ mod tests {
     // ─── 会话删除两段确认 + 浮层修饰键守卫 ───────────────────
 
     fn session_picker_with_one_item(app: &mut App) {
-        app.picker.open(OverlayKind::Session);
+        app.landing = true;
         app.picker
             .resume_items
             .push(wem_protocol::session::SessionSummary {
@@ -1513,13 +1517,13 @@ mod tests {
     async fn session_delete_requires_confirmation() {
         let mut app = test_app().await;
         session_picker_with_one_item(&mut app);
-        app.handle_picker_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Char('d')));
         assert!(app.picker.confirm_delete, "第一击进确认态");
         assert!(
             app.picker.pending_destroy.is_none(),
             "确认前不删（不可恢复）"
         );
-        app.handle_picker_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Char('d')));
         assert_eq!(
             app.picker.pending_destroy.as_deref(),
             Some("s1"),
@@ -1532,8 +1536,8 @@ mod tests {
     async fn session_delete_confirm_cancelled_by_other_keys() {
         let mut app = test_app().await;
         session_picker_with_one_item(&mut app);
-        app.handle_picker_key(key(KeyCode::Char('d')));
-        app.handle_picker_key(key(KeyCode::Down)); // 其它键：取消确认
+        app.handle_key(key(KeyCode::Char('d')));
+        app.handle_key(key(KeyCode::Down)); // 其它键：取消确认
         assert!(!app.picker.confirm_delete);
         assert!(app.picker.pending_destroy.is_none(), "取消后不删");
     }
@@ -1543,7 +1547,7 @@ mod tests {
     async fn ctrl_d_does_not_delete_session() {
         let mut app = test_app().await;
         session_picker_with_one_item(&mut app);
-        app.handle_picker_key(ctrl('d'));
+        app.handle_key(ctrl('d'));
         assert!(!app.picker.confirm_delete, "不进确认态");
         assert!(app.picker.pending_destroy.is_none(), "不删");
         assert!(app.picker.filter.is_empty(), "也不进过滤词");
@@ -1570,13 +1574,13 @@ mod tests {
         assert!(app.input.text.is_empty(), "不该掉进隐藏的主输入框");
     }
 
-    /// 浮层过滤词收粘贴（会话 / 历史浮层各自的过滤输入位）
+    /// 浮层过滤词收粘贴（历史浮层的过滤输入位）
     #[tokio::test]
     async fn paste_routes_into_overlay_filter() {
         let mut app = test_app().await;
-        app.picker.open(OverlayKind::Session);
+        app.picker.open(OverlayKind::History);
         app.handle_paste("过滤词");
-        assert_eq!(app.picker.filter, "过滤词");
+        assert_eq!(app.picker.history_filter, "过滤词");
         assert!(app.input.text.is_empty());
     }
 

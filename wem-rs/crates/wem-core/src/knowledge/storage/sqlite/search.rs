@@ -8,8 +8,8 @@ use rusqlite::params;
 
 use wem_protocol::knowledge::{Block, BlockType};
 
-use super::blocks::row_to_block;
 use super::super::StoreError;
+use super::blocks::row_to_block;
 
 impl super::SqliteStore {
     /// 判断块类型是否参与全文索引（有可读文本内容的叶子/容器块才索引）。
@@ -59,16 +59,20 @@ impl super::SqliteStore {
             if let Ok(rows) = fts_rows {
                 for r in rows {
                     if let Ok(b) = r
-                        && seen.insert(b.block_id.clone()) {
-                            out.push(b);
-                        }
+                        && seen.insert(b.block_id.clone())
+                    {
+                        out.push(b);
+                    }
                 }
             }
         }
 
         // ── ② LIKE 子串兜底（中文等 unicode61 无法分词的场景）─────
         // 转义 LIKE 通配符，避免用户输入 %/_ 干扰；FTS 已命中的去重跳过
-        let escaped = query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let escaped = query
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
         let pattern = format!("%{escaped}%");
         let like_sql = if doc_id.is_some() {
             r#"SELECT * FROM knowledge_blocks
@@ -88,9 +92,10 @@ impl super::SqliteStore {
             if let Ok(rows) = like_rows {
                 for r in rows {
                     if let Ok(b) = r
-                        && seen.insert(b.block_id.clone()) {
-                            out.push(b);
-                        }
+                        && seen.insert(b.block_id.clone())
+                    {
+                        out.push(b);
+                    }
                 }
             }
         }

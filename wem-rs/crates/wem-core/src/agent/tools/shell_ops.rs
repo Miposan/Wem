@@ -389,7 +389,7 @@ mod tests {
     /// 既没给 command 也没给 process_id：说清楚该怎么调，不要静默
     #[tokio::test]
     async fn call_without_command_or_process_id_is_explained() {
-        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir(), None);
+        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
         let out = ShellExec.execute(serde_json::json!({}), &ctx).await;
         let text = format!("{out:?}");
         assert!(text.contains("command"), "错误要说清两种用法: {text}");
@@ -400,7 +400,7 @@ mod tests {
     /// 完成通知，也不留下长任务登记行。
     #[tokio::test]
     async fn quick_foreground_command_returns_without_duplicate_notice() {
-        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir(), None);
+        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
         let mut notices = ctx.resources.tasks.take_receiver().await.unwrap();
         let command = if cfg!(target_os = "windows") {
             "Write-Output ok"
@@ -431,7 +431,7 @@ mod tests {
     /// 超过前台等待期时不杀命令、不重启命令，而是把同一任务转成后台句柄。
     #[tokio::test]
     async fn slow_foreground_command_moves_to_background() {
-        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir(), None);
+        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
         let command = if cfg!(target_os = "windows") {
             "Start-Sleep -Seconds 15"
         } else {
@@ -457,7 +457,10 @@ mod tests {
             .list_for_agent(&ctx.ident.session_id, &ctx.ident.agent_id);
         assert_eq!(tasks.len(), 1, "自动转后台应复用同一个任务登记行");
         let task = &tasks[0];
-        assert_eq!(task.kind, crate::agent::tasks::TaskKind::background_command());
+        assert_eq!(
+            task.kind,
+            crate::agent::tasks::TaskKind::background_command()
+        );
         assert!(!task.status.is_terminal(), "长命令应继续运行");
 
         if let Some(stop) = &task.stop {

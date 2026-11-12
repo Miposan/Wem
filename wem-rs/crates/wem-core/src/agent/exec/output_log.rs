@@ -12,7 +12,12 @@ pub(crate) struct OutputLog {
 
 impl OutputLog {
     pub(crate) fn new(cap: usize) -> Self {
-        Self { data: Vec::new(), cap, read_at: 0, dropped_head: 0 }
+        Self {
+            data: Vec::new(),
+            cap,
+            read_at: 0,
+            dropped_head: 0,
+        }
     }
 
     pub(crate) fn push(&mut self, bytes: &[u8]) {
@@ -31,7 +36,10 @@ impl OutputLog {
         self.read_at = self.data.len();
         let mut out = String::new();
         if self.dropped_head > 0 {
-            out.push_str(&format!("\n[... {} bytes earlier omitted ...]\n", self.dropped_head));
+            out.push_str(&format!(
+                "\n[... {} bytes earlier omitted ...]\n",
+                self.dropped_head
+            ));
         }
         out.push_str(&String::from_utf8_lossy(&self.data[start..]));
         out

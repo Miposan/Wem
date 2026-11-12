@@ -1,4 +1,4 @@
-﻿//! SqliteStore 单元测试（独立文件，覆盖 position / blocks / documents）
+//! SqliteStore 单元测试（独立文件，覆盖 position / blocks / documents）
 
 use wem_protocol::knowledge::{Block, BlockProperties, BlockType, Document};
 
@@ -52,16 +52,28 @@ fn mid_position_strictly_between() {
     assert!(m.as_str() > "a" && m.as_str() < "c", "{m}");
     // lo 是 hi 的前缀（#1 修复的核心：insert-before-first-block）
     let m = mid("a", "a0");
-    assert!(m.as_str() > "a" && m.as_str() < "a0", "mid(\"a\",\"a0\")={m} 应在两者之间");
+    assert!(
+        m.as_str() > "a" && m.as_str() < "a0",
+        "mid(\"a\",\"a0\")={m} 应在两者之间"
+    );
     // 前缀 + 长后缀
     let m = mid("a0", "a0n");
-    assert!(m.as_str() > "a0" && m.as_str() < "a0n", "mid(\"a0\",\"a0n\")={m}");
+    assert!(
+        m.as_str() > "a0" && m.as_str() < "a0n",
+        "mid(\"a0\",\"a0n\")={m}"
+    );
     // 首字节相邻（递归 grow）
     let m = mid("a0", "a1");
-    assert!(m.as_str() > "a0" && m.as_str() < "a1", "mid(\"a0\",\"a1\")={m}");
+    assert!(
+        m.as_str() > "a0" && m.as_str() < "a1",
+        "mid(\"a0\",\"a1\")={m}"
+    );
     // 相邻 + 尾部（此前会产出 < lo 的值）
     let m = mid("a0z", "a1a");
-    assert!(m.as_str() > "a0z" && m.as_str() < "a1a", "mid(\"a0z\",\"a1a\")={m}");
+    assert!(
+        m.as_str() > "a0z" && m.as_str() < "a1a",
+        "mid(\"a0z\",\"a1a\")={m}"
+    );
 }
 
 /// 连续中点插入保持线性序（模拟 create_block + move_block 反复插入）
@@ -115,7 +127,10 @@ fn create_block_at_positions_and_validates() {
     // 定位目标不存在 → 整单失败，不残留
     let err = store.create_block_at(&block("bx", "孤儿"), Some("ghost"), None);
     assert!(matches!(err, Err(StoreError::BlockNotFound(_))));
-    assert!(store.get_block("d1", "bx").unwrap().is_none(), "失败时不应落库");
+    assert!(
+        store.get_block("d1", "bx").unwrap().is_none(),
+        "失败时不应落库"
+    );
 }
 
 // ─── documents ──────────────────────────────────────────────────

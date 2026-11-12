@@ -247,10 +247,6 @@ pub async fn run(
         if app.pending_clear_session {
             app.apply_pending_clear_session().await;
         }
-        if app.picker.pending_resume_picker {
-            app.picker.pending_resume_picker = false;
-            app.open_session_picker().await;
-        }
         if app.picker.pending_new_session {
             app.picker.pending_new_session = false;
             app.create_new_session().await;

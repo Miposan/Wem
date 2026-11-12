@@ -48,13 +48,8 @@ const DANGEROUS_FILE_SUFFIXES: &[&str] = &[".pem", ".key", ".p12", ".pfx"];
 /// .wem 替换 Claude Code 的 .claude（Wem 配置目录，含 permissions/commands/hooks/skills）；
 /// .ssh/.aws/.gnupg 为凭据目录（3.2）。
 pub const DANGEROUS_DIRECTORIES: &[&str] = &[
-    ".git",
-    ".vscode",
-    ".idea",
-    ".wem", // ⭐ Wem 配置目录
-    ".ssh",
-    ".aws",
-    ".gnupg",
+    ".git", ".vscode", ".idea", ".wem", // ⭐ Wem 配置目录
+    ".ssh", ".aws", ".gnupg",
 ];
 
 /// 大小写归一化（大小写不敏感 FS 防绕过）
@@ -151,9 +146,9 @@ fn is_dangerous_file_name(path: &Path) -> bool {
     DANGEROUS_FILES
         .iter()
         .any(|f| normalize_case(f) == fname_lower)
-        || DANGEROUS_FILE_PREFIXES.iter().any(|p| {
-            fname_lower == *p || fname_lower.starts_with(&format!("{p}."))
-        })
+        || DANGEROUS_FILE_PREFIXES
+            .iter()
+            .any(|p| fname_lower == *p || fname_lower.starts_with(&format!("{p}.")))
         || DANGEROUS_FILE_SUFFIXES
             .iter()
             .any(|s| fname_lower.ends_with(s))
@@ -165,17 +160,18 @@ fn is_dangerous_file_name(path: &Path) -> bool {
 fn paths_to_check(path: &Path) -> Vec<PathBuf> {
     let mut v = vec![path.to_path_buf()];
     if let Ok(resolved) = path.canonicalize()
-        && resolved != path {
-            // Windows canonicalize 自动加 \\?\ 长路径前缀（正常行为，非攻击），
-            // strip 后再检查（用户手动输入 \\?\ 仍由上面的原始 path 捕获）
-            let s = resolved.to_string_lossy().into_owned();
-            let stripped = s
-                .strip_prefix(r"\\?\")
-                .or_else(|| s.strip_prefix(r"\\.\"))
-                .map(PathBuf::from)
-                .unwrap_or(resolved);
-            v.push(stripped);
-        }
+        && resolved != path
+    {
+        // Windows canonicalize 自动加 \\?\ 长路径前缀（正常行为，非攻击），
+        // strip 后再检查（用户手动输入 \\?\ 仍由上面的原始 path 捕获）
+        let s = resolved.to_string_lossy().into_owned();
+        let stripped = s
+            .strip_prefix(r"\\?\")
+            .or_else(|| s.strip_prefix(r"\\.\"))
+            .map(PathBuf::from)
+            .unwrap_or(resolved);
+        v.push(stripped);
+    }
     v
 }
 

@@ -23,7 +23,8 @@ use serde::Deserialize;
 
 use super::{
     FsTool, Tool, ToolContext, ToolResult, edit_guard, file_ops::resolve_path, parse_tool_args,
-    schema_for};
+    schema_for,
+};
 
 /// harness 限制：单个 patch 最大文件数（超过直接拒绝，提示拆包）
 const MAX_FILES_PER_PATCH: usize = 20;
@@ -33,17 +34,9 @@ const MAX_FILES_PER_PATCH: usize = 20;
 /// 解析后的单个文件操作
 #[derive(Debug)]
 enum FileOp {
-    Update {
-        path: String,
-        hunks: Vec<Hunk>,
-    },
-    Add {
-        path: String,
-        content: String,
-    },
-    Delete {
-        path: String,
-    },
+    Update { path: String, hunks: Vec<Hunk> },
+    Add { path: String, content: String },
+    Delete { path: String },
 }
 
 /// 一个 hunk：在文件中找到 old_text，替换为 new_text。
@@ -84,9 +77,7 @@ fn parse_patch(patch: &str) -> Result<Vec<FileOp>, String> {
     while i < lines.len() {
         let line = lines[i];
 
-        if line.trim_start().starts_with("*** End Patch")
-            || line.trim_start() == "*** End"
-        {
+        if line.trim_start().starts_with("*** End Patch") || line.trim_start() == "*** End" {
             break;
         }
 
@@ -118,7 +109,9 @@ fn parse_patch(patch: &str) -> Result<Vec<FileOp>, String> {
 /// 从 *** Header: path 行提取 path
 fn parse_header(line: &str, header: &str) -> Option<String> {
     let trimmed = line.trim_start();
-    trimmed.strip_prefix(header).map(|rest| rest.trim().to_string())
+    trimmed
+        .strip_prefix(header)
+        .map(|rest| rest.trim().to_string())
 }
 
 /// 解析 Update File 的 hunks，返回 (hunks, next_line_index)
@@ -224,15 +217,9 @@ async fn execute_patch(ops: &[FileOp], ctx: &ToolContext) -> Vec<FileResult> {
 
     for op in ops {
         let result = match op {
-            FileOp::Update { path, hunks } => {
-                execute_update(path, hunks, ctx).await
-            }
-            FileOp::Add { path, content } => {
-                execute_add(path, content, ctx).await
-            }
-            FileOp::Delete { path } => {
-                execute_delete(path, ctx).await
-            }
+            FileOp::Update { path, hunks } => execute_update(path, hunks, ctx).await,
+            FileOp::Add { path, content } => execute_add(path, content, ctx).await,
+            FileOp::Delete { path } => execute_delete(path, ctx).await,
         };
         results.push(result);
     }
@@ -258,11 +245,13 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
     // 读取文件内容
     let mut content = match tokio::fs::read_to_string(&full_path).await {
         Ok(c) => c,
-        Err(e) => return FileResult {
-            path: path.to_string(),
-            success: false,
-            message: format!("Failed to read: {}", e),
-        },
+        Err(e) => {
+            return FileResult {
+                path: path.to_string(),
+                success: false,
+                message: format!("Failed to read: {}", e),
+            };
+        }
     };
     // 应用前的完整内容副本（成功后计算整文件 diff 输出，供 UI 展示变更）
     let original = content.clone();
@@ -275,8 +264,16 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
     // 模型能定点修正而不是整文件重猜
     let mut changes = 0;
     for (idx, hunk) in hunks.iter().enumerate() {
-        let old = if crlf { hunk.old_text.replace('\n', "\r\n") } else { hunk.old_text.clone() };
-        let new = if crlf { hunk.new_text.replace('\n', "\r\n") } else { hunk.new_text.clone() };
+        let old = if crlf {
+            hunk.old_text.replace('\n', "\r\n")
+        } else {
+            hunk.old_text.clone()
+        };
+        let new = if crlf {
+            hunk.new_text.replace('\n', "\r\n")
+        } else {
+            hunk.new_text.clone()
+        };
         let head: String = old.lines().next().unwrap_or("").chars().take(60).collect();
         if old.is_empty() {
             return FileResult {
@@ -322,7 +319,9 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
                 success: true,
                 message: format!(
                     "Applied {} hunk(s) in {}:\n{}",
-                    changes, path, edit_guard::compute_diff(&original, &content)
+                    changes,
+                    path,
+                    edit_guard::compute_diff(&original, &content)
                 ),
             }
         }
@@ -338,13 +337,14 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
 async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult {
     let full_path = resolve_path(path, &ctx.env.working_dir);
     if let Some(parent) = full_path.parent()
-        && let Err(e) = tokio::fs::create_dir_all(parent).await {
-            return FileResult {
-                path: path.to_string(),
-                success: false,
-                message: format!("Failed to create dirs: {}", e),
-            };
-        }
+        && let Err(e) = tokio::fs::create_dir_all(parent).await
+    {
+        return FileResult {
+            path: path.to_string(),
+            success: false,
+            message: format!("Failed to create dirs: {}", e),
+        };
+    }
     // 文件已存在 → 拒绝（Add 语义是新建，不是覆盖）
     if tokio::fs::try_exists(&full_path).await.unwrap_or(false) {
         return FileResult {
@@ -402,9 +402,15 @@ struct ApplyPatchArgs {
 
 #[async_trait]
 impl Tool for ApplyPatch {
-    fn name(&self) -> &str { "apply_patch" }
-    fn description(&self) -> &str { "Apply a multi-file patch (add/update/delete files)" }
-    fn input_schema(&self) -> serde_json::Value { schema_for::<ApplyPatchArgs>() }
+    fn name(&self) -> &str {
+        "apply_patch"
+    }
+    fn description(&self) -> &str {
+        "Apply a multi-file patch (add/update/delete files)"
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<ApplyPatchArgs>()
+    }
     fn prompt(&self) -> &str {
         "Apply changes to multiple files in one operation using patch format.\n\
          **Format**:\n\
@@ -459,7 +465,8 @@ impl Tool for ApplyPatch {
         if ops.len() > MAX_FILES_PER_PATCH {
             return ToolResult::error(format!(
                 "Patch contains {} files (max {}). Split into smaller patches.",
-                ops.len(), MAX_FILES_PER_PATCH
+                ops.len(),
+                MAX_FILES_PER_PATCH
             ));
         }
 
@@ -486,7 +493,9 @@ impl Tool for ApplyPatch {
         if fail_count > 0 {
             // 部分失败标 error：agent 应重试失败的文件；也计入连续失败保护
             // （否则模型可无限发半失败 patch，MAX_CONSECUTIVE 兜底失效）
-            ToolResult::error(format!("{success_count} succeeded, {fail_count} failed.\n{output}"))
+            ToolResult::error(format!(
+                "{success_count} succeeded, {fail_count} failed.\n{output}"
+            ))
         } else {
             ToolResult::ok(format!(
                 "All {} file(s) updated successfully.\n{}",
@@ -499,7 +508,11 @@ impl Tool for ApplyPatch {
 /// 路径声明：从补丁正文提取全部目标路径（一个补丁可改多个文件）。
 /// 与 execute 共用同一个 parse_patch——判定看到的和执行写到的是同一组路径。
 impl FsTool for ApplyPatch {
-    fn path_targets(&self, args: &serde_json::Value, working_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    fn path_targets(
+        &self,
+        args: &serde_json::Value,
+        working_dir: &std::path::Path,
+    ) -> Vec<std::path::PathBuf> {
         let Some(patch) = args.get("patch").and_then(|v| v.as_str()) else {
             return Vec::new();
         };
@@ -508,14 +521,15 @@ impl FsTool for ApplyPatch {
             .into_iter()
             .map(|op| {
                 let path = match op {
-                    FileOp::Update { path, .. } | FileOp::Add { path, .. } | FileOp::Delete { path } => path,
+                    FileOp::Update { path, .. }
+                    | FileOp::Add { path, .. }
+                    | FileOp::Delete { path } => path,
                 };
                 resolve_path(&path, working_dir)
             })
             .collect()
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -675,7 +689,10 @@ real content\n\
         let ops = parse_patch(patch).unwrap();
         match &ops[0] {
             FileOp::Add { content, .. } => {
-                assert!(content.contains("*** This is content"), "content should retain *** lines");
+                assert!(
+                    content.contains("*** This is content"),
+                    "content should retain *** lines"
+                );
                 assert!(content.contains("*** not a header"));
                 assert!(content.contains("real content"));
             }

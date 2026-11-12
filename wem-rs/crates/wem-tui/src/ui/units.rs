@@ -37,7 +37,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
         for e in &roster.sub_agents {
             let (mark, color) = status_glyph(&e.status, frame);
             // 有名用名字，无名回退任务摘要——名字是稳定身份，摘要随产出变
-            let label = if e.name.is_empty() { &e.summary } else { &e.name };
+            let label = if e.name.is_empty() {
+                &e.summary
+            } else {
+                &e.name
+            };
             items.push((
                 ObserveTarget::Sub(e.id.clone()),
                 format!("🧩 {} {mark}", truncate_width(label, 14)),

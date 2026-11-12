@@ -1,9 +1,9 @@
 //! Screen — 整屏布局与渲染顺序（ui 层唯一入口）
 //!
 //! 布局职责划分（对标 Claude Code / CodeWhale）：
-//!   顶部 1 行 → Header：你在哪 — wem + model + context% + git
+//!   顶部 1 行 → Header：你在哪 — wem + model + context%
 //!   中间     → Chat：对话条目 + 流式文本 + 选区
-//!   底部托盘 → 提问面板 / 计划行 / 排队区 / 输入框 / 执行单元条 / 状态栏
+//!   底部托盘 → 提问面板 / 排队区 / 输入框 / 执行单元条
 //!
 //! 底部托盘的每一块自报高度，交给 bands::stack 从底边往上堆叠（清单顺序即
 //! 「从上到下」的显示顺序）——不再逐块手算 Rect。与 layout.rs 的分工：那边管
@@ -14,19 +14,19 @@ use ratatui::{Frame, layout::Rect};
 
 use super::chat::full_visual_of;
 use super::{
-    approval, bands, chat, footer, header, input, observe, picker, question, queue, selection,
-    units,
+    approval, bands, chat, header, input, observe, picker, question, queue, selection, units,
 };
 use crate::app::{App, ObserveTarget};
 
 /// Header 高度（1 行：猫图标 + 核心状态）
 pub const HEADER_H: u16 = 1;
 
-/// Footer 高度（1 行状态栏）
-pub const FOOTER_H: u16 = 1;
-
 pub fn render(f: &mut Frame, app: &mut App) {
     let area = f.area();
+    if app.landing {
+        picker::render_landing(f, app);
+        return;
+    }
     // 本帧光标落点由各视图写入（输入框 / 文档编辑器），这里先清空——
     // 没人写就是「本帧不给光标」
     app.cursor_pos = None;
@@ -61,7 +61,11 @@ pub fn render(f: &mut Frame, app: &mut App) {
         0
     };
     // 排队区：提问期间归零（面板顶替）
-    let queue_h: u16 = if question_active { 0 } else { queue::height(app) };
+    let queue_h: u16 = if question_active {
+        0
+    } else {
+        queue::height(app)
+    };
 
     // 底部托盘 = 一份「从上到下」的自报高度清单，由 bands 从底边往上统一分配
     // （不再逐块手算 Rect）。插拔一块只动这份清单；提问时输入框归零让位给面板
@@ -72,7 +76,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
             ("panel", panel_h),
             ("input", if question_active { 0 } else { input_h }),
             ("units", 1),
-            ("footer", FOOTER_H),
         ],
     );
     // 名字取自上面同一份清单的字面量，必命中（拼错是运行期立刻炸，不是静默错位）
@@ -95,8 +98,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // 回写输入框区域：鼠标点击据此判断该聚焦输入还是让输入失焦（见 mouse_ops）
     app.input_area = input_area;
     let units_area = area_of("units");
-    let footer_area = area_of("footer");
-
     // chat 底边 = 托盘最上面那个非空区块的顶边（历史照读到托盘为止）
     let chat_top = header_area.y + HEADER_H;
     let chat_bottom = if question_active {
@@ -134,8 +135,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
         }
         input::render(f, app, input_area);
     }
-    footer::render_footer(f, footer_area, app);
-
     // / 命令补全浮层（贴在输入框上方；输入可编辑且以 / 开头时显示——
     // 运行中也能用：回车执行的命令不该在看不见候选的情况下执行）
     if app.input_editable() && app.input.text.starts_with('/') {
@@ -282,9 +281,9 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(CursorRecorder::new(40, 30)).unwrap();
         terminal.draw(|f| render(f, &mut app)).unwrap();
         let pos = terminal.backend().show.expect("应给出光标位置");
-        // 输入框 4 行（2 视觉行 + 上下横线）贴在 footer/单元条上方 → 第 1 视觉行在
-        // y=25、第 2 在 y=26；列 = 行首缩进 1 + 行内 12（50-38）
-        assert_eq!(pos.y, 26, "光标应折到第 2 视觉行: {pos:?}");
+        // 输入框 4 行（上横线 + 2 视觉行 + 下横线）压在单元条（y=29）上方 →
+        // 第 1 视觉行在 y=26、第 2 在 y=27；列 = 行首缩进 1 + 行内 12（50-38）
+        assert_eq!(pos.y, 27, "光标应折到第 2 视觉行: {pos:?}");
         assert_eq!(pos.x, 1 + 12, "第 2 视觉行行内第 12 列: {pos:?}");
     }
 
@@ -297,9 +296,9 @@ mod tests {
         use wem_protocol::event::{QuestionOption, UserQuestion};
 
         let mut app = test_app().await;
-        app.main
-            .chat
-            .push_entry(ChatEntry::UserMessage { text: "HISTORY-ROW-MARKER".into() });
+        app.main.chat.push_entry(ChatEntry::UserMessage {
+            text: "HISTORY-ROW-MARKER".into(),
+        });
         app.agent.pending_question = Some(PendingQuestionCtx {
             questions: vec![UserQuestion {
                 id: "scope".into(),
@@ -307,8 +306,14 @@ mod tests {
                 question: "选哪个范围".into(),
                 detail: None,
                 options: vec![
-                    QuestionOption { label: "全部".into(), description: String::new() },
-                    QuestionOption { label: "部分".into(), description: String::new() },
+                    QuestionOption {
+                        label: "全部".into(),
+                        description: String::new(),
+                    },
+                    QuestionOption {
+                        label: "部分".into(),
+                        description: String::new(),
+                    },
                 ],
                 multi_select: false,
             }],
@@ -358,7 +363,10 @@ mod tests {
             rows.iter().any(|r| r.contains("部分")),
             "选项 2 应可见: {rows:?}"
         );
-        assert!(hist < qrow, "历史行在提问面板上方: hist={hist} question={qrow}");
+        assert!(
+            hist < qrow,
+            "历史行在提问面板上方: hist={hist} question={qrow}"
+        );
         assert!(qrow > buf.area.height as usize / 2, "提问面板应落在下半屏");
     }
 
@@ -380,8 +388,14 @@ mod tests {
                 question: "选哪个".into(),
                 detail: None,
                 options: vec![
-                    QuestionOption { label: "全部".into(), description: String::new() },
-                    QuestionOption { label: "部分".into(), description: String::new() },
+                    QuestionOption {
+                        label: "全部".into(),
+                        description: String::new(),
+                    },
+                    QuestionOption {
+                        label: "部分".into(),
+                        description: String::new(),
+                    },
                 ],
                 multi_select: false,
             }],
@@ -406,8 +420,7 @@ mod tests {
         assert!(pos.y > 12, "光标落在下半屏的提问面板内: {pos:?}");
 
         // 内容：长文本折行后尾部可见（此前单行 truncate 把末尾截掉）
-        let mut term =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 24)).unwrap();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 24)).unwrap();
         term.draw(|f| render(f, &mut app)).unwrap();
         let buf = term.backend().buffer();
         let rows: Vec<String> = (0..buf.area.height)
@@ -445,8 +458,7 @@ mod tests {
                 parsed: std::cell::OnceCell::new(),
             });
         }
-        let mut term =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
         // 预热：首次 draw 填布局缓存（cache miss 全量重建）
         term.draw(|f| render(f, &mut app)).unwrap();
 
@@ -463,9 +475,9 @@ mod tests {
         // 对照：缓存未命中帧（内容版本每帧变，全量重建 + wrap）
         let t1 = std::time::Instant::now();
         for _ in 0..n {
-            app.main.chat.push_entry(ChatEntry::SystemInfo {
-                text: "x".into(),
-            });
+            app.main
+                .chat
+                .push_entry(ChatEntry::SystemInfo { text: "x".into() });
             term.draw(|f| render(f, &mut app)).unwrap();
         }
         let miss_ms = t1.elapsed().as_secs_f64() * 1000.0 / n as f64;
@@ -484,8 +496,7 @@ mod tests {
     async fn streaming_list_prefix_cost() {
         let mut app = test_app().await;
         app.phase = AppPhase::Streaming;
-        let mut term =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
         term.draw(|f| render(f, &mut app)).unwrap();
         let chunk = "- 这是一条列表项，中文内容，测试每帧成本。\n";
         let (mut worst, mut total, mut n) = (0f64, 0f64, 0u32);
@@ -530,14 +541,21 @@ mod tests {
                 total += ms;
                 n += 1;
             }
-            println!("[A] 流式正文 无代码块: 平均 {:.2} ms 最坏 {:.2} ms", total / n as f64, worst);
+            println!(
+                "[A] 流式正文 无代码块: 平均 {:.2} ms 最坏 {:.2} ms",
+                total / n as f64,
+                worst
+            );
         }
 
         // ── 场景 B：流式正文 = 开着的代码围栏 ──
         {
             let mut app = test_app().await;
             app.phase = AppPhase::Streaming;
-            app.main.chat.streaming_text.push_str("```rust\nfn main() {\n");
+            app.main
+                .chat
+                .streaming_text
+                .push_str("```rust\nfn main() {\n");
             let mut term =
                 ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
             term.draw(|f| render(f, &mut app)).unwrap();
@@ -552,16 +570,25 @@ mod tests {
                 total += ms;
                 n += 1;
             }
-            println!("[B] 流式代码围栏: 平均 {:.2} ms 最坏 {:.2} ms", total / n as f64, worst);
+            println!(
+                "[B] 流式代码围栏: 平均 {:.2} ms 最坏 {:.2} ms",
+                total / n as f64,
+                worst
+            );
         }
 
         // ── 场景 C：长对话 + 运行中工具（每秒重建一次）──
         {
             let mut app = test_app().await;
             for i in 0..1000 {
-                app.main.chat.push_entry(ChatEntry::UserMessage { text: format!("问题 {i}") });
+                app.main.chat.push_entry(ChatEntry::UserMessage {
+                    text: format!("问题 {i}"),
+                });
                 app.main.chat.push_entry(ChatEntry::AssistantText {
-                    text: format!("## 小节 {i}\n\n回复正文，含 `code`、列表与段落。\n\n- 一\n- 二\n\n{}", "正文。".repeat(20)),
+                    text: format!(
+                        "## 小节 {i}\n\n回复正文，含 `code`、列表与段落。\n\n- 一\n- 二\n\n{}",
+                        "正文。".repeat(20)
+                    ),
                     thinking: Some("思考。".repeat(20)),
                     parsed: std::cell::OnceCell::new(),
                 });
@@ -569,7 +596,11 @@ mod tests {
                     id: format!("t{i}"),
                     name: "read_file".into(),
                     args_summary: "{}".into(),
-                    status: if i == 999 { ToolCallStatus::Running } else { ToolCallStatus::Done },
+                    status: if i == 999 {
+                        ToolCallStatus::Running
+                    } else {
+                        ToolCallStatus::Done
+                    },
                     result: None,
                     summary: None,
                     progress: None,
@@ -582,7 +613,9 @@ mod tests {
             // 重建帧：版本变（每秒一次）
             let t = Instant::now();
             for _ in 0..20 {
-                app.main.chat.push_entry(ChatEntry::SystemInfo { text: "x".into() });
+                app.main
+                    .chat
+                    .push_entry(ChatEntry::SystemInfo { text: "x".into() });
                 term.draw(|f| render(f, &mut app)).unwrap();
             }
             let rebuild = t.elapsed().as_secs_f64() * 1000.0 / 20.0;
@@ -605,7 +638,9 @@ mod tests {
         {
             let mut app = test_app().await;
             for i in 0..1000 {
-                app.main.chat.push_entry(ChatEntry::UserMessage { text: format!("问题 {i}") });
+                app.main.chat.push_entry(ChatEntry::UserMessage {
+                    text: format!("问题 {i}"),
+                });
                 app.main.chat.push_entry(ChatEntry::AssistantText {
                     text: format!("回复 {i}\n\n{}", "正文。".repeat(30)),
                     thinking: None,
@@ -622,7 +657,11 @@ mod tests {
                 term.draw(|f| render(f, &mut app)).unwrap();
             }
             let scroll = t.elapsed().as_secs_f64() * 1000.0 / 400.0;
-            println!("[D] 滚动帧(对话 {} 条): {:.2} ms", app.main.chat.entries.len(), scroll);
+            println!(
+                "[D] 滚动帧(对话 {} 条): {:.2} ms",
+                app.main.chat.entries.len(),
+                scroll
+            );
         }
     }
 }

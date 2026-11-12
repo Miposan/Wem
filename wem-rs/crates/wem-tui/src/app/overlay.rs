@@ -1,7 +1,6 @@
 //! Overlay — 居中浮层状态（会话恢复 / 模型选择 / 帮助）
 //!
-//! 一个浮层容器三种内容（kind 决定按键路由与渲染）：
-//! - Session：/resume 会话列表（scope 过滤 + 字符过滤 + d 删除）
+//! 一个浮层容器多种内容（kind 决定按键路由与渲染）：
 //! - Model：/model 模型选择（数据源 agent.models）
 //! - Help：? / /help 按键速查
 //!
@@ -12,8 +11,6 @@ use wem_protocol::session::{RewindPoint, SessionSummary};
 /// 浮层内容类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayKind {
-    /// /resume 会话列表
-    Session,
     /// /model 模型选择
     Model,
     /// ? / /help 按键速查
@@ -65,7 +62,6 @@ pub struct OverlayState {
     pub confirm_delete: bool,
     /// Session 浮层中按 d 删除的会话（tick 异步消费）
     pub pending_destroy: Option<String>,
-    pub pending_resume_picker: bool,
     /// scope 切换后的懒重拉（Session 浮层，tick 异步消费）
     pub pending_scope_reload: bool,
     pub pending_new_session: bool,
@@ -85,7 +81,7 @@ impl OverlayState {
     pub fn new() -> Self {
         Self {
             open: false,
-            kind: OverlayKind::Session,
+            kind: OverlayKind::Help,
             scope: OverlayScope::Project,
             resume_items: Vec::new(),
             selected: 0,
@@ -94,7 +90,6 @@ impl OverlayState {
             pending_resume: None,
             confirm_delete: false,
             pending_destroy: None,
-            pending_resume_picker: false,
             pending_scope_reload: false,
             pending_new_session: false,
             pending_stats: false,

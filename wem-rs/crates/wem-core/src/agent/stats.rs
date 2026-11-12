@@ -8,8 +8,8 @@
 //! 客户端展示统计用同一份定义。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use wem_protocol::stats::{StatsSnapshot, ToolStat};
 
@@ -43,7 +43,8 @@ impl AgentStats {
 
     pub(crate) fn record_tokens(&self, in_tokens: u64, out_tokens: u64) {
         self.total_tokens_in.fetch_add(in_tokens, Ordering::Relaxed);
-        self.total_tokens_out.fetch_add(out_tokens, Ordering::Relaxed);
+        self.total_tokens_out
+            .fetch_add(out_tokens, Ordering::Relaxed);
     }
 
     pub(crate) fn record_tools(&self, tools: &[(&str, bool)]) {
@@ -116,9 +117,17 @@ mod tests {
         assert_eq!(snap.completed, 1);
         assert_eq!(snap.errors, 1);
         assert_eq!(snap.tools.len(), 3);
-        let file_read = snap.tools.iter().find(|(n, _, _)| n == "file_read").unwrap();
+        let file_read = snap
+            .tools
+            .iter()
+            .find(|(n, _, _)| n == "file_read")
+            .unwrap();
         assert_eq!(file_read.2, 0);
-        let shell = snap.tools.iter().find(|(n, _, _)| n == "shell_exec").unwrap();
+        let shell = snap
+            .tools
+            .iter()
+            .find(|(n, _, _)| n == "shell_exec")
+            .unwrap();
         assert_eq!(shell.2, 1);
     }
 

@@ -39,12 +39,20 @@ pub struct ExecProcess {
 
 impl ExecProcess {
     #[cfg(target_os = "windows")]
-    pub async fn spawn(id: u64, command: &str, workdir: Option<&Path>) -> Result<Arc<Self>, String> {
+    pub async fn spawn(
+        id: u64,
+        command: &str,
+        workdir: Option<&Path>,
+    ) -> Result<Arc<Self>, String> {
         Self::spawn_pipe(id, command, workdir).await
     }
 
     #[cfg(not(target_os = "windows"))]
-    pub async fn spawn(id: u64, command: &str, workdir: Option<&Path>) -> Result<Arc<Self>, String> {
+    pub async fn spawn(
+        id: u64,
+        command: &str,
+        workdir: Option<&Path>,
+    ) -> Result<Arc<Self>, String> {
         Self::spawn_pty(id, command, workdir).await
     }
 
@@ -65,9 +73,13 @@ impl ExecProcess {
     pub async fn yield_output(&self, yield_time: Duration) -> ProcessOutput {
         let deadline = tokio::time::Instant::now() + yield_time;
         loop {
-            if self.has_exited() { break; }
+            if self.has_exited() {
+                break;
+            }
             let notified = tokio::time::timeout_at(deadline, self.notify.notified()).await;
-            if notified.is_err() { break; }
+            if notified.is_err() {
+                break;
+            }
         }
         let output = self.log.lock().unwrap().drain_increment();
         ProcessOutput {
@@ -90,7 +102,8 @@ impl ExecProcess {
                 Duration::from_secs(5),
                 tokio::task::spawn_blocking(move || -> Result<(), String> {
                     let mut w = writer.lock().unwrap();
-                    w.write_all(&bytes).map_err(|e| format!("write_stdin 失败: {e}"))?;
+                    w.write_all(&bytes)
+                        .map_err(|e| format!("write_stdin 失败: {e}"))?;
                     w.flush().map_err(|e| format!("flush 失败: {e}"))
                 }),
             )
@@ -113,16 +126,25 @@ impl ExecProcess {
     // ─── Windows 管道实现 ──────────────────────────────────────
 
     #[cfg(target_os = "windows")]
-    async fn spawn_pipe(id: u64, command: &str, workdir: Option<&Path>) -> Result<Arc<Self>, String> {
+    async fn spawn_pipe(
+        id: u64,
+        command: &str,
+        workdir: Option<&Path>,
+    ) -> Result<Arc<Self>, String> {
         use std::process::{Command as StdCommand, Stdio};
 
-        let effective = format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {}", command);
+        let effective = format!(
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; {}",
+            command
+        );
         let mut cmd = StdCommand::new("powershell");
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", &effective])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(dir) = workdir { cmd.current_dir(dir); }
+        if let Some(dir) = workdir {
+            cmd.current_dir(dir);
+        }
 
         let mut child = cmd.spawn().map_err(|e| format!("spawn 失败: {e}"))?;
         let stdout = child.stdout.take().ok_or("stdout 管道不可用")?;
@@ -133,37 +155,76 @@ impl ExecProcess {
         let child = Arc::new(Mutex::new(Some(ProcChild::Std(child))));
 
         // stdout 读线程
-        spawn_reader(stdout, Arc::clone(&log), Arc::clone(&notify),
-            Arc::clone(&closed), Arc::clone(&exit_code), Arc::clone(&child));
+        spawn_reader(
+            stdout,
+            Arc::clone(&log),
+            Arc::clone(&notify),
+            Arc::clone(&closed),
+            Arc::clone(&exit_code),
+            Arc::clone(&child),
+        );
         // stderr 读线程
-        spawn_reader(stderr, log.clone(), notify.clone(), closed.clone(),
-            exit_code.clone(), child.clone());
+        spawn_reader(
+            stderr,
+            log.clone(),
+            notify.clone(),
+            closed.clone(),
+            exit_code.clone(),
+            child.clone(),
+        );
 
-        Ok(Arc::new(Self { id, child, log, notify, closed, exit_code,
-            writer: Arc::new(Mutex::new(Box::new(stdin))) }))
+        Ok(Arc::new(Self {
+            id,
+            child,
+            log,
+            notify,
+            closed,
+            exit_code,
+            writer: Arc::new(Mutex::new(Box::new(stdin))),
+        }))
     }
 
     // ─── Unix PTY 实现 ────────────────────────────────────────
 
     #[cfg(not(target_os = "windows"))]
-    async fn spawn_pty(id: u64, command: &str, workdir: Option<&Path>) -> Result<Arc<Self>, String> {
-        use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    async fn spawn_pty(
+        id: u64,
+        command: &str,
+        workdir: Option<&Path>,
+    ) -> Result<Arc<Self>, String> {
+        use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
         let pty_system = native_pty_system();
         let pair = pty_system
-            .openpty(PtySize { rows: 40, cols: 160, pixel_width: 0, pixel_height: 0 })
+            .openpty(PtySize {
+                rows: 40,
+                cols: 160,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
             .map_err(|e| format!("openpty 失败: {e}"))?;
 
         let mut cmd = CommandBuilder::new("sh");
         cmd.arg("-c");
         cmd.arg(command);
-        if let Some(dir) = workdir { cmd.cwd(dir); }
+        if let Some(dir) = workdir {
+            cmd.cwd(dir);
+        }
 
-        let child = pair.slave.spawn_command(cmd).map_err(|e| format!("spawn 失败: {e}"))?;
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| format!("spawn 失败: {e}"))?;
         drop(pair.slave);
 
-        let mut reader = pair.master.try_clone_reader().map_err(|e| format!("reader: {e}"))?;
-        let writer = pair.master.take_writer().map_err(|e| format!("writer: {e}"))?;
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| format!("reader: {e}"))?;
+        let writer = pair
+            .master
+            .take_writer()
+            .map_err(|e| format!("writer: {e}"))?;
 
         let (log, notify, closed, exit_code) = shared_state();
         let child = Arc::new(Mutex::new(Some(ProcChild::Pty(child))));
@@ -171,8 +232,11 @@ impl ExecProcess {
         // master 必须随读线程存活（否则 drop 关闭 PTY，输出全丢）
         let master = pair.master;
         let (log_t, notify_t, closed_t, exit_code_t, child_t) = (
-            Arc::clone(&log), Arc::clone(&notify), Arc::clone(&closed),
-            Arc::clone(&exit_code), Arc::clone(&child),
+            Arc::clone(&log),
+            Arc::clone(&notify),
+            Arc::clone(&closed),
+            Arc::clone(&exit_code),
+            Arc::clone(&child),
         );
         tokio::task::spawn_blocking(move || {
             let _pty_guard = master;
@@ -195,8 +259,15 @@ impl ExecProcess {
             }
         });
 
-        Ok(Arc::new(Self { id, child, log, notify, closed, exit_code,
-            writer: Arc::new(Mutex::new(writer)) }))
+        Ok(Arc::new(Self {
+            id,
+            child,
+            log,
+            notify,
+            closed,
+            exit_code,
+            writer: Arc::new(Mutex::new(writer)),
+        }))
     }
 }
 

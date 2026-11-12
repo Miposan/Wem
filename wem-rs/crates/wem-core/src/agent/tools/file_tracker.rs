@@ -51,13 +51,20 @@ impl FileReadTracker {
         current_mtime: SystemTime,
     ) -> Result<(), String> {
         let files = self.files.lock().unwrap();
-        match files.get(&(session_id.to_string(), agent_id.to_string(), path.to_path_buf())) {
+        match files.get(&(
+            session_id.to_string(),
+            agent_id.to_string(),
+            path.to_path_buf(),
+        )) {
             None => Err(
                 "File has not been read by this agent. Use file_read first to see current content."
                     .to_string(),
             ),
-            Some(recorded) if *recorded != current_mtime => Err("File has been modified since last read. \
-                 Re-read the file with file_read before editing.".to_string()),
+            Some(recorded) if *recorded != current_mtime => {
+                Err("File has been modified since last read. \
+                 Re-read the file with file_read before editing."
+                    .to_string())
+            }
             Some(_) => Ok(()),
         }
     }

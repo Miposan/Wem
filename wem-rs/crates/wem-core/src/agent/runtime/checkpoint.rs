@@ -59,7 +59,13 @@ impl AgentRuntime {
         session_cancel: tokio_util::sync::CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
-        let mut rt = AgentRuntime::new(cp.config.clone(), &cp.policy, Vec::new(), session_cancel, deps);
+        let mut rt = AgentRuntime::new(
+            cp.config.clone(),
+            &cp.policy,
+            Vec::new(),
+            session_cancel,
+            deps,
+        );
         rt.id = cp.id;
         rt.kind = cp.kind;
         rt.parent = cp.parent;

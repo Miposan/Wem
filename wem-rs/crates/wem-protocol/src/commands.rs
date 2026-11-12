@@ -34,8 +34,8 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         desc: "Start a new session",
     },
     BuiltinCommand {
-        name: "/resume",
-        desc: "Resume a session",
+        name: "/sessions",
+        desc: "Back to session list",
     },
     BuiltinCommand {
         name: "/model",

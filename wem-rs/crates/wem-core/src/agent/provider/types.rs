@@ -156,6 +156,19 @@ pub enum ProviderError {
     StreamParse(String),
 }
 
+/// 保留网络错误的完整 source chain。reqwest 顶层错误经常只有
+/// "error sending request"，连接失败、TLS、代理和超时原因藏在 source 里。
+pub fn network_error<E: std::error::Error>(error: E) -> ProviderError {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(error) = source {
+        message.push_str(": ");
+        message.push_str(&error.to_string());
+        source = error.source();
+    }
+    ProviderError::Network(message)
+}
+
 /// 上下文超长的报文特征（小写包含匹配）。三家协议的措辞：
 /// Anthropic "prompt is too long"；OpenAI 兼容与 DeepSeek "maximum context
 /// length" / "context_length_exceeded"；个别兼容端点 "too many tokens"

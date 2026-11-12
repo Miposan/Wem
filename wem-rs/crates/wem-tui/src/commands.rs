@@ -134,12 +134,10 @@ impl App {
                 self.main.scroll.auto_follow = true;
                 self.pending_clear_session = true;
             }
-            "/resume" => {
-                self.picker.pending_resume_picker = true;
-            }
             "/new" => {
                 self.picker.pending_new_session = true;
             }
+            "/sessions" => self.return_to_landing(),
             // 无参弹模型选择浮层（↑↓ 选、Enter 切换）
             "/model" => self.open_model_picker(),
             // 把当前会话模型写为全局默认（wem.json default_model）——

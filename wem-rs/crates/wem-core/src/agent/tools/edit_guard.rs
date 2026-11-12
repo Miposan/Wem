@@ -32,14 +32,12 @@ pub(super) async fn touch_after_edit(ctx: &ToolContext, path: &Path) {
     if let Ok(meta) = tokio::fs::metadata(path).await
         && let Ok(mtime) = meta.modified()
     {
-        ctx.resources
-            .file_tracker
-            .touch(
-                &ctx.ident.session_id,
-                &ctx.ident.agent_id,
-                path.to_path_buf(),
-                mtime,
-            );
+        ctx.resources.file_tracker.touch(
+            &ctx.ident.session_id,
+            &ctx.ident.agent_id,
+            path.to_path_buf(),
+            mtime,
+        );
     }
 }
 
@@ -82,7 +80,9 @@ pub(super) fn compute_diff(old: &str, new: &str) -> String {
         let new_start = first_new.start + 1;
         let old_len = last.old_range().end - first_old.start;
         let new_len = last.new_range().end - first_new.start;
-        out.push_str(&format!("\n@@ -{old_start},{old_len} +{new_start},{new_len} @@"));
+        out.push_str(&format!(
+            "\n@@ -{old_start},{old_len} +{new_start},{new_len} @@"
+        ));
         for op in &group {
             for change in diff.iter_changes(op) {
                 // 前缀 + 行号（删除行用旧行号、新增行用新行号、上下文行任取）
@@ -91,7 +91,10 @@ pub(super) fn compute_diff(old: &str, new: &str) -> String {
                     ChangeTag::Delete => ('-', change.old_index().map(|i| i + 1).unwrap_or(0)),
                     ChangeTag::Equal => (' ', change.old_index().map(|i| i + 1).unwrap_or(0)),
                 };
-                out.push_str(&format!("\n{prefix}{lineno:>4} {}", change.value().trim_end()));
+                out.push_str(&format!(
+                    "\n{prefix}{lineno:>4} {}",
+                    change.value().trim_end()
+                ));
             }
         }
     }

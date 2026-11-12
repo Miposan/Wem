@@ -224,7 +224,7 @@ mod tests {
             }
         }
 
-        let mut ctx = test_support::test_ctx(std::path::Path::new("."), None);
+        let mut ctx = test_support::test_ctx(std::path::Path::new("."));
 
         // 选项数不足
         let bad = AskUser

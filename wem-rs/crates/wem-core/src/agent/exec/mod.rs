@@ -21,4 +21,3 @@ pub mod process;
 pub use background::BackgroundTaskManager;
 pub use manager::ExecManager;
 pub use process::{ExecProcess, ProcessOutput};
-

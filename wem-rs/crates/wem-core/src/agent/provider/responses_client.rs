@@ -250,7 +250,7 @@ impl ResponsesClient {
             )
             .send()
             .await
-            .map_err(|e| ProviderError::Network(e.to_string()))?;
+            .map_err(super::network_error)?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -267,7 +267,7 @@ impl ResponsesClient {
         let stream = resp.bytes_stream().eventsource().flat_map(|result| {
             let events: Vec<Result<GenerationEvent, ProviderError>> = match result {
                 Ok(event) => parse_stream_event(&event.data),
-                Err(e) => vec![Err(ProviderError::Network(e.to_string()))],
+                Err(e) => vec![Err(super::network_error(e))],
             };
             futures::stream::iter(events)
         });
@@ -300,7 +300,7 @@ impl ResponsesClient {
             )
             .send()
             .await
-            .map_err(|e| ProviderError::Network(e.to_string()))?;
+            .map_err(super::network_error)?;
 
         let status = resp.status();
         if !status.is_success() {

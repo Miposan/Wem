@@ -143,7 +143,9 @@ impl LoroBackend {
             .map(|m| m.keys().cloned().collect())
             .unwrap_or_default();
         let parent_of = |id: &str| -> Option<String> {
-            docs.ensure_mergeable_map(id).ok().and_then(|f| str_from(&f, F_PARENT))
+            docs.ensure_mergeable_map(id)
+                .ok()
+                .and_then(|f| str_from(&f, F_PARENT))
         };
         let mut out = Vec::new();
         for key in &keys {
@@ -166,9 +168,13 @@ impl LoroBackend {
 // ─── 转换辅助 ──────────────────────────────────────────────────
 
 fn str_from(map: &LoroMap, key: &str) -> Option<String> {
-    map.get(key)?.into_value().ok()?.into_string().ok().map(|s| s.to_string())
+    map.get(key)?
+        .into_value()
+        .ok()?
+        .into_string()
+        .ok()
+        .map(|s| s.to_string())
 }
-
 
 /// 从字段子 map 组装 Document（标量字段级 + 数组元素级，全 CRDT 结构）。
 fn doc_from_fields(fields: &LoroMap) -> Option<Document> {
@@ -205,8 +211,12 @@ fn loro_list_strings(fields: &LoroMap, key: &str) -> Vec<String> {
 
 /// 把 Document 写入字段子 map（标量 insert + 数组 ensure_mergeable_list 重建）。
 fn write_doc_fields(fields: &LoroMap, doc: &Document) -> Result<(), StoreError> {
-    fields.insert(F_DOC_ID, doc.doc_id.as_str()).map_err(loro_err)?;
-    fields.insert(F_TITLE, doc.title.as_str()).map_err(loro_err)?;
+    fields
+        .insert(F_DOC_ID, doc.doc_id.as_str())
+        .map_err(loro_err)?;
+    fields
+        .insert(F_TITLE, doc.title.as_str())
+        .map_err(loro_err)?;
     if let Some(icon) = &doc.icon {
         fields.insert(F_ICON, icon.as_str()).map_err(loro_err)?;
     }
@@ -215,11 +225,19 @@ fn write_doc_fields(fields: &LoroMap, doc: &Document) -> Result<(), StoreError> 
     }
     write_string_list(fields, F_FILE_IDS, &doc.file_ids)?;
     write_string_list(fields, F_TAGS, &doc.tags)?;
-    fields.insert(F_CREATED, doc.created.as_str()).map_err(loro_err)?;
-    fields.insert(F_MODIFIED, doc.modified.as_str()).map_err(loro_err)?;
-    fields.insert(F_AUTHOR, doc.author.as_str()).map_err(loro_err)?;
+    fields
+        .insert(F_CREATED, doc.created.as_str())
+        .map_err(loro_err)?;
+    fields
+        .insert(F_MODIFIED, doc.modified.as_str())
+        .map_err(loro_err)?;
+    fields
+        .insert(F_AUTHOR, doc.author.as_str())
+        .map_err(loro_err)?;
     if let Some(perm) = &doc.permission {
-        fields.insert(F_PERMISSION, perm.as_str()).map_err(loro_err)?;
+        fields
+            .insert(F_PERMISSION, perm.as_str())
+            .map_err(loro_err)?;
     }
     Ok(())
 }
@@ -245,7 +263,9 @@ fn block_from_node(tree: &LoroTree, tid: TreeID, doc_id: &str) -> Option<Block> 
     let map = tree.get_meta(tid).ok()?;
     Some(Block {
         block_id: str_from(&map, F_BLOCK_ID)?,
-        block_type: block_type_from_str(&str_from(&map, F_TYPE).unwrap_or_else(|| "paragraph".into())),
+        block_type: block_type_from_str(
+            &str_from(&map, F_TYPE).unwrap_or_else(|| "paragraph".into()),
+        ),
         properties: json_from(&map, F_PROPERTIES).unwrap_or_default(),
         content: str_from(&map, F_CONTENT),
         ref_id: str_from(&map, F_REF),
@@ -263,8 +283,10 @@ fn json_from<T: serde::de::DeserializeOwned>(map: &LoroMap, key: &str) -> Option
 }
 
 fn write_block_meta(map: &LoroMap, b: &Block) -> Result<(), StoreError> {
-    map.insert(F_BLOCK_ID, b.block_id.as_str()).map_err(loro_err)?;
-    map.insert(F_TYPE, b.block_type.as_str()).map_err(loro_err)?;
+    map.insert(F_BLOCK_ID, b.block_id.as_str())
+        .map_err(loro_err)?;
+    map.insert(F_TYPE, b.block_type.as_str())
+        .map_err(loro_err)?;
     if let Some(c) = &b.content {
         map.insert(F_CONTENT, c.as_str()).map_err(loro_err)?;
     }
@@ -276,8 +298,10 @@ fn write_block_meta(map: &LoroMap, b: &Block) -> Result<(), StoreError> {
             serde_json::to_string(&b.properties).map_err(|e| StoreError::Loro(e.to_string()))?;
         map.insert(F_PROPERTIES, json.as_str()).map_err(loro_err)?;
     }
-    map.insert(F_CREATED, b.created.as_str()).map_err(loro_err)?;
-    map.insert(F_MODIFIED, b.modified.as_str()).map_err(loro_err)?;
+    map.insert(F_CREATED, b.created.as_str())
+        .map_err(loro_err)?;
+    map.insert(F_MODIFIED, b.modified.as_str())
+        .map_err(loro_err)?;
     map.insert(F_AUTHOR, b.author.as_str()).map_err(loro_err)?;
     Ok(())
 }
@@ -288,12 +312,7 @@ fn loro_err(e: loro::LoroError) -> StoreError {
 
 /// 按物理树 DFS 前序遍历：从 parent 的 children（fractional index 排序）递归。
 /// 用于 list_blocks 输出可渲染顺序的扁平块列表。
-fn walk_children(
-    tree: &LoroTree,
-    parent: TreeParentId,
-    doc_id: &str,
-    out: &mut Vec<Block>,
-) {
+fn walk_children(tree: &LoroTree, parent: TreeParentId, doc_id: &str, out: &mut Vec<Block>) {
     if let Some(children) = tree.children(parent) {
         for tid in children {
             if let Some(b) = block_from_node(tree, tid, doc_id) {
@@ -327,7 +346,10 @@ impl DocumentStore for LoroBackend {
         let idx = self.index_doc.lock().unwrap();
         let docs = Self::documents_map(&idx);
         if docs.get(&doc.doc_id).is_some() {
-            return Err(StoreError::DocumentNotFound(format!("{}(已存在)", doc.doc_id)));
+            return Err(StoreError::DocumentNotFound(format!(
+                "{}(已存在)",
+                doc.doc_id
+            )));
         }
         if let Some(p) = &doc.parent_doc_id {
             if docs.get(p).is_none() {
@@ -374,7 +396,9 @@ impl DocumentStore for LoroBackend {
         if docs.get(doc_id).is_none() {
             return Err(StoreError::DocumentNotFound(doc_id.into()));
         }
-        Self::doc_fields(&docs, doc_id)?.insert(F_TITLE, title).map_err(loro_err)?;
+        Self::doc_fields(&docs, doc_id)?
+            .insert(F_TITLE, title)
+            .map_err(loro_err)?;
         idx.commit();
         Ok(())
     }
@@ -426,7 +450,6 @@ impl DocumentStore for LoroBackend {
         }
         Ok(())
     }
-
 }
 
 // ─── BlockStore（内容树 = LoroTree）─────────────────────────────
@@ -449,7 +472,9 @@ impl BlockStore for LoroBackend {
         let arc = self.content_doc(doc_id)?;
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
-        Ok(self.block_tid_locked(doc_id, block_id, &tree).and_then(|tid| block_from_node(&tree, tid, doc_id)))
+        Ok(self
+            .block_tid_locked(doc_id, block_id, &tree)
+            .and_then(|tid| block_from_node(&tree, tid, doc_id)))
     }
 
     fn update_block(
@@ -463,7 +488,9 @@ impl BlockStore for LoroBackend {
         let arc = self.content_doc(doc_id)?;
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
-        let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
+        let tid = self
+            .block_tid_locked(doc_id, block_id, &tree)
+            .ok_or(StoreError::BlockNotFound(block_id.into()))?;
         let meta = tree.get_meta(tid).map_err(loro_err)?;
         if let Some(bt) = block_type {
             meta.insert(F_TYPE, bt.as_str()).map_err(loro_err)?;
@@ -475,35 +502,56 @@ impl BlockStore for LoroBackend {
             if props.is_empty() {
                 meta.delete(F_PROPERTIES).map_err(loro_err)?;
             } else {
-                let json = serde_json::to_string(props).map_err(|e| StoreError::Loro(e.to_string()))?;
+                let json =
+                    serde_json::to_string(props).map_err(|e| StoreError::Loro(e.to_string()))?;
                 meta.insert(F_PROPERTIES, json.as_str()).map_err(loro_err)?;
             }
         }
         // 更新修改时间
-        let now = format!("{}", std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0));
+        let now = format!(
+            "{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        );
         meta.insert(F_MODIFIED, now.as_str()).map_err(loro_err)?;
         doc.commit();
         Ok(())
     }
 
-    fn update_block_content(&self, doc_id: &str, block_id: &str, content: &str) -> Result<(), StoreError> {
+    fn update_block_content(
+        &self,
+        doc_id: &str,
+        block_id: &str,
+        content: &str,
+    ) -> Result<(), StoreError> {
         let arc = self.content_doc(doc_id)?;
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
-        let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
-        tree.get_meta(tid).map_err(loro_err)?.insert(F_CONTENT, content).map_err(loro_err)?;
+        let tid = self
+            .block_tid_locked(doc_id, block_id, &tree)
+            .ok_or(StoreError::BlockNotFound(block_id.into()))?;
+        tree.get_meta(tid)
+            .map_err(loro_err)?
+            .insert(F_CONTENT, content)
+            .map_err(loro_err)?;
         doc.commit();
         Ok(())
     }
 
-    fn move_block(&self, doc_id: &str, block_id: &str, target: MoveTarget) -> Result<(), StoreError> {
+    fn move_block(
+        &self,
+        doc_id: &str,
+        block_id: &str,
+        target: MoveTarget,
+    ) -> Result<(), StoreError> {
         let arc = self.content_doc(doc_id)?;
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
-        let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
+        let tid = self
+            .block_tid_locked(doc_id, block_id, &tree)
+            .ok_or(StoreError::BlockNotFound(block_id.into()))?;
         match target {
             // TODO(平铺重构): Loro 后端同步模型待按平铺重构，Child 语义已移除
             MoveTarget::Before(sibling) => {
@@ -523,7 +571,12 @@ impl BlockStore for LoroBackend {
         Ok(())
     }
 
-    fn set_block_indent(&self, doc_id: &str, block_id: &str, _indent: u32) -> Result<(), StoreError> {
+    fn set_block_indent(
+        &self,
+        doc_id: &str,
+        block_id: &str,
+        _indent: u32,
+    ) -> Result<(), StoreError> {
         // TODO(平铺重构): Loro 后端待按平铺模型重构（indent 需存 map）
         let _ = (doc_id, block_id);
         Ok(())
@@ -533,7 +586,9 @@ impl BlockStore for LoroBackend {
         let arc = self.content_doc(doc_id)?;
         let doc = arc.lock().unwrap();
         let tree = doc.get_tree(CONTENT_TREE);
-        let tid = self.block_tid_locked(doc_id, block_id, &tree).ok_or(StoreError::BlockNotFound(block_id.into()))?;
+        let tid = self
+            .block_tid_locked(doc_id, block_id, &tree)
+            .ok_or(StoreError::BlockNotFound(block_id.into()))?;
         // 级联删除子块（与 delete_document 一致：删除文件夹语义）
         let descendants = collect_block_descendants(&tree, tid);
         let descendant_ids: Vec<String> = descendants
@@ -590,7 +645,8 @@ impl LoroBackend {
     pub fn import_update(&self, doc_id: &str, bytes: &[u8]) -> Result<(), StoreError> {
         let arc = self.doc_handle(doc_id)?;
         let doc = arc.lock().unwrap();
-        doc.import(bytes).map_err(|e| StoreError::Loro(format!("{e:?}")))?;
+        doc.import(bytes)
+            .map_err(|e| StoreError::Loro(format!("{e:?}")))?;
         Ok(())
     }
 }

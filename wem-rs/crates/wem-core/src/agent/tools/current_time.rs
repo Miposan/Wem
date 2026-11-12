@@ -17,11 +17,15 @@ struct CurrentTimeArgs {}
 
 #[async_trait]
 impl Tool for CurrentTime {
-    fn name(&self) -> &str { "current_time" }
+    fn name(&self) -> &str {
+        "current_time"
+    }
     fn description(&self) -> &str {
         "Get the current date and time (for timestamps, log naming, or time-aware reasoning)"
     }
-    fn input_schema(&self) -> serde_json::Value { schema_for::<CurrentTimeArgs>() }
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<CurrentTimeArgs>()
+    }
     fn prompt(&self) -> &str {
         "Get the current date and time.\n\
          **When to use**: Naming files/logs with timestamps, or when time matters to the task.\n\
@@ -30,7 +34,9 @@ impl Tool for CurrentTime {
     fn summary(&self, _args: &serde_json::Value, result: &ToolResult) -> String {
         format!("当前时间 {}", result.content)
     }
-    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool { true }
+    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
+        true
+    }
 
     async fn execute(&self, _args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
         let now = chrono::Local::now();

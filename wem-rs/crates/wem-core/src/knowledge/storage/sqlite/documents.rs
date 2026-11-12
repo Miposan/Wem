@@ -1,6 +1,6 @@
 //! DocumentStore 实现 —— 文档树 CRUD + 级联删除
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 use wem_protocol::knowledge::Document;
 
@@ -54,7 +54,9 @@ impl DocumentStore for super::SqliteStore {
             rusqlite::params_from_iter(doc_to_params(doc).iter().map(|p| p.as_ref())),
         )
         .map_err(|e| StoreError::Db(format!("create_document: {e}")))?;
-        self.emit(StoreEvent::DocumentCreated { document: doc.clone() });
+        self.emit(StoreEvent::DocumentCreated {
+            document: doc.clone(),
+        });
         Ok(())
     }
 
@@ -66,7 +68,9 @@ impl DocumentStore for super::SqliteStore {
         let mut rows = stmt
             .query_map(params![doc_id], row_to_doc)
             .map_err(|e| StoreError::Db(e.to_string()))?;
-        rows.next().transpose().map_err(|e| StoreError::Db(e.to_string()))
+        rows.next()
+            .transpose()
+            .map_err(|e| StoreError::Db(e.to_string()))
     }
 
     fn list_all_documents(&self) -> Result<Vec<Document>, StoreError> {
@@ -92,7 +96,9 @@ impl DocumentStore for super::SqliteStore {
             params![doc_id, title, now],
         )
         .map_err(|e| StoreError::Db(e.to_string()))?;
-        self.emit(StoreEvent::DocumentUpdated { doc_id: doc_id.to_string() });
+        self.emit(StoreEvent::DocumentUpdated {
+            doc_id: doc_id.to_string(),
+        });
         Ok(())
     }
 
@@ -125,7 +131,9 @@ impl DocumentStore for super::SqliteStore {
             params![doc_id, new_parent, now],
         )
         .map_err(|e| StoreError::Db(e.to_string()))?;
-        self.emit(StoreEvent::DocumentUpdated { doc_id: doc_id.to_string() });
+        self.emit(StoreEvent::DocumentUpdated {
+            doc_id: doc_id.to_string(),
+        });
         Ok(())
     }
 
@@ -135,17 +143,31 @@ impl DocumentStore for super::SqliteStore {
         let mut to_delete = collect_doc_descendants(&conn, doc_id)?;
         to_delete.push(doc_id.to_string());
         for id in &to_delete {
-            conn.execute("DELETE FROM knowledge_documents WHERE doc_id = ?1", params![id])
-                .map_err(|e| StoreError::Db(e.to_string()))?;
-            conn.execute("DELETE FROM knowledge_blocks WHERE doc_id = ?1", params![id])
-                .map_err(|e| StoreError::Db(e.to_string()))?;
+            conn.execute(
+                "DELETE FROM knowledge_documents WHERE doc_id = ?1",
+                params![id],
+            )
+            .map_err(|e| StoreError::Db(e.to_string()))?;
+            conn.execute(
+                "DELETE FROM knowledge_blocks WHERE doc_id = ?1",
+                params![id],
+            )
+            .map_err(|e| StoreError::Db(e.to_string()))?;
             // 同步清 FTS + 派生索引，避免孤儿索引命中已删除的块
-            conn.execute("DELETE FROM knowledge_blocks_fts WHERE doc_id = ?1", params![id])
-                .map_err(|e| StoreError::Db(e.to_string()))?;
-            conn.execute("DELETE FROM block_tree_index WHERE doc_id = ?1", params![id])
-                .map_err(|e| StoreError::Db(e.to_string()))?;
+            conn.execute(
+                "DELETE FROM knowledge_blocks_fts WHERE doc_id = ?1",
+                params![id],
+            )
+            .map_err(|e| StoreError::Db(e.to_string()))?;
+            conn.execute(
+                "DELETE FROM block_tree_index WHERE doc_id = ?1",
+                params![id],
+            )
+            .map_err(|e| StoreError::Db(e.to_string()))?;
         }
-        self.emit(StoreEvent::DocumentDeleted { doc_id: doc_id.to_string() });
+        self.emit(StoreEvent::DocumentDeleted {
+            doc_id: doc_id.to_string(),
+        });
         Ok(())
     }
 }

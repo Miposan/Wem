@@ -72,8 +72,6 @@ pub struct ToolResources {
     pub tasks: Arc<TaskRegistry>,
     /// 文件读取追踪（apply_patch 的「先读后改」mtime 校验）
     pub file_tracker: Arc<FileReadTracker>,
-    /// 知识库存储（knowledge_ops 用；None = 未注入）
-    pub store: Option<Arc<crate::knowledge::storage::SqliteStore>>,
     /// 提问出口（ask_user 用；见 AskSink）
     pub ask: Arc<dyn AskSink>,
     /// 快照出口（编辑工具落盘前调用；见 SnapshotSink）

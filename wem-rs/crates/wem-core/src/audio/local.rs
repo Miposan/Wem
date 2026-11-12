@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use sherpa_onnx::{
-    OfflineRecognizer, OfflineRecognizerConfig, OfflineSenseVoiceModelConfig,
-    SileroVadModelConfig, VadModelConfig, VoiceActivityDetector,
+    OfflineRecognizer, OfflineRecognizerConfig, OfflineSenseVoiceModelConfig, SileroVadModelConfig,
+    VadModelConfig, VoiceActivityDetector,
 };
 
 use wem_protocol::audio::AudioProvider;
@@ -61,13 +61,17 @@ struct RecognizerCache {
 
 static RECOGNIZER: OnceLock<Mutex<Option<RecognizerCache>>> = OnceLock::new();
 
-fn get_recognizer(model: PathBuf, tokens: PathBuf) -> Result<Arc<Mutex<OfflineRecognizer>>, String> {
+fn get_recognizer(
+    model: PathBuf,
+    tokens: PathBuf,
+) -> Result<Arc<Mutex<OfflineRecognizer>>, String> {
     let cache = RECOGNIZER.get_or_init(|| Mutex::new(None));
     let mut slot = cache.lock().expect("recognizer 缓存锁中毒");
     if let Some(c) = slot.as_ref()
-        && c.key == (model.clone(), tokens.clone()) {
-            return Ok(c.recognizer.clone());
-        }
+        && c.key == (model.clone(), tokens.clone())
+    {
+        return Ok(c.recognizer.clone());
+    }
     let mut config = OfflineRecognizerConfig::default();
     config.model_config.sense_voice = OfflineSenseVoiceModelConfig {
         model: Some(model.display().to_string()),
@@ -78,10 +82,13 @@ fn get_recognizer(model: PathBuf, tokens: PathBuf) -> Result<Arc<Mutex<OfflineRe
     };
     config.model_config.tokens = Some(tokens.display().to_string());
     config.model_config.num_threads = 2;
-    let recognizer =
-        OfflineRecognizer::create(&config).ok_or_else(|| "本地模型加载失败（模型文件损坏或路径错误）".to_string())?;
+    let recognizer = OfflineRecognizer::create(&config)
+        .ok_or_else(|| "本地模型加载失败（模型文件损坏或路径错误）".to_string())?;
     let arc = Arc::new(Mutex::new(recognizer));
-    *slot = Some(RecognizerCache { key: (model, tokens), recognizer: arc.clone() });
+    *slot = Some(RecognizerCache {
+        key: (model, tokens),
+        recognizer: arc.clone(),
+    });
     Ok(arc)
 }
 
@@ -100,7 +107,10 @@ fn parse_wav_pcm16(bytes: &[u8]) -> Result<Vec<f32>, String> {
     while pos + 8 <= bytes.len() {
         let id = &bytes[pos..pos + 4];
         let size = u32::from_le_bytes([
-            bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7],
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
         ]) as usize;
         let body = pos + 8;
         if body + size > bytes.len() {
@@ -141,70 +151,78 @@ fn parse_wav_pcm16(bytes: &[u8]) -> Result<Vec<f32>, String> {
 /// 本地转写：WAV 字节 → VAD 分段 → 逐段 SenseVoice → 分段结果。
 /// 段粒度即 VAD 语音段——说话人分离（每段声纹聚类）的天然挂点。
 /// 语言钉死 zh（见 recognizer 配置），中英混合词可出
-pub(crate) async fn transcribe(provider: &AudioProvider, wav: &[u8]) -> Result<Vec<wem_protocol::audio::TranscribeSegment>, String> {
+pub(crate) async fn transcribe(
+    provider: &AudioProvider,
+    wav: &[u8],
+) -> Result<Vec<wem_protocol::audio::TranscribeSegment>, String> {
     let (model, tokens, vad_path) = resolve_model_files(provider)?;
     let wav_owned = wav.to_vec();
 
     // 模型加载（首次秒级）、WAV 解析（长音频几百毫秒）、VAD 切段、解码
     // 全部在阻塞线程——async 部分只剩文件存在性检查
-    tokio::task::spawn_blocking(move || -> Result<Vec<wem_protocol::audio::TranscribeSegment>, String> {
-        let recognizer = get_recognizer(model, tokens)?;
-        let samples = parse_wav_pcm16(&wav_owned)?;
-        if samples.is_empty() {
-            return Err("音频内容为空".to_string());
-        }
+    tokio::task::spawn_blocking(
+        move || -> Result<Vec<wem_protocol::audio::TranscribeSegment>, String> {
+            let recognizer = get_recognizer(model, tokens)?;
+            let samples = parse_wav_pcm16(&wav_owned)?;
+            if samples.is_empty() {
+                return Err("音频内容为空".to_string());
+            }
 
-        // VAD 实例每次新建（模型小、带分段状态）。
-        // max_speech 20s：SenseVoice 30s 能力内，长句不拦腰切断；
-        // min_silence 0.5s：换气不切段，静音才切（0.25 过敏）
-        let silero = SileroVadModelConfig {
-            model: Some(vad_path.display().to_string()),
-            min_silence_duration: 0.5,
-            max_speech_duration: 20.0,
-            ..Default::default()
-        };
-        let vad_config = VadModelConfig {
-            silero_vad: silero,
-            ten_vad: Default::default(),
-            sample_rate: 16000,
-            num_threads: 1,
-            provider: Some("cpu".to_string()),
-            debug: false,
-        };
-        let vad = VoiceActivityDetector::create(&vad_config, 30.0)
-            .ok_or_else(|| "VAD 模型加载失败".to_string())?;
+            // VAD 实例每次新建（模型小、带分段状态）。
+            // max_speech 20s：SenseVoice 30s 能力内，长句不拦腰切断；
+            // min_silence 0.5s：换气不切段，静音才切（0.25 过敏）
+            let silero = SileroVadModelConfig {
+                model: Some(vad_path.display().to_string()),
+                min_silence_duration: 0.5,
+                max_speech_duration: 20.0,
+                ..Default::default()
+            };
+            let vad_config = VadModelConfig {
+                silero_vad: silero,
+                ten_vad: Default::default(),
+                sample_rate: 16000,
+                num_threads: 1,
+                provider: Some("cpu".to_string()),
+                debug: false,
+            };
+            let vad = VoiceActivityDetector::create(&vad_config, 30.0)
+                .ok_or_else(|| "VAD 模型加载失败".to_string())?;
 
-        // 切段：滑窗喂入，语音段随出随收
-        let mut segments: Vec<Vec<f32>> = Vec::new();
-        for chunk in samples.chunks(VAD_WINDOW) {
-            vad.accept_waveform(chunk);
+            // 切段：滑窗喂入，语音段随出随收
+            let mut segments: Vec<Vec<f32>> = Vec::new();
+            for chunk in samples.chunks(VAD_WINDOW) {
+                vad.accept_waveform(chunk);
+                while let Some(seg) = vad.front() {
+                    segments.push(seg.samples().to_vec());
+                    vad.pop();
+                }
+            }
+            vad.flush();
             while let Some(seg) = vad.front() {
                 segments.push(seg.samples().to_vec());
                 vad.pop();
             }
-        }
-        vad.flush();
-        while let Some(seg) = vad.front() {
-            segments.push(seg.samples().to_vec());
-            vad.pop();
-        }
 
-        // 解码：recognizer 串行（C API 线程安全未知，单用户转写不并发）
-        let recognizer = recognizer.lock().expect("recognizer 锁中毒");
-        let mut out = Vec::with_capacity(segments.len());
-        for seg in &segments {
-            let stream = recognizer.create_stream();
-            stream.accept_waveform(16000, seg);
-            recognizer.decode(&stream);
-            if let Some(result) = stream.get_result() {
-                let t = result.text.trim();
-                if !t.is_empty() {
-                    out.push(wem_protocol::audio::TranscribeSegment { speaker: 0, text: t.to_string() });
+            // 解码：recognizer 串行（C API 线程安全未知，单用户转写不并发）
+            let recognizer = recognizer.lock().expect("recognizer 锁中毒");
+            let mut out = Vec::with_capacity(segments.len());
+            for seg in &segments {
+                let stream = recognizer.create_stream();
+                stream.accept_waveform(16000, seg);
+                recognizer.decode(&stream);
+                if let Some(result) = stream.get_result() {
+                    let t = result.text.trim();
+                    if !t.is_empty() {
+                        out.push(wem_protocol::audio::TranscribeSegment {
+                            speaker: 0,
+                            text: t.to_string(),
+                        });
+                    }
                 }
             }
-        }
-        Ok(out)
-    })
+            Ok(out)
+        },
+    )
     .await
     .map_err(|e| format!("本地转写任务失败: {e}"))?
 }
@@ -293,6 +311,9 @@ mod tests {
             text.contains("会议") || text.contains("语音") || text.contains("讨论"),
             "内容不对: {text}"
         );
-        assert!(segments.iter().all(|s| s.speaker == 0), "未启用分离时 speaker 恒 0");
+        assert!(
+            segments.iter().all(|s| s.speaker == 0),
+            "未启用分离时 speaker 恒 0"
+        );
     }
 }

@@ -23,7 +23,10 @@ pub enum Outcome {
 impl Outcome {
     /// 给模型看的错误标记（Fault、Denied、Done{bad} 都算）
     pub fn is_error(&self) -> bool {
-        matches!(self, Outcome::Fault | Outcome::Denied | Outcome::Done { bad: true })
+        matches!(
+            self,
+            Outcome::Fault | Outcome::Denied | Outcome::Done { bad: true }
+        )
     }
     /// 是否计入连续失败保护
     pub fn is_fault(&self) -> bool {
@@ -49,24 +52,44 @@ pub struct ToolResult {
 impl ToolResult {
     /// 干成且结果好
     pub fn ok(content: impl Into<String>) -> Self {
-        Self { content: content.into(), images: Vec::new(), outcome: Outcome::Done { bad: false } }
+        Self {
+            content: content.into(),
+            images: Vec::new(),
+            outcome: Outcome::Done { bad: false },
+        }
     }
     /// 工具没干成（参数错、内部异常）——计入连续失败保护
     pub fn error(content: impl Into<String>) -> Self {
-        Self { content: content.into(), images: Vec::new(), outcome: Outcome::Fault }
+        Self {
+            content: content.into(),
+            images: Vec::new(),
+            outcome: Outcome::Fault,
+        }
     }
     /// 被拦下（权限拒绝、不在当前可用集合、审批被拒）——标红但不计入连续失败
     pub fn denied(content: impl Into<String>) -> Self {
-        Self { content: content.into(), images: Vec::new(), outcome: Outcome::Denied }
+        Self {
+            content: content.into(),
+            images: Vec::new(),
+            outcome: Outcome::Denied,
+        }
     }
     /// 干完了但结果不好（命令退出码非零、文件没找到、网络失败）——
     /// 给模型标红，但不计入连续失败保护
     pub fn soft_error(content: impl Into<String>) -> Self {
-        Self { content: content.into(), images: Vec::new(), outcome: Outcome::Done { bad: true } }
+        Self {
+            content: content.into(),
+            images: Vec::new(),
+            outcome: Outcome::Done { bad: true },
+        }
     }
     /// 文字 + 图片的成功结果（图片路径相对/绝对均可，投影时按绝对路径读）
     pub fn ok_with_images(content: impl Into<String>, images: Vec<String>) -> Self {
-        Self { content: content.into(), images, outcome: Outcome::Done { bad: false } }
+        Self {
+            content: content.into(),
+            images,
+            outcome: Outcome::Done { bad: false },
+        }
     }
     /// 给模型看的错误标记（Outcome 的投影，替代旧 is_error 字段）
     pub fn is_error(&self) -> bool {
@@ -79,7 +102,9 @@ impl ToolResult {
 /// 内容截断摘要（无工具可问时的兜底：错误标头 + 截断正文）
 pub fn plain_summary(result: &ToolResult) -> String {
     let head = if result.is_error() { "Error: " } else { "" };
-    let cap = result.content.floor_char_boundary(result.content.len().min(200));
+    let cap = result
+        .content
+        .floor_char_boundary(result.content.len().min(200));
     format!("{}{}", head, &result.content[..cap])
 }
 
@@ -100,12 +125,16 @@ const MAX_SPILL_FILES: usize = 100;
 
 /// 淘汰旧落盘文件（mtime 最旧的先走）。文件名是 uuid，无法从名字排序。
 fn prune_spill_files(dir: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut files: Vec<(std::path::PathBuf, std::time::SystemTime)> = entries
         .flatten()
         .filter_map(|e| {
             let meta = e.metadata().ok()?;
-            if !meta.is_file() { return None; }
+            if !meta.is_file() {
+                return None;
+            }
             Some((e.path(), meta.modified().ok()?))
         })
         .collect();

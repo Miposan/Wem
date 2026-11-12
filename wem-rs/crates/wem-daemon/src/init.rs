@@ -33,7 +33,7 @@ pub async fn init() -> DaemonContext {
 
     let model_registry = build_model_registry(&cfg);
     let store = Arc::new(SqliteStore::new(db.clone()));
-    let tools = build_tools(&cfg, store.clone(), &db).await;
+    let tools = build_tools(&cfg, &db).await;
     let hub = build_runtime(&cfg, db, model_registry.clone(), tools);
     // 后台任务完成通知消费循环（广播 SystemNotice + 触发新 loop）
     tokio::spawn(wem_core::agent::sessions::watchers::watch_background_tasks(
@@ -83,11 +83,10 @@ fn warn_legacy_db(cfg: &Config) {
     }
 }
 
-async fn build_tools(cfg: &Config, store: Arc<SqliteStore>, db: &wem_core::repo::Db) -> ToolRegistry {
+async fn build_tools(cfg: &Config, db: &wem_core::repo::Db) -> ToolRegistry {
     // shell 覆盖注入（wem.json [agent].shell；core 不读配置——装配方喂）
     wem_core::agent::tools::shell_ops::set_shell_override(cfg.agent.shell.clone());
     let mut registry = ToolRegistry::new();
-    registry.set_store(store);
     // 后台 bash 持久登记 + 启动恢复（残留 running → interrupted：进程随旧 daemon 已死）
     registry.set_background_db(db.clone());
     let recovered = wem_core::repo::background_repo::recover_interrupted(db)

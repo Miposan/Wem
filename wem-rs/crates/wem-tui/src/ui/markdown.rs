@@ -936,7 +936,11 @@ mod tests {
         // 围栏之前的空行是边界
         assert_eq!(stable_prefix_len("p1\n\n```\nx", 0), 4, "边界停在围栏之前");
         // 未闭合围栏：整段留作尾部（围栏内的空行不算边界）
-        assert_eq!(stable_prefix_len("```\ncode\n\nmore", 0), 0, "未闭合围栏整段是尾部");
+        assert_eq!(
+            stable_prefix_len("```\ncode\n\nmore", 0),
+            0,
+            "未闭合围栏整段是尾部"
+        );
         // 围栏闭合之后整段都稳定
         let closed = "```\ncode\n\nmore\n```";
         assert_eq!(
@@ -946,7 +950,11 @@ mod tests {
         );
         // 列表项：每项之首是边界——无空行的列表也能推进稳定前缀
         //（只认空行时整串列表每帧重解析）
-        assert_eq!(stable_prefix_len("- a\n- b\n- c\n", 0), 8, "边界在最后一项之前");
+        assert_eq!(
+            stable_prefix_len("- a\n- b\n- c\n", 0),
+            8,
+            "边界在最后一项之前"
+        );
         // 标题同理
         assert_eq!(stable_prefix_len("正文\n## 小节\n", 0), 7);
         // 续扫：从上次的边界往后看，没有新边界就停在起点

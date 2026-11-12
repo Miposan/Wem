@@ -1,10 +1,10 @@
 //! 输入区渲染 — 双横线输入框（上线左角带状态标签）+ 光标定位
 //!
 //! Claude Code 风格：上下两条横线夹住输入内容，上线左角是状态标签
-//! （bypass 权限模式常驻；审批时换成审批提示），行内全部留给输入内容。
+//! （权限模式、运行状态或审批提示），行内全部留给输入内容。
 
-use super::theme;
 use super::text::truncate_width;
+use super::theme;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -25,9 +25,17 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 输入目标（跟随观察视图）：观察子 agent 时回车发给它，标题明说发给谁——
     // 否则用户无从知道输入落向主 agent 还是当前观察的子 agent
     let target = app.units.observed_sub_label();
-    // 上线左角的状态标签：权限模式常驻；审批时换成审批提示
-    //（判据是审批上下文——与 App::modal 同一份事实）
-    let (title, title_style, border_color) = if app.agent.pending_permission_ctx.is_some() {
+    // 上线左角是唯一的常驻状态位；快捷键说明放在空输入引导里。
+    let (title, title_style, border_color) = if let Some((text, _)) = app.toast.as_ref() {
+        (
+            format!(" {text} "),
+            Style::default()
+                .fg(theme::on_accent())
+                .bg(theme::accent())
+                .add_modifier(Modifier::BOLD),
+            theme::accent(),
+        )
+    } else if app.agent.pending_permission_ctx.is_some() {
         (
             " 🔑 审批中 — y 允许 / a 始终 / n 拒绝 ".to_string(),
             Style::default()
@@ -44,11 +52,17 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
                 .add_modifier(Modifier::BOLD),
             theme::accent(),
         )
-    } else if !editable {
+    } else if app.phase.is_busy() {
+        let (label, color) = super::units::phase_label(app.phase);
+        let elapsed = app
+            .run_started
+            .map(|t| t.elapsed())
+            .map(super::text::fmt_elapsed)
+            .unwrap_or_default();
         (
-            " ● bypass ".to_string(),
-            Style::default().fg(theme::subtle()),
-            theme::subtle(),
+            format!(" ● {label} · {elapsed} · Esc/⌃C 中断 "),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+            color,
         )
     } else if !app.input_focused {
         // 失焦（点过对话流）：bypass 红边转淡色——焦点在对话流，输入框待命，
@@ -84,10 +98,12 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         if target.is_some() {
             Some(" 输入发给该子 agent（回车发送），⌃J 换行".to_string())
         } else if app.phase.is_busy() {
-            // 空闲说清楚怎么换行与找命令；跑着的时候说清楚回车是入队而不是
-            // 发送（免得用户以为自己打断了当前这轮）。阶段词归 footer、取回键归
-            // footer 提示，此处不重复
-            Some(" 回车提交，会排到当前这轮之后".to_string())
+            // 跑着的时候说清楚回车是入队，而不是打断当前这轮
+            Some(if app.agent.queued_inputs.is_empty() {
+                " 回车提交，会排到当前这轮之后".to_string()
+            } else {
+                " 回车提交，⌥↑ 取回排队消息".to_string()
+            })
         } else {
             Some(" 输入消息，⌃J 换行，/ 查看命令".to_string())
         }

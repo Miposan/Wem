@@ -10,6 +10,19 @@ use wem_protocol::session::MessageSource;
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState};
 
 impl App {
+    /// 空闲会话页返回启动页；列表由 tick 懒刷新，避免按键路径阻塞。
+    pub(crate) fn return_to_landing(&mut self) {
+        self.picker.close();
+        self.picker.scope = crate::app::OverlayScope::Project;
+        self.picker.selected = 0;
+        self.picker.filter.clear();
+        self.picker.confirm_delete = false;
+        self.picker.pending_scope_reload = true;
+        self.input.clear();
+        self.landing = true;
+        self.needs_redraw = true;
+    }
+
     /// 落盘 TUI 本地状态（当前会话 + 命令统计 + 输入历史）。
     /// 调用方一律走这里——参数组装只写一处
     pub(crate) fn save_state(&self) {
@@ -20,20 +33,6 @@ impl App {
             &self.input.history,
             &self.env.theme_name,
         );
-    }
-
-    pub(crate) async fn open_session_picker(&mut self) {
-        self.reload_session_list().await;
-        self.picker.kind = crate::app::OverlayKind::Session;
-        self.picker.selected = 0;
-        self.picker.filter.clear();
-        if self.picker.resume_items.is_empty() {
-            self.main.chat.push_entry(ChatEntry::SystemInfo {
-                text: "没有可恢复的会话".into(),
-            });
-        } else {
-            self.picker.open(crate::app::OverlayKind::Session);
-        }
     }
 
     /// 按 scope 重新拉会话列表（本项目 = working_dir 过滤；全部 = 不过滤）
@@ -253,6 +252,7 @@ impl App {
         // 会话切换只关浮层，不动运行状态——新会话从空闲开始（上面的重置
         // 已经把上一会话的轮次状态清掉了）
         self.picker.close();
+        self.landing = false;
         self.phase = AppPhase::Idle;
         self.main.chat.push_entry(ChatEntry::SystemInfo {
             text: "✓ 会话已就绪".into(),

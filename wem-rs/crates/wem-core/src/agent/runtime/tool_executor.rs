@@ -591,7 +591,6 @@ impl AgentLoop {
                 background: self.tools.background_manager(),
                 tasks: self.tools.task_registry(),
                 file_tracker: self.tools.file_tracker(),
-                store: self.tools.store(),
                 ask: std::sync::Arc::new(LoopAskSink {
                     runtime: self.runtime.clone(),
                     event_tx: self.event_tx.clone(),

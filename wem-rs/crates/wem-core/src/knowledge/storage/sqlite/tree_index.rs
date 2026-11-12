@@ -1,14 +1,14 @@
-﻿//! 派生索引重建 —— 标题区间/列表缩进推导树结构（parent/level/hpath）
+//! 派生索引重建 —— 标题区间/列表缩进推导树结构（parent/level/hpath）
 //!
 //! block_tree_index 是从块数据派生的可重建索引：标题块划分区间、列表块按缩进
 //! 嵌套，普通块打断列表。写入路径（create/update/move/delete）调用方重建。
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 use wem_protocol::knowledge::{Block, BlockType};
 
-use super::blocks::row_to_block;
 use super::super::StoreError;
+use super::blocks::row_to_block;
 
 impl super::SqliteStore {
     /// 惰性检查并重建缺失的派生索引（block_tree_index）。
@@ -82,8 +82,11 @@ pub(super) fn rebuild_tree_index_impl(conn: &Connection, doc_id: &str) -> Result
     };
 
     // 按 doc_id 清整篇文档索引（不依赖 blocks 存在，孤儿索引也能清掉）
-    conn.execute("DELETE FROM block_tree_index WHERE doc_id = ?1", params![doc_id])
-        .map_err(|e| StoreError::Db(e.to_string()))?;
+    conn.execute(
+        "DELETE FROM block_tree_index WHERE doc_id = ?1",
+        params![doc_id],
+    )
+    .map_err(|e| StoreError::Db(e.to_string()))?;
 
     // 标题栈（level, id, hpath）、列表栈（indent, id, hpath）
     let mut heading_stack: Vec<(u32, String, String)> = Vec::new();
@@ -103,7 +106,11 @@ pub(super) fn rebuild_tree_index_impl(conn: &Connection, doc_id: &str) -> Result
             .unwrap_or("");
         // hpath 分段（首行内容，截断避免过长）
         let seg: String = first_line.chars().take(40).collect();
-        let seg = if seg.is_empty() { block.block_type.as_str().to_string() } else { seg };
+        let seg = if seg.is_empty() {
+            block.block_type.as_str().to_string()
+        } else {
+            seg
+        };
 
         let mut parent_id: Option<String> = None;
         let mut level: u32 = 0;
@@ -177,7 +184,13 @@ pub(super) fn rebuild_tree_index_impl(conn: &Connection, doc_id: &str) -> Result
         }
 
         insert_stmt
-            .execute(rusqlite::params![block.block_id, doc_id, parent_id, level, hpath])
+            .execute(rusqlite::params![
+                block.block_id,
+                doc_id,
+                parent_id,
+                level,
+                hpath
+            ])
             .map_err(|e| StoreError::Db(format!("插入派生索引失败: {e}")))?;
     }
     Ok(())
