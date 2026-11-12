@@ -88,25 +88,25 @@ Session 用 `main_agent` 和 `sub_agents` 两个字段区分主/子成员，休�
 
 状态归属如下：
 
-| 状态               | 归谁                          | 是否落盘                       |
-| ------------------ | ----------------------------- | ------------------------------ |
-| 会话 id、workspace | Session                       | 是                             |
-| 成员表             | Session                       | 是                             |
-| 主对话消息         | main 的 AgentEventLog           | 是                             |
-| 子 agent 消息      | sub 的 AgentEventLog            | 是                             |
-| Agent 配置         | `agents` 当前状态             | 是                             |
-| 上下文窗口         | AgentRuntime / ContextManager | 否，从对话日志算出来           |
+| 状态               | 归谁                          | 是否落盘                          |
+| ------------------ | ----------------------------- | --------------------------------- |
+| 会话 id、workspace | Session                       | 是                                |
+| 成员表             | Session                       | 是                                |
+| 主对话消息         | main 的 AgentEventLog         | 是                                |
+| 子 agent 消息      | sub 的 AgentEventLog          | 是                                |
+| Agent 配置         | `agents` 当前状态           | 是                                |
+| 上下文窗口         | AgentRuntime / ContextManager | 否，从对话日志算出来              |
 | 待投递队列         | AgentRuntime                  | `agent_inputs` 落盘，顺序在内存 |
-| 当前 Run 状态      | AgentRuntime / Run            | 否，运行态                     |
-| 后台任务登记       | Session 的任务登记            | 是                             |
-| 文件快照、大结果   | Session 数据目录              | 是                             |
-| 界面看到的当前状态 | SessionView                   | 否，可从事实重建               |
+| 当前 Run 状态      | AgentRuntime / Run            | 否，运行态                        |
+| 后台任务登记       | Session 的任务登记            | 是                                |
+| 文件快照、大结果   | Session 数据目录              | 是                                |
+| 界面看到的当前状态 | SessionView                   | 否，可从事实重建                  |
 
 ## 建立、休眠、恢复、销毁
 
 Session 创建时分配 id 和 main 身份，并在 `agents` 表写入 main 当前状态与配置。列表里的会话行要等第一条用户消息才建立；空会话不会出现在列表里。
 
-Session 活跃时，main 的 AgentRuntime 在内存里，子 agent 按需创建。没有活跃 Run、没有等待输入时，Session 可以冷却：把 AgentRuntime 从内存里卸掉，保留数据库里的事件流、成员登记和任务登记。下次打开会话时，再从这些事实重建 main 的运行时，子 agent 以休眠态恢复。
+Session 活跃时，main 的 AgentRuntime 在内存里，子 agent 按需创建。没有活跃 Run、没有等待输入时，Session 可以冷却：内核先预留卸载位，拒绝新的用户输入、通知唤醒和子 agent 派发，再确认全部运行时空闲，最后移出内存。数据库里的事件流、成员登记和后台任务登记保留。下次打开会话时，再从这些事实重建 main 的运行时，子 agent 以休眠态恢复，后台命令历史重新进入任务登记表。
 
 销毁 Session 时，先取消会话级令牌，再取消各成员当前 Run 的令牌，停止后台进程，清理事件流、成员登记、任务登记和会话数据目录。
 
@@ -186,7 +186,7 @@ Session 绑定一个 workspace，实际执行目录来自主 agent 的 `AgentCon
 | 用户附件                   | Session               | `sessions/<id>/uploads/`         |
 | 项目说明书                 | 工作区                | `AGENTS.md` / `.wem/AGENTS.md` |
 | 知识库资料                 | 全局知识库            | `SqliteStore`                    |
-| 模型、思考档位、工具白名单 | AgentConfig           | `agents.config`                   |
+| 模型、思考档位、工具白名单 | AgentConfig           | `agents.config`                  |
 | 权限规则                   | AgentRuntime          | `PermissionEngine`               |
 | 环境快照                   | ContextManager        | 内存，随 step 组装                 |
 
@@ -212,7 +212,7 @@ flowchart LR
 
 Loop 每一步先让 ContextManager 组装系统提示、这个 agent 视角下的历史、环境信息和工具声明，再调模型。模型要工具时，执行工具并把结果写回事件日志；模型不再要工具时，Run 看队列是否为空，空了就落定。
 
-子 agent 的输入来自 main。它有自己的 AgentRuntime 和 AgentEventLog，完整过程留在自己的日志里；完成后向 main 发一条带 `agent_id` 的汇报，main 的主对话只看到这条汇报。
+子 agent 有自己的 AgentRuntime 和 AgentEventLog，完整过程留在自己的日志里；完成后向 main 发一条带 `agent_id` 的汇报，main 的主对话只看到这条汇报。
 
 主 agent 正在跑长任务、用户又有新问题时，可以 fork：把当前执行转到后台子 agent，前台 main 回到空闲，继续接用户输入。用户看到的仍然是同一条对话。
 
@@ -235,21 +235,22 @@ Loop 每一步先让 ContextManager 组装系统提示、这个 agent 视角下�
 
 每条登记行有 id、所属 Agent、开放 kind、状态、进度、输出源、停止入口和可选 `state_ref`。`task_list` 可按 App 过滤，`task_output` 和 `task_terminate` 按当前 Agent 过滤。
 
-| 执行单元 | 登记 | 输出 |
-|---|---|---|
-| 后台命令 | `TaskRegistry` + `background_tasks` | `sessions/<id>/agents/<agent_id>/tools/bg-<id>.txt` |
-| 持久进程 | `TaskRegistry` + `ExecManager` | 进程内存缓冲，按需读取 |
-| 子 Agent | `TaskRegistry` + `agents` 表 | 子 Agent 事件流 |
-| App 复杂对象 | 当前仅内存 `TaskRegistry`；持久化待真实 App 需求出现 | App 声明的 `TaskOutputSource` |
+| 执行单元     | 登记                                                   | 输出                                                  |
+| ------------ | ------------------------------------------------------ | ----------------------------------------------------- |
+| 后台命令     | `TaskRegistry` + `background_tasks`                | `sessions/<id>/agents/<agent_id>/tools/bg-<id>.txt` |
+| 持久进程     | `TaskRegistry` + `ExecManager`                     | 进程内存缓冲，按需读取                                |
+| 子 Agent     | `TaskRegistry` + `agents` 表                       | 子 Agent 事件流                                       |
+| App 复杂对象 | 当前仅内存 `TaskRegistry`；持久化待真实 App 需求出现 | App 声明的 `TaskOutputSource`                       |
 
 索引图、浏览器会话、构建图等领域状态由 App 自己存储，登记行里的 `state_ref` 只是指向这份私有状态的线索。当前没有通用 App 对象持久表；等第一个真实复杂 App 出现再设计。
 
 任务完成时，`TaskRegistry` 发出带目标 Agent 的通知，按 `session_id` 找到会话并唤醒任务发起者。子 Agent 休眠只销毁运行时，任务登记仍在。Session 销毁会取消执行、清理任务登记，并删除会话数据目录；App 私有状态是否保留由对应 App 决定。
+
 ## 记录、恢复和界面
 
 主对话日志的键是 `main-{session_id}`，子 agent 日志的键是 agent id。日志只记录对话消息和投影边界；流内用 `seq` 保持顺序，不同流之间不承诺全局顺序。上下文窗口、界面历史、回退点都从这份日志派生，待处理输入走独立账本。
 
-打开会话时，`SessionManager` 先从 `agents` 表恢复工作目录和主 agent 配置；再从 main 的对话日志还原消息窗口；然后从 `agents` 表把未释放的子 agent 以休眠态放回成员表；把 `agent_inputs` 里未消费的输入转成正式用户消息并销账，但不自动起一轮；停在半轮的执行标成中断。
+打开会话时，`SessionManager` 先处理未完成的文件回退意向，再从 `agents` 表恢复工作目录和主 agent 配置；从 main 的对话日志还原消息窗口；从 `agents` 表把未释放的子 agent 以休眠态放回成员表；从 `background_tasks` 把后台命令历史放回任务登记表；把 `agent_inputs` 里未消费的输入转成正式用户消息并销账，但不自动起一轮；停在半轮的执行标成中断。
 
 AgentEvent 是运行中的实时事件，比如文字增量、思考片段、工具进度和阶段变化。这些只走实时通道；断线后重新取一次当前状态即可。
 
@@ -263,20 +264,20 @@ ContextManager 从对话日志生成上下文窗口。压缩、清空和回退�
 
 ## 名字
 
-| 概念           | 名字                        | 职责                               |
-| -------------- | --------------------------- | ---------------------------------- |
-| 一段对话       | Session / SessionId         | 归属、成员和生命周期               |
-| 会话注册表     | SessionManager              | 建立、打开、冷却和销毁会话         |
-| 逻辑参与者     | Agent / AgentId / AgentKind | 主 agent 或子 agent 的身份         |
-| 成员表的一行   | AgentEntry                  | 身份、状态和可选运行时             |
-| Agent 的活体   | AgentRuntime                | 配置、上下文、队列、取消和运行状态 |
-| Agent 的对话日志 | AgentEventLog              | 只追加的对话记录                   |
-| 对话记录       | HistoryEvent                | 消息和影响对话投影的边界           |
-| 实时事件       | AgentEvent                  | 只在运行中推送的事件               |
-| 一次运转       | Run / RunState              | 一轮从开始到落定                   |
-| 一次循环       | AgentLoop                   | 组装、模型、工具和回填             |
-| 一次迭代       | Step                        | 一次模型调用和它的工具批次         |
-| 客户端读态     | SessionView                 | `session.view` 返回的当前投影       |
-| 名册推送       | SessionRosterNotification   | 成员与任务集合变化后的当前名册      |
+| 概念             | 名字                        | 职责                               |
+| ---------------- | --------------------------- | ---------------------------------- |
+| 一段对话         | Session / SessionId         | 归属、成员和生命周期               |
+| 会话注册表       | SessionManager              | 建立、打开、冷却和销毁会话         |
+| 逻辑参与者       | Agent / AgentId / AgentKind | 主 agent 或子 agent 的身份         |
+| 成员表的一行     | AgentEntry                  | 身份、状态和可选运行时             |
+| Agent 的活体     | AgentRuntime                | 配置、上下文、队列、取消和运行状态 |
+| Agent 的对话日志 | AgentEventLog               | 只追加的对话记录                   |
+| 对话记录         | HistoryEvent                | 消息和影响对话投影的边界           |
+| 实时事件         | AgentEvent                  | 只在运行中推送的事件               |
+| 一次运转         | Run / RunState              | 一轮从开始到落定                   |
+| 一次循环         | AgentLoop                   | 组装、模型、工具和回填             |
+| 一次迭代         | Step                        | 一次模型调用和它的工具批次         |
+| 客户端读态       | SessionView                 | `session.view` 返回的当前投影    |
+| 名册推送         | SessionRosterNotification   | 成员与任务集合变化后的当前名册     |
 
 Agent 是逻辑身份，AgentEntry 是成员表里的一行，AgentRuntime 是这个身份的活体。AgentLifecycle 管成员生命周期，RunState 管执行状态。对话日志统一叫 AgentEventLog，只持久化对话记录；AgentEvent 专指实时事件。

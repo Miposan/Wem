@@ -13,7 +13,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 
-use crate::app::{App, OverlayKind, OverlayScope};
+use crate::app::{App, LandingScope, OverlayKind};
 
 /// 列表窗口起点：选中项居中并夹进 [0, total-rows]。
 /// 选中行会移出可视区，Enter/d 作用在看不见的行上
@@ -241,14 +241,14 @@ fn render_startup_landing(f: &mut Frame, app: &App) {
     ]));
     lines.push(Line::raw(""));
 
-    let scope = match app.picker.scope {
-        OverlayScope::Project => "当前项目",
-        OverlayScope::All => "全部项目",
+    let scope = match app.landing_state.scope {
+        LandingScope::Project => "当前项目",
+        LandingScope::All => "全部项目",
     };
-    let query = if app.picker.filter.is_empty() {
+    let query = if app.landing_state.filter.is_empty() {
         "搜索会话…".to_string()
     } else {
-        app.picker.filter.clone()
+        app.landing_state.filter.clone()
     };
     lines.push(Line::from(vec![
         Span::styled("  ⌕  ", subtle),
@@ -258,14 +258,14 @@ fn render_startup_landing(f: &mut Frame, app: &App) {
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled("  会话", subtle)));
 
-    let visible = app.picker.filtered_sessions();
+    let visible = app.landing_state.filtered_sessions();
     let remaining = (area.height as usize).saturating_sub(lines.len() + 2);
     let max_items = (remaining / 2).max(1);
-    let start = window_start(app.picker.selected, visible.len(), max_items);
+    let start = window_start(app.landing_state.selected, visible.len(), max_items);
     if visible.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
-            if app.picker.resume_items.is_empty() {
+            if app.landing_state.sessions.is_empty() {
                 "  还没有会话，按 n 创建一个"
             } else {
                 "  没有匹配的会话"
@@ -275,7 +275,7 @@ fn render_startup_landing(f: &mut Frame, app: &App) {
     } else {
         let title_w = inner_w.saturating_sub(6).max(10);
         for (i, item) in visible.iter().enumerate().skip(start).take(max_items) {
-            let selected = i == app.picker.selected;
+            let selected = i == app.landing_state.selected;
             let marker = if selected { "› " } else { "  " };
             let title = format!(
                 "{marker}{}",
@@ -285,9 +285,9 @@ fn render_startup_landing(f: &mut Frame, app: &App) {
                 super::text::pad_to_width(&title, inner_w),
                 if selected { selected_title } else { text },
             )));
-            let project = match app.picker.scope {
-                OverlayScope::Project => String::new(),
-                OverlayScope::All => item
+            let project = match app.landing_state.scope {
+                LandingScope::Project => String::new(),
+                LandingScope::All => item
                     .workspace
                     .as_deref()
                     .and_then(|p| std::path::Path::new(p).file_name())
@@ -568,7 +568,7 @@ fn format_time(iso: &str) -> String {
 
 #[cfg(test)]
 mod startup_tests {
-    use super::{OverlayKind, OverlayScope};
+    use crate::app::LandingScope;
     use crate::test_support::test_app_with_session_picker;
 
     #[tokio::test]
@@ -577,14 +577,14 @@ mod startup_tests {
         assert!(app.agent.session_id.is_empty(), "启动页不应预选会话");
         assert!(app.landing, "启动页应是独立 screen");
         assert!(!app.picker.open, "启动页不应使用浮层");
-        assert_eq!(app.picker.scope, OverlayScope::Project);
+        assert_eq!(app.landing_state.scope, LandingScope::Project);
     }
 
     #[tokio::test]
     async fn startup_renders_project_and_session_cards() {
         let mut app = test_app_with_session_picker().await;
-        app.picker
-            .resume_items
+        app.landing_state
+            .sessions
             .push(wem_protocol::session::SessionSummary {
                 id: "s1".into(),
                 workspace: Some(app.env.working_dir.to_string_lossy().into_owned()),

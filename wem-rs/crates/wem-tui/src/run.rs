@@ -216,7 +216,7 @@ pub async fn run(
         {
             app.send_pending_question().await;
         }
-        if app.picker.pending_resume.is_some() {
+        if app.landing_state.pending_resume.is_some() {
             app.apply_pending_resume().await;
         }
         if app.picker.pending_rewind_picker {
@@ -229,11 +229,11 @@ pub async fn run(
         if app.pending_search.is_some() {
             app.apply_pending_search().await;
         }
-        if app.picker.pending_destroy.is_some() {
+        if app.landing_state.pending_destroy.is_some() {
             app.destroy_pending_session().await;
         }
-        if app.picker.pending_scope_reload {
-            app.picker.pending_scope_reload = false;
+        if app.landing_state.pending_reload {
+            app.landing_state.pending_reload = false;
             app.reload_session_list().await;
         }
         if app.agent.pending_model.is_some() {
@@ -248,8 +248,8 @@ pub async fn run(
         if app.pending_clear_session {
             app.apply_pending_clear_session().await;
         }
-        if app.picker.pending_new_session {
-            app.picker.pending_new_session = false;
+        if app.landing_state.pending_new_session {
+            app.landing_state.pending_new_session = false;
             app.create_new_session().await;
         }
         if app.config_form.pending_open {

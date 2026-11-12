@@ -129,6 +129,45 @@ impl BackgroundTaskManager {
         self.db = Some(db);
     }
 
+    /// 冷装载后恢复后台命令的登记行。进程随旧 daemon 消失，读侧事实仍在：
+    /// 状态来自 background_tasks，输出仍绑定原落盘文件。
+    pub fn restore_history(
+        &self,
+        session_id: &str,
+        rows: &[crate::repo::background_repo::BackgroundTaskRow],
+    ) {
+        let registry = self.registry.clone();
+        for row in rows {
+            if registry.find(session_id, &row.id).is_some() {
+                continue;
+            }
+            let path = output_path_for(session_id, &row.origin_agent, &row.id);
+            let updated_at = row
+                .settled_at
+                .clone()
+                .unwrap_or_else(|| row.started_at.clone());
+            registry.register(
+                session_id,
+                crate::agent::tasks::TaskRecord {
+                    id: row.id.clone(),
+                    agent_id: row.origin_agent.clone(),
+                    kind: crate::agent::tasks::TaskKind::background_command(),
+                    name: String::new(),
+                    summary: row.summary.clone(),
+                    progress: None,
+                    state_ref: None,
+                    status: restored_status(row),
+                    output: Some(std::sync::Arc::new(
+                        crate::agent::tasks::output_sources::FileOutput::new(path),
+                    )),
+                    stop: None,
+                    started_at: row.started_at.clone(),
+                    updated_at,
+                },
+            );
+        }
+    }
+
     /// 后台执行命令：起进程立即返回 task_id。
     /// 输出写 sessions/<sid>/agents/<agent_id>/tools/bg-<id>.txt；完成时经
     /// 通知管线送回发起 agent。终态的落定走 guard（CAS：用户先终止的话
@@ -717,6 +756,32 @@ fn output_path_for(session_id: &str, agent_id: &str, id: &str) -> PathBuf {
         .join(agent_id)
         .join("tools")
         .join(format!("bg-{id}.txt"))
+}
+
+fn restored_status(
+    row: &crate::repo::background_repo::BackgroundTaskRow,
+) -> crate::agent::tasks::TaskStatus {
+    match row.status.as_str() {
+        "done" => {
+            let exit = row
+                .outcome_summary
+                .as_deref()
+                .and_then(|summary| summary.strip_prefix("exit "))
+                .and_then(|text| text.parse::<i32>().ok());
+            crate::agent::tasks::TaskStatus::Done { exit }
+        }
+        "failed" => crate::agent::tasks::TaskStatus::Failed(
+            row.outcome_summary
+                .clone()
+                .unwrap_or_else(|| "unknown failure".into()),
+        ),
+        "interrupted" => crate::agent::tasks::TaskStatus::Failed(
+            row.outcome_summary
+                .clone()
+                .unwrap_or_else(|| "daemon restarted".into()),
+        ),
+        _ => crate::agent::tasks::TaskStatus::Cancelled,
+    }
 }
 
 /// 取字符串尾部（UTF-8 边界安全）

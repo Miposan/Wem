@@ -52,11 +52,7 @@ impl App {
         self.last_run_elapsed = None;
         self.env.reset_usage();
         self.picker.close();
-        self.picker.scope = crate::app::OverlayScope::Project;
-        self.picker.selected = 0;
-        self.picker.filter.clear();
-        self.picker.confirm_delete = false;
-        self.picker.pending_scope_reload = true;
+        self.landing_state.reset();
         self.input.clear();
         self.landing = true;
         self.needs_redraw = true;
@@ -76,20 +72,20 @@ impl App {
 
     /// 按 scope 重新拉会话列表（本项目 = working_dir 过滤；全部 = 不过滤）
     pub(crate) async fn reload_session_list(&mut self) {
-        let ws = match self.picker.scope {
-            crate::app::OverlayScope::Project => {
+        let ws = match self.landing_state.scope {
+            crate::app::LandingScope::Project => {
                 Some(self.env.working_dir.to_string_lossy().into_owned())
             }
-            crate::app::OverlayScope::All => None,
+            crate::app::LandingScope::All => None,
         };
-        self.picker.resume_items = self
+        self.landing_state.sessions = self
             .agent
             .client
             .list_session_summaries(ws.as_deref())
             .await
             .unwrap_or_default();
-        self.picker.selected = 0;
-        self.picker.filter.clear();
+        self.landing_state.selected = 0;
+        self.landing_state.filter.clear();
     }
 
     /// /model 无参：模型选择浮层（选中项定位到当前模型）
@@ -120,7 +116,7 @@ impl App {
     /// 删的是当前会话时立即走新建管线（session_id 不留悬空值——发送路径
     /// 不做「死了再自动开新」的隐式恢复，显式管线的状态永远一致）
     pub(crate) async fn destroy_pending_session(&mut self) {
-        let Some(id) = self.picker.pending_destroy.take() else {
+        let Some(id) = self.landing_state.pending_destroy.take() else {
             return;
         };
         // 失败不假成功：此前 let _ 吞错后照样本地移除列表项、甚至为「已删除」
@@ -131,18 +127,18 @@ impl App {
             });
             return;
         }
-        self.picker.resume_items.retain(|s| s.id != id);
+        self.landing_state.sessions.retain(|s| s.id != id);
         if self.agent.session_id == id {
-            self.picker.pending_new_session = true;
+            self.landing_state.pending_new_session = true;
             self.main.chat.push_entry(ChatEntry::SystemInfo {
                 text: "当前会话已删除，正在开启新会话…".into(),
             });
         }
-        let n = self.picker.filtered_sessions().len();
+        let n = self.landing_state.filtered_sessions().len();
         if n == 0 {
             self.picker.close();
-        } else if self.picker.selected >= n {
-            self.picker.selected = n - 1;
+        } else if self.landing_state.selected >= n {
+            self.landing_state.selected = n - 1;
         }
     }
 
@@ -243,7 +239,7 @@ impl App {
     }
 
     pub async fn apply_pending_resume(&mut self) {
-        let Some(id) = self.picker.pending_resume.take() else {
+        let Some(id) = self.landing_state.pending_resume.take() else {
             return;
         };
         let content = match self.agent.client.get_session(&id).await {
@@ -304,7 +300,7 @@ impl App {
             ..Default::default()
         };
         match self.agent.client.create_session(Some(opts)).await {
-            Ok(new_id) => self.picker.pending_resume = Some(new_id),
+            Ok(new_id) => self.landing_state.pending_resume = Some(new_id),
             Err(e) => self.main.chat.push_entry(ChatEntry::Error {
                 text: format!("创建会话失败：{e}"),
             }),
@@ -745,7 +741,7 @@ mod tests {
             }))
             .await
             .expect("建会话应成功");
-        app.picker.pending_resume = Some(id);
+        app.landing_state.pending_resume = Some(id);
         app.apply_pending_resume().await;
         assert_eq!(app.env.model, "test", "恢复会话应把模型同步为会话配置里的");
     }

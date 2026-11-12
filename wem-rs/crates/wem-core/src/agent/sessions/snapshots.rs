@@ -29,6 +29,20 @@ pub struct SnapshotEntry {
     /// 存储文件名（f0/f1/…；序号规避非法字符与重名）
     pub stored: String,
     pub size: u64,
+    #[serde(default = "default_existed")]
+    pub existed: bool,
+}
+
+fn default_existed() -> bool {
+    true
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct RestoreIntent {
+    pub target_point: String,
+    pub undo_point: String,
+    pub target_seq: i64,
+    pub before_seq: i64,
 }
 
 impl SnapshotStore {
@@ -65,8 +79,15 @@ impl SnapshotStore {
 
     /// 保存一个文件的当前原文到点（返回是否成功；失败不阻塞编辑）
     pub fn save_file(&self, point: &str, path: &Path) -> bool {
-        let Ok(content) = std::fs::read(path) else {
-            return false;
+        self.save_file_state(point, path).is_some()
+    }
+
+    /// 保存文件当前状态；缺失也是一种状态，恢复中断时要删掉新创建的文件。
+    fn save_file_state(&self, point: &str, path: &Path) -> Option<bool> {
+        let (content, existed) = match std::fs::read(path) {
+            Ok(content) => (content, true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), false),
+            Err(_) => return None,
         };
         let mut manifest = self.read_manifest(point).unwrap_or(SnapshotManifest {
             created_at: crate::util::now_iso(),
@@ -74,15 +95,16 @@ impl SnapshotStore {
         });
         let stored = format!("f{}", manifest.files.len());
         if std::fs::write(self.root.join(point).join(&stored), &content).is_err() {
-            return false;
+            return None;
         }
         manifest.files.push(SnapshotEntry {
             path: path.to_string_lossy().into_owned(),
             stored,
             size: content.len() as u64,
+            existed,
         });
         self.write_manifest(point, &manifest);
-        true
+        Some(existed)
     }
 
     /// 点列表（按 id 倒序 = 时间倒序）；同时返回 manifest 供 UI 展示文件数
@@ -115,18 +137,94 @@ impl SnapshotStore {
             .ok_or_else(|| format!("快照点不存在：{point}"))?;
         let mut restored = 0usize;
         for entry in &manifest.files {
-            let Some(content) = self.read_stored(point, entry) else {
+            if !entry.existed {
+                match std::fs::remove_file(&entry.path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(format!("删除 {} 失败: {error}", entry.path)),
+                }
+                restored += 1;
                 continue;
+            }
+            let Some(content) = self.read_stored(point, entry) else {
+                return Err(format!("快照 {point} 缺少文件 {}", entry.stored));
             };
             // 目标目录可能已不在：重建
             if let Some(parent) = Path::new(&entry.path).parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            if std::fs::write(&entry.path, content).is_ok() {
-                restored += 1;
-            }
+            std::fs::write(&entry.path, content)
+                .map_err(|error| format!("恢复 {} 失败: {error}", entry.path))?;
+            restored += 1;
         }
         Ok(restored)
+    }
+
+    pub fn begin_restore(
+        &self,
+        target_point: &str,
+        target_seq: i64,
+        before_seq: i64,
+    ) -> Result<(RestoreIntent, usize), String> {
+        let target = self
+            .read_manifest(target_point)
+            .ok_or_else(|| format!("快照点不存在：{target_point}"))?;
+        let Some(undo_point) = self.open_point() else {
+            return Err("无法创建回退撤销点".to_string());
+        };
+        for entry in &target.files {
+            self.save_file_state(&undo_point, Path::new(&entry.path));
+        }
+        let intent = RestoreIntent {
+            target_point: target_point.to_string(),
+            undo_point,
+            target_seq,
+            before_seq,
+        };
+        self.write_restore_intent(&intent)?;
+        match self.restore(target_point) {
+            Ok(count) => Ok((intent, count)),
+            Err(error) => match self.rollback_restore_intent(&intent) {
+                Ok(_) => {
+                    self.finish_restore(&intent);
+                    Err(error)
+                }
+                Err(rollback_error) => Err(format!("{error}; 回滚撤销点失败: {rollback_error}")),
+            },
+        }
+    }
+
+    pub fn pending_restore(&self) -> Result<Option<RestoreIntent>, String> {
+        let text = match std::fs::read_to_string(self.restore_intent_path()) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("读取恢复意向失败: {error}")),
+        };
+        serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|error| format!("解析恢复意向失败: {error}"))
+    }
+
+    pub fn finish_restore(&self, _intent: &RestoreIntent) {
+        let _ = std::fs::remove_file(self.restore_intent_path());
+    }
+
+    pub fn rollback_restore_intent(&self, intent: &RestoreIntent) -> Result<usize, String> {
+        self.restore(&intent.undo_point)
+    }
+
+    pub fn recover_restore(&self, committed: bool) -> Result<usize, String> {
+        let intent = self
+            .pending_restore()?
+            .ok_or_else(|| "恢复意向不存在".to_string())?;
+        let point = if committed {
+            intent.target_point.as_str()
+        } else {
+            intent.undo_point.as_str()
+        };
+        let count = self.restore(point)?;
+        self.finish_restore(&intent);
+        Ok(count)
     }
 
     fn manifest_path(&self, point: &str) -> PathBuf {
@@ -142,6 +240,19 @@ impl SnapshotStore {
         if let Ok(text) = serde_json::to_string_pretty(m) {
             let _ = std::fs::write(self.manifest_path(point), text);
         }
+    }
+
+    fn restore_intent_path(&self) -> PathBuf {
+        self.root.join("restore-intent.json")
+    }
+
+    fn write_restore_intent(&self, intent: &RestoreIntent) -> Result<(), String> {
+        let text = serde_json::to_string(intent)
+            .map_err(|error| format!("序列化恢复意向失败: {error}"))?;
+        std::fs::create_dir_all(&self.root)
+            .map_err(|error| format!("创建快照目录失败: {error}"))?;
+        std::fs::write(self.restore_intent_path(), text)
+            .map_err(|error| format!("写入恢复意向失败: {error}"))
     }
 }
 

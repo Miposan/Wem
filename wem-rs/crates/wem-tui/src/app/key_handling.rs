@@ -368,7 +368,7 @@ impl App {
     /// 过滤时文本掉进看不见的缓冲，模态一关，草稿里凭空多出一段
     pub fn handle_paste(&mut self, text: &str) {
         if self.landing {
-            self.picker.filter.push_str(&flatten_lines(text));
+            self.landing_state.filter.push_str(&flatten_lines(text));
             return;
         }
         match self.modal() {
@@ -549,61 +549,60 @@ impl App {
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         // 删除确认态：除再次 d（确认）与 Esc（关闭）外，任何键都先退出确认态
         // 再按正常语义处理——不留一个「沉默的确认态」把后续按键变成删除
-        if self.picker.confirm_delete && !matches!(key.code, KeyCode::Char('d') | KeyCode::Esc) {
-            self.picker.confirm_delete = false;
+        let landing = &mut self.landing_state;
+        if landing.confirm_delete && !matches!(key.code, KeyCode::Char('d') | KeyCode::Esc) {
+            landing.confirm_delete = false;
         }
-        let len = self.picker.filtered_sessions().len();
-        let typing = !self.picker.filter.is_empty();
+        let len = landing.filtered_sessions().len();
+        let typing = !landing.filter.is_empty();
         // 公共导航（↑↓ / jk / 过滤 / 退格）在 overlay::list_nav_key 一处定义
         if super::overlay::list_nav_key(
             key,
-            &mut self.picker.selected,
+            &mut landing.selected,
             len,
-            Some(&mut self.picker.filter),
+            Some(&mut landing.filter),
             &['d', 'n'], // d 删除，n 新建
         ) {
             return;
         }
         match key.code {
             KeyCode::Enter => {
-                let id = self
-                    .picker
+                let id = landing
                     .filtered_sessions()
-                    .get(self.picker.selected)
+                    .get(landing.selected)
                     .map(|item| item.id.clone());
                 if let Some(id) = id {
-                    self.picker.pending_resume = Some(id);
+                    landing.pending_resume = Some(id);
                 }
             }
             KeyCode::Char('n') if bare && !typing => {
-                self.picker.pending_new_session = true;
+                landing.pending_new_session = true;
             }
             // d：删除选中会话——第一击进入确认态，第二击才真删（tick 异步
             // destroy 后从列表移除）。会话删除不可恢复，必须两段
             KeyCode::Char('d') if bare && !typing => {
-                if self.picker.confirm_delete {
-                    let id = self
-                        .picker
+                if landing.confirm_delete {
+                    let id = landing
                         .filtered_sessions()
-                        .get(self.picker.selected)
+                        .get(landing.selected)
                         .map(|item| item.id.clone());
                     if let Some(id) = id {
-                        self.picker.pending_destroy = Some(id);
+                        landing.pending_destroy = Some(id);
                     }
-                    self.picker.confirm_delete = false;
+                    landing.confirm_delete = false;
                 } else {
-                    self.picker.confirm_delete = true;
+                    landing.confirm_delete = true;
                     self.needs_redraw = true;
                 }
             }
             // 启动页没有可返回的上一屏；Esc 不关闭独立页面。
             // Tab：本项目 ↔ 全部（对齐 Codex 的 Cwd/All 过滤切换）
             KeyCode::Tab => {
-                self.picker.scope = match self.picker.scope {
-                    crate::app::OverlayScope::Project => crate::app::OverlayScope::All,
-                    crate::app::OverlayScope::All => crate::app::OverlayScope::Project,
+                landing.scope = match landing.scope {
+                    crate::app::LandingScope::Project => crate::app::LandingScope::All,
+                    crate::app::LandingScope::All => crate::app::LandingScope::Project,
                 };
-                self.picker.pending_scope_reload = true;
+                landing.pending_reload = true;
             }
             _ => {}
         }
@@ -1501,8 +1500,8 @@ mod tests {
 
     fn session_picker_with_one_item(app: &mut App) {
         app.landing = true;
-        app.picker
-            .resume_items
+        app.landing_state
+            .sessions
             .push(wem_protocol::session::SessionSummary {
                 id: "s1".into(),
                 title: "会话一".into(),
@@ -1518,14 +1517,14 @@ mod tests {
         let mut app = test_app().await;
         session_picker_with_one_item(&mut app);
         app.handle_key(key(KeyCode::Char('d')));
-        assert!(app.picker.confirm_delete, "第一击进确认态");
+        assert!(app.landing_state.confirm_delete, "第一击进确认态");
         assert!(
-            app.picker.pending_destroy.is_none(),
+            app.landing_state.pending_destroy.is_none(),
             "确认前不删（不可恢复）"
         );
         app.handle_key(key(KeyCode::Char('d')));
         assert_eq!(
-            app.picker.pending_destroy.as_deref(),
+            app.landing_state.pending_destroy.as_deref(),
             Some("s1"),
             "第二击才真删"
         );
@@ -1538,8 +1537,8 @@ mod tests {
         session_picker_with_one_item(&mut app);
         app.handle_key(key(KeyCode::Char('d')));
         app.handle_key(key(KeyCode::Down)); // 其它键：取消确认
-        assert!(!app.picker.confirm_delete);
-        assert!(app.picker.pending_destroy.is_none(), "取消后不删");
+        assert!(!app.landing_state.confirm_delete);
+        assert!(app.landing_state.pending_destroy.is_none(), "取消后不删");
     }
 
     /// ⌃D 不删会话也不进过滤词（终端 EOF 习惯键；此前命中的正是裸 d 的删除分支）
@@ -1548,9 +1547,9 @@ mod tests {
         let mut app = test_app().await;
         session_picker_with_one_item(&mut app);
         app.handle_key(ctrl('d'));
-        assert!(!app.picker.confirm_delete, "不进确认态");
-        assert!(app.picker.pending_destroy.is_none(), "不删");
-        assert!(app.picker.filter.is_empty(), "也不进过滤词");
+        assert!(!app.landing_state.confirm_delete, "不进确认态");
+        assert!(app.landing_state.pending_destroy.is_none(), "不删");
+        assert!(app.landing_state.filter.is_empty(), "也不进过滤词");
     }
 
     // ─── 粘贴跟随输入位（与按键共用 modal 判据）──────────────

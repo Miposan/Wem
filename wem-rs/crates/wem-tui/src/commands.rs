@@ -139,7 +139,7 @@ impl App {
                 self.pending_clear_session = true;
             }
             "/new" => {
-                self.picker.pending_new_session = true;
+                self.landing_state.pending_new_session = true;
             }
             "/sessions" => self.return_to_landing(),
             // 无参弹模型选择浮层（↑↓ 选、Enter 切换）

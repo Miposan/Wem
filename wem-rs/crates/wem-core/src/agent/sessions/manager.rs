@@ -228,6 +228,32 @@ impl SessionManager {
         // 恢复 = 从表实例化：当前配置表恢复配置；日志派生失败时拒绝装载，
         // 不把坏流伪装成空会话
         let history = self.exec.main_agent_event_log(&main_agent_id, id);
+        let snapshot_store = crate::agent::sessions::SnapshotStore::new(id);
+        let pending_restore = match snapshot_store.pending_restore() {
+            Ok(intent) => intent,
+            Err(error) => {
+                tracing::error!(session = %id, %error, "恢复意向不可读，拒绝装载会话");
+                return false;
+            }
+        };
+        if let Some(intent) = pending_restore {
+            let committed =
+                match history.rewind_committed_after(intent.target_seq, intent.before_seq) {
+                    Ok(committed) => committed,
+                    Err(error) => {
+                        tracing::error!(
+                            session = %id,
+                            %error,
+                            "恢复未完成的回退前无法确认日志状态"
+                        );
+                        return false;
+                    }
+                };
+            if let Err(error) = snapshot_store.recover_restore(committed) {
+                tracing::error!(session = %id, %error, "恢复未完成的回退失败");
+                return false;
+            }
+        }
         let mut viewed = match history.derive_messages() {
             Ok(viewed) => viewed,
             Err(error) => {
@@ -268,6 +294,12 @@ impl SessionManager {
             .and_then(|db| crate::repo::agent_repo::get_config(db, &main_agent_id))
             .unwrap_or_default();
         self.assemble_session(id.to_string(), config, viewed);
+        if let Some(db) = self.exec.db.as_ref() {
+            self.exec
+                .tools
+                .background_manager()
+                .restore_history(id, &crate::repo::background_repo::list_by_session(db, id));
+        }
         // 恢复子 agent 登记：DB 里该会话的登记行以休眠态入成员表（不建
         // runtime——唤醒时从执行流重放重建）。不做这步的话重启后模型
         // 看不到自己名下的子 agent，cancel / release / 派活全部失败
@@ -685,12 +717,21 @@ impl SessionManager {
         let Some(session) = self.get_session(id) else {
             return false;
         };
-        if !session.can_unload().await {
+        if !session.reserve_unload().await {
             return false;
         }
         self.exec.tools.file_tracker().clear_session(id);
         self.exec.tools.task_registry().remove_session(id);
-        self.sessions.remove(id).is_some()
+        let Some((_, removed_session)) = self.sessions.remove(id) else {
+            session.cancel_unload();
+            return false;
+        };
+        if !std::sync::Arc::ptr_eq(&session, &removed_session) {
+            session.cancel_unload();
+            self.sessions.insert(id.to_string(), removed_session);
+            return false;
+        }
+        true
     }
 
     pub async fn list_permissions(

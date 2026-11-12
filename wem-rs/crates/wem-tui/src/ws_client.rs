@@ -6,7 +6,7 @@
 //! 结构：
 //! - 通用 AgentClient::rpc：发 JSON-RPC 请求，按 id 匹配响应
 //! - AgentClient::subscribe_events：订阅 agent.event notification（转成 broadcast）
-//! - 业务方法：agent（session/chat/model/stats）+ knowledge（documents/blocks）
+//! - 业务方法：agent（session/chat/model/stats）
 //!
 //! 事件流：后端 agent.chat 立即返回 ok，随后每个 AgentEvent 通过 agent.event
 //! notification 推送，这里转成 broadcast::Sender<AgentEvent>，App 的 agent_rx 逻辑复用。

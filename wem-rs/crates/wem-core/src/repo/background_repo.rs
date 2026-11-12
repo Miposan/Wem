@@ -18,6 +18,7 @@ pub struct BackgroundTaskRow {
     pub status: String,
     pub started_at: String,
     pub settled_at: Option<String>,
+    pub outcome_summary: Option<String>,
 }
 
 /// 出生登记：插入 running 行
@@ -99,7 +100,7 @@ pub fn delete_many(db: &Db, ids: &[String]) {
 pub fn list_by_session(db: &Db, session_id: &str) -> Vec<BackgroundTaskRow> {
     let conn = crate::repo::init::lock_db(db);
     let mut stmt = match conn.prepare(
-        "SELECT id, origin_session, origin_agent, summary, status, started_at, settled_at
+        "SELECT id, origin_session, origin_agent, summary, status, started_at, settled_at, outcome_summary
          FROM background_tasks WHERE origin_session = ?1
          ORDER BY started_at DESC",
     ) {
@@ -118,6 +119,7 @@ pub fn list_by_session(db: &Db, session_id: &str) -> Vec<BackgroundTaskRow> {
             status: row.get(4)?,
             started_at: row.get(5)?,
             settled_at: row.get(6)?,
+            outcome_summary: row.get(7)?,
         })
     });
     match rows {

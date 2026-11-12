@@ -16,6 +16,7 @@ pub mod config_form;
 pub mod env;
 pub mod input;
 pub mod key_handling;
+pub mod landing;
 pub mod mouse_ops;
 pub mod overlay;
 pub mod scroll;
@@ -31,7 +32,8 @@ pub use chat::{
 };
 pub use env::EnvInfo;
 pub use input::InputState;
-pub use overlay::{OverlayKind, OverlayScope, OverlayState};
+pub use landing::{LandingScope, LandingState};
+pub use overlay::{OverlayKind, OverlayState};
 pub use scroll::ScrollState;
 pub use units::{ObserveTarget, UnitsState};
 
@@ -77,6 +79,7 @@ pub struct App {
     pub main: ChatView,
     pub agent: AgentComm,
     pub picker: OverlayState,
+    pub landing_state: LandingState,
     /// 独立启动页。true 时不渲染聊天托盘，也不把会话列表当浮层处理。
     pub landing: bool,
     /// 执行单元条与观察视图状态（roster + 实时缓冲 + 观察目标）
@@ -286,9 +289,10 @@ impl App {
 
         let mut picker = OverlayState::new();
         if start_in_session_picker {
-            picker.resume_items = all;
-            picker.scope = OverlayScope::Project;
+            picker.selected = 0;
         }
+        let mut landing_state = LandingState::new();
+        landing_state.sessions = all;
 
         Self {
             input,
@@ -298,6 +302,7 @@ impl App {
             },
             agent: AgentComm::new(client, models, session_id),
             picker,
+            landing_state,
             landing: start_in_session_picker,
             pending_clear_session: false,
             units: UnitsState::new(),

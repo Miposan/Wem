@@ -84,6 +84,7 @@ pub struct App {
     pub agent: AgentComm,         // 跟 daemon 通信：收事件、待发送的消息、排队、连接状态
     pub units: UnitsState,        // 执行单元条（谁在跑的那一行）+ 观察视图（点开一个看它）
     pub landing: bool,            // 独立启动页：选择、新建或删除会话
+    pub landing_state: LandingState, // 启动页数据：会话列表、过滤、范围与删除确认
     pub picker: OverlayState,     // 浮层：模型 / 历史搜索 / 回退 / 帮助
     pub config_form: ConfigFormState, // /config 那个四层表单
     pub env: EnvInfo,             // 环境信息：模型、上下文、token、工作区状态

@@ -13,7 +13,7 @@
 //!   光标落点、滚动 offset）给 app。这两条都是明说的约定，不是分层的漏洞——
 //!   依赖方向是 app ⇄ ui 的类型级互引，改动这两处要一起看
 //! - daemon_api / ws_client — daemon 连接抽象 + WS 实现
-//! - commands / ide_context / markdown_blocks — 输入辅助与上下文
+//! - commands / ide_context — 输入辅助与上下文
 
 #![warn(unreachable_pub)]
 
@@ -21,7 +21,6 @@ pub mod app;
 pub mod commands;
 pub mod daemon_api;
 pub mod ide_context;
-pub mod markdown_blocks;
 #[cfg(test)]
 pub mod memory_daemon;
 pub mod run;

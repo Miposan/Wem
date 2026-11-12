@@ -65,6 +65,7 @@ pub struct Session {
     /// 连续唤醒预算（02 阶段七）：空闲会话被任务完成通知唤醒的连续次数
     /// 上限，防「唤醒→起任务→完成→再唤醒」的自激循环。用户输入时重置
     wake_budget: std::sync::atomic::AtomicUsize,
+    unload_reserved: std::sync::atomic::AtomicBool,
     /// 会话 id（与 SessionManager 的 map key 同值）
     pub id: String,
     /// 主 Agent 的持久日志键。对外逻辑 id 仍是 main；日志键必须全局唯一。
@@ -119,6 +120,7 @@ impl Session {
             event_tx,
             exec,
             wake_budget: std::sync::atomic::AtomicUsize::new(WAKE_BUDGET_DEFAULT),
+            unload_reserved: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -282,6 +284,8 @@ impl Session {
         attachments: Vec<String>,
     ) -> Result<(), StartChatError> {
         use wem_protocol::session::DeliveryMode;
+        self.ensure_accepting_work()
+            .map_err(|_| StartChatError::SessionBusy)?;
         let runtime = self.runtime();
         // 先构造完整消息（文本 + 物化附件；含文件 IO，锁外做一次，
         // 忙时入队与闲时直发共用）。文本空且无有效附件 = 无事发生
@@ -707,22 +711,15 @@ impl Session {
             );
         }
 
-        // 先恢复文件；失败时不落 Rewound，避免出现“对话回去了、文件没回去”
-        // 的半套事实。当前状态已由 restore_snapshot 另存，下一次仍可撤销。
-        let restored_files = match snapshot_point {
-            Some(ref point) => self.restore_snapshot(point)?,
-            None => 0,
+        let store = crate::agent::sessions::SnapshotStore::new(&self.id);
+        let restore = match snapshot_point.as_ref() {
+            Some(point) => {
+                let (intent, restored) = store.begin_restore(point, target_seq, max)?;
+                Some((intent, restored))
+            }
+            None => None,
         };
-
-        // 落账：持久事实，不删旧行
-        let persist = self
-            .exec
-            .main_persist_fn(self.main_agent_id.clone(), self.id.clone());
-        persist(HistoryEvent::ConversationRewound {
-            target_seq,
-            snapshot_point,
-            reason: reason.to_string(),
-        })?;
+        let restored_files = restore.as_ref().map_or(0, |(_, count)| *count);
 
         // 模型也需要知道用户放弃了后续走向；这条消息随 Rewound 之后进入
         // 新的有效视图，不包含被回退掉的未来内容。
@@ -738,7 +735,20 @@ impl Session {
                 },
             }],
         };
-        persist(HistoryEvent::message(notice.clone()))?;
+
+        if let Err(error) = history.append_rewind(target_seq, snapshot_point, reason, &notice) {
+            if let Some((intent, _)) = restore {
+                if let Err(rollback_error) = store.rollback_restore_intent(&intent) {
+                    tracing::error!(session = %self.id, %rollback_error, "回退失败后恢复文件失败");
+                } else {
+                    store.finish_restore(&intent);
+                }
+            }
+            return Err(error);
+        }
+        if let Some((intent, _)) = restore {
+            store.finish_restore(&intent);
+        }
 
         // 内存窗口同步：清空计量 / 压缩状态后填入回退后的有效视图
         let new_view = history.derive_messages()?;
@@ -898,6 +908,7 @@ impl Session {
         scheduled: bool,
     ) -> Result<(), String> {
         use wem_protocol::session::DeliveryMode;
+        self.ensure_accepting_work()?;
         let runtime = self.runtime();
         // 唤醒预算：空闲时自发型通知连续唤醒到次数即停——防自激循环
         //（01 阶段七 dsh 的教训）。预算耗尽仍要投递（内容不丢），只是不再
@@ -1037,6 +1048,43 @@ impl Session {
             .all(|task| !matches!(task.status, crate::agent::tasks::TaskStatus::Running))
     }
 
+    /// 预留冷卸载。标志先行占用，再逐个锁运行时做完整门检；
+    /// 已拿到 Session 句柄但尚未启动的调用会在入口被挡住。
+    pub async fn reserve_unload(&self) -> bool {
+        if self
+            .unload_reserved
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .unwrap_or(true)
+        {
+            return false;
+        }
+        if self.can_unload().await {
+            return true;
+        }
+        self.cancel_unload();
+        false
+    }
+
+    pub fn cancel_unload(&self) {
+        self.unload_reserved
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    fn ensure_accepting_work(&self) -> Result<(), String> {
+        if self
+            .unload_reserved
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err("会话正在冷卸载，暂不接受新工作".to_string());
+        }
+        Ok(())
+    }
+
     /// 会话权限规则快照（/permissions 命令用；deny 组在前、组内按来源优先级）
     pub async fn list_permissions(&self) -> Vec<PermissionRule> {
         let runtime = self.runtime();
@@ -1106,6 +1154,7 @@ impl Session {
         tools_override: Option<Vec<String>>,
         name: Option<String>,
     ) -> Result<String, String> {
+        self.ensure_accepting_work()?;
         let agent_id = format!("sub-{}", uuid::Uuid::new_v4().simple());
         // 名字：规范化后必须在本会话内唯一（寻址按名字唯一匹配的前提）
         let name = normalize_agent_name(name.as_deref());
@@ -1444,6 +1493,7 @@ impl Session {
     /// fork 当前主 agent 到后台（fork_current 工具）：克隆主 runtime 成子 agent
     /// （保留上下文与权限的运行时状态），主 agent 让出前台（cancel 当前执行回空闲）
     pub async fn fork_current(self: &Arc<Self>) -> Result<String, String> {
+        self.ensure_accepting_work()?;
         let main_runtime = self.runtime();
         let agent_id = format!("sub-{}", uuid::Uuid::new_v4().simple());
         let max = *self
@@ -1596,6 +1646,7 @@ impl Session {
         text: &str,
         source: MessageSource,
     ) -> Result<(), String> {
+        self.ensure_accepting_work()?;
         let agent_id = self
             .resolve_agent(agent_id)
             .ok_or_else(|| format!("子 agent {agent_id} 不存在（传 id 或名字）"))?;

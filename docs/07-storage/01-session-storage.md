@@ -83,7 +83,7 @@ CREATE TABLE agent_inputs (
 
 ### background_tasks
 
-后台命令和哑进程没有事件流。登记行保存观察、恢复和通知所需的控制面状态；输出文件和运行期缓冲由任务系统维护。
+后台命令没有事件流。登记行保存观察、恢复和通知所需的控制面状态；输出文件由任务系统维护。daemon 重启时把残留 `running` 行标成 `interrupted`；会话再次打开时，这些登记行重新进入 `TaskRegistry`，输出仍指向原来的 `bg-<id>.txt`。
 
 ## 外部 artifact
 
@@ -119,7 +119,7 @@ sequenceDiagram
     M->>DB: 重放主 Agent 对话日志
     DB-->>M: 消息窗口 + 回退点
     M->>DB: agent_inputs / agents / background_tasks
-    DB-->>M: 待处理输入、成员配置与任务登记
+    DB-->>M: 待处理输入、成员配置与后台命令登记
     M->>M: 待处理输入转正式消息并销账
     M->>R: 用消息窗口重建 ContextManager
     M-->>C: session.view / SessionView

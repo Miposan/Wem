@@ -44,6 +44,44 @@ impl AgentEventLog {
         .map_err(|e| e.to_string())
     }
 
+    pub fn append_rewind(
+        &self,
+        target_seq: i64,
+        snapshot_point: Option<String>,
+        reason: &str,
+        notice: &Message,
+    ) -> Result<(), String> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(());
+        };
+        let conn = crate::repo::init::lock_db(db);
+        crate::repo::session_repo::append_rewind(
+            &conn,
+            &self.agent_id,
+            self.session_id.as_deref(),
+            target_seq,
+            snapshot_point,
+            reason,
+            notice,
+            &crate::util::now_iso(),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn rewind_committed_after(&self, target_seq: i64, before_seq: i64) -> Result<bool, String> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(false);
+        };
+        let conn = crate::repo::init::lock_db(db);
+        crate::repo::session_repo::rewind_committed_after(
+            &conn,
+            &self.agent_id,
+            target_seq,
+            before_seq,
+        )
+        .map_err(|e| e.to_string())
+    }
+
     pub fn derive_messages(&self) -> Result<Vec<Message>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());

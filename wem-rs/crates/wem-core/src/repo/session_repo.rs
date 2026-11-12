@@ -130,6 +130,53 @@ pub fn append(
     Ok(seq)
 }
 
+/// 统一回退的两个事实（边界 + 后续提示）一次提交。文件恢复由外层的
+/// restore intent 兜底；这里保证日志不会出现半次回退。
+#[allow(clippy::too_many_arguments)]
+pub fn append_rewind(
+    conn: &Connection,
+    agent_id: &str,
+    session_id: Option<&str>,
+    target_seq: i64,
+    snapshot_point: Option<String>,
+    reason: &str,
+    notice: &Message,
+    now: &str,
+) -> Result<(), rusqlite::Error> {
+    let rewind = HistoryEvent::ConversationRewound {
+        target_seq,
+        snapshot_point,
+        reason: reason.to_string(),
+    };
+    let message = HistoryEvent::message(notice.clone());
+    let rewind_payload = serde_json::to_string(&rewind).unwrap_or_else(|_| "{}".into());
+    let message_payload = serde_json::to_string(&message).unwrap_or_else(|_| "{}".into());
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO agent_event_logs (agent_id, seq, type, payload, created_at)
+         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4
+           FROM agent_event_logs WHERE agent_id = ?1",
+        params![agent_id, rewind.type_name(), rewind_payload, now],
+    )?;
+    tx.execute(
+        "INSERT INTO agent_event_logs (agent_id, seq, type, payload, created_at)
+         SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4
+           FROM agent_event_logs WHERE agent_id = ?1",
+        params![agent_id, message.type_name(), message_payload, now],
+    )?;
+    if let Some(session_id) = session_id {
+        let title = first_text(notice);
+        tx.execute(
+            "UPDATE sessions
+                SET message_count = message_count + 1, updated_at = ?2,
+                    title = CASE WHEN title = '' AND ?3 != '' THEN ?3 ELSE title END
+              WHERE id = ?1",
+            params![session_id, now, title],
+        )?;
+    }
+    tx.commit()
+}
+
 /// 消息首块文本（title 派生：首条 user 消息截 80 字符）
 fn first_text(msg: &Message) -> String {
     for block in &msg.content {
@@ -206,6 +253,31 @@ pub fn tail_events(conn: &Connection, session_id: &str, n: usize) -> Vec<History
                 .ok()
         })
         .collect()
+}
+
+/// 判断 restore intent 对应的回退边界是否已经提交。恢复意向记录了操作前
+/// 的最大 seq，用它排除历史上同 target_seq 的旧回退。
+pub fn rewind_committed_after(
+    conn: &Connection,
+    agent_id: &str,
+    target_seq: i64,
+    before_seq: i64,
+) -> Result<bool, rusqlite::Error> {
+    let mut stmt =
+        conn.prepare("SELECT payload FROM agent_event_logs WHERE agent_id = ?1 AND seq > ?2")?;
+    let payloads = stmt.query_map(params![agent_id, before_seq], |row| row.get::<_, String>(0))?;
+    for payload in payloads {
+        let Ok(event) = serde_json::from_str::<HistoryEvent>(&payload?) else {
+            continue;
+        };
+        if matches!(
+            event,
+            HistoryEvent::ConversationRewound { target_seq: event_seq, .. } if event_seq == target_seq
+        ) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 流是否存在（有任意事件行）——索引行缺失但流在的孤儿会话恢复用

@@ -4,7 +4,7 @@
 //! - 运行时用 crate::ws_client::AgentClient（WS 连 daemon）
 //! - 测试用 crate::memory_daemon::MemoryDaemon（内存 SqliteStore + AgentRuntime，不连网）
 //!
-//! 方法集 = App 需要的能力（agent + knowledge），与后端 ws.rs 的 method 一一对应。
+//! 方法集 = App 需要的能力（agent），与后端 ws.rs 的 method 一一对应。
 
 use async_trait::async_trait;
 use tokio::sync::broadcast;
