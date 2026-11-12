@@ -11,6 +11,7 @@
 import { wsClient } from './ws'
 import type {
   ApprovalDecision,
+  QuestionAnswer,
   SessionSummary,
 } from './types'
 import type { AgentSnapshot } from './generated/AgentSnapshot'
@@ -226,6 +227,16 @@ export async function resolvePermission(
     session_id: sessionId,
     approval_id: approvalId,
     decision,
+  })
+}
+
+export async function resolveQuestions(
+  sessionId: string,
+  answers: QuestionAnswer[] | null,
+): Promise<void> {
+  await wsClient.rpc(rpcMethods.session_resolve_question, {
+    session_id: sessionId,
+    answers,
   })
 }
 

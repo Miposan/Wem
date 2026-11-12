@@ -21,6 +21,7 @@ import {
   compactSession,
   listPermissions,
   resolvePermission,
+  resolveQuestions,
   setSessionModel,
 } from '@/api/agent'
 import { useModelStore } from '@/stores/modelStore'
@@ -53,6 +54,7 @@ interface AssistantStore {
   send(text: string): Promise<void>
   abort(): Promise<void>
   approve(decision: ApprovalDecision): Promise<void>
+  answerQuestions(answers: import('@/api/types').QuestionAnswer[] | null): Promise<void>
   setModel(model: string): Promise<void>
   setThinking(level: ThinkingLevel): Promise<void>
   compact(): Promise<void>
@@ -162,6 +164,20 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
           : cur.entries,
       },
     })
+  },
+
+  async answerQuestions(answers) {
+    const { ctx } = get()
+    if (!ctx.sessionId) return
+    const questions = ctx.pendingQuestions
+    set({ ctx: { ...ctx, pendingQuestions: [] } })
+    try {
+      await resolveQuestions(ctx.sessionId, answers)
+    } catch (e) {
+      console.error('[assistant] answer questions', e)
+      const current = get().ctx
+      set({ ctx: { ...current, pendingQuestions: questions } })
+    }
   },
 
   async approve(decision) {

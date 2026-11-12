@@ -22,6 +22,7 @@ import {
   compactSession,
   listPermissions,
   resolvePermission,
+  resolveQuestions,
   setSessionModel,
 } from '@/api/agent'
 import { useProjectStore } from '@/stores/projectStore'
@@ -72,6 +73,7 @@ interface AgentStore {
   send(text: string): Promise<void>
   abort(): Promise<void>
   approve(decision: ApprovalDecision): Promise<void>
+  answerQuestions(answers: import('@/api/types').QuestionAnswer[] | null): Promise<void>
   setModel(model: string): Promise<void>
   setThinking(level: ThinkingLevel): Promise<void>
   compact(): Promise<void>
@@ -217,6 +219,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
               suggestions: snapshot.pending_approval.suggestions,
             }
           : null,
+        pendingQuestions: snapshot.pending_question?.questions ?? [],
       },
       selectedAgent: agentId,
     })
@@ -282,6 +285,20 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
           : cur.entries,
       },
     })
+  },
+
+  async answerQuestions(answers) {
+    const { ctx } = get()
+    if (!ctx.sessionId) return
+    const questions = ctx.pendingQuestions
+    set({ ctx: { ...ctx, pendingQuestions: [] } })
+    try {
+      await resolveQuestions(ctx.sessionId, answers)
+    } catch (e) {
+      console.error('[agent] answer questions', e)
+      const current = get().ctx
+      set({ ctx: { ...current, pendingQuestions: questions } })
+    }
   },
 
   async approve(decision) {

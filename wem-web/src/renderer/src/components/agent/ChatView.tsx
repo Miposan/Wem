@@ -25,7 +25,7 @@ import {
   type ThinkingLevel,
   THINKING_OPTIONS,
 } from '@/stores/chat-kit'
-import type { ApprovalDecision } from '@/api/types'
+import type { ApprovalDecision, QuestionAnswer, UserQuestion } from '@/api/types'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useProjectStore } from '@/stores/projectStore'
 import { listDocuments } from '@/api/knowledge'
@@ -56,6 +56,7 @@ export interface ChatViewProps {
   onSend(text: string): void
   onAbort(): void
   onApprove(decision: ApprovalDecision): void
+  onAnswerQuestions(answers: QuestionAnswer[] | null): void
   onToggleEntry(id: string): void
   /** 除 /model 外的命令分发（/new /compact /permissions /clear） */
   onCommand(name: string): void
@@ -67,7 +68,7 @@ export interface ChatViewProps {
 
 export function ChatView(props: ChatViewProps) {
   const { ctx, variant, header, commands, models, model, thinking } = props
-  const { entries, streaming, pendingApproval, activity, lastNotice, usage } = ctx
+  const { entries, streaming, pendingApproval, pendingQuestions, activity, lastNotice, usage } = ctx
   const [input, setInput] = useState('')
   const [modelOpen, setModelOpen] = useState(false)
   const [thinkingOpen, setThinkingOpen] = useState(false)
@@ -361,6 +362,13 @@ export function ChatView(props: ChatViewProps) {
         </div>
       )}
 
+      {pendingQuestions.length > 0 && (
+        <QuestionPanel
+          questions={pendingQuestions}
+          onAnswer={props.onAnswerQuestions}
+        />
+      )}
+
       {/* 输入区 */}
       <div className="shrink-0 p-2.5 space-y-1">
         {/* @ 引用浮层（贴输入框上方） */}
@@ -568,6 +576,109 @@ function ContextMeter({ used, max }: { used: number; max: number }) {
 }
 
 // ─── 消息渲染（缩进块用户消息 / 全宽 assistant / 折叠 thinking） ──
+
+function QuestionPanel({
+  questions,
+  onAnswer,
+}: {
+  questions: UserQuestion[]
+  onAnswer(answers: QuestionAnswer[] | null): void
+}) {
+  const [selected, setSelected] = useState<Record<string, number[]>>({})
+  const [custom, setCustom] = useState<Record<string, string>>({})
+
+  useEffect(() => {
+    setSelected({})
+    setCustom({})
+  }, [questions])
+
+  const choose = (question: UserQuestion, index: number) => {
+    setSelected((current) => ({
+      ...current,
+      [question.id]: question.multi_select
+        ? current[question.id]?.includes(index)
+          ? current[question.id].filter((item) => item !== index)
+          : [...(current[question.id] ?? []), index].sort((a, b) => a - b)
+        : [index],
+    }))
+  }
+
+  const complete = questions.every((question) => {
+    const picked = selected[question.id]?.length ?? 0
+    return picked > 0 || (custom[question.id]?.trim().length ?? 0) > 0
+  })
+
+  const submit = () => {
+    onAnswer(
+      questions.map((question) => ({
+        id: question.id,
+        selected: selected[question.id] ?? [],
+        custom: custom[question.id]?.trim() || undefined,
+      })),
+    )
+  }
+
+  return (
+    <div className="shrink-0 border-t border-border p-3 bg-muted/30 space-y-3">
+      {questions.map((question) => (
+        <div key={question.id} className="space-y-2">
+          <div className="flex items-center gap-2">
+            <Brain className="h-4 w-4 text-primary shrink-0" />
+            <span className="text-sm font-medium">{question.header}</span>
+            <span className="text-xs text-muted-foreground">{question.question}</span>
+          </div>
+          {question.detail && (
+            <p className="text-xs text-muted-foreground ml-6">{question.detail}</p>
+          )}
+          <div className="ml-6 flex flex-col gap-1.5">
+            {question.options.map((option, index) => {
+              const active = selected[question.id]?.includes(index) ?? false
+              return (
+                <button
+                  key={`${question.id}-${index}`}
+                  onClick={() => choose(question, index)}
+                  className={`text-left px-2.5 py-1.5 rounded-md border text-xs transition-colors cursor-pointer ${
+                    active
+                      ? 'border-primary/60 bg-primary/10 text-foreground'
+                      : 'border-border bg-background text-muted-foreground hover:bg-accent/40'
+                  }`}
+                >
+                  <span className="font-medium">{option.label}</span>
+                  {option.description && (
+                    <span className="block text-[11px] text-muted-foreground">{option.description}</span>
+                  )}
+                </button>
+              )
+            })}
+            <input
+              value={custom[question.id] ?? ''}
+              onChange={(event) =>
+                setCustom((current) => ({ ...current, [question.id]: event.target.value }))
+              }
+              placeholder="其它答案（可选）"
+              className="px-2.5 py-1.5 rounded-md border border-border bg-background text-xs outline-none focus:border-primary/60"
+            />
+          </div>
+        </div>
+      ))}
+      <div className="flex justify-end gap-2">
+        <button
+          onClick={() => onAnswer(null)}
+          className="px-3 py-1 rounded-md text-xs text-muted-foreground hover:bg-accent cursor-pointer"
+        >
+          跳过
+        </button>
+        <button
+          disabled={!complete}
+          onClick={submit}
+          className="flex items-center gap-1 px-3 py-1 rounded-md bg-primary text-primary-foreground text-xs cursor-pointer hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          <Check className="h-3 w-3" /> 提交
+        </button>
+      </div>
+    </div>
+  )
+}
 
 function EntryView({
   entry, streaming, onToggle,

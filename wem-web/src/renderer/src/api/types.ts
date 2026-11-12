@@ -54,9 +54,15 @@ export interface UserQuestion {
   id: string
   header: string
   question: string
-  detail?: string
+  detail?: string | null
   options: QuestionOption[]
   multi_select?: boolean
+}
+
+export interface QuestionAnswer {
+  id: string
+  selected: number[]
+  custom?: string
 }
 
 // ─── 权限系统类型（后端 wem-protocol/src/permission.rs） ────────

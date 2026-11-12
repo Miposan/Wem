@@ -12,6 +12,7 @@ import type {
   AgentEvent,
   ContentBlock,
   MessageRole,
+  UserQuestion,
 } from '@/api/types'
 import type { Message as ProtocolMessage } from '@/api/generated/Message'
 
@@ -45,6 +46,7 @@ export interface SessionContext {
   entries: Entry[]
   streaming: boolean
   pendingApproval: PendingApproval | null
+  pendingQuestions: UserQuestion[]
   /** 系统提示条（后台任务通知、/compact 结果等；最新一条即可，不进消息流） */
   lastNotice: string | null
   /** 进行时状态行文案（「正在执行 shell_exec…」；null = 空闲） */
@@ -61,6 +63,7 @@ export function emptyContext(): SessionContext {
     entries: [],
     streaming: false,
     pendingApproval: null,
+    pendingQuestions: [],
     lastNotice: null,
     activity: null,
     usage: null,
@@ -271,6 +274,8 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
           suggestions: ev.suggestions,
         },
       }
+    case 'user_question_required':
+      return { ...ctx, pendingQuestions: ev.questions }
     case 'system_notice':
       return { ...ctx, lastNotice: `ℹ ${ev.text}` }
     case 'usage':
@@ -278,7 +283,14 @@ export function applyEvent(ctx: SessionContext, ev: AgentEvent): SessionContext 
     case 'loop_end':
       return ctx
     case 'run_settled':
-      return { ...ctx, streaming: false, activity: null, thinkingStartedAt: null }
+      return {
+        ...ctx,
+        streaming: false,
+        activity: null,
+        thinkingStartedAt: null,
+        pendingApproval: null,
+        pendingQuestions: [],
+      }
     case 'error':
       return {
         ...ctx,

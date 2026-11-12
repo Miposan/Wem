@@ -70,6 +70,7 @@ export function ProjectChatPanel() {
       onSend={(text) => void store.send(text)}
       onAbort={() => void store.abort()}
       onApprove={(d) => void store.approve(d)}
+      onAnswerQuestions={(answers) => void store.answerQuestions(answers)}
       onToggleEntry={(id) => store.toggleEntry(id)}
       onCommand={onCommand}
       onSetModel={(m) => void store.setModel(m)}
