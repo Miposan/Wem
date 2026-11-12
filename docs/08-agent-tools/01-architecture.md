@@ -69,12 +69,13 @@ mcp:github
 
 模型调用 operation，不调用“文件系统 App”或“Shell App”这样的抽象整体。App 负责目录、归组、状态和来源；operation 保留精确参数契约。
 
-`ToolAppId` 使用三种来源前缀：
+`ToolAppId` 使用四种前缀。前三种是可安装的 App 来源；`runtime:` 只给会话运行时注入的协议操作使用，这类操作会进入模型工具面，但不会出现在 App 目录里：
 
 ```text
 builtin:<name>
 mcp:<server>
 plugin:<id>
+runtime:<name>
 ```
 
 ## 三、App 查询控制面
@@ -131,7 +132,7 @@ NeedsConfig
 ```text
 ToolAppId     所属 App
 ToolHandler   Plain / Fs / Shell 执行形态
-ToolSource    BuiltIn 或 Provider 来源
+ToolSource    BuiltIn / Runtime / Provider 来源
 ToolSpec      operation 规格
 ```
 
@@ -142,6 +143,7 @@ ToolSpec      operation 规格
 ```rust
 pub enum ToolOrigin {
     BuiltIn,
+    Runtime,
     Mcp { server: String },
     Plugin { id: String },
 }

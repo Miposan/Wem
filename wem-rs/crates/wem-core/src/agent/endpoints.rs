@@ -25,6 +25,16 @@ fn build_endpoints(cfg: &crate::config::AgentSettings) -> Result<Vec<EndpointRou
 
     let mut providers = Vec::new();
     for info in infos {
+        let headers = merge_headers(cfg, &info);
+        if let Some((name, _)) = headers
+            .iter()
+            .find(|(name, value)| !crate::agent::provider::http::is_valid_header(name, value))
+        {
+            return Err(format!(
+                "provider '{}' 的 HTTP header '{name}' 名字或值非法",
+                info.id
+            ));
+        }
         let endpoint_model = info
             .models
             .first()
@@ -37,7 +47,7 @@ fn build_endpoints(cfg: &crate::config::AgentSettings) -> Result<Vec<EndpointRou
             base_url: info.base_url.clone(),
             model: endpoint_model,
             max_tokens: info.max_tokens.unwrap_or(cfg.max_tokens),
-            http_headers: merge_headers(cfg, &info),
+            http_headers: headers,
             temperature: None,
             reasoning_effort: None,
             thinking_enabled: None,

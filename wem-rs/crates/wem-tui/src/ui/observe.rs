@@ -71,7 +71,7 @@ fn observe_frame(
 }
 
 /// 标题行（子 agent / 任务共用）：类型 + 摘要 + 活动指示。
-/// 快捷键提示统一由 footer 给出（同屏不重复）
+/// 快捷键提示由观察视图标题给出（同屏不重复）
 fn render_title(f: &mut Frame, area: Rect, title: &str, running: bool, tick: u32) {
     let mut header: Vec<Span> = vec![Span::styled(
         format!("─ {title}"),
@@ -135,7 +135,7 @@ fn render_task(f: &mut Frame, area: Rect, app: &mut App, id: &str, running: bool
         format!("💻 {summary}")
     } else {
         match entry {
-            // 状态词说中文（与条上的 ✓/✗/⊘、footer 的中文派生词同一套）；
+            // 状态词说中文（与条上的 ✓/✗/⊘、观察标题同一套）；
             // 退出码这类括号信息原样保留
             Some(e) => {
                 let word = super::units::status_word(&e.status);

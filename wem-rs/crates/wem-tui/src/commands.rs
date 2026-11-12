@@ -121,6 +121,10 @@ impl App {
     }
 
     pub(crate) fn handle_slash_command(&mut self, cmd: &str) {
+        let changes_history = matches!(cmd, "/clear" | "/new" | "/sessions" | "/rewind");
+        if changes_history && self.refuse_session_change() {
+            return;
+        }
         self.record_command_use(cmd);
         match cmd {
             "/quit" | "/exit" => self.running = false,

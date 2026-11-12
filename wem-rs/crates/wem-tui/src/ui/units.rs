@@ -136,7 +136,7 @@ fn loop_window(widths: &[u16], sel_idx: usize, budget: u16) -> (usize, usize) {
     }
 }
 
-/// Main 段：本地状态（不依赖 roster）。阶段词是 footer 的职责（同屏单一
+/// Main 段：本地状态（不依赖 roster）。阶段词是输入框标题的职责（同屏单一
 /// 来源），这里只用一个忙碌 spinner 表示「main 在跑」——与子 agent / 任务
 /// 的段（名字 + 状态字形）同构，不再把 phase 词抄一遍
 fn main_label(app: &App) -> (String, Color) {
@@ -150,7 +150,7 @@ fn main_label(app: &App) -> (String, Color) {
     }
 }
 
-/// 会话阶段 → 状态词 + 色（footer 的状态区是唯一显示点；执行单元条只给
+/// 会话阶段 → 状态词 + 色（输入框标题是唯一显示点；执行单元条只给
 /// 忙碌 spinner，不抄状态词）
 pub(crate) fn phase_label(phase: AppPhase) -> (&'static str, Color) {
     match phase {
@@ -257,8 +257,8 @@ mod tests {
         assert_eq!(start, 1);
     }
 
-    /// Main 段不再抄阶段词（归 footer 单一来源）：忙碌时只加忙碌字形。
-    /// 此前同屏 `🤖 main working…` 与 footer `working` 各出现一次
+    /// Main 段不再抄阶段词（归输入框标题单一来源）：忙碌时只加忙碌字形。
+    /// 此前同屏 `🤖 main working…` 与 `working` 各出现一次
     #[tokio::test]
     async fn main_segment_omits_phase_word() {
         use crate::app::AppPhase;

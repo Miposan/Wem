@@ -44,23 +44,7 @@ impl ChatClient {
             .http_headers
             .keys()
             .any(|k| k.eq_ignore_ascii_case("authorization"));
-        let http = if cfg.http_headers.is_empty() {
-            Client::new()
-        } else {
-            let mut headers = reqwest::header::HeaderMap::new();
-            for (k, v) in &cfg.http_headers {
-                if let (Ok(name), Ok(value)) = (
-                    reqwest::header::HeaderName::from_bytes(k.as_bytes()),
-                    reqwest::header::HeaderValue::from_str(v),
-                ) {
-                    headers.insert(name, value);
-                }
-            }
-            Client::builder()
-                .default_headers(headers)
-                .build()
-                .unwrap_or_else(|_| Client::new())
-        };
+        let http = super::http::shared_client().clone();
         Self {
             http,
             config: cfg,
@@ -72,6 +56,7 @@ impl ChatClient {
     /// - api_key 为空（ollama/vLLM 等本地 provider 不需要 key，发空 Bearer 会被严格网关 401）
     /// - http_headers 已含 Authorization（用户接管鉴权，避免同名 header 冲突）
     fn auth_req(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        let req = super::http::apply_headers(req, &self.config.http_headers);
         if !self.has_authorization_header && !self.config.api_key.is_empty() {
             req.header("Authorization", format!("Bearer {}", self.config.api_key))
         } else {

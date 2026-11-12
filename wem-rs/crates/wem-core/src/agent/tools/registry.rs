@@ -555,7 +555,7 @@ impl ToolRegistry {
                 let unavailable_reason = (local == "web"
                     && spec.name == "web_search"
                     && !self.tools.contains_key(&spec.name))
-                    .then(|| "web_search requires Tavily configuration".to_string());
+                .then(|| "web_search requires Tavily configuration".to_string());
                 ToolOperationView {
                     name: spec.name.clone(),
                     overview: spec.overview.clone(),

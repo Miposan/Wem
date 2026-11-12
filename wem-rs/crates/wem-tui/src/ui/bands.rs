@@ -1,6 +1,6 @@
 //! 底部区块栈 —— 一列自报高度的区块，从底边往上堆叠
 //!
-//! 底部托盘（提问面板 / 计划行 / 排队区 / 输入框 / 执行单元条 / 状态栏）此前
+//! 底部托盘（提问面板 / 排队区 / 输入框 / 执行单元条）此前
 //! 在 screen.rs 里逐块手算 Rect：每块 `.saturating_sub(上一块高度)`，新增或删减
 //! 一块就得顺着改动整条减法链，而「谁在谁上面」只藏在这些减法里。这里把它收成
 //! 一份显式的「从上到下」清单——每项自报高度，栈统一从底边往上分配。插拔一块
@@ -20,7 +20,7 @@ pub struct Band {
 
 /// 从底边往上堆叠。bands 按**从上到下**的显示顺序给出，最后一项贴底。
 ///
-/// 总高超过可用高度时，从**顶部**（最先给的）开始压缩：贴底的输入框与状态栏
+/// 总高超过可用高度时，从**顶部**（最先给的）开始压缩：贴底的输入框与执行单元条
 /// 是用户与界面交互的落点，任何终端尺寸下都必须可见——宁可裁掉最上面的区块。
 pub fn stack(area: Rect, bands: &[(&'static str, u16)]) -> Vec<Band> {
     let mut y = area.y as i32 + area.height as i32;
@@ -63,21 +63,21 @@ mod tests {
     #[test]
     fn zero_height_bands_take_no_space() {
         let area = Rect::new(0, 0, 40, 10);
-        let b = stack(area, &[("plan", 0), ("input", 3), ("footer", 1)]);
+        let b = stack(area, &[("empty", 0), ("input", 3), ("units", 1)]);
         assert_eq!(b[0].area.height, 0);
-        // 输入框与 footer 相叠：零高的 plan 不把 input 顶上去
+        // 输入框与单元条相叠：零高区块不把 input 顶上去
         assert_eq!(b[0].area.y, b[1].area.y);
         assert_eq!(b[1].area.y, 10 - 4);
     }
 
-    /// 总高超过可用：从顶部压缩，贴底区块完整保留（输入框 / 状态栏不可丢）
+    /// 总高超过可用：从顶部压缩，贴底区块完整保留（输入框 / 单元条不可丢）
     #[test]
     fn overflow_clips_top_keeps_bottom() {
         let area = Rect::new(0, 0, 40, 3);
-        let b = stack(area, &[("big", 10), ("input", 2), ("footer", 1)]);
+        let b = stack(area, &[("big", 10), ("input", 2), ("units", 1)]);
         assert!(b[0].area.height < 10, "顶部区块被压缩: {:?}", b[0].area);
-        assert_eq!(b[2].area.height, 1, "footer 完整");
-        assert_eq!(b[2].area.y + b[2].area.height, 3, "footer 贴底");
+        assert_eq!(b[2].area.height, 1, "单元条完整");
+        assert_eq!(b[2].area.y + b[2].area.height, 3, "单元条贴底");
         assert_eq!(b[1].area.height, 2, "input 完整");
     }
 }

@@ -67,7 +67,7 @@ pub(crate) fn collect_exit_code(
         {
             return Some(code);
         }
-        std::thread::sleep(tokio::time::Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
     None
 }

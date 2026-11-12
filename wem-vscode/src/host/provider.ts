@@ -1,5 +1,5 @@
 /**
- * ChatViewProvider — 宿主与 webview 的桥（01-架构.md 的消息形状）
+ * ChatViewProvider — 宿主与 webview 的桥。
  *
  * - webview → 宿主：{kind:'rpc', id, method, params}（白名单前缀校验后转发 daemon）、
  *   {kind:'pickPath', id}（VSCode 文件对话框）、{kind:'openFile', path, line?}

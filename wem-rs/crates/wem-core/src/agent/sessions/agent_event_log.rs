@@ -29,10 +29,6 @@ impl AgentEventLog {
         }
     }
 
-    pub fn agent_id(&self) -> &str {
-        &self.agent_id
-    }
-
     pub fn append(&self, event: &HistoryEvent) -> Result<i64, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(-1);
@@ -98,16 +94,6 @@ impl AgentEventLog {
         ))
     }
 
-    pub fn rewind_candidate(
-        &self,
-        point_id: &str,
-    ) -> Result<Option<crate::repo::session_repo::RewindCandidate>, String> {
-        Ok(self
-            .rewind_candidates()?
-            .into_iter()
-            .find(|candidate| candidate.point.id == point_id))
-    }
-
     pub fn pending_queued_inputs(&self) -> Result<Vec<(String, Message)>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
@@ -164,22 +150,5 @@ impl AgentEventLog {
         let conn = crate::repo::init::lock_db(db);
         crate::repo::session_repo::delete_agent_log(&conn, &self.agent_id)
             .map_err(|e| e.to_string())
-    }
-
-    pub fn materialize_session_index(&self, session_id: &str) -> Result<(), String> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(());
-        };
-        let conn = crate::repo::init::lock_db(db);
-        if !crate::repo::session_repo::exists(&conn, session_id).map_err(|e| e.to_string())? {
-            crate::repo::session_repo::materialize(
-                &conn,
-                &self.agent_id,
-                session_id,
-                &crate::util::now_iso(),
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        Ok(())
     }
 }

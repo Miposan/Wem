@@ -45,7 +45,7 @@ tokio::select! {
 }
 ```
 
-**第二步，`app/` 里负责状态的代码收到这个按键。** `App::handle_key` 首先判断「现在有没有浮层之类的东西占着输入」（比如打开了会话列表、或者正在等审批）。如果没有，就把 `a` 交给输入框，改动 `App` 里的输入框状态：
+**第二步，`app/` 里负责状态的代码收到这个按键。** `App::handle_key` 首先判断当前是在启动页、浮层，还是在会话里。会话里没有审批或提问占着输入时，就把 `a` 交给输入框，改动 `App` 里的输入框状态：
 
 ```rust
 // app/mod.rs
@@ -83,9 +83,10 @@ pub struct App {
     pub main: ChatView,           // 主对话：对话内容 + 它自己的滚动位置
     pub agent: AgentComm,         // 跟 daemon 通信：收事件、待发送的消息、排队、连接状态
     pub units: UnitsState,        // 执行单元条（谁在跑的那一行）+ 观察视图（点开一个看它）
-    pub picker: OverlayState,     // 浮层：会话列表 / 模型 / 历史搜索 / 快照
+    pub landing: bool,            // 独立启动页：选择、新建或删除会话
+    pub picker: OverlayState,     // 浮层：模型 / 历史搜索 / 回退 / 帮助
     pub config_form: ConfigFormState, // /config 那个四层表单
-    pub env: EnvInfo,             // 环境信息：模型、上下文、token、git 状态
+    pub env: EnvInfo,             // 环境信息：模型、上下文、token、工作区状态
     pub phase: AppPhase,          // 当前阶段：空闲 / 思考 / 正在回复 / …
     // …还有光标落在哪、输入框有没有焦点这些「画屏幕时才产生」的东西
 }
@@ -173,7 +174,7 @@ wem-tui 是 Wem 的终端界面，它自己并不做真正的工作——真正�
 |---|---|
 | Codex CLI 的终端界面（本仓库 `temp/codex` 里，代码在 `codex-rs/tui`） | 「需要重画时才重画」的帧调度、快慢两档的定时器；流式输出时分「已经稳定的一段」和「还在变的一段」来处理；代码块只在写完整之后才做语法高亮 |
 | Claude Code 的 full-screen 模式（本仓库 `temp/claude_code_annotated-main`） | 用备用屏幕加自己管理的滚动；只把屏幕上看得见的那几条消息真正渲染出来；没变过的消息跳过重新解析和高亮 |
-| CodeWhale（本仓库 `temp/CodeWhale`） | 整屏的布局方式、居中的面板样式、键位提示和状态栏的组织方式 |
+| CodeWhale（本仓库 `temp/CodeWhale`） | 整屏布局和居中面板样式 |
 | Pi（本仓库 `temp/pi-agent`） | 大段粘贴折成一个占位符、工具卡片用一句话概括结果 |
 
 一句话结论：ratatui 本身每次画屏幕时只写变化了的那几个格子，所以**慢的地方不在「往终端写字」，而在「把状态算成屏幕」这一步**——也就是应用自己这边把整段历史重新渲染一遍。下面几篇花最多篇幅讲的，正是这件事。

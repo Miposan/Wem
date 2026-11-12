@@ -220,7 +220,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
         lines.push(Line::raw(""));
     }
 
-    // 键位条目与 footer 同源（hints::APPROVAL_*）；卡片给键上语义色
+    // 键位条目与提示表同源（hints::APPROVAL_*）；卡片给键上语义色
     // （允许绿 / 拒绝红），所以排版仍在自己手里
     let (k, d) = super::hints::APPROVAL_ALLOW;
     lines.push(hint_row(k, d, theme::success()));

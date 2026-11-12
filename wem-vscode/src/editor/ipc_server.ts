@@ -1,5 +1,5 @@
 /**
- * IdeIpcServer — wem-ide-ipc 服务端（03-编辑器集成.md）
+ * IdeIpcServer — wem-ide-ipc 服务端。
  *
  * 在固定路径上监听（与 wem-tui/src/ide_context.rs 的客户端约定一致）：
  *   Windows：\\.\pipe\wem-ide-ipc

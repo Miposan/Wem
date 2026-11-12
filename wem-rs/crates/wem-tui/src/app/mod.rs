@@ -106,9 +106,9 @@ pub struct App {
     /// 本轮 loop 起点与「做过工具」标记（轮次耗时本地计，不动协议）
     pub run_started: Option<std::time::Instant>,
     pub run_had_tools: bool,
-    /// 上一轮耗时（footer 状态区显示；不再往主对话流插分隔线）
+    /// 上一轮耗时（输入框标题短暂显示；不往主对话流插分隔线）
     pub last_run_elapsed: Option<std::time::Duration>,
-    /// 轻反馈短暂提示（复制回执等）：footer 显示约 2.5 秒后自灭——
+    /// 轻反馈短暂提示（复制回执等）：输入框标题显示约 2.5 秒后自灭——
     /// 一次性回执不刷主对话流
     pub toast: Option<(String, std::time::Instant)>,
     /// 退出武装时刻：空闲时第一次 ⌃C 只进入武装态（提示再按一次），窗口内

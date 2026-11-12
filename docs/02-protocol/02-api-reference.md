@@ -458,7 +458,7 @@ agent 改过的东西可以退回去——先用 `session.snapshots` 拿到快�
 
 返回内核知道的所有斜杠命令（名字 + 说明），给补全和帮助面板用。桌面端 / VSCode 拉它做补全。
 
-**请求参数**：`{}` · **返回体**：`{ "commands": [ { "name": "/model", "desc": "切换模型" } ] }`
+**请求参数**：`{}` · **返回体**：`{ "commands": [ { "name": "/model", "desc": "Switch model; /model default = global" } ] }`
 
 ### `session.list_files` — 列工作目录
 

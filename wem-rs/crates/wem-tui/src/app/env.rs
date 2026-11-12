@@ -48,4 +48,15 @@ impl EnvInfo {
             context_max: wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS,
         }
     }
+
+    /// 会话切换时清空用量快照。下一次 Usage 事件到来前，界面显示的是新会话
+    /// 的空状态，而不是上一个会话的 token、上下文与压缩状态
+    pub fn reset_usage(&mut self) {
+        self.total_input_tokens = 0;
+        self.total_output_tokens = 0;
+        self.context_used = 0;
+        self.context_max = wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS;
+        self.compact = wem_protocol::context::CompactStatus::Idle;
+        self.by_source.clear();
+    }
 }

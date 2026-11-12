@@ -36,17 +36,20 @@ pub(crate) async fn assemble(
     // 过期结果（快照后发生过其他折叠）应用会被守卫拒绝，只记日志
     let mut compact_applied = false;
     if let Some(outcome) = cm.take_pending_compact() {
-        if cm.apply_compact_to_window(&outcome) {
-            persist(HistoryEvent::ConversationCompacted {
-                summary: outcome.summary.clone(),
-                retained_tail: outcome.retained_tail.clone(),
-            })?;
-            compact_applied = true;
-        } else {
+        if outcome.base_len > cm.window().len() {
             tracing::warn!(
                 base_len = outcome.base_len,
                 "后台压缩结果已过期（期间发生过其他折叠），丢弃"
             );
+        } else {
+            persist(HistoryEvent::ConversationCompacted {
+                summary: outcome.summary.clone(),
+                retained_tail: outcome.retained_tail.clone(),
+            })?;
+            if !cm.apply_compact_to_window(&outcome) {
+                return Err("压缩结果在写入账本后失效".to_string());
+            }
+            compact_applied = true;
         }
     }
 

@@ -69,7 +69,7 @@ CREATE TABLE agents (
 
 ### agent_inputs
 
-忙时尚未进入对话的用户输入写在这里。输入被消费或撤回后删除；进入对话时另写 `MessageAppended`。待处理输入需要恢复，但不是历史对话。
+忙时尚未进入对话的用户输入写在这里。输入被消费或撤回后删除；正常进入对话时另写 `MessageAppended`。崩溃恢复时，未消费输入按顺序转成 `MessageAppended` 并删除账本行，不自动启动执行。
 
 ```sql
 CREATE TABLE agent_inputs (
@@ -120,8 +120,9 @@ sequenceDiagram
     DB-->>M: 消息窗口 + 回退点
     M->>DB: agent_inputs / agents / background_tasks
     DB-->>M: 待处理输入、成员配置与任务登记
-    M->>R: 重建 ContextManager 与队列
-    R-->>C: SessionSnapshot
+    M->>M: 待处理输入转正式消息并销账
+    M->>R: 用消息窗口重建 ContextManager
+    M-->>C: session.view / SessionView
 ```
 
 读取失败会让装载失败，不再把坏日志当作空历史。残留的 running 子 Agent 和后台任务改为 interrupted；环境快照、hook 注入和记忆检索在下一次上下文组装时重新获取。

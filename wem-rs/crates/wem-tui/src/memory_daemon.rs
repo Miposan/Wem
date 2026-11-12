@@ -124,6 +124,10 @@ impl DaemonApi for MemoryDaemon {
         // 内存替身单会话直连，无广播过滤——空操作
     }
 
+    fn clear_focus(&self) {
+        // 内存替身没有连接级过滤
+    }
+
     async fn clear_session(&self, session_id: &str) -> Result<(), String> {
         self.runtime.clear_conversation(session_id).await
     }

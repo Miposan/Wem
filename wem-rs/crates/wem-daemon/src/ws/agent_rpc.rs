@@ -212,13 +212,13 @@ pub(super) async fn handle(
     // ─── agent 级信息（agent.*：模型/统计/配置）───────────────
     let hub = &state.daemon.session_manager;
     match method {
-        "agent.model.list" => to_value(json!({
+        wem_protocol::rpc::methods::AGENT_MODEL_LIST => to_value(json!({
             "models": hub.list_models(),
             "default_model": hub.default_model(),
         })),
-        "agent.stats" => to_value(hub.stats()),
+        wem_protocol::rpc::methods::AGENT_STATS => to_value(hub.stats()),
         // 模型配置读（配置界面表单数据源；api_key 打码成 ***尾4，原文不外泄）
-        "agent.config.read" => {
+        wem_protocol::rpc::methods::AGENT_CONFIG_READ => {
             let mut value =
                 crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
             if let Some(providers) = value
@@ -238,7 +238,7 @@ pub(super) async fn handle(
         // 三个字段，文件里其余内容（hooks、mcp_servers 等手写配置）原样保留。
         // api_key 打码值（*** 开头）还原成旧值后原子落盘，主动热重载——
         // 配置错误当场回报给表单，不用等 watcher 防抖
-        "agent.config.write" => {
+        wem_protocol::rpc::methods::AGENT_CONFIG_WRITE => {
             #[derive(Deserialize)]
             struct WriteParams {
                 agent: Value,
@@ -279,7 +279,7 @@ pub(super) async fn handle(
         // 从服务商拉取模型列表（配置界面的「拉取」按钮）：用表单当前地址和
         // 协议探测（所见即所测），key 的打码值还原成已保存真值。拉取成功 =
         // 地址和 key 都配对了（兼作连接测试），失败人话错误带回表单
-        "agent.provider.models" => {
+        wem_protocol::rpc::methods::AGENT_PROVIDER_MODELS => {
             #[derive(Deserialize)]
             struct ProbeParams {
                 provider: ProbeProvider,
@@ -293,12 +293,12 @@ pub(super) async fn handle(
         }
         // daemon 版本（git 短哈希 + dirty 标记）；客户端连接时对比自己的，
         // 不一致说明 daemon 是没重启的旧版
-        "server.info" => to_value(json!({
+        wem_protocol::rpc::methods::SERVER_INFO => to_value(json!({
             "version": wem_protocol::GIT_VERSION,
             "protocol_version": wem_protocol::jsonrpc::PROTOCOL_VERSION,
         })),
         // 子 agent 存档消息流（二级视图数据源；只投影 Message 事件）
-        "agent.log" => {
+        wem_protocol::rpc::methods::AGENT_LOG => {
             #[derive(Deserialize)]
             struct LogParams {
                 agent_id: String,
@@ -313,7 +313,7 @@ pub(super) async fn handle(
             to_value(json!({ "messages": messages }))
         }
         // 取消运行中的子 agent
-        "agent.cancel" => {
+        wem_protocol::rpc::methods::AGENT_CANCEL => {
             #[derive(Deserialize)]
             struct CancelParams {
                 session_id: String,

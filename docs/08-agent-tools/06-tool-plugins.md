@@ -21,6 +21,7 @@ ToolEntry
 ToolAppView
 app_list / app_get
 ToolOrigin
+Runtime 协议操作
 来源原子替换
 generation
 MCP 工具按 mcp:<server> 归组
@@ -78,6 +79,7 @@ mcp:github
 builtin:<name>
 mcp:<server>
 plugin:<id>
+runtime:<name>
 ```
 
 ## 三、注册表条目
@@ -87,7 +89,7 @@ plugin:<id>
 ```text
 ToolAppId     所属 App
 ToolHandler   Plain / Fs / Shell 执行形态
-ToolSource    BuiltIn 或 Provider 来源
+ToolSource    BuiltIn / Runtime / Provider 来源
 ToolSpec      name / overview / description / schema / usage
 ```
 
@@ -107,6 +109,7 @@ ToolSpec      name / overview / description / schema / usage
 ```rust
 pub enum ToolOrigin {
     BuiltIn,
+    Runtime,
     Mcp { server: String },
     Plugin { id: String },
 }

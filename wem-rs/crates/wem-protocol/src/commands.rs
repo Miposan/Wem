@@ -1,6 +1,6 @@
 //! 内置命令表 —— 客户端补全/帮助的单一来源
 //!
-//! 命令的「执行」归各客户端（/resume 是界面行为、/compact 是一次 RPC），
+//! 命令的「执行」归各客户端（/sessions 是界面行为、/compact 是一次 RPC），
 //! 但「有哪些命令、什么描述」只有一份出处：TUI 的补全与帮助、Web / VSCode
 //! 的命令面板都从这里取（此前 TUI 与 Web 各维护一份清单靠注释互指防漂移）。
 //! daemon 经 `session.commands` RPC 下发本表。

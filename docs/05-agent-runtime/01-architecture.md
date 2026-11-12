@@ -130,7 +130,7 @@ flowchart TB
 
 它的字段、方法分组、成员登记表的规则、工具箱的装配约定、以及它和数据库两张表的关系，这里不重复。
 
-**事件日志在代码里有一个对象：AgentEventLog**（sessions/agent_event_log.rs）。一份日志 = 表里键相同的全部行，键是会话 id 或子 agent 的 id。追加、重放（派生消息窗口）、读最后一条 Meta、分页读消息、关键词检索、删除都是它的方法。真相只在表里，它不持有消息列表——展示和检索走方法加 SQL 现查；装载会话时 Session 对象还不存在，所以它不依赖 Session，谁都能构造。
+**事件日志在代码里有一个对象：AgentEventLog**（sessions/agent_event_log.rs）。一份日志 = 表里键相同的全部行，键是会话 id 或子 agent 的 id。追加、重放（派生消息窗口）、分页读消息、关键词检索、删除都是它的方法。表是事实来源，展示和检索按需查询；构造它只需要 agent id 和数据库句柄。
 
 ## 执行实体：AgentRuntime
 
@@ -157,7 +157,7 @@ struct AgentRuntime {
 }
 ```
 
-两个刻意的「不持有」：session_id 不挂这里——归属会话由 Session 持有本对象表达，落盘键（流 id）是 AgentLoop 的字段；成员登记表也不在这里——子 agent 的登记在会话的成员表与 agents 表。
+归属关系由 Session 的成员表表达；落盘键（流 id）放在 AgentLoop 字段里；子 agent 的长期登记放在成员表与 agents 表。AgentRuntime 只保留执行这个身份所需的运行状态。
 
 **执行资源经 RuntimeDeps 注入**（registry / tools / hooks / stats / event_tx / persist_fn），AgentRuntime::run 用它自己起 AgentLoop——不靠外部装配。run 是关联函数——它不知道自己被哪个 Arc<Mutex> 包着，调用方传入；子 agent 的「回待机收尾」经 on_done 回调注入，主 agent 无。
 
@@ -175,7 +175,7 @@ struct AgentRuntime {
 
 ## loop 执行体：AgentLoop
 
-一个 loop 一个实例：起 loop 时新建，跑到模型不再要工具为止，跑完即弃。它不持有跨 loop 的状态，计量、审批、队列都在 AgentRuntime 上；自己持有的全是共享引用，包括模型路由、工具、上下文管理器、权限引擎、hooks、统计、runtime，另有本轮的取消令牌与事件发送端，以及本轮的编辑快照状态（`snapshot_state`——改文件前先把原文存一份、好退回；它与实例同生命周期，一个实例跑一轮，实例新建即新一轮）。
+一个 loop 一个实例：起 loop 时新建，跑到模型不再要工具为止，跑完即弃。跨 loop 的计量、审批和队列放在 AgentRuntime 上；本实例持有共享执行资源、本轮取消令牌、事件发送端和编辑快照状态（`snapshot_state`——改文件前先把原文存一份、好退回；它与实例同生命周期）。
 
 ## Turn 配置与单步输入：TurnModel / StepInput / ModelOutput
 
@@ -207,7 +207,7 @@ struct ModelOutput {
     thinking: String,                       // 思考链全文（工具轮必须回传，见 message.rs 头注释）
     thinking_signature: Option<String>,     // 思考签名（Anthropic 系；落盘后原样回传）
     tool_calls: Vec<PendingToolCall>,       // LLM 请求的工具调用（可能多个）
-    usage: Option<TokenUsage>,              // 本次调用的 token 用量（校准 + 状态栏显示）
+    usage: Option<TokenUsage>,              // 本次调用的 token 用量（校准 + 界面用量显示）
 }
 ```
 
@@ -413,7 +413,7 @@ pub async fn deliver(
 | **Session**                  | 会话（自足）                     | 起 run 编排 + 子 agent 池 + 审批/查询/压缩 + 后台回流注入（ExecContext 注入资源） | 不做 loop 内部步骤          |
 | **SessionManager**           | 薄中枢                           | 会话集合与生命周期 + 装配（ExecContext）+ 全局操作（reload/models/stats）+ 全局泵 | 不做会话内部编排            |
 | **Session + ContextManager** | 数据侧                           | 历史消息流、上下文组装                                                            | 不管执行                    |
-| **AgentRuntime**             | 执行实体（「agent」，主/子同型） | 身份、待投递队列、取消令牌、运转状态（run）与落定判断   | 不持有历史（用 session 的） |
+| **AgentRuntime**             | 执行实体（「agent」，主/子同型） | 身份、待投递队列、取消令牌、运转状态（run）与落定判断；历史经 AgentEventLog 读取 |
 | **AgentLoop**                | loop 执行体                      | 一段模型连续决策，spawn 后自灭                                                    | 无身份、无跨步状态          |
 
 ## 长期方向

@@ -114,7 +114,7 @@ fn render_rewind(f: &mut Frame, app: &App) {
         }
     }
     lines.push(Line::raw(""));
-    // 键位与 footer 同源（hints 表）
+    // 键位与提示表同源（hints 表）
     lines.push(super::hints::line(super::hints::overlay(app)));
     f.render_widget(Paragraph::new(lines), inner);
 }
@@ -373,7 +373,7 @@ fn render_model(f: &mut Frame, app: &App) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Help：按键速查 + 命令列表（只读；与 footer 的 hints 同源对齐）
+/// Help：按键速查 + 命令列表（只读；与 hints 表同源对齐）
 fn render_help(f: &mut Frame) {
     let area = super::layout::centered_rect(66, 78, f.area());
     f.render_widget(Clear, area);

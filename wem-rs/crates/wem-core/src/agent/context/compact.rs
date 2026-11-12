@@ -139,16 +139,16 @@ pub(crate) async fn compact(
     let messages: Vec<Message> = cm.window().to_vec();
     let keep_tail = cm.policy().compact_keep_tail;
     let outcome = summarize(&messages, "", provider, keep_tail).await?;
-    // 先折叠后写日志（顺序对齐 pipeline 应用点：折叠被守卫拒绝时不留假账）。
-    // 同步压缩 base_len 即当前长度，守卫必过。保留尾部随事件写日志：
-    // 账本顺序分不清「遮蔽」与「保留」，不带则重放丢尾部
-    if !cm.apply_compact_to_window(&outcome) {
+    if outcome.base_len > cm.window().len() {
         return Err("压缩结果已过期（上下文与快照不一致）".to_string());
     }
     persist(HistoryEvent::ConversationCompacted {
         summary: outcome.summary.clone(),
         retained_tail: outcome.retained_tail.clone(),
     })?;
+    if !cm.apply_compact_to_window(&outcome) {
+        return Err("压缩结果在写入账本后失效".to_string());
+    }
     Ok(())
 }
 

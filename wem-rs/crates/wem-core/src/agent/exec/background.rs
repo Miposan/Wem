@@ -308,7 +308,9 @@ impl BackgroundTaskManager {
                     insert_db(&db, &task_id, &session_id, &owner, &summary, &started_at);
                     sink.lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .push_notice(&format!("Background task failed: {command}\n\nReason:\n{reason}"));
+                        .push_notice(&format!(
+                            "Background task failed: {command}\n\nReason:\n{reason}"
+                        ));
                     settle_db(&db, &task_id, "failed", &reason);
                     prune_background_tasks(&registry, &db, &session_id);
                     tracing::warn!("后台任务 {task_id}（{command}）失败: {reason}");
@@ -697,9 +699,7 @@ async fn drain_pipe<R: tokio::io::AsyncRead + Unpin>(
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
-                if !sink.streaming
-                    && handoff.as_ref().is_none_or(|h| h.is_background())
-                {
+                if !sink.streaming && handoff.as_ref().is_none_or(|h| h.is_background()) {
                     sink.ensure_streaming();
                 }
                 sink.push(tag, &buf[..n]);
@@ -1009,7 +1009,9 @@ mod tests {
         assert!(saw, "任务运行中应能从落盘文件读到增量输出");
 
         // 收尾：停掉，别等 30 秒
-        let record = registry.find("session-stream", &task_id).expect("登记行还在");
+        let record = registry
+            .find("session-stream", &task_id)
+            .expect("登记行还在");
         let stop = record.stop.clone().expect("后台任务应有停止入口");
         stop.stop().await;
         let _ = std::fs::remove_file(&path);

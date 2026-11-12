@@ -31,6 +31,9 @@ pub trait DaemonApi: Send + Sync {
     /// 出当前会话）。连接实现写过滤键；内存实现空操作
     fn set_focus(&self, session_id: &str);
 
+    /// 返回会话选择页时清掉事件焦点；会话本身仍留在 daemon 中供其它客户端使用
+    fn clear_focus(&self);
+
     // ─── agent ─────────────────────────────────────────────
 
     async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String>;

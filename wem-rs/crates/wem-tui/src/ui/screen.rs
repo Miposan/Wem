@@ -147,7 +147,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     }
 
     // 审批覆盖层：全屏卡片（覆盖在聊天区上方）。判据是审批上下文——
-    // 与 App::modal / 输入框让位 / footer 提示同一份事实
+    // 与 App::modal / 输入框让位 / 面板提示同一份事实
     if app.agent.pending_permission_ctx.is_some() {
         approval::render_approval_modal(f, app, area);
     }
@@ -209,7 +209,7 @@ mod tests {
         let backend = terminal.backend();
         assert!(backend.visible(), "空闲时终端光标应可见");
         let pos = backend.show.expect("空闲时应给出光标位置");
-        // 布局：header 1 + chat + 输入框 3 + 单元条 1 + footer 1
+        // 布局：header 1 + chat + 输入框 3 + 单元条 1
         assert!(pos.y >= 24, "光标应落在输入框行，实际 {pos:?}");
         assert_eq!(
             pos.x, 1,

@@ -322,7 +322,7 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
             )));
         }
 
-        // 键位行（与 footer 同源）：已作答待发时只报「正在提交」；输入态给
+        // 键位行（与提示表同源）：已作答待发时只报「正在提交」；输入态给
         // 「回车提交 / Esc 返回」，选项态给选择 / 确认 / 跳过（多选补勾选）；
         // 末尾按需接自动解决倒计时
         let mut hint: Vec<Span> = Vec::new();

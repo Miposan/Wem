@@ -1,6 +1,6 @@
 //! 会话管理操作（impl App 扩展）
 //!
-//! /resume 列表加载、会话恢复/创建、统计展示、git 刷新。
+//! 会话列表加载、会话恢复/创建、统计展示、git 刷新。
 
 use std::collections::HashMap;
 
@@ -10,8 +10,47 @@ use wem_protocol::session::MessageSource;
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState};
 
 impl App {
+    /// 会话还有未落定的工作时，不能清空、回退或离开。斜杠命令会绕过 Esc
+    /// 的分层处理，这里守住同一条边界
+    pub(crate) fn session_has_unsettled_work(&self) -> bool {
+        self.phase.is_busy()
+            || self.agent.pending_permission_ctx.is_some()
+            || self.agent.pending_question.is_some()
+            || !self.agent.queued_inputs.is_empty()
+    }
+
+    /// 拒绝会话历史变更，并给同一个操作提示。Esc 与斜杠命令共用这条守卫
+    pub(crate) fn refuse_session_change(&mut self) -> bool {
+        if !self.session_has_unsettled_work() {
+            return false;
+        }
+        self.toast = Some(("先中断本轮并取回排队输入".into(), std::time::Instant::now()));
+        self.needs_redraw = true;
+        true
+    }
+
     /// 空闲会话页返回启动页；列表由 tick 懒刷新，避免按键路径阻塞。
     pub(crate) fn return_to_landing(&mut self) {
+        if self.refuse_session_change() {
+            return;
+        }
+        self.agent.client.clear_focus();
+        self.agent.session_id.clear();
+        self.main.chat.clear();
+        self.main.scroll.offset = 0;
+        self.main.scroll.auto_follow = true;
+        self.units = UnitsState::new();
+        self.agent.queued_inputs.clear();
+        self.agent.pending_dequeue_all = false;
+        self.agent.pending_outgoing = None;
+        self.agent.pending_permission_ctx = None;
+        self.agent.pending_question = None;
+        self.agent.cancel_started = None;
+        self.phase = AppPhase::Idle;
+        self.run_started = None;
+        self.run_had_tools = false;
+        self.last_run_elapsed = None;
+        self.env.reset_usage();
         self.picker.close();
         self.picker.scope = crate::app::OverlayScope::Project;
         self.picker.selected = 0;
@@ -77,7 +116,7 @@ impl App {
         self.picker.open(crate::app::OverlayKind::Help);
     }
 
-    /// Session 浮层的 d 删除（tick 消费）：destroy + 本地列表移除 + 索引钳位。
+    /// 会话选择页的 d 删除（tick 消费）：destroy + 本地列表移除 + 索引钳位。
     /// 删的是当前会话时立即走新建管线（session_id 不留悬空值——发送路径
     /// 不做「死了再自动开新」的隐式恢复，显式管线的状态永远一致）
     pub(crate) async fn destroy_pending_session(&mut self) {
@@ -219,7 +258,7 @@ impl App {
         };
         let entries = rebuild_entries(&content.messages);
         // 还原该会话的模型：会话级覆盖可能不同于全局默认，不还原的话
-        // 顶部芯片显示的是全局默认（此前 /resume 后「模型又回去了」的来源）
+        // 顶部芯片显示的是全局默认（此前恢复会话后「模型又回去了」的来源）
         if !content.config.model.is_empty() {
             self.env.model = content.config.model.clone();
         }
@@ -238,10 +277,8 @@ impl App {
         self.run_started = None;
         self.run_had_tools = false;
         self.last_run_elapsed = None;
-        // token 统计按会话归零：footer / /cost 显示的是「本会话花了多少」
-        //（此前是 TUI 启动以来的累计，切会话不清零——误导读数）
-        self.env.total_input_tokens = 0;
-        self.env.total_output_tokens = 0;
+        // 用量统计按会话归零：/cost 与上下文占比都描述当前会话
+        self.env.reset_usage();
         self.save_state();
         self.main.chat.set_entries(entries);
         self.main.chat.streaming_text.clear();
@@ -435,7 +472,7 @@ pub(crate) fn load_tui_state() -> TuiState {
 
 // ─── 会话恢复重建（从 mod.rs 迁入）─────────────────────────
 
-/// 把会话历史消息重建为 UI 条目（/resume 恢复会话时的画面重建）
+/// 把会话历史消息重建为 UI 条目（恢复会话时的画面重建）
 pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
     let mut entries = Vec::new();
     let mut tool_index: HashMap<String, usize> = HashMap::new();
@@ -521,7 +558,7 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                                 status: ToolCallStatus::Running,
                                 result: None,
                                 // 模型给的一句话说明（实时路径走工具自报 summary，
-                                // 这里从参数补——同一张卡在 /resume 前后一个样）
+                                // 这里从参数补——同一张卡在恢复前后一个样）
                                 summary: crate::app::args_description(input),
                                 progress: None,
                                 started: std::time::Instant::now(),

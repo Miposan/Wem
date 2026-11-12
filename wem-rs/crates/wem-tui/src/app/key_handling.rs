@@ -420,7 +420,7 @@ impl App {
         self.note_paste_ignored();
     }
 
-    /// 粘贴落到没有输入位的地方：轻提示（footer toast），不静默吞掉
+    /// 粘贴落到没有输入位的地方：轻提示（输入框标题），不静默吞掉
     fn note_paste_ignored(&mut self) {
         self.toast = Some(("此处不接受粘贴".into(), Instant::now()));
         self.needs_redraw = true;
@@ -897,7 +897,7 @@ impl App {
         }
     }
 
-    /// 把输入框草稿收进历史并清空（↑/⌃R 可找回），footer 给一行回执
+    /// 把输入框草稿收进历史并清空（↑/⌃R 可找回），输入框标题给一行回执
     fn stash_draft(&mut self, note: &str) {
         let text = std::mem::take(&mut self.input.text);
         self.input.cursor = 0;

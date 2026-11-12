@@ -249,7 +249,7 @@ Loop 每一步先让 ContextManager 组装系统提示、这个 agent 视角下�
 
 主对话日志的键是 `main-{session_id}`，子 agent 日志的键是 agent id。日志只记录对话消息和投影边界；流内用 `seq` 保持顺序，不同流之间不承诺全局顺序。上下文窗口、界面历史、回退点都从这份日志派生，待处理输入走独立账本。
 
-打开会话时，`SessionManager` 先从 `agents` 表恢复工作目录和主 agent 配置；再从 main 的对话日志还原消息窗口；然后从 `agents` 表把未释放的子 agent 以休眠态放回成员表；从 `agent_inputs` 重投待处理输入；停在半轮的执行标成中断。
+打开会话时，`SessionManager` 先从 `agents` 表恢复工作目录和主 agent 配置；再从 main 的对话日志还原消息窗口；然后从 `agents` 表把未释放的子 agent 以休眠态放回成员表；把 `agent_inputs` 里未消费的输入转成正式用户消息并销账，但不自动起一轮；停在半轮的执行标成中断。
 
 AgentEvent 是运行中的实时事件，比如文字增量、思考片段、工具进度和阶段变化。这些只走实时通道；断线后重新取一次当前状态即可。
 
@@ -257,9 +257,9 @@ ContextManager 从对话日志生成上下文窗口。压缩、清空和回退�
 
 历史浏览和检索走 `AgentEventLog` 的 `messages` / `search`。对话回退会把一条 `ConversationRewound` 边界写进日志，文件正文由 `SnapshotStore` 恢复；旧记录保留，当前有效历史从回退边界继续。
 
-忙碌输入先写 `agent_inputs`，进入 AgentRuntime 的内存队列；被消费或撤销时删除对应行。打开会话时，未领取的输入重新投递，避免崩溃后静默丢失。
+忙碌输入先写 `agent_inputs`，进入 AgentRuntime 的内存队列；被消费或撤销时删除对应行。崩溃后装载会话时，未消费输入转为正式用户消息并保留在窗口里，避免静默丢失；下一次输入再带动新一轮执行。
 
-客户端从 SessionView 读当前状态。SessionView 由事件日志、成员表和任务登记算出来，包含消息、成员、运行状态、队列、待确认事项和任务。初次连接发 SessionSnapshot，之后发 SessionDelta；事件日志是事实来源，SessionView 负责显示。
+客户端从 SessionView 读当前状态。SessionView 由事件日志、成员表和任务登记算出来，包含消息、成员、运行状态、队列、待确认事项和任务。客户端先用 `session.view` 拉取这一份读态，之后接收 `agent.event` 实时事件和 `session.roster` 名册推送；事件日志是事实来源，SessionView 负责显示。
 
 ## 名字
 
@@ -276,8 +276,7 @@ ContextManager 从对话日志生成上下文窗口。压缩、清空和回退�
 | 一次运转       | Run / RunState              | 一轮从开始到落定                   |
 | 一次循环       | AgentLoop                   | 组装、模型、工具和回填             |
 | 一次迭代       | Step                        | 一次模型调用和它的工具批次         |
-| 当前状态       | SessionView                 | 给界面读取的投影                   |
-| 整份状态       | SessionSnapshot             | 初次连接时的完整状态               |
-| 增量状态       | SessionDelta                | 后续只发生变化的补丁               |
+| 客户端读态     | SessionView                 | `session.view` 返回的当前投影       |
+| 名册推送       | SessionRosterNotification   | 成员与任务集合变化后的当前名册      |
 
 Agent 是逻辑身份，AgentEntry 是成员表里的一行，AgentRuntime 是这个身份的活体。AgentLifecycle 管成员生命周期，RunState 管执行状态。对话日志统一叫 AgentEventLog，只持久化对话记录；AgentEvent 专指实时事件。

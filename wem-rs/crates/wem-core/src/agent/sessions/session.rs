@@ -763,38 +763,38 @@ impl Session {
         decision: ApprovalDecision,
     ) -> Result<(), ResolvePermissionError> {
         let main_rt = self.runtime();
-        let main_pending = main_rt.lock().await.pending_approval.take();
-        let (pending, rt_arc) = match main_pending {
-            Some(p) => (p, main_rt),
-            // 主没有 → 遍历成员表找挂起者（休眠成员 runtime 为 None，跳过）。
-            // 快照后锁外取：成员表读锁不跨 await
-            None => {
-                let sub_runtimes: Vec<Arc<Mutex<AgentRuntime>>> = self
-                    .sub_agents
-                    .iter()
-                    .filter_map(|e| e.value().runtime.clone())
-                    .collect();
-                let mut found = None;
-                for sub_rt in sub_runtimes {
-                    let p = sub_rt.lock().await.pending_approval.take();
-                    if let Some(p) = p {
-                        found = Some((p, sub_rt));
-                        break;
-                    }
-                }
-                found.ok_or(ResolvePermissionError::NoPendingApproval)?
-            }
-        };
         {
-            let mut rt = rt_arc.lock().await;
+            let mut rt = main_rt.lock().await;
+            if let Some(pending) = rt.pending_approval.take() {
+                if rt.state == RunState::WaitingApproval {
+                    rt.set_state(RunState::Running);
+                }
+                return pending
+                    .tx
+                    .send(decision)
+                    .map_err(|_| ResolvePermissionError::ApprovalChannelClosed);
+            }
+        }
+
+        let sub_runtimes: Vec<Arc<Mutex<AgentRuntime>>> = self
+            .sub_agents
+            .iter()
+            .filter_map(|e| e.value().runtime.clone())
+            .collect();
+        for sub_rt in sub_runtimes {
+            let mut rt = sub_rt.lock().await;
+            let Some(pending) = rt.pending_approval.take() else {
+                continue;
+            };
             if rt.state == RunState::WaitingApproval {
                 rt.set_state(RunState::Running);
             }
+            return pending
+                .tx
+                .send(decision)
+                .map_err(|_| ResolvePermissionError::ApprovalChannelClosed);
         }
-        pending
-            .tx
-            .send(decision)
-            .map_err(|_| ResolvePermissionError::ApprovalChannelClosed)
+        Err(ResolvePermissionError::NoPendingApproval)
     }
 
     /// 回答提问（ask_user 的回执入口，RPC session.resolve_question 调用）：
@@ -835,8 +835,8 @@ impl Session {
         let runtime = self.runtime();
         let cm = {
             let mut rt = runtime.lock().await;
-            if matches!(rt.state, RunState::Running | RunState::WaitingApproval) {
-                return Err("会话进行中，完成当前回复后再压缩".to_string());
+            if rt.state != RunState::Idle || !rt.pending.is_empty() {
+                return Err("会话空闲且没有排队输入后才能压缩".to_string());
             }
             // 占位（不发事件）：压缩期间 start_chat 因 Running 拒绝新执行
             rt.set_state(RunState::Running);
@@ -871,16 +871,17 @@ impl Session {
     /// 只清内存会让「界面空了、恢复后又全回来」；只写事件不清内存则这一轮请求
     /// 还带着旧历史——曾经就是这样：清空后第一条消息仍撞同一个 400
     pub async fn clear_conversation(&self) -> Result<(), String> {
-        self.agent_event_log()
-            .append(&HistoryEvent::ConversationCleared)?;
         let runtime = self.runtime();
-        runtime
-            .lock()
-            .await
-            .context_manager
-            .lock()
-            .await
-            .clear_conversation();
+        {
+            let rt = runtime.lock().await;
+            if rt.state != RunState::Idle || !rt.pending.is_empty() {
+                return Err("会话空闲且没有排队输入后才能清空".to_string());
+            }
+            let cm = rt.context_manager.clone();
+            self.agent_event_log()
+                .append(&HistoryEvent::ConversationCleared)?;
+            cm.lock().await.clear_conversation();
+        }
         Ok(())
     }
 
@@ -1045,17 +1046,18 @@ impl Session {
 
     pub async fn set_model(&self, model: String) -> Result<(), String> {
         let runtime = self.runtime();
-        {
+        let model = {
             let registry = self.exec.registry.read().expect("registry lock poisoned");
-            let requested = if model.is_empty() {
-                registry.default_model()
+            let model = if model.is_empty() {
+                registry.default_model().to_string()
             } else {
-                &model
+                model
             };
             if registry.resolve(&model).is_none() {
-                return Err(format!("模型 '{requested}' 未注册（无对应 provider 端点）"));
+                return Err(format!("模型 '{model}' 未注册（无对应 provider 端点）"));
             }
-        }
+            model
+        };
         let (old_config, new_config) = {
             let mut rt = runtime.lock().await;
             let old_config = rt.config.clone();
@@ -1280,6 +1282,9 @@ impl Session {
                 .unwrap_or_else(|| "(无文本输出)".into())
         };
         if let Some(mut entry) = self.sub_agents.get_mut(agent_id) {
+            if entry.value().status != AgentLifecycle::Active {
+                return;
+            }
             let rt = entry.value_mut().runtime.clone();
             entry.value_mut().status = AgentLifecycle::Idle;
             entry.value_mut().last_active = std::time::Instant::now();
@@ -1378,21 +1383,20 @@ impl Session {
         let agent_id = self
             .resolve_agent(agent_id)
             .ok_or_else(|| format!("子 agent {agent_id} 不存在（传 id 或名字）"))?;
-        let Some(entry) = self.sub_agents.get(&agent_id) else {
-            return Err(format!("子 agent {agent_id} 不存在"));
+        let runtime = {
+            let Some(mut entry) = self.sub_agents.get_mut(&agent_id) else {
+                return Err(format!("子 agent {agent_id} 不存在"));
+            };
+            if entry.value().status != AgentLifecycle::Active {
+                return Ok(());
+            }
+            let runtime = entry.value().runtime.clone();
+            entry.value_mut().status = AgentLifecycle::Idle;
+            entry.value_mut().last_active = std::time::Instant::now();
+            runtime
         };
-        if entry.value().status != AgentLifecycle::Active {
-            // 幂等：已经不跑了就是目标已达成（停止语义，不是报错）
-            return Ok(());
-        }
-        let runtime = entry.value().runtime.clone();
-        drop(entry);
         if let Some(rt) = runtime.as_ref() {
             rt.lock().await.cancel.cancel();
-        }
-        if let Some(mut e) = self.sub_agents.get_mut(&agent_id) {
-            e.value_mut().status = AgentLifecycle::Idle;
-            e.value_mut().last_active = std::time::Instant::now();
         }
         if let Some(db) = self.exec.db.as_ref() {
             crate::repo::agent_repo::update_status(db, &agent_id, "idle", "被主 agent 中止");
@@ -1412,17 +1416,19 @@ impl Session {
         let agent_id = self
             .resolve_agent(agent_id)
             .ok_or_else(|| format!("子 agent {agent_id} 不存在（传 id 或名字）"))?;
-        let Some(entry) = self.sub_agents.get(&agent_id) else {
-            return Err(format!("子 agent {agent_id} 不存在"));
+        let (summary, runtime) = {
+            let Some(mut entry) = self.sub_agents.get_mut(&agent_id) else {
+                return Err(format!("子 agent {agent_id} 不存在"));
+            };
+            let summary = entry.value().summary.clone();
+            let runtime = entry.value().runtime.clone();
+            entry.value_mut().status = AgentLifecycle::Released;
+            (summary, runtime)
         };
-        let summary = entry.value().summary.clone();
-        // 运行中的先取消执行，再移除（执行退出闭包 complete 会发现条目已删，安全返回）
-        if entry.value().status == AgentLifecycle::Active
-            && let Some(rt) = entry.value().runtime.as_ref()
-        {
+        // 先把成员状态转走，阻断新派活；再取消旧执行与更新持久登记。
+        if let Some(rt) = runtime.as_ref() {
             rt.lock().await.cancel.cancel();
         }
-        drop(entry);
         if let Some(db) = self.exec.db.as_ref() {
             crate::repo::agent_repo::release_agent(db, &agent_id, &summary)?;
         }

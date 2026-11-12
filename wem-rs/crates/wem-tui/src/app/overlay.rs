@@ -30,7 +30,7 @@ pub struct PendingRewind {
     pub point_id: String,
 }
 
-/// Session 浮层的列表范围（对齐 Codex 的 Cwd ↔ All；Tab 切换）
+/// 会话选择页的项目范围（对齐 Codex 的 Cwd ↔ All；Tab 切换）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlayScope {
     /// 只看当前项目的会话（working_dir 过滤）
@@ -42,8 +42,8 @@ pub enum OverlayScope {
 pub struct OverlayState {
     /// 浮层是否打开。**与运行状态正交**：浮层开着时回复可能仍在进行，
     /// 关掉浮层不该影响「轮次跑到哪了」。此前浮层开合用 AppPhase::Picking
-    /// 表示，关浮层一律写成 Idle——运行中打开 /resume 再关掉，TUI 就以为
-    /// 自己空闲了（footer 显示 ready、回车不再排队、Ctrl+C 变成退出）
+    /// 表示，关浮层一律写成 Idle——运行中打开模型选择再关掉，TUI 就以为
+    /// 自己空闲了（回车不再排队、Ctrl+C 变成退出）
     pub open: bool,
     pub kind: OverlayKind,
     /// Session 列表范围（默认只看当前项目）
@@ -57,12 +57,12 @@ pub struct OverlayState {
     /// History 浮层过滤词（Ctrl+R；子串匹配，大小写不敏感）
     pub history_filter: String,
     pub pending_resume: Option<String>,
-    /// Session 浮层的删除确认态：首次 d 只进入确认（提示再按一次），第二击
+    /// 会话选择页的删除确认态：首次 d 只进入确认（提示再按一次），第二击
     /// 才真删——删除会话不可恢复，参考产品的会话选择器都要求确认
     pub confirm_delete: bool,
-    /// Session 浮层中按 d 删除的会话（tick 异步消费）
+    /// 会话选择页按 d 删除的会话（tick 异步消费）
     pub pending_destroy: Option<String>,
-    /// scope 切换后的懒重拉（Session 浮层，tick 异步消费）
+    /// scope 切换后的懒重拉（会话选择页，tick 异步消费）
     pub pending_scope_reload: bool,
     pub pending_new_session: bool,
     pub pending_stats: bool,

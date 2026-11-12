@@ -326,15 +326,11 @@ impl AgentRuntime {
                 // abort 的旧令牌会让本轮执行一起步就退出）
                 rt.cancel = tokio_util::sync::CancellationToken::new();
             }
+            // 广播放在同一把锁内：入队事件必须先于后续 claim 事件到达，
+            // 否则客户端可能最后残留一条已经消费掉的排队消息
+            let _ = rt.deps.event_tx.send(AgentEvent::InputQueued { id, text });
             (!busy && wake, position)
         };
-
-        // 入队账 + 可见性广播：客户端据此维护排队区（支持回退编辑）。
-        // 空闲路径也走同一笔账——「入队」与「投递」是两次独立的事实
-        {
-            let rt = runtime.lock().await;
-            let _ = rt.deps.event_tx.send(AgentEvent::InputQueued { id, text });
-        }
 
         if start_now {
             Self::run(runtime.clone(), session_id.to_string(), None, on_done).await;

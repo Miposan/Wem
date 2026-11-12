@@ -157,7 +157,14 @@ async fn forward_roster_changes(
             received = rosters.recv() => match received {
                 Ok((session_id, roster)) => {
                     let n = SessionRosterNotification { session_id, roster };
-                    if notify(&sink, "session.roster", &n).await.is_err() {
+                    if notify(
+                        &sink,
+                        wem_protocol::rpc::notifications::SESSION_ROSTER,
+                        &n,
+                    )
+                    .await
+                    .is_err()
+                    {
                         break;
                     }
                 }

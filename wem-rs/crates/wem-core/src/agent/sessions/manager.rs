@@ -225,11 +225,18 @@ impl SessionManager {
             );
         }
         drop(conn);
-        // 恢复 = 从表实例化：当前配置表恢复配置（无配置的旧数据按默认走），
-        // 重放派生上下文（坏流按空上下文走，不阻断装载）
+        // 恢复 = 从表实例化：当前配置表恢复配置；日志派生失败时拒绝装载，
+        // 不把坏流伪装成空会话
         let history = self.exec.main_agent_event_log(&main_agent_id, id);
-        // 崩溃恢复重投（02 末节）：未消费的排队条目转正为普通用户消息——
-        // 先于派生写日志，随后的 derive 自然包含它们（从未被处理过，重投安全）
+        let mut viewed = match history.derive_messages() {
+            Ok(viewed) => viewed,
+            Err(error) => {
+                tracing::error!(session = %id, %error, "装载会话：对话日志损坏");
+                return false;
+            }
+        };
+        // 崩溃恢复重投：旧日志先派生成功，再把未消费的排队条目转正为普通
+        // 用户消息并合入内存视图（从未被处理过，重投安全）
         let pending = match history.pending_queued_inputs() {
             Ok(pending) => pending,
             Err(error) => {
@@ -242,8 +249,8 @@ impl SessionManager {
                 .exec
                 .main_persist_fn(main_agent_id.clone(), id.to_string());
             let ids: Vec<String> = pending.iter().map(|(qid, _)| qid.clone()).collect();
-            for (_, message) in pending {
-                if let Err(error) = persist(HistoryEvent::message(message)) {
+            for (_, message) in &pending {
+                if let Err(error) = persist(HistoryEvent::message(message.clone())) {
                     tracing::warn!(session = %id, %error, "装载会话：重投排队输入失败");
                     return false;
                 }
@@ -252,6 +259,7 @@ impl SessionManager {
                 tracing::warn!(session = %id, %error, "装载会话：销账排队输入失败");
                 return false;
             }
+            viewed.extend(pending.into_iter().map(|(_, message)| message));
         }
         let config = self
             .exec
@@ -259,7 +267,6 @@ impl SessionManager {
             .as_ref()
             .and_then(|db| crate::repo::agent_repo::get_config(db, &main_agent_id))
             .unwrap_or_default();
-        let viewed = history.derive_messages().unwrap_or_default();
         self.assemble_session(id.to_string(), config, viewed);
         // 恢复子 agent 登记：DB 里该会话的登记行以休眠态入成员表（不建
         // runtime——唤醒时从执行流重放重建）。不做这步的话重启后模型

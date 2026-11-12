@@ -11,9 +11,7 @@ use crate::agent::tools::file_tracker::FileReadTracker;
 
 /// 构造最小 ToolContext：独立的任务登记表与文件追踪器；
 /// progress 通道丢弃接收端（工具向无人听的通道 emit 是安全空操作）
-pub(super) fn test_ctx(
-    working_dir: &std::path::Path,
-) -> ToolContext {
+pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
     let (progress, _) = tokio::sync::broadcast::channel(1);
     let task_reg = Arc::new(crate::agent::tasks::TaskRegistry::new());
     ToolContext {

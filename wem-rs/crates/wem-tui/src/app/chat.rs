@@ -553,7 +553,7 @@ impl ChatState {
             }
             AgentEvent::ToolCallBegin { id, name, args } => {
                 // 参数摘要与恢复会话时的重建共用一份（summarize_args）——
-                // 两套写法会让同一张卡在 /resume 前后显示成两个样子
+                // 两套写法会让同一张卡在恢复前后显示成两个样子
                 let summary = summarize_args(name, args);
                 self.finalize_streaming();
                 self.push_entry(ChatEntry::ToolCard {
@@ -763,7 +763,7 @@ impl Default for ChatState {
 /// JSON 参数 → "key: value" 摘要（工具卡片显示，非原始 JSON）
 /// 模型给用户看的一句话说明（参数里的 `description`，shell 类工具带）。
 /// 实时路径由工具自报的 summary 带上来；历史重建的卡没有事件摘要，
-/// 从这里补——否则 /resume 之后同一张卡显示的是裸命令，与实时不一致
+/// 从这里补——否则恢复之后同一张卡显示的是裸命令，与实时不一致
 pub fn args_description(args: &serde_json::Value) -> Option<String> {
     args.get("description")
         .and_then(|v| v.as_str())
@@ -774,7 +774,7 @@ pub fn args_description(args: &serde_json::Value) -> Option<String> {
 
 /// 工具调用参数的展示摘要：按工具展示表取最有信息量的那个键（命令 / 路径 /
 /// 查询…），取不到再退回整个 JSON。**实时投影与恢复会话重建共用这一份**——
-/// 两套写法会让同一张卡在 /resume 前后显示成两个样子
+/// 两套写法会让同一张卡在恢复前后显示成两个样子
 pub fn summarize_args(name: &str, args: &serde_json::Value) -> String {
     // 模型偶发发 null args（协议异常）：摘要显示空，不让 "(null)" 上屏
     if args.is_null() {

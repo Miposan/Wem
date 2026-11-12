@@ -188,7 +188,8 @@ pub async fn run(
         app.tick_frame = app.tick_frame.wrapping_add(1);
         // git 状态：空闲时每 5 秒刷一次——git status 是子进程 + 仓库 IO，
         // 干活中的交互潮里不抢（帧计数受双速 tick 影响，用时间戳限频）
-        if idle
+        if !app.landing
+            && idle
             && app.git_rx.is_none()
             && app
                 .git_refreshed_at

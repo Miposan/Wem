@@ -72,7 +72,7 @@
 | wem-core provider/anthropic_client.rs | usage 解析 cache_read / cache_creation |
 | wem-core agent/runtime/loop_runner.rs | 请求带会话 id 当 cache_key；calibrate 按总输入 |
 | wem-tui | token 累计与 footer 加缓存命中显示 |
-| docs/11-daemon/03-config.md | providers 可选字段表补 `thinking_field` 一行 |
+| daemon 配置文档 | providers 可选字段表补 `thinking_field` 一行 |
 
 ## 明确不做的
 

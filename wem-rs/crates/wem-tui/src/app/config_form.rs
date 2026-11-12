@@ -178,7 +178,7 @@ pub struct ConfigFormState {
     /// 选择层（PickModel/PickDefault）的候选与选中索引
     pub pick_items: Vec<String>,
     pub pick_selected: usize,
-    /// 选择层的过滤词（字符输入过滤候选，同 Session 浮层；空 = 全部）
+    /// 选择层的过滤词（字符输入过滤候选；空 = 全部）
     pub pick_filter: String,
     /// 保存反馈（成功/失败消息，下一次操作清除）
     pub message: Option<String>,

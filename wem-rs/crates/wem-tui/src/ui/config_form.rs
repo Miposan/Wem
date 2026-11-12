@@ -405,7 +405,7 @@ fn render_edit(f: &mut Frame, app: &App) {
             Style::default().fg(theme::subtle()),
         ));
     };
-    // 键位条目与 footer 同源（hints::CONFIG_EDIT）：编辑页的键带「已改动
+    // 键位条目与提示表同源（hints::CONFIG_EDIT）：编辑页的键带「已改动
     // 需要保存」的高亮，所以这里仍自己排版
     let dirty = app.config_form.dirty;
     for (key, desc) in super::hints::CONFIG_EDIT.iter() {
@@ -470,7 +470,7 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
         _ => Vec::new(),
     };
 
-    // 过滤行（对齐 Session 浮层：字符输入即时过滤；空 = 全部）
+    // 过滤行：字符输入即时过滤，空值展示全部
     let visible = app.config_form.filtered_pick_items();
     if app.config_form.pick_items.is_empty() {
         lines.push(Line::from(Span::styled("  （空）", subtle)));

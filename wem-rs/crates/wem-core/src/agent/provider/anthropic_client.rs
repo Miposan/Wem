@@ -76,23 +76,7 @@ pub struct AnthropicClient {
 impl AnthropicClient {
     /// 构造：ProviderConfig（端点参数）
     pub fn new(cfg: ProviderConfig) -> Self {
-        let client = if cfg.http_headers.is_empty() {
-            Client::new()
-        } else {
-            let mut headers = reqwest::header::HeaderMap::new();
-            for (k, v) in &cfg.http_headers {
-                if let (Ok(name), Ok(value)) = (
-                    reqwest::header::HeaderName::from_bytes(k.as_bytes()),
-                    reqwest::header::HeaderValue::from_str(v),
-                ) {
-                    headers.insert(name, value);
-                }
-            }
-            Client::builder()
-                .default_headers(headers)
-                .build()
-                .unwrap_or_else(|_| Client::new())
-        };
+        let client = super::http::shared_client().clone();
         Self {
             client,
             config: cfg,
@@ -119,8 +103,8 @@ impl AnthropicClient {
         url: &str,
         body: &MessagesRequest,
     ) -> Result<reqwest::Response, ProviderError> {
-        self.client
-            .post(url)
+        let request = super::http::apply_headers(self.client.post(url), &self.config.http_headers);
+        request
             .header("x-api-key", &self.config.api_key)
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")

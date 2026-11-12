@@ -163,7 +163,7 @@ impl App {
         }
     }
 
-    /// 收尾本轮计时：耗时记进 footer 状态区（不再往主对话流插
+    /// 收尾本轮计时：耗时记进输入框标题（不再往主对话流插
     /// 「── 历时 X ──」分隔线——回执类信息不进主流程）
     fn finish_run_timing(&mut self) {
         self.run_had_tools = false;

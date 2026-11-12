@@ -270,7 +270,7 @@ async fn run_read(state: &ConnState, mut read: WsRead) {
                 let _ = state.events_tx.send(AgentEvent::Error {
                     message: msg.to_string(),
                 });
-            } else if method == wem_protocol::rpc::methods::SESSION_ROSTER
+            } else if method == wem_protocol::rpc::notifications::SESSION_ROSTER
                 && let Ok(n) = serde_json::from_value::<SessionRosterNotification>(params.clone())
                 && focused(Some(&n.session_id))
             {
@@ -328,6 +328,10 @@ impl DaemonApi for AgentClient {
 
     fn set_focus(&self, session_id: &str) {
         *self.state.focus.write().expect("focus lock poisoned") = Some(session_id.to_string());
+    }
+
+    fn clear_focus(&self) {
+        *self.state.focus.write().expect("focus lock poisoned") = None;
     }
 
     // ─── agent 业务 ──────────────────────────────────────────
@@ -560,7 +564,7 @@ impl DaemonApi for AgentClient {
         serde_json::from_value(r["sessions"].clone()).map_err(|e| e.to_string())
     }
 
-    /// 取会话内容（消息投影 + 配置；供 /resume 重建消息并还原模型）。
+    /// 取会话内容（消息投影 + 配置；进入会话时重建消息并还原模型）。
     async fn get_session(&self, session_id: &str) -> Result<SessionContent, String> {
         let r = self
             .rpc::<Value>(

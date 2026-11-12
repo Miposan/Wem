@@ -17,6 +17,7 @@ pub mod anthropic_client;
 pub mod chat_client;
 pub mod discovery;
 pub mod factory;
+pub mod http;
 pub mod registry;
 pub mod responses_client;
 pub mod retry;
