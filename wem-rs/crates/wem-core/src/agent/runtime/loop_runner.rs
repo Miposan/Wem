@@ -129,7 +129,7 @@ struct StepInput {
 
     /// 给模型什么：ContextManager 的组装产物整体收进来（system + messages
     /// + AgentToolSet）。不拆成散件——上下文是一件事，拆分等于重复一遍组装
-    context: crate::agent::context::AssembledContext,
+    context: crate::agent::context::ModelContext,
 }
 
 /// 一个 Turn 固定的模型路由与生成配置。Turn 内的所有 Step 共用；
@@ -137,7 +137,7 @@ struct StepInput {
 struct TurnModel {
     model: String,
     provider: Option<Arc<dyn crate::agent::provider::Provider>>,
-    context_window: Option<u32>,
+    context_budget: Option<u32>,
     agent_config: wem_protocol::session::AgentConfig,
 }
 
@@ -210,7 +210,7 @@ impl AgentLoop {
             let rt = self.runtime.lock().await;
             rt.config.clone()
         };
-        let (model, provider, context_window) = {
+        let (model, provider, context_budget) = {
             let registry = self.models.read().unwrap_or_else(|e| e.into_inner());
             let requested = if agent_config.model.is_empty() {
                 registry.default_model().to_string()
@@ -219,20 +219,20 @@ impl AgentLoop {
             };
             match registry.resolve_route(&requested, &agent_config) {
                 Ok((model, provider)) => {
-                    let context_window = registry.context_window(&model);
-                    (model, Some(provider), context_window)
+                    let context_budget = registry.context_budget(&model);
+                    (model, Some(provider), context_budget)
                 }
                 Err(_) => (
                     requested,
                     None,
-                    registry.context_window(&agent_config.model),
+                    registry.context_budget(&agent_config.model),
                 ),
             }
         };
         TurnModel {
             model,
             provider,
-            context_window,
+            context_budget,
             agent_config,
         }
     }
@@ -667,9 +667,11 @@ impl AgentLoop {
                     });
                 }
             }
-            let executed = self
-                .execute_tools(&runnable, &session_id, &input.context.tool_set)
-                .await;
+            let tool_set = input
+                .context
+                .tool_set()
+                .expect("ModelContext 必须包含 ToolSet");
+            let executed = self.execute_tools(&runnable, &session_id, tool_set).await;
             results.extend(executed);
             // 并发执行的结果按完成先后返回，顺序是乱的；Anthropic 系协议
             // 要求结果必须按调用的原始顺序排列，乱了端点直接拒绝请求。
@@ -741,7 +743,7 @@ impl AgentLoop {
         self.context_manager
             .lock()
             .await
-            .set_window_for_model(turn_model.context_window);
+            .set_context_budget_for_model(turn_model.context_budget);
 
         // 上下文只有一个出口：统一走组装器。模型未注册时 provider 为 None，
         // 组装照常产出合法上下文，到 generate_model_output 再报「模型未注册」
@@ -841,13 +843,14 @@ impl AgentLoop {
                 input.model
             ))
         })?;
-        // 上下文**借用**组装产物（ContextManager 是唯一出口）。此前这里整份
-        // clone 一遍 system/messages/工具声明，重试闭包里每次尝试再 clone
-        // 一遍——一份几百 KB 的上下文每步白拷两三遍。provider.stream 收的是
-        // 引用，闭包捕获引用即可（返回的 stream 是 'static，借用不外逃）
-        let system = &input.context.system;
-        let messages = &input.context.messages;
-        let tool_defs = input.context.tool_set.defs();
+        // 有序 ContextEntry 只在请求边界投影一次，重试继续借用这份 wire 输入。
+        let system = input.context.system_prompt();
+        let messages = input.context.provider_messages();
+        let tool_defs = input
+            .context
+            .tool_set()
+            .map(crate::agent::tools::AgentToolSet::defs)
+            .unwrap_or(&[]);
         // 建立 + 读流：
         // - 建立失败：可重试错误按策略重试；超长错误上抛给 run 层兜底恢复
         // - 流中断且尚无产出：整请求重试（对用户无感）
@@ -859,6 +862,8 @@ impl AgentLoop {
                 // 每次尝试只 clone Arc（provider），上下文按引用传——
                 // 重试不该把整份上下文再拷一遍
                 let p = provider.clone();
+                let system = &system;
+                let messages = &messages;
                 Box::pin(async move { p.stream_generation(system, messages, tool_defs).await })
             })
             .await

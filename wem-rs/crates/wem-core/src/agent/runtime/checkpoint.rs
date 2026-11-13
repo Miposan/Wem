@@ -47,7 +47,7 @@ impl AgentRuntime {
             parent: self.parent.clone(),
             config: self.config.clone(),
             permission: permission.clone(),
-            context: cm.window().to_vec(),
+            context: cm.messages().to_vec(),
             policy: cm.policy().clone(),
             user_context: cm.user_context().clone(),
         }
@@ -70,7 +70,7 @@ impl AgentRuntime {
         rt.kind = cp.kind;
         rt.parent = cp.parent;
         let mut cm = ContextManager::new(cp.policy);
-        cm.set_window(cp.context);
+        cm.set_messages(cp.context);
         cm.set_user_context(cp.user_context);
         rt.context_manager = Arc::new(Mutex::new(cm));
         rt.permission = Arc::new(Mutex::new(cp.permission));

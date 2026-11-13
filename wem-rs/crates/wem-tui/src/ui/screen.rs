@@ -32,7 +32,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // 没人写就是「本帧不给光标」
     app.cursor_pos = None;
 
-    // ContextWindow 是独立页面：直接绘制并返回，不为被完全遮住的对话区
+    // 上下文是独立页面：直接绘制并返回，不为被完全遮住的对话区
     // 重复构建 Markdown、工具卡和滚动缓存。
     if app.context_view.open {
         context_view::render(f, &mut app.context_view);

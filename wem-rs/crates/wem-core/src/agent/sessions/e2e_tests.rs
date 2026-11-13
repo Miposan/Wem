@@ -109,8 +109,16 @@ impl Provider for MockProvider {
 // ─── 装配 ─────────────────────────────────────────────────────
 
 fn build_hub(provider: Arc<MockProvider>) -> Arc<SessionManager> {
+    build_hub_with_ctx(provider, None)
+}
+
+fn build_hub_with_ctx(provider: Arc<MockProvider>, ctx: Option<u32>) -> Arc<SessionManager> {
     let mut info = wem_protocol::provider::ProviderInfo::blank("mock");
-    info.models = vec![wem_protocol::provider::ModelInfo::Id("mock-1".to_string())];
+    info.models = vec![wem_protocol::provider::ModelInfo::Detailed {
+        id: "mock-1".to_string(),
+        vision: false,
+        ctx,
+    }];
     let registry = crate::agent::provider::ModelRegistry::from_test_provider(
         provider,
         info,
@@ -174,6 +182,44 @@ async fn drain_until_settled(
 }
 
 // ─── 场景 ─────────────────────────────────────────────────────
+
+/// 首次进入会话时，MessageView 必须已经使用模型声明的预算，而不是等到
+/// 第一轮组装后才从 200k 默认值校正；恢复的消息也必须立即计入估算。
+#[tokio::test]
+async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
+    let dir = work_dir("context_restore");
+    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let hub = build_hub_with_ctx(provider, Some(123_456));
+    let id = new_session(&hub, &dir);
+    let session = hub.get_session(&id).unwrap();
+
+    let initial = session.context_snapshot("main").await.unwrap();
+    assert_eq!(initial.tokens.budget, 123_456);
+    assert!(initial.tokens.system > 0);
+    assert!(initial.tokens.tools > 0);
+    assert_eq!(initial.tokens.messages, 0);
+
+    session
+        .agent_message_log()
+        .append(&wem_protocol::message::Message::user(
+            "恢复后应立即计入上下文用量",
+        ))
+        .unwrap();
+    assert!(hub.unload_session(&id).await);
+    assert!(hub.load_session(&id).await);
+
+    let restored = hub
+        .get_session(&id)
+        .unwrap()
+        .context_snapshot("main")
+        .await
+        .unwrap();
+    assert_eq!(restored.tokens.budget, 123_456);
+    assert!(restored.tokens.messages > 0);
+
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(wem_protocol::paths::session_dir(&id)).ok();
+}
 
 /// 工具调用全链路：模型吐 file_read 调用 → 真实执行 → 结果回灌 → 模型收尾
 #[tokio::test(flavor = "multi_thread")]

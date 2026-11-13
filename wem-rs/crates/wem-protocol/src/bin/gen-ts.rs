@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use ts_rs::TS;
-use wem_protocol::context::ContextInspection;
+use wem_protocol::context::ContextSnapshot;
 use wem_protocol::rpc::{methods, notifications};
 use wem_protocol::session::{
     AgentStreamEvent, AppManifest, SessionMetadataNotification, SessionSnapshot,
@@ -43,9 +43,9 @@ fn main() {
             eprintln!("generate AppManifest to {} failed: {error}", dir.display());
             std::process::exit(1);
         }
-        if let Err(error) = ContextInspection::export_all_to(&dir) {
+        if let Err(error) = ContextSnapshot::export_all_to(&dir) {
             eprintln!(
-                "generate ContextInspection to {} failed: {error}",
+                "generate ContextSnapshot to {} failed: {error}",
                 dir.display()
             );
             std::process::exit(1);

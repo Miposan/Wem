@@ -4,16 +4,16 @@
 //! 遗留、未来 hook/记忆注入的副作用），输出给 provider 的 messages 必须
 //! 合法。与「组装（pipeline）/ 压缩（compact）/ 计量（usage）」并列的一等职责。
 //!
-//! 作用于带来源的组装视图（&mut [ViewedMessage]）：截断只动 ToolResult
+//! 作用于组装候选消息（&mut [Message]）：截断只动 ToolResult
 //! 来源的消息——来源标记让「谁能被截断」从内容猜测变成身份判断。
 //! 当前两条规则：
-//! - 截断超长 tool_result（预算/长度修正，防止单条结果撑爆窗口）
+//! - 截断超长 tool_result（预算/长度修正，防止单条结果撑爆上下文）
 //! - tool_use↔tool_result 配对（Anthropic 端点严格要求 assistant 的每个
 //!   tool_use 在下一条 user 消息里有对应 tool_result，孤儿直接 400）
 
 use wem_protocol::message::{ContentBlock, Message, MessageKind};
 
-/// Tool result 截断阈值（**字节**）：随上下文窗口分档（窗口大小的派生函数，
+/// Tool result 截断阈值（**字节**）：随上下文预算分档（预算大小的派生函数，
 /// 不暴露配置）。注意单位是字节——早先这里与调用侧的口径都含糊，实际
 /// 8_000 字节对 ASCII 约 2k token、对中文约 2.7k token
 fn tool_result_limit(max_tokens: u32) -> usize {

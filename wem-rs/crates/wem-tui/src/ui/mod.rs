@@ -15,7 +15,7 @@
 //! - layout — 行级测量（逻辑行 wrap 成视觉行，虚拟滚动数据源）
 //! - markdown — markdown 渲染（pulldown-cmark + syntect）
 //! - config_form — 模型配置表单（/config；状态在 app/config_form.rs）
-//! - context_view — ContextWindow 消息与统计的独立全屏页面
+//! - context_view — 下一次 Step 的 System / Tools / Messages 观察页
 //! - hints — 键位提示的单一来源（输入引导与浮层底行共用）
 //! - text — 展示层文本工具（截断 / 计时 / token 格式化）
 //! - theme — 配色

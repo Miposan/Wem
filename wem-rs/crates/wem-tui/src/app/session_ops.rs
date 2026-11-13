@@ -194,13 +194,13 @@ impl App {
             crate::app::ObserveTarget::Sub(agent_id) => agent_id.clone(),
             crate::app::ObserveTarget::Task(_) => {
                 self.toast = Some((
-                    "任务视图没有 ContextWindow；切回 Agent 后再查看".into(),
+                    "任务视图没有上下文快照；切回 Agent 后再查看".into(),
                     std::time::Instant::now(),
                 ));
                 return;
             }
         };
-        let _ = self.request_backend(BackendCommand::Context {
+        let _ = self.request_backend(BackendCommand::ContextSnapshot {
             session_id: self.agent.session_id.clone(),
             agent_id,
         });
@@ -654,7 +654,7 @@ mod tests {
             .expect("应提交上下文请求");
         assert!(matches!(
             command.command,
-            BackendCommand::Context { agent_id, .. } if agent_id == "sub-1"
+            BackendCommand::ContextSnapshot { agent_id, .. } if agent_id == "sub-1"
         ));
     }
 
@@ -669,7 +669,7 @@ mod tests {
         assert!(
             app.toast
                 .as_ref()
-                .is_some_and(|(text, _)| text.contains("任务视图没有 ContextWindow"))
+                .is_some_and(|(text, _)| text.contains("任务视图没有上下文快照"))
         );
     }
 
@@ -687,9 +687,9 @@ mod tests {
         assert!(app.context_view.open);
         assert_eq!(
             app.context_view
-                .inspection
+                .snapshot
                 .as_ref()
-                .map(|inspection| inspection.agent_id.as_str()),
+                .map(|snapshot| snapshot.agent_id.as_str()),
             Some(wem_protocol::session::MAIN_AGENT_ID)
         );
     }

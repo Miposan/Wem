@@ -32,7 +32,7 @@ pub use agent_comm::{AgentComm, PendingPermissionCtx};
 pub use chat::{
     ChatEntry, ChatState, ChatView, ThinkingKey, ToolCallStatus, args_description, summarize_args,
 };
-pub use context_view::ContextViewState;
+pub use context_view::{ContextSection, ContextViewState};
 pub use env::EnvInfo;
 pub use input::InputState;
 pub use landing::{LandingScope, LandingState};
@@ -147,7 +147,7 @@ pub struct App {
 pub enum Modal {
     /// 浮层（会话 / 模型 / 帮助 / 配置 / 历史 / 快照）
     Picker,
-    /// ContextWindow 全屏观察页
+    /// 下一次 Step 上下文的完整观察页
     Context,
     /// 权限审批卡
     Approval,

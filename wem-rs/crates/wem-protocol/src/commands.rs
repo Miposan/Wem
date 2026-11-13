@@ -63,7 +63,7 @@ pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     },
     BuiltinCommand {
         name: "/context",
-        desc: "Inspect current context window",
+        desc: "Inspect next-step context",
     },
     BuiltinCommand {
         name: "/compact",

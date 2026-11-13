@@ -151,7 +151,7 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
 }
 ```
 
-历史来自 `AgentMessageLog` 的原始记录；模型上下文窗口不会通过这个响应泄露。
+历史来自 `AgentMessageLog` 的原始记录；模型上下文不会通过这个响应泄露。
 
 ### `sessions.unload` — 冷却一个会话
 
@@ -253,25 +253,51 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
 
 ### `agent.context`
 
-请求带 `session_id` 和 `agent_id`，返回该 Agent 当前 ContextWindow 的只读快照。`messages` 是模型下一轮实际可见的 `Message` 列表；`stats` 在同一把 ContextManager 锁内按类别和发送者计数；`used_tokens`、`max_tokens` 与 `compact` 来自同一时刻的用量快照。
+请求带 `session_id` 和 `agent_id`，返回该 Agent 下一次 Step 的 `ContextSnapshot`。这个预览使用当前 MessageView、最新 System、当前工具声明和环境状态完成只读组装；不执行压缩，不提交环境基线、项目说明缓存、用量或压缩状态，也不调用模型。
 
 ```json
 {
   "session_id": "s1",
   "agent_id": "main",
-  "messages": [],
+  "model": "deepseek-chat",
+  "entries": [
+    { "type": "system", "payload": "You are Wem..." },
+    {
+      "type": "tool_set",
+      "payload": {
+        "generation": 7,
+        "tools": []
+      }
+    },
+    {
+      "type": "runtime",
+      "payload": {
+        "initial": true,
+        "content": "workspace: L:\\project"
+      }
+    },
+    { "type": "message", "payload": { "sender": "user", "kind": "user", "content": [], "created_at_ms": 0 } }
+  ],
   "stats": {
-    "message_count": 0,
-    "by_kind": [],
-    "by_sender": []
+    "environment_count": 3,
+    "message_count": 1,
+    "message_by_kind": [["user", 1]],
+    "message_by_sender": [["user", 1]]
   },
-  "used_tokens": 0,
-  "max_tokens": 200000,
+  "tokens": {
+    "system": 1200,
+    "tools": 8400,
+    "runtime": 300,
+    "hooks": 0,
+    "messages": 32000,
+    "total": 41900,
+    "budget": 200000
+  },
   "compact": "idle"
 }
 ```
 
-这个方法读取模型上下文，不读取可恢复的对话历史。休眠中的子 Agent 没有运行时，因此没有可查询的 ContextWindow。
+`entries` 是按实际装配顺序排列的完整输入。顶层只有 `environment` 和 `message` 两类：System、ToolSet、Runtime、Hook 属于环境；用户、助手和工具结果属于消息。System 和 ToolSet 是固定前缀，运行期变化只能追加为 Runtime 或 Hook。`stats` 只统计环境项和消息，`tokens` 按全部输入分项计量。休眠中的子 Agent 没有运行时，因此无法生成下一次 Step 的上下文预览。
 
 ---
 
@@ -334,7 +360,7 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
 
 ### `session.compact` — 手动压缩上下文（把长历史折成一段摘要）
 
-把长历史压成一段摘要，腾出上下文窗口。它和自动压缩走的是同一条管线，只是这里是手动触发（用户敲 `/compact`）。
+把长历史压成一段摘要，腾出上下文预算。它和自动压缩走的是同一条管线，只是这里是手动触发（用户敲 `/compact`）。
 
 **请求参数**：`{ "session_id": "s1" }` · **返回体**：`{ "ok": true }`
 

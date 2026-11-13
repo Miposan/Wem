@@ -61,7 +61,7 @@ pub(crate) enum RequestKey {
     ConfigSave,
     Roster(String),
     AgentArchive(String, String),
-    Context(String, String),
+    ContextSnapshot(String, String),
     TaskOutput(String, String),
     Stop(String, String),
 }
@@ -164,7 +164,7 @@ pub(crate) enum BackendCommand {
         session_id: String,
         agent_id: String,
     },
-    Context {
+    ContextSnapshot {
         session_id: String,
         agent_id: String,
     },
@@ -216,7 +216,7 @@ impl BackendCommand {
             | Self::Diff { .. }
             | Self::ReadAgentConfig
             | Self::AgentArchive { .. }
-            | Self::Context { .. }
+            | Self::ContextSnapshot { .. }
             | Self::StopObserved { .. } => Lane::Concurrent,
         }
     }
@@ -258,10 +258,13 @@ impl BackendCommand {
                 session_id.clone(),
                 agent_id.clone(),
             )),
-            Self::Context {
+            Self::ContextSnapshot {
                 session_id,
                 agent_id,
-            } => Some(RequestKey::Context(session_id.clone(), agent_id.clone())),
+            } => Some(RequestKey::ContextSnapshot(
+                session_id.clone(),
+                agent_id.clone(),
+            )),
             Self::TaskOutput {
                 session_id,
                 task_id,
@@ -316,7 +319,7 @@ impl BackendCommand {
             | Self::ProviderModels { .. }
             | Self::Roster { .. }
             | Self::AgentArchive { .. }
-            | Self::Context { .. }
+            | Self::ContextSnapshot { .. }
             | Self::TaskOutput { .. }
             | Self::StopObserved { .. } => RequestPolicy::SingleFlight,
         }
@@ -404,7 +407,7 @@ pub(crate) enum CommandOutcome {
         agent_id: String,
         result: Result<Vec<Message>, String>,
     },
-    ContextLoaded(Result<wem_protocol::context::ContextInspection, String>),
+    ContextSnapshotLoaded(Result<wem_protocol::context::ContextSnapshot, String>),
     TaskOutputLoaded {
         task_id: String,
         result: Result<String, String>,
@@ -835,7 +838,7 @@ impl App {
                 self.apply_agent_archive(agent_id, result);
                 true
             }
-            CommandOutcome::ContextLoaded(result) => {
+            CommandOutcome::ContextSnapshotLoaded(result) => {
                 match result {
                     Ok(inspection) => {
                         self.context_view.open(inspection);
@@ -1430,10 +1433,12 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
             let result = client.agent_log(&agent_id, 200).await;
             CommandOutcome::AgentArchiveLoaded { agent_id, result }
         }
-        BackendCommand::Context {
+        BackendCommand::ContextSnapshot {
             session_id,
             agent_id,
-        } => CommandOutcome::ContextLoaded(client.context_inspection(&session_id, &agent_id).await),
+        } => CommandOutcome::ContextSnapshotLoaded(
+            client.context_snapshot(&session_id, &agent_id).await,
+        ),
         BackendCommand::TaskOutput {
             session_id,
             task_id,

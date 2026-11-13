@@ -1,6 +1,6 @@
 # 消息模型
 
-Agent 的内部内容记录只有一种：`Message`。清空、回退和运行结束属于辅助历史索引，不是内容消息。
+Agent 的持久对话内容只有一种：`Message`。清空、回退和运行结束属于辅助历史索引，不是内容消息。
 
 ## 一条 Message
 
@@ -28,7 +28,7 @@ pub enum MessageKind {
 }
 ```
 
-`created_at_ms` 是 UTC Unix 毫秒。时间属于消息本身，不依赖数据库行；消息进入内存窗口、输入队列或未来 App 通道后仍可排序和筛选。
+`created_at_ms` 是 UTC Unix 毫秒。时间属于消息本身，不依赖数据库行；消息进入内存视图、输入队列或未来 App 通道后仍可排序和筛选。
 
 ## 内容块
 
@@ -59,7 +59,29 @@ pub enum ContentBlock {
 
 一条消息可以混合多种块。模型的一次回复通常是“思考 + 正文 + 若干工具调用”；同一轮的工具结果合并进一条 `ToolResult` 消息。
 
-## 进入模型前的投影
+## 进入模型前的上下文
+
+历史记录中的 `Message` 不会直接成为完整请求。每个 Step 先组成有序的 `ModelContext`：
+
+```mermaid
+flowchart TB
+    ctx["ModelContext.entries"]
+    ctx --> env["Environment"]
+    ctx --> msg["Message"]
+    env --> system["System"]
+    env --> tools["ToolSet"]
+    env --> runtime["Runtime"]
+    env --> hook["Hook"]
+    msg --> user["User"]
+    msg --> assistant["Assistant"]
+    msg --> tool["ToolResult"]
+```
+
+`ContextType::Environment` 包含 System、ToolSet、Runtime 和 Hook；`ContextType::Message` 只包含对话消息。这个分类由 `ContextEntry` 的变体决定，不额外存一份类型字段。
+
+`MessageKind::Environment` 和 `MessageKind::Hook` 是装配过程中的来源标记。Composer 分别把它们转成 `ContextEntry::Runtime` 与 `ContextEntry::Hook`；环境更新不写历史。普通用户、助手和工具结果留在 `ContextEntry::Message`。
+
+工具定义以 `ToolSet` 整体进入环境，不在事件流中展开成普通消息。每一步都从当前 AppRegistry 重新解析工具集，所以运行期安装、刷新或卸载工具从下一步生效。
 
 `ProviderMessage` 只存在于 Provider 边界：
 
@@ -77,7 +99,7 @@ pub struct ProviderMessage {
 | `assistant` | `assistant` |
 | 其余上下文消息 | `user` |
 
-系统提示不属于 Message，也不参与这条投影。它由 `AssembledContext.system` 单独保存，再交给 Provider。
+System 与 ToolSet 不参与这条消息投影。Provider 的 system 字段由 `System` 和首次 `Runtime` 组成，工具声明从 `ToolSet` 取得，其余 `Message`、`Hook` 和后续 `Runtime` 按 `ModelContext.entries` 的顺序投影。
 
 ## 历史操作
 

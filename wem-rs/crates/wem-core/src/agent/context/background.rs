@@ -52,7 +52,7 @@ async fn run(cm: Arc<Mutex<ContextManager>>, job: BackgroundCompactJob, job_id: 
     // 快照：短锁 clone（锁只护拷贝的瞬间，摘要全程不持锁）
     let messages: Vec<_> = {
         let cm = cm.lock().await;
-        cm.window().to_vec()
+        cm.messages().to_vec()
     };
     let result = tokio::select! {
         _ = job.cancel.cancelled() => None,

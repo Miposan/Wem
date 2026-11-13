@@ -36,7 +36,7 @@ flowchart TB
 
 **恢复流程**（在 generate_model_output 的错误分支）：
 
-1. 收到 `ContextTooLong` → **填账**：本地估算账直接填到窗口上限（`UsageState` 记录 used = max_context_tokens）。这一步防的是「同一条超长请求被反复重发」——Codex 的教训：不填账就分不清「压缩后还超」和「估算没跟上」。
+1. 收到 `ContextTooLong` → **填账**：本地估算账直接填到当前模型预算上限（`UsageState` 记录 used = budget）。这一步防的是「同一条超长请求被反复重发」——不填账就分不清「压缩后还超」和「估算没跟上」。
 2. **就地压缩**：走 hard 线的同步压缩路径（现有入口，后台压缩结果若已就绪则直接应用）。
 3. **重发一次**：压缩完成后再发同一条请求。
 4. 重发仍报 `ContextTooLong` → 真失败（本轮结束，错误可见）。

@@ -1,25 +1,86 @@
 //! 组装管线 — 每个 Step 前处理有状态和异步的准备工作
 //!
 //! 顺序：⓪ Step 边界应用（后台压缩就绪结果）
-//!      ① 静态基底（prompt 模板 + 工具说明 + 初始环境快照）
-//!      ② 注入区（环境更新 / hook——状态类信息，不写日志，现采现合）
-//!      ③ 预算预判（hard 线同步兜底压缩——永远不带超限上下文调 LLM）
-//!      ④ 纯组装（出口验证、token 估算、协议消息投影）
-//!      ⑤ 计量（全量重估 + 按来源分账）
+//!      ① 采集环境、加载说明书、解析工具、组装 System
+//!      ② 纯组装有序 ContextEntry，并对完整输入做预算预判
+//!      ③ 超 hard 线时同步压缩消息，再重新组装
+//!      ④ 全量计量与压缩效果记录
 //!
-//! ContextWindow 保存带来源的工作消息；Composer 产出冻结的
-//! AssembledContext；Provider 客户端只消费这份冻结产物。
+//! MessageView 保存有效消息；pipeline 与 composer 产出冻结的 ModelContext；
+//! Provider 客户端只消费这份冻结产物。
 
 use wem_protocol::message::{Message, MessageKind, MessageSender};
 
 use super::composer::{self, CompositionInput};
-use super::{AssembleRequest, AssembledContext, ContextManager};
+use super::manager::ContextPreview;
+use super::{AssembleRequest, ContextManager, ModelContext, PreviewRequest};
 use crate::agent::sessions::history::HistoryWrite;
+
+pub(super) async fn preview(
+    cm: &ContextManager,
+    req: PreviewRequest,
+) -> Result<ContextPreview, String> {
+    let PreviewRequest {
+        user_context,
+        agent_config,
+        tools,
+        tool_role,
+        context_budget,
+    } = req;
+
+    let mut environment_section = String::new();
+    let mut inject: Vec<Message> = Vec::new();
+    let preview_policy = cm.policy_for(&agent_config);
+    if preview_policy.include_environment {
+        let env = super::collect_environment(&agent_config.working_dir, &user_context).await;
+        match cm.environment_delta_for_preview(&env) {
+            super::EnvironmentDelta::First => {
+                environment_section = format!("\n\n{}", env.initial_section());
+            }
+            super::EnvironmentDelta::Changed(update) => {
+                inject.push(Message::from_parts(
+                    MessageSender::new(MessageSender::ENVIRONMENT),
+                    MessageKind::Environment,
+                    vec![wem_protocol::message::ContentBlock::Text { text: update }],
+                ));
+            }
+            super::EnvironmentDelta::Unchanged => {}
+        }
+    }
+
+    let mut candidate_messages = cm.messages().to_vec();
+    candidate_messages.extend(inject);
+    let project_doc = match cm.cached_project_doc() {
+        Some(document) => document.to_string(),
+        None => super::project_doc::load(&agent_config.working_dir).await,
+    };
+    let tool_set =
+        crate::agent::tools::AgentToolSet::resolve(&tools, tool_role, &agent_config.allowed_tools);
+    let system = super::system::assemble(
+        &tool_set,
+        &agent_config.working_dir,
+        agent_config.system_prompt_override.as_deref(),
+        &project_doc,
+        agent_config.is_global,
+    );
+    let composition = composer::compose(CompositionInput {
+        messages: candidate_messages,
+        system,
+        runtime: environment_section,
+        tool_set,
+        context_budget,
+    })?;
+    let usage = cm.preview_usage(&composition.context.entries, context_budget);
+    Ok(ContextPreview {
+        context: composition.context,
+        usage,
+    })
+}
 
 pub(crate) async fn assemble(
     cm: &mut ContextManager,
     req: AssembleRequest,
-) -> Result<AssembledContext, String> {
+) -> Result<ModelContext, String> {
     let AssembleRequest {
         user_context,
         agent_config,
@@ -37,9 +98,9 @@ pub(crate) async fn assemble(
     // 摘要完成于任意时刻，但落 boundary + 折叠必须等配对完整的安全边界
     // （step 开始处：工具结果全就位后）——这就是「无感替换」的应用点。
     // 过期结果（快照后发生过其他折叠）应用会被守卫拒绝，只记日志
-    let mut compact_applied = false;
+    let mut compacted = false;
     if let Some(outcome) = cm.take_pending_compact() {
-        if outcome.base_len > cm.window().len() {
+        if outcome.base_len > cm.messages().len() {
             tracing::warn!(
                 base_len = outcome.base_len,
                 "后台压缩结果已过期（期间发生过其他折叠），丢弃"
@@ -50,33 +111,10 @@ pub(crate) async fn assemble(
                 retained_tail: outcome.retained_tail.clone(),
                 base_len: outcome.base_len,
             })?;
-            if !cm.apply_compact_to_window(&outcome) {
+            if !cm.apply_compact_to_messages(&outcome) {
                 return Err("压缩结果在写入账本后失效".to_string());
             }
-            compact_applied = true;
-        }
-    }
-
-    // ── ③ 预算预判（hard 线同步兜底）：估算超阈值 → 先压再组 ──────
-    // 压缩需要 provider；模型未注册（None）时跳过压缩，其余照常组装
-    if let Some(provider) = provider.as_ref() {
-        loop {
-            let estimated: u32 = cm
-                .window()
-                .iter()
-                .map(|m| super::estimate_tokens(std::slice::from_ref(m)))
-                .sum();
-            let threshold = (cm.max_context_tokens() as f32 * cm.policy().compact_threshold) as u32;
-            if estimated <= threshold {
-                break;
-            }
-            let before = cm.window().len();
-            // 压缩失败（消息太少/摘要失败/超时）：保持现状带现状走——
-            // 下面的 after >= before 检查兜底防死循环
-            let _ = cm.compact(provider.as_ref(), &persist).await;
-            if cm.window().len() >= before {
-                break; // 压缩无进展：带现状走，避免死循环
-            }
+            compacted = true;
         }
     }
 
@@ -103,10 +141,6 @@ pub(crate) async fn assemble(
         }
     }
 
-    // ── 候选消息：ContextWindow + 注入区（全程带来源）───────────────
-    let mut candidate_messages: Vec<Message> = cm.window().to_vec();
-    candidate_messages.extend(inject);
-
     // system：静态模板（override 或默认结构）+ 项目说明书 + 初始环境段。
     // 说明书首个 step 加载一次（cm 内缓存），之后零 IO
     let project_doc = cm.project_doc(&agent_config.working_dir).await.to_string();
@@ -117,24 +151,57 @@ pub(crate) async fn assemble(
         &agent_config.working_dir,
         agent_config.system_prompt_override.as_deref(),
         &project_doc,
-        &environment_section,
         agent_config.is_global,
     );
 
-    let composition = composer::compose(CompositionInput {
-        messages: candidate_messages,
-        system,
-        tool_set,
-        max_context_tokens: cm.max_context_tokens(),
-    });
+    // ── ③ 预算预判（hard 线同步兜底）：按下一次请求的完整输入压缩 ──
+    // System、工具声明、环境注入和消息共同占预算。压缩失败或无进展时
+    // 保留当前输入交给 Provider；服务端超长错误仍由 run 层恢复。
+    let mut previous_estimate = None;
+    let composition = loop {
+        let composition = compose_current(cm, &inject, &system, &environment_section, &tool_set)?;
+        let estimated = super::usage::estimate_entries(&composition.entries);
+        let threshold = (cm.context_budget() as f32 * cm.policy().compact_threshold) as u32;
+        let Some(provider) = provider.as_ref().filter(|_| estimated > threshold) else {
+            break composition;
+        };
+        if previous_estimate.is_some_and(|previous| estimated >= previous) {
+            break composition;
+        }
 
-    // ── ⑤ 计量：全量重估 + 分账；AssembledContext 冻结本地估算 ─────
-    let estimated = cm.usage_state_reestimate(&composition.messages, &composition.context.system);
-    debug_assert_eq!(estimated, composition.context.estimated_tokens);
+        if cm.compact(provider.as_ref(), &persist).await.is_err() {
+            break composition;
+        }
+        compacted = true;
+        previous_estimate = Some(estimated);
+    };
+
+    // ── ⑤ 计量：全量重估 + 分账；ModelContext 冻结本地估算 ─────
+    let estimated = cm.usage_state_reestimate(&composition.entries);
+    debug_assert_eq!(estimated, composition.estimated_tokens);
     // 本次应用过压缩才记录效果：仍超 soft 线 = 压不动（+1 累计），
     // 达上限时 cm 内部置警告标记（loop 组装完这一段后取走并广播）
-    if compact_applied {
+    if compacted {
         cm.record_compact_effect();
     }
-    Ok(composition.context)
+    Ok(composition)
+}
+
+fn compose_current(
+    cm: &ContextManager,
+    inject: &[Message],
+    system: &str,
+    runtime: &str,
+    tool_set: &crate::agent::tools::AgentToolSet,
+) -> Result<ModelContext, String> {
+    let mut messages = cm.messages().to_vec();
+    messages.extend(inject.iter().cloned());
+    composer::compose(CompositionInput {
+        messages,
+        system: system.to_string(),
+        runtime: runtime.to_string(),
+        tool_set: tool_set.clone(),
+        context_budget: cm.context_budget(),
+    })
+    .map(|output| output.context)
 }

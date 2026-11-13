@@ -29,9 +29,9 @@ const HISTORY: &[Hint] = &[
 ];
 const REWIND: &[Hint] = &[("↑↓", "选择"), ("⏎", "撤销"), ("Esc", "关闭")];
 const CONTEXT: &[Hint] = &[
+    ("Tab", "切换"),
     ("↑↓", "滚动"),
     ("PgUp/PgDn", "翻页"),
-    ("Home/End", "首尾"),
     ("r", "刷新"),
     ("Esc", "返回"),
 ];

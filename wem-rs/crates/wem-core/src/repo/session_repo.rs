@@ -323,8 +323,7 @@ pub fn load_messages(
     let mut out = Vec::new();
     for r in rows {
         let (seq, created_at, payload) = r?;
-        // 未知事件类型跳过（前向兼容：新版本写入的事件旧版本读取不炸）。
-        // 反序列化失败要告警——静默跳过会留下孤儿 tool_use（协议 400）且无从排查
+        // 损坏行要告警。静默跳过会留下孤儿 tool_use（协议 400）且无从排查
         match serde_json::from_str::<Message>(&payload) {
             Ok(message) => out.push(MessageRow {
                 seq,

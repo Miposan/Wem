@@ -45,7 +45,7 @@ usage 与 last_run
 
 ## 历史读取
 
-`agent.history` 以 opaque cursor 分页读取 `AgentMessageLog`。客户端历史显示原始消息和压缩、清空、回退、`run_ended` 边界；`ContextWindow` 只供模型下一轮使用，不作为界面历史来源。
+`agent.history` 以 opaque cursor 分页读取 `AgentMessageLog`。客户端历史显示原始消息和压缩、清空、回退、`run_ended` 边界；`MessageView` 只保存模型下一轮使用的有效消息，不作为界面历史来源。
 
 ## 连接出口
 

@@ -313,8 +313,20 @@ impl AgentRuntime {
             .context_policy
             .clone()
             .unwrap_or_else(|| global_policy.clone());
-        let mut cm = ContextManager::new(policy);
-        cm.set_window(initial_context);
+        let model_context = {
+            let registry = deps.models.read().unwrap_or_else(|e| e.into_inner());
+            let model = if config.model.is_empty() {
+                registry.default_model()
+            } else {
+                config.model.as_str()
+            };
+            registry.context_budget(model)
+        };
+        let mut cm = ContextManager::with_max(
+            policy,
+            model_context.unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS),
+        );
+        cm.set_messages(initial_context);
         let context_manager = Arc::new(Mutex::new(cm));
         Self {
             id: "main".to_string(),

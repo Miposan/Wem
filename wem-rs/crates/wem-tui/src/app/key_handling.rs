@@ -450,6 +450,14 @@ impl App {
     fn handle_context_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => self.context_view.close(),
+            KeyCode::Tab | KeyCode::Right => self.context_view.next_section(),
+            KeyCode::BackTab | KeyCode::Left => self.context_view.prev_section(),
+            KeyCode::Char('1') => self
+                .context_view
+                .set_section(crate::app::ContextSection::Environment),
+            KeyCode::Char('2') => self
+                .context_view
+                .set_section(crate::app::ContextSection::Messages),
             KeyCode::Up | KeyCode::Char('k') => self.context_view.scroll_by(-1),
             KeyCode::Down | KeyCode::Char('j') => self.context_view.scroll_by(1),
             KeyCode::PageUp => self
@@ -1140,18 +1148,32 @@ mod tests {
         KeyEvent::from(code)
     }
 
-    fn context_inspection() -> wem_protocol::context::ContextInspection {
-        wem_protocol::context::ContextInspection {
+    fn context_snapshot() -> wem_protocol::context::ContextSnapshot {
+        wem_protocol::context::ContextSnapshot {
             session_id: "session-1".into(),
             agent_id: "main".into(),
-            messages: vec![wem_protocol::message::Message::user("问题")],
-            stats: wem_protocol::context::ContextMessageStats {
+            model: "test".into(),
+            entries: vec![
+                wem_protocol::context::ContextEntry::System("system".into()),
+                wem_protocol::context::ContextEntry::Message(wem_protocol::message::Message::user(
+                    "问题",
+                )),
+            ],
+            stats: wem_protocol::context::ContextEntryStats {
+                environment_count: 1,
                 message_count: 1,
-                by_kind: vec![(wem_protocol::message::MessageKind::User, 1)],
-                by_sender: vec![("user".into(), 1)],
+                message_by_kind: vec![(wem_protocol::message::MessageKind::User, 1)],
+                message_by_sender: vec![("user".into(), 1)],
             },
-            used_tokens: 10,
-            max_tokens: 100,
+            tokens: wem_protocol::context::ContextTokenUsage {
+                system: 2,
+                tools: 0,
+                runtime: 0,
+                hooks: 0,
+                messages: 8,
+                total: 10,
+                budget: 100,
+            },
             compact: wem_protocol::context::CompactStatus::Idle,
         }
     }
@@ -1159,13 +1181,30 @@ mod tests {
     #[tokio::test]
     async fn context_page_closes_with_escape() {
         let mut app = test_app().await;
-        app.context_view.open(context_inspection());
+        app.context_view.open(context_snapshot());
         assert_eq!(app.modal(), Some(Modal::Context));
 
         app.handle_key(key(KeyCode::Esc));
 
         assert!(!app.context_view.open);
         assert_eq!(app.modal(), None);
+    }
+
+    #[tokio::test]
+    async fn context_tabs_follow_model_input_order() {
+        let mut app = test_app().await;
+        app.context_view.open(context_snapshot());
+
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(
+            app.context_view.section,
+            crate::app::ContextSection::Environment
+        );
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(
+            app.context_view.section,
+            crate::app::ContextSection::Messages
+        );
     }
 
     /// 单选：Enter 选当前项并进下一题；数字键直选；最后一题提交（按 id 映射）

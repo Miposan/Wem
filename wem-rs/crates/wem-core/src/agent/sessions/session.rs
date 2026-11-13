@@ -15,7 +15,10 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use tokio::sync::{Mutex, RwLock, broadcast};
 
-use wem_protocol::context::{ContextInspection, ContextMessageStats};
+use wem_protocol::context::{
+    ContextEntry as SnapshotEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
+    ContextTokenUsage, ContextToolDefinition, ContextToolSet,
+};
 use wem_protocol::event::{AgentEvent, AgentMembershipState, AgentRunState};
 use wem_protocol::message::{Message, MessageKind, MessageSender};
 use wem_protocol::permission::{ApprovalDecision, PermissionRule};
@@ -29,6 +32,7 @@ use crate::agent::runtime::loop_runner::{InputPersistFn, PersistFn};
 use crate::agent::runtime::{
     AgentEventStream, AgentRuntime, Delivered, Delivery, ExecutionResources, RunHandle, WorkLease,
 };
+use crate::agent::tools::ToolRole;
 
 use super::history::HistoryWrite;
 use super::input_commands::{InputCommand, MAIN_ACTOR};
@@ -387,34 +391,117 @@ impl Session {
         log.history_page(cursor, limit).ok()
     }
 
-    /// 当前 Agent 的 ContextWindow 明细与汇总。
-    pub async fn context_inspection(&self, agent_id: &str) -> Option<ContextInspection> {
-        let runtime = if agent_id == MAIN_ACTOR {
-            self.runtime()
+    /// 组装下一次 Step 的只读上下文预览。
+    pub async fn context_snapshot(&self, agent_id: &str) -> Result<ContextSnapshot, String> {
+        let (runtime, tool_role) = if agent_id == MAIN_ACTOR {
+            (self.runtime(), ToolRole::Main)
         } else {
             let entry = self
                 .sub_agents
                 .get(agent_id)
-                .map(|entry| entry.value().clone())?;
-            entry.lock().await.runtime.clone()?
+                .map(|entry| entry.value().clone())
+                .ok_or_else(|| format!("agent {agent_id} 不存在"))?;
+            let runtime = entry
+                .lock()
+                .await
+                .runtime
+                .clone()
+                .ok_or_else(|| format!("agent {agent_id} 当前没有运行时"))?;
+            (runtime, ToolRole::SubAgent)
         };
-        let context_manager = runtime.lock().await.context_manager.clone();
+        let (agent_config, context_manager) = {
+            let runtime = runtime.lock().await;
+            (runtime.config.clone(), runtime.context_manager.clone())
+        };
+        let (model, context_budget) = {
+            let registry = self
+                .deps
+                .models
+                .read()
+                .unwrap_or_else(|error| error.into_inner());
+            let model = if agent_config.model.is_empty() {
+                registry.default_model().to_string()
+            } else {
+                agent_config.model.clone()
+            };
+            let budget = registry
+                .context_budget(&model)
+                .unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS);
+            (model, budget)
+        };
         let cm = context_manager.lock().await;
-        let messages = cm.window_messages();
-        let index = cm.window_index();
-        let usage = cm.snapshot();
-        Some(ContextInspection {
+        let user_context = cm.user_context().clone();
+        let preview = cm
+            .preview(crate::agent::context::PreviewRequest {
+                user_context,
+                agent_config,
+                tools: self.deps.tools.clone(),
+                tool_role,
+                context_budget,
+            })
+            .await?;
+        let mut messages = Vec::new();
+        let entries = preview
+            .context
+            .entries
+            .iter()
+            .cloned()
+            .map(|entry| match entry {
+                crate::agent::context::ContextEntry::System(content) => {
+                    SnapshotEntry::System(content)
+                }
+                crate::agent::context::ContextEntry::ToolSet(tool_set) => {
+                    SnapshotEntry::ToolSet(ContextToolSet {
+                        generation: tool_set.generation(),
+                        tools: tool_set
+                            .defs()
+                            .iter()
+                            .map(|tool| ContextToolDefinition {
+                                name: tool.name.clone(),
+                                description: tool.description.clone(),
+                                input_schema: tool.input_schema.clone(),
+                            })
+                            .collect(),
+                    })
+                }
+                crate::agent::context::ContextEntry::Runtime { initial, content } => {
+                    SnapshotEntry::Runtime(ContextRuntime { initial, content })
+                }
+                crate::agent::context::ContextEntry::Hook(message) => SnapshotEntry::Hook(message),
+                crate::agent::context::ContextEntry::Message(message) => {
+                    messages.push(message.clone());
+                    SnapshotEntry::Message(message)
+                }
+            })
+            .collect();
+        let environment_count = preview
+            .context
+            .entries
+            .iter()
+            .filter(|entry| entry.context_type() == wem_protocol::context::ContextType::Environment)
+            .count();
+        let index = crate::agent::message_index::MessageIndex::from_messages(&messages);
+        Ok(ContextSnapshot {
             session_id: self.id.clone(),
             agent_id: agent_id.to_string(),
-            messages,
-            stats: ContextMessageStats {
+            model,
+            entries,
+            stats: ContextEntryStats {
+                environment_count,
                 message_count: index.message_count,
-                by_kind: index.by_kind.into_iter().collect(),
-                by_sender: index.by_sender.into_iter().collect(),
+                message_by_kind: index.by_kind.into_iter().collect(),
+                message_by_sender: index.by_sender.into_iter().collect(),
             },
-            used_tokens: usage.used,
-            max_tokens: usage.max,
-            compact: usage.compact,
+            tokens: ContextTokenUsage {
+                system: preview.usage.system_tokens,
+                tools: preview.usage.tools_tokens,
+                runtime: preview.usage.runtime_tokens,
+                hooks: preview.usage.hooks_tokens,
+                messages: preview.usage.messages_tokens,
+                total: preview.usage.used,
+                budget: preview.usage.max,
+            },
+            compact: preview.usage.compact,
         })
     }
 
@@ -1120,7 +1207,7 @@ impl Session {
         let new_view = history.effective_messages()?;
         let mut cm = rt.context_manager.lock().await;
         cm.clear_conversation();
-        cm.set_window(new_view);
+        cm.set_messages(new_view);
 
         let _ = self.event_tx.send(AgentEvent::SystemNotice {
             text: if restored_files == 0 {
@@ -1386,7 +1473,7 @@ impl Session {
     pub async fn messages(&self) -> Vec<Message> {
         let runtime = self.runtime();
         let cm = runtime.lock().await.context_manager.clone();
-        cm.lock().await.window_messages()
+        cm.lock().await.message_view()
     }
 
     /// 主 agent 当前配置快照（session.get 恢复用）：与 agents.config 一致，

@@ -63,7 +63,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `http_headers` / `env_http_headers` | 额外 HTTP 头；后者写「header 名 → 环境变量名」，值运行时读，敏感头不进配置文件。其中带 `Authorization` 时视为用户接管鉴权，daemon 不再自动加 `Bearer` |
 | `allow_empty_signature` | Anthropic 系思考回传的兼容开关（默认 false）：无签名的思考块投影成普通文本块；置 true 则按空签名形态回传——给接受空签名的兼容端点用（对齐 Pi 的 `compat.allowEmptySignature`） |
 
-**models 的两种写法**：纯字符串（如 `"deepseek-v4-flash"`）不声明能力；或对象 `{"id": "...", "vision": true, "ctx": 1000000}` 声明能力。`vision` = 能看图（没声明的模型收到图片会降级成文字占位）；`ctx` = 上下文窗口 token 数（压缩阈值与截断按它算，缺省用 200k）。模型名可以带展示标注（如 `[1M]`），请求前会被剥掉。
+**models 的两种写法**：纯字符串（如 `"deepseek-v4-flash"`）不声明能力；或对象 `{"id": "...", "vision": true, "ctx": 1000000}` 声明能力。`vision` = 能看图（没声明的模型收到图片会降级成文字占位）；`ctx` = 上下文预算 token 数（压缩阈值与截断按它算，缺省用 200k）。模型名可以带展示标注（如 `[1M]`），请求前会被剥掉。
 
 **两级怎么合流**：局域（provider 条目）优先，全局（agent 段）兜底，都没有用代码默认；headers 是特例——局域先占位，全局只补缺。合流在装配时做（见下文「装配链」）。
 

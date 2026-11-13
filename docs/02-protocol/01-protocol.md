@@ -43,7 +43,7 @@
 | config | 配置类型、打码契约（读写与查找在 daemon） |
 | provider | ProviderInfo、ModelInfo、WireApi |
 | session | AgentConfig、创建会话的请求、会话摘要 |
-| context | ContextPolicy、默认上下文窗口 |
+| context | ContextPolicy、默认上下文预算 |
 | permission | 权限规则、以及「要不要先问用户」的那几种决定 |
 | knowledge | Block、Document |
 | paths | 数据、配置、日志的位置约定 |

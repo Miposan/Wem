@@ -135,12 +135,12 @@ pub(crate) async fn compact(
     provider: &dyn Provider,
     persist: &PersistFn,
 ) -> Result<(), String> {
-    // 手动/硬线压缩也会改写窗口；先推进代际，迟到的后台结果不得再落地。
+    // 手动/硬线压缩也会改写 MessageView；先推进代际，迟到的后台结果不得再落地。
     cm.invalidate_compact();
-    let messages: Vec<Message> = cm.window().to_vec();
+    let messages: Vec<Message> = cm.messages().to_vec();
     let keep_tail = cm.policy().compact_keep_tail;
     let outcome = summarize(&messages, "", provider, keep_tail).await?;
-    if outcome.base_len > cm.window().len() {
+    if outcome.base_len > cm.messages().len() {
         return Err("压缩结果已过期（上下文与快照不一致）".to_string());
     }
     persist(HistoryWrite::Compact {
@@ -148,7 +148,7 @@ pub(crate) async fn compact(
         retained_tail: outcome.retained_tail.clone(),
         base_len: outcome.base_len,
     })?;
-    if !cm.apply_compact_to_window(&outcome) {
+    if !cm.apply_compact_to_messages(&outcome) {
         return Err("压缩结果在写入账本后失效".to_string());
     }
     Ok(())

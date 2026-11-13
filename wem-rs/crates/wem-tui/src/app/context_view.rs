@@ -1,37 +1,71 @@
-//! ContextWindow 页面状态。
+//! 上下文页面状态。
 //!
 //! 页面保存的是打开时的一份只读快照；滚动范围由实际渲染行数与可见行数
 //! 决定。首次打开跟随尾部，用户向上滚动后停在当前位置。
 
-use wem_protocol::context::ContextInspection;
+use wem_protocol::context::ContextSnapshot;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ContextSection {
+    #[default]
+    Messages,
+    Environment,
+}
 
 #[derive(Default)]
 pub struct ContextViewState {
     pub open: bool,
-    pub inspection: Option<ContextInspection>,
+    pub snapshot: Option<ContextSnapshot>,
     pub scroll: usize,
     pub content_rows: usize,
     pub viewport_rows: usize,
+    pub section: ContextSection,
     follow_tail: bool,
 }
 
 impl ContextViewState {
-    pub fn open(&mut self, inspection: ContextInspection) {
+    pub fn open(&mut self, snapshot: ContextSnapshot) {
         self.open = true;
-        self.inspection = Some(inspection);
+        self.snapshot = Some(snapshot);
         self.scroll = 0;
         self.content_rows = 0;
         self.viewport_rows = 0;
+        self.section = ContextSection::Messages;
         self.follow_tail = true;
     }
 
     pub fn close(&mut self) {
         self.open = false;
-        self.inspection = None;
+        self.snapshot = None;
         self.scroll = 0;
         self.content_rows = 0;
         self.viewport_rows = 0;
+        self.section = ContextSection::Messages;
         self.follow_tail = false;
+    }
+
+    pub fn set_section(&mut self, section: ContextSection) {
+        if self.section != section {
+            self.section = section;
+            self.scroll = 0;
+            self.follow_tail = false;
+        }
+    }
+
+    pub fn next_section(&mut self) {
+        let next = match self.section {
+            ContextSection::Messages => ContextSection::Environment,
+            ContextSection::Environment => ContextSection::Messages,
+        };
+        self.set_section(next);
+    }
+
+    pub fn prev_section(&mut self) {
+        let previous = match self.section {
+            ContextSection::Messages => ContextSection::Environment,
+            ContextSection::Environment => ContextSection::Messages,
+        };
+        self.set_section(previous);
     }
 
     pub fn max_scroll(&self) -> usize {
@@ -76,7 +110,7 @@ impl ContextViewState {
 
 #[cfg(test)]
 mod tests {
-    use super::ContextViewState;
+    use super::{ContextSection, ContextViewState};
 
     #[test]
     fn keeps_scroll_inside_rendered_content() {
@@ -111,5 +145,20 @@ mod tests {
         view.scroll_by(-5);
         view.sync_viewport(34, 12);
         assert_eq!(view.scroll, 22);
+    }
+
+    #[test]
+    fn section_switches_reset_scroll() {
+        let mut view = ContextViewState {
+            content_rows: 40,
+            viewport_rows: 10,
+            scroll: 12,
+            ..Default::default()
+        };
+        view.next_section();
+        assert_eq!(view.section, ContextSection::Environment);
+        assert_eq!(view.scroll, 0);
+        view.prev_section();
+        assert_eq!(view.section, ContextSection::Messages);
     }
 }

@@ -212,17 +212,16 @@ impl DaemonApi for MemoryDaemon {
             .ok_or_else(|| format!("agent {agent_id} 不存在"))
     }
 
-    async fn context_inspection(
+    async fn context_snapshot(
         &self,
         session_id: &str,
         agent_id: &str,
-    ) -> Result<wem_protocol::context::ContextInspection, String> {
+    ) -> Result<wem_protocol::context::ContextSnapshot, String> {
         self.runtime
             .get_session(session_id)
             .ok_or_else(|| format!("session {session_id} 不存在"))?
-            .context_inspection(agent_id)
+            .context_snapshot(agent_id)
             .await
-            .ok_or_else(|| format!("agent {agent_id} 不存在"))
     }
 
     async fn unload_session(&self, session_id: &str) -> Result<bool, String> {

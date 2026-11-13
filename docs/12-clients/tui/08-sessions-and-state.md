@@ -53,11 +53,13 @@ TUI 自己的偏好存在一个文件里（`~/.wem/tui-state.json`），一共�
 
 浮层一打开，键盘和鼠标都归它（滚轮滚列表、点击被它吃掉）。
 
-## ContextWindow 观察页
+## 上下文观察页
 
-输入 `/context` 会打开独立的 ContextWindow 页面，而不是往对话流里打印一段报告。页面查询当前正在观察的 Agent：主视图显示主 Agent，子 Agent 视图显示对应子 Agent；停在后台任务视图时不会误查成主 Agent。
+输入 `/context` 会打开下一次 Step 的上下文页面，而不是往对话流里打印一段报告。页面查询当前正在观察的 Agent：主视图显示主 Agent，子 Agent 视图显示对应子 Agent；停在后台任务视图时不会误查成主 Agent。
 
-左侧按时间顺序列出窗口里的每条 `Message`，包含本地时间、发送者、消息类别和内容预览。右侧同时显示 token 用量、窗口上限、消息数、压缩状态，以及按类别和发送者计算的条数。首次打开对齐最新消息，`↑↓` / `j k` 滚动，`PgUp` / `PgDn` 翻页，`Home` / `End` 跳到首尾，`r` 刷新快照，`Esc` 或 `q` 返回对话。鼠标滚轮同样只滚这一页。
+页面只有两个顶层页签：`Environment` 展示 System、ToolSet、Runtime 和 Hook；`Messages` 展示下一次 Step 实际发送的对话消息。工具集是该 Step 的临时快照，包含 generation、工具名、说明和 schema，下一次打开时按当前工具目录重新解析。Message 显示本地时间、发送者、类别和内容预览；工具调用显示工具名与参数，工具结果显示对应工具名与正文。
+
+宽屏时右侧显示完整上下文用量条，以及 System、Tools、Runtime、Hooks、Messages 的分项估算；窄屏时上方保留三行概览，正文使用单一滚动区。`1` / `2` 分别打开 Environment 和 Messages，`Tab` 在两页之间循环，`↑↓` / `j k` 滚动，`PgUp` / `PgDn` 翻页，`Home` / `End` 跳到首尾，`r` 刷新预览，`Esc` 或 `q` 返回对话。鼠标滚轮同样只滚这一页。
 
 ## 清空和压缩
 

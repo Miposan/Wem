@@ -79,7 +79,7 @@ impl ModelInfo {
     }
 
     /// 声明的上下文窗口（未声明返回 None，用全局默认）
-    pub fn context_window(&self) -> Option<u32> {
+    pub fn context_budget(&self) -> Option<u32> {
         match self {
             ModelInfo::Id(_) => None,
             ModelInfo::Detailed { ctx, .. } => *ctx,

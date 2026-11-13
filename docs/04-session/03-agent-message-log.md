@@ -22,15 +22,15 @@ pub struct Message {
 | `user` | 用户输入 |
 | `assistant` | 模型正文、思考和工具调用 |
 | `tool_result` | 工具执行结果 |
-| `environment` | 本次组装使用的环境信息 |
+| `environment` | 本次组装使用的环境变化，只在装配过程中存在 |
 | `hook` | Hook 注入 |
 | `sub_agent` | 子 Agent 汇报 |
 | `notice` | 系统、任务或 App 的通知 |
 | `compact` | 压缩后生成的摘要消息 |
 
-系统提示和工具声明不是消息。它们属于 Provider 组装输入，继续放在 `AssembledContext.system` 和工具集合中。
+系统提示和工具声明不是对话消息。MessageView 只保存有效对话消息；`ModelContext` 再把有序的环境项和消息组合成完整输入。环境变化由 Composer 转为 `ContextEntry::Runtime`，不进入本日志。
 
-`created_at_ms` 是 UTC Unix 毫秒。消息离开数据库后仍然保留时间，因此内存窗口、输入队列、App 通道和未来检索都可以按同一时间轴处理。数据库同步保存该字段并建立时间索引。
+`created_at_ms` 是 UTC Unix 毫秒。消息离开数据库后仍然保留时间，因此内存视图、输入队列、App 通道和未来检索都可以按同一时间轴处理。数据库同步保存该字段并建立时间索引。
 
 ## 历史操作
 
@@ -78,7 +78,7 @@ pub struct MessageIndex {
 flowchart LR
     append["追加 Message"] --> log["AgentMessageLog<br/>唯一事实"]
     log --> index["MessageIndex<br/>可重建"]
-    log --> context["ContextWindow<br/>当前有效视图"]
+    log --> context["MessageView<br/>当前有效消息"]
     log --> history["界面历史<br/>原文和边界"]
     index --> stats["分类与统计"]
 ```
@@ -118,7 +118,7 @@ CREATE TABLE agent_history_ops (
 
 `at_seq` 表示操作发生在哪条消息之后，`seq` 只用于同一位置的多个操作排序。消息与操作在同一事务中提交。
 
-旧库的 `agent_event_logs` 会在启动时迁移；旧消息转成 `Message`，旧压缩、清空、回退和运行结束转成 `HistoryAction`。
+运行时只接受当前的 `Message` 和 `HistoryAction`。旧库由一次性数据迁移转换成当前结构，daemon 启动时不解析、不转换旧格式。
 
 ## 读写边界
 

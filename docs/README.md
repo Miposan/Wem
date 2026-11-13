@@ -111,7 +111,7 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [06-context-management/01-context-manager.md](06-context-management/01-context-manager.md) | 上下文管理：AgentMessageLog、ContextWindow、Step 组装管线、纯投影与冻结输入的边界，以及压缩和计量 | 定稿 |
+| [06-context-management/01-context-manager.md](06-context-management/01-context-manager.md) | 上下文管理：MessageView、按顺序排列 Environment/Message 的 ModelContext、Step 组装管线、ContextSnapshot，以及压缩和计量 | 已实施 |
 | [06-context-management/02-message-model.md](06-context-management/02-message-model.md) | 统一 Message、开放发送者、消息分类、时间戳、历史操作与 Provider 投影 | 已实施 |
 
 ### 07 存储层
@@ -176,7 +176,7 @@ flowchart TB
 | [12-clients/tui/05-interaction.md](12-clients/tui/05-interaction.md) | 交互：一个按键该由谁来管，焦点、浮层、排队、提问 | 定稿 |
 | [12-clients/tui/06-visuals.md](12-clients/tui/06-visuals.md) | 视觉：符号、状态词、颜色为什么各自只有一个定义处 | 定稿 |
 | [12-clients/tui/07-units-and-views.md](12-clients/tui/07-units-and-views.md) | 执行单元与观察视图：谁在跑、跑到哪 | 定稿 |
-| [12-clients/tui/08-sessions-and-state.md](12-clients/tui/08-sessions-and-state.md) | 会话、本地状态与其它视图：怎么接上上次那次对话 | 定稿 |
+| [12-clients/tui/08-sessions-and-state.md](12-clients/tui/08-sessions-and-state.md) | 会话、本地状态与其它视图：会话恢复、上下文 Environment/Messages 两页观察和其他浮层 | 已实施 |
 
 **VSCode 插件端（wem-vscode）**，一组四篇：
 

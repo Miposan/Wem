@@ -6,6 +6,10 @@
 use wem_protocol::context::CompactStatus;
 use wem_protocol::message::{ContentBlock, Message, MessageKind};
 
+use crate::agent::provider::ToolDef;
+
+use super::entry::ContextEntry;
+
 /// 单张图片的 token 粗估值（预算预判用；Anthropic (宽×高)/750、OpenAI 512px
 /// tile 制，典型截图 1000+ token）
 const IMAGE_TOKENS: u32 = 1000;
@@ -15,12 +19,22 @@ const IMAGE_TOKENS: u32 = 1000;
 pub struct UsageSnapshot {
     /// 上下文已用（估算 + 校准后的值）
     pub used: u32,
-    /// 窗口上限
+    /// 上下文预算
     pub max: u32,
     /// 剩余
     pub remaining: u32,
     /// 后台压缩状态（状态栏轻量标记）
     pub compact: CompactStatus,
+    /// system prompt 的本地估算。
+    pub system_tokens: u32,
+    /// 工具声明的本地估算。
+    pub tools_tokens: u32,
+    /// 运行时环境注入的本地估算。
+    pub runtime_tokens: u32,
+    /// Hook 注入的本地估算。
+    pub hooks_tokens: u32,
+    /// MessageView 的本地估算。
+    pub messages_tokens: u32,
     /// 按来源分账（降序；「上下文被什么吃掉了」）
     pub by_kind: Vec<(MessageKind, u32)>,
 }
@@ -33,70 +47,137 @@ impl UsageSnapshot {
 }
 
 /// 用量状态（ContextManager 内部持有；校准漂移纠正）
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct UsageState {
     /// 最近一次 provider 真实 usage 的 input_tokens（校准锚点）
     last_input_tokens: Option<u32>,
+    /// 建立锚点时对应的本地估算
+    estimated_at_anchor: u32,
     /// 最近一轮估算值（calibrate 之间的增量跟踪）
     last_estimated: u32,
     /// 按来源的分账（reestimate 时更新，降序；snapshot 携带）
     by_kind: Vec<(MessageKind, u32)>,
+    system_tokens: u32,
+    tools_tokens: u32,
+    runtime_tokens: u32,
+    hooks_tokens: u32,
+    messages_tokens: u32,
 }
 
 impl UsageState {
     /// provider 真实 usage 对账：记录锚点（估算值此刻应最接近真实）
     pub(crate) fn calibrate(&mut self, input_tokens: u32, _output_tokens: u32) {
         self.last_input_tokens = Some(input_tokens);
+        self.estimated_at_anchor = self.last_estimated;
     }
 
     /// 锚点失效（压缩折叠后调用）：旧锚点对应的输入已不存在，
     /// 保留它会让快照 used 恒取折叠前的大值——每次成功压缩都被误判压不动
     pub(crate) fn reset_anchor(&mut self) {
         self.last_input_tokens = None;
+        self.estimated_at_anchor = 0;
     }
 
-    /// 记账填满（超窗兜底用）：provider 报告超长说明真实用量 ≥ 窗口，
+    /// 记账填满（超预算兜底用）：provider 报告超长说明真实用量 ≥ 预算，
     /// 把锚点与估算都填到上限——防「同一条超长请求被反复重发」
     ///（Codex 的教训：不填账就分不清「压缩后还超」和「估算没跟上」）。
     /// 填满后 hard 线的下一步组装预判必然触发压缩，两侧口径一致
     pub(crate) fn fill_to_max(&mut self, max: u32) {
         self.last_input_tokens = Some(max);
         self.last_estimated = self.last_estimated.max(max);
+        self.estimated_at_anchor = self.last_estimated;
     }
 
     /// 快照：优先用校准锚点 +（估算 - 锚定时估算）的漂移增量
     pub(crate) fn snapshot(&self, max: u32, compact: CompactStatus) -> UsageSnapshot {
-        let used = self.last_estimated.max(self.last_input_tokens.unwrap_or(0));
+        let used = self
+            .last_input_tokens
+            .map_or(self.last_estimated, |actual| {
+                actual.saturating_add(self.last_estimated.saturating_sub(self.estimated_at_anchor))
+            });
         UsageSnapshot {
             used,
             max,
             remaining: max.saturating_sub(used),
             compact,
             by_kind: self.by_kind.clone(),
+            system_tokens: self.system_tokens,
+            tools_tokens: self.tools_tokens,
+            runtime_tokens: self.runtime_tokens,
+            hooks_tokens: self.hooks_tokens,
+            messages_tokens: self.messages_tokens,
         }
     }
 
-    /// assemble 时全量重估（pipeline 调用；工具定义 token 占比稳定，粗估进 system 即可）。
-    /// 按来源分账：每条消息的 token 归到它的来源——「上下文被什么吃掉了」可见，
-    /// 预算仲裁与压缩策略的依据
-    pub(crate) fn reestimate(&mut self, messages: &[Message], system: &str) -> u32 {
-        let mut total = estimate_text_tokens(system);
+    /// 按 ModelContext 的有序条目重新计算各项用量。
+    pub(crate) fn reestimate_entries(&mut self, entries: &[ContextEntry]) -> u32 {
+        let mut system_tokens = 0;
+        let mut tools_tokens = 0;
+        let mut runtime_tokens = 0;
+        let mut hooks_tokens = 0;
+        let mut messages_tokens = 0;
         let mut by_kind: Vec<(MessageKind, u32)> = Vec::new();
-        for msg in messages {
-            let tokens = estimate_tokens(std::slice::from_ref(msg));
-            total += tokens;
-            let key = msg.kind;
-            match by_kind.iter_mut().find(|(kind, _)| *kind == key) {
-                Some((_, v)) => *v += tokens,
-                None => by_kind.push((key, tokens)),
+        for entry in entries {
+            match entry {
+                ContextEntry::System(system) => {
+                    system_tokens += estimate_text_tokens(system);
+                }
+                ContextEntry::ToolSet(tool_set) => {
+                    tools_tokens += estimate_tools(tool_set.defs());
+                }
+                ContextEntry::Runtime { content, .. } => {
+                    runtime_tokens += estimate_text_tokens(content);
+                }
+                ContextEntry::Hook(message) => {
+                    hooks_tokens += estimate_tokens(std::slice::from_ref(message));
+                }
+                ContextEntry::Message(message) => {
+                    let tokens = estimate_tokens(std::slice::from_ref(message));
+                    messages_tokens += tokens;
+                    match by_kind.iter_mut().find(|(kind, _)| *kind == message.kind) {
+                        Some((_, value)) => *value += tokens,
+                        None => by_kind.push((message.kind, tokens)),
+                    }
+                }
             }
         }
+        let total = system_tokens + tools_tokens + runtime_tokens + hooks_tokens + messages_tokens;
+        self.system_tokens = system_tokens;
+        self.tools_tokens = tools_tokens;
+        self.runtime_tokens = runtime_tokens;
+        self.hooks_tokens = hooks_tokens;
+        self.messages_tokens = messages_tokens;
         // 降序——吃掉预算最多的来源排前面
         by_kind.sort_by_key(|(_, v)| std::cmp::Reverse(*v));
         self.by_kind = by_kind;
         self.last_estimated = total;
         total
     }
+
+    pub(crate) fn reestimate_messages(&mut self, messages: &[Message]) -> u32 {
+        let entries = messages
+            .iter()
+            .cloned()
+            .map(ContextEntry::Message)
+            .collect::<Vec<_>>();
+        self.reestimate_entries(&entries)
+    }
+}
+
+/// 工具名、说明和 JSON schema 都会进入请求，按完整声明估算。
+pub(crate) fn estimate_tools(tools: &[ToolDef]) -> u32 {
+    tools
+        .iter()
+        .map(|tool| {
+            let encoded = serde_json::to_string(tool).unwrap_or_default();
+            estimate_text_tokens(&encoded)
+        })
+        .sum()
+}
+
+pub(crate) fn estimate_entries(entries: &[ContextEntry]) -> u32 {
+    let mut state = UsageState::default();
+    state.reestimate_entries(entries)
 }
 
 /// 粗估消息列表的 token 数（沿用原算法）
@@ -135,7 +216,7 @@ pub fn estimate_tokens(messages: &[Message]) -> u32 {
 /// 单遍同时统计两类字符——这函数每个 step 对整份上下文的所有文本调用一次。
 ///
 /// 非 ASCII 取「1 字 1 token」是**偏保守**的一侧：中文分词器实测约 0.7–1
-/// token/字，而两侧出错的代价不对等——低估会让上下文悄悄超出窗口被服务端
+/// token/字，而两侧出错的代价不对等——低估会让上下文悄悄超出预算被服务端
 /// 拒（400），高估只是提前压缩。此前这一支写的是 `字节数 / 1.5`（注释却写
 /// 「1.5 字符/token」）：一个汉字 3 字节 → 估成 2 token，中文为主的会话里
 /// 把上下文夸大了 2 倍以上，默认软线被误触 → 白跑一次全量历史摘要
@@ -153,4 +234,41 @@ pub(crate) fn estimate_text_tokens(text: &str) -> u32 {
         }
     }
     (ascii_bytes as f32 / 4.0 + wide_chars as f32) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UsageState, estimate_tools};
+    use crate::agent::provider::ToolDef;
+    use wem_protocol::context::CompactStatus;
+
+    #[test]
+    fn tool_schema_is_part_of_the_context_estimate() {
+        let tools = vec![ToolDef {
+            name: "file_read".into(),
+            description: "read a file".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {"path": {"type": "string"}}
+            }),
+        }];
+        assert!(estimate_tools(&tools) > 0);
+    }
+
+    #[test]
+    fn calibrated_usage_tracks_estimate_growth() {
+        let mut usage = UsageState {
+            last_estimated: 100,
+            ..Default::default()
+        };
+        usage.calibrate(120, 0);
+        usage.last_estimated = 150;
+
+        let snapshot = usage.snapshot(1_000, CompactStatus::Idle);
+        assert_eq!(snapshot.used, 170);
+
+        usage.reset_anchor();
+        let snapshot = usage.snapshot(1_000, CompactStatus::Idle);
+        assert_eq!(snapshot.used, 150);
+    }
 }

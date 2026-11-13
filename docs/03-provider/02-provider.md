@@ -112,7 +112,7 @@ flowchart LR
 }
 ```
 
-对象写法可以声明两项能力：`vision` 表示模型能否接收图片，缺省是 `false`；`ctx` 是该模型的上下文窗口，缺省使用 `DEFAULT_MAX_CONTEXT_TOKENS`，当前值是 `200000`。没有声明 `vision` 的模型遇到图片时会收到文字占位，不会被发送图片块。
+对象写法可以声明两项能力：`vision` 表示模型能否接收图片，缺省是 `false`；`ctx` 是该模型的上下文预算，缺省使用 `DEFAULT_MAX_CONTEXT_TOKENS`，当前值是 `200000`。没有声明 `vision` 的模型遇到图片时会收到文字占位，不会被发送图片块。
 
 模型名允许带 `[1M]` 之类的展示后缀。`normalize_model` 会在路由、能力查询和上游请求前去掉 `[...]`，所以展示名可以比 API 名多出上下文标注。
 
@@ -215,7 +215,7 @@ let (model, provider) = registry.resolve_route("deepseek-v4-flash", &agent_confi
 
 注册时按规范化模型名去重。同一个模型名出现在两个端点会直接返回装配错误，错误信息包含两个端点 id 和模型名。没有一个可路由模型时，`resolve_route` 返回“模型未注册”。
 
-AgentRuntime 在 Turn 开始时调用 `resolve_route`：它把会话模型、温度和 thinking 写入 ProviderConfig 模板，构造本 Turn 的 Provider。它用 `registry.context_window(model)` 读取模型声明的上下文窗口。配置界面通过 `list_models` 展示可选模型；热重载摘要通过 `provider_count` 统计端点数。
+AgentRuntime 在 Turn 开始时调用 `resolve_route`：它把会话模型、温度和 thinking 写入 ProviderConfig 模板，构造本 Turn 的 Provider。它用 `registry.context_budget(model)` 读取模型声明的上下文预算。配置界面通过 `list_models` 展示可选模型；热重载摘要通过 `provider_count` 统计端点数。
 
 运行中修改模型或 thinking 时，当前 Turn 的快照不变，下一个 Turn 才使用新的配置。切换备选模型同样由 AgentRuntime 决定。
 

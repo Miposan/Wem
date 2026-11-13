@@ -202,7 +202,7 @@ pub enum MessageKind {
 }
 
 impl MessageKind {
-    /// 是否参与 ContextWindow / Provider 投影。
+    /// 是否参与 MessageView / Provider 投影。
     pub fn is_context_visible(self) -> bool {
         true
     }
@@ -235,13 +235,11 @@ impl std::fmt::Display for MessageKind {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Message {
     /// 谁发出了这条消息。该字段开放，供 App、工具和插件扩展。
-    #[serde(alias = "source")]
     pub sender: MessageSender,
     /// 消息在上下文中的语义类别。该字段封闭，驱动 Provider 投影和历史重放。
     pub kind: MessageKind,
     pub content: Vec<ContentBlock>,
     /// UTC Unix 毫秒。用于排序、时间范围筛选和索引；展示层负责转本地时间。
-    #[serde(default = "now_unix_ms")]
     #[ts(type = "number")]
     pub created_at_ms: i64,
 }

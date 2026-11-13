@@ -174,11 +174,11 @@ impl ModelRegistry {
     }
 
     /// 模型声明的上下文窗口（配置里没写返回 None，调用方用全局默认）。
-    pub fn context_window(&self, model: &str) -> Option<u32> {
+    pub fn context_budget(&self, model: &str) -> Option<u32> {
         let name = normalize_model(model);
         self.entries.get(&name)?.info.models.iter().find_map(|m| {
             (normalize_model(m.id()) == name)
-                .then(|| m.context_window())
+                .then(|| m.context_budget())
                 .flatten()
         })
     }
@@ -260,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn normalized_name_finds_model_and_context_window() {
+    fn normalized_name_finds_model_and_context_budget() {
         let registry = ModelRegistry::from_providers(
             vec![(
                 config(),
@@ -285,6 +285,6 @@ mod tests {
             .resolve_route("deepseek-v4", &agent)
             .expect("route");
         assert_eq!(model, "deepseek-v4[1M]");
-        assert_eq!(registry.context_window("deepseek-v4"), Some(1_000_000));
+        assert_eq!(registry.context_budget("deepseek-v4"), Some(1_000_000));
     }
 }

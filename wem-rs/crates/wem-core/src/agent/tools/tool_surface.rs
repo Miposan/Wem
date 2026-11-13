@@ -115,7 +115,35 @@ impl AgentToolSet {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::agent::tools::{Tool, ToolContext, ToolResult};
+
+    struct LiveProbe;
+
+    #[async_trait::async_trait]
+    impl Tool for LiveProbe {
+        fn name(&self) -> &str {
+            "live_probe"
+        }
+
+        fn description(&self) -> &str {
+            "live probe"
+        }
+
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({})
+        }
+
+        fn summary(&self, _: &serde_json::Value, _: &ToolResult) -> String {
+            "probe".into()
+        }
+
+        async fn execute(&self, _: serde_json::Value, _: &ToolContext) -> ToolResult {
+            ToolResult::ok("ok")
+        }
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
@@ -169,5 +197,16 @@ mod tests {
         registry.remove_origin(&crate::agent::tools::ToolOrigin::BuiltIn);
         assert!(!registry.all_names().iter().any(|name| name == "file_read"));
         assert!(set.contains("file_read"), "Step 快照不随工具箱变化");
+    }
+
+    #[test]
+    fn next_resolution_sees_runtime_tool_changes() {
+        let registry = AppRegistry::new();
+        let first = AgentToolSet::resolve(&registry, ToolRole::Main, &[]);
+        assert!(!first.contains("live_probe"));
+
+        registry.register_runtime(Arc::new(LiveProbe));
+        let next = AgentToolSet::resolve(&registry, ToolRole::Main, &[]);
+        assert!(next.contains("live_probe"));
     }
 }

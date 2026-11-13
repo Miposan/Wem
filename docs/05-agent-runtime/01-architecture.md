@@ -7,7 +7,7 @@ AgentRuntime 是一个 agent 的**执行体**：agent 干活时，由它承载�
 **一个 AgentRuntime 包含以下内容：**
 
 - **配置**：这个 agent 用哪个模型、什么思考档、什么权限档、工作目录在哪、能调哪些工具——它被允许怎么干活。
-- **一台上下文管理器**，这个执行体独有、不共享：它的职责是**为下一步生成驱动这一步执行所需的内容**——把各种输入（这个 agent 视角下的历史、环境信息、工具声明、系统提示、上下文策略）组装成这次模型调用要发出去的东西，超预算时压缩，并做计量。压缩结果写回历史消息流。它随执行体出生、随执行体销毁。
+- **一台上下文管理器**，这个执行体独有、不共享：它的职责是**为下一步生成驱动这一步执行所需的内容**——把 System、ToolSet、Runtime、Hook 和这个 Agent 的有效消息整理成有序 `ModelContext`，超预算时压缩 Message 条目，并做计量。压缩结果写回历史消息流。它随执行体出生、随执行体销毁。
 - **一个权限引擎**：判定这次工具调用该不该跑。
 - **运行状态**：现在空闲、在跑还是等审批（模型想动某些东西时先停下来问用户）；正在等审批的那次调用；这一轮的取消令牌；排队的输入。这些是它跨轮记住的东西。
 
@@ -79,10 +79,10 @@ flowchart TB
 
 - 锁 runtime 读 agent 配置（模型名、温度、工具白名单、工作目录）——每一步重读，这就是中途 /model 切模型下一步生效的机制
 - 从模型注册表解析路由：模型名 → provider 端点。空模型名回退默认模型
-- 设置上下文窗口：模型的 ctx 声明（wem.json 里模型条目的 ctx 字段）覆盖全局默认 200k，调 ContextManager::set_window_for_model
-- ContextManager.assemble 组装上下文：预算预判（估算超阈值先压缩再组装）、system prompt（模板加环境快照）、历史消息视图、工具定义
+- 设置上下文预算：模型的 ctx 声明（wem.json 里模型条目的 ctx 字段）覆盖全局默认 200k，调 ContextManager::set_context_budget_for_model
+- ContextManager.assemble 组装上下文：先解析环境和工具，生成完整 `ModelContext`；完整估算超过 hard 线时压缩消息并重新组装
 
-产出一个 StepInput：模型、端点、system、消息列表、工具定义。这个结构在每步组装时定格——同一步里组装计量和实际请求对着同一个端点，热重载落在中途时不会错位。
+产出一个 StepInput：模型、端点和冻结的 `ModelContext`。`ModelContext.entries` 按实际输入顺序保存 Environment 与 Message 两类条目；Provider 在请求边界再把它们投影成 system、messages 和 tools。这个结构在每步组装时定格，同一步里组装计量和实际请求使用同一份输入。
 
 **第 3 步：generate_model_output。** 调 provider 的 stream_generation()，收三种生成事件：文本增量（立即广播 TextDelta，UI 实时渲染）、思考链（Thinking 事件）、工具调用（跨多个 delta 拼参数 JSON，结束后广播 ToolCallBegin）。网络失败走重试（指数退避，重试策略在 retry.rs），带 usage 校准上下文计量。
 
@@ -99,7 +99,7 @@ flowchart TB
 **Session** —— 会话本身：维护历史消息流。一个会话有且只有一个主 agent，其余是干活的子 agent 和后台 bash。
 
 - **AgentRuntime** —— 主 agent，执行实体：身份、配置、权限、上下文、运行状态都挂在它身上。
-  - **ContextManager** —— 内存上下文的拥有者。每个 step 组装前，把消息、系统提示、环境注入合成本次要发给模型的上下文；超预算时压缩，每一步用 provider 返回的真实用量校准计量。
+  - **ContextManager** —— 内存上下文的拥有者。每个 Step 组装前，把 System、ToolSet、Runtime、Hook 和对话消息整理成有序 `ModelContext`；超预算时只压缩 Message 条目，再用 Provider 返回的真实用量校准计量。
   - **AgentRunState** —— 当前 Run 的执行状态，取值 Idle / Running / WaitingApproval / Settled / Cancelled / Error。主 agent 用它做新输入的准入门（Running / WaitingApproval 期间不接受新消息）。成员的生命周期由 `AgentEntry.status` 的 `AgentMembershipState` 表示：Active / Idle / Hibernated / Released。
   - **待投递队列** —— 见「消息入口与排队」一节；名下子 agent 与后台任务的登记在会话的成员表和任务表里。
   - **AgentLoop** —— 一个 loop 的执行体。起 loop 时新建，跑到模型不再要工具为止，跑完即弃，不跨 loop 复用。
@@ -172,7 +172,7 @@ struct AgentRuntime {
 
 ## 上下文管理器：ContextManager
 
-内存上下文的拥有者：每个 step 组装前，它把消息、系统提示、环境注入合成本次的上下文；超预算时压缩，每一步用 provider 真实用量校准计量。组装、压缩、计量三件事数据耦合，由它独办。
+内存上下文的拥有者：每个 Step 组装前，它把环境项和消息按实际输入顺序整理成 `ModelContext`。System、ToolSet 固定在消息前缀；Runtime 更新和 Hook 保持注入位置。超预算时压缩 Message 条目，再用 Provider 真实用量校准计量。
 
 ## loop 执行体：AgentLoop
 
@@ -180,13 +180,13 @@ struct AgentRuntime {
 
 ## Turn 配置与单步输入：TurnModel / StepInput / ModelOutput
 
-`TurnModel` 在用户的一轮请求开始时创建，冻结本 Turn 的模型、Provider、上下文窗口和 AgentConfig。Turn 内的所有 Step 共用它；运行中修改配置只影响下一个 Turn。
+`TurnModel` 在用户的一轮请求开始时创建，冻结本 Turn 的模型、Provider、上下文预算和 AgentConfig。Turn 内的所有 Step 共用它；运行中修改配置只影响下一个 Turn。
 
 ```rust
 struct TurnModel {
     model: String,
     provider: Option<Arc<dyn Provider>>,
-    context_window: Option<u32>,
+    context_budget: Option<u32>,
     agent_config: AgentConfig,
 }
 
@@ -194,7 +194,7 @@ struct StepInput {
     model: String,
     provider: Option<Arc<dyn Provider>>,
     // 给模型什么（ContextManager 组装产物整体收进来）
-    context: AssembledContext,                  // 含 system / messages / tool_defs
+    context: ModelContext,                      // 有序 Environment / Message 条目
 }
 ```
 
@@ -312,7 +312,7 @@ flowchart TB
 
 **同序回正。** Anthropic 协议要求 tool_result 与 tool_use 同序。并发返回的是完成序，reorder_tool_results 按原始调用序排回来。这不是理论风险——deepseek 的 anthropic 端点实测严格校验顺序，乱序直接 400。
 
-**落库。** persist_tool_results 把整批结果合并成一条 user 消息（与 assistant 的 ToolUse 一一对应相邻——Anthropic 要求全部 tool_result 在紧跟的下一条 user 消息里，不能拆多条），经 persist 回调写进历史消息流，同时每个结果发 ToolCallEnd 事件。结果的大小有三道限制，都为了不把上下文窗口撑爆：
+**落库。** persist_tool_results 把整批结果合并成一条 user 消息（与 assistant 的 ToolUse 一一对应相邻——Anthropic 要求全部 tool_result 在紧跟的下一条 user 消息里，不能拆多条），经 persist 回调写进历史消息流，同时每个结果发 ToolCallEnd 事件。结果的大小有三道限制，都为了不把上下文预算撑爆：
 
 | 限制 | 阈值 | 超了怎么办 |
 |---|---|---|

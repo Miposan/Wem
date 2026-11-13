@@ -60,7 +60,7 @@ WS 通知  →  store 的 action 改状态  →  组件订阅 store 渲染
 ### components/：只负责画
 
 - **agent/**：对话部分。`ChatView` 是共享渲染层，`AssistantPanel` 和 `ProjectChatPanel` 是两个容器——同一套渲染，接在两个不同的入口上。里面还包括消息流、工具卡折叠、审批卡、命令补全。
-- **settings/**：模型配置表单——provider 增删改、从服务商拉取模型、上下文窗口声明。
+- **settings/**：模型配置表单——provider 增删改、从服务商拉取模型、上下文预算声明。
 - **editor/**：知识库的块编辑器，block 模型在 UI 这一侧的实现。
 - **layout/**：面板系统。
 

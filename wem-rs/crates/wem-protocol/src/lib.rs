@@ -28,7 +28,10 @@ pub mod stats;
 
 pub use audio::{AudioConfig, AudioProvider, AudioWire, TranscribeParams, TranscribeResponse};
 pub use config::{AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig};
-pub use context::{ContextInspection, ContextMessageStats, ContextPolicy};
+pub use context::{
+    ContextEntry, ContextEntryStats, ContextPolicy, ContextRuntime, ContextSnapshot,
+    ContextTokenUsage, ContextToolDefinition, ContextToolSet, ContextType,
+};
 pub use event::{AgentEvent, AgentMembershipState, AgentRunState, Phase};
 pub use hooks::{HookConfig, HookEvent};
 pub use injection::{ContextFragment, SimpleFragment};

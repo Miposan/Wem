@@ -1,7 +1,7 @@
 //! ContextManager — 每个 Agent 的上下文门面
 //!
-//! 它持有 ContextWindow、用量状态和压缩状态，并在每个 Step 前产出
-//! AssembledContext。异步准备工作在 pipeline，纯投影在 composer，
+//! 它持有 MessageView、用量状态和压缩状态，并在每个 Step 前产出
+//! ModelContext。异步准备工作在 pipeline，纯组装在 composer，
 //! 摘要生成在 compact，估算和对账在 usage。
 
 use std::sync::Arc;
@@ -16,8 +16,9 @@ use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::tools::{AgentToolSet, AppRegistry, ToolRole};
 
 use super::compact::{self, CompactOutcome};
+use super::entry::ContextEntry;
+use super::message_view::MessageView;
 use super::usage::{UsageSnapshot, UsageState};
-use super::window::ContextWindow;
 use super::{EnvironmentSnapshot, pipeline};
 
 /// 组装请求：一个 Step 所需的全部输入（调用方 = AgentLoop）
@@ -37,17 +38,126 @@ pub struct AssembleRequest {
     pub persist: PersistFn,
 }
 
-/// 组装产物：本 Step 发给 Provider 的冻结输入。system、messages、tool_set
-/// 和本地估算在构造后不再变化；计量快照与压缩警告由 ContextManager 单独提供。
-/// Clone 供模型容灾切换时复用同一份输入。
+/// 只读预览下一次 Step 的组装输入。与 AssembleRequest 相同的前置输入，
+/// 但不执行压缩、不修改环境基线、不调用模型。
+pub struct PreviewRequest {
+    pub user_context: UserContext,
+    pub agent_config: AgentConfig,
+    pub tools: Arc<AppRegistry>,
+    pub tool_role: ToolRole,
+    pub context_budget: u32,
+}
+
+pub(crate) struct ContextPreview {
+    pub context: ModelContext,
+    pub usage: UsageSnapshot,
+}
+
+/// 一次模型调用的完整上下文。有序环境项、消息和本地估算在构造后不再变化；
+/// 计量快照与压缩警告由 ContextManager 单独提供。
 #[derive(Clone)]
-pub struct AssembledContext {
-    pub system: String,
-    pub messages: Vec<wem_protocol::message::ProviderMessage>,
-    /// 本 Step 冻结的工具集：声明和执行共用同一份。
-    pub tool_set: AgentToolSet,
+pub struct ModelContext {
+    pub entries: Vec<ContextEntry>,
     /// 本 Step 冻结时的本地估算；provider 返回真实用量后再校准。
     pub estimated_tokens: u32,
+}
+
+impl ModelContext {
+    /// 校验 Provider 投影所依赖的结构：固定环境前缀必须位于所有可见消息之前。
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let mut system_count = 0;
+        let mut tool_set_count = 0;
+        let mut initial_runtime_count = 0;
+        let mut visible_seen = false;
+
+        for (index, entry) in self.entries.iter().enumerate() {
+            match entry {
+                ContextEntry::System(_) => {
+                    if index != 0 {
+                        return Err("System 条目只能位于 ModelContext 首位".into());
+                    }
+                    system_count += 1;
+                }
+                ContextEntry::ToolSet(_) => {
+                    if visible_seen || index != 1 || system_count != 1 {
+                        return Err("ToolSet 条目只能紧跟 System，位于消息前缀".into());
+                    }
+                    tool_set_count += 1;
+                }
+                ContextEntry::Runtime { initial: true, .. } => {
+                    if visible_seen || tool_set_count != 1 {
+                        return Err("首次 Runtime 条目只能位于固定环境前缀".into());
+                    }
+                    initial_runtime_count += 1;
+                }
+                ContextEntry::Runtime { initial: false, .. }
+                | ContextEntry::Hook(_)
+                | ContextEntry::Message(_) => visible_seen = true,
+            }
+        }
+
+        if system_count != 1 {
+            return Err(format!(
+                "ModelContext 必须包含且只包含一个 System 条目，实际 {system_count} 个"
+            ));
+        }
+        if tool_set_count != 1 {
+            return Err(format!(
+                "ModelContext 必须包含且只包含一个 ToolSet 条目，实际 {tool_set_count} 个"
+            ));
+        }
+        if initial_runtime_count > 1 {
+            return Err("ModelContext 不能包含多个首次 Runtime 条目".into());
+        }
+        Ok(())
+    }
+
+    pub fn tool_set(&self) -> Option<&AgentToolSet> {
+        self.entries.iter().find_map(|entry| match entry {
+            ContextEntry::ToolSet(tool_set) => Some(tool_set),
+            _ => None,
+        })
+    }
+
+    /// Provider 的 system 字段：System 条目与首次 Runtime 基线拼接。
+    pub fn system_prompt(&self) -> String {
+        let mut system = String::new();
+        for entry in &self.entries {
+            match entry {
+                ContextEntry::System(content) => system.push_str(content),
+                ContextEntry::Runtime {
+                    initial: true,
+                    content,
+                } => {
+                    if !system.is_empty() && !content.is_empty() {
+                        system.push_str("\n\n");
+                    }
+                    system.push_str(content);
+                }
+                _ => {}
+            }
+        }
+        system
+    }
+
+    /// 按列表顺序把消息、Hook 和后续 Runtime 更新投影为 ProviderMessage。
+    pub fn provider_messages(&self) -> Vec<wem_protocol::message::ProviderMessage> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ContextEntry::Message(message) | ContextEntry::Hook(message) => {
+                    Some(super::composer::project(message))
+                }
+                ContextEntry::Runtime {
+                    initial: false,
+                    content,
+                } => Some(wem_protocol::message::ProviderMessage::user(content)),
+                ContextEntry::System(_)
+                | ContextEntry::ToolSet(_)
+                | ContextEntry::Runtime { initial: true, .. } => None,
+            })
+            .collect()
+    }
 }
 
 /// 后台压缩的状态（后台预备 + Step 边界替换；全部内存态，不持久化——
@@ -64,7 +174,7 @@ pub(crate) struct CompactState {
     /// tool_use↔tool_result 配对完整边界，step 开始处天然安全
     pending: Option<PendingCompact>,
     /// 连续压不动计数：应用压缩后用量仍超 soft 线则 +1，低于则清零；
-    /// 达到 compact_max_retries 后不再自动触发（警告已发，需换大窗口模型）
+    /// 达到 compact_max_retries 后不再自动触发（警告已发，需换更大预算模型）
     no_progress: usize,
     /// 压不动警告待发（达上限时置位，loop 组装后取走广播一次）
     stalled: bool,
@@ -77,18 +187,18 @@ struct PendingCompact {
     outcome: CompactOutcome,
 }
 
-/// 上下文管理器，由 AgentRuntime 持有。ContextWindow 是消息历史重放出的
-/// 当前工作视图；环境更新等只影响本次请求的内容在组装时现场合成。
+/// 上下文管理器，由 AgentRuntime 持有。MessageView 是历史重放出的有效消息；
+/// 环境更新、system 和工具声明在组装 ModelContext 时现场合成。
 pub struct ContextManager {
     /// 全局默认策略。会话移除 override 后必须回到这份基线。
     default_policy: ContextPolicy,
     /// 当前生效策略（会话 override 或全局默认）。
     policy: ContextPolicy,
-    max_context_tokens: u32,
+    context_budget: u32,
     usage_state: UsageState,
     compact_state: CompactState,
     /// 内存工作视图：由事件流恢复，后续接收追加与压缩折叠。
-    window: ContextWindow,
+    message_view: MessageView,
     /// 上一轮环境快照（变化检测 → <environment-update> 注入）
     last_environment: Option<EnvironmentSnapshot>,
     /// 用户上下文（打开的文档 / IDE 集成；环境层的来源。归这里不归
@@ -112,20 +222,19 @@ pub(crate) enum EnvironmentDelta {
 }
 
 impl ContextManager {
-    /// 窗口上限初始为全局默认；loop_runner 每轮组装前按当前模型声明
-    /// 重设（set_window_for_model）——窗口是模型属性，不是会话属性
+    /// 预算初始为全局默认；AgentRuntime 按当前模型声明重设。
     pub fn new(policy: ContextPolicy) -> Self {
         Self::with_max(policy, wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS)
     }
 
-    pub fn with_max(policy: ContextPolicy, max_context_tokens: u32) -> Self {
+    pub fn with_max(policy: ContextPolicy, context_budget: u32) -> Self {
         Self {
             default_policy: policy.clone(),
             policy,
-            max_context_tokens,
+            context_budget,
             usage_state: UsageState::default(),
             compact_state: CompactState::default(),
-            window: ContextWindow::new(),
+            message_view: MessageView::new(),
             last_environment: None,
             user_context: wem_protocol::session::UserContext::default(),
             project_doc: None,
@@ -142,6 +251,10 @@ impl ContextManager {
         self.project_doc.as_deref().unwrap_or("")
     }
 
+    pub(crate) fn cached_project_doc(&self) -> Option<&str> {
+        self.project_doc.as_deref()
+    }
+
     /// 用户上下文（loop 组装读；环境层来源）
     pub(crate) fn user_context(&self) -> &wem_protocol::session::UserContext {
         &self.user_context
@@ -152,42 +265,45 @@ impl ContextManager {
         self.user_context = ctx;
     }
 
-    // ─── ContextWindow 的维护（产生点一个动作两步：persist 账本 + 这里 append）──
+    // ─── MessageView 的维护（持久账本 + 内存派生视图）───────────────
 
     /// 追加一条消息（用户输入 / 工具结果 / 助手回复）。
     /// 写日志由调用方经 persist 完成（账本唯一写路径），本方法只动内存上下文
     pub(crate) fn append_message(&mut self, message: Message) {
-        self.window.append(message);
+        self.message_view.append(message);
     }
 
     /// 恢复时整表替换（effective_messages 的重放产物喂进来）
-    pub(crate) fn set_window(&mut self, window: Vec<Message>) {
-        self.window.set(window);
+    pub(crate) fn set_messages(&mut self, messages: Vec<Message>) {
+        self.message_view.set(messages);
+        self.usage_state.reset_anchor();
+        self.usage_state
+            .reestimate_messages(self.message_view.as_slice());
     }
 
-    /// 工作窗口（pipeline 组装读；消息全程带来源）
-    pub(crate) fn window(&self) -> &[Message] {
-        self.window.as_slice()
+    /// 有效消息列表（pipeline 组装读；消息全程带来源）
+    pub(crate) fn messages(&self) -> &[Message] {
+        self.message_view.as_slice()
     }
 
-    /// 窗口里的消息（对外只读接口：session.get RPC 等 UI 侧回看历史用）
-    pub fn window_messages(&self) -> Vec<Message> {
-        self.window.to_vec()
+    /// 有效消息列表的克隆（对外只读观测使用）
+    pub fn message_view(&self) -> Vec<Message> {
+        self.message_view.to_vec()
     }
 
-    /// 当前窗口的分类统计，不克隆消息正文。
-    pub fn window_index(&self) -> MessageIndex {
-        MessageIndex::from_messages(self.window.as_slice())
+    /// 当前消息列表的分类统计，不克隆正文。
+    pub fn message_index(&self) -> MessageIndex {
+        MessageIndex::from_messages(self.message_view.as_slice())
     }
 
-    /// 应用压缩折叠：窗口变为摘要 + 保留尾部 + 快照之后新增的条目。
+    /// 应用压缩折叠：消息列表变为摘要 + 保留尾部 + 快照之后新增的条目。
     /// retained_tail 是纯 Message（压缩产物）——尾部来源在快照中对应条目上，
     /// 折叠时从原上下文找回，避免压缩管线重复搬运来源信息。
     /// 过期守卫：base_len 超过当前长度说明快照之后发生过其他折叠（如 hard 线
     /// 同步兜底先落地），本结果基于的快照已不存在——应用会错切区间、丢消息，
     /// 丢弃返回 false（调用方记日志，不记应用效果）
-    pub(crate) fn apply_compact_to_window(&mut self, outcome: &CompactOutcome) -> bool {
-        if self.window.apply_compact(outcome) {
+    pub(crate) fn apply_compact_to_messages(&mut self, outcome: &CompactOutcome) -> bool {
+        if self.message_view.apply_compact(outcome) {
             self.usage_state.reset_anchor();
             true
         } else {
@@ -197,8 +313,12 @@ impl ContextManager {
 
     /// Step 前组装：应用就绪压缩、做预算兜底、准备环境与工具，再交给
     /// Composer 投影。永远不带超限上下文去调 Provider。
-    pub async fn assemble(&mut self, req: AssembleRequest) -> Result<AssembledContext, String> {
+    pub async fn assemble(&mut self, req: AssembleRequest) -> Result<ModelContext, String> {
         pipeline::assemble(self, req).await
+    }
+
+    pub(crate) async fn preview(&self, req: PreviewRequest) -> Result<ContextPreview, String> {
+        pipeline::preview(self, req).await
     }
 
     /// 计量校准：provider 返回真实 usage 时对账（估算漂移纠正）
@@ -209,12 +329,12 @@ impl ContextManager {
     /// 快照：TUI ctx% 与 AgentEvent::Usage 的单一来源（含后台压缩状态）
     pub fn snapshot(&self) -> UsageSnapshot {
         self.usage_state
-            .snapshot(self.max_context_tokens, self.compact_status())
+            .snapshot(self.context_budget, self.compact_status())
     }
 
     /// 记账填满（超窗兜底：provider 报告超长后由 loop 调用，见 usage.rs 的同名方法）
     pub(crate) fn usage_fill_to_max(&mut self) {
-        self.usage_state.fill_to_max(self.max_context_tokens);
+        self.usage_state.fill_to_max(self.context_budget);
     }
 
     // ─── 后台压缩（后台预备 + Step 边界替换）────────────────────
@@ -224,9 +344,9 @@ impl ContextManager {
     pub(crate) fn should_schedule_compact(&self) -> bool {
         let used = self
             .usage_state
-            .snapshot(self.max_context_tokens, CompactStatus::Idle)
+            .snapshot(self.context_budget, CompactStatus::Idle)
             .used;
-        let soft = (self.max_context_tokens as f32 * self.policy.compact_soft_threshold) as u32;
+        let soft = (self.context_budget as f32 * self.policy.compact_soft_threshold) as u32;
         used >= soft
             && self.compact_state.in_flight.is_none()
             && self.compact_state.pending.is_none()
@@ -284,9 +404,9 @@ impl ContextManager {
     pub(crate) fn record_compact_effect(&mut self) {
         let used = self
             .usage_state
-            .snapshot(self.max_context_tokens, CompactStatus::Idle)
+            .snapshot(self.context_budget, CompactStatus::Idle)
             .used;
-        let soft = (self.max_context_tokens as f32 * self.policy.compact_soft_threshold) as u32;
+        let soft = (self.context_budget as f32 * self.policy.compact_soft_threshold) as u32;
         if used >= soft {
             self.compact_state.no_progress += 1;
             if self.compact_state.no_progress >= self.policy.compact_max_retries {
@@ -306,16 +426,16 @@ impl ContextManager {
         &self.policy
     }
 
-    pub fn max_context_tokens(&self) -> u32 {
-        self.max_context_tokens
+    pub fn context_budget(&self) -> u32 {
+        self.context_budget
     }
 
-    /// 按当前模型设置窗口上限。解析规则（模型声明 > 全局默认）归上下文域——
-    /// loop 只传 registry 查到的模型声明值，切模型后每轮重设、窗口跟着走
-    pub fn set_window_for_model(&mut self, model_declared: Option<u32>) {
+    /// 按当前模型设置上下文预算。解析规则（模型声明 > 全局默认）归上下文域——
+    /// loop 只传 registry 查到的模型声明值，切模型后每轮重设预算
+    pub fn set_context_budget_for_model(&mut self, model_declared: Option<u32>) {
         let next = model_declared.unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS);
-        if next != self.max_context_tokens {
-            self.max_context_tokens = next;
+        if next != self.context_budget {
+            self.context_budget = next;
             self.invalidate_compact();
         }
     }
@@ -358,7 +478,7 @@ impl ContextManager {
     /// 预算、项目说明书），清空的是对话，不是会话。环境基线也留着，省得清空后
     /// 第一次组装又把环境快照拼进 system 尾部
     pub(crate) fn clear_conversation(&mut self) {
-        self.window.clear();
+        self.message_view.clear();
         self.usage_state = UsageState::default();
         let next_generation = self.compact_state.generation + 1;
         self.compact_state = CompactState {
@@ -395,8 +515,37 @@ impl ContextManager {
     }
 
     /// 计量全量重估（pipeline 组装末尾调用；按来源分账）
-    pub(crate) fn usage_state_reestimate(&mut self, messages: &[Message], system: &str) -> u32 {
-        self.usage_state.reestimate(messages, system)
+    pub(crate) fn usage_state_reestimate(&mut self, entries: &[ContextEntry]) -> u32 {
+        self.usage_state.reestimate_entries(entries)
+    }
+
+    pub(crate) fn preview_usage(
+        &self,
+        entries: &[ContextEntry],
+        context_budget: u32,
+    ) -> UsageSnapshot {
+        let mut state = self.usage_state.clone();
+        state.reset_anchor();
+        state.reestimate_entries(entries);
+        state.snapshot(context_budget, self.compact_status())
+    }
+
+    pub(crate) fn environment_delta_for_preview(
+        &self,
+        next: &EnvironmentSnapshot,
+    ) -> EnvironmentDelta {
+        match &self.last_environment {
+            None => EnvironmentDelta::First,
+            Some(prev) if prev != next => EnvironmentDelta::Changed(next.update_section()),
+            Some(_) => EnvironmentDelta::Unchanged,
+        }
+    }
+
+    pub(crate) fn policy_for(&self, agent_config: &AgentConfig) -> ContextPolicy {
+        agent_config
+            .context_policy
+            .clone()
+            .unwrap_or_else(|| self.default_policy.clone())
     }
 }
 
@@ -541,6 +690,40 @@ mod tests {
     }
 
     #[test]
+    fn model_context_keeps_fixed_headers_in_the_prefix_but_allows_runtime_updates() {
+        let tool_set = AgentToolSet::resolve(&AppRegistry::new(), ToolRole::Main, &[]);
+        let context = ModelContext {
+            entries: vec![
+                ContextEntry::System("system".into()),
+                ContextEntry::ToolSet(tool_set),
+                ContextEntry::Message(Message::user("hello")),
+                ContextEntry::Runtime {
+                    initial: false,
+                    content: "workspace changed".into(),
+                },
+                ContextEntry::Message(Message::user("next")),
+            ],
+            estimated_tokens: 0,
+        };
+
+        assert!(context.validate().is_ok());
+
+        let invalid = ModelContext {
+            entries: vec![
+                ContextEntry::System("system".into()),
+                ContextEntry::Message(Message::user("hello")),
+                ContextEntry::ToolSet(AgentToolSet::resolve(
+                    &AppRegistry::new(),
+                    ToolRole::Main,
+                    &[],
+                )),
+            ],
+            estimated_tokens: 0,
+        };
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
     fn no_progress_counter_and_stall() {
         let mut cm = cm_with(ContextPolicy::default());
         cm.calibrate(900, 10);
@@ -554,9 +737,40 @@ mod tests {
         assert!(!cm.should_schedule_compact());
         // 用量降回线下：清零；用量已低，也不该再调度
         cm.calibrate(100, 10);
-        cm.usage_state_reestimate(&[], "");
+        cm.usage_state_reestimate(&[]);
         cm.record_compact_effect();
         assert!(!cm.should_schedule_compact());
+    }
+
+    #[tokio::test]
+    async fn context_preview_does_not_mutate_runtime_state() {
+        let cm = cm_with(ContextPolicy::default());
+        let working_dir =
+            std::env::temp_dir().join(format!("wem_context_preview_{}", std::process::id()));
+        std::fs::create_dir_all(&working_dir).unwrap();
+        let used_before = cm.snapshot().used;
+
+        let preview = cm
+            .preview(crate::agent::context::PreviewRequest {
+                user_context: Default::default(),
+                agent_config: AgentConfig {
+                    model: "test".into(),
+                    working_dir: working_dir.clone(),
+                    ..Default::default()
+                },
+                tools: Arc::new(AppRegistry::new()),
+                tool_role: ToolRole::Main,
+                context_budget: 1_000,
+            })
+            .await
+            .unwrap();
+
+        assert!(!preview.context.system_prompt().is_empty());
+        assert!(preview.usage.tools_tokens > 0);
+        assert_eq!(cm.snapshot().used, used_before);
+        assert!(cm.last_environment.is_none(), "预览不能提交环境基线");
+        assert!(cm.project_doc.is_none(), "预览不能提交项目说明书缓存");
+        std::fs::remove_dir_all(working_dir).ok();
     }
 
     #[test]
@@ -571,26 +785,23 @@ mod tests {
         let mut after2 = wem_protocol::message::Message::user("after-2");
         after2.kind = MessageKind::ToolResult;
         cm.append_message(after2);
-        let tail = vec![
-            cm.window_messages()[4].clone(),
-            cm.window_messages()[5].clone(),
-        ];
+        let tail = vec![cm.message_view()[4].clone(), cm.message_view()[5].clone()];
         let outcome = CompactOutcome {
             summary: wem_protocol::message::Message::user("summary"),
             retained_tail: tail,
             base_len: 6,
         };
-        assert!(cm.apply_compact_to_window(&outcome));
+        assert!(cm.apply_compact_to_messages(&outcome));
         let texts: Vec<String> = cm
-            .window()
+            .messages()
             .iter()
             .filter_map(|m| m.text_content().map(str::to_string))
             .collect();
         assert_eq!(texts, vec!["summary", "m4", "m5", "after-1", "after-2"]);
         // 摘要来源 Compact；尾条来源原样找回；差量条目保原来源
-        assert_eq!(cm.window()[0].kind, MessageKind::Compact);
-        assert_eq!(cm.window()[2].kind, MessageKind::User);
-        assert_eq!(cm.window()[4].kind, MessageKind::ToolResult);
+        assert_eq!(cm.messages()[0].kind, MessageKind::Compact);
+        assert_eq!(cm.messages()[2].kind, MessageKind::User);
+        assert_eq!(cm.messages()[4].kind, MessageKind::ToolResult);
 
         // 过期守卫：base_len 超过当前长度（期间发生过其他折叠）→ 拒绝应用
         let stale = CompactOutcome {
@@ -598,7 +809,7 @@ mod tests {
             retained_tail: vec![],
             base_len: 999,
         };
-        assert!(!cm.apply_compact_to_window(&stale));
-        assert_eq!(cm.window().len(), 5, "过期结果不得改动窗口");
+        assert!(!cm.apply_compact_to_messages(&stale));
+        assert_eq!(cm.messages().len(), 5, "过期结果不得改动消息列表");
     }
 }

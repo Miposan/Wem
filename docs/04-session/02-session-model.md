@@ -145,7 +145,7 @@ flowchart LR
     child_history -.->|"汇报结果"| runtime
 ```
 
-Loop 在每一步组装系统提示、当前 Agent 的有效历史、环境信息和工具声明，然后请求模型。模型要求调用工具时，运行时执行工具并把结果写回对话；模型不再要求工具且本轮续跑队列为空时，Run 落定，Agent 回到空闲。
+Loop 在每一步把 System、ToolSet、Runtime、Hook 和当前 Agent 的有效消息整理成有序 `ModelContext`，再投影给模型。模型要求调用工具时，运行时执行工具并把结果写回对话；模型不再要求工具且本轮续跑队列为空时，Run 落定，Agent 回到空闲。
 
 执行过程中产生两类输出。对话消息、工具结果和影响有效历史的边界写入 AgentMessageLog；文字增量、思考片段、工具进度和阶段变化作为 AgentEvent 推送给客户端。完整事实用于恢复，实时事件用于显示正在发生的过程。
 
@@ -169,7 +169,7 @@ Loop 在每一步组装系统提示、当前 Agent 的有效历史、环境信�
 | 后台命令与进程     | `background_tasks` 与 `TaskRegistry` |
 | 附件、快照和大输出 | Session 数据目录                         |
 
-`ContextWindow` 是当前 Agent 从消息历史和投影边界派生出的模型输入。`SessionView` 汇总对话内容、当前配置、成员、排队输入和等待确认状态。`SessionRoster` 只展开当前主 Agent、子 Agent 和仍在运行的后台任务；已经结束的任务记录仍可查询，但不会继续显示为活动任务。
+`MessageView` 是当前 Agent 从消息历史和投影边界派生出的有效消息列表。下一次模型调用时，`ModelContext` 把 System、ToolSet、Runtime、Hook 和 MessageView 按实际顺序组装成完整输入。`SessionView` 汇总对话内容、当前配置、成员、排队输入和等待确认状态。`SessionRoster` 只展开当前主 Agent、子 Agent 和仍在运行的后台任务；已经结束的任务记录仍可查询，但不会继续显示为活动任务。
 
 装载一个不在内存中的 Session 时，`SessionManager` 按以下顺序恢复：
 
@@ -193,7 +193,8 @@ flowchart LR
     end
 
     subgraph projections["投影与读模型"]
-        context["ContextWindow"]
+        context["MessageView<br/>有效消息"]
+        context --> model["ModelContext<br/>Environment + Message"]
         view["SessionView"]
         roster["SessionRoster"]
         content["消息中的附件路径"]

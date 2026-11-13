@@ -201,7 +201,7 @@ impl Session {
         let summary = {
             let cm = runtime.lock().await.context_manager.clone();
             let cm = cm.lock().await;
-            cm.window()
+            cm.messages()
                 .iter()
                 .rev()
                 .find(|m| m.kind == MessageKind::Assistant)

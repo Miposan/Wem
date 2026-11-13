@@ -6,7 +6,7 @@
  */
 export type ContextPolicy = {
 /**
- * hard 线：同步兜底压缩阈值（占窗口比例，assemble 预判——后台压缩
+ * hard 线：同步兜底压缩阈值（占预算比例，assemble 预判——后台压缩
  * 未就绪且真超限时就地压，罕见路径）
  */
 compact_threshold: number,

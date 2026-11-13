@@ -1,19 +1,18 @@
-//! ContextWindow — 当前 Agent 的内存工作视图。
+//! MessageView — 当前 Agent 从历史派生出的有效消息列表。
 //!
-//! 历史事实在 AgentMessageLog；这里只保存恢复/追加/折叠后的有效消息。窗口
-//! 是 ContextManager 的治理对象，不直接暴露可变 Vec，避免调用方绕过折叠
-//! 和恢复规则。
+//! 历史事实在 AgentMessageLog；这里只保存恢复、追加和折叠后的有效消息。
+//! 它不包含 system prompt 或工具声明，那些内容在 ModelContext 组装时加入。
 
 use wem_protocol::message::{Message, MessageKind};
 
 use super::compact::CompactOutcome;
 
 #[derive(Default)]
-pub(crate) struct ContextWindow {
+pub(crate) struct MessageView {
     messages: Vec<Message>,
 }
 
-impl ContextWindow {
+impl MessageView {
     pub(crate) fn new() -> Self {
         Self::default()
     }
@@ -40,8 +39,8 @@ impl ContextWindow {
 
     /// 应用压缩折叠：摘要 + 保留尾部 + 快照之后新增的条目。
     ///
-    /// `retained_tail` 是压缩产物；消息来源从原窗口对应位置找回。若快照
-    /// 基线已经大于当前窗口，说明期间发生过别的折叠，本结果过期并直接拒绝。
+    /// `retained_tail` 是压缩产物；消息来源从原消息视图对应位置找回。
+    /// 若快照基线已经大于当前长度，说明期间发生过别的折叠，本结果过期并拒绝。
     pub(crate) fn apply_compact(&mut self, outcome: &CompactOutcome) -> bool {
         if outcome.base_len > self.messages.len() {
             return false;
