@@ -3,7 +3,7 @@
 //! 本文件是 SessionManager 概念的全部，按分栏组织：
 //! - 会话表与生命周期：create / load（惰性装载）/ get / destroy / list
 //! - 装配：构造 SessionDeps 与 Session 私有执行资源
-//! - 全局操作：reload_config / list_models / stats / agent_log（纯 DB 查询）
+//! - 全局操作：reload_config / list_models / stats
 //! - 对外服务窗口：RPC / 直连的会话级入口（load + get + 转发的一行壳）
 //!
 //! 会话自己的事 Session 答（session.rs）；监听循环在 watchers.rs（独立函数）、
@@ -19,9 +19,7 @@ use tokio::sync::{Mutex, broadcast};
 
 use wem_protocol::config::Config;
 use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::{
-    AgentConfig, SessionRoster, SessionSummary, UserContext, main_agent_key,
-};
+use wem_protocol::session::{AgentConfig, SessionSummary, UserContext, main_agent_key};
 
 use super::catalog::SessionCatalog;
 use super::control::SessionControl;
@@ -250,6 +248,7 @@ impl SessionManager {
             execution,
             deps: self.deps.clone(),
         }));
+        session.install_task_source();
         session.start_task_notifications();
         session.watch_app_changes();
         self.catalog.insert(id, session);
@@ -388,24 +387,14 @@ impl SessionManager {
                 if agents_map.contains_key(&row.id) {
                     continue;
                 }
-                // 登记表是内存态（重启即失）：恢复成员表时一并补登记
-                //（Idle 在册）——否则重启后 task_list / task_output 看不到
-                // 这些还活着的休眠子 agent，模型面与界面两个真相源裂开
-                {
-                    let registry = session.execution.tasks.clone();
-                    registry.clone().spawn_with_id(
-                        &row.id,
-                        session.sub_task_spawn(&row.id, &row.summary, &row.name),
-                    );
-                    registry.settle(&row.id, crate::agent::tasks::TaskStatus::Idle);
-                }
                 agents_map.insert(
                     row.id.clone(),
                     Arc::new(Mutex::new(crate::agent::sessions::session::AgentEntry {
                         runtime: None,
                         name: row.name,
                         summary: row.summary,
-                        status: wem_protocol::event::AgentMembershipState::Hibernated,
+                        event_tx: AgentEventStream::new(id, row.id.clone()),
+                        started_at: row.started_at,
                         last_active: std::time::Instant::now(),
                         run: None,
                         transition: None,
@@ -677,20 +666,6 @@ impl SessionManager {
         self.deps.stats.snapshot()
     }
 
-    /// 子 agent 的存档消息流（agent_log RPC 用）。纯 DB 查询，不依赖会话内存
-    pub fn agent_log(
-        &self,
-        agent_id: &str,
-        n: usize,
-    ) -> Result<Vec<wem_protocol::message::Message>, String> {
-        Ok(self
-            .deps
-            .agent_message_log(agent_id)
-            .tail(n)?
-            .into_iter()
-            .filter(|message| message.kind.is_context_visible())
-            .collect())
-    }
     // ─── 对外服务窗口（RPC / 直连的会话级入口，一行转发壳）──
 
     pub async fn start_chat_stream(
@@ -774,7 +749,7 @@ impl SessionManager {
 
     /// 发给指定子 agent（session.send_to_sub_agent RPC）。TUI 观察某个子 agent 时
     /// 输入的目标——与模型的 send_to_sub_agent 工具同一条落地路径（Session::
-    /// send_to_sub_agent），透明分流：Running 追加指令 / Idle 派活 / Hibernated 唤醒。
+    /// send_to_sub_agent），透明分流：运行中追加指令 / 空闲派活 / 休眠唤醒。
     /// agent_id 可传 id 或名字
     pub async fn send_to_sub_agent(
         &self,
@@ -866,8 +841,11 @@ impl SessionManager {
         session.update_user_context(ctx).await
     }
 
-    /// 会话读模型（session.view RPC 用）。
-    pub async fn session_view(&self, id: &str) -> Option<wem_protocol::session::SessionSnapshot> {
+    /// 构造 Session 订阅所需的完整初始快照。
+    pub async fn session_snapshot(
+        &self,
+        id: &str,
+    ) -> Option<wem_protocol::session::SessionSnapshot> {
         self.load_session(id).await;
         let session = self.get_session(id)?;
         Some(session.snapshot().await)
@@ -975,12 +953,6 @@ impl SessionManager {
             .ok_or_else(|| "会话不存在".to_string())?;
         session.set_thinking(thinking).await?;
         Ok(())
-    }
-
-    /// 会话编队枚举（全景视图数据源）。不装载会话（快照语义：不在内存 =
-    /// 无主 agent 运行态）
-    pub async fn session_roster(&self, id: &str) -> Option<SessionRoster> {
-        Some(self.get_session(id)?.roster().await)
     }
 
     /// 清空对话（session.clear RPC）：落清空边界 + 清内存上下文，二者一次做完
@@ -1330,16 +1302,42 @@ mod tests {
                 ..Default::default()
             })
             .expect("create session");
-        let snap = mgr.session_view(&id).await.expect("会话应可快照");
-        assert_eq!(snap.config.model, "m-a");
+        let snap = mgr.session_snapshot(&id).await.expect("会话应可快照");
+        assert_eq!(snap.main_agent.config.model, "m-a");
         // 运行期改配置（等价 set_model 的效果）→ 快照跟着变
         mgr.get_runtime(&id).unwrap().lock().await.config.model = "m-b".into();
-        let snap = mgr.session_view(&id).await.unwrap();
-        assert_eq!(snap.config.model, "m-b");
+        let snap = mgr.session_snapshot(&id).await.unwrap();
+        assert_eq!(snap.main_agent.config.model, "m-b");
     }
 
     #[tokio::test]
-    async fn session_view_carries_roster_and_queue() {
+    async fn agent_snapshot_lifecycle_is_derived_from_runtime() {
+        let mgr = SessionManager::new();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        mgr.get_runtime(&id)
+            .unwrap()
+            .lock()
+            .await
+            .set_state(wem_protocol::event::AgentRunState::Running);
+
+        let snapshot = mgr
+            .agent_snapshot(&id, "main", None, 10)
+            .await
+            .expect("main snapshot");
+        assert_eq!(
+            snapshot.lifecycle,
+            wem_protocol::event::AgentMembershipState::Active
+        );
+        assert_eq!(
+            snapshot.run_state,
+            wem_protocol::event::AgentRunState::Running
+        );
+    }
+
+    #[tokio::test]
+    async fn session_snapshot_carries_roster_and_queue() {
         let mgr = SessionManager::new();
         let id = mgr
             .create_session(AgentConfig::default())
@@ -1351,7 +1349,7 @@ mod tests {
             wem_protocol::message::Message::user("queued"),
         );
 
-        let view = mgr.session_view(&id).await.expect("会话应有读模型");
+        let view = mgr.session_snapshot(&id).await.expect("会话应有读模型");
         assert_eq!(view.session_id, id);
         assert_eq!(view.roster.main_agent.id, "main");
         assert_eq!(view.queued_inputs.len(), 1);
@@ -1518,7 +1516,7 @@ mod tests {
 
         assert!(mgr.unload_session(&id).await);
         assert!(mgr.load_session(&id).await);
-        assert!(mgr.session_view(&id).await.is_some());
+        assert!(mgr.session_snapshot(&id).await.is_some());
     }
 
     #[tokio::test]

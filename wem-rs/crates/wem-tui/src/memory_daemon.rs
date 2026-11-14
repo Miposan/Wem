@@ -11,7 +11,6 @@ use tokio::sync::broadcast;
 use super::daemon_api::DaemonApi;
 use wem_core::agent::SessionManager;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
     AgentHistoryPage, AgentSnapshot, CreateSessionRequest, RewindPoint, SessionRoster,
@@ -181,7 +180,7 @@ impl DaemonApi for MemoryDaemon {
 
     async fn subscribe_session(&self, session_id: &str) -> Result<SessionSnapshot, String> {
         self.runtime
-            .session_view(session_id)
+            .session_snapshot(session_id)
             .await
             .ok_or_else(|| format!("session {session_id} 不存在"))
     }
@@ -279,17 +278,6 @@ impl DaemonApi for MemoryDaemon {
 
     async fn compact(&self, session_id: &str) -> Result<(), String> {
         self.runtime.force_compact(session_id).await
-    }
-
-    async fn session_roster(&self, session_id: &str) -> Result<SessionRoster, String> {
-        self.runtime
-            .session_roster(session_id)
-            .await
-            .ok_or_else(|| format!("session {session_id} 不存在"))
-    }
-
-    async fn agent_log(&self, agent_id: &str, limit: usize) -> Result<Vec<Message>, String> {
-        self.runtime.agent_log(agent_id, limit)
     }
 
     async fn cancel_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {

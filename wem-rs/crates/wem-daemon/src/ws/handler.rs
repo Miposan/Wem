@@ -242,7 +242,11 @@ async fn handle_text(
             .filter(|id| !id.is_empty());
         match session_id {
             Some(session_id) => {
-                let Some(snapshot) = state.daemon.session_manager.session_view(session_id).await
+                let Some(snapshot) = state
+                    .daemon
+                    .session_manager
+                    .session_snapshot(session_id)
+                    .await
                 else {
                     return reply(
                         sink,
@@ -270,16 +274,43 @@ async fn handle_text(
                     )
                     .await;
                 };
+                let Some(events) = state
+                    .daemon
+                    .session_manager
+                    .subscribe_agent_events(session_id, wem_protocol::session::MAIN_AGENT_ID)
+                    .await
+                else {
+                    return reply(
+                        sink,
+                        Response::error(
+                            req.id,
+                            wem_protocol::jsonrpc::NOT_FOUND,
+                            format!("session {session_id} 的主 Agent 不存在"),
+                        ),
+                    )
+                    .await;
+                };
                 let token = closed.child_token();
-                let key = format!("session:{session_id}");
-                subscriptions.replace(key, token.clone()).await;
+                subscriptions
+                    .replace(format!("session:{session_id}"), token.clone())
+                    .await;
+                subscriptions
+                    .replace(
+                        format!(
+                            "agent:{session_id}:{}",
+                            wem_protocol::session::MAIN_AGENT_ID
+                        ),
+                        token.clone(),
+                    )
+                    .await;
                 tokio::spawn(forward_session_metadata(
                     metadata,
                     state.daemon.session_manager.clone(),
                     session_id.to_string(),
                     sink.clone(),
-                    token,
+                    token.clone(),
                 ));
+                tokio::spawn(forward_agent_events(events, sink.clone(), token));
                 Response::success(
                     req.id,
                     serde_json::to_value(snapshot).unwrap_or(Value::Null),
@@ -300,7 +331,16 @@ async fn handle_text(
         match session_id {
             Some(session_id) => {
                 let cancelled = subscriptions.cancel(&format!("session:{session_id}")).await;
-                Response::success(req.id, json!({ "ok": true, "cancelled": cancelled }))
+                let agent_cancelled = subscriptions
+                    .cancel(&format!(
+                        "agent:{session_id}:{}",
+                        wem_protocol::session::MAIN_AGENT_ID
+                    ))
+                    .await;
+                Response::success(
+                    req.id,
+                    json!({ "ok": true, "cancelled": cancelled || agent_cancelled }),
+                )
             }
             None => Response::error(
                 req.id,

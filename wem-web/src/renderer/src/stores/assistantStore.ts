@@ -13,7 +13,6 @@ import { create } from 'zustand'
 import { wsClient } from '@/api/ws'
 import {
   createSession,
-  subscribeAgent,
   subscribeSession,
   listSessionSummaries,
   sendMessage,
@@ -107,7 +106,6 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
           entry.type === 'message' ? [entry.message] : [],
         ),
       )
-      await subscribeAgent(latest.id, 'main')
       resetEntrySeq()
       set({ ctx: { ...emptyContext(), sessionId: latest.id, entries: rebuildEntries(messages) } })
     } else {
@@ -118,7 +116,6 @@ export const useAssistantStore = create<AssistantStore>((set, get) => ({
         thinking: thinkingToRpc(thinking) ?? undefined,
       })
       await subscribeSession(sessionId)
-      await subscribeAgent(sessionId, 'main')
       resetEntrySeq()
       set({ ctx: { ...emptyContext(), sessionId } })
     }

@@ -60,9 +60,6 @@ pub async fn run(
     let _terminal_guard = TerminalGuard;
 
     let mut app = App::new(client, model, working_dir, true).await;
-    if !app.agent.session_id.is_empty() {
-        app.request_session_roster();
-    }
     let mut command_bus = CommandBus::spawn_with_epochs(
         app.agent.client.clone(),
         app.session_generation_handle(),

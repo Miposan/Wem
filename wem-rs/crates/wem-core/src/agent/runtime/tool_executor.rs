@@ -17,7 +17,7 @@ use super::stream::AgentEventStream;
 use wem_protocol::event::{AgentEvent, AgentRunState};
 use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason};
 
-use super::agent::{PendingApproval, PendingQuestion};
+use super::agent::{PendingApproval, PendingInteraction, PendingQuestion};
 use crate::agent::permission::ToolFacts;
 use crate::agent::tools::{
     AgentToolSet, ToolEntry, ToolEnv, ToolIdent, ToolResources, ToolResult, plain_summary,
@@ -469,14 +469,14 @@ impl AgentLoop {
         let (approval_tx, approval_rx) = tokio::sync::oneshot::channel::<ApprovalDecision>();
         {
             let mut rt = self.runtime.lock().await;
-            if rt.pending_approval.is_some() {
+            if rt.pending_interaction.is_some() {
                 return ToolCallOutcome {
                     id: tc.id.clone(),
                     result: ToolResult::error("Another tool approval is already pending"),
                     summary: format!("{} 审批冲突（已有挂起审批）", tc.name),
                 };
             }
-            rt.pending_approval = Some(PendingApproval {
+            rt.pending_interaction = Some(PendingInteraction::Approval(PendingApproval {
                 approval_id: approval_id.clone(),
                 tool_name: tc.name.clone(),
                 args: args_val.clone(),
@@ -484,8 +484,8 @@ impl AgentLoop {
                 reason: reason.clone(),
                 suggestions: suggestions.clone(),
                 tx: approval_tx,
-            });
-            rt.set_state(AgentRunState::WaitingApproval);
+            }));
+            rt.set_state(AgentRunState::WaitingForUser);
         }
 
         let _ = self.event_tx.send(AgentEvent::PermissionRequired {
@@ -508,8 +508,8 @@ impl AgentLoop {
 
         {
             let mut rt = self.runtime.lock().await;
-            rt.pending_approval = None;
-            if rt.state == AgentRunState::WaitingApproval {
+            rt.pending_interaction = None;
+            if rt.state == AgentRunState::WaitingForUser {
                 rt.set_state(AgentRunState::Running);
             }
         }
@@ -646,15 +646,15 @@ impl crate::agent::tools::AskSink for LoopAskSink {
         {
             let mut rt = self.runtime.lock().await;
             // 已有挂起交互（审批或另一提问）不排队：按未回答返回，模型可稍后重试
-            if rt.pending_question.is_some() || rt.pending_approval.is_some() {
+            if rt.pending_interaction.is_some() {
                 return None;
             }
-            rt.pending_question = Some(PendingQuestion {
+            rt.pending_interaction = Some(PendingInteraction::Question(PendingQuestion {
                 tx,
                 questions: questions.clone(),
                 auto_resolution_ms,
-            });
-            rt.set_state(AgentRunState::WaitingApproval);
+            }));
+            rt.set_state(AgentRunState::WaitingForUser);
         }
         // auto_resolution_ms 交给客户端：非阻塞问题到点由 UI 用「推荐项 / 最佳判断」
         // 自动解决（可被用户的任何输入打断）。引擎侧只做长兜底超时
@@ -670,8 +670,8 @@ impl crate::agent::tools::AskSink for LoopAskSink {
         };
         {
             let mut rt = self.runtime.lock().await;
-            rt.pending_question = None;
-            if rt.state == AgentRunState::WaitingApproval {
+            rt.pending_interaction = None;
+            if rt.state == AgentRunState::WaitingForUser {
                 rt.set_state(AgentRunState::Running);
             }
         }

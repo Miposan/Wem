@@ -300,21 +300,6 @@ pub(super) async fn handle(
             "version": wem_protocol::GIT_VERSION,
             "protocol_version": wem_protocol::jsonrpc::PROTOCOL_VERSION,
         })),
-        // 子 agent 存档消息流（二级视图数据源；只投影 Message 事件）
-        wem_protocol::rpc::methods::AGENT_LOG => {
-            #[derive(Deserialize)]
-            struct LogParams {
-                agent_id: String,
-                #[serde(default = "default_log_limit")]
-                limit: usize,
-            }
-            fn default_log_limit() -> usize {
-                200
-            }
-            let p: LogParams = decode(params)?;
-            let messages = hub.agent_log(&p.agent_id, p.limit).unwrap_or_default();
-            to_value(json!({ "messages": messages }))
-        }
         wem_protocol::rpc::methods::AGENT_HISTORY => {
             #[derive(Deserialize)]
             struct HistoryParams {
@@ -660,23 +645,6 @@ async fn handle_session(
                 .await
                 .map_err(|e| AppError::Internal(format!("{e}")))?;
             to_value(json!({ "ok": true }))
-        }
-        // 会话全景（主 agent + 子 agent + 后台 bash；/agents 数据源）
-        wem_protocol::rpc::methods::SESSION_ROSTER => {
-            let p: SessionIdParams = decode(params)?;
-            let roster = hub
-                .session_roster(&p.session_id)
-                .await
-                .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
-            to_value(json!({ "roster": roster }))
-        }
-        wem_protocol::rpc::methods::SESSION_VIEW => {
-            let p: SessionIdParams = decode(params)?;
-            let view = hub
-                .session_view(&p.session_id)
-                .await
-                .ok_or_else(|| AppError::NotFound(format!("session {}", p.session_id)))?;
-            to_value(view)
         }
         _ => Err(AppError::BadRequest(format!(
             "未知 method: session.{method}（METHOD_NOT_FOUND）"

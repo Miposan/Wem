@@ -2,7 +2,7 @@
 //!
 //! 模块组织：
 //! - agent — AgentRuntime（执行实体：主 agent 常驻会话、子 agent 任务级，同型）
-//!   + PendingApproval（审批等待）
+//!   + PendingInteraction（审批或提问等待）
 //! - resources — ExecutionResources（任务、进程、后台执行与文件追踪）
 //! - loop_runner — AgentLoop（一个实例跑一个 loop）+ StepInput / ModelOutput /
 //!   PendingToolCall（一次模型调用的进出边界）
@@ -19,7 +19,8 @@ pub mod tool_executor;
 
 pub use agent::{
     AgentRuntime, Delivered, Delivery, DeliveryTiming, DoneCallback, PendingApproval,
-    PendingMessage, RunCompletion, RunHandle, RuntimeDeps, WorkLease,
+    PendingInteraction, PendingMessage, PendingQuestion, RunCompletion, RunHandle, RuntimeDeps,
+    WorkLease,
 };
 pub use resources::ExecutionResources;
 pub use stream::AgentEventStream;

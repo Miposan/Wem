@@ -67,6 +67,7 @@ impl Tool for TaskList {
         };
         let tasks = registry(ctx)
             .list_active_for_agent(&ctx.ident.agent_id)
+            .await
             .into_iter()
             .filter(|task| {
                 a.app_id.as_deref().is_none_or(|app_id| {
@@ -169,7 +170,10 @@ impl Tool for TaskOutput {
             Ok(a) => a,
             Err(e) => return ToolResult::error(e),
         };
-        let Some(task) = registry(ctx).find_for_agent(&ctx.ident.agent_id, &a.task_id) else {
+        let Some(task) = registry(ctx)
+            .find_for_agent(&ctx.ident.agent_id, &a.task_id)
+            .await
+        else {
             return ToolResult::soft_error(format!("任务 {} 不存在", a.task_id));
         };
         // 统一读法：登记行自带的输出源（创建时声明），不按种类分派——
@@ -229,7 +233,10 @@ impl Tool for TaskTerminate {
             Ok(a) => a,
             Err(e) => return ToolResult::error(e),
         };
-        let Some(task) = registry(ctx).find_for_agent(&ctx.ident.agent_id, &a.task_id) else {
+        let Some(task) = registry(ctx)
+            .find_for_agent(&ctx.ident.agent_id, &a.task_id)
+            .await
+        else {
             return ToolResult::soft_error(format!("任务 {} 不存在", a.task_id));
         };
         if task.status.is_terminal() {

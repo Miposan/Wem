@@ -94,7 +94,7 @@ flowchart TB
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [04-session/01-session-design-research.md](04-session/01-session-design-research.md) | 其他 coding agent 的 session 与 agent 对象设计：Codex、Claude Code、zcode、Pi 的档案、运行现场、投影、会话树与子 agent 对比 | 调研 |
-| [04-session/02-session-model.md](04-session/02-session-model.md) | Session 的定义、组成、架构位置、运行链路、事实与恢复，以及建立、冷却和销毁 | 定稿 |
+| [04-session/02-session-model.md](04-session/02-session-model.md) | Session 的对象模型、消息流、持久化恢复、生命周期，以及主/子 Agent 与任务投影的单一状态来源 | 定稿 |
 | [04-session/03-agent-message-log.md](04-session/03-agent-message-log.md) | 对话历史（AgentMessageLog）：统一 Message、开放发送者、时间戳、历史操作、派生索引与恢复规则 | 已实施 |
 | [04-session/04-rewind.md](04-session/04-rewind.md) | 对话回退：物理日志、有效历史、统一回退点、文件快照绑定、任务边界与客户端接口 | 已实施 |
 
@@ -113,6 +113,7 @@ flowchart TB
 |---|---|---|
 | [06-context-management/01-context-manager.md](06-context-management/01-context-manager.md) | 上下文管理：MessageView、按顺序排列 Environment/Message 的 ModelContext、Step 组装管线、ContextSnapshot，以及压缩和计量 | 已实施 |
 | [06-context-management/02-message-model.md](06-context-management/02-message-model.md) | 统一 Message、开放发送者、消息分类、时间戳、历史操作与 Provider 投影 | 已实施 |
+| [06-context-management/03-context-curation/01-research.md](06-context-management/03-context-curation/01-research.md) | 上下文裁剪研究：历史选择式压缩、JEV 判断、尾部增长控制、缓存成本与实验设计 | 调研 |
 
 ### 07 存储层
 

@@ -77,7 +77,7 @@ impl TaskOutputSource for ProcessOutput {
 }
 
 /// 子 agent：存档尾部（消息历史的尾 n 条投影成文本——
-/// 复用 Session::agent_log_tail 的投影逻辑，但作为输出源不依赖 Session）
+/// 直接读取 AgentMessageLog 的可展示尾部，作为任务输出源。
 pub struct AgentLogSource {
     /// 日志键（= agent id）已在 AgentMessageLog 里，无需重复持有
     event_log: crate::agent::sessions::agent_message_log::AgentMessageLog,

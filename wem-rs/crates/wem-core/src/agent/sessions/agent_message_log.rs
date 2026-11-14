@@ -3,18 +3,9 @@
 use wem_protocol::message::Message;
 use wem_protocol::session::AgentHistoryPage;
 
-use super::history::{HistoryActionRow, HistoryWrite};
+use super::history::HistoryWrite;
 use super::input_commands::InputCommand;
-use crate::agent::message_index::MessageIndex;
 use crate::repo::Db;
-
-/// 一份完整消息历史和由它派生的索引。
-#[derive(Debug, Clone)]
-pub struct MessageHistory {
-    pub messages: Vec<Message>,
-    pub index: MessageIndex,
-    pub actions: Vec<HistoryActionRow>,
-}
 
 #[derive(Clone)]
 pub struct AgentMessageLog {
@@ -68,29 +59,6 @@ impl AgentMessageLog {
             &crate::util::now_iso(),
         )
         .map_err(|error| error.to_string())
-    }
-
-    /// 返回完整消息列表及派生索引。
-    pub fn history(&self) -> Result<MessageHistory, String> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(MessageHistory {
-                messages: Vec::new(),
-                index: MessageIndex::default(),
-                actions: Vec::new(),
-            });
-        };
-        let conn = crate::repo::init::lock_db(db);
-        let rows = crate::repo::session_repo::load_messages(&conn, &self.agent_id)
-            .map_err(|error| error.to_string())?;
-        let messages = rows.into_iter().map(|row| row.message).collect::<Vec<_>>();
-        let index = MessageIndex::from_messages(&messages);
-        let actions = crate::repo::session_repo::load_actions(&conn, &self.agent_id)
-            .map_err(|error| error.to_string())?;
-        Ok(MessageHistory {
-            messages,
-            index,
-            actions,
-        })
     }
 
     /// 按时间筛选消息，范围为左闭右开的 UTC Unix 毫秒区间。
@@ -182,17 +150,6 @@ impl AgentMessageLog {
         ))
     }
 
-    pub fn pending_queued_inputs(&self) -> Result<Vec<(String, Message)>, String> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let conn = crate::repo::init::lock_db(db);
-        Ok(crate::repo::session_repo::pending_queued_inputs(
-            &conn,
-            &self.agent_id,
-        ))
-    }
-
     /// 原子领取未消费输入：成功返回需要并入内存窗口的消息。
     pub fn claim_pending_queued_inputs(&self, session_id: &str) -> Result<Vec<Message>, String> {
         let Some(db) = self.db.as_ref() else {
@@ -270,7 +227,7 @@ impl AgentMessageLog {
             return Ok(());
         };
         let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::delete_agent_log(&conn, &self.agent_id)
+        crate::repo::session_repo::delete_agent_messages(&conn, &self.agent_id)
             .map_err(|e| e.to_string())
     }
 }

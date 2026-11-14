@@ -1,19 +1,33 @@
 //! Session 子 Agent 池：出生、生命周期、通信、休眠与唤醒。
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
+use async_trait::async_trait;
 use tokio::sync::Mutex;
-use wem_protocol::event::{AgentMembershipState, AgentRunState};
+use wem_protocol::event::AgentRunState;
 use wem_protocol::message::{Message, MessageKind, MessageSender};
 use wem_protocol::session::{AgentConfig, AgentKind};
 
 use crate::agent::runtime::{
     AgentEventStream, AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion,
 };
+use crate::agent::tasks::{
+    TaskKind, TaskRecord, TaskSource, TaskStatus,
+    output_sources::{AgentLogSource, SubAgentStop},
+};
 
 use super::{AgentEntry, AgentTransition, MAIN_ACTOR, Session};
 
 impl Session {
+    /// 安装子 Agent 的任务投影。成员表仍是状态唯一来源，TaskRegistry 在查询时读取。
+    pub(crate) fn install_task_source(self: &Arc<Self>) {
+        self.execution
+            .tasks
+            .set_source(Arc::new(SubAgentTaskSource {
+                session: Arc::downgrade(self),
+            }));
+    }
+
     /// 派发一个子 agent（spawn_agent 工具的内部实现）。
     /// 异步：立即返回 agent_id，子 agent 的执行在后台跑。
     /// 任务指令作为初始上下文注入（kind=User，sender=agent:main）。
@@ -77,9 +91,15 @@ impl Session {
 
         let initial_message = Message::user(task.to_string());
         let initial_context = vec![initial_message.clone()];
+        let event_tx = AgentEventStream::new(self.id.clone(), agent_id.clone());
         let runtime = Arc::new(Mutex::new(
-            self.build_sub_runtime(agent_id.clone(), config.clone(), initial_context)
-                .await,
+            self.build_sub_runtime(
+                agent_id.clone(),
+                config.clone(),
+                initial_context,
+                event_tx.clone(),
+            )
+            .await,
         ));
         let prepared_run = AgentRuntime::prepare_run(
             runtime.clone(),
@@ -92,6 +112,7 @@ impl Session {
 
         // 登记：成员表 + agents 表
         let summary = crate::util::truncate_chars(task.trim(), 80);
+        let started_at = crate::util::now_iso();
         if let Some(db) = self.deps.db.as_ref() {
             crate::repo::agent_repo::start_sub_agent(
                 db,
@@ -102,7 +123,7 @@ impl Session {
                     summary: &summary,
                     config: &config,
                     initial_messages: std::slice::from_ref(&initial_message),
-                    started_at: &crate::util::now_iso(),
+                    started_at: &started_at,
                 },
             )?;
         }
@@ -115,32 +136,29 @@ impl Session {
                 runtime: Some(runtime.clone()),
                 name: name.clone(),
                 summary,
-                status: AgentMembershipState::Active,
+                event_tx,
+                started_at,
                 last_active: std::time::Instant::now(),
                 run: Some(run),
                 transition: None,
             })),
         );
-        // 统一任务表登记（规格与唤醒补登记共用一份）
-        self.execution
-            .tasks
-            .clone()
-            .spawn_with_id(&agent_id, self.sub_task_spawn(&agent_id, task, &name));
+        self.signal_metadata();
         let _ = start_tx.send(());
         Ok(agent_id)
     }
 
-    /// 构造子 agent 的 runtime（spawn 出生 / 唤醒重建共用）：
-    /// 自建事件通道（转发任务带 agent_id 汇入全局）+ 子流 persist
+    /// 构造子 agent 的 runtime（spawn 出生 / 唤醒重建共用）。
+    /// 事件流由成员身份持有，休眠唤醒时沿用同一个 epoch。
     async fn build_sub_runtime(
         &self,
         agent_id: String,
         config: AgentConfig,
         initial_context: Vec<Message>,
+        event_tx: AgentEventStream,
     ) -> AgentRuntime {
-        let sub_tx = AgentEventStream::new(self.id.clone(), agent_id.clone());
         let deps = self.deps.runtime_deps(
-            sub_tx,
+            event_tx,
             self.deps.sub_persist_fn(agent_id.clone()),
             self.deps.sub_input_persist_fn(agent_id.clone()),
             self.execution.clone(),
@@ -161,7 +179,7 @@ impl Session {
 
     /// 给子 agent 起一个执行（spawn 出生 / 派活 / 唤醒后复用）。
     /// 跑完统一走 complete_sub_agent 回待机
-    /// 子 agent 一轮跑完的回调：回待机（Idle），不落定
+    /// 子 agent 一轮跑完的回调：Runtime 回待机（Idle），成员保留
     fn sub_done_callback(self: &Arc<Self>, agent_id: &str) -> DoneCallback {
         let session = self.clone();
         let agent_id = agent_id.to_string();
@@ -172,10 +190,8 @@ impl Session {
         })
     }
 
-    /// 子 agent 结束一轮任务：无论成功失败都回待机（Idle），池语义下子 agent
-    /// 仍是可复用执行体；但任务登记和发给主 agent 的通知必须保留退出结果。
-    /// 失败绝不能伪装成“完成”。
-    /// 守卫：状态已非 Active（被取消 / 释放处理）就跳过，不覆盖
+    /// 子 agent 结束一轮任务：Runtime 回到 Idle，成员继续保留。
+    /// 取消或释放已经开始时，由对应操作负责收尾，这里直接跳过。
     pub async fn complete_sub_agent(self: &Arc<Self>, agent_id: &str, completion: RunCompletion) {
         let Some(entry) = self
             .sub_agents
@@ -185,12 +201,7 @@ impl Session {
             return;
         };
         let mut entry = entry.lock().await;
-        if entry.status != AgentMembershipState::Active
-            || matches!(
-                entry.transition,
-                Some(AgentTransition::Cancel | AgentTransition::Release)
-            )
-        {
+        if entry.transition.is_some() {
             return;
         }
         let Some(runtime) = entry.runtime.clone() else {
@@ -215,7 +226,6 @@ impl Session {
         if rt.run_generation != completion.generation {
             return;
         }
-        entry.status = AgentMembershipState::Idle;
         entry.last_active = std::time::Instant::now();
         entry.transition = None;
         // 执行收尾设了 Completed，这里覆盖回 Idle（子 agent 的常态是待机）
@@ -231,36 +241,24 @@ impl Session {
         if let Some(db) = self.deps.db.as_ref() {
             crate::repo::agent_repo::update_status(db, agent_id, "idle", &outcome_summary);
         }
-        let (task_status, notice) = match result {
-            Ok(()) => (
-                crate::agent::tasks::TaskStatus::Idle,
-                format!(
-                    "[sub agent {} 完成，转入待机] {summary}",
-                    if entry.name.is_empty() {
-                        agent_id.to_string()
-                    } else {
-                        format!("「{}」", entry.name)
-                    }
-                ),
+        let notice = match result {
+            Ok(()) => format!(
+                "[sub agent {} 完成，转入待机] {summary}",
+                if entry.name.is_empty() {
+                    agent_id.to_string()
+                } else {
+                    format!("「{}」", entry.name)
+                }
             ),
-            Err(reason) => (
-                crate::agent::tasks::TaskStatus::Failed(
-                    crate::agent::tasks::TaskFailureReason::sub_agent(format!(
-                        "sub agent loop failed: {reason}"
-                    )),
-                ),
-                format!(
-                    "[sub agent {} 失败，转入待机] {reason}\n最近输出：{summary}",
-                    if entry.name.is_empty() {
-                        agent_id.to_string()
-                    } else {
-                        format!("「{}」", entry.name)
-                    }
-                ),
+            Err(reason) => format!(
+                "[sub agent {} 失败，转入待机] {reason}\n最近输出：{summary}",
+                if entry.name.is_empty() {
+                    agent_id.to_string()
+                } else {
+                    format!("「{}」", entry.name)
+                }
             ),
         };
-        // 统一任务表：成功回 Idle；失败保留结构化 Failed，不能报成完成。
-        self.execution.tasks.settle(agent_id, task_status);
         drop(rt);
         // 通知主 agent（走统一通知通道，来源保持 SubAgent 分账可见；
         // 细节用 task_output 读存档）
@@ -271,49 +269,7 @@ impl Session {
             kind: MessageKind::SubAgent,
             sender: MessageSender::agent(agent_id),
         });
-    }
-
-    /// 子 agent 接新活：登记行回到 Active、说明换成新任务
-    /// （Idle → Active 的状态迁移，输出源不变）
-    /// 再派活：登记行回 Active 并换说明。registry 是内存表（daemon 重启
-    /// 即失）——行缺失（重启后唤醒重建的活体）则**补登记**：活着的执行体
-    /// 绝不在册外（否则 task_list/task_output 全看不见它）
-    fn rearm_sub_task(self: &Arc<Self>, agent_id: &str, task: &str, name: &str) {
-        let registry = self.execution.tasks.clone();
-        if registry.rearm(agent_id, crate::util::truncate_chars(task.trim(), 80)) {
-            return;
-        }
-        // 行缺失（重启后唤醒重建的活体）：补登记——名字从成员表取，不丢标签
-        registry
-            .clone()
-            .spawn_with_id(agent_id, self.sub_task_spawn(agent_id, task, name));
-    }
-
-    /// 子 agent 的登记规格（出生与唤醒补登记共用——一个实体一处定义）：
-    /// id = agent_id；name = 展示标签；输出源 = 存档尾部；停止入口 = 打断当前轮保留实体
-    pub(crate) fn sub_task_spawn(
-        self: &Arc<Self>,
-        agent_id: &str,
-        task: &str,
-        name: &str,
-    ) -> crate::agent::tasks::TaskSpawn {
-        let history = self.deps.agent_message_log(agent_id);
-        crate::agent::tasks::TaskSpawn {
-            agent_id: MAIN_ACTOR.to_string(),
-            kind: crate::agent::tasks::TaskKind::sub_agent(),
-            name: name.to_string(),
-            summary: crate::util::truncate_chars(task.trim(), 80),
-            progress: None,
-            state_ref: None,
-            stop: Some(std::sync::Arc::new(
-                crate::agent::tasks::output_sources::SubAgentStop::new(self, agent_id.to_string()),
-            )),
-            output: Some(std::sync::Arc::new(move |_task_id: &str| {
-                std::sync::Arc::new(crate::agent::tasks::output_sources::AgentLogSource::new(
-                    history.clone(),
-                ))
-            })),
-        }
+        self.signal_metadata();
     }
 
     /// 中止子 agent 当前任务（task_terminate 的内部实现）：先阻断新投递，
@@ -344,9 +300,10 @@ impl Session {
         };
         let (runtime, run) = {
             let mut entry = entry.lock().await;
-            if entry.transition == Some(AgentTransition::Release)
-                || entry.status != AgentMembershipState::Active
-            {
+            if entry.transition.is_some() {
+                return Ok(());
+            }
+            if entry.runtime.is_none() {
                 return Ok(());
             }
             entry.transition = Some(AgentTransition::Cancel);
@@ -363,16 +320,13 @@ impl Session {
             if entry.transition != Some(AgentTransition::Cancel) {
                 return Ok(());
             }
-            entry.status = AgentMembershipState::Idle;
             entry.transition = None;
             entry.last_active = std::time::Instant::now();
             if let Some(db) = self.deps.db.as_ref() {
                 crate::repo::agent_repo::update_status(db, &agent_id, "idle", "被主 agent 中止");
             }
-            self.execution
-                .tasks
-                .settle(&agent_id, crate::agent::tasks::TaskStatus::Idle);
         }
+        self.signal_metadata();
         Ok(())
     }
 
@@ -417,15 +371,12 @@ impl Session {
         if let Some(run) = run {
             run.wait().await;
         }
-        entry.lock().await.status = AgentMembershipState::Released;
         if let Some(db) = self.deps.db.as_ref() {
             crate::repo::agent_repo::release_agent(db, &agent_id, &summary)?;
         }
         let _pool = self.sub_pool_lock.lock().await;
         self.sub_agents.remove(&agent_id);
-        self.execution
-            .tasks
-            .settle(&agent_id, crate::agent::tasks::TaskStatus::Cancelled);
+        self.signal_metadata();
         Ok(())
     }
 
@@ -460,7 +411,7 @@ impl Session {
         // 子 agent 的执行端与主分流：自己的事件通道 + 子流 persist
         let sub_tx = AgentEventStream::new(self.id.clone(), agent_id.clone());
         let deps = self.deps.runtime_deps(
-            sub_tx,
+            sub_tx.clone(),
             self.deps.sub_persist_fn(agent_id.clone()),
             self.deps.sub_input_persist_fn(agent_id.clone()),
             self.execution.clone(),
@@ -479,6 +430,7 @@ impl Session {
         let session = self.clone();
         tokio::spawn(async move {
             let _pool = _pool;
+            let started_at = crate::util::now_iso();
             if let Some(db) = session.deps.db.as_ref() {
                 crate::repo::agent_repo::start_sub_agent(
                     db,
@@ -489,7 +441,7 @@ impl Session {
                         summary: "fork 自主 agent",
                         config: &cp.config,
                         initial_messages: &cp.context,
-                        started_at: &crate::util::now_iso(),
+                        started_at: &started_at,
                     },
                 )?;
             }
@@ -502,42 +454,14 @@ impl Session {
                     runtime: Some(runtime.clone()),
                     name: String::new(),
                     summary: "fork 自主 agent".into(),
-                    status: AgentMembershipState::Active,
+                    event_tx: sub_tx,
+                    started_at,
                     last_active: std::time::Instant::now(),
                     run: Some(run),
                     transition: None,
                 })),
             );
-            {
-                let history = session.deps.agent_message_log(&agent_id);
-                session.execution.tasks.clone().spawn_with_id(
-                    &agent_id,
-                    crate::agent::tasks::TaskSpawn {
-                        agent_id: MAIN_ACTOR.to_string(),
-                        kind: crate::agent::tasks::TaskKind::sub_agent(),
-                        name: String::new(),
-                        summary: "fork 自主 agent".into(),
-                        progress: None,
-                        state_ref: None,
-                        stop: Some(std::sync::Arc::new(
-                            crate::agent::tasks::output_sources::SubAgentStop::new(
-                                &session,
-                                agent_id.clone(),
-                            ),
-                        )),
-                        output: Some({
-                            let history = history.clone();
-                            std::sync::Arc::new(move |_task_id: &str| {
-                                std::sync::Arc::new(
-                                    crate::agent::tasks::output_sources::AgentLogSource::new(
-                                        history.clone(),
-                                    ),
-                                )
-                            })
-                        }),
-                    },
-                );
-            }
+            session.signal_metadata();
             let _ = start_tx.send(());
             main_runtime.lock().await.cancel.cancel();
             Ok(agent_id)
@@ -558,36 +482,54 @@ impl Session {
             .iter()
             .map(|entry| (entry.key().clone(), entry.value().clone()))
             .collect();
+        let mut changed = false;
         for (key, entry) in candidates {
-            let run = {
+            let (runtime, run) = {
                 let entry = entry.lock().await;
-                if entry.status != AgentMembershipState::Idle
-                    || entry.transition.is_some()
-                    || entry.last_active.elapsed() < timeout
-                {
+                if entry.transition.is_some() || entry.last_active.elapsed() < timeout {
                     continue;
                 }
-                entry.run.clone()
+                let Some(runtime) = entry.runtime.clone() else {
+                    continue;
+                };
+                (runtime, entry.run.clone())
             };
             if let Some(run) = run {
                 run.wait().await;
             }
+            {
+                let rt = runtime.lock().await;
+                if rt.state != AgentRunState::Idle
+                    || !rt.pending.is_empty()
+                    || rt.pending_interaction.is_some()
+                {
+                    continue;
+                }
+            }
             let mut entry = entry.lock().await;
-            if entry.status != AgentMembershipState::Idle || entry.transition.is_some() {
+            if entry.transition.is_some()
+                || !entry
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &runtime))
+            {
                 continue;
             }
-            entry.status = AgentMembershipState::Hibernated;
             entry.runtime = None;
             entry.run = None;
+            changed = true;
             if let Some(db) = self.deps.db.as_ref() {
                 crate::repo::agent_repo::update_status(db, &key, "hibernated", "");
             }
         }
+        if changed {
+            self.signal_metadata();
+        }
     }
 
     /// 主 agent 给子 agent 派活 / 追加指令（send_to_sub_agent 主→子方向）。
-    /// 透明处理三态：Active 追加指令、Idle 起执行派活、
-    /// Hibernated 唤醒（从流重放重建 runtime）再派活。唤醒对上层透明
+    /// 透明处理三种现场：运行中追加指令、Idle 起执行派活、
+    /// Hibernated 从流重放重建 runtime 再派活。唤醒对上层透明
     pub async fn send_to_sub_agent(
         self: &Arc<Self>,
         agent_id: &str,
@@ -626,9 +568,6 @@ impl Session {
         if entry.transition.is_some() {
             return Err(format!("子 agent {agent_id} 正在关闭或启动"));
         }
-        let status = entry.status;
-        let summary = entry.summary.clone();
-        let name = entry.name.clone();
         use wem_protocol::session::DeliveryMode;
         // 统一入口投递：忙则入队等边界、空闲则起一轮。不再直插上下文——
         // 直插会落进「tool_use 已落、tool_result 未落」的执行窗口，撞散配对
@@ -641,97 +580,75 @@ impl Session {
             }],
         );
 
-        let outcome = match status {
-            // 运行中 / 等审批：入队，下一个 step 边界生效（steer 语义）
-            AgentMembershipState::Active => {
-                let Some(runtime) = entry.runtime.clone() else {
-                    return Err(format!("子 agent {agent_id} 状态异常"));
-                };
-                AgentRuntime::deliver(
-                    &runtime,
-                    &self.id,
-                    Delivery {
-                        message: msg,
-                        mode: DeliveryMode::Steer,
-                        request_id: None,
-                        on_done,
-                        run_lease: Some(run_lease),
-                        wake: true,
-                    },
-                )
-                .await?
-            }
-            AgentMembershipState::Idle => {
-                let Some(runtime) = entry.runtime.clone() else {
-                    return Err(format!("子 agent {agent_id} 状态异常"));
-                };
-                AgentRuntime::deliver(
-                    &runtime,
-                    &self.id,
-                    Delivery {
-                        message: msg,
-                        mode: DeliveryMode::FollowUp,
-                        request_id: None,
-                        on_done,
-                        run_lease: Some(run_lease),
-                        wake: true,
-                    },
-                )
-                .await?
-            }
-            // 休眠：唤醒——从 agents 恢复配置、重放消息历史恢复窗口，
-            // 再走统一入口；指令经投递写日志，不由这里预写
-            AgentMembershipState::Hibernated => {
-                let history = self.deps.agent_message_log(&agent_id);
-                let config = self
-                    .deps
-                    .db
-                    .as_ref()
-                    .and_then(|db| crate::repo::agent_repo::get_config(db, &agent_id))
-                    .ok_or_else(|| format!("子 Agent {agent_id} 缺少当前配置"))?;
-                let viewed = history.effective_messages()?;
-                let runtime = Arc::new(Mutex::new(
-                    self.build_sub_runtime(agent_id.clone(), config, viewed)
-                        .await,
-                ));
-                let outcome = AgentRuntime::deliver(
-                    &runtime,
-                    &self.id,
-                    Delivery {
-                        message: msg,
-                        mode: DeliveryMode::FollowUp,
-                        request_id: None,
-                        on_done,
-                        run_lease: Some(run_lease),
-                        wake: true,
-                    },
-                )
-                .await?;
-                entry.runtime = Some(runtime);
-                outcome
-            }
-            AgentMembershipState::Released => {
-                return Err(format!("子 agent {agent_id} 已释放"));
-            }
+        let runtime = entry.runtime.clone();
+        let outcome = if let Some(runtime) = runtime {
+            let mode = if runtime.lock().await.state == AgentRunState::Idle {
+                DeliveryMode::FollowUp
+            } else {
+                DeliveryMode::Steer
+            };
+            AgentRuntime::deliver(
+                &runtime,
+                &self.id,
+                Delivery {
+                    message: msg,
+                    mode,
+                    request_id: None,
+                    on_done,
+                    run_lease: Some(run_lease),
+                    wake: true,
+                },
+            )
+            .await?
+        } else {
+            // 休眠：从 agents 恢复配置、重放消息历史恢复窗口，再走统一入口。
+            let history = self.deps.agent_message_log(&agent_id);
+            let config = self
+                .deps
+                .db
+                .as_ref()
+                .and_then(|db| crate::repo::agent_repo::get_config(db, &agent_id))
+                .ok_or_else(|| format!("子 Agent {agent_id} 缺少当前配置"))?;
+            let viewed = history.effective_messages()?;
+            let runtime = Arc::new(Mutex::new(
+                self.build_sub_runtime(agent_id.clone(), config, viewed, entry.event_tx.clone())
+                    .await,
+            ));
+            let outcome = AgentRuntime::deliver(
+                &runtime,
+                &self.id,
+                Delivery {
+                    message: msg,
+                    mode: DeliveryMode::FollowUp,
+                    request_id: None,
+                    on_done,
+                    run_lease: Some(run_lease),
+                    wake: true,
+                },
+            )
+            .await?;
+            entry.runtime = Some(runtime);
+            outcome
         };
 
         let started = matches!(&outcome, Delivered::Started(_));
         if let Delivered::Started(run) = outcome {
             entry.run = Some(run);
         }
-        if status != AgentMembershipState::Active {
-            entry.status = AgentMembershipState::Active;
+        if started {
+            entry.summary = crate::util::truncate_chars(text.trim(), 80);
             entry.last_active = std::time::Instant::now();
-            self.rearm_sub_task(&agent_id, text, &name);
             if let Some(db) = self.deps.db.as_ref() {
-                crate::repo::agent_repo::update_status(db, &agent_id, "running", &summary);
-            }
-        } else if started {
-            self.rearm_sub_task(&agent_id, text, &name);
-            if let Some(db) = self.deps.db.as_ref() {
-                crate::repo::agent_repo::update_status(db, &agent_id, "running", &summary);
+                crate::repo::agent_repo::update_summary_and_status(
+                    db,
+                    &agent_id,
+                    "running",
+                    &entry.summary,
+                    "",
+                );
             }
         }
+        self.signal_metadata();
         Ok(())
     }
 
@@ -749,6 +666,58 @@ impl Session {
             kind: MessageKind::SubAgent,
             sender: MessageSender::agent(from_id),
         });
+    }
+}
+
+/// 把成员表投影成 TaskRegistry 的统一任务记录。
+///
+/// 这里不保存第二份状态：每次查询都从 AgentEntry 和 AgentRuntime 读取。
+struct SubAgentTaskSource {
+    session: Weak<Session>,
+}
+
+#[async_trait]
+impl TaskSource for SubAgentTaskSource {
+    async fn list_active_for_agent(&self, agent_id: &str) -> Vec<Arc<TaskRecord>> {
+        if agent_id != MAIN_ACTOR {
+            return Vec::new();
+        }
+        let Some(session) = self.session.upgrade() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for member in session.sub_snapshots().await {
+            let status = if let Some(runtime) = member.runtime.as_ref() {
+                if runtime
+                    .try_lock()
+                    .map(|rt| rt.state)
+                    .unwrap_or(AgentRunState::Running)
+                    == AgentRunState::Idle
+                {
+                    TaskStatus::Idle
+                } else {
+                    TaskStatus::Running
+                }
+            } else {
+                TaskStatus::Idle
+            };
+            let history = session.deps.agent_message_log(&member.id);
+            out.push(Arc::new(TaskRecord {
+                id: member.id.clone(),
+                agent_id: MAIN_ACTOR.to_string(),
+                kind: TaskKind::sub_agent(),
+                name: member.name,
+                summary: member.summary,
+                progress: None,
+                state_ref: None,
+                status,
+                output: Some(Arc::new(AgentLogSource::new(history))),
+                stop: Some(Arc::new(SubAgentStop::new(&session, member.id))),
+                started_at: member.started_at,
+                updated_at: crate::util::now_iso(),
+            }));
+        }
+        out
     }
 }
 

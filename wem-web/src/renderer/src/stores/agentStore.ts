@@ -144,7 +144,6 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
       thinking: thinkingToRpc(thinking) ?? undefined,
     })
     const snapshot = await subscribeSession(sessionId)
-    await subscribeAgent(sessionId, 'main')
     resetEntrySeq()
     set({
       ctx: { ...emptyContext(), sessionId },
@@ -186,11 +185,10 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
         entry.type === 'message' ? [entry.message] : [],
       ),
     )
-    await subscribeAgent(id, 'main')
     resetEntrySeq()
     set({
       ctx: { ...emptyContext(), sessionId: id, entries: rebuildEntries(messages) },
-      model: snapshot.config.model || get().model,
+      model: snapshot.main_agent.config.model || get().model,
       agents: [snapshot.roster.main_agent, ...snapshot.roster.sub_agents],
       selectedAgent: 'main',
     })

@@ -427,7 +427,6 @@ pub struct RewindPointsResponse {
 pub struct SessionSnapshot {
     pub session_id: String,
     pub workspace: Option<String>,
-    pub config: AgentConfig,
     pub roster: SessionRoster,
     pub queued_inputs: Vec<QueuedInput>,
     #[ts(type = "number")]
@@ -554,12 +553,4 @@ pub struct SessionRoster {
     /// 后台 bash（登记表行投影）
     /// 会话的长任务（后台命令与持久进程；子 agent 在 sub_agents）
     pub tasks: Vec<RosterEntry>,
-}
-
-/// roster 推送通知（daemon → 客户端）：执行单元集合 / 状态一变就推，
-/// 客户端收到直接替换本地快照。取代「打开面板时拉一次」的拉取式观察
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct SessionRosterNotification {
-    pub session_id: String,
-    pub roster: SessionRoster,
 }

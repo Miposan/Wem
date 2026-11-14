@@ -26,7 +26,6 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use super::daemon_api::DaemonApi;
 use wem_protocol::event::AgentEvent;
-use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
     AgentHistoryPage, AgentSnapshot, AgentStreamEvent, CreateSessionRequest, RewindPointsResponse,
@@ -206,12 +205,6 @@ async fn supervise(state: Arc<ConnState>, first_read: WsRead) {
                         &state,
                         wem_protocol::rpc::methods::SESSION_SUBSCRIBE,
                         json!({ "session_id": session_id }),
-                    )
-                    .await;
-                    send_subscription(
-                        &state,
-                        wem_protocol::rpc::methods::AGENT_SUBSCRIBE,
-                        json!({ "session_id": session_id, "agent_id": "main" }),
                     )
                     .await;
                 }
@@ -394,12 +387,6 @@ impl DaemonApi for AgentClient {
         attachments: Vec<String>,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
         self.set_focus(session_id);
-        send_subscription(
-            &self.state,
-            wem_protocol::rpc::methods::AGENT_SUBSCRIBE,
-            json!({ "session_id": session_id, "agent_id": "main" }),
-        )
-        .await;
         let rx = self.subscribe_events();
         self.rpc::<Value>(
             wem_protocol::rpc::methods::SESSION_SEND,
@@ -612,12 +599,6 @@ impl DaemonApi for AgentClient {
             )
             .await?;
         let snapshot: SessionSnapshot = serde_json::from_value(r).map_err(|e| e.to_string())?;
-        send_subscription(
-            &self.state,
-            wem_protocol::rpc::methods::AGENT_SUBSCRIBE,
-            json!({ "session_id": session_id, "agent_id": "main" }),
-        )
-        .await;
         Ok(snapshot)
     }
 
@@ -795,26 +776,6 @@ impl DaemonApi for AgentClient {
     }
 
     // ─── 子 agent 观察 ──────────────────────────────────────
-
-    async fn session_roster(&self, session_id: &str) -> Result<SessionRoster, String> {
-        let r = self
-            .rpc::<Value>(
-                wem_protocol::rpc::methods::SESSION_ROSTER,
-                json!({ "session_id": session_id }),
-            )
-            .await?;
-        serde_json::from_value(r["roster"].clone()).map_err(|e| e.to_string())
-    }
-
-    async fn agent_log(&self, agent_id: &str, limit: usize) -> Result<Vec<Message>, String> {
-        let r = self
-            .rpc::<Value>(
-                wem_protocol::rpc::methods::AGENT_LOG,
-                json!({ "agent_id": agent_id, "limit": limit }),
-            )
-            .await?;
-        serde_json::from_value(r["messages"].clone()).map_err(|e| e.to_string())
-    }
 
     async fn cancel_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {
         self.rpc::<Value>(

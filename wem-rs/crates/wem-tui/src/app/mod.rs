@@ -226,7 +226,7 @@ impl App {
 
         // 恢复会话时一并取回该会话的模型（会话级覆盖可能不同于全局默认）——
         // 否则顶部芯片显示的是全局默认，看起来「模型没保住」
-        let (session_id, resumed_messages, resumed_model) = match resume_id {
+        let (session_id, resumed_messages, resumed_model, resumed_roster) = match resume_id {
             Some(id) => {
                 let snapshot = client.subscribe_session(&id).await.ok();
                 let messages = snapshot
@@ -235,8 +235,9 @@ impl App {
                     .unwrap_or_default();
                 let resumed_model = snapshot
                     .as_ref()
-                    .map(|snapshot| snapshot.config.model.clone())
+                    .map(|snapshot| snapshot.main_agent.config.model.clone())
                     .unwrap_or_default();
+                let resumed_roster = snapshot.as_ref().map(|snapshot| snapshot.roster.clone());
                 session_ops::save_tui_state(
                     &id,
                     &ws_str,
@@ -244,9 +245,9 @@ impl App {
                     &state.history,
                     &state.theme,
                 ); // 启动路径：state 尚未挂到 App，直接调函数
-                (id, messages, resumed_model)
+                (id, messages, resumed_model, resumed_roster)
             }
-            None if start_in_session_picker => (String::new(), Vec::new(), model.clone()),
+            None if start_in_session_picker => (String::new(), Vec::new(), model.clone(), None),
             None => {
                 let opts = wem_protocol::session::CreateSessionRequest {
                     model: Some(model.clone()),
@@ -265,7 +266,7 @@ impl App {
                     &state.history,
                     &state.theme,
                 );
-                (id, Vec::new(), model.clone())
+                (id, Vec::new(), model.clone(), None)
             }
         };
         // 会话模型为空（旧数据无 Meta）时退回全局默认，别让芯片空着
@@ -302,6 +303,10 @@ impl App {
         }
         let mut landing_state = LandingState::new();
         landing_state.sessions = all;
+        let mut units = UnitsState::new();
+        if let Some(roster) = resumed_roster {
+            units.apply_roster(roster);
+        }
 
         Self {
             input,
@@ -315,7 +320,7 @@ impl App {
             context_view: ContextViewState::default(),
             landing_state,
             landing: start_in_session_picker,
-            units: UnitsState::new(),
+            units,
             config_form: config_form::ConfigFormState::new(),
             command_stats: state.command_stats,
             env: EnvInfo::new(resumed_model, working_dir, ws_info, state.theme),

@@ -317,6 +317,7 @@ async fn stop_task(ctx: &ToolContext, task_id: &str) {
         .resources
         .tasks
         .find_for_agent(&ctx.ident.agent_id, task_id)
+        .await
     else {
         return;
     };

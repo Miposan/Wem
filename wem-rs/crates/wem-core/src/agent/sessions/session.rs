@@ -28,6 +28,7 @@ use wem_protocol::session::{
     SessionSnapshot, UserContext, main_agent_key,
 };
 
+use crate::agent::runtime::PendingInteraction;
 use crate::agent::runtime::loop_runner::{InputPersistFn, PersistFn};
 use crate::agent::runtime::{
     AgentEventStream, AgentRuntime, Delivered, Delivery, ExecutionResources, RunHandle, WorkLease,
@@ -55,10 +56,10 @@ pub(crate) struct AgentEntry {
     pub name: String,
     /// 任务摘要（list_agents / roster 展示）
     pub summary: String,
-    /// 收尾守卫标记：执行正常跑完时仍是 Active，等收尾闭包处理；
-    /// 被取消 / 中止时提前改掉，收尾闭包见非 Active 跳过。
-    ///（与 runtime.state 是两个东西——那是执行状态机，这是外部干预标记）
-    pub status: AgentMembershipState,
+    /// 成员身份绑定的实时事件流；Runtime 休眠时仍保留
+    pub event_tx: AgentEventStream,
+    /// 子 Agent 创建时间（任务列表展示；主 Agent 同样记录）
+    pub started_at: String,
     /// 最近活跃时刻（空闲超时休眠判断用）
     pub last_active: std::time::Instant,
     /// 当前 Run 的等待句柄；release/cancel 必须等它退出后才能提交终态。
@@ -79,8 +80,8 @@ struct MemberSnapshot {
     id: String,
     name: String,
     summary: String,
+    started_at: String,
     runtime: Option<Arc<Mutex<AgentRuntime>>>,
-    status: AgentMembershipState,
     transition: Option<AgentTransition>,
 }
 
@@ -94,8 +95,6 @@ pub struct Session {
     closing: std::sync::atomic::AtomicBool,
     /// 会话 id（与 SessionManager 的 map key 同值）
     pub id: String,
-    /// 主 Agent 的持久日志键。对外逻辑 id 仍是 main；日志键必须全局唯一。
-    pub(crate) main_agent_id: String,
     /// 工作空间归属（None = 全局助手会话，不进项目列表）
     pub workspace: Option<String>,
     /// 会话级生命周期令牌：destroy 时取消，本会话全部 agent（含子 agent）
@@ -151,19 +150,18 @@ impl Session {
             execution,
             deps,
         } = init;
-        let main_agent_id = main_agent_key(&id);
         let main_agent = AgentEntry {
             runtime: Some(main_runtime),
             name: String::new(),
             summary: String::new(),
-            status: AgentMembershipState::Idle,
+            event_tx: event_tx.clone(),
+            started_at: crate::util::now_iso(),
             last_active: std::time::Instant::now(),
             run: None,
             transition: None,
         };
         Self {
             id,
-            main_agent_id,
             workspace,
             session_cancel,
             execution,
@@ -261,7 +259,7 @@ impl Session {
     /// 本会话的消息历史。
     pub(crate) fn agent_message_log(&self) -> super::agent_message_log::AgentMessageLog {
         self.deps
-            .main_agent_message_log(&self.main_agent_id, &self.id)
+            .main_agent_message_log(&main_agent_key(&self.id), &self.id)
     }
 
     /// 子 agent 登记表句柄（watchers / control 持有并发读写用）
@@ -289,8 +287,8 @@ impl Session {
                 id,
                 name: entry.name.clone(),
                 summary: entry.summary.clone(),
+                started_at: entry.started_at.clone(),
                 runtime: entry.runtime.clone(),
-                status: entry.status,
                 transition: entry.transition,
             });
         }
@@ -365,8 +363,7 @@ impl Session {
             return Some(self.event_tx.clone());
         }
         let entry = self.sub_agents.get(agent_id)?.value().clone();
-        let runtime = entry.lock().await.runtime.clone()?;
-        Some(runtime.lock().await.event_stream())
+        Some(entry.lock().await.event_tx.clone())
     }
 
     pub fn subscribe_metadata(&self) -> broadcast::Receiver<String> {
@@ -513,13 +510,12 @@ impl Session {
         limit: usize,
     ) -> Option<AgentSnapshot> {
         let history = self.agent_history(agent_id, cursor, limit).await?;
-        let (kind, parent, name, summary, lifecycle, runtime) = if agent_id == MAIN_ACTOR {
+        let (kind, parent, name, summary, runtime) = if agent_id == MAIN_ACTOR {
             (
                 AgentKind::Main,
                 None,
                 self.main_agent.name.clone(),
                 self.main_agent.summary.clone(),
-                self.main_agent.status,
                 Some(self.runtime()),
             )
         } else {
@@ -533,19 +529,45 @@ impl Session {
                 Some(MAIN_ACTOR.to_string()),
                 entry.name.clone(),
                 entry.summary.clone(),
-                entry.status,
                 entry.runtime.clone(),
             )
         };
-        let stream = if let Some(runtime) = runtime.as_ref() {
-            runtime.lock().await.event_stream()
-        } else {
-            AgentEventStream::new(self.id.clone(), agent_id)
+        let lifecycle = match runtime.as_ref() {
+            None => AgentMembershipState::Hibernated,
+            Some(runtime) => {
+                if runtime.lock().await.state == AgentRunState::Idle {
+                    AgentMembershipState::Idle
+                } else {
+                    AgentMembershipState::Active
+                }
+            }
         };
+        let stream = self.agent_stream(agent_id).await?;
         let (config, run_state, context_usage, pending_approval, pending_question) =
-            if let Some(runtime) = runtime {
+            if let Some(runtime) = runtime.as_ref() {
                 let rt = runtime.lock().await;
                 let snap = rt.context_manager.lock().await.snapshot();
+                let (pending_approval, pending_question) = match &rt.pending_interaction {
+                    Some(PendingInteraction::Approval(p)) => (
+                        Some(PendingApprovalSnapshot {
+                            approval_id: p.approval_id.clone(),
+                            tool_name: p.tool_name.clone(),
+                            args: p.args.clone(),
+                            message: p.message.clone(),
+                            reason: p.reason.clone(),
+                            suggestions: p.suggestions.clone(),
+                        }),
+                        None,
+                    ),
+                    Some(PendingInteraction::Question(q)) => (
+                        None,
+                        Some(PendingQuestionSnapshot {
+                            questions: q.questions.clone(),
+                            auto_resolution_ms: q.auto_resolution_ms,
+                        }),
+                    ),
+                    None => (None, None),
+                };
                 (
                     rt.config.clone(),
                     rt.state,
@@ -555,22 +577,8 @@ impl Session {
                         context_used: snap.used,
                         context_max: snap.max,
                     },
-                    rt.pending_approval
-                        .as_ref()
-                        .map(|p| PendingApprovalSnapshot {
-                            approval_id: p.approval_id.clone(),
-                            tool_name: p.tool_name.clone(),
-                            args: p.args.clone(),
-                            message: p.message.clone(),
-                            reason: p.reason.clone(),
-                            suggestions: p.suggestions.clone(),
-                        }),
-                    rt.pending_question
-                        .as_ref()
-                        .map(|q| PendingQuestionSnapshot {
-                            questions: q.questions.clone(),
-                            auto_resolution_ms: q.auto_resolution_ms,
-                        }),
+                    pending_approval,
+                    pending_question,
                 )
             } else {
                 let config = self
@@ -629,7 +637,7 @@ impl Session {
         let snapshot = self.sub_snapshots().await;
         let main_status = {
             let rt = main_runtime.lock().await;
-            format!("{:?}", rt.state).to_lowercase()
+            rt.state.as_str().to_string()
         };
         let mut sub_agents = Vec::new();
         for m in snapshot {
@@ -638,13 +646,14 @@ impl Session {
                 Some(AgentTransition::Cancel) => "cancelling".to_string(),
                 Some(AgentTransition::Release) => "releasing".to_string(),
                 None if m.runtime.is_none() => "hibernated".to_string(),
-                None => {
-                    let s = format!(
-                        "{:?}",
-                        m.runtime.expect("runtime checked").lock().await.state
-                    );
-                    s.to_lowercase()
-                }
+                None => m
+                    .runtime
+                    .expect("runtime checked")
+                    .lock()
+                    .await
+                    .state
+                    .as_str()
+                    .to_string(),
             };
             sub_agents.push(RosterEntry {
                 id: m.id.clone(),
@@ -668,7 +677,6 @@ impl Session {
                 .tasks
                 .list_active()
                 .into_iter()
-                .filter(|r| !r.kind.is_sub_agent())
                 .map(|r| RosterEntry {
                     status: r.status.label(),
                     id: r.id.clone(),
@@ -684,7 +692,7 @@ impl Session {
 
     /// 启动一轮对话。在线事件只进入本 Agent 的显式订阅流，不经过全局广播。
     /// 门检在锁内原子完成：忙拒绝 / 幂等重试放行 / 空闲置 Running + 换令牌
-    /// 起一轮对话。空闲 → 直接开工；忙（Running/WaitingApproval）→ 按
+    /// 起一轮对话。空闲 → 直接开工；忙（Running/WaitingForUser）→ 按
     /// delivery 入队等待消费（02 末节：SessionBusy 只留给会话已销毁场景）。
     /// delivery 缺省 followUp（干完手头的再接）；steer = 下一个 step 生效
     pub async fn start_chat(
@@ -768,7 +776,7 @@ impl Session {
         let text = input.message.text_content().unwrap_or_default().to_string();
         let persist: InputPersistFn = self
             .deps
-            .main_input_persist_fn(self.main_agent_id.clone(), self.id.clone());
+            .main_input_persist_fn(main_agent_key(&self.id), self.id.clone());
         persist(InputCommand::Claim {
             ids: vec![id.to_string()],
         })?;
@@ -854,7 +862,7 @@ impl Session {
         // 客户端的排队条永远挂着
         let persist: InputPersistFn = self
             .deps
-            .main_input_persist_fn(self.main_agent_id.clone(), self.id.clone());
+            .main_input_persist_fn(main_agent_key(&self.id), self.id.clone());
         for id in cleared {
             persist(InputCommand::Claim {
                 ids: vec![id.clone()],
@@ -935,7 +943,8 @@ impl Session {
         let row = self
             .execution
             .tasks
-            .find(task_id)
+            .find_any(task_id)
+            .await
             .ok_or_else(|| format!("任务不存在：{task_id}"))?;
         if row.status.is_terminal() {
             return Ok(false); // 已结束：幂等空操作
@@ -1032,7 +1041,8 @@ impl Session {
         let row = self
             .execution
             .tasks
-            .find(task_id)
+            .find_any(task_id)
+            .await
             .ok_or_else(|| format!("任务不存在：{task_id}"))?;
         match &row.output {
             Some(src) => Ok(src.read(offset).await),
@@ -1110,7 +1120,7 @@ impl Session {
         if !rt.pending.is_empty() {
             return Err("还有排队中的输入，先处理或撤回再回退".to_string());
         }
-        if rt.pending_approval.is_some() || rt.pending_question.is_some() {
+        if rt.pending_interaction.is_some() {
             return Err("还有待处理的审批或提问，先处理再回退".to_string());
         }
         if self
@@ -1122,12 +1132,7 @@ impl Session {
         {
             return Err("还有正在运行的后台任务，先终止或等它结束再回退".to_string());
         }
-        if self
-            .sub_snapshots()
-            .await
-            .iter()
-            .any(|entry| entry.status != AgentMembershipState::Released)
-        {
+        if !self.sub_agents.is_empty() {
             return Err("还有未释放子 agent，先释放后再回退".to_string());
         }
 
@@ -1234,16 +1239,16 @@ impl Session {
         let main_rt = self.runtime();
         {
             let mut rt = main_rt.lock().await;
-            let matched = rt
-                .pending_approval
-                .as_ref()
-                .is_some_and(|pending| pending.approval_id == approval_id);
+            let matched = matches!(
+                rt.pending_interaction.as_ref(),
+                Some(PendingInteraction::Approval(pending)) if pending.approval_id == approval_id
+            );
             if matched {
-                let pending = rt
-                    .pending_approval
-                    .take()
-                    .expect("matched pending approval must exist");
-                if rt.state == AgentRunState::WaitingApproval {
+                let Some(PendingInteraction::Approval(pending)) = rt.pending_interaction.take()
+                else {
+                    unreachable!("matched pending approval must exist");
+                };
+                if rt.state == AgentRunState::WaitingForUser {
                     rt.set_state(AgentRunState::Running);
                 }
                 return pending
@@ -1256,18 +1261,17 @@ impl Session {
         let sub_runtimes = self.sub_runtimes().await;
         for sub_rt in sub_runtimes {
             let mut rt = sub_rt.lock().await;
-            let matched = rt
-                .pending_approval
-                .as_ref()
-                .is_some_and(|pending| pending.approval_id == approval_id);
+            let matched = matches!(
+                rt.pending_interaction.as_ref(),
+                Some(PendingInteraction::Approval(pending)) if pending.approval_id == approval_id
+            );
             if !matched {
                 continue;
             }
-            let pending = rt
-                .pending_approval
-                .take()
-                .expect("matched pending approval must exist");
-            if rt.state == AgentRunState::WaitingApproval {
+            let Some(PendingInteraction::Approval(pending)) = rt.pending_interaction.take() else {
+                unreachable!("matched pending approval must exist");
+            };
+            if rt.state == AgentRunState::WaitingForUser {
                 rt.set_state(AgentRunState::Running);
             }
             return pending
@@ -1293,14 +1297,13 @@ impl Session {
         let main_rt = self.runtime();
         let pending = {
             let mut rt = main_rt.lock().await;
-            let p = rt
-                .pending_question
-                .take()
-                .ok_or(ResolveQuestionError::NoPendingQuestion)?;
-            if rt.state == AgentRunState::WaitingApproval {
+            let Some(PendingInteraction::Question(pending)) = rt.pending_interaction.take() else {
+                return Err(ResolveQuestionError::NoPendingQuestion);
+            };
+            if rt.state == AgentRunState::WaitingForUser {
                 rt.set_state(AgentRunState::Running);
             }
-            p
+            pending
         };
         match answers {
             Some(a) => pending
@@ -1346,7 +1349,7 @@ impl Session {
         };
         let persist: PersistFn = self
             .deps
-            .main_persist_fn(self.main_agent_id.clone(), self.id.clone());
+            .main_persist_fn(main_agent_key(&self.id), self.id.clone());
         let result = match route {
             Ok((_model, provider)) => cm.lock().await.compact(provider.as_ref(), &persist).await,
             Err(e) => Err(e),
@@ -1379,7 +1382,7 @@ impl Session {
 
     /// 注入消息到主 agent 上下文并按需启动执行——所有非用户输入的
     /// 统一入口（通知监听 / 子 agent 落定汇报）。
-    /// 忙（Running/WaitingApproval）：通知入队（上下文尾部可能有未闭合的
+    /// 忙（Running/WaitingForUser）：通知入队（上下文尾部可能有未闭合的
     /// tool_use，直接 append 会破坏配对相邻性），下一个 step 边界排干。
     /// 空闲：注入 + 起新执行。scheduled = 约定型触发（定时器），不受
     /// 连续唤醒预算管；自发型（任务完成）预算只数它
@@ -1476,12 +1479,6 @@ impl Session {
         cm.lock().await.message_view()
     }
 
-    /// 主 agent 当前配置快照（session.get 恢复用）：与 agents.config 一致，
-    /// 让客户端恢复会话后知道「这个会话在用什么模型」而不是全局默认
-    pub async fn config(&self) -> wem_protocol::session::AgentConfig {
-        self.runtime().lock().await.config.clone()
-    }
-
     pub async fn queued_inputs(&self) -> Vec<QueuedInput> {
         let runtime = self.runtime();
         let rt = runtime.lock().await;
@@ -1507,7 +1504,6 @@ impl Session {
         SessionSnapshot {
             session_id: self.id.clone(),
             workspace: self.workspace.clone(),
-            config: self.config().await,
             roster: self.roster().await,
             queued_inputs: self.queued_inputs().await,
             apps_generation: self.deps.tools.generation(),
@@ -1546,8 +1542,7 @@ impl Session {
             let rt = runtime.lock().await;
             if rt.state != AgentRunState::Idle
                 || !rt.pending.is_empty()
-                || rt.pending_approval.is_some()
-                || rt.pending_question.is_some()
+                || rt.pending_interaction.is_some()
             {
                 return false;
             }
@@ -1684,7 +1679,7 @@ impl Session {
         let Some(db) = self.deps.db.as_ref() else {
             return Ok(());
         };
-        crate::repo::agent_repo::set_config(db, &self.main_agent_id, config)
+        crate::repo::agent_repo::set_config(db, &main_agent_key(&self.id), config)
     }
 }
 

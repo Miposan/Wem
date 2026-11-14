@@ -10,7 +10,6 @@ use wem_protocol::context::{CompactStatus, ContextPolicy};
 use wem_protocol::message::Message;
 use wem_protocol::session::{AgentConfig, UserContext};
 
-use crate::agent::message_index::MessageIndex;
 use crate::agent::provider::Provider;
 use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::tools::{AgentToolSet, AppRegistry, ToolRole};
@@ -289,11 +288,6 @@ impl ContextManager {
     /// 有效消息列表的克隆（对外只读观测使用）
     pub fn message_view(&self) -> Vec<Message> {
         self.message_view.to_vec()
-    }
-
-    /// 当前消息列表的分类统计，不克隆正文。
-    pub fn message_index(&self) -> MessageIndex {
-        MessageIndex::from_messages(self.message_view.as_slice())
     }
 
     /// 应用压缩折叠：消息列表变为摘要 + 保留尾部 + 快照之后新增的条目。

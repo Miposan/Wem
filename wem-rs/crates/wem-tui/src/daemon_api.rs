@@ -10,7 +10,6 @@ use async_trait::async_trait;
 use tokio::sync::broadcast;
 
 use wem_protocol::event::AgentEvent;
-use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
     AgentHistoryPage, AgentSnapshot, CreateSessionRequest, RewindPoint, SessionRoster,
@@ -201,17 +200,10 @@ pub trait DaemonApi: Send + Sync {
 
     // ─── 执行单元观察（条 + 观察视图）────────────────────────
 
-    /// 会话全景：主 agent + 子 agent + 后台任务（启动时初始拉取；之后靠推送维护）
-    async fn session_roster(&self, session_id: &str) -> Result<SessionRoster, String>;
-
-    /// 子 agent 存档消息流（观察视图数据源；已结束的子 agent 有完整存档）
-    async fn agent_log(&self, agent_id: &str, limit: usize) -> Result<Vec<Message>, String>;
-
     /// 取消运行中的子 agent
     async fn cancel_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String>;
 
-    /// 订阅子 agent 实时事件流（agent_id → 事件）。主 agent 事件走 start_chat
-    /// 返回的 rx。订阅本身不 await，与 AgentClient::subscribe_events 同风格
+    /// 订阅子 agent 实时事件流（agent_id → 事件）。主 agent 事件由 Session 订阅建立。
     fn subscribe_sub_events(&self) -> broadcast::Receiver<(String, AgentEvent)>;
 
     /// 订阅 roster 推送（执行单元集合 / 状态变化的即时同步；条的数据源）。

@@ -254,7 +254,7 @@ impl Default for UnitsState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntityStatus {
     Running,
-    WaitingApproval,
+    WaitingForUser,
     Idle,
     Hibernated,
     Completed,
@@ -267,8 +267,8 @@ impl EntityStatus {
     pub fn parse(status: &str) -> Self {
         if status == "running" {
             Self::Running
-        } else if status == "waitingapproval" {
-            Self::WaitingApproval
+        } else if status == "waiting_for_user" {
+            Self::WaitingForUser
         } else if status == "idle" {
             Self::Idle
         } else if status == "hibernated" {
@@ -295,13 +295,6 @@ use crate::app::async_ops::{BackendCommand, StopResult};
 use crate::app::{App, ChatEntry};
 
 impl App {
-    pub(crate) fn request_session_roster(&mut self) {
-        let session_id = self.agent.session_id.clone();
-        if !session_id.is_empty() {
-            let _ = self.request_backend(BackendCommand::Roster { session_id });
-        }
-    }
-
     pub(crate) fn request_observe(&mut self, target: ObserveTarget) {
         if self.units.set_observe(target) {
             self.needs_redraw = true;
@@ -349,10 +342,10 @@ impl App {
     pub(crate) fn apply_agent_archive(
         &mut self,
         agent_id: String,
-        result: Result<Vec<wem_protocol::message::Message>, String>,
+        result: Result<wem_protocol::session::AgentHistoryPage, String>,
     ) {
-        let messages = match result {
-            Ok(messages) => messages,
+        let page = match result {
+            Ok(page) => page,
             Err(e) => {
                 if matches!(&self.units.observe, ObserveTarget::Sub(id) if *id == agent_id)
                     && let Some(view) = self.units.views.get_mut(&agent_id)
@@ -365,6 +358,16 @@ impl App {
             }
         };
         if matches!(&self.units.observe, ObserveTarget::Sub(id) if *id == agent_id) {
+            let messages = page
+                .entries
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    wem_protocol::session::AgentHistoryEntry::Message { message, .. } => {
+                        Some(message)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
             let entries = crate::app::session_ops::rebuild_entries(&messages);
             let view = self.units.views.entry(agent_id).or_default();
             view.chat.set_entries(entries);

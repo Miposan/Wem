@@ -1,7 +1,7 @@
 //! AgentRuntime — 执行实体（「agent」在代码里的对应物）
 //!
 //! 主/子同型：身份（id/kind/parent）、能力（config/permission/context）、运行
-//! 状态（state/pending_approval/cancel）都住这里；差异只在出生时填不同字段
+//! 状态（state/pending_interaction/cancel）都住这里；差异只在出生时填不同字段
 //! （new 填 main、new_sub 填 sub + 剔除派发工具），执行（run）完全复用。
 //!
 //! 执行资源经 RuntimeDeps 注入（models/tools/execution/hooks/stats/event_tx/
@@ -53,6 +53,14 @@ pub struct PendingQuestion {
     pub tx: tokio::sync::oneshot::Sender<Vec<wem_protocol::event::QuestionAnswer>>,
     pub questions: Vec<wem_protocol::event::UserQuestion>,
     pub auto_resolution_ms: Option<u64>,
+}
+
+/// 当前 Run 等待用户处理的唯一交互。
+///
+/// 审批和提问共用同一个等待槽，避免两个 `Option` 同时存在。
+pub enum PendingInteraction {
+    Approval(PendingApproval),
+    Question(PendingQuestion),
 }
 
 /// 待投递的消息：内容 + 投递时机（来源长在消息自己身上）。
@@ -264,10 +272,8 @@ pub struct AgentRuntime {
     pub context_manager: Arc<Mutex<ContextManager>>,
     /// 当前运行状态
     pub state: AgentRunState,
-    /// 当前等待审批的工具调用
-    pub pending_approval: Option<PendingApproval>,
-    /// 当前等待回答的提问（ask_user）
-    pub pending_question: Option<PendingQuestion>,
+    /// 当前等待用户处理的交互（审批或提问）
+    pub pending_interaction: Option<PendingInteraction>,
     /// 待投递队列（忙时投递）：一条队列，条目自带投递时机。
     /// 排队与投递各自落账（InputQueued / InputClaimed），崩溃恢复靠重放
     pub pending: std::collections::VecDeque<PendingMessage>,
@@ -288,10 +294,6 @@ pub struct AgentRuntime {
 }
 
 impl AgentRuntime {
-    pub fn event_stream(&self) -> AgentEventStream {
-        self.deps.event_tx.clone()
-    }
-
     /// 主 agent 构造。global_policy 是全局默认的 context 策略（wem.json
     /// [agent].context_policy），会话覆盖（config.context_policy）优先于它。
     /// initial_context 是恢复场景的重放产物（新建场景传空）。
@@ -336,8 +338,7 @@ impl AgentRuntime {
             permission,
             context_manager,
             state: AgentRunState::Idle,
-            pending_approval: None,
-            pending_question: None,
+            pending_interaction: None,
             pending: std::collections::VecDeque::new(),
             cancel,
             session_cancel,
@@ -460,7 +461,7 @@ impl AgentRuntime {
             let position = rt.enqueue(mode.into(), id.clone(), message.clone());
             let busy = matches!(
                 rt.state,
-                AgentRunState::Running | AgentRunState::WaitingApproval
+                AgentRunState::Running | AgentRunState::WaitingForUser
             );
             let start = if !busy && wake {
                 // 空闲：队列里积压的条目比这条更早，一起提前到本轮

@@ -14,10 +14,9 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Duration;
 
 use wem_protocol::event::{AgentEvent, QuestionAnswer};
-use wem_protocol::message::Message;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
-    CreateSessionRequest, RewindPoint, SessionRoster, SessionSnapshot, SessionSummary,
+    AgentHistoryPage, CreateSessionRequest, RewindPoint, SessionSnapshot, SessionSummary,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -34,7 +33,6 @@ pub(crate) enum Lane {
     SubChat(String, String),
     Session(String),
     Config,
-    Roster(String),
     TaskOutput(String, String),
 }
 
@@ -59,7 +57,6 @@ pub(crate) enum RequestKey {
     ConfigOpen,
     ConfigFetch,
     ConfigSave,
-    Roster(String),
     AgentArchive(String, String),
     ContextSnapshot(String, String),
     TaskOutput(String, String),
@@ -157,9 +154,6 @@ pub(crate) enum BackendCommand {
     ProviderModels {
         provider: serde_json::Value,
     },
-    Roster {
-        session_id: String,
-    },
     AgentArchive {
         session_id: String,
         agent_id: String,
@@ -198,7 +192,6 @@ impl BackendCommand {
             Self::WriteAgentConfig { .. }
             | Self::SetDefaultModel { .. }
             | Self::ProviderModels { .. } => Lane::Config,
-            Self::Roster { session_id } => Lane::Roster(session_id.clone()),
             Self::TaskOutput {
                 session_id,
                 task_id,
@@ -250,7 +243,6 @@ impl BackendCommand {
             Self::ReadAgentConfig => Some(RequestKey::ConfigOpen),
             Self::WriteAgentConfig { .. } => Some(RequestKey::ConfigSave),
             Self::ProviderModels { .. } => Some(RequestKey::ConfigFetch),
-            Self::Roster { session_id } => Some(RequestKey::Roster(session_id.clone())),
             Self::AgentArchive {
                 session_id,
                 agent_id,
@@ -317,7 +309,6 @@ impl BackendCommand {
             | Self::Diff { .. }
             | Self::ReadAgentConfig
             | Self::ProviderModels { .. }
-            | Self::Roster { .. }
             | Self::AgentArchive { .. }
             | Self::ContextSnapshot { .. }
             | Self::TaskOutput { .. }
@@ -402,10 +393,9 @@ pub(crate) enum CommandOutcome {
         switched: Option<(String, Result<(), String>)>,
     },
     ProviderModelsLoaded(Result<Vec<String>, String>),
-    RosterLoaded(Result<SessionRoster, String>),
     AgentArchiveLoaded {
         agent_id: String,
-        result: Result<Vec<Message>, String>,
+        result: Result<AgentHistoryPage, String>,
     },
     ContextSnapshotLoaded(Result<wem_protocol::context::ContextSnapshot, String>),
     TaskOutputLoaded {
@@ -825,15 +815,6 @@ impl App {
                 self.apply_provider_models(result);
                 true
             }
-            CommandOutcome::RosterLoaded(result) => {
-                match result {
-                    Ok(roster) => self.units.apply_roster(roster),
-                    Err(e) => self.main.chat.push_entry(ChatEntry::Error {
-                        text: format!("获取执行单元名单失败: {e}"),
-                    }),
-                }
-                true
-            }
             CommandOutcome::AgentArchiveLoaded { agent_id, result } => {
                 self.apply_agent_archive(agent_id, result);
                 true
@@ -893,12 +874,13 @@ impl App {
             crate::app::session_ops::HistoryWindow::new(session_ops::snapshot_messages(&content));
         let entries = history_window.entries();
         let restored_truncated = history_window.has_older();
-        if !content.config.model.is_empty() {
-            self.env.model = content.config.model;
+        if !content.main_agent.config.model.is_empty() {
+            self.env.model = content.main_agent.config.model.clone();
         }
         self.agent.session_id = session_id.clone();
         self.agent.client.set_focus(&session_id);
         self.units = crate::app::UnitsState::new();
+        self.units.apply_roster(content.roster.clone());
         self.context_view.close();
         self.agent.queued_inputs.clear();
         self.run_started = None;
@@ -917,7 +899,6 @@ impl App {
         self.landing = false;
         self.phase = AppPhase::Idle;
         self.async_state.invalidate_session();
-        self.request_session_roster();
         self.main.chat.push_entry(ChatEntry::SystemInfo {
             text: "✓ 会话已就绪".into(),
         });
@@ -1423,14 +1404,13 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
         BackendCommand::ProviderModels { provider } => {
             CommandOutcome::ProviderModelsLoaded(client.list_provider_models(&provider).await)
         }
-        BackendCommand::Roster { session_id } => {
-            CommandOutcome::RosterLoaded(client.session_roster(&session_id).await)
-        }
         BackendCommand::AgentArchive {
-            session_id: _,
+            session_id,
             agent_id,
         } => {
-            let result = client.agent_log(&agent_id, 200).await;
+            let result = client
+                .agent_history(&session_id, &agent_id, None, 200)
+                .await;
             CommandOutcome::AgentArchiveLoaded { agent_id, result }
         }
         BackendCommand::ContextSnapshot {

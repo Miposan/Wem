@@ -24,7 +24,7 @@
 //!
 //! ## 状态枚举的层次
 //!
-//! - AgentMembershipState：成员在会话里的生命周期（活跃/待机/休眠/已释放）
+//! - AgentMembershipState：成员在会话里的生命周期（活跃/待机/休眠）
 //! - AgentRunState：一个 Agent 当前 Run 的执行状态（空闲/运行/等确认/落定）
 //! - Phase：一轮之内的细粒度阶段（准备/等模型/执行工具/完成）
 
@@ -33,14 +33,13 @@ use ts_rs::TS;
 
 use crate::permission::{DecisionReason, RuleUpdate};
 
-/// Agent 在会话里的生命周期。休眠只销毁运行时，身份和事件流仍在。
+/// Agent 在会话里的生命周期。休眠只销毁运行时，身份和历史仍在。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentMembershipState {
     Active,
     Idle,
     Hibernated,
-    Released,
 }
 
 /// 一个 Agent 当前 Run 的执行状态。
@@ -49,10 +48,23 @@ pub enum AgentMembershipState {
 pub enum AgentRunState {
     Idle,
     Running,
-    WaitingApproval,
+    WaitingForUser,
     Settled,
     Cancelled,
     Error,
+}
+
+impl AgentRunState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running => "running",
+            Self::WaitingForUser => "waiting_for_user",
+            Self::Settled => "settled",
+            Self::Cancelled => "cancelled",
+            Self::Error => "error",
+        }
+    }
 }
 
 /// AgentLoop 内部的阶段，通过事件广播给客户端

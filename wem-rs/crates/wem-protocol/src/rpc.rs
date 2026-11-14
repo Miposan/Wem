@@ -48,18 +48,15 @@ pub mod methods {
     pub const SESSION_REWIND: &str = "session.rewind";
     pub const SESSION_REWIND_POINTS: &str = "session.rewind_points";
     pub const SESSION_REWIND_CONVERSATION: &str = "session.rewind_conversation";
-    pub const SESSION_ROSTER: &str = "session.roster";
     pub const SESSION_SEARCH: &str = "session.search";
     pub const SESSION_SNAPSHOTS: &str = "session.snapshots";
     pub const SESSION_TASK_OUTPUT: &str = "session.task_output";
     pub const SESSION_TASK_TERMINATE: &str = "session.task_terminate";
     pub const SESSION_UPDATE_CONTEXT: &str = "session.update_context";
-    pub const SESSION_VIEW: &str = "session.view";
 
     // ─── agent 级（agent.*）──────────────────────────────────────
 
     pub const AGENT_CANCEL: &str = "agent.cancel";
-    pub const AGENT_LOG: &str = "agent.log";
     pub const AGENT_SUBSCRIBE: &str = "agent.subscribe";
     pub const AGENT_UNSUBSCRIBE: &str = "agent.unsubscribe";
     pub const AGENT_HISTORY: &str = "agent.history";
@@ -132,15 +129,12 @@ pub mod methods {
         SESSION_REWIND,
         SESSION_REWIND_POINTS,
         SESSION_REWIND_CONVERSATION,
-        SESSION_ROSTER,
         SESSION_SEARCH,
         SESSION_SNAPSHOTS,
         SESSION_TASK_OUTPUT,
         SESSION_TASK_TERMINATE,
         SESSION_UPDATE_CONTEXT,
-        SESSION_VIEW,
         AGENT_CANCEL,
-        AGENT_LOG,
         AGENT_SUBSCRIBE,
         AGENT_UNSUBSCRIBE,
         AGENT_HISTORY,

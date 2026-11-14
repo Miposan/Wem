@@ -151,10 +151,9 @@ export function ChatApp(): React.ReactElement {
         entry.type === 'message' ? [entry.message] : [],
       ),
     )
-    await subscribeAgent(sessionId, 'main')
     resetChatIds()
     settingsSyncRef.current = Promise.resolve(true)
-    if (snapshot.config.model) setModel(snapshot.config.model)
+    if (snapshot.main_agent.config.model) setModel(snapshot.main_agent.config.model)
     setChat({
       ...emptyChatState(sessionId),
       entries: rebuildEntries(history),
@@ -303,7 +302,6 @@ export function ChatApp(): React.ReactElement {
       thinking: thinking === 'default' ? null : thinking,
     })
     const snapshot = await subscribeSession(sessionId)
-    await subscribeAgent(sessionId, 'main')
     settingsSyncRef.current = Promise.resolve(true)
     resetChatIds()
     setChat(emptyChatState(sessionId))

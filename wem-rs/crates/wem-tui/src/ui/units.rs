@@ -168,7 +168,7 @@ pub(crate) fn phase_label(phase: AppPhase) -> (&'static str, Color) {
 pub(crate) fn status_word(status: &str) -> &'static str {
     match crate::app::units::EntityStatus::parse(status) {
         EntityStatus::Running => "运行中",
-        EntityStatus::WaitingApproval => "待审批",
+        EntityStatus::WaitingForUser => "待处理",
         EntityStatus::Idle => "待机",
         EntityStatus::Hibernated => "休眠",
         EntityStatus::Completed => "已完成",
@@ -189,7 +189,7 @@ pub(crate) fn status_detail(status: &str) -> &str {
 fn status_glyph(status: &str, frame: u32) -> (&'static str, Color) {
     match crate::app::units::EntityStatus::parse(status) {
         EntityStatus::Running => (spinner_char(frame), theme::accent()),
-        EntityStatus::WaitingApproval => ("◐", theme::warning()),
+        EntityStatus::WaitingForUser => ("◐", theme::warning()),
         EntityStatus::Idle | EntityStatus::Hibernated => ("○", theme::inactive()),
         // 终态不立即消失（条上留到名册刷新）：成功 / 失败必须一眼可辨
         EntityStatus::Completed => ("✓", theme::success()),
@@ -211,7 +211,7 @@ mod tests {
         use crate::app::units::EntityStatus;
         for (raw, running) in [
             ("running", true),
-            ("waitingapproval", false),
+            ("waiting_for_user", false),
             ("completed", false),
             ("settled", false),
             ("done (exit 0)", false),

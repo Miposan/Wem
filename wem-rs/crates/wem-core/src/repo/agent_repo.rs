@@ -189,6 +189,25 @@ pub fn update_status(db: &Db, id: &str, status: &str, outcome_summary: &str) {
     }
 }
 
+/// 更新任务摘要和运行态。子 Agent 在收到新一轮任务时使用。
+pub fn update_summary_and_status(
+    db: &Db,
+    id: &str,
+    status: &str,
+    summary: &str,
+    outcome_summary: &str,
+) {
+    let conn = crate::repo::init::lock_db(db);
+    if let Err(error) = conn.execute(
+        "UPDATE agents
+            SET summary = ?2, status = ?3, outcome_summary = ?4, updated_at = ?5
+          WHERE id = ?1",
+        params![id, summary, status, outcome_summary, crate::util::now_iso()],
+    ) {
+        tracing::warn!("子 agent 任务摘要更新失败: {error}");
+    }
+}
+
 /// 与 update_status 相同的单行状态迁移，但把错误交回事务调用方。
 /// 启动/投递回滚需要知道持久状态是否真的退回。
 pub fn update_status_checked(
@@ -230,7 +249,7 @@ pub fn release_agent(db: &Db, id: &str, summary: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 按会话查登记行（agent_log / list_agents / roster 用），启动时间倒序
+/// 按会话查登记行（成员恢复与任务投影用），启动时间倒序
 pub fn list_by_session(db: &Db, session_id: &str) -> Result<Vec<AgentRow>, String> {
     let conn = crate::repo::init::lock_db(db);
     let mut stmt = conn
@@ -375,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn release_keeps_agent_log_as_archive() {
+    fn release_keeps_agent_history_as_archive() {
         let db = mem_db();
         insert_running(
             &db,

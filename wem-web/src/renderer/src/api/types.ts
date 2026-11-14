@@ -187,8 +187,8 @@ export interface AgentSnapshot {
   parent?: string
   name: string
   summary: string
-  lifecycle: 'active' | 'idle' | 'hibernated' | 'released'
-  run_state: string
+  lifecycle: 'active' | 'idle' | 'hibernated'
+  run_state: 'idle' | 'running' | 'waiting_for_user' | 'settled' | 'cancelled' | 'error'
   config: {
     model: string
     temperature: number
@@ -216,7 +216,6 @@ export interface AgentStreamEvent {
 export interface SessionSnapshot {
   session_id: string
   workspace: string | null
-  config: AgentSnapshot['config']
   roster: SessionRoster
   queued_inputs: Array<{ id: string; text: string; timing: string }>
   apps_generation: number

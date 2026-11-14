@@ -393,7 +393,7 @@ pub fn messages_between(
     Ok(out)
 }
 
-/// 读 Message 尾部 N 条（agent_log 用；seq 降序取再翻回升序）。
+/// 读 Message 尾部 N 条（历史与任务输出用；seq 降序取再翻回升序）。
 /// 子 agent 的流也用本函数——session_id 传 agent_id
 pub fn tail_messages(conn: &Connection, session_id: &str, n: usize) -> Vec<Message> {
     let mut stmt = match conn.prepare(
@@ -1130,7 +1130,7 @@ pub fn delete_session_facts(
     tx.commit()
 }
 
-pub fn delete_agent_log(conn: &Connection, agent_id: &str) -> Result<(), rusqlite::Error> {
+pub fn delete_agent_messages(conn: &Connection, agent_id: &str) -> Result<(), rusqlite::Error> {
     conn.execute(
         "DELETE FROM agent_messages WHERE agent_id = ?1",
         params![agent_id],
