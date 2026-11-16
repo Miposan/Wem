@@ -24,7 +24,13 @@ pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result
     };
     ctx.resources
         .file_tracker
-        .verify(&ctx.ident.agent_id, path, mtime)
+        .verify(
+            &ctx.ident.agent_id,
+            path,
+            &ctx.env.working_dir,
+            mtime,
+            meta.len(),
+        )
 }
 
 /// 落盘后记录 mtime（agent 知道文件当前状态，后续编辑不误报「被外部改过」）
@@ -34,7 +40,13 @@ pub(super) async fn touch_after_edit(ctx: &ToolContext, path: &Path) {
     {
         ctx.resources
             .file_tracker
-            .touch(&ctx.ident.agent_id, path.to_path_buf(), mtime);
+            .touch(
+                &ctx.ident.agent_id,
+                path,
+                &ctx.env.working_dir,
+                mtime,
+                meta.len(),
+            );
     }
 }
 

@@ -158,7 +158,13 @@ impl Tool for FileRead {
         {
             ctx.resources
                 .file_tracker
-                .touch(&ctx.ident.agent_id, path.clone(), mtime);
+                .touch(
+                    &ctx.ident.agent_id,
+                    &path,
+                    &ctx.env.working_dir,
+                    mtime,
+                    meta.len(),
+                );
         }
         ToolResult::ok(out)
     }
@@ -334,10 +340,11 @@ mod tests {
         assert!(r.content.contains("has not been read"), "{}", r.content);
 
         // 标记读过 → 覆盖成功且回带 diff
-        let mtime = std::fs::metadata(&target).unwrap().modified().unwrap();
+        let meta = std::fs::metadata(&target).unwrap();
+        let mtime = meta.modified().unwrap();
         ctx.resources
             .file_tracker
-            .touch("main", target.clone(), mtime);
+            .touch("main", &target, &ctx.env.working_dir, mtime, meta.len());
         let r = FileWrite
             .execute(
                 serde_json::json!({"path": "a.txt", "content": "new\n"}),
