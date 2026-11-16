@@ -1316,7 +1316,12 @@ impl AgentLoop {
         inputs: Vec<crate::agent::runtime::PendingMessage>,
     ) -> Result<(), AgentError> {
         for input in inputs {
-            let crate::agent::runtime::PendingMessage { id, message, .. } = input;
+            let crate::agent::runtime::PendingMessage {
+                id,
+                message,
+                source,
+                ..
+            } = input;
             // 入队时消息已构造完整（含多模态附件块）——投递直接写入消息历史
             self.persist_message(message).await?;
             // 写日志之后再销账：中途崩溃时未销的重投、已销的不重投
@@ -1324,7 +1329,7 @@ impl AgentLoop {
                 ids: vec![id.clone()],
             })
             .map_err(AgentError::EventLog)?;
-            let _ = self.event_tx.send(AgentEvent::InputClaimed { id });
+            let _ = self.event_tx.send(AgentEvent::InputClaimed { id, source });
         }
         Ok(())
     }

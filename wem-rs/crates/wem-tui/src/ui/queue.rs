@@ -41,23 +41,32 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let budget = (area.width as usize).saturating_sub(6).max(8);
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(2);
 
-    // 首行：排队现状 + 条数 + 取回键。不承诺投递档位——InputQueued 事件
-    // 只带 id/text，队列里可能混着子 agent 交回、系统通知与其它客户端的
-    // follow_up，统一说「并入本轮」会标错（档位语义见输入框提示与文档）
+    // 首行：排队现状 + 条数 + 档位 + 取回键。档位取**最先被消费**的那条
+    //（服务端按来源优先级排序，队首就是下一步会看到的），说清「何时生效」
+    let hint = match queued.front().map(|q| q.delivery) {
+        Some(wem_protocol::session::DeliveryMode::Steer) => "下一步生效",
+        Some(wem_protocol::session::DeliveryMode::FollowUp) => "本轮结束后",
+        None => "",
+    };
     lines.push(Line::from(vec![
         Span::styled(" ⌛ 排队中 ", Style::default().fg(theme::warning())),
         Span::styled(
             format!("{} 条", queued.len()),
             Style::default().fg(theme::text()),
         ),
+        Span::styled(format!(" · {hint}"), Style::default().fg(theme::subtle())),
         Span::styled(" · ⌥↑ 取回", Style::default().fg(theme::subtle())),
     ]));
 
-    // 次行：只给最近一条（dim、换行压平、按宽度截断）
-    if let Some((_, text)) = queued.last() {
-        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // 次行：只给最近一条（来源标记 + 压平截断的正文）——机器事件与用户
+    // 输入在排队区也必须一眼可分：机器事件没有「取回」语义，标出来免得误认
+    if let Some(last) = queued.back() {
+        let flat = last.text.split_whitespace().collect::<Vec<_>>().join(" ");
         lines.push(Line::from(vec![
-            Span::styled("   ↳ ", Style::default().fg(theme::subtle())),
+            Span::styled(
+                format!("   ↳ {} ", source_badge(&last.source)),
+                Style::default().fg(theme::subtle()),
+            ),
             Span::styled(
                 super::text::truncate_width(&flat, budget),
                 Style::default().fg(theme::inactive()),
@@ -66,6 +75,19 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     }
 
     f.render_widget(Paragraph::new(lines), area);
+}
+
+/// 排队条目的来源徽标：用户输入无徽标（它就是对话主体的预告），
+/// 机器来源各给一个短记，子 agent 带名字
+fn source_badge(source: &wem_protocol::session::InboundSource) -> String {
+    use wem_protocol::session::InboundSource as S;
+    match source {
+        S::User => String::new(),
+        S::Task { id } => format!("✓ task:{id}"),
+        S::SubAgent { name, .. } => format!("🤖 {name}"),
+        S::Timer => "⏱ timer".to_string(),
+        S::System => "≡ system".to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -91,12 +113,12 @@ mod tests {
     async fn height_is_two_when_queued() {
         let mut app = test_app().await;
         assert_eq!(height(&app), 0, "无排队不占高度");
-        app.agent.queued_inputs.push(("q0".into(), "one".into()));
+        app.agent.queued_inputs.push(super::tests::queued("q0", "one"));
         assert_eq!(height(&app), 2, "1 条 = 2 行");
         for i in 1..6 {
             app.agent
                 .queued_inputs
-                .push((format!("q{i}"), format!("m{i}")));
+                .push(super::tests::queued(&format!("q{i}"), &format!("m{i}")));
         }
         assert_eq!(height(&app), 2, "多条仍封顶 2 行");
     }
@@ -108,7 +130,7 @@ mod tests {
         for i in 0..3 {
             app.agent
                 .queued_inputs
-                .push((format!("q{i}"), format!("消息{i}")));
+                .push(super::tests::queued(&format!("q{i}"), &format!("消息{i}")));
         }
         let h = height(&app);
         let mut terminal = ratatui::Terminal::new(TestBackend::new(60, h)).unwrap();

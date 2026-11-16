@@ -263,44 +263,59 @@ pub struct Notice {
     /// 通知目标 agent；None 表示主 agent
     pub target_agent_id: Option<String>,
     pub text: String,
-    pub scheduled: bool,
-    pub kind: MessageKind,
-    pub sender: MessageSender,
+    /// 来源：决定模型侧前缀、队列优先级与界面渲染（是否进对话流）
+    pub source: wem_protocol::session::InboundSource,
 }
 
 impl Notice {
-    /// 任务完成 / 失败：回给发起该任务的 agent（主 agent 记 None）。
-    /// scheduled = false：自发型，受连续唤醒预算管
+    /// 用户（或主 agent 代用户）发给某个 agent 的消息
+    pub fn user(text: String) -> Self {
+        Self {
+            target_agent_id: None,
+            text,
+            source: wem_protocol::session::InboundSource::User,
+        }
+    }
+
+    /// 任务完成 / 失败：回给发起该任务的 agent（主 agent 记 None）
     pub fn task(owner: &str, task_id: &str, text: String) -> Self {
         Self {
             target_agent_id: (owner != wem_protocol::session::MAIN_AGENT_ID)
                 .then(|| owner.to_string()),
             text,
-            scheduled: false,
-            kind: MessageKind::Notice,
-            sender: MessageSender::new(format!("task:{task_id}")),
+            source: wem_protocol::session::InboundSource::Task {
+                id: task_id.to_string(),
+            },
         }
     }
 
-    /// 子 agent 交回主 agent 的汇报（来源按 SubAgent 分账可见）
-    pub fn sub_agent_report(agent_id: &str, text: String) -> Self {
+    /// 子 agent 交回主 agent 的汇报
+    pub fn sub_agent_report(agent_id: &str, name: String, text: String) -> Self {
         Self {
             target_agent_id: Some(wem_protocol::session::MAIN_AGENT_ID.to_string()),
             text,
-            scheduled: false,
-            kind: MessageKind::SubAgent,
-            sender: MessageSender::agent(agent_id),
+            source: wem_protocol::session::InboundSource::SubAgent {
+                id: agent_id.to_string(),
+                name,
+            },
         }
     }
 
-    /// 定时唤醒：约定型（agent 自己的承诺），不受连续唤醒预算限制
+    /// 定时唤醒
     pub fn timer(target_agent_id: Option<String>, text: String) -> Self {
         Self {
             target_agent_id,
             text,
-            scheduled: true,
-            kind: MessageKind::Notice,
-            sender: MessageSender::new("timer"),
+            source: wem_protocol::session::InboundSource::Timer,
+        }
+    }
+
+    /// 系统提示（hook / 错误 / 环境变化）
+    pub fn system(target_agent_id: Option<String>, text: String) -> Self {
+        Self {
+            target_agent_id,
+            text,
+            source: wem_protocol::session::InboundSource::System,
         }
     }
 }

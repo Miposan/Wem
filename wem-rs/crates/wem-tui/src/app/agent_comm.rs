@@ -322,6 +322,16 @@ pub struct Outgoing {
     pub text: String,
 }
 
+/// 排队中的一条输入。来源与档位由服务端在 InputQueued 事件里给出——
+/// 排队区据此说明「这是什么、什么时候生效」，撤回只对用户输入开放
+#[derive(Debug, Clone)]
+pub struct QueuedInput {
+    pub id: String,
+    pub text: String,
+    pub source: wem_protocol::session::InboundSource,
+    pub delivery: wem_protocol::session::DeliveryMode,
+}
+
 impl Outgoing {
     /// 发给主 agent
     pub fn to_main(text: String) -> Self {
@@ -356,9 +366,9 @@ pub struct AgentComm {
     /// 「答题中 / 已答待发」两个阶段，面板的存续不另设判据
     pub pending_question: Option<PendingQuestionCtx>,
     pub cancel_started: Option<Instant>,
-    /// 排队中的输入（id → 文本；InputQueued/InputClaimed 事件维护）——
-    /// Alt+↑ 逐条撤回编辑
-    pub queued_inputs: Vec<(String, String)>,
+    /// 排队中的输入（InputQueued/InputClaimed 事件维护）——
+    /// Alt+↑ 逐条撤回编辑；只有用户输入可撤回（机器事件没有「取回」语义）
+    pub queued_inputs: Vec<QueuedInput>,
     /// 连接失联起始时刻（loop 进行中断联超过阈值即放弃等待，防永久卡住）
     pub disconnected_since: Option<Instant>,
     /// 连接恢复后需要重新拉取原子快照。

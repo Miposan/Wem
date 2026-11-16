@@ -543,6 +543,77 @@ pub enum DeliveryMode {
     FollowUp,
 }
 
+/// 入站消息的来源。
+///
+/// 队列里混着用户输入、子 agent 汇报、任务完成通知、定时唤醒与系统提示——
+/// 来源是**结构化属性**（不靠文本前缀猜）：模型侧据此打来源标记，
+/// 客户端据此选渲染样式，队列据此排优先级。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum InboundSource {
+    /// 用户输入（唯一可撤回、可编辑的来源）
+    User,
+    /// 后台任务完成 / 失败
+    Task { id: String },
+    /// 子 agent 交回主 agent 的汇报
+    SubAgent { id: String, name: String },
+    /// 定时唤醒（agent 自己设的提醒）
+    Timer,
+    /// 系统提示（hook、错误、环境变化）
+    System,
+}
+
+impl InboundSource {
+    /// 队列内排序权重：越小越先被消费。
+    ///
+    /// 任务完成与定时唤醒排最前——它们是模型正在等的「答案」，越早进上下文
+    /// 越好；用户输入其次（同一边界内才比先后，抢占不存在）；子 agent 汇报
+    /// 再次，系统提示最后。
+    pub fn priority(&self) -> u8 {
+        match self {
+            Self::Task { .. } | Self::Timer => 0,
+            Self::User => 1,
+            Self::SubAgent { .. } => 2,
+            Self::System => 3,
+        }
+    }
+
+    /// 是否在对话流里显示。机器事件（任务完成、定时唤醒）人类不想读——
+    /// 它们进上下文但不进界面；用户输入与子 agent 汇报照常显示
+    pub fn shown_in_chat(&self) -> bool {
+        matches!(self, Self::User | Self::SubAgent { .. } | Self::System)
+    }
+
+    /// 约定型触发（定时唤醒）：agent 设定时的承诺，不受连续唤醒预算限制
+    pub fn is_scheduled(&self) -> bool {
+        matches!(self, Self::Timer)
+    }
+
+    /// 模型可见的来源前缀。注入文本统一以它打头——模型据此区分
+    /// 「用户说的」与「机器报的」，不用从文案里猜
+    pub fn label(&self) -> String {
+        match self {
+            Self::User => String::new(),
+            Self::Task { id } => format!("[task {id}]"),
+            Self::SubAgent { name, .. } => format!("[sub agent {name}]"),
+            Self::Timer => "[timer]".to_string(),
+            Self::System => "[system]".to_string(),
+        }
+    }
+
+    /// 消息身份（进历史后仍可辨来源）：消息类别 + 发送者
+    pub fn identity(&self) -> (crate::message::MessageKind, crate::message::MessageSender) {
+        use crate::message::{MessageKind, MessageSender};
+        match self {
+            Self::User => (MessageKind::User, MessageSender::agent(MAIN_AGENT_ID)),
+            Self::Task { id } => (MessageKind::Notice, MessageSender::new(format!("task:{id}"))),
+            Self::SubAgent { id, .. } => (MessageKind::SubAgent, MessageSender::agent(id)),
+            Self::Timer => (MessageKind::Notice, MessageSender::new("timer")),
+            Self::System => (MessageKind::Notice, MessageSender::new("system")),
+        }
+    }
+}
+
 // ─── 会话全景（名下执行单元）────────────────────────────────────
 
 /// 单个执行单元的登记条目（主 agent / Sub agent / 后台 bash 通用）

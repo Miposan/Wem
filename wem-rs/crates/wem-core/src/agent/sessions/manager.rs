@@ -1473,6 +1473,7 @@ mod tests {
             crate::agent::runtime::DeliveryTiming::NextTurn,
             "q1".into(),
             wem_protocol::message::Message::user("queued"),
+            wem_protocol::session::InboundSource::User,
         );
 
         let view = mgr.session_snapshot(&id).await.expect("会话应有读模型");

@@ -492,22 +492,21 @@ impl Session {
         agent_id: &str,
         text: &str,
     ) -> Result<(), String> {
-        self.deliver_to_sub_agent(
-            agent_id,
-            text,
-            MessageKind::User,
-            MessageSender::agent(MAIN_ACTOR),
-        )
-        .await
+        self.deliver_to_sub_agent(agent_id, crate::agent::tasks::Notice::user(text.to_string()))
+            .await
     }
 
     pub(crate) async fn deliver_to_sub_agent(
         self: &Arc<Self>,
         agent_id: &str,
-        text: &str,
-        kind: MessageKind,
-        sender: MessageSender,
+        notice: crate::agent::tasks::Notice,
     ) -> Result<(), String> {
+        let (kind, sender) = notice.source.identity();
+        let text = match notice.source.label() {
+            label if label.is_empty() => notice.text.clone(),
+            label => format!("{label} {}", notice.text),
+        };
+        let text = text.as_str();
         let run_lease = self
             .work_lease()
             .await
@@ -549,6 +548,7 @@ impl Session {
                 &self.id,
                 Delivery {
                     message: msg,
+                    source: notice.source.clone(),
                     mode,
                     request_id: None,
                     on_done,
@@ -576,6 +576,7 @@ impl Session {
                 &self.id,
                 Delivery {
                     message: msg,
+                    source: notice.source.clone(),
                     mode: DeliveryMode::FollowUp,
                     request_id: None,
                     on_done,
@@ -635,11 +636,13 @@ impl Session {
         let Some(_lease) = self.work_lease().await else {
             return Err("session is closing; message was not delivered".to_string());
         };
-        let notice = format!("[sub agent {}] {text}", self.agent_label(&agent_id).await);
+        let name = self.agent_label(&agent_id).await;
         self.execution
             .tasks
             .notify(crate::agent::tasks::Notice::sub_agent_report(
-                &agent_id, notice,
+                &agent_id,
+                name,
+                text.to_string(),
             ));
         runtime.lock().await.mark_sent_to_main();
         Ok(())

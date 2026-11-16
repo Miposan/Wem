@@ -29,6 +29,7 @@ use wem_protocol::session::{
 };
 
 use crate::agent::context::effective_context_budget;
+use crate::agent::tasks::Notice;
 use crate::agent::runtime::PendingInteraction;
 use crate::agent::runtime::loop_runner::{InputPersistFn, PersistFn};
 use crate::agent::runtime::{
@@ -198,19 +199,14 @@ impl Session {
                 let Some(session) = session.upgrade() else {
                     break;
                 };
-                let _ = session.event_tx.send(AgentEvent::SystemNotice {
-                    text: notice.text.clone(),
-                });
-                if let Err(error) = session
-                    .inject_notice(
-                        notice.target_agent_id.as_deref(),
-                        &notice.text,
-                        notice.kind,
-                        notice.sender,
-                        notice.scheduled,
-                    )
-                    .await
-                {
+                // 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流——
+                // 人类不想读这类噪音；子 agent 汇报与系统提示照常显示
+                if notice.source.shown_in_chat() {
+                    let _ = session.event_tx.send(AgentEvent::SystemNotice {
+                        text: notice.text.clone(),
+                    });
+                }
+                if let Err(error) = session.inject_notice(notice).await {
                     tracing::warn!(
                         session = %session.id,
                         %error,
@@ -777,6 +773,7 @@ impl Session {
             &self.id,
             Delivery {
                 message,
+                source: wem_protocol::session::InboundSource::User,
                 mode,
                 request_id: normalized_request_id,
                 on_done: None,
@@ -822,7 +819,10 @@ impl Session {
         })?;
         let _ = self
             .event_tx
-            .send(AgentEvent::InputClaimed { id: id.to_string() });
+            .send(AgentEvent::InputClaimed {
+                id: id.to_string(),
+                source: input.source,
+            });
         self.signal_metadata();
         Ok(text)
     }
@@ -906,11 +906,11 @@ impl Session {
         let persist: InputPersistFn = self
             .deps
             .main_input_persist_fn(main_agent_key(&self.id), self.id.clone());
-        for id in cleared {
+        for (id, source) in cleared {
             persist(InputCommand::Claim {
                 ids: vec![id.clone()],
             })?;
-            let _ = self.event_tx.send(AgentEvent::InputClaimed { id });
+            let _ = self.event_tx.send(AgentEvent::InputClaimed { id, source });
         }
         self.signal_metadata();
         Ok(())
@@ -1437,13 +1437,7 @@ impl Session {
     /// 投递档位用「并入当前轮」（NextStep）而不是「等本轮结束」：后台任务
     /// 完成、子 agent 交回都是**模型正在等的答案**——等整轮结束意味着本轮内
     /// 看不到，只能靠 task_output 反复轮询（浪费 token 且滞后）
-    pub async fn inject_and_start(
-        &self,
-        text: &str,
-        kind: MessageKind,
-        sender: MessageSender,
-        scheduled: bool,
-    ) -> Result<(), String> {
+    pub async fn inject_and_start(&self, notice: Notice) -> Result<(), String> {
         use wem_protocol::session::DeliveryMode;
         let run_lease = self
             .work_lease()
@@ -1453,7 +1447,7 @@ impl Session {
         // 唤醒预算：空闲时自发型通知连续唤醒到次数即停——防自激循环
         //（01 阶段七 dsh 的教训）。预算耗尽仍要投递（内容不丢），只是不再
         // 起新轮，等下次有人带动；约定型（scheduled）是设定时的承诺，不进预算
-        let wake = scheduled
+        let wake = notice.source.is_scheduled()
             || self
                 .wake_budget
                 .fetch_update(
@@ -1466,11 +1460,20 @@ impl Session {
             tracing::info!("连续唤醒预算用完，通知只入队、不唤醒");
         }
 
+        // 模型可见的来源前缀：任务完成、定时唤醒、子 agent 汇报各自带标记，
+        // 模型据此区分「用户说的」与「机器报的」
+        let label = notice.source.label();
+        let text = if label.is_empty() {
+            notice.text
+        } else {
+            format!("{label} {}", notice.text)
+        };
+        let (kind, sender) = notice.source.identity();
         let msg = Message::from_parts(
             sender,
             kind,
             vec![wem_protocol::message::ContentBlock::Text {
-                text: text.to_string(),
+                text,
             }],
         );
         AgentRuntime::deliver(
@@ -1478,6 +1481,7 @@ impl Session {
             &self.id,
             Delivery {
                 message: msg,
+                source: notice.source,
                 mode: DeliveryMode::Steer,
                 request_id: None,
                 on_done: None,
@@ -1492,15 +1496,12 @@ impl Session {
     /// 把通知送到指定的 owner agent；None 或 main 走主 agent。
     pub async fn inject_notice(
         self: &Arc<Self>,
-        target_agent_id: Option<&str>,
-        text: &str,
-        kind: MessageKind,
-        sender: MessageSender,
-        scheduled: bool,
+        notice: Notice,
     ) -> Result<(), String> {
-        match target_agent_id.unwrap_or(MAIN_ACTOR) {
-            MAIN_ACTOR => self.inject_and_start(text, kind, sender, scheduled).await,
-            target => self.deliver_to_sub_agent(target, text, kind, sender).await,
+        let target = notice.target_agent_id.clone();
+        match target.as_deref() {
+            None | Some(MAIN_ACTOR) => self.inject_and_start(notice).await,
+            Some(target) => self.deliver_to_sub_agent(target, notice).await,
         }
     }
 

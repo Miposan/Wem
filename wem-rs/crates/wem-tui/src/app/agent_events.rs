@@ -8,9 +8,9 @@ use tokio::sync::broadcast;
 
 use wem_protocol::event::{AgentEvent, Phase};
 use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::SessionRoster;
+use wem_protocol::session::{InboundSource, SessionRoster};
 
-use crate::app::agent_comm::Outgoing;
+use crate::app::agent_comm::{Outgoing, QueuedInput};
 use crate::app::async_ops::BackendCommand;
 use crate::app::{App, AppPhase, ChatEntry};
 
@@ -295,12 +295,23 @@ impl App {
             | AgentEvent::ToolCallEnd { .. } => {}
             // 单 loop 结束：UI 无动作；事件为 hook/扩展提供 loop 边界信号
             AgentEvent::LoopEnd => {}
-            // 排队可见性：维护排队列表（Alt+↑ 撤回编辑的数据源）
-            AgentEvent::InputQueued { id, text } => {
-                self.agent.queued_inputs.push((id, text));
+            // 排队可见性：维护排队列表（Alt+↑ 撤回编辑的数据源）。
+            // 来源与档位随事件到达——排队区据此写清「这是什么、何时生效」
+            AgentEvent::InputQueued {
+                id,
+                text,
+                source,
+                delivery,
+            } => {
+                self.agent.queued_inputs.push(QueuedInput {
+                    id,
+                    text,
+                    source,
+                    delivery,
+                });
             }
-            AgentEvent::InputClaimed { id } => {
-                // 被服务端消费（真正开跑）：排队区移除 + 此刻才把它转成正式用户
+            AgentEvent::InputClaimed { id, source } => {
+                // 被服务端消费（真正开跑）：排队区移除 + 此刻才把它转成正式
                 // 消息进对话流——排队中不推进对话流（提交路径也没推），所以这里是
                 // 「排队输入何时出现在对话里」的**唯一**入口。取回（Alt+↑）走的是
                 // RPC（不经事件），此分支只匹配服务端 push 的 InputClaimed
@@ -308,15 +319,36 @@ impl App {
                     .agent
                     .queued_inputs
                     .iter()
-                    .position(|(qid, _)| *qid == id)
+                    .position(|q| q.id == id)
                 {
-                    let (_, text) = self.agent.queued_inputs.remove(pos);
-                    // 先落定上一轮的助手回复：followUp 被消费时 loop 在继续、**不发
-                    // RunSettled**，上一轮回复还留在流式缓冲里；而流式缓冲渲染在
-                    // 所有 entries **之后**。不先落定，这条用户消息（entry）就会压
-                    // 在上一轮回复上方（用户实拍的问题）。落定后顺序自然正确
-                    self.main.chat.finalize_streaming();
-                    self.main.chat.push_entry(ChatEntry::UserMessage { text });
+                    let queued = self.agent.queued_inputs.remove(pos);
+                    // 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流：
+                    // 人类不想读这类噪音，界面上它们只是一次静默的状态变化
+                    if source.shown_in_chat() {
+                        // 先落定上一轮的助手回复：followUp 被消费时 loop 在继续、
+                        // **不发 RunSettled**，上一轮回复还留在流式缓冲里；而流式
+                        // 缓冲渲染在所有 entries **之后**。不先落定，这条消息（entry）
+                        // 就会压在上一轮回复上方（用户实拍的问题）。落定后顺序自然正确
+                        self.main.chat.finalize_streaming();
+                        let entry = match &queued.source {
+                            // 用户输入：对话流的正式条目
+                            InboundSource::User => ChatEntry::UserMessage {
+                                text: queued.text,
+                            },
+                            // 子 agent 汇报：带名字的单行，不冒充用户消息
+                            InboundSource::SubAgent { name, .. } => ChatEntry::SystemInfo {
+                                text: format!("🤖 {name}：{}", queued.text),
+                            },
+                            // 系统提示：原样（任务完成与定时唤醒到不了这里）
+                            InboundSource::System => ChatEntry::SystemInfo {
+                                text: queued.text,
+                            },
+                            InboundSource::Task { .. } | InboundSource::Timer => unreachable!(
+                                "机器事件不在对话流显示（shown_in_chat 已过滤）"
+                            ),
+                        };
+                        self.main.chat.push_entry(entry);
+                    }
                 }
             }
             AgentEvent::StepProgress { step, max_steps } => {

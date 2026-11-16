@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::permission::{DecisionReason, RuleUpdate};
+use crate::session::{DeliveryMode, InboundSource};
 
 /// Agent 在会话里的生命周期。休眠只销毁运行时，身份和历史仍在。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -172,10 +173,17 @@ pub enum AgentEvent {
     InputQueued {
         id: String,
         text: String,
+        /// 来源：决定排队区的显示与「能不能撤回」
+        source: InboundSource,
+        /// 投递档位：排队区要说清「下一步生效」还是「本轮结束后」
+        delivery: DeliveryMode,
     },
     /// 输入出队（被消费或用户取回）：客户端从排队列表移除
     InputClaimed {
         id: String,
+        /// 来源：被消费的条目是什么。客户端据此选渲染样式——
+        /// 机器事件（任务完成 / 定时唤醒）进上下文但**不进对话流**
+        source: InboundSource,
     },
     /// 思考链增量（扩展思考），UI 渲染为独立的思考块
     ThinkingDelta {

@@ -65,7 +65,8 @@ pub enum PendingInteraction {
 }
 
 /// 待投递的消息：内容 + 投递时机（来源长在消息自己身上）。
-/// 三种来源共用这一条队列，投递点只有一个（step 边界）。
+/// 所有来源共用这一条队列（统一管理），投递点只有一个（step 边界）；
+/// 来源决定队列内优先级与是否进对话流（见 InboundSource）
 #[derive(Debug, Clone)]
 pub struct PendingMessage {
     /// 入队账（InputQueued）的 id——出队对账与崩溃恢复重投的凭据
@@ -74,12 +75,16 @@ pub struct PendingMessage {
     pub message: wem_protocol::message::Message,
     /// 最早什么时候能投递
     pub timing: DeliveryTiming,
+    /// 来源：排序权重与界面渲染都看它
+    pub source: wem_protocol::session::InboundSource,
 }
 
 /// 一次投递请求：要投的消息 + 它的投递参数
 pub struct Delivery {
     /// 完整消息（含多模态附件块——入队时就已构造好，投递直接写入消息历史）
     pub message: wem_protocol::message::Message,
+    /// 来源：谁发的（排序与渲染依据）
+    pub source: wem_protocol::session::InboundSource,
     /// 投递档位：并入当前轮 / 等本轮结束
     pub mode: wem_protocol::session::DeliveryMode,
     /// 用户请求的幂等键（仅用户消息带；起轮时记账用）
@@ -492,6 +497,7 @@ impl AgentRuntime {
     ) -> Result<Delivered, String> {
         let Delivery {
             message,
+            source,
             mode,
             request_id,
             on_done,
@@ -507,7 +513,7 @@ impl AgentRuntime {
                 delivery: mode,
                 message: message.clone(),
             })?;
-            let position = rt.enqueue(mode.into(), id.clone(), message.clone());
+            let position = rt.enqueue(mode.into(), id.clone(), message.clone(), source.clone());
             let busy = matches!(
                 rt.state,
                 AgentRunState::Running | AgentRunState::WaitingForUser
@@ -533,10 +539,20 @@ impl AgentRuntime {
                     run_lease,
                 );
                 // 广播放在同一把锁内：入队事件必须先于后续 claim 事件到达。
-                let _ = rt.deps.event_tx.send(AgentEvent::InputQueued { id, text });
+                let _ = rt.deps.event_tx.send(AgentEvent::InputQueued {
+                    id,
+                    text,
+                    source,
+                    delivery: mode,
+                });
                 Some(prepared.spawn())
             } else {
-                let _ = rt.deps.event_tx.send(AgentEvent::InputQueued { id, text });
+                let _ = rt.deps.event_tx.send(AgentEvent::InputQueued {
+                    id,
+                    text,
+                    source,
+                    delivery: mode,
+                });
                 None
             };
             (start, position)
@@ -554,13 +570,22 @@ impl AgentRuntime {
         timing: DeliveryTiming,
         id: String,
         message: wem_protocol::message::Message,
+        source: wem_protocol::session::InboundSource,
     ) -> usize {
-        self.pending.push_back(PendingMessage {
+        // 按来源优先级插入，同级保序（FIFO）。用户输入不会被机器事件
+        // 甩到后面，也不必等它们先清空——同一边界内只是先后顺序
+        let at = self
+            .pending
+            .iter()
+            .position(|p| p.source.priority() > source.priority())
+            .unwrap_or(self.pending.len());
+        self.pending.insert(at, PendingMessage {
             id,
             message,
             timing,
+            source,
         });
-        self.pending.len()
+        at + 1
     }
 
     /// 撤回一条排队输入（按 id）
@@ -606,14 +631,14 @@ impl AgentRuntime {
     }
 
     /// abort 清理：「并入当前轮」的条目作废（过时的即时纠正没有意义），
-    /// 返回被清条目的 id 供调用方**逐条销账**；「等本轮结束」的保留——
-    /// 等下次显式 send 时按序消费，不自动续跑
-    pub fn clear_next_step(&mut self) -> Vec<String> {
+    /// 返回被清的 (id, 来源) 供调用方**逐条销账**（客户端要知道清掉的是什么）；
+    /// 「等本轮结束」的保留——等下次显式 send 时按序消费，不自动续跑
+    pub fn clear_next_step(&mut self) -> Vec<(String, wem_protocol::session::InboundSource)> {
         let mut cleared = Vec::new();
         let mut rest = std::collections::VecDeque::new();
         for item in self.pending.drain(..) {
             if item.timing == DeliveryTiming::NextStep {
-                cleared.push(item.id);
+                cleared.push((item.id, item.source));
             } else {
                 rest.push_back(item);
             }
@@ -688,7 +713,12 @@ mod tests {
     }
 
     fn push(rt: &mut AgentRuntime, id: &str, timing: DeliveryTiming) {
-        rt.enqueue(timing, id.to_string(), Message::user(id));
+        rt.enqueue(
+            timing,
+            id.to_string(),
+            Message::user(id),
+            wem_protocol::session::InboundSource::User,
+        );
     }
 
     fn ids(items: &[PendingMessage]) -> Vec<&str> {
