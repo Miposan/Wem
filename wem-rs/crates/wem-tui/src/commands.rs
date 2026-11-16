@@ -159,7 +159,7 @@ impl App {
             // 模型配置表单（懒打开：tick 异步拉 agent.config.read）
             "/config" => self.request_open_config_form(),
             cmd if cmd.starts_with("/model ") => {
-                let name = cmd[7..].trim().to_string();
+                let name = arg_of(cmd, "/model ").trim().to_string();
                 if name.is_empty() {
                     let models = self.agent.models.clone();
                     self.main.chat.push_entry(ChatEntry::SystemInfo {
@@ -198,7 +198,7 @@ impl App {
                 });
             }
             cmd if cmd.starts_with("/theme ") => {
-                let name = cmd[7..].trim().to_string();
+                let name = arg_of(cmd, "/theme ").trim().to_string();
                 // 名字先对内置表校验：未命中报错并保持当前（此前静默回退
                 // fresh 还回显「已切换」）；成功才落偏好——退出时写回
                 // tui-state，否则下次启动被打回旧主题
@@ -236,7 +236,8 @@ impl App {
             "/context" => self.request_context(),
             "/status" => {
                 // 会话状态汇总（数据全在 env：模型/上下文/token/git，纯同步展示）
-                let ctx = if self.env.context_max > 0 {
+                // 占用率与状态栏芯片同源（EnvInfo::context_percent），不各算一遍
+                let ctx = if let Some(pct) = self.env.context_percent() {
                     let compact_tag = match self.env.compact {
                         wem_protocol::context::CompactStatus::Running => "（后台压缩中）",
                         wem_protocol::context::CompactStatus::Pending => "（压缩待应用）",
@@ -244,10 +245,7 @@ impl App {
                     };
                     format!(
                         "{} / {} ({}%){}",
-                        self.env.context_used,
-                        self.env.context_max,
-                        self.env.context_used * 100 / self.env.context_max,
-                        compact_tag
+                        self.env.context_used, self.env.context_max, pct, compact_tag
                     )
                 } else {
                     "-".to_string()
@@ -309,7 +307,7 @@ entries  {}{}",
                 self.request_rewind_picker();
             }
             _ if cmd.starts_with("/search ") => {
-                let query = cmd["/search ".len()..].trim().to_string();
+                let query = arg_of(cmd, "/search ").trim().to_string();
                 if !query.is_empty() {
                     self.request_search(query);
                 }
@@ -364,6 +362,14 @@ entries  {}{}",
         let custom = self.custom_commands.iter().find(|c| c.name == name)?;
         Some(custom.template.replace("$ARGUMENTS", args))
     }
+}
+
+/// 带参数命令的参数部分。调用点的 match 守卫已判过同一个前缀字面量，所以这里
+/// 一定有词：用 strip_prefix 取而不是 `cmd[7..]` 那种把前缀长度写死在调用点的
+/// 字节偏移（前缀一改就静默切到错位置，中文参数还可能切在多字节字符中间）
+fn arg_of<'a>(cmd: &'a str, prefix: &str) -> &'a str {
+    // 无前缀时退化成空参数（守卫保证不会走到），不 panic
+    cmd.strip_prefix(prefix).unwrap_or_default()
 }
 
 // ─── 自定义命令（.wem/commands）───────────────────────────────
@@ -504,6 +510,63 @@ mod tests {
                 Some(BackendCommand::SetDefaultModel { .. })
             ),
             "设默认应提交全局配置命令"
+        );
+    }
+
+    /// 带参数命令的参数取法与「前缀长度」脱钩：参数是中文（多字节）也整段取到，
+    /// 不再依赖 cmd[7..] 这类把 "/model ".len() 写死的偏移
+    #[tokio::test]
+    async fn command_args_survive_multibyte_prefixes() {
+        use crate::app::async_ops::BackendCommand;
+
+        assert_eq!(arg_of("/model gpt-4o", "/model "), "gpt-4o");
+        assert_eq!(arg_of("/search 关键词", "/search "), "关键词");
+
+        let mut app = crate::test_support::test_app().await;
+        app.handle_slash_command("/search 关键词");
+        assert!(
+            matches!(
+                app.drain_backend_commands().pop().map(|command| command.command),
+                Some(BackendCommand::Search { query, .. }) if query == "关键词"
+            ),
+            "中文关键词应原样传给检索命令"
+        );
+    }
+
+    /// /status 的上下文占用率与状态栏芯片同源（EnvInfo::context_percent）：
+    /// 窗口未知显示「-」，否则就是这一处算出来的百分比
+    #[tokio::test]
+    async fn status_shares_the_single_context_percent() {
+        use crate::app::ChatEntry;
+
+        let text_of = |app: &crate::app::App| -> String {
+            app.main
+                .chat
+                .entries
+                .iter()
+                .rev()
+                .find_map(|entry| match entry {
+                    ChatEntry::SystemInfo { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .expect("应推入一条系统信息")
+        };
+
+        let mut app = crate::test_support::test_app().await;
+        app.env.context_max = 0;
+        app.handle_slash_command("/status");
+        assert!(
+            text_of(&app).contains("context  -"),
+            "窗口未知时显示占位符"
+        );
+
+        app.env.context_used = 50_000;
+        app.env.context_max = 200_000;
+        app.handle_slash_command("/status");
+        assert!(
+            text_of(&app).contains("50000 / 200000 (25%)"),
+            "占用率应来自 context_percent: {}",
+            text_of(&app)
         );
     }
 }

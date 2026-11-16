@@ -2,6 +2,12 @@
 
 use std::path::PathBuf;
 
+/// 上下文占用告警阈值（百分比）。状态栏芯片与上下文页进度条共用这一组——
+/// 此前两处各写一套（芯片 80/95、页内 75/85），同一个会话头上还是黄色、
+/// 翻到上下文页已经变红了
+pub const CONTEXT_WARN_PCT: u32 = 80;
+pub const CONTEXT_CRIT_PCT: u32 = 95;
+
 pub struct EnvInfo {
     pub model: String,
     pub working_dir: PathBuf,
@@ -74,6 +80,16 @@ impl EnvInfo {
         Some((hits * 100 / self.total_input_tokens) as u32)
     }
 
+    /// 上下文占用百分比（context_used / context_max）。窗口未知（max = 0）时
+    /// 回 None——界面不显示 0%（与 cache_hit_percent 同口径）。
+    /// 状态栏芯片与 /status 共用它：占用率只在这里算一次
+    pub fn context_percent(&self) -> Option<u32> {
+        if self.context_max == 0 {
+            return None;
+        }
+        Some(self.context_used.saturating_mul(100) / self.context_max)
+    }
+
     /// Restore the context chips when an existing session snapshot is loaded.
     /// Token totals are intentionally omitted: `AgentUsageSnapshot` describes the
     /// latest request, while the header totals are cumulative for this client run.
@@ -133,5 +149,26 @@ mod tests {
 
         info.reset_usage();
         assert_eq!(info.cache_hit_percent(), None);
+    }
+
+    /// 上下文占用率：窗口未知（max = 0）不显示；否则一处算准（状态栏与 /status 同源）
+    #[test]
+    fn context_percent_single_source() {
+        let mut info = env();
+        info.context_max = 0;
+        assert_eq!(info.context_percent(), None, "窗口未知时不显示 0%");
+
+        info.context_max = 100_000;
+        info.context_used = 50_000;
+        assert_eq!(info.context_percent(), Some(50));
+
+        info.context_used = 1;
+        info.context_max = 3;
+        assert_eq!(info.context_percent(), Some(33), "整数除法按位截断");
+
+        // 越界（used > max）如实报出 >100%，不 panic
+        info.context_used = 400;
+        info.context_max = 100;
+        assert_eq!(info.context_percent(), Some(400));
     }
 }

@@ -140,9 +140,12 @@ impl UnitsState {
             ObserveTarget::Sub(id) => roster.sub_agents.iter().any(|e| &e.id == id),
             ObserveTarget::Task(id) => roster.tasks.iter().any(|e| &e.id == id),
         };
-        // 已释放的子 agent 的观察视图不再引用，随推送清掉（防随会话时长累积）
+        // 已释放单元的残留随推送清掉（防随会话时长累积）：子 agent 的观察视图与
+        // 任务的滚动状态同口径——两者都按 id 建表，只清一半会让另一半无界增长
         self.views
             .retain(|id, _| roster.sub_agents.iter().any(|e| &e.id == id));
+        self.task_scrolls
+            .retain(|id, _| roster.tasks.iter().any(|e| &e.id == id));
         if !alive {
             self.set_observe(ObserveTarget::Main);
         }
@@ -633,6 +636,30 @@ mod tests {
         // 主视图用的是 App.main.scroll，与任务视图互不影响
         u.set_observe(ObserveTarget::Main);
         assert_eq!(u.task_scrolls.get("t2").map(|s| s.offset), Some(3));
+    }
+
+    /// 任务结束（不在新名册）→ 它的滚动状态随推送清掉，与子 agent 的观察视图
+    /// 同口径。此前只清 views，task_scrolls 随任务数无界累积
+    #[test]
+    fn apply_roster_prunes_dead_task_scrolls() {
+        let mut u = UnitsState::new();
+        u.apply_roster(roster_with(&[], &["t1", "t2"]));
+        u.set_observe(ObserveTarget::Task("t1".into()));
+        u.task_scrolls.entry("t1".into()).or_default().offset = 5;
+        u.task_scrolls.entry("t2".into()).or_default().offset = 9;
+
+        // t1 结束，t2 还活着
+        u.apply_roster(roster_with(&[], &["t2"]));
+        assert!(
+            !u.task_scrolls.contains_key("t1"),
+            "结束任务的滚动状态应被清理"
+        );
+        assert_eq!(
+            u.task_scrolls.get("t2").map(|s| s.offset),
+            Some(9),
+            "活着的任务保留原滚动位置"
+        );
+        assert_eq!(u.observe, ObserveTarget::Main, "观察中的任务结束 → 回主视图");
     }
 
     /// 条命中：落在段内 → 目标；行不对/段外 → None

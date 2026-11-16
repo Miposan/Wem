@@ -20,6 +20,7 @@ use wem_protocol::{
     message::{ContentBlock, Message, MessageKind},
 };
 
+use crate::app::env::{CONTEXT_CRIT_PCT, CONTEXT_WARN_PCT};
 use crate::app::{ContextSection, ContextViewState};
 
 use super::{hints, text, theme};
@@ -630,6 +631,8 @@ fn summary_heading(label: &str) -> Line<'static> {
 }
 
 fn compact_line(tokens: &ContextTokenUsage, width: usize) -> Line<'static> {
+    // 占用率取自本快照的 token 数（不是 EnvInfo 的实时窗口），但阈值与状态栏
+    // 芯片同一组——同一会话在两处不会一个黄一个红
     let percent = tokens
         .total
         .saturating_mul(100)
@@ -637,9 +640,9 @@ fn compact_line(tokens: &ContextTokenUsage, width: usize) -> Line<'static> {
         .unwrap_or(0);
     let bar_width = width.saturating_sub(7).clamp(8, 22);
     let filled = (percent as usize * bar_width / 100).min(bar_width);
-    let bar_style = Style::default().fg(if percent >= 85 {
+    let bar_style = Style::default().fg(if percent >= CONTEXT_CRIT_PCT {
         theme::error()
-    } else if percent >= 75 {
+    } else if percent >= CONTEXT_WARN_PCT {
         theme::warning()
     } else {
         theme::success()

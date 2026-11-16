@@ -22,6 +22,44 @@ use crate::app::{App, ObserveTarget};
 /// Header 高度（1 行：猫图标 + 核心状态）
 pub const HEADER_H: u16 = 1;
 
+/// 底部托盘的四块。字段即区块，取用时不再用字符串名回查——此前清单里写一遍
+/// 名字、再按同一个字面量 find().expect() 取回来，名字有两份、拼错是运行期
+/// panic，现在拼错是编译错误
+struct Tray {
+    queue: Rect,
+    panel: Rect,
+    input: Rect,
+    units: Rect,
+}
+
+impl Tray {
+    /// 入参是四块的自报高度，顺序固定 queue → panel → input → units（与
+    /// bands::stack 的「从上到下」清单一致）。区块名只作 bands 的调试标签
+    fn stack(area: Rect, heights: [u16; 4]) -> Self {
+        let [queue_h, panel_h, input_h, units_h] = heights;
+        let laid = bands::stack(
+            area,
+            &[
+                ("queue", queue_h),
+                ("panel", panel_h),
+                ("input", input_h),
+                ("units", units_h),
+            ],
+        );
+        // bands::stack 对入参逐项返回（返回长度恒等于清单长度），四元解构不会
+        // 失败；失败只可能是 bands 的契约变了，属编程错误而非运行期输入
+        let [queue, panel, input, units] = laid.as_slice() else {
+            unreachable!("bands::stack 对每个入参返回一块");
+        };
+        Self {
+            queue: queue.area,
+            panel: panel.area,
+            input: input.area,
+            units: units.area,
+        }
+    }
+}
+
 pub fn render(f: &mut Frame, app: &mut App) {
     let area = f.area();
     // 本帧光标落点由各视图写入（输入框 / 文档编辑器），这里先清空——
@@ -84,35 +122,23 @@ pub fn render(f: &mut Frame, app: &mut App) {
 
     // 底部托盘 = 一份「从上到下」的自报高度清单，由 bands 从底边往上统一分配
     // （不再逐块手算 Rect）。插拔一块只动这份清单；提问时输入框归零让位给面板
-    let strip = bands::stack(
+    let Tray {
+        queue: queue_area,
+        panel: panel_area,
+        input: input_area,
+        units: units_area,
+    } = Tray::stack(
         area,
-        &[
-            ("queue", queue_h),
-            ("panel", panel_h),
-            ("input", if question_active { 0 } else { input_h }),
-            ("units", 1),
-        ],
+        [queue_h, panel_h, if question_active { 0 } else { input_h }, 1],
     );
-    // 名字取自上面同一份清单的字面量，必命中（拼错是运行期立刻炸，不是静默错位）
-    let area_of = |name: &str| -> Rect {
-        strip
-            .iter()
-            .find(|b| b.name == name)
-            .expect("band 名来自同一份清单，必存在")
-            .area
-    };
     let header_area = Rect {
         x: area.x,
         y: area.y,
         width: area.width,
         height: HEADER_H,
     };
-    let queue_area = area_of("queue");
-    let panel_area = area_of("panel");
-    let input_area = area_of("input");
     // 回写输入框区域：鼠标点击据此判断该聚焦输入还是让输入失焦（见 mouse_ops）
     app.input_area = input_area;
-    let units_area = area_of("units");
     // chat 底边 = 托盘最上面那个非空区块的顶边（历史照读到托盘为止）
     let chat_top = header_area.y + HEADER_H;
     let chat_bottom = if question_active {
@@ -211,6 +237,21 @@ mod tests {
     use super::*;
     use crate::app::{AppPhase, ObserveTarget};
     use crate::test_support::{CursorRecorder, test_app};
+
+    /// 托盘四块按位置落到具名字段：贴底的永远是单元条，零高度的面板不占位。
+    /// 此前四块靠字符串名回查（名字两份 + expect），改为字段后这条盯住
+    /// 「高度清单顺序 = 字段顺序」这个契约
+    #[test]
+    fn tray_maps_band_heights_to_named_fields() {
+        let area = Rect::new(0, 0, 80, 24);
+        let tray = Tray::stack(area, [2, 0, 3, 1]);
+
+        assert_eq!(tray.units.y + tray.units.height, 24, "单元条贴底");
+        assert_eq!(tray.input.y + tray.input.height, tray.units.y, "输入框在条上");
+        assert_eq!(tray.panel.height, 0, "零高度区块不占位");
+        assert_eq!(tray.panel.y, tray.queue.y + tray.queue.height);
+        assert_eq!(tray.queue.y, 24 - 2 - 3 - 1, "队列在最上，其余从上往下");
+    }
 
     /// 聚焦的输入框必须把光标交给终端——输入框有没有焦点，唯一的可见证据
     /// 就是它。用记录后端跑真实渲染管线：TestBackend 不记录光标指令，这一

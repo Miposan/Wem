@@ -13,6 +13,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use super::theme;
+use crate::app::env::{CONTEXT_CRIT_PCT, CONTEXT_WARN_PCT};
 use crate::app::App;
 
 pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
@@ -52,18 +53,15 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     // 吞掉，屏幕上只剩项目名
     //   0 = ctx 预警（≥80%，越界风险最该看见）、1 = model、2 = 普通 ctx%、
     //   3 = cache 命中率（省钱信号，最先让位——比上下文占用次要）
-    // 阈值具名；颜色规则同步在 docs/12-clients/tui/06-visuals.md
-    const CTX_WARN_PCT: u32 = 80;
-    const CTX_CRIT_PCT: u32 = 95;
+    // 上下文阈值与上下文页进度条同源（app::env::CONTEXT_*_PCT），占用率也只
+    // 在 EnvInfo::context_percent 算一次；缓存命中率的阈值只此处用，留本地。
+    // 颜色规则同步在 docs/12-clients/tui/06-visuals.md
     const CACHE_HIT_GOOD_PCT: u32 = 50;
     let mut chips: Vec<(u8, String, Style)> = Vec::new();
-    if app.env.context_max > 0 {
-        let pct = (app.env.context_used * 100)
-            .checked_div(app.env.context_max)
-            .unwrap_or(0);
-        let (color, prio) = if pct >= CTX_CRIT_PCT {
+    if let Some(pct) = app.env.context_percent() {
+        let (color, prio) = if pct >= CONTEXT_CRIT_PCT {
             (theme::error(), 0)
-        } else if pct >= CTX_WARN_PCT {
+        } else if pct >= CONTEXT_WARN_PCT {
             (theme::warning(), 0)
         } else {
             (theme::text(), 2)
@@ -165,5 +163,30 @@ mod tests {
         app.env.total_cached_input_tokens = 7_500;
         let text = render_text(&app);
         assert!(text.contains("cache 75%"), "应显示缓存命中率: {text:?}");
+    }
+
+    /// 上下文芯片的百分比来自 EnvInfo::context_percent（与 /status、上下文页
+    /// 同源）；窗口未知时不出现芯片
+    #[tokio::test]
+    async fn context_chip_uses_the_single_percent() {
+        let mut app = crate::test_support::test_app().await;
+        let render_text = |app: &App| -> String {
+            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 1))
+                .expect("test backend");
+            term.draw(|f| render_header(f, f.area(), app)).expect("render");
+            let buf = term.backend().buffer();
+            (0..100).map(|x| buf[(x, 0)].symbol()).collect()
+        };
+
+        app.env.context_used = 0;
+        app.env.context_max = 0;
+        assert!(!render_text(&app).contains("ctx"), "窗口未知时不显示芯片");
+
+        app.env.context_used = 90_000;
+        app.env.context_max = 100_000;
+        assert!(
+            render_text(&app).contains("ctx 90%"),
+            "芯片应显示 context_percent 的值"
+        );
     }
 }

@@ -99,7 +99,7 @@ impl App {
             Some(Modal::Question) => {
                 // 提问面板占底部、历史上方可读——滚动键放行给对话区（提问
                 // 期间也能翻看历史），其余键归面板
-                if !self.scroll_key(key) {
+                if !self.view_scroll_key(key, false) {
                     self.handle_question_key(key);
                 }
                 return;
@@ -118,23 +118,12 @@ impl App {
         // 滚轮转成方向键，失焦态下这就是滚轮的主用键。其余普通键（字符、退格、
         // 回车、Tab）重获焦点，照常编辑
         if !self.input_focused && self.input_editable() {
-            let plain_scroll = !ctrl
-                && !alt
-                && matches!(
-                    key.code,
-                    KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
-                );
-            if plain_scroll {
-                match key.code {
-                    KeyCode::Up => self.scroll_up_view(1),
-                    KeyCode::Down => self.scroll_down_view(1),
-                    KeyCode::PageUp => self.scroll_up_view(10),
-                    KeyCode::PageDown => self.scroll_down_view(10),
-                    _ => {}
-                }
+            let bare = !ctrl && !alt;
+            // 失焦态裸 ↑/↓ 也算滚动（聚焦时 ↑/↓ 归输入历史与光标）
+            if bare && self.view_scroll_key(key, true) {
                 return;
             }
-            if !ctrl && !alt {
+            if bare {
                 self.input_focused = true;
                 self.needs_redraw = true;
             }
@@ -249,6 +238,12 @@ impl App {
             }
         }
 
+        // 视图滚动键（Shift+↑/↓ / PgUp·PgDn / ⌃Home·End）：与提问面板放行
+        // 那一路共用同一份实现；聚焦输入框时裸 ↑/↓ 归历史与光标，不算滚动
+        if self.view_scroll_key(key, false) {
+            return;
+        }
+
         match key.code {
             // 回车带任意修饰都当换行（⇧⏎ + ⌃⏎/⌥⏎ 兜底）：只有裸 ⏎ 才是提交。
             // 终端能区分 ⇧⏎ 时它就是最顺手的换行键，区分不了时 ⌃J 恒可用
@@ -294,12 +289,6 @@ impl App {
             KeyCode::Right => self.input.move_right(),
             KeyCode::Home => self.input.move_home(),
             KeyCode::End => self.input.move_end(),
-            KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => self.scroll_up_view(1),
-            KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                self.scroll_down_view(1)
-            }
-            KeyCode::PageUp => self.scroll_up_view(10),
-            KeyCode::PageDown => self.scroll_down_view(10),
             // ↑/↓：语义按输入状态分派，集中在 arrow_key
             KeyCode::Up => self.arrow_key(true),
             KeyCode::Down => self.arrow_key(false),
@@ -307,22 +296,37 @@ impl App {
         }
     }
 
-    /// 视图滚动键（与常规态的滚动键同一套）：Shift+↑/↓ 逐行、PgUp/PgDn 翻页、
-    /// Ctrl+Home/End 跳首尾。返回是否已当作滚动处理——提问面板占底部、历史照读，
-    /// 按键分发在先调它放行给对话区，让提问期间也能翻看上方历史
-    fn scroll_key(&mut self, key: KeyEvent) -> bool {
+    /// 视图滚动键（三处按键分发共用这一份）：Shift+↑/↓ 逐行、PgUp/PgDn 翻页、
+    /// ⌃Home/End 跳首尾。返回是否已当作滚动处理。
+    /// plain_arrows：裸 ↑/↓ 是否也算滚动——输入框失焦时为真（终端常把滚轮转成
+    /// 方向键），聚焦与提问面板时为假（↑/↓ 归历史、光标与选项导航）
+    fn view_scroll_key(&mut self, key: KeyEvent, plain_arrows: bool) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let arrows_scroll = plain_arrows || key.modifiers.contains(KeyModifiers::SHIFT);
+        // 页大小按当前视图的可视行数（此前三处都写死 10 行，与小窗口/大窗口
+        // 的实际一屏不符）
+        let page = self.view_page_rows();
         match key.code {
-            KeyCode::Up if shift => self.scroll_up_view(1),
-            KeyCode::Down if shift => self.scroll_down_view(1),
-            KeyCode::PageUp => self.scroll_up_view(10),
-            KeyCode::PageDown => self.scroll_down_view(10),
-            KeyCode::Home if ctrl => self.scroll_to_top(),
-            KeyCode::End if ctrl => self.scroll_to_bottom(),
+            KeyCode::Up if arrows_scroll => self.scroll_up_view(1),
+            KeyCode::Down if arrows_scroll => self.scroll_down_view(1),
+            KeyCode::PageUp => self.scroll_up_view(page),
+            KeyCode::PageDown => self.scroll_down_view(page),
+            // ⌃Home/End 归滚动，但 ⌃⌥ 组合仍留给输入框的行首尾（AltGr 报 Ctrl+Alt）
+            KeyCode::Home if ctrl && !alt => self.scroll_to_top(),
+            KeyCode::End if ctrl && !alt => self.scroll_to_bottom(),
             _ => return false,
         }
         true
+    }
+
+    /// 翻页步长 = 当前视图可视行数减 1（留一行重叠，与 ContextViewState::page_rows
+    /// 同口径）。chat_area 由上一帧渲染回写；首帧前或空视图兜底 1 行
+    fn view_page_rows(&self) -> u16 {
+        self.active_scroll()
+            .map_or(0, |scroll| scroll.chat_area.height)
+            .saturating_sub(1)
+            .max(1)
     }
 
     /// ↑/↓ 的语义由输入状态决定，一处集中：命令补全菜单 → 多行光标 → 历史 / 滚动。
@@ -1117,6 +1121,27 @@ mod tests {
         // 已在首行，再 ↑ 转历史：翻出上一条
         app.handle_key(key(KeyCode::Up));
         assert_eq!(app.input.text, "旧消息", "多行草稿到首行后 ↑ 应翻出历史");
+    }
+
+    /// 翻页步长按当前视图的可视行数（减一行重叠），不是写死的 10 行：
+    /// 视口高 21 → 一页 20 行；聚焦态（↑/↓ 归历史）与失焦态（裸 ↑/↓ 滚视图）
+    /// 走同一份滚动实现
+    #[tokio::test]
+    async fn page_keys_scroll_by_viewport_height() {
+        let mut app = test_app().await;
+        app.input_focused = true;
+        app.main.scroll.chat_area = ratatui::layout::Rect::new(0, 2, 80, 21);
+
+        app.handle_key(key(KeyCode::PageDown));
+        assert_eq!(app.main.scroll.offset, 20, "翻一页 = 视口 21 行 - 1");
+
+        app.handle_key(key(KeyCode::PageUp));
+        assert_eq!(app.main.scroll.offset, 0, "上翻同样按一页");
+
+        // 失焦态：裸 ↓ 也算滚动（滚轮被终端转成方向键的场景）
+        app.input_focused = false;
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.main.scroll.offset, 1, "失焦时裸 ↓ 滚一行");
     }
 
     // ─── ask_user 升级：单选 / 多选 / 「其它」自由文本 / id 映射 ───
