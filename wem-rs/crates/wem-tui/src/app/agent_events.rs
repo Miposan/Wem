@@ -352,6 +352,7 @@ impl App {
             AgentEvent::Usage {
                 input_tokens,
                 output_tokens,
+                cached_input_tokens,
                 context_used,
                 context_max,
                 compact,
@@ -360,6 +361,7 @@ impl App {
             } => {
                 self.env.total_input_tokens += input_tokens as u64;
                 self.env.total_output_tokens += output_tokens as u64;
+                self.env.total_cached_input_tokens += cached_input_tokens as u64;
                 self.env.context_used = context_used;
                 self.env.context_max = context_max;
                 self.env.compact = compact;

@@ -8,7 +8,8 @@
 flowchart LR
     permission_call["ToolFacts + working_dir<br/>名称 / 绝对路径 / 命令 / 来源提示"] --> forbid["合并风险结论"]
     forbid --> deny["deny 规则"]
-    deny --> allow["Session allow"]
+    deny --> bypass["bypass 免打扰"]
+    bypass --> allow["Session allow"]
     allow --> ask["ask 规则"]
     ask --> safety["危险路径 / 危险命令"]
     safety --> decision["Allow / Ask / Deny"]
@@ -58,6 +59,7 @@ App 状态只解释能力面，权限系统仍只认工具名、路径、命令�
 
 ```json
 {
+  "bypass": false,
   "deny": [
     "shell_exec(rm -rf:*)",
     "file_read(.env)"
@@ -68,7 +70,7 @@ App 状态只解释能力面，权限系统仍只认工具名、路径、命令�
 }
 ```
 
-文件只提供 `deny` 和 `ask`。用户在审批框选择“以后都允许”或“以后都拒绝”时，产生的是 Session 级规则，只影响当前会话。
+文件提供 `bypass`、`deny` 和 `ask`。`bypass` 为 `true` 时跳过一切询问（ask 规则、危险路径、危险命令），工具直接放行；`deny` 与工具级 Forbid 仍然生效——bypass 解决的是“被打扰”，不是“无约束”。两层配置文件任一处写 `true` 即生效。用户在审批框选择“以后都允许”或“以后都拒绝”时，产生的是 Session 级规则，只影响当前会话。
 
 配置文件不存在表示这一层没有规则；文件存在但读不出来或 JSON 解析失败时，`PermissionEngine` 保留错误并 fail-closed，拒绝所有工具调用。错误同时留在引擎的 `config_errors` 中，供启动日志和权限界面展示，不会静默降级成空规则。
 
@@ -107,11 +109,12 @@ pub struct ToolFacts<'a> {
 1. 权限配置有读取或解析错误：拒绝全部调用，避免损坏文件让 deny/ask 静默消失；
 2. 动态命令识别或来源提示合并出的 `Forbid`：直接拒绝，任何 allow 规则都不能绕过；
 3. 命中 deny 规则：拒绝；
-4. 命中 Session allow：直接放行；
-5. 命中 ask 规则：询问；
-6. 任一目标路径命中危险路径：询问；
-7. 合并出的 `ToolVerdict::Confirm`：没有对应 Session allow 时询问；
-8. 其余调用放行。
+4. 配置了 `bypass`：直接放行（跳过下面所有询问环节）；
+5. 命中 Session allow：直接放行；
+6. 命中 ask 规则：询问；
+7. 任一目标路径命中危险路径：询问；
+8. 合并出的 `ToolVerdict::Confirm`：没有对应 Session allow 时询问；
+9. 其余调用放行。
 
 危险命令识别由 `PermissionEngine` 在内部完成；MCP 工具的 `destructiveHint` 作为来源提示进入 `provider_verdict`。两者只收紧审批，不放宽任何规则。外部工具声明的 `readOnlyHint` 不会自动放行调用。
 

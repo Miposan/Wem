@@ -19,12 +19,18 @@ use super::rule::parse_rule;
 ///
 /// ```json
 /// {
+///   "bypass": false,
 ///   "deny":  ["shell_exec(rm -rf:*)", "file_read(.env)"],
 ///   "ask":   ["shell_exec(npm publish:*)"]
 /// }
 /// ```
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PermissionConfig {
+    /// 免打扰开关：true 时跳过一切 Ask（ask 规则 / 危险路径 / 危险命令），
+    /// 工具直接放行。deny 规则与工具级 Forbid 仍生效——bypass 解决「被打扰」，
+    /// 不是「无约束」。Global 与 Project 任一处为 true 即生效
+    #[serde(default)]
+    pub bypass: bool,
     #[serde(default)]
     pub deny: Vec<String>,
     #[serde(default)]
@@ -123,5 +129,18 @@ mod tests {
     fn malformed_config_is_an_error_not_empty_rules() {
         let error = parse(Path::new(".wem/permissions.json"), "{").unwrap_err();
         assert!(error.message.contains("解析失败"));
+    }
+
+    #[test]
+    fn bypass_flag_parses_and_defaults_off() {
+        let on = parse(
+            Path::new(".wem/permissions.json"),
+            r#"{"bypass": true, "deny": [], "ask": []}"#,
+        )
+        .unwrap();
+        assert!(on.bypass);
+        // 旧配置文件没有 bypass 字段 → 关（默认不打扰的行为不变）
+        let legacy = parse(Path::new(".wem/permissions.json"), r#"{"deny": []}"#).unwrap();
+        assert!(!legacy.bypass);
     }
 }

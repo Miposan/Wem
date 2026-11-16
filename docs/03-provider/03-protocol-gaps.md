@@ -19,28 +19,28 @@
 
 ## 二、用量缓存分账（三协议）
 
-**现状。** TokenUsage 只有 `input_tokens` / `output_tokens` 两项，三家解析都只填这两个。Anthropic 侧我们每个请求都打 `cache_control` 断点，但**命中了多少完全看不见**；deepseek 的 `prompt_cache_hit_tokens`、OpenAI 的 `prompt_tokens_details.cached_tokens` 也全部丢弃。
+**现状（已实现）。** TokenUsage 三字段齐全并已归一：`input_tokens` = **完整 prompt token 数（含缓存命中与写入）**，`cached_input_tokens` = 其中命中缓存的子集，`cache_creation_input_tokens` = 写入缓存的部分。三家解析都在这里对齐，消费方不按 provider 区分。
 
 **为什么是问题。** 缓存命中率是断点打法有效性的唯一证据——打三个断点到底省了多少钱，现在无从验证。将来做成本统计，缓存命中按十分之一计价，不分开记账就算不了账。
 
 **方案。**
 
-- TokenUsage 加两字段：`cache_read_tokens`（命中）、`cache_creation_tokens`（写入），u32，默认 0。
-- 内部语义定为**四路分账**：`cache_read`（缓存命中）、`cache_creation`（缓存写入）、`input`（未命中的新鲜输入）、`output`。总输入 = 三者相加。
+- TokenUsage 加两字段：`cached_input_tokens`（命中）、`cache_creation_input_tokens`（写入），u32，默认 0。
+- **口径定为「完整 prompt + 命中子集」**，而不是原先设想的四路分账（input=新鲜输入，总输入=三者相加）：让 `input_tokens` 自带全量语义，calibrate 锚点、命中率分母、token 累计都直接用它——四路分账会让每个消费方各自求和，同一事实三处推导。
 - wire 语义差异在具体实现中抹平，各家的原始含义不同：
 
 | 协议 | wire 语义 | 投影 |
 |---|---|---|
-| Anthropic | `input_tokens` 本就不含缓存，天然四路（`cache_read_input_tokens` / `cache_creation_input_tokens`） | 原样直填 |
-| OpenAI 系（Chat 与 Responses） | `prompt_tokens` / `input_tokens` **已含**缓存命中，`cached_tokens` 是子集 | `cache_read = cached_tokens`，`input = 总数 − cached_tokens` |
-| deepseek Chat | `prompt_cache_hit_tokens` + `prompt_cache_miss_tokens` = `prompt_tokens` | `cache_read = hit`，`input = miss` |
+| Anthropic | `input_tokens` 本就不含缓存，缓存读取/写入独立计数 | 解析时相加：`input = input + cache_read + cache_creation` |
+| OpenAI 系（Chat 与 Responses） | `prompt_tokens` / `input_tokens` **已含**缓存命中，`cached_tokens` 是子集 | 直填总数；`cached = cached_tokens` |
+| deepseek Chat | `prompt_cache_hit_tokens` + `prompt_cache_miss_tokens` = `prompt_tokens` | 直填 `prompt_tokens`；`cached = prompt_cache_hit_tokens` |
 
   `cache_creation` 只有 Anthropic 有；它的 `ephemeral_5m` / `ephemeral_1h` 两档细分本期不单独暴露，加总即可。
 
-- 流向：loop_runner 发的 Usage 事件（wem-protocol 的 event.rs）照 `compact` / `by_kind` 的既有先例加两字段（`serde(default)`），旧事件流反序列化不受影响。TUI 状态栏本期最小消费：累计数加上，footer 显示「缓存命中」一行，不做更多。
-- **calibrate 口径要跟着改**：上下文计量锚点应该对准「模型看到的全量输入」，即 `input + cache_read + cache_creation`。现在的 calibrate 只吃 input_tokens——Anthropic 端 input 不含缓存，锚点会系统性偏小，context% 低估。这是正确性问题，不是可选项。
+- 流向：loop_runner 发的 Usage 事件（wem-protocol 的 event.rs）带 `cached_input_tokens` / `cache_creation_input_tokens`（`serde(default)`），旧事件流反序列化不受影响。TUI 消费：状态栏 `cache N%` 芯片（累计命中 / 累计输入，无请求不显示）+ `/status` 的命中明细。
+- **calibrate 锚点**：归一口径下 input_tokens 天然是「模型看到的全量输入」，calibrate 无需再求和——四路分账版本要求的「锚点 = 三者相加」随归一一起消解。
 
-**验收。** 三家 usage 样例的解析测试（含 OpenAI 子集减法、deepseek 两字段）；旧事件（无新字段）反序列化兼容测试；calibrate 锚点按总输入的测试。
+**验收（已过）。** 三家 usage 样例的解析测试（Anthropic 相加归一、OpenAI 子集、deepseek 命中字段）；`cache_hit_percent` 的累计/钳位/reset 测试；状态栏芯片的渲染测试。
 
 ## 三、缓存路由 key（Chat 与 Responses）
 
@@ -71,7 +71,7 @@
 | wem-core provider/responses_client.rs | usage 解析 cached_tokens；发 prompt_cache_key |
 | wem-core provider/anthropic_client.rs | usage 解析 cache_read / cache_creation |
 | wem-core agent/runtime/loop_runner.rs | 请求带会话 id 当 cache_key；calibrate 按总输入 |
-| wem-tui | token 累计与 footer 加缓存命中显示 |
+| wem-tui | token 累计（env 缓存命中字段）+ 状态栏 `cache N%` 芯片 + `/status` 命中明细 |
 | daemon 配置文档 | providers 可选字段表补 `thinking_field` 一行 |
 
 ## 明确不做的

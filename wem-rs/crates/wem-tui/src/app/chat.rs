@@ -430,8 +430,48 @@ impl ChatState {
                 self.thinking_collapsed.insert(key);
             }
         }
+        self.settle_running_tools();
         self.reset_live_run_state();
         self.touch();
+    }
+
+    /// Run 落定：把**仍处于 Running** 的工具卡收尾——ToolCallEnd 没到
+    ///（事件滞后被丢 / 本轮被中断）时卡片会永远转圈（用户实拍：本轮结束
+    /// 后仍显示 Running shell）。迟到的真结果仍会按 id 覆盖（finish_tool
+    /// 只按 id 找卡，不看状态）
+    fn settle_running_tools(&mut self) {
+        let stale: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                matches!(
+                    entry,
+                    ChatEntry::ToolCard {
+                        status: ToolCallStatus::Running,
+                        ..
+                    }
+                )
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        for idx in stale {
+            if let ChatEntry::ToolCard {
+                status,
+                result,
+                progress,
+                ..
+            } = &mut self.entries[idx]
+            {
+                *status = ToolCallStatus::Done;
+                *progress = None;
+                result.get_or_insert_with(|| "（本步结束，未收到工具结果）".to_string());
+            }
+            self.mark_entry(idx);
+        }
     }
 
     fn reset_live_run_state(&mut self) {
@@ -1093,6 +1133,43 @@ mod tests {
         chat.finalize_streaming();
         chat.refresh_running_tools();
         assert!(!chat.tools_running);
+    }
+
+    /// 落定时仍未收尾的工具卡（ToolCallEnd 丢失 / 本轮被中断）要被收尾——
+    /// 不能让本轮结束后卡片永远转圈（用户实拍：Running shell 一直挂着）
+    #[test]
+    fn settle_finalizes_stuck_running_cards() {
+        let mut chat = ChatState::new();
+        chat.push_entry(running_card("c1"));
+        chat.push_entry(running_card("c2"));
+        chat.settle_run_details();
+
+        for entry in &chat.entries {
+            let ChatEntry::ToolCard {
+                status,
+                result,
+                progress,
+                ..
+            } = entry
+            else {
+                panic!("entries 里应只有工具卡");
+            };
+            assert_eq!(*status, ToolCallStatus::Done, "落定后不应还有 Running");
+            assert!(result.is_some(), "应收尾并标注未收到结果");
+            assert!(progress.is_none(), "进度行应清空");
+        }
+        chat.refresh_running_tools();
+        assert!(!chat.tools_running, "收尾后不应还有执行中的工具");
+
+        // 迟到的真结果仍按 id 覆盖（finish_tool 只按 id 找卡，不看状态）
+        chat.finish_tool("c1", "真结果".into(), false, String::new());
+        assert!(matches!(
+            &chat.entries[0],
+            ChatEntry::ToolCard {
+                result: Some(text),
+                ..
+            } if text == "真结果"
+        ));
     }
 
     /// 参数里的「一句话说明」：给用户看的，空白等于没给

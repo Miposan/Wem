@@ -510,6 +510,9 @@ impl AgentLoop {
             self.persist_queued_inputs(steered).await?;
 
             let input = self.prepare_step(&turn_model).await?;
+            // 请求发出前先广播一次估算用量：头栏 ctx% 在发消息后立刻反映本步
+            // 组装后的占用，而不是等整步完成（长回复期间头栏静止 = 「不及时」）
+            self.broadcast_estimate_usage().await;
 
             // max_steps = 0 表示不限（UI 只显示当前 step）
             let _ = self
@@ -528,6 +531,7 @@ impl AgentLoop {
                     tracing::warn!(%msg, "上下文超长：填账 + 就地压缩后重发一次");
                     let retry = if self.recover_context_overflow(&input).await {
                         let retry_input = self.prepare_step(&turn_model).await?;
+                        self.broadcast_estimate_usage().await;
                         self.generate_model_output(&retry_input).await
                     } else {
                         Err(AgentError::ContextTooLong(msg))
@@ -662,9 +666,10 @@ impl AgentLoop {
                 .await;
 
             if output.tool_calls.is_empty() {
-                // 终止判定（第二个投递点）：「等本轮结束」的条目非空则不结算——
-                // 取全部作为新输入继续跑（按序），RunSettled 等队列空才发
-                let follows = { self.runtime.lock().await.claim_next_turn() };
+                // 终止判定（第二个投递点）：队列非空则不结算——两个档位一起
+                // 取走作为新输入继续跑（按序），RunSettled 等队列空才发。
+                // 「并入当前轮」的条目没赶上最后一个 step 边界也在这里兜底
+                let follows = { self.runtime.lock().await.claim_pending() };
                 if !follows.is_empty() {
                     self.persist_queued_inputs(follows).await?;
                     turn_model = self.resolve_turn_model().await;
@@ -880,6 +885,23 @@ impl AgentLoop {
             // 上下文（组装器产物整体透传）
             context: assembled,
         })
+    }
+
+    /// 请求发出前广播一次估算用量：头栏 ctx% 在发消息后立刻反映本步组装后
+    /// 的占用，而不是等整步完成才刷新（长回复期间头栏静止 = 「不及时」）
+    async fn broadcast_estimate_usage(&self) {
+        let snap = self.context_manager.lock().await.snapshot();
+        let _ = self.event_tx.send(AgentEvent::Usage {
+            // in/out 记 0：真实 token 数要等 provider 回报，累计不受污染
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+            context_used: snap.used,
+            context_max: snap.max,
+            compact: snap.compact,
+            by_kind: snap.by_kind,
+        });
     }
 
     /// 触发后台压缩（压缩 v2）：用量达 soft 线且内部状态允许时 spawn 后台

@@ -1291,12 +1291,28 @@ mod tests {
                 DeliveryTiming::NextTurn,
                 "followUp 保留"
             );
-            // 取件按档位筛选
-            let drained = rt.claim_next_turn();
+            // 终止判定取全部（此处只剩 followUp）
+            let drained = rt.claim_pending();
             assert_eq!(drained.len(), 1);
             assert_eq!(drained[0].message.text_content(), Some("later task"));
-            assert!(rt.claim_next_turn().is_empty(), "再 claim 为空");
+            assert!(rt.claim_pending().is_empty(), "再 claim 为空");
         }
+
+        // 兜底：steer 没赶上 step 边界时，终止判定也要一起取走（不滞留到
+        // 下次发送）
+        runtime.lock().await.set_state(AgentRunState::Running);
+        session
+            .start_chat(
+                "steer me".into(),
+                None,
+                Some(DeliveryMode::Steer),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        let drained = runtime.lock().await.claim_pending();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].message.text_content(), Some("steer me"));
     }
 
     #[tokio::test]

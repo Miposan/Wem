@@ -428,6 +428,7 @@ impl DaemonApi for AgentClient {
         session_id: &str,
         message: &str,
         request_id: &str,
+        delivery: wem_protocol::session::DeliveryMode,
         attachments: Vec<String>,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
         self.set_focus(session_id);
@@ -438,6 +439,7 @@ impl DaemonApi for AgentClient {
                 "session_id": session_id,
                 "message": message,
                 "request_id": request_id,
+                "delivery": delivery,
                 "attachments": attachments,
             }),
         )

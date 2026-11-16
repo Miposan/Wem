@@ -1,7 +1,7 @@
 //! PermissionEngine — 权限引擎实现
 //!
 //! 判定链（check 方法，顺序是不变量）：
-//! 合并风险结论中的 Forbid → deny → Session allow → ask → 危险路径 →
+//! 合并风险结论中的 Forbid → deny → **bypass 短路放行** → Session allow → ask → 危险路径 →
 //! 合并风险结论中的 Confirm → 默认放行。
 //!
 
@@ -214,6 +214,10 @@ pub struct PermissionEngine {
     /// 加载失败的配置。非空时引擎 fail-closed，拒绝所有工具调用。
     #[serde(default)]
     config_errors: Vec<PermissionConfigError>,
+    /// 免打扰：true 时跳过一切 Ask（ask 规则 / 危险路径 / 危险命令），
+    /// deny 与 Forbid 仍生效。Global/Project 配置任一处为 true 即生效
+    #[serde(default)]
+    bypass: bool,
 }
 
 impl PermissionEngine {
@@ -243,23 +247,33 @@ impl PermissionEngine {
         loaded.extend(global.to_rules(RuleSource::Global));
         loaded.extend(project.to_rules(RuleSource::Project));
 
-        Self::from_parts(RuleSet::from_loaded(loaded), working_dir, config_errors)
+        // 任一层写了 bypass 即免打扰（两层是「个人默认 + 项目覆盖」，bypass
+        // 只有开/关，项目想开就开——不存在「被全局关掉」的场景）
+        let bypass = global.bypass || project.bypass;
+        Self::from_parts(
+            RuleSet::from_loaded(loaded),
+            working_dir,
+            config_errors,
+            bypass,
+        )
     }
 
     /// 用显式配置构造（测试 / 注入用）
     pub fn with_config(rules: RuleSet) -> Self {
-        Self::from_parts(rules, Path::new("."), Vec::new())
+        Self::from_parts(rules, Path::new("."), Vec::new(), false)
     }
 
     fn from_parts(
         rules: RuleSet,
         working_dir: &Path,
         config_errors: Vec<PermissionConfigError>,
+        bypass: bool,
     ) -> Self {
         Self {
             rules,
             working_dir: working_dir.to_path_buf(),
             config_errors,
+            bypass,
         }
     }
 
@@ -311,6 +325,15 @@ impl PermissionEngine {
             return Decision::Deny {
                 message: format!("{} 被 deny 规则拒绝", call.name),
                 reason: DecisionReason::Rule { rule: rule.clone() },
+            };
+        }
+
+        // 2.5 免打扰（bypass）：跳过 ask 规则 / 危险路径 / 危险命令，
+        // 直接放行。deny 与 Forbid 在上面已经生效——bypass 解决「被打扰」，
+        // 不是「无约束」
+        if self.bypass {
+            return Decision::Allow {
+                reason: DecisionReason::Default,
             };
         }
 
@@ -541,11 +564,48 @@ mod tests {
             message: "解析失败".into(),
         };
         let mut engine =
-            PermissionEngine::from_parts(RuleSet::default(), Path::new("."), vec![error.clone()]);
+            PermissionEngine::from_parts(RuleSet::default(), Path::new("."), vec![error.clone()], false);
         assert_eq!(engine.config_errors(), std::slice::from_ref(&error));
         assert!(matches!(
             engine.check(&call_bash("cargo build", None)),
             Decision::Deny { message, .. } if message.contains("权限配置加载失败")
+        ));
+    }
+
+    #[test]
+    fn bypass_skips_all_asks_but_keeps_deny() {
+        // ask 规则 + 危险命令 Confirm + 危险路径都该被 bypass 跳过；
+        // 显式 deny 与工具 Forbid 仍然生效（bypass 只管不打扰）
+        let mut rules = RuleSet::default();
+        rules.add_session(RuleValue::tool("shell_exec"), Behavior::Ask);
+        rules.add_session(
+            RuleValue::with_content("shell_exec", "rm -rf:*"),
+            Behavior::Deny,
+        );
+        let mut eng = PermissionEngine::from_parts(rules, Path::new("."), Vec::new(), true);
+
+        // ask 规则命中 → 放行（非 bypass 下会是 Ask）
+        assert!(matches!(
+            eng.check(&call_bash("cargo build", None)),
+            Decision::Allow { .. }
+        ));
+        // 危险命令 Confirm → 放行
+        assert!(matches!(
+            eng.check(&call_bash("git push origin main", confirm("git push:*"))),
+            Decision::Allow { .. }
+        ));
+        // deny 仍然拒绝
+        assert!(matches!(
+            eng.check(&call_bash("rm -rf /tmp/x", None)),
+            Decision::Deny { .. }
+        ));
+        // 工具 Forbid 仍然拒绝
+        let forbid = Some(ToolVerdict::Forbid {
+            reason: "禁止".into(),
+        });
+        assert!(matches!(
+            eng.check(&call_bash("anything", forbid)),
+            Decision::Deny { .. }
         ));
     }
 

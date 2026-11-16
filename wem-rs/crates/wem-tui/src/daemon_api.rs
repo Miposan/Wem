@@ -39,11 +39,14 @@ pub trait DaemonApi: Send + Sync {
     async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String>;
 
     /// 发消息并订阅流式事件。先订阅再发（避免漏事件）。
+    /// delivery 决定**忙时**的投递时机（空闲时直接开工，两档无差别）：
+    /// steer = 下一个 step 边界并入当前轮；follow_up = 等本轮结束
     async fn start_chat(
         &self,
         session_id: &str,
         message: &str,
         request_id: &str,
+        delivery: wem_protocol::session::DeliveryMode,
         attachments: Vec<String>,
     ) -> Result<broadcast::Receiver<AgentEvent>, String>;
 

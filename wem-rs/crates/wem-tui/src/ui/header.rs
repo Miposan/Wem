@@ -65,6 +65,16 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         };
         chips.push((prio, format!("ctx {pct}%"), Style::default().fg(color)));
     }
+    // 输入缓存命中率（累计命中 / 累计输入）：命中高是省钱信号，给绿色；
+    // 还没观测到请求时 cache_hit_percent 回 None，不显示（而不是显示 0%）
+    if let Some(hit) = app.env.cache_hit_percent() {
+        let color = if hit >= 50 {
+            theme::success()
+        } else {
+            theme::text()
+        };
+        chips.push((2, format!("cache {hit}%"), Style::default().fg(color)));
+    }
     chips.push((
         1,
         app.env.model.clone(),
@@ -127,4 +137,28 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(Line::from(spans)).style(Style::default().bg(theme::header_bg())),
         area,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 观测到请求后状态栏出现缓存命中率芯片（没有请求时不显示）
+    #[tokio::test]
+    async fn cache_hit_chip_shows_after_usage() {
+        let mut app = crate::test_support::test_app().await;
+        let render_text = |app: &App| -> String {
+            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 1))
+                .expect("test backend");
+            term.draw(|f| render_header(f, f.area(), app)).expect("render");
+            let buf = term.backend().buffer();
+            (0..100).map(|x| buf[(x, 0)].symbol()).collect()
+        };
+        assert!(!render_text(&app).contains("cache"), "无请求时不显示命中率");
+
+        app.env.total_input_tokens = 10_000;
+        app.env.total_cached_input_tokens = 7_500;
+        let text = render_text(&app);
+        assert!(text.contains("cache 75%"), "应显示缓存命中率: {text:?}");
+    }
 }

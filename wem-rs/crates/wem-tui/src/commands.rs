@@ -242,6 +242,15 @@ impl App {
                     "-".to_string()
                 };
                 let branch = self.env.git_branch.clone().unwrap_or_else(|| "-".into());
+                // 缓存命中率（累计命中 / 累计输入）：命中率是省钱信号，
+                // 与状态栏的 cache 芯片同源
+                let cache = match self.env.cache_hit_percent() {
+                    Some(pct) => format!(
+                        "{pct}%（命中 {} / 输入 {}）",
+                        self.env.total_cached_input_tokens, self.env.total_input_tokens
+                    ),
+                    None => "-".to_string(),
+                };
                 // 按来源分账：「上下文被什么吃掉了」（降序，占比 ≥1% 才显示）
                 let breakdown = if self.env.by_kind.is_empty() {
                     String::new()
@@ -263,6 +272,7 @@ session     {}
 model    {}
 context  {}
 tokens   in {} · out {}
+cache    {}
 git      {} · {} dirty
 entries  {}{}",
                         self.env.project_name.clone(),
@@ -271,6 +281,7 @@ entries  {}{}",
                         ctx,
                         self.env.total_input_tokens,
                         self.env.total_output_tokens,
+                        cache,
                         branch,
                         self.env.git_dirty,
                         self.main.chat.entries.len(),

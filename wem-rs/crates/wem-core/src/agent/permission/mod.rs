@@ -1,7 +1,7 @@
 //! Permission — 工具执行前的权限拦截与决策
 //!
-//! 核心认知：bypass 不是万能钥匙。三道防线（deny 规则 / ask 规则 / 危险路径）
-//! 对 Bypass 免疫。详见 engine 的 check 方法文档。
+//! 核心认知：bypass 开关只免打扰（跳过 ask 规则 / 危险路径 / 危险命令），
+//! 不解除约束——deny 规则与工具级 Forbid 仍然生效。详见 engine 的 check 方法文档。
 //!
 //! 模块组织：
 //! - engine — PermissionEngine（决策引擎）+ ToolFacts + RuleSet
@@ -25,7 +25,7 @@ pub use config::{
     LoadedRule, PermissionConfig, PermissionConfigError, global_config_path, home_dir,
     project_config_path,
 };
-pub use engine::{PermissionEngine, ToolFacts};
+pub use engine::{PermissionEngine, RuleSet, ToolFacts};
 pub use rule::{command_matches, parse_rule, path_matches, rule_to_string};
 pub use safety::{check_path_safety, contains_path_traversal};
 pub use verdict::ToolVerdict;

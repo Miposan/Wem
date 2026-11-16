@@ -41,6 +41,7 @@ impl DaemonApi for MemoryDaemon {
         session_id: &str,
         message: &str,
         request_id: &str,
+        delivery: wem_protocol::session::DeliveryMode,
         attachments: Vec<String>,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
         // 内存直连：先订阅 per-agent 流，再启动，避免测试替身漏掉首事件。
@@ -60,7 +61,7 @@ impl DaemonApi for MemoryDaemon {
                 session_id,
                 message.to_string(),
                 Some(request_id.to_string()),
-                None,
+                Some(delivery),
                 attachments,
             )
             .await

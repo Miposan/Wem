@@ -47,8 +47,10 @@ mod tests {
             provider_verdict: None,
         };
 
+        // 用显式空规则构造，不读家目录/项目配置——测试不能依赖环境里
+        // 碰巧存在的 permissions.json（例如全局开了 bypass 的用户）
         assert!(matches!(
-            PermissionEngine::new(&std::env::temp_dir()).check(&facts),
+            PermissionEngine::with_config(crate::agent::permission::RuleSet::default()).check(&facts),
             wem_protocol::permission::Decision::Ask { .. }
         ));
     }

@@ -12,6 +12,8 @@ pub struct EnvInfo {
     pub git_dirty: u32,
     pub total_input_tokens: u64,
     pub total_output_tokens: u64,
+    /// 累计命中缓存的输入 token（Usage 事件携带；input_tokens 的子集）
+    pub total_cached_input_tokens: u64,
     pub context_used: u32,
     pub context_max: u32,
     /// 后台压缩状态（Usage 事件携带；/status 展示）
@@ -39,6 +41,7 @@ impl EnvInfo {
             git_dirty: ws.git_dirty,
             total_input_tokens: 0,
             total_output_tokens: 0,
+            total_cached_input_tokens: 0,
             context_used: 0,
             compact: wem_protocol::context::CompactStatus::Idle,
             by_kind: Vec::new(),
@@ -54,10 +57,21 @@ impl EnvInfo {
     pub fn reset_usage(&mut self) {
         self.total_input_tokens = 0;
         self.total_output_tokens = 0;
+        self.total_cached_input_tokens = 0;
         self.context_used = 0;
         self.context_max = wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS;
         self.compact = wem_protocol::context::CompactStatus::Idle;
         self.by_kind.clear();
+    }
+
+    /// 输入缓存命中率：累计命中 token / 累计输入 token。还没观测到任何请求
+    /// 时回 None（状态栏不显示，而不是显示 0%）
+    pub fn cache_hit_percent(&self) -> Option<u32> {
+        if self.total_input_tokens == 0 {
+            return None;
+        }
+        let hits = self.total_cached_input_tokens.min(self.total_input_tokens);
+        Some((hits * 100 / self.total_input_tokens) as u32)
     }
 
     /// Restore the context chips when an existing session snapshot is loaded.
@@ -85,6 +99,7 @@ mod tests {
             git_dirty: 0,
             total_input_tokens: 0,
             total_output_tokens: 0,
+            total_cached_input_tokens: 0,
             context_used: 0,
             context_max: 1,
             compact: wem_protocol::context::CompactStatus::Idle,
@@ -101,5 +116,22 @@ mod tests {
 
         assert_eq!(info.context_used, 25_000);
         assert_eq!(info.context_max, 200_000);
+    }
+
+    /// 缓存命中率：无观测不显示；按累计值算；异常数据钳到 100%；reset 清零
+    #[test]
+    fn cache_hit_percent_from_cumulative_tokens() {
+        let mut info = env();
+        assert_eq!(info.cache_hit_percent(), None, "没有请求时不显示");
+
+        info.total_input_tokens = 10_000;
+        info.total_cached_input_tokens = 7_500;
+        assert_eq!(info.cache_hit_percent(), Some(75));
+
+        info.total_cached_input_tokens = 20_000;
+        assert_eq!(info.cache_hit_percent(), Some(100), "异常数据不出现 >100%");
+
+        info.reset_usage();
+        assert_eq!(info.cache_hit_percent(), None);
     }
 }

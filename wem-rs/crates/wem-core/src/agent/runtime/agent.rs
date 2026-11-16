@@ -574,9 +574,11 @@ impl AgentRuntime {
         self.claim_if(|t| t == DeliveryTiming::NextStep)
     }
 
-    /// 取走「等本轮结束」的条目（本轮终止判定；非空则不结算、续跑）
-    pub fn claim_next_turn(&mut self) -> Vec<PendingMessage> {
-        self.claim_if(|t| t == DeliveryTiming::NextTurn)
+    /// 取走全部待投递条目（本轮终止判定用；非空则不结算、续跑）。
+    /// 两个档位一起取：模型已给出最终回答时，「并入当前轮」的条目若没赶上
+    /// 最后一个 step 边界，同样代表用户要接着说——不兜底就会滞留到下次发送
+    pub fn claim_pending(&mut self) -> Vec<PendingMessage> {
+        self.pending.drain(..).collect()
     }
 
     /// 按档位取件：命中的按序取走，其余保持原序留下

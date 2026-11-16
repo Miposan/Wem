@@ -575,7 +575,12 @@ impl AnthropicStreamParser {
         self.done_emitted = true;
         Some(Ok(GenerationEvent::Done {
             usage: TokenUsage {
-                input_tokens: self.input_tokens,
+                // 归一：TokenUsage.input_tokens 口径是「完整 prompt 含缓存」。
+                // Anthropic 的 input_tokens 不含缓存读取/写入，解析时相加
+                input_tokens: self
+                    .input_tokens
+                    .saturating_add(self.cached_input_tokens)
+                    .saturating_add(self.cache_creation_input_tokens),
                 output_tokens: self.output_tokens,
                 cached_input_tokens: self.cached_input_tokens,
                 cache_creation_input_tokens: self.cache_creation_input_tokens,
@@ -809,7 +814,8 @@ mod tests {
         assert!(matches!(
             &delta[0],
             Ok(GenerationEvent::Done { usage })
-                if usage.input_tokens == 100 && usage.output_tokens == 20
+                // input_tokens 归一为「完整 prompt」= 非缓存 100 + 命中 80 + 写入 5
+                if usage.input_tokens == 185 && usage.output_tokens == 20
                     && usage.cached_input_tokens == 80
                     && usage.cache_creation_input_tokens == 5
         ));

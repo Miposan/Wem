@@ -1,6 +1,6 @@
 //! 排队区 — 输入框上方两行：一段摘要 + 最近一条消息
 //!
-//! 运行中回车提交的消息会在服务端排队（缺省排到当前这轮之后），本地按事件
+//! 运行中回车提交的消息会在服务端排队（steer：下一个 step 边界并入当前轮），本地按事件
 //! 维护 queued_inputs。这里只给**两行**：首行说清「何时发送 + 几条 + 怎么取回」，
 //! 次行给**最近一条**（dim、单行）——一眼看见「排了什么、什么时候发出去」，又不
 //! 把对话区挤掉一大块。要看全部按 ⌥↑ 取回。
@@ -41,11 +41,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let budget = (area.width as usize).saturating_sub(6).max(8);
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(2);
 
-    // 首行：何时发送（wem 只有一种语义——本轮结束后随 followUp 投递）+ 条数 +
-    // 取回键。排队区是新入口，用户得知道能撤回（key hints 的单一来源之外，这里
-    // 给「怎么取回」一句话）
+    // 首行：何时发送（TUI 提交一律 steer——下一步并入当前轮；模型收尾时
+    // 队列非空也会接着跑）+ 条数 + 取回键。排队区是新入口，用户得知道能撤回
+    //（key hints 的单一来源之外，这里给「怎么取回」一句话）
     lines.push(Line::from(vec![
-        Span::styled(" ⌛ 本轮结束后发送 ", Style::default().fg(theme::warning())),
+        Span::styled(" ⌛ 下一步生效（并入当前轮） ", Style::default().fg(theme::warning())),
         Span::styled(
             format!("{} 条", queued.len()),
             Style::default().fg(theme::text()),
@@ -120,7 +120,7 @@ mod tests {
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
-        assert!(text.contains("本轮结束后发送"), "{text}");
+        assert!(text.contains("下一步生效"), "{text}");
         assert!(text.contains("3条"), "条数: {text}");
         assert!(text.contains("⌥↑取回"), "取回键: {text}");
         assert!(text.contains("消息2"), "最近一条: {text}");

@@ -475,6 +475,9 @@ impl ChatStreamParser {
                     cached_input_tokens: u["prompt_tokens_details"]["cached_tokens"]
                         .as_u64()
                         .or_else(|| u["cache_read_input_tokens"].as_u64())
+                        // deepseek：命中数在 prompt_cache_hit_tokens；
+                        // input_tokens 已取 prompt_tokens 总数（含命中部分）
+                        .or_else(|| u["prompt_cache_hit_tokens"].as_u64())
                         .unwrap_or(0) as u32,
                     ..Default::default()
                 },

@@ -1226,8 +1226,16 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
                     .await;
             }
             let request_id = format!("cli-{}", uuid::Uuid::now_v7());
+            // 忙时投递一律 steer：下一个 step 边界并入当前轮（模型本轮就看到），
+            // 不干等整轮跑完——长任务期间用户的消息才「及时」。空闲时无影响
             let result = client
-                .start_chat(&session_id, &text, &request_id, attachments)
+                .start_chat(
+                    &session_id,
+                    &text,
+                    &request_id,
+                    wem_protocol::session::DeliveryMode::Steer,
+                    attachments,
+                )
                 .await;
             CommandOutcome::ChatStarted { result }
         }
