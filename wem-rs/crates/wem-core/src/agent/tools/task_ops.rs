@@ -130,16 +130,21 @@ impl Tool for TaskOutput {
         "task_output"
     }
     fn description(&self) -> &str {
-        "Read a task's output: background command = spill file (resumable via offset), \
-         persistent process = in-memory buffer snapshot, sub agent = archive tail"
+        "Read a task's output plus its live status (running / done / failed, start time). \
+         Never empty: a running task reports what it printed so far. Background command = \
+         spill file (resumable via offset), persistent process = buffer snapshot, \
+         sub agent = archive tail"
     }
     fn input_schema(&self) -> Value {
         schema_for::<TaskOutputArgs>()
     }
     fn prompt(&self) -> &str {
         "Read the output of a long-running task.\n\
+         Every call returns a status header ([kind] handle · status · started) followed \
+         by what the task has printed so far — so one call tells you whether it is \
+         still running and what it last said.\n\
          **When to use**: a completion notice arrived and the tail isn't enough; \
-         or check what a running task printed so far.\n\
+         or you need mid-flight progress on a running task.\n\
          Background commands return the full spill file — pass `offset` to resume \
          reading large outputs. Process output is the current buffer snapshot. \
          Sub agent output is its archive tail.\n\
@@ -180,7 +185,7 @@ impl Tool for TaskOutput {
         let text = output
             .read(a.offset)
             .await
-            .unwrap_or_else(|| "No output yet.".to_string());
+            .unwrap_or_default();
         let suffix = if task.kind.is_background_command() && a.offset.is_some() {
             // 落盘文件支持续读，报 offset 信息帮模型续读
             "
@@ -189,7 +194,25 @@ impl Tool for TaskOutput {
         } else {
             ""
         };
-        ToolResult::ok(format!("{}{}", text, suffix))
+        // 永远带状态头：一次调用就回答「还在跑吗 / 从什么时候开始 / 最近输出了什么」。
+        // 空结果是最糟的返回——模型分不清「没启动」「在编译」「卡住了」，
+        // 只能反复轮询或另起一条命令
+        let handle = if task.name.is_empty() {
+            task.id.clone()
+        } else {
+            format!("{} ({})", task.name, task.id)
+        };
+        let body = if text.trim().is_empty() {
+            "（暂无输出）".to_string()
+        } else {
+            text
+        };
+        ToolResult::ok(format!(
+            "[{}] {handle} · {} · started {}\n\n{body}{suffix}",
+            task.kind.label(),
+            task.status.label(),
+            task.started_at,
+        ))
     }
 }
 
