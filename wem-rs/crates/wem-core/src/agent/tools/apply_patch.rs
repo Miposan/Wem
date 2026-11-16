@@ -286,16 +286,6 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
             };
         }
         let count = content.matches(&old).count();
-        if count == 0 {
-            return FileResult {
-                path: path.to_string(),
-                success: false,
-                message: format!(
-                    "Hunk {} failed: context not found (starts with: {head:?}). Re-read the file and retry.",
-                    idx + 1
-                ),
-            };
-        }
         if count > 1 {
             return FileResult {
                 path: path.to_string(),
@@ -306,8 +296,35 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
                 ),
             };
         }
-        content = content.replacen(&old, &new, 1);
-        changes += 1;
+        if count == 1 {
+            content = content.replacen(&old, &new, 1);
+            changes += 1;
+            continue;
+        }
+        // 精确匹配不到时退一步：忽略行尾空白再找一次。手写的上下文常与
+        // 文件的行尾空白（编辑器补的空格、行尾 \t）不一致，而这与语义无关
+        match locate_trimmed(&content, &old) {
+            Some((start, lines)) => {
+                let (from, to) = span_of_lines(&content, start, lines);
+                let mut replacement = new.clone();
+                if content[from..to].ends_with('\n') && !replacement.ends_with('\n') {
+                    replacement.push_str(if crlf { "\r\n" } else { "\n" });
+                }
+                content.replace_range(from..to, &replacement);
+                changes += 1;
+            }
+            None => {
+                return FileResult {
+                    path: path.to_string(),
+                    success: false,
+                    message: format!(
+                        "Hunk {} failed: context not found (starts with: {head:?}).{} Re-read the file and retry.",
+                        idx + 1,
+                        closest_hint(&content, &old)
+                    ),
+                };
+            }
+        }
     }
 
     // 全部 hunk 成功 → 写入磁盘
@@ -330,6 +347,84 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
             success: false,
             message: format!("Failed to write: {}", e),
         },
+    }
+}
+
+// ─── 定位辅助：模糊匹配与失败提示 ─────────────────────────────
+
+/// 忽略行尾空白的定位：返回 (起始行号 0-based, 行数)。
+/// 只接受唯一命中——多处命中与精确匹配一样是歧义，交给上层报错。
+/// 行尾空白（编辑器补的空格、行尾 \t）与语义无关，不该让整次 patch 失败
+fn locate_trimmed(content: &str, old: &str) -> Option<(usize, usize)> {
+    let old_lines: Vec<&str> = old.lines().collect();
+    if old_lines.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = content.lines().collect();
+    if old_lines.len() > lines.len() {
+        return None;
+    }
+    let mut hit: Option<usize> = None;
+    for start in 0..=lines.len() - old_lines.len() {
+        let matches = old_lines
+            .iter()
+            .zip(&lines[start..start + old_lines.len()])
+            .all(|(o, c)| o.trim_end() == c.trim_end());
+        if matches {
+            if hit.is_some() {
+                return None; // 多处命中：不算定位成功
+            }
+            hit = Some(start);
+        }
+    }
+    hit.map(|start| (start, old_lines.len()))
+}
+
+/// 第 start 行到第 start+count 行在原文里的字节区间
+fn span_of_lines(content: &str, start: usize, count: usize) -> (usize, usize) {
+    let mut offsets = vec![0usize];
+    for (i, ch) in content.char_indices() {
+        if ch == '\n' {
+            offsets.push(i + 1);
+        }
+    }
+    let from = offsets.get(start).copied().unwrap_or(content.len());
+    let to = offsets.get(start + count).copied().unwrap_or(content.len());
+    (from, to)
+}
+
+/// 失败时给一条「最接近的现有行」：按首行的公共前缀找最相似的行，
+/// 附行号与原文——模型据此一次改对，而不是整文件重猜
+fn closest_hint(content: &str, old: &str) -> String {
+    let head = old
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    if head.is_empty() {
+        return String::new();
+    }
+    let mut best: Option<(usize, usize, &str)> = None; // (公共前缀长度, 行号, 行文本)
+    for (i, line) in content.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let score = head
+            .chars()
+            .zip(trimmed.chars())
+            .take_while(|(a, b)| a == b)
+            .count();
+        if best.is_none_or(|(best_score, _, _)| score > best_score) {
+            best = Some((score, i + 1, line));
+        }
+    }
+    match best {
+        Some((score, line_no, text)) if score >= 4 => {
+            let shown: String = text.trim().chars().take(80).collect();
+            format!(" closest existing line {line_no}: {shown:?}.")
+        }
+        _ => String::new(),
     }
 }
 
@@ -534,6 +629,33 @@ impl FsTool for ApplyPatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ─── 定位辅助 ────────────────────────────────────────
+
+    /// 行尾空白不同不该让定位失败；多处命中仍算歧义
+    #[test]
+    fn trimmed_locate_ignores_trailing_whitespace_only() {
+        let content = "fn a() {\n    let x = 1;   \n    x\n}\n";
+        assert_eq!(
+            locate_trimmed(content, "    let x = 1;\n    x"),
+            Some((1, 2)),
+            "行尾空白差异应被容忍"
+        );
+        // 同一段出现两次 → 歧义，不定位
+        let dup = "aaa\nbbb\naaa\nbbb\n";
+        assert_eq!(locate_trimmed(dup, "aaa\nbbb"), None, "多处命中不定位");
+        // 内容真的不同 → 不定位
+        assert_eq!(locate_trimmed(content, "    let y = 1;\n    x"), None);
+    }
+
+    /// 失败提示给出最接近的现有行与行号
+    #[test]
+    fn closest_hint_points_at_similar_line() {
+        let content = "fn main() {\n    println!(\"hi\");\n}\n";
+        let hint = closest_hint(content, "    println!(\"hello\");");
+        assert!(hint.contains("line 2"), "{hint}");
+        assert!(hint.contains("println"), "{hint}");
+    }
 
     // ─── 解析器测试 ──────────────────────────────────────
 

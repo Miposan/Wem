@@ -98,7 +98,10 @@ const TIMER: ToolDisplay = ToolDisplay {
     edit: false,
     shell: false,
     verb: ("Setting timer", "Scheduled wake-up"),
-    key_args: &["after_secs"],
+    // 取 note 而不是 after_secs：key_arg 只取字符串参数，数字会让卡片退回
+    // 整段 JSON；「为什么唤醒」也比「多少秒」更值得占标题，时长由结果行
+    //（「设定 240s 后唤醒」）给出
+    key_args: &["note"],
 };
 const AGENT_LIST: ToolDisplay = ToolDisplay {
     explore: false,

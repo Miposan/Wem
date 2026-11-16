@@ -39,8 +39,9 @@ impl Tool for Timer {
     }
 
     fn description(&self) -> &str {
-        "Wake this agent after N seconds with a note (self-set reminder; for background \
-         tasks, do not poll task_output in a loop — set a timer instead)"
+        "Wake this agent after N seconds with a note. For time-based reminders only \
+         (\u{201c}come back to this in 20 minutes\u{201d}). Running tasks report back on \
+         their own — never schedule a timer just to check on one"
     }
 
     fn input_schema(&self) -> Value {
@@ -50,10 +51,12 @@ impl Tool for Timer {
     fn prompt(&self) -> &str {
         "Schedule a self-reminder: after `after_secs` (1..=3600) a message carrying `note` \
          is delivered into this conversation at the next step boundary.\n\
-         **Use it** instead of polling `task_output` while a background command runs: \
-         set a timer for the expected duration, then either continue other work or end \
-         the turn. Task-completion notices arrive on their own (steer), so a timer is \
-         only needed for \"check progress by then\".\n\
+         **When to use**: a reminder tied to wall-clock time, unrelated to anything \
+         currently running.\n\
+         **When NOT to use**: a background command or sub agent is running and you want \
+         its result. It sends its own completion notice (with exit status and output \
+         tail) — just end your turn and the notice wakes you. Scheduling a timer to \
+         \"check progress\" adds a redundant wake-up and delays real work.\n\
          Returns immediately; the timer is cancelled if the session is destroyed."
     }
 

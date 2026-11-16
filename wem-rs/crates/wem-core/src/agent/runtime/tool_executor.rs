@@ -213,8 +213,10 @@ impl AgentLoop {
                     let hint = tool_hint(&tc.name, &available_tools(tool_set)).unwrap_or_default();
                     results.push(ToolCallOutcome {
                         id: tc.id.clone(),
+                        // 措辞必须说「这个工具不存在」：说成「当前步骤不可用」会
+                        // 让模型以为换个时机就能用，于是反复重试同一个错名
                         result: ToolResult::denied(format!(
-                            "Tool '{}' is not available to this agent in the current step.{hint}",
+                            "Unknown tool '{}' for this agent.{hint}",
                             tc.name,
                         )),
                         summary: format!("工具 {} 不在当前 Agent 可用集合", tc.name),
@@ -719,8 +721,10 @@ fn tool_hint(name: &str, available: &[&str]) -> Option<String> {
         return None;
     }
     // 模型常把参数一起塞进名字（`file_read path=a.txt`）：只对首个 token 建议
+    // 祈使句而不是问句：数据里「Did you mean」出现后模型仍会重复同一个
+    // 错名——「改用 X」是可直接执行的动作，「你是想说 X 吗」还要它自己决策
     Some(match suggest_tool(tool_name_token(name), available) {
-        Some(best) => format!(" Did you mean '{best}'?"),
+        Some(best) => format!(" Use '{best}' instead."),
         None => format!(" Available tools: {}", available.join(", ")),
     })
 }
@@ -821,7 +825,7 @@ mod tests {
         let available = ["file_read", "file_write", "shell_exec", "grep"];
         assert_eq!(
             tool_hint("read", &available).as_deref(),
-            Some(" Did you mean 'file_read'?")
+            Some(" Use \'file_read\' instead.")
         );
         let unknown = tool_hint("zzzzzz", &available).expect("认不出也要给可用清单");
         assert!(unknown.contains("Available tools:"), "{unknown}");
@@ -837,7 +841,7 @@ mod tests {
         let available = ["file_read", "file_write", "shell_exec", "grep"];
         assert_eq!(
             tool_hint("shell_command", &available).as_deref(),
-            Some(" Did you mean 'shell_exec'?")
+            Some(" Use \'shell_exec\' instead.")
         );
     }
 
@@ -848,7 +852,7 @@ mod tests {
         let available = ["file_read", "file_write", "shell_exec", "grep"];
         assert_eq!(
             tool_hint("file_read path=a.txt", &available).as_deref(),
-            Some(" Did you mean 'file_read'?"),
+            Some(" Use \'file_read\' instead."),
             "参数写进名字也认得出是同一个工具"
         );
         assert_eq!(

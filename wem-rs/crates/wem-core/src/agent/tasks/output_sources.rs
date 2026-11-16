@@ -38,6 +38,13 @@ impl TaskOutputSource for FileOutput {
         };
         (!content.is_empty()).then_some(content)
     }
+
+    async fn last_output_at(&self) -> Option<std::time::SystemTime> {
+        // 落盘文件的 mtime 就是「最后一次写出」的时刻；运行中的任务
+        // 每产出一块就追加一次，因此它等价于最后输出时间
+        let meta = tokio::fs::metadata(&self.path).await.ok()?;
+        meta.modified().ok()
+    }
 }
 
 /// 持久进程：内存缓冲快照（「现在打到哪了」——不等待，只收已产出的）

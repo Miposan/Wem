@@ -5,6 +5,10 @@
 //! 次行给**最近一条**（dim、单行）——一眼看见「排了什么、什么时候发出去」，又不
 //! 把对话区挤掉一大块。要看全部按 ⌥↑ 取回。
 //!
+//! 只列**用户输入**：任务完成、定时唤醒这类机器事件在服务端同样排队，但它们
+//! 既不可撤回、也不给人看（进上下文不进对话流），列在这里只是噪音。
+//! 全部条目都是机器事件时整块不占高度。
+//!
 //! 此前逐条铺开（标题 + 最多 3 条 = 4 行），忙时与计划行 / 单元条叠加，是用户
 //! 反馈「排队的输入挡住了对话」的头号来源。
 //!
@@ -23,7 +27,7 @@ use crate::app::App;
 
 /// 排队区高度（行数）：无排队 = 0；否则 2（首行摘要 + 次行最近一条）
 pub fn height(app: &App) -> u16 {
-    if app.agent.queued_inputs.is_empty() {
+    if user_inputs(app).is_empty() {
         0
     } else {
         2
@@ -34,7 +38,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     if area.height == 0 {
         return;
     }
-    let queued = &app.agent.queued_inputs;
+    let queued = user_inputs(app);
     if queued.is_empty() {
         return;
     }
@@ -58,15 +62,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         Span::styled(" · ⌥↑ 取回", Style::default().fg(theme::subtle())),
     ]));
 
-    // 次行：只给最近一条（来源标记 + 压平截断的正文）——机器事件与用户
-    // 输入在排队区也必须一眼可分：机器事件没有「取回」语义，标出来免得误认
+    // 次行：只给最近一条（压平截断的正文）
     if let Some(last) = queued.last() {
         let flat = last.text.split_whitespace().collect::<Vec<_>>().join(" ");
         lines.push(Line::from(vec![
-            Span::styled(
-                format!("   ↳ {} ", source_badge(&last.source)),
-                Style::default().fg(theme::subtle()),
-            ),
+            Span::styled("   ↳ ", Style::default().fg(theme::subtle())),
             Span::styled(
                 super::text::truncate_width(&flat, budget),
                 Style::default().fg(theme::inactive()),
@@ -77,17 +77,13 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines), area);
 }
 
-/// 排队条目的来源徽标：用户输入无徽标（它就是对话主体的预告），
-/// 机器来源各给一个短记，子 agent 带名字
-fn source_badge(source: &wem_protocol::session::InboundSource) -> String {
-    use wem_protocol::session::InboundSource as S;
-    match source {
-        S::User => String::new(),
-        S::Task { id } => format!("✓ task:{id}"),
-        S::SubAgent { name, .. } => format!("🤖 {name}"),
-        S::Timer => "⏱ timer".to_string(),
-        S::System => "≡ system".to_string(),
-    }
+/// 排队区只列用户输入：机器事件在服务端同样排队，但不可撤回、也不进对话流
+fn user_inputs(app: &App) -> Vec<&crate::app::agent_comm::QueuedInput> {
+    app.agent
+        .queued_inputs
+        .iter()
+        .filter(|q| matches!(q.source, wem_protocol::session::InboundSource::User))
+        .collect()
 }
 
 #[cfg(test)]
@@ -131,6 +127,22 @@ mod tests {
                 .push(super::tests::queued(&format!("q{i}"), &format!("m{i}")));
         }
         assert_eq!(height(&app), 2, "多条仍封顶 2 行");
+    }
+
+    /// 机器事件不占排队区：任务完成 / 定时唤醒不可撤回，也不给人看——
+    /// 只有它们排队时整块高度为 0
+    #[tokio::test]
+    async fn machine_events_take_no_queue_space() {
+        let mut app = test_app().await;
+        app.agent
+            .queued_inputs
+            .push(crate::app::agent_comm::QueuedInput {
+                id: "t1".into(),
+                text: "background task completed".into(),
+                source: wem_protocol::session::InboundSource::Task { id: "t1".into() },
+                delivery: wem_protocol::session::DeliveryMode::Steer,
+            });
+        assert_eq!(height(&app), 0, "机器事件不占排队区");
     }
 
     /// 渲染：首行给「何时发送 + 条数 + 取回键」，次行只给最近一条

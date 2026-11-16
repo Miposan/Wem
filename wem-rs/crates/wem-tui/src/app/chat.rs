@@ -950,6 +950,13 @@ fn apply_patch_args_summary_is_file_digest() {
     assert_eq!(summarize_args("apply_patch", &two), "2 files");
 }
 
+/// timer 的标题摘要取 note（为什么唤醒），不是数字参数、也不是整段 JSON
+#[test]
+fn timer_args_summary_is_note_not_json() {
+    let args = serde_json::json!({"after_secs": 240, "note": "读测试结果，绿了就提交"});
+    assert_eq!(summarize_args("timer", &args), "读测试结果，绿了就提交");
+}
+
 // ─── 未收到结果的工具卡收尾 ──────────────────────────────────
 
 /// 把仍处于 Running 的工具卡标成 Error 并写入原因——结果未知不能标成功

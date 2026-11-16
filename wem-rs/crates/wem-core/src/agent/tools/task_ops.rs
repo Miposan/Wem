@@ -194,17 +194,57 @@ impl Tool for TaskOutput {
         } else {
             format!("{} ({})", task.name, task.id)
         };
+        // 时间语义：光有「running」无法区分「刚启动」与「静默十分钟」——
+        // 后者往往意味着在等输入或已卡死，前者值得再等一会
+        let elapsed = elapsed_since(&task.started_at);
+        let silent = match output.last_output_at().await {
+            Some(at) => std::time::SystemTime::now()
+                .duration_since(at)
+                .ok()
+                .map(human_duration),
+            None => None,
+        };
+        let clock = match (&elapsed, &silent) {
+            (Some(run), Some(quiet)) => format!(" · 已运行 {run} · 最后输出 {quiet} 前"),
+            (Some(run), None) => format!(" · 已运行 {run}"),
+            (None, Some(quiet)) => format!(" · 最后输出 {quiet} 前"),
+            (None, None) => String::new(),
+        };
         let body = if text.trim().is_empty() {
-            "（暂无输出）".to_string()
+            match (&elapsed, &silent) {
+                // 空输出 + 有时间就等于给了判断依据：刚启动 vs 静默太久
+                (Some(run), Some(quiet)) => format!(
+                    "（暂无输出：已运行 {run}，最后一次写出在 {quiet} 前——\
+                     长时间没有新输出通常是在编译，或在等待输入）"
+                ),
+                _ => "（暂无输出）".to_string(),
+            }
         } else {
             text
         };
         ToolResult::ok(format!(
-            "[{}] {handle} · {} · started {}\n\n{body}{suffix}",
+            "[{}] {handle} · {}{clock} · started {}\n\n{body}{suffix}",
             task.kind.label(),
             task.status.label(),
             task.started_at,
         ))
+    }
+}
+
+/// 从 ISO 8601 起算的已运行时长（解析失败 = None，头部不显示）
+fn elapsed_since(started_at: &str) -> Option<String> {
+    let started = chrono::DateTime::parse_from_rfc3339(started_at).ok()?;
+    let dur = chrono::Utc::now().signed_duration_since(started.with_timezone(&chrono::Utc));
+    dur.to_std().ok().map(human_duration)
+}
+
+/// 时长的人读形式：45s / 3m12s / 1h05m
+fn human_duration(d: std::time::Duration) -> String {
+    let secs = d.as_secs();
+    match secs {
+        0..=59 => format!("{secs}s"),
+        60..=3599 => format!("{}m{:02}s", secs / 60, secs % 60),
+        _ => format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60),
     }
 }
 

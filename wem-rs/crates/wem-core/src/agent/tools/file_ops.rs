@@ -152,7 +152,9 @@ impl Tool for FileRead {
                 end + 1
             ));
         }
-        // 记录 mtime，供 apply_patch 做修改检测
+        // 记录 mtime + 内容指纹，供 apply_patch 做修改检测（指纹用读到的
+        // 真实内容算，不是格式化后的行号视图——续读页也算「读过此文件」，
+        // 后续校验比对的是整份文件）
         if let Ok(meta) = tokio::fs::metadata(&path).await
             && let Ok(mtime) = meta.modified()
         {
@@ -162,6 +164,7 @@ impl Tool for FileRead {
                 &ctx.env.working_dir,
                 mtime,
                 meta.len(),
+                super::file_tracker::content_hash(content.as_bytes()),
             );
         }
         ToolResult::ok(out)
@@ -340,9 +343,10 @@ mod tests {
         // 标记读过 → 覆盖成功且回带 diff
         let meta = std::fs::metadata(&target).unwrap();
         let mtime = meta.modified().unwrap();
+        let hash = super::super::file_tracker::content_hash(&std::fs::read(&target).unwrap());
         ctx.resources
             .file_tracker
-            .touch("main", &target, &ctx.env.working_dir, mtime, meta.len());
+            .touch("main", &target, &ctx.env.working_dir, mtime, meta.len(), hash);
         let r = FileWrite
             .execute(
                 serde_json::json!({"path": "a.txt", "content": "new\n"}),
