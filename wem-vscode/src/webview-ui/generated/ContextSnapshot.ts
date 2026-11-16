@@ -3,8 +3,9 @@ import type { CompactStatus } from "./CompactStatus";
 import type { ContextEntry } from "./ContextEntry";
 import type { ContextEntryStats } from "./ContextEntryStats";
 import type { ContextTokenUsage } from "./ContextTokenUsage";
+import type { ContextUsageSample } from "./ContextUsageSample";
 
 /**
  * 当前 Agent 下一次 Step 将使用的完整上下文只读快照。
  */
-export type ContextSnapshot = { session_id: string, agent_id: string, model: string, entries: Array<ContextEntry>, stats: ContextEntryStats, tokens: ContextTokenUsage, compact: CompactStatus, };
+export type ContextSnapshot = { session_id: string, agent_id: string, model: string, entries: Array<ContextEntry>, stats: ContextEntryStats, tokens: ContextTokenUsage, compact: CompactStatus, last_usage: ContextUsageSample, recent_usage: Array<ContextUsageSample>, };

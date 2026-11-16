@@ -34,4 +34,8 @@ memory_auto_retrieve: number,
 /**
  * 环境层开关（子 agent 精简策略：关闭后不注入环境快照与更新）
  */
-include_environment: boolean, };
+include_environment: boolean,
+/**
+ * Tool schema 的软预算。核心工具不受它影响；可选 App 超限时延迟暴露。
+ */
+tool_schema_budget: number, };

@@ -65,6 +65,9 @@ pub struct AgentConfig {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub budget_tokens: Option<u64>,
+    /// 已启用的可选 App id。核心 App 不需要列出；空列表表示仅使用核心能力。
+    #[serde(default)]
+    pub enabled_apps: Vec<String>,
 }
 
 impl Default for AgentConfig {
@@ -80,6 +83,7 @@ impl Default for AgentConfig {
             thinking: None,
             fallback_model: None,
             budget_tokens: None,
+            enabled_apps: Vec::new(),
         }
     }
 }
@@ -218,6 +222,12 @@ pub struct AgentSnapshot {
 pub struct AgentUsageSnapshot {
     pub input_tokens: u32,
     pub output_tokens: u32,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub cached_input_tokens: u32,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub cache_creation_input_tokens: u32,
     pub context_used: u32,
     pub context_max: u32,
 }
@@ -449,6 +459,9 @@ pub struct CreateSessionRequest {
     /// 思考档位（"off"/"low"/"medium"/"high"；空串或缺失 = 端点默认）
     #[serde(default)]
     pub thinking: Option<String>,
+    /// 创建时显式启用的可选 App
+    #[serde(default)]
+    pub enabled_apps: Option<Vec<String>>,
 }
 
 impl From<CreateSessionRequest> for AgentConfig {
@@ -474,6 +487,9 @@ impl From<CreateSessionRequest> for AgentConfig {
         }
         if let Some(t) = r.thinking {
             c.thinking = if t.is_empty() { None } else { Some(t) };
+        }
+        if let Some(apps) = r.enabled_apps {
+            c.enabled_apps = apps;
         }
         c
     }

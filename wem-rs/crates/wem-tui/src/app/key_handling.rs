@@ -1173,8 +1173,11 @@ mod tests {
                 messages: 8,
                 total: 10,
                 budget: 100,
+                tools_over_budget: false,
             },
             compact: wem_protocol::context::CompactStatus::Idle,
+            last_usage: Default::default(),
+            recent_usage: Vec::new(),
         }
     }
 

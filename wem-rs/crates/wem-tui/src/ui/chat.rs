@@ -1165,12 +1165,14 @@ impl LineSink<'_> {
         } else {
             Span::raw("")
         };
-        // 折叠状态与「能不能点」：有结果才可展开；编辑类工具默认展开
-        //（对标 Claude Code：点击标题行展开/收起；Ctrl+O 全局开关）
+        // 折叠状态与「能不能点」：运行中由实时过程状态默认展开；完成后回到
+        // 折叠摘要。编辑类工具在非实时状态下默认展开。
         let has_result = result.is_some();
-        let expanded = has_result && chat.tool_open(entry_idx, name);
-        // 标题行可点击 toggle 折叠（有结果才记录点击目标）
-        if has_result {
+        let running = matches!(status, ToolCallStatus::Running);
+        let expanded = chat.tool_open(entry_idx, name);
+        let can_toggle = has_result || running;
+        // 标题行可点击 toggle 折叠（运行中或已有结果均可记录点击目标）
+        if can_toggle {
             tool_targets.push((lines.len(), entry_idx));
         }
         // 结果文本先剥 ANSI（进程输出带颜色码时直进 ratatui 是乱码）；折叠摘要：
@@ -1187,7 +1189,7 @@ impl LineSink<'_> {
             });
         // 箭头是「这里能点开 / 收回去」的唯一可见提示：没有它，展开态的用户
         // 不知道点哪儿能收起（组头一直有箭头，单卡此前只在折叠摘要行上有）
-        let toggle = if !has_result {
+        let toggle = if !can_toggle {
             "  "
         } else if expanded {
             "▾ "
@@ -1262,6 +1264,15 @@ impl LineSink<'_> {
             spinner_rows.push(lines.len());
         }
         lines.push(Line::from(title_spans));
+        if running && expanded && !is_shell && !args_summary.is_empty() {
+            push_result_line(
+                lines,
+                args_summary,
+                Style::default().fg(theme::subtle()),
+                width,
+                true,
+            );
+        }
         // 执行中的进度行（ToolProgress 事件；仅 Running 态显示）
         if matches!(status, ToolCallStatus::Running)
             && let Some(p) = progress
@@ -1280,7 +1291,7 @@ impl LineSink<'_> {
             .then_some(args_summary.as_str())
             .filter(|c| !c.is_empty())
         {
-            if has_result {
+            if can_toggle {
                 tool_targets.push((lines.len(), entry_idx));
             }
             push_command_line(lines, cmd, width);

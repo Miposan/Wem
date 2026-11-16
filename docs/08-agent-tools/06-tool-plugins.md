@@ -54,7 +54,7 @@ Resource(k) 按资源 key 串行，不同资源可并发
 - App 内部状态和存储由 App 自己决定，宿主不提供 KV、snapshot 或恢复协议；
 - 卸载时有运行中调用则拒绝，旧 Step 快照继续执行完。
 
-`app_list` / `app_get` 只显示当前 `AgentToolSet` 可见的 App 与 operation；被角色或白名单隐藏的名称不下发。
+`app_list` / `app_get` 显示当前角色和工具白名单可发现的 App 与 operation；被角色或白名单隐藏的名称不下发。核心 App 直接进入 `AgentToolSet`；Web 和 MCP 这类可选 App 默认只出现在目录中，调用 `app_set_enabled` 后在下一个 Step 展开 schema。工具 schema 预算不足时，已启用但未展开的 App 标记为 deferred。
 
 ## Shell App
 
@@ -68,7 +68,7 @@ Resource(k) 按资源 key 串行，不同资源可并发
 持久进程      返回 process_id，可续写 stdin 与增量读取输出
 ```
 
-Windows 支持 PowerShell 与 cmd 两套参数模板，Unix 使用 `sh -c`。前台和持久进程按资源串行，后台任务独立运行；输出、状态和停止入口由 `TaskRegistry` 统一暴露。
+Shell backend 由 daemon 配置解析：Windows 默认 PowerShell，可配置 PowerShell、pwsh 或 cmd；Unix 默认 `sh`，可配置 bash 等 POSIX 解释器。`app_list / app_get` 会显示当前 backend 和应使用的语法，`shell_exec` 的工具说明使用同一来源。前台和持久进程按资源串行，后台任务独立运行；输出、状态和停止入口由 `TaskRegistry` 统一暴露。
 
 ## MCP
 

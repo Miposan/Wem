@@ -390,6 +390,7 @@ impl ChatStreamParser {
                 usage: TokenUsage {
                     input_tokens: 0,
                     output_tokens: 0,
+                    ..Default::default()
                 },
             }));
             return events;
@@ -471,6 +472,11 @@ impl ChatStreamParser {
                 usage: TokenUsage {
                     input_tokens: u["prompt_tokens"].as_u64().unwrap_or(0) as u32,
                     output_tokens: u["completion_tokens"].as_u64().unwrap_or(0) as u32,
+                    cached_input_tokens: u["prompt_tokens_details"]["cached_tokens"]
+                        .as_u64()
+                        .or_else(|| u["cache_read_input_tokens"].as_u64())
+                        .unwrap_or(0) as u32,
+                    ..Default::default()
                 },
             }));
         }
@@ -514,9 +520,12 @@ mod tests {
 
     #[test]
     fn parse_usage_done() {
-        let data = r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":50}}"#;
+        let data = r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":70}}}"#;
         let events = ChatStreamParser::new().parse_event(data);
-        assert!(matches!(events[0], Ok(GenerationEvent::Done { .. })));
+        assert!(matches!(&events[0], Ok(GenerationEvent::Done { usage })
+            if usage.input_tokens == 100
+                && usage.output_tokens == 50
+                && usage.cached_input_tokens == 70));
     }
 
     #[test]

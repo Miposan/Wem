@@ -19,6 +19,7 @@ pub mod current_time;
 pub mod edit_guard;
 pub mod file_ops;
 pub mod file_tracker;
+pub mod history_ops;
 pub mod interface;
 pub mod mcp;
 pub mod provider;
@@ -35,11 +36,12 @@ pub mod web_ops;
 mod test_support;
 
 pub use context::{
-    AppViewSource, AskSink, SnapshotSink, ToolContext, ToolEnv, ToolIdent, ToolResources,
+    AppViewSource, AskSink, HistoryQuery, HistoryQuerySource, HistoryRecord, HistorySearchHit,
+    SnapshotSink, ToolContext, ToolEnv, ToolIdent, ToolResources,
 };
 pub use interface::{FsTool, ShellTool, Tool, parse_tool_args, schema_for};
 pub use provider::{ToolProvider, ToolProviderInfo};
 pub use registry::{AppRegistry, ToolEntry, ToolHandler, ToolOrigin};
 pub use result::{Outcome, ToolResult, plain_summary};
 pub use spec::{ToolAppId, ToolAppStatus, ToolAppView, ToolOperationView, ToolSpec};
-pub use tool_surface::{AgentToolSet, ToolRole};
+pub use tool_surface::{AgentToolSet, ToolRole, is_core_app};

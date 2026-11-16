@@ -1,7 +1,7 @@
 //! Agent 工具面——把进程级工具箱解析成某个 Agent 在当前 Step 可用的工具。
 
-use std::collections::BTreeMap;
 use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::agent::provider::ToolDef;
 
@@ -28,6 +28,23 @@ pub const SUB_AGENT_EXCLUDED_TOOLS: &[&str] = &[
     "send_to_sub_agent",
     "ask_user",
 ];
+
+/// 直接进入模型声明面的核心 App。它们是 coding agent 的基础能力，
+/// 不需要 app_set_enabled。
+pub const CORE_APP_IDS: &[&str] = &[
+    "builtin:filesystem",
+    "builtin:search",
+    "builtin:shell",
+    "builtin:tasks",
+    "builtin:app-control",
+    "builtin:interaction",
+    "builtin:system",
+    "builtin:history",
+];
+
+pub fn is_core_app(app_id: &str) -> bool {
+    CORE_APP_IDS.contains(&app_id)
+}
 
 /// 算出这个 agent 能看到的工具名集合。
 ///
@@ -62,23 +79,79 @@ pub struct AgentToolSet {
     entries: BTreeMap<String, ToolEntry>,
     defs: Vec<ToolDef>,
     generation: u64,
+    discoverable_apps: BTreeSet<String>,
+    deferred_apps: Vec<String>,
 }
 
 impl AgentToolSet {
-    pub fn resolve(registry: &AppRegistry, role: ToolRole, allowed: &[String]) -> Self {
+    pub fn resolve(
+        registry: &AppRegistry,
+        role: ToolRole,
+        allowed: &[String],
+        enabled_apps: &[String],
+        schema_budget: u32,
+    ) -> Self {
         let names = effective_tools(role, allowed, &registry.all_names());
-        let entries: BTreeMap<String, ToolEntry> = names
+        let candidates: BTreeMap<String, ToolEntry> = names
             .into_iter()
             .filter_map(|name| registry.get(&name).map(|entry| (name, entry)))
             .collect();
-        let defs = entries
+
+        let mut discoverable_apps = BTreeSet::new();
+        let mut selected: BTreeMap<String, ToolEntry> = BTreeMap::new();
+        let mut optional_apps: BTreeMap<String, Vec<&ToolEntry>> = BTreeMap::new();
+        for (name, entry) in &candidates {
+            let Some(app) = entry.app_id.as_ref() else {
+                selected.insert(name.clone(), entry.clone());
+                continue;
+            };
+            let app_key = app.as_str().to_string();
+            discoverable_apps.insert(app_key.clone());
+            if is_core_app(&app_key)
+                || !allowed.is_empty()
+                || enabled_apps.iter().any(|enabled| enabled == &app_key)
+            {
+                if is_core_app(&app_key) {
+                    selected.insert(name.clone(), entry.clone());
+                } else {
+                    optional_apps.entry(app_key).or_default().push(entry);
+                }
+            }
+        }
+
+        let mut used_tokens = selected
+            .values()
+            .map(|entry| estimate_tool_def(&entry.spec.model_def()))
+            .sum::<u32>();
+        let mut deferred_apps = Vec::new();
+        for (app_id, entries) in optional_apps {
+            let app_tokens: u32 = entries
+                .iter()
+                .map(|entry| estimate_tool_def(&entry.spec.model_def()))
+                .sum();
+            let fits = schema_budget == 0 || used_tokens + app_tokens <= schema_budget;
+            if fits {
+                used_tokens += app_tokens;
+                selected.extend(
+                    entries
+                        .into_iter()
+                        .map(|entry| (entry.spec.name.clone(), entry.clone())),
+                );
+            } else {
+                deferred_apps.push(app_id);
+            }
+        }
+        let defs = selected
             .values()
             .map(|entry| entry.spec.model_def())
             .collect();
+
         Self {
-            entries,
+            entries: selected,
             defs,
             generation: registry.generation(),
+            discoverable_apps,
+            deferred_apps,
         }
     }
 
@@ -111,6 +184,21 @@ impl AgentToolSet {
             .filter_map(|entry| entry.app_id.as_ref().map(|id| id.as_str().to_string()))
             .collect()
     }
+
+    pub fn discoverable_app_ids(&self) -> HashSet<String> {
+        self.discoverable_apps.iter().cloned().collect()
+    }
+
+    pub fn deferred_app_ids(&self) -> &[String] {
+        &self.deferred_apps
+    }
+}
+
+fn estimate_tool_def(tool: &ToolDef) -> u32 {
+    let encoded = serde_json::to_string(tool).unwrap_or_default();
+    let ascii = encoded.chars().filter(char::is_ascii).count() as f32 / 4.0;
+    let wide = encoded.chars().filter(|c| !c.is_ascii()).count() as f32;
+    (ascii + wide) as u32
 }
 
 #[cfg(test)]
@@ -189,7 +277,7 @@ mod tests {
     fn agent_tool_set_is_a_snapshot() {
         let registry = AppRegistry::new();
         let generation = registry.generation();
-        let set = AgentToolSet::resolve(&registry, ToolRole::Main, &[]);
+        let set = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &[], 0);
         assert_eq!(set.generation(), generation);
         assert!(set.contains("file_read"));
         assert!(!set.contains("spawn_agent"));
@@ -202,11 +290,49 @@ mod tests {
     #[test]
     fn next_resolution_sees_runtime_tool_changes() {
         let registry = AppRegistry::new();
-        let first = AgentToolSet::resolve(&registry, ToolRole::Main, &[]);
+        let first = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &[], 0);
         assert!(!first.contains("live_probe"));
 
         registry.register_runtime(Arc::new(LiveProbe));
-        let next = AgentToolSet::resolve(&registry, ToolRole::Main, &[]);
+        let next = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &[], 0);
         assert!(next.contains("live_probe"));
+    }
+
+    #[test]
+    fn optional_apps_are_discoverable_but_not_declared_by_default() {
+        let registry = AppRegistry::new();
+        let set = AgentToolSet::resolve(
+            &registry,
+            ToolRole::Main,
+            &[],
+            &[],
+            wem_protocol::context::ContextPolicy::default().tool_schema_budget,
+        );
+
+        assert!(set.contains("file_read"));
+        assert!(set.contains("app_list"));
+        assert!(!set.contains("web_fetch"));
+        assert!(set.discoverable_app_ids().contains("builtin:web"));
+    }
+
+    #[test]
+    fn enabled_apps_and_explicit_operations_are_declared() {
+        let registry = AppRegistry::new();
+        let enabled =
+            AgentToolSet::resolve(&registry, ToolRole::Main, &[], &s(&["builtin:web"]), 0);
+        assert!(enabled.contains("web_fetch"));
+
+        let explicit = AgentToolSet::resolve(&registry, ToolRole::Main, &s(&["web_fetch"]), &[], 0);
+        assert!(explicit.contains("web_fetch"));
+    }
+
+    #[test]
+    fn optional_apps_are_deferred_when_schema_budget_is_exceeded() {
+        let registry = AppRegistry::new();
+        let set = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &s(&["builtin:web"]), 1);
+
+        assert!(set.contains("file_read"), "核心工具不受可选 App 预算影响");
+        assert!(!set.contains("web_fetch"));
+        assert!(set.deferred_app_ids().contains(&"builtin:web".to_string()));
     }
 }

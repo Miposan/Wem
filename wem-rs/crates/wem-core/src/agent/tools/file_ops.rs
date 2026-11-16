@@ -88,6 +88,11 @@ impl Tool for FileRead {
         true
     }
 
+    fn result_spill_limit_chars(&self) -> Option<usize> {
+        // 读取落盘结果不能再触发一次落盘，否则模型会在 artifact 之间循环。
+        None
+    }
+
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
         let args: FileReadArgs = match parse_tool_args(args) {
             Ok(a) => a,
@@ -301,6 +306,11 @@ async fn read_image(path: &Path) -> ToolResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_read_is_exempt_from_spill() {
+        assert_eq!(FileRead.result_spill_limit_chars(), None);
+    }
 
     /// file_write 守卫：未读过的既有文件被拒；读过（touch）后放行且回带 diff；
     /// 新建文件直接放行

@@ -102,14 +102,14 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [05-agent-runtime/01-architecture.md](05-agent-runtime/01-architecture.md) | 内核架构：核心类型怎么分、一轮对话的完整流程、取消、工具批次、消息入口与 fork | 已实施 |
+| [05-agent-runtime/01-architecture.md](05-agent-runtime/01-architecture.md) | Agent 内核：对象边界、Run 与 Step 流程、输入排队、工具批次、取消和长任务 | 已实施 |
 | [05-agent-runtime/02-pending-messages.md](05-agent-runtime/02-pending-messages.md) | 待投递的消息：忙时输入的一条队列、两档投递时机、记账与崩溃恢复 | 已实施 |
 
 ### 06 上下文管理
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [06-context-management/01-context-manager.md](06-context-management/01-context-manager.md) | 上下文管理：MessageView、按顺序排列 Environment/Message 的 ModelContext、Step 组装管线、ContextSnapshot，以及压缩和计量 | 已实施 |
+| [06-context-management/01-context-manager.md](06-context-management/01-context-manager.md) | 上下文管理：MessageView、ContextUnit、ModelContext、增量压缩、usage/cache 观测与工具面预算 | 已实施 |
 | [06-context-management/02-message-model.md](06-context-management/02-message-model.md) | 统一 Message、开放发送者、消息分类、时间戳、历史操作与 Provider 投影 | 已实施 |
 | [06-context-management/03-context-curation/01-research.md](06-context-management/03-context-curation/01-research.md) | 上下文裁剪研究：历史选择式压缩、JEV 判断、尾部增长控制、缓存成本与实验设计 | 调研 |
 
@@ -123,7 +123,7 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [08-agent-tools/01-architecture.md](08-agent-tools/01-architecture.md) | 工具系统总览：App 与 operation、AppView 查询、ToolSpec、AgentToolSet、执行链、TaskRegistry 和来源安装 | 已实施 |
+| [08-agent-tools/01-architecture.md](08-agent-tools/01-architecture.md) | 工具系统总览：App 与 operation、AppView 查询、历史检索、ToolSpec、AgentToolSet、渐进披露、执行链和 TaskRegistry | 已实施 |
 | [08-agent-tools/02-code-editing.md](08-agent-tools/02-code-editing.md) | 代码编辑策略：改动怎么做才算稳 | 定稿 |
 | [08-agent-tools/03-sandbox.md](08-agent-tools/03-sandbox.md) | 沙箱设计（独立立项，不在当前批次） | 草案 |
 | [08-agent-tools/04-tools-and-permissions.md](08-agent-tools/04-tools-and-permissions.md) | 权限规则、判定顺序、危险路径与命令、审批和 Hook 的实际接入范围 | 已实施（PreToolUse Ask 与正常用户输入的 UserPromptSubmit 未接通） |

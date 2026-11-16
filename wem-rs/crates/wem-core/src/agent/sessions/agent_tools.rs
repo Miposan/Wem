@@ -1,7 +1,8 @@
 //! Agent 工具 — 子 agent 的模型侧界面（归属会话域）
 //!
-//! 五个工具：spawn_agent（创建）、send_to_sub_agent（主→子）、
-//! send_to_main（子→主）、fork_current（fork 出生）、release_agent（释放池位）。
+//! 六个工具：spawn_agent（创建）、send_to_sub_agent（主→子）、
+//! send_to_main（子→主）、fork_current（fork 出生）、release_agent（释放池位）、
+//! app_set_enabled（可选 App 渐进披露）。
 //! 查看/读输出/终止走通用控制面（task_list / task_output / task_terminate），
 //! 本域不重复提供。
 //!
@@ -46,6 +47,15 @@ pub trait AgentControl: Send + Sync {
         session_id: &str,
         from_id: &str,
         message: &str,
+    ) -> Result<(), String>;
+
+    /// 启用或禁用当前 Agent 的可选 App；下一个 Step 的工具声明面生效。
+    async fn set_app_enabled(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        app_id: &str,
+        enabled: bool,
     ) -> Result<(), String>;
 }
 
@@ -304,6 +314,75 @@ pub struct SendToMain {
     control: std::sync::Arc<dyn AgentControl>,
 }
 
+// ─── app_set_enabled（可选 App 渐进披露）────────────────────
+
+#[derive(Deserialize, JsonSchema)]
+struct AppSetEnabledArgs {
+    /// App id returned by app_list, for example builtin:web
+    app_id: String,
+    /// true exposes this optional app in the next step; false removes it
+    enabled: bool,
+}
+
+pub struct AppSetEnabled {
+    control: std::sync::Arc<dyn AgentControl>,
+}
+
+#[async_trait]
+impl Tool for AppSetEnabled {
+    fn name(&self) -> &str {
+        "app_set_enabled"
+    }
+
+    fn description(&self) -> &str {
+        "Enable or disable an optional tool app for the current agent"
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<AppSetEnabledArgs>()
+    }
+
+    fn prompt(&self) -> &str {
+        "Control the optional app surface after inspecting it with app_list and app_get.\n\
+         Core coding apps are always available and cannot be disabled. Enabling an optional \
+         app takes effect in the next step; the current tool declaration snapshot stays fixed. \
+         The tool schema budget may require disabling another optional app first."
+    }
+
+    fn summary(&self, args: &serde_json::Value, _result: &ToolResult) -> String {
+        let id = args.get("app_id").and_then(|v| v.as_str()).unwrap_or("?");
+        let enabled = args
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        format!("{} App {id}", if enabled { "启用" } else { "禁用" })
+    }
+
+    async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        let a = match parse_tool_args::<AppSetEnabledArgs>(args) {
+            Ok(v) => v,
+            Err(e) => return ToolResult::error(e),
+        };
+        match self
+            .control
+            .set_app_enabled(
+                &ctx.ident.session_id,
+                &ctx.ident.agent_id,
+                &a.app_id,
+                a.enabled,
+            )
+            .await
+        {
+            Ok(()) => ToolResult::ok(format!(
+                "App {} will be {} in the next step; the current step is unchanged.",
+                a.app_id,
+                if a.enabled { "enabled" } else { "disabled" }
+            )),
+            Err(e) => ToolResult::error(e),
+        }
+    }
+}
+
 #[async_trait]
 impl Tool for SendToMain {
     fn name(&self) -> &str {
@@ -367,5 +446,8 @@ pub fn register_agent_tools(
     reg.register_runtime(std::sync::Arc::new(SendToSubAgent {
         control: control.clone(),
     }));
-    reg.register_runtime(std::sync::Arc::new(SendToMain { control }));
+    reg.register_runtime(std::sync::Arc::new(SendToMain {
+        control: control.clone(),
+    }));
+    reg.register_runtime(std::sync::Arc::new(AppSetEnabled { control }));
 }

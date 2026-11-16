@@ -526,6 +526,27 @@ fn summary_lines(width: u16, snapshot: &ContextSnapshot) -> Vec<Line<'static>> {
         token_usage_line(&snapshot.tokens),
     ];
     lines.extend(token_component_lines(&snapshot.tokens));
+    if !snapshot.recent_usage.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(summary_heading("最近调用"));
+        let start = snapshot.recent_usage.len().saturating_sub(8);
+        for (offset, sample) in snapshot.recent_usage[start..].iter().rev().enumerate() {
+            lines.push(Line::from(Span::styled(
+                text::truncate_width(
+                    &format!(
+                        "  #{} in {} · out {} · cache read {} · cache write {}",
+                        snapshot.recent_usage.len() - offset,
+                        format_tokens(sample.input_tokens),
+                        format_tokens(sample.output_tokens),
+                        format_tokens(sample.cached_input_tokens),
+                        format_tokens(sample.cache_creation_input_tokens),
+                    ),
+                    width,
+                ),
+                Style::default().fg(theme::subtle()),
+            )));
+        }
+    }
     lines.extend([
         Line::raw(""),
         Line::from(Span::styled(
@@ -650,11 +671,20 @@ fn token_component_lines(tokens: &ContextTokenUsage) -> [Line<'static>; 3] {
     [
         Line::from(Span::styled(
             format!(
-                "  env  system {} · tools {}",
+                "  env  system {} · tools {}{}",
                 format_tokens(tokens.system),
-                format_tokens(tokens.tools)
+                format_tokens(tokens.tools),
+                if tokens.tools_over_budget {
+                    " · 超预算"
+                } else {
+                    ""
+                }
             ),
-            style,
+            if tokens.tools_over_budget {
+                Style::default().fg(theme::warning())
+            } else {
+                style
+            },
         )),
         Line::from(Span::styled(
             format!(
@@ -882,6 +912,7 @@ mod tests {
                 ContextEntry::System("system prompt".into()),
                 ContextEntry::ToolSet(ContextToolSet {
                     generation: 7,
+                    deferred_apps: Vec::new(),
                     tools: vec![ContextToolDefinition {
                         name: "file_read".into(),
                         description: "read a file".into(),
@@ -923,8 +954,11 @@ mod tests {
                 messages: 10_300,
                 total: 12_250,
                 budget: 200_000,
+                tools_over_budget: false,
             },
             compact: CompactStatus::Idle,
+            last_usage: Default::default(),
+            recent_usage: Vec::new(),
         });
 
         let screen = draw_screen(&mut app);

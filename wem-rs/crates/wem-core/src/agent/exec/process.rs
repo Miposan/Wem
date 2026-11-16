@@ -150,12 +150,9 @@ impl ExecProcess {
     ) -> Result<Arc<Self>, String> {
         use std::process::{Command as StdCommand, Stdio};
 
-        let effective = format!(
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; {}",
-            command
-        );
-        let mut cmd = StdCommand::new("powershell");
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &effective])
+        let backend = crate::agent::shell::current();
+        let mut cmd = StdCommand::new(backend.program());
+        cmd.args(backend.command_args(command))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -223,9 +220,11 @@ impl ExecProcess {
             })
             .map_err(|e| format!("openpty 失败: {e}"))?;
 
-        let mut cmd = CommandBuilder::new("sh");
-        cmd.arg("-c");
-        cmd.arg(command);
+        let backend = crate::agent::shell::current();
+        let mut cmd = CommandBuilder::new(backend.program());
+        for arg in backend.command_args(command) {
+            cmd.arg(&arg);
+        }
         if let Some(dir) = workdir {
             cmd.cwd(dir);
         }

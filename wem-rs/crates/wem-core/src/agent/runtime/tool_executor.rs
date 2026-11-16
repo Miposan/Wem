@@ -19,6 +19,7 @@ use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason};
 
 use super::agent::{PendingApproval, PendingInteraction, PendingQuestion};
 use crate::agent::permission::ToolFacts;
+use crate::agent::tools::interface::DEFAULT_RESULT_SPILL_LIMIT_CHARS;
 use crate::agent::tools::{
     AgentToolSet, ToolEntry, ToolEnv, ToolIdent, ToolResources, ToolResult, plain_summary,
 };
@@ -387,15 +388,6 @@ impl AgentLoop {
             }
             None => ToolResult::error(format!("Unknown tool: {}", name)),
         };
-        // 超大输出落盘（对标 Claude Code maxResultSizeChars），避免撑爆上下文窗口。
-        // 成功与失败结果都截断——失败的 shell_exec（编译错误墙/崩溃转储）输出可能上 MB，
-        // 若只截成功，一次失败就能塞满上下文窗口。
-        if let Some(e) = &entry {
-            let max = e.tool().max_result_chars();
-            if result.content.len() > max {
-                result.spill(session_id, max).await;
-            }
-        }
         // PostToolUse hook（对标 Claude Code，工具执行后通知）。
         // 输出带尾部截断（全文可能上 MB，hook 只要判断结果）
         let output_tail = {
@@ -430,6 +422,17 @@ impl AgentLoop {
         if let Some(ctx) = post.additional_context {
             result.content.push_str("\n\n[hook context]\n");
             result.content.push_str(&ctx);
+        }
+        // 单个工具结果超限时完整落盘，只把短预览和 artifact 引用交给后续上下文。
+        // 必须放在 PostToolUse 之后，否则 hook 追加的检查输出不会进入 artifact。
+        if let Some(limit) = entry
+            .as_ref()
+            .and_then(|entry| entry.tool().result_spill_limit_chars())
+        {
+            let limit = limit.min(DEFAULT_RESULT_SPILL_LIMIT_CHARS);
+            if result.content.chars().count() > limit {
+                result.spill(session_id).await;
+            }
         }
         // 界面摘要：工具自己说这一次干了什么（无工具可用时退化为内容截断）
         let summary = match &entry {
@@ -583,7 +586,12 @@ impl AgentLoop {
             },
             resources: ToolResources {
                 apps: self.tools.clone(),
-                visible_apps: std::sync::Arc::new(tool_set.app_ids()),
+                history: self.history.clone(),
+                visible_apps: std::sync::Arc::new(tool_set.discoverable_app_ids()),
+                active_apps: std::sync::Arc::new(tool_set.app_ids()),
+                deferred_apps: std::sync::Arc::new(
+                    tool_set.deferred_app_ids().iter().cloned().collect(),
+                ),
                 app_host: self.execution.apps.clone(),
                 exec: self.execution.processes.clone(),
                 background: self.execution.background.clone(),

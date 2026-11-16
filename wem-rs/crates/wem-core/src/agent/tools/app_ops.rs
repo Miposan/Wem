@@ -11,6 +11,22 @@ use serde_json::Value;
 
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
+fn disclosure_status(ctx: &ToolContext, app_id: &str) -> &'static str {
+    if crate::agent::tools::is_core_app(app_id) {
+        "direct"
+    } else if ctx.resources.deferred_apps.contains(app_id) {
+        "deferred"
+    } else if ctx.resources.active_apps.contains(app_id) {
+        "enabled"
+    } else {
+        "opt-in"
+    }
+}
+
+fn runtime_detail(app_id: &str) -> Option<String> {
+    (app_id == "builtin:shell").then(|| crate::agent::shell::current().runtime_detail())
+}
+
 pub struct AppList;
 
 #[derive(Deserialize, JsonSchema)]
@@ -66,13 +82,17 @@ impl Tool for AppList {
                 .app_host
                 .state(&wem_protocol::session::AppId::from_key(app.id.as_str()));
             out.push_str(&format!(
-                "{} [{}; {}] — {}\n",
+                "{} [{}; {}; {}] — {}\n",
                 app.id,
                 app.status.label(),
                 format!("{runtime_state:?}").to_lowercase(),
+                disclosure_status(ctx, app.id.as_str()),
                 app.title
             ));
             if let Some(detail) = app.detail {
+                out.push_str(&format!("  {detail}\n"));
+            }
+            if let Some(detail) = runtime_detail(app.id.as_str()) {
                 out.push_str(&format!("  {detail}\n"));
             }
         }
@@ -136,7 +156,7 @@ impl Tool for AppGet {
             ));
         };
         let mut out = format!(
-            "{} — {} [{}; {}]\n{}\n",
+            "{} — {} [{}; {}; {}]\n{}\n",
             app.id,
             app.title,
             app.status.label(),
@@ -147,9 +167,19 @@ impl Tool for AppGet {
                     .state(&wem_protocol::session::AppId::from_key(app.id.as_str()))
             )
             .to_lowercase(),
+            disclosure_status(ctx, app.id.as_str()),
             app.overview
         );
+        if disclosure_status(ctx, app.id.as_str()) == "opt-in" {
+            out.push_str(
+                "This app is not declared in the current tool set. Call app_set_enabled \
+                 with this app id to expose its operations in the next step.\n",
+            );
+        }
         if let Some(detail) = &app.detail {
+            out.push_str(&format!("Detail: {detail}\n"));
+        }
+        if let Some(detail) = runtime_detail(app.id.as_str()) {
             out.push_str(&format!("Detail: {detail}\n"));
         }
         out.push_str("Operations:\n");
@@ -192,7 +222,8 @@ mod tests {
             list.content
         );
         assert!(
-            list.content.contains("builtin:web [NeedsConfig; stopped]"),
+            list.content
+                .contains("builtin:web [NeedsConfig; stopped; opt-in]"),
             "{}",
             list.content
         );
@@ -203,6 +234,22 @@ mod tests {
         assert!(!get.is_error(), "{}", get.content);
         assert!(get.content.contains("file_read"), "{}", get.content);
         assert!(get.content.contains("apply_patch"), "{}", get.content);
+
+        let shell = AppGet
+            .execute(serde_json::json!({"app_id": "builtin:shell"}), &ctx)
+            .await;
+        let expected_backend = if cfg!(target_os = "windows") {
+            "PowerShell"
+        } else {
+            "sh"
+        };
+        assert!(
+            shell
+                .content
+                .contains(&format!("Backend: {expected_backend}")),
+            "{}",
+            shell.content
+        );
     }
 
     #[tokio::test]

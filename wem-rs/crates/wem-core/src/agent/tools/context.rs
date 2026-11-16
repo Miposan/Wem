@@ -12,6 +12,7 @@ use crate::agent::exec::{BackgroundTaskManager, ExecManager};
 use crate::agent::tasks::TaskRegistry;
 use tokio_util::sync::CancellationToken;
 use wem_protocol::event::AgentEvent;
+use wem_protocol::message::Message;
 
 use super::{ToolAppView, file_tracker::FileReadTracker};
 
@@ -60,12 +61,46 @@ pub trait AppViewSource: Send + Sync {
     fn app_views(&self) -> Vec<ToolAppView>;
 }
 
+/// 历史检索中的一条追加记录。
+#[derive(Debug, Clone)]
+pub struct HistoryRecord {
+    pub seq: i64,
+    pub message: Message,
+}
+
+/// 一条命中及其相邻上下文。上下文按追加顺序取邻域，不参与查询匹配。
+#[derive(Debug, Clone)]
+pub struct HistorySearchHit {
+    pub hit: HistoryRecord,
+    pub before: Vec<HistoryRecord>,
+    pub after: Vec<HistoryRecord>,
+}
+
+pub struct HistoryQuery {
+    pub session_id: String,
+    pub agent_id: String,
+    pub query: String,
+    pub limit: usize,
+    pub context: usize,
+}
+
+/// 历史查询边界。工具只提供 agent id 与查询参数，不接触 Session 或数据库。
+pub trait HistoryQuerySource: Send + Sync {
+    fn search(&self, query: HistoryQuery) -> Result<Vec<HistorySearchHit>, String>;
+}
+
 /// 执行链注入的共享设施
 pub struct ToolResources {
     /// App 目录与状态来源（app_list / app_get 使用）
     pub apps: Arc<dyn AppViewSource>,
-    /// 当前 AgentToolSet 可见的 App id（目录查询不能泄露被策略隐藏的 App）。
+    /// 按 agent id 查询完整追加历史。
+    pub history: Arc<dyn HistoryQuerySource>,
+    /// 当前角色与工具白名单可发现的 App id（目录查询不能泄露被策略隐藏的 App）。
     pub visible_apps: Arc<HashSet<String>>,
+    /// 本 Step 实际进入工具声明面的 App id。
+    pub active_apps: Arc<HashSet<String>>,
+    /// 已启用但因 Tool schema 预算延迟暴露的 App id。
+    pub deferred_apps: Arc<HashSet<String>>,
     /// 本 Session 的 App 实例存活状态。
     pub app_host: Arc<crate::agent::apps::AppHost>,
     /// 持久进程管理（shell_exec 的 process_id 分支 / task_output 用）

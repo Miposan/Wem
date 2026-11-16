@@ -114,6 +114,7 @@ export interface CreateSessionOpts {
   systemPrompt?: string
   workingDir?: string
   allowedTools?: string[]
+  enabledApps?: string[]
   /** true = 全局助手会话（workspace 归 NULL；锚点由 daemon 填 ~/.wem/workspace） */
   global?: boolean
   /** 思考档位（off/low/medium/high；缺省 = 端点默认） */
@@ -128,6 +129,7 @@ export async function createSession(opts?: CreateSessionOpts): Promise<{ session
     system_prompt: opts?.systemPrompt,
     working_dir: opts?.workingDir,
     allowed_tools: opts?.allowedTools,
+    enabled_apps: opts?.enabledApps,
     global: opts?.global,
     thinking: opts?.thinking,
   })

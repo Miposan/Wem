@@ -90,6 +90,8 @@ mod tests {
             &registry,
             crate::agent::tools::ToolRole::Main,
             &[],
+            &[],
+            0,
         );
         let text = "1234567890".to_string();
         let assistant = Message::assistant(text.clone());
@@ -119,6 +121,8 @@ mod tests {
             &registry,
             crate::agent::tools::ToolRole::Main,
             &[],
+            &[],
+            0,
         );
         let call = Message::from_parts(
             wem_protocol::message::MessageSender::new(

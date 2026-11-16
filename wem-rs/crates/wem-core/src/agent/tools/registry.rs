@@ -403,6 +403,7 @@ impl AppRegistry {
         );
         super::task_ops::register_all(&reg);
         super::app_ops::register_all(&reg);
+        super::history_ops::register_all(&reg);
         // web_fetch 恒注册；web_search 的注册在 set_web_search_config（daemon 注入配置时）
         super::web_ops::register_web_fetch(&reg);
         reg

@@ -534,6 +534,10 @@ fn response_usage(event: &Value) -> TokenUsage {
     TokenUsage {
         input_tokens: usage["input_tokens"].as_u64().unwrap_or(0) as u32,
         output_tokens: usage["output_tokens"].as_u64().unwrap_or(0) as u32,
+        cached_input_tokens: usage["input_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .unwrap_or(0) as u32,
+        ..Default::default()
     }
 }
 
@@ -657,10 +661,12 @@ mod tests {
 
     #[test]
     fn parse_completed_usage() {
-        let data = r#"{"type":"response.completed","response":{"usage":{"input_tokens":100,"output_tokens":50,"total_tokens":150}}}"#;
+        let data = r#"{"type":"response.completed","response":{"usage":{"input_tokens":100,"output_tokens":50,"total_tokens":150,"input_tokens_details":{"cached_tokens":60}}}}"#;
         let events = parse(data);
         assert!(matches!(&events[0], Ok(GenerationEvent::Done { usage })
-            if usage.input_tokens == 100 && usage.output_tokens == 50));
+            if usage.input_tokens == 100
+                && usage.output_tokens == 50
+                && usage.cached_input_tokens == 60));
     }
 
     #[test]

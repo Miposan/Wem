@@ -73,7 +73,7 @@ async fn build_tools(
     Option<Arc<wem_core::agent::tools::mcp::McpManager>>,
 ) {
     // shell 覆盖注入（wem.json [agent].shell；core 不读配置——装配方喂）
-    wem_core::agent::tools::shell_ops::set_shell_override(cfg.agent.shell.clone());
+    wem_core::agent::shell::set_shell_override(cfg.agent.shell.clone());
     let registry = AppRegistry::new();
     if let Some(ws) = &cfg.agent.web_search {
         registry.set_web_search_config(ws.clone());

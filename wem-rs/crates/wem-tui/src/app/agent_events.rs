@@ -177,6 +177,7 @@ impl App {
             view.chat.apply_event(&event);
             if settled {
                 view.chat.finalize_streaming();
+                view.chat.settle_run_details();
                 view.chat.push_entry(ChatEntry::SystemInfo {
                     text: "（本轮结束）".into(),
                 });
@@ -226,6 +227,7 @@ impl App {
             .get_or_insert_with(Instant::now);
         if started.elapsed() > DISCONNECT_GIVEUP {
             self.main.chat.finalize_streaming();
+            self.main.chat.settle_run_details();
             self.main.chat.push_entry(ChatEntry::Error {
                 text: "连接中断，回复已停止（重连后可继续对话）".into(),
             });
@@ -245,10 +247,12 @@ impl App {
             // 浮层）不做——取消是用户发起的，不该被半路事件改回别的状态
             match event {
                 AgentEvent::RunSettled => {
+                    self.main.chat.settle_run_details();
                     self.phase = AppPhase::Idle;
                     self.agent.cancel_started = None;
                 }
                 AgentEvent::Error { message } => {
+                    self.main.chat.settle_run_details();
                     self.main
                         .chat
                         .push_entry(ChatEntry::Error { text: message });
@@ -335,6 +339,7 @@ impl App {
                 context_max,
                 compact,
                 by_kind,
+                ..
             } => {
                 self.env.total_input_tokens += input_tokens as u64;
                 self.env.total_output_tokens += output_tokens as u64;
@@ -387,12 +392,14 @@ impl App {
             }
             AgentEvent::RunSettled => {
                 self.main.chat.finalize_streaming();
+                self.main.chat.settle_run_details();
                 self.finish_run_timing();
                 self.phase = AppPhase::Idle;
                 self.agent.cancel_started = None;
             }
             AgentEvent::Error { message } => {
                 self.main.chat.finalize_streaming();
+                self.main.chat.settle_run_details();
                 self.main
                     .chat
                     .push_entry(ChatEntry::Error { text: message });

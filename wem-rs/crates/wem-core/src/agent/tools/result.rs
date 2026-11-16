@@ -110,13 +110,19 @@ impl ToolResult {
     /// 第一次收缩会把完整正文落盘并生成 artifact；之后再次收缩只缩短预览，
     /// 始终保留指向原始全文的 artifact，避免批级预算把单工具全文降级成
     /// “预览的预览”。
-    pub(crate) async fn spill(&mut self, session_id: &str, keep_bytes: usize) {
+    pub(crate) async fn spill(&mut self, session_id: &str) {
+        self.spill_with_preview(session_id, SPILL_PREVIEW_CHARS)
+            .await;
+    }
+
+    /// 批级预算可把预览压到剩余额度以内；已有 artifact 不会被覆盖。
+    pub(crate) async fn spill_with_preview(&mut self, session_id: &str, preview_chars: usize) {
         if self.artifact.is_some() {
-            self.content = truncate_preview(&self.content, keep_bytes);
+            self.content = truncate_preview(&self.content, preview_chars);
             return;
         }
 
-        let spilled = spill_content(session_id, &self.content, keep_bytes).await;
+        let spilled = spill_content(session_id, &self.content, preview_chars).await;
         self.content = spilled.preview;
         self.artifact = spilled.artifact;
     }
@@ -160,69 +166,55 @@ async fn spill_dir(session_id: &str) -> std::path::PathBuf {
     dir
 }
 
-/// 每会话保留的落盘文件数上限（超出按修改时间淘汰最旧的）
-const MAX_SPILL_FILES: usize = 100;
-
-/// 淘汰旧落盘文件（mtime 最旧的先走）。文件名是 uuid，无法从名字排序。
-async fn prune_spill_files(dir: &std::path::Path) {
-    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
-        return;
-    };
-    let mut files: Vec<(std::path::PathBuf, std::time::SystemTime)> = Vec::new();
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let Ok(meta) = entry.metadata().await else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
-        let Ok(modified) = meta.modified() else {
-            continue;
-        };
-        files.push((entry.path(), modified));
-    }
-    if files.len() <= MAX_SPILL_FILES {
-        return;
-    }
-    files.sort_by_key(|(_, t)| *t);
-    let excess = files.len() - MAX_SPILL_FILES;
-    for (path, _) in files.into_iter().take(excess) {
-        let _ = tokio::fs::remove_file(path).await;
-    }
-}
+pub(crate) const SPILL_PREVIEW_CHARS: usize = 2_000;
 
 /// 超大输出落盘到会话数据目录，返回正文（预览 + 原始大小 + 文件路径）。
-/// 落盘失败退化为只截断（02：落盘失败绝不让一次成功的调用变成错误）。
+/// 落盘失败时保留完整正文并放弃 artifact，不把成功的工具调用变成错误。
 struct SpilledContent {
     preview: String,
     artifact: Option<ToolArtifactRef>,
 }
 
-async fn spill_content(session_id: &str, content: &str, keep_bytes: usize) -> SpilledContent {
+async fn spill_content(session_id: &str, content: &str, preview_chars: usize) -> SpilledContent {
     let dir = spill_dir(session_id).await;
     let path = dir.join(format!("{}.txt", uuid::Uuid::new_v4()));
     let original_bytes = content.len() as u64;
     let saved = tokio::fs::write(&path, content).await.is_ok();
-    prune_spill_files(&dir).await;
+    if !saved {
+        return SpilledContent {
+            preview: content.to_string(),
+            artifact: None,
+        };
+    }
     SpilledContent {
-        preview: truncate_preview(content, keep_bytes),
-        artifact: saved.then(|| ToolArtifactRef {
+        preview: truncate_preview(content, preview_chars),
+        artifact: Some(ToolArtifactRef {
             path: path.to_string_lossy().into_owned(),
             original_bytes,
         }),
     }
 }
 
-fn truncate_preview(content: &str, keep_bytes: usize) -> String {
-    if content.len() <= keep_bytes {
+fn truncate_preview(content: &str, max_chars: usize) -> String {
+    let original_chars = content.chars().count();
+    if original_chars <= max_chars {
         return content.to_string();
     }
-    let cut = content.floor_char_boundary(keep_bytes);
+    let hard_end = content
+        .char_indices()
+        .nth(max_chars)
+        .map_or(content.len(), |(index, _)| index);
+    let line_end = content[..hard_end]
+        .rfind('\n')
+        .filter(|index| content[..*index].chars().count() >= max_chars / 2);
+    let cut = line_end.unwrap_or(hard_end);
+    let preview_bytes = cut;
     format!(
-        "{}\n\n[... truncated from {} bytes, kept {} bytes]",
+        "{}\n\n[... truncated: original {} bytes / {} chars, preview {} bytes]",
         &content[..cut],
         content.len(),
-        cut
+        original_chars,
+        preview_bytes
     )
 }
 
@@ -234,10 +226,10 @@ mod tests {
     #[tokio::test]
     async fn spill_returns_a_structured_artifact_reference() {
         let session_id = format!("spill-test-{}", uuid::Uuid::new_v4().simple());
-        let content = "0123456789".repeat(100);
+        let content = "0123456789".repeat(500);
         let mut result = ToolResult::ok(content.clone());
 
-        result.spill(&session_id, 20).await;
+        result.spill(&session_id).await;
 
         let artifact = result.artifact.expect("artifact should be saved");
         assert_eq!(artifact.original_bytes, content.len() as u64);
@@ -259,10 +251,31 @@ mod tests {
         let mut result = ToolResult::ok("x".repeat(10_000));
         result.artifact = Some(original.clone());
 
-        result.spill("unused-session", 20).await;
+        result.spill("unused-session").await;
 
         assert_eq!(result.artifact, Some(original));
         assert!(result.content.len() < 10_000);
         assert!(result.content.contains("[... truncated"));
+    }
+
+    #[tokio::test]
+    async fn spill_failure_keeps_the_full_content() {
+        let content = "x".repeat(10_000);
+        let mut result = ToolResult::ok(content.clone());
+
+        result.spill("invalid\0session").await;
+
+        assert!(result.artifact.is_none());
+        assert_eq!(result.content, content);
+    }
+
+    #[test]
+    fn preview_prefers_a_nearby_line_boundary() {
+        let content = format!("{}\n{}", "a".repeat(1_500), "b".repeat(1_500));
+        let preview = super::truncate_preview(&content, 2_000);
+
+        assert!(preview.starts_with(&"a".repeat(1_500)));
+        assert!(!preview.contains(&"b".repeat(10)));
+        assert!(preview.contains("[... truncated:"));
     }
 }

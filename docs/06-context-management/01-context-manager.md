@@ -38,6 +38,7 @@
 |---|---|
 | `AgentMessageLog` | 持久 Message 列表，记录对话、压缩、清空、回退和运行结束；`MessageIndex` 是从列表派生的分类索引 |
 | `MessageView` | 一个 Agent 的有效消息列表，保存恢复、追加和折叠后的消息 |
+| `ContextUnit` | 从 MessageView 派生的原子工作单元，供压缩选择边界 |
 | `pipeline` | Step 前的有状态准备：应用压缩结果、处理预算、采集环境、加载说明书、解析工具 |
 | `composer` | 纯组装：按结果公平限额、工具配对校验、清理空消息、按顺序生成 `ContextEntry` 并估算 |
 | `ModelContext` | 一个 Step 的完整冻结输入：有序 `ContextEntry` 列表和预算统计 |
@@ -75,7 +76,9 @@ MessageView 里的 `Message` 带发送者。发送者不是标签装饰，它决
 
 工具相关的数据分两类：`ToolDef` 是本次 Step 冻结的工具声明，不属于历史；`ToolUse` 和 `ToolResult` 是 Message 内容块，属于对话历史。
 
-工具声明不是永久固定内容。每一步组装都会从当前 AppRegistry 重新解析 `AgentToolSet`，本次 Step 的 Provider 声明和工具执行共用这一份快照；下一步重新解析，因此运行期安装工具、MCP 刷新或卸载能力都会从下一步开始生效。
+工具声明不是永久固定内容。每一步组装都会从当前 AppRegistry 重新解析 `AgentToolSet`，本次 Step 的 Provider 声明和工具执行共用这一份快照；下一步重新解析，因此运行期安装工具、MCP 刷新、卸载能力或调整 `enabled_apps` 都会从下一步开始生效。
+
+解析输入包含 Agent 角色、`allowed_tools`、`enabled_apps` 和 `tool_schema_budget`。核心 coding App 直接进入声明面；`builtin:web` 与 `mcp:<server>` 这类可选 App 先通过 `app_list / app_get` 发现，再由 `app_set_enabled` 启用。已启用的可选 App 如果会突破 schema 预算，会标记为 deferred：目录仍能看到它，本 Step 声明面不展开它的 operation。
 
 ## 一个 Step 怎么组装
 
@@ -154,7 +157,9 @@ Provider 只需要三种投影：`System` 和首次 `Runtime` 合成 system 字�
 
 ## ContextSnapshot
 
-`ContextSnapshot` 直接回答“下一次 Step 会带什么”。它包含当前模型、按实际顺序排列的 `ContextEntry`、环境与消息统计，以及 `system / tools / runtime / hooks / messages / total / budget` 用量。
+`ContextSnapshot` 直接回答“下一次 Step 会带什么”。它包含当前模型、按实际顺序排列的 `ContextEntry`、环境与消息统计、工具面 deferred 状态，以及 `system / tools / runtime / hooks / messages / total / budget` 用量。
+
+快照还带 `last_usage` 和最近 20 条 `recent_usage`。每条样本记录 Provider 的 input、output、cache read、cache creation，以及当时上下文各组成部分的估算。样本只保存在 ContextManager 内存中，最多保留 64 条，预览不追加样本，Session 冷却或 daemon 重启后清空。
 
 预览调用 `preview`：沿用实际组装的 System、工具解析、环境差异和消息验证，但不执行压缩、不修改环境基线、不调用模型。因此观察不会改变运行状态。
 
@@ -173,7 +178,11 @@ flowchart LR
     hard{"组装前超过 hard 线<br/>默认 85%"} --> sync["同步压缩<br/>不让超限请求出门"]
 ```
 
+压缩边界先由 `ContextUnit` 决定。包含 `ToolUse` 的 assistant 消息和紧随其后的 `ToolResult` 是一个原子 `ToolBatch`；用户输入、纯文本回复、checkpoint 和其他消息各自成单元。尾部至少保留 `compact_keep_tail` 个完整单元，再按 `clamp(预算 × 15%, 8k, 32k)` 的 token 目标向前回填。单元不会被拆开，因此不会出现一侧是 `ToolUse`、另一侧是 `ToolResult` 的折叠结果。
+
 后台压缩拿 `base_len` 记录快照基准。摘要完成前如果 MessageView 又追加了消息，应用时会保留 `base_len` 之后的新增部分。保留尾部的发送者从原列表对应位置找回，压缩产物本身不重复携带发送者。
+
+摘要输入是增量的：如果待压缩前缀里已有 `MessageKind::Compact`，旧 checkpoint 之前的历史不再重复送入摘要模型；输入变成“上一版 checkpoint + checkpoint 之后的新增事实”。提示词要求保留仍有效的目标和约束、合并重复进展、移动已完成事项、删除失效下一步，并继承 `Files touched`。大工具结果只保留 artifact 引用，不复制全文。
 
 每个后台任务是压缩代际里的一个任务 ID。手动压缩、清空、回退、模型切换和上下文策略切换都会推进代际；旧任务完成时如果代际已经不匹配，结果直接丢弃，不进入待应用槽，也不能覆盖新消息列表。`HistoryAction::Compact` 持久化同一个 `base_len`，所以进程恢复后的重放与内存应用遵循同一差量语义。
 

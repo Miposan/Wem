@@ -19,10 +19,49 @@ use crate::agent::runtime::loop_runner::{InputPersistFn, PersistFn};
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::runtime::{AgentEventStream, RuntimeDeps};
 use crate::agent::stats::AgentStats;
-use crate::agent::tools::AppRegistry;
+use crate::agent::tools::{
+    AppRegistry, HistoryQuery, HistoryQuerySource, HistoryRecord as ToolHistoryRecord,
+    HistorySearchHit as ToolHistorySearchHit,
+};
 use crate::repo::Db;
 
+use super::agent_message_log::{AgentMessageLog, MessageRecord, MessageSearchHit};
 use super::input_commands::InputCommand;
+
+struct SessionHistoryQuery {
+    db: Option<Db>,
+}
+
+impl HistoryQuerySource for SessionHistoryQuery {
+    fn search(&self, query: HistoryQuery) -> Result<Vec<ToolHistorySearchHit>, String> {
+        let log_key = if query.agent_id == super::MAIN_ACTOR {
+            wem_protocol::session::main_agent_key(&query.session_id)
+        } else {
+            query.agent_id
+        };
+        let hits = AgentMessageLog::new(log_key, self.db.clone()).search_archive(
+            &query.query,
+            query.limit,
+            query.context,
+        )?;
+        Ok(hits.into_iter().map(to_tool_hit).collect())
+    }
+}
+
+fn to_tool_hit(hit: MessageSearchHit) -> ToolHistorySearchHit {
+    ToolHistorySearchHit {
+        hit: to_tool_record(hit.hit),
+        before: hit.before.into_iter().map(to_tool_record).collect(),
+        after: hit.after.into_iter().map(to_tool_record).collect(),
+    }
+}
+
+fn to_tool_record(record: MessageRecord) -> ToolHistoryRecord {
+    ToolHistoryRecord {
+        seq: record.seq,
+        message: record.message,
+    }
+}
 
 /// 会话依赖：持久化、模型、工具目录、hooks、统计、池参数和事件汇聚
 #[derive(Clone)]
@@ -98,6 +137,12 @@ impl SessionDeps {
         Arc::new(move |command: InputCommand| stream.write_input(&command))
     }
 
+    fn history_query_source(&self) -> Arc<dyn HistoryQuerySource> {
+        Arc::new(SessionHistoryQuery {
+            db: self.db.clone(),
+        })
+    }
+
     /// 从执行上下文构造 runtime 依赖。主/子共用模型、工具、执行服务、hooks
     /// 和统计；事件通道与持久化目标由调用方决定。
     pub(crate) fn runtime_deps(
@@ -117,6 +162,62 @@ impl SessionDeps {
             event_tx,
             persist_fn,
             input_persist_fn,
+            history: self.history_query_source(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wem_protocol::message::Message;
+
+    #[test]
+    fn history_query_resolves_the_log_by_agent_id() {
+        let db = crate::repo::init_memory_db();
+        AgentMessageLog::new(
+            wem_protocol::session::main_agent_key("session-1"),
+            Some(db.clone()),
+        )
+        .append(&Message::user("main-only-needle"))
+        .unwrap();
+        AgentMessageLog::new("agent-sub".into(), Some(db.clone()))
+            .append(&Message::user("sub-only-needle"))
+            .unwrap();
+        let source = SessionHistoryQuery { db: Some(db) };
+
+        let main = source
+            .search(HistoryQuery {
+                session_id: "session-1".into(),
+                agent_id: crate::agent::sessions::MAIN_ACTOR.into(),
+                query: "main-only-needle".into(),
+                limit: 10,
+                context: 0,
+            })
+            .unwrap();
+        let sub = source
+            .search(HistoryQuery {
+                session_id: "session-1".into(),
+                agent_id: "agent-sub".into(),
+                query: "sub-only-needle".into(),
+                limit: 10,
+                context: 0,
+            })
+            .unwrap();
+
+        assert_eq!(main.len(), 1);
+        assert_eq!(sub.len(), 1);
+        assert!(
+            source
+                .search(HistoryQuery {
+                    session_id: "session-1".into(),
+                    agent_id: crate::agent::sessions::MAIN_ACTOR.into(),
+                    query: "sub-only-needle".into(),
+                    limit: 10,
+                    context: 0,
+                })
+                .unwrap()
+                .is_empty()
+        );
     }
 }

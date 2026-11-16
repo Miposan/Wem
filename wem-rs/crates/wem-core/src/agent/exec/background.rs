@@ -14,10 +14,10 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio_util::task::TaskTracker;
 
+use crate::agent::shell::build_shell_command;
 use crate::agent::tasks::{
     TaskFailureReason, TaskGuard, TaskKind, TaskRegistry, TaskSpawn, TaskStatus,
 };
-use crate::agent::tools::shell_ops::build_shell_command;
 
 /// 终态登记行保留条数上限（防无限增长；最旧的先出，输出文件一并清理）
 const MAX_TERMINAL_TASKS: usize = 20;

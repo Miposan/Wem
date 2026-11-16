@@ -30,7 +30,7 @@ pub use audio::{AudioConfig, AudioProvider, AudioWire, TranscribeParams, Transcr
 pub use config::{AgentSettings, Config, DatabaseConfig, McpServerConfig, ServerConfig};
 pub use context::{
     ContextEntry, ContextEntryStats, ContextLimits, ContextPolicy, ContextRuntime, ContextSnapshot,
-    ContextTokenUsage, ContextToolDefinition, ContextToolSet, ContextType,
+    ContextTokenUsage, ContextToolDefinition, ContextToolSet, ContextType, ContextUsageSample,
 };
 pub use event::{AgentEvent, AgentMembershipState, AgentRunState, Phase};
 pub use hooks::{HookConfig, HookEvent};

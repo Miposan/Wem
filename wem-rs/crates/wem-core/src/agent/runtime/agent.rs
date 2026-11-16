@@ -28,6 +28,7 @@ use crate::agent::runtime::stream::AgentEventStream;
 use crate::agent::sessions::input_commands::InputCommand;
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::AppRegistry;
+use crate::agent::tools::HistoryQuerySource;
 use wem_protocol::context::{ContextLimits, ContextPolicy};
 use wem_protocol::event::{AgentEvent, AgentRunState};
 use wem_protocol::message::Message;
@@ -137,6 +138,8 @@ pub struct RuntimeDeps {
     pub persist_fn: PersistFn,
     /// 待处理输入队列回调；不进入对话历史。
     pub input_persist_fn: InputPersistFn,
+    /// 按 agent id 查询追加历史，供 history_search 使用。
+    pub history: Arc<dyn HistoryQuerySource>,
 }
 
 /// 实际执行或持久维护操作的会话读租约，同时计入会话的 active work。
@@ -444,6 +447,7 @@ impl AgentRuntime {
             rt.cancel.clone(),
             rt.deps.persist_fn.clone(),
             rt.deps.input_persist_fn.clone(),
+            rt.deps.history.clone(),
             rt.context_manager.clone(),
             rt.permission.clone(),
             rt.deps.hooks.clone(),

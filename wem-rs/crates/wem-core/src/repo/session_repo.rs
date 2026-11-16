@@ -602,28 +602,30 @@ pub fn display_messages(
     offset: i64,
     limit: i64,
 ) -> Vec<Message> {
-    let rows = match load_messages(conn, session_id) {
+    let rows = match timeline_rows(conn, session_id) {
         Ok(e) => e,
         Err(e) => {
             tracing::warn!("消息读取失败: {e}");
             return Vec::new();
         }
     };
-    let actions = match load_actions(conn, session_id) {
-        Ok(actions) => actions,
-        Err(error) => {
-            tracing::warn!("历史操作读取失败: {error}");
-            return Vec::new();
-        }
-    };
-    let view = display_message_rows(&rows, &actions)
-        .into_iter()
+    rows.into_iter()
         .map(|row| row.message)
-        .collect::<Vec<_>>();
-    view.into_iter()
+        .collect::<Vec<_>>()
+        .into_iter()
         .skip(offset.max(0) as usize)
         .take(limit.max(0) as usize)
         .collect()
+}
+
+/// 客户端时间线：应用清空与回退边界，保留压缩边界和原始消息序号。
+pub fn timeline_rows(
+    conn: &Connection,
+    agent_id: &str,
+) -> Result<Vec<MessageRow>, rusqlite::Error> {
+    let rows = load_messages(conn, agent_id)?;
+    let actions = load_actions(conn, agent_id)?;
+    Ok(display_message_rows(&rows, &actions))
 }
 
 /// UI 历史分页：保留原始消息和压缩/清空/回退/RunEnded 边界。
@@ -746,41 +748,6 @@ fn history_entry_seq(entry: &AgentHistoryEntry) -> i64 {
         | AgentHistoryEntry::Rewound { seq, .. }
         | AgentHistoryEntry::RunEnded { seq, .. } => *seq,
     }
-}
-
-/// 检索消息（关键词模糊匹配消息文本，按 seq 升序，最多 limit 条）。
-/// SQL 只取 message 事件，文本匹配在 Rust 侧做——data 列是 JSON，SQL 的
-/// LIKE 会误匹配字段名，精筛必须落在文本内容上。单会话量级够用；
-/// 将来要跨会话全局检索再上 FTS
-pub fn search_messages(
-    conn: &Connection,
-    session_id: &str,
-    query: &str,
-    limit: i64,
-) -> Vec<Message> {
-    let rows = match load_messages(conn, session_id) {
-        Ok(events) => events,
-        Err(e) => {
-            tracing::warn!("消息检索失败: {e}");
-            return Vec::new();
-        }
-    };
-    let actions = load_actions(conn, session_id).unwrap_or_default();
-    let mut out = Vec::new();
-    for row in display_message_rows(&rows, &actions) {
-        let message = &row.message;
-        if message
-            .text_content()
-            .map(|t| t.contains(query))
-            .unwrap_or(false)
-        {
-            out.push(message.clone());
-            if out.len() >= limit as usize {
-                break;
-            }
-        }
-    }
-    out
 }
 
 /// 回退目标是否仍在当前展示视图里。已被 earlier Rewound 遮蔽的事件不能再作为
@@ -1161,6 +1128,25 @@ mod tests {
         )
     }
 
+    fn search_timeline(
+        conn: &Connection,
+        agent_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Vec<Message> {
+        timeline_rows(conn, agent_id)
+            .unwrap()
+            .into_iter()
+            .filter(|row| {
+                row.message
+                    .text_content()
+                    .is_some_and(|text| text.contains(query))
+            })
+            .take(limit)
+            .map(|row| row.message)
+            .collect()
+    }
+
     /// 清空边界：恢复会话时只重放清空之后的消息（/clear 的持久一半）。
     /// 只清内存不落边界，会让「界面空了、恢复后又全回来」
     #[test]
@@ -1181,7 +1167,7 @@ mod tests {
 
         let shown = display_messages(&conn, "s1", 0, 100);
         assert_eq!(shown.len(), 1, "展示和搜索同样以清空后的对话为准");
-        assert!(search_messages(&conn, "s1", "清空前", 10).is_empty());
+        assert!(search_timeline(&conn, "s1", "清空前", 10).is_empty());
     }
 
     /// 压缩边界晚于快照期间新增消息写入时，base_len 之后的条目重放必须保留。
@@ -1373,8 +1359,8 @@ mod tests {
         );
 
         // 搜索与回退目标都基于当前有效视图：C 物理存在，但不能被找回或复活
-        assert!(search_messages(&conn, "s1", "C", 10).is_empty());
-        assert_eq!(search_messages(&conn, "s1", "D", 10).len(), 1);
+        assert!(search_timeline(&conn, "s1", "C", 10).is_empty());
+        assert_eq!(search_timeline(&conn, "s1", "D", 10).len(), 1);
         assert!(!rewind_target_visible(&conn, "s1", seq_c));
         assert!(rewind_target_visible(&conn, "s1", seq_b));
 

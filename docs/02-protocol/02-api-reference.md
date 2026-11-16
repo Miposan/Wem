@@ -89,6 +89,7 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
   "system_prompt": "你是…",          // string，可选：自定义系统提示
   "working_dir": "L:/proj",         // string，可选：工作目录（agent 读写文件的根）
   "allowed_tools": ["file_read"],   // string[]，可选：限定可用工具
+  "enabled_apps": ["builtin:web"], // string[]，可选：创建时启用的可选 App
   "global": false,                  // bool，可选：true = 全局助手会话（不属于任何项目）
   "thinking": "high"                // string，可选：思考档位 off/low/medium/high
 }

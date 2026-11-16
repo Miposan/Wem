@@ -10,7 +10,7 @@ use wem_protocol::context::{CompactStatus, ContextPolicy};
 use wem_protocol::message::Message;
 use wem_protocol::session::{AgentConfig, UserContext};
 
-use crate::agent::provider::Provider;
+use crate::agent::provider::{Provider, TokenUsage};
 use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::tools::{AgentToolSet, AppRegistry, ToolRole};
 
@@ -327,14 +327,23 @@ impl ContextManager {
     }
 
     /// 计量校准：provider 返回真实 usage 时对账（估算漂移纠正）
-    pub fn calibrate(&mut self, input_tokens: u32, output_tokens: u32) {
-        self.usage_state.calibrate(input_tokens, output_tokens);
+    pub fn calibrate(&mut self, usage: TokenUsage) {
+        self.usage_state.calibrate(
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cached_input_tokens,
+            usage.cache_creation_input_tokens,
+            self.context_budget,
+        );
     }
 
     /// 快照：TUI ctx% 与 AgentEvent::Usage 的单一来源（含后台压缩状态）
     pub fn snapshot(&self) -> UsageSnapshot {
-        self.usage_state
-            .snapshot(self.context_budget, self.compact_status())
+        self.usage_state.snapshot(
+            self.context_budget,
+            self.compact_status(),
+            self.usage_tools_over_budget(),
+        )
     }
 
     /// 记账填满（超窗兜底：provider 报告超长后由 loop 调用，见 usage.rs 的同名方法）
@@ -349,7 +358,7 @@ impl ContextManager {
     pub(crate) fn should_schedule_compact(&self) -> bool {
         let used = self
             .usage_state
-            .snapshot(self.context_budget, CompactStatus::Idle)
+            .snapshot(self.context_budget, CompactStatus::Idle, false)
             .used;
         let soft = (self.context_budget as f32 * self.policy.compact_soft_threshold) as u32;
         used >= soft
@@ -409,7 +418,7 @@ impl ContextManager {
     pub(crate) fn record_compact_effect(&mut self) {
         let used = self
             .usage_state
-            .snapshot(self.context_budget, CompactStatus::Idle)
+            .snapshot(self.context_budget, CompactStatus::Idle, false)
             .used;
         let soft = (self.context_budget as f32 * self.policy.compact_soft_threshold) as u32;
         if used >= soft {
@@ -527,11 +536,21 @@ impl ContextManager {
         &self,
         entries: &[ContextEntry],
         context_budget: u32,
+        tool_schema_budget: u32,
     ) -> UsageSnapshot {
         let mut state = self.usage_state.clone();
         state.reset_anchor();
         state.reestimate_entries(entries);
-        state.snapshot(context_budget, self.compact_status())
+        state.snapshot(
+            context_budget,
+            self.compact_status(),
+            state.tools_over_budget(tool_schema_budget),
+        )
+    }
+
+    fn usage_tools_over_budget(&self) -> bool {
+        self.usage_state
+            .tools_over_budget(self.policy.tool_schema_budget)
     }
 
     pub(crate) fn environment_delta_for_preview(
@@ -606,10 +625,18 @@ mod tests {
     fn schedule_gates_and_dedup() {
         let mut cm = cm_with(ContextPolicy::default());
         // 未达 soft 线：不调度
-        cm.calibrate(400, 10);
+        cm.calibrate(crate::agent::provider::TokenUsage {
+            input_tokens: 400,
+            output_tokens: 10,
+            ..Default::default()
+        });
         assert!(!cm.should_schedule_compact());
         // 达 soft 线（750/1000）：调度
-        cm.calibrate(800, 10);
+        cm.calibrate(crate::agent::provider::TokenUsage {
+            input_tokens: 800,
+            output_tokens: 10,
+            ..Default::default()
+        });
         assert!(cm.should_schedule_compact());
         // 进行中：去重
         let job_id = cm.mark_compact_started();
@@ -634,7 +661,11 @@ mod tests {
     #[test]
     fn stale_background_result_is_rejected_after_clear() {
         let mut cm = cm_with(ContextPolicy::default());
-        cm.calibrate(800, 10);
+        cm.calibrate(crate::agent::provider::TokenUsage {
+            input_tokens: 800,
+            output_tokens: 10,
+            ..Default::default()
+        });
         let old_job = cm.mark_compact_started();
         cm.clear_conversation();
 
@@ -695,7 +726,7 @@ mod tests {
 
     #[test]
     fn model_context_keeps_fixed_headers_in_the_prefix_but_allows_runtime_updates() {
-        let tool_set = AgentToolSet::resolve(&AppRegistry::new(), ToolRole::Main, &[]);
+        let tool_set = AgentToolSet::resolve(&AppRegistry::new(), ToolRole::Main, &[], &[], 0);
         let context = ModelContext {
             entries: vec![
                 ContextEntry::System("system".into()),
@@ -720,6 +751,8 @@ mod tests {
                     &AppRegistry::new(),
                     ToolRole::Main,
                     &[],
+                    &[],
+                    0,
                 )),
             ],
             estimated_tokens: 0,
@@ -730,7 +763,11 @@ mod tests {
     #[test]
     fn no_progress_counter_and_stall() {
         let mut cm = cm_with(ContextPolicy::default());
-        cm.calibrate(900, 10);
+        cm.calibrate(crate::agent::provider::TokenUsage {
+            input_tokens: 900,
+            output_tokens: 10,
+            ..Default::default()
+        });
         // 应用后仍超 soft 线：压不动计数累加，第 2 次（=max_retries）置警告标记
         cm.record_compact_effect();
         assert!(!cm.take_compact_stalled(), "首次未达上限，无警告");
@@ -740,7 +777,11 @@ mod tests {
         // 达上限后拒绝再调度
         assert!(!cm.should_schedule_compact());
         // 用量降回线下：清零；用量已低，也不该再调度
-        cm.calibrate(100, 10);
+        cm.calibrate(crate::agent::provider::TokenUsage {
+            input_tokens: 100,
+            output_tokens: 10,
+            ..Default::default()
+        });
         cm.usage_state_reestimate(&[]);
         cm.record_compact_effect();
         assert!(!cm.should_schedule_compact());
@@ -772,6 +813,10 @@ mod tests {
         assert!(!preview.context.system_prompt().is_empty());
         assert!(preview.usage.tools_tokens > 0);
         assert_eq!(cm.snapshot().used, used_before);
+        assert!(
+            cm.snapshot().recent_usage.is_empty(),
+            "预览不能追加 usage 样本"
+        );
         assert!(cm.last_environment.is_none(), "预览不能提交环境基线");
         assert!(cm.project_doc.is_none(), "预览不能提交项目说明书缓存");
         std::fs::remove_dir_all(working_dir).ok();

@@ -10,6 +10,7 @@ use tokio::time::{Duration, timeout};
 use wem_protocol::message::{ContentBlock, Message, MessageKind, ProviderMessage};
 
 use super::ContextManager;
+use super::unit::{select_compact_split, tail_token_target};
 use crate::agent::provider::Provider;
 use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::sessions::history::HistoryWrite;
@@ -34,37 +35,34 @@ pub(crate) async fn summarize(
     system: &str,
     provider: &dyn Provider,
     keep_tail: usize,
+    context_budget: u32,
 ) -> Result<CompactOutcome, String> {
-    if messages.len() <= keep_tail {
-        return Err("消息太少，无需压缩".to_string());
-    }
+    let Some((old_messages, retained_tail)) =
+        select_compact_split(messages, keep_tail, tail_token_target(context_budget))
+    else {
+        return Err("工作单元太少，无需压缩".to_string());
+    };
+    let retained_tail = retained_tail.to_vec();
 
-    // 压缩边界对齐 tool 配对：保留的首条不能是 tool_result（孤儿 tool_result
-    // 会触发 Anthropic/DeepSeek 端点 400 "tool use concurrency issues"）。
-    // 向后跳过连续 tool_result，直到 assistant（配对起点）或纯文本 user。
-    let mut split_point = messages.len().saturating_sub(keep_tail);
-    while split_point < messages.len()
-        && messages[split_point]
-            .content
-            .iter()
-            .any(|b| matches!(b, ContentBlock::ToolResult { .. }))
-    {
-        split_point += 1;
-    }
-
-    let old_messages: &[Message] = &messages[..split_point];
-    let retained_tail: Vec<Message> = messages[split_point..].to_vec();
-
-    let summary_text = summary_input(old_messages);
-    // 文件操作史：从被压缩段提取工具调用里的文件路径（file_read/file_write/
-    // apply_patch/grep/glob 的 path 参数），跨次压缩累计去重——多轮压缩后
-    // 模型仍知道这个会话碰过哪些文件（Pi 的 CompactionDetails 继承语义）
-    let files = extract_file_paths(&messages[..split_point]);
+    // 增量压缩：上一版 checkpoint 之前的历史不再重复进入摘要。
+    let checkpoint_at = old_messages
+        .iter()
+        .rposition(|message| message.kind == MessageKind::Compact);
+    let summary_source = incremental_summary_source(old_messages);
+    let summary_text = summary_input(summary_source);
+    let files = checkpoint_at
+        .map(|at| {
+            merge_file_paths(
+                &extract_checkpoint_paths(&old_messages[at]),
+                &extract_file_paths(&old_messages[(at + 1)..]),
+            )
+        })
+        .unwrap_or_else(|| extract_file_paths(old_messages));
     // 结构化 checkpoint（对齐 Pi：给「下一个接手的 LLM」用，固定节结构
     // 保证压缩产出可预期；二次压缩走同一格式自然形成增量更新）
     let summary_prompt = vec![ProviderMessage::user(format!(
         concat!(
-            "The messages above are a conversation to summarize. ",
+            "The input contains either a full conversation or a previous structured checkpoint followed by new work. ",
             "Create a structured context checkpoint summary that another LLM will use to continue the work.
 
 ",
@@ -103,7 +101,7 @@ pub(crate) async fn summarize(
             "Files touched in this conversation: {files}
 
 ",
-            "Keep each section concise. Preserve exact file paths, function names, and error messages.
+            "Update the previous checkpoint when one is present: preserve still-valid goals and constraints, merge duplicate progress, move completed work to Done, and remove stale next steps. Keep each section concise. Preserve exact file paths, function names, and error messages. Reference artifacts by path instead of copying full output.
 
 ",
             "{summary_text}"
@@ -139,7 +137,8 @@ pub(crate) async fn compact(
     cm.invalidate_compact();
     let messages: Vec<Message> = cm.messages().to_vec();
     let keep_tail = cm.policy().compact_keep_tail;
-    let outcome = summarize(&messages, "", provider, keep_tail).await?;
+    let context_budget = cm.context_budget();
+    let outcome = summarize(&messages, "", provider, keep_tail, context_budget).await?;
     if outcome.base_len > cm.messages().len() {
         return Err("压缩结果已过期（上下文与快照不一致）".to_string());
     }
@@ -243,6 +242,48 @@ fn extract_file_paths(messages: &[Message]) -> String {
     paths.into_iter().collect::<Vec<_>>().join(", ")
 }
 
+/// 从上一版 checkpoint 的 “Files touched” 行继承文件轨迹。
+fn extract_checkpoint_paths(message: &Message) -> String {
+    let Some(text) = message.text_content() else {
+        return String::new();
+    };
+    let marker = "Files touched in this conversation: ";
+    let Some(start) = text.find(marker) else {
+        return String::new();
+    };
+    text[start + marker.len()..]
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_matches(|c| c == ']' || c == '.')
+        .trim()
+        .to_string()
+}
+
+fn incremental_summary_source(messages: &[Message]) -> &[Message] {
+    let checkpoint_at = messages
+        .iter()
+        .rposition(|message| message.kind == MessageKind::Compact);
+    checkpoint_at.map(|at| &messages[at..]).unwrap_or(messages)
+}
+
+fn merge_file_paths(previous: &str, next: &str) -> String {
+    use std::collections::BTreeSet;
+
+    let paths: BTreeSet<String> = previous
+        .split(',')
+        .chain(next.split(','))
+        .map(str::trim)
+        .filter(|path| !path.is_empty() && *path != "(none)")
+        .map(str::to_string)
+        .collect();
+    if paths.is_empty() {
+        "(none)".into()
+    } else {
+        paths.into_iter().collect::<Vec<_>>().join(", ")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +332,58 @@ mod tests {
         assert!(out.contains("tool_call file_read"), "{out}");
         assert!(out.contains("tool_result: "), "{out}");
         assert!(out.contains("hello"), "{out}");
+    }
+
+    #[test]
+    fn incremental_summary_starts_from_previous_checkpoint() {
+        let mut checkpoint = Message::user(
+            "[Summary... Goal: old goal\nFiles touched in this conversation: old.rs]",
+        );
+        checkpoint.kind = MessageKind::Compact;
+        let messages = [
+            Message::user("ancient message that must not be resummarized"),
+            checkpoint,
+            Message::user("new constraint"),
+        ];
+
+        let source = incremental_summary_source(&messages);
+        let output = summary_input(source);
+
+        assert!(output.contains("old goal"), "{output}");
+        assert!(output.contains("new constraint"), "{output}");
+        assert!(
+            !output.contains("ancient message"),
+            "旧 checkpoint 之前的历史不应重复进入摘要: {output}"
+        );
+    }
+
+    #[test]
+    fn checkpoint_files_merge_with_new_tool_paths() {
+        let mut checkpoint = Message::user("Files touched in this conversation: old.rs, shared.rs");
+        checkpoint.kind = MessageKind::Compact;
+        let messages = [
+            checkpoint,
+            Message::from_parts(
+                MessageSender::new(MessageSender::ASSISTANT),
+                MessageKind::Assistant,
+                vec![ContentBlock::ToolUse {
+                    id: "t".into(),
+                    name: "file_read".into(),
+                    input: json!({"path": "new.rs"}),
+                }],
+            ),
+        ];
+
+        let at = messages
+            .iter()
+            .rposition(|message| message.kind == MessageKind::Compact)
+            .unwrap();
+        let merged = merge_file_paths(
+            &extract_checkpoint_paths(&messages[at]),
+            &extract_file_paths(&messages[(at + 1)..]),
+        );
+
+        assert_eq!(merged, "new.rs, old.rs, shared.rs");
     }
 
     /// 单块过长要截断（摘要请求自身也可能超窗），但不整块丢

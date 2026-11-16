@@ -483,6 +483,7 @@ impl Session {
                 crate::agent::context::ContextEntry::ToolSet(tool_set) => {
                     SnapshotEntry::ToolSet(ContextToolSet {
                         generation: tool_set.generation(),
+                        deferred_apps: tool_set.deferred_app_ids().to_vec(),
                         tools: tool_set
                             .defs()
                             .iter()
@@ -530,8 +531,11 @@ impl Session {
                 messages: preview.usage.messages_tokens,
                 total: preview.usage.used,
                 budget: preview.usage.max,
+                tools_over_budget: preview.usage.tools_over_budget,
             },
             compact: preview.usage.compact,
+            last_usage: preview.usage.last_usage,
+            recent_usage: preview.usage.recent_usage,
         })
     }
 
@@ -605,8 +609,10 @@ impl Session {
                     rt.config.clone(),
                     rt.state,
                     AgentUsageSnapshot {
-                        input_tokens: 0,
-                        output_tokens: 0,
+                        input_tokens: snap.last_usage.input_tokens,
+                        output_tokens: snap.last_usage.output_tokens,
+                        cached_input_tokens: snap.last_usage.cached_input_tokens,
+                        cache_creation_input_tokens: snap.last_usage.cache_creation_input_tokens,
                         context_used: snap.used,
                         context_max: snap.max,
                     },
@@ -906,14 +912,13 @@ impl Session {
         Ok(())
     }
 
-    /// 会话内历史检索（/search；AgentMessageLog::search 的实现接线到此）。
-    /// 返回命中的消息文本（按流序，最多 limit 条）
+    /// 检索客户端当前时间线；压缩边界保留，清空与回退已经应用。
     pub fn search_history(&self, query: &str, limit: usize) -> Vec<String> {
         self.agent_message_log()
-            .search(query, limit)
+            .search_timeline(query, limit)
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|m| m.text_content().map(|t| t.to_string()))
+            .filter_map(|message| message.text_content().map(str::to_string))
             .collect()
     }
 
@@ -1708,11 +1713,114 @@ impl Session {
         Ok(())
     }
 
+    /// 启用或禁用当前 Agent 的可选 App。配置立即写入 Runtime 与 agents 表，
+    /// 但本 Step 已冻结的 ToolSet 不变，下一个 Step 重新解析。
+    pub async fn set_app_enabled(
+        &self,
+        agent_id: &str,
+        app_id: &str,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let _lease = self
+            .work_lease()
+            .await
+            .ok_or_else(|| "会话正在关闭，不能调整 App".to_string())?;
+        let runtime = if agent_id == MAIN_ACTOR {
+            self.runtime()
+        } else {
+            let entry = self
+                .sub_agents
+                .get(agent_id)
+                .map(|entry| entry.value().clone())
+                .ok_or_else(|| format!("agent {agent_id} 不存在"))?;
+            entry
+                .lock()
+                .await
+                .runtime
+                .clone()
+                .ok_or_else(|| format!("agent {agent_id} 当前没有运行时"))?
+        };
+
+        if crate::agent::tools::is_core_app(app_id) {
+            return Err(format!("App {app_id} 是核心能力，不能禁用"));
+        }
+
+        let mut rt = runtime.lock().await;
+        let role = match rt.kind {
+            AgentKind::Main => ToolRole::Main,
+            AgentKind::Sub => ToolRole::SubAgent,
+        };
+        let old_config = rt.config.clone();
+        let mut new_config = old_config.clone();
+        new_config.enabled_apps.retain(|current| current != app_id);
+        if enabled {
+            new_config.enabled_apps.push(app_id.to_string());
+        }
+
+        let current_surface = crate::agent::tools::AgentToolSet::resolve(
+            &self.deps.tools,
+            role,
+            &old_config.allowed_tools,
+            &old_config.enabled_apps,
+            {
+                let cm = rt.context_manager.lock().await;
+                cm.policy_for(&old_config).tool_schema_budget
+            },
+        );
+        if !current_surface.discoverable_app_ids().contains(app_id) {
+            return Err(format!(
+                "App {app_id} 对当前 Agent 不可见，或已被工具白名单排除"
+            ));
+        }
+        if !enabled && !old_config.allowed_tools.is_empty() {
+            return Err(format!(
+                "App {app_id} 由 allowed_tools 显式启用；调整工具白名单后才会移除"
+            ));
+        }
+
+        let next_surface = crate::agent::tools::AgentToolSet::resolve(
+            &self.deps.tools,
+            role,
+            &new_config.allowed_tools,
+            &new_config.enabled_apps,
+            {
+                let cm = rt.context_manager.lock().await;
+                cm.policy_for(&new_config).tool_schema_budget
+            },
+        );
+        if enabled
+            && next_surface
+                .deferred_app_ids()
+                .iter()
+                .any(|id| id == app_id)
+        {
+            return Err(format!(
+                "启用 App {app_id} 会超过工具 schema 预算；请先禁用其他可选 App"
+            ));
+        }
+
+        self.persist_agent_config(agent_id, &new_config)?;
+        rt.config = new_config;
+        Ok(())
+    }
+
     fn persist_main_config(&self, config: &AgentConfig) -> Result<(), String> {
         let Some(db) = self.deps.db.as_ref() else {
             return Ok(());
         };
         crate::repo::agent_repo::set_config(db, &main_agent_key(&self.id), config)
+    }
+
+    fn persist_agent_config(&self, agent_id: &str, config: &AgentConfig) -> Result<(), String> {
+        let Some(db) = self.deps.db.as_ref() else {
+            return Ok(());
+        };
+        let key = if agent_id == MAIN_ACTOR {
+            main_agent_key(&self.id)
+        } else {
+            agent_id.to_string()
+        };
+        crate::repo::agent_repo::set_config(db, &key, config)
     }
 }
 

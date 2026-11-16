@@ -54,8 +54,13 @@ pub(super) async fn preview(
         Some(document) => document.to_string(),
         None => super::project_doc::load(&agent_config.working_dir).await,
     };
-    let tool_set =
-        crate::agent::tools::AgentToolSet::resolve(&tools, tool_role, &agent_config.allowed_tools);
+    let tool_set = crate::agent::tools::AgentToolSet::resolve(
+        &tools,
+        tool_role,
+        &agent_config.allowed_tools,
+        &agent_config.enabled_apps,
+        preview_policy.tool_schema_budget,
+    );
     let system = super::system::assemble(
         &tool_set,
         &agent_config.working_dir,
@@ -70,7 +75,11 @@ pub(super) async fn preview(
         tool_set,
         context_budget,
     })?;
-    let usage = cm.preview_usage(&composition.context.entries, context_budget);
+    let usage = cm.preview_usage(
+        &composition.context.entries,
+        context_budget,
+        preview_policy.tool_schema_budget,
+    );
     Ok(ContextPreview {
         context: composition.context,
         usage,
@@ -144,8 +153,13 @@ pub(crate) async fn assemble(
     // system：静态模板（override 或默认结构）+ 项目说明书 + 初始环境段。
     // 说明书首个 step 加载一次（cm 内缓存），之后零 IO
     let project_doc = cm.project_doc(&agent_config.working_dir).await.to_string();
-    let tool_set =
-        crate::agent::tools::AgentToolSet::resolve(&tools, tool_role, &agent_config.allowed_tools);
+    let tool_set = crate::agent::tools::AgentToolSet::resolve(
+        &tools,
+        tool_role,
+        &agent_config.allowed_tools,
+        &agent_config.enabled_apps,
+        cm.policy().tool_schema_budget,
+    );
     let system = super::system::assemble(
         &tool_set,
         &agent_config.working_dir,

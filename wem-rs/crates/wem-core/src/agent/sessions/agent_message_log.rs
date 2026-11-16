@@ -1,6 +1,6 @@
 //! AgentMessageLog — 一个 Agent 的 append-only Message 历史门面。
 
-use wem_protocol::message::Message;
+use wem_protocol::message::{ContentBlock, Message};
 use wem_protocol::session::AgentHistoryPage;
 
 use super::history::HistoryWrite;
@@ -12,6 +12,19 @@ pub struct AgentMessageLog {
     agent_id: String,
     session_id: Option<String>,
     db: Option<Db>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MessageRecord {
+    pub seq: i64,
+    pub message: Message,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MessageSearchHit {
+    pub hit: MessageRecord,
+    pub before: Vec<MessageRecord>,
+    pub after: Vec<MessageRecord>,
 }
 
 impl AgentMessageLog {
@@ -209,17 +222,38 @@ impl AgentMessageLog {
         ))
     }
 
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Message>, String> {
+    pub fn search_timeline(&self, query: &str, limit: usize) -> Result<Vec<Message>, String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(Vec::new());
         };
         let conn = crate::repo::init::lock_db(db);
-        Ok(crate::repo::session_repo::search_messages(
-            &conn,
-            &self.agent_id,
-            query,
-            limit as i64,
-        ))
+        let rows = crate::repo::session_repo::timeline_rows(&conn, &self.agent_id)
+            .map_err(|error| error.to_string())?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| {
+                row.message
+                    .text_content()
+                    .is_some_and(|text| text.contains(query))
+            })
+            .take(limit)
+            .map(|row| row.message)
+            .collect())
+    }
+
+    pub(crate) fn search_archive(
+        &self,
+        query: &str,
+        limit: usize,
+        context: usize,
+    ) -> Result<Vec<MessageSearchHit>, String> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let conn = crate::repo::init::lock_db(db);
+        let rows = crate::repo::session_repo::load_messages(&conn, &self.agent_id)
+            .map_err(|error| error.to_string())?;
+        Ok(search_rows(&rows, query, limit, context))
     }
 
     pub fn delete(&self) -> Result<(), String> {
@@ -229,5 +263,181 @@ impl AgentMessageLog {
         let conn = crate::repo::init::lock_db(db);
         crate::repo::session_repo::delete_agent_messages(&conn, &self.agent_id)
             .map_err(|e| e.to_string())
+    }
+}
+
+fn search_rows(
+    rows: &[crate::repo::session_repo::MessageRow],
+    query: &str,
+    limit: usize,
+    context: usize,
+) -> Vec<MessageSearchHit> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let needle = query.to_lowercase();
+    let mut hits = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        if !searchable_text(&row.message).contains(&needle) {
+            continue;
+        }
+        let start = index.saturating_sub(context);
+        let end = (index + context + 1).min(rows.len());
+        hits.push(MessageSearchHit {
+            hit: record(row),
+            before: rows[start..index].iter().map(record).collect(),
+            after: rows[(index + 1)..end].iter().map(record).collect(),
+        });
+        if hits.len() >= limit {
+            break;
+        }
+    }
+    hits
+}
+
+fn record(row: &crate::repo::session_repo::MessageRow) -> MessageRecord {
+    MessageRecord {
+        seq: row.seq,
+        message: row.message.clone(),
+    }
+}
+
+fn searchable_text(message: &Message) -> String {
+    let mut out = String::new();
+    for block in &message.content {
+        match block {
+            ContentBlock::Text { text } | ContentBlock::Thinking { text, .. } => {
+                out.push_str(text);
+                out.push('\n');
+            }
+            ContentBlock::ToolUse { name, input, .. } => {
+                out.push_str(name);
+                out.push_str(&input.to_string());
+                out.push('\n');
+            }
+            ContentBlock::ToolResult {
+                content, artifact, ..
+            } => {
+                for block in content {
+                    if let ContentBlock::Text { text } = block {
+                        out.push_str(text);
+                        out.push('\n');
+                    }
+                }
+                if let Some(artifact) = artifact {
+                    out.push_str(&artifact.model_reference());
+                    out.push('\n');
+                }
+            }
+            ContentBlock::Image { path } => {
+                out.push_str(path);
+                out.push('\n');
+            }
+        }
+    }
+    out.to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wem_protocol::message::{ContentBlock, MessageKind, MessageSender};
+
+    #[test]
+    fn archive_recovers_messages_removed_from_model_context() {
+        let db = crate::repo::init_memory_db();
+        let log = AgentMessageLog::new("agent-main".into(), Some(db));
+        log.append(&Message::user("keep src/old_path.rs in mind"))
+            .unwrap();
+        log.write(&HistoryWrite::Compact {
+            summary: Message::from_parts(
+                MessageSender::SYSTEM,
+                MessageKind::Compact,
+                vec![ContentBlock::Text {
+                    text: "Earlier work was summarized.".into(),
+                }],
+            ),
+            retained_tail: Vec::new(),
+            base_len: 1,
+        })
+        .unwrap();
+
+        let effective = log.effective_messages().unwrap();
+        assert!(
+            !effective.iter().any(|message| message
+                .text_content()
+                .is_some_and(|text| { text.contains("src/old_path.rs") })),
+            "the original message should be compacted out of the active view"
+        );
+
+        let timeline = log.search_timeline("src/old_path.rs", 10).unwrap();
+        assert_eq!(
+            timeline.len(),
+            1,
+            "compaction changes the model context, not the client timeline"
+        );
+        let hits = log.search_archive("SRC/OLD_PATH.RS", 10, 1).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].hit.seq, 0);
+        assert_eq!(hits[0].after.len(), 1);
+        assert_eq!(hits[0].after[0].message.kind, MessageKind::Compact);
+    }
+
+    #[test]
+    fn clear_changes_timeline_but_preserves_archive() {
+        let db = crate::repo::init_memory_db();
+        let log = AgentMessageLog::new("agent-main".into(), Some(db));
+        log.append(&Message::user("cleared-needle")).unwrap();
+        log.write(&HistoryWrite::Clear).unwrap();
+        log.append(&Message::user("current message")).unwrap();
+        assert!(
+            log.search_timeline("cleared-needle", 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            log.search_archive("cleared-needle", 10, 0).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn search_covers_message_blocks_and_keeps_agents_isolated() {
+        let db = crate::repo::init_memory_db();
+        let main = AgentMessageLog::new("agent-main".into(), Some(db.clone()));
+        let sub = AgentMessageLog::new("agent-sub".into(), Some(db));
+        main.append(&Message::from_parts(
+            MessageSender::ASSISTANT,
+            MessageKind::Assistant,
+            vec![
+                ContentBlock::Thinking {
+                    text: "trace-needle".into(),
+                    signature: None,
+                },
+                ContentBlock::ToolUse {
+                    id: "call-1".into(),
+                    name: "file_read".into(),
+                    input: serde_json::json!({"path": "args-needle.rs"}),
+                },
+            ],
+        ))
+        .unwrap();
+        main.append(&Message::tool_result(
+            "call-1",
+            "result-needle from the compiler",
+            false,
+        ))
+        .unwrap();
+        sub.append(&Message::user("sub-only-needle")).unwrap();
+
+        assert_eq!(archive_hits(&main, "trace-needle").len(), 1);
+        assert_eq!(archive_hits(&main, "args-needle").len(), 1);
+        assert_eq!(archive_hits(&main, "result-needle").len(), 1);
+        assert!(archive_hits(&main, "sub-only-needle").is_empty());
+        assert_eq!(archive_hits(&sub, "sub-only-needle").len(), 1);
+    }
+
+    fn archive_hits(log: &AgentMessageLog, query: &str) -> Vec<MessageSearchHit> {
+        log.search_archive(query, 10, 0).unwrap()
     }
 }

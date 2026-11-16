@@ -14,6 +14,8 @@ use super::context::ToolContext;
 use super::result::ToolResult;
 use super::spec::ToolSpec;
 
+pub(crate) const DEFAULT_RESULT_SPILL_LIMIT_CHARS: usize = 50_000;
+
 /// 所有 Agent 工具的基座。身份方法（name/description/input_schema）给模型看，
 /// summary 给人看（无默认实现，每个工具必须写），其余可选方法全部保守默认。
 #[async_trait]
@@ -45,9 +47,10 @@ pub trait Tool: Send + Sync {
     fn is_concurrency_safe(&self, _args: &serde_json::Value) -> bool {
         false
     }
-    /// 结果大小上限（字符），默认四万
-    fn max_result_chars(&self) -> usize {
-        40_000
+    /// 结果落盘阈值（字符）；实现可调低，高于默认值会被钳到 50,000。
+    /// None 表示该工具结果永久留在主历史中。
+    fn result_spill_limit_chars(&self) -> Option<usize> {
+        Some(DEFAULT_RESULT_SPILL_LIMIT_CHARS)
     }
     /// 语义校验（可选增强）：schema 管不了的检查，权限判定之前跑
     fn validate_input(&self, _args: &serde_json::Value) -> Result<(), String> {

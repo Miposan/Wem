@@ -22,6 +22,7 @@ pub mod permission;
 pub mod provider;
 pub mod runtime;
 pub mod sessions;
+pub mod shell;
 pub mod stats;
 pub mod tasks;
 pub mod tools;

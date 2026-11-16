@@ -232,6 +232,12 @@ pub enum AgentEvent {
     Usage {
         input_tokens: u32,
         output_tokens: u32,
+        #[serde(default)]
+        #[ts(type = "number")]
+        cached_input_tokens: u32,
+        #[serde(default)]
+        #[ts(type = "number")]
+        cache_creation_input_tokens: u32,
         context_used: u32,
         context_max: u32,
         #[serde(default)]

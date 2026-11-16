@@ -69,6 +69,8 @@ mod tests {
             &tools,
             crate::agent::tools::ToolRole::Main,
             &[],
+            &[],
+            wem_protocol::context::ContextPolicy::default().tool_schema_budget,
         );
         let wd = std::path::Path::new("/tmp/wem-test");
         let a = assemble(&tool_set, wd, None, "", false);

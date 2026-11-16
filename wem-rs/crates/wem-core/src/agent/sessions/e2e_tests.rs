@@ -66,6 +66,7 @@ impl Provider for MockProvider {
                 usage: TokenUsage {
                     input_tokens: 10,
                     output_tokens: 5,
+                    ..Default::default()
                 },
             })
         };
@@ -310,7 +311,8 @@ async fn context_overflow_recovers_via_compaction() {
     let id = new_session(&hub, &dir);
     let mut events = hub.subscribe_session_events(&id).unwrap();
     for i in 0..3 {
-        hub.start_chat_stream(&id, format!("问题{i}"), None, None, Vec::new())
+        let prompt = format!("问题{i} {}", "x".repeat(60_000));
+        hub.start_chat_stream(&id, prompt, None, None, Vec::new())
             .await
             .unwrap();
         let (_, _, err) = drain_until_settled(&mut events, 15).await;

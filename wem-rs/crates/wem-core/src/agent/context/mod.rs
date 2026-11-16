@@ -28,6 +28,7 @@ mod pipeline;
 mod project_doc;
 mod prompt;
 mod system;
+mod unit;
 mod usage;
 mod validate;
 

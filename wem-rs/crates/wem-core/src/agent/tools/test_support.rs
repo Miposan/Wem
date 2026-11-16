@@ -19,10 +19,15 @@ pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
         roster_tx,
     ));
     let apps = Arc::new(crate::agent::tools::AppRegistry::new());
-    let visible_apps = apps
+    let visible_apps: std::collections::HashSet<String> = apps
         .app_ids()
         .into_iter()
         .map(|id| id.as_str().to_string())
+        .collect();
+    let active_apps = visible_apps
+        .iter()
+        .filter(|app_id| crate::agent::tools::is_core_app(app_id))
+        .cloned()
         .collect();
     ToolContext {
         ident: ToolIdent {
@@ -39,7 +44,10 @@ pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
         },
         resources: ToolResources {
             apps,
+            history: Arc::new(EmptyHistory),
             visible_apps: Arc::new(visible_apps),
+            active_apps: Arc::new(active_apps),
+            deferred_apps: Arc::new(Default::default()),
             app_host: Arc::new(crate::agent::apps::AppHost::new()),
             exec: execution.processes.clone(),
             background: execution.background.clone(),
@@ -51,6 +59,14 @@ pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
             snapshot: Arc::new(|_| {}),
         },
         progress,
+    }
+}
+
+struct EmptyHistory;
+
+impl super::HistoryQuerySource for EmptyHistory {
+    fn search(&self, _query: super::HistoryQuery) -> Result<Vec<super::HistorySearchHit>, String> {
+        Ok(Vec::new())
     }
 }
 

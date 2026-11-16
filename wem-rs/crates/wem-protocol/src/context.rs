@@ -29,6 +29,8 @@ pub struct ContextSnapshot {
     pub stats: ContextEntryStats,
     pub tokens: ContextTokenUsage,
     pub compact: CompactStatus,
+    pub last_usage: ContextUsageSample,
+    pub recent_usage: Vec<ContextUsageSample>,
 }
 
 /// ModelContext 条目的顶层分类。
@@ -56,6 +58,7 @@ pub struct ContextToolSet {
     #[ts(type = "number")]
     pub generation: u64,
     pub tools: Vec<ContextToolDefinition>,
+    pub deferred_apps: Vec<String>,
 }
 
 /// 当前机器或工作区带来的临时信息。
@@ -84,6 +87,34 @@ pub struct ContextTokenUsage {
     pub messages: u32,
     pub total: u32,
     pub budget: u32,
+    pub tools_over_budget: bool,
+}
+
+/// 最近一次 Provider usage 与当时上下文组成的观测样本。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ContextUsageSample {
+    #[ts(type = "number")]
+    pub input_tokens: u32,
+    #[ts(type = "number")]
+    pub output_tokens: u32,
+    #[ts(type = "number")]
+    pub cached_input_tokens: u32,
+    #[ts(type = "number")]
+    pub cache_creation_input_tokens: u32,
+    #[ts(type = "number")]
+    pub context_used: u32,
+    #[ts(type = "number")]
+    pub context_budget: u32,
+    #[ts(type = "number")]
+    pub system_tokens: u32,
+    #[ts(type = "number")]
+    pub tools_tokens: u32,
+    #[ts(type = "number")]
+    pub runtime_tokens: u32,
+    #[ts(type = "number")]
+    pub hooks_tokens: u32,
+    #[ts(type = "number")]
+    pub messages_tokens: u32,
 }
 
 /// ContextEntry 列表汇总。
@@ -120,6 +151,14 @@ pub struct ContextPolicy {
     pub memory_auto_retrieve: usize,
     /// 环境层开关（子 agent 精简策略：关闭后不注入环境快照与更新）
     pub include_environment: bool,
+    /// Tool schema 的软预算。核心工具不受它影响；可选 App 超限时延迟暴露。
+    #[serde(default = "default_tool_schema_budget")]
+    #[ts(type = "number")]
+    pub tool_schema_budget: u32,
+}
+
+fn default_tool_schema_budget() -> u32 {
+    16_384
 }
 
 impl Default for ContextPolicy {
@@ -132,6 +171,7 @@ impl Default for ContextPolicy {
             compact_max_retries: 2,
             memory_auto_retrieve: 0,
             include_environment: true,
+            tool_schema_budget: default_tool_schema_budget(),
         }
     }
 }

@@ -15,7 +15,7 @@ use super::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
 /// 响应体读取上限（HTML 源码可达数 MB，超限截断防内存放大）
 const MAX_BODY_BYTES: usize = 1024 * 1024;
-/// 输出截断长度（超长页面截断；executor 的 max_result_chars 是第二道兜底）
+/// Web 自身的内容上限；执行链仍会对超限正文做统一落盘。
 const MAX_OUTPUT_CHARS: usize = 40_000;
 /// 单条搜索结果的摘要截断
 const MAX_SNIPPET_CHARS: usize = 500;

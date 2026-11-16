@@ -3,7 +3,9 @@
 //! 估算算法沿用原 compressor.rs（ASCII 比例分档）；每轮 provider 返回真实
 //! input_tokens 时对账校准，快照是 context% 显示的唯一真数。
 
-use wem_protocol::context::CompactStatus;
+use std::collections::VecDeque;
+
+use wem_protocol::context::{CompactStatus, ContextUsageSample};
 use wem_protocol::message::{ContentBlock, Message, MessageKind};
 
 use crate::agent::provider::ToolDef;
@@ -13,6 +15,8 @@ use super::entry::ContextEntry;
 /// 单张图片的 token 粗估值（预算预判用；Anthropic (宽×高)/750、OpenAI 512px
 /// tile 制，典型截图 1000+ token）
 const IMAGE_TOKENS: u32 = 1000;
+const USAGE_SAMPLE_CAPACITY: usize = 64;
+pub(crate) const RECENT_USAGE_SNAPSHOT_LIMIT: usize = 20;
 
 /// 用量快照（TUI ctx% 与 AgentEvent::Usage 的单一来源）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +41,9 @@ pub struct UsageSnapshot {
     pub messages_tokens: u32,
     /// 按来源分账（降序；「上下文被什么吃掉了」）
     pub by_kind: Vec<(MessageKind, u32)>,
+    pub tools_over_budget: bool,
+    pub last_usage: ContextUsageSample,
+    pub recent_usage: Vec<ContextUsageSample>,
 }
 
 impl UsageSnapshot {
@@ -62,13 +69,42 @@ pub(crate) struct UsageState {
     runtime_tokens: u32,
     hooks_tokens: u32,
     messages_tokens: u32,
+    recent_samples: VecDeque<ContextUsageSample>,
 }
 
 impl UsageState {
+    pub(crate) fn tools_over_budget(&self, budget: u32) -> bool {
+        self.tools_tokens > budget
+    }
+
     /// provider 真实 usage 对账：记录锚点（估算值此刻应最接近真实）
-    pub(crate) fn calibrate(&mut self, input_tokens: u32, _output_tokens: u32) {
-        self.last_input_tokens = Some(input_tokens);
+    pub(crate) fn calibrate(
+        &mut self,
+        input_tokens: u32,
+        output_tokens: u32,
+        cached_input_tokens: u32,
+        cache_creation_input_tokens: u32,
+        context_budget: u32,
+    ) {
         self.estimated_at_anchor = self.last_estimated;
+        self.last_input_tokens = Some(input_tokens);
+        let sample = ContextUsageSample {
+            input_tokens,
+            output_tokens,
+            cached_input_tokens,
+            cache_creation_input_tokens,
+            context_used: input_tokens,
+            context_budget,
+            system_tokens: self.system_tokens,
+            tools_tokens: self.tools_tokens,
+            runtime_tokens: self.runtime_tokens,
+            hooks_tokens: self.hooks_tokens,
+            messages_tokens: self.messages_tokens,
+        };
+        self.recent_samples.push_back(sample);
+        if self.recent_samples.len() > USAGE_SAMPLE_CAPACITY {
+            self.recent_samples.pop_front();
+        }
     }
 
     /// 锚点失效（压缩折叠后调用）：旧锚点对应的输入已不存在，
@@ -89,7 +125,12 @@ impl UsageState {
     }
 
     /// 快照：优先用校准锚点 +（估算 - 锚定时估算）的漂移增量
-    pub(crate) fn snapshot(&self, max: u32, compact: CompactStatus) -> UsageSnapshot {
+    pub(crate) fn snapshot(
+        &self,
+        max: u32,
+        compact: CompactStatus,
+        tools_over_budget: bool,
+    ) -> UsageSnapshot {
         let used = self
             .last_input_tokens
             .map_or(self.last_estimated, |actual| {
@@ -106,6 +147,18 @@ impl UsageState {
             runtime_tokens: self.runtime_tokens,
             hooks_tokens: self.hooks_tokens,
             messages_tokens: self.messages_tokens,
+            tools_over_budget,
+            last_usage: self.recent_samples.back().copied().unwrap_or_default(),
+            recent_usage: self
+                .recent_samples
+                .iter()
+                .rev()
+                .take(RECENT_USAGE_SNAPSHOT_LIMIT)
+                .copied()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect(),
         }
     }
 
@@ -243,7 +296,7 @@ pub(crate) fn estimate_text_tokens(text: &str) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{UsageState, estimate_tools};
+    use super::{ContextEntry, RECENT_USAGE_SNAPSHOT_LIMIT, UsageState, estimate_tools};
     use crate::agent::provider::ToolDef;
     use wem_protocol::context::CompactStatus;
 
@@ -266,14 +319,32 @@ mod tests {
             last_estimated: 100,
             ..Default::default()
         };
-        usage.calibrate(120, 0);
+        usage.calibrate(120, 0, 0, 0, 1_000);
         usage.last_estimated = 150;
 
-        let snapshot = usage.snapshot(1_000, CompactStatus::Idle);
+        let snapshot = usage.snapshot(1_000, CompactStatus::Idle, false);
         assert_eq!(snapshot.used, 170);
 
         usage.reset_anchor();
-        let snapshot = usage.snapshot(1_000, CompactStatus::Idle);
+        let snapshot = usage.snapshot(1_000, CompactStatus::Idle, false);
         assert_eq!(snapshot.used, 150);
+    }
+
+    #[test]
+    fn usage_samples_are_bounded_and_snapshot_returns_recent_tail() {
+        let mut usage = UsageState::default();
+        for i in 1..=25u32 {
+            usage.reestimate_entries(&[ContextEntry::System(format!(
+                "system {i} {}",
+                "x".repeat(i as usize)
+            ))]);
+            usage.calibrate(i, i + 1, i.saturating_sub(1), i.saturating_sub(2), 1_000);
+        }
+
+        let snapshot = usage.snapshot(1_000, CompactStatus::Idle, false);
+
+        assert_eq!(snapshot.recent_usage.len(), RECENT_USAGE_SNAPSHOT_LIMIT);
+        assert_eq!(snapshot.last_usage.input_tokens, 25);
+        assert_eq!(snapshot.recent_usage.first().unwrap().input_tokens, 6);
     }
 }

@@ -1112,6 +1112,8 @@ mod tests {
             &mgr.deps.tools,
             crate::agent::tools::ToolRole::Main,
             &[],
+            &[],
+            0,
         );
         assert!(main.contains("send_to_sub_agent"));
         assert!(!main.contains("send_to_main"));
@@ -1144,10 +1146,83 @@ mod tests {
             &mgr.deps.tools,
             crate::agent::tools::ToolRole::SubAgent,
             &[],
+            &[],
+            0,
         );
         assert!(sub.contains("send_to_main"));
         assert!(!sub.contains("send_to_sub_agent"));
         assert!(!sub.contains("release_agent"));
+    }
+
+    #[tokio::test]
+    async fn app_set_enabled_updates_the_next_tool_surface() {
+        let mgr = SessionManager::new();
+        let id = mgr.create_session(AgentConfig::default()).unwrap();
+        let session = mgr.get_session(&id).unwrap();
+
+        session
+            .set_app_enabled("main", "builtin:web", true)
+            .await
+            .unwrap();
+        let snapshot = session.context_snapshot("main").await.unwrap();
+        let tool_names = snapshot
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                wem_protocol::context::ContextEntry::ToolSet(tool_set) => Some(
+                    tool_set
+                        .tools
+                        .iter()
+                        .map(|tool| tool.name.as_str())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>();
+        assert!(tool_names.contains(&"web_fetch"));
+
+        session
+            .set_app_enabled("main", "builtin:web", false)
+            .await
+            .unwrap();
+        let runtime = mgr.get_runtime(&id).unwrap();
+        assert!(
+            !runtime
+                .lock()
+                .await
+                .config
+                .enabled_apps
+                .contains(&"builtin:web".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn app_set_enabled_rejects_core_and_schema_overflow() {
+        let mgr = SessionManager::new();
+        let policy = wem_protocol::context::ContextPolicy {
+            tool_schema_budget: 1,
+            ..Default::default()
+        };
+        let id = mgr
+            .create_session(AgentConfig {
+                context_policy: Some(policy),
+                ..Default::default()
+            })
+            .unwrap();
+        let session = mgr.get_session(&id).unwrap();
+
+        let core = session
+            .set_app_enabled("main", "builtin:filesystem", false)
+            .await
+            .unwrap_err();
+        assert!(core.contains("核心能力"));
+
+        let overflow = session
+            .set_app_enabled("main", "builtin:web", true)
+            .await
+            .unwrap_err();
+        assert!(overflow.contains("schema 预算"));
     }
 
     /// 排队投递：忙时 start_chat 入队（不拒绝）；abort 清「并入当前轮」的、

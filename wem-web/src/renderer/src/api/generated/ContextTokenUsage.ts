@@ -3,4 +3,4 @@
 /**
  * 完整上下文的 token 组成。
  */
-export type ContextTokenUsage = { system: number, tools: number, runtime: number, hooks: number, messages: number, total: number, budget: number, };
+export type ContextTokenUsage = { system: number, tools: number, runtime: number, hooks: number, messages: number, total: number, budget: number, tools_over_budget: boolean, };

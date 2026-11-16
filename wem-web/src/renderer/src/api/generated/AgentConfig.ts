@@ -27,4 +27,8 @@ fallback_model: string | null,
 /**
  * 单次 Run 的 input+output 累计硬上限；上下文窗口额度由全局角色配置控制。
  */
-budget_tokens: number | null, };
+budget_tokens: number | null,
+/**
+ * 已启用的可选 App id。核心 App 不需要列出；空列表表示仅使用核心能力。
+ */
+enabled_apps: Array<string>, };

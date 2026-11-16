@@ -4,7 +4,7 @@
 
 用户说：“修掉这个编译错误，确认测试能过。”
 
-AI 先读源码、搜索配置，再修改文件，然后运行测试。测试超过等待期后转为后台任务；如果需要查外部 issue，它会使用 MCP 工具；如果需要并行调研，它可以派一个子 Agent。
+AI 先读源码、搜索配置，再修改文件，然后运行测试。测试超过等待期后转为后台任务；如果需要查外部 issue，它会使用 MCP 工具；如果长对话里某条旧约束已经离开当前上下文，它会检索自己的持久对话记录；如果需要并行调研，它可以派一个子 Agent。
 
 这些动作最终都会变成模型发出的工具调用：
 
@@ -61,6 +61,9 @@ builtin:tasks
   task_list
   task_output
   task_terminate
+
+builtin:history
+  history_search
 
 mcp:github
   mcp__github__create_issue
@@ -151,16 +154,24 @@ pub enum ToolOrigin {
 }
 ```
 
-Agent 不直接面对整个工具池。每个 Step 用三样输入解析动作面：
+Agent 不直接面对整个工具池。每个 Step 用这些输入解析动作面：
 
 ```text
 AppRegistry
 AgentConfig.allowed_tools
+AgentConfig.enabled_apps
 ToolRole
+tool_schema_budget
 → AgentToolSet
 ```
 
 `allowed_tools` 是持久化策略，空列表表示全部候选，非空列表表示白名单。`ToolRole` 区分主 Agent 和子 Agent。`spawn_agent / fork_current / release_agent / send_to_sub_agent / send_to_main` 是会话运行时注入的协议操作：它们必须以工具调用形式发给模型，但不是工具 App，也不出现在 `app_list / app_get` 中。
+
+工具面分两层。文件、搜索、Shell、历史检索、任务、App 查询、用户交互和系统时间属于核心 coding App，直接进入 `AgentToolSet`。Web、MCP 和其他非核心 App 属于可选 App：`app_list / app_get` 总是展示当前角色和白名单可发现的目录，但未启用时不展开 operation schema；模型调用 `app_set_enabled` 后，配置写入 `agents.config`，下一个 Step 才进入声明面。显式 `allowed_tools` 包含某个可选 operation 时，该 operation 也视为已启用。
+
+`builtin:shell` 始终是一个 App，PowerShell、pwsh、cmd、sh 和 bash 是它内部的可替换 backend，不拆成多个 App。`app_get` 显示当前 backend；模型通过同一个 `shell_exec` operation 使用它。
+
+`tool_schema_budget` 默认 16,384 token。核心工具不受它影响；可选 App 按 App 为单位进入声明面，超过预算的标记为 deferred，`app_list / app_get` 仍能看见它。`app_set_enabled` 启用一个会超预算的 App 时会失败，需要先禁用其他可选 App。值为 0 表示不限制可选 schema。
 
 ```text
 主 Agent 不能看到 send_to_main
@@ -216,14 +227,14 @@ pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
     fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String;
     fn is_concurrency_safe(&self, args: &serde_json::Value) -> bool { false }
-    fn max_result_chars(&self) -> usize { 40_000 }
+    fn result_spill_limit_chars(&self) -> Option<usize> { Some(50_000) }
     fn validate_input(&self, args: &serde_json::Value) -> Result<(), String> { Ok(()) }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult;
 }
 ```
 
-默认策略保守：默认不并发，文字结果最多四万字符，参数没有额外语义校验。
+默认策略保守：默认不并发，文字结果超过五万字符时完整落盘，参数没有额外语义校验。`file_read` 返回 `None`，表示读取 artifact 的结果不再落盘，避免“读落盘文件又生成新落盘文件”的循环。
 
 ## 六、执行链
 
@@ -262,23 +273,32 @@ Hook
 长任务登记
 ```
 
-工具结果超过自身上限时会保存到会话数据目录，并把 `ToolArtifactRef` 留在 `ToolResult` 内容块里。完整结果不再依赖预览字符串尾部的「文件在哪」提示；后续上下文裁剪只处理正文，路径和原始大小仍然是结构化事实。
+Shell 的模型面适配层只解析 `Start / Continue` 两种调用形态；解释器启动、权限事实和前台、后台、交互进程编排在 `agent::shell` 域内完成。启动命令和非空 `stdin` 都会交给权限引擎，避免交互进程绕过已有规则。
+
+工具结果超过自身上限时会保存到会话数据目录，正文只留最多 2,000 字符的预览，并把 `ToolArtifactRef` 留在 `ToolResult` 内容块里。预览优先在窗口后半段的最后一个换行处结束，避免模型看到半行。完整结果不再依赖预览字符串尾部的「文件在哪」提示；后续上下文裁剪只处理正文，路径和原始大小仍然是结构化事实。
+
+落盘发生在 `PostToolUse` 之后，hook 追加的检查输出也属于完整结果。artifact 保留到 Session 销毁，不在热路径上按数量淘汰，避免旧历史还引用路径时文件已经被删。
+
+落盘失败时保留完整正文并放弃 artifact；工具调用本身仍然成功，由后续上下文预算和历史检索继续兜底。
 
 ```mermaid
 flowchart TB
-    output["工具原始输出"] --> single{"超过单工具上限？"}
+    output["工具原始输出"] --> exempt{"工具允许落盘？"}
+    exempt -- "否" --> batch
+    exempt -- "是" --> single{"超过 50,000 字符？"}
     single -- "是" --> artifact["完整正文落盘<br/>生成 ToolArtifactRef"]
-    artifact --> preview["正文缩为预览"]
-    single -- "否" --> batch{"同批总量超过预算？"}
-    preview --> batch
-    batch -- "是，已有 artifact" --> shrink["只缩短预览"]
-    batch -- "是，没有 artifact" --> artifact
-    batch -- "否" --> fair["Composer 公平分配结果预算"]
-    shrink --> fair
-    fair --> request["模型请求<br/>正文预览 + artifact 路径"]
+    artifact --> preview["正文缩为最多 2,000 字符预览"]
+    preview --> batch{"同批可落盘结果总量<br/>超过 200,000 字符？"}
+    single -- "否" --> batch
+    batch -- "超出当前剩余额度" --> spill["完整正文落盘<br/>或缩短已有预览"]
+    batch -- "未超出 / 工具豁免" --> context
+    spill --> context["Composer 按模型窗口<br/>继续公平收紧正文"]
+    context --> request["模型请求<br/>正文预览 + artifact 路径"]
 ```
 
-同一条结果可能先经过单工具上限，再经过整批结果预算。第二次收缩只缩短预览，不会把已有预览重新落盘，也不会覆盖指向原始正文的 `ToolArtifactRef`。
+同一条结果可能先经过单工具上限，再经过整批结果预算。第二次收缩只缩短预览，不会覆盖指向原始正文的 `ToolArtifactRef`。批级预算会把剩余额度算进预览大小；某个结果落盘后，后续短结果仍可继续使用剩余预算。
+
+最后一道是模型上下文预算：小窗口使用更小的工具结果上限。此时只改模型可见副本，已有 artifact 路径继续保留；没有 artifact 的完整结果仍在 `AgentMessageLog` 中，可以用 `history_search` 找回。
 
 并发安全调用可以进入并发批，上限 8；非并发安全调用串行。结果最后按模型原始顺序返回。
 
@@ -432,13 +452,14 @@ AgentToolSet 快照
 task_list 按 App 过滤
 MCP 启动安装与 tools/list_changed 动态刷新
 generation 与来源原子替换
+历史记录检索
+渐进披露
 ```
 
 尚未实施：
 
 ```text
 allowed_apps 策略
-渐进披露
 真实复杂 App Producer
 复杂对象持久化与恢复协议
 来源卸载资源清理
@@ -451,14 +472,17 @@ allowed_apps 策略
 | builtin:filesystem    | `file_read`、`file_write`、`apply_patch`                                                                        |
 | builtin:search        | `glob`、`grep`                                                                                                    |
 | builtin:shell         | `shell_exec`                                                                                                        |
-| builtin:knowledge     | `document_list`、`document_read`、`document_append_block`、`document_update_block`、`document_delete_block` |
+| builtin:history       | `history_search`                                                                                                    |
+| builtin:knowledge     | `document_list`、`document_read`、`document_append_block`、`document_update_block`、`document_delete_block`（可选 App） |
 | builtin:system        | `current_time`                                                                                                      |
 | builtin:interaction   | `ask_user`                                                                                                          |
 | builtin:app-control   | `app_list`、`app_get`                                                                                             |
 | builtin:tasks         | `task_list`、`task_output`、`task_terminate`                                                                    |
-| builtin:web           | `web_fetch`、`web_search`                                                                                         |
-| mcp:<server></server> | 该 server 安装的 MCP 工具                                                                                             |
+| builtin:web           | `web_fetch`、`web_search`（可选 App）                                                                             |
+| mcp:<server></server> | 该 server 安装的 MCP 工具（可选 App）                                                                               |
 
 `web_search` 需要 Tavily 配置；知识库工具需要知识库存储注入。
 
-子 Agent 控制动作由会话运行时注入：主 Agent 可用 `spawn_agent`、`fork_current`、`send_to_sub_agent`、`release_agent`；子 Agent 可用 `send_to_main`。它们是运行时协议操作，不是内置 App。
+`history_search` 只查询当前执行 Agent 的追加历史。模型提交查询词、结果数和邻域条数；工具从 `ToolContext` 取得当前 `session_id` 和 `agent_id`，通过 `HistoryQuerySource` 取得对应 `AgentMessageLog` 的检索结果。主 Agent 的运行身份是 `main`，查询源会把它映射成存储键 `main-{session_id}`；子 Agent 直接使用自己的 `agent_id`。因此主 Agent 与子 Agent 不会互相读取历史。
+
+子 Agent 控制动作由会话运行时注入：主 Agent 可用 `spawn_agent`、`fork_current`、`send_to_sub_agent`、`release_agent`；子 Agent 可用 `send_to_main`；两者都可用 `app_set_enabled`。它们是运行时协议操作，不是内置 App。

@@ -131,11 +131,15 @@ impl AgentMessageLog {
 }
 ```
 
-读取有三个入口：
+读取入口按用途分开：
 
 - `display_messages()`：当前展示消息，应用清空和回退，不折叠压缩；
 - `effective_messages()`：模型上下文视图，应用压缩、清空和回退；
-- `messages_between(start_ms, end_ms)`：按 UTC Unix 毫秒范围筛选。
+- `messages_between(start_ms, end_ms)`：按 UTC Unix 毫秒范围筛选；
+- `search_timeline()`：客户端当前时间线内的文本检索；
+- `search_archive()`：AI 历史检索使用的追加记录检索，返回物理 `seq` 和命中的前后消息。
+
+`history_search` 不直接持有 Session 或数据库。它把模型参数和 `ToolContext` 里的当前 `session_id`、`agent_id` 组成 `HistoryQuery`，交给 `HistoryQuerySource`；会话装配层把主 Agent 的 `main` 映射为 `main-{session_id}`，子 Agent 则直接使用自己的 `agent_id`，然后调用对应 `AgentMessageLog` 的 `search_archive()`。主 Agent 和子 Agent 因此共用同一查询入口，但读取的是各自日志。
 
 待处理输入不属于历史。入队和销账通过 `InputCommand` 写入 `agent_inputs`；输入真正被消费时，才把对应 `Message` 追加到 `agent_messages`。
 

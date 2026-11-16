@@ -24,6 +24,7 @@ use crate::agent::provider::Provider;
 pub(crate) struct BackgroundCompactJob {
     pub provider: Arc<dyn Provider>,
     pub keep_tail: usize,
+    pub context_budget: u32,
     /// 会话级取消令牌（destroy 时 cancel；轮级 abort 不碰）
     pub cancel: CancellationToken,
 }
@@ -56,7 +57,13 @@ async fn run(cm: Arc<Mutex<ContextManager>>, job: BackgroundCompactJob, job_id: 
     };
     let result = tokio::select! {
         _ = job.cancel.cancelled() => None,
-        r = summarize(&messages, "", job.provider.as_ref(), job.keep_tail) => Some(r),
+        r = summarize(
+            &messages,
+            "",
+            job.provider.as_ref(),
+            job.keep_tail,
+            job.context_budget,
+        ) => Some(r),
     };
     let mut guard = cm.lock().await;
     match result {

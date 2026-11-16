@@ -65,4 +65,15 @@ impl super::agent_tools::AgentControl for SessionControl {
         s.sub_send_to_main(from_id, message).await;
         Ok(())
     }
+
+    async fn set_app_enabled(
+        &self,
+        session_id: &str,
+        agent_id: &str,
+        app_id: &str,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
+        s.set_app_enabled(agent_id, app_id, enabled).await
+    }
 }

@@ -3,4 +3,4 @@
 /**
  * Agent 当前窗口占用。真实 token 未知时使用 ContextManager 的估算值。
  */
-export type AgentUsageSnapshot = { input_tokens: number, output_tokens: number, context_used: number, context_max: number, };
+export type AgentUsageSnapshot = { input_tokens: number, output_tokens: number, cached_input_tokens: number, cache_creation_input_tokens: number, context_used: number, context_max: number, };

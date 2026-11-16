@@ -55,7 +55,7 @@ use crate::agent::sessions::input_commands::InputCommand;
 use wem_protocol::event::{AgentEvent, AgentRunState, Phase};
 
 use super::tool_executor::ToolCallOutcome;
-use crate::agent::tools::{AppRegistry, ToolResult, ToolRole};
+use crate::agent::tools::{AppRegistry, ToolResult, ToolRole, result::SPILL_PREVIEW_CHARS};
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
 pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
@@ -65,6 +65,42 @@ const MAX_CONSECUTIVE_TOOL_FAILURES: u32 = 4;
 
 /// Stop hook 连续拒绝上限：超过则强制放行（闸门有效，但不把会话锁死）
 const MAX_STOP_DENIALS: u32 = 3;
+
+fn batch_spill_plan(lengths: &[usize], spillable: &[bool], budget: usize) -> Vec<Option<usize>> {
+    debug_assert_eq!(lengths.len(), spillable.len());
+    let mut used = 0usize;
+    lengths
+        .iter()
+        .zip(spillable)
+        .map(|(length, spillable)| {
+            let remaining = budget.saturating_sub(used);
+            if !spillable || *length <= remaining {
+                used += *length;
+                None
+            } else {
+                let preview = remaining.min(SPILL_PREVIEW_CHARS);
+                used += preview;
+                Some(preview)
+            }
+        })
+        .collect()
+}
+
+fn tool_result_event_summary(result: &ToolResult) -> String {
+    let cap = result
+        .content
+        .floor_char_boundary(result.content.len().min(16_000));
+    let mut summary = if result.is_error() {
+        format!("Error: {}", &result.content[..cap])
+    } else {
+        result.content[..cap].to_string()
+    };
+    if let Some(artifact) = &result.artifact {
+        summary.push('\n');
+        summary.push_str(&artifact.model_reference());
+    }
+    summary
+}
 
 /// 流事件写入回调（装配时注入：actor + 事件 → append-only 落库）。
 /// 落盘键（主 = 会话 id、子 = agent_id）在构造闭包时固化，不随调用传递——
@@ -180,6 +216,8 @@ pub struct AgentLoop {
     pub(crate) persist_fn: PersistFn,
     /// 待处理输入队列写入回调；队列不是对话历史。
     pub(crate) input_persist_fn: InputPersistFn,
+    /// 按 agent id 查询追加历史，供 history_search 使用。
+    pub(crate) history: Arc<dyn crate::agent::tools::HistoryQuerySource>,
     /// 生命周期 hooks（PreToolUse/PostToolUse；daemon 级，共享可替换，热重载生效）
     pub(crate) hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
     /// 全局统计聚合器（daemon 级，跨 session 累计）
@@ -297,6 +335,7 @@ impl AgentLoop {
         cancel: tokio_util::sync::CancellationToken,
         persist_fn: PersistFn,
         input_persist_fn: InputPersistFn,
+        history: Arc<dyn crate::agent::tools::HistoryQuerySource>,
         context_manager: Arc<Mutex<ContextManager>>,
         permission: Arc<Mutex<PermissionEngine>>,
         hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
@@ -317,6 +356,7 @@ impl AgentLoop {
             cancel,
             persist_fn,
             input_persist_fn,
+            history,
             hooks,
             stats,
             runtime,
@@ -581,17 +621,20 @@ impl AgentLoop {
             // provider 不返回 usage（或流被中断）也照样广播：Usage 事件里的
             // context_used / context_max 取自估算值，不依赖 provider——
             // 否则新会话第一步在 TUI 上永远看不到上下文占用。
-            let (in_tok, out_tok) = if let Some(u) = &output.usage {
-                self.context_manager
-                    .lock()
-                    .await
-                    .calibrate(u.input_tokens, u.output_tokens);
-                self.stats
-                    .record_tokens(u.input_tokens as u64, u.output_tokens as u64);
-                (u.input_tokens, u.output_tokens)
-            } else {
-                (0, 0)
-            };
+            let (in_tok, out_tok, cached_tok, cache_created_tok) =
+                if let Some(u) = output.usage.as_ref() {
+                    self.context_manager.lock().await.calibrate(*u);
+                    self.stats
+                        .record_tokens(u.input_tokens as u64, u.output_tokens as u64);
+                    (
+                        u.input_tokens,
+                        u.output_tokens,
+                        u.cached_input_tokens,
+                        u.cache_creation_input_tokens,
+                    )
+                } else {
+                    (0, 0, 0, 0)
+                };
             // token 预算（3.4）：input+output 累计超限 → 暂停本轮并给出可操作提示
             budget_used += (in_tok + out_tok) as u64;
             if let Some(cap) = budget_tokens
@@ -606,6 +649,8 @@ impl AgentLoop {
             let _ = self.event_tx.send(AgentEvent::Usage {
                 input_tokens: in_tok,
                 output_tokens: out_tok,
+                cached_input_tokens: cached_tok,
+                cache_creation_input_tokens: cache_created_tok,
                 context_used: snap.used,
                 context_max: snap.max,
                 compact: snap.compact,
@@ -697,10 +742,21 @@ impl AgentLoop {
             // 要求结果必须按调用的原始顺序排列，乱了端点直接拒绝请求。
             // 这里按 tool_calls 的顺序重排。
             let results = Self::reorder_tool_results(results, &output.tool_calls);
-            // 单条消息聚合上限（02 阶段五）：全部结果的字符数加总超 20 万时，
-            // 从超出那一刻起的结果一律落盘 + 头 2KB 预览——单条上限四万，
-            // 八个并发一起返回就是三十二万，一次塞进上下文
-            let results = Self::enforce_batch_budget(results, &session_id).await;
+            // 单条消息聚合上限：多个合法结果加起来也不能一次塞进模型上下文。
+            // file_read 等明确豁免的工具保持原样，其余结果超出预算时落盘。
+            let spillable = results
+                .iter()
+                .map(|outcome| {
+                    output
+                        .tool_calls
+                        .iter()
+                        .find(|call| call.id == outcome.id)
+                        .and_then(|call| tool_set.get(&call.name))
+                        .and_then(|entry| entry.tool().result_spill_limit_chars())
+                        .is_some()
+                })
+                .collect::<Vec<_>>();
+            let results = Self::enforce_batch_budget(results, &session_id, &spillable).await;
 
             // 统计：把结果按 id 配对回工具名，记录每个工具的调用/失败次数
             let tool_stats: Vec<(&str, bool)> = results
@@ -755,6 +811,14 @@ impl AgentLoop {
     /// 按模型名查 provider、把组装产物转成 StepInput。
     async fn prepare_step(&self, turn_model: &TurnModel) -> Result<StepInput, AgentError> {
         let agent_config = turn_model.agent_config.clone();
+        let enabled_apps = {
+            let runtime = self.runtime.lock().await;
+            runtime.config.enabled_apps.clone()
+        };
+        let mut assemble_config = agent_config;
+        // 模型路由和生成参数按 Turn 冻结；工具披露面是每 Step 重新解析的
+        // 运行能力，app_set_enabled 后下一 Step 立即生效。
+        assemble_config.enabled_apps = enabled_apps;
         // 用户上下文归 ContextManager（环境层），不再挂 AgentRuntime
         let user_context = self.context_manager.lock().await.user_context().clone();
         let model = turn_model.model.clone();
@@ -773,7 +837,7 @@ impl AgentLoop {
             .await
             .assemble(AssembleRequest {
                 user_context,
-                agent_config: agent_config.clone(),
+                agent_config: assemble_config,
                 tools: self.tools.clone(),
                 tool_role: if self.agent_id.is_some() {
                     ToolRole::SubAgent
@@ -796,7 +860,8 @@ impl AgentLoop {
             });
         }
         // 触发点 2（assemble 出口估算）：冷启动首步没有真实 usage 时的兜底信号
-        self.maybe_schedule_compact(&provider, &agent_config).await;
+        self.maybe_schedule_compact(&provider, &turn_model.agent_config)
+            .await;
 
         Ok(StepInput {
             model,
@@ -819,10 +884,11 @@ impl AgentLoop {
             return;
         };
         let session_cancel = self.runtime.lock().await.session_cancel.clone();
-        let (keep_tail, compact_model) = {
+        let (keep_tail, context_budget, compact_model) = {
             let cm = self.context_manager.lock().await;
             (
                 cm.policy().compact_keep_tail,
+                cm.context_budget(),
                 cm.policy().compact_model.clone(),
             )
         };
@@ -844,6 +910,7 @@ impl AgentLoop {
             crate::agent::context::BackgroundCompactJob {
                 provider,
                 keep_tail,
+                context_budget,
                 cancel: session_cancel,
             },
         )
@@ -1118,18 +1185,9 @@ impl AgentLoop {
         // result_summary 是截断的内容（16KB 上限覆盖 apply_patch 的完整 diff；
         // 恢复会话时 UI 侧另从持久化消息取全量）
         for o in results {
-            let cap = o
-                .result
-                .content
-                .floor_char_boundary(o.result.content.len().min(16_000));
-            let content_summary = if o.result.is_error() {
-                format!("Error: {}", &o.result.content[..cap])
-            } else {
-                o.result.content[..cap].to_string()
-            };
             let _ = self.event_tx.send(AgentEvent::ToolCallEnd {
                 id: o.id,
-                result_summary: content_summary,
+                result_summary: tool_result_event_summary(&o.result),
                 summary: o.summary,
                 is_error: o.result.is_error(),
             });
@@ -1152,22 +1210,27 @@ impl AgentLoop {
         let _ = self.event_tx.send(AgentEvent::RunSettled);
     }
 
-    /// 单条消息的聚合预算：结果内容加总超过 20 万字符时，从超出那一刻起
-    /// 落盘（头 2KB 预览 + 全文路径）。信息不丢，模型需要时自己读回。
+    /// 单条消息的聚合预算：所有可落盘结果加总不超过 20 万字符。
+    /// 超出项改为短预览 + 全文路径；豁免工具和短结果保留正文。
     const BATCH_RESULT_BUDGET: usize = 200_000;
-    const BATCH_SPILL_PREVIEW: usize = 2_000;
 
     async fn enforce_batch_budget(
         mut results: Vec<ToolCallOutcome>,
         session_id: &str,
+        spillable: &[bool],
     ) -> Vec<ToolCallOutcome> {
-        let mut used = 0usize;
-        for o in results.iter_mut() {
-            used += o.result.content.len();
-            if used <= Self::BATCH_RESULT_BUDGET {
-                continue;
+        let lengths = results
+            .iter()
+            .map(|outcome| outcome.result.content.chars().count())
+            .collect::<Vec<_>>();
+        let plan = batch_spill_plan(&lengths, spillable, Self::BATCH_RESULT_BUDGET);
+        for (outcome, preview) in results.iter_mut().zip(plan) {
+            if let Some(preview_chars) = preview {
+                outcome
+                    .result
+                    .spill_with_preview(session_id, preview_chars)
+                    .await;
             }
-            o.result.spill(session_id, Self::BATCH_SPILL_PREVIEW).await;
         }
         results
     }
@@ -1291,5 +1354,36 @@ mod tests {
         let p2 = std::panic::catch_unwind(|| panic!("{}", String::from("owned"))).unwrap_err();
         assert_eq!(panic_message(&p), "boom");
         assert_eq!(panic_message(&p2), "owned");
+    }
+
+    #[test]
+    fn batch_spill_plan_accounts_for_shrunk_previews() {
+        assert_eq!(
+            batch_spill_plan(&[150_000, 100_000, 1_000], &[true, true, true], 200_000),
+            vec![None, Some(2_000), None]
+        );
+        assert_eq!(
+            batch_spill_plan(&[199_000, 5_000], &[true, true], 200_000),
+            vec![None, Some(1_000)]
+        );
+        assert_eq!(
+            batch_spill_plan(&[150_000, 100_000], &[true, false], 200_000),
+            vec![None, None]
+        );
+    }
+
+    #[test]
+    fn tool_result_event_includes_artifact_reference() {
+        let mut result = ToolResult::ok("preview");
+        result.artifact = Some(wem_protocol::message::ToolArtifactRef {
+            path: "/tmp/tool-result.txt".into(),
+            original_bytes: 42_000,
+        });
+
+        let summary = tool_result_event_summary(&result);
+
+        assert!(summary.contains("preview"));
+        assert!(summary.contains("/tmp/tool-result.txt"));
+        assert!(summary.contains("42000 bytes"));
     }
 }

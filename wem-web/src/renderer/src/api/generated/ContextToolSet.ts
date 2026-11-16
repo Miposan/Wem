@@ -4,4 +4,4 @@ import type { ContextToolDefinition } from "./ContextToolDefinition";
 /**
  * 一个 Step 冻结的完整工具声明。
  */
-export type ContextToolSet = { generation: number, tools: Array<ContextToolDefinition>, };
+export type ContextToolSet = { generation: number, tools: Array<ContextToolDefinition>, deferred_apps: Array<string>, };

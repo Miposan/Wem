@@ -561,6 +561,8 @@ struct AnthropicStreamParser {
     tool_ids: std::collections::HashMap<u32, String>,
     input_tokens: u32,
     output_tokens: u32,
+    cached_input_tokens: u32,
+    cache_creation_input_tokens: u32,
     done_emitted: bool,
 }
 
@@ -570,6 +572,8 @@ impl AnthropicStreamParser {
             tool_ids: std::collections::HashMap::new(),
             input_tokens: 0,
             output_tokens: 0,
+            cached_input_tokens: 0,
+            cache_creation_input_tokens: 0,
             done_emitted: false,
         }
     }
@@ -583,6 +587,8 @@ impl AnthropicStreamParser {
             usage: TokenUsage {
                 input_tokens: self.input_tokens,
                 output_tokens: self.output_tokens,
+                cached_input_tokens: self.cached_input_tokens,
+                cache_creation_input_tokens: self.cache_creation_input_tokens,
             },
         }))
     }
@@ -609,6 +615,14 @@ impl AnthropicStreamParser {
                 }
                 if let Some(output) = json["message"]["usage"]["output_tokens"].as_u64() {
                     self.output_tokens = output as u32;
+                }
+                if let Some(cached) = json["message"]["usage"]["cache_read_input_tokens"].as_u64() {
+                    self.cached_input_tokens = cached as u32;
+                }
+                if let Some(created) =
+                    json["message"]["usage"]["cache_creation_input_tokens"].as_u64()
+                {
+                    self.cache_creation_input_tokens = created as u32;
                 }
             }
             "content_block_start" => {
@@ -687,6 +701,12 @@ impl AnthropicStreamParser {
                 }
                 if let Some(output) = json["usage"]["output_tokens"].as_u64() {
                     self.output_tokens = output as u32;
+                }
+                if let Some(cached) = json["usage"]["cache_read_input_tokens"].as_u64() {
+                    self.cached_input_tokens = cached as u32;
+                }
+                if let Some(created) = json["usage"]["cache_creation_input_tokens"].as_u64() {
+                    self.cache_creation_input_tokens = created as u32;
                 }
                 if let Some(done) = self.done_event() {
                     events.push(done);
@@ -790,7 +810,7 @@ mod tests {
         let mut p = AnthropicStreamParser::new();
         assert!(p
             .parse_event(
-                r#"{"type":"message_start","message":{"usage":{"input_tokens":100,"output_tokens":1}}}"#,
+                r#"{"type":"message_start","message":{"usage":{"input_tokens":100,"output_tokens":1,"cache_read_input_tokens":80,"cache_creation_input_tokens":5}}}"#,
             )
             .is_empty());
         let delta = p.parse_event(
@@ -800,6 +820,8 @@ mod tests {
             &delta[0],
             Ok(GenerationEvent::Done { usage })
                 if usage.input_tokens == 100 && usage.output_tokens == 20
+                    && usage.cached_input_tokens == 80
+                    && usage.cache_creation_input_tokens == 5
         ));
         assert!(p.parse_event(r#"{"type":"message_stop"}"#).is_empty());
         assert!(p.parse_event("[DONE]").is_empty());
