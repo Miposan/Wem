@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::io::AsyncWriteExt as _;
@@ -36,7 +37,11 @@ pub struct BackgroundTaskManager {
     /// 持久登记（None = 测试态，内存自足）
     db: Option<crate::repo::Db>,
     /// 本会话的后台执行任务，销毁时必须等它们全部收尾。
-    tracker: Mutex<Option<TaskTracker>>,
+    /// 只关闭、不取走：关闭后仍能 wait 到全部收尾，不会再新建一个挡不住新任务的表。
+    tracker: Mutex<TaskTracker>,
+    /// 关闭标记：与 tracker 同锁判读，置位后不再接受新任务。
+    /// 会话销毁时 spawn 与 shutdown 可能交错，没有它就会「关闭之后又起一个没人等的任务」
+    closed: AtomicBool,
 }
 
 /// 前台等待期的完成结果。任务在等待期内完成时直接交回工具调用，
@@ -132,7 +137,8 @@ impl BackgroundTaskManager {
             registry,
             session_id,
             db: None,
-            tracker: Mutex::new(None),
+            tracker: Mutex::new(TaskTracker::new()),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -141,34 +147,40 @@ impl BackgroundTaskManager {
         self.db = Some(db);
     }
 
-    fn spawn_task<F>(&self, task: F) -> tokio::task::JoinHandle<F::Output>
+    /// 收编一个后台执行任务。返回 false = 管理器已关闭（会话销毁中），
+    /// 调用方必须自己把刚登记的登记行收尾，别留一条永远 running 的幽灵行
+    fn spawn_task<F>(&self, task: F) -> bool
     where
         F: std::future::Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let mut tracker = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-        tracker.get_or_insert_with(TaskTracker::new).spawn(task)
+        let tracker = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        if self.closed.load(Ordering::Acquire) {
+            tracing::warn!("后台任务管理器已关闭（会话销毁中），拒绝新任务");
+            return false;
+        }
+        tracker.spawn(task);
+        true
     }
 
     pub fn has_active_tasks(&self) -> bool {
-        self.tracker
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|tracker| !tracker.is_empty())
-    }
-
-    /// 关闭后台任务入口并等待所有任务完成。
-    pub async fn shutdown(&self) {
-        let tracker = self
+        !self
             .tracker
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(tracker) = tracker {
-            tracker.close();
-            tracker.wait().await;
-        }
+            .is_empty()
+    }
+
+    /// 关闭后台任务入口并等待所有任务完成。关闭标记与「拒绝新任务」在同一把锁里
+    /// 判读，所以返回之后不会再有任务悄悄跑起来
+    pub async fn shutdown(&self) {
+        let tracker = {
+            let tracker = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+            self.closed.store(true, Ordering::Release);
+            tracker.clone()
+        };
+        tracker.close();
+        tracker.wait().await;
     }
 
     /// 冷装载后恢复后台命令的登记行。进程随旧 daemon 消失，读侧事实仍在：
@@ -335,7 +347,7 @@ impl BackgroundTaskManager {
         let task_id = guard.id.clone();
         let registry = self.registry.clone();
         let task_id_ret = guard.id.clone();
-        self.spawn_task(async move {
+        let started = self.spawn_task(async move {
             // 输出聚合状态由异步锁串行推进；文件句柄是 tokio::fs::File，
             // 磁盘写入不占 tokio worker。内存聚合仍有界，等待写盘自然对
             // 管道施加背压。前台任务转后台前不落盘：等待期内快速完成的
@@ -373,7 +385,7 @@ impl BackgroundTaskManager {
                         .await;
                     output.close().await;
                     drop(output);
-                    settle_failure_db(&db, &task_id, &failure);
+                    settle_db(&db, &task_id, &PersistedOutcome::from_failure(&failure));
                     prune_background_tasks(&registry, &db, &session_id).await;
                     tracing::warn!("后台任务 {task_id}（{command}）失败: {reason}");
                     return;
@@ -465,10 +477,7 @@ impl BackgroundTaskManager {
                                 ),
                             )
                         };
-                        let persisted_failure = match &task_status {
-                            TaskStatus::Failed(reason) => Some(reason.clone()),
-                            _ => None,
-                        };
+                        let persisted = PersistedOutcome::from_status(&task_status);
                         finish_or_hand_back(TaskFinalize {
                             guard,
                             foreground: None,
@@ -481,10 +490,8 @@ impl BackgroundTaskManager {
                         });
                         // 输出已在终态判定前 flush + close；这里只补持久登记。
                         insert_db(&db, &task_id, &session_id, &owner, &summary, &started_at);
-                        if let Some(failure) = persisted_failure {
-                            settle_failure_db(&db, &task_id, &failure);
-                        } else {
-                            settle_db(&db, &task_id, "done", &format!("exit {exit_text}"));
+                        if let Some(outcome) = persisted {
+                            settle_db(&db, &task_id, &outcome);
                         }
                         prune_background_tasks(&registry, &db, &session_id).await;
                     }
@@ -514,7 +521,7 @@ impl BackgroundTaskManager {
                             .await;
                         output.close().await;
                         drop(output);
-                        settle_failure_db(&db, &task_id, &failure);
+                        settle_db(&db, &task_id, &PersistedOutcome::from_failure(&failure));
                         prune_background_tasks(&registry, &db, &session_id).await;
                         tracing::warn!("后台任务 {task_id}（{command}）失败: {reason}");
                     }
@@ -542,7 +549,11 @@ impl BackgroundTaskManager {
                         output.push_notice("terminated by user").await;
                         output.close().await;
                     }
-                    settle_db(&db, &task_id, "cancelled", "terminated by user");
+                    settle_db(
+                        &db,
+                        &task_id,
+                        &PersistedOutcome::Cancelled("terminated by user".into()),
+                    );
                     prune_background_tasks(&registry, &db, &session_id).await;
                 }
                 _ = session_cancel.cancelled() => {
@@ -568,11 +579,25 @@ impl BackgroundTaskManager {
                         output.push_notice("cancelled: session destroyed").await;
                         output.close().await;
                     }
-                    settle_db(&db, &task_id, "cancelled", "session destroyed");
+                    settle_db(
+                        &db,
+                        &task_id,
+                        &PersistedOutcome::Cancelled("session destroyed".into()),
+                    );
                 }
             }
         });
 
+        if !started {
+            // 管理器已关闭（会话销毁中）：执行体没跑起来，刚登记的 Running 行必须自己收尾，
+            // 否则 task_list 里留一条永远 running 的幽灵行，持久行也停在 running
+            self.registry.remove_task(&task_id_ret);
+            settle_db(
+                &self.db,
+                &task_id_ret,
+                &PersistedOutcome::Cancelled("session closing".into()),
+            );
+        }
         task_id_ret
     }
 }
@@ -632,25 +657,148 @@ fn foreground_output(exit_code: Option<i32>, stdout: &str, stderr: &str) -> Stri
     }
 }
 
+// ─── 持久登记的终态（写读同一张表）────────────────────────────
+
+// background_tasks 的 status 列取值：写（label）与读（from_row）共用这一份，
+// 改字面量只改这里
+const PERSISTED_DONE: &str = "done";
+const PERSISTED_FAILED_COMMAND: &str = "failed-command";
+const PERSISTED_FAILED_SUB_AGENT: &str = "failed-subagent";
+const PERSISTED_FAILED_OUTPUT: &str = "failed-output";
+const PERSISTED_INTERRUPTED: &str = "interrupted";
+const PERSISTED_CANCELLED: &str = "cancelled";
+
+/// background_tasks 的终态。status 标签与 outcome_summary 的格式只在这里定义：
+/// 写侧由内存终态投影（from_status），读侧由行反解（from_row）——两处各自硬编码
+/// 字符串时，加一类失败就会有一边忘改，读回来的状态静默降级成 cancelled。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PersistedOutcome {
+    Done {
+        exit: Option<i32>,
+    },
+    FailedCommand(String),
+    FailedSubAgent(String),
+    FailedOutput(String),
+    Interrupted(String),
+    Cancelled(String),
+}
+
+impl PersistedOutcome {
+    /// 写侧：内存终态 → 持久形态（Running / Idle 不是终态，不落持久层）
+    fn from_status(status: &TaskStatus) -> Option<Self> {
+        match status {
+            TaskStatus::Running | TaskStatus::Idle => None,
+            TaskStatus::Done { exit } => Some(Self::Done { exit: *exit }),
+            TaskStatus::Failed(reason) => Some(Self::from_failure(reason)),
+            TaskStatus::Cancelled => Some(Self::Cancelled("cancelled".into())),
+        }
+    }
+
+    fn from_failure(reason: &TaskFailureReason) -> Self {
+        match reason {
+            TaskFailureReason::CommandFailed { reason } => Self::FailedCommand(reason.clone()),
+            TaskFailureReason::SubAgentFailed { reason } => Self::FailedSubAgent(reason.clone()),
+            TaskFailureReason::OutputPersistenceFailed { reason } => {
+                Self::FailedOutput(reason.clone())
+            }
+            TaskFailureReason::DaemonInterrupted { reason } => Self::Interrupted(reason.clone()),
+        }
+    }
+
+    /// 读侧：行 → 持久形态。未知标签按 cancelled 处理但留一条 warn——
+    /// 将来新增标签漏改这里时，日志里看得见，不会静默当成功
+    fn from_row(status: &str, outcome: Option<&str>) -> Self {
+        let raw = outcome.unwrap_or_default();
+        match status {
+            PERSISTED_DONE => Self::Done {
+                exit: raw
+                    .strip_prefix("exit ")
+                    .and_then(|text| text.parse::<i32>().ok()),
+            },
+            PERSISTED_FAILED_COMMAND => Self::FailedCommand(text_or(raw, "unknown command failure")),
+            PERSISTED_FAILED_SUB_AGENT => Self::FailedSubAgent(text_or(raw, "sub agent failed")),
+            PERSISTED_FAILED_OUTPUT => {
+                Self::FailedOutput(text_or(raw, "output persistence failed"))
+            }
+            PERSISTED_INTERRUPTED => Self::Interrupted(text_or(raw, "daemon restarted")),
+            _ => {
+                if status != PERSISTED_CANCELLED {
+                    tracing::warn!(status, "未知的后台任务终态标签，按 cancelled 处理");
+                }
+                Self::Cancelled(text_or(raw, "cancelled"))
+            }
+        }
+    }
+
+    /// 写侧：status 列
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Done { .. } => PERSISTED_DONE,
+            Self::FailedCommand(_) => PERSISTED_FAILED_COMMAND,
+            Self::FailedSubAgent(_) => PERSISTED_FAILED_SUB_AGENT,
+            Self::FailedOutput(_) => PERSISTED_FAILED_OUTPUT,
+            Self::Interrupted(_) => PERSISTED_INTERRUPTED,
+            Self::Cancelled(_) => PERSISTED_CANCELLED,
+        }
+    }
+
+    /// 写侧：outcome_summary 列。只有 done 有格式约定（"exit N"，读侧据此还原退出码）
+    fn summary(&self) -> String {
+        match self {
+            Self::Done { exit } => format!(
+                "exit {}",
+                exit.map(|code| code.to_string())
+                    .unwrap_or_else(|| "unknown".into())
+            ),
+            Self::FailedCommand(reason)
+            | Self::FailedSubAgent(reason)
+            | Self::FailedOutput(reason)
+            | Self::Interrupted(reason)
+            | Self::Cancelled(reason) => reason.clone(),
+        }
+    }
+
+    /// 读侧：持久形态 → 内存终态
+    fn to_status(&self) -> TaskStatus {
+        match self {
+            Self::Done { exit } => TaskStatus::Done { exit: *exit },
+            Self::FailedCommand(reason) => {
+                TaskStatus::Failed(TaskFailureReason::command(reason.clone()))
+            }
+            Self::FailedSubAgent(reason) => {
+                TaskStatus::Failed(TaskFailureReason::sub_agent(reason.clone()))
+            }
+            Self::FailedOutput(reason) => {
+                TaskStatus::Failed(TaskFailureReason::output_persistence(reason.clone()))
+            }
+            Self::Interrupted(reason) => {
+                TaskStatus::Failed(TaskFailureReason::daemon_interrupted(reason.clone()))
+            }
+            Self::Cancelled(_) => TaskStatus::Cancelled,
+        }
+    }
+}
+
+/// 空的 outcome 用兜底文案（老库里可能有空列）
+fn text_or(raw: &str, fallback: &str) -> String {
+    if raw.is_empty() {
+        fallback.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
 /// 持久层落定（失败可忽略：内存登记表才是状态真源）
-fn settle_db(db: &Option<crate::repo::Db>, id: &str, status: &str, outcome: &str) {
+fn settle_db(db: &Option<crate::repo::Db>, id: &str, outcome: &PersistedOutcome) {
     if let Some(db) = db {
-        crate::repo::background_repo::settle(db, id, status, outcome, &crate::util::now_iso());
+        crate::repo::background_repo::settle(
+            db,
+            id,
+            outcome.label(),
+            &outcome.summary(),
+            &crate::util::now_iso(),
+        );
     }
-}
-
-/// 持久层用稳定标签保存失败类别；详细原因仍放在 outcome_summary。
-fn failure_db_status(reason: &TaskFailureReason) -> &'static str {
-    match reason {
-        TaskFailureReason::CommandFailed { .. } => "failed-command",
-        TaskFailureReason::SubAgentFailed { .. } => "failed-subagent",
-        TaskFailureReason::OutputPersistenceFailed { .. } => "failed-output",
-        TaskFailureReason::DaemonInterrupted { .. } => "interrupted",
-    }
-}
-
-fn settle_failure_db(db: &Option<crate::repo::Db>, id: &str, reason: &TaskFailureReason) {
-    settle_db(db, id, failure_db_status(reason), reason.reason());
 }
 
 fn insert_db(
@@ -1021,44 +1169,11 @@ fn output_path_for(session_id: &str, agent_id: &str, id: &str) -> PathBuf {
         .join(format!("bg-{id}.txt"))
 }
 
+/// 冷装载恢复：持久行 → 内存终态（读写同一张表，见 PersistedOutcome）
 fn restored_status(
     row: &crate::repo::background_repo::BackgroundTaskRow,
 ) -> crate::agent::tasks::TaskStatus {
-    match row.status.as_str() {
-        "done" => {
-            let exit = row
-                .outcome_summary
-                .as_deref()
-                .and_then(|summary| summary.strip_prefix("exit "))
-                .and_then(|text| text.parse::<i32>().ok());
-            crate::agent::tasks::TaskStatus::Done { exit }
-        }
-        "failed-command" => crate::agent::tasks::TaskStatus::Failed(TaskFailureReason::command(
-            row.outcome_summary
-                .clone()
-                .unwrap_or_else(|| "unknown command failure".into()),
-        )),
-        "failed-subagent" => crate::agent::tasks::TaskStatus::Failed(TaskFailureReason::sub_agent(
-            row.outcome_summary
-                .clone()
-                .unwrap_or_else(|| "sub agent failed".into()),
-        )),
-        "failed-output" => {
-            crate::agent::tasks::TaskStatus::Failed(TaskFailureReason::output_persistence(
-                row.outcome_summary
-                    .clone()
-                    .unwrap_or_else(|| "output persistence failed".into()),
-            ))
-        }
-        "interrupted" => {
-            crate::agent::tasks::TaskStatus::Failed(TaskFailureReason::daemon_interrupted(
-                row.outcome_summary
-                    .clone()
-                    .unwrap_or_else(|| "daemon restarted".into()),
-            ))
-        }
-        _ => crate::agent::tasks::TaskStatus::Cancelled,
-    }
+    PersistedOutcome::from_row(&row.status, row.outcome_summary.as_deref()).to_status()
 }
 
 /// 取字符串尾部（UTF-8 边界安全）
@@ -1394,5 +1509,75 @@ mod tests {
         assert_eq!(tokio::fs::read_to_string(&path).await.unwrap(), file);
         output.remove_file().await;
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    /// 持久状态标签写读同源：每一类终态写进库里再读回来，必须还是同一类。
+    /// 这条测试盯的是「写侧一份 match、读侧一份 match」的漂移——
+    /// 加一类失败却忘了改读侧时，恢复出来的会是 cancelled
+    #[test]
+    fn persisted_outcome_roundtrips_through_db() {
+        let db = crate::repo::init_memory_db();
+        let cases = [
+            TaskStatus::Done { exit: Some(0) },
+            TaskStatus::Done { exit: Some(130) },
+            TaskStatus::Done { exit: None },
+            TaskStatus::Failed(TaskFailureReason::command("spawn failed: no such file")),
+            TaskStatus::Failed(TaskFailureReason::sub_agent("agent crashed")),
+            TaskStatus::Failed(TaskFailureReason::output_persistence("disk full")),
+            TaskStatus::Failed(TaskFailureReason::daemon_interrupted("daemon 重启")),
+            TaskStatus::Cancelled,
+        ];
+        for (index, status) in cases.iter().enumerate() {
+            let id = format!("t{index}");
+            crate::repo::background_repo::insert_running(
+                &db,
+                &id,
+                "session-1",
+                "main",
+                "cmd",
+                "2026-01-01T00:00:00",
+            );
+            let written = PersistedOutcome::from_status(status).expect("终态应有持久形态");
+            settle_db(&Some(db.clone()), &id, &written);
+
+            let row = crate::repo::background_repo::list_by_session(&db, "session-1")
+                .expect("查询")
+                .into_iter()
+                .find(|row| row.id == id)
+                .expect("行还在");
+            let read_back = PersistedOutcome::from_row(&row.status, row.outcome_summary.as_deref());
+            assert_eq!(read_back, written, "持久形态往返后应一致: {id}");
+            assert_eq!(
+                read_back.to_status().label(),
+                status.label(),
+                "内存终态往返后应一致: {id}"
+            );
+        }
+    }
+
+    /// 关闭之后再 spawn 必须被拒：shutdown 取走 tracker 之后，
+    /// 旧实现会新建一个没人等的 tracker，任务跑在 shutdown 视野之外
+    #[tokio::test]
+    async fn shutdown_waits_for_tasks_then_refuses_new_ones() {
+        let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
+        let mgr = BackgroundTaskManager::new("session-1".into(), registry);
+        let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = finished.clone();
+        assert!(
+            mgr.spawn_task(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }),
+            "关闭前可以 spawn"
+        );
+
+        mgr.shutdown().await;
+        assert!(
+            finished.load(std::sync::atomic::Ordering::SeqCst),
+            "shutdown 应等任务真正收尾"
+        );
+        assert!(!mgr.has_active_tasks());
+        assert!(!mgr.spawn_task(async {}), "关闭后不再接受新任务");
+        assert!(!mgr.has_active_tasks(), "被拒的任务不该进 tracker");
     }
 }

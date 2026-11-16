@@ -14,13 +14,23 @@ use crate::agent::tasks::{TaskKind, TaskRegistry, TaskSpawn, TaskStatus};
 /// 并发存活进程上限
 const MAX_PROCESSES: usize = 64;
 
-/// pid → 进程（退出 watcher 由登记表 CAS 防护，无需持有句柄 abort）
-type ProcessTable = HashMap<u64, Arc<ExecProcess>>;
+/// 进程表：存活进程 + 已预留但还没起完的配额。
+///
+/// 上限判定与配额登记在同一把锁里完成——先占配额再起进程（起进程是异步的，
+/// 只在最后一步落表）。否则「判定」和「插入」之间会漏并发：两个 spawn 同时
+/// 看到 63 个就都通过，上限被越过。起进程失败时把配额还回去。
+#[derive(Default)]
+struct ProcessTable {
+    /// pid → 进程（退出 watcher 由登记表 CAS 防护，无需持有句柄 abort）
+    live: HashMap<u64, Arc<ExecProcess>>,
+    /// 已通过上限判定、尚未落表的进程数
+    reserved: usize,
+}
 
 /// 进程管理器：跨工具调用存活的进程注册表。
 /// 登记与完成通知走统一任务表（agent::tasks）——持久进程由此有了完成通知。
 pub struct ExecManager {
-    /// 进程 + 各自的退出 watcher 句柄（remove 终止时 abort，防幽灵通知）
+    /// 进程与配额（见 ProcessTable）
     processes: Mutex<ProcessTable>,
     next_id: AtomicU64,
     max: usize,
@@ -29,12 +39,47 @@ pub struct ExecManager {
 
 impl ExecManager {
     pub fn new(registry: Arc<TaskRegistry>) -> Self {
+        Self::with_limit(registry, MAX_PROCESSES)
+    }
+
+    fn with_limit(registry: Arc<TaskRegistry>, max: usize) -> Self {
         Self {
-            processes: Mutex::new(HashMap::new()),
+            processes: Mutex::new(ProcessTable::default()),
             next_id: AtomicU64::new(1),
-            max: MAX_PROCESSES,
+            max,
             registry,
         }
+    }
+
+    fn table(&self) -> std::sync::MutexGuard<'_, ProcessTable> {
+        // 锁毒化不放大：恢复数据继续
+        self.processes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 占一个进程配额：上限判定与登记在同一临界区
+    fn reserve(&self) -> Result<(), String> {
+        let mut table = self.table();
+        if table.live.len() + table.reserved >= self.max {
+            return Err(format!(
+                "并发进程已达上限 {}（可先终止部分进程再重试）",
+                self.max
+            ));
+        }
+        table.reserved += 1;
+        Ok(())
+    }
+
+    /// 还配额（起进程失败时；成功路径由 publish 一并结清）
+    fn release(&self) {
+        let mut table = self.table();
+        table.reserved = table.reserved.saturating_sub(1);
+    }
+
+    /// 落表：进程从此可被 get / remove / reap 看见，预留配额一并结清
+    fn publish(&self, id: u64, process: Arc<ExecProcess>) {
+        let mut table = self.table();
+        table.reserved = table.reserved.saturating_sub(1);
+        table.live.insert(id, process);
     }
 
     /// 起新进程并注册（统一任务表出生登记 + 退出 watcher 发完成通知）。
@@ -46,17 +91,17 @@ impl ExecManager {
         workdir: Option<&Path>,
     ) -> Result<u64, String> {
         self.reap_exited();
-        {
-            let procs = self.processes.lock().unwrap_or_else(|e| e.into_inner()); // 锁毒化不放大：恢复数据继续
-            if procs.len() >= self.max {
-                return Err(format!(
-                    "并发进程已达上限 {}（可先终止部分进程再重试）",
-                    self.max
-                ));
-            }
-        }
+        self.reserve()?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let process = ExecProcess::spawn(id, command, workdir).await?;
+        let process = match ExecProcess::spawn(id, command, workdir).await {
+            Ok(process) => process,
+            Err(e) => {
+                self.release();
+                return Err(e);
+            }
+        };
+        // 先落表再登记：进程一起就能被 get / remove 看见，不存在「已启动但查不到」的窗口
+        self.publish(id, Arc::clone(&process));
 
         // 出生通道：登记 id = pid 字符串（task_output/task_terminate 的
         // 句柄即 pid，不用翻译）；输出源 = 内存缓冲快照
@@ -99,43 +144,30 @@ Use task_output to read its final output.",
                 ),
             );
         });
-        self.processes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, process);
         Ok(id)
     }
 
     /// 按 id 取进程
     pub fn get(&self, id: u64) -> Option<Arc<ExecProcess>> {
-        self.processes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&id)
-            .cloned()
+        self.table().live.get(&id).cloned()
     }
 
     /// 移除并终止进程：登记表落定 Cancelled（CAS——随后的退出 watcher
     /// 想写 Done 会被拒，不发幽灵通知）
     pub fn remove(&self, id: u64) -> bool {
-        if let Some(p) = self
-            .processes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id)
-        {
-            p.terminate();
-            self.registry.settle(&id.to_string(), TaskStatus::Cancelled);
-            true
-        } else {
-            false
-        }
+        // 先出表、放锁，再杀进程并落定：terminate 会走 kill/taskkill 子进程，
+        // 不该把它压在进程表的锁里（spawn / task_output 都要用这把锁）
+        let Some(process) = self.table().live.remove(&id) else {
+            return false;
+        };
+        process.terminate();
+        self.registry.settle(&id.to_string(), TaskStatus::Cancelled);
+        true
     }
 
     /// 清理所有已结束的进程
     pub fn reap_exited(&self) {
-        let mut procs = self.processes.lock().unwrap_or_else(|e| e.into_inner());
-        procs.retain(|_, p| !p.has_exited());
+        self.table().live.retain(|_, p| !p.has_exited());
     }
 }
 
@@ -210,5 +242,53 @@ mod tests {
     async fn manager_rejects_missing_process() {
         let manager = Arc::new(ExecManager::new(Arc::new(TaskRegistry::new_for_test())));
         assert!(manager.get(999).is_none());
+    }
+
+    /// 上限判定与配额登记在同一临界区：并发 spawn 不会越过上限
+    #[tokio::test]
+    async fn concurrent_spawns_never_exceed_limit() {
+        let manager = Arc::new(ExecManager::with_limit(
+            Arc::new(TaskRegistry::new_for_test()),
+            2,
+        ));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let manager = Arc::clone(&manager);
+            handles.push(tokio::spawn(async move {
+                manager.spawn("main", slow_cmd(), None).await
+            }));
+        }
+        let mut accepted = Vec::new();
+        let mut rejected = 0;
+        for handle in handles {
+            match handle.await.expect("spawn 任务不 panic") {
+                Ok(pid) => accepted.push(pid),
+                Err(_) => rejected += 1,
+            }
+        }
+        assert_eq!(accepted.len(), 2, "只有上限内的两个能通过");
+        assert_eq!(rejected, 6);
+        assert_eq!(manager.table().live.len(), 2);
+        assert_eq!(manager.table().reserved, 0, "配额应全部结清");
+
+        // 配额没有泄漏：全部终止后还能再起
+        for pid in accepted {
+            assert!(manager.remove(pid));
+        }
+        let pid = manager
+            .spawn("main", slow_cmd(), None)
+            .await
+            .expect("配额已随进程出表释放");
+        assert!(manager.remove(pid));
+    }
+
+    /// 起进程失败要还配额：否则失败几次之后进程表就再也起不了新进程
+    #[test]
+    fn failed_spawn_returns_its_reservation() {
+        let manager = ExecManager::with_limit(Arc::new(TaskRegistry::new_for_test()), 1);
+        manager.reserve().expect("第一个配额");
+        assert!(manager.reserve().is_err(), "上限 1 时第二个应被拒");
+        manager.release();
+        manager.reserve().expect("还回来的配额可以再用");
     }
 }
