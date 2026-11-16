@@ -121,7 +121,6 @@ impl App {
             });
             return;
         }
-        self.picker.kind = crate::app::OverlayKind::Model;
         self.picker.selected = self
             .agent
             .models

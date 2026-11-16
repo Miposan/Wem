@@ -121,16 +121,17 @@ impl App {
     }
 
     pub(crate) fn handle_slash_command(&mut self, cmd: &str) {
-        let changes_history = matches!(cmd, "/clear" | "/new" | "/sessions" | "/rewind");
-        if changes_history && self.refuse_session_change() {
-            return;
-        }
+        // 「未落定不许换会话」的守卫下沉到各分支自己：此前是一张手写名单 +
+        // 一处 pre-check，新增改历史的命令漏改名单就能绕过守卫（数据丢失级）
         self.record_command_use(cmd);
         match cmd {
             "/quit" | "/exit" => self.running = false,
             // /help 与 ? 键共用帮助浮层（按键速查 + 命令列表）
             "/help" => self.open_help_overlay(),
             "/clear" => {
+                if self.refuse_session_change() {
+                    return;
+                }
                 // 本地先清（界面即时响应），服务端清空由 tick 发 RPC——两边都清
                 // 才算真的清空：只清本地会让「界面空了、恢复后又全回来」，服务端
                 // 不清则这一轮请求还带着旧历史
@@ -138,8 +139,18 @@ impl App {
                 self.main.scroll.auto_follow = true;
                 self.request_clear_session();
             }
-            "/new" => self.request_new_session(),
-            "/sessions" => self.return_to_landing(),
+            "/new" => {
+                if self.refuse_session_change() {
+                    return;
+                }
+                self.request_new_session();
+            }
+            "/sessions" => {
+                if self.refuse_session_change() {
+                    return;
+                }
+                self.return_to_landing();
+            }
             // 无参弹模型选择浮层（↑↓ 选、Enter 切换）
             "/model" => self.open_model_picker(),
             // 把当前会话模型写为全局默认（wem.json default_model）——
@@ -291,7 +302,12 @@ entries  {}{}",
             }
             "/compact" => self.request_compact(),
             "/permissions" => self.request_permissions(),
-            "/rewind" => self.request_rewind_picker(),
+            "/rewind" => {
+                if self.refuse_session_change() {
+                    return;
+                }
+                self.request_rewind_picker();
+            }
             _ if cmd.starts_with("/search ") => {
                 let query = cmd["/search ".len()..].trim().to_string();
                 if !query.is_empty() {

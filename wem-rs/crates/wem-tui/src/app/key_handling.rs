@@ -681,25 +681,40 @@ impl App {
                 self.request_permission(ApprovalDecision::AllowOnce);
             }
             KeyCode::Char('a') => {
-                let dec = self
+                // 没有可固化的规则时 a 键不动作：卡片本身就不显示这个键
+                //（ui/approval.rs 按 has_always 过滤），静默降级成「允许一次」
+                // 等于让用户按了个不存在的键却批准了高危操作
+                let Some(rule) = self
                     .agent
                     .pending_permission_ctx
                     .as_ref()
                     .and_then(|c| c.suggested_rule())
-                    .map(|rule| ApprovalDecision::AllowAlways { rule })
-                    .unwrap_or(ApprovalDecision::AllowOnce);
-                self.request_permission(dec);
+                else {
+                    self.toast = Some((
+                        "该工具没有可固化的规则：按 y 允许一次".into(),
+                        Instant::now(),
+                    ));
+                    self.needs_redraw = true;
+                    return;
+                };
+                self.request_permission(ApprovalDecision::AllowAlways { rule });
             }
             // d：拒绝并始终（同一建议规则值，方向为 deny）
             KeyCode::Char('d') => {
-                let dec = self
+                let Some(rule) = self
                     .agent
                     .pending_permission_ctx
                     .as_ref()
                     .and_then(|c| c.suggested_rule())
-                    .map(|rule| ApprovalDecision::DenyAlways { rule })
-                    .unwrap_or(ApprovalDecision::Deny);
-                self.request_permission(dec);
+                else {
+                    self.toast = Some((
+                        "该工具没有可固化的规则：按 n 拒绝一次".into(),
+                        Instant::now(),
+                    ));
+                    self.needs_redraw = true;
+                    return;
+                };
+                self.request_permission(ApprovalDecision::DenyAlways { rule });
             }
             KeyCode::Char('n') | KeyCode::Esc => {
                 self.request_permission(ApprovalDecision::Deny);

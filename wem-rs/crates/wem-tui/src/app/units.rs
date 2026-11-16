@@ -254,6 +254,9 @@ impl Default for UnitsState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntityStatus {
     Running,
+    /// 取消/释放在途（内核发 cancelling / releasing）：仍是活动态，
+    /// 不能落到 Unknown 变成灰点让进度看着卡死
+    Cancelling,
     WaitingForUser,
     Idle,
     Hibernated,
@@ -267,6 +270,8 @@ impl EntityStatus {
     pub fn parse(status: &str) -> Self {
         if status == "running" {
             Self::Running
+        } else if status == "cancelling" || status == "releasing" {
+            Self::Cancelling
         } else if status == "waiting_for_user" {
             Self::WaitingForUser
         } else if status == "idle" {
@@ -285,7 +290,7 @@ impl EntityStatus {
     }
 
     pub fn is_running(self) -> bool {
-        matches!(self, Self::Running)
+        matches!(self, Self::Running | Self::Cancelling)
     }
 }
 

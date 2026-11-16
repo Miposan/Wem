@@ -20,9 +20,20 @@ pub(crate) fn spawn_store_broadcaster(
 ) {
     tokio::spawn(async move {
         let mut rx = store.subscribe();
-        while let Ok(ev) = rx.recv().await {
-            let (method, params) = store_event_to_notification(&ev);
-            broadcast(&connections, method, params).await;
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let (method, params) = store_event_to_notification(&ev);
+                    broadcast(&connections, method, params).await;
+                }
+                // 落后是丢帧不是关闭：丢掉的那几帧已经过时（前端会重取数据），
+                // 但循环必须活着——退出会让知识库推送在整个 daemon 生命周期里
+                // 静默死亡
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(skipped, "store 广播落后，丢弃部分帧后继续");
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
         }
     });
 }

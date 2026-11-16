@@ -509,7 +509,7 @@ async fn handle_session(
             let list = hub
                 .list_snapshots(&p.session_id)
                 .await
-                .ok_or_else(|| AppError::BadRequest("会话不存在".to_string()))?;
+                .ok_or_else(|| AppError::NotFound("会话不存在".to_string()))?;
             let items: Vec<serde_json::Value> = list
                 .into_iter()
                 .map(|(id, m)| {
@@ -539,7 +539,7 @@ async fn handle_session(
             let points = hub
                 .list_rewind_points(&p.session_id)
                 .await
-                .ok_or_else(|| AppError::BadRequest("会话不存在".to_string()))?;
+                .ok_or_else(|| AppError::NotFound("会话不存在".to_string()))?;
             to_value(wem_protocol::session::RewindPointsResponse { points })
         }
         // 对话回退；snapshot_point 存在时同一事务序列里恢复文件
@@ -594,7 +594,7 @@ async fn handle_session(
             let hits = hub
                 .search_history(&p.session_id, &p.query, p.limit.unwrap_or(30))
                 .await
-                .ok_or_else(|| AppError::BadRequest("会话不存在".to_string()))?;
+                .ok_or_else(|| AppError::NotFound("会话不存在".to_string()))?;
             to_value(json!({ "hits": hits }))
         }
         // 内置命令表（补全/帮助的单一来源；Web / VSCode 消费，TUI 用同源常量）

@@ -49,12 +49,14 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
     let mut rx = match client
         .start_chat(
             &session_id,
-            &prompt,
-            &format!("headless-{millis}"),
-            // headless 是单发模式：一次一个 prompt，没有「忙时排队」的竞态，
-            // 显式写死档位以免将来协议缺省漂移把这里的语义也改掉
-            wem_protocol::session::DeliveryMode::FollowUp,
-            Vec::new(),
+            wem_tui::daemon_api::StartChatRequest {
+                message: prompt,
+                request_id: format!("headless-{millis}"),
+                // headless 是单发模式：一次一个 prompt，没有「忙时排队」的
+                // 竞态，显式写死档位以免将来协议缺省漂移改掉这里的语义
+                delivery: wem_protocol::session::DeliveryMode::FollowUp,
+                attachments: Vec::new(),
+            },
         )
         .await
     {

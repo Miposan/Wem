@@ -24,13 +24,14 @@ pub const HEADER_H: u16 = 1;
 
 pub fn render(f: &mut Frame, app: &mut App) {
     let area = f.area();
+    // 本帧光标落点由各视图写入（输入框 / 文档编辑器），这里先清空——
+    // 没人写就是「本帧不给光标」。放在 landing 判断之前：启动页不写光标，
+    // 先清可以避免把上一帧输入框的位置留给终端（光标与画面对不上）
+    app.cursor_pos = None;
     if app.landing {
         picker::render_landing(f, app);
         return;
     }
-    // 本帧光标落点由各视图写入（输入框 / 文档编辑器），这里先清空——
-    // 没人写就是「本帧不给光标」
-    app.cursor_pos = None;
 
     // 上下文是独立页面：直接绘制并返回，不为被完全遮住的对话区
     // 重复构建 Markdown、工具卡和滚动缓存。

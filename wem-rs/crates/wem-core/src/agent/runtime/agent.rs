@@ -646,3 +646,102 @@ impl AgentRuntime {
         }
     }
 }
+
+// ─── 待投递队列 ───
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::tools::{HistoryQuery, HistorySearchHit};
+
+    /// 空历史源：队列测试不查历史，它只为凑齐 RuntimeDeps
+    struct NoHistory;
+
+    impl HistoryQuerySource for NoHistory {
+        fn search(&self, _query: HistoryQuery) -> Result<Vec<HistorySearchHit>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// 最小 runtime：deps 全用空实现。取件只读 self.pending、不碰 deps，
+    /// 所以不必真起 provider / 工具安装 / 执行服务
+    fn test_runtime() -> AgentRuntime {
+        let deps = RuntimeDeps {
+            models: Arc::new(RwLock::new(ModelRegistry::empty())),
+            tools: Arc::new(AppRegistry::new()),
+            context_limits: Arc::new(RwLock::new(ContextLimits::default())),
+            execution: Arc::new(ExecutionResources::new_for_test(None)),
+            hooks: Arc::new(RwLock::new(HookEngine::empty())),
+            stats: Arc::new(AgentStats::new()),
+            event_tx: AgentEventStream::new("test-session", "main"),
+            persist_fn: Arc::new(|_| Ok(())),
+            input_persist_fn: Arc::new(|_| Ok(())),
+            history: Arc::new(NoHistory),
+        };
+        AgentRuntime::new(
+            AgentConfig::default(),
+            &ContextPolicy::default(),
+            Vec::new(),
+            CancellationToken::new(),
+            deps,
+        )
+    }
+
+    fn push(rt: &mut AgentRuntime, id: &str, timing: DeliveryTiming) {
+        rt.enqueue(timing, id.to_string(), Message::user(id));
+    }
+
+    fn ids(items: &[PendingMessage]) -> Vec<&str> {
+        items.iter().map(|item| item.id.as_str()).collect()
+    }
+
+    /// step 边界只取「并入当前轮」的：命中按入队序取走，「等本轮结束」原序留着
+    #[test]
+    fn claim_next_step_takes_steer_entries_in_order_and_leaves_follow_ups() {
+        let mut rt = test_runtime();
+        push(&mut rt, "a", DeliveryTiming::NextTurn);
+        push(&mut rt, "b", DeliveryTiming::NextStep);
+        push(&mut rt, "c", DeliveryTiming::NextTurn);
+        push(&mut rt, "d", DeliveryTiming::NextStep);
+
+        let claimed = rt.claim_next_step();
+        assert_eq!(ids(&claimed), vec!["b", "d"], "steer 按入队序取走");
+        assert_eq!(claimed[0].message.text_content(), Some("b"), "取走的是完整消息");
+
+        let left = rt
+            .pending
+            .iter()
+            .map(|item| (item.id.as_str(), item.timing))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            left,
+            vec![
+                ("a", DeliveryTiming::NextTurn),
+                ("c", DeliveryTiming::NextTurn)
+            ],
+            "followUp 原序留下且档位不变"
+        );
+
+        // 只剩「等本轮结束」时 step 边界无事可做：空取也不许动队列
+        assert!(rt.claim_next_step().is_empty(), "没有 steer 就不取");
+        assert_eq!(rt.pending.len(), 2, "空取不动队列");
+    }
+
+    /// 终止判定两档一起取：收尾窗口里没赶上 step 边界的 steer 也要一起带走
+    #[test]
+    fn drain_pending_takes_both_tiers_in_order_then_empties() {
+        let mut rt = test_runtime();
+        push(&mut rt, "a", DeliveryTiming::NextStep);
+        push(&mut rt, "b", DeliveryTiming::NextTurn);
+        push(&mut rt, "c", DeliveryTiming::NextStep);
+
+        let drained = rt.drain_pending();
+        assert_eq!(
+            ids(&drained),
+            vec!["a", "b", "c"],
+            "两档混排按入队序一次取尽"
+        );
+        assert!(rt.pending.is_empty(), "取完队列清空");
+        assert!(rt.drain_pending().is_empty(), "再取为空");
+    }
+}

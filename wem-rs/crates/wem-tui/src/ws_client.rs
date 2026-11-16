@@ -426,10 +426,7 @@ impl DaemonApi for AgentClient {
     async fn start_chat(
         &self,
         session_id: &str,
-        message: &str,
-        request_id: &str,
-        delivery: wem_protocol::session::DeliveryMode,
-        attachments: Vec<String>,
+        request: crate::daemon_api::StartChatRequest,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
         self.set_focus(session_id);
         let rx = self.subscribe_events();
@@ -437,10 +434,10 @@ impl DaemonApi for AgentClient {
             wem_protocol::rpc::methods::SESSION_SEND,
             json!({
                 "session_id": session_id,
-                "message": message,
-                "request_id": request_id,
-                "delivery": delivery,
-                "attachments": attachments,
+                "message": request.message,
+                "request_id": request.request_id,
+                "delivery": request.delivery,
+                "attachments": request.attachments,
             }),
         )
         .await?;

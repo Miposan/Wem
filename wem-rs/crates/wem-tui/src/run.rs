@@ -320,8 +320,9 @@ pub async fn run(
                     text: format!("复制失败：{e}"),
                 });
                 app.needs_redraw = true;
-            } else if lines > 1 {
-                // 成功是高频轻反馈——底部短暂提示，不刷主对话流
+            } else {
+                // 成功一律给回执（单行也回）——没有回执时用户无从判断
+                // 剪贴板到底写没写进去；轻提示不刷主对话流
                 app.toast = Some((format!("已复制 {lines} 行"), std::time::Instant::now()));
                 app.needs_redraw = true;
             }

@@ -1231,10 +1231,12 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
             let result = client
                 .start_chat(
                     &session_id,
-                    &text,
-                    &request_id,
-                    wem_protocol::session::DeliveryMode::Steer,
-                    attachments,
+                    crate::daemon_api::StartChatRequest {
+                        message: text,
+                        request_id,
+                        delivery: wem_protocol::session::DeliveryMode::Steer,
+                        attachments,
+                    },
                 )
                 .await;
             CommandOutcome::ChatStarted { result }

@@ -142,7 +142,10 @@ impl Tool for TaskOutput {
          or check what a running task printed so far.\n\
          Background commands return the full spill file — pass `offset` to resume \
          reading large outputs. Process output is the current buffer snapshot. \
-         Sub agent output is its archive tail."
+         Sub agent output is its archive tail.\n\
+         **Do not poll this tool in a loop**: a completion notice (with exit \
+         status and output tail) is delivered into the conversation at the next \
+         step boundary. Poll only when you genuinely need mid-flight progress."
     }
 
     fn summary(&self, args: &Value, result: &ToolResult) -> String {

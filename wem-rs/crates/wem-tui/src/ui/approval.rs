@@ -93,7 +93,7 @@ fn risk_of(
     }
 }
 
-/// 审批覆盖层入口（由 mod.rs 在 WaitingPermission 阶段调用）
+/// 审批覆盖层入口（由 ui/screen.rs 按有没有待处理审批上下文调用，与 phase 无关）
 pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     let Some(ctx) = app.agent.pending_permission_ctx.as_ref() else {
         return;

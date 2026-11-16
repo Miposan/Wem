@@ -168,6 +168,7 @@ pub(crate) fn phase_label(phase: AppPhase) -> (&'static str, Color) {
 pub(crate) fn status_word(status: &str) -> &'static str {
     match crate::app::units::EntityStatus::parse(status) {
         EntityStatus::Running => "运行中",
+        EntityStatus::Cancelling => "取消中",
         EntityStatus::WaitingForUser => "待处理",
         EntityStatus::Idle => "待机",
         EntityStatus::Hibernated => "休眠",
@@ -189,6 +190,7 @@ pub(crate) fn status_detail(status: &str) -> &str {
 fn status_glyph(status: &str, frame: u32) -> (&'static str, Color) {
     match crate::app::units::EntityStatus::parse(status) {
         EntityStatus::Running => (spinner_char(frame), theme::accent()),
+        EntityStatus::Cancelling => ("⊘", theme::warning()),
         EntityStatus::WaitingForUser => ("◐", theme::warning()),
         EntityStatus::Idle | EntityStatus::Hibernated => ("○", theme::inactive()),
         // 终态不立即消失（条上留到名册刷新）：成功 / 失败必须一眼可辨
@@ -211,6 +213,8 @@ mod tests {
         use crate::app::units::EntityStatus;
         for (raw, running) in [
             ("running", true),
+            ("cancelling", true),
+            ("releasing", true),
             ("waiting_for_user", false),
             ("completed", false),
             ("settled", false),
@@ -221,6 +225,7 @@ mod tests {
             assert_eq!(EntityStatus::parse(raw).is_running(), running, "{raw}");
         }
         assert_eq!(status_word("running"), "运行中");
+        assert_eq!(status_word("cancelling"), "取消中");
         assert_eq!(status_word("done (exit 0)"), "已完成");
         assert_eq!(status_word("failed (exit 1)"), "失败");
         assert_eq!(status_glyph("done (exit 0)", 0).0, "✓");

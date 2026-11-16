@@ -1435,7 +1435,11 @@ impl Session {
     /// 忙（Running/WaitingForUser）：通知入队（上下文尾部可能有未闭合的
     /// tool_use，直接 append 会破坏配对相邻性），下一个 step 边界排干。
     /// 空闲：注入 + 起新执行。scheduled = 约定型触发（定时器），不受
-    /// 连续唤醒预算管；自发型（任务完成）预算只数它
+    /// 连续唤醒预算管；自发型（任务完成）预算只数它。
+    ///
+    /// 投递档位用「并入当前轮」（NextStep）而不是「等本轮结束」：后台任务
+    /// 完成、子 agent 交回都是**模型正在等的答案**——等整轮结束意味着本轮内
+    /// 看不到，只能靠 task_output 反复轮询（浪费 token 且滞后）
     pub async fn inject_and_start(
         &self,
         text: &str,
@@ -1477,7 +1481,7 @@ impl Session {
             &self.id,
             Delivery {
                 message: msg,
-                mode: DeliveryMode::FollowUp,
+                mode: DeliveryMode::Steer,
                 request_id: None,
                 on_done: None,
                 run_lease: Some(run_lease),

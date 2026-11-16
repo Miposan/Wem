@@ -8,7 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
-use super::daemon_api::DaemonApi;
+use super::daemon_api::{DaemonApi, StartChatRequest};
 use wem_core::agent::SessionManager;
 use wem_protocol::event::AgentEvent;
 use wem_protocol::permission::ApprovalDecision;
@@ -39,10 +39,7 @@ impl DaemonApi for MemoryDaemon {
     async fn start_chat(
         &self,
         session_id: &str,
-        message: &str,
-        request_id: &str,
-        delivery: wem_protocol::session::DeliveryMode,
-        attachments: Vec<String>,
+        request: StartChatRequest,
     ) -> Result<broadcast::Receiver<AgentEvent>, String> {
         // 内存直连：先订阅 per-agent 流，再启动，避免测试替身漏掉首事件。
         let mut stream_rx = self
@@ -59,10 +56,10 @@ impl DaemonApi for MemoryDaemon {
         self.runtime
             .start_chat_stream(
                 session_id,
-                message.to_string(),
-                Some(request_id.to_string()),
-                Some(delivery),
-                attachments,
+                request.message,
+                Some(request.request_id),
+                Some(request.delivery),
+                request.attachments,
             )
             .await
             .map_err(|e| format!("{e:?}"))?;
