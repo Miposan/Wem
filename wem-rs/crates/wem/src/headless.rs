@@ -51,7 +51,8 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
             &session_id,
             &prompt,
             &format!("headless-{millis}"),
-            // headless 单发模式没有「忙时排队」场景，取协议缺省即可
+            // headless 是单发模式：一次一个 prompt，没有「忙时排队」的竞态，
+            // 显式写死档位以免将来协议缺省漂移把这里的语义也改掉
             wem_protocol::session::DeliveryMode::FollowUp,
             Vec::new(),
         )

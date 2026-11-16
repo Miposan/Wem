@@ -50,7 +50,9 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     // 每项带优先级（数值小 = 重要）：宽度不够时从最不重要的开始丢，而不是
     // 整组不画——此前 60 列上一个长分支名就能把 model 和红色 ctx 预警一起
     // 吞掉，屏幕上只剩项目名
-    //   0 = ctx 预警（≥80%，越界风险最该看见）、1 = model、2 = 普通 ctx%
+    //   0 = ctx 预警（≥80%，越界风险最该看见）、1 = model、2 = 普通 ctx%、
+    //   3 = cache 命中率（省钱信号，最先让位——比上下文占用次要）
+    const CACHE_HIT_GOOD_PCT: u32 = 50;
     let mut chips: Vec<(u8, String, Style)> = Vec::new();
     if app.env.context_max > 0 {
         let pct = (app.env.context_used * 100)
@@ -68,12 +70,12 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     // 输入缓存命中率（累计命中 / 累计输入）：命中高是省钱信号，给绿色；
     // 还没观测到请求时 cache_hit_percent 回 None，不显示（而不是显示 0%）
     if let Some(hit) = app.env.cache_hit_percent() {
-        let color = if hit >= 50 {
+        let color = if hit >= CACHE_HIT_GOOD_PCT {
             theme::success()
         } else {
             theme::text()
         };
-        chips.push((2, format!("cache {hit}%"), Style::default().fg(color)));
+        chips.push((3, format!("cache {hit}%"), Style::default().fg(color)));
     }
     chips.push((
         1,

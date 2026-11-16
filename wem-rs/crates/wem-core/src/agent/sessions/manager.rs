@@ -954,7 +954,7 @@ impl SessionManager {
     pub async fn list_permissions(
         &self,
         id: &str,
-    ) -> Result<Vec<wem_protocol::permission::PermissionRule>, String> {
+    ) -> Result<wem_protocol::permission::PermissionSnapshot, String> {
         let session = self
             .get_session(id)
             .ok_or_else(|| "会话不存在".to_string())?;
@@ -1292,10 +1292,10 @@ mod tests {
                 "followUp 保留"
             );
             // 终止判定取全部（此处只剩 followUp）
-            let drained = rt.claim_pending();
+            let drained = rt.drain_pending();
             assert_eq!(drained.len(), 1);
             assert_eq!(drained[0].message.text_content(), Some("later task"));
-            assert!(rt.claim_pending().is_empty(), "再 claim 为空");
+            assert!(rt.drain_pending().is_empty(), "再取为空");
         }
 
         // 兜底：steer 没赶上 step 边界时，终止判定也要一起取走（不滞留到
@@ -1310,7 +1310,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let drained = runtime.lock().await.claim_pending();
+        let drained = runtime.lock().await.drain_pending();
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].message.text_content(), Some("steer me"));
     }

@@ -795,18 +795,13 @@ impl DaemonApi for AgentClient {
     async fn list_permissions(
         &self,
         session_id: &str,
-    ) -> Result<Vec<wem_protocol::permission::PermissionRule>, String> {
-        #[derive(serde::Deserialize)]
-        struct R {
-            rules: Vec<wem_protocol::permission::PermissionRule>,
-        }
-        let r: R = self
-            .rpc::<R>(
-                wem_protocol::rpc::methods::SESSION_PERMISSIONS,
-                serde_json::json!({ "session_id": session_id }),
-            )
-            .await?;
-        Ok(r.rules)
+    ) -> Result<wem_protocol::permission::PermissionSnapshot, String> {
+        // RPC 直接回 PermissionSnapshot（bypass + rules 一份快照）
+        self.rpc(
+            wem_protocol::rpc::methods::SESSION_PERMISSIONS,
+            serde_json::json!({ "session_id": session_id }),
+        )
+        .await
     }
 
     async fn compact(&self, session_id: &str) -> Result<(), String> {

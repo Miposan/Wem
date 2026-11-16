@@ -21,7 +21,7 @@ use wem_protocol::context::{
 };
 use wem_protocol::event::{AgentEvent, AgentMembershipState, AgentRunState};
 use wem_protocol::message::{Message, MessageKind, MessageSender};
-use wem_protocol::permission::{ApprovalDecision, PermissionRule};
+use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
     AgentConfig, AgentHistoryEntry, AgentHistoryPage, AgentKind, AgentSnapshot, AgentUsageSnapshot,
     PendingApprovalSnapshot, PendingQuestionSnapshot, QueuedInput, RewindPoint, RewindPointKind,
@@ -1664,11 +1664,12 @@ impl Session {
         self.active_work.load(std::sync::atomic::Ordering::Acquire) > 0
     }
 
-    /// 会话权限规则快照（/permissions 命令用；deny 组在前、组内按来源优先级）
-    pub async fn list_permissions(&self) -> Vec<PermissionRule> {
+    /// 会话权限快照（/permissions 命令用）：规则（deny 组在前、组内按来源
+    /// 优先级）+ 免打扰开关
+    pub async fn list_permissions(&self) -> wem_protocol::permission::PermissionSnapshot {
         let runtime = self.runtime();
         let permission = runtime.lock().await.permission.clone();
-        permission.lock().await.list_rules()
+        permission.lock().await.snapshot()
     }
 
     pub async fn set_model(&self, model: String) -> Result<(), String> {

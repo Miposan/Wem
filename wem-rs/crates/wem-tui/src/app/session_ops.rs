@@ -551,16 +551,8 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
         }
     }
     // 收尾：仍为 Running 的 ToolCard = 历史里没有对应 tool_result（loop 中断/
-    // 崩溃残留，如被 kill 的 shell 命令）。标记为中断，不显示假 spinner——
-    // 否则恢复会话后看到「永不结束」的旋转图标和计时
-    for entry in entries.iter_mut() {
-        if let ChatEntry::ToolCard { status, result, .. } = entry
-            && *status == ToolCallStatus::Running
-        {
-            *status = ToolCallStatus::Error;
-            *result = Some("（未完成，进程中断）".to_string());
-        }
-    }
+    // 崩溃残留，如被 kill 的 shell 命令）。与实时落定共用一份实现
+    crate::app::chat::settle_stuck_entries(&mut entries, "（未完成，进程中断）");
     entries
 }
 
@@ -574,16 +566,23 @@ impl App {
 
     pub(crate) fn apply_permissions_result(
         &mut self,
-        result: Result<Vec<wem_protocol::permission::PermissionRule>, String>,
+        result: Result<wem_protocol::permission::PermissionSnapshot, String>,
     ) {
         match result {
-            Ok(rules) => {
-                let mut lines =
-                    vec!["权限规则（deny 组在前，组内 Session > Project > Global）".to_string()];
+            Ok(snapshot) => {
+                // 首行先说「会不会被打扰」——用户最常问的就是这个；
+                // 规则明细跟在后面
+                let mut lines = vec![if snapshot.bypass {
+                    "权限：免打扰已开（跳过一切询问；deny 规则仍生效）".to_string()
+                } else {
+                    "权限：免打扰关（ask 规则 / 危险路径 / 危险命令会询问）".to_string()
+                }];
+                lines.push("规则（deny 组在前，组内 Session > Project > Global）".to_string());
+                let rules = &snapshot.rules;
                 if rules.is_empty() {
-                    lines.push("  （无 deny/ask 规则 — bypass 默认放行 + 危险路径硬拦截）".into());
+                    lines.push("  （无规则）".into());
                 }
-                for rule in &rules {
+                for rule in rules {
                     let behavior = match rule.behavior {
                         wem_protocol::permission::Behavior::Deny => "deny",
                         wem_protocol::permission::Behavior::Ask => "ask",

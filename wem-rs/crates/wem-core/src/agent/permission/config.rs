@@ -74,7 +74,9 @@ impl PermissionConfig {
         }
     }
 
-    /// 将字符串规则列表解析成 (RuleValue, Behavior) 对（仅 deny/ask，bypass 模型下无 allow）
+    /// 将字符串规则列表解析成 (RuleValue, Behavior) 对。只读 deny / ask：
+    /// 引擎是「缺省放行」模型，没有「常驻 allow」的位置（会话级 allow 由
+    /// 审批浮层的「以后都允许」产生，只活在内存里）
     pub fn to_rules(&self, source: RuleSource) -> Vec<LoadedRule> {
         let mut out = Vec::new();
         for s in &self.deny {

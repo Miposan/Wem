@@ -273,7 +273,7 @@ impl DaemonApi for MemoryDaemon {
     async fn list_permissions(
         &self,
         session_id: &str,
-    ) -> Result<Vec<wem_protocol::permission::PermissionRule>, String> {
+    ) -> Result<wem_protocol::permission::PermissionSnapshot, String> {
         self.runtime.list_permissions(session_id).await
     }
 

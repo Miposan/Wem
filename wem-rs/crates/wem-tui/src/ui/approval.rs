@@ -76,6 +76,13 @@ fn risk_of(
                 None => format!("命中规则 {}", rule.value.tool_name),
             },
         ),
+        // 免打扰开关：正常情况下不会走到审批浮层，这里给一行说明兜底
+        DecisionReason::Bypass => (
+            theme::accent(),
+            "免打扰",
+            theme::accent(),
+            "免打扰开关放行".to_string(),
+        ),
         // 无规则命中的兜底询问：这不是「常规」，只是引擎没意见
         DecisionReason::Default => (
             theme::accent(),

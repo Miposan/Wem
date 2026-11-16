@@ -41,11 +41,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let budget = (area.width as usize).saturating_sub(6).max(8);
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(2);
 
-    // 首行：何时发送（TUI 提交一律 steer——下一步并入当前轮；模型收尾时
-    // 队列非空也会接着跑）+ 条数 + 取回键。排队区是新入口，用户得知道能撤回
-    //（key hints 的单一来源之外，这里给「怎么取回」一句话）
+    // 首行：排队现状 + 条数 + 取回键。不承诺投递档位——InputQueued 事件
+    // 只带 id/text，队列里可能混着子 agent 交回、系统通知与其它客户端的
+    // follow_up，统一说「并入本轮」会标错（档位语义见输入框提示与文档）
     lines.push(Line::from(vec![
-        Span::styled(" ⌛ 下一步生效（并入当前轮） ", Style::default().fg(theme::warning())),
+        Span::styled(" ⌛ 排队中 ", Style::default().fg(theme::warning())),
         Span::styled(
             format!("{} 条", queued.len()),
             Style::default().fg(theme::text()),
@@ -120,7 +120,7 @@ mod tests {
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
-        assert!(text.contains("下一步生效"), "{text}");
+        assert!(text.contains("排队中"), "{text}");
         assert!(text.contains("3条"), "条数: {text}");
         assert!(text.contains("⌥↑取回"), "取回键: {text}");
         assert!(text.contains("消息2"), "最近一条: {text}");

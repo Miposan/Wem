@@ -577,7 +577,7 @@ impl AgentRuntime {
     /// 取走全部待投递条目（本轮终止判定用；非空则不结算、续跑）。
     /// 两个档位一起取：模型已给出最终回答时，「并入当前轮」的条目若没赶上
     /// 最后一个 step 边界，同样代表用户要接着说——不兜底就会滞留到下次发送
-    pub fn claim_pending(&mut self) -> Vec<PendingMessage> {
+    pub fn drain_pending(&mut self) -> Vec<PendingMessage> {
         self.pending.drain(..).collect()
     }
 

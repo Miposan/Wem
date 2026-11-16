@@ -184,11 +184,11 @@ pub trait DaemonApi: Send + Sync {
         Err("list_provider_models 不支持".to_string())
     }
 
-    /// 会话权限规则快照（/permissions 展示）
+    /// 会话权限快照（/permissions 展示）：规则 + bypass 开关，一次取全
     async fn list_permissions(
         &self,
         session_id: &str,
-    ) -> Result<Vec<wem_protocol::permission::PermissionRule>, String>;
+    ) -> Result<wem_protocol::permission::PermissionSnapshot, String>;
 
     /// 清空会话对话（/clear）：服务端落清空边界 + 清上下文，客户端清本地条目。
     /// 只清本地会让「界面空了、恢复后又全回来」，服务端不清则这一轮请求仍带着

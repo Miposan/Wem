@@ -80,6 +80,25 @@ impl TokenUsage {
             || self.cached_input_tokens > 0
             || self.cache_creation_input_tokens > 0
     }
+
+    /// 从 Anthropic 口径的原始分量构造：Anthropic 的 input_tokens 不含
+    /// 命中与写入缓存的部分，这里归一成「完整 prompt 数」——这是 TokenUsage
+    /// 的唯一口径，解析器一律经这里构造，别在外面各自相加
+    pub fn from_anthropic_parts(
+        raw_input_tokens: u32,
+        cached_input_tokens: u32,
+        cache_creation_input_tokens: u32,
+        output_tokens: u32,
+    ) -> Self {
+        Self {
+            input_tokens: raw_input_tokens
+                .saturating_add(cached_input_tokens)
+                .saturating_add(cache_creation_input_tokens),
+            output_tokens,
+            cached_input_tokens,
+            cache_creation_input_tokens,
+        }
+    }
 }
 
 // ─── Provider 构造参数 ──────────────────────────────────────

@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason, RuleUpdate};
-use wem_protocol::permission::{Behavior, PermissionRule, RuleSource, RuleValue};
+use wem_protocol::permission::{Behavior, PermissionRule, PermissionSnapshot, RuleSource, RuleValue};
 
 use super::config::{
     LoadedRule, PermissionConfig, PermissionConfigError, global_config_path, project_config_path,
@@ -203,8 +203,9 @@ impl RuleSet {
 
 // ─── PermissionEngine ──────────────────────────────────────────
 
-/// 权限引擎 — 持有模式与规则集（bypass 模型：deny/ask 黑名单 + 危险路径拦截 +
-/// allow 组豁免合并风险结论中的 Confirm 档）
+/// 权限引擎 — 持有规则集与免打扰开关。模型是「缺省放行」：没命中任何
+/// 收紧项就放行；收紧项 = deny 规则 / ask 规则 / 危险路径 / 危险命令，
+/// 免打扰开关跳过其中所有 Ask（deny 与工具级 Forbid 不受影响）
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PermissionEngine {
     rules: RuleSet,
@@ -248,8 +249,16 @@ impl PermissionEngine {
         loaded.extend(project.to_rules(RuleSource::Project));
 
         // 任一层写了 bypass 即免打扰（两层是「个人默认 + 项目覆盖」，bypass
-        // 只有开/关，项目想开就开——不存在「被全局关掉」的场景）
+        // 只有开/关，项目想开就开——不存在「被全局关掉」的场景）。
+        // 注意这是宽松方向的合并：项目文件由仓库内容控制，克隆来的第三方
+        // 仓库也能替用户打开免打扰——所以开了要留一条警告痕迹
         let bypass = global.bypass || project.bypass;
+        if bypass {
+            tracing::warn!(
+                working_dir = %working_dir.display(),
+                "权限免打扰（bypass）已开启：ask 规则 / 危险路径 / 危险命令不再询问；deny 规则仍生效"
+            );
+        }
         Self::from_parts(
             RuleSet::from_loaded(loaded),
             working_dir,
@@ -258,9 +267,9 @@ impl PermissionEngine {
         )
     }
 
-    /// 用显式配置构造（测试 / 注入用）
-    pub fn with_config(rules: RuleSet) -> Self {
-        Self::from_parts(rules, Path::new("."), Vec::new(), false)
+    /// 用显式规则集构造（测试 / 注入用）。bypass 与配置文件同义
+    pub fn with_rules(rules: RuleSet, bypass: bool) -> Self {
+        Self::from_parts(rules, Path::new("."), Vec::new(), bypass)
     }
 
     fn from_parts(
@@ -277,9 +286,12 @@ impl PermissionEngine {
         }
     }
 
-    /// 规则快照（/permissions 展示用；deny 组在前）
-    pub fn list_rules(&self) -> Vec<PermissionRule> {
-        self.rules.list()
+    /// 权限快照（/permissions 展示用）：规则（deny 组在前）+ 免打扰开关
+    pub fn snapshot(&self) -> PermissionSnapshot {
+        PermissionSnapshot {
+            bypass: self.bypass,
+            rules: self.rules.list(),
+        }
     }
 
     /// 权限配置读取/解析错误。调用方应展示给用户；非空时 check 会拒绝。
@@ -330,16 +342,17 @@ impl PermissionEngine {
 
         // 2.5 免打扰（bypass）：跳过 ask 规则 / 危险路径 / 危险命令，
         // 直接放行。deny 与 Forbid 在上面已经生效——bypass 解决「被打扰」，
-        // 不是「无约束」
+        // 不是「无约束」；放行原因单列 Bypass，日志里能与「没命中规则」区分
         if self.bypass {
             return Decision::Allow {
-                reason: DecisionReason::Default,
+                reason: DecisionReason::Bypass,
             };
         }
 
-        // 3. session allow 豁免：allow 压在 ask 与危险路径
-        // 之前——只认 Session 层（Global/Project 的 allow 加载时已丢弃：bypass
-        // 下无意义）。用户对某命令/某路径「以后都允许」一次，本会话不再打扰
+        // 3. session allow 豁免：allow 压在 ask 与危险路径之前——只认
+        // Session 层（Global/Project 的 allow 加载时已丢弃：缺省放行模型下
+        // 没有「常驻 allow」的意义）。用户对某命令/某路径「以后都允许」一次，
+        // 本会话不再打扰
         if let Some(rule) = self.rules.find_full_session_allow(&matcher) {
             return Decision::Allow {
                 reason: DecisionReason::Rule { rule: rule.clone() },
@@ -359,8 +372,9 @@ impl PermissionEngine {
             };
         }
 
-        // 5. 危险路径：任何一条路径命中即 Ask（bypass-immune 核心）。
-        // 建议只豁免命中的那条路径本身（精确到路径，不放宽整个工具）
+        // 5. 危险路径：任何一条路径命中即 Ask。免打扰开着时走不到这里
+        //（2.5 已放行）——它挡的是「没开免打扰的日常会话」。建议只豁免
+        // 命中的那条路径本身（精确到路径，不放宽整个工具）
         for path in call.paths {
             if let Some(reason) = check_path_safety(path) {
                 return Decision::Ask {
@@ -486,9 +500,9 @@ mod tests {
             RuleValue::with_content("shell_exec", "git push:*"),
             Behavior::Allow,
         );
-        let engine = PermissionEngine::with_config(set);
+        let engine = PermissionEngine::with_rules(set, false);
 
-        let rules = engine.list_rules();
+        let rules = engine.snapshot().rules;
         assert_eq!(rules.len(), 4);
         assert_eq!(rules[0].value.tool_name, "shell_exec"); // Session deny 最前
         assert_eq!(rules[0].source, RuleSource::Session);
@@ -529,7 +543,7 @@ mod tests {
             RuleValue::with_content("shell_exec", "rm -rf:*"),
             Behavior::Deny,
         );
-        let mut eng = PermissionEngine::with_config(rules);
+        let mut eng = PermissionEngine::with_rules(rules, false);
         // rm -rf 被 deny（且优先于 Confirm 询问）
         assert!(matches!(
             eng.check(&call_bash("rm -rf /tmp/x", confirm("rm -rf:*"))),
@@ -547,7 +561,7 @@ mod tests {
         let mut rules = RuleSet::default();
         // 即使落了 tool-wide allow 规则，Forbid 仍拒绝（硬阻断）
         rules.add_session(RuleValue::tool("shell_exec"), Behavior::Allow);
-        let mut eng = PermissionEngine::with_config(rules);
+        let mut eng = PermissionEngine::with_rules(rules, false);
         let v = Some(ToolVerdict::Forbid {
             reason: "禁止".into(),
         });
@@ -620,7 +634,7 @@ mod tests {
             RuleValue::with_content("file_read", p2.to_string_lossy()),
             Behavior::Deny,
         );
-        let mut engine = PermissionEngine::with_config(rules);
+        let mut engine = PermissionEngine::with_rules(rules, false);
         assert!(matches!(
             engine.check(&call_read(&paths)),
             Decision::Deny { .. }
@@ -635,7 +649,7 @@ mod tests {
             RuleValue::with_content("file_read", p2.to_string_lossy()),
             Behavior::Ask,
         );
-        let mut engine = PermissionEngine::with_config(rules);
+        let mut engine = PermissionEngine::with_rules(rules, false);
         assert!(matches!(
             engine.check(&call_read(&paths)),
             Decision::Ask { .. }
@@ -648,7 +662,7 @@ mod tests {
                 Behavior::Allow,
             );
         }
-        let mut engine = PermissionEngine::with_config(rules);
+        let mut engine = PermissionEngine::with_rules(rules, false);
         assert!(matches!(
             engine.check(&call_read(&paths)),
             Decision::Allow { .. }
@@ -657,7 +671,7 @@ mod tests {
 
     #[test]
     fn command_danger_is_assessed_by_permission_engine() {
-        let mut eng = PermissionEngine::with_config(RuleSet::default());
+        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
         let decision = eng.check(&call_bash("git push --force origin main", None));
         let Decision::Ask { suggestions, .. } = decision else {
             panic!("危险命令应由引擎识别并询问: {decision:?}");
@@ -667,7 +681,7 @@ mod tests {
 
     #[test]
     fn provider_forbid_wins_over_command_confirm() {
-        let mut eng = PermissionEngine::with_config(RuleSet::default());
+        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
         let provider_verdict = Some(ToolVerdict::Forbid {
             reason: "来源声明该操作禁止".into(),
         });
@@ -677,7 +691,7 @@ mod tests {
 
     #[test]
     fn provider_confirm_asks_for_tool_without_command_fact() {
-        let mut eng = PermissionEngine::with_config(RuleSet::default());
+        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
         let facts = ToolFacts {
             name: "mcp__github__delete_issue",
             paths: &[],
@@ -689,7 +703,7 @@ mod tests {
 
     #[test]
     fn confirm_asks_then_allow_rule_exempts() {
-        let mut eng = PermissionEngine::with_config(RuleSet::default());
+        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
         // 1. 无规则时 Confirm → Ask，且带落规则的 suggestion
         let d = eng.check(&call_bash("rm -rf build", confirm("rm -rf:*")));
         let Decision::Ask { suggestions, .. } = d else {
@@ -734,7 +748,7 @@ mod tests {
             behavior: Behavior::Ask,
             value: RuleValue::with_content("shell_exec", "git push:*"),
         }]);
-        let mut eng = PermissionEngine::with_config(rules.clone());
+        let mut eng = PermissionEngine::with_rules(rules.clone(), false);
         let d = eng.check(&call_bash("git push origin main", None));
         let Decision::Ask { suggestions, .. } = d else {
             panic!("ask 规则应询问: {d:?}");
@@ -746,7 +760,7 @@ mod tests {
             RuleValue::with_content("shell_exec", "git push:*"),
             Behavior::Allow,
         );
-        let mut eng = PermissionEngine::with_config(rules);
+        let mut eng = PermissionEngine::with_rules(rules, false);
         assert!(matches!(
             eng.check(&call_bash("git push origin main", None)),
             Decision::Allow { .. }
@@ -754,7 +768,7 @@ mod tests {
 
         // 危险路径：建议针对命中路径；allow 后同路径豁免、别处仍问
         let wem_json = PathBuf::from("wem.json");
-        let mut eng2 = PermissionEngine::with_config(RuleSet::default());
+        let mut eng2 = PermissionEngine::with_rules(RuleSet::default(), false);
         let d = eng2.check(&call_read(std::slice::from_ref(&wem_json)));
         let Decision::Ask { suggestions, .. } = d else {
             panic!("危险路径应询问: {d:?}");
@@ -774,8 +788,8 @@ mod tests {
     }
 
     #[test]
-    fn dangerous_path_bypass_immune() {
-        let mut eng = PermissionEngine::with_config(RuleSet::default());
+    fn dangerous_path_asks() {
+        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
         // wem.json 即使 bypass 也 Ask
         assert!(matches!(
             eng.check(&call_read(&[PathBuf::from("wem.json")])),
@@ -797,8 +811,8 @@ mod tests {
     }
 
     #[test]
-    fn bypass_allows_unmatched() {
-        let mut eng = PermissionEngine::with_config(RuleSet::default());
+    fn unmatched_defaults_to_allow() {
+        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
         // Bypass：无规则匹配 → 直接 Allow（不弹确认）
         assert!(matches!(
             eng.check(&call_read(&[PathBuf::from("/tmp/proj/src/main.rs")])),
@@ -807,8 +821,8 @@ mod tests {
     }
 
     #[test]
-    fn ask_rules_still_intercept_in_bypass() {
-        let mut eng = PermissionEngine::with_config(RuleSet::default());
+    fn ask_rule_intercepts() {
+        let mut eng = PermissionEngine::with_rules(RuleSet::default(), false);
         assert!(matches!(
             eng.check(&call_bash("npm run dev", None)),
             Decision::Allow { .. }

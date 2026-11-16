@@ -196,6 +196,16 @@ pub fn tool_verb(name: &str, running: bool) -> &'static str {
     if running { verb.0 } else { verb.1 }
 }
 
+/// 卡片标题动词（按状态）：失败一律 Failed——「Ran」会把报错读成跑成功
+///（用户实拍：未知工具的报错显示成「Ran read …」）
+pub fn tool_verb_for(name: &str, status: super::chat::ToolCallStatus) -> &'static str {
+    match status {
+        super::chat::ToolCallStatus::Running => tool_verb(name, true),
+        super::chat::ToolCallStatus::Done => tool_verb(name, false),
+        super::chat::ToolCallStatus::Error => "Failed",
+    }
+}
+
 /// 关键参数（键 + 值）：按表的 key_args 顺序取第一个命中的字符串值。
 /// 卡片摘要与审批卡共用——两份各自列键的写法会漂移
 pub fn key_arg<'a>(name: &str, args: &'a serde_json::Value) -> Option<(&'static str, &'a str)> {

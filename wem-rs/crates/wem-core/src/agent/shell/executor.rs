@@ -5,10 +5,12 @@ use crate::agent::tools::{ToolContext, ToolResult};
 
 use super::ShellInvocation;
 
-/// 前台等待 5 秒后自动转后台，避免一条长构建阻塞整个 AgentLoop。
-const DEFAULT_TIMEOUT_SECS: u64 = 5;
-/// 前台等待上限；超过后转后台。
-const MAX_TIMEOUT_SECS: u64 = 300;
+/// 前台等待默认 5 秒后自动转后台，避免一条长构建阻塞整个 AgentLoop。
+const DEFAULT_FOREGROUND_WAIT_SECS: u64 = 5;
+/// 前台等待硬上限：模型显式传 timeout_secs 也只等这么久。工具执行期间
+/// AgentLoop 是阻塞的（队列消息只能等下一个 step 边界，用户也看不到进展），
+/// 长命令一律转后台——进度靠 task_output 增量读（输出边跑边落盘）
+const MAX_FOREGROUND_WAIT_SECS: u64 = 10;
 
 pub(crate) async fn execute_invocation(
     invocation: ShellInvocation,
@@ -49,8 +51,8 @@ pub(crate) async fn execute_invocation(
             );
             let wait = tokio::time::Duration::from_secs(
                 timeout_secs
-                    .unwrap_or(DEFAULT_TIMEOUT_SECS)
-                    .min(MAX_TIMEOUT_SECS),
+                    .unwrap_or(DEFAULT_FOREGROUND_WAIT_SECS)
+                    .min(MAX_FOREGROUND_WAIT_SECS),
             );
             tokio::select! {
                 completion = &mut task.completion => {

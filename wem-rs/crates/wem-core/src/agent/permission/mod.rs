@@ -7,7 +7,7 @@
 //! - engine — PermissionEngine（决策引擎）+ ToolFacts + RuleSet
 //! - verdict — Forbid / Confirm 风险结论
 //! - danger — 危险命令识别器
-//! - safety — 危险路径保护（bypass-immune）
+//! - safety — 危险路径保护（未开免打扰时的日常拦截；开关是显式的「我知道风险」）
 //! - rule — 规则解析与匹配
 //! - config — .wem/permissions.json 加载
 //!

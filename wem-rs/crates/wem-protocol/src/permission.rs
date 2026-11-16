@@ -63,7 +63,18 @@ pub struct PermissionRule {
     pub value: RuleValue,
 }
 
-/// 决策原因 — 供 UI 呈现"为什么问/为什么允许"，也用于 bypass-immune 判定
+/// 权限快照（/permissions 展示）：规则 + 免打扰开关一并返回。
+/// bypass 是引擎级状态而非规则，放进同一份快照是为了让界面用一次请求
+/// 就能回答「为什么没问我权限」——分两次取会让两个事实在显示上打架
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+pub struct PermissionSnapshot {
+    /// 免打扰：跳 Ask（ask 规则 / 危险路径 / 危险命令），deny 与 Forbid 仍生效
+    pub bypass: bool,
+    /// 规则快照（deny 组在前，组内 Session > Project > Global）
+    pub rules: Vec<PermissionRule>,
+}
+
+/// 决策原因 — 供 UI 呈现"为什么问/为什么允许"，也用于审计与排查
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DecisionReason {
@@ -73,6 +84,9 @@ pub enum DecisionReason {
     SafetyCheck {
         reason: String,
     },
+    /// 免打扰（bypass）开关放行——与「无规则命中」可区分，日志/界面
+    /// 才能回答「为什么没问我权限」
+    Bypass,
     /// 无规则命中时的链尾放行（缺省放行模型——规则表达一切，无模式开关）
     Default,
 }

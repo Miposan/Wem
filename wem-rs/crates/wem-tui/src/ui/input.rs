@@ -98,9 +98,10 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         if target.is_some() {
             Some(" 输入发给该子 agent（回车发送），⌃J 换行".to_string())
         } else if app.phase.is_busy() {
-            // 跑着的时候说清楚回车是入队，而不是打断当前这轮
+            // 跑着的时候说清楚回车是入队（steer：下一步并入当前轮），
+            // 而不是打断正在进行的那一步
             Some(if app.agent.queued_inputs.is_empty() {
-                " 回车提交，会排到当前这轮之后".to_string()
+                " 回车提交，下一步并入本轮（⌥↑ 取回）".to_string()
             } else {
                 " 回车提交，⌥↑ 取回排队消息".to_string()
             })

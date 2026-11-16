@@ -430,16 +430,15 @@ impl ChatState {
                 self.thinking_collapsed.insert(key);
             }
         }
-        self.settle_running_tools();
+        self.settle_stuck_tools("（本步结束，未收到工具结果）");
         self.reset_live_run_state();
         self.touch();
     }
 
-    /// Run 落定：把**仍处于 Running** 的工具卡收尾——ToolCallEnd 没到
-    ///（事件滞后被丢 / 本轮被中断）时卡片会永远转圈（用户实拍：本轮结束
-    /// 后仍显示 Running shell）。迟到的真结果仍会按 id 覆盖（finish_tool
-    /// 只按 id 找卡，不看状态）
-    fn settle_running_tools(&mut self) {
+    /// 未收到结果的工具卡收尾：转 Error（✗）而不是 Done（✓）——结果未知
+    /// 不能标成成功。落定（事件滞后被丢 / 本轮中断）与历史重建（进程中断）
+    /// 共用这一入口，reason 说明「为什么没有结果」
+    pub fn settle_stuck_tools(&mut self, reason: &str) {
         let stale: Vec<usize> = self
             .entries
             .iter()
@@ -458,18 +457,8 @@ impl ChatState {
         if stale.is_empty() {
             return;
         }
+        settle_stuck_entries(&mut self.entries, reason);
         for idx in stale {
-            if let ChatEntry::ToolCard {
-                status,
-                result,
-                progress,
-                ..
-            } = &mut self.entries[idx]
-            {
-                *status = ToolCallStatus::Done;
-                *progress = None;
-                result.get_or_insert_with(|| "（本步结束，未收到工具结果）".to_string());
-            }
             self.mark_entry(idx);
         }
     }
@@ -961,6 +950,29 @@ fn apply_patch_args_summary_is_file_digest() {
     assert_eq!(summarize_args("apply_patch", &two), "2 files");
 }
 
+// ─── 未收到结果的工具卡收尾 ──────────────────────────────────
+
+/// 把仍处于 Running 的工具卡标成 Error 并写入原因——结果未知不能标成功
+///（用户实拍：报错显示成「Ran …」、未知结果显示成 ✓）。实时落定
+///（ChatState::settle_stuck_tools）与历史重建（构造 ChatState 之前只有
+/// entries）共用这一份实现，避免两处出现两种结论
+pub(crate) fn settle_stuck_entries(entries: &mut [ChatEntry], reason: &str) {
+    for entry in entries.iter_mut() {
+        if let ChatEntry::ToolCard {
+            status,
+            result,
+            progress,
+            ..
+        } = entry
+            && *status == ToolCallStatus::Running
+        {
+            *status = ToolCallStatus::Error;
+            *progress = None;
+            result.get_or_insert_with(|| reason.to_string());
+        }
+    }
+}
+
 // Tests
 
 #[cfg(test)]
@@ -1154,7 +1166,7 @@ mod tests {
             else {
                 panic!("entries 里应只有工具卡");
             };
-            assert_eq!(*status, ToolCallStatus::Done, "落定后不应还有 Running");
+            assert_eq!(*status, ToolCallStatus::Error, "结果未知不能标成成功");
             assert!(result.is_some(), "应收尾并标注未收到结果");
             assert!(progress.is_none(), "进度行应清空");
         }

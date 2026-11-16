@@ -383,7 +383,7 @@ pub(crate) enum CommandOutcome {
     RewindPointsLoaded(Result<Vec<RewindPoint>, String>),
     RewindApplied(Result<(), String>),
     StatsLoaded(Result<StatsSnapshot, String>),
-    PermissionsLoaded(Result<Vec<wem_protocol::permission::PermissionRule>, String>),
+    PermissionsLoaded(Result<wem_protocol::permission::PermissionSnapshot, String>),
     CompactionFinished(Result<(), String>),
     DiffFinished(Option<String>),
     AgentConfigLoaded(Result<serde_json::Value, String>),

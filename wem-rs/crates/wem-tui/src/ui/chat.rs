@@ -23,7 +23,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{layout, markdown, streaming, theme};
 use crate::app::chat::{BlockKey, StreamingRender, VisualBlock, group_is_edit, tool_groups};
-use crate::app::tool_display::{is_edit_tool, is_known, is_shell_tool, tool_verb};
+use crate::app::tool_display::{is_edit_tool, is_known, is_shell_tool};
 use crate::app::{App, ChatEntry, ChatState, ChatView, ThinkingKey, ToolCallStatus};
 
 pub fn render_in_area(f: &mut Frame, app: &mut App, chat_area: Rect) {
@@ -939,7 +939,7 @@ fn explore_items(
         else {
             continue;
         };
-        let verb = tool_verb(name, matches!(status, ToolCallStatus::Running));
+        let verb = crate::app::tool_display::tool_verb_for(name, status.clone());
         // 表外工具动词是通用值（Read / Ran 之外只剩「Running」），补上工具名
         let label = if is_known(name) {
             verb.to_string()
@@ -1181,7 +1181,7 @@ impl LineSink<'_> {
         // 命令始终另有 `$ 命令` 行。其余卡跟关键参数（`● ▸ Read (a.md)`）。
         // 工具名不再冗余出现（动词本身区分了工具）
         let is_shell = is_shell_tool(name);
-        let verb = tool_verb(name, matches!(status, ToolCallStatus::Running));
+        let verb = crate::app::tool_display::tool_verb_for(name, status.clone());
         let mut title_spans = vec![
             Span::styled(
                 format!("{dot} "),

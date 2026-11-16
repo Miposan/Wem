@@ -512,7 +512,7 @@ impl AgentLoop {
             let input = self.prepare_step(&turn_model).await?;
             // 请求发出前先广播一次估算用量：头栏 ctx% 在发消息后立刻反映本步
             // 组装后的占用，而不是等整步完成（长回复期间头栏静止 = 「不及时」）
-            self.broadcast_estimate_usage().await;
+            self.broadcast_usage(TokenUsage::default()).await;
 
             // max_steps = 0 表示不限（UI 只显示当前 step）
             let _ = self
@@ -531,7 +531,7 @@ impl AgentLoop {
                     tracing::warn!(%msg, "上下文超长：填账 + 就地压缩后重发一次");
                     let retry = if self.recover_context_overflow(&input).await {
                         let retry_input = self.prepare_step(&turn_model).await?;
-                        self.broadcast_estimate_usage().await;
+                        self.broadcast_usage(TokenUsage::default()).await;
                         self.generate_model_output(&retry_input).await
                     } else {
                         Err(AgentError::ContextTooLong(msg))
@@ -625,22 +625,16 @@ impl AgentLoop {
             // provider 不返回 usage（或流被中断）也照样广播：Usage 事件里的
             // context_used / context_max 取自估算值，不依赖 provider——
             // 否则新会话第一步在 TUI 上永远看不到上下文占用。
-            let (in_tok, out_tok, cached_tok, cache_created_tok) =
-                if let Some(u) = output.usage.as_ref().filter(|usage| usage.has_any()) {
-                    self.context_manager.lock().await.calibrate(*u);
-                    self.stats
-                        .record_tokens(u.input_tokens as u64, u.output_tokens as u64);
-                    (
-                        u.input_tokens,
-                        u.output_tokens,
-                        u.cached_input_tokens,
-                        u.cache_creation_input_tokens,
-                    )
-                } else {
-                    (0, 0, 0, 0)
-                };
+            let usage = if let Some(u) = output.usage.as_ref().filter(|usage| usage.has_any()) {
+                self.context_manager.lock().await.calibrate(*u);
+                self.stats
+                    .record_tokens(u.input_tokens as u64, u.output_tokens as u64);
+                *u
+            } else {
+                TokenUsage::default()
+            };
             // token 预算（3.4）：input+output 累计超限 → 暂停本轮并给出可操作提示
-            budget_used += (in_tok + out_tok) as u64;
+            budget_used += (usage.input_tokens + usage.output_tokens) as u64;
             if let Some(cap) = budget_tokens
                 && budget_used > cap
             {
@@ -649,33 +643,13 @@ impl AgentLoop {
                     "已到单次 Run token 预算上限（{cap}）：本轮暂停。调大 wem.json 的 budget_tokens 或开新会话"
                 ))).await);
             }
-            let snap = self.context_manager.lock().await.snapshot();
-            let _ = self.event_tx.send(AgentEvent::Usage {
-                input_tokens: in_tok,
-                output_tokens: out_tok,
-                cached_input_tokens: cached_tok,
-                cache_creation_input_tokens: cache_created_tok,
-                context_used: snap.used,
-                context_max: snap.max,
-                compact: snap.compact,
-                by_kind: snap.by_kind,
-            });
+            self.broadcast_usage(usage).await;
             // 触发点 1（真实 usage）：校准刚完成，用量是最准的——达 soft 线
             // 即起后台压缩，下一个 step 边界应用（无感替换）
             self.maybe_schedule_compact(&input.provider, &turn_model.agent_config)
                 .await;
 
             if output.tool_calls.is_empty() {
-                // 终止判定（第二个投递点）：队列非空则不结算——两个档位一起
-                // 取走作为新输入继续跑（按序），RunSettled 等队列空才发。
-                // 「并入当前轮」的条目没赶上最后一个 step 边界也在这里兜底
-                let follows = { self.runtime.lock().await.claim_pending() };
-                if !follows.is_empty() {
-                    self.persist_queued_inputs(follows).await?;
-                    turn_model = self.resolve_turn_model().await;
-                    fallback_tried = false;
-                    continue;
-                }
                 if self.agent_id.is_some() && !self.runtime.lock().await.sent_to_main_this_run() {
                     let msg = Message::from_parts(
                         MessageSender::new(MessageSender::SYSTEM),
@@ -717,6 +691,25 @@ impl AgentLoop {
                             });
                         }
                     }
+                }
+                // 终止判定（第二个投递点）：队列非空则不落定——两个档位一起
+                // 取走作为新输入继续跑（按序）。「判空」与「落定」必须在同一
+                // 把锁内：先判空、后落定的两步式留了一个窗口——判空之后进来
+                // 的 steer 会入队，但本轮已经结束，没有人再取（滞留到下次发送）
+                let leftover = {
+                    let mut rt = self.runtime.lock().await;
+                    let leftover = rt.drain_pending();
+                    if leftover.is_empty() {
+                        rt.finish_request();
+                        rt.set_state(AgentRunState::Settled);
+                    }
+                    leftover
+                };
+                if !leftover.is_empty() {
+                    self.persist_queued_inputs(leftover).await?;
+                    turn_model = self.resolve_turn_model().await;
+                    fallback_tried = false;
+                    continue;
                 }
                 self.advance_phase(&mut phase, Phase::Completed)?;
                 self.finish_completed(RunOutcome::Completed).await;
@@ -887,16 +880,17 @@ impl AgentLoop {
         })
     }
 
-    /// 请求发出前广播一次估算用量：头栏 ctx% 在发消息后立刻反映本步组装后
-    /// 的占用，而不是等整步完成才刷新（长回复期间头栏静止 = 「不及时」）
-    async fn broadcast_estimate_usage(&self) {
+    /// 广播一次用量：真实 provider 计数（缺省全 0）与上下文估算分栏——
+    /// 前者进累计账，后者永远取 ContextManager 的估算值（口径只有一处）。
+    /// 两个调用点：请求发出前的估算广播（in/out 全 0）与本步完成后的
+    /// 真实回报
+    async fn broadcast_usage(&self, usage: TokenUsage) {
         let snap = self.context_manager.lock().await.snapshot();
         let _ = self.event_tx.send(AgentEvent::Usage {
-            // in/out 记 0：真实 token 数要等 provider 回报，累计不受污染
-            input_tokens: 0,
-            output_tokens: 0,
-            cached_input_tokens: 0,
-            cache_creation_input_tokens: 0,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cached_input_tokens: usage.cached_input_tokens,
+            cache_creation_input_tokens: usage.cache_creation_input_tokens,
             context_used: snap.used,
             context_max: snap.max,
             compact: snap.compact,
@@ -1228,6 +1222,10 @@ impl AgentLoop {
         Ok(())
     }
 
+    /// 落定：写 RunEnded + 广播 RunSettled。
+    /// 终止判定路径已把「队列判空 + 置 Settled」放在同一把锁内完成
+    ///（见 loop 末尾），这里的置位是幂等的第二道；取消/失败路径没有队列
+    /// 判定，靠这里的置位收尾
     async fn finish_completed(&self, outcome: RunOutcome) {
         if let Err(error) = self.persist(HistoryWrite::RunEnded {
             run: RunEnded {
@@ -1238,8 +1236,11 @@ impl AgentLoop {
         }) {
             tracing::warn!(%error, "RunEnded 写入失败");
         }
-        self.runtime.lock().await.finish_request();
-        self.runtime.lock().await.set_state(AgentRunState::Settled);
+        {
+            let mut rt = self.runtime.lock().await;
+            rt.finish_request();
+            rt.set_state(AgentRunState::Settled);
+        }
         let _ = self.event_tx.send(AgentEvent::RunSettled);
     }
 

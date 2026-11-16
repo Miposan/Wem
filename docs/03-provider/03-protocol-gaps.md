@@ -17,7 +17,7 @@
 
 **验收。** 三种字段名的 delta 各解析出 ThinkingDelta；一条 delta 带两个字段时只取第一个；`thinking_field` 配置覆盖回传 key；不配时行为与现在完全一致。
 
-## 二、用量缓存分账（三协议）
+## 二、用量缓存归一（三协议）
 
 **现状（已实现）。** TokenUsage 三字段齐全并已归一：`input_tokens` = **完整 prompt token 数（含缓存命中与写入）**，`cached_input_tokens` = 其中命中缓存的子集，`cache_creation_input_tokens` = 写入缓存的部分。三家解析都在这里对齐，消费方不按 provider 区分。
 
@@ -37,7 +37,7 @@
 
   `cache_creation` 只有 Anthropic 有；它的 `ephemeral_5m` / `ephemeral_1h` 两档细分本期不单独暴露，加总即可。
 
-- 流向：loop_runner 发的 Usage 事件（wem-protocol 的 event.rs）带 `cached_input_tokens` / `cache_creation_input_tokens`（`serde(default)`），旧事件流反序列化不受影响。TUI 消费：状态栏 `cache N%` 芯片（累计命中 / 累计输入，无请求不显示）+ `/status` 的命中明细。
+- 流向：loop_runner 发的 Usage 事件（wem-protocol 的 event.rs）带 `cached_input_tokens` / `cache_creation_input_tokens`（`serde(default)`），旧事件流反序列化不受影响。消费方见文末落点表。
 - **calibrate 锚点**：归一口径下 input_tokens 天然是「模型看到的全量输入」，calibrate 无需再求和——四路分账版本要求的「锚点 = 三者相加」随归一一起消解。
 
 **验收（已过）。** 三家 usage 样例的解析测试（Anthropic 相加归一、OpenAI 子集、deepseek 命中字段）；`cache_hit_percent` 的累计/钳位/reset 测试；状态栏芯片的渲染测试。

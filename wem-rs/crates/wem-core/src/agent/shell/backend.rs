@@ -115,8 +115,9 @@ impl ShellBackend {
         format!(
             "Run a shell command, or continue one that is already running.\n\
              **Three uses** (all through this one tool):\n\
-             - `command` — wait up to `timeout_secs`; if it is still running, it moves to\n\
-               the background and returns a task id.\n\
+             - `command` — wait up to `timeout_secs` (default 5s, **capped at 10s**——\n\
+               the loop is blocked while waiting); still running after that → moves to the\n\
+               background and returns a task id, poll it with `task_output`.\n\
              - `command` + `run_in_background: true` — start it and return a handle immediately;\n\
                read output later with `task_output`, and a completion notice arrives when it ends.\n\
              - `process_id` (+ optional `stdin`) — read the process's new output; with `stdin`\n\

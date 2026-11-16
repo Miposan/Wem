@@ -208,11 +208,18 @@ impl AgentLoop {
         for s in &scheduled {
             match s {
                 Scheduled::Blocked(tc) => {
+                    let available: Vec<&str> = tool_set.defs().iter().map(|d| d.name.as_str()).collect();
+                    // 名字写错是模型侧的常见失误（read / file_read 这类近似名）。
+                    // 给一条最近邻建议，让模型下一步就能自纠，而不是继续猜
+                    let hint = match suggest_tool(&tc.name, &available) {
+                        Some(best) => format!(" Did you mean '{best}'?"),
+                        None => format!(" Available tools: {}", available.join(", ")),
+                    };
                     results.push(ToolCallOutcome {
                         id: tc.id.clone(),
                         result: ToolResult::denied(format!(
-                            "Tool '{}' is not available to this agent in the current step",
-                            tc.name
+                            "Tool '{}' is not available to this agent in the current step.{hint}",
+                            tc.name,
                         )),
                         summary: format!("工具 {} 不在当前 Agent 可用集合", tc.name),
                     });
@@ -687,3 +694,79 @@ impl crate::agent::tools::AskSink for LoopAskSink {
 }
 
 use crate::agent::tools::ToolContext;
+
+// ─── 未知工具名纠错 ────────────────────────────────────────────
+
+/// 未知工具名的最近邻建议：编辑距离不超过 3 且最短者。
+/// 模型常把工具名写成短名（read 之于 file_read）——一条带建议的错误
+/// 能让它下一步就自纠，否则会在后续轮次里继续猜
+fn suggest_tool(name: &str, available: &[&str]) -> Option<String> {
+    const MAX_DISTANCE: usize = 3;
+    let mut best: Option<(&str, usize)> = None;
+    for &candidate in available {
+        let distance = name_distance(name, candidate);
+        if distance <= MAX_DISTANCE && best.is_none_or(|(_, best_distance)| distance < best_distance)
+        {
+            best = Some((candidate, distance));
+        }
+    }
+    best.map(|(candidate, _)| candidate.to_string())
+}
+
+/// 名字距离：后缀命中按 1 计——模型常省略前缀（read 之于 file_read 的
+/// 编辑距离是 5，纯编辑距离会把它排到 grep 后面）
+fn name_distance(name: &str, candidate: &str) -> usize {
+    if candidate == name {
+        return 0;
+    }
+    if candidate.ends_with(name) || name.ends_with(candidate) {
+        return 1;
+    }
+    edit_distance(name, candidate)
+}
+
+/// 编辑距离（按字符，不是字节：中文工具名也不会算错）
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let substitution = prev[j] + usize::from(ca != cb);
+            cur[j + 1] = substitution.min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 短名 → 最近的完整名；差太远的名字不瞎猜
+    #[test]
+    fn suggest_tool_picks_nearest_name() {
+        let available = ["file_read", "file_write", "shell_exec", "grep"];
+        assert_eq!(
+            suggest_tool("read", &available).as_deref(),
+            Some("file_read")
+        );
+        assert_eq!(
+            suggest_tool("write", &available).as_deref(),
+            Some("file_write")
+        );
+        assert_eq!(suggest_tool("zzzzzz", &available), None);
+    }
+
+    #[test]
+    fn edit_distance_counts_chars() {
+        assert_eq!(edit_distance("read", "read"), 0);
+        assert_eq!(edit_distance("read", "red"), 1);
+        assert_eq!(edit_distance("", "abc"), 3);
+        // 中文按字符算（不是字节）
+        assert_eq!(edit_distance("读文件", "读文件"), 0);
+    }
+}

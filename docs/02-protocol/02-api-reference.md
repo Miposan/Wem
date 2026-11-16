@@ -320,7 +320,6 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
   "delivery": "follow_up",        // string，可选，协议缺省 follow_up：忙的时候怎么投递
                                   //   steer     = 模型下一个 step 就能看到（适合中途纠正）
                                   //   follow_up = 当前循环收尾后再处理（适合「顺带再做一件事」）
-                                  //   TUI 交互客户端一律显式发 steer（用户消息不该等到整轮跑完）
   "attachments": ["shot.png"]     // string[]，可选：图片文件路径（多模态输入）
 }
 ```

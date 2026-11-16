@@ -13,7 +13,6 @@ pub(crate) fn command_target(args: &serde_json::Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::permission::{PermissionEngine, ToolFacts};
 
     #[test]
     fn permission_target_covers_start_and_nonempty_stdin() {
@@ -40,18 +39,11 @@ mod tests {
             "stdin": "git push --force origin main\n"
         });
         let command = command_target(&args).expect("stdin 应作为命令事实");
-        let facts = ToolFacts {
-            name: "shell_exec",
-            paths: &[],
-            command: Some(&command),
-            provider_verdict: None,
-        };
-
-        // 用显式空规则构造，不读家目录/项目配置——测试不能依赖环境里
-        // 碰巧存在的 permissions.json（例如全局开了 bypass 的用户）
-        assert!(matches!(
-            PermissionEngine::with_config(crate::agent::permission::RuleSet::default()).check(&facts),
-            wem_protocol::permission::Decision::Ask { .. }
-        ));
+        // 只验「stdin 也算命令事实」：危险命令识别应命中。裁决链路归
+        // permission 引擎自己的测试，这里不越层，也不读家目录配置
+        assert!(
+            crate::agent::permission::danger::confirm_for(&command).is_some(),
+            "stdin 里的命令应被危险命令识别器看到"
+        );
     }
 }

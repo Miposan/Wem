@@ -486,14 +486,14 @@ async fn handle_session(
                 .map_err(AppError::BadRequest)?;
             to_value(json!({ "ok": true }))
         }
-        // 权限规则快照（/permissions：deny 组在前，组内按来源优先级）
+        // 权限快照（/permissions：规则 deny 组在前、组内按来源优先级 + bypass 开关）
         wem_protocol::rpc::methods::SESSION_PERMISSIONS => {
             let p: SessionIdParams = decode(params)?;
-            let rules = hub
+            let snapshot = hub
                 .list_permissions(&p.session_id)
                 .await
                 .map_err(AppError::BadRequest)?;
-            to_value(json!({ "rules": rules }))
+            to_value(snapshot)
         }
         // 手动压缩（/compact：与自动压缩同一条管线）
         wem_protocol::rpc::methods::SESSION_COMPACT => {
