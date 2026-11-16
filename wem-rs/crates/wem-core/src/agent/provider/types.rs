@@ -57,10 +57,10 @@ pub enum GenerationEvent {
 /// Token 用量统计
 ///
 /// 字段口径（各 provider 在解析时归一到这里，消费方不按 provider 区分）：
-/// - input_tokens：本次请求的**完整 prompt token 数**——包含命中缓存与写入
+/// - input_tokens：本次请求的完整 prompt token 数——包含命中缓存与写入
 ///   缓存的部分（Anthropic 的 usage.input_tokens 不含这两项，解析时相加）
-/// - cached_input_tokens：其中**命中缓存**的部分（input_tokens 的子集）
-/// - cache_creation_input_tokens：其中**写入缓存**的部分（Anthropic 系）
+/// - cached_input_tokens：其中命中缓存的部分（input_tokens 的子集）
+/// - cache_creation_input_tokens：其中写入缓存的部分（Anthropic 系）
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct TokenUsage {
     pub input_tokens: u32,

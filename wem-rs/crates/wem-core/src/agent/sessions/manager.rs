@@ -1235,7 +1235,7 @@ mod tests {
     }
 
     /// 排队投递：忙时 start_chat 入队（不拒绝）；abort 清「并入当前轮」的、
-    /// 留「等本轮结束」的；取件按档位筛选、其余保序留存
+    /// 留「等本轮结束」的；终止判定把两档一次取尽且保序
     #[tokio::test]
     async fn busy_send_queues_and_abort_clears_next_step() {
         use crate::agent::runtime::DeliveryTiming;
@@ -1252,7 +1252,7 @@ mod tests {
         // 置忙（模拟进行中的轮次）
         runtime.lock().await.set_state(AgentRunState::Running);
 
-        // 缺省投递 = 等本轮结束；显式 steer = 并入当前轮
+        // 混排：先「等本轮结束」，再「并入当前轮」，最后再一条「等本轮结束」
         session
             .start_chat("later task".into(), None, None, Vec::new())
             .await
@@ -1266,9 +1266,13 @@ mod tests {
             )
             .await
             .unwrap();
+        session
+            .start_chat("also later".into(), None, None, Vec::new())
+            .await
+            .unwrap();
         {
             let rt = runtime.lock().await;
-            assert_eq!(rt.pending.len(), 2, "两条都进同一条待投递队列");
+            assert_eq!(rt.pending.len(), 3, "三条都进同一条待投递队列");
             assert_eq!(
                 rt.pending[0].timing,
                 DeliveryTiming::NextTurn,
@@ -1279,27 +1283,24 @@ mod tests {
                 DeliveryTiming::NextStep,
                 "steer 是并入当前轮"
             );
+            assert_eq!(rt.pending[2].timing, DeliveryTiming::NextTurn);
         }
 
         // abort：「并入当前轮」的作废、「等本轮结束」的保留
         session.abort().await.unwrap();
         {
             let mut rt = runtime.lock().await;
-            assert_eq!(rt.pending.len(), 1, "steer 被 abort 清掉");
-            assert_eq!(
-                rt.pending[0].timing,
-                DeliveryTiming::NextTurn,
-                "followUp 保留"
-            );
-            // 终止判定取全部（此处只剩 followUp）
+            assert_eq!(rt.pending.len(), 2, "steer 被 abort 清掉，两条 followUp 保留");
+            // 终止判定取全部（按序：先入队的先出）
             let drained = rt.drain_pending();
-            assert_eq!(drained.len(), 1);
+            assert_eq!(drained.len(), 2);
             assert_eq!(drained[0].message.text_content(), Some("later task"));
+            assert_eq!(drained[1].message.text_content(), Some("also later"));
             assert!(rt.drain_pending().is_empty(), "再取为空");
         }
 
-        // 兜底：steer 没赶上 step 边界时，终止判定也要一起取走（不滞留到
-        // 下次发送）
+        // 兜底：steer 没赶上 step 边界（收尾窗口）时，终止判定也要一起
+        // 取走，不滞留到下次发送
         runtime.lock().await.set_state(AgentRunState::Running);
         session
             .start_chat(
@@ -1310,9 +1311,14 @@ mod tests {
             )
             .await
             .unwrap();
+        session
+            .start_chat("follow me".into(), None, None, Vec::new())
+            .await
+            .unwrap();
         let drained = runtime.lock().await.drain_pending();
-        assert_eq!(drained.len(), 1);
+        assert_eq!(drained.len(), 2, "两档混排一次取尽且保序");
         assert_eq!(drained[0].message.text_content(), Some("steer me"));
+        assert_eq!(drained[1].message.text_content(), Some("follow me"));
     }
 
     #[tokio::test]

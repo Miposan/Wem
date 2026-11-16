@@ -52,15 +52,18 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     // 吞掉，屏幕上只剩项目名
     //   0 = ctx 预警（≥80%，越界风险最该看见）、1 = model、2 = 普通 ctx%、
     //   3 = cache 命中率（省钱信号，最先让位——比上下文占用次要）
+    // 阈值具名；颜色规则同步在 docs/12-clients/tui/06-visuals.md
+    const CTX_WARN_PCT: u32 = 80;
+    const CTX_CRIT_PCT: u32 = 95;
     const CACHE_HIT_GOOD_PCT: u32 = 50;
     let mut chips: Vec<(u8, String, Style)> = Vec::new();
     if app.env.context_max > 0 {
         let pct = (app.env.context_used * 100)
             .checked_div(app.env.context_max)
             .unwrap_or(0);
-        let (color, prio) = if pct >= 95 {
+        let (color, prio) = if pct >= CTX_CRIT_PCT {
             (theme::error(), 0)
-        } else if pct >= 80 {
+        } else if pct >= CTX_WARN_PCT {
             (theme::warning(), 0)
         } else {
             (theme::text(), 2)

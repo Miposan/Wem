@@ -243,12 +243,12 @@ impl App {
                 };
                 let branch = self.env.git_branch.clone().unwrap_or_else(|| "-".into());
                 // 缓存命中率（累计命中 / 累计输入）：命中率是省钱信号，
-                // 与状态栏的 cache 芯片同源
+                // 与状态栏的 cache 芯片同源。输入总数上一行 tokens 已给过，
+                // 这里只补命中量，不重复
                 let cache = match self.env.cache_hit_percent() {
-                    Some(pct) => format!(
-                        "{pct}%（命中 {} / 输入 {}）",
-                        self.env.total_cached_input_tokens, self.env.total_input_tokens
-                    ),
+                    Some(pct) => {
+                        format!("{pct}%（命中 {}）", self.env.total_cached_input_tokens)
+                    }
                     None => "-".to_string(),
                 };
                 // 按来源分账：「上下文被什么吃掉了」（降序，占比 ≥1% 才显示）

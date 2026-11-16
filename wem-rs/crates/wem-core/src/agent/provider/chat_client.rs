@@ -465,6 +465,11 @@ impl ChatStreamParser {
         }
 
         // usage（include_usage 的末尾 chunk，choices 可能为空）
+        //
+        // 口径假设：本走线的 prompt_tokens 是**总数**（OpenAI / deepseek 口径，
+        // 命中部分已在里面），cached 只取「其中命中」的子集。若某个网关按
+        // Anthropic 口径给数（prompt_tokens 不含命中），这里会少算 input——
+        // 那种端点属于 anthropic 走线，不该配成 chat
         if let Some(u) = json.get("usage")
             && !u.is_null()
         {
@@ -475,8 +480,6 @@ impl ChatStreamParser {
                     cached_input_tokens: u["prompt_tokens_details"]["cached_tokens"]
                         .as_u64()
                         .or_else(|| u["cache_read_input_tokens"].as_u64())
-                        // deepseek：命中数在 prompt_cache_hit_tokens；
-                        // input_tokens 已取 prompt_tokens 总数（含命中部分）
                         .or_else(|| u["prompt_cache_hit_tokens"].as_u64())
                         .unwrap_or(0) as u32,
                     ..Default::default()
@@ -535,6 +538,16 @@ mod tests {
     fn parse_done_marker() {
         let events = ChatStreamParser::new().parse_event("[DONE]");
         assert!(matches!(events[0], Ok(GenerationEvent::Done { .. })));
+    }
+
+    /// deepseek 形态：命中数在 prompt_cache_hit_tokens，prompt_tokens 是总数
+    #[test]
+    fn parse_usage_done_reads_deepseek_cache_fields() {
+        let data = r#"{"choices":[],"usage":{"prompt_tokens":569,"completion_tokens":8,"prompt_cache_hit_tokens":384}}"#;
+        let events = ChatStreamParser::new().parse_event(data);
+        assert!(matches!(&events[0], Ok(GenerationEvent::Done { usage })
+            if usage.input_tokens == 569
+                && usage.cached_input_tokens == 384));
     }
 
     #[test]

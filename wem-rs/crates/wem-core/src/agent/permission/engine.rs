@@ -1,7 +1,7 @@
 //! PermissionEngine — 权限引擎实现
 //!
 //! 判定链（check 方法，顺序是不变量）：
-//! 合并风险结论中的 Forbid → deny → **bypass 短路放行** → Session allow → ask → 危险路径 →
+//! 合并风险结论中的 Forbid → deny → 免打扰短路放行 → Session allow → ask → 危险路径 →
 //! 合并风险结论中的 Confirm → 默认放行。
 //!
 
