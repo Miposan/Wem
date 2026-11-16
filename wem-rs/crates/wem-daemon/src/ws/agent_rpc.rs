@@ -238,8 +238,8 @@ pub(super) async fn handle(
         }
         // 模型配置写（表单语义）：只覆盖 providers / default_model / max_tokens
         // 三个字段，文件里其余内容（hooks、mcp_servers 等手写配置）原样保留。
-        // api_key 打码值（*** 开头）还原成旧值后原子落盘，主动热重载——
-        // 配置错误当场回报给表单，不用等 watcher 防抖
+        // 顺序是先构建 + 应用、再落盘：构建失败时磁盘和运行时都还是旧的，
+        // 不会出现「文件已改、内核没换」的分叉；配置错误当场回报给表单
         wem_protocol::rpc::methods::AGENT_CONFIG_WRITE => {
             #[derive(Deserialize)]
             struct WriteParams {
@@ -269,10 +269,18 @@ pub(super) async fn handle(
                 return Err(AppError::Internal("配置根节点不是 JSON 对象".into()));
             };
             object.insert("agent".into(), new_agent);
-            crate::config_file::write_config_value(&full).map_err(AppError::BadRequest)?;
-            let cfg = crate::config_file::read_config().map_err(AppError::BadRequest)?;
-            let summary = hub.reload_config(&cfg).map_err(AppError::BadRequest)?;
-            crate::config_file::commit_config(cfg);
+            // 先构建并应用（reload 构建全成才换运行时）：失败就原地返回，磁盘没动过
+            let previous = crate::config_file::load();
+            let cfg = crate::config_file::build_config(&full).map_err(AppError::BadRequest)?;
+            let summary =
+                crate::config_file::apply(&state.daemon, cfg).map_err(AppError::BadRequest)?;
+            // 再落盘；落盘失败把运行时回滚回去，磁盘与内存不能各说一套
+            if let Err(e) = crate::config_file::write_config_value(&full) {
+                if let Err(rollback) = crate::config_file::apply(&state.daemon, previous) {
+                    tracing::error!("配置落盘失败后回滚运行时也失败: {rollback}");
+                }
+                return Err(AppError::BadRequest(e));
+            }
             to_value(json!({
                 "ok": true,
                 "default_model": summary.default_model,

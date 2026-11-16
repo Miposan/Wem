@@ -8,6 +8,8 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use wem_protocol::config::Config;
 
+use crate::DaemonState;
+
 static CONFIG: OnceLock<RwLock<Arc<Config>>> = OnceLock::new();
 
 /// 读当前配置快照（首次调用从文件加载；之后返回 reload 后的最新值）
@@ -19,14 +21,26 @@ pub(crate) fn load() -> Arc<Config> {
 /// 热更新构建阶段：重读配置文件并解析（不动进程内快照）。
 /// 两阶段提交：read_config 成功 + reload_config 构建成功后 commit_config。
 pub(crate) fn read_config() -> Result<Arc<Config>, String> {
-    CONFIG.get_or_init(|| RwLock::new(Arc::new(load_initial())));
     let config_path = wem_protocol::paths::config_path();
     let content = std::fs::read_to_string(&config_path)
         .map_err(|e| format!("读取 {} 失败: {e}", config_path.display()))?;
-    let mut config: Config = serde_json::from_str(&content)
-        .map_err(|e| format!("解析 {} 失败: {e}", config_path.display()))?;
+    serde_json::from_str::<Config>(&content)
+        .map(finalize)
+        .map_err(|e| format!("解析 {} 失败: {e}", config_path.display()))
+}
+
+/// 配置原文 → 可用快照（解析 + 环境变量覆盖）。写盘路径也走这里做校验：
+/// 先在内存构建成功，才允许落盘——校验规则只有一份，写和读不会各判各的
+pub(crate) fn build_config(value: &serde_json::Value) -> Result<Arc<Config>, String> {
+    serde_json::from_value::<Config>(value.clone())
+        .map(finalize)
+        .map_err(|e| format!("配置校验失败（未写入）: {e}"))
+}
+
+/// 解析成功后的统一收尾：环境变量覆盖（优先级最高）
+fn finalize(mut config: Config) -> Arc<Config> {
     apply_env_overrides(&mut config);
-    Ok(Arc::new(config))
+    Arc::new(config)
 }
 
 /// 读配置文件原文为 JSON（配置界面用：保留未知字段，编辑不丢用户手写内容）
@@ -39,8 +53,7 @@ pub(crate) fn read_config_value() -> Result<serde_json::Value, String> {
 
 /// 写回配置文件：先按 Config 校验，临时文件 + rename 原子落盘
 pub(crate) fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
-    serde_json::from_value::<Config>(v.clone())
-        .map_err(|e| format!("配置校验失败（未写入）: {e}"))?;
+    build_config(v)?;
     let providers_empty = v
         .get("agent")
         .and_then(|a| a.get("providers"))
@@ -75,6 +88,24 @@ pub(crate) fn write_json_atomic(
 pub(crate) fn commit_config(cfg: Arc<Config>) {
     let cell = CONFIG.get_or_init(|| RwLock::new(Arc::new(load_initial())));
     *cell.write().unwrap_or_else(|e| e.into_inner()) = cfg;
+}
+
+/// 两阶段提交的落定阶段：reload_config 先构建（构建全成才换运行时），成功后才
+/// 一起换音频配置与进程内配置快照。
+/// 配置热重载（config_watcher）与 RPC 写配置（agent.config.write）共用这一份，
+/// 两条路径的提交语义不会各写一遍而漂移。
+pub(crate) fn apply(
+    state: &DaemonState,
+    cfg: Arc<Config>,
+) -> Result<wem_core::agent::sessions::ReloadSummary, String> {
+    let summary = state.session_manager.reload_config(&cfg)?;
+    state
+        .audio
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone_from(&cfg.audio);
+    commit_config(cfg);
+    Ok(summary)
 }
 
 /// 首次加载：宽松策略——失败回退默认值（保进程可启动）
@@ -112,5 +143,27 @@ fn apply_env_overrides(config: &mut Config) {
         && let Ok(p) = port.parse::<u16>()
     {
         config.server.port = p;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// 校验只有一份：写盘前必须先在内存构建成功，构建失败就不会碰文件
+    #[test]
+    fn build_config_rejects_wrong_types() {
+        let error = super::build_config(&serde_json::json!({ "agent": { "max_tokens": "很多" } }))
+            .expect_err("max_tokens 应为数字");
+        assert!(
+            error.contains("配置校验失败"),
+            "错误文案应说明未写入: {error}"
+        );
+    }
+
+    /// 空配置取全部默认值：构建阶段不该向文件要东西
+    #[test]
+    fn build_config_fills_defaults() {
+        let config = super::build_config(&serde_json::json!({})).expect("空配置可构建");
+        assert!(config.agent.providers.is_empty());
+        assert_eq!(config.server.port, wem_protocol::config::DEFAULT_PORT);
     }
 }

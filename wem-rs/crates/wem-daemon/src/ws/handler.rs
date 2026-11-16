@@ -34,6 +34,8 @@ use wem_protocol::jsonrpc::{Id, NotificationRef, Request, Response};
 pub(crate) type WsSink = mpsc::Sender<Message>;
 
 const CONNECTION_OUTBOX: usize = 256;
+/// agent.subscribe 缺省返回的历史条数（客户端不传 limit 时）
+const DEFAULT_HISTORY_LIMIT: u64 = 100;
 
 #[derive(Clone)]
 struct ConnectionSubscriptions {
@@ -149,9 +151,31 @@ async fn handle_socket(socket: WebSocket, state: WsState) {
     state.connections.remove(&conn_id);
 }
 
+/// 订阅建立时刻的快照水位：epoch 相同且 seq 不超过水位的事件已经体现在快照里。
+/// 订阅先于快照建立（快照不能丢窗口内的事件），转发时靠这个水位把「快照已包含」
+/// 的那部分丢掉——顺序反过来是「先丢一段再补」，这里是「先接住再按水位去重」。
+#[derive(Clone)]
+struct SnapshotWatermark {
+    epoch: String,
+    seq: u64,
+}
+
+impl SnapshotWatermark {
+    fn new(epoch: String, seq: u64) -> Self {
+        Self { epoch, seq }
+    }
+
+    fn covers(&self, event: &AgentStreamEvent) -> bool {
+        event.epoch == self.epoch && event.seq <= self.seq
+    }
+}
+
 /// 单个 Agent 订阅的转发任务。
 async fn forward_agent_events(
     mut events: broadcast::Receiver<AgentStreamEvent>,
+    watermark: SnapshotWatermark,
+    session_id: String,
+    agent_id: String,
     sink: WsSink,
     closed: CancellationToken,
 ) {
@@ -159,6 +183,9 @@ async fn forward_agent_events(
         tokio::select! {
             received = events.recv() => match received {
                 Ok(event) => {
+                    if watermark.covers(&event) {
+                        continue;
+                    }
                     if matches!(
                         notify(&sink, wem_protocol::rpc::notifications::AGENT_EVENT, &event)
                             .await,
@@ -167,7 +194,31 @@ async fn forward_agent_events(
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                // 丢帧不可静默跳过：客户端的流式文本、工具卡片会永久停在半截，
+                // 而实时流不可回放（只有快照是全量）。这里把「重取状态」交给
+                // 客户端：经 agent.error 这条既有通道告知，客户端才不会永远等下去
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(
+                        %session_id,
+                        %agent_id,
+                        skipped,
+                        "Agent 事件流落后，已丢弃事件，通知客户端重新同步"
+                    );
+                    let message = format!(
+                        "实时事件流落后（已丢弃 {skipped} 条），界面可能与内核不一致；请重新打开会话以重新同步"
+                    );
+                    if matches!(
+                        notify(
+                            &sink,
+                            wem_protocol::rpc::notifications::AGENT_ERROR,
+                            &json!({ "session_id": &session_id, "error": message })
+                        )
+                        .await,
+                        SendOutcome::Closed
+                    ) {
+                        break;
+                    }
+                }
                 Err(_) => break,
             },
             _ = closed.cancelled() => break,
@@ -186,25 +237,43 @@ async fn forward_session_metadata(
         tokio::select! {
             received = changes.recv() => match received {
                 Ok(changed) if changed == session_id => {
-                    let Some(session) = sessions.get_session(&changed) else {
-                        continue;
-                    };
-                    let n = session.metadata().await;
-                    if matches!(
-                        notify(&sink, wem_protocol::rpc::notifications::SESSION_METADATA, &n)
-                            .await,
-                        SendOutcome::Closed
-                    ) {
+                    if !push_metadata(&sessions, &session_id, &sink).await {
                         break;
                     }
                 }
                 Ok(_) => continue,
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                // 名册是「推全量」的事实：落后了直接补发当前投影，丢掉的那几条
+                // 无需回放——客户端收到的是完整状态，不是增量
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(%session_id, skipped, "会话元数据订阅落后，补发当前快照");
+                    if !push_metadata(&sessions, &session_id, &sink).await {
+                        break;
+                    }
+                }
                 Err(_) => break,
             },
             _ = closed.cancelled() => break,
         }
     }
+}
+
+/// 推一条当前会话元数据（全量投影：名册 + 队列 + App 代际）。
+/// 返回 false = 连接已断，转发任务该退出
+async fn push_metadata(sessions: &SessionManager, session_id: &str, sink: &WsSink) -> bool {
+    let Some(session) = sessions.get_session(session_id) else {
+        // 会话已不在内存：没有可推的内容，订阅继续等着（它可能被重新装载）
+        return true;
+    };
+    let notification = session.metadata().await;
+    !matches!(
+        notify(
+            sink,
+            wem_protocol::rpc::notifications::SESSION_METADATA,
+            &notification
+        )
+        .await,
+        SendOutcome::Closed
+    )
 }
 
 async fn handle_text(
@@ -237,18 +306,9 @@ async fn handle_text(
             .filter(|id| !id.is_empty());
         match session_id {
             Some(session_id) => {
-                let snapshot = match state
-                    .daemon
-                    .session_manager
-                    .session_snapshot(session_id)
-                    .await
-                {
-                    Ok(snapshot) => snapshot,
-                    Err(e) => {
-                        return reply(sink, app_error_to_response(req.id, map_snapshot_error(e)))
-                            .await;
-                    }
-                };
+                // 先订阅、再取快照。反过来的话，两步之间产生的事件既不在快照里、
+                // 也没人接住，永久丢失（界面停在半截消息）。订阅先到手后，快照之前
+                // 的事件先堆在接收端，随后按快照水位去重。
                 let Some(metadata) = state
                     .daemon
                     .session_manager
@@ -281,6 +341,22 @@ async fn handle_text(
                     )
                     .await;
                 };
+                let snapshot = match state
+                    .daemon
+                    .session_manager
+                    .session_snapshot(session_id)
+                    .await
+                {
+                    Ok(snapshot) => snapshot,
+                    Err(e) => {
+                        return reply(sink, app_error_to_response(req.id, map_snapshot_error(e)))
+                            .await;
+                    }
+                };
+                let watermark = SnapshotWatermark::new(
+                    snapshot.main_agent.stream_epoch.clone(),
+                    snapshot.main_agent.last_seq,
+                );
                 // 两路订阅各持一个令牌：session.subscribe 同时开「元数据」与
                 // 「主 Agent 事件」两条转发。若共用一个令牌，后续
                 // agent.subscribe 替换 agent:<sid>:main 键时会 cancel 掉它，
@@ -306,7 +382,14 @@ async fn handle_text(
                     sink.clone(),
                     metadata_token,
                 ));
-                tokio::spawn(forward_agent_events(events, sink.clone(), events_token));
+                tokio::spawn(forward_agent_events(
+                    events,
+                    watermark,
+                    session_id.to_string(),
+                    wem_protocol::session::MAIN_AGENT_ID.to_string(),
+                    sink.clone(),
+                    events_token,
+                ));
                 Response::success(
                     req.id,
                     serde_json::to_value(snapshot).unwrap_or(Value::Null),
@@ -357,26 +440,7 @@ async fn handle_text(
             .filter(|id| !id.is_empty());
         match (session_id, agent_id) {
             (Some(session_id), Some(agent_id)) => {
-                let snapshot = state
-                    .daemon
-                    .session_manager
-                    .agent_snapshot(
-                        session_id,
-                        agent_id,
-                        req.params.get("cursor").and_then(Value::as_str),
-                        req.params
-                            .get("limit")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(100) as usize,
-                    )
-                    .await;
-                let snapshot = match snapshot {
-                    Ok(snapshot) => snapshot,
-                    Err(e) => {
-                        return reply(sink, app_error_to_response(req.id, map_snapshot_error(e)))
-                            .await;
-                    }
-                };
+                // 先订阅、再取快照（同 session.subscribe：窗口内的事件不能丢）
                 let events = state
                     .daemon
                     .session_manager
@@ -393,10 +457,39 @@ async fn handle_text(
                     )
                     .await;
                 };
+                let snapshot = state
+                    .daemon
+                    .session_manager
+                    .agent_snapshot(
+                        session_id,
+                        agent_id,
+                        req.params.get("cursor").and_then(Value::as_str),
+                        req.params
+                            .get("limit")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(DEFAULT_HISTORY_LIMIT) as usize,
+                    )
+                    .await;
+                let snapshot = match snapshot {
+                    Ok(snapshot) => snapshot,
+                    Err(e) => {
+                        return reply(sink, app_error_to_response(req.id, map_snapshot_error(e)))
+                            .await;
+                    }
+                };
+                let watermark =
+                    SnapshotWatermark::new(snapshot.stream_epoch.clone(), snapshot.last_seq);
                 let token = closed.child_token();
                 let key = format!("agent:{session_id}:{agent_id}");
                 subscriptions.replace(key, token.clone()).await;
-                tokio::spawn(forward_agent_events(events, sink.clone(), token));
+                tokio::spawn(forward_agent_events(
+                    events,
+                    watermark,
+                    session_id.to_string(),
+                    agent_id.to_string(),
+                    sink.clone(),
+                    token,
+                ));
                 Response::success(
                     req.id,
                     serde_json::to_value(snapshot).unwrap_or(Value::Null),
@@ -648,7 +741,24 @@ pub(crate) async fn push_chat(
 
 #[cfg(test)]
 mod tests {
-    use super::{namespace_of, origin_allowed};
+    use super::{SnapshotWatermark, forward_agent_events, namespace_of, origin_allowed, push_metadata};
+    use tokio::sync::{broadcast, mpsc};
+    use tokio_util::sync::CancellationToken;
+    use wem_core::agent::SessionManager;
+    use wem_protocol::event::AgentEvent;
+    use wem_protocol::session::AgentStreamEvent;
+
+    fn stream_event(epoch: &str, seq: u64) -> AgentStreamEvent {
+        AgentStreamEvent {
+            session_id: "s".into(),
+            agent_id: "main".into(),
+            epoch: epoch.into(),
+            seq,
+            event: AgentEvent::TextDelta {
+                text: format!("t{seq}"),
+            },
+        }
+    }
 
     /// 协议表里的每个方法名都要能落到一个命名空间：方法名漂移吃过两次
     ///（客户端发 `session.create`／`sessions.search`，daemon 只认
@@ -677,5 +787,82 @@ mod tests {
         assert!(!origin_allowed("https://localhost.evil.com"));
         assert!(!origin_allowed("https://evil.com"));
         assert!(!origin_allowed("http://192.168.1.10:6809"));
+    }
+
+    /// 水位只覆盖「同 epoch 且 seq 不超过它」的事件：换号（重装/重连）之后
+    /// 的序号从头开始，不能拿旧水位去吞新流的开头几条
+    #[test]
+    fn watermark_covers_same_epoch_up_to_seq() {
+        let watermark = SnapshotWatermark::new("e1".into(), 2);
+        assert!(watermark.covers(&stream_event("e1", 1)), "快照已包含");
+        assert!(watermark.covers(&stream_event("e1", 2)), "边界含等号");
+        assert!(!watermark.covers(&stream_event("e1", 3)), "快照之后的新事件");
+        assert!(!watermark.covers(&stream_event("e2", 1)), "新 epoch 从 1 重来");
+    }
+
+    /// 订阅先于快照建立，所以「快照已包含」的事件会先堆在接收端里：
+    /// 转发任务必须按水位把它们丢掉，否则客户端会把同一段文字渲染两遍
+    #[tokio::test]
+    async fn forward_drops_events_already_in_snapshot() {
+        let (events_tx, events_rx) = broadcast::channel(8);
+        let (sink, mut outbox) = mpsc::channel(8);
+        let closed = CancellationToken::new();
+        let task = tokio::spawn(forward_agent_events(
+            events_rx,
+            SnapshotWatermark::new("e1".into(), 2),
+            "s".into(),
+            "main".into(),
+            sink,
+            closed.clone(),
+        ));
+        for seq in 1..=3 {
+            events_tx.send(stream_event("e1", seq)).expect("通道开");
+        }
+
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), outbox.recv())
+            .await
+            .expect("应有转发帧")
+            .expect("通道开");
+        let text = match frame {
+            axum::extract::ws::Message::Text(text) => text.to_string(),
+            _ => panic!("应为文本帧"),
+        };
+        let value: serde_json::Value = serde_json::from_str(&text).expect("JSON 帧");
+        assert_eq!(
+            value["method"],
+            wem_protocol::rpc::notifications::AGENT_EVENT
+        );
+        let forwarded: AgentStreamEvent =
+            serde_json::from_value(value["params"].clone()).expect("事件可解码");
+        assert_eq!(forwarded.seq, 3, "水位内的事件不转发");
+        assert!(outbox.try_recv().is_err(), "被水位覆盖的事件不该再有帧");
+        closed.cancel();
+        let _ = task.await;
+    }
+
+    /// 名册落后时的补偿是「重推全量」：客户端收到的是完整投影，不是增量
+    #[tokio::test]
+    async fn metadata_push_is_full_projection() {
+        let sessions = SessionManager::new();
+        let session_id = sessions
+            .create_session(wem_protocol::session::AgentConfig::default())
+            .expect("建会话");
+        let (sink, mut outbox) = mpsc::channel(4);
+        assert!(push_metadata(&sessions, &session_id, &sink).await, "推送应成功");
+
+        let frame = outbox.recv().await.expect("应有一帧");
+        let text = match frame {
+            axum::extract::ws::Message::Text(text) => text.to_string(),
+            _ => panic!("应为文本帧"),
+        };
+        let value: serde_json::Value = serde_json::from_str(&text).expect("JSON 帧");
+        assert_eq!(
+            value["method"],
+            wem_protocol::rpc::notifications::SESSION_METADATA
+        );
+        let notification: wem_protocol::session::SessionMetadataNotification =
+            serde_json::from_value(value["params"].clone()).expect("元数据可解码");
+        assert_eq!(notification.session_id, session_id);
+        assert!(!notification.roster.main_agent.id.is_empty(), "全量含主 agent 行");
     }
 }
