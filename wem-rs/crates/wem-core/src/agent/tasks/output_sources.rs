@@ -67,39 +67,6 @@ impl TaskOutputSource for ProcessOutput {
     }
 }
 
-/// 子 agent：存档尾部（消息历史的尾 n 条投影成文本——
-/// 直接读取 AgentMessageLog 的可展示尾部，作为任务输出源。
-pub struct AgentLogSource {
-    /// 日志键（= agent id）已在 AgentMessageLog 里，无需重复持有
-    event_log: crate::agent::sessions::agent_message_log::AgentMessageLog,
-}
-
-impl AgentLogSource {
-    pub fn new(event_log: crate::agent::sessions::agent_message_log::AgentMessageLog) -> Self {
-        Self { event_log }
-    }
-}
-
-const TAIL_EVENTS: usize = 10;
-
-#[async_trait]
-impl TaskOutputSource for AgentLogSource {
-    async fn read(&self, _offset: Option<usize>) -> Option<String> {
-        // offset 续读对存档尾部无意义（尾部随时间移动），忽略并返回当前尾部
-        let messages = self.event_log.tail(TAIL_EVENTS).unwrap_or_default();
-        let mut lines = Vec::with_capacity(messages.len());
-        for message in messages {
-            if let Some(text) = message.text_content() {
-                lines.push(format!(
-                    "[{}] {}",
-                    message.sender,
-                    crate::util::truncate_chars(text.trim(), 200)
-                ))
-            }
-        }
-        (!lines.is_empty()).then(|| lines.join("\n"))
-    }
-}
 
 /// 后台命令：停止 = 取消任务令牌（监视循环 select 到它，落 Cancelled 并写输出文件）
 pub struct TokenStop {
@@ -142,31 +109,6 @@ impl TaskStop for ProcessStop {
     }
 }
 
-/// 子 agent：停止 = 打断当前轮、保留实体（回待机，可再派）。
-/// 想撤出池子用 release_agent，那是另一件事
-pub struct SubAgentStop {
-    session: std::sync::Weak<crate::agent::sessions::session::Session>,
-    agent_id: String,
-}
-
-impl SubAgentStop {
-    pub fn new(session: &Arc<crate::agent::sessions::session::Session>, agent_id: String) -> Self {
-        Self {
-            session: Arc::downgrade(session),
-            agent_id,
-        }
-    }
-}
-
-#[async_trait]
-impl TaskStop for SubAgentStop {
-    async fn stop(&self) -> bool {
-        let Some(session) = self.session.upgrade() else {
-            return false;
-        };
-        session.cancel_sub_agent(&self.agent_id).await.is_ok()
-    }
-}
 
 // ─── 单元测试 ──────────────────────────────────────────────────
 

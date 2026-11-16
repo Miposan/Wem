@@ -1,10 +1,12 @@
 //! Agent 工具 — 子 agent 的模型侧界面（归属会话域）
 //!
-//! 六个工具：spawn_agent（创建）、send_to_sub_agent（主→子）、
+//! 七个工具：spawn_agent（创建）、agent_list（查询）、send_to_sub_agent（主→子）、
 //! send_to_main（子→主）、fork_current（fork 出生）、release_agent（释放池位）、
 //! app_set_enabled（可选 App 渐进披露）。
-//! 查看/读输出/终止走通用控制面（task_list / task_output / task_terminate），
-//! 本域不重复提供。
+//!
+//! 子 Agent 不在 task 域：task_list / task_output / task_terminate 只服务
+//! shell 域（后台命令与持久进程）。子 Agent 是对话伙伴——发现用 agent_list，
+//! 续聊用 send_to_sub_agent，释放用 release_agent，结果由 send_to_main 交回。
 //!
 //! 这些是 Agent 运行时协议操作：实现复用工具执行链，但子 Agent 本体由会话域管理，
 //! 不作为工具 App 安装。回调在构造时捕获，不经 ToolContext。
@@ -57,6 +59,12 @@ pub trait AgentControl: Send + Sync {
         app_id: &str,
         enabled: bool,
     ) -> Result<(), String>;
+
+    /// 列出本会话的子 Agent（agent 域的查询面；不含后台命令与进程）
+    async fn list_agents(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<wem_protocol::session::RosterEntry>, String>;
 }
 
 // ─── spawn_agent ─────────────────────────────────────────────
@@ -103,9 +111,8 @@ impl Tool for SpawnAgent {
          this agent apart from its siblings — it shows on the task bar and in messages, and you \
         can address the agent by that name later. It must send its complete result through \
         send_to_main; do not ask sub agents to write extra report files.\n\
-         Track it with task_list (the same control plane as other long-running work) and \
-         read its archive with task_output; steer it with send_to_sub_agent; stop it with \
-         task_terminate. The pool is limited — release_agent frees a slot you won't reuse."
+         Track it with agent_list; steer it with send_to_sub_agent; free its slot with \
+         release_agent. The pool is limited — release agents you won't reuse."
     }
 
     fn summary(&self, _args: &serde_json::Value, result: &ToolResult) -> String {
@@ -139,6 +146,73 @@ impl Tool for SpawnAgent {
                     "Sub agent {label} dispatched: {id} (running). \
                      The result will arrive as a completion message. Use task_list to check status."
                 ))
+            }
+            Err(e) => ToolResult::error(e),
+        }
+    }
+}
+
+// ─── agent_list ──────────────────────────────────────────────
+
+/// 无参数：列全本会话的子 agent（agent 域的查询面）
+#[derive(Deserialize, JsonSchema)]
+struct AgentListArgs {}
+
+pub struct AgentList {
+    control: std::sync::Arc<dyn AgentControl>,
+}
+
+#[async_trait]
+impl Tool for AgentList {
+    fn name(&self) -> &str {
+        "agent_list"
+    }
+
+    fn description(&self) -> &str {
+        "List this session's sub agents (id, name, status, task summary). Sub agents are \
+         conversation partners, not tasks: continue one with send_to_sub_agent, free its \
+         slot with release_agent"
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<AgentListArgs>()
+    }
+
+    fn prompt(&self) -> &str {
+        "List the sub agents of this session with id, name, status (running / idle / \
+         hibernated / cancelling) and task summary.\n\
+         **When to use**: before steering or releasing a sub agent, or to see what is still \
+         running. Background commands and persistent processes are NOT listed here — use \
+         task_list for those."
+    }
+
+    fn summary(&self, _args: &serde_json::Value, _result: &ToolResult) -> String {
+        "列出子 agent".into()
+    }
+
+    fn is_concurrency_safe(&self, _: &serde_json::Value) -> bool {
+        true
+    }
+
+    async fn execute(&self, _args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        match self.control.list_agents(&ctx.ident.session_id).await {
+            Ok(agents) if agents.is_empty() => ToolResult::ok("No sub agents."),
+            Ok(agents) => {
+                let mut out = String::new();
+                for a in agents {
+                    let handle = if a.name.is_empty() {
+                        a.id.clone()
+                    } else {
+                        format!("{} ({})", a.name, a.id)
+                    };
+                    let summary = if a.summary.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {}", a.summary.chars().take(80).collect::<String>())
+                    };
+                    out.push_str(&format!("[{}] {handle}{summary}\n", a.status));
+                }
+                ToolResult::ok(out.trim_end().to_string())
             }
             Err(e) => ToolResult::error(e),
         }
@@ -441,6 +515,9 @@ pub fn register_agent_tools(
     control: std::sync::Arc<dyn AgentControl>,
 ) {
     reg.register_runtime(std::sync::Arc::new(SpawnAgent {
+        control: control.clone(),
+    }));
+    reg.register_runtime(std::sync::Arc::new(AgentList {
         control: control.clone(),
     }));
     reg.register_runtime(std::sync::Arc::new(ReleaseAgent {

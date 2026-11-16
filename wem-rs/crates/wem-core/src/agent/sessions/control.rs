@@ -76,4 +76,14 @@ impl super::agent_tools::AgentControl for SessionControl {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
         s.set_app_enabled(agent_id, app_id, enabled).await
     }
+
+    /// 列出子 agent：走会话自己的成员表（roster），不经 task 域——
+    /// 子 agent 是对话伙伴，与后台命令/进程的生命周期不同
+    async fn list_agents(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<wem_protocol::session::RosterEntry>, String> {
+        let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
+        Ok(s.roster().await.sub_agents)
+    }
 }

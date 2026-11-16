@@ -180,13 +180,14 @@ Hibernated：从事件流重建 Runtime，再派活
 统一控制入口：
 
 ```text
-task_list       列出子 Agent 和其它长期对象
-task_output     读子 Agent 事件流
-task_terminate  中断子 Agent 当前轮
-release_agent   释放池位并移出活跃成员表
+spawn_agent      派发新子 Agent（返回 id 与名字）
+send_to_sub_agent 续聊：给运行中/待机的子 Agent 发新指令
+release_agent    释放池位并移出活跃成员表
 ```
 
-`task_terminate` 只中断当前执行，子 Agent 回到 Idle，成员身份仍保留；`release_agent` 才释放池位并移出活跃成员表。释放后的日志仍可通过归档登记读取。
+`task_list` / `task_output` / `task_terminate` 只服务 shell 域（后台命令与持久进程），**不再列子 Agent**：子 Agent 是对话伙伴，结果由 `send_to_main` 交回，不走输出流。
+
+`send_to_sub_agent` 只把新指令送进它的队列，不打断当前执行；`release_agent` 才释放池位并移出活跃成员表。释放后的日志仍可通过归档登记读取。
 
 ## 八、持久化与恢复
 

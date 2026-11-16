@@ -12,6 +12,6 @@ pub mod output_sources;
 pub mod registry;
 
 pub use registry::{
-    Notice, TaskFailureReason, TaskGuard, TaskKind, TaskRecord, TaskRegistry, TaskSource,
-    TaskSpawn, TaskStatus,
+    Notice, TaskFailureReason, TaskGuard, TaskKind, TaskRecord, TaskRegistry, TaskSpawn,
+    TaskStatus,
 };

@@ -23,6 +23,7 @@ pub const MAIN_AGENT_EXCLUDED_TOOLS: &[&str] = &["send_to_main"];
 /// 子 Agent 之间不能直接派活或通信。
 pub const SUB_AGENT_EXCLUDED_TOOLS: &[&str] = &[
     "spawn_agent",
+    "agent_list",
     "fork_current",
     "release_agent",
     "send_to_sub_agent",

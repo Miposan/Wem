@@ -1,8 +1,7 @@
 //! Session 子 Agent 池：出生、生命周期、通信、休眠与唤醒。
 
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
-use async_trait::async_trait;
 use tokio::sync::Mutex;
 use wem_protocol::event::AgentRunState;
 use wem_protocol::message::{Message, MessageKind, MessageSender};
@@ -11,22 +10,9 @@ use wem_protocol::session::{AgentConfig, AgentKind};
 use crate::agent::runtime::{
     AgentEventStream, AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion,
 };
-use crate::agent::tasks::{
-    TaskKind, TaskRecord, TaskSource, TaskStatus,
-    output_sources::{AgentLogSource, SubAgentStop},
-};
-
 use super::{AgentEntry, AgentTransition, MAIN_ACTOR, Session};
 
 impl Session {
-    /// 安装子 Agent 的任务投影。成员表仍是状态唯一来源，TaskRegistry 在查询时读取。
-    pub(crate) fn install_task_source(self: &Arc<Self>) {
-        self.execution
-            .tasks
-            .set_source(Arc::new(SubAgentTaskSource {
-                session: Arc::downgrade(self),
-            }));
-    }
 
     /// 派发一个子 agent（spawn_agent 工具的内部实现）。
     /// 异步：立即返回 agent_id，子 agent 的执行在后台跑。
@@ -137,7 +123,6 @@ impl Session {
                 name: name.clone(),
                 summary,
                 event_tx,
-                started_at,
                 last_active: std::time::Instant::now(),
                 run: Some(run),
                 transition: None,
@@ -428,7 +413,6 @@ impl Session {
                     name: String::new(),
                     summary: "fork 自主 agent".into(),
                     event_tx: sub_tx,
-                    started_at,
                     last_active: std::time::Instant::now(),
                     run: Some(run),
                     transition: None,
@@ -664,55 +648,6 @@ impl Session {
     }
 }
 
-/// 把成员表投影成 TaskRegistry 的统一任务记录。
-///
-/// 这里不保存第二份状态：每次查询都从 AgentEntry 和 AgentRuntime 读取。
-struct SubAgentTaskSource {
-    session: Weak<Session>,
-}
-
-#[async_trait]
-impl TaskSource for SubAgentTaskSource {
-    async fn list_active_for_agent(&self, agent_id: &str) -> Vec<Arc<TaskRecord>> {
-        if agent_id != MAIN_ACTOR {
-            return Vec::new();
-        }
-        let Some(session) = self.session.upgrade() else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for member in session.sub_snapshots().await {
-            let status = if let Some(runtime) = member.runtime.as_ref() {
-                if runtime
-                    .try_lock()
-                    .map(|rt| rt.state)
-                    .unwrap_or(AgentRunState::Running)
-                    == AgentRunState::Idle
-                {
-                    TaskStatus::Idle
-                } else {
-                    TaskStatus::Running
-                }
-            } else {
-                TaskStatus::Idle
-            };
-            let history = session.deps.agent_message_log(&member.id);
-            out.push(Arc::new(TaskRecord {
-                id: member.id.clone(),
-                agent_id: MAIN_ACTOR.to_string(),
-                kind: TaskKind::sub_agent(),
-                name: member.name,
-                summary: member.summary,
-                status,
-                output: Some(Arc::new(AgentLogSource::new(history))),
-                stop: Some(Arc::new(SubAgentStop::new(&session, member.id))),
-                started_at: member.started_at,
-                updated_at: crate::util::now_iso(),
-            }));
-        }
-        out
-    }
-}
 
 /// 子 agent 名字规范化：去首尾空白；空 = 无名（空串）。上限 32 字符——
 /// 名字是单行条上的短标签，不是句子（越界的截断，不报错）

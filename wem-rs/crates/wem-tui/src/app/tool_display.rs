@@ -100,6 +100,13 @@ const TIMER: ToolDisplay = ToolDisplay {
     verb: ("Setting timer", "Scheduled wake-up"),
     key_args: &["after_secs"],
 };
+const AGENT_LIST: ToolDisplay = ToolDisplay {
+    explore: false,
+    edit: false,
+    shell: false,
+    verb: ("Listing agents", "Listed agents"),
+    key_args: &[],
+};
 const TASK_LIST: ToolDisplay = ToolDisplay {
     explore: false,
     edit: false,
@@ -163,6 +170,7 @@ pub fn display_of(name: &str) -> Option<&'static ToolDisplay> {
         "shell_exec" => Some(&SHELL_EXEC),
         "current_time" => Some(&CURRENT_TIME),
         "timer" => Some(&TIMER),
+        "agent_list" => Some(&AGENT_LIST),
         "task_list" => Some(&TASK_LIST),
         "task_output" => Some(&TASK_OUTPUT),
         "task_terminate" => Some(&TASK_TERMINATE),

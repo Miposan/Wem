@@ -5,9 +5,8 @@
 //! settle 只在 Running 时生效——任何迟到的写（如被终止进程的退出 watcher）
 //! 都覆盖不了先到的终态，竞态从数据层防住，不靠调用方小心。
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::agent::tools::ToolAppId;
@@ -51,12 +50,6 @@ impl TaskKind {
         }
     }
 
-    pub fn sub_agent() -> Self {
-        Self {
-            domain: TaskDomain::Agent,
-            kind: "sub-agent".into(),
-        }
-    }
 
     pub fn app_id(&self) -> Option<&ToolAppId> {
         match &self.domain {
@@ -64,6 +57,7 @@ impl TaskKind {
             TaskDomain::Shell | TaskDomain::Agent => None,
         }
     }
+
 
     pub fn name(&self) -> &str {
         &self.kind
@@ -194,21 +188,6 @@ pub trait TaskOutputSource: Send + Sync {
     async fn read(&self, offset: Option<usize>) -> Option<String>;
 }
 
-/// 由其他领域动态投影出来的任务。
-///
-/// TaskRegistry 仍提供统一查询入口，但子 Agent 的实时状态由成员表派生，
-/// 不再复制一份可独立漂移的 TaskStatus。
-#[async_trait]
-pub trait TaskSource: Send + Sync {
-    async fn list_active_for_agent(&self, agent_id: &str) -> Vec<Arc<TaskRecord>>;
-
-    async fn find_for_agent(&self, agent_id: &str, needle: &str) -> Option<Arc<TaskRecord>> {
-        self.list_active_for_agent(agent_id)
-            .await
-            .into_iter()
-            .find(|task| task.id == needle || (!needle.is_empty() && task.name == needle))
-    }
-}
 
 /// 一条登记行
 pub struct TaskRecord {
@@ -314,7 +293,6 @@ fn replace_record(row: &TaskRecord, status: TaskStatus, summary: String) -> Task
 pub struct TaskRegistry {
     owner_session_id: String,
     tasks: Mutex<Vec<Arc<TaskRecord>>>,
-    source: RwLock<Option<Arc<dyn TaskSource>>>,
     notify_tx: mpsc::UnboundedSender<Notice>,
     receiver: tokio::sync::Mutex<Option<mpsc::UnboundedReceiver<Notice>>>,
     /// 名册变化广播（载荷 session_id）：登记 / 落定 / 淘汰 / 销毁时发。
@@ -338,7 +316,6 @@ impl TaskRegistry {
         Self {
             owner_session_id,
             tasks: Mutex::new(Vec::new()),
-            source: RwLock::new(None),
             notify_tx: tx,
             receiver: tokio::sync::Mutex::new(Some(rx)),
             change_tx,
@@ -355,13 +332,6 @@ impl TaskRegistry {
         self.receiver.lock().await.take()
     }
 
-    /// 安装一个动态任务来源。TaskRegistry 是统一查询面，不复制来源状态。
-    pub fn set_source(&self, source: Arc<dyn TaskSource>) {
-        *self
-            .source
-            .write()
-            .unwrap_or_else(|error| error.into_inner()) = Some(source);
-    }
 
     /// 出生通道：登记（Running）+ 发任务令牌，返回 guard。
     /// 持 guard 的一方在实体结束时 settle / finish；框架不管监视——
@@ -442,32 +412,9 @@ impl TaskRegistry {
 
     /// 只查某个 agent 拥有的执行单元。
     pub async fn find_for_agent(&self, agent_id: &str, needle: &str) -> Option<Arc<TaskRecord>> {
-        if let Some(task) = self.find(needle).filter(|task| task.agent_id == agent_id) {
-            return Some(task);
-        }
-        let source = self
-            .source
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()?;
-        source.find_for_agent(agent_id, needle).await
+        self.find(needle).filter(|task| task.agent_id == agent_id)
     }
 
-    /// 控制面按任务 id 查任意静态任务，并继续查动态来源。
-    /// 工具面仍使用 `find_for_agent` 做归属隔离。
-    pub async fn find_any(&self, needle: &str) -> Option<Arc<TaskRecord>> {
-        if let Some(task) = self.find(needle) {
-            return Some(task);
-        }
-        let source = self
-            .source
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()?;
-        source
-            .find_for_agent(wem_protocol::session::MAIN_AGENT_ID, needle)
-            .await
-    }
 
     /// 本会话的任务清单（running 在前，其余按启动时间倒序；Arc 共享）
     pub fn list(&self) -> Vec<Arc<TaskRecord>> {
@@ -499,26 +446,11 @@ impl TaskRegistry {
     }
 
     pub async fn list_active_for_agent(&self, agent_id: &str) -> Vec<Arc<TaskRecord>> {
-        let mut tasks = self
+        self
             .list_active()
             .into_iter()
             .filter(|task| task.agent_id == agent_id)
-            .collect::<Vec<_>>();
-        let source = self
-            .source
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        if let Some(source) = source {
-            tasks.extend(source.list_active_for_agent(agent_id).await);
-        }
-        tasks.sort_by(|left, right| {
-            let running = |task: &TaskRecord| matches!(task.status, TaskStatus::Running);
-            running(right)
-                .cmp(&running(left))
-                .then_with(|| right.started_at.cmp(&left.started_at))
-        });
-        tasks
+            .collect()
     }
 
     /// 淘汰终态登记行：Running 全保留；终态行按 started_at 保留最近 keep 条。
@@ -626,27 +558,6 @@ mod tests {
         assert!(reg.find_for_agent("main", "sub-task").await.is_none());
     }
 
-    struct StaticSource(Vec<Arc<TaskRecord>>);
-
-    #[async_trait]
-    impl TaskSource for StaticSource {
-        async fn list_active_for_agent(&self, _agent_id: &str) -> Vec<Arc<TaskRecord>> {
-            self.0.clone()
-        }
-    }
-
-    #[tokio::test]
-    async fn dynamic_source_joins_unified_queries() {
-        let reg = TaskRegistry::new_for_test();
-        let dynamic = Arc::new(rec("dynamic", "10:01", true));
-        reg.set_source(Arc::new(StaticSource(vec![dynamic])));
-
-        let tasks = reg.list_active_for_agent("main").await;
-        assert_eq!(tasks.len(), 1);
-        assert_eq!(tasks[0].id, "dynamic");
-        assert!(reg.find_for_agent("main", "dynamic").await.is_some());
-        assert!(reg.find_any("dynamic").await.is_some());
-    }
 
     /// CAS：先到的终态不被迟到的写覆盖（被终止进程的退出 watcher 竞态）
     #[test]

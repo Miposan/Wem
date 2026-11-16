@@ -37,8 +37,8 @@ impl Tool for TaskList {
         "task_list"
     }
     fn description(&self) -> &str {
-        "List this agent's active tasks (running commands/processes and reusable sub agents), \
-         optionally filtered by app id"
+        "List this agent's running commands and persistent processes, optionally filtered by \
+         app id"
     }
     fn input_schema(&self) -> Value {
         schema_for::<TaskListArgs>()
@@ -146,8 +146,7 @@ impl Tool for TaskOutput {
          **When to use**: a completion notice arrived and the tail isn't enough; \
          or you need mid-flight progress on a running task.\n\
          Background commands return the full spill file — pass `offset` to resume \
-         reading large outputs. Process output is the current buffer snapshot. \
-         Sub agent output is its archive tail.\n\
+         reading large outputs. Process output is the current buffer snapshot.\n\
          **Do not poll this tool in a loop**: a completion notice (with exit \
          status and output tail) is delivered into the conversation at the next \
          step boundary. Poll only when you genuinely need mid-flight progress."
@@ -232,8 +231,8 @@ impl Tool for TaskTerminate {
         "task_terminate"
     }
     fn description(&self) -> &str {
-        "Terminate one long-running task (background command / process / sub agent) \
-         by id — other tasks of the session are not affected"
+        "Terminate one long-running task (background command / persistent process) by id — \
+         other tasks of the session are not affected"
     }
     fn input_schema(&self) -> Value {
         schema_for::<TaskTerminateArgs>()
@@ -242,7 +241,8 @@ impl Tool for TaskTerminate {
         "Terminate one long-running task.\n\
          **When to use**: the task became irrelevant, is stuck, or its output shows \
          it went the wrong way. Only this task stops — sibling tasks keep running.\n\
-         For idle sub agents you plan to reuse, prefer send_to_sub_agent (dispatch new work); \n         use release_agent when the slot is no longer needed."
+         For idle sub agents you plan to reuse, prefer send_to_sub_agent (dispatch new work); \
+         use release_agent when the slot is no longer needed."
     }
 
     fn summary(&self, args: &Value, _result: &ToolResult) -> String {

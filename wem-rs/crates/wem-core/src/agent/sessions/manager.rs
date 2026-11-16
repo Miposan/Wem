@@ -271,7 +271,6 @@ impl SessionManager {
             execution,
             deps: self.deps.clone(),
         }));
-        session.install_task_source();
         session.start_task_notifications();
         session.watch_app_changes();
         self.catalog.insert(id, session);
@@ -417,7 +416,6 @@ impl SessionManager {
                         name: row.name,
                         summary: row.summary,
                         event_tx: AgentEventStream::new(id, row.id.clone()),
-                        started_at: row.started_at,
                         last_active: std::time::Instant::now(),
                         run: None,
                         transition: None,

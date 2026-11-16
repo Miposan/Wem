@@ -379,6 +379,8 @@ pub trait TaskStop: Send + Sync {
 
 `task_list` 只列当前仍有生命周期的对象，可按 App 过滤；终态登记行仍保留在表里，`task_output` 用完成消息里的 id 继续读取结果。`task_output` 和 `task_terminate` 统一调用登记行入口，不理解对象内部实现。输出源返回 `None` 表示暂无新输出；模型侧显示为「暂无输出」，客户端侧保留空态并继续按原 offset 轮询。
 
+**子 Agent 不在 task 域**：`task_list` / `task_output` / `task_terminate` 只服务 shell 域（后台命令与持久进程）。子 Agent 是对话伙伴，生命周期与控制面都不同——发现靠 `spawn_agent` 返回的 id，续聊用 `send_to_sub_agent`，释放槽位用 `release_agent`；它的结果由 `send_to_main` 交回，不走输出流。UI 的执行单元条仍然统一展示两类对象（那是呈现层，不是控制面）。
+
 ## 八、App 私有状态
 
 未来复杂 App 的内部可能维护索引图、浏览器会话、构建依赖图等私有状态。

@@ -59,8 +59,7 @@ pub(crate) struct AgentEntry {
     pub summary: String,
     /// 成员身份绑定的实时事件流；Runtime 休眠时仍保留
     pub event_tx: AgentEventStream,
-    /// 子 Agent 创建时间（任务列表展示；主 Agent 同样记录）
-    pub started_at: String,
+
     /// 最近活跃时刻（空闲超时休眠判断用）
     pub last_active: std::time::Instant,
     /// 当前 Run 的等待句柄；release/cancel 必须等它退出后才能提交终态。
@@ -81,7 +80,6 @@ struct MemberSnapshot {
     id: String,
     name: String,
     summary: String,
-    started_at: String,
     runtime: Option<Arc<Mutex<AgentRuntime>>>,
     transition: Option<AgentTransition>,
 }
@@ -156,7 +154,6 @@ impl Session {
             name: String::new(),
             summary: String::new(),
             event_tx: event_tx.clone(),
-            started_at: crate::util::now_iso(),
             last_active: std::time::Instant::now(),
             run: None,
             transition: None,
@@ -288,7 +285,6 @@ impl Session {
                 id,
                 name: entry.name.clone(),
                 summary: entry.summary.clone(),
-                started_at: entry.started_at.clone(),
                 runtime: entry.runtime.clone(),
                 transition: entry.transition,
             });
@@ -986,8 +982,7 @@ impl Session {
         let row = self
             .execution
             .tasks
-            .find_any(task_id)
-            .await
+            .find(task_id)
             .ok_or_else(|| format!("任务不存在：{task_id}"))?;
         if row.status.is_terminal() {
             return Ok(false); // 已结束：幂等空操作
@@ -1084,8 +1079,7 @@ impl Session {
         let row = self
             .execution
             .tasks
-            .find_any(task_id)
-            .await
+            .find(task_id)
             .ok_or_else(|| format!("任务不存在：{task_id}"))?;
         match &row.output {
             Some(src) => {
