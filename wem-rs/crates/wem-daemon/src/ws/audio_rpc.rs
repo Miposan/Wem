@@ -112,35 +112,22 @@ fn config_write(params: &Value, state: &DaemonState) -> Result<Value, AppError> 
     }
     let p: WriteParams = decode(params)?;
 
-    let mut full = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
-    if !full.is_object() {
-        return Err(AppError::BadRequest("配置文件根必须是 JSON 对象".into()));
-    }
-    let old_audio = full.get("audio").cloned().unwrap_or(json!({}));
-    let mut new_audio = old_audio.clone();
-    if let Some(providers) = p.audio.get("providers").cloned() {
-        let mut providers = providers;
-        if let Some(arr) = providers.as_array_mut() {
-            restore_api_keys(arr, &old_audio);
+    // 与 agent.config.write 共用同一提交顺序（构建并应用 → 落盘 → 失败回滚）；
+    // apply 已同步 state.audio，这里不再自己写一遍
+    let (cfg, _) = crate::config_file::edit_section(state, "audio", |old, new| {
+        if let Some(providers) = p.audio.get("providers").cloned() {
+            let mut providers = providers;
+            if let Some(arr) = providers.as_array_mut() {
+                restore_api_keys(arr, old);
+            }
+            new["providers"] = providers;
         }
-        new_audio["providers"] = providers;
-    }
-    if let Some(d) = p.audio.get("default") {
-        new_audio["default"] = d.clone();
-    }
-    let Some(object) = full.as_object_mut() else {
-        return Err(AppError::Internal("配置根节点不是 JSON 对象".into()));
-    };
-    object.insert("audio".into(), new_audio);
-
-    crate::config_file::write_config_value(&full).map_err(AppError::BadRequest)?;
-    let cfg = crate::config_file::read_config().map_err(AppError::BadRequest)?;
+        if let Some(d) = p.audio.get("default") {
+            new["default"] = d.clone();
+        }
+    })
+    .map_err(AppError::BadRequest)?;
     let count = cfg.audio.providers.len();
     let active = cfg.audio.active().map(|p| p.id.clone());
-    state
-        .audio
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone_from(&cfg.audio);
     to_value(json!({ "ok": true, "provider_count": count, "active": active }))
 }

@@ -8,7 +8,6 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::io::AsyncWriteExt as _;
@@ -36,12 +35,16 @@ pub struct BackgroundTaskManager {
     session_id: String,
     /// 持久登记（None = 测试态，内存自足）
     db: Option<crate::repo::Db>,
-    /// 本会话的后台执行任务，销毁时必须等它们全部收尾。
-    /// 只关闭、不取走：关闭后仍能 wait 到全部收尾，不会再新建一个挡不住新任务的表。
-    tracker: Mutex<TaskTracker>,
-    /// 关闭标记：与 tracker 同锁判读，置位后不再接受新任务。
-    /// 会话销毁时 spawn 与 shutdown 可能交错，没有它就会「关闭之后又起一个没人等的任务」
-    closed: AtomicBool,
+    /// 本会话的后台执行任务 + 关闭标记。销毁时必须等它们全部收尾；
+    /// 只关闭、不取走（取走会让后续 spawn 新建一个挡不住新任务的表）。
+    /// 「是否已关闭」与收编在同一把锁里判读：spawn 与 shutdown 交错时，
+    /// 不会出现「关闭之后又起一个没人等的任务」
+    gate: Mutex<TrackerGate>,
+}
+
+struct TrackerGate {
+    tracker: TaskTracker,
+    closed: bool,
 }
 
 /// 前台等待期的完成结果。任务在等待期内完成时直接交回工具调用，
@@ -137,8 +140,10 @@ impl BackgroundTaskManager {
             registry,
             session_id,
             db: None,
-            tracker: Mutex::new(TaskTracker::new()),
-            closed: AtomicBool::new(false),
+            gate: Mutex::new(TrackerGate {
+                tracker: TaskTracker::new(),
+                closed: false,
+            }),
         }
     }
 
@@ -154,20 +159,21 @@ impl BackgroundTaskManager {
         F: std::future::Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let tracker = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-        if self.closed.load(Ordering::Acquire) {
+        let gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.closed {
             tracing::warn!("后台任务管理器已关闭（会话销毁中），拒绝新任务");
             return false;
         }
-        tracker.spawn(task);
+        gate.tracker.spawn(task);
         true
     }
 
     pub fn has_active_tasks(&self) -> bool {
         !self
-            .tracker
+            .gate
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .tracker
             .is_empty()
     }
 
@@ -175,9 +181,9 @@ impl BackgroundTaskManager {
     /// 判读，所以返回之后不会再有任务悄悄跑起来
     pub async fn shutdown(&self) {
         let tracker = {
-            let tracker = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-            self.closed.store(true, Ordering::Release);
-            tracker.clone()
+            let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+            gate.closed = true;
+            gate.tracker.clone()
         };
         tracker.close();
         tracker.wait().await;

@@ -176,7 +176,7 @@ async fn fetch_url(client: &reqwest::Client, raw: &str) -> Result<String, String
     } else {
         raw
     };
-    Ok(truncate_chars(&content, MAX_OUTPUT_CHARS))
+    Ok(clip_with_marker(&content, MAX_OUTPUT_CHARS))
 }
 
 // ─── web_search（Tavily）───────────────────────────────────────
@@ -294,7 +294,7 @@ impl Tool for WebSearch {
                 i + 1,
                 r.title,
                 r.url,
-                truncate_chars(&r.content, MAX_SNIPPET_CHARS)
+                clip_with_marker(&r.content, MAX_SNIPPET_CHARS)
             ));
         }
         ToolResult::ok(out.trim_end().to_string())
@@ -304,7 +304,7 @@ impl Tool for WebSearch {
 // ─── 共享 ──────────────────────────────────────────────────────
 
 /// 字符级截断（UTF-8 边界安全；截断时追加标记）
-fn truncate_chars(s: &str, max: usize) -> String {
+fn clip_with_marker(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
     }
@@ -357,9 +357,9 @@ mod tests {
 
     #[test]
     fn truncate_respects_char_boundaries_and_marks() {
-        assert_eq!(truncate_chars("abc", 5), "abc");
+        assert_eq!(clip_with_marker("abc", 5), "abc");
         let long = "你好世界".repeat(100); // 多字节字符
-        let out = truncate_chars(&long, 10);
+        let out = clip_with_marker(&long, 10);
         assert!(out.starts_with("你好世界你好世界"));
         assert!(out.ends_with("[truncated]"));
     }

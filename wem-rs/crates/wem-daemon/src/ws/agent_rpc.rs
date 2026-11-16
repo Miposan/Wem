@@ -246,41 +246,22 @@ pub(super) async fn handle(
                 agent: Value,
             }
             let p: WriteParams = decode(params)?;
-            let mut full = crate::config_file::read_config_value().map_err(AppError::BadRequest)?;
-            if !full.is_object() {
-                return Err(AppError::BadRequest("配置文件根必须是 JSON 对象".into()));
-            }
-            let old_agent = full.get("agent").cloned().unwrap_or(json!({}));
-            let mut new_agent = old_agent.clone();
-            if let Some(providers) = p.agent.get("providers").cloned() {
-                let mut providers = providers;
-                if let Some(arr) = providers.as_array_mut() {
-                    restore_api_keys(arr, &old_agent);
+            let (_, summary) = crate::config_file::edit_section(&state.daemon, "agent", |old, new| {
+                if let Some(providers) = p.agent.get("providers").cloned() {
+                    let mut providers = providers;
+                    if let Some(arr) = providers.as_array_mut() {
+                        restore_api_keys(arr, old);
+                    }
+                    new["providers"] = providers;
                 }
-                new_agent["providers"] = providers;
-            }
-            if let Some(m) = p.agent.get("default_model") {
-                new_agent["default_model"] = m.clone();
-            }
-            if let Some(t) = p.agent.get("max_tokens") {
-                new_agent["max_tokens"] = t.clone();
-            }
-            let Some(object) = full.as_object_mut() else {
-                return Err(AppError::Internal("配置根节点不是 JSON 对象".into()));
-            };
-            object.insert("agent".into(), new_agent);
-            // 先构建并应用（reload 构建全成才换运行时）：失败就原地返回，磁盘没动过
-            let previous = crate::config_file::load();
-            let cfg = crate::config_file::build_config(&full).map_err(AppError::BadRequest)?;
-            let summary =
-                crate::config_file::apply(&state.daemon, cfg).map_err(AppError::BadRequest)?;
-            // 再落盘；落盘失败把运行时回滚回去，磁盘与内存不能各说一套
-            if let Err(e) = crate::config_file::write_config_value(&full) {
-                if let Err(rollback) = crate::config_file::apply(&state.daemon, previous) {
-                    tracing::error!("配置落盘失败后回滚运行时也失败: {rollback}");
+                if let Some(m) = p.agent.get("default_model") {
+                    new["default_model"] = m.clone();
                 }
-                return Err(AppError::BadRequest(e));
-            }
+                if let Some(t) = p.agent.get("max_tokens") {
+                    new["max_tokens"] = t.clone();
+                }
+            })
+            .map_err(AppError::BadRequest)?;
             to_value(json!({
                 "ok": true,
                 "default_model": summary.default_model,

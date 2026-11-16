@@ -208,7 +208,7 @@ impl Tool for AgentList {
                     let summary = if a.summary.is_empty() {
                         String::new()
                     } else {
-                        format!(" — {}", a.summary.chars().take(80).collect::<String>())
+                        format!(" — {}", crate::util::truncate_chars(&a.summary, 80))
                     };
                     out.push_str(&format!("[{}] {handle}{summary}\n", a.status));
                 }

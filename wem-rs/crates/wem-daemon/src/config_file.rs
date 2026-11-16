@@ -108,6 +108,45 @@ pub(crate) fn apply(
     Ok(summary)
 }
 
+/// 配置界面写路径的唯一实现：读全文 → 改一个段 → 构建并应用 → 落盘。
+///
+/// 两条 RPC（agent.config.write / audio.config.write）与它们各自的表单语义
+/// 只差「改哪一段」，提交顺序必须共用这一份：
+/// 1. 先构建并应用（reload 构建全成才换运行时）——失败就地返回，磁盘没动过；
+/// 2. 再落盘——失败把运行时回滚回去，磁盘与内存不能各说一套。
+/// 闭包拿旧段（还原打码 key 用）与新段（待写内容）自己改。
+pub(crate) fn edit_section<F>(
+    state: &DaemonState,
+    section: &str,
+    edit: F,
+) -> Result<(Arc<Config>, wem_core::agent::sessions::ReloadSummary), String>
+where
+    F: FnOnce(&serde_json::Value, &mut serde_json::Value),
+{
+    let mut full = read_config_value()?;
+    let Some(object) = full.as_object_mut() else {
+        return Err("配置文件根必须是 JSON 对象".into());
+    };
+    let old = object
+        .get(section)
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let mut new = old.clone();
+    edit(&old, &mut new);
+    object.insert(section.to_string(), new);
+
+    let previous = load();
+    let cfg = build_config(&full)?;
+    let summary = apply(state, cfg.clone())?;
+    if let Err(error) = write_config_value(&full) {
+        if let Err(rollback) = apply(state, previous) {
+            tracing::error!("配置落盘失败后回滚运行时也失败: {rollback}");
+        }
+        return Err(error);
+    }
+    Ok((cfg, summary))
+}
+
 /// 首次加载：宽松策略——失败回退默认值（保进程可启动）
 fn load_initial() -> Config {
     let config_path = wem_protocol::paths::config_path();
