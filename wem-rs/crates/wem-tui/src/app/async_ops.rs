@@ -891,18 +891,24 @@ impl App {
         self.save_state();
         self.main.chat.set_entries(entries);
         self.history_window = history_window;
-        self.main.chat.streaming_text.clear();
-        self.main.chat.streaming_thinking.clear();
-        self.input.clear();
-        self.main.scroll.offset = 0;
-        self.main.scroll.auto_follow = true;
-        self.picker.close();
-        self.landing = false;
-        self.phase = AppPhase::Idle;
+        // 同一个会话的重建（事件滞后/断线恢复）不能砸掉正在跑的现场：
+        // 快照里没有流式缓冲，清掉就等于把模型正在输出的字抹了
+        if switched {
+            self.main.chat.streaming_text.clear();
+            self.main.chat.streaming_thinking.clear();
+        }
+        // 只有真的换了会话才重置「人在哪儿」：同一会话的滞后重建若清掉
+        // 草稿、拉回首行、把 phase 打回 Idle，用户看到的就是「对话中途
+        // 自己跳了一下」——而模型可能还在跑
+        if switched {
+            self.input.clear();
+            self.main.scroll.offset = 0;
+            self.main.scroll.auto_follow = true;
+            self.picker.close();
+            self.landing = false;
+            self.phase = AppPhase::Idle;
+        }
         self.async_state.invalidate_session();
-        self.main.chat.push_entry(ChatEntry::SystemInfo {
-            text: "✓ 会话已就绪".into(),
-        });
         if restored_truncated {
             self.toast = Some((
                 "已显示最近记录；向上滚动继续加载更早历史".into(),

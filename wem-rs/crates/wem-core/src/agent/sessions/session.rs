@@ -186,19 +186,28 @@ impl Session {
         let session = Arc::downgrade(self);
         tokio::spawn(async move {
             let Some(mut notices) = tasks.take_receiver().await else {
+                tracing::warn!("通知接收端已被取走：本会话将收不到任务完成通知");
                 return;
             };
             loop {
                 let notice = tokio::select! {
-                    _ = cancel.cancelled() => break,
+                    _ = cancel.cancelled() => {
+                        tracing::warn!("任务通知循环被取消：本会话不再消费通知");
+                        break;
+                    }
                     notice = notices.recv() => match notice {
                         Some(notice) => notice,
-                        None => break,
+                        None => {
+                            tracing::warn!("任务通知总线关闭：本会话不再消费通知");
+                            break;
+                        }
                     },
                 };
                 let Some(session) = session.upgrade() else {
+                    tracing::warn!("任务通知循环退出：Session 已释放");
                     break;
                 };
+                tracing::debug!(session = %session.id, text = %notice.text, "收到任务通知，准备注入");
                 // 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流——
                 // 人类不想读这类噪音；子 agent 汇报与系统提示照常显示
                 if notice.source.shown_in_chat() {
@@ -1495,6 +1504,27 @@ impl Session {
         match target.as_deref() {
             None | Some(MAIN_ACTOR) => self.inject_and_start(notice).await,
             Some(target) => self.deliver_to_sub_agent(target, notice).await,
+        }
+    }
+
+    /// daemon 退休前的交代：把仍在跑的后台任务写成一条历史消息。
+    ///
+    /// 进程一退，这些任务的监视就断了，下次启动只会看到 interrupted 状态位——
+    /// 状态位不进上下文，模型因此只知道「任务没了」，不知道为什么。
+    /// 这条消息补上原因，让下一轮能自己决定要不要重跑。返回写入的任务数。
+    pub fn note_tasks_interrupted_by_retirement(&self) -> usize {
+        let running = self.execution.tasks.running();
+        let Some(message) =
+            crate::agent::tasks::interruption_notice(&running)
+        else {
+            return 0;
+        };
+        match self.agent_message_log().write(&HistoryWrite::Message(message)) {
+            Ok(()) => running.len(),
+            Err(error) => {
+                tracing::warn!(session = %self.id, %error, "退休前写后台任务中断说明失败");
+                0
+            }
         }
     }
 

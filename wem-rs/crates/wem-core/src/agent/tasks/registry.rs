@@ -183,6 +183,13 @@ pub trait TaskStop: Send + Sync {
 pub trait TaskOutputSource: Send + Sync {
     /// 读输出。offset 为 None 从头读；None 表示当前没有可追加的新输出。
     async fn read(&self, offset: Option<usize>) -> Option<String>;
+
+    /// 最后一次产出的时刻（文件 mtime / 缓冲最后一次追加）。
+    /// None = 这个源不报时间。task_output 用它区分「刚启动还没输出」与
+    /// 「已经静默十分钟」——两者在文本上完全一样，模型只能靠它判断要不要等
+    async fn last_output_at(&self) -> Option<std::time::SystemTime> {
+        None
+    }
 }
 
 /// 一条登记行
@@ -441,7 +448,20 @@ impl TaskRegistry {
     /// 发通知（本 Session 的通知循环消费 → 注入/唤醒主 Agent）。
     /// 完成通知必须保序到达；接收端已关闭时登记表仍保留最终状态。
     pub fn notify(&self, notice: Notice) {
-        let _ = self.notify_tx.send(notice);
+        tracing::debug!(
+            session = %self.owner_session_id,
+            source = ?notice.source,
+            text = %notice.text,
+            "任务通知入总线"
+        );
+        if self.notify_tx.send(notice).is_err() {
+            // 接收端没了 = 这个会话此后收不到任何任务完成通知。
+            // 静默丢弃会让模型只能靠轮询发现结果，必须留痕
+            tracing::error!(
+                session = %self.owner_session_id,
+                "任务通知无接收端，通知被丢弃（会话通知循环已退出）"
+            );
+        }
     }
 
     /// 查单条：id 命中优先，其次按名字（子 agent 命名后 model 可凭名字寻址）。
@@ -460,6 +480,18 @@ impl TaskRegistry {
     /// 只查某个 agent 拥有的执行单元。
     pub fn find_for_agent(&self, agent_id: &str, needle: &str) -> Option<Arc<TaskRecord>> {
         self.find(needle).filter(|task| task.agent_id == agent_id)
+    }
+
+    /// 仍在运行的行。daemon 退休前用它列「即将被中断的任务」——
+    /// 这里只读不改状态：终态由下次启动的孤儿修复落定
+    pub fn running(&self) -> Vec<Arc<TaskRecord>> {
+        self.tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|r| matches!(r.status, TaskStatus::Running))
+            .cloned()
+            .collect()
     }
 
     /// 本会话的任务清单（running 在前，其余按启动时间倒序；Arc 共享）
@@ -532,6 +564,39 @@ impl TaskRegistry {
         self.announce();
         Some(removed)
     }
+}
+
+/// 退休中断说明：把即将被中断的任务列成一条消息。
+///
+/// 纯函数——措辞与列举只有这一处；会话侧拿到后负责落历史。
+/// 返回 None = 没有在跑的任务，不需要交代。
+pub fn interruption_notice(running: &[Arc<TaskRecord>]) -> Option<wem_protocol::message::Message> {
+    use wem_protocol::message::{ContentBlock, Message, MessageKind, MessageSender};
+    if running.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = running
+        .iter()
+        .map(|task| {
+            let label = if task.name.is_empty() {
+                task.summary.clone()
+            } else {
+                task.name.clone()
+            };
+            format!("- {}（{}）", label, task.id)
+        })
+        .collect();
+    Some(Message::from_parts(
+        MessageSender::new("system"),
+        MessageKind::Notice,
+        vec![ContentBlock::Text {
+            text: format!(
+                "[system] daemon 退休：以下后台任务被中断，不会产生结果（客户端断开后进程退出）。\
+                 需要时请重新运行：\n{}",
+                lines.join("\n")
+            ),
+        }],
+    ))
 }
 
 #[cfg(test)]
@@ -649,6 +714,26 @@ mod tests {
             reg.find(&guard_id).unwrap().status,
             TaskStatus::Done { .. }
         ));
+    }
+
+    /// 退休中断说明：指明是哪个任务、并说明为什么没有结果
+    #[test]
+    fn interruption_notice_lists_tasks_and_reason() {
+        let reg = Arc::new(TaskRegistry::new_for_test());
+        let _guard = reg.clone().spawn(TaskSpawn {
+            agent_id: "main".into(),
+            kind: TaskKind::background_command(),
+            name: String::new(),
+            summary: "cargo test".into(),
+            output: None,
+            stop: None,
+        });
+        let running = reg.running();
+        let message = interruption_notice(&running).expect("有任务就该有说明");
+        let text = message.text_content().unwrap_or_default();
+        assert!(text.contains("被中断"), "{text}");
+        assert!(text.contains("cargo test"), "说明要指明是哪个任务: {text}");
+        assert!(interruption_notice(&[]).is_none(), "没有任务时不需要交代");
     }
 
     /// 开放 kind：App 新增长期对象不需要修改 TaskKind 枚举

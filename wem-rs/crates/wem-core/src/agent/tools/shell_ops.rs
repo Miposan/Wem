@@ -202,6 +202,41 @@ mod tests {
         assert!(tasks.is_empty(), "快速前台命令不应留下长任务登记行");
     }
 
+    /// 前台等待期结束后转后台的命令，跑完仍必须发完成通知。
+    /// 复现用户实拍：后台任务结束了，模型却一直没收到通知（只能靠轮询）
+    #[tokio::test]
+    async fn backgrounded_command_notifies_after_waiter_gave_up() {
+        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
+        let mut notices = ctx.resources.tasks.take_receiver().await.expect("通道未被取走");
+        let command = if cfg!(target_os = "windows") {
+            "Start-Sleep -Milliseconds 400; Write-Output done"
+        } else {
+            "sleep 0.4; echo done"
+        };
+
+        let out = ShellExec
+            .execute(
+                serde_json::json!({
+                    "command": command,
+                    "description": "验证转后台后的完成通知",
+                    "timeout_secs": 0,
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(out.content.contains("moved to background task"), "{out:?}");
+
+        let notice = tokio::time::timeout(std::time::Duration::from_secs(15), notices.recv())
+            .await
+            .expect("转后台后应收到完成通知")
+            .expect("通知通道应保持打开");
+        assert!(
+            notice.text.contains("completed") || notice.text.contains("完成"),
+            "通知正文应说明完成: {}",
+            notice.text
+        );
+    }
+
     /// 超过前台等待期时不杀命令、不重启命令，而是把同一任务转成后台句柄。
     #[tokio::test]
     async fn slow_foreground_command_moves_to_background() {

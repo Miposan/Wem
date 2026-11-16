@@ -86,6 +86,12 @@ async fn retirement_watchdog(
         tick.tick().await;
         let idle = connections.is_empty() && !sessions.has_active_work().await;
         if clock.observe(idle, Instant::now()) {
+            // 退休即进程退出：先把仍在跑的后台任务写成一条历史说明，
+            // 否则模型下一轮只看到 interrupted 状态位，不知道任务为什么没了
+            let noted = sessions.note_interrupted_tasks();
+            if noted > 0 {
+                tracing::info!("退休前已为 {noted} 个进行中的后台任务留下中断说明");
+            }
             tracing::info!("无客户端连接超过 {}s，daemon 退休", RETIRE_GRACE.as_secs());
             let _ = shutdown.send(());
             return;

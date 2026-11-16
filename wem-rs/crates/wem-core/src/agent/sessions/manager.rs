@@ -482,6 +482,17 @@ impl SessionManager {
         false
     }
 
+    /// daemon 退休前调用：为每个仍在跑后台任务的会话落一条中断说明。
+    /// 退休即进程退出，任务监视随之消失——不写这条，模型下一轮只会看到
+    /// interrupted 状态位，却不知道任务为什么没了。返回写入的任务总数。
+    pub fn note_interrupted_tasks(&self) -> usize {
+        self.catalog
+            .list()
+            .iter()
+            .map(|session| session.note_tasks_interrupted_by_retirement())
+            .sum()
+    }
+
     /// 销毁会话：热会话先关闭入口、取消执行，并等待真实 Run 任务释放读租约；
     /// 取得生命周期写租约后才提交“删 DB + 删内存 + 删数据目录”。冷会话没有
     /// 运行期对象可等待，直接在同一装载门内删除持久事实。
@@ -1404,6 +1415,31 @@ mod tests {
             second_events.try_recv().is_err(),
             "notice leaked into another session"
         );
+    }
+
+    /// daemon 退休前的交代：仍在跑的后台任务要留下「被中断」的历史说明。
+    /// 否则下一轮模型只看到 interrupted 状态位，不知道任务为什么没有结果
+    #[tokio::test]
+    async fn retirement_notes_interrupted_tasks() {
+        let mgr = SessionManager::new();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let session = mgr.get_session(&id).unwrap();
+        let _guard = session
+            .execution
+            .tasks
+            .clone()
+            .spawn(crate::agent::tasks::TaskSpawn {
+                agent_id: "main".into(),
+                kind: crate::agent::tasks::TaskKind::background_command(),
+                name: String::new(),
+                summary: "cargo test".into(),
+                output: None,
+                stop: None,
+            });
+
+        assert_eq!(mgr.note_interrupted_tasks(), 1, "一个进行中任务应写一条说明");
     }
 
     /// 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流——通知循环
