@@ -618,6 +618,7 @@ mod tests {
                     crate::agent::provider::ContentBlock::Image { path: path.clone() },
                 ],
                 is_error: false,
+                artifact: None,
             }],
         }];
         let out = ChatClient::convert_messages("sys", &msgs, true);
@@ -648,6 +649,7 @@ mod tests {
                         ContentBlock::Image { path },
                     ],
                     is_error: false,
+                    artifact: None,
                 },
                 ContentBlock::ToolResult {
                     tool_use_id: "call_b".into(),
@@ -655,6 +657,7 @@ mod tests {
                         text: "plain".into(),
                     }],
                     is_error: false,
+                    artifact: None,
                 },
             ],
         }];

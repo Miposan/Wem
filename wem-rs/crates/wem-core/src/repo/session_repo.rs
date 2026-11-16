@@ -1415,6 +1415,7 @@ mod tests {
                 tool_use_id: "call_1".into(),
                 content: vec![ContentBlock::Text { text: "ok".into() }],
                 is_error: false,
+                artifact: None,
             }],
         );
         append(&conn, "s1", Some("s1"), &Message::user("hi"), "t").unwrap();

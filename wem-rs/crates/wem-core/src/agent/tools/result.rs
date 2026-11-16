@@ -1,6 +1,7 @@
 //! Result — 工具的结果与落点（ToolResult + Outcome + 摘要/落盘 helper）
 
 use serde::{Deserialize, Serialize};
+use wem_protocol::message::ToolArtifactRef;
 
 /// 工具结果的两种落点（02 阶段五）。
 ///
@@ -46,6 +47,9 @@ pub struct ToolResult {
     /// 附带图片的本地路径（空 = 纯文字结果，绝大多数工具）
     #[serde(default)]
     pub images: Vec<String>,
+    /// 完整结果落盘后的引用；context 投影时转为模型可见文本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<ToolArtifactRef>,
     pub outcome: Outcome,
 }
 
@@ -55,6 +59,7 @@ impl ToolResult {
         Self {
             content: content.into(),
             images: Vec::new(),
+            artifact: None,
             outcome: Outcome::Done { bad: false },
         }
     }
@@ -63,6 +68,7 @@ impl ToolResult {
         Self {
             content: content.into(),
             images: Vec::new(),
+            artifact: None,
             outcome: Outcome::Fault,
         }
     }
@@ -71,6 +77,7 @@ impl ToolResult {
         Self {
             content: content.into(),
             images: Vec::new(),
+            artifact: None,
             outcome: Outcome::Denied,
         }
     }
@@ -80,6 +87,7 @@ impl ToolResult {
         Self {
             content: content.into(),
             images: Vec::new(),
+            artifact: None,
             outcome: Outcome::Done { bad: true },
         }
     }
@@ -88,12 +96,29 @@ impl ToolResult {
         Self {
             content: content.into(),
             images,
+            artifact: None,
             outcome: Outcome::Done { bad: false },
         }
     }
     /// 给模型看的错误标记（Outcome 的投影，替代旧 is_error 字段）
     pub fn is_error(&self) -> bool {
         self.outcome.is_error()
+    }
+
+    /// 把过大的正文收缩为预览。
+    ///
+    /// 第一次收缩会把完整正文落盘并生成 artifact；之后再次收缩只缩短预览，
+    /// 始终保留指向原始全文的 artifact，避免批级预算把单工具全文降级成
+    /// “预览的预览”。
+    pub(crate) async fn spill(&mut self, session_id: &str, keep_bytes: usize) {
+        if self.artifact.is_some() {
+            self.content = truncate_preview(&self.content, keep_bytes);
+            return;
+        }
+
+        let spilled = spill_content(session_id, &self.content, keep_bytes).await;
+        self.content = spilled.preview;
+        self.artifact = spilled.artifact;
     }
 }
 
@@ -109,6 +134,7 @@ impl From<wem_protocol::session::AppResult> for ToolResult {
         Self {
             content: result.content,
             images: Vec::new(),
+            artifact: None,
             outcome,
         }
     }
@@ -167,21 +193,76 @@ async fn prune_spill_files(dir: &std::path::Path) {
 
 /// 超大输出落盘到会话数据目录，返回正文（预览 + 原始大小 + 文件路径）。
 /// 落盘失败退化为只截断（02：落盘失败绝不让一次成功的调用变成错误）。
-pub async fn spill_content(session_id: &str, content: &str, keep_chars: usize) -> String {
+struct SpilledContent {
+    preview: String,
+    artifact: Option<ToolArtifactRef>,
+}
+
+async fn spill_content(session_id: &str, content: &str, keep_bytes: usize) -> SpilledContent {
     let dir = spill_dir(session_id).await;
     let path = dir.join(format!("{}.txt", uuid::Uuid::new_v4()));
-    let total = content.len();
+    let original_bytes = content.len() as u64;
     let saved = tokio::fs::write(&path, content).await.is_ok();
     prune_spill_files(&dir).await;
-    let cut = content.floor_char_boundary(keep_chars);
-    if saved {
-        format!(
-            "{}\n\n[... truncated ({} chars), full output saved to: {}]",
-            &content[..cut],
-            total,
-            path.display()
-        )
-    } else {
-        format!("{}\n\n[... truncated ({} chars)]", &content[..cut], total)
+    SpilledContent {
+        preview: truncate_preview(content, keep_bytes),
+        artifact: saved.then(|| ToolArtifactRef {
+            path: path.to_string_lossy().into_owned(),
+            original_bytes,
+        }),
+    }
+}
+
+fn truncate_preview(content: &str, keep_bytes: usize) -> String {
+    if content.len() <= keep_bytes {
+        return content.to_string();
+    }
+    let cut = content.floor_char_boundary(keep_bytes);
+    format!(
+        "{}\n\n[... truncated from {} bytes, kept {} bytes]",
+        &content[..cut],
+        content.len(),
+        cut
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ToolResult;
+    use wem_protocol::message::ToolArtifactRef;
+
+    #[tokio::test]
+    async fn spill_returns_a_structured_artifact_reference() {
+        let session_id = format!("spill-test-{}", uuid::Uuid::new_v4().simple());
+        let content = "0123456789".repeat(100);
+        let mut result = ToolResult::ok(content.clone());
+
+        result.spill(&session_id, 20).await;
+
+        let artifact = result.artifact.expect("artifact should be saved");
+        assert_eq!(artifact.original_bytes, content.len() as u64);
+        assert_eq!(
+            tokio::fs::read_to_string(&artifact.path).await.unwrap(),
+            content
+        );
+        assert!(result.content.contains("[... truncated"));
+
+        let _ = tokio::fs::remove_dir_all(wem_protocol::paths::session_dir(&session_id)).await;
+    }
+
+    #[tokio::test]
+    async fn repeated_spill_keeps_the_original_artifact() {
+        let original = ToolArtifactRef {
+            path: "original.txt".into(),
+            original_bytes: 100_000,
+        };
+        let mut result = ToolResult::ok("x".repeat(10_000));
+        result.artifact = Some(original.clone());
+
+        result.spill("unused-session", 20).await;
+
+        assert_eq!(result.artifact, Some(original));
+        assert!(result.content.len() < 10_000);
+        assert!(result.content.contains("[... truncated"));
     }
 }

@@ -205,6 +205,7 @@ impl AnthropicClient {
                             tool_use_id,
                             content,
                             is_error,
+                            ..
                         } => {
                             // 子块投影：Text 形状同构直出，Image 物化成 Anthropic image 块
                             //（executor 恒产 Text 块，subs 不会为空）
@@ -752,6 +753,7 @@ mod tests {
                     ContentBlock::Image { path: path.clone() },
                 ],
                 is_error: false,
+                artifact: None,
             }],
         }];
         let out = AnthropicClient::convert_messages(&msgs, true, true, false);

@@ -4,12 +4,9 @@
 //! 遗留、未来 hook/记忆注入的副作用），输出给 provider 的 messages 必须
 //! 合法。与「组装（pipeline）/ 压缩（compact）/ 计量（usage）」并列的一等职责。
 //!
-//! 作用于组装候选消息（&mut [Message]）：截断只动 ToolResult
-//! 来源的消息——来源标记让「谁能被截断」从内容猜测变成身份判断。
-//! 当前两条规则：
-//! - 截断超长 tool_result（预算/长度修正，防止单条结果撑爆上下文）
-//! - tool_use↔tool_result 配对（Anthropic 端点严格要求 assistant 的每个
-//!   tool_use 在下一条 user 消息里有对应 tool_result，孤儿直接 400）
+//! 作用于组装候选消息：预算约束只动 ToolResult 来源；随后修复
+//! tool_use↔tool_result 配对，并删除修复后变空的消息。模型请求和
+//! fork 上下文转交分别复用这两个清洗阶段。
 
 use wem_protocol::message::{ContentBlock, Message, MessageKind};
 
@@ -28,34 +25,111 @@ fn tool_result_limit(max_tokens: u32) -> usize {
 ///
 /// 预算按整个工具结果算（不是单个 Text 子块）——多个子块各自贴线会合计超标。
 /// 只截 Text 子块；Image 子块不截（大小防线在产出侧，file_read 限 3.75MB）。
-pub(crate) fn truncate_tool_results(messages: &mut [Message], max_tokens: u32) {
+pub(crate) fn constrain_tool_results(messages: &mut [Message], max_tokens: u32) {
     let limit = tool_result_limit(max_tokens);
-    for v in messages.iter_mut() {
-        // 只动 ToolResult 来源（按身份截断，不碰用户消息与其他来源）
-        if v.kind != MessageKind::ToolResult {
-            continue;
-        }
-        for block in v.content.iter_mut() {
+    for message in messages
+        .iter_mut()
+        .filter(|message| message.kind == MessageKind::ToolResult)
+    {
+        let lengths: Vec<usize> = message
+            .content
+            .iter()
+            .map(|block| match block {
+                ContentBlock::ToolResult { content, .. } => content
+                    .iter()
+                    .map(|sub| match sub {
+                        ContentBlock::Text { text } => text.len(),
+                        _ => 0,
+                    })
+                    .sum(),
+                _ => 0,
+            })
+            .collect();
+        let limits = fair_result_limits(&lengths, limit);
+        for (block, block_limit) in message.content.iter_mut().zip(limits) {
             if let ContentBlock::ToolResult { content, .. } = block {
-                let mut used = 0usize;
-                for sub in content.iter_mut() {
-                    if let ContentBlock::Text { text } = sub {
-                        let remaining = limit.saturating_sub(used);
-                        if text.len() > remaining {
-                            let original_len = text.len();
-                            text.truncate(text.floor_char_boundary(remaining));
-                            text.push_str(&format!(
-                                "\n[truncated: {original_len} bytes, kept {remaining}]"
-                            ));
-                            used = limit; // 预算耗尽，后续 Text 子块清空
-                        } else {
-                            used += text.len();
-                        }
-                    }
-                }
+                truncate_result_content(content, block_limit);
             }
         }
     }
+}
+
+/// 把整条 ToolResult 消息的预算公平分给每个调用结果。
+///
+/// 先给所有结果均分；短结果未用完的份额继续回流给超长结果。并行工具批次
+/// 因此不会出现“第一个结果吞掉全部预算，后续结果只剩空正文”。
+fn fair_result_limits(lengths: &[usize], total: usize) -> Vec<usize> {
+    let mut remaining = total;
+    let mut limits = vec![0; lengths.len()];
+    let mut active: Vec<usize> = lengths
+        .iter()
+        .enumerate()
+        .filter_map(|(index, length)| (*length > 0).then_some(index))
+        .collect();
+
+    while !active.is_empty() {
+        let share = remaining / active.len();
+        if share == 0 {
+            for index in active.into_iter().take(remaining) {
+                limits[index] = 1;
+            }
+            break;
+        }
+        let mut next = Vec::new();
+        let mut consumed_short = false;
+        for index in active {
+            if lengths[index] <= share {
+                limits[index] = lengths[index];
+                remaining = remaining.saturating_sub(lengths[index]);
+                consumed_short = true;
+            } else {
+                next.push(index);
+            }
+        }
+        if !consumed_short {
+            let mut extra = remaining % next.len();
+            for index in next {
+                limits[index] = share + usize::from(extra > 0);
+                extra = extra.saturating_sub(1);
+            }
+            break;
+        }
+        active = next;
+    }
+    limits
+}
+
+fn truncate_result_content(content: &mut [ContentBlock], limit: usize) {
+    let mut used = 0usize;
+    for sub in content.iter_mut() {
+        let ContentBlock::Text { text } = sub else {
+            continue;
+        };
+        let remaining = limit.saturating_sub(used);
+        if text.len() > remaining {
+            let original_len = text.len();
+            text.truncate(text.floor_char_boundary(remaining));
+            text.push_str(&format!(
+                "\n[truncated: {original_len} bytes, kept {remaining}]"
+            ));
+            used = limit;
+        } else {
+            used += text.len();
+        }
+    }
+}
+
+/// 模型请求出口的统一清洗顺序：预算约束 → 工具配对 → 空消息清理。
+pub(crate) fn sanitize_model_messages(messages: &mut Vec<Message>, max_tokens: u32) {
+    constrain_tool_results(messages, max_tokens);
+    ensure_tool_pairing(messages);
+    messages.retain(|message| !message.content.is_empty());
+}
+
+/// fork/deferred agent 的上下文转交只需结构安全；额度由目标 Agent 自己应用。
+pub(crate) fn sanitize_transferred_messages(messages: &mut Vec<Message>) {
+    ensure_tool_pairing(messages);
+    messages.retain(|message| !message.content.is_empty());
 }
 
 /// 配对保证：无论历史如何，输出给 provider 的 messages 必须满足 Anthropic 的
@@ -206,6 +280,7 @@ mod tests {
                     tool_use_id: id.to_string(),
                     content: vec![ContentBlock::Text { text: "ok".into() }],
                     is_error: false,
+                    artifact: None,
                 })
                 .collect(),
         )
@@ -246,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn truncate_caps_long_text_and_marks() {
+    fn constrain_caps_long_text_and_marks() {
         // 超阈值截断并标注，Image 子块不动；只动 ToolResult 来源（按身份截断）
         let long_result = Message::from_parts(
             wem_protocol::message::MessageSender::new(wem_protocol::message::MessageSender::TOOL),
@@ -262,12 +337,13 @@ mod tests {
                     },
                 ],
                 is_error: false,
+                artifact: None,
             }],
         );
         // 用户消息带同体量的 ToolResult 块（历史遗留形态）→ 来源不是 ToolResult，不截
         let user_msg_with_result = Message::user("a".repeat(10_000));
         let mut msgs = vec![long_result, user_msg_with_result];
-        truncate_tool_results(&mut msgs, 100_000); // limit = 8_000
+        constrain_tool_results(&mut msgs, 100_000); // limit = 8_000
         let ContentBlock::ToolResult { content, .. } = &msgs[0].content[0] else {
             panic!("应仍是 ToolResult");
         };
@@ -284,5 +360,59 @@ mod tests {
             panic!()
         };
         assert_eq!(text.len(), 10_000, "User 来源的消息不截");
+    }
+
+    #[test]
+    fn constrain_fairly_shares_budget_across_parallel_results() {
+        let result = Message::from_parts(
+            wem_protocol::message::MessageSender::new(wem_protocol::message::MessageSender::TOOL),
+            MessageKind::ToolResult,
+            vec![
+                tool_result_block("t1", "a".repeat(10_000)),
+                tool_result_block("t2", "b".repeat(10_000)),
+                tool_result_block("t3", "c".repeat(10_000)),
+            ],
+        );
+        let mut messages = vec![result];
+
+        constrain_tool_results(&mut messages, 100_000);
+
+        for block in &messages[0].content {
+            let ContentBlock::ToolResult { content, .. } = block else {
+                panic!("expected tool result");
+            };
+            let ContentBlock::Text { text } = &content[0] else {
+                panic!("expected text");
+            };
+            assert!(text.len() > 2_000, "each result should keep a fair share");
+            assert!(text.contains("[truncated:"), "oversized result is marked");
+        }
+    }
+
+    #[test]
+    fn fair_budget_redistributes_unused_short_result_capacity() {
+        assert_eq!(
+            fair_result_limits(&[100, 10_000, 10_000], 6_000),
+            vec![100, 2_950, 2_950]
+        );
+    }
+
+    #[test]
+    fn transferred_context_drops_unpaired_assistant_messages() {
+        let mut messages = vec![Message::user("keep"), tool_use_msg(&["orphan"])];
+
+        sanitize_transferred_messages(&mut messages);
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text_content(), Some("keep"));
+    }
+
+    fn tool_result_block(tool_use_id: &str, text: String) -> ContentBlock {
+        ContentBlock::ToolResult {
+            tool_use_id: tool_use_id.into(),
+            content: vec![ContentBlock::Text { text }],
+            is_error: false,
+            artifact: None,
+        }
     }
 }

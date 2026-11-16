@@ -25,6 +25,6 @@ thinking: string | null,
  */
 fallback_model: string | null,
 /**
- * 会话 token 预算（input+output 累计；超限暂停本轮）
+ * 单次 Run 的 input+output 累计硬上限；上下文窗口额度由全局角色配置控制。
  */
 budget_tokens: number | null, };

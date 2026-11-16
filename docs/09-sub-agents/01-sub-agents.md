@@ -90,13 +90,15 @@ spawn_agent(task, tools?, name?)
 
 ```text
 fork_current()
-  → 克隆主 Agent 当前上下文
+  → 克隆主 Agent 当前安全上下文
   → 原 main 变成后台子 Agent
   → 前台 main 回到空闲
   → 用户继续输入
 ```
 
 spawn 是“另起一条线”，fork 是“这条线转后台，前台腾出来”。用户看到的仍是同一条会话。
+
+fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结果的工具调用。导出 checkpoint 前会先执行与模型出口相同的工具配对修复，移除未闭合调用和修复后变空的消息，再交给子 Agent。
 
 ## 四、控制协议
 
@@ -139,6 +141,8 @@ flowchart LR
 ```
 
 消息不中断当前 Step。接收方在下一个决策边界读到它，避免拆散 `tool_use` 和 `tool_result` 配对。
+
+`send_to_main` 只负责入队，不等待回复。子 Agent 发出的问题会在主 Agent 的下一个决策边界出现；如果必须等答案，子 Agent 发完消息后结束当前轮，主 Agent 处理完再通过 `send_to_sub_agent` 唤醒它。这样不会在子 Agent 内部维护一套跨 Agent 的同步 RPC。
 
 主 Agent 给子 Agent 发消息时，目标状态透明分流：
 

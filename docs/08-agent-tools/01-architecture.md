@@ -262,6 +262,24 @@ Hook
 长任务登记
 ```
 
+工具结果超过自身上限时会保存到会话数据目录，并把 `ToolArtifactRef` 留在 `ToolResult` 内容块里。完整结果不再依赖预览字符串尾部的「文件在哪」提示；后续上下文裁剪只处理正文，路径和原始大小仍然是结构化事实。
+
+```mermaid
+flowchart TB
+    output["工具原始输出"] --> single{"超过单工具上限？"}
+    single -- "是" --> artifact["完整正文落盘<br/>生成 ToolArtifactRef"]
+    artifact --> preview["正文缩为预览"]
+    single -- "否" --> batch{"同批总量超过预算？"}
+    preview --> batch
+    batch -- "是，已有 artifact" --> shrink["只缩短预览"]
+    batch -- "是，没有 artifact" --> artifact
+    batch -- "否" --> fair["Composer 公平分配结果预算"]
+    shrink --> fair
+    fair --> request["模型请求<br/>正文预览 + artifact 路径"]
+```
+
+同一条结果可能先经过单工具上限，再经过整批结果预算。第二次收缩只缩短预览，不会把已有预览重新落盘，也不会覆盖指向原始正文的 `ToolArtifactRef`。
+
 并发安全调用可以进入并发批，上限 8；非并发安全调用串行。结果最后按模型原始顺序返回。
 
 ## 七、TaskRegistry

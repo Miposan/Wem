@@ -680,6 +680,7 @@ impl AgentLoop {
                         result: ToolResult {
                             content: "参数无效（疑似输出被截断），请重新发起该调用".to_string(),
                             images: Vec::new(),
+                            artifact: None,
                             outcome: crate::agent::tools::Outcome::Fault,
                         },
                         summary: format!("调用 {} 参数无效", tc.name),
@@ -1070,6 +1071,7 @@ impl AgentLoop {
                     text: "已取消".to_string(),
                 }],
                 is_error: true,
+                artifact: None,
             })
             .collect();
         let msg = Message::from_parts(
@@ -1100,6 +1102,7 @@ impl AgentLoop {
                     tool_use_id: o.id.clone(),
                     content: blocks,
                     is_error: o.result.is_error(),
+                    artifact: o.result.artifact.clone(),
                 }
             })
             .collect();
@@ -1164,12 +1167,7 @@ impl AgentLoop {
             if used <= Self::BATCH_RESULT_BUDGET {
                 continue;
             }
-            o.result.content = crate::agent::tools::spill_content(
-                session_id,
-                &o.result.content,
-                Self::BATCH_SPILL_PREVIEW,
-            )
-            .await;
+            o.result.spill(session_id, Self::BATCH_SPILL_PREVIEW).await;
         }
         results
     }

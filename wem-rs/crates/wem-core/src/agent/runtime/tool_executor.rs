@@ -393,8 +393,7 @@ impl AgentLoop {
         if let Some(e) = &entry {
             let max = e.tool().max_result_chars();
             if result.content.len() > max {
-                result.content =
-                    crate::agent::tools::spill_content(session_id, &result.content, max).await;
+                result.spill(session_id, max).await;
             }
         }
         // PostToolUse hook（对标 Claude Code，工具执行后通知）。

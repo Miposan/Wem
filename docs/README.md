@@ -103,9 +103,7 @@ flowchart TB
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [05-agent-runtime/01-architecture.md](05-agent-runtime/01-architecture.md) | 内核架构：核心类型怎么分、一轮对话的完整流程、取消、工具批次、消息入口与 fork | 已实施 |
-| [05-agent-runtime/02-resilience.md](05-agent-runtime/02-resilience.md) | 出错时的兜底：超窗、断流、崩溃、取消盲区 | 定稿（已实施） |
-| [05-agent-runtime/03-behavior.md](05-agent-runtime/03-behavior.md) | 行为框架：准则、验证闭环、项目说明书、提问工具、请求前缀 | 定稿（已实施） |
-| [05-agent-runtime/04-pending-messages.md](05-agent-runtime/04-pending-messages.md) | 待投递的消息：忙时输入的一条队列、两档投递时机、记账与崩溃恢复 | 已实施 |
+| [05-agent-runtime/02-pending-messages.md](05-agent-runtime/02-pending-messages.md) | 待投递的消息：忙时输入的一条队列、两档投递时机、记账与崩溃恢复 | 已实施 |
 
 ### 06 上下文管理
 

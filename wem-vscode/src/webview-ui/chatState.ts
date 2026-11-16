@@ -133,7 +133,7 @@ export function rebuildEntries(messages: SessionMessage[]): Entry[] {
         const entry = index === undefined ? undefined : entries[index]
         if (entry?.kind === 'tool') {
           entry.status = block.is_error ? 'error' : 'done'
-          entry.result = block.content
+          const result = block.content
             .map((item) => {
               if (item.type === 'text') return item.text
               if (item.type === 'image') return `[image] ${item.path}`
@@ -141,6 +141,11 @@ export function rebuildEntries(messages: SessionMessage[]): Entry[] {
             })
             .filter(Boolean)
             .join('\n')
+          entry.result = block.artifact
+            ? [result, `[full output saved to: ${block.artifact.path} (${block.artifact.original_bytes} bytes)]`]
+                .filter(Boolean)
+                .join('\n')
+            : result
         }
       }
     }

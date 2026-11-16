@@ -50,6 +50,7 @@ pub enum ContentBlock {
         tool_use_id: String,
         content: Vec<ContentBlock>,
         is_error: bool,
+        artifact: Option<ToolArtifactRef>,
     },
     Image {
         path: String,
@@ -58,6 +59,8 @@ pub enum ContentBlock {
 ```
 
 一条消息可以混合多种块。模型的一次回复通常是“思考 + 正文 + 若干工具调用”；同一轮的工具结果合并进一条 `ToolResult` 消息。
+
+`ToolArtifactRef` 记录完整结果的落盘路径和原始字节数。它属于结果事实，不塞进预览字符串；模型投影时会转换成一条可读路径，界面则可以直接显示或后续用于打开文件。这样后续上下文裁剪不会把全文入口从字符串尾部截掉。
 
 ## 进入模型前的上下文
 

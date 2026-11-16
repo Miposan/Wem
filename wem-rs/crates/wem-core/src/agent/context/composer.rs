@@ -23,8 +23,7 @@ pub(crate) struct CompositionOutput {
 
 pub(crate) fn compose(input: CompositionInput) -> Result<CompositionOutput, String> {
     let mut messages = input.messages;
-    super::validate::truncate_tool_results(&mut messages, input.context_budget);
-    super::validate::ensure_tool_pairing(&mut messages);
+    super::validate::sanitize_model_messages(&mut messages, input.context_budget);
 
     let mut entries = vec![
         ContextEntry::System(input.system),
@@ -61,10 +60,23 @@ pub(super) fn project(message: &Message) -> ProviderMessage {
         MessageKind::Assistant => Role::Assistant,
         _ => Role::User,
     };
-    ProviderMessage {
-        role,
-        content: message.content.clone(),
+    let mut content = message.content.clone();
+    for block in &mut content {
+        if let wem_protocol::message::ContentBlock::ToolResult {
+            content,
+            artifact: Some(artifact),
+            ..
+        } = block
+        {
+            content.insert(
+                0,
+                wem_protocol::message::ContentBlock::Text {
+                    text: artifact.model_reference(),
+                },
+            );
+        }
     }
+    ProviderMessage { role, content }
 }
 
 #[cfg(test)]
@@ -98,5 +110,69 @@ mod tests {
             output.context.estimated_tokens,
             super::super::usage::estimate_entries(&output.context.entries)
         );
+    }
+
+    #[test]
+    fn artifact_reference_survives_context_constraint() {
+        let registry = crate::agent::tools::AppRegistry::new();
+        let tool_set = crate::agent::tools::AgentToolSet::resolve(
+            &registry,
+            crate::agent::tools::ToolRole::Main,
+            &[],
+        );
+        let call = Message::from_parts(
+            wem_protocol::message::MessageSender::new(
+                wem_protocol::message::MessageSender::ASSISTANT,
+            ),
+            MessageKind::Assistant,
+            vec![wem_protocol::message::ContentBlock::ToolUse {
+                id: "call-1".into(),
+                name: "shell_exec".into(),
+                input: serde_json::json!({}),
+            }],
+        );
+        let result = Message::from_parts(
+            wem_protocol::message::MessageSender::tool("shell_exec"),
+            MessageKind::ToolResult,
+            vec![wem_protocol::message::ContentBlock::ToolResult {
+                tool_use_id: "call-1".into(),
+                content: vec![wem_protocol::message::ContentBlock::Text {
+                    text: "x".repeat(20_000),
+                }],
+                is_error: false,
+                artifact: Some(wem_protocol::message::ToolArtifactRef {
+                    path: "C:/tools/result.txt".into(),
+                    original_bytes: 50_000,
+                }),
+            }],
+        );
+        let output = compose(CompositionInput {
+            messages: vec![call, result],
+            system: String::new(),
+            runtime: String::new(),
+            tool_set,
+            context_budget: 100_000,
+        })
+        .unwrap();
+
+        let projected = output.context.provider_messages();
+        let block = projected
+            .iter()
+            .flat_map(|message| &message.content)
+            .find(|block| {
+                matches!(
+                    block,
+                    wem_protocol::message::ContentBlock::ToolResult { .. }
+                )
+            })
+            .expect("expected tool result");
+        let wem_protocol::message::ContentBlock::ToolResult { content, .. } = block else {
+            panic!("expected tool result");
+        };
+        let wem_protocol::message::ContentBlock::Text { text } = &content[0] else {
+            panic!("expected artifact reference");
+        };
+        assert!(text.contains("C:/tools/result.txt"));
+        assert!(text.contains("50000 bytes"));
     }
 }

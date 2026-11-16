@@ -47,7 +47,7 @@ impl AgentRuntime {
             parent: self.parent.clone(),
             config: self.config.clone(),
             permission: permission.clone(),
-            context: cm.messages().to_vec(),
+            context: cm.checkpoint_messages(),
             policy: cm.policy().clone(),
             user_context: cm.user_context().clone(),
         }

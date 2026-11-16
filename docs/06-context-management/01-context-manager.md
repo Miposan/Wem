@@ -39,7 +39,7 @@
 | `AgentMessageLog` | 持久 Message 列表，记录对话、压缩、清空、回退和运行结束；`MessageIndex` 是从列表派生的分类索引 |
 | `MessageView` | 一个 Agent 的有效消息列表，保存恢复、追加和折叠后的消息 |
 | `pipeline` | Step 前的有状态准备：应用压缩结果、处理预算、采集环境、加载说明书、解析工具 |
-| `composer` | 纯组装：截断、工具配对校验、按顺序生成 `ContextEntry` 并估算 |
+| `composer` | 纯组装：按结果公平限额、工具配对校验、清理空消息、按顺序生成 `ContextEntry` 并估算 |
 | `ModelContext` | 一个 Step 的完整冻结输入：有序 `ContextEntry` 列表和预算统计 |
 | `ContextSnapshot` | 下一次 Step 的只读预览，供界面观察，不参与执行 |
 
@@ -113,7 +113,7 @@ sequenceDiagram
 4. 加载项目说明书。第一个 Step 读一次 `AGENTS.md` 系列文件，之后缓存在 ContextManager 里。
 5. 解析工具。进程级 `AppRegistry` 按当前 Agent 的角色和白名单解析出 `AgentToolSet`。这个集合会被冻结进本次产物，模型看到的声明和后续执行使用同一份。
 6. 组装 System。身份、规则、工具指南和项目说明书合成为 System 环境项；配置了覆盖提示词时使用覆盖值。
-7. 纯组装。`composer` 截断过长的工具结果，修正工具调用与结果的配对，再按顺序生成 `ContextEntry`。
+7. 纯组装。`composer` 把一条工具结果消息的总额度公平分给其中每个调用结果，修正工具调用与结果配对，清理修复后变空的消息，再按顺序生成 `ContextEntry`。完整结果落盘时使用结构化 artifact 引用，不受正文裁剪影响。
 8. 检查 hard 线。对 System、工具 schema、环境项、Hook 和消息的完整估算超过预算的 85% 时，同步压缩消息并重新组装。压缩没有进展时保留现状，防止死循环。
 9. 更新计量。ContextManager 按环境项和消息分别重算用量。Provider 返回真实 usage 后，再用 `calibrate` 校准估算漂移。
 

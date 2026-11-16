@@ -370,12 +370,16 @@ fn content_summary(
                 tool_use_id,
                 content,
                 is_error,
+                artifact,
             } => {
                 let name = tool_names
                     .get(tool_use_id)
                     .map(String::as_str)
                     .unwrap_or("tool");
-                let body = tool_result_body(content, max_width.saturating_sub(16));
+                let mut body = tool_result_body(content, max_width.saturating_sub(16));
+                if let Some(artifact) = artifact {
+                    body = format!("{} · {body}", artifact.model_reference());
+                }
                 let status = if *is_error { "error · " } else { "" };
                 format!("{status}{name} · {body}")
             }

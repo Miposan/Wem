@@ -311,8 +311,8 @@ impl Tool for SendToMain {
     }
 
     fn description(&self) -> &str {
-        "Send a message to the main agent: ask a blocking question, report progress, or announce \
-         completion. It is delivered at the main agent's next decision boundary"
+        "Queue an asynchronous message to the main agent: ask a question, report progress, or \
+         announce completion. The call does not wait for a reply"
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -320,10 +320,11 @@ impl Tool for SendToMain {
     }
 
     fn prompt(&self) -> &str {
-        "Send a message to the main agent that dispatched you.\n\
-         **When to use**: ask when genuinely blocked by ambiguity, a destructive action, missing \
-         credentials, or report a result that the main agent must act on. Do not address the user directly.\n\
-         The message is queued; it does not interrupt the main agent's current step."
+        "Send an asynchronous message to the main agent that dispatched you.\n\
+         **When to use**: ask when genuinely blocked by ambiguity, a destructive action, or missing \
+         credentials; report progress; or announce a result the main agent must act on. Do not address the user directly.\n\
+         The call only queues the message and does not wait for a reply. If you are waiting on the answer, \
+         finish the current turn after sending it; the main agent can wake you later with send_to_sub_agent."
     }
 
     fn summary(&self, _args: &serde_json::Value, _result: &ToolResult) -> String {

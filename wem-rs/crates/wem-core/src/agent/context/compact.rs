@@ -190,7 +190,10 @@ fn summary_input(messages: &[Message]) -> String {
                     out.push_str(&format!("tool_call {name}: {}\n", clip(&input.to_string())));
                 }
                 ContentBlock::ToolResult {
-                    content, is_error, ..
+                    content,
+                    is_error,
+                    artifact,
+                    ..
                 } => {
                     let tag = if *is_error {
                         "tool_error"
@@ -207,6 +210,9 @@ fn summary_input(messages: &[Message]) -> String {
                             }
                             _ => {}
                         }
+                    }
+                    if let Some(artifact) = artifact {
+                        out.push_str(&format!("{tag}: {}\n", artifact.model_reference()));
                     }
                 }
                 ContentBlock::Image { path } => {
@@ -275,6 +281,7 @@ mod tests {
                         text: "  1\thello".into(),
                     }],
                     is_error: false,
+                    artifact: None,
                 }],
             ),
         ];

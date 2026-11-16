@@ -193,13 +193,18 @@ pub fn estimate_tokens(messages: &[Message]) -> u32 {
                     total += estimate_text_tokens(name);
                     total += estimate_text_tokens(&input.to_string());
                 }
-                ContentBlock::ToolResult { content, .. } => {
+                ContentBlock::ToolResult {
+                    content, artifact, ..
+                } => {
                     for sub in content {
                         match sub {
                             ContentBlock::Text { text } => total += estimate_text_tokens(text),
                             ContentBlock::Image { .. } => total += IMAGE_TOKENS,
                             _ => {}
                         }
+                    }
+                    if let Some(artifact) = artifact {
+                        total += estimate_text_tokens(&artifact.model_reference());
                     }
                 }
                 // 图片按张粗估：Anthropic (宽×高)/750、OpenAI 512px tile 制，

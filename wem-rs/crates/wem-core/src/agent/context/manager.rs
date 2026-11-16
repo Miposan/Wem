@@ -290,6 +290,17 @@ impl ContextManager {
         self.message_view.to_vec()
     }
 
+    /// 导出可转交给另一个 Agent 的安全上下文快照。
+    ///
+    /// fork 发生在工具执行过程中时，当前消息可能含尚未拿到结果的 tool_use。
+    /// 转交前统一修复配对并移除空壳消息；目标 Agent 的上下文额度仍由目标
+    /// ContextManager 自己应用。
+    pub(crate) fn checkpoint_messages(&self) -> Vec<Message> {
+        let mut messages = self.message_view.to_vec();
+        super::validate::sanitize_transferred_messages(&mut messages);
+        messages
+    }
+
     /// 应用压缩折叠：消息列表变为摘要 + 保留尾部 + 快照之后新增的条目。
     /// retained_tail 是纯 Message（压缩产物）——尾部来源在快照中对应条目上，
     /// 折叠时从原上下文找回，避免压缩管线重复搬运来源信息。

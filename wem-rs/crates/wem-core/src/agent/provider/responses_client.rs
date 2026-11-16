@@ -113,6 +113,7 @@ impl ResponsesClient {
                                 tool_use_id,
                                 content,
                                 is_error,
+                                ..
                             } => {
                                 // 文字子块拼进 output（纯字符串）；图片子块拆后续
                                 // user 消息发（见函数头注释）
@@ -847,6 +848,7 @@ mod tests {
                         ContentBlock::Image { path },
                     ],
                     is_error: false,
+                    artifact: None,
                 },
                 ContentBlock::ToolResult {
                     tool_use_id: "call_b".into(),
@@ -854,6 +856,7 @@ mod tests {
                         text: "plain".into(),
                     }],
                     is_error: false,
+                    artifact: None,
                 },
             ],
         }];

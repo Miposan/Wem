@@ -460,6 +460,7 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                             tool_use_id,
                             content,
                             is_error,
+                            artifact,
                         } => {
                             if let Some(&idx) = tool_index.get(tool_use_id)
                                 && let ChatEntry::ToolCard { status, result, .. } =
@@ -481,6 +482,10 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                                         }
                                         _ => {}
                                     }
+                                }
+                                if let Some(artifact) = artifact {
+                                    text.push('\n');
+                                    text.push_str(&artifact.model_reference());
                                 }
                                 *result = Some(text);
                             }

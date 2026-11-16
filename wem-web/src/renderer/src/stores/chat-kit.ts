@@ -165,7 +165,7 @@ export function rebuildEntries(messages: RebuildMessage[]): Entry[] {
           const e = entries[idx]
           if (e.kind === 'tool') {
             e.status = block.is_error ? 'error' : 'done'
-            e.result = block.content
+            const result = block.content
               .map((sub) => {
                 if (sub.type === 'text') return sub.text
                 if (sub.type === 'image') return `[image] ${sub.path}`
@@ -173,6 +173,11 @@ export function rebuildEntries(messages: RebuildMessage[]): Entry[] {
               })
               .filter(Boolean)
               .join('\n')
+            e.result = block.artifact
+              ? [result, `[full output saved to: ${block.artifact.path} (${block.artifact.original_bytes} bytes)]`]
+                  .filter(Boolean)
+                  .join('\n')
+              : result
           }
         }
       }

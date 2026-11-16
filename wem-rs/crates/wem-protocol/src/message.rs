@@ -109,11 +109,31 @@ pub enum ContentBlock {
         content: Vec<ContentBlock>,
         #[serde(default)]
         is_error: bool,
+        /// 完整结果已落盘时的结构化引用；provider 投影时转成模型可读文本。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        artifact: Option<ToolArtifactRef>,
     },
     /// 图片输入（只存路径；投影时读文件转 base64，媒体类型按扩展名推断）
     Image {
         path: String,
     },
+}
+
+/// 工具结果落盘后的稳定引用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ToolArtifactRef {
+    pub path: String,
+    #[ts(type = "number")]
+    pub original_bytes: u64,
+}
+
+impl ToolArtifactRef {
+    pub fn model_reference(&self) -> String {
+        format!(
+            "[full output saved to: {} ({} bytes)]",
+            self.path, self.original_bytes
+        )
+    }
 }
 
 impl ContentBlock {
@@ -319,6 +339,7 @@ impl Message {
                 tool_use_id,
                 content,
                 is_error,
+                artifact: None,
             }],
         )
     }
@@ -383,6 +404,7 @@ impl ProviderMessage {
                 tool_use_id,
                 content,
                 is_error,
+                artifact: None,
             }],
         }
     }
