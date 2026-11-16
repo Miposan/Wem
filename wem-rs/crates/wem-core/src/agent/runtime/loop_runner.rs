@@ -650,12 +650,18 @@ impl AgentLoop {
                 .await;
 
             if output.tool_calls.is_empty() {
-                if self.agent_id.is_some() && !self.runtime.lock().await.sent_to_main_this_run() {
+                if self.agent_id.is_some()
+                    && !self.runtime.lock().await.sent_to_main_this_run()
+                    // 等待后台任务（长构建 / 测试）时允许结束本轮回 Idle：
+                    // 完成通知会把它唤醒继续。不允许结束的话，它只能靠轮询
+                    // task_output、反复设 timer 空转
+                    && !self.has_running_background_tasks().await
+                {
                     let msg = Message::from_parts(
                         MessageSender::new(MessageSender::SYSTEM),
                         MessageKind::Notice,
                         vec![ContentBlock::Text {
-                            text: "send_to_main required: call it with the complete question, progress update, or result report before finishing this run.".to_string(),
+                            text: "send_to_main required: call it with the complete question, progress update, or result report before finishing this run. If you are waiting on a background command, just end the run — its completion notice will wake you.".to_string(),
                         }],
                     );
                     self.persist_message(msg).await?;
@@ -896,6 +902,20 @@ impl AgentLoop {
             compact: snap.compact,
             by_kind: snap.by_kind,
         });
+    }
+
+    /// 本 agent 是否还有在跑的后台命令 / 持久进程。
+    /// 这就是子 agent 的「等待」状态：允许它结束本轮、回 Idle，
+    /// 任务完成通知（steer）会在下一步边界唤醒它继续
+    async fn has_running_background_tasks(&self) -> bool {
+        let Some(agent_id) = self.agent_id.as_deref() else {
+            return false;
+        };
+        self.execution
+            .tasks
+            .list_for_agent(agent_id)
+            .into_iter()
+            .any(|task| matches!(task.status, crate::agent::tasks::TaskStatus::Running))
     }
 
     /// 触发后台压缩（压缩 v2）：用量达 soft 线且内部状态允许时 spawn 后台

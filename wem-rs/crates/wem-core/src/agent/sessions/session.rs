@@ -895,6 +895,9 @@ impl Session {
             rt.cancel.cancel();
             // abort 语义：清「并入当前轮」的（过时的即时纠正没有意义），
             // 留「等本轮结束」的（下次显式 send 时按序消费，不自动续跑）
+            // 状态归位交给 run 自己退出时完成（spawn 任务的 generation 守卫
+            // 挡住迟到写）；在这里提前置 Idle 会让新 run 与未退出的旧 run
+            // 并发跑同一个 runtime
             rt.clear_next_step()
         };
         // 被清的条目逐条销账 + 广播：不销的话账本里仍是「已入队未投递」，

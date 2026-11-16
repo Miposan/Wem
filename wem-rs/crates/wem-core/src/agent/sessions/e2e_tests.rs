@@ -488,3 +488,72 @@ async fn snapshot_carries_context_usage() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// 子 agent 在等后台任务时**可以结束本轮**并回 Idle。
+///
+/// 回归：loop 终止判定曾要求子 agent 必须 send_to_main 才能结束——
+/// 它在等长构建（还没有结论可报）时被强制继续跑，只能轮询 task_output
+/// 或反复设 timer 空转。守卫应放行「本 agent 还有在跑的后台任务」这一情况，
+/// 完成通知随后会把它唤醒继续。
+#[tokio::test(flavor = "multi_thread")]
+async fn sub_agent_may_end_run_while_waiting_on_background_task() {
+    let command = if cfg!(windows) {
+        "Start-Sleep -Seconds 5"
+    } else {
+        "sleep 5"
+    };
+    let provider = Arc::new(MockProvider::new(vec![
+        Step::ToolCall {
+            name: "shell_exec".into(),
+            args: serde_json::json!({
+                "command": command,
+                "description": "长时间构建",
+                "run_in_background": true
+            }),
+        },
+        Step::Text("后台任务已启动，等它跑完".into()),
+    ]));
+    let hub = build_hub(provider.clone());
+    let dir = work_dir("sub_waits_on_background");
+    let id = new_session(&hub, &dir);
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent("跑一次构建并汇报", None, Some("builder".into()))
+        .await
+        .expect("spawn sub agent");
+
+    // 先等它真正跑完脚本里的两步：spawn 之后、run 起步之前也是 idle，
+    // 只看 idle 会立刻成立（第一版就是这么假绿的）
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let (status, ran) = loop {
+        let roster = session.roster().await;
+        let entry = roster
+            .sub_agents
+            .iter()
+            .find(|e| e.id == sub_id)
+            .expect("子 agent 应留在成员表");
+        let ran = provider.call_count() >= 2;
+        if (ran && entry.status == "idle") || tokio::time::Instant::now() >= deadline {
+            break (entry.status.clone(), ran);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(
+        ran,
+        "子 agent 应跑完脚本里的两步（实际 provider 调用 {} 次，状态 {status}）",
+        provider.call_count()
+    );
+    assert_eq!(
+        status, "idle",
+        "在等后台任务时应允许结束本轮回 Idle（实际 {status}）"
+    );
+    assert_eq!(
+        provider.call_count(),
+        2,
+        "不应被 send_to_main 守卫逼出额外的继续轮"
+    );
+
+    // 收尾：销毁会话才能真正取消子 agent 的后台命令（abort 只取消主 agent 当前轮，碰不到它）
+    assert!(hub.destroy_session(&id).await, "会话应可销毁");
+    std::fs::remove_dir_all(&dir).ok();
+}
