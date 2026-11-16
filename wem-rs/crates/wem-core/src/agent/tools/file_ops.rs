@@ -156,15 +156,13 @@ impl Tool for FileRead {
         if let Ok(meta) = tokio::fs::metadata(&path).await
             && let Ok(mtime) = meta.modified()
         {
-            ctx.resources
-                .file_tracker
-                .touch(
-                    &ctx.ident.agent_id,
-                    &path,
-                    &ctx.env.working_dir,
-                    mtime,
-                    meta.len(),
-                );
+            ctx.resources.file_tracker.touch(
+                &ctx.ident.agent_id,
+                &path,
+                &ctx.env.working_dir,
+                mtime,
+                meta.len(),
+            );
         }
         ToolResult::ok(out)
     }

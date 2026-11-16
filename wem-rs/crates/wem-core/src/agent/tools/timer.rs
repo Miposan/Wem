@@ -18,7 +18,6 @@ use serde_json::Value;
 
 use super::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 use crate::agent::tasks::Notice;
-use wem_protocol::message::{MessageKind, MessageSender};
 
 /// 单次定时上限：一小时。更长的等待应落在任务通知上，而不是定时器
 const MAX_AFTER_SECS: u64 = 3600;
@@ -88,7 +87,8 @@ impl Tool for Timer {
             .then(|| ctx.ident.agent_id.clone());
         let tasks = ctx.resources.tasks.clone();
         let cancel = ctx.env.session_cancel.clone();
-        let text = format!("[timer] {note}");
+        // 来源前缀（[timer]）由 InboundSource::label 统一生成，这里只给正文
+        let text = note.clone();
         let after = std::time::Duration::from_secs(a.after_secs);
         tokio::spawn(async move {
             tokio::select! {
@@ -115,7 +115,9 @@ mod tests {
     #[test]
     fn rejects_out_of_range_and_empty_note() {
         let check = |json: Value| -> bool { TimerArgs::deserialize(json).is_ok() };
-        assert!(check(serde_json::json!({"after_secs": 1, "note": "看测试"})));
+        assert!(check(
+            serde_json::json!({"after_secs": 1, "note": "看测试"})
+        ));
         // 结构上都能解析，范围与空值由 execute 校验：这里验证上限常量本身
         assert_eq!(MAX_AFTER_SECS, 3600);
     }

@@ -738,7 +738,8 @@ fn suggest_tool(name: &str, available: &[&str]) -> Option<String> {
     let mut best: Option<(&str, usize)> = None;
     for &candidate in available {
         let distance = name_distance(name, candidate);
-        if distance <= MAX_DISTANCE && best.is_none_or(|(_, best_distance)| distance < best_distance)
+        if distance <= MAX_DISTANCE
+            && best.is_none_or(|(_, best_distance)| distance < best_distance)
         {
             best = Some((candidate, distance));
         }

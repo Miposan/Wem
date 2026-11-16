@@ -606,9 +606,17 @@ impl App {
         if self.agent.queued_inputs.is_empty() {
             return;
         }
+        // 只有用户输入可撤回：机器事件（任务完成 / 定时唤醒）没有「取回编辑」
+        // 的语义，撤回等于把它们从上下文里删掉——留在队列里照常投递
+        let (withdraw, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.agent.queued_inputs)
+            .into_iter()
+            .partition(|q| matches!(q.source, InboundSource::User));
+        self.agent.queued_inputs = keep;
+        if withdraw.is_empty() {
+            return;
+        }
         let session_id = self.agent.session_id.clone();
-        let queued = std::mem::take(&mut self.agent.queued_inputs);
-        let ids = queued.into_iter().map(|(id, _)| id).collect();
+        let ids = withdraw.into_iter().map(|q| q.id).collect();
         let _ = self.request_backend(BackendCommand::Dequeue { session_id, ids });
     }
 
@@ -643,14 +651,24 @@ mod tests {
     use super::*;
     use crate::test_support::test_app;
 
+    /// 排队条目夹具：用户输入（最常用的一条来源）
+    fn queued(id: &str, text: &str) -> QueuedInput {
+        QueuedInput {
+            id: id.to_string(),
+            text: text.to_string(),
+            source: InboundSource::User,
+            delivery: wem_protocol::session::DeliveryMode::Steer,
+        }
+    }
+
     /// 排队条目被服务端消费（InputClaimed）时，才把它转成正式用户消息进对话流
     #[tokio::test]
     async fn claimed_input_becomes_user_message() {
         let mut app = test_app().await;
         app.agent
             .queued_inputs
-            .push(("q1".into(), "排队消息".into()));
-        app.handle_agent_event(AgentEvent::InputClaimed { id: "q1".into() });
+            .push(queued("q1", "排队消息"));
+        app.handle_agent_event(AgentEvent::InputClaimed { id: "q1".into(), source: InboundSource::User });
         assert!(app.agent.queued_inputs.is_empty(), "排队区应移除该条");
         assert!(
             app.main
@@ -670,6 +688,8 @@ mod tests {
         app.handle_agent_event(AgentEvent::InputQueued {
             id: "q1".into(),
             text: "你好".into(),
+            source: InboundSource::User,
+            delivery: wem_protocol::session::DeliveryMode::Steer,
         });
         assert!(
             !app.main
@@ -680,7 +700,7 @@ mod tests {
             "InputQueued 只进入排队区，不推进对话流"
         );
 
-        app.handle_agent_event(AgentEvent::InputClaimed { id: "q1".into() });
+        app.handle_agent_event(AgentEvent::InputClaimed { id: "q1".into(), source: InboundSource::User });
         let count = app
             .main
             .chat
@@ -695,7 +715,7 @@ mod tests {
     #[tokio::test]
     async fn claimed_without_queued_entry_is_noop() {
         let mut app = test_app().await;
-        app.handle_agent_event(AgentEvent::InputClaimed { id: "gone".into() });
+        app.handle_agent_event(AgentEvent::InputClaimed { id: "gone".into(), source: InboundSource::User });
         assert!(
             !app.main
                 .chat
@@ -811,8 +831,8 @@ mod tests {
         app.main.chat.streaming_text = "上一轮的回复".into();
         app.agent
             .queued_inputs
-            .push(("q1".into(), "排队消息".into()));
-        app.handle_agent_event(AgentEvent::InputClaimed { id: "q1".into() });
+            .push(queued("q1", "排队消息"));
+        app.handle_agent_event(AgentEvent::InputClaimed { id: "q1".into(), source: InboundSource::User });
         assert!(
             app.main.chat.streaming_text.is_empty(),
             "上一轮回复应已落定（流式缓冲清空）"

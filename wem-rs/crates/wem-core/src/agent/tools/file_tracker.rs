@@ -36,11 +36,18 @@ impl FileReadTracker {
     }
 
     /// 记录文件最后一次被 agent 操作时的 mtime 与大小。
-    pub fn touch(&self, agent_id: &str, path: &Path, working_dir: &Path, mtime: SystemTime, size: u64) {
-        self.files
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert((agent_id.to_string(), path_key(path, working_dir)), (mtime, size));
+    pub fn touch(
+        &self,
+        agent_id: &str,
+        path: &Path,
+        working_dir: &Path,
+        mtime: SystemTime,
+        size: u64,
+    ) {
+        self.files.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            (agent_id.to_string(), path_key(path, working_dir)),
+            (mtime, size),
+        );
     }
 
     /// 验证文件自上次这个 agent 操作后是否未被外部修改。

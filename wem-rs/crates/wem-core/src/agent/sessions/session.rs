@@ -29,12 +29,12 @@ use wem_protocol::session::{
 };
 
 use crate::agent::context::effective_context_budget;
-use crate::agent::tasks::Notice;
 use crate::agent::runtime::PendingInteraction;
 use crate::agent::runtime::loop_runner::{InputPersistFn, PersistFn};
 use crate::agent::runtime::{
     AgentEventStream, AgentRuntime, Delivered, Delivery, ExecutionResources, RunHandle, WorkLease,
 };
+use crate::agent::tasks::Notice;
 use crate::agent::tools::ToolRole;
 
 use super::history::HistoryWrite;
@@ -817,12 +817,10 @@ impl Session {
         persist(InputCommand::Claim {
             ids: vec![id.to_string()],
         })?;
-        let _ = self
-            .event_tx
-            .send(AgentEvent::InputClaimed {
-                id: id.to_string(),
-                source: input.source,
-            });
+        let _ = self.event_tx.send(AgentEvent::InputClaimed {
+            id: id.to_string(),
+            source: input.source,
+        });
         self.signal_metadata();
         Ok(text)
     }
@@ -1472,9 +1470,7 @@ impl Session {
         let msg = Message::from_parts(
             sender,
             kind,
-            vec![wem_protocol::message::ContentBlock::Text {
-                text,
-            }],
+            vec![wem_protocol::message::ContentBlock::Text { text }],
         );
         AgentRuntime::deliver(
             &runtime,
@@ -1494,10 +1490,7 @@ impl Session {
     }
 
     /// 把通知送到指定的 owner agent；None 或 main 走主 agent。
-    pub async fn inject_notice(
-        self: &Arc<Self>,
-        notice: Notice,
-    ) -> Result<(), String> {
+    pub async fn inject_notice(self: &Arc<Self>, notice: Notice) -> Result<(), String> {
         let target = notice.target_agent_id.clone();
         match target.as_deref() {
             None | Some(MAIN_ACTOR) => self.inject_and_start(notice).await,

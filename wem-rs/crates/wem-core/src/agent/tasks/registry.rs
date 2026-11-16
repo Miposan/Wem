@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::agent::tools::ToolAppId;
-use wem_protocol::message::{MessageKind, MessageSender};
 
 /// 受管对象所属的域。App 对象使用 ToolAppId；子 Agent 是会话域的一等
 /// 对象；shell 的后台命令和持久进程是执行域内置形态。
@@ -50,14 +49,12 @@ impl TaskKind {
         }
     }
 
-
     pub fn app_id(&self) -> Option<&ToolAppId> {
         match &self.domain {
             TaskDomain::App(app_id) => Some(app_id),
             TaskDomain::Shell | TaskDomain::Agent => None,
         }
     }
-
 
     pub fn name(&self) -> &str {
         &self.kind
@@ -188,7 +185,6 @@ pub trait TaskOutputSource: Send + Sync {
     async fn read(&self, offset: Option<usize>) -> Option<String>;
 }
 
-
 /// 一条登记行
 pub struct TaskRecord {
     pub id: String,
@@ -256,9 +252,10 @@ impl TaskGuard {
 }
 
 /// Session 内通知（tasks/tools/timer 的生产者 → Session 通知循环）。
-/// text 是给模型的消息体；source 是注入消息的来源标记（子 agent 的
-/// 汇报保持 SubAgent 分账可见，其余默认 Notice）；scheduled 区分约定型
-/// （预算不管）与自发型（预算管）
+///
+/// text 只放正文——模型侧的来源前缀（[task …] / [timer] / [sub agent …]）
+/// 由 source.label() 统一生成，生产者不各自拼写；
+/// source 同时决定队列优先级、唤醒预算（Timer 是约定型、不进预算）与界面渲染
 pub struct Notice {
     /// 通知目标 agent；None 表示主 agent
     pub target_agent_id: Option<String>,
@@ -381,7 +378,6 @@ impl TaskRegistry {
         self.receiver.lock().await.take()
     }
 
-
     /// 出生通道：登记（Running）+ 发任务令牌，返回 guard。
     /// 持 guard 的一方在实体结束时 settle / finish；框架不管监视——
     /// 监视是执行逻辑（进程 wait / 轮次结束 / 到点），各实体不同
@@ -496,8 +492,7 @@ impl TaskRegistry {
     }
 
     pub fn list_active_for_agent(&self, agent_id: &str) -> Vec<Arc<TaskRecord>> {
-        self
-            .list_active()
+        self.list_active()
             .into_iter()
             .filter(|task| task.agent_id == agent_id)
             .collect()
@@ -608,7 +603,6 @@ mod tests {
         assert!(reg.find_for_agent("main", "sub-task").is_none());
     }
 
-
     /// CAS：先到的终态不被迟到的写覆盖（被终止进程的退出 watcher 竞态）
     #[test]
     fn settle_is_cas_late_writer_rejected() {
@@ -647,7 +641,10 @@ mod tests {
             .expect("通知应到达")
             .expect("通道开");
         assert_eq!(got.text, "build ok");
-        assert!(!got.scheduled);
+        assert!(matches!(
+            got.source,
+            wem_protocol::session::InboundSource::Task { id } if id == guard_id
+        ));
         assert!(matches!(
             reg.find(&guard_id).unwrap().status,
             TaskStatus::Done { .. }
@@ -782,10 +779,6 @@ mod tests {
         });
         main_guard.finish(TaskStatus::Done { exit: Some(0) }, "done".into());
         let notice = rx.recv().await.expect("主 agent 应收到通知");
-        assert_eq!(
-            notice.target_agent_id, None,
-            "主 agent 的任务用 None 路由"
-        );
+        assert_eq!(notice.target_agent_id, None, "主 agent 的任务用 None 路由");
     }
-
 }

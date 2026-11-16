@@ -1502,7 +1502,12 @@ mod tests {
         app.phase = AppPhase::Idle;
         app.agent
             .queued_inputs
-            .push(("q1".into(), "排队消息".into()));
+            .push(crate::app::agent_comm::QueuedInput {
+                id: "q1".into(),
+                text: "排队消息".into(),
+                source: wem_protocol::session::InboundSource::User,
+                delivery: wem_protocol::session::DeliveryMode::Steer,
+            });
         app.handle_key(key(KeyCode::Esc));
         assert!(app.agent.queued_inputs.is_empty(), "取回后排队区先清空");
         assert!(

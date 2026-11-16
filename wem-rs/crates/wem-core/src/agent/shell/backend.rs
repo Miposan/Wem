@@ -365,7 +365,11 @@ mod tests {
         );
 
         let modern = backend_for(Some("pwsh"), true).prepare("git status");
-        assert!(!modern.script.contains("$ErrorActionPreference"), "{}", modern.script);
+        assert!(
+            !modern.script.contains("$ErrorActionPreference"),
+            "{}",
+            modern.script
+        );
         assert!(modern.script.contains("git status"), "{}", modern.script);
     }
 
@@ -381,7 +385,11 @@ mod tests {
         );
         let note = plan.note.expect("改写必须回灌说明");
         assert!(note.contains("cmd /c"), "建议要给 cmd /c 出路: {note}");
-        assert!(plan.script.contains("# wem: "), "改写痕迹要留在脚本里: {}", plan.script);
+        assert!(
+            plan.script.contains("# wem: "),
+            "改写痕迹要留在脚本里: {}",
+            plan.script
+        );
     }
 
     /// 引号里的 && 是文本：`git commit -m "fix && polish"` 必须原样保留
@@ -389,11 +397,7 @@ mod tests {
     fn quoted_operators_are_left_alone() {
         let plan = backend_for(Some("powershell"), true)
             .prepare("git commit -m \"fix && polish\" && git push");
-        assert!(
-            plan.script.contains("\"fix && polish\""),
-            "{}",
-            plan.script
-        );
+        assert!(plan.script.contains("\"fix && polish\""), "{}", plan.script);
         assert!(plan.script.contains("; git push"), "{}", plan.script);
     }
 

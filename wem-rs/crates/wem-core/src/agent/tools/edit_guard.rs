@@ -22,15 +22,13 @@ pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result
     let Ok(mtime) = meta.modified() else {
         return Ok(()); // 平台拿不到 mtime：放行，不因平台差异阻塞编辑
     };
-    ctx.resources
-        .file_tracker
-        .verify(
-            &ctx.ident.agent_id,
-            path,
-            &ctx.env.working_dir,
-            mtime,
-            meta.len(),
-        )
+    ctx.resources.file_tracker.verify(
+        &ctx.ident.agent_id,
+        path,
+        &ctx.env.working_dir,
+        mtime,
+        meta.len(),
+    )
 }
 
 /// 落盘后记录 mtime（agent 知道文件当前状态，后续编辑不误报「被外部改过」）
@@ -38,15 +36,13 @@ pub(super) async fn touch_after_edit(ctx: &ToolContext, path: &Path) {
     if let Ok(meta) = tokio::fs::metadata(path).await
         && let Ok(mtime) = meta.modified()
     {
-        ctx.resources
-            .file_tracker
-            .touch(
-                &ctx.ident.agent_id,
-                path,
-                &ctx.env.working_dir,
-                mtime,
-                meta.len(),
-            );
+        ctx.resources.file_tracker.touch(
+            &ctx.ident.agent_id,
+            path,
+            &ctx.env.working_dir,
+            mtime,
+            meta.len(),
+        );
     }
 }
 

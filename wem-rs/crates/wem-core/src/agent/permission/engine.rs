@@ -8,7 +8,9 @@
 use std::path::{Path, PathBuf};
 
 use wem_protocol::permission::{ApprovalDecision, Decision, DecisionReason, RuleUpdate};
-use wem_protocol::permission::{Behavior, PermissionRule, PermissionSnapshot, RuleSource, RuleValue};
+use wem_protocol::permission::{
+    Behavior, PermissionRule, PermissionSnapshot, RuleSource, RuleValue,
+};
 
 use super::config::{
     LoadedRule, PermissionConfig, PermissionConfigError, global_config_path, project_config_path,
@@ -577,8 +579,12 @@ mod tests {
             path: PathBuf::from(".wem/permissions.json"),
             message: "解析失败".into(),
         };
-        let mut engine =
-            PermissionEngine::from_parts(RuleSet::default(), Path::new("."), vec![error.clone()], false);
+        let mut engine = PermissionEngine::from_parts(
+            RuleSet::default(),
+            Path::new("."),
+            vec![error.clone()],
+            false,
+        );
         assert_eq!(engine.config_errors(), std::slice::from_ref(&error));
         assert!(matches!(
             engine.check(&call_bash("cargo build", None)),

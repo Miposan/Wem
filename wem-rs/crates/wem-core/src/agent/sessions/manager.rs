@@ -1288,7 +1288,11 @@ mod tests {
         session.abort().await.unwrap();
         {
             let mut rt = runtime.lock().await;
-            assert_eq!(rt.pending.len(), 2, "steer 被 abort 清掉，两条 followUp 保留");
+            assert_eq!(
+                rt.pending.len(),
+                2,
+                "steer 被 abort 清掉，两条 followUp 保留"
+            );
             // 终止判定取全部（按序：先入队的先出）
             let drained = rt.drain_pending();
             assert_eq!(drained.len(), 2);
@@ -1382,9 +1386,9 @@ mod tests {
             .unwrap()
             .execution
             .tasks
-            .notify(crate::agent::tasks::Notice::task(
-                "main",
-                "test",
+            // 系统提示（会在对话流里显示的来源）：用来验证通知只被所属会话消费
+            .notify(crate::agent::tasks::Notice::system(
+                None,
                 "first finished".into(),
             ));
 
@@ -1400,6 +1404,46 @@ mod tests {
             second_events.try_recv().is_err(),
             "notice leaked into another session"
         );
+    }
+
+    /// 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流——通知循环
+    /// 不广播 SystemNotice，人类不想在对话里读到这类噪音
+    #[tokio::test]
+    async fn machine_notices_stay_out_of_chat_events() {
+        let mgr = SessionManager::new();
+        let id = mgr
+            .create_session(AgentConfig::default())
+            .expect("create session");
+        let mut events = mgr
+            .subscribe_session_events(&id)
+            .expect("session event channel");
+
+        mgr.get_session(&id)
+            .unwrap()
+            .execution
+            .tasks
+            .notify(crate::agent::tasks::Notice::task(
+                "main",
+                "t1",
+                "build ok".into(),
+            ));
+
+        // 注入会起轮，状态机也会产生事件；只断言「没有对话流通知」——
+        // 任务完成不该以 SystemNotice 的形式出现在对话区
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
+            match tokio::time::timeout(remaining, events.recv()).await {
+                Ok(Ok(event)) => assert!(
+                    !matches!(
+                        event.event,
+                        wem_protocol::event::AgentEvent::SystemNotice { ref text }
+                            if text.contains("build ok")
+                    ),
+                    "任务完成通知不应广播到对话流"
+                ),
+                _ => break,
+            }
+        }
     }
 
     #[tokio::test]

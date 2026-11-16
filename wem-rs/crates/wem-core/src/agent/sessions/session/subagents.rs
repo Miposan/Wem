@@ -4,16 +4,15 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 use wem_protocol::event::AgentRunState;
-use wem_protocol::message::{Message, MessageKind, MessageSender};
+use wem_protocol::message::{Message, MessageKind};
 use wem_protocol::session::{AgentConfig, AgentKind};
 
+use super::{AgentEntry, AgentTransition, MAIN_ACTOR, Session};
 use crate::agent::runtime::{
     AgentEventStream, AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion,
 };
-use super::{AgentEntry, AgentTransition, MAIN_ACTOR, Session};
 
 impl Session {
-
     /// 派发一个子 agent（spawn_agent 工具的内部实现）。
     /// 异步：立即返回 agent_id，子 agent 的执行在后台跑。
     /// 任务指令作为初始上下文注入（kind=User，sender=agent:main）。
@@ -492,8 +491,11 @@ impl Session {
         agent_id: &str,
         text: &str,
     ) -> Result<(), String> {
-        self.deliver_to_sub_agent(agent_id, crate::agent::tasks::Notice::user(text.to_string()))
-            .await
+        self.deliver_to_sub_agent(
+            agent_id,
+            crate::agent::tasks::Notice::user(text.to_string()),
+        )
+        .await
     }
 
     pub(crate) async fn deliver_to_sub_agent(
@@ -648,7 +650,6 @@ impl Session {
         Ok(())
     }
 }
-
 
 /// 子 agent 名字规范化：去首尾空白；空 = 无名（空串）。上限 32 字符——
 /// 名字是单行条上的短标签，不是句子（越界的截断，不报错）

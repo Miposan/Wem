@@ -169,9 +169,7 @@ impl Tool for TaskOutput {
             Ok(a) => a,
             Err(e) => return ToolResult::error(e),
         };
-        let Some(task) = registry(ctx)
-            .find_for_agent(&ctx.ident.agent_id, &a.task_id)
-        else {
+        let Some(task) = registry(ctx).find_for_agent(&ctx.ident.agent_id, &a.task_id) else {
             return ToolResult::soft_error(format!("任务 {} 不存在", a.task_id));
         };
         // 统一读法：登记行自带的输出源（创建时声明），不按种类分派——
@@ -179,10 +177,7 @@ impl Tool for TaskOutput {
         let Some(output) = &task.output else {
             return ToolResult::soft_error(format!("任务 {} 没有可读输出", a.task_id));
         };
-        let text = output
-            .read(a.offset)
-            .await
-            .unwrap_or_default();
+        let text = output.read(a.offset).await.unwrap_or_default();
         let suffix = if task.kind.is_background_command() && a.offset.is_some() {
             // 落盘文件支持续读，报 offset 信息帮模型续读
             "
@@ -253,9 +248,7 @@ impl Tool for TaskTerminate {
             Ok(a) => a,
             Err(e) => return ToolResult::error(e),
         };
-        let Some(task) = registry(ctx)
-            .find_for_agent(&ctx.ident.agent_id, &a.task_id)
-        else {
+        let Some(task) = registry(ctx).find_for_agent(&ctx.ident.agent_id, &a.task_id) else {
             return ToolResult::soft_error(format!("任务 {} 不存在", a.task_id));
         };
         if task.status.is_terminal() {

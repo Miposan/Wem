@@ -43,7 +43,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
 
     // 首行：排队现状 + 条数 + 档位 + 取回键。档位取**最先被消费**的那条
     //（服务端按来源优先级排序，队首就是下一步会看到的），说清「何时生效」
-    let hint = match queued.front().map(|q| q.delivery) {
+    let hint = match queued.first().map(|q| q.delivery) {
         Some(wem_protocol::session::DeliveryMode::Steer) => "下一步生效",
         Some(wem_protocol::session::DeliveryMode::FollowUp) => "本轮结束后",
         None => "",
@@ -60,7 +60,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
 
     // 次行：只给最近一条（来源标记 + 压平截断的正文）——机器事件与用户
     // 输入在排队区也必须一眼可分：机器事件没有「取回」语义，标出来免得误认
-    if let Some(last) = queued.back() {
+    if let Some(last) = queued.last() {
         let flat = last.text.split_whitespace().collect::<Vec<_>>().join(" ");
         lines.push(Line::from(vec![
             Span::styled(
@@ -106,6 +106,16 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// 排队条目夹具：用户输入（最常用的一条来源）
+    fn queued(id: &str, text: &str) -> crate::app::agent_comm::QueuedInput {
+        crate::app::agent_comm::QueuedInput {
+            id: id.to_string(),
+            text: text.to_string(),
+            source: wem_protocol::session::InboundSource::User,
+            delivery: wem_protocol::session::DeliveryMode::Steer,
+        }
     }
 
     /// 高度：无排队 = 0（不占位）；有排队恒 2 行（不再随条数增长）

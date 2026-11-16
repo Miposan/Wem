@@ -67,7 +67,6 @@ impl TaskOutputSource for ProcessOutput {
     }
 }
 
-
 /// 后台命令：停止 = 取消任务令牌（监视循环 select 到它，落 Cancelled 并写输出文件）
 pub struct TokenStop {
     token: tokio_util::sync::CancellationToken,
@@ -108,7 +107,6 @@ impl TaskStop for ProcessStop {
         self.manager.remove(self.pid)
     }
 }
-
 
 // ─── 单元测试 ──────────────────────────────────────────────────
 

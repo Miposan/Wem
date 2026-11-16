@@ -679,9 +679,7 @@ const PERSISTED_CANCELLED: &str = "cancelled";
 /// 字符串时，加一类失败就会有一边忘改，读回来的状态静默降级成 cancelled。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PersistedOutcome {
-    Done {
-        exit: Option<i32>,
-    },
+    Done { exit: Option<i32> },
     FailedCommand(String),
     FailedSubAgent(String),
     FailedOutput(String),
@@ -721,7 +719,9 @@ impl PersistedOutcome {
                     .strip_prefix("exit ")
                     .and_then(|text| text.parse::<i32>().ok()),
             },
-            PERSISTED_FAILED_COMMAND => Self::FailedCommand(text_or(raw, "unknown command failure")),
+            PERSISTED_FAILED_COMMAND => {
+                Self::FailedCommand(text_or(raw, "unknown command failure"))
+            }
             PERSISTED_FAILED_SUB_AGENT => Self::FailedSubAgent(text_or(raw, "sub agent failed")),
             PERSISTED_FAILED_OUTPUT => {
                 Self::FailedOutput(text_or(raw, "output persistence failed"))
@@ -1227,7 +1227,9 @@ mod tests {
             .await
             .expect("timed out waiting for completion")
             .expect("channel closed");
-        assert_eq!(done.target_agent_id, None);
+        // 完成通知回到发起者：这个任务由 sub-worker 起的，就该通知它
+        //（固定投主 agent 会让结束等待的子 agent 永远不被唤醒）
+        assert_eq!(done.target_agent_id.as_deref(), Some("sub-worker"));
         assert!(
             done.text.contains("Background task completed"),
             "notice: {}",

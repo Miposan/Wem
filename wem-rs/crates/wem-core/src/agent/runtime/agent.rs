@@ -579,12 +579,15 @@ impl AgentRuntime {
             .iter()
             .position(|p| p.source.priority() > source.priority())
             .unwrap_or(self.pending.len());
-        self.pending.insert(at, PendingMessage {
-            id,
-            message,
-            timing,
-            source,
-        });
+        self.pending.insert(
+            at,
+            PendingMessage {
+                id,
+                message,
+                timing,
+                source,
+            },
+        );
         at + 1
     }
 
@@ -736,7 +739,11 @@ mod tests {
 
         let claimed = rt.claim_next_step();
         assert_eq!(ids(&claimed), vec!["b", "d"], "steer 按入队序取走");
-        assert_eq!(claimed[0].message.text_content(), Some("b"), "取走的是完整消息");
+        assert_eq!(
+            claimed[0].message.text_content(),
+            Some("b"),
+            "取走的是完整消息"
+        );
 
         let left = rt
             .pending
@@ -774,4 +781,31 @@ mod tests {
         assert!(rt.pending.is_empty(), "取完队列清空");
         assert!(rt.drain_pending().is_empty(), "再取为空");
     }
+    /// 队列按来源优先级插入、同级保序：任务完成与定时唤醒排在用户输入之前
+    ///（它们是模型正在等的答案），同类之间保持先来先到
+    #[test]
+    fn enqueue_orders_by_source_priority() {
+        use wem_protocol::session::InboundSource;
+        fn put(rt: &mut AgentRuntime, id: &str, source: InboundSource) {
+            rt.enqueue(
+                DeliveryTiming::NextStep,
+                id.to_string(),
+                Message::user(id),
+                source,
+            );
+        }
+        let mut rt = test_runtime();
+        put(&mut rt, "user-1", InboundSource::User);
+        put(&mut rt, "task-1", InboundSource::Task { id: "t1".into() });
+        put(&mut rt, "user-2", InboundSource::User);
+        put(&mut rt, "timer-1", InboundSource::Timer);
+
+        let order: Vec<String> = rt.claim_next_step().into_iter().map(|p| p.id).collect();
+        assert_eq!(
+            order,
+            vec!["task-1", "timer-1", "user-1", "user-2"],
+            "机器事件在前（同类保序），用户输入在后（同类保序）"
+        );
+    }
+
 }
