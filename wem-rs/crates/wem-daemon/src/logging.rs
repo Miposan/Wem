@@ -1,6 +1,7 @@
 //! Logging — daemon 的日志配置
 //!
-//! 日志永远写文件：~/.wem/logs/wem-daemon.log，一天一个文件，只留最近 7 天。
+//! 日志永远写文件：<data_root>/logs/wem-daemon.log（开发模式 data_root 是
+//! .wem_develop，见 paths::data_root），一天一个文件，只留最近 7 天。
 //! 之所以必须写文件：daemon 通常是别的程序启动它时悄悄拉起来的（TUI 启动时、
 //! 桌面端启动时），它往终端打印的内容根本没人能看到。
 //! 开发模式（debug 编译出的 exe，或设了 WEM_ENV=dev）会额外把日志打到终端，
@@ -14,7 +15,7 @@ use tracing_subscriber::prelude::*;
 const LOG_RETENTION_DAYS: u64 = 7;
 
 /// 初始化全局 tracing。必须在任何组件初始化之前调用（main 第一件事）。
-pub fn init() {
+pub(crate) fn init() {
     let dir = wem_protocol::paths::log_dir();
     let file_appender = tracing_appender::rolling::daily(&dir, "wem-daemon.log");
     let file_layer = tracing_subscriber::fmt::layer()

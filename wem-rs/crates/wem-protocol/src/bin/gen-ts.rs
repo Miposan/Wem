@@ -8,7 +8,7 @@ use ts_rs::TS;
 use wem_protocol::context::ContextSnapshot;
 use wem_protocol::rpc::{methods, notifications};
 use wem_protocol::session::{
-    AgentStreamEvent, AppManifest, SessionMetadataNotification, SessionSnapshot,
+    AgentStreamEvent, AppManifest, SessionMetadataNotification, SessionSnapshot, TaskOutputResult,
 };
 
 fn main() {
@@ -41,6 +41,13 @@ fn main() {
         }
         if let Err(error) = AppManifest::export_all_to(&dir) {
             eprintln!("generate AppManifest to {} failed: {error}", dir.display());
+            std::process::exit(1);
+        }
+        if let Err(error) = TaskOutputResult::export_all_to(&dir) {
+            eprintln!(
+                "generate TaskOutputResult to {} failed: {error}",
+                dir.display()
+            );
             std::process::exit(1);
         }
         if let Err(error) = ContextSnapshot::export_all_to(&dir) {

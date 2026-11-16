@@ -42,41 +42,63 @@ pub fn thinking_lines(text: &str, width: usize, open: bool) -> Vec<Line<'static>
     if text.is_empty() {
         return Vec::new();
     }
+    if open {
+        let mut lines = expanded_thinking(text);
+        lines.push(Line::raw(""));
+        layout::wrap_lines_with_offsets(&lines, width).0
+    } else {
+        let mut lines = vec![collapsed_thinking(text, width)];
+        lines.push(Line::raw(""));
+        layout::wrap_lines_with_offsets(&lines, width).0
+    }
+}
+
+/// 展开态思考：标题行 + 全文缩进。进行中与落定后共用同一形态
+pub fn expanded_thinking(text: &str) -> Vec<Line<'static>> {
     let style = Style::default()
         .fg(theme::subtle())
         .add_modifier(Modifier::ITALIC);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    if open {
-        lines.push(Line::from(vec![
-            Span::styled("∴ ", Style::default().fg(theme::subtle())),
-            Span::styled(format!("Thinking…（{} 行 ▾）", text.lines().count()), style),
-        ]));
-        for line in text.lines() {
-            lines.push(Line::from(Span::styled(format!("  {}", line), style)));
-        }
-    } else {
-        lines.push(collapsed_thinking(text, width));
+    let mut lines = vec![Line::from(vec![
+        Span::styled("∴ ", Style::default().fg(theme::subtle())),
+        Span::styled(format!("Thinking…（{} 行 ▾）", text.lines().count()), style),
+    ])];
+    for line in text.lines() {
+        lines.push(Line::from(Span::styled(format!("  {}", line), style)));
     }
-    lines.push(Line::raw(""));
-    layout::wrap_lines_with_offsets(&lines, width).0
+    lines
 }
 
-/// 折叠态思考的单行：∴ Thinking… + 最新文本末尾 + ▸。尾随窗口按可用宽度截断，
-/// 保证单行不换行（点击目标按单行定位）；句间空白压平
-fn collapsed_thinking(text: &str, width: usize) -> Line<'static> {
+/// 折叠态思考的单行：∴ Thinking… + 开头摘要 +（N 行 ▸）。摘要合并空行取开头
+/// ~50 字（只取首行常没信息量），按可用宽度截断保证单行不换行（点击目标按
+/// 单行定位）。进行中与落定后共用同一形态——落定瞬间不跳变
+pub fn collapsed_thinking(text: &str, width: usize) -> Line<'static> {
     let style = Style::default()
         .fg(theme::subtle())
         .add_modifier(Modifier::ITALIC);
     let prefix = "∴ Thinking… ";
-    let suffix = " ▸";
-    let avail =
-        width.saturating_sub(UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(suffix));
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let suffix = format!("（{} 行 ▸）", text.lines().count());
+    let mut preview = String::new();
+    for line in text.lines() {
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        if !preview.is_empty() {
+            preview.push(' ');
+        }
+        preview.push_str(l);
+        if preview.chars().count() >= 50 {
+            break;
+        }
+    }
+    let preview: String = preview.chars().take(50).collect();
+    let avail = width
+        .saturating_sub(UnicodeWidthStr::width(prefix) + UnicodeWidthStr::width(suffix.as_str()));
     Line::from(vec![
         Span::styled("∴ ", Style::default().fg(theme::subtle())),
         Span::styled("Thinking… ", style),
-        Span::styled(text::truncate_width_tail(&flat, avail), style),
-        Span::styled(" ▸", Style::default().fg(theme::subtle())),
+        Span::styled(text::truncate_width(&preview, avail), style),
+        Span::styled(suffix, Style::default().fg(theme::subtle())),
     ])
 }
 

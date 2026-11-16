@@ -29,6 +29,9 @@ pub fn resolve_working_dir(cd: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::
             }
             Ok(wem_protocol::project::normalize_workspace(&abs))
         }
-        None => Ok(std::env::current_dir()?),
+        // 缺省也走同一次规范化：两端（客户端 / 会话归属过滤）必须落到同一个字符串
+        None => Ok(wem_protocol::project::normalize_workspace(
+            &std::env::current_dir()?,
+        )),
     }
 }

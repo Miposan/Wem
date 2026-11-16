@@ -135,17 +135,4 @@ impl ToolContext {
             text: text.into(),
         });
     }
-
-    /// 给模型看：异步通知，下一个决策点进上下文（经注入管线，
-    /// 忙入队/闲唤醒）。稀有 API：一次调用至多一条，多了丢弃——
-    /// 只用于需要模型决策或知晓的状态变化；进度给人用 emit
-    pub fn notify_model(&self, text: impl Into<String>) {
-        self.resources.tasks.notify(crate::agent::tasks::Notice {
-            target_agent_id: Some(self.ident.agent_id.clone()),
-            text: text.into(),
-            scheduled: false,
-            kind: wem_protocol::message::MessageKind::Notice,
-            sender: wem_protocol::message::MessageSender::tool(&self.ident.call_id),
-        });
-    }
 }

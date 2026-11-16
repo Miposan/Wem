@@ -622,7 +622,7 @@ impl AgentLoop {
             // context_used / context_max 取自估算值，不依赖 provider——
             // 否则新会话第一步在 TUI 上永远看不到上下文占用。
             let (in_tok, out_tok, cached_tok, cache_created_tok) =
-                if let Some(u) = output.usage.as_ref() {
+                if let Some(u) = output.usage.as_ref().filter(|usage| usage.has_any()) {
                     self.context_manager.lock().await.calibrate(*u);
                     self.stats
                         .record_tokens(u.input_tokens as u64, u.output_tokens as u64);
@@ -669,6 +669,17 @@ impl AgentLoop {
                     self.persist_queued_inputs(follows).await?;
                     turn_model = self.resolve_turn_model().await;
                     fallback_tried = false;
+                    continue;
+                }
+                if self.agent_id.is_some() && !self.runtime.lock().await.sent_to_main_this_run() {
+                    let msg = Message::from_parts(
+                        MessageSender::new(MessageSender::SYSTEM),
+                        MessageKind::Notice,
+                        vec![ContentBlock::Text {
+                            text: "send_to_main required: call it with the complete question, progress update, or result report before finishing this run.".to_string(),
+                        }],
+                    );
+                    self.persist_message(msg).await?;
                     continue;
                 }
                 // Stop hook（「测试不过不许停」的闸门）：block = 强制继续。

@@ -194,7 +194,7 @@ fn resolve_probe_provider(
 
 // ─── 分发 ────────────────────────────────────────────────────────
 
-/// method 总入口（dispatch 已剥掉各命名空间前缀）。
+/// method 总入口（dispatch 传全名，臂直接比 wem_protocol::rpc::methods 常量）。
 /// agent. 段在本文件处理（模型/统计等 agent 级信息），
 /// sessions. / session. 段是会话生命周期与聊天。
 pub(super) async fn handle(
@@ -317,9 +317,7 @@ pub(super) async fn handle(
             let page = hub
                 .agent_history(&p.session_id, &p.agent_id, p.cursor.as_deref(), p.limit)
                 .await
-                .ok_or_else(|| {
-                    AppError::NotFound(format!("agent {}:{}", p.session_id, p.agent_id))
-                })?;
+                .map_err(super::handler::map_snapshot_error)?;
             to_value(page)
         }
         wem_protocol::rpc::methods::AGENT_CONTEXT => {
@@ -373,11 +371,14 @@ pub(super) async fn handle(
             })
             .await
             .map_err(|e| AppError::Internal(format!("工作区信息采集失败: {e}")))?;
-            to_value(json!({ "name": name, "git_branch": branch, "git_dirty": dirty }))
+            // 用协议类型构造应答：字段名与客户端契约由编译器对齐，不手拼 JSON
+            to_value(wem_protocol::project::WorkspaceInfo {
+                name,
+                git_branch: branch,
+                git_dirty: dirty,
+            })
         }
-        _ => Err(AppError::BadRequest(format!(
-            "未知 method: {method}（METHOD_NOT_FOUND）"
-        ))),
+        _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
     }
 }
 
@@ -406,7 +407,9 @@ async fn handle_sessions(method: &str, params: &Value, state: &WsState) -> Resul
             to_value(json!({ "session_id": id }))
         }
         wem_protocol::rpc::methods::SESSIONS_LIST => {
-            let p: ListSessionsParams = decode(params).unwrap_or_default();
+            // params 允许缺省（null）→ 归一成空对象；坏字段仍报错（不再静默列出全部）
+            let empty = serde_json::json!({});
+            let p: ListSessionsParams = decode(if params.is_null() { &empty } else { params })?;
             let ws = p.workspace.as_deref().filter(|w| !w.is_empty());
             to_value(json!({ "sessions": hub.list_session_summaries(ws) }))
         }
@@ -444,9 +447,7 @@ async fn handle_sessions(method: &str, params: &Value, state: &WsState) -> Resul
             }
             to_value(json!({ "ok": true }))
         }
-        _ => Err(AppError::BadRequest(format!(
-            "未知 method: sessions.{method}（METHOD_NOT_FOUND）"
-        ))),
+        _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
     }
 }
 
@@ -539,7 +540,7 @@ async fn handle_session(
                 .list_rewind_points(&p.session_id)
                 .await
                 .ok_or_else(|| AppError::BadRequest("会话不存在".to_string()))?;
-            to_value(json!({ "points": points }))
+            to_value(wem_protocol::session::RewindPointsResponse { points })
         }
         // 对话回退；snapshot_point 存在时同一事务序列里恢复文件
         wem_protocol::rpc::methods::SESSION_REWIND_CONVERSATION => {
@@ -569,9 +570,9 @@ async fn handle_session(
                 .read_task_output(&p.session_id, &p.task_id, p.offset)
                 .await
                 .map_err(AppError::BadRequest)?;
-            to_value(json!({ "output": output }))
+            to_value(&output)
         }
-        // 撤回排队输入（排队消息的可编辑回退；与入队/销账同一事件账本）
+        // 清空会话（/clear：写 Cleared 边界，历史仍可回退）
         wem_protocol::rpc::methods::SESSION_CLEAR => {
             let p: SessionIdParams = decode(params)?;
             hub.clear_conversation(&p.session_id)
@@ -646,9 +647,7 @@ async fn handle_session(
                 .map_err(|e| AppError::Internal(format!("{e}")))?;
             to_value(json!({ "ok": true }))
         }
-        _ => Err(AppError::BadRequest(format!(
-            "未知 method: session.{method}（METHOD_NOT_FOUND）"
-        ))),
+        _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
     }
 }
 

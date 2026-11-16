@@ -42,7 +42,8 @@ pub use manager::{SessionManager, SessionManagerConfig};
 pub use session::Session;
 pub use snapshots::{SnapshotEntry, SnapshotManifest, SnapshotStore};
 pub use types::{
-    ReloadSummary, ResolvePermissionError, ResolveQuestionError, StartChatError, UpdateContextError,
+    ReloadSummary, ResolvePermissionError, ResolveQuestionError, SnapshotError, StartChatError,
+    UpdateContextError,
 };
 
 // 会话全景类型在 wem-protocol（客户端 /agents 消费，不依赖内核）——

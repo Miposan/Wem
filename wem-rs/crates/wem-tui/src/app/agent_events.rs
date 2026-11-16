@@ -21,14 +21,16 @@ const CANCEL_FORCE_IDLE: Duration = Duration::from_secs(8);
 /// 未恢复——放弃本 loop（否则 UI 永久停在等待态）
 const DISCONNECT_GIVEUP: Duration = Duration::from_secs(15);
 
-/// 排空 broadcast 接收端：Lagged 跳过、Closed 置 None。三条事件流
-///（主对话 / roster / 子 agent）共用同一份判定——此前同段循环写了三遍，
-/// 改一处判定要同步三处
-fn drain_rx<T: Clone>(rx: &mut Option<broadcast::Receiver<T>>) -> Vec<T> {
+/// 排空 broadcast 接收端：Closed 置 None。返回 (事件, 是否发生过滞后)。
+/// 三条事件流（主对话 / roster / 子 agent）共用同一份判定。滞后意味着事件
+/// 被丢弃——调用方必须据此重取原子快照：丢一个 RunSettled，UI 就永远卡在
+/// 忙碌态（多 agent 时事件量翻倍，滞后概率随之上升）
+fn drain_rx<T: Clone>(rx: &mut Option<broadcast::Receiver<T>>) -> (Vec<T>, bool) {
     let Some(r) = rx.as_mut() else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let mut out = Vec::new();
+    let mut lagged = false;
     loop {
         match r.try_recv() {
             Ok(v) => out.push(v),
@@ -37,10 +39,13 @@ fn drain_rx<T: Clone>(rx: &mut Option<broadcast::Receiver<T>>) -> Vec<T> {
                 *rx = None;
                 break;
             }
-            Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+            Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                lagged = true;
+                continue;
+            }
         }
     }
-    out
+    (out, lagged)
 }
 
 impl App {
@@ -54,7 +59,12 @@ impl App {
         self.check_cancel_timeout();
         self.check_connection_lost();
         // 主 agent 事件（主对话流）
-        let events: Vec<AgentEvent> = drain_rx(&mut self.agent.rx);
+        let (events, lagged) = drain_rx(&mut self.agent.rx);
+        if lagged {
+            // 丢事件 = 状态可能已失真（phase/流式缓冲/名册都可能落后）：
+            // 拉一次原子快照重建，而不是带着丢失的事件继续跑
+            self.agent.resync_needed = true;
+        }
         if !events.is_empty() {
             // 事件到达必重绘（空闲态的 SystemNotice 推送也要显示出来——
             // 空闲 tick 不重绘，靠这个标记唤醒绘制）
@@ -71,7 +81,13 @@ impl App {
 
     /// roster 推送：替换本地名册（条的数据源；过滤当前会话）
     fn poll_roster_push(&mut self) {
-        let pushes: Vec<(String, SessionRoster)> = drain_rx(&mut self.agent.roster_rx);
+        let (pushes, lagged): (Vec<(String, SessionRoster)>, bool) =
+            drain_rx(&mut self.agent.roster_rx);
+        if lagged {
+            // 名册推送本身是全量快照，滞后丢的只是旧版本——但顺带重取一次
+            // 快照让观察视图/条一次性对齐，成本极低
+            self.agent.resync_needed = true;
+        }
         let sid = self.agent.session_id.clone();
         for (session_id, roster) in pushes {
             if session_id == sid {
@@ -101,7 +117,13 @@ impl App {
     /// 子 agent 实时事件：追加缓冲 + 主对话插「派发 / 结束」提示条。
     /// 过程文字不进主对话（只在观察视图可见）
     fn poll_sub_agent_events(&mut self) {
-        let sub_events: Vec<(String, AgentEvent)> = drain_rx(&mut self.agent.sub_rx);
+        let (sub_events, lagged): (Vec<(String, AgentEvent)>, bool) =
+            drain_rx(&mut self.agent.sub_rx);
+        if lagged {
+            // 子 agent 事件滞后：观察视图可能缺行（工具卡/正文断了）——
+            // 拉一次会话快照让观察视图按存档重建
+            self.agent.resync_needed = true;
+        }
         if sub_events.is_empty() {
             return;
         }
@@ -185,13 +207,9 @@ impl App {
         }
     }
 
-    /// 收尾本轮计时：耗时记进输入框标题（不再往主对话流插
-    /// 「── 历时 X ──」分隔线——回执类信息不进主流程）
+    /// 收尾本轮计时：清掉起点（耗时显示读 run_started，见输入框标题）
     fn finish_run_timing(&mut self) {
-        self.run_had_tools = false;
-        if let Some(started) = self.run_started.take() {
-            self.last_run_elapsed = Some(started.elapsed());
-        }
+        self.run_started = None;
     }
 
     fn check_cancel_timeout(&mut self) {
@@ -271,7 +289,6 @@ impl App {
             AgentEvent::TextDelta { .. } => self.phase = AppPhase::Streaming,
             AgentEvent::ToolCallBegin { .. } => {
                 self.phase = AppPhase::ExecutingTools;
-                self.run_had_tools = true;
             }
             AgentEvent::ThinkingDelta { .. }
             | AgentEvent::ToolProgress { .. }

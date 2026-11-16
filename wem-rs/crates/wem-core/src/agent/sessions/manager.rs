@@ -20,13 +20,17 @@ use tokio::sync::{Mutex, broadcast};
 use wem_protocol::config::Config;
 use wem_protocol::context::ContextLimits;
 use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::{AgentConfig, SessionSummary, UserContext, main_agent_key};
+use wem_protocol::session::{
+    AgentConfig, SessionSummary, TaskOutputResult, UserContext, main_agent_key,
+};
 
 use super::catalog::SessionCatalog;
 use super::control::SessionControl;
 use super::session::Session;
 use super::session_deps::SessionDeps;
-use super::types::{ReloadSummary, ResolvePermissionError, StartChatError, UpdateContextError};
+use super::types::{
+    ReloadSummary, ResolvePermissionError, SnapshotError, StartChatError, UpdateContextError,
+};
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::runtime::{AgentEventStream, AgentRuntime};
 
@@ -819,7 +823,7 @@ impl SessionManager {
         id: &str,
         task_id: &str,
         offset: Option<usize>,
-    ) -> Result<String, String> {
+    ) -> Result<TaskOutputResult, String> {
         if !self.load_session(id).await {
             return Err("会话不存在".to_string());
         }
@@ -869,10 +873,12 @@ impl SessionManager {
     pub async fn session_snapshot(
         &self,
         id: &str,
-    ) -> Option<wem_protocol::session::SessionSnapshot> {
+    ) -> Result<wem_protocol::session::SessionSnapshot, SnapshotError> {
         self.load_session(id).await;
-        let session = self.get_session(id)?;
-        Some(session.snapshot().await)
+        let session = self
+            .get_session(id)
+            .ok_or_else(|| SnapshotError::NotFound(format!("session {id}")))?;
+        session.snapshot().await
     }
 
     pub async fn agent_snapshot(
@@ -881,9 +887,11 @@ impl SessionManager {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Option<wem_protocol::session::AgentSnapshot> {
+    ) -> Result<wem_protocol::session::AgentSnapshot, SnapshotError> {
         self.load_session(id).await;
-        let session = self.get_session(id)?;
+        let session = self
+            .get_session(id)
+            .ok_or_else(|| SnapshotError::NotFound(format!("session {id}")))?;
         session.agent_snapshot(agent_id, cursor, limit).await
     }
 
@@ -911,9 +919,10 @@ impl SessionManager {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Option<wem_protocol::session::AgentHistoryPage> {
+    ) -> Result<wem_protocol::session::AgentHistoryPage, SnapshotError> {
         self.load_session(id).await;
-        self.get_session(id)?
+        self.get_session(id)
+            .ok_or_else(|| SnapshotError::NotFound(format!("session {id}")))?
             .agent_history(agent_id, cursor, limit)
             .await
     }
@@ -1609,7 +1618,7 @@ mod tests {
 
         assert!(mgr.unload_session(&id).await);
         assert!(mgr.load_session(&id).await);
-        assert!(mgr.session_snapshot(&id).await.is_some());
+        assert!(mgr.session_snapshot(&id).await.is_ok());
     }
 
     #[tokio::test]

@@ -61,10 +61,16 @@ pub async fn send(request: RequestBuilder) -> Result<reqwest::Response, Provider
     let code = status.as_u16();
     let retry_after = super::response_retry_after(&response);
     let body = response.text().await.unwrap_or_default();
+    Err(status_error(code, retry_after.as_deref(), body))
+}
+
+/// 非 2xx 的统一错误映射：429 携带建议重试间隔，其余按 API 错误。
+/// 手动检查状态码的调用方（如 Anthropic 的 cache_control 重试分支）复用它。
+pub fn status_error(code: u16, retry_after: Option<&str>, body: String) -> ProviderError {
     if code == 429 {
-        Err(super::rate_limit_error(retry_after.as_deref()))
+        super::rate_limit_error(retry_after)
     } else {
-        Err(super::api_error(code, body))
+        super::api_error(code, body)
     }
 }
 

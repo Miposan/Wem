@@ -214,8 +214,6 @@ impl IncrementalHighlighter {
 #[derive(Debug, Clone)]
 pub enum MdBlock {
     Heading {
-        #[allow(dead_code)]
-        level: u8,
         spans: Vec<Span<'static>>,
     },
     /// H1 下方细线（宽度由 render 决定）
@@ -223,7 +221,9 @@ pub enum MdBlock {
     /// 强制换行（markdown 行尾 \\ 或两个空格）
     HardBreak,
     /// 普通段落（含行内样式）
-    Paragraph { spans: Vec<Span<'static>> },
+    Paragraph {
+        spans: Vec<Span<'static>>,
+    },
     /// 空行
     Blank,
     /// 围栏代码块（已 syntect 高亮，每行一组 spans）
@@ -238,12 +238,12 @@ pub enum MdBlock {
     },
     /// 列表项，spans[0] 是 bullet（含缩进+bullet符号），后续是正文
     ListItem {
-        #[allow(dead_code)]
-        depth: usize,
         spans: Vec<Span<'static>>,
     },
     /// 引用块
-    BlockQuote { spans: Vec<Span<'static>> },
+    BlockQuote {
+        spans: Vec<Span<'static>>,
+    },
 }
 
 /// 解析结果（块序列）。句柄被 app 的 ChatEntry 缓存——一条助手消息一份，
@@ -414,7 +414,6 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                 TagEnd::Heading(_) => {
                     let level = heading_level.take().unwrap_or(1);
                     blocks.push(MdBlock::Heading {
-                        level,
                         spans: std::mem::take(&mut spans),
                     });
                     if level == 1 {
@@ -450,7 +449,6 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                     // spans 包含 [bullet_span, ...content_spans]
                     if !spans.is_empty() {
                         blocks.push(MdBlock::ListItem {
-                            depth: list_depth,
                             spans: std::mem::take(&mut spans),
                         });
                     }
@@ -517,7 +515,7 @@ pub fn render_parsed_trim(
 
     for block in &parsed.blocks {
         match block {
-            MdBlock::Heading { level: _, spans } => {
+            MdBlock::Heading { spans } => {
                 lines.push(Line::from(spans.clone()));
             }
             MdBlock::HeadingRule => {
@@ -544,7 +542,7 @@ pub fn render_parsed_trim(
             MdBlock::Table { aligns, rows } => {
                 lines.extend(render_table(rows, aligns, w));
             }
-            MdBlock::ListItem { depth: _, spans } => {
+            MdBlock::ListItem { spans } => {
                 // spans[0] 是 bullet（含缩进），后续是正文
                 // 计算 bullet 宽度用于续行缩进
                 let bullet_w = spans.first().map(|s| s.width()).unwrap_or(0);

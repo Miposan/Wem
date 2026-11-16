@@ -31,8 +31,6 @@
 //! 能力限制——Wem 侧投影已支持 image 块，接真 Anthropic / 声明了 vision 的端点即用）。
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource; // 把 reqwest byte stream 解析为 SSE 事件
-use futures::StreamExt; // 提供 .map() 等流操作
 use reqwest::Client; // HTTP 客户端，手动发请求
 use serde::Serialize;
 use serde_json::Value;
@@ -126,7 +124,7 @@ impl AnthropicClient {
         if !status.is_success() {
             let retry_after = super::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
-            return Err(stream_error(
+            return Err(super::http::status_error(
                 status.as_u16(),
                 retry_after.as_deref(),
                 body_text,
@@ -319,16 +317,6 @@ impl AnthropicClient {
     }
 }
 
-/// 非 2xx 响应的统一映射：429 特殊处理（携带建议重试间隔），其余走 api_error。
-/// 流式与非流式路径共用（非流式的 404 壳判断在各自调用点先做）。
-fn stream_error(status: u16, retry_after: Option<&str>, body_text: String) -> ProviderError {
-    if status == 429 {
-        super::rate_limit_error(retry_after)
-    } else {
-        super::api_error(status, body_text)
-    }
-}
-
 /// 给最后一条消息的最后一个 content block 打缓存断点。
 /// content 有两种形态：单文本块的简化字符串、或 block 数组——两种都覆盖：
 /// 字符串形态就地转成带断点的数组形态（两种形态等价）。
@@ -431,32 +419,34 @@ impl Provider for AnthropicClient {
                 let plain = self.build_body(system, messages, vision, &sdk_tools, false, true);
                 resp = self.post_messages(&endpoints[endpoint_idx], &plain).await?;
             } else {
-                return Err(stream_error(status_code, retry_after.as_deref(), body_text));
+                return Err(super::http::status_error(
+                    status_code,
+                    retry_after.as_deref(),
+                    body_text,
+                ));
             }
         }
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
             let retry_after = super::response_retry_after(&resp);
             let body_text = resp.text().await.unwrap_or_default();
-            return Err(stream_error(status_code, retry_after.as_deref(), body_text));
+            return Err(super::http::status_error(
+                status_code,
+                retry_after.as_deref(),
+                body_text,
+            ));
         }
 
         // ── 流式处理管道 ──
-        // byte stream → SSE → 手动 JSON 解析 → GenerationEvent（与 responses_client / chat_client 同风格）。
-        // 解析器跨事件有状态（content block index → tool_use id 映射），用 Mutex 持有
+        // 共享 http::sse_stream：byte stream → SSE → 解析器（跨事件有状态：
+        // content block index → tool_use id 映射，用 Mutex 持有）
         let parser = std::sync::Mutex::new(AnthropicStreamParser::new());
-        let stream = resp.bytes_stream().eventsource().flat_map(move |result| {
-            let events: Vec<Result<GenerationEvent, ProviderError>> = match result {
-                Ok(event) => parser
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .parse_event(&event.data),
-                Err(e) => vec![Err(super::network_error(e))],
-            };
-            futures::stream::iter(events)
-        });
-
-        Ok(Box::pin(stream))
+        Ok(super::http::sse_stream(resp, move |data| {
+            parser
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .parse_event(data)
+        }))
     }
 
     /// 非流式调用 — 一次性返回完整文本

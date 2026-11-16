@@ -241,34 +241,7 @@ impl Session {
         if let Some(db) = self.deps.db.as_ref() {
             crate::repo::agent_repo::update_status(db, agent_id, "idle", &outcome_summary);
         }
-        let notice = match result {
-            Ok(()) => format!(
-                "[sub agent {} 完成，转入待机] {summary}",
-                if entry.name.is_empty() {
-                    agent_id.to_string()
-                } else {
-                    format!("「{}」", entry.name)
-                }
-            ),
-            Err(reason) => format!(
-                "[sub agent {} 失败，转入待机] {reason}\n最近输出：{summary}",
-                if entry.name.is_empty() {
-                    agent_id.to_string()
-                } else {
-                    format!("「{}」", entry.name)
-                }
-            ),
-        };
         drop(rt);
-        // 通知主 agent（走统一通知通道，来源保持 SubAgent 分账可见；
-        // 细节用 task_output 读存档）
-        self.execution.tasks.notify(crate::agent::tasks::Notice {
-            target_agent_id: Some(MAIN_ACTOR.to_string()),
-            text: notice,
-            scheduled: false,
-            kind: MessageKind::SubAgent,
-            sender: MessageSender::agent(agent_id),
-        });
         self.signal_metadata();
     }
 
@@ -654,18 +627,40 @@ impl Session {
 
     /// 子 agent 发消息给主 agent（send_to_main 子→主方向）：
     /// 询问或通告结束。注入主 agent 上下文
-    pub async fn sub_send_to_main(self: &Arc<Self>, from_id: &str, text: &str) {
-        let Some(_lease) = self.work_lease().await else {
-            return;
+    pub async fn sub_send_to_main(
+        self: &Arc<Self>,
+        from_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let agent_id = self
+            .resolve_agent(from_id)
+            .await
+            .ok_or_else(|| format!("sub agent {from_id} does not exist"))?;
+        let entry = self
+            .sub_agents
+            .get(&agent_id)
+            .map(|entry| entry.value().clone())
+            .ok_or_else(|| format!("sub agent {agent_id} does not exist"))?;
+        let runtime = {
+            let entry = entry.lock().await;
+            entry
+                .runtime
+                .clone()
+                .ok_or_else(|| format!("sub agent {agent_id} is hibernated"))?
         };
-        let notice = format!("[sub agent {}] {text}", self.agent_label(from_id).await);
+        let Some(_lease) = self.work_lease().await else {
+            return Err("session is closing; message was not delivered".to_string());
+        };
+        let notice = format!("[sub agent {}] {text}", self.agent_label(&agent_id).await);
         self.execution.tasks.notify(crate::agent::tasks::Notice {
             target_agent_id: Some(MAIN_ACTOR.to_string()),
             text: notice,
             scheduled: false,
             kind: MessageKind::SubAgent,
-            sender: MessageSender::agent(from_id),
+            sender: MessageSender::agent(agent_id),
         });
+        runtime.lock().await.mark_sent_to_main();
+        Ok(())
     }
 }
 
@@ -708,8 +703,6 @@ impl TaskSource for SubAgentTaskSource {
                 kind: TaskKind::sub_agent(),
                 name: member.name,
                 summary: member.summary,
-                progress: None,
-                state_ref: None,
                 status,
                 output: Some(Arc::new(AgentLogSource::new(history))),
                 stop: Some(Arc::new(SubAgentStop::new(&session, member.id))),

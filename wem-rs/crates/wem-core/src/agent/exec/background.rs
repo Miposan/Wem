@@ -190,8 +190,6 @@ impl BackgroundTaskManager {
                 kind: crate::agent::tasks::TaskKind::background_command(),
                 name: String::new(),
                 summary: row.summary.clone(),
-                progress: None,
-                state_ref: None,
                 status: restored_status(row),
                 output: Some(std::sync::Arc::new(
                     crate::agent::tasks::output_sources::FileOutput::new(path),
@@ -303,8 +301,6 @@ impl BackgroundTaskManager {
             kind: TaskKind::background_command(),
             name: String::new(),
             summary: summary.clone(),
-            progress: None,
-            state_ref: None,
             output: Some(std::sync::Arc::new(move |id: &str| {
                 std::sync::Arc::new(crate::agent::tasks::output_sources::FileOutput::new(
                     output_path_for(&sid, &output_owner, id),
@@ -1282,8 +1278,6 @@ mod tests {
                 kind: TaskKind::background_command(),
                 name: String::new(),
                 summary: id.clone(),
-                progress: None,
-                state_ref: None,
                 status: TaskStatus::Done { exit: Some(0) },
                 output: None,
                 stop: None,

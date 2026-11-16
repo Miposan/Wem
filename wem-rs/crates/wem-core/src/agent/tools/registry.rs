@@ -16,9 +16,9 @@ use super::{
     FsTool, ShellTool, Tool, ToolAppId, ToolAppStatus, ToolAppView, ToolOperationView, ToolSpec,
 };
 use crate::agent::permission::ToolVerdict;
-use wem_protocol::session::{
-    AppConcurrency, AppId, AppManifest, AppOperationSpec, AppOperationVisibility,
-};
+
+/// web_search 未配置时的统一提示（占位 operation 与 App detail 共用一处）
+const WEB_SEARCH_MISSING: &str = "web_search requires Tavily configuration";
 
 /// 工具执行形态。普通工具没有路径/命令事实；文件和命令工具在注册入口
 /// 由类型约束强制交出对应事实面。
@@ -296,24 +296,6 @@ mod tests {
                 "{name} 的参数声明必须是 JSON 对象"
             );
         }
-    }
-
-    #[test]
-    fn manifests_expose_versioned_app_operations() {
-        let registry = AppRegistry::new();
-        let manifests = registry.app_manifests();
-        let shell = manifests
-            .iter()
-            .find(|manifest| manifest.id.as_str() == "builtin:shell")
-            .expect("shell app");
-        assert_eq!(shell.protocol_version, 1);
-        assert_eq!(shell.operations.len(), 1);
-        assert_eq!(shell.operations[0].name, "shell_exec");
-        assert_eq!(
-            shell.operations[0].visibility,
-            AppOperationVisibility::Model
-        );
-        assert_eq!(shell.operations[0].concurrency, AppConcurrency::Exclusive);
     }
 
     #[tokio::test]
@@ -634,41 +616,6 @@ impl AppRegistry {
             .collect()
     }
 
-    /// App protocol 投影。当前内置/ MCP operation 默认对模型可见；
-    /// 运行时协议操作没有 App id，不会出现在这里。
-    pub fn app_manifests(&self) -> Vec<AppManifest> {
-        self.app_ids()
-            .into_iter()
-            .filter_map(|app_id| self.app_manifest(&app_id))
-            .collect()
-    }
-
-    pub fn app_manifest(&self, app_id: &ToolAppId) -> Option<AppManifest> {
-        let specs = self.app_specs(app_id);
-        if specs.is_empty() {
-            return None;
-        }
-        Some(AppManifest {
-            protocol_version: 1,
-            id: AppId::from_key(app_id.as_str()),
-            version: "builtin".to_string(),
-            title: title_from_local_name(app_id.local_name()),
-            overview: format!("{} installed operations", specs.len()),
-            operations: specs
-                .into_iter()
-                .map(|spec| AppOperationSpec {
-                    name: spec.name,
-                    overview: spec.overview,
-                    description: spec.description,
-                    input_schema: spec.input_schema,
-                    usage: spec.usage,
-                    visibility: AppOperationVisibility::Model,
-                    concurrency: AppConcurrency::Exclusive,
-                })
-                .collect(),
-        })
-    }
-
     /// 查询单个 App 的状态与 operation 目录。
     pub fn app_view(&self, app_id: &ToolAppId) -> Option<ToolAppView> {
         let specs = self.app_specs(app_id);
@@ -678,40 +625,30 @@ impl AppRegistry {
         let local = app_id.local_name();
         let mut operations = specs
             .iter()
-            .map(|spec| {
-                let unavailable_reason =
-                    (local == "web" && spec.name == "web_search" && self.get(&spec.name).is_none())
-                        .then(|| "web_search requires Tavily configuration".to_string());
-                ToolOperationView {
-                    name: spec.name.clone(),
-                    overview: spec.overview.clone(),
-                    available: unavailable_reason.is_none(),
-                    unavailable_reason,
-                }
+            .map(|spec| ToolOperationView {
+                name: spec.name.clone(),
+                overview: spec.overview.clone(),
+                available: true,
+                unavailable_reason: None,
             })
             .collect::<Vec<_>>();
-        if local == "web" && self.get("web_search").is_none() {
+        // web_search 未配置时补一行占位 operation：目录里看得到、状态为待配置
+        let missing_web_search = local == "web" && self.get("web_search").is_none();
+        if missing_web_search {
             operations.push(ToolOperationView {
                 name: "web_search".into(),
                 overview: "Search the web".into(),
                 available: false,
-                unavailable_reason: Some("web_search requires Tavily configuration".into()),
+                unavailable_reason: Some(WEB_SEARCH_MISSING.into()),
             });
         }
-        let needs_config = operations.iter().any(|operation| !operation.available);
-        let detail = if local == "web" {
-            operations
-                .iter()
-                .find(|operation| !operation.available)
-                .and_then(|operation| operation.unavailable_reason.clone())
-        } else {
-            None
-        };
+        let detail = missing_web_search.then(|| WEB_SEARCH_MISSING.to_string());
         Some(ToolAppView {
             id: app_id.clone(),
             title: title_from_local_name(local),
-            overview: format!("{} installed operations", operations.len()),
-            status: if needs_config {
+            // 计数口径 = 已安装 operation 数（不含未配置的占位行）
+            overview: format!("{} installed operations", specs.len()),
+            status: if missing_web_search {
                 ToolAppStatus::NeedsConfig
             } else {
                 ToolAppStatus::Ready

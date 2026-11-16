@@ -11,8 +11,6 @@
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
 
-use wem_protocol::injection::ContextFragment;
-
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::time::{Duration, timeout};
@@ -75,12 +73,6 @@ pub struct IdeContext {
 const MAX_SELECTION_CHARS: usize = 40_000;
 /// Open tabs 渲染上限
 const MAX_OPEN_TABS: usize = 100;
-
-/// 把 IDE 上下文渲染成 <wem_context source="ide"> 自描述块 + 用户请求。
-#[allow(dead_code)] // IDE 集成尚未接线
-pub fn render_prompt_context(ctx: &IdeContext, user_request: &str) -> String {
-    format!("{}\n\n{}", ctx.render(), user_request)
-}
 
 /// IdeContext 实现 ContextFragment：来源 "ide"，正文 = 当前文件/选区/打开的标签。
 /// 对标 Codex ContextualUserFragment——XML 标签自描述，消息流可区分、可裁剪。
@@ -297,6 +289,8 @@ async fn fetch_inner(path: &str, workspace_root: &str) -> Option<IdeContext> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // .render() 来自 ContextFragment trait（实现处用全路径，测试经 trait 调用）
+    use wem_protocol::injection::ContextFragment;
 
     #[test]
     fn render_includes_active_file_and_request() {

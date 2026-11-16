@@ -108,9 +108,6 @@ pub struct App {
     pub tick_frame: u32,
     /// 本轮 loop 起点与「做过工具」标记（轮次耗时本地计，不动协议）
     pub run_started: Option<std::time::Instant>,
-    pub run_had_tools: bool,
-    /// 上一轮耗时（输入框标题短暂显示；不往主对话流插分隔线）
-    pub last_run_elapsed: Option<std::time::Duration>,
     /// 轻反馈短暂提示（复制回执等）：输入框标题显示约 2.5 秒后自灭——
     /// 一次性回执不刷主对话流
     pub toast: Option<(String, std::time::Instant)>,
@@ -136,8 +133,6 @@ pub struct App {
     /// 之间观察目标可能变化（名册刷新触发 set_observe），落在滚动状态上会让这次
     /// 点击被静默丢弃——条上点击「时好时坏」的根因就在这个耦合
     pub mouse_down: Option<(u16, u16)>,
-    /// /compact 后台任务结果通道（LLM 摘要耗时不定，不能阻塞主循环）
-    pub compact_result_rx: Option<tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>>,
 }
 
 /// 此刻占着输入的模态。按键路由、滚轮归属、「输入框能不能打字」都读它：
@@ -329,8 +324,6 @@ impl App {
             running: true,
             tick_frame: 0,
             run_started: None,
-            run_had_tools: false,
-            last_run_elapsed: None,
             toast: restored_truncated.then(|| {
                 (
                     "已显示最近记录；向上滚动继续加载更早历史".into(),
@@ -343,7 +336,6 @@ impl App {
             input_focused: false,
             input_area: ratatui::layout::Rect::default(),
             mouse_down: None,
-            compact_result_rx: None,
             custom_commands: Vec::new(),
             custom_cmds_sig: Vec::new(),
             custom_cmds_checked_at: None,

@@ -9,7 +9,7 @@ use wem_protocol::audio::AudioConfig;
 
 /// 会话默认值快照（wem.json [agent] 的相关字段；新建会话时填进 AgentConfig）
 #[derive(Debug, Clone, Default)]
-pub struct AgentDefaults {
+pub(crate) struct AgentDefaults {
     /// 容灾备选模型（主模型重试耗尽后切它重试一次）
     pub fallback_model: Option<String>,
     /// 单次 Run 的 token 预算（input+output 累计；超限暂停本轮）
@@ -17,7 +17,7 @@ pub struct AgentDefaults {
 }
 
 /// WS 共享状态
-pub struct DaemonState {
+pub(crate) struct DaemonState {
     pub session_manager: Arc<SessionManager>,
     /// ASR provider 配置快照（wem.json audio 段；config_watcher 与
     /// audio.config.write 落盘后同步刷新，transcribe 请求读这里）

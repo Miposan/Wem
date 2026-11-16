@@ -20,6 +20,10 @@ const EVENT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 const TICK_ACTIVE: std::time::Duration = std::time::Duration::from_millis(80);
 /// 空闲帧间隔（只做事件轮询和保底刷新，不重绘）
 const TICK_IDLE: std::time::Duration = std::time::Duration::from_millis(500);
+/// 最小绘制间隔（约 60fps 上限）。没有它时「animating」让每个循环回合
+/// 都重绘——事件洪峰下（多 agent 同时流式）每帧都要重排流式正文，主循环
+/// 全花在画帧上，按键与 RPC 结果被饿死，体感就是卡住。输入仍即刻绘制
+const DRAW_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
 /// 终端状态守卫：run 的任何提前返回（draw 失败、渲染路径 panic）都要把
 /// 终端还原——此前恢复逻辑只在主循环正常结束后顺序执行，一旦中途 `?`
@@ -68,7 +72,9 @@ pub async fn run(
 
     let running = Arc::new(AtomicBool::new(true));
     let running_clone = running.clone();
-    let (key_tx, mut key_rx) = tokio::sync::mpsc::channel::<crossterm::event::KeyEvent>(100);
+    // 按键带上「读到时刻」：输入延迟追踪（WEM_TUI_TRACE_INPUT=1）据此拆段
+    let (key_tx, mut key_rx) =
+        tokio::sync::mpsc::channel::<(std::time::Instant, crossterm::event::KeyEvent)>(100);
     let (mouse_tx, mut mouse_rx) = tokio::sync::mpsc::channel::<MouseEvent>(100);
     let (focus_tx, mut focus_rx) = tokio::sync::mpsc::channel::<()>(16);
     let (paste_tx, mut paste_rx) = tokio::sync::mpsc::channel::<String>(16);
@@ -92,8 +98,11 @@ pub async fn run(
                         if key.code == KeyCode::Enter && rapid {
                             key.modifiers.insert(KeyModifiers::SHIFT);
                         }
-                        let _ = key_tx.blocking_send(key);
+                        let _ = key_tx.blocking_send((now, key));
                     }
+                    // 纯移动事件不消费：终端会把鼠标划过也报上来，逐条入队
+                    // 会挤占有界通道（阻塞发送）→ 键盘读取被反压卡住
+                    Ok(Event::Mouse(mouse)) if mouse.kind == MouseEventKind::Moved => {}
                     Ok(Event::Mouse(mouse)) => {
                         let _ = mouse_tx.blocking_send(mouse);
                     }
@@ -130,6 +139,16 @@ pub async fn run(
     // 光标）。此前这里另有一套 phase 驱动的 Show/Hide，与帧里那套是同一个
     // 事实的两份判断——运行中输入框其实可编辑（回车入队），两套判据分叉，
     // 光标就"没了"
+    let mut last_draw: Option<std::time::Instant> = None;
+    // 光标写入去重：位置/显隐没变就不再发转义序列（conpty 上每次写都是
+    // 一次 IPC；高频按键时这些冗余写会直接叠进输入延迟）
+    let mut cursor_shown = false;
+    let mut last_cursor: Option<(u16, u16)> = None;
+    // 输入延迟追踪（opt-in）：read → 主循环处理 → 帧提交三段各自多长。
+    // 用来区分「终端/输入法慢」还是「我们处理慢」，日志写临时目录
+    let trace_input = std::env::var("WEM_TUI_TRACE_INPUT").is_ok_and(|v| v == "1");
+    let mut pending_key_at: Option<std::time::Instant> = None;
+    let mut key_handled_at: Option<std::time::Instant> = None;
     while app.running {
         let mut had_input = false;
         while let Some(result) = command_bus.try_result() {
@@ -137,8 +156,10 @@ pub async fn run(
         }
         loop {
             let mut drained = false;
-            while let Ok(key) = key_rx.try_recv() {
+            while let Ok((read_at, key)) = key_rx.try_recv() {
                 app.handle_key(key);
+                pending_key_at = Some(read_at);
+                key_handled_at = Some(std::time::Instant::now());
                 drained = true;
                 had_input = true;
             }
@@ -179,7 +200,12 @@ pub async fn run(
             || app.question_auto_counting();
         let idle = !animating;
         tokio::select! {
-            Some(key) = key_rx.recv() => { app.handle_key(key); had_input = true; }
+            Some((read_at, key)) = key_rx.recv() => {
+                app.handle_key(key);
+                pending_key_at = Some(read_at);
+                key_handled_at = Some(std::time::Instant::now());
+                had_input = true;
+            }
             Some(mouse) = mouse_rx.recv() => { handle_mouse_event(&mut app, mouse); had_input = true; }
             Some(text) = paste_rx.recv() => { app.handle_paste(&text); had_input = true; }
             Some(()) = focus_rx.recv() => {
@@ -209,9 +235,12 @@ pub async fn run(
             break;
         }
 
-        // ── 绘制 ──（有输入 / 有人标记了 needs_redraw / 画面在动必画）
-        let should_draw = had_input || app.needs_redraw || animating;
+        // ── 绘制 ──（输入即刻画；其余按 DRAW_MIN_INTERVAL 节流——
+        // 未到期的 needs_redraw 保留到下一回合，不丢）
+        let frame_due = last_draw.is_none_or(|t| t.elapsed() >= DRAW_MIN_INTERVAL);
+        let should_draw = had_input || ((app.needs_redraw || animating) && frame_due);
         if should_draw {
+            last_draw = Some(std::time::Instant::now());
             app.needs_redraw = false;
             // synchronized output（BSU/ESU）：整帧原子提交防撕裂；
             // 不识别这两个私有序列的老终端会直接忽略（安全）
@@ -234,11 +263,40 @@ pub async fn run(
             });
             match pos {
                 Some((x, y)) => {
-                    let _ = terminal.show_cursor();
-                    let _ = terminal.set_cursor_position((x, y));
+                    // 去重：显隐/位置没变就不重复发转义序列（高频按键时
+                    // 这些冗余写直接叠进输入延迟）
+                    if !cursor_shown {
+                        let _ = terminal.show_cursor();
+                        cursor_shown = true;
+                    }
+                    if last_cursor != Some((x, y)) {
+                        let _ = terminal.set_cursor_position((x, y));
+                        last_cursor = Some((x, y));
+                    }
                 }
                 None => {
-                    let _ = terminal.hide_cursor();
+                    if cursor_shown {
+                        let _ = terminal.hide_cursor();
+                        cursor_shown = false;
+                    }
+                }
+            }
+            // 输入延迟追踪：read → 处理完 → 帧提交（含光标落位）三段耗时
+            if trace_input && let Some(read_at) = pending_key_at.take() {
+                let now = std::time::Instant::now();
+                let handle_at = key_handled_at.take().unwrap_or(now);
+                let line = format!(
+                    "key: read->handle {:.1}ms, handle->frame {:.1}ms, total {:.1}ms\n",
+                    (handle_at - read_at).as_secs_f64() * 1000.0,
+                    (now - handle_at).as_secs_f64() * 1000.0,
+                    (now - read_at).as_secs_f64() * 1000.0,
+                );
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(std::env::temp_dir().join("wem-input-trace.log"))
+                {
+                    let _ = std::io::Write::write_all(&mut f, line.as_bytes());
                 }
             }
         }

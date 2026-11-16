@@ -142,9 +142,6 @@ pub struct ChatState {
     pub streaming: Option<StreamingRender>,
     pub step: u32,
     pub max_steps: u32,
-    /// entries 内容版本（任何写入 +1；布局缓存据此失效——滚动/空闲时
-    /// 不再每帧全量重建+wrap 几千行，这是长对话卡顿的结构性根治）
-    pub version: u64,
     /// 逐条目内容版本（就地变更的条目 +1）。渲染按「块」缓存，块键含块内
     /// 各条目的版本——只有真正变了的块重建。取代此前「任一写入即全量重建」
     pub entry_rev: Vec<u64>,
@@ -174,20 +171,14 @@ pub struct ChatState {
     /// 从此不再每帧扫全量 entries）
     pub tools_running: bool,
     pub tools_running_dirty: bool,
-    /// Run 进行中：实时 thinking 与工具过程默认展开，落定后折叠。
+    /// Run 进行中；用于收口时统一折叠本轮过程细节。
     live_run_active: bool,
-    /// 本轮自动展开的工具卡索引。
+    /// 本轮出现过的工具卡索引。
     live_tool_indices: HashSet<usize>,
-    /// 本轮自动展开的工具组首索引。
+    /// 本轮出现过的工具组首索引。
     live_group_starts: HashSet<usize>,
-    /// 本轮自动展开的已完成 thinking 条目索引。
+    /// 本轮出现过的已完成 thinking 条目索引。
     live_thinking_entries: HashSet<usize>,
-    /// 用户在本轮实时视图中临时收起的 thinking。
-    live_thinking_collapsed: HashSet<ThinkingKey>,
-    /// 用户在本轮实时视图中临时收起的工具卡。
-    live_tool_collapsed: HashSet<usize>,
-    /// 用户在本轮实时视图中临时收起的工具组。
-    live_group_collapsed: HashSet<usize>,
 }
 
 // ─── 逐块渲染缓存（entries 部分的渲染产物）────────────────────
@@ -305,7 +296,6 @@ impl ChatState {
             streaming_thinking: String::new(),
             step: 0,
             max_steps: 0,
-            version: 0,
             entry_rev: Vec::new(),
             rev_seq: 0,
             thinking_expanded: HashSet::new(),
@@ -324,9 +314,6 @@ impl ChatState {
             live_tool_indices: HashSet::new(),
             live_group_starts: HashSet::new(),
             live_thinking_entries: HashSet::new(),
-            live_thinking_collapsed: HashSet::new(),
-            live_tool_collapsed: HashSet::new(),
-            live_group_collapsed: HashSet::new(),
         }
     }
 
@@ -340,7 +327,6 @@ impl ChatState {
     /// 最后一个工具跑完之后 tools_running 永远为真，TUI 再也回不到空闲态
     ///（80ms 空转），历史布局缓存也每分钟无条件重建
     fn touch(&mut self) {
-        self.version += 1;
         self.tools_running_dirty = true;
     }
 
@@ -453,9 +439,6 @@ impl ChatState {
         self.live_tool_indices.clear();
         self.live_group_starts.clear();
         self.live_thinking_entries.clear();
-        self.live_thinking_collapsed.clear();
-        self.live_tool_collapsed.clear();
-        self.live_group_collapsed.clear();
         self.thinking_expanded.remove(&ThinkingKey::Streaming);
         self.thinking_collapsed.remove(&ThinkingKey::Streaming);
     }
@@ -598,6 +581,14 @@ impl ChatState {
                 *summary = (!ui_summary.is_empty()).then_some(ui_summary);
                 *progress = None; // 终态不留进度行
             }
+            if self.live_run_active && self.live_tool_indices.contains(&idx) {
+                self.tool_expanded.remove(&idx);
+                self.tool_collapsed.insert(idx);
+                if let Some((start, _)) = tool_group_at(&self.entries, idx) {
+                    self.tool_groups_open.remove(&start);
+                    self.tool_groups_collapsed.insert(start);
+                }
+            }
             self.mark_entry(idx);
         }
         self.touch();
@@ -625,10 +616,8 @@ impl ChatState {
 
     fn register_live_tool(&mut self, idx: usize) {
         self.begin_live_run();
-        self.live_tool_collapsed.remove(&idx);
         self.live_tool_indices.insert(idx);
         if let Some((start, _)) = tool_group_at(&self.entries, idx) {
-            self.live_group_collapsed.remove(&start);
             self.live_group_starts.insert(start);
         }
         self.touch();
@@ -652,7 +641,6 @@ impl ChatState {
                 if self.streaming_thinking.is_empty() {
                     self.thinking_expanded.remove(&ThinkingKey::Streaming);
                     self.thinking_collapsed.remove(&ThinkingKey::Streaming);
-                    self.live_thinking_collapsed.remove(&ThinkingKey::Streaming);
                 }
                 self.streaming_thinking.push_str(text);
             }
@@ -712,8 +700,13 @@ impl ChatState {
             let rev = self.rev_seq;
             self.entry_rev.push(rev);
             let idx = self.entries.len() - 1;
-            self.live_thinking_collapsed
-                .remove(&ThinkingKey::Entry(idx));
+            if self.thinking_open(ThinkingKey::Streaming) {
+                self.thinking_expanded.insert(ThinkingKey::Entry(idx));
+            } else {
+                self.thinking_collapsed.insert(ThinkingKey::Entry(idx));
+            }
+            self.thinking_expanded.remove(&ThinkingKey::Streaming);
+            self.thinking_collapsed.remove(&ThinkingKey::Streaming);
             self.live_thinking_entries.insert(idx);
             self.touch();
         }
@@ -785,9 +778,6 @@ impl ChatState {
 
     /// 工具卡是否展开（卡所属条目索引 + 工具名）
     pub fn tool_open(&self, idx: usize, name: &str) -> bool {
-        if self.live_run_active && self.live_tool_indices.contains(&idx) {
-            return !self.live_tool_collapsed.contains(&idx);
-        }
         if self.all_expanded || is_edit_tool(name) {
             !self.tool_collapsed.contains(&idx)
         } else {
@@ -796,11 +786,6 @@ impl ChatState {
     }
 
     pub fn toggle_tool(&mut self, idx: usize, name: &str) {
-        if self.live_run_active && self.live_tool_indices.contains(&idx) {
-            flip(&mut self.live_tool_collapsed, idx);
-            self.touch();
-            return;
-        }
         if self.all_expanded || is_edit_tool(name) {
             flip(&mut self.tool_collapsed, idx);
         } else {
@@ -812,9 +797,6 @@ impl ChatState {
     /// 同类工具组是否展开（组首索引 + 分组内是否编辑类）。Ctrl+O 时整组
     /// 打开——「展开全部」不该留下折叠着的组，那等于把组内卡藏起来
     pub fn group_open(&self, start: usize, edit: bool) -> bool {
-        if self.live_run_active && self.live_group_starts.contains(&start) {
-            return !self.live_group_collapsed.contains(&start);
-        }
         if self.all_expanded || edit {
             !self.tool_groups_collapsed.contains(&start)
         } else {
@@ -823,11 +805,6 @@ impl ChatState {
     }
 
     pub fn toggle_group(&mut self, start: usize, len: usize) {
-        if self.live_run_active && self.live_group_starts.contains(&start) {
-            flip(&mut self.live_group_collapsed, start);
-            self.touch();
-            return;
-        }
         let edit = group_is_edit(&self.entries, start, len);
         if self.all_expanded || edit {
             flip(&mut self.tool_groups_collapsed, start);
@@ -841,9 +818,6 @@ impl ChatState {
     /// 「手动收起过的除外」算——两边形状不同的话，全局展开下点它就没反应
     ///（改的是「展开集合」，而渲染看的是 all_expanded）
     pub fn thinking_open(&self, key: ThinkingKey) -> bool {
-        if self.is_live_thinking(key) {
-            return !self.live_thinking_collapsed.contains(&key);
-        }
         if self.all_expanded {
             !self.thinking_collapsed.contains(&key)
         } else {
@@ -852,23 +826,12 @@ impl ChatState {
     }
 
     pub fn toggle_thinking(&mut self, key: ThinkingKey) {
-        if self.is_live_thinking(key) {
-            flip(&mut self.live_thinking_collapsed, key);
-            self.touch();
-            return;
-        }
         if self.all_expanded {
             flip(&mut self.thinking_collapsed, key);
         } else {
             flip(&mut self.thinking_expanded, key);
         }
         self.touch();
-    }
-
-    fn is_live_thinking(&self, key: ThinkingKey) -> bool {
-        self.live_run_active
-            && ((key == ThinkingKey::Streaming && !self.streaming_thinking.is_empty())
-                || matches!(key, ThinkingKey::Entry(idx) if self.live_thinking_entries.contains(&idx)))
     }
 }
 
@@ -912,11 +875,50 @@ pub fn summarize_args(name: &str, args: &serde_json::Value) -> String {
     if args.is_null() {
         return String::new();
     }
+    // apply_patch 的关键参数是整段补丁正文：标题里放 `*** Begin Patch` 没有
+    // 信息量，换成「改了什么」的摘要（单文件给路径，多文件给数量）
+    if name == "apply_patch"
+        && let Some(patch) = args.get("patch").and_then(|v| v.as_str())
+    {
+        return crate::ui::text::truncate_width(&patch_digest(patch), 60);
+    }
     // 关键参数键来自工具展示表（与审批卡同一份，键序只有一处定义）
     if let Some((_, v)) = key_arg(name, args) {
         return crate::ui::text::truncate_width(v, 60);
     }
     crate::ui::text::truncate_width(&args.to_string(), 60)
+}
+
+/// 补丁摘要：目标文件数——单文件给路径（读起来知道改了哪儿），多文件给
+/// 「N files」（一补丁改多处时列全路径反而糊成一片）
+fn patch_digest(patch: &str) -> String {
+    const TAGS: [&str; 3] = ["*** Update File: ", "*** Add File: ", "*** Delete File: "];
+    let files: Vec<&str> = patch
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            TAGS.iter().find_map(|tag| line.strip_prefix(tag))
+        })
+        .collect();
+    match files.as_slice() {
+        [] => String::new(),
+        [only] => only.trim().to_string(),
+        many => format!("{} files", many.len()),
+    }
+}
+
+/// apply_patch 标题摘要：单文件给路径、多文件给数量——不再把补丁头
+/// （`*** Begin Patch *** Update File: ...`）当摘要展示
+#[test]
+fn apply_patch_args_summary_is_file_digest() {
+    let one = serde_json::json!({
+        "patch": "*** Begin Patch\n*** Update File: src/run.rs\n@@\n-a\n+b\n*** End Patch"
+    });
+    assert_eq!(summarize_args("apply_patch", &one), "src/run.rs");
+    let two = serde_json::json!({
+        "patch": "*** Begin Patch\n*** Update File: a.rs\n*** Add File: b.rs\n*** End Patch"
+    });
+    assert_eq!(summarize_args("apply_patch", &two), "2 files");
 }
 
 // Tests
@@ -1156,14 +1158,19 @@ mod tests {
         assert!(!t.thinking_open(k), "全局展开下也能手动收起这一条");
     }
 
-    /// 实时 thinking 默认展开；Run 落定后回到折叠摘要，用户仍可手动展开。
+    /// 实时 thinking 默认一行摘要；用户可展开，Run 落定后回到折叠。
     #[test]
     fn live_thinking_expands_then_collapses_at_run_end() {
         let mut c = ChatState::new();
         c.apply_event(&AgentEvent::ThinkingDelta { text: "想".into() });
         assert!(
+            !c.thinking_open(ThinkingKey::Streaming),
+            "推理进行中默认只显示摘要"
+        );
+        c.toggle_thinking(ThinkingKey::Streaming);
+        assert!(
             c.thinking_open(ThinkingKey::Streaming),
-            "推理进行中应默认显示"
+            "用户可展开实时推理"
         );
         c.streaming_text = "答案".into();
         c.finalize_streaming();
@@ -1174,12 +1181,12 @@ mod tests {
         c.settle_run_details();
         assert!(!c.thinking_open(ThinkingKey::Entry(0)), "Run 落定后应收起");
 
-        // 下一条流重新实时显示
+        // 下一条流同样从折叠摘要开始
         c.apply_event(&AgentEvent::ThinkingDelta {
             text: "再想".into(),
         });
         assert_eq!(c.streaming_thinking, "再想");
-        assert!(c.thinking_open(ThinkingKey::Streaming), "新 Run 默认展开");
+        assert!(!c.thinking_open(ThinkingKey::Streaming), "新 Run 默认折叠");
     }
 
     #[test]
@@ -1190,13 +1197,12 @@ mod tests {
             name: "file_read".into(),
             args: serde_json::json!({"path": "a.md"}),
         });
-        assert!(chat.tool_open(0, "file_read"), "运行中默认展开");
+        assert!(!chat.tool_open(0, "file_read"), "运行中默认只显示标题");
+        chat.toggle_tool(0, "file_read");
+        assert!(chat.tool_open(0, "file_read"), "用户可展开运行中的工具");
 
         chat.finish_tool("t1", "ok".into(), false, "读取 a.md".into());
-        assert!(
-            chat.tool_open(0, "file_read"),
-            "同 Run 后续执行期间结果仍可见"
-        );
+        assert!(!chat.tool_open(0, "file_read"), "工具结束后立即收回详情");
 
         chat.settle_run_details();
         assert!(!chat.tool_open(0, "file_read"), "Run 落定后收起");
@@ -1205,7 +1211,7 @@ mod tests {
     }
 
     #[test]
-    fn live_tools_stay_expanded_across_the_whole_run() {
+    fn live_tools_stay_compact_across_the_whole_run() {
         let mut chat = ChatState::new();
         for (id, name) in [("t1", "file_read"), ("t2", "grep")] {
             chat.apply_event(&AgentEvent::ToolCallBegin {
@@ -1216,8 +1222,8 @@ mod tests {
             chat.finish_tool(id, "ok".into(), false, String::new());
         }
 
-        assert!(chat.tool_open(0, "file_read"));
-        assert!(chat.tool_open(1, "grep"));
+        assert!(!chat.tool_open(0, "file_read"));
+        assert!(!chat.tool_open(1, "grep"));
         chat.settle_run_details();
         assert!(!chat.tool_open(0, "file_read"));
         assert!(!chat.tool_open(1, "grep"));

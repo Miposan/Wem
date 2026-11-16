@@ -116,7 +116,7 @@ struct BlockIdParams {
 
 // ─── documents 分发 ──────────────────────────────────────────────
 
-/// documents.<method> 的 handler 入口（dispatch 已剥掉 documents. 前缀）。
+/// documents.<method> 的 handler 入口（dispatch 传全名，臂直接比常量）。
 pub(super) async fn handle_document(
     method: &str,
     params: &Value,
@@ -152,15 +152,13 @@ pub(super) async fn handle_document(
             store.delete_document(&p.id)?;
             to_value(json!({ "ok": true }))
         }
-        _ => Err(AppError::BadRequest(format!(
-            "未知 method: documents.{method}（METHOD_NOT_FOUND）"
-        ))),
+        _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
     }
 }
 
 // ─── blocks 分发 ─────────────────────────────────────────────────
 
-/// blocks.<method> 的 handler 入口（dispatch 已剥掉 blocks. 前缀）。
+/// blocks.<method> 的 handler 入口（dispatch 传全名，臂直接比常量）。
 pub(super) async fn handle_block(
     method: &str,
     params: &Value,
@@ -243,9 +241,7 @@ pub(super) async fn handle_block(
             store.delete_block(&p.doc_id, &p.block_id)?;
             to_value(json!({ "ok": true }))
         }
-        _ => Err(AppError::BadRequest(format!(
-            "未知 method: blocks.{method}（METHOD_NOT_FOUND）"
-        ))),
+        _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
     }
 }
 

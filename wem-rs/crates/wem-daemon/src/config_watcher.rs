@@ -22,7 +22,7 @@ use crate::DaemonState;
 const DEBOUNCE_MS: u64 = 300;
 
 /// 启动配置监听（daemon 启动时调用一次）。文件缺失/监听失败只记日志，不影响 daemon 运行
-pub fn spawn(state: Arc<DaemonState>) {
+pub(crate) fn spawn(state: Arc<DaemonState>) {
     let config_path = wem_protocol::paths::config_path();
 
     // 监听目录 + 目标文件名（原子保存 rename 后目录监听依然有效）。
@@ -32,10 +32,15 @@ pub fn spawn(state: Arc<DaemonState>) {
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
-    let file_name = config_path
-        .file_name()
-        .map(|n| n.to_os_string())
-        .expect("配置路径缺文件名");
+    // 路径以 .. 或根结尾时 file_name 为 None：热重载降级为不可用，
+    // 与下面「监听失败只 warn」同一策略——不值得为它 panic 整个 daemon
+    let Some(file_name) = config_path.file_name().map(|n| n.to_os_string()) else {
+        tracing::warn!(
+            "配置路径没有文件名（{}），热重载不可用",
+            config_path.display()
+        );
+        return;
+    };
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
     let mut watcher =

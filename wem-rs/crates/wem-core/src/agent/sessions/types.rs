@@ -59,6 +59,17 @@ pub enum UpdateContextError {
     SessionClosing,
 }
 
+/// 读模型查询（会话快照 / agent 快照 / agent 历史）的失败：对象不存在，
+/// 或底层存储读取失败——RPC 层据此区分 NOT_FOUND 与 INTERNAL，
+/// 不把存储故障伪装成「不存在」
+#[derive(Debug, thiserror::Error)]
+pub enum SnapshotError {
+    #[error("{0} 不存在")]
+    NotFound(String),
+    #[error("读取失败: {0}")]
+    Storage(String),
+}
+
 // ─── reload 结果摘要（RPC 应答 + config_info 更新的数据源）─────
 
 #[derive(Debug, Clone, Serialize)]

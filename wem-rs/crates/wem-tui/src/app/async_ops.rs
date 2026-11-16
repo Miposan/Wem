@@ -17,6 +17,7 @@ use wem_protocol::event::{AgentEvent, QuestionAnswer};
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
     AgentHistoryPage, CreateSessionRequest, RewindPoint, SessionSnapshot, SessionSummary,
+    TaskOutputResult,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -400,7 +401,7 @@ pub(crate) enum CommandOutcome {
     ContextSnapshotLoaded(Result<wem_protocol::context::ContextSnapshot, String>),
     TaskOutputLoaded {
         task_id: String,
-        result: Result<String, String>,
+        result: Result<TaskOutputResult, String>,
     },
     StopFinished {
         target: ObserveTarget,
@@ -553,7 +554,6 @@ impl App {
                 match result {
                     Ok(rx) => {
                         self.run_started = Some(std::time::Instant::now());
-                        self.run_had_tools = false;
                         if self.agent.rx.is_none() {
                             self.agent.rx = Some(rx);
                         }
@@ -874,6 +874,9 @@ impl App {
             crate::app::session_ops::HistoryWindow::new(session_ops::snapshot_messages(&content));
         let entries = history_window.entries();
         let restored_truncated = history_window.has_older();
+        // 切会话才清用量；同会话重订阅（断线恢复 / 事件滞后触发的快照重取）
+        // 保留本地已显示的 ctx%——无条件 reset 再回填，快照缺用量时会显示 0%
+        let switched = self.agent.session_id != session_id;
         if !content.main_agent.config.model.is_empty() {
             self.env.model = content.main_agent.config.model.clone();
         }
@@ -884,9 +887,7 @@ impl App {
         self.context_view.close();
         self.agent.queued_inputs.clear();
         self.run_started = None;
-        self.run_had_tools = false;
-        self.last_run_elapsed = None;
-        self.env.reset_usage();
+        self.restore_usage_after_load(switched, content.main_agent.usage);
         self.save_state();
         self.main.chat.set_entries(entries);
         self.history_window = history_window;
@@ -909,6 +910,22 @@ impl App {
             ));
         }
         true
+    }
+
+    /// 重订阅 / 切会话后的用量恢复。切了会话才清空；快照只在携带真实观测值
+    /// 时回填——同会话重订阅把本地 ctx% 冲成 0 是「中断后状态栏归零」的来源
+    fn restore_usage_after_load(
+        &mut self,
+        switched: bool,
+        usage: wem_protocol::session::AgentUsageSnapshot,
+    ) {
+        if switched {
+            self.env.reset_usage();
+        }
+        if usage.context_max > 0 && usage.context_used > 0 {
+            self.env
+                .restore_context_usage(usage.context_used, usage.context_max);
+        }
     }
 
     fn apply_destroyed_session(&mut self, session_id: String, result: Result<(), String>) -> bool {
@@ -1501,5 +1518,34 @@ mod tests {
 
         assert!(!state.finish(&result(old)));
         assert!(state.finish(&result(new)));
+    }
+
+    /// 重订阅不应把已显示的 ctx% 冲成 0：同会话（断线恢复 / 事件滞后重取）
+    /// 保留本地用量；只有切会话才清空。快照缺用量（全 0）时一律不回填
+    #[tokio::test]
+    async fn resync_keeps_usage_while_session_switch_resets() {
+        let mut app = crate::test_support::test_app().await;
+        app.env.context_used = 50_000;
+        app.env.context_max = 200_000;
+
+        // 同会话 + 快照无用量：本地保留（中断后重取快照的路径）
+        app.restore_usage_after_load(false, Default::default());
+        assert_eq!(app.env.context_used, 50_000);
+        assert_eq!(app.env.context_max, 200_000);
+
+        // 同会话 + 快照有新观测：按快照刷新
+        app.restore_usage_after_load(
+            false,
+            wem_protocol::session::AgentUsageSnapshot {
+                context_used: 60_000,
+                context_max: 200_000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(app.env.context_used, 60_000);
+
+        // 切会话：清空；快照也空 → 显示新会话的空状态
+        app.restore_usage_after_load(true, Default::default());
+        assert_eq!(app.env.context_used, 0);
     }
 }

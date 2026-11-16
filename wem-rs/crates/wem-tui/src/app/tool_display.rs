@@ -114,6 +114,27 @@ const TASK_TERMINATE: ToolDisplay = ToolDisplay {
     verb: ("Stopping task", "Stopped task"),
     key_args: &["task_id"],
 };
+const HISTORY_SEARCH: ToolDisplay = ToolDisplay {
+    explore: true,
+    edit: false,
+    shell: false,
+    verb: ("Searching history", "Searched history"),
+    key_args: &["query"],
+};
+const APP_LIST: ToolDisplay = ToolDisplay {
+    explore: false,
+    edit: false,
+    shell: false,
+    verb: ("Listing apps", "Listed apps"),
+    key_args: &[],
+};
+const APP_GET: ToolDisplay = ToolDisplay {
+    explore: false,
+    edit: false,
+    shell: false,
+    verb: ("Inspecting app", "Inspected app"),
+    key_args: &["app_id"],
+};
 const ASK_USER: ToolDisplay = ToolDisplay {
     explore: false,
     edit: false,
@@ -137,6 +158,9 @@ pub fn display_of(name: &str) -> Option<&'static ToolDisplay> {
         "task_list" => Some(&TASK_LIST),
         "task_output" => Some(&TASK_OUTPUT),
         "task_terminate" => Some(&TASK_TERMINATE),
+        "history_search" => Some(&HISTORY_SEARCH),
+        "app_list" => Some(&APP_LIST),
+        "app_get" => Some(&APP_GET),
         "ask_user" => Some(&ASK_USER),
         _ => None,
     }

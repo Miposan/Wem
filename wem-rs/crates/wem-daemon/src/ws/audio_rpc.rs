@@ -20,12 +20,14 @@ pub(crate) async fn handle(
     params: &Value,
     state: &DaemonState,
 ) -> Result<Value, AppError> {
+    use wem_protocol::rpc::methods as m;
+    // 与其它组一致：dispatch 传全名，臂直接比常量（改名由编译器兜底）
     match method {
-        "transcribe" => transcribe(params, state).await,
-        "config.read" => config_read(),
-        "config.write" => config_write(params, state),
-        "status" => status(state),
-        _ => Err(AppError::BadRequest(format!("未知 audio 方法: {method}"))),
+        m::AUDIO_TRANSCRIBE => transcribe(params, state).await,
+        m::AUDIO_CONFIG_READ => config_read(),
+        m::AUDIO_CONFIG_WRITE => config_write(params, state),
+        m::AUDIO_STATUS => status(state),
+        _ => Err(AppError::MethodNotFound(format!("未知 method: {method}"))),
     }
 }
 

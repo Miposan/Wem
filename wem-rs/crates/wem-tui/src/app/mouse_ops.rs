@@ -67,6 +67,11 @@ impl App {
     /// body）**→ 输入失焦，此后方向键与滚轮滚对话流而不是翻输入历史。这是终端把
     /// 滚轮转成方向键时「滚轮想滚对话、却在翻历史」的正解
     pub fn mouse_press(&mut self, col: u16, row: u16) {
+        // 启动页没有聊天/输入/执行单元条：input_area 等布局事实是上一会话的
+        // 残留，点击不该落到不可见目标上（与滚轮的 landing 判据一致）
+        if self.landing {
+            return;
+        }
         if matches!(self.modal(), Some(Modal::Context)) {
             return;
         }
@@ -99,6 +104,9 @@ impl App {
     }
 
     pub fn mouse_drag(&mut self, col: u16, row: u16) {
+        if self.landing {
+            return;
+        }
         if !self.input_editable() {
             return;
         }
@@ -108,6 +116,10 @@ impl App {
     /// 左键抬起：收选区（拖选即复制），返回是否「点击」（位移 ≤2 格）。
     /// 点击分派见 click_at
     pub fn mouse_release(&mut self, col: u16, row: u16) -> bool {
+        if self.landing {
+            self.mouse_down = None;
+            return false;
+        }
         // 点击判定挂 App（与滚动状态解耦）：落点在 App 上，按-抬之间观察目标
         // 变化也不会丢——条上点击「时好时坏」的根因就在这个耦合
         let is_click = self
@@ -157,19 +169,9 @@ impl App {
         self.handle_tool_click(row);
     }
 
-    pub fn selection_start(&mut self, col: u16, row: u16) {
-        if let Some(s) = self.active_scroll_mut() {
-            s.selection_start(col, row);
-        }
-    }
     pub fn selection_update(&mut self, col: u16, row: u16) {
         if let Some(s) = self.active_scroll_mut() {
             s.selection_update(col, row);
-        }
-    }
-    pub fn selection_finish(&mut self) {
-        if let Some(s) = self.active_scroll_mut() {
-            s.selection_finish();
         }
     }
 

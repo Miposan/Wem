@@ -90,12 +90,11 @@ impl Tool for TaskList {
                 format!("{} ({})", t.name, t.id)
             };
             out.push_str(&format!(
-                "[{}] {} — {} (started {}){}{}\n",
+                "[{}] {} — {} (started {}){}\n",
                 t.kind.label(),
                 handle,
                 t.status.label(),
                 t.started_at,
-                progress_suffix(&t),
                 summary_head(&t.summary),
             ));
         }
@@ -103,12 +102,6 @@ impl Tool for TaskList {
     }
 }
 
-fn progress_suffix(task: &crate::agent::tasks::TaskRecord) -> String {
-    task.progress
-        .as_ref()
-        .map(|progress| format!(" — {}", progress.label()))
-        .unwrap_or_default()
-}
 fn summary_head(s: &str) -> String {
     if s.is_empty() {
         String::new()
@@ -181,7 +174,10 @@ impl Tool for TaskOutput {
         let Some(output) = &task.output else {
             return ToolResult::soft_error(format!("任务 {} 没有可读输出", a.task_id));
         };
-        let text = output.read(a.offset).await;
+        let text = output
+            .read(a.offset)
+            .await
+            .unwrap_or_else(|| "No output yet.".to_string());
         let suffix = if task.kind.is_background_command() && a.offset.is_some() {
             // 落盘文件支持续读，报 offset 信息帮模型续读
             "

@@ -86,6 +86,13 @@ impl UsageState {
         cache_creation_input_tokens: u32,
         context_budget: u32,
     ) {
+        if input_tokens == 0
+            && output_tokens == 0
+            && cached_input_tokens == 0
+            && cache_creation_input_tokens == 0
+        {
+            return;
+        }
         self.estimated_at_anchor = self.last_estimated;
         self.last_input_tokens = Some(input_tokens);
         let sample = ContextUsageSample {
@@ -328,6 +335,17 @@ mod tests {
         usage.reset_anchor();
         let snapshot = usage.snapshot(1_000, CompactStatus::Idle, false);
         assert_eq!(snapshot.used, 150);
+    }
+
+    #[test]
+    fn empty_provider_usage_does_not_replace_estimate() {
+        let mut usage = UsageState {
+            last_estimated: 321,
+            ..Default::default()
+        };
+        usage.calibrate(0, 0, 0, 0, 1_000);
+
+        assert_eq!(usage.snapshot(1_000, CompactStatus::Idle, false).used, 321);
     }
 
     #[test]

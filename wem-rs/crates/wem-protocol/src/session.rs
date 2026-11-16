@@ -21,11 +21,6 @@ pub fn main_agent_key(session_id: &str) -> String {
     format!("{MAIN_AGENT_KEY_PREFIX}{session_id}")
 }
 
-/// 实时 Agent 流的标识。主 Agent 使用固定 `main`，子 Agent 使用成员 id。
-pub fn stream_agent_id(agent_id: Option<&str>) -> &str {
-    agent_id.unwrap_or(MAIN_AGENT_ID)
-}
-
 /// agent 角色：一个会话恒有一个 Main（唯一收用户输入、能派发），
 /// Sub 由 Main 派发且不能再派（树状不生图，Sub 数值上不会再出现第三态）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -230,6 +225,14 @@ pub struct AgentUsageSnapshot {
     pub cache_creation_input_tokens: u32,
     pub context_used: u32,
     pub context_max: u32,
+}
+
+/// A task-output read. `has_output=false` means the observer should keep its
+/// empty-state view instead of appending a placeholder to the output stream.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct TaskOutputResult {
+    pub output: String,
+    pub has_output: bool,
 }
 
 /// 显式 Agent 订阅事件。seq 只在同一 epoch 内单调。

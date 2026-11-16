@@ -14,7 +14,10 @@ use wem_core::knowledge::storage::{SqliteStore, StoreEvent};
 use super::handler::{WsSink, notify};
 
 /// 订阅 store 变更并广播给所有活跃 WS 连接（daemon 启动时 spawn 一次）。
-pub fn spawn_store_broadcaster(store: Arc<SqliteStore>, connections: Arc<DashMap<usize, WsSink>>) {
+pub(crate) fn spawn_store_broadcaster(
+    store: Arc<SqliteStore>,
+    connections: Arc<DashMap<usize, WsSink>>,
+) {
     tokio::spawn(async move {
         let mut rx = store.subscribe();
         while let Ok(ev) = rx.recv().await {

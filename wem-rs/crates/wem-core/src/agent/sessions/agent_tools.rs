@@ -66,7 +66,7 @@ struct SpawnAgentArgs {
     /// 完整的任务描述（子 agent 的唯一输入——写清楚目标、边界、期望产出格式）
     task: String,
     /// 给这个子 agent 起个简短名字（2–6 词，如「文档审计」）——TUI 执行单元条、
-    /// 完成通知与 task_list 都显示它，之后可用它代替 id 寻址（send_to_sub_agent /
+    /// roster 与 task_list 都显示它，之后可用它代替 id 寻址（send_to_sub_agent /
     /// task_output / task_terminate / release_agent）。本会话内需唯一；省略则用任务摘要兜底
     #[serde(default)]
     name: Option<String>,
@@ -87,7 +87,7 @@ impl Tool for SpawnAgent {
 
     fn description(&self) -> &str {
         "Dispatch a sub agent to execute a task asynchronously. Returns agent_id immediately; \
-         the result arrives as a [sub agent ... 完成] message when it finishes"
+        the complete result message arrives through send_to_main when it finishes"
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -101,7 +101,8 @@ impl Tool for SpawnAgent {
          The task description is the sub agent's ONLY input — include goal, scope, and the \
          desired output format. Pass a short `name` (2–6 words) so you and the user can tell \
          this agent apart from its siblings — it shows on the task bar and in messages, and you \
-         can address the agent by that name later. It returns its final message to you as the result.\n\
+        can address the agent by that name later. It must send its complete result through \
+        send_to_main; do not ask sub agents to write extra report files.\n\
          Track it with task_list (the same control plane as other long-running work) and \
          read its archive with task_output; steer it with send_to_sub_agent; stop it with \
          task_terminate. The pool is limited — release_agent frees a slot you won't reuse."
@@ -306,7 +307,7 @@ impl Tool for SendToSubAgent {
 
 #[derive(Deserialize, JsonSchema)]
 struct SendToMainArgs {
-    /// 给主 agent 的消息：提问、阶段汇报或完成通告
+    /// 给主 agent 的完整消息：提问、阶段汇报或结果报告
     message: String,
 }
 
@@ -391,7 +392,7 @@ impl Tool for SendToMain {
 
     fn description(&self) -> &str {
         "Queue an asynchronous message to the main agent: ask a question, report progress, or \
-         announce completion. The call does not wait for a reply"
+         send the complete result report. The call does not wait for a reply"
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -401,7 +402,9 @@ impl Tool for SendToMain {
     fn prompt(&self) -> &str {
         "Send an asynchronous message to the main agent that dispatched you.\n\
          **When to use**: ask when genuinely blocked by ambiguity, a destructive action, or missing \
-         credentials; report progress; or announce a result the main agent must act on. Do not address the user directly.\n\
+         credentials, or report interim progress. Do not address the user directly.\n\
+         **Result report**: put the complete report in message and call this tool. Wem delivers the \
+         text verbatim; a sub agent run cannot finish normally until it has called send_to_main.\n\
          The call only queues the message and does not wait for a reply. If you are waiting on the answer, \
          finish the current turn after sending it; the main agent can wake you later with send_to_sub_agent."
     }
@@ -415,6 +418,9 @@ impl Tool for SendToMain {
             Ok(v) => v,
             Err(e) => return ToolResult::error(e),
         };
+        if a.message.trim().is_empty() {
+            return ToolResult::error("message cannot be empty");
+        }
         match self
             .control
             .send_to_main(&ctx.ident.session_id, &ctx.ident.agent_id, &a.message)

@@ -87,13 +87,12 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
     let entries_len = acc;
     // 空行分隔：entities 与流式内容之间（条目块自己的空行只归属块首）。
     // 流式正文紧接最后一条助手条目时贴在一起，读起来像同一条消息没写完
-    let stream_pad: Vec<Line> = if entries_len > 0
-        && !(stream_thinking.is_empty() && body_committed.is_empty() && body_tail.is_empty())
-    {
-        vec![Line::raw("")]
-    } else {
-        Vec::new()
-    };
+    let stream_pad: Vec<Line> =
+        if stream_needs_pad(entries_len, &stream_thinking, body_committed, &body_tail) {
+            vec![Line::raw("")]
+        } else {
+            Vec::new()
+        };
     let stream_start = entries_len + stream_pad.len();
     let total = stream_start + stream_thinking.len() + body_committed.len() + body_tail.len();
 
@@ -706,51 +705,12 @@ fn push_assistant(
         let expanded = chat.thinking_open(ThinkingKey::Entry(idx));
         // 标题行始终可点击：折叠时是摘要行，展开时是 "思考（N行）▾" 标题行
         thinking_targets.push((lines.len(), idx));
-        let style = Style::default()
-            .fg(theme::subtle())
-            .add_modifier(Modifier::ITALIC);
+        // 形态与流式思考共用（streaming::expanded/collapsed）：落定瞬间不跳变
         if expanded {
-            lines.push(Line::from(vec![
-                Span::styled("∴ ", Style::default().fg(theme::subtle())),
-                Span::styled(format!("Thinking…（{} 行 ▾）", t.lines().count()), style),
-            ]));
-            for line in t.lines() {
-                lines.push(Line::from(Span::styled(format!("  {}", line), style)));
-            }
+            lines.extend(streaming::expanded_thinking(t));
             lines.push(Line::raw(""));
         } else {
-            // 折叠：单行摘要。拼前几行（合并空行）到 ~50 字符——只取首行常是标题式
-            // 开头没信息量且多轮重复，拼接后能看到想了什么
-            let mut preview = String::new();
-            for line in t.lines() {
-                let l = line.trim();
-                if l.is_empty() {
-                    continue;
-                }
-                if !preview.is_empty() {
-                    preview.push(' ');
-                }
-                preview.push_str(l);
-                if preview.chars().count() >= 50 {
-                    break;
-                }
-            }
-            let ellipsis = if preview.chars().count() > 50 {
-                "…"
-            } else {
-                ""
-            };
-            preview = preview.chars().take(50).collect();
-            lines.push(Line::from(vec![
-                Span::styled("∴ ", Style::default().fg(theme::subtle())),
-                Span::styled("Thinking… ", style),
-                Span::styled(preview, style),
-                Span::styled(ellipsis, Style::default().fg(theme::subtle())),
-                Span::styled(
-                    format!("（{} 行 ▸）", t.lines().count()),
-                    Style::default().fg(theme::subtle()),
-                ),
-            ]));
+            lines.push(streaming::collapsed_thinking(t, width));
         }
     }
     // 延迟解析 + 缓存：首次解析走 pulldown-cmark + syntect，后续只走 render
@@ -836,28 +796,47 @@ pub fn full_visual_of(chat: &mut ChatState, tick: u32, width: usize) -> Vec<Line
     for b in &chat.render.blocks {
         visual.extend(b.visual.iter().cloned());
     }
+    let entries_len = visual.len();
     // 思考段（生成中）
-    if !chat.streaming_thinking.is_empty() {
+    let thinking: Vec<Line<'static>> = if chat.streaming_thinking.is_empty() {
+        Vec::new()
+    } else {
         let open = chat.thinking_open(ThinkingKey::Streaming);
-        visual.extend(streaming::thinking_lines(
-            &chat.streaming_thinking,
-            width,
-            open,
-        ));
-    }
+        streaming::thinking_lines(&chat.streaming_thinking, width, open)
+    };
     // 正文（稳定前缀 + 可变尾部）
-    if !chat.streaming_text.is_empty() {
-        let st = chat.streaming.get_or_insert_with(|| StreamingRender {
-            width,
-            committed_len: 0,
-            committed_visual: Vec::new(),
-            fence: None,
-        });
-        let tail = streaming::update_body(st, &chat.streaming_text, width);
-        visual.extend(st.committed_visual.iter().cloned());
-        visual.extend(tail);
+    let (committed, tail): (Vec<Line<'static>>, Vec<Line<'static>>) =
+        if chat.streaming_text.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            let st = chat.streaming.get_or_insert_with(|| StreamingRender {
+                width,
+                committed_len: 0,
+                committed_visual: Vec::new(),
+                fence: None,
+            });
+            let tail = streaming::update_body(st, &chat.streaming_text, width);
+            (st.committed_visual.clone(), tail)
+        };
+    // 与 render_view 同一判据：条目与流式内容之间要有空行分隔
+    if stream_needs_pad(entries_len, &thinking, &committed, &tail) {
+        visual.push(Line::raw(""));
     }
+    visual.extend(thinking);
+    visual.extend(committed);
+    visual.extend(tail);
     visual
+}
+
+/// 条目与流式内容之间是否需要一行空行分隔（render_view 与 full_visual_of
+/// 共用同一判据——复制文本按视觉行取值，少一行整段错位）
+fn stream_needs_pad(
+    entries_len: usize,
+    thinking: &[Line],
+    committed: &[Line],
+    tail: &[Line],
+) -> bool {
+    entries_len > 0 && !(thinking.is_empty() && committed.is_empty() && tail.is_empty())
 }
 
 // ─── 工具卡渲染（单卡 + 探索组）────────────────────────────────
@@ -1321,8 +1300,9 @@ impl LineSink<'_> {
                     _ => Style::default().fg(theme::subtle()),
                 };
                 // 编辑类工具做 diff 着色（统计行 + unified diff）
-                let is_diff = is_edit_tool(name) && clean.lines().count() >= 2;
-                let mut prepared: Vec<(String, Style)> = clean
+                let body = strip_patch_banner(name, clean);
+                let is_diff = is_edit_tool(name) && body.lines().count() >= 2;
+                let mut prepared: Vec<(String, Style)> = body
                     .lines()
                     .enumerate()
                     .map(|(i, l)| {
@@ -1387,6 +1367,26 @@ impl LineSink<'_> {
     }
 }
 
+/// 裁掉 apply_patch 结果里的总括行（「All N file(s) updated successfully.」）：
+/// 逐文件行已经说了每处改了什么，这行只对模型有意义，对人类读者是纯噪声。
+/// 失败形态（「N succeeded, M failed.」）保留——那是信号不是噪声
+fn strip_patch_banner<'a>(name: &str, clean: &'a str) -> &'a str {
+    if name != "apply_patch" {
+        return clean;
+    }
+    let Some(rest) = clean.strip_prefix("All ") else {
+        return clean;
+    };
+    let Some((count, tail)) = rest.split_once(" file(s) updated successfully.\n") else {
+        return clean;
+    };
+    if !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()) {
+        tail
+    } else {
+        clean
+    }
+}
+
 /// 工具折叠摘要：按工具语义化（避免拿内容首行当摘要——file_read 首行是带行号的内容，
 /// 又长又没信息量）。apply_patch 用 diff 统计（+N −M），读/搜类用行数，其余截短首行。
 fn tool_summary(name: &str, res: &str) -> String {
@@ -1445,6 +1445,20 @@ mod tests {
         assert_eq!(tool_summary("grep", "a.md:1: x\na.md:2: y"), "2 个匹配");
         assert_eq!(tool_summary("grep", "No matches."), "无匹配");
         assert_eq!(tool_summary("shell_exec", "hello"), "hello");
+    }
+
+    /// 展开体：apply_patch 的「All N file(s)…」总括行裁掉（逐文件行已说明），
+    /// 失败形态保留（那是要模型/用户看到的信号）
+    #[test]
+    fn patch_banner_hidden_but_failure_kept() {
+        let ok = "All 1 file(s) updated successfully.\nrun.rs — Applied 1 hunk(s) (+3 −1)";
+        assert_eq!(
+            strip_patch_banner("apply_patch", ok),
+            "run.rs — Applied 1 hunk(s) (+3 −1)"
+        );
+        let fail = "1 succeeded, 1 failed.\nrun.rs — Failed to write";
+        assert_eq!(strip_patch_banner("apply_patch", fail), fail);
+        assert_eq!(strip_patch_banner("file_read", ok), ok, "非补丁工具不裁");
     }
 
     /// 把缓冲区整屏取成文本（换行分段）：断言渲染结果用
@@ -1537,8 +1551,8 @@ let a = 1;
         }
     }
 
-    /// 生成中的 thinking 默认折叠成一行（实时尾随最新文本），点击展开全文——
-    /// 旧行为是流式直接把全部思考行铺开（把整段思考顶上去）
+    /// 生成中的 thinking 默认折叠成一行（开头摘要 + 行数），点击展开全文——
+    /// 与落定后的形态同一套（streaming::collapsed/expanded），落定瞬间不跳变
     #[test]
     fn streaming_thinking_folds_to_one_line_until_expanded() {
         let mut chat = ChatState::new();
@@ -1555,8 +1569,8 @@ let a = 1;
         assert_eq!(collapsed.len(), 2, "折叠态：一行 Thinking + 一行空行");
         assert!(collapsed[0].contains("Thinking…"), "{:?}", collapsed[0]);
         assert!(
-            collapsed[0].contains("END"),
-            "尾随最新文本：{:?}",
+            collapsed[0].contains("头头头"),
+            "开头摘要：{:?}",
             collapsed[0]
         );
         assert!(

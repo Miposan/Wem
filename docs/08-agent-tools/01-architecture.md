@@ -330,8 +330,6 @@ id
 agent_id
 kind          所属域 + 对象 kind
 name / summary
-progress
-state_ref
 status
 output
 stop
@@ -363,23 +361,15 @@ Cancelled
 
 `Idle` 是子 Agent 的可复用非终态。落定使用 CAS，迟到的退出或取消回调不能覆盖先到的终态。
 
-`TaskProgress` 是内存小投影：
-
-```rust
-pub struct TaskProgress {
-    pub message: String,
-    pub current: Option<u64>,
-    pub total: Option<u64>,
-}
-```
-
-进度只刷新界面和 `task_list`，不进入模型通知。终态由 `TaskGuard::finish` 落定并通知所属 Agent。
+登记行不带进度投影：真正需要「进度」的实体（后台命令的增量输出、子 Agent 的
+事件流）经各自的输出源表达，不为「以后可能有的 App 对象」预付进度通道。
+终态由 `TaskGuard::finish` 落定并通知所属 Agent。
 
 创建者声明输出和停止入口：
 
 ```rust
 pub trait TaskOutputSource: Send + Sync {
-    async fn read(&self, offset: Option<usize>) -> String;
+    async fn read(&self, offset: Option<usize>) -> Option<String>;
 }
 
 pub trait TaskStop: Send + Sync {
@@ -387,28 +377,14 @@ pub trait TaskStop: Send + Sync {
 }
 ```
 
-`task_list` 只列当前仍有生命周期的对象，可按 App 过滤；终态登记行仍保留在表里，`task_output` 用完成消息里的 id 继续读取结果。`task_output` 和 `task_terminate` 统一调用登记行入口，不理解对象内部实现。
+`task_list` 只列当前仍有生命周期的对象，可按 App 过滤；终态登记行仍保留在表里，`task_output` 用完成消息里的 id 继续读取结果。`task_output` 和 `task_terminate` 统一调用登记行入口，不理解对象内部实现。输出源返回 `None` 表示暂无新输出；模型侧显示为「暂无输出」，客户端侧保留空态并继续按原 offset 轮询。
 
 ## 八、App 私有状态
 
-未来复杂 App 的内部可能维护：
-
-```text
-索引图
-浏览器 tab 与 cookie
-构建依赖图
-下载分片表
-```
-
-这些状态由 App 自己存储。`TaskRegistry` 只保存 `state_ref`：
-
-```text
-apps/indexer/objects/index-1
-apps/browser/objects/browser-1
-external://service/resource-id
-```
-
-当前 `state_ref` 是运行期引用，没有通用持久表。后台命令继续写 `background_tasks`，子 Agent 继续写 `agents`。等第一个真实复杂 App 出现，再根据恢复需求设计持久化。
+未来复杂 App 的内部可能维护索引图、浏览器会话、构建依赖图等私有状态。
+这类状态由 App 自己存储与管理；`TaskRegistry` 不保存指向它的引用——
+等第一个真实复杂 App 出现、恢复需求明确之后，再按其需要设计持久化。
+后台命令继续写 `background_tasks`，子 Agent 继续写 `agents`。
 
 ## 九、来源安装
 
@@ -448,7 +424,6 @@ app_list / app_get
 AgentToolSet 快照
 统一执行链
 开放 TaskKind
-内存 TaskProgress 与 state_ref
 task_list 按 App 过滤
 MCP 启动安装与 tools/list_changed 动态刷新
 generation 与来源原子替换
@@ -473,7 +448,6 @@ allowed_apps 策略
 | builtin:search        | `glob`、`grep`                                                                                                    |
 | builtin:shell         | `shell_exec`                                                                                                        |
 | builtin:history       | `history_search`                                                                                                    |
-| builtin:knowledge     | `document_list`、`document_read`、`document_append_block`、`document_update_block`、`document_delete_block`（可选 App） |
 | builtin:system        | `current_time`                                                                                                      |
 | builtin:interaction   | `ask_user`                                                                                                          |
 | builtin:app-control   | `app_list`、`app_get`                                                                                             |
@@ -481,7 +455,7 @@ allowed_apps 策略
 | builtin:web           | `web_fetch`、`web_search`（可选 App）                                                                             |
 | mcp:<server></server> | 该 server 安装的 MCP 工具（可选 App）                                                                               |
 
-`web_search` 需要 Tavily 配置；知识库工具需要知识库存储注入。
+`web_search` 需要 Tavily 配置。知识库不注册 agent 工具：文档编辑由前端编辑器经 ws knowledge RPC 直连 daemon 存储完成，不经模型。
 
 `history_search` 只查询当前执行 Agent 的追加历史。模型提交查询词、结果数和邻域条数；工具从 `ToolContext` 取得当前 `session_id` 和 `agent_id`，通过 `HistoryQuerySource` 取得对应 `AgentMessageLog` 的检索结果。主 Agent 的运行身份是 `main`，查询源会把它映射成存储键 `main-{session_id}`；子 Agent 直接使用自己的 `agent_id`。因此主 Agent 与子 Agent 不会互相读取历史。
 

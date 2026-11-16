@@ -230,13 +230,6 @@ pub struct PendingQuestionCtx {
 }
 
 impl PendingQuestionCtx {
-    /// 是否在等待用户作答（未提交）
-    pub fn answering(&self) -> bool {
-        self.submitted.is_none()
-    }
-}
-
-impl PendingQuestionCtx {
     /// 当前题的「其它」项下标（= 选项数）
     pub fn other_index(&self) -> usize {
         self.questions

@@ -11,7 +11,7 @@
 //! 事件流：后端 agent.chat 立即返回 ok，随后每个 AgentEvent 通过 agent.event
 //! notification 推送，这里转成 broadcast::Sender<AgentEvent>，App 的 agent_rx 逻辑复用。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -29,7 +29,7 @@ use wem_protocol::event::AgentEvent;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
     AgentHistoryPage, AgentSnapshot, AgentStreamEvent, CreateSessionRequest, RewindPointsResponse,
-    SessionMetadataNotification, SessionRoster, SessionSnapshot, SessionSummary,
+    SessionMetadataNotification, SessionRoster, SessionSnapshot, SessionSummary, TaskOutputResult,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -73,6 +73,13 @@ struct ConnState {
     /// 当前观察的会话（daemon 广播所有会话的事件，TUI 单会话视角按此过滤；
     /// start_chat 发起时设置。同步锁：读路径在 async 读 task 里但无 await）
     focus: std::sync::RwLock<Option<String>>,
+    /// 已订阅的子 agent（去重集合）。名册推送是全量的——若每次推送都重订阅
+    /// 全部成员，daemon 侧转发任务会被反复取消重建（窗口期事件丢失），且
+    /// N 个 RPC 挤同一把写锁拖慢所有请求：多 agent 时表现为界面卡顿
+    subscribed_agents: Mutex<HashSet<String>>,
+    /// 最近一次名册里的子 agent id（重连后按它重订阅——旧连接的订阅随
+    /// 连接销毁，不重订就再也收不到子 agent 事件）
+    roster_agents: Mutex<Vec<String>>,
     /// 连接健康标志（header 状态点数据源）
     connected: AtomicBool,
 }
@@ -97,6 +104,8 @@ impl AgentClient {
             sub_events_tx: broadcast::channel::<(String, AgentEvent)>(256).0,
             roster_tx: broadcast::channel::<(String, SessionRoster)>(64).0,
             focus: std::sync::RwLock::new(None),
+            subscribed_agents: Mutex::new(HashSet::new()),
+            roster_agents: Mutex::new(Vec::new()),
             connected: AtomicBool::new(true),
         });
 
@@ -207,6 +216,15 @@ async fn supervise(state: Arc<ConnState>, first_read: WsRead) {
                         json!({ "session_id": session_id }),
                     )
                     .await;
+                    // 旧连接的 per-connection 订阅随连接销毁：按最近名册把
+                    // 子 agent 订阅重新建立（订阅集合清零重来）
+                    let agents = state.roster_agents.lock().await.clone();
+                    let mut known = state.subscribed_agents.lock().await;
+                    known.clear();
+                    for agent_id in agents {
+                        known.insert(agent_id.clone());
+                        spawn_agent_subscription(&state, &session_id, &agent_id);
+                    }
                 }
                 read = Some(r);
                 break;
@@ -275,19 +293,35 @@ async fn run_read(state: &Arc<ConnState>, mut read: WsRead) {
                 && let Ok(n) = serde_json::from_value::<SessionMetadataNotification>(params.clone())
             {
                 let session_id = n.session_id.clone();
-                let sub_agents = n.roster.sub_agents.clone();
+                // daemon 广播所有会话的名册：只跟当前观察的会话——否则会把
+                // 别的会话的子 agent 也订进来（观察流/条上出幽灵成员）
+                let focused = state
+                    .focus
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if focused.as_deref() != Some(session_id.as_str()) {
+                    let _ = state.roster_tx.send((n.session_id, n.roster));
+                    continue;
+                }
+                let agent_ids: Vec<String> =
+                    n.roster.sub_agents.iter().map(|a| a.id.clone()).collect();
+                *state.roster_agents.lock().await = agent_ids.clone();
                 let _ = state.roster_tx.send((n.session_id, n.roster));
-                for agent in sub_agents {
-                    let state = state.clone();
-                    let session_id = session_id.clone();
-                    tokio::spawn(async move {
-                        send_subscription(
-                            &state,
-                            wem_protocol::rpc::methods::AGENT_SUBSCRIBE,
-                            json!({ "session_id": session_id, "agent_id": agent.id }),
-                        )
-                        .await;
-                    });
+                // 只对「新出现」的子 agent 订阅一次（去重）。此前每次名册推送
+                // 都无条件重订阅全部成员：daemon 侧转发任务被反复取消重建、
+                // 窗口期事件丢失，订阅 RPC 风暴还挤占写锁拖慢所有请求
+                let fresh: Vec<String> = {
+                    let mut known = state.subscribed_agents.lock().await;
+                    known.retain(|id| agent_ids.iter().any(|a| a == id));
+                    agent_ids
+                        .iter()
+                        .filter(|id| known.insert((*id).clone()))
+                        .cloned()
+                        .collect()
+                };
+                for agent_id in fresh {
+                    spawn_agent_subscription(state, &session_id, &agent_id);
                 }
             } else if method == wem_protocol::rpc::notifications::AGENT_EVENT
                 && let Ok(n) = serde_json::from_value::<AgentStreamEvent>(params)
@@ -319,6 +353,16 @@ async fn send_subscription(state: &ConnState, method: &str, params: Value) {
     if let Some(sink) = write.as_mut() {
         let _ = tokio::time::timeout(SEND_TIMEOUT, sink.send(WsMessage::Text(text.into()))).await;
     }
+}
+
+/// 新成员订阅（发完即忘）：名册只能推全量，订阅按去重集合增量发。
+/// 独立 spawn 是为了不阻塞读循环——写锁在 send_subscription 内等待
+fn spawn_agent_subscription(state: &Arc<ConnState>, session_id: &str, agent_id: &str) {
+    let state = state.clone();
+    let params = json!({ "session_id": session_id, "agent_id": agent_id });
+    tokio::spawn(async move {
+        send_subscription(&state, wem_protocol::rpc::methods::AGENT_SUBSCRIBE, params).await;
+    });
 }
 
 /// keepalive：每 IDLE_WINDOW 发 ping（服务端协议层自动回 pong，读循环借此
@@ -531,17 +575,14 @@ impl DaemonApi for AgentClient {
         session_id: &str,
         task_id: &str,
         offset: Option<usize>,
-    ) -> Result<String, String> {
+    ) -> Result<TaskOutputResult, String> {
         let v = self
             .rpc::<Value>(
                 wem_protocol::rpc::methods::SESSION_TASK_OUTPUT,
                 json!({ "session_id": session_id, "task_id": task_id, "offset": offset }),
             )
             .await?;
-        Ok(v.get("output")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string())
+        serde_json::from_value(v).map_err(|e| e.to_string())
     }
 
     async fn abort_session(&self, session_id: &str) -> Result<(), String> {

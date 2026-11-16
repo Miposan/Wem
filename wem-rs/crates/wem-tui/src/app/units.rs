@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
 
-use wem_protocol::session::SessionRoster;
+use wem_protocol::session::{SessionRoster, TaskOutputResult};
 
 use super::{ChatView, ScrollState};
 
@@ -374,15 +374,21 @@ impl App {
         }
     }
 
-    pub(crate) fn apply_task_output(&mut self, task_id: String, result: Result<String, String>) {
+    pub(crate) fn apply_task_output(
+        &mut self,
+        task_id: String,
+        result: Result<TaskOutputResult, String>,
+    ) {
         if !matches!(&self.units.observe, ObserveTarget::Task(id) if *id == task_id) {
             return;
         }
         match result {
-            Ok(text) => {
+            Ok(result) if result.has_output => {
+                let text = result.output;
                 self.units.task_offset += text.chars().count();
                 self.units.append_task_text(&text);
             }
+            Ok(_) => {}
             Err(e) => {
                 self.units.set_task_text(format!("（读取输出失败：{e}）"));
             }
@@ -450,6 +456,32 @@ impl App {
 mod tests {
     use super::*;
     use wem_protocol::session::RosterEntry;
+
+    #[tokio::test]
+    async fn empty_task_output_does_not_advance_offset() {
+        let mut app = crate::test_support::test_app().await;
+        app.units.set_observe(ObserveTarget::Task("t1".into()));
+
+        app.apply_task_output(
+            "t1".into(),
+            Ok(TaskOutputResult {
+                output: String::new(),
+                has_output: false,
+            }),
+        );
+        assert_eq!(app.units.task_text, "");
+        assert_eq!(app.units.task_offset, 0);
+
+        app.apply_task_output(
+            "t1".into(),
+            Ok(TaskOutputResult {
+                output: "ready".into(),
+                has_output: true,
+            }),
+        );
+        assert_eq!(app.units.task_text, "ready");
+        assert_eq!(app.units.task_offset, 5);
+    }
 
     fn entry(id: &str, status: &str) -> RosterEntry {
         RosterEntry {

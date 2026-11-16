@@ -6,20 +6,10 @@
 
 use wem_protocol::message::{ContentBlock, Message, MessageKind};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ContextUnitKind {
-    Checkpoint,
-    UserInput,
-    ToolBatch,
-    AssistantMessage,
-    OtherMessage,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContextUnit {
     pub start: usize,
     pub end: usize,
-    pub kind: ContextUnitKind,
     pub estimated_tokens: u32,
 }
 
@@ -30,10 +20,16 @@ pub(crate) fn segment_messages(messages: &[Message]) -> Vec<ContextUnit> {
 
     while index < messages.len() {
         let start = index;
-        let kind = unit_kind(&messages[index]);
+        // 工具调用与其结果必须同进同出：以「带 ToolUse 的 assistant 消息」
+        // 起头时，把紧随其后的工具结果一起吞进本单元
+        let is_tool_batch = messages[index].kind == MessageKind::Assistant
+            && messages[index]
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolUse { .. }));
         index += 1;
 
-        if kind == ContextUnitKind::ToolBatch {
+        if is_tool_batch {
             while index < messages.len()
                 && messages[index].kind == MessageKind::ToolResult
                 && messages[index]
@@ -48,7 +44,6 @@ pub(crate) fn segment_messages(messages: &[Message]) -> Vec<ContextUnit> {
         units.push(ContextUnit {
             start,
             end: index,
-            kind,
             estimated_tokens: super::usage::estimate_tokens(&messages[start..index]),
         });
     }
@@ -88,25 +83,6 @@ pub(crate) fn select_compact_split(
 
 pub(crate) fn tail_token_target(context_budget: u32) -> u32 {
     ((context_budget as f32 * 0.15) as u32).clamp(8_000, 32_000)
-}
-
-fn unit_kind(message: &Message) -> ContextUnitKind {
-    match message.kind {
-        MessageKind::Compact => ContextUnitKind::Checkpoint,
-        MessageKind::User => ContextUnitKind::UserInput,
-        MessageKind::Assistant => {
-            if message
-                .content
-                .iter()
-                .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
-            {
-                ContextUnitKind::ToolBatch
-            } else {
-                ContextUnitKind::AssistantMessage
-            }
-        }
-        _ => ContextUnitKind::OtherMessage,
-    }
 }
 
 #[cfg(test)]
@@ -154,7 +130,6 @@ mod tests {
         assert_eq!(units.len(), 3);
         assert_eq!(units[1].start, 1);
         assert_eq!(units[1].end, 3);
-        assert_eq!(units[1].kind, ContextUnitKind::ToolBatch);
     }
 
     #[test]

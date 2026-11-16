@@ -27,6 +27,10 @@ pub enum AppError {
     /// 内部错误（数据库异常等）
     #[error("{0}")]
     Internal(String),
+
+    /// WS 分发层：方法名没有对应实现（JSON-RPC -32601）
+    #[error("{0}")]
+    MethodNotFound(String),
 }
 
 // ─── 第三方错误自动转换 ─────────────────────────────────────────

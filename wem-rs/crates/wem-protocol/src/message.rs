@@ -222,11 +222,6 @@ pub enum MessageKind {
 }
 
 impl MessageKind {
-    /// 是否参与 MessageView / Provider 投影。
-    pub fn is_context_visible(self) -> bool {
-        true
-    }
-
     /// 是否属于用户可见的对话历史（控制记录和现场注入不算）。
     pub fn is_history_visible(self) -> bool {
         matches!(
@@ -342,10 +337,6 @@ impl Message {
                 artifact: None,
             }],
         )
-    }
-
-    pub fn is_context_visible(&self) -> bool {
-        self.kind.is_context_visible()
     }
 
     pub fn with_sender(mut self, sender: impl Into<MessageSender>) -> Self {

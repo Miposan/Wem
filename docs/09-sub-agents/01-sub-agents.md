@@ -142,7 +142,7 @@ flowchart LR
 
 消息不中断当前 Step。接收方在下一个决策边界读到它，避免拆散 `tool_use` 和 `tool_result` 配对。
 
-`send_to_main` 只负责入队，不等待回复。子 Agent 发出的问题会在主 Agent 的下一个决策边界出现；如果必须等答案，子 Agent 发完消息后结束当前轮，主 Agent 处理完再通过 `send_to_sub_agent` 唤醒它。这样不会在子 Agent 内部维护一套跨 Agent 的同步 RPC。
+`send_to_main(message)` 是子 Agent 到主 Agent 的正式消息通道，不等待回复。提问、阶段汇报和结果报告都走同一个入口；结果报告必须把完整内容放在 `message` 中，系统原样投递，不额外生成“完成通知”。子 Agent 正常结束前必须调用过 `send_to_main`，否则运行循环会要求它补发。若它在等主 Agent 回答，可以在发完消息后结束当前轮，主 Agent 处理后再通过 `send_to_sub_agent` 唤醒它。
 
 主 Agent 给子 Agent 发消息时，目标状态透明分流：
 
@@ -154,7 +154,7 @@ Hibernated：从事件流重建 Runtime，再派活
 
 ## 六、上下文与历史
 
-子 Agent 有自己的消息窗口和事件流。主对话只看到汇报摘要，不直接展开子 Agent 的完整过程。
+子 Agent 有自己的消息窗口和事件流。主对话只看到通过 `send_to_main` 交回的完整报告，不直接展开子 Agent 的完整执行过程。
 
 子 Agent 的上下文额度由 `sub_agent_max_tokens` 单独控制，并始终受当前模型窗口约束。`spawn` 创建的子 Agent 从任务消息开始；`fork` 继承主 Agent 的安全上下文快照，如果快照已经超过子 Agent 额度，第一次组装会按 hard 阈值执行压缩，而不是退回主 Agent 的更大额度。
 
@@ -162,7 +162,7 @@ Hibernated：从事件流重建 Runtime，再派活
 主 Agent 事件流：
   用户输入
   主 Agent 回复
-  子 Agent 汇报摘要
+  子 Agent 完整报告
 
 子 Agent 事件流：
   任务指令

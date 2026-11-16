@@ -1,6 +1,6 @@
 //! Wem Daemon — HTTP/WS 适配层
 //!
-//! 将 wem-core 的能力暴露为 HTTP API（settings + health）+ WS JSON-RPC（agent + knowledge）。
+//! 将 wem-core 的能力暴露为 HTTP（health）+ WS JSON-RPC（agent / settings / audio / knowledge）。
 //! 依赖 wem-core（纯逻辑）+ axum（HTTP/WS）。本 crate 不含业务逻辑。
 //!
 //! 本 crate 是纯库：服务模式入口在 daemon_main（由 wem 主二进制的
@@ -8,14 +8,17 @@
 
 #![warn(unreachable_pub)]
 
-pub mod config_file;
-pub mod config_watcher;
+// 库的唯一外部消费者是 wem 主二进制（只调 daemon_main::run_daemon）；
+// 其余模块都是服务模式的内部构件，不进公共 API 面
 pub mod daemon_main;
-pub mod init;
-pub mod logging;
-pub mod server;
-pub mod settings;
-mod state;
-pub mod ws;
 
-pub use state::DaemonState;
+mod config_file;
+mod config_watcher;
+mod init;
+mod logging;
+mod server;
+mod settings;
+mod state;
+mod ws;
+
+pub(crate) use state::DaemonState;

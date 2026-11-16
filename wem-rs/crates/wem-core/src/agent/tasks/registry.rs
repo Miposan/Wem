@@ -5,7 +5,6 @@
 //! settle 只在 Running 时生效——任何迟到的写（如被终止进程的退出 watcher）
 //! 都覆盖不了先到的终态，竞态从数据层防住，不靠调用方小心。
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
@@ -191,8 +190,8 @@ pub trait TaskStop: Send + Sync {
 /// task_output 统一调它，不按种类分派——工具域因此不认识任何实体的内部
 #[async_trait::async_trait]
 pub trait TaskOutputSource: Send + Sync {
-    /// 读输出。offset 为 None 从头读；返回读到的文本
-    async fn read(&self, offset: Option<usize>) -> String;
+    /// 读输出。offset 为 None 从头读；None 表示当前没有可追加的新输出。
+    async fn read(&self, offset: Option<usize>) -> Option<String>;
 }
 
 /// 由其他领域动态投影出来的任务。
@@ -222,10 +221,6 @@ pub struct TaskRecord {
     pub name: String,
     /// 命令或任务说明
     pub summary: String,
-    /// 小进度投影；内部进度对象由创建者保存。
-    pub progress: Option<TaskProgress>,
-    /// App 私有状态定位；通用层不解释领域状态。
-    pub state_ref: Option<String>,
     pub status: TaskStatus,
     /// 读输出入口（创建时声明；None = 该实体没有可读输出）
     pub output: Option<Arc<dyn TaskOutputSource>>,
@@ -234,27 +229,6 @@ pub struct TaskRecord {
     pub started_at: String,
     pub updated_at: String,
 }
-
-/// 给控制面和模型看的小进度投影；不承载 App 的完整内部状态。
-#[derive(Debug, Clone)]
-pub struct TaskProgress {
-    pub message: String,
-    pub current: Option<u64>,
-    pub total: Option<u64>,
-}
-
-impl TaskProgress {
-    pub fn label(&self) -> String {
-        match (self.current, self.total) {
-            (Some(current), Some(total)) => format!("{} ({current}/{total})", self.message),
-            (Some(current), None) => format!("{} ({current})", self.message),
-            _ => self.message.clone(),
-        }
-    }
-}
-
-/// 输出路径定位闭包（task_id → 落盘路径）
-pub type OutputPathFor = std::sync::Arc<dyn Fn(&str) -> PathBuf + Send + Sync>;
 
 /// 输出源定位闭包（task_id → 读法；出生后 id 才有，与路径闭包同理）
 pub type OutputSourceFor = Arc<dyn Fn(&str) -> Arc<dyn TaskOutputSource> + Send + Sync>;
@@ -267,10 +241,6 @@ pub struct TaskSpawn {
     /// 展示名字（子 agent 用；命令 / 进程留空）
     pub name: String,
     pub summary: String,
-    /// 小进度投影（出生时通常为 None，后续由 guard 更新）
-    pub progress: Option<TaskProgress>,
-    /// App 私有状态定位；通用层不解释这个引用
-    pub state_ref: Option<String>,
     /// 读输出入口的定位方式（创建者声明；None = 无可读输出）
     pub output: Option<OutputSourceFor>,
     /// 停止入口（创建者声明；None = 不可停止）
@@ -290,11 +260,6 @@ impl TaskGuard {
     /// 终态落定。返回 false = 登记行已是终态（迟到的写被 CAS 拒绝）
     pub fn settle(&self, status: TaskStatus) -> bool {
         self.registry.settle(&self.id, status)
-    }
-
-    /// 更新进度投影。只改变控制面可见状态，不通知模型；终态仍走 finish。
-    pub fn progress(&self, progress: TaskProgress) -> bool {
-        self.registry.update_progress(&self.id, progress)
     }
 
     /// 落定 + 发完成通知（notice 是给模型的消息体，走注入管线）。
@@ -328,21 +293,14 @@ pub struct Notice {
 }
 
 /// 复制登记行并替换控制面可变字段。Arc 行可能正被快照共享，因此所有
-/// 状态迁移都替换为新行；output / stop / state_ref 继续由创建者声明。
-fn replace_record(
-    row: &TaskRecord,
-    status: TaskStatus,
-    progress: Option<TaskProgress>,
-    summary: String,
-) -> TaskRecord {
+/// 状态迁移都替换为新行；output / stop 继续由创建者声明。
+fn replace_record(row: &TaskRecord, status: TaskStatus, summary: String) -> TaskRecord {
     TaskRecord {
         id: row.id.clone(),
         agent_id: row.agent_id.clone(),
         kind: row.kind.clone(),
         name: row.name.clone(),
         summary,
-        progress,
-        state_ref: row.state_ref.clone(),
         status,
         output: row.output.clone(),
         stop: row.stop.clone(),
@@ -422,8 +380,6 @@ impl TaskRegistry {
             kind: spec.kind,
             name: spec.name,
             summary: spec.summary,
-            progress: spec.progress,
-            state_ref: spec.state_ref,
             status: TaskStatus::Running,
             output: spec.output.map(|f| f(id)),
             stop: spec.stop,
@@ -458,26 +414,7 @@ impl TaskRegistry {
         if tasks[idx].status.is_terminal() {
             return false;
         }
-        let row = replace_record(&tasks[idx], status, None, tasks[idx].summary.clone());
-        tasks[idx] = Arc::new(row);
-        drop(tasks);
-        self.announce();
-        true
-    }
-
-    /// 更新非终态任务的进度投影。进度只驱动界面和后续 task_list，
-    /// 不进入通知通道，避免高频进度打断当前执行。
-    pub fn update_progress(&self, task_id: &str, progress: TaskProgress) -> bool {
-        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(idx) = tasks.iter().position(|r| r.id == task_id) else {
-            return false;
-        };
-        if tasks[idx].status.is_terminal() {
-            return false;
-        }
-        let summary = tasks[idx].summary.clone();
-        let status = tasks[idx].status.clone();
-        let row = replace_record(&tasks[idx], status, Some(progress), summary);
+        let row = replace_record(&tasks[idx], status, tasks[idx].summary.clone());
         tasks[idx] = Arc::new(row);
         drop(tasks);
         self.announce();
@@ -631,8 +568,6 @@ mod tests {
             kind: TaskKind::background_command(),
             name: String::new(),
             summary: format!("cmd {id}"),
-            progress: None,
-            state_ref: None,
             status: if running {
                 TaskStatus::Running
             } else {
@@ -738,8 +673,6 @@ mod tests {
             kind: TaskKind::background_command(),
             name: String::new(),
             summary: "cargo build".into(),
-            progress: None,
-            state_ref: None,
             output: None,
             stop: None,
         });
@@ -760,43 +693,24 @@ mod tests {
         ));
     }
 
-    /// 开放 kind 与进度投影：App 新增长期对象不需要修改 TaskKind 枚举；
-    /// 高频进度只更新控制面，不发模型通知。
+    /// 开放 kind：App 新增长期对象不需要修改 TaskKind 枚举
     #[test]
-    fn open_kind_tracks_progress_without_notice() {
+    fn open_kind_is_tracked_on_record() {
         let reg = Arc::new(TaskRegistry::new_for_test());
         let guard = reg.clone().spawn(TaskSpawn {
             agent_id: "main".into(),
             kind: TaskKind::new(crate::agent::tools::ToolAppId::builtin("indexer"), "build"),
             name: String::new(),
             summary: "build code index".into(),
-            progress: None,
-            state_ref: Some("apps/indexer/objects/index-1".into()),
             output: None,
             stop: None,
         });
-        assert!(guard.progress(TaskProgress {
-            message: "scanning files".into(),
-            current: Some(12),
-            total: Some(30),
-        }));
         let row = reg.find(&guard.id).unwrap();
         assert_eq!(
             row.kind.app_id().map(ToolAppId::as_str),
             Some("builtin:indexer")
         );
         assert_eq!(row.kind.name(), "build");
-        assert_eq!(
-            row.state_ref.as_deref(),
-            Some("apps/indexer/objects/index-1")
-        );
-        assert_eq!(
-            row.progress.as_ref().unwrap().label(),
-            "scanning files (12/30)"
-        );
-
-        assert!(guard.settle(TaskStatus::Done { exit: None }));
-        assert!(reg.find(&guard.id).unwrap().progress.is_none());
     }
     /// 停止入口：创建时声明，tool 统一调用（这里验证约定：stop 一次返回
     /// true，实体自报已停则 false——由创建者的实现保证幂等）
@@ -817,8 +731,6 @@ mod tests {
             kind: TaskKind::process(),
             name: String::new(),
             summary: "x".into(),
-            progress: None,
-            state_ref: None,
             output: None,
             stop: Some(Arc::new(Counting(hits.clone()))),
         });

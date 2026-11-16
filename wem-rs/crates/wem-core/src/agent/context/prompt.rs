@@ -26,10 +26,10 @@ pub(crate) fn sub_agent_identity_section(parent: &str, task_summary: &str) -> St
          {task_summary}\n\n\
          ## Rules\n\
          - Execute the task autonomously with the tools available to you.\n\
-         - Your final message is returned to the dispatching agent as the result. \
-           Make it a direct, structured answer — no greetings, no user-facing pleasantries.\n\
-         - Use send_to_main to ask a blocking question when genuinely \
-           stuck, or to announce the task is finished; otherwise finish and return the result."
+        - Call send_to_main with the complete message for a blocking question, an interim \
+          progress report, or the final result. The run cannot finish normally until this \
+          call succeeds; put the complete result report in message.\n\
+        - Final reports must be direct and structured — no greetings, no user-facing pleasantries."
     )
 }
 
@@ -92,7 +92,7 @@ pub(crate) fn sub_agent_rules_section() -> String {
      - Minimal edits — change only what the task needs.\n\
      - Verify your changes with the project's check command before finishing; report the result honestly.\n\
      - Destructive operations: stop and ask the dispatching agent via send_to_main before proceeding.\n\
-     - Keep your final message structured (what you did, findings, open points) — it is returned as the result."
+     - Send a structured result through send_to_main: what you did, findings, and open points."
         .to_string()
 }
 

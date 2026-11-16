@@ -59,4 +59,47 @@ impl EnvInfo {
         self.compact = wem_protocol::context::CompactStatus::Idle;
         self.by_kind.clear();
     }
+
+    /// Restore the context chips when an existing session snapshot is loaded.
+    /// Token totals are intentionally omitted: `AgentUsageSnapshot` describes the
+    /// latest request, while the header totals are cumulative for this client run.
+    pub fn restore_context_usage(&mut self, used: u32, max: u32) {
+        if max == 0 {
+            return;
+        }
+        self.context_used = used;
+        self.context_max = max;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env() -> EnvInfo {
+        EnvInfo {
+            model: String::new(),
+            working_dir: std::path::PathBuf::new(),
+            project_name: String::new(),
+            git_branch: None,
+            git_dirty: 0,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+            context_used: 0,
+            context_max: 1,
+            compact: wem_protocol::context::CompactStatus::Idle,
+            by_kind: Vec::new(),
+            theme_name: String::new(),
+        }
+    }
+
+    #[test]
+    fn context_usage_can_be_restored_from_a_session_snapshot() {
+        let mut info = env();
+        info.reset_usage();
+        info.restore_context_usage(25_000, 200_000);
+
+        assert_eq!(info.context_used, 25_000);
+        assert_eq!(info.context_max, 200_000);
+    }
 }

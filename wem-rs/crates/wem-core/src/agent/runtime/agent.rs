@@ -295,6 +295,8 @@ pub struct AgentRuntime {
     /// 回调）只清自己那代的状态——不加区分会盖掉新一轮刚置的 Running，
     /// busy 门失效、两轮执行并发写同一份消息历史
     pub run_generation: u64,
+    /// 当前子 Agent Run 是否已通过 send_to_main 联系主 Agent；新 Run 开始时重置。
+    sent_to_main_this_run: bool,
 }
 
 impl AgentRuntime {
@@ -377,6 +379,7 @@ impl AgentRuntime {
             active_request_id: None,
             recent_request_ids: VecDeque::new(),
             run_generation: 0,
+            sent_to_main_this_run: false,
         }
     }
 
@@ -469,6 +472,14 @@ impl AgentRuntime {
         self.state = state;
     }
 
+    pub(crate) fn mark_sent_to_main(&mut self) {
+        self.sent_to_main_this_run = true;
+    }
+
+    pub(crate) fn sent_to_main_this_run(&self) -> bool {
+        self.sent_to_main_this_run
+    }
+
     /// 唯一入口：收下一条待投递的消息。先入队，再看自身状态——
     /// 空闲就把它（连同队列积压）随新一轮带上；忙就挂着，等投递边界。
     ///
@@ -506,6 +517,7 @@ impl AgentRuntime {
                 rt.promote_all_to_next_step();
                 rt.set_state(AgentRunState::Running);
                 rt.run_generation += 1;
+                rt.sent_to_main_this_run = false;
                 // 幂等对账键（只用户消息有）：忙时入队不碰它，
                 // 起轮才记——「正在处理的请求」是轮一级的事实
                 rt.begin_request(request_id);

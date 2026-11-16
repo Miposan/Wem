@@ -13,7 +13,7 @@ use wem_protocol::event::AgentEvent;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
     AgentHistoryPage, AgentSnapshot, CreateSessionRequest, RewindPoint, SessionRoster,
-    SessionSnapshot, SessionSummary,
+    SessionSnapshot, SessionSummary, TaskOutputResult,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -95,7 +95,7 @@ pub trait DaemonApi: Send + Sync {
         session_id: &str,
         task_id: &str,
         offset: Option<usize>,
-    ) -> Result<String, String>;
+    ) -> Result<TaskOutputResult, String>;
 
     async fn abort_session(&self, session_id: &str) -> Result<(), String>;
 

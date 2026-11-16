@@ -39,14 +39,6 @@ impl AgentEventStream {
         }
     }
 
-    pub fn session_id(&self) -> &str {
-        &self.inner.session_id
-    }
-
-    pub fn agent_id(&self) -> &str {
-        &self.inner.agent_id
-    }
-
     pub fn epoch(&self) -> &str {
         &self.inner.epoch
     }

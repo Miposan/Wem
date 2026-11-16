@@ -505,43 +505,6 @@ agent 改过的东西可以退回去——先用 `session.snapshots` 拿到快�
 ] }
 ```
 
-### `session.roster` — 看会话里的执行单元
-
-一个会话里可能同时有：主 agent、若干子 agent、后台在跑的命令。这个方法把它们全都列出来（它是「/agents」面板的数据源）。每一项有 `id`、`name`（用户可见的名字，可能为空）、`summary`（一句话描述）、`status`（状态字串）。
-
-**请求参数**：`{ "session_id": "s1" }`
-
-**返回体**
-
-```json
-{ "roster": {
-  "main_agent": { "id": "…", "agent_id": "main", "name": "",       "summary": "思考中",   "status": "running" },
-  "sub_agents": [ { "id": "…", "agent_id": "sub-…", "name": "helper", "summary": "改测试",  "status": "…" } ],
-  "tasks":      [ { "id": "…", "agent_id": "main", "name": "",       "summary": "cargo test", "status": "…" } ]
-} }
-```
-
-**错误**：`-32001` 会话不存在。
-
-### `session.view` — 读取会话读模型
-
-返回消息、配置、成员、排队输入和等待用户处理的交互。客户端初次连接用它建立完整视图，之后用事件增量更新。
-
-**请求参数**：`{ "session_id": "s1" }`
-
-**返回体**
-
-```json
-{
-  "session_id": "s1",
-  "content": { "messages": [], "config": {} },
-  "roster": { "main_agent": {}, "sub_agents": [], "tasks": [] },
-  "queued_inputs": [],
-  "pending_approval": false,
-  "pending_question": false
-}
-```
-
 ### `session.search` — 在会话历史里检索
 
 按关键词搜这个会话的历史消息（`/search`）。
@@ -564,7 +527,9 @@ agent 改过的东西可以退回去——先用 `session.snapshots` 拿到快�
 { "session_id": "s1", "task_id": "t1", "offset": 0 }     // offset 可选，省略 = 从头
 ```
 
-**返回体**：`{ "output": "…" }`
+**返回体**：`{ "output": "…", "has_output": true }`
+
+`has_output=false` 表示当前没有可追加的新输出；客户端应保留空态或现有内容，不把提示文本追加进输出流，也不推进 `offset`。
 
 ### `session.task_terminate` — 终止长任务
 
@@ -648,13 +613,6 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 停掉一个还在跑的子 agent。
 
 **请求参数**：`{ "session_id": "s1", "agent_id": "helper" }` · **返回体**：`{ "ok": true }`
-
-### `agent.log` — 读子 agent 的存档消息
-
-子 agent 干完活之后，它的完整历史消息流还留在库里。这个方法把它取出来看（二级视图）。
-
-**请求参数**：`{ "agent_id": "helper", "limit": 200 }`（limit 可选，缺省 200）
-**返回体**：`{ "messages": [ /* Message[] */ ] }`
 
 ---
 
@@ -763,12 +721,6 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 
 **请求参数**：`{ "doc_id": "doc-1", "block_id": "b1" }` · **返回体**：`{ "ok": true }`
 
-### `blocks.replace_all` — 整篇替换
-
-把整篇文档的块一次性替换掉（同步 / 恢复的时候用）。
-
-**请求参数**：`{ "doc_id": "doc-1", "blocks": [ /* Block[] */ ] }` · **返回体**：`{ "ok": true }`
-
 ### `blocks.search` — 全文搜索
 
 **请求参数**
@@ -845,7 +797,7 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 
 ## 其它
 
-剩下两个不归类的方法：列项目、问版本。
+剩下三个不归类的方法：列项目、问版本、采集工作区信息。
 
 ### `projects.list` — 列项目
 
@@ -854,6 +806,12 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 ### `server.info` — 版本信息
 
 **请求参数**：`{}` · **返回体**：`{ "version": "abc1234", "protocol_version": 1 }`
+
+### `workspace.info` — 工作区信息
+
+项目名 + 当前分支 + 未提交变更数（客户端展示用；git 采集在内核做，客户端不自己跑 git）。
+
+**请求参数**：`{ "dir": "/path/to/project" }` · **返回体**：`{ "name": "wem", "git_branch": "main", "git_dirty": 3 }`
 
 ---
 

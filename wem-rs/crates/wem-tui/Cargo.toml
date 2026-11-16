@@ -37,8 +37,6 @@ crossterm = "0.29"
 unicode-width = "0.2"
 pulldown-cmark = "0.11"
 syntect = "5"
-eventsource-stream = "0.2.3"
-regex = "1.12.3"
 
 # 跨平台原生剪贴板（复制选区文本）
 arboard = "3"

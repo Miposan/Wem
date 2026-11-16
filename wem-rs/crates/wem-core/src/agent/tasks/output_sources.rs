@@ -24,23 +24,19 @@ impl FileOutput {
 
 #[async_trait]
 impl TaskOutputSource for FileOutput {
-    async fn read(&self, offset: Option<usize>) -> String {
+    async fn read(&self, offset: Option<usize>) -> Option<String> {
         // 字节读 + lossy：运行中的文件尾部可能正好切在多字节字符中间，
         // read_to_string 会整段报错。文件不存在 = 前台等待期（按约定不落盘）
         // 或任务尚无产出——如实说明，不说「不可读」
         let Ok(bytes) = tokio::fs::read(&self.path).await else {
-            return "(暂无落盘输出：任务可能仍在前台等待期，或还没有产出)".to_string();
+            return None;
         };
         let content = match offset {
             None => String::from_utf8_lossy(&bytes).into_owned(),
             // offset 按字符数跳（与通知里「skip N chars」的语义一致）
             Some(skip) => String::from_utf8_lossy(&bytes).chars().skip(skip).collect(),
         };
-        if content.is_empty() {
-            "(尚无输出)".to_string()
-        } else {
-            content
-        }
+        (!content.is_empty()).then_some(content)
     }
 }
 
@@ -58,21 +54,16 @@ impl ProcessOutput {
 
 #[async_trait]
 impl TaskOutputSource for ProcessOutput {
-    async fn read(&self, _offset: Option<usize>) -> String {
-        let Some(proc) = self.manager.get(self.pid) else {
-            return "(进程已结束或被清理)".to_string();
-        };
+    async fn read(&self, _offset: Option<usize>) -> Option<String> {
+        let proc = self.manager.get(self.pid)?;
         let out = proc.yield_output(std::time::Duration::from_millis(0)).await;
         let state = if out.running {
             "running".to_string()
         } else {
             format!("exited ({:?})", out.exit_code)
         };
-        if out.output.is_empty() {
-            format!("(process {}, {}, no new output)", out.process_id, state)
-        } else {
-            format!("(process {}, {}) {}", out.process_id, state, out.output)
-        }
+        (!out.output.is_empty())
+            .then(|| format!("(process {}, {}) {}", out.process_id, state, out.output))
     }
 }
 
@@ -93,7 +84,7 @@ const TAIL_EVENTS: usize = 10;
 
 #[async_trait]
 impl TaskOutputSource for AgentLogSource {
-    async fn read(&self, _offset: Option<usize>) -> String {
+    async fn read(&self, _offset: Option<usize>) -> Option<String> {
         // offset 续读对存档尾部无意义（尾部随时间移动），忽略并返回当前尾部
         let messages = self.event_log.tail(TAIL_EVENTS).unwrap_or_default();
         let mut lines = Vec::with_capacity(messages.len());
@@ -106,14 +97,7 @@ impl TaskOutputSource for AgentLogSource {
                 ))
             }
         }
-        if lines.is_empty() {
-            "(暂无存档)".to_string()
-        } else {
-            lines.join(
-                "
-",
-            )
-        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 }
 
@@ -192,11 +176,10 @@ mod tests {
 
     /// 文件不存在（前台等待期 / 尚无产出）：如实说明，不说「不可读」
     #[tokio::test]
-    async fn missing_file_reports_no_output_yet() {
+    async fn missing_file_has_no_output_chunk() {
         let path = std::env::temp_dir().join(format!("nope-{}.txt", uuid::Uuid::new_v4()));
         let src = FileOutput::new(path);
-        let text = src.read(None).await;
-        assert!(text.contains("暂无"), "应说明暂无输出而非不可读: {text}");
+        assert!(src.read(None).await.is_none());
     }
 
     /// offset 按字符续读：中文按字符数跳，不按字节切
@@ -205,7 +188,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("sink-{}.txt", uuid::Uuid::new_v4()));
         std::fs::write(&path, "你好世界").unwrap();
         let src = FileOutput::new(path.clone());
-        assert_eq!(src.read(Some(2)).await, "世界");
+        assert_eq!(src.read(Some(2)).await.as_deref(), Some("世界"));
         let _ = std::fs::remove_file(&path);
     }
 }

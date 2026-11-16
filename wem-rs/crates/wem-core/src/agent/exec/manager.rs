@@ -68,8 +68,6 @@ impl ExecManager {
                 kind: TaskKind::process(),
                 name: String::new(),
                 summary: command.to_string(),
-                progress: None,
-                state_ref: None,
                 output: Some(std::sync::Arc::new(move |_task_id: &str| {
                     std::sync::Arc::new(crate::agent::tasks::output_sources::ProcessOutput::new(
                         exec_mgr.clone(),

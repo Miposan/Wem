@@ -180,6 +180,68 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
     assert_eq!(sub.tokens.budget, 60_000);
 }
 
+#[tokio::test]
+async fn sub_agent_sends_complete_report_through_send_to_main() {
+    let report = format!(
+        "COMPLETE SUB REPORT\n{}",
+        "all details remain intact ".repeat(1_000)
+    );
+    let provider = Arc::new(MockProvider::new(vec![
+        Step::Text(report.clone()),
+        Step::ToolCall {
+            name: "send_to_main".into(),
+            args: serde_json::json!({"message": report}),
+        },
+    ]));
+    let hub = build_hub(provider.clone());
+    let dir = work_dir("sub_complete_report");
+    let id = new_session(&hub, &dir);
+    let mut events = hub.subscribe_session_events(&id).expect("session events");
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent("inspect and report", None, Some("reporter".into()))
+        .await
+        .expect("spawn sub agent");
+
+    let mut saw_complete_report = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
+            break;
+        };
+        let event = event.expect("event channel open");
+        if let wem_protocol::event::AgentEvent::SystemNotice { text } = event.event {
+            assert!(
+                !text.contains("完成，转入待机"),
+                "no synthetic completion notice"
+            );
+            if text.contains(&report) {
+                saw_complete_report = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_complete_report,
+        "the complete report should reach the main agent"
+    );
+
+    let runtime = session
+        .sub_agents
+        .get(&sub_id)
+        .expect("sub agent entry")
+        .value()
+        .lock()
+        .await
+        .runtime
+        .clone()
+        .expect("active sub runtime");
+    assert!(
+        runtime.lock().await.sent_to_main_this_run(),
+        "send_to_main should mark the current run"
+    );
+}
+
 fn work_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("wem_e2e_{tag}_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -393,6 +455,36 @@ async fn budget_stops_the_run() {
     let (_, _, error) = drain_until_settled(&mut events, 15).await;
     let err = error.expect("超预算应暂停");
     assert!(err.contains("预算"), "错误应说明预算: {err:?}");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 会话快照必须携带上下文占用：TUI 的 ctx% 在重订阅（断线恢复 / 事件滞后
+/// 触发的快照重取）时靠它回填——快照里 usage 为 0 会让状态栏显示 ctx 0%
+/// （中断一轮后紧跟一次重订阅即会现形）
+#[tokio::test(flavor = "multi_thread")]
+async fn snapshot_carries_context_usage() {
+    let dir = work_dir("usage_snapshot");
+    let provider = Arc::new(MockProvider::new(vec![Step::Text("答复".into())]));
+    let hub = build_hub(provider.clone());
+    let id = new_session(&hub, &dir);
+    let mut events = hub.subscribe_session_events(&id).unwrap();
+    hub.start_chat_stream(&id, "hi".into(), None, None, Vec::new())
+        .await
+        .unwrap();
+    let (_, _, error) = drain_until_settled(&mut events, 15).await;
+    assert!(error.is_none(), "不应有错误: {error:?}");
+
+    let snap = hub
+        .agent_snapshot(&id, "main", None, 10)
+        .await
+        .expect("会话快照应可读取");
+    assert!(
+        snap.usage.context_used > 0,
+        "会话快照应携带上下文占用（0 会让重订阅把 ctx% 冲成 0）: {:?}",
+        snap.usage
+    );
+    assert!(snap.usage.context_max > 0, "快照应携带上下文预算");
 
     std::fs::remove_dir_all(&dir).ok();
 }

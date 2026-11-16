@@ -65,6 +65,17 @@ pub struct TokenUsage {
     pub cache_creation_input_tokens: u32,
 }
 
+impl TokenUsage {
+    /// Some compatible proxies return an empty usage object. Treating that as a
+    /// real zero would replace a valid local context estimate with 0%.
+    pub fn has_any(&self) -> bool {
+        self.input_tokens > 0
+            || self.output_tokens > 0
+            || self.cached_input_tokens > 0
+            || self.cache_creation_input_tokens > 0
+    }
+}
+
 // ─── Provider 构造参数 ──────────────────────────────────────
 
 /// Provider 的完整配置（每个 Turn 开始时解析一次，三个 wire 实现共用）。

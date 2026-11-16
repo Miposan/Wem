@@ -79,8 +79,6 @@ impl App {
         self.agent.cancel_started = None;
         self.phase = AppPhase::Idle;
         self.run_started = None;
-        self.run_had_tools = false;
-        self.last_run_elapsed = None;
         self.env.reset_usage();
         self.picker.close();
         self.context_view.close();

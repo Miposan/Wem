@@ -11,14 +11,14 @@ use wem_protocol::config::Config;
 static CONFIG: OnceLock<RwLock<Arc<Config>>> = OnceLock::new();
 
 /// 读当前配置快照（首次调用从文件加载；之后返回 reload 后的最新值）
-pub fn load() -> Arc<Config> {
+pub(crate) fn load() -> Arc<Config> {
     let cell = CONFIG.get_or_init(|| RwLock::new(Arc::new(load_initial())));
     cell.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// 热更新构建阶段：重读配置文件并解析（不动进程内快照）。
 /// 两阶段提交：read_config 成功 + reload_config 构建成功后 commit_config。
-pub fn read_config() -> Result<Arc<Config>, String> {
+pub(crate) fn read_config() -> Result<Arc<Config>, String> {
     CONFIG.get_or_init(|| RwLock::new(Arc::new(load_initial())));
     let config_path = wem_protocol::paths::config_path();
     let content = std::fs::read_to_string(&config_path)
@@ -30,7 +30,7 @@ pub fn read_config() -> Result<Arc<Config>, String> {
 }
 
 /// 读配置文件原文为 JSON（配置界面用：保留未知字段，编辑不丢用户手写内容）
-pub fn read_config_value() -> Result<serde_json::Value, String> {
+pub(crate) fn read_config_value() -> Result<serde_json::Value, String> {
     let path = wem_protocol::paths::config_path();
     let content =
         std::fs::read_to_string(&path).map_err(|e| format!("读取 {} 失败: {e}", path.display()))?;
@@ -38,7 +38,7 @@ pub fn read_config_value() -> Result<serde_json::Value, String> {
 }
 
 /// 写回配置文件：先按 Config 校验，临时文件 + rename 原子落盘
-pub fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
+pub(crate) fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
     serde_json::from_value::<Config>(v.clone())
         .map_err(|e| format!("配置校验失败（未写入）: {e}"))?;
     let providers_empty = v
@@ -56,15 +56,23 @@ pub fn write_config_value(v: &serde_json::Value) -> Result<(), String> {
     {
         let _ = std::fs::create_dir_all(parent);
     }
-    let pretty = serde_json::to_string_pretty(v).map_err(|e| format!("序列化失败: {e}"))?;
+    write_json_atomic(&path, v)
+}
+
+/// 临时文件 + rename 原子落盘（daemon 唯一的 JSON 写盘实现；wem.json 与
+/// settings.json 共用）。编辑器式原子保存的读端也依赖这套语义
+pub(crate) fn write_json_atomic(
+    path: &std::path::Path,
+    value: &serde_json::Value,
+) -> Result<(), String> {
+    let pretty = serde_json::to_string_pretty(value).map_err(|e| format!("序列化失败: {e}"))?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, pretty).map_err(|e| format!("写入临时文件失败: {e}"))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("落盘失败: {e}"))?;
-    Ok(())
+    std::fs::rename(&tmp, path).map_err(|e| format!("落盘失败: {e}"))
 }
 
 /// 热更新落盘阶段：替换进程内快照
-pub fn commit_config(cfg: Arc<Config>) {
+pub(crate) fn commit_config(cfg: Arc<Config>) {
     let cell = CONFIG.get_or_init(|| RwLock::new(Arc::new(load_initial())));
     *cell.write().unwrap_or_else(|e| e.into_inner()) = cfg;
 }

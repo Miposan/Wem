@@ -25,7 +25,7 @@ use wem_protocol::permission::{ApprovalDecision, PermissionRule};
 use wem_protocol::session::{
     AgentConfig, AgentHistoryEntry, AgentHistoryPage, AgentKind, AgentSnapshot, AgentUsageSnapshot,
     PendingApprovalSnapshot, PendingQuestionSnapshot, QueuedInput, RewindPoint, RewindPointKind,
-    SessionSnapshot, UserContext, main_agent_key,
+    SessionSnapshot, TaskOutputResult, UserContext, main_agent_key,
 };
 
 use crate::agent::context::effective_context_budget;
@@ -40,7 +40,7 @@ use super::history::HistoryWrite;
 use super::input_commands::{InputCommand, MAIN_ACTOR};
 use super::session_deps::SessionDeps;
 use super::types::{
-    ResolvePermissionError, ResolveQuestionError, StartChatError, UpdateContextError,
+    ResolvePermissionError, ResolveQuestionError, SnapshotError, StartChatError, UpdateContextError,
 };
 use super::{RosterEntry, SessionRoster};
 
@@ -398,13 +398,14 @@ impl Session {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Option<AgentHistoryPage> {
+    ) -> Result<AgentHistoryPage, SnapshotError> {
         let log = if agent_id == MAIN_ACTOR {
             self.agent_message_log()
         } else {
             self.deps.agent_message_log(agent_id)
         };
-        log.history_page(cursor, limit).ok()
+        log.history_page(cursor, limit)
+            .map_err(SnapshotError::Storage)
     }
 
     /// 组装下一次 Step 的只读上下文预览。
@@ -545,7 +546,7 @@ impl Session {
         agent_id: &str,
         cursor: Option<&str>,
         limit: usize,
-    ) -> Option<AgentSnapshot> {
+    ) -> Result<AgentSnapshot, SnapshotError> {
         let history = self.agent_history(agent_id, cursor, limit).await?;
         let (kind, parent, name, summary, runtime) = if agent_id == MAIN_ACTOR {
             (
@@ -559,7 +560,8 @@ impl Session {
             let entry = self
                 .sub_agents
                 .get(agent_id)
-                .map(|entry| entry.value().clone())?;
+                .map(|entry| entry.value().clone())
+                .ok_or_else(|| SnapshotError::NotFound(format!("agent {agent_id}")))?;
             let entry = entry.lock().await;
             (
                 AgentKind::Sub,
@@ -579,7 +581,10 @@ impl Session {
                 }
             }
         };
-        let stream = self.agent_stream(agent_id).await?;
+        let stream = self
+            .agent_stream(agent_id)
+            .await
+            .ok_or_else(|| SnapshotError::NotFound(format!("agent {agent_id} 的事件流")))?;
         let (config, run_state, context_usage, pending_approval, pending_question) =
             if let Some(runtime) = runtime.as_ref() {
                 let rt = runtime.lock().await;
@@ -638,7 +643,7 @@ impl Session {
             AgentHistoryEntry::RunEnded { run, .. } => Some(run.clone()),
             _ => None,
         });
-        Some(AgentSnapshot {
+        Ok(AgentSnapshot {
             session_id: self.id.clone(),
             agent_id: agent_id.to_string(),
             kind,
@@ -751,7 +756,7 @@ impl Session {
         };
         let normalized_request_id = normalize_request_id(request_id);
         // 幂等判定（只用户消息带 request_id）：已处理过 → 拒绝重复；
-        // 正在处理的同一条重试 → 放行（事件经全局通道广播，重试方订阅即可收到）
+        // 正在处理的同一条重试 → 放行（重试方订阅本 agent 的显式事件流即可收到结果）
         {
             let rt = runtime.lock().await;
             if let Some(req_id) = normalized_request_id.as_deref() {
@@ -1075,7 +1080,7 @@ impl Session {
         &self,
         task_id: &str,
         offset: Option<usize>,
-    ) -> Result<String, String> {
+    ) -> Result<TaskOutputResult, String> {
         let row = self
             .execution
             .tasks
@@ -1083,7 +1088,14 @@ impl Session {
             .await
             .ok_or_else(|| format!("任务不存在：{task_id}"))?;
         match &row.output {
-            Some(src) => Ok(src.read(offset).await),
+            Some(src) => {
+                let output = src.read(offset).await;
+                let has_output = output.is_some();
+                Ok(TaskOutputResult {
+                    output: output.unwrap_or_default(),
+                    has_output,
+                })
+            }
             None => Err("该任务没有可读输出".to_string()),
         }
     }
@@ -1534,19 +1546,16 @@ impl Session {
     }
 
     /// 完整会话快照：Session 元数据 + 主 Agent 的原子快照。
-    pub async fn snapshot(&self) -> SessionSnapshot {
-        let main_agent = self
-            .agent_snapshot(MAIN_ACTOR, None, 100)
-            .await
-            .expect("main agent always exists");
-        SessionSnapshot {
+    pub async fn snapshot(&self) -> Result<SessionSnapshot, SnapshotError> {
+        let main_agent = self.agent_snapshot(MAIN_ACTOR, None, 100).await?;
+        Ok(SessionSnapshot {
             session_id: self.id.clone(),
             workspace: self.workspace.clone(),
             roster: self.roster().await,
             queued_inputs: self.queued_inputs().await,
             apps_generation: self.deps.tools.generation(),
             main_agent,
-        }
+        })
     }
 
     /// Session 元数据订阅的当前投影。

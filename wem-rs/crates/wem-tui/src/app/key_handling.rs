@@ -868,7 +868,7 @@ impl App {
         if matches!(self.modal(), Some(Modal::Approval | Modal::Question)) {
             self.agent.pending_permission_ctx = None;
             self.agent.pending_question = None;
-            self.begin_cancel();
+            self.request_abort();
             return;
         }
         // 观察视图：看得见谁就停谁——Ctrl+C 与 Ctrl+X 同效，停当前观察的
@@ -883,7 +883,7 @@ impl App {
                 self.phase = AppPhase::Idle;
                 self.agent.cancel_started = None;
             }
-            _ => self.begin_cancel(),
+            _ => self.request_abort(),
         }
     }
 
@@ -894,7 +894,7 @@ impl App {
     /// interrupt_turn）——此前 Esc 无绑定，想中断只能按空闲会退出的 ⌃C
     fn handle_esc(&mut self) {
         if self.phase.is_busy() && self.phase != AppPhase::Cancelling {
-            self.begin_cancel();
+            self.request_abort();
             return;
         }
         if !self.agent.queued_inputs.is_empty() {
@@ -938,12 +938,6 @@ impl App {
         self.input.history_index = 0;
         self.toast = Some((note.into(), Instant::now()));
         self.needs_redraw = true;
-    }
-
-    /// 取消本轮：中止服务端 loop、落定流式缓冲、写入取消回执、进入取消等待态。
-    /// 三个取消入口（审批中 / 提问中 / 运行中）共用——此前是三份逐字复制
-    fn begin_cancel(&mut self) {
-        self.request_abort();
     }
 
     fn submit_input(&mut self) {

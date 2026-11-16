@@ -64,8 +64,6 @@ mod tests {
             kind: TaskKind::background_command(),
             name: String::new(),
             summary: id.into(),
-            progress: None,
-            state_ref: None,
             status: TaskStatus::Running,
             output: None,
             stop: None,

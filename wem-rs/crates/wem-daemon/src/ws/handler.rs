@@ -21,6 +21,7 @@ use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use wem_core::agent::SessionManager;
+use wem_core::agent::sessions::SnapshotError;
 use wem_core::error::AppError;
 use wem_core::knowledge::storage::SqliteStore;
 use wem_protocol::session::AgentStreamEvent;
@@ -30,7 +31,7 @@ use crate::DaemonState;
 use wem_protocol::jsonrpc::{Id, NotificationRef, Request, Response};
 
 /// 每条连接只有一个 writer 持有真实 socket；其他任务只向这个有界队列投递。
-pub type WsSink = mpsc::Sender<Message>;
+pub(crate) type WsSink = mpsc::Sender<Message>;
 
 const CONNECTION_OUTBOX: usize = 256;
 
@@ -66,7 +67,7 @@ impl ConnectionSubscriptions {
 
 /// /ws 共享状态：agent runtime + knowledge 主存储（SQLite）+ 活跃连接注册表
 #[derive(Clone)]
-pub struct WsState {
+pub(crate) struct WsState {
     pub daemon: Arc<DaemonState>,
     /// 知识库主存储（SQLite，权威数据源）
     pub store: Arc<SqliteStore>,
@@ -83,7 +84,7 @@ pub struct WsState {
 /// 无 Origin 的 TUI / VSCode 扩展宿主等本机 Node 客户端放行。Electron 生产页
 /// 由主进程把固定 /ws 的握手规范化成回环 HTTP 后再交给这里校验。
 /// 挡的是「本机恶意网页连回环端口借 agent 执行命令」——WebSocket 不受同源限制
-pub async fn ws_handler(
+pub(crate) async fn ws_handler(
     ws: WebSocketUpgrade,
     headers: axum::http::HeaderMap,
     State(state): State<WsState>,
@@ -158,14 +159,11 @@ async fn forward_agent_events(
         tokio::select! {
             received = events.recv() => match received {
                 Ok(event) => {
-                    if notify(
-                        &sink,
-                        wem_protocol::rpc::notifications::AGENT_EVENT,
-                        &event,
-                    )
-                    .await
-                    .is_err()
-                    {
+                    if matches!(
+                        notify(&sink, wem_protocol::rpc::notifications::AGENT_EVENT, &event)
+                            .await,
+                        SendOutcome::Closed
+                    ) {
                         break;
                     }
                 }
@@ -192,14 +190,11 @@ async fn forward_session_metadata(
                         continue;
                     };
                     let n = session.metadata().await;
-                    if notify(
-                        &sink,
-                        wem_protocol::rpc::notifications::SESSION_METADATA,
-                        &n,
-                    )
-                    .await
-                    .is_err()
-                    {
+                    if matches!(
+                        notify(&sink, wem_protocol::rpc::notifications::SESSION_METADATA, &n)
+                            .await,
+                        SendOutcome::Closed
+                    ) {
                         break;
                     }
                 }
@@ -242,21 +237,17 @@ async fn handle_text(
             .filter(|id| !id.is_empty());
         match session_id {
             Some(session_id) => {
-                let Some(snapshot) = state
+                let snapshot = match state
                     .daemon
                     .session_manager
                     .session_snapshot(session_id)
                     .await
-                else {
-                    return reply(
-                        sink,
-                        Response::error(
-                            req.id,
-                            wem_protocol::jsonrpc::NOT_FOUND,
-                            format!("session {session_id} 不存在"),
-                        ),
-                    )
-                    .await;
+                {
+                    Ok(snapshot) => snapshot,
+                    Err(e) => {
+                        return reply(sink, app_error_to_response(req.id, map_snapshot_error(e)))
+                            .await;
+                    }
                 };
                 let Some(metadata) = state
                     .daemon
@@ -290,9 +281,14 @@ async fn handle_text(
                     )
                     .await;
                 };
-                let token = closed.child_token();
+                // 两路订阅各持一个令牌：session.subscribe 同时开「元数据」与
+                // 「主 Agent 事件」两条转发。若共用一个令牌，后续
+                // agent.subscribe 替换 agent:<sid>:main 键时会 cancel 掉它，
+                // 把元数据转发一并杀掉（协议允许一条连接同时持有多个订阅）
+                let metadata_token = closed.child_token();
+                let events_token = closed.child_token();
                 subscriptions
-                    .replace(format!("session:{session_id}"), token.clone())
+                    .replace(format!("session:{session_id}"), metadata_token.clone())
                     .await;
                 subscriptions
                     .replace(
@@ -300,7 +296,7 @@ async fn handle_text(
                             "agent:{session_id}:{}",
                             wem_protocol::session::MAIN_AGENT_ID
                         ),
-                        token.clone(),
+                        events_token.clone(),
                     )
                     .await;
                 tokio::spawn(forward_session_metadata(
@@ -308,9 +304,9 @@ async fn handle_text(
                     state.daemon.session_manager.clone(),
                     session_id.to_string(),
                     sink.clone(),
-                    token.clone(),
+                    metadata_token,
                 ));
-                tokio::spawn(forward_agent_events(events, sink.clone(), token));
+                tokio::spawn(forward_agent_events(events, sink.clone(), events_token));
                 Response::success(
                     req.id,
                     serde_json::to_value(snapshot).unwrap_or(Value::Null),
@@ -374,16 +370,12 @@ async fn handle_text(
                             .unwrap_or(100) as usize,
                     )
                     .await;
-                let Some(snapshot) = snapshot else {
-                    return reply(
-                        sink,
-                        Response::error(
-                            req.id,
-                            wem_protocol::jsonrpc::NOT_FOUND,
-                            format!("agent {agent_id} 不存在"),
-                        ),
-                    )
-                    .await;
+                let snapshot = match snapshot {
+                    Ok(snapshot) => snapshot,
+                    Err(e) => {
+                        return reply(sink, app_error_to_response(req.id, map_snapshot_error(e)))
+                            .await;
+                    }
                 };
                 let events = state
                     .daemon
@@ -476,31 +468,15 @@ fn namespace_of(method: &str) -> Option<&'static str> {
 async fn dispatch(req: &Request, state: &WsState, sink: &WsSink) -> Response {
     let id = req.id.clone();
     let result = match namespace_of(&req.method) {
-        Some("settings") => crate::settings::handle(
-            req.method
-                .strip_prefix(wem_protocol::rpc::methods::SETTINGS_PREFIX)
-                .unwrap_or(""),
-            &req.params,
-            &state.settings,
-        ),
-        Some("audio") => {
-            audio_rpc::handle(
-                req.method
-                    .strip_prefix(wem_protocol::rpc::methods::AUDIO_PREFIX)
-                    .unwrap_or(""),
-                &req.params,
-                &state.daemon,
-            )
-            .await
-        }
+        // 全组统一传**全名**：各组内的臂比的是全名常量，剥前缀再比会永远
+        // 不命中（曾经这么错过一次，documents.* / blocks.* 全部报「未知 method」）
+        Some("settings") => crate::settings::handle(&req.method, &req.params, &state.settings),
+        Some("audio") => audio_rpc::handle(&req.method, &req.params, &state.daemon).await,
         Some("agent") => agent_rpc::handle(&req.method, &req.params, state, sink).await,
-        // 传**全名**（与 agent 组一致）：各组内的臂比的是全名常量，
-        // 剥前缀再比全名会永远不命中——曾经这么错过一次，documents.* /
-        // blocks.* 全部报「未知 method」
         Some("documents") => knowledge_rpc::handle_document(&req.method, &req.params, state).await,
         Some("blocks") => knowledge_rpc::handle_block(&req.method, &req.params, state).await,
-        _ => Err(AppError::BadRequest(format!(
-            "未知 method: {}（METHOD_NOT_FOUND）",
+        _ => Err(AppError::MethodNotFound(format!(
+            "未知 method: {}",
             req.method
         ))),
     };
@@ -526,7 +502,7 @@ pub(crate) fn mask_api_key(v: &mut Value) {
             .into_iter()
             .rev()
             .collect();
-        *v = Value::String(format!("***{tail}"));
+        *v = Value::String(format!("{}{tail}", wem_protocol::config::MASKED_KEY_PREFIX));
     }
 }
 
@@ -560,8 +536,9 @@ pub(crate) fn restore_api_keys(new_providers: &mut [Value], old_section: &Value)
 // ─── 序列化 / 应答辅助 ──────────────────────────────────────────
 
 pub(crate) fn decode<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, AppError> {
-    serde_json::from_value(params.clone())
-        .map_err(|e| AppError::BadRequest(format!("参数错误: {e}")))
+    // 零拷贝：&Value 本身实现 Deserializer，不复制整棵参数树
+    //（audio.transcribe 的 audio_b64 上限 10 MB，clone 会多一份完整副本）
+    T::deserialize(params).map_err(|e| AppError::BadRequest(format!("参数错误: {e}")))
 }
 
 pub(crate) fn to_value<T: serde::Serialize>(v: T) -> Result<Value, AppError> {
@@ -580,9 +557,19 @@ fn app_error_to_response(id: Id, e: AppError) -> Response {
             wem_protocol::jsonrpc::CYCLE_REFERENCE,
             "循环引用".to_string(),
         ),
+        AppError::MethodNotFound(m) => (wem_protocol::jsonrpc::METHOD_NOT_FOUND, m.clone()),
         AppError::Internal(m) => (wem_protocol::jsonrpc::INTERNAL_ERROR, m.clone()),
     };
     Response::error(id, code, msg)
+}
+
+/// 读模型查询失败 → AppError（会话域错误枚举在本层翻译成 RPC 语义）。
+/// agent_rpc 的 `?` 链与订阅接口手写应答共用这一份映射
+pub(crate) fn map_snapshot_error(e: SnapshotError) -> AppError {
+    match e {
+        SnapshotError::NotFound(m) => AppError::NotFound(m),
+        SnapshotError::Storage(m) => AppError::Internal(m),
+    }
 }
 
 async fn reply(sink: &WsSink, resp: Response) {
@@ -596,12 +583,26 @@ pub(crate) async fn notify<T: serde::Serialize>(
     sink: &WsSink,
     method: &str,
     params: &T,
-) -> Result<(), axum::Error> {
+) -> SendOutcome {
     // 一次序列化：参数直接内联进通知（此前先 to_value 建 Value 树、再
     // to_string 遍历它——每条通知每连接两遍分配）
     let text = serde_json::to_string(&NotificationRef::new(method, params)).unwrap_or_default();
-    sink.try_send(Message::Text(text.into()))
-        .map_err(|_| axum::Error::new(std::io::Error::other("websocket writer closed")))
+    match sink.try_send(Message::Text(text.into())) {
+        Ok(()) => SendOutcome::Sent,
+        // 队列满 = 客户端读得慢：丢这一条，连接照常（通知本就是尽力而为）
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => SendOutcome::Dropped,
+        // 写端关闭 = 连接没了：转发任务可以退出
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => SendOutcome::Closed,
+    }
+}
+
+/// 一次推送的结果。「慢客户端丢帧」与「连接已断」必须分开：
+/// 前者丢一条继续跑，后者才终止转发任务——try_send 两者都报 Err，
+/// 过去一律 break 会让慢客户端静默失去整条事件流
+pub(crate) enum SendOutcome {
+    Sent,
+    Dropped,
+    Closed,
 }
 
 // ─── 流式推送 ────────────────────────────────────────────────────

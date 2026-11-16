@@ -15,15 +15,14 @@ use wem_core::repo::Db;
 use crate::DaemonState;
 
 /// 初始化的全部产物，供 daemon 启动使用
-pub struct DaemonContext {
-    pub config: Arc<Config>,
+pub(crate) struct DaemonContext {
     pub daemon_state: Arc<DaemonState>,
     pub store: Arc<SqliteStore>,
     pub asset_data_root: String,
 }
 
 /// 从配置文件初始化全部组件。失败时打印错误并 exit(1)。
-pub async fn init() -> DaemonContext {
+pub(crate) async fn init() -> DaemonContext {
     let cfg = crate::config_file::load();
     let db = wem_core::repo::init_db(&cfg.database.path).unwrap_or_else(|e| {
         tracing::error!("数据库初始化失败: {e}");
@@ -49,7 +48,6 @@ pub async fn init() -> DaemonContext {
     let asset_data_root = derive_asset_root(&cfg.database.path);
 
     DaemonContext {
-        config: cfg,
         daemon_state,
         store,
         asset_data_root,

@@ -112,7 +112,7 @@ impl EnvironmentSnapshot {
             s.push_str(&format!("  git_branch: {branch}{dirty}\n"));
         }
         s.push_str(&format!(
-            "  mode: {}（全自动执行；deny 规则与危险路径仍会被拦截）\n",
+            "  permission: {}（缺省放行；deny 规则与危险路径会被拦截，ask 规则会打断询问）\n",
             self.permission_mode
         ));
         // IDE 上下文（客户端渲染好的 <wem_context source="ide"> 块，含当前文件/光标/选区）：

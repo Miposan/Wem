@@ -14,7 +14,7 @@ use wem_protocol::event::AgentEvent;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
     AgentHistoryPage, AgentSnapshot, CreateSessionRequest, RewindPoint, SessionRoster,
-    SessionSnapshot, SessionSummary,
+    SessionSnapshot, SessionSummary, TaskOutputResult,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -152,7 +152,7 @@ impl DaemonApi for MemoryDaemon {
         session_id: &str,
         task_id: &str,
         offset: Option<usize>,
-    ) -> Result<String, String> {
+    ) -> Result<TaskOutputResult, String> {
         self.runtime
             .read_task_output(session_id, task_id, offset)
             .await
@@ -182,7 +182,7 @@ impl DaemonApi for MemoryDaemon {
         self.runtime
             .session_snapshot(session_id)
             .await
-            .ok_or_else(|| format!("session {session_id} 不存在"))
+            .map_err(|e| e.to_string())
     }
 
     async fn subscribe_agent(
@@ -195,7 +195,7 @@ impl DaemonApi for MemoryDaemon {
         self.runtime
             .agent_snapshot(session_id, agent_id, cursor, limit)
             .await
-            .ok_or_else(|| format!("agent {agent_id} 不存在"))
+            .map_err(|e| e.to_string())
     }
 
     async fn agent_history(
@@ -208,7 +208,7 @@ impl DaemonApi for MemoryDaemon {
         self.runtime
             .agent_history(session_id, agent_id, cursor, limit)
             .await
-            .ok_or_else(|| format!("agent {agent_id} 不存在"))
+            .map_err(|e| e.to_string())
     }
 
     async fn context_snapshot(
