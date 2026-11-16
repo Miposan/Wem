@@ -208,13 +208,9 @@ impl AgentLoop {
         for s in &scheduled {
             match s {
                 Scheduled::Blocked(tc) => {
-                    let available: Vec<&str> = tool_set.defs().iter().map(|d| d.name.as_str()).collect();
                     // 名字写错是模型侧的常见失误（read / file_read 这类近似名）。
                     // 给一条最近邻建议，让模型下一步就能自纠，而不是继续猜
-                    let hint = match suggest_tool(&tc.name, &available) {
-                        Some(best) => format!(" Did you mean '{best}'?"),
-                        None => format!(" Available tools: {}", available.join(", ")),
-                    };
+                    let hint = tool_hint(&tc.name, &available_tools(tool_set)).unwrap_or_default();
                     results.push(ToolCallOutcome {
                         id: tc.id.clone(),
                         result: ToolResult::denied(format!(
@@ -225,19 +221,25 @@ impl AgentLoop {
                     });
                 }
                 Scheduled::Denied(tc) => {
+                    // 能走到权限拒绝的工具名必然在集合里，tool_hint 因此恒为空；
+                    // 过一遍是为了「任何拒绝回灌都带纠错」不靠调用点自觉
+                    let hint = tool_hint(&tc.name, &available_tools(tool_set)).unwrap_or_default();
                     results.push(ToolCallOutcome {
                         id: tc.id.clone(),
                         result: ToolResult::denied(format!(
-                            "Permission denied for tool: {}",
+                            "Permission denied for tool: {}{hint}",
                             tc.name
                         )),
                         summary: format!("工具 {} 被拒绝", tc.name),
                     });
                 }
                 Scheduled::Invalid(tc, msg) => {
+                    // args 解析失败时名字也可能是错的（`read_file path=a.txt`
+                    // 这种把参数写进名字的调用）：同样补建议
+                    let hint = tool_hint(&tc.name, &available_tools(tool_set)).unwrap_or_default();
                     results.push(ToolCallOutcome {
                         id: tc.id.clone(),
-                        result: ToolResult::error(msg.clone()),
+                        result: ToolResult::error(format!("{msg}{hint}")),
                         summary: format!("调用 {} 参数无效", tc.name),
                     });
                 }
@@ -393,7 +395,10 @@ impl AgentLoop {
                     }
                 }
             }
-            None => ToolResult::error(format!("Unknown tool: {}", name)),
+            None => ToolResult::error(format!(
+                "Unknown tool: {name}{}",
+                tool_hint(&name, &available_tools(tool_set)).unwrap_or_default()
+            )),
         };
         // PostToolUse hook（对标 Claude Code，工具执行后通知）。
         // 输出带尾部截断（全文可能上 MB，hook 只要判断结果）
@@ -554,7 +559,11 @@ impl AgentLoop {
                 }
                 e.tool().execute(args_val.clone(), &ctx).await
             }
-            None => ToolResult::error(format!("Unknown tool: {}", tc.name)),
+            None => ToolResult::error(format!(
+                "Unknown tool: {}{}",
+                tc.name,
+                tool_hint(&tc.name, &available_tools(tool_set)).unwrap_or_default()
+            )),
         };
         let summary = match &entry {
             Some(e) => e.tool().summary(args_val, &result),
@@ -697,6 +706,30 @@ use crate::agent::tools::ToolContext;
 
 // ─── 未知工具名纠错 ────────────────────────────────────────────
 
+/// 本 Step 可用的工具名：纠错建议与可用清单都从这里取
+fn available_tools(tool_set: &AgentToolSet) -> Vec<&str> {
+    tool_set.defs().iter().map(|d| d.name.as_str()).collect()
+}
+
+/// 拒绝回灌里的纠错提示：名字不在当前可用集合时给最近邻建议，认不出就给
+/// 可用清单。名字本身可用（权限拒绝、参数校验失败）返回 None——那种场合
+/// 建议只会把模型引向另一个工具。
+fn tool_hint(name: &str, available: &[&str]) -> Option<String> {
+    if available.contains(&name) {
+        return None;
+    }
+    // 模型常把参数一起塞进名字（`file_read path=a.txt`）：只对首个 token 建议
+    Some(match suggest_tool(tool_name_token(name), available) {
+        Some(best) => format!(" Did you mean '{best}'?"),
+        None => format!(" Available tools: {}", available.join(", ")),
+    })
+}
+
+/// 工具名的首个 token：名字里夹带空白/参数时，只有它有意义
+fn tool_name_token(name: &str) -> &str {
+    name.split_whitespace().next().unwrap_or(name)
+}
+
 /// 未知工具名的最近邻建议：编辑距离不超过 3 且最短者。
 /// 模型常把工具名写成短名（read 之于 file_read）——一条带建议的错误
 /// 能让它下一步就自纠，否则会在后续轮次里继续猜
@@ -714,7 +747,9 @@ fn suggest_tool(name: &str, available: &[&str]) -> Option<String> {
 }
 
 /// 名字距离：后缀命中按 1 计——模型常省略前缀（read 之于 file_read 的
-/// 编辑距离是 5，纯编辑距离会把它排到 grep 后面）
+/// 编辑距离是 5，纯编辑距离会把它排到 grep 后面）；同族按 2 计——首个下划线
+/// 之前的段相同就是同一个工具族的动作名（shell_command 之于 shell_exec 的
+/// 编辑距离是 7，纯编辑距离会把它们判成毫不相干）
 fn name_distance(name: &str, candidate: &str) -> usize {
     if candidate == name {
         return 0;
@@ -722,7 +757,15 @@ fn name_distance(name: &str, candidate: &str) -> usize {
     if candidate.ends_with(name) || name.ends_with(candidate) {
         return 1;
     }
+    if tool_family(name) == tool_family(candidate) {
+        return 2;
+    }
     edit_distance(name, candidate)
+}
+
+/// 工具族名：首个下划线之前那段（shell_exec / shell_command 都属 shell）
+fn tool_family(name: &str) -> &str {
+    name.split('_').next().unwrap_or(name)
 }
 
 /// 编辑距离（按字符，不是字节：中文工具名也不会算错）
@@ -768,5 +811,54 @@ mod tests {
         assert_eq!(edit_distance("", "abc"), 3);
         // 中文按字符算（不是字节）
         assert_eq!(edit_distance("读文件", "读文件"), 0);
+    }
+
+    /// 不在可用集合的名字：近似名给建议，认不出的给可用清单（拒绝回灌的
+    /// 每一档都走同一个 tool_hint，不留「只有 Blocked 有建议」的口子）
+    #[test]
+    fn unknown_tool_names_get_a_suggestion_or_the_available_list() {
+        let available = ["file_read", "file_write", "shell_exec", "grep"];
+        assert_eq!(
+            tool_hint("read", &available).as_deref(),
+            Some(" Did you mean 'file_read'?")
+        );
+        let unknown = tool_hint("zzzzzz", &available).expect("认不出也要给可用清单");
+        assert!(unknown.contains("Available tools:"), "{unknown}");
+        for name in available {
+            assert!(unknown.contains(name), "清单要列全 {name}: {unknown}");
+        }
+    }
+
+    /// 同族名也要认得出：shell_command 与 shell_exec 的编辑距离是 7，
+    /// 纯编辑距离会把它判成「完全不相干」，只能给一屏可用清单
+    #[test]
+    fn family_names_are_suggested() {
+        let available = ["file_read", "file_write", "shell_exec", "grep"];
+        assert_eq!(
+            tool_hint("shell_command", &available).as_deref(),
+            Some(" Did you mean 'shell_exec'?")
+        );
+    }
+
+    /// 名字里夹带参数（`file_read path=a.txt`）时按首个 token 建议；
+    /// 名字本身可用的不给建议
+    #[test]
+    fn tool_name_with_arguments_is_advised_by_its_first_token() {
+        let available = ["file_read", "file_write", "shell_exec", "grep"];
+        assert_eq!(
+            tool_hint("file_read path=a.txt", &available).as_deref(),
+            Some(" Did you mean 'file_read'?"),
+            "参数写进名字也认得出是同一个工具"
+        );
+        assert_eq!(
+            tool_hint("read path=a.txt", &available),
+            tool_hint("read", &available),
+            "首个 token 之外的部分不影响建议"
+        );
+        assert_eq!(
+            tool_hint("file_read", &available),
+            None,
+            "名字可用：权限拒绝/参数无效不是名字写错，不给建议"
+        );
     }
 }

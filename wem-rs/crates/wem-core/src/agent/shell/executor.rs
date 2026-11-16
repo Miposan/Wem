@@ -3,7 +3,7 @@
 use crate::agent::tasks::TaskStatus;
 use crate::agent::tools::{ToolContext, ToolResult};
 
-use super::ShellInvocation;
+use super::{ShellInvocation, current};
 
 /// 前台等待默认 5 秒后自动转后台，避免一条长构建阻塞整个 AgentLoop。
 const DEFAULT_FOREGROUND_WAIT_SECS: u64 = 5;
@@ -28,6 +28,9 @@ pub(crate) async fn execute_invocation(
             run_in_background,
         } => {
             let workdir = resolve_workdir(workdir.as_deref(), ctx);
+            // 组装时可能改写命令（PS5 的 && → ;）：说明随结果一起回灌，
+            // 否则模型以为短路语义还在
+            let note = current().prepare(&command).note;
             if run_in_background {
                 let task_id = ctx.resources.background.spawn(
                     command,
@@ -36,9 +39,12 @@ pub(crate) async fn execute_invocation(
                     &workdir,
                     ctx.env.session_cancel.clone(),
                 );
-                return ToolResult::ok(format!(
-                    "Started background task {task_id}. Use task_list to check status and \
-                     task_output to read output."
+                return ToolResult::ok(with_note(
+                    format!(
+                        "Started background task {task_id}. Use task_list to check status and \
+                         task_output to read output."
+                    ),
+                    note.as_deref(),
                 ));
             }
 
@@ -59,7 +65,7 @@ pub(crate) async fn execute_invocation(
                     let Ok(completion) = completion else {
                         return ToolResult::soft_error("Background command watcher stopped");
                     };
-                    foreground_completion(completion)
+                    foreground_completion(completion, note.as_deref())
                 }
                 _ = tokio::time::sleep(wait) => {
                     let completion_already_arrived =
@@ -70,7 +76,7 @@ pub(crate) async fn execute_invocation(
                                 "Background command watcher stopped",
                             );
                         };
-                        return foreground_completion(completion);
+                        return foreground_completion(completion, note.as_deref());
                     }
                     ToolResult::ok(format!(
                         "Command is still running after {}s; moved to background task {}. \
@@ -91,13 +97,38 @@ pub(crate) async fn execute_invocation(
 
 fn foreground_completion(
     completion: crate::agent::exec::background::ForegroundCompletion,
+    note: Option<&str>,
 ) -> ToolResult {
     let successful = matches!(completion.status, TaskStatus::Done { exit: Some(0) });
+    let content = with_note(completion.output, note);
     if successful {
-        ToolResult::ok(completion.output)
-    } else {
-        ToolResult::soft_error(completion.output)
+        return ToolResult::ok(content);
     }
+    match parser_error_advice(&content) {
+        // 命令一行都没执行：这算调用错误（计入连续失败保护），不是命令失败
+        Some(advice) => ToolResult::error(format!("{content}\n\n{advice}")),
+        None => ToolResult::soft_error(content),
+    }
+}
+
+/// 把组装时的改写说明挂到结果末尾：模型与界面都要看到「命令被改写过」
+fn with_note(mut content: String, note: Option<&str>) -> String {
+    if let Some(note) = note {
+        content.push_str("\n\n[shell] ");
+        content.push_str(note);
+    }
+    content
+}
+
+/// PowerShell 语法错误的识别与修复建议：命中说明命令根本没开始跑。
+/// 认两个特征而不是只认 ParserError——正常失败输出里出现这个词（搜日志、
+/// 跑解析器测试）不该被当成语法错误
+fn parser_error_advice(content: &str) -> Option<&'static str> {
+    let parse_error = content.contains("ParserError") && content.contains("At line:");
+    parse_error.then_some(
+        "命令没有执行：PowerShell 把它当成了语法错误（ParserError）。Windows PowerShell 5 \
+         不支持 && 和 ||——改用分号 ; 顺序执行，或把整条命令交给 cmd /c \"...\" 用 cmd 语法跑。",
+    )
 }
 
 fn resolve_workdir(workdir: Option<&str>, ctx: &ToolContext) -> std::path::PathBuf {
@@ -136,5 +167,43 @@ async fn continue_process(process_id: u64, stdin: Option<&str>, ctx: &ToolContex
     match process.write_stdin(stdin.unwrap_or("")).await {
         Ok(output) => ToolResult::ok(serde_json::to_string(&output).unwrap_or_default()),
         Err(error) => ToolResult::soft_error(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PowerShell 的语法错误单独归类：命令根本没跑，结果要直接给
+    /// 「改用 cmd /c 或分号」的修复建议
+    #[test]
+    fn parser_error_is_classified_apart_with_a_fix() {
+        let output = "At line:1 char:8\n+ git commit && git push\n+          ~~\n\
+                      The token '&&' is not a valid statement separator in this version.\n\
+                      CategoryInfo : ParserError: (:) [], ParentContainsErrorRecordException";
+        let advice = parser_error_advice(output).expect("应识别为语法错误");
+        assert!(advice.contains("cmd /c"), "{advice}");
+        assert!(advice.contains(';'), "{advice}");
+    }
+
+    /// 普通失败不能被误判：只出现 ParserError 字样（没有 PowerShell 错误帧）
+    /// 时按普通失败处理
+    #[test]
+    fn ordinary_failures_are_not_parser_errors() {
+        assert_eq!(parser_error_advice("error[E0308]: mismatched types"), None);
+        assert_eq!(
+            parser_error_advice("assertion failed: expected the ParserError variant"),
+            None
+        );
+    }
+
+    /// 改写说明挂在结果末尾：跑成功的命令也要说清自己失去了短路语义
+    #[test]
+    fn rewrite_note_is_appended_to_the_result() {
+        assert_eq!(
+            with_note("ok".into(), Some("已改写为 ';'")),
+            "ok\n\n[shell] 已改写为 ';'"
+        );
+        assert_eq!(with_note("ok".into(), None), "ok");
     }
 }
