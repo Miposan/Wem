@@ -67,7 +67,6 @@ impl Tool for TaskList {
         };
         let tasks = registry(ctx)
             .list_active_for_agent(&ctx.ident.agent_id)
-            .await
             .into_iter()
             .filter(|task| {
                 a.app_id.as_deref().is_none_or(|app_id| {
@@ -172,7 +171,6 @@ impl Tool for TaskOutput {
         };
         let Some(task) = registry(ctx)
             .find_for_agent(&ctx.ident.agent_id, &a.task_id)
-            .await
         else {
             return ToolResult::soft_error(format!("任务 {} 不存在", a.task_id));
         };
@@ -257,7 +255,6 @@ impl Tool for TaskTerminate {
         };
         let Some(task) = registry(ctx)
             .find_for_agent(&ctx.ident.agent_id, &a.task_id)
-            .await
         else {
             return ToolResult::soft_error(format!("任务 {} 不存在", a.task_id));
         };

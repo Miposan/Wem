@@ -94,14 +94,7 @@ impl Tool for Timer {
             tokio::select! {
                 _ = cancel.cancelled() => {} // 会话销毁：不再打扰
                 _ = tokio::time::sleep(after) => {
-                    tasks.notify(Notice {
-                        target_agent_id: target,
-                        text,
-                        // 约定型：定时器是 agent 的承诺，不受连续唤醒预算限制
-                        scheduled: true,
-                        kind: MessageKind::Notice,
-                        sender: MessageSender::new("timer"),
-                    });
+                    tasks.notify(Notice::timer(target, text));
                 }
             }
         });

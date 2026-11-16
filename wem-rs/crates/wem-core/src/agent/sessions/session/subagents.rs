@@ -636,13 +636,11 @@ impl Session {
             return Err("session is closing; message was not delivered".to_string());
         };
         let notice = format!("[sub agent {}] {text}", self.agent_label(&agent_id).await);
-        self.execution.tasks.notify(crate::agent::tasks::Notice {
-            target_agent_id: Some(MAIN_ACTOR.to_string()),
-            text: notice,
-            scheduled: false,
-            kind: MessageKind::SubAgent,
-            sender: MessageSender::agent(agent_id),
-        });
+        self.execution
+            .tasks
+            .notify(crate::agent::tasks::Notice::sub_agent_report(
+                &agent_id, notice,
+            ));
         runtime.lock().await.mark_sent_to_main();
         Ok(())
     }

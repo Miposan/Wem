@@ -1382,13 +1382,11 @@ mod tests {
             .unwrap()
             .execution
             .tasks
-            .notify(crate::agent::tasks::Notice {
-                target_agent_id: None,
-                text: "first finished".into(),
-                scheduled: false,
-                kind: wem_protocol::message::MessageKind::Notice,
-                sender: wem_protocol::message::MessageSender::new("task:test"),
-            });
+            .notify(crate::agent::tasks::Notice::task(
+                "main",
+                "test",
+                "first finished".into(),
+            ));
 
         let event = tokio::time::timeout(std::time::Duration::from_secs(2), first_events.recv())
             .await

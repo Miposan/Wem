@@ -232,6 +232,9 @@ pub struct TaskSpawn {
 pub struct TaskGuard {
     /// 任务 id（task_list / task_output / task_terminate 的凭据）
     pub id: String,
+    /// 发起者：完成通知回给谁。子 agent 起的后台任务必须通知子 agent——
+    /// 通知固定投给主 agent 时，结束等待的子 agent 永远不会被唤醒
+    agent_id: String,
     registry: Arc<TaskRegistry>,
 }
 
@@ -246,14 +249,8 @@ impl TaskGuard {
     /// 不该产生幽灵通知
     pub fn finish(self, status: TaskStatus, notice: String) {
         if self.settle(status) {
-            self.registry.notify(Notice {
-                target_agent_id: None,
-                text: notice,
-                // 自发型：受唤醒预算管（定时器等约定型不经过这里）
-                scheduled: false,
-                kind: MessageKind::Notice,
-                sender: MessageSender::new(format!("task:{}", self.id)),
-            });
+            self.registry
+                .notify(Notice::task(&self.agent_id, &self.id, notice));
         }
     }
 }
@@ -269,6 +266,43 @@ pub struct Notice {
     pub scheduled: bool,
     pub kind: MessageKind,
     pub sender: MessageSender,
+}
+
+impl Notice {
+    /// 任务完成 / 失败：回给发起该任务的 agent（主 agent 记 None）。
+    /// scheduled = false：自发型，受连续唤醒预算管
+    pub fn task(owner: &str, task_id: &str, text: String) -> Self {
+        Self {
+            target_agent_id: (owner != wem_protocol::session::MAIN_AGENT_ID)
+                .then(|| owner.to_string()),
+            text,
+            scheduled: false,
+            kind: MessageKind::Notice,
+            sender: MessageSender::new(format!("task:{task_id}")),
+        }
+    }
+
+    /// 子 agent 交回主 agent 的汇报（来源按 SubAgent 分账可见）
+    pub fn sub_agent_report(agent_id: &str, text: String) -> Self {
+        Self {
+            target_agent_id: Some(wem_protocol::session::MAIN_AGENT_ID.to_string()),
+            text,
+            scheduled: false,
+            kind: MessageKind::SubAgent,
+            sender: MessageSender::agent(agent_id),
+        }
+    }
+
+    /// 定时唤醒：约定型（agent 自己的承诺），不受连续唤醒预算限制
+    pub fn timer(target_agent_id: Option<String>, text: String) -> Self {
+        Self {
+            target_agent_id,
+            text,
+            scheduled: true,
+            kind: MessageKind::Notice,
+            sender: MessageSender::new("timer"),
+        }
+    }
 }
 
 /// 复制登记行并替换控制面可变字段。Arc 行可能正被快照共享，因此所有
@@ -344,6 +378,7 @@ impl TaskRegistry {
     /// 指定 id 的出生（进程用 pid、子 agent 用自己的 agent_id——
     /// 登记行 id 与实体的自然句柄一致，task_output/task_terminate 不用翻译）
     pub fn spawn_with_id(self: Arc<Self>, id: &str, spec: TaskSpawn) -> TaskGuard {
+        let spec_agent_id = spec.agent_id.clone();
         self.register(TaskRecord {
             id: id.to_string(),
             agent_id: spec.agent_id.clone(),
@@ -358,6 +393,7 @@ impl TaskRegistry {
         });
         TaskGuard {
             id: id.to_string(),
+            agent_id: spec_agent_id,
             registry: self,
         }
     }
@@ -411,10 +447,9 @@ impl TaskRegistry {
     }
 
     /// 只查某个 agent 拥有的执行单元。
-    pub async fn find_for_agent(&self, agent_id: &str, needle: &str) -> Option<Arc<TaskRecord>> {
+    pub fn find_for_agent(&self, agent_id: &str, needle: &str) -> Option<Arc<TaskRecord>> {
         self.find(needle).filter(|task| task.agent_id == agent_id)
     }
-
 
     /// 本会话的任务清单（running 在前，其余按启动时间倒序；Arc 共享）
     pub fn list(&self) -> Vec<Arc<TaskRecord>> {
@@ -445,7 +480,7 @@ impl TaskRegistry {
             .collect()
     }
 
-    pub async fn list_active_for_agent(&self, agent_id: &str) -> Vec<Arc<TaskRecord>> {
+    pub fn list_active_for_agent(&self, agent_id: &str) -> Vec<Arc<TaskRecord>> {
         self
             .list_active()
             .into_iter()
@@ -554,8 +589,8 @@ mod tests {
         let sub_tasks = reg.list_for_agent("sub-1");
         assert_eq!(sub_tasks.len(), 1);
         assert_eq!(sub_tasks[0].id, "sub-task");
-        assert!(reg.find_for_agent("sub-1", "sub-task").await.is_some());
-        assert!(reg.find_for_agent("main", "sub-task").await.is_none());
+        assert!(reg.find_for_agent("sub-1", "sub-task").is_some());
+        assert!(reg.find_for_agent("main", "sub-task").is_none());
     }
 
 
@@ -699,4 +734,43 @@ mod tests {
         assert!(!reg.settle("a", TaskStatus::Cancelled));
         assert!(rx.try_recv().is_err(), "被 CAS 拒绝的写不应发变化");
     }
+    /// 完成通知回给任务的发起者：子 agent 起的后台任务必须通知子 agent。
+    /// 固定投主 agent 时，结束等待的子 agent 永远不会被唤醒（它的结果丢失）
+    #[tokio::test]
+    async fn finish_notifies_the_owner_agent() {
+        let reg = Arc::new(TaskRegistry::new_for_test());
+        let mut rx = reg.take_receiver().await.unwrap();
+
+        let sub_guard = reg.clone().spawn(TaskSpawn {
+            agent_id: "sub-1".into(),
+            kind: TaskKind::background_command(),
+            name: String::new(),
+            summary: "cargo test".into(),
+            output: None,
+            stop: None,
+        });
+        sub_guard.finish(TaskStatus::Done { exit: Some(0) }, "done".into());
+        let notice = rx.recv().await.expect("子 agent 应收到通知");
+        assert_eq!(
+            notice.target_agent_id.as_deref(),
+            Some("sub-1"),
+            "通知应回给发起它的子 agent"
+        );
+
+        let main_guard = reg.clone().spawn(TaskSpawn {
+            agent_id: "main".into(),
+            kind: TaskKind::background_command(),
+            name: String::new(),
+            summary: "cargo build".into(),
+            output: None,
+            stop: None,
+        });
+        main_guard.finish(TaskStatus::Done { exit: Some(0) }, "done".into());
+        let notice = rx.recv().await.expect("主 agent 应收到通知");
+        assert_eq!(
+            notice.target_agent_id, None,
+            "主 agent 的任务用 None 路由"
+        );
+    }
+
 }
