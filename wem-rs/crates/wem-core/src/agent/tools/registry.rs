@@ -379,6 +379,8 @@ impl AppRegistry {
             ToolAppId::builtin("system"),
             Arc::new(super::current_time::CurrentTime),
         );
+        // timer：agent 自设的定时唤醒——替代「反复读 task_output」的轮询
+        reg.register_in(ToolAppId::builtin("system"), Arc::new(super::timer::Timer));
         reg.register_in(
             ToolAppId::builtin("interaction"),
             Arc::new(super::ask_ops::AskUser),

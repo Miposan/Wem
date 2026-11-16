@@ -29,6 +29,7 @@ pub mod search_ops;
 pub mod shell_ops;
 pub mod spec;
 pub mod task_ops;
+pub mod timer;
 pub mod tool_surface;
 pub mod web_ops;
 

@@ -93,6 +93,13 @@ const CURRENT_TIME: ToolDisplay = ToolDisplay {
     verb: ("Checking the time", "Checked the time"),
     key_args: &[],
 };
+const TIMER: ToolDisplay = ToolDisplay {
+    explore: false,
+    edit: false,
+    shell: false,
+    verb: ("Setting timer", "Scheduled wake-up"),
+    key_args: &["after_secs"],
+};
 const TASK_LIST: ToolDisplay = ToolDisplay {
     explore: false,
     edit: false,
@@ -155,6 +162,7 @@ pub fn display_of(name: &str) -> Option<&'static ToolDisplay> {
         "web_search" => Some(&WEB_SEARCH),
         "shell_exec" => Some(&SHELL_EXEC),
         "current_time" => Some(&CURRENT_TIME),
+        "timer" => Some(&TIMER),
         "task_list" => Some(&TASK_LIST),
         "task_output" => Some(&TASK_OUTPUT),
         "task_terminate" => Some(&TASK_TERMINATE),
