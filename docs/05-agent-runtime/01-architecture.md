@@ -79,7 +79,7 @@ flowchart TB
 
 - 锁 runtime 读 agent 配置（模型名、温度、工具白名单、工作目录）——每一步重读，这就是中途 /model 切模型下一步生效的机制
 - 从模型注册表解析路由：模型名 → provider 端点。空模型名回退默认模型
-- 设置上下文预算：模型的 ctx 声明（wem.json 里模型条目的 ctx 字段）覆盖全局默认 200k，调 ContextManager::set_context_budget_for_model
+- 设置上下文预算：模型的 `ctx` 声明给出窗口上限，再与 `context_limits` 中主/子 Agent 的角色额度取较小值，最后交给 `ContextManager::set_context_budget`
 - ContextManager.assemble 组装上下文：先解析环境和工具，生成完整 `ModelContext`；完整估算超过 hard 线时压缩消息并重新组装
 
 产出一个 StepInput：模型、端点和冻结的 `ModelContext`。`ModelContext.entries` 按实际输入顺序保存 Environment 与 Message 两类条目；Provider 在请求边界再把它们投影成 system、messages 和 tools。这个结构在每步组装时定格，同一步里组装计量和实际请求使用同一份输入。

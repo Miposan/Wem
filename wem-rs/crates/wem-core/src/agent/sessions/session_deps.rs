@@ -11,7 +11,7 @@
 
 use std::sync::{Arc, RwLock};
 
-use wem_protocol::context::ContextPolicy;
+use wem_protocol::context::{ContextLimits, ContextPolicy};
 
 use crate::agent::hooks::HookEngine;
 use crate::agent::provider::ModelRegistry;
@@ -39,6 +39,8 @@ pub struct SessionDeps {
     pub stats: Arc<AgentStats>,
     /// 上下文策略全局默认（AgentConfig.context_policy 按 agent 覆盖）
     pub global_policy: ContextPolicy,
+    /// 主/子 Agent 的上下文额度（热重载共享）
+    pub context_limits: Arc<RwLock<ContextLimits>>,
     /// 子 agent 池上限（热重载共享）
     pub max_sub_agents: Arc<RwLock<usize>>,
     /// 子 agent 空闲多久自动休眠（秒；热重载共享）
@@ -108,6 +110,7 @@ impl SessionDeps {
         RuntimeDeps {
             models: self.models.clone(),
             tools: self.tools.clone(),
+            context_limits: self.context_limits.clone(),
             execution,
             hooks: self.hooks.clone(),
             stats: self.stats.clone(),

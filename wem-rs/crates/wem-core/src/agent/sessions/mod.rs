@@ -38,7 +38,7 @@ pub use catalog::SessionCatalog;
 pub use commands::SessionCommandService;
 pub use history::{HistoryAction, HistoryActionRow, HistoryWrite};
 pub use input_commands::{InputCommand, MAIN_ACTOR, USER_ACTOR};
-pub use manager::SessionManager;
+pub use manager::{SessionManager, SessionManagerConfig};
 pub use session::Session;
 pub use snapshots::{SnapshotEntry, SnapshotManifest, SnapshotStore};
 pub use types::{

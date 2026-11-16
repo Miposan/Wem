@@ -39,13 +39,14 @@ use std::sync::Arc;
 use futures::StreamExt;
 use tokio::sync::Mutex;
 
-use crate::agent::context::{AssembleRequest, ContextManager};
+use crate::agent::context::{AssembleRequest, ContextManager, effective_context_budget};
 use crate::agent::permission::PermissionEngine;
 use crate::agent::provider::ModelRegistry;
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::runtime::stream::AgentEventStream;
+use wem_protocol::context::ContextLimits;
 use wem_protocol::message::{MessageKind, MessageSender};
-use wem_protocol::session::{RunEnded, RunOutcome};
+use wem_protocol::session::{AgentKind, RunEnded, RunOutcome};
 
 use crate::agent::provider::retry::{self, RetryPolicy};
 use crate::agent::provider::{ContentBlock, GenerationEvent, Message, ProviderError, TokenUsage};
@@ -137,7 +138,7 @@ struct StepInput {
 struct TurnModel {
     model: String,
     provider: Option<Arc<dyn crate::agent::provider::Provider>>,
-    context_budget: Option<u32>,
+    context_budget: u32,
     agent_config: wem_protocol::session::AgentConfig,
 }
 
@@ -162,6 +163,7 @@ pub struct AgentLoop {
     models: Arc<std::sync::RwLock<ModelRegistry>>,
     /// 工具注册表，按名称查找工具（daemon 级）
     pub(crate) tools: Arc<AppRegistry>,
+    context_limits: Arc<std::sync::RwLock<ContextLimits>>,
     /// 任务、进程、后台执行与文件追踪（daemon 级）
     pub(crate) execution: Arc<ExecutionResources>,
     /// 权限引擎（deny/ask 黑名单 + 危险路径保护；daemon 级）
@@ -210,7 +212,7 @@ impl AgentLoop {
             let rt = self.runtime.lock().await;
             rt.config.clone()
         };
-        let (model, provider, context_budget) = {
+        let (model, provider, model_window) = {
             let registry = self.models.read().unwrap_or_else(|e| e.into_inner());
             let requested = if agent_config.model.is_empty() {
                 registry.default_model().to_string()
@@ -228,6 +230,21 @@ impl AgentLoop {
                     registry.context_budget(&agent_config.model),
                 ),
             }
+        };
+        let context_budget = {
+            let limits = self
+                .context_limits
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            effective_context_budget(
+                if self.agent_id.is_some() {
+                    AgentKind::Sub
+                } else {
+                    AgentKind::Main
+                },
+                model_window,
+                &limits,
+            )
         };
         TurnModel {
             model,
@@ -274,6 +291,7 @@ impl AgentLoop {
         agent_id: Option<String>,
         models: Arc<std::sync::RwLock<ModelRegistry>>,
         tools: Arc<AppRegistry>,
+        context_limits: Arc<std::sync::RwLock<ContextLimits>>,
         execution: Arc<ExecutionResources>,
         event_tx: AgentEventStream,
         cancel: tokio_util::sync::CancellationToken,
@@ -290,6 +308,7 @@ impl AgentLoop {
             agent_id,
             models,
             tools,
+            context_limits,
             execution,
             permission,
             context_manager,
@@ -580,7 +599,7 @@ impl AgentLoop {
             {
                 self.advance_phase(&mut phase, Phase::Failed)?;
                 return Err(self.fail_session(AgentError::ProviderError(format!(
-                    "已到会话 token 预算上限（{cap}）：本轮暂停。调大 wem.json 的 budget_tokens 或开新会话"
+                    "已到单次 Run token 预算上限（{cap}）：本轮暂停。调大 wem.json 的 budget_tokens 或开新会话"
                 ))).await);
             }
             let snap = self.context_manager.lock().await.snapshot();
@@ -743,7 +762,7 @@ impl AgentLoop {
         self.context_manager
             .lock()
             .await
-            .set_context_budget_for_model(turn_model.context_budget);
+            .set_context_budget(turn_model.context_budget);
 
         // 上下文只有一个出口：统一走组装器。模型未注册时 provider 为 None，
         // 组装照常产出合法上下文，到 generate_model_output 再报「模型未注册」

@@ -94,7 +94,7 @@ flowchart TB
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
 | [04-session/01-session-design-research.md](04-session/01-session-design-research.md) | 其他 coding agent 的 session 与 agent 对象设计：Codex、Claude Code、zcode、Pi 的档案、运行现场、投影、会话树与子 agent 对比 | 调研 |
-| [04-session/02-session-model.md](04-session/02-session-model.md) | Session 的对象模型、消息流、持久化恢复、生命周期，以及主/子 Agent 与任务投影的单一状态来源 | 定稿 |
+| [04-session/02-session-model.md](04-session/02-session-model.md) | Session 的对象模型、设计理由、消息流、持久化恢复、生命周期，以及主/子 Agent 与任务投影的单一状态来源 | 定稿 |
 | [04-session/03-agent-message-log.md](04-session/03-agent-message-log.md) | 对话历史（AgentMessageLog）：统一 Message、开放发送者、时间戳、历史操作、派生索引与恢复规则 | 已实施 |
 | [04-session/04-rewind.md](04-session/04-rewind.md) | 对话回退：物理日志、有效历史、统一回退点、文件快照绑定、任务边界与客户端接口 | 已实施 |
 
@@ -131,6 +131,7 @@ flowchart TB
 | [08-agent-tools/04-tools-and-permissions.md](08-agent-tools/04-tools-and-permissions.md) | 权限规则、判定顺序、危险路径与命令、审批和 Hook 的实际接入范围 | 已实施（PreToolUse Ask 与正常用户输入的 UserPromptSubmit 未接通） |
 | [08-agent-tools/05-edit-trust.md](08-agent-tools/05-edit-trust.md) | 编辑信任：改动前的守卫、可撤销的快照、改动后的审查 | 守卫与撤销已实施 |
 | [08-agent-tools/06-tool-plugins.md](08-agent-tools/06-tool-plugins.md) | App 协议与工具扩展：语义端口、AppRegistry、AppHost、Shell 后端、MCP 与外部 App 后续 | 已实施 |
+| [08-agent-tools/07-plugin-system.md](08-agent-tools/07-plugin-system.md) | 插件系统基础方案：三层插件、Rust PluginHost、进程级 App、TS UiPlugin、类型化 Slot、组合与实施边界 | 实施蓝图 |
 
 ### 09 子 Agent
 

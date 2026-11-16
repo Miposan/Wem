@@ -28,6 +28,7 @@ use wem_protocol::session::{
     SessionSnapshot, UserContext, main_agent_key,
 };
 
+use crate::agent::context::effective_context_budget;
 use crate::agent::runtime::PendingInteraction;
 use crate::agent::runtime::loop_runner::{InputPersistFn, PersistFn};
 use crate::agent::runtime::{
@@ -322,6 +323,24 @@ impl Session {
         None
     }
 
+    /// 子 Agent 展示名在会话内是否已被占用。空名字表示无名，不参与冲突。
+    pub(crate) async fn sub_agent_name_taken(&self, name: &str) -> bool {
+        if name.is_empty() {
+            return false;
+        }
+        let entries: Vec<Arc<Mutex<AgentEntry>>> = self
+            .sub_agents
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect();
+        for entry in entries {
+            if entry.lock().await.name == name {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 成员的展示标签：有名用「名字」，无名回退 id。通知文案用
     async fn agent_label(&self, agent_id: &str) -> String {
         if agent_id == MAIN_ACTOR {
@@ -410,7 +429,7 @@ impl Session {
             let runtime = runtime.lock().await;
             (runtime.config.clone(), runtime.context_manager.clone())
         };
-        let (model, context_budget) = {
+        let (model, model_window) = {
             let registry = self
                 .deps
                 .models
@@ -421,10 +440,24 @@ impl Session {
             } else {
                 agent_config.model.clone()
             };
-            let budget = registry
-                .context_budget(&model)
-                .unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS);
-            (model, budget)
+            let model_window = registry.context_budget(&model);
+            (model, model_window)
+        };
+        let context_budget = {
+            let limits = self
+                .deps
+                .context_limits
+                .read()
+                .unwrap_or_else(|error| error.into_inner());
+            effective_context_budget(
+                if agent_id == MAIN_ACTOR {
+                    AgentKind::Main
+                } else {
+                    AgentKind::Sub
+                },
+                model_window,
+                &limits,
+            )
         };
         let cm = context_manager.lock().await;
         let user_context = cm.user_context().clone();

@@ -152,6 +152,8 @@ Hibernated：从事件流重建 Runtime，再派活
 
 子 Agent 有自己的消息窗口和事件流。主对话只看到汇报摘要，不直接展开子 Agent 的完整过程。
 
+子 Agent 的上下文额度由 `sub_agent_max_tokens` 单独控制，并始终受当前模型窗口约束。`spawn` 创建的子 Agent 从任务消息开始；`fork` 继承主 Agent 的安全上下文快照，如果快照已经超过子 Agent 额度，第一次组装会按 hard 阈值执行压缩，而不是退回主 Agent 的更大额度。
+
 ```text
 主 Agent 事件流：
   用户输入

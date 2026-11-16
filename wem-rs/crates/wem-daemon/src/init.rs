@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
-use wem_core::agent::SessionManager;
 use wem_core::agent::hooks::HookEngine;
 use wem_core::agent::provider::ModelRegistry;
 use wem_core::agent::tools::{AppRegistry, ToolProvider};
+use wem_core::agent::{SessionManager, SessionManagerConfig};
 use wem_core::config::Config;
 use wem_core::knowledge::storage::SqliteStore;
 use wem_core::repo::Db;
@@ -111,12 +111,10 @@ fn build_runtime(
     let hooks = HookEngine::new(cfg.agent.hooks.clone());
     Arc::new(SessionManager::with_db(
         db,
-        cfg.agent.context_policy.clone(),
+        SessionManagerConfig::from(&cfg.agent),
         model_registry,
         tools,
         hooks,
-        cfg.agent.max_sub_agents,
-        cfg.agent.idle_timeout_secs,
     ))
 }
 

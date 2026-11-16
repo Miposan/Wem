@@ -436,19 +436,6 @@ impl TaskRegistry {
         }
     }
 
-    /// 名字是否已被本会话的某个任务占用（子 agent 命名唯一性判定用；
-    /// 空串不算占用——无名是合法缺省）
-    pub fn name_taken(&self, name: &str) -> bool {
-        if name.is_empty() {
-            return false;
-        }
-        self.tasks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|r| r.name == name)
-    }
-
     /// 出生登记（同 id 已存在则覆盖——子 agent 再次派活时复用登记行）。
     /// 框架内部入口：子 agent 的出生在会话域；工具侧走 spawn
     pub(crate) fn register(&self, record: TaskRecord) {
@@ -874,10 +861,6 @@ mod tests {
         assert_eq!(reg.find("文档审计").unwrap().id, "sub-1", "名字命中");
         assert!(reg.find("未占用").is_none());
         assert!(reg.find("").is_none(), "空针不匹配无名行");
-
-        assert!(reg.name_taken("文档审计"));
-        assert!(!reg.name_taken(""), "空名不算占用");
-        assert!(!reg.name_taken("子代理"));
     }
 
     /// 名册变化广播：登记与落定各发一次。

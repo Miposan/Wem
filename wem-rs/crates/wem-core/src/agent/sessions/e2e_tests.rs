@@ -15,7 +15,7 @@ use futures::stream;
 use crate::agent::provider::{
     GenerationEvent, GenerationEventStream, Provider, ProviderError, TokenUsage,
 };
-use crate::agent::sessions::SessionManager;
+use crate::agent::sessions::{SessionManager, SessionManagerConfig};
 
 // ─── Mock provider（按脚本吐事件）─────────────────────────────
 
@@ -113,6 +113,14 @@ fn build_hub(provider: Arc<MockProvider>) -> Arc<SessionManager> {
 }
 
 fn build_hub_with_ctx(provider: Arc<MockProvider>, ctx: Option<u32>) -> Arc<SessionManager> {
+    build_hub_with_limits(provider, ctx, Default::default())
+}
+
+fn build_hub_with_limits(
+    provider: Arc<MockProvider>,
+    ctx: Option<u32>,
+    limits: wem_protocol::context::ContextLimits,
+) -> Arc<SessionManager> {
     let mut info = wem_protocol::provider::ProviderInfo::blank("mock");
     info.models = vec![wem_protocol::provider::ModelInfo::Detailed {
         id: "mock-1".to_string(),
@@ -129,13 +137,46 @@ fn build_hub_with_ctx(provider: Arc<MockProvider>, ctx: Option<u32>) -> Arc<Sess
     let hooks = crate::agent::hooks::HookEngine::empty();
     Arc::new(SessionManager::with_db(
         db,
-        Default::default(),
+        SessionManagerConfig {
+            context_limits: limits,
+            ..Default::default()
+        },
         registry,
         tools,
         hooks,
-        10,
-        300,
     ))
+}
+
+#[tokio::test]
+async fn context_snapshots_use_main_and_sub_agent_limits() {
+    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let hub = build_hub_with_limits(
+        provider,
+        Some(200_000),
+        wem_protocol::context::ContextLimits {
+            main_max_tokens: Some(120_000),
+            sub_agent_max_tokens: Some(60_000),
+        },
+    );
+    let dir = work_dir("context_limits");
+    let id = new_session(&hub, &dir);
+    let session = hub.get_session(&id).expect("session");
+
+    let main = session
+        .context_snapshot("main")
+        .await
+        .expect("main context snapshot");
+    assert_eq!(main.tokens.budget, 120_000);
+
+    let sub_id = session
+        .spawn_sub_agent("inspect one file", None, Some("worker".into()))
+        .await
+        .expect("spawn sub agent");
+    let sub = session
+        .context_snapshot(&sub_id)
+        .await
+        .expect("sub agent context snapshot");
+    assert_eq!(sub.tokens.budget, 60_000);
 }
 
 fn work_dir(tag: &str) -> std::path::PathBuf {
@@ -325,7 +366,7 @@ async fn broken_stream_preserves_partial_output() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// 预算熔断：会话 token 预算超限 → 本轮暂停且提示可操作
+/// 预算熔断：单次 Run token 预算超限 → 本轮暂停且提示可操作
 #[tokio::test(flavor = "multi_thread")]
 async fn budget_stops_the_run() {
     let dir = work_dir("budget");

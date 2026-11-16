@@ -45,10 +45,27 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 | `shell` | shell 可执行文件（参数模板固定，cmd 类解释器不支持） | 无（Windows 用 powershell、Unix 用 sh） | **要重启** |
 | `mcp_servers` | MCP 服务器列表（`name` + `command`/`args`/`env`，或 `url` 走 Streamable HTTP） | 空 | **要重启** |
 | `web_search` | 网络搜索（`env_key` 指向存 Tavily key 的环境变量；key 读不到就不注册该工具） | 无 | **要重启** |
-| `fallback_model` / `budget_tokens` | 主模型失败后的备选；会话 token 预算 | 无 | **要重启**（启动时拍进快照，只影响之后新建的会话） |
+| `fallback_model` | 主模型失败后的备选模型 | 无 | **要重启**（启动时拍进快照，只影响之后新建的会话） |
+| `budget_tokens` | 单次 Run 的 input+output 累计硬上限；不控制上下文窗口 | 无（不限） | 需要重启 |
+| `context_limits` | 主/子 Agent 各自可用的上下文额度；实际额度再与模型窗口取较小值 | 无（跟随模型窗口） | 热重载，下一 Turn 生效 |
 | `context_policy` | 上下文策略的全局默认（压缩阈值、保留尾部等；会话可覆盖） | 代码默认 | **要重启** |
 
 （`temperature` 这个字段目前没有消费点：请求用的温度来自会话配置。写了不改变行为。）
+
+主、子 Agent 的额度分开写：
+
+```json
+{
+  "agent": {
+    "context_limits": {
+      "main_max_tokens": 200000,
+      "sub_agent_max_tokens": 100000
+    }
+  }
+}
+```
+
+省略或写 `0` 表示跟随模型声明的 `ctx`。配置值大于模型窗口时，以模型窗口为准。
 
 ### providers 列表
 

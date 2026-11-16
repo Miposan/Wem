@@ -424,10 +424,9 @@ impl ContextManager {
         self.context_budget
     }
 
-    /// 按当前模型设置上下文预算。解析规则（模型声明 > 全局默认）归上下文域——
-    /// loop 只传 registry 查到的模型声明值，切模型后每轮重设预算
-    pub fn set_context_budget_for_model(&mut self, model_declared: Option<u32>) {
-        let next = model_declared.unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS);
+    /// 设置当前 Agent 的有效上下文额度。模型窗口与角色额度已由调用方取最小值；
+    /// 额度变化会作废旧代际的待应用压缩结果。
+    pub fn set_context_budget(&mut self, next: u32) {
         if next != self.context_budget {
             self.context_budget = next;
             self.invalidate_compact();

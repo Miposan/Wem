@@ -18,7 +18,7 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::context::ContextManager;
+use crate::agent::context::{ContextManager, effective_context_budget};
 use crate::agent::hooks::HookEngine;
 use crate::agent::permission::PermissionEngine;
 use crate::agent::provider::ModelRegistry;
@@ -28,7 +28,7 @@ use crate::agent::runtime::stream::AgentEventStream;
 use crate::agent::sessions::input_commands::InputCommand;
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::AppRegistry;
-use wem_protocol::context::ContextPolicy;
+use wem_protocol::context::{ContextLimits, ContextPolicy};
 use wem_protocol::event::{AgentEvent, AgentRunState};
 use wem_protocol::message::Message;
 use wem_protocol::session::{AgentConfig, AgentKind};
@@ -127,6 +127,7 @@ impl From<wem_protocol::session::DeliveryMode> for DeliveryTiming {
 pub struct RuntimeDeps {
     pub models: Arc<RwLock<ModelRegistry>>,
     pub tools: Arc<AppRegistry>,
+    pub context_limits: Arc<RwLock<ContextLimits>>,
     pub execution: Arc<ExecutionResources>,
     pub hooks: Arc<RwLock<HookEngine>>,
     pub stats: Arc<AgentStats>,
@@ -306,6 +307,29 @@ impl AgentRuntime {
         session_cancel: CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
+        Self::new_for_kind(
+            AgentKind::Main,
+            "main".to_string(),
+            None,
+            config,
+            global_policy,
+            initial_context,
+            session_cancel,
+            deps,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_for_kind(
+        kind: AgentKind,
+        id: String,
+        parent: Option<String>,
+        config: AgentConfig,
+        global_policy: &ContextPolicy,
+        initial_context: Vec<Message>,
+        session_cancel: CancellationToken,
+        deps: RuntimeDeps,
+    ) -> Self {
         let permission = Arc::new(Mutex::new(PermissionEngine::new(&config.working_dir)));
         // 轮级令牌是会话令牌的子令牌：destroy 取消 session_cancel 时，
         // 即使关闭竞态里刚好又起了一轮，新 Run 也会立即被同一信号取消。
@@ -315,7 +339,7 @@ impl AgentRuntime {
             .context_policy
             .clone()
             .unwrap_or_else(|| global_policy.clone());
-        let model_context = {
+        let model_window = {
             let registry = deps.models.read().unwrap_or_else(|e| e.into_inner());
             let model = if config.model.is_empty() {
                 registry.default_model()
@@ -324,16 +348,20 @@ impl AgentRuntime {
             };
             registry.context_budget(model)
         };
-        let mut cm = ContextManager::with_max(
-            policy,
-            model_context.unwrap_or(wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS),
-        );
+        let context_budget = {
+            let limits = deps
+                .context_limits
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            effective_context_budget(kind, model_window, &limits)
+        };
+        let mut cm = ContextManager::with_max(policy, context_budget);
         cm.set_messages(initial_context);
         let context_manager = Arc::new(Mutex::new(cm));
         Self {
-            id: "main".to_string(),
-            kind: AgentKind::Main,
-            parent: None,
+            id,
+            kind,
+            parent,
             config,
             permission,
             context_manager,
@@ -361,11 +389,16 @@ impl AgentRuntime {
         session_cancel: CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
-        let mut rt = Self::new(config, global_policy, initial_context, session_cancel, deps);
-        rt.id = id;
-        rt.kind = AgentKind::Sub;
-        rt.parent = Some(parent);
-        rt
+        Self::new_for_kind(
+            AgentKind::Sub,
+            id,
+            Some(parent),
+            config,
+            global_policy,
+            initial_context,
+            session_cancel,
+            deps,
+        )
     }
 
     /// 准备一轮执行所需数据。准备阶段不修改状态、不创建任务；调用方完成
@@ -405,6 +438,7 @@ impl AgentRuntime {
             agent_id,
             rt.deps.models.clone(),
             rt.deps.tools.clone(),
+            rt.deps.context_limits.clone(),
             rt.deps.execution.clone(),
             rt.deps.event_tx.clone(),
             rt.cancel.clone(),

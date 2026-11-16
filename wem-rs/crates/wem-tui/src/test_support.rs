@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use wem_core::agent::hooks::HookEngine;
 use wem_core::agent::provider::ModelRegistry;
-use wem_core::agent::sessions::SessionManager;
+use wem_core::agent::sessions::{SessionManager, SessionManagerConfig};
 use wem_core::agent::tools::AppRegistry;
 use wem_core::repo::init_memory_db;
 use wem_protocol::provider::{ModelInfo, ProviderInfo, WireApi};
@@ -64,12 +64,13 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         .expect("test registry");
     let runtime = Arc::new(SessionManager::with_db(
         db,
-        wem_protocol::context::ContextPolicy::default(),
+        SessionManagerConfig {
+            max_sub_agents: 4,
+            ..Default::default()
+        },
         registry,
         AppRegistry::new(),
         HookEngine::new(vec![]),
-        4,   // max_sub_agents
-        300, // idle_timeout_secs
     ));
     let daemon: Arc<dyn DaemonApi> = Arc::new(MemoryDaemon::new(runtime));
     App::new(

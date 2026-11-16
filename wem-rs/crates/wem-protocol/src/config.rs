@@ -103,7 +103,8 @@ pub struct AgentSettings {
     /// 代理经标准环境变量（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY）自动生效
     #[serde(default)]
     pub fallback_model: Option<String>,
-    /// 会话 token 预算（input+output 累计；超限暂停本轮并提示。缺省 = 不限）
+    /// 单次 Run 的 input+output 累计硬上限；缺省 = 不限。
+    /// 上下文窗口额度由 `context_limits` 单独控制。
     #[serde(default)]
     pub budget_tokens: Option<u64>,
     #[serde(default)]
@@ -122,6 +123,9 @@ pub struct AgentSettings {
     /// 多端点 provider 配置（空 = daemon 启动报错）
     #[serde(default)]
     pub providers: Vec<ProviderInfo>,
+    /// 主/子 Agent 的上下文额度；未设置时跟随模型窗口。
+    #[serde(default)]
+    pub context_limits: crate::context::ContextLimits,
     /// 上下文策略全局默认（AgentConfig.context_policy 可按 agent 覆盖）
     #[serde(default)]
     pub context_policy: crate::context::ContextPolicy,
@@ -170,6 +174,7 @@ impl Default for AgentSettings {
             mcp_servers: Vec::new(),
             hooks: Vec::new(),
             providers: Vec::new(),
+            context_limits: crate::context::ContextLimits::default(),
             context_policy: crate::context::ContextPolicy::default(),
             web_search: None,
         }
@@ -185,4 +190,38 @@ pub const MASKED_KEY_PREFIX: &str = "***";
 /// 是否为打码值（未修改的回传形态）
 pub fn is_masked_key(key: &str) -> bool {
     key.starts_with(MASKED_KEY_PREFIX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn context_limits_are_optional_and_role_specific() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "agent": {
+                    "context_limits": {
+                        "main_max_tokens": 200000,
+                        "sub_agent_max_tokens": 100000
+                    }
+                }
+            }"#,
+        )
+        .expect("parse context limits");
+
+        assert_eq!(config.agent.context_limits.main_max_tokens, Some(200_000));
+        assert_eq!(
+            config.agent.context_limits.sub_agent_max_tokens,
+            Some(100_000)
+        );
+    }
+
+    #[test]
+    fn missing_context_limits_follow_the_model_window() {
+        let config: Config = serde_json::from_str("{}").expect("parse defaults");
+
+        assert_eq!(config.agent.context_limits.main_max_tokens, None);
+        assert_eq!(config.agent.context_limits.sub_agent_max_tokens, None);
+    }
 }

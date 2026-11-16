@@ -12,7 +12,7 @@ use wem_protocol::audio::AudioConfig;
 pub struct AgentDefaults {
     /// 容灾备选模型（主模型重试耗尽后切它重试一次）
     pub fallback_model: Option<String>,
-    /// 会话 token 预算（input+output 累计；超限暂停本轮）
+    /// 单次 Run 的 token 预算（input+output 累计；超限暂停本轮）
     pub budget_tokens: Option<u64>,
 }
 

@@ -61,7 +61,7 @@ pub struct AgentConfig {
     /// 容灾备选模型（主模型重试耗尽后切它重试一次；取消会话级创建设置）
     #[serde(default)]
     pub fallback_model: Option<String>,
-    /// 会话 token 预算（input+output 累计；超限暂停本轮）
+    /// 单次 Run 的 input+output 累计硬上限；上下文窗口额度由全局角色配置控制。
     #[serde(default)]
     #[ts(type = "number | null")]
     pub budget_tokens: Option<u64>,

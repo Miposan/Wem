@@ -22,7 +22,7 @@
 - **3.1 鉴权**：已实施——`/ws` 握手校验 Origin（无 Origin 的本机 Node 客户端放行；带 Origin 的只允许回环 `http(s)`，`file://` / `vscode-webview://` / `null` 拒绝）。Electron 生产 `loadFile` 由主进程只对固定 daemon `/ws` 规范化 Origin，VSCode webview 始终经扩展宿主转发。
 - **3.2 敏感文件**：已实施——名单扩至凭据族（.env*/id_rsa* 前缀、*.pem/*.key/*.p12/*.pfx 后缀、.netrc/.npmrc/.pypirc/.envrc）+ 凭据目录（.ssh/.aws/.gnupg）；danger.rs 新增「读取敏感文件」形态（cat/head/Get-Content 等读命令触及敏感路径 → 询问，带命中/不该命中样例）。
 - **3.3 扩展面**：**部分实施**——命令表下沉 `wem-protocol`；Agent 工具注册表已支持来源与 generation，MCP 按来源装配。Skills、项目级 hooks、自定义命令上收、自定义子 agent 和插件 manifest 仍未实施，作为工具插件化后续批次推进。
-- **3.4 容灾与成本**：已实施——fallback 链（主模型失败切备一次，配置 `[agent].fallback_model`，会话级可覆盖）、会话 token 预算（超限暂停 + 可操作提示，`[agent].budget_tokens`）；代理经标准环境变量（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY）由 reqwest 自动生效，不再加显式配置项。e2e 场景覆盖预算熔断。
+- **3.4 容灾与成本**：已实施——fallback 链（主模型失败切备一次，配置 `[agent].fallback_model`，会话级可覆盖）、单次 Run token 预算（超限暂停 + 可操作提示，`[agent].budget_tokens`）；主/子 Agent 的上下文窗口额度可分别配置。代理经标准环境变量（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY）由 reqwest 自动生效，不再加显式配置项。e2e 场景覆盖预算熔断。
 - **3.5 hook 事件集**：已实施（协议升级 + 最小事件集）——payload 扩全（event/session_id/cwd/tool/tool_input/tool_result）、退出码三级（0/1/2）、stdout JSON 决策（block/ask/additionalContext；approve 记录但忽略——自检只能收紧）、单 hook 10s 超时（kill_on_drop 防孤儿）、**Stop**（连续 3 次拒绝后强制放行防锁死）与 **UserPromptSubmit**（block 拒收 / additionalContext 附加）。PreCompact/SessionStart 等事件随 hook 需求再扩（机制已就位，加枚举值即可）。
 - **3.6 检索**：已实施——`sessions.search` RPC + TUI `/search <词>`（命中消息文本进聊天区；跨会话 FTS 留后续）。
 - **3.7 headless**：已实施——`wem run -p "<prompt>"`（stdout 流式、stderr 会话 id/状态、退出码反映成败；审批自动拒绝并置失败位）+ `wem --version`。

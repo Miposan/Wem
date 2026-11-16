@@ -20,7 +20,7 @@ use wem_protocol::message::Message;
 use wem_protocol::session::{AgentConfig, AgentKind, UserContext};
 
 use super::agent::{AgentRuntime, RuntimeDeps};
-use crate::agent::context::ContextManager;
+use crate::agent::context::{ContextManager, effective_context_budget};
 use crate::agent::permission::PermissionEngine;
 
 /// 子 agent 的持久状态快照（fork 克隆的载荷）
@@ -59,17 +59,38 @@ impl AgentRuntime {
         session_cancel: tokio_util::sync::CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
-        let mut rt = AgentRuntime::new(
+        let policy = cp.policy.clone();
+        let model = if cp.config.model.is_empty() {
+            deps.models
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .default_model()
+                .to_string()
+        } else {
+            cp.config.model.clone()
+        };
+        let model_window = deps
+            .models
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .context_budget(&model);
+        let context_budget = {
+            let limits = deps
+                .context_limits
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            effective_context_budget(AgentKind::Sub, model_window, &limits)
+        };
+        let mut rt = AgentRuntime::new_sub(
+            cp.id,
+            cp.parent.unwrap_or_else(|| "main".to_string()),
             cp.config.clone(),
-            &cp.policy,
+            &policy,
             Vec::new(),
             session_cancel,
             deps,
         );
-        rt.id = cp.id;
-        rt.kind = cp.kind;
-        rt.parent = cp.parent;
-        let mut cm = ContextManager::new(cp.policy);
+        let mut cm = ContextManager::with_max(policy, context_budget);
         cm.set_messages(cp.context);
         cm.set_user_context(cp.user_context);
         rt.context_manager = Arc::new(Mutex::new(cm));

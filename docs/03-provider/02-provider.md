@@ -215,7 +215,7 @@ let (model, provider) = registry.resolve_route("deepseek-v4-flash", &agent_confi
 
 注册时按规范化模型名去重。同一个模型名出现在两个端点会直接返回装配错误，错误信息包含两个端点 id 和模型名。没有一个可路由模型时，`resolve_route` 返回“模型未注册”。
 
-AgentRuntime 在 Turn 开始时调用 `resolve_route`：它把会话模型、温度和 thinking 写入 ProviderConfig 模板，构造本 Turn 的 Provider。它用 `registry.context_budget(model)` 读取模型声明的上下文预算。配置界面通过 `list_models` 展示可选模型；热重载摘要通过 `provider_count` 统计端点数。
+AgentRuntime 在 Turn 开始时调用 `resolve_route`：它把会话模型、温度和 thinking 写入 ProviderConfig 模板，构造本 Turn 的 Provider。它用 `registry.context_budget(model)` 读取模型声明的窗口上限，再按主/子 Agent 的 `context_limits` 收紧。配置界面通过 `list_models` 展示可选模型；热重载摘要通过 `provider_count` 统计端点数。
 
 运行中修改模型或 thinking 时，当前 Turn 的快照不变，下一个 Turn 才使用新的配置。切换备选模型同样由 AgentRuntime 决定。
 

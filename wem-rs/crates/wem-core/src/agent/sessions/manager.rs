@@ -18,6 +18,7 @@ use dashmap::DashMap;
 use tokio::sync::{Mutex, broadcast};
 
 use wem_protocol::config::Config;
+use wem_protocol::context::ContextLimits;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{AgentConfig, SessionSummary, UserContext, main_agent_key};
 
@@ -28,6 +29,37 @@ use super::session_deps::SessionDeps;
 use super::types::{ReloadSummary, ResolvePermissionError, StartChatError, UpdateContextError};
 use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::runtime::{AgentEventStream, AgentRuntime};
+
+/// SessionManager 从全局配置接收的运行参数。
+#[derive(Debug, Clone)]
+pub struct SessionManagerConfig {
+    pub global_policy: wem_protocol::context::ContextPolicy,
+    pub context_limits: ContextLimits,
+    pub max_sub_agents: usize,
+    pub idle_timeout_secs: u64,
+}
+
+impl Default for SessionManagerConfig {
+    fn default() -> Self {
+        Self {
+            global_policy: wem_protocol::context::ContextPolicy::default(),
+            context_limits: ContextLimits::default(),
+            max_sub_agents: 10,
+            idle_timeout_secs: 300,
+        }
+    }
+}
+
+impl From<&wem_protocol::config::AgentSettings> for SessionManagerConfig {
+    fn from(settings: &wem_protocol::config::AgentSettings) -> Self {
+        Self {
+            global_policy: settings.context_policy.clone(),
+            context_limits: settings.context_limits,
+            max_sub_agents: settings.max_sub_agents,
+            idle_timeout_secs: settings.idle_timeout_secs,
+        }
+    }
+}
 
 pub struct SessionManager {
     /// 全部活跃会话（与 SessionControl / watchers 共享句柄）
@@ -97,12 +129,10 @@ impl SessionManager {
     pub fn new() -> Self {
         Self::assemble(
             None,
-            wem_protocol::context::ContextPolicy::default(),
+            SessionManagerConfig::default(),
             crate::agent::provider::ModelRegistry::empty(),
             crate::agent::tools::AppRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
-            10,
-            300,
         )
     }
 
@@ -111,32 +141,20 @@ impl SessionManager {
     /// 是起执行的全局资源，一并归装配源
     pub fn with_db(
         db: crate::repo::Db,
-        global_policy: wem_protocol::context::ContextPolicy,
+        config: SessionManagerConfig,
         registry: crate::agent::provider::ModelRegistry,
         tools: crate::agent::tools::AppRegistry,
         hooks: crate::agent::hooks::HookEngine,
-        max_sub_agents: usize,
-        idle_timeout_secs: u64,
     ) -> Self {
-        Self::assemble(
-            Some(db),
-            global_policy,
-            registry,
-            tools,
-            hooks,
-            max_sub_agents,
-            idle_timeout_secs,
-        )
+        Self::assemble(Some(db), config, registry, tools, hooks)
     }
 
     fn assemble(
         db: Option<crate::repo::Db>,
-        global_policy: wem_protocol::context::ContextPolicy,
+        config: SessionManagerConfig,
         registry: crate::agent::provider::ModelRegistry,
         tools: crate::agent::tools::AppRegistry,
         hooks: crate::agent::hooks::HookEngine,
-        max_sub_agents: usize,
-        idle_timeout_secs: u64,
     ) -> Self {
         let catalog = SessionCatalog::new();
         // 会话域的 agent 工具在装配期注册：构造时捕获控制回调，
@@ -151,9 +169,10 @@ impl SessionManager {
             tools: Arc::new(tools),
             hooks: Arc::new(std::sync::RwLock::new(hooks)),
             stats: Arc::new(crate::agent::stats::AgentStats::new()),
-            global_policy,
-            max_sub_agents: Arc::new(std::sync::RwLock::new(max_sub_agents)),
-            idle_timeout_secs: Arc::new(std::sync::RwLock::new(idle_timeout_secs)),
+            global_policy: config.global_policy,
+            context_limits: Arc::new(std::sync::RwLock::new(config.context_limits)),
+            max_sub_agents: Arc::new(std::sync::RwLock::new(config.max_sub_agents)),
+            idle_timeout_secs: Arc::new(std::sync::RwLock::new(config.idle_timeout_secs)),
         };
         Self {
             catalog,
@@ -642,6 +661,11 @@ impl SessionManager {
             .idle_timeout_secs
             .write()
             .unwrap_or_else(|e| e.into_inner()) = cfg.agent.idle_timeout_secs;
+        *self
+            .deps
+            .context_limits
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = cfg.agent.context_limits;
         Ok(summary)
     }
 
@@ -1360,12 +1384,10 @@ mod tests {
     async fn agent_snapshot_recovers_history_and_terminal_fact() {
         let mgr = SessionManager::with_db(
             crate::repo::init_memory_db(),
-            wem_protocol::context::ContextPolicy::default(),
+            SessionManagerConfig::default(),
             crate::agent::provider::ModelRegistry::empty(),
             crate::agent::tools::AppRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
-            10,
-            300,
         );
         let id = mgr
             .create_session(AgentConfig::default())
@@ -1416,12 +1438,10 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mgr = SessionManager::with_db(
             crate::repo::init_memory_db(),
-            wem_protocol::context::ContextPolicy::default(),
+            SessionManagerConfig::default(),
             crate::agent::provider::ModelRegistry::empty(),
             crate::agent::tools::AppRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
-            10,
-            300,
         );
         let id = mgr
             .create_session(AgentConfig::default())
@@ -1503,12 +1523,10 @@ mod tests {
     async fn unload_then_load_restores_persisted_session() {
         let mgr = SessionManager::with_db(
             crate::repo::init_memory_db(),
-            wem_protocol::context::ContextPolicy::default(),
+            SessionManagerConfig::default(),
             crate::agent::provider::ModelRegistry::empty(),
             crate::agent::tools::AppRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
-            10,
-            300,
         );
         let id = mgr
             .create_session(AgentConfig::default())
@@ -1524,12 +1542,10 @@ mod tests {
         let db = crate::repo::init_memory_db();
         let mgr = SessionManager::with_db(
             db.clone(),
-            wem_protocol::context::ContextPolicy::default(),
+            SessionManagerConfig::default(),
             crate::agent::provider::ModelRegistry::empty(),
             crate::agent::tools::AppRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
-            10,
-            300,
         );
         let id = mgr
             .create_session(AgentConfig::default())

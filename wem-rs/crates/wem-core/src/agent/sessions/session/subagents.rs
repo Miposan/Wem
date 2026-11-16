@@ -46,7 +46,7 @@ impl Session {
         let agent_id = format!("sub-{}", uuid::Uuid::new_v4().simple());
         // 名字：规范化后必须在本会话内唯一（寻址按名字唯一匹配的前提）
         let name = normalize_agent_name(name.as_deref());
-        if self.execution.tasks.name_taken(&name) {
+        if self.sub_agent_name_taken(&name).await {
             return Err(format!(
                 "名字「{name}」已被本会话另一个子 agent 占用，换一个"
             ));
