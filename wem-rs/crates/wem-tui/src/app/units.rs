@@ -258,7 +258,6 @@ impl UnitsState {
         }
     }
 
-
     /// 任务输出内容版本（缓存键；渲染层读它）
     pub fn task_version(&self) -> u64 {
         self.task_version

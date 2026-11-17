@@ -661,7 +661,10 @@ mod tests {
         assert_eq!(tool_summary("shell_exec", "hello"), "hello");
         // 命令输出取尾部非空行：结论（test result / error）在最后
         assert_eq!(
-            tool_summary("shell_exec", "running 328 tests\n...\n\ntest result: ok. 328 passed\n"),
+            tool_summary(
+                "shell_exec",
+                "running 328 tests\n...\n\ntest result: ok. 328 passed\n"
+            ),
             "test result: ok. 328 passed"
         );
     }

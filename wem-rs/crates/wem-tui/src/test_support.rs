@@ -16,8 +16,8 @@ use wem_core::repo::init_memory_db;
 use wem_protocol::event::{QuestionOption, UserQuestion};
 use wem_protocol::provider::{ModelInfo, ProviderInfo, WireApi};
 
-use crate::app::agent_comm::PendingQuestionCtx;
 use crate::app::App;
+use crate::app::agent_comm::PendingQuestionCtx;
 use crate::daemon_api::DaemonApi;
 use crate::memory_daemon::MemoryDaemon;
 

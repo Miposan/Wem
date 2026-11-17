@@ -45,9 +45,20 @@ impl AgentLoop {
 
         // Phase 1: 权限检查 + 输入校验（串行，按模型给出的顺序——判定顺序测试的依据）
         enum Scheduled<'a> {
-            // Auto(tc, args, concurrency_safe)：可执行，cs 决定并入并发批还是串行
-            Auto(&'a PendingToolCall, serde_json::Value, bool),
-            Ask(&'a PendingToolCall, serde_json::Value, Decision),
+            // Auto(tc, args, concurrency_safe, repair)：可执行，cs 决定并入并发
+            // 批还是串行；repair = 参数被自动纠正的说明（None = 原样合法）
+            Auto(
+                &'a PendingToolCall,
+                serde_json::Value,
+                bool,
+                Option<&'static str>,
+            ),
+            Ask(
+                &'a PendingToolCall,
+                serde_json::Value,
+                Decision,
+                Option<&'static str>,
+            ),
             Denied(&'a PendingToolCall),
             Blocked(&'a PendingToolCall),
             Invalid(&'a PendingToolCall, String), // args 解析 / 校验失败，错误回灌模型
@@ -57,20 +68,27 @@ impl AgentLoop {
         {
             let mut gate = self.permission.lock().await;
             for tc in tool_calls {
-                // args 解析：失败直接回灌错误（修早期 unwrap_or(Null) 静默吞）。
-                // 半截 JSON 常见于输出被 token 上限截断——执行结果不可预期，
-                // 判错（Fault）回传让模型重发；此判定只此一处，上游不再预过滤
-                let args_val: serde_json::Value = match serde_json::from_str(&tc.args_json) {
-                    Ok(v) => v,
-                    Err(e) => {
+                // args 解析：先鲁棒修复（双编码 / 尾巴脏 / 空参），能救就救；
+                // 救不回来 = 半截 JSON（输出被 token 上限截断），执行结果不可
+                // 预期，判错（Fault）回传让模型重发。此判定只此一处，上游
+                // 不再预过滤；修复过的调用执行完附正确用法提示（见 usage_hint）
+                let (args_val, repair) = match crate::agent::tools::args::parse(&tc.args_json) {
+                    Ok(parsed) => (parsed.value, parsed.repair),
+                    Err(error) => {
                         let _ = self.event_tx.send(AgentEvent::ToolCallBegin {
                             id: tc.id.clone(),
                             name: tc.name.clone(),
                             args: serde_json::Value::Null,
                         });
+                        let usage = tool_set
+                            .get(&tc.name)
+                            .map(|entry| crate::agent::tools::args::usage_hint(entry.tool()))
+                            .unwrap_or_default();
                         scheduled.push(Scheduled::Invalid(
                             tc,
-                            format!("参数无效（疑似输出被截断）：{e}。请重新发起该调用"),
+                            format!(
+                                "参数无效（疑似输出被截断）：{error}。请重新发起该调用\n{usage}"
+                            ),
                         ));
                         continue;
                     }
@@ -87,9 +105,16 @@ impl AgentLoop {
                     continue;
                 };
 
-                // validate_input（独立阶段，权限之前；失败回灌模型）
+                // validate_input（独立阶段，权限之前；失败回灌模型 + 用法提示——
+                // 校验失败最常见的根因就是参数形状不对）
                 if let Err(msg) = entry.tool().validate_input(&args_val) {
-                    scheduled.push(Scheduled::Invalid(tc, msg));
+                    scheduled.push(Scheduled::Invalid(
+                        tc,
+                        format!(
+                            "{msg}\n{}",
+                            crate::agent::tools::args::usage_hint(entry.tool())
+                        ),
+                    ));
                     continue;
                 }
                 // 能力面提取：路径（FsTool）+ 命令/自检（ShellTool）
@@ -118,10 +143,12 @@ impl AgentLoop {
                 match decision {
                     Decision::Allow { .. } => {
                         let cs = entry.tool().is_concurrency_safe(&args_val);
-                        scheduled.push(Scheduled::Auto(tc, args_val, cs));
+                        scheduled.push(Scheduled::Auto(tc, args_val, cs, repair));
                     }
                     Decision::Deny { .. } => scheduled.push(Scheduled::Denied(tc)),
-                    Decision::Ask { .. } => scheduled.push(Scheduled::Ask(tc, args_val, decision)),
+                    Decision::Ask { .. } => {
+                        scheduled.push(Scheduled::Ask(tc, args_val, decision, repair))
+                    }
                 }
             }
         }
@@ -131,10 +158,15 @@ impl AgentLoop {
         // Phase 2a: Auto 工具按 is_concurrency_safe 分批
         //   连续 concurrency_safe 的并入并发批（buffer_unordered 限并发），
         //   否则各自串行（写类不并行，避免竞争）
-        let auto: Vec<(&PendingToolCall, &serde_json::Value, bool)> = scheduled
+        let auto: Vec<(
+            &PendingToolCall,
+            &serde_json::Value,
+            bool,
+            Option<&'static str>,
+        )> = scheduled
             .iter()
             .filter_map(|s| match s {
-                Scheduled::Auto(tc, args, cs) => Some((*tc, args, *cs)),
+                Scheduled::Auto(tc, args, cs, repair) => Some((*tc, args, *cs, *repair)),
                 _ => None,
             })
             .collect();
@@ -153,11 +185,12 @@ impl AgentLoop {
                 // 唯一的可中断出口。buffer_unordered 保持既有并发上限
                 let futs: Vec<_> = auto[i..j]
                     .iter()
-                    .map(|(tc, args, _)| {
+                    .map(|(tc, args, _, repair)| {
                         self.execute_single_tool(
                             tc.id.clone(),
                             tc.name.clone(),
                             (*args).clone(),
+                            *repair,
                             working_dir,
                             session_id,
                             tool_set,
@@ -190,12 +223,13 @@ impl AgentLoop {
                 if self.cancel.is_cancelled() {
                     break;
                 }
-                let (tc, args, _) = auto[i];
+                let (tc, args, _, repair) = auto[i];
                 let r = self
                     .execute_single_tool(
                         tc.id.clone(),
                         tc.name.clone(),
                         (*args).clone(),
+                        repair,
                         working_dir,
                         session_id,
                         tool_set,
@@ -257,11 +291,12 @@ impl AgentLoop {
             if self.cancel.is_cancelled() {
                 break;
             }
-            if let Scheduled::Ask(tc, args_val, decision) = s {
+            if let Scheduled::Ask(tc, args_val, decision, repair) = s {
                 let result = self
                     .handle_ask_permission(
                         tc,
                         args_val,
+                        *repair,
                         working_dir,
                         session_id,
                         tool_set,
@@ -297,19 +332,29 @@ impl AgentLoop {
     }
 
     /// 执行单个工具调用（壳：计时 + 收口日志；本体在 _inner）
+    #[allow(clippy::too_many_arguments)]
     async fn execute_single_tool(
         &self,
         id: String,
         name: String,
         args: serde_json::Value,
+        repair: Option<&'static str>,
         working_dir: &std::path::Path,
         session_id: &str,
         tool_set: &AgentToolSet,
     ) -> ToolCallOutcome {
         let started = std::time::Instant::now();
-        let outcome = self
+        let mut outcome = self
             .execute_single_tool_inner(id, name.clone(), args, working_dir, session_id, tool_set)
             .await;
+        // 参数被自动纠正、调用照常执行成功：结果尾部附正确用法，模型下一轮
+        // 自己改对，而不是每轮都靠修复层兜底
+        if let (Some(repair), Some(entry)) = (repair, tool_set.get(&name)) {
+            outcome.result.content.push_str(&format!(
+                "\n\n[hint] 参数被自动纠正（{repair}），本次调用已按纠正后的参数执行。{}",
+                crate::agent::tools::args::usage_hint(entry.tool())
+            ));
+        }
         // 每次工具调用一条结构化记录（可观测 3.9）：名称/耗时/成败/字节数
         tracing::info!(
             tool = %name,
@@ -495,12 +540,13 @@ impl AgentLoop {
         result
     }
 
-
     /// 处理 Ask 权限的工具调用（审批 UI 等待 → 落规则 → 执行）。
+    #[allow(clippy::too_many_arguments)]
     async fn handle_ask_permission(
         &self,
         tc: &PendingToolCall,
         args_val: &serde_json::Value,
+        repair: Option<&'static str>,
         working_dir: &std::path::Path,
         session_id: &str,
         tool_set: &AgentToolSet,
@@ -605,6 +651,13 @@ impl AgentLoop {
                 result,
             )
             .await;
+        // 与 Auto 路径同一纪律：参数被纠正过就附正确用法
+        if let (Some(repair), Some(entry)) = (repair, entry) {
+            result.content.push_str(&format!(
+                "\n\n[hint] 参数被自动纠正（{repair}），本次调用已按纠正后的参数执行。{}",
+                crate::agent::tools::args::usage_hint(entry.tool())
+            ));
+        }
         let summary = match &entry {
             Some(e) => e.tool().summary(args_val, &result),
             None => plain_summary(&result),

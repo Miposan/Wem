@@ -17,6 +17,8 @@ use wem_protocol::message::ContentBlock;
 const DEFAULT_MAX_LINES: usize = 2000;
 /// 单行显示上限（超长行截断——压缩产物一行几 MB）
 const MAX_LINE_CHARS: usize = 2000;
+/// 单次调用最多读几个文件：多文件一次取省掉每轮一次完整请求；再多是手滑
+const MAX_FILES_PER_READ: usize = 10;
 
 /// 相对路径解析到 working_dir，绝对路径原样返回
 pub fn resolve_path(path: &str, working_dir: &Path) -> PathBuf {
@@ -39,6 +41,12 @@ pub struct FileRead;
 
 #[derive(Deserialize, JsonSchema)]
 struct FileReadArgs {
+    /// Files to read (1..=10). Several files = one call, not several calls
+    files: Vec<FileReadEntry>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct FileReadEntry {
     /// File path (absolute or relative to working dir)
     path: String,
     /// Start line (1-based, default 1)
@@ -64,6 +72,8 @@ impl Tool for FileRead {
         "Read file content from disk, returned with line numbers.\n\
          **When to use**: Inspect file content before editing, or answer questions about files.\n\
          **Tips**:\n\
+         - `files` is an array (1..=10 entries): read several files in ONE call, not one call \
+         per file. Each entry: `path` plus optional `offset` / `limit`.\n\
          - Paths are relative to the working dir, or absolute.\n\
          - Use `offset` and `limit` to read specific line ranges for large files.\n\
          - Output format: `<line_no>\\t<content>` (1-based). Reference line numbers when using apply_patch.\n\
@@ -74,14 +84,33 @@ impl Tool for FileRead {
     }
 
     fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String {
-        let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("?");
+        let files: Vec<&str> = args
+            .get("files")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|entry| entry.get("path").and_then(|v| v.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let head = files.first().copied().unwrap_or("?");
         if result.is_error() {
-            return format!("读取 {path} 失败");
+            return match files.len() {
+                0 | 1 => format!("读取 {head} 失败"),
+                n => format!("读取 {n} 个文件失败"),
+            };
         }
+        let lines = result.content.lines().count();
         if result.images.is_empty() {
-            format!("读取 {}（{} 行）", path, result.content.lines().count())
+            match files.len() {
+                0 | 1 => format!("读取 {head}（{lines} 行）"),
+                n => format!("读取 {head} 等 {n} 个文件（{lines} 行）"),
+            }
         } else {
-            format!("读取图片 {path}")
+            match files.len() {
+                0 | 1 => format!("读取图片 {head}"),
+                n => format!("读取 {n} 个文件（含图片）"),
+            }
         }
     }
 
@@ -99,80 +128,151 @@ impl Tool for FileRead {
             Ok(a) => a,
             Err(e) => return ToolResult::error(format!("Invalid args: {}", e)),
         };
-        let path = resolve_path(&args.path, &ctx.env.working_dir);
-        // 图片文件走多模态通道：不读文本（会 invalid utf-8 报错），返回摘要 + 图片块，
-        // 多模态模型直接看图、纯文本模型至少拿到文件信息
-        if ContentBlock::image_media_type(&path.to_string_lossy()).is_some() {
-            return read_image(ctx, &path).await;
+        if args.files.is_empty() {
+            return ToolResult::error("Invalid args: files is empty (give 1..=10 entries)");
         }
-        let content = match tokio::fs::read_to_string(&path).await {
-            Ok(c) => c,
-            Err(e) => {
-                return ToolResult::soft_error(format!("Failed to read {}: {}", path.display(), e));
-            }
-        };
-        let lines: Vec<&str> = content.lines().collect();
-        let total = lines.len();
-        let start = args.offset.unwrap_or(1).saturating_sub(1); // 1-based → 0-based
-        // 缺省分页上限：不显式传 limit 时最多读 DEFAULT_MAX_LINES 行——
-        // 大文件默认全读会把上下文一次烧光（模型被迫重读时又有续读提示）
-        let end = args
-            .limit
-            .map(|l| (start + l).min(total))
-            .unwrap_or_else(|| (start + DEFAULT_MAX_LINES).min(total));
-        if start >= total {
-            return ToolResult::ok(format!("(empty range: file has {total} lines)"));
-        }
-        // 行号格式：4 位右对齐 + tab + 内容（真实行号，从 start+1 起）；
-        // 超长单行截断（压缩产物一行几 MB）
-        let mut out = String::new();
-        for (i, line) in lines[start..end].iter().enumerate() {
-            let shown: std::borrow::Cow<'_, str> = if line.chars().count() > MAX_LINE_CHARS {
-                let cut = line
-                    .char_indices()
-                    .nth(MAX_LINE_CHARS)
-                    .map(|(idx, _)| idx)
-                    .unwrap_or(line.len());
-                format!(
-                    "{}... [line truncated at {MAX_LINE_CHARS} chars]",
-                    &line[..cut]
-                )
-                .into()
-            } else {
-                (*line).into()
-            };
-            out.push_str(&format!("{:>4}\t{}\n", start + i + 1, shown));
-        }
-        // 没读到头写明续读方式（模型不必凭猜补读）
-        if end < total {
-            out.push_str(&format!(
-                "(showing lines {}-{} of {}; use offset={} to continue)\n",
-                start + 1,
-                end,
-                total,
-                end + 1
+        if args.files.len() > MAX_FILES_PER_READ {
+            return ToolResult::error(format!(
+                "Too many files in one call ({}), max {MAX_FILES_PER_READ}",
+                args.files.len()
             ));
         }
-        // 记录 mtime + 内容指纹，供 apply_patch 做修改检测（指纹用读到的
-        // 真实内容算，不是格式化后的行号视图——续读页也算「读过此文件」，
-        // 后续校验比对的是整份文件）
-        if let Ok(meta) = tokio::fs::metadata(&path).await {
-            ctx.resources.file_tracker.touch(
-                &ctx.ident.agent_id,
-                &path,
-                &ctx.env.working_dir,
-                meta.len(),
-                super::file_tracker::content_hash(content.as_bytes()),
-            );
+        let batch = args.files.len() > 1;
+
+        let mut out = String::new();
+        let mut images: Vec<String> = Vec::new();
+        let mut failures = 0usize;
+        for entry in &args.files {
+            let path = resolve_path(&entry.path, &ctx.env.working_dir);
+            // 多文件时每段打头写路径：否则读回几段正文分不清谁是谁
+            if batch {
+                out.push_str(&format!("=== {} ===\n", entry.path));
+            }
+            match read_one(ctx, &path, entry.offset, entry.limit).await {
+                Ok(mut section) => {
+                    out.push_str(&section.text);
+                    images.append(&mut section.images);
+                }
+                Err(message) => {
+                    // 逐文件失败不拖垮整批：其余文件照常读（与 apply_patch 同一纪律）
+                    failures += 1;
+                    out.push_str(&message);
+                    out.push('\n');
+                }
+            }
         }
-        ToolResult::ok(out)
+        if failures == args.files.len() {
+            return ToolResult::soft_error(out.trim_end().to_string());
+        }
+        if images.is_empty() {
+            ToolResult::ok(out)
+        } else {
+            ToolResult::ok_with_images(out, images)
+        }
     }
+}
+
+/// 单个文件的读取产出（多文件批量时逐段拼接）
+struct FileSection {
+    text: String,
+    images: Vec<String>,
+}
+
+/// 读一个文件：文本按行号视图分页，图片走多模态通道
+async fn read_one(
+    ctx: &ToolContext,
+    path: &Path,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<FileSection, String> {
+    // 图片文件走多模态通道：不读文本（会 invalid utf-8 报错），返回摘要 + 图片块，
+    // 多模态模型直接看图、纯文本模型至少拿到文件信息
+    if ContentBlock::image_media_type(&path.to_string_lossy()).is_some() {
+        let result = read_image(ctx, path).await;
+        if result.is_error() {
+            return Err(result.content);
+        }
+        return Ok(FileSection {
+            text: result.content,
+            images: result.images,
+        });
+    }
+    let content = tokio::fs::read_to_string(path)
+        .await
+        .map_err(|e| format!("Failed to read {}: {}", path.display(), e))?;
+    let lines: Vec<&str> = content.lines().collect();
+    let total = lines.len();
+    let start = offset.unwrap_or(1).saturating_sub(1); // 1-based → 0-based
+    // 缺省分页上限：不显式传 limit 时最多读 DEFAULT_MAX_LINES 行——
+    // 大文件默认全读会把上下文一次烧光（模型被迫重读时又有续读提示）
+    let end = limit
+        .map(|l| (start + l).min(total))
+        .unwrap_or_else(|| (start + DEFAULT_MAX_LINES).min(total));
+    if start >= total {
+        return Ok(FileSection {
+            text: format!("(empty range: file has {total} lines)\n"),
+            images: Vec::new(),
+        });
+    }
+    // 行号格式：4 位右对齐 + tab + 内容（真实行号，从 start+1 起）；
+    // 超长单行截断（压缩产物一行几 MB）
+    let mut out = String::new();
+    for (i, line) in lines[start..end].iter().enumerate() {
+        let shown: std::borrow::Cow<'_, str> = if line.chars().count() > MAX_LINE_CHARS {
+            let cut = line
+                .char_indices()
+                .nth(MAX_LINE_CHARS)
+                .map(|(idx, _)| idx)
+                .unwrap_or(line.len());
+            format!(
+                "{}... [line truncated at {MAX_LINE_CHARS} chars]",
+                &line[..cut]
+            )
+            .into()
+        } else {
+            (*line).into()
+        };
+        out.push_str(&format!("{:>4}\t{}\n", start + i + 1, shown));
+    }
+    // 没读到头写明续读方式（模型不必凭猜补读）
+    if end < total {
+        out.push_str(&format!(
+            "(showing lines {}-{} of {}; use offset={} to continue)\n",
+            start + 1,
+            end,
+            total,
+            end + 1
+        ));
+    }
+    // 记录 mtime + 内容指纹，供 apply_patch 做修改检测（指纹用读到的
+    // 真实内容算，不是格式化后的行号视图——续读页也算「读过此文件」，
+    // 后续校验比对的是整份文件）
+    if let Ok(meta) = tokio::fs::metadata(path).await {
+        ctx.resources.file_tracker.touch(
+            &ctx.ident.agent_id,
+            path,
+            &ctx.env.working_dir,
+            meta.len(),
+            super::file_tracker::content_hash(content.as_bytes()),
+        );
+    }
+    Ok(FileSection {
+        text: out,
+        images: Vec::new(),
+    })
 }
 
 impl FsTool for FileRead {
     fn path_targets(&self, args: &serde_json::Value, working_dir: &Path) -> Vec<PathBuf> {
-        extract_path(args)
-            .map(|p| vec![resolve_path(&p, working_dir)])
+        // 权限引擎要对整批路径做危险路径检查 + 规则匹配（一个都不能漏）
+        args.get("files")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|entry| entry.get("path").and_then(|v| v.as_str()))
+                    .map(|p| resolve_path(p, working_dir))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
@@ -392,7 +492,8 @@ mod tests {
         // 读图片同样记指纹：守卫的「先读后写」对图片文件也成立
         let bytes = std::fs::read(&path).unwrap();
         assert!(
-            ctx.resources.file_tracker
+            ctx.resources
+                .file_tracker
                 .verify(
                     "main",
                     &path,

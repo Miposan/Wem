@@ -548,7 +548,12 @@ impl Session {
             let hibernated = self
                 .sub_agents
                 .iter()
-                .filter(|e| e.value().try_lock().map(|entry| entry.runtime.is_none()).unwrap_or(false))
+                .filter(|e| {
+                    e.value()
+                        .try_lock()
+                        .map(|entry| entry.runtime.is_none())
+                        .unwrap_or(false)
+                })
                 .count();
             let mut text = format!("{used}/{max}");
             if hibernated > 0 {

@@ -42,7 +42,6 @@ impl Session {
         };
         let normalized_request_id = normalize_request_id(request_id);
 
-
         // 唯一入口：忙闲与幂等都由执行体判定——忙则入队（这里只补一条排队
         // 提示），空闲则起一轮（run 结束即回 Idle，无完成回调）。幂等必须在
         // 入队的那把锁里判，所以不在外面先查一遍
@@ -146,7 +145,9 @@ impl Session {
     /// 长期可引用）。仅接受图片扩展名；失败的跳过
     async fn materialize_uploads(&self, attachments: &[String]) -> Vec<String> {
         let dir = wem_protocol::paths::session_dir(&self.id).join("uploads");
-        if tokio::fs::create_dir_all(&dir).await.is_err() {
+        if let Err(error) = tokio::fs::create_dir_all(&dir).await {
+            // 静默返回空列表会让模型只看到文字、用户以为图已发出——留痕
+            tracing::warn!(session = %self.id, %error, path = %dir.display(), "附件目录创建失败，图片附件被丢弃");
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -173,7 +174,12 @@ impl Session {
     }
 
     /// 中止当前正在进行的轮次：取消的是 runtime 里「这一轮」的令牌，不是
-    /// 会话本身——下一轮 start 会换新令牌，会话可继续用
+    /// 会话本身——下一轮 start 会换新令牌，会话可继续用。
+    ///
+    /// 队列两档的合同不同，这里只作废一档：「并入本轮」是对**这一轮**的
+    /// 即时纠正，本轮回滚后它失去对象；「等本轮结束」是「我说完这句就走」，
+    /// 中断只是让本轮提前结束——该档由 runtime 的异常出口继续兑现投递
+    ///（见 AgentLoop::finish_abnormal_exit），不在这里丢
     pub async fn abort(&self) -> Result<(), String> {
         let _lease = self
             .work_lease()
@@ -186,8 +192,7 @@ impl Session {
         let cleared = {
             let mut rt = runtime.lock().await;
             rt.cancel.cancel();
-            // abort 语义：清「并入当前轮」的（过时的即时纠正没有意义），
-            // 留「等本轮结束」的（下次显式 send 时按序消费，不自动续跑）
+            // 只作废「并入本轮」一档（理由见方法注释）
             // 状态归位交给 run 自己退出时完成（spawn 任务的 generation 守卫
             // 挡住迟到写）；在这里提前置 Idle 会让新 run 与未退出的旧 run
             // 并发跑同一个 runtime
@@ -223,8 +228,7 @@ impl Session {
     /// 统一入口（通知监听 / 子 agent 落定汇报）。
     /// 忙（Running/WaitingForUser）：通知入队（上下文尾部可能有未闭合的
     /// tool_use，直接 append 会破坏配对相邻性），下一个 step 边界排干。
-    /// 空闲：注入 + 起新执行。scheduled = 约定型触发（定时器），不受
-    /// 连续唤醒预算管；自发型（任务完成）预算只数它。
+    /// 空闲：注入 + 起新执行。唤醒与否只看来源——进度报告只入队不唤醒。
     ///
     /// 投递档位用「并入当前轮」（NextStep）而不是「等本轮结束」：后台任务
     /// 完成、子 agent 交回都是**模型正在等的答案**——等整轮结束意味着本轮内

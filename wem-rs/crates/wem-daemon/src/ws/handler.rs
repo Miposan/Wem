@@ -680,21 +680,21 @@ pub(crate) async fn notify<T: serde::Serialize>(
     // 一次序列化：参数直接内联进通知（此前先 to_value 建 Value 树、再
     // to_string 遍历它——每条通知每连接两遍分配）
     let text = serde_json::to_string(&NotificationRef::new(method, params)).unwrap_or_default();
-    match sink.try_send(Message::Text(text.into())) {
+    // 队列满时等待而不是丢帧：AGENT_EVENT 是增量流，丢一条 = 客户端状态
+    // 永久残缺（流式文本截断、工具卡停在半截），而客户端无从察觉。等待把
+    // 压力留给本连接自己的转发任务，广播随即落到 RecvError::Lagged——那条
+    // 路径已带显式的「重取状态」通知，这是唯一允许的丢数据点。全状态类
+    // 通知（metadata）同样安全：它幂等，慢客户端只是晚一点看到
+    match sink.send(Message::Text(text.into())).await {
         Ok(()) => SendOutcome::Sent,
-        // 队列满 = 客户端读得慢：丢这一条，连接照常（通知本就是尽力而为）
-        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => SendOutcome::Dropped,
         // 写端关闭 = 连接没了：转发任务可以退出
-        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => SendOutcome::Closed,
+        Err(_) => SendOutcome::Closed,
     }
 }
 
-/// 一次推送的结果。「慢客户端丢帧」与「连接已断」必须分开：
-/// 前者丢一条继续跑，后者才终止转发任务——try_send 两者都报 Err，
-/// 过去一律 break 会让慢客户端静默失去整条事件流
+/// 一次推送的结果：送达 / 连接已断（终止转发任务）
 pub(crate) enum SendOutcome {
     Sent,
-    Dropped,
     Closed,
 }
 
@@ -741,7 +741,9 @@ pub(crate) async fn push_chat(
 
 #[cfg(test)]
 mod tests {
-    use super::{SnapshotWatermark, forward_agent_events, namespace_of, origin_allowed, push_metadata};
+    use super::{
+        SnapshotWatermark, forward_agent_events, namespace_of, origin_allowed, push_metadata,
+    };
     use tokio::sync::{broadcast, mpsc};
     use tokio_util::sync::CancellationToken;
     use wem_core::agent::SessionManager;
@@ -796,8 +798,14 @@ mod tests {
         let watermark = SnapshotWatermark::new("e1".into(), 2);
         assert!(watermark.covers(&stream_event("e1", 1)), "快照已包含");
         assert!(watermark.covers(&stream_event("e1", 2)), "边界含等号");
-        assert!(!watermark.covers(&stream_event("e1", 3)), "快照之后的新事件");
-        assert!(!watermark.covers(&stream_event("e2", 1)), "新 epoch 从 1 重来");
+        assert!(
+            !watermark.covers(&stream_event("e1", 3)),
+            "快照之后的新事件"
+        );
+        assert!(
+            !watermark.covers(&stream_event("e2", 1)),
+            "新 epoch 从 1 重来"
+        );
     }
 
     /// 订阅先于快照建立，所以「快照已包含」的事件会先堆在接收端里：
@@ -848,7 +856,10 @@ mod tests {
             .create_session(wem_protocol::session::AgentConfig::default())
             .expect("建会话");
         let (sink, mut outbox) = mpsc::channel(4);
-        assert!(push_metadata(&sessions, &session_id, &sink).await, "推送应成功");
+        assert!(
+            push_metadata(&sessions, &session_id, &sink).await,
+            "推送应成功"
+        );
 
         let frame = outbox.recv().await.expect("应有一帧");
         let text = match frame {
@@ -863,6 +874,9 @@ mod tests {
         let notification: wem_protocol::session::SessionMetadataNotification =
             serde_json::from_value(value["params"].clone()).expect("元数据可解码");
         assert_eq!(notification.session_id, session_id);
-        assert!(!notification.roster.main_agent.id.is_empty(), "全量含主 agent 行");
+        assert!(
+            !notification.roster.main_agent.id.is_empty(),
+            "全量含主 agent 行"
+        );
     }
 }

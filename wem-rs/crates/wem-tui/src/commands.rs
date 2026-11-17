@@ -170,9 +170,7 @@ impl App {
                         }
                         _ => "主 agent".to_string(),
                     };
-                    let current = self
-                        .viewpoint_model()
-                        .unwrap_or_else(|| "…".to_string());
+                    let current = self.viewpoint_model().unwrap_or_else(|| "…".to_string());
                     self.main.chat.push_entry(ChatEntry::SystemInfo {
                         text: format!(
                             "{target} 的模型: {current}\n可用: {}\n设为全局默认（新会话生效）：/model default",

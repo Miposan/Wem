@@ -185,10 +185,7 @@ impl Session {
         }
         for runtime in runtimes {
             let rt = runtime.lock().await;
-            if rt.is_busy()
-                || !rt.pending.is_empty()
-                || rt.pending_interaction.is_some()
-            {
+            if rt.is_busy() || !rt.pending.is_empty() || rt.pending_interaction.is_some() {
                 return false;
             }
         }

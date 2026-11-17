@@ -249,22 +249,23 @@ pub(super) async fn handle(
                 agent: Value,
             }
             let p: WriteParams = decode(params)?;
-            let (_, summary) = crate::config_file::edit_section(&state.daemon, "agent", |old, new| {
-                if let Some(providers) = p.agent.get("providers").cloned() {
-                    let mut providers = providers;
-                    if let Some(arr) = providers.as_array_mut() {
-                        restore_api_keys(arr, old);
+            let (_, summary) =
+                crate::config_file::edit_section(&state.daemon, "agent", |old, new| {
+                    if let Some(providers) = p.agent.get("providers").cloned() {
+                        let mut providers = providers;
+                        if let Some(arr) = providers.as_array_mut() {
+                            restore_api_keys(arr, old);
+                        }
+                        new["providers"] = providers;
                     }
-                    new["providers"] = providers;
-                }
-                if let Some(m) = p.agent.get("default_model") {
-                    new["default_model"] = m.clone();
-                }
-                if let Some(t) = p.agent.get("max_tokens") {
-                    new["max_tokens"] = t.clone();
-                }
-            })
-            .map_err(AppError::BadRequest)?;
+                    if let Some(m) = p.agent.get("default_model") {
+                        new["default_model"] = m.clone();
+                    }
+                    if let Some(t) = p.agent.get("max_tokens") {
+                        new["max_tokens"] = t.clone();
+                    }
+                })
+                .map_err(AppError::BadRequest)?;
             to_value(json!({
                 "ok": true,
                 "default_model": summary.default_model,

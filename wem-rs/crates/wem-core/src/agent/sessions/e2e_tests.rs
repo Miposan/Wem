@@ -10,13 +10,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::stream;
+use futures::{StreamExt, stream};
 
 use crate::agent::provider::{
     GenerationEvent, GenerationEventStream, Provider, ProviderError, TokenUsage,
 };
 use crate::agent::sessions::{SessionManager, SessionManagerConfig};
-
 
 // ─── Mock provider（按脚本吐事件）─────────────────────────────
 
@@ -28,10 +27,14 @@ enum Step {
         name: String,
         args: serde_json::Value,
     },
+    /// 一次工具调用，参数给原始串（模拟模型吐出的非法 JSON：尾巴脏 / 双编码）
+    ToolCallRaw { name: String, args_json: String },
     /// 建立阶段失败
     Fail(ProviderError),
     /// 流中途断（吐了一段文本后 Err）
     BrokenStream(String),
+    /// 先等待再吐文本：给测试留出「轮次仍在跑」的窗口（排队 / 中断场景）
+    Sleep(Duration, String),
 }
 
 struct MockProvider {
@@ -89,10 +92,31 @@ impl Provider for MockProvider {
                 Ok(GenerationEvent::ToolCallEnd { id: String::new() }),
                 done(),
             ]))),
+            Some(Step::ToolCallRaw { name, args_json }) => Ok(Box::pin(stream::iter(vec![
+                Ok(GenerationEvent::ToolCallBegin {
+                    id: "call-1".into(),
+                    name,
+                }),
+                Ok(GenerationEvent::ToolCallDelta {
+                    id: "call-1".into(),
+                    args_json,
+                }),
+                Ok(GenerationEvent::ToolCallEnd { id: String::new() }),
+                done(),
+            ]))),
             Some(Step::BrokenStream(t)) => Ok(Box::pin(stream::iter(vec![
                 Ok(GenerationEvent::TextDelta { text: t }),
                 Err(ProviderError::StreamParse("connection reset".into())),
             ]))),
+            Some(Step::Sleep(delay, t)) => Ok(Box::pin(
+                stream::once(async move {
+                    tokio::time::sleep(delay).await;
+                    t
+                })
+                .flat_map(move |text| {
+                    stream::iter(vec![Ok(GenerationEvent::TextDelta { text }), done()])
+                }),
+            )),
             // 脚本耗尽：安静收尾（模型不再调用工具）
             None => Ok(Box::pin(stream::iter(vec![done()]))),
         }
@@ -143,11 +167,8 @@ fn build_hub_with_models(
         })
         .collect();
     let default_model = models.first().unwrap_or(&"mock-1").to_string();
-    let registry = crate::agent::provider::ModelRegistry::from_test_provider(
-        provider,
-        info,
-        default_model,
-    );
+    let registry =
+        crate::agent::provider::ModelRegistry::from_test_provider(provider, info, default_model);
     let db = crate::repo::init_memory_db();
     let tools = crate::agent::tools::AppRegistry::new();
     let hooks = crate::agent::hooks::HookEngine::empty();
@@ -281,18 +302,17 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
         let event = event.expect("event channel open");
         match event.event {
             wem_protocol::event::AgentEvent::SystemNotice { text } => {
-                assert!(
-                    !text.contains(&report),
-                    "汇报不应再经 SystemNotice 双显"
-                );
+                assert!(!text.contains(&report), "汇报不应再经 SystemNotice 双显");
                 assert!(
                     !text.contains("完成，转入待机"),
                     "no synthetic completion notice"
                 );
             }
             wem_protocol::event::AgentEvent::InputQueued { text, source, .. }
-                if matches!(source, wem_protocol::session::InboundSource::SubAgent { .. })
-                    && text.contains(&report) =>
+                if matches!(
+                    source,
+                    wem_protocol::session::InboundSource::SubAgent { .. }
+                ) && text.contains(&report) =>
             {
                 saw_complete_report = true;
                 break;
@@ -326,7 +346,6 @@ fn work_dir(tag: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
-
 
 fn new_session(hub: &Arc<SessionManager>, dir: &std::path::Path) -> String {
     hub.create_session(wem_protocol::session::AgentConfig {
@@ -414,7 +433,7 @@ async fn tool_call_roundtrip_end_to_end() {
     let provider = Arc::new(MockProvider::new(vec![
         Step::ToolCall {
             name: "file_read".into(),
-            args: serde_json::json!({"path": "a.txt"}),
+            args: serde_json::json!({"files": [{"path": "a.txt"}]}),
         },
         Step::Text("我已经读完了".into()),
     ]));
@@ -431,6 +450,110 @@ async fn tool_call_roundtrip_end_to_end() {
     assert!(text.contains("我已经读完了"), "模型续答应到达: {text:?}");
     // provider 被调用 2 次（工具步 + 收尾步）
     assert_eq!(provider.call_count(), 2, "工具调用后应续跑一步");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 参数鲁棒修复：模型给的参数串带多余尾巴（JSON 后跟说明文字）→ 取有效
+/// 前缀照常执行，结果尾部附正确用法提示——一次本可执行的调用不判死
+#[tokio::test(flavor = "multi_thread")]
+async fn repaired_tool_args_execute_and_carry_usage_hint() {
+    let dir = work_dir("repair_args");
+    std::fs::write(dir.join("a.txt"), "hello-repair").unwrap();
+
+    let provider = Arc::new(MockProvider::new(vec![
+        Step::ToolCallRaw {
+            name: "file_read".into(),
+            args_json: r#"{"files":[{"path":"a.txt"}]} 注意这是相对工作目录的路径"#.into(),
+        },
+        Step::Text("读完了".into()),
+    ]));
+    let hub = build_hub(provider.clone());
+    let id = new_session(&hub, &dir);
+    let mut events = hub.subscribe_session_events(&id).unwrap();
+    hub.start_chat_stream(&id, "读文件".into(), None, None, Vec::new())
+        .await
+        .unwrap();
+
+    let mut result = String::new();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(15), events.recv())
+            .await
+            .expect("事件通道超时")
+            .expect("广播通道关闭");
+        match ev.event {
+            wem_protocol::event::AgentEvent::ToolCallEnd { result_summary, .. } => {
+                result.push_str(&result_summary)
+            }
+            wem_protocol::event::AgentEvent::RunSettled => break,
+            wem_protocol::event::AgentEvent::Error { message } => {
+                panic!("不应有错误: {message}")
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        result.contains("hello-repair"),
+        "修复后的参数应真正执行: {result}"
+    );
+    assert!(
+        result.contains("[hint]") && result.contains("正确用法"),
+        "执行后应附正确用法提示: {result}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 中断后的队列契约：「等本轮结束」的消息由新一轮接力投递。
+/// 回归实拍 bug——中断时这类条目既不投递也不作废，永远躺在队列里
+///（「消息队列里老是一条消息不发出去」）：循环内的排干点只覆盖正常收尾，
+/// 中断在到达它之前就退出了
+#[tokio::test(flavor = "multi_thread")]
+async fn queued_next_turn_input_is_delivered_after_abort() {
+    let dir = work_dir("abort_queue");
+    let provider = Arc::new(MockProvider::new(vec![
+        // 第一轮跑得久一点，留出「运行中排队 + 中断」的窗口
+        Step::Sleep(Duration::from_millis(400), "第一轮".into()),
+        Step::Text("第二轮".into()),
+    ]));
+    let hub = build_hub(provider.clone());
+    let id = new_session(&hub, &dir);
+    let session = hub.get_session(&id).expect("session");
+
+    session
+        .start_chat("第一条".into(), None, None, Vec::new())
+        .await
+        .expect("起第一轮");
+    // 让第一轮先跑起来（run 任务已 spawn 并进入模型调用）
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    session
+        .start_chat("排队消息".into(), None, None, Vec::new())
+        .await
+        .expect("忙碌时入队");
+    assert_eq!(
+        session.queued_inputs().await.len(),
+        1,
+        "忙碌时第二条应入队（等本轮结束）"
+    );
+
+    session.abort().await.expect("中断");
+
+    // 中断后：异常出口把排队消息交给新一轮投递 → 第二次模型调用
+    for _ in 0..200 {
+        if provider.call_count() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        provider.call_count() >= 2,
+        "中断后排队消息应由新一轮投递（实际模型调用 {} 次）",
+        provider.call_count()
+    );
+    assert!(
+        session.queued_inputs().await.is_empty(),
+        "排队消息已投递，队列应清空"
+    );
 
     std::fs::remove_dir_all(&dir).ok();
 }

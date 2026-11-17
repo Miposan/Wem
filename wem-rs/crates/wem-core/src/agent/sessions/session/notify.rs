@@ -150,12 +150,13 @@ impl Session {
     /// 这条消息补上原因，让下一轮能自己决定要不要重跑。返回写入的任务数。
     pub fn note_tasks_interrupted_by_retirement(&self) -> usize {
         let running = self.execution.tasks.running();
-        let Some(message) =
-            crate::agent::tasks::interruption_notice(&running)
-        else {
+        let Some(message) = crate::agent::tasks::interruption_notice(&running) else {
             return 0;
         };
-        match self.agent_message_log().write(&HistoryWrite::Message(message)) {
+        match self
+            .agent_message_log()
+            .write(&HistoryWrite::Message(message))
+        {
             Ok(()) => running.len(),
             Err(error) => {
                 tracing::warn!(session = %self.id, %error, "退休前写后台任务中断说明失败");

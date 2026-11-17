@@ -34,7 +34,8 @@ const FILE_READ: ToolDisplay = ToolDisplay {
     edit: false,
     shell: false,
     verb: ("Reading", "Read"),
-    key_args: &["path", "file_path"],
+    // files 是批量形态（数组）：key_arg 取首项的 path
+    key_args: &["files", "path", "file_path"],
 };
 const FILE_WRITE: ToolDisplay = ToolDisplay {
     explore: false,
@@ -122,7 +123,7 @@ const TASK_OUTPUT: ToolDisplay = ToolDisplay {
     edit: false,
     shell: false,
     verb: ("Reading task output", "Read task output"),
-    key_args: &["task_id"],
+    key_args: &["task_ids", "task_id"],
 };
 const TASK_TERMINATE: ToolDisplay = ToolDisplay {
     explore: false,
@@ -226,13 +227,27 @@ pub fn tool_verb_for(name: &str, status: super::chat::ToolCallStatus) -> &'stati
 }
 
 /// 关键参数（键 + 值）：按表的 key_args 顺序取第一个命中的字符串值。
-/// 卡片摘要与审批卡共用——两份各自列键的写法会漂移
+/// 卡片摘要与审批卡共用——两份各自列键的写法会漂移。
+/// 批量工具（file_read 的 files、task_output 的 task_ids）取首项：标题显示
+/// 一个具体目标，数量与完整参数在卡片正文里
 pub fn key_arg<'a>(name: &str, args: &'a serde_json::Value) -> Option<(&'static str, &'a str)> {
     let keys = display_of(name)?.key_args;
     let obj = args.as_object()?;
     for key in keys {
         if let Some(v) = obj.get(*key).and_then(|v| v.as_str()) {
             return Some((key, v));
+        }
+        if let Some(first) = obj
+            .get(*key)
+            .and_then(|v| v.as_array())
+            .and_then(|list| list.first())
+        {
+            if let Some(v) = first.as_str() {
+                return Some((key, v));
+            }
+            if let Some(v) = first.get("path").and_then(|v| v.as_str()) {
+                return Some((key, v));
+            }
         }
     }
     None
@@ -242,12 +257,12 @@ pub fn key_arg<'a>(name: &str, args: &'a serde_json::Value) -> Option<(&'static 
 pub fn key_arg_label(key: &str) -> &'static str {
     match key {
         "command" => "命令",
-        "path" | "file_path" => "路径",
+        "path" | "file_path" | "files" => "路径",
         "patch" => "补丁",
         "query" => "查询",
         "pattern" => "模式",
         "url" => "地址",
-        "task_id" => "任务",
+        "task_id" | "task_ids" => "任务",
         _ => "参数",
     }
 }

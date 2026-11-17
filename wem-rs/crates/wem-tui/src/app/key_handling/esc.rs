@@ -233,10 +233,7 @@ mod tests {
         app.main.scroll.selection.anchor = Some((0, 0));
         app.main.scroll.selection.focus = Some((1, 3));
         app.handle_key(key(KeyCode::Esc));
-        assert!(
-            !app.main.scroll.selection.has_selection(),
-            "Esc 应先清选区"
-        );
+        assert!(!app.main.scroll.selection.has_selection(), "Esc 应先清选区");
         assert!(
             app.phase != AppPhase::Cancelling,
             "清选区那一下不该触发中断"

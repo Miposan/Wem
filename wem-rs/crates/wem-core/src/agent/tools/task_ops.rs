@@ -118,6 +118,8 @@ fn summary_head(s: &str) -> String {
 /// 输出尾部、会自动到达，短窗口内反复查是纯轮询（提示词说了不算，
 /// 守卫要兜底——实拍子 agent 每隔几秒查一次）
 const OUTPUT_CHECK_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+/// 单次调用最多读几个任务的输出：批量查省轮次，再多是一次手滑
+const MAX_TASK_IDS_PER_CALL: usize = 5;
 
 #[derive(Default)]
 pub struct TaskOutput {
@@ -128,8 +130,8 @@ pub struct TaskOutput {
 
 #[derive(Deserialize, JsonSchema)]
 struct TaskOutputArgs {
-    /// Task handle from task_list: a background command or persistent process id
-    task_id: String,
+    /// Task handles from task_list (1..=5): read several tasks in one call
+    task_ids: Vec<String>,
     /// Skip this many chars of the stored output file (background tasks; default 0)
     #[serde(default)]
     offset: Option<usize>,
@@ -141,9 +143,10 @@ impl Tool for TaskOutput {
         "task_output"
     }
     fn description(&self) -> &str {
-        "Read a task's output plus its live status (running / done / failed, start time). \
+        "Read task output plus live status (running / done / failed, start time). \
          Never empty: a running task reports what it printed so far. Background command = \
-         spill file (resumable via offset); persistent process = buffer snapshot"
+         spill file (resumable via offset); persistent process = buffer snapshot. \
+         Pass several ids in one call instead of one call per task"
     }
     fn input_schema(&self) -> Value {
         schema_for::<TaskOutputArgs>()
@@ -153,6 +156,9 @@ impl Tool for TaskOutput {
          Every call returns a status header ([kind] handle · status · started) followed \
          by what the task has printed so far — so one call tells you whether it is \
          still running and what it last said.\n\
+         **Batch**: `task_ids` is an array (1..=5): read several tasks in ONE call, not \
+         one call per task. Each id gets its own section; a missing or throttled task \
+         doesn't fail the others.\n\
          **When to use**: a completion notice arrived and the tail isn't enough; \
          or you need mid-flight progress on a running task.\n\
          Background commands return the full spill file — pass `offset` to resume \
@@ -165,11 +171,27 @@ impl Tool for TaskOutput {
     }
 
     fn summary(&self, args: &Value, result: &ToolResult) -> String {
-        let id = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("?");
+        let ids = args
+            .get("task_ids")
+            .and_then(|v| v.as_array())
+            .map(|list| list.len())
+            .unwrap_or(0);
+        let head = args
+            .get("task_ids")
+            .and_then(|v| v.as_array())
+            .and_then(|list| list.first())
+            .and_then(|v| v.as_str())
+            .unwrap_or("?");
         if result.is_error() {
-            format!("读任务 {id} 输出失败")
+            match ids {
+                0 | 1 => format!("读任务 {head} 输出失败"),
+                n => format!("读 {n} 个任务输出失败"),
+            }
         } else {
-            format!("读任务 {id} 的输出")
+            match ids {
+                0 | 1 => format!("读任务 {head} 的输出"),
+                n => format!("读 {n} 个任务的输出"),
+            }
         }
     }
 
@@ -182,34 +204,71 @@ impl Tool for TaskOutput {
             Ok(a) => a,
             Err(e) => return ToolResult::error(e),
         };
-        let Some(task) = registry(ctx).find_for_agent(&ctx.ident.agent_id, &a.task_id) else {
-            return ToolResult::soft_error(format!(
-                "任务 {} 不存在（已结束的任务会从列表移除，完成通知已带输出尾部）；\
-                 用 task_list 查看仍在运行的任务",
-                a.task_id
+        if a.task_ids.is_empty() {
+            return ToolResult::error("Invalid args: task_ids is empty (give 1..=5 ids)");
+        }
+        if a.task_ids.len() > MAX_TASK_IDS_PER_CALL {
+            return ToolResult::error(format!(
+                "Too many task ids in one call ({}), max {MAX_TASK_IDS_PER_CALL}",
+                a.task_ids.len()
+            ));
+        }
+        // 逐个读：单个任务的失败（不存在 / 节流 / 无输出）只占自己那段，
+        // 不拖垮整批（与 file_read 批量同一纪律）
+        let mut sections = Vec::with_capacity(a.task_ids.len());
+        let mut failures = 0usize;
+        for id in &a.task_ids {
+            match self.read_one(id, a.offset, ctx).await {
+                Ok(section) => sections.push(section),
+                Err(message) => {
+                    failures += 1;
+                    sections.push(message);
+                }
+            }
+        }
+        let joined = sections.join("\n\n");
+        if failures == a.task_ids.len() {
+            return ToolResult::soft_error(joined);
+        }
+        ToolResult::ok(joined)
+    }
+}
+
+impl TaskOutput {
+    /// 读一个任务：状态头 + 输出（或说明「为什么现在没必要看」）
+    async fn read_one(
+        &self,
+        task_id: &str,
+        offset: Option<usize>,
+        ctx: &ToolContext,
+    ) -> Result<String, String> {
+        let Some(task) = registry(ctx).find_for_agent(&ctx.ident.agent_id, task_id) else {
+            return Err(format!(
+                "任务 {task_id} 不存在（已结束的任务会从列表移除，完成通知已带输出尾部）；\
+                 用 task_list 查看仍在运行的任务"
             ));
         };
         // 运行中节流：短期内重复查看同一任务直接拒绝，并说明为什么不必查
         if matches!(task.status, crate::agent::tasks::TaskStatus::Running)
             && let Some(wait) = self.throttle_check(&task.id)
         {
-            return ToolResult::soft_error(format!(
+            return Err(format!(
                 "任务 {} 还在跑，{wait} 秒后再看也不迟：完成通知会自动到达\
                  （带 exit 状态与输出尾部，那一刻你就被叫醒）。现在先做别的事，\
                  或结束本轮等通知——反复查看只是在烧轮次",
-                a.task_id
+                task.id
             ));
         }
         // 统一读法：登记行自带的输出源（创建时声明），不按种类分派——
         // 本工具因此不认识任何实体的内部
         let Some(output) = &task.output else {
-            return ToolResult::soft_error(format!(
+            return Err(format!(
                 "任务 {} 没有可读输出（该类任务不产增量输出，等它的完成通知即可）",
-                a.task_id
+                task.id
             ));
         };
-        let text = output.read(a.offset).await.unwrap_or_default();
-        let suffix = if task.kind.is_background_command() && a.offset.is_some() {
+        let text = output.read(offset).await.unwrap_or_default();
+        let suffix = if task.kind.is_background_command() && offset.is_some() {
             // 落盘文件支持续读，报 offset 信息帮模型续读
             "
 
@@ -253,7 +312,7 @@ impl Tool for TaskOutput {
         } else {
             text
         };
-        ToolResult::ok(format!(
+        Ok(format!(
             "[{}] {handle} · {}{clock} · started {}\n\n{body}{suffix}",
             task.kind.label(),
             task.status.label(),
@@ -268,10 +327,7 @@ impl TaskOutput {
     /// 增长，天然很小，不需要上限）
     fn throttle_check(&self, task_id: &str) -> Option<u64> {
         let now = std::time::Instant::now();
-        let mut checks = self
-            .recent_checks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut checks = self.recent_checks.lock().unwrap_or_else(|e| e.into_inner());
         checks.retain(|_, at| now.duration_since(*at) < OUTPUT_CHECK_MIN_INTERVAL);
         if let Some(last) = checks.get(task_id) {
             let wait = OUTPUT_CHECK_MIN_INTERVAL.saturating_sub(now.duration_since(*last));

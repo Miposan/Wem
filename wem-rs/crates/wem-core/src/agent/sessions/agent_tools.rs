@@ -62,7 +62,6 @@ pub trait AgentControl: Send + Sync {
         enabled: bool,
     ) -> Result<(), String>;
 
-
     /// 列出本会话的子 Agent（agent 域的查询面；不含后台命令与进程）
     async fn list_agents(
         &self,

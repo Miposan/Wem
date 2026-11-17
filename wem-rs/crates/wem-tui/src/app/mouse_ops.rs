@@ -231,10 +231,7 @@ mod tests {
         });
         app.mouse_press(35, 20);
         app.mouse_release(35, 20);
-        assert!(
-            app.main.scroll.auto_follow,
-            "点击跳到最新应恢复贴底跟随"
-        );
+        assert!(app.main.scroll.auto_follow, "点击跳到最新应恢复贴底跟随");
     }
 
     /// 点击定焦点：点对话流 body 让输入失焦、点输入框重新聚焦

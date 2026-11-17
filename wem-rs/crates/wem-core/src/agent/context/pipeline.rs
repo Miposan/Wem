@@ -187,7 +187,10 @@ pub(crate) async fn assemble(
             break composition;
         }
 
-        if cm.compact(provider.as_ref(), &persist).await.is_err() {
+        if let Err(error) = cm.compact(provider.as_ref(), &persist).await {
+            // 自动压缩失败 = 本步继续用超窗上下文（下轮再试）；留痕，否则
+            // 反复失败时上游只报「超窗」，看不出压缩一直没成功
+            tracing::warn!(%error, "上下文压缩失败，本次组装放弃压缩");
             break composition;
         }
         compacted = true;

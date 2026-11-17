@@ -93,12 +93,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
 }
 
 /// 渲染一行段（窗口化 + 高亮 + 段位回写）。段位带行坐标：两行共用一份命中表
-fn render_row(
-    f: &mut Frame,
-    area: Rect,
-    items: &[(ObserveTarget, String, Color)],
-    app: &mut App,
-) {
+fn render_row(f: &mut Frame, area: Rect, items: &[(ObserveTarget, String, Color)], app: &mut App) {
     // 段宽（含段前 1 空格间隔）
     let widths: Vec<u16> = items
         .iter()
@@ -279,8 +274,7 @@ mod tests {
         });
         // 第二行只显示选中单元的任务：先观察 sub-1，它的任务才上条
         app.units.set_observe(ObserveTarget::Sub("sub-1".into()));
-        let mut term =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
         term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
 
         let area = app.units.bar_area.expect("渲染后有条区域");

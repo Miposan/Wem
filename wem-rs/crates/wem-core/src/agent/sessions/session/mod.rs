@@ -19,13 +19,13 @@
 //! 对外接口的数据形状（错误类型等）在 types.rs；数据侧在 agent_messages /
 //! agents 和 sessions 表；集合与生命周期在 manager.rs。
 
-mod state;
 mod chat;
-mod notify;
-mod roster;
-mod permission;
 mod config;
 mod conversation;
+mod notify;
+mod permission;
+mod roster;
+mod state;
 mod subagents;
 
 pub use state::Session;

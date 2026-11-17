@@ -440,7 +440,8 @@ impl Session {
             self.deps.sub_input_persist_fn(agent_id.clone()),
             self.execution.clone(),
         );
-        let mut restored = AgentRuntime::from_checkpoint(cp.clone(), self.session_cancel.clone(), deps);
+        let mut restored =
+            AgentRuntime::from_checkpoint(cp.clone(), self.session_cancel.clone(), deps);
         // fork 与 spawn 共享同一份权限引擎：checkpoint 里那份是克隆副本，
         // fork 里沉淀的 AllowAlways / DenyAlways 若留在副本上，主 agent 看不到
         // （spawn 路径 build_sub_runtime 直接共享主 runtime 的 Arc，两条路径
@@ -554,10 +555,7 @@ impl Session {
             // 「休眠唤醒」重建第二份 runtime，同一 agent 的历史被两处并发写
             {
                 let rt = runtime.lock().await;
-                if rt.is_busy()
-                    || !rt.pending.is_empty()
-                    || rt.pending_interaction.is_some()
-                {
+                if rt.is_busy() || !rt.pending.is_empty() || rt.pending_interaction.is_some() {
                     continue;
                 }
             }

@@ -202,7 +202,10 @@ mod tests {
         app.last_activity = Instant::now() - Duration::from_secs(31);
         terminal.draw(|f| render(f, &mut app, area)).unwrap();
         let stalled = title_text(&terminal);
-        assert!(stalled.contains("·等待模型响应"), "静默够久要解释: {stalled}");
+        assert!(
+            stalled.contains("·等待模型响应"),
+            "静默够久要解释: {stalled}"
+        );
         assert!(stalled.contains("Esc/⌃C中断"), "中断提示还在: {stalled}");
     }
 }

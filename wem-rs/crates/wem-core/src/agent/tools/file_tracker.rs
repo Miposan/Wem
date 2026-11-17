@@ -46,14 +46,7 @@ impl FileReadTracker {
     }
 
     /// 记录文件最后一次被 agent 读过 / 写时的内容指纹。
-    pub fn touch(
-        &self,
-        agent_id: &str,
-        path: &Path,
-        working_dir: &Path,
-        size: u64,
-        hash: u64,
-    ) {
+    pub fn touch(&self, agent_id: &str, path: &Path, working_dir: &Path, size: u64, hash: u64) {
         self.files.lock().unwrap_or_else(|e| e.into_inner()).insert(
             (agent_id.to_string(), path_key(path, working_dir)),
             (hash, size),

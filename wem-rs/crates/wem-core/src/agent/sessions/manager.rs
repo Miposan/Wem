@@ -1491,7 +1491,11 @@ mod tests {
                 stop: None,
             });
 
-        assert_eq!(mgr.note_interrupted_tasks(), 1, "一个进行中任务应写一条说明");
+        assert_eq!(
+            mgr.note_interrupted_tasks(),
+            1,
+            "一个进行中任务应写一条说明"
+        );
     }
 
     /// 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流——通知循环

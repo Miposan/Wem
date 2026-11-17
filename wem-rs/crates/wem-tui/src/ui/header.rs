@@ -244,18 +244,25 @@ mod tests {
         app.env.total_input_tokens = 10_000;
         app.env.total_cached_input_tokens = 7_500;
         app.units.apply_roster(roster_with_sub("sub-model"));
-        app.units.set_observe(crate::app::ObserveTarget::Sub("s1".into()));
+        app.units
+            .set_observe(crate::app::ObserveTarget::Sub("s1".into()));
 
         // 还没有该 agent 的用量：不显示 ctx% / cache%，更不拿主 agent 的
         // 90% 顶替
         let text = render_once(&app);
-        assert!(text.contains("sub-model"), "模型芯片应是该 agent 自己的: {text:?}");
+        assert!(
+            text.contains("sub-model"),
+            "模型芯片应是该 agent 自己的: {text:?}"
+        );
         assert!(!text.contains("ctx"), "没有用量就不显示 ctx%: {text:?}");
         assert!(
             !text.contains("cache"),
             "没有该 agent 的观测就不显示 cache: {text:?}"
         );
-        assert!(!text.contains("🧩"), "观察身份由视图标题说，header 不重复: {text:?}");
+        assert!(
+            !text.contains("🧩"),
+            "观察身份由视图标题说，header 不重复: {text:?}"
+        );
 
         app.units.usage.insert(
             "s1".into(),
@@ -267,7 +274,10 @@ mod tests {
             },
         );
         let text = render_once(&app);
-        assert!(text.contains("ctx 50%"), "ctx% 应是该 agent 自己的用量: {text:?}");
+        assert!(
+            text.contains("ctx 50%"),
+            "ctx% 应是该 agent 自己的用量: {text:?}"
+        );
         assert!(
             text.contains("cache 75%"),
             "cache% 应是该 agent 自己的命中率（6000/8000）: {text:?}"
@@ -288,10 +298,14 @@ mod tests {
         let mut app = crate::test_support::test_app().await;
         app.env.model = "main-model".into();
         app.units.apply_roster(roster_with_sub(""));
-        app.units.set_observe(crate::app::ObserveTarget::Sub("s1".into()));
+        app.units
+            .set_observe(crate::app::ObserveTarget::Sub("s1".into()));
 
         let text = render_once(&app);
         assert!(text.contains('…'), "缺模型名用占位符: {text:?}");
-        assert!(!text.contains("main-model"), "不回落到主 agent 的模型名: {text:?}");
+        assert!(
+            !text.contains("main-model"),
+            "不回落到主 agent 的模型名: {text:?}"
+        );
     }
 }

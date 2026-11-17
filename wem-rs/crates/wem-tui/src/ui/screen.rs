@@ -295,7 +295,10 @@ mod tests {
         app.units.set_observe(ObserveTarget::Sub("s1".into()));
         let mut terminal = ratatui::Terminal::new(CursorRecorder::new(80, 30)).unwrap();
         terminal.draw(|f| render(f, &mut app)).unwrap();
-        assert!(terminal.backend().visible(), "观察子 agent 时输入框仍有焦点");
+        assert!(
+            terminal.backend().visible(),
+            "观察子 agent 时输入框仍有焦点"
+        );
     }
 
     /// 观察任务时输入框只读（任务不是可对话实体）：不给光标，键也不进输入区

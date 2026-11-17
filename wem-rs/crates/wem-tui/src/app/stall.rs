@@ -198,7 +198,8 @@ mod tests {
         let mut app = test_app().await;
         app.phase = AppPhase::ExecutingTools;
         silent_for_ages(&mut app);
-        app.units.apply_roster(roster(1, vec![row("a1", "idle", 2)]));
+        app.units
+            .apply_roster(roster(1, vec![row("a1", "idle", 2)]));
         assert_eq!(app.stall_reason().as_deref(), Some("后台任务 3 个在跑"));
 
         // 没有名册（尚未收到首次推送）时不 panic，落到兜底

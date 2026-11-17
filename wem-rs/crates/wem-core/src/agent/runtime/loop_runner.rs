@@ -1146,8 +1146,11 @@ impl AgentLoop {
         }
 
         for tc in &output.tool_calls {
-            let args_val: serde_json::Value =
-                serde_json::from_str(&tc.args_json).unwrap_or(serde_json::Value::Null);
+            // 与执行侧同一份鲁棒解析（tools::args::parse）：历史里记下的工具
+            // 输入必须与真正执行的一致；救不回来记 Null（执行侧会判 Invalid）
+            let args_val: serde_json::Value = crate::agent::tools::args::parse(&tc.args_json)
+                .map(|parsed| parsed.value)
+                .unwrap_or(serde_json::Value::Null);
             content_blocks.push(ContentBlock::ToolUse {
                 id: tc.id.clone(),
                 name: tc.name.clone(),

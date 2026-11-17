@@ -532,7 +532,7 @@ impl Tool for ApplyPatch {
         "apply_patch"
     }
     fn description(&self) -> &str {
-        "Apply a multi-file patch (add/update/delete files)"
+        "Apply one multi-file patch (add/update/delete files in a single call)"
     }
     fn input_schema(&self) -> serde_json::Value {
         schema_for::<ApplyPatchArgs>()
@@ -552,6 +552,8 @@ impl Tool for ApplyPatch {
          *** End Patch\n\
          ```\n\
          **Rules**:\n\
+         - One call, many files: put every edit of one change into the same patch. Do not split \
+         related edits across separate apply_patch calls.\n\
          - `Update File`: include context lines (unchanged) around changes for precise matching.\n\
          - Context must match uniquely — if ambiguous, add more surrounding lines.\n\
          - Files are applied independently: if one fails, others still succeed.\n\
@@ -936,7 +938,11 @@ real content\n\
 content\n\
 *** Delete File: a.rs\n\
 *** End Patch";
-        assert_eq!(patch_targets(patch), vec!["a.rs", "b.rs"], "同文件去重且保序");
+        assert_eq!(
+            patch_targets(patch),
+            vec!["a.rs", "b.rs"],
+            "同文件去重且保序"
+        );
 
         // 缺 Begin/End 头、Update 无 hunks（执行会拒绝）——事实提取不受影响
         assert_eq!(

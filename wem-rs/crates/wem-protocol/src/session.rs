@@ -607,7 +607,6 @@ impl InboundSource {
         matches!(self, Self::User | Self::SubAgent { .. } | Self::System)
     }
 
-
     /// 该来源能否唤醒空闲 agent。
     ///
     /// 完成通知、子 agent 汇报、定时器都是「有人在等的答案」，可以叫醒；

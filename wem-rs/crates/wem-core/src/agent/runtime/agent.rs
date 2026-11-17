@@ -204,6 +204,7 @@ impl RunHandle {
 pub(crate) struct PreparedRun {
     runtime: Arc<Mutex<AgentRuntime>>,
     loop_runner: AgentLoop,
+    session_id: String,
     generation: u64,
     cancellation_probe: CancellationToken,
     on_done: Option<DoneCallback>,
@@ -223,6 +224,7 @@ impl PreparedRun {
         let Self {
             runtime,
             loop_runner,
+            session_id,
             generation,
             cancellation_probe,
             on_done,
@@ -234,7 +236,7 @@ impl PreparedRun {
             let _ = start.await;
             // 执行任务先接管读租约，再开始 loop。回调也在租约内执行：
             // destroy 必须等子 agent 的待机/失败落库与通知发出后才能删除事实。
-            let _work_lease = work_lease;
+            let mut work_lease = work_lease;
             let mut result = loop_runner
                 .run(initial_message)
                 .await
@@ -254,8 +256,34 @@ impl PreparedRun {
                     rt.set_state(AgentRunState::Idle);
                 }
             }
-            if let Some(cb) = on_done {
-                cb(RunCompletion { generation, result }).await;
+            if let Some(cb) = &on_done {
+                cb(RunCompletion {
+                    generation,
+                    result: result.clone(),
+                })
+                .await;
+            }
+            // 一轮结束后的队列契约：仍排着的条目由新一轮接力投递。循环内的
+            // 排干点只覆盖「正常收尾」——中断/出错在到达它之前就退出了，曾
+            // 因此让「等本轮结束」的消息永远滞留（实拍「中断后队列里总有一
+            // 条消息不发」）。正常收尾时队列已空，这里是空操作；会话关闭时
+            // 不动队列（行未销账，重装载会重投）
+            {
+                let mut rt = runtime.lock().await;
+                if !rt.is_busy() && !rt.pending.is_empty() && !rt.session_cancel.is_cancelled() {
+                    // 起轮前置（提档 / 换令牌）与投递空闲分支同一份：
+                    // 新的一轮把积压条目当作本轮输入，第一步边界即投递
+                    AgentRuntime::begin_turn_locked(&mut rt, None);
+                    let prepared = AgentRuntime::prepare_run_locked(
+                        &rt,
+                        runtime.clone(),
+                        session_id,
+                        None,
+                        on_done,
+                        work_lease.take(),
+                    );
+                    prepared.spawn();
+                }
             }
             let _ = done_tx.send(true);
         });
@@ -485,7 +513,7 @@ impl AgentRuntime {
             AgentKind::Sub => Some(rt.id.clone()),
         };
         let loop_runner = AgentLoop::new(
-            session_id,
+            session_id.clone(),
             agent_id,
             rt.deps.models.clone(),
             rt.deps.tools.clone(),
@@ -505,12 +533,27 @@ impl AgentRuntime {
         PreparedRun {
             runtime,
             loop_runner,
+            session_id,
             generation: rt.run_generation,
             cancellation_probe: rt.cancel.clone(),
             on_done,
             work_lease,
             initial_message,
         }
+    }
+
+    /// 起一轮的公共前置：把积压条目提前到「并入本轮」、置运行态、记账、
+    /// 换新取消令牌。两条起轮路径共用——投递的空闲分支（带着新消息起轮）
+    /// 与队列续跑（异常出口后由新一轮接力投递积压条目）。分开写两份必漂移：
+    /// 少换令牌这一句，abort 过的会话下一轮起步即退出
+    fn begin_turn_locked(rt: &mut Self, request_id: Option<String>) {
+        rt.promote_all_to_next_step();
+        rt.set_state(AgentRunState::Running);
+        rt.run_generation += 1;
+        rt.sent_to_main_this_run = false;
+        // 幂等对账键（只用户消息有）：忙时入队不碰它，起轮才记
+        rt.begin_request(request_id);
+        rt.cancel = rt.session_cancel.child_token();
     }
 
     pub fn set_state(&mut self, state: AgentRunState) {
@@ -591,16 +634,9 @@ impl AgentRuntime {
             });
             let start = if !rt.is_busy() && wake {
                 // 空闲：队列里积压的条目比这条更早，一起提前到本轮
-                rt.promote_all_to_next_step();
-                rt.set_state(AgentRunState::Running);
-                rt.run_generation += 1;
-                rt.sent_to_main_this_run = false;
                 // 幂等对账键（只用户消息有）：忙时入队不碰它，
                 // 起轮才记——「正在处理的请求」是轮一级的事实
-                rt.begin_request(request_id);
-                // 新一轮换全新的取消令牌（一次取消即永久，不换则上一轮
-                // abort 的旧令牌会让本轮执行一起步就退出）
-                rt.cancel = rt.session_cancel.child_token();
+                Self::begin_turn_locked(&mut rt, request_id);
                 let prepared = Self::prepare_run_locked(
                     &rt,
                     runtime.clone(),
