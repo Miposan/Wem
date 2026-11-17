@@ -122,14 +122,33 @@ impl UnitsState {
                     .filter(|e| unit_shown(&e.status))
                     .map(|e| ObserveTarget::Sub(e.id.clone())),
             );
+            // 第二行只显示当前选中单元的后台任务——环也只收录这些（可见性
+            // 与渲染同一判据：环里切得到、条上看得见）
+            let scope = self.scope_agent_id();
             ring.extend(
                 roster
                     .tasks
                     .iter()
+                    .filter(|e| e.agent_id.as_deref() == scope.as_deref())
                     .map(|e| ObserveTarget::Task(e.id.clone())),
             );
         }
         ring
+    }
+
+    /// 当前选中单元的归属 agent id：主视图 → 主行 id；子 agent 视图 → 它
+    /// 自己；任务视图 → 该任务的 owner。第二行的任务列表与环都按它过滤
+    pub fn scope_agent_id(&self) -> Option<String> {
+        let roster = self.roster.as_ref()?;
+        match &self.observe {
+            ObserveTarget::Main => Some(roster.main_agent.id.clone()),
+            ObserveTarget::Sub(id) => Some(id.clone()),
+            ObserveTarget::Task(id) => roster
+                .tasks
+                .iter()
+                .find(|t| &t.id == id)
+                .and_then(|t| t.agent_id.clone()),
+        }
     }
 
     /// 环内切换（delta = ±1）。观察目标可能在环里已失效（roster 尚未
@@ -622,29 +641,57 @@ mod tests {
         SessionRoster {
             main_agent: entry("main", "idle"),
             sub_agents: subs.iter().map(|id| entry(id, "running")).collect(),
-            tasks: tasks.iter().map(|id| entry(id, "running")).collect(),
+            // 夹具任务归属主 agent：主视图（默认观察）下第二行能看见它们
+            tasks: tasks
+                .iter()
+                .map(|id| {
+                    let mut task = entry(id, "running");
+                    task.agent_id = Some("main".into());
+                    task
+                })
+                .collect(),
         }
     }
 
-    /// 环序：Main → 子 agent → 任务 → 回 Main（Ctrl+← 反向同理）
+    /// 环序按「选中单元的归属」过滤：主视图的环含主 agent 的任务；子 agent
+    /// 视图的环只含它自己的任务（从它的任务再一路回到 Main）
     #[test]
     fn cycle_ring_order() {
         let mut u = UnitsState::new();
-        u.apply_roster(roster_with(&["s1", "s2"], &["t1"]));
+        // 名册：两个子 agent；tm 归主 agent、ts 归 s2
+        let mut roster = roster_with(&["s1", "s2"], &["tm"]);
+        let mut ts = entry("ts", "running");
+        ts.agent_id = Some("s2".into());
+        roster.tasks.push(ts);
+        u.apply_roster(roster);
         assert_eq!(u.observe, ObserveTarget::Main);
+        // 主视图：Main → s1 → s2 → s2 的任务 ts → Main
         u.cycle(1);
         assert_eq!(u.observe, ObserveTarget::Sub("s1".into()));
         u.cycle(1);
         assert_eq!(u.observe, ObserveTarget::Sub("s2".into()));
         u.cycle(1);
-        assert_eq!(u.observe, ObserveTarget::Task("t1".into()));
+        assert_eq!(
+            u.observe,
+            ObserveTarget::Task("ts".into()),
+            "s2 的环含它自己的任务"
+        );
         u.cycle(1);
         assert_eq!(u.observe, ObserveTarget::Main, "环形回到主视图");
+        // 主视图反向：环尾是主 agent 的任务 tm（别的 agent 的任务不在这个环里）
         u.cycle(-1);
         assert_eq!(
             u.observe,
-            ObserveTarget::Task("t1".into()),
-            "反向从主视图到最后一项"
+            ObserveTarget::Task("tm".into()),
+            "反向从主视图到本归属的最后一个任务"
+        );
+        // 子 agent 视图（s1 无任务）：环 = Main + 子 agent，切不到别人的任务
+        u.set_observe(ObserveTarget::Sub("s1".into()));
+        u.cycle(1);
+        assert_eq!(
+            u.observe,
+            ObserveTarget::Sub("s2".into()),
+            "s1 的环里没有任务，直接到下个子 agent"
         );
     }
 

@@ -607,10 +607,6 @@ impl InboundSource {
         matches!(self, Self::User | Self::SubAgent { .. } | Self::System)
     }
 
-    /// 约定型触发（定时唤醒）：agent 设定时的承诺，不受连续唤醒预算限制
-    pub fn is_scheduled(&self) -> bool {
-        matches!(self, Self::Timer)
-    }
 
     /// 该来源能否唤醒空闲 agent。
     ///

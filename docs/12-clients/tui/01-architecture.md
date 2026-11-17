@@ -114,7 +114,7 @@ pub fn push_entry(&mut self, entry: ChatEntry) {
 
 代码里**没有一处直接去改 `entries` 这个数组**，全都是走这个方法。这是故意的。随手改状态的代价是「改的人忘了打标记」，屏幕就停在旧画面上不更新——所以入口只留这一个。
 
-改状态的方法按**触发来源**分文件：`key_handling.rs` 管键盘，`mouse_ops.rs` 管鼠标，`agent_events.rs` 管 daemon 推过来的事件，`session_ops.rs` 管会话的建立和恢复。你在第一步按的 `a` 走的是 `key_handling.rs`，而 daemon 推来的一段回复走的是 `agent_events.rs`。
+改状态的方法按**触发来源**分文件：`key_handling/` 管键盘（目录里再按「一句话管哪一块」拆成 input / esc / observe / question / landing / overlay），`mouse_ops.rs` 管鼠标，`agent_events.rs` 管 daemon 推过来的事件，`session_ops.rs` 管会话的建立和恢复。你在第一步按的 `a` 走的是 `key_handling/`，而 daemon 推来的一段回复走的是 `agent_events.rs`。
 
 ## `ui/` 这层怎么画
 

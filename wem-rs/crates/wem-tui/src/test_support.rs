@@ -6,13 +6,17 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
 use wem_core::agent::hooks::HookEngine;
 use wem_core::agent::provider::ModelRegistry;
 use wem_core::agent::sessions::{SessionManager, SessionManagerConfig};
 use wem_core::agent::tools::AppRegistry;
 use wem_core::repo::init_memory_db;
+use wem_protocol::event::{QuestionOption, UserQuestion};
 use wem_protocol::provider::{ModelInfo, ProviderInfo, WireApi};
 
+use crate::app::agent_comm::PendingQuestionCtx;
 use crate::app::App;
 use crate::daemon_api::DaemonApi;
 use crate::memory_daemon::MemoryDaemon;
@@ -80,6 +84,47 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
         start_in_session_picker,
     )
     .await
+}
+
+/// 裸键事件（无修饰键）：测试里写 key(KeyCode::Esc) 比 KeyEvent::from 短
+pub(crate) fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::from(code)
+}
+
+/// ⌃ 组合键事件（readline 那批快捷键）
+pub(crate) fn ctrl(c: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
+
+/// 提问浮层样本：两题（题 0 单选 2 选项，题 1 多选 3 选项）——
+/// 单选 / 多选 / 「其它」三种形态在一份样本里都能测
+pub(crate) fn question_ctx() -> PendingQuestionCtx {
+    let mkq = |id: &str, n: usize, multi: bool| UserQuestion {
+        id: id.into(),
+        header: id.into(),
+        question: format!("{id}?"),
+        detail: None,
+        options: (0..n)
+            .map(|i| QuestionOption {
+                label: format!("o{i}"),
+                description: String::new(),
+            })
+            .collect(),
+        multi_select: multi,
+    };
+    let questions = vec![mkq("a", 2, false), mkq("b", 3, true)];
+    PendingQuestionCtx {
+        selected: vec![Vec::new(); questions.len()],
+        custom: vec![None; questions.len()],
+        questions,
+        current: 0,
+        cursor: 0,
+        typing: false,
+        auto_resolution_ms: None,
+        auto_resolve_at: None,
+        interacted: false,
+        submitted: None,
+    }
 }
 
 /// 记录后端：把 ratatui 对终端的光标指令记下来（TestBackend 不记录光标，

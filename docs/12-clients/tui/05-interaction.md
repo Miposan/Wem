@@ -32,7 +32,7 @@ pub fn modal(&self) -> Option<Modal> {
 **解决办法**：让方向键归谁来用，**看焦点**（这段逻辑集中在 `arrow_key` 一个地方）：
 
 ```rust
-// app/key_handling.rs（做了简化）
+// app/key_handling/input.rs（做了简化）
 fn arrow_key(&mut self, up: bool) {
     if self.input.text.starts_with('/') { self.move_cmd_selection(up); return; }  // 正在用命令补全
     let moved = if up { self.input.move_up() } else { self.input.move_down() };

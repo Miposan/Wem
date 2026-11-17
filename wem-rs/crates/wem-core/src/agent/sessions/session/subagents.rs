@@ -7,10 +7,12 @@ use wem_protocol::event::AgentRunState;
 use wem_protocol::message::{Message, MessageKind};
 use wem_protocol::session::AgentConfig;
 
-use super::{AgentEntry, AgentTransition, MAIN_ACTOR, Session};
 use crate::agent::runtime::{
     AgentEventStream, AgentRuntime, Delivered, Delivery, DoneCallback, RunCompletion,
 };
+use crate::agent::sessions::MAIN_ACTOR;
+
+use super::state::{AgentEntry, AgentTransition, Session};
 
 impl Session {
     /// 池占用（已用, 上限）。agent_list 用它提示「接近上限，考虑释放」——

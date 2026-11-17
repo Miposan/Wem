@@ -148,7 +148,10 @@ impl App {
             }
             s.selection_finish();
         }
-        if is_click && self.input_editable() {
+        // 点击分派不按可编辑性整体闸：单元条是导航控件，观察只读视图
+        //（任务视图）时也必须能点它切走。只读的既有判据在 click_at 内部
+        // 对「输入相关目标」单独生效
+        if is_click {
             self.click_at(col, row);
         }
         is_click
@@ -280,6 +283,32 @@ mod tests {
             app.units.observe,
             ObserveTarget::Sub("s1".into()),
             "点条上子 agent 段应切换观察目标"
+        );
+    }
+
+    /// 观察任务（只读视图）时点单元条仍能切走：只读闸曾把整个 click_at
+    /// 闸死——任务视图里点条毫无反应，「一进后台 shell 就换不了视图」
+    #[tokio::test]
+    async fn bar_click_switches_away_from_read_only_task_view() {
+        use crate::app::ObserveTarget;
+        let mut app = test_app().await;
+        app.units.set_observe(ObserveTarget::Task("t1".into()));
+        app.units.bar_area = Some(ratatui::layout::Rect {
+            x: 0,
+            y: 20,
+            width: 80,
+            height: 2,
+        });
+        app.units.bar_segments = vec![
+            (ObserveTarget::Main, 20, 1, 10),
+            (ObserveTarget::Sub("s1".into()), 20, 14, 10),
+        ];
+        app.mouse_press(18, 20);
+        app.mouse_release(18, 20);
+        assert_eq!(
+            app.units.observe,
+            ObserveTarget::Sub("s1".into()),
+            "只读任务视图点单元条应能切走"
         );
     }
 

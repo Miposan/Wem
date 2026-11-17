@@ -22,16 +22,10 @@ use crate::app::{App, ObserveTarget};
 /// Header 高度（1 行：猫图标 + 核心状态）
 pub const HEADER_H: u16 = 1;
 
-/// 执行单元条高度：第一行 agent 常驻；有后台任务时多一行（任务行）。
-/// 高度是布局事实，由这里决定一次——渲染侧只按给定高度画
-fn units_height(app: &App) -> u16 {
-    let has_tasks = app
-        .units
-        .roster
-        .as_ref()
-        .is_some_and(|roster| !roster.tasks.is_empty());
-    1 + u16::from(has_tasks)
-}
+/// 执行单元条高度：固定两行（第一行 agent、第二行任务）。高度不随内容变化——
+/// 任务出现/结束让条长高变矮，会把输入框整块上推下拉，打字时画面抖动；
+/// 没有任务时第二行留空
+const UNITS_H: u16 = 2;
 
 /// 底部托盘的四块。字段即区块，取用时不再用字符串名回查——此前清单里写一遍
 /// 名字、再按同一个字面量 find().expect() 取回来，名字有两份、拼错是运行期
@@ -144,8 +138,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
             queue_h,
             panel_h,
             if question_active { 0 } else { input_h },
-            // 单元条：一行 agent + 一行后台任务（没有任务时只占一行）
-            units_height(app),
+            UNITS_H,
         ],
     );
     let header_area = Rect {
@@ -372,9 +365,10 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(CursorRecorder::new(40, 30)).unwrap();
         terminal.draw(|f| render(f, &mut app)).unwrap();
         let pos = terminal.backend().show.expect("应给出光标位置");
-        // 输入框 4 行（上横线 + 2 视觉行 + 下横线）压在单元条（y=29）上方 →
-        // 第 1 视觉行在 y=26、第 2 在 y=27；列 = 行首缩进 1 + 行内 12（50-38）
-        assert_eq!(pos.y, 27, "光标应折到第 2 视觉行: {pos:?}");
+        // 输入框 4 行（上横线 + 2 视觉行 + 下横线）压在单元条（固定 2 行，
+        // y=28..30）上方 → 第 1 视觉行在 y=25、第 2 在 y=26；
+        // 列 = 行首缩进 1 + 行内 12（50-38）
+        assert_eq!(pos.y, 26, "光标应折到第 2 视觉行: {pos:?}");
         assert_eq!(pos.x, 1 + 12, "第 2 视觉行行内第 12 列: {pos:?}");
     }
 

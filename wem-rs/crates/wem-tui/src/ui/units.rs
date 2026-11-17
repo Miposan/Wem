@@ -1,9 +1,9 @@
-//! 执行单元条 — 常驻输入框上方，最多两行
+//! 执行单元条 — 常驻输入框上方，固定两行
 //!
-//! 第一行 agent（Main + 子 agent），第二行后台任务（每段带所属 agent 的名字），
-//! 没有任务时不占第二行。每段：类型标记 + 摘要截断 + 状态点；当前观察段高亮。
-//! 宽度够就全显示，装不下收尾 +N；选中段始终保证可见（必要时窗口滑到它）。
-//! 段位（含行）回写 App——点击命中用。
+//! 第一行 agent（Main + 子 agent），第二行后台任务；没有任务时第二行留空
+//!（高度固定——随内容长高变矮会把输入框上下推挤，打字时画面抖动）。每段：
+//! 类型标记 + 摘要截断 + 状态点；当前观察段高亮。宽度够就全显示，装不下
+//! 收尾 +N；选中段始终保证可见（必要时窗口滑到它）。段位（含行）回写 App。
 
 use ratatui::{
     Frame,
@@ -56,7 +56,14 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
                 color,
             ));
         }
-        for e in &roster.tasks {
+        // 第二行只列「当前选中单元」的后台任务（第二行是选中 agent 的工具面，
+        // 不是全名册的任务汇总）；归属判据与环序共用 scope_agent_id
+        let scope = app.units.scope_agent_id();
+        for e in roster
+            .tasks
+            .iter()
+            .filter(|e| e.agent_id.as_deref() == scope.as_deref())
+        {
             let (mark, color) = status_glyph(&e.status, frame);
             tasks.push((
                 ObserveTarget::Task(e.id.clone()),
@@ -68,11 +75,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
         }
     }
 
-    // ── 逐行渲染：第一行 agent，第二行任务（无任务时省掉第二行）──
+    // ── 逐行渲染：第一行 agent，第二行任务（无任务时留空行，高度固定）──
     app.units.bar_segments = Vec::new();
     let agent_area = Rect { height: 1, ..area };
     render_row(f, agent_area, &agents, app);
-    if !tasks.is_empty() && area.height >= 2 {
+    if area.height >= 2 {
         let task_area = Rect {
             y: area.y + 1,
             height: 1,
@@ -246,8 +253,8 @@ fn status_glyph(status: &str, frame: u32) -> (&'static str, Color) {
 mod tests {
     use super::{loop_window, status_detail, status_glyph, status_word};
 
-    /// 两行形态：第一行 agent、第二行任务，任务段落在第二行且可点击命中；
-    /// 没有任务时只占一行
+    /// 两行形态：第一行 agent、第二行任务，任务段落在第二行且可点击命中。
+    /// 高度固定两行——没有任务时第二行留空，不在任务出现/消失时抖高矮
     #[tokio::test]
     async fn task_row_renders_on_second_line_with_owner() {
         use crate::app::ObserveTarget;
@@ -270,12 +277,28 @@ mod tests {
             sub_agents: vec![entry("sub-1", "worker", "running")],
             tasks: vec![task],
         });
+        // 第二行只显示选中单元的任务：先观察 sub-1，它的任务才上条
+        app.units.set_observe(ObserveTarget::Sub("sub-1".into()));
         let mut term =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
         term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
 
         let area = app.units.bar_area.expect("渲染后有条区域");
         assert_eq!(area.height, 2, "有任务时条占两行");
+
+        // 主视图下看不到 sub-1 的任务（scope 过滤）：切回 Main 重渲染，任务段消失
+        app.units.set_observe(ObserveTarget::Main);
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        assert!(
+            !app.units
+                .bar_segments
+                .iter()
+                .any(|(t, ..)| matches!(t, ObserveTarget::Task(_))),
+            "主视图第二行不显示子 agent 的任务"
+        );
+        // 回到 sub-1：任务段回来
+        app.units.set_observe(ObserveTarget::Sub("sub-1".into()));
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
         let task_seg = app
             .units
             .bar_segments
@@ -291,6 +314,19 @@ mod tests {
         assert!(
             matches!(&app.units.observe, ObserveTarget::Task(id) if id == "task-9"),
             "点第二行任务段应切到任务视图"
+        );
+
+        // 清空任务重渲染：高度仍是两行（固定），不在任务消失时抖矮
+        app.units.apply_roster(SessionRoster {
+            main_agent: entry("main", "", "idle"),
+            sub_agents: vec![entry("sub-1", "worker", "running")],
+            tasks: vec![],
+        });
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        assert_eq!(
+            app.units.bar_area.expect("渲染后有条区域").height,
+            2,
+            "无任务时高度仍固定两行"
         );
     }
 

@@ -17,6 +17,7 @@ use crate::agent::provider::{
 };
 use crate::agent::sessions::{SessionManager, SessionManagerConfig};
 
+
 // ─── Mock provider（按脚本吐事件）─────────────────────────────
 
 enum Step {
@@ -289,13 +290,12 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
                     "no synthetic completion notice"
                 );
             }
-            wem_protocol::event::AgentEvent::InputQueued { text, source, .. } => {
+            wem_protocol::event::AgentEvent::InputQueued { text, source, .. }
                 if matches!(source, wem_protocol::session::InboundSource::SubAgent { .. })
-                    && text.contains(&report)
-                {
-                    saw_complete_report = true;
-                    break;
-                }
+                    && text.contains(&report) =>
+            {
+                saw_complete_report = true;
+                break;
             }
             _ => {}
         }
@@ -326,6 +326,7 @@ fn work_dir(tag: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
 
 fn new_session(hub: &Arc<SessionManager>, dir: &std::path::Path) -> String {
     hub.create_session(wem_protocol::session::AgentConfig {
