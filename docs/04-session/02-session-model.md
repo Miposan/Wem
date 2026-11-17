@@ -10,7 +10,7 @@
 
 1. 会话身份：`id`、`workspace` 和主 Agent 的持久历史键。
 2. Agent 成员：一个主 Agent，以及若干可休眠、可释放的子 Agent。
-3. 执行资源：本会话内各 Agent 使用的工具实例、后台命令、持久进程和文件追踪。
+3. 执行资源：本会话内各 Agent 使用的工具实例、后台命令和文件追踪。
 4. 持久事实：消息历史、Agent 配置、排队输入、任务登记以及附件和快照文件。
 
 这里的“包含”指归属关系。后两类不一定都直接挂在 `Session` 结构体字段上，而是通过 session id、agent id 和会话数据目录与它关联；只要 Session 被销毁，这些资源和事实就必须一起处理。
@@ -61,7 +61,7 @@ pub struct Session {
 
 `main_agent` 和 `sub_agents` 共同组成会话成员表。主 Agent 固定存在，子 Agent 按需创建。成员组织由 Session 管理：查找成员、扫描空闲成员、取消子 Agent、会话销毁时统一取消，都从这里开始。
 
-`execution` 是本会话独占的运行资源，包括任务登记、持久进程、后台命令和文件追踪。`deps` 是装配 Session 时注入的共享服务，包括数据库、模型注册表、App 目录、Hooks 和统计。
+`execution` 是本会话独占的运行资源，包括任务登记、后台命令和文件追踪。`deps` 是装配 Session 时注入的共享服务，包括数据库、模型注册表、App 目录、Hooks 和统计。
 
 这里把 `main_agent` 单独放一个字段，而不是把所有成员都塞进一个 map，有两个直接原因：主 Agent 必须有 Runtime，并且是普通用户输入的默认接收者；代码需要在不查表、不判断名字的情况下找到它。子 Agent 才需要按需增删、休眠和释放，所以放入 `sub_agents`。两者最终仍然用同一套 `AgentEntry` 描述，区别只在于成员的组织方式。
 
@@ -405,7 +405,7 @@ sequenceDiagram
 
 ### 5.4 销毁
 
-销毁 Session 时，系统先取消会话级令牌，再取消主 Agent 和全部子 Agent 的当前 Run，终止本会话的持久进程，并等待所有工作退出。
+销毁 Session 时，系统先取消会话级令牌，再取消主 Agent 和全部子 Agent 的当前 Run，关闭本会话的后台任务管理器，并等待所有工作退出。
 
 工作停止后，数据库事务删除会话索引、Agent 配置、消息历史、历史操作、排队输入和后台任务。随后移除内存 Session，并删除该会话的数据目录。
 
@@ -483,8 +483,8 @@ flowchart LR
 | 消息历史 | `AgentMessageLog`、`Message` | 追加消息并按压缩、清空、回退边界派生有效历史 | `wem-rs/crates/wem-core/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-protocol/src/message.rs` |
 | 历史分页 | `AgentHistoryPage` | 按 opaque cursor 提供消息和压缩、清空、回退、Run 收尾边界 | `wem-rs/crates/wem-protocol/src/session.rs` |
 | 会话依赖 | `SessionDeps` | 注入数据库、模型、App、Hooks、统计和上下文策略 | `wem-rs/crates/wem-core/src/agent/sessions/session_deps.rs` |
-| 执行资源 | `ExecutionResources` | 保存任务、进程、后台命令和文件读取状态 | `wem-rs/crates/wem-core/src/agent/runtime/resources.rs` |
-| 长任务 | `TaskRegistry`、`TaskSource` | 提供后台命令、持久进程和子 Agent 的查询、输出和停止入口；子 Agent 状态按需投影 | `wem-rs/crates/wem-core/src/agent/tasks/registry.rs` |
+| 执行资源 | `ExecutionResources` | 保存任务登记、后台命令和文件读取状态 | `wem-rs/crates/wem-core/src/agent/runtime/resources.rs` |
+| 长任务 | `TaskRegistry`、`TaskSource` | 提供后台命令和子 Agent 的查询、输出和停止入口；子 Agent 状态按需投影 | `wem-rs/crates/wem-core/src/agent/tasks/registry.rs` |
 | 取消与关闭 | `RunHandle`、`WorkLease` | 等待 Run 退出，协调工作与冷却、销毁 | `wem-rs/crates/wem-core/src/agent/runtime/agent.rs` |
 | 会话快照 | `SessionSnapshot` | 提供成员表、排队输入和主 Agent 快照；主 Agent 配置只在 `main_agent.config` 中提供 | `wem-rs/crates/wem-protocol/src/session.rs` |
 | Agent 快照 | `AgentSnapshot`、`AgentStreamEvent` | 恢复单个 Agent 的状态，并继续接收该 Agent 的实时事件 | `wem-rs/crates/wem-protocol/src/session.rs` |

@@ -725,7 +725,6 @@ impl AgentLoop {
                     tool_set.deferred_app_ids().iter().cloned().collect(),
                 ),
                 app_host: self.deps.execution.apps.clone(),
-                exec: self.deps.execution.processes.clone(),
                 background: self.deps.execution.background.clone(),
                 tasks: self.deps.execution.tasks.clone(),
                 file_tracker: self.deps.execution.file_tracker.clone(),

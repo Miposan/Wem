@@ -116,8 +116,7 @@ impl Session {
 
     /// 读长任务输出（观察视图的查看入口；与模型侧 task_output 同一读入口）。
     /// offset = None 从头读（首拉）；Some(n) 从第 n 字符起（增量）。
-    /// 输出源各按自身语义：文件按偏移跳过、持久进程忽略偏移给新产出、
-    /// 存档给当前尾部
+    /// 输出源各按自身语义：文件按偏移跳过、存档给当前尾部
     pub async fn read_task_output(
         &self,
         task_id: &str,

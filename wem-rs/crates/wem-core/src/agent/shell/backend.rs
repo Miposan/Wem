@@ -90,10 +90,6 @@ impl ShellBackend {
         &self.label
     }
 
-    pub(crate) fn program(&self) -> &str {
-        &self.exe
-    }
-
     /// 是否是 Windows PowerShell 5.x：`pwsh` 是 7+（支持 `&&` / `||`，
     /// 错误偏好行为也不同），只有 5.x 需要兜底
     fn is_legacy_powershell(&self) -> bool {
@@ -146,17 +142,16 @@ impl ShellBackend {
 
     fn prompt(&self) -> String {
         format!(
-            "Run a shell command, or continue one that is already running.\n\
-             **Three uses** (all through this one tool):\n\
-             - `command` — wait up to `timeout_secs` (default 5s, **capped at 10s**——\n\
+            "Run a shell command.\n\
+             **Two ways to run it** (both through this one tool):\n\
+             - One-shot — wait up to `timeout_secs` (default 5s, **capped at 10s**——\n\
                the loop is blocked while waiting); still running after that → moves to the\n\
                background and returns a task id — end your turn and a completion notice\n\
                wakes you when it ends (task_output is for when you need mid-flight\n\
                output).\n\
              - `command` + `run_in_background: true` — start it and return a handle immediately;\n\
-               read output later with `task_output`, and a completion notice arrives when it ends.\n\
-             - `process_id` (+ optional `stdin`) — read the process's new output; with `stdin`\n\
-               you can answer an interactive prompt or drive a REPL / debugger.\n\
+               read its output incrementally with `task_output`, stop it with `task_terminate`.\n\
+               A completion notice arrives when it ends.\n\
              **When to use**: Build tools, package managers, git, or other CLI utilities.\n\
              **Tips**:\n\
              - Always fill `description`: one short line in the user's language saying what the\n\
@@ -171,8 +166,6 @@ impl ShellBackend {
                `elapsed time + output tail` back as a progress message every that many\n\
                seconds, so you do not poll `task_output` and do not need a `timer`.\n\
                Off by default; progress messages never wake an idle agent on their own.\n\
-             - Do not use a plain command for interactive programs; after it moves to the\n\
-               background it cannot receive later stdin.\n\
              - Background tasks report back on their own: when one finishes you get a\n\
                completion notice with exit status and output tail — just end your turn and\n\
                the notice wakes you. Never start a background command whose only purpose is\n\

@@ -906,7 +906,7 @@ impl AgentLoop {
         });
     }
 
-    /// 本 agent 是否还有在跑的后台命令 / 持久进程。
+    /// 本 agent 是否还有在跑的后台命令。
     /// 这就是子 agent 的「等待」状态：允许它结束本轮、回 Idle，
     /// 任务完成通知（steer）会在下一步边界唤醒它继续
     async fn has_running_background_tasks(&self) -> bool {

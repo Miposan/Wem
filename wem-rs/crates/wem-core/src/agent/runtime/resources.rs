@@ -8,18 +8,16 @@ use std::sync::Arc;
 use tokio::sync::broadcast;
 
 use crate::agent::apps::AppHost;
-use crate::agent::exec::{BackgroundTaskManager, ExecManager};
-use crate::agent::tasks::TaskRegistry;
+use crate::agent::tasks::{BackgroundTaskManager, TaskRegistry};
 use crate::agent::tools::file_tracker::FileReadTracker;
 use crate::repo::Db;
 
 /// Agent 执行所需的共享服务。
 ///
-/// 任务登记、进程管理、后台任务和文件读取追踪共享同一生命周期；工具目录
-/// 只引用这些资源，不拥有它们。
+/// 任务登记、后台任务和文件读取追踪共享同一生命周期；工具目录只引用
+/// 这些资源，不拥有它们。
 pub struct ExecutionResources {
     pub tasks: Arc<TaskRegistry>,
-    pub processes: Arc<ExecManager>,
     pub background: Arc<BackgroundTaskManager>,
     pub file_tracker: Arc<FileReadTracker>,
     pub apps: Arc<AppHost>,
@@ -43,7 +41,6 @@ impl ExecutionResources {
             background.set_db(db);
         }
         Self {
-            processes: Arc::new(ExecManager::new(tasks.clone())),
             background: Arc::new(background),
             tasks,
             file_tracker: Arc::new(FileReadTracker::new()),

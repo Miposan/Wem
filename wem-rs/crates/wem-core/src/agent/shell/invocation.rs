@@ -1,4 +1,4 @@
-//! Shell invocation — 模型输入的严格二选一解析。
+//! Shell invocation — 模型输入的严格解析。
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -8,24 +8,17 @@ const REPORT_EVERY_SECS: std::ops::RangeInclusive<u64> = 1..=3600;
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct ShellExecArgs {
-    /// Shell command to execute. Required to start a new command; omit when
-    /// continuing an existing process with `process_id`.
+    /// The shell command to run.
     #[serde(default)]
     pub command: Option<String>,
-    /// One-line description of what this command does and why. Required when
-    /// starting a new command; omitted when continuing a process.
+    /// One-line description of what this command does and why (it is what the
+    /// user reads in the UI, instead of raw shell).
     #[serde(default)]
     pub description: Option<String>,
-    /// Continue an existing process and return its new output.
-    #[serde(default)]
-    pub process_id: Option<u64>,
-    /// Bytes written to the process stdin before reading new output.
-    #[serde(default)]
-    pub stdin: Option<String>,
-    /// Seconds to wait before a new command moves to the background.
+    /// Seconds to wait before the command moves to the background.
     #[serde(default)]
     pub timeout_secs: Option<u64>,
-    /// Start a new command and return a task handle immediately.
+    /// Start the command and return a task handle immediately.
     #[serde(default)]
     pub run_in_background: bool,
     /// 周期进度上报间隔（秒，1..=3600）：跑长任务时让任务每这么多秒把
@@ -33,11 +26,13 @@ pub(crate) struct ShellExecArgs {
     /// 只在 run_in_background 时生效；缺省不开
     #[serde(default)]
     pub report_every_secs: Option<u64>,
-    /// Working directory for a new command.
+    /// Working directory for the command.
     #[serde(default)]
     pub workdir: Option<String>,
 }
 
+/// 一次调用的形态。当前只有「跑一条新命令」一种；将来若引入持久的交互
+/// 进程，在枚举里加变体、由解析层分发，执行端与工具面对称扩展。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ShellInvocation {
     Start {
@@ -48,10 +43,6 @@ pub(crate) enum ShellInvocation {
         run_in_background: bool,
         /// 后台任务的周期进度间隔（秒）；None = 不报
         report_every_secs: Option<u64>,
-    },
-    Continue {
-        process_id: u64,
-        stdin: Option<String>,
     },
 }
 
@@ -64,40 +55,11 @@ impl TryFrom<ShellExecArgs> for ShellInvocation {
     type Error = String;
 
     fn try_from(args: ShellExecArgs) -> Result<Self, String> {
-        if args.command.is_some() && args.process_id.is_some() {
-            return Err("command 与 process_id 只能二选一".into());
-        }
-        if args.stdin.is_some() && args.command.is_some() {
-            return Err("stdin 只能搭配 process_id 使用".into());
-        }
-
-        if let Some(process_id) = args.process_id {
-            if args.description.is_some() {
-                return Err("续写 process_id 时不需要 description".into());
-            }
-            if args.workdir.is_some() {
-                return Err("workdir 只能在启动新命令时使用".into());
-            }
-            if args.timeout_secs.is_some() {
-                return Err("timeout_secs 只能在启动新命令时使用".into());
-            }
-            if args.run_in_background {
-                return Err("run_in_background 只能在启动新命令时使用".into());
-            }
-            if args.report_every_secs.is_some() {
-                return Err("report_every_secs 只能在启动新命令时使用".into());
-            }
-            return Ok(Self::Continue {
-                process_id,
-                stdin: args.stdin,
-            });
-        }
-
         let Some(command) = non_empty(args.command) else {
-            return Err("给 command 起一条新命令，或用 process_id 续读已有进程".into());
+            return Err("必须提供 command（要执行的 shell 命令）".into());
         };
         let Some(description) = non_empty(args.description) else {
-            return Err("运行新命令必须提供 description；续读 process_id 时不需要".into());
+            return Err("运行命令必须提供 description（给用户看的一行说明）".into());
         };
         if let Some(secs) = args.report_every_secs
             && !REPORT_EVERY_SECS.contains(&secs)
@@ -132,43 +94,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn start_and_continue_are_mutually_exclusive() {
-        let both = parse_invocation(serde_json::json!({
-            "command": "echo hi",
-            "process_id": 1,
-            "description": "run"
-        }))
-        .unwrap_err();
-        assert_eq!(both, "command 与 process_id 只能二选一");
-
-        let continuation = parse_invocation(serde_json::json!({
-            "process_id": 7,
-            "stdin": "answer\n"
-        }))
-        .unwrap();
-        assert_eq!(
-            continuation,
-            ShellInvocation::Continue {
-                process_id: 7,
-                stdin: Some("answer\n".into()),
-            }
+    fn start_requires_command_and_description() {
+        assert!(
+            parse_invocation(serde_json::json!({}))
+                .unwrap_err()
+                .contains("command")
         );
-    }
-
-    #[test]
-    fn start_requires_description_and_rejects_mixed_fields() {
         assert!(
             parse_invocation(serde_json::json!({"command": "echo hi"}))
                 .unwrap_err()
                 .contains("description")
         );
-        assert!(
-            parse_invocation(serde_json::json!({
-                "process_id": 1,
-                "timeout_secs": 2
-            }))
-            .unwrap_err()
-            .contains("timeout_secs")
-        );
+    }
+
+    #[test]
+    fn report_every_secs_is_range_checked() {
+        let error = parse_invocation(serde_json::json!({
+            "command": "cargo build",
+            "description": "build",
+            "report_every_secs": 0
+        }))
+        .unwrap_err();
+        assert!(error.contains("report_every_secs"), "{error}");
     }
 }

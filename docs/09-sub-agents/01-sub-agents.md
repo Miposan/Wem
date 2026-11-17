@@ -177,7 +177,7 @@ Hibernated：从事件流重建 Runtime，再派活
 
 ## 七、观察与停止
 
-`Session::roster()` 把子 Agent、后台命令、持久进程和主 Agent 聚合成当前执行单元列表。客户端的执行单元条据此渲染。
+`Session::roster()` 把子 Agent、后台命令和主 Agent 聚合成当前执行单元列表。客户端的执行单元条据此渲染。
 
 统一控制入口：
 
@@ -187,7 +187,7 @@ send_to_sub_agent 续聊：给运行中/待机的子 Agent 发新指令
 release_agent    释放池位并移出活跃成员表
 ```
 
-`task_list` / `task_output` / `task_terminate` 只服务 shell 域（后台命令与持久进程），**不再列子 Agent**：子 Agent 是对话伙伴，结果由 `send_to_main` 交回，不走输出流。
+`task_list` / `task_output` / `task_terminate` 只服务 shell 域（后台命令），**不再列子 Agent**：子 Agent 是对话伙伴，结果由 `send_to_main` 交回，不走输出流。
 
 `send_to_sub_agent` 只把新指令送进它的队列，不打断当前执行；`release_agent` 才释放池位并移出活跃成员表。释放后的日志仍可通过归档登记读取。
 

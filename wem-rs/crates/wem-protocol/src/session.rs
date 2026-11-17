@@ -745,6 +745,6 @@ pub struct SessionRoster {
     /// fork 出生 / 派发出生的 Sub agent
     pub sub_agents: Vec<RosterEntry>,
     /// 后台 bash（登记表行投影）
-    /// 会话的长任务（后台命令与持久进程；子 agent 在 sub_agents）
+    /// 会话的长任务（后台命令；子 agent 在 sub_agents）
     pub tasks: Vec<RosterEntry>,
 }

@@ -7,7 +7,7 @@
 //! 之间的事
 //!
 //! 子 Agent 不在 task 域：task_list / task_output / task_terminate 只服务
-//! shell 域（后台命令与持久进程）。子 Agent 是对话伙伴——发现用 agent_list，
+//! shell 域（后台命令）。子 Agent 是对话伙伴——发现用 agent_list，
 //! 续聊用 send_to_sub_agent，释放用 release_agent，结果由 send_to_main 交回。
 //!
 //! 这些是 Agent 运行时协议操作：实现复用工具执行链，但子 Agent 本体由会话域管理，
@@ -188,8 +188,7 @@ impl Tool for AgentList {
         "List the sub agents of this session with id, name, status (running / idle / \
          hibernated / cancelling) and task summary.\n\
          **When to use**: before steering or releasing a sub agent, or to see what is still \
-         running. Background commands and persistent processes are NOT listed here — use \
-         task_list for those."
+         running. Background commands are NOT listed here — use task_list for those."
     }
 
     fn summary(&self, _args: &serde_json::Value, _result: &ToolResult) -> String {

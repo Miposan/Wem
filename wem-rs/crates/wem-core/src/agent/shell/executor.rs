@@ -1,4 +1,4 @@
-//! Shell executor — 前台、后台与交互进程的执行编排。
+//! Shell executor — 前台与后台命令的执行编排。
 
 use crate::agent::tasks::TaskStatus;
 use crate::agent::tools::{ToolContext, ToolResult};
@@ -16,92 +16,87 @@ pub(crate) async fn execute_invocation(
     invocation: ShellInvocation,
     ctx: &ToolContext,
 ) -> ToolResult {
-    match invocation {
-        ShellInvocation::Continue { process_id, stdin } => {
-            continue_process(process_id, stdin.as_deref(), ctx).await
-        }
-        ShellInvocation::Start {
+    // 解析层只交出「跑一条新命令」这一形态，这里只管前台等待与转后台
+    let ShellInvocation::Start {
+        command,
+        description,
+        workdir,
+        timeout_secs,
+        run_in_background,
+        report_every_secs,
+    } = invocation;
+    let workdir = resolve_workdir(workdir.as_deref(), ctx);
+    // 组装时可能改写命令（PS5 的 && → ;）：说明随结果一起回灌，
+    // 否则模型以为短路语义还在
+    let note = current().prepare(&command).note;
+    if run_in_background {
+        let task_id = ctx.resources.background.spawn_with_report(
             command,
-            description,
-            workdir,
-            timeout_secs,
-            run_in_background,
-            report_every_secs,
-        } => {
-            let workdir = resolve_workdir(workdir.as_deref(), ctx);
-            // 组装时可能改写命令（PS5 的 && → ;）：说明随结果一起回灌，
-            // 否则模型以为短路语义还在
-            let note = current().prepare(&command).note;
-            if run_in_background {
-                let task_id = ctx.resources.background.spawn_with_report(
-                    command,
-                    Some(description),
-                    ctx.ident.agent_id.clone(),
-                    &workdir,
-                    ctx.env.session_cancel.clone(),
-                    report_every_secs.map(std::time::Duration::from_secs),
-                );
-                return ToolResult::ok(with_note(
-                    format!(
-                        "Background task {task_id} started. You can end your turn \
-                         (a completion notice will wake you when it finishes) or \
-                         continue with other work in parallel. No need to poll \
-                         task_output — the result arrives on its own."
-                    ),
-                    note.as_deref(),
-                ));
-            }
+            Some(description),
+            ctx.ident.agent_id.clone(),
+            &workdir,
+            ctx.env.session_cancel.clone(),
+            report_every_secs.map(std::time::Duration::from_secs),
+        );
+        return ToolResult::ok(with_note(
+            format!(
+                "Background task {task_id} started. You can end your turn \
+                 (a completion notice will wake you when it finishes) or \
+                 continue with other work in parallel. No need to poll \
+                 task_output — the result arrives on its own."
+            ),
+            note.as_deref(),
+        ));
+    }
 
-            let mut task = ctx.resources.background.spawn_for_foreground(
-                command,
-                Some(description),
-                ctx.ident.agent_id.clone(),
-                &workdir,
-                ctx.env.session_cancel.clone(),
-            );
-            let wait = tokio::time::Duration::from_secs(
-                timeout_secs
-                    .unwrap_or(DEFAULT_FOREGROUND_WAIT_SECS)
-                    .min(MAX_FOREGROUND_WAIT_SECS),
-            );
-            tokio::select! {
-                completion = &mut task.completion => {
-                    let Ok(completion) = completion else {
-                        return ToolResult::soft_error("Background command watcher stopped");
-                    };
-                    foreground_completion(completion, note.as_deref())
-                }
-                _ = tokio::time::sleep(wait) => {
-                    let completion_already_arrived =
-                        ctx.resources.background.promote_to_background(&task);
-                    if completion_already_arrived {
-                        let Ok(completion) = task.completion.await else {
-                            return ToolResult::soft_error(
-                                "Background command watcher stopped",
-                            );
-                        };
-                        return foreground_completion(completion, note.as_deref());
-                    }
-                    ToolResult::ok(format!(
-                        "Still running after {}s; moved to background task {}. \
-                         You can end your turn (the completion notice will wake you) \
-                         or continue other work in parallel. (task_terminate can \
-                         stop it if needed.)",
-                        wait.as_secs(),
-                        task.task_id,
-                    ))
-                }
-                _ = ctx.env.cancel.cancelled() => {
-                    stop_task(ctx, &task.task_id).await;
-                    ToolResult::soft_error("Command cancelled")
-                }
+    let mut task = ctx.resources.background.spawn_for_foreground(
+        command,
+        Some(description),
+        ctx.ident.agent_id.clone(),
+        &workdir,
+        ctx.env.session_cancel.clone(),
+    );
+    let wait = tokio::time::Duration::from_secs(
+        timeout_secs
+            .unwrap_or(DEFAULT_FOREGROUND_WAIT_SECS)
+            .min(MAX_FOREGROUND_WAIT_SECS),
+    );
+    tokio::select! {
+        completion = &mut task.completion => {
+            let Ok(completion) = completion else {
+                return ToolResult::soft_error("Background command watcher stopped");
+            };
+            foreground_completion(completion, note.as_deref())
+        }
+        _ = tokio::time::sleep(wait) => {
+            let completion_already_arrived =
+                ctx.resources.background.promote_to_background(&task);
+            if completion_already_arrived {
+                let Ok(completion) = task.completion.await else {
+                    return ToolResult::soft_error(
+                        "Background command watcher stopped",
+                    );
+                };
+                return foreground_completion(completion, note.as_deref());
             }
+            ToolResult::ok(format!(
+                "Still running after {}s; moved to background task {}. \
+                 You can end your turn (the completion notice will wake you) \
+                 or continue other work in parallel. (task_terminate can \
+                 stop it if needed.)",
+                wait.as_secs(),
+                task.task_id,
+            ))
+        }
+        _ = ctx.env.cancel.cancelled() => {
+            stop_task(ctx, &task.task_id).await;
+            ToolResult::soft_error("Command cancelled")
         }
     }
 }
 
 fn foreground_completion(
-    completion: crate::agent::exec::background::ForegroundCompletion,
+    completion: crate::agent::tasks::background::ForegroundCompletion,
     note: Option<&str>,
 ) -> ToolResult {
     let successful = matches!(completion.status, TaskStatus::Done { exit: Some(0) });
@@ -161,16 +156,6 @@ async fn stop_task(ctx: &ToolContext, task_id: &str) {
     };
     if let Some(stop) = &task.stop {
         stop.stop().await;
-    }
-}
-
-async fn continue_process(process_id: u64, stdin: Option<&str>, ctx: &ToolContext) -> ToolResult {
-    let Some(process) = ctx.resources.exec.get(process_id) else {
-        return ToolResult::soft_error(format!("process_id {process_id} 不存在（已结束或被清理）"));
-    };
-    match process.write_stdin(stdin.unwrap_or("")).await {
-        Ok(output) => ToolResult::ok(serde_json::to_string(&output).unwrap_or_default()),
-        Err(error) => ToolResult::soft_error(error),
     }
 }
 

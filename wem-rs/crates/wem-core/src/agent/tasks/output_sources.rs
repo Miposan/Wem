@@ -1,11 +1,10 @@
-//! 实体行为面 — 三种实体的读输出与停止入口实现
+//! 实体行为面 — 内置实体的读输出与停止入口实现
 //!
 //! 创建者在出生时声明自己的行为：输出在哪、怎么读（TaskOutputSource），
 //! 怎么停（TaskStop）。task_output / task_terminate 统一调它们，
 //! 不按种类分派——工具域因此不认识任何实体的内部。
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use async_trait::async_trait;
 
@@ -47,33 +46,6 @@ impl TaskOutputSource for FileOutput {
     }
 }
 
-/// 持久进程：内存缓冲快照（「现在打到哪了」——不等待，只收已产出的）
-pub struct ProcessOutput {
-    manager: Arc<crate::agent::exec::ExecManager>,
-    pid: u64,
-}
-
-impl ProcessOutput {
-    pub fn new(manager: Arc<crate::agent::exec::ExecManager>, pid: u64) -> Self {
-        Self { manager, pid }
-    }
-}
-
-#[async_trait]
-impl TaskOutputSource for ProcessOutput {
-    async fn read(&self, _offset: Option<usize>) -> Option<String> {
-        let proc = self.manager.get(self.pid)?;
-        let out = proc.yield_output(std::time::Duration::from_millis(0)).await;
-        let state = if out.running {
-            "running".to_string()
-        } else {
-            format!("exited ({:?})", out.exit_code)
-        };
-        (!out.output.is_empty())
-            .then(|| format!("(process {}, {}) {}", out.process_id, state, out.output))
-    }
-}
-
 /// 后台命令：停止 = 取消任务令牌（监视循环 select 到它，落 Cancelled 并写输出文件）
 pub struct TokenStop {
     token: tokio_util::sync::CancellationToken,
@@ -93,25 +65,6 @@ impl TaskStop for TokenStop {
         }
         self.token.cancel();
         true
-    }
-}
-
-/// 持久进程：停止 = 终止并摘除（ExecManager::remove 内部落定 Cancelled）
-pub struct ProcessStop {
-    manager: Arc<crate::agent::exec::ExecManager>,
-    pid: u64,
-}
-
-impl ProcessStop {
-    pub fn new(manager: Arc<crate::agent::exec::ExecManager>, pid: u64) -> Self {
-        Self { manager, pid }
-    }
-}
-
-#[async_trait]
-impl TaskStop for ProcessStop {
-    async fn stop(&self) -> bool {
-        self.manager.remove(self.pid)
     }
 }
 

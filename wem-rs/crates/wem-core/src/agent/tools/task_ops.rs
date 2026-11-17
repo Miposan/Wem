@@ -1,9 +1,9 @@
 //! TaskOps — 长任务控制面（02 阶段七）
 //!
-//! 三个动作覆盖三种长任务（后台命令 / 持久进程 / 子 agent）：
+//! 三个动作覆盖两种长任务（后台命令 / 子 agent）：
 //! - task_list     列出本 agent 仍在运行或待机的对象
-//! - task_output   读某个任务的输出（后台命令=落盘文件续读；进程=缓冲快照；子 agent=存档尾部）
-//! - task_terminate 终止某个任务（任务自己的令牌/进程句柄，不动别的）
+//! - task_output   读某个任务的输出（后台命令=落盘文件续读；子 agent=存档尾部）
+//! - task_terminate 终止某个任务（任务自己的令牌/句柄，不动别的）
 
 use std::sync::Arc;
 
@@ -37,17 +37,16 @@ impl Tool for TaskList {
         "task_list"
     }
     fn description(&self) -> &str {
-        "List this agent's running commands and persistent processes, optionally filtered by \
-         app id"
+        "List this agent's running commands, optionally filtered by app id"
     }
     fn input_schema(&self) -> Value {
         schema_for::<TaskListArgs>()
     }
     fn prompt(&self) -> &str {
         "List the active long-running tasks of this session.\n\
-         **When to use**: after starting a background command (shell_exec run_in_background) \
-         or shell process. Finished tasks are omitted; their completion message still contains \
-         the task id, and task_output can read that id directly.\n\
+         **When to use**: after starting a background command (shell_exec run_in_background). \
+         Finished tasks are omitted; their completion message still contains the task id, \
+         and task_output can read that id directly.\n\
          Pass app_id to inspect tasks owned by one app. Progress is shown when available.\n\
          Do not call this in a loop to watch status — roster pushes and completion notices \
          update on their own.\n\
@@ -145,8 +144,8 @@ impl Tool for TaskOutput {
     fn description(&self) -> &str {
         "Read task output plus live status (running / done / failed, start time). \
          Never empty: a running task reports what it printed so far. Background command = \
-         spill file (resumable via offset); persistent process = buffer snapshot. \
-         Pass several ids in one call instead of one call per task"
+         spill file (resumable via offset). Pass several ids in one call instead of one \
+         call per task"
     }
     fn input_schema(&self) -> Value {
         schema_for::<TaskOutputArgs>()
@@ -162,7 +161,7 @@ impl Tool for TaskOutput {
          **When to use**: a completion notice arrived and the tail isn't enough; \
          or you need mid-flight progress on a running task.\n\
          Background commands return the full spill file — pass `offset` to resume \
-         reading large outputs. Process output is the current buffer snapshot.\n\
+         reading large outputs.\n\
          **Do not poll**: the completion notice (exit status + output tail) arrives \
          on its own at the next step boundary. Check at most once per concrete need \
          (a hung task, mid-flight output you must inspect); re-checking every few \
@@ -372,7 +371,7 @@ pub struct TaskTerminate;
 
 #[derive(Deserialize, JsonSchema)]
 struct TaskTerminateArgs {
-    /// Task handle from task_list: a background command or persistent process id
+    /// Task handle from task_list: the id of a background command
     task_id: String,
 }
 
@@ -382,8 +381,8 @@ impl Tool for TaskTerminate {
         "task_terminate"
     }
     fn description(&self) -> &str {
-        "Terminate one long-running task (background command / persistent process) by id — \
-         other tasks of the session are not affected"
+        "Terminate one long-running task (background command) by id — other tasks of the \
+         session are not affected"
     }
     fn input_schema(&self) -> Value {
         schema_for::<TaskTerminateArgs>()

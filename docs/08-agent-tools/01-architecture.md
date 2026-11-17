@@ -273,7 +273,7 @@ Hook
 长任务登记
 ```
 
-Shell 的模型面适配层只解析 `Start / Continue` 两种调用形态；解释器启动、权限事实和前台、后台、交互进程编排在 `agent::shell` 域内完成。启动命令和非空 `stdin` 都会交给权限引擎，避免交互进程绕过已有规则。
+Shell 的模型面适配层只解析一种调用形态：跑一条新命令。解释器启动、权限事实和前台、后台命令编排在 `agent::shell` 域内完成。待执行的命令作为命令事实交给权限引擎，危险命令在启动前完成判定。
 
 工具结果超过自身上限时会保存到会话数据目录，正文只留最多 2,000 字符的预览，并把 `ToolArtifactRef` 留在 `ToolResult` 内容块里。预览优先在窗口后半段的最后一个换行处结束，避免模型看到半行。完整结果不再依赖预览字符串尾部的「文件在哪」提示；后续上下文裁剪只处理正文，路径和原始大小仍然是结构化事实。
 
@@ -308,7 +308,6 @@ flowchart TB
 
 ```text
 后台命令
-持久进程
 子 Agent
 未来 App 复杂对象
 ```
@@ -340,7 +339,6 @@ started_at / updated_at
 
 ```text
 shell / background-command
-shell / process
 agent / sub-agent          会话域子 Agent，不属于 App
 builtin:indexer / build    未来 App 对象
 ```
@@ -379,7 +377,7 @@ pub trait TaskStop: Send + Sync {
 
 `task_list` 只列当前仍有生命周期的对象，可按 App 过滤；终态登记行仍保留在表里，`task_output` 用完成消息里的 id 继续读取结果。`task_output` 和 `task_terminate` 统一调用登记行入口，不理解对象内部实现。输出源返回 `None` 表示暂无新输出；模型侧显示为「暂无输出」，客户端侧保留空态并继续按原 offset 轮询。
 
-**子 Agent 不在 task 域**：`task_list` / `task_output` / `task_terminate` 只服务 shell 域（后台命令与持久进程）。子 Agent 是对话伙伴，生命周期与控制面都不同——发现靠 `spawn_agent` 返回的 id，续聊用 `send_to_sub_agent`，释放槽位用 `release_agent`；它的结果由 `send_to_main` 交回，不走输出流。UI 的执行单元条仍然统一展示两类对象（那是呈现层，不是控制面）。
+**子 Agent 不在 task 域**：`task_list` / `task_output` / `task_terminate` 只服务 shell 域（后台命令）。子 Agent 是对话伙伴，生命周期与控制面都不同——发现靠 `spawn_agent` 返回的 id，续聊用 `send_to_sub_agent`，释放槽位用 `release_agent`；它的结果由 `send_to_main` 交回，不走输出流。UI 的执行单元条仍然统一展示两类对象（那是呈现层，不是控制面）。
 
 ## 八、App 私有状态
 

@@ -81,6 +81,5 @@ similar = "2"
 
 # CRDT 协同文档底座（feature = "loro" 时启用，当前未启用）
 loro = { version = "1.13", optional = true }
-portable-pty = "0.9"
 htmd = "0.5.5"
 sherpa-onnx = "1.13.7"

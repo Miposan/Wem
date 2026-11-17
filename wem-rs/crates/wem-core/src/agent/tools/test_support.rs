@@ -49,7 +49,6 @@ pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
             active_apps: Arc::new(active_apps),
             deferred_apps: Arc::new(Default::default()),
             app_host: Arc::new(crate::agent::apps::AppHost::new()),
-            exec: execution.processes.clone(),
             background: execution.background.clone(),
             tasks: execution.tasks.clone(),
             file_tracker: execution.file_tracker.clone(),

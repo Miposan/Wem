@@ -9,13 +9,12 @@
 //! - endpoints — 端点装配：产品配置合流成 ModelRegistry（provider 模块的注入口）
 //! - tools — 工具域：registry + 内置实现 + mcp（外部工具来源）
 //! - context — 装配域：组装/压缩/计量 + prompt 文案模板
-//! - permission — 权限引擎；exec — 子进程与后台任务；hooks / stats — 横切服务
+//! - permission — 权限引擎；hooks / stats — 横切服务
 //! - message_index — 从 Message 列表派生的分类索引
 
 pub mod apps;
 pub(crate) mod context;
 pub mod endpoints;
-pub mod exec;
 pub mod hooks;
 pub mod message_index;
 pub mod permission;

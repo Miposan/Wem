@@ -462,7 +462,7 @@ impl Session {
         })
     }
 
-    /// 会话全景：成员表（子 agent）+ 统一任务表（后台命令/持久进程）
+    /// 会话全景：成员表（子 agent）+ 统一任务表（后台命令）
     pub async fn roster(&self) -> SessionRoster {
         // 快照后锁外读状态：成员表的读锁不跨 await（跨了会堵住同分片的
         // 写操作——spawn / complete / cancel 全排队）

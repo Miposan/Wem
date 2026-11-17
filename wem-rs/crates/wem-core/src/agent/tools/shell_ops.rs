@@ -15,11 +15,9 @@ pub struct ShellExec;
 /// 短等待如 sleep 0.4 属正常技巧，放行）
 const PURE_WAIT_REJECT_SECS: f64 = 2.0;
 
-fn summary_label(args: &serde_json::Value, result: &ToolResult) -> &'static str {
+fn summary_label(result: &ToolResult) -> &'static str {
     if result.is_error() {
         "失败"
-    } else if args.get("process_id").is_some() {
-        "续写进程"
     } else if result.content.starts_with("Background task")
         || result.content.starts_with("Still running")
     {
@@ -55,11 +53,7 @@ impl Tool for ShellExec {
             .map(str::trim)
             .filter(|description| !description.is_empty())
         {
-            return format!("{}：{description}", summary_label(args, result));
-        }
-
-        if let Some(process_id) = args.get("process_id").and_then(|value| value.as_u64()) {
-            return format!("{}：{process_id}", summary_label(args, result));
+            return format!("{}：{description}", summary_label(result));
         }
 
         let command = args
@@ -67,7 +61,7 @@ impl Tool for ShellExec {
             .and_then(|value| value.as_str())
             .unwrap_or("?");
         let head = command.floor_char_boundary(command.len().min(60));
-        format!("运行 {}：{}", summary_label(args, result), &command[..head])
+        format!("运行 {}：{}", summary_label(result), &command[..head])
     }
 
     fn validate_input(&self, args: &serde_json::Value) -> Result<(), String> {
@@ -272,15 +266,12 @@ mod tests {
     use super::*;
     use crate::agent::tools::Tool;
 
-    /// 命令只有一条工具：exec_command / write_stdin 已并入 shell_exec。
-    /// 工具名越少，模型选择越少、请求前缀越稳。
+    /// 命令只有一条工具：前缀与后台都在 shell_exec 上。工具名越少，
+    /// 模型选择越少、请求前缀越稳。
     #[test]
     fn shell_tool_family_is_one_name() {
         let names = crate::agent::tools::AppRegistry::new().all_names();
         assert!(names.iter().any(|name| name == "shell_exec"));
-        for gone in ["exec_command", "write_stdin"] {
-            assert!(!names.contains(&gone.to_string()), "{gone} 不应单独暴露");
-        }
     }
 
     /// 纯等待识别的判定矩阵：导航段 / 回显段与睡眠同级，任何认不出的
@@ -306,17 +297,17 @@ mod tests {
         assert_eq!(pure_wait_secs("sleep 0.4; echo done"), Some(0.4));
     }
 
+    /// 工具面的参数表：跑一条命令所需的一切
     #[test]
-    fn unified_schema_covers_all_three_uses() {
+    fn schema_covers_the_run_arguments_only() {
         let schema = ShellExec.input_schema();
         let properties = schema.get("properties").expect("有 properties");
         for key in [
             "command",
             "description",
-            "process_id",
-            "stdin",
             "timeout_secs",
             "run_in_background",
+            "report_every_secs",
             "workdir",
         ] {
             assert!(
@@ -327,36 +318,17 @@ mod tests {
         let required = schema.get("required").and_then(|value| value.as_array());
         assert!(
             required.is_none_or(|items| !items.iter().any(|value| value == "command")),
-            "command 不该是必填（续读调用只给 process_id）"
+            "command 不该是必填（缺参数要走解析层的可读报错）"
         );
     }
 
+    /// 没给 command：说清楚该怎么调，不要静默。
     #[tokio::test]
-    async fn mixed_start_and_continue_fields_are_rejected() {
-        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
-        let out = ShellExec
-            .execute(
-                serde_json::json!({
-                    "command": "echo hi",
-                    "process_id": 1,
-                    "description": "run"
-                }),
-                &ctx,
-            )
-            .await;
-
-        assert!(out.is_error(), "{out:?}");
-        assert_eq!(out.content, "command 与 process_id 只能二选一");
-    }
-
-    /// 既没给 command 也没给 process_id：说清楚该怎么调，不要静默。
-    #[tokio::test]
-    async fn call_without_command_or_process_id_is_explained() {
+    async fn call_without_command_is_explained() {
         let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
         let out = ShellExec.execute(serde_json::json!({}), &ctx).await;
         let text = format!("{out:?}");
-        assert!(text.contains("command"), "错误要说清两种用法: {text}");
-        assert!(text.contains("process_id"), "{text}");
+        assert!(text.contains("command"), "错误要指明缺的参数: {text}");
     }
 
     #[tokio::test]

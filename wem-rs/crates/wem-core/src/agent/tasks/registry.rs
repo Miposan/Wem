@@ -2,7 +2,7 @@
 //!
 //! 实体生命周期管理的唯一家：工具只声明生什么
 //! （spawn），登记、任务令牌、终态防护（CAS）、通知、淘汰全在这里。
-//! settle 只在 Running 时生效——任何迟到的写（如被终止进程的退出 watcher）
+//! settle 只在 Running 时生效——任何迟到的写（如被终止任务的收尾）
 //! 都覆盖不了先到的终态，竞态从数据层防住，不靠调用方小心。
 
 use std::sync::{Arc, Mutex};
@@ -14,7 +14,7 @@ use wem_protocol::message::{ContentBlock, Message};
 use crate::agent::tools::ToolAppId;
 
 /// 受管对象所属的域。App 对象使用 ToolAppId；子 Agent 是会话域的一等
-/// 对象；shell 的后台命令和持久进程是执行域内置形态。
+/// 对象；shell 的后台命令是执行域内置形态。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TaskDomain {
     Shell,
@@ -43,13 +43,6 @@ impl TaskKind {
         }
     }
 
-    pub fn process() -> Self {
-        Self {
-            domain: TaskDomain::Shell,
-            kind: "process".into(),
-        }
-    }
-
     pub fn app_id(&self) -> Option<&ToolAppId> {
         match &self.domain {
             TaskDomain::App(app_id) => Some(app_id),
@@ -66,10 +59,6 @@ impl TaskKind {
 
     pub fn is_background_command(&self) -> bool {
         *self == Self::background_command()
-    }
-
-    pub fn is_process(&self) -> bool {
-        *self == Self::process()
     }
 }
 
@@ -160,7 +149,7 @@ impl TaskStatus {
 }
 
 /// 实体的停止入口：创建时由创建者声明「怎么停我」——后台命令取消任务
-/// 令牌、进程终止并摘除、子 agent 打断当前轮。task_terminate 统一调它，
+/// 令牌、子 agent 打断当前轮。task_terminate 统一调它，
 /// 不按种类分派（与读输出同一个模式：实体的内部只有创建者知道）
 #[async_trait::async_trait]
 pub trait TaskStop: Send + Sync {
@@ -169,7 +158,7 @@ pub trait TaskStop: Send + Sync {
 }
 
 /// 实体的读输出入口：创建时由创建者声明自己的输出在哪、怎么读
-/// （后台命令=落盘文件、进程=内存缓冲快照、子 agent=存档尾部）。
+/// （后台命令=落盘文件、子 agent=存档尾部）。
 /// task_output 统一调它，不按种类分派——工具域因此不认识任何实体的内部
 #[async_trait::async_trait]
 pub trait TaskOutputSource: Send + Sync {
@@ -190,7 +179,7 @@ pub struct TaskRecord {
     /// 发起/拥有这个执行单元的 agent；子 agent 任务归主 agent 所有
     pub agent_id: String,
     pub kind: TaskKind,
-    /// 展示名字（子 agent 由主 agent 命名；命令 / 进程为空）。task_list 与
+    /// 展示名字（子 agent 由主 agent 命名；命令为空）。task_list 与
     /// task_output / task_terminate 的寻址都接受它（空 = 无名，只认 id）
     pub name: String,
     /// 命令或任务说明
@@ -212,7 +201,7 @@ pub struct TaskSpawn {
     /// 发起/拥有这个执行单元的 agent
     pub agent_id: String,
     pub kind: TaskKind,
-    /// 展示名字（子 agent 用；命令 / 进程留空）
+    /// 展示名字（子 agent 用；命令留空）
     pub name: String,
     pub summary: String,
     /// 读输出入口的定位方式（创建者声明；None = 无可读输出）
@@ -408,14 +397,14 @@ impl TaskRegistry {
 
     /// 出生通道：登记（Running）+ 发任务令牌，返回 guard。
     /// 持 guard 的一方在实体结束时 settle / finish；框架不管监视——
-    /// 监视是执行逻辑（进程 wait / 轮次结束 / 到点），各实体不同
+    /// 监视是执行逻辑（命令 wait / 轮次结束 / 到点），各实体不同
     pub fn spawn(self: Arc<Self>, spec: TaskSpawn) -> TaskGuard {
         let id = uuid::Uuid::new_v4().simple().to_string();
         self.spawn_with_id(&id, spec)
     }
 
-    /// 指定 id 的出生（进程用 pid、子 agent 用自己的 agent_id——
-    /// 登记行 id 与实体的自然句柄一致，task_output/task_terminate 不用翻译）
+    /// 指定 id 的出生（子 agent 用自己的 agent_id——登记行 id 与实体的
+    /// 自然句柄一致，task_output/task_terminate 不用翻译）
     pub fn spawn_with_id(self: Arc<Self>, id: &str, spec: TaskSpawn) -> TaskGuard {
         let spec_agent_id = spec.agent_id.clone();
         self.register(TaskRecord {
@@ -449,7 +438,7 @@ impl TaskRegistry {
     }
 
     /// 落定（CAS 语义）：登记行仍是 Running 才生效——任何迟到的写
-    /// （被终止进程的退出 watcher、取消竞态中的收尾）都覆盖不了先到的终态。
+    /// （被终止任务的收尾、取消竞态中的写）都覆盖不了先到的终态。
     /// 返回是否生效
     pub fn settle(&self, task_id: &str, status: TaskStatus) -> bool {
         let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
@@ -689,7 +678,7 @@ mod tests {
         assert!(reg.find_for_agent("main", "sub-task").is_none());
     }
 
-    /// CAS：先到的终态不被迟到的写覆盖（被终止进程的退出 watcher 竞态）
+    /// CAS：先到的终态不被迟到的写覆盖（被终止任务的收尾竞态）
     #[test]
     fn settle_is_cas_late_writer_rejected() {
         let reg = TaskRegistry::new_for_test();
@@ -793,7 +782,7 @@ mod tests {
         let reg = Arc::new(TaskRegistry::new_for_test());
         reg.clone().spawn(TaskSpawn {
             agent_id: "main".into(),
-            kind: TaskKind::process(),
+            kind: TaskKind::background_command(),
             name: String::new(),
             summary: "x".into(),
             output: None,

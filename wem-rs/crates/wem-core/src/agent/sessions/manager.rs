@@ -530,17 +530,6 @@ impl SessionManager {
                 runtime.lock().await.cancel.cancel();
             }
         }
-        let task_registry = session.execution.tasks.clone();
-        let exec_mgr = session.execution.processes.clone();
-        let running_processes: Vec<u64> = task_registry
-            .list()
-            .into_iter()
-            .filter(|record| record.kind.is_process())
-            .filter_map(|record| record.id.parse::<u64>().ok())
-            .collect();
-        for pid in running_processes {
-            exec_mgr.remove(pid);
-        }
         // 此处等待的是实际执行任务持有的读租约，不是启动 API 的调用栈。
         // 取消只发出退出信号；写租约返回即表示 loop 与 DoneCallback 都已结束。
         // 与 unload 同一条纪律：写锁只用来排干在途读者，拿到即释放。
@@ -549,7 +538,7 @@ impl SessionManager {
         let closing = session.wait_closed().await;
         drop(closing);
         session.execution.background.shutdown().await;
-        // 本会话的持久进程随 Session 终止；任务登记行由 Session 资源一起释放。
+        // 任务登记行由 Session 资源一起释放。
         if let Some(db) = self.deps.db.as_ref() {
             match crate::repo::agent_repo::list_by_session(db, &id) {
                 Ok(rows) => agent_ids.extend(rows.into_iter().map(|row| row.id)),

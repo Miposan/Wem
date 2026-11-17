@@ -8,8 +8,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::agent::exec::{BackgroundTaskManager, ExecManager};
-use crate::agent::tasks::TaskRegistry;
+use crate::agent::tasks::{BackgroundTaskManager, TaskRegistry};
 use tokio_util::sync::CancellationToken;
 use wem_protocol::event::AgentEvent;
 use wem_protocol::message::Message;
@@ -103,8 +102,6 @@ pub struct ToolResources {
     pub deferred_apps: Arc<HashSet<String>>,
     /// 本 Session 的 App 实例存活状态。
     pub app_host: Arc<crate::agent::apps::AppHost>,
-    /// 持久进程管理（shell_exec 的 process_id 分支 / task_output 用）
-    pub exec: Arc<ExecManager>,
     /// 后台任务管理（shell_exec 的 run_in_background / task_terminate 用）
     pub background: Arc<BackgroundTaskManager>,
     /// 统一长任务登记（task_list / task_output / task_terminate 用）

@@ -58,7 +58,6 @@ full  -> 不限制网络
 
 - `shell_exec` 前台命令；
 - `shell_exec` 后台命令；
-- `shell_exec` 持久进程；
 - MCP stdio server；
 - 其它后续增加的外部进程工具。
 
