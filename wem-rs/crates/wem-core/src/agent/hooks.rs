@@ -136,7 +136,17 @@ impl HookEngine {
 /// 执行单个 hook 命令：stdin 喂 JSON payload；退出码三级 + stdout JSON 决策。
 /// 超时按 exit 1（给用户看的错误）处理
 async fn run_hook(command: &str, payload: &serde_json::Value) -> std::io::Result<HookOutcome> {
-    use tokio::io::AsyncWriteExt;
+    run_hook_with_timeout(command, payload, HOOK_TIMEOUT).await
+}
+
+/// run_hook 的实现。超时单独传参，是为了让测试用毫秒级超时走同一条路径——
+/// 否则验证一次超时要真等满 HOOK_TIMEOUT
+async fn run_hook_with_timeout(
+    command: &str,
+    payload: &serde_json::Value,
+    timeout: std::time::Duration,
+) -> std::io::Result<HookOutcome> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let json = serde_json::to_string(payload).unwrap_or_default();
 
     let mut cmd = if cfg!(target_os = "windows") {
@@ -152,23 +162,62 @@ async fn run_hook(command: &str, payload: &serde_json::Value) -> std::io::Result
     let mut child = cmd
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
 
-    if let Some(stdin) = child.stdin.as_mut() {
+    // stdin 写完就关：hook 读到 EOF 才开始干活
+    if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(json.as_bytes()).await;
+        drop(stdin);
     }
-    let output = match tokio::time::timeout(HOOK_TIMEOUT, child.wait_with_output()).await {
-        Ok(out) => out?,
-        Err(_) => {
-            // 超时：wait future 丢弃 → child 丢弃 → kill_on_drop 杀掉；按非阻断处理
-            tracing::warn!(%command, "hook 超时（10s），按非阻断错误处理");
-            return Ok(HookOutcome::pass());
-        }
-    };
 
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(classify_output(&stdout, output.status.code()))
+    // 先挂上读取任务再 wait：顺序反过来，输出超过管道缓冲就是两边互等
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let reader = tokio::spawn(async move {
+        let mut out = Vec::new();
+        if let Some(stream) = stdout.as_mut() {
+            let _ = stream.read_to_end(&mut out).await;
+        }
+        // stderr 不进判定，但必须读掉，否则写满同样卡住子进程
+        if let Some(stream) = stderr.as_mut() {
+            let _ = stream.read_to_end(&mut Vec::new()).await;
+        }
+        out
+    });
+
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(status) => {
+            let status = status?;
+            let stdout = String::from_utf8_lossy(&reader.await.unwrap_or_default())
+                .trim()
+                .to_string();
+            Ok(classify_output(&stdout, status.code()))
+        }
+        Err(_) => {
+            // 超时：杀整棵树。只杀 cmd 的话，powershell 这类孙进程仍然活着并
+            // 占着管道写端，读管道的任务要等它自己退出——「10 秒超时实际等满
+            // 30 秒」就是这么来的
+            tracing::warn!(%command, "hook 超时，按非阻断错误处理");
+            kill_process_tree(&mut child);
+            // 收尾有上限：杀树之后应当立刻 EOF，万一没有也不拖住运行时
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), reader).await;
+            Ok(HookOutcome::pass())
+        }
+    }
+}
+
+/// 杀整棵进程树（超时路径专用）：Windows 上 cmd 拉起的孙子进程不受
+/// kill_on_drop 管，必须 taskkill /T
+fn kill_process_tree(child: &mut tokio::process::Child) {
+    #[cfg(target_os = "windows")]
+    if let Some(pid) = child.id() {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status();
+    }
+    let _ = child.start_kill();
 }
 
 /// 退出码三级 + stdout JSON 决策的纯解析（shell 无关，便于单测直喂字符串）。
@@ -280,7 +329,8 @@ mod tests {
         assert_eq!(out.output.as_deref(), Some("plain-text"));
     }
 
-    /// 真实进程执行：超时防线（脚本 sleep 超过 HOOK_TIMEOUT 时按放行返回）
+    /// 真实进程执行：超时防线。超时值用毫秒注入，走的是同一条代码路径——
+    /// 真等 10 秒验证一次的用例，跑一次就没人愿意再跑
     #[tokio::test]
     async fn hook_timeout_is_nonblocking() {
         let cmd = if cfg!(target_os = "windows") {
@@ -289,12 +339,18 @@ mod tests {
             "sleep 30"
         };
         let started = std::time::Instant::now();
-        let out = run_hook(cmd, &serde_json::json!({})).await.unwrap();
+        let out = run_hook_with_timeout(
+            cmd,
+            &serde_json::json!({}),
+            std::time::Duration::from_millis(300),
+        )
+        .await
+        .unwrap();
         assert!(matches!(out.decision, HookDecision::Pass), "超时按放行");
-        // 不应真的等满 30s（10s 超时 + 宽限）
+        // 卡在「孙进程占着管道」的话这里会等满 30 秒：杀整棵树之后应立即收尾
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(20),
-            "超时应生效"
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "超时应立即生效，且不能留下占着管道的孙进程"
         );
     }
 }

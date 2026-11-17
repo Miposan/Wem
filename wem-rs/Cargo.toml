@@ -7,3 +7,12 @@ members = [
     "crates/wem",
 ]
 resolver = "2"
+
+# 开发构建：只保留行号级调试信息。完整 DWARF 让 target/debug 长到几十 GB
+# （实测 40 GB），链接也更慢；行号级仍能定位 panic 与断点所在行
+[profile.dev]
+debug = "line-tables-only"
+
+# 依赖几乎不需要单步调试，去掉它们的调试信息是体积大头
+[profile.dev.package."*"]
+debug = false

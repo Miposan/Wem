@@ -33,6 +33,10 @@ pub struct ExecProcess {
     log: Arc<Mutex<OutputLog>>,
     notify: Arc<Notify>,
     closed: Arc<AtomicBool>,
+    /// 进程结束信号。`closed` 是给同步查询用的标记，这里是给异步等待用的
+    /// 通道：`Notify` 的许可只发给一个等待者，被别处（如 yield_output）取走
+    /// 时等待者会永久挂住；watch 值不会丢，谁读都读得到
+    exit_tx: tokio::sync::watch::Sender<bool>,
     exit_code: Arc<Mutex<Option<i32>>>,
     writer: Arc<AsyncMutex<Box<dyn Write + Send>>>,
 }
@@ -62,6 +66,19 @@ impl ExecProcess {
 
     pub fn has_exited(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// 等进程退出（stdout/stderr 都 EOF 之后才算结束）。
+    /// 退出 watcher 用它，而不是按固定间隔轮询：轮询让「任务完成」的通知最多
+    /// 迟一个周期（实测 500ms），也让「等任务结束」的测试白等
+    pub async fn wait_exited(&self) {
+        let mut rx = self.exit_tx.subscribe();
+        if *rx.borrow() {
+            return;
+        }
+        // 订阅之后再看当前值：两步之间发生的置位由 borrow() 兜住，之后的由
+        // changed() 兜住，不存在丢失唤醒的窗口
+        let _ = rx.changed().await;
     }
 
     /// 进程退出码（未退出 = None）
@@ -137,6 +154,7 @@ impl ExecProcess {
             let _ = child.kill_tree();
         }
         self.closed.store(true, Ordering::Release);
+        self.exit_tx.send_replace(true);
         self.notify.notify_one();
     }
 
@@ -165,37 +183,22 @@ impl ExecProcess {
         let stderr = child.stderr.take().ok_or("stderr 管道不可用")?;
         let stdin = child.stdin.take().ok_or("stdin 管道不可用")?;
 
-        let (log, notify, closed, exit_code, open_streams) = shared_state(2);
+        let state = shared_state(2);
         let child = Arc::new(Mutex::new(Some(ProcChild::Std(child))));
 
         // stdout 读线程
-        spawn_reader(
-            stdout,
-            Arc::clone(&log),
-            Arc::clone(&notify),
-            Arc::clone(&closed),
-            Arc::clone(&exit_code),
-            Arc::clone(&child),
-            Arc::clone(&open_streams),
-        );
+        spawn_reader(stdout, state.clone(), Arc::clone(&child));
         // stderr 读线程
-        spawn_reader(
-            stderr,
-            log.clone(),
-            notify.clone(),
-            closed.clone(),
-            exit_code.clone(),
-            child.clone(),
-            open_streams,
-        );
+        spawn_reader(stderr, state.clone(), Arc::clone(&child));
 
         Ok(Arc::new(Self {
             id,
             child,
-            log,
-            notify,
-            closed,
-            exit_code,
+            log: state.log,
+            notify: state.notify,
+            closed: state.closed,
+            exit_tx: state.exit_tx,
+            exit_code: state.exit_code,
             writer: Arc::new(AsyncMutex::new(Box::new(stdin))),
         }))
     }
@@ -244,18 +247,13 @@ impl ExecProcess {
             .take_writer()
             .map_err(|e| format!("writer: {e}"))?;
 
-        let (log, notify, closed, exit_code, open_streams) = shared_state(1);
+        let state = shared_state(1);
         let child = Arc::new(Mutex::new(Some(ProcChild::Pty(child))));
 
         // master 必须随读线程存活（否则 drop 关闭 PTY，输出全丢）
         let master = pair.master;
-        let (log_t, notify_t, closed_t, exit_code_t, child_t) = (
-            Arc::clone(&log),
-            Arc::clone(&notify),
-            Arc::clone(&closed),
-            Arc::clone(&exit_code),
-            Arc::clone(&child),
-        );
+        let state_t = state.clone();
+        let child_t = Arc::clone(&child);
         tokio::task::spawn_blocking(move || {
             let _pty_guard = master;
             let mut buf = [0u8; 8192];
@@ -263,18 +261,20 @@ impl ExecProcess {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => {
                         if let Some(code) = collect_exit_code(&child_t) {
-                            *exit_code_t.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
+                            *state_t.exit_code.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(code);
                         }
-                        mark_stream_closed(&closed_t, &open_streams);
-                        notify_t.notify_one();
+                        mark_stream_closed(&state_t);
+                        state_t.notify.notify_one();
                         break;
                     }
                     Ok(n) => {
-                        log_t
+                        state_t
+                            .log
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .push(&buf[..n]);
-                        notify_t.notify_one();
+                        state_t.notify.notify_one();
                     }
                 }
             }
@@ -283,10 +283,11 @@ impl ExecProcess {
         Ok(Arc::new(Self {
             id,
             child,
-            log,
-            notify,
-            closed,
-            exit_code,
+            log: state.log,
+            notify: state.notify,
+            closed: state.closed,
+            exit_tx: state.exit_tx,
+            exit_code: state.exit_code,
             writer: Arc::new(AsyncMutex::new(writer)),
         }))
     }
@@ -300,29 +301,35 @@ impl Drop for ExecProcess {
 
 // ─── 辅助 ──────────────────────────────────────────────────
 
-/// 进程运行时共享句柄集：输出日志 / 唤醒通知 / 已结束标记 / 退出码 /
-/// 尚未 EOF 的输出流数。Windows 必须等 stdout、stderr 都关闭才算进程结束。
-pub(crate) type SharedState = (
-    Arc<Mutex<OutputLog>>,
-    Arc<Notify>,
-    Arc<AtomicBool>,
-    Arc<Mutex<Option<i32>>>,
-    Arc<AtomicUsize>,
-);
-
-fn shared_state(stream_count: usize) -> SharedState {
-    (
-        Arc::new(Mutex::new(OutputLog::new(OUTPUT_CAP_BYTES))),
-        Arc::new(Notify::new()),
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(Mutex::new(None)),
-        Arc::new(AtomicUsize::new(stream_count)),
-    )
+/// 进程运行时共享句柄集：输出日志 / 唤醒通知 / 已结束标记 / 结束信号通道 /
+/// 退出码 / 尚未 EOF 的输出流数。Windows 必须等 stdout、stderr 都关闭才算
+/// 进程结束。打包成一个结构体而不是一长串参数：读线程只需要这一包
+#[derive(Clone)]
+pub(crate) struct SharedState {
+    log: Arc<Mutex<OutputLog>>,
+    notify: Arc<Notify>,
+    closed: Arc<AtomicBool>,
+    exit_tx: tokio::sync::watch::Sender<bool>,
+    exit_code: Arc<Mutex<Option<i32>>>,
+    open_streams: Arc<AtomicUsize>,
 }
 
-fn mark_stream_closed(closed: &AtomicBool, open_streams: &AtomicUsize) {
-    if open_streams.fetch_sub(1, Ordering::AcqRel) == 1 {
-        closed.store(true, Ordering::Release);
+fn shared_state(stream_count: usize) -> SharedState {
+    SharedState {
+        log: Arc::new(Mutex::new(OutputLog::new(OUTPUT_CAP_BYTES))),
+        notify: Arc::new(Notify::new()),
+        closed: Arc::new(AtomicBool::new(false)),
+        exit_tx: tokio::sync::watch::channel(false).0,
+        exit_code: Arc::new(Mutex::new(None)),
+        open_streams: Arc::new(AtomicUsize::new(stream_count)),
+    }
+}
+
+/// 一个输出流读到 EOF：最后一个流关掉时置「已结束」并发出结束信号
+fn mark_stream_closed(state: &SharedState) {
+    if state.open_streams.fetch_sub(1, Ordering::AcqRel) == 1 {
+        state.closed.store(true, Ordering::Release);
+        state.exit_tx.send_replace(true);
     }
 }
 
@@ -330,12 +337,8 @@ fn mark_stream_closed(closed: &AtomicBool, open_streams: &AtomicUsize) {
 #[cfg(target_os = "windows")]
 fn spawn_reader(
     stream: impl Read + Send + 'static,
-    log: Arc<Mutex<OutputLog>>,
-    notify: Arc<Notify>,
-    closed: Arc<AtomicBool>,
-    exit_code: Arc<Mutex<Option<i32>>>,
+    state: SharedState,
     child: Arc<Mutex<Option<ProcChild>>>,
-    open_streams: Arc<AtomicUsize>,
 ) {
     tokio::task::spawn_blocking(move || {
         let mut reader = Box::new(stream) as Box<dyn Read + Send>;
@@ -344,17 +347,19 @@ fn spawn_reader(
             match reader.read(&mut buf) {
                 Ok(0) | Err(_) => {
                     if let Some(code) = collect_exit_code(&child) {
-                        *exit_code.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
+                        *state.exit_code.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
                     }
-                    mark_stream_closed(&closed, &open_streams);
-                    notify.notify_one();
+                    mark_stream_closed(&state);
+                    state.notify.notify_one();
                     break;
                 }
                 Ok(n) => {
-                    log.lock()
+                    state
+                        .log
+                        .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .push(&buf[..n]);
-                    notify.notify_one();
+                    state.notify.notify_one();
                 }
             }
         }

@@ -130,9 +130,7 @@ impl ExecManager {
         let command = command.to_string();
         let pid = id;
         tokio::spawn(async move {
-            while !proc.has_exited() {
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            }
+            proc.wait_exited().await;
             let exit = proc.exit_code();
             guard.finish(
                 TaskStatus::Done { exit },

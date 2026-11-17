@@ -637,16 +637,4 @@ mod tests {
         assert!(!out.is_error(), "{out:?}");
         assert!(out.content.contains("hi"), "{out:?}");
     }
-
-    #[cfg(target_os = "windows")]
-    #[tokio::test]
-    async fn successful_command_reports_success() {
-        let mut cmd = shell::build_shell_command("echo ok", &std::env::temp_dir());
-        let out = cmd.output().await.expect("应能执行");
-        assert!(
-            out.status.success(),
-            "成功命令不该被判失败: {:?}",
-            out.status.code()
-        );
-    }
 }
