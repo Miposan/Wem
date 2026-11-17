@@ -463,7 +463,13 @@ impl App {
                 .collect::<Vec<_>>();
             let entries = crate::app::session_ops::rebuild_entries(&messages);
             let view = self.units.views.entry(agent_id).or_default();
-            view.chat.set_entries(entries);
+            if view.chat.entries.is_empty() {
+                view.chat.set_entries(entries);
+            }
+            // 视图已有内容就不覆盖：子 agent 的每个事件从第一个起就在进视图
+            //（不管有没有人在观察），切进来时存档只是给「从未见过」的视图补底。
+            // 覆盖会把流式缓冲与进行中的工具卡抹掉，内容倒退到落库水位——
+            // 用户看到的就是闪一下、回到旧内容
         }
     }
 
@@ -764,6 +770,48 @@ mod tests {
             ),
             "主视图切主 agent"
         );
+    }
+
+    /// 存档只补空视图：子 agent 的事件从第一个起就在进视图（不管有没有人
+    /// 观察），切进正在跑的 agent 时存档若整表覆盖，会把流式现场抹掉、
+    /// 内容倒退到落库水位——用户看到的就是闪一下回到旧内容
+    #[tokio::test]
+    async fn archive_fills_empty_view_only() {
+        let mut app = crate::test_support::test_app().await;
+        app.units.apply_roster(roster_with(&["s1", "s2"], &[]));
+
+        // 视图已有 live 内容 → 存档不覆盖
+        app.units.set_observe(ObserveTarget::Sub("s1".into()));
+        app.units
+            .views
+            .entry("s1".into())
+            .or_default()
+            .chat
+            .push_entry(ChatEntry::UserMessage {
+                text: "live".into(),
+            });
+        app.apply_agent_archive("s1".into(), Ok(archive_page("archive")));
+        let view = app.units.views.get("s1").unwrap();
+        assert!(
+            matches!(&view.chat.entries[0], ChatEntry::UserMessage { text } if text == "live"),
+            "live 视图不被存档覆盖"
+        );
+
+        // 空视图（从未收到过事件的 agent）→ 存档补底
+        app.units.set_observe(ObserveTarget::Sub("s2".into()));
+        app.apply_agent_archive("s2".into(), Ok(archive_page("archive")));
+        let view = app.units.views.get("s2").unwrap();
+        assert_eq!(view.chat.entries.len(), 1, "空视图由存档填充");
+    }
+
+    fn archive_page(text: &str) -> wem_protocol::session::AgentHistoryPage {
+        wem_protocol::session::AgentHistoryPage {
+            entries: vec![wem_protocol::session::AgentHistoryEntry::Message {
+                seq: 1,
+                message: wem_protocol::message::Message::user(text),
+            }],
+            next_cursor: None,
+        }
     }
 
     /// 任务视图只读：任务不是可对话实体，键不进输入区（否则消息会静默发给
