@@ -732,14 +732,8 @@ fn apply_action_to_entries(
             replaced_through_seq,
         } => {
             if let Some(summary) = summaries.get(summary_seq) {
-                // 边界之前的历史被取代：重放时只保留压缩消息，之后的原始消息
-                // 由调用方按 seq 续上（不在这里复制内容）
-                entries.retain(|entry| {
-                    !matches!(
-                        entry,
-                        AgentHistoryEntry::Message { seq, .. } if *seq <= *replaced_through_seq
-                    )
-                });
+                // 压缩只影响模型视图：界面历史保留全部原始消息，只在这里打一个标记
+                // （用户要能回看压缩之前的完整对话）
                 entries.push(AgentHistoryEntry::CompactBoundary {
                     seq: row.seq,
                     summary: summary.clone(),
@@ -1299,6 +1293,58 @@ mod tests {
                 .iter()
                 .any(|text| text == &"m3" || text == &"m4" || text == &"m5"),
             "回退掉的消息不能出现在压缩后的视图里: {texts:?}"
+        );
+    }
+
+    /// 压缩只影响模型视图：界面历史保留压缩之前的全部消息，只留一个边界标记。
+    #[test]
+    fn history_page_keeps_messages_before_compact_boundary() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        for i in 0..6 {
+            append(
+                &conn,
+                "s1",
+                Some("s1"),
+                &Message::user(format!("m{i}")),
+                "t",
+            )
+            .unwrap();
+        }
+        write_history(
+            &conn,
+            "s1",
+            Some("s1"),
+            &HistoryWrite::Compact {
+                summary: Message::user("summary"),
+                replaced_messages: 4,
+            },
+            "t",
+        )
+        .unwrap();
+
+        let page = history_page(&conn, "s1", None, 100);
+        let texts: Vec<&str> = page
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                wem_protocol::session::AgentHistoryEntry::Message { message, .. } => {
+                    message.text_content()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            ["m0", "m1", "m2", "m3", "m4", "m5"],
+            "压缩不能从界面历史里删消息: {texts:?}"
+        );
+        assert!(
+            page.entries.iter().any(|entry| matches!(
+                entry,
+                wem_protocol::session::AgentHistoryEntry::CompactBoundary { .. }
+            )),
+            "压缩处要留一个边界标记"
         );
     }
 
