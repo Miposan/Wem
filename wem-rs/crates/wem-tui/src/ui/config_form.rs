@@ -17,6 +17,8 @@ use crate::app::config_form::{ConfigStage, FieldRow, ListRow};
 
 /// 渲染入口（/config 浮层）
 pub fn render(f: &mut Frame, app: &App) {
+    // 整页视图（与上下文页同一待遇）：先清全屏，四层视图内切换
+    f.render_widget(Clear, f.area());
     match app.config_form.stage {
         ConfigStage::List => render_list(f, app),
         ConfigStage::Edit => render_edit(f, app),
@@ -64,7 +66,7 @@ fn row_line(
 // ─── 列表页 ───────────────────────────────────────────────────
 
 fn render_list(f: &mut Frame, app: &App) {
-    let area = super::layout::centered_rect(64, 62, f.area());
+    let area = f.area();
     f.render_widget(Clear, area);
     // 标题带 dirty 标记：有未保存改动时显式提示（比右下角消息更醒目）
     let dirty_mark = if app.config_form.dirty {
@@ -182,7 +184,13 @@ fn render_list(f: &mut Frame, app: &App) {
 // ─── 编辑页 ───────────────────────────────────────────────────
 
 fn render_edit(f: &mut Frame, app: &App) {
-    let area = super::layout::centered_rect(70, 70, f.area());
+    // 高度吃满；宽度封顶 120 列居中——超宽屏上 300 列的输入行没法看
+    let mut area = f.area();
+    if area.width > 120 {
+        let excess = area.width - 120;
+        area.x += excess / 2;
+        area.width = 120;
+    }
     f.render_widget(Clear, area);
     let pi = match app.config_form.list_row {
         ListRow::Provider(i) => i,
