@@ -126,6 +126,7 @@ impl Provider for MockProvider {
         &self,
         _system: &str,
         _messages: &[wem_protocol::message::ProviderMessage],
+        _tools: &[crate::agent::provider::ToolDef],
     ) -> Result<String, ProviderError> {
         // 压缩摘要的 mock 产出
         Ok("(mock compact summary)".to_string())

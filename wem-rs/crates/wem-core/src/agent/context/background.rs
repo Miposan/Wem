@@ -33,23 +33,28 @@ pub(crate) struct BackgroundCompactJob {
 /// 共用本入口——去重靠 ContextManager 内部状态位（进行中 / 待应用 / 压不动
 /// 上限都会拒绝）。
 pub(crate) async fn schedule_compact(cm: &Arc<Mutex<ContextManager>>, job: BackgroundCompactJob) {
-    let job_id = {
+    let (request, job_id) = {
         let mut guard = cm.lock().await;
-        if !guard.take_summary_request() {
+        let Some(request) = guard.take_summary_request() else {
             return;
-        }
+        };
         // 压缩触发留痕（可观测 3.9）：前后用量事后从 Usage 事件可对
         let snap = guard.snapshot();
         tracing::info!(used = snap.used, max = snap.max, "compact scheduled");
-        guard.mark_compact_started()
+        (request, guard.mark_compact_started())
     };
-    tokio::spawn(run(cm.clone(), job, job_id));
+    tokio::spawn(run(cm.clone(), job, request, job_id));
 }
 
 /// 任务体：快照 → 摘要（select 会话级取消）→ 结果入槽 / 失败复位。
 /// 失败与取消都复位 in_flight——下次触发可再试（取消场景下会话已在销毁，
 /// 复位只是保持状态一致，无实际后果）
-async fn run(cm: Arc<Mutex<ContextManager>>, job: BackgroundCompactJob, job_id: u64) {
+async fn run(
+    cm: Arc<Mutex<ContextManager>>,
+    job: BackgroundCompactJob,
+    request: super::compact::SummaryRequest,
+    job_id: u64,
+) {
     // 快照：短锁 clone（锁只护拷贝的瞬间，摘要全程不持锁）
     let messages: Vec<_> = {
         let cm = cm.lock().await;
@@ -59,7 +64,7 @@ async fn run(cm: Arc<Mutex<ContextManager>>, job: BackgroundCompactJob, job_id: 
         _ = job.cancel.cancelled() => None,
         r = summarize(
             &messages,
-            "",
+            Some(&request),
             job.provider.as_ref(),
             job.keep_tail,
             job.context_budget,

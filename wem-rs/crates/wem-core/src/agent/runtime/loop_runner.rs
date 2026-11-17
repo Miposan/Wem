@@ -1387,7 +1387,7 @@ impl AgentLoop {
             .context_manager
             .lock()
             .await
-            .compact(provider.as_ref(), &persist)
+            .compact(provider.as_ref(), &persist, None)
             .await
         {
             Ok(()) => true,

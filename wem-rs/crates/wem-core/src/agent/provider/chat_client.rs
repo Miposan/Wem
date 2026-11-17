@@ -271,44 +271,6 @@ impl ChatClient {
             }
         }))
     }
-
-    /// 非流式调用（ContextManager 摘要用；摘要不走思考，覆盖传 None 由调用方决定）
-    async fn complete_chat(
-        &self,
-        system: &str,
-        messages: &[ProviderMessage],
-    ) -> Result<String, ProviderError> {
-        let selected_model = normalize_model(&self.config.model);
-        let vision = self.config.vision_models.contains(&selected_model);
-        let body = json!({
-            "model": selected_model,
-            "messages": Self::convert_messages(system, messages, vision),
-            "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
-            "max_tokens": self.config.max_tokens,
-            "max_completion_tokens": self.config.max_tokens,
-            "stream": false,
-        });
-
-        let resp = super::http::send(
-            self.auth_req(
-                self.http
-                    .post(self.endpoint())
-                    .header("content-type", "application/json")
-                    .json(&body),
-            ),
-        )
-        .await?;
-
-        let json: Value = resp
-            .json()
-            .await
-            .map_err(|e| ProviderError::Serialization(e.to_string()))?;
-        Ok(json["choices"]
-            .get(0)
-            .and_then(|c| c["message"]["content"].as_str())
-            .unwrap_or("")
-            .to_string())
-    }
 }
 
 #[async_trait]
@@ -326,8 +288,41 @@ impl Provider for ChatClient {
         &self,
         system: &str,
         messages: &[ProviderMessage],
+        tools: &[ToolDef],
     ) -> Result<String, ProviderError> {
-        self.complete_chat(system, messages).await
+        let selected_model = normalize_model(&self.config.model);
+        let vision = self.config.vision_models.contains(&selected_model);
+        let mut body = json!({
+            "model": selected_model,
+            "messages": Self::convert_messages(system, messages, vision),
+            "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
+            "max_tokens": self.config.max_tokens,
+            "max_completion_tokens": self.config.max_tokens,
+            "stream": false,
+        });
+        // 工具定义是缓存前缀的第一段：少带一个，后面整段历史都不命中
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(Self::convert_tools(tools));
+        }
+
+        let resp = super::http::send(
+            self.auth_req(
+                self.http
+                    .post(self.endpoint())
+                    .header("content-type", "application/json")
+                    .json(&body),
+            ),
+        )
+        .await?;
+        let json: Value = resp
+            .json()
+            .await
+            .map_err(|e| ProviderError::Serialization(e.to_string()))?;
+        Ok(json["choices"]
+            .get(0)
+            .and_then(|c| c["message"]["content"].as_str())
+            .unwrap_or("")
+            .to_string())
     }
 }
 

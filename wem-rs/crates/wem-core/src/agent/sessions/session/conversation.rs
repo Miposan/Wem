@@ -414,7 +414,12 @@ impl Session {
             .deps
             .main_persist_fn(main_agent_key(&self.id), self.id.clone());
         let result = match route {
-            Ok((_model, provider)) => cm.lock().await.compact(provider.as_ref(), &persist).await,
+            Ok((_model, provider)) => {
+                cm.lock()
+                    .await
+                    .compact(provider.as_ref(), &persist, None)
+                    .await
+            }
             Err(e) => Err(e),
         };
         // 正常路径同步复位（调用方紧接着就能起新一轮），并撤掉兜底

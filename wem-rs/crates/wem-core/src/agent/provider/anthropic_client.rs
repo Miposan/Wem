@@ -449,40 +449,26 @@ impl Provider for AnthropicClient {
         }))
     }
 
-    /// 非流式调用 — 一次性返回完整文本
-    /// 主要供 ContextManager 做上下文压缩/摘要时使用
+    /// 非流式：摘要这类一次性调用。缓存断点照打——调用方传的是「真实请求的
+    /// 前缀 + 末尾指令」，工具/system/历史都对得上，命中后只有指令按全价算
     async fn complete_generation(
         &self,
         system: &str,
         messages: &[ProviderMessage],
+        tools: &[ToolDef],
     ) -> Result<String, ProviderError> {
         let selected_model = normalize_model(&self.config.model);
         let vision = self.config.vision_models.contains(&selected_model);
+        let sdk_tools: Vec<serde_json::Value> = tools
+            .iter()
+            .map(|tool| serde_json::to_value(tool).unwrap_or(serde_json::Value::Null))
+            .collect();
+        let mut body = self.build_body(system, messages, vision, &sdk_tools, true, false);
+        // 非流式、且不开 thinking：摘要是整理，不需要模型长篇思考
+        body.stream = false;
+        body.thinking = None;
+        body.output_config = None;
 
-        // 摘要是一次性调用，不打缓存断点（无重复前缀可缓存）
-        let body = MessagesRequest {
-            model: selected_model.to_string(),
-            max_tokens: self.config.max_tokens,
-            system: serde_json::Value::String(system.to_string()),
-            messages: Self::convert_messages(
-                messages,
-                vision,
-                false,
-                self.config.allow_empty_signature,
-            ),
-            tools: vec![],
-            temperature: self
-                .config
-                .temperature
-                .filter(|temperature| *temperature != 0.0),
-            stream: false,
-            thinking: None, // 非流式（摘要用）不开 thinking
-            output_config: None,
-        };
-
-        // ── 发送 HTTP 请求（anthropic 兼容端点候选）──
-        // 非流式成功响应也是 application/json，不能像 stream 那样看 content-type
-        // 判断 404 壳；只能读 body：{"code":500,"msg":"404 NOT_FOUND"} 即壳
         let endpoints = Self::messages_endpoints(&self.config.base_url);
         let mut body_text = self.send_and_read(&endpoints[0], &body).await?;
         if endpoints.len() > 1 && is_404_shell_body(&body_text) {
@@ -490,16 +476,13 @@ impl Provider for AnthropicClient {
         }
         let json: serde_json::Value = serde_json::from_str(&body_text)
             .map_err(|e| ProviderError::Serialization(e.to_string()))?;
-
         Ok(json["content"]
             .as_array()
             .and_then(|arr| {
                 arr.iter().find_map(|block| {
-                    if block["type"] == "text" {
-                        block["text"].as_str()
-                    } else {
-                        None
-                    }
+                    (block["type"] == "text")
+                        .then(|| block["text"].as_str())
+                        .flatten()
                 })
             })
             .unwrap_or("")

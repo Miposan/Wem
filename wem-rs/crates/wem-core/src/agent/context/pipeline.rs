@@ -185,7 +185,12 @@ pub(crate) async fn assemble(
         &project_doc,
         agent_config.is_global,
     );
-
+    // 摘要请求复用这次请求的前缀（system + 工具定义）：缓存按前缀比对，
+    // 少带一段整段历史都要全价重算
+    let summary_request = super::compact::SummaryRequest {
+        system: system.clone(),
+        tools: latest_tools.defs().to_vec(),
+    };
     // ── ③ 预算预判：两条压缩策略，判据只有一条 ────────────────────
     // 机械压缩（去重 / 折叠 / 丢弃）不花模型调用；压完没到原来的 3/4，
     // 说明机械手段不够，改用 LLM 摘要。机械层只在过 hard 线时启动：
@@ -243,7 +248,7 @@ pub(crate) async fn assemble(
         }
         // 机械手段不够 → 请求后台摘要：本步照发，结果下一个 step 边界接上
         // （对用户无感）。只有真装不进窗口、一步都发不出去时才同步等一次
-        cm.request_summary();
+        cm.request_summary(summary_request.clone());
         if estimated <= cm.context_budget() {
             break composition;
         }
@@ -254,7 +259,10 @@ pub(crate) async fn assemble(
             break composition;
         }
 
-        if let Err(error) = cm.compact(provider.as_ref(), &persist).await {
+        if let Err(error) = cm
+            .compact(provider.as_ref(), &persist, Some(&summary_request))
+            .await
+        {
             // 自动压缩失败 = 本步继续用超窗上下文（下轮再试）；留痕，否则
             // 反复失败时上游只报「超窗」，看不出压缩一直没成功
             tracing::warn!(%error, "上下文压缩失败，本次组装放弃压缩");

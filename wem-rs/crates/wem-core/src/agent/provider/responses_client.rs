@@ -244,56 +244,6 @@ impl ResponsesClient {
             parser.parse(data)
         }))
     }
-
-    /// 非流式调用（ContextManager 摘要用）：拼接 output 里所有 output_text
-    async fn complete_responses(
-        &self,
-        system: &str,
-        messages: &[ProviderMessage],
-    ) -> Result<String, ProviderError> {
-        let selected_model = normalize_model(&self.config.model);
-        let vision = self.config.vision_models.contains(&selected_model);
-        let body = json!({
-            "model": selected_model,
-            "input": Self::convert_messages(system, messages, vision),
-            "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
-            "max_output_tokens": self.config.max_tokens,
-            "stream": false,
-        });
-
-        let resp = super::http::send(
-            self.auth_req(
-                self.http
-                    .post(self.endpoint())
-                    .header("content-type", "application/json")
-                    .json(&body),
-            ),
-        )
-        .await?;
-
-        let json: Value = resp
-            .json()
-            .await
-            .map_err(|e| ProviderError::Serialization(e.to_string()))?;
-        let text = json["output"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| item["content"].as_array())
-                    .flatten()
-                    .filter_map(|part| {
-                        if part["type"].as_str() == Some("output_text") {
-                            part["text"].as_str()
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<String>()
-            })
-            .unwrap_or_default();
-        Ok(text)
-    }
 }
 
 /// Image 块 → Responses 的 user message（input_image，data URL 内嵌 base64）。
@@ -340,8 +290,49 @@ impl Provider for ResponsesClient {
         &self,
         system: &str,
         messages: &[ProviderMessage],
+        tools: &[ToolDef],
     ) -> Result<String, ProviderError> {
-        self.complete_responses(system, messages).await
+        let selected_model = normalize_model(&self.config.model);
+        let vision = self.config.vision_models.contains(&selected_model);
+        let mut body = json!({
+            "model": selected_model,
+            "input": Self::convert_messages(system, messages, vision),
+            "temperature": self.config.temperature.filter(|temperature| *temperature > 0.0),
+            "max_output_tokens": self.config.max_tokens,
+            "stream": false,
+        });
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(Self::convert_tools(tools));
+        }
+
+        let resp = super::http::send(
+            self.auth_req(
+                self.http
+                    .post(self.endpoint())
+                    .header("content-type", "application/json")
+                    .json(&body),
+            ),
+        )
+        .await?;
+        let json: Value = resp
+            .json()
+            .await
+            .map_err(|e| ProviderError::Serialization(e.to_string()))?;
+        Ok(json["output"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item["content"].as_array())
+                    .flatten()
+                    .filter_map(|part| {
+                        (part["type"].as_str() == Some("output_text"))
+                            .then(|| part["text"].as_str())
+                            .flatten()
+                    })
+                    .collect::<String>()
+            })
+            .unwrap_or_default())
     }
 }
 

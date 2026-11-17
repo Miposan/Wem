@@ -177,8 +177,9 @@ pub(crate) struct CompactState {
     no_progress: usize,
     /// 压不动警告待发（达上限时置位，loop 组装后取走广播一次）
     stalled: bool,
-    /// 机械压缩压不住，请求起一次后台摘要（assemble 置位，loop 取走去 spawn）
-    summary_requested: bool,
+    /// 机械压缩压不住时的后台摘要请求（连同当次请求的前缀，assemble 置位，
+    /// loop 取走去 spawn）
+    summary_request: Option<super::compact::SummaryRequest>,
 }
 
 /// 已生成、待 step 边界应用的压缩结果。任务 ID 与结果绑定，
@@ -217,6 +218,7 @@ pub struct ContextManager {
     /// 项目说明书（AGENTS.md 系列）缓存：会话首个 step 加载一次，
     /// 之后组装热路径不再做文件 IO（说明书在会话期视作稳定）
     project_doc: Option<String>,
+
     /// 最近一次组装看到的模型名。模型切换会废弃旧摘要任务。
     turn_model: Option<String>,
     /// system 里那份工具指南（首次组装时冻结）。指南是纯文本、属于缓存前缀，
@@ -262,6 +264,7 @@ impl ContextManager {
             agent_roster: String::new(),
             user_context: wem_protocol::session::UserContext::default(),
             project_doc: None,
+
             turn_model: None,
             guide_tools: None,
         }
@@ -380,20 +383,18 @@ impl ContextManager {
     // ─── 后台压缩（后台预备 + Step 边界替换）────────────────────
 
     /// 机械压缩压不住：请 loop 起一次后台摘要（本步照发，结果下一步边界接上）。
-    /// 去重与上限判断都在取走时做，重复置位无害
-    pub(crate) fn request_summary(&mut self) {
-        self.compact_state.summary_requested = true;
+    /// 连当前请求的前缀一起交出去——摘要请求复用它，缓存才命中
+    pub(crate) fn request_summary(&mut self, request: super::compact::SummaryRequest) {
+        self.compact_state.summary_request = Some(request);
     }
 
-    /// 取走「需要后台摘要」标记：进行中 / 待应用 / 压不动达上限时一律拒绝，
-    /// 返回 false 表示这次不必起任务
-    pub(crate) fn take_summary_request(&mut self) -> bool {
-        if !std::mem::take(&mut self.compact_state.summary_requested) {
-            return false;
-        }
-        self.compact_state.in_flight.is_none()
+    /// 取走「需要后台摘要」请求：进行中 / 待应用 / 压不动达上限时一律拒绝
+    pub(crate) fn take_summary_request(&mut self) -> Option<super::compact::SummaryRequest> {
+        let request = self.compact_state.summary_request.take()?;
+        let allowed = self.compact_state.in_flight.is_none()
             && self.compact_state.pending.is_none()
-            && self.compact_state.no_progress < self.policy.compact_max_retries
+            && self.compact_state.no_progress < self.policy.compact_max_retries;
+        allowed.then_some(request)
     }
 
     /// 后台任务起跑（spawn 前置位；完成或失败都会复位 in_flight）。
@@ -603,8 +604,9 @@ impl ContextManager {
         &mut self,
         provider: &dyn Provider,
         persist: &PersistFn,
+        prefix: Option<&super::compact::SummaryRequest>,
     ) -> Result<(), String> {
-        compact::compact(self, provider, persist).await
+        compact::compact(self, provider, persist, prefix).await
     }
 
     /// 计量全量重估（pipeline 组装末尾调用；按来源分账）
@@ -732,6 +734,14 @@ mod tests {
         ContextManager::with_max(policy, 1000)
     }
 
+    /// 一份空的摘要请求（测试只关心「有没有请求」，不关心前缀内容）
+    fn request() -> super::compact::SummaryRequest {
+        super::compact::SummaryRequest {
+            system: String::new(),
+            tools: Vec::new(),
+        }
+    }
+
     /// 环境比对的状态机：首次建基线（调用方把快照拼进 system），之后只有
     /// **变化**才给注入文本。
     ///
@@ -775,18 +785,18 @@ mod tests {
     #[test]
     fn summary_request_gates_and_dedup() {
         let mut cm = cm_with(ContextPolicy::default());
-        // 没有请求：不起任务（标记取走即清）
-        assert!(!cm.take_summary_request());
+        // 没有请求：不起任务（取走即清）
+        assert!(cm.take_summary_request().is_none());
         // 机械压不住 → 请求 → 可以起
-        cm.request_summary();
-        assert!(cm.take_summary_request());
+        cm.request_summary(request());
+        assert!(cm.take_summary_request().is_some());
         // 进行中：去重
-        cm.request_summary();
+        cm.request_summary(request());
         let job_id = cm.mark_compact_started();
-        assert!(!cm.take_summary_request());
+        assert!(cm.take_summary_request().is_none());
         assert_eq!(cm.compact_status(), CompactStatus::Running);
         // 待应用槽非空：同样不调度
-        cm.request_summary();
+        cm.request_summary(request());
         assert!(cm.mark_compact_done(
             job_id,
             super::compact::CompactOutcome {
@@ -795,7 +805,7 @@ mod tests {
                 base_len: 10,
             }
         ));
-        assert!(!cm.take_summary_request());
+        assert!(cm.take_summary_request().is_none());
         assert_eq!(cm.compact_status(), CompactStatus::Pending);
         // 取出即消费（状态回 Idle）
         assert!(cm.take_pending_compact().is_some());
@@ -919,8 +929,8 @@ mod tests {
         assert!(cm.take_compact_stalled(), "达上限置位，取走即清");
         assert!(!cm.take_compact_stalled(), "已取走");
         // 达上限后拒绝再起任务
-        cm.request_summary();
-        assert!(!cm.take_summary_request());
+        cm.request_summary(request());
+        assert!(cm.take_summary_request().is_none());
         // 用量降回线下：清零；用量已低，也不该再调度
         cm.calibrate(crate::agent::provider::TokenUsage {
             input_tokens: 100,
@@ -929,8 +939,11 @@ mod tests {
         });
         cm.usage_state_reestimate(&[]);
         cm.record_compact_effect();
-        cm.request_summary();
-        assert!(cm.take_summary_request(), "用量降回线下后应重新允许压缩");
+        cm.request_summary(request());
+        assert!(
+            cm.take_summary_request().is_some(),
+            "用量降回线下后应重新允许压缩"
+        );
     }
 
     #[tokio::test]
