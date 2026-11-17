@@ -8,6 +8,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
+use super::theme;
+
 /// 选区状态：anchor（按下）+ focus（拖拽），均为 (绝对视觉行, 列相对聊天区 x)。
 ///
 /// 句柄挂在 app 的 ScrollState 上（每个对话视图一份，跨帧存活），类型定义在这里
@@ -92,10 +94,9 @@ pub fn apply_highlight(buffer: &mut Buffer, sel: &SelectionState, scroll: usize,
             };
         for col in c_start..=c_end {
             let cell = &mut buffer[(col, screen_row)];
-            // 反色（fg/bg 互换）：任何主题、任何终端背景下都一眼可见。
-            // 此前铺 select_bg 底色——深色终端里它与背景几乎同色，实测
-            // 用户根本看不出「选中了」（数据在、画面像没选）
-            cell.modifier.insert(ratatui::style::Modifier::REVERSED);
+            // 固定底色（对标 Claude Code 的 selectionBg），保留原来的字色。
+            // 试过 fg/bg 互换的反色，观感太冲，改回底色
+            cell.bg = theme::select_bg();
         }
     }
 }
