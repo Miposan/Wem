@@ -347,9 +347,11 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(out.decision, HookDecision::Pass), "超时按放行");
-        // 卡在「孙进程占着管道」的话这里会等满 30 秒：杀整棵树之后应立即收尾
+        // 卡在「孙进程占着管道」的话这里会等满 30 秒：杀整棵树之后应立即收尾。
+        // 上界取 15 秒而非 5 秒——机器满载时 powershell 起停本身就要几秒；
+        // 这条要证明的是「没等满那个 30 秒」，不是「几秒内」
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
+            started.elapsed() < std::time::Duration::from_secs(15),
             "超时应立即生效，且不能留下占着管道的孙进程"
         );
     }
