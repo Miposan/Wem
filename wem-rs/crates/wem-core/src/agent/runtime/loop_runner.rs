@@ -156,6 +156,9 @@ pub(crate) struct PendingToolCall {
     pub(crate) id: String,        // tool_use_id，用于将工具结果与调用配对
     pub(crate) name: String,      // 工具名称
     pub(crate) args_json: String, // 工具参数的 JSON 字符串（可能跨多个 delta 片段拼接）
+    /// 名字兼容层的说明（模型写的是别名/拼写差异，入口已映射到规范名）。
+    /// 执行结束后随结果回灌，让模型下一轮直接用对名字
+    pub(crate) name_note: Option<String>,
 }
 
 /// 一次模型调用的完整输入（step 级定格快照）。
@@ -530,7 +533,7 @@ impl AgentLoop {
             self.stats.record_step();
 
             self.advance_phase(&mut phase, Phase::GeneratingModel)?;
-            let output = match self.generate_model_output(&input).await {
+            let mut output = match self.generate_model_output(&input).await {
                 Ok(output) => output,
                 Err(AgentError::ContextTooLong(msg)) => {
                     // 超窗兜底：填账 → 就地压缩 →
@@ -611,6 +614,22 @@ impl AgentLoop {
                     return Err(self.fail_session(e).await);
                 }
             };
+
+            // 名字兼容层（入口只做一次）：模型写别名/拼写差异（read、bash、
+            // FileRead）时映射到本步工具集的规范名。映射后的名字进历史、
+            // 进权限判定、进执行——下游只见规范名，各查各的名字必漂移；
+            // 说明随调用携带，执行后回灌给模型（下一轮直接用对名字）
+            if let Some(set) = input.context.tool_set() {
+                let names: Vec<String> = set.defs().iter().map(|d| d.name.clone()).collect();
+                for tc in &mut output.tool_calls {
+                    if let Some((canonical, note)) =
+                        crate::agent::tools::args::resolve_tool_name(&tc.name, &names)
+                    {
+                        tc.name = canonical;
+                        tc.name_note = note;
+                    }
+                }
+            }
 
             self.persist_assistant_message(&output).await?;
 
@@ -1042,6 +1061,7 @@ impl AgentLoop {
                                     id,
                                     name,
                                     args_json: String::new(),
+                                    name_note: None,
                                 });
                             }
                             GenerationEvent::ToolCallDelta { id, args_json } => {

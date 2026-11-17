@@ -203,17 +203,22 @@ pub fn render(f: &mut Frame, app: &mut App) {
         approval::render_approval_modal(f, app, area);
     }
 
-    // 选区高亮与复制：跟随当前视图（主对话 / 观察的子 agent——各用自己
-    // 的选区和滚动；任务视图是纯文本流，无选区）。审批卡片显示时跳过
-    if app.agent.pending_permission_ctx.is_none()
-        && let Some(view) = app.active_view()
-    {
-        selection::apply_highlight(
-            f.buffer_mut(),
-            &view.scroll.selection,
-            view.scroll.offset,
-            view.scroll.chat_area,
-        );
+    // 选区高亮：跟随当前视图的滚动状态（主对话 / 子 agent 各一份 ChatView；
+    // 后台任务视图是纯文本流，滚动与选区在 units.task_scrolls）。审批卡片
+    // 显示时跳过
+    if app.agent.pending_permission_ctx.is_none() {
+        let scroll = match &app.units.observe {
+            crate::app::ObserveTarget::Task(id) => app.units.task_scrolls.get(id),
+            _ => app.active_view().map(|v| &v.scroll),
+        };
+        if let Some(scroll) = scroll {
+            selection::apply_highlight(
+                f.buffer_mut(),
+                &scroll.selection,
+                scroll.offset,
+                scroll.chat_area,
+            );
+        }
     }
     // 待复制：从该视图的完整视觉行提取（低频操作，现场重建全量；
     // 跨窗口选中也能完整复制）
@@ -233,6 +238,15 @@ pub fn render(f: &mut Frame, app: &mut App) {
         let vis = full_visual_of(&mut v.chat, tick, w);
         v.scroll.copied_text = Some(selection::extract_text(&vis, &v.scroll.selection));
         v.scroll.pending_copy = false;
+    }
+    // 任务视图：选中即复制——视觉行直接取自任务缓存（纯文本流，不需重建）
+    if let crate::app::ObserveTarget::Task(id) = app.units.observe.clone()
+        && let Some(state) = app.units.task_scrolls.get_mut(&id)
+        && state.pending_copy
+    {
+        let vis = app.units.task_cache.visual().to_vec();
+        state.copied_text = Some(selection::extract_text(&vis, &state.selection));
+        state.pending_copy = false;
     }
 
     // 光标落帧：唯一的落点写在这里（谁在收键盘谁负责写 app.cursor_pos）。

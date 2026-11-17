@@ -93,24 +93,25 @@ impl App {
             self.mouse_down = Some((col, row));
             return;
         }
-        if !self.input_editable() {
-            return;
-        }
+        // 落点记在 App 上（不记在滚动状态里）：按-抬之间观察目标可能变化，
+        // 记在滚动状态会被静默丢弃
+        self.mouse_down = Some((col, row));
         let a = self.input_area;
         let in_input = col >= a.x
             && col < a.x.saturating_add(a.width)
             && row >= a.y
             && row < a.y.saturating_add(a.height);
-        // 落点记在 App 上（不记在滚动状态里）：按-抬之间观察目标可能变化，
-        // 记在滚动状态会被静默丢弃
-        self.mouse_down = Some((col, row));
-        if in_input {
+        if in_input && self.input_editable() {
             self.input_focused = true;
             self.needs_redraw = true;
             return;
         }
-        self.input_focused = false;
-        self.needs_redraw = true;
+        if self.input_editable() {
+            self.input_focused = false;
+            self.needs_redraw = true;
+        }
+        // 拖选不受只读闸限制：选区是「读」的能力——后台任务视图的输出
+        // 恰恰是最想复制的东西（此前只读闸把它一并挡住，任务页里选不了字）
         if let Some(s) = self.active_scroll_mut() {
             s.selection_start(col, row);
         }
@@ -120,9 +121,7 @@ impl App {
         if self.landing {
             return;
         }
-        if !self.input_editable() {
-            return;
-        }
+        // 同上：拖选与可编辑性无关（只读视图也能选中复制）
         self.selection_update(col, row);
     }
 
@@ -215,6 +214,31 @@ impl App {
 #[cfg(test)]
 mod tests {
     use crate::test_support::test_app;
+
+    /// 拖选回归：真实整屏渲染后在对话区按下并拖动 → 应产生选区（抬键即复制）。
+    /// 实拍「鼠标选不了内容」的判据就落在这里：任一闸（模态 / 可编辑性 /
+    /// 布局回写）把 mouse_drag 挡住，选区都不会建立
+    #[tokio::test]
+    async fn drag_selects_text_in_chat_area() {
+        let mut app = test_app().await;
+        app.main
+            .chat
+            .push_entry(crate::app::chat::ChatEntry::SystemInfo {
+                text: "可被选中的一行文字".into(),
+            });
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        let ca = app.main.scroll.chat_area;
+        assert!(ca.height > 0, "渲染后对话区应有高度");
+
+        app.mouse_press(ca.x + 2, ca.y + 1);
+        app.mouse_drag(ca.x + 10, ca.y + 2);
+        app.mouse_release(ca.x + 10, ca.y + 2);
+        assert!(
+            app.main.scroll.selection.has_selection(),
+            "拖选应建立选区（anchor/focus 都被填上）"
+        );
+    }
 
     /// 点击「跳到最新」按钮：按-抬同一格 → auto_follow 复位，视图贴底。
     /// 仿真渲染写回的按钮矩形与真实点击坐标

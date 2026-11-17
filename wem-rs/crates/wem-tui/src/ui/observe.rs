@@ -196,6 +196,9 @@ fn render_task(f: &mut Frame, area: Rect, app: &mut App, id: &str, running: bool
             state.offset.min(max_scroll)
         };
         state.offset = offset;
+        // 回写内容区：拖选据此把终端 cell 映射成绝对视觉行（与对话视图
+        // 的 scroll.chat_area 同义；任务视图的选区是最想复制的东西）
+        state.chat_area = content;
         let end = (offset + h).min(total);
         f.render_widget(Paragraph::new(visual[offset..end].to_vec()), content);
     });

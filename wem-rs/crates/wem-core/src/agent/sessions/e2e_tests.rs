@@ -504,6 +504,57 @@ async fn repaired_tool_args_execute_and_carry_usage_hint() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// 名字兼容层：模型调 `read`（别名）给单数 `path` → 入口映射成 file_read、
+/// 参数归一成 files[0]，照常执行；结果尾部回灌说明与正确用法。
+/// 回归实拍「read 不在当前 agent 可用集合」——此前只有最近邻建议，不执行
+#[tokio::test(flavor = "multi_thread")]
+async fn aliased_tool_name_and_args_execute_with_hint() {
+    let dir = work_dir("alias_tool");
+    std::fs::write(dir.join("a.txt"), "hello-alias").unwrap();
+
+    let provider = Arc::new(MockProvider::new(vec![
+        Step::ToolCall {
+            name: "read".into(),
+            args: serde_json::json!({"path": "a.txt"}),
+        },
+        Step::Text("读完了".into()),
+    ]));
+    let hub = build_hub(provider.clone());
+    let id = new_session(&hub, &dir);
+    let mut events = hub.subscribe_session_events(&id).unwrap();
+    hub.start_chat_stream(&id, "读文件".into(), None, None, Vec::new())
+        .await
+        .unwrap();
+
+    let mut result = String::new();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(15), events.recv())
+            .await
+            .expect("事件通道超时")
+            .expect("广播通道关闭");
+        match ev.event {
+            wem_protocol::event::AgentEvent::ToolCallEnd { result_summary, .. } => {
+                result.push_str(&result_summary)
+            }
+            wem_protocol::event::AgentEvent::RunSettled => break,
+            wem_protocol::event::AgentEvent::Error { message } => {
+                panic!("别名调用不应失败: {message}")
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        result.contains("hello-alias"),
+        "别名 read 应映射到 file_read 并真正执行: {result}"
+    );
+    assert!(
+        result.contains("[hint]") && result.contains("file_read"),
+        "执行后应回灌规范名说明: {result}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// 中断后的队列契约：「等本轮结束」的消息由新一轮接力投递。
 /// 回归实拍 bug——中断时这类条目既不投递也不作废，永远躺在队列里
 ///（「消息队列里老是一条消息不发出去」）：循环内的排干点只覆盖正常收尾，

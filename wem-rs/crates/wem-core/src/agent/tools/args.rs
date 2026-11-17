@@ -1,4 +1,4 @@
-//! 模型给的工具参数：鲁棒解析 + 正确用法提示
+//! 模型给的调用：名字兼容 + 参数鲁棒解析 + 正确用法提示
 //!
 //! 模型给的参数串不总是合法 JSON——常见三种病：
 //! 1. 双编码：整个参数又被包了一层字符串（"{\"path\":\"a.rs\"}"）
@@ -8,10 +8,102 @@
 //! 能救就救：按上述次序修复后照常执行，并随结果回灌「正确用法」——
 //! 模型下一轮自己改对，而不是把一次本可执行的调用判死。救不回来才
 //! 判错（半截 JSON 通常是输出被截断，执行结果不可预期）。
+//!
+//! 工具名同理：「read」「bash」这类别名先映射到本工具集里的真名再执行。
+//! 映射只在「名字不同、参数语义相同」时成立（见 aliases，edit 就不收）。
 
 use serde_json::Value;
 
 use super::interface::Tool;
+
+/// 常见别名 → 本工具集的规范名。只收参数语义相同的对：read/cat 读文件与
+/// file_read 同形；edit 不收——模型的 edit（old/new 串替换）与
+/// apply_patch（补丁格式）参数语义不同，硬映射会执行出错误结果
+const ALIASES: &[(&str, &str)] = &[
+    ("read", "file_read"),
+    ("cat", "file_read"),
+    ("view", "file_read"),
+    ("write", "file_write"),
+    ("createfile", "file_write"),
+    ("bash", "shell_exec"),
+    ("sh", "shell_exec"),
+    ("terminal", "shell_exec"),
+    ("run", "shell_exec"),
+    ("search", "grep"),
+    ("ripgrep", "grep"),
+    ("find", "glob"),
+    ("list", "glob"),
+    ("webfetch", "web_fetch"),
+    ("websearch", "web_search"),
+];
+
+/// 名字归一：小写、去掉分隔符（file-read / FileRead / FILE_READ 同义）
+fn normalize_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| *c != '-' && *c != '_' && *c != ' ')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// 把模型给的工具名映射到本工具集里的规范名。
+///
+/// 先认拼写差异（大小写 / `-` / `_`），再查别名表；都不中返回 None
+///（调用方按「未知工具」处理，附最近邻建议）。命中别名时返回说明文字，
+/// 执行成功后会随结果回灌给模型——下一轮它直接用规范名
+pub(crate) fn resolve_tool_name(
+    name: &str,
+    available: &[String],
+) -> Option<(String, Option<String>)> {
+    let wanted = normalize_name(name);
+    if let Some(hit) = available
+        .iter()
+        .find(|candidate| normalize_name(candidate) == wanted)
+    {
+        let note = (hit.as_str() != name)
+            .then(|| format!("工具名 {name} 不是本工具集的写法，已按 {hit} 执行"));
+        return Some((hit.clone(), note));
+    }
+    let (_, target) = ALIASES.iter().find(|(alias, _)| *alias == wanted)?;
+    // 目标工具不一定在本 step 可用（按权限/角色过滤）：不可用就不映射，
+    // 走「未知工具」路径——否则等于给出「已知但不可用」的错误答案
+    available
+        .iter()
+        .find(|candidate| candidate.as_str() == *target)
+        .map(|hit| {
+            (
+                hit.clone(),
+                Some(format!("工具名 {name} 不是本工具集的写法，已按 {hit} 执行")),
+            )
+        })
+}
+
+/// 参数形状归一：把常见别名参数搬到规范形状（只做无歧义的搬移）。
+/// 返回说明文字（搬过就提示）；未动返回 None
+pub(crate) fn normalize_args(tool: &str, args: &mut Value) -> Option<String> {
+    let object = args.as_object_mut()?;
+    match tool {
+        // file_read 的规范形状是 files 数组；模型常给单数 path
+        "file_read" if !object.contains_key("files") => {
+            let path = object.remove("path")?;
+            let mut entry = serde_json::Map::new();
+            entry.insert("path".into(), path);
+            for key in ["offset", "limit"] {
+                if let Some(value) = object.remove(key) {
+                    entry.insert(key.into(), value);
+                }
+            }
+            object.insert("files".into(), Value::Array(vec![Value::Object(entry)]));
+            Some("单数 path 已按 files[0] 处理".to_string())
+        }
+        // task_output 的规范形状是 task_ids 数组
+        "task_output" if !object.contains_key("task_ids") => {
+            let id = object.remove("task_id")?;
+            object.insert("task_ids".into(), Value::Array(vec![id]));
+            Some("单数 task_id 已按 task_ids[0] 处理".to_string())
+        }
+        _ => None,
+    }
+}
 
 /// 解析结果
 pub(crate) struct ParsedArgs {
@@ -187,5 +279,58 @@ mod tests {
         let hint = usage_hint(&CurrentTime);
         assert!(hint.contains("current_time"), "{hint}");
         assert!(hint.contains("该工具不收参数"), "{hint}");
+    }
+
+    // ─── 名字兼容层 ───
+
+    fn available() -> Vec<String> {
+        ["file_read", "file_write", "shell_exec", "grep"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    /// 别名与拼写差异都映射到规范名，并带回说明（执行后回灌给模型）
+    #[test]
+    fn alias_and_spelling_map_to_the_canonical_name() {
+        let names = available();
+        let (name, note) = resolve_tool_name("read", &names).expect("read 别名");
+        assert_eq!(name, "file_read");
+        assert!(note.unwrap().contains("file_read"));
+
+        let (name, note) = resolve_tool_name("FileRead", &names).expect("拼写差异");
+        assert_eq!(name, "file_read");
+        assert!(note.is_some(), "拼写不同也要说明");
+
+        let (name, note) = resolve_tool_name("file_read", &names).expect("规范名");
+        assert_eq!(name, "file_read");
+        assert!(note.is_none(), "规范名不该产生说明");
+    }
+
+    /// 目标不在本步可用集合时不映射：给「已知但不可用」比「未知工具」更误导
+    #[test]
+    fn alias_target_missing_from_the_set_is_not_mapped() {
+        let only_read = vec!["file_read".to_string()];
+        assert!(resolve_tool_name("bash", &only_read).is_none());
+    }
+
+    /// 单数路径搬进 files[0]，offset/limit 一并带走——模型常给单数形状
+    #[test]
+    fn single_path_is_normalized_into_files() {
+        let mut args = serde_json::json!({"path": "a.rs", "offset": 5});
+        let note = normalize_args("file_read", &mut args).expect("应搬移");
+        assert!(note.contains("files[0]"));
+        assert_eq!(args["files"][0]["path"], "a.rs");
+        assert_eq!(args["files"][0]["offset"], 5);
+        assert!(args.get("path").is_none(), "旧键应被搬走");
+    }
+
+    /// 已经是对的形状不动（幂等），空对象也不动
+    #[test]
+    fn normalized_shapes_are_left_alone() {
+        let mut args = serde_json::json!({"files": [{"path": "a.rs"}]});
+        assert!(normalize_args("file_read", &mut args).is_none());
+        let mut empty = serde_json::json!({});
+        assert!(normalize_args("file_read", &mut empty).is_none());
     }
 }
