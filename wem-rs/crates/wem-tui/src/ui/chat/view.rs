@@ -665,7 +665,7 @@ test result: ok. 328 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\
         });
         chat.push_entry(ChatEntry::SubAgentCard {
             id: "s1".into(),
-            summary: "子 agent：读一遍仓库".into(),
+            title: "子 agent：读一遍仓库".into(),
             done: false,
             failed: false,
             tool_count: 3,

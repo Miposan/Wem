@@ -52,7 +52,8 @@ pub enum ChatEntry {
     /// 更新、落定转完成态——取代此前的「已派发/已结束」两条提示条）
     SubAgentCard {
         id: String,
-        summary: String,
+        /// 标题：派发名优先、任务首行兜底（渲染按剩余宽度截断，不折行）
+        title: String,
         done: bool,
         failed: bool,
         tool_count: u32,
@@ -1002,7 +1003,7 @@ mod tests {
     fn sub_card(id: &str) -> ChatEntry {
         ChatEntry::SubAgentCard {
             id: id.into(),
-            summary: "任务".into(),
+            title: "任务".into(),
             done: false,
             failed: false,
             tool_count: 0,

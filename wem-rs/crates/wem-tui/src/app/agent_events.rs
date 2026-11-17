@@ -94,18 +94,19 @@ impl App {
             if session_id == sid {
                 // 名册变化 = 有单元被派发 / 收工：静默时钟跟着走
                 self.touch_activity();
-                // 名册摘要回填子 agent 卡（派发参数不进事件流，id 占位在这里
-                // 换成任务描述）
+                // 名册回填子 agent 卡标题（派发参数不进事件流，建卡时可能只有
+                // 短 id，这里换成名字/任务首行）
                 for e in &roster.sub_agents {
-                    if e.summary.is_empty() {
+                    let title = roster_title(e);
+                    if title.is_empty() {
                         continue;
                     }
-                    let summary = e.summary.clone();
+                    let title = title.clone();
                     self.main.chat.update_sub_agent(&e.id, |card| {
-                        if let ChatEntry::SubAgentCard { summary: s, .. } = card
-                            && *s != summary
+                        if let ChatEntry::SubAgentCard { title: t, .. } = card
+                            && *t != title
                         {
-                            *s = summary;
+                            *t = title;
                             return true;
                         }
                         false
@@ -138,19 +139,20 @@ impl App {
             // 不另存集合：另存一份的下场是落定时清掉、下一个事件又建成新卡，
             // 复活逻辑永远轮不到，同一个 agent 每轮多出一张卡）
             if !self.main.chat.has_sub_agent_card(&agent_id) {
-                // 摘要优先就地取本地名册（推送可能在这卡建立之前到过——
+                // 标题优先就地取本地名册（推送可能在这卡建立之前到过——
                 // 回填窗口会错过，曾出现卡片一直是短 id 的情况）
                 let short = &agent_id[..8.min(agent_id.len())];
-                let roster_summary = self
+                let title = self
                     .units
                     .roster
                     .as_ref()
                     .and_then(|r| r.sub_agents.iter().find(|e| e.id == agent_id))
-                    .map(|e| e.summary.clone())
-                    .filter(|s| !s.is_empty());
+                    .map(roster_title)
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| format!("子 agent {short}"));
                 self.main.chat.push_entry(ChatEntry::SubAgentCard {
                     id: agent_id.clone(),
-                    summary: roster_summary.unwrap_or_else(|| format!("子 agent {short}")),
+                    title,
                     done: false,
                     failed: false,
                     tool_count: 0,
@@ -687,6 +689,16 @@ impl App {
         });
         self.phase = AppPhase::Cancelling;
         self.agent.cancel_started = Some(Instant::now());
+    }
+}
+
+/// 子 agent 卡标题：派发时起的名字优先；没名字取任务摘要首行——
+/// 整个任务文本当标题会把卡撑爆，首行足够辨认
+fn roster_title(entry: &wem_protocol::session::RosterEntry) -> String {
+    if !entry.name.is_empty() {
+        entry.name.clone()
+    } else {
+        entry.summary.lines().next().unwrap_or_default().to_string()
     }
 }
 

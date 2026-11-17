@@ -186,10 +186,13 @@ pub(super) fn push_assistant(
 }
 
 /// 子 agent 卡：树形两行（对标 Claude Code 的 AgentProgressLine）——运行中
-/// ├─ 摘要 + 最近动作；落定 └─ 摘要 + 结果与历时
+/// ├─ 标题 + 计数；落定 └─ 标题 + 结果与历时。标题吃扣除尾标后的剩余宽度，
+/// 首行永远单行——长任务文本不再把卡撑爆
 pub(super) fn push_sub_agent(lines: &mut Vec<Line<'static>>, entry: &ChatEntry, width: usize) {
+    use unicode_width::UnicodeWidthStr;
+
     let ChatEntry::SubAgentCard {
-        summary,
+        title,
         done,
         failed,
         tool_count,
@@ -200,19 +203,8 @@ pub(super) fn push_sub_agent(lines: &mut Vec<Line<'static>>, entry: &ChatEntry, 
     else {
         return;
     };
-    let tree = if *done { "  └─ " } else { "  ├─ " };
-    let mut spans = vec![
-        Span::styled(tree, Style::default().fg(theme::subtle())),
-        Span::styled("🧩 ", Style::default()),
-        Span::styled(
-            summary.clone(),
-            Style::default()
-                .fg(theme::text())
-                .add_modifier(Modifier::BOLD),
-        ),
-    ];
-    if *done {
-        let (tail, color) = if *failed {
+    let (tail, tail_color) = if *done {
+        if *failed {
             (format!(" · 失败（{tool_count} 次工具）"), theme::error())
         } else {
             // 子 agent 一轮跑完回待机（可再派活）——不是永久完成
@@ -223,15 +215,26 @@ pub(super) fn push_sub_agent(lines: &mut Vec<Line<'static>>, entry: &ChatEntry, 
                 ),
                 theme::inactive(),
             )
-        };
-        spans.push(Span::styled(tail, Style::default().fg(color)));
+        }
     } else if *tool_count > 0 {
-        spans.push(Span::styled(
-            format!(" · {tool_count} 次工具"),
-            Style::default().fg(theme::inactive()),
-        ));
-    }
-    lines.push(Line::from(spans));
+        (format!(" · {tool_count} 次工具"), theme::inactive())
+    } else {
+        (String::new(), theme::inactive())
+    };
+    let tree = if *done { "  └─ " } else { "  ├─ " };
+    // 树前缀 5 列 + 徽标 3 列；标题拿扣除尾标后的剩余宽度
+    let budget = width.saturating_sub(8 + tail.width());
+    lines.push(Line::from(vec![
+        Span::styled(tree, Style::default().fg(theme::subtle())),
+        Span::styled("🧩 ", Style::default()),
+        Span::styled(
+            text::truncate_width(title, budget),
+            Style::default()
+                .fg(theme::text())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(tail, Style::default().fg(tail_color)),
+    ]));
     if !*done && !last_action.is_empty() {
         // 「  │  ⎿  」占 7 列：最近动作按剩余宽截断。写死一个 100 列额度的话，
         // 窄终端上这行会越过聊天区、被兜底折行从严里劈开
