@@ -884,12 +884,21 @@ pub fn effective_messages_up_to(
 
 /// 折叠 Message 列表为「当前有效消息视图」。
 fn fold_messages(rows: &[MessageRow], actions: &[HistoryActionRow]) -> Vec<Message> {
+    fold_entries(rows, actions)
+        .into_iter()
+        .map(|(_, message)| message)
+        .collect()
+}
+
+/// 折叠成有效视图，条目带 seq：压缩要按 seq 判边界，不能靠条数数——
+/// 回退（rewind）过的会话里，行还在账本上但已经不在视图里，数条数会把它们算回来。
+fn fold_entries(rows: &[MessageRow], actions: &[HistoryActionRow]) -> Vec<(i64, Message)> {
     let summaries = rows
         .iter()
         .filter(|row| row.message.kind == MessageKind::Compact)
         .map(|row| (row.seq, row.message.clone()))
         .collect::<std::collections::HashMap<_, _>>();
-    let mut out: Vec<Message> = Vec::new();
+    let mut out: Vec<(i64, Message)> = Vec::new();
     let mut action_idx = 0;
     let first_seq = rows.first().map_or(i64::MAX, |row| row.seq);
     while action_idx < actions.len() && actions[action_idx].at_seq < first_seq {
@@ -899,7 +908,7 @@ fn fold_messages(rows: &[MessageRow], actions: &[HistoryActionRow]) -> Vec<Messa
     for row in rows {
         if row.message.kind != MessageKind::Environment && row.message.kind != MessageKind::Compact
         {
-            out.push(row.message.clone());
+            out.push((row.seq, row.message.clone()));
         }
         while action_idx < actions.len() && actions[action_idx].at_seq == row.seq {
             apply_action_to_view(&mut out, rows, actions, action_idx, &summaries);
@@ -914,7 +923,7 @@ fn fold_messages(rows: &[MessageRow], actions: &[HistoryActionRow]) -> Vec<Messa
 }
 
 fn apply_action_to_view(
-    out: &mut Vec<Message>,
+    out: &mut Vec<(i64, Message)>,
     rows: &[MessageRow],
     actions: &[HistoryActionRow],
     action_idx: usize,
@@ -928,23 +937,10 @@ fn apply_action_to_view(
             let Some(summary) = summaries.get(summary_seq) else {
                 return;
             };
-            // 上下文 = 压缩消息 + 边界之后、压缩消息之前的原始消息（未参与压缩的
-            // 尾部）。它们已经在 out 里累积过，这里只把它们留下、把摘要插到最前；
-            // 压缩消息之后的行由外层循环继续追加，不在这里重扫（否则重复计入）
-            let keep = rows
-                .iter()
-                .filter(|row| {
-                    row.seq > *replaced_through_seq
-                        && row.seq < *summary_seq
-                        && row.message.kind != MessageKind::Environment
-                        && row.message.kind != MessageKind::Compact
-                })
-                .count();
-            let tail_start = out.len().saturating_sub(keep);
-            let tail = out.split_off(tail_start);
-            out.clear();
-            out.push(summary.clone());
-            out.extend(tail);
+            // 上下文 = 压缩消息 + 边界之后的消息。边界之前的（含上一版压缩消息）
+            // 直接按 seq 丢；之后的行由外层循环继续追加，不在这里重扫
+            out.retain(|(seq, _)| seq > replaced_through_seq);
+            out.insert(0, (*summary_seq, summary.clone()));
         }
         HistoryAction::Clear => out.clear(),
         HistoryAction::Rewind { target_seq, .. } => {
@@ -957,7 +953,7 @@ fn apply_action_to_view(
                 .filter(|action| action.at_seq <= *target_seq)
                 .cloned()
                 .collect::<Vec<_>>();
-            *out = fold_messages(&rows[..=row_idx], &scoped);
+            *out = fold_entries(&rows[..=row_idx], &scoped);
         }
         HistoryAction::RunEnded { .. } => {}
     }
@@ -1244,6 +1240,66 @@ mod tests {
         let derived = effective_messages(&conn, "s1").unwrap();
         let texts: Vec<&str> = derived.iter().filter_map(Message::text_content).collect();
         assert_eq!(texts, ["summary", "m4", "m5", "after-1", "after-2"]);
+    }
+
+    /// 压缩边界按 seq 判定：回退过的行还留在账本上，数条数会把它们重新数回视图。
+    #[test]
+    fn compact_replay_uses_seq_boundary_not_row_count() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        for i in 0..6 {
+            append(
+                &conn,
+                "s1",
+                Some("s1"),
+                &Message::user(format!("m{i}")),
+                "t",
+            )
+            .unwrap();
+        }
+        // 回退到 m2：m3..m5 留在账本上，但已经不在视图里
+        write_history(
+            &conn,
+            "s1",
+            Some("s1"),
+            &HistoryWrite::Rewind {
+                target_seq: 2,
+                snapshot_point: None,
+                reason: "test".into(),
+                notice: Message::user("rewound"),
+            },
+            "t",
+        )
+        .unwrap();
+
+        let view_len = effective_messages(&conn, "s1").unwrap().len();
+        write_history(
+            &conn,
+            "s1",
+            Some("s1"),
+            &HistoryWrite::Compact {
+                summary: Message::user("summary"),
+                // 只取代回退后视图的第一条，边界落在 seq 0
+                replaced_messages: 1,
+            },
+            "t",
+        )
+        .unwrap();
+
+        let derived = effective_messages(&conn, "s1").unwrap();
+        let texts: Vec<&str> = derived.iter().filter_map(Message::text_content).collect();
+        assert_eq!(
+            texts.len(),
+            view_len,
+            "压缩只该换成一条摘要，不应把回退掉的行数回来: {texts:?}"
+        );
+        assert_eq!(texts[0], "summary");
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text == &"m3" || text == &"m4" || text == &"m5"),
+            "回退掉的消息不能出现在压缩后的视图里: {texts:?}"
+        );
     }
 
     #[test]
