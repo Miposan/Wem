@@ -450,6 +450,10 @@ pub(crate) struct AsyncState {
     in_flight: HashMap<RequestKey, u64>,
     latest: HashMap<RequestKey, u64>,
     outbox: Vec<CommandEnvelope>,
+    /// 用户最后点开的会话（LoadSession 的目标）。加载结果按它判归属，
+    /// 不走会话代次——代次是「旧会话的界面事实」，而进入会话是用户在
+    /// 页面上点出来的新意图，不该被上一次切换的收尾作废
+    pub(crate) pending_load: Option<String>,
 }
 
 impl Default for AsyncState {
@@ -461,6 +465,7 @@ impl Default for AsyncState {
             in_flight: HashMap::new(),
             latest: HashMap::new(),
             outbox: Vec::new(),
+            pending_load: None,
         }
     }
 }
@@ -502,6 +507,23 @@ impl AsyncState {
         {
             self.in_flight.remove(key);
         }
+        // 会话加载：按「用户最后点开的会话」判归属，不走会话代次；同一会话
+        // 的多次加载仍按 Latest 去重（旧请求的迟到结果不覆盖新结果）。进入
+        // 会话的结果若被代次吞掉，界面停在启动页/欢迎卡上，看起来像「没记录」
+        if let CommandOutcome::SessionLoaded { session_id, .. } = &result.outcome {
+            if self.pending_load.as_deref() != Some(session_id.as_str()) {
+                return false;
+            }
+            if let Some(key) = &result.key
+                && self
+                    .latest
+                    .get(key)
+                    .is_some_and(|latest| *latest != result.request_id)
+            {
+                return false;
+            }
+            return true;
+        }
         if result.session_generation != self.session_generation.load(Ordering::Acquire) {
             return false;
         }
@@ -534,7 +556,10 @@ impl AsyncState {
         self.session_generation.fetch_add(1, Ordering::AcqRel);
         self.in_flight.clear();
         self.latest.clear();
-        self.outbox.clear();
+        // 会话加载是用户点出来的导航意图，不是旧会话的残留命令：保留它，
+        // 否则「切换收尾」与「用户点了下一个会话」同帧时，那一下被静默吞掉
+        self.outbox
+            .retain(|envelope| matches!(envelope.command, BackendCommand::LoadSession { .. }));
     }
 }
 
@@ -551,6 +576,8 @@ impl App {
     /// 离开 / 切换会话时统一作废旧代次，避免旧 RPC 晚到覆盖新视图。
     pub(crate) fn invalidate_session_requests(&mut self) {
         self.async_state.invalidate_session();
+        // 回启动页 = 用户放弃「进入某会话」的意图：迟到的加载结果不再把人拽回去
+        self.async_state.pending_load = None;
     }
 
     pub(crate) fn session_generation_handle(&self) -> Arc<AtomicU64> {
@@ -938,13 +965,18 @@ impl App {
         let content = match content {
             Ok(content) => content,
             Err(e) => {
+                self.async_state.pending_load = None;
                 self.main.chat.push_entry(ChatEntry::Error {
                     text: format!("会话不存在：{e}"),
                 });
+                // 启动页必须看得见失败原因——错误条目在欢迎卡/启动页后面，
+                // 看不见就等于「点了没反应」
+                self.toast = Some((format!("进入会话失败：{e}"), std::time::Instant::now()));
                 self.picker.close();
                 return true;
             }
         };
+        self.async_state.pending_load = None;
         let history_window = crate::app::session_ops::HistoryWindow::from_page(
             &session_ops::snapshot_history(&content),
         );
@@ -1772,7 +1804,36 @@ mod tests {
             session_id: "s2".into(),
         }));
         let new = state.outbox.pop().expect("new load");
-        let result = |envelope: CommandEnvelope| CommandResult {
+        // 模拟 request_resume_session：最后点开的是 s2
+        state.pending_load = Some("s2".into());
+        let result = |envelope: CommandEnvelope, session_id: &str| CommandResult {
+            request_id: envelope.request_id,
+            session_generation: envelope.session_generation,
+            key: envelope.key,
+            outcome: CommandOutcome::SessionLoaded {
+                session_id: session_id.into(),
+                result: Err("not used".into()),
+            },
+        };
+
+        assert!(!state.finish(&result(old, "s1")), "旧会话的迟到结果不落地");
+        assert!(state.finish(&result(new, "s2")));
+    }
+
+    /// 进入会话的结果不被会话代次吞掉：代次是旧会话的界面事实，进入是用户
+    /// 新点出来的意图。此前切换收尾的 invalidate 会把它静默丢弃，界面停在
+    /// 启动页/欢迎卡上——「明明有记录却像空的」
+    #[test]
+    fn load_result_survives_session_generation_bump() {
+        let mut state = AsyncState::default();
+        state.pending_load = Some("s2".into());
+        assert!(state.enqueue(BackendCommand::LoadSession {
+            session_id: "s2".into(),
+        }));
+        let envelope = state.outbox.pop().expect("load enqueued");
+        // 上一会话的切换收尾：推进代次（不给用户点的那一下作废）
+        state.invalidate_session();
+        let result = CommandResult {
             request_id: envelope.request_id,
             session_generation: envelope.session_generation,
             key: envelope.key,
@@ -1781,9 +1842,48 @@ mod tests {
                 result: Err("not used".into()),
             },
         };
+        assert!(
+            state.finish(&result),
+            "加载结果应按 pending_load 落地，不因代次过期被丢"
+        );
+    }
 
-        assert!(!state.finish(&result(old)));
-        assert!(state.finish(&result(new)));
+    /// 回启动页 = 放弃进入：迟到的加载结果不再落地，不把人拽回会话
+    #[test]
+    fn load_result_dropped_after_returning_to_landing() {
+        let mut state = AsyncState::default();
+        assert!(state.enqueue(BackendCommand::LoadSession {
+            session_id: "s2".into(),
+        }));
+        let envelope = state.outbox.pop().expect("load enqueued");
+        state.pending_load = Some("s2".into());
+        state.pending_load = None; // invalidate_session_requests
+        let result = CommandResult {
+            request_id: envelope.request_id,
+            session_generation: envelope.session_generation,
+            key: envelope.key,
+            outcome: CommandOutcome::SessionLoaded {
+                session_id: "s2".into(),
+                result: Err("not used".into()),
+            },
+        };
+        assert!(!state.finish(&result), "离开后迟到的结果不落地");
+    }
+
+    /// invalidate 清掉旧会话残留命令，但保留用户刚点开的 LoadSession
+    #[test]
+    fn invalidate_keeps_pending_load_command() {
+        let mut state = AsyncState::default();
+        assert!(state.enqueue(BackendCommand::LoadSession {
+            session_id: "s2".into(),
+        }));
+        assert!(state.enqueue(BackendCommand::Stats));
+        state.invalidate_session();
+        assert_eq!(state.outbox.len(), 1, "只保留加载命令");
+        assert!(matches!(
+            state.outbox[0].command,
+            BackendCommand::LoadSession { .. }
+        ));
     }
 
     /// 重订阅不应把已显示的 ctx% 冲成 0：同会话（断线恢复 / 事件滞后重取）

@@ -212,6 +212,8 @@ impl App {
     }
 
     pub(crate) fn request_resume_session(&mut self, session_id: String) {
+        // 记下用户点开的会话：加载结果按它判归属（见 AsyncState::pending_load）
+        self.async_state.pending_load = Some(session_id.clone());
         let _ = self.request_backend(BackendCommand::LoadSession { session_id });
     }
 
