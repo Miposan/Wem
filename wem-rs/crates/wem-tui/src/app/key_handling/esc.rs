@@ -195,6 +195,25 @@ mod tests {
         assert!(!app.running, "窗口内第二击退出");
     }
 
+    /// 运行中按 ⌃C 必须是中断，不能退出。退出只在空闲才有（那里还是两段式），
+    /// 而「忙/闲」靠 phase 判断——phase 一旦落后于真实状态，用户想中断就会
+    /// 把整个界面关掉，这是最难回收的一类误操作
+    #[tokio::test]
+    async fn ctrl_c_while_busy_aborts_not_quits() {
+        for phase in [
+            AppPhase::Thinking,
+            AppPhase::Streaming,
+            AppPhase::ExecutingTools,
+            AppPhase::WaitingPermission,
+        ] {
+            let mut app = test_app().await;
+            app.phase = phase;
+            app.handle_key(ctrl('c'));
+            assert!(app.running, "{phase:?} 下 ⌃C 不该退出");
+            assert_eq!(app.phase, AppPhase::Cancelling, "{phase:?} 下应进入取消态");
+        }
+    }
+
     /// 空闲 ⌃C 有草稿：先存草稿不退出（丢草稿是参考产品都专门防住的一类）
     #[tokio::test]
     async fn ctrl_c_stashes_draft_before_quitting() {

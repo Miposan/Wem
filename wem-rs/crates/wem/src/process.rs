@@ -33,17 +33,35 @@ pub async fn is_daemon_running(port: u16) -> bool {
 
 /// 确保 daemon 在跑：探活失败则 spawn 自己（daemon 子命令 = 同一份 exe 的
 /// 服务模式），轮询等 ready。
+///
+/// 拉起时有两件事必须做，否则 daemon 会和客户端的终端纠缠在一起：
+///
+/// - **不继承标准输入**。daemon 是后台服务，不该和客户端抢同一个键盘。
+/// - **给它自己的控制台**（Windows 用 CREATE_NO_WINDOW）。Windows 的控制台输入
+///   模式是整个控制台共享的，不是每个进程一份。daemon 若挂在客户端的控制台上，
+///   它拉起的 `cmd` / `powershell` 只要有一个把「处理输入」打开，客户端那边按
+///   Ctrl+C 就不再是按键，而是控制台事件——事件会广播给控制台上的所有进程，
+///   客户端当场被杀（实测退出码 0xC000013A，STATUS_CONTROL_C_EXIT）。给它单独
+///   的控制台，两边就没有共享状态可言。
 pub async fn ensure_daemon(port: u16) -> Result<(), String> {
     if is_daemon_running(port).await {
         return Ok(());
     }
     let exe = std::env::current_exe().map_err(|e| format!("找不到当前可执行文件: {e}"))?;
 
-    std::process::Command::new(&exe)
-        .args(["daemon", "--port", &port.to_string()])
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(["daemon", "--port", &port.to_string()])
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        /// 不继承客户端的控制台，另开一个没有窗口的控制台
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
         .map_err(|e| format!("拉起 daemon 失败 ({exe:?}): {e}"))?;
 
     // 轮询等 ready（最多 10 秒）
