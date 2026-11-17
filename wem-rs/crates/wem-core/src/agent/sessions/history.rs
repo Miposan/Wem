@@ -13,8 +13,8 @@ use wem_protocol::session::RunEnded;
 pub enum HistoryAction {
     Compact {
         summary_seq: i64,
-        base_len: usize,
-        retained_tail: Vec<Message>,
+        /// 压缩取代到哪一条为止（seq）：上下文 = 压缩消息 + seq 更大的原始消息
+        replaced_through_seq: i64,
     },
     Clear,
     Rewind {
@@ -45,8 +45,9 @@ pub enum HistoryWrite {
     Message(Message),
     Compact {
         summary: Message,
-        retained_tail: Vec<Message>,
-        base_len: usize,
+        /// 被取代的前导消息条数（从当前消息列表头部算起）；0 = 只写了压缩消息。
+        /// 账本据此换算成边界 seq，尾部内容不复制
+        replaced_messages: usize,
     },
     Clear,
     Rewind {

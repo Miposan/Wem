@@ -147,20 +147,25 @@ fn write_history_in_transaction(
         }
         HistoryWrite::Compact {
             summary,
-            retained_tail,
-            base_len,
+            replaced_messages,
         } => {
             let mut summary = summary.clone();
             summary.kind = MessageKind::Compact;
             let summary_seq = append_in_transaction(conn, agent_id, session_id, &summary, now)?;
+            // 边界：被取代的最后一条消息的 seq。之后的消息（未参与压缩的尾部 +
+            // 新增）重放时按 seq 自然续上，不再复制内容
+            let replaced_through_seq = if *replaced_messages == 0 {
+                0
+            } else {
+                seq_at_index(conn, agent_id, *replaced_messages - 1)
+            };
             insert_action(
                 conn,
                 agent_id,
                 summary_seq,
                 &HistoryAction::Compact {
                     summary_seq,
-                    base_len: *base_len,
-                    retained_tail: retained_tail.clone(),
+                    replaced_through_seq,
                 },
                 now,
                 now_ms,
@@ -217,6 +222,16 @@ fn current_max_seq(conn: &Connection, agent_id: &str) -> i64 {
     conn.query_row(
         "SELECT COALESCE(MAX(seq), -1) FROM agent_messages WHERE agent_id = ?1",
         [agent_id],
+        |row| row.get(0),
+    )
+    .unwrap_or(-1)
+}
+
+/// 第 `index` 条消息的 seq（0 起）。账本用 seq 说话，写入侧的下标在这里换算一次
+fn seq_at_index(conn: &Connection, agent_id: &str, index: usize) -> i64 {
+    conn.query_row(
+        "SELECT seq FROM agent_messages WHERE agent_id = ?1 ORDER BY seq ASC LIMIT 1 OFFSET ?2",
+        rusqlite::params![agent_id, index as i64],
         |row| row.get(0),
     )
     .unwrap_or(-1)
@@ -714,14 +729,21 @@ fn apply_action_to_entries(
     match &row.action {
         HistoryAction::Compact {
             summary_seq,
-            retained_tail,
-            ..
+            replaced_through_seq,
         } => {
             if let Some(summary) = summaries.get(summary_seq) {
+                // 边界之前的历史被取代：重放时只保留压缩消息，之后的原始消息
+                // 由调用方按 seq 续上（不在这里复制内容）
+                entries.retain(|entry| {
+                    !matches!(
+                        entry,
+                        AgentHistoryEntry::Message { seq, .. } if *seq <= *replaced_through_seq
+                    )
+                });
                 entries.push(AgentHistoryEntry::CompactBoundary {
                     seq: row.seq,
                     summary: summary.clone(),
-                    retained_tail: retained_tail.clone(),
+                    replaced_through_seq: *replaced_through_seq,
                 });
             }
         }
@@ -901,17 +923,28 @@ fn apply_action_to_view(
     match &actions[action_idx].action {
         HistoryAction::Compact {
             summary_seq,
-            base_len,
-            retained_tail,
+            replaced_through_seq,
         } => {
             let Some(summary) = summaries.get(summary_seq) else {
                 return;
             };
-            let appended = out.get(*base_len..).unwrap_or_default().to_vec();
+            // 上下文 = 压缩消息 + 边界之后、压缩消息之前的原始消息（未参与压缩的
+            // 尾部）。它们已经在 out 里累积过，这里只把它们留下、把摘要插到最前；
+            // 压缩消息之后的行由外层循环继续追加，不在这里重扫（否则重复计入）
+            let keep = rows
+                .iter()
+                .filter(|row| {
+                    row.seq > *replaced_through_seq
+                        && row.seq < *summary_seq
+                        && row.message.kind != MessageKind::Environment
+                        && row.message.kind != MessageKind::Compact
+                })
+                .count();
+            let tail_start = out.len().saturating_sub(keep);
+            let tail = out.split_off(tail_start);
             out.clear();
             out.push(summary.clone());
-            out.extend(retained_tail.iter().cloned());
-            out.extend(appended);
+            out.extend(tail);
         }
         HistoryAction::Clear => out.clear(),
         HistoryAction::Rewind { target_seq, .. } => {
@@ -1201,8 +1234,8 @@ mod tests {
             Some("s1"),
             &HistoryWrite::Compact {
                 summary: Message::user("summary"),
-                retained_tail: snapshot[4..].to_vec(),
-                base_len: snapshot.len(),
+                // 取代前 4 条（m0..m3），保留尾部 m4、m5
+                replaced_messages: snapshot.len() - 2,
             },
             "t",
         )
@@ -1210,7 +1243,7 @@ mod tests {
 
         let derived = effective_messages(&conn, "s1").unwrap();
         let texts: Vec<&str> = derived.iter().filter_map(Message::text_content).collect();
-        assert_eq!(texts, vec!["summary", "m4", "m5", "after-1", "after-2"]);
+        assert_eq!(texts, ["summary", "m4", "m5", "after-1", "after-2"]);
     }
 
     #[test]

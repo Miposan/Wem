@@ -330,9 +330,8 @@ impl ContextManager {
         messages
     }
 
-    /// 应用压缩折叠：消息列表变为摘要 + 保留尾部 + 快照之后新增的条目。
-    /// retained_tail 是纯 Message（压缩产物）——尾部来源在快照中对应条目上，
-    /// 折叠时从原上下文找回，避免压缩管线重复搬运来源信息。
+    /// 应用压缩：消息列表变为压缩消息 + 原视图最后 keep_tail 条 + 快照之后新增的
+    /// 条目。尾部直接取原消息（不复制内容、不改来源）——它就是没参与压缩的那部分。
     /// 过期守卫：base_len 超过当前长度说明快照之后发生过其他折叠（如 hard 线
     /// 同步兜底先落地），本结果基于的快照已不存在——应用会错切区间、丢消息，
     /// 丢弃返回 false（调用方记日志，不记应用效果）
@@ -801,7 +800,7 @@ mod tests {
             job_id,
             super::compact::CompactOutcome {
                 summary: wem_protocol::message::Message::user("s"),
-                retained_tail: vec![],
+                keep_tail: 0,
                 base_len: 10,
             }
         ));
@@ -827,7 +826,7 @@ mod tests {
             old_job,
             super::compact::CompactOutcome {
                 summary: wem_protocol::message::Message::user("old"),
-                retained_tail: vec![],
+                keep_tail: 0,
                 base_len: 0,
             }
         ));
@@ -847,7 +846,7 @@ mod tests {
             old_job,
             super::compact::CompactOutcome {
                 summary: wem_protocol::message::Message::user("old"),
-                retained_tail: vec![],
+                keep_tail: 0,
                 base_len: 0,
             }
         ));
@@ -859,7 +858,7 @@ mod tests {
             switched_job,
             super::compact::CompactOutcome {
                 summary: wem_protocol::message::Message::user("old"),
-                retained_tail: vec![],
+                keep_tail: 0,
                 base_len: 0,
             }
         ));
@@ -993,10 +992,9 @@ mod tests {
         let mut after2 = wem_protocol::message::Message::user("after-2");
         after2.kind = MessageKind::ToolResult;
         cm.append_message(after2);
-        let tail = vec![cm.message_view()[4].clone(), cm.message_view()[5].clone()];
         let outcome = CompactOutcome {
             summary: wem_protocol::message::Message::user("summary"),
-            retained_tail: tail,
+            keep_tail: 2,
             base_len: 6,
         };
         assert!(cm.apply_compact_to_messages(&outcome));
@@ -1014,7 +1012,7 @@ mod tests {
         // 过期守卫：base_len 超过当前长度（期间发生过其他折叠）→ 拒绝应用
         let stale = CompactOutcome {
             summary: wem_protocol::message::Message::user("stale"),
-            retained_tail: vec![],
+            keep_tail: 0,
             base_len: 999,
         };
         assert!(!cm.apply_compact_to_messages(&stale));

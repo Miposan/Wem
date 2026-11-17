@@ -158,7 +158,10 @@ pub enum AgentHistoryEntry {
         #[ts(type = "number")]
         seq: i64,
         summary: Message,
-        retained_tail: Vec<Message>,
+        /// 压缩取代到哪一条为止（seq）：之后的原始消息（未参与压缩的尾部 + 新增）
+        /// 自然续上，不复制内容
+        #[ts(type = "number")]
+        replaced_through_seq: i64,
     },
     Cleared {
         #[ts(type = "number")]

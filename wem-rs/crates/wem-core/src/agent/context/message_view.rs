@@ -37,39 +37,21 @@ impl MessageView {
         self.messages.clear();
     }
 
-    /// 应用压缩折叠：摘要 + 保留尾部 + 快照之后新增的条目。
+    /// 应用压缩：压缩消息 + 原视图里最后 `keep_tail` 条 + 快照之后新增的条目。
     ///
-    /// `retained_tail` 是压缩产物；消息来源从原消息视图对应位置找回。
+    /// 尾部直接取原消息（不复制、不改 kind）：它就是「没参与压缩的那部分上下文」。
     /// 若快照基线已经大于当前长度，说明期间发生过别的折叠，本结果过期并拒绝。
     pub(crate) fn apply_compact(&mut self, outcome: &CompactOutcome) -> bool {
         if outcome.base_len > self.messages.len() {
             return false;
         }
+        let tail_start = outcome.base_len.saturating_sub(outcome.keep_tail);
 
-        let appended = self
-            .messages
-            .get(outcome.base_len..)
-            .unwrap_or_default()
-            .to_vec();
-        let tail_start = outcome.base_len.saturating_sub(outcome.retained_tail.len());
-        let tail_kinds: Vec<MessageKind> = self
-            .messages
-            .get(tail_start..outcome.base_len)
-            .unwrap_or_default()
-            .iter()
-            .map(|message| message.kind)
-            .collect();
-
-        let mut next = Vec::with_capacity(outcome.retained_tail.len() + appended.len() + 1);
+        let mut next = Vec::with_capacity(self.messages.len() - tail_start + 1);
         let mut summary = outcome.summary.clone();
         summary.kind = MessageKind::Compact;
         next.push(summary);
-        for (message, kind) in outcome.retained_tail.iter().zip(tail_kinds) {
-            let mut message = message.clone();
-            message.kind = kind;
-            next.push(message);
-        }
-        next.extend(appended);
+        next.extend(self.messages[tail_start..].iter().cloned());
         self.messages = next;
         true
     }

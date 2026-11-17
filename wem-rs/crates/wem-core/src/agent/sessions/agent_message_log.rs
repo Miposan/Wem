@@ -360,8 +360,7 @@ mod tests {
                     text: "Earlier work was summarized.".into(),
                 }],
             ),
-            retained_tail: Vec::new(),
-            base_len: 1,
+            replaced_messages: 1,
         })
         .unwrap();
 

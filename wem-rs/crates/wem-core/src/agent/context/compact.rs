@@ -19,13 +19,14 @@ use crate::agent::sessions::history::HistoryWrite;
 /// 手动压缩（/compact）在调用链上 await 这个请求，挂起 = UI 永久卡住。
 const COMPACT_SUMMARIZE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// 压缩结果：摘要消息 + 保留尾部 + 快照基准长度（调用方组装派生视图）。
-/// base_len = 摘要所基于的消息数；应用时 base_len 之后新增的消息原样保留
-/// （后台压缩与执行重叠进行，见 Session::apply_compact）
+/// 压缩结果：压缩消息（产物）+ 保留尾部条数 + 快照基准长度。
+///
+/// 尾部只记条数、不复制内容：应用时直接取「原视图里最后 keep_tail 条 +
+/// base_len 之后新增的」——它们本来就是视图里的原始消息
 #[derive(Debug, Clone)]
 pub(crate) struct CompactOutcome {
     pub summary: Message,
-    pub retained_tail: Vec<Message>,
+    pub keep_tail: usize,
     pub base_len: usize,
 }
 
@@ -144,7 +145,7 @@ pub(crate) async fn summarize(
 
     Ok(CompactOutcome {
         summary: summary_msg,
-        retained_tail,
+        keep_tail: retained_tail.len(),
         base_len: messages.len(),
     })
 }
@@ -169,8 +170,7 @@ pub(crate) async fn compact(
     }
     persist(HistoryWrite::Compact {
         summary: outcome.summary.clone(),
-        retained_tail: outcome.retained_tail.clone(),
-        base_len: outcome.base_len,
+        replaced_messages: outcome.base_len.saturating_sub(outcome.keep_tail),
     })?;
     if !cm.apply_compact_to_messages(&outcome) {
         return Err("压缩结果在写入账本后失效".to_string());

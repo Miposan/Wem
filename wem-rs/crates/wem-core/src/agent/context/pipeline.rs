@@ -127,8 +127,7 @@ pub(crate) async fn assemble(
         } else {
             persist(HistoryWrite::Compact {
                 summary: outcome.summary.clone(),
-                retained_tail: outcome.retained_tail.clone(),
-                base_len: outcome.base_len,
+                replaced_messages: outcome.base_len.saturating_sub(outcome.keep_tail),
             })?;
             if !cm.apply_compact_to_messages(&outcome) {
                 return Err("压缩结果在写入账本后失效".to_string());
