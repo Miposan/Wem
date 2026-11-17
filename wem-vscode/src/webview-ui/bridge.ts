@@ -13,6 +13,11 @@ interface Pending {
   reject: (error: Error) => void
 }
 
+/** 发一条自定义的宿主消息（不走 RPC 通道的视图级请求：关闭面板等） */
+export function postToHost(message: unknown): void {
+  vscode.postMessage(message)
+}
+
 let nextRpcId = 1
 const pending = new Map<number, Pending>()
 const notificationHandlers = new Set<NotificationHandler>()

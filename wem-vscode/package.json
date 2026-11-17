@@ -41,6 +41,11 @@
         "title": "Wem: 打开对话"
       },
       {
+        "command": "wem.openSettings",
+        "title": "Wem: 设置",
+        "icon": "$(gear)"
+      },
+      {
         "command": "wem.newSession",
         "title": "Wem: 新建会话"
       },
@@ -62,6 +67,13 @@
       }
     ],
     "menus": {
+      "view/title": [
+        {
+          "command": "wem.openSettings",
+          "when": "view == wem.chat",
+          "group": "navigation@9"
+        }
+      ],
       "editor/context": [
         {
           "command": "wem.sendSelection",

@@ -13,17 +13,7 @@ import * as vscode from 'vscode'
 import { RpcClient } from '../rpc'
 import { WS_URL } from '../daemon'
 import { webviewHtml } from './html'
-
-/** RPC 白名单前缀（挡 webview 被注入后乱调）；daemon 侧的安全设计另计 */
-const ALLOWED_PREFIXES = [
-  'sessions.',
-  'session.',
-  'agent.',
-  'server.',
-  'settings.',
-  'documents.',
-  'blocks.',
-]
+import { forwardRpc, hostState } from './webview_message'
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = 'wem.chat'
@@ -80,18 +70,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     }
     switch (msg.kind) {
       case 'rpc': {
-        const id = msg.id!
-        const method = msg.method ?? ''
-        if (!ALLOWED_PREFIXES.some((p) => method.startsWith(p))) {
-          this.post({ kind: 'rpc-result', id, error: `RPC 方法不允许：${method}` })
-          return
-        }
-        try {
-          const result = await this.rpc.rpc(method, msg.params)
-          this.post({ kind: 'rpc-result', id, result })
-        } catch (e) {
-          this.post({ kind: 'rpc-result', id, error: e instanceof Error ? e.message : String(e) })
-        }
+        await forwardRpc(msg, this.rpc, (m) => this.post(m))
         break
       }
       case 'ready':
@@ -127,11 +106,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     else this.offlineError ??= 'daemon WebSocket 未打开'
     this.post({
       kind: 'host',
-      state: {
-        workspace,
-        daemon: connected ? 'connected' : 'disconnected',
-        error: connected ? undefined : this.offlineError,
-      },
+      state: hostState(connected, workspace, this.offlineError),
     })
     if (connected && !this.rpc.connected) {
       this.rpc.connect()

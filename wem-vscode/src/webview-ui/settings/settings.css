@@ -1,0 +1,374 @@
+/*
+ * 设置面板样式：编辑器区域里的宽面板（比侧栏宽松），色板全部来自
+ * --vscode-* 设计变量；.settings 自带背景，不污染对话视图的 body 底色。
+ */
+.settings {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--vscode-editor-foreground);
+  background: var(--vscode-editor-background);
+}
+
+/* ─── 头部 ─────────────────────────────────────────────── */
+.settings-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.settings-icon {
+  color: var(--vscode-focusBorder);
+  font-size: 18px;
+}
+
+.settings-copy {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.settings-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings-sub {
+  overflow: hidden;
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-dirty {
+  color: var(--vscode-editorWarning-foreground, #cca700);
+  font-size: 11px;
+}
+
+/* ─── 主体：左列表 + 右表单 ─────────────────────────────── */
+.settings-body {
+  display: grid;
+  min-height: 0;
+  flex: 1;
+  grid-template-columns: minmax(170px, 230px) 1fr;
+}
+
+.provider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: auto;
+  padding: 8px;
+  border-right: 1px solid var(--vscode-panel-border);
+  background: var(--vscode-sideBar-background);
+}
+
+.provider-item {
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  color: var(--vscode-sideBar-foreground);
+  text-align: left;
+}
+
+.provider-item:hover:not(.active) {
+  background: color-mix(in srgb, var(--vscode-sideBar-foreground) 8%, transparent);
+}
+
+.provider-item.active {
+  color: var(--vscode-list-activeSelectionForeground);
+  background: var(--vscode-list-activeSelectionBackground);
+}
+
+.provider-name {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-meta {
+  overflow: hidden;
+  color: var(--vscode-descriptionForeground);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-item.active .provider-meta {
+  color: inherit;
+  opacity: 0.8;
+}
+
+.provider-add {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  color: var(--vscode-textLink-foreground);
+  font-size: 12px;
+}
+
+.provider-add:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--vscode-textLink-foreground) 12%, transparent);
+}
+
+.settings-form {
+  display: flex;
+  overflow: auto;
+  flex-direction: column;
+  gap: 16px;
+  padding: 14px 16px;
+}
+
+.form-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+}
+
+.provider-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.provider-title {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ─── 表单字段 ──────────────────────────────────────────── */
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px 14px;
+}
+
+.field {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.field-label {
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+}
+
+.field input:not([type='checkbox']),
+.field select {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 2px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+}
+
+.field input:not([type='checkbox']):focus,
+.field select:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.field input:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.field-hint {
+  color: var(--vscode-descriptionForeground);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.key-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* ─── 模型列表 ──────────────────────────────────────────── */
+.models {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.models-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.models-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.models-count {
+  padding: 0 5px;
+  border-radius: 8px;
+  color: var(--vscode-badge-foreground);
+  background: var(--vscode-badge-background);
+  font-size: 10px;
+}
+
+.models-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 3px;
+  color: var(--vscode-textLink-foreground);
+  font-size: 11px;
+}
+
+.text-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--vscode-textLink-foreground) 12%, transparent);
+}
+
+.model-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.model-row {
+  display: grid;
+  align-items: center;
+  gap: 6px;
+  grid-template-columns: minmax(120px, 1fr) 150px 44px 26px;
+}
+
+.model-row-head {
+  color: var(--vscode-descriptionForeground);
+  font-size: 10px;
+}
+
+.model-row input:not([type='checkbox']) {
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 2px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+}
+
+.model-row input:not([type='checkbox']):focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.model-row input[type='checkbox'] {
+  justify-self: center;
+  accent-color: var(--vscode-checkbox-background, var(--vscode-focusBorder));
+}
+
+.models-empty {
+  margin: 0;
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+}
+
+/* ─── 状态行 + 底栏 ─────────────────────────────────────── */
+.status-line {
+  flex-shrink: 0;
+  padding: 6px 14px;
+  border-top: 1px solid var(--vscode-panel-border);
+  font-size: 11px;
+}
+
+.status-line.info {
+  color: var(--vscode-descriptionForeground);
+}
+
+.status-line.warn {
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.status-line.error {
+  color: var(--vscode-errorForeground);
+  background: color-mix(
+    in srgb,
+    var(--vscode-inputValidation-errorBackground, transparent) 45%,
+    transparent
+  );
+}
+
+.settings-foot {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--vscode-panel-border);
+  background: var(--vscode-sideBar-background);
+}
+
+.foot-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+}
+
+.foot-field select,
+.foot-field input {
+  padding: 3px 6px;
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 2px;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+}
+
+.foot-field select:focus,
+.foot-field input:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.foot-field input[type='number'] {
+  width: 96px;
+}
+
+.primary-button {
+  margin-left: auto;
+  padding: 5px 14px;
+  border-radius: 3px;
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+  font-size: 12px;
+}
+
+.primary-button:hover:not(:disabled) {
+  background: var(--vscode-button-hoverBackground);
+}
+
+.primary-button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}

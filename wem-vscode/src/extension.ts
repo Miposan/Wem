@@ -10,6 +10,7 @@ import path from 'node:path'
 import { RpcClient } from './rpc'
 import { ensureDaemon, killExternal, WS_URL } from './daemon'
 import { ChatViewProvider } from './host/provider'
+import { SettingsPanel } from './host/settings_provider'
 import { IdeContextCollector } from './editor/context'
 import { IdeIpcServer } from './editor/ipc_server'
 import { selectionMessage } from './editor/actions'
@@ -86,6 +87,10 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('wem.newSession', () => {
       void vscode.commands.executeCommand('wem.chat.focus')
       // 会话管理在面板内（agentStore）；新会话由面板头部按钮触发
+    }),
+    // 供应商设置（独立面板：provider 表单 + 默认模型 + max_tokens）
+    vscode.commands.registerCommand('wem.openSettings', () => {
+      SettingsPanel.show(context.extensionUri, rpcClient, out)
     }),
     vscode.commands.registerCommand('wem.sendSelection', () => {
       sendWithSelection('请看这段代码。')

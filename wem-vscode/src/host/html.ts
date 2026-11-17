@@ -1,8 +1,14 @@
 /**
  * webview HTML 模板：CSP 收紧（网络全在宿主，界面上不留出网能力）+ nonce +
  * asWebviewUri 资源。产物由 vite 构建到 out/webview/（main.js / main.css）。
+ *
+ * 对话视图与设置面板共用一份脚本产物，靠 #root 上的 data-view 区分挂哪个
+ * 界面——两个 webview 两种 HTML，只有一段代码要维护。
  */
 import * as vscode from 'vscode'
+
+/** 脚本要挂的界面（与 webview 侧 SettingsApp / ChatApp 对应） */
+export type WebviewViewKind = 'chat' | 'settings'
 
 function nonce(): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
@@ -11,7 +17,11 @@ function nonce(): string {
   return s
 }
 
-export function webviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
+export function webviewHtml(
+  webview: vscode.Webview,
+  extensionUri: vscode.Uri,
+  view: WebviewViewKind = 'chat',
+): string {
   const script = webview.asWebviewUri(
     vscode.Uri.joinPath(extensionUri, 'out', 'webview', 'main.js'),
   )
@@ -35,10 +45,10 @@ export function webviewHtml(webview: vscode.Webview, extensionUri: vscode.Uri): 
   <meta http-equiv="Content-Security-Policy" content="${csp}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="${style}">
-  <title>Wem</title>
+  <title>${view === 'settings' ? 'Wem 设置' : 'Wem'}</title>
 </head>
 <body>
-  <div id="root"></div>
+  <div id="root" data-view="${view}"></div>
   <script type="module" nonce="${n}" src="${script}"></script>
 </body>
 </html>`
