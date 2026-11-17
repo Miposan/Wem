@@ -37,7 +37,8 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         )
     } else if app.agent.pending_permission_ctx.is_some() {
         (
-            " 🔑 审批中 — y 允许 / a 始终 / n 拒绝 ".to_string(),
+            // 分隔符用 ·：与运行态标题「● working · 12s · …」同一节奏
+            " 🔑 审批中 · y 允许 / a 始终 / n 拒绝 ".to_string(),
             Style::default()
                 .fg(theme::warning())
                 .add_modifier(Modifier::BOLD),

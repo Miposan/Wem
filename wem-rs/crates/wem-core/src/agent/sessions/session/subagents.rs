@@ -375,6 +375,24 @@ impl Session {
         if let Some(run) = run {
             run.wait().await;
         }
+        // 任务跟着 agent 走，agent 亡任务亡：释放前终止它名下所有
+        // 还在跑的后台命令——不留孤儿进程（进程的 OS 生命周期
+        // 不比 agent 的会话生命周期长）
+        let owned: Vec<_> = self
+            .execution
+            .tasks
+            .list()
+            .into_iter()
+            .filter(|task| {
+                task.agent_id == agent_id
+                    && matches!(task.status, crate::agent::tasks::TaskStatus::Running)
+            })
+            .collect();
+        for task in &owned {
+            if let Some(stop) = &task.stop {
+                let _ = stop.stop().await;
+            }
+        }
         if let Some(db) = self.deps.db.as_ref() {
             crate::repo::agent_repo::release_agent(db, &agent_id, &summary)?;
         }

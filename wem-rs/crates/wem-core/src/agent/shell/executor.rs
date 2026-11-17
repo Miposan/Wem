@@ -43,8 +43,10 @@ pub(crate) async fn execute_invocation(
                 );
                 return ToolResult::ok(with_note(
                     format!(
-                        "Started background task {task_id}. Use task_list to check status and \
-                         task_output to read output."
+                        "Background task {task_id} started. You can end your turn \
+                         (a completion notice will wake you when it finishes) or \
+                         continue with other work in parallel. No need to poll \
+                         task_output — the result arrives on its own."
                     ),
                     note.as_deref(),
                 ));
@@ -81,9 +83,10 @@ pub(crate) async fn execute_invocation(
                         return foreground_completion(completion, note.as_deref());
                     }
                     ToolResult::ok(format!(
-                        "Command is still running after {}s; moved to background task {}. \
-                         Use task_list to check status, task_output to read output, and \
-                         task_terminate to stop it. A completion notice will arrive when it ends.",
+                        "Still running after {}s; moved to background task {}. \
+                         You can end your turn (the completion notice will wake you) \
+                         or continue other work in parallel. (task_terminate can \
+                         stop it if needed.)",
                         wait.as_secs(),
                         task.task_id,
                     ))

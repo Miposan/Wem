@@ -874,4 +874,50 @@ mod tests {
         let notice = rx.recv().await.expect("主 agent 应收到通知");
         assert_eq!(notice.target_agent_id, None, "主 agent 的任务用 None 路由");
     }
+
+    /// 任务视图按 agent 隔离：task_list / task_output / task_terminate 只看得到
+    /// 自己名下的。主 agent 不该看到子 agent 的后台命令，反之亦然。
+    /// 方案 A（严格隔离）的守卫测试
+    #[test]
+    fn task_visibility_is_isolated_by_agent() {
+        let reg = Arc::new(TaskRegistry::new_for_test());
+        let main_guard = reg.clone().spawn(TaskSpawn {
+            agent_id: "main".into(),
+            kind: TaskKind::background_command(),
+            name: String::new(),
+            summary: "cargo build".into(),
+            output: None,
+            stop: None,
+        });
+        let sub_guard = reg.clone().spawn(TaskSpawn {
+            agent_id: "sub-worker".into(),
+            kind: TaskKind::background_command(),
+            name: String::new(),
+            summary: "cargo test".into(),
+            output: None,
+            stop: None,
+        });
+
+        // 各自看得到自己的
+        let main_view = reg.list_active_for_agent("main");
+        assert_eq!(main_view.len(), 1);
+        assert_eq!(main_view[0].summary, "cargo build");
+        let sub_view = reg.list_active_for_agent("sub-worker");
+        assert_eq!(sub_view.len(), 1);
+        assert_eq!(sub_view[0].summary, "cargo test");
+
+        // 第三方看不到任何
+        assert!(reg.list_active_for_agent("other").is_empty());
+
+        // task_output 按名字/ID 找也只找得到自己的
+        assert!(
+            reg.find_for_agent("main", &sub_guard.id).is_none(),
+            "主 agent 不该找到子 agent 的任务"
+        );
+        assert!(
+            reg.find_for_agent("sub-worker", &main_guard.id).is_none(),
+            "子 agent 不该找到主 agent 的任务"
+        );
+        assert!(reg.find_for_agent("main", &main_guard.id).is_some());
+    }
 }

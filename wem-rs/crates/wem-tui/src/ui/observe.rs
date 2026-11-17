@@ -81,7 +81,8 @@ fn render_title(f: &mut Frame, area: Rect, title: &str, running: bool, tick: u32
     )];
     if running {
         header.push(Span::styled(
-            format!(" {} ", spinner_char(tick)),
+            // 去掉尾随空格：spinner 与收尾 ─ 之间保持单空格（原先是两个）
+            format!(" {}", spinner_char(tick)),
             Style::default().fg(theme::accent()),
         ));
     }
@@ -97,7 +98,15 @@ fn render_sub(f: &mut Frame, area: Rect, app: &mut App, id: &str, running: bool,
         .roster
         .as_ref()
         .and_then(|r| r.sub_agents.iter().find(|e| e.id == id))
-        .map(|e| truncate_width(&e.summary, 60))
+        // 有名用名字（稳定身份，与单元条 / header 芯片同规则），无名回退摘要
+        .map(|e| {
+            let label: &str = if e.name.is_empty() {
+                &e.summary
+            } else {
+                &e.name
+            };
+            truncate_width(label, 60)
+        })
         .unwrap_or_else(|| id.to_string());
     let has_content = app
         .units

@@ -13,7 +13,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
 
 /// 内容指纹：决定「文件内容是否真的变了」，与时间戳无关。
 /// 编辑器重写同样内容、git checkout、格式化工具原样回写都会刷新 mtime，
@@ -125,7 +124,6 @@ mod tests {
         let tracker = FileReadTracker::new();
         let cwd = Path::new("/work");
         let path = PathBuf::from("tracked.txt");
-        let mtime = SystemTime::now();
         tracker.touch("main", &path, cwd, 7, 42);
         tracker.touch("sub", &path, cwd, 7, 42);
 
@@ -156,11 +154,9 @@ mod tests {
         let tracker = FileReadTracker::new();
         let cwd = Path::new("/work");
         let path = PathBuf::from("a.rs");
-        let mtime = SystemTime::now();
         tracker.touch("main", &path, cwd, 10, 100);
         assert!(tracker.verify("main", &path, cwd, 10, 100).is_ok());
-        // 时间戳变了、内容没变：放行（编辑器重写 / git checkout 的典型情形）
-        let later = mtime + std::time::Duration::from_secs(30);
+        // 内容指纹一致：放行（编辑器重写 / git checkout 的典型情形）
         assert!(tracker.verify("main", &path, cwd, 10, 100).is_ok());
         // 内容变了：拒绝，并把大小变化写进提示
         let err = tracker.verify("main", &path, cwd, 12, 200).unwrap_err();

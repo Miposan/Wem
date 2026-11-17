@@ -20,8 +20,8 @@ fn summary_label(args: &serde_json::Value, result: &ToolResult) -> &'static str 
         "失败"
     } else if args.get("process_id").is_some() {
         "续写进程"
-    } else if result.content.starts_with("Started background task")
-        || result.content.starts_with("Command is still running")
+    } else if result.content.starts_with("Background task")
+        || result.content.starts_with("Still running")
     {
         "转后台"
     } else {
@@ -482,7 +482,7 @@ mod tests {
             )
             .await;
         assert!(!out.is_error(), "{out:?}");
-        assert!(out.content.contains("Started background task"), "{out:?}");
+        assert!(out.content.contains("Background task"), "{out:?}");
 
         // 等到第一条进度（命令三秒才结束，进度必须自己先到）
         let progress = tokio::time::timeout(std::time::Duration::from_secs(15), async {

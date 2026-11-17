@@ -230,7 +230,8 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
     scroll.jump_to_bottom_btn = None;
     if !scroll.auto_follow && offset + visible < total {
         let btn_y = chat_area.y + chat_area.height.saturating_sub(1);
-        let label = " ↓ Jump to bottom ";
+        // 动作按钮入乡随俗用中文——全中文界面里它是唯一的英文按钮
+        let label = " ↓ 跳到最新 ";
         let label_w = UnicodeWidthStr::width(label) as u16;
         let btn_x = chat_area.x + (chat_area.width.saturating_sub(label_w)) / 2;
         let btn_rect = Rect {
@@ -1046,7 +1047,7 @@ impl LineSink<'_> {
         let (dot, color) = if running {
             (
                 super::text::spinner_char(tick).to_string(),
-                theme::warning(),
+                theme::accent(),
             )
         } else if errors > 0 {
             ("●".to_string(), theme::error())
@@ -1084,7 +1085,8 @@ impl LineSink<'_> {
         }
         if errors > 0 {
             spans.push(Span::styled(
-                format!("  ✗{errors}"),
+                // 用 · 分隔（与耗时、标题的分隔节奏一致），不再突兀地空两格
+                format!(" · ✗{errors}"),
                 Style::default().fg(theme::error()),
             ));
         }
@@ -1125,11 +1127,12 @@ impl LineSink<'_> {
         };
         // 状态点（2 列，对齐助手 ● gutter）：执行中 spinner 帧 + 已耗时 / 完成●绿 / 失败●红。
         // 语义色由圆点承载（对标 Claude Code：成功静——只是绿点；失败响——工具名
-        // 一起标红；运行中 spinner + 耗时）
+        // 一起标红；运行中 spinner + 耗时）。运行中一律 accent——与单元条
+        // status_glyph、观察视图标题同一个色号，「运行中」全屏一个说法
         let (dot, dot_color, name_color) = match status {
             ToolCallStatus::Running => (
                 super::text::spinner_char(tick).to_string(),
-                theme::warning(),
+                theme::accent(),
                 theme::text(),
             ),
             ToolCallStatus::Done => ("●".to_string(), theme::success(), theme::text()),

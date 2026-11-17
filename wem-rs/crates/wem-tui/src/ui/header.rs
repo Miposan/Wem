@@ -1,11 +1,11 @@
 //! Header 状态栏（1 行）—— 对标 Claude Code / CodeWhale HeaderWidget
 //!
-//! 职责：你在哪 + 用什么 — 品牌 + 连接状态 + 环境（model / context%）。
+//! 职责：连接状态 + 环境（model / context%）。
 
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -22,21 +22,14 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     }
     let w = area.width as usize;
 
-    // 左侧：品牌名 wem + 连接状态点 + 项目名
+    // 左侧：连接状态点（断线时附 reconnecting 提示）。品牌字按用户要求移除，
+    // 不再回填任何替代物
     let (dot, dot_color) = if app.agent.client.connected() {
         ("●", theme::success())
     } else {
         ("○", theme::error())
     };
-    let mut spans: Vec<Span> = vec![
-        Span::styled(
-            " wem",
-            Style::default()
-                .fg(theme::accent())
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(dot, Style::default().fg(dot_color)),
-    ];
+    let mut spans: Vec<Span> = vec![Span::styled(dot, Style::default().fg(dot_color))];
     // 不显示当前所在路径（项目名曾在品牌右侧做一个 chip，读起来像「wem● Wem」；
     // 目录信息在会话选择页里已有，header 留给连接、模型与上下文状态）
     // 断线时给明确文案（状态点 + reconnecting 提示）
@@ -95,19 +88,35 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
                     .as_ref()
                     .and_then(|roster| roster.sub_agents.iter().find(|e| &e.id == id))
                     .map(|e| {
+                        // 有名用名字（与单元条同规则）；标签截 24 列，与输入框
+                        // 目标芯片同口径。符号用 🧩/💻，与单元条 / 观察视图同一套
                         let label = if e.name.is_empty() {
                             short.clone()
                         } else {
                             e.name.clone()
                         };
-                        format!("▸ sub {label} · {}", e.status)
+                        let word = super::units::status_word(&e.status);
+                        let word = if word.is_empty() { e.status.as_str() } else { word };
+                        format!(
+                            "▸ 🧩 {} · {word}",
+                            super::text::truncate_width(&label, 24)
+                        )
                     })
-                    .unwrap_or_else(|| format!("▸ sub {short}")),
+                    .unwrap_or_else(|| format!("▸ 🧩 {short}")),
             )
         }
         crate::app::ObserveTarget::Task(id) => {
             let short: String = id.chars().take(8).collect();
-            Some(format!("▸ task {short}"))
+            // 任务芯片同样给摘要（跑的什么命令）而不是裸 id 前缀——
+            // 与子 agent 芯片的信息量对齐
+            let label = app
+                .units
+                .roster
+                .as_ref()
+                .and_then(|roster| roster.tasks.iter().find(|e| &e.id == id))
+                .map(|e| super::text::truncate_width(&e.summary, 24))
+                .unwrap_or(short);
+            Some(format!("▸ 💻 {label}"))
         }
     };
     if let Some(label) = observe {
