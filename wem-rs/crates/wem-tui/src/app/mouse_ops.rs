@@ -134,6 +134,9 @@ impl App {
         }
         // 点击判定挂 App（与滚动状态解耦）：落点在 App 上，按-抬之间观察目标
         // 变化也不会丢——条上点击「时好时坏」的根因就在这个耦合
+        //
+        // 拖过就不是点击：短距离拖选（≤2 格）曾按点击处理——选区被清、
+        // 不复制、也没有回执，用户只看到「选了却什么都没发生」
         let is_click = self
             .mouse_down
             .take()
@@ -141,12 +144,15 @@ impl App {
                 (dc as isize - col as isize).abs() <= 2 && (dr as isize - row as isize).abs() <= 2
             })
             .unwrap_or(false);
+        let mut dragged = false;
         if let Some(s) = self.active_scroll_mut() {
-            if is_click {
+            dragged = s.selection.has_selection();
+            if is_click && !dragged {
                 s.selection.clear();
             }
             s.selection_finish();
         }
+        let is_click = is_click && !dragged;
         // 点击分派不按可编辑性整体闸：单元条是导航控件，观察只读视图
         //（任务视图）时也必须能点它切走。只读的既有判据在 click_at 内部
         // 对「输入相关目标」单独生效
@@ -231,12 +237,65 @@ mod tests {
         let ca = app.main.scroll.chat_area;
         assert!(ca.height > 0, "渲染后对话区应有高度");
 
-        app.mouse_press(ca.x + 2, ca.y + 1);
-        app.mouse_drag(ca.x + 10, ca.y + 2);
-        app.mouse_release(ca.x + 10, ca.y + 2);
+        // 选第一行（有正文的那行）：空行没有 cell 可上色，测了也说明不了问题
+        app.mouse_press(ca.x + 2, ca.y);
+        app.mouse_drag(ca.x + 10, ca.y);
+        app.mouse_release(ca.x + 10, ca.y);
         assert!(
             app.main.scroll.selection.has_selection(),
             "拖选应建立选区（anchor/focus 都被填上）"
+        );
+        // 像素级：再渲染一帧，选区行应带反色修饰（数据有、画面没有也是 bug）
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        let buf = term.backend().buffer();
+        let painted = (ca.y..=ca.y).any(|row| {
+            (ca.x..ca.x + 40).any(|x| {
+                buf[(x, row)]
+                    .style()
+                    .add_modifier
+                    .contains(ratatui::style::Modifier::REVERSED)
+            })
+        });
+        assert!(painted, "选区应在画面上反色高亮");
+
+        // 抬键即复制：渲染帧把 pending_copy 消费成 copied_text（run.rs 据此
+        // 写剪贴板并给「已复制」回执）——这条链断在任一处，用户都看不到提示
+        let copied = app.main.scroll.copied_text.clone().unwrap_or_default();
+        assert!(
+            copied.contains("可被选中"),
+            "选中应产出文本（run.rs 的回执依赖它）: {copied:?}"
+        );
+    }
+
+    /// 短距离拖选（≤2 格）不是点击：此前按点击处理——选区被清、不复制、
+    /// 也没有「已复制」回执，用户看到的就是「选了却什么都没发生」
+    #[tokio::test]
+    async fn short_drag_still_copies_instead_of_counting_as_click() {
+        let mut app = test_app().await;
+        app.main
+            .chat
+            .push_entry(crate::app::chat::ChatEntry::SystemInfo {
+                text: "短拖也要能复制".into(),
+            });
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        let ca = app.main.scroll.chat_area;
+
+        app.mouse_press(ca.x + 2, ca.y);
+        app.mouse_drag(ca.x + 4, ca.y); // 位移 2 格：在旧的点击阈值内
+        app.mouse_release(ca.x + 4, ca.y);
+        assert!(
+            app.main.scroll.selection.has_selection(),
+            "短拖也应保留选区"
+        );
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        assert!(
+            app.main
+                .scroll
+                .copied_text
+                .as_deref()
+                .is_some_and(|t| !t.is_empty()),
+            "短拖抬键也应产出复制文本（回执依赖它）"
         );
     }
 

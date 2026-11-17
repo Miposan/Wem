@@ -82,9 +82,11 @@ pub(crate) fn resolve_tool_name(
 pub(crate) fn normalize_args(tool: &str, args: &mut Value) -> Option<String> {
     let object = args.as_object_mut()?;
     match tool {
-        // file_read 的规范形状是 files 数组；模型常给单数 path
+        // file_read 的规范形状是 files 数组；模型常给单数 path / file_path
         "file_read" if !object.contains_key("files") => {
-            let path = object.remove("path")?;
+            let path = object
+                .remove("path")
+                .or_else(|| object.remove("file_path"))?;
             let mut entry = serde_json::Map::new();
             entry.insert("path".into(), path);
             for key in ["offset", "limit"] {
