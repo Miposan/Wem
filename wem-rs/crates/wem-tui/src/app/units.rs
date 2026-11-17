@@ -84,10 +84,10 @@ pub struct UnitsState {
     pub task_fetched_at: Option<Instant>,
 
     // ─── 渲染回写（鼠标点击命中）────────────────────────────
-    /// 条的区域
+    /// 条的区域（一或两行：agents / 任务）
     pub bar_area: Option<Rect>,
-    /// 条上各段（目标 → 起 x、宽；点击命中用）
-    pub bar_segments: Vec<(ObserveTarget, u16, u16)>,
+    /// 条上各段（目标 → 行 y、起 x、宽；点击命中用）
+    pub bar_segments: Vec<(ObserveTarget, u16, u16, u16)>,
 }
 
 impl UnitsState {
@@ -279,13 +279,19 @@ impl UnitsState {
     /// 条上点击命中：坐标落在某段内 → 该段的目标
     pub fn hit_test(&self, col: u16, row: u16) -> Option<ObserveTarget> {
         let area = self.bar_area?;
-        if row != area.y || col < area.x || col >= area.x.saturating_add(area.width) {
+        if row < area.y
+            || row >= area.y.saturating_add(area.height)
+            || col < area.x
+            || col >= area.x.saturating_add(area.width)
+        {
             return None;
         }
         self.bar_segments
             .iter()
-            .find(|(_, start, width)| col >= *start && col < start.saturating_add(*width))
-            .map(|(t, _, _)| t.clone())
+            .find(|(_, seg_row, start, width)| {
+                *seg_row == row && col >= *start && col < start.saturating_add(*width)
+            })
+            .map(|(t, _, _, _)| t.clone())
     }
 }
 
@@ -804,8 +810,8 @@ mod tests {
             height: 1,
         });
         u.bar_segments = vec![
-            (ObserveTarget::Main, 1, 10),
-            (ObserveTarget::Sub("s1".into()), 12, 8),
+            (ObserveTarget::Main, 10, 1, 10),
+            (ObserveTarget::Sub("s1".into()), 10, 12, 8),
         ];
         assert_eq!(u.hit_test(3, 10), Some(ObserveTarget::Main));
         assert_eq!(u.hit_test(15, 10), Some(ObserveTarget::Sub("s1".into())));

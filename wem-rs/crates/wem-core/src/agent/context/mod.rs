@@ -8,6 +8,7 @@
 //! - message_view — 从持久历史派生的有效消息列表
 //! - pipeline — Step 前准备（压缩边界、预算兜底、环境、说明书、工具解析）
 //! - composer — 纯组装（出口验证、估算、生成有序环境项和消息）
+//! - repeat_results — 重复只读工具结果的折叠（同一工具同一参数结果一致就折成一行）
 //! - system — system prompt 组装（模板编排归上下文管理域；文案在 prompt）
 //! - compact — 压缩（LLM 摘要 + boundary 追加；吸收原 compressor.rs）
 //! - background — 后台压缩任务（soft 线触发、与执行重叠、Step 边界应用）
@@ -27,6 +28,7 @@ mod message_view;
 mod pipeline;
 mod project_doc;
 mod prompt;
+mod repeat_results;
 mod system;
 mod unit;
 mod usage;

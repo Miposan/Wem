@@ -22,6 +22,17 @@ use crate::app::{App, ObserveTarget};
 /// Header 高度（1 行：猫图标 + 核心状态）
 pub const HEADER_H: u16 = 1;
 
+/// 执行单元条高度：第一行 agent 常驻；有后台任务时多一行（任务行）。
+/// 高度是布局事实，由这里决定一次——渲染侧只按给定高度画
+fn units_height(app: &App) -> u16 {
+    let has_tasks = app
+        .units
+        .roster
+        .as_ref()
+        .is_some_and(|roster| !roster.tasks.is_empty());
+    1 + u16::from(has_tasks)
+}
+
 /// 底部托盘的四块。字段即区块，取用时不再用字符串名回查——此前清单里写一遍
 /// 名字、再按同一个字面量 find().expect() 取回来，名字有两份、拼错是运行期
 /// panic，现在拼错是编译错误
@@ -133,7 +144,8 @@ pub fn render(f: &mut Frame, app: &mut App) {
             queue_h,
             panel_h,
             if question_active { 0 } else { input_h },
-            1,
+            // 单元条：一行 agent + 一行后台任务（没有任务时只占一行）
+            units_height(app),
         ],
     );
     let header_area = Rect {

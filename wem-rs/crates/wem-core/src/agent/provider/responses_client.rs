@@ -215,9 +215,10 @@ impl ResponsesClient {
             // Responses API 的 token 上限字段（非 Chat 的 max_tokens）
             "max_output_tokens": self.config.max_tokens,
             "stream": true,
-            // 请求串行工具调用（对支持该参数的 provider 生效）。deepseek 官方明说
-            // 此参数被忽略、恒并行——真正的防线在累积端按 item_id 分槽
-            "parallel_tool_calls": false,
+            // 允许一轮并行多个工具调用（与 chat_client 同一决定）：独立调用同轮
+            // 发可以省掉每轮一次完整请求；deepseek 忽略此参数恒并行，累积端
+            // 按 item_id 分槽本来就扛得住
+            "parallel_tool_calls": true,
         });
         // 思考强度投影为 reasoning.effort（deepseek 支持 effort；summary 不支持不生成）
         if let Some(effort) = &self.config.reasoning_effort {

@@ -230,9 +230,16 @@ impl App {
                 }
             }
             "/cost" => {
+                let last = match self.env.last_request {
+                    Some(r) => format!(
+                        "\n上一轮 — 输入 {}（缓存 {}）· 输出 {}",
+                        r.input, r.cached, r.output
+                    ),
+                    None => String::new(),
+                };
                 self.main.chat.push_entry(ChatEntry::SystemInfo {
                     text: format!(
-                        "Tokens — 输入 {} · 输出 {}",
+                        "Tokens — 输入 {} · 输出 {}{last}",
                         self.env.total_input_tokens, self.env.total_output_tokens
                     ),
                 });
@@ -284,6 +291,15 @@ impl App {
                         .collect();
                     format!("\nbreakdown  {}", parts.join(" · "))
                 };
+                // 单次请求的账：累计值回答「会话花了多少」，这一行回答
+                // 「这一轮花了多少、缓存省了多少」——降本优化要的是后者
+                let last_request = match self.env.last_request {
+                    Some(r) => format!(
+                        "\nrequest  in {} (cache {}) · out {}",
+                        r.input, r.cached, r.output
+                    ),
+                    None => String::new(),
+                };
                 self.main.chat.push_entry(ChatEntry::SystemInfo {
                     text: format!(
                         "project  {}
@@ -293,7 +309,7 @@ context  {}
 tokens   in {} · out {}
 cache    {}
 git      {} · {} dirty
-entries  {}{}",
+entries  {}{}{}",
                         self.env.project_name.clone(),
                         self.agent.session_id,
                         self.env.model,
@@ -305,6 +321,7 @@ entries  {}{}",
                         self.env.git_dirty,
                         self.main.chat.entries.len(),
                         breakdown,
+                        last_request,
                     ),
                 });
             }
@@ -540,6 +557,44 @@ mod tests {
                 Some(BackendCommand::Search { query, .. }) if query == "关键词"
             ),
             "中文关键词应原样传给检索命令"
+        );
+    }
+
+    /// /status 与 /cost 的单次请求账：能看到「上一轮花了多少、缓存省了多少」
+    #[tokio::test]
+    async fn cost_and_status_show_last_request_usage() {
+        use crate::app::ChatEntry;
+
+        let text_of = |app: &crate::app::App| -> String {
+            app.main
+                .chat
+                .entries
+                .iter()
+                .rev()
+                .find_map(|entry| match entry {
+                    ChatEntry::SystemInfo { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .expect("应推入一条系统信息")
+        };
+
+        let mut app = crate::test_support::test_app().await;
+        // 还没有请求：不显示这一行
+        app.handle_slash_command("/status");
+        assert!(!text_of(&app).contains("request"), "无请求时不显示单次账");
+
+        app.env.record_request(12_345, 10_000, 678);
+        app.handle_slash_command("/status");
+        assert!(
+            text_of(&app).contains("request  in 12345 (cache 10000) · out 678"),
+            "/status 应显示上一轮请求: {}",
+            text_of(&app)
+        );
+        app.handle_slash_command("/cost");
+        assert!(
+            text_of(&app).contains("上一轮 — 输入 12345（缓存 10000）· 输出 678"),
+            "/cost 应显示上一轮请求: {}",
+            text_of(&app)
         );
     }
 

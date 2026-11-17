@@ -416,6 +416,9 @@ impl App {
                 self.env.context_max = context_max;
                 self.env.compact = compact;
                 self.env.by_kind = by_kind;
+                // 单次请求的账（降本看的是这一行：这一轮花了多少、缓存省了多少）
+                self.env
+                    .record_request(input_tokens, cached_input_tokens, output_tokens);
             }
             AgentEvent::SystemNotice { text } => {
                 // 系统提示即时显示。流式缓冲非空时不 finalize——通知插在消息流

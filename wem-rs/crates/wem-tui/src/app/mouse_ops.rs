@@ -213,6 +213,27 @@ impl App {
 mod tests {
     use crate::test_support::test_app;
 
+    /// 点击「跳到最新」按钮：按-抬同一格 → auto_follow 复位，视图贴底。
+    /// 仿真渲染写回的按钮矩形与真实点击坐标
+    #[tokio::test]
+    async fn click_jump_to_bottom_refollows() {
+        let mut app = test_app().await;
+        app.main.scroll.auto_follow = false;
+        app.main.scroll.offset = 5;
+        app.main.scroll.jump_to_bottom_btn = Some(ratatui::layout::Rect {
+            x: 30,
+            y: 20,
+            width: 10,
+            height: 1,
+        });
+        app.mouse_press(35, 20);
+        app.mouse_release(35, 20);
+        assert!(
+            app.main.scroll.auto_follow,
+            "点击跳到最新应恢复贴底跟随"
+        );
+    }
+
     /// 点击定焦点：点对话流 body 让输入失焦、点输入框重新聚焦
     #[tokio::test]
     async fn click_sets_input_focus() {
@@ -250,8 +271,8 @@ mod tests {
             height: 1,
         });
         app.units.bar_segments = vec![
-            (ObserveTarget::Main, 1, 10),
-            (ObserveTarget::Sub("s1".into()), 14, 10),
+            (ObserveTarget::Main, 20, 1, 10),
+            (ObserveTarget::Sub("s1".into()), 20, 14, 10),
         ];
         app.mouse_press(18, 20);
         app.mouse_release(18, 20);
@@ -287,11 +308,11 @@ mod tests {
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 30)).unwrap();
         term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
         let area = app.units.bar_area.expect("渲染后应有条区域");
-        let (_, x, w) = app
+        let (_, _, x, w) = app
             .units
             .bar_segments
             .iter()
-            .find(|(t, _, _)| *t == ObserveTarget::Sub("s1".into()))
+            .find(|(t, _, _, _)| *t == ObserveTarget::Sub("s1".into()))
             .cloned()
             .expect("应有 s1 段");
         let cx = x + w / 2;
@@ -317,8 +338,8 @@ mod tests {
             height: 1,
         });
         app.units.bar_segments = vec![
-            (ObserveTarget::Main, 1, 10),
-            (ObserveTarget::Sub("s1".into()), 14, 10),
+            (ObserveTarget::Main, 20, 1, 10),
+            (ObserveTarget::Sub("s1".into()), 20, 14, 10),
         ];
         app.mouse_press(18, 20); // 落在 s1 段
         // 按-抬之间观察目标被事件改掉（旧实现会把这次点击静默丢弃）

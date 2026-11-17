@@ -646,7 +646,10 @@ mod tests {
             }
         }
         let mut cm = ContextManager::new(ContextPolicy::default());
-        assert!(matches!(cm.observe_environment(&env(0)), EnvironmentDelta::First));
+        assert!(matches!(
+            cm.observe_environment(&env(0)),
+            EnvironmentDelta::First
+        ));
         assert!(matches!(
             cm.observe_environment(&env(0)),
             EnvironmentDelta::Unchanged

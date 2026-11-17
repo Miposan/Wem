@@ -32,7 +32,9 @@ pub(super) async fn preview(
     let mut inject: Vec<Message> = Vec::new();
     let preview_policy = cm.policy_for(&agent_config);
     if preview_policy.include_environment {
-        let env = super::collect_environment(&agent_config.working_dir, &user_context, cm.agent_roster()).await;
+        let env =
+            super::collect_environment(&agent_config.working_dir, &user_context, cm.agent_roster())
+                .await;
         match cm.environment_delta_for_preview(&env) {
             super::EnvironmentDelta::First => {
                 environment_section = format!("\n\n{}", env.initial_section());
@@ -134,7 +136,9 @@ pub(crate) async fn assemble(
     let mut environment_section = String::new();
     let mut inject: Vec<Message> = Vec::new();
     if cm.policy().include_environment {
-        let env = super::collect_environment(&agent_config.working_dir, &user_context, cm.agent_roster()).await;
+        let env =
+            super::collect_environment(&agent_config.working_dir, &user_context, cm.agent_roster())
+                .await;
         match cm.observe_environment(&env) {
             super::EnvironmentDelta::First => {
                 environment_section = format!("\n\n{}", env.initial_section());

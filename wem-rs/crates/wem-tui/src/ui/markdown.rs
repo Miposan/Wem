@@ -988,34 +988,26 @@ fn wrap_spans(
 
     for (word, word_style) in &words {
         let ww = word.width();
-        // 超长不可断片段（整段中文、长 URL、长 hash）：按字符硬折成多段，每段
-        // 一行（续段带续行前缀）。不折的话整段落进一行，被上层按整屏宽兜底
-        // 折行——续行丢掉正文缩进，而中文正文最常见的形态正是「一整段没空格」
+        // 超长不可断片段（整段中文、长 URL、长 hash）：按字符硬折。
+        // 关键：从**当前行的剩余宽度**继续填，填满才断——此前是先把当前行
+        // 整体冲掉再硬折，中文整段无空格几乎必走这条路，结果是「…且 ≤ 」
+        // 这种半截行（50 列）被提前折断、右侧大片留白（实拍「莫名其妙换行」）
         if ww > max_w && !word.trim().is_empty() {
-            if !cur.is_empty() {
-                out.push(Line::from(std::mem::take(&mut cur)));
-                first_line = false;
-            }
-            let mut seg: Vec<Span<'static>> = Vec::new();
-            let mut seg_w = 0usize;
             for ch in word.chars() {
                 let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
-                if seg_w + cw > max_w && seg_w > 0 {
-                    out.push(Line::from(std::mem::take(&mut seg)));
+                if cur_w + cw > max_w && !cur.is_empty() {
+                    out.push(Line::from(std::mem::take(&mut cur)));
                     first_line = false;
+                    cur_w = 0;
                     if !cont_prefix.is_empty() {
-                        seg.push(Span::raw(cont_prefix.to_string()));
-                        seg_w = cont_w;
-                    } else {
-                        seg_w = 0;
+                        cur.push(Span::raw(cont_prefix.to_string()));
+                        cur_w = cont_w;
                     }
                 }
-                seg.push(Span::styled(ch.to_string(), *word_style));
-                seg_w += cw;
+                cur.push(Span::styled(ch.to_string(), *word_style));
+                cur_w += cw;
             }
             // 尾段留在当前行，后续单词可继续续接
-            cur = seg;
-            cur_w = seg_w;
             continue;
         }
         if cur_w + ww > max_w && !cur.is_empty() && word.trim() != "" {
@@ -1131,6 +1123,49 @@ mod tests {
         }
     }
 
+    /// 端到端宽度不变量：markdown 正文 + 行首 gutter 之后，任何一行的显示宽度
+    /// 都不得超过聊天区（实拍「每行结尾多出一截把行挤断」——终端的软换行）
+    #[test]
+    fn rendered_lines_never_exceed_chat_width() {
+        let text = "\
+第一段正文，中文混排 about 80 columns wide 的终端下不应该有任何溢出。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| session_id | String | 会话主键，UUID v7 格式 |
+| turn | u32 | 轮次序号 |
+
+```rust
+fn main() {
+    println!(\"hello, this line is intentionally long to probe the width\");
+}
+```
+
+- 列表项一：一句话稍微长一点，用来检验列表缩进与折行
+- 列表项二：short
+";
+        // 实际口径：聊天区 80 列 → markdown 渲染宽 = 80 - 2（gutter）
+        let chat_width = 80;
+        let md_width = (chat_width - 2).max(20) as u16;
+        let mut md = render_parsed(&parse(text), md_width);
+        crate::ui::streaming::apply_gutter(&mut md, true);
+        let w = |line: &Line<'static>| -> usize {
+            line.spans
+                .iter()
+                .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
+                .sum()
+        };
+        for line in &md {
+            assert!(
+                w(line) <= chat_width,
+                "行宽 {} 超过聊天区 {}: {:?}",
+                w(line),
+                chat_width,
+                line
+            );
+        }
+    }
+
     /// 无空格长文本（整段中文 / 长 URL）按 max_w 硬折：每行不超宽、内容不丢。
     /// 此前整段落进一行，被上层按**整屏宽**兜底折行、续行丢掉正文缩进——
     /// 中文正文最常见的形态正是「一整段没有空格」
@@ -1149,6 +1184,31 @@ mod tests {
         }
         let joined: String = lines.iter().map(|l| l.to_string()).collect();
         assert_eq!(joined, text, "内容一字不丢");
+    }
+
+    /// 短前缀 + 超长中文段：超长段要**续满当前行**再硬折，不能把半截行
+    /// 提前冲掉（实拍：行尾「…且 ≤ 」只有 50 列就换行，右侧大片留白）
+    #[test]
+    fn hard_break_continues_the_current_line() {
+        let spans = vec![Span::styled(
+            "表格的宽度账我核过了：数据行与表头重线严格等宽且 ≤ 可用宽，边界退让链也闭合——不是表格的问题。\
+             折行函数本身也没有「满宽误折」。要精确定位「莫名其妙的换行」，需要你指一下位置："
+                .to_string(),
+            Style::default(),
+        )];
+        let max_w = 78;
+        let lines = wrap_spans(&spans, max_w, "", "");
+        for (i, l) in lines.iter().enumerate() {
+            assert!(l.width() <= max_w, "第 {i} 行超宽: {} 列", l.width());
+        }
+        // 除末行外，每行都应接近满宽（短前缀不该导致提前折断）
+        for (i, l) in lines.iter().enumerate().take(lines.len() - 1) {
+            assert!(
+                l.width() + 2 >= max_w,
+                "第 {i} 行只有 {} 列，明显提前折断: {l:?}",
+                l.width()
+            );
+        }
     }
 
     /// 稳定前缀：空行、新块起始行（标题 / 列表项）、围栏闭合处都是边界；

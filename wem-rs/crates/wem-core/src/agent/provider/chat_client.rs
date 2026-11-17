@@ -231,10 +231,12 @@ impl ChatClient {
             // 末尾返回 usage（状态栏 token 统计必需）；glm/deepseek/OpenAI 均支持。
             // 极少数不支持 stream_options 的 provider（部分旧版 vLLM）需后续 capability 驱动降级。
             "stream_options": { "include_usage": true },
-            // 请求串行工具调用（对支持该参数的 provider 生效）。注意 deepseek 官方
-            // 明说此参数被忽略、恒并行——真正的防线在解析/累积端按 id 分槽
-            // （ChatStreamParser + AgentLoop 多槽），不依赖这个开关
-            "parallel_tool_calls": false,
+            // 允许一轮并行多个工具调用：执行层对 concurrency-safe 的调用本就
+            // 并批跑（buffer_unordered），system prompt 也指示「独立调用同轮发」。
+            // 此前写 false 会把 glm/kimi 这类真听话的 provider 掐成串行——每次
+            // 多一轮完整请求；deepseek 忽略此参数恒并行，解析端按 id 分槽本来
+            // 就扛得住（ChatStreamParser + AgentLoop 多槽），不依赖这个开关
+            "parallel_tool_calls": true,
         });
         // 思考强度（deepseek 档位 high/max；None = 不发，用服务端默认）
         if let Some(effort) = &self.config.reasoning_effort {

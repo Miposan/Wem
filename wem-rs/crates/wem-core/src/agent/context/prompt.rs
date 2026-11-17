@@ -49,8 +49,15 @@ pub(crate) fn assistant_rules_section() -> String {
 }
 
 /// 工具指南段：本 Step 可用工具的使用说明
+///
+/// 段首固定一条批量调用指示：独立工具调用拆成多轮串行，每轮都是一次完整
+/// 请求（整份前缀重发 + 一次模型往返）；执行层对并发安全的调用本来就并批跑
 pub(crate) fn tools_section(guides: &[(&str, &str)]) -> String {
-    let mut section = "## Available Tools\n".to_string();
+    let mut section = "## Available Tools\n\n\
+         - Independent calls: when several tool calls do not depend on each other, send them \
+         together in one assistant reply — the executor runs them concurrently. Never split \
+         independent calls across turns: every turn is a full request.\n"
+        .to_string();
     for (name, guide) in guides {
         section.push_str(&format!("\n### {}\n{}\n", name, guide));
     }

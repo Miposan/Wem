@@ -27,6 +27,15 @@ pub fn cache_hit_percent(total_input: u64, total_cached: u64) -> Option<u32> {
     Some((hits * 100 / total_input) as u32)
 }
 
+/// 单次请求的用量（Usage 事件每请求一条）。累计值回答「这个会话花了多少」，
+/// 单次值回答「这一轮花了多少、缓存省了多少」——降本优化看的是后者
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastRequestUsage {
+    pub input: u32,
+    pub cached: u32,
+    pub output: u32,
+}
+
 pub struct EnvInfo {
     pub model: String,
     pub working_dir: PathBuf,
@@ -45,6 +54,8 @@ pub struct EnvInfo {
     pub compact: wem_protocol::context::CompactStatus,
     /// 按来源分账（Usage 事件携带；/status 展示「上下文被什么吃掉了」）
     pub by_kind: Vec<(wem_protocol::message::MessageKind, u32)>,
+    /// 最近一次请求的用量（/status「上一轮请求」行）
+    pub last_request: Option<LastRequestUsage>,
     /// 界面主题名（tui-state.json 持久；空 = 默认）
     pub theme_name: String,
 }
@@ -70,6 +81,7 @@ impl EnvInfo {
             context_used: 0,
             compact: wem_protocol::context::CompactStatus::Idle,
             by_kind: Vec::new(),
+            last_request: None,
             theme_name,
             // 初始用全局默认窗口：新会话首帧就能显示 ctx%（后续 Usage 事件
             // 校准为模型真实窗口——loop_runner 每轮按模型声明重算后广播）
@@ -87,6 +99,16 @@ impl EnvInfo {
         self.context_max = wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS;
         self.compact = wem_protocol::context::CompactStatus::Idle;
         self.by_kind.clear();
+        self.last_request = None;
+    }
+
+    /// 记录一次请求的用量（每轮 Usage 事件更新；累计与单次分开存）
+    pub fn record_request(&mut self, input: u32, cached: u32, output: u32) {
+        self.last_request = Some(LastRequestUsage {
+            input,
+            cached,
+            output,
+        });
     }
 
     /// 输入缓存命中率：累计命中 token / 累计输入 token。还没观测到任何请求
@@ -132,6 +154,7 @@ mod tests {
             context_max: 1,
             compact: wem_protocol::context::CompactStatus::Idle,
             by_kind: Vec::new(),
+            last_request: None,
             theme_name: String::new(),
         }
     }
