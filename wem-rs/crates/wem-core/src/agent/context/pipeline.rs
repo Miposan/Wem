@@ -82,6 +82,8 @@ pub(super) async fn preview(
         runtime: environment_section,
         tool_set: latest_tools,
         context_budget,
+        // 预览是只读快照：不跑第 1 层折叠（折叠是组装时的压力应对动作）
+        mask_hot_tokens: None,
     })?;
     let usage = cm.preview_usage(
         &composition.context.entries,
@@ -184,16 +186,32 @@ pub(crate) async fn assemble(
         agent_config.is_global,
     );
 
-    // ── ③ 预算预判（hard 线同步兜底）：按下一次请求的完整输入压缩 ──
-    // System、工具声明、环境注入和消息共同占预算。压缩失败或无进展时
-    // 保留当前输入交给 Provider；服务端超长错误仍由 run 层恢复。
+    // ── ③ 预算预判：先做不花模型的减法，压不够才起摘要 ────────────
+    // 第 1 层（折叠热区外的旧工具结果）只在过 hard 线时启用：它改前缀，
+    // 平时动它等于每轮都付一次缓存重建
+    let hot_tokens = super::unit::tail_token_target(cm.context_budget());
+    let mut mask_hot_tokens: Option<u32> = None;
     let mut previous_estimate = None;
     let composition = loop {
-        let composition =
-            compose_current(cm, &inject, &system, &environment_section, &latest_tools)?;
+        let composition = compose_current(
+            cm,
+            &inject,
+            &system,
+            &environment_section,
+            &latest_tools,
+            mask_hot_tokens,
+        )?;
         let estimated = super::usage::estimate_entries(&composition.entries);
         let threshold = (cm.context_budget() as f32 * cm.policy().compact_threshold) as u32;
-        let Some(provider) = provider.as_ref().filter(|_| estimated > threshold) else {
+        if estimated <= threshold {
+            break composition;
+        }
+        // 第 1 层：折叠热区外的旧工具结果，不花模型调用。做一次再看是否还超线
+        if mask_hot_tokens.is_none() {
+            mask_hot_tokens = Some(hot_tokens);
+            continue;
+        }
+        let Some(provider) = provider.as_ref() else {
             break composition;
         };
         if previous_estimate.is_some_and(|previous| estimated >= previous) {
@@ -239,6 +257,7 @@ fn compose_current(
     system: &str,
     runtime: &str,
     tool_set: &crate::agent::tools::AgentToolSet,
+    mask_hot_tokens: Option<u32>,
 ) -> Result<ModelContext, String> {
     let mut messages = cm.messages().to_vec();
     messages.extend(inject.iter().cloned());
@@ -248,6 +267,7 @@ fn compose_current(
         runtime: runtime.to_string(),
         tool_set: tool_set.clone(),
         context_budget: cm.context_budget(),
+        mask_hot_tokens,
     })
     .map(|output| output.context)
 }

@@ -15,6 +15,9 @@ pub(crate) struct CompositionInput {
     pub(crate) runtime: String,
     pub(crate) tool_set: AgentToolSet,
     pub(crate) context_budget: u32,
+    /// 第 1 层压缩的热区大小（None = 不折叠）。只有过 soft 线时才开——
+    /// 平时不动前缀，缓存才保得住
+    pub(crate) mask_hot_tokens: Option<u32>,
 }
 
 pub(crate) struct CompositionOutput {
@@ -26,6 +29,18 @@ pub(crate) fn compose(input: CompositionInput) -> Result<CompositionOutput, Stri
     // 重复只读结果的折叠先于截断：比对的是两份结果的完整内容（截断后的前缀
     // 相同不代表内容相同），且折掉长结果后剩下的那条能拿满本消息的预算
     super::repeat_results::collapse_repeat_results(&mut messages);
+    // 第 1 层压缩：折叠热区外的旧工具结果。排在截断之前——先做不花模型的
+    // 减法，剩下的才由截断兜底
+    if let Some(hot_tokens) = input.mask_hot_tokens {
+        let stats = super::masking::demote_stale_results(&mut messages, hot_tokens);
+        if stats.blocks > 0 {
+            tracing::debug!(
+                blocks = stats.blocks,
+                bytes = stats.bytes,
+                "旧工具结果已折叠（压缩第 1 层）"
+            );
+        }
+    }
     super::validate::sanitize_model_messages(&mut messages, input.context_budget);
 
     let mut entries = vec![
@@ -125,6 +140,7 @@ mod tests {
             runtime: "<environment>base</environment>".into(),
             tool_set: tool_set(&registry),
             context_budget: 100_000,
+            mask_hot_tokens: None,
         })
         .unwrap();
 
@@ -225,6 +241,7 @@ mod tests {
                 runtime: "<environment>base</environment>".into(),
                 tool_set: set.clone(),
                 context_budget: 100_000,
+                mask_hot_tokens: None,
             })
             .unwrap()
         };
@@ -286,6 +303,7 @@ mod tests {
             runtime: String::new(),
             tool_set,
             context_budget: 100_000,
+            mask_hot_tokens: None,
         })
         .unwrap();
 
@@ -341,6 +359,7 @@ mod tests {
             runtime: String::new(),
             tool_set,
             context_budget: 100_000,
+            mask_hot_tokens: None,
         })
         .unwrap();
 
