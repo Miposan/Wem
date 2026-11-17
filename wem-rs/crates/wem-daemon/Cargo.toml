@@ -39,6 +39,15 @@ futures = "0.3"
 # 配置文件监听（wem.json 热重载：变更自动生效，无感更新）
 notify = "8"
 
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 # WS 集成验证 client
 tokio-tungstenite = "0.26"

@@ -9,6 +9,7 @@
 /// 启动 daemon 服务（阻塞常驻）。参数由 wem 主入口解析后传入。
 pub async fn run_daemon(host: &str, port: u16) -> Result<(), std::io::Error> {
     crate::logging::init();
+    crate::process_lifetime::install();
     let ctx = crate::init::init().await;
     // wem.json 变更自动热重载（providers/hooks 下一轮 loop 生效，无感）
     crate::config_watcher::spawn(ctx.daemon_state.clone());

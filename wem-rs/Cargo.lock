@@ -5263,6 +5263,7 @@ dependencies = [
  "url",
  "wem-core",
  "wem-protocol",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

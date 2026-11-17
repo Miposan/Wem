@@ -16,6 +16,7 @@ mod config_file;
 mod config_watcher;
 mod init;
 mod logging;
+mod process_lifetime;
 mod server;
 mod settings;
 mod state;
