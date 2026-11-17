@@ -186,15 +186,17 @@ impl App {
         if matches!(self.units.observe, super::ObserveTarget::Task(_)) {
             return;
         }
-        // 跳到底按钮只画在主视图上
-        if matches!(self.units.observe, super::ObserveTarget::Main)
-            && let Some(btn) = self.main.scroll.jump_to_bottom_btn
+        // 跳到底按钮画在哪个对话视图上就作用于哪个（子 agent 观察视图同样
+        // 渲染它）；命中后必须 return——漏了会把点击透传给后面的折叠行
+        if let Some(btn) = self.active_scroll().and_then(|s| s.jump_to_bottom_btn)
             && col >= btn.x
             && col < btn.x + btn.width
             && row >= btn.y
             && row < btn.y + btn.height
         {
-            self.main.scroll.auto_follow = true;
+            if let Some(s) = self.active_scroll_mut() {
+                s.auto_follow = true;
+            }
             self.needs_redraw = true;
             return;
         }
@@ -322,6 +324,56 @@ mod tests {
         app.mouse_press(35, 20);
         app.mouse_release(35, 20);
         assert!(app.main.scroll.auto_follow, "点击跳到最新应恢复贴底跟随");
+    }
+
+    /// 子 agent 观察视图里点「跳到最新」：按钮画在那个视图就作用于那个视图，
+    /// 且命中后不透传——此前命中判定写死主视图，点击漏给后面的折叠行处理器
+    #[tokio::test]
+    async fn click_jump_to_bottom_works_in_sub_view() {
+        use wem_protocol::session::{RosterEntry, SessionRoster};
+
+        fn entry(id: &str) -> RosterEntry {
+            RosterEntry {
+                id: id.into(),
+                agent_id: Some(id.into()),
+                name: String::new(),
+                summary: String::new(),
+                status: "running".into(),
+                model: "test".into(),
+                running_tasks: 0,
+            }
+        }
+
+        let mut app = test_app().await;
+        let roster = SessionRoster {
+            main_agent: entry("main"),
+            sub_agents: vec![entry("s1")],
+            tasks: vec![],
+        };
+        app.units.apply_roster(roster);
+        app.units
+            .set_observe(crate::app::ObserveTarget::Sub("s1".into()));
+        {
+            let view = app.units.views.entry("s1".into()).or_default();
+            view.scroll.auto_follow = false;
+            view.scroll.offset = 5;
+            view.scroll.jump_to_bottom_btn = Some(ratatui::layout::Rect {
+                x: 30,
+                y: 20,
+                width: 10,
+                height: 1,
+            });
+        }
+
+        app.mouse_press(35, 20);
+        app.mouse_release(35, 20);
+
+        let view = app.units.views.get("s1").unwrap();
+        assert!(view.scroll.auto_follow, "子视图的按钮应作用于子视图");
+        assert!(
+            !app.main.scroll.auto_follow || app.main.scroll.offset == 0,
+            "主视图不受影响"
+        );
     }
 
     /// 点击定焦点：点对话流 body 让输入失焦、点输入框重新聚焦
