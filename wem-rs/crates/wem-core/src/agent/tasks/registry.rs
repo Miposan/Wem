@@ -57,10 +57,6 @@ impl TaskKind {
         }
     }
 
-    pub fn name(&self) -> &str {
-        &self.kind
-    }
-
     pub fn label(&self) -> String {
         match &self.domain {
             TaskDomain::Shell => format!("shell.{}", self.kind),
@@ -116,7 +112,7 @@ impl TaskFailureReason {
         }
     }
 
-    pub fn reason(&self) -> &str {
+    fn reason(&self) -> &str {
         match self {
             Self::CommandFailed { reason }
             | Self::SubAgentFailed { reason }
@@ -765,9 +761,10 @@ mod tests {
     #[test]
     fn open_kind_is_tracked_on_record() {
         let reg = Arc::new(TaskRegistry::new_for_test());
+        let kind = TaskKind::new(crate::agent::tools::ToolAppId::builtin("indexer"), "build");
         let guard = reg.clone().spawn(TaskSpawn {
             agent_id: "main".into(),
-            kind: TaskKind::new(crate::agent::tools::ToolAppId::builtin("indexer"), "build"),
+            kind: kind.clone(),
             name: String::new(),
             summary: "build code index".into(),
             output: None,
@@ -778,7 +775,7 @@ mod tests {
             row.kind.app_id().map(ToolAppId::as_str),
             Some("builtin:indexer")
         );
-        assert_eq!(row.kind.name(), "build");
+        assert_eq!(row.kind, kind);
     }
     /// 停止入口：创建时声明，tool 统一调用（这里验证约定：stop 一次返回
     /// true，实体自报已停则 false——由创建者的实现保证幂等）

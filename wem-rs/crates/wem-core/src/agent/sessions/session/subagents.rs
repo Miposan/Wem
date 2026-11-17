@@ -454,7 +454,7 @@ impl Session {
         // 工具筛选策略原样继承，子角色排除项由 Step 组装统一应用。
         let mut cp = main_runtime.lock().await.checkpoint().await;
         cp.id = agent_id.clone();
-        cp.parent = Some(MAIN_ACTOR.to_string());
+        cp.parent = MAIN_ACTOR.to_string();
         // 子 agent 的执行端与主分流：自己的事件通道 + 子流 persist
         let sub_tx = AgentEventStream::new(self.id.clone(), agent_id.clone());
         let deps = self.deps.runtime_deps(

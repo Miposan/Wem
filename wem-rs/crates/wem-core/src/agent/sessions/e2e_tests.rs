@@ -172,7 +172,7 @@ fn build_hub_with_models(
         crate::agent::provider::ModelRegistry::from_test_provider(provider, info, default_model);
     let db = crate::repo::init_memory_db();
     let tools = crate::agent::tools::AppRegistry::new();
-    let hooks = crate::agent::hooks::HookEngine::empty();
+    let hooks = crate::agent::hooks::HookEngine::new(vec![]);
     Arc::new(SessionManager::with_db(
         db,
         SessionManagerConfig {

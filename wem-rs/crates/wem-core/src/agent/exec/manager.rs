@@ -100,7 +100,7 @@ impl ExecManager {
                 return Err(e);
             }
         };
-        // 先落表再登记：进程一起就能被 get / remove 看见，不存在「已启动但查不到」的窗口
+        // 先落表再登记：进程随落表一并可被 get / remove 看见，不存在「已启动但查不到」的窗口
         self.publish(id, Arc::clone(&process));
 
         // 出生通道：登记 id = pid 字符串（task_output/task_terminate 的

@@ -29,7 +29,9 @@ use crate::agent::permission::PermissionEngine;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubAgentCheckpoint {
     pub id: String,
-    pub parent: Option<String>,
+    /// fork 出生的子 agent 恒以主 agent 为 parent。导出侧（主 agent 自身
+    /// parent = None）无值可搬，fork 落新身份时统一覆写（见 fork_current）
+    pub parent: String,
     pub config: AgentConfig,
     pub permission: PermissionEngine,
     pub context: Vec<Message>,
@@ -45,7 +47,9 @@ impl AgentRuntime {
         let cm = self.context_manager.lock().await;
         SubAgentCheckpoint {
             id: self.id.clone(),
-            parent: self.parent.clone(),
+            // 主 agent 的 parent 恒 None，这里无值可导；id/parent 都是
+            // fork 落新身份时覆写的字段，占位即可
+            parent: String::new(),
             config: self.config.clone(),
             permission,
             context: cm.checkpoint_messages(),
@@ -56,7 +60,7 @@ impl AgentRuntime {
 
     /// 从快照恢复 runtime（fork：克隆持久身份与上下文，执行资源从主 agent 传）。
     /// 按字段直构（from_parts），不走 new_sub 的默认构造再拆换
-    pub fn from_checkpoint(
+    pub(crate) fn from_checkpoint(
         cp: SubAgentCheckpoint,
         session_cancel: tokio_util::sync::CancellationToken,
         deps: RuntimeDeps,
@@ -80,7 +84,8 @@ impl AgentRuntime {
         AgentRuntime::from_parts(
             AgentKind::Sub,
             cp.id,
-            Some(cp.parent.unwrap_or_else(|| "main".to_string())),
+            // fork 出生的 parent 恒有值（fork_current 已覆写成 MAIN_ACTOR）
+            Some(cp.parent),
             cp.config,
             Arc::new(Mutex::new(cp.permission)),
             Arc::new(Mutex::new(cm)),

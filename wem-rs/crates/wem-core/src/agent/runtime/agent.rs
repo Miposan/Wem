@@ -135,21 +135,21 @@ impl From<wem_protocol::session::DeliveryMode> for DeliveryTiming {
 /// AgentRuntime 的执行依赖——起 loop 需要的外部资源（构造时注入）。
 /// 主/子同型，run 复用；差异只在出生时的身份/能力/输出端
 #[derive(Clone)]
-pub struct RuntimeDeps {
-    pub models: Arc<RwLock<ModelRegistry>>,
-    pub tools: Arc<AppRegistry>,
-    pub context_limits: Arc<RwLock<ContextLimits>>,
-    pub execution: Arc<ExecutionResources>,
-    pub hooks: Arc<RwLock<HookEngine>>,
-    pub stats: Arc<AgentStats>,
+pub(crate) struct RuntimeDeps {
+    pub(crate) models: Arc<RwLock<ModelRegistry>>,
+    pub(crate) tools: Arc<AppRegistry>,
+    pub(crate) context_limits: Arc<RwLock<ContextLimits>>,
+    pub(crate) execution: Arc<ExecutionResources>,
+    pub(crate) hooks: Arc<RwLock<HookEngine>>,
+    pub(crate) stats: Arc<AgentStats>,
     /// 事件通道（主 agent 用会话的，子 agent 用自己新建的）
-    pub event_tx: AgentEventStream,
+    pub(crate) event_tx: AgentEventStream,
     /// 消息历史回调（主/子都写自己的 agent_messages）
-    pub persist_fn: PersistFn,
+    pub(crate) persist_fn: PersistFn,
     /// 待处理输入队列回调；不进入对话历史。
-    pub input_persist_fn: InputPersistFn,
+    pub(crate) input_persist_fn: InputPersistFn,
     /// 按 agent id 查询追加历史，供 history_search 使用。
-    pub history: Arc<dyn HistoryQuerySource>,
+    pub(crate) history: Arc<dyn HistoryQuerySource>,
 }
 
 /// 实际执行或持久维护操作的会话读租约，同时计入会话的 active work。
@@ -355,7 +355,7 @@ impl AgentRuntime {
     /// initial_context 是恢复场景的重放产物（新建场景传空）。
     /// session_cancel 是会话级令牌（Session 持有原件，这里持 clone）
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         config: AgentConfig,
         global_policy: &ContextPolicy,
         initial_context: Vec<Message>,
@@ -459,7 +459,7 @@ impl AgentRuntime {
     /// 子 agent 构造（派发出生）：id 分配、parent 记启动者、
     /// initial_context = 任务指令（fork 出生走快照，同用此构造——差异只在 initial_context）
     #[allow(clippy::too_many_arguments)]
-    pub fn new_sub(
+    pub(crate) fn new_sub(
         id: String,
         parent: String,
         config: AgentConfig,
@@ -515,19 +515,10 @@ impl AgentRuntime {
         let loop_runner = AgentLoop::new(
             session_id.clone(),
             agent_id,
-            rt.deps.models.clone(),
-            rt.deps.tools.clone(),
-            rt.deps.context_limits.clone(),
-            rt.deps.execution.clone(),
-            rt.deps.event_tx.clone(),
+            rt.deps.clone(),
             rt.cancel.clone(),
-            rt.deps.persist_fn.clone(),
-            rt.deps.input_persist_fn.clone(),
-            rt.deps.history.clone(),
             rt.context_manager.clone(),
             rt.permission.clone(),
-            rt.deps.hooks.clone(),
-            rt.deps.stats.clone(),
             runtime.clone(),
         );
         PreparedRun {
@@ -776,7 +767,7 @@ mod tests {
             tools: Arc::new(AppRegistry::new()),
             context_limits: Arc::new(RwLock::new(ContextLimits::default())),
             execution: Arc::new(ExecutionResources::new_for_test(None)),
-            hooks: Arc::new(RwLock::new(HookEngine::empty())),
+            hooks: Arc::new(RwLock::new(HookEngine::new(vec![]))),
             stats: Arc::new(AgentStats::new()),
             event_tx: AgentEventStream::new("test-session", "main"),
             persist_fn: Arc::new(|_| Ok(())),

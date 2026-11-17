@@ -21,7 +21,8 @@ use super::agent::{PendingApproval, PendingInteraction, PendingQuestion};
 use crate::agent::permission::ToolFacts;
 use crate::agent::tools::interface::DEFAULT_RESULT_SPILL_LIMIT_CHARS;
 use crate::agent::tools::{
-    AgentToolSet, ToolEntry, ToolEnv, ToolIdent, ToolResources, ToolResult, plain_summary,
+    AgentToolSet, ToolContext, ToolEntry, ToolEnv, ToolIdent, ToolResources, ToolResult,
+    plain_summary,
 };
 
 /// 一次工具调用的完整产出：结果 + 工具给的界面摘要（随 ToolCallEnd 事件发出）
@@ -82,7 +83,7 @@ impl AgentLoop {
                         (parsed.value, note)
                     }
                     Err(error) => {
-                        let _ = self.event_tx.send(AgentEvent::ToolCallBegin {
+                        let _ = self.deps.event_tx.send(AgentEvent::ToolCallBegin {
                             id: tc.id.clone(),
                             name: tc.name.clone(),
                             args: serde_json::Value::Null,
@@ -110,7 +111,7 @@ impl AgentLoop {
                     });
                 }
 
-                let _ = self.event_tx.send(AgentEvent::ToolCallBegin {
+                let _ = self.deps.event_tx.send(AgentEvent::ToolCallBegin {
                     id: tc.id.clone(),
                     name: tc.name.clone(),
                     args: args_val.clone(),
@@ -401,7 +402,12 @@ impl AgentLoop {
         // hook 集合热重载：调用前克隆当前快照。clone-on-read 是有意设计——
         // 同一工具的 Pre/Post 判定用同一份 hook 集合（中途 reload 不影响进行中的
         // 工具），且 std RwLock guard 不能跨 await
-        let hooks = self.hooks.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let hooks = self
+            .deps
+            .hooks
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let pre = hooks
             .run(
                 crate::agent::hooks::HookEvent::PreToolUse,
@@ -598,7 +604,7 @@ impl AgentLoop {
             rt.set_state(AgentRunState::WaitingForUser);
         }
 
-        let _ = self.event_tx.send(AgentEvent::PermissionRequired {
+        let _ = self.deps.event_tx.send(AgentEvent::PermissionRequired {
             approval_id,
             tool_name: tc.name.clone(),
             args: args_val.clone(),
@@ -648,7 +654,12 @@ impl AgentLoop {
             .await;
         // 与 Auto 路径同一份执行与收尾：审批放行不等于可以绕过 hook、落盘与
         // panic 隔离——那三件正是「执行一次工具」的固有部分
-        let hooks = self.hooks.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let hooks = self
+            .deps
+            .hooks
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let mut result = self
             .run_tool_body(entry, &tc.name, args_val.clone(), &ctx, tool_set)
             .await;
@@ -706,21 +717,21 @@ impl AgentLoop {
                 context_max: snap.max,
             },
             resources: ToolResources {
-                apps: self.tools.clone(),
-                history: self.history.clone(),
+                apps: self.deps.tools.clone(),
+                history: self.deps.history.clone(),
                 visible_apps: std::sync::Arc::new(tool_set.discoverable_app_ids()),
                 active_apps: std::sync::Arc::new(tool_set.app_ids()),
                 deferred_apps: std::sync::Arc::new(
                     tool_set.deferred_app_ids().iter().cloned().collect(),
                 ),
-                app_host: self.execution.apps.clone(),
-                exec: self.execution.processes.clone(),
-                background: self.execution.background.clone(),
-                tasks: self.execution.tasks.clone(),
-                file_tracker: self.execution.file_tracker.clone(),
+                app_host: self.deps.execution.apps.clone(),
+                exec: self.deps.execution.processes.clone(),
+                background: self.deps.execution.background.clone(),
+                tasks: self.deps.execution.tasks.clone(),
+                file_tracker: self.deps.execution.file_tracker.clone(),
                 ask: std::sync::Arc::new(LoopAskSink {
                     runtime: self.runtime.clone(),
-                    event_tx: self.event_tx.clone(),
+                    event_tx: self.deps.event_tx.clone(),
                     cancel: self.cancel.clone(),
                 }),
                 snapshot: {
@@ -749,7 +760,7 @@ impl AgentLoop {
                     })
                 },
             },
-            progress: self.event_tx.clone(),
+            progress: self.deps.event_tx.clone(),
         }
     }
 }
@@ -806,8 +817,6 @@ impl crate::agent::tools::AskSink for LoopAskSink {
         answer
     }
 }
-
-use crate::agent::tools::ToolContext;
 
 // ─── 未知工具名纠错 ────────────────────────────────────────────
 

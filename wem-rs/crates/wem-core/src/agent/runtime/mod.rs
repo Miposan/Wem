@@ -17,10 +17,10 @@ pub mod resources;
 pub mod stream;
 pub mod tool_executor;
 
+pub(crate) use agent::RuntimeDeps;
 pub use agent::{
     AgentRuntime, Delivered, Delivery, DeliveryTiming, DoneCallback, PendingApproval,
-    PendingInteraction, PendingMessage, PendingQuestion, RunCompletion, RunHandle, RuntimeDeps,
-    WorkLease,
+    PendingInteraction, PendingMessage, PendingQuestion, RunCompletion, RunHandle, WorkLease,
 };
 pub use resources::ExecutionResources;
 pub use stream::AgentEventStream;

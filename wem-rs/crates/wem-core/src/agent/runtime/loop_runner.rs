@@ -4,8 +4,10 @@
 //!
 
 //! ```text
-//! run() 循环:
+//! run() 循环（主流程；旁路见下）:
 //!   ┌──────────────────────────────────────┐
+//!   │ 0. 排空 steer 队列（step 边界）      │
+//!   │                                      │
 //!   │ 1. prepare_step()                    │
 //!   │    - 构建 system prompt              │
 //!   │    - 截断/压缩过长的历史消息          │
@@ -19,9 +21,18 @@
 //!   │    - 并行执行 Auto 工具              │
 //!   │    - 顺序等待 Ask 工具的用户审批      │
 //!   │                                      │
-//!   │ 4. 无工具调用 → 循环结束              │
-//!   │    有工具调用 → 回到步骤 1            │
+//!   │ 4. 无工具调用 → 终止判定 → 循环结束   │
+//!   │    有工具调用 → 回到步骤 0            │
 //!   └──────────────────────────────────────┘
+//!
+//! 旁路（不占步骤号，挂在上面各点）:
+//! - steer：忙时入队的即时纠正，每个 step 边界（步骤 0）排空并入本轮输入
+//! - 压缩触发：真实 usage 校准后 / 组装出口估算达 soft 线 → 后台压缩，
+//!   下个 step 边界无感替换；provider 报超窗 → 填账 + 就地压缩 + 重发一次
+//! - 容灾：主模型重试耗尽且配了备选 → 切备选重试一次（每轮至多一次）
+//! - Stop hook：模型想结束时闸门（block = 强制继续；连续拒绝 3 次放行）
+//! - send_to_main 提醒：子 agent 想结束但没交报告 → 注入提醒（最多 3 次；
+//!   在等后台任务时放行，完成通知会唤醒它继续）
 //! ```
 //!
 //! ## 设计要点
@@ -41,10 +52,6 @@ use tokio::sync::Mutex;
 
 use crate::agent::context::{AssembleRequest, ContextManager, effective_context_budget};
 use crate::agent::permission::PermissionEngine;
-use crate::agent::provider::ModelRegistry;
-use crate::agent::runtime::resources::ExecutionResources;
-use crate::agent::runtime::stream::AgentEventStream;
-use wem_protocol::context::ContextLimits;
 use wem_protocol::message::{MessageKind, MessageSender};
 use wem_protocol::session::{AgentKind, RunEnded, RunOutcome};
 
@@ -54,8 +61,9 @@ use crate::agent::sessions::history::HistoryWrite;
 use crate::agent::sessions::input_commands::InputCommand;
 use wem_protocol::event::{AgentEvent, AgentRunState, Phase};
 
+use super::agent::RuntimeDeps;
 use super::tool_executor::ToolCallOutcome;
-use crate::agent::tools::{AppRegistry, ToolResult, ToolRole, result::SPILL_PREVIEW_CHARS};
+use crate::agent::tools::{ToolResult, ToolRole, result::SPILL_PREVIEW_CHARS};
 
 /// 同一批工具调用中，并发执行（只读批）的最大并行度
 pub(crate) const MAX_TOOL_CONCURRENCY: usize = 8;
@@ -201,34 +209,19 @@ pub struct AgentLoop {
     session_id: String,
     /// 本 loop 属于哪个 agent（None = 主 agent；子 agent 写日志与广播都带它）
     pub(crate) agent_id: Option<String>,
-    /// 模型路由表（模型名 → ProviderConfig 模板；daemon 级，热重载原地换）
-    models: Arc<std::sync::RwLock<ModelRegistry>>,
-    /// 工具注册表，按名称查找工具（daemon 级）
-    pub(crate) tools: Arc<AppRegistry>,
-    context_limits: Arc<std::sync::RwLock<ContextLimits>>,
-    /// 任务、进程、后台执行与文件追踪（daemon 级）
-    pub(crate) execution: Arc<ExecutionResources>,
+    /// 共享执行依赖（models/tools/context_limits/execution/hooks/stats/
+    /// event_tx/persist_fn/input_persist_fn/history）——与 AgentRuntime 的
+    /// deps 同源，组装点（prepare_run_locked）一次传入
+    pub(crate) deps: RuntimeDeps,
     /// 权限引擎（deny/ask 黑名单 + 危险路径保护；daemon 级）
     pub(crate) permission: Arc<Mutex<PermissionEngine>>,
     /// 上下文管理器（组装/压缩/计量；会话级，跨 loop 存活，窗口上限从 snapshot 拿）
     pub(crate) context_manager: Arc<Mutex<ContextManager>>,
     /// LLM 调用重试策略
     retry_policy: RetryPolicy,
-    /// 事件广播发送端
-    pub(crate) event_tx: AgentEventStream,
     /// 当前轮的取消令牌（runtime 轮级令牌的 clone；deliver 起每一轮都会换
     /// 新令牌——一次性信号，不换则上一轮 abort 的旧令牌会让本轮起步即退出）
     pub(crate) cancel: tokio_util::sync::CancellationToken,
-    /// 会话事件写入回调（append-only；首条用户消息在回调内部触发会话物化）
-    pub(crate) persist_fn: PersistFn,
-    /// 待处理输入队列写入回调；队列不是对话历史。
-    pub(crate) input_persist_fn: InputPersistFn,
-    /// 按 agent id 查询追加历史，供 history_search 使用。
-    pub(crate) history: Arc<dyn crate::agent::tools::HistoryQuerySource>,
-    /// 生命周期 hooks（PreToolUse/PostToolUse；daemon 级，共享可替换，热重载生效）
-    pub(crate) hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
-    /// 全局统计聚合器（daemon 级，跨 session 累计）
-    stats: Arc<crate::agent::stats::AgentStats>,
     /// 会话运行时状态（审批等待 / 请求去重；会话级）
     pub(crate) runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
     /// 本轮编辑快照状态（见 SnapshotTurnState）。与实例同生命周期——
@@ -241,7 +234,7 @@ pub(crate) type SnapshotTurnState = Option<(String, std::collections::HashSet<st
 
 impl AgentLoop {
     fn persist(&self, write: HistoryWrite) -> Result<(), AgentError> {
-        (self.persist_fn)(write).map_err(AgentError::EventLog)
+        (self.deps.persist_fn)(write).map_err(AgentError::EventLog)
     }
 
     async fn persist_message(&self, message: Message) -> Result<(), AgentError> {
@@ -258,7 +251,7 @@ impl AgentLoop {
             rt.config.clone()
         };
         let (model, provider, model_window) = {
-            let registry = self.models.read().unwrap_or_else(|e| e.into_inner());
+            let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
             // 空串落默认模型的判据走注册表的单一帮手，窗口顺带取回：
             // 路由失败时窗口按 requested 算（config.model 可能是空串或
             // 未注册名，一律落回全局默认——与成功路径同源）
@@ -279,6 +272,7 @@ impl AgentLoop {
         };
         let context_budget = {
             let limits = self
+                .deps
                 .context_limits
                 .read()
                 .unwrap_or_else(|e| e.into_inner());
@@ -329,44 +323,26 @@ impl AgentLoop {
         )
     }
 
-    /// 依赖直传（曾包成 AgentLoopDeps 一层——单组装点时纯搬运，
-    /// fork 落地出现第二组装点、需要半包派生时再引入）
-    #[allow(clippy::too_many_arguments)]
+    /// 依赖单包直传（RuntimeDeps 与 AgentRuntime 的 deps 同源）。本实例
+    /// 特有的是身份（session_id/agent_id）、轮级令牌、agent 级的权限与
+    /// 上下文管理器、runtime 句柄
     pub(crate) fn new(
         session_id: String,
         agent_id: Option<String>,
-        models: Arc<std::sync::RwLock<ModelRegistry>>,
-        tools: Arc<AppRegistry>,
-        context_limits: Arc<std::sync::RwLock<ContextLimits>>,
-        execution: Arc<ExecutionResources>,
-        event_tx: AgentEventStream,
+        deps: RuntimeDeps,
         cancel: tokio_util::sync::CancellationToken,
-        persist_fn: PersistFn,
-        input_persist_fn: InputPersistFn,
-        history: Arc<dyn crate::agent::tools::HistoryQuerySource>,
         context_manager: Arc<Mutex<ContextManager>>,
         permission: Arc<Mutex<PermissionEngine>>,
-        hooks: Arc<std::sync::RwLock<crate::agent::hooks::HookEngine>>,
-        stats: Arc<crate::agent::stats::AgentStats>,
         runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
     ) -> Self {
         Self {
             session_id,
             agent_id,
-            models,
-            tools,
-            context_limits,
-            execution,
+            deps,
             permission,
             context_manager,
             retry_policy: RetryPolicy::default(),
-            event_tx,
             cancel,
-            persist_fn,
-            input_persist_fn,
-            history,
-            hooks,
-            stats,
             runtime,
             snapshot_state: Arc::new(std::sync::Mutex::new(None)),
         }
@@ -380,7 +356,10 @@ impl AgentLoop {
     /// send 的返回值故意丢弃——没有订阅者时广播失败，事件尽力送达即可。
     fn advance_phase(&self, current: &mut Phase, next: Phase) -> Result<(), AgentError> {
         if Self::can_transition(*current, next) {
-            let _ = self.event_tx.send(AgentEvent::PhaseChanged { phase: next });
+            let _ = self
+                .deps
+                .event_tx
+                .send(AgentEvent::PhaseChanged { phase: next });
             *current = next;
             Ok(())
         } else {
@@ -406,7 +385,7 @@ impl AgentLoop {
                 let reason = panic_message(&payload);
                 tracing::error!(reason = %reason, "agent loop panicked");
                 let err = AgentError::Internal(format!("panic: {reason}"));
-                Err(self.fail_session(err).await)
+                Err(self.settle_failed(err).await)
             }
         };
         // 收口日志：所有终结点（完成/取消/失败/panic）都经过这里——
@@ -443,7 +422,12 @@ impl AgentLoop {
             // + append 进管理器内存上下文（带来源）
             if let Some(msg) = initial_message {
                 // UserPromptSubmit hook：block = 拒收本轮；additionalContext = 附加上下文
-                let hooks = self.hooks.read().unwrap_or_else(|e| e.into_inner()).clone();
+                let hooks = self
+                    .deps
+                    .hooks
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 let msg = if hooks.has_hooks_for(crate::agent::hooks::HookEvent::UserPromptSubmit) {
                     let text = msg.text_content().unwrap_or_default().to_string();
                     let payload = serde_json::json!({
@@ -460,7 +444,7 @@ impl AgentLoop {
                         .await;
                     if let crate::agent::hooks::HookDecision::Block(reason) = outcome.decision {
                         return Err(self
-                            .fail_session(AgentError::ProviderError(format!(
+                            .settle_failed(AgentError::ProviderError(format!(
                                 "输入被 UserPromptSubmit hook 拒绝：{reason}"
                             )))
                             .await);
@@ -510,7 +494,6 @@ impl AgentLoop {
             if self.cancel.is_cancelled() {
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed(RunOutcome::Cancelled).await;
-                self.stats.record_cancelled();
                 return Ok(());
             }
 
@@ -527,10 +510,11 @@ impl AgentLoop {
 
             // max_steps = 0 表示不限（UI 只显示当前 step）
             let _ = self
+                .deps
                 .event_tx
                 .send(AgentEvent::StepProgress { step, max_steps: 0 });
             step += 1;
-            self.stats.record_step();
+            self.deps.stats.record_step();
 
             self.advance_phase(&mut phase, Phase::GeneratingModel)?;
             let mut output = match self.generate_model_output(&input).await {
@@ -551,7 +535,7 @@ impl AgentLoop {
                         Ok(output) => output,
                         Err(e) => {
                             self.advance_phase(&mut phase, Phase::Failed)?;
-                            return Err(self.fail_session(e).await);
+                            return Err(self.settle_failed(e).await);
                         }
                     }
                 }
@@ -578,7 +562,7 @@ impl AgentLoop {
                     self.persist_message(msg).await?;
                     self.advance_phase(&mut phase, Phase::Failed)?;
                     return Err(self
-                        .fail_session(AgentError::ProviderError(
+                        .settle_failed(AgentError::ProviderError(
                             "网络中断：本次已生成的内容已保留，回复「继续」可接续".to_string(),
                         ))
                         .await);
@@ -591,7 +575,7 @@ impl AgentLoop {
                     if let Some(retry_input) = self.fallback_input(&input, &turn_model).await {
                         fallback_tried = true;
                         tracing::warn!(error = %e, fallback = %retry_input.model, "主模型失败，切备选模型重试");
-                        let _ = self.event_tx.send(AgentEvent::SystemNotice {
+                        let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
                             text: format!(
                                 "主模型调用失败（{e}），已切换备选模型 {} 重试",
                                 retry_input.model
@@ -601,17 +585,17 @@ impl AgentLoop {
                             Ok(output) => output,
                             Err(e2) => {
                                 self.advance_phase(&mut phase, Phase::Failed)?;
-                                return Err(self.fail_session(e2).await);
+                                return Err(self.settle_failed(e2).await);
                             }
                         }
                     } else {
                         self.advance_phase(&mut phase, Phase::Failed)?;
-                        return Err(self.fail_session(e).await);
+                        return Err(self.settle_failed(e).await);
                     }
                 }
                 Err(e) => {
                     self.advance_phase(&mut phase, Phase::Failed)?;
-                    return Err(self.fail_session(e).await);
+                    return Err(self.settle_failed(e).await);
                 }
             };
 
@@ -643,7 +627,6 @@ impl AgentLoop {
                 }
                 self.advance_phase(&mut phase, Phase::Cancelled)?;
                 self.finish_completed(RunOutcome::Cancelled).await;
-                self.stats.record_cancelled();
                 return Ok(());
             }
 
@@ -654,7 +637,8 @@ impl AgentLoop {
             // 否则新会话第一步在 TUI 上永远看不到上下文占用。
             let usage = if let Some(u) = output.usage.as_ref().filter(|usage| usage.has_any()) {
                 self.context_manager.lock().await.calibrate(*u);
-                self.stats
+                self.deps
+                    .stats
                     .record_tokens(u.input_tokens as u64, u.output_tokens as u64);
                 *u
             } else {
@@ -666,7 +650,7 @@ impl AgentLoop {
                 && budget_used > cap
             {
                 self.advance_phase(&mut phase, Phase::Failed)?;
-                return Err(self.fail_session(AgentError::ProviderError(format!(
+                return Err(self.settle_failed(AgentError::ProviderError(format!(
                     "已到单次 Run token 预算上限（{cap}）：本轮暂停。调大 wem.json 的 budget_tokens 或开新会话"
                 ))).await);
             }
@@ -703,7 +687,12 @@ impl AgentLoop {
                 // Stop hook（「测试不过不许停」的闸门）：block = 强制继续。
                 // 防死循环：连续 3 次拒绝后第 4 次放行并广播（闸门有效但不锁死会话）
                 {
-                    let hooks = self.hooks.read().unwrap_or_else(|e| e.into_inner()).clone();
+                    let hooks = self
+                        .deps
+                        .hooks
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
                     if hooks.has_hooks_for(crate::agent::hooks::HookEvent::Stop) {
                         let cwd = {
                             let rt = self.runtime.lock().await;
@@ -725,7 +714,7 @@ impl AgentLoop {
                                 self.persist_message(msg).await?;
                                 continue;
                             }
-                            let _ = self.event_tx.send(AgentEvent::SystemNotice {
+                            let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
                                 text: "Stop hook 连续拒绝 3 次，强制结束".into(),
                             });
                         }
@@ -752,7 +741,6 @@ impl AgentLoop {
                 }
                 self.advance_phase(&mut phase, Phase::Completed)?;
                 self.finish_completed(RunOutcome::Completed).await;
-                self.stats.record_completed();
                 return Ok(());
             }
 
@@ -800,7 +788,7 @@ impl AgentLoop {
                     (name, o.result.is_error())
                 })
                 .collect();
-            self.stats.record_tools(&tool_stats);
+            self.deps.stats.record_tools(&tool_stats);
 
             // 连续失败保护：本步所有工具调用都失败 = 模型可能陷入错误循环（调错工具名/
             // 参数/路径）。有任一成功则重置；连续 MAX 步全失败 → 终止，防无限烧 token。
@@ -821,7 +809,7 @@ impl AgentLoop {
                 self.persist_tool_results(results).await?;
                 self.advance_phase(&mut phase, Phase::Failed)?;
                 return Err(self
-                    .fail_session(AgentError::ProviderError(format!(
+                    .settle_failed(AgentError::ProviderError(format!(
                         "已停止：连续 {} 步工具调用全部失败（模型可能陷入错误循环）",
                         MAX_CONSECUTIVE_TOOL_FAILURES
                     )))
@@ -830,7 +818,7 @@ impl AgentLoop {
 
             self.persist_tool_results(results).await?;
             // loop 边界信号（hook/扩展消费；UI 忽略）
-            let _ = self.event_tx.send(AgentEvent::LoopEnd);
+            let _ = self.deps.event_tx.send(AgentEvent::LoopEnd);
             self.advance_phase(&mut phase, Phase::PreparingStep)?;
         }
     }
@@ -867,14 +855,14 @@ impl AgentLoop {
             .assemble(AssembleRequest {
                 user_context,
                 agent_config: assemble_config,
-                tools: self.tools.clone(),
+                tools: self.deps.tools.clone(),
                 tool_role: if self.agent_id.is_some() {
                     ToolRole::SubAgent
                 } else {
                     ToolRole::Main
                 },
                 provider: provider.clone(),
-                persist: self.persist_fn.clone(),
+                persist: self.deps.persist_fn.clone(),
             })
             .await
             .map_err(AgentError::EventLog)?;
@@ -882,7 +870,7 @@ impl AgentLoop {
         // 压缩压不动（达 compact_max_retries）：警告一次，此后不再自动触发。
         // 标记住在 ContextManager（组装末尾置位），这里取走广播
         if self.context_manager.lock().await.take_compact_stalled() {
-            let _ = self.event_tx.send(AgentEvent::SystemNotice {
+            let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
                 text:
                     "上下文压缩收益不足：多次压缩后仍接近窗口上限，建议切换更大窗口的模型或清理会话"
                         .to_string(),
@@ -906,7 +894,7 @@ impl AgentLoop {
     /// 真实回报
     async fn broadcast_usage(&self, usage: TokenUsage) {
         let snap = self.context_manager.lock().await.snapshot();
-        let _ = self.event_tx.send(AgentEvent::Usage {
+        let _ = self.deps.event_tx.send(AgentEvent::Usage {
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
             cached_input_tokens: usage.cached_input_tokens,
@@ -925,7 +913,8 @@ impl AgentLoop {
         let Some(agent_id) = self.agent_id.as_deref() else {
             return false;
         };
-        self.execution
+        self.deps
+            .execution
             .tasks
             .list_for_agent(agent_id)
             .into_iter()
@@ -954,7 +943,7 @@ impl AgentLoop {
         // 反复 400（无限重试烧钱）。查不到回退会话当前模型
         let provider = match compact_model {
             Some(m) => {
-                let registry = self.models.read().unwrap_or_else(|e| e.into_inner());
+                let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
                 registry
                     .resolve_route(&m, agent_config)
                     .map(|(_, provider)| provider)
@@ -1047,7 +1036,7 @@ impl AgentLoop {
                             GenerationEvent::TextDelta { text } => {
                                 if !text.is_empty() {
                                     text_response.push_str(&text);
-                                    let _ = self.event_tx.send(AgentEvent::TextDelta { text });
+                                    let _ = self.deps.event_tx.send(AgentEvent::TextDelta { text });
                                 }
                             }
                             GenerationEvent::ToolCallBegin { id, name } => {
@@ -1085,7 +1074,7 @@ impl AgentLoop {
                                 // 思考链：全文累积落历史（工具步必须回传，见
                                 // message.rs），同时实时广播给 UI 渲染思考块
                                 thinking_response.push_str(&text);
-                                let _ = self.event_tx.send(AgentEvent::ThinkingDelta { text });
+                                let _ = self.deps.event_tx.send(AgentEvent::ThinkingDelta { text });
                             }
                             GenerationEvent::ThinkingSignature { signature } => {
                                 // 思考签名（Anthropic 系）：累积到本步的思考块上，
@@ -1244,7 +1233,7 @@ impl AgentLoop {
         // result_summary 是截断的内容（16KB 上限覆盖 apply_patch 的完整 diff；
         // 恢复会话时 UI 侧另从持久化消息取全量）
         for o in results {
-            let _ = self.event_tx.send(AgentEvent::ToolCallEnd {
+            let _ = self.deps.event_tx.send(AgentEvent::ToolCallEnd {
                 id: o.id,
                 result_summary: tool_result_event_summary(&o.result),
                 summary: o.summary,
@@ -1254,26 +1243,47 @@ impl AgentLoop {
         Ok(())
     }
 
-    /// 落定：写 RunEnded + 广播 RunSettled。
+    /// 落定公共段（完成/取消/失败共用）：RunEnded 落库 → 一次锁内销账 +
+    /// 置终态 → 广播 → stats 计数。差异由三个包装表达，这里只有一份流程
+    async fn settle_run(
+        &self,
+        run: RunEnded,
+        state: AgentRunState,
+        event: AgentEvent,
+        record: fn(&crate::agent::stats::AgentStats),
+    ) {
+        if let Err(error) = self.persist(HistoryWrite::RunEnded { run }) {
+            tracing::warn!(%error, "RunEnded 写入失败");
+        }
+        {
+            // 一次锁内双操作，不留中间态窗口
+            let mut rt = self.runtime.lock().await;
+            rt.finish_request();
+            rt.set_state(state);
+        }
+        let _ = self.deps.event_tx.send(event);
+        record(&self.deps.stats);
+    }
+
+    /// 落定（完成/取消共用）：广播 RunSettled + 计数。
     /// 终止判定路径已把「队列判空 + 置 Settled」放在同一把锁内完成
-    ///（见 loop 末尾），这里的置位是幂等的第二道；取消/失败路径没有队列
+    ///（见 loop 末尾），这里的置位是幂等的第二道；取消路径没有队列
     /// 判定，靠这里的置位收尾
     async fn finish_completed(&self, outcome: RunOutcome) {
-        if let Err(error) = self.persist(HistoryWrite::RunEnded {
-            run: RunEnded {
+        self.settle_run(
+            RunEnded {
                 outcome,
                 error: None,
                 at: crate::util::now_iso(),
             },
-        }) {
-            tracing::warn!(%error, "RunEnded 写入失败");
-        }
-        {
-            let mut rt = self.runtime.lock().await;
-            rt.finish_request();
-            rt.set_state(AgentRunState::Settled);
-        }
-        let _ = self.event_tx.send(AgentEvent::RunSettled);
+            AgentRunState::Settled,
+            AgentEvent::RunSettled,
+            match outcome {
+                RunOutcome::Cancelled => crate::agent::stats::AgentStats::record_cancelled,
+                _ => crate::agent::stats::AgentStats::record_completed,
+            },
+        )
+        .await;
     }
 
     /// 单条消息的聚合预算：所有可落盘结果加总不超过 20 万字符。
@@ -1337,11 +1347,14 @@ impl AgentLoop {
             // 入队时消息已构造完整（含多模态附件块）——投递直接写入消息历史
             self.persist_message(message).await?;
             // 写日志之后再销账：中途崩溃时未销的重投、已销的不重投
-            (self.input_persist_fn)(InputCommand::Claim {
+            (self.deps.input_persist_fn)(InputCommand::Claim {
                 ids: vec![id.clone()],
             })
             .map_err(AgentError::EventLog)?;
-            let _ = self.event_tx.send(AgentEvent::InputClaimed { id, source });
+            let _ = self
+                .deps
+                .event_tx
+                .send(AgentEvent::InputClaimed { id, source });
         }
         Ok(())
     }
@@ -1354,7 +1367,7 @@ impl AgentLoop {
             return None;
         }
         let (model, provider) = {
-            let registry = self.models.read().unwrap_or_else(|e| e.into_inner());
+            let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
             registry
                 .resolve_route(&fb_model, &turn_model.agent_config)
                 .ok()?
@@ -1376,7 +1389,7 @@ impl AgentLoop {
         // 填账：provider 报告超长说明真实用量已到边际，把账填满到窗口上限——
         // 压缩后的重新组装在 hard 线预判里据此正确判断
         self.context_manager.lock().await.usage_fill_to_max();
-        let persist = self.persist_fn.clone();
+        let persist = self.deps.persist_fn.clone();
         match self
             .context_manager
             .lock()
@@ -1392,26 +1405,22 @@ impl AgentLoop {
         }
     }
 
-    async fn fail_session(&self, err: AgentError) -> AgentError {
-        if let Err(error) = self.persist(HistoryWrite::RunEnded {
-            run: RunEnded {
+    /// 失败落定：广播 Error + 计数；错误原样返回（调用点统一写
+    /// return Err(self.settle_failed(e).await)，错误文案直达调用方）
+    async fn settle_failed(&self, err: AgentError) -> AgentError {
+        self.settle_run(
+            RunEnded {
                 outcome: RunOutcome::Failed,
                 error: Some(err.to_string()),
                 at: crate::util::now_iso(),
             },
-        }) {
-            tracing::warn!(%error, "RunEnded 写入失败");
-        }
-        {
-            // 与 finish_completed 同款：一次锁内双操作，不留中间态窗口
-            let mut rt = self.runtime.lock().await;
-            rt.finish_request();
-            rt.set_state(AgentRunState::Error);
-        }
-        let _ = self.event_tx.send(AgentEvent::Error {
-            message: err.to_string(),
-        });
-        self.stats.record_error();
+            AgentRunState::Error,
+            AgentEvent::Error {
+                message: err.to_string(),
+            },
+            crate::agent::stats::AgentStats::record_error,
+        )
+        .await;
         err
     }
 }

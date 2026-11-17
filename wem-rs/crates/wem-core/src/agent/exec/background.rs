@@ -228,28 +228,10 @@ impl BackgroundTaskManager {
     /// 通知管线送回发起 agent。终态的落定走 guard（CAS：用户先终止的话
     /// 自然完成的写被拒绝、不发通知）
     /// summary：界面上这条任务的摘要（模型给的一句话说明优先；None = 用命令串）。
-    /// 执行单元条读它——「跑测试套件」比一长串 cargo 参数好认
-    pub fn spawn(
-        &self,
-        command: String,
-        summary: Option<String>,
-        agent_id: String,
-        working_dir: &std::path::Path,
-        session_cancel: tokio_util::sync::CancellationToken,
-    ) -> String {
-        self.spawn_with_report(
-            command,
-            summary,
-            agent_id,
-            working_dir,
-            session_cancel,
-            None,
-        )
-    }
-
-    /// 与 spawn 相同，额外按 report_every 周期把「已运行时长 + 输出尾部」
-    /// 作为进度通知送回发起 agent（None = 与 spawn 完全一致）。
-    /// 只在有新增输出时发——没有动静的任务不需要报「还是没动静」
+    /// 执行单元条读它——「跑测试套件」比一长串 cargo 参数好认。
+    /// report_every：按此周期把「已运行时长 + 输出尾部」作为进度通知送回
+    /// 发起 agent（None = 不报）。只在有新增输出时发——没有动静的任务
+    /// 不需要报「还是没动静」
     pub fn spawn_with_report(
         &self,
         command: String,
@@ -383,6 +365,17 @@ impl BackgroundTaskManager {
         let task_id = guard.id.clone();
         let registry = self.registry.clone();
         let task_id_ret = guard.id.clone();
+        // 终态收尾的共享上下文：五个终态分支在 TaskFinalizer::settle 汇合，
+        // 分支里只留差异（杀进程、终态、文案）
+        let finalizer = TaskFinalizer {
+            registry: registry.clone(),
+            db: db.clone(),
+            task_id: task_id.clone(),
+            session_id: session_id.clone(),
+            owner: owner.clone(),
+            summary: summary.clone(),
+            started_at: started_at.clone(),
+        };
         let started = self.spawn_task(async move {
             // 输出聚合状态由异步锁串行推进；文件句柄是 tokio::fs::File，
             // 磁盘写入不占 tokio worker。内存聚合仍有界，等待写盘自然对
@@ -399,30 +392,26 @@ impl BackgroundTaskManager {
                     // 起进程就失败：没有管道输出，失败说明直接进文件
                     let reason = format!("spawn failed: {e}");
                     let failure = TaskFailureReason::command(reason.clone());
-                    let failure_for_status = failure.clone();
-                    if finish_or_hand_back(TaskFinalize {
-                        guard,
-                        foreground: foreground.as_ref(),
-                        registry: &registry,
-                        task_id: &task_id,
-                        status: TaskStatus::Failed(failure_for_status),
-                        output: format!("Background command failed: {reason}"),
-                        notice: format!("Background task failed: {command}\n\nReason:\n{reason}"),
-                        notify_after_waiter_drops: true,
-                    }) {
+                    let notice = format!("Background task failed: {command}\n\nReason:\n{reason}");
+                    if finalizer
+                        .settle(
+                            &output,
+                            TaskFinalize {
+                                guard,
+                                foreground: foreground.as_ref(),
+                                status: TaskStatus::Failed(failure.clone()),
+                                output: format!("Background command failed: {reason}"),
+                                notice: notice.clone(),
+                                notify_after_waiter_drops: true,
+                            },
+                            Some(&notice),
+                            Some(PersistedOutcome::from_failure(&failure)),
+                            true,
+                        )
+                        .await
+                    {
                         return;
                     }
-                    insert_db(&db, &task_id, &session_id, &owner, &summary, &started_at);
-                    let mut output = output.lock().await;
-                    output
-                        .push_notice(&format!(
-                            "Background task failed: {command}\n\nReason:\n{reason}"
-                        ))
-                        .await;
-                    output.close().await;
-                    drop(output);
-                    settle_db(&db, &task_id, &PersistedOutcome::from_failure(&failure));
-                    prune_background_tasks(&registry, &db, &session_id).await;
                     tracing::warn!("后台任务 {task_id}（{command}）失败: {reason}");
                     return;
                 }
@@ -525,51 +514,51 @@ impl BackgroundTaskManager {
                             )
                         };
                         let persisted = PersistedOutcome::from_status(&task_status);
-                        finish_or_hand_back(TaskFinalize {
-                            guard,
-                            foreground: None,
-                            registry: &registry,
-                            task_id: &task_id,
-                            status: task_status,
-                            output: String::new(),
-                            notice,
-                            notify_after_waiter_drops: true,
-                        });
-                        // 输出已在终态判定前 flush + close；这里只补持久登记。
-                        insert_db(&db, &task_id, &session_id, &owner, &summary, &started_at);
-                        if let Some(outcome) = persisted {
-                            settle_db(&db, &task_id, &outcome);
-                        }
-                        prune_background_tasks(&registry, &db, &session_id).await;
+                        finalizer
+                            .settle(
+                                &output,
+                                TaskFinalize {
+                                    guard,
+                                    // 前台交接已在上面原子尝试过，回落恒按后台收尾
+                                    foreground: None,
+                                    status: task_status,
+                                    output: String::new(),
+                                    notice,
+                                    notify_after_waiter_drops: true,
+                                },
+                                // 输出已在终态判定前 flush + close
+                                None,
+                                persisted,
+                                true,
+                            )
+                            .await;
                     }
                     Err(reason) => {
                         // wait 失败：同样限时排干
-                        let failure = TaskFailureReason::command(reason.clone());
-                        let failure_for_status = failure.clone();
                         let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stdout_task).await;
                         let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stderr_task).await;
-                        if finish_or_hand_back(TaskFinalize {
-                            guard,
-                            foreground: foreground.as_ref(),
-                            registry: &registry,
-                            task_id: &task_id,
-                            status: TaskStatus::Failed(failure_for_status),
-                            output: format!("Background command failed: {reason}"),
-                            notice: format!("Background task failed: {command}\n\nReason:\n{reason}"),
-                            notify_after_waiter_drops: true,
-                        }) {
+                        let failure = TaskFailureReason::command(reason.clone());
+                        let notice = format!("Background task failed: {command}\n\nReason:\n{reason}");
+                        if finalizer
+                            .settle(
+                                &output,
+                                TaskFinalize {
+                                    guard,
+                                    foreground: foreground.as_ref(),
+                                    status: TaskStatus::Failed(failure.clone()),
+                                    output: format!("Background command failed: {reason}"),
+                                    notice: notice.clone(),
+                                    notify_after_waiter_drops: true,
+                                },
+                                // 失败说明连同此前部分输出留在文件（时间序一体）
+                                Some(&notice),
+                                Some(PersistedOutcome::from_failure(&failure)),
+                                true,
+                            )
+                            .await
+                        {
                             return;
                         }
-                        insert_db(&db, &task_id, &session_id, &owner, &summary, &started_at);
-                        // 失败说明连同此前部分输出留在文件（时间序一体）
-                        let mut output = output.lock().await;
-                        output
-                            .push_notice(&format!("Background task failed: {command}\n\nReason:\n{reason}"))
-                            .await;
-                        output.close().await;
-                        drop(output);
-                        settle_db(&db, &task_id, &PersistedOutcome::from_failure(&failure));
-                        prune_background_tasks(&registry, &db, &session_id).await;
                         tracing::warn!("后台任务 {task_id}（{command}）失败: {reason}");
                     }
                 },
@@ -578,59 +567,51 @@ impl BackgroundTaskManager {
                     let _ = child.start_kill();
                     let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stdout_task).await;
                     let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stderr_task).await;
-                    if finish_or_hand_back(TaskFinalize {
-                        guard,
-                        foreground: foreground.as_ref(),
-                        registry: &registry,
-                        task_id: &task_id,
-                        status: TaskStatus::Cancelled,
-                        output: "Command cancelled".to_string(),
-                        notice: String::new(),
-                        notify_after_waiter_drops: false,
-                    }) {
+                    if finalizer
+                        .settle(
+                            &output,
+                            TaskFinalize {
+                                guard,
+                                foreground: foreground.as_ref(),
+                                status: TaskStatus::Cancelled,
+                                output: "Command cancelled".to_string(),
+                                notice: String::new(),
+                                notify_after_waiter_drops: false,
+                            },
+                            Some("terminated by user"),
+                            Some(PersistedOutcome::Cancelled("terminated by user".into())),
+                            true,
+                        )
+                        .await
+                    {
                         return;
                     }
-                    insert_db(&db, &task_id, &session_id, &owner, &summary, &started_at);
-                    {
-                        let mut output = output.lock().await;
-                        output.push_notice("terminated by user").await;
-                        output.close().await;
-                    }
-                    settle_db(
-                        &db,
-                        &task_id,
-                        &PersistedOutcome::Cancelled("terminated by user".into()),
-                    );
-                    prune_background_tasks(&registry, &db, &session_id).await;
                 }
                 _ = session_cancel.cancelled() => {
-                    // 会话销毁：任务随会话终止（杀进程），不通知（无处可送）
+                    // 会话销毁：任务随会话终止（杀进程），不通知（无处可送）；
+                    // 也不做终态淘汰——登记行随会话一起走
                     let _ = child.start_kill();
                     let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stdout_task).await;
                     let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stderr_task).await;
-                    if finish_or_hand_back(TaskFinalize {
-                        guard,
-                        foreground: foreground.as_ref(),
-                        registry: &registry,
-                        task_id: &task_id,
-                        status: TaskStatus::Cancelled,
-                        output: "Command cancelled".to_string(),
-                        notice: String::new(),
-                        notify_after_waiter_drops: false,
-                    }) {
+                    if finalizer
+                        .settle(
+                            &output,
+                            TaskFinalize {
+                                guard,
+                                foreground: foreground.as_ref(),
+                                status: TaskStatus::Cancelled,
+                                output: "Command cancelled".to_string(),
+                                notice: String::new(),
+                                notify_after_waiter_drops: false,
+                            },
+                            Some("cancelled: session destroyed"),
+                            Some(PersistedOutcome::Cancelled("session destroyed".into())),
+                            false,
+                        )
+                        .await
+                    {
                         return;
                     }
-                    insert_db(&db, &task_id, &session_id, &owner, &summary, &started_at);
-                    {
-                        let mut output = output.lock().await;
-                        output.push_notice("cancelled: session destroyed").await;
-                        output.close().await;
-                    }
-                    settle_db(
-                        &db,
-                        &task_id,
-                        &PersistedOutcome::Cancelled("session destroyed".into()),
-                    );
                 }
             }
         });
@@ -652,43 +633,94 @@ impl BackgroundTaskManager {
 struct TaskFinalize<'a> {
     guard: TaskGuard,
     foreground: Option<&'a Arc<ForegroundHandoff>>,
-    registry: &'a TaskRegistry,
-    task_id: &'a str,
     status: TaskStatus,
+    /// 交回前台时作为工具结果的文本
     output: String,
+    /// 完成通知文案（取消类终态为空 = 不通知）
     notice: String,
     notify_after_waiter_drops: bool,
 }
 
-/// 等待者还在时直接回传，避免同一次命令既作为工具结果返回、又作为通知注入；
-/// 等待者已放弃时按后台任务收尾。取消类终态保持原语义：不主动通知。
-fn finish_or_hand_back(task: TaskFinalize<'_>) -> bool {
-    let TaskFinalize {
-        guard,
-        foreground,
-        registry,
-        task_id,
-        status,
-        output,
-        notice,
-        notify_after_waiter_drops,
-    } = task;
-    let handed_back = foreground
-        .map(|handoff| handoff.complete(status.clone(), output))
-        .unwrap_or(false);
+/// 终态公共收尾的共享上下文：登记表句柄、持久目标与任务身份。监视任务
+/// 的五个终态分支（spawn 失败 / wait 失败 / 正常完成 / 用户终止 / 会话销毁）
+/// 在 settle 汇合，分支里只留差异
+struct TaskFinalizer {
+    registry: Arc<TaskRegistry>,
+    /// 持久登记（None = 测试态，内存自足）
+    db: Option<crate::repo::Db>,
+    task_id: String,
+    session_id: String,
+    owner: String,
+    summary: String,
+    started_at: String,
+}
 
-    if handed_back {
-        guard.settle(status);
-        registry.remove_task(task_id);
-        return true;
+impl TaskFinalizer {
+    /// 终态公共收尾：试交前台（成 = 任务已了，返回 true，调用方直接
+    /// return）→ 否则内存落定 + 通知 → 补持久登记行 → 输出追加尾注并封闭
+    ///（epilogue = None：终态判定前已 flush + close）→ 持久行落定 → 淘汰
+    /// 超限终态行（prune = false：会话销毁路径不清理，行随库走）
+    async fn settle(
+        &self,
+        output: &Arc<AsyncMutex<OutputState>>,
+        finalize: TaskFinalize<'_>,
+        epilogue: Option<&str>,
+        persisted: Option<PersistedOutcome>,
+        prune: bool,
+    ) -> bool {
+        if self.finish_or_hand_back(finalize) {
+            return true;
+        }
+        insert_db(
+            &self.db,
+            &self.task_id,
+            &self.session_id,
+            &self.owner,
+            &self.summary,
+            &self.started_at,
+        );
+        if let Some(epilogue) = epilogue {
+            let mut output = output.lock().await;
+            output.push_notice(epilogue).await;
+            output.close().await;
+        }
+        if let Some(outcome) = persisted.as_ref() {
+            settle_db(&self.db, &self.task_id, outcome);
+        }
+        if prune {
+            prune_background_tasks(&self.registry, &self.db, &self.session_id).await;
+        }
+        false
     }
 
-    if notify_after_waiter_drops {
-        guard.finish(status, notice);
-    } else {
-        guard.settle(status);
+    /// 等待者还在时直接回传，避免同一次命令既作为工具结果返回、又作为通知
+    /// 注入；等待者已放弃时按后台任务收尾。取消类终态保持原语义：不主动通知
+    fn finish_or_hand_back(&self, finalize: TaskFinalize<'_>) -> bool {
+        let TaskFinalize {
+            guard,
+            foreground,
+            status,
+            output,
+            notice,
+            notify_after_waiter_drops,
+        } = finalize;
+        let handed_back = foreground
+            .map(|handoff| handoff.complete(status.clone(), output))
+            .unwrap_or(false);
+
+        if handed_back {
+            guard.settle(status);
+            self.registry.remove_task(&self.task_id);
+            return true;
+        }
+
+        if notify_after_waiter_drops {
+            guard.finish(status, notice);
+        } else {
+            guard.settle(status);
+        }
+        false
     }
-    false
 }
 
 fn foreground_output(exit_code: Option<i32>, stdout: &str, stderr: &str) -> String {
@@ -1318,12 +1350,13 @@ mod tests {
         } else {
             "echo ok"
         };
-        mgr.spawn(
+        mgr.spawn_with_report(
             cmd.to_string(),
             None,
             "sub-worker".into(),
             &std::env::temp_dir(),
             tokio_util::sync::CancellationToken::new(),
+            None,
         );
 
         // 出生即登记
@@ -1599,12 +1632,13 @@ mod tests {
             "echo early; sleep 30"
         };
         let token = tokio_util::sync::CancellationToken::new();
-        let task_id = mgr.spawn(
+        let task_id = mgr.spawn_with_report(
             cmd.to_string(),
             None,
             "main".into(),
             &std::env::temp_dir(),
             token.clone(),
+            None,
         );
         let path = output_path_for("session-stream", "main", &task_id);
 

@@ -554,7 +554,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wem_protocol::session::RosterEntry;
 
     #[tokio::test]
     async fn empty_task_output_does_not_advance_offset() {

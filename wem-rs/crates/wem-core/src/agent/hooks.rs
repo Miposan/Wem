@@ -67,12 +67,6 @@ impl HookEngine {
         Self { by_event }
     }
 
-    pub fn empty() -> Self {
-        Self {
-            by_event: HashMap::new(),
-        }
-    }
-
     /// 该事件是否配置了 hook（Stop 等路径避免无谓构造 payload）
     pub fn has_hooks_for(&self, event: HookEvent) -> bool {
         self.by_event.get(&event).is_some_and(|v| !v.is_empty())
