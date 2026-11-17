@@ -498,6 +498,7 @@ mod tests {
             name: String::new(),
             summary: format!("任务 {id}"),
             status: status.into(),
+            running_tasks: 0,
         }
     }
 

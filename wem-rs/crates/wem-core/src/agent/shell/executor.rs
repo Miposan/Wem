@@ -26,18 +26,20 @@ pub(crate) async fn execute_invocation(
             workdir,
             timeout_secs,
             run_in_background,
+            report_every_secs,
         } => {
             let workdir = resolve_workdir(workdir.as_deref(), ctx);
             // 组装时可能改写命令（PS5 的 && → ;）：说明随结果一起回灌，
             // 否则模型以为短路语义还在
             let note = current().prepare(&command).note;
             if run_in_background {
-                let task_id = ctx.resources.background.spawn(
+                let task_id = ctx.resources.background.spawn_with_report(
                     command,
                     Some(description),
                     ctx.ident.agent_id.clone(),
                     &workdir,
                     ctx.env.session_cancel.clone(),
+                    report_every_secs.map(std::time::Duration::from_secs),
                 );
                 return ToolResult::ok(with_note(
                     format!(

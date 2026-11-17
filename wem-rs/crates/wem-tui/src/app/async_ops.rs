@@ -342,6 +342,9 @@ pub(crate) enum CommandOutcome {
     },
     SubAgentMessageSent {
         agent_id: String,
+        /// 原文：发送成功后立刻回显进该子 agent 的观察视图——
+        /// 队列事件不投影成对话（那是编排事件），不回显就等于「发了但看不见」
+        text: String,
         result: Result<(), String>,
     },
     PermissionResolved {
@@ -374,7 +377,9 @@ pub(crate) enum CommandOutcome {
         model: String,
         result: Result<(), String>,
     },
-    QueueRecovered(Vec<String>),
+    /// 撤回排队输入的逐条结果（id → 取回的文本 / 失败原因）。只有成功的
+    /// 条目才从本地排队区摘除——失败的原样留着，用户还能再试
+    QueueRecovered(Vec<(String, Result<String, String>)>),
     SessionCleared(Result<(), String>),
     HistorySearched {
         query: String,
@@ -554,6 +559,9 @@ impl App {
                 match result {
                     Ok(rx) => {
                         self.run_started = Some(std::time::Instant::now());
+                        // 主事件流在 AgentComm::new 就订好了，这里只做兜底：
+                        // 通道万一被关掉（rx 置 None）才换新，换掉常驻的那条
+                        // 会让中间到达的事件全部落空
                         if self.agent.rx.is_none() {
                             self.agent.rx = Some(rx);
                         }
@@ -569,13 +577,18 @@ impl App {
                 }
                 true
             }
-            CommandOutcome::SubAgentMessageSent { agent_id, result } => {
-                if let Err(e) = result
-                    && let Some(view) = self.units.views.get_mut(&agent_id)
-                {
-                    view.chat.push_entry(ChatEntry::Error {
+            CommandOutcome::SubAgentMessageSent {
+                agent_id,
+                text,
+                result,
+            } => {
+                let view = self.units.views.entry(agent_id.clone()).or_default();
+                match result {
+                    // 立刻回显：这行字是用户刚打的，排队与否都该看得见
+                    Ok(()) => view.chat.push_entry(ChatEntry::UserMessage { text }),
+                    Err(e) => view.chat.push_entry(ChatEntry::Error {
                         text: format!("发送给子 agent 失败：{e}"),
-                    });
+                    }),
                 }
                 true
             }
@@ -678,7 +691,20 @@ impl App {
                 }
                 true
             }
-            CommandOutcome::QueueRecovered(texts) => {
+            CommandOutcome::QueueRecovered(items) => {
+                let mut texts = Vec::new();
+                let mut failures = Vec::new();
+                for (id, result) in items {
+                    match result {
+                        Ok(text) => {
+                            // 服务端确认摘除后才删本地条目：删早了，RPC 失败那一刻
+                            // 用户打的那段字就再也找不回来
+                            self.agent.queued_inputs.retain(|q| q.id != id);
+                            texts.push(text);
+                        }
+                        Err(e) => failures.push(e),
+                    }
+                }
                 if !texts.is_empty() {
                     self.input.insert_text(&texts.join(
                         "
@@ -691,6 +717,17 @@ impl App {
                             texts.len()
                         ),
                     });
+                }
+                if !failures.is_empty() {
+                    // 失败的条目没删，仍在排队区：提示一次原因，用户可以再按 ⌥↑
+                    self.toast = Some((
+                        format!(
+                            "{} 条取回失败：{}（仍在排队）",
+                            failures.len(),
+                            failures[0]
+                        ),
+                        std::time::Instant::now(),
+                    ));
                 }
                 true
             }
@@ -882,11 +919,21 @@ impl App {
         }
         self.agent.session_id = session_id.clone();
         self.agent.client.set_focus(&session_id);
-        self.units = crate::app::UnitsState::new();
+        // 切会话才重建执行单元：观察目标与子视图是旧会话的东西，留着就是幽灵。
+        // 同会话重建（断线恢复 / 事件滞后重取）只换名册——砸掉重建会让正在
+        // 观察的子 agent 视图凭空消失、条上选中的单元被踢回主视图
+        if switched {
+            self.units = crate::app::UnitsState::new();
+        }
         self.units.apply_roster(content.roster.clone());
         self.context_view.close();
-        self.agent.queued_inputs.clear();
-        self.run_started = None;
+        // 排队区同理：切会话才清。同会话保留本地列表——条目由
+        // InputQueued/InputClaimed 事件维护，而快照的排队条目只有 id / 文本 /
+        // 时机，来源与投递档位无从恢复（按快照伪造来源会把机器事件当成用户
+        // 输入，⌥↑ 就会去 RPC 捞它、捞不回来又留在队列里）
+        if switched {
+            self.agent.queued_inputs.clear();
+        }
         self.restore_usage_after_load(switched, content.main_agent.usage);
         self.save_state();
         self.main.chat.set_entries(entries);
@@ -897,16 +944,23 @@ impl App {
             self.main.chat.streaming_text.clear();
             self.main.chat.streaming_thinking.clear();
         }
-        // 只有真的换了会话才重置「人在哪儿」：同一会话的滞后重建若清掉
-        // 草稿、拉回首行、把 phase 打回 Idle，用户看到的就是「对话中途
-        // 自己跳了一下」——而模型可能还在跑
+        // 「会话已就位」与「换了会话」是两件事，别混在一起：
+        // 落地页必须无条件收起（重启后首次进入时 session_id 没变、
+        // switched 为假，若只在 switch 分支收，picker 会一直盖着、
+        // Enter 被它吃掉——用户实拍「第一次进去 Enter 被阻塞」）
+        let was_landing = self.landing;
+        if switched || was_landing {
+            self.picker.close();
+            self.landing = false;
+        }
+        // 挂起交互与运行状态以快照为准（阶段校正也在里面，含 run_started）
+        self.restore_live_state(&content.main_agent);
+        // 同一会话的滞后重建不重置「人在哪儿」：清草稿、拉回首行会让
+        // 用户看到「对话中途自己跳了一下」，而模型可能还在跑
         if switched {
             self.input.clear();
             self.main.scroll.offset = 0;
             self.main.scroll.auto_follow = true;
-            self.picker.close();
-            self.landing = false;
-            self.phase = AppPhase::Idle;
         }
         self.async_state.invalidate_session();
         if restored_truncated {
@@ -932,6 +986,79 @@ impl App {
             self.env
                 .restore_context_usage(usage.context_used, usage.context_max);
         }
+    }
+
+    /// 快照重建时对齐「进行中的现场」：挂起交互（待审批 / 待作答）与运行状态。
+    ///
+    /// 这两样平时只由事件流推进，事件一丢（滞后 / 断线 / TUI 重启）本地就停在
+    /// 旧样子：模型在等审批、界面却没有卡片，按键无处可送；或者反过来说「在跑」
+    /// 而服务端早就收工了。快照是唯一带得回它们的来源，重建时一律以它为准。
+    pub(crate) fn restore_live_state(&mut self, agent: &wem_protocol::session::AgentSnapshot) {
+        use wem_protocol::event::AgentRunState;
+
+        self.agent.pending_permission_ctx = agent.pending_approval.as_ref().map(|pending| {
+            super::PendingPermissionCtx::with_approval_id(
+                pending.approval_id.clone(),
+                pending.tool_name.clone(),
+                pending.args.clone(),
+                pending.message.clone(),
+                pending.reason.clone(),
+                pending.suggestions.clone(),
+            )
+        });
+        self.agent.pending_question = agent.pending_question.as_ref().map(|pending| {
+            super::agent_comm::PendingQuestionCtx::from_snapshot(
+                pending.questions.clone(),
+                pending.auto_resolution_ms,
+            )
+        });
+
+        // 取消中是用户刚发起的本地状态，快照是取消之前的现场——按它写回会把
+        // 界面从「取消中」拉回忙碌态，等 Cancel 收尾的那条路径就永远走不到
+        if self.phase == AppPhase::Cancelling {
+            return;
+        }
+        // 挂起交互本身就是「回复被卡住」的真相（modal 也读它们），阶段跟着它们走
+        if self.agent.pending_permission_ctx.is_some() {
+            self.phase = AppPhase::WaitingPermission;
+            return;
+        }
+        if self.agent.pending_question.is_some() {
+            self.phase = AppPhase::WaitingQuestion;
+            return;
+        }
+        match agent.run_state {
+            // 还在跑：保持忙碌。快照不知道本轮从哪一刻开始，本地已有起点就留着
+            AgentRunState::Running | AgentRunState::WaitingForUser => {
+                self.phase = AppPhase::Thinking;
+                self.run_started.get_or_insert_with(std::time::Instant::now);
+            }
+            // 已收尾：空闲并清计时。流式缓冲里若还剩着半句输出，那就是断线期间
+            // 结束的那一轮——落定成条目，否则它会永远挂在对话底部
+            AgentRunState::Idle | AgentRunState::Settled | AgentRunState::Cancelled => {
+                self.main.chat.finalize_streaming();
+                self.main.chat.settle_run_details();
+                self.phase = AppPhase::Idle;
+                self.finish_run_timing();
+            }
+            AgentRunState::Error => {
+                self.main.chat.finalize_streaming();
+                self.main.chat.settle_run_details();
+                self.phase = AppPhase::Idle;
+                self.finish_run_timing();
+                // 历史重建只投影消息，错误原因不在里面：重建时补一条，否则用户
+                // 看到的是「对话停在一半、什么原因也没说」
+                let detail = agent
+                    .last_run
+                    .as_ref()
+                    .and_then(|run| run.error.clone())
+                    .unwrap_or_else(|| "本轮以错误结束".to_string());
+                self.main.chat.push_entry(ChatEntry::Error {
+                    text: format!("上一轮以错误结束：{detail}"),
+                });
+            }
+        }
+        self.needs_redraw = true;
     }
 
     fn apply_destroyed_session(&mut self, session_id: String, result: Result<(), String>) -> bool {
@@ -1255,7 +1382,11 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
             let result = client
                 .send_to_sub_agent(&session_id, &agent_id, &text)
                 .await;
-            CommandOutcome::SubAgentMessageSent { agent_id, result }
+            CommandOutcome::SubAgentMessageSent {
+                agent_id,
+                text,
+                result,
+            }
         }
         BackendCommand::Permission {
             session_id,
@@ -1313,13 +1444,13 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
             CommandOutcome::DefaultModelSet { model, result }
         }
         BackendCommand::Dequeue { session_id, ids } => {
-            let mut texts = Vec::new();
+            let mut items = Vec::with_capacity(ids.len());
             for id in ids {
-                if let Ok(text) = client.dequeue_input(&session_id, &id).await {
-                    texts.push(text);
-                }
+                // 逐条记结果而不是吞掉失败：失败的那条要原样留在客户端排队区
+                let result = client.dequeue_input(&session_id, &id).await;
+                items.push((id, result));
             }
-            CommandOutcome::QueueRecovered(texts)
+            CommandOutcome::QueueRecovered(items)
         }
         BackendCommand::Clear { session_id } => {
             CommandOutcome::SessionCleared(client.clear_session(&session_id).await)
@@ -1488,6 +1619,49 @@ fn observe_target_key(target: &ObserveTarget) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wem_protocol::event::AgentRunState;
+
+    /// 会话快照夹具：主 agent 取给定运行状态，名册里有一个子 agent sub1，
+    /// 其余字段留空默认（重建只读它用到的那些）
+    fn snapshot_fixture(session_id: &str, run_state: AgentRunState) -> SessionSnapshot {
+        let entry = |id: &str, status: &str| wem_protocol::session::RosterEntry {
+            id: id.to_string(),
+            agent_id: Some(id.to_string()),
+            name: String::new(),
+            summary: String::new(),
+            status: status.to_string(),
+            running_tasks: 0,
+        };
+        SessionSnapshot {
+            session_id: session_id.to_string(),
+            workspace: None,
+            roster: wem_protocol::session::SessionRoster {
+                main_agent: entry(wem_protocol::session::MAIN_AGENT_ID, "idle"),
+                sub_agents: vec![entry("sub1", "idle")],
+                tasks: Vec::new(),
+            },
+            queued_inputs: Vec::new(),
+            apps_generation: 0,
+            main_agent: wem_protocol::session::AgentSnapshot {
+                session_id: session_id.to_string(),
+                agent_id: wem_protocol::session::MAIN_AGENT_ID.to_string(),
+                kind: wem_protocol::session::AgentKind::Main,
+                parent: None,
+                name: String::new(),
+                summary: String::new(),
+                lifecycle: wem_protocol::event::AgentMembershipState::Active,
+                run_state,
+                config: Default::default(),
+                history: Default::default(),
+                stream_epoch: String::new(),
+                last_seq: 0,
+                pending_approval: None,
+                pending_question: None,
+                usage: Default::default(),
+                last_run: None,
+            },
+        }
+    }
 
     #[test]
     fn single_flight_result_is_not_rejected_by_latest_tracking() {
@@ -1563,5 +1737,98 @@ mod tests {
         // 切会话：清空；快照也空 → 显示新会话的空状态
         app.restore_usage_after_load(true, Default::default());
         assert_eq!(app.env.context_used, 0);
+    }
+
+    /// 同会话重建（断线恢复 / 事件滞后）保留排队区与执行单元：排队条目和
+    /// 观察目标都是本地现场，按「重建 = 换会话」处理会把它们一起抹掉
+    #[tokio::test]
+    async fn resync_keeps_queue_and_observed_unit() {
+        let mut app = crate::test_support::test_app().await;
+        let session_id = app.agent.session_id.clone();
+        app.agent
+            .queued_inputs
+            .push(crate::app::agent_comm::QueuedInput {
+                id: "q1".into(),
+                text: "排队中".into(),
+                source: wem_protocol::session::InboundSource::User,
+                delivery: wem_protocol::session::DeliveryMode::Steer,
+            });
+        app.units.set_observe(ObserveTarget::Sub("sub1".into()));
+        app.units
+            .views
+            .get_mut("sub1")
+            .expect("set_observe 已把视图建好")
+            .chat
+            .push_entry(ChatEntry::SystemInfo {
+                text: "子视图内容".into(),
+            });
+
+        app.apply_loaded_session(
+            session_id.clone(),
+            Ok(Box::new(snapshot_fixture(&session_id, AgentRunState::Idle))),
+        );
+        assert_eq!(app.agent.queued_inputs.len(), 1, "同会话重建保留排队区");
+        assert_eq!(
+            app.units.observe,
+            ObserveTarget::Sub("sub1".into()),
+            "观察目标留在原处"
+        );
+        assert!(
+            app.units
+                .views
+                .get("sub1")
+                .is_some_and(|view| !view.chat.entries.is_empty()),
+            "观察视图的内容不因重建而消失"
+        );
+
+        // 切会话：旧会话的排队条目与观察目标都不属于新会话
+        let other = "other-session";
+        app.apply_loaded_session(
+            other.to_string(),
+            Ok(Box::new(snapshot_fixture(other, AgentRunState::Idle))),
+        );
+        assert!(app.agent.queued_inputs.is_empty(), "切会话清空排队区");
+        assert_eq!(app.units.observe, ObserveTarget::Main, "切会话回主视图");
+    }
+
+    /// 快照重建补齐挂起交互并校正阶段：待审批的事件丢了本地就没有卡片、按键
+    /// 无处可送；已收尾的轮次也不该继续显示「在跑」或留着上一轮的起点
+    #[tokio::test]
+    async fn rebuild_restores_pending_interaction_and_phase() {
+        let mut app = crate::test_support::test_app().await;
+        let session_id = app.agent.session_id.clone();
+
+        let mut waiting = snapshot_fixture(&session_id, AgentRunState::WaitingForUser);
+        waiting.main_agent.pending_approval =
+            Some(wem_protocol::session::PendingApprovalSnapshot {
+                approval_id: "ap1".into(),
+                tool_name: "shell".into(),
+                args: serde_json::json!({ "command": "rm -rf build" }),
+                message: "要执行命令".into(),
+                reason: wem_protocol::permission::DecisionReason::Default,
+                suggestions: Vec::new(),
+            });
+        app.apply_loaded_session(session_id.clone(), Ok(Box::new(waiting)));
+        assert!(
+            app.agent
+                .pending_permission_ctx
+                .as_ref()
+                .is_some_and(|ctx| ctx.approval_id == "ap1"),
+            "待审批从快照重建（面板的判据就是它）"
+        );
+        assert_eq!(app.phase, AppPhase::WaitingPermission, "阶段跟着挂起交互走");
+
+        // 已收尾且快照里没有挂起交互：回到空闲，清掉卡片与本轮起点
+        app.run_started = Some(std::time::Instant::now());
+        app.apply_loaded_session(
+            session_id.clone(),
+            Ok(Box::new(snapshot_fixture(&session_id, AgentRunState::Settled))),
+        );
+        assert!(
+            app.agent.pending_permission_ctx.is_none(),
+            "快照里没有的挂起交互要清掉"
+        );
+        assert_eq!(app.phase, AppPhase::Idle);
+        assert!(app.run_started.is_none(), "收尾后清本轮起点");
     }
 }

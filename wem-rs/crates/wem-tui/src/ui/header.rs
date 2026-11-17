@@ -83,6 +83,36 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         app.env.model.clone(),
         Style::default().fg(theme::accent()),
     ));
+    // 观察目标：看子 agent / 任务时在右侧以小字点名（dim，宽度不够时最先让位）。
+    // 它是旁注而非状态主体，所以不占左侧品牌区、也不用强调色
+    let observe = match &app.units.observe {
+        crate::app::ObserveTarget::Main => None,
+        crate::app::ObserveTarget::Sub(id) => {
+            let short: String = id.chars().take(8).collect();
+            Some(
+                app.units
+                    .roster
+                    .as_ref()
+                    .and_then(|roster| roster.sub_agents.iter().find(|e| &e.id == id))
+                    .map(|e| {
+                        let label = if e.name.is_empty() {
+                            short.clone()
+                        } else {
+                            e.name.clone()
+                        };
+                        format!("▸ sub {label} · {}", e.status)
+                    })
+                    .unwrap_or_else(|| format!("▸ sub {short}")),
+            )
+        }
+        crate::app::ObserveTarget::Task(id) => {
+            let short: String = id.chars().take(8).collect();
+            Some(format!("▸ task {short}"))
+        }
+    };
+    if let Some(label) = observe {
+        chips.push((4, label, Style::default().fg(theme::subtle())));
+    }
     // 取舍：先丢优先级最低的，至少留一项
     let left_w: usize = spans.iter().map(|s| s.width()).sum();
     let budget = w.saturating_sub(left_w + 1); // 至少 1 空格间隔

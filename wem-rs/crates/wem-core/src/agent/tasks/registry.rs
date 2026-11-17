@@ -16,7 +16,6 @@ use crate::agent::tools::ToolAppId;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TaskDomain {
     Shell,
-    Agent,
     App(ToolAppId),
 }
 
@@ -52,7 +51,7 @@ impl TaskKind {
     pub fn app_id(&self) -> Option<&ToolAppId> {
         match &self.domain {
             TaskDomain::App(app_id) => Some(app_id),
-            TaskDomain::Shell | TaskDomain::Agent => None,
+            TaskDomain::Shell => None,
         }
     }
 
@@ -63,7 +62,6 @@ impl TaskKind {
     pub fn label(&self) -> String {
         match &self.domain {
             TaskDomain::Shell => format!("shell.{}", self.kind),
-            TaskDomain::Agent => format!("agent.{}", self.kind),
             TaskDomain::App(app_id) => format!("{app_id}.{}", self.kind),
         }
     }
@@ -140,9 +138,6 @@ impl TaskFailureReason {
 #[derive(Debug, Clone)]
 pub enum TaskStatus {
     Running,
-    /// 子 agent 待机：一轮干完、活着、随时能再派。
-    /// 不是终态——task_list 里模型看到 idle 知道这个子 agent 还能用
-    Idle,
     /// 自然结束（exit 为 None = 被信号杀死或无法取码）
     Done {
         exit: Option<i32>,
@@ -155,7 +150,6 @@ impl TaskStatus {
     pub fn label(&self) -> String {
         match self {
             TaskStatus::Running => "running".to_string(),
-            TaskStatus::Idle => "idle".to_string(),
             TaskStatus::Done { exit: Some(c) } => format!("done (exit {c})"),
             TaskStatus::Done { exit: None } => "done".to_string(),
             TaskStatus::Failed(reason) => reason.label(),
@@ -163,7 +157,7 @@ impl TaskStatus {
         }
     }
     pub fn is_terminal(&self) -> bool {
-        !matches!(self, TaskStatus::Running | TaskStatus::Idle)
+        !matches!(self, TaskStatus::Running)
     }
 }
 
@@ -301,6 +295,20 @@ impl Notice {
             source: wem_protocol::session::InboundSource::SubAgent {
                 id: agent_id.to_string(),
                 name,
+            },
+        }
+    }
+
+    /// 任务周期进度：同样回给发起该任务的 agent（主 agent 记 None）。
+    /// 与完成通知的区别只在 source——它不唤醒空闲 agent（见 InboundSource::wakes），
+    /// 所以内容会留在队列里，等下一次本来就要动起来时在边界被看到
+    pub fn task_progress(owner: &str, task_id: &str, text: String) -> Self {
+        Self {
+            target_agent_id: (owner != wem_protocol::session::MAIN_AGENT_ID)
+                .then(|| owner.to_string()),
+            text,
+            source: wem_protocol::session::InboundSource::TaskProgress {
+                id: task_id.to_string(),
             },
         }
     }

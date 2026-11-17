@@ -19,9 +19,6 @@ pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result
     let Ok(meta) = tokio::fs::metadata(path).await else {
         return Ok(()); // 新建：无既有内容可覆盖，无需先读
     };
-    let Ok(mtime) = meta.modified() else {
-        return Ok(()); // 平台拿不到 mtime：放行，不因平台差异阻塞编辑
-    };
     // 读一次内容算指纹：时间戳变了但内容没变时不该拦（编辑器重写、checkout、
     // 格式化工具原样回写都会刷新 mtime）
     let Ok(bytes) = tokio::fs::read(path).await else {
@@ -31,7 +28,6 @@ pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result
         &ctx.ident.agent_id,
         path,
         &ctx.env.working_dir,
-        mtime,
         meta.len(),
         super::file_tracker::content_hash(&bytes),
     )
@@ -40,14 +36,12 @@ pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result
 /// 落盘后记录 mtime（agent 知道文件当前状态，后续编辑不误报「被外部改过」）
 pub(super) async fn touch_after_edit(ctx: &ToolContext, path: &Path) {
     if let Ok(meta) = tokio::fs::metadata(path).await
-        && let Ok(mtime) = meta.modified()
         && let Ok(bytes) = tokio::fs::read(path).await
     {
         ctx.resources.file_tracker.touch(
             &ctx.ident.agent_id,
             path,
             &ctx.env.working_dir,
-            mtime,
             meta.len(),
             super::file_tracker::content_hash(&bytes),
         );

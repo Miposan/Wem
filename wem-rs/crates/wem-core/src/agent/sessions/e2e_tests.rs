@@ -498,9 +498,11 @@ async fn snapshot_carries_context_usage() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sub_agent_may_end_run_while_waiting_on_background_task() {
     let command = if cfg!(windows) {
-        "Start-Sleep -Seconds 5"
+        // 纯 Start-Sleep 会被工具层的「纯等待检查」拒掉（那是反面用法），
+        // 用循环表达「真在跑的长任务」
+        "1..5 | ForEach-Object { Start-Sleep -Seconds 1 }"
     } else {
-        "sleep 5"
+        "for i in $(seq 1 5); do sleep 1; done"
     };
     let provider = Arc::new(MockProvider::new(vec![
         Step::ToolCall {

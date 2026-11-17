@@ -164,8 +164,16 @@ impl ShellBackend {
              - The default foreground wait is 5s; longer commands automatically become background tasks.\n\
              - Use `run_in_background: true` when you know a command is long and can start\n\
                other work immediately.\n\
+             - Running a long task and wanting to know how it is going mid-way? Set\n\
+               `report_every_secs` (1..=3600, background commands only): the task sends\n\
+               `elapsed time + output tail` back as a progress message every that many\n\
+               seconds, so you do not poll `task_output` and do not need a `timer`.\n\
+               Off by default; progress messages never wake an idle agent on their own.\n\
              - Do not use a plain command for interactive programs; after it moves to the\n\
                background it cannot receive later stdin.\n\
+             - Never wait with a plain shell sleep: a background task sends its completion\n\
+               notice when it ends (just end your turn), and time-based reminders belong to\n\
+               the `timer` tool. A pure-wait command is rejected.\n\
              - Dangerous commands trigger a confirmation prompt before running — describe the\n\
                consequences when proposing one.\n\
              - For searching files by content use `grep`; by name use `glob` — more reliable than shelling out.",

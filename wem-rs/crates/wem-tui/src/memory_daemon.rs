@@ -137,6 +137,14 @@ impl DaemonApi for MemoryDaemon {
         // 内存替身没有连接级过滤
     }
 
+    fn subscribe_events(&self) -> broadcast::Receiver<AgentEvent> {
+        // 替身的实时事件随 start_chat 的返回值单独给（见上）；这条常驻通道
+        // 恒不投递——测试里驱动事件一律直接喂 handle_agent_event
+        let (tx, rx) = broadcast::channel(1);
+        drop(tx);
+        rx
+    }
+
     async fn clear_session(&self, session_id: &str) -> Result<(), String> {
         self.runtime.clear_conversation(session_id).await
     }

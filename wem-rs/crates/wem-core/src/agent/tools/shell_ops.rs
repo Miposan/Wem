@@ -1,7 +1,8 @@
 //! Shell tool — 模型面适配层。
 //!
-//! 这里只负责声明 `shell_exec`、解析模型参数和生成人可读摘要；解释器差异、
-//! 权限事实与执行编排在 `agent::shell` 域内处理。
+//! 这里只负责声明 `shell_exec`、解析模型参数、拦住拿 shell 当定时器的纯等待
+//! 用法，并生成人可读摘要；解释器差异、权限事实与执行编排在 `agent::shell`
+//! 域内处理。
 
 use async_trait::async_trait;
 
@@ -9,6 +10,10 @@ use crate::agent::shell::{self, ShellExecArgs};
 use crate::agent::tools::{ShellTool, Tool, ToolContext, ToolResult, schema_for};
 
 pub struct ShellExec;
+
+/// 纯等待到这个秒数就拒绝：拿 shell 当定时器用是反面用法（脚本内部的
+/// 短等待如 sleep 0.4 属正常技巧，放行）
+const PURE_WAIT_REJECT_SECS: f64 = 2.0;
 
 fn summary_label(args: &serde_json::Value, result: &ToolResult) -> &'static str {
     if result.is_error() {
@@ -31,7 +36,8 @@ impl Tool for ShellExec {
     }
 
     fn description(&self) -> &str {
-        "Execute a shell command and return output"
+        "Execute a shell command and return output; on a long background task set \
+         report_every_secs to receive periodic progress instead of polling"
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -69,6 +75,19 @@ impl Tool for ShellExec {
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        // 纯等待命令一律拒绝：后台任务跑完会自己发完成通知（结束本轮等它
+        // 叫醒即可），时间型提醒有 timer 工具——用 sleep 干等只会白占一轮
+        if let Some(secs) = args
+            .get("command")
+            .and_then(|value| value.as_str())
+            .and_then(pure_wait_secs)
+            .filter(|secs| *secs >= PURE_WAIT_REJECT_SECS)
+        {
+            return ToolResult::soft_error(format!(
+                "不要用 sleep 等任务：后台任务完成会自动通知（结束本轮等它叫醒即可）；\
+                 时间型提醒请用 timer 工具。\n\n这条命令只是在等 {secs} 秒（纯等待），已拒绝执行。"
+            ));
+        }
         let invocation = match shell::parse_invocation(args) {
             Ok(invocation) => invocation,
             Err(error) => return ToolResult::error(error),
@@ -81,6 +100,157 @@ impl ShellTool for ShellExec {
     fn command_target(&self, args: &serde_json::Value) -> Option<String> {
         shell::command_target(args)
     }
+}
+
+// ─── 纯等待命令识别 ────────────────────────────────────────────
+
+/// 命令是不是「纯等待」：是则返回最长的一段等待秒数。
+///
+/// 判定放宽（宁可漏判不可误杀）：按顺序连接符切段，回显段忽略，剩下的段
+/// 必须全是认得出的睡眠写法；任何一段认不出就整体不算纯等待。认不出的
+/// 命令照常放行——真命令不能被拦，误杀比漏判代价大得多
+fn pure_wait_secs(command: &str) -> Option<f64> {
+    let mut max = 0.0f64;
+    let mut saw_sleep = false;
+    for segment in split_segments(command) {
+        let segment = segment.trim();
+        if segment.is_empty() || is_echo_segment(segment) {
+            continue;
+        }
+        let secs = sleep_seconds(segment)?;
+        saw_sleep = true;
+        max = max.max(secs);
+    }
+    saw_sleep.then_some(max)
+}
+
+/// 按 ; 、&& 、|| 切段（引号内的连接符是文本，不切）
+fn split_segments(command: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = command.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(open) => {
+                current.push(ch);
+                // 双引号里反引号转义下一个字符
+                if open == '"' && ch == '`' {
+                    if let Some(escaped) = chars.next() {
+                        current.push(escaped);
+                    }
+                } else if ch == open {
+                    // 同引号连写是转义（'' 与 ""）
+                    if chars.peek() == Some(&open) {
+                        if let Some(escaped) = chars.next() {
+                            current.push(escaped);
+                        }
+                    } else {
+                        quote = None;
+                    }
+                }
+            }
+            None => {
+                if ch == '\'' || ch == '"' {
+                    quote = Some(ch);
+                    current.push(ch);
+                } else if ch == ';' {
+                    segments.push(std::mem::take(&mut current));
+                } else if (ch == '&' || ch == '|') && chars.peek() == Some(&ch) {
+                    chars.next();
+                    segments.push(std::mem::take(&mut current));
+                } else {
+                    current.push(ch);
+                }
+            }
+        }
+    }
+    segments.push(current);
+    segments
+}
+
+/// 纯回显段：写出一行字不算干活（等待前后「报平安」就是这么写的）
+fn is_echo_segment(segment: &str) -> bool {
+    starts_with_command(segment, "write-output")
+        || starts_with_command(segment, "echo")
+        || is_quoted_string_only(segment)
+}
+
+/// 段以给定命令词开头（大小写不敏感；词后必须是空白或结束，避免
+/// Write-Outputter 这类前缀相同的误判）
+fn starts_with_command(segment: &str, command: &str) -> bool {
+    let head: String = segment
+        .chars()
+        .take(command.len())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    head == command
+        && segment
+            .chars()
+            .nth(command.len())
+            .is_none_or(char::is_whitespace)
+}
+
+/// 整段只是一个引号字符串（"done"）：直接写字面量是回显，不是命令
+fn is_quoted_string_only(segment: &str) -> bool {
+    let mut chars = segment.chars().peekable();
+    let mut saw_quote = false;
+    while let Some(ch) = chars.next() {
+        if ch.is_whitespace() || ch == '+' {
+            continue;
+        }
+        if ch != '\'' && ch != '"' {
+            return false;
+        }
+        saw_quote = true;
+        // 吃掉到配对引号为止（同引号连写是转义）
+        loop {
+            match chars.next() {
+                None => return false,
+                Some(inner) if inner == ch => {
+                    if chars.peek() == Some(&ch) {
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    saw_quote
+}
+
+/// 一段是不是睡眠写法，是则给出秒数。只认这几种：
+/// Start-Sleep -Seconds N / -Milliseconds N / -s N / -m N、sleep N、timeout /t N
+fn sleep_seconds(segment: &str) -> Option<f64> {
+    let mut words = segment.split_whitespace();
+    let head = words.next()?.to_ascii_lowercase();
+    match head.as_str() {
+        "sleep" => parse_seconds(words.next()?),
+        "start-sleep" => {
+            let flag = words.next()?.to_ascii_lowercase();
+            let value = parse_seconds(words.next()?)?;
+            match flag.as_str() {
+                "-seconds" | "-s" => Some(value),
+                "-milliseconds" | "-m" => Some(value / 1000.0),
+                _ => None,
+            }
+        }
+        "timeout" => match words.next()?.to_ascii_lowercase().as_str() {
+            "/t" => parse_seconds(words.next()?),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// 秒数（允许小数：sleep 0.4 这种）；负数与非数字都算认不出
+fn parse_seconds(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite() && *value >= 0.0)
 }
 
 #[cfg(test)]
@@ -207,7 +377,12 @@ mod tests {
     #[tokio::test]
     async fn backgrounded_command_notifies_after_waiter_gave_up() {
         let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
-        let mut notices = ctx.resources.tasks.take_receiver().await.expect("通道未被取走");
+        let mut notices = ctx
+            .resources
+            .tasks
+            .take_receiver()
+            .await
+            .expect("通道未被取走");
         let command = if cfg!(target_os = "windows") {
             "Start-Sleep -Milliseconds 400; Write-Output done"
         } else {
@@ -241,10 +416,12 @@ mod tests {
     #[tokio::test]
     async fn slow_foreground_command_moves_to_background() {
         let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
+        // 纯 Start-Sleep 会被「纯等待检查」拒掉（那是反面用法），
+        // 这里用循环表达「真在跑的长命令」
         let command = if cfg!(target_os = "windows") {
-            "Start-Sleep -Seconds 15"
+            "1..15 | ForEach-Object { Start-Sleep -Seconds 1 }"
         } else {
-            "sleep 15"
+            "for i in $(seq 1 15); do sleep 1; done"
         };
 
         let out = ShellExec
@@ -272,6 +449,156 @@ mod tests {
         if let Some(stop) = &task.stop {
             stop.stop().await;
         }
+    }
+
+    /// 长任务自己报进度：带 report_every_secs 的后台任务在运行期间就把
+    /// 「已运行时长 + 输出尾部」送回，模型不必轮询 task_output、也不必设 timer
+    #[tokio::test]
+    async fn background_task_reports_progress_on_its_own() {
+        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
+        let mut notices = ctx
+            .resources
+            .tasks
+            .take_receiver()
+            .await
+            .expect("通道未被取走");
+        // 一条真跑三秒的命令（纯 Start-Sleep 现在会被拒）：每拍吐一行，
+        // 进度才有新增输出可报
+        let command = if cfg!(target_os = "windows") {
+            "1..3 | ForEach-Object { Write-Output \"tick $_\"; Start-Sleep -Seconds 1 }"
+        } else {
+            "for i in 1 2 3; do echo tick $i; sleep 1; done"
+        };
+
+        let out = ShellExec
+            .execute(
+                serde_json::json!({
+                    "command": command,
+                    "description": "验证周期进度报告",
+                    "run_in_background": true,
+                    "report_every_secs": 1,
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(!out.is_error(), "{out:?}");
+        assert!(out.content.contains("Started background task"), "{out:?}");
+
+        // 等到第一条进度（命令三秒才结束，进度必须自己先到）
+        let progress = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                let notice = notices.recv().await.expect("通知通道应保持打开");
+                if matches!(
+                    notice.source,
+                    wem_protocol::session::InboundSource::TaskProgress { .. }
+                ) {
+                    return notice;
+                }
+            }
+        })
+        .await
+        .expect("带 report_every_secs 的后台任务应自己报进度");
+        assert!(
+            progress.text.contains("已运行"),
+            "进度正文应带已运行时长: {}",
+            progress.text
+        );
+        assert!(
+            progress.text.contains("tick"),
+            "进度正文应带输出尾部: {}",
+            progress.text
+        );
+        assert_eq!(
+            progress.target_agent_id, None,
+            "主 agent 的任务回给主 agent"
+        );
+
+        // 收尾：不必等满三秒
+        let stop = ctx
+            .resources
+            .tasks
+            .list_for_agent(&ctx.ident.agent_id)
+            .first()
+            .and_then(|task| task.stop.clone());
+        if let Some(stop) = stop {
+            stop.stop().await;
+        }
+    }
+
+    /// 拿 shell 当定时器用是反面用法（用户实拍：Start-Sleep 130 秒等任务）。
+    /// 纯等待命令直接拒绝，并说清正确做法：等任务靠完成通知，定时靠 timer
+    #[tokio::test]
+    async fn pure_sleep_command_is_rejected() {
+        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
+        let out = ShellExec
+            .execute(
+                serde_json::json!({
+                    "command": "Start-Sleep -Seconds 130; Write-Output waited",
+                    "description": "等待后台任务",
+                }),
+                &ctx,
+            )
+            .await;
+
+        assert!(out.is_error(), "纯等待应被拒: {out:?}");
+        assert!(out.content.contains("不要用 sleep 等任务"), "{out:?}");
+        assert!(out.content.contains("timer"), "要指出 timer 工具: {out:?}");
+        assert!(
+            ctx.resources
+                .tasks
+                .list_for_agent(&ctx.ident.agent_id)
+                .is_empty(),
+            "被拒的命令不得启动任务"
+        );
+    }
+
+    /// 判定只拦「纯等待」：带真实命令的等待放行（宁可漏判不可误杀），
+    /// 超时断言不看命令成败，只看没有被当成纯等待拒掉
+    #[tokio::test]
+    async fn sleep_with_real_work_is_allowed() {
+        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
+        let out = ShellExec
+            .execute(
+                serde_json::json!({
+                    "command": "Start-Sleep -Seconds 2; curl http://localhost:1",
+                    "description": "等两秒后探一下端口",
+                    "timeout_secs": 2,
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(
+            !out.content.contains("不要用 sleep 等任务"),
+            "有真实命令就该放行: {out:?}"
+        );
+
+        // 收尾：真跑了的话别留后台进程
+        let stop = ctx
+            .resources
+            .tasks
+            .list_for_agent(&ctx.ident.agent_id)
+            .first()
+            .and_then(|task| task.stop.clone());
+        if let Some(stop) = stop {
+            stop.stop().await;
+        }
+    }
+
+    /// 普通命令不受影响（判定放宽，不能误杀）
+    #[tokio::test]
+    async fn ordinary_command_still_runs() {
+        let ctx = crate::agent::tools::test_support::test_ctx(&std::env::temp_dir());
+        let out = ShellExec
+            .execute(
+                serde_json::json!({
+                    "command": "echo hi",
+                    "description": "验证普通命令放行",
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(!out.is_error(), "{out:?}");
+        assert!(out.content.contains("hi"), "{out:?}");
     }
 
     #[cfg(target_os = "windows")]

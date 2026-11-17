@@ -221,9 +221,12 @@ impl App {
 
         // 恢复会话时一并取回该会话的模型（会话级覆盖可能不同于全局默认）——
         // 否则顶部芯片显示的是全局默认，看起来「模型没保住」
+        // 主 agent 快照顺带留一份：重启后「哪一轮还在跑 / 谁在等审批」只有它说得清
+        let mut live_agent = None;
         let (session_id, resumed_messages, resumed_model, resumed_roster) = match resume_id {
             Some(id) => {
                 let snapshot = client.subscribe_session(&id).await.ok();
+                live_agent = snapshot.as_ref().map(|snapshot| snapshot.main_agent.clone());
                 let messages = snapshot
                     .as_ref()
                     .map(session_ops::snapshot_messages)
@@ -303,7 +306,7 @@ impl App {
             units.apply_roster(roster);
         }
 
-        Self {
+        let mut app = Self {
             input,
             main: ChatView {
                 chat,
@@ -339,7 +342,14 @@ impl App {
             custom_commands: Vec::new(),
             custom_cmds_sig: Vec::new(),
             custom_cmds_checked_at: None,
+        };
+        // 启动即对齐挂起交互与运行状态：TUI 重启时 daemon 里的那一轮可能还在
+        // 跑、可能正等着审批——这些现场的事件在重启前就到过了，只有快照还带着
+        // 它们（不订主事件流时连后续变化都收不到，见 AgentComm::new）
+        if let Some(agent) = live_agent {
+            app.restore_live_state(&agent);
         }
+        app
     }
 }
 

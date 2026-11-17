@@ -66,6 +66,9 @@ const MAX_CONSECUTIVE_TOOL_FAILURES: u32 = 4;
 /// Stop hook 连续拒绝上限：超过则强制放行（闸门有效，但不把会话锁死）
 const MAX_STOP_DENIALS: u32 = 3;
 
+/// 子 agent 忘记调 send_to_main 的提醒上限：模型不配合时继续注入只会烧 token
+const MAX_SEND_TO_MAIN_NUDGES: u32 = 3;
+
 fn batch_spill_plan(lengths: &[usize], spillable: &[bool], budget: usize) -> Vec<Option<usize>> {
     debug_assert_eq!(lengths.len(), spillable.len());
     let mut used = 0usize;
@@ -262,11 +265,16 @@ impl AgentLoop {
                     let context_budget = registry.context_budget(&model);
                     (model, Some(provider), context_budget)
                 }
-                Err(_) => (
-                    requested,
-                    None,
-                    registry.context_budget(&agent_config.model),
-                ),
+                Err(error) => {
+                    // 路由失败的原因要留痕：模型未注册 / provider 消失，
+                    // 下游 generate_model_output 报「模型未注册」时能对上因
+                    tracing::warn!(model = %agent_config.model, %error, "模型路由失败");
+                    // 窗口用 requested 算（而不是 config.model）：后者可能是
+                    // 空串或未注册名，一律落回全局默认——与成功路径同源。
+                    // 先取预算再移走 requested，元组里一个 move 一个借用不共存
+                    let budget = registry.context_budget(&requested);
+                    (requested, None, budget)
+                }
             }
         };
         let context_budget = {
@@ -490,6 +498,9 @@ impl AgentLoop {
         let mut consecutive_failures = 0u32;
         // Stop hook 的防死循环计数（连续拒绝超限后放行）
         let mut stop_denials = 0u32;
+        // 「子 agent 没调 send_to_main」的提醒次数：模型不配合时无限注入会持续
+        // 烧 token——超限后放行本轮（与 stop_denials 同一套兜底思路）
+        let mut send_to_main_nudges = 0u32;
         // 容灾：本轮是否已切过备选模型（只切一次）
         let mut fallback_tried = false;
         // token 预算（会话级快照，loop 期间不变）
@@ -656,7 +667,11 @@ impl AgentLoop {
                     // 完成通知会把它唤醒继续。不允许结束的话，它只能靠轮询
                     // task_output、反复设 timer 空转
                     && !self.has_running_background_tasks().await
+                    // 提醒有次数上限：模型坚持不调 send_to_main 时，继续注入
+                    // 只会一轮轮烧 token，放行并留痕更划算
+                    && send_to_main_nudges < MAX_SEND_TO_MAIN_NUDGES
                 {
+                    send_to_main_nudges += 1;
                     let msg = Message::from_parts(
                         MessageSender::new(MessageSender::SYSTEM),
                         MessageKind::Notice,

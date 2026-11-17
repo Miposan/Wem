@@ -1509,7 +1509,11 @@ mod tests {
                 delivery: wem_protocol::session::DeliveryMode::Steer,
             });
         app.handle_key(key(KeyCode::Esc));
-        assert!(app.agent.queued_inputs.is_empty(), "取回后排队区先清空");
+        assert_eq!(
+            app.agent.queued_inputs.len(),
+            1,
+            "条目等取回结果回来再删（RPC 失败不能把用户的字弄丢）"
+        );
         assert!(
             matches!(
                 app.drain_backend_commands()

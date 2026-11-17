@@ -3,6 +3,9 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+/// 周期进度间隔的合法区间（秒）：太密等于刷屏，太稀等于没有
+const REPORT_EVERY_SECS: std::ops::RangeInclusive<u64> = 1..=3600;
+
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct ShellExecArgs {
     /// Shell command to execute. Required to start a new command; omit when
@@ -25,6 +28,11 @@ pub(crate) struct ShellExecArgs {
     /// Start a new command and return a task handle immediately.
     #[serde(default)]
     pub run_in_background: bool,
+    /// 周期进度上报间隔（秒，1..=3600）：跑长任务时让任务每这么多秒把
+    /// 「已运行时长 + 输出尾部」作为进度消息送回，不必轮询 task_output。
+    /// 只在 run_in_background 时生效；缺省不开
+    #[serde(default)]
+    pub report_every_secs: Option<u64>,
     /// Working directory for a new command.
     #[serde(default)]
     pub workdir: Option<String>,
@@ -38,6 +46,8 @@ pub(crate) enum ShellInvocation {
         workdir: Option<String>,
         timeout_secs: Option<u64>,
         run_in_background: bool,
+        /// 后台任务的周期进度间隔（秒）；None = 不报
+        report_every_secs: Option<u64>,
     },
     Continue {
         process_id: u64,
@@ -74,6 +84,9 @@ impl TryFrom<ShellExecArgs> for ShellInvocation {
             if args.run_in_background {
                 return Err("run_in_background 只能在启动新命令时使用".into());
             }
+            if args.report_every_secs.is_some() {
+                return Err("report_every_secs 只能在启动新命令时使用".into());
+            }
             return Ok(Self::Continue {
                 process_id,
                 stdin: args.stdin,
@@ -86,12 +99,22 @@ impl TryFrom<ShellExecArgs> for ShellInvocation {
         let Some(description) = non_empty(args.description) else {
             return Err("运行新命令必须提供 description；续读 process_id 时不需要".into());
         };
+        if let Some(secs) = args.report_every_secs
+            && !REPORT_EVERY_SECS.contains(&secs)
+        {
+            return Err(format!(
+                "report_every_secs 取值 {}..={} 秒（给的是 {secs}）",
+                REPORT_EVERY_SECS.start(),
+                REPORT_EVERY_SECS.end()
+            ));
+        }
         Ok(Self::Start {
             command,
             description,
             workdir: non_empty(args.workdir),
             timeout_secs: args.timeout_secs,
             run_in_background: args.run_in_background,
+            report_every_secs: args.report_every_secs,
         })
     }
 }

@@ -207,8 +207,10 @@ impl App {
         }
     }
 
-    /// 收尾本轮计时：清掉起点（耗时显示读 run_started，见输入框标题）
-    fn finish_run_timing(&mut self) {
+    /// 收尾本轮计时：清掉起点（耗时显示读 run_started，见输入框标题）。
+    /// 三条收尾路径（RunSettled / Error / 取消超时）共用这一处——漏一条，
+    /// 下一轮就会带着上一轮的起点，耗时从上一轮开始算
+    pub(crate) fn finish_run_timing(&mut self) {
         self.run_started = None;
     }
 
@@ -219,6 +221,7 @@ impl App {
         {
             self.phase = AppPhase::Idle;
             self.agent.cancel_started = None;
+            self.finish_run_timing();
         }
     }
 
@@ -251,6 +254,7 @@ impl App {
             });
             self.agent.disconnected_since = None;
             self.phase = AppPhase::Idle;
+            self.finish_run_timing();
         }
     }
 
@@ -266,6 +270,7 @@ impl App {
             match event {
                 AgentEvent::RunSettled => {
                     self.main.chat.settle_run_details();
+                    self.finish_run_timing();
                     self.phase = AppPhase::Idle;
                     self.agent.cancel_started = None;
                 }
@@ -274,6 +279,7 @@ impl App {
                     self.main
                         .chat
                         .push_entry(ChatEntry::Error { text: message });
+                    self.finish_run_timing();
                     self.phase = AppPhase::Idle;
                     self.agent.cancel_started = None;
                 }
@@ -339,11 +345,13 @@ impl App {
                             InboundSource::SubAgent { name, .. } => ChatEntry::SystemInfo {
                                 text: format!("🤖 {name}：{}", queued.text),
                             },
-                            // 系统提示：原样（任务完成与定时唤醒到不了这里）
+                            // 系统提示：原样（任务完成、定时唤醒与任务进度到不了这里）
                             InboundSource::System => ChatEntry::SystemInfo {
                                 text: queued.text,
                             },
-                            InboundSource::Task { .. } | InboundSource::Timer => unreachable!(
+                            InboundSource::Task { .. }
+                            | InboundSource::TaskProgress { .. }
+                            | InboundSource::Timer => unreachable!(
                                 "机器事件不在对话流显示（shown_in_chat 已过滤）"
                             ),
                         };
@@ -602,21 +610,24 @@ impl App {
     }
 
     /// 撤回全部排队输入（Alt+↑）：一次命令内逐条取回，结果统一回填输入框。
+    ///
+    /// 本地条目不在这里摘除：撤回成功与否由服务端说了算（排队可能已被消费），
+    /// 先删本地再 RPC，失败的那一刻用户打的那段字就没了。摘除放在结果回填里，
+    /// 与「回填输入框」同一个原子动作。
     pub(crate) fn request_dequeue_all(&mut self) {
-        if self.agent.queued_inputs.is_empty() {
-            return;
-        }
         // 只有用户输入可撤回：机器事件（任务完成 / 定时唤醒）没有「取回编辑」
         // 的语义，撤回等于把它们从上下文里删掉——留在队列里照常投递
-        let (withdraw, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.agent.queued_inputs)
-            .into_iter()
-            .partition(|q| matches!(q.source, InboundSource::User));
-        self.agent.queued_inputs = keep;
-        if withdraw.is_empty() {
+        let ids: Vec<String> = self
+            .agent
+            .queued_inputs
+            .iter()
+            .filter(|q| matches!(q.source, InboundSource::User))
+            .map(|q| q.id.clone())
+            .collect();
+        if ids.is_empty() {
             return;
         }
         let session_id = self.agent.session_id.clone();
-        let ids = withdraw.into_iter().map(|q| q.id).collect();
         let _ = self.request_backend(BackendCommand::Dequeue { session_id, ids });
     }
 
@@ -846,6 +857,47 @@ mod tests {
         assert!(
             resp < user,
             "助手回复应排在用户消息之前: 回复@{resp} 用户@{user}"
+        );
+    }
+
+    /// ⌥↑ 撤回要先拿到服务端确认再删本地条目：RPC 失败时那条输入原样留在
+    /// 排队区（用户打的那段字不能因为一次失败就消失），并给一次提示
+    #[tokio::test]
+    async fn dequeue_failure_keeps_the_queued_input() {
+        use crate::app::async_ops::CommandBus;
+
+        let mut app = test_app().await;
+        // 服务端没有这条排队输入（已被消费 / id 过期）→ dequeue RPC 必然失败
+        app.agent
+            .queued_inputs
+            .push(queued("missing", "别丢我"));
+        app.request_dequeue_all();
+        assert_eq!(
+            app.agent.queued_inputs.len(),
+            1,
+            "请求在途时本地条目还在（删的时机是结果回填）"
+        );
+
+        let mut bus = CommandBus::spawn(app.agent.client.clone());
+        for command in app.drain_backend_commands() {
+            assert!(matches!(command.command, BackendCommand::Dequeue { .. }));
+            bus.send(command).expect("命令总线接收");
+        }
+        let result = tokio::time::timeout(Duration::from_secs(5), bus.result())
+            .await
+            .expect("后台结果")
+            .expect("总线返回结果");
+        app.apply_backend_result(result);
+
+        assert_eq!(app.agent.queued_inputs.len(), 1, "失败的条目原样留在排队区");
+        assert_eq!(app.agent.queued_inputs[0].text, "别丢我");
+        assert!(app.input.text.is_empty(), "没取回就不该往输入框塞东西");
+        assert!(
+            app.toast
+                .as_ref()
+                .is_some_and(|(text, _)| text.contains("取回失败")),
+            "失败要提示一次：{:?}",
+            app.toast
         );
     }
 }

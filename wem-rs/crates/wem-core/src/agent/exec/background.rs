@@ -16,13 +16,15 @@ use tokio_util::task::TaskTracker;
 
 use crate::agent::shell::build_shell_command;
 use crate::agent::tasks::{
-    TaskFailureReason, TaskGuard, TaskKind, TaskRegistry, TaskSpawn, TaskStatus,
+    Notice, TaskFailureReason, TaskGuard, TaskKind, TaskRegistry, TaskSpawn, TaskStatus,
 };
 
 /// 终态登记行保留条数上限（防无限增长；最旧的先出，输出文件一并清理）
 const MAX_TERMINAL_TASKS: usize = 20;
 /// 完成通知里携带的输出尾部长度
 const NOTICE_TAIL_CHARS: usize = 2000;
+/// 进度报告里携带的输出尾部长度
+const PROGRESS_TAIL_CHARS: usize = 1200;
 /// 终止/失败后排干管道的等待上限（孙进程继承管道写端不肯退时，别挂住收尾）
 const PIPE_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// 单个任务在内存里保留的每个输出流上限。完整输出持续写文件，内存只保尾部。
@@ -72,6 +74,8 @@ struct BackgroundLaunch {
     working_dir: std::path::PathBuf,
     session_cancel: tokio_util::sync::CancellationToken,
     foreground: Option<Arc<ForegroundHandoff>>,
+    /// 周期进度上报间隔（None = 不报）
+    report_every: Option<std::time::Duration>,
 }
 
 enum HandoffState {
@@ -233,6 +237,28 @@ impl BackgroundTaskManager {
         working_dir: &std::path::Path,
         session_cancel: tokio_util::sync::CancellationToken,
     ) -> String {
+        self.spawn_with_report(
+            command,
+            summary,
+            agent_id,
+            working_dir,
+            session_cancel,
+            None,
+        )
+    }
+
+    /// 与 spawn 相同，额外按 report_every 周期把「已运行时长 + 输出尾部」
+    /// 作为进度通知送回发起 agent（None = 与 spawn 完全一致）。
+    /// 只在有新增输出时发——没有动静的任务不需要报「还是没动静」
+    pub fn spawn_with_report(
+        &self,
+        command: String,
+        summary: Option<String>,
+        agent_id: String,
+        working_dir: &std::path::Path,
+        session_cancel: tokio_util::sync::CancellationToken,
+        report_every: Option<std::time::Duration>,
+    ) -> String {
         self.launch(BackgroundLaunch {
             command,
             summary,
@@ -240,6 +266,7 @@ impl BackgroundTaskManager {
             working_dir: working_dir.to_path_buf(),
             session_cancel,
             foreground: None,
+            report_every,
         })
     }
 
@@ -266,6 +293,8 @@ impl BackgroundTaskManager {
             working_dir: working_dir.to_path_buf(),
             session_cancel,
             foreground: Some(handoff.clone()),
+            // 前台等待期内命令的输出直接作为工具结果回传，再报一遍进度是重复信息
+            report_every: None,
         });
         ForegroundTask {
             task_id,
@@ -305,6 +334,7 @@ impl BackgroundTaskManager {
             working_dir,
             session_cancel,
             foreground,
+            report_every,
         } = launch;
         let session_id = self.session_id.clone();
         // 出生后 id 才有，输出源给定位闭包（读法 = 读落盘文件）
@@ -413,6 +443,17 @@ impl BackgroundTaskManager {
                 output.clone(),
                 foreground.clone(),
             ));
+
+            // 周期进度独立成任务：与读管道同理——它没有「完成」语义，进程
+            // 活着就该按拍报，不参与 select 的终态竞争。句柄随本任务结束
+            // drop（RAII 停拍），否则任务收尾后它还会继续往上下文里发进度
+            let _progress = ProgressTicker::start(
+                report_every,
+                output.clone(),
+                registry.clone(),
+                owner.clone(),
+                task_id.clone(),
+            );
 
             tokio::select! {
                 o = async { child.wait().await.map_err(|e| format!("wait failed: {e}")) } => match o {
@@ -688,10 +729,10 @@ enum PersistedOutcome {
 }
 
 impl PersistedOutcome {
-    /// 写侧：内存终态 → 持久形态（Running / Idle 不是终态，不落持久层）
+    /// 写侧：内存终态 → 持久形态（Running 不是终态，不落持久层）
     fn from_status(status: &TaskStatus) -> Option<Self> {
         match status {
-            TaskStatus::Running | TaskStatus::Idle => None,
+            TaskStatus::Running => None,
             TaskStatus::Done { exit } => Some(Self::Done { exit: *exit }),
             TaskStatus::Failed(reason) => Some(Self::from_failure(reason)),
             TaskStatus::Cancelled => Some(Self::Cancelled("cancelled".into())),
@@ -839,6 +880,52 @@ async fn prune_background_tasks(
     }
     if let Some(db) = db {
         crate::repo::background_repo::delete_many(db, &ids);
+    }
+}
+
+// ─── 周期进度节拍 ──────────────────────────────────────────────
+
+/// 后台任务的周期进度：进程活着就按 report_every 把「已运行时长 + 输出
+/// 尾部」作为 TaskProgress 通知送回发起 agent。没有终态语义，所以不进
+/// 监视用的 select，而是自己一个任务；句柄 drop 即停拍（RAII）——否则
+/// 任务收尾后它还会继续往上下文里发进度
+struct ProgressTicker(tokio::task::JoinHandle<()>);
+
+impl Drop for ProgressTicker {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl ProgressTicker {
+    /// 启动节拍；report_every 为 None（未开启）时返回 None，不起任务
+    fn start(
+        report_every: Option<std::time::Duration>,
+        output: Arc<AsyncMutex<OutputState>>,
+        registry: Arc<TaskRegistry>,
+        owner: String,
+        task_id: String,
+    ) -> Option<Self> {
+        let every = report_every?;
+        Some(Self(tokio::spawn(async move {
+            let clock = std::time::Instant::now();
+            let mut tick = tokio::time::interval(every);
+            // 已报告过的累计输出量：与新读数相等即「这一拍没动静」
+            let mut reported_len = 0usize;
+            loop {
+                tick.tick().await;
+                // 有新增输出才报：没动静的任务反复报「还是没动静」只是噪音，
+                // 白占上下文。tail 取尾部，长命令不整段回灌
+                let tail = output.lock().await.progress_if_new(&mut reported_len);
+                if let Some(tail) = tail {
+                    registry.notify(Notice::task_progress(
+                        &owner,
+                        &task_id,
+                        format!("已运行 {}：{tail}", human_elapsed(clock.elapsed())),
+                    ));
+                }
+            }
+        })))
     }
 }
 
@@ -1136,6 +1223,19 @@ impl OutputState {
     fn stderr_text(&self) -> String {
         self.sink.stderr_text()
     }
+
+    /// 进度视图：自上次报告后有新增输出时，返回最后 max_chars 个字符的尾部
+    /// 并把进度推进一步；没有新增则返回 None（空报告只是噪音）。
+    /// 长度取有界内存投影的累计接收量（含已淘汰的头部），所以长任务的
+    /// 「有没有在长」在两兆上限之后依然判得出
+    fn progress_if_new(&self, seen: &mut usize) -> Option<String> {
+        let total = self.sink.chrono.dropped + self.sink.chrono.data.len();
+        if total <= *seen {
+            return None;
+        }
+        *seen = total;
+        Some(self.sink.tail_text(PROGRESS_TAIL_CHARS))
+    }
 }
 
 /// 读一条管道到 EOF，字节块推进聚合态。前台任务在转后台后的第一个
@@ -1189,6 +1289,16 @@ fn tail_chars(s: &str, max: usize) -> String {
         return s.to_string();
     }
     s.chars().skip(count - max).collect()
+}
+
+/// 已运行时长的可读写法（进度报告里的一句话）：不足一分钟报秒，超过带分钟
+fn human_elapsed(elapsed: std::time::Duration) -> String {
+    let secs = elapsed.as_secs();
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m{}s", secs / 60, secs % 60)
+    }
 }
 
 // Tests
@@ -1445,6 +1555,36 @@ mod tests {
         let tail = tail_chars(&s, 3);
         assert_eq!(tail.chars().count(), 3);
         assert!(s.ends_with(&tail));
+    }
+
+    /// 进度视图的规矩：没新增输出就什么都不报（免得每拍刷一条「无输出」），
+    /// 有新增才给尾部
+    #[tokio::test]
+    async fn progress_reports_only_when_output_grows() {
+        let dir = std::env::temp_dir().join(format!("wem-progress-{}", uuid::Uuid::new_v4()));
+        let mut output = OutputState::new(dir.join("out.txt"));
+        let mut seen = 0usize;
+
+        assert_eq!(output.progress_if_new(&mut seen), None, "还没有输出就不报");
+        output.push(StreamTag::Stdout, b"step 1 ok\n", false).await;
+        assert_eq!(
+            output.progress_if_new(&mut seen).as_deref(),
+            Some("step 1 ok\n")
+        );
+        assert_eq!(
+            output.progress_if_new(&mut seen),
+            None,
+            "同一份输出不重复报"
+        );
+
+        let long = "x".repeat(PROGRESS_TAIL_CHARS + 50);
+        output.push(StreamTag::Stdout, long.as_bytes(), false).await;
+        let tail = output.progress_if_new(&mut seen).expect("有新输出就该报");
+        assert_eq!(tail.chars().count(), PROGRESS_TAIL_CHARS);
+        assert!(tail.chars().all(|ch| ch == 'x'), "{tail}");
+
+        output.remove_file().await;
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 
     /// 运行中的后台命令输出增量落盘：任务还挂着（sleep 未完）就能从

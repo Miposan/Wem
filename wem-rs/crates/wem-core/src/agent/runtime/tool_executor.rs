@@ -369,20 +369,49 @@ impl AgentLoop {
             tracing::debug!(context = %ctx, "PreToolUse additionalContext（暂无回灌通道）");
         }
         let entry: Option<&ToolEntry> = tool_set.get(&name);
-        let mut result = match &entry {
+        let ctx = self
+            .build_tool_context(working_dir, session_id, id.clone(), tool_set)
+            .await;
+        let mut result = self
+            .run_tool_body(entry, &name, args.clone(), &ctx, tool_set)
+            .await;
+        // 收尾（Post hook 回灌 + 超限落盘）与执行走同一份实现：
+        // 审批后执行的那条路径此前绕过了它，hook 拦不住、大结果也不落盘
+        result = self
+            .finish_tool_result(entry, &name, &args, session_id, working_dir, &hooks, result)
+            .await;
+        // 界面摘要：工具自己说这一次干了什么（无工具可用时退化为内容截断）
+        let summary = match &entry {
+            Some(e) => e.tool().summary(&args, &result),
+            None => plain_summary(&result),
+        };
+        ToolCallOutcome {
+            id,
+            result,
+            summary,
+        }
+    }
+
+    /// 工具本体执行（Auto 批与 Approve 后两条路径共用）。
+    /// panic 隔离在这一次做：单个工具 panic 不该拖垮整批与循环，
+    /// 转成普通错误结果——配对、连续失败计数与界面展示全部照常
+    async fn run_tool_body(
+        &self,
+        entry: Option<&ToolEntry>,
+        name: &str,
+        args: serde_json::Value,
+        ctx: &ToolContext,
+        tool_set: &AgentToolSet,
+    ) -> ToolResult {
+        match entry {
             Some(e) => {
-                let ctx = self
-                    .build_tool_context(working_dir, session_id, id.clone(), tool_set)
-                    .await;
                 if let Some(app_id) = &e.app_id {
                     ctx.resources
                         .app_host
                         .ensure_running(&wem_protocol::session::AppId::from_key(app_id.as_str()));
                 }
-                // 工具 panic 隔离：单个工具内部 panic 不拖垮整批与循环，
-                // 转成普通错误结果（配对、连续失败计数、UI 展示全部照常）
                 match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
-                    e.tool().execute(args.clone(), &ctx),
+                    e.tool().execute(args, ctx),
                 ))
                 .await
                 {
@@ -399,10 +428,23 @@ impl AgentLoop {
             }
             None => ToolResult::error(format!(
                 "Unknown tool: {name}{}",
-                tool_hint(&name, &available_tools(tool_set)).unwrap_or_default()
+                tool_hint(name, &available_tools(tool_set)).unwrap_or_default()
             )),
-        };
-        // PostToolUse hook（对标 Claude Code，工具执行后通知）。
+        }
+    }
+
+    /// 工具结果收尾（两条路径共用）：PostToolUse hook 回灌 + 超大输出落盘。
+    /// 落盘必须在 hook 之后——否则 hook 追加的检查输出不会进 artifact
+    async fn finish_tool_result(
+        &self,
+        entry: Option<&ToolEntry>,
+        name: &str,
+        args: &serde_json::Value,
+        session_id: &str,
+        working_dir: &std::path::Path,
+        hooks: &crate::agent::hooks::HookEngine,
+        mut result: ToolResult,
+    ) -> ToolResult {
         // 输出带尾部截断（全文可能上 MB，hook 只要判断结果）
         let output_tail = {
             let cap = result
@@ -414,31 +456,28 @@ impl AgentLoop {
             "event": "post_tool_use",
             "session_id": session_id,
             "cwd": working_dir.to_string_lossy(),
-            "tool": &name,
-            "tool_input": &args,
+            "tool": name,
+            "tool_input": args,
             "tool_result": output_tail,
             "is_error": result.is_error(),
         });
         let post = hooks
             .run(
                 crate::agent::hooks::HookEvent::PostToolUse,
-                Some(&name),
+                Some(name),
                 &post_payload,
             )
             .await;
-        // 「改完自动检查」：hook 的输出与 additionalContext 作为附加内容
-        // 回灌模型——检查失败的输出出现在该工具的结果里，模型下一轮据此修正
-        //（规则层的验证要求见行为准则；这里是机制抓手）
+        // 「改完自动检查」：hook 的输出作为附加内容回灌模型——
+        // 检查失败的输出出现在该工具的结果里，模型下一轮据此修正
         if let Some(output) = post.output {
             result.content.push_str("\n\n[hook output]\n");
             result.content.push_str(&output);
         }
-        if let Some(ctx) = post.additional_context {
+        if let Some(context) = post.additional_context {
             result.content.push_str("\n\n[hook context]\n");
-            result.content.push_str(&ctx);
+            result.content.push_str(&context);
         }
-        // 单个工具结果超限时完整落盘，只把短预览和 artifact 引用交给后续上下文。
-        // 必须放在 PostToolUse 之后，否则 hook 追加的检查输出不会进入 artifact。
         if let Some(limit) = entry
             .as_ref()
             .and_then(|entry| entry.tool().result_spill_limit_chars())
@@ -448,17 +487,9 @@ impl AgentLoop {
                 result.spill(session_id).await;
             }
         }
-        // 界面摘要：工具自己说这一次干了什么（无工具可用时退化为内容截断）
-        let summary = match &entry {
-            Some(e) => e.tool().summary(&args, &result),
-            None => plain_summary(&result),
-        };
-        ToolCallOutcome {
-            id,
-            result,
-            summary,
-        }
+        result
     }
+
 
     /// 处理 Ask 权限的工具调用（审批 UI 等待 → 落规则 → 执行）。
     async fn handle_ask_permission(
@@ -549,24 +580,26 @@ impl AgentLoop {
         }
 
         let entry = tool_set.get(&tc.name);
-        let result = match &entry {
-            Some(e) => {
-                let ctx = self
-                    .build_tool_context(working_dir, session_id, tc.id.clone(), tool_set)
-                    .await;
-                if let Some(app_id) = &e.app_id {
-                    ctx.resources
-                        .app_host
-                        .ensure_running(&wem_protocol::session::AppId::from_key(app_id.as_str()));
-                }
-                e.tool().execute(args_val.clone(), &ctx).await
-            }
-            None => ToolResult::error(format!(
-                "Unknown tool: {}{}",
-                tc.name,
-                tool_hint(&tc.name, &available_tools(tool_set)).unwrap_or_default()
-            )),
-        };
+        let ctx = self
+            .build_tool_context(working_dir, session_id, tc.id.clone(), tool_set)
+            .await;
+        // 与 Auto 路径同一份执行与收尾：审批放行不等于可以绕过 hook、落盘与
+        // panic 隔离——那三件正是「执行一次工具」的固有部分
+        let hooks = self.hooks.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut result = self
+            .run_tool_body(entry, &tc.name, args_val.clone(), &ctx, tool_set)
+            .await;
+        result = self
+            .finish_tool_result(
+                entry,
+                &tc.name,
+                &args_val,
+                session_id,
+                working_dir,
+                &hooks,
+                result,
+            )
+            .await;
         let summary = match &entry {
             Some(e) => e.tool().summary(args_val, &result),
             None => plain_summary(&result),

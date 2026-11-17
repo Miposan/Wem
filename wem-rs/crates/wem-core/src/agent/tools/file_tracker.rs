@@ -25,11 +25,12 @@ pub fn content_hash(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// 单个 Session 内的文件 mtime 追踪器（按 agent 隔离）。
+/// 单个 Session 内的文件内容追踪器（按 agent 隔离）。
 /// 由 ExecutionResources 持有，通过 ToolContext 注入每次工具调用。
 pub struct FileReadTracker {
-    /// (agent_id, 归一化路径) → (mtime, size, 内容指纹)
-    files: Mutex<HashMap<(String, PathBuf), (SystemTime, u64, u64)>>,
+    /// (agent_id, 归一化路径) → (内容指纹, 字节数)
+    /// 判据只有内容指纹；字节数只用于报错时说明差了多少
+    files: Mutex<HashMap<(String, PathBuf), (u64, u64)>>,
 }
 
 impl Default for FileReadTracker {
@@ -45,19 +46,18 @@ impl FileReadTracker {
         }
     }
 
-    /// 记录文件最后一次被 agent 操作时的 mtime 与大小。
+    /// 记录文件最后一次被 agent 读过 / 写时的内容指纹。
     pub fn touch(
         &self,
         agent_id: &str,
         path: &Path,
         working_dir: &Path,
-        mtime: SystemTime,
         size: u64,
         hash: u64,
     ) {
         self.files.lock().unwrap_or_else(|e| e.into_inner()).insert(
             (agent_id.to_string(), path_key(path, working_dir)),
-            (mtime, size, hash),
+            (hash, size),
         );
     }
 
@@ -70,7 +70,6 @@ impl FileReadTracker {
         agent_id: &str,
         path: &Path,
         working_dir: &Path,
-        current_mtime: SystemTime,
         current_size: u64,
         current_hash: u64,
     ) -> Result<(), String> {
@@ -80,12 +79,13 @@ impl FileReadTracker {
                 "File has not been read by this agent. Use file_read first to see current content."
                     .to_string(),
             ),
-            // 内容没变（只是时间戳被刷新）：放行并更新指纹——这是纯误报
-            Some(entry) if entry.2 == current_hash => {
-                *entry = (current_mtime, current_size, current_hash);
+            // 内容指纹一致：放行并刷新字节数（大小变了、内容没变的情况不存在，
+            // 这里只是让报错信息里的基线保持最新）
+            Some(entry) if entry.0 == current_hash => {
+                *entry = (current_hash, current_size);
                 Ok(())
             }
-            Some((_, recorded_size, _)) => Err(format!(
+            Some((_, recorded_size)) => Err(format!(
                 "File has been modified since last read (size {recorded_size} → {current_size} bytes). \
                  Re-read it with file_read before editing."
             )),
@@ -126,12 +126,12 @@ mod tests {
         let cwd = Path::new("/work");
         let path = PathBuf::from("tracked.txt");
         let mtime = SystemTime::now();
-        tracker.touch("main", &path, cwd, mtime, 7, 42);
-        tracker.touch("sub", &path, cwd, mtime, 7, 42);
+        tracker.touch("main", &path, cwd, 7, 42);
+        tracker.touch("sub", &path, cwd, 7, 42);
 
-        assert!(tracker.verify("main", &path, cwd, mtime, 7, 42).is_ok());
-        assert!(tracker.verify("sub", &path, cwd, mtime, 7, 42).is_ok());
-        assert!(tracker.verify("other", &path, cwd, mtime, 7, 42).is_err());
+        assert!(tracker.verify("main", &path, cwd, 7, 42).is_ok());
+        assert!(tracker.verify("sub", &path, cwd, 7, 42).is_ok());
+        assert!(tracker.verify("other", &path, cwd, 7, 42).is_err());
     }
 
     /// 同一文件的不同写法必须落成同一个 key：分隔符、大小写、相对/绝对
@@ -157,13 +157,13 @@ mod tests {
         let cwd = Path::new("/work");
         let path = PathBuf::from("a.rs");
         let mtime = SystemTime::now();
-        tracker.touch("main", &path, cwd, mtime, 10, 100);
-        assert!(tracker.verify("main", &path, cwd, mtime, 10, 100).is_ok());
+        tracker.touch("main", &path, cwd, 10, 100);
+        assert!(tracker.verify("main", &path, cwd, 10, 100).is_ok());
         // 时间戳变了、内容没变：放行（编辑器重写 / git checkout 的典型情形）
         let later = mtime + std::time::Duration::from_secs(30);
-        assert!(tracker.verify("main", &path, cwd, later, 10, 100).is_ok());
+        assert!(tracker.verify("main", &path, cwd, 10, 100).is_ok());
         // 内容变了：拒绝，并把大小变化写进提示
-        let err = tracker.verify("main", &path, cwd, later, 12, 200).unwrap_err();
+        let err = tracker.verify("main", &path, cwd, 12, 200).unwrap_err();
         assert!(err.contains("size 10 → 12"), "{err}");
     }
 }

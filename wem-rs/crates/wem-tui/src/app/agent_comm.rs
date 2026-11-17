@@ -4,7 +4,7 @@
 //! （handle_key 是 sync，tick 异步消耗 pending）。
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
 
@@ -230,6 +230,30 @@ pub struct PendingQuestionCtx {
 }
 
 impl PendingQuestionCtx {
+    /// 由会话快照恢复（断线 / 滞后 / TUI 重启后事件已经丢了，挂起的提问
+    /// 只剩快照这一个来源）。快照只记「问了什么、自动解决窗口多长」——
+    /// 现场一律回到题目起点：用户尚未作答的部分本来就没有记录可言
+    pub fn from_snapshot(
+        questions: Vec<wem_protocol::event::UserQuestion>,
+        auto_resolution_ms: Option<u64>,
+    ) -> Self {
+        let n = questions.len();
+        Self {
+            questions,
+            current: 0,
+            cursor: 0,
+            selected: vec![Vec::new(); n],
+            custom: vec![None; n],
+            typing: false,
+            auto_resolution_ms,
+            // 截止时刻从重建这一刻起算：原起点没进快照，早就算不准了
+            auto_resolve_at: auto_resolution_ms
+                .map(|ms| Instant::now() + Duration::from_millis(ms)),
+            interacted: false,
+            submitted: None,
+        }
+    }
+
     /// 当前题的「其它」项下标（= 选项数）
     pub fn other_index(&self) -> usize {
         self.questions
@@ -351,8 +375,8 @@ pub struct AgentComm {
     pub client: Arc<dyn DaemonApi>,
     pub models: Vec<String>,
     pub session_id: String,
-    /// 主 agent 事件订阅（常驻：loop 结束不释放——后台任务完成等异步
-    /// 通知在空闲时也要收；事件按会话 focus 过滤，切会话无需重订阅）
+    /// 主 agent 事件订阅（启动即订、常驻不释放——后台任务完成等异步通知在
+    /// 空闲时也要收；事件按会话 focus 过滤，切会话无需重订阅）
     pub rx: Option<broadcast::Receiver<AgentEvent>>,
     /// 子 agent 实时事件流（agent_id → 事件；App::new 订阅，常驻不失效）
     pub sub_rx: Option<broadcast::Receiver<(String, AgentEvent)>>,
@@ -377,15 +401,17 @@ pub struct AgentComm {
 
 impl AgentComm {
     pub fn new(client: Arc<dyn DaemonApi>, models: Vec<String>, session_id: String) -> Self {
-        // 子 agent 事件流与 roster 推送一次性订阅（broadcast receiver 常驻，
-        // 不随 loop 重建）
+        // 三条事件流一次性订阅（broadcast receiver 常驻，不随 loop 重建）。
+        // 主事件流必须在这里订上：空闲期的系统通知 / 用量 / 待审批不经过
+        // 「用户先发一条消息」，等 ChatStarted 才订阅就会整段收不到
+        let rx = client.subscribe_events();
         let sub_rx = client.subscribe_sub_events();
         let roster_rx = client.subscribe_roster();
         Self {
             client,
             models,
             session_id,
-            rx: None,
+            rx: Some(rx),
             sub_rx: Some(sub_rx),
             roster_rx: Some(roster_rx),
             pending_permission_ctx: None,
@@ -466,6 +492,18 @@ mod tests {
     #[test]
     fn other_index_is_options_len() {
         assert_eq!(ctx().other_index(), 2, "a 题 2 选项 → 「其它」下标 2");
+    }
+
+    // ─── 启动即订阅 ────────────────────────────────────────
+
+    /// 三条事件流在 AgentComm 构造时就订上：主事件流等「用户先发一条消息」
+    /// 才订，接续 / 重启后的待审批、收尾、系统通知、用量整段都收不到
+    #[tokio::test]
+    async fn event_streams_subscribed_at_startup() {
+        let app = crate::test_support::test_app().await;
+        assert!(app.agent.rx.is_some(), "主事件流启动即就绪");
+        assert!(app.agent.sub_rx.is_some(), "子 agent 流启动即就绪");
+        assert!(app.agent.roster_rx.is_some(), "roster 推送启动即就绪");
     }
 
     // ─── FreeText 编辑（「其它」自由文本的光标编辑）────────────

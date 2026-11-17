@@ -287,16 +287,32 @@ impl InputState {
 
     // ─── 行级删除 ────────────────────────────────────────────
 
-    /// Ctrl+U：删至行首
+    /// Ctrl+U：删至行首；已在行首则吃掉上一行末尾的换行（readline 语义）
+    ///
+    /// 第二下开始逐行清空——只删「行首→光标」的话，光标到行首后
+    /// 后面每一按都是空操作，多行输入根本清不干净
     pub fn delete_to_line_start(&mut self) {
         let start = self.line_bounds().0;
+        if self.cursor == start {
+            if start > 0 {
+                self.delete_bytes(start - 1, self.cursor);
+                self.cursor = start - 1;
+            }
+            return;
+        }
         self.delete_bytes(start, self.cursor);
         self.cursor = start;
     }
 
-    /// Ctrl+K：删至行尾
+    /// Ctrl+K：删至行尾；已在行尾则吃掉行尾换行（与 Ctrl+U 对称）
     pub fn delete_to_line_end(&mut self) {
         let end = self.line_bounds().1;
+        if self.cursor == end {
+            if end < self.text.len() {
+                self.delete_bytes(self.cursor, end + 1);
+            }
+            return;
+        }
         self.delete_bytes(self.cursor, end);
     }
 
@@ -472,6 +488,28 @@ mod tests {
             }
             self
         }
+    }
+
+    /// Ctrl+U 连按逐行清空：行首再按吃掉上一行的换行（readline 语义）。
+    /// 只删「行首→光标」时，光标到行首后每按一次都是空操作——
+    /// 多行输入清不干净（用户实拍）
+    #[test]
+    fn ctrl_u_clears_lines_one_by_one() {
+        let mut s = input("abc\ndef\ngh", 11);
+        s.delete_to_line_start();
+        assert_eq!(s.text, "abc\ndef\n", "第一按清掉末行内容");
+        s.delete_to_line_start();
+        assert_eq!(s.text, "abc\ndef", "第二按在行首：吃掉上一行的换行");
+        s.delete_to_line_start();
+        assert_eq!(s.text, "abc\n", "第三按清掉上一行内容");
+    }
+
+    /// Ctrl+K 与 Ctrl+U 对称：光标已在行尾时吃掉行尾换行
+    #[test]
+    fn ctrl_k_joins_lines_at_line_end() {
+        let mut s = input("abc\ndef", 3);
+        s.delete_to_line_end();
+        assert_eq!(s.text, "abcdef");
     }
 
     #[test]

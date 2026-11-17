@@ -262,6 +262,7 @@ mod tests {
             name: String::new(),
             summary: format!("任务 {id}"),
             status: status.into(),
+            running_tasks: 0,
         };
         app.units.apply_roster(SessionRoster {
             main_agent: e("main", "idle"),

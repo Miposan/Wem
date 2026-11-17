@@ -47,6 +47,12 @@ pub trait DaemonApi: Send + Sync {
 
     async fn create_session(&self, opts: Option<CreateSessionRequest>) -> Result<String, String>;
 
+    /// 订阅主 agent 事件流（经 session 焦点过滤的 agent.event 通知）。
+    /// 常驻订阅：App 启动即建立且不再更换——空闲期的系统通知、用量变化、
+    /// 待审批都靠它送达，不能等「用户先发一条消息」才建立
+    ///（start_chat 里的先订阅只是同一条流上的历史写法）
+    fn subscribe_events(&self) -> broadcast::Receiver<AgentEvent>;
+
     /// 发消息并订阅流式事件。先订阅再发（避免漏事件）
     async fn start_chat(
         &self,

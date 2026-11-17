@@ -171,10 +171,6 @@ impl AgentClient {
         }
     }
 
-    /// 订阅 agent 事件流（broadcast::Receiver，App 的 agent_rx 用）。
-    pub fn subscribe_events(&self) -> broadcast::Receiver<AgentEvent> {
-        self.state.events_tx.subscribe()
-    }
 }
 
 // ─── 连接监督（读分发 + 断线重连）────────────────────────────
@@ -397,6 +393,12 @@ impl DaemonApi for AgentClient {
 
     fn clear_focus(&self) {
         *self.state.focus.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn subscribe_events(&self) -> broadcast::Receiver<AgentEvent> {
+        // 读循环把主 agent 的 agent.event 通知写进这条通道；订阅与焦点解耦——
+        // 焦点只决定读循环转不转发，接收端是启动时那一个
+        self.state.events_tx.subscribe()
     }
 
     // ─── agent 业务 ──────────────────────────────────────────

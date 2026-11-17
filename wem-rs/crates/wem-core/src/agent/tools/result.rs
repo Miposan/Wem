@@ -40,7 +40,7 @@ impl Outcome {
 /// content 是给模型看的文字；images 是产出的图片文件路径（file_read 读图片、
 /// 截图类工具）。executor 组装成协议层 ContentBlock::ToolResult 时，文字成
 /// Text 子块、图片成 Image 子块。图片不走 40k 字符截断——大小防线在产出侧
-/// （file_read 限 5MB）。
+/// （file_read 限 50MB）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResult {
     pub content: String,
