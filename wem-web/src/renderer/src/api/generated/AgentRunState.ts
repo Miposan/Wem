@@ -3,4 +3,4 @@
 /**
  * 一个 Agent 当前 Run 的执行状态。
  */
-export type AgentRunState = "idle" | "running" | "waiting_for_user" | "settled" | "cancelled" | "error";
+export type AgentRunState = "idle" | "running" | "waiting_for_user" | "settled" | "error";

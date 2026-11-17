@@ -36,8 +36,9 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     if let Some(roster) = &app.units.roster {
         for e in &roster.sub_agents {
             // 沉睡（hibernated）的成员不占视觉位——它们不在内存里，
-            // 显示出来只会堆积噪音；唤醒（send_to_sub_agent）后自动回来
-            if e.status == "hibernated" {
+            // 显示出来只会堆积噪音；唤醒（send_to_sub_agent）后自动回来。
+            // 可见性判据与环序（UnitsState::ring）共用 unit_shown 一份
+            if !crate::app::units::unit_shown(&e.status) {
                 continue;
             }
             let (mark, color) = status_glyph(&e.status, frame);

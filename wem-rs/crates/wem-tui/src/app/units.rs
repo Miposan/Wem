@@ -1,7 +1,7 @@
 //! UnitsState — 执行单元条与观察视图状态
 //!
 //! 会话名下的执行单元（主 agent / 子 agent / 后台任务）常驻输入框上方一条；
-//! Ctrl+←/→ 在环内切换观察视图（主区显示对应单元的流）。取代旧的 /agents
+//! Alt+←/→ 在环内切换观察视图（主区显示对应单元的流）。取代旧的 /agents
 //! 浮层（模态、专门去看）。集合由 daemon 的 roster 推送维护，子 agent 的
 //! 实时细节走事件流缓冲。
 
@@ -22,6 +22,30 @@ pub enum ObserveTarget {
     Task(String),
 }
 
+/// 单元条是否展示该状态的行——环序与渲染共用的唯一可见性判据。
+/// 两处各写一份字符串比较，改规则时必然漂移（切得到看不见的单元）
+pub(crate) fn unit_shown(status: &str) -> bool {
+    status != "hibernated"
+}
+
+/// 单个子 agent 的上下文占用（header 的 ctx% 芯片数据源）。
+///
+/// 只留两个字段：观察视图要的就是「这个 agent 自己的窗口用了多少」。
+/// token 累计与 cache 命中率是主视图的省钱信号，子 agent 侧没有对应
+/// 事实就不显示——不拿主 agent 的数冒充
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubUsage {
+    pub context_used: u32,
+    pub context_max: u32,
+}
+
+impl SubUsage {
+    /// 占用百分比（算式与主视图同一个，缺窗口时回 None）
+    pub fn context_percent(&self) -> Option<u32> {
+        crate::app::env::context_percent(self.context_used, self.context_max)
+    }
+}
+
 /// 执行单元条与观察视图状态
 pub struct UnitsState {
     /// 当前 roster（daemon 推送维护；None = 尚未收到首次推送/拉取）
@@ -31,6 +55,9 @@ pub struct UnitsState {
     /// 各子 agent 的观察视图（agent_id → 完整对话视图：内容 + 自己的
     /// 滚动；与主对话同构，渲染走同一管线）
     pub views: HashMap<String, ChatView>,
+    /// 各子 agent 的用量（agent_id → 最近一条 Usage 事件）。观察子 agent
+    /// 时 header 的 ctx% 读这里：没有这条记录就不显示，不用主 agent 的顶替
+    pub usage: HashMap<String, SubUsage>,
     /// 任务视图的滚动状态（每个任务一份，与子 agent 的 ChatView 同构：
     /// 滚动模型只有一种——offset 是首行行号，auto_follow 表示贴底跟随）。
     /// 曾经任务视图另立一套「距底行数」+ 一张 HashMap 记忆，两种模型让每个
@@ -63,6 +90,7 @@ impl UnitsState {
             roster: None,
             observe: ObserveTarget::Main,
             views: HashMap::new(),
+            usage: HashMap::new(),
             task_scrolls: HashMap::new(),
             task_text: String::new(),
             task_chars: 0,
@@ -75,7 +103,9 @@ impl UnitsState {
         }
     }
 
-    /// 执行单元环：Main + 子 agent + 任务（Ctrl+←/→ 的循环顺序）
+    /// 执行单元环：Main + 子 agent + 任务（Alt+←/→ 的循环顺序）
+    /// 只收录单元条上可见的成员（unit_shown 同一判据）：切到看不见的单元，
+    /// 条上无高亮、视图近乎空，用户看到的就是「切换不灵」
     pub fn ring(&self) -> Vec<ObserveTarget> {
         let mut ring = vec![ObserveTarget::Main];
         if let Some(roster) = &self.roster {
@@ -83,6 +113,7 @@ impl UnitsState {
                 roster
                     .sub_agents
                     .iter()
+                    .filter(|e| unit_shown(&e.status))
                     .map(|e| ObserveTarget::Sub(e.id.clone())),
             );
             ring.extend(
@@ -144,12 +175,38 @@ impl UnitsState {
         // 任务的滚动状态同口径——两者都按 id 建表，只清一半会让另一半无界增长
         self.views
             .retain(|id, _| roster.sub_agents.iter().any(|e| &e.id == id));
+        // 用量的生命周期同观察视图：成员释放后再留着就是无界增长
+        self.usage
+            .retain(|id, _| roster.sub_agents.iter().any(|e| &e.id == id));
         self.task_scrolls
             .retain(|id, _| roster.tasks.iter().any(|e| &e.id == id));
         if !alive {
             self.set_observe(ObserveTarget::Main);
         }
         self.roster = Some(roster);
+    }
+
+    /// 子 agent 的展示标签：有名用名字，无名用短 id。单元条、header 观察
+    /// 芯片、切模型回执共用一套口径（此前各处各写一遍「取前 8 个字符」）
+    pub fn agent_label(&self, agent_id: &str) -> String {
+        self.roster
+            .as_ref()
+            .and_then(|r| r.sub_agents.iter().find(|e| e.id == agent_id))
+            .map(|e| e.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| agent_id.chars().take(8).collect())
+    }
+
+    /// 当前观察的子 agent 行（roster 快照里的它）：header 的 model 芯片与
+    /// 模型选择浮层的「当前项」标记都读它。主视图 / 任务视图 / 尚未拿到
+    /// 名册时是 None
+    pub fn observed_sub_entry(&self) -> Option<&wem_protocol::session::RosterEntry> {
+        let ObserveTarget::Sub(id) = &self.observe else {
+            return None;
+        };
+        self.roster
+            .as_ref()
+            .and_then(|r| r.sub_agents.iter().find(|e| &e.id == id))
     }
 
     /// 条上是否有运行中的单元（子 agent / 任务各段；Main 的状态看 phase）。
@@ -176,23 +233,6 @@ impl UnitsState {
         }
     }
 
-    /// 当前观察的子 agent 的展示标签（输入框标题提示用）：有名用名字，
-    /// 无名回退任务摘要。非子 agent 视图返回 None
-    pub fn observed_sub_label(&self) -> Option<String> {
-        let ObserveTarget::Sub(id) = &self.observe else {
-            return None;
-        };
-        self.roster
-            .as_ref()
-            .and_then(|r| r.sub_agents.iter().find(|e| &e.id == id))
-            .map(|e| {
-                if e.name.is_empty() {
-                    e.summary.clone()
-                } else {
-                    e.name.clone()
-                }
-            })
-    }
 
     /// 任务输出内容版本（缓存键；渲染层读它）
     pub fn task_version(&self) -> u64 {
@@ -303,6 +343,21 @@ use crate::app::async_ops::{BackendCommand, StopResult};
 use crate::app::{App, ChatEntry};
 
 impl App {
+    /// 当前视角的模型（一屏一身份的「数据面」）：观察子 agent 时是它自己
+    /// roster 行上的模型（内核已按 resolve_window 收敛成真实模型名），主视图
+    /// 与任务视图是会话模型——任务不跑模型，环境口径跟主视图一致。
+    /// 子 agent 行的模型还没到（空）时回 None：不拿主 agent 的顶替
+    pub(crate) fn viewpoint_model(&self) -> Option<String> {
+        match &self.units.observe {
+            ObserveTarget::Sub(_) => self
+                .units
+                .observed_sub_entry()
+                .map(|entry| entry.model.clone())
+                .filter(|model| !model.is_empty()),
+            _ => Some(self.env.model.clone()),
+        }
+    }
+
     pub(crate) fn request_observe(&mut self, target: ObserveTarget) {
         if self.units.set_observe(target) {
             self.needs_redraw = true;
@@ -498,6 +553,7 @@ mod tests {
             name: String::new(),
             summary: format!("任务 {id}"),
             status: status.into(),
+            model: "test".into(),
             running_tasks: 0,
         }
     }
@@ -596,10 +652,18 @@ mod tests {
         u.apply_roster(roster_with(&["s1"], &[]));
         u.set_observe(ObserveTarget::Sub("s1".into()));
         u.views.insert("s1".into(), crate::app::ChatView::new());
+        u.usage.insert(
+            "s1".into(),
+            SubUsage {
+                context_used: 1,
+                context_max: 2,
+            },
+        );
         // s1 结束：新名册里没有它
         u.apply_roster(roster_with(&[], &[]));
         assert_eq!(u.observe, ObserveTarget::Main);
         assert!(u.views.is_empty(), "结束的子 agent 观察视图被清理");
+        assert!(u.usage.is_empty(), "用量表同样按名册清理，不无界增长");
     }
 
     /// 观察切换只改视图事实；拉取命令由 App 的 request_observe 提交。
@@ -612,6 +676,61 @@ mod tests {
         assert!(u.set_observe(ObserveTarget::Task("t9".into())));
         u.set_observe(ObserveTarget::Main);
         assert!(u.task_scrolls.is_empty(), "没滚过的任务不留状态");
+    }
+
+    /// 观察子 agent 时 /model 作用于它（命令带 agent_id），主视图与任务视图
+    /// 作用于主 agent（任务不跑模型）
+    #[tokio::test]
+    async fn model_command_targets_the_observed_agent() {
+        let mut app = crate::test_support::test_app().await;
+        app.units.apply_roster(roster_with(&["s1"], &["t1"]));
+
+        app.units.set_observe(ObserveTarget::Sub("s1".into()));
+        app.request_session_model("m2".into());
+        assert!(
+            matches!(
+                app.drain_backend_commands().pop().map(|c| c.command),
+                Some(BackendCommand::SetModel { agent_id: Some(id), model, .. })
+                    if id == "s1" && model == "m2"
+            ),
+            "观察子 agent 时应切它自己的模型"
+        );
+
+        app.units.set_observe(ObserveTarget::Main);
+        app.request_session_model("m3".into());
+        assert!(
+            matches!(
+                app.drain_backend_commands().pop().map(|c| c.command),
+                Some(BackendCommand::SetModel { agent_id: None, model, .. }) if model == "m3"
+            ),
+            "主视图切主 agent"
+        );
+    }
+
+    /// 任务视图只读：任务不是可对话实体，键不进输入区（否则消息会静默发给
+    /// 主 agent，看着像发给了这个任务）
+    #[tokio::test]
+    async fn task_view_input_is_read_only() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
+
+        let mut app = crate::test_support::test_app().await;
+        app.units.apply_roster(roster_with(&["s1"], &["t1"]));
+        app.units.set_observe(ObserveTarget::Task("t1".into()));
+        assert!(!app.input_editable(), "任务视图不可编辑");
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('x')));
+        assert!(app.input.text.is_empty(), "字符不进输入区");
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        assert!(
+            app.drain_backend_commands().is_empty(),
+            "回车不应提交任何消息"
+        );
+
+        // 回到子 agent 视图又能打字（输入发给他）
+        app.units.set_observe(ObserveTarget::Sub("s1".into()));
+        assert!(app.input_editable());
+        app.handle_key(KeyEvent::from(KeyCode::Char('x')));
+        assert_eq!(app.input.text, "x");
     }
 
     /// 任务视图滚动随切换保存 / 恢复（子 agent 视图的滚动由视图自己的
@@ -660,7 +779,11 @@ mod tests {
             Some(9),
             "活着的任务保留原滚动位置"
         );
-        assert_eq!(u.observe, ObserveTarget::Main, "观察中的任务结束 → 回主视图");
+        assert_eq!(
+            u.observe,
+            ObserveTarget::Main,
+            "观察中的任务结束 → 回主视图"
+        );
     }
 
     /// 条命中：落在段内 → 目标；行不对/段外 → None

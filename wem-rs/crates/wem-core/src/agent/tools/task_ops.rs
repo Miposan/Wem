@@ -49,6 +49,8 @@ impl Tool for TaskList {
          or shell process. Finished tasks are omitted; their completion message still contains \
          the task id, and task_output can read that id directly.\n\
          Pass app_id to inspect tasks owned by one app. Progress is shown when available.\n\
+         Do not call this in a loop to watch status — roster pushes and completion notices \
+         update on their own.\n\
          Use task_output to read a task's output; task_terminate to stop one."
     }
 
@@ -112,7 +114,17 @@ fn summary_head(s: &str) -> String {
 
 // ─── task_output ─────────────────────────────────────────────
 
-pub struct TaskOutput;
+/// 同一任务在运行中允许再次查看的最小间隔：完成通知自带 exit 状态与
+/// 输出尾部、会自动到达，短窗口内反复查是纯轮询（提示词说了不算，
+/// 守卫要兜底——实拍子 agent 每隔几秒查一次）
+const OUTPUT_CHECK_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Default)]
+pub struct TaskOutput {
+    /// task_id → 最近一次读输出的时刻（工具集进程内单例，任务 id 全局唯一）。
+    /// 只节流「运行中」的重复查看；已结束的任务随便读（查结果没有轮询问题）
+    recent_checks: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+}
 
 #[derive(Deserialize, JsonSchema)]
 struct TaskOutputArgs {
@@ -145,9 +157,11 @@ impl Tool for TaskOutput {
          or you need mid-flight progress on a running task.\n\
          Background commands return the full spill file — pass `offset` to resume \
          reading large outputs. Process output is the current buffer snapshot.\n\
-         **Do not poll this tool in a loop**: a completion notice (with exit \
-         status and output tail) is delivered into the conversation at the next \
-         step boundary. Poll only when you genuinely need mid-flight progress."
+         **Do not poll**: the completion notice (exit status + output tail) arrives \
+         on its own at the next step boundary. Check at most once per concrete need \
+         (a hung task, mid-flight output you must inspect); re-checking every few \
+         seconds or every turn just to see whether it finished is polling and wastes \
+         turns."
     }
 
     fn summary(&self, args: &Value, result: &ToolResult) -> String {
@@ -169,12 +183,30 @@ impl Tool for TaskOutput {
             Err(e) => return ToolResult::error(e),
         };
         let Some(task) = registry(ctx).find_for_agent(&ctx.ident.agent_id, &a.task_id) else {
-            return ToolResult::soft_error(format!("任务 {} 不存在", a.task_id));
+            return ToolResult::soft_error(format!(
+                "任务 {} 不存在（已结束的任务会从列表移除，完成通知已带输出尾部）；\
+                 用 task_list 查看仍在运行的任务",
+                a.task_id
+            ));
         };
+        // 运行中节流：短期内重复查看同一任务直接拒绝，并说明为什么不必查
+        if matches!(task.status, crate::agent::tasks::TaskStatus::Running)
+            && let Some(wait) = self.throttle_check(&task.id)
+        {
+            return ToolResult::soft_error(format!(
+                "任务 {} 还在跑，{wait} 秒后再看也不迟：完成通知会自动到达\
+                 （带 exit 状态与输出尾部，那一刻你就被叫醒）。现在先做别的事，\
+                 或结束本轮等通知——反复查看只是在烧轮次",
+                a.task_id
+            ));
+        }
         // 统一读法：登记行自带的输出源（创建时声明），不按种类分派——
         // 本工具因此不认识任何实体的内部
         let Some(output) = &task.output else {
-            return ToolResult::soft_error(format!("任务 {} 没有可读输出", a.task_id));
+            return ToolResult::soft_error(format!(
+                "任务 {} 没有可读输出（该类任务不产增量输出，等它的完成通知即可）",
+                a.task_id
+            ));
         };
         let text = output.read(a.offset).await.unwrap_or_default();
         let suffix = if task.kind.is_background_command() && a.offset.is_some() {
@@ -227,6 +259,26 @@ impl Tool for TaskOutput {
             task.status.label(),
             started_display(&task.started_at),
         ))
+    }
+}
+
+impl TaskOutput {
+    /// 运行中任务的查看节流：距上次查看不足最小间隔返回还需等待的秒数，
+    /// 否则记录本次时刻放行。顺带清理过窗条目（表只随「有人在等的任务」
+    /// 增长，天然很小，不需要上限）
+    fn throttle_check(&self, task_id: &str) -> Option<u64> {
+        let now = std::time::Instant::now();
+        let mut checks = self
+            .recent_checks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        checks.retain(|_, at| now.duration_since(*at) < OUTPUT_CHECK_MIN_INTERVAL);
+        if let Some(last) = checks.get(task_id) {
+            let wait = OUTPUT_CHECK_MIN_INTERVAL.saturating_sub(now.duration_since(*last));
+            return Some(wait.as_secs().max(1));
+        }
+        checks.insert(task_id.to_string(), now);
+        None
     }
 }
 
@@ -299,7 +351,10 @@ impl Tool for TaskTerminate {
             Err(e) => return ToolResult::error(e),
         };
         let Some(task) = registry(ctx).find_for_agent(&ctx.ident.agent_id, &a.task_id) else {
-            return ToolResult::soft_error(format!("任务 {} 不存在", a.task_id));
+            return ToolResult::soft_error(format!(
+                "任务 {} 不存在（已结束的任务无需终止）；用 task_list 查看仍在运行的任务",
+                a.task_id
+            ));
         };
         if task.status.is_terminal() {
             return ToolResult::ok(format!(
@@ -312,7 +367,10 @@ impl Tool for TaskTerminate {
         // 后台命令=取消令牌、进程=终止摘除、子 agent=打断当前轮），
         // 终态由各自的收尾方落定
         let Some(stop) = &task.stop else {
-            return ToolResult::soft_error(format!("任务 {} 不支持终止", a.task_id));
+            return ToolResult::soft_error(format!(
+                "任务 {} 没有终止入口，只能等它自然结束（完成通知会送达）",
+                a.task_id
+            ));
         };
         if stop.stop().await {
             ToolResult::ok(format!("任务 {} 已请求停止。", a.task_id))
@@ -327,6 +385,22 @@ impl Tool for TaskTerminate {
 pub fn register_all(reg: &super::registry::AppRegistry) {
     let app = super::ToolAppId::builtin("tasks");
     reg.register_in(app.clone(), Arc::new(TaskList));
-    reg.register_in(app.clone(), Arc::new(TaskOutput));
+    reg.register_in(app.clone(), Arc::new(TaskOutput::default()));
     reg.register_in(app, Arc::new(TaskTerminate));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 运行中任务的查看节流：首次放行、窗口内第二次拒绝并给出等待秒数，
+    /// 不同任务互不影响
+    #[test]
+    fn output_check_is_throttled_per_task() {
+        let tool = TaskOutput::default();
+        assert_eq!(tool.throttle_check("t1"), None, "首次查看放行");
+        let wait = tool.throttle_check("t1").expect("窗口内应被节流");
+        assert!((1..=10).contains(&wait), "等待秒数在窗口内: {wait}");
+        assert_eq!(tool.throttle_check("t2"), None, "不同任务不受牵连");
+    }
 }

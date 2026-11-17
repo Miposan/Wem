@@ -113,6 +113,8 @@ pub(crate) enum BackendCommand {
     },
     SetModel {
         session_id: String,
+        /// 目标 agent：None = 主 agent；Some = 观察中的子 agent
+        agent_id: Option<String>,
         model: String,
     },
     SetDefaultModel {
@@ -370,6 +372,8 @@ pub(crate) enum CommandOutcome {
         result: Result<Vec<SessionSummary>, String>,
     },
     ModelSet {
+        /// 目标 agent（None = 主 agent）；回执按它点名，不说「切了」却不说给谁
+        agent_id: Option<String>,
         model: String,
         result: Result<(), String>,
     },
@@ -670,13 +674,27 @@ impl App {
                 }
                 true
             }
-            CommandOutcome::ModelSet { model, result } => {
+            CommandOutcome::ModelSet {
+                agent_id,
+                model,
+                result,
+            } => {
                 match result {
                     Ok(()) => {
-                        self.env.model = model.clone();
-                        self.main.chat.push_entry(ChatEntry::SystemInfo {
-                            text: format!("✓ 模型切换 → {model}"),
-                        });
+                        let text = match agent_id.as_deref() {
+                            // 主 agent：本地 env.model 就是它，直接对齐
+                            None => {
+                                self.env.model = model.clone();
+                                format!("✓ 模型已切为 {model}")
+                            }
+                            // 子 agent：芯片读 roster 推送（内核改完即推），这里
+                            // 只负责回执点名目标——不本地猜它的状态
+                            Some(id) => format!(
+                                "✓ 子 agent {} 的模型已切为 {model}（下一轮生效）",
+                                self.units.agent_label(id)
+                            ),
+                        };
+                        self.main.chat.push_entry(ChatEntry::SystemInfo { text });
                     }
                     Err(e) => self.main.chat.push_entry(ChatEntry::Error { text: e }),
                 }
@@ -721,11 +739,7 @@ impl App {
                 if !failures.is_empty() {
                     // 失败的条目没删，仍在排队区：提示一次原因，用户可以再按 ⌥↑
                     self.toast = Some((
-                        format!(
-                            "{} 条取回失败：{}（仍在排队）",
-                            failures.len(),
-                            failures[0]
-                        ),
+                        format!("{} 条取回失败：{}（仍在排队）", failures.len(), failures[0]),
                         std::time::Instant::now(),
                     ));
                 }
@@ -1035,7 +1049,7 @@ impl App {
             }
             // 已收尾：空闲并清计时。流式缓冲里若还剩着半句输出，那就是断线期间
             // 结束的那一轮——落定成条目，否则它会永远挂在对话底部
-            AgentRunState::Idle | AgentRunState::Settled | AgentRunState::Cancelled => {
+            AgentRunState::Idle | AgentRunState::Settled => {
                 self.main.chat.finalize_streaming();
                 self.main.chat.settle_run_details();
                 self.phase = AppPhase::Idle;
@@ -1434,9 +1448,19 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
             let result = client.list_session_summaries(workspace.as_deref()).await;
             CommandOutcome::SessionsListed { workspace, result }
         }
-        BackendCommand::SetModel { session_id, model } => {
-            let result = client.set_session_model(&session_id, &model).await;
-            CommandOutcome::ModelSet { model, result }
+        BackendCommand::SetModel {
+            session_id,
+            agent_id,
+            model,
+        } => {
+            let result = client
+                .set_session_model(&session_id, agent_id.as_deref(), &model)
+                .await;
+            CommandOutcome::ModelSet {
+                agent_id,
+                model,
+                result,
+            }
         }
         BackendCommand::SetDefaultModel { model } => {
             let payload = serde_json::json!({ "default_model": model });
@@ -1553,7 +1577,11 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
             {
                 Some((
                     new_default.clone(),
-                    client.set_session_model(&session_id, &new_default).await,
+                    // 配置表单换的是全局默认模型：会话级跟进只对主 agent 有意义
+                    //（子 agent 的模型是按 agent 独立的事，表单不管）
+                    client
+                        .set_session_model(&session_id, None, &new_default)
+                        .await,
                 ))
             } else {
                 None
@@ -1630,6 +1658,7 @@ mod tests {
             name: String::new(),
             summary: String::new(),
             status: status.to_string(),
+            model: "test".to_string(),
             running_tasks: 0,
         };
         SessionSnapshot {
@@ -1822,7 +1851,10 @@ mod tests {
         app.run_started = Some(std::time::Instant::now());
         app.apply_loaded_session(
             session_id.clone(),
-            Ok(Box::new(snapshot_fixture(&session_id, AgentRunState::Settled))),
+            Ok(Box::new(snapshot_fixture(
+                &session_id,
+                AgentRunState::Settled,
+            ))),
         );
         assert!(
             app.agent.pending_permission_ctx.is_none(),

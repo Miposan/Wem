@@ -106,8 +106,16 @@ impl App {
             }
             None => {}
         }
-        // 执行单元环：Ctrl+←/→ 切换观察视图、Ctrl+X 终止当前单元
+        // 执行单元环：Alt+←/→ 切换观察视图、Ctrl+X 终止当前单元
         if self.handle_observe_key(key) {
+            return;
+        }
+
+        // 只读态（观察任务）：滚动键放行（看输出要能翻页），其余一律不进输入区。
+        // 不加这道闸，「只读」就只是渲染层的样子——字符照旧改草稿、回车照旧把
+        // 消息静默发给主 agent（用户以为发给了这个任务）
+        if !self.input_editable() {
+            self.view_scroll_key(key, true);
             return;
         }
 
@@ -163,6 +171,12 @@ impl App {
                 }
                 KeyCode::Char('w') => {
                     self.input.delete_word_back();
+                    return;
+                }
+                // Ctrl+D：删光标处一个字符（readline 惯例；Del 键等价，
+                // 但纯键盘用户的手不在方向键区。空输入不做 EOF——TUI 不退出）
+                KeyCode::Char('d') => {
+                    self.input.delete();
                     return;
                 }
                 // 恒可用的换行键：crossterm 把 ⌃J 送成 Char('j')+CONTROL（⌃M
@@ -223,6 +237,10 @@ impl App {
                 }
                 KeyCode::Char('f') => {
                     self.input.move_word_right();
+                    return;
+                }
+                KeyCode::Char('d') => {
+                    self.input.delete_word_forward();
                     return;
                 }
                 KeyCode::Backspace => {
@@ -329,21 +347,22 @@ impl App {
             .max(1)
     }
 
-    /// ↑/↓ 的语义由输入状态决定，一处集中：命令补全菜单 → 多行光标 → 历史 / 滚动。
-    /// 多行草稿内先跨行移动光标；到首 / 末行（或单行草稿）后再分派：
+    /// ↑/↓ 的语义由输入状态决定，一处集中：命令补全菜单 → 多行光标 → 视图滚动。
+    /// 多行草稿内先跨行移动光标；到首 / 末行（或单行草稿）后滚视图：
     ///
-    /// - **运行中**：滚当前对话流——终端常把鼠标滚轮转成方向键（备用屏
-    ///   alternate-scroll），运行中滚轮是想看上面正在跑的输出，不是把历史塞进
-    ///   输入框；这也让「够不着鼠标的终端」无需先点对话流即可滚动（失焦时走
-    ///   handle_key 开头那段，同样滚对话流；这里是「焦点还在输入框」的分支）
-    /// - **空闲**：翻输入历史（shell 一贯预期）
-    ///
-    /// 历史在运行中要翻用 Ctrl+P/N；视图滚动另有 Shift+↑/↓、PgUp/PgDn 与滚轮事件
+    /// 一键一义：终端常把鼠标滚轮转成方向键（备用屏 alternate-scroll），
+    /// 滚轮的意图永远是「看对话」不是「翻草稿」——所以 ↑/↓ 任何时候都滚视图，
+    /// 不按草稿空不空分叉（分叉本身是补丁：同一按键的行为取决于看不看得见
+    /// 的状态）。输入历史专归 Ctrl+P/N，Ctrl+R 另作搜索。
+    /// 视图滚动另有 Shift+↑/↓、PgUp/PgDn 与滚轮事件
     fn arrow_key(&mut self, up: bool) {
         if !self.input_editable() {
             return;
         }
-        if self.input.text.starts_with('/') {
+        // 命令补全有候选才归菜单；忙时候选恒空（cmd_candidates 在非 Idle
+        // 直接返回），此时 '/' 草稿的 ↑/↓ 照常滚视图——此前无条件走近路，
+        // 运行中打命令后 ↑/↓ 完全失效
+        if self.input.text.starts_with('/') && !self.cmd_candidates().is_empty() {
             self.move_cmd_selection(up);
             return;
         }
@@ -353,16 +372,10 @@ impl App {
             self.input.move_down()
         };
         if !moved {
-            if self.phase.is_busy() {
-                if up {
-                    self.scroll_up_view(1);
-                } else {
-                    self.scroll_down_view(1);
-                }
-            } else if up {
-                self.input.history_prev();
+            if up {
+                self.scroll_up_view(1);
             } else {
-                self.input.history_next();
+                self.scroll_down_view(1);
             }
         }
     }
@@ -416,6 +429,9 @@ impl App {
         if let Some(q) = self.agent.pending_question.as_mut()
             && q.typing
         {
+            // 粘贴也是交互：自动解决倒计时据此暂停（键盘路径已置位，
+            // 唯独粘贴不置——长答案粘到一半被倒计时截断）
+            q.interacted = true;
             let cur = q.current;
             if let Some(ft) = q.custom.get_mut(cur).and_then(|c| c.as_mut()) {
                 for c in flat.chars() {
@@ -478,9 +494,10 @@ impl App {
         self.needs_redraw = true;
     }
 
-    /// 执行单元环键：Ctrl+←/→ 循环切换观察视图、Ctrl+X 终止当前观察单元。
-    /// Alt 组合同样接受——不同终端对 Ctrl+方向键的透传不一致（有的被宿主
-    /// 截获），Alt 作备用。其余键照常路由
+    /// 执行单元环键：Alt+←/→ 循环切换观察视图、Ctrl+X 终止当前观察单元。
+    /// Ctrl+←/→ 归还 readline 词间跳转（一键一义）：Ctrl 方向键在任何终端
+    /// 里都是词移动的肌肉记忆，此前被观察环劫持——写长句时按一下整个视图
+    /// 被切走、回车目标也跟着变。其余键照常路由
     fn handle_observe_key(&mut self, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
@@ -488,6 +505,15 @@ impl App {
             return false;
         }
         match key.code {
+            KeyCode::Left if ctrl => {
+                self.input.move_word_left();
+                true
+            }
+            KeyCode::Right if ctrl => {
+                self.input.move_word_right();
+                true
+            }
+            // Left/Right 走到这里只剩 Alt 组合（Ctrl 已被上面两个分支收走）
             KeyCode::Left => {
                 self.cycle_observe(-1);
                 true
@@ -912,6 +938,15 @@ impl App {
     /// 「停」与「退」分给两个键是参考产品的一致做法（Codex 的 Esc 默认就是
     /// interrupt_turn）——此前 Esc 无绑定，想中断只能按空闲会退出的 ⌃C
     fn handle_esc(&mut self) {
+        // 选区是最浅层的「现场」：先清选区（Ctrl+C 已复制过内容）。此前没有
+        // 这一层，流式中拖选文字后按 Esc 想取消选区，结果中断了整轮
+        if let Some(view) = self.active_view_mut()
+            && view.scroll.selection.has_selection()
+        {
+            view.scroll.selection.clear();
+            self.needs_redraw = true;
+            return;
+        }
         if self.phase.is_busy() && self.phase != AppPhase::Cancelling {
             self.request_abort();
             return;
@@ -1087,40 +1122,58 @@ mod tests {
         );
     }
 
-    /// 聚焦（编辑态）下空 / 单行草稿 ↑/↓ 翻输入历史（shell 惯例）；Ctrl+P/N 同样能翻
+    /// ↑/↓ 一键一义：任何时候都滚对话流（滚轮被终端转成方向键的主落点），
+    /// 不分草稿空不空；历史专归 Ctrl+P/N
     #[tokio::test]
-    async fn empty_input_arrows_recall_history_and_ctrl_p_also_works() {
+    async fn empty_draft_arrows_scroll_and_ctrl_p_recalls_history() {
         let mut app = test_app().await;
         app.input_focused = true;
         app.input.push_history("旧消息");
-        // 空草稿：↑ 翻出历史填进输入框
+        // 空草稿：↑ 滚对话流（不翻历史——翻历史会把旧输入塞进框里）
         app.handle_key(key(KeyCode::Up));
-        assert_eq!(app.input.text, "旧消息", "空草稿 ↑ 应翻出历史");
-        // Ctrl+N：翻回空草稿
-        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
-        assert!(app.input.text.is_empty(), "Ctrl+N 应翻回空草稿");
-        // Ctrl+P：再次翻历史
+        assert!(app.input.text.is_empty(), "空草稿 ↑ 不该翻历史");
+        assert!(
+            app.active_scroll().is_some_and(|s| !s.auto_follow),
+            "空草稿 ↑ 应滚对话流"
+        );
+        // 有草稿：↑ 同样滚对话流，行为不随草稿状态分叉
+        app.main.scroll.auto_follow = true;
+        app.input.text = "草稿".into();
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.input.text, "草稿", "有草稿 ↑ 也不该动草稿");
+        assert!(
+            app.active_scroll().is_some_and(|s| !s.auto_follow),
+            "有草稿 ↑ 仍应滚对话流"
+        );
+        // Ctrl+P：翻出历史（离开草稿时暂存）
         app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
         assert_eq!(app.input.text, "旧消息", "Ctrl+P 应翻出历史");
+        // Ctrl+N：翻回「现在」恢复草稿（不再是清空——草稿有暂存）
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.input.text, "草稿", "Ctrl+N 应恢复草稿");
     }
 
-    /// 聚焦（编辑态）下多行草稿 ↑/↓ 先跨行移动光标，到首 / 末行才转历史
+    /// 多行草稿 ↑/↓ 先跨行移动光标；到首 / 末行后滚视图（历史归 Ctrl+P/N）
     #[tokio::test]
-    async fn multi_line_draft_arrows_move_cursor_then_history() {
+    async fn multi_line_draft_arrows_move_cursor_then_scroll() {
         let mut app = test_app().await;
         app.input_focused = true;
         app.input.push_history("旧消息");
-        // 多行草稿、光标在末行：↑ 上移到首行，不翻历史、不动内容
+        // 多行草稿、光标在末行：↑ 上移到首行，不动内容
         app.input.text = "第一行\n第二行".into();
         app.input.cursor = app.input.text.len();
         app.handle_key(key(KeyCode::Up));
         assert_eq!(
             app.input.text, "第一行\n第二行",
-            "多行草稿未到首行 ↑ 不应翻历史"
+            "多行草稿未到首行 ↑ 只移光标"
         );
-        // 已在首行，再 ↑ 转历史：翻出上一条
+        // 已在首行，再 ↑ 滚视图：内容不动、视图开始滚动
         app.handle_key(key(KeyCode::Up));
-        assert_eq!(app.input.text, "旧消息", "多行草稿到首行后 ↑ 应翻出历史");
+        assert_eq!(app.input.text, "第一行\n第二行", "到首行后 ↑ 不动内容");
+        assert!(
+            app.active_scroll().is_some_and(|s| !s.auto_follow),
+            "到首行后 ↑ 应滚对话流"
+        );
     }
 
     /// 翻页步长按当前视图的可视行数（减一行重叠），不是写死的 10 行：
@@ -1765,10 +1818,10 @@ mod tests {
         );
     }
 
-    /// 聚焦（编辑态）下：运行中 ↑（终端把滚轮转成的方向键）滚对话流，不翻历史；
-    /// 空闲时回到 shell 习惯：↑ 翻历史
+    /// 聚焦（编辑态）下：运行中与空闲空草稿的 ↑（终端把滚轮转成的方向键）
+    /// 都滚对话流；空闲有草稿才回 shell 习惯翻历史
     #[tokio::test]
-    async fn busy_arrows_scroll_chat_idle_arrows_history() {
+    async fn busy_and_empty_draft_arrows_scroll_chat() {
         let mut app = test_app().await;
         app.input_focused = true;
         app.input.push_history("旧消息");
@@ -1780,10 +1833,74 @@ mod tests {
             app.active_scroll().is_some_and(|s| !s.auto_follow),
             "运行中 ↑ 应滚对话流"
         );
-        // 空闲：↑ 翻历史
+        // 空闲空草稿：↑ 仍滚对话流
         app.phase = AppPhase::Idle;
         app.main.scroll.auto_follow = true;
         app.handle_key(key(KeyCode::Up));
-        assert_eq!(app.input.text, "旧消息", "空闲 ↑ 翻历史");
+        assert!(app.input.text.is_empty(), "空闲空草稿 ↑ 不该翻历史");
+        assert!(
+            app.active_scroll().is_some_and(|s| !s.auto_follow),
+            "空闲空草稿 ↑ 应滚对话流"
+        );
+        // 空闲有草稿：↑ 仍滚对话流（一键一义，不随草稿状态分叉）
+        app.main.scroll.auto_follow = true;
+        app.input.text = "草稿".into();
+        app.handle_key(key(KeyCode::Up));
+        assert_eq!(app.input.text, "草稿", "空闲有草稿 ↑ 也不动草稿");
+        assert!(
+            app.active_scroll().is_some_and(|s| !s.auto_follow),
+            "空闲有草稿 ↑ 仍应滚对话流"
+        );
+    }
+
+    /// 历史导航（Ctrl+P/N）离开草稿再翻回「现在」：草稿原样恢复
+    /// （此前直接清空，Esc/Ctrl+C 都有 stash，唯独这条路没有）
+    #[tokio::test]
+    async fn history_navigation_restores_draft() {
+        let mut app = test_app().await;
+        app.input_focused = true;
+        app.input.push_history("旧消息");
+        app.input.text = "写到一半".into();
+        app.input.cursor = app.input.text.len();
+        app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert_eq!(app.input.text, "旧消息", "Ctrl+P 翻出历史");
+        app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        assert_eq!(app.input.text, "写到一半", "翻回现在应恢复草稿");
+    }
+
+    /// Esc 语义栈最浅层是清选区：流式中拖选后按 Esc 不该中断整轮
+    #[tokio::test]
+    async fn esc_clears_selection_before_abort() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Streaming;
+        app.main.scroll.selection.anchor = Some((0, 0));
+        app.main.scroll.selection.focus = Some((1, 3));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(
+            !app.main.scroll.selection.has_selection(),
+            "Esc 应先清选区"
+        );
+        assert!(
+            app.phase != AppPhase::Cancelling,
+            "清选区那一下不该触发中断"
+        );
+        // 再按一次才中断
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.phase == AppPhase::Cancelling, "选区清了之后 Esc 才中断");
+    }
+
+    /// 编辑中的 Ctrl+←/→ 是词间跳转，不再被观察环劫持
+    #[tokio::test]
+    async fn ctrl_arrows_move_words_while_editing() {
+        let mut app = test_app().await;
+        app.input_focused = true;
+        app.input.text = "abc def".into();
+        app.input.cursor = app.input.text.len();
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL));
+        assert_eq!(app.input.cursor, 4, "Ctrl+← 应跳到上一个词首");
+        assert!(
+            matches!(app.units.observe, ObserveTarget::Main),
+            "编辑中 Ctrl+← 不该切观察视图"
+        );
     }
 }

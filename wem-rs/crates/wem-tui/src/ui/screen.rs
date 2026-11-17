@@ -129,7 +129,12 @@ pub fn render(f: &mut Frame, app: &mut App) {
         units: units_area,
     } = Tray::stack(
         area,
-        [queue_h, panel_h, if question_active { 0 } else { input_h }, 1],
+        [
+            queue_h,
+            panel_h,
+            if question_active { 0 } else { input_h },
+            1,
+        ],
     );
     let header_area = Rect {
         x: area.x,
@@ -247,7 +252,11 @@ mod tests {
         let tray = Tray::stack(area, [2, 0, 3, 1]);
 
         assert_eq!(tray.units.y + tray.units.height, 24, "单元条贴底");
-        assert_eq!(tray.input.y + tray.input.height, tray.units.y, "输入框在条上");
+        assert_eq!(
+            tray.input.y + tray.input.height,
+            tray.units.y,
+            "输入框在条上"
+        );
         assert_eq!(tray.panel.height, 0, "零高度区块不占位");
         assert_eq!(tray.panel.y, tray.queue.y + tray.queue.height);
         assert_eq!(tray.queue.y, 24 - 2 - 3 - 1, "队列在最上，其余从上往下");
@@ -273,15 +282,29 @@ mod tests {
         );
     }
 
-    /// 观察别的执行单元（任务视图）时输入框照旧可编辑，聚焦时光标不能丢
+    /// 观察子 agent 时输入框照旧可编辑（输入发给它），聚焦时光标不能丢
     #[tokio::test]
     async fn observe_view_keeps_input_cursor() {
+        let mut app = test_app().await;
+        app.input_focused = true;
+        app.units.set_observe(ObserveTarget::Sub("s1".into()));
+        let mut terminal = ratatui::Terminal::new(CursorRecorder::new(80, 30)).unwrap();
+        terminal.draw(|f| render(f, &mut app)).unwrap();
+        assert!(terminal.backend().visible(), "观察子 agent 时输入框仍有焦点");
+    }
+
+    /// 观察任务时输入框只读（任务不是可对话实体）：不给光标，键也不进输入区
+    #[tokio::test]
+    async fn task_view_hides_input_cursor() {
         let mut app = test_app().await;
         app.input_focused = true;
         app.units.set_observe(ObserveTarget::Task("t1".into()));
         let mut terminal = ratatui::Terminal::new(CursorRecorder::new(80, 30)).unwrap();
         terminal.draw(|f| render(f, &mut app)).unwrap();
-        assert!(terminal.backend().visible(), "观察视图下输入框仍有焦点");
+        assert!(
+            !terminal.backend().visible(),
+            "任务视图只读，不该给输入光标"
+        );
     }
 
     /// 默认失焦：不给出输入光标（光标是焦点的可见证据）；光标只在聚焦时给

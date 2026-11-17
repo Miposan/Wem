@@ -1045,10 +1045,7 @@ impl LineSink<'_> {
             }
         }
         let (dot, color) = if running {
-            (
-                super::text::spinner_char(tick).to_string(),
-                theme::accent(),
-            )
+            (super::text::spinner_char(tick).to_string(), theme::accent())
         } else if errors > 0 {
             ("●".to_string(), theme::error())
         } else {
@@ -1295,9 +1292,10 @@ impl LineSink<'_> {
                 }
             } else {
                 // 展开：完整结果，但**受行数上限约束**——几百行的读取结果展开后
-                // 把整屏对话顶走，是这个视图此前最烦人的地方（普通结果只给 5 行
-                // 且不说还有多少；diff 又不设限，两个极端）。现在统一：单卡最多
-                // 铺 EXPANDED_MAX_ROWS 行，其余收进「还有 N 行」，Ctrl+O 不设限
+                // 把整屏对话顶走，是这个视图此前最烦人的地方。现在统一：单卡最多
+                // 铺 EXPANDED_MAX_ROWS 行，Ctrl+O 不设限。截的是头尾各半：
+                // 只保头部会把结论（测试失败在最后几行、错误在行尾）永远藏掉，
+                // 展开态的意义就是「看到结论」
                 let res_style = match status {
                     ToolCallStatus::Error => Style::default().fg(theme::error()),
                     _ => Style::default().fg(theme::subtle()),
@@ -1326,37 +1324,51 @@ impl LineSink<'_> {
                 // 每行按可用宽度切成若干视觉行（悬挂缩进：首行 `  ⎿ `、续行四
                 // 空格）。整行交给 Paragraph 兜底折行时续行会掉到第 1 列
                 let chunk_w = width.saturating_sub(4).max(1);
-                let mut budget = if chat.all_expanded {
-                    usize::MAX
+                // 头部预算 + 尾部预算（全展开时光头无尾、不设限）
+                let (head_top, tail_top) = if chat.all_expanded {
+                    (usize::MAX, 0usize)
                 } else {
-                    EXPANDED_MAX_ROWS
+                    (EXPANDED_MAX_ROWS / 2, EXPANDED_MAX_ROWS / 2)
                 };
-                let mut shown = 0usize;
+                let mut head_budget = head_top;
+                let mut head_shown = 0usize;
                 for (text, style) in &prepared {
                     // 多切一段用来判断「这一行放不放得下」
                     let cap = if chat.all_expanded {
                         2000
                     } else {
-                        budget.min(EXPANDED_MAX_ROWS).saturating_add(1)
+                        head_budget.min(EXPANDED_MAX_ROWS).saturating_add(1)
                     };
                     if cap == 0 {
                         break;
                     }
                     let chunks = super::text::split_width(text, chunk_w, cap);
-                    if chunks.len() > budget {
+                    if chunks.len() > head_budget {
                         break;
                     }
-                    budget -= chunks.len();
+                    head_budget -= chunks.len();
                     if chunks.is_empty() {
                         push_result_line(lines, "", *style, width, true);
                     }
                     for (i, chunk) in chunks.iter().enumerate() {
                         push_result_line(lines, chunk, *style, width, i == 0);
                     }
-                    shown += 1;
+                    head_shown += 1;
                 }
-                if shown < prepared.len() {
-                    let hidden = prepared.len() - shown;
+                // 尾部：从末尾往前铺，止于头部已铺到的行——中段行只留计数提示
+                let mut tail_budget = tail_top;
+                let mut tail_start = prepared.len();
+                while tail_start > head_shown && tail_budget > 0 {
+                    let (text, _) = &prepared[tail_start - 1];
+                    let chunks = super::text::split_width(text, chunk_w, tail_budget);
+                    if chunks.is_empty() || chunks.len() > tail_budget {
+                        break;
+                    }
+                    tail_budget -= chunks.len();
+                    tail_start -= 1;
+                }
+                if head_shown < tail_start {
+                    let hidden = tail_start - head_shown;
                     lines.push(Line::from(vec![
                         Span::styled("  ⎿ ", Style::default().fg(theme::subtle())),
                         Span::styled(
@@ -1364,6 +1376,16 @@ impl LineSink<'_> {
                             Style::default().fg(theme::inactive()),
                         ),
                     ]));
+                }
+                // 尾部行（从 tail_start 到末尾，正序铺）
+                for (text, style) in &prepared[tail_start..] {
+                    let chunks = super::text::split_width(text, chunk_w, 2000);
+                    if chunks.is_empty() {
+                        push_result_line(lines, "", *style, width, true);
+                    }
+                    for (i, chunk) in chunks.iter().enumerate() {
+                        push_result_line(lines, chunk, *style, width, i == 0);
+                    }
                 }
             }
         }
@@ -1420,6 +1442,17 @@ fn tool_summary(name: &str, res: &str) -> String {
                 format!("{} 个文件", res.lines().count())
             }
         }
+        // 命令输出（测试 / 构建 / 日志）的结论在尾部：test result / error / 退出前
+        // 最后一行。取首行（命令回显、进度开头）等于摘要永远答非所问
+        n if is_shell_tool(n) => res
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(40)
+            .collect(),
         _ => res.lines().next().unwrap_or("").chars().take(40).collect(),
     }
 }
@@ -1448,6 +1481,11 @@ mod tests {
         assert_eq!(tool_summary("grep", "a.md:1: x\na.md:2: y"), "2 个匹配");
         assert_eq!(tool_summary("grep", "No matches."), "无匹配");
         assert_eq!(tool_summary("shell_exec", "hello"), "hello");
+        // 命令输出取尾部非空行：结论（test result / error）在最后
+        assert_eq!(
+            tool_summary("shell_exec", "running 328 tests\n...\n\ntest result: ok. 328 passed\n"),
+            "test result: ok. 328 passed"
+        );
     }
 
     /// 展开体：apply_patch 的「All N file(s)…」总括行裁掉（逐文件行已说明），
@@ -1590,8 +1628,9 @@ let a = 1;
     }
 
     /// 展开态：单卡最多铺 EXPANDED_MAX_ROWS 行，其余收进「还有 N 行」——
-    /// 几百行的读取结果不该把整屏对话顶走，也不该像旧版那样只给 5 行还不说
-    /// 被截断；Ctrl+O（展开全部）则一行不少
+    /// 几百行的读取结果不该把整屏对话顶走；Ctrl+O（展开全部）则一行不少。
+    /// 截断保留头尾各半：结论（测试失败、错误行）在尾部，只保头部等于永远
+    /// 看不到结论
     #[tokio::test]
     async fn expanded_tool_card_caps_rows_and_notes_the_rest() {
         let mut app = test_app().await;
@@ -1630,6 +1669,15 @@ let a = 1;
         assert!(
             capped.iter().any(|l| l.contains('+') && l.contains('行')),
             "要说明还剩多少行（… +N 行）: {capped:?}"
+        );
+        // 头尾各半：首行与末行都在（末行是结论所在）
+        assert!(
+            capped.iter().any(|l| l.contains("行 1")),
+            "头部要保留: {capped:?}"
+        );
+        assert!(
+            capped.iter().any(|l| l.contains("行 100")),
+            "尾部要保留（结论在尾部）: {capped:?}"
         );
 
         // 展开全部：100 行结果一行不少

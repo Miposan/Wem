@@ -21,6 +21,9 @@ pub struct InputState {
     pub cursor: usize,
     pub history: Vec<String>,
     pub history_index: usize,
+    /// 历史导航离开当下草稿时的暂存（翻回「现在」恢复——Esc/Ctrl+C 都有
+    /// stash，唯独 ↑↓ 这条路此前没有，误按一次草稿就没了）
+    pub history_draft: Option<String>,
     pub cmd_selected: usize,
     /// 大粘贴的原文注册表（输入框里只留 [粘贴#N …] 占位符；提交时展开）
     pub pastes: Vec<String>,
@@ -37,6 +40,7 @@ impl InputState {
             history: Vec::new(),
             pastes: Vec::new(),
             history_index: 0,
+            history_draft: None,
             cmd_selected: 0,
             wrap_width: 0,
         }
@@ -244,6 +248,11 @@ impl InputState {
 
     /// Alt+F：右移一个词（WORD 语义）
     pub fn move_word_right(&mut self) {
+        self.cursor = self.word_forward_byte();
+    }
+
+    /// 光标右侧一个词的终点（WORD 语义；词移与删词共用）
+    fn word_forward_byte(&self) -> usize {
         let mut i = self.cursor;
         while let Some(c) = self.char_at(i) {
             if !c.is_whitespace() {
@@ -257,7 +266,13 @@ impl InputState {
             }
             i = self.next_char_end(i);
         }
-        self.cursor = i;
+        i
+    }
+
+    /// Alt+D：删后一个词（与 Ctrl+W / Alt+Backspace 的删前词对称）
+    pub fn delete_word_forward(&mut self) {
+        let end = self.word_forward_byte();
+        self.delete_bytes(self.cursor, end);
     }
 
     /// 某个字节位置上的字符（边界处）
@@ -342,6 +357,9 @@ impl InputState {
         if self.history.is_empty() {
             return;
         }
+        if self.history_index == 0 {
+            self.history_draft = Some(self.text.clone());
+        }
         if self.history_index < self.history.len() {
             self.history_index += 1;
         }
@@ -359,8 +377,9 @@ impl InputState {
             self.cursor = self.text.len();
         } else {
             self.history_index = 0;
-            self.text.clear();
-            self.cursor = 0;
+            // 回到「现在」：恢复离开时的草稿（没有暂存才落空）
+            self.text = self.history_draft.take().unwrap_or_default();
+            self.cursor = self.text.len();
         }
     }
 
@@ -369,6 +388,7 @@ impl InputState {
         self.text.clear();
         self.cursor = 0;
         self.history_index = 0;
+        self.history_draft = None;
         self.pastes.clear();
     }
 }

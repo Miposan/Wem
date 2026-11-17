@@ -2,7 +2,9 @@
 //!
 //! 七个工具：spawn_agent（创建）、agent_list（查询）、send_to_sub_agent（主→子）、
 //! send_to_main（子→主）、fork_current（fork 出生）、release_agent（释放池位）、
-//! app_set_enabled（可选 App 渐进披露）。
+//! app_set_enabled（可选 App 渐进披露）。模型切换是人工操作（TUI 的 /model
+//! 按观察目标路由），不做成工具——换模型是人对运行现场的干预，不是 agent
+//! 之间的事
 //!
 //! 子 Agent 不在 task 域：task_list / task_output / task_terminate 只服务
 //! shell 域（后台命令与持久进程）。子 Agent 是对话伙伴——发现用 agent_list，
@@ -59,6 +61,7 @@ pub trait AgentControl: Send + Sync {
         app_id: &str,
         enabled: bool,
     ) -> Result<(), String>;
+
 
     /// 列出本会话的子 Agent（agent 域的查询面；不含后台命令与进程）
     async fn list_agents(
@@ -551,5 +554,7 @@ pub fn register_agent_tools(
     reg.register_runtime(std::sync::Arc::new(SendToMain {
         control: control.clone(),
     }));
-    reg.register_runtime(std::sync::Arc::new(AppSetEnabled { control }));
+    reg.register_runtime(std::sync::Arc::new(AppSetEnabled {
+        control: control.clone(),
+    }));
 }

@@ -244,9 +244,14 @@ impl DaemonApi for MemoryDaemon {
             .map_err(|e| format!("{e:?}"))
     }
 
-    async fn set_session_model(&self, session_id: &str, model: &str) -> Result<(), String> {
+    async fn set_session_model(
+        &self,
+        session_id: &str,
+        agent_id: Option<&str>,
+        model: &str,
+    ) -> Result<(), String> {
         self.runtime
-            .set_session_model(session_id, model.to_string())
+            .set_session_model(session_id, agent_id, model.to_string())
             .await
     }
 

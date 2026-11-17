@@ -27,11 +27,7 @@ use crate::app::App;
 
 /// 排队区高度（行数）：无排队 = 0；否则 2（首行摘要 + 次行最近一条）
 pub fn height(app: &App) -> u16 {
-    if user_inputs(app).is_empty() {
-        0
-    } else {
-        2
-    }
+    if user_inputs(app).is_empty() { 0 } else { 2 }
 }
 
 pub fn render(f: &mut Frame, area: Rect, app: &App) {
@@ -119,7 +115,9 @@ mod tests {
     async fn height_is_two_when_queued() {
         let mut app = test_app().await;
         assert_eq!(height(&app), 0, "无排队不占高度");
-        app.agent.queued_inputs.push(super::tests::queued("q0", "one"));
+        app.agent
+            .queued_inputs
+            .push(super::tests::queued("q0", "one"));
         assert_eq!(height(&app), 2, "1 条 = 2 行");
         for i in 1..6 {
             app.agent

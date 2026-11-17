@@ -50,8 +50,9 @@ pub enum AgentRunState {
     Idle,
     Running,
     WaitingForUser,
+    /// 一轮的收尾态（正常完成 / 取消共用：取消也是「这一轮结束了」，
+    /// 与 RunOutcome::Cancelled 的区分由 RunEnded 事件携带）
     Settled,
-    Cancelled,
     Error,
 }
 
@@ -62,7 +63,6 @@ impl AgentRunState {
             Self::Running => "running",
             Self::WaitingForUser => "waiting_for_user",
             Self::Settled => "settled",
-            Self::Cancelled => "cancelled",
             Self::Error => "error",
         }
     }

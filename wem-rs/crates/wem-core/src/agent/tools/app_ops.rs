@@ -176,6 +176,14 @@ impl Tool for AppGet {
                  with this app id to expose its operations in the next step.\n",
             );
         }
+        if disclosure_status(ctx, app.id.as_str()) == "deferred" {
+            out.push_str(
+                "This app is enabled but the tool schema budget is full, so its \
+                 operations were left out of the current declarations. Disable another \
+                 optional app with app_set_enabled to free budget; this app's \
+                 operations appear in the next step.\n",
+            );
+        }
         if let Some(detail) = &app.detail {
             out.push_str(&format!("Detail: {detail}\n"));
         }

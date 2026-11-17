@@ -162,6 +162,18 @@ impl ModelRegistry {
         &self.default_model
     }
 
+    /// 按 agent 配置解析实际使用的模型名与声明窗口：配置为空串即默认模型。
+    /// 「空串落默认」这一判据只此一家——runtime 出生、快照恢复、Turn 路由
+    /// 共用，不许各自再写一遍 if is_empty
+    pub fn resolve_window<'a>(&'a self, config_model: &'a str) -> (&'a str, Option<u32>) {
+        let model = if config_model.is_empty() {
+            self.default_model()
+        } else {
+            config_model
+        };
+        (model, self.context_budget(model))
+    }
+
     /// 全部可路由模型名（/model 命令列出）
     pub fn list_models(&self) -> Vec<String> {
         let mut names: Vec<String> = self

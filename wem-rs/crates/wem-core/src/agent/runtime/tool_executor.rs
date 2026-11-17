@@ -36,7 +36,7 @@ impl AgentLoop {
     /// 工具集合来自本 Step 的上下文快照；工作目录仍从 runtime 现取。
     pub(crate) async fn execute_tools(
         &self,
-        tool_calls: &[&PendingToolCall],
+        tool_calls: &[PendingToolCall],
         session_id: &str,
         tool_set: &AgentToolSet,
     ) -> Vec<ToolCallOutcome> {
@@ -57,7 +57,9 @@ impl AgentLoop {
         {
             let mut gate = self.permission.lock().await;
             for tc in tool_calls {
-                // args 解析：失败直接回灌错误（修早期 unwrap_or(Null) 静默吞）
+                // args 解析：失败直接回灌错误（修早期 unwrap_or(Null) 静默吞）。
+                // 半截 JSON 常见于输出被 token 上限截断——执行结果不可预期，
+                // 判错（Fault）回传让模型重发；此判定只此一处，上游不再预过滤
                 let args_val: serde_json::Value = match serde_json::from_str(&tc.args_json) {
                     Ok(v) => v,
                     Err(e) => {
@@ -68,7 +70,7 @@ impl AgentLoop {
                         });
                         scheduled.push(Scheduled::Invalid(
                             tc,
-                            format!("Invalid JSON args for {}: {}", tc.name, e),
+                            format!("参数无效（疑似输出被截断）：{e}。请重新发起该调用"),
                         ));
                         continue;
                     }
@@ -435,6 +437,9 @@ impl AgentLoop {
 
     /// 工具结果收尾（两条路径共用）：PostToolUse hook 回灌 + 超大输出落盘。
     /// 落盘必须在 hook 之后——否则 hook 追加的检查输出不会进 artifact
+    // 执行上下文显式传递（session / 目录 / hook 引擎各是一件事），
+    // 打包成结构体只是把同一串参数挪个位置；真实入参就是这么多
+    #[allow(clippy::too_many_arguments)]
     async fn finish_tool_result(
         &self,
         entry: Option<&ToolEntry>,
@@ -593,7 +598,7 @@ impl AgentLoop {
             .finish_tool_result(
                 entry,
                 &tc.name,
-                &args_val,
+                args_val,
                 session_id,
                 working_dir,
                 &hooks,

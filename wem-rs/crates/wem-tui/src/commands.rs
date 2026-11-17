@@ -162,10 +162,20 @@ impl App {
                 let name = arg_of(cmd, "/model ").trim().to_string();
                 if name.is_empty() {
                     let models = self.agent.models.clone();
+                    // 回显点名目标：观察子 agent 时 /model 只作用于它，读到
+                    // 的却是一个光秃秃的模型名容易以为改的是会话模型
+                    let target = match &self.units.observe {
+                        crate::app::ObserveTarget::Sub(id) => {
+                            format!("子 agent {}", self.units.agent_label(id))
+                        }
+                        _ => "主 agent".to_string(),
+                    };
+                    let current = self
+                        .viewpoint_model()
+                        .unwrap_or_else(|| "…".to_string());
                     self.main.chat.push_entry(ChatEntry::SystemInfo {
                         text: format!(
-                            "Model: {}\n可用: {}\n设为全局默认（新会话生效）：/model default",
-                            self.env.model,
+                            "{target} 的模型: {current}\n可用: {}\n设为全局默认（新会话生效）：/model default",
                             models.join(", ")
                         ),
                     });
@@ -555,10 +565,7 @@ mod tests {
         let mut app = crate::test_support::test_app().await;
         app.env.context_max = 0;
         app.handle_slash_command("/status");
-        assert!(
-            text_of(&app).contains("context  -"),
-            "窗口未知时显示占位符"
-        );
+        assert!(text_of(&app).contains("context  -"), "窗口未知时显示占位符");
 
         app.env.context_used = 50_000;
         app.env.context_max = 200_000;

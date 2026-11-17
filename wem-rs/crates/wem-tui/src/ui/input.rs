@@ -3,7 +3,6 @@
 //! Claude Code 风格：上下两条横线夹住输入内容，上线左角是状态标签
 //! （权限模式、运行状态或审批提示），行内全部留给输入内容。
 
-use super::text::truncate_width;
 use super::theme;
 use ratatui::{
     Frame,
@@ -22,9 +21,10 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 能打字就是 bypass 红边 + 光标；浮层 / 审批 / 提问挂起时淡色置后。
     // 运行中属于能打字——回车入队，所以边框照旧（排队消息在输入框上方单独显示）
     let editable = app.input_editable();
-    // 输入目标（跟随观察视图）：观察子 agent 时回车发给它，标题明说发给谁——
-    // 否则用户无从知道输入落向主 agent 还是当前观察的子 agent
-    let target = app.units.observed_sub_label();
+    // 目标不在这块重复：输入永远发给当前观察的单元，观察视图的标题已经
+    // 写明「在看哪个」（一屏一身份——标题、输入框、header 各说一遍同一件
+    // 事，用户读到的是「名字到处都是」）
+    let observing_task = matches!(app.units.observe, crate::app::ObserveTarget::Task(_));
     // 上线左角是唯一的常驻状态位；快捷键说明放在空输入引导里。
     let (title, title_style, border_color) = if let Some((text, _)) = app.toast.as_ref() {
         (
@@ -44,15 +44,6 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
                 .add_modifier(Modifier::BOLD),
             theme::warning(),
         )
-    } else if let Some(label) = target.as_deref() {
-        let t = format!(" → 🧩 {} ", truncate_width(label, 24));
-        (
-            t,
-            Style::default()
-                .fg(theme::accent())
-                .add_modifier(Modifier::BOLD),
-            theme::accent(),
-        )
     } else if app.phase.is_busy() {
         let (label, color) = super::units::phase_label(app.phase);
         let elapsed = app
@@ -65,22 +56,11 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
             Style::default().fg(color).add_modifier(Modifier::BOLD),
             color,
         )
-    } else if !app.input_focused {
-        // 失焦（点过对话流）：bypass 红边转淡色——焦点在对话流，输入框待命，
-        // 与「有焦点」在视觉上区分开
-        (
-            " ● bypass ".to_string(),
-            Style::default().fg(theme::subtle()),
-            theme::subtle(),
-        )
     } else {
-        (
-            " ● bypass ".to_string(),
-            Style::default()
-                .fg(theme::error())
-                .add_modifier(Modifier::BOLD),
-            theme::error(),
-        )
+        // 空闲不显示权限模式：模式是配置常量、会话内不会变，常驻显示
+        // 什么都是噪音（此前硬编码「● bypass」红字常驻，把配置态画成
+        // 报警）。要查用 /permissions。对标 Claude Code：默认态不喊
+        (String::new(), Style::default(), theme::subtle())
     };
     let block = Block::default()
         .borders(Borders::TOP | Borders::BOTTOM)
@@ -90,15 +70,17 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 空输入 / 审批等待：一条引导行，与视口无关，渲完即返回
     let placeholder = if app.agent.pending_permission_ctx.is_some() {
         Some(" 等待审批回应…".to_string())
+    } else if observing_task && app.input.text.is_empty() {
+        // 任务视图只读：任务不是可对话实体，打字无处可去（静默转给主 agent
+        // 会被读成「发给了这个任务」）。说清怎么回到能打字的地方。
+        // 输入框里还留着草稿时不顶掉它——文字照常渲染（无光标），切回去接着写
+        Some(" 任务视图只读 · ⌃← 返回".to_string())
     } else if app.input.text.is_empty() && editable && !app.input_focused {
         // 输入失焦（点过对话流）：明说怎么回到输入——否则用户会以为键盘失灵。
         // 失焦后方向键与滚轮滚对话流，这是「滚轮当方向键用」场景的正解
         Some(" 点击输入框（或直接打字）继续".to_string())
     } else if app.input.text.is_empty() && editable {
-        // 观察子 agent 时明说输入落向它（与主 agent 的排队提示区分）
-        if target.is_some() {
-            Some(" 输入发给该子 agent（回车发送），⌃J 换行".to_string())
-        } else if app.phase.is_busy() {
+        if app.phase.is_busy() {
             // 跑着的时候说清楚回车是入队（steer：下一步并入当前轮），
             // 而不是打断正在进行的那一步
             Some(if app.agent.queued_inputs.is_empty() {
@@ -107,7 +89,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
                 " 回车提交，⌥↑ 取回排队消息".to_string()
             })
         } else {
-            Some(" 输入消息，⌃J 换行，/ 查看命令".to_string())
+            Some(" 输入消息，⌃J 换行，? 帮助，/ 命令".to_string())
         }
     } else {
         None

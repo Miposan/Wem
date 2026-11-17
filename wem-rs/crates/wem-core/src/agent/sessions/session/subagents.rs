@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use wem_protocol::event::AgentRunState;
 use wem_protocol::message::{Message, MessageKind};
-use wem_protocol::session::{AgentConfig, AgentKind};
+use wem_protocol::session::AgentConfig;
 
 use super::{AgentEntry, AgentTransition, MAIN_ACTOR, Session};
 use crate::agent::runtime::{
@@ -160,6 +160,11 @@ impl Session {
             )?;
         }
 
+        // 派发窗口关闭（与 deliver 同一纪律）：run 任务要等 start_tx 触发后才
+        // 自己置 Running，而成员表登记先于它——空档里进来的投递会把状态
+        // 误判成空闲、在同一 runtime 上再起一轮（两轮并发写同一份上下文）。
+        // 登记前同步置 Running
+        runtime.lock().await.set_state(AgentRunState::Running);
         let (start_tx, start_rx) = tokio::sync::oneshot::channel();
         let run = prepared_run.spawn_after(start_rx);
         self.sub_agents.insert(
@@ -258,7 +263,6 @@ impl Session {
             return;
         }
         entry.last_active = std::time::Instant::now();
-        entry.transition = None;
         // 执行收尾设了 Completed，这里覆盖回 Idle（子 agent 的常态是待机）
         rt.set_state(AgentRunState::Idle);
         let outcome_summary = match &result {
@@ -424,12 +428,11 @@ impl Session {
                 max
             ));
         }
-        // 克隆主 runtime 状态，改身份成子 agent（id/parent/kind）。
+        // 克隆主 runtime 状态，改身份成子 agent（id/parent；恢复侧恒为 Sub）。
         // 工具筛选策略原样继承，子角色排除项由 Step 组装统一应用。
         let mut cp = main_runtime.lock().await.checkpoint().await;
         cp.id = agent_id.clone();
         cp.parent = Some(MAIN_ACTOR.to_string());
-        cp.kind = AgentKind::Sub;
         // 子 agent 的执行端与主分流：自己的事件通道 + 子流 persist
         let sub_tx = AgentEventStream::new(self.id.clone(), agent_id.clone());
         let deps = self.deps.runtime_deps(
@@ -473,6 +476,9 @@ impl Session {
                 )?;
             }
 
+            // 同 spawn_sub_agent：登记进成员表前同步置 Running，关掉
+            // 「成员表已见、run 未起」的派发窗口
+            runtime.lock().await.set_state(AgentRunState::Running);
             let (start_tx, start_rx) = tokio::sync::oneshot::channel();
             let run = prepared_run.spawn_after(start_rx);
             session.sub_agents.insert(
@@ -550,7 +556,7 @@ impl Session {
             // 「休眠唤醒」重建第二份 runtime，同一 agent 的历史被两处并发写
             {
                 let rt = runtime.lock().await;
-                if rt.state != AgentRunState::Idle
+                if rt.is_busy()
                     || !rt.pending.is_empty()
                     || rt.pending_interaction.is_some()
                 {
@@ -593,12 +599,6 @@ impl Session {
         agent_id: &str,
         notice: crate::agent::tasks::Notice,
     ) -> Result<(), String> {
-        let (kind, sender) = notice.source.identity();
-        let text = match notice.source.label() {
-            label if label.is_empty() => notice.text.clone(),
-            label => format!("{label} {}", notice.text),
-        };
-        let text = text.as_str();
         let run_lease = self
             .work_lease()
             .await
@@ -623,17 +623,17 @@ impl Session {
         // 只入队，不叫醒空闲子 agent
         let wake = notice.source.wakes();
         let on_done = Some(self.sub_done_callback(&agent_id));
-        let msg = Message::from_parts(
-            sender,
-            kind,
-            vec![wem_protocol::message::ContentBlock::Text {
-                text: text.to_string(),
-            }],
-        );
+        // 注入消息统一由 Notice::to_message 构造（与主 agent 投递路径同一份拼写）
+        let msg = notice.to_message();
+        // 摘要取注入文本的头部（带来源标签）——msg 随投递按值移走，先取出
+        let summary_text = msg.text_content().unwrap_or_default().to_string();
 
         let runtime = entry.runtime.clone();
         let outcome = if let Some(runtime) = runtime {
-            let mode = if runtime.lock().await.state == AgentRunState::Idle {
+            // 忙闲判据与 deliver 同源（is_busy）：完成回调把子 agent 归位
+            // Idle 前有一个短暂的 Settled 窗口，按 state == Idle 会误判成
+            // 忙而改走 Steer——消息进了队列却没有轮在跑，晾到下次投递
+            let mode = if !runtime.lock().await.is_busy() {
                 DeliveryMode::FollowUp
             } else {
                 DeliveryMode::Steer
@@ -689,7 +689,7 @@ impl Session {
             entry.run = Some(run);
         }
         if started {
-            entry.summary = crate::util::truncate_chars(text.trim(), 80);
+            entry.summary = crate::util::truncate_chars(summary_text.trim(), 80);
             entry.last_active = std::time::Instant::now();
             if let Some(db) = self.deps.db.as_ref() {
                 crate::repo::agent_repo::update_summary_and_status(
@@ -715,21 +715,21 @@ impl Session {
         let agent_id = self
             .resolve_agent(from_id)
             .await
-            .ok_or_else(|| format!("sub agent {from_id} does not exist"))?;
+            .ok_or_else(|| format!("子 agent {from_id} 不存在（传 id 或名字）"))?;
         let entry = self
             .sub_agents
             .get(&agent_id)
             .map(|entry| entry.value().clone())
-            .ok_or_else(|| format!("sub agent {agent_id} does not exist"))?;
+            .ok_or_else(|| format!("子 agent {agent_id} 不存在"))?;
         let runtime = {
             let entry = entry.lock().await;
             entry
                 .runtime
                 .clone()
-                .ok_or_else(|| format!("sub agent {agent_id} is hibernated"))?
+                .ok_or_else(|| format!("子 agent {agent_id} 已休眠"))?
         };
         let Some(_lease) = self.work_lease().await else {
-            return Err("session is closing; message was not delivered".to_string());
+            return Err("会话正在关闭，消息未送达".to_string());
         };
         let name = self.agent_label(&agent_id).await;
         self.execution

@@ -106,15 +106,19 @@ impl ShellTool for ShellExec {
 
 /// 命令是不是「纯等待」：是则返回最长的一段等待秒数。
 ///
-/// 判定放宽（宁可漏判不可误杀）：按顺序连接符切段，回显段忽略，剩下的段
-/// 必须全是认得出的睡眠写法；任何一段认不出就整体不算纯等待。认不出的
-/// 命令照常放行——真命令不能被拦，误杀比漏判代价大得多
+/// 判定放宽（宁可漏判不可误杀）：按顺序连接符切段，回显段与导航段忽略，
+/// 剩下的段必须全是认得出的睡眠写法；任何一段认不出就整体不算纯等待。
+/// 认不出的命令照常放行——真命令不能被拦，误杀比漏判代价大得多。
+///
+/// 导航段（cd / Set-Location）必须与回显同级忽略：命令几乎都以
+/// 「cd 工作目录;」开头，不忽略的话 sleep 前面挂个 cd 就绕过守卫了
+/// （实拍：cd X; Start-Sleep -Seconds 3; "tick" 被当成真命令放行）
 fn pure_wait_secs(command: &str) -> Option<f64> {
     let mut max = 0.0f64;
     let mut saw_sleep = false;
     for segment in split_segments(command) {
         let segment = segment.trim();
-        if segment.is_empty() || is_echo_segment(segment) {
+        if segment.is_empty() || is_echo_segment(segment) || is_nav_segment(segment) {
             continue;
         }
         let secs = sleep_seconds(segment)?;
@@ -173,7 +177,17 @@ fn split_segments(command: &str) -> Vec<String> {
 fn is_echo_segment(segment: &str) -> bool {
     starts_with_command(segment, "write-output")
         || starts_with_command(segment, "echo")
+        || starts_with_command(segment, "write-host")
         || is_quoted_string_only(segment)
+}
+
+/// 导航段：只切目录、不干活（cd / Set-Location / chdir / pushd）。与回显
+/// 同级忽略——否则「cd 之后 sleep」的常见写法整体逃过纯等待判定
+fn is_nav_segment(segment: &str) -> bool {
+    starts_with_command(segment, "cd")
+        || starts_with_command(segment, "set-location")
+        || starts_with_command(segment, "chdir")
+        || starts_with_command(segment, "pushd")
 }
 
 /// 段以给定命令词开头（大小写不敏感；词后必须是空白或结束，避免
@@ -267,6 +281,29 @@ mod tests {
         for gone in ["exec_command", "write_stdin"] {
             assert!(!names.contains(&gone.to_string()), "{gone} 不应单独暴露");
         }
+    }
+
+    /// 纯等待识别的判定矩阵：导航段 / 回显段与睡眠同级，任何认不出的
+    /// 真命令段都整体放行。cd 前缀曾让「cd X; Start-Sleep N; "tick"」逃过
+    /// 守卫（实拍空转），这里钉死
+    #[test]
+    fn pure_wait_detection_ignores_nav_and_echo() {
+        // 导航 + 睡眠 + 裸字符串回显 → 仍是纯等待（cd 不再当护身符）
+        assert_eq!(
+            pure_wait_secs(r#"cd L:\CCSpace\Wem\wem-rs; Start-Sleep -Seconds 3; "tick""#),
+            Some(3.0)
+        );
+        // Write-Host 回显同样忽略
+        assert_eq!(
+            pure_wait_secs("Set-Location /tmp; Write-Host ready; sleep 5"),
+            Some(5.0)
+        );
+        // 有真命令段 → 整体不算纯等待（真命令不能被拦）
+        assert_eq!(pure_wait_secs("cd /tmp; cargo build; sleep 3"), None);
+        // 只有导航，没有睡眠 → 不算纯等待
+        assert_eq!(pure_wait_secs("cd /tmp; echo hi"), None);
+        // 短等待（低于拒绝阈值）也被识别为纯等待，由调用方按阈值放行
+        assert_eq!(pure_wait_secs("sleep 0.4; echo done"), Some(0.4));
     }
 
     #[test]

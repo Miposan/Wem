@@ -271,15 +271,21 @@ fn summary_input(messages: &[Message]) -> String {
 }
 
 /// 从消息段提取工具调用涉及的文件路径（去重排序；供摘要的 Files touched 段）
+/// apply_patch 的目标在 patch 文本里（input 无 path 字段），走 apply_patch
+/// 模块自己的头部解析——格式权威只此一家，不在这里重写
 fn extract_file_paths(messages: &[Message]) -> String {
     use std::collections::BTreeSet;
     let mut paths = BTreeSet::new();
     for msg in messages {
         for block in &msg.content {
-            if let ContentBlock::ToolUse { input, .. } = block
-                && let Some(p) = input.get("path").and_then(|v| v.as_str())
-            {
-                paths.insert(p.to_string());
+            if let ContentBlock::ToolUse { name, input, .. } = block {
+                if name == "apply_patch" {
+                    if let Some(patch) = input.get("patch").and_then(|v| v.as_str()) {
+                        paths.extend(crate::agent::tools::apply_patch::patch_targets(patch));
+                    }
+                } else if let Some(p) = input.get("path").and_then(|v| v.as_str()) {
+                    paths.insert(p.to_string());
+                }
             }
         }
     }

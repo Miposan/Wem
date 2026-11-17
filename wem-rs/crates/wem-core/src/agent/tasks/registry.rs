@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{broadcast, mpsc};
 
+use wem_protocol::message::{ContentBlock, Message};
+
 use crate::agent::tools::ToolAppId;
 
 /// 受管对象所属的域。App 对象使用 ToolAppId；子 Agent 是会话域的一等
@@ -329,6 +331,21 @@ impl Notice {
             text,
             source: wem_protocol::session::InboundSource::System,
         }
+    }
+
+    /// 通知 → 注入消息：来源标签打头（label 为空则原文），消息身份
+    ///（kind + sender）由 source.identity() 决定。主 agent（inject_and_start）
+    /// 与子 agent（deliver_to_sub_agent）两条投递路径共用——标签拼写与
+    /// 消息形态只此一份，不会漂移
+    pub fn to_message(&self) -> Message {
+        let label = self.source.label();
+        let text = if label.is_empty() {
+            self.text.clone()
+        } else {
+            format!("{label} {}", self.text)
+        };
+        let (kind, sender) = self.source.identity();
+        Message::from_parts(sender, kind, vec![ContentBlock::Text { text }])
     }
 }
 

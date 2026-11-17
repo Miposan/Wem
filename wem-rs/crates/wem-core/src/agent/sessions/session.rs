@@ -32,7 +32,7 @@ use crate::agent::context::effective_context_budget;
 use crate::agent::runtime::PendingInteraction;
 use crate::agent::runtime::loop_runner::{InputPersistFn, PersistFn};
 use crate::agent::runtime::{
-    AgentEventStream, AgentRuntime, Delivered, Delivery, ExecutionResources, RunHandle, WorkLease,
+    AgentEventStream, AgentRuntime, Delivery, ExecutionResources, RunHandle, WorkLease,
 };
 use crate::agent::tasks::Notice;
 use crate::agent::tools::ToolRole;
@@ -253,19 +253,19 @@ impl Session {
         });
     }
 
-    /// 一条通知的完整投递（泵的循环体）：可见性广播 + 路由 + 注入。
+    /// 一条通知的完整投递（泵的循环体）：路由 + 注入。
+    ///
+    /// 显示路径只有一条：泵内每条通知都会注入某个 agent 的队列
+    ///（inject_notice → deliver），客户端经 InputQueued（排队区）/
+    /// InputClaimed → 消息投影（对话流）看到它——此处再广播 SystemNotice
+    /// 就是同一事实两条显示路（ℹ 一条、投影一条，子 agent 汇报曾双显），
+    /// 且广播恒发主 agent 流、与注入目标脱钩。SystemNotice 只保留给不进
+    /// 任何队列的纯广播（loop_runner 的容灾切换/压缩停滞警告、回退回执）。
     ///
     /// panic 隔离与工具执行（tool_executor）同一套纪律：投递路径上任何
     /// 一处炸掉都转成带原因的 ERROR 后返回，泵继续消费下一条——
     /// 这也让下一次 panic 第一次变得可诊断
     async fn deliver_one_notice(self: &Arc<Self>, notice: Notice) {
-        // 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流——
-        // 人类不想读这类噪音；子 agent 汇报与系统提示照常显示
-        if notice.source.shown_in_chat() {
-            let _ = self.event_tx.send(AgentEvent::SystemNotice {
-                text: notice.text.clone(),
-            });
-        }
         match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
             self.inject_notice(notice),
         ))
@@ -635,7 +635,7 @@ impl Session {
         let lifecycle = match runtime.as_ref() {
             None => AgentMembershipState::Hibernated,
             Some(runtime) => {
-                if runtime.lock().await.state == AgentRunState::Idle {
+                if !runtime.lock().await.is_busy() {
                     AgentMembershipState::Idle
                 } else {
                     AgentMembershipState::Active
@@ -761,25 +761,28 @@ impl Session {
                 *running_tasks.entry(task.agent_id.clone()).or_default() += 1;
             }
         }
-        let main_status = {
+        let (main_status, main_config_model) = {
             let rt = main_runtime.lock().await;
-            rt.state.as_str().to_string()
+            (rt.state.as_str().to_string(), rt.config.model.clone())
         };
+        let main_model = self.effective_model(&main_config_model);
         let mut sub_agents = Vec::new();
         for m in snapshot {
-            // 休眠成员（runtime 已销毁）状态由 None 直接表达，不占锁
+            // 状态与模型同源：有运行时在 rt 锁内一次取齐；休眠成员（runtime
+            // 已销毁）状态由 None 直接表达，模型从持久层读——唤醒路径读的
+            // 也是这份配置，界面显示与真正生效必须是同一份
+            let (runtime_status, config_model) = match &m.runtime {
+                Some(rt) => {
+                    let rt = rt.lock().await;
+                    (rt.state.as_str().to_string(), rt.config.model.clone())
+                }
+                None => ("hibernated".to_string(), self.stored_agent_model(&m.id)),
+            };
+            // 在途的取消/释放压过运行时状态：它描述的正是「即将结束」
             let status = match m.transition {
                 Some(AgentTransition::Cancel) => "cancelling".to_string(),
                 Some(AgentTransition::Release) => "releasing".to_string(),
-                None if m.runtime.is_none() => "hibernated".to_string(),
-                None => m
-                    .runtime
-                    .expect("runtime checked")
-                    .lock()
-                    .await
-                    .state
-                    .as_str()
-                    .to_string(),
+                None => runtime_status,
             };
             let owned = running_tasks.get(&m.id).copied().unwrap_or(0);
             sub_agents.push(RosterEntry {
@@ -788,6 +791,7 @@ impl Session {
                 name: m.name,
                 summary: m.summary,
                 status,
+                model: self.effective_model(&config_model),
                 running_tasks: owned,
             });
         }
@@ -798,6 +802,7 @@ impl Session {
                 name: String::new(),
                 summary: main_status.clone(),
                 status: main_status,
+                model: main_model,
                 running_tasks: running_tasks.get(MAIN_ACTOR).copied().unwrap_or(0),
             },
             sub_agents,
@@ -812,6 +817,8 @@ impl Session {
                     agent_id: Some(r.agent_id.clone()),
                     name: String::new(),
                     summary: format!("[{}] {}", r.kind.label(), r.summary),
+                    // 后台命令不跑模型：这里是「这一行没有模型」的如实留空
+                    model: String::new(),
                     running_tasks: 0,
                 })
                 .collect(),
@@ -845,6 +852,25 @@ impl Session {
         roster
     }
 
+    /// 配置里的 model 字段 → 实际生效的模型名。空串落默认的判据只在
+    /// registry::resolve_window 一处；roster 交给界面的是真实模型名，
+    /// 不是可能为空的原始配置值
+    fn effective_model(&self, config_model: &str) -> String {
+        let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
+        registry.resolve_window(config_model).0.to_string()
+    }
+
+    /// 休眠成员的模型从持久层读：runtime 已销毁，agents 表里的配置就是它的
+    /// 全部状态（唤醒路径读的也是这同一份）
+    fn stored_agent_model(&self, agent_id: &str) -> String {
+        self.deps
+            .db
+            .as_ref()
+            .and_then(|db| crate::repo::agent_repo::get_config(db, agent_id))
+            .map(|config| config.model)
+            .unwrap_or_default()
+    }
+
     // ─── 执行（起一轮 / 打断 / 审批 / 压缩 / 后台回流）────────
 
     /// 启动一轮对话。在线事件只进入本 Agent 的显式订阅流，不经过全局广播。
@@ -859,7 +885,6 @@ impl Session {
         delivery: Option<wem_protocol::session::DeliveryMode>,
         attachments: Vec<String>,
     ) -> Result<(), StartChatError> {
-        use wem_protocol::session::DeliveryMode;
         let run_lease = self.work_lease().await.ok_or(StartChatError::SessionBusy)?;
         let runtime = self.runtime();
         // 先构造完整消息（文本 + 物化附件；含文件 IO，锁外做一次，
@@ -903,15 +928,9 @@ impl Session {
             },
         )
         .await;
-        if let Ok(Delivered::Queued(position)) = outcome {
-            let hint = match mode {
-                DeliveryMode::Steer => "下一轮执行前生效",
-                DeliveryMode::FollowUp => "本任务结束后接续",
-            };
-            let _ = self.event_tx.send(AgentEvent::SystemNotice {
-                text: format!("已排队：第 {position} 位（{hint}）"),
-            });
-        }
+        // 排队回执不发 SystemNotice：InputQueued 事件已携带排队信息（id / 文本 /
+        // 来源 / 档位），TUI 的排队区据此渲染——再发一条文本通知就是同一事实
+        // 走两条路，客户端还得靠猜前缀过滤（此前正是这样）
         outcome.map_err(StartChatError::EventLog)?;
         self.signal_metadata();
         Ok(())
@@ -925,22 +944,33 @@ impl Session {
             .work_lease()
             .await
             .ok_or_else(|| "会话正在关闭，不能撤回排队输入".to_string())?;
-        let input = self
-            .runtime()
-            .lock()
-            .await
-            .dequeue(id)
-            .ok_or_else(|| "排队条目不存在（可能已被消费）".to_string())?;
-        let text = input.message.text_content().unwrap_or_default().to_string();
         let persist: InputPersistFn = self
             .deps
             .main_input_persist_fn(main_agent_key(&self.id), self.id.clone());
-        persist(InputCommand::Claim {
-            ids: vec![id.to_string()],
-        })?;
+        let (text, source) = {
+            let runtime = self.runtime();
+            let mut rt = runtime.lock().await;
+            if !rt.pending.iter().any(|item| item.id == id) {
+                return Err("排队条目不存在（可能已被消费）".to_string());
+            }
+            // 先销账、后摘队列：persist 失败（DB 层故障）提前返回时内存未动，
+            // 账本与队列保持一致——重装载不会把已撤回的输入复活。确认存在
+            // 与销账在同一把 runtime 锁内，中间没有消费窗口
+            persist(InputCommand::Claim {
+                ids: vec![id.to_string()],
+            })?;
+            let Some(input) = rt.dequeue(id) else {
+                // 同一把锁内刚确认存在，dequeue 必定命中
+                unreachable!("已确认条目存在，dequeue 不可能落空");
+            };
+            (
+                input.message.text_content().unwrap_or_default().to_string(),
+                input.source,
+            )
+        };
         let _ = self.event_tx.send(AgentEvent::InputClaimed {
             id: id.to_string(),
-            source: input.source,
+            source,
         });
         self.signal_metadata();
         Ok(text)
@@ -1009,6 +1039,9 @@ impl Session {
             .await
             .ok_or_else(|| "会话正在关闭".to_string())?;
         let runtime = self.runtime();
+        let persist: InputPersistFn = self
+            .deps
+            .main_input_persist_fn(main_agent_key(&self.id), self.id.clone());
         let cleared = {
             let mut rt = runtime.lock().await;
             rt.cancel.cancel();
@@ -1017,18 +1050,26 @@ impl Session {
             // 状态归位交给 run 自己退出时完成（spawn 任务的 generation 守卫
             // 挡住迟到写）；在这里提前置 Idle 会让新 run 与未退出的旧 run
             // 并发跑同一个 runtime
-            rt.clear_next_step()
+            //
+            // 销账先于摘队列（与 dequeue_input 同一纪律）：先在同一把锁内
+            // 点名这批条目、整批一次销账——persist 失败提前返回时队列未动，
+            // 账本与内存一致，重装载不会把被丢弃的消息复活；销账成功后再
+            // 摘，摘掉的必然就是刚销账的这批（deliver 想插队也得先过这把锁）
+            let ids: Vec<String> = rt
+                .pending
+                .iter()
+                .filter(|item| item.timing == crate::agent::runtime::DeliveryTiming::NextStep)
+                .map(|item| item.id.clone())
+                .collect();
+            if ids.is_empty() {
+                Vec::new()
+            } else {
+                persist(InputCommand::Claim { ids })?;
+                rt.clear_next_step()
+            }
         };
-        // 被清的条目逐条销账 + 广播：不销的话账本里仍是「已入队未投递」，
-        // 重启装载时会被重投——被主动丢弃的消息就复活了；不广播则
-        // 客户端的排队条永远挂着
-        let persist: InputPersistFn = self
-            .deps
-            .main_input_persist_fn(main_agent_key(&self.id), self.id.clone());
+        // 被清的条目逐条广播：不广播则客户端的排队条永远挂着
         for (id, source) in cleared {
-            persist(InputCommand::Claim {
-                ids: vec![id.clone()],
-            })?;
             let _ = self.event_tx.send(AgentEvent::InputClaimed { id, source });
         }
         self.signal_metadata();
@@ -1280,7 +1321,7 @@ impl Session {
         // 回退会改变“哪些事实属于当前世界”，与执行现场交错会出现旧任务写新视图。
         let runtime = self.runtime();
         let rt = runtime.lock().await;
-        if rt.state != AgentRunState::Idle {
+        if rt.is_busy() {
             return Err(format!(
                 "会话正在运行（{:?}），先等这轮结束再回退",
                 rt.state
@@ -1496,7 +1537,7 @@ impl Session {
         let runtime = self.runtime();
         let cm = {
             let mut rt = runtime.lock().await;
-            if rt.state != AgentRunState::Idle || !rt.pending.is_empty() {
+            if rt.is_busy() || !rt.pending.is_empty() {
                 return Err("会话空闲且没有排队输入后才能压缩".to_string());
             }
             // 占位（不发事件）：压缩期间 start_chat 因 Running 拒绝新执行
@@ -1544,7 +1585,7 @@ impl Session {
         let runtime = self.runtime();
         {
             let rt = runtime.lock().await;
-            if rt.state != AgentRunState::Idle || !rt.pending.is_empty() {
+            if rt.is_busy() || !rt.pending.is_empty() {
                 return Err("会话空闲且没有排队输入后才能清空".to_string());
             }
             let cm = rt.context_manager.clone();
@@ -1593,20 +1634,10 @@ impl Session {
             tracing::info!(source = %notice.source.label(), "通知只入队、不唤醒");
         }
 
-        // 模型可见的来源前缀：任务完成、定时唤醒、子 agent 汇报各自带标记，
-        // 模型据此区分「用户说的」与「机器报的」
-        let label = notice.source.label();
-        let text = if label.is_empty() {
-            notice.text
-        } else {
-            format!("{label} {}", notice.text)
-        };
-        let (kind, sender) = notice.source.identity();
-        let msg = Message::from_parts(
-            sender,
-            kind,
-            vec![wem_protocol::message::ContentBlock::Text { text }],
-        );
+        // 注入消息统一由 Notice::to_message 构造（来源标签打头 + identity 定
+        // 消息身份，模型据此区分「用户说的」与「机器报的」）——与子 agent
+        // 投递路径共用同一份拼写
+        let msg = notice.to_message();
         AgentRuntime::deliver(
             &runtime,
             &self.id,
@@ -1738,7 +1769,7 @@ impl Session {
         }
         for runtime in runtimes {
             let rt = runtime.lock().await;
-            if rt.state != AgentRunState::Idle
+            if rt.is_busy()
                 || !rt.pending.is_empty()
                 || rt.pending_interaction.is_some()
             {
@@ -1823,24 +1854,55 @@ impl Session {
         permission.lock().await.snapshot()
     }
 
-    pub async fn set_model(&self, model: String) -> Result<(), String> {
+    /// 切换模型。agent_id 缺省（或 main）= 主 agent；其余按现有寻址规则
+    ///（id 或派发时给的名字）解析成子 agent 成员。
+    ///
+    /// 生效时机是下一轮：每轮开头的 resolve_turn_model 重新读 config，本轮
+    /// 已冻结的模型与窗口不变——所以这里既不打断运行中的一轮，也不为它失败
+    /// 回滚。成功后推一次元数据，roster 里的 model 随之更新（界面芯片跟上）
+    pub async fn set_agent_model(
+        &self,
+        agent_id: Option<&str>,
+        model: String,
+    ) -> Result<(), String> {
         let _lease = self
             .work_lease()
             .await
             .ok_or_else(|| "会话正在关闭，不能切换模型".to_string())?;
-        let runtime = self.runtime();
-        let model = {
-            let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
-            let model = if model.is_empty() {
-                registry.default_model().to_string()
-            } else {
-                model
-            };
-            if registry.resolve(&model).is_none() {
-                return Err(format!("模型 '{model}' 未注册（无对应 provider 端点）"));
-            }
+        let target = match agent_id.map(str::trim).filter(|id| !id.is_empty()) {
+            None => MAIN_ACTOR.to_string(),
+            Some(needle) => self
+                .resolve_agent(needle)
+                .await
+                .ok_or_else(|| format!("agent {needle} 不存在"))?,
+        };
+        let model = self.registered_model(model)?;
+        if target == MAIN_ACTOR {
+            self.set_main_model(model).await?;
+        } else {
+            self.set_sub_model(&target, model).await?;
+        }
+        self.signal_metadata();
+        Ok(())
+    }
+
+    /// 模型名的唯一入口校验：空串落全局默认，未注册当场拒绝（配置里留一个
+    /// 路由不了的名字，之后每轮都只是「模型未注册」的失败轮）
+    fn registered_model(&self, model: String) -> Result<String, String> {
+        let registry = self.deps.models.read().unwrap_or_else(|e| e.into_inner());
+        let model = if model.is_empty() {
+            registry.default_model().to_string()
+        } else {
             model
         };
+        if registry.resolve(&model).is_none() {
+            return Err(format!("模型 '{model}' 未注册（无对应 provider 端点）"));
+        }
+        Ok(model)
+    }
+
+    async fn set_main_model(&self, model: String) -> Result<(), String> {
+        let runtime = self.runtime();
         let (old_config, new_config) = {
             let mut rt = runtime.lock().await;
             let old_config = rt.config.clone();
@@ -1852,6 +1914,44 @@ impl Session {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// 子 agent 的模型切换：有运行时改内存配置并落库（失败回滚）；休眠成员
+    ///（runtime 已销毁）直接写库，唤醒时按库里那份配置重建运行时
+    async fn set_sub_model(&self, agent_id: &str, model: String) -> Result<(), String> {
+        let entry = self
+            .sub_agents
+            .get(agent_id)
+            .map(|entry| entry.value().clone())
+            .ok_or_else(|| format!("agent {agent_id} 不存在"))?;
+        let runtime = entry.lock().await.runtime.clone();
+        match runtime {
+            // 锁纪律（同 set_app_enabled）：rt 锁只包住「读旧值 + 写新值」，
+            // 落库在锁外——持久层 IO 不占运行时锁，失败再取锁回滚
+            Some(runtime) => {
+                let (old_config, new_config) = {
+                    let mut rt = runtime.lock().await;
+                    let old_config = rt.config.clone();
+                    rt.config.model = model;
+                    (old_config, rt.config.clone())
+                };
+                if let Err(error) = self.persist_agent_config(agent_id, &new_config) {
+                    runtime.lock().await.config = old_config;
+                    return Err(error);
+                }
+                Ok(())
+            }
+            // 休眠：库里那份配置就是它的全部状态，写进去即等于换了模型
+            None => {
+                let Some(db) = self.deps.db.as_ref() else {
+                    return Err(format!("agent {agent_id} 已休眠，且无持久层可写入模型"));
+                };
+                let mut config = crate::repo::agent_repo::get_config(db, agent_id)
+                    .ok_or_else(|| format!("agent {agent_id} 缺少登记配置"))?;
+                config.model = model;
+                crate::repo::agent_repo::set_config(db, agent_id, &config)
+            }
+        }
     }
 
     /// 会话级思考档位（变更入流，重启后保持）
@@ -1906,27 +2006,39 @@ impl Session {
             return Err(format!("App {app_id} 是核心能力，不能禁用"));
         }
 
-        let mut rt = runtime.lock().await;
-        let role = match rt.kind {
-            AgentKind::Main => ToolRole::Main,
-            AgentKind::Sub => ToolRole::SubAgent,
+        // 锁纪律（同 agent_snapshot / clear_conversation）：rt 锁内只取快照，
+        // cm 锁单独拿——压缩在 cm 锁内跨网络 await（最长 120s），嵌套持 rt 锁
+        // 等 cm 会把 deliver / abort / 通知注入一起拖住
+        let (role, old_config, context_manager) = {
+            let rt = runtime.lock().await;
+            let role = match rt.kind {
+                AgentKind::Main => ToolRole::Main,
+                AgentKind::Sub => ToolRole::SubAgent,
+            };
+            (role, rt.config.clone(), rt.context_manager.clone())
         };
-        let old_config = rt.config.clone();
         let mut new_config = old_config.clone();
         new_config.enabled_apps.retain(|current| current != app_id);
         if enabled {
             new_config.enabled_apps.push(app_id.to_string());
         }
+        // 两份 schema 预算一把 cm 锁内取齐：policy_for 只读配置，这里不假设
+        // enabled_apps 与预算无关，新旧各算一次
+        let (old_budget, new_budget) = {
+            let cm = context_manager.lock().await;
+            (
+                cm.policy_for(&old_config).tool_schema_budget,
+                cm.policy_for(&new_config).tool_schema_budget,
+            )
+        };
 
+        // surface 解析与校验都在锁外
         let current_surface = crate::agent::tools::AgentToolSet::resolve(
             &self.deps.tools,
             role,
             &old_config.allowed_tools,
             &old_config.enabled_apps,
-            {
-                let cm = rt.context_manager.lock().await;
-                cm.policy_for(&old_config).tool_schema_budget
-            },
+            old_budget,
         );
         if !current_surface.discoverable_app_ids().contains(app_id) {
             return Err(format!(
@@ -1944,10 +2056,7 @@ impl Session {
             role,
             &new_config.allowed_tools,
             &new_config.enabled_apps,
-            {
-                let cm = rt.context_manager.lock().await;
-                cm.policy_for(&new_config).tool_schema_budget
-            },
+            new_budget,
         );
         if enabled
             && next_surface
@@ -1960,6 +2069,12 @@ impl Session {
             ));
         }
 
+        // 重取 rt 锁提交：期间配置被并发改动（set_model / set_thinking 等）
+        // 就放弃本次而不是覆盖，调用方带新状态重算
+        let mut rt = runtime.lock().await;
+        if rt.config != old_config {
+            return Err("配置已并发变更，请重试".to_string());
+        }
         self.persist_agent_config(agent_id, &new_config)?;
         rt.config = new_config;
         Ok(())

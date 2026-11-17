@@ -213,7 +213,8 @@ pub struct AgentLoop {
     retry_policy: RetryPolicy,
     /// 事件广播发送端
     pub(crate) event_tx: AgentEventStream,
-    /// 取消令牌：loop 级，start_chat_stream 每次发新的（一次性信号，不换会废掉会话）
+    /// 当前轮的取消令牌（runtime 轮级令牌的 clone；deliver 起每一轮都会换
+    /// 新令牌——一次性信号，不换则上一轮 abort 的旧令牌会让本轮起步即退出）
     pub(crate) cancel: tokio_util::sync::CancellationToken,
     /// 会话事件写入回调（append-only；首条用户消息在回调内部触发会话物化）
     pub(crate) persist_fn: PersistFn,
@@ -255,11 +256,11 @@ impl AgentLoop {
         };
         let (model, provider, model_window) = {
             let registry = self.models.read().unwrap_or_else(|e| e.into_inner());
-            let requested = if agent_config.model.is_empty() {
-                registry.default_model().to_string()
-            } else {
-                agent_config.model.clone()
-            };
+            // 空串落默认模型的判据走注册表的单一帮手，窗口顺带取回：
+            // 路由失败时窗口按 requested 算（config.model 可能是空串或
+            // 未注册名，一律落回全局默认——与成功路径同源）
+            let (requested, requested_window) = registry.resolve_window(&agent_config.model);
+            let requested = requested.to_string();
             match registry.resolve_route(&requested, &agent_config) {
                 Ok((model, provider)) => {
                     let context_budget = registry.context_budget(&model);
@@ -269,11 +270,7 @@ impl AgentLoop {
                     // 路由失败的原因要留痕：模型未注册 / provider 消失，
                     // 下游 generate_model_output 报「模型未注册」时能对上因
                     tracing::warn!(model = %agent_config.model, %error, "模型路由失败");
-                    // 窗口用 requested 算（而不是 config.model）：后者可能是
-                    // 空串或未注册名，一律落回全局默认——与成功路径同源。
-                    // 先取预算再移走 requested，元组里一个 move 一个借用不共存
-                    let budget = registry.context_budget(&requested);
-                    (requested, None, budget)
+                    (requested, None, requested_window)
                 }
             }
         };
@@ -583,30 +580,30 @@ impl AgentLoop {
                         ))
                         .await);
                 }
-                Err(e)
-                    if !fallback_tried
-                        && self.fallback_input(&input, &turn_model).await.is_some() =>
-                {
+                Err(e) if !fallback_tried => {
                     // 容灾（3.4）：主模型失败（重试已耗尽）且配了备选——切备
                     // 重试一次（同一份组装产物；备选也败则走普通失败）。只切一次
-                    fallback_tried = true;
-                    let retry_input = self
-                        .fallback_input(&input, &turn_model)
-                        .await
-                        .expect("fallback_input 上面刚判过 Some");
-                    tracing::warn!(error = %e, fallback = %retry_input.model, "主模型失败，切备选模型重试");
-                    let _ = self.event_tx.send(AgentEvent::SystemNotice {
-                        text: format!(
-                            "主模型调用失败（{e}），已切换备选模型 {} 重试",
-                            retry_input.model
-                        ),
-                    });
-                    match self.generate_model_output(&retry_input).await {
-                        Ok(output) => output,
-                        Err(e2) => {
-                            self.advance_phase(&mut phase, Phase::Failed)?;
-                            return Err(self.fail_session(e2).await);
+                    // 备选解析只做一次：models 是热重载注册表，guard 与 body
+                    // 各查一次的间隙里备选可能消失，不能靠「上面刚判过」兜底
+                    if let Some(retry_input) = self.fallback_input(&input, &turn_model).await {
+                        fallback_tried = true;
+                        tracing::warn!(error = %e, fallback = %retry_input.model, "主模型失败，切备选模型重试");
+                        let _ = self.event_tx.send(AgentEvent::SystemNotice {
+                            text: format!(
+                                "主模型调用失败（{e}），已切换备选模型 {} 重试",
+                                retry_input.model
+                            ),
+                        });
+                        match self.generate_model_output(&retry_input).await {
+                            Ok(output) => output,
+                            Err(e2) => {
+                                self.advance_phase(&mut phase, Phase::Failed)?;
+                                return Err(self.fail_session(e2).await);
+                            }
                         }
+                    } else {
+                        self.advance_phase(&mut phase, Phase::Failed)?;
+                        return Err(self.fail_session(e).await);
                     }
                 }
                 Err(e) => {
@@ -672,8 +669,10 @@ impl AgentLoop {
                     && send_to_main_nudges < MAX_SEND_TO_MAIN_NUDGES
                 {
                     send_to_main_nudges += 1;
+                    // sender 用专属名而不是 system：投影层按「Notice 且非
+                    // system」隐藏机器催促——它是对模型的私话，不该进对话流
                     let msg = Message::from_parts(
-                        MessageSender::new(MessageSender::SYSTEM),
+                        MessageSender::new("runtime-nudge"),
                         MessageKind::Notice,
                         vec![ContentBlock::Text {
                             text: "send_to_main required: call it with the complete question, progress update, or result report before finishing this run. If you are waiting on a background command, just end the run — its completion notice will wake you.".to_string(),
@@ -739,35 +738,16 @@ impl AgentLoop {
             }
 
             self.advance_phase(&mut phase, Phase::ExecutingTools)?;
-            // 截断防御：args 解析失败的调用不执行，直接产出错误 tool_result
-            // （输出被 token 上限截断时参数是半截 JSON，执行结果不可预期；
-            // 判错结果回传模型让它重发，且配对不变量不破——每个 tool_use
-            // 都有对应 tool_result）
-            let mut results: Vec<ToolCallOutcome> = Vec::new();
-            let mut runnable: Vec<&PendingToolCall> = Vec::new();
-            for tc in &output.tool_calls {
-                if serde_json::from_str::<serde_json::Value>(&tc.args_json).is_ok() {
-                    runnable.push(tc);
-                } else {
-                    tracing::warn!(tool = %tc.name, "tool_call 参数不是合法 JSON（疑似截断），跳过执行");
-                    results.push(ToolCallOutcome {
-                        id: tc.id.clone(),
-                        result: ToolResult {
-                            content: "参数无效（疑似输出被截断），请重新发起该调用".to_string(),
-                            images: Vec::new(),
-                            artifact: None,
-                            outcome: crate::agent::tools::Outcome::Fault,
-                        },
-                        summary: format!("调用 {} 参数无效", tc.name),
-                    });
-                }
-            }
             let tool_set = input
                 .context
                 .tool_set()
                 .expect("ModelContext 必须包含 ToolSet");
-            let executed = self.execute_tools(&runnable, &session_id, tool_set).await;
-            results.extend(executed);
+            // args 截断防御在 execute_tools 的 Invalid 分支统一做：半截
+            // JSON 直接判错回灌模型重发，配对不变量不破——每个 tool_use
+            // 都有对应 tool_result
+            let results = self
+                .execute_tools(&output.tool_calls, &session_id, tool_set)
+                .await;
             // 并发执行的结果按完成先后返回，顺序是乱的；Anthropic 系协议
             // 要求结果必须按调用的原始顺序排列，乱了端点直接拒绝请求。
             // 这里按 tool_calls 的顺序重排。
@@ -1406,8 +1386,10 @@ impl AgentLoop {
             tracing::warn!(%error, "RunEnded 写入失败");
         }
         {
-            self.runtime.lock().await.finish_request();
-            self.runtime.lock().await.set_state(AgentRunState::Error);
+            // 与 finish_completed 同款：一次锁内双操作，不留中间态窗口
+            let mut rt = self.runtime.lock().await;
+            rt.finish_request();
+            rt.set_state(AgentRunState::Error);
         }
         let _ = self.event_tx.send(AgentEvent::Error {
             message: err.to_string(),

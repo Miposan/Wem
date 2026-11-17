@@ -114,6 +114,24 @@ fn parse_header(line: &str, header: &str) -> Option<String> {
         .map(|rest| rest.trim().to_string())
 }
 
+/// patch 涉及的目标文件清单（按出现序去重）。只认文件操作头、不校验
+/// hunks——压缩摘要用它提取「动过哪些文件」这一既成事实，patch 是否
+/// 合法可执行与事实记录无关
+pub fn patch_targets(patch: &str) -> Vec<String> {
+    const HEADERS: [&str; 3] = ["*** Update File:", "*** Add File:", "*** Delete File:"];
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for line in patch.lines() {
+        let Some(path) = HEADERS.into_iter().find_map(|h| parse_header(line, h)) else {
+            continue;
+        };
+        if seen.insert(path.clone()) {
+            out.push(path);
+        }
+    }
+    out
+}
+
 /// 解析 Update File 的 hunks，返回 (hunks, next_line_index)
 fn parse_update_hunks(lines: &[&str], start: usize) -> (Vec<Hunk>, usize) {
     let mut hunks = Vec::new();
@@ -468,14 +486,27 @@ async fn execute_add(path: &str, content: &str, ctx: &ToolContext) -> FileResult
 /// 执行 Delete：删除文件
 async fn execute_delete(path: &str, ctx: &ToolContext) -> FileResult {
     let full_path = resolve_path(path, &ctx.env.working_dir);
+    // 删除与编辑同一纪律：未读过或被外部改过的文件不能盲删——
+    // 守卫保证删的是 agent 看过的那份状态（快照只是撤销兜底）
+    if let Err(msg) = edit_guard::verify_before_edit(ctx, &full_path).await {
+        return FileResult {
+            path: path.to_string(),
+            success: false,
+            message: msg,
+        };
+    }
     // 删除前存快照：恢复要能还原被删的文件
     (ctx.resources.snapshot)(&full_path);
     match tokio::fs::remove_file(&full_path).await {
-        Ok(()) => FileResult {
-            path: path.to_string(),
-            success: true,
-            message: "Deleted".to_string(),
-        },
+        Ok(()) => {
+            // 指纹描述的是已不存在的文件，清掉（外部重建同路径时按「未读过」处理）
+            edit_guard::forget_after_delete(ctx, &full_path);
+            FileResult {
+                path: path.to_string(),
+                success: true,
+                message: "Deleted".to_string(),
+            }
+        }
         Err(e) => FileResult {
             path: path.to_string(),
             success: false,
@@ -588,9 +619,8 @@ impl Tool for ApplyPatch {
         if fail_count > 0 {
             // 部分失败标 error：agent 应重试失败的文件；也计入连续失败保护
             // （否则模型可无限发半失败 patch，MAX_CONSECUTIVE 兜底失效）
-            ToolResult::error(format!(
-                "{success_count} succeeded, {fail_count} failed.\n{output}"
-            ))
+            // 计数与「怎么重试」只在 output 尾部说一遍，头里不重复
+            ToolResult::error(format!("Patch partially failed:\n{output}"))
         } else {
             ToolResult::ok(format!(
                 "All {} file(s) updated successfully.\n{}",
@@ -629,6 +659,52 @@ impl FsTool for ApplyPatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ─── 执行器（需要文件系统）──────────────────────────
+
+    /// 删除与编辑同一纪律：未读过的文件拒绝删除（原样保留）；
+    /// 读过（touch）后放行，删除成功后追踪条目随之消失
+    #[tokio::test]
+    async fn delete_requires_read_and_clears_tracker() {
+        let dir = std::env::temp_dir().join(format!("wem_del_guard_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("old.txt");
+        std::fs::write(&target, "bye\n").unwrap();
+        let ctx = super::super::test_support::test_ctx(&dir);
+        let patch = "*** Begin Patch\n*** Delete File: old.txt\n*** End Patch";
+
+        // 未读过：拒绝删除，文件原样保留
+        let r = ApplyPatch
+            .execute(serde_json::json!({ "patch": patch }), &ctx)
+            .await;
+        assert!(r.is_error(), "未读过应拒绝删除");
+        assert!(r.content.contains("has not been read"), "{}", r.content);
+        assert!(target.exists(), "被拒的删除不得动文件");
+
+        // 标记读过 → 删除成功，追踪条目随删除消失（verify 回到「未读过」）
+        let bytes = std::fs::read(&target).unwrap();
+        ctx.resources.file_tracker.touch(
+            "main",
+            &target,
+            &ctx.env.working_dir,
+            bytes.len() as u64,
+            super::super::file_tracker::content_hash(&bytes),
+        );
+        let r = ApplyPatch
+            .execute(serde_json::json!({ "patch": patch }), &ctx)
+            .await;
+        assert!(!r.is_error(), "读过应放行: {}", r.content);
+        assert!(!target.exists());
+        assert!(
+            ctx.resources
+                .file_tracker
+                .verify("main", &target, &ctx.env.working_dir, 4, 4)
+                .is_err(),
+            "删除后条目应被清掉"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     // ─── 定位辅助 ────────────────────────────────────────
 
@@ -846,6 +922,29 @@ real content\n\
     #[test]
     fn parse_empty_patch_errors() {
         assert!(parse_patch("*** Begin Patch\n*** End Patch").is_err());
+    }
+
+    /// 目标清单只认文件操作头：三种头都收、按出现序去重、正文里的
+    /// *** 行不误判、非法 patch（无 hunks）照样能提出事实
+    #[test]
+    fn patch_targets_lists_file_headers_only() {
+        let patch = "*** Begin Patch\n\
+*** Update File: a.rs\n\
+ -old\n\
+ +new\n\
+*** Add File: b.rs\n\
+content\n\
+*** Delete File: a.rs\n\
+*** End Patch";
+        assert_eq!(patch_targets(patch), vec!["a.rs", "b.rs"], "同文件去重且保序");
+
+        // 缺 Begin/End 头、Update 无 hunks（执行会拒绝）——事实提取不受影响
+        assert_eq!(
+            patch_targets("*** Update File: c.rs"),
+            vec!["c.rs"],
+            "不校验可执行性"
+        );
+        assert!(patch_targets("plain text\nno headers").is_empty());
     }
 
     #[test]

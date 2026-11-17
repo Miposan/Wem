@@ -170,7 +170,6 @@ impl AgentClient {
             }
         }
     }
-
 }
 
 // ─── 连接监督（读分发 + 断线重连）────────────────────────────
@@ -723,13 +722,21 @@ impl DaemonApi for AgentClient {
         .map(|_| ())
     }
 
-    async fn set_session_model(&self, session_id: &str, model: &str) -> Result<(), String> {
-        self.rpc::<Value>(
-            wem_protocol::rpc::methods::SESSIONS_SET_MODEL,
-            json!({ "session_id": session_id, "model": model }),
-        )
-        .await
-        .map(|_| ())
+    async fn set_session_model(
+        &self,
+        session_id: &str,
+        agent_id: Option<&str>,
+        model: &str,
+    ) -> Result<(), String> {
+        // agent_id 省略即主 agent：不塞 null 而让字段整体缺席，payload 读起来
+        // 与 daemon 侧「缺省 = 主 agent」的语义一致
+        let mut payload = json!({ "session_id": session_id, "model": model });
+        if let Some(agent_id) = agent_id {
+            payload["agent_id"] = json!(agent_id);
+        }
+        self.rpc::<Value>(wem_protocol::rpc::methods::SESSIONS_SET_MODEL, payload)
+            .await
+            .map(|_| ())
     }
 
     async fn stats(&self) -> Result<StatsSnapshot, String> {

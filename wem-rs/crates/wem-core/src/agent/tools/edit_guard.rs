@@ -13,7 +13,7 @@ use std::path::Path;
 
 use super::ToolContext;
 
-/// 编辑前校验：文件已存在时必须「本 agent 读过且 mtime 未变」——未读过或
+/// 编辑前校验：文件已存在时必须「本 agent 读过且内容指纹一致」——未读过或
 /// 被外部改过一律拒绝并要求先 file_read；文件不存在（新建）直接放行。
 pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result<(), String> {
     let Ok(meta) = tokio::fs::metadata(path).await else {
@@ -33,7 +33,7 @@ pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result
     )
 }
 
-/// 落盘后记录 mtime（agent 知道文件当前状态，后续编辑不误报「被外部改过」）
+/// 落盘后记录内容指纹（agent 知道文件当前状态，后续编辑不误报「被外部改过」）
 pub(super) async fn touch_after_edit(ctx: &ToolContext, path: &Path) {
     if let Ok(meta) = tokio::fs::metadata(path).await
         && let Ok(bytes) = tokio::fs::read(path).await
@@ -46,6 +46,14 @@ pub(super) async fn touch_after_edit(ctx: &ToolContext, path: &Path) {
             super::file_tracker::content_hash(&bytes),
         );
     }
+}
+
+/// 删除成功后清掉追踪条目——留下的指纹描述的是已不存在的文件。
+/// 与 touch_after_edit 成对：写完记状态、删完忘状态
+pub(super) fn forget_after_delete(ctx: &ToolContext, path: &Path) {
+    ctx.resources
+        .file_tracker
+        .clear(&ctx.ident.agent_id, path, &ctx.env.working_dir);
 }
 
 /// 计算行级 unified diff（git 风格：@@ hunk 头 + 行号，含上下文与统计）。

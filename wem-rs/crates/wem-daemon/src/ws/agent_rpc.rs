@@ -119,6 +119,9 @@ struct UpdateContextParams {
 #[derive(Deserialize)]
 struct SetModelParams {
     session_id: String,
+    /// 目标 agent：省略 = 主 agent；子 agent 按 id 或派发时给的名字
+    #[serde(default)]
+    agent_id: Option<String>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default, deserialize_with = "double_option")]
@@ -417,6 +420,14 @@ async fn handle_sessions(method: &str, params: &Value, state: &WsState) -> Resul
                     "set_model 需要至少携带 model 或 thinking 之一".into(),
                 ));
             }
+            // thinking 是会话级档位（主 agent 的下一轮），与「切某个子 agent 的
+            // 模型」不是同一个作用对象：同一条 payload 里给两者只会让人以为
+            // 档位也落到了子 agent 身上——直接拒绝，省得事后对不上
+            if p.thinking.is_some() && p.agent_id.is_some() {
+                return Err(AppError::BadRequest(
+                    "thinking 是会话级档位，不能与 agent_id 同时使用".into(),
+                ));
+            }
             if let Some(Some(v)) = &p.thinking
                 && !matches!(v.as_str(), "off" | "low" | "medium" | "high")
             {
@@ -425,7 +436,7 @@ async fn handle_sessions(method: &str, params: &Value, state: &WsState) -> Resul
                 )));
             }
             if let Some(m) = &p.model {
-                hub.set_session_model(&p.session_id, m.clone())
+                hub.set_session_model(&p.session_id, p.agent_id.as_deref(), m.clone())
                     .await
                     .map_err(AppError::BadRequest)?;
             }
@@ -682,6 +693,11 @@ mod tests {
             serde_json::from_value(json!({ "session_id": "s", "model": "m" })).unwrap();
         assert_eq!(p.model.as_deref(), Some("m"));
         assert!(p.thinking.is_none());
+        assert!(p.agent_id.is_none(), "缺省 agent_id = 主 agent");
+        let p: SetModelParams =
+            serde_json::from_value(json!({ "session_id": "s", "agent_id": "a1", "model": "m" }))
+                .unwrap();
+        assert_eq!(p.agent_id.as_deref(), Some("a1"));
         // 显式 null = 恢复默认（Some(None)）——serde 默认会坍缩，double_option 保住三态
         let p: SetModelParams =
             serde_json::from_value(json!({ "session_id": "s", "thinking": null })).unwrap();

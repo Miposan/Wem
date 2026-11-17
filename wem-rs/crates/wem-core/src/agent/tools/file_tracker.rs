@@ -1,7 +1,7 @@
 //! 文件修改追踪——Session 内按 agent 隔离，记录最后操作文件时的内容指纹。
 //!
-//! file_read/file_write 执行后调用 touch 记录 mtime；
-//! apply_patch 执行前调用 verify 检查文件是否被外部改过。
+//! file_read 与编辑类工具执行后调用 touch 记录内容指纹；
+//! file_write / apply_patch 执行前调用 verify 检查文件是否被外部改过。
 //! 不一致 = 文件被外部修改 → 拒绝编辑，要求重新读取。
 //!
 //! 按 (agent_id, 归一化路径) 做 key——Session 由所属实例隔离。
@@ -58,6 +58,15 @@ impl FileReadTracker {
             (agent_id.to_string(), path_key(path, working_dir)),
             (hash, size),
         );
+    }
+
+    /// 删除成功后清掉追踪条目：留下的指纹描述的是已不存在的文件，
+    /// 同路径被重建后它会把「从未读过」误判成「被外部改过」。
+    pub fn clear(&self, agent_id: &str, path: &Path, working_dir: &Path) {
+        self.files
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(agent_id.to_string(), path_key(path, working_dir)));
     }
 
     /// 验证文件自上次这个 agent 操作后是否未被外部修改。
@@ -161,5 +170,19 @@ mod tests {
         // 内容变了：拒绝，并把大小变化写进提示
         let err = tracker.verify("main", &path, cwd, 12, 200).unwrap_err();
         assert!(err.contains("size 10 → 12"), "{err}");
+    }
+
+    /// 删除后条目必须消失：外部重建同路径文件时按「未读过」处理，
+    /// 而不是拿着旧指纹报「被外部改过」
+    #[test]
+    fn clear_removes_the_entry() {
+        let tracker = FileReadTracker::new();
+        let cwd = Path::new("/work");
+        let path = PathBuf::from("gone.txt");
+        tracker.touch("main", &path, cwd, 7, 42);
+        tracker.clear("main", &path, cwd);
+
+        let err = tracker.verify("main", &path, cwd, 7, 42).unwrap_err();
+        assert!(err.contains("has not been read"), "{err}");
     }
 }

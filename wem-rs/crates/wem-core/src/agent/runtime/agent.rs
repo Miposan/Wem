@@ -240,14 +240,11 @@ impl PreparedRun {
             {
                 let mut rt = runtime.lock().await;
                 // 收尾只在非终态时归位 Idle：循环里已写入的 Error / Settled
-                // 是这一轮的真实结局，无条件覆盖等于抹掉。终态由快照/事件面
-                // 消费，下一轮 deliver 的判忙逻辑看 Running / WaitingForUser，
-                // 不受影响
+                // 是这一轮的真实结局，无条件覆盖等于抹掉（取消与完成共用
+                // Settled——是否被取消由 RunEnded 的 outcome 记录，不靠状态
+                // 枚举再分一格）。终态由快照/事件面消费，判忙走 is_busy
                 if rt.run_generation == generation
-                    && !matches!(
-                        rt.state,
-                        AgentRunState::Error | AgentRunState::Settled | AgentRunState::Cancelled
-                    )
+                    && !matches!(rt.state, AgentRunState::Error | AgentRunState::Settled)
                 {
                     rt.set_state(AgentRunState::Idle);
                 }
@@ -300,7 +297,7 @@ pub struct AgentRuntime {
     pub pending_interaction: Option<PendingInteraction>,
     /// 待投递队列（忙时投递）：一条队列，条目自带投递时机。
     /// 排队与投递各自落账（InputQueued / InputClaimed），崩溃恢复靠重放
-    pub pending: std::collections::VecDeque<PendingMessage>,
+    pub pending: VecDeque<PendingMessage>,
     /// 当前轮的取消令牌（每轮 start 时替换；abort 只取消当前轮）
     pub cancel: CancellationToken,
     /// 会话级生命周期令牌：后台维护任务（后台压缩等）挂它。与 cancel 的
@@ -356,22 +353,13 @@ impl AgentRuntime {
         deps: RuntimeDeps,
     ) -> Self {
         let permission = Arc::new(Mutex::new(PermissionEngine::new(&config.working_dir)));
-        // 轮级令牌是会话令牌的子令牌：destroy 取消 session_cancel 时，
-        // 即使关闭竞态里刚好又起了一轮，新 Run 也会立即被同一信号取消。
-        // 子令牌仍可被 abort 单独取消，不影响兄弟轮次或后续轮次。
-        let cancel = session_cancel.child_token();
         let policy = config
             .context_policy
             .clone()
             .unwrap_or_else(|| global_policy.clone());
         let model_window = {
             let registry = deps.models.read().unwrap_or_else(|e| e.into_inner());
-            let model = if config.model.is_empty() {
-                registry.default_model()
-            } else {
-                config.model.as_str()
-            };
-            registry.context_budget(model)
+            registry.resolve_window(&config.model).1
         };
         let context_budget = {
             let limits = deps
@@ -383,6 +371,38 @@ impl AgentRuntime {
         let mut cm = ContextManager::with_max(policy, context_budget);
         cm.set_messages(initial_context);
         let context_manager = Arc::new(Mutex::new(cm));
+        Self::from_parts(
+            kind,
+            id,
+            parent,
+            config,
+            permission,
+            context_manager,
+            session_cancel,
+            deps,
+        )
+    }
+
+    /// 全字段直构点：出生（new / new_sub）与快照恢复（checkpoint.rs 的
+    /// from_checkpoint）共用——差异只在各自备好的成品件（permission /
+    /// context_manager），字段清单只此一份
+    // 参数就是字段清单本身（构造器语义），不是流程入参——拆成结构体
+    // 只是把同一份清单挪个名字，反而离「一处直构」的设计更远
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_parts(
+        kind: AgentKind,
+        id: String,
+        parent: Option<String>,
+        config: AgentConfig,
+        permission: Arc<Mutex<PermissionEngine>>,
+        context_manager: Arc<Mutex<ContextManager>>,
+        session_cancel: CancellationToken,
+        deps: RuntimeDeps,
+    ) -> Self {
+        // 轮级令牌是会话令牌的子令牌：destroy 取消 session_cancel 时，
+        // 即使关闭竞态里刚好又起了一轮，新 Run 也会立即被同一信号取消。
+        // 子令牌仍可被 abort 单独取消，不影响兄弟轮次或后续轮次。
+        let cancel = session_cancel.child_token();
         Self {
             id,
             kind,
@@ -392,7 +412,7 @@ impl AgentRuntime {
             context_manager,
             state: AgentRunState::Idle,
             pending_interaction: None,
-            pending: std::collections::VecDeque::new(),
+            pending: VecDeque::new(),
             cancel,
             session_cancel,
             deps,
@@ -492,6 +512,18 @@ impl AgentRuntime {
         self.state = state;
     }
 
+    /// 忙闲的唯一判据：会话侧所有「空闲门」（压缩 / 清空 / 回退 / 卸载 /
+    /// 休眠扫描 / 投递模式的 FollowUp vs Steer）都必须用它，不允许各自
+    /// 比较 state 枚举——终态保护后主 agent 完成停在 Settled，按
+    /// state == Idle 判空闲的门会永久拒绝（此前 /compact /clear /rewind
+    /// /unload 对跑过的会话全部失效就是这个分裂）
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self.state,
+            AgentRunState::Running | AgentRunState::WaitingForUser
+        )
+    }
+
     pub(crate) fn mark_sent_to_main(&mut self) {
         self.sent_to_main_this_run = true;
     }
@@ -529,11 +561,15 @@ impl AgentRuntime {
                 message: message.clone(),
             })?;
             let position = rt.enqueue(mode.into(), id.clone(), message.clone(), source.clone());
-            let busy = matches!(
-                rt.state,
-                AgentRunState::Running | AgentRunState::WaitingForUser
-            );
-            let start = if !busy && wake {
+            // 广播放在同一把锁内：入队事件必须先于后续 claim 事件到达
+            // （起轮分支的 claim 发生在 spawn 的任务里，仍在此之后）
+            let _ = rt.deps.event_tx.send(AgentEvent::InputQueued {
+                id,
+                text,
+                source,
+                delivery: mode,
+            });
+            let start = if !rt.is_busy() && wake {
                 // 空闲：队列里积压的条目比这条更早，一起提前到本轮
                 rt.promote_all_to_next_step();
                 rt.set_state(AgentRunState::Running);
@@ -553,21 +589,8 @@ impl AgentRuntime {
                     on_done,
                     run_lease,
                 );
-                // 广播放在同一把锁内：入队事件必须先于后续 claim 事件到达。
-                let _ = rt.deps.event_tx.send(AgentEvent::InputQueued {
-                    id,
-                    text,
-                    source,
-                    delivery: mode,
-                });
                 Some(prepared.spawn())
             } else {
-                let _ = rt.deps.event_tx.send(AgentEvent::InputQueued {
-                    id,
-                    text,
-                    source,
-                    delivery: mode,
-                });
                 None
             };
             (start, position)
@@ -627,7 +650,7 @@ impl AgentRuntime {
     /// 按档位取件：命中的按序取走，其余保持原序留下
     fn claim_if(&mut self, take: impl Fn(DeliveryTiming) -> bool) -> Vec<PendingMessage> {
         let mut taken = Vec::new();
-        let mut rest = std::collections::VecDeque::new();
+        let mut rest = VecDeque::new();
         for item in self.pending.drain(..) {
             if take(item.timing) {
                 taken.push(item)
@@ -653,7 +676,7 @@ impl AgentRuntime {
     /// 「等本轮结束」的保留——等下次显式 send 时按序消费，不自动续跑
     pub fn clear_next_step(&mut self) -> Vec<(String, wem_protocol::session::InboundSource)> {
         let mut cleared = Vec::new();
-        let mut rest = std::collections::VecDeque::new();
+        let mut rest = VecDeque::new();
         for item in self.pending.drain(..) {
             if item.timing == DeliveryTiming::NextStep {
                 cleared.push((item.id, item.source));

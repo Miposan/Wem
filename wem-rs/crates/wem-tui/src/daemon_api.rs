@@ -151,7 +151,14 @@ pub trait DaemonApi: Send + Sync {
 
     async fn unload_session(&self, session_id: &str) -> Result<bool, String>;
 
-    async fn set_session_model(&self, session_id: &str, model: &str) -> Result<(), String>;
+    /// 切换模型。agent_id = None 是主 agent；Some(子 agent id) 只换那个子
+    /// agent 的模型（下一轮生效，不打断它正在跑的一轮）
+    async fn set_session_model(
+        &self,
+        session_id: &str,
+        agent_id: Option<&str>,
+        model: &str,
+    ) -> Result<(), String>;
 
     /// 更新用户上下文（打开的文档 / IDE 状态；ContextManager 环境层消费）
     async fn update_context(

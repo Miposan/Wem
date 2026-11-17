@@ -21,6 +21,7 @@ pub mod key_handling;
 pub mod landing;
 pub mod mouse_ops;
 pub mod overlay;
+pub mod projection;
 pub mod scroll;
 pub mod session_ops;
 pub mod tool_display;
@@ -37,6 +38,7 @@ pub use env::EnvInfo;
 pub use input::InputState;
 pub use landing::{LandingScope, LandingState};
 pub use overlay::{OverlayKind, OverlayState};
+pub use projection::project_message;
 pub use scroll::ScrollState;
 pub use units::{ObserveTarget, UnitsState};
 
@@ -171,14 +173,19 @@ impl App {
         }
     }
 
-    /// 输入框此刻是否可编辑：没有模态占着输入。
+    /// 输入框此刻是否可编辑。两个判据并列：
+    ///
+    /// 1. 没有模态占着输入；
+    /// 2. 观察目标不是后台任务——任务不是可对话实体，观察任务时输入无处可
+    ///    去（转发给主 agent 是静默歧义，看着像发给了任务）。所以任务视图
+    ///    一律只读，回到主视图或子 agent 视图才能打字。
     ///
     /// **运行中可编辑**——回车把消息交给服务端排队，⌥↑ 再取回。这是「能不
     /// 能打字」的唯一判定：渲染层的输入光标与边框、按键分发、鼠标归属全部
     /// 以此为准（此前渲染只在空闲画光标，而按键一直能进——运行中打字看不见
     /// 光标，用户以为光标丢了）
     pub fn input_editable(&self) -> bool {
-        self.modal().is_none()
+        self.modal().is_none() && !matches!(self.units.observe, ObserveTarget::Task(_))
     }
 
     pub async fn new(
@@ -226,7 +233,9 @@ impl App {
         let (session_id, resumed_messages, resumed_model, resumed_roster) = match resume_id {
             Some(id) => {
                 let snapshot = client.subscribe_session(&id).await.ok();
-                live_agent = snapshot.as_ref().map(|snapshot| snapshot.main_agent.clone());
+                live_agent = snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.main_agent.clone());
                 let messages = snapshot
                     .as_ref()
                     .map(session_ops::snapshot_messages)

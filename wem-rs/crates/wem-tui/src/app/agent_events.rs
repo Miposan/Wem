@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 use wem_protocol::event::{AgentEvent, Phase};
+use wem_protocol::message::{ContentBlock, Message};
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{InboundSource, SessionRoster};
 
@@ -197,6 +198,23 @@ impl App {
             }
             let view = self.units.views.entry(agent_id.clone()).or_default();
             view.chat.apply_event(&event);
+            // 观察子 agent 时 header 的 ctx% 读这张表：用量是「这个 agent
+            // 自己」的事实，主对话的 env 用量不能顶替（否则看到的永远是主
+            // agent 的数字）
+            if let AgentEvent::Usage {
+                context_used,
+                context_max,
+                ..
+            } = &event
+            {
+                self.units.usage.insert(
+                    agent_id.clone(),
+                    crate::app::units::SubUsage {
+                        context_used: *context_used,
+                        context_max: *context_max,
+                    },
+                );
+            }
             if settled {
                 view.chat.finalize_streaming();
                 view.chat.settle_run_details();
@@ -321,40 +339,24 @@ impl App {
                 // 消息进对话流——排队中不推进对话流（提交路径也没推），所以这里是
                 // 「排队输入何时出现在对话里」的**唯一**入口。取回（Alt+↑）走的是
                 // RPC（不经事件），此分支只匹配服务端 push 的 InputClaimed
-                if let Some(pos) = self
-                    .agent
-                    .queued_inputs
-                    .iter()
-                    .position(|q| q.id == id)
-                {
+                if let Some(pos) = self.agent.queued_inputs.iter().position(|q| q.id == id) {
                     let queued = self.agent.queued_inputs.remove(pos);
-                    // 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流：
-                    // 人类不想读这类噪音，界面上它们只是一次静默的状态变化
-                    if source.shown_in_chat() {
+                    // 与历史重建同一份投影：按服务端落库的同一形态（identity 给的
+                    // kind + sender，入队时带标签的文本）构造消息，显示决策只在
+                    // project_message 里。机器事件（任务完成 / 定时唤醒 / 进度
+                    // 报告）在那里投影为 None——进上下文不进对话流
+                    let (kind, sender) = source.identity();
+                    let message = Message::from_parts(
+                        sender,
+                        kind,
+                        vec![ContentBlock::Text { text: queued.text }],
+                    );
+                    if let Some(entry) = crate::app::project_message(&message) {
                         // 先落定上一轮的助手回复：followUp 被消费时 loop 在继续、
                         // **不发 RunSettled**，上一轮回复还留在流式缓冲里；而流式
                         // 缓冲渲染在所有 entries **之后**。不先落定，这条消息（entry）
                         // 就会压在上一轮回复上方（用户实拍的问题）。落定后顺序自然正确
                         self.main.chat.finalize_streaming();
-                        let entry = match &queued.source {
-                            // 用户输入：对话流的正式条目
-                            InboundSource::User => ChatEntry::UserMessage {
-                                text: queued.text,
-                            },
-                            // 子 agent 汇报：带名字的单行，不冒充用户消息
-                            InboundSource::SubAgent { name, .. } => ChatEntry::SystemInfo {
-                                text: format!("🤖 {name}：{}", queued.text),
-                            },
-                            // 系统提示：原样（任务完成、定时唤醒与任务进度到不了这里）
-                            InboundSource::System => ChatEntry::SystemInfo {
-                                text: queued.text,
-                            },
-                            InboundSource::Task { .. }
-                            | InboundSource::TaskProgress { .. }
-                            | InboundSource::Timer => unreachable!(
-                                "机器事件不在对话流显示（shown_in_chat 已过滤）"
-                            ),
-                        };
                         self.main.chat.push_entry(entry);
                     }
                 }
@@ -408,22 +410,18 @@ impl App {
                 self.env.by_kind = by_kind;
             }
             AgentEvent::SystemNotice { text } => {
-                // 排队回执（服务端「已排队：第 N 位（…）」）由输入框上方的排队区
-                // 呈现（InputQueued 驱动），**不进对话流**——否则同一条排队消息在
-                // 三处出现（对话流的用户消息 + 排队区 + 这行回执）。其余系统提示
-                //（后台任务完成等）照常显示
-                if !text.starts_with("已排队：") {
-                    // 系统提示即时显示。流式缓冲非空时不 finalize——通知插在消息流
-                    // 中间即可，回复继续在缓冲里流（否则被切成两段）
-                    if self.main.chat.streaming_text.is_empty()
-                        && self.main.chat.streaming_thinking.is_empty()
-                    {
-                        self.main.chat.finalize_streaming();
-                    }
-                    self.main.chat.push_entry(ChatEntry::SystemInfo {
-                        text: format!("ℹ {text}"),
-                    });
+                // 系统提示即时显示。流式缓冲非空时不 finalize——通知插在消息流
+                // 中间即可，回复继续在缓冲里流（否则被切成两段）。
+                // 排队回执不再走这里：daemon 已停发（InputQueued 事件携带
+                // 全部排队信息，排队区据此渲染），不需要猜前缀过滤
+                if self.main.chat.streaming_text.is_empty()
+                    && self.main.chat.streaming_thinking.is_empty()
+                {
+                    self.main.chat.finalize_streaming();
                 }
+                self.main.chat.push_entry(ChatEntry::SystemInfo {
+                    text: format!("ℹ {text}"),
+                });
             }
             // 提问（ask_user）：进入浮层态逐题选择（↑↓ 移动、Enter 确认、Esc 放弃）。
             // auto_resolution_ms 给出自动解决窗口（到点按下标 0 自动提交）
@@ -631,9 +629,20 @@ impl App {
         let _ = self.request_backend(BackendCommand::Dequeue { session_id, ids });
     }
 
+    /// 切模型的目标由观察视角决定：观察子 agent 时只换它（主 agent 不在观察，
+    /// 就不去动它的东西）；主视图 / 任务视图归主 agent——任务不跑模型，
+    /// 那时能切的只有会话模型
     pub(crate) fn request_session_model(&mut self, model: String) {
         let session_id = self.agent.session_id.clone();
-        let _ = self.request_backend(BackendCommand::SetModel { session_id, model });
+        let agent_id = match &self.units.observe {
+            super::ObserveTarget::Sub(id) => Some(id.clone()),
+            _ => None,
+        };
+        let _ = self.request_backend(BackendCommand::SetModel {
+            session_id,
+            agent_id,
+            model,
+        });
     }
 
     pub(crate) fn request_default_model(&mut self) {
@@ -676,10 +685,11 @@ mod tests {
     #[tokio::test]
     async fn claimed_input_becomes_user_message() {
         let mut app = test_app().await;
-        app.agent
-            .queued_inputs
-            .push(queued("q1", "排队消息"));
-        app.handle_agent_event(AgentEvent::InputClaimed { id: "q1".into(), source: InboundSource::User });
+        app.agent.queued_inputs.push(queued("q1", "排队消息"));
+        app.handle_agent_event(AgentEvent::InputClaimed {
+            id: "q1".into(),
+            source: InboundSource::User,
+        });
         assert!(app.agent.queued_inputs.is_empty(), "排队区应移除该条");
         assert!(
             app.main
@@ -688,6 +698,50 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, ChatEntry::UserMessage { text } if text == "排队消息")),
             "被消费的排队消息应转成用户消息进对话流"
+        );
+    }
+
+    /// 实时与历史重建共用同一份投影：同一条子 agent 汇报，InputClaimed
+    /// 实时进流与服务端落库形态经 rebuild_entries 读库，投影出的条目必须
+    /// 一致——此前的漂移（实时一种样式、重启后另一种）就出在这两条路径
+    #[tokio::test]
+    async fn claimed_and_rebuilt_projection_agree() {
+        let mut app = test_app().await;
+        let source = InboundSource::SubAgent {
+            id: "sub-1".into(),
+            name: "检索员".into(),
+        };
+        app.agent.queued_inputs.push(QueuedInput {
+            id: "q1".into(),
+            // 入队文本带来源标签（服务端构造落库消息时加的），与账本一致
+            text: "[sub agent 检索员] 找到了三个候选".into(),
+            source: source.clone(),
+            delivery: wem_protocol::session::DeliveryMode::Steer,
+        });
+        app.handle_agent_event(AgentEvent::InputClaimed {
+            id: "q1".into(),
+            source: source.clone(),
+        });
+
+        let expected = "🤖 检索员：找到了三个候选";
+        assert!(
+            matches!(app.main.chat.entries.last(), Some(ChatEntry::SystemInfo { text }) if text == expected),
+            "实时路径应投影为带名字的单行"
+        );
+
+        // 服务端落库的同一形态（identity + 入队文本）交给历史重建
+        let (kind, sender) = source.identity();
+        let persisted = Message::from_parts(
+            sender,
+            kind,
+            vec![ContentBlock::Text {
+                text: "[sub agent 检索员] 找到了三个候选".into(),
+            }],
+        );
+        let rebuilt = crate::app::session_ops::rebuild_entries(&[persisted]);
+        assert!(
+            matches!(rebuilt.last(), Some(ChatEntry::SystemInfo { text }) if text == expected),
+            "重建路径应投影出同样的条目"
         );
     }
 
@@ -711,7 +765,10 @@ mod tests {
             "InputQueued 只进入排队区，不推进对话流"
         );
 
-        app.handle_agent_event(AgentEvent::InputClaimed { id: "q1".into(), source: InboundSource::User });
+        app.handle_agent_event(AgentEvent::InputClaimed {
+            id: "q1".into(),
+            source: InboundSource::User,
+        });
         let count = app
             .main
             .chat
@@ -726,7 +783,10 @@ mod tests {
     #[tokio::test]
     async fn claimed_without_queued_entry_is_noop() {
         let mut app = test_app().await;
-        app.handle_agent_event(AgentEvent::InputClaimed { id: "gone".into(), source: InboundSource::User });
+        app.handle_agent_event(AgentEvent::InputClaimed {
+            id: "gone".into(),
+            source: InboundSource::User,
+        });
         assert!(
             !app.main
                 .chat
@@ -737,29 +797,19 @@ mod tests {
         );
     }
 
-    /// 排队回执（「已排队：…」）不进对话流（由排队区呈现）；其它系统提示照常
+    /// SystemNotice 直接进对话流——排队回执已由 daemon 停发（InputQueued
+    /// 事件携带全部排队信息），这里不再需要猜前缀过滤
     #[tokio::test]
-    async fn queue_notice_not_echoed_but_others_are() {
+    async fn system_notice_displays_directly() {
         let mut app = test_app().await;
         app.handle_agent_event(AgentEvent::SystemNotice {
-            text: "已排队：第 1 位（本任务结束后接续）".into(),
-        });
-        assert!(
-            !app.main
-                .chat
-                .entries
-                .iter()
-                .any(|e| matches!(e, ChatEntry::SystemInfo { .. })),
-            "排队回执不该进对话流"
-        );
-        app.handle_agent_event(AgentEvent::SystemNotice {
-            text: "后台任务完成".into(),
+            text: "连接已恢复".into(),
         });
         assert!(
             app.main.chat.entries.iter().any(
-                |e| matches!(e, ChatEntry::SystemInfo { text } if text.contains("后台任务完成"))
+                |e| matches!(e, ChatEntry::SystemInfo { text } if text.contains("连接已恢复"))
             ),
-            "其余系统提示照常显示"
+            "系统提示应直接显示"
         );
     }
 
@@ -840,10 +890,11 @@ mod tests {
         let mut app = test_app().await;
         // 上一轮回复还在流式缓冲里（followUp 消费时 loop 不发 RunSettled）
         app.main.chat.streaming_text = "上一轮的回复".into();
-        app.agent
-            .queued_inputs
-            .push(queued("q1", "排队消息"));
-        app.handle_agent_event(AgentEvent::InputClaimed { id: "q1".into(), source: InboundSource::User });
+        app.agent.queued_inputs.push(queued("q1", "排队消息"));
+        app.handle_agent_event(AgentEvent::InputClaimed {
+            id: "q1".into(),
+            source: InboundSource::User,
+        });
         assert!(
             app.main.chat.streaming_text.is_empty(),
             "上一轮回复应已落定（流式缓冲清空）"
@@ -868,9 +919,7 @@ mod tests {
 
         let mut app = test_app().await;
         // 服务端没有这条排队输入（已被消费 / id 过期）→ dequeue RPC 必然失败
-        app.agent
-            .queued_inputs
-            .push(queued("missing", "别丢我"));
+        app.agent.queued_inputs.push(queued("missing", "别丢我"));
         app.request_dequeue_all();
         assert_eq!(
             app.agent.queued_inputs.len(),

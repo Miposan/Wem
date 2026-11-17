@@ -109,7 +109,7 @@ pub struct ToolResources {
     pub background: Arc<BackgroundTaskManager>,
     /// 统一长任务登记（task_list / task_output / task_terminate 用）
     pub tasks: Arc<TaskRegistry>,
-    /// 文件读取追踪（apply_patch 的「先读后改」mtime 校验）
+    /// 文件读取追踪（编辑类工具的「先读后改」内容指纹校验）
     pub file_tracker: Arc<FileReadTracker>,
     /// 提问出口（ask_user 用；见 AskSink）
     pub ask: Arc<dyn AskSink>,

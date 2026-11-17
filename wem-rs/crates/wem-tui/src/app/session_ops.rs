@@ -10,7 +10,7 @@ use wem_protocol::message::{ContentBlock, Message};
 use wem_protocol::session::{AgentHistoryEntry, SessionSnapshot};
 
 use crate::app::async_ops::BackendCommand;
-use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState};
+use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState, project_message};
 
 pub(crate) fn snapshot_messages(snapshot: &SessionSnapshot) -> Vec<Message> {
     snapshot
@@ -114,7 +114,8 @@ impl App {
         let _ = self.request_backend(BackendCommand::ListSessions { workspace });
     }
 
-    /// /model 无参：模型选择浮层（选中项定位到当前模型）
+    /// /model 无参：模型选择浮层（选中项定位到「当前视角的模型」——观察子
+    /// agent 时是它自己的模型，主视图是会话模型）
     pub(crate) fn open_model_picker(&mut self) {
         if self.agent.models.is_empty() {
             self.main.chat.push_entry(ChatEntry::SystemInfo {
@@ -122,11 +123,12 @@ impl App {
             });
             return;
         }
+        let current = self.viewpoint_model();
         self.picker.selected = self
             .agent
             .models
             .iter()
-            .position(|m| *m == self.env.model)
+            .position(|m| Some(m) == current.as_ref())
             .unwrap_or(0);
         self.picker.open(crate::app::OverlayKind::Model);
     }
@@ -419,117 +421,80 @@ fn message_cost(message: &Message) -> usize {
         .sum()
 }
 
-/// 把会话历史消息重建为 UI 条目（恢复会话时的画面重建）
+/// 把会话历史消息重建为 UI 条目（恢复会话时的画面重建）。
+/// 文字类条目经 project_message 投影——与实时路径（InputClaimed）同一份
+/// 显示协议；工具卡是跨消息的配对逻辑（tool_use 建卡、tool_result 回填），
+/// 单条投影装不下，留在本函数
 pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
     let mut entries = Vec::new();
     let mut tool_index: HashMap<String, usize> = HashMap::new();
     for msg in messages {
-        if msg.sender.as_str() == wem_protocol::message::MessageSender::SYSTEM {
-            continue;
+        if let Some(entry) = project_message(msg) {
+            entries.push(entry);
         }
+        // 工具配对（跨消息状态）：assistant 的 tool_use 建卡；后续消息里的
+        // tool_result 块回填对应卡片。与正文投影正交
         match msg.kind {
-            kind if kind != MessageKind::Assistant => {
+            MessageKind::Assistant => {
                 for block in &msg.content {
-                    match block {
-                        ContentBlock::Text { text } => {
-                            if text.starts_with("[Summary of earlier conversation:") {
-                                entries.push(ChatEntry::SystemInfo { text: text.clone() });
-                            } else {
-                                entries.push(ChatEntry::UserMessage { text: text.clone() });
-                            }
-                        }
-                        ContentBlock::ToolResult {
-                            tool_use_id,
-                            content,
-                            is_error,
-                            artifact,
-                        } => {
-                            if let Some(&idx) = tool_index.get(tool_use_id)
-                                && let ChatEntry::ToolCard { status, result, .. } =
-                                    &mut entries[idx]
-                            {
-                                *status = if *is_error {
-                                    ToolCallStatus::Error
-                                } else {
-                                    ToolCallStatus::Done
-                                };
-                                // 文字子块拼结果文本；图片子块附路径标注
-                                //（终端内嵌图片渲染是后续课题，先占位）
-                                let mut text = String::new();
-                                for sub in content {
-                                    match sub {
-                                        ContentBlock::Text { text: t } => text.push_str(t),
-                                        ContentBlock::Image { path } => {
-                                            text.push_str(&format!("\n[image] {path}"));
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                                if let Some(artifact) = artifact {
-                                    text.push('\n');
-                                    text.push_str(&artifact.model_reference());
-                                }
-                                *result = Some(text);
-                            }
-                        }
-                        ContentBlock::Image { path } => {
-                            // 用户贴图入口（第二刀）暂无，兜底占位防漏渲染
-                            entries.push(ChatEntry::SystemInfo {
-                                text: format!("[image] {path}"),
-                            });
-                        }
-                        ContentBlock::ToolUse { .. } => {}
-                        ContentBlock::Thinking { .. } => {}
-                    }
+                    let ContentBlock::ToolUse { id, name, input } = block else {
+                        continue;
+                    };
+                    tool_index.insert(id.clone(), entries.len());
+                    // 历史重建的卡片无真实开始时刻；状态随后被配对的
+                    // tool_result 回填为 Done/Error，占位值不会被显示
+                    entries.push(ChatEntry::ToolCard {
+                        id: id.clone(),
+                        name: name.clone(),
+                        args_summary: crate::app::summarize_args(name, input),
+                        status: ToolCallStatus::Running,
+                        result: None,
+                        // 模型给的一句话说明（实时路径走工具自报 summary，
+                        // 这里从参数补——同一张卡在恢复前后一个样）
+                        summary: crate::app::args_description(input),
+                        progress: None,
+                        started: std::time::Instant::now(),
+                    });
                 }
             }
-            // 走到这里的只剩 Assistant（上面的 guard 拦下了其余来源）
+            // tool_result 挂在 user 侧（非 assistant 消息）——按 id 回填卡片
             _ => {
-                // 思考链挂到下一条正文上（历史顺序：Thinking 在 Text/ToolUse 之前）
-                let mut pending_thinking: Option<String> = None;
                 for block in &msg.content {
-                    match block {
-                        ContentBlock::Thinking { text, .. } => {
-                            pending_thinking = Some(text.clone());
-                        }
-                        ContentBlock::Text { text } => {
-                            if !text.trim().is_empty() {
-                                entries.push(ChatEntry::AssistantText {
-                                    text: text.clone(),
-                                    thinking: pending_thinking.take(),
-                                    parsed: std::cell::OnceCell::new(),
-                                });
+                    let ContentBlock::ToolResult {
+                        tool_use_id,
+                        content,
+                        is_error,
+                        artifact,
+                    } = block
+                    else {
+                        continue;
+                    };
+                    if let Some(&idx) = tool_index.get(tool_use_id)
+                        && let ChatEntry::ToolCard { status, result, .. } = &mut entries[idx]
+                    {
+                        *status = if *is_error {
+                            ToolCallStatus::Error
+                        } else {
+                            ToolCallStatus::Done
+                        };
+                        // 文字子块拼结果文本；图片子块附路径标注
+                        //（终端内嵌图片渲染是后续课题，先占位）
+                        let mut text = String::new();
+                        for sub in content {
+                            match sub {
+                                ContentBlock::Text { text: t } => text.push_str(t),
+                                ContentBlock::Image { path } => {
+                                    text.push_str(&format!("\n[image] {path}"));
+                                }
+                                _ => {}
                             }
                         }
-                        ContentBlock::ToolUse { id, name, input } => {
-                            tool_index.insert(id.clone(), entries.len());
-                            // 历史重建的卡片无真实开始时刻；状态随后被配对的
-                            // tool_result 回填为 Done/Error，占位值不会被显示
-                            entries.push(ChatEntry::ToolCard {
-                                id: id.clone(),
-                                name: name.clone(),
-                                args_summary: crate::app::summarize_args(name, input),
-                                status: ToolCallStatus::Running,
-                                result: None,
-                                // 模型给的一句话说明（实时路径走工具自报 summary，
-                                // 这里从参数补——同一张卡在恢复前后一个样）
-                                summary: crate::app::args_description(input),
-                                progress: None,
-                                started: std::time::Instant::now(),
-                            });
+                        if let Some(artifact) = artifact {
+                            text.push('\n');
+                            text.push_str(&artifact.model_reference());
                         }
-                        // Image 只出现在 user 侧（工具结果 / 贴图），assistant 忽略
-                        ContentBlock::Image { .. } => {}
-                        ContentBlock::ToolResult { .. } => {}
+                        *result = Some(text);
                     }
-                }
-                // 纯思考轮（无正文无工具，流截断时出现）：思考独立成条，不丢显示
-                if let Some(t) = pending_thinking {
-                    entries.push(ChatEntry::AssistantText {
-                        text: String::new(),
-                        thinking: Some(t),
-                        parsed: std::cell::OnceCell::new(),
-                    });
                 }
             }
         }
@@ -761,8 +726,8 @@ mod tests {
         assert_eq!(back.theme, "tokyo");
 
         // 旧文件缺字段 / 空对象：回落默认，不 panic
-        let partial: super::TuiState = serde_json::from_str("{\"theme\":\"fresh\"}")
-            .expect("缺字段用默认值补齐");
+        let partial: super::TuiState =
+            serde_json::from_str("{\"theme\":\"fresh\"}").expect("缺字段用默认值补齐");
         assert_eq!(partial.theme, "fresh");
         assert!(partial.last_session_id.is_empty());
         assert!(partial.workspace.is_none());

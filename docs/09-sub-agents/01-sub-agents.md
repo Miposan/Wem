@@ -110,6 +110,7 @@ fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结
   fork_current
   send_to_sub_agent
   release_agent
+  agent_set_model
 
 子 Agent：
   send_to_main
@@ -123,6 +124,7 @@ fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结
 主 Agent 看不到 send_to_main
 子 Agent 看不到 spawn_agent / fork_current / release_agent
 子 Agent 看不到 send_to_sub_agent
+子 Agent 看不到 agent_set_model
 子 Agent 看不到 ask_user
 ```
 

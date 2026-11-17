@@ -20,4 +20,15 @@ summary: string,
 /**
  * 状态字串（主 agent 用 AgentRunState 序列化名；bash 用登记状态列）
  */
-status: string, };
+status: string,
+/**
+ * agent 行实际生效的模型名（空串落全局默认已在内核收敛，客户端拿到的
+ * 就是真实模型名）。任务行留空——后台命令不跑模型
+ */
+model: string,
+/**
+ * 该 agent 名下仍在跑的后台任务数。「空闲」与「空闲但还在等后台任务」
+ * 是两种状态：后者不该被休眠掉，界面上也该看得出来。
+ * 只用一个计数表达，不再造第二个状态字段——语义交给读取方
+ */
+running_tasks: number, };

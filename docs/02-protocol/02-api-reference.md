@@ -176,15 +176,17 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
 
 ### `sessions.set_model` — 切换模型 / 思考档位
 
-运行中换模型，或者调思考档位。两个字段可以只给其中一个。
+运行中换模型，或者调思考档位。两个字段可以只给其中一个。换模型可以指定目标 agent（子 agent 也行），下一轮生效，不打断正在跑的一轮。
 
 **请求参数**
 
 ```json
 {
   "session_id": "s1",
+  "agent_id": "a1b2c3d4",     // string，可选：目标 agent（id 或派发时给的名字）
+                              //   省略 = 主 agent
   "model": "deepseek-chat",   // string，可选：新模型名
-  "thinking": "high"          // string 或 null，可选：思考档位
+  "thinking": "high"          // string 或 null，可选：思考档位（会话级，只作用于主 agent）
                               //   "off"/"low"/"medium"/"high" = 设成这个档
                               //   显式 null = 恢复成端点默认（不思考）
 }
@@ -196,7 +198,7 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
 { "ok": true }
 ```
 
-**错误**：`-32602`——两个字段都没给，或者 `thinking` 给了非法值。
+**错误**：`-32602`——两个字段都没给、`thinking` 给了非法值、`agent_id` 与 `thinking` 同时出现（档位是会话级，与「切某个子 agent 的模型」不是一个作用对象）、模型未注册、找不到该 agent。
 
 ---
 

@@ -150,7 +150,9 @@ impl ShellBackend {
              **Three uses** (all through this one tool):\n\
              - `command` — wait up to `timeout_secs` (default 5s, **capped at 10s**——\n\
                the loop is blocked while waiting); still running after that → moves to the\n\
-               background and returns a task id, poll it with `task_output`.\n\
+               background and returns a task id — end your turn and a completion notice\n\
+               wakes you when it ends (task_output is for when you need mid-flight\n\
+               output).\n\
              - `command` + `run_in_background: true` — start it and return a handle immediately;\n\
                read output later with `task_output`, and a completion notice arrives when it ends.\n\
              - `process_id` (+ optional `stdin`) — read the process's new output; with `stdin`\n\
@@ -171,9 +173,14 @@ impl ShellBackend {
                Off by default; progress messages never wake an idle agent on their own.\n\
              - Do not use a plain command for interactive programs; after it moves to the\n\
                background it cannot receive later stdin.\n\
-             - Never wait with a plain shell sleep: a background task sends its completion\n\
-               notice when it ends (just end your turn), and time-based reminders belong to\n\
-               the `timer` tool. A pure-wait command is rejected.\n\
+             - Background tasks report back on their own: when one finishes you get a\n\
+               completion notice with exit status and output tail — just end your turn and\n\
+               the notice wakes you. Never start a background command whose only purpose is\n\
+               waiting or pacing yourself (sleep loops are rejected). Time-based reminders\n\
+               belong to the `timer` tool.\n\
+             - Check a task's status sparingly: one check with a concrete question (hung\n\
+               task, need mid-flight output) is fine; re-checking every few seconds just to\n\
+               see if it finished is polling and wastes turns.\n\
              - Dangerous commands trigger a confirmation prompt before running — describe the\n\
                consequences when proposing one.\n\
              - For searching files by content use `grep`; by name use `glob` — more reliable than shelling out.",

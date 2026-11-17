@@ -311,13 +311,17 @@ impl SessionManager {
         if !indexed && !orphan {
             return false;
         }
-        if orphan {
-            let _ = crate::repo::session_repo::materialize(
+        if orphan
+            && let Err(error) = crate::repo::session_repo::materialize(
                 &conn,
                 &main_agent_id,
                 id,
                 &crate::util::now_iso(),
-            );
+            )
+        {
+            // 物化失败不阻断装载（会话本体可用），但索引行仍缺——留痕：
+            // 重启后 /resume 依旧看不到它，排查至少有迹可循
+            tracing::warn!(session = %id, %error, "孤儿会话索引物化失败：装载继续，列表暂缺此会话");
         }
         drop(conn);
         // 恢复 = 从表实例化：当前配置表恢复配置；日志派生失败时拒绝装载，
@@ -991,11 +995,18 @@ impl SessionManager {
         session.force_compact().await
     }
 
-    pub async fn set_session_model(&self, id: &str, model: String) -> Result<(), String> {
+    /// 切换模型（agent_id 缺省 = 主 agent；子 agent 按 id 或名字寻址）。
+    /// 语义见 Session::set_agent_model：下一轮生效，不打断运行中的一轮
+    pub async fn set_session_model(
+        &self,
+        id: &str,
+        agent_id: Option<&str>,
+        model: String,
+    ) -> Result<(), String> {
         let session = self
             .get_session(id)
             .ok_or_else(|| "会话不存在".to_string())?;
-        session.set_model(model).await
+        session.set_agent_model(agent_id, model).await
     }
 
     /// 会话级思考档位（运行时覆盖；daemon 重启后回到 meta 快照值）
@@ -1411,20 +1422,30 @@ mod tests {
             .unwrap()
             .execution
             .tasks
-            // 系统提示（会在对话流里显示的来源）：用来验证通知只被所属会话消费
+            // 系统提示来源：验证通知只被所属会话消费。到达信号是 InputQueued
+            //（注入队列即发出）——SystemNotice 只留给不进队列的纯广播
             .notify(crate::agent::tasks::Notice::system(
                 None,
                 "first finished".into(),
             ));
 
-        let event = tokio::time::timeout(std::time::Duration::from_secs(2), first_events.recv())
-            .await
-            .expect("first session should receive notice")
-            .expect("event channel open");
-        assert!(matches!(
-            event.event,
-            wem_protocol::event::AgentEvent::SystemNotice { text } if text == "first finished"
-        ));
+        let mut saw_notice = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            let Ok(event) = tokio::time::timeout_at(deadline, first_events.recv()).await else {
+                break;
+            };
+            let event = event.expect("event channel open");
+            if matches!(
+                &event.event,
+                wem_protocol::event::AgentEvent::InputQueued { text, .. }
+                    if text.contains("first finished")
+            ) {
+                saw_notice = true;
+                break;
+            }
+        }
+        assert!(saw_notice, "注入通知应以 InputQueued 到达所属会话");
         assert!(
             second_events.try_recv().is_err(),
             "notice leaked into another session"

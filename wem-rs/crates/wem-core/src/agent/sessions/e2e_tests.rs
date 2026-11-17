@@ -122,16 +122,30 @@ fn build_hub_with_limits(
     ctx: Option<u32>,
     limits: wem_protocol::context::ContextLimits,
 ) -> Arc<SessionManager> {
+    build_hub_with_models(provider, &["mock-1"], ctx, limits)
+}
+
+/// 自定义模型清单的装配：models[0] 是默认模型（ctx = 每个模型声明的窗口）
+fn build_hub_with_models(
+    provider: Arc<MockProvider>,
+    models: &[&str],
+    ctx: Option<u32>,
+    limits: wem_protocol::context::ContextLimits,
+) -> Arc<SessionManager> {
     let mut info = wem_protocol::provider::ProviderInfo::blank("mock");
-    info.models = vec![wem_protocol::provider::ModelInfo::Detailed {
-        id: "mock-1".to_string(),
-        vision: false,
-        ctx,
-    }];
+    info.models = models
+        .iter()
+        .map(|id| wem_protocol::provider::ModelInfo::Detailed {
+            id: (*id).to_string(),
+            vision: false,
+            ctx,
+        })
+        .collect();
+    let default_model = models.first().unwrap_or(&"mock-1").to_string();
     let registry = crate::agent::provider::ModelRegistry::from_test_provider(
         provider,
         info,
-        "mock-1".to_string(),
+        default_model,
     );
     let db = crate::repo::init_memory_db();
     let tools = crate::agent::tools::AppRegistry::new();
@@ -180,6 +194,57 @@ async fn context_snapshots_use_main_and_sub_agent_limits() {
     assert_eq!(sub.tokens.budget, 60_000);
 }
 
+/// 子 agent 换模型（额度耗尽时的救火通道）：按名字寻址切它自己的 config，
+/// 主 agent 不受影响；roster 的 model 列显示实际生效的模型名；未注册的模型
+/// 与不存在的 agent 都当场拒绝
+#[tokio::test]
+async fn set_agent_model_switches_one_sub_agent_and_roster_follows() {
+    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let hub = build_hub_with_models(provider, &["mock-1", "mock-2"], None, Default::default());
+    let dir = work_dir("set_agent_model");
+    let id = new_session(&hub, &dir);
+    let session = hub.get_session(&id).expect("session");
+    session
+        .spawn_sub_agent("check one file", None, Some("worker".into()))
+        .await
+        .expect("spawn sub agent");
+
+    // 出生时继承会话配置：两行都是 mock-1（生效模型名已收敛，不是空串）
+    let before = session.roster().await;
+    assert_eq!(before.main_agent.model, "mock-1");
+    assert_eq!(before.sub_agents[0].model, "mock-1");
+
+    session
+        .set_agent_model(Some("worker"), "mock-2".into())
+        .await
+        .expect("切子 agent 模型");
+    let after = session.roster().await;
+    assert_eq!(after.sub_agents[0].model, "mock-2", "子 agent 行跟着换");
+    assert_eq!(after.main_agent.model, "mock-1", "主 agent 不受影响");
+
+    // 未注册的模型不落配置（否则之后每轮都是「模型未注册」的失败轮）
+    assert!(
+        session
+            .set_agent_model(Some("worker"), "ghost-model".into())
+            .await
+            .is_err()
+    );
+    assert!(
+        session
+            .set_agent_model(Some("nobody"), "mock-2".into())
+            .await
+            .is_err(),
+        "找不到的 agent 要报错，而不是静默改成主 agent"
+    );
+
+    // 缺省 = 主 agent
+    session
+        .set_agent_model(None, "mock-2".into())
+        .await
+        .expect("主 agent 模型");
+    assert_eq!(session.roster().await.main_agent.model, "mock-2");
+}
+
 #[tokio::test]
 async fn sub_agent_sends_complete_report_through_send_to_main() {
     let report = format!(
@@ -203,6 +268,9 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
         .await
         .expect("spawn sub agent");
 
+    // 汇报经队列注入主 agent：到达信号是 InputQueued（排队区/消息投影的
+    // 唯一显示路）。同一事实不允许第二条显示路——SystemNotice 里再出现
+    // 汇报内容就是双显回归
     let mut saw_complete_report = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     while tokio::time::Instant::now() < deadline {
@@ -210,15 +278,26 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
             break;
         };
         let event = event.expect("event channel open");
-        if let wem_protocol::event::AgentEvent::SystemNotice { text } = event.event {
-            assert!(
-                !text.contains("完成，转入待机"),
-                "no synthetic completion notice"
-            );
-            if text.contains(&report) {
-                saw_complete_report = true;
-                break;
+        match event.event {
+            wem_protocol::event::AgentEvent::SystemNotice { text } => {
+                assert!(
+                    !text.contains(&report),
+                    "汇报不应再经 SystemNotice 双显"
+                );
+                assert!(
+                    !text.contains("完成，转入待机"),
+                    "no synthetic completion notice"
+                );
             }
+            wem_protocol::event::AgentEvent::InputQueued { text, source, .. } => {
+                if matches!(source, wem_protocol::session::InboundSource::SubAgent { .. })
+                    && text.contains(&report)
+                {
+                    saw_complete_report = true;
+                    break;
+                }
+            }
+            _ => {}
         }
     }
     assert!(

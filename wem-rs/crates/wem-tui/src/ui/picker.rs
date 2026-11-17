@@ -343,9 +343,12 @@ fn render_model(f: &mut Frame, app: &App) {
     f.render_widget(block, area);
 
     let mut lines: Vec<Line> = Vec::new();
+    // 「当前」标记跟着视角走：观察子 agent 时标的是它自己的模型（浮层里选
+    // 一项就是切它），主视图标会话模型
+    let current_model = app.viewpoint_model();
     for (i, model) in app.agent.models.iter().enumerate() {
         let selected = i == app.picker.selected;
-        let current = *model == app.env.model;
+        let current = Some(model) == current_model.as_ref();
         let marker = if selected { "● " } else { "  " };
         let style = if selected {
             Style::default()

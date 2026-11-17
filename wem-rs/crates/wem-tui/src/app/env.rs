@@ -8,6 +8,15 @@ use std::path::PathBuf;
 pub const CONTEXT_WARN_PCT: u32 = 80;
 pub const CONTEXT_CRIT_PCT: u32 = 95;
 
+/// 上下文占用百分比（唯一算式：状态栏主视图芯片、子 agent 芯片与 /status
+/// 共用它）。窗口未知（max = 0）回 None——界面不显示 0%
+pub fn context_percent(used: u32, max: u32) -> Option<u32> {
+    if max == 0 {
+        return None;
+    }
+    Some(used.saturating_mul(100) / max)
+}
+
 pub struct EnvInfo {
     pub model: String,
     pub working_dir: PathBuf,
@@ -84,10 +93,7 @@ impl EnvInfo {
     /// 回 None——界面不显示 0%（与 cache_hit_percent 同口径）。
     /// 状态栏芯片与 /status 共用它：占用率只在这里算一次
     pub fn context_percent(&self) -> Option<u32> {
-        if self.context_max == 0 {
-            return None;
-        }
-        Some(self.context_used.saturating_mul(100) / self.context_max)
+        context_percent(self.context_used, self.context_max)
     }
 
     /// Restore the context chips when an existing session snapshot is loaded.
