@@ -65,6 +65,10 @@ pub trait AgentControl: Send + Sync {
         &self,
         session_id: &str,
     ) -> Result<Vec<wem_protocol::session::RosterEntry>, String>;
+
+    /// 子 agent 池占用（已用, 上限）。agent_list 据此在接近上限时提醒释放——
+    /// 提醒只在模型主动看名单时出现，不打断它的工作
+    async fn agent_pool_usage(&self, session_id: &str) -> Result<(usize, usize), String>;
 }
 
 // ─── spawn_agent ─────────────────────────────────────────────
@@ -74,8 +78,8 @@ struct SpawnAgentArgs {
     /// 完整的任务描述（子 agent 的唯一输入——写清楚目标、边界、期望产出格式）
     task: String,
     /// 给这个子 agent 起个简短名字（2–6 词，如「文档审计」）——TUI 执行单元条、
-    /// roster 与 task_list 都显示它，之后可用它代替 id 寻址（send_to_sub_agent /
-    /// task_output / task_terminate / release_agent）。本会话内需唯一；省略则用任务摘要兜底
+    /// roster 与 agent_list 都显示它，之后可用它代替 id 寻址（send_to_sub_agent /
+    /// release_agent）。本会话内需唯一；省略则无名字，只能按 id 寻址
     #[serde(default)]
     name: Option<String>,
     /// 可用工具名列表（缺省继承当前工具集；子 agent 不能再派发）
@@ -144,7 +148,7 @@ impl Tool for SpawnAgent {
                 let label = label.unwrap_or_else(|| id.clone());
                 ToolResult::ok(format!(
                     "Sub agent {label} dispatched: {id} (running). \
-                     The result will arrive as a completion message. Use task_list to check status."
+                     The result will arrive as a completion message. Use agent_list to check status."
                 ))
             }
             Err(e) => ToolResult::error(e),
@@ -210,7 +214,22 @@ impl Tool for AgentList {
                     } else {
                         format!(" — {}", crate::util::truncate_chars(&a.summary, 80))
                     };
-                    out.push_str(&format!("[{}] {handle}{summary}\n", a.status));
+                    // 空闲但有后台任务在跑 ≠ 真空闲：这行差别决定要不要休眠/释放它
+                    let busy = if a.running_tasks > 0 {
+                        format!(" · {} task(s) running", a.running_tasks)
+                    } else {
+                        String::new()
+                    };
+                    out.push_str(&format!("[{}] {handle}{summary}{busy}\n", a.status));
+                }
+                // 池接近上限时提醒释放：名单是模型主动看的，提醒跟着它出现
+                if let Ok((used, max)) = self.control.agent_pool_usage(&ctx.ident.session_id).await
+                    && max > 0
+                    && used * 5 >= max * 4
+                {
+                    out.push_str(&format!(
+                        "\n池 {used}/{max}：接近上限，先 release 掉已完成或不再需要的子 agent 再派新活。\n"
+                    ));
                 }
                 ToolResult::ok(out.trim_end().to_string())
             }
@@ -348,7 +367,7 @@ impl Tool for SendToSubAgent {
     fn prompt(&self) -> &str {
         "Send a message to an existing sub agent in this session.\n\
          **When to use**: continue a finished sub agent, steer a running one, or wake a \
-         hibernated one. Use the agent id returned by spawn_agent or a name from task_list.\n\
+         hibernated one. Use the agent id returned by spawn_agent or a name from agent_list.\n\
          The message does not interrupt the current step; it is read at the next decision boundary.\n\
          If there is no matching sub agent, the call fails and the current tool set is unchanged."
     }

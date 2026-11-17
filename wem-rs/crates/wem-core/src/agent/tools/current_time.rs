@@ -29,7 +29,8 @@ impl Tool for CurrentTime {
     fn prompt(&self) -> &str {
         "Get the current date and time.\n\
          **When to use**: Naming files/logs with timestamps, or when time matters to the task.\n\
-         Returns local time as YYYY-MM-DD HH:MM:SS."
+         Returns RFC 3339 local time with timezone offset (e.g. 2000-01-01T12:00:00+08:00) — \
+         unambiguous, comparable with any other timestamp."
     }
     fn summary(&self, _args: &serde_json::Value, result: &ToolResult) -> String {
         format!("当前时间 {}", result.content)
@@ -40,6 +41,6 @@ impl Tool for CurrentTime {
 
     async fn execute(&self, _args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
         let now = chrono::Local::now();
-        ToolResult::ok(now.format("%Y-%m-%d %H:%M:%S").to_string())
+        ToolResult::ok(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
     }
 }

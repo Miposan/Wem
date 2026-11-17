@@ -116,7 +116,7 @@ pub struct TaskOutput;
 
 #[derive(Deserialize, JsonSchema)]
 struct TaskOutputArgs {
-    /// Task handle from task_list: background/process id, or a sub agent's id or name
+    /// Task handle from task_list: a background command or persistent process id
     task_id: String,
     /// Skip this many chars of the stored output file (background tasks; default 0)
     #[serde(default)]
@@ -131,8 +131,7 @@ impl Tool for TaskOutput {
     fn description(&self) -> &str {
         "Read a task's output plus its live status (running / done / failed, start time). \
          Never empty: a running task reports what it printed so far. Background command = \
-         spill file (resumable via offset), persistent process = buffer snapshot, \
-         sub agent = archive tail"
+         spill file (resumable via offset); persistent process = buffer snapshot"
     }
     fn input_schema(&self) -> Value {
         schema_for::<TaskOutputArgs>()
@@ -226,7 +225,7 @@ impl Tool for TaskOutput {
             "[{}] {handle} · {}{clock} · started {}\n\n{body}{suffix}",
             task.kind.label(),
             task.status.label(),
-            task.started_at,
+            started_display(&task.started_at),
         ))
     }
 }
@@ -236,6 +235,17 @@ fn elapsed_since(started_at: &str) -> Option<String> {
     let started = chrono::DateTime::parse_from_rfc3339(started_at).ok()?;
     let dur = chrono::Utc::now().signed_duration_since(started.with_timezone(&chrono::Utc));
     dur.to_std().ok().map(human_duration)
+}
+
+/// started_at 的显示形式：存的是 UTC RFC 3339，展示转本地（带偏移）——
+/// 模型看到的时间戳与 current_time 同一格式、同一时区，不再对不上
+fn started_display(started_at: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(started_at)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+        })
+        .unwrap_or_else(|_| started_at.to_string())
 }
 
 /// 时长的人读形式：45s / 3m12s / 1h05m
@@ -254,7 +264,7 @@ pub struct TaskTerminate;
 
 #[derive(Deserialize, JsonSchema)]
 struct TaskTerminateArgs {
-    /// Task handle from task_list: a task id, or a sub agent's id or name
+    /// Task handle from task_list: a background command or persistent process id
     task_id: String,
 }
 
@@ -274,8 +284,8 @@ impl Tool for TaskTerminate {
         "Terminate one long-running task.\n\
          **When to use**: the task became irrelevant, is stuck, or its output shows \
          it went the wrong way. Only this task stops — sibling tasks keep running.\n\
-         For idle sub agents you plan to reuse, prefer send_to_sub_agent (dispatch new work); \
-         use release_agent when the slot is no longer needed."
+         Sub agents are NOT tasks: steer them with send_to_sub_agent, free the slot with \
+         release_agent."
     }
 
     fn summary(&self, args: &Value, _result: &ToolResult) -> String {

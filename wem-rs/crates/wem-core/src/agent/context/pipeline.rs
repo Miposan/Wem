@@ -32,7 +32,7 @@ pub(super) async fn preview(
     let mut inject: Vec<Message> = Vec::new();
     let preview_policy = cm.policy_for(&agent_config);
     if preview_policy.include_environment {
-        let env = super::collect_environment(&agent_config.working_dir, &user_context).await;
+        let env = super::collect_environment(&agent_config.working_dir, &user_context, cm.agent_roster()).await;
         match cm.environment_delta_for_preview(&env) {
             super::EnvironmentDelta::First => {
                 environment_section = format!("\n\n{}", env.initial_section());
@@ -134,7 +134,7 @@ pub(crate) async fn assemble(
     let mut environment_section = String::new();
     let mut inject: Vec<Message> = Vec::new();
     if cm.policy().include_environment {
-        let env = super::collect_environment(&agent_config.working_dir, &user_context).await;
+        let env = super::collect_environment(&agent_config.working_dir, &user_context, cm.agent_roster()).await;
         match cm.observe_environment(&env) {
             super::EnvironmentDelta::First => {
                 environment_section = format!("\n\n{}", env.initial_section());
@@ -197,6 +197,9 @@ pub(crate) async fn assemble(
     // 达上限时 cm 内部置警告标记（loop 组装完这一段后取走并广播）
     if compacted {
         cm.record_compact_effect();
+        // 压缩换掉了历史：前缀里那份环境基线描述的是压缩前那份对话，
+        // 下次组装重建它（压缩是用户认可的「可以动前缀」时机）
+        cm.mark_environment_stale();
     }
     Ok(composition)
 }

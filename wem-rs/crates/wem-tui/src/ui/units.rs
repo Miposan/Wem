@@ -35,6 +35,11 @@ pub fn render(f: &mut Frame, area: Rect, app: &mut App) {
     items.push((ObserveTarget::Main, main_text, main_color));
     if let Some(roster) = &app.units.roster {
         for e in &roster.sub_agents {
+            // 沉睡（hibernated）的成员不占视觉位——它们不在内存里，
+            // 显示出来只会堆积噪音；唤醒（send_to_sub_agent）后自动回来
+            if e.status == "hibernated" {
+                continue;
+            }
             let (mark, color) = status_glyph(&e.status, frame);
             // 有名用名字，无名回退任务摘要——名字是稳定身份，摘要随产出变
             let label = if e.name.is_empty() {

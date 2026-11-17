@@ -500,7 +500,26 @@ impl From<CreateSessionRequest> for AgentConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{RewindPoint, RewindPointKind};
+    use super::{InboundSource, RewindPoint, RewindPointKind};
+
+    /// 任务进度是过程信息：不唤醒空闲 agent（否则后台任务自己把自己叫醒，
+    /// 又装回了自激循环），也不进对话流（人类不想读机器心跳）。
+    /// 它仍在排队、仍按优先级让位给用户输入——内容不丢，只是不主动叫人
+    #[test]
+    fn task_progress_never_wakes_and_stays_out_of_chat() {
+        let source = InboundSource::TaskProgress { id: "bg-1".into() };
+        assert!(!source.wakes());
+        assert!(!source.shown_in_chat());
+        assert_eq!(source.priority(), 2);
+        assert_eq!(source.label(), "[task bg-1 progress]");
+        let (kind, sender) = source.identity();
+        assert_eq!(kind, crate::message::MessageKind::Notice);
+        assert_eq!(sender.as_str(), "task-progress:bg-1");
+
+        // 对照组：完成通知必须能叫醒人，否则「任务跑完了没人管」
+        let done = InboundSource::Task { id: "bg-1".into() };
+        assert!(done.wakes());
+    }
 
     #[test]
     fn rewind_point_hides_storage_sequence() {
@@ -555,6 +574,8 @@ pub enum InboundSource {
     User,
     /// 后台任务完成 / 失败
     Task { id: String },
+    /// 后台任务的周期进度（只在有新增输出时报；不唤醒空闲 agent）
+    TaskProgress { id: String },
     /// 子 agent 交回主 agent 的汇报
     SubAgent { id: String, name: String },
     /// 定时唤醒（agent 自己设的提醒）
@@ -573,8 +594,10 @@ impl InboundSource {
         match self {
             Self::Task { .. } | Self::Timer => 0,
             Self::User => 1,
-            Self::SubAgent { .. } => 2,
-            Self::System => 3,
+            // 进度是过程信息：排在用户输入之后——它不该把人的话挤到后面
+            Self::TaskProgress { .. } => 2,
+            Self::SubAgent { .. } => 3,
+            Self::System => 4,
         }
     }
 
@@ -589,12 +612,21 @@ impl InboundSource {
         matches!(self, Self::Timer)
     }
 
+    /// 该来源能否唤醒空闲 agent。
+    ///
+    /// 完成通知、子 agent 汇报、定时器都是「有人在等的答案」，可以叫醒；
+    /// 进度报告只是过程——每次都叫醒等于把自激循环重新装回去
+    pub fn wakes(&self) -> bool {
+        !matches!(self, Self::TaskProgress { .. })
+    }
+
     /// 模型可见的来源前缀。注入文本统一以它打头——模型据此区分
     /// 「用户说的」与「机器报的」，不用从文案里猜
     pub fn label(&self) -> String {
         match self {
             Self::User => String::new(),
             Self::Task { id } => format!("[task {id}]"),
+            Self::TaskProgress { id } => format!("[task {id} progress]"),
             Self::SubAgent { name, .. } => format!("[sub agent {name}]"),
             Self::Timer => "[timer]".to_string(),
             Self::System => "[system]".to_string(),
@@ -606,7 +638,14 @@ impl InboundSource {
         use crate::message::{MessageKind, MessageSender};
         match self {
             Self::User => (MessageKind::User, MessageSender::agent(MAIN_AGENT_ID)),
-            Self::Task { id } => (MessageKind::Notice, MessageSender::new(format!("task:{id}"))),
+            Self::Task { id } => (
+                MessageKind::Notice,
+                MessageSender::new(format!("task:{id}")),
+            ),
+            Self::TaskProgress { id } => (
+                MessageKind::Notice,
+                MessageSender::new(format!("task-progress:{id}")),
+            ),
             Self::SubAgent { id, .. } => (MessageKind::SubAgent, MessageSender::agent(id)),
             Self::Timer => (MessageKind::Notice, MessageSender::new("timer")),
             Self::System => (MessageKind::Notice, MessageSender::new("system")),
@@ -631,6 +670,68 @@ pub struct RosterEntry {
     pub summary: String,
     /// 状态字串（主 agent 用 AgentRunState 序列化名；bash 用登记状态列）
     pub status: String,
+    /// 该 agent 名下仍在跑的后台任务数。「空闲」与「空闲但还在等后台任务」
+    /// 是两种状态：后者不该被休眠掉，界面上也该看得出来。
+    /// 只用一个计数表达，不再造第二个状态字段——语义交给读取方
+    #[serde(default)]
+    pub running_tasks: u32,
+}
+
+/// 执行单元的占用态：runtime 状态之外，还要说清「是不是在等后台任务」。
+///
+/// 三态是派生的，不存第二份字段（`RosterEntry::running_tasks` 是唯一数据源）：
+/// 休眠扫描据此判断「能不能休眠」——空闲待任务的单元休眠会销毁 runtime，
+/// 而它名下的任务完成通知还要送回来
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentOccupancy {
+    /// 有轮次在跑
+    Running,
+    /// 空闲，但名下还有 n 个后台任务在跑
+    IdleWithTasks(u32),
+    /// 真空闲
+    Idle,
+}
+
+impl RosterEntry {
+    /// 由状态字串与任务计数派生占用态。
+    /// hibernated / releasing 等终态不算「空闲待唤醒」，一律按 Idle 之外的
+    /// 原样状态表达（调用方要判断是否可休眠时，先看 status 是否 idle）
+    pub fn occupancy(&self) -> AgentOccupancy {
+        match (self.status.as_str(), self.running_tasks) {
+            ("idle", 0) => AgentOccupancy::Idle,
+            ("idle", n) => AgentOccupancy::IdleWithTasks(n),
+            _ => AgentOccupancy::Running,
+        }
+    }
+}
+
+#[cfg(test)]
+mod occupancy_tests {
+    use super::*;
+
+    fn entry(status: &str, running_tasks: u32) -> RosterEntry {
+        RosterEntry {
+            id: "main".into(),
+            agent_id: Some("main".into()),
+            name: String::new(),
+            summary: String::new(),
+            status: status.into(),
+            running_tasks,
+        }
+    }
+
+    /// 三态派生：空闲且无任务 = Idle；空闲但有任务 = IdleWithTasks（不得被休眠）；
+    /// 其余状态（running / hibernated / releasing）不归入这两种空闲态
+    #[test]
+    fn occupancy_distinguishes_idle_from_idle_with_tasks() {
+        assert_eq!(entry("idle", 0).occupancy(), AgentOccupancy::Idle);
+        assert_eq!(
+            entry("idle", 2).occupancy(),
+            AgentOccupancy::IdleWithTasks(2)
+        );
+        assert_eq!(entry("running", 0).occupancy(), AgentOccupancy::Running);
+        assert_eq!(entry("hibernated", 0).occupancy(), AgentOccupancy::Running);
+    }
 }
 
 /// 会话名下执行单元的一览（进程表视图；客户端执行单元条的数据源）。

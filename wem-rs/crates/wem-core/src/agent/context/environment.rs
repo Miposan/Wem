@@ -71,12 +71,17 @@ pub struct EnvironmentSnapshot {
     /// 用户当前打开的文档（UserContext 的文档部分）
     /// IDE 集成上下文（客户端经 update_context 传入）
     pub ide_context: Option<String>,
+    /// 子 agent 占用摘要（如 `3/10（2 hibernated、1 idle 12m）`）。
+    /// 由会话在名单变化时写入：空闲待任务的成员该被释放，这件事要在模型
+    /// 准备再派活时自然出现在环境里，而不是靠一条打断它的通知
+    pub agents: String,
 }
 
 /// 采集环境快照（git 状态 + 工作目录；文档/IDE 部分由调用方从 UserContext 填充）
 pub async fn collect_environment(
     working_dir: &std::path::Path,
     user_context: &UserContext,
+    agents: String,
 ) -> EnvironmentSnapshot {
     // 解析在 crate::project::git_status——采集只在内核做一份，客户端展示经
     // RPC 取同一结果（不再自己跑 git）；
@@ -95,6 +100,7 @@ pub async fn collect_environment(
         permission_mode: "bypass",
 
         ide_context: user_context.ide_context.clone(),
+        agents,
     }
 }
 
@@ -115,6 +121,9 @@ impl EnvironmentSnapshot {
             "  permission: {}（缺省放行；deny 规则与危险路径会被拦截，ask 规则会打断询问）\n",
             self.permission_mode
         ));
+        if !self.agents.is_empty() {
+            s.push_str(&format!("  sub agents: {}\n", self.agents));
+        }
         // IDE 上下文（客户端渲染好的 <wem_context source="ide"> 块，含当前文件/光标/选区）：
         // 首组装随快照进 system；之后变化走 update 注入（快照整体比较触发）
         if let Some(ide) = &self.ide_context

@@ -200,6 +200,15 @@ pub struct ContextManager {
     message_view: MessageView,
     /// 上一轮环境快照（变化检测 → <environment-update> 注入）
     last_environment: Option<EnvironmentSnapshot>,
+    /// 环境基线建立时刻：system 尾部那份快照只在首次/重建时生成。易变项
+    /// （git 状态、IDE 上下文）若每次变动都折回前缀，整段 prompt cache 就永远
+    /// 命中不了——变化走尾部注入，只有长时间空闲后才重建基线
+    env_baselined_at: Option<std::time::Instant>,
+    /// 强制下次组装重建环境基线（压缩后置位：旧基线描述的是压缩前那份历史）
+    env_rebaseline_pending: bool,
+    /// 子 agent 占用摘要（会话在成员变化时写入）。环境采集发生在组装链路里，
+    /// 那里只能看到 ContextManager，所以这份摘要跟着它走
+    agent_roster: String,
     /// 用户上下文（打开的文档 / IDE 集成；环境层的来源。归这里不归
     /// AgentRuntime——它是环境信息，与组装同域）
     user_context: wem_protocol::session::UserContext,
@@ -212,13 +221,19 @@ pub struct ContextManager {
 
 /// 环境快照比对结果（ContextManager::observe_environment 的返回值）
 pub(crate) enum EnvironmentDelta {
-    /// 首次见到环境：调用方把快照段拼进 system 尾部
+    /// 首次见到环境，或到了重建时机（压缩后 / 长时间空闲）：
+    /// 调用方把快照段拼进 system 尾部——这是唯一会动前缀的路径
     First,
     /// 环境变了：调用方把 update 文本注入消息流（不落账本）
     Changed(String),
     /// 没变：什么都不做
     Unchanged,
 }
+
+/// 环境基线重建间隔：空闲超过这么久才把当前环境重折回前缀。
+/// 太短等于没优化（频繁动前缀 = cache 永远不命中），太长则前缀里的
+/// git 分支 / 工作目录状态太陈旧；半小时是「会话里通常已换过好几轮上下文」的量级
+const ENV_REBASELINE_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 impl ContextManager {
     /// 预算初始为全局默认；AgentRuntime 按当前模型声明重设。
@@ -235,6 +250,9 @@ impl ContextManager {
             compact_state: CompactState::default(),
             message_view: MessageView::new(),
             last_environment: None,
+            env_baselined_at: None,
+            env_rebaseline_pending: false,
+            agent_roster: String::new(),
             user_context: wem_protocol::session::UserContext::default(),
             project_doc: None,
             turn_model: None,
@@ -509,13 +527,45 @@ impl ContextManager {
     /// 整段请求的字节前缀，尾部一变后面所有历史的缓存全废），注入分支成了
     /// 死代码。状态机收进这一个方法，调用方没法写错
     pub(crate) fn observe_environment(&mut self, next: &EnvironmentSnapshot) -> EnvironmentDelta {
+        if self.environment_baseline_due() {
+            self.last_environment = Some(next.clone());
+            self.env_baselined_at = Some(std::time::Instant::now());
+            self.env_rebaseline_pending = false;
+            return EnvironmentDelta::First;
+        }
         let delta = match &self.last_environment {
-            None => EnvironmentDelta::First,
             Some(prev) if prev != next => EnvironmentDelta::Changed(next.update_section()),
-            Some(_) => return EnvironmentDelta::Unchanged,
+            _ => return EnvironmentDelta::Unchanged,
         };
         self.last_environment = Some(next.clone());
         delta
+    }
+
+    /// 强制下次组装重建环境基线（压缩后调用：前缀里那份快照描述的是
+    /// 压缩前那份历史，留着就是陈旧信息）
+    pub(crate) fn mark_environment_stale(&mut self) {
+        self.env_rebaseline_pending = true;
+    }
+
+    /// 写入子 agent 占用摘要（会话在成员名单变化时调用；空串 = 不显示）
+    pub(crate) fn set_agent_roster(&mut self, summary: String) {
+        self.agent_roster = summary;
+    }
+
+    /// 当前的子 agent 占用摘要（环境采集读取）
+    pub(crate) fn agent_roster(&self) -> String {
+        self.agent_roster.clone()
+    }
+
+    /// 基线是否该重建：从未建过、刚压缩过、长时间空闲过。
+    /// 其余时候一律走尾部增量——前缀每变一次，后面所有历史都得重新缓存。
+    /// 判据只此一份：真实组装与预览（/context）都用它，避免两处漂移
+    fn environment_baseline_due(&self) -> bool {
+        self.last_environment.is_none()
+            || self.env_rebaseline_pending
+            || self
+                .env_baselined_at
+                .is_some_and(|at| at.elapsed() >= ENV_REBASELINE_AFTER)
     }
 
     /// 压缩（compact 模块入口）：追加 boundary（账本）+ 折叠内存上下文
@@ -557,10 +607,13 @@ impl ContextManager {
         &self,
         next: &EnvironmentSnapshot,
     ) -> EnvironmentDelta {
+        if self.environment_baseline_due() {
+            return EnvironmentDelta::First;
+        }
         match &self.last_environment {
-            None => EnvironmentDelta::First,
             Some(prev) if prev != next => EnvironmentDelta::Changed(next.update_section()),
             Some(_) => EnvironmentDelta::Unchanged,
+            None => EnvironmentDelta::First,
         }
     }
 
@@ -577,6 +630,40 @@ mod tests {
     use super::*;
     use wem_protocol::context::CompactStatus;
     use wem_protocol::message::MessageKind;
+
+    /// 环境基线只在首次 / 压缩后 / 长时间空闲后重建：普通变动（git 状态、
+    /// IDE 上下文）走尾部增量，前缀保持不动，prompt cache 才命中得了
+    #[test]
+    fn environment_baseline_rebuilds_only_on_demand() {
+        fn env(git_dirty: u32) -> EnvironmentSnapshot {
+            EnvironmentSnapshot {
+                working_dir: "L:/CCSpace/Wem".into(),
+                git_branch: Some("master".into()),
+                git_dirty,
+                permission_mode: "bypass",
+                ide_context: Some("active_file=session.rs".into()),
+                agents: String::new(),
+            }
+        }
+        let mut cm = ContextManager::new(ContextPolicy::default());
+        assert!(matches!(cm.observe_environment(&env(0)), EnvironmentDelta::First));
+        assert!(matches!(
+            cm.observe_environment(&env(0)),
+            EnvironmentDelta::Unchanged
+        ));
+        assert!(
+            matches!(
+                cm.observe_environment(&env(3)),
+                EnvironmentDelta::Changed(_)
+            ),
+            "普通变动应走尾部增量，不能动前缀"
+        );
+        cm.mark_environment_stale();
+        assert!(
+            matches!(cm.observe_environment(&env(3)), EnvironmentDelta::First),
+            "压缩后应重建基线"
+        );
+    }
 
     fn cm_with(policy: ContextPolicy) -> ContextManager {
         ContextManager::with_max(policy, 1000)
