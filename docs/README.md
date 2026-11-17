@@ -211,6 +211,12 @@ flowchart TB
 | [14-notes/tui-visual-refinement.md](14-notes/tui-visual-refinement.md) | TUI 视觉与信息架构打磨的设计记录 |
 | [14-notes/audit-2026-09-25.md](14-notes/audit-2026-09-25.md) | 一次整体审计的记录 |
 
+### 15 发布与更新
+
+| 文档 | 讲什么 | 状态 |
+|---|---|---|
+| [15-release/01-release-and-update.md](15-release/01-release-and-update.md) | 发版产物与版本号、三条安装渠道、CI 打包流水线、自更新的两步走、升级安全（数据库迁移 / 协议握手 / 回滚） | 设计稿 |
+
 ## 写这些文档的约定
 
 这套文档按 [写作原则.md](写作原则.md) 维护；每篇的状态（定稿 / 实施蓝图 / 草案 / 设计稿 / 已实施）记在上面各组的表里，正文不再自带状态行。实现和文档不一致时，要么改实现、要么改文档并说明原因。
