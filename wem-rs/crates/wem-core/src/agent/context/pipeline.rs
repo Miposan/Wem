@@ -83,7 +83,7 @@ pub(super) async fn preview(
         tool_set: latest_tools,
         context_budget,
         // 预览是只读快照：不跑第 1 层折叠（折叠是组装时的压力应对动作）
-        mask_hot_tokens: None,
+        mask: None,
     })?;
     let usage = cm.preview_usage(
         &composition.context.entries,
@@ -186,11 +186,24 @@ pub(crate) async fn assemble(
         agent_config.is_global,
     );
 
-    // ── ③ 预算预判：先做不花模型的减法，压不够才起摘要 ────────────
-    // 第 1 层（折叠热区外的旧工具结果）只在过 hard 线时启用：它改前缀，
-    // 平时动它等于每轮都付一次缓存重建
+    // ── ③ 预算预判：两条压缩策略，判据只有一条 ────────────────────
+    // 机械压缩（去重 / 折叠 / 丢弃）不花模型调用；压完没到原来的 3/4，
+    // 说明机械手段不够，改用 LLM 摘要。机械层只在过 hard 线时启动：
+    // 它改前缀，平时动它等于每轮都付一次缓存重建
+    const LADDER: [super::masking::MaskLevel; 3] = [
+        super::masking::MaskLevel::LargeResults,
+        super::masking::MaskLevel::AllResults,
+        super::masking::MaskLevel::DropCompletedBatches,
+    ];
+    /// 机械压缩的目标：压到原来的这个比例以下就算成功
+    const MECHANICAL_TARGET: f32 = 0.75;
     let hot_tokens = super::unit::tail_token_target(cm.context_budget());
-    let mut mask_hot_tokens: Option<u32> = None;
+    let hard = (cm.context_budget() as f32 * cm.policy().compact_threshold) as u32;
+    let mut mask: Option<super::masking::MaskStep> = None;
+    let mut next_level = 0usize;
+    // 机械层开始前的用量：用它算整轮机械压缩压到了多少
+    let mut before_mechanical: Option<u32> = None;
+    let mut mechanical_logged = false;
     let mut previous_estimate = None;
     let composition = loop {
         let composition = compose_current(
@@ -199,18 +212,36 @@ pub(crate) async fn assemble(
             &system,
             &environment_section,
             &latest_tools,
-            mask_hot_tokens,
+            mask,
         )?;
         let estimated = super::usage::estimate_entries(&composition.entries);
-        let threshold = (cm.context_budget() as f32 * cm.policy().compact_threshold) as u32;
-        if estimated <= threshold {
+        if estimated <= hard {
             break composition;
         }
-        // 第 1 层：折叠热区外的旧工具结果，不花模型调用。做一次再看是否还超线
-        if mask_hot_tokens.is_none() {
-            mask_hot_tokens = Some(hot_tokens);
+        // 机械层：逐级加码，直到三级用完
+        if next_level < LADDER.len() {
+            before_mechanical.get_or_insert(estimated);
+            let level = LADDER[next_level];
+            next_level += 1;
+            mask = Some(super::masking::MaskStep { hot_tokens, level });
             continue;
         }
+        // 机械层跑完：压到原来的 3/4 以下就算成功，收工
+        let before = before_mechanical.unwrap_or(estimated);
+        if !mechanical_logged {
+            mechanical_logged = true;
+            let saved = 1.0 - estimated as f32 / before.max(1) as f32;
+            tracing::info!(
+                before,
+                after = estimated,
+                saved = format!("{:.1}%", saved * 100.0),
+                "机械压缩汇总（目标：压到原来的 75% 以下）"
+            );
+        }
+        if (estimated as f32) <= before as f32 * MECHANICAL_TARGET {
+            break composition;
+        }
+        // 机械手段不够 → LLM 摘要
         let Some(provider) = provider.as_ref() else {
             break composition;
         };
@@ -257,7 +288,7 @@ fn compose_current(
     system: &str,
     runtime: &str,
     tool_set: &crate::agent::tools::AgentToolSet,
-    mask_hot_tokens: Option<u32>,
+    mask: Option<super::masking::MaskStep>,
 ) -> Result<ModelContext, String> {
     let mut messages = cm.messages().to_vec();
     messages.extend(inject.iter().cloned());
@@ -267,7 +298,7 @@ fn compose_current(
         runtime: runtime.to_string(),
         tool_set: tool_set.clone(),
         context_budget: cm.context_budget(),
-        mask_hot_tokens,
+        mask,
     })
     .map(|output| output.context)
 }

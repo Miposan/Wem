@@ -298,7 +298,7 @@ mod tests {
             runtime: String::new(),
             tool_set,
             context_budget: 100_000,
-            mask_hot_tokens: None,
+            mask: None,
         })
         .unwrap()
         .context;
