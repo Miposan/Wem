@@ -342,6 +342,55 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
     );
 }
 
+/// 子 agent run 半途失败（provider 硬错）且从未 send_to_main：主 agent 必须
+/// 收到讣告——失败静默时父侧只能靠人肉发现「没回话」，spawn 的「结果会
+/// 到达」承诺在失败路径落空
+#[tokio::test]
+async fn failed_sub_agent_notifies_main() {
+    let provider = Arc::new(MockProvider::new(vec![
+        Step::Text("干了一半".into()),
+        // 400 不重试、不走超窗恢复：run 直接判死
+        Step::Fail(ProviderError::Api {
+            status: 400,
+            message: "bad request".into(),
+        }),
+    ]));
+    let hub = build_hub(provider.clone());
+    let dir = work_dir("sub_failed_notice");
+    let id = new_session(&hub, &dir);
+    let mut events = hub.subscribe_session_events(&id).expect("session events");
+    let session = hub.get_session(&id).expect("session");
+    session
+        .spawn_sub_agent("review the repo", None, Some("评审".into()))
+        .await
+        .expect("spawn sub agent");
+
+    let mut saw_failure_notice = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
+            break;
+        };
+        let event = event.expect("event channel open");
+        match event.event {
+            wem_protocol::event::AgentEvent::InputQueued { text, source, .. }
+                if matches!(
+                    source,
+                    wem_protocol::session::InboundSource::SubAgent { .. }
+                ) && text.contains("run 失败，任务未完成") =>
+            {
+                saw_failure_notice = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        saw_failure_notice,
+        "未汇报的失败应经通知路送达主 agent（含原因与后续动作提示）"
+    );
+}
+
 fn work_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("wem_e2e_{tag}_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

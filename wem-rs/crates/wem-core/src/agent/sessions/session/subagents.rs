@@ -270,8 +270,18 @@ impl Session {
             return;
         }
         entry.last_active = std::time::Instant::now();
+        // 名字查询（agent_label）要拿成员锁，先放行；之后的落定由运行锁守着
+        drop(entry);
         // 执行收尾设了 Completed，这里覆盖回 Idle（子 agent 的常态是待机）
         rt.set_state(AgentRunState::Idle);
+        // 失败兜底：子 agent 对主 agent 的承诺是「结果经 send_to_main 到达」，
+        // run 半途失败（如 provider 连续 5xx）时没有谁兜底——父侧只能靠
+        // 人肉发现「没回话」。本轮还没汇报过的失败走同一条通知路补一条
+        // 讣告；已汇报过的失败不再打扰，主动中止到不了这里（transition 挡）
+        let unreported_failure = match &result {
+            Err(reason) if !rt.sent_to_main_this_run() => Some(reason.clone()),
+            _ => None,
+        };
         let outcome_summary = match &result {
             Ok(()) => summary.clone(),
             Err(reason) => {
@@ -285,6 +295,19 @@ impl Session {
         }
         drop(rt);
         self.signal_metadata();
+        if let Some(reason) = unreported_failure {
+            let name = self.agent_label(agent_id).await;
+            self.execution
+                .tasks
+                .notify(crate::agent::tasks::Notice::sub_agent_report(
+                    agent_id,
+                    name,
+                    format!(
+                        "子 agent run 失败，任务未完成：{reason}\n它已回待机；需要的话用 \
+                     send_to_sub_agent 唤醒它继续，或 release_agent 释放。"
+                    ),
+                ));
+        }
     }
 
     /// 中止子 agent 当前任务（task_terminate 的内部实现）：先阻断新投递，
