@@ -2,8 +2,8 @@
 //!
 //! fork_current 克隆主 agent 成子 agent 时，把「持久状态」（身份 / 能力 /
 //! 权限 / 上下文 / 用户上下文）导出成 SubAgentCheckpoint，再 from_checkpoint
-//! 重建出子 runtime。休眠不走这里——休眠是销毁 runtime，状态在 session_events
-//! 流（session_id = agent_id），唤醒时从流重放。
+//! 重建出子 runtime。休眠不走这里——休眠是销毁 runtime，状态在 agent_messages
+//! 流（键 = agent_id），唤醒时从流重放。
 //!
 //! 序列化边界：只存持久状态；运行态（取消令牌、审批等待、幂等去重队列、
 //! usage/compact 记账）一律不存——它们属于「这一轮」，不是 agent 的持久身份。
