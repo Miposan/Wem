@@ -17,11 +17,9 @@ pub(crate) struct CompositionInput {
     pub(crate) context_budget: u32,
 }
 
-pub(crate) struct CompositionOutput {
-    pub(crate) context: ModelContext,
-}
-
-pub(crate) fn compose(input: CompositionInput) -> Result<CompositionOutput, String> {
+/// 冻结估算随产物走（ModelContext.estimated_tokens）：压缩循环拿它做预算
+/// 预判，调用方无需重算
+pub(crate) fn compose(input: CompositionInput) -> Result<ModelContext, String> {
     let mut messages = input.messages;
     // 重复只读结果的折叠先于截断：比对的是两份结果的完整内容（截断后的前缀
     // 相同不代表内容相同），且折掉长结果后剩下的那条能拿满本消息的预算
@@ -49,14 +47,12 @@ pub(crate) fn compose(input: CompositionInput) -> Result<CompositionOutput, Stri
     }));
     let estimated_tokens = super::usage::estimate_entries(&entries);
 
-    let output = CompositionOutput {
-        context: ModelContext {
-            entries,
-            estimated_tokens,
-        },
+    let context = ModelContext {
+        entries,
+        estimated_tokens,
     };
-    output.context.validate()?;
-    Ok(output)
+    context.validate()?;
+    Ok(context)
 }
 
 pub(super) fn project(message: &Message) -> ProviderMessage {
@@ -120,7 +116,7 @@ mod tests {
                 text: "<environment-update>drift</environment-update>".into(),
             }],
         );
-        let output = compose(CompositionInput {
+        let context = compose(CompositionInput {
             messages: vec![Message::user("q"), Message::assistant("a"), update],
             system: "STATIC".into(),
             runtime: "<environment>base</environment>".into(),
@@ -129,8 +125,7 @@ mod tests {
         })
         .unwrap();
 
-        let order: Vec<&str> = output
-            .context
+        let order: Vec<&str> = context
             .entries
             .iter()
             .map(|entry| match entry {
@@ -157,11 +152,11 @@ mod tests {
 
         // 基线拼在 system 字段尾部：它变化只废掉 system 的尾巴，不动正文
         assert_eq!(
-            output.context.system_prompt(),
+            context.system_prompt(),
             "STATIC\n\n<environment>base</environment>"
         );
         // 动态更新是尾部的一条 user 消息，前缀里不能出现本轮才产生的内容
-        let messages = output.context.provider_messages();
+        let messages = context.provider_messages();
         assert_eq!(messages.len(), 3);
         assert_eq!(messages[0].role, Role::User);
         assert_eq!(messages[1].role, Role::Assistant);
@@ -174,7 +169,7 @@ mod tests {
             ),
             "动态更新原样投影为尾部一条 user 消息"
         );
-        assert!(!output.context.system_prompt().contains("drift"));
+        assert!(!context.system_prompt().contains("drift"));
     }
 
     /// ② 工具声明字节稳定：同一 config 下两次解析（含两个独立注册表实例，
@@ -239,34 +234,24 @@ mod tests {
         ]);
 
         assert_eq!(
-            first.context.system_prompt(),
-            second.context.system_prompt(),
+            first.system_prompt(),
+            second.system_prompt(),
             "system 字段每轮都必须逐字节相同"
         );
         let defs = |context: &ModelContext| {
             serde_json::to_string(context.tool_set().expect("必须包含 ToolSet").defs())
                 .unwrap_or_default()
         };
-        assert_eq!(
-            defs(&first.context),
-            defs(&second.context),
-            "工具声明每轮都必须逐字节相同"
-        );
+        assert_eq!(defs(&first), defs(&second), "工具声明每轮都必须逐字节相同");
 
-        let encoded_first =
-            serde_json::to_string(&first.context.provider_messages()).unwrap_or_default();
-        let prefix: Vec<_> = second
-            .context
-            .provider_messages()
-            .into_iter()
-            .take(2)
-            .collect();
+        let encoded_first = serde_json::to_string(&first.provider_messages()).unwrap_or_default();
+        let prefix: Vec<_> = second.provider_messages().into_iter().take(2).collect();
         assert_eq!(
             encoded_first,
             serde_json::to_string(&prefix).unwrap_or_default(),
             "上一轮的消息必须原样留在下一轮的前缀里"
         );
-        assert_eq!(second.context.provider_messages().len(), 4);
+        assert_eq!(second.provider_messages().len(), 4);
     }
 
     #[test]
@@ -281,7 +266,7 @@ mod tests {
         );
         let text = "1234567890".to_string();
         let assistant = Message::assistant(text.clone());
-        let output = compose(CompositionInput {
+        let context = compose(CompositionInput {
             messages: vec![Message::user(text.clone()), assistant],
             system: text.clone(),
             runtime: String::new(),
@@ -290,13 +275,13 @@ mod tests {
         })
         .unwrap();
 
-        let messages = output.context.provider_messages();
+        let messages = context.provider_messages();
         assert_eq!(messages[0].role, Role::User);
         assert_eq!(messages[1].role, Role::Assistant);
-        assert!(output.context.estimated_tokens > 0);
+        assert!(context.estimated_tokens > 0);
         assert_eq!(
-            output.context.estimated_tokens,
-            super::super::usage::estimate_entries(&output.context.entries)
+            context.estimated_tokens,
+            super::super::usage::estimate_entries(&context.entries)
         );
     }
 
@@ -336,7 +321,7 @@ mod tests {
                 }),
             }],
         );
-        let output = compose(CompositionInput {
+        let context = compose(CompositionInput {
             messages: vec![call, result],
             system: String::new(),
             runtime: String::new(),
@@ -345,7 +330,7 @@ mod tests {
         })
         .unwrap();
 
-        let projected = output.context.provider_messages();
+        let projected = context.provider_messages();
         let block = projected
             .iter()
             .flat_map(|message| &message.content)

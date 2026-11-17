@@ -9,7 +9,7 @@ use wem_protocol::message::Message;
 use crate::agent::tools::AgentToolSet;
 
 #[derive(Clone)]
-pub enum ContextEntry {
+pub(crate) enum ContextEntry {
     System(String),
     ToolSet(AgentToolSet),
     Runtime { initial: bool, content: String },

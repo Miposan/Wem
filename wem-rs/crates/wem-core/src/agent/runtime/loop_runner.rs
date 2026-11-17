@@ -332,7 +332,7 @@ impl AgentLoop {
     /// 依赖直传（曾包成 AgentLoopDeps 一层——单组装点时纯搬运，
     /// fork 落地出现第二组装点、需要半包派生时再引入）
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         session_id: String,
         agent_id: Option<String>,
         models: Arc<std::sync::RwLock<ModelRegistry>>,

@@ -26,7 +26,7 @@ pub(crate) struct FoldPlan {
 
 /// 热区起点：从尾部往回累计 token，超过 `hot_tokens` 的位置。
 /// 它之前的消息就是这次压缩的范围；整段历史都在热区里时返回 None
-pub(crate) fn hot_window_start(messages: &[Message], hot_tokens: u32) -> Option<usize> {
+fn hot_window_start(messages: &[Message], hot_tokens: u32) -> Option<usize> {
     let mut used = 0u32;
     for index in (0..messages.len()).rev() {
         used += super::usage::estimate_tokens(&messages[index..index + 1]);

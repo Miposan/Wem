@@ -8,9 +8,8 @@ use wem_protocol::message::{ContentBlock, Message, MessageKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ContextUnit {
-    pub start: usize,
-    pub end: usize,
-    pub estimated_tokens: u32,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 /// 把消息列表切成不会被折叠拆开的连续单元。
@@ -41,41 +40,29 @@ pub(crate) fn segment_messages(messages: &[Message]) -> Vec<ContextUnit> {
             }
         }
 
-        units.push(ContextUnit {
-            start,
-            end: index,
-            estimated_tokens: super::usage::estimate_tokens(&messages[start..index]),
-        });
+        units.push(ContextUnit { start, end: index });
     }
 
     units
 }
 
 /// 选择压缩边界：返回 (进入摘要的旧前缀, 保留的热尾部)。
+///
+/// min_units 是保留的尾部单元数：0 = 全量压缩（空尾合法，手动压缩用）。
 pub(crate) fn select_compact_split(
     messages: &[Message],
     min_units: usize,
-    tail_token_target: u32,
 ) -> Option<(&[Message], &[Message])> {
     let units = segment_messages(messages);
     if units.is_empty() {
         return None;
     }
 
-    let mut retained_units = min_units.min(units.len());
-    // 保留 0 个单元且没有回填目标 = 明确的全量压缩（空尾合法）；
+    let retained_units = min_units.min(units.len());
+    // 保留 0 个单元 = 明确的全量压缩（空尾合法）；
     // 不提前返回的话 units[len - 0] 会越界
-    if retained_units == 0 && tail_token_target == 0 {
+    if retained_units == 0 {
         return Some((&messages[..], &messages[messages.len()..]));
-    }
-    let mut retained_tokens = units[units.len() - retained_units..]
-        .iter()
-        .map(|unit| unit.estimated_tokens)
-        .sum::<u32>();
-
-    while retained_units < units.len() && retained_tokens < tail_token_target {
-        retained_units += 1;
-        retained_tokens += units[units.len() - retained_units].estimated_tokens;
     }
 
     if retained_units >= units.len() {
@@ -86,7 +73,9 @@ pub(crate) fn select_compact_split(
     Some((&messages[..split_point], &messages[split_point..]))
 }
 
-pub(crate) fn tail_token_target(context_budget: u32) -> u32 {
+/// 热区预算：从历史尾部往回收算的 token 窗口。热区之前的内容是压缩范围，
+/// 热区边界就是范围边界——机械折叠与 LLM 摘要共用这份口径
+pub(crate) fn hot_window_tokens(context_budget: u32) -> u32 {
     ((context_budget as f32 * 0.15) as u32).clamp(8_000, 32_000)
 }
 
@@ -99,7 +88,7 @@ mod tests {
     #[test]
     fn compact_split_with_zero_retained_is_full_range() {
         let messages = vec![Message::user("a"), Message::user("b")];
-        let (old, tail) = select_compact_split(&messages, 0, 0).expect("全量切分");
+        let (old, tail) = select_compact_split(&messages, 0).expect("全量切分");
         assert_eq!(old.len(), 2);
         assert!(tail.is_empty(), "空尾合法（keep_tail=0 的手动压缩）");
     }
@@ -146,21 +135,28 @@ mod tests {
         assert_eq!(units[1].end, 3);
     }
 
+    /// 切分只落在单元边界上：保留 1 个单元时，尾部从完整的一轮工具调用开始
     #[test]
-    fn compact_split_keeps_complete_units_and_token_target() {
-        let messages: Vec<_> = (0..8)
-            .map(|i| Message::user(format!("{i} {}", "x".repeat(1_000))))
-            .collect();
+    fn compact_split_breaks_only_on_unit_boundaries() {
+        let messages = vec![
+            Message::user("read"),
+            assistant_tool_call("a"),
+            tool_result("a"),
+            Message::user("next"),
+            assistant_tool_call("b"),
+            tool_result("b"),
+        ];
 
-        let (old, tail) = select_compact_split(&messages, 4, 1_500).unwrap();
+        let (old, tail) = select_compact_split(&messages, 1).unwrap();
 
-        assert_eq!(old.len(), 2);
-        assert_eq!(tail.len(), 6);
+        assert_eq!(old.len(), 4);
+        assert_eq!(tail.len(), 2, "尾部必须是完整的一轮调用+结果");
+        assert_eq!(tail[0].kind, MessageKind::Assistant);
     }
 
     #[test]
     fn insufficient_units_do_not_compress() {
         let messages = vec![Message::user("one"), Message::user("two")];
-        assert!(select_compact_split(&messages, 4, 8_000).is_none());
+        assert!(select_compact_split(&messages, 4).is_none());
     }
 }

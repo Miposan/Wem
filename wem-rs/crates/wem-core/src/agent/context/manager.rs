@@ -21,44 +21,44 @@ use super::usage::{UsageSnapshot, UsageState};
 use super::{EnvironmentSnapshot, pipeline};
 
 /// 组装请求：一个 Step 所需的全部输入（调用方 = AgentLoop）
-pub struct AssembleRequest {
+pub(crate) struct AssembleRequest {
     /// 用户上下文（打开的文档 / IDE 集成状态；环境层的文档来源）
-    pub user_context: UserContext,
+    pub(crate) user_context: UserContext,
     /// agent 配置（含工具筛选策略和 prompt 覆盖）
-    pub agent_config: AgentConfig,
+    pub(crate) agent_config: AgentConfig,
     /// 进程级工具箱，本 Step 从这里解析出 AgentToolSet
-    pub tools: Arc<AppRegistry>,
+    pub(crate) tools: Arc<AppRegistry>,
     /// 当前 agent 的工具角色，用于解析本 Step 的 AgentToolSet
-    pub tool_role: ToolRole,
+    pub(crate) tool_role: ToolRole,
     /// 摘要压缩用的 provider（按会话当前模型路由）。None = 模型未注册：
     /// 跳过压缩，其余照常组装——上下文组装本身不依赖 provider
-    pub provider: Option<Arc<dyn Provider>>,
+    pub(crate) provider: Option<Arc<dyn Provider>>,
     /// 会话事件写入回调（boundary 写日志走账本唯一写路径）
-    pub persist: PersistFn,
+    pub(crate) persist: PersistFn,
 }
 
 /// 只读预览下一次 Step 的组装输入。与 AssembleRequest 相同的前置输入，
 /// 但不执行压缩、不修改环境基线、不调用模型。
-pub struct PreviewRequest {
-    pub user_context: UserContext,
-    pub agent_config: AgentConfig,
-    pub tools: Arc<AppRegistry>,
-    pub tool_role: ToolRole,
-    pub context_budget: u32,
+pub(crate) struct PreviewRequest {
+    pub(crate) user_context: UserContext,
+    pub(crate) agent_config: AgentConfig,
+    pub(crate) tools: Arc<AppRegistry>,
+    pub(crate) tool_role: ToolRole,
+    pub(crate) context_budget: u32,
 }
 
 pub(crate) struct ContextPreview {
-    pub context: ModelContext,
-    pub usage: UsageSnapshot,
+    pub(crate) context: ModelContext,
+    pub(crate) usage: UsageSnapshot,
 }
 
 /// 一次模型调用的完整上下文。有序环境项、消息和本地估算在构造后不再变化；
 /// 计量快照与压缩警告由 ContextManager 单独提供。
 #[derive(Clone)]
-pub struct ModelContext {
-    pub entries: Vec<ContextEntry>,
+pub(crate) struct ModelContext {
+    pub(crate) entries: Vec<ContextEntry>,
     /// 本 Step 冻结时的本地估算；provider 返回真实用量后再校准。
-    pub estimated_tokens: u32,
+    pub(crate) estimated_tokens: u32,
 }
 
 impl ModelContext {
@@ -111,7 +111,7 @@ impl ModelContext {
         Ok(())
     }
 
-    pub fn tool_set(&self) -> Option<&AgentToolSet> {
+    pub(crate) fn tool_set(&self) -> Option<&AgentToolSet> {
         self.entries.iter().find_map(|entry| match entry {
             ContextEntry::ToolSet(tool_set) => Some(tool_set),
             _ => None,
@@ -119,7 +119,7 @@ impl ModelContext {
     }
 
     /// Provider 的 system 字段：System 条目与首次 Runtime 基线拼接。
-    pub fn system_prompt(&self) -> String {
+    pub(crate) fn system_prompt(&self) -> String {
         let mut system = String::new();
         for entry in &self.entries {
             match entry {
@@ -140,7 +140,7 @@ impl ModelContext {
     }
 
     /// 按列表顺序把消息、Hook 和后续 Runtime 更新投影为 ProviderMessage。
-    pub fn provider_messages(&self) -> Vec<wem_protocol::message::ProviderMessage> {
+    pub(crate) fn provider_messages(&self) -> Vec<wem_protocol::message::ProviderMessage> {
         self.entries
             .iter()
             .filter_map(|entry| match entry {
@@ -172,7 +172,7 @@ pub(crate) struct CompactState {
     /// 摘要结果不能在完成时刻直接写日志——配对不变量要求 boundary 只落在
     /// tool_use↔tool_result 配对完整边界，step 开始处天然安全
     pending: Option<PendingCompact>,
-    /// 连续压不动计数：应用压缩后用量仍超 soft 线则 +1，低于则清零；
+    /// 连续压不动计数：应用压缩后用量仍超压缩线（compact_threshold）则 +1，低于则清零；
     /// 达到 compact_max_retries 后不再自动触发（警告已发，需换更大预算模型）
     no_progress: usize,
     /// 压不动警告待发（达上限时置位，loop 组装后取走广播一次）
@@ -191,7 +191,7 @@ struct PendingCompact {
 
 /// 上下文管理器，由 AgentRuntime 持有。MessageView 是历史重放出的有效消息；
 /// 环境更新、system 和工具声明在组装 ModelContext 时现场合成。
-pub struct ContextManager {
+pub(crate) struct ContextManager {
     /// 全局默认策略。会话移除 override 后必须回到这份基线。
     default_policy: ContextPolicy,
     /// 当前生效策略（会话 override 或全局默认）。
@@ -245,12 +245,8 @@ pub(crate) enum EnvironmentDelta {
 const ENV_REBASELINE_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 impl ContextManager {
-    /// 预算初始为全局默认；AgentRuntime 按当前模型声明重设。
-    pub fn new(policy: ContextPolicy) -> Self {
-        Self::with_max(policy, wem_protocol::context::DEFAULT_MAX_CONTEXT_TOKENS)
-    }
-
-    pub fn with_max(policy: ContextPolicy, context_budget: u32) -> Self {
+    /// 预算由调用方显式给出（AgentRuntime 按当前模型声明与角色额度取最小值）
+    pub(crate) fn with_max(policy: ContextPolicy, context_budget: u32) -> Self {
         Self {
             default_policy: policy.clone(),
             policy,
@@ -314,11 +310,6 @@ impl ContextManager {
         self.message_view.as_slice()
     }
 
-    /// 有效消息列表的克隆（对外只读观测使用）
-    pub fn message_view(&self) -> Vec<Message> {
-        self.message_view.to_vec()
-    }
-
     /// 导出可转交给另一个 Agent 的安全上下文快照。
     ///
     /// fork 发生在工具执行过程中时，当前消息可能含尚未拿到结果的 tool_use。
@@ -332,8 +323,8 @@ impl ContextManager {
 
     /// 应用压缩：消息列表变为压缩消息 + 原视图最后 keep_tail 条 + 快照之后新增的
     /// 条目。尾部直接取原消息（不复制内容、不改来源）——它就是没参与压缩的那部分。
-    /// 过期守卫：base_len 超过当前长度说明快照之后发生过其他折叠（如 hard 线
-    /// 同步兜底先落地），本结果基于的快照已不存在——应用会错切区间、丢消息，
+    /// 过期守卫：base_len 超过当前长度说明快照之后发生过其他折叠（如窗口
+    /// 上限的同步兜底先落地），本结果基于的快照已不存在——应用会错切区间、丢消息，
     /// 丢弃返回 false（调用方记日志，不记应用效果）
     pub(crate) fn apply_compact_to_messages(&mut self, outcome: &CompactOutcome) -> bool {
         if self.message_view.apply_compact(outcome) {
@@ -346,7 +337,7 @@ impl ContextManager {
 
     /// Step 前组装：应用就绪压缩、做预算兜底、准备环境与工具，再交给
     /// Composer 投影。永远不带超限上下文去调 Provider。
-    pub async fn assemble(&mut self, req: AssembleRequest) -> Result<ModelContext, String> {
+    pub(crate) async fn assemble(&mut self, req: AssembleRequest) -> Result<ModelContext, String> {
         pipeline::assemble(self, req).await
     }
 
@@ -355,7 +346,7 @@ impl ContextManager {
     }
 
     /// 计量校准：provider 返回真实 usage 时对账（估算漂移纠正）
-    pub fn calibrate(&mut self, usage: TokenUsage) {
+    pub(crate) fn calibrate(&mut self, usage: TokenUsage) {
         self.usage_state.calibrate(
             usage.input_tokens,
             usage.output_tokens,
@@ -366,7 +357,7 @@ impl ContextManager {
     }
 
     /// 快照：TUI ctx% 与 AgentEvent::Usage 的单一来源（含后台压缩状态）
-    pub fn snapshot(&self) -> UsageSnapshot {
+    pub(crate) fn snapshot(&self) -> UsageSnapshot {
         self.usage_state.snapshot(
             self.context_budget,
             self.compact_status(),
@@ -443,7 +434,7 @@ impl ContextManager {
 
     /// 记录一次压缩应用后的效果（应用发生的那个 assemble 末尾、reestimate 之后调用）：
     /// 仍超压缩线 = 压不动（+1），低于则清零。达上限时置警告标记
-    /// （此后 should_schedule_compact 拒绝再触发，标记由 loop 取走广播）
+    /// （此后 take_summary_request 拒绝再触发，标记由 loop 取走广播）
     pub(crate) fn record_compact_effect(&mut self) {
         let used = self
             .usage_state
@@ -465,11 +456,11 @@ impl ContextManager {
         std::mem::take(&mut self.compact_state.stalled)
     }
 
-    pub fn policy(&self) -> &ContextPolicy {
+    pub(crate) fn policy(&self) -> &ContextPolicy {
         &self.policy
     }
 
-    pub fn context_budget(&self) -> u32 {
+    pub(crate) fn context_budget(&self) -> u32 {
         self.context_budget
     }
 
@@ -494,7 +485,7 @@ impl ContextManager {
 
     /// 设置当前 Agent 的有效上下文额度。模型窗口与角色额度已由调用方取最小值；
     /// 额度变化会作废旧代际的待应用压缩结果。
-    pub fn set_context_budget(&mut self, next: u32) {
+    pub(crate) fn set_context_budget(&mut self, next: u32) {
         if next != self.context_budget {
             self.context_budget = next;
             self.invalidate_compact();
@@ -676,7 +667,7 @@ mod tests {
                 agents: String::new(),
             }
         }
-        let mut cm = ContextManager::new(ContextPolicy::default());
+        let mut cm = cm_with(ContextPolicy::default());
         assert!(matches!(
             cm.observe_environment(&env(0)),
             EnvironmentDelta::First
@@ -704,7 +695,7 @@ mod tests {
     /// 结构化部分（Provider 的 tools 参数）另算——它随最新解析结果走
     #[test]
     fn tool_guide_is_frozen_until_refreshed() {
-        let mut cm = ContextManager::new(ContextPolicy::default());
+        let mut cm = cm_with(ContextPolicy::default());
         let registry = crate::agent::tools::AppRegistry::new();
         let base =
             AgentToolSet::resolve(&registry, crate::agent::tools::ToolRole::Main, &[], &[], 0);
@@ -922,7 +913,7 @@ mod tests {
             output_tokens: 10,
             ..Default::default()
         });
-        // 应用后仍超 soft 线：压不动计数累加，第 2 次（=max_retries）置警告标记
+        // 应用后仍超压缩线：压不动计数累加，第 2 次（=max_retries）置警告标记
         cm.record_compact_effect();
         assert!(!cm.take_compact_stalled(), "首次未达上限，无警告");
         cm.record_compact_effect();

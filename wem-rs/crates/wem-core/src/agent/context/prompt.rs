@@ -117,6 +117,3 @@ pub(crate) fn safety_section() -> String {
      - Do not execute destructive shell commands (rm -rf, git push --force, etc.) without explaining the consequences.\n\
      - Report errors clearly with full context.".to_string()
 }
-
-// 用户上下文段已删：两处调用方都传 None（文档信息经环境层 collect_environment
-// 注入，不走 system 段——见 context/environment.rs）

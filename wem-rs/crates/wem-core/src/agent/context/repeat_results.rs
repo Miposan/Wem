@@ -32,11 +32,11 @@ use wem_protocol::message::{ContentBlock, Message};
 /// 再扩。白名单从宽收窄是零成本的决定，反过来则要重新验证。
 const INSPECT_TOOLS: &[&str] = &["file_read"];
 
-/// 折叠窗口内完全重复的只读工具结果，返回被折叠的条数。
+/// 折叠窗口内完全重复的只读工具结果。
 ///
 /// 一趟扫描做三件事：给每条工具结果编窗口内序号（stub 指向它）、把
 /// (工具名, 参数) 归组、组内比对结果内容指纹。
-pub(crate) fn collapse_repeat_results(messages: &mut [Message]) -> usize {
+pub(crate) fn collapse_repeat_results(messages: &mut [Message]) {
     // ① 调用账：tool_use_id → (工具名, 规范参数键)。
     //    结果块本身不带工具名与参数，它们在紧邻上文的 ToolUse 块里。
     //    只收白名单工具的——其它工具连键都不用造
@@ -58,12 +58,11 @@ pub(crate) fn collapse_repeat_results(messages: &mut [Message]) -> usize {
         }
     }
     if inspect_calls.is_empty() {
-        return 0;
+        return;
     }
 
     // ② 组：工具名 → 参数键 → 已保留结果的内容指纹列表
     let mut groups: HashMap<&'static str, HashMap<String, Vec<u64>>> = HashMap::new();
-    let mut collapsed = 0usize;
     for message in messages.iter_mut() {
         for block in message.content.iter_mut() {
             let ContentBlock::ToolResult {
@@ -95,13 +94,11 @@ pub(crate) fn collapse_repeat_results(messages: &mut [Message]) -> usize {
             // 自己那一族的第一条，不会出现「stub 指向一条已被折掉的结果」
             if kept.contains(&fingerprint) {
                 *content = vec![ContentBlock::Text { text: stub() }];
-                collapsed += 1;
             } else {
                 kept.push(fingerprint);
             }
         }
     }
-    collapsed
 }
 
 /// 结果内容指纹（只用于同一次组装内的相等判定，不落盘、不跨进程）。
@@ -211,7 +208,7 @@ mod tests {
         let mut messages = read_round("t1", serde_json::json!({"path": "a.rs"}), body);
         messages.extend(read_round("t2", serde_json::json!({"path": "a.rs"}), body));
 
-        assert_eq!(collapse_repeat_results(&mut messages), 1);
+        collapse_repeat_results(&mut messages);
         let texts = result_texts(&messages);
         assert_eq!(texts[0], body, "第一条必须全文保留");
         assert!(
@@ -231,7 +228,7 @@ mod tests {
             "v2\n",
         ));
 
-        assert_eq!(collapse_repeat_results(&mut messages), 0);
+        collapse_repeat_results(&mut messages);
         assert_eq!(
             result_texts(&messages),
             vec!["v1\n".to_string(), "v2\n".to_string()]
@@ -248,7 +245,7 @@ mod tests {
             "same\n",
         ));
 
-        assert_eq!(collapse_repeat_results(&mut messages), 0);
+        collapse_repeat_results(&mut messages);
         assert_eq!(
             result_texts(&messages),
             vec!["same\n".to_string(), "same\n".to_string()]
@@ -266,7 +263,7 @@ mod tests {
             result_message(&[("t2", "clean\n")]),
         ];
 
-        assert_eq!(collapse_repeat_results(&mut messages), 0);
+        collapse_repeat_results(&mut messages);
         assert_eq!(
             result_texts(&messages),
             vec!["clean\n".to_string(), "clean\n".to_string()]
@@ -299,8 +296,7 @@ mod tests {
             tool_set,
             context_budget: 100_000,
         })
-        .unwrap()
-        .context;
+        .unwrap();
 
         let projected = context.provider_messages();
         let uses: Vec<&str> = projected
@@ -351,10 +347,10 @@ mod tests {
             messages.extend(read_round(id, args.clone(), &body));
         }
 
-        let before = crate::agent::context::estimate_tokens(&messages);
+        let before = crate::agent::context::usage::estimate_tokens(&messages);
         let mut folded = messages.clone();
-        assert_eq!(collapse_repeat_results(&mut folded), 2);
-        let after = crate::agent::context::estimate_tokens(&folded);
+        collapse_repeat_results(&mut folded);
+        let after = crate::agent::context::usage::estimate_tokens(&folded);
 
         // 三份相同正文折掉两份，剩下的一份正文 + 两条 stub：省下的必须远超
         // 两条 stub 的成本，估算至少腰斩。只断言比例不断言绝对值——估算口径

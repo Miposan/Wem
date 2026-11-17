@@ -13,7 +13,7 @@
 //! - message_index — 从 Message 列表派生的分类索引
 
 pub mod apps;
-pub mod context;
+pub(crate) mod context;
 pub mod endpoints;
 pub mod exec;
 pub mod hooks;

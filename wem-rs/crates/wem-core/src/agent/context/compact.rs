@@ -25,9 +25,9 @@ const COMPACT_SUMMARIZE_TIMEOUT: Duration = Duration::from_secs(120);
 /// base_len 之后新增的」——它们本来就是视图里的原始消息
 #[derive(Debug, Clone)]
 pub(crate) struct CompactOutcome {
-    pub summary: Message,
-    pub keep_tail: usize,
-    pub base_len: usize,
+    pub(crate) summary: Message,
+    pub(crate) keep_tail: usize,
+    pub(crate) base_len: usize,
 }
 
 /// 一次摘要要复用的请求前缀（system + 工具定义）。
@@ -56,7 +56,7 @@ pub(crate) async fn summarize(
         Some(prefix) => (prefix.system.as_str(), prefix.tools.as_slice()),
         None => ("", &[][..]),
     };
-    let Some((old_messages, retained_tail)) = select_compact_split(messages, keep_tail, 0) else {
+    let Some((old_messages, retained_tail)) = select_compact_split(messages, keep_tail) else {
         return Err("工作单元太少，无需压缩".to_string());
     };
     let retained_tail = retained_tail.to_vec();
@@ -158,7 +158,7 @@ pub(crate) async fn compact(
     persist: &PersistFn,
     prefix: Option<&SummaryRequest>,
 ) -> Result<(), String> {
-    // 手动/硬线压缩也会改写 MessageView；先推进代际，迟到的后台结果不得再落地。
+    // 手动/同步压缩也会改写 MessageView；先推进代际，迟到的后台结果不得再落地。
     cm.invalidate_compact();
     let messages: Vec<Message> = cm.messages().to_vec();
     // 自动压缩的范围由热区定（随请求带过来）；手动 /compact 没有范围，退回策略值

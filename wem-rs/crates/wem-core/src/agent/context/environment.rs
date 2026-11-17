@@ -59,26 +59,25 @@ fn git_status_cache() -> &'static TtlCache<std::path::PathBuf, (Option<String>, 
 
 /// 环境快照（一次组装时刻的环境状态；变化检测的对比单元）
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct EnvironmentSnapshot {
+pub(crate) struct EnvironmentSnapshot {
     /// 工作目录
-    pub working_dir: String,
+    pub(crate) working_dir: String,
     /// git 分支（None = 非 git 目录）
-    pub git_branch: Option<String>,
+    pub(crate) git_branch: Option<String>,
     /// git 未提交变更数
-    pub git_dirty: u32,
+    pub(crate) git_dirty: u32,
     /// 权限模式（恒 bypass；高敏项——变化必须即时注入）
-    pub permission_mode: &'static str,
-    /// 用户当前打开的文档（UserContext 的文档部分）
+    pub(crate) permission_mode: &'static str,
     /// IDE 集成上下文（客户端经 update_context 传入）
-    pub ide_context: Option<String>,
+    pub(crate) ide_context: Option<String>,
     /// 子 agent 占用摘要（如 `3/10（2 hibernated、1 idle 12m）`）。
     /// 由会话在名单变化时写入：空闲待任务的成员该被释放，这件事要在模型
     /// 准备再派活时自然出现在环境里，而不是靠一条打断它的通知
-    pub agents: String,
+    pub(crate) agents: String,
 }
 
-/// 采集环境快照（git 状态 + 工作目录；文档/IDE 部分由调用方从 UserContext 填充）
-pub async fn collect_environment(
+/// 采集环境快照（git 状态 + 工作目录；IDE 部分由调用方从 UserContext 填充）
+pub(crate) async fn collect_environment(
     working_dir: &std::path::Path,
     user_context: &UserContext,
     agents: String,
@@ -106,7 +105,7 @@ pub async fn collect_environment(
 
 impl EnvironmentSnapshot {
     /// 初始快照段（进 system 静态尾部；仅首次组装）
-    pub fn initial_section(&self) -> String {
+    pub(crate) fn initial_section(&self) -> String {
         let mut s = String::from("<environment>\n");
         s.push_str(&format!("  working_dir: {}\n", self.working_dir));
         if let Some(branch) = &self.git_branch {
@@ -138,7 +137,7 @@ impl EnvironmentSnapshot {
     }
 
     /// 变化更新段（进消息流；只列变化项——调用方传入旧快照做差）
-    pub fn update_section(&self) -> String {
+    pub(crate) fn update_section(&self) -> String {
         // MVP：全量重述（项少、变化低频，差量化收益小；后续需要再精细化 diff）
         format!(
             "<environment-update>\n{}\n</environment-update>",

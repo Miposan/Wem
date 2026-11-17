@@ -1,6 +1,6 @@
 //! 计量 — 字符估算 + provider 真实 usage 校准 + 快照
 //!
-//! 估算算法沿用原 compressor.rs（ASCII 比例分档）；每轮 provider 返回真实
+//! 估算按 ASCII 比例分档（ASCII 约 4 字节/token，CJK 约 1 字/token）；每轮 provider 返回真实
 //! input_tokens 时对账校准，快照是 context% 显示的唯一真数。
 
 use std::collections::VecDeque;
@@ -16,41 +16,34 @@ use super::entry::ContextEntry;
 /// tile 制，典型截图 1000+ token）
 const IMAGE_TOKENS: u32 = 1000;
 const USAGE_SAMPLE_CAPACITY: usize = 64;
-pub(crate) const RECENT_USAGE_SNAPSHOT_LIMIT: usize = 20;
+const RECENT_USAGE_SNAPSHOT_LIMIT: usize = 20;
 
 /// 用量快照（TUI ctx% 与 AgentEvent::Usage 的单一来源）
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UsageSnapshot {
+pub(crate) struct UsageSnapshot {
     /// 上下文已用（估算 + 校准后的值）
-    pub used: u32,
+    pub(crate) used: u32,
     /// 上下文预算
-    pub max: u32,
+    pub(crate) max: u32,
     /// 剩余
-    pub remaining: u32,
+    pub(crate) remaining: u32,
     /// 后台压缩状态（状态栏轻量标记）
-    pub compact: CompactStatus,
+    pub(crate) compact: CompactStatus,
     /// system prompt 的本地估算。
-    pub system_tokens: u32,
+    pub(crate) system_tokens: u32,
     /// 工具声明的本地估算。
-    pub tools_tokens: u32,
+    pub(crate) tools_tokens: u32,
     /// 运行时环境注入的本地估算。
-    pub runtime_tokens: u32,
+    pub(crate) runtime_tokens: u32,
     /// Hook 注入的本地估算。
-    pub hooks_tokens: u32,
+    pub(crate) hooks_tokens: u32,
     /// MessageView 的本地估算。
-    pub messages_tokens: u32,
+    pub(crate) messages_tokens: u32,
     /// 按来源分账（降序；「上下文被什么吃掉了」）
-    pub by_kind: Vec<(MessageKind, u32)>,
-    pub tools_over_budget: bool,
-    pub last_usage: ContextUsageSample,
-    pub recent_usage: Vec<ContextUsageSample>,
-}
-
-impl UsageSnapshot {
-    /// 占比（0-100，max=0 时 0）
-    pub fn percent(&self) -> u32 {
-        (self.used * 100).checked_div(self.max).unwrap_or(0)
-    }
+    pub(crate) by_kind: Vec<(MessageKind, u32)>,
+    pub(crate) tools_over_budget: bool,
+    pub(crate) last_usage: ContextUsageSample,
+    pub(crate) recent_usage: Vec<ContextUsageSample>,
 }
 
 /// 用量状态（ContextManager 内部持有；校准漂移纠正）
@@ -124,7 +117,7 @@ impl UsageState {
     /// 记账填满（超预算兜底用）：provider 报告超长说明真实用量 ≥ 预算，
     /// 把锚点与估算都填到上限——防「同一条超长请求被反复重发」
     ///（Codex 的教训：不填账就分不清「压缩后还超」和「估算没跟上」）。
-    /// 填满后 hard 线的下一步组装预判必然触发压缩，两侧口径一致
+    /// 填满后下一步组装预判必然触发压缩（填到窗口上限必超压缩线），口径一致
     pub(crate) fn fill_to_max(&mut self, max: u32) {
         self.last_input_tokens = Some(max);
         self.last_estimated = self.last_estimated.max(max);
@@ -233,7 +226,7 @@ pub(crate) fn estimate_tool(tool: &ToolDef) -> u32 {
 }
 
 /// 工具列表的声明估算：逐个调用 estimate_tool 求和
-pub(crate) fn estimate_tools(tools: &[ToolDef]) -> u32 {
+fn estimate_tools(tools: &[ToolDef]) -> u32 {
     tools.iter().map(estimate_tool).sum()
 }
 
@@ -243,7 +236,7 @@ pub(crate) fn estimate_entries(entries: &[ContextEntry]) -> u32 {
 }
 
 /// 粗估消息列表的 token 数（沿用原算法）
-pub fn estimate_tokens(messages: &[Message]) -> u32 {
+pub(crate) fn estimate_tokens(messages: &[Message]) -> u32 {
     let mut total = 0u32;
     for msg in messages {
         for block in &msg.content {
@@ -286,8 +279,8 @@ pub fn estimate_tokens(messages: &[Message]) -> u32 {
 /// token/字，而两侧出错的代价不对等——低估会让上下文悄悄超出预算被服务端
 /// 拒（400），高估只是提前压缩。此前这一支写的是 `字节数 / 1.5`（注释却写
 /// 「1.5 字符/token」）：一个汉字 3 字节 → 估成 2 token，中文为主的会话里
-/// 把上下文夸大了 2 倍以上，默认软线被误触 → 白跑一次全量历史摘要
-pub(crate) fn estimate_text_tokens(text: &str) -> u32 {
+/// 把上下文夸大了 2 倍以上，默认压缩线被误触 → 白跑一次全量历史摘要
+fn estimate_text_tokens(text: &str) -> u32 {
     if text.is_empty() {
         return 0;
     }

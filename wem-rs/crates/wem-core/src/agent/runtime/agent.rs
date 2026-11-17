@@ -323,7 +323,7 @@ pub struct AgentRuntime {
     pub permission: Arc<Mutex<PermissionEngine>>,
     /// 上下文管理器（per-agent；独立锁——assemble 含 provider 长 await，
     /// 组装期间审批/去重等运行时操作不被阻塞）
-    pub context_manager: Arc<Mutex<ContextManager>>,
+    pub(crate) context_manager: Arc<Mutex<ContextManager>>,
     /// 当前运行状态
     pub state: AgentRunState,
     /// 当前等待用户处理的交互（审批或提问）

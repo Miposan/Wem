@@ -3,7 +3,8 @@
 //! 顺序：⓪ Step 边界应用（后台压缩就绪结果）
 //!      ① 采集环境、加载说明书、解析工具、组装 System
 //!      ② 纯组装有序 ContextEntry，并对完整输入做预算预判
-//!      ③ 超 hard 线时同步压缩消息，再重新组装
+//!      ③ 超压缩线（compact_threshold）先机械折叠，装得下再挂后台摘要，
+//!        仅窗口上限（context_budget）装不下时才同步压缩
 //!      ④ 全量计量与压缩效果记录
 //!
 //! MessageView 保存有效消息；pipeline 与 composer 产出冻结的 ModelContext；
@@ -77,23 +78,20 @@ pub(super) async fn preview(
         &project_doc,
         agent_config.is_global,
     );
-    let composition = composer::compose(CompositionInput {
+    let context = composer::compose(CompositionInput {
         messages: candidate_messages,
         system,
         runtime: environment_section,
         tool_set: latest_tools,
         context_budget,
-        // 预览是只读快照：不跑第 1 层折叠（折叠是组装时的压力应对动作）
+        // 预览是只读快照：不走压缩循环（机械折叠/摘要只在 assemble 触发）
     })?;
     let usage = cm.preview_usage(
-        &composition.context.entries,
+        &context.entries,
         context_budget,
         preview_policy.tool_schema_budget,
     );
-    Ok(ContextPreview {
-        context: composition.context,
-        usage,
-    })
+    Ok(ContextPreview { context, usage })
 }
 
 pub(crate) async fn assemble(
@@ -199,8 +197,8 @@ pub(crate) async fn assemble(
     // 它改前缀，平时动它等于每轮都付一次缓存重建
     /// 机械清单压到原来的这个比例以下才算够用
     const MECHANICAL_TARGET: f32 = 0.75;
-    let hot_tokens = super::unit::tail_token_target(cm.context_budget());
-    let hard = (cm.context_budget() as f32 * cm.policy().compact_threshold) as u32;
+    let hot_tokens = super::unit::hot_window_tokens(cm.context_budget());
+    let compact_line = (cm.context_budget() as f32 * cm.policy().compact_threshold) as u32;
     let mut mechanical_tried = false;
     let mut previous_estimate = None;
     // 摘要范围（保留尾部条数）：由热区定，机械清单与 LLM 摘要共用（触线且
@@ -209,8 +207,10 @@ pub(crate) async fn assemble(
     let composition = loop {
         let composition =
             compose_current(cm, &inject, &system, &environment_section, &latest_tools)?;
-        let estimated = super::usage::estimate_entries(&composition.entries);
-        if estimated <= hard {
+        // 用 compose 冻结的估算，不再重算一遍——同一份条目、同一套算法，
+        // 结果必然一致，循环里多算一次只是白费
+        let estimated = composition.estimated_tokens;
+        if estimated <= compact_line {
             break composition;
         }
         // 范围 = 热区之前。热区盖满整段历史时没有范围可压
@@ -294,10 +294,10 @@ pub(crate) async fn assemble(
         previous_estimate = Some(estimated);
     };
 
-    // ── ⑤ 计量：全量重估 + 分账；ModelContext 冻结本地估算 ─────
+    // ── ④ 计量：全量重估 + 分账；ModelContext 冻结本地估算 ─────
     let estimated = cm.usage_state_reestimate(&composition.entries);
     debug_assert_eq!(estimated, composition.estimated_tokens);
-    // 本次应用过压缩才记录效果：仍超 soft 线 = 压不动（+1 累计），
+    // 本次应用过压缩才记录效果：仍超压缩线 = 压不动（+1 累计），
     // 达上限时 cm 内部置警告标记（loop 组装完这一段后取走并广播）
     if compacted {
         cm.record_compact_effect();
@@ -324,5 +324,4 @@ fn compose_current(
         tool_set: tool_set.clone(),
         context_budget: cm.context_budget(),
     })
-    .map(|output| output.context)
 }
