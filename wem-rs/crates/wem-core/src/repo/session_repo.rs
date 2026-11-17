@@ -152,12 +152,19 @@ fn write_history_in_transaction(
             let mut summary = summary.clone();
             summary.kind = MessageKind::Compact;
             let summary_seq = append_in_transaction(conn, agent_id, session_id, &summary, now)?;
-            // 边界：被取代的最后一条消息的 seq。之后的消息（未参与压缩的尾部 +
-            // 新增）重放时按 seq 自然续上，不再复制内容
+            // 边界 = 当前视图里被取代的最后一条的 seq。视图头不一定对齐磁盘
+            // 行 0（上一版压缩消息就在最前），按行号换算从第二次压缩起就会
+            // 错位——重放视图取 seq，与读取侧同一套规则
             let replaced_through_seq = if *replaced_messages == 0 {
-                0
+                // 只写摘要、不取代任何东西：-1 让重放全保留
+                -1
             } else {
-                seq_at_index(conn, agent_id, *replaced_messages - 1)
+                let rows = load_messages(conn, agent_id)?;
+                let actions = load_actions(conn, agent_id)?;
+                fold_entries(&rows, &actions)
+                    .get(*replaced_messages - 1)
+                    .map(|(seq, _)| *seq)
+                    .ok_or(rusqlite::Error::QueryReturnedNoRows)?
             };
             insert_action(
                 conn,
@@ -222,16 +229,6 @@ fn current_max_seq(conn: &Connection, agent_id: &str) -> i64 {
     conn.query_row(
         "SELECT COALESCE(MAX(seq), -1) FROM agent_messages WHERE agent_id = ?1",
         [agent_id],
-        |row| row.get(0),
-    )
-    .unwrap_or(-1)
-}
-
-/// 第 `index` 条消息的 seq（0 起）。账本用 seq 说话，写入侧的下标在这里换算一次
-fn seq_at_index(conn: &Connection, agent_id: &str, index: usize) -> i64 {
-    conn.query_row(
-        "SELECT seq FROM agent_messages WHERE agent_id = ?1 ORDER BY seq ASC LIMIT 1 OFFSET ?2",
-        rusqlite::params![agent_id, index as i64],
         |row| row.get(0),
     )
     .unwrap_or(-1)
@@ -931,9 +928,13 @@ fn apply_action_to_view(
             let Some(summary) = summaries.get(summary_seq) else {
                 return;
             };
-            // 上下文 = 压缩消息 + 边界之后的消息。边界之前的（含上一版压缩消息）
-            // 直接按 seq 丢；之后的行由外层循环继续追加，不在这里重扫
-            out.retain(|(seq, _)| seq > replaced_through_seq);
+            // 上下文 = 压缩消息 + 边界之后的消息。旧压缩消息的 seq 在日志
+            // 尾部、位置却在视图头——按 seq 过滤永远删不掉它（尾部很小被
+            // 整段换掉时会复活），取代范围按视图位置解释：旧压缩消息随
+            // 下一次压缩一律消隐
+            out.retain(|(seq, message)| {
+                message.kind != MessageKind::Compact && seq > replaced_through_seq
+            });
             out.insert(0, (*summary_seq, summary.clone()));
         }
         HistoryAction::Clear => out.clear(),
@@ -1345,6 +1346,104 @@ mod tests {
                 wem_protocol::session::AgentHistoryEntry::CompactBoundary { .. }
             )),
             "压缩处要留一个边界标记"
+        );
+    }
+
+    /// 连续两次压缩：第二次的「被取代条数」从视图头数起（视图头是上一版
+    /// 压缩消息，不是磁盘行 0）。按磁盘行号换算边界会把已压缩的内容在
+    /// 重放时复活回来
+    #[test]
+    fn second_compaction_boundary_follows_the_view_head() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        for i in 0..6 {
+            append(
+                &conn,
+                "s1",
+                Some("s1"),
+                &Message::user(format!("m{i}")),
+                "t",
+            )
+            .unwrap();
+        }
+        // 第一次：取代前 4 条（m0..m3），视图变 [S1, m4, m5]
+        write_history(
+            &conn,
+            "s1",
+            Some("s1"),
+            &HistoryWrite::Compact {
+                summary: Message::user("S1"),
+                replaced_messages: 4,
+            },
+            "t",
+        )
+        .unwrap();
+        // 第二次：取代视图前 2 条（S1 + m4），边界必须落在 m4 的 seq 上
+        write_history(
+            &conn,
+            "s1",
+            Some("s1"),
+            &HistoryWrite::Compact {
+                summary: Message::user("S2"),
+                replaced_messages: 2,
+            },
+            "t",
+        )
+        .unwrap();
+
+        let texts: Vec<String> = effective_messages(&conn, "s1")
+            .unwrap()
+            .iter()
+            .filter_map(|message| message.text_content().map(str::to_string))
+            .collect();
+        assert_eq!(
+            texts,
+            ["S2".to_string(), "m5".to_string()],
+            "第二次压缩后只剩新摘要与未参与压缩的尾部: {texts:?}"
+        );
+    }
+
+    /// replaced_messages = 0 的语义是「只写摘要、不取代任何东西」：重放时
+    /// 原始消息全保留
+    #[test]
+    fn compact_with_zero_replaced_only_prepends_summary() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        for i in 0..3 {
+            append(
+                &conn,
+                "s1",
+                Some("s1"),
+                &Message::user(format!("m{i}")),
+                "t",
+            )
+            .unwrap();
+        }
+        write_history(
+            &conn,
+            "s1",
+            Some("s1"),
+            &HistoryWrite::Compact {
+                summary: Message::user("summary"),
+                replaced_messages: 0,
+            },
+            "t",
+        )
+        .unwrap();
+
+        let texts: Vec<String> = effective_messages(&conn, "s1")
+            .unwrap()
+            .iter()
+            .filter_map(|message| message.text_content().map(str::to_string))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "summary".to_string(),
+                "m0".to_string(),
+                "m1".to_string(),
+                "m2".to_string()
+            ]
         );
     }
 

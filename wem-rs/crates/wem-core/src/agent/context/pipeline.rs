@@ -184,12 +184,13 @@ pub(crate) async fn assemble(
         &project_doc,
         agent_config.is_global,
     );
-    // 摘要请求复用这次请求的前缀（system + 工具定义）：缓存按前缀比对，
-    // 少带一段整段历史都要全价重算
-    let mut summary_request = super::compact::SummaryRequest {
-        system: system.clone(),
+    // 摘要请求现算现用：复用「当前」system + 工具定义的前缀（缓存按前缀
+    // 比对）——同步压缩成功会重建前缀，冻结在循环前的请求命不中新前缀，
+    // 同一段历史就要全价重算
+    let summary_request = |system: &str, keep_tail: usize| super::compact::SummaryRequest {
+        system: system.to_string(),
         tools: latest_tools.defs().to_vec(),
-        keep_tail: 0,
+        keep_tail,
     };
     // ── ③ 压缩线：触线就压 ───────────────────────────────────────
     // 范围不用算：热区之前的内容就是这次要压掉的范围，热区边界就是边界。
@@ -202,6 +203,9 @@ pub(crate) async fn assemble(
     let hard = (cm.context_budget() as f32 * cm.policy().compact_threshold) as u32;
     let mut mechanical_tried = false;
     let mut previous_estimate = None;
+    // 摘要范围（保留尾部条数）：由热区定，机械清单与 LLM 摘要共用（触线且
+    // 热区外有内容才会走到赋值之后的代码，无需初值）
+    let mut keep_tail;
     let composition = loop {
         let composition =
             compose_current(cm, &inject, &system, &environment_section, &latest_tools)?;
@@ -209,57 +213,67 @@ pub(crate) async fn assemble(
         if estimated <= hard {
             break composition;
         }
-        // 范围 = 热区之前。LLM 摘要也用这个范围（同一段内容，换手段而已）
-        let plan = super::masking::plan(cm.messages(), hot_tokens);
-        if let Some(plan) = &plan {
-            summary_request.keep_tail = cm.messages().len().saturating_sub(plan.replaced);
-        }
+        // 范围 = 热区之前。热区盖满整段历史时没有范围可压
+        let Some(plan) = super::masking::plan(cm.messages(), hot_tokens) else {
+            tracing::warn!(
+                estimated,
+                budget = cm.context_budget(),
+                "触线但热区外没有内容，本次不压缩"
+            );
+            break composition;
+        };
+        keep_tail = cm.messages().len().saturating_sub(plan.replaced);
         // 机械清单够小就固化它：写一条压缩消息 + 边界，视图随之折叠
         if !mechanical_tried {
             mechanical_tried = true;
-            if let Some(plan) = plan {
-                let before = super::usage::estimate_tokens(cm.messages()).max(1);
-                let tail = super::usage::estimate_tokens(&cm.messages()[plan.replaced..]);
-                let manifest = super::usage::estimate_tokens(std::slice::from_ref(&Message::user(
-                    plan.manifest.clone(),
-                )));
-                if ((tail + manifest) as f32) <= before as f32 * MECHANICAL_TARGET {
-                    let outcome = CompactOutcome {
-                        summary: Message::user(plan.manifest),
-                        keep_tail: cm.messages().len().saturating_sub(plan.replaced),
-                        base_len: cm.messages().len(),
-                    };
-                    tracing::info!(
-                        folded_bytes = plan.folded_bytes,
-                        replaced = plan.replaced,
-                        "机械压缩：热区之前的内容归并成一条清单"
-                    );
-                    persist(HistoryWrite::Compact {
-                        summary: outcome.summary.clone(),
-                        replaced_messages: plan.replaced,
-                    })?;
-                    if cm.apply_compact_to_messages(&outcome) {
-                        compacted = true;
-                        continue;
-                    }
+            let before = super::usage::estimate_tokens(cm.messages()).max(1);
+            let tail = super::usage::estimate_tokens(&cm.messages()[plan.replaced..]);
+            let manifest = super::usage::estimate_tokens(std::slice::from_ref(&Message::user(
+                plan.manifest.clone(),
+            )));
+            if ((tail + manifest) as f32) <= before as f32 * MECHANICAL_TARGET {
+                let outcome = CompactOutcome {
+                    summary: Message::user(plan.manifest),
+                    keep_tail,
+                    base_len: cm.messages().len(),
+                };
+                tracing::info!(
+                    folded_bytes = plan.folded_bytes,
+                    replaced = plan.replaced,
+                    "机械压缩：热区之前的内容归并成一条清单"
+                );
+                persist(HistoryWrite::Compact {
+                    summary: outcome.summary.clone(),
+                    replaced_messages: plan.replaced,
+                })?;
+                if cm.apply_compact_to_messages(&outcome) {
+                    compacted = true;
+                    continue;
                 }
             }
         }
-        // 机械手段不够 → 请求后台摘要：本步照发，结果下一个 step 边界接上
-        // （对用户无感）。只有真装不进窗口、一步都发不出去时才同步等一次
-        cm.request_summary(summary_request.clone());
+        // 机械手段不够：装得下窗口就挂后台摘要（本步照发，结果下一个 step
+        // 边界接上）；只有装不下时才同步等一次。请求只挂在「不再同步压缩」
+        // 的分支——同步成功后再消费旧请求等于对刚压完的视图白跑一次模型
         if estimated <= cm.context_budget() {
+            cm.request_summary(summary_request(&system, keep_tail));
             break composition;
         }
         let Some(provider) = provider.as_ref() else {
+            cm.request_summary(summary_request(&system, keep_tail));
             break composition;
         };
         if previous_estimate.is_some_and(|previous| estimated >= previous) {
+            cm.request_summary(summary_request(&system, keep_tail));
             break composition;
         }
 
         if let Err(error) = cm
-            .compact(provider.as_ref(), &persist, Some(&summary_request))
+            .compact(
+                provider.as_ref(),
+                &persist,
+                Some(&summary_request(&system, keep_tail)),
+            )
             .await
         {
             // 自动压缩失败 = 本步继续用超窗上下文（下轮再试）；留痕，否则

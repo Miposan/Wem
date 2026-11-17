@@ -63,6 +63,11 @@ pub(crate) fn select_compact_split(
     }
 
     let mut retained_units = min_units.min(units.len());
+    // 保留 0 个单元且没有回填目标 = 明确的全量压缩（空尾合法）；
+    // 不提前返回的话 units[len - 0] 会越界
+    if retained_units == 0 && tail_token_target == 0 {
+        return Some((&messages[..], &messages[messages.len()..]));
+    }
     let mut retained_tokens = units[units.len() - retained_units..]
         .iter()
         .map(|unit| unit.estimated_tokens)
@@ -89,6 +94,15 @@ pub(crate) fn tail_token_target(context_budget: u32) -> u32 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// 保留 0 个单元且无回填目标 = 全量压缩：空尾合法，不许下标越界
+    #[test]
+    fn compact_split_with_zero_retained_is_full_range() {
+        let messages = vec![Message::user("a"), Message::user("b")];
+        let (old, tail) = select_compact_split(&messages, 0, 0).expect("全量切分");
+        assert_eq!(old.len(), 2);
+        assert!(tail.is_empty(), "空尾合法（keep_tail=0 的手动压缩）");
+    }
 
     fn assistant_tool_call(id: &str) -> Message {
         Message::from_parts(
