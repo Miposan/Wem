@@ -429,10 +429,12 @@ impl LineSink<'_> {
         if matches!(status, ToolCallStatus::Running)
             && let Some(p) = progress
         {
+            // 进度按剩余宽截断（「  · 」占 4 列）：写死一个额度的话，窄终端上
+            // 这行会越过聊天区，被兜底折行劈成两行
             lines.push(Line::from(vec![
                 Span::styled("  · ", Style::default().fg(theme::subtle())),
                 Span::styled(
-                    text::truncate_width(p, 80),
+                    text::truncate_width(p, width.saturating_sub(4)),
                     Style::default().fg(theme::subtle()),
                 ),
             ]));

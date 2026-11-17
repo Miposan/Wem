@@ -14,14 +14,14 @@ use crate::ui::theme;
 // 顶/底框在开合时各出一次。两处共用同一份形状——否则流式与落定后代码框
 // 长得不一样（宽度、边框、内衬），代码块在落定那一刻会「跳」一下。
 
-/// 代码框内可画宽度（终端宽 - 2 行首缩进）
-pub fn code_inner(width: usize) -> usize {
-    width.saturating_sub(2)
-}
+/// 内容之外的固定开销：左边「│ 」+ 右边「 │」，共 4 列（边框 + 内衬）。
+/// 代码框的总宽 = 内容宽 + 它，必须 ≤ 正文排版宽（聊天区宽 - gutter）
+const CODE_CHROME_W: usize = 4;
 
-/// 代码框内容宽度：最宽代码行、钳到可用宽（再留 2 给边框），下限 4
-pub fn code_content_w(max_w: usize, width: usize) -> usize {
-    max_w.min(code_inner(width).saturating_sub(2)).max(4)
+/// 代码框内容宽度：最宽代码行、钳到可用宽（正文排版宽 - 边框开销），下限 4。
+/// 这是「代码框能有多宽」的唯一出处——顶框、正文行、底框都按它的结果画
+pub fn code_content_w(max_w: usize, content_area: usize) -> usize {
+    max_w.min(content_area.saturating_sub(CODE_CHROME_W)).max(4)
 }
 
 /// 顶框：┌─ label ──┐
@@ -51,15 +51,16 @@ pub fn code_top_line(lang: &str, content_w: usize) -> Line<'static> {
     ])
 }
 
-/// 一行代码：`│ ` + 高亮 spans（截断到 inner）+ 补白到 content_w + ` │`
-pub fn code_body_line(hl_spans: &[Span<'static>], content_w: usize, width: usize) -> Line<'static> {
+/// 一行代码：`│ ` + 高亮 spans（截断到 content_w）+ 补白到 content_w + ` │`。
+/// 截断按 content_w 而不是「可用宽 - 2」：后者比 content_w 宽 2 列，长行会从
+/// 边框里顶出去（实拍「代码框右边界被顶出聊天区」）
+pub fn code_body_line(hl_spans: &[Span<'static>], content_w: usize) -> Line<'static> {
     let border = Style::default().fg(theme::inactive());
-    let inner = code_inner(width);
     let mut line_spans = vec![Span::styled("│ ", border)];
     let mut line_w = 0usize;
     for s in hl_spans {
         let cw = s.width();
-        if line_w + cw > inner {
+        if line_w + cw > content_w {
             break;
         }
         line_w += cw;
@@ -84,17 +85,17 @@ pub(super) fn render_code_block(
     out: &mut Vec<Line<'static>>,
     lang: &str,
     highlighted: &[Vec<Span<'static>>],
-    width: usize,
+    content_area: usize,
 ) {
     let max_w = highlighted
         .iter()
         .map(|spans| spans.iter().map(|s| s.width()).sum::<usize>())
         .max()
         .unwrap_or(0);
-    let content_w = code_content_w(max_w, width);
+    let content_w = code_content_w(max_w, content_area);
     out.push(code_top_line(lang, content_w));
     for hl_spans in highlighted {
-        out.push(code_body_line(hl_spans, content_w, width));
+        out.push(code_body_line(hl_spans, content_w));
     }
     out.push(code_bottom_line(content_w));
 }
@@ -115,9 +116,8 @@ mod tests {
                 .sum()
         };
         for (lang, content_w) in [("", 8), ("rust", 8), ("rust", 4), ("typescript", 5)] {
-            let width = content_w + 4; // 渲染路径的真实入参口径
             let top = code_top_line(lang, content_w);
-            let body = code_body_line(&[], content_w, width);
+            let body = code_body_line(&[], content_w);
             let bottom = code_bottom_line(content_w);
             assert_eq!(
                 w(&top),
@@ -125,6 +125,23 @@ mod tests {
                 "顶框与正文行同宽（lang={lang:?} content_w={content_w}）"
             );
             assert_eq!(w(&bottom), w(&body), "底框与正文行同宽");
+        }
+    }
+
+    /// 长代码行不得把框顶宽：正文行截断在 content_w，三边仍与 content_w + 4 等宽
+    #[test]
+    fn overlong_code_line_cannot_widen_the_frame() {
+        let spans = vec![Span::raw("x".repeat(200))];
+        let top = code_top_line("rust", 10);
+        let body = code_body_line(&spans, 10);
+        let bottom = code_bottom_line(10);
+        for line in [&top, &body, &bottom] {
+            assert_eq!(
+                line.spans.iter().map(Span::width).sum::<usize>(),
+                10 + 4,
+                "超长代码行只能被截断，不能撑宽框: {:?}",
+                line.to_string()
+            );
         }
     }
 }

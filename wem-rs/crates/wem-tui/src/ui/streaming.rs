@@ -21,15 +21,31 @@ use unicode_width::UnicodeWidthStr;
 use super::{layout, markdown, text, theme};
 use crate::app::chat::{FenceRender, StreamingRender};
 
-/// 助手正文的 gutter：首行 ●、续行两空格（正文统一从第 3 列起）。
-/// 流式与完成态共用一份——否则落定那一刻整段右跳 2 列。
+/// 助手正文的行首 gutter：首行状态点、续行同宽空格（正文统一从第 3 列起）
+const GUTTER_FIRST: &str = "● ";
+const GUTTER_REST: &str = "  ";
+
+/// gutter 占的列数。正文排版宽必须减掉它——正文宽 + gutter 才等于聊天区宽
+const GUTTER_W: usize = 2;
+
+/// 聊天区宽 → 正文排版宽。全屏唯一口径：markdown 正文、代码框几何、流式围栏
+/// 都从这里取，别再各自 width - 2——少减一次，框线右边就多出两列顶出聊天区，
+/// 而落定那一刻代码块又缩回去（跳一下）
+pub(super) fn body_width(chat_width: usize) -> usize {
+    chat_width.saturating_sub(GUTTER_W).max(1)
+}
+
+/// 流式与完成态共用一份 gutter 形态——否则落定那一刻整段右跳 2 列。
 pub(super) fn apply_gutter(lines: &mut [Line<'static>], first_bullet: bool) {
     for (i, line) in lines.iter_mut().enumerate() {
         let mut spans = std::mem::take(&mut line.spans);
         let mut prefix = if i == 0 && first_bullet {
-            vec![Span::styled("● ", Style::default().fg(theme::text()))]
+            vec![Span::styled(
+                GUTTER_FIRST,
+                Style::default().fg(theme::text()),
+            )]
         } else {
-            vec![Span::styled("  ", Style::default())]
+            vec![Span::styled(GUTTER_REST, Style::default())]
         };
         prefix.append(&mut spans);
         line.spans = prefix;
@@ -117,7 +133,8 @@ pub fn update_body(state: &mut StreamingRender, text: &str, width: usize) -> Vec
             fence: None,
         };
     }
-    let w = (width.saturating_sub(2)).max(20) as u16;
+    // 正文排版宽：聊天区宽减 gutter（唯一的宽度口径，见 body_width）
+    let md_w = body_width(width);
 
     // ① 推进稳定前缀（到新的安全块边界），渲染并追加进缓存。
     // 从上次的边界续扫——每帧从 0 重扫会随文本长度线性变慢
@@ -126,7 +143,7 @@ pub fn update_body(state: &mut StreamingRender, text: &str, width: usize) -> Vec
         let chunk = &text[state.committed_len..boundary];
         if !chunk.is_empty() {
             // 保留末尾空行（false）：块以空行边界切开，末尾空行是与下一段的间隔
-            let mut md = markdown::render_parsed_trim(&markdown::parse(chunk), w, false);
+            let mut md = markdown::render_parsed_trim(&markdown::parse(chunk), md_w, false);
             apply_gutter(&mut md, state.committed_visual.is_empty());
             state
                 .committed_visual
@@ -139,7 +156,7 @@ pub fn update_body(state: &mut StreamingRender, text: &str, width: usize) -> Vec
 
     // ② 渲染可变尾部
     let tail_src = &text[state.committed_len..];
-    let mut out = render_tail(state, tail_src, width, w);
+    let mut out = render_tail(state, tail_src, width, md_w);
     // 光标本：生成中，落在尾部末尾
     out.push(Line::from(Span::styled(
         "  ▍",
@@ -153,7 +170,7 @@ fn render_tail(
     state: &mut StreamingRender,
     tail_src: &str,
     width: usize,
-    w: u16,
+    md_w: usize,
 ) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
     let open_at = last_open_fence(tail_src);
@@ -165,12 +182,12 @@ fn render_tail(
         }
     };
     if !pre.is_empty() {
-        let mut md = markdown::render_parsed(&markdown::parse(pre), w);
+        let mut md = markdown::render_parsed(&markdown::parse(pre), md_w);
         apply_gutter(&mut md, state.committed_visual.is_empty() && out.is_empty());
         out.extend(layout::wrap_lines_with_offsets(&md, width).0);
     }
     if let Some(fsrc) = fence_src {
-        render_open_fence(state, fsrc, width, w, &mut out);
+        render_open_fence(state, fsrc, md_w, &mut out);
     }
     out
 }
@@ -178,11 +195,14 @@ fn render_tail(
 /// 未闭合围栏的增量渲染：只对新增的完整行做一次高亮，行状态延续；
 /// 内容宽度变化时整段重排内衬。未完成行（无换行）以裸文本呈现，不进高亮器
 ///（否则下一帧会把它再次喂进去，状态重复推进）。
+///
+/// 代码框几何按 md_w（正文排版宽 = 聊天区宽 - gutter）算，与完成态
+/// render_code_block 同一口径——此前这里收的是**聊天区宽**，框线右边多出
+/// 2 到 4 列：流式期代码框被顶出聊天区右边界，落定那一刻又缩回去（跳一下）
 fn render_open_fence(
     state: &mut StreamingRender,
     fence_src: &str,
-    width: usize,
-    _w: u16,
+    md_w: usize,
     out: &mut Vec<Line<'static>>,
 ) {
     let (open_line, body_src) = match fence_src.find('\n') {
@@ -217,7 +237,8 @@ fn render_open_fence(
         fence.body.clear();
         fence.content_w = 4;
     }
-    let inner = markdown::code_inner(width);
+    // 逐行的内容宽按代码框的宽度规则收口：content_w 是运行中的最大值，一旦越过
+    // code_content_w 的钳位，长行就会从框的右边顶出去
     while fence.consumed < complete {
         let rest = &body_src[fence.consumed..];
         let end = rest.find('\n').expect("完整行必有换行") + fence.consumed;
@@ -228,7 +249,7 @@ fn render_open_fence(
             .expect("高亮器在 fresh 分支已建立")
             .line(line);
         let lw: usize = spans.iter().map(Span::width).sum();
-        fence.content_w = fence.content_w.max(lw).min(inner.saturating_sub(2).max(4));
+        fence.content_w = markdown::code_content_w(fence.content_w.max(lw), md_w);
         fence.body.push(spans);
         fence.consumed = end + 1;
     }
@@ -239,12 +260,12 @@ fn render_open_fence(
         Vec::with_capacity(fence.body.len() + 2 + usize::from(complete < body_src.len()));
     lines.push(markdown::code_top_line(&fence.lang, content_w));
     for spans in &fence.body {
-        lines.push(markdown::code_body_line(spans, content_w, width));
+        lines.push(markdown::code_body_line(spans, content_w));
     }
     if fence.consumed < body_src.len() {
         let partial = &body_src[fence.consumed..];
         let spans = [Span::raw(partial.to_string())];
-        lines.push(markdown::code_body_line(&spans, content_w, width));
+        lines.push(markdown::code_body_line(&spans, content_w));
     }
     lines.push(markdown::code_bottom_line(content_w));
 
@@ -354,5 +375,52 @@ mod tests {
         // 再追加以第二段增长：前缀边界不动（无新空行）
         let _ = update_body(&mut state, "第一段\n\n第二段继续", 80);
         assert_eq!(state.committed_len, boundary, "无新空行则前缀不推进");
+    }
+
+    /// 流式围栏的代码框几何必须按正文排版宽（聊天区宽 - gutter）算，与落定后的
+    /// render_code_block 同一口径。此前这里把聊天区宽当内宽，框线右边多出 2 列
+    /// 顶出聊天区（实拍「右边界被顶出去」），落定那一刻整块又缩回去（跳一下）
+    #[test]
+    fn open_fence_frame_fits_the_chat_width() {
+        let chat_w = 60usize;
+        let mut state = StreamingRender {
+            width: chat_w,
+            committed_len: 0,
+            committed_visual: Vec::new(),
+            fence: None,
+        };
+        // 代码行刻意超长：content_w 吃满可用宽，框线应当正好贴到聊天区右边界
+        let text =
+            "```rust\nfn main() {\n    let x = \"a long fence body line that fills the frame\";\n";
+        let out = update_body(&mut state, text, chat_w);
+        for (i, line) in out.iter().enumerate() {
+            assert!(
+                line.width() <= chat_w,
+                "第 {i} 行 {} 列越过聊天区 {chat_w}: {:?}",
+                line.width(),
+                line.to_string()
+            );
+        }
+        let frame: Vec<usize> = out
+            .iter()
+            .filter(|l| l.to_string().contains(['┌', '└']))
+            .map(Line::width)
+            .collect();
+        assert_eq!(
+            frame,
+            vec![chat_w, chat_w],
+            "顶框与底框都贴到聊天区右边界（与落定后同宽）"
+        );
+    }
+
+    /// gutter 的两个前缀必须同宽，且正好等于 body_width 扣掉的那几列——数字一旦
+    /// 分叉，正文要么撞上右边界（gutter 多占），要么右侧多留一列空白
+    #[test]
+    fn gutter_width_is_the_single_source_of_body_width() {
+        assert_eq!(GUTTER_FIRST.width(), GUTTER_W, "状态点前缀宽度");
+        assert_eq!(GUTTER_REST.width(), GUTTER_W, "续行缩进宽度");
+        assert_eq!(body_width(80) + GUTTER_W, 80, "正文宽 + gutter = 聊天区宽");
+        // 极窄终端：宽度地板是 1，不能反过来变负
+        assert_eq!(body_width(1), 1);
     }
 }

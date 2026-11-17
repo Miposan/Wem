@@ -469,7 +469,7 @@ fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> 
                 parsed,
                 width,
             ),
-            ChatEntry::SubAgentCard { .. } => push_sub_agent(&mut lines, &chat.entries[idx]),
+            ChatEntry::SubAgentCard { .. } => push_sub_agent(&mut lines, &chat.entries[idx], width),
             ChatEntry::SystemInfo { text } => {
                 // ── 前缀弱化（分隔线角色），内容与正文同列
                 let style = Style::default().fg(theme::subtle());
@@ -609,6 +609,86 @@ mod tests {
     use crate::test_support::test_app;
     use crate::ui::markdown;
 
+    /// 全链路宽度不变量：任意终端宽度下，整份对话（用户消息 / 助手正文 / 标题 /
+    /// 表格 / 代码框 / 列表 / 引用 / 工具卡 / 系统提示 / 错误 / 流式正文与流式
+    /// 代码围栏）折出来的每一视觉行都不得超过聊天区。
+    ///
+    /// 实拍症状的两个来源都在这里兜住：某条路径拿着比实际可用宽更大的宽度排版
+    /// （流式代码框曾按聊天区宽算内宽，框线右边被顶出 2 列），以及排版宽自带
+    /// 20 列地板（聊天区窄于 22 列时正面宽就超了，整行被兜底折行从中间劈开）
+    #[tokio::test]
+    async fn chat_lines_never_exceed_area_width() {
+        let mut app = test_app().await;
+        let chat = &mut app.main.chat;
+        chat.push_entry(ChatEntry::UserMessage {
+            text: "一整段没有空格的中文长文本用来逼硬折行，另外混排 about eighty columns 的英文 \
+                   and a very long unbreakable token aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .into(),
+        });
+        chat.push_entry(ChatEntry::AssistantText {
+            text: "# 一个很长的标题用来试探标题行折得合不合理\n\n\
+第一段正文，中文混排 about 80 columns wide 的终端下不应该有任何溢出。折行函数本身也没有「满宽误折」。要精确定位「莫名其妙的换行」，需要你指一下位置：\n\n\
+| 字段 | 类型 | 说明 |\n|------|------|------|\n| session_id | String | 会话主键，UUID v7 格式，这里有很长很长的说明文字需要折行 |\n| turn | u32 | 轮次序号 |\n\n\
+```rust\nfn main() {\n    println!(\"hello, this line is intentionally long to probe the width and beyond\");\n}\n```\n\n\
+- 列表项一：一句话稍微长一点，用来检验列表缩进与折行，以及续行的悬挂缩进是否正确\n- 列表项二：short\n\n\
+> 引用块：一段没有空格的引用文本用来检验引用续行的缩进处理是否正确\n\n\
+结尾一段。"
+                .into(),
+            thinking: Some("思考：这里是一些推理过程，长度也挺长的，用来看看折叠与展开的行宽".into()),
+            parsed: std::cell::OnceCell::new(),
+        });
+        chat.push_entry(ChatEntry::ToolCard {
+            id: "t1".into(),
+            name: "shell_exec".into(),
+            args_summary: "cargo test --all-targets -- --nocapture --test-threads=1".into(),
+            status: ToolCallStatus::Done,
+            result: Some(
+                "running 328 tests\n\
+test result: ok. 328 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\
+一条很长的中文日志行，用来检验工具卡结果区的折行与悬挂缩进是否守住了宽度上界\n"
+                    .into(),
+            ),
+            summary: Some("跑一遍测试并给出结论".into()),
+            progress: None,
+            started: std::time::Instant::now(),
+        });
+        chat.push_entry(ChatEntry::SystemInfo {
+            text: "系统提示：这是一条比较长的系统提示信息，用来检验前缀与折行的配合".into(),
+        });
+        chat.push_entry(ChatEntry::Error {
+            text: "错误：比较长的错误信息，中文混排 error message with some english words".into(),
+        });
+        chat.push_entry(ChatEntry::SubAgentCard {
+            id: "s1".into(),
+            summary: "子 agent：读一遍仓库".into(),
+            done: false,
+            failed: false,
+            tool_count: 3,
+            last_action: "读取 crates/wem-tui/src/ui/chat/view.rs".into(),
+            started: std::time::Instant::now(),
+        });
+        chat.tool_expanded.insert(2);
+        chat.streaming_thinking = "流式思考：一段推理".into();
+        chat.streaming_text = "流式正文：这一段是没有空格的中文流式输出用来检验增量渲染路径下的行宽上界\n\n\
+```rust\nfn main() {\n    println!(\"a streaming fence line that is fairly long to probe the frame\");\n"
+            .into();
+
+        for chat_width in [20usize, 24, 30, 40, 60, 80, 100] {
+            // 宽度变了缓存必须作废（StreamingRender 自己按 width 重置）
+            for (i, line) in full_visual_of(&mut app.main.chat, 0, chat_width)
+                .iter()
+                .enumerate()
+            {
+                assert!(
+                    line.width() <= chat_width,
+                    "聊天区 {chat_width} 列：第 {i} 行 {} 列越界: {:?}",
+                    line.width(),
+                    line.to_string()
+                );
+            }
+        }
+    }
+
     /// 流式正文的增量渲染（稳定前缀分块缓存 + 可变尾部）必须与「整段现算」
     /// 逐行一致——缓存命中与否只该影响耗时，不该影响画面。
     #[tokio::test]
@@ -625,9 +705,8 @@ let a = 1;
         let width = 60usize;
 
         // 参照：整段一次性渲染（gutter + wrap）
-        let the_w = (width - 2).max(20) as u16;
-        let mut md =
-            markdown::render_parsed(&markdown::parse(&app.main.chat.streaming_text), the_w);
+        let md_w = streaming::body_width(width);
+        let mut md = markdown::render_parsed(&markdown::parse(&app.main.chat.streaming_text), md_w);
         streaming::apply_gutter(&mut md, true);
         let mut want = layout::wrap_lines_with_offsets(&md, width).0;
         want.push(Line::from(Span::styled(

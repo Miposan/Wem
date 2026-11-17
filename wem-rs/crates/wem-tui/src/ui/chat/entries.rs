@@ -170,7 +170,9 @@ pub(super) fn push_assistant(
     }
     // 延迟解析 + 缓存：首次解析走 pulldown-cmark + syntect，后续只走 render
     let parsed_md = parsed.get_or_init(|| Arc::new(markdown::parse(text)));
-    let mut md = markdown::render_parsed(parsed_md, (width.saturating_sub(2)).max(20) as u16);
+    // 排版宽与流式正文同一个口径（聊天区宽 - gutter）：比它宽一列，整行就会被
+    // 兜底折行从中间劈开
+    let mut md = markdown::render_parsed(parsed_md, streaming::body_width(width));
     // 去掉正文前导空行：模型常在 thinking 后换行再写正文（text 以 \n 开头），
     // markdown 会渲染出前导空行，造成 thinking 折叠行与正文之间多出空隙
     while md
@@ -185,7 +187,7 @@ pub(super) fn push_assistant(
 
 /// 子 agent 卡：树形两行（对标 Claude Code 的 AgentProgressLine）——运行中
 /// ├─ 摘要 + 最近动作；落定 └─ 摘要 + 结果与历时
-pub(super) fn push_sub_agent(lines: &mut Vec<Line<'static>>, entry: &ChatEntry) {
+pub(super) fn push_sub_agent(lines: &mut Vec<Line<'static>>, entry: &ChatEntry, width: usize) {
     let ChatEntry::SubAgentCard {
         summary,
         done,
@@ -231,10 +233,12 @@ pub(super) fn push_sub_agent(lines: &mut Vec<Line<'static>>, entry: &ChatEntry) 
     }
     lines.push(Line::from(spans));
     if !*done && !last_action.is_empty() {
+        // 「  │  ⎿  」占 7 列：最近动作按剩余宽截断。写死一个 100 列额度的话，
+        // 窄终端上这行会越过聊天区、被兜底折行从严里劈开
         lines.push(Line::from(vec![
             Span::styled("  │  ⎿  ", Style::default().fg(theme::subtle())),
             Span::styled(
-                text::truncate_width(last_action, 100),
+                text::truncate_width(last_action, width.saturating_sub(7)),
                 Style::default().fg(theme::subtle()),
             ),
         ]));
