@@ -9,11 +9,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Duration;
 
-use wem_protocol::event::{AgentEvent, QuestionAnswer};
+use wem_protocol::event::QuestionAnswer;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
     AgentHistoryPage, CreateSessionRequest, RewindPoint, SessionSnapshot, SessionSummary,
@@ -43,7 +43,7 @@ pub(crate) enum RequestKey {
     Permission(String, String),
     Question(String),
     SessionsList,
-    Resume,
+    Load,
     CreateSession,
     DestroySession(String),
     Dequeue(String),
@@ -55,9 +55,9 @@ pub(crate) enum RequestKey {
     Permissions(String),
     Compact(String),
     Diff,
-    ConfigOpen,
-    ConfigFetch,
-    ConfigSave,
+    ReadAgentConfig,
+    ProviderModels,
+    WriteAgentConfig,
     AgentArchive(String, String),
     OlderHistory(String, String),
     ContextSnapshot(String, String),
@@ -236,7 +236,7 @@ impl BackendCommand {
                 approval_id.clone(),
             )),
             Self::Question { session_id, .. } => Some(RequestKey::Question(session_id.clone())),
-            Self::LoadSession { .. } => Some(RequestKey::Resume),
+            Self::LoadSession { .. } => Some(RequestKey::Load),
             Self::CreateSession { .. } => Some(RequestKey::CreateSession),
             Self::DestroySession { session_id } => {
                 Some(RequestKey::DestroySession(session_id.clone()))
@@ -251,9 +251,9 @@ impl BackendCommand {
             Self::Permissions { session_id } => Some(RequestKey::Permissions(session_id.clone())),
             Self::Compact { session_id } => Some(RequestKey::Compact(session_id.clone())),
             Self::Diff { .. } => Some(RequestKey::Diff),
-            Self::ReadAgentConfig => Some(RequestKey::ConfigOpen),
-            Self::WriteAgentConfig { .. } => Some(RequestKey::ConfigSave),
-            Self::ProviderModels { .. } => Some(RequestKey::ConfigFetch),
+            Self::ReadAgentConfig => Some(RequestKey::ReadAgentConfig),
+            Self::WriteAgentConfig { .. } => Some(RequestKey::WriteAgentConfig),
+            Self::ProviderModels { .. } => Some(RequestKey::ProviderModels),
             Self::AgentArchive {
                 session_id,
                 agent_id,
@@ -356,9 +356,7 @@ pub(crate) struct CommandResult {
 
 pub(crate) enum CommandOutcome {
     Aborted(Result<(), String>),
-    ChatStarted {
-        result: Result<broadcast::Receiver<AgentEvent>, String>,
-    },
+    ChatStarted(Result<(), String>),
     SubAgentMessageSent {
         agent_id: String,
         /// 原文：发送成功后立刻回显进该子 agent 的观察视图——
@@ -400,7 +398,7 @@ pub(crate) enum CommandOutcome {
     },
     /// 撤回排队输入的逐条结果（id → 取回的文本 / 失败原因）。只有成功的
     /// 条目才从本地排队区摘除——失败的原样留着，用户还能再试
-    QueueRecovered(Vec<(String, Result<String, String>)>),
+    QueueReclaimed(Vec<(String, Result<String, String>)>),
     SessionCleared(Result<(), String>),
     HistorySearched {
         query: String,
@@ -438,7 +436,10 @@ pub(crate) enum CommandOutcome {
 
 pub(crate) enum StopResult {
     SubAgentCancelled,
-    TaskStopped(bool),
+    /// 终止了运行中的任务
+    TaskTerminated,
+    /// 任务已自行结束（terminate_task 的幂等空操作）
+    TaskAlreadySettled,
 }
 
 /// UI 侧异步请求状态：请求编号、代次、去重与 outbox。
@@ -577,17 +578,9 @@ impl App {
                 }
                 true
             }
-            CommandOutcome::ChatStarted { result } => {
+            CommandOutcome::ChatStarted(result) => {
                 match result {
-                    Ok(rx) => {
-                        self.run_started = Some(std::time::Instant::now());
-                        // 主事件流在 AgentComm::new 就订好了，这里只做兜底：
-                        // 通道万一被关掉（rx 置 None）才换新，换掉常驻的那条
-                        // 会让中间到达的事件全部落空
-                        if self.agent.rx.is_none() {
-                            self.agent.rx = Some(rx);
-                        }
-                    }
+                    Ok(()) => self.run_started = Some(std::time::Instant::now()),
                     Err(e) => {
                         self.main.chat.push_entry(ChatEntry::Error {
                             text: format!("启动对话失败：{e}"),
@@ -727,7 +720,7 @@ impl App {
                 }
                 true
             }
-            CommandOutcome::QueueRecovered(items) => {
+            CommandOutcome::QueueReclaimed(items) => {
                 let mut texts = Vec::new();
                 let mut failures = Vec::new();
                 for (id, result) in items {
@@ -892,7 +885,6 @@ impl App {
                 match result {
                     Ok(page) => self.apply_older_history(page),
                     Err(error) => {
-                        self.pending_older_history = false;
                         self.toast = Some((
                             format!("加载更早记录失败: {error}"),
                             std::time::Instant::now(),
@@ -1394,9 +1386,7 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
         } => {
             let (text, attachments) = crate::app::split_image_refs(&text, &working_dir);
             if text.trim().is_empty() && attachments.is_empty() {
-                return CommandOutcome::ChatStarted {
-                    result: Err("消息为空".into()),
-                };
+                return CommandOutcome::ChatStarted(Err("消息为空".into()));
             }
             let ide_context =
                 crate::ide_context::fetch_ide_context(&working_dir.to_string_lossy()).await;
@@ -1425,7 +1415,7 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
                     },
                 )
                 .await;
-            CommandOutcome::ChatStarted { result }
+            CommandOutcome::ChatStarted(result)
         }
         BackendCommand::SubAgentChat {
             session_id,
@@ -1513,7 +1503,7 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
                 let result = client.dequeue_input(&session_id, &id).await;
                 items.push((id, result));
             }
-            CommandOutcome::QueueRecovered(items)
+            CommandOutcome::QueueReclaimed(items)
         }
         BackendCommand::Clear { session_id } => {
             CommandOutcome::SessionCleared(client.clear_session(&session_id).await)
@@ -1678,8 +1668,15 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
                 ObserveTarget::Task(task_id) => client
                     .terminate_task(&session_id, task_id)
                     .await
-                    .map(StopResult::TaskStopped),
-                ObserveTarget::Main => Ok(StopResult::TaskStopped(false)),
+                    .map(|terminated| {
+                        if terminated {
+                            StopResult::TaskTerminated
+                        } else {
+                            StopResult::TaskAlreadySettled
+                        }
+                    }),
+                // Main 不可达：request_stop 已挡 Main（臂只为 match 完备性保留）
+                ObserveTarget::Main => Ok(StopResult::TaskAlreadySettled),
             };
             CommandOutcome::StopFinished { target, result }
         }

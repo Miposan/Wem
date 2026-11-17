@@ -13,8 +13,8 @@ use wem_core::agent::SessionManager;
 use wem_protocol::event::AgentEvent;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
-    AgentHistoryPage, AgentSnapshot, CreateSessionRequest, RewindPoint, SessionRoster,
-    SessionSnapshot, SessionSummary, TaskOutputResult,
+    AgentHistoryPage, CreateSessionRequest, RewindPoint, SessionRoster, SessionSnapshot,
+    SessionSummary, TaskOutputResult,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -36,23 +36,7 @@ impl DaemonApi for MemoryDaemon {
         self.runtime.create_session(config)
     }
 
-    async fn start_chat(
-        &self,
-        session_id: &str,
-        request: StartChatRequest,
-    ) -> Result<broadcast::Receiver<AgentEvent>, String> {
-        // 内存直连：先订阅 per-agent 流，再启动，避免测试替身漏掉首事件。
-        let mut stream_rx = self
-            .runtime
-            .get_event_sender(session_id)
-            .ok_or_else(|| "会话不存在".to_string())?
-            .subscribe();
-        let (tx, rx) = broadcast::channel(256);
-        tokio::spawn(async move {
-            while let Ok(event) = stream_rx.recv().await {
-                let _ = tx.send(event.event);
-            }
-        });
+    async fn start_chat(&self, session_id: &str, request: StartChatRequest) -> Result<(), String> {
         self.runtime
             .start_chat_stream(
                 session_id,
@@ -62,8 +46,7 @@ impl DaemonApi for MemoryDaemon {
                 request.attachments,
             )
             .await
-            .map_err(|e| format!("{e:?}"))?;
-        Ok(rx)
+            .map_err(|e| format!("{e:?}"))
     }
 
     async fn send_to_sub_agent(
@@ -138,8 +121,8 @@ impl DaemonApi for MemoryDaemon {
     }
 
     fn subscribe_events(&self) -> broadcast::Receiver<AgentEvent> {
-        // 替身的实时事件随 start_chat 的返回值单独给（见上）；这条常驻通道
-        // 恒不投递——测试里驱动事件一律直接喂 handle_agent_event
+        // 替身不接实时流：测试驱动事件一律直接喂 handle_agent_event——
+        // 这条常驻通道恒不投递
         let (tx, rx) = broadcast::channel(1);
         drop(tx);
         rx
@@ -191,19 +174,6 @@ impl DaemonApi for MemoryDaemon {
             .map_err(|e| e.to_string())
     }
 
-    async fn subscribe_agent(
-        &self,
-        session_id: &str,
-        agent_id: &str,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<AgentSnapshot, String> {
-        self.runtime
-            .agent_snapshot(session_id, agent_id, cursor, limit)
-            .await
-            .map_err(|e| e.to_string())
-    }
-
     async fn agent_history(
         &self,
         session_id: &str,
@@ -227,10 +197,6 @@ impl DaemonApi for MemoryDaemon {
             .ok_or_else(|| format!("session {session_id} 不存在"))?
             .context_snapshot(agent_id)
             .await
-    }
-
-    async fn unload_session(&self, session_id: &str) -> Result<bool, String> {
-        Ok(self.runtime.unload_session(session_id).await)
     }
 
     async fn update_context(

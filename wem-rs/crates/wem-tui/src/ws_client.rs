@@ -28,7 +28,7 @@ use super::daemon_api::DaemonApi;
 use wem_protocol::event::AgentEvent;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
-    AgentHistoryPage, AgentSnapshot, AgentStreamEvent, CreateSessionRequest, RewindPointsResponse,
+    AgentHistoryPage, AgentStreamEvent, CreateSessionRequest, RewindPointsResponse,
     SessionMetadataNotification, SessionRoster, SessionSnapshot, SessionSummary, TaskOutputResult,
 };
 use wem_protocol::stats::StatsSnapshot;
@@ -428,9 +428,8 @@ impl DaemonApi for AgentClient {
         &self,
         session_id: &str,
         request: crate::daemon_api::StartChatRequest,
-    ) -> Result<broadcast::Receiver<AgentEvent>, String> {
+    ) -> Result<(), String> {
         self.set_focus(session_id);
-        let rx = self.subscribe_events();
         self.rpc::<Value>(
             wem_protocol::rpc::methods::SESSION_SEND,
             json!({
@@ -441,8 +440,8 @@ impl DaemonApi for AgentClient {
                 "attachments": request.attachments,
             }),
         )
-        .await?;
-        Ok(rx)
+        .await
+        .map(|_| ())
     }
 
     async fn send_to_sub_agent(
@@ -643,27 +642,6 @@ impl DaemonApi for AgentClient {
         Ok(snapshot)
     }
 
-    async fn subscribe_agent(
-        &self,
-        session_id: &str,
-        agent_id: &str,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<AgentSnapshot, String> {
-        let r = self
-            .rpc::<Value>(
-                wem_protocol::rpc::methods::AGENT_SUBSCRIBE,
-                json!({
-                    "session_id": session_id,
-                    "agent_id": agent_id,
-                    "cursor": cursor,
-                    "limit": limit,
-                }),
-            )
-            .await?;
-        serde_json::from_value(r).map_err(|e| e.to_string())
-    }
-
     async fn agent_history(
         &self,
         session_id: &str,
@@ -697,16 +675,6 @@ impl DaemonApi for AgentClient {
             )
             .await?;
         serde_json::from_value(r).map_err(|e| e.to_string())
-    }
-
-    async fn unload_session(&self, session_id: &str) -> Result<bool, String> {
-        let r = self
-            .rpc::<Value>(
-                wem_protocol::rpc::methods::SESSIONS_UNLOAD,
-                json!({ "session_id": session_id }),
-            )
-            .await?;
-        Ok(r["ok"].as_bool().unwrap_or(false))
     }
 
     async fn update_context(

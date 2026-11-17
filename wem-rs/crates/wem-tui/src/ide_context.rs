@@ -16,6 +16,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::time::{Duration, timeout};
 
 // ─── 数据模型（照抄 Codex tui/src/ide_context.rs 的 JSON shape）──
+// 报文可能带本模型之外的 Codex 形状字段（fsPath、selections 等）：
+// 渲染不消费的一律不设存储位，serde 默认忽略未知字段，解析不受影响
 
 /// 位置（0-based，与 VSCode 一致）
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,14 +35,9 @@ pub struct Range {
 
 /// 文件描述
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")] // Codex 返回 fsPath（camelCase）
 pub struct FileDescriptor {
     pub label: String,
     pub path: String,
-    /// 兼容 Codex ide_context 报文形状保留（协议字段成对解析）；
-    /// 当前渲染不消费——渲染只用 label/path
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fs_path: Option<String>,
 }
 
 /// 当前激活文件
@@ -52,9 +49,6 @@ pub struct ActiveFile {
     pub selection: Range,
     #[serde(default)]
     pub active_selection_content: String,
-    /// 同 fs_path：兼容 Codex 报文形状保留（多选区），当前渲染只用主选区
-    #[serde(default)]
-    pub selections: Vec<Range>,
 }
 
 /// IDE 上下文（VSCode 扩展 → agent）
@@ -299,7 +293,6 @@ mod tests {
                 descriptor: FileDescriptor {
                     label: "lib.rs".into(),
                     path: "src/lib.rs".into(),
-                    fs_path: None,
                 },
                 selection: Range {
                     start: Position {
@@ -312,12 +305,10 @@ mod tests {
                     },
                 },
                 active_selection_content: "selected text".into(),
-                selections: vec![],
             }),
             open_tabs: vec![FileDescriptor {
                 label: "main.rs".into(),
                 path: "src/main.rs".into(),
-                fs_path: None,
             }],
         };
         let rendered = ctx.render();
@@ -338,7 +329,6 @@ mod tests {
                 descriptor: FileDescriptor {
                     label: "a.rs".into(),
                     path: "/p/a.rs".into(),
-                    fs_path: None,
                 },
                 selection: Range {
                     start: Position {
@@ -351,7 +341,6 @@ mod tests {
                     },
                 },
                 active_selection_content: String::new(), // 无选中内容
-                selections: vec![],
             }),
             open_tabs: vec![],
         };
@@ -378,18 +367,10 @@ mod tests {
         let active = ctx.active_file.expect("activeFile 应解析到");
         assert_eq!(active.descriptor.label, "lib.rs");
         assert_eq!(
-            active.descriptor.fs_path.as_deref(),
-            Some("/repo/src/lib.rs")
-        );
-        assert_eq!(
             active.active_selection_content, "fn main() {}",
             "选中文字应解析到"
         );
         assert_eq!(ctx.open_tabs.len(), 1);
-        assert_eq!(
-            ctx.open_tabs[0].fs_path.as_deref(),
-            Some("/repo/src/main.rs")
-        );
     }
 
     #[tokio::test]

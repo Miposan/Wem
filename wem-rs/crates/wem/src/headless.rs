@@ -46,7 +46,10 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let mut rx = match client
+    // 先订阅再发：daemon 的 agent.event 通知按连接级订阅投递，发出消息
+    // 再订会漏掉首发事件
+    let mut rx = client.subscribe_events();
+    if let Err(e) = client
         .start_chat(
             &session_id,
             wem_tui::daemon_api::StartChatRequest {
@@ -60,12 +63,9 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
         )
         .await
     {
-        Ok(rx) => rx,
-        Err(e) => {
-            eprintln!("发送失败: {e}");
-            return 1;
-        }
-    };
+        eprintln!("发送失败: {e}");
+        return 1;
+    }
 
     use std::io::Write as _;
     let mut failed = false;

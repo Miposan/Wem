@@ -40,14 +40,14 @@ impl App {
             self.prepend_history(entries);
             return;
         }
-        // 本地窗口翻完了：向 daemon 要更早一页（在途时不重复发）
+        // 本地窗口翻完了：向 daemon 要更早一页。在途去重由总线的
+        // SingleFlight（RequestKey::OlderHistory）承担，滚轮连按不会重复发
         let Some(cursor) = self.history_window.remote_cursor() else {
             return;
         };
-        if self.pending_older_history || self.agent.session_id.is_empty() {
+        if self.agent.session_id.is_empty() {
             return;
         }
-        self.pending_older_history = true;
         let _ = self.request_backend(BackendCommand::OlderHistory {
             session_id: self.agent.session_id.clone(),
             agent_id: wem_protocol::session::MAIN_AGENT_ID.to_string(),
@@ -74,7 +74,6 @@ impl App {
 
     /// 远端更早一页到了：插到顶部
     pub(crate) fn apply_older_history(&mut self, page: AgentHistoryPage) {
-        self.pending_older_history = false;
         let entries = self.history_window.prepend_page(&page);
         if entries.is_empty() {
             return;
@@ -415,10 +414,6 @@ impl HistoryWindow {
             HISTORY_PAGE_MESSAGES,
             HISTORY_PAGE_BYTES,
         );
-        if start == end {
-            self.start = 0;
-            return Some(rebuild_entries(&self.messages[..end]));
-        }
         self.start = start;
         Some(rebuild_entries(&self.messages[start..end]))
     }
@@ -444,6 +439,9 @@ impl HistoryWindow {
     }
 }
 
+/// 从 end 向前选一页的起点（对齐用户轮次边界）。
+/// end > 0 时返回值必小于 end：enough 判据只在 start < end 时可能为真，
+/// 首轮必回退至少一格——调用方无需处理 start == end 的返回
 fn choose_history_start(
     messages: &[Message],
     end: usize,

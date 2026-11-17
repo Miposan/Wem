@@ -12,8 +12,8 @@ use tokio::sync::broadcast;
 use wem_protocol::event::AgentEvent;
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
-    AgentHistoryPage, AgentSnapshot, CreateSessionRequest, DeliveryMode, RewindPoint,
-    SessionRoster, SessionSnapshot, SessionSummary, TaskOutputResult,
+    AgentHistoryPage, CreateSessionRequest, DeliveryMode, RewindPoint, SessionRoster,
+    SessionSnapshot, SessionSummary, TaskOutputResult,
 };
 use wem_protocol::stats::StatsSnapshot;
 
@@ -36,8 +36,8 @@ pub trait DaemonApi: Send + Sync {
         true
     }
 
-    /// 设置当前会话焦点。实际事件订阅由 `subscribe_session`/`subscribe_agent`
-    /// 建立；这个标记只用于断线重连时恢复订阅。
+    /// 设置当前会话焦点。实际事件订阅由 `subscribe_session` 建立（子 agent
+    /// 订阅由客户端按名册增量直发）；这个标记只用于断线重连时恢复订阅。
     fn set_focus(&self, session_id: &str);
 
     /// 返回会话选择页时清掉事件焦点；会话本身仍留在 daemon 中供其它客户端使用
@@ -49,16 +49,13 @@ pub trait DaemonApi: Send + Sync {
 
     /// 订阅主 agent 事件流（经 session 焦点过滤的 agent.event 通知）。
     /// 常驻订阅：App 启动即建立且不再更换——空闲期的系统通知、用量变化、
-    /// 待审批都靠它送达，不能等「用户先发一条消息」才建立
-    ///（start_chat 里的先订阅只是同一条流上的历史写法）
+    /// 待审批都靠它送达，不能等「用户先发一条消息」才建立；发消息前必须
+    /// 已订上（晚订会漏首发事件）
     fn subscribe_events(&self) -> broadcast::Receiver<AgentEvent>;
 
-    /// 发消息并订阅流式事件。先订阅再发（避免漏事件）
-    async fn start_chat(
-        &self,
-        session_id: &str,
-        request: StartChatRequest,
-    ) -> Result<broadcast::Receiver<AgentEvent>, String>;
+    /// 发一条用户消息。事件不经返回值——走 subscribe_events 的常驻流，
+    /// 调用方先订阅再发
+    async fn start_chat(&self, session_id: &str, request: StartChatRequest) -> Result<(), String>;
 
     /// 发给指定子 agent（TUI 观察子 agent 时的输入；agent_id 可传 id 或名字）。
     /// 与模型侧 send_to_sub_agent 同一落地路径（session.send_to_sub_agent RPC）
@@ -126,15 +123,6 @@ pub trait DaemonApi: Send + Sync {
     /// 原子建立 Session 元数据订阅并取得主 Agent 快照。
     async fn subscribe_session(&self, session_id: &str) -> Result<SessionSnapshot, String>;
 
-    /// 建立单个 Agent 的订阅并取得原子快照。
-    async fn subscribe_agent(
-        &self,
-        session_id: &str,
-        agent_id: &str,
-        cursor: Option<&str>,
-        limit: usize,
-    ) -> Result<AgentSnapshot, String>;
-
     async fn agent_history(
         &self,
         session_id: &str,
@@ -148,8 +136,6 @@ pub trait DaemonApi: Send + Sync {
         session_id: &str,
         agent_id: &str,
     ) -> Result<wem_protocol::context::ContextSnapshot, String>;
-
-    async fn unload_session(&self, session_id: &str) -> Result<bool, String>;
 
     /// 切换模型。agent_id = None 是主 agent；Some(子 agent id) 只换那个子
     /// agent 的模型（下一轮生效，不打断它正在跑的一轮）

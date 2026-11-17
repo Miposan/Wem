@@ -534,12 +534,12 @@ impl App {
                     text: "已取消子 agent".into(),
                 });
             }
-            (ObserveTarget::Task(task_id), Ok(StopResult::TaskStopped(true))) => {
+            (ObserveTarget::Task(task_id), Ok(StopResult::TaskTerminated)) => {
                 self.main.chat.push_entry(ChatEntry::SystemInfo {
                     text: format!("已终止任务 {task_id}"),
                 });
             }
-            (ObserveTarget::Task(task_id), Ok(StopResult::TaskStopped(false))) => {
+            (ObserveTarget::Task(task_id), Ok(StopResult::TaskAlreadySettled)) => {
                 self.main.chat.push_entry(ChatEntry::SystemInfo {
                     text: format!("任务 {task_id} 已结束"),
                 });

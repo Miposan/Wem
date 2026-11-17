@@ -85,8 +85,6 @@ pub struct App {
     pub main: ChatView,
     /// 已装载会话的完整消息与当前可见窗口（只投影尾部，向上滚动再扩页）
     pub(crate) history_window: session_ops::HistoryWindow,
-    /// 更早一页的历史请求在途（滚轮连按时不重复发）
-    pub(crate) pending_older_history: bool,
     pub agent: AgentComm,
     pub picker: OverlayState,
     /// `/context` 的独立全屏页面；不占通用浮层状态。
@@ -340,7 +338,6 @@ impl App {
                 scroll: ScrollState::new(),
             },
             history_window,
-            pending_older_history: false,
             agent: AgentComm::new(client, models, session_id),
             picker,
             context_view: ContextViewState::default(),
