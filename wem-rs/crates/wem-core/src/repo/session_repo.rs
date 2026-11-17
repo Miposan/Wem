@@ -685,12 +685,25 @@ pub fn history_page(
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(entries.len())
         .min(entries.len());
-    let start = end.saturating_sub(limit);
+    // 分页边界不能切开「工具调用 + 其结果」：翻页交界处若把结果单独带过来，
+    // 前插后就是一张没有调用的孤立结果卡。向前让位到调用处（宁可多带几条）
+    let mut start = end.saturating_sub(limit);
+    while start > 0 && is_tool_result_entry(&entries[start]) {
+        start -= 1;
+    }
     let page = entries[start..end].to_vec();
     AgentHistoryPage {
         entries: page,
         next_cursor: (start > 0).then(|| start.to_string()),
     }
+}
+
+/// 该条目是否是工具结果（分页边界让位用：结果必须跟它的调用同页）
+fn is_tool_result_entry(entry: &AgentHistoryEntry) -> bool {
+    let AgentHistoryEntry::Message { message, .. } = entry else {
+        return false;
+    };
+    message.kind == MessageKind::ToolResult
 }
 
 fn apply_action_to_entries(

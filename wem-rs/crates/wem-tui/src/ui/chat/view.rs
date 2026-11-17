@@ -88,6 +88,11 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
 
     // ── ③ 滚动偏移：auto_scroll 贴底；手动滚动 clamp 到 [0, max_scroll] ──
     let max_scroll = total.saturating_sub(visible);
+    // 前插过历史：把新增行数补进 offset，视图停在原来的内容上，不跳到新顶端
+    if let Some(before) = scroll.anchor_before.take() {
+        scroll.offset = scroll.offset.saturating_add(total.saturating_sub(before));
+    }
+    scroll.last_total = total;
     // 到底恢复跟随（对标 Claude Code：滚回底部即重新粘最新）
     if !scroll.auto_follow && max_scroll > 0 && scroll.offset >= max_scroll {
         scroll.auto_follow = true;

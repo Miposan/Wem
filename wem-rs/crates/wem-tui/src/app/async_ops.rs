@@ -59,6 +59,7 @@ pub(crate) enum RequestKey {
     ConfigFetch,
     ConfigSave,
     AgentArchive(String, String),
+    OlderHistory(String, String),
     ContextSnapshot(String, String),
     TaskOutput(String, String),
     Stop(String, String),
@@ -161,6 +162,12 @@ pub(crate) enum BackendCommand {
         session_id: String,
         agent_id: String,
     },
+    /// 向前翻页：要本会话主 agent 更早一页的历史（cursor 来自上一次的 next_cursor）
+    OlderHistory {
+        session_id: String,
+        agent_id: String,
+        cursor: String,
+    },
     ContextSnapshot {
         session_id: String,
         agent_id: String,
@@ -212,6 +219,7 @@ impl BackendCommand {
             | Self::Diff { .. }
             | Self::ReadAgentConfig
             | Self::AgentArchive { .. }
+            | Self::OlderHistory { .. }
             | Self::ContextSnapshot { .. }
             | Self::StopObserved { .. } => Lane::Concurrent,
         }
@@ -250,6 +258,14 @@ impl BackendCommand {
                 session_id,
                 agent_id,
             } => Some(RequestKey::AgentArchive(
+                session_id.clone(),
+                agent_id.clone(),
+            )),
+            Self::OlderHistory {
+                session_id,
+                agent_id,
+                ..
+            } => Some(RequestKey::OlderHistory(
                 session_id.clone(),
                 agent_id.clone(),
             )),
@@ -313,6 +329,7 @@ impl BackendCommand {
             | Self::ReadAgentConfig
             | Self::ProviderModels { .. }
             | Self::AgentArchive { .. }
+            | Self::OlderHistory { .. }
             | Self::ContextSnapshot { .. }
             | Self::TaskOutput { .. }
             | Self::StopObserved { .. } => RequestPolicy::SingleFlight,
@@ -407,6 +424,7 @@ pub(crate) enum CommandOutcome {
         agent_id: String,
         result: Result<AgentHistoryPage, String>,
     },
+    OlderHistoryLoaded(Result<AgentHistoryPage, String>),
     ContextSnapshotLoaded(Result<wem_protocol::context::ContextSnapshot, String>),
     TaskOutputLoaded {
         task_id: String,
@@ -870,6 +888,20 @@ impl App {
                 self.apply_agent_archive(agent_id, result);
                 true
             }
+            CommandOutcome::OlderHistoryLoaded(result) => {
+                match result {
+                    Ok(page) => self.apply_older_history(page),
+                    Err(error) => {
+                        self.pending_older_history = false;
+                        self.toast = Some((
+                            format!("加载更早记录失败: {error}"),
+                            std::time::Instant::now(),
+                        ));
+                        self.needs_redraw = true;
+                    }
+                }
+                true
+            }
             CommandOutcome::ContextSnapshotLoaded(result) => {
                 match result {
                     Ok(inspection) => {
@@ -921,10 +953,12 @@ impl App {
                 return true;
             }
         };
-        let history_window =
-            crate::app::session_ops::HistoryWindow::new(session_ops::snapshot_messages(&content));
+        let history_window = crate::app::session_ops::HistoryWindow::from_page(
+            &session_ops::snapshot_history(&content),
+        );
         let entries = history_window.entries();
-        let restored_truncated = history_window.has_older();
+        let restored_truncated =
+            history_window.has_older() || history_window.remote_cursor().is_some();
         // 切会话才清用量；同会话重订阅（断线恢复 / 事件滞后触发的快照重取）
         // 保留本地已显示的 ctx%——无条件 reset 再回填，快照缺用量时会显示 0%
         let switched = self.agent.session_id != session_id;
@@ -1609,6 +1643,17 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
                 .agent_history(&session_id, &agent_id, None, 200)
                 .await;
             CommandOutcome::AgentArchiveLoaded { agent_id, result }
+        }
+        BackendCommand::OlderHistory {
+            session_id,
+            agent_id,
+            cursor,
+        } => {
+            // 一页 80 条，与本地扩页的粒度一致：翻一次等于一屏多
+            let result = client
+                .agent_history(&session_id, &agent_id, Some(&cursor), 80)
+                .await;
+            CommandOutcome::OlderHistoryLoaded(result)
         }
         BackendCommand::ContextSnapshot {
             session_id,

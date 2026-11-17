@@ -85,6 +85,8 @@ pub struct App {
     pub main: ChatView,
     /// 已装载会话的完整消息与当前可见窗口（只投影尾部，向上滚动再扩页）
     pub(crate) history_window: session_ops::HistoryWindow,
+    /// 更早一页的历史请求在途（滚轮连按时不重复发）
+    pub(crate) pending_older_history: bool,
     pub agent: AgentComm,
     pub picker: OverlayState,
     /// `/context` 的独立全屏页面；不占通用浮层状态。
@@ -235,15 +237,15 @@ impl App {
         // 否则顶部芯片显示的是全局默认，看起来「模型没保住」
         // 主 agent 快照顺带留一份：重启后「哪一轮还在跑 / 谁在等审批」只有它说得清
         let mut live_agent = None;
-        let (session_id, resumed_messages, resumed_model, resumed_roster) = match resume_id {
+        let (session_id, resumed_history, resumed_model, resumed_roster) = match resume_id {
             Some(id) => {
                 let snapshot = client.subscribe_session(&id).await.ok();
                 live_agent = snapshot
                     .as_ref()
                     .map(|snapshot| snapshot.main_agent.clone());
-                let messages = snapshot
+                let history = snapshot
                     .as_ref()
-                    .map(session_ops::snapshot_messages)
+                    .map(session_ops::snapshot_history)
                     .unwrap_or_default();
                 let resumed_model = snapshot
                     .as_ref()
@@ -257,9 +259,14 @@ impl App {
                     &state.history,
                     &state.theme,
                 ); // 启动路径：state 尚未挂到 App，直接调函数
-                (id, messages, resumed_model, resumed_roster)
+                (id, history, resumed_model, resumed_roster)
             }
-            None if start_in_session_picker => (String::new(), Vec::new(), model.clone(), None),
+            None if start_in_session_picker => (
+                String::new(),
+                wem_protocol::session::AgentHistoryPage::default(),
+                model.clone(),
+                None,
+            ),
             None => {
                 let opts = wem_protocol::session::CreateSessionRequest {
                     model: Some(model.clone()),
@@ -278,7 +285,12 @@ impl App {
                     &state.history,
                     &state.theme,
                 );
-                (id, Vec::new(), model.clone(), None)
+                (
+                    id,
+                    wem_protocol::session::AgentHistoryPage::default(),
+                    model.clone(),
+                    None,
+                )
             }
         };
         // 会话模型为空（旧数据无 Meta）时退回全局默认，别让芯片空着
@@ -287,9 +299,10 @@ impl App {
         } else {
             resumed_model
         };
-        let history_window = session_ops::HistoryWindow::new(resumed_messages);
+        let history_window = session_ops::HistoryWindow::from_page(&resumed_history);
         let resumed_entries = history_window.entries();
-        let restored_truncated = history_window.has_older();
+        let restored_truncated =
+            history_window.has_older() || history_window.remote_cursor().is_some();
 
         // 事件推送按会话过滤：启动即设焦点（接续场景不发消息也能收到
         // roster 推送与系统通知）
@@ -327,6 +340,7 @@ impl App {
                 scroll: ScrollState::new(),
             },
             history_window,
+            pending_older_history: false,
             agent: AgentComm::new(client, models, session_id),
             picker,
             context_view: ContextViewState::default(),

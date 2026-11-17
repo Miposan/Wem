@@ -7,16 +7,18 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use wem_protocol::message::MessageKind;
 use wem_protocol::message::{ContentBlock, Message};
-use wem_protocol::session::{AgentHistoryEntry, SessionSnapshot};
+use wem_protocol::session::{AgentHistoryEntry, AgentHistoryPage, SessionSnapshot};
 
 use crate::app::async_ops::BackendCommand;
 use crate::app::{App, AppPhase, ChatEntry, ToolCallStatus, UnitsState, project_message};
 
-pub(crate) fn snapshot_messages(snapshot: &SessionSnapshot) -> Vec<Message> {
-    snapshot
-        .main_agent
-        .history
-        .entries
+/// 快照里的历史页：条目 + 更早一页的游标（None = 已经到底）
+pub(crate) fn snapshot_history(snapshot: &SessionSnapshot) -> AgentHistoryPage {
+    snapshot.main_agent.history.clone()
+}
+
+fn page_messages(page: &AgentHistoryPage) -> Vec<Message> {
+    page.entries
         .iter()
         .filter_map(|entry| match entry {
             AgentHistoryEntry::Message { message, .. } => Some(message.clone()),
@@ -34,17 +36,51 @@ impl App {
         {
             return;
         }
-        let Some(entries) = self.history_window.load_older() else {
+        if let Some(entries) = self.history_window.load_older() {
+            self.prepend_history(entries);
+            return;
+        }
+        // 本地窗口翻完了：向 daemon 要更早一页（在途时不重复发）
+        let Some(cursor) = self.history_window.remote_cursor() else {
             return;
         };
+        if self.pending_older_history || self.agent.session_id.is_empty() {
+            return;
+        }
+        self.pending_older_history = true;
+        let _ = self.request_backend(BackendCommand::OlderHistory {
+            session_id: self.agent.session_id.clone(),
+            agent_id: wem_protocol::session::MAIN_AGENT_ID.to_string(),
+            cursor,
+        });
+    }
+
+    /// 前插历史条目：清掉按绝对行锚定的旧选区，并把视图锚回原来的位置
+    fn prepend_history(&mut self, entries: Vec<ChatEntry>) {
+        if entries.is_empty() {
+            return;
+        }
         // 前插会让所有视觉行号整体下移，按绝对行锚定的旧选区指向错内容——
         // 回看更早历史时清掉选区（低频操作，重选成本低于错位复制的风险）
         self.main.scroll.selection.clear();
         self.main.scroll.pending_copy = false;
         self.main.chat.prepend_entries(entries);
         self.main.scroll.auto_follow = false;
-        self.toast = Some(("已加载更早记录".into(), std::time::Instant::now()));
+        // 前插会让内容整体下移：渲染侧把这批新行的行数补到 offset 上，
+        // 视图才不会跳到新内容的最顶端
+        self.main.scroll.anchor_before = Some(self.main.scroll.last_total);
         self.needs_redraw = true;
+    }
+
+    /// 远端更早一页到了：插到顶部
+    pub(crate) fn apply_older_history(&mut self, page: AgentHistoryPage) {
+        self.pending_older_history = false;
+        let entries = self.history_window.prepend_page(&page);
+        if entries.is_empty() {
+            return;
+        }
+        self.prepend_history(entries);
+        self.toast = Some(("已加载更早记录".into(), std::time::Instant::now()));
     }
 
     /// 会话还有未落定的工作时，不能清空、回退或离开。斜杠命令会绕过 Esc
@@ -326,6 +362,8 @@ const HISTORY_PAGE_BYTES: usize = 96 * 1024;
 pub(crate) struct HistoryWindow {
     messages: Vec<Message>,
     start: usize,
+    /// 更早一页的游标（快照与前缀分页接口给）；None = 已经到底
+    older_cursor: Option<String>,
 }
 
 impl HistoryWindow {
@@ -336,7 +374,18 @@ impl HistoryWindow {
             HISTORY_INITIAL_MESSAGES,
             HISTORY_INITIAL_BYTES,
         );
-        Self { messages, start }
+        Self {
+            messages,
+            start,
+            older_cursor: None,
+        }
+    }
+
+    /// 从快照/分页结果构造：条目 + 更早一页的游标
+    pub(crate) fn from_page(page: &AgentHistoryPage) -> Self {
+        let mut window = Self::new(page_messages(page));
+        window.older_cursor = page.next_cursor.clone();
+        window
     }
 
     pub(crate) fn entries(&self) -> Vec<ChatEntry> {
@@ -345,6 +394,13 @@ impl HistoryWindow {
 
     pub(crate) fn has_older(&self) -> bool {
         self.start > 0
+    }
+
+    /// 本地窗口翻完了吗？翻完了给出远端游标（None = 真的到底，没有更早的了）
+    pub(crate) fn remote_cursor(&self) -> Option<String> {
+        (self.start == 0)
+            .then(|| self.older_cursor.clone())
+            .flatten()
     }
 
     /// 向前扩一页，返回需要插到现有 ChatState 顶部的条目。
@@ -370,6 +426,21 @@ impl HistoryWindow {
     pub(crate) fn clear(&mut self) {
         self.messages.clear();
         self.start = 0;
+        self.older_cursor = None;
+    }
+
+    /// 前插一页远端更早历史，返回要插到顶部的条目。
+    /// 已装载窗口整体后移：start 同步加上新插入的条数
+    pub(crate) fn prepend_page(&mut self, page: &AgentHistoryPage) -> Vec<ChatEntry> {
+        let older = page_messages(page);
+        self.older_cursor = page.next_cursor.clone();
+        if older.is_empty() {
+            return Vec::new();
+        }
+        let entries = rebuild_entries(&older);
+        self.start += older.len();
+        self.messages.splice(0..0, older);
+        entries
     }
 }
 

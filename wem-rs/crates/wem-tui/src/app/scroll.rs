@@ -7,6 +7,10 @@ use crate::ui::selection::SelectionState;
 pub struct ScrollState {
     pub offset: usize,
     pub auto_follow: bool,
+    /// 上一帧渲染出的总行数（前插历史时用来把新增行数补进 offset）
+    pub last_total: usize,
+    /// 前插历史前的总行数：非空表示下一帧要把差额补进 offset，视图停在原内容
+    pub anchor_before: Option<usize>,
 
     // 鼠标选区
     pub selection: SelectionState,
@@ -21,6 +25,8 @@ impl ScrollState {
         Self {
             offset: 0,
             auto_follow: true,
+            last_total: 0,
+            anchor_before: None,
             selection: Default::default(),
             pending_copy: false,
             copied_text: None,
