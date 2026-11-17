@@ -738,6 +738,7 @@ mod tests {
         super::compact::SummaryRequest {
             system: String::new(),
             tools: Vec::new(),
+            keep_tail: 0,
         }
     }
 

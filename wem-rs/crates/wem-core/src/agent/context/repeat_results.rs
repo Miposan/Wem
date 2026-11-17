@@ -298,7 +298,6 @@ mod tests {
             runtime: String::new(),
             tool_set,
             context_budget: 100_000,
-            mask: None,
         })
         .unwrap()
         .context;
