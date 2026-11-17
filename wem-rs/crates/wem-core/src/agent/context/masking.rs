@@ -12,6 +12,9 @@
 //! - M2 全量折叠：冷区里所有工具结果都换成一行指路（不限大小）
 //! - M3 整批丢弃：冷区里「已完成且被后续同参数调用取代」的工具批整组删掉
 //!
+//! M1 起顺带丢掉冷区里的 reasoning 草稿：草稿不是事实（模型下一轮会重新想），
+//! 体积却常常比正文还大，也没有「回取」的语义。
+//!
 //! 不动的东西：错误结果（它是证据）、热区（最近对话必须原样）。
 
 use std::collections::BTreeSet;
@@ -46,6 +49,8 @@ pub(crate) struct MaskStats {
     pub folded_blocks: usize,
     /// 被折叠掉的正文总字节
     pub folded_bytes: usize,
+    /// 被丢掉的 reasoning 块数量
+    pub dropped_reasoning: usize,
     /// 被整批丢弃的工具批数量
     pub dropped_batches: usize,
 }
@@ -59,12 +64,29 @@ pub(crate) fn apply(messages: &mut Vec<Message>, step: MaskStep) -> MaskStats {
     let Some(cutoff) = hot_window_start(messages, step.hot_tokens) else {
         return stats;
     };
+    stats.dropped_reasoning = drop_cold_reasoning(messages, cutoff);
     fold_results(messages, cutoff, step.level, &mut stats);
     if step.level >= MaskLevel::DropCompletedBatches {
         // 先折叠再丢弃：丢弃只处理"什么都留不下"的整批，折叠负责给其余留索引
         stats.dropped_batches = drop_completed_batches(messages, cutoff);
     }
     stats
+}
+
+/// 丢掉 `[0, cutoff)` 里所有 reasoning 草稿，返回丢掉的块数。
+///
+/// 草稿只在「正在想」的那一轮有意义：模型每轮重新推理，历史草稿既不能当事实
+/// （它可能夹带被推翻的猜测和伪工具调用），也不该占预算。热区之外一律丢
+fn drop_cold_reasoning(messages: &mut [Message], cutoff: usize) -> usize {
+    let mut dropped = 0usize;
+    for message in &mut messages[..cutoff] {
+        let before = message.content.len();
+        message
+            .content
+            .retain(|block| !matches!(block, ContentBlock::Thinking { .. }));
+        dropped += before - message.content.len();
+    }
+    dropped
 }
 
 /// 把 `[0, cutoff)` 里的工具结果正文换成一行指路
@@ -477,6 +499,56 @@ mod tests {
         assert_eq!(stats.folded_blocks, 0);
         assert_eq!(stats.dropped_batches, 0);
         assert_eq!(text_of(&messages[1]).len(), 5_000);
+    }
+
+    /// 冷区里的 reasoning 草稿整块丢掉：草稿不是事实，且通常比正文还长
+    #[test]
+    fn cold_reasoning_is_dropped() {
+        use wem_protocol::message::ContentBlock as Block;
+        let assistant = Message::from_parts(
+            MessageSender::new(MessageSender::ASSISTANT),
+            MessageKind::Assistant,
+            vec![
+                Block::Thinking {
+                    text: "先看看 a.rs，再决定改哪一行".into(),
+                    signature: None,
+                },
+                Block::Text {
+                    text: "结论：a.rs 第 3 行多了个分号".into(),
+                },
+            ],
+        );
+        let mut messages = vec![assistant, Message::user("继续")];
+        let stats = apply(&mut messages, step(MaskLevel::LargeResults));
+
+        assert_eq!(stats.dropped_reasoning, 1);
+        let kept: String = messages.iter().map(text_of).collect();
+        assert!(!kept.contains("先看看 a.rs"), "草稿应被丢掉: {kept}");
+        assert!(kept.contains("多了个分号"), "结论必须留: {kept}");
+    }
+
+    /// 热区里的 reasoning 保留：当前这轮的工具调用连续性靠它
+    #[test]
+    fn hot_reasoning_is_kept() {
+        use wem_protocol::message::ContentBlock as Block;
+        let assistant = Message::from_parts(
+            MessageSender::new(MessageSender::ASSISTANT),
+            MessageKind::Assistant,
+            vec![Block::Thinking {
+                text: "还在想".into(),
+                signature: None,
+            }],
+        );
+        let mut messages = vec![assistant];
+        let stats = apply(
+            &mut messages,
+            MaskStep {
+                hot_tokens: 100_000,
+                level: MaskLevel::LargeResults,
+            },
+        );
+
+        assert_eq!(stats.dropped_reasoning, 0);
     }
 
     /// 折叠必须确定：同一份历史两次折叠逐字节相同（缓存前提）

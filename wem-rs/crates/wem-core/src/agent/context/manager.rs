@@ -177,6 +177,8 @@ pub(crate) struct CompactState {
     no_progress: usize,
     /// 压不动警告待发（达上限时置位，loop 组装后取走广播一次）
     stalled: bool,
+    /// 机械压缩压不住，请求起一次后台摘要（assemble 置位，loop 取走去 spawn）
+    summary_requested: bool,
 }
 
 /// 已生成、待 step 边界应用的压缩结果。任务 ID 与结果绑定，
@@ -377,16 +379,19 @@ impl ContextManager {
 
     // ─── 后台压缩（后台预备 + Step 边界替换）────────────────────
 
-    /// 是否该起后台压缩：用量达 soft 线、无进行中任务、无待应用结果、未达压不动上限。
-    /// 触发源两个（calibrate 真实 usage / assemble 出口估算），调用方共用本检查
-    pub(crate) fn should_schedule_compact(&self) -> bool {
-        let used = self
-            .usage_state
-            .snapshot(self.context_budget, CompactStatus::Idle, false)
-            .used;
-        let soft = (self.context_budget as f32 * self.policy.compact_soft_threshold) as u32;
-        used >= soft
-            && self.compact_state.in_flight.is_none()
+    /// 机械压缩压不住：请 loop 起一次后台摘要（本步照发，结果下一步边界接上）。
+    /// 去重与上限判断都在取走时做，重复置位无害
+    pub(crate) fn request_summary(&mut self) {
+        self.compact_state.summary_requested = true;
+    }
+
+    /// 取走「需要后台摘要」标记：进行中 / 待应用 / 压不动达上限时一律拒绝，
+    /// 返回 false 表示这次不必起任务
+    pub(crate) fn take_summary_request(&mut self) -> bool {
+        if !std::mem::take(&mut self.compact_state.summary_requested) {
+            return false;
+        }
+        self.compact_state.in_flight.is_none()
             && self.compact_state.pending.is_none()
             && self.compact_state.no_progress < self.policy.compact_max_retries
     }
@@ -437,15 +442,15 @@ impl ContextManager {
     }
 
     /// 记录一次压缩应用后的效果（应用发生的那个 assemble 末尾、reestimate 之后调用）：
-    /// 仍超 soft 线 = 压不动（+1），低于则清零。达上限时置警告标记
+    /// 仍超压缩线 = 压不动（+1），低于则清零。达上限时置警告标记
     /// （此后 should_schedule_compact 拒绝再触发，标记由 loop 取走广播）
     pub(crate) fn record_compact_effect(&mut self) {
         let used = self
             .usage_state
             .snapshot(self.context_budget, CompactStatus::Idle, false)
             .used;
-        let soft = (self.context_budget as f32 * self.policy.compact_soft_threshold) as u32;
-        if used >= soft {
+        let line = (self.context_budget as f32 * self.policy.compact_threshold) as u32;
+        if used >= line {
             self.compact_state.no_progress += 1;
             if self.compact_state.no_progress >= self.policy.compact_max_retries {
                 self.compact_state.stalled = true;
@@ -766,28 +771,22 @@ mod tests {
         ));
     }
 
+    /// 后台摘要的起跑门槛：assemble 请求 + 没有在途/待应用 + 压不动未达上限
     #[test]
-    fn schedule_gates_and_dedup() {
+    fn summary_request_gates_and_dedup() {
         let mut cm = cm_with(ContextPolicy::default());
-        // 未达 soft 线：不调度
-        cm.calibrate(crate::agent::provider::TokenUsage {
-            input_tokens: 400,
-            output_tokens: 10,
-            ..Default::default()
-        });
-        assert!(!cm.should_schedule_compact());
-        // 达 soft 线（750/1000）：调度
-        cm.calibrate(crate::agent::provider::TokenUsage {
-            input_tokens: 800,
-            output_tokens: 10,
-            ..Default::default()
-        });
-        assert!(cm.should_schedule_compact());
+        // 没有请求：不起任务（标记取走即清）
+        assert!(!cm.take_summary_request());
+        // 机械压不住 → 请求 → 可以起
+        cm.request_summary();
+        assert!(cm.take_summary_request());
         // 进行中：去重
+        cm.request_summary();
         let job_id = cm.mark_compact_started();
-        assert!(!cm.should_schedule_compact());
+        assert!(!cm.take_summary_request());
         assert_eq!(cm.compact_status(), CompactStatus::Running);
         // 待应用槽非空：同样不调度
+        cm.request_summary();
         assert!(cm.mark_compact_done(
             job_id,
             super::compact::CompactOutcome {
@@ -796,7 +795,7 @@ mod tests {
                 base_len: 10,
             }
         ));
-        assert!(!cm.should_schedule_compact());
+        assert!(!cm.take_summary_request());
         assert_eq!(cm.compact_status(), CompactStatus::Pending);
         // 取出即消费（状态回 Idle）
         assert!(cm.take_pending_compact().is_some());
@@ -919,8 +918,9 @@ mod tests {
         cm.record_compact_effect();
         assert!(cm.take_compact_stalled(), "达上限置位，取走即清");
         assert!(!cm.take_compact_stalled(), "已取走");
-        // 达上限后拒绝再调度
-        assert!(!cm.should_schedule_compact());
+        // 达上限后拒绝再起任务
+        cm.request_summary();
+        assert!(!cm.take_summary_request());
         // 用量降回线下：清零；用量已低，也不该再调度
         cm.calibrate(crate::agent::provider::TokenUsage {
             input_tokens: 100,
@@ -929,7 +929,8 @@ mod tests {
         });
         cm.usage_state_reestimate(&[]);
         cm.record_compact_effect();
-        assert!(!cm.should_schedule_compact());
+        cm.request_summary();
+        assert!(cm.take_summary_request(), "用量降回线下后应重新允许压缩");
     }
 
     #[tokio::test]

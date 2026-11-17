@@ -241,7 +241,12 @@ pub(crate) async fn assemble(
         if (estimated as f32) <= before as f32 * MECHANICAL_TARGET {
             break composition;
         }
-        // 机械手段不够 → LLM 摘要
+        // 机械手段不够 → 请求后台摘要：本步照发，结果下一个 step 边界接上
+        // （对用户无感）。只有真装不进窗口、一步都发不出去时才同步等一次
+        cm.request_summary();
+        if estimated <= cm.context_budget() {
+            break composition;
+        }
         let Some(provider) = provider.as_ref() else {
             break composition;
         };

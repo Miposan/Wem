@@ -35,7 +35,7 @@ pub(crate) struct BackgroundCompactJob {
 pub(crate) async fn schedule_compact(cm: &Arc<Mutex<ContextManager>>, job: BackgroundCompactJob) {
     let job_id = {
         let mut guard = cm.lock().await;
-        if !guard.should_schedule_compact() {
+        if !guard.take_summary_request() {
             return;
         }
         // 压缩触发留痕（可观测 3.9）：前后用量事后从 Usage 事件可对

@@ -172,17 +172,16 @@ Provider 只需要三种投影：`System` 和首次 `Runtime` 合成 system 字�
 
 压缩解决的是预算不够用，不是删除历史。物理日志不改写；MessageView 换成摘要和保留尾部，日志里追加一个边界事实。
 
-压缩分层执行：**先用不花模型的减法，压不够才起摘要**（去重折叠 → 旧工具结果折叠 → 结构化摘要）。分层规则、触发水位、摘要输入预算与观测指标见 `03-context-curation/02-design.md`，本节只讲落点。
+压缩只有一条线：用量达到预算的 85% 就压，压缩内部按策略选手段——先做不花模型的机械压缩（去重折叠 → 旧工具结果折叠 → 整批丢弃），压到原来的 3/4 以下收工；压不到就在后台起 LLM 摘要，下一步边界接上（本步照发，用户无感）。分层规则、摘要输入预算与观测指标见 `03-context-curation/02-design.md`，本节只讲落点。
 
 ```mermaid
 flowchart LR
-    soft{"用量达到 soft 线<br/>默认 75%"} --> snap["复制消息快照"]
-    snap --> summary["后台生成摘要"]
-    summary --> pending["结果等待 Step 边界"]
-    pending --> apply["写入 compact_boundary<br/>折叠消息列表"]
-    apply --> next["保留下一步使用的<br/>摘要 + 尾部 + 新增消息"]
-
-    hard{"组装前超过 hard 线<br/>默认 85%"} --> sync["同步压缩<br/>不让超限请求出门"]
+    line{"用量达到压缩线<br/>默认 85%"} --> mech["机械压缩<br/>去重 / 折叠旧结果 / 整批丢弃<br/>瞬时、不调模型"]
+    mech --> enough{"压到原来的 3/4 了吗"}
+    enough -- 是 --> send["用压缩后的上下文发请求"]
+    enough -- 否 --> bg["后台生成摘要<br/>本步照发"]
+    bg --> apply["下一个 step 边界<br/>写入 compact_boundary 并折叠"]
+    apply --> send
 ```
 
 压缩边界先由 `ContextUnit` 决定。包含 `ToolUse` 的 assistant 消息和紧随其后的 `ToolResult` 是一个原子 `ToolBatch`；用户输入、纯文本回复、checkpoint 和其他消息各自成单元。尾部至少保留 `compact_keep_tail` 个完整单元，再按 `clamp(预算 × 15%, 8k, 32k)` 的 token 目标向前回填。单元不会被拆开，因此不会出现一侧是 `ToolUse`、另一侧是 `ToolResult` 的折叠结果。

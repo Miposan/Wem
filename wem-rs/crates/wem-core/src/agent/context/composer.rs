@@ -32,11 +32,12 @@ pub(crate) fn compose(input: CompositionInput) -> Result<CompositionOutput, Stri
     // 机械压缩：先做不花模型的减法。排在截断之前——折叠之后才由截断兜底
     if let Some(step) = input.mask {
         let stats = super::masking::apply(&mut messages, step);
-        if stats.folded_blocks > 0 || stats.dropped_batches > 0 {
+        if stats.folded_blocks > 0 || stats.dropped_batches > 0 || stats.dropped_reasoning > 0 {
             tracing::debug!(
                 level = super::masking::level_name(step.level),
                 folded_blocks = stats.folded_blocks,
                 folded_bytes = stats.folded_bytes,
+                dropped_reasoning = stats.dropped_reasoning,
                 dropped_batches = stats.dropped_batches,
                 "机械压缩已生效"
             );

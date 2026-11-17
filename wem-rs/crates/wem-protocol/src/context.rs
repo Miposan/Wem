@@ -135,17 +135,14 @@ pub const DEFAULT_MAX_CONTEXT_TOKENS: u32 = 200_000;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default)]
 pub struct ContextPolicy {
-    /// hard 线：同步兜底压缩阈值（占预算比例，assemble 预判——后台压缩
-    /// 未就绪且真超限时就地压，罕见路径）
+    /// 压缩线：用量达到预算的这个比例就压缩——先机械压缩（瞬时），
+    /// 仍超线再在后台起摘要，执行不停，下一个 step 边界接上
     pub compact_threshold: f32,
-    /// soft 线：后台预备压缩启动阈值。到线即在后台跑摘要，执行不停，
-    /// 下一个 step 边界替换（默认 0.75）
-    pub compact_soft_threshold: f32,
     /// 摘要专用模型（缺省 None = 会话当前模型；想省钱指一个便宜模型）
     pub compact_model: Option<String>,
     /// 压缩保留尾部消息数（保证当前任务上下文完整）
     pub compact_keep_tail: usize,
-    /// 压不动上限：连续 N 次应用压缩后用量仍超 soft 线 → 警告并停止自动触发
+    /// 压不动上限：连续 N 次压缩后用量仍超压缩线 → 警告并停止自动压缩
     pub compact_max_retries: usize,
     /// 记忆自动检索条数（0 = 关闭；未来功能，组装器记忆层预留位）
     pub memory_auto_retrieve: usize,
@@ -165,7 +162,6 @@ impl Default for ContextPolicy {
     fn default() -> Self {
         Self {
             compact_threshold: 0.85,
-            compact_soft_threshold: 0.75,
             compact_model: None,
             compact_keep_tail: 4,
             compact_max_retries: 2,
