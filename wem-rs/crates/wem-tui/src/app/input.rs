@@ -370,6 +370,10 @@ impl InputState {
 
     /// 历史下翻（↓）
     pub fn history_next(&mut self) {
+        // 没在翻历史：↓ 不动草稿（否则正在打的字会被空历史清掉）
+        if self.history_index == 0 {
+            return;
+        }
         if self.history_index > 1 {
             self.history_index -= 1;
             let idx = self.history.len().saturating_sub(self.history_index);

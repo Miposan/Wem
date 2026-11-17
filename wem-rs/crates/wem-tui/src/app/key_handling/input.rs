@@ -12,20 +12,19 @@ fn flatten_lines(text: &str) -> String {
 }
 
 impl App {
-    /// ↑/↓ 的语义由输入状态决定，一处集中：命令补全菜单 → 多行光标 → 视图滚动。
-    /// 多行草稿内先跨行移动光标；到首 / 末行（或单行草稿）后滚视图：
+    /// ↑/↓ 的语义由输入状态决定，一处集中：命令补全菜单 → 多行光标 → 历史。
     ///
-    /// 一键一义：终端常把鼠标滚轮转成方向键（备用屏 alternate-scroll），
-    /// 滚轮的意图永远是「看对话」不是「翻草稿」——所以 ↑/↓ 任何时候都滚视图，
-    /// 不按草稿空不空分叉（分叉本身是补丁：同一按键的行为取决于看不看得见
-    /// 的状态）。输入历史专归 Ctrl+P/N，Ctrl+R 另作搜索。
-    /// 视图滚动另有 Shift+↑/↓、PgUp/PgDn 与滚轮事件
+    /// 箭头是箭头、滚动是滚动：↑/↓ 只管输入——多行草稿先跨行移动光标，到
+    /// 首/末行即翻历史（离开草稿时暂存、翻回「现在」原样恢复）；视图滚动
+    /// 归滚轮、PgUp/PgDn、Shift+↑/↓ 与 ⌃Home/End。两套语义不互相借用
+    /// （此前把 ↑/↓ 借给滚动，输入框里想翻历史却滚了对话）。Ctrl+P/N 仍是
+    /// 历史快捷键，Ctrl+R 是历史搜索
     pub(super) fn arrow_key(&mut self, up: bool) {
         if !self.input_editable() {
             return;
         }
         // 命令补全有候选才归菜单；忙时候选恒空（cmd_candidates 在非 Idle
-        // 直接返回），此时 '/' 草稿的 ↑/↓ 照常滚视图——此前无条件走近路，
+        // 直接返回），此时 '/' 草稿的 ↑/↓ 照常翻历史——此前无条件走近路，
         // 运行中打命令后 ↑/↓ 完全失效
         if self.input.text.starts_with('/') && !self.cmd_candidates().is_empty() {
             self.move_cmd_selection(up);
@@ -38,10 +37,11 @@ impl App {
         };
         if !moved {
             if up {
-                self.scroll_up_view(1);
+                self.input.history_prev();
             } else {
-                self.scroll_down_view(1);
+                self.input.history_next();
             }
+            self.needs_redraw = true;
         }
     }
 
@@ -248,40 +248,45 @@ mod tests {
         );
     }
 
-    /// ↑/↓ 一键一义：任何时候都滚对话流（滚轮被终端转成方向键的主落点），
-    /// 不分草稿空不空；历史专归 Ctrl+P/N
+    /// 箭头是箭头：聚焦输入框时 ↑/↓ 翻历史（离开草稿暂存、翻回恢复），
+    /// 不滚对话流；滚动归滚轮/PgUp/PgDn/Shift+↑↓。Ctrl+P/N 仍是历史快捷键
     #[tokio::test]
-    async fn empty_draft_arrows_scroll_and_ctrl_p_recalls_history() {
+    async fn focused_arrows_recall_history_not_scroll() {
         let mut app = test_app().await;
         app.input_focused = true;
         app.input.push_history("旧消息");
-        // 空草稿：↑ 滚对话流（不翻历史——翻历史会把旧输入塞进框里）
+        // 空草稿：↑ 直接翻出上一条
         app.handle_key(key(KeyCode::Up));
-        assert!(app.input.text.is_empty(), "空草稿 ↑ 不该翻历史");
+        assert_eq!(app.input.text, "旧消息", "空草稿 ↑ 应翻历史");
         assert!(
-            app.active_scroll().is_some_and(|s| !s.auto_follow),
-            "空草稿 ↑ 应滚对话流"
+            app.active_scroll().is_some_and(|s| s.auto_follow),
+            "↑ 不该滚对话流"
         );
-        // 有草稿：↑ 同样滚对话流，行为不随草稿状态分叉
-        app.main.scroll.auto_follow = true;
+        // ↓ 翻回「现在」：草稿（此处为空）恢复
+        app.handle_key(key(KeyCode::Down));
+        assert!(app.input.text.is_empty(), "↓ 翻回现在");
+        // 有草稿：↑ 先暂存草稿再翻历史；↓ 恢复草稿
         app.input.text = "草稿".into();
+        app.input.cursor = app.input.text.len();
         app.handle_key(key(KeyCode::Up));
-        assert_eq!(app.input.text, "草稿", "有草稿 ↑ 也不该动草稿");
-        assert!(
-            app.active_scroll().is_some_and(|s| !s.auto_follow),
-            "有草稿 ↑ 仍应滚对话流"
-        );
-        // Ctrl+P：翻出历史（离开草稿时暂存）
+        assert_eq!(app.input.text, "旧消息", "有草稿 ↑ 应翻历史");
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.input.text, "草稿", "↓ 应恢复离开时的草稿");
+        // 没在翻历史时 ↓ 不动草稿（不能把正在打的字清掉）
+        app.input.history_index = 0;
+        app.input.text = "继续打".into();
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.input.text, "继续打", "↓ 在非历史浏览态不动草稿");
+        // Ctrl+P / Ctrl+N 仍可用
         app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
         assert_eq!(app.input.text, "旧消息", "Ctrl+P 应翻出历史");
-        // Ctrl+N：翻回「现在」恢复草稿（不再是清空——草稿有暂存）
         app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
-        assert_eq!(app.input.text, "草稿", "Ctrl+N 应恢复草稿");
+        assert_eq!(app.input.text, "继续打", "Ctrl+N 应恢复草稿");
     }
 
-    /// 多行草稿 ↑/↓ 先跨行移动光标；到首 / 末行后滚视图（历史归 Ctrl+P/N）
+    /// 多行草稿 ↑/↓ 先跨行移动光标；到首 / 末行后翻历史（不再滚视图）
     #[tokio::test]
-    async fn multi_line_draft_arrows_move_cursor_then_scroll() {
+    async fn multi_line_draft_arrows_move_cursor_then_history() {
         let mut app = test_app().await;
         app.input_focused = true;
         app.input.push_history("旧消息");
@@ -293,12 +298,12 @@ mod tests {
             app.input.text, "第一行\n第二行",
             "多行草稿未到首行 ↑ 只移光标"
         );
-        // 已在首行，再 ↑ 滚视图：内容不动、视图开始滚动
+        // 已在首行，再 ↑ 翻历史
         app.handle_key(key(KeyCode::Up));
-        assert_eq!(app.input.text, "第一行\n第二行", "到首行后 ↑ 不动内容");
+        assert_eq!(app.input.text, "旧消息", "到首行后 ↑ 翻历史");
         assert!(
-            app.active_scroll().is_some_and(|s| !s.auto_follow),
-            "到首行后 ↑ 应滚对话流"
+            app.active_scroll().is_some_and(|s| s.auto_follow),
+            "到首行后 ↑ 不滚对话流"
         );
     }
 
@@ -374,38 +379,22 @@ mod tests {
         assert!(app.input.text.is_empty(), "裸 ⏎ 提交并清空输入框");
     }
 
-    /// 聚焦（编辑态）下：运行中与空闲空草稿的 ↑（终端把滚轮转成的方向键）
-    /// 都滚对话流；空闲有草稿才回 shell 习惯翻历史
+    /// 翻历史不随阶段分叉：运行中、空闲都翻历史（草稿暂存语义一致）
     #[tokio::test]
-    async fn busy_and_empty_draft_arrows_scroll_chat() {
+    async fn arrows_recall_history_in_any_phase() {
         let mut app = test_app().await;
         app.input_focused = true;
         app.input.push_history("旧消息");
-        // 运行中、焦点在输入框：↑ 滚对话流（不翻历史）
         app.phase = AppPhase::Streaming;
         app.handle_key(key(KeyCode::Up));
-        assert!(app.input.text.is_empty(), "运行中 ↑ 不该翻历史");
-        assert!(
-            app.active_scroll().is_some_and(|s| !s.auto_follow),
-            "运行中 ↑ 应滚对话流"
-        );
-        // 空闲空草稿：↑ 仍滚对话流
+        assert_eq!(app.input.text, "旧消息", "运行中 ↑ 同样翻历史");
+        app.handle_key(key(KeyCode::Down));
         app.phase = AppPhase::Idle;
-        app.main.scroll.auto_follow = true;
         app.handle_key(key(KeyCode::Up));
-        assert!(app.input.text.is_empty(), "空闲空草稿 ↑ 不该翻历史");
+        assert_eq!(app.input.text, "旧消息", "空闲 ↑ 翻历史");
         assert!(
-            app.active_scroll().is_some_and(|s| !s.auto_follow),
-            "空闲空草稿 ↑ 应滚对话流"
-        );
-        // 空闲有草稿：↑ 仍滚对话流（一键一义，不随草稿状态分叉）
-        app.main.scroll.auto_follow = true;
-        app.input.text = "草稿".into();
-        app.handle_key(key(KeyCode::Up));
-        assert_eq!(app.input.text, "草稿", "空闲有草稿 ↑ 也不动草稿");
-        assert!(
-            app.active_scroll().is_some_and(|s| !s.auto_follow),
-            "空闲有草稿 ↑ 仍应滚对话流"
+            app.active_scroll().is_some_and(|s| s.auto_follow),
+            "两态都不滚对话流"
         );
     }
 
