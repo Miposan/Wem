@@ -33,6 +33,11 @@ impl App {
     }
 
     pub(super) fn handle_context_key(&mut self, key: KeyEvent) {
+        // 清空确认态下按其它任何键都先取消（Esc 关页本身也退出确认）
+        if self.context_view.confirm_clear && !matches!(key.code, KeyCode::Char('x') | KeyCode::Esc)
+        {
+            self.context_view.confirm_clear = false;
+        }
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => self.context_view.close(),
             KeyCode::Tab | KeyCode::Right => self.context_view.next_section(),
@@ -54,6 +59,23 @@ impl App {
             KeyCode::Home => self.context_view.scroll_to_top(),
             KeyCode::End => self.context_view.scroll_to_end(),
             KeyCode::Char('r') => self.request_context(),
+            // 管理动作：压缩就地异步（稍后 r 刷新）；回退/清空会改写内容，关页回聊天执行
+            KeyCode::Char('c') => {
+                self.request_compact();
+                self.toast = Some(("已请求压缩，完成后按 r 刷新查看".into(), Instant::now()));
+            }
+            KeyCode::Char('b') => {
+                self.context_view.close();
+                self.request_rewind_picker();
+            }
+            KeyCode::Char('x') => {
+                if self.context_view.confirm_clear {
+                    self.context_view.close();
+                    self.request_clear_session();
+                } else {
+                    self.context_view.confirm_clear = true;
+                }
+            }
             _ => {}
         }
         self.needs_redraw = true;
@@ -278,6 +300,51 @@ mod tests {
         assert_eq!(
             app.context_view.section,
             crate::app::ContextSection::Messages
+        );
+    }
+
+    /// 上下文页管理动作：c 压缩、b 回退（关页开回退列表）、x 清空两段确认
+    #[tokio::test]
+    async fn context_page_management_actions() {
+        use crate::app::async_ops::BackendCommand;
+
+        let mut app = test_app().await;
+        app.context_view.open(context_snapshot());
+
+        app.handle_key(key(KeyCode::Char('c')));
+        assert!(
+            matches!(
+                app.drain_backend_commands().pop().map(|c| c.command),
+                Some(BackendCommand::Compact { .. })
+            ),
+            "c 应发起压缩"
+        );
+
+        app.handle_key(key(KeyCode::Char('x')));
+        assert!(app.context_view.confirm_clear, "第一击只进确认态");
+        app.handle_key(key(KeyCode::Char('j')));
+        assert!(!app.context_view.confirm_clear, "其它键取消确认");
+
+        app.handle_key(key(KeyCode::Char('x')));
+        app.handle_key(key(KeyCode::Char('x')));
+        assert!(!app.context_view.open, "清空后关页");
+        assert!(
+            matches!(
+                app.drain_backend_commands().pop().map(|c| c.command),
+                Some(BackendCommand::Clear { .. })
+            ),
+            "第二击 x 才发清空"
+        );
+
+        app.context_view.open(context_snapshot());
+        app.handle_key(key(KeyCode::Char('b')));
+        assert!(!app.context_view.open, "回退要关上下文页");
+        assert!(
+            matches!(
+                app.drain_backend_commands().pop().map(|c| c.command),
+                Some(BackendCommand::RewindPoints { .. })
+            ),
+            "b 应打开回退点列表"
         );
     }
 

@@ -20,6 +20,8 @@ pub struct ContextViewState {
     pub content_rows: usize,
     pub viewport_rows: usize,
     pub section: ContextSection,
+    /// 清空的两段确认态：第一击进入，第二击执行，其它键取消（对齐启动页删除确认）
+    pub confirm_clear: bool,
     follow_tail: bool,
 }
 
@@ -31,6 +33,7 @@ impl ContextViewState {
         self.content_rows = 0;
         self.viewport_rows = 0;
         self.section = ContextSection::Messages;
+        self.confirm_clear = false;
         self.follow_tail = true;
     }
 
@@ -41,6 +44,7 @@ impl ContextViewState {
         self.content_rows = 0;
         self.viewport_rows = 0;
         self.section = ContextSection::Messages;
+        self.confirm_clear = false;
         self.follow_tail = false;
     }
 

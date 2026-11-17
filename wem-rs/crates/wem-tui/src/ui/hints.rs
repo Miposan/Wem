@@ -33,6 +33,9 @@ const CONTEXT: &[Hint] = &[
     ("↑↓", "滚动"),
     ("PgUp/PgDn", "翻页"),
     ("r", "刷新"),
+    ("c", "压缩"),
+    ("b", "回退"),
+    ("x", "清空"),
     ("Esc", "返回"),
 ];
 const CONFIG_LIST: &[Hint] = &[

@@ -725,7 +725,23 @@ fn render_footer(f: &mut Frame, rule: Rect, hints_area: Rect, state: &ContextVie
         ])),
         rule,
     );
-    f.render_widget(Paragraph::new(hints::line(hints::context())), hints_area);
+    // 清空确认态替换提示行：警告色明示不可恢复，其余键取消
+    if state.confirm_clear {
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    "再按 x 确认清空（不可恢复）；按其它键取消",
+                    Style::default()
+                        .fg(theme::warning())
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ])),
+            hints_area,
+        );
+    } else {
+        f.render_widget(Paragraph::new(hints::line(hints::context())), hints_area);
+    }
 }
 
 fn kind_style(kind: MessageKind) -> Style {
