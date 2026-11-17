@@ -107,6 +107,11 @@ pub enum Delivered {
     Queued(usize),
     /// 空闲：已起一轮（这条随本轮带上）
     Started(RunHandle),
+    /// 同一 request_id 的那一轮正在跑：不入队、不起轮。重试方订阅本 agent
+    /// 的事件流即可收到那一轮的结果
+    InFlight,
+    /// 同一 request_id 的那一轮已经处理完：不入队、不起轮
+    AlreadyProcessed,
 }
 
 /// 投递时机：这条消息最早什么时候能进窗口
@@ -537,6 +542,11 @@ impl AgentRuntime {
     ///
     /// 判忙闲在这里、不在调用方：调用方（会话）只管校验与路由。
     /// 入队与投递各自落账（InputQueued / InputClaimed），崩溃恢复靠重放。
+    ///
+    /// 幂等（只用户消息带 request_id）也在这里判：判定与入队必须同在一把锁
+    /// 内。调用方若先在外面查一遍「这个 request_id 处理过没有」、再进来入队，
+    /// 两步之间能插进另一条同 request_id 的投递——两边都通过检查，同一条用户
+    /// 消息入队两遍（上下文里两份，收尾后还能再起一轮）。
     pub async fn deliver(
         runtime: &Arc<Mutex<Self>>,
         session_id: &str,
@@ -555,6 +565,16 @@ impl AgentRuntime {
         let text = message.text_content().unwrap_or_default().to_string();
         let (start, position) = {
             let mut rt = runtime.lock().await;
+            // 幂等：同一 request_id 只要还在这台 runtime 的账上（正在跑 / 已
+            // 处理完）就到此为止，不再入队
+            if let Some(request_id) = request_id.as_deref() {
+                if rt.is_request_processed(request_id) {
+                    return Ok(Delivered::AlreadyProcessed);
+                }
+                if rt.active_request_id() == Some(request_id) {
+                    return Ok(Delivered::InFlight);
+                }
+            }
             (rt.deps.input_persist_fn)(InputCommand::Enqueue {
                 id: id.clone(),
                 delivery: mode,
@@ -846,4 +866,66 @@ mod tests {
         );
     }
 
+    /// 幂等判定与入队在同一把锁里：同一 request_id 正在跑 / 已跑完，都不再入队。
+    /// 忙态由测试直接置上——真起一轮要 provider 与工具执行，这里只验判定本身
+    #[tokio::test]
+    async fn deliver_dedups_the_same_request_id_in_the_enqueue_critical_section() {
+        use wem_protocol::session::{DeliveryMode, InboundSource};
+
+        let delivery = |text: &str, request_id: Option<&str>| Delivery {
+            message: Message::user(text),
+            source: InboundSource::User,
+            mode: DeliveryMode::FollowUp,
+            request_id: request_id.map(str::to_string),
+            on_done: None,
+            run_lease: None,
+            wake: true,
+        };
+        let runtime = Arc::new(Mutex::new(test_runtime()));
+        {
+            let mut rt = runtime.lock().await;
+            // 忙：deliver 只入队、不起轮，测试不必准备 provider
+            rt.set_state(AgentRunState::Running);
+            rt.begin_request(Some("req-1".to_string()));
+        }
+
+        let in_flight =
+            AgentRuntime::deliver(&runtime, "test-session", delivery("dup", Some("req-1")))
+                .await
+                .expect("重复投递不算传输错误");
+        assert!(
+            matches!(in_flight, Delivered::InFlight),
+            "同一 request_id 正在跑：拒绝再入队"
+        );
+
+        {
+            let mut rt = runtime.lock().await;
+            rt.finish_request();
+            rt.set_state(AgentRunState::Running);
+        }
+        let processed =
+            AgentRuntime::deliver(&runtime, "test-session", delivery("dup", Some("req-1")))
+                .await
+                .expect("重复投递不算传输错误");
+        assert!(
+            matches!(processed, Delivered::AlreadyProcessed),
+            "同一 request_id 已处理完：拒绝再入队"
+        );
+        assert!(
+            runtime.lock().await.pending.is_empty(),
+            "两次重复投递都不许进队列（否则上下文里会有两份）"
+        );
+
+        // 别的 request_id 不受影响：正常入队（幂等只认自己的键，不封整个队列）
+        let other =
+            AgentRuntime::deliver(&runtime, "test-session", delivery("next", Some("req-2")))
+                .await
+                .expect("不同 request_id 正常入队");
+        assert!(matches!(other, Delivered::Queued(1)), "忙时入队，位次 1");
+        assert_eq!(
+            runtime.lock().await.pending.len(),
+            1,
+            "只有这条新消息在队列里"
+        );
+    }
 }

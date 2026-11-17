@@ -52,19 +52,19 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     // 颜色规则同步在 docs/12-clients/tui/06-visuals.md
     const CACHE_HIT_GOOD_PCT: u32 = 50;
     // 环境芯片的来源由观察目标决定：主视图读会话环境；观察子 agent 时换成
-    // 「它自己」的两项事实——模型取该 agent roster 行（App::viewpoint_model），
-    // ctx% 读该 agent 自己的用量。子 agent 侧没有 cache 事实，就不显示，
-    // 不拿主 agent 的数冒充
-    let (context_pct, show_cache) = match &app.units.observe {
-        crate::app::ObserveTarget::Sub(id) => (
-            app.units
-                .usage
-                .get(id)
-                .and_then(|usage| usage.context_percent()),
-            false,
-        ),
+    // 「它自己」的事实——模型取该 agent roster 行（App::viewpoint_model），
+    // ctx% 与 cache% 读该 agent 自己的 Usage 累积。都有对应事件，不拿主
+    // agent 的数冒充；没有观测就不显示
+    let (context_pct, cache_pct) = match &app.units.observe {
+        crate::app::ObserveTarget::Sub(id) => {
+            let usage = app.units.usage.get(id);
+            (
+                usage.and_then(|u| u.context_percent()),
+                usage.and_then(|u| u.cache_hit_percent()),
+            )
+        }
         // 任务视图不跑模型（后台命令没有 model/窗口），环境维持主视图口径
-        _ => (app.env.context_percent(), true),
+        _ => (app.env.context_percent(), app.env.cache_hit_percent()),
     };
     let mut chips: Vec<(u8, String, Style)> = Vec::new();
     if let Some(pct) = context_pct {
@@ -79,9 +79,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     }
     // 输入缓存命中率（累计命中 / 累计输入）：命中高是省钱信号，给绿色；
     // 还没观测到请求时 cache_hit_percent 回 None，不显示（而不是显示 0%）
-    if show_cache
-        && let Some(hit) = app.env.cache_hit_percent()
-    {
+    if let Some(hit) = cache_pct {
         let color = if hit >= CACHE_HIT_GOOD_PCT {
             theme::success()
         } else {
@@ -234,9 +232,9 @@ mod tests {
         }
     }
 
-    /// 观察子 agent 时环境芯片换成它自己的：模型取 roster 行，ctx% 取该
-    /// agent 的用量；cache 命中率是主视图的累计信号，子 agent 侧不显示。
-    /// 主 agent 的数字不能顶替（这正是「header 显示的是主 agent 数据」的修法）
+    /// 观察子 agent 时环境芯片换成它自己的：模型取 roster 行，ctx% 与
+    /// cache% 取该 agent 自己的 Usage 累积。主 agent 的数字不能顶替
+    ///（这正是「header 显示的是主 agent 数据」的修法）
     #[tokio::test]
     async fn observing_a_sub_agent_shows_its_own_model_and_context() {
         let mut app = crate::test_support::test_app().await;
@@ -248,11 +246,15 @@ mod tests {
         app.units.apply_roster(roster_with_sub("sub-model"));
         app.units.set_observe(crate::app::ObserveTarget::Sub("s1".into()));
 
-        // 还没有该 agent 的用量：不显示 ctx%，更不拿主 agent 的 90% 顶替
+        // 还没有该 agent 的用量：不显示 ctx% / cache%，更不拿主 agent 的
+        // 90% 顶替
         let text = render_once(&app);
         assert!(text.contains("sub-model"), "模型芯片应是该 agent 自己的: {text:?}");
         assert!(!text.contains("ctx"), "没有用量就不显示 ctx%: {text:?}");
-        assert!(!text.contains("cache"), "子 agent 侧不显示主视图的 cache: {text:?}");
+        assert!(
+            !text.contains("cache"),
+            "没有该 agent 的观测就不显示 cache: {text:?}"
+        );
         assert!(!text.contains("🧩"), "观察身份由视图标题说，header 不重复: {text:?}");
 
         app.units.usage.insert(
@@ -260,10 +262,16 @@ mod tests {
             crate::app::units::SubUsage {
                 context_used: 30_000,
                 context_max: 60_000,
+                total_input_tokens: 8_000,
+                total_cached_input_tokens: 6_000,
             },
         );
         let text = render_once(&app);
         assert!(text.contains("ctx 50%"), "ctx% 应是该 agent 自己的用量: {text:?}");
+        assert!(
+            text.contains("cache 75%"),
+            "cache% 应是该 agent 自己的命中率（6000/8000）: {text:?}"
+        );
 
         // 回主视图：口径回到会话环境
         app.units.set_observe(crate::app::ObserveTarget::Main);

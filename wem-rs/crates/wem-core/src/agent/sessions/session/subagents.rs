@@ -24,6 +24,23 @@ impl Session {
         (self.sub_count(), max)
     }
 
+    /// 池容量判据（spawn / fork 共用）：待机 + 运行 + 休眠都占名额，
+    /// 到顶就返回「先释放一个再 action」的拒绝文案。
+    /// with_hint = 附上可释放候选清单——spawn 的报错读的人是模型，它接着
+    /// 就要动手释放，清单省掉一次 agent_list；fork 由界面发起，清单是噪音
+    async fn ensure_sub_pool_slot(&self, action: &str, with_hint: bool) -> Result<(), String> {
+        let (used, max) = self.sub_pool_usage();
+        if used < max {
+            return Ok(());
+        }
+        let mut text = format!("子 agent 池已满（{used}/{max}）：先释放一个再{action}");
+        if with_hint {
+            text.push_str("。可优先释放：\n");
+            text.push_str(&self.release_candidates_hint().await);
+        }
+        Err(text)
+    }
+
     /// 可释放候选清单：已休眠的排最前（名额一样，唤醒成本最低），
     /// 其次空闲最久的。只取前几个——报错里列二十行没人读
     async fn release_candidates_hint(&self) -> String {
@@ -83,21 +100,9 @@ impl Session {
         }
         let main_runtime = self.runtime();
         let mut config = main_runtime.lock().await.config.clone();
-        // 池上限：待机 + 运行 + 休眠都占名额，到顶需先释放一个（鼓励主动释放）
-        let max = *self
-            .deps
-            .max_sub_agents
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
-        if self.sub_count() >= max {
-            // 报错时直接把候选列出来：模型不必再查一次 agent_list 才知道能释放谁
-            return Err(format!(
-                "子 agent 池已满（{}/{}）：先释放一个再新建。可优先释放：\n{}",
-                self.sub_count(),
-                max,
-                self.release_candidates_hint().await
-            ));
-        }
+        // 到顶需先释放一个（鼓励主动释放）；报错时直接列出候选，模型不必
+        // 再查一次 agent_list 才知道能释放谁
+        self.ensure_sub_pool_slot("新建", true).await?;
         // 工具配置只保存筛选策略。显式列表只能缩窄主 agent 的可用范围；
         // 缺省直接继承策略。子角色特有的排除项在每次 Step 组装时统一应用。
         let inherited = config.allowed_tools.clone();
@@ -285,9 +290,10 @@ impl Session {
     pub async fn cancel_sub_agent(self: &Arc<Self>, agent_id: &str) -> Result<(), String> {
         let session = self.clone();
         let needle = agent_id.to_string();
-        tokio::spawn(async move { session.cancel_sub_agent_inner(&needle).await })
-            .await
-            .map_err(|error| format!("子 agent 取消任务异常退出: {error}"))?
+        run_detached("子 agent 取消", async move {
+            session.cancel_sub_agent_inner(&needle).await
+        })
+        .await
     }
 
     async fn cancel_sub_agent_inner(self: &Arc<Self>, agent_id: &str) -> Result<(), String> {
@@ -343,9 +349,10 @@ impl Session {
     pub async fn release_sub_agent(self: &Arc<Self>, agent_id: &str) -> Result<(), String> {
         let session = self.clone();
         let needle = agent_id.to_string();
-        tokio::spawn(async move { session.release_sub_agent_inner(&needle).await })
-            .await
-            .map_err(|error| format!("子 agent 释放任务异常退出: {error}"))?
+        run_detached("子 agent 释放", async move {
+            session.release_sub_agent_inner(&needle).await
+        })
+        .await
     }
 
     async fn release_sub_agent_inner(self: &Arc<Self>, agent_id: &str) -> Result<(), String> {
@@ -416,18 +423,8 @@ impl Session {
         let _pool = self.sub_pool_lock.clone().lock_owned().await;
         let main_runtime = self.runtime();
         let agent_id = format!("sub-{}", uuid::Uuid::new_v4().simple());
-        let max = *self
-            .deps
-            .max_sub_agents
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
-        if self.sub_count() >= max {
-            return Err(format!(
-                "子 agent 池已满（{}/{}）：先释放一个再 fork",
-                self.sub_count(),
-                max
-            ));
-        }
+        // fork 由界面发起，报错只给人看：不附候选清单
+        self.ensure_sub_pool_slot("fork", false).await?;
         // 克隆主 runtime 状态，改身份成子 agent（id/parent；恢复侧恒为 Sub）。
         // 工具筛选策略原样继承，子角色排除项由 Step 组装统一应用。
         let mut cp = main_runtime.lock().await.checkpoint().await;
@@ -458,7 +455,7 @@ impl Session {
         .await;
 
         let session = self.clone();
-        tokio::spawn(async move {
+        run_detached("fork 提交", async move {
             let _pool = _pool;
             let started_at = crate::util::now_iso();
             if let Some(db) = session.deps.db.as_ref() {
@@ -499,7 +496,6 @@ impl Session {
             Ok(agent_id)
         })
         .await
-        .map_err(|error| format!("fork 提交任务异常退出: {error}"))?
     }
 
     /// 空闲休眠扫描（单个会话）：Idle 且超过 timeout → 真休眠（销毁 runtime，
@@ -742,6 +738,26 @@ impl Session {
         runtime.lock().await.mark_sent_to_main();
         Ok(())
     }
+}
+
+/// 在独立任务里跑完一次登记 / 清理，再等它结束。
+///
+/// 这一层不是为了把 async 块包得好看：清理必须脱离调用方 future 的生命周期
+/// 完成。取消与释放先把 transition 置成 Cancel / Release，再取消并等这一轮
+/// 退出，最后复位。如果这些步骤直接挂在调用方的 future 上，调用方（RPC 请求 /
+/// 工具执行）被取消时清理就停在取消点——transition 永远挂在 Cancel / Release
+/// 上，这个成员之后的投递与休眠扫描全被「正在关闭或启动」挡住。
+async fn run_detached<T>(
+    label: &str,
+    work: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+{
+    // 独立任务的 panic 不会传播到调用方，只能在这一层翻成错误
+    tokio::spawn(work)
+        .await
+        .map_err(|error| format!("{label}任务异常退出: {error}"))?
 }
 
 /// 子 agent 名字规范化：去首尾空白；空 = 无名（空串）。上限 32 字符——

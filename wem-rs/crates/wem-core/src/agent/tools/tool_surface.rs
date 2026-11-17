@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::agent::context::estimate_tool;
 use crate::agent::provider::ToolDef;
 
 use super::{AppRegistry, ToolEntry};
@@ -122,13 +123,13 @@ impl AgentToolSet {
 
         let mut used_tokens = selected
             .values()
-            .map(|entry| estimate_tool_def(&entry.spec.model_def()))
+            .map(|entry| estimate_tool(&entry.spec.model_def()))
             .sum::<u32>();
         let mut deferred_apps = Vec::new();
         for (app_id, entries) in optional_apps {
             let app_tokens: u32 = entries
                 .iter()
-                .map(|entry| estimate_tool_def(&entry.spec.model_def()))
+                .map(|entry| estimate_tool(&entry.spec.model_def()))
                 .sum();
             let fits = schema_budget == 0 || used_tokens + app_tokens <= schema_budget;
             if fits {
@@ -193,13 +194,6 @@ impl AgentToolSet {
     pub fn deferred_app_ids(&self) -> &[String] {
         &self.deferred_apps
     }
-}
-
-fn estimate_tool_def(tool: &ToolDef) -> u32 {
-    let encoded = serde_json::to_string(tool).unwrap_or_default();
-    let ascii = encoded.chars().filter(char::is_ascii).count() as f32 / 4.0;
-    let wide = encoded.chars().filter(|c| !c.is_ascii()).count() as f32;
-    (ascii + wide) as u32
 }
 
 #[cfg(test)]

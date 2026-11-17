@@ -1361,10 +1361,13 @@ impl LineSink<'_> {
                 while tail_start > head_shown && tail_budget > 0 {
                     let (text, _) = &prepared[tail_start - 1];
                     let chunks = super::text::split_width(text, chunk_w, tail_budget);
-                    if chunks.is_empty() || chunks.len() > tail_budget {
+                    // 空行也占一行预算（否则尾部遇到空行就断，最后几行常是
+                    // 空行分隔的结果统计会被整段丢弃）
+                    let rows = chunks.len().max(1);
+                    if rows > tail_budget {
                         break;
                     }
-                    tail_budget -= chunks.len();
+                    tail_budget -= rows;
                     tail_start -= 1;
                 }
                 if head_shown < tail_start {

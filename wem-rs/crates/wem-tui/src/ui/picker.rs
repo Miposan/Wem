@@ -444,7 +444,9 @@ fn render_help(f: &mut Frame) {
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled("执行单元与观察", section)));
     for (k, d) in [
-        ("⌃/⌥←→", "切换执行单元（主对话 / 子 agent / 任务）"),
+        // Ctrl+←/→ 归词移动（编辑肌肉记忆），观察环只用 Alt 方向键
+        ("⌥←→", "切换执行单元（主对话 / 子 agent / 任务）"),
+        ("Esc", "观察视图下退回主对话（只退一层，不退出会话）"),
         ("⌃C", "观察视图下停当前单元；主视图下停主 agent"),
         ("⌃X", "同上（终止当前观察的单元）"),
         ("⌃O", "展开 / 收起全部工具结果与思考"),

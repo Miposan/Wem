@@ -7,7 +7,20 @@ use crate::app::{App, Modal};
 impl App {
     pub fn wheel_scroll(&mut self, up: bool) {
         if self.landing {
-            self.overlay_wheel(up);
+            // 启动页滚的是会话列表本身（此前误走浮层滚轮：picker.kind 默认
+            // Help，直接 return——长列表只能用键盘滚）
+            let n = self.landing_state.filtered_sessions().len();
+            if n == 0 {
+                return;
+            }
+            const DELTA: usize = 3;
+            let sel = &mut self.landing_state.selected;
+            *sel = if up {
+                sel.saturating_sub(DELTA)
+            } else {
+                (*sel + DELTA).min(n - 1)
+            };
+            self.needs_redraw = true;
             return;
         }
         // 滚轮归属与按键同一判据：浮层里滚列表；审批卡是静态选择（滚轮无效，

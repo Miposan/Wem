@@ -32,7 +32,7 @@ use crate::agent::context::effective_context_budget;
 use crate::agent::runtime::PendingInteraction;
 use crate::agent::runtime::loop_runner::{InputPersistFn, PersistFn};
 use crate::agent::runtime::{
-    AgentEventStream, AgentRuntime, Delivery, ExecutionResources, RunHandle, WorkLease,
+    AgentEventStream, AgentRuntime, Delivered, Delivery, ExecutionResources, RunHandle, WorkLease,
 };
 use crate::agent::tasks::Notice;
 use crate::agent::tools::ToolRole;
@@ -874,9 +874,10 @@ impl Session {
     // ─── 执行（起一轮 / 打断 / 审批 / 压缩 / 后台回流）────────
 
     /// 启动一轮对话。在线事件只进入本 Agent 的显式订阅流，不经过全局广播。
-    /// 门检在锁内原子完成：忙拒绝 / 幂等重试放行 / 空闲置 Running + 换令牌
-    /// 起一轮对话。空闲 → 直接开工；忙（Running/WaitingForUser）→ 按
-    /// delivery 入队等待消费（02 末节：SessionBusy 只留给会话已销毁场景）。
+    /// 忙闲判定与幂等（request_id）判定都在 deliver 的同一把锁内原子完成：
+    /// 空闲 → 置 Running + 换令牌起一轮；忙（Running/WaitingForUser）→ 按
+    /// delivery 入队等待消费（02 末节：SessionBusy 只留给会话已销毁场景）；
+    /// 同一 request_id 正在跑 → 幂等放行，已处理完 → 报重复。
     /// delivery 缺省 followUp（干完手头的再接）；steer = 下一个 step 生效
     pub async fn start_chat(
         &self,
@@ -893,26 +894,14 @@ impl Session {
             return Ok(());
         };
         let normalized_request_id = normalize_request_id(request_id);
-        // 幂等判定（只用户消息带 request_id）：已处理过 → 拒绝重复；
-        // 正在处理的同一条重试 → 放行（重试方订阅本 agent 的显式事件流即可收到结果）
-        {
-            let rt = runtime.lock().await;
-            if let Some(req_id) = normalized_request_id.as_deref() {
-                if rt.is_request_processed(req_id) {
-                    return Err(StartChatError::DuplicateRequestId);
-                }
-                if rt.active_request_id() == Some(req_id) {
-                    return Ok(());
-                }
-            }
-        }
 
         // 用户输入 = 重新参与：唤醒预算重置（新一轮对话开始）
         self.wake_budget
             .store(WAKE_BUDGET_DEFAULT, std::sync::atomic::Ordering::Release);
 
-        // 唯一入口：忙闲由执行体判定——忙则入队（这里只补一条排队提示），
-        // 空闲则起一轮（run 结束即回 Idle，无完成回调）
+        // 唯一入口：忙闲与幂等都由执行体判定——忙则入队（这里只补一条排队
+        // 提示），空闲则起一轮（run 结束即回 Idle，无完成回调）。幂等必须在
+        // 入队的那把锁里判，所以不在外面先查一遍
         let mode = delivery.unwrap_or_default();
         let outcome = AgentRuntime::deliver(
             &runtime,
@@ -927,11 +916,19 @@ impl Session {
                 wake: true,
             },
         )
-        .await;
+        .await
+        .map_err(StartChatError::EventLog)?;
+        match outcome {
+            // 同一条请求正在处理：幂等放行，不重复入队（重试方订阅本 agent
+            // 的显式事件流即可收到那一轮的结果）
+            Delivered::InFlight => return Ok(()),
+            // 同一条请求已经处理完：拒绝重复
+            Delivered::AlreadyProcessed => return Err(StartChatError::DuplicateRequestId),
+            Delivered::Queued(_) | Delivered::Started(_) => {}
+        }
         // 排队回执不发 SystemNotice：InputQueued 事件已携带排队信息（id / 文本 /
         // 来源 / 档位），TUI 的排队区据此渲染——再发一条文本通知就是同一事实
         // 走两条路，客户端还得靠猜前缀过滤（此前正是这样）
-        outcome.map_err(StartChatError::EventLog)?;
         self.signal_metadata();
         Ok(())
     }
@@ -1446,31 +1443,11 @@ impl Session {
             .work_lease()
             .await
             .ok_or(ResolvePermissionError::ApprovalChannelClosed)?;
-        let main_rt = self.runtime();
-        {
-            let mut rt = main_rt.lock().await;
-            let matched = matches!(
-                rt.pending_interaction.as_ref(),
-                Some(PendingInteraction::Approval(pending)) if pending.approval_id == approval_id
-            );
-            if matched {
-                let Some(PendingInteraction::Approval(pending)) = rt.pending_interaction.take()
-                else {
-                    unreachable!("matched pending approval must exist");
-                };
-                if rt.state == AgentRunState::WaitingForUser {
-                    rt.set_state(AgentRunState::Running);
-                }
-                return pending
-                    .tx
-                    .send(decision)
-                    .map_err(|_| ResolvePermissionError::ApprovalChannelClosed);
-            }
-        }
-
-        let sub_runtimes = self.sub_runtimes().await;
-        for sub_rt in sub_runtimes {
-            let mut rt = sub_rt.lock().await;
+        // 候选 runtime：主 agent 排在最前（它最常挂起，命中就不必走后面的）
+        let mut runtimes = self.sub_runtimes().await;
+        runtimes.insert(0, self.runtime());
+        for runtime in runtimes {
+            let mut rt = runtime.lock().await;
             let matched = matches!(
                 rt.pending_interaction.as_ref(),
                 Some(PendingInteraction::Approval(pending)) if pending.approval_id == approval_id

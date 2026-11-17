@@ -28,21 +28,27 @@ pub(crate) fn unit_shown(status: &str) -> bool {
     status != "hibernated"
 }
 
-/// 单个子 agent 的上下文占用（header 的 ctx% 芯片数据源）。
-///
-/// 只留两个字段：观察视图要的就是「这个 agent 自己的窗口用了多少」。
-/// token 累计与 cache 命中率是主视图的省钱信号，子 agent 侧没有对应
-/// 事实就不显示——不拿主 agent 的数冒充
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 单个子 agent 的用量（header 芯片数据源）：上下文占用 + 累计 token 与
+/// 缓存命中。都来自这个 agent 自己的 Usage 事件——不拿主 agent 的数冒充
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SubUsage {
     pub context_used: u32,
     pub context_max: u32,
+    /// 累计输入 token（Usage 事件可累加，与主视图 env 同口径）
+    pub total_input_tokens: u64,
+    /// 累计命中缓存的输入 token
+    pub total_cached_input_tokens: u64,
 }
 
 impl SubUsage {
     /// 占用百分比（算式与主视图同一个，缺窗口时回 None）
     pub fn context_percent(&self) -> Option<u32> {
         crate::app::env::context_percent(self.context_used, self.context_max)
+    }
+
+    /// 缓存命中率（与主视图同一个算式；无观测回 None 不显示）
+    pub fn cache_hit_percent(&self) -> Option<u32> {
+        crate::app::env::cache_hit_percent(self.total_input_tokens, self.total_cached_input_tokens)
     }
 }
 
@@ -657,6 +663,7 @@ mod tests {
             SubUsage {
                 context_used: 1,
                 context_max: 2,
+                ..Default::default()
             },
         );
         // s1 结束：新名册里没有它

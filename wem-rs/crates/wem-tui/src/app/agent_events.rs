@@ -92,6 +92,8 @@ impl App {
         let sid = self.agent.session_id.clone();
         for (session_id, roster) in pushes {
             if session_id == sid {
+                // 名册变化 = 有单元被派发 / 收工：静默时钟跟着走
+                self.touch_activity();
                 // 名册摘要回填子 agent 卡（派发参数不进事件流，id 占位在这里
                 // 换成任务描述）
                 for e in &roster.sub_agents {
@@ -129,6 +131,8 @@ impl App {
             return;
         }
         self.needs_redraw = true;
+        // 子 agent 的流式 / 工具事件同样是进展（并行单元的动静也在等它）
+        self.touch_activity();
         for (agent_id, event) in sub_events {
             // 还没这个 agent 的卡 → 建一张（卡片自己就是「见过」的记录，
             // 不另存集合：另存一份的下场是落定时清掉、下一个事件又建成新卡，
@@ -202,18 +206,19 @@ impl App {
             // 自己」的事实，主对话的 env 用量不能顶替（否则看到的永远是主
             // agent 的数字）
             if let AgentEvent::Usage {
+                input_tokens,
+                cached_input_tokens,
                 context_used,
                 context_max,
                 ..
             } = &event
             {
-                self.units.usage.insert(
-                    agent_id.clone(),
-                    crate::app::units::SubUsage {
-                        context_used: *context_used,
-                        context_max: *context_max,
-                    },
-                );
+                // 与主视图 env 同口径：token 累计、窗口占用按最新一条覆盖
+                let usage = self.units.usage.entry(agent_id.clone()).or_default();
+                usage.context_used = *context_used;
+                usage.context_max = *context_max;
+                usage.total_input_tokens += *input_tokens as u64;
+                usage.total_cached_input_tokens += *cached_input_tokens as u64;
             }
             if settled {
                 view.chat.finalize_streaming();
@@ -277,6 +282,9 @@ impl App {
     }
 
     fn handle_agent_event(&mut self, event: AgentEvent) {
+        // 主 agent 的每个事件（流式增量 / 工具事件 / 阶段变化 / 用量）都是
+        // 「有进展」：静默时钟的唯一打点在事件入口，tick 不打点
+        self.touch_activity();
         // 对话内容一律投影，取消中也不例外——取消期间到达的收尾文本与工具卡
         // 都该看得见。此前取消态在投影**之前**就 return：那些事件连卡都建不出来，
         // 随后的 ToolCallEnd 找不到卡只能静默丢弃；而且「什么算对话事件」就
@@ -523,6 +531,8 @@ impl App {
             decision,
         }) {
             self.phase = AppPhase::ExecutingTools;
+            // 用户刚把控制权交回 agent：静默从现在起算（审批可能已经等了几分钟）
+            self.touch_activity();
         }
     }
 
@@ -578,6 +588,8 @@ impl App {
             answers,
         }) {
             self.phase = AppPhase::ExecutingTools;
+            // 同上：作答即重新开始等模型的下一步
+            self.touch_activity();
         }
     }
 
@@ -948,5 +960,18 @@ mod tests {
             "失败要提示一次：{:?}",
             app.toast
         );
+    }
+
+    /// 静默时钟的唯一来源是事件入口：任一事件到达即视为有进展（tick 不打点，
+    /// 否则时钟永远在走，「为何在等」永远不出现）
+    #[tokio::test]
+    async fn event_entry_resets_silence_clock() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Streaming;
+        app.last_activity = Instant::now() - Duration::from_secs(60);
+        assert!(app.stall_reason().is_some(), "静默 60 秒应给出原因");
+
+        app.handle_agent_event(AgentEvent::TextDelta { text: "字".into() });
+        assert!(app.stall_reason().is_none(), "增量到达即重新计时");
     }
 }

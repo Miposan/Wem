@@ -85,11 +85,14 @@ pub(crate) fn list_nav_key(
             }
             true
         }
-        KeyCode::Char('k') if bare && !typing => {
+        // j/k 导航只留给无过滤位的列表（模型 / 快照）：有过滤位的列表
+        // （历史搜索）里字符归过滤词——此前按「空过滤时导航」处理，
+        // 想搜以 j/k 开头的内容时第一个字符永远进不去
+        KeyCode::Char('k') if bare && filter.is_none() => {
             *selected = selected.saturating_sub(1);
             true
         }
-        KeyCode::Char('j') if bare && !typing => {
+        KeyCode::Char('j') if bare && filter.is_none() => {
             if *selected + 1 < len {
                 *selected += 1;
             }

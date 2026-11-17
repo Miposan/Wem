@@ -975,6 +975,11 @@ impl App {
             self.input.clear();
             self.main.scroll.offset = 0;
             self.main.scroll.auto_follow = true;
+            // 选区是上一个会话视图的状态：不清的话新会话会出现错位高亮、
+            // Ctrl+C 还会复制到旧会话的内容
+            self.main.scroll.selection.clear();
+            self.main.scroll.pending_copy = false;
+            self.main.scroll.copied_text = None;
         }
         self.async_state.invalidate_session();
         if restored_truncated {

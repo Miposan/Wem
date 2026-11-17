@@ -113,8 +113,14 @@ impl App {
 
         // 只读态（观察任务）：滚动键放行（看输出要能翻页），其余一律不进输入区。
         // 不加这道闸，「只读」就只是渲染层的样子——字符照旧改草稿、回车照旧把
-        // 消息静默发给主 agent（用户以为发给了这个任务）
+        // 消息静默发给主 agent（用户以为发给了这个任务）。
+        // Esc 必须放行：它是观察视图的退出口（handle_esc 里「退一层回主
+        // 对话」）——闸把它一并吞掉，用户在任务页里就真的退不出来了
         if !self.input_editable() {
+            if matches!(key.code, KeyCode::Esc) {
+                self.handle_esc();
+                return;
+            }
             self.view_scroll_key(key, true);
             return;
         }
@@ -947,6 +953,13 @@ impl App {
             self.needs_redraw = true;
             return;
         }
+        // 观察视图（子 agent / 任务）的退一层语义：Esc = 回主对话。
+        // 此前没有这一层，Esc 从观察视图一路穿透到「空草稿返回启动页」——
+        // 在任务页按 Esc 直接被踢出会话（实拍「卡在任务视图」）
+        if self.units.observe != crate::app::ObserveTarget::Main {
+            self.request_observe(crate::app::ObserveTarget::Main);
+            return;
+        }
         if self.phase.is_busy() && self.phase != AppPhase::Cancelling {
             self.request_abort();
             return;
@@ -1034,6 +1047,8 @@ impl App {
         // 时推进对话流。子 agent 输入进它自己的观察视图。
         if outgoing.agent.is_none() && self.phase == AppPhase::Idle {
             self.phase = AppPhase::Thinking;
+            // 新一轮从这一刻起算静默：上一轮的最后一个事件可能已是几分钟前
+            self.touch_activity();
             self.main.chat.streaming_text.clear();
             self.main.chat.streaming_thinking.clear();
             self.main.scroll.auto_follow = true;
@@ -1866,6 +1881,19 @@ mod tests {
         assert_eq!(app.input.text, "旧消息", "Ctrl+P 翻出历史");
         app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
         assert_eq!(app.input.text, "写到一半", "翻回现在应恢复草稿");
+    }
+
+    /// 任务视图里 Esc 是出口：退回主对话。回归：只读闸曾把 Esc 一并吞掉，
+    /// 观察键又改成了 Alt——用户在任务页里按什么都没反应，卡死
+    #[tokio::test]
+    async fn esc_exits_task_view_back_to_main() {
+        let mut app = test_app().await;
+        app.units.set_observe(ObserveTarget::Task("t1".into()));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(
+            matches!(app.units.observe, ObserveTarget::Main),
+            "任务视图按 Esc 应退回主对话"
+        );
     }
 
     /// Esc 语义栈最浅层是清选区：流式中拖选后按 Esc 不该中断整轮

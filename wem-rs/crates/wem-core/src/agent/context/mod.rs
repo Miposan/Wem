@@ -39,4 +39,5 @@ pub(crate) use limits::effective_context_budget;
 pub(crate) use manager::EnvironmentDelta;
 pub use manager::{AssembleRequest, ContextManager, ModelContext, PreviewRequest};
 pub(crate) use prompt::sub_agent_identity_section;
+pub(crate) use usage::estimate_tool;
 pub use usage::{UsageSnapshot, estimate_tokens};

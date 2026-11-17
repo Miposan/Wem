@@ -79,7 +79,8 @@ fn render_header(f: &mut Frame, area: Rect, snapshot: &ContextSnapshot) {
         ),
         Span::styled(
             format!(" {} ", "─".repeat(remaining.saturating_sub(2))),
-            Style::default().fg(theme::border()),
+            // 分区分隔线要看得见：border 深灰在暗底上几乎不可见
+            Style::default().fg(theme::inactive()),
         ),
     ]);
     f.render_widget(Paragraph::new(line), area);
@@ -718,7 +719,7 @@ fn render_footer(f: &mut Frame, rule: Rect, hints_area: Rect, state: &ContextVie
         Paragraph::new(Line::from(vec![
             Span::styled(
                 format!(" {}", "─".repeat(rule_width)),
-                Style::default().fg(theme::border()),
+                Style::default().fg(theme::inactive()),
             ),
             Span::styled(range, Style::default().fg(theme::subtle())),
         ])),

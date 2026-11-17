@@ -17,6 +17,16 @@ pub fn context_percent(used: u32, max: u32) -> Option<u32> {
     Some(used.saturating_mul(100) / max)
 }
 
+/// 输入缓存命中率（唯一算式：主视图与子 agent 芯片共用它）。还没观测到
+/// 任何请求（total == 0）回 None——不显示 0%；异常数据（命中 > 输入）钳到 100%
+pub fn cache_hit_percent(total_input: u64, total_cached: u64) -> Option<u32> {
+    if total_input == 0 {
+        return None;
+    }
+    let hits = total_cached.min(total_input);
+    Some((hits * 100 / total_input) as u32)
+}
+
 pub struct EnvInfo {
     pub model: String,
     pub working_dir: PathBuf,
@@ -82,11 +92,7 @@ impl EnvInfo {
     /// 输入缓存命中率：累计命中 token / 累计输入 token。还没观测到任何请求
     /// 时回 None（状态栏不显示，而不是显示 0%）
     pub fn cache_hit_percent(&self) -> Option<u32> {
-        if self.total_input_tokens == 0 {
-            return None;
-        }
-        let hits = self.total_cached_input_tokens.min(self.total_input_tokens);
-        Some((hits * 100 / self.total_input_tokens) as u32)
+        cache_hit_percent(self.total_input_tokens, self.total_cached_input_tokens)
     }
 
     /// 上下文占用百分比（context_used / context_max）。窗口未知（max = 0）时

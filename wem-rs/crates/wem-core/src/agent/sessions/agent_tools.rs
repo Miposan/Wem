@@ -411,6 +411,54 @@ pub struct SendToMain {
     control: std::sync::Arc<dyn AgentControl>,
 }
 
+#[async_trait]
+impl Tool for SendToMain {
+    fn name(&self) -> &str {
+        "send_to_main"
+    }
+
+    fn description(&self) -> &str {
+        "Queue an asynchronous message to the main agent: ask a question, report progress, or \
+         send the complete result report. The call does not wait for a reply"
+    }
+
+    fn input_schema(&self) -> serde_json::Value {
+        schema_for::<SendToMainArgs>()
+    }
+
+    fn prompt(&self) -> &str {
+        "Send an asynchronous message to the main agent that dispatched you.\n\
+         **When to use**: ask when genuinely blocked by ambiguity, a destructive action, or missing \
+         credentials, or report interim progress. Do not address the user directly.\n\
+         **Result report**: put the complete report in message and call this tool. Wem delivers the \
+         text verbatim; a sub agent run cannot finish normally until it has called send_to_main.\n\
+         The call only queues the message and does not wait for a reply. If you are waiting on the answer, \
+         finish the current turn after sending it; the main agent can wake you later with send_to_sub_agent."
+    }
+
+    fn summary(&self, _args: &serde_json::Value, _result: &ToolResult) -> String {
+        "报告主 agent".to_string()
+    }
+
+    async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
+        let a = match parse_tool_args::<SendToMainArgs>(args) {
+            Ok(v) => v,
+            Err(e) => return ToolResult::error(e),
+        };
+        if a.message.trim().is_empty() {
+            return ToolResult::error("message cannot be empty");
+        }
+        match self
+            .control
+            .send_to_main(&ctx.ident.session_id, &ctx.ident.agent_id, &a.message)
+            .await
+        {
+            Ok(()) => ToolResult::ok("Message queued for main agent.".to_string()),
+            Err(e) => ToolResult::error(e),
+        }
+    }
+}
+
 // ─── app_set_enabled（可选 App 渐进披露）────────────────────
 
 #[derive(Deserialize, JsonSchema)]
@@ -475,54 +523,6 @@ impl Tool for AppSetEnabled {
                 a.app_id,
                 if a.enabled { "enabled" } else { "disabled" }
             )),
-            Err(e) => ToolResult::error(e),
-        }
-    }
-}
-
-#[async_trait]
-impl Tool for SendToMain {
-    fn name(&self) -> &str {
-        "send_to_main"
-    }
-
-    fn description(&self) -> &str {
-        "Queue an asynchronous message to the main agent: ask a question, report progress, or \
-         send the complete result report. The call does not wait for a reply"
-    }
-
-    fn input_schema(&self) -> serde_json::Value {
-        schema_for::<SendToMainArgs>()
-    }
-
-    fn prompt(&self) -> &str {
-        "Send an asynchronous message to the main agent that dispatched you.\n\
-         **When to use**: ask when genuinely blocked by ambiguity, a destructive action, or missing \
-         credentials, or report interim progress. Do not address the user directly.\n\
-         **Result report**: put the complete report in message and call this tool. Wem delivers the \
-         text verbatim; a sub agent run cannot finish normally until it has called send_to_main.\n\
-         The call only queues the message and does not wait for a reply. If you are waiting on the answer, \
-         finish the current turn after sending it; the main agent can wake you later with send_to_sub_agent."
-    }
-
-    fn summary(&self, _args: &serde_json::Value, _result: &ToolResult) -> String {
-        "报告主 agent".to_string()
-    }
-
-    async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        let a = match parse_tool_args::<SendToMainArgs>(args) {
-            Ok(v) => v,
-            Err(e) => return ToolResult::error(e),
-        };
-        if a.message.trim().is_empty() {
-            return ToolResult::error("message cannot be empty");
-        }
-        match self
-            .control
-            .send_to_main(&ctx.ident.session_id, &ctx.ident.agent_id, &a.message)
-            .await
-        {
-            Ok(()) => ToolResult::ok("Message queued for main agent.".to_string()),
             Err(e) => ToolResult::error(e),
         }
     }

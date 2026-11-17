@@ -51,8 +51,14 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
             .map(|t| t.elapsed())
             .map(super::text::fmt_elapsed)
             .unwrap_or_default();
+        // 静默够久才补一句「为何在等」（判据全在 app::stall，这里只拼接）。
+        // 正常节奏下 reason 是 None，标题与原来一字不差
+        let reason = app
+            .stall_reason()
+            .map(|r| format!(" · {r}"))
+            .unwrap_or_default();
         (
-            format!(" ● {label} · {elapsed} · Esc/⌃C 中断 "),
+            format!(" ● {label} · {elapsed} · Esc/⌃C 中断{reason} "),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
             color,
         )
@@ -74,7 +80,8 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         // 任务视图只读：任务不是可对话实体，打字无处可去（静默转给主 agent
         // 会被读成「发给了这个任务」）。说清怎么回到能打字的地方。
         // 输入框里还留着草稿时不顶掉它——文字照常渲染（无光标），切回去接着写
-        Some(" 任务视图只读 · ⌃← 返回".to_string())
+        // 返回键用 Esc（观察视图下 Esc 退一层回主对话）；⌥←→ 仍可环切
+        Some(" 任务视图只读 · Esc 返回".to_string())
     } else if app.input.text.is_empty() && editable && !app.input_focused {
         // 输入失焦（点过对话流）：明说怎么回到输入——否则用户会以为键盘失灵。
         // 失焦后方向键与滚轮滚对话流，这是「滚轮当方向键用」场景的正解
@@ -152,5 +159,50 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         let col_w = 1 + text[row_start..cursor].width();
         let display_row = (cursor_row - row_off) as u16;
         app.cursor_pos = Some((area.x + col_w as u16, area.y + 1 + display_row));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+
+    use super::render;
+    use crate::app::AppPhase;
+    use crate::test_support::test_app;
+
+    /// 顶行（上线左角的状态标签）文本。宽字符在缓冲区里占两格、第二格留着
+    /// 边框的 ─（标题是画在边框上的），比较前把边框与空格去掉
+    fn title_text(terminal: &Terminal<TestBackend>) -> String {
+        let buf = terminal.backend().buffer();
+        (0..buf.area.width)
+            .map(|x| buf[(x, 0)].symbol())
+            .filter(|s| *s != "─")
+            .collect::<String>()
+            .chars()
+            .filter(|c| *c != ' ')
+            .collect()
+    }
+
+    /// 忙且静默超过 30 秒：标题追加「为何在等」。30 秒内一个字都不加——
+    /// 正常节奏下解释等于噪音
+    #[tokio::test]
+    async fn busy_title_appends_stall_reason() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::Streaming;
+        let area = Rect::new(0, 0, 80, 3);
+        let mut terminal = Terminal::new(TestBackend::new(80, 3)).unwrap();
+
+        terminal.draw(|f| render(f, &mut app, area)).unwrap();
+        let fresh = title_text(&terminal);
+        assert!(fresh.contains("responding"), "状态词照旧: {fresh}");
+        assert!(!fresh.contains("等待模型响应"), "30 秒内不解释: {fresh}");
+
+        app.last_activity = Instant::now() - Duration::from_secs(31);
+        terminal.draw(|f| render(f, &mut app, area)).unwrap();
+        let stalled = title_text(&terminal);
+        assert!(stalled.contains("·等待模型响应"), "静默够久要解释: {stalled}");
+        assert!(stalled.contains("Esc/⌃C中断"), "中断提示还在: {stalled}");
     }
 }

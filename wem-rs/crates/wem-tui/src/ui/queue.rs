@@ -41,12 +41,19 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     let budget = (area.width as usize).saturating_sub(6).max(8);
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(2);
 
-    // 首行：排队现状 + 条数 + 档位 + 取回键。档位取**最先被消费**的那条
-    //（服务端按来源优先级排序，队首就是下一步会看到的），说清「何时生效」
-    let hint = match queued.first().map(|q| q.delivery) {
-        Some(wem_protocol::session::DeliveryMode::Steer) => "下一步生效",
-        Some(wem_protocol::session::DeliveryMode::FollowUp) => "本轮结束后",
-        None => "",
+    // 首行：排队现状 + 条数 + 档位分布 + 取回键。混合档位时报计数分布
+    //（只报队首档位会在 2 条 steer + 1 条 follow-up 时误导：另两条何时
+    // 生效看不出来）；全同档位保持单档位文案
+    use wem_protocol::session::DeliveryMode;
+    let steers = queued
+        .iter()
+        .filter(|q| q.delivery == DeliveryMode::Steer)
+        .count();
+    let followups = queued.len() - steers;
+    let hint = match (steers, followups) {
+        (0, _) => "本轮结束后".to_string(),
+        (_, 0) => "下一步生效".to_string(),
+        (s, f) => format!("{s} 条下一步 / {f} 条轮后"),
     };
     lines.push(Line::from(vec![
         Span::styled(" ⌛ 排队中 ", Style::default().fg(theme::warning())),

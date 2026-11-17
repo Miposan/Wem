@@ -568,6 +568,80 @@ async fn snapshot_carries_context_usage() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// 同一 request_id 投递两次只处理一次：只起一轮、上下文里只有一份。
+///
+/// 回归：幂等判定曾在 session 侧、入队却在 deliver 的锁里，两次检查不在同一个
+/// 临界区——并发重试两边都能通过预检查，同一条用户消息入队两遍（上下文两份，
+/// 收尾后还能再起一轮）。
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicate_request_id_is_delivered_once() {
+    use wem_protocol::message::MessageKind;
+
+    let dir = work_dir("duplicate_request");
+    let provider = Arc::new(MockProvider::new(vec![Step::Text("答复".into())]));
+    let hub = build_hub(provider.clone());
+    let id = new_session(&hub, &dir);
+    let mut events = hub.subscribe_session_events(&id).unwrap();
+
+    // 并发重试：两条同 request_id 的投递同时进来
+    let (first, second) = tokio::join!(
+        hub.start_chat_stream(
+            &id,
+            "只处理一次".into(),
+            Some("req-1".into()),
+            None,
+            Vec::new()
+        ),
+        hub.start_chat_stream(
+            &id,
+            "只处理一次".into(),
+            Some("req-1".into()),
+            None,
+            Vec::new()
+        ),
+    );
+    // 两条都可能拿到「已在处理」的幂等回执；也可能其中一条落在那一轮跑完之后
+    //（报重复）。两者都不许是别的错误，更不许都去起轮
+    for result in [&first, &second] {
+        match result {
+            Ok(()) => {}
+            Err(crate::agent::sessions::StartChatError::DuplicateRequestId) => {}
+            Err(other) => panic!("同一 request_id 的投递只应幂等放行或报重复: {other:?}"),
+        }
+    }
+
+    let (_, _, error) = drain_until_settled(&mut events, 15).await;
+    assert!(error.is_none(), "不应有错误: {error:?}");
+    assert_eq!(provider.call_count(), 1, "同一 request_id 只起一轮");
+
+    let messages = hub.get_session(&id).expect("会话对象").messages().await;
+    let delivered = messages
+        .iter()
+        .filter(|m| m.kind == MessageKind::User && m.text_content() == Some("只处理一次"))
+        .count();
+    assert_eq!(delivered, 1, "同一 request_id 只进上下文一次");
+
+    // 一轮跑完之后再重试：已处理完 → 拒绝重复
+    let retry = hub
+        .start_chat_stream(
+            &id,
+            "只处理一次".into(),
+            Some("req-1".into()),
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert!(
+        matches!(
+            retry,
+            Err(crate::agent::sessions::StartChatError::DuplicateRequestId)
+        ),
+        "已处理完的 request_id 重试应报重复: {retry:?}"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// 子 agent 在等后台任务时**可以结束本轮**并回 Idle。
 ///
 /// 回归：loop 终止判定曾要求子 agent 必须 send_to_main 才能结束——

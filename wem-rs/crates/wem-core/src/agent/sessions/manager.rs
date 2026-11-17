@@ -737,7 +737,8 @@ impl SessionManager {
     }
 
     pub async fn abort_session(&self, id: &str) -> Result<(), String> {
-        if let Some(session) = self.get_session(id) {
+        // 活现场命令：没有装载就没有可中止的轮次，不透明装载
+        if let Some(session) = self.commands().live(id) {
             return session.abort().await;
         }
         Err(format!("session {id} 不存在"))
@@ -807,21 +808,20 @@ impl SessionManager {
         agent_id: &str,
         message: &str,
     ) -> Result<(), String> {
-        if !self.load_session(id).await {
-            return Err("会话不存在".to_string());
-        }
         let session = self
-            .get_session(id)
+            .commands()
+            .load(id)
+            .await
             .ok_or_else(|| "会话不存在".to_string())?;
         session.send_to_sub_agent(agent_id, message).await
     }
 
     /// 会话内历史检索（session.search RPC）
     pub async fn search_history(&self, id: &str, query: &str, limit: usize) -> Option<Vec<String>> {
-        if !self.load_session(id).await {
-            return None;
-        }
-        self.get_session(id).map(|s| s.search_history(query, limit))
+        self.commands()
+            .load(id)
+            .await
+            .map(|s| s.search_history(query, limit))
     }
 
     /// 列工作目录一层内容（session.list_files RPC）
@@ -830,11 +830,10 @@ impl SessionManager {
         id: &str,
         subdir: Option<&str>,
     ) -> Result<Vec<crate::agent::sessions::types::DirEntryInfo>, String> {
-        if !self.load_session(id).await {
-            return Err("会话不存在".to_string());
-        }
         let session = self
-            .get_session(id)
+            .commands()
+            .load(id)
+            .await
             .ok_or_else(|| "会话不存在".to_string())?;
         session.list_files(subdir).await
     }
@@ -846,11 +845,10 @@ impl SessionManager {
         task_id: &str,
         offset: Option<usize>,
     ) -> Result<TaskOutputResult, String> {
-        if !self.load_session(id).await {
-            return Err("会话不存在".to_string());
-        }
         let session = self
-            .get_session(id)
+            .commands()
+            .load(id)
+            .await
             .ok_or_else(|| "会话不存在".to_string())?;
         session.read_task_output(task_id, offset).await
     }
@@ -862,7 +860,8 @@ impl SessionManager {
         decision: ApprovalDecision,
     ) -> Result<(), ResolvePermissionError> {
         let session = self
-            .get_session(id)
+            .commands()
+            .live(id)
             .ok_or(ResolvePermissionError::SessionNotFound)?;
         session.resolve_permission(approval_id, decision).await
     }
@@ -875,7 +874,8 @@ impl SessionManager {
         answers: Option<Vec<wem_protocol::event::QuestionAnswer>>,
     ) -> Result<(), crate::agent::sessions::ResolveQuestionError> {
         let session = self
-            .get_session(id)
+            .commands()
+            .live(id)
             .ok_or(crate::agent::sessions::ResolveQuestionError::SessionNotFound)?;
         session.resolve_question(answers).await
     }
@@ -886,7 +886,8 @@ impl SessionManager {
         ctx: UserContext,
     ) -> Result<(), UpdateContextError> {
         let session = self
-            .get_session(id)
+            .commands()
+            .live(id)
             .ok_or(UpdateContextError::SessionNotFound)?;
         session.update_user_context(ctx).await
     }
@@ -896,9 +897,10 @@ impl SessionManager {
         &self,
         id: &str,
     ) -> Result<wem_protocol::session::SessionSnapshot, SnapshotError> {
-        self.load_session(id).await;
         let session = self
-            .get_session(id)
+            .commands()
+            .load(id)
+            .await
             .ok_or_else(|| SnapshotError::NotFound(format!("session {id}")))?;
         session.snapshot().await
     }
@@ -910,9 +912,10 @@ impl SessionManager {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<wem_protocol::session::AgentSnapshot, SnapshotError> {
-        self.load_session(id).await;
         let session = self
-            .get_session(id)
+            .commands()
+            .load(id)
+            .await
             .ok_or_else(|| SnapshotError::NotFound(format!("session {id}")))?;
         session.agent_snapshot(agent_id, cursor, limit).await
     }
@@ -922,8 +925,12 @@ impl SessionManager {
         id: &str,
         agent_id: &str,
     ) -> Option<broadcast::Receiver<wem_protocol::session::AgentStreamEvent>> {
-        self.load_session(id).await;
-        let stream = self.get_session(id)?.agent_stream(agent_id).await?;
+        let stream = self
+            .commands()
+            .load(id)
+            .await?
+            .agent_stream(agent_id)
+            .await?;
         Some(stream.subscribe())
     }
 
@@ -931,8 +938,7 @@ impl SessionManager {
         &self,
         id: &str,
     ) -> Option<broadcast::Receiver<String>> {
-        self.load_session(id).await;
-        Some(self.get_session(id)?.subscribe_metadata())
+        Some(self.commands().load(id).await?.subscribe_metadata())
     }
 
     pub async fn agent_history(
@@ -942,8 +948,9 @@ impl SessionManager {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<wem_protocol::session::AgentHistoryPage, SnapshotError> {
-        self.load_session(id).await;
-        self.get_session(id)
+        self.commands()
+            .load(id)
+            .await
             .ok_or_else(|| SnapshotError::NotFound(format!("session {id}")))?
             .agent_history(agent_id, cursor, limit)
             .await
@@ -983,14 +990,18 @@ impl SessionManager {
         id: &str,
     ) -> Result<wem_protocol::permission::PermissionSnapshot, String> {
         let session = self
-            .get_session(id)
+            .commands()
+            .load(id)
+            .await
             .ok_or_else(|| "会话不存在".to_string())?;
         Ok(session.list_permissions().await)
     }
 
     pub async fn force_compact(&self, id: &str) -> Result<(), String> {
         let session = self
-            .get_session(id)
+            .commands()
+            .load(id)
+            .await
             .ok_or_else(|| "会话不存在".to_string())?;
         session.force_compact().await
     }
@@ -1004,7 +1015,9 @@ impl SessionManager {
         model: String,
     ) -> Result<(), String> {
         let session = self
-            .get_session(id)
+            .commands()
+            .load(id)
+            .await
             .ok_or_else(|| "会话不存在".to_string())?;
         session.set_agent_model(agent_id, model).await
     }
@@ -1016,7 +1029,9 @@ impl SessionManager {
         thinking: Option<String>,
     ) -> Result<(), String> {
         let session = self
-            .get_session(id)
+            .commands()
+            .load(id)
+            .await
             .ok_or_else(|| "会话不存在".to_string())?;
         session.set_thinking(thinking).await?;
         Ok(())
@@ -1025,7 +1040,9 @@ impl SessionManager {
     /// 清空对话（session.clear RPC）：落清空边界 + 清内存上下文，二者一次做完
     pub async fn clear_conversation(&self, id: &str) -> Result<(), String> {
         let session = self
-            .get_session(id)
+            .commands()
+            .load(id)
+            .await
             .ok_or_else(|| format!("session {id} 不存在"))?;
         session.clear_conversation().await?;
         Ok(())
@@ -1033,18 +1050,18 @@ impl SessionManager {
 
     /// 撤回排队输入（session.dequeue RPC；返回文本供客户端回填输入框）
     pub async fn dequeue_input(&self, id: &str, queued_id: &str) -> Result<String, String> {
-        if !self.load_session(id).await {
-            return Err("会话不存在".to_string());
-        }
         let session = self
-            .get_session(id)
+            .commands()
+            .load(id)
+            .await
             .ok_or_else(|| "会话不存在".to_string())?;
         session.dequeue_input(queued_id).await
     }
 
     pub async fn cancel_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String> {
         let session = self
-            .get_session(session_id)
+            .commands()
+            .live(session_id)
             .ok_or_else(|| "会话不存在".to_string())?;
         session.cancel_sub_agent(agent_id).await
     }

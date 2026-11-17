@@ -224,15 +224,17 @@ impl UsageState {
     }
 }
 
-/// 工具名、说明和 JSON schema 都会进入请求，按完整声明估算。
+/// 单个工具的声明估算：工具名、说明和 JSON schema 都会进入请求，按完整声明
+/// 编码后估。工具面裁剪（按 schema 预算取舍可选 App）算的是同一笔账，
+/// 必须用这同一份实现——两份算法一旦漂移，裁剪算得下、组装却超预算
+pub(crate) fn estimate_tool(tool: &ToolDef) -> u32 {
+    let encoded = serde_json::to_string(tool).unwrap_or_default();
+    estimate_text_tokens(&encoded)
+}
+
+/// 工具列表的声明估算：逐个调用 estimate_tool 求和
 pub(crate) fn estimate_tools(tools: &[ToolDef]) -> u32 {
-    tools
-        .iter()
-        .map(|tool| {
-            let encoded = serde_json::to_string(tool).unwrap_or_default();
-            estimate_text_tokens(&encoded)
-        })
-        .sum()
+    tools.iter().map(estimate_tool).sum()
 }
 
 pub(crate) fn estimate_entries(entries: &[ContextEntry]) -> u32 {

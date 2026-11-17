@@ -521,7 +521,8 @@ pub fn render_parsed_trim(
             MdBlock::HeadingRule => {
                 lines.push(Line::from(Span::styled(
                     "─".repeat(w.min(40)),
-                    Style::default().fg(theme::border()),
+                    // 内容结构线用 inactive：border(深灰) 在暗底终端上几乎不可见
+                    Style::default().fg(theme::inactive()),
                 )));
             }
             MdBlock::HardBreak => {
@@ -596,6 +597,9 @@ pub fn code_top_line(lang: &str, content_w: usize) -> Line<'static> {
     } else {
         format!(" {} ", lang)
     };
+    // 标签超宽时钳到 content_w + 1：不钳的话 label 把顶框撑得比正文/底框宽，
+    // 三边对齐的不变量就破了（窄框 + 长语言名是真实组合）
+    let label = super::text::truncate_width(&label, content_w + 1);
     // 顶框总宽要与正文行 / 底框一致（│ + content + │ = content_w + 4）：
     // 2(┌─) + label + bar + 1(┐) = content_w + 4 → bar = content_w + 1 - label。
     // 此前少算一格，┐ 落在 │/┘ 左边一列——三边不齐
@@ -812,7 +816,9 @@ fn render_table(rows: &[Vec<String>], aligns: &[Alignment], width: usize) -> Vec
         return vec![];
     }
 
-    let rule_style = Style::default().fg(theme::border());
+    // 表头分隔线是必须看得见的结构线：inactive 中性灰（与代码框边框同色），
+    // 不用 border——那档深灰在暗底上等于没画
+    let rule_style = Style::default().fg(theme::inactive());
     let cell_style = Style::default().fg(theme::text());
     let head_style = Style::default()
         .fg(theme::accent())
@@ -1099,6 +1105,31 @@ pub fn stable_prefix_len(text: &str, from: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 代码框三边同宽的不变量：顶框 / 正文行 / 底框显示宽度必须一致，
+    /// 否则 ┐ 与 │、┘ 错位（实拍过顶框窄一列）。标签超宽（窄框 + 长语言名）
+    /// 也要被钳住，不能让顶框撑破
+    #[test]
+    fn code_frame_edges_align() {
+        let w = |line: &Line<'static>| -> usize {
+            line.spans
+                .iter()
+                .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
+                .sum()
+        };
+        for (lang, content_w) in [("", 8), ("rust", 8), ("rust", 4), ("typescript", 5)] {
+            let width = content_w + 4; // 渲染路径的真实入参口径
+            let top = code_top_line(lang, content_w);
+            let body = code_body_line(&[], content_w, width);
+            let bottom = code_bottom_line(content_w);
+            assert_eq!(
+                w(&top),
+                w(&body),
+                "顶框与正文行同宽（lang={lang:?} content_w={content_w}）"
+            );
+            assert_eq!(w(&bottom), w(&body), "底框与正文行同宽");
+        }
+    }
 
     /// 无空格长文本（整段中文 / 长 URL）按 max_w 硬折：每行不超宽、内容不丢。
     /// 此前整段落进一行，被上层按**整屏宽**兜底折行、续行丢掉正文缩进——

@@ -24,6 +24,7 @@ pub mod overlay;
 pub mod projection;
 pub mod scroll;
 pub mod session_ops;
+mod stall;
 pub mod tool_display;
 pub mod units;
 pub mod visual_cache;
@@ -110,6 +111,10 @@ pub struct App {
     pub tick_frame: u32,
     /// 本轮 loop 起点与「做过工具」标记（轮次耗时本地计，不动协议）
     pub run_started: Option<std::time::Instant>,
+    /// 最近一次「有进展」的时刻（任何流式增量 / 工具事件 / 阶段变化 / 名册
+    /// 推送，以及用户把控制权交回 agent 的动作）。只在事件入口与提交处打点，
+    /// tick 不打点——它是「静默了多久」的起点（判据见 stall.rs）
+    pub(crate) last_activity: std::time::Instant,
     /// 轻反馈短暂提示（复制回执等）：输入框标题显示约 2.5 秒后自灭——
     /// 一次性回执不刷主对话流
     pub toast: Option<(String, std::time::Instant)>,
@@ -336,6 +341,7 @@ impl App {
             running: true,
             tick_frame: 0,
             run_started: None,
+            last_activity: std::time::Instant::now(),
             toast: restored_truncated.then(|| {
                 (
                     "已显示最近记录；向上滚动继续加载更早历史".into(),

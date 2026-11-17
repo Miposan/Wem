@@ -37,6 +37,10 @@ impl App {
         let Some(entries) = self.history_window.load_older() else {
             return;
         };
+        // 前插会让所有视觉行号整体下移，按绝对行锚定的旧选区指向错内容——
+        // 回看更早历史时清掉选区（低频操作，重选成本低于错位复制的风险）
+        self.main.scroll.selection.clear();
+        self.main.scroll.pending_copy = false;
         self.main.chat.prepend_entries(entries);
         self.main.scroll.auto_follow = false;
         self.toast = Some(("已加载更早记录".into(), std::time::Instant::now()));
@@ -73,6 +77,11 @@ impl App {
         self.history_window.clear();
         self.main.scroll.offset = 0;
         self.main.scroll.auto_follow = true;
+        // 选区是视图状态：离开视图就清——留着的话启动页 Ctrl+C 会先撞上
+        // 「有选区就复制」分支（启动页永不消费 pending_copy），连退都退不出
+        self.main.scroll.selection.clear();
+        self.main.scroll.pending_copy = false;
+        self.main.scroll.copied_text = None;
         self.units = UnitsState::new();
         self.agent.queued_inputs.clear();
         self.agent.pending_permission_ctx = None;
