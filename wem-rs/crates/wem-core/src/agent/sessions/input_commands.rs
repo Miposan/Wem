@@ -7,7 +7,6 @@
 use wem_protocol::message::Message;
 
 pub const MAIN_ACTOR: &str = "main";
-pub const USER_ACTOR: &str = "user";
 
 #[derive(Debug, Clone)]
 pub enum InputCommand {

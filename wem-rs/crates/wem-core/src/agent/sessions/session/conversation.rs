@@ -145,13 +145,6 @@ impl Session {
         Ok(out)
     }
 
-    /// 消息投影（session.get RPC 用）：从主 agent 的消息窗口取
-    pub async fn messages(&self) -> Vec<Message> {
-        let runtime = self.runtime();
-        let cm = runtime.lock().await.context_manager.clone();
-        cm.lock().await.message_view()
-    }
-
     // ─── 回退点（编辑快照 + 对话回退）───────────
 
     /// 当前可用的统一回退点：先从有效对话派生安全边界，再把该轮编辑快照

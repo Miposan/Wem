@@ -72,17 +72,6 @@ pub fn recover_interrupted(db: &Db) -> usize {
     }
 }
 
-/// 删一个会话的全部登记行（会话销毁：会话亡了就是无主数据）
-pub fn delete_by_session(db: &Db, session_id: &str) {
-    let conn = crate::repo::init::lock_db(db);
-    if let Err(e) = conn.execute(
-        "DELETE FROM background_tasks WHERE origin_session = ?1",
-        params![session_id],
-    ) {
-        tracing::warn!("后台任务登记删除失败: {e}");
-    }
-}
-
 /// 删除多条已被内存登记表淘汰的终态行。
 pub fn delete_many(db: &Db, ids: &[String]) {
     if ids.is_empty() {

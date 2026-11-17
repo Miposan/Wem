@@ -134,8 +134,8 @@ impl SnapshotStore {
         out
     }
 
-    /// 读某点保存的原文（审查/恢复用）
-    pub fn read_stored(&self, point: &str, entry: &SnapshotEntry) -> Option<Vec<u8>> {
+    /// 读某点保存的原文（恢复用）
+    fn read_stored(&self, point: &str, entry: &SnapshotEntry) -> Option<Vec<u8>> {
         std::fs::read(self.root.join(point).join(&entry.stored)).ok()
     }
 

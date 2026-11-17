@@ -74,16 +74,6 @@ impl AgentMessageLog {
         .map_err(|error| error.to_string())
     }
 
-    /// 按时间筛选消息，范围为左闭右开的 UTC Unix 毫秒区间。
-    pub fn messages_between(&self, start_ms: i64, end_ms: i64) -> Result<Vec<Message>, String> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::messages_between(&conn, &self.agent_id, start_ms, end_ms)
-            .map_err(|error| error.to_string())
-    }
-
     pub fn write_input(&self, command: &InputCommand) -> Result<(), String> {
         let Some(db) = self.db.as_ref() else {
             return Ok(());
@@ -177,31 +167,6 @@ impl AgentMessageLog {
         )
     }
 
-    pub fn tail(&self, n: usize) -> Result<Vec<Message>, String> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let conn = crate::repo::init::lock_db(db);
-        Ok(crate::repo::session_repo::tail_messages(
-            &conn,
-            &self.agent_id,
-            n,
-        ))
-    }
-
-    pub fn display_messages(&self, offset: usize, limit: usize) -> Result<Vec<Message>, String> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(Vec::new());
-        };
-        let conn = crate::repo::init::lock_db(db);
-        Ok(crate::repo::session_repo::display_messages(
-            &conn,
-            &self.agent_id,
-            offset as i64,
-            limit as i64,
-        ))
-    }
-
     pub fn history_page(
         &self,
         cursor: Option<&str>,
@@ -257,15 +222,6 @@ impl AgentMessageLog {
         let rows = crate::repo::session_repo::load_messages(&conn, &self.agent_id)
             .map_err(|error| error.to_string())?;
         Ok(search_rows(&rows, query, limit, context))
-    }
-
-    pub fn delete(&self) -> Result<(), String> {
-        let Some(db) = self.db.as_ref() else {
-            return Ok(());
-        };
-        let conn = crate::repo::init::lock_db(db);
-        crate::repo::session_repo::delete_agent_messages(&conn, &self.agent_id)
-            .map_err(|e| e.to_string())
     }
 }
 

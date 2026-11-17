@@ -13,8 +13,8 @@
 //! | block_tree_index | 块树派生索引（可重建，非权威） |
 //! | knowledge_blocks_fts | 全文搜索虚拟表 |
 //!
-//! 会话模型：消息历史只保存消息与投影边界；配置和生命周期走当前状态表
-//! 老 agent_sessions/agent_messages 已退役。
+//! 会话模型：消息历史只保存消息与投影边界；配置和生命周期走当前状态表。
+//! 旧 agent_sessions 全量重写模式已退役（agent_messages 是现行消息历史表）。
 
 // ─── PRAGMA 配置 ────────────────────────────────────────────────
 
@@ -111,7 +111,7 @@ pub(crate) const CREATE_AGENT_INPUTS_INDEXES: &[&str] =
 
 /// 后台 bash 的元数据登记（无事件流——哑进程没有事件，元数据行足够）。
 /// 智能后台单元（Sub agent）不走本表：登记在 agents 表，执行存档走
-/// session_events（键 = 子 agent id）。
+/// agent_messages（键 = 子 agent id）。
 /// 重启恢复：running 行 → interrupted（进程随旧 daemon 已死，kill_on_drop）
 pub(crate) const CREATE_BACKGROUND_TASKS_TABLE: &str = r#"
 CREATE TABLE IF NOT EXISTS background_tasks (

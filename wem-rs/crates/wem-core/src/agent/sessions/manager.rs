@@ -68,23 +68,25 @@ impl From<&wem_protocol::config::AgentSettings> for SessionManagerConfig {
 pub struct SessionManager {
     /// 全部活跃会话（与 SessionControl / watchers 共享句柄）
     catalog: SessionCatalog,
-    /// 每个 session id 一把装载门，避免并发惰性装载重复重投输入。
+    /// 每个 session id 一把生命周期互斥门：load / unload / destroy 三件事
+    /// 在同一门内串行（并发惰性装载不重复重投输入、销毁不与装载交错）。
     /// 门按参与者计数，最后一个离开者删除表项——表项不能随会话生命周期
     /// 长期驻留，否则退休判定会被历史 id 永久占用。
-    loading: Arc<DashMap<String, Arc<LoadingGate>>>,
-    /// 正在装载或正在协调销毁的 id 数量。退休判定看计数而不是装载表是否
-    /// 非空——空表是常态，计数归零才代表没有装载事务在途。
-    loading_active: Arc<std::sync::atomic::AtomicUsize>,
+    session_gates: Arc<DashMap<String, Arc<SessionGate>>>,
+    /// 正在门内做装载 / 卸载 / 销毁事务的 id 数量。退休判定看计数而不是
+    /// 门表是否非空——空表是常态，计数归零才代表没有生命周期事务在途。
+    gates_active: Arc<std::sync::atomic::AtomicUsize>,
     /// 执行上下文：装配源（create/load 注入 Session）+ 全局操作的数据面
     deps: SessionDeps,
 }
 
-struct LoadingGate {
+/// 会话生命周期互斥门（load / unload / destroy 共用）。
+struct SessionGate {
     lock: tokio::sync::Mutex<()>,
     users: std::sync::atomic::AtomicUsize,
 }
 
-impl LoadingGate {
+impl SessionGate {
     fn new() -> Self {
         Self {
             lock: tokio::sync::Mutex::new(()),
@@ -93,22 +95,22 @@ impl LoadingGate {
     }
 }
 
-/// 装载事务票：持有者参与同一个 session 的装载门串行化，Drop 时撤销参与
-/// 计数；最后一个参与者负责摘除门表项。
-struct LoadingTicket {
-    gates: Arc<DashMap<String, Arc<LoadingGate>>>,
+/// 会话门参与票：持有者参与同一个 session 的生命周期串行化，Drop 时撤销
+/// 参与计数；最后一个参与者负责摘除门表项。
+struct SessionTicket {
+    gates: Arc<DashMap<String, Arc<SessionGate>>>,
     active: Arc<std::sync::atomic::AtomicUsize>,
     id: String,
-    gate: Arc<LoadingGate>,
+    gate: Arc<SessionGate>,
 }
 
-impl LoadingTicket {
+impl SessionTicket {
     async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.gate.lock.lock().await
     }
 }
 
-impl Drop for LoadingTicket {
+impl Drop for SessionTicket {
     fn drop(&mut self) {
         self.gate
             .users
@@ -180,8 +182,8 @@ impl SessionManager {
         };
         Self {
             catalog,
-            loading: Arc::new(DashMap::new()),
-            loading_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            session_gates: Arc::new(DashMap::new()),
+            gates_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             deps,
         }
     }
@@ -278,7 +280,7 @@ impl SessionManager {
 
     /// 惰性装载：DB 有此会话且不在内存 → 重放消息历史恢复 → 驻留。
     /// 已活跃直接成功；DB 无此会话返回 false。消息投影在主 agent 的
-    /// ContextManager 里，要内容走 Session::messages / session_messages
+    /// ContextManager 里，要内容走 agent_history / agent_snapshot
     pub async fn load_session(&self, id: &str) -> bool {
         if self
             .get_session(id)
@@ -286,15 +288,15 @@ impl SessionManager {
         {
             return true;
         }
-        let ticket = self.begin_load(id);
-        let _loading_guard = ticket.lock().await;
+        let ticket = self.begin_session_gate(id);
+        let _gate_guard = ticket.lock().await;
         if let Some(session) = self.get_session(id) {
             return !session.is_closing();
         }
         self.load_session_locked(id)
     }
 
-    /// 装载门内的事务体。调用方负责持有本次 `LoadingTicket` 的互斥锁；
+    /// 会话门内的事务体。调用方负责持有本次 `SessionTicket` 的互斥锁；
     /// 事务的所有提前返回都由 ticket 的 Drop 收口。
     fn load_session_locked(&self, id: &str) -> bool {
         let Some(db) = self.deps.db.as_ref() else {
@@ -431,25 +433,25 @@ impl SessionManager {
         true
     }
 
-    /// 参与某个 id 的装载事务。users 在持有 DashMap entry 时递增，与
-    /// LoadingTicket::drop 的 remove_if 共用分片锁，避免“旧门已摘、新门
-    /// 已创建但旧等待者仍在跑”的双装载窗口。
-    fn begin_load(&self, id: &str) -> LoadingTicket {
+    /// 参与某个 id 的会话门。users 在持有 DashMap entry 时递增，与
+    /// SessionTicket::drop 的 remove_if 共用分片锁，避免“旧门已摘、新门
+    /// 已创建但旧等待者仍在跑”的重复装载窗口。
+    fn begin_session_gate(&self, id: &str) -> SessionTicket {
         let gate = {
             let entry = self
-                .loading
+                .session_gates
                 .entry(id.to_string())
-                .or_insert_with(|| Arc::new(LoadingGate::new()));
+                .or_insert_with(|| Arc::new(SessionGate::new()));
             entry
                 .users
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            self.loading_active
+            self.gates_active
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             Arc::clone(entry.value())
         };
-        LoadingTicket {
-            gates: self.loading.clone(),
-            active: self.loading_active.clone(),
+        SessionTicket {
+            gates: self.session_gates.clone(),
+            active: self.gates_active.clone(),
             id: id.to_string(),
             gate,
         }
@@ -460,18 +462,9 @@ impl SessionManager {
         self.catalog.get(id)
     }
 
-    /// 取主 agent 运行时（便利转发，等价 get_session(id)?.runtime()）
-    pub fn get_runtime(&self, id: &str) -> Option<Arc<Mutex<AgentRuntime>>> {
-        self.catalog.get(id).map(|session| session.runtime())
-    }
-
     /// daemon 退休判定：装载中或任一已装载会话仍有活跃工作时保持在线。
     pub async fn has_active_work(&self) -> bool {
-        if self
-            .loading_active
-            .load(std::sync::atomic::Ordering::Acquire)
-            > 0
-        {
+        if self.gates_active.load(std::sync::atomic::Ordering::Acquire) > 0 {
             return true;
         }
         let sessions = self.catalog.list();
@@ -499,12 +492,12 @@ impl SessionManager {
 
     /// 销毁会话：热会话先关闭入口、取消执行，并等待真实 Run 任务释放读租约；
     /// 取得生命周期写租约后才提交“删 DB + 删内存 + 删数据目录”。冷会话没有
-    /// 运行期对象可等待，直接在同一装载门内删除持久事实。
+    /// 运行期对象可等待，直接在同一会话门内删除持久事实。
     /// 子 agent 的对话记录（agent_messages 里键 = agent_id 的行）一并删——
     /// 它们只被成员表引用，会话亡了就是无主数据。
     pub async fn destroy_session(&self, id: &str) -> bool {
-        let ticket = self.begin_load(id);
-        let _loading = ticket.lock().await;
+        let ticket = self.begin_session_gate(id);
+        let _gate = ticket.lock().await;
         match self.get_session(id) {
             Some(session) => self.destroy_loaded_session(session).await,
             None => self.destroy_persistent_session(id),
@@ -959,8 +952,8 @@ impl SessionManager {
     /// 冷卸载：只移除内存里的 Session，消息历史、成员登记和任务事实保留在持久层。
     /// 有活跃 Run、排队输入、等待确认或运行中的后台任务时拒绝卸载。
     pub async fn unload_session(&self, id: &str) -> bool {
-        let ticket = self.begin_load(id);
-        let _loading = ticket.lock().await;
+        let ticket = self.begin_session_gate(id);
+        let _gate = ticket.lock().await;
         let Some(session) = self.get_session(id) else {
             return false;
         };
@@ -1071,8 +1064,9 @@ impl SessionManager {
         self.get_session(id).map(|s| s.event_sender())
     }
 
-    /// 订阅单个会话的实时事件（per-session 通道直订；内存直连实现用）
-    pub fn subscribe_session_events(
+    /// 订阅单个会话的实时事件（本模块测试直订用；daemon 走 get_event_sender）
+    #[cfg(test)]
+    pub(super) fn subscribe_session_events(
         &self,
         id: &str,
     ) -> Option<broadcast::Receiver<wem_protocol::session::AgentStreamEvent>> {
@@ -1127,7 +1121,7 @@ mod tests {
         };
         let id = mgr.create_session(req.into()).expect("create session");
 
-        let runtime = mgr.get_runtime(&id).unwrap();
+        let runtime = mgr.get_session(&id).unwrap().runtime();
         let rt = runtime.lock().await;
         assert!(rt.config.is_global);
         assert_eq!(
@@ -1145,7 +1139,7 @@ mod tests {
                 ..Default::default()
             })
             .expect("create project session");
-        let proj_rt = mgr.get_runtime(&proj).unwrap();
+        let proj_rt = mgr.get_session(&proj).unwrap().runtime();
         let pr = proj_rt.lock().await;
         assert!(!pr.config.working_dir.as_os_str().is_empty());
     }
@@ -1161,7 +1155,7 @@ mod tests {
             })
             .expect("create session");
 
-        let runtime = mgr.get_runtime(&id).unwrap();
+        let runtime = mgr.get_session(&id).unwrap().runtime();
         assert_eq!(runtime.lock().await.config.allowed_tools, expected);
     }
 
@@ -1246,7 +1240,7 @@ mod tests {
             .set_app_enabled("main", "builtin:web", false)
             .await
             .unwrap();
-        let runtime = mgr.get_runtime(&id).unwrap();
+        let runtime = mgr.get_session(&id).unwrap().runtime();
         assert!(
             !runtime
                 .lock()
@@ -1297,7 +1291,7 @@ mod tests {
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
-        let runtime = mgr.get_runtime(&id).unwrap();
+        let runtime = mgr.get_session(&id).unwrap().runtime();
         let session = mgr.get_session(&id).unwrap();
 
         // 置忙（模拟进行中的轮次）
@@ -1572,7 +1566,13 @@ mod tests {
         let snap = mgr.session_snapshot(&id).await.expect("会话应可快照");
         assert_eq!(snap.main_agent.config.model, "m-a");
         // 运行期改配置（等价 set_model 的效果）→ 快照跟着变
-        mgr.get_runtime(&id).unwrap().lock().await.config.model = "m-b".into();
+        mgr.get_session(&id)
+            .unwrap()
+            .runtime()
+            .lock()
+            .await
+            .config
+            .model = "m-b".into();
         let snap = mgr.session_snapshot(&id).await.unwrap();
         assert_eq!(snap.main_agent.config.model, "m-b");
     }
@@ -1583,8 +1583,9 @@ mod tests {
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
-        mgr.get_runtime(&id)
+        mgr.get_session(&id)
             .unwrap()
+            .runtime()
             .lock()
             .await
             .set_state(wem_protocol::event::AgentRunState::Running);
@@ -1609,7 +1610,7 @@ mod tests {
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
-        let runtime = mgr.get_runtime(&id).unwrap();
+        let runtime = mgr.get_session(&id).unwrap().runtime();
         runtime.lock().await.enqueue(
             crate::agent::runtime::DeliveryTiming::NextTurn,
             "q1".into(),
@@ -1668,7 +1669,7 @@ mod tests {
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
-        let runtime = mgr.get_runtime(&id).unwrap();
+        let runtime = mgr.get_session(&id).unwrap().runtime();
         runtime.lock().await.set_state(AgentRunState::Running);
         assert!(!mgr.unload_session(&id).await);
 
@@ -1749,7 +1750,7 @@ mod tests {
         let id = mgr
             .create_session(AgentConfig::default())
             .expect("create session");
-        let runtime = mgr.get_runtime(&id).unwrap();
+        let runtime = mgr.get_session(&id).unwrap().runtime();
         runtime
             .lock()
             .await
@@ -1799,7 +1800,13 @@ mod tests {
             .unwrap();
 
         let session = mgr.get_session(&id).unwrap();
-        assert!(session.agent_message_log().tail(10).unwrap().is_empty());
+        assert!(
+            session
+                .agent_message_log()
+                .effective_messages()
+                .unwrap()
+                .is_empty()
+        );
         let config = crate::repo::agent_repo::get_config(&db, &main_agent_key(&id)).unwrap();
         assert_eq!(config.thinking.as_deref(), Some("high"));
     }

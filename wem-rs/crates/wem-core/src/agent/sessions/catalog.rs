@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 
-use super::Session;
+use super::session::Session;
 
 #[derive(Clone, Default)]
 pub struct SessionCatalog {
@@ -42,9 +42,5 @@ impl SessionCatalog {
             .iter()
             .map(|entry| entry.value().clone())
             .collect()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.sessions.is_empty()
     }
 }

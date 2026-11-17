@@ -1,9 +1,9 @@
 //! 子 agent 登记数据访问层（agents 表）
 //!
 //! 执行流走 agent_messages（agent_id），读取用 session_repo。
-//! 这里只管登记：出生 insert running、状态随生命周期 update（running /
-//! idle / hibernated）、释放删除。重启恢复把残留 running 标 interrupted。
-//! 与 background_tasks（哑进程）解耦。
+//! 这里只管登记：出生 start_sub_agent（登记行与初始对话同一事务落库）、
+//! 状态随生命周期 update（running / idle / hibernated）、释放删除。
+//! 重启恢复把残留 running 标 interrupted。与 background_tasks（哑进程）解耦。
 
 use rusqlite::params;
 
@@ -27,43 +27,6 @@ pub struct AgentRow {
 }
 
 // ─── 登记 ──────────────────────────────────────────────────────
-
-/// 出生登记：插入 running 行
-pub fn insert_running(
-    db: &Db,
-    id: &str,
-    origin_session: &str,
-    name: &str,
-    summary: &str,
-    config: &AgentConfig,
-    started_at: &str,
-) -> Result<(), String> {
-    let conn = crate::repo::init::lock_db(db);
-    let config = serde_json::to_string(config).map_err(|e| e.to_string())?;
-    let parent = wem_protocol::session::main_agent_key(origin_session);
-    let sql = "INSERT INTO agents (
-                   id, origin_session, parent, kind, name, summary, status,
-                   config, started_at, updated_at
-               ) VALUES (?1, ?2, ?3, 'sub', ?4, ?5, 'running', ?6, ?7, ?7)
-               ON CONFLICT(id) DO UPDATE SET
-                   status = excluded.status,
-                   config = excluded.config,
-                   updated_at = excluded.updated_at";
-    conn.execute(
-        sql,
-        params![
-            id,
-            origin_session,
-            parent,
-            name,
-            summary,
-            config,
-            started_at
-        ],
-    )
-    .map_err(|e| format!("子 agent 登记失败: {e}"))?;
-    Ok(())
-}
 
 pub struct SubAgentStart<'a> {
     pub id: &'a str,
@@ -265,21 +228,6 @@ pub fn list_by_session(db: &Db, session_id: &str) -> Result<Vec<AgentRow>, Strin
         .collect()
 }
 
-/// 按 id 查单行（task_terminate 校验归属用）
-pub fn get(db: &Db, id: &str) -> Option<AgentRow> {
-    let conn = crate::repo::init::lock_db(db);
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, origin_session, parent, kind, name, summary, status, outcome_summary, started_at, settled_at
-             FROM agents WHERE id = ?1",
-        )
-        .ok()?;
-    stmt.query_map(params![id], map_agent_row)
-        .ok()?
-        .next()?
-        .ok()
-}
-
 fn map_agent_row(row: &rusqlite::Row) -> rusqlite::Result<AgentRow> {
     Ok(AgentRow {
         id: row.get(0)?,
@@ -313,20 +261,6 @@ pub fn recover_interrupted(db: &Db) -> usize {
     }
 }
 
-// 子 agent 的执行流不在此模块——它走 session_events（session_id = agent_id），
-// 读取用 session_repo::tail_events / load_events / effective_messages。这里只管登记。
-
-/// 会话销毁时连带删除该会话全部子 agent 的登记（执行流随 session_events 删除）
-pub fn delete_by_session(db: &Db, session_id: &str) {
-    let conn = crate::repo::init::lock_db(db);
-    if let Err(e) = conn.execute(
-        "DELETE FROM agents WHERE origin_session = ?1",
-        params![session_id],
-    ) {
-        tracing::warn!("删除子 agent 登记失败: {e}");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,13 +269,38 @@ mod tests {
         crate::repo::init_memory_db()
     }
 
+    /// 测试辅助：出生登记一行 running 子 agent（无初始对话）
+    fn start_sub(
+        db: &Db,
+        id: &str,
+        session: &str,
+        name: &str,
+        summary: &str,
+        config: &AgentConfig,
+        started_at: &str,
+    ) {
+        start_sub_agent(
+            db,
+            SubAgentStart {
+                id,
+                origin_session: session,
+                name,
+                summary,
+                config,
+                initial_messages: &[],
+                started_at,
+            },
+        )
+        .unwrap();
+    }
+
     #[test]
     fn insert_settle_list_roundtrip() {
         let db = mem_db();
         let config = AgentConfig::default();
-        insert_running(&db, "a1", "s1", "依赖调研", "调研依赖", &config, "10:00:00").unwrap();
-        insert_running(&db, "a2", "s1", "", "整理文档", &config, "10:01:00").unwrap();
-        insert_running(&db, "a3", "s2", "", "别的会话", &config, "10:02:00").unwrap();
+        start_sub(&db, "a1", "s1", "依赖调研", "调研依赖", &config, "10:00:00");
+        start_sub(&db, "a2", "s1", "", "整理文档", &config, "10:01:00");
+        start_sub(&db, "a3", "s2", "", "别的会话", &config, "10:02:00");
 
         update_status(&db, "a1", "idle", "找到了 3 个候选库");
 
@@ -352,18 +311,14 @@ mod tests {
         assert_eq!(rows[1].summary, "调研依赖");
         assert_eq!(rows[1].name, "依赖调研");
         assert_eq!(list_by_session(&db, "s2").unwrap().len(), 1);
-
-        let one = get(&db, "a3").unwrap();
-        assert_eq!(one.origin_session, "s2");
-        assert!(get(&db, "nope").is_none());
     }
 
     #[test]
     fn recover_marks_running_interrupted() {
         let db = mem_db();
         let config = AgentConfig::default();
-        insert_running(&db, "a1", "s1", "", "跑着", &config, "10:00:00").unwrap();
-        insert_running(&db, "a2", "s1", "", "干完", &config, "10:00:30").unwrap();
+        start_sub(&db, "a1", "s1", "", "跑着", &config, "10:00:00");
+        start_sub(&db, "a2", "s1", "", "干完", &config, "10:00:30");
         update_status(&db, "a2", "idle", "ok");
 
         assert_eq!(recover_interrupted(&db), 1);
@@ -387,7 +342,7 @@ mod tests {
             ..Default::default()
         };
         insert_main(&db, "main-s1", "s1", &main_config).unwrap();
-        insert_running(&db, "sub-1", "s1", "sub", "任务", &sub_config, "10:00:00").unwrap();
+        start_sub(&db, "sub-1", "s1", "sub", "任务", &sub_config, "10:00:00");
 
         assert_eq!(get_config(&db, "main-s1").unwrap().model, "main-model");
         assert_eq!(get_config(&db, "sub-1").unwrap().model, "sub-model");
@@ -396,7 +351,7 @@ mod tests {
     #[test]
     fn release_keeps_agent_history_as_archive() {
         let db = mem_db();
-        insert_running(
+        start_sub(
             &db,
             "a1",
             "s1",
@@ -404,8 +359,7 @@ mod tests {
             "调查依赖",
             &AgentConfig::default(),
             "10:00:00",
-        )
-        .unwrap();
+        );
 
         crate::agent::sessions::agent_message_log::AgentMessageLog::new(
             "a1".into(),
@@ -416,12 +370,20 @@ mod tests {
 
         release_agent(&db, "a1", "调查完成").unwrap();
 
-        let row = get(&db, "a1").unwrap();
+        let row = list_by_session(&db, "s1")
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == "a1")
+            .unwrap();
         assert_eq!(row.status, "released");
         assert_eq!(row.outcome_summary.as_deref(), Some("调查完成"));
 
-        let messages =
-            crate::repo::session_repo::tail_messages(&crate::repo::init::lock_db(&db), "a1", 10);
+        let messages: Vec<wem_protocol::message::Message> =
+            crate::repo::session_repo::load_messages(&crate::repo::init::lock_db(&db), "a1")
+                .unwrap()
+                .into_iter()
+                .map(|row| row.message)
+                .collect();
         assert_eq!(messages.len(), 1, "释放不能删除已有对话记录");
         assert_eq!(messages[0].kind, wem_protocol::message::MessageKind::User);
     }

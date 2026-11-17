@@ -319,13 +319,13 @@ fn first_text(msg: &Message) -> String {
 /// 读全部 Message（按 seq 升序；坏行容错跳过）
 pub fn load_messages(
     conn: &Connection,
-    session_id: &str,
+    agent_id: &str,
 ) -> Result<Vec<MessageRow>, rusqlite::Error> {
     let mut stmt = conn.prepare(
         "SELECT seq, created_at, payload FROM agent_messages
          WHERE agent_id = ?1 ORDER BY seq",
     )?;
-    let rows = stmt.query_map(params![session_id], |row| {
+    let rows = stmt.query_map(params![agent_id], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
@@ -380,62 +380,6 @@ pub fn load_actions(
     Ok(out)
 }
 
-/// 按 UTC Unix 毫秒范围读取 Message；左闭右开，`created_at_ms` 有索引。
-pub fn messages_between(
-    conn: &Connection,
-    agent_id: &str,
-    start_ms: i64,
-    end_ms: i64,
-) -> Result<Vec<Message>, rusqlite::Error> {
-    let mut stmt = conn.prepare(
-        "SELECT payload FROM agent_messages
-          WHERE agent_id = ?1 AND created_at_ms >= ?2 AND created_at_ms < ?3
-          ORDER BY seq",
-    )?;
-    let payloads = stmt.query_map(params![agent_id, start_ms, end_ms], |row| {
-        row.get::<_, String>(0)
-    })?;
-    let mut out = Vec::new();
-    for payload in payloads {
-        match serde_json::from_str::<Message>(&payload?) {
-            Ok(message) => out.push(message),
-            Err(error) => tracing::warn!(error = %error, "Message 时间范围反序列化失败"),
-        }
-    }
-    Ok(out)
-}
-
-/// 读 Message 尾部 N 条（历史与任务输出用；seq 降序取再翻回升序）。
-/// 子 agent 的流也用本函数——session_id 传 agent_id
-pub fn tail_messages(conn: &Connection, session_id: &str, n: usize) -> Vec<Message> {
-    let mut stmt = match conn.prepare(
-        "SELECT payload FROM agent_messages WHERE agent_id = ?1 ORDER BY seq DESC LIMIT ?2",
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!("事件流尾部读取失败: {e}");
-            return Vec::new();
-        }
-    };
-    let rows = stmt.query_map(params![session_id, n as i64], |row| row.get::<_, String>(0));
-    let datas = match rows {
-        Ok(rows) => rows.flatten().collect::<Vec<_>>(),
-        Err(e) => {
-            tracing::warn!("事件流尾部读取失败: {e}");
-            return Vec::new();
-        }
-    };
-    datas
-        .into_iter()
-        .rev()
-        .filter_map(|d| {
-            serde_json::from_str(&d)
-                .map_err(|e| tracing::warn!("Message 反序列化失败: {e}"))
-                .ok()
-        })
-        .collect()
-}
-
 /// 判断 restore intent 对应的回退边界是否已经提交。恢复意向记录了操作前
 /// 的最大 seq，用它排除历史上同 target_seq 的旧回退。
 pub fn rewind_committed_after(
@@ -465,55 +409,24 @@ pub fn rewind_committed_after(
 }
 
 /// 消息历史是否存在——索引行缺失但消息在的孤儿会话恢复用。
-pub fn has_messages(conn: &Connection, session_id: &str) -> bool {
+pub fn has_messages(conn: &Connection, agent_id: &str) -> bool {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM agent_messages WHERE agent_id = ?1)",
-        [session_id],
+        [agent_id],
         |row| row.get::<_, bool>(0),
     )
     .unwrap_or(false)
 }
 
 /// 最大的消息序号（rewind 边界校验用）。
-pub fn max_seq(conn: &Connection, session_id: &str) -> Option<i64> {
+pub fn max_seq(conn: &Connection, agent_id: &str) -> Option<i64> {
     conn.query_row(
         "SELECT MAX(seq) FROM agent_messages WHERE agent_id = ?1",
-        [session_id],
+        [agent_id],
         |row| row.get::<_, Option<i64>>(0),
     )
     .ok()
     .flatten()
-}
-
-/// 未消费的排队输入（崩溃恢复重投用）。
-pub fn pending_queued_inputs(conn: &Connection, session_id: &str) -> Vec<(String, Message)> {
-    let mut stmt = match conn.prepare(
-        "SELECT id, message FROM agent_inputs
-          WHERE agent_id = ?1 ORDER BY rowid",
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!("排队输入读取失败: {e}");
-            return Vec::new();
-        }
-    };
-    let rows = stmt.query_map(params![session_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    });
-    let rows = match rows {
-        Ok(rows) => rows.flatten().collect::<Vec<_>>(),
-        Err(e) => {
-            tracing::warn!("排队输入读取失败: {e}");
-            return Vec::new();
-        }
-    };
-    rows.into_iter()
-        .filter_map(|(id, message)| {
-            serde_json::from_str::<Message>(&message)
-                .ok()
-                .map(|message| (id, message))
-        })
-        .collect()
 }
 
 /// 把未消费输入原样转成正式消息并销账：读账本、追加消息、更新会话索引和
@@ -551,50 +464,12 @@ pub fn claim_pending_queued_inputs(
         return Ok(Vec::new());
     }
 
+    // 转正与常规追加走同一条路径：seq 分配、首条物化、标题派生与索引计数
+    // （is_history_visible 才 +1）都由 append_in_transaction 保证。不在此手抄
+    // 一份 INSERT——两份 SQL 的计数规则迟早漂移
     for (_, message) in &pending {
-        let payload = serde_json::to_string(message).map_err(|e| e.to_string())?;
-        tx.execute(
-            "INSERT INTO agent_messages (agent_id, seq, type, payload, created_at, created_at_ms)
-             SELECT ?1, COALESCE(MAX(seq), -1) + 1, ?2, ?3, ?4, ?5
-               FROM agent_messages WHERE agent_id = ?1",
-            params![
-                agent_id,
-                message.kind.to_string(),
-                payload,
-                now,
-                message.created_at_ms
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-
-        let session_exists = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
-                [session_id],
-                |row| row.get::<_, bool>(0),
-            )
+        append_in_transaction(&tx, agent_id, Some(session_id), message, now)
             .map_err(|e| e.to_string())?;
-        let title = first_text(message);
-        if !session_exists && message.kind == MessageKind::User {
-            let config =
-                crate::repo::agent_repo::get_config_conn(&tx, agent_id).unwrap_or_default();
-            let workspace = crate::agent::sessions::session::Session::derive_workspace(&config);
-            tx.execute(
-                "INSERT INTO sessions (id, workspace, title, message_count, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, 1, ?4, ?4)",
-                params![session_id, workspace.as_deref().unwrap_or(""), title, now],
-            )
-            .map_err(|e| e.to_string())?;
-        } else if session_exists {
-            tx.execute(
-                "UPDATE sessions
-                    SET message_count = message_count + 1, updated_at = ?2,
-                        title = CASE WHEN title = '' AND ?3 != '' THEN ?3 ELSE title END
-                  WHERE id = ?1",
-                params![session_id, now, title],
-            )
-            .map_err(|e| e.to_string())?;
-        }
     }
 
     for (id, _) in &pending {
@@ -603,31 +478,6 @@ pub fn claim_pending_queued_inputs(
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(pending.into_iter().map(|(_, message)| message).collect())
-}
-
-/// 读消息事件（展示用：只取 Message 事件，按 seq 升序分页）。offset 从 0 起。
-/// 不折叠压缩/清空边界——展示要的是原始历史，不是发给模型的视图；但对话回退
-/// （Rewound）要截断：回退掉的消息不再出现在当前对话里，旧行仍保留在盘上。
-pub fn display_messages(
-    conn: &Connection,
-    session_id: &str,
-    offset: i64,
-    limit: i64,
-) -> Vec<Message> {
-    let rows = match timeline_rows(conn, session_id) {
-        Ok(e) => e,
-        Err(e) => {
-            tracing::warn!("消息读取失败: {e}");
-            return Vec::new();
-        }
-    };
-    rows.into_iter()
-        .map(|row| row.message)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .skip(offset.max(0) as usize)
-        .take(limit.max(0) as usize)
-        .collect()
 }
 
 /// 客户端时间线：应用清空与回退边界，保留压缩边界和原始消息序号。
@@ -644,18 +494,18 @@ pub fn timeline_rows(
 /// `cursor` 为空时取最新一页；返回的 `next_cursor` 用于继续向前翻旧记录。
 pub fn history_page(
     conn: &Connection,
-    session_id: &str,
+    agent_id: &str,
     cursor: Option<&str>,
     limit: usize,
 ) -> AgentHistoryPage {
-    let rows = match load_messages(conn, session_id) {
+    let rows = match load_messages(conn, agent_id) {
         Ok(events) => events,
         Err(error) => {
             tracing::warn!("历史读取失败: {error}");
             return AgentHistoryPage::default();
         }
     };
-    let actions = match load_actions(conn, session_id) {
+    let actions = match load_actions(conn, agent_id) {
         Ok(actions) => actions,
         Err(error) => {
             tracing::warn!("历史操作读取失败: {error}");
@@ -778,11 +628,11 @@ fn history_entry_seq(entry: &AgentHistoryEntry) -> i64 {
 
 /// 回退目标是否仍在当前展示视图里。已被 earlier Rewound 遮蔽的事件不能再作为
 /// 新目标，否则会把已经放弃的路径复活。
-pub fn rewind_target_visible(conn: &Connection, session_id: &str, target_seq: i64) -> bool {
-    let Ok(rows) = load_messages(conn, session_id) else {
+pub fn rewind_target_visible(conn: &Connection, agent_id: &str, target_seq: i64) -> bool {
+    let Ok(rows) = load_messages(conn, agent_id) else {
         return false;
     };
-    let actions = load_actions(conn, session_id).unwrap_or_default();
+    let actions = load_actions(conn, agent_id).unwrap_or_default();
     display_message_rows(&rows, &actions)
         .iter()
         .any(|row| row.seq == target_seq)
@@ -797,11 +647,11 @@ pub struct RewindCandidate {
     pub target_seq: i64,
 }
 
-pub fn rewind_candidates(conn: &Connection, session_id: &str) -> Vec<RewindCandidate> {
-    let Ok(rows) = load_messages(conn, session_id) else {
+pub fn rewind_candidates(conn: &Connection, agent_id: &str) -> Vec<RewindCandidate> {
+    let Ok(rows) = load_messages(conn, agent_id) else {
         return Vec::new();
     };
-    let actions = load_actions(conn, session_id).unwrap_or_default();
+    let actions = load_actions(conn, agent_id).unwrap_or_default();
     let mut out = Vec::new();
     for row in display_message_rows(&rows, &actions) {
         let message = &row.message;
@@ -850,10 +700,10 @@ pub fn rewind_candidates(conn: &Connection, session_id: &str) -> Vec<RewindCandi
 /// 写入侧保证（boundary 只落在配对完整边界）。重放产物喂给 ContextManager。
 pub fn effective_messages(
     conn: &Connection,
-    session_id: &str,
+    agent_id: &str,
 ) -> Result<Vec<Message>, rusqlite::Error> {
-    let rows = load_messages(conn, session_id)?;
-    let actions = load_actions(conn, session_id)?;
+    let rows = load_messages(conn, agent_id)?;
+    let actions = load_actions(conn, agent_id)?;
     Ok(fold_messages(&rows, &actions))
 }
 
@@ -861,12 +711,12 @@ pub fn effective_messages(
 /// 一遍，检查工具配对是否完整再落账）
 pub fn effective_messages_up_to(
     conn: &Connection,
-    session_id: &str,
+    agent_id: &str,
     up_to_seq: i64,
 ) -> Result<Vec<Message>, rusqlite::Error> {
-    let mut rows = load_messages(conn, session_id)?;
+    let mut rows = load_messages(conn, agent_id)?;
     rows.retain(|row| row.seq <= up_to_seq);
-    let actions = load_actions(conn, session_id)?
+    let actions = load_actions(conn, agent_id)?
         .into_iter()
         .filter(|action| action.at_seq <= up_to_seq)
         .collect::<Vec<_>>();
@@ -1081,20 +931,6 @@ pub fn list_projects(
     rows.collect()
 }
 
-/// 删除会话（事件 + 成员 + 索引行）
-pub fn delete_session(conn: &Connection, session_id: &str) -> Result<(), rusqlite::Error> {
-    conn.execute(
-        "DELETE FROM agent_messages WHERE agent_id = ?1",
-        params![session_id],
-    )?;
-    conn.execute(
-        "DELETE FROM agent_history_ops WHERE agent_id = ?1",
-        params![session_id],
-    )?;
-    conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
-    Ok(())
-}
-
 /// 会话销毁的事实面一次删除。文件目录由上层在事务成功后再清理。
 pub fn delete_session_facts(
     conn: &Connection,
@@ -1134,23 +970,6 @@ pub fn delete_session_facts(
     tx.commit()
 }
 
-pub fn delete_agent_messages(conn: &Connection, agent_id: &str) -> Result<(), rusqlite::Error> {
-    conn.execute(
-        "DELETE FROM agent_messages WHERE agent_id = ?1",
-        params![agent_id],
-    )?;
-    conn.execute(
-        "DELETE FROM agent_history_ops WHERE agent_id = ?1",
-        params![agent_id],
-    )?;
-    Ok(())
-}
-
-pub fn delete_agent_inputs(conn: &Connection, agent_id: &str) -> Result<(), rusqlite::Error> {
-    conn.execute("DELETE FROM agent_inputs WHERE agent_id = ?1", [agent_id])?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1184,6 +1003,26 @@ mod tests {
             .collect()
     }
 
+    /// 未消费的排队输入（按入队序）——测试对账用；生产读取走
+    /// claim_pending_queued_inputs 的事务内查询。
+    fn pending_queued_inputs(conn: &Connection, agent_id: &str) -> Vec<(String, Message)> {
+        let mut stmt = conn
+            .prepare("SELECT id, message FROM agent_inputs WHERE agent_id = ?1 ORDER BY rowid")
+            .expect("agent_inputs 可读");
+        let rows = stmt
+            .query_map(params![agent_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .expect("agent_inputs 可查");
+        rows.flatten()
+            .filter_map(|(id, message)| {
+                serde_json::from_str::<Message>(&message)
+                    .ok()
+                    .map(|message| (id, message))
+            })
+            .collect()
+    }
+
     /// 清空边界：恢复会话时只重放清空之后的消息（/clear 的持久一半）。
     /// 只清内存不落边界，会让「界面空了、恢复后又全回来」
     #[test]
@@ -1202,7 +1041,11 @@ mod tests {
             "清空边界之前的消息不能重放回来"
         );
 
-        let shown = display_messages(&conn, "s1", 0, 100);
+        let shown: Vec<Message> = timeline_rows(&conn, "s1")
+            .unwrap()
+            .into_iter()
+            .map(|row| row.message)
+            .collect();
         assert_eq!(shown.len(), 1, "展示和搜索同样以清空后的对话为准");
         assert!(search_timeline(&conn, "s1", "清空前", 10).is_empty());
     }
@@ -1447,22 +1290,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn message_time_filter_uses_persisted_millis() {
-        let db = crate::repo::init_memory_db();
-        let conn = crate::repo::init::lock_db(&db);
-        let mut first = Message::user("first");
-        first.created_at_ms = 1_000;
-        let mut second = Message::user("second");
-        second.created_at_ms = 2_000;
-        append(&conn, "s1", Some("s1"), &first, "t1").unwrap();
-        append(&conn, "s1", Some("s1"), &second, "t2").unwrap();
-
-        let found = messages_between(&conn, "s1", 1_500, 2_500).unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].text_content(), Some("second"));
-    }
-
     /// 排队输入对账：queued 未销账按序返回、claimed 销账后清空——
     /// 崩溃恢复重投的依据（02 末节）
     #[test]
@@ -1597,7 +1424,11 @@ mod tests {
         assert!(events.iter().any(|e| e.seq == seq_c), "被回退的 C 仍在盘上");
 
         // 展示视图也截断（不展示被回退掉的 C）
-        let shown = display_messages(&conn, "s1", 0, 100);
+        let shown: Vec<Message> = timeline_rows(&conn, "s1")
+            .unwrap()
+            .into_iter()
+            .map(|row| row.message)
+            .collect();
         let shown_texts: Vec<&str> = shown.iter().filter_map(|m| m.text_content()).collect();
         assert_eq!(
             shown_texts,

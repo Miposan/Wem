@@ -86,9 +86,6 @@ pub struct SessionDeps {
     pub idle_timeout_secs: Arc<RwLock<u64>>,
 }
 
-/// 全局 Agent 服务集合。`SessionDeps` 是它在 Session 装配点的具体载体。
-pub type AgentServices = SessionDeps;
-
 impl SessionDeps {
     /// 取一份子 Agent 的消息历史。
     /// 追加、重放、删除都归 AgentMessageLog；无 DB 时写入丢弃、读取返回空

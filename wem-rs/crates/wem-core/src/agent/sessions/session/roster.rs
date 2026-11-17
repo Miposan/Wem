@@ -16,7 +16,7 @@ use wem_protocol::context::{
 use wem_protocol::event::{AgentMembershipState, AgentRunState};
 use wem_protocol::session::{
     AgentHistoryEntry, AgentHistoryPage, AgentKind, AgentSnapshot, AgentUsageSnapshot,
-    PendingApprovalSnapshot, PendingQuestionSnapshot, SessionSnapshot,
+    PendingApprovalSnapshot, PendingQuestionSnapshot, RosterEntry, SessionRoster, SessionSnapshot,
 };
 
 use crate::agent::context::effective_context_budget;
@@ -24,7 +24,7 @@ use crate::agent::runtime::AgentRuntime;
 use crate::agent::runtime::PendingInteraction;
 use crate::agent::sessions::MAIN_ACTOR;
 use crate::agent::sessions::types::SnapshotError;
-use crate::agent::sessions::{RosterEntry, SessionRoster};
+
 use crate::agent::tools::ToolRole;
 
 use super::state::{AgentEntry, AgentTransition, Session};

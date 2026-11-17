@@ -790,12 +790,21 @@ async fn duplicate_request_id_is_delivered_once() {
     assert!(error.is_none(), "不应有错误: {error:?}");
     assert_eq!(provider.call_count(), 1, "同一 request_id 只起一轮");
 
-    let messages = hub.get_session(&id).expect("会话对象").messages().await;
-    let delivered = messages
+    let page = hub
+        .agent_history(&id, "main", None, 100)
+        .await
+        .expect("历史分页");
+    let delivered = page
+        .entries
         .iter()
-        .filter(|m| m.kind == MessageKind::User && m.text_content() == Some("只处理一次"))
+        .filter(|entry| match entry {
+            wem_protocol::session::AgentHistoryEntry::Message { message, .. } => {
+                message.kind == MessageKind::User && message.text_content() == Some("只处理一次")
+            }
+            _ => false,
+        })
         .count();
-    assert_eq!(delivered, 1, "同一 request_id 只进上下文一次");
+    assert_eq!(delivered, 1, "同一 request_id 只落盘一次");
 
     // 一轮跑完之后再重试：已处理完 → 拒绝重复
     let retry = hub

@@ -5,7 +5,8 @@
 
 use std::sync::Arc;
 
-use super::{Session, SessionManager};
+use super::manager::SessionManager;
+use super::session::Session;
 
 pub struct SessionCommandService<'a> {
     manager: &'a SessionManager,
