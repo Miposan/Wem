@@ -20,6 +20,20 @@ pub enum ToolRole {
 /// 主 agent 不能持有的工具：子 Agent 向主 Agent 的单向通道。
 pub const MAIN_AGENT_EXCLUDED_TOOLS: &[&str] = &["send_to_main"];
 
+/// agent 之间的协议通道与池位管理：运行时结构，不是可选能力。
+/// 白名单可以裁掉工具能力，但不能裁掉回传通道——子 agent 若拿不到
+/// send_to_main，就跑完也交不回结果（实拍：它调用时得到「工具不存在」，
+/// 结果只能塞在消息体里）；运行时那边还在按「你必须调 send_to_main」提醒。
+/// 角色差异由下面的 excluded 列表管，白名单不管
+const PROTOCOL_TOOLS: &[&str] = &[
+    "spawn_agent",
+    "agent_list",
+    "send_to_sub_agent",
+    "send_to_main",
+    "fork_current",
+    "release_agent",
+];
+
 /// 子 agent 不能持有的工具：Agent 管理与用户交互只属于主 Agent；
 /// 子 Agent 之间不能直接派活或通信。
 pub const SUB_AGENT_EXCLUDED_TOOLS: &[&str] = &[
@@ -68,6 +82,14 @@ fn effective_tools(role: ToolRole, allowed: &[String], all: &[String]) -> Vec<St
             .cloned()
             .collect(),
     };
+    // 协议通道始终在（前提是注册表里有），再按角色去掉不该有的
+    for name in PROTOCOL_TOOLS {
+        if all.iter().any(|registered| registered == name)
+            && !v.iter().any(|present| present == name)
+        {
+            v.push((*name).to_string());
+        }
+    }
     let excluded = match role {
         ToolRole::Main => MAIN_AGENT_EXCLUDED_TOOLS,
         ToolRole::SubAgent => SUB_AGENT_EXCLUDED_TOOLS,
@@ -263,9 +285,11 @@ mod tests {
         ]);
         let got = effective_tools(ToolRole::SubAgent, &[], &all);
         assert_eq!(got, s(&["file_read", "send_to_main", "shell_exec"]));
+        // 白名单能裁掉能力工具（spawn_agent / send_to_sub_agent），裁不掉回传
+        // 通道：没有 send_to_main，子 agent 跑完也交不回结果
         let explicit = s(&["file_read", "spawn_agent", "send_to_sub_agent"]);
         let got = effective_tools(ToolRole::SubAgent, &explicit, &all);
-        assert_eq!(got, s(&["file_read"]));
+        assert_eq!(got, s(&["file_read", "send_to_main"]));
 
         let got = effective_tools(ToolRole::Main, &[], &all);
         assert!(!got.contains(&"send_to_main".to_string()));
@@ -289,6 +313,26 @@ mod tests {
         let all = s(&["file_read", "history_search", "timer"]);
         let stale = s(&["file_read", "document_read", "send_to_agent"]);
         assert_eq!(effective_tools(ToolRole::Main, &stale, &all), all);
+    }
+
+    /// 协议通道不受白名单裁剪：子 agent 的白名单即使是从父级复制来的旧名单，
+    /// 也必须能拿到 send_to_main（否则跑完交不回结果）；角色限制照旧生效
+    #[test]
+    fn sub_agent_keeps_protocol_tools_under_allowlist() {
+        let all = s(&[
+            "file_read",
+            "spawn_agent",
+            "send_to_main",
+            "send_to_sub_agent",
+        ]);
+        let stale = s(&["file_read"]);
+        let got = effective_tools(ToolRole::SubAgent, &stale, &all);
+        assert!(got.contains(&"send_to_main".to_string()), "{got:?}");
+        assert!(got.contains(&"file_read".to_string()), "{got:?}");
+        assert!(
+            !got.contains(&"spawn_agent".to_string()),
+            "子 agent 不能再派子 agent: {got:?}"
+        );
     }
 
     #[test]
