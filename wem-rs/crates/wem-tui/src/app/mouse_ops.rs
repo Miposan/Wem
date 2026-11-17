@@ -330,27 +330,10 @@ mod tests {
     /// 且命中后不透传——此前命中判定写死主视图，点击漏给后面的折叠行处理器
     #[tokio::test]
     async fn click_jump_to_bottom_works_in_sub_view() {
-        use wem_protocol::session::{RosterEntry, SessionRoster};
-
-        fn entry(id: &str) -> RosterEntry {
-            RosterEntry {
-                id: id.into(),
-                agent_id: Some(id.into()),
-                name: String::new(),
-                summary: String::new(),
-                status: "running".into(),
-                model: "test".into(),
-                running_tasks: 0,
-            }
-        }
+        use crate::test_support::roster_with;
 
         let mut app = test_app().await;
-        let roster = SessionRoster {
-            main_agent: entry("main"),
-            sub_agents: vec![entry("s1")],
-            tasks: vec![],
-        };
-        app.units.apply_roster(roster);
+        app.units.apply_roster(roster_with(&["s1"], &[]));
         app.units
             .set_observe(crate::app::ObserveTarget::Sub("s1".into()));
         {

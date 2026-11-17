@@ -15,6 +15,7 @@ use wem_core::agent::tools::AppRegistry;
 use wem_core::repo::init_memory_db;
 use wem_protocol::event::{QuestionOption, UserQuestion};
 use wem_protocol::provider::{ModelInfo, ProviderInfo, WireApi};
+use wem_protocol::session::{RosterEntry, SessionRoster};
 
 use crate::app::App;
 use crate::app::agent_comm::PendingQuestionCtx;
@@ -24,6 +25,35 @@ use crate::memory_daemon::MemoryDaemon;
 /// 内存 App（MemoryDaemon + 内存库）：所有 UI 测试的起点
 pub(crate) async fn test_app() -> App {
     test_app_mode(false).await
+}
+
+/// 名册行夹具：agent_id 指向自身，name/summary 留空（要断言的测试自己填）
+pub(crate) fn roster_entry(id: &str, status: &str) -> RosterEntry {
+    RosterEntry {
+        id: id.into(),
+        agent_id: Some(id.into()),
+        name: String::new(),
+        summary: String::new(),
+        status: status.into(),
+        model: "test".into(),
+        running_tasks: 0,
+    }
+}
+
+/// 名册夹具：主 agent（idle）+ 运行中的子 agent + 归属主 agent 的任务
+pub(crate) fn roster_with(subs: &[&str], tasks: &[&str]) -> SessionRoster {
+    SessionRoster {
+        main_agent: roster_entry("main", "idle"),
+        sub_agents: subs.iter().map(|id| roster_entry(id, "running")).collect(),
+        tasks: tasks
+            .iter()
+            .map(|id| {
+                let mut task = roster_entry(id, "running");
+                task.agent_id = Some("main".into());
+                task
+            })
+            .collect(),
+    }
 }
 
 /// 启动页测试：不自动恢复或新建，直接打开当前项目会话列表

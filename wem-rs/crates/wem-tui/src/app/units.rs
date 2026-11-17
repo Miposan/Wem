@@ -582,17 +582,7 @@ mod tests {
         assert_eq!(app.units.task_offset, 5);
     }
 
-    fn entry(id: &str, status: &str) -> RosterEntry {
-        RosterEntry {
-            id: id.into(),
-            agent_id: Some(id.into()),
-            name: String::new(),
-            summary: format!("任务 {id}"),
-            status: status.into(),
-            model: "test".into(),
-            running_tasks: 0,
-        }
-    }
+    use crate::test_support::{roster_entry as entry, roster_with};
 
     /// 任务输出缓存键：内容一变键就变（缓存据此重建）。此前是手写的 dirty
     /// 布尔——漏置一次就永远显示旧内容，这类「手写失效」正是抽 VisualCache
@@ -640,22 +630,6 @@ mod tests {
         // 覆盖写入同样同步计数
         u.set_task_text("短文".into());
         assert_eq!(u.task_chars, 2);
-    }
-
-    fn roster_with(subs: &[&str], tasks: &[&str]) -> SessionRoster {
-        SessionRoster {
-            main_agent: entry("main", "idle"),
-            sub_agents: subs.iter().map(|id| entry(id, "running")).collect(),
-            // 夹具任务归属主 agent：主视图（默认观察）下第二行能看见它们
-            tasks: tasks
-                .iter()
-                .map(|id| {
-                    let mut task = entry(id, "running");
-                    task.agent_id = Some("main".into());
-                    task
-                })
-                .collect(),
-        }
     }
 
     /// 环序按「选中单元的归属」过滤：主视图的环含主 agent 的任务；子 agent
