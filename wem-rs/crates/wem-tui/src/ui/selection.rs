@@ -184,19 +184,13 @@ mod tests {
         sel.start(0, 1);
         sel.update(0, 3);
         assert_eq!(extract_text(&lines, &sel), "bcd");
-    }
-
-    /// 单格选区也要取到那一个字符
-    #[test]
-    fn extract_single_cell() {
-        let lines = vec![line("abcdef")];
-        // 拖动过程里同位不算选中（见 update 的守卫），这里直接给归一小格的选区
-        let sel = SelectionState {
+        // 单格选区同样含那一格（拖动守卫把同位拖动当未选中，这里直接给已归一的选区）
+        let one = SelectionState {
             anchor: Some((0, 2)),
             focus: Some((0, 2)),
             is_dragging: false,
         };
-        assert_eq!(extract_text(&lines, &sel), "c");
+        assert_eq!(extract_text(&lines, &one), "c");
     }
 
     /// 宽字符按显示宽度算列：末格是宽字符时也要整字取出

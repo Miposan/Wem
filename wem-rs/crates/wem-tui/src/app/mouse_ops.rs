@@ -144,19 +144,21 @@ impl App {
                 (dc as isize - col as isize).abs() <= 2 && (dr as isize - row as isize).abs() <= 2
             })
             .unwrap_or(false);
-        // 抬起那一格就是选区终点。终端的拖拽事件会被合并或漏发最后一格，
-        // 只靠上一条 drag 事件收选区，复制出来的文本就少一个字符。
-        // 只在「已经形成选区」时补这一下：还没选区说明用户只是点击，
-        // 补了会把 1 格抖动当成拖选，折叠行就点不开了
-        if self
+        // 本次手势是否真的拖出了选区。不能用 has_selection()：上一次拖选留下的
+        // 选区会让这次普通点击被当成「继续拖选」，于是点击被吞掉（实拍：选完文字
+        // 之后点单元条切不了 agent 视图）。也不能只看 is_dragging：单击按下时
+        // start() 同样置位。两个条件一起才等于「这次按下-拖动形成了选区」
+        let dragged_now = self
             .active_scroll()
-            .is_some_and(|s| s.selection.has_selection())
-        {
+            .is_some_and(|s| s.selection.is_dragging && s.selection.has_selection());
+        // 抬起那一格就是选区终点：终端的拖拽事件会被合并或漏发最后一格，
+        // 只靠上一条 drag 事件收选区，复制出来的文本就少一个字符
+        if dragged_now {
             self.selection_update(col, row);
         }
         let mut dragged = false;
         if let Some(s) = self.active_scroll_mut() {
-            dragged = s.selection.has_selection();
+            dragged = dragged_now;
             if is_click && !dragged {
                 s.selection.clear();
             }
@@ -368,6 +370,42 @@ mod tests {
             app.units.observe,
             ObserveTarget::Sub("s1".into()),
             "点条上子 agent 段应切换观察目标"
+        );
+    }
+
+    /// 残留选区不该吃掉点击：选完文字再点单元条，视图切换必须照常发生。
+    /// 抬键位置曾被无条件当成「拖选终点」，于是这次点击被判成拖选而吞掉
+    #[tokio::test]
+    async fn leftover_selection_does_not_swallow_bar_click() {
+        use crate::app::ObserveTarget;
+        let mut app = test_app().await;
+        app.units.bar_area = Some(ratatui::layout::Rect {
+            x: 0,
+            y: 20,
+            width: 80,
+            height: 1,
+        });
+        app.units.bar_segments = vec![
+            (ObserveTarget::Main, 20, 1, 10),
+            (ObserveTarget::Sub("s1".into()), 20, 14, 10),
+        ];
+        // 上一次拖选留下的选区：拖动已经结束，高亮还挂着
+        app.main.scroll.selection.start(0, 2);
+        app.main.scroll.selection.update(0, 6);
+        app.main.scroll.selection.finish();
+        assert!(app.main.scroll.selection.has_selection());
+
+        app.mouse_press(18, 20);
+        app.mouse_release(18, 20);
+
+        assert_eq!(
+            app.units.observe,
+            ObserveTarget::Sub("s1".into()),
+            "残留选区不该把点击吞成拖选"
+        );
+        assert!(
+            !app.main.scroll.selection.has_selection(),
+            "点击之后残留选区应被清掉"
         );
     }
 
