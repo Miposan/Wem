@@ -11,6 +11,7 @@
 
 use wem_protocol::message::{Message, MessageKind, MessageSender};
 
+use super::compact::CompactOutcome;
 use super::composer::{self, CompositionInput};
 use super::manager::ContextPreview;
 use super::{AssembleRequest, ContextManager, ModelContext, PreviewRequest};
@@ -83,7 +84,6 @@ pub(super) async fn preview(
         tool_set: latest_tools,
         context_budget,
         // 预览是只读快照：不跑第 1 层折叠（折叠是组装时的压力应对动作）
-        mask: None,
     })?;
     let usage = cm.preview_usage(
         &composition.context.entries,
@@ -186,64 +186,64 @@ pub(crate) async fn assemble(
     );
     // 摘要请求复用这次请求的前缀（system + 工具定义）：缓存按前缀比对，
     // 少带一段整段历史都要全价重算
-    let summary_request = super::compact::SummaryRequest {
+    let mut summary_request = super::compact::SummaryRequest {
         system: system.clone(),
         tools: latest_tools.defs().to_vec(),
+        keep_tail: 0,
     };
-    // ── ③ 预算预判：两条压缩策略，判据只有一条 ────────────────────
-    // 机械压缩（去重 / 折叠 / 丢弃）不花模型调用；压完没到原来的 3/4，
-    // 说明机械手段不够，改用 LLM 摘要。机械层只在过 hard 线时启动：
+    // ── ③ 压缩线：触线就压 ───────────────────────────────────────
+    // 范围不用算：热区之前的内容就是这次要压掉的范围，热区边界就是边界。
+    // 手段按"这段内容能不能机械归并"选：能（清单够小）就写一条机械压缩消息，
+    // 不花模型调用；不能就把同一段交给 LLM 摘要。机械压缩只在过线时做——
     // 它改前缀，平时动它等于每轮都付一次缓存重建
-    const LADDER: [super::masking::MaskLevel; 3] = [
-        super::masking::MaskLevel::LargeResults,
-        super::masking::MaskLevel::AllResults,
-        super::masking::MaskLevel::DropCompletedBatches,
-    ];
-    /// 机械压缩的目标：压到原来的这个比例以下就算成功
+    /// 机械清单压到原来的这个比例以下才算够用
     const MECHANICAL_TARGET: f32 = 0.75;
     let hot_tokens = super::unit::tail_token_target(cm.context_budget());
     let hard = (cm.context_budget() as f32 * cm.policy().compact_threshold) as u32;
-    let mut mask: Option<super::masking::MaskStep> = None;
-    let mut next_level = 0usize;
-    // 机械层开始前的用量：用它算整轮机械压缩压到了多少
-    let mut before_mechanical: Option<u32> = None;
-    let mut mechanical_logged = false;
+    let mut mechanical_tried = false;
     let mut previous_estimate = None;
     let composition = loop {
-        let composition = compose_current(
-            cm,
-            &inject,
-            &system,
-            &environment_section,
-            &latest_tools,
-            mask,
-        )?;
+        let composition =
+            compose_current(cm, &inject, &system, &environment_section, &latest_tools)?;
         let estimated = super::usage::estimate_entries(&composition.entries);
         if estimated <= hard {
             break composition;
         }
-        // 机械层：逐级加码，直到三级用完
-        if next_level < LADDER.len() {
-            before_mechanical.get_or_insert(estimated);
-            let level = LADDER[next_level];
-            next_level += 1;
-            mask = Some(super::masking::MaskStep { hot_tokens, level });
-            continue;
+        // 范围 = 热区之前。LLM 摘要也用这个范围（同一段内容，换手段而已）
+        let plan = super::masking::plan(cm.messages(), hot_tokens);
+        if let Some(plan) = &plan {
+            summary_request.keep_tail = cm.messages().len().saturating_sub(plan.replaced);
         }
-        // 机械层跑完：压到原来的 3/4 以下就算成功，收工
-        let before = before_mechanical.unwrap_or(estimated);
-        if !mechanical_logged {
-            mechanical_logged = true;
-            let saved = 1.0 - estimated as f32 / before.max(1) as f32;
-            tracing::info!(
-                before,
-                after = estimated,
-                saved = format!("{:.1}%", saved * 100.0),
-                "机械压缩汇总（目标：压到原来的 75% 以下）"
-            );
-        }
-        if (estimated as f32) <= before as f32 * MECHANICAL_TARGET {
-            break composition;
+        // 机械清单够小就固化它：写一条压缩消息 + 边界，视图随之折叠
+        if !mechanical_tried {
+            mechanical_tried = true;
+            if let Some(plan) = plan {
+                let before = super::usage::estimate_tokens(cm.messages()).max(1);
+                let tail = super::usage::estimate_tokens(&cm.messages()[plan.replaced..]);
+                let manifest = super::usage::estimate_tokens(std::slice::from_ref(&Message::user(
+                    plan.manifest.clone(),
+                )));
+                if ((tail + manifest) as f32) <= before as f32 * MECHANICAL_TARGET {
+                    let outcome = CompactOutcome {
+                        summary: Message::user(plan.manifest),
+                        keep_tail: cm.messages().len().saturating_sub(plan.replaced),
+                        base_len: cm.messages().len(),
+                    };
+                    tracing::info!(
+                        folded_bytes = plan.folded_bytes,
+                        replaced = plan.replaced,
+                        "机械压缩：热区之前的内容归并成一条清单"
+                    );
+                    persist(HistoryWrite::Compact {
+                        summary: outcome.summary.clone(),
+                        replaced_messages: plan.replaced,
+                    })?;
+                    if cm.apply_compact_to_messages(&outcome) {
+                        compacted = true;
+                        continue;
+                    }
+                }
+            }
         }
         // 机械手段不够 → 请求后台摘要：本步照发，结果下一个 step 边界接上
         // （对用户无感）。只有真装不进窗口、一步都发不出去时才同步等一次
@@ -300,7 +300,6 @@ fn compose_current(
     system: &str,
     runtime: &str,
     tool_set: &crate::agent::tools::AgentToolSet,
-    mask: Option<super::masking::MaskStep>,
 ) -> Result<ModelContext, String> {
     let mut messages = cm.messages().to_vec();
     messages.extend(inject.iter().cloned());
@@ -310,7 +309,6 @@ fn compose_current(
         runtime: runtime.to_string(),
         tool_set: tool_set.clone(),
         context_budget: cm.context_budget(),
-        mask,
     })
     .map(|output| output.context)
 }

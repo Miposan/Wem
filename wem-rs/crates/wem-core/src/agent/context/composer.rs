@@ -15,9 +15,6 @@ pub(crate) struct CompositionInput {
     pub(crate) runtime: String,
     pub(crate) tool_set: AgentToolSet,
     pub(crate) context_budget: u32,
-    /// 机械压缩做到哪一级（None = 不动）。只有过线时才开——
-    /// 平时不动前缀，缓存才保得住
-    pub(crate) mask: Option<super::masking::MaskStep>,
 }
 
 pub(crate) struct CompositionOutput {
@@ -29,20 +26,7 @@ pub(crate) fn compose(input: CompositionInput) -> Result<CompositionOutput, Stri
     // 重复只读结果的折叠先于截断：比对的是两份结果的完整内容（截断后的前缀
     // 相同不代表内容相同），且折掉长结果后剩下的那条能拿满本消息的预算
     super::repeat_results::collapse_repeat_results(&mut messages);
-    // 机械压缩：先做不花模型的减法。排在截断之前——折叠之后才由截断兜底
-    if let Some(step) = input.mask {
-        let stats = super::masking::apply(&mut messages, step);
-        if stats.folded_blocks > 0 || stats.dropped_batches > 0 || stats.dropped_reasoning > 0 {
-            tracing::debug!(
-                level = super::masking::level_name(step.level),
-                folded_blocks = stats.folded_blocks,
-                folded_bytes = stats.folded_bytes,
-                dropped_reasoning = stats.dropped_reasoning,
-                dropped_batches = stats.dropped_batches,
-                "机械压缩已生效"
-            );
-        }
-    }
+
     super::validate::sanitize_model_messages(&mut messages, input.context_budget);
 
     let mut entries = vec![
@@ -142,7 +126,6 @@ mod tests {
             runtime: "<environment>base</environment>".into(),
             tool_set: tool_set(&registry),
             context_budget: 100_000,
-            mask: None,
         })
         .unwrap();
 
@@ -243,7 +226,6 @@ mod tests {
                 runtime: "<environment>base</environment>".into(),
                 tool_set: set.clone(),
                 context_budget: 100_000,
-                mask: None,
             })
             .unwrap()
         };
@@ -305,7 +287,6 @@ mod tests {
             runtime: String::new(),
             tool_set,
             context_budget: 100_000,
-            mask: None,
         })
         .unwrap();
 
@@ -361,7 +342,6 @@ mod tests {
             runtime: String::new(),
             tool_set,
             context_budget: 100_000,
-            mask: None,
         })
         .unwrap();
 

@@ -23,8 +23,6 @@ use crate::agent::provider::Provider;
 /// cm 不在这里——schedule_compact 的参数是唯一来源（单通道传依赖）
 pub(crate) struct BackgroundCompactJob {
     pub provider: Arc<dyn Provider>,
-    pub keep_tail: usize,
-    pub context_budget: u32,
     /// 会话级取消令牌（destroy 时 cancel；轮级 abort 不碰）
     pub cancel: CancellationToken,
 }
@@ -66,8 +64,7 @@ async fn run(
             &messages,
             Some(&request),
             job.provider.as_ref(),
-            job.keep_tail,
-            job.context_budget,
+            request.keep_tail,
         ) => Some(r),
     };
     let mut guard = cm.lock().await;

@@ -945,13 +945,9 @@ impl AgentLoop {
             return;
         };
         let session_cancel = self.runtime.lock().await.session_cancel.clone();
-        let (keep_tail, context_budget, compact_model) = {
+        let compact_model = {
             let cm = self.context_manager.lock().await;
-            (
-                cm.policy().compact_keep_tail,
-                cm.context_budget(),
-                cm.policy().compact_model.clone(),
-            )
+            cm.policy().compact_model.clone()
         };
         // compact_model 优先：provider 必须跟着模型一起换——模型与 provider
         // 是注册表里成对的路由信息，沿用会话 provider 调别家模型只会
@@ -970,8 +966,6 @@ impl AgentLoop {
             &self.context_manager,
             crate::agent::context::BackgroundCompactJob {
                 provider,
-                keep_tail,
-                context_budget,
                 cancel: session_cancel,
             },
         )

@@ -10,7 +10,7 @@ use tokio::time::{Duration, timeout};
 use wem_protocol::message::{ContentBlock, Message, MessageKind, ProviderMessage};
 
 use super::ContextManager;
-use super::unit::{select_compact_split, tail_token_target};
+use super::unit::select_compact_split;
 use crate::agent::provider::Provider;
 use crate::agent::runtime::loop_runner::PersistFn;
 use crate::agent::sessions::history::HistoryWrite;
@@ -38,6 +38,8 @@ pub(crate) struct CompactOutcome {
 pub(crate) struct SummaryRequest {
     pub(crate) system: String,
     pub(crate) tools: Vec<crate::agent::provider::ToolDef>,
+    /// 保留尾部条数 = 消息总数 − 被压缩的条数（范围由热区定）
+    pub(crate) keep_tail: usize,
 }
 
 /// LLM 摘要（生成失败返回 Err 带原因；历史保持原样）
@@ -49,15 +51,12 @@ pub(crate) async fn summarize(
     prefix: Option<&SummaryRequest>,
     provider: &dyn Provider,
     keep_tail: usize,
-    context_budget: u32,
 ) -> Result<CompactOutcome, String> {
     let (system, tools) = match prefix {
         Some(prefix) => (prefix.system.as_str(), prefix.tools.as_slice()),
         None => ("", &[][..]),
     };
-    let Some((old_messages, retained_tail)) =
-        select_compact_split(messages, keep_tail, tail_token_target(context_budget))
-    else {
+    let Some((old_messages, retained_tail)) = select_compact_split(messages, keep_tail, 0) else {
         return Err("工作单元太少，无需压缩".to_string());
     };
     let retained_tail = retained_tail.to_vec();
@@ -162,9 +161,11 @@ pub(crate) async fn compact(
     // 手动/硬线压缩也会改写 MessageView；先推进代际，迟到的后台结果不得再落地。
     cm.invalidate_compact();
     let messages: Vec<Message> = cm.messages().to_vec();
-    let keep_tail = cm.policy().compact_keep_tail;
-    let context_budget = cm.context_budget();
-    let outcome = summarize(&messages, prefix, provider, keep_tail, context_budget).await?;
+    // 自动压缩的范围由热区定（随请求带过来）；手动 /compact 没有范围，退回策略值
+    let keep_tail = prefix
+        .map(|prefix| prefix.keep_tail)
+        .unwrap_or_else(|| cm.policy().compact_keep_tail);
+    let outcome = summarize(&messages, prefix, provider, keep_tail).await?;
     if outcome.base_len > cm.messages().len() {
         return Err("压缩结果已过期（上下文与快照不一致）".to_string());
     }
