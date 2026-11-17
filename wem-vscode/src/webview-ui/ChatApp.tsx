@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { ContextPanel } from './ContextPanel'
 import {
   abortSession,
   compactSession,
@@ -21,9 +22,9 @@ import {
 import {
   applyChatEvent,
   emptyChatState,
-  protocolMessagesToSessionMessages,
-  rebuildEntries,
+  historyToEntries,
   resetChatIds,
+  usageFromSnapshot,
 } from './chatState'
 import {
   connect,
@@ -37,11 +38,13 @@ import {
 import type {
   AgentErrorNotification,
   ChatState,
+  ChatUsage,
   Entry,
   QuestionAnswer,
   SessionSummary,
 } from './types'
 import type { AgentStreamEvent } from './generated/AgentStreamEvent'
+import type { CompactStatus } from './generated/CompactStatus'
 import type { RosterEntry } from './generated/RosterEntry'
 import type { SessionMetadataNotification } from './generated/SessionMetadataNotification'
 import { rpcNotifications } from './generated/rpcMethods'
@@ -102,6 +105,7 @@ export function ChatApp(): React.ReactElement {
   const [followOutput, setFollowOutput] = useState(true)
   const [agents, setAgents] = useState<RosterEntry[]>([])
   const [selectedAgent, setSelectedAgent] = useState('main')
+  const [contextOpen, setContextOpen] = useState(false)
 
   const chatRef = useRef(chat)
   const selectedAgentRef = useRef('main')
@@ -146,17 +150,13 @@ export function ChatApp(): React.ReactElement {
 
   const openSession = async (sessionId: string) => {
     const snapshot = await subscribeSession(sessionId)
-    const history = protocolMessagesToSessionMessages(
-      snapshot.main_agent.history.entries.flatMap((entry) =>
-        entry.type === 'message' ? [entry.message] : [],
-      ),
-    )
     resetChatIds()
     settingsSyncRef.current = Promise.resolve(true)
     if (snapshot.main_agent.config.model) setModel(snapshot.main_agent.config.model)
     setChat({
       ...emptyChatState(sessionId),
-      entries: rebuildEntries(history),
+      entries: historyToEntries(snapshot.main_agent.history.entries),
+      usage: usageFromSnapshot(snapshot.main_agent.usage),
     })
     setAgents([snapshot.roster.main_agent, ...snapshot.roster.sub_agents])
     setSelectedAgent('main')
@@ -167,15 +167,11 @@ export function ChatApp(): React.ReactElement {
     const sessionId = chatRef.current.sessionId
     if (!sessionId) return
     const snapshot = await subscribeAgent(sessionId, agentId)
-    const history = protocolMessagesToSessionMessages(
-      snapshot.history.entries.flatMap((entry) =>
-        entry.type === 'message' ? [entry.message] : [],
-      ),
-    )
     resetChatIds()
     setChat({
       ...emptyChatState(sessionId),
-      entries: rebuildEntries(history),
+      entries: historyToEntries(snapshot.history.entries),
+      usage: usageFromSnapshot(snapshot.usage),
       pendingApproval: snapshot.pending_approval
         ? {
             approvalId: snapshot.pending_approval.approval_id,
@@ -410,6 +406,7 @@ export function ChatApp(): React.ReactElement {
   }
 
   const currentSession = chat.sessionId
+  const closeContext = useCallback(() => setContextOpen(false), [])
   const currentSessionTitle = useMemo(
     () => sessions.find((item) => item.id === currentSession)?.title ?? '新会话',
     [currentSession, sessions],
@@ -471,6 +468,14 @@ export function ChatApp(): React.ReactElement {
           title="压缩上下文"
         >
           <span className="codicon codicon-collapse-all" />
+        </button>
+        <button
+          className="icon-button"
+          disabled={!currentSession}
+          onClick={() => setContextOpen(true)}
+          title="上下文：查看 token 构成与条目"
+        >
+          <span className="codicon codicon-pie-chart" />
         </button>
       </header>
 
@@ -623,8 +628,14 @@ export function ChatApp(): React.ReactElement {
           </div>
           <div className="composer-actions">
             {chat.usage && (
-              <span className="usage">{Math.round((chat.usage.used / chat.usage.max) * 100)}%</span>
+              <span className="usage" title={usageTitle(chat.usage)}>
+                {chat.usage.max > 0
+                  ? Math.round((chat.usage.used / chat.usage.max) * 100)
+                  : 0}
+                %
+              </span>
             )}
+            {compactBadge(chat.usage?.compact ?? 'idle')}
             {chat.streaming ? (
               <button
                 className="icon-button danger"
@@ -650,6 +661,15 @@ export function ChatApp(): React.ReactElement {
         </div>
         <div className="composer-hint">Enter 发送 · Shift+Enter 换行 · Esc 停止</div>
       </footer>
+
+      {contextOpen && currentSession && (
+        <ContextPanel
+          sessionId={currentSession}
+          agentId={selectedAgent}
+          streaming={chat.streaming}
+          onClose={closeContext}
+        />
+      )}
     </div>
   )
 }
@@ -746,6 +766,25 @@ function formatSessionTime(value: string): string {
   return date.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
 }
 
+/** 底栏百分比的悬停说明：上下文占用加 provider 缓存明细。 */
+function usageTitle(usage: ChatUsage): string {
+  const ratio = usage.max > 0 ? Math.round((usage.used / usage.max) * 100) : 0
+  return [
+    `上下文 ${usage.used} / ${usage.max}（${ratio}%）`,
+    `输入 ${usage.input} · 缓存命中 ${usage.cached} · 新建缓存 ${usage.cacheCreation} · 输出 ${usage.output}`,
+  ].join('\n')
+}
+
+/** 后台压缩的轻量标记：只在运行中/待应用时出现，空闲不占位。 */
+function compactBadge(compact: CompactStatus): React.ReactElement | null {
+  if (compact === 'idle') return null
+  return (
+    <span className={`compact-badge ${compact}`} title="后台摘要压缩状态">
+      {compact === 'running' ? '压缩中' : '待应用'}
+    </span>
+  )
+}
+
 function EntryView({ entry }: { entry: Entry }): React.ReactElement {
   const [open, setOpen] = useState(false)
   if (entry.kind === 'user') {
@@ -800,6 +839,15 @@ function EntryView({ entry }: { entry: Entry }): React.ReactElement {
     )
   }
   if (entry.kind === 'notice') return <div className="notice">{entry.text}</div>
+  if (entry.kind === 'boundary') {
+    return (
+      <div className="boundary" title={entry.detail}>
+        <span className="boundary-line" />
+        <span className="boundary-text">{entry.text}</span>
+        <span className="boundary-line" />
+      </div>
+    )
+  }
   return <div className="error">{entry.message}</div>
 }
 

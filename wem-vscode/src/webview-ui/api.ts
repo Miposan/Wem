@@ -2,10 +2,10 @@ import { rpc } from './bridge'
 import type {
   ApprovalDecision,
   QuestionAnswer,
-  SessionMessage,
   SessionSummary,
 } from './types'
 import type { AgentSnapshot } from './generated/AgentSnapshot'
+import type { ContextSnapshot } from './generated/ContextSnapshot'
 import type { SessionSnapshot } from './generated/SessionSnapshot'
 import { rpcMethods } from './generated/rpcMethods'
 
@@ -94,7 +94,18 @@ export async function abortSession(sessionId: string): Promise<void> {
 }
 
 export async function compactSession(sessionId: string): Promise<void> {
-  await rpc('session.compact', { session_id: sessionId })
+  await rpc(rpcMethods.session_compact, { session_id: sessionId })
+}
+
+/** 取某个 agent「下一次 Step 将使用的上下文」快照（只读观测，不推进会话）。 */
+export async function fetchContext(
+  sessionId: string,
+  agentId: string,
+): Promise<ContextSnapshot> {
+  return rpc<ContextSnapshot>(rpcMethods.agent_context, {
+    session_id: sessionId,
+    agent_id: agentId,
+  })
 }
 
 export async function resolveApproval(

@@ -1,40 +1,21 @@
-import type { AgentEvent as ProtocolAgentEvent } from './generated/AgentEvent'
-import type { ContentBlock as ProtocolContentBlock } from './generated/ContentBlock'
+import type { CompactStatus } from './generated/CompactStatus'
+import type { UserQuestion } from './generated/UserQuestion'
 
-export type AgentEvent = ProtocolAgentEvent
-
-export interface UserQuestion {
-  id: string
-  header: string
-  question: string
-  detail?: string | null
-  options: Array<{ label: string; description?: string }>
-  multi_select?: boolean
-}
-
+/**
+ * 结构化提问的答案：按问题 id 回填，selected 是选项下标（-1 = 自填答案）。
+ * 协议里只有提问方向（UserQuestion）生成了 TS，回答方向由客户端决定形状。
+ */
 export interface QuestionAnswer {
   id: string
   selected: number[]
   custom?: string
 }
 
-export interface AgentStreamEvent {
-  session_id: string
-  agent_id: string
-  epoch: string
-  seq: number
-  event: AgentEvent
-}
-
-export interface AgentErrorNotification {
-  session_id: string
-  error: string
-}
-
 export type ApprovalDecision =
   | { action: 'allow_once' }
   | { action: 'deny' }
 
+/** 会话列表项：sessions.list 的响应形状，后端未生成对应 TS 类型。 */
 export interface SessionSummary {
   id: string
   workspace: string | null
@@ -43,108 +24,13 @@ export interface SessionSummary {
   message_count: number
 }
 
-export type ContentBlock = ProtocolContentBlock
-
-export interface SessionMessage {
-  role: 'system' | 'user' | 'assistant'
-  content: ContentBlock[]
-}
-
-export type AgentHistoryEntry =
-  | { type: 'message'; seq: number; message: SessionMessage }
-  | {
-      type: 'compact_boundary'
-      seq: number
-      summary: SessionMessage
-      retained_tail: SessionMessage[]
-    }
-  | { type: 'cleared'; seq: number }
-  | { type: 'rewound'; seq: number; target_seq: number; reason: string }
-  | {
-      type: 'run_ended'
-      seq: number
-      run: { outcome: 'completed' | 'cancelled' | 'failed'; error?: string; at: string }
-    }
-
-export interface AgentHistoryPage {
-  entries: AgentHistoryEntry[]
-  next_cursor?: string
-}
-
-export interface RosterEntry {
-  id: string
-  agent_id?: string | null
-  name: string
-  summary: string
-  status: string
-}
-
-export interface SessionRoster {
-  main_agent: RosterEntry
-  sub_agents: RosterEntry[]
-  tasks: RosterEntry[]
-}
-
-export interface AgentSnapshot {
+/** agent.error 通知（宿主侧观测到的运行失败），后端未生成对应 TS 类型。 */
+export interface AgentErrorNotification {
   session_id: string
-  agent_id: string
-  kind: 'main' | 'sub'
-  parent?: string
-  name: string
-  summary: string
-  lifecycle: 'active' | 'idle' | 'hibernated'
-  run_state: 'idle' | 'running' | 'waiting_for_user' | 'settled' | 'cancelled' | 'error'
-  config: {
-    model: string
-    temperature: number
-    working_dir: string
-    thinking?: string | null
-    [key: string]: unknown
-  }
-  history: AgentHistoryPage
-  stream_epoch: string
-  last_seq: number
-  pending_approval?: {
-    approval_id: string
-    tool_name: string
-    args: unknown
-    message: string
-    reason: unknown
-    suggestions: unknown[]
-  }
-  pending_question?: {
-    questions: UserQuestion[]
-    auto_resolution_ms?: number
-  }
-  usage: {
-    input_tokens: number
-    output_tokens: number
-    context_used: number
-    context_max: number
-  }
-  last_run?: {
-    outcome: 'completed' | 'cancelled' | 'failed'
-    error?: string
-    at: string
-  }
+  error: string
 }
 
-export interface SessionSnapshot {
-  session_id: string
-  workspace: string | null
-  roster: SessionRoster
-  queued_inputs: Array<{ id: string; text: string; timing: string }>
-  apps_generation: number
-  main_agent: AgentSnapshot
-}
-
-export interface SessionMetadataNotification {
-  session_id: string
-  roster: SessionRoster
-  queued_inputs: Array<{ id: string; text: string; timing: string }>
-  apps_generation: number
-}
-
+/** 时间线条目：对话面板的渲染单位，由历史与事件流共同产生。 */
 export type Entry =
   | { kind: 'user'; id: string; content: string }
   | {
@@ -152,7 +38,6 @@ export type Entry =
       id: string
       content: string
       thinking?: string
-      thinkingOpen?: boolean
     }
   | {
       kind: 'tool'
@@ -161,15 +46,37 @@ export type Entry =
       argsSummary: string
       status: 'running' | 'done' | 'error'
       result?: string
-      open?: boolean
     }
   | { kind: 'notice'; id: string; text: string }
+  | {
+      kind: 'boundary'
+      id: string
+      /** 分隔线上的说明，如「上下文已压缩」 */
+      text: string
+      /** 补充原因（回退原因等），悬停可见 */
+      detail?: string
+    }
   | { kind: 'error'; id: string; message: string }
 
 export interface PendingApproval {
   approvalId: string
   toolName: string
   message: string
+}
+
+/**
+ * usage 事件落到界面的形态：上下文占用、provider 缓存明细与后台压缩状态。
+ * 只留界面要显示的部分，事件里的 by_kind 分账由上下文面板按需另取快照。
+ */
+export interface ChatUsage {
+  used: number
+  max: number
+  input: number
+  output: number
+  cached: number
+  cacheCreation: number
+  /** 后台压缩状态：只有 usage 事件携带；订阅快照回填时为未知 */
+  compact?: CompactStatus
 }
 
 export interface ChatState {
@@ -179,7 +86,7 @@ export interface ChatState {
   pendingApproval: PendingApproval | null
   notice: string | null
   activity: string | null
-  usage: { used: number; max: number } | null
+  usage: ChatUsage | null
   queuedInputs: Array<{ id: string; text: string }>
   pendingQuestions: UserQuestion[]
 }

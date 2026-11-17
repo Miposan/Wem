@@ -1,9 +1,7 @@
-import type {
-  AgentEvent,
-  ChatState,
-  Entry,
-  SessionMessage,
-} from './types'
+import type { ChatState, ChatUsage, Entry } from './types'
+import type { AgentEvent } from './generated/AgentEvent'
+import type { AgentHistoryEntry } from './generated/AgentHistoryEntry'
+import type { AgentUsageSnapshot } from './generated/AgentUsageSnapshot'
 import type { Message as ProtocolMessage } from './generated/Message'
 
 let entrySequence = 0
@@ -31,18 +29,16 @@ export function emptyChatState(sessionId: string | null = null): ChatState {
   }
 }
 
-export function protocolMessagesToSessionMessages(
-  messages: ProtocolMessage[],
-): SessionMessage[] {
-  return messages.map((message) => ({
-    role:
-      message.kind === 'assistant'
-        ? 'assistant'
-        : message.sender === 'system'
-          ? 'system'
-          : 'user',
-    content: message.content as unknown as SessionMessage['content'],
-  }))
+/** 订阅快照里的上一轮占用：打开会话即可显示百分比，不必等下一条 usage 事件。 */
+export function usageFromSnapshot(usage: AgentUsageSnapshot): ChatUsage {
+  return {
+    used: usage.context_used,
+    max: usage.context_max,
+    input: usage.input_tokens,
+    output: usage.output_tokens,
+    cached: usage.cached_input_tokens,
+    cacheCreation: usage.cache_creation_input_tokens,
+  }
 }
 
 function formatArgs(args: unknown): string {
@@ -98,60 +94,102 @@ function appendAssistantText(
   }
 }
 
-export function rebuildEntries(messages: SessionMessage[]): Entry[] {
+/** 历史边界在时间线上落成分隔行：这三类事实不能被丢弃，否则对话会「凭空跳变」。 */
+const BOUNDARY_LABELS = {
+  compact_boundary: '上下文已压缩',
+  cleared: '已清空',
+  rewound: '已回退',
+} as const
+
+/**
+ * 把历史条目投影成时间线：压缩/清空/回退边界落成一行分隔，
+ * 其余按消息内容块展开成用户、助手与工具条目。
+ */
+export function historyToEntries(history: AgentHistoryEntry[]): Entry[] {
   const entries: Entry[] = []
   const toolIndexes = new Map<string, number>()
 
-  for (const message of messages) {
-    for (const block of message.content) {
-      if (block.type === 'text') {
-        if (!block.text) continue
-        if (message.role === 'user') {
-          entries.push({
-            kind: 'user',
-            id: nextId('user'),
-            content: block.text,
-          })
-        } else if (message.role === 'assistant') {
-          entries.push({
-            kind: 'assistant',
-            id: nextId('assistant'),
-            content: block.text,
-          })
-        }
-      } else if (block.type === 'tool_use') {
-        toolIndexes.set(block.id, entries.length)
-        entries.push({
-          kind: 'tool',
-          id: block.id,
-          name: block.name,
-          argsSummary: formatArgs(block.input),
-          status: 'running',
-        })
-      } else if (block.type === 'tool_result') {
-        const index = toolIndexes.get(block.tool_use_id)
-        const entry = index === undefined ? undefined : entries[index]
-        if (entry?.kind === 'tool') {
-          entry.status = block.is_error ? 'error' : 'done'
-          const result = block.content
-            .map((item) => {
-              if (item.type === 'text') return item.text
-              if (item.type === 'image') return `[image] ${item.path}`
-              return ''
-            })
-            .filter(Boolean)
-            .join('\n')
-          entry.result = block.artifact
-            ? [result, `[full output saved to: ${block.artifact.path} (${block.artifact.original_bytes} bytes)]`]
-                .filter(Boolean)
-                .join('\n')
-            : result
-        }
-      }
+  for (const item of history) {
+    if (item.type === 'message') {
+      pushMessageEntries(entries, toolIndexes, item.message)
+    } else if (item.type === 'run_ended') {
+      // 运行终态由底部状态与历史页脚表达，时间线不插行
+      continue
+    } else {
+      entries.push({
+        kind: 'boundary',
+        id: `boundary-${item.type}-${item.seq}`,
+        text: BOUNDARY_LABELS[item.type],
+        detail: item.type === 'rewound' ? item.reason : undefined,
+      })
     }
   }
 
   return entries
+}
+
+function pushMessageEntries(
+  entries: Entry[],
+  toolIndexes: Map<string, number>,
+  message: ProtocolMessage,
+): void {
+  // 角色由消息语义类别决定：助手回复归 Wem，system 发送者归系统，其余归用户
+  const role =
+    message.kind === 'assistant'
+      ? 'assistant'
+      : message.sender === 'system'
+        ? 'system'
+        : 'user'
+
+  for (const block of message.content) {
+    if (block.type === 'text') {
+      if (!block.text) continue
+      if (role === 'user') {
+        entries.push({
+          kind: 'user',
+          id: nextId('user'),
+          content: block.text,
+        })
+      } else if (role === 'assistant') {
+        entries.push({
+          kind: 'assistant',
+          id: nextId('assistant'),
+          content: block.text,
+        })
+      }
+    } else if (block.type === 'tool_use') {
+      toolIndexes.set(block.id, entries.length)
+      entries.push({
+        kind: 'tool',
+        id: block.id,
+        name: block.name,
+        argsSummary: formatArgs(block.input),
+        status: 'running',
+      })
+    } else if (block.type === 'tool_result') {
+      const index = toolIndexes.get(block.tool_use_id)
+      const entry = index === undefined ? undefined : entries[index]
+      if (entry?.kind === 'tool') {
+        entry.status = block.is_error ? 'error' : 'done'
+        const result = block.content
+          .map((item) => {
+            if (item.type === 'text') return item.text
+            if (item.type === 'image') return `[image] ${item.path}`
+            return ''
+          })
+          .filter(Boolean)
+          .join('\n')
+        entry.result = block.artifact
+          ? [
+              result,
+              `[full output saved to: ${block.artifact.path} (${block.artifact.original_bytes} bytes)]`,
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : result
+      }
+    }
+  }
 }
 
 export function applyChatEvent(
@@ -233,6 +271,11 @@ export function applyChatEvent(
         usage: {
           used: event.context_used,
           max: event.context_max,
+          input: event.input_tokens,
+          output: event.output_tokens,
+          cached: event.cached_input_tokens,
+          cacheCreation: event.cache_creation_input_tokens,
+          compact: event.compact,
         },
       }
     case 'run_settled':
