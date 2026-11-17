@@ -165,9 +165,9 @@ tool_schema_budget
 → AgentToolSet
 ```
 
-`allowed_tools` 是持久化策略，空列表表示全部候选，非空列表表示白名单。`ToolRole` 区分主 Agent 和子 Agent。`spawn_agent / fork_current / release_agent / send_to_sub_agent / send_to_main` 是会话运行时注入的协议操作：它们必须以工具调用形式发给模型，但不是工具 App，也不出现在 `app_list / app_get` 中。
+`allowed_tools` 只对**子 Agent** 起裁剪作用：父级给它哪几样，它就只该有哪几样。主 Agent 一律跟着注册表走——内核新增、删除、改名工具，下一步自动生效。这条是踩出来的：老会话的 `allowed_tools` 是创建时物化的「当时的全部工具」，主 Agent 若也按它裁剪，后加的内置工具（history_search / timer / app_list …）在这些会话里永远不可见。`ToolRole` 区分主 Agent 和子 Agent。`spawn_agent / fork_current / release_agent / send_to_sub_agent / send_to_main` 是会话运行时注入的协议操作：它们必须以工具调用形式发给模型，但不是工具 App，也不出现在 `app_list / app_get` 中。
 
-工具面分两层。文件、搜索、Shell、历史检索、任务、App 查询、用户交互和系统时间属于核心 coding App，直接进入 `AgentToolSet`。Web、MCP 和其他非核心 App 属于可选 App：`app_list / app_get` 总是展示当前角色和白名单可发现的目录，但未启用时不展开 operation schema；模型调用 `app_set_enabled` 后，配置写入 `agents.config`，下一个 Step 才进入声明面。显式 `allowed_tools` 包含某个可选 operation 时，该 operation 也视为已启用。
+工具面分两层。文件、搜索、Shell、历史检索、任务、App 查询、用户交互和系统时间属于核心 coding App，直接进入 `AgentToolSet`。Web、MCP 和其他非核心 App 属于可选 App：`app_list / app_get` 总是展示当前角色可发现的目录，但未启用时不展开 operation schema；模型调用 `app_set_enabled` 后，配置写入 `agents.config`，下一个 Step 才进入声明面。可选 App 只有被**点名**才进候选：`enabled_apps` 里点了这个 App，或 `allowed_tools` 里点了它的某个 operation。不是「白名单非空就把所有可选 App 拉进来」。
 
 `builtin:shell` 始终是一个 App，PowerShell、pwsh、cmd、sh 和 bash 是它内部的可替换 backend，不拆成多个 App。`app_get` 显示当前 backend；模型通过同一个 `shell_exec` operation 使用它。
 

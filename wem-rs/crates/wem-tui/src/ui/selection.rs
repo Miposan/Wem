@@ -117,9 +117,15 @@ pub fn extract_text(lines: &[Line], sel: &SelectionState) -> String {
         }
         first = false;
         let line = lines.get(abs).map(|l| l.to_string()).unwrap_or_default();
-        // 选中列区间：首行从 sc、末行到 ec，中间行全取
+        // 选中列区间：首行从 sc、末行到 ec（含 ec 那一格——高亮是闭区间
+        // `..=ec`，抠文本若把 ec 当开区间的端点，屏幕上选中的最后一格就
+        // 复制不到，正好少一个字符），中间行全取
         let col_start = if abs == sr { sc as usize } else { 0 };
-        let col_end = if abs == er { ec as usize } else { usize::MAX };
+        let col_end = if abs == er {
+            ec as usize + 1
+        } else {
+            usize::MAX
+        };
         out.push_str(slice_by_width(&line, col_start, col_end).trim_end());
     }
     out
@@ -164,6 +170,46 @@ pub fn osc52_copy(text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn line(text: &str) -> ratatui::text::Line<'static> {
+        ratatui::text::Line::from(text.to_string())
+    }
+
+    /// 末列是闭区间：高亮画到光标那一格，抠文本也必须含那一格。
+    /// 实拍症状是「复制总少一个字符」——end 当开区间就正好差这一格
+    #[test]
+    fn extract_includes_the_last_selected_cell() {
+        let lines = vec![line("abcdef")];
+        let mut sel = SelectionState::default();
+        sel.start(0, 1);
+        sel.update(0, 3);
+        assert_eq!(extract_text(&lines, &sel), "bcd");
+    }
+
+    /// 单格选区也要取到那一个字符
+    #[test]
+    fn extract_single_cell() {
+        let lines = vec![line("abcdef")];
+        // 拖动过程里同位不算选中（见 update 的守卫），这里直接给归一小格的选区
+        let sel = SelectionState {
+            anchor: Some((0, 2)),
+            focus: Some((0, 2)),
+            is_dragging: false,
+        };
+        assert_eq!(extract_text(&lines, &sel), "c");
+    }
+
+    /// 宽字符按显示宽度算列：末格是宽字符时也要整字取出
+    #[test]
+    fn extract_wide_chars_by_display_width() {
+        let lines = vec![line("你好世界")];
+        let sel = SelectionState {
+            anchor: Some((0, 2)),
+            focus: Some((0, 5)),
+            is_dragging: false,
+        };
+        assert_eq!(extract_text(&lines, &sel), "好世");
+    }
 
     #[test]
     fn selection_bounds_normalizes() {

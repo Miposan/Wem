@@ -229,6 +229,9 @@ pub fn render(f: &mut Frame, app: &mut App) {
         app.main.scroll.copied_text =
             Some(selection::extract_text(&vis, &app.main.scroll.selection));
         app.main.scroll.pending_copy = false;
+        // 复制即消费选区：留着的选区会让后面的 ⌃C 一直走「复制」分支，
+        // 再也到不了中断（实拍「想打断，结果复制了一行」）
+        app.main.scroll.selection.clear();
     }
     // 当前视图同理（主视图已在上面消费过，不会重复）
     if let Some(v) = app.active_view_mut()
@@ -238,6 +241,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         let vis = full_visual_of(&mut v.chat, tick, w);
         v.scroll.copied_text = Some(selection::extract_text(&vis, &v.scroll.selection));
         v.scroll.pending_copy = false;
+        v.scroll.selection.clear();
     }
     // 任务视图：选中即复制——视觉行直接取自任务缓存（纯文本流，不需重建）
     if let crate::app::ObserveTarget::Task(id) = app.units.observe.clone()
@@ -247,6 +251,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         let vis = app.units.task_cache.visual().to_vec();
         state.copied_text = Some(selection::extract_text(&vis, &state.selection));
         state.pending_copy = false;
+        state.selection.clear();
     }
 
     // 光标落帧：唯一的落点写在这里（谁在收键盘谁负责写 app.cursor_pos）。

@@ -727,23 +727,6 @@ impl AgentRuntime {
         }
     }
 
-    /// abort 清理：「并入当前轮」的条目作废（过时的即时纠正没有意义），
-    /// 返回被清的 (id, 来源) 供调用方**逐条销账**（客户端要知道清掉的是什么）；
-    /// 「等本轮结束」的保留——等下次显式 send 时按序消费，不自动续跑
-    pub fn clear_next_step(&mut self) -> Vec<(String, wem_protocol::session::InboundSource)> {
-        let mut cleared = Vec::new();
-        let mut rest = VecDeque::new();
-        for item in self.pending.drain(..) {
-            if item.timing == DeliveryTiming::NextStep {
-                cleared.push((item.id, item.source));
-            } else {
-                rest.push_back(item);
-            }
-        }
-        self.pending = rest;
-        cleared
-    }
-
     pub fn begin_request(&mut self, request_id: Option<String>) {
         self.active_request_id = request_id;
     }

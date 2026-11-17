@@ -1285,10 +1285,10 @@ mod tests {
         assert!(overflow.contains("schema 预算"));
     }
 
-    /// 排队投递：忙时 start_chat 入队（不拒绝）；abort 清「并入当前轮」的、
-    /// 留「等本轮结束」的；终止判定把两档一次取尽且保序
+    /// 排队投递：忙时 start_chat 入队（不拒绝）；abort **一条都不清**（打断
+    /// 只是让这一轮别跑了，排的话下一轮照发）；终止判定把两档一次取尽且保序
     #[tokio::test]
-    async fn busy_send_queues_and_abort_clears_next_step() {
+    async fn busy_send_queues_and_abort_keeps_all_for_next_turn() {
         use crate::agent::runtime::DeliveryTiming;
         use wem_protocol::event::AgentRunState;
         use wem_protocol::session::DeliveryMode;
@@ -1337,20 +1337,25 @@ mod tests {
             assert_eq!(rt.pending[2].timing, DeliveryTiming::NextTurn);
         }
 
-        // abort：「并入当前轮」的作废、「等本轮结束」的保留
+        // abort：队列原样保留——排着的消息由下一轮按序发出去
         session.abort().await.unwrap();
         {
             let mut rt = runtime.lock().await;
             assert_eq!(
                 rt.pending.len(),
-                2,
-                "steer 被 abort 清掉，两条 followUp 保留"
+                3,
+                "打断不清队列（此前把 steer 一档作废，实拍「一打断就丢话」）"
             );
-            // 终止判定取全部（按序：先入队的先出）
+            // 下一轮起轮时整队提档，按序投递
             let drained = rt.drain_pending();
-            assert_eq!(drained.len(), 2);
+            assert_eq!(drained.len(), 3);
             assert_eq!(drained[0].message.text_content(), Some("later task"));
-            assert_eq!(drained[1].message.text_content(), Some("also later"));
+            assert_eq!(
+                drained[1].message.text_content(),
+                Some("stop touching tests"),
+                "被打断时排着的那句仍在队里、位置不变"
+            );
+            assert_eq!(drained[2].message.text_content(), Some("also later"));
             assert!(rt.drain_pending().is_empty(), "再取为空");
         }
 

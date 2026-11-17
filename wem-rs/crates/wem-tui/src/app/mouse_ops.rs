@@ -144,6 +144,16 @@ impl App {
                 (dc as isize - col as isize).abs() <= 2 && (dr as isize - row as isize).abs() <= 2
             })
             .unwrap_or(false);
+        // 抬起那一格就是选区终点。终端的拖拽事件会被合并或漏发最后一格，
+        // 只靠上一条 drag 事件收选区，复制出来的文本就少一个字符。
+        // 只在「已经形成选区」时补这一下：还没选区说明用户只是点击，
+        // 补了会把 1 格抖动当成拖选，折叠行就点不开了
+        if self
+            .active_scroll()
+            .is_some_and(|s| s.selection.has_selection())
+        {
+            self.selection_update(col, row);
+        }
         let mut dragged = false;
         if let Some(s) = self.active_scroll_mut() {
             dragged = s.selection.has_selection();

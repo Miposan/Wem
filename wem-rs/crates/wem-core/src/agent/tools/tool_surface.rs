@@ -52,15 +52,21 @@ pub fn is_core_app(app_id: &str) -> bool {
 ///
 /// 输入：角色、会话/agent 配置的显式列表（空 = 全部）、注册表的全部工具。
 /// 输出：去重、按注册表顺序的工具名集合。
+///
+/// 白名单只对**子 agent** 起裁剪作用（父级给它哪几样，它就只该有哪几样）。
+/// 主 agent 一律跟着注册表走：内核新增、删除、改名工具，下一步自动生效——
+/// 此前主 agent 也按白名单裁剪，而白名单是创建会话时物化的「当时的全部工具」
+/// 快照，结果后加的内置工具（history_search / timer / app_list …）对老会话
+/// 永远不可见。显式列表里不在注册表中的名字照旧静默剔除（拼写错误 / 已下架）
 fn effective_tools(role: ToolRole, allowed: &[String], all: &[String]) -> Vec<String> {
-    let mut v: Vec<String> = if allowed.is_empty() {
-        all.to_vec()
-    } else {
-        // 显式列表里不在注册表中的名字静默剔除（拼写错误/已下架的工具）
-        all.iter()
+    let mut v: Vec<String> = match role {
+        ToolRole::Main => all.to_vec(),
+        ToolRole::SubAgent if allowed.is_empty() => all.to_vec(),
+        ToolRole::SubAgent => all
+            .iter()
             .filter(|n| allowed.iter().any(|a| a == *n))
             .cloned()
-            .collect()
+            .collect(),
     };
     let excluded = match role {
         ToolRole::Main => MAIN_AGENT_EXCLUDED_TOOLS,
@@ -109,8 +115,13 @@ impl AgentToolSet {
             };
             let app_key = app.as_str().to_string();
             discoverable_apps.insert(app_key.clone());
+            // 可选 App 只有被「点名启用」才进候选：enabled_apps 里点了这个 App，
+            // 或者白名单里点了它的某个 operation。此前写的是「白名单非空就全部
+            // 候选」——那是把「点名」当成了「开了开关」，谁的白名单里有个别的
+            // 工具，所有可选 App 都会被拉进声明面
+            let named = allowed.iter().any(|a| a == name);
             if is_core_app(&app_key)
-                || !allowed.is_empty()
+                || named
                 || enabled_apps.iter().any(|enabled| enabled == &app_key)
             {
                 if is_core_app(&app_key) {
@@ -261,11 +272,23 @@ mod tests {
         assert!(got.contains(&"send_to_sub_agent".to_string()));
     }
 
+    /// 白名单里的陌生名字静默剔除（拼写错误 / 已下架）——这条只在子 agent 上
+    /// 生效，因为只有子 agent 的白名单起裁剪作用
     #[test]
-    fn unknown_names_silently_dropped() {
+    fn unknown_names_silently_dropped_for_sub_agent() {
         let all = s(&["file_read", "shell_exec"]);
-        let got = effective_tools(ToolRole::Main, &s(&["file_read", "nope"]), &all);
+        let got = effective_tools(ToolRole::SubAgent, &s(&["file_read", "nope"]), &all);
         assert_eq!(got, s(&["file_read"]));
+    }
+
+    /// 主 agent 的工具面跟着注册表走：配置里那份白名单即使写着别的名字，
+    /// 也不能挡住注册表里的工具。回归实拍：老会话的白名单是创建时物化的
+    /// 「当时的全部工具」，于是后加的内置工具（history_search 等）永远不可见
+    #[test]
+    fn main_agent_ignores_stale_allowlist() {
+        let all = s(&["file_read", "history_search", "timer"]);
+        let stale = s(&["file_read", "document_read", "send_to_agent"]);
+        assert_eq!(effective_tools(ToolRole::Main, &stale, &all), all);
     }
 
     #[test]

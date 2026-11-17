@@ -76,7 +76,12 @@ MessageView 里的 `Message` 带发送者。发送者不是标签装饰，它决
 
 工具相关的数据分两类：`ToolDef` 是本次 Step 冻结的工具声明，不属于历史；`ToolUse` 和 `ToolResult` 是 Message 内容块，属于对话历史。
 
-工具声明不是永久固定内容。每一步组装都会从当前 AppRegistry 重新解析 `AgentToolSet`，本次 Step 的 Provider 声明和工具执行共用这一份快照；下一步重新解析，因此运行期安装工具、MCP 刷新、卸载能力或调整 `enabled_apps` 都会从下一步开始生效。
+每一步组装都会从当前 AppRegistry 重新解析出一份 `AgentToolSet`，本次 Step 的 Provider 声明和工具执行共用这份快照。两份东西按不同口径用：
+
+- Provider 的 `tools` 参数（结构化声明）用**最新**解析结果：运行中新装的工具、MCP 刷新、`app_set_enabled` 启用的 App，下一步立即出现在声明面里，模型马上能调用；
+- system 里那段工具指南是纯文本、属于缓存前缀，用**首次组装时冻结**的那一份，保证 system 逐字节不变。
+
+压缩（本来就要重写上下文）或进程重启时，指南换成最新的，两边重新对齐。代价只有一处且不可避免：`tools` 参数变了，prompt cache 会从工具声明处作废一次。能省的是别每次都抖——所以冻结的是文字，不是能力。
 
 解析输入包含 Agent 角色、`allowed_tools`、`enabled_apps` 和 `tool_schema_budget`。核心 coding App 直接进入声明面；`builtin:web` 与 `mcp:<server>` 这类可选 App 先通过 `app_list / app_get` 发现，再由 `app_set_enabled` 启用。已启用的可选 App 如果会突破 schema 预算，会标记为 deferred：目录仍能看到它，本 Step 声明面不展开它的 operation。
 

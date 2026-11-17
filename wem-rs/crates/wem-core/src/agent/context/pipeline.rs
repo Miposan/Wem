@@ -56,15 +56,21 @@ pub(super) async fn preview(
         Some(document) => document.to_string(),
         None => super::project_doc::load(&agent_config.working_dir).await,
     };
-    let tool_set = crate::agent::tools::AgentToolSet::resolve(
+    let latest_tools = crate::agent::tools::AgentToolSet::resolve(
         &tools,
         tool_role,
         &agent_config.allowed_tools,
         &agent_config.enabled_apps,
         preview_policy.tool_schema_budget,
     );
+    // 声明面（Provider 的 tools 参数）按最新解析结果——运行中新装的工具立即
+    // 生效；system 里那份工具指南用的是冻结的那一份，保证 system 逐字节不变
+    let guide_tools = cm
+        .frozen_guide_tools()
+        .cloned()
+        .unwrap_or_else(|| latest_tools.clone());
     let system = super::system::assemble(
-        &tool_set,
+        &guide_tools,
         &agent_config.working_dir,
         agent_config.system_prompt_override.as_deref(),
         &project_doc,
@@ -74,7 +80,7 @@ pub(super) async fn preview(
         messages: candidate_messages,
         system,
         runtime: environment_section,
-        tool_set,
+        tool_set: latest_tools,
         context_budget,
     })?;
     let usage = cm.preview_usage(
@@ -157,15 +163,21 @@ pub(crate) async fn assemble(
     // system：静态模板（override 或默认结构）+ 项目说明书 + 初始环境段。
     // 说明书首个 step 加载一次（cm 内缓存），之后零 IO
     let project_doc = cm.project_doc(&agent_config.working_dir).await.to_string();
-    let tool_set = crate::agent::tools::AgentToolSet::resolve(
+    let latest_tools = crate::agent::tools::AgentToolSet::resolve(
         &tools,
         tool_role,
         &agent_config.allowed_tools,
         &agent_config.enabled_apps,
         cm.policy().tool_schema_budget,
     );
-    let system = super::system::assemble(
-        &tool_set,
+    // 压缩（含步骤开头应用的后台压缩结果）是「可以动前缀」的时机：
+    // 它本来就要重写上下文，顺手把 system 里那份工具指南换成最新的一份
+    if compacted {
+        cm.refresh_guide_tools(&latest_tools);
+    }
+    let guide_tools = cm.guide_tools(&latest_tools);
+    let mut system = super::system::assemble(
+        &guide_tools,
         &agent_config.working_dir,
         agent_config.system_prompt_override.as_deref(),
         &project_doc,
@@ -177,7 +189,8 @@ pub(crate) async fn assemble(
     // 保留当前输入交给 Provider；服务端超长错误仍由 run 层恢复。
     let mut previous_estimate = None;
     let composition = loop {
-        let composition = compose_current(cm, &inject, &system, &environment_section, &tool_set)?;
+        let composition =
+            compose_current(cm, &inject, &system, &environment_section, &latest_tools)?;
         let estimated = super::usage::estimate_entries(&composition.entries);
         let threshold = (cm.context_budget() as f32 * cm.policy().compact_threshold) as u32;
         let Some(provider) = provider.as_ref().filter(|_| estimated > threshold) else {
@@ -194,6 +207,15 @@ pub(crate) async fn assemble(
             break composition;
         }
         compacted = true;
+        // 压缩换掉了历史：前缀允许重建——指南换成最新工具集，与当前声明面一致
+        cm.refresh_guide_tools(&latest_tools);
+        system = super::system::assemble(
+            &latest_tools,
+            &agent_config.working_dir,
+            agent_config.system_prompt_override.as_deref(),
+            &project_doc,
+            agent_config.is_global,
+        );
         previous_estimate = Some(estimated);
     };
 

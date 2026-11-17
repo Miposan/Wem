@@ -217,6 +217,11 @@ pub struct ContextManager {
     project_doc: Option<String>,
     /// 最近一次组装看到的模型名。模型切换会废弃旧摘要任务。
     turn_model: Option<String>,
+    /// system 里那份工具指南（首次组装时冻结）。指南是纯文本、属于缓存前缀，
+    /// 运行中新增工具就重写它等于让整段 prompt cache 作废。工具声明本身
+    /// （Provider 的 tools 参数）不冻结：新工具立即补进去，模型马上能调用，
+    /// 指南文字等压缩（本来就要重写上下文）或重启时再归拢
+    guide_tools: Option<AgentToolSet>,
 }
 
 /// 环境快照比对结果（ContextManager::observe_environment 的返回值）
@@ -256,6 +261,7 @@ impl ContextManager {
             user_context: wem_protocol::session::UserContext::default(),
             project_doc: None,
             turn_model: None,
+            guide_tools: None,
         }
     }
 
@@ -462,6 +468,25 @@ impl ContextManager {
         self.context_budget
     }
 
+    /// system 里工具指南所依据的工具集：首次组装时冻结，此后一直用它生成
+    /// 指南文字，保证 system 逐字节不变
+    pub(crate) fn guide_tools(&mut self, latest: &AgentToolSet) -> AgentToolSet {
+        self.guide_tools
+            .get_or_insert_with(|| latest.clone())
+            .clone()
+    }
+
+    /// 只读版本（预览用）：还没冻结过就按最新算，不改状态
+    pub(crate) fn frozen_guide_tools(&self) -> Option<&AgentToolSet> {
+        self.guide_tools.as_ref()
+    }
+
+    /// 压缩是「可以动前缀」的时机：把指南换成最新工具集，下次组装生成与当前
+    /// 工具面一致的说明
+    pub(crate) fn refresh_guide_tools(&mut self, latest: &AgentToolSet) {
+        self.guide_tools = Some(latest.clone());
+    }
+
     /// 设置当前 Agent 的有效上下文额度。模型窗口与角色额度已由调用方取最小值；
     /// 额度变化会作废旧代际的待应用压缩结果。
     pub fn set_context_budget(&mut self, next: u32) {
@@ -665,6 +690,36 @@ mod tests {
         assert!(
             matches!(cm.observe_environment(&env(3)), EnvironmentDelta::First),
             "压缩后应重建基线"
+        );
+    }
+
+    /// system 里那份工具指南同样只在首次 / 压缩后重建：运行中新启用 App、
+    /// 注册表新增工具都不改它（指南是缓存前缀，一抖就整段失效）。声明的
+    /// 结构化部分（Provider 的 tools 参数）另算——它随最新解析结果走
+    #[test]
+    fn tool_guide_is_frozen_until_refreshed() {
+        let mut cm = ContextManager::new(ContextPolicy::default());
+        let registry = crate::agent::tools::AppRegistry::new();
+        let base =
+            AgentToolSet::resolve(&registry, crate::agent::tools::ToolRole::Main, &[], &[], 0);
+        let with_web = AgentToolSet::resolve(
+            &registry,
+            crate::agent::tools::ToolRole::Main,
+            &[],
+            &["builtin:web".to_string()],
+            0,
+        );
+        assert!(with_web.contains("web_fetch"));
+        assert_eq!(cm.guide_tools(&base).defs().len(), base.defs().len());
+        assert_eq!(
+            cm.guide_tools(&with_web).defs().len(),
+            base.defs().len(),
+            "首次冻结之后，指南不随工具面变化"
+        );
+        cm.refresh_guide_tools(&with_web);
+        assert_eq!(
+            cm.guide_tools(&with_web).defs().len(),
+            with_web.defs().len()
         );
     }
 

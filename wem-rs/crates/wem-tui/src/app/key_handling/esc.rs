@@ -211,6 +211,12 @@ mod tests {
             app.handle_key(ctrl('c'));
             assert!(app.running, "{phase:?} 下 ⌃C 不该退出");
             assert_eq!(app.phase, AppPhase::Cancelling, "{phase:?} 下应进入取消态");
+            assert!(
+                app.drain_backend_commands()
+                    .iter()
+                    .any(|c| matches!(c.command, BackendCommand::Abort { .. })),
+                "{phase:?} 下应真的把中断命令发出去（只改本地状态等于没中断）"
+            );
         }
     }
 

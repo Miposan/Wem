@@ -1,7 +1,7 @@
 //! 输入侧：起轮、排队撤回、打断、投递入口（deliver 的调用方）
 //!
-//! 变化的理由：什么算一次用户输入、忙时怎么排队、打断时清哪些、机器通知怎么
-//! 投进来——这些规则随交互语义变。忙闲与幂等判定仍在执行体的同一个入口
+//! 变化的理由：什么算一次用户输入、忙时怎么排队、打断后队列怎么接着发、机器
+//! 通知怎么投进来——这些规则随交互语义变。忙闲与幂等判定仍在执行体的同一个入口
 //!（AgentRuntime::deliver 里那把锁）完成，这里只负责拼好消息、带上工作租约、
 //! 把结果翻译成会话错误。
 
@@ -176,48 +176,16 @@ impl Session {
     /// 中止当前正在进行的轮次：取消的是 runtime 里「这一轮」的令牌，不是
     /// 会话本身——下一轮 start 会换新令牌，会话可继续用。
     ///
-    /// 队列两档的合同不同，这里只作废一档：「并入本轮」是对**这一轮**的
-    /// 即时纠正，本轮回滚后它失去对象；「等本轮结束」是「我说完这句就走」，
-    /// 中断只是让本轮提前结束——该档由 runtime 的异常出口继续兑现投递
-    ///（见 AgentLoop::finish_abnormal_exit），不在这里丢
+    /// 队列一条都不动。打断是「这一轮别跑了」，不是「我排的话不要了」——
+    /// 本轮退出后 run 的收尾看见队列非空会自动起下一轮（见 PreparedRun::spawn_after
+    /// 的收尾段），排着的消息按序投递出去。此前这里把「并入本轮」一档作废并
+    /// 逐条广播 InputClaimed，实拍后果是「一打断，排队里的话就没了」
     pub async fn abort(&self) -> Result<(), String> {
         let _lease = self
             .work_lease()
             .await
             .ok_or_else(|| "会话正在关闭".to_string())?;
-        let runtime = self.runtime();
-        let persist: InputPersistFn = self
-            .deps
-            .main_input_persist_fn(main_agent_key(&self.id), self.id.clone());
-        let cleared = {
-            let mut rt = runtime.lock().await;
-            rt.cancel.cancel();
-            // 只作废「并入本轮」一档（理由见方法注释）
-            // 状态归位交给 run 自己退出时完成（spawn 任务的 generation 守卫
-            // 挡住迟到写）；在这里提前置 Idle 会让新 run 与未退出的旧 run
-            // 并发跑同一个 runtime
-            //
-            // 销账先于摘队列（与 dequeue_input 同一纪律）：先在同一把锁内
-            // 点名这批条目、整批一次销账——persist 失败提前返回时队列未动，
-            // 账本与内存一致，重装载不会把被丢弃的消息复活；销账成功后再
-            // 摘，摘掉的必然就是刚销账的这批（deliver 想插队也得先过这把锁）
-            let ids: Vec<String> = rt
-                .pending
-                .iter()
-                .filter(|item| item.timing == crate::agent::runtime::DeliveryTiming::NextStep)
-                .map(|item| item.id.clone())
-                .collect();
-            if ids.is_empty() {
-                Vec::new()
-            } else {
-                persist(InputCommand::Claim { ids })?;
-                rt.clear_next_step()
-            }
-        };
-        // 被清的条目逐条广播：不广播则客户端的排队条永远挂着
-        for (id, source) in cleared {
-            let _ = self.event_tx.send(AgentEvent::InputClaimed { id, source });
-        }
+        self.runtime().lock().await.cancel.cancel();
         self.signal_metadata();
         Ok(())
     }

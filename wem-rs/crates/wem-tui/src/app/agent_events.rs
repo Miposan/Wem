@@ -290,7 +290,16 @@ impl App {
         // 随后的 ToolCallEnd 找不到卡只能静默丢弃；而且「什么算对话事件」就
         // 变成了两处判断（apply_event 的域 + 这段白名单）
         self.main.chat.apply_event(&event);
-        if self.phase == AppPhase::Cancelling {
+        // 队列记账与「取消中」无关：InputQueued / InputClaimed 只维护排队区，
+        // 既不改阶段也不弹浮层。如果把它们一起挡在取消门外面，打断后排队行
+        // 就没人销账，界面上一挂到底（实拍「一打断，那条排队消息永远在那」）——
+        // 时序上必然如此：客户端先把状态置成取消中，服务端处理完发回执时
+        // 客户端还在取消中
+        let queue_bookkeeping = matches!(
+            &event,
+            AgentEvent::InputQueued { .. } | AgentEvent::InputClaimed { .. }
+        );
+        if !queue_bookkeeping && self.phase == AppPhase::Cancelling {
             // 取消中只认终局事件：其余**编排副作用**（推进阶段、弹审批/提问
             // 浮层）不做——取消是用户发起的，不该被半路事件改回别的状态
             match event {
