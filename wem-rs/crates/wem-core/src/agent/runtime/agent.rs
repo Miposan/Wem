@@ -181,6 +181,12 @@ pub struct RunHandle {
 }
 
 impl RunHandle {
+    /// 这一轮是否已经收尾（非阻塞）。空闲休眠扫描用它筛候选：等待语义会把
+    /// 整轮扫描钉在第一个候选上，而 run 句柄在正常收尾后不会从成员表清掉
+    pub fn is_done(&self) -> bool {
+        *self.done.borrow()
+    }
+
     pub async fn wait(mut self) {
         if *self.done.borrow() {
             return;
@@ -233,7 +239,16 @@ impl PreparedRun {
             }
             {
                 let mut rt = runtime.lock().await;
-                if rt.run_generation == generation {
+                // 收尾只在非终态时归位 Idle：循环里已写入的 Error / Settled
+                // 是这一轮的真实结局，无条件覆盖等于抹掉。终态由快照/事件面
+                // 消费，下一轮 deliver 的判忙逻辑看 Running / WaitingForUser，
+                // 不受影响
+                if rt.run_generation == generation
+                    && !matches!(
+                        rt.state,
+                        AgentRunState::Error | AgentRunState::Settled | AgentRunState::Cancelled
+                    )
+                {
                     rt.set_state(AgentRunState::Idle);
                 }
             }

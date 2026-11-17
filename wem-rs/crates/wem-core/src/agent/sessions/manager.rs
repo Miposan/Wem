@@ -546,7 +546,11 @@ impl SessionManager {
         }
         // 此处等待的是实际执行任务持有的读租约，不是启动 API 的调用栈。
         // 取消只发出退出信号；写租约返回即表示 loop 与 DoneCallback 都已结束。
-        let _closing = session.wait_closed().await;
+        // 与 unload 同一条纪律：写锁只用来排干在途读者，拿到即释放。
+        // 持锁 await shutdown() 会让之后每个读者（通知循环、投递、派活）
+        // 永久排不上队——公平锁下写者优先，读者会被饿死
+        let closing = session.wait_closed().await;
+        drop(closing);
         session.execution.background.shutdown().await;
         // 本会话的持久进程随 Session 终止；任务登记行由 Session 资源一起释放。
         if let Some(db) = self.deps.db.as_ref() {
@@ -561,23 +565,28 @@ impl SessionManager {
         agent_ids.sort();
         agent_ids.dedup();
 
+        let mut facts_deleted = true;
         if let Some(db) = self.deps.db.as_ref() {
             let conn = crate::repo::init::lock_db(db);
             if let Err(error) =
                 crate::repo::session_repo::delete_session_facts(&conn, &id, &agent_ids)
             {
-                tracing::error!(session = %id, %error, "会话事实删除失败，保留内存会话");
-                return false;
+                tracing::error!(session = %id, %error, "会话事实删除失败，内存实例仍会摘除");
+                facts_deleted = false;
             }
         }
+        // 删除失败也要摘除内存实例：此时它已 closing、令牌已取消、后台已 shutdown，
+        // 留在表里就是僵尸（装载被拒、投递无门，用户只能反复点销毁）。摘掉之后
+        // 重试销毁会走冷路径 destroy_persistent_session，把残留事实再删一次
         let removed = self
             .catalog
             .remove_if(&id, |_, current| std::sync::Arc::ptr_eq(current, &session))
             .is_some();
-        if removed {
+        // 事实没删干净时保留数据目录：消息与工具产物还在引用它
+        if removed && facts_deleted {
             remove_session_data_dir(&id);
         }
-        removed
+        removed && facts_deleted
     }
 
     /// 冷会话销毁：没有 runtime / 任务表可取消，但事件流、agent_inputs、
@@ -944,9 +953,14 @@ impl SessionManager {
         let Some(session) = self.get_session(id) else {
             return false;
         };
-        let Some(_closing) = session.try_close().await else {
+        let Some(closing) = session.try_close().await else {
             return false;
         };
+        // 写锁只用来「排干在途读者」：拿到它即已达标，closing 标志本身
+        // 会挡住后来者（work_lease 取锁后会二次检查该标志）。继续持锁去
+        // await shutdown() 会让之后每个读者永久排不上队——通知循环正是
+        // 这样被饿死，表现是任务完成不再有人被叫醒，而运行中的一轮照常
+        drop(closing);
         session.execution.background.shutdown().await;
         let Some((_, removed_session)) = self
             .catalog

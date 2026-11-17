@@ -86,4 +86,9 @@ impl super::agent_tools::AgentControl for SessionControl {
         let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
         Ok(s.roster().await.sub_agents)
     }
+
+    async fn agent_pool_usage(&self, session_id: &str) -> Result<(usize, usize), String> {
+        let s = session_of(&self.0, session_id).ok_or_else(|| "会话不存在".to_string())?;
+        Ok(s.sub_pool_usage())
+    }
 }

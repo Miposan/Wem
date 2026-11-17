@@ -43,8 +43,11 @@ pub async fn watch_sub_agent_idle(
         let scan = (timeout / 3).clamp(30, 300);
         tokio::time::sleep(Duration::from_secs(scan)).await;
         let timeout_dur = Duration::from_secs(timeout);
-        for entry in sessions.iter() {
-            entry.value().hibernate_idle_sub_agents(timeout_dur).await;
+        // 先收集句柄再逐个 await：在 DashMap 迭代（分片读锁）里跨 await，
+        // 会让该分片上的会话装载 / 销毁全程排队
+        let handles: Vec<Arc<Session>> = sessions.iter().map(|e| e.value().clone()).collect();
+        for session in handles {
+            session.hibernate_idle_sub_agents(timeout_dur).await;
         }
     }
 }

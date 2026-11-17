@@ -13,6 +13,51 @@ use crate::agent::runtime::{
 };
 
 impl Session {
+    /// 池占用（已用, 上限）。agent_list 用它提示「接近上限，考虑释放」——
+    /// 提醒出现在模型准备再派活的时候，而不是随便打断
+    pub(crate) fn sub_pool_usage(&self) -> (usize, usize) {
+        let max = *self
+            .deps
+            .max_sub_agents
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        (self.sub_count(), max)
+    }
+
+    /// 可释放候选清单：已休眠的排最前（名额一样，唤醒成本最低），
+    /// 其次空闲最久的。只取前几个——报错里列二十行没人读
+    async fn release_candidates_hint(&self) -> String {
+        let entries: Vec<(String, Arc<Mutex<AgentEntry>>)> = self
+            .sub_agents
+            .iter()
+            .map(|e| (e.key().clone(), e.value().clone()))
+            .collect();
+        let mut rows: Vec<(bool, u64, String)> = Vec::new();
+        for (id, entry) in entries {
+            let entry = entry.lock().await;
+            let hibernated = entry.runtime.is_none();
+            let idle_min = entry.last_active.elapsed().as_secs() / 60;
+            let label = if entry.name.is_empty() {
+                format!("- {id}")
+            } else {
+                format!("- {} ({id})", entry.name)
+            };
+            rows.push((hibernated, idle_min, label));
+        }
+        rows.sort_by_key(|(hibernated, idle_min, _)| (!*hibernated, std::cmp::Reverse(*idle_min)));
+        rows.iter()
+            .take(5)
+            .map(|(hibernated, idle_min, label)| {
+                if *hibernated {
+                    format!("{label}（已休眠）")
+                } else {
+                    format!("{label}（空闲 {idle_min}m）")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// 派发一个子 agent（spawn_agent 工具的内部实现）。
     /// 异步：立即返回 agent_id，子 agent 的执行在后台跑。
     /// 任务指令作为初始上下文注入（kind=User，sender=agent:main）。
@@ -45,10 +90,12 @@ impl Session {
             .read()
             .unwrap_or_else(|e| e.into_inner());
         if self.sub_count() >= max {
+            // 报错时直接把候选列出来：模型不必再查一次 agent_list 才知道能释放谁
             return Err(format!(
-                "子 agent 池已满（{}/{}）：先释放一个不再需要的子 agent 再新建",
+                "子 agent 池已满（{}/{}）：先释放一个再新建。可优先释放：\n{}",
                 self.sub_count(),
-                max
+                max,
+                self.release_candidates_hint().await
             ));
         }
         // 工具配置只保存筛选策略。显式列表只能缩窄主 agent 的可用范围；
@@ -373,7 +420,12 @@ impl Session {
             self.deps.sub_input_persist_fn(agent_id.clone()),
             self.execution.clone(),
         );
-        let restored = AgentRuntime::from_checkpoint(cp.clone(), self.session_cancel.clone(), deps);
+        let mut restored = AgentRuntime::from_checkpoint(cp.clone(), self.session_cancel.clone(), deps);
+        // fork 与 spawn 共享同一份权限引擎：checkpoint 里那份是克隆副本，
+        // fork 里沉淀的 AllowAlways / DenyAlways 若留在副本上，主 agent 看不到
+        // （spawn 路径 build_sub_runtime 直接共享主 runtime 的 Arc，两条路径
+        // 的权限语义必须一致）
+        restored.permission = main_runtime.lock().await.permission.clone();
         let runtime = Arc::new(Mutex::new(restored));
         let prepared_run = AgentRuntime::prepare_run(
             runtime.clone(),
@@ -450,17 +502,20 @@ impl Session {
                 };
                 (runtime, entry.run.clone())
             };
-            if let Some(run) = run {
-                run.wait().await;
+            // 非阻塞判断这一轮是否真的跑完：等待语义会把整轮扫描钉在第一个
+            // 候选上（run 句柄在正常收尾后不会从成员表清掉，不能按「有没有句柄」
+            // 判断），一旦卡住，后面的 agent 就再也不会被检查——表现正是
+            // 「空闲很久也没休眠」
+            if run.as_ref().is_some_and(|handle| !handle.is_done()) {
+                continue;
             }
-            {
-                let rt = runtime.lock().await;
-                if rt.state != AgentRunState::Idle
-                    || !rt.pending.is_empty()
-                    || rt.pending_interaction.is_some()
-                {
-                    continue;
-                }
+            // 有后台任务在跑就不是「真空闲」：休眠会销毁 runtime，而任务完成
+            // 通知还要送到它这里——先等任务收束，下一轮扫描再看
+            if self.execution.tasks.list().iter().any(|task| {
+                task.agent_id == key
+                    && matches!(task.status, crate::agent::tasks::TaskStatus::Running)
+            }) {
+                continue;
             }
             let mut entry = entry.lock().await;
             if entry.transition.is_some()
@@ -471,9 +526,26 @@ impl Session {
             {
                 continue;
             }
+            // 复查必须在这把 entry 锁里做：deliver_to_sub_agent 全程持 entry 锁、
+            // 加锁顺序同为 entry → runtime。若先在外面复查、再进来摘除，中间刚落
+            // 的一轮会被连 runtime 一起摘掉，而它仍持有 Arc 在跑——之后投递又按
+            // 「休眠唤醒」重建第二份 runtime，同一 agent 的历史被两处并发写
+            {
+                let rt = runtime.lock().await;
+                if rt.state != AgentRunState::Idle
+                    || !rt.pending.is_empty()
+                    || rt.pending_interaction.is_some()
+                {
+                    continue;
+                }
+            }
+            if entry.run.as_ref().is_some_and(|handle| !handle.is_done()) {
+                continue;
+            }
             entry.runtime = None;
             entry.run = None;
             changed = true;
+            tracing::info!(agent = %key, "子 agent 空闲休眠：runtime 已释放，唤醒时从执行流重放");
             if let Some(db) = self.deps.db.as_ref() {
                 crate::repo::agent_repo::update_status(db, &key, "hibernated", "");
             }
@@ -529,6 +601,9 @@ impl Session {
         use wem_protocol::session::DeliveryMode;
         // 统一入口投递：忙则入队等边界、空闲则起一轮。不再直插上下文——
         // 直插会落进「tool_use 已落、tool_result 未落」的执行窗口，撞散配对
+        // 空闲时要不要起一轮由来源决定（与主 agent 同一判据）：进度报告
+        // 只入队，不叫醒空闲子 agent
+        let wake = notice.source.wakes();
         let on_done = Some(self.sub_done_callback(&agent_id));
         let msg = Message::from_parts(
             sender,
@@ -555,7 +630,7 @@ impl Session {
                     request_id: None,
                     on_done,
                     run_lease: Some(run_lease),
-                    wake: true,
+                    wake,
                 },
             )
             .await?
@@ -583,7 +658,7 @@ impl Session {
                     request_id: None,
                     on_done,
                     run_lease: Some(run_lease),
-                    wake: true,
+                    wake,
                 },
             )
             .await?;

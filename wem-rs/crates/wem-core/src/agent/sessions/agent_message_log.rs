@@ -229,12 +229,15 @@ impl AgentMessageLog {
         let conn = crate::repo::init::lock_db(db);
         let rows = crate::repo::session_repo::timeline_rows(&conn, &self.agent_id)
             .map_err(|error| error.to_string())?;
+        // 与 search_archive 同一判据（大小写不敏感）：两个检索入口对同一个
+        // query 给出不同结果，用户会以为搜索坏了
+        let needle = query.to_lowercase();
         Ok(rows
             .into_iter()
             .filter(|row| {
                 row.message
                     .text_content()
-                    .is_some_and(|text| text.contains(query))
+                    .is_some_and(|text| text.to_lowercase().contains(&needle))
             })
             .take(limit)
             .map(|row| row.message)

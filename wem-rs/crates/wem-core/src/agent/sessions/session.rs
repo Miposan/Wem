@@ -134,6 +134,42 @@ pub(crate) struct SessionInit {
 /// 连续唤醒预算默认值（用户输入时重置——用户重新参与就是新一轮对话）
 const WAKE_BUDGET_DEFAULT: usize = 3;
 
+/// 手动占用运行态时的兜底复位。正常路径会先同步复位再 disarm；
+/// 只有「future 被取消 / 压缩内 panic」这类走不到末尾的情形才由 Drop 兜底，
+/// 避免会话永久停在 Running（之后用户消息只会静默入队、没人起轮）
+struct RunPlaceholder {
+    runtime: Arc<Mutex<AgentRuntime>>,
+    armed: bool,
+}
+
+impl RunPlaceholder {
+    fn new(runtime: Arc<Mutex<AgentRuntime>>) -> Self {
+        Self {
+            runtime,
+            armed: true,
+        }
+    }
+
+    /// 正常路径已自行复位：撤销兜底，避免重复写状态
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RunPlaceholder {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let runtime = self.runtime.clone();
+        // Drop 里不能 await：交给后台任务复位，保证取消路径也生效
+        tokio::spawn(async move {
+            runtime.lock().await.set_state(AgentRunState::Idle);
+        });
+    }
+}
+
+
 impl Session {
     // ─── 构造与基础 ──────────────────────────────────────────
 
@@ -178,8 +214,13 @@ impl Session {
         }
     }
 
-    /// 消费本会话任务总线上的完成通知，注入所属 Agent。
-    /// Session 卸载或销毁时由取消令牌结束，不依赖其他会话。
+    /// 通知泵：消费本会话任务总线，把每条通知投递给所属 agent。
+    ///
+    /// 结构分两层：外层循环的唯一职责是「活着」——只有取消、总线关闭、
+    /// Session 释放才退出（各留一条 warn）；单条通知的投递失败或 panic
+    /// 都只影响那一条（deliver_one_notice 内部消化）。此前没有这层边界：
+    /// 一次投递 panic 会无声杀死整个泵，之后所有完成通知都在总线上被
+    /// 丢弃——实拍症状是反复出现「任务通知无接收端」而退出日志一条没有
     pub(crate) fn start_task_notifications(self: &Arc<Self>) {
         let tasks = self.execution.tasks.clone();
         let cancel = self.task_notifications_cancel.clone();
@@ -207,23 +248,42 @@ impl Session {
                     tracing::warn!("任务通知循环退出：Session 已释放");
                     break;
                 };
-                tracing::debug!(session = %session.id, text = %notice.text, "收到任务通知，准备注入");
-                // 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流——
-                // 人类不想读这类噪音；子 agent 汇报与系统提示照常显示
-                if notice.source.shown_in_chat() {
-                    let _ = session.event_tx.send(AgentEvent::SystemNotice {
-                        text: notice.text.clone(),
-                    });
-                }
-                if let Err(error) = session.inject_notice(notice).await {
-                    tracing::warn!(
-                        session = %session.id,
-                        %error,
-                        "任务通知投递失败"
-                    );
-                }
+                session.deliver_one_notice(notice).await;
             }
         });
+    }
+
+    /// 一条通知的完整投递（泵的循环体）：可见性广播 + 路由 + 注入。
+    ///
+    /// panic 隔离与工具执行（tool_executor）同一套纪律：投递路径上任何
+    /// 一处炸掉都转成带原因的 ERROR 后返回，泵继续消费下一条——
+    /// 这也让下一次 panic 第一次变得可诊断
+    async fn deliver_one_notice(self: &Arc<Self>, notice: Notice) {
+        // 机器事件（任务完成 / 定时唤醒）进上下文但不进对话流——
+        // 人类不想读这类噪音；子 agent 汇报与系统提示照常显示
+        if notice.source.shown_in_chat() {
+            let _ = self.event_tx.send(AgentEvent::SystemNotice {
+                text: notice.text.clone(),
+            });
+        }
+        match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+            self.inject_notice(notice),
+        ))
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(session = %self.id, %error, "任务通知投递失败");
+            }
+            Err(payload) => {
+                let reason = crate::agent::runtime::loop_runner::panic_message(&payload);
+                tracing::error!(
+                    session = %self.id,
+                    %reason,
+                    "任务通知注入 panic：已隔离，泵继续运行"
+                );
+            }
+        }
     }
 
     pub(crate) fn stop_task_notifications(&self) {
@@ -588,32 +648,44 @@ impl Session {
             .ok_or_else(|| SnapshotError::NotFound(format!("agent {agent_id} 的事件流")))?;
         let (config, run_state, context_usage, pending_approval, pending_question) =
             if let Some(runtime) = runtime.as_ref() {
-                let rt = runtime.lock().await;
-                let snap = rt.context_manager.lock().await.snapshot();
-                let (pending_approval, pending_question) = match &rt.pending_interaction {
-                    Some(PendingInteraction::Approval(p)) => (
-                        Some(PendingApprovalSnapshot {
-                            approval_id: p.approval_id.clone(),
-                            tool_name: p.tool_name.clone(),
-                            args: p.args.clone(),
-                            message: p.message.clone(),
-                            reason: p.reason.clone(),
-                            suggestions: p.suggestions.clone(),
-                        }),
-                        None,
-                    ),
-                    Some(PendingInteraction::Question(q)) => (
-                        None,
-                        Some(PendingQuestionSnapshot {
-                            questions: q.questions.clone(),
-                            auto_resolution_ms: q.auto_resolution_ms,
-                        }),
-                    ),
-                    None => (None, None),
+                // 先读运行时、放锁，再单独锁上下文管理器：压缩会在 cm 锁内跨网络
+                // await（最长 120s），若这里持着 runtime 锁等 cm，start_chat /
+                // abort / 通知注入会一起卡住
+                let (config, run_state, cm, pending_approval, pending_question) = {
+                    let rt = runtime.lock().await;
+                    let (pending_approval, pending_question) = match &rt.pending_interaction {
+                        Some(PendingInteraction::Approval(p)) => (
+                            Some(PendingApprovalSnapshot {
+                                approval_id: p.approval_id.clone(),
+                                tool_name: p.tool_name.clone(),
+                                args: p.args.clone(),
+                                message: p.message.clone(),
+                                reason: p.reason.clone(),
+                                suggestions: p.suggestions.clone(),
+                            }),
+                            None,
+                        ),
+                        Some(PendingInteraction::Question(q)) => (
+                            None,
+                            Some(PendingQuestionSnapshot {
+                                questions: q.questions.clone(),
+                                auto_resolution_ms: q.auto_resolution_ms,
+                            }),
+                        ),
+                        None => (None, None),
+                    };
+                    (
+                        rt.config.clone(),
+                        rt.state,
+                        rt.context_manager.clone(),
+                        pending_approval,
+                        pending_question,
+                    )
                 };
+                let snap = cm.lock().await.snapshot();
                 (
-                    rt.config.clone(),
-                    rt.state,
+                    config,
+                    run_state,
                     AgentUsageSnapshot {
                         input_tokens: snap.last_usage.input_tokens,
                         output_tokens: snap.last_usage.output_tokens,
@@ -680,6 +752,15 @@ impl Session {
         // 写操作——spawn / complete / cancel 全排队）
         let main_runtime = self.runtime();
         let snapshot = self.sub_snapshots().await;
+        // 每个 agent 名下仍在跑的后台任务数：runtime 状态为 Idle 但还有任务在跑，
+        // 与真正空闲是两回事——休眠判定与界面展示都靠它区分
+        let mut running_tasks: std::collections::HashMap<String, u32> =
+            std::collections::HashMap::new();
+        for task in self.execution.tasks.list() {
+            if matches!(task.status, crate::agent::tasks::TaskStatus::Running) {
+                *running_tasks.entry(task.agent_id.clone()).or_default() += 1;
+            }
+        }
         let main_status = {
             let rt = main_runtime.lock().await;
             rt.state.as_str().to_string()
@@ -700,21 +781,24 @@ impl Session {
                     .as_str()
                     .to_string(),
             };
+            let owned = running_tasks.get(&m.id).copied().unwrap_or(0);
             sub_agents.push(RosterEntry {
                 id: m.id.clone(),
                 agent_id: Some(m.id),
                 name: m.name,
                 summary: m.summary,
                 status,
+                running_tasks: owned,
             });
         }
-        SessionRoster {
+        let roster = SessionRoster {
             main_agent: RosterEntry {
                 id: MAIN_ACTOR.to_string(),
                 agent_id: Some(MAIN_ACTOR.to_string()),
                 name: String::new(),
                 summary: main_status.clone(),
                 status: main_status,
+                running_tasks: running_tasks.get(MAIN_ACTOR).copied().unwrap_or(0),
             },
             sub_agents,
             tasks: self
@@ -728,9 +812,37 @@ impl Session {
                     agent_id: Some(r.agent_id.clone()),
                     name: String::new(),
                     summary: format!("[{}] {}", r.kind.label(), r.summary),
+                    running_tasks: 0,
                 })
                 .collect(),
+        };
+        // 占用摘要写回上下文管理器：环境采集在组装链路里看不到会话成员，
+        // 这份摘要由它带进环境层（一变就走尾部增量，不打断对话）
+        let (used, max) = self.sub_pool_usage();
+        let summary = if used == 0 {
+            String::new()
+        } else {
+            let hibernated = self
+                .sub_agents
+                .iter()
+                .filter(|e| e.value().try_lock().map(|entry| entry.runtime.is_none()).unwrap_or(false))
+                .count();
+            let mut text = format!("{used}/{max}");
+            if hibernated > 0 {
+                text.push_str(&format!("（{hibernated} hibernated）"));
+            }
+            text
+        };
+        // 只在拿得到锁时写：roster 是高频调用（每次元数据推送都会走），
+        // 为了一行环境摘要去排运行时的锁不值得——错过这轮，下一轮补上
+        if let Ok(runtime) = self.runtime().try_lock() {
+            let cm = runtime.context_manager.clone();
+            drop(runtime);
+            if let Ok(mut cm) = cm.try_lock() {
+                cm.set_agent_roster(summary);
+            }
         }
+        roster
     }
 
     // ─── 执行（起一轮 / 打断 / 审批 / 压缩 / 后台回流）────────
@@ -1064,16 +1176,19 @@ impl Session {
                 is_directory: ft.is_dir(),
                 is_file: ft.is_file(),
             });
-            if out.len() >= 200 {
+            if out.len() >= 400 {
                 break;
             }
         }
-        // 目录在前，同组按名排序（与桌面端一致——候选列表可预期）
+        // 先排序再截断（目录在前，同组按名排序——与桌面端一致）。
+        // 先截后排只对任意子集成立：目录多时截断发生在 readdir 顺序里，
+        // 排在后面的文件整组被漏掉
         out.sort_by(|a, b| {
             b.is_directory
                 .cmp(&a.is_directory)
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
+        out.truncate(200);
         Ok(out)
     }
 
@@ -1388,6 +1503,10 @@ impl Session {
             rt.set_state(AgentRunState::Running);
             rt.context_manager.clone()
         };
+        // 占位必须由 RAII 收尾：这条 future 可能被取消（RPC 断开）或在压缩里
+        // panic，天真的「末尾复位」一旦走不到，会话就永久停在 Running，
+        // 之后用户消息只会静默入队、没有人起轮
+        let placeholder = RunPlaceholder::new(runtime.clone());
 
         // 路由：policy.compact_model 优先（provider 成对换；对齐后台压缩的路由），
         // 未配置或查不到回退会话当前模型
@@ -1408,8 +1527,9 @@ impl Session {
             Ok((_model, provider)) => cm.lock().await.compact(provider.as_ref(), &persist).await,
             Err(e) => Err(e),
         };
-        // 恢复空闲（成功失败都恢复——占位只为了压缩期间的互斥）
+        // 正常路径同步复位（调用方紧接着就能起新一轮），并撤掉兜底
         runtime.lock().await.set_state(AgentRunState::Idle);
+        placeholder.disarm();
         result
     }
 
@@ -1428,6 +1548,9 @@ impl Session {
                 return Err("会话空闲且没有排队输入后才能清空".to_string());
             }
             let cm = rt.context_manager.clone();
+            // 先放 runtime 锁再锁 cm：两把锁嵌套会在压缩占着 cm 时把
+            // start_chat / 通知注入一起拖住
+            drop(rt);
             self.agent_message_log().write(&HistoryWrite::Clear)?;
             cm.lock().await.clear_conversation();
         }
@@ -1453,18 +1576,21 @@ impl Session {
         let runtime = self.runtime();
         // 唤醒预算：空闲时自发型通知连续唤醒到次数即停——防自激循环
         //（01 阶段七 dsh 的教训）。预算耗尽仍要投递（内容不丢），只是不再
-        // 起新轮，等下次有人带动；约定型（scheduled）是设定时的承诺，不进预算
-        let wake = notice.source.is_scheduled()
-            || self
-                .wake_budget
-                .fetch_update(
-                    std::sync::atomic::Ordering::AcqRel,
-                    std::sync::atomic::Ordering::Acquire,
-                    |b| (b > 0).then_some(b - 1),
-                )
-                .is_ok();
+        // 起新轮，等下次有人带动；约定型（scheduled）是设定时的承诺，不进预算。
+        // 不会唤醒的来源（任务进度）连预算都不碰：它只排队，等下次本来就
+        // 要动起来时在边界看到
+        let wake = notice.source.wakes()
+            && (notice.source.is_scheduled()
+                || self
+                    .wake_budget
+                    .fetch_update(
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                        |b| (b > 0).then_some(b - 1),
+                    )
+                    .is_ok());
         if !wake {
-            tracing::info!("连续唤醒预算用完，通知只入队、不唤醒");
+            tracing::info!(source = %notice.source.label(), "通知只入队、不唤醒");
         }
 
         // 模型可见的来源前缀：任务完成、定时唤醒、子 agent 汇报各自带标记，
