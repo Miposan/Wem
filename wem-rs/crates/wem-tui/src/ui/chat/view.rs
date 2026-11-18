@@ -341,19 +341,27 @@ fn block_key_at(chat: &ChatState, region: &Region, width: usize, now: u64) -> Bl
     let revs = (region.start..region.start + region.len)
         .map(|i| chat.entry_rev.get(i).copied().unwrap_or(0))
         .collect();
-    let open = if region.len > 1 {
-        chat.group_open(
+    let open: Vec<bool> = if region.len > 1 {
+        let mut states = vec![chat.group_open(
             region.start,
             group_is_edit(&chat.entries, region.start, region.len),
-        )
+        )];
+        // 批内每张卡的开合也要进键：否则点开子卡时键不变、块被复用
+        states.extend((region.start..region.start + region.len).map(
+            |i| match chat.entries.get(i) {
+                Some(ChatEntry::ToolCard { name, .. }) => chat.tool_open(i, name),
+                _ => false,
+            },
+        ));
+        states
     } else {
-        match chat.entries.get(region.start) {
+        vec![match chat.entries.get(region.start) {
             Some(ChatEntry::ToolCard { name, .. }) => chat.tool_open(region.start, name),
             Some(ChatEntry::AssistantText { .. }) => {
                 chat.thinking_open(ThinkingKey::Entry(region.start))
             }
             _ => false,
-        }
+        }]
     };
     // 含运行中工具卡的块才带上秒级戳（耗时文本一秒一变）；其余恒 0，不因此重建
     let animating = chat.entries[region.start..region.start + region.len]
@@ -1001,5 +1009,35 @@ let a = 1;
             )),
             "压缩失败原因应展示（不再静默假成功）"
         );
+    }
+
+    /// 批内单卡的开合必须进块重建键：否则点开子卡时键没变、块被复用，
+    /// 画面一动不动（「点击展开子折叠没反应」的真因——旧用例走的是
+    /// 不带缓存的逻辑行路径，所以一直绿）
+    #[test]
+    fn block_key_tracks_card_open_inside_a_batch() {
+        let mut chat = ChatState::new();
+        for (i, arg) in ["a.md", "b.md"].iter().enumerate() {
+            chat.push_entry(ChatEntry::ToolCard {
+                id: format!("t{i}"),
+                name: "file_read".into(),
+                args_summary: (*arg).into(),
+                status: ToolCallStatus::Done,
+                result: Some("ok".into()),
+                summary: None,
+                progress: None,
+                started: std::time::Instant::now(),
+                duration: None,
+            });
+        }
+        let region = Region {
+            start: 0,
+            len: 2,
+            lead_blank: false,
+        };
+        let before = block_key_at(&chat, &region, 80, 0);
+        chat.toggle_tool(1, "file_read");
+        let after = block_key_at(&chat, &region, 80, 0);
+        assert_ne!(before, after, "子卡开合要改变块键，否则画面不重建");
     }
 }

@@ -214,8 +214,10 @@ pub struct BlockKey {
     pub theme: &'static str,
     /// 块内各条目的内容版本（就地变更 +1）
     pub revs: Vec<u64>,
-    /// 影响本块渲染的展开态（工具/组/thinking 的开合；是否编辑类组）
-    pub open: bool,
+    /// 影响本块渲染的展开态。单条目 = [它自己]；工具批 = [整批是否展开,
+    /// 批内每张卡是否展开]——只记整批的话，点开批里某张卡时键不变、块被
+    /// 复用，画面不动（「点击展开子折叠没反应」正是这个）
+    pub open: Vec<bool>,
     /// 块覆盖的 entry 区间 (start, len)
     pub span: (usize, usize),
     /// 秒级时间戳：**仅当块含运行中的工具卡时才参与比较**（卡上耗时文本一秒一变，
