@@ -474,7 +474,7 @@ async fn first_context_snapshot_uses_model_budget_and_restored_usage() {
     std::fs::remove_dir_all(wem_protocol::paths::session_dir(&id)).ok();
 }
 
-/// 工具调用全链路：模型吐 file_read 调用 → 真实执行 → 结果回灌 → 模型收尾
+/// 工具调用全链路：模型吐 read_file 调用 → 真实执行 → 结果回灌 → 模型收尾
 #[tokio::test(flavor = "multi_thread")]
 async fn tool_call_roundtrip_end_to_end() {
     let dir = work_dir("tools");
@@ -482,7 +482,7 @@ async fn tool_call_roundtrip_end_to_end() {
 
     let provider = Arc::new(MockProvider::new(vec![
         Step::ToolCall {
-            name: "file_read".into(),
+            name: "read_file".into(),
             args: serde_json::json!({"files": [{"path": "a.txt"}]}),
         },
         Step::Text("我已经读完了".into()),
@@ -513,7 +513,7 @@ async fn repaired_tool_args_execute_and_carry_usage_hint() {
 
     let provider = Arc::new(MockProvider::new(vec![
         Step::ToolCallRaw {
-            name: "file_read".into(),
+            name: "read_file".into(),
             args_json: r#"{"files":[{"path":"a.txt"}]} 注意这是相对工作目录的路径"#.into(),
         },
         Step::Text("读完了".into()),
@@ -554,7 +554,7 @@ async fn repaired_tool_args_execute_and_carry_usage_hint() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// 名字兼容层：模型调 `read`（别名）给单数 `path` → 入口映射成 file_read、
+/// 名字兼容层：模型调 `read`（别名）给单数 `path` → 入口映射成 read_file、
 /// 参数归一成 files[0]，照常执行；结果尾部回灌说明与正确用法。
 /// 回归实拍「read 不在当前 agent 可用集合」——此前只有最近邻建议，不执行
 #[tokio::test(flavor = "multi_thread")]
@@ -595,10 +595,10 @@ async fn aliased_tool_name_and_args_execute_with_hint() {
     }
     assert!(
         result.contains("hello-alias"),
-        "别名 read 应映射到 file_read 并真正执行: {result}"
+        "别名 read 应映射到 read_file 并真正执行: {result}"
     );
     assert!(
-        result.contains("[hint]") && result.contains("file_read"),
+        result.contains("[hint]") && result.contains("read_file"),
         "执行后应回灌规范名说明: {result}"
     );
 

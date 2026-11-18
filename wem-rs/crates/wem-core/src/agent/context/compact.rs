@@ -184,7 +184,7 @@ pub(crate) async fn compact(
 /// 摘要里不该出现的伪工具调用标记。
 ///
 /// 依据：历史 6 条压缩摘要里有 5 条把模型写在草稿里的调用搬了进来
-/// （<｜｜DSML｜｜invoke name="file_read">、<parameter name=…> 这类）。残渣
+/// （<｜｜DSML｜｜invoke name="read_file">、<parameter name=…> 这类）。残渣
 /// 一旦进了上下文，就变成下一个模型眼里的「真实调用记录」。这里只负责发现，
 /// 不改写摘要——改写会让摘要与账本脱节
 const PSEUDO_CALL_MARKERS: &[&str] = &[
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn pseudo_call_marker_flags_leaked_markup() {
         assert_eq!(
-            pseudo_call_marker("做了什么 <｜｜DSML｜｜invoke name=\"file_read\"> 等等"),
+            pseudo_call_marker("做了什么 <｜｜DSML｜｜invoke name=\"read_file\"> 等等"),
             Some("｜｜DSML｜｜")
         );
         assert_eq!(
@@ -300,7 +300,7 @@ mod tests {
                 MessageKind::Assistant,
                 vec![ContentBlock::ToolUse {
                     id: "t".into(),
-                    name: "file_read".into(),
+                    name: "read_file".into(),
                     input: json!({"path": "new.rs"}),
                 }],
             ),

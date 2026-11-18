@@ -24,14 +24,14 @@ pub struct ToolDisplay {
     pub key_args: &'static [&'static str],
 }
 
-const FILE_READ: ToolDisplay = ToolDisplay {
+const READ_FILE: ToolDisplay = ToolDisplay {
     edit: false,
     shell: false,
     verb: ("Reading", "Read"),
     // files 是批量形态（数组）：key_arg 取首项的 path
     key_args: &["files", "path", "file_path"],
 };
-const FILE_WRITE: ToolDisplay = ToolDisplay {
+const WRITE_FILE: ToolDisplay = ToolDisplay {
     edit: true,
     shell: false,
     verb: ("Writing", "Wrote"),
@@ -141,8 +141,8 @@ const ASK_USER: ToolDisplay = ToolDisplay {
 /// 已知工具的展示表。新增工具在这里加一行；漏了也不丢信息（回退显示工具名）
 pub fn display_of(name: &str) -> Option<&'static ToolDisplay> {
     match name {
-        "file_read" => Some(&FILE_READ),
-        "file_write" => Some(&FILE_WRITE),
+        "read_file" => Some(&READ_FILE),
+        "write_file" => Some(&WRITE_FILE),
         "apply_patch" => Some(&APPLY_PATCH),
         "grep" => Some(&GREP),
         "glob" => Some(&GLOB),
@@ -200,7 +200,7 @@ pub fn tool_verb_for(name: &str, status: super::chat::ToolCallStatus) -> &'stati
 
 /// 关键参数（键 + 值）：按表的 key_args 顺序取第一个命中的字符串值。
 /// 卡片摘要与审批卡共用——两份各自列键的写法会漂移。
-/// 批量工具（file_read 的 files、task_output 的 task_ids）取首项：标题显示
+/// 批量工具（read_file 的 files、task_output 的 task_ids）取首项：标题显示
 /// 一个具体目标，数量与完整参数在卡片正文里
 pub fn key_arg<'a>(name: &str, args: &'a serde_json::Value) -> Option<(&'static str, &'a str)> {
     let keys = display_of(name)?.key_args;
@@ -247,8 +247,8 @@ mod tests {
     #[test]
     fn predicates_come_from_one_table() {
         assert!(is_edit_tool("apply_patch"));
-        assert!(is_edit_tool("file_write"));
-        assert!(!is_edit_tool("file_read"));
+        assert!(is_edit_tool("write_file"));
+        assert!(!is_edit_tool("read_file"));
         assert!(is_shell_tool("shell_exec"));
     }
 
@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn key_arg_follows_table_order() {
         let args = serde_json::json!({"path": "a.rs", "command": "rm"});
-        assert_eq!(key_arg("file_read", &args), Some(("path", "a.rs")));
+        assert_eq!(key_arg("read_file", &args), Some(("path", "a.rs")));
         assert_eq!(key_arg("shell_exec", &args), Some(("command", "rm")));
         assert_eq!(key_arg("current_time", &args), None, "无关键参数的工具");
         assert_eq!(key_arg("unknown", &args), None, "表外工具");

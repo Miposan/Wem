@@ -20,7 +20,7 @@ use super::rule::parse_rule;
 /// ```json
 /// {
 ///   "bypass": false,
-///   "deny":  ["shell_exec(rm -rf:*)", "file_read(.env)"],
+///   "deny":  ["shell_exec(rm -rf:*)", "read_file(.env)"],
 ///   "ask":   ["shell_exec(npm publish:*)"]
 /// }
 /// ```

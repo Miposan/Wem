@@ -1084,7 +1084,7 @@ mod tests {
         let mut chat = ChatState::new();
         chat.push_entry(sub_card("a1"));
         assert!(chat.has_sub_agent_card("a1"));
-        chat.sub_agent_tool_begin("a1", "file_read");
+        chat.sub_agent_tool_begin("a1", "read_file");
         chat.sub_agent_settle("a1", false);
         assert!(
             matches!(
@@ -1132,7 +1132,7 @@ mod tests {
     fn running_card(id: &str) -> ChatEntry {
         ChatEntry::ToolCard {
             id: id.into(),
-            name: "file_read".into(),
+            name: "read_file".into(),
             args_summary: "a.md".into(),
             status: ToolCallStatus::Running,
             result: None,
@@ -1148,13 +1148,13 @@ mod tests {
     #[test]
     fn tool_group_at_batches_adjacent_tool_cards() {
         let entries = vec![
-            card("file_read"),
-            card("file_read"),
-            card("file_read"),
+            card("read_file"),
+            card("read_file"),
+            card("read_file"),
             ChatEntry::SystemInfo {
                 text: "打断".into(),
             },
-            card("file_read"),
+            card("read_file"),
             card("shell_exec"),
         ];
         // 三连：任意位置问都得到同一组 (0, 3)
@@ -1275,13 +1275,13 @@ mod tests {
     #[test]
     fn open_predicate_matches_toggle() {
         let mut chat = ChatState::new();
-        chat.push_entry(card("file_read")); // 默认折叠
+        chat.push_entry(card("read_file")); // 默认折叠
         chat.push_entry(card("apply_patch")); // 编辑类：默认展开
-        assert!(!chat.tool_open(0, "file_read"));
-        chat.toggle_tool(0, "file_read");
-        assert!(chat.tool_open(0, "file_read"));
-        chat.toggle_tool(0, "file_read");
-        assert!(!chat.tool_open(0, "file_read"));
+        assert!(!chat.tool_open(0, "read_file"));
+        chat.toggle_tool(0, "read_file");
+        assert!(chat.tool_open(0, "read_file"));
+        chat.toggle_tool(0, "read_file");
+        assert!(!chat.tool_open(0, "read_file"));
         assert!(chat.tool_open(1, "apply_patch"));
         chat.toggle_tool(1, "apply_patch");
         assert!(
@@ -1355,26 +1355,26 @@ mod tests {
         let mut chat = ChatState::new();
         chat.apply_event(&AgentEvent::ToolCallBegin {
             id: "t1".into(),
-            name: "file_read".into(),
+            name: "read_file".into(),
             args: serde_json::json!({"path": "a.md"}),
         });
-        assert!(!chat.tool_open(0, "file_read"), "运行中默认只显示标题");
-        chat.toggle_tool(0, "file_read");
-        assert!(chat.tool_open(0, "file_read"), "用户可展开运行中的工具");
+        assert!(!chat.tool_open(0, "read_file"), "运行中默认只显示标题");
+        chat.toggle_tool(0, "read_file");
+        assert!(chat.tool_open(0, "read_file"), "用户可展开运行中的工具");
 
         chat.finish_tool("t1", "ok".into(), false, "读取 a.md".into());
-        assert!(!chat.tool_open(0, "file_read"), "工具结束后立即收回详情");
+        assert!(!chat.tool_open(0, "read_file"), "工具结束后立即收回详情");
 
         chat.settle_run_details();
-        assert!(!chat.tool_open(0, "file_read"), "Run 落定后收起");
-        chat.toggle_tool(0, "file_read");
-        assert!(chat.tool_open(0, "file_read"), "用户仍可手动展开");
+        assert!(!chat.tool_open(0, "read_file"), "Run 落定后收起");
+        chat.toggle_tool(0, "read_file");
+        assert!(chat.tool_open(0, "read_file"), "用户仍可手动展开");
     }
 
     #[test]
     fn live_tools_stay_compact_across_the_whole_run() {
         let mut chat = ChatState::new();
-        for (id, name) in [("t1", "file_read"), ("t2", "grep")] {
+        for (id, name) in [("t1", "read_file"), ("t2", "grep")] {
             chat.apply_event(&AgentEvent::ToolCallBegin {
                 id: id.into(),
                 name: name.into(),
@@ -1383,10 +1383,10 @@ mod tests {
             chat.finish_tool(id, "ok".into(), false, String::new());
         }
 
-        assert!(!chat.tool_open(0, "file_read"));
+        assert!(!chat.tool_open(0, "read_file"));
         assert!(!chat.tool_open(1, "grep"));
         chat.settle_run_details();
-        assert!(!chat.tool_open(0, "file_read"));
+        assert!(!chat.tool_open(0, "read_file"));
         assert!(!chat.tool_open(1, "grep"));
     }
 
@@ -1402,9 +1402,9 @@ mod tests {
             ChatEntry::SystemInfo {
                 text: "打断".into(),
             },
-            card("file_read"),
-            card("file_read"),
-            card("file_read"),
+            card("read_file"),
+            card("read_file"),
+            card("read_file"),
             card("grep"),
         ];
         let groups = tool_groups(&entries);

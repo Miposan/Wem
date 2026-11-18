@@ -24,7 +24,7 @@ fn tool_result_limit(max_tokens: u32) -> usize {
 /// 截断过长的 tool result（零成本；UTF-8 字符边界安全）
 ///
 /// 预算按整个工具结果算（不是单个 Text 子块）——多个子块各自贴线会合计超标。
-/// 只截 Text 子块；Image 子块不截（大小防线在产出侧：file_read 50MB 闸门 +
+/// 只截 Text 子块；Image 子块不截（大小防线在产出侧：read_file 50MB 闸门 +
 /// 投影层缩放，见 file_ops.rs 的 MAX_IMAGE_BYTES）。
 pub(crate) fn constrain_tool_results(messages: &mut [Message], max_tokens: u32) {
     let limit = tool_result_limit(max_tokens);

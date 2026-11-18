@@ -11,9 +11,9 @@ Wem 提供两个编辑工具：
 | 工具 | 方式 | 主要场景 |
 |---|---|---|
 | `apply_patch` | 按上下文匹配并替换 | 修改已有文件的局部内容，可一次改多个文件 |
-| `file_write` | 写入完整文件 | 新建文件，或确实需要整文件重写 |
+| `write_file` | 写入完整文件 | 新建文件，或确实需要整文件重写 |
 
-系统提示和工具描述都优先引导模型使用 `apply_patch`。`file_write` 一旦覆盖既有文件，破坏面就是整个文件。
+系统提示和工具描述都优先引导模型使用 `apply_patch`。`write_file` 一旦覆盖既有文件，破坏面就是整个文件。
 
 ## 一次编辑的完整路径
 
@@ -24,7 +24,7 @@ flowchart TB
     guard -->|"是"| read["本 Agent 读过且 mtime 未变化？"]
     guard -->|"否"| snapshot["创建前快照（无原文）"]
     read -->|"通过"| snapshot
-    read -->|"未读或已变化"| reject["拒绝并提示先 file_read"]
+    read -->|"未读或已变化"| reject["拒绝并提示先 read_file"]
     snapshot --> write["应用修改"]
     write --> diff["生成行级 diff"]
     diff --> touch["记录新的 mtime"]
@@ -80,9 +80,9 @@ new file content
 
 这不是数据库事务。跨文件补丁的失败通常来自某个文件的上下文没匹配上，把全部改动一起回滚会丢掉本来正确的部分。
 
-## file_write
+## write_file
 
-`file_write` 接收完整 `content`，必要时创建父目录。
+`write_file` 接收完整 `content`，必要时创建父目录。
 
 覆盖既有文件前必须通过读前校验：
 
@@ -91,13 +91,13 @@ new file content
 且上次读取后 mtime 未变化
 ```
 
-未读、或读取后被外部修改，工具返回错误并要求先调用 `file_read`。新建文件没有旧内容，直接创建。
+未读、或读取后被外部修改，工具返回错误并要求先调用 `read_file`。新建文件没有旧内容，直接创建。
 
 覆盖成功后，结果包含旧内容到新内容的行级 diff；新建文件则明确标记为 `new file`。
 
 ## 共用编辑守卫
 
-`apply_patch` 和 `file_write` 共用 `edit_guard`：
+`apply_patch` 和 `write_file` 共用 `edit_guard`：
 
 | 阶段 | 行为 |
 |---|---|

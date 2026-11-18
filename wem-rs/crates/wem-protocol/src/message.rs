@@ -13,7 +13,7 @@
 //! AI 与工具的配合在数据上是一问一答，靠 id 配对：
 //!
 //! ```text
-//! Assistant 消息: [ToolUse(id="abc", name="file_read", 参数)]
+//! Assistant 消息: [ToolUse(id="abc", name="read_file", 参数)]
 //! User      消息: [ToolResult(tool_use_id="abc", content=[Text("文件内容...")])]
 //! ```
 //!
@@ -138,7 +138,7 @@ impl ToolArtifactRef {
 
 impl ContentBlock {
     /// 图片扩展名 → MIME 类型；非图片扩展名返回 None。
-    /// 判断「文件是不是图片」（file_read 等）与投影时取 MIME 共用这一处。
+    /// 判断「文件是不是图片」（read_file 等）与投影时取 MIME 共用这一处。
     /// 只列三家协议通吃的格式（Anthropic 仅 png/jpeg/gif/webp，bmp 会被 400）。
     pub fn image_media_type(path: &str) -> Option<&'static str> {
         let ext = path.rsplit('.').next()?.to_ascii_lowercase();

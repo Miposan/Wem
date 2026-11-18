@@ -88,7 +88,7 @@ Electron 生产窗口虽然用 `loadFile` 打开，主进程会只对固定 daem
   "temperature": 0.7,               // number，可选：采样温度
   "system_prompt": "你是…",          // string，可选：自定义系统提示
   "working_dir": "L:/proj",         // string，可选：工作目录（agent 读写文件的根）
-  "allowed_tools": ["file_read"],   // string[]，可选：限定可用工具
+  "allowed_tools": ["read_file"],   // string[]，可选：限定可用工具
   "enabled_apps": ["builtin:web"], // string[]，可选：创建时启用的可选 App
   "global": false,                  // bool，可选：true = 全局助手会话（不属于任何项目）
   "thinking": "high"                // string，可选：思考档位 off/low/medium/high
@@ -838,7 +838,7 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 ```json
 { "type": "thinking_delta", "text": "…" }     // 思考增量（模型在「想」）
 { "type": "text_delta", "text": "…" }          // 正文增量（模型在「说」）——逐字推，界面拼接
-{ "type": "tool_call_begin", "id": "…", "name": "file_read", … }   // 要调工具了
+{ "type": "tool_call_begin", "id": "…", "name": "read_file", … }   // 要调工具了
 { "type": "permission_required", "approval_id": "…", "tool_name": "…", … } // 等审批；回执必须带同一 id
 { "type": "tool_call_end",   "id": "…", … }    // 工具调完了
 { "type": "phase_changed", "…" }               // 阶段变化（准备中 / 执行工具 / …）

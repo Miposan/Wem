@@ -68,7 +68,7 @@ run 1 —— 从你这句话开始，到回复完成结束
 │
 │  loop 1（由你的消息触发）
 │    step 1  请求：把上下文发给模型
-│           模型：要工具 file_read，读 demo.rs
+│           模型：要工具 read_file，读 demo.rs
 │           执行：读取，结果放回上下文
 │           模型：看到代码，要工具 apply_patch 改一处
 │    step 2  执行：修改，diff 放回上下文

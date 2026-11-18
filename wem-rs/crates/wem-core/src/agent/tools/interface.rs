@@ -67,7 +67,7 @@ pub trait Tool: Send + Sync {
 /// 路径解析收在这个方法里：工具用同一个 extract + resolve 辅助函数供
 /// path_targets 和 execute 共用，判定看到的和执行写到的就是同一条路径。
 /// 归一化不做成独立的 normalize(&mut args) 步骤——每个工具的路径字段位置
-/// 不同（file_read 在 path 字段、apply_patch 嵌在补丁正文里），通用默认
+/// 不同（read_file 在 path 字段、apply_patch 嵌在补丁正文里），通用默认
 /// 实现写不出来。
 pub trait FsTool: Tool {
     /// 本次调用要碰的全部路径，已按会话工作目录解析为绝对路径

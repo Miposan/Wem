@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn registry_tracks_builtin_and_mcp_origins() {
         let registry = AppRegistry::new();
-        assert_eq!(registry.origin("file_read"), Some(ToolOrigin::BuiltIn));
+        assert_eq!(registry.origin("read_file"), Some(ToolOrigin::BuiltIn));
         assert!(registry.origins().contains(&ToolOrigin::BuiltIn));
 
         let before = registry.generation();
@@ -190,10 +190,10 @@ mod tests {
     fn mcp_replacement_rejects_collisions_before_mutating() {
         let registry = AppRegistry::new();
         let err = registry
-            .replace_mcp_tools("github", vec![Arc::new(DummyTool("file_read"))], vec![None])
+            .replace_mcp_tools("github", vec![Arc::new(DummyTool("read_file"))], vec![None])
             .expect_err("外部工具不能覆盖其他来源的同名工具");
         assert!(err.contains("conflicts"));
-        assert_eq!(registry.origin("file_read"), Some(ToolOrigin::BuiltIn));
+        assert_eq!(registry.origin("read_file"), Some(ToolOrigin::BuiltIn));
 
         let err = registry
             .replace_mcp_tools(
@@ -242,7 +242,7 @@ mod tests {
         );
         assert!(plain.command_target(&serde_json::json!({})).is_none());
 
-        let fs = registry.get("file_write").unwrap();
+        let fs = registry.get("write_file").unwrap();
         assert!(matches!(fs.handler, ToolHandler::Fs(_)));
         assert!(fs.command_target(&serde_json::json!({})).is_none());
 
@@ -260,7 +260,7 @@ mod tests {
         let registry = AppRegistry::new();
         assert_eq!(
             registry.app_operations(&ToolAppId::builtin("filesystem")),
-            vec!["apply_patch", "file_read", "file_write"]
+            vec!["apply_patch", "read_file", "write_file"]
         );
         assert_eq!(
             registry.app_operations(&ToolAppId::builtin("search")),
@@ -271,13 +271,13 @@ mod tests {
             vec!["shell_exec"]
         );
 
-        let file_read = registry.get("file_read").unwrap();
+        let read_file = registry.get("read_file").unwrap();
         assert_eq!(
-            file_read.app_id.as_ref(),
+            read_file.app_id.as_ref(),
             Some(&ToolAppId::builtin("filesystem"))
         );
-        assert!(!file_read.spec.overview.is_empty());
-        assert_eq!(file_read.spec.model_def().name, "file_read");
+        assert!(!read_file.spec.overview.is_empty());
+        assert_eq!(read_file.spec.model_def().name, "read_file");
     }
 
     #[test]

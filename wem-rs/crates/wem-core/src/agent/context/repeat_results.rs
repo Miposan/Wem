@@ -26,11 +26,11 @@ use wem_protocol::message::{ContentBlock, Message};
 /// 白名单是安全边界的形状，不是越大越好：写入类、shell_exec（同一条命令跑
 /// 两遍、输出一样，那是两次真实执行的事实）、任务类、app 类都不折。
 ///
-/// 现阶段只放 file_read：它的结果只由「这一个文件的当前内容」决定，判据最
+/// 现阶段只放 read_file：它的结果只由「这一个文件的当前内容」决定，判据最
 /// 干净。grep / glob 耦合整个工作区（未跟踪文件的增删不改参数却会改结果），
 /// 语义上同参数同内容折叠也是安全的，但先用最窄的面跑一段时间，观察无异议
 /// 再扩。白名单从宽收窄是零成本的决定，反过来则要重新验证。
-const INSPECT_TOOLS: &[&str] = &["file_read"];
+const INSPECT_TOOLS: &[&str] = &["read_file"];
 
 /// 折叠窗口内完全重复的只读工具结果。
 ///
@@ -193,10 +193,10 @@ mod tests {
             .collect()
     }
 
-    /// 一次 file_read 的完整往返（调用 + 结果）
+    /// 一次 read_file 的完整往返（调用 + 结果）
     fn read_round(id: &str, args: serde_json::Value, body: &str) -> Vec<Message> {
         vec![
-            call_message(&[(id, "file_read", args)]),
+            call_message(&[(id, "read_file", args)]),
             result_message(&[(id, body)]),
         ]
     }
@@ -276,9 +276,9 @@ mod tests {
         let body = "1\tbody\n".to_string();
         let args = serde_json::json!({"path": "a.rs"});
         let messages = vec![
-            call_message(&[("t1", "file_read", args.clone())]),
+            call_message(&[("t1", "read_file", args.clone())]),
             result_message(&[("t1", &body)]),
-            call_message(&[("t2", "file_read", args)]),
+            call_message(&[("t2", "read_file", args)]),
             result_message(&[("t2", &body)]),
         ];
         let registry = crate::agent::tools::AppRegistry::new();

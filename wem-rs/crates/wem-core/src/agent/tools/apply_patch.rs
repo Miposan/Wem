@@ -278,7 +278,7 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
     // 应用前的完整内容副本（成功后计算整文件 diff 输出，供 UI 展示变更）
     let original = content.clone();
 
-    // CRLF 兼容：file_read 输出的行是 LF（剥离 \r），但文件内容可能是 CRLF（Windows）。
+    // CRLF 兼容：read_file 输出的行是 LF（剥离 \r），但文件内容可能是 CRLF（Windows）。
     // 检测到 CRLF 时，hunk 的 old/new 文本的 \n 转 \r\n 再匹配，写回保持原格式。
     let crlf = content.contains("\r\n");
 
@@ -568,7 +568,7 @@ impl Tool for ApplyPatch {
          - `Update File`: include context lines (unchanged) around changes for precise matching.\n\
          - Context must match uniquely — if ambiguous, add more surrounding lines.\n\
          - Files are applied independently: if one fails, others still succeed.\n\
-         - You must `file_read` a file before updating it.\n\
+         - You must `read_file` a file before updating it.\n\
          - Multiple hunks in one file: separate with `@@` on its own line."
     }
 
@@ -596,7 +596,7 @@ impl Tool for ApplyPatch {
         };
 
         // 路径边界不放工具里：编辑不硬绑工作目录——全局助手要改任意项目文件，
-        // file_read/file_write 本就按绝对路径可达。越界由权限引擎的危险路径
+        // read_file/write_file 本就按绝对路径可达。越界由权限引擎的危险路径
         // 检查兜底：工具把全部目标路径交给引擎（path_targets），判定与执行
         // 共用同一条路径解析（edit_guard 头注释同此约定）。
 
@@ -686,7 +686,7 @@ mod tests {
         std::fs::write(&target, "alpha\nbeta\n").unwrap();
         let ctx = super::super::test_support::test_ctx(&dir);
 
-        // 模拟 file_read 记过指纹
+        // 模拟 read_file 记过指纹
         let bytes = std::fs::read(&target).unwrap();
         ctx.resources.file_tracker.touch(
             "main",

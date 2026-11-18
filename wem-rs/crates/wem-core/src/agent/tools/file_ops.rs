@@ -13,7 +13,7 @@ use serde::Deserialize;
 use super::{FsTool, Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 use wem_protocol::message::ContentBlock;
 
-/// file_read 缺省分页上限（不显式传 limit 时的最大行数；对齐 Claude Code 的 2000）
+/// read_file 缺省分页上限（不显式传 limit 时的最大行数；对齐 Claude Code 的 2000）
 const DEFAULT_MAX_LINES: usize = 2000;
 /// 单行显示上限（超长行截断——压缩产物一行几 MB）
 const MAX_LINE_CHARS: usize = 2000;
@@ -60,7 +60,7 @@ struct FileReadEntry {
 #[async_trait]
 impl Tool for FileRead {
     fn name(&self) -> &str {
-        "file_read"
+        "read_file"
     }
     fn description(&self) -> &str {
         "Read file content with line numbers"
@@ -292,7 +292,7 @@ struct FileWriteArgs {
 #[async_trait]
 impl Tool for FileWrite {
     fn name(&self) -> &str {
-        "file_write"
+        "write_file"
     }
     fn description(&self) -> &str {
         "Write content to a file (creates or overwrites)"
@@ -306,7 +306,7 @@ impl Tool for FileWrite {
          **Tips**:\n\
          - Creates parent directories automatically.\n\
          - **Overwrites** existing files — for partial edits, prefer `apply_patch`.\n\
-         - Overwriting an existing file requires reading it first (file_read); \
+         - Overwriting an existing file requires reading it first (read_file); \
            the same read-before-write guard as apply_patch applies.\n\
          - For large files with small changes, use `apply_patch` instead."
     }
@@ -385,7 +385,7 @@ const MAX_IMAGE_BYTES: u64 = 52_428_800; // 50 MB
 /// 读图片文件：大小闸门 + 摘要文字 + 图片路径（投影层组装成 Image 块
 /// 发给多模态模型；超载荷图在投影时缩放）。
 /// 读出内容同样记入 file_tracker——图片与文本走同一守卫协议：不记指纹的话
-/// 「先 file_read 再写」对图片永远无法满足（读了不 touch，写入永远被拒）
+/// 「先 read_file 再写」对图片永远无法满足（读了不 touch，写入永远被拒）
 async fn read_image(ctx: &ToolContext, path: &Path) -> ToolResult {
     let meta = match tokio::fs::metadata(path).await {
         Ok(m) => m,
@@ -432,7 +432,7 @@ mod tests {
         assert_eq!(FileRead.result_spill_limit_chars(), None);
     }
 
-    /// file_write 守卫：未读过的既有文件被拒；读过（touch）后放行且回带 diff；
+    /// write_file 守卫：未读过的既有文件被拒；读过（touch）后放行且回带 diff；
     /// 新建文件直接放行
     #[tokio::test]
     async fn write_guard_requires_read_and_returns_diff() {

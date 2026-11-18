@@ -760,7 +760,7 @@ impl AgentLoop {
             // 这里按 tool_calls 的顺序重排。
             let results = Self::reorder_tool_results(results, &output.tool_calls);
             // 单条消息聚合上限：多个合法结果加起来也不能一次塞进模型上下文。
-            // file_read 等明确豁免的工具保持原样，其余结果超出预算时落盘。
+            // read_file 等明确豁免的工具保持原样，其余结果超出预算时落盘。
             let spillable = results
                 .iter()
                 .map(|outcome| {

@@ -1136,7 +1136,7 @@ mod tests {
     #[tokio::test]
     async fn session_keeps_tool_policy_without_materializing_the_registry() {
         let mgr = SessionManager::new();
-        let expected = vec!["file_read".to_string(), "not_installed_yet".to_string()];
+        let expected = vec!["read_file".to_string(), "not_installed_yet".to_string()];
         let id = mgr
             .create_session(AgentConfig {
                 allowed_tools: expected.clone(),

@@ -1,6 +1,6 @@
 # 三大协议：Chat Completions、Responses、Messages
 
-三家协议回答同一个问题：**把一段对话交给模型，把回答流式拿回来**。三份答卷长得完全不同——对话怎么拆、流怎么描述、工具结果放哪里，各有各的答案。接一个新模型、读那三个客户端、排查协议层的怪事，都得先认识这三份答卷。先看差异有多大——同一条工具结果，模型调了 `file_read`、结果回来了，三家要求的长相就完全不同：
+三家协议回答同一个问题：**把一段对话交给模型，把回答流式拿回来**。三份答卷长得完全不同——对话怎么拆、流怎么描述、工具结果放哪里，各有各的答案。接一个新模型、读那三个客户端、排查协议层的怪事，都得先认识这三份答卷。先看差异有多大——同一条工具结果，模型调了 `read_file`、结果回来了，三家要求的长相就完全不同：
 
 **Chat**：一条独立消息，角色是 `tool`，内容是字符串。
 
@@ -47,7 +47,7 @@ POST {base_url}/chat/completions
 {
   "model": "glm-5.3",
   "messages": [ /* 四条，下面逐条看 */ ],
-  "tools": [{ "type": "function", "function": { "name": "file_read", "description": "……", "parameters": {} } }],
+  "tools": [{ "type": "function", "function": { "name": "read_file", "description": "……", "parameters": {} } }],
   "stream": true
 }
 ```
@@ -76,7 +76,7 @@ POST {base_url}/chat/completions
 { "role": "assistant",
   "reasoning_content": "先看截图里的报错，再读源码定位……",
   "tool_calls": [{ "id": "call_1", "type": "function",
-      "function": { "name": "file_read", "arguments": "{\"path\":\"main.ts\"}" } }] }
+      "function": { "name": "read_file", "arguments": "{\"path\":\"main.ts\"}" } }] }
 ```
 
 先看**思考**——`reasoning_content` 字段装着模型动手前的推理（「先看截图报错，再读源码定位……」）。这个字段**不是 OpenAI 官方的**，是 deepseek 起头、glm/kimi/qwen 跟随的事实标准；它随消息进历史，下一轮全量发回时**必须带上**——**只要开着思考**（`thinking` 给 `enabled`），少一条就回 400，原文是 `The reasoning_content in the thinking mode must be passed back to the API.`；关掉思考则不带也行。为什么非要带：模型要看到自己上一步想了什么，推理才接得上。再看 `tool_calls`：模型决定调工具，每一项是一次调用——`id` 是这次调用的编号（配对用的，见下一条）；`function.name` 是工具名；`arguments` 是工具参数。注意 `arguments` 是 **JSON 字符串**，不是 JSON 对象——模型是逐字生成文本的，参数对它就是一段要写出来的文字，协议干脆让它以字符串形态传输：发送方序列化、接收方解析。
@@ -115,7 +115,7 @@ POST {base_url}/chat/completions
 
 ```text
 {"choices":[{"delta":{"tool_calls":[
-    {"index":0,"id":"call_a","function":{"name":"file_read","arguments":""}},
+    {"index":0,"id":"call_a","function":{"name":"read_file","arguments":""}},
     {"index":1,"id":"call_b","function":{"name":"grep","arguments":""}}]}}]}
 {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pa"}}]}}]}
 {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"q\""}}]}}]}
@@ -197,7 +197,7 @@ POST {base_url}/responses
 {
   "model": "deepseek-v4-flash",
   "input": [ /* 五条，下面逐条看 */ ],
-  "tools": [{ "type": "function", "name": "file_read", "description": "……", "parameters": {} }],
+  "tools": [{ "type": "function", "name": "read_file", "description": "……", "parameters": {} }],
   "stream": true
 }
 ```
@@ -231,7 +231,7 @@ POST {base_url}/responses
 **第四条，function_call——模型要调工具。**
 
 ```json
-{ "type": "function_call", "call_id": "call_1", "name": "file_read", "arguments": "{……}" }
+{ "type": "function_call", "call_id": "call_1", "name": "read_file", "arguments": "{……}" }
 ```
 
 工具调用是**顶层 item，没有 role**；工具声明也是**平铺**的（没有 `function` 包一层），`arguments` 同样是 JSON 字符串。
@@ -308,7 +308,7 @@ POST {base_url}/messages
   "system": "……",
   "max_tokens": 8192,
   "messages": [ /* 三条，下面逐条看 */ ],
-  "tools": [{ "name": "file_read", "description": "……", "input_schema": {} }],
+  "tools": [{ "name": "read_file", "description": "……", "input_schema": {} }],
   "stream": true
 }
 ```
@@ -327,7 +327,7 @@ POST {base_url}/messages
 
 ```json
 { "role": "assistant", "content": [{ "type": "tool_use", "id": "toolu_1",
-    "name": "file_read", "input": { "path": "main.ts" } }] }
+    "name": "read_file", "input": { "path": "main.ts" } }] }
 ```
 
 工具声明用 `input_schema`，工具入参 `input` 直接是 JSON 对象，没有「字符串」这一层。

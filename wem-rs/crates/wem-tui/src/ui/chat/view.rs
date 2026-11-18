@@ -883,7 +883,7 @@ let a = 1;
         let mut app = test_app().await;
         app.main.chat.push_entry(ChatEntry::ToolCard {
             id: "t1".into(),
-            name: "file_read".into(),
+            name: "read_file".into(),
             args_summary: "a.md".into(),
             status: ToolCallStatus::Done,
             result: Some("  1\thello\n".into()),
@@ -1080,7 +1080,7 @@ let a = 1;
         for (i, arg) in ["a.md", "b.md"].iter().enumerate() {
             chat.push_entry(ChatEntry::ToolCard {
                 id: format!("t{i}"),
-                name: "file_read".into(),
+                name: "read_file".into(),
                 args_summary: (*arg).into(),
                 status: ToolCallStatus::Done,
                 result: Some("ok".into()),
@@ -1096,7 +1096,7 @@ let a = 1;
             lead_blank: false,
         };
         let before = block_key_at(&chat, &region, 80, 0);
-        chat.toggle_tool(1, "file_read");
+        chat.toggle_tool(1, "read_file");
         let after = block_key_at(&chat, &region, 80, 0);
         assert_ne!(before, after, "子卡开合要改变块键，否则画面不重建");
     }

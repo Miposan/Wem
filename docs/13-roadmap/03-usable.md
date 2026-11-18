@@ -19,7 +19,7 @@
 - **2.2 VSCode 端**：新工程 `wem-vscode/`（宿主 + webview + 编辑器集成 + IPC server）。实施出入：全目录 alias 零改动复用 wem-web、electronFS 接缝注入替代 props 化、新增 `session.list_files` RPC。
 - **2.3 撤销**：`sessions/snapshots.rs` 的 SnapshotStore + 编辑工具落盘前的编排（快照出口，轮内去重挂在 AgentLoop 实例）+ `/rewind`（TUI 浮层；恢复前自动存「撤销前」点，撤销自身可再撤销；服务端 SystemNotice 告知模型）。快照不落事件流（附属数据，文件系统为唯一存储）。
 - **2.4 审查**：数据层就绪（快照原文 + patch 结果；hunk 落点记录随 VSCode 端 diff 交互一起做）；交互 UI 归 VSCode 端 v0.2。
-- **2.5 贴图**：协议附件通道（ChatParams.attachments → 会话数据目录物化 → 消息内 Image 块）、投影层统一缩放（超载图重编码 PNG，不再报错让模型自救；file_read 的读取上限放宽到 50MB 防手滑）、TUI 的 `@图片路径` 入口（发送时拆 token 为附件）；Web 端入口（拖拽/粘贴）与 VSCode 端（webview 剪贴板）随各自批次。
+- **2.5 贴图**：协议附件通道（ChatParams.attachments → 会话数据目录物化 → 消息内 Image 块）、投影层统一缩放（超载图重编码 PNG，不再报错让模型自救；read_file 的读取上限放宽到 50MB 防手滑）、TUI 的 `@图片路径` 入口（发送时拆 token 为附件）；Web 端入口（拖拽/粘贴）与 VSCode 端（webview 剪贴板）随各自批次。
 - **2.6 审批补全**：判定链定序（session allow 压在 ask 与危险路径之前）、所有 Ask 生成精确到本次目标的建议、TUI 的 a（始终允许）/d（始终拒绝）就位；Web/VSCode 端浮层随批次。
 - **2.7 daemon 小修**：错误文案改 Display + SessionBusy 整句中文；孤儿会话（创建未发消息）恢复时物化补索引；死代码清理（`list_rows_by_session` 链）。
 
@@ -45,7 +45,7 @@
 ## 2.3 编辑信任：撤销与快照
 
 - **现状**：agent 改动没有文件快照，没有任何回退入口——bypass 模式下用户事先没看过 diff，事后只能靠 git，而改动可能和自己的未提交工作混在一起。
-- **动作**：编辑工具（apply_patch / file_write）落盘前把目标文件原文存入会话数据目录（`sessions/<id>/snapshots/`，按 turn 聚合索引）；事件流记快照点（供恢复与 UI 列表）；新增 `/rewind`（TUI 命令 + VSCode 命令）列出快照点并恢复选中；保留策略按会话寿命 + 条数上限。
+- **动作**：编辑工具（apply_patch / write_file）落盘前把目标文件原文存入会话数据目录（`sessions/<id>/snapshots/`，按 turn 聚合索引）；事件流记快照点（供恢复与 UI 列表）；新增 `/rewind`（TUI 命令 + VSCode 命令）列出快照点并恢复选中；保留策略按会话寿命 + 条数上限。
 - **落点**：tools/（快照挂钩与共享守卫）、sessions（存储与事件）、两端 UI。
 - **验收**：让 agent 改三个文件 → /rewind 列出该轮快照点 → 恢复后三个文件逐字节回到改前；快照随会话销毁清理。
 
@@ -58,7 +58,7 @@
 
 ## 2.5 贴图输入
 
-- **现状**：读图链路完整（file_read → Image 块 → 三协议投影 → 无 vision 模型降级），但用户没有任何入口把图片交给模型：ChatParams 只有 `message: String`。
+- **现状**：读图链路完整（read_file → Image 块 → 三协议投影 → 无 vision 模型降级），但用户没有任何入口把图片交给模型：ChatParams 只有 `message: String`。
 - **动作**：协议层 ChatParams 加附件（图片路径数组）；图片物化到会话数据目录、消息块存路径（与工具结果的 Image 块同构）；三端入口——TUI 粘贴图片路径 / 拖拽（终端能力有限，先支持路径粘贴与 `@` 补全图片文件）、Web 拖拽与粘贴、VSCode webview 剪贴板粘贴（paste 事件直接拿 blob）。上限与缩放策略归 provider 投影层统一（超限自动缩放，不再报错让模型自救）。
 - **落点**：protocol/session.rs、daemon/ws、三端 UI、provider 投影（缩放）。
 - **验收**：VSCode 面板里 Ctrl+V 一张截图 → 消息带上图片 → 模型（有 vision）描述出图内容；无 vision 的模型收到文字占位不报错。

@@ -117,7 +117,7 @@ mod tests {
     fn start_tool(app: &mut App) {
         app.main.chat.push_entry(ChatEntry::ToolCard {
             id: "c1".into(),
-            name: "file_read".into(),
+            name: "read_file".into(),
             args_summary: "a.md".into(),
             status: ToolCallStatus::Running,
             result: None,

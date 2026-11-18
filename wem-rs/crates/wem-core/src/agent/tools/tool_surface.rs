@@ -267,14 +267,14 @@ mod tests {
 
     #[test]
     fn empty_allowed_means_all() {
-        let all = s(&["file_read", "shell_exec", "spawn_agent"]);
+        let all = s(&["read_file", "shell_exec", "spawn_agent"]);
         assert_eq!(effective_tools(ToolRole::Main, &[], &all), all);
     }
 
     #[test]
     fn role_specific_agent_tools_do_not_leak() {
         let all = s(&[
-            "file_read",
+            "read_file",
             "spawn_agent",
             "fork_current",
             "release_agent",
@@ -284,12 +284,12 @@ mod tests {
             "shell_exec",
         ]);
         let got = effective_tools(ToolRole::SubAgent, &[], &all);
-        assert_eq!(got, s(&["file_read", "send_to_main", "shell_exec"]));
+        assert_eq!(got, s(&["read_file", "send_to_main", "shell_exec"]));
         // 白名单能裁掉能力工具（spawn_agent / send_to_sub_agent），裁不掉回传
         // 通道：没有 send_to_main，子 agent 跑完也交不回结果
-        let explicit = s(&["file_read", "spawn_agent", "send_to_sub_agent"]);
+        let explicit = s(&["read_file", "spawn_agent", "send_to_sub_agent"]);
         let got = effective_tools(ToolRole::SubAgent, &explicit, &all);
-        assert_eq!(got, s(&["file_read", "send_to_main"]));
+        assert_eq!(got, s(&["read_file", "send_to_main"]));
 
         let got = effective_tools(ToolRole::Main, &[], &all);
         assert!(!got.contains(&"send_to_main".to_string()));
@@ -300,9 +300,9 @@ mod tests {
     /// 生效，因为只有子 agent 的白名单起裁剪作用
     #[test]
     fn unknown_names_silently_dropped_for_sub_agent() {
-        let all = s(&["file_read", "shell_exec"]);
-        let got = effective_tools(ToolRole::SubAgent, &s(&["file_read", "nope"]), &all);
-        assert_eq!(got, s(&["file_read"]));
+        let all = s(&["read_file", "shell_exec"]);
+        let got = effective_tools(ToolRole::SubAgent, &s(&["read_file", "nope"]), &all);
+        assert_eq!(got, s(&["read_file"]));
     }
 
     /// 主 agent 的工具面跟着注册表走：配置里那份白名单即使写着别的名字，
@@ -310,8 +310,8 @@ mod tests {
     /// 「当时的全部工具」，于是后加的内置工具（history_search 等）永远不可见
     #[test]
     fn main_agent_ignores_stale_allowlist() {
-        let all = s(&["file_read", "history_search", "timer"]);
-        let stale = s(&["file_read", "document_read", "send_to_agent"]);
+        let all = s(&["read_file", "history_search", "timer"]);
+        let stale = s(&["read_file", "document_read", "send_to_agent"]);
         assert_eq!(effective_tools(ToolRole::Main, &stale, &all), all);
     }
 
@@ -320,15 +320,15 @@ mod tests {
     #[test]
     fn sub_agent_keeps_protocol_tools_under_allowlist() {
         let all = s(&[
-            "file_read",
+            "read_file",
             "spawn_agent",
             "send_to_main",
             "send_to_sub_agent",
         ]);
-        let stale = s(&["file_read"]);
+        let stale = s(&["read_file"]);
         let got = effective_tools(ToolRole::SubAgent, &stale, &all);
         assert!(got.contains(&"send_to_main".to_string()), "{got:?}");
-        assert!(got.contains(&"file_read".to_string()), "{got:?}");
+        assert!(got.contains(&"read_file".to_string()), "{got:?}");
         assert!(
             !got.contains(&"spawn_agent".to_string()),
             "子 agent 不能再派子 agent: {got:?}"
@@ -341,12 +341,12 @@ mod tests {
         let generation = registry.generation();
         let set = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &[], 0);
         assert_eq!(set.generation(), generation);
-        assert!(set.contains("file_read"));
+        assert!(set.contains("read_file"));
         assert!(!set.contains("spawn_agent"));
 
         registry.remove_origin(&crate::agent::tools::ToolOrigin::BuiltIn);
-        assert!(!registry.all_names().iter().any(|name| name == "file_read"));
-        assert!(set.contains("file_read"), "Step 快照不随工具箱变化");
+        assert!(!registry.all_names().iter().any(|name| name == "read_file"));
+        assert!(set.contains("read_file"), "Step 快照不随工具箱变化");
     }
 
     #[test]
@@ -371,7 +371,7 @@ mod tests {
             wem_protocol::context::ContextPolicy::default().tool_schema_budget,
         );
 
-        assert!(set.contains("file_read"));
+        assert!(set.contains("read_file"));
         assert!(set.contains("app_list"));
         assert!(!set.contains("web_fetch"));
         assert!(set.discoverable_app_ids().contains("builtin:web"));
@@ -393,7 +393,7 @@ mod tests {
         let registry = AppRegistry::new();
         let set = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &s(&["builtin:web"]), 1);
 
-        assert!(set.contains("file_read"), "核心工具不受可选 App 预算影响");
+        assert!(set.contains("read_file"), "核心工具不受可选 App 预算影响");
         assert!(!set.contains("web_fetch"));
         assert!(set.deferred_app_ids().contains(&"builtin:web".to_string()));
     }

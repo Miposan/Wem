@@ -10,7 +10,7 @@ AI 先读源码、搜索配置，再修改文件，然后运行测试。测试�
 
 ```json
 {
-  "name": "file_read",
+  "name": "read_file",
   "arguments": "{\"path\":\"src/main.rs\"}"
 }
 ```
@@ -50,8 +50,8 @@ App 是能力包，operation 是具体动作。
 
 ```text
 builtin:filesystem
-  file_read
-  file_write
+  read_file
+  write_file
   apply_patch
 
 builtin:shell
@@ -234,7 +234,7 @@ pub trait Tool: Send + Sync {
 }
 ```
 
-默认策略保守：默认不并发，文字结果超过五万字符时完整落盘，参数没有额外语义校验。`file_read` 返回 `None`，表示读取 artifact 的结果不再落盘，避免“读落盘文件又生成新落盘文件”的循环。
+默认策略保守：默认不并发，文字结果超过五万字符时完整落盘，参数没有额外语义校验。`read_file` 返回 `None`，表示读取 artifact 的结果不再落盘，避免“读落盘文件又生成新落盘文件”的循环。
 
 ## 六、执行链
 
@@ -444,7 +444,7 @@ allowed_apps 策略
 
 | App                   | operation                                                                                                             |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| builtin:filesystem    | `file_read`、`file_write`、`apply_patch`                                                                        |
+| builtin:filesystem    | `read_file`、`write_file`、`apply_patch`                                                                        |
 | builtin:search        | `glob`、`grep`                                                                                                    |
 | builtin:shell         | `shell_exec`                                                                                                        |
 | builtin:history       | `history_search`                                                                                                    |

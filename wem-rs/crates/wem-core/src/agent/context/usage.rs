@@ -326,7 +326,7 @@ mod tests {
     #[test]
     fn tool_schema_is_part_of_the_context_estimate() {
         let tools = vec![ToolDef {
-            name: "file_read".into(),
+            name: "read_file".into(),
             description: "read a file".into(),
             input_schema: serde_json::json!({
                 "type": "object",

@@ -809,7 +809,7 @@ mod tests {
         assert!(text_end.is_empty(), "文本块结束不能伪造成空 ID 的工具调用");
 
         p.parse_event(
-            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_1","name":"file_read","input":{}}}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_1","name":"read_file","input":{}}}"#,
         );
         let tool_end = p.parse_event(r#"{"type":"content_block_stop","index":1}"#);
         assert!(matches!(

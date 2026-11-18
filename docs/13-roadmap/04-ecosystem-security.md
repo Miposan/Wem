@@ -29,7 +29,7 @@
 - **3.8 e2e**：已实施（首批四场景）——mock provider + 完整装配（内存 DB + mock 路由 + 真实工具集），覆盖：工具调用全链路、超窗压缩重发、断流保全、预算熔断。取消配对/子 agent 派发等场景随稳定性需求再扩（设施已就位）。
 - **3.9 可观测**：已实施（关键节点）——loop 起止（耗时/成败）、每次工具（名称/耗时/成败/字节）、权限判定（deny/ask 走 info）、压缩触发（前后用量）。
 - **3.10 MCP**：部分实施——readOnlyHint 进并发分类（只读工具可并发）、HTTP 形态（Streamable HTTP 端点，配置 `url` 字段）、工具按 server 来源注册；运行期 `tools/list_changed` 会重新发现工具并原子替换注册表集合，当前 Step 继续使用旧快照，下一步使用新 generation。
-- **3.11 工具长尾**：已实施——grep 增强（output_mode/head_limit/case_insensitive、点目录跳过（.git 不再进搜索面）、spawn_blocking + 取消检查、单文件 5MB 上限、截断给总数）、file_read 分页提示（默认 2000 行、超长行截断、续读指引）、apply_patch（Add File 剥前导 +、纯插入 hunk 明确报错、失败信息带 hunk 首行）、知识库工具模型面文案统一英文、shell 可配置（`[agent].shell`）、单条截断落盘挪进会话数据目录。
+- **3.11 工具长尾**：已实施——grep 增强（output_mode/head_limit/case_insensitive、点目录跳过（.git 不再进搜索面）、spawn_blocking + 取消检查、单文件 5MB 上限、截断给总数）、read_file 分页提示（默认 2000 行、超长行截断、续读指引）、apply_patch（Add File 剥前导 +、纯插入 hunk 明确报错、失败信息带 hunk 首行）、知识库工具模型面文案统一英文、shell 可配置（`[agent].shell`）、单条截断落盘挪进会话数据目录。
 - **3.12 沙箱**：设计稿已立，实装独立立项。
 
 ## 3.1 daemon 鉴权
@@ -44,7 +44,7 @@
 - **现状**：危险文件清单只有 wem.json / shell rc / 若干配置文件（`safety.rs`），.env、.ssh/、.aws/、.npmrc、.netrc、*.pem 都不在；且 shell 系工具没有路径能力面——`cat wem.json`、`cat .env` 在 bypass 下全部放行，密钥进上下文再落盘。
 - **动作**：补全敏感文件名与目录清单（.env*、.ssh/**、.aws/**、.npmrc、.netrc、*.pem、*.key）；shell 命令做读取侧识别（cat/type/Get-Content 命中敏感路径 → Confirm）。
 - **落点**：permission/safety.rs、tools/danger.rs。
-- **验收**：`shell_exec "cat .env"` 触发询问；file_read 读 .ssh/id_rsa 触发询问（即使 bypass）。
+- **验收**：`shell_exec "cat .env"` 触发询问；read_file 读 .ssh/id_rsa 触发询问（即使 bypass）。
 
 ## 3.3 声明式扩展面
 
@@ -111,7 +111,7 @@
 ## 3.11 工具面长尾
 
 - **grep 增强**：加 output_mode（content/files_with_matches/count）、head_limit、大小写开关；遍历搬 `spawn_blocking`、循环内查 cancel、排除 .git 点目录、单文件大小上限；截断时给出总命中数。
-- **file_read 分页提示**：输出总行数，「lines 1-100 of 900；用 offset=101 继续」；默认行数上限与单行截断（对齐 Claude Code 的 2000 行 / 2000 字符）。
+- **read_file 分页提示**：输出总行数，「lines 1-100 of 900；用 offset=101 继续」；默认行数上限与单行截断（对齐 Claude Code 的 2000 行 / 2000 字符）。
 - **apply_patch 位置语义**：纯插入 hunk 不再必然失败（空 old_text 的边界处理）；`@@ 锚点` 与 `*** End of File` 语义；Add File 剥前导 `+`；失败信息带 hunk 首行与候选行号。
 - **工具文案语言统一**：知识库 5 个工具的中文指南与错误串改英文（模型面统一英文）。
 - **shell 可配置**：AgentSettings 加 shell 项（默认现状；Unix 取 $SHELL，Windows 可指 pwsh）。

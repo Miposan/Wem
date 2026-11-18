@@ -849,14 +849,14 @@ mod tests {
                 },
                 ContentBlock::ToolUse {
                     id: "call-1".into(),
-                    name: "file_read".into(),
+                    name: "read_file".into(),
                     input: serde_json::json!({"path": "wem.json"}),
                 },
             ],
         );
         assert_eq!(
             content_summary(&message, 200, &HashMap::new()),
-            "file_read  {\"path\":\"wem.json\"}  │  先读取 配置文件"
+            "read_file  {\"path\":\"wem.json\"}  │  先读取 配置文件"
         );
     }
 
@@ -864,19 +864,19 @@ mod tests {
     fn tool_previews_include_arguments_and_result_body() {
         let call = Message::assistant_tool_calls(vec![ContentBlock::ToolUse {
             id: "call-1".into(),
-            name: "file_read".into(),
+            name: "read_file".into(),
             input: serde_json::json!({"path": "main.ts"}),
         }]);
         let result = Message::tool_result("call-1", "文件第一行\n文件第二行", false);
-        let names = HashMap::from([("call-1".to_string(), "file_read".to_string())]);
+        let names = HashMap::from([("call-1".to_string(), "read_file".to_string())]);
 
         assert_eq!(
             content_summary(&call, 200, &names),
-            "file_read  {\"path\":\"main.ts\"}"
+            "read_file  {\"path\":\"main.ts\"}"
         );
         assert_eq!(
             content_summary(&result, 200, &names),
-            "file_read · 文件第一行 文件第二行"
+            "read_file · 文件第一行 文件第二行"
         );
     }
 
@@ -913,7 +913,7 @@ mod tests {
         user.created_at_ms = 1_700_000_000_000;
         let call = Message::assistant_tool_calls(vec![ContentBlock::ToolUse {
             id: "call-1".into(),
-            name: "file_read".into(),
+            name: "read_file".into(),
             input: serde_json::json!({"path": "main.ts"}),
         }]);
         let result = Message::tool_result("call-1", "工具返回的正文", false);
@@ -934,7 +934,7 @@ mod tests {
                     generation: 7,
                     deferred_apps: Vec::new(),
                     tools: vec![ContextToolDefinition {
-                        name: "file_read".into(),
+                        name: "read_file".into(),
                         description: "read a file".into(),
                         input_schema: serde_json::json!({"type": "object"}),
                     }],
@@ -1006,7 +1006,7 @@ mod tests {
             "Environment 未显示 System"
         );
         assert!(
-            environment.contains("file_read"),
+            environment.contains("read_file"),
             "Environment 未显示工具名"
         );
         assert!(
@@ -1023,7 +1023,7 @@ mod tests {
         );
         assert!(environment.contains("hooknote"), "Environment 未显示 Hook");
         let narrow_environment = draw_screen_size(&mut app, 60, 20);
-        for expected in ["Environment", "SYSTEM", "file_read"] {
+        for expected in ["Environment", "SYSTEM", "read_file"] {
             assert!(
                 narrow_environment.contains(expected),
                 "60x20 Environment 缺少 {expected:?}: {narrow_environment}"

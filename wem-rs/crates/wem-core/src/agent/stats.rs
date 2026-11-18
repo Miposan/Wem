@@ -106,7 +106,7 @@ mod tests {
         s.record_step();
         s.record_tokens(100, 50);
         s.record_tokens(200, 80);
-        s.record_tools(&[("file_read", false), ("grep", false), ("shell_exec", true)]);
+        s.record_tools(&[("read_file", false), ("grep", false), ("shell_exec", true)]);
         s.record_completed();
         s.record_error();
 
@@ -117,12 +117,12 @@ mod tests {
         assert_eq!(snap.completed, 1);
         assert_eq!(snap.errors, 1);
         assert_eq!(snap.tools.len(), 3);
-        let file_read = snap
+        let read_file = snap
             .tools
             .iter()
-            .find(|(n, _, _)| n == "file_read")
+            .find(|(n, _, _)| n == "read_file")
             .unwrap();
-        assert_eq!(file_read.2, 0);
+        assert_eq!(read_file.2, 0);
         let shell = snap
             .tools
             .iter()
@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn tool_stats_sort_by_calls_desc() {
         let s = AgentStats::new();
-        s.record_tools(&[("grep", false), ("grep", false), ("file_read", false)]);
+        s.record_tools(&[("grep", false), ("grep", false), ("read_file", false)]);
         let snap = s.snapshot();
         assert_eq!(snap.tools[0].0, "grep");
         assert_eq!(snap.tools[0].1, 2);

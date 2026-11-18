@@ -19,7 +19,7 @@ flowchart LR
 
 ## 一、快照什么时候创建
 
-`apply_patch` 和 `file_write` 在写入既有文件之前调用 `ToolResources.snapshot`。
+`apply_patch` 和 `write_file` 在写入既有文件之前调用 `ToolResources.snapshot`。
 
 同一轮内：
 

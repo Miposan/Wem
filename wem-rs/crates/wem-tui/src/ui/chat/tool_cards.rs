@@ -588,7 +588,7 @@ fn strip_patch_banner<'a>(name: &str, clean: &'a str) -> &'a str {
     }
 }
 
-/// 工具折叠摘要：按工具语义化（避免拿内容首行当摘要——file_read 首行是带行号的内容，
+/// 工具折叠摘要：按工具语义化（避免拿内容首行当摘要——read_file 首行是带行号的内容，
 /// 又长又没信息量）。apply_patch 用 diff 统计（+N −M），读/搜类用行数，其余截短首行。
 fn tool_summary(name: &str, res: &str) -> String {
     match name {
@@ -603,7 +603,7 @@ fn tool_summary(name: &str, res: &str) -> String {
             }
             res.lines().next().unwrap_or("").chars().take(40).collect()
         }
-        "file_read" => format!("读取 {} 行", res.lines().count()),
+        "read_file" => format!("读取 {} 行", res.lines().count()),
         "grep" => {
             if res.lines().count() == 1 && res.contains("No matches") {
                 "无匹配".to_string()
@@ -644,9 +644,9 @@ mod tests {
 
     #[test]
     fn tool_summary_semantics() {
-        // file_read → 行数；编辑类（apply_patch）→ diff 统计；其他 → 首行截短
+        // read_file → 行数；编辑类（apply_patch）→ diff 统计；其他 → 首行截短
         assert_eq!(
-            tool_summary("file_read", "  1\thello\n  2\tworld\n"),
+            tool_summary("read_file", "  1\thello\n  2\tworld\n"),
             "读取 2 行"
         );
         assert_eq!(
@@ -680,7 +680,7 @@ mod tests {
         );
         let fail = "1 succeeded, 1 failed.\nrun.rs — Failed to write";
         assert_eq!(strip_patch_banner("apply_patch", fail), fail);
-        assert_eq!(strip_patch_banner("file_read", ok), ok, "非补丁工具不裁");
+        assert_eq!(strip_patch_banner("read_file", ok), ok, "非补丁工具不裁");
     }
 
     /// 展开态：单卡最多铺 EXPANDED_MAX_ROWS 行，其余收进「还有 N 行」——
@@ -700,7 +700,7 @@ mod tests {
             .collect();
         app.main.chat.push_entry(ChatEntry::ToolCard {
             id: "t1".into(),
-            name: "file_read".into(),
+            name: "read_file".into(),
             args_summary: "big.txt".into(),
             status: ToolCallStatus::Done,
             result: Some(body),
@@ -770,7 +770,7 @@ mod tests {
         let long = "x".repeat(300);
         app.main.chat.push_entry(ChatEntry::ToolCard {
             id: "t1".into(),
-            name: "file_read".into(),
+            name: "read_file".into(),
             args_summary: "wide.txt".into(),
             status: ToolCallStatus::Done,
             result: Some(long),
@@ -1000,7 +1000,7 @@ mod tests {
         let mut app = test_app().await;
         app.main.chat.push_entry(ChatEntry::ToolCard {
             id: "t1".into(),
-            name: "file_read".into(),
+            name: "read_file".into(),
             args_summary: "a.md".into(),
             status: ToolCallStatus::Done,
             result: Some("  1\thello\n  2\tworld\n".into()),
@@ -1085,7 +1085,7 @@ mod tests {
     async fn done_card_reports_elapsed_only_when_slow() {
         let mut fast = test_app().await;
         fast.main.chat.push_entry(card(
-            "file_read",
+            "read_file",
             "a.md",
             ToolCallStatus::Done,
             Some(Duration::from_millis(300)),
@@ -1096,7 +1096,7 @@ mod tests {
 
         let mut slow = test_app().await;
         slow.main.chat.push_entry(card(
-            "file_read",
+            "read_file",
             "a.md",
             ToolCallStatus::Done,
             Some(Duration::from_secs(12)),
@@ -1134,7 +1134,7 @@ mod tests {
         let mut app = test_app().await;
         for arg in ["a.md", "b.md", "c.md"] {
             app.main.chat.push_entry(card(
-                "file_read",
+                "read_file",
                 arg,
                 ToolCallStatus::Done,
                 Some(Duration::from_millis(100)),
@@ -1170,7 +1170,7 @@ mod tests {
     async fn batch_header_flags_failures_in_error_color() {
         let mut app = test_app().await;
         app.main.chat.push_entry(card(
-            "file_read",
+            "read_file",
             "a.md",
             ToolCallStatus::Done,
             Some(Duration::from_millis(100)),
@@ -1207,7 +1207,7 @@ mod tests {
     async fn running_batch_keeps_the_running_card_visible() {
         let mut app = test_app().await;
         app.main.chat.push_entry(card(
-            "file_read",
+            "read_file",
             "a.md",
             ToolCallStatus::Done,
             Some(Duration::from_millis(100)),
@@ -1238,7 +1238,7 @@ mod tests {
         let mut app = test_app().await;
         for arg in ["a.md", "b.md", "c.md"] {
             app.main.chat.push_entry(card(
-                "file_read",
+                "read_file",
                 arg,
                 ToolCallStatus::Done,
                 Some(Duration::from_millis(100)),
@@ -1282,7 +1282,7 @@ mod tests {
         app.main.chat.toggle_latest_group();
         assert!(app.main.chat.group_open(0, false), "第二档：清单保持展开");
         assert!(
-            (0..3).all(|i| app.main.chat.tool_open(i, "file_read")),
+            (0..3).all(|i| app.main.chat.tool_open(i, "read_file")),
             "第二档把批里的卡全部展开（子折叠打得开）"
         );
         app.main.chat.toggle_latest_group();
@@ -1296,7 +1296,7 @@ mod tests {
         let mut app = test_app().await;
         for arg in ["a.md", "b.md"] {
             app.main.chat.push_entry(card(
-                "file_read",
+                "read_file",
                 arg,
                 ToolCallStatus::Done,
                 Some(Duration::from_millis(100)),
@@ -1321,10 +1321,10 @@ mod tests {
             .iter()
             .find(|(_, ei)| *ei == 1)
             .expect("组内每张卡都应登记为可点行");
-        assert!(!app.main.chat.tool_open(1, "file_read"), "子卡默认折叠");
+        assert!(!app.main.chat.tool_open(1, "read_file"), "子卡默认折叠");
         app.handle_tool_click(row);
         assert!(
-            app.main.chat.tool_open(1, "file_read"),
+            app.main.chat.tool_open(1, "read_file"),
             "单击子卡应展开它自己（idx={idx}, row={row}）"
         );
         assert!(app.main.chat.group_open(0, false), "整批仍然展开");
@@ -1335,7 +1335,7 @@ mod tests {
     async fn single_tool_card_is_not_wrapped_in_a_group_header() {
         let mut app = test_app().await;
         app.main.chat.push_entry(card(
-            "file_read",
+            "read_file",
             "a.md",
             ToolCallStatus::Done,
             Some(Duration::from_millis(100)),

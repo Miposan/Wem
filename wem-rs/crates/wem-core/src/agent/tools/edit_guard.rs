@@ -1,8 +1,8 @@
-//! EditGuard — 编辑类工具（apply_patch / file_write）共用的守卫与回显
+//! EditGuard — 编辑类工具（apply_patch / write_file）共用的守卫与回显
 //!
 //! 两件事只此一份，不留给第三份实现的机会：
 //! - 编辑前校验：文件已存在时须「本 agent 读过且 mtime 未变」，否则拒绝
-//!   （防覆盖用户手改；file_write 不再有绕过守卫的特殊地位）
+//!   （防覆盖用户手改；write_file 不再有绕过守卫的特殊地位）
 //! - 落盘后回带行级 diff（模型与 UI 都能看到确切改了什么）
 //!
 //! 路径边界不在这里：编辑不硬绑工作目录（全局助手要改任意项目文件），
@@ -15,7 +15,7 @@ use super::ToolContext;
 use super::file_tracker::VerifyError;
 
 /// 编辑前校验：文件已存在时必须「本 agent 读过且内容指纹一致」——未读过或
-/// 被外部改过一律拒绝并要求先 file_read；文件不存在（新建）直接放行。
+/// 被外部改过一律拒绝并要求先 read_file；文件不存在（新建）直接放行。
 pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result<(), String> {
     let Ok(meta) = tokio::fs::metadata(path).await else {
         return Ok(()); // 新建：无既有内容可覆盖，无需先读

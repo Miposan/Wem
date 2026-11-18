@@ -176,7 +176,7 @@ mod tests {
             MessageKind::Assistant,
             vec![ContentBlock::ToolUse {
                 id: id.into(),
-                name: "file_read".into(),
+                name: "read_file".into(),
                 input: json!({"path": path}),
             }],
         )

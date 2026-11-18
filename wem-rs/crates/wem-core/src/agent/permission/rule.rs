@@ -3,7 +3,7 @@
 //! 照搬 Claude Code permissionRuleParser.ts（解析）+ filesystem.ts matchingRuleForInput（匹配）。
 //!
 //! 两类匹配语义（按工具性质区分，由调用方 match_rule 选择）：
-//! - 路径匹配（file_read/write/edit）：rule_content 是路径模式 → globset glob 匹配
+//! - 路径匹配（read_file/write/edit）：rule_content 是路径模式 → globset glob 匹配
 //! - 命令匹配（shell_exec）：rule_content 是命令模式 → 前缀语义（prefix:*）或精确
 //!
 //! globset（ripgrep 同源）负责路径模式的高性能编译式匹配；

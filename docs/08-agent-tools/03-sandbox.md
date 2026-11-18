@@ -61,7 +61,7 @@ full  -> 不限制网络
 - MCP stdio server；
 - 其它后续增加的外部进程工具。
 
-`file_read`、`file_write`、`apply_patch` 这些进程内工具不经过 OS 沙箱；它们依赖路径权限检查。未来的第三方进程工具也必须走统一启动器。
+`read_file`、`write_file`、`apply_patch` 这些进程内工具不经过 OS 沙箱；它们依赖路径权限检查。未来的第三方进程工具也必须走统一启动器。
 
 ```mermaid
 flowchart LR

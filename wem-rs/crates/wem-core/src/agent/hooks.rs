@@ -272,7 +272,7 @@ fn classify_output(stdout: &str, code: Option<i32>) -> HookOutcome {
     }
 }
 
-/// glob 匹配（matcher 用，如 "file_*" 匹配 "file_read"）
+/// glob 匹配（matcher 用，如 "file_*" 匹配 "read_file"）
 fn glob_match(pattern: &str, s: &str) -> bool {
     globset::Glob::new(pattern)
         .ok()

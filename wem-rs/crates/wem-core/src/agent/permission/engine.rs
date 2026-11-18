@@ -491,7 +491,7 @@ mod tests {
             LoadedRule {
                 source: RuleSource::Project,
                 behavior: Behavior::Deny,
-                value: RuleValue::tool("file_write"),
+                value: RuleValue::tool("write_file"),
             },
         ]);
         set.add_session(
@@ -508,14 +508,14 @@ mod tests {
         assert_eq!(rules.len(), 4);
         assert_eq!(rules[0].value.tool_name, "shell_exec"); // Session deny 最前
         assert_eq!(rules[0].source, RuleSource::Session);
-        assert_eq!(rules[1].value.tool_name, "file_write"); // Project deny
+        assert_eq!(rules[1].value.tool_name, "write_file"); // Project deny
         assert_eq!(rules[2].behavior, Behavior::Ask); // ask 组在后
         assert_eq!(rules[3].behavior, Behavior::Allow); // allow 组最后
     }
 
     fn call_read(paths: &[PathBuf]) -> ToolFacts<'_> {
         ToolFacts {
-            name: "file_read",
+            name: "read_file",
             paths,
             command: None,
             provider_verdict: None,
@@ -637,7 +637,7 @@ mod tests {
 
         let mut rules = RuleSet::default();
         rules.add_session(
-            RuleValue::with_content("file_read", p2.to_string_lossy()),
+            RuleValue::with_content("read_file", p2.to_string_lossy()),
             Behavior::Deny,
         );
         let mut engine = PermissionEngine::with_rules(rules, false);
@@ -648,11 +648,11 @@ mod tests {
 
         let mut rules = RuleSet::default();
         rules.add_session(
-            RuleValue::with_content("file_read", p1.to_string_lossy()),
+            RuleValue::with_content("read_file", p1.to_string_lossy()),
             Behavior::Allow,
         );
         rules.add_session(
-            RuleValue::with_content("file_read", p2.to_string_lossy()),
+            RuleValue::with_content("read_file", p2.to_string_lossy()),
             Behavior::Ask,
         );
         let mut engine = PermissionEngine::with_rules(rules, false);
@@ -664,7 +664,7 @@ mod tests {
         let mut rules = RuleSet::default();
         for path in [&p1, &p2] {
             rules.add_session(
-                RuleValue::with_content("file_read", path.to_string_lossy()),
+                RuleValue::with_content("read_file", path.to_string_lossy()),
                 Behavior::Allow,
             );
         }
@@ -781,7 +781,7 @@ mod tests {
         };
         assert_eq!(suggestions.len(), 1);
         eng2.apply_approval(&ApprovalDecision::AllowAlways {
-            rule: RuleValue::with_content("file_read", wem_json.to_string_lossy()),
+            rule: RuleValue::with_content("read_file", wem_json.to_string_lossy()),
         });
         assert!(matches!(
             eng2.check(&call_read(std::slice::from_ref(&wem_json))),

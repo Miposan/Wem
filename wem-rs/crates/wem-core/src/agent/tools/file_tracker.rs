@@ -1,7 +1,7 @@
 //! 文件修改追踪——Session 内按 agent 隔离，记录最后操作文件时的内容指纹。
 //!
-//! file_read 与编辑类工具执行后调用 touch 记录内容指纹；
-//! file_write / apply_patch 执行前调用 verify 检查文件是否被外部改过。
+//! read_file 与编辑类工具执行后调用 touch 记录内容指纹；
+//! write_file / apply_patch 执行前调用 verify 检查文件是否被外部改过。
 //! 不一致 = 文件被外部修改 → 拒绝编辑，要求重新读取。
 //!
 //! 按 (agent_id, 归一化路径) 做 key——Session 由所属实例隔离。
@@ -66,7 +66,7 @@ impl FileReadTracker {
     ///
     /// 返回 Ok(()) = 安全，可以编辑。
     /// 返回 Err(VerifyError) = 从未读过 / 被外部改过——两种要区别对待：
-    /// 整文件覆盖（file_write）一律拒绝；按上下文匹配的 apply_patch 只需刷新
+    /// 整文件覆盖（write_file）一律拒绝；按上下文匹配的 apply_patch 只需刷新
     pub fn verify(
         &self,
         agent_id: &str,
@@ -107,12 +107,12 @@ impl std::fmt::Display for VerifyError {
         match self {
             Self::NotRead => write!(
                 f,
-                "File has not been read by this agent. Use file_read first to see current content."
+                "File has not been read by this agent. Use read_file first to see current content."
             ),
             Self::Modified { recorded, current } => write!(
                 f,
                 "File has been modified since last read (size {recorded} → {current} bytes). \
-                 Re-read it with file_read before editing."
+                 Re-read it with read_file before editing."
             ),
         }
     }

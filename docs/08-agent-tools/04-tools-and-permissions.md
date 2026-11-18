@@ -62,7 +62,7 @@ App 状态只解释能力面，权限系统仍只认工具名、路径、命令�
   "bypass": false,
   "deny": [
     "shell_exec(rm -rf:*)",
-    "file_read(.env)"
+    "read_file(.env)"
   ],
   "ask": [
     "shell_exec(git push:*)"

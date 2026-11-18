@@ -240,7 +240,7 @@ mod tests {
             .execute(serde_json::json!({"app_id": "builtin:filesystem"}), &ctx)
             .await;
         assert!(!get.is_error(), "{}", get.content);
-        assert!(get.content.contains("file_read"), "{}", get.content);
+        assert!(get.content.contains("read_file"), "{}", get.content);
         assert!(get.content.contains("apply_patch"), "{}", get.content);
 
         let shell = AppGet

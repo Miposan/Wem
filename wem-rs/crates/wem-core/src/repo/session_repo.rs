@@ -1536,7 +1536,7 @@ mod tests {
             MessageKind::Assistant,
             vec![ContentBlock::ToolUse {
                 id: "call_1".into(),
-                name: "file_read".into(),
+                name: "read_file".into(),
                 input: serde_json::json!({}),
             }],
         );

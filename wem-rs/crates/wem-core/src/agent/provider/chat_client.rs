@@ -513,7 +513,7 @@ mod tests {
 
     #[test]
     fn parse_tool_call_begin() {
-        let data = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"name":"file_read"}}]}}]}"#;
+        let data = r#"{"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"name":"read_file"}}]}}]}"#;
         let events = ChatStreamParser::new().parse_event(data);
         assert!(matches!(
             events[0],
@@ -554,7 +554,7 @@ mod tests {
         let mut p = ChatStreamParser::new();
         let begin = p.parse_event(
             r#"{"choices":[{"delta":{"tool_calls":[
-                {"index":0,"id":"call_a","function":{"name":"file_read","arguments":""}},
+                {"index":0,"id":"call_a","function":{"name":"read_file","arguments":""}},
                 {"index":1,"id":"call_b","function":{"name":"grep","arguments":""}}
             ]}}]}"#,
         );
@@ -591,7 +591,7 @@ mod tests {
                 },
                 ContentBlock::ToolUse {
                     id: "call_1".into(),
-                    name: "file_read".into(),
+                    name: "read_file".into(),
                     input: serde_json::json!({"path":"a.rs"}),
                 },
             ],

@@ -62,7 +62,7 @@ pub(crate) fn tools_section(guides: &[(&str, &str)]) -> String {
          every file you touch for one change (add/update/delete mixed) goes into the same call. \
          Never split a multi-file change into several apply_patch calls: files are applied \
          independently and failures are isolated per file.\n\
-         - Batch reads: pass every path or id you need to ONE call (file_read `files`, \
+         - Batch reads: pass every path or id you need to ONE call (read_file `files`, \
          task_output `task_ids`). Reading files or tasks one by one costs one full request each.\n"
         .to_string();
     for (name, guide) in guides {
@@ -91,7 +91,7 @@ pub(crate) fn rules_section() -> String {
      ### General\n\
      - Use tools proactively instead of guessing.\n\
      - Read before write — always read a file before editing it.\n\
-     - Minimal edits — prefer apply_patch over file_write for modifications; change only what is needed.\n\
+     - Minimal edits — prefer apply_patch over write_file for modifications; change only what is needed.\n\
      - On tool failure, explain the error and adjust your approach; do not retry the same thing unchanged.\n\
      - Natural context awareness — you can see the user's current editor context. Use it naturally without mentioning \"system\", \"context\", or how you obtained it.\n\
      - Concise responses: be brief and direct."

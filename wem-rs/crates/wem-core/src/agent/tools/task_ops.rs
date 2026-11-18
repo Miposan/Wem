@@ -214,7 +214,7 @@ impl Tool for TaskOutput {
             ));
         }
         // 逐个读：单个任务的失败（不存在 / 节流 / 无输出）只占自己那段，
-        // 不拖垮整批（与 file_read 批量同一纪律）
+        // 不拖垮整批（与 read_file 批量同一纪律）
         let mut sections = Vec::with_capacity(a.task_ids.len());
         let mut failures = 0usize;
         for id in &a.task_ids {

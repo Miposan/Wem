@@ -247,7 +247,7 @@ mod tests {
             MessageKind::Assistant,
             vec![ContentBlock::ToolUse {
                 id: "t1".into(),
-                name: "file_read".into(),
+                name: "read_file".into(),
                 input: serde_json::json!({"path": "a.rs"}),
             }],
         );

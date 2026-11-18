@@ -256,7 +256,7 @@ impl AgentLoop {
         for s in &scheduled {
             match s {
                 Scheduled::Blocked(tc) => {
-                    // 名字写错是模型侧的常见失误（read / file_read 这类近似名）。
+                    // 名字写错是模型侧的常见失误（read / read_file 这类近似名）。
                     // 给一条最近邻建议，让模型下一步就能自纠，而不是继续猜
                     let hint = tool_hint(&tc.name, &available_tools(tool_set)).unwrap_or_default();
                     results.push(ToolCallOutcome {
@@ -841,7 +841,7 @@ fn tool_hint(name: &str, available: &[&str]) -> Option<String> {
     if available.contains(&name) {
         return None;
     }
-    // 模型常把参数一起塞进名字（`file_read path=a.txt`）：只对首个 token 建议
+    // 模型常把参数一起塞进名字（`read_file path=a.txt`）：只对首个 token 建议
     // 祈使句而不是问句：数据里「Did you mean」出现后模型仍会重复同一个
     // 错名——「改用 X」是可直接执行的动作，「你是想说 X 吗」还要它自己决策
     Some(match suggest_tool(tool_name_token(name), available) {
@@ -856,7 +856,7 @@ fn tool_name_token(name: &str) -> &str {
 }
 
 /// 未知工具名的最近邻建议：编辑距离不超过 3 且最短者。
-/// 模型常把工具名写成短名（read 之于 file_read）——一条带建议的错误
+/// 模型常把工具名写成短名（read 之于 read_file）——一条带建议的错误
 /// 能让它下一步就自纠，否则会在后续轮次里继续猜
 fn suggest_tool(name: &str, available: &[&str]) -> Option<String> {
     const MAX_DISTANCE: usize = 3;
@@ -872,7 +872,7 @@ fn suggest_tool(name: &str, available: &[&str]) -> Option<String> {
     best.map(|(candidate, _)| candidate.to_string())
 }
 
-/// 名字距离：后缀命中按 1 计——模型常省略前缀（read 之于 file_read 的
+/// 名字距离：后缀命中按 1 计——模型常省略前缀（read 之于 read_file 的
 /// 编辑距离是 5，纯编辑距离会把它排到 grep 后面）；同族按 2 计——首个下划线
 /// 之前的段相同就是同一个工具族的动作名（shell_command 之于 shell_exec 的
 /// 编辑距离是 7，纯编辑距离会把它们判成毫不相干）
@@ -883,7 +883,7 @@ fn name_distance(name: &str, candidate: &str) -> usize {
     if candidate.ends_with(name) || name.ends_with(candidate) {
         return 1;
     }
-    // 同一组词换个顺序（read_file ↔ file_read）：纯编辑距离是 9，会把最像的
+    // 同一组词换个顺序（read_file ↔ read_file）：纯编辑距离是 9，会把最像的
     // 候选直接排除；按「下划线分词后集合相等」判，这种错法一次就能纠回来
     if same_words_in_any_order(name, candidate) {
         return 1;
@@ -894,7 +894,7 @@ fn name_distance(name: &str, candidate: &str) -> usize {
     edit_distance(name, candidate)
 }
 
-/// 下划线分词后两组词是否相同（顺序无关）：read_file 与 file_read 是同一组词。
+/// 下划线分词后两组词是否相同（顺序无关）：read_file 与 read_file 是同一组词。
 /// 要求词数 > 1——单词名靠编辑距离就够了，不必另开一条规则
 fn same_words_in_any_order(a: &str, b: &str) -> bool {
     let mut left: Vec<&str> = a.split('_').filter(|w| !w.is_empty()).collect();
@@ -936,14 +936,14 @@ mod tests {
     /// 短名 → 最近的完整名；差太远的名字不瞎猜
     #[test]
     fn suggest_tool_picks_nearest_name() {
-        let available = ["file_read", "file_write", "shell_exec", "grep"];
+        let available = ["read_file", "write_file", "shell_exec", "grep"];
         assert_eq!(
             suggest_tool("read", &available).as_deref(),
-            Some("file_read")
+            Some("read_file")
         );
         assert_eq!(
             suggest_tool("write", &available).as_deref(),
-            Some("file_write")
+            Some("write_file")
         );
         assert_eq!(suggest_tool("zzzzzz", &available), None);
     }
@@ -961,10 +961,10 @@ mod tests {
     /// 每一档都走同一个 tool_hint，不留「只有 Blocked 有建议」的口子）
     #[test]
     fn unknown_tool_names_get_a_suggestion_or_the_available_list() {
-        let available = ["file_read", "file_write", "shell_exec", "grep"];
+        let available = ["read_file", "write_file", "shell_exec", "grep"];
         assert_eq!(
             tool_hint("read", &available).as_deref(),
-            Some(" Use \'file_read\' instead.")
+            Some(" Use \'read_file\' instead.")
         );
         let unknown = tool_hint("zzzzzz", &available).expect("认不出也要给可用清单");
         assert!(unknown.contains("Available tools:"), "{unknown}");
@@ -977,42 +977,42 @@ mod tests {
     /// 纯编辑距离会把它判成「完全不相干」，只能给一屏可用清单
     #[test]
     fn family_names_are_suggested() {
-        let available = ["file_read", "file_write", "shell_exec", "grep"];
+        let available = ["read_file", "write_file", "shell_exec", "grep"];
         assert_eq!(
             tool_hint("shell_command", &available).as_deref(),
             Some(" Use \'shell_exec\' instead.")
         );
     }
 
-    /// 词序颠倒（read_file ↔ file_read）：编辑距离是 9，纯距离会判成不相干，
+    /// 词序颠倒（read_file ↔ read_file）：编辑距离是 9，纯距离会判成不相干，
     /// 于是只给一屏可用清单——模型下一轮往往继续用同一个错名
     #[test]
     fn reordered_words_are_suggested() {
         let available = [
-            "file_read",
-            "file_write",
+            "read_file",
+            "write_file",
             "shell_exec",
             "grep",
             "apply_patch",
         ];
         assert_eq!(
-            tool_hint("read_file", &available).as_deref(),
-            Some(" Use \'file_read\' instead.")
+            tool_hint("file_read", &available).as_deref(),
+            Some(" Use \'read_file\' instead.")
         );
         assert_eq!(
-            tool_hint("write_file", &available).as_deref(),
-            Some(" Use \'file_write\' instead.")
+            tool_hint("file_write", &available).as_deref(),
+            Some(" Use \'write_file\' instead.")
         );
     }
 
-    /// 名字里夹带参数（`file_read path=a.txt`）时按首个 token 建议；
+    /// 名字里夹带参数（`read_file path=a.txt`）时按首个 token 建议；
     /// 名字本身可用的不给建议
     #[test]
     fn tool_name_with_arguments_is_advised_by_its_first_token() {
-        let available = ["file_read", "file_write", "shell_exec", "grep"];
+        let available = ["read_file", "write_file", "shell_exec", "grep"];
         assert_eq!(
-            tool_hint("file_read path=a.txt", &available).as_deref(),
-            Some(" Use \'file_read\' instead."),
+            tool_hint("read_file path=a.txt", &available).as_deref(),
+            Some(" Use \'read_file\' instead."),
             "参数写进名字也认得出是同一个工具"
         );
         assert_eq!(
@@ -1021,7 +1021,7 @@ mod tests {
             "首个 token 之外的部分不影响建议"
         );
         assert_eq!(
-            tool_hint("file_read", &available),
+            tool_hint("read_file", &available),
             None,
             "名字可用：权限拒绝/参数无效不是名字写错，不给建议"
         );
