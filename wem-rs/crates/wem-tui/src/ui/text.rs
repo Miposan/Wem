@@ -208,7 +208,11 @@ pub(crate) fn fmt_elapsed(d: std::time::Duration) -> String {
     format!("{}h{:02}m", m / 60, m % 60)
 }
 
-const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// 转圈字形：8 点盲文（占满格高）。此前用 6 点盲文（⠋⠙⠹…），它在多数终端
+/// 字体里只画下半格，横向虽然对齐，视觉中线却比文字低——用户反馈「转圈和
+/// 文字不垂直居中」。圆形类字形（◐◓◑◒）在 CJK 终端是「模糊宽度」，可能占
+/// 两列，反而更歪；盲文宽度确定是 1 列
+const SPINNER_FRAMES: &[&str] = &["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
 
 /// 执行中工具卡/状态的 spinner 帧（tick 驱动轮播）
 pub(crate) fn spinner_char(frame: u32) -> &'static str {
@@ -226,6 +230,20 @@ mod tests {
         assert_eq!(fmt_elapsed(std::time::Duration::from_secs(12)), "12s");
         assert_eq!(fmt_elapsed(std::time::Duration::from_secs(200)), "3m20s");
         assert_eq!(fmt_elapsed(std::time::Duration::from_secs(3900)), "1h05m");
+    }
+
+    /// spinner 每帧必须占一列：模糊宽度的字形在 CJK 终端会变两列，把整行
+    /// 顶歪（这正是不用 ◐◓◑◒ 这类圆形字的原因）
+    #[test]
+    fn spinner_frames_are_single_column() {
+        use unicode_width::UnicodeWidthStr;
+        for frame in SPINNER_FRAMES {
+            assert_eq!(
+                UnicodeWidthStr::width(*frame),
+                1,
+                "spinner 帧宽度必须是 1 列: {frame}"
+            );
+        }
     }
 
     #[test]
