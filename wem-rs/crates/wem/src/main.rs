@@ -30,6 +30,12 @@ struct Args {
     #[arg(short = 'C', long = "cd", value_name = "DIR")]
     cd: Option<PathBuf>,
 
+    /// 开输入延迟分段追踪（read→handle→frame + 字间隔），日志写 %TEMP%\wem-input-trace.log。
+    /// 性能问题的第一步永远是先开它拿数据（等价于环境变量 WEM_TUI_TRACE_INPUT=1，
+    /// 但不用记两个 shell 各自的设变量语法）
+    #[arg(long = "trace-input")]
+    trace_input: bool,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -56,6 +62,11 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    if args.trace_input {
+        // 与 WEM_TUI_TRACE_INPUT=1 等价：run.rs 只认这个开关。
+        // unsafe 合法：此刻还在 main 顶部、单线程阶段，没有别的线程在读环境变量
+        unsafe { std::env::set_var("WEM_TUI_TRACE_INPUT", "1") };
+    }
     match args.command {
         Some(Command::Daemon { host, port }) => {
             wem_daemon::daemon_main::run_daemon(&host, port).await?
