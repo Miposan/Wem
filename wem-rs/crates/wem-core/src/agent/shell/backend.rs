@@ -146,12 +146,17 @@ impl ShellBackend {
              **Two ways to run it** (both through this one tool):\n\
              - One-shot — wait up to `timeout_secs` (default 5s, **capped at 10s**——\n\
                the loop is blocked while waiting); still running after that → moves to the\n\
-               background and returns a task id — end your turn and a completion notice\n\
-               wakes you when it ends (task_output is for when you need mid-flight\n\
-               output).\n\
-             - `command` + `run_in_background: true` — start it and return a handle immediately;\n\
-               read its output incrementally with `task_output`, stop it with `task_terminate`.\n\
-               A completion notice arrives when it ends.\n\
+               background and returns a task id.\n\
+             - `command` + `run_in_background: true` — start it and return a handle\n\
+               immediately; stop it with `task_terminate`.\n\
+             **After starting a background command, end your turn and wait for its\n\
+             completion notice** (exit status + output tail): the notice wakes you by\n\
+             itself, so do not call `task_output` to find out whether it finished.\n\
+             Reading its output while it still runs is for a concrete need — it looks hung,\n\
+             or you must inspect mid-flight output to decide the next step; for periodic\n\
+             progress set `report_every_secs` (1..=3600, background only) and it pushes\n\
+             elapsed time + output tail every that many seconds (off by default, and it\n\
+             never wakes an idle agent).\n\
              **When to use**: Build tools, package managers, git, or other CLI utilities.\n\
              **Tips**:\n\
              - Always fill `description`: one short line in the user's language saying what the\n\
@@ -161,19 +166,9 @@ impl ShellBackend {
              - The default foreground wait is 5s; longer commands automatically become background tasks.\n\
              - Use `run_in_background: true` when you know a command is long and can start\n\
                other work immediately.\n\
-             - Running a long task and wanting to know how it is going mid-way? Set\n\
-               `report_every_secs` (1..=3600, background commands only): the task sends\n\
-               `elapsed time + output tail` back as a progress message every that many\n\
-               seconds, so you do not poll `task_output` and do not need a `timer`.\n\
-               Off by default; progress messages never wake an idle agent on their own.\n\
-             - Background tasks report back on their own: when one finishes you get a\n\
-               completion notice with exit status and output tail — just end your turn and\n\
-               the notice wakes you. Never start a background command whose only purpose is\n\
-               waiting or pacing yourself (sleep loops are rejected). Time-based reminders\n\
-               belong to the `timer` tool.\n\
-             - Check a task's status sparingly: one check with a concrete question (hung\n\
-               task, need mid-flight output) is fine; re-checking every few seconds just to\n\
-               see if it finished is polling and wastes turns.\n\
+             - Never start a background command whose only purpose is waiting or pacing\n\
+               yourself (sleep loops are rejected). Time-based reminders belong to the\n\
+               `timer` tool.\n\
              - Dangerous commands trigger a confirmation prompt before running — describe the\n\
                consequences when proposing one.\n\
              - For searching files by content use `grep`; by name use `glob` — more reliable than shelling out.",

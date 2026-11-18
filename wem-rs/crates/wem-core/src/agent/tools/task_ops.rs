@@ -152,6 +152,10 @@ impl Tool for TaskOutput {
     }
     fn prompt(&self) -> &str {
         "Read the output of a long-running task.\n\
+         **A running task is not a reason to call this**: don't check whether it finished —\n\
+         end your turn and the completion notice (exit status + output tail) wakes you.\n\
+         Read while it still runs only for a concrete need: it looks hung, or you must\n\
+         inspect mid-flight output to decide the next step.\n\
          Every call returns a status header ([kind] handle · status · started) followed \
          by what the task has printed so far — so one call tells you whether it is \
          still running and what it last said.\n\
@@ -162,11 +166,8 @@ impl Tool for TaskOutput {
          or you need mid-flight progress on a running task.\n\
          Background commands return the full spill file — pass `offset` to resume \
          reading large outputs.\n\
-         **Do not poll**: the completion notice (exit status + output tail) arrives \
-         on its own at the next step boundary. Check at most once per concrete need \
-         (a hung task, mid-flight output you must inspect); re-checking every few \
-         seconds or every turn just to see whether it finished is polling and wastes \
-         turns."
+         Re-checking every few seconds just to see whether it finished is polling and \
+         wastes turns."
     }
 
     fn summary(&self, args: &Value, result: &ToolResult) -> String {
