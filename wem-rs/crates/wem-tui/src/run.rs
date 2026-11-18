@@ -26,6 +26,19 @@ const TICK_ACTIVE: std::time::Duration = std::time::Duration::from_millis(33);
 const SPINNER_FRAME_MS: u128 = 50;
 /// 空闲帧间隔（只做事件轮询和保底刷新，不重绘）
 const TICK_IDLE: std::time::Duration = std::time::Duration::from_millis(500);
+// ── 字符流合并（学 Codex / CodeWhale 的 paste-burst）─────────────────────
+//
+// Windows 上粘贴没有「一次性的 Paste 事件」：crossterm 的 Windows 事件源读
+// Win32 控制台记录，没有 bracketed paste 解析——粘贴就是一串逐字符的按键流。
+// 按键流。Codex 的做法：**字符即到即插**（顺序天然正确、粘贴末尾没有
+// 「等流结束」的尾巴延迟），只把**重绘**合并——ASCII 连发期间推迟出帧，
+// 流歇下来一次画掉。非 ASCII（输入法上屏）永不 hold：hold 它就是
+// 「打字丢字」的体感。逐帧全量重折行的成本已由折行缓存解决（input.rs），
+// 连发期间的帧是便宜的
+/// 连发判定：两个 ASCII 字符间隔超过它，流就算歇了，把攒着的重绘出掉
+const BURST_GAP: std::time::Duration = std::time::Duration::from_millis(8);
+/// 连发期间整股最长 hold：再长的流也每 60ms 出一帧（Codex 的 Windows 值）
+const BURST_MAX_HOLD: std::time::Duration = std::time::Duration::from_millis(60);
 /// 最小绘制间隔（约 60fps 上限）。没有它时「animating」让每个循环回合
 /// 都重绘——事件洪峰下（多 agent 同时流式）每帧都要重排流式正文，主循环
 /// 全花在画帧上，按键与 RPC 结果被饿死，体感就是卡住。输入仍即刻绘制
@@ -66,16 +79,7 @@ impl std::io::Write for SharedWriter {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _ = crossterm::terminal::disable_raw_mode();
-        let _ = crossterm::execute!(
-            std::io::stdout(),
-            crossterm::event::PopKeyboardEnhancementFlags,
-            crossterm::event::DisableMouseCapture,
-            crossterm::event::DisableFocusChange,
-            crossterm::event::DisableBracketedPaste,
-            crossterm::terminal::LeaveAlternateScreen,
-            crossterm::cursor::Show
-        );
+        crate::terminal::restore();
     }
 }
 
@@ -84,27 +88,16 @@ pub async fn run(
     model: String,
     working_dir: std::path::PathBuf,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    crossterm::terminal::enable_raw_mode()?;
+    // 进入终端：先复位上一实例可能留下的模式（悬空的同步更新块会把我们
+    // 的帧一直攒着不画——同终端 Ctrl+C 后重启回显发粘的根因；另有双推的
+    // kitty 档、残留的鼠标捕获等），再启用本实例需要的。见 terminal.rs
+    crate::terminal::enter()?;
     // 共享写缓冲：后端与我们自己写的转义序列（同步输出块 / 光标）共用一份，
     // 一帧只在最后 flush 一次。Windows 上每次 write 都是一次 ConPTY 往返，
     // 逐段写会把一帧拆成几十次 IPC
     let writer = SharedWriter::default();
     let backend = ratatui::backend::CrosstermBackend::new(writer.clone());
     let mut terminal = ratatui::Terminal::new(backend)?;
-    crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
-    crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
-    crossterm::execute!(std::io::stdout(), crossterm::event::EnableFocusChange)?;
-    // bracketed paste：多行粘贴作为整块 Event::Paste 事件（否则逐字符进输入框碎裂）
-    crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
-    // 键盘增强协议：支持的终端（Kitty / WezTerm / Ghostty）才会把 Shift+Enter 的修饰位
-    // 送过来。Windows Terminal 不支持（VT 输入模式下 Enter 只发 \r，Shift+Enter 与 Enter 同字节），
-    // 在它上面换行用 Alt+Enter（ESC+CR）或 Ctrl+J——见 key_handling::mod 的同名注释
-    let _ = crossterm::execute!(
-        std::io::stdout(),
-        crossterm::event::PushKeyboardEnhancementFlags(
-            crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-        )
-    );
     terminal.clear()?;
     std::io::Write::flush(&mut writer.clone())?;
     // 从这里起终端进入特殊状态：守卫接管恢复（正常退出与异常路径同一份）
@@ -195,6 +188,12 @@ pub async fn run(
     let mut last_cursor: Option<(u16, u16)> = None;
     // 本帧是否由输入触发（决定要不要包同步输出块）；合并进同一帧后仍算输入帧
     let mut input_frame = false;
+    // 最近一次泵放字时刻（泵里还有字时据此到点唤醒，见 pace_stream）
+    let mut last_pace: Option<std::time::Instant> = None;
+    // ASCII 连发计数与最后一个的到达时刻（重绘合并判定，见 BURST_GAP）
+    let mut ascii_streak = 0usize;
+    let mut last_plain_at: Option<std::time::Instant> = None;
+    let mut burst_hold_since: Option<std::time::Instant> = None;
     // 输入延迟追踪（opt-in）：read → 主循环处理 → 帧提交三段各自多长。
     // 用来区分「终端/输入法慢」还是「我们处理慢」，日志写临时目录
     let trace_input = std::env::var("WEM_TUI_TRACE_INPUT").is_ok_and(|v| v == "1");
@@ -208,6 +207,7 @@ pub async fn run(
         loop {
             let mut drained = false;
             while let Ok((read_at, key)) = key_rx.try_recv() {
+                track_burst(&key, read_at, &mut ascii_streak, &mut last_plain_at);
                 app.handle_key(key);
                 pending_key_at = Some(read_at);
                 key_handled_at = Some(std::time::Instant::now());
@@ -225,8 +225,10 @@ pub async fn run(
                 had_input = true;
             }
             if focus_rx.try_recv().is_ok() {
-                let _ =
-                    crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
+                // 走共享写缓冲：直写 stdout 是一次独立的 ConPTY 往返，
+                // 焦点事件连发时会直接叠进输入延迟
+                let mut w = writer.clone();
+                let _ = crossterm::execute!(w, crossterm::event::EnableMouseCapture);
                 drained = true;
                 had_input = true;
             }
@@ -254,22 +256,42 @@ pub async fn run(
         // 回到 select 空等，要等下一个 tick（空闲 500ms）才画——表现正是
         // 「第一个字立刻出现，后面的字要等一会儿」。
         // 对标 Codex 的 frame_requester：帧请求带截止时刻，到点唤醒
-        let frame_wait = app.needs_redraw.then(|| {
-            last_draw
-                .map(|t| DRAW_MIN_INTERVAL.saturating_sub(t.elapsed()))
-                .unwrap_or_default()
-        });
+        let frame_wait = if app.needs_redraw {
+            Some(
+                last_draw
+                    .map(|t| DRAW_MIN_INTERVAL.saturating_sub(t.elapsed()))
+                    .unwrap_or_default(),
+            )
+        } else if app.stream_backlog() {
+            // 泵里还有字但未到放字节拍：到下一拍醒来（不靠 needs_redraw 常置
+            // 来维持唤醒——那会退化成整条消息期间 60fps 全屏重绘）
+            Some(
+                crate::app::stream_pacer::PACE_MIN_INTERVAL.saturating_sub(
+                    last_pace
+                        .map(|t| t.elapsed())
+                        .unwrap_or(crate::app::stream_pacer::PACE_MIN_INTERVAL),
+                ),
+            )
+        } else {
+            None
+        };
         tokio::select! {
             Some((read_at, key)) = key_rx.recv() => {
+                track_burst(&key, read_at, &mut ascii_streak, &mut last_plain_at);
                 app.handle_key(key);
                 pending_key_at = Some(read_at);
                 key_handled_at = Some(std::time::Instant::now());
                 had_input = true;
             }
-            Some(mouse) = mouse_rx.recv() => { handle_mouse_event(&mut app, mouse); had_input = true; }
-            Some(text) = paste_rx.recv() => { app.handle_paste(&text); had_input = true; }
+            Some(mouse) = mouse_rx.recv() => {
+                handle_mouse_event(&mut app, mouse); had_input = true;
+            }
+            Some(text) = paste_rx.recv() => {
+                app.handle_paste(&text); had_input = true;
+            }
             Some(()) = focus_rx.recv() => {
-                let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
+                let mut w = writer.clone();
+                let _ = crossterm::execute!(w, crossterm::event::EnableMouseCapture);
                 had_input = true;
             }
             Some(result) = command_bus.result() => {
@@ -297,18 +319,34 @@ pub async fn run(
             break;
         }
 
+        // 流式匀速显形：本帧该放出的字符先进 streaming_text
+        if app.pace_stream(std::time::Instant::now()) {
+            last_pace = Some(std::time::Instant::now());
+        }
+
         // ── 绘制 ──（输入立即画；动画帧按最小间隔合并）
         //
         // 实测：一帧渲染约 2.3ms（160×50、200 条正文），输入帧含终端 IPC
         // 也在 20–30ms 内。所以「按键即画」不再有帧堆积风险——反倒是把输入
         // 也塞进 16ms 合并窗口，会让每个字多等一个窗口（表现为「第一个字
         // 立刻出现、后面的字慢半拍」）。合并只留给动画帧
-        if had_input {
+        // ASCII 字符流还在涌（本批 ≥2 个、最后一个 8ms 内到、整股 hold 未超
+        // 60ms）→ 推迟这一帧，流歇下来一次画掉。字符本身已经插入（即到即
+        // 插），推迟的只是画面。非 ASCII 不 hold，输入法上屏立即出帧
+        let stream_incoming = ascii_streak >= 2
+            && last_plain_at.is_some_and(|t| t.elapsed() < BURST_GAP)
+            && burst_hold_since.is_none_or(|t| t.elapsed() < BURST_MAX_HOLD);
+        if had_input && stream_incoming {
+            app.needs_redraw = true;
+            burst_hold_since.get_or_insert(std::time::Instant::now());
+        } else if had_input {
+            burst_hold_since = None;
             app.needs_redraw = true;
             input_frame = true;
         }
         let frame_due = last_draw.is_none_or(|t| t.elapsed() >= DRAW_MIN_INTERVAL);
-        let should_draw = had_input || ((app.needs_redraw || animating) && frame_due);
+        let should_draw =
+            (had_input && !stream_incoming) || ((app.needs_redraw || animating) && frame_due);
         if should_draw {
             last_draw = Some(std::time::Instant::now());
             app.needs_redraw = false;
@@ -448,6 +486,25 @@ fn dispatch_backend_commands(app: &mut App, command_bus: &CommandBus) -> bool {
         }
     }
     true
+}
+
+/// 重绘合并的连发计数（见 BURST_GAP 的规则块）：ASCII 纯字符键（无修饰
+/// 或仅 Shift）计入 streak；其余（快捷键、非 ASCII）清零——它们不是粘贴流
+fn track_burst(
+    key: &crossterm::event::KeyEvent,
+    read_at: std::time::Instant,
+    ascii_streak: &mut usize,
+    last_plain_at: &mut Option<std::time::Instant>,
+) {
+    let plain = matches!(key.code, KeyCode::Char(c) if c.is_ascii())
+        && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT);
+    if plain {
+        *ascii_streak += 1;
+        *last_plain_at = Some(read_at);
+    } else {
+        *ascii_streak = 0;
+        *last_plain_at = None;
+    }
 }
 
 /// 鼠标事件分发（语义在 app::mouse_ops——模态归属、选区边界、命中判定

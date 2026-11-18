@@ -25,6 +25,7 @@ pub mod projection;
 pub mod scroll;
 pub mod session_ops;
 mod stall;
+pub mod stream_pacer;
 pub mod tool_display;
 pub mod units;
 pub mod visual_cache;
@@ -41,6 +42,7 @@ pub use landing::{LandingScope, LandingState};
 pub use overlay::{OverlayKind, OverlayState};
 pub use projection::project_message;
 pub use scroll::ScrollState;
+pub use stream_pacer::StreamPacer;
 pub use units::{ObserveTarget, UnitsState};
 
 use std::sync::Arc;

@@ -10,6 +10,7 @@ use ratatui::text::Line;
 
 use crate::ui::markdown::ParsedMarkdown;
 
+use super::StreamPacer;
 use wem_protocol::event::AgentEvent;
 
 use super::scroll::ScrollState;
@@ -143,6 +144,9 @@ pub struct ChatState {
     pub streaming_thinking: String,
     /// 流式正文的增量渲染状态（见 StreamingRender；每帧由 ui::streaming 维护）
     pub streaming: Option<StreamingRender>,
+    /// 流式匀速显形的泵：TextDelta 先进这里，渲染帧按节奏放进 streaming_text
+    ///（见 stream_pacer.rs——突发 delta 与上屏解耦，消除阶梯感）
+    pub stream_pacer: StreamPacer,
     pub step: u32,
     pub max_steps: u32,
     /// 逐条目内容版本（就地变更的条目 +1）。渲染按「块」缓存，块键含块内
@@ -359,6 +363,7 @@ impl ChatState {
             streaming_text: String::new(),
             streaming: None,
             streaming_thinking: String::new(),
+            stream_pacer: StreamPacer::default(),
             step: 0,
             max_steps: 0,
             entry_rev: Vec::new(),
@@ -414,6 +419,7 @@ impl ChatState {
         !self.entries.is_empty()
             || !self.streaming_text.is_empty()
             || !self.streaming_thinking.is_empty()
+            || !self.stream_pacer.is_empty()
     }
 
     /// 有执行中的工具卡吗（渲染帧开头调）。脏了才重算，所以布局缓存的键
@@ -726,7 +732,9 @@ impl ChatState {
         match event {
             AgentEvent::TextDelta { text } => {
                 self.begin_live_run();
-                self.streaming_text.push_str(text);
+                // 先进匀速泵，渲染帧按节奏放出（stream_pacer.rs）——
+                // 直接 push 是「模型甩多少屏多少」，一屏几百字就是阶梯感
+                self.stream_pacer.push(text);
             }
             AgentEvent::ThinkingDelta { text } => {
                 self.begin_live_run();
@@ -779,6 +787,9 @@ impl ChatState {
     /// 流式文本 → 正式 entry（Done/ToolCallBegin/Error 时调用）
     pub fn finalize_streaming(&mut self) {
         self.streaming = None;
+        // 收尾必须先放光泵里的字符：定稿的 entry 是完整文本，不能留在泵里
+        let tail = self.stream_pacer.take_all();
+        self.streaming_text.push_str(&tail);
         let text = std::mem::take(&mut self.streaming_text);
         let thinking = if self.streaming_thinking.is_empty() {
             None
@@ -813,6 +824,7 @@ impl ChatState {
         self.entry_rev.clear();
         self.streaming_text.clear();
         self.streaming_thinking.clear();
+        self.stream_pacer.clear();
         self.reset_live_run_state();
         self.thinking_expanded.clear();
         self.tool_expanded.clear();
@@ -1458,5 +1470,28 @@ mod tests {
         for (i, group) in groups.iter().enumerate() {
             assert_eq!(*group, tool_group_at(&entries, i), "第 {i} 条不一致");
         }
+    }
+
+    /// TextDelta 先进匀速泵（渲染帧按节奏放出）；定稿时必须放光——
+    /// 定稿的 entry 是完整文本，字符不能留在泵里
+    #[test]
+    fn text_delta_goes_through_the_pacer_and_finalize_drains_it() {
+        let mut chat = ChatState::new();
+        chat.apply_event(&AgentEvent::TextDelta {
+            text: "hello world".into(),
+        });
+        assert!(
+            chat.streaming_text.is_empty(),
+            "delta 不直接上屏（匀速泵在中间）"
+        );
+        assert!(!chat.stream_pacer.is_empty(), "字符应在泵里等放行");
+        assert!(chat.has_content(), "泵里有字符就算有内容（欢迎卡不该闪现）");
+
+        chat.finalize_streaming();
+        assert!(chat.stream_pacer.is_empty(), "定稿要放光泵");
+        assert!(matches!(
+            chat.entries.last(),
+            Some(ChatEntry::AssistantText { text, .. }) if text == "hello world"
+        ));
     }
 }

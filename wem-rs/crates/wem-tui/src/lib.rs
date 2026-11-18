@@ -24,6 +24,7 @@ pub mod ide_context;
 #[cfg(test)]
 pub mod memory_daemon;
 pub mod run;
+pub mod terminal;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod ui;

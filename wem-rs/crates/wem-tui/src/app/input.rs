@@ -34,6 +34,19 @@ pub struct InputState {
     /// 鼠标按下时把光标落点同时记成锚点，拖动只动 cursor——选区是「按住那一格
     /// 到当前光标」的区间。任何编辑或光标移动都清掉它（编辑器常规语义）
     pub sel_anchor: Option<usize>,
+    /// 软换行缓存：折行是 O(全文) 的纯函数，大粘贴时每帧重算就是「一段一段
+    /// 增加」的元凶之一（学 Codex composer 的 WrapCache）。键是「内容哈希 +
+    /// 宽度」——按内容算而不是靠「谁改谁记得 bump」，直写 text 的路径（含
+    /// 测试）也自动失效
+    wrap_cache: Option<WrapCache>,
+}
+
+/// visual_rows 的缓存条目。hash 连同 len 一起比对（FNV-1a 64 位 + 长度，
+/// 自然编辑下碰撞概率为零）
+struct WrapCache {
+    hash: u64,
+    width: usize,
+    rows: Vec<(usize, usize)>,
 }
 
 impl InputState {
@@ -48,6 +61,7 @@ impl InputState {
             cmd_selected: 0,
             wrap_width: 0,
             sel_anchor: None,
+            wrap_cache: None,
         }
     }
 
@@ -88,7 +102,7 @@ impl InputState {
 
     /// 终端坐标 → 文本字节偏移：点击定位光标、拖动扩展选区都靠它。
     /// 与渲染共用同一份折行（visual_rows）与同一份行偏移规则
-    pub fn byte_at_screen(&self, area: ratatui::layout::Rect, col: u16, row: u16) -> usize {
+    pub fn byte_at_screen(&mut self, area: ratatui::layout::Rect, col: u16, row: u16) -> usize {
         let rows = self.visual_rows();
         let visible = area.height.saturating_sub(2).max(1) as usize;
         let cursor_row = rows
@@ -225,9 +239,23 @@ impl InputState {
 
     // ─── 视觉行（软换行；导航与渲染共用同一份折行）──────────────
 
-    /// 当前折行结果（软换行；wrap_width 为 0 时退化成逻辑行——一行一条）
-    pub fn visual_rows(&self) -> Vec<(usize, usize)> {
-        wrap_rows(&self.text, self.wrap_width)
+    /// 当前折行结果（软换行；wrap_width 为 0 时退化成逻辑行——一行一条）。
+    /// 未变时直接克隆缓存（折行是大头，克隆只是行区间元组的浅拷贝）
+    pub fn visual_rows(&mut self) -> Vec<(usize, usize)> {
+        let hash = fnv1a(&self.text);
+        if let Some(c) = &self.wrap_cache
+            && c.hash == hash
+            && c.width == self.wrap_width
+        {
+            return c.rows.clone();
+        }
+        let rows = wrap_rows(&self.text, self.wrap_width);
+        self.wrap_cache = Some(WrapCache {
+            hash,
+            width: self.wrap_width,
+            rows: rows.clone(),
+        });
+        rows
     }
 
     /// 光标所在的视觉行下标（起始字节 ≤ cursor 的最后一行）
@@ -472,6 +500,14 @@ impl InputState {
         self.history_draft = None;
         self.pastes.clear();
     }
+}
+
+/// FNV-1a 64 位内容哈希（折行缓存的键）：O(全文) 但只有一次字节扫 + 整数乘，
+/// 比折行本身便宜两个数量级
+fn fnv1a(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// 软换行：把文本按内容宽度折成视觉行，返回每行的字节区间 [start, end)。

@@ -120,9 +120,10 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 内容行：按内容宽度**软换行**（超长行折到下一视觉行，不再横向滚动），
     // 且只建可见的那几条视觉行。折行由 InputState 提供（visual_rows）——宽度
     // 由 screen 每帧回写进 wrap_width，渲染与 ↑/↓ 导航共用同一份折行结果
+    // 折行先算（&mut：读写缓存），再取 text 的只读借用——顺序反了两者会打架
+    let rows = app.input.visual_rows();
     let text = app.input.text.as_str();
     let cursor = app.input.cursor.min(text.len());
-    let rows = app.input.visual_rows();
     let visible_rows = area.height.saturating_sub(2).max(1) as usize;
     // 光标所在视觉行：起始字节 ≤ cursor 的最后一行。跨逻辑行处（两行字节不相邻，
     // 隔着那个 \n）自然落到上一行行尾；同一逻辑行内的折行处（字节相邻）落到下
