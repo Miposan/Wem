@@ -90,6 +90,44 @@ pub fn render_parsed_trim(
 
 // ─── Word-wrap ─────────────────────────────────────────────────
 
+/// CJK 字符：这些字符之间都是合法断点（对标 Codex 用 textwrap 的
+/// UnicodeBreakProperties——中文没有空格，若只按空白切词，一整段会成为一个
+/// 不可断的「长词」，装行时提前折断、行尾大片留白，就是「莫名其妙的断行」）
+fn is_cjk(ch: char) -> bool {
+    matches!(ch as u32,
+        0x2E80..=0xA4CF      // 部首、汉字、假名、注音
+        | 0xAC00..=0xD7AF    // 韩文音节
+        | 0xF900..=0xFAFF    // 兼容汉字
+        | 0xFE30..=0xFE4F    // 兼容标点
+        | 0xFF00..=0xFF60    // 全角形式
+        | 0xFFE0..=0xFFE6
+        | 0x20000..=0x3FFFD) // 扩展 B 之后的汉字
+}
+
+/// 关闭标点：粘在前一个字上（行首禁则——一行不该以 ，。！？ 开头）
+fn is_closing_punct(ch: char) -> bool {
+    matches!(
+        ch,
+        '，' | '。'
+            | '、'
+            | '；'
+            | '：'
+            | '！'
+            | '？'
+            | '）'
+            | '」'
+            | '』'
+            | '】'
+            | '》'
+            | '〉'
+            | '”'
+            | '’'
+            | '…'
+            | '～'
+            | '·'
+    )
+}
+
 /// Word-wrap 一组 styled spans。cont_prefix 用于续行缩进（列表 / 引用）。
 ///
 /// 三条不变量——终端上那些「莫名其妙的换行」都源于它们被破坏：
@@ -102,7 +140,7 @@ fn wrap_spans(spans: &[Span<'static>], max_w: usize, cont_prefix: &str) -> Vec<L
         return vec![Line::from("")];
     }
 
-    // 展平为单词（保留空白）
+    // 展平为单词（保留空白）。断点两类：空白，以及 CJK 字符边界（见 is_cjk）
     let words: Vec<(&str, Style)> = spans
         .iter()
         .flat_map(|s| {
@@ -110,15 +148,39 @@ fn wrap_spans(spans: &[Span<'static>], max_w: usize, cont_prefix: &str) -> Vec<L
             let st = s.style;
             let mut parts = Vec::new();
             let mut start: Option<usize> = None;
-            for (i, ch) in text.char_indices() {
+            let mut i = 0;
+            while i < text.len() {
+                let ch = text[i..].chars().next().expect("i 落在字符边界上");
+                let end = i + ch.len_utf8();
                 if ch.is_whitespace() {
                     if let Some(si) = start {
                         parts.push((&text[si..i], st));
                         start = None;
                     }
-                    parts.push((&text[i..i + ch.len_utf8()], st));
-                } else if start.is_none() {
-                    start = Some(i);
+                    parts.push((&text[i..end], st));
+                    i = end;
+                } else if is_cjk(ch) && !is_closing_punct(ch) {
+                    // 汉字处是断点：先结掉当前段，再把这个字（连同紧随的
+                    // 关闭标点）单独成词，装行时就能在一行内填满
+                    if let Some(si) = start {
+                        parts.push((&text[si..i], st));
+                    }
+                    let mut j = end;
+                    while let Some(next) = text[j..].chars().next() {
+                        if is_closing_punct(next) {
+                            j += next.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    parts.push((&text[i..j], st));
+                    start = None;
+                    i = j;
+                } else {
+                    if start.is_none() {
+                        start = Some(i);
+                    }
+                    i = end;
                 }
             }
             if let Some(si) = start {
@@ -323,5 +385,33 @@ fn main() {
                 l.width()
             );
         }
+    }
+
+    /// 中文没有空格：汉字之间就是断点，整段要填满一行再换——此前只按空白
+    /// 切词，一整段中文等于一个不可断的「长词」，装行时提前折断、行尾大片
+    /// 留白（实拍「莫名其妙的断行：200 列屏只用到一半」）
+    #[test]
+    fn cjk_text_fills_each_line() {
+        let text = "第一段正文，中文混排 about 100 columns 的终端下折行看看效果，\
+                    再多写一些字让这一段足够长以超过一行的宽度，继续补充内容";
+        let spans = vec![Span::raw(text.to_string())];
+        let max_w = 60;
+        let lines = wrap_spans(&spans, max_w, "");
+        assert!(lines.len() > 1, "这段应折成多行");
+        for (i, line) in lines.iter().enumerate().take(lines.len() - 1) {
+            // 容差 = 一个「汉字 + 关闭标点」的宽度（4 列）：装行以词为单位，
+            // 行尾最多被这样一个词挡住；半宽留白才是问题
+            assert!(
+                line.width() + 4 >= max_w,
+                "第 {i} 行只有 {} 列（提前折断）: {line:?}",
+                line.width()
+            );
+        }
+        // 内容一字不丢（断行点上的空白会被丢弃，比较前统一去掉空白）
+        let joined: String = lines
+            .iter()
+            .map(|l| l.to_string().replace(' ', ""))
+            .collect();
+        assert_eq!(joined, text.replace(' ', ""), "内容一字不丢");
     }
 }

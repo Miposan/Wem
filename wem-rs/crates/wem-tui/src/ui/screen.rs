@@ -92,7 +92,8 @@ pub fn render(f: &mut Frame, app: &mut App) {
     // 内容宽度（内容宽 = 终端宽 - 2：留 1 列行首缩进 + 1 列末尾缓冲）。这是
     // 唯一算它的地方——回写进 InputState，供输入框高度（本处）、渲染（ui::input）
     // 与 ↑/↓ 的视觉行导航共用，三处口径保证一致
-    app.input.wrap_width = area.width.saturating_sub(2) as usize;
+    // 圆角框占左右各 1 列，行首再留 1 个空格：可折行宽度 = 终端宽 − 3
+    app.input.wrap_width = area.width.saturating_sub(3) as usize;
     // 输入区高度随内容**视觉行数**自适应（+2 = 上下两条横线，max 终端的 1/4）。
     // 按视觉行而非逻辑行：一行很长的文本软换行后要占多行，高度得跟着长，否则
     // 折下去的部分被裁掉
@@ -314,8 +315,8 @@ mod tests {
         // 布局：header 1 + chat + 输入框 3 + 单元条 1
         assert!(pos.y >= 24, "光标应落在输入框行，实际 {pos:?}");
         assert_eq!(
-            pos.x, 1,
-            "空输入时光标在内容起始列（行首缩进之后）: {pos:?}"
+            pos.x, 2,
+            "空输入时光标在内容起始列（左边框 + 行首缩进）: {pos:?}"
         );
     }
 
@@ -387,11 +388,16 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(CursorRecorder::new(80, 30)).unwrap();
         terminal.draw(|f| render(f, &mut app)).unwrap();
         let pos = terminal.backend().show.expect("应给出光标位置");
-        assert_eq!(pos.x, 1 + 4, "两个汉字各占 2 列，光标在其后: {pos:?}");
+        assert_eq!(
+            pos.x,
+            2 + 4,
+            "两个汉字各占 2 列，光标在其后（左边框 + 行首缩进之后）: {pos:?}"
+        );
     }
 
     /// 超长单行**软换行**：内容折到下一视觉行，光标跟随（不再横向滚动）。
-    /// 40 列终端 → 内容宽 38：50 个 ASCII 折成两行，光标落在第 2 视觉行第 12 列
+    /// 40 列终端 → 可折行宽度 37（圆角框左右各 1 列 + 行首缩进 1）：
+    /// 50 个 ASCII 折成 37 + 13 两行，光标落在第 2 视觉行第 13 列
     #[tokio::test]
     async fn long_line_soft_wraps_and_cursor_follows() {
         let mut app = test_app().await;
@@ -402,9 +408,9 @@ mod tests {
         let pos = terminal.backend().show.expect("应给出光标位置");
         // 输入框 4 行（上横线 + 2 视觉行 + 下横线）压在单元条（固定 2 行，
         // y=28..30）上方 → 第 1 视觉行在 y=25、第 2 在 y=26；
-        // 列 = 行首缩进 1 + 行内 12（50-38）
+        // 列 = 左边框 1 + 行首缩进 1 + 行内 13（50-37）
         assert_eq!(pos.y, 26, "光标应折到第 2 视觉行: {pos:?}");
-        assert_eq!(pos.x, 1 + 12, "第 2 视觉行行内第 12 列: {pos:?}");
+        assert_eq!(pos.x, 2 + 13, "第 2 视觉行行内第 13 列: {pos:?}");
     }
 
     /// ask_user 提问面板贴在**底部**：历史行仍可见且在其上方（不再是盖住
@@ -725,6 +731,7 @@ mod tests {
                     summary: None,
                     progress: None,
                     started: Instant::now(),
+                    duration: None,
                 });
             }
             let mut term =

@@ -125,17 +125,23 @@ impl UsageState {
     }
 
     /// 快照：优先用校准锚点 +（估算 - 锚定时估算）的漂移增量
+    /// 「用户看到的占用」：校准锚点 + 估算漂移。压缩触发也读这个数——
+    /// 只看本地估算会出现「显示 91% 却不触发」（provider 记的 token 比本地
+    /// 估算多，差额一直挂在锚点上）
+    pub(crate) fn used(&self) -> u32 {
+        self.last_input_tokens
+            .map_or(self.last_estimated, |actual| {
+                actual.saturating_add(self.last_estimated.saturating_sub(self.estimated_at_anchor))
+            })
+    }
+
     pub(crate) fn snapshot(
         &self,
         max: u32,
         compact: CompactStatus,
         tools_over_budget: bool,
     ) -> UsageSnapshot {
-        let used = self
-            .last_input_tokens
-            .map_or(self.last_estimated, |actual| {
-                actual.saturating_add(self.last_estimated.saturating_sub(self.estimated_at_anchor))
-            });
+        let used = self.used();
         UsageSnapshot {
             used,
             max,
@@ -301,6 +307,21 @@ mod tests {
     use super::{ContextEntry, RECENT_USAGE_SNAPSHOT_LIMIT, UsageState, estimate_tools};
     use crate::agent::provider::ToolDef;
     use wem_protocol::context::CompactStatus;
+
+    /// 显示与压缩触发必须同源：provider 记的 token 比本地估算多时，
+    /// used 采信 provider 数（此前压缩只看本地估算，于是「显示 91% 却不触发」）
+    #[test]
+    fn used_prefers_calibrated_provider_tokens() {
+        let mut state = UsageState::default();
+        let _ = state.reestimate_entries(&[]);
+        state.calibrate(900_000, 10, 0, 0, 1_000_000);
+        assert_eq!(state.used(), 900_000);
+        // 锚点之后本地估算长 1000：总量跟着涨（漂移增量），与快照完全一致
+        state.last_estimated = 1_000;
+        assert_eq!(state.used(), 901_000);
+        let snapshot = state.snapshot(1_000_000, CompactStatus::default(), false);
+        assert_eq!(snapshot.used, state.used());
+    }
 
     #[test]
     fn tool_schema_is_part_of_the_context_estimate() {

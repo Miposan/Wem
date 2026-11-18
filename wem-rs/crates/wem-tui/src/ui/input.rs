@@ -9,7 +9,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::{Block, BorderType, Borders, Paragraph},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -26,14 +26,13 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 事，用户读到的是「名字到处都是」）
     let observing_task = matches!(app.units.observe, crate::app::ObserveTarget::Task(_));
     // 上线左角是唯一的常驻状态位；快捷键说明放在空输入引导里。
-    let (title, title_style, border_color) = if let Some((text, _)) = app.toast.as_ref() {
+    let (title, title_style) = if let Some((text, _)) = app.toast.as_ref() {
         (
             format!(" {text} "),
             Style::default()
                 .fg(theme::on_accent())
                 .bg(theme::accent())
                 .add_modifier(Modifier::BOLD),
-            theme::accent(),
         )
     } else if app.agent.pending_permission_ctx.is_some() {
         (
@@ -42,7 +41,6 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
             Style::default()
                 .fg(theme::warning())
                 .add_modifier(Modifier::BOLD),
-            theme::warning(),
         )
     } else if app.phase.is_busy() {
         let (label, color) = super::units::phase_label(app.phase);
@@ -60,16 +58,25 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         (
             format!(" ● {label} · {elapsed} · Esc/⌃C 中断{reason} "),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
-            color,
         )
     } else {
         // 空闲不显示权限模式：模式是配置常量、会话内不会变，常驻显示
         // 什么都是噪音（此前硬编码「● bypass」红字常驻，把配置态画成
         // 报警）。要查用 /permissions。对标 Claude Code：默认态不喊
-        (String::new(), Style::default(), theme::subtle())
+        (String::new(), Style::default())
+    };
+    // 边框只表达两件事：焦点（accent）、危险（warning）。其余一律细线——
+    // 状态词在标题里已经带色，边框再跟着变色就是一句话喊两遍
+    let border_color = if app.agent.pending_permission_ctx.is_some() {
+        theme::warning()
+    } else if editable && app.input_focused {
+        theme::accent()
+    } else {
+        theme::border()
     };
     let block = Block::default()
-        .borders(Borders::TOP | Borders::BOTTOM)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border_color))
         .title(Line::from(Span::styled(title, title_style)));
 
@@ -114,7 +121,8 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         // 只有它能让用户确认输入框拿到了焦点（提示行下面直接 return 过，
         // 曾经空输入框里一个光标都没有）
         if editable && app.input_focused {
-            app.cursor_pos = Some((area.x + 1, area.y + 1));
+            // 圆角框占左右各 1 列：内容从 x+1 起，再留 1 个行首空格
+            app.cursor_pos = Some((area.x + 2, area.y + 1));
         }
         return;
     }
@@ -152,13 +160,13 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(Paragraph::new(shown).block(block), area);
 
     if editable {
-        // 光标落点：行号 = 视觉行（扣掉顶部边框那 1 行），列 = 行首缩进 + 行内
-        // 显示宽度（中文/emoji 是宽字符）。输入框只有上下边框，内容不从左右内
-        // 缩：第 1 列的字符画在 area.x + 1（行首缩进那一个空格）
+        // 光标落点：行号 = 视觉行（扣掉顶部边框那 1 行），列 = 左边框 + 行首
+        // 缩进 + 行内显示宽度（中文/emoji 是宽字符）：第 1 列字符画在
+        // area.x + 2（左边框 1 列 + 行首空格 1 列）
         let (row_start, _) = rows[cursor_row];
         let col_w = 1 + text[row_start..cursor].width();
         let display_row = (cursor_row - row_off) as u16;
-        app.cursor_pos = Some((area.x + col_w as u16, area.y + 1 + display_row));
+        app.cursor_pos = Some((area.x + 1 + col_w as u16, area.y + 1 + display_row));
     }
 }
 
@@ -178,7 +186,7 @@ mod tests {
         let buf = terminal.backend().buffer();
         (0..buf.area.width)
             .map(|x| buf[(x, 0)].symbol())
-            .filter(|s| *s != "─")
+            .filter(|s| !matches!(*s, "─" | "╭" | "╮" | "│"))
             .collect::<String>()
             .chars()
             .filter(|c| *c != ' ')

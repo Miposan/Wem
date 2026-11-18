@@ -46,6 +46,7 @@ fn render_rewind(f: &mut Frame, app: &App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(Style::default().fg(theme::accent()))
         .title(Line::from(vec![
             Span::raw(" "),
@@ -126,6 +127,7 @@ fn render_history(f: &mut Frame, app: &App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(Style::default().fg(theme::accent()))
         .title(Line::from(vec![
             Span::raw(" "),
@@ -219,7 +221,7 @@ fn render_startup_landing(f: &mut Frame, app: &App) {
     let mut lines: Vec<Line> = Vec::new();
     let header_style = Style::default()
         .fg(theme::text())
-        .bg(theme::header_bg())
+        .bg(theme::surface_raised())
         .add_modifier(Modifier::BOLD);
     lines.push(Line::from(Span::styled(
         super::text::pad_to_width("  ◇ Wem   LOCAL", inner_w),
@@ -327,6 +329,7 @@ fn render_model(f: &mut Frame, app: &App) {
 
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(Style::default().fg(theme::accent()))
         .title(Line::from(vec![
             Span::raw(" "),
@@ -383,6 +386,7 @@ fn render_help(f: &mut Frame) {
 
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(Style::default().fg(theme::accent()))
         .title(Line::from(vec![
             Span::raw(" "),

@@ -32,6 +32,8 @@ pub struct Theme {
     pub text: Color,
     pub inactive: Color,
     pub subtle: Color,
+    /// 细线（框、分隔线、失焦输入框）：比正文低一档，只做「界线」不抢视线。
+    /// 强调色只留给当前动作（正在跑的卡、聚焦的输入框）——边框默认用这个
     pub border: Color,
     // 语义强调
     pub accent: Color,
@@ -46,8 +48,8 @@ pub struct Theme {
     /// 命令补全选中行 / 跳到底按钮）。accent 是亮色，用 select_fg 这类浅色
     /// 压在它上面只有 1.1–2.3:1（one-dark 上几乎看不清），得用深墨色
     pub on_accent: Color,
-    /// header 面板背景（比终端背景亮一档，把状态栏从内容区浮出来）
-    pub header_bg: Color,
+    /// 抬升面板底色（header / 浮层）：比终端背景亮一档，把面板从内容区浮出来
+    pub surface_raised: Color,
     // Diff 着色
     pub diff_added_bg: Color,
     pub diff_deleted_bg: Color,
@@ -73,7 +75,7 @@ impl Theme {
             select_bg: Color::Rgb(56, 56, 56),   // 中性灰
             select_fg: Color::Rgb(230, 232, 236),
             on_accent: Color::Rgb(14, 19, 28),
-            header_bg: Color::Rgb(30, 34, 44),
+            surface_raised: Color::Rgb(30, 34, 44),
             diff_added_bg: Color::Rgb(22, 38, 28),
             diff_deleted_bg: Color::Rgb(42, 24, 26),
             code_bg: Color::Rgb(30, 32, 38),
@@ -96,7 +98,7 @@ impl Theme {
             select_bg: Color::Rgb(36, 40, 71),
             select_fg: Color::Rgb(192, 202, 245),
             on_accent: Color::Rgb(26, 27, 38),
-            header_bg: Color::Rgb(36, 40, 59),
+            surface_raised: Color::Rgb(36, 40, 59),
             diff_added_bg: Color::Rgb(26, 37, 32),
             diff_deleted_bg: Color::Rgb(43, 27, 32),
             code_bg: Color::Rgb(33, 36, 52),
@@ -119,7 +121,7 @@ impl Theme {
             select_bg: Color::Rgb(49, 50, 68),   // surface0
             select_fg: Color::Rgb(205, 214, 244),
             on_accent: Color::Rgb(30, 30, 46),
-            header_bg: Color::Rgb(36, 37, 54),
+            surface_raised: Color::Rgb(36, 37, 54),
             diff_added_bg: Color::Rgb(30, 40, 35),
             diff_deleted_bg: Color::Rgb(45, 30, 38),
             code_bg: Color::Rgb(40, 40, 50),
@@ -142,7 +144,7 @@ impl Theme {
             select_bg: Color::Rgb(46, 52, 64),
             select_fg: Color::Rgb(236, 239, 244),
             on_accent: Color::Rgb(36, 41, 51),
-            header_bg: Color::Rgb(59, 66, 82),
+            surface_raised: Color::Rgb(59, 66, 82),
             diff_added_bg: Color::Rgb(31, 45, 36),
             diff_deleted_bg: Color::Rgb(49, 32, 36),
             code_bg: Color::Rgb(48, 52, 62),
@@ -165,7 +167,7 @@ impl Theme {
             select_bg: Color::Rgb(60, 56, 54),
             select_fg: Color::Rgb(235, 219, 178),
             on_accent: Color::Rgb(40, 40, 40),
-            header_bg: Color::Rgb(52, 49, 47),
+            surface_raised: Color::Rgb(52, 49, 47),
             diff_added_bg: Color::Rgb(40, 50, 25),
             diff_deleted_bg: Color::Rgb(50, 30, 28),
             code_bg: Color::Rgb(48, 45, 38),
@@ -188,7 +190,7 @@ impl Theme {
             select_bg: Color::Rgb(50, 56, 70),
             select_fg: Color::Rgb(171, 178, 191),
             on_accent: Color::Rgb(30, 34, 43),
-            header_bg: Color::Rgb(40, 45, 56),
+            surface_raised: Color::Rgb(40, 45, 56),
             diff_added_bg: Color::Rgb(32, 45, 32),
             diff_deleted_bg: Color::Rgb(45, 30, 35),
             code_bg: Color::Rgb(40, 44, 52),
@@ -287,8 +289,8 @@ pub fn select_fg() -> Color {
 pub fn on_accent() -> Color {
     current().on_accent
 }
-pub fn header_bg() -> Color {
-    current().header_bg
+pub fn surface_raised() -> Color {
+    current().surface_raised
 }
 pub fn diff_added_bg() -> Color {
     current().diff_added_bg

@@ -13,7 +13,7 @@ use crate::ui::markdown::ParsedMarkdown;
 use wem_protocol::event::AgentEvent;
 
 use super::scroll::ScrollState;
-use super::tool_display::{is_edit_tool, is_explore_tool, key_arg};
+use super::tool_display::{is_edit_tool, key_arg};
 
 /// 对话条目（对齐 TUI 的 ChatEntry）
 #[derive(Debug, Clone)]
@@ -41,6 +41,9 @@ pub enum ChatEntry {
         progress: Option<String>,
         /// 开始时刻（执行中的卡片显示已耗时；历史重建的卡片用占位值，不显示）
         started: std::time::Instant,
+        /// 终态耗时（started → 结束）；运行中为 None，由 started 现算。
+        /// 历史重建的卡没有真实时长，也是 None——完成态本来就不报耗时
+        duration: Option<std::time::Duration>,
     },
     SystemInfo {
         text: String,
@@ -70,49 +73,48 @@ pub enum ToolCallStatus {
     Error,
 }
 
-/// idx 处的卡所属的「探索组」：相邻（中间无其他条目）、同属探索类
-/// （读 / 搜 / 列 / 抓）、数量 ≥2 的一串工具卡。返回 (组首 idx, 组长)；
-/// 不成组返回 None。渲染（组行 + 条目列表）和点击（toggle 组）共用，
-/// 保证两边对「谁是组首」判断一致。
+/// idx 处的卡所属的「批」：相邻（中间无其他条目）、数量 ≥2 的一串工具卡。
+/// 返回 (组首 idx, 组长)；不成组返回 None。渲染（组头 + 成员）和点击
+/// （toggle 整批）共用，保证两边对「谁是组首」判断一致。
 ///
-/// 判据是「同类动作」而不是「同一个工具」：读文件和搜内容本来就是同一件事
-/// 的两种手段，模型一轮里常常交替着来（读 → 搜 → 再读）。按工具名分组会把
-/// 这一串切成好几组，每组各占一行组头，屏幕照样被占满
+/// 一次助手回复常连着十几次工具调用（读 → 搜 → 改 → 跑），逐张成卡就是一屏
+/// 结构相同的行，对话本身被顶出视野。整批折成一行组头（🛠 7 次工具 ·
+/// 全部完成）：安静优先，异常（失败计数 / 运行中）才跳出来
 pub fn tool_group_at(entries: &[ChatEntry], idx: usize) -> Option<(usize, usize)> {
-    if !is_explore(entries.get(idx)?) {
+    if !is_tool_card(entries.get(idx)?) {
         return None;
     }
     let mut start = idx;
-    while start > 0 && is_explore(&entries[start - 1]) {
+    while start > 0 && is_tool_card(&entries[start - 1]) {
         start -= 1;
     }
     let mut end = idx;
-    while entries.get(end + 1).is_some_and(is_explore) {
+    while entries.get(end + 1).is_some_and(is_tool_card) {
         end += 1;
     }
     let len = end - start + 1;
     (len >= 2).then_some((start, len))
 }
 
-/// 这张卡是不是探索类（读 / 搜 / 列 / 抓这类只读动作）
-fn is_explore(entry: &ChatEntry) -> bool {
-    matches!(entry, ChatEntry::ToolCard { name, .. } if is_explore_tool(name))
+/// 这张条目是不是工具卡（相邻的一串工具卡成一批）
+fn is_tool_card(entry: &ChatEntry) -> bool {
+    matches!(entry, ChatEntry::ToolCard { .. })
 }
 
-/// 单趟算出每个 entry 所属的探索组（渲染整份列表时用）。逐个条目调
+/// 单趟算出每个 entry 所属的批（渲染整份列表时用）。逐个条目调
 /// tool_group_at 是 O(N²)：一组 N 张卡会被算 N 次，每次还向两侧扫一遍。
 /// 语义与 tool_group_at 必须一致——有测试盯着两者
 pub fn tool_groups(entries: &[ChatEntry]) -> Vec<Option<(usize, usize)>> {
     let mut out: Vec<Option<(usize, usize)>> = vec![None; entries.len()];
     let mut i = 0;
     while i < entries.len() {
-        // 非探索类（命令 / 写入）逐条可见，不并组
-        if !is_explore(&entries[i]) {
+        // 非工具条目逐条可见，不并批
+        if !is_tool_card(&entries[i]) {
             i += 1;
             continue;
         }
         let mut j = i;
-        while entries.get(j + 1).is_some_and(is_explore) {
+        while entries.get(j + 1).is_some_and(is_tool_card) {
             j += 1;
         }
         let len = j - i + 1;
@@ -127,8 +129,8 @@ pub fn tool_groups(entries: &[ChatEntry]) -> Vec<Option<(usize, usize)>> {
 }
 
 /// thinking 展开集合的键：已完成 thinking 挂在条目下标上，流式 thinking（还不是
-/// 正式 entry）用 Streaming 单列。两者共用同一套「默认折叠 / Ctrl+O 全展开时按
-/// 手动收起算」的规则，但键类型把「这条思考是谁的」说清楚，不借哨兵下标冒充
+/// 正式 entry）用 Streaming 单列。两者共用同一套「默认折叠 / 手动展开」的
+/// 规则，但键类型把「这条思考是谁的」说清楚，不借哨兵下标冒充
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ThinkingKey {
     Entry(usize),
@@ -150,18 +152,14 @@ pub struct ChatState {
     rev_seq: u64,
     /// 已展开 thinking 的键集合（默认全折叠）
     pub thinking_expanded: HashSet<ThinkingKey>,
-    /// 用户手动收起的 thinking（Ctrl+O 全展开时按「手动收起过的除外」处理）
-    pub thinking_collapsed: HashSet<ThinkingKey>,
     /// 已展开工具调用的 entry 索引集合（默认全折叠）
     pub tool_expanded: HashSet<usize>,
     /// 用户手动折叠的「编辑类工具卡」（apply_patch 默认展开，手动点折叠后记这里）
     pub tool_collapsed: HashSet<usize>,
-    /// 已展开「同类工具组」的组首索引集合（默认全折叠成一行 name ×N）
+    /// 已展开的「批」的组首索引集合（相邻工具卡默认全折叠成一行组头）
     pub tool_groups_open: HashSet<usize>,
-    /// 用户手动折叠的「编辑类工具组」（apply_patch 组默认展开）
+    /// 用户手动折叠的「编辑类批」（含 apply_patch 的批默认展开）
     pub tool_groups_collapsed: HashSet<usize>,
-    /// 全部展开总开关（Ctrl+O；键盘用户看全文的通路——此前展开只有鼠标）
-    pub all_expanded: bool,
     /// 本帧 thinking 折叠行的 (row, key)，渲染时重建，供鼠标点击命中
     pub thinking_click_rows: Vec<(u16, ThinkingKey)>,
     /// 本帧工具调用折叠行的 (row, entry_idx)，渲染时重建，供鼠标点击命中
@@ -214,7 +212,6 @@ pub struct VisualBlock {
 pub struct BlockKey {
     pub width: usize,
     pub theme: &'static str,
-    pub all_expanded: bool,
     /// 块内各条目的内容版本（就地变更 +1）
     pub revs: Vec<u64>,
     /// 影响本块渲染的展开态（工具/组/thinking 的开合；是否编辑类组）
@@ -300,12 +297,10 @@ impl ChatState {
             entry_rev: Vec::new(),
             rev_seq: 0,
             thinking_expanded: HashSet::new(),
-            thinking_collapsed: HashSet::new(),
             tool_expanded: HashSet::new(),
             tool_collapsed: HashSet::new(),
             tool_groups_open: HashSet::new(),
             tool_groups_collapsed: HashSet::new(),
-            all_expanded: false,
             thinking_click_rows: Vec::new(),
             tool_click_rows: Vec::new(),
             render: ChatRender::default(),
@@ -403,7 +398,6 @@ impl ChatState {
         self.entry_rev.splice(0..0, revs);
         self.entries.splice(0..0, entries);
         self.thinking_expanded.clear();
-        self.thinking_collapsed.clear();
         self.tool_expanded.clear();
         self.tool_collapsed.clear();
         self.tool_groups_open.clear();
@@ -414,22 +408,18 @@ impl ChatState {
     }
 
     /// Run 落定：停止“实时过程默认展开”的覆盖，让本轮 thinking、工具卡和
-    /// 工具组回到折叠摘要。用户之后仍可点击或 Ctrl+O 展开。
+    /// 工具组回到折叠摘要。用户之后仍可点击或 Ctrl+O 展开最新一批。
     pub fn settle_run_details(&mut self) {
-        if !self.all_expanded {
-            for idx in &self.live_tool_indices {
-                self.tool_expanded.remove(idx);
-                self.tool_collapsed.insert(*idx);
-            }
-            for start in &self.live_group_starts {
-                self.tool_groups_open.remove(start);
-                self.tool_groups_collapsed.insert(*start);
-            }
-            for idx in &self.live_thinking_entries {
-                let key = ThinkingKey::Entry(*idx);
-                self.thinking_expanded.remove(&key);
-                self.thinking_collapsed.insert(key);
-            }
+        for idx in &self.live_tool_indices {
+            self.tool_expanded.remove(idx);
+            self.tool_collapsed.insert(*idx);
+        }
+        for start in &self.live_group_starts {
+            self.tool_groups_open.remove(start);
+            self.tool_groups_collapsed.insert(*start);
+        }
+        for idx in &self.live_thinking_entries {
+            self.thinking_expanded.remove(&ThinkingKey::Entry(*idx));
         }
         self.settle_stuck_tools("（本步结束，未收到工具结果）");
         self.reset_live_run_state();
@@ -470,7 +460,6 @@ impl ChatState {
         self.live_group_starts.clear();
         self.live_thinking_entries.clear();
         self.thinking_expanded.remove(&ThinkingKey::Streaming);
-        self.thinking_collapsed.remove(&ThinkingKey::Streaming);
     }
 
     // ─── 子 agent 卡（规则跟着卡片走：谁改卡片谁调这里）─────────
@@ -599,6 +588,8 @@ impl ChatState {
                 result,
                 summary,
                 progress,
+                started,
+                duration,
                 ..
             } = &mut self.entries[idx]
             {
@@ -610,6 +601,8 @@ impl ChatState {
                 *result = Some(result_summary);
                 *summary = (!ui_summary.is_empty()).then_some(ui_summary);
                 *progress = None; // 终态不留进度行
+                // 终态耗时记在卡上：慢调用 / 失败时标题要报它
+                *duration = Some(started.elapsed());
             }
             if self.live_run_active && self.live_tool_indices.contains(&idx) {
                 self.tool_expanded.remove(&idx);
@@ -670,7 +663,6 @@ impl ChatState {
                 // 让「哪一轮的思考展开着」不会串到下一轮
                 if self.streaming_thinking.is_empty() {
                     self.thinking_expanded.remove(&ThinkingKey::Streaming);
-                    self.thinking_collapsed.remove(&ThinkingKey::Streaming);
                 }
                 self.streaming_thinking.push_str(text);
             }
@@ -693,6 +685,7 @@ impl ChatState {
                     summary: args_description(args),
                     progress: None,
                     started: std::time::Instant::now(),
+                    duration: None,
                 });
                 self.register_live_tool(tool_idx);
             }
@@ -730,19 +723,16 @@ impl ChatState {
             let rev = self.rev_seq;
             self.entry_rev.push(rev);
             let idx = self.entries.len() - 1;
+            // 流式期展开着的那条思考，定稿后仍展开（键从 Streaming 换成 Entry）
             if self.thinking_open(ThinkingKey::Streaming) {
                 self.thinking_expanded.insert(ThinkingKey::Entry(idx));
-            } else {
-                self.thinking_collapsed.insert(ThinkingKey::Entry(idx));
             }
             self.thinking_expanded.remove(&ThinkingKey::Streaming);
-            self.thinking_collapsed.remove(&ThinkingKey::Streaming);
             self.live_thinking_entries.insert(idx);
             self.touch();
         }
         // 一条流结束：复位流式槽位
         self.thinking_expanded.remove(&ThinkingKey::Streaming);
-        self.thinking_collapsed.remove(&ThinkingKey::Streaming);
     }
 
     /// 清空对话
@@ -753,7 +743,6 @@ impl ChatState {
         self.streaming_thinking.clear();
         self.reset_live_run_state();
         self.thinking_expanded.clear();
-        self.thinking_collapsed.clear();
         self.tool_expanded.clear();
         self.tool_collapsed.clear();
         self.tool_groups_open.clear();
@@ -802,13 +791,13 @@ impl ChatState {
     //
     // 「这张卡 / 这个组现在展开吗」的规则只有这一处：默认值由工具类型决定
     // （编辑类 apply_patch 默认展开，其余默认折叠），用户的手动开合作为
-    // 例外记在 override 集合里，Ctrl+O 是「全部按展开算，手动折叠的除外」。
+    // 例外记在 override 集合里。
     // 渲染与点击翻转都调这里——此前渲染的单卡分支、组头分支、点击翻转分支
     // 各写一遍同一条判断，任一处漂移的表现就是「点不动」或「点了不收」
 
     /// 工具卡是否展开（卡所属条目索引 + 工具名）
     pub fn tool_open(&self, idx: usize, name: &str) -> bool {
-        if self.all_expanded || is_edit_tool(name) {
+        if is_edit_tool(name) {
             !self.tool_collapsed.contains(&idx)
         } else {
             self.tool_expanded.contains(&idx)
@@ -816,7 +805,7 @@ impl ChatState {
     }
 
     pub fn toggle_tool(&mut self, idx: usize, name: &str) {
-        if self.all_expanded || is_edit_tool(name) {
+        if is_edit_tool(name) {
             flip(&mut self.tool_collapsed, idx);
         } else {
             flip(&mut self.tool_expanded, idx);
@@ -824,10 +813,9 @@ impl ChatState {
         self.touch();
     }
 
-    /// 同类工具组是否展开（组首索引 + 分组内是否编辑类）。Ctrl+O 时整组
-    /// 打开——「展开全部」不该留下折叠着的组，那等于把组内卡藏起来
+    /// 一批工具卡是否展开（组首索引 + 批内是否含编辑类）
     pub fn group_open(&self, start: usize, edit: bool) -> bool {
-        if self.all_expanded || edit {
+        if edit {
             !self.tool_groups_collapsed.contains(&start)
         } else {
             self.tool_groups_open.contains(&start)
@@ -836,7 +824,7 @@ impl ChatState {
 
     pub fn toggle_group(&mut self, start: usize, len: usize) {
         let edit = group_is_edit(&self.entries, start, len);
-        if self.all_expanded || edit {
+        if edit {
             flip(&mut self.tool_groups_collapsed, start);
         } else {
             flip(&mut self.tool_groups_open, start);
@@ -844,23 +832,22 @@ impl ChatState {
         self.touch();
     }
 
-    /// thinking 折叠行是否展开。规则形状与工具卡一致：Ctrl+O 全展开时按
-    /// 「手动收起过的除外」算——两边形状不同的话，全局展开下点它就没反应
-    ///（改的是「展开集合」，而渲染看的是 all_expanded）
-    pub fn thinking_open(&self, key: ThinkingKey) -> bool {
-        if self.all_expanded {
-            !self.thinking_collapsed.contains(&key)
-        } else {
-            self.thinking_expanded.contains(&key)
+    /// Ctrl+O：开合**最新一批**工具卡。chat 视图没有焦点模型，键盘只能作用
+    /// 在「刚发生的事」上——最新一批正是用户此刻要看的
+    pub fn toggle_latest_group(&mut self) {
+        let latest = tool_groups(&self.entries).into_iter().flatten().next_back();
+        if let Some((start, len)) = latest {
+            self.toggle_group(start, len);
         }
     }
 
+    /// thinking 折叠行是否展开（默认折叠，翻转即开合）
+    pub fn thinking_open(&self, key: ThinkingKey) -> bool {
+        self.thinking_expanded.contains(&key)
+    }
+
     pub fn toggle_thinking(&mut self, key: ThinkingKey) {
-        if self.all_expanded {
-            flip(&mut self.thinking_collapsed, key);
-        } else {
-            flip(&mut self.thinking_expanded, key);
-        }
+        flip(&mut self.thinking_expanded, key);
         self.touch();
     }
 }
@@ -997,6 +984,7 @@ mod tests {
             summary: None,
             progress: None,
             started: std::time::Instant::now(),
+            duration: None,
         }
     }
 
@@ -1076,13 +1064,14 @@ mod tests {
             summary: None,
             progress: None,
             started: std::time::Instant::now(),
+            duration: None,
         }
     }
 
-    /// 分组判据是「探索类」而不是「同一个工具」：连着读、搜、列是同一件事
-    /// 的不同手段，按名字分组会把这一串切成好几组，每组各占一行组头
+    /// 相邻的工具卡成一批（读 / 搜 / 命令 / 写入一视同仁）：一次回复里的
+    /// 十几次调用折成一行组头才谈得上安静。中间夹一条非工具条目就断开
     #[test]
-    fn tool_group_at_groups_adjacent_explore_calls() {
+    fn tool_group_at_batches_adjacent_tool_cards() {
         let entries = vec![
             card("file_read"),
             card("file_read"),
@@ -1091,30 +1080,31 @@ mod tests {
                 text: "打断".into(),
             },
             card("file_read"),
-            card("grep"),
+            card("shell_exec"),
         ];
         // 三连：任意位置问都得到同一组 (0, 3)
         assert_eq!(tool_group_at(&entries, 0), Some((0, 3)));
         assert_eq!(tool_group_at(&entries, 2), Some((0, 3)));
-        // 被打断之后：读 + 搜仍是一组（跨工具名）
+        // 被打断之后：读 + 命令仍是一批（跨工具名）
         assert_eq!(tool_group_at(&entries, 4), Some((4, 2)));
         assert_eq!(tool_group_at(&entries, 5), Some((4, 2)));
         // 非工具条目：None
         assert_eq!(tool_group_at(&entries, 3), None);
     }
 
-    /// 执行类（命令）与写入类（apply_patch）永远不成组：折成「×2」会把
-    /// 「在跑什么 / 改了哪个文件」藏起来
+    /// 单张卡不套组：组头只在 ≥2 张时出现（一张卡折成「🛠 1 次工具」是纯噪声）
     #[test]
-    fn write_and_shell_calls_never_group() {
+    fn single_tool_card_is_not_a_group() {
         let entries = vec![
-            card("file_read"),
+            ChatEntry::UserMessage { text: "hi".into() },
             card("shell_exec"),
+            ChatEntry::SystemInfo {
+                text: "note".into(),
+            },
             card("apply_patch"),
-            card("shell_exec"),
         ];
-        for i in [1, 2, 3] {
-            assert_eq!(tool_group_at(&entries, i), None, "第 {i} 条不该成组");
+        for i in [1, 3] {
+            assert_eq!(tool_group_at(&entries, i), None, "第 {i} 条是孤卡，不成批");
         }
     }
 
@@ -1219,16 +1209,12 @@ mod tests {
         assert!(!chat.tool_open(0, "file_read"));
         assert!(chat.tool_open(1, "apply_patch"));
         chat.toggle_tool(1, "apply_patch");
-        assert!(!chat.tool_open(1, "apply_patch"));
+        assert!(
+            !chat.tool_open(1, "apply_patch"),
+            "编辑类默认展开，点一次收起"
+        );
 
-        // Ctrl+O：全部按展开算，手动折叠过的除外
-        chat.all_expanded = true;
-        assert!(chat.tool_open(0, "file_read"));
-        assert!(!chat.tool_open(1, "apply_patch"));
-        chat.toggle_tool(1, "apply_patch");
-        assert!(chat.tool_open(1, "apply_patch"));
-
-        // 组：同一套规则，且 Ctrl+O 会把组摊开（不该留下折叠的组把卡藏起来）
+        // 组：默认折叠，翻转集合即开合
         let mut g = ChatState::new();
         g.push_entry(card("grep"));
         g.push_entry(card("grep"));
@@ -1237,22 +1223,20 @@ mod tests {
         assert!(g.group_open(0, false));
         g.toggle_group(0, 2);
         assert!(!g.group_open(0, false));
-        g.all_expanded = true;
-        assert!(g.group_open(0, false));
-        g.toggle_group(0, 2);
-        assert!(!g.group_open(0, false));
+        // Ctrl+O 的键盘通路：只开合最新一批
+        g.toggle_latest_group();
+        assert!(g.group_open(0, false), "最新一批被摊开");
+        g.toggle_latest_group();
+        assert!(!g.group_open(0, false), "再按一次收起");
 
-        // thinking：同一套形状——全局展开下点击改的是「手动收起」集合，
-        // 否则点了没反应（渲染只认 all_expanded）
+        // thinking：翻转即开合
         let mut t = ChatState::new();
         let k = ThinkingKey::Entry(0);
         assert!(!t.thinking_open(k));
         t.toggle_thinking(k);
         assert!(t.thinking_open(k));
-        t.all_expanded = true;
-        assert!(t.thinking_open(k));
         t.toggle_thinking(k);
-        assert!(!t.thinking_open(k), "全局展开下也能手动收起这一条");
+        assert!(!t.thinking_open(k));
     }
 
     /// 实时 thinking 默认一行摘要；用户可展开，Run 落定后回到折叠。

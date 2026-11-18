@@ -148,9 +148,9 @@ impl App {
                     return;
                 }
                 KeyCode::Char('o') => {
-                    // 全部展开/收起（键盘用户看工具全文与 diff 的通路）
+                    // 展开 / 收起最新一批工具卡（键盘用户看最新结果的通路）
                     if let Some(chat) = self.active_chat_mut() {
-                        chat.all_expanded = !chat.all_expanded;
+                        chat.toggle_latest_group();
                         self.needs_redraw = true;
                     }
                     return;

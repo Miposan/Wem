@@ -124,6 +124,7 @@ mod tests {
             summary: None,
             progress: None,
             started: Instant::now(),
+            duration: None,
         });
         app.main.chat.refresh_running_tools();
     }

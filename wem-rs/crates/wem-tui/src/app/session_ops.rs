@@ -521,8 +521,9 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                         continue;
                     };
                     tool_index.insert(id.clone(), entries.len());
-                    // 历史重建的卡片无真实开始时刻；状态随后被配对的
-                    // tool_result 回填为 Done/Error，占位值不会被显示
+                    // 历史重建的卡片无真实开始时刻、也无真实耗时；状态随后被
+                    // 配对的 tool_result 回填为 Done/Error，占位值不会被显示
+                    //（完成态默认不报耗时）
                     entries.push(ChatEntry::ToolCard {
                         id: id.clone(),
                         name: name.clone(),
@@ -534,6 +535,7 @@ pub(crate) fn rebuild_entries(messages: &[Message]) -> Vec<ChatEntry> {
                         summary: crate::app::args_description(input),
                         progress: None,
                         started: std::time::Instant::now(),
+                        duration: None,
                     });
                 }
             }

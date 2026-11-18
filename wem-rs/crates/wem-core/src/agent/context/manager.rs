@@ -370,6 +370,12 @@ impl ContextManager {
         self.usage_state.fill_to_max(self.context_budget);
     }
 
+    /// 当前占用的「用户可见值」（校准锚点 + 估算漂移）：压缩触发与状态栏
+    /// 必须同源，否则会出现「显示 91% 却不压缩」
+    pub(crate) fn context_used(&self) -> u32 {
+        self.usage_state.used()
+    }
+
     // ─── 后台压缩（后台预备 + Step 边界替换）────────────────────
 
     /// 机械压缩压不住：请 loop 起一次后台摘要（本步照发，结果下一步边界接上）。

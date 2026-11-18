@@ -104,6 +104,7 @@ pub(super) fn render_welcome(f: &mut Frame, app: &App, area: Rect) {
     let block = Block::default()
         .title(Line::from(Span::styled(" Wem ", accent)))
         .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(Style::default().fg(theme::inactive()))
         .padding(Padding::new(3, 3, 1, 1));
     f.render_widget(Paragraph::new(lines).block(block), panel);

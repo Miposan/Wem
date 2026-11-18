@@ -11,7 +11,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use super::entries::{push_assistant, push_sub_agent, push_user_message, render_welcome};
-use super::tool_cards::{explore_items, line_sink, multiline_prefixed};
+use super::tool_cards::{line_sink, multiline_prefixed};
 use crate::app::chat::{BlockKey, StreamingRender, VisualBlock, group_is_edit, tool_groups};
 use crate::app::{App, ChatEntry, ChatState, ChatView, ThinkingKey, ToolCallStatus};
 use crate::ui::{layout, streaming, text, theme};
@@ -363,7 +363,6 @@ fn block_key_at(chat: &ChatState, region: &Region, width: usize, now: u64) -> Bl
     BlockKey {
         width,
         theme: theme::current_name_static(),
-        all_expanded: chat.all_expanded,
         revs,
         open,
         span: (region.start, region.len),
@@ -426,8 +425,7 @@ fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> 
     }
 
     if region.len > 1 {
-        // 探索组：组行 + 条目列表（折叠态）/ 逐卡明细（展开态）。
-        // 分组展开判据与点击翻转同源
+        // 工具批：组头一行 + 展开时的逐卡明细。分组展开判据与点击翻转同源
         let open = chat.group_open(
             region.start,
             group_is_edit(&chat.entries, region.start, region.len),
@@ -435,13 +433,21 @@ fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> 
         tool_targets.push((lines.len(), region.start));
         line_sink(&mut lines, &mut tool_targets, &mut spinner_rows).group_header(
             chat,
-            tick,
             region.start,
             region.len,
             open,
         );
-        if open {
-            for i in region.start..region.start + region.len {
+        for i in region.start..region.start + region.len {
+            // 折叠态只留还在跑的那张：进度看不见就等于看不见运行；已落定的
+            // 收进组头计数，一屏安静优先。展开态逐张给明细（开合判据同上）
+            let running = matches!(
+                &chat.entries[i],
+                ChatEntry::ToolCard {
+                    status: ToolCallStatus::Running,
+                    ..
+                }
+            );
+            if open || running {
                 line_sink(&mut lines, &mut tool_targets, &mut spinner_rows).tool_card(
                     chat,
                     tick,
@@ -450,9 +456,6 @@ fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> 
                     &chat.entries[i],
                 );
             }
-        } else {
-            // 折叠态就把「做了什么」列出来：折叠只该省结果，不该省动作
-            explore_items(&mut lines, chat, region.start, region.len, width);
         }
     } else {
         let idx = region.start;
@@ -656,6 +659,7 @@ test result: ok. 328 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\
             summary: Some("跑一遍测试并给出结论".into()),
             progress: None,
             started: std::time::Instant::now(),
+            duration: None,
         });
         chat.push_entry(ChatEntry::SystemInfo {
             text: "系统提示：这是一条比较长的系统提示信息，用来检验前缀与折行的配合".into(),
@@ -761,10 +765,10 @@ let a = 1;
         assert!(expanded.concat().contains(&head_text), "展开应含首行全文");
     }
 
-    /// shell 命令**不成组**：两条不同的命令各自成行（折成「Running ×2」会把命令
-    /// 藏起来——用户实拍的那个「Running ×2」正是此坑）
+    /// 相邻的工具卡成一批（命令也一样）：两条命令折叠成一行组头，展开后逐条
+    /// 可见——一屏安静优先，组头给出「几次 / 出没出事 / 多久」
     #[tokio::test]
-    async fn shell_calls_are_not_grouped() {
+    async fn shell_calls_fold_into_one_batch_header() {
         let mut app = test_app().await;
         for (i, cmd) in ["cargo test --all", "cargo build"].iter().enumerate() {
             app.main.chat.push_entry(ChatEntry::ToolCard {
@@ -776,15 +780,25 @@ let a = 1;
                 summary: None,
                 progress: None,
                 started: std::time::Instant::now(),
+                duration: None,
             });
         }
+        let rows: Vec<String> = build_entries_lines(&app.main.chat, 0, 80)
+            .lines
+            .iter()
+            .map(|l| l.to_string())
+            .collect();
+        assert_eq!(rows.len(), 1, "折叠态只有一行组头: {rows:?}");
+        assert!(rows[0].contains("🛠 2 次工具"), "{rows:?}");
+
+        // 展开（Ctrl+O 开合最新一批）：命令逐条回到屏上
+        app.main.chat.toggle_latest_group();
         let joined = build_entries_lines(&app.main.chat, 0, 80)
             .lines
             .iter()
             .map(|l| l.to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(!joined.contains("×2"), "shell 不该成组: {joined}");
         assert!(joined.contains("cargo test --all"), "{joined}");
         assert!(joined.contains("cargo build"), "{joined}");
     }
@@ -801,6 +815,7 @@ let a = 1;
             summary: None,
             progress: None,
             started: std::time::Instant::now(),
+            duration: None,
         });
         let backend = ratatui::backend::TestBackend::new(80, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
@@ -829,6 +844,7 @@ let a = 1;
             summary: None,
             progress: None,
             started: std::time::Instant::now(),
+            duration: None,
         });
         let backend = ratatui::backend::TestBackend::new(80, 20);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
@@ -870,6 +886,7 @@ let a = 1;
             summary: None,
             progress: None,
             started: std::time::Instant::now(),
+            duration: None,
         });
         app.main.chat.push_entry(ChatEntry::SystemInfo {
             text: "note".into(),
@@ -911,11 +928,14 @@ let a = 1;
                 summary: None,
                 progress: None,
                 started: std::time::Instant::now(),
+                duration: None,
             });
         }
         app.main.chat.push_entry(ChatEntry::UserMessage {
             text: "接着说".into(),
         });
+        // 逐卡可见才谈得上「卡与卡之间」的空行：摊开这一批
+        app.main.chat.toggle_latest_group();
         let rows: Vec<String> = build_entries_lines(&app.main.chat, app.tick_frame, 80)
             .lines
             .iter()
@@ -923,7 +943,10 @@ let a = 1;
             .collect();
         let first = rows.iter().position(|l| l.contains("cargo build")).unwrap();
         let second = rows.iter().position(|l| l.contains("cargo test")).unwrap();
-        assert_eq!(second, first + 1, "两张工具卡之间不空行: {rows:?}");
+        assert!(
+            rows[first..=second].iter().all(|l| !l.is_empty()),
+            "两张工具卡之间不空行: {rows:?}"
+        );
         let user = rows.iter().position(|l| l.contains("接着说")).unwrap();
         assert_eq!(rows[user - 1], "", "工具卡与消息之间要空一行: {rows:?}");
     }

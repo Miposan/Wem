@@ -81,6 +81,7 @@ fn render_list(f: &mut Frame, app: &App) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(Style::default().fg(theme::accent()))
         .title(Line::from(vec![
             Span::raw(" "),
@@ -216,6 +217,7 @@ fn render_edit(f: &mut Frame, app: &App) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(Style::default().fg(theme::accent()))
         .title(Line::from(vec![
             Span::raw(" "),
@@ -446,6 +448,7 @@ fn render_pick(f: &mut Frame, app: &App, title: &str) {
     };
     let block = Block::default()
         .borders(Borders::ALL)
+        .border_type(ratatui::widgets::BorderType::Rounded)
         .border_style(Style::default().fg(theme::accent()))
         .title(Line::from(vec![
             Span::raw(" "),

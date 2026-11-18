@@ -123,7 +123,6 @@ fn ensure_blocks(chat, tick, width) {
 struct BlockKey {
     width: usize,          // 终端宽度变了 → 要重新折行
     theme: &'static str,   // 换了配色主题 → 颜色要变
-    all_expanded: bool,    // 是不是按了 Ctrl+O 全展开
     revs: Vec<u64>,        // 这一块里各个条目的「内容版本号」
     open: bool,            // 这一块自己是不是展开着
     span: (usize, usize),  // 这一块覆盖了哪几条（保证对得上，不会错位）

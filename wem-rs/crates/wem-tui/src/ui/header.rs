@@ -154,7 +154,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
 
     // 整行铺面板背景（span 未指定 bg 的地方继承，chip 类自带 bg 不受影响）
     f.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme::header_bg())),
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme::surface_raised())),
         area,
     );
 }

@@ -210,7 +210,10 @@ pub(crate) async fn assemble(
         // 用 compose 冻结的估算，不再重算一遍——同一份条目、同一套算法，
         // 结果必然一致，循环里多算一次只是白费
         let estimated = composition.estimated_tokens;
-        if estimated <= compact_line {
+        // 触发判据 = 用户看到的那个数（provider 校准后的占用）：provider 记的
+        // token 常比本地估算多，只信估算会「显示 91%、压缩线 85% 却一次都没触发」
+        let used = estimated.max(cm.context_used());
+        if used <= compact_line {
             break composition;
         }
         // 范围 = 热区之前。热区盖满整段历史时没有范围可压
@@ -255,7 +258,7 @@ pub(crate) async fn assemble(
         // 机械手段不够：装得下窗口就挂后台摘要（本步照发，结果下一个 step
         // 边界接上）；只有装不下时才同步等一次。请求只挂在「不再同步压缩」
         // 的分支——同步成功后再消费旧请求等于对刚压完的视图白跑一次模型
-        if estimated <= cm.context_budget() {
+        if used <= cm.context_budget() {
             cm.request_summary(summary_request(&system, keep_tail));
             break composition;
         }
