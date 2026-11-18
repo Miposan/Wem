@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use crate::app::agent_comm::Outgoing;
+use crate::app::agent_comm::{FreeText, Outgoing};
 use crate::app::config_form::ConfigStage;
 use crate::app::{App, AppPhase, Modal, ObserveTarget, OverlayKind};
 
@@ -87,23 +87,30 @@ impl App {
         }
     }
 
-    /// 提问面板内粘贴：只在「其它…」自由文本输入态收（答案单行语义，换行压平）；
-    /// 选项态没有输入位，提示后放弃
+    /// 提问面板内粘贴：写进「其它…」自由文本（答案单行语义，换行压平）。
+    /// 选项态粘贴**自动进入自由文本**——与「在选项上直接打字就跳进其它」
+    /// 是同一条规则：想写备注时不必先把光标挪进「其它」再粘
     fn paste_into_question(&mut self, text: &str) {
         let flat = flatten_lines(text);
         if let Some(q) = self.agent.pending_question.as_mut()
-            && q.typing
+            && q.submitted.is_none()
         {
             // 粘贴也是交互：自动解决倒计时据此暂停（键盘路径已置位，
             // 唯独粘贴不置——长答案粘到一半被倒计时截断）
             q.interacted = true;
             let cur = q.current;
-            if let Some(ft) = q.custom.get_mut(cur).and_then(|c| c.as_mut()) {
-                for c in flat.chars() {
-                    ft.insert_char(c);
-                }
-                return;
+            // 还在选项态：先落到「其它」项并进输入态，再写入（粘贴即回答）
+            if !q.typing {
+                q.typing = true;
+                q.cursor = q.other_index();
             }
+            let ft = q.custom[cur].get_or_insert_with(FreeText::new);
+            ft.move_to_end();
+            for c in flat.chars() {
+                ft.insert_char(c);
+            }
+            self.needs_redraw = true;
+            return;
         }
         self.note_paste_ignored();
     }
@@ -430,6 +437,24 @@ mod tests {
             "粘贴应进「其它」编辑位"
         );
         assert!(app.input.text.is_empty(), "不该掉进隐藏的主输入框");
+    }
+
+    /// 选项态粘贴：自动进入「其它」自由文本并写入——与「在选项上直接打字
+    /// 就跳进其它」是同一条规则，不再提示「此处不接受粘贴」
+    #[tokio::test]
+    async fn paste_in_option_mode_jumps_into_freetext() {
+        let mut app = test_app().await;
+        app.agent.pending_question = Some(question_ctx());
+        app.handle_paste("备注内容");
+        let q = app.agent.pending_question.as_ref().unwrap();
+        assert!(q.typing, "粘贴应把面板带进输入态");
+        assert_eq!(q.cursor, q.other_index(), "光标落到「其它」项");
+        assert_eq!(
+            q.custom[0].as_ref().map(|f| f.text.as_str()),
+            Some("备注内容"),
+            "文本写进当前题的「其它」编辑位"
+        );
+        assert!(app.toast.is_none(), "不该再提示「此处不接受粘贴」");
     }
 
     /// 浮层过滤词收粘贴（历史浮层的过滤输入位）
