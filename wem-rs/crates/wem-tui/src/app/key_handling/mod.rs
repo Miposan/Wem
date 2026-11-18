@@ -136,9 +136,9 @@ impl App {
                     self.input.delete();
                     return;
                 }
-                // 恒可用的换行键：crossterm 把 ⌃J 送成 Char('j')+CONTROL（⌃M
-                // 在 unix 是裸 ⏎、在 Windows 是 Char('m')+CONTROL）。未协商
-                // 增强键盘的终端里 ⇧⏎ 与 ⏎ 同字节，这两个是唯一稳的插行入口
+                // 换行兜底键：主入口是 ⇧⏎（run.rs 启动时开了键盘增强协议，
+                // 终端才送得出修饰位）。crossterm 把 ⌃J 送成 Char('j')+CONTROL、
+                // ⌃M 是 Char('m')+CONTROL——终端忽略增强协议时，这两个仍能插行
                 KeyCode::Char('j') | KeyCode::Char('m') => {
                     self.input.insert_newline();
                     return;

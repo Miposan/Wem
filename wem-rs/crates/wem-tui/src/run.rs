@@ -36,6 +36,7 @@ impl Drop for TerminalGuard {
         let _ = crossterm::terminal::disable_raw_mode();
         let _ = crossterm::execute!(
             std::io::stdout(),
+            crossterm::event::PopKeyboardEnhancementFlags,
             crossterm::event::DisableMouseCapture,
             crossterm::event::DisableFocusChange,
             crossterm::event::DisableBracketedPaste,
@@ -59,6 +60,15 @@ pub async fn run(
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableFocusChange)?;
     // bracketed paste：多行粘贴作为整块 Event::Paste 事件（否则逐字符进输入框碎裂）
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
+    // 键盘增强协议：不开它，终端里 ⇧⏎ 与 ⏎ 是同一个字节，「⇧⏎ 换行」根本
+    // 送不到（Windows Terminal / kitty 按这套协议区分修饰键）。不支持的终端
+    // 会忽略这组序列，那时 ⌃J 仍是兜底
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::event::PushKeyboardEnhancementFlags(
+            crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+        )
+    );
     terminal.clear()?;
     // 从这里起终端进入特殊状态：守卫接管恢复（正常退出与异常路径同一份）
     let _terminal_guard = TerminalGuard;

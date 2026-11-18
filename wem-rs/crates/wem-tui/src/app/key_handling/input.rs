@@ -370,17 +370,19 @@ mod tests {
         );
     }
 
-    /// 恒可用换行：⌃J / 带修饰的 ⏎ 插行；裸 ⏎ 仍是提交
+    /// 换行：⇧⏎ 是主入口；⌃J / ⌥⏎ 兜底（终端忽略键盘增强协议时）；裸 ⏎ 仍是提交
     #[tokio::test]
-    async fn ctrl_j_and_modified_enter_insert_newline() {
+    async fn shift_enter_inserts_newline_with_fallbacks() {
         let mut app = test_app().await;
         app.input_focused = true;
         app.input.text = "第一行".into();
         app.input.cursor = app.input.text.len();
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
+        assert_eq!(app.input.text, "第一行\n", "⇧⏎ 插行（主入口）");
         app.handle_key(ctrl('j'));
-        assert_eq!(app.input.text, "第一行\n", "⌃J 插行（终端无关的兜底）");
+        assert_eq!(app.input.text, "第一行\n\n", "⌃J 插行（终端无关的兜底）");
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
-        assert_eq!(app.input.text, "第一行\n\n", "⌥⏎ 插行");
+        assert_eq!(app.input.text, "第一行\n\n\n", "⌥⏎ 插行");
         app.handle_key(key(KeyCode::Enter)); // 裸 ⏎：提交
         assert!(app.input.text.is_empty(), "裸 ⏎ 提交并清空输入框");
     }

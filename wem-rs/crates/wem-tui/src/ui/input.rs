@@ -90,7 +90,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
                 " 回车提交，⌥↑ 取回排队消息".to_string()
             })
         } else {
-            Some(" 输入消息，⌃J 换行，? 帮助，/ 命令".to_string())
+            Some(" 输入消息，⇧⏎ 换行，? 帮助，/ 命令".to_string())
         }
     } else {
         None
