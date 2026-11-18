@@ -14,6 +14,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use serde::{Deserialize, Serialize};
+
 /// 内容指纹：决定「文件内容是否真的变了」，与时间戳无关。
 /// 编辑器重写同样内容、git checkout、格式化工具原样回写都会刷新 mtime，
 /// 但内容没变——把它们当成「被改过」是纯误报
@@ -30,6 +32,11 @@ pub struct FileReadTracker {
     /// (agent_id, 归一化路径) → (内容指纹, 字节数)
     /// 判据只有内容指纹；字节数只用于报错时说明差了多少
     files: Mutex<HashMap<(String, PathBuf), (u64, u64)>>,
+    /// 持久化位置（None = 纯内存，测试用）。为什么持久化：只在内存里时，
+    /// daemon 重启（客户端全断 10 秒后退休）就把「读过/写过哪些文件」忘光，
+    /// 重启后同一批文件全部回到「未读过」，补丁被 NotRead 硬拒——纯摩擦。
+    /// 指纹按内容算，跨重启的旧记录不会误放行：内容对不上照样 Modified
+    persist: Option<PathBuf>,
 }
 
 impl Default for FileReadTracker {
@@ -42,24 +49,49 @@ impl FileReadTracker {
     pub fn new() -> Self {
         Self {
             files: Mutex::new(HashMap::new()),
+            persist: None,
+        }
+    }
+
+    /// 持久化实例：启动时读回历史指纹，touch/clear 写穿到数据根下
+    pub fn persistent() -> Self {
+        Self::persistent_at(wem_protocol::paths::data_root().join("file_tracker.json"))
+    }
+
+    /// 指定位置的持久化实例（测试用）
+    pub(crate) fn persistent_at(path: PathBuf) -> Self {
+        let files = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<TrackedEntry>>(&bytes).ok())
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|e| ((e.agent, e.path), (e.hash, e.size)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            files: Mutex::new(files),
+            persist: Some(path),
         }
     }
 
     /// 记录文件最后一次被 agent 读过 / 写时的内容指纹。
     pub fn touch(&self, agent_id: &str, path: &Path, working_dir: &Path, size: u64, hash: u64) {
-        self.files.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        files.insert(
             (agent_id.to_string(), path_key(path, working_dir)),
             (hash, size),
         );
+        self.save(&files);
     }
 
     /// 删除成功后清掉追踪条目：留下的指纹描述的是已不存在的文件，
     /// 同路径被重建后它会把「从未读过」误判成「被外部改过」。
     pub fn clear(&self, agent_id: &str, path: &Path, working_dir: &Path) {
-        self.files
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&(agent_id.to_string(), path_key(path, working_dir)));
+        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        files.remove(&(agent_id.to_string(), path_key(path, working_dir)));
+        self.save(&files);
     }
 
     /// 验证文件自上次这个 agent 操作后是否未被外部修改。
@@ -90,6 +122,39 @@ impl FileReadTracker {
             }),
         }
     }
+
+    /// 写穿（best-effort）：持久化只是省一次重读，失败不能反过来挡编辑
+    fn save(&self, files: &HashMap<(String, PathBuf), (u64, u64)>) {
+        let Some(path) = &self.persist else {
+            return;
+        };
+        let entries: Vec<TrackedEntry> = files
+            .iter()
+            .map(|((agent, path), (hash, size))| TrackedEntry {
+                agent: agent.clone(),
+                path: path.clone(),
+                hash: *hash,
+                size: *size,
+            })
+            .collect();
+        match serde_json::to_vec(&entries) {
+            Ok(bytes) => {
+                if let Err(e) = std::fs::write(path, bytes) {
+                    tracing::debug!("file_tracker 持久化失败: {e}");
+                }
+            }
+            Err(e) => tracing::debug!("file_tracker 序列化失败: {e}"),
+        }
+    }
+}
+
+/// 持久化条目（file_tracker.json 的形状）
+#[derive(Serialize, Deserialize)]
+struct TrackedEntry {
+    agent: String,
+    path: PathBuf,
+    hash: u64,
+    size: u64,
 }
 
 /// 编辑守卫的两种拒绝原因。分开是因为处置不同：整文件覆盖必须拒绝，
@@ -212,5 +277,33 @@ mod tests {
         let err = tracker.verify("main", &path, cwd, 7, 42).unwrap_err();
         assert_eq!(err, VerifyError::NotRead);
         assert!(err.to_string().contains("has not been read"), "{err}");
+    }
+
+    /// 持久化往返：touch 写穿到磁盘，新实例（模拟 daemon 重启）读回后
+    /// verify 仍然放行——「自己编辑过的文件自己应该知道」跨重启成立
+    #[test]
+    fn persistence_survives_restart() {
+        let dir = std::env::temp_dir().join(format!("wem_tracker_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join("file_tracker.json");
+
+        let first = FileReadTracker::persistent_at(store.clone());
+        let cwd = Path::new("/work");
+        let path = PathBuf::from("a.rs");
+        first.touch("main", &path, cwd, 10, 100);
+        drop(first);
+
+        let second = FileReadTracker::persistent_at(store);
+        assert!(
+            second.verify("main", &path, cwd, 10, 100).is_ok(),
+            "重启后同指纹应放行"
+        );
+        // 内容变了照样 Modified——持久化不放松判据
+        assert!(matches!(
+            second.verify("main", &path, cwd, 12, 200),
+            Err(VerifyError::Modified { .. })
+        ));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

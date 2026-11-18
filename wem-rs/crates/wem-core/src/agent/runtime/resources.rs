@@ -43,7 +43,10 @@ impl ExecutionResources {
         Self {
             background: Arc::new(background),
             tasks,
-            file_tracker: Arc::new(FileReadTracker::new()),
+            // 持久化：daemon 重启（客户端全断 10 秒退休）后，agent 对
+            // 「读过/写过哪些文件」的记忆不清零——重启后继续打补丁不需要
+            // 从头重读每个文件（file_tracker.rs 的 persist 注释）
+            file_tracker: Arc::new(FileReadTracker::persistent()),
             apps: Arc::new(AppHost::new()),
         }
     }
