@@ -12,6 +12,7 @@
 use std::path::Path;
 
 use super::ToolContext;
+use super::file_tracker::VerifyError;
 
 /// 编辑前校验：文件已存在时必须「本 agent 读过且内容指纹一致」——未读过或
 /// 被外部改过一律拒绝并要求先 file_read；文件不存在（新建）直接放行。
@@ -24,13 +25,50 @@ pub(super) async fn verify_before_edit(ctx: &ToolContext, path: &Path) -> Result
     let Ok(bytes) = tokio::fs::read(path).await else {
         return Ok(());
     };
-    ctx.resources.file_tracker.verify(
+    ctx.resources
+        .file_tracker
+        .verify(
+            &ctx.ident.agent_id,
+            path,
+            &ctx.env.working_dir,
+            meta.len(),
+            super::file_tracker::content_hash(&bytes),
+        )
+        .map_err(|err| err.to_string())
+}
+
+/// apply_patch 的守卫：**只有「从未读过」才拒**。内容变了（格式化工具重写、
+/// 别的 agent 动过）只刷新指纹后放行——补丁按上下文匹配，上下文对不上它
+/// 自己会失败；一律拒绝只是纯摩擦（实测这条占补丁失败的大头）。
+/// 返回 true = 刷新过指纹，调用方在结果里提一句，让模型知道文件被别人动过
+pub(super) async fn refresh_for_patch(ctx: &ToolContext, path: &Path) -> Result<bool, String> {
+    let Ok(meta) = tokio::fs::metadata(path).await else {
+        return Ok(false); // 新建：无既有内容可覆盖
+    };
+    let Ok(bytes) = tokio::fs::read(path).await else {
+        return Ok(false);
+    };
+    let hash = super::file_tracker::content_hash(&bytes);
+    match ctx.resources.file_tracker.verify(
         &ctx.ident.agent_id,
         path,
         &ctx.env.working_dir,
         meta.len(),
-        super::file_tracker::content_hash(&bytes),
-    )
+        hash,
+    ) {
+        Ok(()) => Ok(false),
+        Err(VerifyError::Modified { .. }) => {
+            ctx.resources.file_tracker.touch(
+                &ctx.ident.agent_id,
+                path,
+                &ctx.env.working_dir,
+                meta.len(),
+                hash,
+            );
+            Ok(true)
+        }
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 /// 落盘后记录内容指纹（agent 知道文件当前状态，后续编辑不误报「被外部改过」）

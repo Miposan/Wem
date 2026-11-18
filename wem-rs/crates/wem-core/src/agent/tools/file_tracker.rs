@@ -65,7 +65,8 @@ impl FileReadTracker {
     /// 验证文件自上次这个 agent 操作后是否未被外部修改。
     ///
     /// 返回 Ok(()) = 安全，可以编辑。
-    /// 返回 Err(message) = 文件被外部改过或从未被读取，应拒绝编辑。
+    /// 返回 Err(VerifyError) = 从未读过 / 被外部改过——两种要区别对待：
+    /// 整文件覆盖（file_write）一律拒绝；按上下文匹配的 apply_patch 只需刷新
     pub fn verify(
         &self,
         agent_id: &str,
@@ -73,23 +74,46 @@ impl FileReadTracker {
         working_dir: &Path,
         current_size: u64,
         current_hash: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), VerifyError> {
         let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
         match files.get_mut(&(agent_id.to_string(), path_key(path, working_dir))) {
-            None => Err(
-                "File has not been read by this agent. Use file_read first to see current content."
-                    .to_string(),
-            ),
+            None => Err(VerifyError::NotRead),
             // 内容指纹一致：放行并刷新字节数（大小变了、内容没变的情况不存在，
             // 这里只是让报错信息里的基线保持最新）
             Some(entry) if entry.0 == current_hash => {
                 *entry = (current_hash, current_size);
                 Ok(())
             }
-            Some((_, recorded_size)) => Err(format!(
-                "File has been modified since last read (size {recorded_size} → {current_size} bytes). \
+            Some((_, recorded_size)) => Err(VerifyError::Modified {
+                recorded: *recorded_size,
+                current: current_size,
+            }),
+        }
+    }
+}
+
+/// 编辑守卫的两种拒绝原因。分开是因为处置不同：整文件覆盖必须拒绝，
+/// 按上下文匹配的补丁则只需刷新指纹（补丁自己会判断上下文对不对）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyError {
+    /// 本 agent 从未读过这个文件
+    NotRead,
+    /// 读后被外部改过（格式化工具重写、别的 agent 动过）
+    Modified { recorded: u64, current: u64 },
+}
+
+impl std::fmt::Display for VerifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotRead => write!(
+                f,
+                "File has not been read by this agent. Use file_read first to see current content."
+            ),
+            Self::Modified { recorded, current } => write!(
+                f,
+                "File has been modified since last read (size {recorded} → {current} bytes). \
                  Re-read it with file_read before editing."
-            )),
+            ),
         }
     }
 }
@@ -162,7 +186,17 @@ mod tests {
         assert!(tracker.verify("main", &path, cwd, 10, 100).is_ok());
         // 内容变了：拒绝，并把大小变化写进提示
         let err = tracker.verify("main", &path, cwd, 12, 200).unwrap_err();
-        assert!(err.contains("size 10 → 12"), "{err}");
+        assert!(
+            matches!(
+                err,
+                VerifyError::Modified {
+                    recorded: 10,
+                    current: 12
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("size 10 → 12"), "{err}");
     }
 
     /// 删除后条目必须消失：外部重建同路径文件时按「未读过」处理，
@@ -176,6 +210,7 @@ mod tests {
         tracker.clear("main", &path, cwd);
 
         let err = tracker.verify("main", &path, cwd, 7, 42).unwrap_err();
-        assert!(err.contains("has not been read"), "{err}");
+        assert_eq!(err, VerifyError::NotRead);
+        assert!(err.to_string().contains("has not been read"), "{err}");
     }
 }

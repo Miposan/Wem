@@ -249,14 +249,18 @@ async fn execute_patch(ops: &[FileOp], ctx: &ToolContext) -> Vec<FileResult> {
 async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileResult {
     let full_path = resolve_path(path, &ctx.env.working_dir);
 
-    // 修改检测（edit_guard 共享）：外部改过或本会话未读过 → 拒绝
-    if let Err(msg) = edit_guard::verify_before_edit(ctx, &full_path).await {
-        return FileResult {
-            path: path.to_string(),
-            success: false,
-            message: msg,
-        };
-    }
+    // 「先读后写」：从未读过 → 拒绝；读过但内容变了（fmt 重写 / 别的 agent
+    // 动过）→ 刷新指纹继续，由下面的逐 hunk 上下文匹配决定成败
+    let refreshed = match edit_guard::refresh_for_patch(ctx, &full_path).await {
+        Ok(refreshed) => refreshed,
+        Err(msg) => {
+            return FileResult {
+                path: path.to_string(),
+                success: false,
+                message: msg,
+            };
+        }
+    };
     // 落盘前存快照（撤销的数据层；本轮首编辑开点、同文件一次）
     (ctx.resources.snapshot)(&full_path);
 
@@ -349,11 +353,18 @@ async fn execute_update(path: &str, hunks: &[Hunk], ctx: &ToolContext) -> FileRe
     match tokio::fs::write(&full_path, &content).await {
         Ok(()) => {
             edit_guard::touch_after_edit(ctx, &full_path).await;
+            // 读后被外部改过（fmt / 别的 agent）：补丁仍按当前内容应用成功了，
+            // 但要告诉模型一声——它手上的行号可能已经不对
+            let note = if refreshed {
+                "\n(note: the file was modified after you read it; the patch was applied against the current content)"
+            } else {
+                ""
+            };
             FileResult {
                 path: path.to_string(),
                 success: true,
                 message: format!(
-                    "Applied {} hunk(s) in {}:\n{}",
+                    "Applied {} hunk(s) in {}:\n{}{note}",
                     changes,
                     path,
                     edit_guard::compute_diff(&original, &content)
@@ -663,6 +674,58 @@ mod tests {
     use super::*;
 
     // ─── 执行器（需要文件系统）──────────────────────────
+
+    /// 读后被外部改过（fmt 重写 / 别的 agent 动过）不再一律拒绝：补丁按
+    /// 当前内容做上下文匹配，匹配得上就应用，并在结果里提示一句。
+    /// 「从未读过」仍是硬拒——那是「先读后写」纪律本身
+    #[tokio::test]
+    async fn patch_after_external_modification_applies() {
+        let dir = std::env::temp_dir().join(format!("wem_patch_refresh_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("a.txt");
+        std::fs::write(&target, "alpha\nbeta\n").unwrap();
+        let ctx = super::super::test_support::test_ctx(&dir);
+
+        // 模拟 file_read 记过指纹
+        let bytes = std::fs::read(&target).unwrap();
+        ctx.resources.file_tracker.touch(
+            "main",
+            &target,
+            &ctx.env.working_dir,
+            bytes.len() as u64,
+            super::super::file_tracker::content_hash(&bytes),
+        );
+
+        // 外部重写（格式化工具的典型效果：文件变了、要改的那几行还在）
+        std::fs::write(&target, "alpha\nbeta\ngamma\n").unwrap();
+
+        let patch = "*** Begin Patch\n*** Update File: a.txt\n-alpha\n+ALPHA\n*** End Patch";
+        let r = ApplyPatch
+            .execute(serde_json::json!({ "patch": patch }), &ctx)
+            .await;
+        assert!(!r.is_error(), "外部改过应放行: {}", r.content);
+        assert!(
+            r.content.contains("modified after you read"),
+            "要提示文件被外部改过: {}",
+            r.content
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "ALPHA\nbeta\ngamma\n"
+        );
+
+        // 从未读过的文件仍拒
+        let other = dir.join("fresh.txt");
+        std::fs::write(&other, "x\n").unwrap();
+        let patch = "*** Begin Patch\n*** Update File: fresh.txt\n-x\n+y\n*** End Patch";
+        let r = ApplyPatch
+            .execute(serde_json::json!({ "patch": patch }), &ctx)
+            .await;
+        assert!(r.is_error(), "未读过仍应拒绝");
+        assert!(r.content.contains("has not been read"), "{}", r.content);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// 删除与编辑同一纪律：未读过的文件拒绝删除（原样保留）；
     /// 读过（touch）后放行，删除成功后追踪条目随之消失
