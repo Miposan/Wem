@@ -17,7 +17,12 @@ use crate::ui;
 /// 事件线程轮询间隔（crossterm poll 的等待窗；事件到达即返回，非忙等）
 const EVENT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 /// 活跃帧间隔（流式/工具执行的动画刷新）
-const TICK_ACTIVE: std::time::Duration = std::time::Duration::from_millis(80);
+/// 30fps：够顺，又不至于让长对话每帧都付一次 IPC
+const TICK_ACTIVE: std::time::Duration = std::time::Duration::from_millis(33);
+/// spinner 多少毫秒换一帧。**动画速度只看它**：tick 再小也不改变转动快慢，
+/// 只改变换帧落点的精度（此前帧序号是「每个 tick +1」，于是调 tick 会连动画
+/// 速度一起改，且换帧被 tick 量化、有抖动）
+const SPINNER_FRAME_MS: u128 = 100;
 /// 空闲帧间隔（只做事件轮询和保底刷新，不重绘）
 const TICK_IDLE: std::time::Duration = std::time::Duration::from_millis(500);
 /// 最小绘制间隔（约 60fps 上限）。没有它时「animating」让每个循环回合
@@ -181,6 +186,8 @@ pub async fn run(
     // 事实的两份判断——运行中输入框其实可编辑（回车入队），两套判据分叉，
     // 光标就"没了"
     let mut last_draw: Option<std::time::Instant> = None;
+    // 动画帧基准：帧序号 = 启动以来的毫秒 ÷ SPINNER_FRAME_MS（见 Tick 段）
+    let anim_started = std::time::Instant::now();
     // 光标写入去重：位置/显隐没变就不再发转义序列（conpty 上每次写都是
     // 一次 IPC；高频按键时这些冗余写会直接叠进输入延迟）
     let mut cursor_shown = false;
@@ -278,7 +285,8 @@ pub async fn run(
         if !app.running {
             break;
         }
-        app.tick_frame = app.tick_frame.wrapping_add(1);
+        // 帧序号按时间算：调 tick 只影响重绘频率，不影响动画速度
+        app.tick_frame = (anim_started.elapsed().as_millis() / SPINNER_FRAME_MS) as u32;
         // 事件 / 输入推进出的命令在这里一次性交给后台总线。发送本身不做 I/O，
         // 主循环不再等待任何 daemon RPC。
         app.maybe_auto_resolve_question();
