@@ -244,24 +244,6 @@ pub enum MdBlock {
     },
 }
 
-/// 段落收尾：整段就是 `$$...$$` 时排成块级公式（二维排版），否则按普通段落入列。
-/// 多行 `$$` 也算整段——`SoftBreak` 已经被渲染成空格，这里拼起来再判
-fn flush_paragraph(blocks: &mut Vec<MdBlock>, spans: Vec<Span<'static>>) {
-    let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
-    let trimmed = text.trim();
-    if let Some(inner) = trimmed
-        .strip_prefix("$$")
-        .and_then(|rest| rest.strip_suffix("$$"))
-        && !inner.trim().is_empty()
-    {
-        blocks.push(MdBlock::MathDisplay {
-            lines: super::math::render_display_latex(inner),
-        });
-        return;
-    }
-    blocks.push(MdBlock::Paragraph { spans });
-}
-
 /// 解析结果（块序列）。句柄被 app 的 ChatEntry 缓存——一条助手消息一份，
 /// 首次渲染解析、之后只重排版。app 持有渲染缓存类型是有意的安排
 ///（缓存与它的失效规则要同处），见 lib.rs 的分层说明
@@ -289,10 +271,8 @@ pub fn parse(text: &str) -> ParsedMarkdown {
     let mut cur_row: Vec<String> = Vec::new();
     let mut cur_cell = String::new();
 
-    // 不开 ENABLE_MATH：它的内联数学扫描在「满屏都是 $」的文本上超线性
-    //（实测 1600 个未配对 `$` 单次解析 6.9ms，而这段文本在流式期每帧都会
-    // 重解析）。公式识别改由 math::split_inline_math 做——线性、边界明确
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    // ENABLE_MATH：$...$ / $$...$$ 交给本地的 math 渲染器转成 Unicode
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH;
     let parser = Parser::new_ext(text, opts);
 
     for event in parser {
@@ -342,7 +322,9 @@ pub fn parse(text: &str) -> ParsedMarkdown {
             Event::Start(tag) => match tag {
                 Tag::Heading { level, .. } => {
                     if !spans.is_empty() {
-                        flush_paragraph(&mut blocks, std::mem::take(&mut spans));
+                        blocks.push(MdBlock::Paragraph {
+                            spans: std::mem::take(&mut spans),
+                        });
                     }
                     heading_level = Some(match level {
                         pulldown_cmark::HeadingLevel::H1 => 1,
@@ -381,7 +363,9 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                 ),
                 Tag::CodeBlock(kind) => {
                     if !spans.is_empty() {
-                        flush_paragraph(&mut blocks, std::mem::take(&mut spans));
+                        blocks.push(MdBlock::Paragraph {
+                            spans: std::mem::take(&mut spans),
+                        });
                     }
                     in_codeblock = true;
                     code_lang = match kind {
@@ -391,7 +375,9 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                 }
                 Tag::BlockQuote(_) => {
                     if !spans.is_empty() {
-                        flush_paragraph(&mut blocks, std::mem::take(&mut spans));
+                        blocks.push(MdBlock::Paragraph {
+                            spans: std::mem::take(&mut spans),
+                        });
                     }
                     style_stack.push(Style::default().fg(theme::subtle()));
                 }
@@ -412,7 +398,9 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                 ),
                 Tag::Table(aligns) => {
                     if !spans.is_empty() {
-                        flush_paragraph(&mut blocks, std::mem::take(&mut spans));
+                        blocks.push(MdBlock::Paragraph {
+                            spans: std::mem::take(&mut spans),
+                        });
                     }
                     in_table = true;
                     table_aligns = aligns.to_vec();
@@ -434,7 +422,9 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                 }
                 TagEnd::Paragraph => {
                     if !spans.is_empty() {
-                        flush_paragraph(&mut blocks, std::mem::take(&mut spans));
+                        blocks.push(MdBlock::Paragraph {
+                            spans: std::mem::take(&mut spans),
+                        });
                         blocks.push(MdBlock::Blank);
                     }
                     style_stack.truncate(1);
@@ -473,19 +463,8 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                     if i > 0 {
                         blocks.push(MdBlock::HardBreak);
                     }
-                    if part.is_empty() {
-                        continue;
-                    }
-                    // $...$ 在文本层就切成公式片段：识别规则见 math::split_inline_math
-                    for (chunk, is_math) in super::math::split_inline_math(part) {
-                        if is_math {
-                            spans.push(Span::styled(
-                                super::math::render_inline_latex(&chunk),
-                                super::math::inline_style(),
-                            ));
-                        } else {
-                            spans.push(Span::styled(chunk, s));
-                        }
+                    if !part.is_empty() {
+                        spans.push(Span::styled(part.to_string(), s));
                     }
                 }
             }
@@ -493,11 +472,30 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                 c.into_string(),
                 Style::default().fg(theme::accent()).bg(theme::code_bg()),
             )),
-
+            // 行内公式：$...$ → 压成一行 Unicode（e^{i\pi} → e^(iπ)）。
+            // 转换失败时 render_inline_latex 会把原文原样带回，不丢内容
+            Event::InlineMath(latex) => {
+                let rendered = super::math::render_inline_latex(&latex);
+                spans.push(Span::styled(rendered, super::math::inline_style()));
+            }
+            // 块级公式：$$...$$ → 二维排版（分式真的画成上下三行），独占一段
+            Event::DisplayMath(latex) => {
+                if !spans.is_empty() {
+                    blocks.push(MdBlock::Paragraph {
+                        spans: std::mem::take(&mut spans),
+                    });
+                }
+                blocks.push(MdBlock::MathDisplay {
+                    lines: super::math::render_display_latex(&latex),
+                });
+                blocks.push(MdBlock::Blank);
+            }
             Event::SoftBreak => spans.push(Span::raw(" ")),
             Event::HardBreak => {
                 if !spans.is_empty() {
-                    flush_paragraph(&mut blocks, std::mem::take(&mut spans));
+                    blocks.push(MdBlock::Paragraph {
+                        spans: std::mem::take(&mut spans),
+                    });
                 }
                 blocks.push(MdBlock::HardBreak);
             }
@@ -507,7 +505,9 @@ pub fn parse(text: &str) -> ParsedMarkdown {
 
     // 尾部残留
     if !spans.is_empty() {
-        flush_paragraph(&mut blocks, std::mem::take(&mut spans));
+        blocks.push(MdBlock::Paragraph {
+            spans: std::mem::take(&mut spans),
+        });
     }
 
     ParsedMarkdown { blocks }
