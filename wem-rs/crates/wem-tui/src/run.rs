@@ -31,6 +31,33 @@ const DRAW_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(
 /// 手动 reset）。Drop 在 unwind 时同样执行
 struct TerminalGuard;
 
+/// 共享写缓冲：ratatui 后端与我们自己写的转义序列（同步输出块 / 光标）共用
+/// 同一份内存缓冲。一帧的写入先攒在这里，draw 结尾 flush 一次——Windows 上
+/// 每次 write 都是一次 ConPTY 往返，逐段写会把一帧拆成几十次 IPC
+#[derive(Clone, Default)]
+struct SharedWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        // 整帧一次写：取出缓冲、释放锁后再做 I/O，避免写磁盘期间占着锁
+        let bytes = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let mut out = std::io::stdout();
+        out.write_all(&bytes)?;
+        out.flush()
+    }
+}
+
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _ = crossterm::terminal::disable_raw_mode();
@@ -52,8 +79,11 @@ pub async fn run(
     working_dir: std::path::PathBuf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     crossterm::terminal::enable_raw_mode()?;
-    let stdout = std::io::stdout();
-    let backend = ratatui::backend::CrosstermBackend::new(stdout);
+    // 共享写缓冲：后端与我们自己写的转义序列（同步输出块 / 光标）共用一份，
+    // 一帧只在最后 flush 一次。Windows 上每次 write 都是一次 ConPTY 往返，
+    // 逐段写会把一帧拆成几十次 IPC
+    let writer = SharedWriter::default();
+    let backend = ratatui::backend::CrosstermBackend::new(writer.clone());
     let mut terminal = ratatui::Terminal::new(backend)?;
     crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
@@ -70,6 +100,7 @@ pub async fn run(
         )
     );
     terminal.clear()?;
+    std::io::Write::flush(&mut writer.clone())?;
     // 从这里起终端进入特殊状态：守卫接管恢复（正常退出与异常路径同一份）
     let _terminal_guard = TerminalGuard;
 
@@ -274,11 +305,11 @@ pub async fn run(
             } else {
                 // 动画/状态帧：整帧原子提交防撕裂；不识别这两个私有序列的
                 // 老终端会直接忽略（安全）
-                let mut out = std::io::stdout();
-                let _ = std::io::Write::write_all(&mut out, b"\x1b[?2026h");
+                let mut w = writer.clone();
+                let _ = std::io::Write::write_all(&mut w, b"\x1b[?2026h");
                 terminal.draw(|f| ui::render(f, &mut app))?;
-                let _ = std::io::Write::write_all(&mut out, b"\x1b[?2026l");
-                let _ = std::io::Write::flush(&mut out);
+                let _ = std::io::Write::write_all(&mut w, b"\x1b[?2026l");
+                let _ = std::io::Write::flush(&mut w);
             }
 
             // 光标在同步更新块**之外**落位：ratatui 把「显示 + 定位」放在块内
@@ -319,6 +350,9 @@ pub async fn run(
                     }
                 }
             }
+            // 光标指令也走同一个写缓冲：这里一次 flush 把整帧 + 光标落点
+            // 交给终端（Windows 上就是一次 ConPTY 往返，而不是每次写入一次）
+            let _ = std::io::Write::flush(&mut writer.clone());
             // 输入延迟追踪：read → 处理完 → 帧提交（含光标落位）三段耗时
             if trace_input && let Some(read_at) = pending_key_at.take() {
                 let now = std::time::Instant::now();
