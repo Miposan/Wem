@@ -11,6 +11,7 @@
 //! - table — 表格布局与绘制
 
 mod code;
+mod math;
 mod parse;
 mod render;
 mod table;

@@ -57,6 +57,19 @@ pub fn render_parsed_trim(
             } => {
                 render_code_block(&mut lines, hl_lines, w);
             }
+            // 块级公式：独占一段，上下各留一行空白（与代码块同一间距规则）
+            MdBlock::MathDisplay { lines: math_lines } => {
+                if lines.last().is_none_or(|line| !line.spans.is_empty()) {
+                    lines.push(Line::raw(""));
+                }
+                for line in math_lines {
+                    lines.push(Line::from(Span::styled(
+                        line.clone(),
+                        super::math::inline_style(),
+                    )));
+                }
+                lines.push(Line::raw(""));
+            }
             MdBlock::Table { aligns, rows } => {
                 lines.extend(render_table(rows, aligns, w));
             }
