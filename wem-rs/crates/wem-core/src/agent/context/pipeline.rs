@@ -226,24 +226,24 @@ pub(crate) async fn assemble(
             break composition;
         };
         keep_tail = cm.messages().len().saturating_sub(plan.replaced);
-        // 机械清单够小就固化它：写一条压缩消息 + 边界，视图随之折叠
+        // 机械摘要够小就固化它：写一条压缩消息 + 边界，视图随之折叠
         if !mechanical_tried {
             mechanical_tried = true;
             let before = super::usage::estimate_tokens(cm.messages()).max(1);
             let tail = super::usage::estimate_tokens(&cm.messages()[plan.replaced..]);
-            let manifest = super::usage::estimate_tokens(std::slice::from_ref(&Message::user(
-                plan.manifest.clone(),
+            let digest = super::usage::estimate_tokens(std::slice::from_ref(&Message::user(
+                plan.digest.clone(),
             )));
-            if ((tail + manifest) as f32) <= before as f32 * MECHANICAL_TARGET {
+            if ((tail + digest) as f32) <= before as f32 * MECHANICAL_TARGET {
                 let outcome = CompactOutcome {
-                    summary: Message::user(plan.manifest),
+                    summary: Message::user(plan.digest),
                     keep_tail,
                     base_len: cm.messages().len(),
                 };
                 tracing::info!(
                     folded_bytes = plan.folded_bytes,
                     replaced = plan.replaced,
-                    "机械压缩：热区之前的内容归并成一条清单"
+                    "机械压缩：丢弃工具输出与推理，保留对话正文"
                 );
                 persist(HistoryWrite::Compact {
                     summary: outcome.summary.clone(),
