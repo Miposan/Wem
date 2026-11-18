@@ -7,6 +7,26 @@ use std::time::Instant;
 use crate::app::ChatEntry;
 use crate::test_support::test_app;
 
+/// 公式渲染结果直出：用来肉眼检查符号表与排版（换行、上下标、积分号）
+#[test]
+#[ignore]
+fn math_render_probe() {
+    for sample in [
+        r"$\int_0^1 x^2 \, dx = \frac{1}{3}$",
+        r"$\sum_{i=1}^{n} i^2$",
+        r"$a_i^2 + b_{i+1}$",
+        r"$\alpha + \beta = \gamma$",
+        "$$\n\\int_0^1 x^2 \\, dx = \\frac{1}{3}\n$$",
+        // 我发给用户的那条样本（带粗体标题行 + 空行 + $$ 块）原样走一遍
+        "**块级 · 定积分**：\n\n$$\n\\int_0^1 x^2 \\, dx = \\frac{1}{3}\n$$\n",
+    ] {
+        let parsed = crate::ui::markdown::parse(sample);
+        let lines = crate::ui::markdown::render_parsed(&parsed, 80);
+        let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        println!("{sample} => {text:?}");
+    }
+}
+
 #[tokio::test]
 #[ignore]
 async fn frame_render_cost_probe() {

@@ -289,11 +289,12 @@ pub fn parse(text: &str) -> ParsedMarkdown {
     let mut cur_row: Vec<String> = Vec::new();
     let mut cur_cell = String::new();
 
-    // 不开 ENABLE_MATH：它的内联数学扫描在「满屏都是 $」的文本上超线性
-    //（实测 1600 个未配对 `$` 单次解析 6.9ms，而这段文本在流式期每帧都会
-    // 重解析）。公式识别改由 math::split_inline_math 做——线性、边界明确
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
-    let parser = Parser::new_ext(text, opts);
+    // 数学交给解析器（它能先切公式再处理强调，`$a_i^2$` 里的 `_` 才不会
+    // 被当成强调）；但先把不像公式的 `$` 转义掉，避免它的数学扫描在
+    // 「满屏 $」的文本上超线性（见 math::escape_non_math_dollars）
+    let escaped = super::math::escape_non_math_dollars(text);
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH;
+    let parser = Parser::new_ext(&escaped, opts);
 
     for event in parser {
         // ── 代码块内 ──
@@ -473,21 +474,27 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                     if i > 0 {
                         blocks.push(MdBlock::HardBreak);
                     }
-                    if part.is_empty() {
-                        continue;
-                    }
-                    // $...$ 在文本层就切成公式片段：识别规则见 math::split_inline_math
-                    for (chunk, is_math) in super::math::split_inline_math(part) {
-                        if is_math {
-                            spans.push(Span::styled(
-                                super::math::render_inline_latex(&chunk),
-                                super::math::inline_style(),
-                            ));
-                        } else {
-                            spans.push(Span::styled(chunk, s));
-                        }
+                    if !part.is_empty() {
+                        spans.push(Span::styled(part.to_string(), s));
                     }
                 }
+            }
+            // 行内公式：$...$ → 压成一行 Unicode（e^{i\pi} → e^(iπ)）
+            Event::InlineMath(latex) => {
+                spans.push(Span::styled(
+                    super::math::render_inline_latex(&latex),
+                    super::math::inline_style(),
+                ));
+            }
+            // 块级公式：$$...$$ → 二维排版（分式画成上下三行），独占一段
+            Event::DisplayMath(latex) => {
+                if !spans.is_empty() {
+                    flush_paragraph(&mut blocks, std::mem::take(&mut spans));
+                }
+                blocks.push(MdBlock::MathDisplay {
+                    lines: super::math::render_display_latex(&latex),
+                });
+                blocks.push(MdBlock::Blank);
             }
             Event::Code(c) => spans.push(Span::styled(
                 c.into_string(),
