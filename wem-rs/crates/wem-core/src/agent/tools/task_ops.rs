@@ -91,7 +91,7 @@ impl Tool for TaskList {
             };
             out.push_str(&format!(
                 "[{}] {} — {} (started {}){}\n",
-                t.kind.label(),
+                t.kind.display_name(),
                 handle,
                 t.status.label(),
                 t.started_at,
@@ -313,7 +313,7 @@ impl TaskOutput {
         };
         Ok(format!(
             "[{}] {handle} · {}{clock} · started {}\n\n{body}{suffix}",
-            task.kind.label(),
+            task.kind.display_name(),
             task.status.label(),
             started_display(&task.started_at),
         ))

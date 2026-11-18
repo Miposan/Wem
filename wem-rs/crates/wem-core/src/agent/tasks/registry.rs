@@ -50,10 +50,12 @@ impl TaskKind {
         }
     }
 
-    pub fn label(&self) -> String {
+    /// 面向界面的名字：shell 任务叫「shell」，App 任务是它的 app id。
+    /// 内部 kind（background-command 之类）是调度细节，不进界面文案
+    pub fn display_name(&self) -> String {
         match &self.domain {
-            TaskDomain::Shell => format!("shell.{}", self.kind),
-            TaskDomain::App(app_id) => format!("{app_id}.{}", self.kind),
+            TaskDomain::Shell => "shell".to_string(),
+            TaskDomain::App(app_id) => app_id.to_string(),
         }
     }
 

@@ -531,8 +531,10 @@ impl Session {
                     status: r.status.label(),
                     id: r.id.clone(),
                     agent_id: Some(r.agent_id.clone()),
-                    name: String::new(),
-                    summary: format!("[{}] {}", r.kind.label(), r.summary),
+                    // 名字是域（shell / app id），摘要是这条命令本身；
+                    // 内部 kind（background-command）不进界面文案
+                    name: r.kind.display_name(),
+                    summary: r.summary.clone(),
                     // 后台命令不跑模型：这里是「这一行没有模型」的如实留空
                     model: String::new(),
                     running_tasks: 0,
