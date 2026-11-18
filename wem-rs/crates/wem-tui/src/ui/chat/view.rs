@@ -336,6 +336,21 @@ fn block_key(chat: &ChatState, region: &Region, width: usize) -> BlockKey {
     block_key_at(chat, region, width, secs_now())
 }
 
+/// 块内有没有运行中的工具卡：只有这种块需要逐秒重建（卡上耗时一秒一变）
+fn region_animating(chat: &ChatState, region: &Region) -> bool {
+    chat.entries[region.start..region.start + region.len]
+        .iter()
+        .any(|e| {
+            matches!(
+                e,
+                ChatEntry::ToolCard {
+                    status: ToolCallStatus::Running,
+                    ..
+                }
+            )
+        })
+}
+
 /// `now` 可注入以便测试「随秒重建」的判定。
 fn block_key_at(chat: &ChatState, region: &Region, width: usize, now: u64) -> BlockKey {
     let revs = (region.start..region.start + region.len)
@@ -364,17 +379,7 @@ fn block_key_at(chat: &ChatState, region: &Region, width: usize, now: u64) -> Bl
         }]
     };
     // 含运行中工具卡的块才带上秒级戳（耗时文本一秒一变）；其余恒 0，不因此重建
-    let animating = chat.entries[region.start..region.start + region.len]
-        .iter()
-        .any(|e| {
-            matches!(
-                e,
-                ChatEntry::ToolCard {
-                    status: ToolCallStatus::Running,
-                    ..
-                }
-            )
-        });
+    let animating = region_animating(chat, region);
     BlockKey {
         width,
         theme: theme::current_name_static(),
@@ -397,6 +402,32 @@ fn secs_now() -> u64 {
 
 /// 逐块维护 entries 的渲染缓存：键变了的块重建，其余整体复用。渲染帧开头调一次。
 fn ensure_blocks(chat: &mut ChatState, tick: u32, width: usize) {
+    let theme_name = theme::current_name_static();
+    // 快路径：内容代际、宽度、主题都没变——本帧只可能「有运行中工具卡的块」
+    // 有变化（卡上耗时一秒一变）。按键、滚动、纯打字都走这里：不再为全部
+    // 条目构造块键（每个键还要分配 revs / open 两个 Vec），成本与屏幕行数无关
+    if chat.render.epoch == chat.render_epoch
+        && chat.render.width == width
+        && chat.render.theme == theme_name
+    {
+        let now = secs_now();
+        let mut blocks = std::mem::take(&mut chat.render.blocks);
+        for b in blocks.iter_mut().filter(|b| b.animating) {
+            let region = Region {
+                start: b.span.0,
+                len: b.span.1,
+                lead_blank: b.span.2,
+            };
+            let key = block_key_at(chat, &region, width, now);
+            if b.key != key {
+                let mut fresh = build_block(chat, tick, width, &region);
+                fresh.key = key;
+                *b = fresh;
+            }
+        }
+        chat.render.blocks = blocks;
+        return;
+    }
     let regions = regions(&chat.entries);
     if chat.render.blocks.len() != regions.len() {
         chat.render
@@ -411,6 +442,9 @@ fn ensure_blocks(chat: &mut ChatState, tick: u32, width: usize) {
             chat.render.blocks[i] = b;
         }
     }
+    chat.render.epoch = chat.render_epoch;
+    chat.render.width = width;
+    chat.render.theme = theme_name;
 }
 
 /// 构建一个块的视觉行 + 点击目标（目标已解析成「块内相对视觉行」）。
@@ -532,6 +566,8 @@ fn build_block(chat: &ChatState, tick: u32, width: usize, region: &Region) -> Vi
     let map = |li: usize| offsets.get(li).copied().unwrap_or(0);
     VisualBlock {
         key: BlockKey::default(),
+        span: (region.start, region.len, region.lead_blank),
+        animating: region_animating(chat, region),
         visual,
         thinking_targets: lb
             .thinking_targets
@@ -1039,5 +1075,23 @@ let a = 1;
         chat.toggle_tool(1, "file_read");
         let after = block_key_at(&chat, &region, 80, 0);
         assert_ne!(before, after, "子卡开合要改变块键，否则画面不重建");
+    }
+
+    /// 纯打字不该让块缓存失效——代际只由内容/展开态推进。否则每个键都要为
+    /// 全部条目重算块键，输入延迟会与整段对话长度成正比（中文输入法每帧
+    /// 都要回显，感知尤其明显）
+    #[tokio::test]
+    async fn typing_does_not_invalidate_the_block_cache() {
+        use crossterm::event::KeyCode;
+        let mut app = test_app().await;
+        let epoch = app.main.chat.render_epoch;
+        app.handle_key(crate::test_support::key(KeyCode::Char('中')));
+        assert_eq!(app.main.chat.render_epoch, epoch, "打字不该推进渲染代际");
+
+        // 内容变了才推进（这条同时守住「新加写入路径必须经 touch」）
+        app.main.chat.push_entry(ChatEntry::UserMessage {
+            text: "内容变了".into(),
+        });
+        assert_ne!(app.main.chat.render_epoch, epoch, "内容变化要推进代际");
     }
 }

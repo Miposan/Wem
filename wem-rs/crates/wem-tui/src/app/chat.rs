@@ -166,6 +166,10 @@ pub struct ChatState {
     pub tool_click_rows: Vec<(u16, usize)>,
     /// entries 部分的逐块渲染缓存（见 ChatRender；render_view 维护）
     pub render: ChatRender,
+    /// 渲染缓存代际：任何影响块内容/展开态的变化都 +1（touch / mark_entry 推进）。
+    /// 按键、滚动、纯打字都不改变它——那些帧不必重算全量块键（每个键要为
+    /// 全部条目分配 revs/open 两个 Vec，成本与「看得见多少行」无关）
+    pub(crate) render_epoch: u64,
     /// 「有执行中工具卡」的缓存（渲染帧读；写入入口置 dirty——键构造
     /// 从此不再每帧扫全量 entries）
     pub tools_running: bool,
@@ -204,6 +208,11 @@ pub struct VisualBlock {
     pub user_targets: Vec<(usize, usize)>,
     /// 首列是 spinner 字形的行（相对视觉行）——渲染时按帧补丁当前字形
     pub spinner_rows: Vec<usize>,
+    /// 本块覆盖的 (start, len, lead_blank)：快路径只为「运行中的块」重建时，
+    /// 不用再按索引回查 regions（那是一趟全量扫描）
+    pub(crate) span: (usize, usize, bool),
+    /// 块内有没有运行中的工具卡：只有这种块需要逐秒重建
+    pub(crate) animating: bool,
 }
 
 /// 块的重建键：任一字段变化即重建该块。`span` 是块覆盖的 entry 区间
@@ -233,6 +242,10 @@ pub struct BlockKey {
 #[derive(Default)]
 pub struct ChatRender {
     pub blocks: Vec<VisualBlock>,
+    /// 上一次全量重建时代际 / 宽度 / 主题：三者都没变就走快路径
+    pub(crate) epoch: u64,
+    pub(crate) width: usize,
+    pub(crate) theme: &'static str,
 }
 
 /// 流式正文的增量渲染状态（挂在 ChatState 上，ui::streaming 每帧维护）。
@@ -306,6 +319,7 @@ impl ChatState {
             thinking_click_rows: Vec::new(),
             tool_click_rows: Vec::new(),
             render: ChatRender::default(),
+            render_epoch: 0,
             tools_running: false,
             tools_running_dirty: true,
             live_run_active: false,
@@ -326,6 +340,7 @@ impl ChatState {
     ///（80ms 空转），历史布局缓存也每分钟无条件重建
     fn touch(&mut self) {
         self.tools_running_dirty = true;
+        self.render_epoch = self.render_epoch.wrapping_add(1);
     }
 
     /// 就地改动了第 idx 个条目：推进它自己的内容版本，使含它的块重建。
@@ -335,6 +350,7 @@ impl ChatState {
         if let Some(slot) = self.entry_rev.get_mut(idx) {
             self.rev_seq += 1;
             *slot = self.rev_seq;
+            self.render_epoch = self.render_epoch.wrapping_add(1);
         }
     }
 
