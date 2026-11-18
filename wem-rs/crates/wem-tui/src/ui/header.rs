@@ -22,17 +22,10 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     }
     let w = area.width as usize;
 
-    // 左侧：连接状态点（断线时附 reconnecting 提示）。品牌字按用户要求移除，
-    // 不再回填任何替代物
-    let (dot, dot_color) = if app.agent.client.connected() {
-        ("●", theme::success())
-    } else {
-        ("○", theme::error())
-    };
-    let mut spans: Vec<Span> = vec![Span::styled(dot, Style::default().fg(dot_color))];
-    // 不显示当前所在路径（项目名曾在品牌右侧做一个 chip，读起来像「wem● Wem」；
-    // 目录信息在会话选择页里已有，header 留给连接、模型与上下文状态）
-    // 断线时给明确文案（状态点 + reconnecting 提示）
+    // 左侧不画「连接正常」的绿点：一个只表示「一切正常」的图标不携带任何
+    // 信息，却常驻左上角。断线才有文案——那一刻它才是信息。品牌字与路径
+    // 同理已移除（路径在会话选择页里已有）
+    let mut spans: Vec<Span> = Vec::new();
     if !app.agent.client.connected() {
         spans.push(Span::styled(
             " reconnecting…",
@@ -50,7 +43,8 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
             .map(super::text::fmt_elapsed)
             .unwrap_or_default();
         // 没有起始时刻（刚进阶段）就不写「· ·」，只留阶段词
-        let mut state = format!("  {label}");
+        let lead = if spans.is_empty() { " " } else { "  · " };
+        let mut state = format!("{lead}{label}");
         if !elapsed.is_empty() {
             state.push_str(&format!(" · {elapsed}"));
         }
