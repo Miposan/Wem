@@ -23,9 +23,8 @@ impl App {
         if !self.input_editable() {
             return;
         }
-        // 命令补全有候选才归菜单；忙时候选恒空（cmd_candidates 在非 Idle
-        // 直接返回），此时 '/' 草稿的 ↑/↓ 照常翻历史——此前无条件走近路，
-        // 运行中打命令后 ↑/↓ 完全失效
+        // 命令补全有候选才归菜单（运行中也一样）：没有候选时 '/' 草稿的 ↑/↓
+        // 照常翻历史——此前无条件走近路，运行中打命令后 ↑/↓ 完全失效
         if self.input.text.starts_with('/') && !self.cmd_candidates().is_empty() {
             self.move_cmd_selection(up);
             return;

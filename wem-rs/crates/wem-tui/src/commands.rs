@@ -3,7 +3,7 @@
 //! 所有方法都是 impl App 的扩展。通过子 struct 访问字段。
 
 use crate::app::agent_comm::Outgoing;
-use crate::app::{App, AppPhase, ChatEntry};
+use crate::app::{App, ChatEntry};
 
 /// Slash 命令描述条目——类型与常量来自 wem-protocol::commands（单一来源：
 /// TUI / Web / VSCode 共用一份清单，增删只改协议层）
@@ -24,7 +24,10 @@ impl App {
     /// 命令补全候选（内置 + 自定义合并；按使用频率降序——常用命令浮在
     /// 最前，没记过的保持表序；刷新在按键侧 refresh_custom_commands）
     pub fn cmd_candidates(&self) -> Vec<CmdCandidate> {
-        if self.phase != AppPhase::Idle || !self.input.text.starts_with('/') {
+        // 运行中也给候选：回车对「/」开头一律执行命令（见 submit_input），
+        // 不该出现「命令能执行、却看不见候选」——此前这里卡了 Idle 判断，
+        // 于是 running 时敲 / 没有任何补全
+        if !self.input.text.starts_with('/') {
             return Vec::new();
         }
         if self.input.text.contains(' ') {
@@ -477,6 +480,23 @@ pub fn load_custom_commands(working_dir: &std::path::Path) -> Vec<CustomCommand>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 运行中敲 / 也要给候选：回车对「/」开头一律执行命令（见 submit_input），
+    /// 候选缺席就成了「看不见菜单的盲执行」
+    #[tokio::test]
+    async fn completion_lists_commands_while_running() {
+        let mut app = crate::test_support::test_app().await;
+        app.phase = crate::app::AppPhase::Streaming;
+        app.input.text = "/mo".into();
+        app.input.cursor = app.input.text.len();
+        let cands = app.cmd_candidates();
+        assert!(!cands.is_empty(), "运行中也应有命令候选");
+        assert!(
+            cands.iter().any(|c| c.name.starts_with("/mo")),
+            "按前缀过滤: {:?}",
+            cands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()
+        );
+    }
 
     #[test]
     fn parse_frontmatter_and_body() {

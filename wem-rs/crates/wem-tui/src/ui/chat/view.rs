@@ -195,16 +195,23 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
         let prefix_w = UnicodeWidthStr::width(prefix);
         let avail = (pin_w as usize).saturating_sub(prefix_w);
         let truncated = text::truncate_width(first_line, avail);
+        // 样式与消息本体同源（entries::push_user_message）：暗底铺满整行。
+        // 此前这里只画「❯ + 文字」、用默认底色——顶端那条于是像一段裸文本，
+        // 与它代表的用户消息块对不上
+        let bg = theme::user_msg_bg();
+        let mut line = Line::from(vec![
+            Span::styled(
+                prefix,
+                Style::default()
+                    .fg(theme::success())
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(truncated, Style::default().fg(theme::text()).bg(bg)),
+        ]);
+        text::fill_bg(&mut line, pin_w as usize, bg);
         f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    prefix,
-                    Style::default()
-                        .fg(theme::success())
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(truncated, Style::default().fg(theme::inactive())),
-            ])),
+            Paragraph::new(line),
             Rect {
                 x: chat_area.x,
                 y: pin_y,

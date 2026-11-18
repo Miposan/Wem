@@ -852,10 +852,21 @@ impl App {
                 true
             }
             CommandOutcome::RewindApplied(result) => {
-                if let Err(e) = result {
-                    self.main.chat.push_entry(ChatEntry::Error {
+                match result {
+                    Ok(()) => {
+                        // 回退只改了服务端的账本与工作区文件：客户端必须重新拉
+                        // 会话，否则屏幕上还留着已经不存在的消息。此前成功分支
+                        // 什么都不做，用户看到的正是「按了回退没反应」
+                        let session_id = self.agent.session_id.clone();
+                        if !session_id.is_empty() {
+                            self.async_state.pending_load = Some(session_id.clone());
+                            let _ =
+                                self.request_backend(BackendCommand::LoadSession { session_id });
+                        }
+                    }
+                    Err(e) => self.main.chat.push_entry(ChatEntry::Error {
                         text: format!("撤销失败：{e}"),
-                    });
+                    }),
                 }
                 true
             }
@@ -2011,5 +2022,41 @@ mod tests {
         );
         assert_eq!(app.phase, AppPhase::Idle);
         assert!(app.run_started.is_none(), "收尾后清本轮起点");
+    }
+
+    /// 回退成功后必须重新拉会话：服务端账本与工作区文件都变了，客户端留着
+    /// 旧消息就是「按了回退没反应」（此前成功分支什么都不做）
+    #[tokio::test]
+    async fn rewind_success_reloads_the_session() {
+        let mut app = crate::test_support::test_app().await;
+        let session_id = app.agent.session_id.clone();
+
+        // 造一条与 enqueue 配对的结果，才能通过 AsyncState::finish 的代次校验
+        assert!(app.async_state.enqueue(BackendCommand::Rewind {
+            session_id: session_id.clone(),
+            point_id: "p1".into(),
+        }));
+        let envelope = app.async_state.outbox.pop().expect("rewind 已入队");
+        let result = CommandResult {
+            request_id: envelope.request_id,
+            session_generation: envelope.session_generation,
+            key: envelope.key,
+            outcome: CommandOutcome::RewindApplied(Ok(())),
+        };
+        app.drain_backend_commands();
+        app.apply_backend_result(result);
+
+        let commands = app.drain_backend_commands();
+        assert!(
+            commands
+                .iter()
+                .any(|c| matches!(c.command, BackendCommand::LoadSession { .. })),
+            "回退成功后要重新加载会话"
+        );
+        assert_eq!(
+            app.async_state.pending_load.as_deref(),
+            Some(session_id.as_str()),
+            "加载结果按最后点开的会话归属"
+        );
     }
 }
