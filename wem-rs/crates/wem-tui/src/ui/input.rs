@@ -85,12 +85,15 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
             // 跑着的时候说清楚回车是入队（steer：下一步并入当前轮），
             // 而不是打断正在进行的那一步
             Some(if app.agent.queued_inputs.is_empty() {
-                " 回车提交，下一步并入本轮（⌥↑ 取回）".to_string()
+                " 回车提交，下一步并入本轮（Alt+↑ 取回）".to_string()
             } else {
-                " 回车提交，⌥↑ 取回排队消息".to_string()
+                " 回车提交，Alt+↑ 取回排队消息".to_string()
             })
         } else {
-            Some(" 输入消息，⇧⏎ 换行，? 帮助，/ 命令".to_string())
+            // 换行键写 Alt+Enter 而不是 ⇧⏎：Windows Terminal 在 VT 输入模式下
+            // 只发 \r，⇧ 修饰位送不出来（⇧⏎ 会直接提交）；Alt+Enter 是 ESC+CR，
+            // VT 模式可靠。键名用英文全称——⌥ 这类符号用户看不懂
+            Some(" 输入消息，Alt+Enter 换行，? 帮助，/ 命令".to_string())
         }
     } else {
         None

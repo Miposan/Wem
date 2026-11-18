@@ -136,9 +136,10 @@ impl App {
                     self.input.delete();
                     return;
                 }
-                // 换行兜底键：主入口是 ⇧⏎（run.rs 启动时开了键盘增强协议，
-                // 终端才送得出修饰位）。crossterm 把 ⌃J 送成 Char('j')+CONTROL、
-                // ⌃M 是 Char('m')+CONTROL——终端忽略增强协议时，这两个仍能插行
+                // 换行兜底键：Windows Terminal 在 VT 输入模式下只发 \r，⇧ 修饰位
+                // 送不出来（⇧⏎ 会直接提交）。通用入口是 ⌥⏎（ESC+CR）；⇧⏎ 只在
+                // 支持键盘增强协议的终端（Kitty / WezTerm / Ghostty）可用。
+                // crossterm 把 ⌃J 送成 Char('j')+CONTROL、⌃M 是 Char('m')+CONTROL
                 KeyCode::Char('j') | KeyCode::Char('m') => {
                     self.input.insert_newline();
                     return;

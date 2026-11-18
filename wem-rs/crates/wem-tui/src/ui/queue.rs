@@ -68,7 +68,7 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     ];
     // 取回键右缘对齐（与 header 芯片同一手法）：左段说完「排了什么」，
     // 操作提示贴右边，中间是弹性空白而不是又一个「·」
-    let key = "⌥↑ 取回";
+    let key = "Alt+↑ 取回";
     let left_w: usize = head.iter().map(|s| s.width()).sum();
     let pad = width.saturating_sub(left_w + key.width()).max(1);
     head.push(Span::raw(" ".repeat(pad)));
@@ -181,7 +181,7 @@ mod tests {
             .filter(|c| !c.is_whitespace())
             .collect();
         assert!(text.contains("待发3条"), "条数: {text}");
-        assert!(text.contains("⌥↑取回"), "取回键: {text}");
+        assert!(text.contains("Alt+↑取回"), "取回键: {text}");
         assert!(text.contains("消息2"), "最近一条: {text}");
         assert!(!text.contains("消息0"), "更早的条目不铺开: {text}");
         assert!(!text.contains("消息1"), "更早的条目不铺开: {text}");

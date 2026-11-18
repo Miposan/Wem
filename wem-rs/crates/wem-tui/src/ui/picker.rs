@@ -440,10 +440,10 @@ fn render_help(f: &mut Frame) {
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(Span::styled("输入", section)));
     for (k, d) in [
-        ("⏎", "发送（⌃J / ⇧⏎ 换行；多行可直接粘贴）"),
+        ("⏎", "发送（Alt+Enter / ⌃J 换行；多行可直接粘贴）"),
         ("⌃A/⌃E", "行首 / 行尾（⌃Home/⌃End 整框首尾）"),
         ("⌃U/⌃K", "删至行首 / 行尾"),
-        ("⌃W", "删前一个词（⌥B/⌥F 按词移动）"),
+        ("⌃W", "删前一个词（Alt+B/Alt+F 按词移动）"),
         ("⌃R", "历史搜索（过滤 + 选择填入）"),
         ("⌃P/⌃N", "翻输入历史（上一条 / 下一条）"),
         ("↑/↓", "滚动当前视图（多行草稿内移动光标；命令菜单里选择）"),
@@ -476,7 +476,7 @@ fn render_help(f: &mut Frame) {
     lines.push(Line::from(Span::styled("执行单元与观察", section)));
     for (k, d) in [
         // Ctrl+←/→ 归词移动（编辑肌肉记忆），观察环只用 Alt 方向键
-        ("⌥←→", "切换执行单元（主对话 / 子 agent / 任务）"),
+        ("Alt+←→", "切换执行单元（主对话 / 子 agent / 任务）"),
         ("Esc", "观察视图下退回主对话（只退一层，不退出会话）"),
         ("⌃C", "观察视图下停当前单元；主视图下停主 agent"),
         ("⌃X", "同上（终止当前观察的单元）"),

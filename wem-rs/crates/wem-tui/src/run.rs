@@ -96,9 +96,9 @@ pub async fn run(
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableFocusChange)?;
     // bracketed paste：多行粘贴作为整块 Event::Paste 事件（否则逐字符进输入框碎裂）
     crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste)?;
-    // 键盘增强协议：不开它，终端里 ⇧⏎ 与 ⏎ 是同一个字节，「⇧⏎ 换行」根本
-    // 送不到（Windows Terminal / kitty 按这套协议区分修饰键）。不支持的终端
-    // 会忽略这组序列，那时 ⌃J 仍是兜底
+    // 键盘增强协议：支持的终端（Kitty / WezTerm / Ghostty）才会把 ⇧⏎ 的修饰位
+    // 送过来。Windows Terminal 不支持（VT 输入模式下 ⏎ 只发 \r，⇧⏎ 与 ⏎ 同字节），
+    // 在它上面换行用 ⌥⏎（ESC+CR）或 ⌃J——见 key_handling::mod 的同名注释
     let _ = crossterm::execute!(
         std::io::stdout(),
         crossterm::event::PushKeyboardEnhancementFlags(

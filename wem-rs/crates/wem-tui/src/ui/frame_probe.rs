@@ -1,5 +1,5 @@
-//! 临时基准：一帧渲染要多久（按键回显路径的最大嫌疑）。
-//! 不作为回归门槛——量完就删。跑法：
+//! 手动基准：按键回显路径的两段成本——「处理一个字符」与「画一帧」。
+//! 不作为回归门槛，改渲染/按键路径后跑一次确认没退化：
 //! cargo test -p wem-tui --lib frame_render_cost_probe -- --ignored --nocapture
 
 use std::time::Instant;
@@ -47,4 +47,15 @@ async fn frame_render_cost_probe() {
     }
     let per = started.elapsed().as_secs_f64() * 1000.0 / n as f64;
     println!("打字帧 {per:.3} ms（只改输入框）");
+
+    // 按键处理本身：一个字符从 handle_key 到输入框可见，中间不该有重活
+    let started = Instant::now();
+    let n = 1000;
+    for i in 0..n {
+        app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Char(
+            char::from(b'a' + (i % 26) as u8),
+        )));
+    }
+    let per = started.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    println!("处理一个字符 {per:.3} ms");
 }
