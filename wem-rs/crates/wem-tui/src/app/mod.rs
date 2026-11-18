@@ -136,6 +136,10 @@ pub struct App {
     pub input_focused: bool,
     /// 输入框区域（渲染层每帧回写）：鼠标点击据此判断该聚焦输入还是让输入失焦
     pub input_area: ratatui::layout::Rect,
+    /// 正在输入框里拖选：按下落在输入框内即置位，抬起时消费（拖出选区就复制）。
+    /// 与对话区的拖选分开记：输入框的选区是「文本字节区间」，对话区是「屏幕格
+    /// 区间」，两套坐标混用必然出错
+    pub input_drag: bool,
     /// 左键按下的位置（点击判定用）。挂在 App 上而非某个滚动状态：按下与抬起
     /// 之间观察目标可能变化（名册刷新触发 set_observe），落在滚动状态上会让这次
     /// 点击被静默丢弃——条上点击「时好时坏」的根因就在这个耦合
@@ -374,6 +378,7 @@ impl App {
             cursor_pos: None,
             input_focused: false,
             input_area: ratatui::layout::Rect::default(),
+            input_drag: false,
             mouse_down: None,
             custom_commands: Vec::new(),
             custom_cmds_sig: Vec::new(),

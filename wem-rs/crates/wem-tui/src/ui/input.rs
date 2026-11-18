@@ -133,18 +133,32 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         .unwrap_or(0);
     // 视口跟随光标：光标贴底时上滚（顶部边框 → 内容从 y+1 起）
     let row_off = cursor_row.saturating_sub(visible_rows - 1);
+    // 拖选中的区间铺选区底色（与对话区同一份 select_bg）：按视觉行切三段——
+    // 行内、行尾、行首都要能正确断开
+    let selection = app.input.selection();
+    let text_style = Style::default().fg(theme::text());
+    let sel_style = text_style.bg(theme::select_bg());
     let shown: Vec<Line> = rows
         .iter()
         .skip(row_off)
         .take(visible_rows)
         .map(|(start, end)| {
-            Line::from(vec![
-                Span::raw(" "),
-                Span::styled(
-                    text[*start..*end].to_string(),
-                    Style::default().fg(theme::text()),
-                ),
-            ])
+            let mut spans = vec![Span::raw(" ")];
+            // 本行与选区的交叠部分（无交叠时 a == b == 行首）
+            let (a, b) = selection
+                .map(|(s, e)| (s.clamp(*start, *end), e.clamp(*start, *end)))
+                .filter(|(a, b)| a < b)
+                .unwrap_or((*start, *start));
+            if a > *start {
+                spans.push(Span::styled(text[*start..a].to_string(), text_style));
+            }
+            if a < b {
+                spans.push(Span::styled(text[a..b].to_string(), sel_style));
+            }
+            if b < *end {
+                spans.push(Span::styled(text[b..*end].to_string(), text_style));
+            }
+            Line::from(spans)
         })
         .collect();
     f.render_widget(Paragraph::new(shown).block(block), area);

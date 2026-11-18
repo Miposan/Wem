@@ -30,6 +30,10 @@ pub struct InputState {
     /// 软换行宽度（内容列数）：渲染层每帧按终端宽度回写，↑/↓ 的视觉行导航按它
     /// 折行。0 = 未知 / 不折行（退回逻辑行语义）
     pub wrap_width: usize,
+    /// 选区锚点（字节偏移）：与 cursor 一起构成选区 [min, max)。None = 无选区。
+    /// 鼠标按下时把光标落点同时记成锚点，拖动只动 cursor——选区是「按住那一格
+    /// 到当前光标」的区间。任何编辑或光标移动都清掉它（编辑器常规语义）
+    pub sel_anchor: Option<usize>,
 }
 
 impl InputState {
@@ -43,7 +47,61 @@ impl InputState {
             history_draft: None,
             cmd_selected: 0,
             wrap_width: 0,
+            sel_anchor: None,
         }
+    }
+
+    // ─── 选区（鼠标拖选 + 复制；编辑即覆盖）───────────────────
+
+    /// 当前选区（字节区间，start < end）；锚点与光标重合即无选区
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        let anchor = self.sel_anchor?.min(self.text.len());
+        let cursor = self.cursor.min(self.text.len());
+        let (a, b) = if anchor < cursor {
+            (anchor, cursor)
+        } else {
+            (cursor, anchor)
+        };
+        (a < b).then_some((a, b))
+    }
+
+    /// 选区文本（复制用；无选区返回 None）
+    pub fn selected_text(&self) -> Option<&str> {
+        self.selection().map(|(a, b)| &self.text[a..b])
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.sel_anchor = None;
+    }
+
+    /// 有选区就先删掉（打字 / 退格 / 删除都覆盖选区）。返回是否删过
+    fn take_selection(&mut self) -> bool {
+        let Some((a, b)) = self.selection() else {
+            self.sel_anchor = None;
+            return false;
+        };
+        self.text.replace_range(a..b, "");
+        self.cursor = a;
+        self.sel_anchor = None;
+        true
+    }
+
+    /// 终端坐标 → 文本字节偏移：点击定位光标、拖动扩展选区都靠它。
+    /// 与渲染共用同一份折行（visual_rows）与同一份行偏移规则
+    pub fn byte_at_screen(&self, area: ratatui::layout::Rect, col: u16, row: u16) -> usize {
+        let rows = self.visual_rows();
+        let visible = area.height.saturating_sub(2).max(1) as usize;
+        let cursor_row = rows
+            .iter()
+            .rposition(|(start, _)| *start <= self.cursor.min(self.text.len()))
+            .unwrap_or(0);
+        let row_off = cursor_row.saturating_sub(visible - 1);
+        let rel = row.saturating_sub(area.y + 1) as usize;
+        let idx = (row_off + rel).min(rows.len().saturating_sub(1));
+        let (start, end) = rows[idx];
+        // 内容从 area.x + 2 起（左边框 1 列 + 行首空格 1 列）
+        let target = col.saturating_sub(area.x + 2) as usize;
+        self.byte_at_display_width(start, end, target)
     }
 
     // ─── 字符边界（UTF-8 单字符 ≤ 4 字节，都是常数步）─────────
@@ -61,11 +119,13 @@ impl InputState {
     // ─── 插入 / 基础删除 ─────────────────────────────────────
 
     pub fn insert_char(&mut self, c: char) {
+        self.take_selection();
         self.text.insert(self.cursor, c);
         self.cursor += c.len_utf8();
     }
 
     pub fn insert_newline(&mut self) {
+        self.take_selection();
         self.text.insert(self.cursor, '\n');
         self.cursor += 1;
     }
@@ -98,11 +158,15 @@ impl InputState {
 
     pub fn insert_text(&mut self, text: &str) {
         let normalized = text.replace("\r\n", "\n").replace('\r', "");
+        self.take_selection();
         self.text.insert_str(self.cursor, &normalized);
         self.cursor += normalized.len();
     }
 
     pub fn backspace(&mut self) {
+        if self.take_selection() {
+            return;
+        }
         if self.cursor > 0 {
             let prev = self.prev_char_start(self.cursor);
             self.text.replace_range(prev..self.cursor, "");
@@ -111,6 +175,9 @@ impl InputState {
     }
 
     pub fn delete(&mut self) {
+        if self.take_selection() {
+            return;
+        }
         if self.cursor < self.text.len() {
             let next = self.next_char_end(self.cursor);
             self.text.replace_range(self.cursor..next, "");
@@ -182,12 +249,14 @@ impl InputState {
     // ─── 移动 ────────────────────────────────────────────────
 
     pub fn move_left(&mut self) {
+        self.sel_anchor = None;
         if self.cursor > 0 {
             self.cursor = self.prev_char_start(self.cursor);
         }
     }
 
     pub fn move_right(&mut self) {
+        self.sel_anchor = None;
         if self.cursor < self.text.len() {
             self.cursor = self.next_char_end(self.cursor);
         }
@@ -195,21 +264,25 @@ impl InputState {
 
     /// Home / Ctrl+A：当前行行首
     pub fn move_home(&mut self) {
+        self.sel_anchor = None;
         self.cursor = self.line_bounds().0;
     }
 
     /// End / Ctrl+E：当前行行尾
     pub fn move_end(&mut self) {
+        self.sel_anchor = None;
         self.cursor = self.line_bounds().1;
     }
 
     /// Ctrl+Home：整框首
     pub fn move_box_home(&mut self) {
+        self.sel_anchor = None;
         self.cursor = 0;
     }
 
     /// Ctrl+End：整框尾
     pub fn move_box_end(&mut self) {
+        self.sel_anchor = None;
         self.cursor = self.text.len();
     }
 
@@ -217,6 +290,7 @@ impl InputState {
     ///（调用方转历史/命令菜单）。软换行宽度取 wrap_width——为 0 时即逻辑行
     ///（等价旧行为）
     pub fn move_up(&mut self) -> bool {
+        self.sel_anchor = None;
         let rows = self.visual_rows();
         let cur = self.cursor_row(&rows);
         if cur == 0 {
@@ -230,6 +304,7 @@ impl InputState {
 
     /// 下移一个视觉行（保持列，钳到行尾）。已在末视觉行返回 false
     pub fn move_down(&mut self) -> bool {
+        self.sel_anchor = None;
         let rows = self.visual_rows();
         let cur = self.cursor_row(&rows);
         if cur + 1 >= rows.len() {
@@ -243,11 +318,13 @@ impl InputState {
 
     /// Alt+B：左移一个词（WORD 语义：先跳空白再跳非空白段）
     pub fn move_word_left(&mut self) {
+        self.sel_anchor = None;
         self.cursor = self.word_back_byte();
     }
 
     /// Alt+F：右移一个词（WORD 语义）
     pub fn move_word_right(&mut self) {
+        self.sel_anchor = None;
         self.cursor = self.word_forward_byte();
     }
 
@@ -654,6 +731,7 @@ mod tests {
     /// 光标改字节偏移后最容易出的错就是把一个汉字劈成两半
     #[test]
     fn multibyte_edits_stay_on_char_boundaries() {
+        // 选区与编辑的关系在 selection_basics 里单独覆盖
         let mut s = input("中文ab", 0);
         s.move_end();
         assert_eq!(s.cursor, 8, "行尾 = 字节长度");
@@ -729,5 +807,44 @@ mod tests {
         }
         assert_eq!(down, 1999, "从首行能下移到第 2000 行");
         assert!(s.on_last_line());
+    }
+
+    /// 选区：锚点到光标之间即选区；打字 / 退格 / 删除都先吃掉选区（编辑器常规
+    /// 语义）；任何光标移动都清掉选区——否则「点了别处却还在选区里」很怪
+    #[test]
+    fn selection_basics() {
+        let mut s = input("hello world", 5);
+        assert!(s.selection().is_none(), "只有光标没有锚点 = 无选区");
+
+        s.sel_anchor = Some(0);
+        assert_eq!(s.selection(), Some((0, 5)), "选区 = 锚点到光标");
+        assert_eq!(s.selected_text(), Some("hello"));
+
+        // 反向拖选（锚点在后）同样归一成 (小, 大)
+        s.cursor = 11;
+        s.sel_anchor = Some(6);
+        assert_eq!(s.selection(), Some((6, 11)));
+
+        // 打字覆盖选区
+        s.sel_anchor = Some(0);
+        s.cursor = 5;
+        s.insert_char('X');
+        assert_eq!(s.text, "X world");
+        assert_eq!(s.cursor, 1);
+        assert!(s.selection().is_none(), "编辑后选区清空");
+
+        // 退格覆盖选区
+        s.cursor = 7;
+        s.sel_anchor = Some(1);
+        s.backspace();
+        assert_eq!(s.text, "X", "整段选区被一个退格吃掉");
+        assert_eq!(s.cursor, 1);
+
+        // 移动光标清选区
+        s.text = "abcd".into();
+        s.cursor = 2;
+        s.sel_anchor = Some(0);
+        s.move_right();
+        assert!(s.selection().is_none(), "移动光标应清掉选区");
     }
 }

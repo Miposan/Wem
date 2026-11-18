@@ -103,6 +103,12 @@ impl App {
             && row < a.y.saturating_add(a.height);
         if in_input && self.input_editable() {
             self.input_focused = true;
+            // 落点即光标：点哪里光标就到哪里（此前点了只聚焦、光标留在原处）。
+            // 同时把落点记成选区锚点——按下不动就是普通点击，拖出去就是选区
+            let at = self.input.byte_at_screen(self.input_area, col, row);
+            self.input.cursor = at;
+            self.input.sel_anchor = Some(at);
+            self.input_drag = true;
             self.needs_redraw = true;
             return;
         }
@@ -121,6 +127,12 @@ impl App {
         if self.landing {
             return;
         }
+        // 输入框内拖选：锚点不动，光标跟着走（选区 = 锚点到光标）
+        if self.input_drag {
+            self.input.cursor = self.input.byte_at_screen(self.input_area, col, row);
+            self.needs_redraw = true;
+            return;
+        }
         // 同上：拖选与可编辑性无关（只读视图也能选中复制）
         self.selection_update(col, row);
     }
@@ -131,6 +143,18 @@ impl App {
         if self.landing {
             self.mouse_down = None;
             return false;
+        }
+        // 输入框里的这次手势到此结束：拖出了选区就复制（与对话区同一手感）。
+        // 只是点一下（锚点与光标重合）则什么都不做——光标已经落好了
+        if std::mem::take(&mut self.input_drag) {
+            self.mouse_down = None;
+            if let Some(text) = self.input.selected_text().map(str::to_string) {
+                // 复用对话区的回执链路（run.rs 消费 copied_text → 写剪贴板 + 提示）
+                self.main.scroll.copied_text = Some(text);
+            }
+            self.input.clear_selection();
+            self.needs_redraw = true;
+            return true;
         }
         // 点击判定挂 App（与滚动状态解耦）：落点在 App 上，按-抬之间观察目标
         // 变化也不会丢——条上点击「时好时坏」的根因就在这个耦合
@@ -537,5 +561,47 @@ mod tests {
             ObserveTarget::Sub("s1".into()),
             "观察目标在按-抬之间变化，这次点击也不该丢"
         );
+    }
+
+    // ─── 输入框选区 ───────────────────────────────────────────
+
+    /// 输入框里按下-拖动-抬起：选中这一段并复制（与对话区同一手感），
+    /// 复制后清选区（否则后面的 Ctrl+C 会一直走复制分支）
+    #[tokio::test]
+    async fn dragging_inside_the_input_selects_and_copies() {
+        let mut app = test_app().await;
+        app.input.text = "hello world".into();
+        app.input.cursor = 0;
+        app.input.wrap_width = 38;
+        app.input_area = ratatui::layout::Rect::new(0, 20, 40, 3);
+        app.input_focused = true;
+
+        app.mouse_press(2, 21); // 内容行行首（左边框 1 列 + 行首空格 1 列）
+        app.mouse_drag(7, 21); // 拖 5 列
+        app.mouse_release(7, 21);
+
+        assert_eq!(
+            app.main.scroll.copied_text.as_deref(),
+            Some("hello"),
+            "拖选的前 5 个字符应被复制"
+        );
+        assert!(app.input.selection().is_none(), "复制后选区应清掉");
+    }
+
+    /// 点输入框即定位光标（此前点了只聚焦、光标留在原处）
+    #[tokio::test]
+    async fn click_inside_the_input_places_the_caret() {
+        let mut app = test_app().await;
+        app.input.text = "hello".into();
+        app.input.cursor = 0;
+        app.input.wrap_width = 38;
+        app.input_area = ratatui::layout::Rect::new(0, 20, 40, 3);
+
+        app.mouse_press(4, 21); // 第 3 个字符前
+        app.mouse_release(4, 21);
+
+        assert_eq!(app.input.cursor, 2, "光标应落在点击处");
+        assert!(app.input.selection().is_none(), "单击不建立选区");
+        assert!(app.input_focused, "点输入框要拿到焦点");
     }
 }
