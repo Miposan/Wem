@@ -102,6 +102,24 @@ mod tests {
             });
     }
 
+    #[tokio::test]
+    async fn enter_loads_the_selected_session() {
+        let mut app = test_app().await;
+        session_picker_with_one_item(&mut app);
+
+        app.handle_key(key(KeyCode::Enter));
+
+        assert!(
+            matches!(
+                app.drain_backend_commands()
+                    .pop()
+                    .map(|command| command.command),
+                Some(BackendCommand::LoadSession { session_id }) if session_id == "s1"
+            ),
+            "Enter 应加载启动页当前选中的会话"
+        );
+    }
+
     /// 删除两段确认：第一击只进确认态（不删），第二击才真删
     #[tokio::test]
     async fn session_delete_requires_confirmation() {
