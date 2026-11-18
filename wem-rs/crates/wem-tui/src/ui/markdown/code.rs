@@ -9,27 +9,22 @@ use ratatui::text::{Line, Span};
 
 use crate::ui::theme;
 
-/// 代码块内容宽度：最宽代码行，钳到可用宽（正文排版宽），下限 4。
-/// 这是「代码块能有多宽」的唯一出处——完成态与流式都按它的结果画
-pub fn code_content_w(max_w: usize, content_area: usize) -> usize {
-    max_w.min(content_area).max(4)
-}
-
-/// 一行代码：高亮 spans（截断到 content_w）+ 补白到 content_w，整行铺 code_bg。
-/// 截断按 content_w 而不是「可用宽 - 2」：后者宽 2 列，长行会顶出正文排版宽
-pub fn code_body_line(hl_spans: &[Span<'static>], content_w: usize) -> Line<'static> {
+/// 一行代码：高亮 spans（截断到 width）+ 补白到 width，**整行**铺 code_bg。
+/// 宽度取正文排版宽（不是最长行）：底色块要铺满整行，否则右侧缺一角，
+/// 与上下正文的对齐关系也跟着乱
+pub fn code_body_line(hl_spans: &[Span<'static>], width: usize) -> Line<'static> {
     let mut line_spans = Vec::new();
     let mut line_w = 0usize;
     for s in hl_spans {
         let cw = s.width();
-        if line_w + cw > content_w {
+        if line_w + cw > width {
             break;
         }
         line_w += cw;
         line_spans.push(s.clone());
     }
-    if line_w < content_w {
-        line_spans.push(Span::raw(" ".repeat(content_w - line_w)));
+    if line_w < width {
+        line_spans.push(Span::raw(" ".repeat(width - line_w)));
     }
     let mut line = Line::from(line_spans);
     // 底色铺满整行：没有框线之后，分组只靠这一层底
@@ -42,17 +37,16 @@ pub fn code_body_line(hl_spans: &[Span<'static>], content_w: usize) -> Line<'sta
 pub(super) fn render_code_block(
     out: &mut Vec<Line<'static>>,
     highlighted: &[Vec<Span<'static>>],
-    content_area: usize,
+    width: usize,
 ) {
-    let max_w = highlighted
-        .iter()
-        .map(|spans| spans.iter().map(|s| s.width()).sum::<usize>())
-        .max()
-        .unwrap_or(0);
-    let content_w = code_content_w(max_w, content_area);
-    for hl_spans in highlighted {
-        out.push(code_body_line(hl_spans, content_w));
+    // 上下各留一行空白：底色块直接贴着正文会显得很挤，与段落间距也不一致
+    if out.last().is_none_or(|line| !line.spans.is_empty()) {
+        out.push(Line::raw(""));
     }
+    for hl_spans in highlighted {
+        out.push(code_body_line(hl_spans, width));
+    }
+    out.push(Line::raw(""));
 }
 
 #[cfg(test)]

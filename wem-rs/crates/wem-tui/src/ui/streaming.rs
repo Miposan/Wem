@@ -224,7 +224,6 @@ fn render_open_fence(
             ))),
             body: Vec::new(),
             consumed: 0,
-            content_w: 4,
         });
     }
     let fence = state.fence.as_mut().expect("上行已确保存在");
@@ -235,10 +234,7 @@ fn render_open_fence(
         // 回退（不应发生，保险起见重置）
         fence.consumed = 0;
         fence.body.clear();
-        fence.content_w = 4;
     }
-    // 逐行的内容宽按代码框的宽度规则收口：content_w 是运行中的最大值，一旦越过
-    // code_content_w 的钳位，长行就会从框的右边顶出去
     while fence.consumed < complete {
         let rest = &body_src[fence.consumed..];
         let end = rest.find('\n').expect("完整行必有换行") + fence.consumed;
@@ -248,23 +244,22 @@ fn render_open_fence(
             .as_mut()
             .expect("高亮器在 fresh 分支已建立")
             .line(line);
-        let lw: usize = spans.iter().map(Span::width).sum();
-        fence.content_w = markdown::code_content_w(fence.content_w.max(lw), md_w);
         fence.body.push(spans);
         fence.consumed = end + 1;
     }
 
-    // 组装：正文行 + 未完行（无框线：代码块靠底色分组，框线会被复制带出去）
-    let content_w = fence.content_w;
+    // 组装：空白行 + 正文行 + 未完行（无框线：代码块靠底色分组，框线会被复制带出去）
     let mut lines: Vec<Line<'static>> =
-        Vec::with_capacity(fence.body.len() + usize::from(complete < body_src.len()));
+        Vec::with_capacity(fence.body.len() + 2 + usize::from(complete < body_src.len()));
+    // 代码块上方留一行空白：底色块贴着正文会很挤（与落定后的间距一致）
+    lines.push(Line::raw(""));
     for spans in &fence.body {
-        lines.push(markdown::code_body_line(spans, content_w));
+        lines.push(markdown::code_body_line(spans, md_w));
     }
     if fence.consumed < body_src.len() {
         let partial = &body_src[fence.consumed..];
         let spans = [Span::raw(partial.to_string())];
-        lines.push(markdown::code_body_line(&spans, content_w));
+        lines.push(markdown::code_body_line(&spans, md_w));
     }
 
     apply_gutter(
@@ -401,10 +396,14 @@ mod tests {
         }
         // 无框线：靠底色分组。每行都铺满 content_w（= 可用宽 - gutter），
         // 流式与落定后同一个 code_content_w，所以两处宽度一致、不跳
-        // 光标行（▍）不属于代码内容，跳过它
+        // 只认代码行（带代码底色的那些）：光标行与上下留白不算
         let body: Vec<usize> = out
             .iter()
-            .filter(|l| !l.to_string().contains('▍'))
+            .filter(|l| {
+                l.spans
+                    .iter()
+                    .any(|s| s.style.bg == Some(crate::ui::theme::code_bg()))
+            })
             .map(Line::width)
             .collect();
         assert!(!body.is_empty(), "应有代码行: {out:?}");

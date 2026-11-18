@@ -15,6 +15,6 @@ mod parse;
 mod render;
 mod table;
 
-pub use code::{code_body_line, code_content_w};
+pub use code::code_body_line;
 pub use parse::{IncrementalHighlighter, MdBlock, ParsedMarkdown, parse, stable_prefix_len};
 pub use render::{render_parsed, render_parsed_trim};

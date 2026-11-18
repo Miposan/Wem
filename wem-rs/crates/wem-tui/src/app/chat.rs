@@ -280,8 +280,6 @@ pub struct FenceRender {
     pub body: Vec<Vec<ratatui::text::Span<'static>>>,
     /// 已消费的尾部字节数（到最后一个换行为止；未完成行留待下一帧）
     pub consumed: usize,
-    /// 当前内容宽度（最宽行）——变化时整段重排内衬
-    pub content_w: usize,
 }
 
 /// 对话视图：对话内容 + 它自己的滚动状态。系统里真实存在多份——主对话
