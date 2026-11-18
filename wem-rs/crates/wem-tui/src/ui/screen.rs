@@ -165,19 +165,6 @@ pub fn render(f: &mut Frame, app: &mut App) {
         width: area.width,
         height: chat_bottom.saturating_sub(chat_top),
     };
-    // 超宽终端把对话内容收进一个居中的阅读列：贴边拉满的 markdown 与工具卡
-    // 在 200 列屏上难读。只改绘制区，滚动/选区/宽度回写都跟着 chat_area 走
-    const MAX_CONTENT_W: u16 = 110;
-    let chat_area = if chat_area.width > MAX_CONTENT_W {
-        let inset = (chat_area.width - MAX_CONTENT_W) / 2;
-        Rect {
-            x: chat_area.x + inset,
-            width: MAX_CONTENT_W,
-            ..chat_area
-        }
-    } else {
-        chat_area
-    };
 
     // ── 渲染顺序（从上到下）──
 
