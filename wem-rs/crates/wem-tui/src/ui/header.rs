@@ -67,6 +67,14 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         _ => (app.env.context_percent(), app.env.cache_hit_percent()),
     };
     let mut chips: Vec<(u8, String, Style)> = Vec::new();
+    // 芯片按**语义顺序**摆放（model → ctx → cache），优先级只决定宽度不够时
+    // 先丢谁，不改变顺序——此前按优先级排列，宽屏上读起来是「ctx · cache ·
+    // model」，与环境信息的主次关系相反
+    let (model_text, model_style) = match app.viewpoint_model() {
+        Some(model) => (model, Style::default().fg(theme::accent())),
+        None => ("…".to_string(), Style::default().fg(theme::subtle())),
+    };
+    chips.push((1, model_text, model_style));
     if let Some(pct) = context_pct {
         let (color, prio) = if pct >= CONTEXT_CRIT_PCT {
             (theme::error(), 0)
@@ -87,19 +95,14 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         };
         chips.push((3, format!("cache {hit}%"), Style::default().fg(color)));
     }
-    // 模型芯片：子 agent 那行还没有模型名（首次推送就在观察）之前不编一个，
-    // 用 dim 的占位符顶着，等 roster 补上
-    let (model_text, model_style) = match app.viewpoint_model() {
-        Some(model) => (model, Style::default().fg(theme::accent())),
-        None => ("…".to_string(), Style::default().fg(theme::subtle())),
-    };
-    chips.push((1, model_text, model_style));
     // 观察目标不在这里重复点名：一屏一身份——观察视图的标题已经写清
     //「在看哪个单元」，header 只提供环境数据（模型 / ctx%）。此前这里再挂
     // 一枚「▸ 🧩 名字」芯片，与标题、单元条、输入框目标芯片同说一件事
     // 取舍：先丢优先级最低的，至少留一项
     let left_w: usize = spans.iter().map(|s| s.width()).sum();
-    let budget = w.saturating_sub(left_w + 1); // 至少 1 空格间隔
+    // 预留：1 空格间隔 + 1 列右侧边距（芯片不与终端右边缘贴死；面板背景
+    // 仍铺满整行）
+    let budget = w.saturating_sub(left_w + 2);
     const SEP_W: usize = 2;
     let mut keep = vec![true; chips.len()];
     let used = |keep: &Vec<bool>| -> usize {
@@ -143,7 +146,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
     }
 
     // 弹性空白 + 右侧
-    let padding = w.saturating_sub(left_w + used(&keep));
+    let padding = w.saturating_sub(left_w + used(&keep) + 1);
     if padding > 0 {
         spans.push(Span::raw(" ".repeat(padding)));
         spans.extend(right);
