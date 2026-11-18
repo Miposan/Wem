@@ -154,6 +154,7 @@ pub(crate) fn question_ctx() -> PendingQuestionCtx {
         auto_resolve_at: None,
         interacted: false,
         submitted: None,
+        confirm_armed: false,
     }
 }
 

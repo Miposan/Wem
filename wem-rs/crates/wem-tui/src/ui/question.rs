@@ -187,6 +187,14 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
                 "（可多选）",
                 Style::default().fg(theme::subtle()),
             ));
+            // 多选没有「当前项即答案」这层暗示，勾了几项必须看得见
+            let picked = q.selected.get(q.current).map_or(0, |s| s.len());
+            if picked > 0 {
+                head.push(Span::styled(
+                    format!(" 已选 {picked} 项"),
+                    Style::default().fg(theme::accent()),
+                ));
+            }
         }
         lines.push(Line::from(head));
 
@@ -365,6 +373,11 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
                     .fg(theme::warning())
                     .add_modifier(Modifier::BOLD),
             ));
+        } else if q.confirm_armed {
+            // 最后一题按过一次 ⏎：答案已锁定，再按一次才发出去
+            push("⏎", "再次提交", theme::success());
+            let (k, d) = super::hints::QUESTION_BACK;
+            push(k, d, theme::error());
         } else if typing {
             let (k, d) = super::hints::QUESTION_EDIT;
             push(k, d, theme::accent());
@@ -388,20 +401,22 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
             let (k3, d3) = super::hints::QUESTION_SKIP;
             push(k3, d3, theme::error());
         }
-        if let Some((_, at)) = q.auto_resolve_at.map(|at| (q.auto_resolution_ms, at))
-            && !q.interacted
-            && let Some(rem) = at.checked_duration_since(std::time::Instant::now())
-        {
-            hint.push(Span::styled(
-                format!("   ⏳ {} 后按推荐项继续", fmt_countdown(rem)),
-                Style::default().fg(theme::warning()),
-            ));
-        }
         lines.push(Line::from(hint));
 
-        // 顶部标题给「问题进度」；上下两条细线（与输入框同款），面板贴底部
+        // 顶部标题给「问题进度 + 自动解决倒计时」；倒计时放在标题而不是键位行，
+        // 键位行只讲操作。上下两条细线（与输入框同款），面板贴底部
+        let countdown = q
+            .auto_resolve_at
+            .filter(|_| !q.interacted)
+            .and_then(|at| at.checked_duration_since(std::time::Instant::now()))
+            .map(|rem| format!(" · ⏳ {} 后自动继续", fmt_countdown(rem)))
+            .unwrap_or_default();
         let title = Line::from(Span::styled(
-            format!(" 提问 · 第 {}/{} 问 ", q.current + 1, q.questions.len()),
+            format!(
+                " 提问 · 第 {}/{} 问{countdown} ",
+                q.current + 1,
+                q.questions.len()
+            ),
             Style::default()
                 .fg(theme::accent())
                 .add_modifier(Modifier::BOLD),
@@ -528,6 +543,7 @@ mod tests {
             auto_resolve_at: None,
             interacted: true,
             submitted: None,
+            confirm_armed: false,
         });
 
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();

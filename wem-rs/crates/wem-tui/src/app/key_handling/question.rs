@@ -27,6 +27,18 @@ fn advance(q: &mut PendingQuestionCtx) -> Option<QuestionAnswer> {
     }
 }
 
+/// ⏎ 的提交语义：前面还有题就前进；**最后一题要按第二次才真的发出去**——
+/// 第一次只锁定答案（面板提示「再按 ⏎ 提交」）。误发一次整个提问就没了，
+/// 多按一键是便宜的保险
+fn commit_or_arm(q: &mut PendingQuestionCtx, submit: &mut Option<QuestionAnswer>) {
+    let last = q.current + 1 >= q.questions.len();
+    if last && !q.confirm_armed {
+        q.confirm_armed = true;
+        return;
+    }
+    *submit = advance(q);
+}
+
 /// 切到相邻题：只动游标（答案本来就按题存在数组里，回看不丢任何一题）。
 /// 到边界无操作——不回绕，避免「一路回车到底再回车又回第一题」的意外
 fn switch_question(q: &mut crate::app::agent_comm::PendingQuestionCtx, next: bool) {
@@ -39,6 +51,7 @@ fn switch_question(q: &mut crate::app::agent_comm::PendingQuestionCtx, next: boo
         q.current = target;
         q.cursor = 0;
         q.typing = false;
+        q.confirm_armed = false;
     }
 }
 
@@ -128,8 +141,16 @@ impl App {
             }
         } else {
             match key.code {
-                KeyCode::Up | KeyCode::Char('k') => q.cursor = q.cursor.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => q.cursor = (q.cursor + 1).min(other),
+                // 任何移动/勾选都撤销上一题的「锁定」：改主意了就不该再被
+                // 一次 ⏎ 直接发出去
+                KeyCode::Up | KeyCode::Char('k') => {
+                    q.cursor = q.cursor.saturating_sub(1);
+                    q.confirm_armed = false;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    q.cursor = (q.cursor + 1).min(other);
+                    q.confirm_armed = false;
+                }
                 // 题间切换：←/⇧⇥ 回上一题、→/⇥ 去下一题（多题提问能回头改答案）
                 KeyCode::Left | KeyCode::BackTab => switch_question(&mut q, false),
                 KeyCode::Right | KeyCode::Tab => switch_question(&mut q, true),
@@ -139,6 +160,7 @@ impl App {
                         enter_free_text(&mut q, cur);
                     } else if multi {
                         toggle_selected(&mut q.selected[cur], q.cursor);
+                        q.confirm_armed = false;
                     }
                 }
                 // 数字键直选：单选选中并前进；多选切换勾选
@@ -148,9 +170,11 @@ impl App {
                     if idx < n_opts {
                         if multi {
                             toggle_selected(&mut q.selected[cur], idx);
+                            q.confirm_armed = false;
                         } else {
                             q.selected[cur] = vec![idx];
-                            submit = advance(&mut q);
+                            q.confirm_armed = false;
+                            commit_or_arm(&mut q, &mut submit);
                         }
                     }
                 }
@@ -159,11 +183,11 @@ impl App {
                         // 「其它…」：进自由文本输入
                         enter_free_text(&mut q, cur);
                     } else if multi {
-                        // 多选已用空格/数字勾选；Enter 只确认本题前进
-                        submit = advance(&mut q);
+                        // 多选已用空格/数字勾选；Enter 确认本题（最后一题按两次）
+                        commit_or_arm(&mut q, &mut submit);
                     } else {
                         q.selected[cur] = vec![q.cursor];
-                        submit = advance(&mut q);
+                        commit_or_arm(&mut q, &mut submit);
                     }
                 }
                 KeyCode::Esc => submit = Some(QuestionAnswer::Dismissed),
@@ -209,7 +233,17 @@ mod tests {
         app.handle_question_key(key(KeyCode::Enter)); // 题 1 选 o0 → 题 2
         assert_eq!(app.agent.pending_question.as_ref().unwrap().current, 1);
         app.handle_question_key(key(KeyCode::Char('2'))); // 题 2（多选）数字 2 → 勾 o1
-        app.handle_question_key(key(KeyCode::Enter)); // 确认（最后一题）→ 提交
+        app.handle_question_key(key(KeyCode::Enter)); // 最后一题：先锁定答案
+        assert!(
+            app.agent
+                .pending_question
+                .as_ref()
+                .unwrap()
+                .submitted
+                .is_none(),
+            "第一次 ⏎ 只锁定，不发"
+        );
+        app.handle_question_key(key(KeyCode::Enter)); // 再按一次 → 提交
         let submitted = app
             .agent
             .pending_question
@@ -237,7 +271,8 @@ mod tests {
         app.handle_question_key(key(KeyCode::Char(' '))); // 勾 o0
         app.handle_question_key(key(KeyCode::Down)); // 移到 o1
         app.handle_question_key(key(KeyCode::Char(' '))); // 勾 o1
-        app.handle_question_key(key(KeyCode::Enter)); // 确认（最后一题）→ 提交
+        app.handle_question_key(key(KeyCode::Enter)); // 最后一题：先锁定答案
+        app.handle_question_key(key(KeyCode::Enter)); // 再按一次 → 提交
         match app
             .agent
             .pending_question
@@ -247,6 +282,52 @@ mod tests {
             Some(QuestionAnswer::Picked(a)) => assert_eq!(a[1].selected, vec![0, 1]),
             o => panic!("应提交: {o:?}"),
         }
+    }
+
+    /// 最后一题：第一次 ⏎ 只锁定答案、第二次才发出去——误发一次就丢掉整批
+    /// 提问（实拍过），多按一键是便宜的保险
+    #[tokio::test]
+    async fn last_question_arms_then_submits() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::WaitingQuestion;
+        let mut c = question_ctx();
+        c.questions.truncate(1);
+        c.selected.truncate(1);
+        c.custom.truncate(1);
+        app.agent.pending_question = Some(c);
+
+        app.handle_question_key(key(KeyCode::Enter));
+        let q = app.agent.pending_question.as_ref().unwrap();
+        assert!(q.submitted.is_none(), "第一次 ⏎ 不发出去");
+        assert!(q.confirm_armed, "答案已锁定，等第二次 ⏎");
+
+        app.handle_question_key(key(KeyCode::Enter));
+        assert!(
+            matches!(
+                app.agent.pending_question.as_ref().unwrap().submitted,
+                Some(QuestionAnswer::Picked(_))
+            ),
+            "第二次 ⏎ 才提交"
+        );
+    }
+
+    /// 锁定之后又改主意（移动光标）：撤销锁定，不能被下一下 ⏎ 直接发出去
+    #[tokio::test]
+    async fn moving_after_arming_cancels_the_pending_submit() {
+        let mut app = test_app().await;
+        app.phase = AppPhase::WaitingQuestion;
+        let mut c = question_ctx();
+        c.questions.truncate(1);
+        c.selected.truncate(1);
+        c.custom.truncate(1);
+        app.agent.pending_question = Some(c);
+
+        app.handle_question_key(key(KeyCode::Enter)); // 锁定
+        app.handle_question_key(key(KeyCode::Down)); // 改主意
+        app.handle_question_key(key(KeyCode::Enter)); // 只再锁定一次
+        let q = app.agent.pending_question.as_ref().unwrap();
+        assert!(q.submitted.is_none(), "移动之后不发");
+        assert!(q.confirm_armed, "重新锁定");
     }
 
     /// 「其它」：光标移到「其它」项，Enter 进文本输入，打字后 Enter 确认

@@ -439,6 +439,7 @@ mod tests {
             auto_resolve_at: None,
             interacted: false,
             submitted: None,
+            confirm_armed: false,
         });
         app.phase = AppPhase::WaitingQuestion;
 
@@ -521,6 +522,7 @@ mod tests {
             auto_resolve_at: None,
             interacted: true,
             submitted: None,
+            confirm_armed: false,
         });
         app.phase = AppPhase::WaitingQuestion;
 

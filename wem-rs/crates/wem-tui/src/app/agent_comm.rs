@@ -227,6 +227,9 @@ pub struct PendingQuestionCtx {
     /// 可再提交），成功才清整个 ctx——「已作答待发送」与「答题中」共用一个
     /// 数据，面板的存续跟着它走
     pub submitted: Option<QuestionAnswer>,
+    /// 最后一题按过一次 ⏎：答案已锁定，再按一次才发出去。误发一次整个提问
+    /// 就作废了（实际发生过），多按一键是便宜的保险；任何其它交互都撤销它
+    pub confirm_armed: bool,
 }
 
 impl PendingQuestionCtx {
@@ -251,6 +254,7 @@ impl PendingQuestionCtx {
                 .map(|ms| Instant::now() + Duration::from_millis(ms)),
             interacted: false,
             submitted: None,
+            confirm_armed: false,
         }
     }
 
@@ -457,6 +461,7 @@ mod tests {
             auto_resolve_at: None,
             interacted: false,
             submitted: None,
+            confirm_armed: false,
         }
     }
 

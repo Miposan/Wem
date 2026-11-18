@@ -466,6 +466,7 @@ impl App {
                         .map(|ms| Instant::now() + Duration::from_millis(ms)),
                     interacted: false,
                     submitted: None,
+                    confirm_armed: false,
                 });
                 self.main.scroll.auto_follow = true;
             }
@@ -891,6 +892,7 @@ mod tests {
             auto_resolve_at: None,
             interacted: true,
             submitted: Some(QuestionAnswer::Picked(vec![])),
+            confirm_armed: false,
         };
         app.phase = AppPhase::WaitingQuestion;
         app.agent.pending_question = Some(ctx);
