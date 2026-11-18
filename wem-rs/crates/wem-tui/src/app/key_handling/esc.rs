@@ -1,11 +1,11 @@
 //! 中断与退出语义：Esc 语义栈（选区 → 观察视图 → 中断 → 取回排队 → 草稿 → 启动页）、
-//! ⌃C 的复制 / 关浮层 / 停单元 / 两段式退出，以及草稿暂存。
+//! Ctrl+C 的复制 / 关浮层 / 停单元 / 两段式退出，以及草稿暂存。
 
 use std::time::Instant;
 
 use crate::app::{App, AppPhase, Modal};
 
-/// 退出武装窗口：空闲时第一次 ⌃C 只进入武装态（提示再按一次），窗口内第二击
+/// 退出武装窗口：空闲时第一次 Ctrl+C 只进入武装态（提示再按一次），窗口内第二击
 /// 才真退出。与 Claude Code 的 800ms 双击、Codex/CodeWhale 的武装窗口同量级
 const QUIT_ARM_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -55,7 +55,7 @@ impl App {
     /// 空闲有草稿＝清空草稿（可 ↑ 找回）；空草稿空闲＝返回启动页。
     ///
     /// 「停」与「退」分给两个键是参考产品的一致做法（Codex 的 Esc 默认就是
-    /// interrupt_turn）——此前 Esc 无绑定，想中断只能按空闲会退出的 ⌃C
+    /// interrupt_turn）——此前 Esc 无绑定，想中断只能按空闲会退出的 Ctrl+C
     pub(super) fn handle_esc(&mut self) {
         // 选区是最浅层的「现场」：先清选区（Ctrl+C 已复制过内容）。此前没有
         // 这一层，流式中拖选文字后按 Esc 想取消选区，结果中断了整轮
@@ -88,12 +88,12 @@ impl App {
         self.return_to_landing();
     }
 
-    /// 退出守卫（空闲态 ⌃C）：草稿非空先把草稿收进历史、不退出；草稿空则进入
+    /// 退出守卫（空闲态 Ctrl+C）：草稿非空先把草稿收进历史、不退出；草稿空则进入
     /// 武装态，窗口内第二击才真退出。参考产品都做两段式——退出是终端里最高频
     /// 的肌肉记忆键，而草稿与文档编辑丢了没有恢复途径
     fn request_quit(&mut self) {
         if !self.input.text.is_empty() {
-            self.stash_draft("草稿已存入历史（再按 ⌃C 退出）");
+            self.stash_draft("草稿已存入历史（再按 Ctrl+C 退出）");
             return;
         }
         let armed = self
@@ -103,12 +103,12 @@ impl App {
             self.running = false;
         } else {
             self.quit_armed_at = Some(Instant::now());
-            self.toast = Some(("再按一次 ⌃C 退出".into(), Instant::now()));
+            self.toast = Some(("再按一次 Ctrl+C 退出".into(), Instant::now()));
             self.needs_redraw = true;
         }
     }
 
-    /// 把输入框草稿收进历史并清空（↑/⌃R 可找回），输入框标题给一行回执
+    /// 把输入框草稿收进历史并清空（↑/Ctrl+R 可找回），输入框标题给一行回执
     fn stash_draft(&mut self, note: &str) {
         let text = std::mem::take(&mut self.input.text);
         self.input.cursor = 0;
@@ -129,9 +129,9 @@ mod tests {
     use crate::app::{AppPhase, ObserveTarget};
     use crate::test_support::{ctrl, key, test_app};
 
-    // ─── Esc 链 / ⌃C 退出守卫 ───
+    // ─── Esc 链 / Ctrl+C 退出守卫 ───
 
-    /// Esc 运行中＝中断本轮（此前 Esc 无绑定，想中断只能按空闲会退出的 ⌃C）
+    /// Esc 运行中＝中断本轮（此前 Esc 无绑定，想中断只能按空闲会退出的 Ctrl+C）
     #[tokio::test]
     async fn esc_interrupts_while_busy() {
         let mut app = test_app().await;
@@ -182,20 +182,20 @@ mod tests {
         );
     }
 
-    /// 空闲 ⌃C 两段式：第一击只武装（提示再按一次），窗口内第二击才退出
+    /// 空闲 Ctrl+C 两段式：第一击只武装（提示再按一次），窗口内第二击才退出
     #[tokio::test]
     async fn ctrl_c_requires_two_presses() {
         let mut app = test_app().await;
         app.phase = AppPhase::Idle;
         app.handle_key(ctrl('c'));
-        assert!(app.running, "第一次 ⌃C 不退出");
+        assert!(app.running, "第一次 Ctrl+C 不退出");
         assert!(app.quit_armed_at.is_some(), "进入退出武装态");
         assert!(app.toast.is_some(), "应提示再按一次");
         app.handle_key(ctrl('c'));
         assert!(!app.running, "窗口内第二击退出");
     }
 
-    /// 运行中按 ⌃C 必须是中断，不能退出。退出只在空闲才有（那里还是两段式），
+    /// 运行中按 Ctrl+C 必须是中断，不能退出。退出只在空闲才有（那里还是两段式），
     /// 而「忙/闲」靠 phase 判断——phase 一旦落后于真实状态，用户想中断就会
     /// 把整个界面关掉，这是最难回收的一类误操作
     #[tokio::test]
@@ -209,7 +209,7 @@ mod tests {
             let mut app = test_app().await;
             app.phase = phase;
             app.handle_key(ctrl('c'));
-            assert!(app.running, "{phase:?} 下 ⌃C 不该退出");
+            assert!(app.running, "{phase:?} 下 Ctrl+C 不该退出");
             assert_eq!(app.phase, AppPhase::Cancelling, "{phase:?} 下应进入取消态");
             assert!(
                 app.drain_backend_commands()
@@ -220,7 +220,7 @@ mod tests {
         }
     }
 
-    /// 空闲 ⌃C 有草稿：先存草稿不退出（丢草稿是参考产品都专门防住的一类）
+    /// 空闲 Ctrl+C 有草稿：先存草稿不退出（丢草稿是参考产品都专门防住的一类）
     #[tokio::test]
     async fn ctrl_c_stashes_draft_before_quitting() {
         let mut app = test_app().await;

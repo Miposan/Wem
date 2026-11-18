@@ -27,8 +27,8 @@ fn advance(q: &mut PendingQuestionCtx) -> Option<QuestionAnswer> {
     }
 }
 
-/// ⏎ 的提交语义：前面还有题就前进；**最后一题要按第二次才真的发出去**——
-/// 第一次只锁定答案（面板提示「再按 ⏎ 提交」）。误发一次整个提问就没了，
+/// Enter 的提交语义：前面还有题就前进；**最后一题要按第二次才真的发出去**——
+/// 第一次只锁定答案（面板提示「再按 Enter 提交」）。误发一次整个提问就没了，
 /// 多按一键是便宜的保险
 fn commit_or_arm(q: &mut PendingQuestionCtx, submit: &mut Option<QuestionAnswer>) {
     let last = q.current + 1 >= q.questions.len();
@@ -142,7 +142,7 @@ impl App {
         } else {
             match key.code {
                 // 任何移动/勾选都撤销上一题的「锁定」：改主意了就不该再被
-                // 一次 ⏎ 直接发出去
+                // 一次 Enter 直接发出去
                 KeyCode::Up | KeyCode::Char('k') => {
                     q.cursor = q.cursor.saturating_sub(1);
                     q.confirm_armed = false;
@@ -151,7 +151,7 @@ impl App {
                     q.cursor = (q.cursor + 1).min(other);
                     q.confirm_armed = false;
                 }
-                // 题间切换：←/⇧⇥ 回上一题、→/⇥ 去下一题（多题提问能回头改答案）
+                // 题间切换：←/Shift+Tab 回上一题、→/Tab 去下一题（多题提问能回头改答案）
                 KeyCode::Left | KeyCode::BackTab => switch_question(&mut q, false),
                 KeyCode::Right | KeyCode::Tab => switch_question(&mut q, true),
                 // 空格：多选切换勾选；落在「其它…」进自由文本
@@ -241,7 +241,7 @@ mod tests {
                 .unwrap()
                 .submitted
                 .is_none(),
-            "第一次 ⏎ 只锁定，不发"
+            "第一次 Enter 只锁定，不发"
         );
         app.handle_question_key(key(KeyCode::Enter)); // 再按一次 → 提交
         let submitted = app
@@ -284,7 +284,7 @@ mod tests {
         }
     }
 
-    /// 最后一题：第一次 ⏎ 只锁定答案、第二次才发出去——误发一次就丢掉整批
+    /// 最后一题：第一次 Enter 只锁定答案、第二次才发出去——误发一次就丢掉整批
     /// 提问（实拍过），多按一键是便宜的保险
     #[tokio::test]
     async fn last_question_arms_then_submits() {
@@ -298,8 +298,8 @@ mod tests {
 
         app.handle_question_key(key(KeyCode::Enter));
         let q = app.agent.pending_question.as_ref().unwrap();
-        assert!(q.submitted.is_none(), "第一次 ⏎ 不发出去");
-        assert!(q.confirm_armed, "答案已锁定，等第二次 ⏎");
+        assert!(q.submitted.is_none(), "第一次 Enter 不发出去");
+        assert!(q.confirm_armed, "答案已锁定，等第二次 Enter");
 
         app.handle_question_key(key(KeyCode::Enter));
         assert!(
@@ -307,11 +307,11 @@ mod tests {
                 app.agent.pending_question.as_ref().unwrap().submitted,
                 Some(QuestionAnswer::Picked(_))
             ),
-            "第二次 ⏎ 才提交"
+            "第二次 Enter 才提交"
         );
     }
 
-    /// 锁定之后又改主意（移动光标）：撤销锁定，不能被下一下 ⏎ 直接发出去
+    /// 锁定之后又改主意（移动光标）：撤销锁定，不能被下一下 Enter 直接发出去
     #[tokio::test]
     async fn moving_after_arming_cancels_the_pending_submit() {
         let mut app = test_app().await;
@@ -481,7 +481,7 @@ mod tests {
         assert_eq!(q.custom[0].as_ref().unwrap().text, "aXc");
     }
 
-    /// 多题提问可回退：⇥/⇧⇥ 切题不丢已答（答案按题存），到边界不越界
+    /// 多题提问可回退：Tab/Shift+Tab 切题不丢已答（答案按题存），到边界不越界
     #[tokio::test]
     async fn question_navigates_between_questions() {
         let mut app = test_app().await;

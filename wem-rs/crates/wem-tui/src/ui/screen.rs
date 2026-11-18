@@ -230,7 +230,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         app.main.scroll.copied_text =
             Some(selection::extract_text(&vis, &app.main.scroll.selection));
         app.main.scroll.pending_copy = false;
-        // 复制即消费选区：留着的选区会让后面的 ⌃C 一直走「复制」分支，
+        // 复制即消费选区：留着的选区会让后面的 Ctrl+C 一直走「复制」分支，
         // 再也到不了中断（实拍「想打断，结果复制了一行」）
         app.main.scroll.selection.clear();
     }

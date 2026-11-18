@@ -1,5 +1,5 @@
-//! 执行单元环的键：Alt+←/→ 循环观察视图、⌃X 终止当前单元
-//! （⌃←/→ 归还输入框的词间跳转，见 handle_observe_key 的注释）。
+//! 执行单元环的键：Alt+←/→ 循环观察视图、Ctrl+X 终止当前单元
+//! （Ctrl+←/→ 归还输入框的词间跳转，见 handle_observe_key 的注释）。
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 

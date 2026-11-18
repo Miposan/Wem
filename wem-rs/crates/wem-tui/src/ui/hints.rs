@@ -19,15 +19,15 @@ pub type Hint = (&'static str, &'static str);
 
 // ─── 浮层（modal）────────────────────────────────────────────
 
-const MODEL: &[Hint] = &[("↑↓", "选择"), ("⏎", "切换"), ("Esc", "关闭")];
-const HELP: &[Hint] = &[("Esc/⏎/?", "关闭")];
+const MODEL: &[Hint] = &[("↑↓", "选择"), ("Enter", "切换"), ("Esc", "关闭")];
+const HELP: &[Hint] = &[("Esc/Enter/?", "关闭")];
 const HISTORY: &[Hint] = &[
     ("↑↓", "选择"),
-    ("⏎", "填入"),
+    ("Enter", "填入"),
     ("字符", "过滤"),
     ("Esc", "关闭"),
 ];
-const REWIND: &[Hint] = &[("↑↓", "选择"), ("⏎", "撤销"), ("Esc", "关闭")];
+const REWIND: &[Hint] = &[("↑↓", "选择"), ("Enter", "撤销"), ("Esc", "关闭")];
 const CONTEXT: &[Hint] = &[
     ("Tab", "切换"),
     ("↑↓", "滚动"),
@@ -40,7 +40,7 @@ const CONTEXT: &[Hint] = &[
 ];
 const CONFIG_LIST: &[Hint] = &[
     ("↑↓", "选择"),
-    ("⏎", "进入"),
+    ("Enter", "进入"),
     ("a", "新增"),
     ("d", "删除"),
     ("s", "保存"),
@@ -48,7 +48,7 @@ const CONFIG_LIST: &[Hint] = &[
 ];
 pub(crate) const CONFIG_EDIT: &[Hint] = &[
     ("↑↓", "字段"),
-    ("⏎", "编辑"),
+    ("Enter", "编辑"),
     ("←→", "协议"),
     ("r", "拉取"),
     ("s", "保存"),
@@ -57,33 +57,33 @@ pub(crate) const CONFIG_EDIT: &[Hint] = &[
 ];
 const CONFIG_PICK: &[Hint] = &[
     ("↑↓", "选择"),
-    ("⏎", "确定"),
+    ("Enter", "确定"),
     ("字符", "过滤"),
     ("Esc", "返回"),
 ];
 
 /// 审批卡的键位（键带语义色，卡片自己排版，条目取自这里）。
 /// 单独命名是为了让卡片按名字取，不靠下标
-pub(crate) const APPROVAL_ALLOW: Hint = ("y/⏎", "允许一次");
+pub(crate) const APPROVAL_ALLOW: Hint = ("y/Enter", "允许一次");
 pub(crate) const APPROVAL_ALWAYS_ALLOW: Hint = ("a", "始终允许");
 pub(crate) const APPROVAL_ALWAYS_DENY: Hint = ("d", "始终拒绝");
 pub(crate) const APPROVAL_DENY: Hint = ("n/Esc", "拒绝");
 /// 展开 / 收起完整参数（安全审查要能看全待批原文）
-pub(crate) const APPROVAL_FULL: Hint = ("⌃O", "完整参数");
-pub(crate) const APPROVAL_ABORT: Hint = ("⌃C", "中止本轮");
+pub(crate) const APPROVAL_FULL: Hint = ("Ctrl+O", "完整参数");
+pub(crate) const APPROVAL_ABORT: Hint = ("Ctrl+C", "中止本轮");
 
 /// 提问卡
 pub(crate) const QUESTION_SELECT: Hint = ("↑↓", "选择");
-pub(crate) const QUESTION_CONFIRM: Hint = ("⏎", "确认");
+pub(crate) const QUESTION_CONFIRM: Hint = ("Enter", "确认");
 /// Esc 的语义是整批放弃（不是跳过单题）——提示与行为对齐
 pub(crate) const QUESTION_SKIP: Hint = ("Esc", "放弃作答");
-/// 多题时的题间切换（←→ / ⇥⇧⇥）
+/// 多题时的题间切换（←→ / TabShift+Tab）
 pub(crate) const QUESTION_SWITCH: Hint = ("←→", "换题");
 /// 多选题专用（面板按 multi_select 条件显示）
 pub(crate) const QUESTION_TOGGLE: Hint = ("空格", "勾选");
 /// 自由文本输入态（「其它…」）：左右移编辑、回车提交、Esc 回到选项
 pub(crate) const QUESTION_EDIT: Hint = ("←→", "移动");
-pub(crate) const QUESTION_SUBMIT: Hint = ("⏎", "提交");
+pub(crate) const QUESTION_SUBMIT: Hint = ("Enter", "提交");
 pub(crate) const QUESTION_BACK: Hint = ("Esc", "返回");
 
 /// 浮层开着时的键位（浮层种类 + 配置表单的层）

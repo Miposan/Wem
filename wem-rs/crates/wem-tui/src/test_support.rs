@@ -121,7 +121,7 @@ pub(crate) fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::from(code)
 }
 
-/// ⌃ 组合键事件（readline 那批快捷键）
+/// Ctrl 组合键事件（readline 那批快捷键）
 pub(crate) fn ctrl(c: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
 }

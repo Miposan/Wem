@@ -137,7 +137,7 @@ fn render_history(f: &mut Frame, app: &App) {
                     .fg(theme::accent())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled("  ⌃R", Style::default().fg(theme::subtle())),
+            Span::styled("  Ctrl+R", Style::default().fg(theme::subtle())),
             Span::raw(" "),
         ]));
     let inner = block.inner(area);
@@ -332,9 +332,9 @@ fn landing_hints(app: &App, key_style: Style, desc_style: Style) -> Line<'static
         &[("d", "确认删除"), ("Esc", "取消")]
     } else {
         &[
-            ("⏎", "打开"),
+            ("Enter", "打开"),
             ("n", "新建会话"),
-            ("⇥", "切换范围"),
+            ("Tab", "切换范围"),
             ("d", "删除"),
         ]
     };
@@ -440,12 +440,15 @@ fn render_help(f: &mut Frame) {
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(Span::styled("输入", section)));
     for (k, d) in [
-        ("⏎", "发送（Alt+Enter / ⌃J 换行；多行可直接粘贴）"),
-        ("⌃A/⌃E", "行首 / 行尾（⌃Home/⌃End 整框首尾）"),
-        ("⌃U/⌃K", "删至行首 / 行尾"),
-        ("⌃W", "删前一个词（Alt+B/Alt+F 按词移动）"),
-        ("⌃R", "历史搜索（过滤 + 选择填入）"),
-        ("⌃P/⌃N", "翻输入历史（上一条 / 下一条）"),
+        ("Enter", "发送（Alt+Enter / Ctrl+J 换行；多行可直接粘贴）"),
+        (
+            "Ctrl+A/Ctrl+E",
+            "行首 / 行尾（Ctrl+Home/Ctrl+End 整框首尾）",
+        ),
+        ("Ctrl+U/Ctrl+K", "删至行首 / 行尾"),
+        ("Ctrl+W", "删前一个词（Alt+B/Alt+F 按词移动）"),
+        ("Ctrl+R", "历史搜索（过滤 + 选择填入）"),
+        ("Ctrl+P/Ctrl+N", "翻输入历史（上一条 / 下一条）"),
         ("↑/↓", "滚动当前视图（多行草稿内移动光标；命令菜单里选择）"),
     ] {
         lines.push(Line::from(vec![
@@ -458,12 +461,12 @@ fn render_help(f: &mut Frame) {
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled("界面", section)));
     for (k, d) in [
-        ("⇥", "命令补全 / 切换知识库视图"),
+        ("Tab", "命令补全 / 切换知识库视图"),
         ("?", "打开本帮助"),
         ("↑↓ PgUp/Dn", "滚动聊天流"),
         ("鼠标拖选", "松开自动复制（OSC52 兜底）"),
         ("Esc", "运行中中断本轮；有空草稿清草稿；有排队取回排队"),
-        ("⌃C", "复制选区 → 中止回复 → 清草稿 / 再按一次退出"),
+        ("Ctrl+C", "复制选区 → 中止回复 → 清草稿 / 再按一次退出"),
     ] {
         lines.push(Line::from(vec![
             Span::raw("  "),
@@ -478,9 +481,9 @@ fn render_help(f: &mut Frame) {
         // Ctrl+←/→ 归词移动（编辑肌肉记忆），观察环只用 Alt 方向键
         ("Alt+←→", "切换执行单元（主对话 / 子 agent / 任务）"),
         ("Esc", "观察视图下退回主对话（只退一层，不退出会话）"),
-        ("⌃C", "观察视图下停当前单元；主视图下停主 agent"),
-        ("⌃X", "同上（终止当前观察的单元）"),
-        ("⌃O", "展开 / 收起全部工具结果与思考"),
+        ("Ctrl+C", "观察视图下停当前单元；主视图下停主 agent"),
+        ("Ctrl+X", "同上（终止当前观察的单元）"),
+        ("Ctrl+O", "展开 / 收起全部工具结果与思考"),
         ("↑↓ PgUp/Dn", "滚动（观察视图滚它自己的）"),
     ] {
         lines.push(Line::from(vec![

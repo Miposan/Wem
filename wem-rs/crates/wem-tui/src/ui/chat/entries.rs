@@ -39,7 +39,7 @@ pub(super) fn render_welcome(f: &mut Frame, app: &App, area: Rect) {
         let lines = vec![
             Line::from(Span::styled("欢迎使用 Wem — 终端里的 AI 工作台", accent)),
             Line::from(Span::styled(
-                "直接输入对话即可开始；/ 查看命令，⇥ 进知识库",
+                "直接输入对话即可开始；/ 查看命令，Tab 进知识库",
                 subtle,
             )),
         ];
@@ -79,7 +79,7 @@ pub(super) fn render_welcome(f: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from(vec![
             Span::styled("/help", key),
             Span::styled(" 命令   ", subtle),
-            Span::styled("⇥", key),
+            Span::styled("Tab", key),
             Span::styled(" 知识库   ", subtle),
             Span::styled("/config", key),
             Span::styled(" 模型配置", subtle),
@@ -88,7 +88,7 @@ pub(super) fn render_welcome(f: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from(vec![
             Span::styled("/help", key),
             Span::styled(" 命令   ", subtle),
-            Span::styled("⇥", key),
+            Span::styled("Tab", key),
             Span::styled(" 知识库", subtle),
         ]));
     }

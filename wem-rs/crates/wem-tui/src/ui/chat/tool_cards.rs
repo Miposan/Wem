@@ -548,7 +548,7 @@ impl LineSink<'_> {
                     lines.push(Line::from(vec![
                         Span::styled("  ⎿ ", Style::default().fg(theme::subtle())),
                         Span::styled(
-                            format!("… +{hidden} 行（⌃O 展开）"),
+                            format!("… +{hidden} 行（Ctrl+O 展开）"),
                             Style::default().fg(theme::inactive()),
                         ),
                     ]));

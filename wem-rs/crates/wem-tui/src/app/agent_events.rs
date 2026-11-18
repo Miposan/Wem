@@ -999,7 +999,7 @@ mod tests {
         );
     }
 
-    /// ⌥↑ 撤回要先拿到服务端确认再删本地条目：RPC 失败时那条输入原样留在
+    /// Alt+↑ 撤回要先拿到服务端确认再删本地条目：RPC 失败时那条输入原样留在
     /// 排队区（用户打的那段字不能因为一次失败就消失），并给一次提示
     #[tokio::test]
     async fn dequeue_failure_keeps_the_queued_input() {

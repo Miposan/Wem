@@ -775,7 +775,7 @@ impl App {
                     });
                 }
                 if !failures.is_empty() {
-                    // 失败的条目没删，仍在排队区：提示一次原因，用户可以再按 ⌥↑
+                    // 失败的条目没删，仍在排队区：提示一次原因，用户可以再按 Alt+↑
                     self.toast = Some((
                         format!("{} 条取回失败：{}（仍在排队）", failures.len(), failures[0]),
                         std::time::Instant::now(),
@@ -1013,7 +1013,7 @@ impl App {
         // 排队区同理：切会话才清。同会话保留本地列表——条目由
         // InputQueued/InputClaimed 事件维护，而快照的排队条目只有 id / 文本 /
         // 时机，来源与投递档位无从恢复（按快照伪造来源会把机器事件当成用户
-        // 输入，⌥↑ 就会去 RPC 捞它、捞不回来又留在队列里）
+        // 输入，Alt+↑ 就会去 RPC 捞它、捞不回来又留在队列里）
         if switched {
             self.agent.queued_inputs.clear();
         }

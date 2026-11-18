@@ -3,8 +3,8 @@
 //! 本文件只有顶层的按键路由和它专用的视图滚动判定——收到一个按键先判「归谁」，
 //! 具体语义住在各兄弟文件里，一个文件一个变化理由：
 //! - input：主输入框的编辑键、粘贴路由、回车提交、↑/↓ 语义
-//! - esc：Esc 语义栈、⌃C 退出守卫、草稿暂存
-//! - observe：执行单元环（Alt+←/→ 循环观察视图、⌃X 终止单元）
+//! - esc：Esc 语义栈、Ctrl+C 退出守卫、草稿暂存
+//! - observe：执行单元环（Alt+←/→ 循环观察视图、Ctrl+X 终止单元）
 //! - question：提问面板（单选 / 多选 / 「其它」自由文本）
 //! - landing：启动页（过滤、进入、新建、删除两段确认）
 //! - overlay：浮层分发（picker / context / rewind / history / model / approval）
@@ -136,10 +136,10 @@ impl App {
                     self.input.delete();
                     return;
                 }
-                // 换行兜底键：Windows Terminal 在 VT 输入模式下只发 \r，⇧ 修饰位
-                // 送不出来（⇧⏎ 会直接提交）。通用入口是 ⌥⏎（ESC+CR）；⇧⏎ 只在
+                // 换行兜底键：Windows Terminal 在 VT 输入模式下只发 \r，Shift+ 修饰位
+                // 送不出来（Shift+Enter 会直接提交）。通用入口是 Alt+Enter（ESC+CR）；Shift+Enter 只在
                 // 支持键盘增强协议的终端（Kitty / WezTerm / Ghostty）可用。
-                // crossterm 把 ⌃J 送成 Char('j')+CONTROL、⌃M 是 Char('m')+CONTROL
+                // crossterm 把 Ctrl+J 送成 Char('j')+CONTROL、Ctrl+M 是 Char('m')+CONTROL
                 KeyCode::Char('j') | KeyCode::Char('m') => {
                     self.input.insert_newline();
                     return;
@@ -214,15 +214,15 @@ impl App {
             }
         }
 
-        // 视图滚动键（Shift+↑/↓ / PgUp·PgDn / ⌃Home·End）：与提问面板放行
+        // 视图滚动键（Shift+↑/↓ / PgUp·PgDn / Ctrl+Home·End）：与提问面板放行
         // 那一路共用同一份实现；聚焦输入框时裸 ↑/↓ 归历史与光标，不算滚动
         if self.view_scroll_key(key, false) {
             return;
         }
 
         match key.code {
-            // 回车带任意修饰都当换行（⇧⏎ + ⌃⏎/⌥⏎ 兜底）：只有裸 ⏎ 才是提交。
-            // 终端能区分 ⇧⏎ 时它就是最顺手的换行键，区分不了时 ⌃J 恒可用
+            // 回车带任意修饰都当换行（Shift+Enter + Ctrl+Enter/Alt+Enter 兜底）：只有裸 Enter 才是提交。
+            // 终端能区分 Shift+Enter 时它就是最顺手的换行键，区分不了时 Ctrl+J 恒可用
             KeyCode::Enter
                 if key.modifiers.intersects(
                     KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -273,7 +273,7 @@ impl App {
     }
 
     /// 视图滚动键（三处按键分发共用这一份）：Shift+↑/↓ 逐行、PgUp/PgDn 翻页、
-    /// ⌃Home/End 跳首尾。返回是否已当作滚动处理。
+    /// Ctrl+Home/End 跳首尾。返回是否已当作滚动处理。
     /// plain_arrows：裸 ↑/↓ 是否也算滚动——输入框失焦时为真（终端常把滚轮转成
     /// 方向键），聚焦与提问面板时为假（↑/↓ 归历史、光标与选项导航）
     fn view_scroll_key(&mut self, key: KeyEvent, plain_arrows: bool) -> bool {
@@ -288,7 +288,7 @@ impl App {
             KeyCode::Down if arrows_scroll => self.scroll_down_view(1),
             KeyCode::PageUp => self.scroll_up_view(page),
             KeyCode::PageDown => self.scroll_down_view(page),
-            // ⌃Home/End 归滚动，但 ⌃⌥ 组合仍留给输入框的行首尾（AltGr 报 Ctrl+Alt）
+            // Ctrl+Home/End 归滚动，但 Ctrl+Alt+ 组合仍留给输入框的行首尾（AltGr 报 Ctrl+Alt）
             KeyCode::Home if ctrl && !alt => self.scroll_to_top(),
             KeyCode::End if ctrl && !alt => self.scroll_to_bottom(),
             _ => return false,

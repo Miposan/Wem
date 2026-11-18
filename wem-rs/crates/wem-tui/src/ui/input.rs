@@ -27,7 +27,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     let observing_task = matches!(app.units.observe, crate::app::ObserveTarget::Task(_));
     // 上线左角只放与输入本身相关的标签（回执 / 审批），快捷键说明放在空输入
     // 引导里。运行阶段是全局事实，归 header——框顶常驻一条「● working · 12s ·
-    // Esc/⌃C 中断」会把边框挤成消息条，还把输入框顶得更高
+    // Esc/Ctrl+C 中断」会把边框挤成消息条，还把输入框顶得更高
     let (title, title_style) = if let Some((text, _)) = app.toast.as_ref() {
         (
             format!(" {text} "),
@@ -74,7 +74,7 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         // 任务视图只读：任务不是可对话实体，打字无处可去（静默转给主 agent
         // 会被读成「发给了这个任务」）。说清怎么回到能打字的地方。
         // 输入框里还留着草稿时不顶掉它——文字照常渲染（无光标），切回去接着写
-        // 返回键用 Esc（观察视图下 Esc 退一层回主对话）；⌥←→ 仍可环切
+        // 返回键用 Esc（观察视图下 Esc 退一层回主对话）；Alt+←→ 仍可环切
         Some(" 任务视图只读 · Esc 返回".to_string())
     } else if app.input.text.is_empty() && editable && !app.input_focused {
         // 输入失焦（点过对话流）：明说怎么回到输入——否则用户会以为键盘失灵。
@@ -90,9 +90,9 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
                 " 回车提交，Alt+↑ 取回排队消息".to_string()
             })
         } else {
-            // 换行键写 Alt+Enter 而不是 ⇧⏎：Windows Terminal 在 VT 输入模式下
-            // 只发 \r，⇧ 修饰位送不出来（⇧⏎ 会直接提交）；Alt+Enter 是 ESC+CR，
-            // VT 模式可靠。键名用英文全称——⌥ 这类符号用户看不懂
+            // 换行键写 Alt+Enter 而不是 Shift+Enter：Windows Terminal 在 VT 输入模式下
+            // 只发 \r，Shift+ 修饰位送不出来（Shift+Enter 会直接提交）；Alt+Enter 是 ESC+CR，
+            // VT 模式可靠。键名用英文全称——Alt+ 这类符号用户看不懂
             Some(" 输入消息，Alt+Enter 换行，? 帮助，/ 命令".to_string())
         }
     } else {
@@ -183,7 +183,7 @@ mod tests {
             .collect()
     }
 
-    /// 运行阶段归 header，不进输入框框顶：常驻一条「working · 12s · Esc/⌃C
+    /// 运行阶段归 header，不进输入框框顶：常驻一条「working · 12s · Esc/Ctrl+C
     /// 中断」会把边框挤成消息条（运行状态的断言见 header 的用例）
     #[tokio::test]
     async fn busy_state_stays_off_the_input_title() {
@@ -195,7 +195,7 @@ mod tests {
 
         terminal.draw(|f| render(f, &mut app, area)).unwrap();
         let title = title_text(&terminal);
-        assert!(!title.contains("Esc/⌃C"), "中断提示不占框顶: {title}");
+        assert!(!title.contains("Esc/Ctrl+C"), "中断提示不占框顶: {title}");
         assert!(!title.contains("等待模型响应"), "静默原因不占框顶: {title}");
     }
 }

@@ -48,7 +48,7 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         if !elapsed.is_empty() {
             state.push_str(&format!(" · {elapsed}"));
         }
-        state.push_str(" · Esc/⌃C 中断");
+        state.push_str(" · Esc/Ctrl+C 中断");
         // 静默够久才补一句「为何在等」（判据在 app::stall，这里只拼接）
         if let Some(reason) = app.stall_reason() {
             state.push_str(&format!(" · {reason}"));
@@ -343,10 +343,10 @@ mod tests {
                 .filter(|c| !c.is_whitespace())
                 .collect()
         };
-        assert!(!plain(&app).contains("Esc/⌃C"), "空闲不显示运行态");
+        assert!(!plain(&app).contains("Esc/Ctrl+C"), "空闲不显示运行态");
         app.phase = crate::app::AppPhase::Streaming;
         let fresh = plain(&app);
-        assert!(fresh.contains("Esc/⌃C中断"), "中断提示: {fresh:?}");
+        assert!(fresh.contains("Esc/Ctrl+C中断"), "中断提示: {fresh:?}");
         assert!(!fresh.contains("等待模型响应"), "30 秒内不解释: {fresh:?}");
 
         app.last_activity = std::time::Instant::now() - std::time::Duration::from_secs(31);

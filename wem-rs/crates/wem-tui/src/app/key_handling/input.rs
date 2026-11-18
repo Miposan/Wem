@@ -16,7 +16,7 @@ impl App {
     ///
     /// 箭头是箭头、滚动是滚动：↑/↓ 只管输入——多行草稿先跨行移动光标，到
     /// 首/末行即翻历史（离开草稿时暂存、翻回「现在」原样恢复）；视图滚动
-    /// 归滚轮、PgUp/PgDn、Shift+↑/↓ 与 ⌃Home/End。两套语义不互相借用
+    /// 归滚轮、PgUp/PgDn、Shift+↑/↓ 与 Ctrl+Home/End。两套语义不互相借用
     /// （此前把 ↑/↓ 借给滚动，输入框里想翻历史却滚了对话）。Ctrl+P/N 仍是
     /// 历史快捷键，Ctrl+R 是历史搜索
     pub(super) fn arrow_key(&mut self, up: bool) {
@@ -370,7 +370,7 @@ mod tests {
         );
     }
 
-    /// 换行：⇧⏎ 是主入口；⌃J / ⌥⏎ 兜底（终端忽略键盘增强协议时）；裸 ⏎ 仍是提交
+    /// 换行：Shift+Enter 是主入口；Ctrl+J / Alt+Enter 兜底（终端忽略键盘增强协议时）；裸 Enter 仍是提交
     #[tokio::test]
     async fn shift_enter_inserts_newline_with_fallbacks() {
         let mut app = test_app().await;
@@ -378,13 +378,16 @@ mod tests {
         app.input.text = "第一行".into();
         app.input.cursor = app.input.text.len();
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
-        assert_eq!(app.input.text, "第一行\n", "⇧⏎ 插行（主入口）");
+        assert_eq!(app.input.text, "第一行\n", "Shift+Enter 插行（主入口）");
         app.handle_key(ctrl('j'));
-        assert_eq!(app.input.text, "第一行\n\n", "⌃J 插行（终端无关的兜底）");
+        assert_eq!(
+            app.input.text, "第一行\n\n",
+            "Ctrl+J 插行（终端无关的兜底）"
+        );
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
-        assert_eq!(app.input.text, "第一行\n\n\n", "⌥⏎ 插行");
-        app.handle_key(key(KeyCode::Enter)); // 裸 ⏎：提交
-        assert!(app.input.text.is_empty(), "裸 ⏎ 提交并清空输入框");
+        assert_eq!(app.input.text, "第一行\n\n\n", "Alt+Enter 插行");
+        app.handle_key(key(KeyCode::Enter)); // 裸 Enter：提交
+        assert!(app.input.text.is_empty(), "裸 Enter 提交并清空输入框");
     }
 
     /// 翻历史不随阶段分叉：运行中、空闲都翻历史（草稿暂存语义一致）

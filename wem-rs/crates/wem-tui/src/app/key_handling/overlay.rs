@@ -176,7 +176,7 @@ impl App {
         {
             return;
         }
-        // ⌃O：展开/收起完整参数（安全审查要能看全待批的命令原文）
+        // Ctrl+O：展开/收起完整参数（安全审查要能看全待批的命令原文）
         if key.code == KeyCode::Char('o') && key.modifiers.contains(KeyModifiers::CONTROL) {
             if let Some(ctx) = self.agent.pending_permission_ctx.as_mut() {
                 ctx.expanded = !ctx.expanded;
@@ -366,7 +366,7 @@ mod tests {
         );
     }
 
-    /// ⌃O 展开完整参数（安全审查看全待批原文的入口；窗口过后按键正常生效）
+    /// Ctrl+O 展开完整参数（安全审查看全待批原文的入口；窗口过后按键正常生效）
     #[tokio::test]
     async fn approval_ctrl_o_toggles_full_params() {
         let mut app = test_app().await;
@@ -382,7 +382,7 @@ mod tests {
         app.handle_approval_key(ctrl('o'));
         assert!(
             app.agent.pending_permission_ctx.as_ref().unwrap().expanded,
-            "⌃O 应展开完整参数"
+            "Ctrl+O 应展开完整参数"
         );
         app.handle_approval_key(ctrl('o'));
         assert!(

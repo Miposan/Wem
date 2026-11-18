@@ -377,14 +377,14 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
                     .add_modifier(Modifier::BOLD),
             ));
         } else if q.confirm_armed {
-            // 最后一题按过一次 ⏎：答案已锁定，再按一次才发出去；还有题没答就在
+            // 最后一题按过一次 Enter：答案已锁定，再按一次才发出去；还有题没答就在
             // 键位说明里报数，别让用户以为这就是全部答案
             let desc = if unanswered > 0 {
                 format!("再次提交（{unanswered} 题未答）")
             } else {
                 "再次提交".to_string()
             };
-            push("⏎", &desc, theme::success());
+            push("Enter", &desc, theme::success());
             let (k, d) = super::hints::QUESTION_BACK;
             push(k, d, theme::error());
         } else if typing {
@@ -591,7 +591,7 @@ mod tests {
         let mut app = crate::test_support::test_app().await;
         let mut ctx = crate::test_support::question_ctx(); // 两题都还没答
         ctx.current = 1;
-        ctx.confirm_armed = true; // 最后一题按过一次 ⏎ → 键位行给「再次提交」
+        ctx.confirm_armed = true; // 最后一题按过一次 Enter → 键位行给「再次提交」
         app.agent.pending_question = Some(ctx);
 
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();

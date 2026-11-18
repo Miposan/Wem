@@ -11,7 +11,7 @@
 //! - Default     → 强调色「需确认」（没有规则命中，引擎的缺省询问）
 //!
 //! 键位由 hints::APPROVAL_* 定义、卡片自身渲染：允许一次 / 始终允许 /
-//! 始终拒绝 / 拒绝 / ⌃O 完整参数 / ⌃C 中止整个 loop。
+//! 始终拒绝 / 拒绝 / Ctrl+O 完整参数 / Ctrl+C 中止整个 loop。
 //! 渲染入口由 ui/screen.rs 按「有没有待处理的审批上下文」调用，与 phase 无关。
 
 use ratatui::{
@@ -157,7 +157,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     lines.push(Line::raw(""));
 
     // 关键参数（命令/路径/补丁头）：先于说明——盲批时最需要看到的东西。
-    // 默认截到卡片宽；⌃O 展开后不截断，交给 Paragraph 的 wrap 按卡宽折行铺开。
+    // 默认截到卡片宽；Ctrl+O 展开后不截断，交给 Paragraph 的 wrap 按卡宽折行铺开。
     // 预算按**显示宽度**扣标签（label.len() 是字节数，中文标签会多扣两列）
     if let Some((label, value)) = &key_arg {
         let budget = content_width.saturating_sub(UnicodeWidthStr::width(*label) + 4);
@@ -203,7 +203,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     }
 
     // 详情（截断到卡片宽度；行预算随终端高度缩——小终端优先保键位可见）。
-    // ⌃O 展开时给足行数且不截断
+    // Ctrl+O 展开时给足行数且不截断
     if !details.is_empty() {
         lines.push(Line::from(Span::styled(
             "  详情",
@@ -248,7 +248,7 @@ pub fn render_approval_modal(f: &mut Frame, app: &crate::app::App, area: Rect) {
     lines.push(hint_row(k, d, theme::subtle()));
 
     // 卡片高度按内容行数定（上下边框 2 + 内边距 2；此前写死 8 行会把
-    // details 与键位提示裁掉）；上限留 4 行终端余量。⌃O 展开时给足高度，
+    // details 与键位提示裁掉）；上限留 4 行终端余量。Ctrl+O 展开时给足高度，
     // 让折行的命令原文有地方铺开
     let card_h = if ctx.expanded {
         area.height.saturating_sub(4)

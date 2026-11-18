@@ -33,7 +33,7 @@ pub struct PendingPermissionCtx {
     /// 途中的回车不该被当成「允许高危操作」。人的按键间隔 50-150ms，残留
     /// 击键不能算「用户已交互」（Claude Code 有同款窗口）
     pub shown_at: Instant,
-    /// 查看完整参数（⌃O）：卡片默认截到卡宽，展开后按卡宽折行铺开全文——
+    /// 查看完整参数（Ctrl+O）：卡片默认截到卡宽，展开后按卡宽折行铺开全文——
     /// 安全审查要能看到待批的原始命令，不能只给几十列
     pub expanded: bool,
 }
@@ -227,7 +227,7 @@ pub struct PendingQuestionCtx {
     /// 可再提交），成功才清整个 ctx——「已作答待发送」与「答题中」共用一个
     /// 数据，面板的存续跟着它走
     pub submitted: Option<QuestionAnswer>,
-    /// 最后一题按过一次 ⏎：答案已锁定，再按一次才发出去。误发一次整个提问
+    /// 最后一题按过一次 Enter：答案已锁定，再按一次才发出去。误发一次整个提问
     /// 就作废了（实际发生过），多按一键是便宜的保险；任何其它交互都撤销它
     pub confirm_armed: bool,
 }
