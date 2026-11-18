@@ -547,9 +547,20 @@ pub fn history_page(
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(entries.len())
         .min(entries.len());
+    // 分页预算按「消息条数」算，不按条目：run_ended / 压缩边界这类标记只是
+    // 夹在消息之间的装饰。按条目数分页时，标记密集的尾部会把整页占满——
+    // 客户端拿到「最新一页」里一条消息都没有，界面当成空会话（实拍：进入
+    // 会话显示欢迎卡，往回滚才出历史）
+    let mut start = end;
+    let mut messages = 0usize;
+    while start > 0 && messages < limit {
+        start -= 1;
+        if is_message_entry(&entries[start]) {
+            messages += 1;
+        }
+    }
     // 分页边界不能切开「工具调用 + 其结果」：翻页交界处若把结果单独带过来，
     // 前插后就是一张没有调用的孤立结果卡。向前让位到调用处（宁可多带几条）
-    let mut start = end.saturating_sub(limit);
     while start > 0 && is_tool_result_entry(&entries[start]) {
         start -= 1;
     }
@@ -561,6 +572,10 @@ pub fn history_page(
 }
 
 /// 该条目是否是工具结果（分页边界让位用：结果必须跟它的调用同页）
+fn is_message_entry(entry: &AgentHistoryEntry) -> bool {
+    matches!(entry, AgentHistoryEntry::Message { .. })
+}
+
 fn is_tool_result_entry(entry: &AgentHistoryEntry) -> bool {
     let AgentHistoryEntry::Message { message, .. } = entry else {
         return false;
@@ -1189,6 +1204,59 @@ mod tests {
                 wem_protocol::session::AgentHistoryEntry::CompactBoundary { .. }
             )),
             "压缩处要留一个边界标记"
+        );
+    }
+
+    /// 分页预算按「消息条数」算：尾部堆满 run_ended 标记时，最新一页仍要
+    /// 带满消息——按条目数分页会让「最新一页」一条消息都没有，界面当成
+    /// 空会话（实拍：进入会话显示欢迎卡，往回滚才出历史）
+    #[test]
+    fn history_page_counts_messages_not_markers() {
+        let db = crate::repo::init_memory_db();
+        let conn = crate::repo::init::lock_db(&db);
+        for i in 0..5 {
+            append(
+                &conn,
+                "s1",
+                Some("s1"),
+                &Message::user(format!("m{i}")),
+                "t",
+            )
+            .unwrap();
+        }
+        // 尾部堆 30 条运行结束标记（实拍会话里就有 99 条连续标记）
+        for _ in 0..30 {
+            write_history(
+                &conn,
+                "s1",
+                Some("s1"),
+                &HistoryWrite::RunEnded {
+                    run: wem_protocol::session::RunEnded {
+                        outcome: wem_protocol::session::RunOutcome::Completed,
+                        error: None,
+                        at: "t".into(),
+                    },
+                },
+                "t",
+            )
+            .unwrap();
+        }
+
+        let page = history_page(&conn, "s1", None, 3);
+        let texts: Vec<String> = page
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                wem_protocol::session::AgentHistoryEntry::Message { message, .. } => {
+                    message.text_content().map(str::to_string)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            ["m2".to_string(), "m3".to_string(), "m4".to_string()],
+            "最新一页要带满 3 条消息（标记不占预算）: {texts:?}"
         );
     }
 
