@@ -1250,60 +1250,43 @@ pub(super) fn inline_style() -> ratatui::style::Style {
         .add_modifier(ratatui::style::Modifier::ITALIC)
 }
 
-/// 把**不像公式**的 `$` 预先转义成 `\$`，再交给 pulldown-cmark 的
-/// ENABLE_MATH 解析。两个理由：
+/// 行内公式识别：把一段正文切成「普通文字 / 公式」片段（线性扫描）。
 ///
-/// 1. 数学必须交给解析器做——它先切公式、再处理强调，`$a_i^2 + b_{i+1}$`
-///    里的 `_` 才不会被当成强调标记（自己按 Text 事件扫是扫不到的，
-///    这也是「下标没渲染」的真正原因）；
-/// 2. 它的数学扫描在「满屏 `$`」时超线性（实测 1600 个未配对 `$` 单次
-///    6.9ms，流式期每帧都要付）。转义掉噪声 `$` 后，进入扫描的只剩真公式。
+/// 为什么不用 pulldown-cmark 的 ENABLE_MATH：它在「满屏都是 $」的文本上
+/// 超线性（实测 1600 个未配对 `$` 单次解析 6.9ms），而流式期这段文本每帧
+/// 都会重解析。这里只做规则明确的配对，成本与文本长度线性。
 ///
-/// 判定规则（宁可少认，不可错认）：
+/// 配对规则（宁可少认，不可错认）：
 /// - 开 `$` 后不能紧跟空白（否则「价格 $ 5」会被当成公式）
 /// - 闭 `$` 前不能是空白；中间不能换行；内容 ≤ 200 字符
 /// - 纯数字/小数点/逗号的内容不收（那是金额，不是公式）
-/// - 围栏代码块内一律不动（那是代码，`$` 可能是 shell 变量）
-pub(super) fn escape_non_math_dollars(src: &str) -> String {
-    let mut out = String::with_capacity(src.len() + 8);
-    let bytes = src.as_bytes();
-    let mut in_fence = false;
-    let mut at_line_start = true;
+pub(super) fn split_inline_math(text: &str) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut plain_start = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
-        if at_line_start {
-            let rest = &src[i..];
-            if rest.starts_with("```") || rest.starts_with("~~~") {
-                in_fence = !in_fence;
-            }
-            at_line_start = false;
-        }
-        let byte = bytes[i];
-        if byte == b'\n' {
-            out.push('\n');
-            i += 1;
-            at_line_start = true;
+        // `$$` 是块级公式的开 / 闭标记，留给段落收尾统一处理（flush_paragraph）：
+        // 这里整对跳过，否则 `$$\frac{a}{b}$$` 会被拆成两个行内公式
+        if bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'$') {
+            i += 2;
             continue;
         }
-        if byte == b'$' && !in_fence {
-            // 块级 `$$` 保持原样（成对判定交给解析器）
-            if bytes.get(i + 1) == Some(&b'$') {
-                out.push_str("$$");
-                i += 2;
-                continue;
+        if bytes[i] == b'$'
+            && let Some((content, end)) = closed_math(text, i)
+        {
+            if i > plain_start {
+                out.push((text[plain_start..i].to_string(), false));
             }
-            if let Some((_, end)) = closed_math(src, i) {
-                out.push_str(&src[i..end]);
-                i = end;
-                continue;
-            }
-            out.push_str("\\$");
-            i += 1;
+            out.push((content, true));
+            i = end;
+            plain_start = end;
             continue;
         }
-        let ch = src[i..].chars().next().expect("i 落在字符边界上");
-        out.push(ch);
-        i += ch.len_utf8();
+        i += 1;
+    }
+    if plain_start < text.len() {
+        out.push((text[plain_start..].to_string(), false));
     }
     out
 }
