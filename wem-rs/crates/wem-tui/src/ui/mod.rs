@@ -42,3 +42,6 @@ pub mod theme;
 pub mod units;
 
 pub use screen::render;
+
+#[cfg(test)]
+mod frame_probe;

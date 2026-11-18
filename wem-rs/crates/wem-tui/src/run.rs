@@ -22,7 +22,8 @@ const TICK_ACTIVE: std::time::Duration = std::time::Duration::from_millis(33);
 /// spinner 多少毫秒换一帧。**动画速度只看它**：tick 再小也不改变转动快慢，
 /// 只改变换帧落点的精度（此前帧序号是「每个 tick +1」，于是调 tick 会连动画
 /// 速度一起改，且换帧被 tick 量化、有抖动）
-const SPINNER_FRAME_MS: u128 = 100;
+/// 50ms = 20fps：肉眼看得出比 80ms（12.5fps）顺；一圈 8 帧 ≈ 400ms
+const SPINNER_FRAME_MS: u128 = 50;
 /// 空闲帧间隔（只做事件轮询和保底刷新，不重绘）
 const TICK_IDLE: std::time::Duration = std::time::Duration::from_millis(500);
 /// 最小绘制间隔（约 60fps 上限）。没有它时「animating」让每个循环回合
@@ -296,18 +297,18 @@ pub async fn run(
             break;
         }
 
-        // ── 绘制 ──（帧合并，对标 Codex 的 frame_requester）
+        // ── 绘制 ──（输入立即画；动画帧按最小间隔合并）
         //
-        // 输入只「请求一帧」，不直接画：一串输入法上屏会连发多个键事件
-        //（拼音一次提交 2–4 个字），按键即画就是每个字一帧，帧全堆在终端
-        // 侧排队——体感正是「输入有缓冲」。这里到最小帧间隔才真正画，
-        // 期间到达的输入合并进同一帧
+        // 实测：一帧渲染约 2.3ms（160×50、200 条正文），输入帧含终端 IPC
+        // 也在 20–30ms 内。所以「按键即画」不再有帧堆积风险——反倒是把输入
+        // 也塞进 16ms 合并窗口，会让每个字多等一个窗口（表现为「第一个字
+        // 立刻出现、后面的字慢半拍」）。合并只留给动画帧
         if had_input {
             app.needs_redraw = true;
             input_frame = true;
         }
         let frame_due = last_draw.is_none_or(|t| t.elapsed() >= DRAW_MIN_INTERVAL);
-        let should_draw = (app.needs_redraw || animating) && frame_due;
+        let should_draw = had_input || ((app.needs_redraw || animating) && frame_due);
         if should_draw {
             last_draw = Some(std::time::Instant::now());
             app.needs_redraw = false;
