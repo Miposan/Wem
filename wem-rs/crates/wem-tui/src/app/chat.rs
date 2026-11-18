@@ -832,13 +832,55 @@ impl ChatState {
         self.touch();
     }
 
-    /// Ctrl+O：开合**最新一批**工具卡。chat 视图没有焦点模型，键盘只能作用
-    /// 在「刚发生的事」上——最新一批正是用户此刻要看的
+    /// 强制设定一张卡的展开态（不走翻转）：批量展开时用，翻转会让「本来就
+    /// 展开的」反而收起来
+    fn set_tool_open(&mut self, idx: usize, name: &str, open: bool) {
+        if is_edit_tool(name) {
+            if open {
+                self.tool_collapsed.remove(&idx);
+            } else {
+                self.tool_collapsed.insert(idx);
+            }
+        } else if open {
+            self.tool_expanded.insert(idx);
+        } else {
+            self.tool_expanded.remove(&idx);
+        }
+    }
+
+    /// Ctrl+O：**逐级展开**最新一批工具卡。chat 视图没有焦点模型，键盘只能
+    /// 作用在「刚发生的事」上——最新一批正是用户此刻要看的。
+    ///
+    /// 三档，每按一次多露一层：收起 → 摊开清单 → 全部明细 → 收起。
+    /// 此前只有前两档：清单摊开后按第二下直接整批收起，于是「批里的子卡
+    /// 折叠着，键盘打不开」（鼠标单击子卡一直可以，键盘用户却没有通路）
     pub fn toggle_latest_group(&mut self) {
         let latest = tool_groups(&self.entries).into_iter().flatten().next_back();
-        if let Some((start, len)) = latest {
+        let Some((start, len)) = latest else {
+            return;
+        };
+        if !self.group_open(start, group_is_edit(&self.entries, start, len)) {
             self.toggle_group(start, len);
+            return;
         }
+        // 清单已摊开：把批里还折叠着的卡全部展开（第一档露出「有哪些卡」，
+        // 这一档露出「卡里跑出了什么」）
+        let collapsed: Vec<(usize, String)> = (start..start + len)
+            .filter_map(|i| match self.entries.get(i) {
+                Some(ChatEntry::ToolCard { name, .. }) => Some((i, name.clone())),
+                _ => None,
+            })
+            .filter(|(i, name)| !self.tool_open(*i, name))
+            .collect();
+        if !collapsed.is_empty() {
+            for (i, name) in collapsed {
+                self.set_tool_open(i, &name, true);
+            }
+            self.touch();
+            return;
+        }
+        // 明细也全开了：这一下才是收起
+        self.toggle_group(start, len);
     }
 
     /// thinking 折叠行是否展开（默认折叠，翻转即开合）
@@ -1223,11 +1265,16 @@ mod tests {
         assert!(g.group_open(0, false));
         g.toggle_group(0, 2);
         assert!(!g.group_open(0, false));
-        // Ctrl+O 的键盘通路：只开合最新一批
+        // Ctrl+O 的键盘通路：逐级展开最新一批（清单 → 明细 → 收起）
         g.toggle_latest_group();
-        assert!(g.group_open(0, false), "最新一批被摊开");
+        assert!(g.group_open(0, false), "第一档：摊开清单");
         g.toggle_latest_group();
-        assert!(!g.group_open(0, false), "再按一次收起");
+        assert!(
+            g.tool_open(0, "grep") && g.tool_open(1, "grep"),
+            "第二档：批里的卡全部展开"
+        );
+        g.toggle_latest_group();
+        assert!(!g.group_open(0, false), "第三档：收起整批");
 
         // thinking：翻转即开合
         let mut t = ChatState::new();

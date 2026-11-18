@@ -1274,12 +1274,58 @@ mod tests {
         app.handle_tool_click(row);
         assert!(!app.main.chat.group_open(0, false), "再点收起");
 
-        // 键盘通路：Ctrl+O 开合最新一批（chat 视图没有焦点模型，键盘只能
-        // 作用在「刚发生的事」上）
+        // 键盘通路：Ctrl+O 逐级展开最新一批——摊开清单 → 全部明细 → 收起
         app.main.chat.toggle_latest_group();
-        assert!(app.main.chat.group_open(0, false), "Ctrl+O 摊开最新一批");
+        assert!(app.main.chat.group_open(0, false), "第一档：摊开清单");
         app.main.chat.toggle_latest_group();
-        assert!(!app.main.chat.group_open(0, false), "再按一次收起");
+        assert!(app.main.chat.group_open(0, false), "第二档：清单保持展开");
+        assert!(
+            (0..3).all(|i| app.main.chat.tool_open(i, "file_read")),
+            "第二档把批里的卡全部展开（子折叠打得开）"
+        );
+        app.main.chat.toggle_latest_group();
+        assert!(!app.main.chat.group_open(0, false), "第三档：收起整批");
+    }
+
+    /// 展开的批里，单击**子卡**应展开它自己的结果；组首那张除外——它承载
+    /// 「整批开合」，点它收起整批是预期（组头的箭头就画在它上面）
+    #[tokio::test]
+    async fn click_inside_open_batch_toggles_that_card() {
+        let mut app = test_app().await;
+        for arg in ["a.md", "b.md"] {
+            app.main.chat.push_entry(card(
+                "file_read",
+                arg,
+                ToolCallStatus::Done,
+                Some(Duration::from_millis(100)),
+            ));
+        }
+        app.main.chat.toggle_latest_group(); // 摊开这一批
+        let LogicalLines {
+            lines,
+            tool_targets,
+            ..
+        } = build_entries_lines(&app.main.chat, app.tick_frame, 80);
+        let (_visual, offsets) = layout::wrap_lines_with_offsets(&lines, 80);
+        app.main.chat.tool_click_rows = tool_targets
+            .iter()
+            .filter_map(|(li, ei)| offsets.get(*li).map(|r| (*r as u16, *ei)))
+            .collect();
+
+        let (row, idx) = *app
+            .main
+            .chat
+            .tool_click_rows
+            .iter()
+            .find(|(_, ei)| *ei == 1)
+            .expect("组内每张卡都应登记为可点行");
+        assert!(!app.main.chat.tool_open(1, "file_read"), "子卡默认折叠");
+        app.handle_tool_click(row);
+        assert!(
+            app.main.chat.tool_open(1, "file_read"),
+            "单击子卡应展开它自己（idx={idx}, row={row}）"
+        );
+        assert!(app.main.chat.group_open(0, false), "整批仍然展开");
     }
 
     /// 单张卡不套组：组头只在 ≥2 张时出现（一张卡折成「🛠 1 次工具」是纯噪声）
