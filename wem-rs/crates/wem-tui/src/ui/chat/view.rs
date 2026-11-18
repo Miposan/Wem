@@ -123,11 +123,19 @@ pub fn render_view(f: &mut Frame, view: &mut ChatView, tick: u32, chat_area: Rec
             .push((term_row(stream_start), ThinkingKey::Streaming));
     }
     chat.tool_click_rows.clear();
+    chat.group_click_rows.clear();
     for (i, b) in blocks.iter().enumerate() {
         for (rel, entry_idx) in &b.tool_targets {
             let vr = starts[i] + rel;
             if in_window(vr) {
                 chat.tool_click_rows.push((term_row(vr), *entry_idx));
+            }
+        }
+        // 组头行单独记一份：组头与批内第一张卡是不同行，点击语义也不同
+        for (rel, start, len) in &b.group_targets {
+            let vr = starts[i] + rel;
+            if in_window(vr) {
+                chat.group_click_rows.push((term_row(vr), *start, *len));
             }
         }
     }
@@ -456,6 +464,9 @@ pub(super) struct LogicalLines {
     pub(super) lines: Vec<Line<'static>>,
     pub(super) thinking_targets: Vec<LineTarget>,
     pub(super) tool_targets: Vec<LineTarget>,
+    /// 批组头行：(逻辑行, start, len)——组头与批内第一张卡是**不同行**，
+    /// 只凭 entry 索引分不清「点的是组头还是第一张卡」
+    pub(super) group_targets: Vec<(usize, usize, usize)>,
     pub(super) user_targets: Vec<LineTarget>,
     pub(super) spinner_rows: Vec<usize>,
 }
@@ -465,6 +476,7 @@ fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> 
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut thinking_targets: Vec<LineTarget> = Vec::new();
     let mut tool_targets: Vec<LineTarget> = Vec::new();
+    let mut group_targets: Vec<(usize, usize, usize)> = Vec::new();
     let mut user_targets: Vec<LineTarget> = Vec::new();
     let mut spinner_rows: Vec<usize> = Vec::new();
 
@@ -479,7 +491,8 @@ fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> 
             region.start,
             group_is_edit(&chat.entries, region.start, region.len),
         );
-        tool_targets.push((lines.len(), region.start));
+        // 组头行单独登记：它不属于任何一张卡，点击语义是「开合整批」
+        group_targets.push((lines.len(), region.start, region.len));
         line_sink(&mut lines, &mut tool_targets, &mut spinner_rows).group_header(
             chat,
             region.start,
@@ -553,6 +566,7 @@ fn block_logical(chat: &ChatState, tick: u32, width: usize, region: &Region) -> 
         lines,
         thinking_targets,
         tool_targets,
+        group_targets,
         user_targets,
         spinner_rows,
     }
@@ -579,6 +593,11 @@ fn build_block(chat: &ChatState, tick: u32, width: usize, region: &Region) -> Vi
             .into_iter()
             .map(|(li, ei)| (map(li), ei))
             .collect(),
+        group_targets: lb
+            .group_targets
+            .into_iter()
+            .map(|(li, start, len)| (map(li), start, len))
+            .collect(),
         user_targets: lb
             .user_targets
             .into_iter()
@@ -601,6 +620,11 @@ pub(super) fn build_entries_lines(chat: &ChatState, tick: u32, width: usize) -> 
             .extend(b.thinking_targets.into_iter().map(|(li, e)| (base + li, e)));
         out.tool_targets
             .extend(b.tool_targets.into_iter().map(|(li, e)| (base + li, e)));
+        out.group_targets.extend(
+            b.group_targets
+                .into_iter()
+                .map(|(li, s, l)| (base + li, s, l)),
+        );
         out.user_targets
             .extend(b.user_targets.into_iter().map(|(li, e)| (base + li, e)));
         out.spinner_rows

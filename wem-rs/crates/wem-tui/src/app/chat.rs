@@ -164,6 +164,10 @@ pub struct ChatState {
     pub thinking_click_rows: Vec<(u16, ThinkingKey)>,
     /// 本帧工具调用折叠行的 (row, entry_idx)，渲染时重建，供鼠标点击命中
     pub tool_click_rows: Vec<(u16, usize)>,
+    /// 本帧「批组头」行的 (row, start, len)：组头与批内第一张卡登记的是同一个
+    /// entry 索引，只看 tool_click_rows 会分不清——点第一张卡被当成点组头，
+    /// 整批反而收起。组头单独记在这里，点击时优先认它
+    pub group_click_rows: Vec<(u16, usize, usize)>,
     /// entries 部分的逐块渲染缓存（见 ChatRender；render_view 维护）
     pub render: ChatRender,
     /// 渲染缓存代际：任何影响块内容/展开态的变化都 +1（touch / mark_entry 推进）。
@@ -204,6 +208,9 @@ pub struct VisualBlock {
     pub thinking_targets: Vec<(usize, ThinkingKey)>,
     /// 工具卡/组头可点击行（相对视觉行，target = entry 索引）
     pub tool_targets: Vec<(usize, usize)>,
+    /// 批组头行（相对视觉行，target = 组首索引 + 组长度）：与单卡分开登记，
+    /// 否则「组头」与「批内第一张卡」都是同一个 entry 索引，点击无从区分
+    pub group_targets: Vec<(usize, usize, usize)>,
     /// 用户消息首行（相对视觉行，供顶部吸附 pin）
     pub user_targets: Vec<(usize, usize)>,
     /// 首列是 spinner 字形的行（相对视觉行）——渲染时按帧补丁当前字形
@@ -318,6 +325,7 @@ impl ChatState {
             tool_groups_collapsed: HashSet::new(),
             thinking_click_rows: Vec::new(),
             tool_click_rows: Vec::new(),
+            group_click_rows: Vec::new(),
             render: ChatRender::default(),
             render_epoch: 0,
             tools_running: false,
@@ -783,8 +791,19 @@ impl ChatState {
         true
     }
 
-    /// 鼠标单击工具卡行 → 翻转展开。组首行翻转整组，组内卡行翻转单卡
+    /// 鼠标单击工具卡行 → 翻转展开。**组头行**翻转整组（它单独登记在
+    /// group_click_rows 里），卡行翻转单卡——包括批内第一张：此前靠「索引
+    /// 等于组首」猜，点第一张卡被当成点组头，整批反而收起
     pub fn toggle_tool_at_row(&mut self, row: u16) -> bool {
+        if let Some((_, start, len)) = self
+            .group_click_rows
+            .iter()
+            .find(|(r, _, _)| *r == row)
+            .copied()
+        {
+            self.toggle_group(start, len);
+            return true;
+        }
         let Some((_, idx)) = self
             .tool_click_rows
             .iter()
@@ -797,11 +816,7 @@ impl ChatState {
             return false;
         };
         let name = name.clone();
-        let group = tool_group_at(&self.entries, idx).filter(|(start, _)| *start == idx);
-        match group {
-            Some((start, len)) => self.toggle_group(start, len),
-            None => self.toggle_tool(idx, &name),
-        }
+        self.toggle_tool(idx, &name);
         true
     }
 

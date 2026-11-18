@@ -1247,23 +1247,25 @@ mod tests {
         let LogicalLines {
             lines,
             tool_targets,
+            group_targets,
             ..
         } = build_entries_lines(&app.main.chat, app.tick_frame, 80);
-        assert_eq!(
-            tool_targets.len(),
-            1,
-            "折叠时只有组头可点: {tool_targets:?}"
-        );
-        assert_eq!(tool_targets[0].1, 0, "点击目标是组首条目");
+        assert!(tool_targets.is_empty(), "折叠时没有卡行可点");
+        assert_eq!(group_targets.len(), 1, "折叠时只有组头可点");
+        assert_eq!(group_targets[0].1, 0, "组头的目标是组首条目");
         // 模拟 render_in_area 的 tool_click_rows 填充
         let (_visual, offsets) = layout::wrap_lines_with_offsets(&lines, 80);
         app.main.chat.tool_click_rows = tool_targets
             .iter()
             .filter_map(|(li, ei)| offsets.get(*li).map(|r| (*r as u16, *ei)))
             .collect();
+        app.main.chat.group_click_rows = group_targets
+            .iter()
+            .filter_map(|(li, start, len)| offsets.get(*li).map(|r| (*r as u16, *start, *len)))
+            .collect();
 
         assert!(!app.main.chat.group_open(0, false), "默认折叠");
-        let (row, _) = app.main.chat.tool_click_rows[0];
+        let (row, _, _) = app.main.chat.group_click_rows[0];
         app.handle_tool_click(row);
         assert!(app.main.chat.group_open(0, false), "单击组头展开");
         let expanded = rows(&app.main.chat);
@@ -1287,8 +1289,8 @@ mod tests {
         assert!(!app.main.chat.group_open(0, false), "第三档：收起整批");
     }
 
-    /// 展开的批里，单击**子卡**应展开它自己的结果；组首那张除外——它承载
-    /// 「整批开合」，点它收起整批是预期（组头的箭头就画在它上面）
+    /// 展开的批里，单击**任意一张子卡**（包括第一张）都展开它自己的结果。
+    /// 组头是**另一行**，点击语义是开合整批——两者靠 group_click_rows 区分
     #[tokio::test]
     async fn click_inside_open_batch_toggles_that_card() {
         let mut app = test_app().await;
