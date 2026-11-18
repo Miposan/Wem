@@ -154,6 +154,8 @@ pub async fn run(
     // 一次 IPC；高频按键时这些冗余写会直接叠进输入延迟）
     let mut cursor_shown = false;
     let mut last_cursor: Option<(u16, u16)> = None;
+    // 本帧是否由输入触发（决定要不要包同步输出块）；合并进同一帧后仍算输入帧
+    let mut input_frame = false;
     // 输入延迟追踪（opt-in）：read → 主循环处理 → 帧提交三段各自多长。
     // 用来区分「终端/输入法慢」还是「我们处理慢」，日志写临时目录
     let trace_input = std::env::var("WEM_TUI_TRACE_INPUT").is_ok_and(|v| v == "1");
@@ -245,14 +247,25 @@ pub async fn run(
             break;
         }
 
-        // ── 绘制 ──（输入即刻画；其余按 DRAW_MIN_INTERVAL 节流——
-        // 未到期的 needs_redraw 保留到下一回合，不丢）
+        // ── 绘制 ──（帧合并，对标 Codex 的 frame_requester）
+        //
+        // 输入只「请求一帧」，不直接画：一串输入法上屏会连发多个键事件
+        //（拼音一次提交 2–4 个字），按键即画就是每个字一帧，帧全堆在终端
+        // 侧排队——体感正是「输入有缓冲」。这里到最小帧间隔才真正画，
+        // 期间到达的输入合并进同一帧
+        if had_input {
+            app.needs_redraw = true;
+            input_frame = true;
+        }
         let frame_due = last_draw.is_none_or(|t| t.elapsed() >= DRAW_MIN_INTERVAL);
-        let should_draw = had_input || ((app.needs_redraw || animating) && frame_due);
+        let should_draw = (app.needs_redraw || animating) && frame_due;
         if should_draw {
             last_draw = Some(std::time::Instant::now());
             app.needs_redraw = false;
-            if had_input {
+            // 输入帧与动画帧的差别只在「要不要包同步输出块」：输入帧只改输入区
+            // 几格，包起来反而要多一次 flush（见下）
+            if input_frame {
+                input_frame = false;
                 // 输入帧只改输入区几格：直接画。**不包同步输出块**——那要把
                 // 一帧拆成「BSU / 帧 / ESU」两次 flush，按键回显因此被推迟到
                 // 第二次提交（体感就是「输入有缓冲」）。撕裂风险也只在大面积
