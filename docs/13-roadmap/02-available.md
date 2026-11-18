@@ -140,11 +140,9 @@
 
 **验收。** 按设计文档的测试清单（入队、排空、abort 清理、崩溃重投这四条事件流断言）加手动端到端。
 
-### 1.13 write_file 守卫对齐
+### 1.13 write_file 守卫对齐（已完成）
 
-**现状。** 写文件（write_file）是唯一绕过 mtime 守卫的编辑路径——不要求先读过、不检查是否写到工作目录之外、不回 diff；用整文件重写的方式改文件时，用户并发的手改会无声无息地消失。
-
-**动作。** write_file 跟 apply_patch 走同一套守卫（读过校验、目录包含性检查、落盘后回 diff）；三处路径检查抽成一个共享函数，不留第三份实现。快照能力（撤销要用）同批设计，这一项先落守卫。
+write_file 已与 apply_patch 走同一套 edit_guard：读前校验、共用快照、落盘后回行级 diff。判据是**内容指纹**而不是 mtime（格式化工具原样回写会刷新 mtime 但内容没变，按 mtime 拦是误报），指纹跨 daemon 重启持久化。细节见 08-agent-tools/02-code-editing.md。
 
 **落点。** tools/file_ops.rs、tools/apply_patch.rs（抽共享）。
 
