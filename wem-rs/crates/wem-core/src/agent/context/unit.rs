@@ -73,10 +73,22 @@ pub(crate) fn select_compact_split(
     Some((&messages[..split_point], &messages[split_point..]))
 }
 
-/// 热区预算：从历史尾部往回收算的 token 窗口。热区之前的内容是压缩范围，
-/// 热区边界就是范围边界——机械折叠与 LLM 摘要共用这份口径
-pub(crate) fn hot_window_tokens(context_budget: u32) -> u32 {
-    ((context_budget as f32 * 0.15) as u32).clamp(8_000, 32_000)
+/// 压缩线：用量越过它就开始压缩（窗口 × 阈值）。**唯一定义处**——热区由它
+/// 相减得到，两处各写一遍公式迟早漂移（浮点截断就已经让 200k 算出 29999）
+pub(crate) fn compact_line_tokens(context_budget: u32, compact_threshold: f32) -> u32 {
+    (context_budget as f32 * compact_threshold) as u32
+}
+
+/// 热区：从历史尾部往回收算的 token 窗口。热区之前的内容是压缩范围，
+/// 热区边界就是范围边界——机械摘要与 LLM 摘要共用这份口径。
+///
+/// 它不是独立参数：**压缩线之上的空间就是热区**，这样「压完剩下的正好是
+/// 热区」，两个数说的是同一件事，不给第二个旋钮。夹取只为极端窗口兜底：
+/// 小窗口不能让热区细到一屏都装不下，大窗口也不必让「最近不可压」比缓存块大
+pub(crate) fn hot_window_tokens(context_budget: u32, compact_threshold: f32) -> u32 {
+    context_budget
+        .saturating_sub(compact_line_tokens(context_budget, compact_threshold))
+        .clamp(8_000, 32_000)
 }
 
 #[cfg(test)]
@@ -91,6 +103,19 @@ mod tests {
         let (old, tail) = select_compact_split(&messages, 0).expect("全量切分");
         assert_eq!(old.len(), 2);
         assert!(tail.is_empty(), "空尾合法（keep_tail=0 的手动压缩）");
+    }
+
+    /// 热区由压缩线推导，不给第二个旋钮：阈值 85% → 热区 = 窗口的 15%
+    #[test]
+    fn hot_window_follows_the_compact_line() {
+        assert_eq!(hot_window_tokens(200_000, 0.85), 30_000, "15% of 200k");
+        // 夹取只为极端窗口兜底：小窗口不细于一屏、大窗口不粗于缓存块
+        assert_eq!(hot_window_tokens(32_000, 0.85), 8_000, "小窗口取 8k 下限");
+        assert_eq!(
+            hot_window_tokens(4_000_000, 0.85),
+            32_000,
+            "大窗口取 32k 上限"
+        );
     }
 
     fn assistant_tool_call(id: &str) -> Message {

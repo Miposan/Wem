@@ -195,10 +195,10 @@ pub(crate) async fn assemble(
     // 手段按"这段内容能不能机械归并"选：能（清单够小）就写一条机械压缩消息，
     // 不花模型调用；不能就把同一段交给 LLM 摘要。机械压缩只在过线时做——
     // 它改前缀，平时动它等于每轮都付一次缓存重建
-    /// 机械清单压到原来的这个比例以下才算够用
-    const MECHANICAL_TARGET: f32 = 0.75;
-    let hot_tokens = super::unit::hot_window_tokens(cm.context_budget());
-    let compact_line = (cm.context_budget() as f32 * cm.policy().compact_threshold) as u32;
+    let hot_tokens =
+        super::unit::hot_window_tokens(cm.context_budget(), cm.policy().compact_threshold);
+    let compact_line =
+        super::unit::compact_line_tokens(cm.context_budget(), cm.policy().compact_threshold);
     let mut mechanical_tried = false;
     let mut previous_estimate = None;
     // 摘要范围（保留尾部条数）：由热区定，机械清单与 LLM 摘要共用（触线且
@@ -229,12 +229,14 @@ pub(crate) async fn assemble(
         // 机械摘要够小就固化它：写一条压缩消息 + 边界，视图随之折叠
         if !mechanical_tried {
             mechanical_tried = true;
-            let before = super::usage::estimate_tokens(cm.messages()).max(1);
             let tail = super::usage::estimate_tokens(&cm.messages()[plan.replaced..]);
             let digest = super::usage::estimate_tokens(std::slice::from_ref(&Message::user(
                 plan.digest.clone(),
             )));
-            if ((tail + digest) as f32) <= before as f32 * MECHANICAL_TARGET {
+            // 够不够小的判据：压完离压缩线还得差一个热区的余量——下一步再长
+            // 一屏也不会立刻又触线。此前是「≤ 原来的 3/4」，那个比例与压缩线
+            // 无关，压完可能仍贴着线，于是每一步都压一次、缓存每步失效
+            if tail + digest + hot_tokens <= compact_line {
                 let outcome = CompactOutcome {
                     summary: Message::user(plan.digest),
                     keep_tail,

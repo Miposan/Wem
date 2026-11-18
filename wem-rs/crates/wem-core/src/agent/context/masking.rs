@@ -14,12 +14,6 @@
 
 use wem_protocol::message::{ContentBlock, Message, MessageKind};
 
-/// 单条正文最多留多少字符：一条长回复不该把整份摘要挤满
-const PER_MESSAGE_CHARS: usize = 600;
-
-/// 整份摘要的字符预算：超了从最早的开始停（近处的对话更有用）
-const TOTAL_CHARS: usize = 4_000;
-
 /// 一次机械压缩的产物
 pub(crate) struct FoldPlan {
     /// 压缩消息的正文：保留的对话正文（带来源标签）+ 丢弃统计
@@ -85,26 +79,23 @@ pub(crate) fn plan(messages: &[Message], hot_tokens: u32) -> Option<FoldPlan> {
         }
     }
 
+    // 正文一条不删、一条不截：压缩的「缩小」来自丢弃工具输出与推理草稿
+    // （它们占窗口的大头），不来自对正文做取舍——正文就是「谈了什么、
+    // 得出了什么」，按预算截断等于压缩时替用户挑重点，挑错了没法补救。
+    // 留不下的情形由下一道闸门处理：尾部 + 摘要仍超过原来的 3/4，就转 LLM 摘要
     let mut digest = String::from(
         "更早的对话已压缩：工具调用、工具输出与推理草稿已移除，以下保留对话正文（按来源标注）。\
          原文可用 history_search 检索。\n",
     );
     let mut kept = 0usize;
-    let mut clipped_messages = 0usize;
     for message in &messages[..cutoff] {
         let Some(text) = prose(message) else {
             continue;
         };
-        let used = digest.chars().count();
-        if used >= TOTAL_CHARS {
-            clipped_messages += 1;
-            continue;
-        }
-        let budget = PER_MESSAGE_CHARS.min(TOTAL_CHARS - used);
         digest.push_str(&format!(
             "\n[{}] {}\n",
             source_label(message.kind),
-            clip(&text, budget)
+            text.trim()
         ));
         kept += 1;
     }
@@ -117,9 +108,6 @@ pub(crate) fn plan(messages: &[Message], hot_tokens: u32) -> Option<FoldPlan> {
         digest.push_str(&format!("，其中 {dropped_errors} 条是错误输出"));
     }
     digest.push_str(&format!("；保留 {kept} 条对话正文"));
-    if clipped_messages > 0 {
-        digest.push_str(&format!("（另有 {clipped_messages} 条超出预算未保留）"));
-    }
     digest.push('。');
 
     if kept == 0 && dropped_results == 0 && dropped_reasoning == 0 {
@@ -159,17 +147,6 @@ fn source_label(kind: MessageKind) -> &'static str {
         MessageKind::Notice => "notice",
         MessageKind::ToolResult => "tool",
     }
-}
-
-/// 按字符截断（不撕半宽字符），截断处补省略号
-fn clip(text: &str, budget: usize) -> String {
-    let text = text.trim();
-    if text.chars().count() <= budget {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(budget.saturating_sub(1)).collect();
-    out.push('…');
-    out
 }
 
 #[cfg(test)]
