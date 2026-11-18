@@ -170,10 +170,9 @@ pub struct ChatState {
     pub group_click_rows: Vec<(u16, usize, usize)>,
     /// entries 部分的逐块渲染缓存（见 ChatRender；render_view 维护）
     pub render: ChatRender,
-    /// 渲染缓存代际：任何影响块内容/展开态的变化都 +1（touch / mark_entry 推进）。
-    /// 按键、滚动、纯打字都不改变它——那些帧不必重算全量块键（每个键要为
-    /// 全部条目分配 revs/open 两个 Vec，成本与「看得见多少行」无关）
-    pub(crate) render_epoch: u64,
+    /// 块缓存的失效粒度：「有什么变了」还不够，得知道「哪一条变了」——
+    /// 长对话里每来一个事件就整表重算块键，是 4000 条时每帧 5ms 的来源
+    pub(crate) dirty: Dirty,
     /// 「有执行中工具卡」的缓存（渲染帧读；写入入口置 dirty——键构造
     /// 从此不再每帧扫全量 entries）
     pub tools_running: bool,
@@ -215,9 +214,6 @@ pub struct VisualBlock {
     pub user_targets: Vec<(usize, usize)>,
     /// 首列是 spinner 字形的行（相对视觉行）——渲染时按帧补丁当前字形
     pub spinner_rows: Vec<usize>,
-    /// 本块覆盖的 (start, len, lead_blank)：快路径只为「运行中的块」重建时，
-    /// 不用再按索引回查 regions（那是一趟全量扫描）
-    pub(crate) span: (usize, usize, bool),
     /// 块内有没有运行中的工具卡：只有这种块需要逐秒重建
     pub(crate) animating: bool,
 }
@@ -249,10 +245,61 @@ pub struct BlockKey {
 #[derive(Default)]
 pub struct ChatRender {
     pub blocks: Vec<VisualBlock>,
-    /// 上一次全量重建时代际 / 宽度 / 主题：三者都没变就走快路径
-    pub(crate) epoch: u64,
+    /// entries 的渲染单元划分：只有结构变化时才重切（见 ensure_blocks）
+    pub(crate) regions: Vec<Region>,
+    /// 含运行中工具卡的块索引（逐秒重建名单）：每帧只为它们重建，
+    /// 不再扫全量块做过滤
+    pub(crate) animating: Vec<usize>,
+    /// 构造块键的复用缓冲：键没变的块不该因为「算了一次键」而分配两个 Vec
+    pub(crate) key_scratch: BlockKey,
+    /// 上一次重建时的宽度 / 主题：变了就整份失效（键里含这两项）
     pub(crate) width: usize,
     pub(crate) theme: &'static str,
+}
+
+/// 块级缓存的失效粒度。
+///
+/// 分三档是因为代价差得远：`Clean` 只需看一眼逐秒的动画块；`Entries` 只重建
+/// 命中的那几块（二分定位）；`All` 要重切区块并逐块比键。写入方按「我到底
+/// 改了哪一条」如实报，别一律报 `All`——那等于没有粒度
+#[derive(Default)]
+pub(crate) enum Dirty {
+    /// 没变
+    #[default]
+    Clean,
+    /// 只有这几条被就地改动（消费方排序去重）
+    Entries(Vec<usize>),
+    /// 结构变了：新增 / 删除 / 重排 / 展开集合变化
+    All,
+}
+
+impl Dirty {
+    /// 记录「第 idx 条被就地改动」
+    fn entry(&mut self, idx: usize) {
+        match self {
+            Dirty::All => {}
+            Dirty::Entries(v) => v.push(idx),
+            Dirty::Clean => *self = Dirty::Entries(vec![idx]),
+        }
+    }
+
+    /// 这一帧有没有东西要重建（测试用）
+    #[cfg(test)]
+    pub(crate) fn is_clean(&self) -> bool {
+        matches!(self, Dirty::Clean)
+    }
+}
+
+/// 渲染单元：一个非工具条目，或一个工具组（组首 + 组员）——逐块缓存的粒度。
+///
+/// `lead_blank`：块首要不要空一行。空行归属「下一块的首行」而不算上一块的
+/// 尾巴——块各自独立缓存，尾巴要靠「下一块是谁」才能决定的话，缓存键就得
+/// 跟着邻居一起变
+#[derive(Clone)]
+pub(crate) struct Region {
+    pub(crate) start: usize,
+    pub(crate) len: usize,
+    pub(crate) lead_blank: bool,
 }
 
 /// 流式正文的增量渲染状态（挂在 ChatState 上，ui::streaming 每帧维护）。
@@ -325,7 +372,8 @@ impl ChatState {
             tool_click_rows: Vec::new(),
             group_click_rows: Vec::new(),
             render: ChatRender::default(),
-            render_epoch: 0,
+            // 首帧没有任何缓存：必须走一次全量重建
+            dirty: Dirty::All,
             tools_running: false,
             tools_running_dirty: true,
             live_run_active: false,
@@ -337,7 +385,7 @@ impl ChatState {
 
     // ─── 写入入口（统一走这里 bump version，布局缓存据此失效）──
 
-    /// 内容或展开状态变了：版本前进 + 派生标记置脏。
+    /// 结构变了（新增 / 删除 / 重排 / 展开集合变化）：整表重切重建。
     ///
     /// **所有**改 entries / 流式缓冲 / 展开集合的路径都必须经这里。版本号与
     /// 「有执行中的工具卡」是同一件事（画面内容变了）的两份记录，靠「谁写谁
@@ -346,17 +394,17 @@ impl ChatState {
     ///（80ms 空转），历史布局缓存也每分钟无条件重建
     fn touch(&mut self) {
         self.tools_running_dirty = true;
-        self.render_epoch = self.render_epoch.wrapping_add(1);
+        self.dirty = Dirty::All;
     }
 
     /// 就地改动了第 idx 个条目：推进它自己的内容版本，使含它的块重建。
-    /// 与全局 `touch` 分工——`touch` 管「有什么变了」（置脏派生标记），
-    /// 这个管「哪一条变了」（块级缓存的失效粒度）
+    /// 与全局 `touch` 分工——`touch` 管「结构变了」，这个管「哪一条变了」：
+    /// 前者重切区块，后者只重建命中的那一块
     fn mark_entry(&mut self, idx: usize) {
         if let Some(slot) = self.entry_rev.get_mut(idx) {
             self.rev_seq += 1;
             *slot = self.rev_seq;
-            self.render_epoch = self.render_epoch.wrapping_add(1);
+            self.dirty.entry(idx);
         }
     }
 

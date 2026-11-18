@@ -12,7 +12,9 @@ use unicode_width::UnicodeWidthStr;
 
 use super::entries::{push_assistant, push_sub_agent, push_user_message, render_welcome};
 use super::tool_cards::{line_sink, multiline_prefixed};
-use crate::app::chat::{BlockKey, StreamingRender, VisualBlock, group_is_edit, tool_groups};
+use crate::app::chat::{
+    BlockKey, Dirty, Region, StreamingRender, VisualBlock, group_is_edit, tool_groups,
+};
 use crate::app::{App, ChatEntry, ChatState, ChatView, ThinkingKey, ToolCallStatus};
 use crate::ui::{layout, streaming, text, theme};
 
@@ -292,22 +294,12 @@ fn collect_window(
     out
 }
 
-/// 渲染单元：一个非工具条目，或一个探索组（组首 + 组员）。逐块缓存的粒度。
-///
-/// `lead_blank`：块首要不要空一行。空行归属「下一块的首行」而不是「上一块
-/// 的尾巴」——块各自独立缓存，尾巴要靠「下一块是谁」才能决定的话，缓存键
-/// 就得跟着邻居变。规则只有一条：**前后都是工具卡时不空行，其余情况空一行**
-///（连续的读 / 搜 / 跑本来就是一件事的步骤，中间的空行只是把屏占满）
-struct Region {
-    start: usize,
-    len: usize,
-    lead_blank: bool,
-}
-
-/// 把 entries 切成渲染单元。探索组整组算一个单元（组首 + 组员）；其余条目各一个。
-fn regions(entries: &[ChatEntry]) -> Vec<Region> {
+/// 把 entries 切成渲染单元（工具组整组算一个，其余条目各一个），填进复用
+/// 缓冲。规则：**前后都是工具卡时不空行，其余情况空一行**——连续的读 / 搜 /
+/// 跑本来就是一件事的步骤，中间的空行只是把屏占满
+fn fill_regions(entries: &[ChatEntry], out: &mut Vec<Region>) {
+    out.clear();
     let groups = tool_groups(entries);
-    let mut out = Vec::new();
     let is_tool = |i: Option<usize>| {
         i.and_then(|i| entries.get(i))
             .is_some_and(|e| matches!(e, ChatEntry::ToolCard { .. }))
@@ -335,13 +327,14 @@ fn regions(entries: &[ChatEntry]) -> Vec<Region> {
             }
         }
     }
-    out
 }
 
-/// 一个块的重建键：宽度 / 主题 / 全局展开 / 块内各条目版本 / 本块展开态 / 区间。
-/// 键相同即复用整块。`open` 把「这块开不开」纳入键——点击展开只让这一块重建。
-fn block_key(chat: &ChatState, region: &Region, width: usize) -> BlockKey {
-    block_key_at(chat, region, width, secs_now())
+/// 测试用：一次性切出渲染单元
+#[cfg(test)]
+fn regions(entries: &[ChatEntry]) -> Vec<Region> {
+    let mut out = Vec::new();
+    fill_regions(entries, &mut out);
+    out
 }
 
 /// 块内有没有运行中的工具卡：只有这种块需要逐秒重建（卡上耗时一秒一变）
@@ -359,44 +352,58 @@ fn region_animating(chat: &ChatState, region: &Region) -> bool {
         })
 }
 
-/// `now` 可注入以便测试「随秒重建」的判定。
-fn block_key_at(chat: &ChatState, region: &Region, width: usize, now: u64) -> BlockKey {
-    let revs = (region.start..region.start + region.len)
-        .map(|i| chat.entry_rev.get(i).copied().unwrap_or(0))
-        .collect();
-    let open: Vec<bool> = if region.len > 1 {
-        let mut states = vec![chat.group_open(
+/// 就地算出块的重建键：宽度 / 主题 / 块内条目版本 / 本块展开态 / 区间 / 秒级戳。
+/// 键相同即复用整块；`open` 把「这块开不开」纳入键——点击展开只让这一块重建。
+///
+/// 写成「填进 out」而不是「返回新键」，是因为比较也要一次键：每个键自带两个
+/// Vec，全量比较时每个块都分配一次，长对话里就是每帧几毫秒的无谓开销
+fn fill_block_key(chat: &ChatState, region: &Region, width: usize, now: u64, out: &mut BlockKey) {
+    out.width = width;
+    out.theme = theme::current_name_static();
+    out.revs.clear();
+    out.revs.extend(
+        (region.start..region.start + region.len)
+            .map(|i| chat.entry_rev.get(i).copied().unwrap_or(0)),
+    );
+    out.open.clear();
+    if region.len > 1 {
+        out.open.push(chat.group_open(
             region.start,
             group_is_edit(&chat.entries, region.start, region.len),
-        )];
-        // 批内每张卡的开合也要进键：否则点开子卡时键不变、块被复用
-        states.extend((region.start..region.start + region.len).map(
-            |i| match chat.entries.get(i) {
-                Some(ChatEntry::ToolCard { name, .. }) => chat.tool_open(i, name),
-                _ => false,
-            },
         ));
-        states
+        // 批内每张卡的开合也要进键：否则点开子卡时键不变、块被复用
+        out.open
+            .extend(
+                (region.start..region.start + region.len).map(|i| match chat.entries.get(i) {
+                    Some(ChatEntry::ToolCard { name, .. }) => chat.tool_open(i, name),
+                    _ => false,
+                }),
+            );
     } else {
-        vec![match chat.entries.get(region.start) {
+        out.open.push(match chat.entries.get(region.start) {
             Some(ChatEntry::ToolCard { name, .. }) => chat.tool_open(region.start, name),
             Some(ChatEntry::AssistantText { .. }) => {
                 chat.thinking_open(ThinkingKey::Entry(region.start))
             }
             _ => false,
-        }]
-    };
-    // 含运行中工具卡的块才带上秒级戳（耗时文本一秒一变）；其余恒 0，不因此重建
-    let animating = region_animating(chat, region);
-    BlockKey {
-        width,
-        theme: theme::current_name_static(),
-        revs,
-        open,
-        span: (region.start, region.len),
-        secs: if animating { now } else { 0 },
-        lead_blank: region.lead_blank,
+        });
     }
+    out.span = (region.start, region.len);
+    // 含运行中工具卡的块才带上秒级戳（耗时文本一秒一变）；其余恒 0，不因此重建
+    out.secs = if region_animating(chat, region) {
+        now
+    } else {
+        0
+    };
+    out.lead_blank = region.lead_blank;
+}
+
+/// 一次性键（测试用）：内部仍只有 fill_block_key 一份实现
+#[cfg(test)]
+fn block_key_at(chat: &ChatState, region: &Region, width: usize, now: u64) -> BlockKey {
+    let mut key = BlockKey::default();
+    fill_block_key(chat, region, width, now, &mut key);
+    key
 }
 
 /// 进程启动以来的秒数（单调时钟）：运行中工具卡耗时文本的重建节拍用它——
@@ -409,50 +416,79 @@ fn secs_now() -> u64 {
 }
 
 /// 逐块维护 entries 的渲染缓存：键变了的块重建，其余整体复用。渲染帧开头调一次。
+///
+/// 三条路径对应三种「变了什么」：
+/// - 什么都没变 → 只重建含运行中工具卡的块（耗时文本一秒一变），成本与对话
+///   长度无关——按键、滚动、纯打字都走这里；
+/// - 某几条就地变了 → 二分定位所属块，只重建那几块；
+/// - 结构变了 / 宽度主题变了 → 重切区块，逐块比键（键就地算进复用缓冲）。
 fn ensure_blocks(chat: &mut ChatState, tick: u32, width: usize) {
     let theme_name = theme::current_name_static();
-    // 快路径：内容代际、宽度、主题都没变——本帧只可能「有运行中工具卡的块」
-    // 有变化（卡上耗时一秒一变）。按键、滚动、纯打字都走这里：不再为全部
-    // 条目构造块键（每个键还要分配 revs / open 两个 Vec），成本与屏幕行数无关
-    if chat.render.epoch == chat.render_epoch
-        && chat.render.width == width
-        && chat.render.theme == theme_name
-    {
-        let now = secs_now();
-        let mut blocks = std::mem::take(&mut chat.render.blocks);
-        for b in blocks.iter_mut().filter(|b| b.animating) {
-            let region = Region {
-                start: b.span.0,
-                len: b.span.1,
-                lead_blank: b.span.2,
-            };
-            let key = block_key_at(chat, &region, width, now);
-            if b.key != key {
-                let mut fresh = build_block(chat, tick, width, &region);
-                fresh.key = key;
-                *b = fresh;
+    let now = secs_now();
+    let dirty = std::mem::replace(&mut chat.dirty, Dirty::Clean);
+    let layout_changed = chat.render.width != width || chat.render.theme != theme_name;
+
+    if layout_changed || matches!(dirty, Dirty::All) || chat.render.regions.is_empty() {
+        let mut regions = std::mem::take(&mut chat.render.regions);
+        fill_regions(&chat.entries, &mut regions);
+        if chat.render.blocks.len() != regions.len() {
+            chat.render
+                .blocks
+                .resize_with(regions.len(), VisualBlock::default);
+        }
+        chat.render.regions = regions;
+        chat.render.animating.clear();
+        for i in 0..chat.render.regions.len() {
+            refresh_block(chat, i, tick, width, now);
+        }
+    } else if let Dirty::Entries(mut idxs) = dirty {
+        idxs.sort_unstable();
+        idxs.dedup();
+        for idx in idxs {
+            if let Some(i) = block_of(&chat.render.regions, idx) {
+                refresh_block(chat, i, tick, width, now);
             }
         }
-        chat.render.blocks = blocks;
-        return;
     }
-    let regions = regions(&chat.entries);
-    if chat.render.blocks.len() != regions.len() {
-        chat.render
-            .blocks
-            .resize_with(regions.len(), VisualBlock::default);
+
+    // 运行中工具卡的耗时文本一秒一变：逐秒重建名单里的块（不扫全量块）
+    for k in 0..chat.render.animating.len() {
+        let i = chat.render.animating[k];
+        refresh_block(chat, i, tick, width, now);
     }
-    for (i, region) in regions.iter().enumerate() {
-        let key = block_key(chat, region, width);
-        if chat.render.blocks[i].key != key {
-            let mut b = build_block(chat, tick, width, region);
-            b.key = key;
-            chat.render.blocks[i] = b;
-        }
-    }
-    chat.render.epoch = chat.render_epoch;
     chat.render.width = width;
     chat.render.theme = theme_name;
+}
+
+/// 第 idx 条属于哪一块（regions 按 start 升序且首尾相接，二分即得）
+fn block_of(regions: &[Region], idx: usize) -> Option<usize> {
+    let i = regions.partition_point(|r| r.start <= idx).checked_sub(1)?;
+    let region = regions.get(i)?;
+    (idx < region.start + region.len).then_some(i)
+}
+
+/// 重建第 i 块（仅当它的键变了），并把它的「逐秒重建」身份同步进 animating 名单。
+/// 键就地算进复用缓冲：键没变的块一次分配都不做
+fn refresh_block(chat: &mut ChatState, i: usize, tick: u32, width: usize, now: u64) {
+    let Some(region) = chat.render.regions.get(i).cloned() else {
+        return;
+    };
+    let mut scratch = std::mem::take(&mut chat.render.key_scratch);
+    fill_block_key(chat, &region, width, now, &mut scratch);
+    if chat.render.blocks[i].key != scratch {
+        let mut fresh = build_block(chat, tick, width, &region);
+        fresh.key = std::mem::take(&mut scratch);
+        chat.render.blocks[i] = fresh;
+    }
+    chat.render.key_scratch = scratch;
+
+    let animating = chat.render.blocks[i].animating;
+    let listed = chat.render.animating.contains(&i);
+    match (animating, listed) {
+        (true, false) => chat.render.animating.push(i),
+        (false, true) => chat.render.animating.retain(|&k| k != i),
+        _ => {}
+    }
 }
 
 /// 构建一个块的视觉行 + 点击目标（目标已解析成「块内相对视觉行」）。
@@ -580,7 +616,6 @@ fn build_block(chat: &ChatState, tick: u32, width: usize, region: &Region) -> Vi
     let map = |li: usize| offsets.get(li).copied().unwrap_or(0);
     VisualBlock {
         key: BlockKey::default(),
-        span: (region.start, region.len, region.lead_blank),
         animating: region_animating(chat, region),
         visual,
         thinking_targets: lb
@@ -1101,21 +1136,25 @@ let a = 1;
         assert_ne!(before, after, "子卡开合要改变块键，否则画面不重建");
     }
 
-    /// 纯打字不该让块缓存失效——代际只由内容/展开态推进。否则每个键都要为
+    /// 纯打字不该让块缓存失效——失效只由内容/展开态推进。否则每个键都要为
     /// 全部条目重算块键，输入延迟会与整段对话长度成正比（中文输入法每帧
     /// 都要回显，感知尤其明显）
     #[tokio::test]
     async fn typing_does_not_invalidate_the_block_cache() {
         use crossterm::event::KeyCode;
         let mut app = test_app().await;
-        let epoch = app.main.chat.render_epoch;
+        let before = app.main.chat.dirty.is_clean();
         app.handle_key(crate::test_support::key(KeyCode::Char('中')));
-        assert_eq!(app.main.chat.render_epoch, epoch, "打字不该推进渲染代际");
+        assert_eq!(
+            app.main.chat.dirty.is_clean(),
+            before,
+            "打字不该让块缓存失效"
+        );
 
-        // 内容变了才推进（这条同时守住「新加写入路径必须经 touch」）
+        // 内容变了才失效（这条同时守住「新加写入路径必须经 touch」）
         app.main.chat.push_entry(ChatEntry::UserMessage {
             text: "内容变了".into(),
         });
-        assert_ne!(app.main.chat.render_epoch, epoch, "内容变化要推进代际");
+        assert!(!app.main.chat.dirty.is_clean(), "内容变化要让块缓存失效");
     }
 }

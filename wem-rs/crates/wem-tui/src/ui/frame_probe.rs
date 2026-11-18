@@ -58,4 +58,73 @@ async fn frame_render_cost_probe() {
     }
     let per = started.elapsed().as_secs_f64() * 1000.0 / n as f64;
     println!("处理一个字符 {per:.3} ms");
+
+    // 流式帧：每帧有一条新内容入列（对话越长，越能看出每帧是否 O(条目数)）
+    for total in [200usize, 1000, 4000] {
+        let mut app = test_app().await;
+        for i in 0..total {
+            app.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: format!("第 {i} 条历史"),
+            });
+        }
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 50)).unwrap();
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap(); // 预热建块
+        let n = 60;
+        let started = Instant::now();
+        for i in 0..n {
+            app.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: format!("流式新增 {i}"),
+            });
+            term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        }
+        let per = started.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        println!("流式帧（已有 {total} 条）{per:.3} ms");
+    }
+
+    // 打字帧 × 对话长度：这块只改输入框，与历史无关才叫合格
+    for total in [200usize, 1000, 4000] {
+        let mut app = test_app().await;
+        for i in 0..total {
+            app.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: format!("第 {i} 条历史"),
+            });
+        }
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 50)).unwrap();
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        let n = 200;
+        let started = Instant::now();
+        for i in 0..n {
+            app.input.text.push(char::from(b'a' + (i % 26) as u8));
+            app.input.cursor = app.input.text.len();
+            term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        }
+        let per = started.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        println!("打字帧（已有 {total} 条）{per:.3} ms");
+    }
+
+    // 真实流式：每帧往 streaming_text 追加一段（AgentEvent::TextDelta 的路径）
+    for total in [200usize, 1000, 4000] {
+        let mut app = test_app().await;
+        for i in 0..total {
+            app.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: format!("第 {i} 条历史"),
+            });
+        }
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 50)).unwrap();
+        term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        let n = 200;
+        let started = Instant::now();
+        for i in 0..n {
+            app.main
+                .chat
+                .streaming_text
+                .push_str(&format!("第{i}个词 "));
+            term.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+        }
+        let per = started.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        println!(
+            "流式文本帧（已有 {total} 条，尾部 {} 字节）{per:.3} ms",
+            app.main.chat.streaming_text.len()
+        );
+    }
 }
