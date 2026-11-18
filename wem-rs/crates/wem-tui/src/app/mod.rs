@@ -209,6 +209,8 @@ impl App {
             client.workspace_info(&ws_str),
         );
         let models = models.unwrap_or_default();
+        // 一个模型都没有 = 还没配供应商（首次运行/配置被清）：走引导路径
+        let models_missing = models.is_empty();
         let all = summaries.unwrap_or_default();
         let ws_info = ws_info.unwrap_or_default();
 
@@ -260,6 +262,14 @@ impl App {
                 (id, history, resumed_model, resumed_roster)
             }
             None if start_in_session_picker => (
+                String::new(),
+                wem_protocol::session::AgentHistoryPage::default(),
+                model.clone(),
+                None,
+            ),
+            // 没有供应商就建不了会话：不自动建（建了也只会失败空转），
+            // 由下面的首次引导把用户送进设置界面
+            None if models_missing => (
                 String::new(),
                 wem_protocol::session::AgentHistoryPage::default(),
                 model.clone(),
@@ -374,6 +384,22 @@ impl App {
         // 它们（不订主事件流时连后续变化都收不到，见 AgentComm::new）
         if let Some(agent) = live_agent {
             app.restore_live_state(&agent);
+        }
+        // 首次运行引导：说明缺什么、去哪配，直接打开设置视图（落地页时只
+        // 给提示——列表里还有旧会话可选，别一上来就盖满整页）
+        if models_missing {
+            app.main.chat.push_entry(ChatEntry::SystemInfo {
+                text: "还没有配置供应商：按 a 新增一个（id / 接口地址 / API key），\
+                       r 从服务商拉取模型，s 保存后即可开始对话"
+                    .into(),
+            });
+            app.toast = Some((
+                "首次使用：先添加一个供应商".into(),
+                std::time::Instant::now(),
+            ));
+            if !start_in_session_picker {
+                app.request_open_config_form();
+            }
         }
         app
     }

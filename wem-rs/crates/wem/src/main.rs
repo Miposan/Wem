@@ -49,6 +49,8 @@ enum Command {
         #[arg(short = 'p', long = "print", value_name = "PROMPT")]
         prompt: String,
     },
+    /// 打印数据目录布局：配置、数据库、日志、会话、本地模型各在哪
+    Paths,
 }
 
 #[tokio::main]
@@ -64,7 +66,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let code = headless::run_headless(prompt, port, working_dir).await;
             std::process::exit(code);
         }
+        Some(Command::Paths) => print_paths(),
         None => client::run_tui(args.cd).await?,
     }
     Ok(())
+}
+
+/// `wem paths`：安装排障的第一站——东西到底放在哪，一条命令看清
+fn print_paths() {
+    use wem_protocol::paths;
+    let mode = if paths::is_dev() { "开发" } else { "生产" };
+    println!("Wem 数据目录（{mode}模式）");
+    println!("  数据根    {}", paths::data_root().display());
+    println!("  配置      {}", paths::config_path().display());
+    println!(
+        "  数据库    {}（wem.json 的 database.path 或 WEM_DB_PATH 可覆盖）",
+        paths::default_db_path().display()
+    );
+    println!("  日志      {}", paths::log_dir().display());
+    println!("  会话      {}", paths::sessions_root().display());
+    println!(
+        "  本地模型  {}",
+        paths::data_root().join("models").join("asr").display()
+    );
 }

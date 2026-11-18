@@ -159,7 +159,18 @@ fn load_initial() -> Config {
                 Config::default()
             }
         },
-        Err(_) => Config::default(),
+        Err(_) => {
+            // 首次运行（或配置被删）：落一份空模板——用户至少知道配置该放
+            // 哪、长什么样；供应商由设置界面补上（空 providers 不阻止内核启动）
+            let template = serde_json::json!({ "agent": { "providers": [] } });
+            if write_json_atomic(&config_path, &template).is_ok() {
+                tracing::info!(
+                    path = %config_path.display(),
+                    "首次运行：已生成配置模板（providers 为空，进设置添加供应商）"
+                );
+            }
+            Config::default()
+        }
     };
     apply_env_overrides(&mut config);
     config

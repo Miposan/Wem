@@ -95,6 +95,19 @@ pub fn session_dir(session_id: &str) -> PathBuf {
     sessions_root().join(session_id)
 }
 
+/// 生产目录骨架：首次运行把东西该在的地方一次建好，用户「文件都在哪」有答案。
+///
+/// 布局（`data_root` 之下）：
+/// - `wem.json` 配置；`wem.db` 数据库；`logs/` 日志；`sessions/` 会话附件与快照；
+/// - `models/asr/` 本地语音模型（用户手动放置，见 audio/local.rs 的约定）。
+pub fn ensure_layout() -> PathBuf {
+    let root = data_root();
+    let _ = std::fs::create_dir_all(sessions_root());
+    let _ = std::fs::create_dir_all(log_dir());
+    let _ = std::fs::create_dir_all(root.join("models").join("asr"));
+    root
+}
+
 /// 找配置文件的位置：
 /// 1. 设了 WEM_CONFIG 环境变量 → 直接用它
 /// 2. 开发模式 → .wem_develop/wem.json（开发配置和数据放一起）
@@ -169,5 +182,22 @@ mod tests {
         assert_eq!(data_root(), tmp);
         unsafe { std::env::remove_var("WEM_DATA_ROOT") };
         unsafe { std::env::remove_var("WEM_ENV") };
+    }
+
+    /// 首次运行把目录骨架建好：会话、日志、本地模型目录都在数据根下
+    #[test]
+    fn ensure_layout_creates_the_skeleton() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("wem_layout_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        // SAFETY: ENV_LOCK 保证与同类测试串行
+        unsafe { std::env::set_var("WEM_DATA_ROOT", &tmp) };
+        let root = ensure_layout();
+        assert_eq!(root, tmp);
+        for dir in ["sessions", "logs", "models/asr"] {
+            assert!(tmp.join(dir).is_dir(), "{dir} 应被创建");
+        }
+        unsafe { std::env::remove_var("WEM_DATA_ROOT") };
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -24,6 +24,8 @@ pub(crate) struct DaemonContext {
 /// 从配置文件初始化全部组件。失败时打印错误并 exit(1)。
 pub(crate) async fn init() -> DaemonContext {
     let cfg = crate::config_file::load();
+    // 生产目录骨架（会话/日志/本地模型）一次建好：用户看得见东西都在哪
+    wem_protocol::paths::ensure_layout();
     let db = wem_core::repo::init_db(&cfg.database.path).unwrap_or_else(|e| {
         tracing::error!("数据库初始化失败: {e}");
         std::process::exit(1);
@@ -58,8 +60,11 @@ fn build_model_registry(cfg: &Config) -> ModelRegistry {
     match wem_core::agent::endpoints::build_registry(&cfg.agent) {
         Ok(registry) => registry,
         Err(e) => {
-            tracing::error!("{e}");
-            std::process::exit(1);
+            // 未配置供应商不致命：内核照常服务——设置界面的 RPC 才有得谈，
+            // 用户是在界面里配供应商的；真用模型时再给「未配置供应商」的
+            // 明确错误。配好后配置热重载，注册表随之生效
+            tracing::warn!("{e}；以内核空注册表启动，配置供应商后自动生效");
+            ModelRegistry::empty()
         }
     }
 }
