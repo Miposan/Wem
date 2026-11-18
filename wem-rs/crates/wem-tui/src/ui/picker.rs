@@ -195,14 +195,17 @@ fn render_history(f: &mut Frame, app: &App) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-/// 启动页：当前目录会话列表。全屏、无弹窗边框，突出项目与会话内容。
+/// 启动页：当前目录的会话列表。命令面板形态——品牌与范围一行、搜索行带下划线、
+/// 会话单行（标题左、元信息右对齐成一列）、底部键位行。
+///
+/// 此前是三种风格的头部（`◇ Wem LOCAL`、`✦ 从一段对话开始`、`[ + 新建会话 ]`）
+/// 加每条两行的会话块：信息分散在三处，时间/条数也左对齐成长句，扫读不成列
 fn render_startup_landing(f: &mut Frame, app: &App) {
     let area = f.area();
     f.render_widget(Clear, area);
-
-    let inner_x = area.x.saturating_add(2);
-    let inner_w = area.width.saturating_sub(4) as usize;
-    if inner_w == 0 || area.height < 6 {
+    let x = area.x.saturating_add(2);
+    let w = area.width.saturating_sub(4) as usize;
+    if w == 0 || area.height < 8 {
         return;
     }
     let text = Style::default().fg(theme::text());
@@ -210,83 +213,52 @@ fn render_startup_landing(f: &mut Frame, app: &App) {
     let accent = Style::default()
         .fg(theme::accent())
         .add_modifier(Modifier::BOLD);
-    let selected_title = Style::default()
-        .fg(theme::select_fg())
-        .bg(theme::select_bg())
-        .add_modifier(Modifier::BOLD);
-    let selected_meta = Style::default()
-        .fg(theme::select_fg())
-        .bg(theme::select_bg());
-
-    let mut lines: Vec<Line> = Vec::new();
-    let header_style = Style::default()
-        .fg(theme::text())
-        .bg(theme::surface_raised())
-        .add_modifier(Modifier::BOLD);
-    lines.push(Line::from(Span::styled(
-        super::text::pad_to_width("  ◇ Wem   LOCAL", inner_w),
-        header_style,
-    )));
-    lines.push(Line::from(Span::styled(
-        format!("  {}", app.env.working_dir.display()),
-        subtle,
-    )));
-    lines.push(Line::raw(""));
-    lines.push(Line::from(Span::styled("  ✦ 从一段对话开始", accent)));
-    lines.push(Line::from(Span::styled(
-        format!("  {}", app.env.project_name),
-        text.add_modifier(Modifier::BOLD),
-    )));
-    lines.push(Line::from(vec![
-        Span::styled("  [ + 新建会话 ]", accent),
-        Span::styled("   n", subtle),
-    ]));
-    lines.push(Line::raw(""));
+    let rule = Style::default().fg(theme::subtle());
 
     let scope = match app.landing_state.scope {
         LandingScope::Project => "当前项目",
         LandingScope::All => "全部项目",
     };
-    let query = if app.landing_state.filter.is_empty() {
-        "搜索会话…".to_string()
-    } else {
-        app.landing_state.filter.clone()
-    };
-    lines.push(Line::from(vec![
-        Span::styled("  ⌕  ", subtle),
-        Span::styled(query, text),
-        Span::styled(format!("    [{scope}]  ⇥ 切换"), subtle),
-    ]));
+    let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::raw(""));
-    lines.push(Line::from(Span::styled("  会话", subtle)));
+    lines.push(Line::from(vec![
+        Span::styled("Wem", text.add_modifier(Modifier::BOLD)),
+        Span::styled(format!("  ·  {scope}"), subtle),
+    ]));
+    lines.push(Line::from(Span::styled(
+        app.env.working_dir.display().to_string(),
+        subtle,
+    )));
+    lines.push(Line::raw(""));
+    // 搜索行：过滤词直接写在提示符后（打字即过滤），下划线把它与列表分开
+    let query = if app.landing_state.filter.is_empty() {
+        Span::styled("搜索会话…", subtle)
+    } else {
+        Span::styled(app.landing_state.filter.clone(), text)
+    };
+    lines.push(Line::from(vec![Span::styled("⌕  ", subtle), query]));
+    lines.push(Line::from(Span::styled("─".repeat(w), rule)));
 
     let visible = app.landing_state.filtered_sessions();
-    let remaining = (area.height as usize).saturating_sub(lines.len() + 2);
-    let max_items = (remaining / 2).max(1);
+    // 底部预留：细线 + 键位行，另留一行呼吸
+    let max_items = (area.height as usize)
+        .saturating_sub(lines.len() + 3)
+        .max(1);
     let start = window_start(app.landing_state.selected, visible.len(), max_items);
     if visible.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
             if app.landing_state.sessions.is_empty() {
-                "  还没有会话，按 n 创建一个"
+                "还没有会话，按 n 创建一个"
             } else {
-                "  没有匹配的会话"
+                "没有匹配的会话"
             },
             subtle,
         )));
     } else {
-        let title_w = inner_w.saturating_sub(6).max(10);
         for (i, item) in visible.iter().enumerate().skip(start).take(max_items) {
             let selected = i == app.landing_state.selected;
-            let marker = if selected { "› " } else { "  " };
-            let title = format!(
-                "{marker}{}",
-                super::text::truncate_width(&item.title, title_w)
-            );
-            lines.push(Line::from(Span::styled(
-                super::text::pad_to_width(&title, inner_w),
-                if selected { selected_title } else { text },
-            )));
+            // 元信息右对齐成一列：条数 + 时间（「全部项目」范围再补项目名）
             let project = match app.landing_state.scope {
                 LandingScope::Project => String::new(),
                 LandingScope::All => item
@@ -294,32 +266,87 @@ fn render_startup_landing(f: &mut Frame, app: &App) {
                     .as_deref()
                     .and_then(|p| std::path::Path::new(p).file_name())
                     .and_then(|p| p.to_str())
-                    .map(|p| format!(" · {p}"))
+                    .map(|p| format!("{p} · "))
                     .unwrap_or_default(),
             };
             let meta = format!(
-                "    {} 条消息 · {}{project}",
+                "{project}{} 条 · {}",
                 item.message_count,
-                format_time(&item.updated_at),
+                format_time(&item.updated_at)
             );
-            lines.push(Line::from(Span::styled(
-                super::text::pad_to_width(&super::text::truncate_width(&meta, inner_w), inner_w),
-                if selected { selected_meta } else { subtle },
-            )));
+            let meta_w = UnicodeWidthStr::width(meta.as_str());
+            let title_budget = w.saturating_sub(2 + meta_w + 2).max(8);
+            let title = super::text::truncate_width(&item.title, title_budget);
+            let title_w = UnicodeWidthStr::width(title.as_str());
+            let pad = w.saturating_sub(2 + title_w + meta_w).max(2);
+            // 选中行：左缘 ▸ + 整行浅底（不是高对比色块），标题加粗
+            let bg = |style: Style| {
+                if selected {
+                    style.bg(theme::surface_raised())
+                } else {
+                    style
+                }
+            };
+            let mut spans = vec![
+                Span::styled(
+                    if selected { "▸ " } else { "  " },
+                    bg(if selected { accent } else { subtle }),
+                ),
+                Span::styled(
+                    title,
+                    bg(if selected {
+                        text.add_modifier(Modifier::BOLD)
+                    } else {
+                        text
+                    }),
+                ),
+                Span::styled(" ".repeat(pad), bg(subtle)),
+                Span::styled(meta, bg(subtle)),
+            ];
+            // 底色铺到行尾：否则「选中」看起来只盖住文字
+            let used = 2 + title_w + pad + meta_w;
+            if used < w {
+                spans.push(Span::styled(" ".repeat(w - used), bg(subtle)));
+            }
+            lines.push(Line::from(spans));
         }
     }
-
-    while lines.len() < area.height as usize {
+    while lines.len() + 2 < area.height as usize {
         lines.push(Line::raw(""));
     }
+    lines.push(Line::from(Span::styled("─".repeat(w), rule)));
+    lines.push(landing_hints(app, accent, subtle));
 
     let target = Rect {
-        x: inner_x,
+        x,
         y: area.y,
-        width: inner_w as u16,
+        width: w as u16,
         height: area.height,
     };
     f.render_widget(Paragraph::new(lines), target);
+}
+
+/// 启动页键位行：删除确认态只讲那一件事（否则「d 删除」会被读成可以直接删）
+fn landing_hints(app: &App, key_style: Style, desc_style: Style) -> Line<'static> {
+    let items: &[(&str, &str)] = if app.landing_state.confirm_delete {
+        &[("d", "确认删除"), ("Esc", "取消")]
+    } else {
+        &[
+            ("⏎", "打开"),
+            ("n", "新建会话"),
+            ("⇥", "切换范围"),
+            ("d", "删除"),
+        ]
+    };
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for (i, (key, desc)) in items.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled("   ", desc_style));
+        }
+        spans.push(Span::styled(format!("{key} "), key_style));
+        spans.push(Span::styled(desc.to_string(), desc_style));
+    }
+    Line::from(spans)
 }
 
 /// Model：模型列表（当前模型行标注）
@@ -610,17 +637,59 @@ mod startup_tests {
             .map(|(x, y)| buffer[(x, y)].symbol())
             .filter(|c| !c.chars().all(char::is_whitespace))
             .collect::<String>();
-        for expected in [
-            "Wem",
-            "从一段对话开始",
-            "新建会话",
-            "整理登录模块",
-            "7条消息",
-        ] {
+        for expected in ["Wem", "当前项目", "新建会话", "整理登录模块", "7条"] {
             assert!(
                 screen.contains(expected),
                 "启动页缺少 {expected:?}: {screen}"
             );
         }
+    }
+
+    /// 会话行的元信息右对齐成一列：两条条目（条数不同）的时间列必须落在
+    /// 同一列，扫读才成表。此前 meta 是标题后的长句，左对齐、长度各异
+    #[tokio::test]
+    async fn session_meta_aligns_into_one_column() {
+        let mut app = test_app_with_session_picker().await;
+        for (id, title, count) in [("s1", "整理登录模块", 7), ("s2", "改一版启动页", 123)]
+        {
+            app.landing_state
+                .sessions
+                .push(wem_protocol::session::SessionSummary {
+                    id: id.into(),
+                    workspace: Some(app.env.working_dir.to_string_lossy().into_owned()),
+                    title: title.into(),
+                    updated_at: "2026-11-11T12:34:56.000Z".into(),
+                    message_count: count,
+                });
+        }
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 28)).unwrap();
+        terminal.draw(|f| super::render_landing(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        // 宽字符在缓冲区里占两格（第二格是空格），所以按「单元格列号」比较，
+        // 这正好也是「对齐」的真实口径
+        let row_of = |needle: &str| -> u16 {
+            (0..buffer.area.height)
+                .find(|&y| {
+                    let text: String = (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect();
+                    text.chars()
+                        .filter(|c| !c.is_whitespace())
+                        .collect::<String>()
+                        .contains(needle)
+                })
+                .unwrap_or_else(|| panic!("会话行没渲染出来: {needle}"))
+        };
+        let col_of = |y: u16, sym: &str| -> Option<u16> {
+            (0..buffer.area.width).find(|&x| buffer[(x, y)].symbol() == sym)
+        };
+        let first = row_of("整理登录模块");
+        let second = row_of("改一版启动页");
+        assert_eq!(
+            col_of(first, "条"),
+            col_of(second, "条"),
+            "条数/时间列未对齐（第 {first} 行 vs 第 {second} 行）"
+        );
     }
 }
