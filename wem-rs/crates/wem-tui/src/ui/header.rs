@@ -5,7 +5,7 @@
 use ratatui::{
     Frame,
     layout::Rect,
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::Paragraph,
 };
@@ -37,6 +37,31 @@ pub fn render_header(f: &mut Frame, area: Rect, app: &App) {
         spans.push(Span::styled(
             " reconnecting…",
             Style::default().fg(theme::error()),
+        ));
+    }
+    // 运行阶段（谁在跑、多久、怎么中断、为何在等）是全局事实，放全局那一行。
+    // 此前它常驻输入框的上边框左角，长起来把边框挤成一条消息、还把输入框
+    // 顶得更高；框顶只留与输入本身相关的标签（审批 / 回执）
+    if app.phase.is_busy() {
+        let (label, color) = super::units::phase_label(app.phase);
+        let elapsed = app
+            .run_started
+            .map(|t| t.elapsed())
+            .map(super::text::fmt_elapsed)
+            .unwrap_or_default();
+        // 没有起始时刻（刚进阶段）就不写「· ·」，只留阶段词
+        let mut state = format!("  {label}");
+        if !elapsed.is_empty() {
+            state.push_str(&format!(" · {elapsed}"));
+        }
+        state.push_str(" · Esc/⌃C 中断");
+        // 静默够久才补一句「为何在等」（判据在 app::stall，这里只拼接）
+        if let Some(reason) = app.stall_reason() {
+            state.push_str(&format!(" · {reason}"));
+        }
+        spans.push(Span::styled(
+            state,
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
         ));
     }
 
@@ -309,6 +334,32 @@ mod tests {
         assert!(
             !text.contains("main-model"),
             "不回落到主 agent 的模型名: {text:?}"
+        );
+    }
+
+    /// 运行阶段在 header：阶段词 + 中断提示常驻，静默够久才补「为何在等」。
+    /// 它此前挂在输入框上边框，长起来把边框挤成消息条
+    #[tokio::test]
+    async fn running_state_lives_in_header() {
+        let mut app = crate::test_support::test_app().await;
+        // 缓冲区里宽字符占两格、第二格是空的，比较前去掉所有空白
+        let plain = |app: &App| -> String {
+            render_once(app)
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect()
+        };
+        assert!(!plain(&app).contains("Esc/⌃C"), "空闲不显示运行态");
+        app.phase = crate::app::AppPhase::Streaming;
+        let fresh = plain(&app);
+        assert!(fresh.contains("Esc/⌃C中断"), "中断提示: {fresh:?}");
+        assert!(!fresh.contains("等待模型响应"), "30 秒内不解释: {fresh:?}");
+
+        app.last_activity = std::time::Instant::now() - std::time::Duration::from_secs(31);
+        let stalled = plain(&app);
+        assert!(
+            stalled.contains("等待模型响应"),
+            "静默够久要解释: {stalled:?}"
         );
     }
 }

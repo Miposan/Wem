@@ -25,7 +25,9 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     // 写明「在看哪个」（一屏一身份——标题、输入框、header 各说一遍同一件
     // 事，用户读到的是「名字到处都是」）
     let observing_task = matches!(app.units.observe, crate::app::ObserveTarget::Task(_));
-    // 上线左角是唯一的常驻状态位；快捷键说明放在空输入引导里。
+    // 上线左角只放与输入本身相关的标签（回执 / 审批），快捷键说明放在空输入
+    // 引导里。运行阶段是全局事实，归 header——框顶常驻一条「● working · 12s ·
+    // Esc/⌃C 中断」会把边框挤成消息条，还把输入框顶得更高
     let (title, title_style) = if let Some((text, _)) = app.toast.as_ref() {
         (
             format!(" {text} "),
@@ -36,28 +38,11 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
         )
     } else if app.agent.pending_permission_ctx.is_some() {
         (
-            // 分隔符用 ·：与运行态标题「● working · 12s · …」同一节奏
+            // 分隔符用 ·：与 header 的运行态「working · 12s · …」同一节奏
             " 🔑 审批中 · y 允许 / a 始终 / n 拒绝 ".to_string(),
             Style::default()
                 .fg(theme::warning())
                 .add_modifier(Modifier::BOLD),
-        )
-    } else if app.phase.is_busy() {
-        let (label, color) = super::units::phase_label(app.phase);
-        let elapsed = app
-            .run_started
-            .map(|t| t.elapsed())
-            .map(super::text::fmt_elapsed)
-            .unwrap_or_default();
-        // 静默够久才补一句「为何在等」（判据全在 app::stall，这里只拼接）。
-        // 正常节奏下 reason 是 None，标题与原来一字不差
-        let reason = app
-            .stall_reason()
-            .map(|r| format!(" · {r}"))
-            .unwrap_or_default();
-        (
-            format!(" ● {label} · {elapsed} · Esc/⌃C 中断{reason} "),
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
         )
     } else {
         // 空闲不显示权限模式：模式是配置常量、会话内不会变，常驻显示
@@ -72,7 +57,9 @@ pub fn render(f: &mut Frame, app: &mut App, area: Rect) {
     } else if editable && app.input_focused {
         theme::accent()
     } else {
-        theme::border()
+        // 失焦不等于消失：border 令牌是画框用的深灰，输入框落在这里几乎
+        // 看不见（用户实拍「没聚焦时边框没了」），抬到 subtle 一档
+        theme::subtle()
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -193,27 +180,19 @@ mod tests {
             .collect()
     }
 
-    /// 忙且静默超过 30 秒：标题追加「为何在等」。30 秒内一个字都不加——
-    /// 正常节奏下解释等于噪音
+    /// 运行阶段归 header，不进输入框框顶：常驻一条「working · 12s · Esc/⌃C
+    /// 中断」会把边框挤成消息条（运行状态的断言见 header 的用例）
     #[tokio::test]
-    async fn busy_title_appends_stall_reason() {
+    async fn busy_state_stays_off_the_input_title() {
         let mut app = test_app().await;
         app.phase = AppPhase::Streaming;
+        app.last_activity = Instant::now() - Duration::from_secs(31);
         let area = Rect::new(0, 0, 80, 3);
         let mut terminal = Terminal::new(TestBackend::new(80, 3)).unwrap();
 
         terminal.draw(|f| render(f, &mut app, area)).unwrap();
-        let fresh = title_text(&terminal);
-        assert!(fresh.contains("responding"), "状态词照旧: {fresh}");
-        assert!(!fresh.contains("等待模型响应"), "30 秒内不解释: {fresh}");
-
-        app.last_activity = Instant::now() - Duration::from_secs(31);
-        terminal.draw(|f| render(f, &mut app, area)).unwrap();
-        let stalled = title_text(&terminal);
-        assert!(
-            stalled.contains("·等待模型响应"),
-            "静默够久要解释: {stalled}"
-        );
-        assert!(stalled.contains("Esc/⌃C中断"), "中断提示还在: {stalled}");
+        let title = title_text(&terminal);
+        assert!(!title.contains("Esc/⌃C"), "中断提示不占框顶: {title}");
+        assert!(!title.contains("等待模型响应"), "静默原因不占框顶: {title}");
     }
 }
