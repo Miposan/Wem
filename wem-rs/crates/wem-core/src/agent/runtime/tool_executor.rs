@@ -766,11 +766,21 @@ impl AgentLoop {
 
 /// AskSink 的 runtime 实现（ask_user 的等待端）：与审批
 ///（handle_ask_permission）同构——挂起槽 + 事件广播 + select 等待。
-/// 提问超时/取消按「未回答」返回（无安全含义，与审批的 fail-safe Deny 不同）
+/// 引擎侧兜底（取消 / 窗口到点 / 通道关闭）按「放弃」返回（无安全含义，
+/// 与审批的 fail-safe Deny 不同）
 struct LoopAskSink {
     runtime: Arc<Mutex<crate::agent::runtime::AgentRuntime>>,
     event_tx: AgentEventStream,
     cancel: tokio_util::sync::CancellationToken,
+}
+
+/// 引擎侧放弃的回执：这些收尾都不是用户的选择，不能标成「用户作答」——
+/// 模型据此保守处理，历史上也看得出「没人答」而不是「答了空」
+fn dismissed_reply() -> wem_protocol::event::QuestionReply {
+    wem_protocol::event::QuestionReply {
+        answers: Vec::new(),
+        resolution: wem_protocol::event::QuestionResolution::Dismissed,
+    }
 }
 
 #[async_trait::async_trait]
@@ -779,13 +789,13 @@ impl crate::agent::tools::AskSink for LoopAskSink {
         &self,
         questions: Vec<wem_protocol::event::UserQuestion>,
         auto_resolution_ms: Option<u64>,
-    ) -> Option<Vec<wem_protocol::event::QuestionAnswer>> {
-        let (tx, rx) = tokio::sync::oneshot::channel::<Vec<wem_protocol::event::QuestionAnswer>>();
+    ) -> wem_protocol::event::QuestionReply {
+        let (tx, rx) = tokio::sync::oneshot::channel::<wem_protocol::event::QuestionReply>();
         {
             let mut rt = self.runtime.lock().await;
-            // 已有挂起交互（审批或另一提问）不排队：按未回答返回，模型可稍后重试
+            // 已有挂起交互（审批或另一提问）不排队：按放弃返回，模型可稍后重试
             if rt.pending_interaction.is_some() {
-                return None;
+                return dismissed_reply();
             }
             rt.pending_interaction = Some(PendingInteraction::Question(PendingQuestion {
                 tx,
@@ -801,8 +811,8 @@ impl crate::agent::tools::AskSink for LoopAskSink {
             auto_resolution_ms,
         });
 
-        // 10 分钟窗口（用户可能离开很久）；取消/超时/通道关闭一律按未回答
-        let answer = tokio::select! {
+        // 10 分钟窗口（用户可能离开很久）；取消/超时/通道关闭一律按放弃
+        let reply = tokio::select! {
             _ = self.cancel.cancelled() => None,
             recv = tokio::time::timeout(Duration::from_secs(600), rx) => recv.ok().and_then(|r| r.ok()),
         };
@@ -813,7 +823,7 @@ impl crate::agent::tools::AskSink for LoopAskSink {
                 rt.set_state(AgentRunState::Running);
             }
         }
-        answer
+        reply.unwrap_or_else(dismissed_reply)
     }
 }
 

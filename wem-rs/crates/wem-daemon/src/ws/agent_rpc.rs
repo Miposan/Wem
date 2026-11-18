@@ -47,9 +47,9 @@ struct SendToSubAgentParams {
 #[derive(Deserialize)]
 struct ResolveQuestionParams {
     session_id: String,
-    /// 每问的答案（按 id 映射：选中索引 + 「其它」自由文本）；
-    /// null = 用户放弃（按未回答处理）
-    answers: Option<Vec<wem_protocol::event::QuestionAnswer>>,
+    /// 提问回执：每问的答案（按 id 映射：选中索引 + 「其它」自由文本）
+    /// 加上结束原因（用户作答 / 超时自动继续 / 用户放弃）
+    reply: wem_protocol::event::QuestionReply,
 }
 
 #[derive(Deserialize)]
@@ -629,7 +629,7 @@ async fn handle_session(
         }
         wem_protocol::rpc::methods::SESSION_RESOLVE_QUESTION => {
             let p: ResolveQuestionParams = decode(params)?;
-            hub.resolve_question(&p.session_id, p.answers)
+            hub.resolve_question(&p.session_id, p.reply)
                 .await
                 .map_err(|e| AppError::Internal(format!("{e}")))?;
             to_value(json!({ "ok": true }))

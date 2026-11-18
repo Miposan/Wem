@@ -515,4 +515,34 @@ mod tests {
             "答案不被改写"
         );
     }
+
+    /// Esc 放弃：回执标 Dismissed 且不带任何答案——模型据此知道是用户主动放弃，
+    /// 而不是「用户一题都没选」
+    #[tokio::test]
+    async fn dismiss_marks_reply_as_dismissed_without_answers() {
+        use crate::app::async_ops::BackendCommand;
+        use wem_protocol::event::QuestionResolution;
+
+        let mut app = test_app().await;
+        app.phase = AppPhase::WaitingQuestion;
+        app.agent.pending_question = Some(question_ctx());
+        app.handle_question_key(key(KeyCode::Esc));
+        assert!(
+            matches!(
+                app.agent.pending_question.as_ref().unwrap().submitted,
+                Some(QuestionAnswer::Dismissed)
+            ),
+            "Esc 是放弃"
+        );
+        let reply = app
+            .drain_backend_commands()
+            .into_iter()
+            .find_map(|c| match c.command {
+                BackendCommand::Question { reply, .. } => Some(reply),
+                _ => None,
+            })
+            .expect("应发出提问回执");
+        assert_eq!(reply.resolution, QuestionResolution::Dismissed);
+        assert!(reply.answers.is_empty(), "放弃不带答案");
+    }
 }

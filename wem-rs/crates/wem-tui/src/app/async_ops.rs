@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Duration;
 
-use wem_protocol::event::QuestionAnswer;
+use wem_protocol::event::{QuestionReply, QuestionResolution};
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{
     AgentHistoryPage, CreateSessionRequest, RewindPoint, SessionSnapshot, SessionSummary,
@@ -98,7 +98,7 @@ pub(crate) enum BackendCommand {
     },
     Question {
         session_id: String,
-        answers: Option<Vec<QuestionAnswer>>,
+        reply: QuestionReply,
     },
     LoadSession {
         session_id: String,
@@ -1483,15 +1483,17 @@ async fn execute(client: Arc<dyn DaemonApi>, command: BackendCommand) -> Command
                 result,
             }
         }
-        BackendCommand::Question {
-            session_id,
-            answers,
-        } => {
-            let label = match &answers {
-                Some(answers) => format!("✓ 已回答（{} 问）", answers.len()),
-                None => "（放弃作答）".to_string(),
+        BackendCommand::Question { session_id, reply } => {
+            // 「已回答」只在用户真的选了才说：自动继续是引擎按推荐项兜底，
+            // 说成「用户已回答」会让对话流骗人
+            let label = match reply.resolution {
+                QuestionResolution::Answered => format!("✓ 已回答（{} 问）", reply.answers.len()),
+                QuestionResolution::Auto => {
+                    format!("⏱ 未作答，已按推荐项自动继续（{} 问）", reply.answers.len())
+                }
+                QuestionResolution::Dismissed => "（放弃作答）".to_string(),
             };
-            let result = client.resolve_question(&session_id, answers).await;
+            let result = client.resolve_question(&session_id, reply).await;
             CommandOutcome::QuestionResolved { label, result }
         }
         BackendCommand::LoadSession { session_id } => {
@@ -1776,7 +1778,7 @@ mod tests {
         let mut state = AsyncState::default();
         assert!(state.enqueue(BackendCommand::Question {
             session_id: "s1".into(),
-            answers: Some(Vec::new()),
+            reply: QuestionReply::default(),
         }));
         let envelope = state.outbox.pop().expect("question command");
         let result = CommandResult {

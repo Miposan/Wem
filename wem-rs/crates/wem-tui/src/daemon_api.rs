@@ -73,11 +73,11 @@ pub trait DaemonApi: Send + Sync {
         decision: &ApprovalDecision,
     ) -> Result<(), String>;
 
-    /// 回答提问（ask_user）：answers = 每问答案（按 id 映射）；None = 放弃（按未回答）
+    /// 回答提问（ask_user）：回执 = 每问答案（按 id 映射）+ 结束原因
     async fn resolve_question(
         &self,
         session_id: &str,
-        answers: Option<Vec<wem_protocol::event::QuestionAnswer>>,
+        reply: wem_protocol::event::QuestionReply,
     ) -> Result<(), String>;
 
     /// 统一回退点：有效消息边界 + 可选编辑快照

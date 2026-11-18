@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
-use wem_protocol::event::{QuestionAnswer, QuestionOption, UserQuestion};
+use wem_protocol::event::{QuestionOption, QuestionReply, QuestionResolution, UserQuestion};
 
 /// auto_resolution_ms 的合法区间（与 Codex 对齐：1-4 分钟）
 const AUTO_RESOLUTION_MIN_MS: u64 = 60_000;
@@ -90,8 +90,9 @@ impl Tool for AskUser {
          - Set `autoResolutionMs` (60000-240000) only for non-blocking questions — if the user \
            does not answer in time, the UI picks the recommended option so you can continue.\n\
          - Do NOT add an \"Other\" option yourself — the client adds one automatically.\n\
-         - If the user does not answer (timeout or cancellation), you get \"no answer\" back — \
-           then either proceed conservatively or end your turn with the question in your reply."
+         - If the user does not answer (timeout or cancellation), the result carries a closing \
+           note saying so — then either proceed conservatively or end your turn with the \
+           question in your reply."
     }
 
     fn summary(&self, _args: &serde_json::Value, result: &ToolResult) -> String {
@@ -156,27 +157,23 @@ impl Tool for AskUser {
             })
             .collect();
 
-        match ctx
+        let reply = ctx
             .resources
             .ask
             .ask(questions.clone(), auto_resolution_ms)
-            .await
-        {
-            Some(answers) => ToolResult::ok(encode_answers(&questions, &answers)),
-            None => ToolResult::ok(
-                "No answer (the user did not respond). Proceed as you see fit or finish your \
-                 turn with the question in your reply.",
-            ),
-        }
+            .await;
+        ToolResult::ok(encode_answers(&questions, &reply))
     }
 }
 
 /// 把回执编成给模型看的一行行文本：每题 + 选中项（label 与说明都带上，语义完整）
-/// + 「其它」自由文本。按 id 映射；找不到对应答案的题标「未答」
-fn encode_answers(questions: &[UserQuestion], answers: &[QuestionAnswer]) -> String {
+/// + 「其它」自由文本。按 id 映射；找不到对应答案的题标「未答」。
+/// 结尾按结束原因补一句：自动继续与用户放弃都不是「用户选了推荐项」，不标出来
+/// 模型会把兜底填的推荐项当成用户的决定
+fn encode_answers(questions: &[UserQuestion], reply: &QuestionReply) -> String {
     let mut out = String::from("User answers:\n");
     for q in questions {
-        let Some(a) = answers.iter().find(|a| a.id == q.id) else {
+        let Some(a) = reply.answers.iter().find(|a| a.id == q.id) else {
             out.push_str(&format!("- {}: (no answer)\n", q.header));
             continue;
         };
@@ -201,6 +198,12 @@ fn encode_answers(questions: &[UserQuestion], answers: &[QuestionAnswer]) -> Str
             out.push_str(&format!("- {}: {}\n", q.header, picked.join("、")));
         }
     }
+    // 各题答案照旧保留：放弃也要让模型看见「问过哪几题、都没答」
+    match reply.resolution {
+        QuestionResolution::Answered => {}
+        QuestionResolution::Auto => out.push_str("\n(用户未作答，已按推荐选项自动继续)\n"),
+        QuestionResolution::Dismissed => out.push_str("\n(用户放弃了这次提问)\n"),
+    }
     out
 }
 
@@ -208,18 +211,15 @@ fn encode_answers(questions: &[UserQuestion], answers: &[QuestionAnswer]) -> Str
 mod tests {
     use super::*;
     use crate::agent::tools::test_support;
+    use wem_protocol::event::QuestionAnswer;
 
     /// 校验：问题数 / 选项数 / id 越界被拒；合法提问走到 sink 并回填答案文案
     #[tokio::test]
     async fn validation_and_answer_roundtrip() {
-        struct Fixed(Option<Vec<QuestionAnswer>>);
+        struct Fixed(QuestionReply);
         #[async_trait::async_trait]
         impl crate::agent::tools::AskSink for Fixed {
-            async fn ask(
-                &self,
-                _q: Vec<UserQuestion>,
-                _auto: Option<u64>,
-            ) -> Option<Vec<QuestionAnswer>> {
+            async fn ask(&self, _q: Vec<UserQuestion>, _auto: Option<u64>) -> QuestionReply {
                 self.0.clone()
             }
         }
@@ -247,11 +247,14 @@ mod tests {
         assert!(no_id.content.contains("id"), "{}", no_id.content);
 
         // 合法提问 + 有回答（含「其它」自由文本）
-        ctx.resources.ask = std::sync::Arc::new(Fixed(Some(vec![QuestionAnswer {
-            id: "scope".into(),
-            selected: vec![1],
-            custom: None,
-        }])));
+        ctx.resources.ask = std::sync::Arc::new(Fixed(QuestionReply {
+            answers: vec![QuestionAnswer {
+                id: "scope".into(),
+                selected: vec![1],
+                custom: None,
+            }],
+            resolution: QuestionResolution::Answered,
+        }));
         let ok = AskUser
             .execute(
                 serde_json::json!({"questions": [{
@@ -273,8 +276,11 @@ mod tests {
             ok.content
         );
 
-        // 未回答
-        ctx.resources.ask = std::sync::Arc::new(Fixed(None));
+        // 用户放弃
+        ctx.resources.ask = std::sync::Arc::new(Fixed(QuestionReply {
+            answers: Vec::new(),
+            resolution: QuestionResolution::Dismissed,
+        }));
         let no_answer = AskUser
             .execute(
                 serde_json::json!({"questions": [{
@@ -286,9 +292,75 @@ mod tests {
             .await;
         assert!(!no_answer.is_error());
         assert!(
-            no_answer.content.contains("No answer"),
+            no_answer.content.contains("(用户放弃了这次提问)"),
             "{}",
             no_answer.content
+        );
+    }
+
+    /// 结束原因进文本：作答不加说明，自动继续 / 放弃各补一句收尾——
+    /// 模型不能把「按推荐项自动继续」当成用户选的
+    #[test]
+    fn encode_answers_marks_resolution() {
+        let questions = vec![UserQuestion {
+            id: "scope".into(),
+            header: "Scope".into(),
+            question: "which layer?".into(),
+            detail: None,
+            options: vec![
+                QuestionOption {
+                    label: "keep compat".into(),
+                    description: String::new(),
+                },
+                QuestionOption {
+                    label: "break compat".into(),
+                    description: String::new(),
+                },
+            ],
+            multi_select: false,
+        }];
+        let answers = vec![QuestionAnswer {
+            id: "scope".into(),
+            selected: vec![0],
+            custom: None,
+        }];
+
+        let answered = encode_answers(
+            &questions,
+            &QuestionReply {
+                answers: answers.clone(),
+                resolution: QuestionResolution::Answered,
+            },
+        );
+        assert!(answered.contains("Scope: keep compat"), "{answered}");
+        assert!(
+            !answered.contains("自动继续") && !answered.contains("放弃"),
+            "作答不加说明: {answered}"
+        );
+
+        let auto = encode_answers(
+            &questions,
+            &QuestionReply {
+                answers,
+                resolution: QuestionResolution::Auto,
+            },
+        );
+        assert!(
+            auto.contains("(用户未作答，已按推荐选项自动继续)"),
+            "{auto}"
+        );
+
+        let dismissed = encode_answers(
+            &questions,
+            &QuestionReply {
+                answers: Vec::new(),
+                resolution: QuestionResolution::Dismissed,
+            },
+        );
+        assert!(dismissed.contains("(用户放弃了这次提问)"), "{dismissed}");
+        assert!(
+            dismissed.contains("Scope: (no answer)"),
+            "放弃仍保留各题行: {dismissed}"
         );
     }
 }

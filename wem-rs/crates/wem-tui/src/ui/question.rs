@@ -151,6 +151,9 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
             .expect("panel_metrics 已确认存在");
         let n_opts = question.options.len();
         let typing = q.typing;
+        // 未答题数：标题与「再次提交」键位行都要报它——还有题没答时用户看不出来，
+        // 容易把半份答案发出去
+        let unanswered = q.unanswered_count();
         let free = q.custom.get(q.current).and_then(|c| c.as_ref());
         let text = free.map(|f| f.text.as_str()).unwrap_or("");
         // 折行分段与光标落点都取自编辑位（wrap_w 已在本函数开头写好）
@@ -374,8 +377,14 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
                     .add_modifier(Modifier::BOLD),
             ));
         } else if q.confirm_armed {
-            // 最后一题按过一次 ⏎：答案已锁定，再按一次才发出去
-            push("⏎", "再次提交", theme::success());
+            // 最后一题按过一次 ⏎：答案已锁定，再按一次才发出去；还有题没答就在
+            // 键位说明里报数，别让用户以为这就是全部答案
+            let desc = if unanswered > 0 {
+                format!("再次提交（{unanswered} 题未答）")
+            } else {
+                "再次提交".to_string()
+            };
+            push("⏎", &desc, theme::success());
             let (k, d) = super::hints::QUESTION_BACK;
             push(k, d, theme::error());
         } else if typing {
@@ -411,9 +420,15 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
             .and_then(|at| at.checked_duration_since(std::time::Instant::now()))
             .map(|rem| format!(" · ⏳ {} 后自动继续", fmt_countdown(rem)))
             .unwrap_or_default();
+        // 未答题数只报给用户看，k=0 不占位
+        let unanswered_note = if unanswered > 0 {
+            format!(" · 未答 {unanswered}")
+        } else {
+            String::new()
+        };
         let title = Line::from(Span::styled(
             format!(
-                " 提问 · 第 {}/{} 问{countdown} ",
+                " 提问 · 第 {}/{} 问{unanswered_note}{countdown} ",
                 q.current + 1,
                 q.questions.len()
             ),
@@ -567,5 +582,33 @@ mod tests {
         );
         assert!(flat.contains("含测试"), "描述保留: {flat}");
         assert!(flat.contains("发布"), "header 标签: {flat}");
+    }
+
+    /// 未答题数要露在标题和「再次提交」键位行上：还有题没答时用户不该以为
+    /// 按下去的就是全部答案
+    #[tokio::test]
+    async fn unanswered_count_shows_in_title_and_submit_hint() {
+        let mut app = crate::test_support::test_app().await;
+        let mut ctx = crate::test_support::question_ctx(); // 两题都还没答
+        ctx.current = 1;
+        ctx.confirm_armed = true; // 最后一题按过一次 ⏎ → 键位行给「再次提交」
+        app.agent.pending_question = Some(ctx);
+
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        term.draw(|f| render(f, Rect::new(0, 0, 60, 12), 12, &mut app))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let flat: String = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .map(|(x, y)| buf[(x, y)].symbol())
+            .collect::<String>()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(flat.contains("未答2"), "标题报未答题数: {flat}");
+        assert!(
+            flat.contains("再次提交（2题未答）"),
+            "键位行报未答题数: {flat}"
+        );
     }
 }

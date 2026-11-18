@@ -75,10 +75,10 @@ impl DaemonApi for MemoryDaemon {
     async fn resolve_question(
         &self,
         session_id: &str,
-        answers: Option<Vec<wem_protocol::event::QuestionAnswer>>,
+        reply: wem_protocol::event::QuestionReply,
     ) -> Result<(), String> {
         self.runtime
-            .resolve_question(session_id, answers)
+            .resolve_question(session_id, reply)
             .await
             .map_err(|e| format!("{e:?}"))
     }

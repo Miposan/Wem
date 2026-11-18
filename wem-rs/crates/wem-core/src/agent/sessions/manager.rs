@@ -849,17 +849,17 @@ impl SessionManager {
     }
 
     /// 回答提问（ask_user；RPC session.resolve_question）。
-    /// answers 为 None = 用户放弃（按未回答处理）
+    /// reply = 答案 + 结束原因（用户作答 / 超时自动继续 / 用户放弃）
     pub async fn resolve_question(
         &self,
         id: &str,
-        answers: Option<Vec<wem_protocol::event::QuestionAnswer>>,
+        reply: wem_protocol::event::QuestionReply,
     ) -> Result<(), crate::agent::sessions::ResolveQuestionError> {
         let session = self
             .commands()
             .live(id)
             .ok_or(crate::agent::sessions::ResolveQuestionError::SessionNotFound)?;
-        session.resolve_question(answers).await
+        session.resolve_question(reply).await
     }
 
     pub async fn update_user_context(

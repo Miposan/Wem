@@ -3,7 +3,7 @@
 //! 变化的理由：人机协作的交互形态会变（审批、提问、环境上下文）。挂起者可能
 //! 是主 agent，也可能是任一子 agent——approval_id 是唯一路由键。
 
-use wem_protocol::event::AgentRunState;
+use wem_protocol::event::{AgentRunState, QuestionResolution};
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::UserContext;
 
@@ -64,12 +64,13 @@ impl Session {
     }
 
     /// 回答提问（ask_user 的回执入口，RPC session.resolve_question 调用）：
-    /// answers = 每问的答案（按 id 映射）；None = 用户放弃（按未回答处理——
-    /// 挂起通道直接关闭，等待端得「未回答」）。工具只给主 agent，挂起槽
+    /// reply = 每问的答案（按 id 映射）+ 结束原因。结束原因原样带给等待端：
+    /// 「用户作答」「超时自动继续」「用户放弃」在工具结果里必须可分辨。
+    /// 工具只给主 agent，挂起槽
     /// 只在主 runtime——不必像审批那样遍历成员表
     pub async fn resolve_question(
         &self,
-        answers: Option<Vec<wem_protocol::event::QuestionAnswer>>,
+        reply: wem_protocol::event::QuestionReply,
     ) -> Result<(), ResolveQuestionError> {
         let _lease = self
             .work_lease()
@@ -86,13 +87,13 @@ impl Session {
             }
             pending
         };
-        match answers {
-            Some(a) => pending
-                .tx
-                .send(a)
-                .map_err(|_| ResolveQuestionError::QuestionChannelClosed),
-            // 放弃：drop 发送端 → 等待端 recv 失败 → 「未回答」。不是错误
-            None => Ok(()),
+        let dismissed = reply.resolution == QuestionResolution::Dismissed;
+        match pending.tx.send(reply) {
+            Ok(()) => Ok(()),
+            // 放弃送不出去不算错：等待端已不在（引擎侧窗口到点 / 取消）时它本来
+            // 就按放弃收尾，用户的决定没丢；作答送不出去才要让用户知道
+            Err(_) if dismissed => Ok(()),
+            Err(_) => Err(ResolveQuestionError::QuestionChannelClosed),
         }
     }
 

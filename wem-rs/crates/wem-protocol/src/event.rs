@@ -157,6 +157,25 @@ pub struct QuestionAnswer {
     pub custom: Option<String>,
 }
 
+/// 提问回执的结束原因：区分「用户作答」「超时自动继续」「用户放弃」。
+/// 只传答案会让模型与历史无法分辨「用户选了 A」和「用户没答、按推荐继续」
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionResolution {
+    #[default]
+    Answered,
+    Auto,
+    Dismissed,
+}
+
+/// 一批提问回执：答案（未答的题在这里是空 selected）+ 结束原因
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+pub struct QuestionReply {
+    pub answers: Vec<QuestionAnswer>,
+    #[serde(default)]
+    pub resolution: QuestionResolution,
+}
+
 /// 通过 broadcast channel 发出的事件
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]

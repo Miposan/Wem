@@ -52,7 +52,7 @@ pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
             background: execution.background.clone(),
             tasks: execution.tasks.clone(),
             file_tracker: execution.file_tracker.clone(),
-            // 默认按「未回答」返回；需要断言回答的测试自行替换（见 ask_ops 测试）
+            // 默认按「放弃」返回；需要断言回答的测试自行替换（见 ask_ops 测试）
             ask: Arc::new(NoAnswer),
             // 默认不落快照（测试不触碰真实数据目录）
             snapshot: Arc::new(|_| {}),
@@ -69,7 +69,7 @@ impl super::HistoryQuerySource for EmptyHistory {
     }
 }
 
-/// 测试用 AskSink：恒返回「未回答」
+/// 测试用 AskSink：恒返回「放弃」回执
 struct NoAnswer;
 
 #[async_trait::async_trait]
@@ -78,7 +78,10 @@ impl super::AskSink for NoAnswer {
         &self,
         _questions: Vec<wem_protocol::event::UserQuestion>,
         _auto_resolution_ms: Option<u64>,
-    ) -> Option<Vec<wem_protocol::event::QuestionAnswer>> {
-        None
+    ) -> wem_protocol::event::QuestionReply {
+        wem_protocol::event::QuestionReply {
+            answers: Vec::new(),
+            resolution: wem_protocol::event::QuestionResolution::Dismissed,
+        }
     }
 }

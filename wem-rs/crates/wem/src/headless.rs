@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use wem_protocol::event::AgentEvent;
+use wem_protocol::event::{AgentEvent, QuestionReply, QuestionResolution};
 use wem_tui::daemon_api::DaemonApi;
 
 /// 非交互执行主流程。返回进程退出码（0 成功 / 1 失败）
@@ -102,7 +102,15 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
                     "\n[question] 无人回答（{} 问）— 按未回答继续",
                     questions.len()
                 );
-                let _ = client.resolve_question(&session_id, None).await;
+                let _ = client
+                    .resolve_question(
+                        &session_id,
+                        QuestionReply {
+                            answers: Vec::new(),
+                            resolution: QuestionResolution::Dismissed,
+                        },
+                    )
+                    .await;
                 failed = true;
             }
             Ok(AgentEvent::RunSettled) => break,

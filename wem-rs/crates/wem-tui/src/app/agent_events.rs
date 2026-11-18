@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
 
-use wem_protocol::event::{AgentEvent, Phase};
+use wem_protocol::event::{AgentEvent, Phase, QuestionReply, QuestionResolution};
 use wem_protocol::message::{ContentBlock, Message};
 use wem_protocol::permission::ApprovalDecision;
 use wem_protocol::session::{InboundSource, SessionRoster};
@@ -593,15 +593,24 @@ impl App {
         else {
             return;
         };
-        let answers = match submitted {
-            QuestionAnswer::Picked(answers) => Some(answers),
-            QuestionAnswer::Dismissed => None,
+        let reply = match submitted {
+            QuestionAnswer::Picked(answers) => QuestionReply {
+                answers,
+                resolution: QuestionResolution::Answered,
+            },
+            QuestionAnswer::Auto(answers) => QuestionReply {
+                answers,
+                resolution: QuestionResolution::Auto,
+            },
+            // 放弃不带任何答案：模型据结束原因知道这是用户主动放弃，
+            // 而不是「用户一题都没选」
+            QuestionAnswer::Dismissed => QuestionReply {
+                answers: Vec::new(),
+                resolution: QuestionResolution::Dismissed,
+            },
         };
         let session_id = self.agent.session_id.clone();
-        if self.request_backend(BackendCommand::Question {
-            session_id,
-            answers,
-        }) {
+        if self.request_backend(BackendCommand::Question { session_id, reply }) {
             self.phase = AppPhase::ExecutingTools;
             // 同上：作答即重新开始等模型的下一步
             self.touch_activity();
@@ -622,8 +631,9 @@ impl App {
         if Instant::now() < deadline {
             return;
         }
+        // 标 Auto 而不是 Picked：填进去的是推荐项，不是用户的选择
         let answers = q.auto_resolve_answers();
-        q.submitted = Some(super::agent_comm::QuestionAnswer::Picked(answers));
+        q.submitted = Some(super::agent_comm::QuestionAnswer::Auto(answers));
     }
 
     /// 提问是否在自动解决倒计时中（run.rs 的 animating 判定）
@@ -919,6 +929,46 @@ mod tests {
                 .any(|e| matches!(e, ChatEntry::Error { text } if text.contains("回答失败"))),
             "失败要提示一次"
         );
+    }
+
+    /// 超时自动解决：回执标 Auto 而不是 Answered——「用户没答、按推荐继续」与
+    /// 「用户选了推荐项」在模型和历史眼里必须分得开
+    #[tokio::test]
+    async fn auto_resolve_marks_reply_as_auto() {
+        use crate::app::agent_comm::QuestionAnswer;
+        use crate::app::async_ops::BackendCommand;
+
+        let mut app = test_app().await;
+        let mut ctx = crate::test_support::question_ctx();
+        // 截止时刻已过且用户没有任何交互 → 到点自动解决
+        ctx.auto_resolve_at = Some(Instant::now() - Duration::from_secs(1));
+        app.phase = AppPhase::WaitingQuestion;
+        app.agent.pending_question = Some(ctx);
+
+        app.maybe_auto_resolve_question();
+        assert!(
+            matches!(
+                app.agent.pending_question.as_ref().unwrap().submitted,
+                Some(QuestionAnswer::Auto(_))
+            ),
+            "超时应落成 Auto"
+        );
+
+        app.request_question_answer();
+        let reply = app
+            .drain_backend_commands()
+            .into_iter()
+            .find_map(|c| match c.command {
+                BackendCommand::Question { reply, .. } => Some(reply),
+                _ => None,
+            })
+            .expect("应发出提问回执");
+        assert_eq!(
+            reply.resolution,
+            QuestionResolution::Auto,
+            "结束原因是自动继续"
+        );
+        assert_eq!(reply.answers.len(), 2, "两题都按推荐项填了答案");
     }
 
     /// 排队消息被消费时，先落定上一轮的助手回复——否则这条用户消息（entry）会

@@ -479,11 +479,11 @@ impl DaemonApi for AgentClient {
     async fn resolve_question(
         &self,
         session_id: &str,
-        answers: Option<Vec<wem_protocol::event::QuestionAnswer>>,
+        reply: wem_protocol::event::QuestionReply,
     ) -> Result<(), String> {
         self.rpc::<Value>(
             wem_protocol::rpc::methods::SESSION_RESOLVE_QUESTION,
-            json!({ "session_id": session_id, "answers": answers }),
+            json!({ "session_id": session_id, "reply": reply }),
         )
         .await
         .map(|_| ())

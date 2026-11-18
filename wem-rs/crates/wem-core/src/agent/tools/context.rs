@@ -39,7 +39,8 @@ pub struct ToolEnv {
 
 /// 提问出口（ask_user 专用）：把问题推给客户端并等待回执。
 /// 实现由 runtime 层注入（与审批共用挂起/等待/超时的同一套运行时机制）。
-/// 返回每问的答案（按 id 映射）；None = 用户未回答（超时/取消）。
+/// 返回的是回执（每问答案 + 结束原因），不是裸答案：用户作答、超时自动继续、
+/// 用户放弃三者必须可分辨——只回答案时「按推荐项继续」会被模型当成用户选的。
 /// auto_resolution_ms = 非阻塞问题的自动解决窗口（客户端到点按推荐项/最佳判断处理）
 #[async_trait::async_trait]
 pub trait AskSink: Send + Sync {
@@ -47,7 +48,7 @@ pub trait AskSink: Send + Sync {
         &self,
         questions: Vec<wem_protocol::event::UserQuestion>,
         auto_resolution_ms: Option<u64>,
-    ) -> Option<Vec<wem_protocol::event::QuestionAnswer>>;
+    ) -> wem_protocol::event::QuestionReply;
 }
 
 /// 快照出口（编辑工具落盘前调用）：把目标文件原文存入本轮编辑快照点

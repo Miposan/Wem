@@ -311,14 +311,29 @@ impl PendingQuestionCtx {
             })
             .collect()
     }
+
+    /// 未答题数（含当前题）：既没选项也没「其它」文本的题。面板标题与
+    /// 「再次提交」键位行都报它；自动解决也按同一判据决定哪题要填推荐项
+    pub fn unanswered_count(&self) -> usize {
+        (0..self.questions.len())
+            .filter(|&i| {
+                self.selected.get(i).is_none_or(|s| s.is_empty())
+                    && self.custom.get(i).is_none_or(|c| c.is_none())
+            })
+            .count()
+    }
 }
 
-/// 提问的提交结果（key_handling 置位，tick 消费发送）
+/// 提问的提交结果（按键 / 自动解决置位，提交时发给 daemon）。
+/// 三态与 QuestionResolution 一一对应——超时按推荐项继续不是用户的决定，
+/// 不能混进「用户作答」那一态
 #[derive(Debug, Clone)]
 pub enum QuestionAnswer {
-    /// 各问的答案（按 id 映射）
+    /// 用户作答
     Picked(Vec<wem_protocol::event::QuestionAnswer>),
-    /// 用户放弃回答（按未回答处理）
+    /// 超时：按推荐项继续（答案里有内容，但结束原因不是用户决定的）
+    Auto(Vec<wem_protocol::event::QuestionAnswer>),
+    /// 用户放弃
     Dismissed,
 }
 
@@ -491,6 +506,17 @@ mod tests {
         let a = c.auto_resolve_answers();
         assert_eq!(a[0].selected, vec![1], "已答保留");
         assert_eq!(a[1].selected, vec![0], "未答按下标 0 填");
+    }
+
+    /// 未答题数：「没选项也没「其它」文本」才算——用了「其它」就不再需要推荐项
+    #[test]
+    fn unanswered_counts_only_empty_questions() {
+        let mut c = ctx();
+        assert_eq!(c.unanswered_count(), 2, "两题都空");
+        c.selected[0] = vec![1];
+        assert_eq!(c.unanswered_count(), 1, "选了一项就不再算未答");
+        c.custom[1] = Some(FreeText::new());
+        assert_eq!(c.unanswered_count(), 0, "「其它」文本也是答案");
     }
 
     /// 「其它」项的下标 = 选项数（客户端自动追加，模型不写）
