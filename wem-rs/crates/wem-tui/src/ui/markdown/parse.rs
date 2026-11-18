@@ -224,11 +224,6 @@ pub enum MdBlock {
         lang: String,
         lines: Vec<Vec<Span<'static>>>,
     },
-    /// 块级公式（`$$...$$`）：已由 math::render_display_latex 排成二维文本，
-    /// 每行一条（分式是「分子 / 横线 / 分母」三行）
-    MathDisplay {
-        lines: Vec<String>,
-    },
     /// 表格
     Table {
         aligns: Vec<Alignment>,
@@ -271,8 +266,7 @@ pub fn parse(text: &str) -> ParsedMarkdown {
     let mut cur_row: Vec<String> = Vec::new();
     let mut cur_cell = String::new();
 
-    // ENABLE_MATH：$...$ / $$...$$ 交给本地的 math 渲染器转成 Unicode
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_MATH;
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let parser = Parser::new_ext(text, opts);
 
     for event in parser {
@@ -472,24 +466,6 @@ pub fn parse(text: &str) -> ParsedMarkdown {
                 c.into_string(),
                 Style::default().fg(theme::accent()).bg(theme::code_bg()),
             )),
-            // 行内公式：$...$ → 压成一行 Unicode（e^{i\pi} → e^(iπ)）。
-            // 转换失败时 render_inline_latex 会把原文原样带回，不丢内容
-            Event::InlineMath(latex) => {
-                let rendered = super::math::render_inline_latex(&latex);
-                spans.push(Span::styled(rendered, super::math::inline_style()));
-            }
-            // 块级公式：$$...$$ → 二维排版（分式真的画成上下三行），独占一段
-            Event::DisplayMath(latex) => {
-                if !spans.is_empty() {
-                    blocks.push(MdBlock::Paragraph {
-                        spans: std::mem::take(&mut spans),
-                    });
-                }
-                blocks.push(MdBlock::MathDisplay {
-                    lines: super::math::render_display_latex(&latex),
-                });
-                blocks.push(MdBlock::Blank);
-            }
             Event::SoftBreak => spans.push(Span::raw(" ")),
             Event::HardBreak => {
                 if !spans.is_empty() {
@@ -579,37 +555,6 @@ pub fn stable_prefix_len(text: &str, from: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 行内公式：$...$ 压成一行 Unicode，且带斜体样式（转换失败保留原文）
-    #[test]
-    fn inline_math_becomes_unicode_text() {
-        let parsed = parse(r"Euler: $e^{i\pi} + 1 = 0$");
-        let MdBlock::Paragraph { spans } = &parsed.blocks[0] else {
-            panic!("应是段落: {:?}", parsed.blocks);
-        };
-        let math = spans
-            .iter()
-            .find(|s| {
-                s.style
-                    .add_modifier
-                    .contains(ratatui::style::Modifier::ITALIC)
-            })
-            .expect("公式 span");
-        assert_eq!(math.content, "e^(iπ) + 1 = 0");
-    }
-
-    /// 块级公式：$$\frac{x+1}{y}$$ 排成三行（分子 / 横线 / 分母），独占一段
-    #[test]
-    fn display_math_is_laid_out_as_lines() {
-        let parsed = parse(r"$$\frac{x+1}{y}$$");
-        let MdBlock::MathDisplay { lines } = &parsed.blocks[0] else {
-            panic!("应是块级公式: {:?}", parsed.blocks);
-        };
-        assert_eq!(
-            lines,
-            &vec![" x+1 ".to_string(), "─────".into(), "  y  ".into()]
-        );
-    }
 
     /// 稳定前缀：空行、新块起始行（标题 / 列表项）、围栏闭合处都是边界；
     /// 围栏内的空行不算；续扫（from）只看向后的内容
