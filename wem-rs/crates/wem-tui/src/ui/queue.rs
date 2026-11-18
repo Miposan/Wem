@@ -21,6 +21,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
+use unicode_width::UnicodeWidthStr;
 
 use super::theme;
 use crate::app::App;
@@ -38,10 +39,12 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
     if queued.is_empty() {
         return;
     }
-    let budget = (area.width as usize).saturating_sub(6).max(8);
+    let width = area.width as usize;
+    let budget = width.saturating_sub(4).max(8);
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(2);
 
-    // 首行：排队现状 + 条数 + 档位分布 + 取回键。混合档位时报计数分布
+    // 首行：待发条数 + 档位分布 +（右缘）取回键。队列是用户自己的安排，
+    // 不是异常——用 accent 标记、不用告警色。混合档位时报计数分布
     //（只报队首档位会在 2 条 steer + 1 条 follow-up 时误导：另两条何时
     // 生效看不出来）；全同档位保持单档位文案
     use wem_protocol::session::DeliveryMode;
@@ -55,21 +58,29 @@ pub fn render(f: &mut Frame, area: Rect, app: &App) {
         (_, 0) => "下一步生效".to_string(),
         (s, f) => format!("{s} 条下一步 / {f} 条轮后"),
     };
-    lines.push(Line::from(vec![
-        Span::styled(" ⌛ 排队中 ", Style::default().fg(theme::warning())),
+    let mut head = vec![
+        Span::styled(" ◷ ", Style::default().fg(theme::accent())),
         Span::styled(
-            format!("{} 条", queued.len()),
+            format!("待发 {} 条", queued.len()),
             Style::default().fg(theme::text()),
         ),
         Span::styled(format!(" · {hint}"), Style::default().fg(theme::subtle())),
-        Span::styled(" · ⌥↑ 取回", Style::default().fg(theme::subtle())),
-    ]));
+    ];
+    // 取回键右缘对齐（与 header 芯片同一手法）：左段说完「排了什么」，
+    // 操作提示贴右边，中间是弹性空白而不是又一个「·」
+    let key = "⌥↑ 取回";
+    let left_w: usize = head.iter().map(|s| s.width()).sum();
+    let pad = width.saturating_sub(left_w + key.width()).max(1);
+    head.push(Span::raw(" ".repeat(pad)));
+    head.push(Span::styled(key, Style::default().fg(theme::subtle())));
+    lines.push(Line::from(head));
 
-    // 次行：只给最近一条（压平截断的正文）
+    // 次行：只给最近一条（压平截断的正文）。它是用户自己写的内容，用
+    // inactive 而不是 subtle——待发 ≠ 可以读不清
     if let Some(last) = queued.last() {
         let flat = last.text.split_whitespace().collect::<Vec<_>>().join(" ");
         lines.push(Line::from(vec![
-            Span::styled("   ↳ ", Style::default().fg(theme::subtle())),
+            Span::styled("   ", Style::default()),
             Span::styled(
                 super::text::truncate_width(&flat, budget),
                 Style::default().fg(theme::inactive()),
@@ -169,8 +180,7 @@ mod tests {
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
-        assert!(text.contains("排队中"), "{text}");
-        assert!(text.contains("3条"), "条数: {text}");
+        assert!(text.contains("待发3条"), "条数: {text}");
         assert!(text.contains("⌥↑取回"), "取回键: {text}");
         assert!(text.contains("消息2"), "最近一条: {text}");
         assert!(!text.contains("消息0"), "更早的条目不铺开: {text}");

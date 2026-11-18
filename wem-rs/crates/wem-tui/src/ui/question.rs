@@ -14,6 +14,10 @@
 //!
 //! 交互见 key_handling::handle_question_key。
 
+use super::text::{fill_bg, truncate_width};
+use super::theme;
+use crate::app::App;
+use crate::app::input::wrap_rows;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -21,12 +25,6 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
 };
-use unicode_width::UnicodeWidthStr;
-
-use super::text::{fill_bg, truncate_width};
-use super::theme;
-use crate::app::App;
-use crate::app::input::wrap_rows;
 
 /// 「其它…」项前缀「 ✎ 其它… 」的显示宽度：自由文本折行续行缩进到此列，
 /// 光标列也从这一列起算
@@ -47,11 +45,11 @@ struct Panel {
     overflow: bool,
 }
 
-/// 选项行主色：选中行用高对比前景（配整行 select_bg 底色），其余用正文色
+/// 选项标签色：光标行加粗（配整行浅色底），其余正文色
 fn option_style(at_cursor: bool) -> Style {
     if at_cursor {
         Style::default()
-            .fg(theme::select_fg())
+            .fg(theme::text())
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(theme::text())
@@ -169,13 +167,13 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
         let total = n_opts + other_lines;
 
         let mut lines: Vec<Line<'static>> = Vec::new();
-        // 问题行：header 徽标 + 问题文字（多选题后缀「可多选」提示）
+        // 问题行：header 作淡色标签（不再是整块 accent 底色——大色块是界面里
+        // 最吵的东西），问题正文色，多选提示压到 subtle
         let mut head = vec![
             Span::styled(
                 format!(" {} ", question.header),
                 Style::default()
-                    .fg(theme::on_accent())
-                    .bg(theme::accent())
+                    .fg(theme::accent())
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
@@ -187,7 +185,7 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
         if question.multi_select {
             head.push(Span::styled(
                 "（可多选）",
-                Style::default().fg(theme::warning()),
+                Style::default().fg(theme::subtle()),
             ));
         }
         lines.push(Line::from(head));
@@ -224,39 +222,42 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
 
         for line in start..(start + shown).min(total) {
             if line < n_opts {
-                // 选项行：多选 [x]/[ ];单选光标行用 ▸，非光标行留白
+                // 选项行：左缘 ▸ 标光标（单选用）、☑/☐ 标勾选态（多选用）；
+                // 序号右对齐成两列（十项以上也对得齐）压暗，标签正文色
                 let opt = &question.options[line];
                 let at_cursor = line == q.cursor;
-                let marker = if question.multi_select {
-                    if selected.contains(&line) {
-                        "[x]"
-                    } else {
-                        "[ ]"
-                    }
-                } else if at_cursor {
-                    "▸"
+                let mut spans = vec![if !question.multi_select && at_cursor {
+                    Span::styled(" ▸ ", Style::default().fg(theme::accent()))
                 } else {
-                    " "
-                };
-                let mut spans = vec![Span::styled(
-                    format!(" {marker} {}. {}", line + 1, opt.label),
-                    option_style(at_cursor),
-                )];
+                    Span::raw("   ")
+                }];
+                if question.multi_select {
+                    spans.push(if selected.contains(&line) {
+                        Span::styled("☑ ", Style::default().fg(theme::accent()))
+                    } else {
+                        Span::styled("☐ ", Style::default().fg(theme::subtle()))
+                    });
+                }
+                spans.push(Span::styled(
+                    format!("{:>2}  ", line + 1),
+                    Style::default().fg(theme::subtle()),
+                ));
+                spans.push(Span::styled(opt.label.clone(), option_style(at_cursor)));
                 if !opt.description.is_empty() {
-                    let used = 9 + UnicodeWidthStr::width(opt.label.as_str());
-                    let budget = content_w.saturating_sub(used).max(8);
+                    let used: usize = spans.iter().map(|s| s.width()).sum();
+                    let budget = content_w.saturating_sub(used + 2).max(8);
                     spans.push(Span::styled(
                         format!("  {}", truncate_width(&opt.description, budget)),
                         Style::default().fg(if at_cursor {
-                            theme::select_fg()
-                        } else {
                             theme::inactive()
+                        } else {
+                            theme::subtle()
                         }),
                     ));
                 }
                 let mut l = Line::from(spans);
                 if at_cursor {
-                    fill_bg(&mut l, area.width as usize, theme::select_bg());
+                    fill_bg(&mut l, area.width as usize, theme::surface_raised());
                 }
                 lines.push(l);
             } else {
@@ -294,21 +295,38 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
                     }
                     lines.push(Line::from(spans));
                 } else {
-                    // 选项态：1 行预览（光标行整行铺底色；有内容则尾部预览）
+                    // 选项态：1 行预览（光标行浅色底；有内容则尾部预览）
                     let at_cursor = q.cursor == n_opts;
-                    let mut spans = vec![Span::styled(
-                        format!(" {} 其它…", if at_cursor { "✎" } else { " " }),
-                        option_style(at_cursor),
-                    )];
+                    let mut spans = vec![
+                        if at_cursor {
+                            Span::styled(" ▸ ", Style::default().fg(theme::accent()))
+                        } else {
+                            Span::raw("   ")
+                        },
+                        Span::styled(
+                            "✎ 其它…",
+                            Style::default()
+                                .fg(if at_cursor {
+                                    theme::text()
+                                } else {
+                                    theme::inactive()
+                                })
+                                .add_modifier(if at_cursor {
+                                    Modifier::BOLD
+                                } else {
+                                    Modifier::empty()
+                                }),
+                        ),
+                    ];
                     if !text.is_empty() {
                         spans.push(Span::styled(
                             format!(" {}", truncate_width(text, text_w)),
-                            Style::default().fg(theme::inactive()),
+                            Style::default().fg(theme::subtle()),
                         ));
                     }
                     let mut l = Line::from(spans);
                     if at_cursor {
-                        fill_bg(&mut l, area.width as usize, theme::select_bg());
+                        fill_bg(&mut l, area.width as usize, theme::surface_raised());
                     }
                     lines.push(l);
                 }
@@ -336,7 +354,7 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
             ));
             hint.push(Span::styled(
                 format!(" {desc}"),
-                Style::default().fg(theme::text()),
+                Style::default().fg(theme::subtle()),
             ));
         };
         if q.submitted.is_some() {
@@ -381,11 +399,11 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
         }
         lines.push(Line::from(hint));
 
-        // 顶部标题给「问题进度」；上下两条横线（与输入框同款），面板贴着底部
+        // 顶部标题给「问题进度」；上下两条细线（与输入框同款），面板贴底部
         let title = Line::from(Span::styled(
-            format!(" ❓ 提问 · 第 {}/{} 问 ", q.current + 1, q.questions.len()),
+            format!(" 提问 · 第 {}/{} 问 ", q.current + 1, q.questions.len()),
             Style::default()
-                .fg(theme::warning())
+                .fg(theme::accent())
                 .add_modifier(Modifier::BOLD),
         ));
         (title, lines, cursor_pos)
@@ -394,7 +412,7 @@ pub fn render(f: &mut Frame, area: Rect, full_h: u16, app: &mut App) {
     let block = Block::default()
         .title(title)
         .borders(Borders::TOP | Borders::BOTTOM)
-        .border_style(Style::default().fg(theme::warning()));
+        .border_style(Style::default().fg(theme::subtle()));
     f.render_widget(Paragraph::new(lines).block(block), area);
 
     // 输入态给真实终端光标（钳到面板内，防越界）
@@ -475,5 +493,63 @@ mod tests {
         let three = compute_layout(40, 2, 3, false);
         assert_eq!(one.height, 7);
         assert_eq!(three.height, 9, "「其它」3 行 → 面板高 +2");
+    }
+
+    /// 选项行样式：多选勾选态用 ☑/☐（不再是 [x] 方括号），序号压暗、
+    /// 描述保留在标签后
+    #[tokio::test]
+    async fn option_rows_use_check_marks_and_quiet_numbers() {
+        use crate::app::agent_comm::PendingQuestionCtx;
+        let mut app = crate::test_support::test_app().await;
+        app.agent.pending_question = Some(PendingQuestionCtx {
+            questions: vec![wem_protocol::event::UserQuestion {
+                id: "q1".into(),
+                header: "发布".into(),
+                question: "提交范围？".into(),
+                detail: None,
+                options: vec![
+                    wem_protocol::event::QuestionOption {
+                        label: "全部".into(),
+                        description: "含测试".into(),
+                    },
+                    wem_protocol::event::QuestionOption {
+                        label: "只 TUI".into(),
+                        description: String::new(),
+                    },
+                ],
+                multi_select: true,
+            }],
+            current: 0,
+            cursor: 1,
+            selected: vec![vec![0]],
+            custom: vec![None],
+            typing: false,
+            auto_resolution_ms: None,
+            auto_resolve_at: None,
+            interacted: true,
+            submitted: None,
+        });
+
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        term.draw(|f| render(f, Rect::new(0, 0, 60, 12), 12, &mut app))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let text: String = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(flat.contains("☑1全部"), "已勾选项: {flat}");
+        assert!(flat.contains("☐2只TUI"), "未勾选项: {flat}");
+        assert!(
+            !flat.contains("[x]") && !flat.contains("[ ]"),
+            "方括号勾选已换掉: {flat}"
+        );
+        assert!(flat.contains("含测试"), "描述保留: {flat}");
+        assert!(flat.contains("发布"), "header 标签: {flat}");
     }
 }
