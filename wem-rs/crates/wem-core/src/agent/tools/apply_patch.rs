@@ -630,10 +630,16 @@ impl Tool for ApplyPatch {
         }
 
         if fail_count > 0 {
-            // 部分失败标 error：agent 应重试失败的文件；也计入连续失败保护
+            // 有失败就标 error：agent 应重试失败的文件；也计入连续失败保护
             // （否则模型可无限发半失败 patch，MAX_CONSECUTIVE 兜底失效）
-            // 计数与「怎么重试」只在 output 尾部说一遍，头里不重复
-            ToolResult::error(format!("Patch partially failed:\n{output}"))
+            // 计数与「怎么重试」只在 output 尾部说一遍，头里不重复。
+            // 头一句按事实说：全失败是 failed，部分成功才是 partially applied
+            let head = if success_count == 0 {
+                "Patch failed:"
+            } else {
+                "Patch partially applied:"
+            };
+            ToolResult::error(format!("{head}\n{output}"))
         } else {
             ToolResult::ok(format!(
                 "All {} file(s) updated successfully.\n{}",
