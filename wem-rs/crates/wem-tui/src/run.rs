@@ -252,24 +252,39 @@ pub async fn run(
         if should_draw {
             last_draw = Some(std::time::Instant::now());
             app.needs_redraw = false;
-            // synchronized output（BSU/ESU）：整帧原子提交防撕裂；
-            // 不识别这两个私有序列的老终端会直接忽略（安全）
-            let mut out = std::io::stdout();
-            let _ = std::io::Write::write_all(&mut out, b"\x1b[?2026h");
-            terminal.draw(|f| ui::render(f, &mut app))?;
-            let _ = std::io::Write::write_all(&mut out, b"\x1b[?2026l");
-            let _ = std::io::Write::flush(&mut out);
+            if had_input {
+                // 输入帧只改输入区几格：直接画。**不包同步输出块**——那要把
+                // 一帧拆成「BSU / 帧 / ESU」两次 flush，按键回显因此被推迟到
+                // 第二次提交（体感就是「输入有缓冲」）。撕裂风险也只在大面积
+                // 重绘的动画帧上才值得防
+                terminal.draw(|f| ui::render(f, &mut app))?;
+            } else {
+                // 动画/状态帧：整帧原子提交防撕裂；不识别这两个私有序列的
+                // 老终端会直接忽略（安全）
+                let mut out = std::io::stdout();
+                let _ = std::io::Write::write_all(&mut out, b"\x1b[?2026h");
+                terminal.draw(|f| ui::render(f, &mut app))?;
+                let _ = std::io::Write::write_all(&mut out, b"\x1b[?2026l");
+                let _ = std::io::Write::flush(&mut out);
+            }
 
             // 光标在同步更新块**之外**落位：ratatui 把「显示 + 定位」放在块内
             // （draw 内部），而部分终端的同步输出实现里块内的光标指令不生效——
             // 症状正是「输入框有焦点却看不到光标」。这里拿渲染层记下的同一份
             // 落点在 ESU 之后再落一次（越界钳到屏幕内）
-            let pos = app.cursor_pos.map(|(x, y)| match terminal.size() {
-                Ok(size) => (
-                    x.min(size.width.saturating_sub(1)),
-                    y.min(size.height.saturating_sub(1)),
-                ),
-                Err(_) => (x, y),
+            // 位置没变时连 terminal.size() 都不必查（Windows 上是每次一次
+            // 控制台 API 调用，落在按键回显的路径上）
+            let pos = app.cursor_pos.map(|(x, y)| {
+                if last_cursor == Some((x, y)) {
+                    return (x, y);
+                }
+                match terminal.size() {
+                    Ok(size) => (
+                        x.min(size.width.saturating_sub(1)),
+                        y.min(size.height.saturating_sub(1)),
+                    ),
+                    Err(_) => (x, y),
+                }
             });
             match pos {
                 Some((x, y)) => {
