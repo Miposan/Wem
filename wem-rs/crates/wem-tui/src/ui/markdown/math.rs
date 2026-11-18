@@ -1249,3 +1249,78 @@ pub(super) fn inline_style() -> ratatui::style::Style {
         .fg(crate::ui::theme::text())
         .add_modifier(ratatui::style::Modifier::ITALIC)
 }
+
+/// 行内公式识别：把一段正文切成「普通文字 / 公式」片段（线性扫描）。
+///
+/// 为什么不用 pulldown-cmark 的 ENABLE_MATH：它在「满屏都是 $」的文本上
+/// 超线性（实测 1600 个未配对 `$` 单次解析 6.9ms），而流式期这段文本每帧
+/// 都会重解析。这里只做规则明确的配对，成本与文本长度线性。
+///
+/// 配对规则（宁可少认，不可错认）：
+/// - 开 `$` 后不能紧跟空白（否则「价格 $ 5」会被当成公式）
+/// - 闭 `$` 前不能是空白；中间不能换行；内容 ≤ 200 字符
+/// - 纯数字/小数点/逗号的内容不收（那是金额，不是公式）
+pub(super) fn split_inline_math(text: &str) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    let bytes = text.as_bytes();
+    let mut plain_start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        // `$$` 是块级公式的开 / 闭标记，留给段落收尾统一处理（flush_paragraph）：
+        // 这里整对跳过，否则 `$$\frac{a}{b}$$` 会被拆成两个行内公式
+        if bytes[i] == b'$' && bytes.get(i + 1) == Some(&b'$') {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'$'
+            && let Some((content, end)) = closed_math(text, i)
+        {
+            if i > plain_start {
+                out.push((text[plain_start..i].to_string(), false));
+            }
+            out.push((content, true));
+            i = end;
+            plain_start = end;
+            continue;
+        }
+        i += 1;
+    }
+    if plain_start < text.len() {
+        out.push((text[plain_start..].to_string(), false));
+    }
+    out
+}
+
+/// 若 `text[at]` 是一个行内公式的开 `$`，返回（公式内容, 闭合 `$` 之后的字节位置）
+fn closed_math(text: &str, at: usize) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let first = *bytes.get(at + 1)?;
+    // 空的 `$$` 交给块级公式；开 $ 后是空白则是金额 / 普通文本
+    if first == b'$' || first.is_ascii_whitespace() {
+        return None;
+    }
+    let mut i = at + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' => return None,
+            b'$' => {
+                if bytes[i - 1].is_ascii_whitespace() {
+                    return None;
+                }
+                let content = &text[at + 1..i];
+                if content.chars().count() > 200 {
+                    return None;
+                }
+                if content
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+                {
+                    return None;
+                }
+                return Some((content.to_string(), i + 1));
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}

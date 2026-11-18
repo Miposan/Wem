@@ -1,5 +1,5 @@
-//! 手动基准：按键回显路径的两段成本——「处理一个字符」与「画一帧」。
-//! 不作为回归门槛，改渲染/按键路径后跑一次确认没退化：
+//! 手动基准：按键回显路径的两段成本——「处理一个字符」与「画一帧」，
+//! 外加「解析一条含公式的正文」。不作为回归门槛，改渲染/解析路径后跑一次：
 //! cargo test -p wem-tui --lib frame_render_cost_probe -- --ignored --nocapture
 
 use std::time::Instant;
@@ -58,4 +58,45 @@ async fn frame_render_cost_probe() {
     }
     let per = started.elapsed().as_secs_f64() * 1000.0 / n as f64;
     println!("处理一个字符 {per:.3} ms");
+
+    // 解析成本：公式开了以后，正文里的每个 $ 都会走一遍 LaTeX 渲染器。
+    // 一段带 shell 片段（$env:… $VAR）与公式的正文，解析要多久
+    let sample = "成本示例：$env:PATH 与 $VAR 不是公式；价格 $5 与 $10。\
+                  真公式 $E = mc^2$、$\\frac{a}{b}$、$\\sum_{i=1}^{n} i^2$。\
+                  \n\n$$\n\\int_0^1 x^2 dx\n$$\n\n再来一段说明文字，混着 `代码` 与 **粗体**。";
+    let n = 200;
+    let started = Instant::now();
+    for _ in 0..n {
+        let _ = crate::ui::markdown::parse(sample);
+    }
+    let per = started.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    println!("解析一条含公式正文 {per:.3} ms");
+
+    // 病态样本：一大段里到处是 $（粘进来的 shell 脚本 / 价格表）。
+    // 配不成对时解析器要反复往后找闭合 $——这里量它是不是超线性
+    for dollars in [100usize, 400, 1600] {
+        let mut text = String::new();
+        for i in 0..dollars {
+            text.push_str(&format!("第{i}项 $env:VAR{i} 价格 ${i}；"));
+        }
+        let started = Instant::now();
+        let _ = crate::ui::markdown::parse(&text);
+        println!(
+            "解析 {dollars} 个未配对 $ 的段落 {:.3} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+
+    // 流式尾部：没有空行的长段落会被整段当作「可变尾部」每帧重解析。
+    // 这里量不同长度下的单次成本（每帧都要付）
+    for kb in [2usize, 8, 20] {
+        let unit = "$x^2$ 与 $env:PATH 混排的说明文字，重复填充以凑出长度。";
+        let text = unit.repeat((kb * 1024 / unit.len()).max(1));
+        let started = Instant::now();
+        let _ = crate::ui::markdown::parse(&text);
+        println!(
+            "解析 {kb}KB 的流式尾部 {:.3} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
 }
