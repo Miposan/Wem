@@ -242,6 +242,15 @@ pub async fn run(
             || app.phase.is_busy()
             || app.question_auto_counting();
         let idle = !animating;
+        // 有一帧在等（输入被合并到下一帧）：到点必须醒来把它画掉。否则主循环
+        // 回到 select 空等，要等下一个 tick（空闲 500ms）才画——表现正是
+        // 「第一个字立刻出现，后面的字要等一会儿」。
+        // 对标 Codex 的 frame_requester：帧请求带截止时刻，到点唤醒
+        let frame_wait = app.needs_redraw.then(|| {
+            last_draw
+                .map(|t| DRAW_MIN_INTERVAL.saturating_sub(t.elapsed()))
+                .unwrap_or_default()
+        });
         tokio::select! {
             Some((read_at, key)) = key_rx.recv() => {
                 app.handle_key(key);
@@ -259,6 +268,7 @@ pub async fn run(
                 app.apply_backend_result(result);
             }
             Some(()) = resize_rx.recv() => { app.needs_redraw = true; }
+            _ = tokio::time::sleep(frame_wait.unwrap_or(DRAW_MIN_INTERVAL)), if frame_wait.is_some() => {}
             _ = fast_tick.tick(), if !idle => {}
             _ = idle_tick.tick(), if idle => {}
         }
