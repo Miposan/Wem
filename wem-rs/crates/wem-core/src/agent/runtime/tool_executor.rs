@@ -883,10 +883,28 @@ fn name_distance(name: &str, candidate: &str) -> usize {
     if candidate.ends_with(name) || name.ends_with(candidate) {
         return 1;
     }
+    // 同一组词换个顺序（read_file ↔ file_read）：纯编辑距离是 9，会把最像的
+    // 候选直接排除；按「下划线分词后集合相等」判，这种错法一次就能纠回来
+    if same_words_in_any_order(name, candidate) {
+        return 1;
+    }
     if tool_family(name) == tool_family(candidate) {
         return 2;
     }
     edit_distance(name, candidate)
+}
+
+/// 下划线分词后两组词是否相同（顺序无关）：read_file 与 file_read 是同一组词。
+/// 要求词数 > 1——单词名靠编辑距离就够了，不必另开一条规则
+fn same_words_in_any_order(a: &str, b: &str) -> bool {
+    let mut left: Vec<&str> = a.split('_').filter(|w| !w.is_empty()).collect();
+    let mut right: Vec<&str> = b.split('_').filter(|w| !w.is_empty()).collect();
+    if left.len() < 2 || left.len() != right.len() {
+        return false;
+    }
+    left.sort_unstable();
+    right.sort_unstable();
+    left == right
 }
 
 /// 工具族名：首个下划线之前那段（shell_exec / shell_command 都属 shell）
@@ -963,6 +981,27 @@ mod tests {
         assert_eq!(
             tool_hint("shell_command", &available).as_deref(),
             Some(" Use \'shell_exec\' instead.")
+        );
+    }
+
+    /// 词序颠倒（read_file ↔ file_read）：编辑距离是 9，纯距离会判成不相干，
+    /// 于是只给一屏可用清单——模型下一轮往往继续用同一个错名
+    #[test]
+    fn reordered_words_are_suggested() {
+        let available = [
+            "file_read",
+            "file_write",
+            "shell_exec",
+            "grep",
+            "apply_patch",
+        ];
+        assert_eq!(
+            tool_hint("read_file", &available).as_deref(),
+            Some(" Use \'file_read\' instead.")
+        );
+        assert_eq!(
+            tool_hint("write_file", &available).as_deref(),
+            Some(" Use \'file_write\' instead.")
         );
     }
 
