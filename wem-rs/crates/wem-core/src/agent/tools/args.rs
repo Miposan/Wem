@@ -177,6 +177,24 @@ pub(crate) fn parse(raw: &str) -> Result<ParsedArgs, String> {
     }
 }
 
+/// 工具调用落盘时使用的输入形状。
+///
+/// Anthropic 要求 `tool_use.input` 是对象；模型偶尔会给出截断或非对象的参数，
+/// 这时保留原文，但包成对象，保证失败调用也能在后续轮次原样重放。
+pub(crate) fn model_input(raw: &str) -> Value {
+    let value = parse(raw)
+        .map(|parsed| parsed.value)
+        .unwrap_or_else(|_| Value::String(raw.to_string()));
+    into_object(value)
+}
+
+pub(crate) fn into_object(value: Value) -> Value {
+    match value {
+        Value::Object(_) => value,
+        other => serde_json::json!({ "_raw_arguments": other }),
+    }
+}
+
 /// 括号配对的 JSON 前缀：从首个 { / [ 起扫到深度归零处（字符串内的括号不算）。
 /// 没找到完整配对（半截 JSON）返回 None——那属于截断，不猜
 fn balanced_prefix(raw: &str) -> Option<String> {
@@ -291,6 +309,14 @@ mod tests {
     fn truncated_json_is_an_error_not_a_guess() {
         // 半截 JSON = 输出被截断，执行结果不可预期，不猜
         assert!(parse(r#"{"path":"a"#).is_err());
+    }
+
+    #[test]
+    fn truncated_raw_input_stays_replayable() {
+        assert_eq!(
+            model_input(r#"{"path":"a"#),
+            serde_json::json!({ "_raw_arguments": r#"{"path":"a"# })
+        );
     }
 
     #[test]

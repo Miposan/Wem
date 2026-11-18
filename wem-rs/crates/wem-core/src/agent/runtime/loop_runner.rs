@@ -77,6 +77,10 @@ const MAX_STOP_DENIALS: u32 = 3;
 /// 子 agent 忘记调 send_to_main 的提醒上限：模型不配合时继续注入只会烧 token
 const MAX_SEND_TO_MAIN_NUDGES: u32 = 3;
 
+/// 连续收到结构不完整工具调用的提醒上限：整批丢弃后让模型重试；
+/// 连续失败时停止本轮，避免反复消耗 token。
+const MAX_INVALID_TOOL_CALL_NUDGES: u32 = 3;
+
 fn batch_spill_plan(lengths: &[usize], spillable: &[bool], budget: usize) -> Vec<Option<usize>> {
     debug_assert_eq!(lengths.len(), spillable.len());
     let mut used = 0usize;
@@ -167,6 +171,21 @@ pub(crate) struct PendingToolCall {
     /// 名字兼容层的说明（模型写的是别名/拼写差异，入口已映射到规范名）。
     /// 执行结束后随结果回灌，让模型下一轮直接用对名字
     pub(crate) name_note: Option<String>,
+}
+
+/// 只筛结构上无法执行的调用：参数必须是完整 JSON 对象。
+/// 参数合法但工具语义失败（路径不存在、补丁冲突等）仍走正常结果回传。
+fn malformed_tool_calls(tool_calls: &[PendingToolCall]) -> Vec<String> {
+    tool_calls
+        .iter()
+        .filter_map(
+            |call| match crate::agent::tools::args::parse(&call.args_json) {
+                Ok(parsed) if parsed.value.is_object() => None,
+                Ok(_) => Some(format!("{}: 参数不是 JSON 对象", call.name)),
+                Err(error) => Some(format!("{}: {error}", call.name)),
+            },
+        )
+        .collect()
 }
 
 /// 一次模型调用的完整输入（step 级定格快照）。
@@ -485,6 +504,7 @@ impl AgentLoop {
         // 「子 agent 没调 send_to_main」的提醒次数：模型不配合时无限注入会持续
         // 烧 token——超限后放行本轮（与 stop_denials 同一套兜底思路）
         let mut send_to_main_nudges = 0u32;
+        let mut invalid_tool_call_nudges = 0u32;
         // 容灾：本轮是否已切过备选模型（只切一次）
         let mut fallback_tried = false;
         // token 预算（会话级快照，loop 期间不变）
@@ -615,6 +635,12 @@ impl AgentLoop {
                 }
             }
 
+            let malformed_calls = malformed_tool_calls(&output.tool_calls);
+            if !malformed_calls.is_empty() {
+                // 一个批次里只要有一个结构坏调用，就整批不执行：合法调用可能已经
+                // 改了工作区，重试整批会造成重复副作用。
+                output.tool_calls.clear();
+            }
             self.persist_assistant_message(&output).await?;
 
             // 流式被 Ctrl+C 中断（select 分支提前 break）：不再执行工具，直接收尾。
@@ -659,6 +685,37 @@ impl AgentLoop {
             // 即起后台压缩，下一个 step 边界应用（无感替换）
             self.maybe_schedule_compact(&input.provider, &turn_model.agent_config)
                 .await;
+
+            if !malformed_calls.is_empty() {
+                invalid_tool_call_nudges += 1;
+                if invalid_tool_call_nudges >= MAX_INVALID_TOOL_CALL_NUDGES {
+                    self.advance_phase(&mut phase, Phase::Failed)?;
+                    return Err(self
+                        .settle_failed(AgentError::ProviderError(format!(
+                            "模型连续 {} 次返回不完整的工具调用，最后错误：{}",
+                            MAX_INVALID_TOOL_CALL_NUDGES,
+                            malformed_calls.join("；")
+                        )))
+                        .await);
+                }
+                let msg = Message::from_parts(
+                    MessageSender::new("runtime-nudge"),
+                    MessageKind::Notice,
+                    vec![ContentBlock::Text {
+                        text: format!(
+                            "上一条工具调用不完整，已整批丢弃且没有执行任何工具：{}。\
+                             请重新发起调用；一次只调用一个工具，并确保参数是完整的 JSON 对象。",
+                            malformed_calls.join("；")
+                        ),
+                    }],
+                );
+                self.persist_message(msg).await?;
+                let _ = self.deps.event_tx.send(AgentEvent::SystemNotice {
+                    text: "工具参数不完整，已丢弃本批调用并请求模型重试".to_string(),
+                });
+                continue;
+            }
+            invalid_tool_call_nudges = 0;
 
             if output.tool_calls.is_empty() {
                 if self.agent_id.is_some()
@@ -1149,15 +1206,10 @@ impl AgentLoop {
         }
 
         for tc in &output.tool_calls {
-            // 与执行侧同一份鲁棒解析（tools::args::parse）：历史里记下的工具
-            // 输入必须与真正执行的一致；救不回来记 Null（执行侧会判 Invalid）
-            let args_val: serde_json::Value = crate::agent::tools::args::parse(&tc.args_json)
-                .map(|parsed| parsed.value)
-                .unwrap_or(serde_json::Value::Null);
             content_blocks.push(ContentBlock::ToolUse {
                 id: tc.id.clone(),
                 name: tc.name.clone(),
-                input: args_val,
+                input: crate::agent::tools::args::model_input(&tc.args_json),
             });
         }
 
@@ -1452,6 +1504,28 @@ mod tests {
             batch_spill_plan(&[150_000, 100_000], &[true, false], 200_000),
             vec![None, None]
         );
+    }
+
+    #[test]
+    fn malformed_tool_calls_only_include_incomplete_or_non_object_arguments() {
+        let call = |name: &str, args_json: &str| PendingToolCall {
+            id: name.into(),
+            name: name.into(),
+            args_json: args_json.into(),
+            name_note: None,
+        };
+        let calls = vec![
+            call("valid", r#"{"path":"a.rs"}"#),
+            call("empty", ""),
+            call("truncated", r#"{"path":"#),
+            call("array", "[1,2]"),
+        ];
+
+        let malformed = malformed_tool_calls(&calls);
+
+        assert_eq!(malformed.len(), 2, "{malformed:?}");
+        assert!(malformed[0].starts_with("truncated:"));
+        assert!(malformed[1].starts_with("array: 参数不是 JSON 对象"));
     }
 
     #[test]

@@ -123,14 +123,29 @@ fn truncate_result_content(content: &mut [ContentBlock], limit: usize) {
 /// 模型请求出口的统一清洗顺序：预算约束 → 工具配对 → 空消息清理。
 pub(crate) fn sanitize_model_messages(messages: &mut Vec<Message>, max_tokens: u32) {
     constrain_tool_results(messages, max_tokens);
+    normalize_tool_inputs(messages);
     ensure_tool_pairing(messages);
     messages.retain(|message| !message.content.is_empty());
 }
 
 /// fork/deferred agent 的上下文转交只需结构安全；额度由目标 Agent 自己应用。
 pub(crate) fn sanitize_transferred_messages(messages: &mut Vec<Message>) {
+    normalize_tool_inputs(messages);
     ensure_tool_pairing(messages);
     messages.retain(|message| !message.content.is_empty());
+}
+
+/// 工具调用历史必须能被下一轮原样重放。旧记录或异常输出里的非对象参数
+/// 统一包进对象，并保留原值供模型判断，而不是把非法 JSON 形状发给 provider。
+fn normalize_tool_inputs(messages: &mut [Message]) {
+    for block in messages.iter_mut().flat_map(|message| &mut message.content) {
+        let ContentBlock::ToolUse { input, .. } = block else {
+            continue;
+        };
+        if !input.is_object() {
+            *input = crate::agent::tools::args::into_object(std::mem::take(input));
+        }
+    }
 }
 
 /// 配对保证：无论历史如何，输出给 provider 的 messages 必须满足 Anthropic 的
@@ -319,6 +334,43 @@ mod tests {
         let mut msgs = vec![tool_use_msg(&["t1", "t2"]), tool_result_msg(&["t1", "t2"])];
         ensure_tool_pairing(&mut msgs);
         assert_eq!(tool_use_ids(&msgs[0]), vec!["t1", "t2"]);
+    }
+
+    #[test]
+    fn non_object_tool_inputs_are_made_replayable() {
+        let mut messages = vec![
+            tool_use_msg(&["null", "raw"]),
+            tool_result_msg(&["null", "raw"]),
+        ];
+        for (block, input) in messages[0].content.iter_mut().zip([
+            serde_json::Value::Null,
+            serde_json::Value::String(r#"{"files":"#.into()),
+        ]) {
+            let ContentBlock::ToolUse { input: slot, .. } = block else {
+                panic!("expected tool use");
+            };
+            *slot = input;
+        }
+
+        sanitize_model_messages(&mut messages, 100_000);
+
+        let inputs: Vec<&serde_json::Value> = messages[0]
+            .content
+            .iter()
+            .map(|block| {
+                let ContentBlock::ToolUse { input, .. } = block else {
+                    panic!("expected tool use");
+                };
+                input
+            })
+            .collect();
+        assert_eq!(
+            inputs,
+            vec![
+                &serde_json::json!({ "_raw_arguments": null }),
+                &serde_json::json!({ "_raw_arguments": r#"{"files":"# }),
+            ]
+        );
     }
 
     #[test]
