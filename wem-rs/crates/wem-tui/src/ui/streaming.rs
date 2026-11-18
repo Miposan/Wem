@@ -254,11 +254,10 @@ fn render_open_fence(
         fence.consumed = end + 1;
     }
 
-    // 组装：顶框 + 正文行 + 未完行 + 底框
+    // 组装：正文行 + 未完行（无框线：代码块靠底色分组，框线会被复制带出去）
     let content_w = fence.content_w;
     let mut lines: Vec<Line<'static>> =
-        Vec::with_capacity(fence.body.len() + 2 + usize::from(complete < body_src.len()));
-    lines.push(markdown::code_top_line(&fence.lang, content_w));
+        Vec::with_capacity(fence.body.len() + usize::from(complete < body_src.len()));
     for spans in &fence.body {
         lines.push(markdown::code_body_line(spans, content_w));
     }
@@ -267,7 +266,6 @@ fn render_open_fence(
         let spans = [Span::raw(partial.to_string())];
         lines.push(markdown::code_body_line(&spans, content_w));
     }
-    lines.push(markdown::code_bottom_line(content_w));
 
     apply_gutter(
         &mut lines,
@@ -323,10 +321,10 @@ mod tests {
         };
         let mut text = String::from("```rust\nfn main() {\n");
         let first = update_body(&mut state, &text, 80);
-        // 顶框 + 1 正文行 + 底框 + 光标
+        // 无框线：只有正文行（语言标签与框线都会污染复制）
         assert!(
-            first.iter().any(|l| l.to_string().contains("rust")),
-            "应显示语言"
+            first.iter().all(|l| !l.to_string().contains('│')),
+            "流式期也不该有框线: {first:?}"
         );
         assert!(first.iter().any(|l| l.to_string().contains("fn main")));
         assert_eq!(state.fence.as_ref().unwrap().body.len(), 1);
@@ -381,7 +379,7 @@ mod tests {
     /// render_code_block 同一口径。此前这里把聊天区宽当内宽，框线右边多出 2 列
     /// 顶出聊天区（实拍「右边界被顶出去」），落定那一刻整块又缩回去（跳一下）
     #[test]
-    fn open_fence_frame_fits_the_chat_width() {
+    fn open_fence_lines_fit_the_chat_width() {
         let chat_w = 60usize;
         let mut state = StreamingRender {
             width: chat_w,
@@ -389,7 +387,7 @@ mod tests {
             committed_visual: Vec::new(),
             fence: None,
         };
-        // 代码行刻意超长：content_w 吃满可用宽，框线应当正好贴到聊天区右边界
+        // 代码行刻意超长：content_w 吃满可用宽，每行（含补白）都该正好贴到右边界
         let text =
             "```rust\nfn main() {\n    let x = \"a long fence body line that fills the frame\";\n";
         let out = update_body(&mut state, text, chat_w);
@@ -401,16 +399,18 @@ mod tests {
                 line.to_string()
             );
         }
-        let frame: Vec<usize> = out
+        // 无框线：靠底色分组。每行都铺满 content_w（= 可用宽 - gutter），
+        // 流式与落定后同一个 code_content_w，所以两处宽度一致、不跳
+        // 光标行（▍）不属于代码内容，跳过它
+        let body: Vec<usize> = out
             .iter()
-            .filter(|l| l.to_string().contains(['┌', '└']))
+            .filter(|l| !l.to_string().contains('▍'))
             .map(Line::width)
             .collect();
-        assert_eq!(
-            frame,
-            vec![chat_w, chat_w],
-            "顶框与底框都贴到聊天区右边界（与落定后同宽）"
-        );
+        assert!(!body.is_empty(), "应有代码行: {out:?}");
+        for w in &body {
+            assert_eq!(*w, chat_w, "每行都铺满聊天区宽（含补白）: {out:?}");
+        }
     }
 
     /// gutter 的两个前缀必须同宽，且正好等于 body_width 扣掉的那几列——数字一旦

@@ -50,11 +50,12 @@ pub fn render_parsed_trim(
             MdBlock::Blank => {
                 lines.push(Line::raw(""));
             }
+            // 语言标签不再渲染（无框线后它只会在复制时变成噪声），
+            // 高亮仍按 lang 选，这里只取已高亮的行
             MdBlock::CodeBlock {
-                lang,
-                lines: hl_lines,
+                lines: hl_lines, ..
             } => {
-                render_code_block(&mut lines, lang, hl_lines, w);
+                render_code_block(&mut lines, hl_lines, w);
             }
             MdBlock::Table { aligns, rows } => {
                 lines.extend(render_table(rows, aligns, w));
