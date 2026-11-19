@@ -46,7 +46,8 @@ enum Command {
     Daemon {
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
-        #[arg(long, default_value_t = wem_protocol::config::DEFAULT_PORT)]
+        // 开发构建默认偏移一档（见 wem_protocol::config::default_port）
+        #[arg(long, default_value_t = wem_protocol::config::default_port())]
         port: u16,
     },
     /// 非交互执行：发一条指令，流式输出到 stdout，退出码反映成败（脚本/CI 用）

@@ -15,6 +15,18 @@ use crate::provider::ProviderInfo;
 /// daemon 侧在 `wem daemon --port` 参数，客户端侧在 WEM_PORT 环境变量
 pub const DEFAULT_PORT: u16 = 6809;
 
+/// 当前构建的默认端口：生产 = DEFAULT_PORT（对外文档口径不变），开发构建
+/// 偏移一档——开发机上 dev daemon 和正式安装的 prod daemon 常常同时在跑，
+/// 错开端口互不误连（dev 探活连上旧 prod daemon 是最难排查的一类错乱）。
+/// WEM_PORT 仍然覆盖一切
+pub fn default_port() -> u16 {
+    if crate::paths::is_dev() {
+        DEFAULT_PORT + 1
+    } else {
+        DEFAULT_PORT
+    }
+}
+
 /// 顶层配置
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]

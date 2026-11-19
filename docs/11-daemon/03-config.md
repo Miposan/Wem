@@ -25,7 +25,7 @@ Wem 的配置是一份 `wem.json`（另有与它无关的两份文件，见文�
 
 | 段 | 内容 |
 |---|---|
-| `server` | `port` / `host` / `cors_origin`——**目前没有读取点**：daemon 的监听地址来自命令行（`wem daemon --host/--port`），客户端拿端口走 `WEM_PORT` 或默认 6809。这段字段现在改了不产生任何效果 |
+| `server` | `port` / `host` / `cors_origin`——**目前没有读取点**：daemon 的监听地址来自命令行（`wem daemon --host/--port`），客户端拿端口走 `WEM_PORT` 或按构建模式的默认（生产 6809，开发构建偏移一档 6810——开发机上 dev daemon 与正式安装的 prod daemon 同时在跑时互不误连）。这段字段现在改了不产生任何效果 |
 | `database` | `path`——数据库文件位置，默认数据根下的 `wem.db`。启动时打开一次，**改了要重启**。 |
 | `agent` | 主体：模型路由、工具、hooks、MCP、上下文策略（逐字段见下） |
 | `audio` | 语音识别：`default`（用哪个 provider）+ `providers` 列表（`id` / `name` / `wire`（`openai` 或 `local`）/ `base_url` / `api_key` / `env_key` / `model`）。生效规则：`default` 指定且存在就用它，否则本地 provider 兜底，再否则第一个 |
