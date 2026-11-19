@@ -11,15 +11,61 @@ use serde_json::Value;
 
 use crate::agent::tools::{Tool, ToolContext, ToolResult, parse_tool_args, schema_for};
 
-fn disclosure_status(ctx: &ToolContext, app_id: &str) -> &'static str {
+/// App 相对当前工具集的披露状态。
+///
+/// 四个状态都在回答同一个问题：为什么这个 app 的 operation 不在本轮请求里，
+/// 要让它出现得做什么。状态与随之要说的话长在同一个类型上——按标签字符串
+/// 相等去分支，改一次文案提示就静默消失了
+#[derive(Debug, Clone, Copy)]
+enum DisclosureStatus {
+    /// 核心 app：始终在工具集里
+    Direct,
+    /// 已启用，但 tool schema 预算满了，本轮被推迟
+    Deferred,
+    /// 已启用且本轮已声明
+    Enabled,
+    /// 未在本轮工具集中声明（用户没 opt-in）
+    OptIn,
+}
+
+impl DisclosureStatus {
+    /// 抬头里的短标签
+    fn label(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Deferred => "deferred",
+            Self::Enabled => "enabled",
+            Self::OptIn => "opt-in",
+        }
+    }
+
+    /// 这个状态下模型该做什么；None = 无需交代（已经能调，或本来就常在）
+    fn hint(self) -> Option<&'static str> {
+        match self {
+            Self::OptIn => Some(
+                "This app is not declared in the current tool set. Call app_set_enabled \
+                 with this app id to expose its operations in the next step.",
+            ),
+            Self::Deferred => Some(
+                "This app is enabled but the tool schema budget is full, so its \
+                 operations were left out of the current declarations. Disable another \
+                 optional app with app_set_enabled to free budget; this app's \
+                 operations appear in the next step.",
+            ),
+            Self::Direct | Self::Enabled => None,
+        }
+    }
+}
+
+fn disclosure_status(ctx: &ToolContext, app_id: &str) -> DisclosureStatus {
     if crate::agent::tools::is_core_app(app_id) {
-        "direct"
+        DisclosureStatus::Direct
     } else if ctx.resources.deferred_apps.contains(app_id) {
-        "deferred"
+        DisclosureStatus::Deferred
     } else if ctx.resources.active_apps.contains(app_id) {
-        "enabled"
+        DisclosureStatus::Enabled
     } else {
-        "opt-in"
+        DisclosureStatus::OptIn
     }
 }
 
@@ -86,7 +132,7 @@ impl Tool for AppList {
                 app.id,
                 app.status.label(),
                 format!("{runtime_state:?}").to_lowercase(),
-                disclosure_status(ctx, app.id.as_str()),
+                disclosure_status(ctx, app.id.as_str()).label(),
                 app.title
             ));
             if let Some(detail) = app.detail {
@@ -155,6 +201,8 @@ impl Tool for AppGet {
                 a.app_id
             ));
         };
+        // 状态算一次：抬头里的标签与随后的下一步提示出自同一个判据
+        let disclosure = disclosure_status(ctx, app.id.as_str());
         let mut out = format!(
             "{} — {} [{}; {}; {}]\n{}\n",
             app.id,
@@ -167,22 +215,12 @@ impl Tool for AppGet {
                     .state(&wem_protocol::session::AppId::from_key(app.id.as_str()))
             )
             .to_lowercase(),
-            disclosure_status(ctx, app.id.as_str()),
+            disclosure.label(),
             app.overview
         );
-        if disclosure_status(ctx, app.id.as_str()) == "opt-in" {
-            out.push_str(
-                "This app is not declared in the current tool set. Call app_set_enabled \
-                 with this app id to expose its operations in the next step.\n",
-            );
-        }
-        if disclosure_status(ctx, app.id.as_str()) == "deferred" {
-            out.push_str(
-                "This app is enabled but the tool schema budget is full, so its \
-                 operations were left out of the current declarations. Disable another \
-                 optional app with app_set_enabled to free budget; this app's \
-                 operations appear in the next step.\n",
-            );
+        if let Some(hint) = disclosure.hint() {
+            out.push_str(hint);
+            out.push('\n');
         }
         if let Some(detail) = &app.detail {
             out.push_str(&format!("Detail: {detail}\n"));

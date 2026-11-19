@@ -645,11 +645,13 @@ impl AppRegistry {
             });
         }
         let detail = missing_web_search.then(|| WEB_SEARCH_MISSING.to_string());
+        // 条数从 operations 这份清单算：目录列几行，overview 就报几个。
+        // 另立口径（只数已安装的）会让 NeedsConfig 的 app 报 2 个、列 3 行
+        let overview = format!("{} operations", operations.len());
         Some(ToolAppView {
             id: app_id.clone(),
             title: title_from_local_name(local),
-            // 计数口径 = 已安装 operation 数（不含未配置的占位行）
-            overview: format!("{} installed operations", specs.len()),
+            overview,
             status: if missing_web_search {
                 ToolAppStatus::NeedsConfig
             } else {

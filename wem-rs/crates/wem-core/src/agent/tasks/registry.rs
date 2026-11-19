@@ -4,6 +4,10 @@
 //! （spawn），登记、任务令牌、终态防护（CAS）、通知、淘汰全在这里。
 //! settle 只在 Running 时生效——任何迟到的写（如被终止任务的收尾）
 //! 都覆盖不了先到的终态，竞态从数据层防住，不靠调用方小心。
+//!
+//! 登记对象是执行单元（后台命令、App 的长期对象）。子 Agent 本体是会话域的
+//! 对话伙伴，不在这里登记（见 sessions/agent_tools.rs）；子 Agent 起的后台
+//! 命令仍登记在这里，完成通知回给发起它的子 Agent。
 
 use std::sync::{Arc, Mutex};
 
@@ -13,8 +17,8 @@ use wem_protocol::message::{ContentBlock, Message};
 
 use crate::agent::tools::ToolAppId;
 
-/// 受管对象所属的域。App 对象使用 ToolAppId；子 Agent 是会话域的一等
-/// 对象；shell 的后台命令是执行域内置形态。
+/// 受管对象所属的域。shell 的后台命令是执行域内置形态，App 对象自带
+/// ToolAppId。子 Agent 本体不属于这里（会话域管理），没有第三种域。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TaskDomain {
     Shell,
@@ -151,8 +155,8 @@ impl TaskStatus {
 }
 
 /// 实体的停止入口：创建时由创建者声明「怎么停我」——后台命令取消任务
-/// 令牌、子 agent 打断当前轮。task_terminate 统一调它，
-/// 不按种类分派（与读输出同一个模式：实体的内部只有创建者知道）
+/// 令牌。task_terminate 统一调它，不按种类分派
+/// （与读输出同一个模式：实体的内部只有创建者知道）
 #[async_trait::async_trait]
 pub trait TaskStop: Send + Sync {
     /// 请求停止。返回 false = 已结束（幂等空操作）
@@ -160,7 +164,7 @@ pub trait TaskStop: Send + Sync {
 }
 
 /// 实体的读输出入口：创建时由创建者声明自己的输出在哪、怎么读
-/// （后台命令=落盘文件、子 agent=存档尾部）。
+/// （后台命令 = 落盘文件，按 offset 续读）。
 /// task_output 统一调它，不按种类分派——工具域因此不认识任何实体的内部
 #[async_trait::async_trait]
 pub trait TaskOutputSource: Send + Sync {
@@ -178,12 +182,10 @@ pub trait TaskOutputSource: Send + Sync {
 /// 一条登记行
 pub struct TaskRecord {
     pub id: String,
-    /// 发起/拥有这个执行单元的 agent；子 agent 任务归主 agent 所有
+    /// 发起/拥有这个执行单元的 agent（子 agent 起的后台命令记子 agent，
+    /// 完成通知回给它）
     pub agent_id: String,
     pub kind: TaskKind,
-    /// 展示名字（子 agent 由主 agent 命名；命令为空）。task_list 与
-    /// task_output / task_terminate 的寻址都接受它（空 = 无名，只认 id）
-    pub name: String,
     /// 命令或任务说明
     pub summary: String,
     pub status: TaskStatus,
@@ -203,8 +205,6 @@ pub struct TaskSpawn {
     /// 发起/拥有这个执行单元的 agent
     pub agent_id: String,
     pub kind: TaskKind,
-    /// 展示名字（子 agent 用；命令留空）
-    pub name: String,
     pub summary: String,
     /// 读输出入口的定位方式（创建者声明；None = 无可读输出）
     pub output: Option<OutputSourceFor>,
@@ -245,7 +245,8 @@ impl TaskGuard {
 ///
 /// text 只放正文——模型侧的来源前缀（[task …] / [timer] / [sub agent …]）
 /// 由 source.label() 统一生成，生产者不各自拼写；
-/// source 同时决定队列优先级、唤醒预算（Timer 是约定型、不进预算）与界面渲染
+/// source 同时决定队列优先级、是否唤醒与界面渲染
+/// （见 InboundSource 的 priority / wakes / shown_in_chat）
 pub struct Notice {
     /// 通知目标 agent；None 表示主 agent
     pub target_agent_id: Option<String>,
@@ -343,7 +344,6 @@ fn replace_record(row: &TaskRecord, status: TaskStatus, summary: String) -> Task
         id: row.id.clone(),
         agent_id: row.agent_id.clone(),
         kind: row.kind.clone(),
-        name: row.name.clone(),
         summary,
         status,
         output: row.output.clone(),
@@ -402,34 +402,28 @@ impl TaskRegistry {
     /// 监视是执行逻辑（命令 wait / 轮次结束 / 到点），各实体不同
     pub fn spawn(self: Arc<Self>, spec: TaskSpawn) -> TaskGuard {
         let id = uuid::Uuid::new_v4().simple().to_string();
-        self.spawn_with_id(&id, spec)
-    }
-
-    /// 指定 id 的出生（子 agent 用自己的 agent_id——登记行 id 与实体的
-    /// 自然句柄一致，task_output/task_terminate 不用翻译）
-    pub fn spawn_with_id(self: Arc<Self>, id: &str, spec: TaskSpawn) -> TaskGuard {
-        let spec_agent_id = spec.agent_id.clone();
+        let agent_id = spec.agent_id.clone();
         self.register(TaskRecord {
-            id: id.to_string(),
-            agent_id: spec.agent_id.clone(),
+            id: id.clone(),
+            agent_id: spec.agent_id,
             kind: spec.kind,
-            name: spec.name,
             summary: spec.summary,
             status: TaskStatus::Running,
-            output: spec.output.map(|f| f(id)),
+            // 输出源的定位闭包里要 id，所以先建 id 再登记
+            output: spec.output.map(|f| f(&id)),
             stop: spec.stop,
             started_at: crate::util::now_iso(),
             updated_at: crate::util::now_iso(),
         });
         TaskGuard {
-            id: id.to_string(),
-            agent_id: spec_agent_id,
+            id,
+            agent_id,
             registry: self,
         }
     }
 
-    /// 出生登记（同 id 已存在则覆盖——子 agent 再次派活时复用登记行）。
-    /// 框架内部入口：子 agent 的出生在会话域；工具侧走 spawn
+    /// 出生登记（同 id 已存在则覆盖：登记行 id 唯一）。
+    /// 框架内部入口（重启恢复装填登记行）；工具侧走 spawn
     pub(crate) fn register(&self, record: TaskRecord) {
         let id = record.id.clone();
         let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
@@ -476,22 +470,25 @@ impl TaskRegistry {
         }
     }
 
-    /// 查单条：id 命中优先，其次按名字（子 agent 命名后 model 可凭名字寻址）。
-    /// 空 needle 不按名字匹配——无名任务只认 id
-    pub fn find(&self, needle: &str) -> Option<Arc<TaskRecord>> {
-        let tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(r) = tasks.iter().find(|r| r.id == needle) {
-            return Some(r.clone());
-        }
-        if needle.is_empty() {
-            return None;
-        }
-        tasks.iter().find(|r| r.name == needle).cloned()
+    /// 查单条：登记行 id 精确匹配，别的写法一律算不存在。
+    ///
+    /// 句柄只有 id 一种：出生时生成、随完成通知带回、也是 task_output 与
+    /// task_terminate 的入参。summary 是给人读的描述，不是身份——拿它当
+    /// 第二判据会让寻址随文案漂移；它一旦恰好等于另一条任务的 id，id 判据
+    /// 先命中，调用方再核对归属就只得到「任务不存在」
+    pub fn find(&self, task_id: &str) -> Option<Arc<TaskRecord>> {
+        self.tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|r| r.id == task_id)
+            .cloned()
     }
 
-    /// 只查某个 agent 拥有的执行单元。
-    pub fn find_for_agent(&self, agent_id: &str, needle: &str) -> Option<Arc<TaskRecord>> {
-        self.find(needle).filter(|task| task.agent_id == agent_id)
+    /// 只查某个 agent 拥有的执行单元：命中之后还要核对归属。别人的任务与
+    /// 不存在的任务对调用方就是同一件事（隔离按 agent 划，不按 id 猜）
+    pub fn find_for_agent(&self, agent_id: &str, task_id: &str) -> Option<Arc<TaskRecord>> {
+        self.find(task_id).filter(|task| task.agent_id == agent_id)
     }
 
     /// 仍在运行的行。daemon 退休前用它列「即将被中断的任务」——
@@ -589,14 +586,8 @@ pub fn interruption_notice(running: &[Arc<TaskRecord>]) -> Option<wem_protocol::
     }
     let lines: Vec<String> = running
         .iter()
-        .map(|task| {
-            let label = if task.name.is_empty() {
-                task.summary.clone()
-            } else {
-                task.name.clone()
-            };
-            format!("- {}（{}）", label, task.id)
-        })
+        // 每条都带 id：重跑与 task_output 靠它认任务，光有摘要认不出来
+        .map(|task| format!("- {}（{}）", task.summary, task.id))
         .collect();
     Some(Message::from_parts(
         MessageSender::new("system"),
@@ -620,7 +611,6 @@ mod tests {
             id: id.to_string(),
             agent_id: "main".into(),
             kind: TaskKind::background_command(),
-            name: String::new(),
             summary: format!("cmd {id}"),
             status: if running {
                 TaskStatus::Running
@@ -703,7 +693,6 @@ mod tests {
         let guard = reg.clone().spawn(TaskSpawn {
             agent_id: "main".into(),
             kind: TaskKind::background_command(),
-            name: String::new(),
             summary: "cargo build".into(),
             output: None,
             stop: None,
@@ -735,7 +724,6 @@ mod tests {
         let _guard = reg.clone().spawn(TaskSpawn {
             agent_id: "main".into(),
             kind: TaskKind::background_command(),
-            name: String::new(),
             summary: "cargo test".into(),
             output: None,
             stop: None,
@@ -756,7 +744,6 @@ mod tests {
         let guard = reg.clone().spawn(TaskSpawn {
             agent_id: "main".into(),
             kind: kind.clone(),
-            name: String::new(),
             summary: "build code index".into(),
             output: None,
             stop: None,
@@ -785,7 +772,6 @@ mod tests {
         reg.clone().spawn(TaskSpawn {
             agent_id: "main".into(),
             kind: TaskKind::background_command(),
-            name: String::new(),
             summary: "x".into(),
             output: None,
             stop: Some(Arc::new(Counting(hits.clone()))),
@@ -815,20 +801,16 @@ mod tests {
         assert!(reg.prune(20).is_empty());
     }
 
-    /// 寻址：id 命中优先，其次名字（子 agent 命名后可凭名字 task_output /
-    /// task_terminate）；空 needle 不按名字匹配
+    /// 寻址只有 id 一条判据：摘要文字（曾经的「名字」）不是句柄
     #[test]
-    fn find_resolves_by_id_then_name() {
+    fn find_matches_id_only() {
         let reg = TaskRegistry::new_for_test();
-        let mut named = rec("sub-1", "10:00", true);
-        named.name = "文档审计".into();
-        reg.register(named);
+        reg.register(rec("sub-1", "10:00", true));
         reg.register(rec("sub-2", "10:01", true));
 
-        assert_eq!(reg.find("sub-1").unwrap().id, "sub-1", "id 命中");
-        assert_eq!(reg.find("文档审计").unwrap().id, "sub-1", "名字命中");
-        assert!(reg.find("未占用").is_none());
-        assert!(reg.find("").is_none(), "空针不匹配无名行");
+        assert_eq!(reg.find("sub-1").unwrap().id, "sub-1");
+        assert!(reg.find("cmd sub-1").is_none(), "摘要不是句柄");
+        assert!(reg.find("").is_none());
     }
 
     /// 名册变化广播：登记与落定各发一次。
@@ -854,7 +836,6 @@ mod tests {
         let sub_guard = reg.clone().spawn(TaskSpawn {
             agent_id: "sub-1".into(),
             kind: TaskKind::background_command(),
-            name: String::new(),
             summary: "cargo test".into(),
             output: None,
             stop: None,
@@ -870,7 +851,6 @@ mod tests {
         let main_guard = reg.clone().spawn(TaskSpawn {
             agent_id: "main".into(),
             kind: TaskKind::background_command(),
-            name: String::new(),
             summary: "cargo build".into(),
             output: None,
             stop: None,
@@ -889,7 +869,6 @@ mod tests {
         let main_guard = reg.clone().spawn(TaskSpawn {
             agent_id: "main".into(),
             kind: TaskKind::background_command(),
-            name: String::new(),
             summary: "cargo build".into(),
             output: None,
             stop: None,
@@ -897,7 +876,6 @@ mod tests {
         let sub_guard = reg.clone().spawn(TaskSpawn {
             agent_id: "sub-worker".into(),
             kind: TaskKind::background_command(),
-            name: String::new(),
             summary: "cargo test".into(),
             output: None,
             stop: None,
@@ -914,7 +892,7 @@ mod tests {
         // 第三方看不到任何
         assert!(reg.list_active_for_agent("other").is_empty());
 
-        // task_output 按名字/ID 找也只找得到自己的
+        // task_output 按 id 找也只找得到自己的
         assert!(
             reg.find_for_agent("main", &sub_guard.id).is_none(),
             "主 agent 不该找到子 agent 的任务"

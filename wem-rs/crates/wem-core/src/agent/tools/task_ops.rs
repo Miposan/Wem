@@ -1,9 +1,12 @@
 //! TaskOps — 长任务控制面（02 阶段七）
 //!
-//! 三个动作覆盖两种长任务（后台命令 / 子 agent）：
+//! 三个动作覆盖登记表里的受管执行单元（后台命令、App 创建的长期对象）：
 //! - task_list     列出本 agent 仍在运行或待机的对象
-//! - task_output   读某个任务的输出（后台命令=落盘文件续读；子 agent=存档尾部）
+//! - task_output   读某个任务的输出（走登记行自带的输出源；后台命令=落盘文件续读）
 //! - task_terminate 终止某个任务（任务自己的令牌/句柄，不动别的）
+//!
+//! 子 Agent 不在这里：它是会话域的对话伙伴，控制面是 agent_list /
+//! send_to_sub_agent / release_agent（见 sessions/agent_tools.rs）
 
 use std::sync::Arc;
 
@@ -82,17 +85,10 @@ impl Tool for TaskList {
         }
         let mut out = String::new();
         for t in tasks {
-            // 有名（子 agent）显示「名字 (id)」——task_output / task_terminate
-            // 两者都能当句柄；命令 / 进程无名，只显示 id
-            let handle = if t.name.is_empty() {
-                t.id.clone()
-            } else {
-                format!("{} ({})", t.name, t.id)
-            };
             out.push_str(&format!(
                 "[{}] {} — {} (started {}){}\n",
                 t.kind.display_name(),
-                handle,
+                t.id,
                 t.status.label(),
                 t.started_at,
                 summary_head(&t.summary),
@@ -279,11 +275,6 @@ impl TaskOutput {
         // 永远带状态头：一次调用就回答「还在跑吗 / 从什么时候开始 / 最近输出了什么」。
         // 空结果是最糟的返回——模型分不清「没启动」「在编译」「卡住了」，
         // 只能反复轮询或另起一条命令
-        let handle = if task.name.is_empty() {
-            task.id.clone()
-        } else {
-            format!("{} ({})", task.name, task.id)
-        };
         // 时间语义：光有「running」无法区分「刚启动」与「静默十分钟」——
         // 后者往往意味着在等输入或已卡死，前者值得再等一会
         let elapsed = elapsed_since(&task.started_at);
@@ -313,8 +304,9 @@ impl TaskOutput {
             text
         };
         Ok(format!(
-            "[{}] {handle} · {}{clock} · started {}\n\n{body}{suffix}",
+            "[{}] {} · {}{clock} · started {}\n\n{body}{suffix}",
             task.kind.display_name(),
+            task.id,
             task.status.label(),
             started_display(&task.started_at),
         ))

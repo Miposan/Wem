@@ -35,7 +35,8 @@ impl Tool for ShellExec {
 
     fn description(&self) -> &str {
         "Execute a shell command and return output; on a long background task set \
-         report_every_secs to receive periodic progress instead of polling"
+         report_every_secs to be woken with periodic progress — every background \
+         command also carries a 30-minute silence reminder"
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -66,6 +67,18 @@ impl Tool for ShellExec {
 
     fn validate_input(&self, args: &serde_json::Value) -> Result<(), String> {
         shell::parse_invocation(args.clone()).map(|_| ())
+    }
+
+    /// 同一会话的 shell 调用不并行（默认值是 false，这里显式写出来：判据本身
+    /// 是这条工具的一件事实，不该靠「没覆写」表达）。
+    ///
+    /// 每条命令都落在同一个工作区上：构建产物、锁文件、临时文件是同一份，
+    /// 并行跑时互相踩；而交错执行的副作用没有归属——模型读到一次失败，
+    /// 分不清是哪条命令造成的。命令之间还常有隐含顺序（先 build 再 test），
+    /// 并行正好把这个顺序抹掉。要并行就自己起后台任务（run_in_background），
+    /// 那里有任务 id 与独立的输出流，结果能一一对上
+    fn is_concurrency_safe(&self, _args: &serde_json::Value) -> bool {
+        false
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {

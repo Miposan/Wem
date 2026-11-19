@@ -62,7 +62,6 @@ mod tests {
             id: id.into(),
             agent_id: "main".into(),
             kind: TaskKind::background_command(),
-            name: String::new(),
             summary: id.into(),
             status: TaskStatus::Running,
             output: None,
