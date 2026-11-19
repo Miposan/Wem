@@ -1403,12 +1403,11 @@ mod tests {
         let mut events_a = mgr.subscribe_session_events(&a).unwrap();
         let mut events_b = mgr.subscribe_session_events(&b).unwrap();
 
-        mgr.get_session(&a)
-            .unwrap()
-            .event_sender()
-            .send(wem_protocol::event::AgentEvent::RunSettled {
+        mgr.get_session(&a).unwrap().event_sender().send(
+            wem_protocol::event::AgentEvent::RunSettled {
                 outcome: wem_protocol::session::RunOutcome::Completed,
-            });
+            },
+        );
         mgr.get_session(&b)
             .unwrap()
             .event_sender()
@@ -1612,12 +1611,8 @@ mod tests {
             .await
             .expect("main snapshot");
         assert_eq!(
-            snapshot.lifecycle,
-            wem_protocol::event::AgentMembershipState::Active
-        );
-        assert_eq!(
             snapshot.run_state,
-            wem_protocol::event::AgentRunState::Running
+            Some(wem_protocol::event::AgentRunState::Running)
         );
     }
 

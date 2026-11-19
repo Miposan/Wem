@@ -151,9 +151,7 @@ impl Session {
                         .cloned()
                         .collect();
                     if narrowed.is_empty() {
-                        return Err(
-                            "子 agent 的工具列表与主 agent 的可用范围没有交集".to_string(),
-                        );
+                        return Err("子 agent 的工具列表与主 agent 的可用范围没有交集".to_string());
                     }
                     Ok(narrowed)
                 }
@@ -165,10 +163,9 @@ impl Session {
             SpawnOrigin::Fresh => {
                 let mut config = main_runtime.lock().await.config.clone();
                 config.allowed_tools = narrow(config.allowed_tools)?;
-                config.system_prompt_override =
-                    Some(crate::agent::context::sub_agent_identity_section(
-                        MAIN_ACTOR, task,
-                    ));
+                config.system_prompt_override = Some(
+                    crate::agent::context::sub_agent_identity_section(MAIN_ACTOR, task),
+                );
                 (config, vec![initial_message.clone()], None)
             }
             // 复制：全量继承调用方此刻的上下文——不裁历史、不重排、不换前缀
@@ -176,10 +173,9 @@ impl Session {
             SpawnOrigin::Copy => {
                 let mut cp = main_runtime.lock().await.checkpoint().await;
                 cp.config.allowed_tools = narrow(cp.config.allowed_tools)?;
-                cp.config.system_prompt_override =
-                    Some(crate::agent::context::sub_agent_copy_identity_section(
-                        MAIN_ACTOR, task,
-                    ));
+                cp.config.system_prompt_override = Some(
+                    crate::agent::context::sub_agent_copy_identity_section(MAIN_ACTOR, task),
+                );
                 let mut context = cp.context.clone();
                 context.push(initial_message.clone());
                 (cp.config.clone(), context, Some(cp))

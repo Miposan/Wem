@@ -1643,7 +1643,10 @@ mod tests {
     #[tokio::test]
     async fn silence_reminder_fires_on_threshold_and_repeats() {
         let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
-        let mut notices = registry.take_receiver().await.expect("测试注册表应有接收端");
+        let mut notices = registry
+            .take_receiver()
+            .await
+            .expect("测试注册表应有接收端");
         let dir = std::env::temp_dir().join(format!("wem-silence-{}", uuid::Uuid::new_v4()));
         let output = Arc::new(AsyncMutex::new(OutputState::new(dir.join("out.txt"))));
         let silence = std::time::Duration::from_millis(60);
