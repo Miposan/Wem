@@ -254,12 +254,12 @@ fn render_open_fence(
     // 代码块上方留一行空白：底色块贴着正文会很挤（与落定后的间距一致）
     lines.push(Line::raw(""));
     for spans in &fence.body {
-        lines.push(markdown::code_body_line(spans, md_w));
+        lines.extend(markdown::code_body_lines(spans, md_w));
     }
     if fence.consumed < body_src.len() {
         let partial = &body_src[fence.consumed..];
         let spans = [Span::raw(partial.to_string())];
-        lines.push(markdown::code_body_line(&spans, md_w));
+        lines.extend(markdown::code_body_lines(&spans, md_w));
     }
 
     apply_gutter(
