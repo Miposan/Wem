@@ -11,7 +11,6 @@
  */
 import * as vscode from 'vscode'
 import { RpcClient } from '../rpc'
-import { WS_URL } from '../daemon'
 import { webviewHtml } from './html'
 import { forwardRpc, hostState } from './webview_message'
 

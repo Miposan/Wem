@@ -8,7 +8,7 @@
 import * as vscode from 'vscode'
 import path from 'node:path'
 import { RpcClient } from './rpc'
-import { ensureDaemon, killExternal, WS_URL } from './daemon'
+import { DAEMON_HOST, ensureDaemon, killDaemon, resolveDaemonPort, wsUrl } from './daemon'
 import { ChatViewProvider } from './host/provider'
 import { SettingsPanel } from './host/settings_provider'
 import { IdeContextCollector } from './editor/context'
@@ -22,7 +22,13 @@ export function activate(context: vscode.ExtensionContext): void {
   const out = vscode.window.createOutputChannel('Wem')
   context.subscriptions.push(out)
 
-  const rpcClient = new RpcClient(WS_URL)
+  // 开发/生产先判一次：端口（daemon 的默认端口按构建模式取）和 dev 回退工作区
+  // 都用它。ExtensionMode.Development = F5 / Extension Development Host 加载源码，
+  // 那时拉起的也是 wem-rs/target/debug 的 debug 构建。
+  const isDev = context.extensionMode === vscode.ExtensionMode.Development
+  const daemonPort = resolveDaemonPort(isDev)
+
+  const rpcClient = new RpcClient(wsUrl(daemonPort))
   rpc = rpcClient
 
   // IDE 上下文采集：快照变化推给 webview（会话上报由 webview 侧做——宿主不知道会话）
@@ -34,14 +40,12 @@ export function activate(context: vscode.ExtensionContext): void {
     rpcClient,
     out,
     () => collector.current(),
-    context.extensionMode === vscode.ExtensionMode.Development
-      ? path.resolve(context.extensionUri.fsPath, '..')
-      : undefined,
+    isDev ? path.resolve(context.extensionUri.fsPath, '..') : undefined,
   )
 
   // daemon 就绪（异步：探测 → 拉起 → 连接）
   void (async () => {
-    const ok = await ensureDaemon(out)
+    const ok = await ensureDaemon(out, daemonPort)
     if (ok) {
       rpcClient.connect()
     } else {
@@ -101,18 +105,23 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('wem.startDaemonInTerminal', () => {
       const term = vscode.window.createTerminal('Wem daemon')
       term.show()
-      term.sendText('wem daemon')
+      // 端口显式给出：终端里的 wem 按它自己的构建模式取默认端口，可能与本扩展不同
+      term.sendText(`wem daemon --host ${DAEMON_HOST} --port ${daemonPort}`)
     }),
     vscode.commands.registerCommand('wem.restartDaemon', async () => {
       const pick = await vscode.window.showWarningMessage(
-        'Wem: 重启 daemon？（会终止本机所有 wem 进程后重新拉起）',
+        `Wem: 重启 daemon？（会终止占用 ${DAEMON_HOST}:${daemonPort} 的 daemon 后重新拉起，正连着它的界面会断开）`,
         { modal: true },
         '重启',
       )
       if (pick !== '重启') return
-      killExternal()
-      await new Promise((r) => setTimeout(r, 500))
-      const ok = await ensureDaemon(out)
+      const killed = await killDaemon(daemonPort)
+      out.appendLine(
+        killed
+          ? `[wem] 已收走 ${DAEMON_HOST}:${daemonPort} 上的 daemon`
+          : `[wem] ${DAEMON_HOST}:${daemonPort} 上没有可收走的 daemon`,
+      )
+      const ok = await ensureDaemon(out, daemonPort)
       if (ok) rpcClient.connect()
       else void vscode.window.showErrorMessage('Wem: daemon 重启失败，详见输出面板')
     }),

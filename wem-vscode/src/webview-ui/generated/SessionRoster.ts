@@ -12,6 +12,6 @@ export type SessionRoster = { main_agent: RosterEntry,
 sub_agents: Array<RosterEntry>,
 /**
  * 后台 bash（登记表行投影）
- * 会话的长任务（后台命令与持久进程；子 agent 在 sub_agents）
+ * 会话的长任务（后台命令；子 agent 在 sub_agents）
  */
 tasks: Array<RosterEntry>, };

@@ -182,11 +182,22 @@ export class WsClient {
 
 // ─── 单例（连本地 daemon /ws）──────────────────────────────────
 //
-// 构建时注入 VITE_WS_URL 直连回环 daemon；未配置时走页面同源 /ws
-//（Vite dev 代理）。Electron 生产页由主进程规范化握手 Origin。
+// 端口来自主进程（preload 暴露的 window.wemDaemonPort）：端口的唯一决定者是
+// 主进程——它知道本次拉起的是哪个构建的 daemon（开发构建 6810、生产 6809），
+// 也负责给握手补 Origin。构建期不再烘死一份，否则 dev/prod 会各存一份会分叉的
+// 事实。纯浏览器调试（没有 preload，走 vite dev server）退回页面同源 /ws，
+// 由 dev 代理转到同一个端口。
+
+declare global {
+  interface Window {
+    /** 主进程的 daemon 端口（preload 注入；非 Electron 环境没有） */
+    wemDaemonPort?: number
+  }
+}
 
 function buildWsUrl(): string {
-  if (import.meta.env.VITE_WS_URL) return import.meta.env.VITE_WS_URL as string
+  const port = window.wemDaemonPort
+  if (port) return `ws://127.0.0.1:${port}/ws`
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
   return `${proto}://${location.host}/ws`
 }

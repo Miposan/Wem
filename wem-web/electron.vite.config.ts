@@ -4,9 +4,13 @@ import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
 import { execSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { resolveDaemonPort } from './src/main/daemonPort'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const DAEMON_WS_URL = 'ws://127.0.0.1:6809/ws'
+// dev server 只在开发流程里跑（electron-vite dev），那时主进程也按开发构建拉
+// daemon（app.isPackaged 为假）——与主进程同一个判断，端口同源
+// （取值规则见 src/main/daemonPort.ts）
+const DEV_DAEMON_PORT = resolveDaemonPort(true)
 
 // git 版本标识（与 Rust 侧 wem-protocol build.rs 同规则：短哈希 + dirty）。
 // 注入 main 进程，用于和 daemon 的 /api/v1/health 版本对比（旧 daemon 提醒）。
@@ -50,11 +54,8 @@ export default defineConfig({
   renderer: {
     root: path.resolve(__dirname, 'src/renderer'),
     plugins: [react(), tailwindcss()],
-    define: {
-      // 生产窗口是 file://，没有可用的 location.host；显式直连回环 daemon。
-      // Electron 主进程会把这条 WS 的 Origin 规范成 http://127.0.0.1:6809。
-      'import.meta.env.VITE_WS_URL': JSON.stringify(DAEMON_WS_URL),
-    },
+    // renderer 的 daemon 端口在运行期由主进程经 preload 告知（window.wemDaemonPort），
+    // 构建期不再注入——开发和打包、以及 electron-vite preview 三种跑法端口不会跑偏
     resolve: {
       alias: { '@': path.resolve(__dirname, 'src/renderer/src') },
     },
@@ -65,8 +66,8 @@ export default defineConfig({
       host: '127.0.0.1',
       proxy: {
         // dev：renderer 同源请求代理到本地 daemon（prod 由 daemon 直接监听）
-        '/api': { target: 'http://127.0.0.1:6809', changeOrigin: true },
-        '/ws': { target: 'ws://127.0.0.1:6809', ws: true, changeOrigin: true },
+        '/api': { target: `http://127.0.0.1:${DEV_DAEMON_PORT}`, changeOrigin: true },
+        '/ws': { target: `ws://127.0.0.1:${DEV_DAEMON_PORT}`, ws: true, changeOrigin: true },
       },
     },
   },

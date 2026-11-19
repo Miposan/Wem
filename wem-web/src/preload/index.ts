@@ -35,3 +35,8 @@ contextBridge.exposeInMainWorld('electronFS', {
   pluginFsRemove: (name: string, path: string) => ipcRenderer.invoke('plugins:fs:remove', name, path),
   pluginFsExists: (name: string, path: string) => ipcRenderer.invoke('plugins:fs:exists', name, path),
 })
+
+// daemon 端口：唯一的决定者是主进程（它决定拉起哪个构建的 daemon，也负责给 WS
+// 握手补 Origin）。renderer 跟随它，构建期不再烘死第二份端口事实。
+// 同步 IPC 是为了在页面脚本之前拿到常量——异步会让 ws 单例要等一个 Promise。
+contextBridge.exposeInMainWorld('wemDaemonPort', ipcRenderer.sendSync('daemon:port') as number)

@@ -7,24 +7,33 @@
  * daemon 托管采用「检测优先」：
  *   启动先探 127.0.0.1:{port}/api/v1/health
  *     - 已在线（用户手动 `cargo run -p wem-daemon`）→ 复用，退出时不 kill
- *     - 未在线 → spawn wem-daemon（dev 指 target/release，prod 指 resourcesPath）
+ *     - 未在线 → spawn wem-daemon（dev 指 target/debug，prod 指 resourcesPath）
  *   dev 改 daemon 无需重启 Electron；prod 自包含。
  */
 
 import { app, BrowserWindow, ipcMain, dialog, session } from 'electron'
-import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_process'
+import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import iconv from 'iconv-lite'
 import { initPlugins } from './plugins'
+import { resolveDaemonPort } from './daemonPort'
+import { killPid, pidOnPort } from './daemonProcess'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 // electron-vite dev 注入的 renderer dev server URL；prod 为空 → loadFile
 const RENDERER_URL = process.env['ELECTRON_RENDERER_URL']
 const BACKEND_HOST = '127.0.0.1'
-const BACKEND_PORT = 6809
+/**
+ * daemon 端口：协议常量，取值规则镜像在 daemonPort.ts。
+ * 判断开发/生产用 app.isPackaged——与 resolveBackendBinary 同一个判断：开发版
+ * 拉 target/debug 的 debug 构建（Rust 侧 is_dev 为真，协议端口偏移一档到 6810），
+ * 打包版拉 resources 里的 release 构建（生产端口 6809）。两端必须同源，否则
+ * 开发机上桌面端连 6809、TUI 连 6810，会各自拉起一个 daemon、各写一份数据库。
+ */
+const BACKEND_PORT = resolveDaemonPort(!app.isPackaged)
 const BACKEND_ORIGIN = `http://${BACKEND_HOST}:${BACKEND_PORT}`
 const BACKEND_WS_URL = `ws://${BACKEND_HOST}:${BACKEND_PORT}/ws`
 // electron.vite.config 构建期注入的 git 版本（与 daemon 的 GIT_VERSION 同源）
@@ -161,18 +170,34 @@ function resolveBackendBinary(): { path: string; cwd: string } | null {
   return { path: path.resolve(root, 'wem-rs/target/debug', binaryName), cwd: root }
 }
 
-/** 杀掉外部 daemon（版本与本程序不一致时收走重拉，保证同版本同生命周期） */
-async function killExternalDaemon(): Promise<void> {
-  try {
-    if (process.platform === 'win32') {
-      execFileSync('taskkill', ['/IM', 'wem.exe', '/F'], { stdio: 'ignore' })
-    } else {
-      execFileSync('pkill', ['-f', 'wem daemon'], { stdio: 'ignore' })
-    }
-  } catch {
-    // 没有 wem 进程时 taskkill/pkill 非零退出，忽略
+/** 收走版本不一致的 daemon（只动端口上的那一个进程）。
+ *  pid 来源：先按端口反查监听者（我们刚探活过，坐在这个端口上的就是它），
+ *  查不到才退回本程序拉起的子进程 pid。绝不按进程名通杀——用户 TUI 连着的
+ *  daemon 是同一台机器上的另一个进程，杀它会打断用户的会话。
+ *  返回端口是否已释放：没释放就不要再拉新的（新 daemon 绑不上端口）。 */
+async function killExternalDaemon(): Promise<boolean> {
+  const pid = pidOnPort(BACKEND_PORT) ?? backendProcess?.pid ?? null
+  if (pid === null) {
+    // 指认不出进程：旧 daemon 可能已经自己退休了（那就直接拉新的），
+    // 也可能只是反查工具缺了（端口还被占着，那就不能再拉）
+    const alive = await isBackendAlive()
+    writeConsole(
+      `[backend] 找不到监听 ${BACKEND_HOST}:${BACKEND_PORT} 的进程（health ${alive ? '仍在线' : '已离线'}）\n`,
+      true,
+    )
+    return !alive
   }
-  await new Promise((r) => setTimeout(r, 500))
+  writeConsole(`[backend] 收走 pid ${pid}（监听 ${BACKEND_HOST}:${BACKEND_PORT}）\n`)
+  killPid(pid)
+  backendProcess = null
+  spawnedBackend = false
+  // 等端口真的释放：旧进程没退干净就拉起新的，会撞「拒绝访问」
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 100))
+    if (!(await isBackendAlive())) return true
+  }
+  writeConsole('[backend] 旧 daemon 仍在响应，端口没有释放\n', true)
+  return false
 }
 
 /** 拉起 daemon（若未在线），并轮询 health 等待就绪。启动时调用一次：
@@ -188,7 +213,11 @@ async function ensureBackend(): Promise<void> {
       `[backend] daemon 版本 ${running.version || '未知'} 与本程序 ${__WEM_GIT_VERSION__} 不一致，收走重拉\n`,
       true,
     )
-    await killExternalDaemon()
+    if (!(await killExternalDaemon())) {
+      // 收不走就复用：端口被占着，再拉一个只会启动失败
+      writeConsole('[backend] 继续使用端口上已有的 daemon\n', true)
+      return
+    }
   }
   const resolved = resolveBackendBinary()
   if (!resolved) return
@@ -267,6 +296,13 @@ function createWindow(): void {
 // ─── 系统 IPC（preload 暴露给 renderer 的受限能力）──────────
 
 function registerIpc(): void {
+  // renderer 要知道 daemon 端口才能直连。这里用同步 IPC：preload 在页面脚本之前
+  // 跑，renderer 拿到的必须是常量而不是 Promise。也不能在构建期烘死一份——端口
+  // 由本进程按「拉起哪个构建」决定，烘死会出现第二份会分叉的事实。
+  ipcMain.on('daemon:port', (event) => {
+    event.returnValue = BACKEND_PORT
+  })
+
   ipcMain.handle('dialog:openDirectory', async () => {
     const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
     return result.filePaths[0] ?? null

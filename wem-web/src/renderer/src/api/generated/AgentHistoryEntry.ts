@@ -6,4 +6,9 @@ import type { RunEnded } from "./RunEnded";
  * 客户端可显示的一条历史事实。压缩摘要仍保留边界语义，清空/回退/终态
  * 不会被折叠成普通消息。
  */
-export type AgentHistoryEntry = { "type": "message", seq: number, message: Message, } | { "type": "compact_boundary", seq: number, summary: Message, retained_tail: Array<Message>, } | { "type": "cleared", seq: number, } | { "type": "rewound", seq: number, target_seq: number, reason: string, } | { "type": "run_ended", seq: number, run: RunEnded, };
+export type AgentHistoryEntry = { "type": "message", seq: number, message: Message, } | { "type": "compact_boundary", seq: number, summary: Message,
+/**
+ * 压缩取代到哪一条为止（seq）：之后的原始消息（未参与压缩的尾部 + 新增）
+ * 自然续上，不复制内容
+ */
+replaced_through_seq: number, } | { "type": "cleared", seq: number, } | { "type": "rewound", seq: number, target_seq: number, reason: string, } | { "type": "run_ended", seq: number, run: RunEnded, };

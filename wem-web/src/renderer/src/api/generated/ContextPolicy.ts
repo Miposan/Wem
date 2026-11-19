@@ -6,15 +6,10 @@
  */
 export type ContextPolicy = {
 /**
- * hard 线：同步兜底压缩阈值（占预算比例，assemble 预判——后台压缩
- * 未就绪且真超限时就地压，罕见路径）
+ * 压缩线：用量达到预算的这个比例就压缩——先机械压缩（瞬时），
+ * 仍超线再在后台起摘要，执行不停，下一个 step 边界接上
  */
 compact_threshold: number,
-/**
- * soft 线：后台预备压缩启动阈值。到线即在后台跑摘要，执行不停，
- * 下一个 step 边界替换（默认 0.75）
- */
-compact_soft_threshold: number,
 /**
  * 摘要专用模型（缺省 None = 会话当前模型；想省钱指一个便宜模型）
  */
@@ -24,7 +19,7 @@ compact_model: string | null,
  */
 compact_keep_tail: number,
 /**
- * 压不动上限：连续 N 次应用压缩后用量仍超 soft 线 → 警告并停止自动触发
+ * 压不动上限：连续 N 次压缩后用量仍超压缩线 → 警告并停止自动压缩
  */
 compact_max_retries: number,
 /**
