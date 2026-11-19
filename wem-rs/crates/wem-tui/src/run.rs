@@ -195,7 +195,7 @@ pub async fn run(
     // 最近一次泵放字时刻（泵里还有字时据此到点唤醒，见 pace_stream）
     let mut last_pace: Option<std::time::Instant> = None;
     // ASCII 连发计数与最后一个的到达时刻（重绘合并判定，见 BURST_GAP）
-    let mut ascii_streak = 0usize;
+    let mut char_streak = 0usize;
     let mut last_plain_at: Option<std::time::Instant> = None;
     let mut burst_hold_since: Option<std::time::Instant> = None;
     // 输入延迟追踪（opt-in）：read → 主循环处理 → 帧提交三段各自多长。
@@ -218,7 +218,7 @@ pub async fn run(
                     read_at,
                     &mut pending_key_at,
                     &mut key_handled_at,
-                    &mut ascii_streak,
+                    &mut char_streak,
                     &mut last_plain_at,
                 );
                 drained = true;
@@ -266,9 +266,7 @@ pub async fn run(
         // 回到 select 空等，要等下一个 tick（空闲 500ms）才画——表现正是
         // 「第一个字立刻出现，后面的字要等一会儿」。
         // 对标 Codex 的 frame_requester：帧请求带截止时刻，到点唤醒
-        let frame_wait = if ascii_streak >= 2
-            && last_plain_at.is_some_and(|t| t.elapsed() < BURST_GAP)
-        {
+        let frame_wait = if burst_holding(char_streak, last_plain_at) {
             // 连发 hold 中：到歇流点（距最后一个字符 8ms）醒来，把攒着的
             // 重绘一次出掉——等 16ms 帧距会白等一倍
             Some(BURST_GAP.saturating_sub(last_plain_at.map(|t| t.elapsed()).unwrap_or_default()))
@@ -299,7 +297,7 @@ pub async fn run(
                     read_at,
                     &mut pending_key_at,
                     &mut key_handled_at,
-                    &mut ascii_streak,
+                    &mut char_streak,
                     &mut last_plain_at,
                 );
                 had_input = true;
@@ -351,11 +349,10 @@ pub async fn run(
         // 也在 20–30ms 内。所以「按键即画」不再有帧堆积风险——反倒是把输入
         // 也塞进 16ms 合并窗口，会让每个字多等一个窗口（表现为「第一个字
         // 立刻出现、后面的字慢半拍」）。合并只留给动画帧
-        // ASCII 字符流还在涌（本批 ≥2 个、最后一个 8ms 内到、整股 hold 未超
-        // 60ms）→ 推迟这一帧，流歇下来一次画掉。字符本身已经插入（即到即
-        // 插），推迟的只是画面。非 ASCII 不 hold，输入法上屏立即出帧
-        let stream_incoming = ascii_streak >= 2
-            && last_plain_at.is_some_and(|t| t.elapsed() < BURST_GAP)
+        // 字符流还在涌（≥2 个字符、最后一个 8ms 内到、整股 hold 未超 60ms）
+        // → 推迟这一帧，流歇下来一次画掉。字符本身已经插入（即到即插），
+        // 推迟的只是画面；中文同样参与合并（逐字各画一帧会被终端反压）
+        let stream_incoming = burst_holding(char_streak, last_plain_at)
             && burst_hold_since.is_none_or(|t| t.elapsed() < BURST_MAX_HOLD);
         if had_input && stream_incoming {
             app.needs_redraw = true;
@@ -517,6 +514,12 @@ fn dispatch_backend_commands(app: &mut App, command_bus: &CommandBus) -> bool {
     true
 }
 
+/// 连发 hold 是否生效。绘制前的推迟判定与 select 的到点唤醒共用这一份判据——
+/// 两处各写一遍时改一处漏一处，会退化成「合并了但不醒」或「醒了但不合并」
+fn burst_holding(streak: usize, last_at: Option<std::time::Instant>) -> bool {
+    streak >= 2 && last_at.is_some_and(|t| t.elapsed() < BURST_GAP)
+}
+
 /// 重绘合并的连发计数（见 BURST_GAP 的规则块）：纯字符键（无修饰或仅
 /// Shift，含中文）计入，且**距上一个字符 ≤ BURST_GAP 才算同一股**——
 /// 正常打字键间隔几十上百毫秒，永远是第 1 个，不触发 hold；粘贴流和
@@ -526,17 +529,17 @@ fn dispatch_backend_commands(app: &mut App, command_bus: &CommandBus) -> bool {
 fn track_burst(
     key: &crossterm::event::KeyEvent,
     read_at: std::time::Instant,
-    ascii_streak: &mut usize,
+    char_streak: &mut usize,
     last_plain_at: &mut Option<std::time::Instant>,
 ) {
     let plain = matches!(key.code, KeyCode::Char(_))
         && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT);
     if plain {
         let same_burst = last_plain_at.is_some_and(|t| read_at.duration_since(t) <= BURST_GAP);
-        *ascii_streak = if same_burst { *ascii_streak + 1 } else { 1 };
+        *char_streak = if same_burst { *char_streak + 1 } else { 1 };
         *last_plain_at = Some(read_at);
     } else {
-        *ascii_streak = 0;
+        *char_streak = 0;
         *last_plain_at = None;
     }
 }
@@ -551,10 +554,10 @@ fn handle_key_event(
     read_at: std::time::Instant,
     pending_key_at: &mut Option<std::time::Instant>,
     key_handled_at: &mut Option<std::time::Instant>,
-    ascii_streak: &mut usize,
+    char_streak: &mut usize,
     last_plain_at: &mut Option<std::time::Instant>,
 ) {
-    track_burst(&key, read_at, ascii_streak, last_plain_at);
+    track_burst(&key, read_at, char_streak, last_plain_at);
     app.handle_key(key);
     *pending_key_at = Some(read_at);
     *key_handled_at = Some(std::time::Instant::now());

@@ -194,16 +194,12 @@ impl AgentMessageLog {
         let conn = crate::repo::init::lock_db(db);
         let rows = crate::repo::session_repo::timeline_rows(&conn, &self.agent_id)
             .map_err(|error| error.to_string())?;
-        // 与 search_archive 同一判据（大小写不敏感）：两个检索入口对同一个
-        // query 给出不同结果，用户会以为搜索坏了
+        // 与 search_archive 走同一个判据函数（见 message_matches）：两个检索
+        // 入口对同一个 query 给出不同结果时，用户会以为搜索坏了
         let needle = query.to_lowercase();
         Ok(rows
             .into_iter()
-            .filter(|row| {
-                row.message
-                    .text_content()
-                    .is_some_and(|text| text.to_lowercase().contains(&needle))
-            })
+            .filter(|row| message_matches(&row.message, &needle))
             .take(limit)
             .map(|row| row.message)
             .collect())
@@ -237,7 +233,7 @@ fn search_rows(
     let needle = query.to_lowercase();
     let mut hits = Vec::new();
     for (index, row) in rows.iter().enumerate() {
-        if !searchable_text(&row.message).contains(&needle) {
+        if !message_matches(&row.message, &needle) {
             continue;
         }
         let start = index.saturating_sub(context);
@@ -259,6 +255,14 @@ fn record(row: &crate::repo::session_repo::MessageRow) -> MessageRecord {
         seq: row.seq,
         message: row.message.clone(),
     }
+}
+
+/// 检索判据：正文、思考、工具名与参数、工具结果等一律参与匹配。
+///
+/// 两个检索入口（时间线内搜索 / 归档搜索）共用这一份——此前各写一遍，
+/// 一个只看正文、一个看全部内容，同一个 query 给出不同结果
+fn message_matches(message: &Message, needle_lower: &str) -> bool {
+    searchable_text(message).contains(needle_lower)
 }
 
 fn searchable_text(message: &Message) -> String {

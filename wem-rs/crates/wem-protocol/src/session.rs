@@ -35,7 +35,14 @@ pub enum AgentKind {
 pub struct AgentConfig {
     pub model: String,
     pub temperature: f32,
-    #[serde(default)]
+    /// 工具白名单：**运行时配置，不落盘**。
+    ///
+    /// 一旦持久化，会话就会携带创建当时的工具集快照，工具改名后旧名在集合
+    /// 求交时被静默剔除，子 agent 继承到残缺名单（实测：八个子 agent 里五个
+    /// 拿不到 read_file，被迫绕过读前守卫）。子 agent 的收窄改由 spawn 参数
+    /// 在运行时给出；会话行里的旧值反序列化时直接忽略，工具面永远按当前
+    /// 注册表算
+    #[serde(skip)]
     pub allowed_tools: Vec<String>,
     #[serde(default)]
     pub system_prompt_override: Option<String>,
