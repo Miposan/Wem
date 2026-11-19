@@ -1,8 +1,10 @@
 # 消息模型
 
-Agent 的持久对话内容只有一种：`Message`。清空、回退和运行结束属于辅助历史索引，不是内容消息。
+进程重启后要恢复对话，压缩要重拼上下文，客户端要一条条渲染，这几件事读的都是同一份数据。Wem 把它收成一种结构：`Message`。清空、回退和运行结束另存为辅助历史索引，不是内容消息。
 
 ## 一条 Message
+
+一条消息由四样东西组成：
 
 ```rust
 pub struct Message {
@@ -13,7 +15,7 @@ pub struct Message {
 }
 ```
 
-`sender` 回答“谁发的”。它是开放字符串，App、工具、子 Agent 和插件可以定义自己的命名空间。`kind` 回答“这条消息在上下文里是什么”，它保持封闭，因为 Provider 投影和恢复逻辑只理解有限几种语义。
+`sender` 回答“谁发的”。它是开放字符串，App、工具、子 Agent 和插件可以定义自己的命名空间。`kind` 回答“这条消息在上下文里是什么”，它保持封闭，因为 Provider 投影和恢复逻辑只理解有限几种语义。`User`、`Assistant` 和 `ToolResult` 是模型与工具之间的问答；`SubAgent` 是子 Agent 交回的汇报，`Notice` 是运行时注入的提醒，这两类进对话流给用户看；`Environment`、`Hook` 和 `Compact` 只在装配和恢复时使用。
 
 ```rust
 pub enum MessageKind {
@@ -28,7 +30,7 @@ pub enum MessageKind {
 }
 ```
 
-`created_at_ms` 是 UTC Unix 毫秒。时间属于消息本身，不依赖数据库行；消息进入内存视图、输入队列或未来 App 通道后仍可排序和筛选。
+`created_at_ms` 是 UTC Unix 毫秒。时间属于消息本身，不依赖数据库行；消息进了内存视图、输入队列或 App 通道，仍然可以按它排序和筛选。
 
 ## 内容块
 
@@ -60,9 +62,9 @@ pub enum ContentBlock {
 
 一条消息可以混合多种块。模型的一次回复通常是“思考 + 正文 + 若干工具调用”；同一轮的工具结果合并进一条 `ToolResult` 消息。
 
-消息是持久事实的最小单位，压缩时还会把它们派生成更大的原子工作单元。包含 `ToolUse` 的 assistant 消息与对应 `ToolResult` 属于同一个 `ToolBatch`，上下文折叠不会把这对消息拆到摘要区和热尾部两侧。
+消息是持久事实的最小单位，压缩时还会把它们派生成更大的原子工作单元（`ContextUnit`）。包含 `ToolUse` 的 assistant 消息与其 `ToolResult` 收在同一个单元里，上下文折叠不会把这对消息拆到摘要区和热尾部两侧。
 
-`ToolArtifactRef` 记录完整结果的落盘路径和原始字节数。它属于结果事实，不塞进预览字符串；模型投影时会转换成一条可读路径，界面则可以直接显示或后续用于打开文件。这样后续上下文裁剪不会把全文入口从字符串尾部截掉。
+`ToolArtifactRef` 记录完整结果的落盘路径和原始字节数。它属于结果事实，不混进预览文本；模型投影时转成一行可读路径，界面可以直接显示，也可以用它打开文件。这样后续裁剪不会把全文入口从字符串尾部截掉。
 
 ## 进入模型前的上下文
 
@@ -114,8 +116,7 @@ System 与 ToolSet 不参与这条消息投影。Provider 的 system 字段由 `
 pub enum HistoryAction {
     Compact {
         summary_seq: i64,
-        base_len: usize,
-        retained_tail: Vec<Message>,
+        replaced_through_seq: i64,
     },
     Clear,
     Rewind {
@@ -129,7 +130,7 @@ pub enum HistoryAction {
 }
 ```
 
-`Compact` 的摘要本身仍是一条 `Message`；压缩边界和保留尾部属于 `HistoryAction`。Message 列表保存内容，历史操作只改变读取这份列表的方式。
+`Compact` 的摘要本身仍是一条 `Message`；边界（`replaced_through_seq`，取代到哪一条为止）属于 `HistoryAction`。Message 列表保存内容，历史操作只改变读取这份列表的方式。这组类型定义在 `wem-rs/crates/wem-core/src/agent/sessions/history.rs`。
 
 ## 发送者扩展
 

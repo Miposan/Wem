@@ -50,7 +50,7 @@ npm run build
 2. 开发目录 `../wem-rs/target/debug/wem.exe`；
 3. PATH。
 
-已有 daemon 直接复用；没有则启动 `wem daemon --host 127.0.0.1 --port 6809`。命令没有 `--managed` 参数，daemon 的退休机制是默认行为。
+已有 daemon 直接复用；没有则启动 `wem daemon --host 127.0.0.1 --port 6809`（端口写死在 `daemon.ts` 的 `DAEMON_PORT`）。命令没有 `--managed` 参数，daemon 的退休机制是默认行为。
 
 ## 安全
 
@@ -75,4 +75,4 @@ npm run build
 vsce package
 ```
 
-包内只保留 `out/`、`media/`、README 和 LICENSE。市场发布、自动更新和图标品牌化放在后续版本。
+包内只留 `out/` 和 `media/`。`.vscodeignore`、README 与 LICENSE 还没补，现在的 `vsce package` 会把 `src/` 这类开发文件一并打进去。市场发布、自动更新和图标品牌化放在后续版本。

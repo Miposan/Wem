@@ -2,7 +2,7 @@
 
 ## IDE 上下文的采集
 
-先把要解决的问题说清楚：模型要帮你改代码，就得知道你此刻在看哪个文件、光标停在哪、选中的是哪几行。这些东西在你脑子里很清楚，在模型那一边是一片空白——你不说，它就不知道。所以插件要做的第一件事，是把它们采集出来，做成一份结构化的快照。
+模型要帮你改代码，就得知道你此刻在看哪个文件、光标停在哪、选中的是哪几行。这些在你脑子里很清楚，在模型那一边是一片空白，你不说它就不知道。所以插件要做的第一件事，是把它们采集出来，做成一份结构化的快照。
 
 **采集什么**（一份快照，四个字段）：
 
@@ -11,16 +11,16 @@
 - 选区：有选中时给起止行与文本（无选区为空）
 - 打开的文件列表：各文件的路径与是否脏（dirty）
 
-**采集方式**：事件驱动地维护一份内存快照，不做轮询。它监听 `onDidChangeTextEditorSelection`、`onDidChangeActiveTextEditor`、`onDidChangeVisibleTextEditors` 三个事件，再用 500ms 防抖把连续的变化合并起来——拖动选择、连续切文件这一串动作只算一次。采集放在扩展宿主里完成，因为 `vscode.window.activeTextEditor` 这类 API 只在宿主可用。
+**采集方式**：事件驱动地维护一份内存快照，不做轮询。它监听 `onDidChangeTextEditorSelection`、`onDidChangeActiveTextEditor`、`onDidChangeVisibleTextEditors` 三个事件，再用 500ms 防抖把连续的变化合并起来：拖动选择、连续切文件这一串动作只算一次。采集放在扩展宿主里完成，因为 `vscode.window.activeTextEditor` 这类 API 只在宿主可用。
 
-**形状基准**：JSON 形状以既有客户端为准。wem-tui 的 `ide_context.rs` 已经实现了按 Codex 协议做的解析（数据模型照抄 Codex 的 ide_context，字段命名一致），插件这边服务端产出的 `ideContext` 对象必须和那个解析兼容——两边共用一种形状，不做第三套。实施时要对照 `wem-tui/src/ide_context.rs` 的反序列化结构，把字段逐一核对一遍。
+**形状基准**：JSON 形状以既有客户端为准。wem-tui 的 `ide_context.rs` 已经按 Codex 协议实现了解析（数据模型与字段命名都跟 Codex 的 ide_context 一致），插件这边产出的 `ideContext` 对象必须和那个解析兼容：两边共用一种形状，不做第三套。
 
 ```mermaid
 flowchart TB
     ed["编辑器里的状态<br/>正在看的文件、光标、选区、打开的文件"]
     host["扩展宿主<br/>采集（防抖 500ms，只发增量）"]
     view["webview<br/>持有会话 id"]
-    daemon["daemon<br/>喂给模型的 &lt;ide-context&gt;"]
+    daemon["daemon<br/>喂给模型的 &lt;wem_context source=&quot;ide&quot;&gt;"]
     ipc["IPC server（命名管道 / unix socket）<br/>\\.\pipe\wem-ide-ipc 或 ~/.wem/ipc/wem-ide-ipc.sock"]
     tui["TUI 等本地客户端"]
     ed --> host
@@ -33,11 +33,11 @@ flowchart TB
 
 采集出来只是第一步，还得送到模型眼前。这条路是：
 
-插件宿主采集 → `session.update_context` RPC（`UserContext.ide_context` 字段）→ daemon 组装上下文时注入 `<ide-context>` 环境更新（`MessageKind::Environment`，不落流，每次组装现取现用——这是环境注入区本来就有的设计）。
+插件宿主采集 → webview 渲染成 `<wem_context source="ide">` 块 → `session.update_context` RPC（`UserContext.ide_context` 字段）→ daemon 组装上下文时把它放进环境段（`MessageKind::Environment`，不落流，每次组装现取现用）。
 
-**上报时机**：快照一变（防抖之后）就上报，而不是等到发消息的时候才报。为什么这么定？因为环境注入区本来就是为了「变化即时注入、下一轮生效」设计的（环境注入规则表里写着：时效敏感项变化时注入）。这样一来，模型无论什么时候被唤醒（用户发消息、任务通知），看到的都是最新的上下文，而不是「上次发消息时」那份旧快照。500ms 的防抖也让这条 RPC 的频率完全可接受——每次发的只是数十字节的增量。
+**上报时机**：快照一变（防抖之后）就上报，而不是等到发消息的时候才报。为什么这么定？因为环境注入区本来就是为了「变化即时注入、下一轮生效」设计的（环境注入规则表里写着：时效敏感项变化时注入）。这样一来，模型无论什么时候被唤醒（用户发消息、任务通知），看到的都是最新的上下文，而不是「上次发消息时」那份旧快照。每次发的只是几十字节的增量，加上 webview 侧 800ms 的节流（`ChatApp.tsx` 的 `onIdeContext`），这条 RPC 的频率完全可接受。
 
-**daemon 侧要配合的修复**：环境段的渲染现在不输出 ide_context，修好之后这条链路才算通。这是前置依赖，具体见下文「依赖清单」。
+**daemon 侧**：环境段已经会渲染 `ide_context`（`wem-core` 的 `context/environment.rs` 里 `initial_section` / `update_section`），这条链路是通的。
 
 ## 去向二：IPC server（供 TUI 等本地客户端拉取）
 
@@ -57,25 +57,26 @@ flowchart TB
 
 ## 编辑器动作
 
-上面讲的是「编辑器把信息送出去」，这一节是反方向：用户在编辑器里能发起哪些动作。
+前两个方向都是编辑器把信息送出去；反过来，用户也能在编辑器里发起动作。
 
 | 动作 | 入口 | 行为 |
 |---|---|---|
-| 发送选中代码 | 编辑器右键菜单、命令、快捷键 | 取选区文本与位置 → 面板激活 → 消息预填（引用块：文件路径与行号 + 代码 fence，用户接在后面写问题）；同时（防抖后）更新 IDE 上下文快照 |
+| 发送选中代码 | 编辑器右键菜单、命令、快捷键 | 取选区文本与位置 → 面板激活 → 消息预填（引用块：文件路径与行号 + 代码 fence，用户接在后面写问题），默认问题为「请看这段代码。」；同时（防抖后）更新 IDE 上下文快照 |
 | 解释这段 | 右键菜单 | 同上，但自带默认提示（「解释这段代码」），可直接回车发送 |
 | 打开对话 | 命令 / 状态栏点击 | 聚焦面板（未打开则创建） |
-| 打开 daemon 日志 / 重启 daemon | 命令 | 见「生命周期」一节 |
+| 供应商设置 | 命令 | 打开独立设置面板（`host/settings_provider.ts`） |
+| 重启 daemon | 命令 | 先杀掉本机所有 wem 进程再拉起（`extension.ts` 的 `wem.restartDaemon`）；日志始终输出到 Wem 输出面板 |
 
-**选区进消息的形状**：引用块在前（`文件路径:起止行` 加代码块），用户输入在后——一行来源、一段代码、一句问题，模型读起来和 Claude Code 的引用习惯一致。同时，结构化的那份快照（起止行列加完整选区文本）走去向一，所以模型两处都能拿到信息，不依赖这个拼接格式。
+**选区进消息的形状**：引用块在前（`文件路径:起止行` 加代码块），用户输入在后：一行来源、一段代码、一句问题，模型读起来和 Claude Code 的引用习惯一致。同时，结构化的那份快照（起止行列加完整选区文本）走前面那条上报链路，模型两处都能拿到信息，不依赖这个拼接格式。
 
 ## 与 diff、诊断的配合
 
 - **diff（v0.2）**：agent 改过文件之后，命令「Wem: 查看本次改动」用 `vscode.diff` 打开原生对比（左边是改动前的快照虚拟文档，右边是当前文件）。快照数据依赖编辑信任落地；hunk 接受/拒绝也在同一份设计里。
 - **诊断（v0.2 可选）**：`vscode.languages.getDiagnostics()` 得到的摘要可以当上下文用（比如「当前工作区有 3 个错误」），附在环境更新里。这是低成本高价值的一项，而且和行为框架的「改完自检」正好互补：agent 不用跑一遍全量编译，也能感知到明显的错误。是否默认开启还没定，先把方案记下来。
 
-## 依赖清单（daemon 侧要配合的修复）
+## 依赖清单（daemon 侧）
 
-这一节列的都是 daemon 那边欠的动作。它们不在这份设计范围内，但必须做，上面两条链路才能真正走通。
+这一节列 daemon 那边与本链路相关的契约，插件侧的设计依赖它们。
 
-1. **环境段输出 ide_context**：`context/environment.rs` 里的 `initial_section` 与 `update_section` 现在只输出工作目录 / git / 模式，不渲染 `ide_context` 字段（快照里有这个字段，渲染的时候丢掉了）；`wem-protocol/src/injection.rs` 里 `<wem_context source="ide">` 的渲染函数已经写好，但没有调用点。修法很简单：在这两处 section 里接上渲染。这是路线图第一批的「IDE 上下文注入」项（与路线图第一批 1.5「项目说明书加载」同域同批）。
-2. **update_context RPC 的字段核对**：`session.update_context` 现有的 UserContext 结构里已经含 `ide_context`（TUI 在用），所以不需要新协议；核对一次往返即可。
+1. **环境段渲染 ide_context**：`wem-core` 的 `context/environment.rs` 里，`initial_section` 与 `update_section` 会把 `UserContext.ide_context` 原样放进 `<environment>` 段。渲染成 `<wem_context source="ide">` 标签的活儿在客户端：TUI 由 `ide_context.rs` 实现 `ContextFragment` 完成，插件由 `ChatApp.tsx` 的 `renderIdeContext` 完成。
+2. **update_context RPC 的字段**：`session.update_context` 的 `UserContext` 里已经含 `ide_context`（TUI 在用），插件不需要新协议。

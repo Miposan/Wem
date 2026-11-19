@@ -1,14 +1,16 @@
 # 跨语言类型生成
 
+写客户端的人迟早会碰到这件事：Rust 里给协议类型加了一个字段，TypeScript 那边手抄的一份没跟着改。编译不报错，等界面拿到这条消息才发现字段对不上。跨语言类型生成把这件靠人记住的事换成跑命令：Rust 协议类型是唯一来源，由它生成 TypeScript 类型和 RPC 常量，Web 与 VSCode 各留一份生成副本，运行时仍各自实现。
+
 ## 生成什么
 
-Rust 协议类型是唯一来源。`wem-protocol` 通过 `ts-rs` 生成 TypeScript 类型和 RPC 常量，Web 与 VSCode 各保留一份生成副本；两端运行时仍独立实现。
+`wem-protocol` 通过 `ts-rs` 生成下面这些内容：
 
-生成内容包括：
-
-- `AgentEvent`、`Message`、权限、会话快照与 App 协议类型；
+- `AgentEvent`、`Message`、权限、会话快照（`SessionSnapshot`）、上下文快照（`ContextSnapshot`）、App 协议类型；
 - `rpcMethods` 与 `rpcNotifications` 常量表；
-- 生成文件头标记来源，生成物不手改。
+- 每个生成文件的头部一行 `// This file was generated from wem-protocol. Do not edit manually.`，生成物不手改。
+
+两份副本分别落在 `wem-web/src/renderer/src/api/generated` 与 `wem-vscode/src/webview-ui/generated`，目录由生成脚本指定。
 
 ## 命令
 
@@ -29,3 +31,5 @@ cd L:\CCSpace\Wem\wem-rs
 - Web / VSCode 的 TypeScript 检查必须通过；
 - `check-ts.ps1` 重新生成后要求 Git diff 为空；
 - 手写 UI 专属类型可以存在，但线上协议形状必须从生成类型导入或 re-export。
+
+判据只有一条：生成目录里只放线上协议形状，界面自己的状态类型留在手写代码里。

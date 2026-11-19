@@ -34,7 +34,7 @@ flowchart LR
 - `Provider` 是统一生成接口，`ChatClient` 等类型是它的具体 wire 实现；
 - `ModelRegistry` 保存“模型名对应哪份 ProviderConfig 模板”的关系。
 
-下文先写端点配置，再看它怎样变成 `ProviderConfig`、`Provider` 和 `ModelRegistry`，最后说明怎样调用。
+端点配置是这里唯一需要手写的部分：它先被合流成 `ProviderConfig` 模板，由 `ModelRegistry` 按模型名保存，最后在 Turn 开始时构造成 `Provider`。
 
 ## 一、先配置一个端点
 
@@ -144,7 +144,7 @@ TUI、网页桌面端和 VSCode 插件不直接读 `wem.json`。它们通过 dae
 | `agent.model.list`      | `{}`                                                                              | 返回当前可路由的模型名与默认模型                 |
 | `agent.provider.models` | `{"provider": {"id": "...", "wire": "...", "base_url": "...", "api_key": "..."}}` | 探测远端模型列表，也用于验证地址和凭据           |
 
-`agent.config.write` 负责配置界面的三个基础字段：`providers`、`default_model`、`max_tokens`。它做合并写入，不会替换同一文件里的 `hooks`、`mcp_servers` 等其它配置。写入前先校验完整 JSON，再通过临时文件和 rename 原子落盘。
+`agent.config.write` 负责配置界面的三个基础字段：`providers`、`default_model`、`max_tokens`。它做合并写入，不会替换同一文件里的 `hooks`、`mcp_servers` 等其它配置。提交顺序是先构建并应用新配置、再落盘：构建失败时磁盘和运行时都还是旧的；落盘失败则把运行时回滚回去，两边不会各说一套。
 
 端点的思考参数、额外请求头、`vision`、`ctx` 等高级设置直接维护在 `wem.json`。无论是 RPC 写入还是手工编辑文件，daemon 最终都从同一份 `Config` 构建运行时对象。
 
@@ -215,9 +215,7 @@ let (model, provider) = registry.resolve_route("deepseek-v4-flash", &agent_confi
 
 注册时按规范化模型名去重。同一个模型名出现在两个端点会直接返回装配错误，错误信息包含两个端点 id 和模型名。没有一个可路由模型时，`resolve_route` 返回“模型未注册”。
 
-AgentRuntime 在 Turn 开始时调用 `resolve_route`：它把会话模型、温度和 thinking 写入 ProviderConfig 模板，构造本 Turn 的 Provider。它用 `registry.context_budget(model)` 读取模型声明的窗口上限，再按主/子 Agent 的 `context_limits` 收紧。配置界面通过 `list_models` 展示可选模型；热重载摘要通过 `provider_count` 统计端点数。
-
-运行中修改模型或 thinking 时，当前 Turn 的快照不变，下一个 Turn 才使用新的配置。切换备选模型同样由 AgentRuntime 决定。
+AgentRuntime 在 Turn 开始时调用 `resolve_route` 拿到模型和 Provider，再用 `registry.context_budget(model)` 读取模型声明的窗口上限，按主/子 Agent 的 `context_limits` 收紧。配置界面通过 `list_models` 展示可选模型，热重载摘要通过 `provider_count` 统计端点数。
 
 ## 四、调用一次流式生成
 
@@ -309,7 +307,7 @@ flowchart LR
 
 运行过程中修改模型、温度或 thinking 时，当前 Turn 继续使用已经构造好的 Provider；下一个 Turn 才读取新配置并重新选择 Provider。这样可以在 Turn 之间切换 DeepSeek、Claude 或其它端点，也不会让同一个工具循环在中途更换协议。
 
-如果当前 Turn 结束后队列里还有用户输入，下一条输入作为新 Turn 开始，同样会重新生成 ProviderConfig，而不是沿用上一轮的 Provider。
+如果当前 Turn 结束后队列里还有用户输入，这条输入作为新 Turn 开始，会重新生成 ProviderConfig，不沿用上一轮的 Provider。
 
 ## 六、失败由 Provider 分类，重试由 Runtime 决定
 

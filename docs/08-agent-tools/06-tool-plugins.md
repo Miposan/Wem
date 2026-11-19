@@ -67,7 +67,7 @@ Resource(k) 按资源 key 串行，不同资源可并发
 后台命令      立即返回任务句柄，完成时通知 Agent
 ```
 
-Shell backend 由 daemon 配置解析：Windows 默认 PowerShell，可配置 PowerShell、pwsh 或 cmd；Unix 默认 `sh`，可配置 bash 等 POSIX 解释器。`app_list / app_get` 会显示当前 backend 和应使用的语法，`shell_exec` 的工具说明使用同一来源。前台命令按资源串行，后台任务独立运行；输出、状态和停止入口由 `TaskRegistry` 统一暴露。
+Shell backend 由 daemon 配置解析：Windows 默认 PowerShell，可配置 PowerShell、pwsh 或 cmd；Unix 默认 `sh`，可配置 bash 等 POSIX 解释器。`app_list / app_get` 会显示当前 backend 和应使用的语法，`shell_exec` 的工具说明使用同一来源。`shell_exec` 不是并发安全工具，同一批里前台命令串行执行，后台任务独立运行；输出、状态和停止入口由 `TaskRegistry` 统一暴露。
 
 ### 交互进程能力已移除
 
@@ -75,21 +75,21 @@ Shell backend 由 daemon 配置解析：Windows 默认 PowerShell，可配置 Po
 
 - 没有 PTY。Windows 侧当初只能走管道，`stdin` 交互实际只在 Unix 成立；行式交互对 REPL 的体验也差（提示符与回显错位、颜色码污染输出）。
 - 行式 REPL 价值低。查文档、跑测试这类需求由一次性命令加 `run_in_background` 就能覆盖。
-- 重构后接线丢失。2026-10 的运行时重构把出生点丢了，消费端全部失效，工具提示却还在承诺 `process_id`——模型被教着用一个不存在的能力。
+- 重构后接线丢失。2026-10 的运行时重构删去了进程创建点，消费端全部失效，工具提示却还在承诺 `process_id`，模型因此被教着用一个不存在的能力。
 
 现在工具只有一种调用形态：给一条命令。前台等待（默认 5 秒、上限 10 秒）后仍未结束就转后台；长命令用 `run_in_background` 直接起任务，输出用 `task_output` 增量读，停止用 `task_terminate`。
 
-将来真要接交互进程，接入点是三条现成的缝：
+将来真要接交互进程，有三个现成的接入点：
 
 1. 解析侧：`ShellInvocation` 是枚举，加一个变体并在 `invocation.rs` 里解析；工具参数 struct 同步加字段（schema 自动跟随），`facts.rs` 决定把哪些参数当命令事实交给权限引擎。
-2. 任务域：新增 `TaskKind`，并为该实体实现 `TaskOutputSource` 与 `TaskRecord.stop`。登记行、`task_output`、`task_terminate`、完成通知全部白拿——`registry.rs` 不按种类分派。
+2. 任务域：新增 `TaskKind`，并为该实体实现 `TaskOutputSource` 与 `TaskRecord.stop`。登记行、`task_output`、`task_terminate`、完成通知都由现有机制提供，`registry.rs` 不按种类分派。
 3. 资源侧：`ExecutionResources` 加回一个资源槽（`for_session` 里装配），会话销毁时在 `SessionManager::destroy_loaded_session` 补一处清理。
 
-需要真正的终端语义（TUI 程序、进度条、颜色）时，引 `portable-pty`（Unix PTY）与 ConPTY（Windows）实现同一组 trait；注意当初 ConPTY 踩过的三个坑：子进程退出后输出管道不返 EOF、初始化产生 DSR 噪音、master 提前 drop 导致生命周期脆弱。
+需要真正的终端语义（TUI 程序、进度条、颜色）时，引 `portable-pty`（Unix PTY）与 ConPTY（Windows）实现同一组 trait。ConPTY 有三个已知问题：子进程退出后输出管道不返 EOF、初始化产生 DSR 噪音、master 提前 drop 导致生命周期脆弱。
 
 ## MCP
 
-MCP 工具按 `mcp:<server>` 成为 App。连接失败不影响其他 App；调用失败会清理连接并重连一次。当前并发修复为：连接状态锁只用于取句柄，网络调用期间不持锁，多个只读 MCP operation 可以并发。
+MCP 工具按 `mcp:<server>` 成为 App。连接失败不影响其他 App；调用失败会清理连接并重连一次。并发上的约束是：连接状态锁只用于取句柄，网络调用期间不持锁，多个只读 MCP operation 可以并发。
 
 运行期 `tools/list_changed` 会重新发现工具并按 server 原子替换；AppRegistry 递增 generation，Session 元数据收到新的 apps_generation。当前 Step 继续使用旧快照，下一 Step 使用新集合。
 

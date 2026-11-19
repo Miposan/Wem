@@ -6,25 +6,25 @@
 
 和另外两个界面一样，它**自己不干活**。跟模型对话、执行工具、保存会话，全都在 daemon 里做。桌面端只负责两件事：把 daemon 的状态画出来，把你的操作变成请求发过去。也正因为这样，它崩了、重启了，状态一条都不会丢，重连上去接着看。
 
-它的麻烦之处在于：Electron 天生是一堆进程，界面代码和系统能力之间有一条必须跨过去的边界。这条边界怎么划，决定了以后会不会出现「界面代码里夹着业务逻辑」这种很难回头的局面。所以这篇先从进程讲起，再往里讲 renderer 的分层，最后讲它和 TUI 的关系。
+它的麻烦之处在于：Electron 天生是一堆进程，界面代码和系统能力之间有一条必须跨过去的边界。这条边界怎么划，决定了以后会不会出现「界面代码里夹着业务逻辑」这种很难回头的局面。
 
 ## 进程结构：Electron 三层加一个 daemon
 
 一共四个进程，各司其职。
 
-**main（Node，`src/main/`）**：管进程，不管界面。它只做两件事——daemon 生命周期和窗口管理。
+**main（Node，`src/main/`）**：管进程，不管界面。它只做两件事：daemon 生命周期和窗口管理。
 
-daemon 生命周期是这样走的。启动时先探测端口：没在线，就去找 `wem.exe`、以 `daemon` 子命令把它拉起来（dev 模式到 `wem-rs/target/debug` 里找，打包版到 resources 目录里找；`WEM_DAEMON_BIN` 环境变量可以覆盖这个位置）。退出的时候，**只有自己拉起来的那个才收走**：它本来就是由客户端驱动、全客户端断开便会自行退休的进程，主动 kill 只是让它退得快一点；如果是外部已经在跑的（很可能是 TUI 拉起来的），就不去动它——那不是自己的东西，不越权。
+daemon 生命周期是这样走的。启动时先探测端口：没在线，就去找 `wem.exe`、以 `daemon` 子命令把它拉起来（dev 模式到 `wem-rs/target/debug` 里找，打包版到 resources 目录里找；`WEM_DAEMON_BIN` 环境变量可以覆盖这个位置）。退出时**只有自己拉起来的那个才收走**（`killBackend`）：daemon 本来就是由客户端驱动、全客户端断开便会自行退休的进程，主动 kill 只是让它退得快一点；外部已经在跑的（很可能是 TUI 拉起来的）退出时不去动它。唯一例外是版本不一致，见下。
 
-鉴权这件事已经整链移除，main 里也就不再有转发 token 的职责。现在的边界是这样的：daemon 只监听回环地址，握手时不校验身份。
+鉴权这件事已经整链移除，main 里也就不再有转发 token 的职责。现在的边界是：daemon 只监听回环地址，握手时按 `Origin` 挡掉本机网页，不校验调用方身份。
 
-版本对比也放在 main 里：把 daemon 报出来的 git 版本，和本程序编译时注入的 `__WEM_GIT_VERSION__`（在 electron.vite.config 的 define 里注入）比一比，不一致就警告一句——意思是现在连着的这个 daemon 是旧构建、没重启。
+版本对比也放在 main 里：把 daemon 报出来的 git 版本，和本程序编译时注入的 `__WEM_GIT_VERSION__`（在 electron.vite.config 的 define 里注入）比一比。一致就直接复用；不一致说明连着的 daemon 是旧构建、没重启，main 会把它收走重拉（`killExternalDaemon`），保证界面和 daemon 同版本同生命周期。
 
-**preload（`src/preload/`）**：界面和 Node 之间的 IPC 桥。它只暴露最小的一小面（文件操作 `electronFS` 等），不开通用的 Node 通道——这样界面上即使被注入了脚本，也拿不到整个 Node 环境。
+**preload（`src/preload/`）**：界面和 Node 之间的 IPC 桥。它只暴露最小的一小面（文件操作 `electronFS` 等），不开通用的 Node 通道：界面上即使被注入了脚本，也拿不到整个 Node 环境。
 
 **renderer（React，`src/renderer/`）**：全部的界面都在这儿，下面单独讲。
 
-**daemon（`wem.exe daemon` 子命令）**：全部业务状态。renderer 崩了、重启了，状态不丢，重连接上就行——它和 TUI 连的是同一个权威。
+**daemon（`wem.exe daemon` 子命令）**：全部业务状态。renderer 崩了、重启了，状态不丢，重连上就行，它和 TUI 连的是同一个权威。
 
 ## renderer 里怎么分层
 
@@ -32,13 +32,13 @@ renderer 的代码分三层，依赖是单向的：**组件 → store → api**�
 
 ### api/：跟 daemon 说话的那一层
 
-`ws.ts` 是这一层的基础设施，管三件事：连接管理、rpc 调用（带超时和重连）、通知订阅（`onNotification`）。其余文件按业务域组织——`agent.ts` 放会话和聊天的 RPC，`settings.ts` 放设置的 KV。
+`ws.ts` 是这一层的基础设施，管三件事：连接管理、RPC 调用（带超时和重连）、通知订阅（`onNotification`）。其余文件按业务域组织：`agent.ts` 放会话和聊天的 RPC，`settings.ts` 放设置的 KV。
 
 这里有两条现状要说清楚。
 
-第一条是纪律：**renderer 全走 WS JSON-RPC，零 axios**。设置也走 WS（不走 HTTP），axios 就没有存在理由，整个基座删掉。HTTP 在整个桌面端只剩一处——main 探活用的 health 请求。
+第一条是纪律：**renderer 全走 WS JSON-RPC，零 axios**。设置也走 WS（不走 HTTP），axios 就没有存在理由。HTTP 在整个桌面端只剩一处：main 探活用的 health 请求。
 
-第二条是欠账：TS 类型是**手工**跟 Rust 协议对齐的（都在 `api/types.ts`），没有代码生成，协议一改两端都得同步改。长期的做法应该是用 ts-rs 从 Rust 类型直接生成 TS（Pi 就是这么做的），眼下只能靠「协议变更时两端同时改」这条纪律撑着。
+第二条是类型来源：协议形状不在 TS 里手写，由 `wem-rs/scripts/gen-ts.ps1` 从 Rust 类型生成到 `api/generated/`（`check-ts.ps1` 卡生成物漂移）；`api/types.ts` 只留界面自己的类型，线上协议形状从生成文件里 import。
 
 ### stores/：状态住在哪里
 
@@ -50,35 +50,35 @@ WS 通知  →  store 的 action 改状态  →  组件订阅 store 渲染
 
 **组件不直接发 RPC**，一律走 store 的 action。这样同一个请求不会被两个组件各写一遍，状态也只有一个改动入口。几个主要的 store：
 
-- **agentStore**：会话和消息流。`init` 里有单例守卫（防止重复订阅事件），通知按 sessionId 过滤（多端视角）。
+- **agentStore**：会话和消息流。`init` 里有单例守卫（防止重复订阅事件），通知按 sessionId 和 agentId 过滤。
 - **projectStore**：工作空间目录，也就是文件树的根。
 - **settingsStore**：用户设置，走 WS 的 `settings.get` / `settings.set` 读写。
 - **布局和 tab 相关的 store**：管面板怎么摆。
 
-还有一个当初做选择时就想要的性质：**面板卸载或切 tab，状态不丢**——因为状态在 store 里、不在组件里，组件销毁了状态还在。这正是当初选 Zustand、弃手写 Context 的原因（记录在 zustand_state_management）。
+还有一个当初做选择时就想要的性质：**面板卸载或切 tab，状态不丢**。状态在 store 里、不在组件里，组件销毁了状态还在；这也是选 Zustand 而不用手写 Context 的原因。
 
 ### components/：只负责画
 
-- **agent/**：对话部分。`ChatView` 是共享渲染层，`AssistantPanel` 和 `ProjectChatPanel` 是两个容器——同一套渲染，接在两个不同的入口上。里面还包括消息流、工具卡折叠、审批卡、命令补全。
+- **agent/**：对话部分。`ChatView` 是共享渲染层，`AssistantPanel` 和 `ProjectChatPanel` 是两个容器：同一套渲染，接在两个不同的入口上。里面还包括消息流、工具卡折叠、审批卡、命令补全。
 - **settings/**：模型配置表单——provider 增删改、从服务商拉取模型、上下文预算声明。
 - **editor/**：知识库的块编辑器，block 模型在 UI 这一侧的实现。
 - **layout/**：面板系统。
 
 ## 与 TUI 的关系：同一个 daemon 的两个消费者
 
-两端走的是同一条 WS 协议、连的是同一个 daemon、共享的是同一批会话（事件流里带着 session_id，各自过滤自己关心的那些）。daemon 是唯一真相，两端地位对等——「先开 TUI 再开桌面端」和反过来效果一样：谁先来谁负责把 daemon 拉起来，后来的那个直接连上。
+两端走的是同一条 WS 协议、连的是同一个 daemon、共享的是同一批会话（事件流里带着 session_id，各自过滤自己关心的那些）。daemon 是唯一的状态权威，两端地位对等：「先开 TUI 再开桌面端」和反过来效果一样，谁先来谁负责把 daemon 拉起来，后到的直接连上。
 
 差别只在体验层，不在能力层：
 
-- TUI 的会话接续按**启动目录**锚定——你在哪个目录打开，就是哪个项目。
-- 桌面端有**工作空间**这个概念——它能看到所有项目，并点击进入（`projects.list` 聚合出来的）。
+- TUI 的会话接续按**启动目录**锚定：你在哪个目录打开，就是哪个项目。
+- 桌面端有**工作空间**这个概念：它能看到所有项目，并点击进入（`projects.list` 聚合出来的）。
 
 **项目切换器**就是为这件事做的，位置在 WorkspaceBar 左上角，用的是 shadcn 的 Popover：里面是最近项目列表（每项显示项目名、全路径、会话数、活跃时间，当前那个高亮），底部一项「打开其他项目…」走系统目录框。切换的实现在 `agentStore.switchProject`：`setDir` 换目录、按新目录过滤会话、接续该项目最近的会话（没有就新建一个并绑定）。会话列表头部同样带着过滤状态和「显示全部项目」的切换，语义对齐 TUI 浮层里的 scope。
 
-还有一处现状值得记下来：**命令表现在是两份维护的**——TUI 的 `commands.rs` 一份，桌面端一份，两边各写了互指注释，防止漂移。长期的解法是协议下发（由 daemon 告诉客户端有哪些命令），这样两端的命令集自动一致，已经记在待办里。
+还有一处现状值得记下来：**斜杠命令表现在还是两份维护的**：TUI 的 `commands.rs` 已经从协议层 `wem_protocol::commands::BUILTIN_COMMANDS` 取清单，桌面端仍是各面板手写（`PROJECT_COMMANDS` / `ASSISTANT_COMMANDS`）。长期的解法是两端都从协议清单渲染，命令集自动一致，已经记在待办里。
 
 ## 待办
 
-- **命令表协议下发**：消除双份维护，两端的命令集自动一致。
-- **文件树轮询 → 推送**：现在是轮询 readdir 拿目录内容；规划改成 daemon 侧做文件监视、经 WS 把变更推下来（思路来自 pi 笔记里的 workspace 事件流）。
-- **TS 类型生成**：从 Rust 协议类型生成 TS（ts-rs），把手工业对齐这件事消掉。
+- **斜杠命令表统一走协议清单**：桌面端各面板改从 `wem_protocol::commands` 渲染，消除双份维护。
+- **文件树改为推送**：现在是展开目录时才 readdir 取内容；规划改成 daemon 侧做文件监视、经 WS 把变更推下来（思路来自 pi 笔记里的 workspace 事件流）。
+

@@ -1,12 +1,8 @@
 # 子 Agent
 
-为了高效专一的进行多Agent协作，内部的多Agent不走工具管理，而是走专门模块的。
-
-基本思路是主从思路，由主Agent负责交互、流转、路由、统筹，子Agent负责完成分任务，并进行汇报。这个系统比较特别的是fork机制，因为响应用户的优先级比较高，为了优先回复用户的对话而不打乱推进节奏，采用fork机制，获得分身来解决问题。
-
 主 Agent 在一条对话里干活时，可能需要同时推进另一件事：查一组依赖、读长文档、验证一个猜测，或者把当前未完成的执行转到后台。子 Agent 就是为这些场景准备的执行者。
 
-它不是工具 App，也不是 `TaskRegistry` 里的一条哑任务。子 Agent 是会话域的一等对象：有自己的身份、上下文、事件流和生命周期。`TaskRegistry` 只登记它的外部观察和控制入口。
+分工作主从：主 Agent 负责交互、流转、路由，子 Agent 完成分任务并汇报。子 Agent 不走工具 App 目录，也不在 `TaskRegistry` 里（那张表管的是后台命令），而是会话域的一等对象：有自己的身份、上下文、事件流和生命周期。
 
 ```mermaid
 flowchart TB
@@ -14,7 +10,6 @@ flowchart TB
     spawn --> entry["AgentEntry<br/>成员身份"]
     entry --> runtime["Sub AgentRuntime<br/>可选运行时"]
     entry --> log["AgentMessageLog<br/>key = agent_id"]
-    entry --> task["TaskRegistry<br/>观察 / 输出 / 停止 / 通知"]
 
     runtime --> loop["AgentLoop"]
     loop --> log
@@ -31,9 +26,8 @@ flowchart TB
 | AgentRuntime        | 当前活体和运行状态                 | 内存；休眠时为空                  |
 | AgentMessageLog       | 它的对话记录                       | `agent_messages`，键为 agent id |
 | AgentConfig         | 当前模型、工具策略和提示词配置     | `agents.config`                  |
-| TaskRegistry 登记行 | 外部怎么观察、读输出、停止、收通知 | 内存控制面                        |
 
-这样拆分的直接原因是：身份和事实要长期存在，运行现场只需要活着时存在。休眠销毁 `AgentRuntime`，不丢历史；再次派活时从事件流重建运行时。
+这样拆分的直接原因是：身份和事实要长期存在，运行现场只需要活着时存在。休眠销毁 `AgentRuntime`，不丢历史；再次派发时从事件流重建运行时。
 
 ## 二、生命周期
 
@@ -41,9 +35,9 @@ flowchart TB
 stateDiagram-v2
     [*] --> Active : spawn_agent / fork_current
     Active --> Idle : 一轮完成
-    Idle --> Active : 派活
+    Idle --> Active : 派发
     Idle --> Hibernated : 空闲超时
-    Hibernated --> Active : 唤醒并派活
+    Hibernated --> Active : 唤醒并派发
     Active --> Released : release_agent / 会话销毁
     Idle --> Released : release_agent / 会话销毁
     Hibernated --> Released : release_agent / 会话销毁
@@ -54,9 +48,11 @@ stateDiagram-v2
 | 状态       | 含义                 | AgentRuntime |
 | ---------- | -------------------- | ------------ |
 | Active     | 正在执行一轮         | 在内存       |
-| Idle       | 一轮完成，可继续派活 | 在内存       |
+| Idle       | 一轮完成，可继续派发 | 在内存       |
 | Hibernated | 空闲过久，换出运行时 | 为空         |
 | Released   | 活跃成员身份删除，日志归档 | 为空 |
+
+成员状态和运行状态是两个层次。成员在会话里的生命周期是 `AgentMembershipState`（active / idle / hibernated），落库的 `agents.status` 另有 `interrupted`、`released` 两个终态；一轮执行的进度是 `AgentRunState`（idle / running / waiting_for_user / settled / error）。
 
 配置默认值：
 
@@ -64,6 +60,8 @@ stateDiagram-v2
 max_sub_agents = 10
 idle_timeout_secs = 300
 ```
+
+两个默认值定义在 `agent/sessions/manager.rs` 的 `SessionManagerConfig`。
 
 池上限统计 Active、Idle 和 Hibernated。到达上限时，主 Agent 需要释放一个成员，或自己执行当前工作。
 
@@ -77,7 +75,6 @@ spawn_agent(task, tools?, name?)
   → 创建 Sub AgentRuntime
   → 初始上下文 = 任务指令
   → 写成员表
-  → 写 TaskRegistry 登记行
   → 启动 AgentLoop
   → 返回 agent_id
 ```
@@ -96,9 +93,9 @@ fork_current()
   → 用户继续输入
 ```
 
-spawn 是“另起一条线”，fork 是“这条线转后台，前台腾出来”。用户看到的仍是同一条会话。
+spawn 是「另起一条线」，fork 是「这条线转后台，前台腾出来」，用户看到的仍是同一条会话。fork 存在的理由是响应的优先级：用户追问时不必等当前任务跑完，前台腾出来先答用户，原来的执行转到后台继续推进。
 
-fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结果的工具调用。导出 checkpoint 前会先执行与模型出口相同的工具配对修复，移除未闭合调用和修复后变空的消息，再交给子 Agent。
+fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结果的工具调用。导出 checkpoint 前会先执行与模型出口相同的工具配对修复（`agent/context/validate.rs` 的清洗顺序），移除未闭合调用和修复后变空的消息，再交给子 Agent。
 
 ## 四、控制协议
 
@@ -110,7 +107,7 @@ fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结
   fork_current
   send_to_sub_agent
   release_agent
-  agent_set_model
+  agent_list
 
 子 Agent：
   send_to_main
@@ -122,17 +119,18 @@ fork 发生在工具执行期间时，当前上下文可能包含尚未拿到结
 
 ```text
 主 Agent 看不到 send_to_main
-子 Agent 看不到 spawn_agent / fork_current / release_agent
+子 Agent 看不到 spawn_agent / fork_current / release_agent / agent_list
 子 Agent 看不到 send_to_sub_agent
-子 Agent 看不到 agent_set_model
 子 Agent 看不到 ask_user
 ```
+
+两张名单对应 `agent/tools/tool_surface.rs` 的 `MAIN_AGENT_EXCLUDED_TOOLS` 与 `SUB_AGENT_EXCLUDED_TOOLS`：白名单能裁掉能力工具，但裁不掉 `send_to_main`，否则子 Agent 跑完交不回结果。
 
 子 Agent 需要用户决策时，通过 `send_to_main` 交给主 Agent，由主 Agent 决定是否提问。
 
 ## 五、通信
 
-主到子和子到主都是单向消息，不支持子 Agent 之间直接通信。
+主 Agent 到子 Agent、子 Agent 到主 Agent 都是单向消息，不支持子 Agent 之间直接通信。
 
 ```mermaid
 flowchart LR
@@ -142,16 +140,16 @@ flowchart LR
     queue2 --> mainloop["主 Agent 下一个 Step"]
 ```
 
-消息不中断当前 Step。接收方在下一个决策边界读到它，避免拆散 `tool_use` 和 `tool_result` 配对。
+消息不中断当前 Step。接收方在下一个决策边界读到它，避免拆散 `tool_use` 和 `tool_result` 配对。投递模式由发送方选（`wem-protocol` 的 `DeliveryMode`）：`Steer` 让接收方在下一个 Step 就看到，用于即时纠正；`FollowUp` 排到下一个 loop，缺省用它。
 
-`send_to_main(message)` 是子 Agent 到主 Agent 的正式消息通道，不等待回复。提问、阶段汇报和结果报告都走同一个入口；结果报告必须把完整内容放在 `message` 中，系统原样投递，不额外生成“完成通知”。子 Agent 正常结束前必须调用过 `send_to_main`，否则运行循环会要求它补发。若它在等主 Agent 回答，可以在发完消息后结束当前轮，主 Agent 处理后再通过 `send_to_sub_agent` 唤醒它。
+`send_to_main(message)` 是子 Agent 到主 Agent 的正式消息通道，不等待回复。提问、阶段汇报和结果报告都走同一个入口；结果报告必须把完整内容放在 `message` 中，系统原样投递，不额外生成「完成通知」。子 Agent 正常结束前必须调用过 `send_to_main`，否则运行循环会要求它补发。若它在等主 Agent 回答，可以在发完消息后结束当前轮，主 Agent 处理后再通过 `send_to_sub_agent` 唤醒它。
 
 主 Agent 给子 Agent 发消息时，目标状态透明分流：
 
 ```text
-Running / WaitingApproval：追加指令
-Idle：派活并启动
-Hibernated：从事件流重建 Runtime，再派活
+Running / WaitingForUser：追加指令
+Idle：派发并启动
+Hibernated：从事件流重建 Runtime，再派发
 ```
 
 ## 六、上下文与历史
@@ -173,7 +171,7 @@ Hibernated：从事件流重建 Runtime，再派活
   生命周期事实
 ```
 
-想看完整过程时，通过 `task_output` 读取子 Agent 事件流尾部。观察视图可以实时订阅子 Agent 事件，主对话窗口不被长过程撑爆。
+想看完整过程时，用 `agent.history` 读取子 Agent 的消息记录（`agent/sessions/session/roster.rs` 的 `agent_history`）。观察视图可以实时订阅子 Agent 事件，主对话窗口不被长过程占满。
 
 ## 七、观察与停止
 
@@ -187,7 +185,7 @@ send_to_sub_agent 续聊：给运行中/待机的子 Agent 发新指令
 release_agent    释放池位并移出活跃成员表
 ```
 
-`task_list` / `task_output` / `task_terminate` 只服务 shell 域（后台命令），**不再列子 Agent**：子 Agent 是对话伙伴，结果由 `send_to_main` 交回，不走输出流。
+`task_list` / `task_output` / `task_terminate` 只服务 shell 域（后台命令），不列子 Agent（`agent/sessions/agent_tools.rs` 的模块说明）。子 Agent 是对话伙伴：发现用 `agent_list`，续聊用 `send_to_sub_agent`，释放用 `release_agent`，正式结果由 `send_to_main` 交回。
 
 `send_to_sub_agent` 只把新指令送进它的队列，不打断当前执行；`release_agent` 才释放池位并移出活跃成员表。释放后的日志仍可通过归档登记读取。
 
@@ -210,7 +208,7 @@ running 子 Agent → interrupted
 runtime → 不重建
 ```
 
-下次派活时读取子 Agent 事件流，重建上下文和运行时。恢复的是身份与事实，不假装原执行现场仍在内存。
+下次派发时读取子 Agent 事件流，重建上下文和运行时。恢复的是身份与事实，不假装原执行现场仍在内存。
 
 Session 销毁时取消子 Agent、清理成员登记和任务登记，并删除会话数据目录。
 
@@ -225,7 +223,7 @@ spawn / fork / release
 单向通信
 Idle / Hibernated / 唤醒
 独立事件流
-TaskRegistry 观察与停止入口
+agent_list 观察、release_agent 停止
 roster 聚合
 ```
 

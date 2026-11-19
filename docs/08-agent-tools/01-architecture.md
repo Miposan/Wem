@@ -27,7 +27,7 @@ AI 先读源码、搜索配置，再修改文件，然后运行测试。测试�
 对应的四个概念是：
 
 ```text
-ToolApp        能力包
+ToolAppId      App 的标识（builtin: / mcp: / plugin:）
 operation      模型可调用的动作
 AgentToolSet   当前 Step 的动作快照
 TaskRegistry   长期任务与复杂对象控制面
@@ -87,45 +87,36 @@ plugin:<id>
 Agent 可以先用两个只读工具了解能力面：
 
 ```text
-app_list    列出 App、标题和状态
-app_get     查询一个 App 的 operation 目录
+app_list    列出 App、标题、静态状态、运行态和披露状态
+app_get     查询一个 App 的 detail 与 operation 目录
 ```
 
 它们属于 `builtin:app-control`。
 
-`app_get` 返回 `ToolAppView`：
-
-```json
-{
-  "id": "builtin:web",
-  "title": "Web",
-  "overview": "2 installed operations",
-  "status": "NeedsConfig",
-  "detail": "web_search requires Tavily configuration",
-  "operations": [
-    {
-      "name": "web_fetch",
-      "overview": "Fetch a URL and return markdown",
-      "available": true
-    },
-    {
-      "name": "web_search",
-      "overview": "Search the web",
-      "available": false,
-      "unavailable_reason": "web_search requires Tavily configuration"
-    }
-  ]
-}
-```
-
-当前状态只有：
+两个工具都把 `AppRegistry::app_view` 产出的 `ToolAppView` 渲染成文本。状态行是三段拼接：静态状态、运行态、披露状态。
 
 ```text
-Ready
-NeedsConfig
+<app_id> — <title> [<status>; <运行态>; <披露状态>]
+<overview>
 ```
 
-状态从现有事实派生：注册表里是否有 operation、web 配置是否完成、知识库存储是否注入。MCP server 只有成功安装 operation 后才会出现在目录里；连接断开后的状态展示属于后续 MCP 生命周期工作。
+- 静态状态是 `ToolAppStatus`，只有 `Ready` 和 `NeedsConfig`；`builtin:web` 缺 `web_search` 时补一行占位 operation，状态算 `NeedsConfig`。
+- 运行态来自 `AppHost` 的 `AppState`，取 `running`、`stopped`、`failed`；进程内 App 在首次 operation 调用时进入 `running`。
+- 披露状态由 `app_ops::disclosure_status` 算出：`direct`（核心 App，直接进入工具面）、`enabled`、`deferred`（已启用但超出 schema 预算）、`opt-in`（未启用的可选 App）。
+
+`builtin:web` 在 `web_search` 未配置时，`app_get` 的输出是这样：
+
+```text
+builtin:web — Web [NeedsConfig; stopped; opt-in]
+1 installed operations
+Detail: web_search requires Tavily configuration
+Operations:
+- web_fetch [available] — Fetch a URL and return markdown
+- web_search [unavailable] — Search the web
+  Reason: web_search requires Tavily configuration
+```
+
+MCP server 只有成功安装 operation 后才会出现在目录里；连接断开后的状态展示属于后续 MCP 生命周期工作。
 
 查询目录不等于授权。`app_get` 列出的 operation 仍要进入当前 `AgentToolSet`，通过参数校验和权限引擎，才能执行。
 
@@ -165,7 +156,7 @@ tool_schema_budget
 → AgentToolSet
 ```
 
-`allowed_tools` 只对**子 Agent** 起裁剪作用：父级给它哪几样，它就只该有哪几样。主 Agent 一律跟着注册表走——内核新增、删除、改名工具，下一步自动生效。这条是踩出来的：老会话的 `allowed_tools` 是创建时物化的「当时的全部工具」，主 Agent 若也按它裁剪，后加的内置工具（history_search / timer / app_list …）在这些会话里永远不可见。`ToolRole` 区分主 Agent 和子 Agent。`spawn_agent / fork_current / release_agent / send_to_sub_agent / send_to_main` 是会话运行时注入的协议操作：它们必须以工具调用形式发给模型，但不是工具 App，也不出现在 `app_list / app_get` 中。
+解析入口是 `AgentToolSet::resolve`（`agent/tools/tool_surface.rs`）。`allowed_tools` 只对子 Agent 起裁剪作用：父级给它哪几样，它就只该有哪几样。主 Agent 一律跟着注册表走，内核新增、删除、改名工具，下一步自动生效。这条规则的原因是老会话的 `allowed_tools` 是创建时物化的「当时的全部工具」，主 Agent 若也按它裁剪，后加的内置工具（history_search / timer / app_list 等）在这些会话里永远不可见。`ToolRole` 区分主 Agent 和子 Agent。`spawn_agent / fork_current / release_agent / send_to_sub_agent / send_to_main` 是会话运行时注入的协议操作：它们必须以工具调用形式发给模型，但不是工具 App，也不出现在 `app_list / app_get` 中。
 
 工具面分两层。文件、搜索、Shell、历史检索、任务、App 查询、用户交互和系统时间属于核心 coding App，直接进入 `AgentToolSet`。Web、MCP 和其他非核心 App 属于可选 App：`app_list / app_get` 总是展示当前角色可发现的目录，但未启用时不展开 operation schema；模型调用 `app_set_enabled` 后，配置写入 `agents.config`，下一个 Step 才进入声明面。可选 App 只有被**点名**才进候选：`enabled_apps` 里点了这个 App，或 `allowed_tools` 里点了它的某个 operation。不是「白名单非空就把所有可选 App 拉进来」。
 
@@ -175,9 +166,11 @@ tool_schema_budget
 
 ```text
 主 Agent 不能看到 send_to_main
-子 Agent 不能看到 spawn_agent / fork_current / release_agent
+子 Agent 不能看到 spawn_agent / agent_list / fork_current / release_agent
 子 Agent 不能看到 send_to_sub_agent / ask_user
 ```
+
+两张排除表是 `tool_surface.rs` 里的 `MAIN_AGENT_EXCLUDED_TOOLS` 和 `SUB_AGENT_EXCLUDED_TOOLS`。白名单能裁掉工具能力，裁不掉 `PROTOCOL_TOOLS` 里的回传通道：子 Agent 拿不到 `send_to_main`，任务跑完也交不回结果。
 
 `AgentToolSet` 是 Step 快照。模型声明、系统提示里的工具说明和执行时成员判断使用同一份集合。工具池变化只影响后续 Step。
 
@@ -213,7 +206,7 @@ description
 input_schema
 ```
 
-`ToolSpec.overview` 是静态目录说明；`Tool::summary(args, result)` 是一次调用后的动态界面摘要。
+`ToolSpec::from_parts` 把 `description` 的第一句（到换行、`.` 或 `。` 为止）填进 `overview`，所以目录里的一句话说明和模型看到的描述不会各写一份。`Tool::summary(args, result)` 是一次调用后的动态界面摘要。
 
 工具实现 `Tool` trait：
 
@@ -335,39 +328,38 @@ stop
 started_at / updated_at
 ```
 
-`TaskKind` 是开放标识：
+`TaskKind` 是开放标识：归属域（`TaskDomain`）只有 `Shell` 和 `App(ToolAppId)` 两种，形态名单独存一个字符串，加一种对象不用改枚举。当前只有一种形态：
 
 ```text
 shell / background-command
-agent / sub-agent          会话域子 Agent，不属于 App
-builtin:indexer / build    未来 App 对象
+builtin:indexer / build    未来 App 对象的样例形态
 ```
 
-状态当前包括：
+状态只有四个：
 
 ```text
 Running
-Idle
 Done { exit }
 Failed(TaskFailureReason)
 Cancelled
 ```
 
-`TaskFailureReason` 是结构化原因，区分为命令启动/等待失败、输出持久化失败和旧 daemon 中断。非零退出仍由 `Done { exit }` 表示；失败类别不靠解析错误文本判断。
+`TaskFailureReason` 是结构化原因，分四种：命令启动或等待失败（`CommandFailed`）、子 Agent 执行失败（`SubAgentFailed`）、输出持久化失败（`OutputPersistenceFailed`）、旧 daemon 退休后恢复的登记（`DaemonInterrupted`）。非零退出仍由 `Done { exit }` 表示；失败类别不靠解析错误文本判断。
 
 后台命令的完整输出持续写 `bg-<id>.txt`。stdout/stderr 由任务自己的异步输出状态串行追加，文件句柄是 `tokio::fs::File`；等待写盘时通过异步锁对管道施加背压，不占用 tokio worker。内存侧每个流只保留最后 2 MiB 和丢弃字节数，长构建不会按时间序、stdout、stderr 各保存一份无界全文。输出目录或文件写失败会把任务落定为 `Failed(OutputPersistenceFailed)`，不会一边丢失落盘结果一边报告 `Done`。
 
-`Idle` 是子 Agent 的可复用非终态。落定使用 CAS，迟到的退出或取消回调不能覆盖先到的终态。
+落定使用 CAS：`TaskRegistry::settle` 只对 `Running` 行生效，迟到的退出或取消回调覆盖不了先到的终态。
 
-登记行不带进度投影：真正需要「进度」的实体（后台命令的增量输出、子 Agent 的
-事件流）经各自的输出源表达，不为「以后可能有的 App 对象」预付进度通道。
-终态由 `TaskGuard::finish` 落定并通知所属 Agent。
+登记行不带进度投影：真正需要「进度」的实体（例如后台命令的增量输出）经各自的输出源表达，不为「以后可能有的 App 对象」预付进度通道。终态由 `TaskGuard::finish` 落定并通知所属 Agent。
 
 创建者声明输出和停止入口：
 
 ```rust
 pub trait TaskOutputSource: Send + Sync {
     async fn read(&self, offset: Option<usize>) -> Option<String>;
+
+    /// 最后一次产出时刻：区分「刚启动还没输出」与「已经静默十分钟」
+    async fn last_output_at(&self) -> Option<std::time::SystemTime> { None }
 }
 
 pub trait TaskStop: Send + Sync {
@@ -375,16 +367,15 @@ pub trait TaskStop: Send + Sync {
 }
 ```
 
-`task_list` 只列当前仍有生命周期的对象，可按 App 过滤；终态登记行仍保留在表里，`task_output` 用完成消息里的 id 继续读取结果。`task_output` 和 `task_terminate` 统一调用登记行入口，不理解对象内部实现。输出源返回 `None` 表示暂无新输出；模型侧显示为「暂无输出」，客户端侧保留空态并继续按原 offset 轮询。
+`task_list` 只列当前仍有生命周期的对象，可按 App 过滤；终态登记行仍保留在表里，`task_output` 用完成消息里的 id 继续读取结果，只有 `TaskRegistry::prune` 超过保留条数时才淘汰最旧的终态行。`task_output` 和 `task_terminate` 统一调用登记行入口，不理解对象内部实现。
 
-**子 Agent 不在 task 域**：`task_list` / `task_output` / `task_terminate` 只服务 shell 域（后台命令）。子 Agent 是对话伙伴，生命周期与控制面都不同——发现靠 `spawn_agent` 返回的 id，续聊用 `send_to_sub_agent`，释放槽位用 `release_agent`；它的结果由 `send_to_main` 交回，不走输出流。UI 的执行单元条仍然统一展示两类对象（那是呈现层，不是控制面）。
+`task_output` 一次可以读 1 到 5 个 id，单个任务失败只影响自己那一段。运行中的任务同一 id 有 10 秒节流，重复查会直接被拒。每次返回都带状态头（kind、状态、已运行时长、最后输出在多久之前），没有新输出时说清「已运行多久、最后一次写出在多久之前」，模型据此判断是刚启动、在编译还是卡住了。
+
+**子 Agent 不在 task 域。** `task_list` / `task_output` / `task_terminate` 只服务 shell 域（后台命令）。子 Agent 是对话伙伴，生命周期与控制面都不同：发现靠 `spawn_agent` 返回的 id，续聊用 `send_to_sub_agent`，释放槽位用 `release_agent`；它的结果由 `send_to_main` 交回，不走输出流。UI 的执行单元条仍然统一展示两类对象，那是呈现层，不是控制面。
 
 ## 八、App 私有状态
 
-未来复杂 App 的内部可能维护索引图、浏览器会话、构建依赖图等私有状态。
-这类状态由 App 自己存储与管理；`TaskRegistry` 不保存指向它的引用——
-等第一个真实复杂 App 出现、恢复需求明确之后，再按其需要设计持久化。
-后台命令继续写 `background_tasks`，子 Agent 继续写 `agents`。
+未来复杂 App 的内部可能维护索引图、浏览器会话、构建依赖图等私有状态。这类状态由 App 自己存储与管理，`TaskRegistry` 不保存指向它的引用。等第一个真实复杂 App 出现、恢复需求明确之后，再按其需要设计持久化。后台命令继续写 `background_tasks`，子 Agent 继续写 `agents`。
 
 ## 九、来源安装
 
@@ -393,11 +384,11 @@ pub trait TaskStop: Send + Sync {
 ```rust
 pub trait ToolProvider: Send + Sync {
     fn info(&self) -> ToolProviderInfo;
-    fn install(&self, registry: &mut AppRegistry) -> Result<(), String>;
+    fn install(&self, registry: &AppRegistry) -> Result<(), String>;
 }
 ```
 
-Provider 只安装声明；校验、权限、执行、Hook、结果处理和任务登记都走统一执行链。
+Provider 只安装声明；校验、权限、执行、Hook、结果处理和任务登记都走统一执行链。它拿的是共享引用，靠 `AppRegistry` 内部的锁换掉一个来源的条目，不重建整张表。
 
 同一来源按组替换：
 
@@ -448,15 +439,15 @@ allowed_apps 策略
 | builtin:search        | `glob`、`grep`                                                                                                    |
 | builtin:shell         | `shell_exec`                                                                                                        |
 | builtin:history       | `history_search`                                                                                                    |
-| builtin:system        | `current_time`                                                                                                      |
+| builtin:system        | `current_time`、`timer`                                                                                             |
 | builtin:interaction   | `ask_user`                                                                                                          |
 | builtin:app-control   | `app_list`、`app_get`                                                                                             |
 | builtin:tasks         | `task_list`、`task_output`、`task_terminate`                                                                    |
 | builtin:web           | `web_fetch`、`web_search`（可选 App）                                                                             |
-| mcp:<server></server> | 该 server 安装的 MCP 工具（可选 App）                                                                               |
+| `mcp:<server>`       | 该 server 安装的 MCP 工具（可选 App）                                                                                |
 
 `web_search` 需要 Tavily 配置。知识库不注册 agent 工具：文档编辑由前端编辑器经 ws knowledge RPC 直连 daemon 存储完成，不经模型。
 
 `history_search` 只查询当前执行 Agent 的追加历史。模型提交查询词、结果数和邻域条数；工具从 `ToolContext` 取得当前 `session_id` 和 `agent_id`，通过 `HistoryQuerySource` 取得对应 `AgentMessageLog` 的检索结果。主 Agent 的运行身份是 `main`，查询源会把它映射成存储键 `main-{session_id}`；子 Agent 直接使用自己的 `agent_id`。因此主 Agent 与子 Agent 不会互相读取历史。
 
-子 Agent 控制动作由会话运行时注入：主 Agent 可用 `spawn_agent`、`fork_current`、`send_to_sub_agent`、`release_agent`；子 Agent 可用 `send_to_main`；两者都可用 `app_set_enabled`。它们是运行时协议操作，不是内置 App。
+子 Agent 控制动作由会话运行时注入：主 Agent 可用 `spawn_agent`、`agent_list`、`fork_current`、`send_to_sub_agent`、`release_agent`；子 Agent 可用 `send_to_main`；两者都可用 `app_set_enabled`。它们是运行时协议操作，不是内置 App，注册来源是 `ToolOrigin::Runtime`。

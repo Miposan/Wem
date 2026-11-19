@@ -53,6 +53,12 @@ pub struct Session {
     pub(crate) sub_agents: Arc<DashMap<String, Arc<Mutex<AgentEntry>>>>,
     pub(crate) execution: Arc<ExecutionResources>,
     pub(crate) deps: SessionDeps,
+    // 关闭门：工作租约、活动计数和 closing 标志（见 5.2）
+    lifecycle: Arc<RwLock<()>>,
+    active_work: Arc<AtomicUsize>,
+    closing: AtomicBool,
+    // 会话级取消令牌：销毁时取消本会话全部 agent 的后台维护任务
+    session_cancel: CancellationToken,
 }
 ```
 
@@ -66,15 +72,19 @@ pub struct Session {
 
 `execution` 和 `deps` 也不应合成一个“大上下文”。`execution` 里的任务、进程和文件追踪属于当前 Session，Session 消失后它们也必须停止；`deps` 里的数据库、模型注册表和 App 目录是多个 Session 共享的服务。前者回答“这段对话占用了什么”，后者回答“这段对话从哪里取得公共服务”。把两者混在一起，装载一个 Session 时就会很难划清哪些资源应该新建、哪些句柄可以直接复用。
 
-**每个 `AgentEntry` 都带自己的 `event_tx`**，主 Agent 也一样。主 Agent 的 entry 是 Session 的直接字段（访问不用拿锁），子 Agent 的 entry 在池子里（`Arc<Mutex>` 后面）——主与子的差别只在「entry 放哪、要不要锁」，不在「流存在吗、存在哪」。`agent_stream(agent_id)` 是统一寻址入口：客户端订阅哪个 Agent 就只收哪个的事件，同一个 Session 里多个 Agent 的文本和工具进度不会混在一起。
+一个会话里可能同时有多个 Agent 在干活：主 Agent 回话，旁边的子 Agent 各跑各的任务，各自往外冒事件（新生成的文字、工具跑到哪一步）。客户端可能同时看两个：主对话加一个子 Agent 的观察视图。
+
+所以每个 Agent 有自己的事件频道，只有订阅它的人才收它的事件。订阅时用 `agent_stream(agent_id)` 找到对应那条，客户端订阅哪个 Agent 就只收哪个，主对话的文字不会混进子 Agent 的视图。频道挂在各自的成员身份（`AgentEntry`）里，主 Agent 和子 Agent 在这一点上完全一样。
 
 ## 2. Session、Agent 和 Runtime 如何分工
 
 ### 2.1 Session 是对话边界
 
-Session 的生命周期比一次 Run 长，也比一个 AgentRuntime 长。客户端暂时没有打开某段历史对话时，Session 可以从内存中冷却；再次打开时，`SessionManager` 会从持久事实重新装配它。
+围绕一次会话有两个角色，职责不同。
 
-`SessionManager` 管理的是会话集合和装载过程，Session 管理的是单个会话内部的对象。这个分工很重要的原因是，装载会话需要同时访问数据库、模型注册表、Hooks 和共享统计；这些服务不属于某一段对话，无法由 Session 自己创建。反过来，成员派发、Run 启动和任务收尾必须围绕单个会话完成，不能交给一个知道所有 Session 的中心对象逐项操作。否则每一处执行逻辑都要回到全局管理器查找会话，Session 内部状态也会失去一个明确的归属。
+`SessionManager` 负责“有哪些会话”以及“怎样把会话装进来”。装配会话需要数据库、模型清单、Hooks、统计这些服务；它们被所有会话共用，不属于某一次对话，因此由管理器持有，并在装配时注入。
+
+Session 负责"这段对话内部发生的事情"：给成员派发任务、发起一轮运行、收尾。这些动作只影响本会话。如果交给管理器，管理器就必须了解每个会话的内部状态；任何一处执行逻辑都要先找到会话，再改动它的字段，Session 的状态也失去了唯一的归属。
 
 ### 2.2 AgentEntry 是成员身份
 
@@ -91,7 +101,6 @@ pub(crate) struct AgentEntry {
     pub name: String,
     pub summary: String,
     pub event_tx: AgentEventStream,
-    pub started_at: String,
     pub last_active: Instant,
     pub run: Option<RunHandle>,
     pub transition: Option<AgentTransition>,
@@ -241,7 +250,7 @@ sequenceDiagram
 
 后台命令和子 Agent 都表现为“长任务”，但它们的生命周期来源不同。命令的状态来自进程和输出文件，子 Agent 的状态来自成员 Runtime 和消息历史。TaskRegistry 因此提供统一查询入口，子 Agent 的状态却按需从成员表投影；这样模型查询任务时看到的是同一套结果，系统内部又不需要维护两份会分叉的成员状态。
 
-任务完成后，通知先进入本 Session 的通知队列。自发型通知（例如后台命令完成）在空闲会话中可以唤醒主 Agent，但连续唤醒次数受 `wake_budget` 限制，避免“唤醒 → 起任务 → 完成 → 再唤醒”的自激循环；用户重新发消息会重置这个预算。约定型通知是事先约定的触发，不消耗这段预算。预算耗尽时通知内容仍会入队，只是不再自动启动新一轮，等工作被其他输入带动时再消费。
+任务完成后，通知先进入本 Session 的通知队列。自发型通知（例如后台命令完成）在空闲会话中可以唤醒主 Agent，但连续唤醒次数受 `wake_budget` 限制，避免“唤醒 → 启动任务 → 完成 → 再唤醒”的自激循环；用户重新发消息会重置这个预算。约定型通知是事先约定的触发，不消耗这段预算。预算耗尽时通知内容仍会入队，只是不再自动启动新一轮，等工作被其他输入带动时再消费。
 
 ### 3.5 实时事件和对话事实分开
 
@@ -352,7 +361,7 @@ flowchart LR
 
 Session 关闭时需要处理一个竞态：用户刚发出一条消息，工作已经进入 Session，但 Runtime 还没来得及切换到 `Running`；与此同时，另一个请求要求卸载 Session。如果卸载流程只看 Runtime 的 `state`，就会误以为会话空闲并把对象移出内存。随后先到的消息继续执行，却已经找不到自己的 Session。
 
-为了避免这种情况，所有会使用 Session 的操作都要先取得一个工作租约。这里的“读租约”不是“只读访问数据”，而是共享的存活许可：多个 Run、成员操作和维护任务可以同时持有，表示“这段会话正在被使用，先不要拆掉”。冷却或销毁需要的是独占的“写租约”，它必须等所有读租约释放后才能取得。
+为了避免这种情况，所有会使用 Session 的操作都要先取得一个工作租约。这里的“读租约”是共享的存活许可，与只读访问数据无关：多个 Run、成员操作和维护任务可以同时持有，表示“这段会话正在被使用，先不要拆掉”。冷却或销毁需要的是独占的“写租约”，它必须等所有读租约释放后才能取得。
 
 取得工作租约的过程检查两次 `closing`：
 
@@ -447,7 +456,7 @@ flowchart LR
 
 主 Agent 与 Session 同生命周期。子 Agent 的 `AgentEntry` 可以比 Runtime 活得更久：休眠时释放 Runtime，唤醒时根据 `agents` 中的配置和该 agent 的消息历史重建。成员的事件流也跟随 `AgentEntry`，不会因 Runtime 休眠而换掉身份。
 
-子 Agent 池有会话级容量上限，运行中、待机和休眠的成员都会占用名额，必须释放一个才能再创建新的成员。创建和命名检查在同一把池锁内完成，展示名在会话内唯一，真正寻址仍以 agent id 为准；这样模型可以用短名字派活，又不会因为重名把指令发给错误成员。
+子 Agent 池有会话级容量上限（`agent.max_sub_agents`，默认 10），运行中、待机和休眠的成员都会占用名额，必须释放一个才能再创建新的成员。创建和命名检查在同一把池锁内完成，展示名在会话内唯一，真正寻址仍以 agent id 为准；这样模型可以用短名字派发任务，又不会因为重名把指令发给错误成员。
 
 ## 6. 环境、设置和资料放在哪
 
@@ -476,8 +485,8 @@ flowchart LR
 | 概念       | 代码符号                                 | 职责                                                                                | 源文件                                                                                                            |
 | ---------- | ---------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | 会话管理   | `SessionManager`                       | 创建、装载、列出、冷却和销毁 Session                                                | `wem-rs/crates/wem-core/src/agent/sessions/manager.rs`                                                          |
-| 会话       | `Session`                              | 保存会话身份、成员表、关闭门和执行资源                                              | `wem-rs/crates/wem-core/src/agent/sessions/session.rs`                                                          |
-| 成员       | `AgentEntry`、`AgentMembershipState` | 保存主/子 Agent 的身份、事件流、Runtime 和 Run 句柄；协议状态按 Runtime 投影        | `wem-rs/crates/wem-core/src/agent/sessions/session.rs`、`wem-rs/crates/wem-protocol/src/event.rs`             |
+| 会话       | `Session`                              | 保存会话身份、成员表、关闭门和执行资源                                              | `wem-rs/crates/wem-core/src/agent/sessions/session/state.rs`                                                          |
+| 成员       | `AgentEntry`、`AgentMembershipState` | 保存主/子 Agent 的身份、事件流、Runtime 和 Run 句柄；协议状态按 Runtime 投影        | `wem-rs/crates/wem-core/src/agent/sessions/session/state.rs`、`wem-rs/crates/wem-protocol/src/event.rs`             |
 | 执行现场   | `AgentRuntime`、`AgentRunState`      | 保存配置、上下文、输入队列、取消令牌和当前 Run 状态                                 | `wem-rs/crates/wem-core/src/agent/runtime/agent.rs`、`wem-rs/crates/wem-protocol/src/event.rs`                |
 | 消息历史   | `AgentMessageLog`、`Message`         | 追加消息并按压缩、清空、回退边界派生有效历史                                        | `wem-rs/crates/wem-core/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-protocol/src/message.rs` |
 | 历史分页   | `AgentHistoryPage`                     | 按 opaque cursor 提供消息和压缩、清空、回退、Run 收尾边界                           | `wem-rs/crates/wem-protocol/src/session.rs`                                                                     |

@@ -36,7 +36,7 @@ flowchart TB
 
 三层各自有独立的生命周期、失败边界和信任级别。插件可以只实现其中一层，也可以把后端 App 和 UI 视图放在同一个发行包里。
 
-## 1. 内核扩展
+## 一、内核扩展
 
 内核扩展是 Wem 自己维护的可信代码，直接编译进 daemon。Provider、存储、上下文组装、权限策略等基础能力属于这一层。
 
@@ -60,7 +60,7 @@ pub trait KernelPlugin: Send + Sync {
 
 内核插件可以访问 `Session`、`TaskRegistry` 等内部对象，因此只允许第一方代码进入。第三方插件不能获得这一权限。
 
-## 2. App 插件
+## 二、App 插件
 
 App 插件是第三方工具的主要扩展方式。它运行在独立进程中，通过 App 协议与 daemon 通信，不链接 Wem 的 Rust 类型，也不直接持有 `SessionManager`。
 
@@ -70,7 +70,7 @@ App 插件是第三方工具的主要扩展方式。它运行在独立进程中�
 - 插件崩溃只影响自己的 App；
 - 插件卸载和升级可以通过停止旧进程、启动新进程完成，不涉及 Rust 动态库卸载。
 
-### 2.1 插件声明
+### 插件声明
 
 安装包首先提供一份静态 `PluginPackageManifest`：
 
@@ -109,7 +109,7 @@ secret:github
 
 声明能力不等于获得授权。实际调用仍经过权限引擎和用户授权。
 
-### 2.2 运行时握手
+### 运行时握手
 
 App 协议沿用现有 `AppManifest`、`AppOperationSpec`、`AppResult`、`AppInvocationHandle` 和 `AppEvent`。插件进程启动后先完成握手：
 
@@ -132,7 +132,7 @@ payload
 
 后续可增加 WebSocket 传输，协议对象不变。传输适配层属于宿主，不进入 App 的业务实现。
 
-### 2.3 调用和长任务
+### 调用和长任务
 
 ```mermaid
 sequenceDiagram
@@ -173,17 +173,17 @@ sequenceDiagram
 
 宿主不提供通用 KV、snapshot 或恢复协议。插件需要持久化时，由插件自己决定存储格式和位置。
 
-### 2.4 插件目录更新
+### 插件目录更新
 
 App 插件安装、卸载、重连或 operation 列表变化时，`AppRegistry` 以来源为单位原子替换该插件的 operation，并递增 `apps_generation`。
 
 当前 Step 继续使用已经冻结的 `AgentToolSet`。下一个 Step 重新解析工具面时，才使用新的 generation。这样不会在一个模型请求中途改变工具声明。
 
-## 3. UI 插件
+## 三、UI 插件
 
 UI 插件是 TS 组件包，负责把已有数据渲染成界面。它不能直接连接 daemon，也不能任意读取全局 store。
 
-### 3.1 生命周期
+### 生命周期
 
 ```ts
 export interface WemUiPlugin {
@@ -207,7 +207,7 @@ export interface Disposable {
 
 UI 插件卸载或热更新时，只执行自己的 disposer，不影响其他插件和会话状态。
 
-### 3.2 UiPluginManifest
+### UiPluginManifest
 
 ```ts
 export interface UiPluginManifest {
@@ -226,7 +226,7 @@ export interface UiPluginEntry {
 
 `requires` 表示 UI 插件依赖的其他 UI 插件 id。它不引用 Rust 服务名，避免前端插件被绑定到内核实现。
 
-### 3.3 UiPluginContext
+### UiPluginContext
 
 插件上下文只暴露明确的能力，不提供任意服务定位器：
 
@@ -263,7 +263,7 @@ readClipboard
 
 UI 插件不直接调用 Electron API、VSCode API 或原始 WebSocket。Web、Electron 和 VSCode 分别实现同一组平台能力。
 
-### 3.4 Slot
+### Slot
 
 第一版只定义三种 slot：
 
@@ -291,18 +291,18 @@ details.panel
 ctx.slots.register(
   {
     name: 'tool.view',
-    key: 'builtin:filesystem/read',
+    key: 'builtin:filesystem/read_file',
     order: 0,
   },
   ReadToolView,
 )
 ```
 
-插槽声明负责限制可用组件和 props；注册方不能写进未声明的 slot。component props 只包含只读 ViewModel、语义动作和平台能力。
+slot 声明负责限制可用组件和 props，注册方不能写进未声明的 slot。component props 只包含只读 ViewModel、语义动作和平台能力。
 
 暂不实现链式 slot、通用 store seat 和声明合并机制。等出现多个插件竞争同一输入区域的实际需求后，再增加 `chain`。
 
-### 3.5 工具视图绑定
+### 工具视图绑定
 
 Rust App 和 TS 工具视图使用稳定键连接：
 
@@ -313,15 +313,15 @@ app_id + operation
 例如：
 
 ```text
-builtin:filesystem/read       → ReadToolView
-builtin:filesystem/edit       → DiffToolView
+builtin:filesystem/read_file    → ReadToolView
+builtin:filesystem/apply_patch  → DiffToolView
 builtin:shell/shell_exec      → TerminalToolView
 mcp:github/create_issue       → GenericToolView
 ```
 
 未注册专用视图时使用通用工具卡。UI 插件缺失不能让会话页面失效，也不能阻止工具调用。
 
-## 4. 插件包结构
+## 四、插件包结构
 
 一个插件发行包可以同时包含后端和 UI：
 
@@ -361,7 +361,7 @@ plugin:github/
 - 只有 `ui`：给已有 App 或会话增加面板；
 - 两者都有：通过 `app_id` 和 operation 名关联。
 
-## 5. 组合和加载
+## 五、组合和加载
 
 插件组合继续使用 `wem.json` 中的数组，不新增第二套配置文件：
 
@@ -392,7 +392,7 @@ App 插件在首次使用其 operation 时启动，不必随 daemon 一起拉起
 
 Web/Electron 可以从受信任的本地插件目录加载 UI bundle。VSCode 的 UI 插件必须静态编入扩展产物，避免违反 webview 的 CSP 和扩展信任模型。
 
-## 6. 状态和失败边界
+## 六、状态和失败边界
 
 | 状态或资源 | 所有者 |
 |---|---|
@@ -413,7 +413,7 @@ Web/Electron 可以从受信任的本地插件目录加载 UI bundle。VSCode �
 - UI 插件激活失败：撤销该插件已经提交的贡献，保留应用壳和通用组件；
 - UI bundle 缺失或版本不匹配：使用通用视图，并记录协议错误。
 
-## 7. 安全边界
+## 七、安全边界
 
 第三方 App 插件默认只能通过宿主提供的协议访问资源。以下对象不进入插件 API：
 
@@ -437,7 +437,7 @@ invocation handle
 
 UI 插件的代码运行在客户端进程中，只获得类型化 kernel client 和平台能力。UI 插件不能读取任意本地文件，也不能绕过 kernel 直接执行工具。
 
-## 8. 对 DeepSeek Harness 的取舍
+## 八、对 DeepSeek Harness 的取舍
 
 值得采用的部分：
 
@@ -459,7 +459,7 @@ UI 插件的代码运行在客户端进程中，只获得类型化 kernel client
 - 不提前实现链式 slot、复杂 store seat 和插件优先级冲突仲裁；
 - 不提供通用插件 KV、snapshot 和恢复协议。
 
-## 9. 实施阶段
+## 九、实施阶段
 
 ### 阶段一：静态插件契约
 
@@ -491,7 +491,7 @@ UI 插件的代码运行在客户端进程中，只获得类型化 kernel client
 - 增加启停、重新加载和失败诊断；
 - 明确 Web/Electron 与 VSCode 各自的 UI bundle 加载策略。
 
-## 10. 暂不进入基础方案
+## 十、暂不进入基础方案
 
 - 第三方 Rust 动态库；
 - 任意进程的在线安装市场；

@@ -4,11 +4,9 @@
 
 Run 开始后，主 Agent 的 `AgentRuntime` 创建 `AgentLoop`。循环先组装模型输入，再等待模型流式返回。模型要求读文件和运行测试时，循环执行工具、写入结果，然后回到下一次模型调用；模型给出最终回答且没有后续消息时，Run 落定，Session 回到空闲。
 
-本文沿着这条路径说明对象怎样组织，输入怎样进入 Run，一个 Step 怎样执行，以及后台任务、子 Agent、取消和失败怎样收在同一个执行边界里。
-
 ## 1. AgentRuntime 在系统里的位置
 
-Session 保存一段对话的范围、成员和会话级资源。每个成员由 `AgentEntry` 表示，其中主 Agent 和正在可执行状态下的子 Agent 持有自己的 `AgentRuntime`。`AgentRuntime` 执行单个 Agent 的工作，每次 Run 再创建一个 `AgentLoop`。
+Session 保存一段对话的范围、成员和会话级资源。每个成员由 `AgentEntry` 表示；主 Agent 和处于可执行状态的子 Agent 各自持有 `AgentRuntime`。`AgentRuntime` 执行单个 Agent 的工作，每次 Run 再创建一个 `AgentLoop`。
 
 ```mermaid
 flowchart TB
@@ -48,7 +46,7 @@ pub struct AgentRuntime {
     pub parent: Option<String>,
     pub config: AgentConfig,
     pub permission: Arc<Mutex<PermissionEngine>>,
-    pub context_manager: Arc<Mutex<ContextManager>>,
+    pub(crate) context_manager: Arc<Mutex<ContextManager>>,
     pub state: AgentRunState,
     pub pending_interaction: Option<PendingInteraction>,
     pub pending: VecDeque<PendingMessage>,
@@ -69,7 +67,7 @@ pub struct AgentRuntime {
 
 这些共享服务由 `SessionDeps` 装配：`ModelRegistry` 把模型名解析成 Provider 配置，`AppRegistry` 保存可安装的 App operation，`HookEngine` 在输入、工具和停止边界执行生命周期钩子，`AgentStats` 累计步骤、token 和工具调用统计。`ContextManager` 在每个 Step 从这些服务中取当前快照。
 
-主 Agent 和子 Agent 使用同一个 `AgentRuntime` 类型。主 Agent 跟随 Session 建立和销毁；子 Agent 的身份保存在 `AgentEntry` 中，Runtime 可以在空闲后释放，下一次派活时从配置和消息历史重建。权限、工具范围和是否允许继续派发，由 Agent 角色、配置和 `AgentToolSet` 共同约束。
+主 Agent 和子 Agent 使用同一个 `AgentRuntime` 类型。主 Agent 跟随 Session 建立和销毁；子 Agent 的身份保存在 `AgentEntry` 中，Runtime 可以在空闲后释放，下一次派遣时从配置和消息历史重建。权限、工具范围和是否允许继续派发，由 Agent 角色、配置和 `AgentToolSet` 共同约束。
 
 ### 1.1 Run、Turn、Loop 和 Step
 
@@ -154,7 +152,7 @@ Session 先检查 `request_id` 是否正在处理或已经处理过，再把用�
 
 ### 2.3 触发输入先写入历史
 
-Loop 开始时先排空队列中更早的输入。调用方通过 `initial_message` 额外传入消息时，这段输入经过 `UserPromptSubmit` Hook；Hook 可以拒绝本次输入，也可以附加一段上下文。通过后，输入写入该 Agent 的消息历史，状态置为 `Running`，然后解析第一个 `TurnModel`。
+队列排空之后，调用方通过 `initial_message` 额外传入的消息先经过 `UserPromptSubmit` Hook；Hook 可以拒绝本次输入，也可以附加一段上下文。通过后，输入写入该 Agent 的消息历史，状态置为 `Running`，然后解析第一个 `TurnModel`。
 
 `initial_message` 为 `None` 时，本次执行没有额外输入。触发消息可能已经在队列或历史中，例如用户消息由 `deliver` 排队，或任务完成通知只负责唤醒 Agent。Loop 从现有事实继续执行，不重复追加输入。
 
@@ -202,7 +200,7 @@ Runtime / Hook 等环境内容
 
 工具声明与执行集合在这一步冻结为 `AgentToolSet`。模型看到的声明和随后执行的工具来自同一份快照，避免同一 Step 中途安装或卸载工具造成声明与实际能力不一致。
 
-解析工具面时使用当前 Agent 的 `enabled_apps` 和工具 schema 预算。核心 coding App 直接声明；Web 和 MCP 这类可选 App 先通过 `app_list / app_get` 发现，调用 `app_set_enabled` 后在下一个 Step 进入声明面。这样工具目录可以很大，实际 schema 仍然可控。
+解析工具声明时使用当前 Agent 的 `enabled_apps` 和工具 schema 预算。核心 coding App 直接声明；Web 和 MCP 这类可选 App 先通过 `app_list / app_get` 发现，调用 `app_set_enabled` 后在下一个 Step 进入声明面。这样工具目录可以很大，实际 schema 仍然可控。
 
 组装同时完成 token 估算和压缩判断。完整输入超过 hard 线时，ContextManager 压缩 Message 条目并重新组装环境项。最终产物写入 `StepInput`：
 
@@ -250,14 +248,14 @@ Provider 返回真实 usage 后，ContextManager 用实际 token 校准本地估
 
 ### 3.3 没有工具调用时
 
-模型给出纯文本回答后，assistant 消息先写入历史。真实过程里这一步发生在工具判断之前，因为带工具调用的 assistant 消息也必须先落盘。
+模型给出纯文本回答后，assistant 消息先写入历史。代码里这一步发生在工具判断之前，因为带工具调用的 assistant 消息也要先落盘。
 
 没有工具调用时，Runtime 领取全部 `NextTurn` 输入：
 
 - 队列非空：这些输入按原顺序写入历史，重新生成 `TurnModel`，同一个 Run 继续下一个 Turn。
 - 队列为空：执行 `Stop` Hook。Hook 放行后进入 `Completed`，写入 `RunEnded` 并广播 `RunSettled`；Hook 拒绝时把原因作为新输入，继续同一个 Run。
 
-`Stop` Hook 有连续拒绝上限。超过上限后本次 Run 强制结束，避免检查脚本永久阻止会话收尾。
+`Stop` Hook 有连续拒绝上限（`MAX_STOP_DENIALS`，当前 3）。超过上限后本次 Run 强制结束，避免检查脚本永久阻止会话收尾。
 
 ## 4. 工具批次怎样执行
 
@@ -285,7 +283,7 @@ flowchart TB
 
 ### 4.1 参数校验先于执行
 
-每个调用的参数先作为 JSON 解析。解析失败的调用不进入工具执行，直接生成“参数无效，疑似输出被截断”的错误结果。模型输出达到 token 上限时，工具参数经常只剩半截 JSON；执行这种参数比返回错误更危险。
+每个调用的参数先作为 JSON 解析。解析失败的调用不进入工具执行，直接回一条“参数无效（疑似输出被截断）”的错误结果，让模型重新发起该调用。模型输出达到 token 上限时，工具参数经常只剩半截 JSON，执行这种参数比返回错误更危险。
 
 失败调用仍生成对应的 `ToolResult`，保持调用与结果配对完整。
 
@@ -295,7 +293,7 @@ flowchart TB
 
 工具声明中的并发属性决定调度方式：
 
-- 安全调用可以进入并发批，最多同时执行 8 个。
+- 安全调用可以进入并发批，最多同时执行 8 个（`MAX_TOOL_CONCURRENCY`）。
 - 其余调用串行执行，避免写文件、改共享状态等操作互相竞争。
 
 并发执行返回完成顺序，而模型协议要求工具结果与调用顺序对应。Loop 在写入历史前按原始 `tool_use` 顺序重排结果。
@@ -316,13 +314,13 @@ flowchart TB
 
 `read_file` 显式豁免单工具落盘和批级落盘：它本身读取的就是完整文件，再把读取结果落盘会让模型在 artifact 之间循环。其它工具读取该 artifact 时仍走正常规则。
 
-历史写入后，每个结果广播 `ToolCallEnd`。工具执行期间的进度通过 `ToolProgress` 发送；这些实时事件帮助界面展示过程，不进入消息历史。
+历史写入后，每个结果广播 `ToolCallEnd`。工具执行期间的进度通过 `ToolProgress` 发送；这些实时事件供界面展示过程，不进入消息历史。
 
 ### 4.4 工具失败与循环保护
 
-`Outcome` 区分四类结果：成功、业务失败、执行故障和权限拒绝。只有连续出现执行故障时，才会累计失败保护；权限拒绝是用户主动把关，业务失败也需要模型根据输出调整策略。
+`Outcome` 区分三类结果：`Fault`（工具没干成）、`Denied`（被权限或可用集合拦下）、`Done { bad }`（干完了，结果不好）。只有 `Fault` 计入连续失败保护：`Denied` 是用户主动把关，`Done { bad }` 要模型自己根据输出调整策略，两者都不算。
 
-同一 Step 的全部工具调用都成为执行故障时，连续失败计数加一；出现任一非故障结果时清零。连续失败达到上限后，Loop 先把失败结果写入历史，再结束当前 Run，让模型和用户都能看到失败原因。
+同一 Step 的全部工具调用都是 `Fault` 时，连续失败计数加一；出现任一其它结果时清零。连续失败达到上限（`MAX_CONSECUTIVE_TOOL_FAILURES`，当前 4）后，Loop 先把失败结果写入历史，再结束当前 Run，让模型和用户都能看到失败原因。
 
 ## 5. 状态、取消与收尾
 
@@ -378,7 +376,7 @@ Loop 在三个位置检查取消：
 
 ### 5.3 失败与部分结果
 
-模型请求遇到流中断时，已经收到的正文和思考会写成 assistant 消息；Run 以错误结束，界面保留已有内容。上下文超长时，Loop 先校准用量、执行一次同步压缩并重新组装，然后只重发一次。
+模型请求遇到流中断时，已经收到的正文和思考会写成 assistant 消息；Run 以错误结束，界面保留已有内容。上下文超长时，Loop 先校准用量，执行一次同步压缩并重新组装，然后只重发一次。
 
 工具和 Loop 外层都有 panic 隔离。单个工具 panic 会转成一条执行故障结果，整批继续；Loop panic 会进入统一失败收尾，避免 Runtime 永久停在 `Running`。
 
@@ -412,7 +410,7 @@ flowchart TB
 
 后台命令由 `BackgroundTaskManager` 托管，输出写入会话数据目录。命令完成时，任务通知回到发起它的 Agent；Runtime 通过统一 `deliver` 入口接收通知，需要唤醒时启动新 Run。
 
-子 Agent 是 Session 的正式成员，拥有独立 agent id、消息历史、事件流和 Runtime。主 Agent 通过 `spawn_agent` 创建成员，通过 `send_to_sub_agent` 派活；子 Agent 的报告作为一条待投递消息回到主 Agent。`TaskRegistry` 查询子 Agent 时读取成员表投影，成员 Runtime 仍是实时状态的来源。
+子 Agent 是 Session 的正式成员，拥有独立 agent id、消息历史、事件流和 Runtime。主 Agent 通过 `spawn_agent` 创建成员，通过 `send_to_sub_agent` 派遣；子 Agent 的报告作为一条待投递消息回到主 Agent。`TaskRegistry` 查询子 Agent 时读取成员表投影，成员 Runtime 仍是实时状态的来源。
 
 `fork_current` 用于长任务阻塞当前对话的场景。主 Agent 把正在执行的工作转成后台子 Agent，前台主 Agent 回到空闲并继续接收用户输入。队列按投递时机分家：`NextStep` 输入跟随原执行，`NextTurn` 输入留给前台主 Agent。
 

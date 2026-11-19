@@ -20,7 +20,7 @@ flowchart LR
 - Session 订阅只负责元数据：roster、排队输入、App generation。
 - Agent 订阅只负责一个 Agent 的过程流；主 Agent 和子 Agent 互不串流。
 - 每条连接可订阅多个 Agent；断线后由客户端重建订阅。
-- daemon 没有“所有会话全局广播”；未订阅的数据不会进入这条连接。
+- daemon 没有「所有会话全局广播」；未订阅的数据不会进入这条连接。
 
 ## 事件与快照
 
@@ -36,6 +36,8 @@ usage 与 last_run
 
 `AgentStreamEvent` 在线事件带 `session_id`、`agent_id`、`epoch`、`seq`。序号只用于判断新鲜程度和断线后的缺口；过程 token 不做补发。
 
+快照和事件流之间不留缝：订阅时先挂上转发任务，再取快照，取完把「同一 `epoch` 且 `seq` 不超过快照水位」的事件丢掉（`ws/handler.rs` 的 `SnapshotWatermark`）。顺序是先接住、再按水位去重，不是先丢一段再补。
+
 客户端打开或重连时的顺序：
 
 1. `session.subscribe` 取得 `SessionSnapshot`；
@@ -45,15 +47,15 @@ usage 与 last_run
 
 ## 历史读取
 
-`agent.history` 以 opaque cursor 分页读取 `AgentMessageLog`。客户端历史显示原始消息和压缩、清空、回退、`run_ended` 边界；`MessageView` 只保存模型下一轮使用的有效消息，不作为界面历史来源。
+`agent.history` 以不透明 cursor（`AgentHistoryPage` 的 `next_cursor`，客户端原样带回）分页读取 `AgentMessageLog`。客户端历史显示原始消息和压缩、清空、回退、`run_ended` 边界；`MessageView` 只保存模型下一轮使用的有效消息，不作为界面历史来源。
 
-## 连接出口
+## 每条连接只有一个写者
 
-每条连接只有一个 writer 任务。RPC 应答、Agent 事件、Session 元数据和知识库通知都写入该连接的有界队列；队列满或 socket 写失败时丢弃该连接的后续推送，由客户端重连后快照恢复。一个慢客户端不能阻塞其他连接。
+每条连接只有一个 writer 任务。RPC 应答、Agent 事件、Session 元数据和知识库通知都写入该连接的有界队列（`ws/handler.rs` 的 `CONNECTION_OUTBOX`）。队列满时 `notify` 等待而不是丢帧，慢客户端只让它自己这条连接滞后，别的连接照常。socket 写失败说明连接已经没了，转发任务随之退出，客户端重连后靠快照恢复。真正会丢数据只有一种情况：广播被这条连接追不上（`Lagged`），这时经 `agent.error` 通知客户端重取状态。
 
 ## 通知分工
 
 - `agent.event`：已订阅 Agent 的过程流；
 - `session.metadata`：已订阅 Session 的 roster、队列和 App generation；
-- `agent.error`：`session.send` 受理后的启动失败；
-- 知识库变更仍由 `document.*` / `block.*` 通知承载。
+- `agent.error`：会话级错误，包括 `session.send` 受理后的启动失败和广播丢帧后让客户端重取状态的提示；
+- 知识库变更由 `document.*` / `block.*` 通知承载。

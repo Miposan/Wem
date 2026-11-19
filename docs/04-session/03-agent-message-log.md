@@ -1,6 +1,6 @@
 # 对话历史（AgentMessageLog）
 
-`AgentMessageLog` 是一个 Agent 的有序消息历史。主 Agent 和每个子 Agent 各有一份，键都是 `agent_id`。消息列表只保存实际内容；清空、回退和运行结束作为辅助历史操作单独保存。
+模型每一轮该看到什么、界面上回退一次要退到哪、历史检索从哪里查，这几件事都要从同一份记录算出来。这份记录就是 `AgentMessageLog`：一个 Agent 的有序消息历史，主 Agent 和每个子 Agent 各有一份。
 
 ## Message
 
@@ -17,31 +17,30 @@ pub struct Message {
 
 `kind` 表示消息在上下文里的语义。它必须是有限集合，因为 Provider 角色、压缩、清空和回退都依赖它：
 
-| `kind` | 作用 |
-|---|---|
-| `user` | 用户输入 |
-| `assistant` | 模型正文、思考和工具调用 |
-| `tool_result` | 工具执行结果 |
+| `kind`        | 作用                                       |
+| --------------- | ------------------------------------------ |
+| `user`        | 用户输入                                   |
+| `assistant`   | 模型正文、思考和工具调用                   |
+| `tool_result` | 工具执行结果                               |
 | `environment` | 本次组装使用的环境变化，只在装配过程中存在 |
-| `hook` | Hook 注入 |
-| `sub_agent` | 子 Agent 汇报 |
-| `notice` | 系统、任务或 App 的通知 |
-| `compact` | 压缩后生成的摘要消息 |
+| `hook`        | Hook 注入                                  |
+| `sub_agent`   | 子 Agent 汇报                              |
+| `notice`      | 系统、任务或 App 的通知                    |
+| `compact`     | 压缩后生成的摘要消息                       |
 
-系统提示和工具声明不是对话消息。MessageView 只保存有效对话消息；`ModelContext` 再把有序的环境项和消息组合成完整输入。环境变化由 Composer 转为 `ContextEntry::Runtime`，不进入本日志。
+系统提示和工具声明不算对话消息。由这份日志算出的「当前有效消息」（`MessageView`）只包含对话消息；真正发给模型的那份输入（`ModelContext`）再把它和环境项按顺序组合起来。环境项是每轮组装时注入的运行时信息，以 `ContextEntry::Runtime` 的形式存在，不写进本日志。
 
 `created_at_ms` 是 UTC Unix 毫秒。消息离开数据库后仍然保留时间，因此内存视图、输入队列、App 通道和未来检索都可以按同一时间轴处理。数据库同步保存该字段并建立时间索引。
 
 ## 历史操作
 
-清空、回退、压缩边界和运行结束不是 Message。它们保存在辅助历史操作表中：
+清空、回退、压缩边界和运行结束不是 Message。它们保存在历史操作表中：
 
 ```rust
 pub enum HistoryAction {
     Compact {
         summary_seq: i64,
-        base_len: usize,
-        retained_tail: Vec<Message>,
+        replaced_through_seq: i64,
     },
     Clear,
     Rewind {
@@ -55,7 +54,7 @@ pub enum HistoryAction {
 }
 ```
 
-`Compact` 的摘要内容本身仍写入 `agent_messages`，操作只记录压缩边界和保留尾部。回退只改变有效视图，不制造一条“回退消息”。
+`Compact` 的摘要内容本身仍写入 `agent_messages`，操作只记压缩边界（摘要取代到哪一条为止），尾部内容不复制。回退只改变有效视图，不制造一条“回退消息”。
 
 ## 消息列表和索引
 
@@ -64,7 +63,6 @@ pub enum HistoryAction {
 ```rust
 pub struct MessageIndex {
     pub message_count: usize,
-    pub context_message_count: usize,
     pub by_kind: BTreeMap<MessageKind, usize>,
     pub by_sender: BTreeMap<String, usize>,
 }
@@ -72,7 +70,7 @@ pub struct MessageIndex {
 
 索引可以随时从消息列表重建，不能保存独立的消息正文。它负责快速分类和统计；筛选正文仍以消息列表为准。
 
-历史操作不属于索引，而是与消息列表并列读取，按 `at_seq` 和操作顺序参与投影。
+历史操作不进索引，它和消息列表并列读取，按 `at_seq` 和操作顺序参与投影。
 
 ```mermaid
 flowchart LR
@@ -133,13 +131,12 @@ impl AgentMessageLog {
 
 读取入口按用途分开：
 
-- `display_messages()`：当前展示消息，应用清空和回退，不折叠压缩；
 - `effective_messages()`：模型上下文视图，应用压缩、清空和回退；
-- `messages_between(start_ms, end_ms)`：按 UTC Unix 毫秒范围筛选；
-- `search_timeline()`：客户端当前时间线内的文本检索；
-- `search_archive()`：AI 历史检索使用的追加记录检索，返回物理 `seq` 和命中的前后消息。
+- `history_page(cursor, limit)`：界面历史分页，按 opaque cursor 返回消息，以及压缩、清空、回退和 Run 收尾边界；
+- `search_timeline(query, limit)`：客户端当前时间线内的文本检索，压缩边界保留，清空和回退已经应用；
+- `search_archive(query, limit, context)`：AI 历史检索对物理记录的检索，返回物理 `seq` 和命中的前后消息。
 
-`history_search` 不直接持有 Session 或数据库。它把模型参数和 `ToolContext` 里的当前 `session_id`、`agent_id` 组成 `HistoryQuery`，交给 `HistoryQuerySource`；会话装配层把主 Agent 的 `main` 映射为 `main-{session_id}`，子 Agent 则直接使用自己的 `agent_id`，然后调用对应 `AgentMessageLog` 的 `search_archive()`。主 Agent 和子 Agent 因此共用同一查询入口，但读取的是各自日志。
+`history_search` 不直接持有 Session 或数据库。它把模型参数和 `ToolContext` 里的 `session_id`、`agent_id` 组成 `HistoryQuery`，交给 `HistoryQuerySource`。会话装配层负责把查询落到具体的日志：主 Agent 的 `main` 映射为 `main-{session_id}`，子 Agent 直接用自己的 `agent_id`。然后调用对应 `AgentMessageLog` 的 `search_archive()`。主 Agent 和子 Agent 共用同一查询入口，读到的是各自的日志。
 
 待处理输入不属于历史。入队和销账通过 `InputCommand` 写入 `agent_inputs`；输入真正被消费时，才把对应 `Message` 追加到 `agent_messages`。
 

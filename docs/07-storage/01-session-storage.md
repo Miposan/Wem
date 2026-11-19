@@ -1,6 +1,6 @@
 # 会话存储与恢复
 
-会话存储分四类：Message 历史、历史操作、Agent 当前状态、控制面登记与外部 artifact。`agent_messages` 只保存内容 Message，`agent_history_ops` 保存压缩、清空、回退和运行结束。
+daemon 在客户端全部断开 10 秒后退休，会话数据必须能原样恢复到新进程里。这些数据分四类：Message 历史、历史操作、Agent 当前状态、控制面登记与外部 artifact。`agent_messages` 只保存内容 Message，`agent_history_ops` 保存压缩、清空、回退和运行结束；建表语句在 `wem-rs/crates/wem-core/src/repo/schema.rs`。
 
 ```mermaid
 flowchart TB
@@ -144,4 +144,4 @@ sequenceDiagram
     M-->>C: session.subscribe / SessionSnapshot
 ```
 
-读取失败会让装载失败，不再把坏日志当作空历史。残留的 running 子 Agent 和后台任务改为 interrupted；环境快照、hook 注入和记忆检索在下一次上下文组装时重新获取。
+读取失败即装载失败，不会把坏日志当作空历史。残留的 running 子 Agent 和后台任务改为 interrupted；环境快照、hook 注入和记忆检索在下一次上下文组装时重新获取。

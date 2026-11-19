@@ -2,7 +2,7 @@
 
 每个模型调用前，AgentRuntime 都要回答同一个问题：这一步发给模型什么。
 
-消息历史里是发生过的事实，不能原样当请求：rewind 和压缩之后，有些事实已经不再有效；环境是当前状态，恢复进程时拿不到旧值；工具声明必须和本轮执行使用同一份；请求还不能超过模型预算。ContextManager 的工作就是把这些输入整理成一份合法、可预算、可重放的模型请求。
+消息历史里是发生过的事实，不能原样当请求。rewind 和压缩之后，有些事实已经不再有效；环境是当前状态，恢复进程时拿不到旧值；工具声明必须和本轮执行使用同一份；请求还不能超过模型预算。ContextManager 的工作就是把这些输入整理成一份合法、可预算、可重放的模型请求。
 
 这里的 Step 指一次模型调用的准备与发送。模型返回工具调用后，工具执行会写入新的消息，下一次模型调用就是下一个 Step。
 
@@ -28,11 +28,11 @@
 子 Agent = min(模型窗口, sub_agent_max_tokens)
 ```
 
-主 Agent 的额度再大也不会超过模型窗口，子 Agent 的额度也不会继承主 Agent 的配置值。模型切换后，下一个 Turn 重新计算；有效额度变化会作废旧代际中等待应用的压缩结果。
+两个公式都说明同一件事：角色配置只能在模型窗口内收紧。模型切换后，下一个 Turn 重新计算；有效额度变化会作废旧代际中等待应用的压缩结果。
 
 ## 分层
 
-上下文域由两份消息数据、三段组装过程和一份观测快照组成。
+上下文域分四块：两份消息数据（含由视图派生的 `ContextUnit`）、一条组装链路、一个 Step 输入、一份观测快照。
 
 | 名字 | 职责 |
 |---|---|
@@ -44,7 +44,7 @@
 | `ModelContext` | 一个 Step 的完整冻结输入：有序 `ContextEntry` 列表和预算统计 |
 | `ContextSnapshot` | 下一次 Step 的只读预览，供界面观察，不参与执行 |
 
-`ContextManager` 是门面。AgentRuntime 持有它，也持有有效消息、用量状态和压缩状态；外部调用通过 `assemble`、`append_message`、`calibrate` 执行，通过 `preview` 观察下一次 Step。
+`ContextManager` 是这套结构的唯一入口。AgentRuntime 持有它，有效消息、用量状态和压缩状态都在它里面；外部通过 `assemble`、`append_message`、`calibrate` 发起动作，通过 `preview` 观察下一次 Step。
 
 ```mermaid
 flowchart LR
@@ -60,7 +60,7 @@ flowchart LR
     context -. "只读预览" .-> snapshot["ContextSnapshot<br/>界面观察"]
 ```
 
-## 三个上下文对象
+## 消息视图与工具声明
 
 `AgentMessageLog` 是持久事实，`MessageView` 是它经过清空、回退和压缩后的有效消息列表，`ModelContext` 才是发给模型的完整上下文。主 Agent 和子 Agent 各有独立的 MessageView 与 ModelContext，互不混写。
 
@@ -68,11 +68,11 @@ MessageView 有三个来源：
 
 1. 恢复时装载：读取 `AgentMessageLog` 的 Message 列表和历史操作，应用操作得到有效视图，然后调用 `set_messages` 整体放入。
 2. 执行中追加：用户输入、助手回复、工具结果先写日志，再调用 `append_message` 进入视图。
-3. 压缩折叠：消息列表变成“摘要 + 保留尾部 + 压缩期间新增的消息”。
+3. 压缩折叠：消息列表变成「压缩消息 + 边界之后的原始消息」。
 
 清空对话时，消息列表、用量状态和压缩状态一起归零；策略、用户上下文和项目说明书保留，因为它们还是这个会话的属性。
 
-MessageView 里的 `Message` 带发送者。发送者不是标签装饰，它决定 Provider 角色投影、超长工具结果截断和用量分类。环境更新也会带上发送者，但它只进入本次候选消息，不写入 MessageView，也不落日志。旧环境值对下一步没有价值，恢复时重新采集才是准确值。
+MessageView 里的 `Message` 带发送者和消息类别。Provider 角色投影、超长工具结果截断和用量分账都看类别（`MessageKind`）；发送者（`MessageSender`）只记录谁发的，供界面分类显示。环境更新也带发送者，但它只进入本次候选消息，不写入 MessageView，也不落日志：旧环境值对下一步没有价值，恢复时重新采集才是准确值。
 
 工具相关的数据分两类：`ToolDef` 是本次 Step 冻结的工具声明，不属于历史；`ToolUse` 和 `ToolResult` 是 Message 内容块，属于对话历史。
 
@@ -81,7 +81,7 @@ MessageView 里的 `Message` 带发送者。发送者不是标签装饰，它决
 - Provider 的 `tools` 参数（结构化声明）用**最新**解析结果：运行中新装的工具、MCP 刷新、`app_set_enabled` 启用的 App，下一步立即出现在声明面里，模型马上能调用；
 - system 里那段工具指南是纯文本、属于缓存前缀，用**首次组装时冻结**的那一份，保证 system 逐字节不变。
 
-压缩（本来就要重写上下文）或进程重启时，指南换成最新的，两边重新对齐。代价只有一处且不可避免：`tools` 参数变了，prompt cache 会从工具声明处作废一次。能省的是别每次都抖——所以冻结的是文字，不是能力。
+压缩（本来就要重写上下文）或进程重启时，指南换成最新的，两边重新对齐。代价只有一处且不可避免：`tools` 参数变了，prompt cache 会从工具声明处作废一次。能省的只有「别每次都抖」这一点，因此冻结的是文字，不是能力。
 
 解析输入包含 Agent 角色、`allowed_tools`、`enabled_apps` 和 `tool_schema_budget`。核心 coding App 直接进入声明面；`builtin:web` 与 `mcp:<server>` 这类可选 App 先通过 `app_list / app_get` 发现，再由 `app_set_enabled` 启用。已启用的可选 App 如果会突破 schema 预算，会标记为 deferred：目录仍能看到它，本 Step 声明面不展开它的 operation。
 
@@ -116,16 +116,18 @@ sequenceDiagram
 具体顺序如下。
 
 1. 对照当前模型与上下文策略。模型名或策略变化会推进压缩代际并作废在途结果。
-2. 应用就绪压缩。后台摘要可能在上一轮已经完成，但结果只在 Step 边界生效，避免把 `tool_use` 和 `tool_result` 拆开。只有任务代际仍匹配的结果才能写入 `compact_boundary` 并折叠消息列表；结果过期就丢弃。
+2. 应用就绪压缩。后台摘要可能在上一轮已经完成，但结果只在 Step 边界生效，避免把 `tool_use` 和 `tool_result` 拆开。只有任务代际仍匹配的结果才会写成一条 `MessageKind::Compact` 消息和一个边界 seq，并折叠消息列表；结果过期就丢弃。
 3. 采集环境。第一次组装建立环境基线；之后环境变化形成更新项，放在历史消息之后。稳定内容靠前以保住 prompt cache，变化内容靠后以减少缓存失效。
 4. 加载项目说明书。第一个 Step 读一次 `AGENTS.md` 系列文件，之后缓存在 ContextManager 里。
 5. 解析工具。进程级 `AppRegistry` 按当前 Agent 的角色和白名单解析出 `AgentToolSet`。这个集合会被冻结进本次产物，模型看到的声明和后续执行使用同一份。
 6. 组装 System。身份、规则、工具指南和项目说明书合成为 System 环境项；配置了覆盖提示词时使用覆盖值。
 7. 纯组装。`composer` 把一条工具结果消息的总额度公平分给其中每个调用结果，修正工具调用与结果配对，清理修复后变空的消息，再按顺序生成 `ContextEntry`。完整结果落盘时使用结构化 artifact 引用，不受正文裁剪影响。
-8. 检查 hard 线。对 System、工具 schema、环境项、Hook 和消息的完整估算超过预算的 85% 时，同步压缩消息并重新组装。压缩没有进展时保留现状，防止死循环。
+8. 过压缩线就压。System、工具 schema、环境项、Hook 和消息的完整估算超过预算的 85% 时，先机械压缩并重新组装。机械压缩不够小、整份输入还装得进窗口，就挂一次后台摘要，本步照发；只有装不进窗口时才同步等一次摘要。压缩没有进展时保留现状，防止死循环。
 9. 更新计量。ContextManager 按环境项和消息分别重算用量。Provider 返回真实 usage 后，再用 `calibrate` 校准估算漂移。
 
 ## ModelContext
+
+组装器的产物是 `ModelContext`，即一次 Step 发给模型的完整输入：
 
 ```rust
 pub struct ModelContext {
@@ -142,7 +144,7 @@ pub enum ContextEntry {
 }
 ```
 
-它是下一次模型调用的完整输入。顶层只有两类：
+顶层条目分两类：
 
 | `ContextType` | `ContextEntry` | 内容 |
 |---|---|---|
@@ -162,7 +164,7 @@ Provider 只需要三种投影：`System` 和首次 `Runtime` 合成 system 字�
 
 ## ContextSnapshot
 
-`ContextSnapshot` 直接回答“下一次 Step 会带什么”。它包含当前模型、按实际顺序排列的 `ContextEntry`、环境与消息统计、工具面 deferred 状态，以及 `system / tools / runtime / hooks / messages / total / budget` 用量。
+`ContextSnapshot` 直接回答「下一次 Step 会带什么」。它包含当前模型、按实际顺序排列的 `ContextEntry`、环境与消息统计、被推迟（deferred）的工具声明，以及 `system / tools / runtime / hooks / messages / total / budget` 用量。
 
 快照还带 `last_usage` 和最近 20 条 `recent_usage`。每条样本记录 Provider 的 input、output、cache read、cache creation，以及当时上下文各组成部分的估算。样本只保存在 ContextManager 内存中，最多保留 64 条，预览不追加样本，Session 冷却或 daemon 重启后清空。
 
@@ -172,24 +174,24 @@ Provider 只需要三种投影：`System` 和首次 `Runtime` 合成 system 字�
 
 压缩解决的是预算不够用，不是删除历史。账本不改写历史，只追加一条压缩消息和一个边界 seq；MessageView 换成「压缩消息 + 边界之后的消息」。
 
-压缩只有一条线：用量达到预算的 85% 就压。到线先定范围——**热区之前的内容全部进入压缩，热区边界就是范围边界**；再按这段内容选手段：能归并成折叠清单（清单 ≤ 原来的 3/4）就写一条机械压缩消息，不花模型调用；不能就在后台起 LLM 摘要（同一段范围），本步照发、下一步边界接上。方案细节见 `03-context-curation/02-design.md`，本节只讲落点。
+压缩只有一条线：用量达到预算的 85%（`ContextPolicy::compact_threshold`）就压。到线先定范围：**热区之前的内容全部进入压缩，热区边界就是范围边界**。再按这段内容选手段：能机械压缩（压完离压缩线还留一个热区）就写一条压缩消息，不花模型调用；机械压缩不够小，就在后台起 LLM 摘要（同一段范围），本步照发、下一步边界接上。
 
 ```mermaid
 flowchart LR
     line{"用量达到压缩线<br/>默认 85%"} --> range["定范围：热区之前的全部内容"]
-    range --> kind{"这段能机械归并吗"}
-    kind -- 能 --> mech["写成折叠清单<br/>一条压缩消息 + 边界"]
+    range --> kind{"机械压缩够小吗"}
+    kind -- 能 --> mech["写成一条压缩消息<br/>机械压缩 + 边界"]
     kind -- 不能 --> bg["后台生成摘要<br/>同一段范围，本步照发"]
     bg --> apply["下一个 step 边界<br/>写入压缩消息 + 边界"]
     mech --> send["用压缩后的上下文发请求"]
     apply --> send
 ```
 
-范围边界不切开「工具调用 + 其结果」：边界落在结果上时向前让位，整轮一起压。热区大小取 `clamp(预算 × 15%, 8k, 32k)`。
+范围边界不切开「工具调用 + 其结果」：边界落在结果上时向前让位，整轮一起压。热区大小取 `clamp(预算 − 压缩线, 8k, 32k)`，默认阈值下就是预算的 15%。
 
 账本里那一条是 `HistoryAction::Compact { summary_seq, replaced_through_seq }`：产物是一条 `MessageKind::Compact` 消息，边界是一个 seq。上下文永远由「这条消息 + 边界之后的原始消息」现拼，不复制尾部；重启重放同一条规则，零推导。
 
-摘要请求直接把「真实请求的前缀」发过去（原样消息 + 同一份 system 与工具定义），末尾加一条指令要求输出固定几节：目标、约束、进展、决定、下一步、关键上下文与 `Files touched`。这样才能命中已有的前缀缓存——重新拍平成文本会让整段历史按全价重算。
+摘要请求直接把「真实请求的前缀」发过去（原样消息 + 同一份 system 与工具定义），末尾加一条指令要求输出固定几节：目标、约束、进展、决定、下一步、关键上下文与 `Files touched`。这样才能命中已有的前缀缓存；重新拍平成文本会让整段历史按全价重算。
 
 后台摘要是异步任务：进行中、待应用、压不动达上限都会拒绝再起。任务结果到达时带任务 ID，代际不匹配就丢弃，不能覆盖清空或回退后的状态。
 
@@ -201,4 +203,4 @@ flowchart LR
 
 装载 Agent 时，日志重放出当前 MessageView；环境重新采集；项目说明书重新加载；工具按当前注册表和配置重新解析；上下文额度按当前 Agent 角色和模型窗口重算。后台压缩的运行中状态不落盘，未写入边界的摘要结果会丢弃，因为日志里没有这个事实，不能凭内存残留修改恢复后的消息列表。
 
-这样恢复后的第一步与普通 Step 走同一条组装路径，不需要为“刚启动”准备另一套规则。
+这样恢复后的第一步与普通 Step 走同一条组装路径，不需要为「刚启动」准备另一套规则。
