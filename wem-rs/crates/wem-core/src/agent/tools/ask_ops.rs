@@ -167,9 +167,9 @@ impl Tool for AskUser {
 }
 
 /// 把回执编成给模型看的一行行文本：每题 + 选中项（label 与说明都带上，语义完整）
-/// + 「其它」自由文本。按 id 映射；找不到对应答案的题标「未答」。
-/// 结尾按结束原因补一句：自动继续与用户放弃都不是「用户选了推荐项」，不标出来
-/// 模型会把兜底填的推荐项当成用户的决定
+/// 与「其它」自由文本。按 id 映射；找不到对应答案的题标「未答」。
+/// 结尾按结束原因补一句：自动继续与用户放弃都不是「用户选了推荐项」，
+/// 不标出来模型会把兜底填的推荐项当成用户的决定
 fn encode_answers(questions: &[UserQuestion], reply: &QuestionReply) -> String {
     let mut out = String::from("User answers:\n");
     for q in questions {

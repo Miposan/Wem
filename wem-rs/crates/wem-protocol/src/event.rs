@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::permission::{DecisionReason, RuleUpdate};
-use crate::session::{DeliveryMode, InboundSource};
+use crate::session::{DeliveryMode, InboundSource, RunOutcome};
 
 /// Agent 在会话里的生命周期。休眠只销毁运行时，身份和历史仍在。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
@@ -290,8 +290,13 @@ pub enum AgentEvent {
     /// 自动续跑——压缩、排队 followUp 都会让 loop 再转起来）
     LoopEnd,
     /// 整个运行尘埃落定：自动重试、压缩、排队续跑都不会再发生。
-    /// UI 恢复可输入用这个（对齐 Pi 的 agent_settled 语义）
-    RunSettled,
+    /// 一次 Run 恰好发一次——成功、取消、失败走同一个信号，终态只在
+    /// outcome 里区分。收口与「出了什么事」分成两个事件：Error 只说原因，
+    /// 客户端不必自己记住「刚才的 Error 算不算这一轮结束」（对齐 Pi 的
+    /// agent_settled 语义）
+    RunSettled {
+        outcome: RunOutcome,
+    },
     Error {
         message: String,
     },

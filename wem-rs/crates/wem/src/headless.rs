@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use wem_protocol::event::{AgentEvent, QuestionReply, QuestionResolution};
+use wem_protocol::session::RunOutcome;
 use wem_tui::daemon_api::DaemonApi;
 
 /// 非交互执行主流程。返回进程退出码（0 成功 / 1 失败）
@@ -68,16 +69,21 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
     }
 
     use std::io::Write as _;
-    let mut failed = false;
-    loop {
+    // headless 自己的拒绝（无人审批 / 无人回答）：模型也许能绕行成功，但这套
+    // 脚本没有替代用户做决定，不该读成「跑通了」
+    let mut refused = false;
+    // 收口只看一个信号：一次 Run 恰好发一次 RunSettled（成功 / 取消 / 失败
+    // 都一样），终态在 outcome 里。等事件流关闭才收工，失败那一轮会多等一截，
+    // 还会把正常收尾报成「事件流中断」
+    let outcome = loop {
         match rx.recv().await {
             Ok(AgentEvent::TextDelta { text }) => {
                 print!("{text}");
                 let _ = std::io::stdout().flush();
             }
+            // Error 只是原因：收口信号随后就到，退出码由 outcome 决定
             Ok(AgentEvent::Error { message }) => {
                 eprintln!("\n[error] {message}");
-                failed = true;
             }
             Ok(AgentEvent::PermissionRequired {
                 approval_id,
@@ -93,7 +99,7 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
                         &wem_protocol::permission::ApprovalDecision::Deny,
                     )
                     .await;
-                failed = true;
+                refused = true;
             }
             // 提问同审批：显式回「未回答」——此前落进 Ok(_) 被忽略，
             // 脚本会静默等满服务端 10 分钟的回答窗口
@@ -111,9 +117,9 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
                         },
                     )
                     .await;
-                failed = true;
+                refused = true;
             }
-            Ok(AgentEvent::RunSettled) => break,
+            Ok(AgentEvent::RunSettled { outcome }) => break outcome,
             Ok(_) => {}
             // 慢消费丢帧：正文可能缺几段，继续等落定（尽力而为的流式输出）
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -122,7 +128,13 @@ pub async fn run_headless(prompt: String, port: u16, working_dir: PathBuf) -> i3
                 return 1;
             }
         }
-    }
+    };
     println!();
-    if failed { 1 } else { 0 }
+    // 退出码：内核判定的终态 + headless 自己的拒绝（无人审批 / 无人回答）。
+    // 脚本靠退出码判断跑通，静默降级不能算成功
+    if refused || outcome != RunOutcome::Completed {
+        1
+    } else {
+        0
+    }
 }

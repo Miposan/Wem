@@ -1406,7 +1406,9 @@ mod tests {
         mgr.get_session(&a)
             .unwrap()
             .event_sender()
-            .send(wem_protocol::event::AgentEvent::RunSettled);
+            .send(wem_protocol::event::AgentEvent::RunSettled {
+                outcome: wem_protocol::session::RunOutcome::Completed,
+            });
         mgr.get_session(&b)
             .unwrap()
             .event_sender()
@@ -1500,7 +1502,6 @@ mod tests {
             .spawn(crate::agent::tasks::TaskSpawn {
                 agent_id: "main".into(),
                 kind: crate::agent::tasks::TaskKind::background_command(),
-                name: String::new(),
                 summary: "cargo test".into(),
                 output: None,
                 stop: None,

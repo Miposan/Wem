@@ -330,3 +330,189 @@ fn compose_current(
         context_budget: cm.context_budget(),
     })
 }
+
+// ─── 测试 ─────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use wem_protocol::context::ContextPolicy;
+    use wem_protocol::message::{ContentBlock, ProviderMessage};
+    use wem_protocol::session::{AgentConfig, UserContext};
+
+    use super::*;
+    use crate::agent::context::unit::{compact_line_tokens, hot_window_tokens};
+    use crate::agent::provider::{GenerationEventStream, Provider, ProviderError, ToolDef};
+    use crate::agent::runtime::loop_runner::PersistFn;
+    use crate::agent::tools::{AppRegistry, ToolRole};
+
+    /// 压缩线与热区都由窗口推导（默认阈值 0.85）：100k → 线 85k、热区 15k
+    const BUDGET: u32 = 100_000;
+
+    /// 摘要用的 provider 替身：返回固定正文，记下被调用几次。
+    /// 同步压缩每多转一圈就多一次模型调用，次数就是「循环了几圈」的证据
+    struct MockProvider {
+        calls: AtomicUsize,
+        summary: String,
+    }
+
+    #[async_trait]
+    impl Provider for MockProvider {
+        async fn stream_generation(
+            &self,
+            _system: &str,
+            _messages: &[ProviderMessage],
+            _tools: &[ToolDef],
+        ) -> Result<GenerationEventStream, ProviderError> {
+            // 组装测试不产生模型流：这条路径只在真跑 loop 时用到
+            unreachable!("组装测试不走流式生成")
+        }
+
+        async fn complete_generation(
+            &self,
+            _system: &str,
+            _messages: &[ProviderMessage],
+            _tools: &[ToolDef],
+        ) -> Result<String, ProviderError> {
+            let calls = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            // 上限只是刹车：没有闸门时循环会一直压下去，让它尽快失败，而不是跑几分钟
+            if calls > 5 {
+                return Err(ProviderError::StreamParse(
+                    "摘要调用次数超出预期：压缩循环没有停".into(),
+                ));
+            }
+            Ok(self.summary.clone())
+        }
+    }
+
+    /// 非 ASCII 按 1 字 1 token 估算：中文串的字符数就是它的 token 数
+    fn cjk(units: usize) -> String {
+        "字".repeat(units)
+    }
+
+    /// 只有推理草稿的消息：机械压缩丢掉推理（prose 只取正文），
+    /// 所以它属于「折得下去」的内容
+    fn reasoning(units: usize) -> Message {
+        Message::from_parts(
+            MessageSender::new(MessageSender::ASSISTANT),
+            MessageKind::Assistant,
+            vec![ContentBlock::Thinking {
+                text: cjk(units),
+                signature: None,
+            }],
+        )
+    }
+
+    fn policy() -> ContextPolicy {
+        ContextPolicy {
+            // 环境采集要跑 git、读文件：这里只关心压缩循环
+            include_environment: false,
+            ..Default::default()
+        }
+    }
+
+    /// 组装一个 Step，返回（压缩落账次数, 是否留下后台摘要请求）。
+    /// 落账次数 = 这一步真的压了几次；后台摘要请求 = 循环把剩下的余量交给
+    /// 下一步，而不是继续在本步里蛮干
+    async fn assemble_step(
+        cm: &mut ContextManager,
+        provider: Option<Arc<dyn Provider>>,
+    ) -> (usize, bool) {
+        let compacts = Arc::new(Mutex::new(0usize));
+        let counter = compacts.clone();
+        let persist: PersistFn = Arc::new(move |write: HistoryWrite| {
+            if matches!(write, HistoryWrite::Compact { .. }) {
+                *counter.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+            }
+            Ok(())
+        });
+        let config = AgentConfig {
+            // 空目录即可：项目说明书读不到就当没有
+            working_dir: std::env::temp_dir().join("wem-pipeline-compact-invariants"),
+            ..Default::default()
+        };
+        let assembled = tokio::time::timeout(
+            Duration::from_secs(20),
+            cm.assemble(AssembleRequest {
+                user_context: UserContext::default(),
+                agent_config: config,
+                tools: Arc::new(AppRegistry::new()),
+                tool_role: ToolRole::Main,
+                provider,
+                persist,
+            }),
+        )
+        .await
+        .expect("组装必须收敛：压缩循环没有进展就得停，否则这一步永远不会返回");
+        assembled.expect("组装应成功");
+        let compacts = *compacts.lock().unwrap_or_else(|e| e.into_inner());
+        (compacts, cm.take_summary_request().is_some())
+    }
+
+    /// 不变式：同一个 Step 里机械压缩至多一次。
+    ///
+    /// 触线后机械折叠把长历史换成一条摘要，可「用户可见占用」在折叠那一刻
+    /// 还挂在折叠前的估算上（锚点随折叠清掉，重估要等组装末尾），下一圈看
+    /// 起来仍然超线。没有这道闸门，它会拿刚写好的摘要再折一次、再落一条
+    /// 压缩记录——每一步重建一次前缀，缓存永远暖不回来
+    #[tokio::test]
+    async fn mechanical_compaction_runs_at_most_once_per_step() {
+        let mut cm = ContextManager::with_max(policy(), BUDGET);
+        // 80k 推理草稿（折得掉）+ 16k 正文尾部（落在热区里，保留）
+        let mut messages: Vec<Message> = (0..4).map(|_| reasoning(20_000)).collect();
+        messages.push(Message::user(cjk(8_000)));
+        messages.push(Message::assistant(cjk(8_000)));
+        cm.set_messages(messages);
+        // 前提：估算越过压缩线、又没到窗口上限——第一圈会真的折叠一次，
+        // 折完仍超线（占用还挂在折叠前的数上），第二圈正是闸门该起作用的地方
+        assert!(cm.context_used() > compact_line_tokens(BUDGET, 0.85));
+        assert!(cm.context_used() <= cm.context_budget());
+        assert_eq!(hot_window_tokens(BUDGET, 0.85), 15_000, "热区由压缩线推导");
+
+        let (compacts, summary_requested) = assemble_step(&mut cm, None).await;
+
+        assert_eq!(compacts, 1, "同一步只该折叠一次");
+        assert!(
+            summary_requested,
+            "折叠后仍超线：余量交给后台摘要，而不是再折一次"
+        );
+    }
+
+    /// 不变式：估算不下降就停手（同一步不再付第二次摘要调用）。
+    ///
+    /// 摘要由模型二次生成，可能比被压掉的历史还长；这时再压一次只多付一次
+    /// 模型调用、多重建一次前缀，体积还可能更大。判据只能是比较——本圈估算
+    /// 比上一圈小才算有进展，估算是这条链路上唯一的进展证据
+    #[tokio::test]
+    async fn sync_compaction_stops_when_the_estimate_does_not_shrink() {
+        let mut cm = ContextManager::with_max(policy(), BUDGET);
+        // 120k 正文（机械压缩只丢工具输出与推理，正文丢不掉，只能交模型摘要）
+        // + 16k 正文尾部（热区）
+        let mut messages: Vec<Message> = (0..5)
+            .map(|i| Message::user(format!("{}{i}", cjk(24_000))))
+            .collect();
+        messages.push(Message::user(cjk(8_000)));
+        messages.push(Message::assistant(cjk(8_000)));
+        cm.set_messages(messages);
+        assert!(cm.context_used() > cm.context_budget(), "前提：窗口装不下");
+        let provider = Arc::new(MockProvider {
+            calls: AtomicUsize::new(0),
+            // 摘要比原文还长：压完体积反而变大，第二圈必须收手
+            summary: cjk(200_000),
+        });
+
+        let (compacts, summary_requested) = assemble_step(&mut cm, Some(provider.clone())).await;
+
+        assert_eq!(
+            provider.calls.load(Ordering::SeqCst),
+            1,
+            "估算没下降时不该再压第二次"
+        );
+        assert_eq!(compacts, 1, "同步压缩只落一次账");
+        assert!(summary_requested, "余量交给后台摘要");
+    }
+}

@@ -27,7 +27,7 @@
 //!
 //! 旁路（不占步骤号，挂在上面各点）:
 //! - steer：忙时入队的即时纠正，每个 step 边界（步骤 0）排空并入本轮输入
-//! - 压缩触发：真实 usage 校准后 / 组装出口估算达 soft 线 → 后台压缩，
+//! - 压缩触发：真实 usage 校准后 / 组装出口估算越过压缩线 → 后台压缩，
 //!   下个 step 边界无感替换；provider 报超窗 → 填账 + 就地压缩 + 重发一次
 //! - 容灾：主模型重试耗尽且配了备选 → 切备选重试一次（每轮至多一次）
 //! - Stop hook：模型想结束时闸门（block = 强制继续；连续拒绝 3 次放行）
@@ -391,13 +391,14 @@ impl AgentLoop {
 
     /// Agent 循环的入口方法。
     ///
-    /// 将用户消息加入会话历史，然后进入不限步数的循环（靠模型不再调用工具结束）：
-    /// 准备输入 → 调用 LLM → 执行工具 → 如果有工具调用则继续循环，否则完成。
+    /// 输入已由调用方入队（AgentRuntime::deliver 写待投递队列），循环从队列接管：
+    /// 进入不限步数的循环（靠模型不再调用工具结束）——准备输入 → 调用 LLM →
+    /// 执行工具 → 如果有工具调用则继续循环，否则完成。
     /// panic 隔离在此收口：循环或工具里未捕获的 panic 转成普通失败
     ///（错误事件 + 落定 + 状态回退），会话不再悬挂在 Running。
-    pub async fn run(&self, initial_message: Option<Message>) -> Result<(), AgentError> {
+    pub async fn run(&self) -> Result<(), AgentError> {
         let started = std::time::Instant::now();
-        let inner = std::panic::AssertUnwindSafe(self.run_inner(initial_message));
+        let inner = std::panic::AssertUnwindSafe(self.run_inner());
         let result = match futures::FutureExt::catch_unwind(inner).await {
             Ok(result) => result,
             Err(payload) => {
@@ -420,7 +421,7 @@ impl AgentLoop {
     }
 
     /// 循环本体（run 的隔离外壳之内的实现）
-    async fn run_inner(&self, initial_message: Option<Message>) -> Result<(), AgentError> {
+    async fn run_inner(&self) -> Result<(), AgentError> {
         tracing::info!(
             session = %self.session_id,
             agent = %self.agent_id.as_deref().unwrap_or("main"),
@@ -428,67 +429,17 @@ impl AgentLoop {
         );
         let mut phase = Phase::Initializing;
 
+        // 本轮身份快照：hook payload、工具执行与整批预算都按它取证
         let session_id = self.session_id.clone();
         {
             // 入口排空（空闲起轮时队列里积压的条目 / 竞态窗口里入队的）：
-            // 先于本条消息落位，保持「排队的在前、新说的在后」时序。
-            // 运行中新入队的由 step 边界排空处理
+            // 先于任何新输入落位，保持「排队的在前、新说的在后」时序。
+            // 用户输入只有这一条入口：deliver 入队 → 这里与 step 边界排空后
+            // 落账（首条用户消息的物化在落账回调内部完成）并进上下文。
+            // 循环不再接收「首条消息」参数——同一份输入两个入口，排序、落账
+            // 与 hook 迟早有一处落后于另一处
             let drained = { self.runtime.lock().await.claim_next_step() };
             self.persist_queued_inputs(drained).await?;
-            // 触发消息（含附件的多模态消息）；None = 消息已由调用方注入
-            //（子 agent 落定通知 / bash 完成），这里只启动 loop，不再追加。
-            // 一个动作两步：persist 落账本（首条用户消息在回调内部触发物化）
-            // + append 进管理器内存上下文（带来源）
-            if let Some(msg) = initial_message {
-                // UserPromptSubmit hook：block = 拒收本轮；additionalContext = 附加上下文
-                let hooks = self
-                    .deps
-                    .hooks
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let msg = if hooks.has_hooks_for(crate::agent::hooks::HookEvent::UserPromptSubmit) {
-                    let text = msg.text_content().unwrap_or_default().to_string();
-                    let payload = serde_json::json!({
-                        "event": "user_prompt_submit",
-                        "session_id": session_id,
-                        "prompt": text,
-                    });
-                    let outcome = hooks
-                        .run(
-                            crate::agent::hooks::HookEvent::UserPromptSubmit,
-                            None,
-                            &payload,
-                        )
-                        .await;
-                    if let crate::agent::hooks::HookDecision::Block(reason) = outcome.decision {
-                        return Err(self
-                            .settle_failed(AgentError::ProviderError(format!(
-                                "输入被 UserPromptSubmit hook 拒绝：{reason}"
-                            )))
-                            .await);
-                    }
-                    match outcome.additional_context {
-                        Some(ctx) => {
-                            // v1：附加上下文拼在用户消息前部（注入区集成随 hook 批次）
-                            let mut content = vec![ContentBlock::Text {
-                                text: format!("[hook context] {ctx}"),
-                            }];
-                            content.extend(msg.content);
-                            Message {
-                                sender: msg.sender,
-                                kind: msg.kind,
-                                content,
-                                created_at_ms: msg.created_at_ms,
-                            }
-                        }
-                        None => msg,
-                    }
-                } else {
-                    msg
-                };
-                self.persist_message(msg).await?;
-            }
             self.runtime.lock().await.set_state(AgentRunState::Running);
         }
         let mut turn_model = self.resolve_turn_model().await;
@@ -681,7 +632,7 @@ impl AgentLoop {
                 ))).await);
             }
             self.broadcast_usage(usage).await;
-            // 触发点 1（真实 usage）：校准刚完成，用量是最准的——达 soft 线
+            // 触发点 1（真实 usage）：校准刚完成，用量是最准的——越过压缩线
             // 即起后台压缩，下一个 step 边界应用（无感替换）
             self.maybe_schedule_compact(&input.provider, &turn_model.agent_config)
                 .await;
@@ -978,7 +929,7 @@ impl AgentLoop {
             .any(|task| matches!(task.status, crate::agent::tasks::TaskStatus::Running))
     }
 
-    /// 触发后台压缩（压缩 v2）：用量达 soft 线且内部状态允许时 spawn 后台
+    /// 触发后台压缩（压缩 v2）：用量越过压缩线（compact_threshold）且内部状态允许时 spawn 后台
     /// 摘要任务。两处调用（calibrate 真实 usage / assemble 出口估算）共用，
     /// 去重靠 ContextManager 内部状态位。模型路由：policy.compact_model
     /// 优先（注册表查不到时回退会话当前模型）。
@@ -1296,14 +1247,20 @@ impl AgentLoop {
     }
 
     /// 落定公共段（完成/取消/失败共用）：RunEnded 落库 → 一次锁内销账 +
-    /// 置终态 → 广播 → stats 计数。差异由三个包装表达，这里只有一份流程
+    /// 置终态 → 广播收口信号 → stats 计数。差异由三个包装表达，这里只有一份流程
+    ///
+    /// 收口信号不在这里挑：一轮的终态在 RunEnded 里已经写下，事件从同一个
+    /// 字段派生，所以成功、取消、失败发出去的必然是同一个 RunSettled，只有
+    /// outcome 不同。让每条路径各自带一个事件进来，等于把「什么算收口」的
+    /// 判断散回调用点——失败路径就曾因此只发 Error 不发收口信号，客户端
+    /// 只能等事件流关闭才知道这一轮结束了
     async fn settle_run(
         &self,
         run: RunEnded,
         state: AgentRunState,
-        event: AgentEvent,
         record: fn(&crate::agent::stats::AgentStats),
     ) {
+        let outcome = run.outcome;
         if let Err(error) = self.persist(HistoryWrite::RunEnded { run }) {
             tracing::warn!(%error, "RunEnded 写入失败");
         }
@@ -1313,7 +1270,7 @@ impl AgentLoop {
             rt.finish_request();
             rt.set_state(state);
         }
-        let _ = self.deps.event_tx.send(event);
+        let _ = self.deps.event_tx.send(AgentEvent::RunSettled { outcome });
         record(&self.deps.stats);
     }
 
@@ -1329,7 +1286,6 @@ impl AgentLoop {
                 at: crate::util::now_iso(),
             },
             AgentRunState::Settled,
-            AgentEvent::RunSettled,
             match outcome {
                 RunOutcome::Cancelled => crate::agent::stats::AgentStats::record_cancelled,
                 _ => crate::agent::stats::AgentStats::record_completed,
@@ -1439,7 +1395,8 @@ impl AgentLoop {
             return false;
         };
         // 填账：provider 报告超长说明真实用量已到边际，把账填满到窗口上限——
-        // 压缩后的重新组装在 hard 线预判里据此正确判断
+        // 重新组装时的触线判据（占用 = max(估算, 已用)）跟着顶到线上：这次压缩
+        // 压得不够的话，下一次组装会再触线，而不是盲目重发
         self.context_manager.lock().await.usage_fill_to_max();
         let persist = self.deps.persist_fn.clone();
         match self
@@ -1457,19 +1414,24 @@ impl AgentLoop {
         }
     }
 
-    /// 失败落定：广播 Error + 计数；错误原样返回（调用点统一写
-    /// return Err(self.settle_failed(e).await)，错误文案直达调用方）
+    /// 失败落定：先广播 Error（出了什么事），再走公共落定段（这一轮结束了）；
+    /// 错误原样返回（调用点统一写 return Err(self.settle_failed(e).await)，
+    /// 错误文案直达调用方）
+    ///
+    /// 两个事件职责不重叠：Error 是内容，RunSettled 是收口信号。失败因此和
+    /// 成功、取消一样只有一个收口出口，客户端不必再判断「Error 算不算结束」
     async fn settle_failed(&self, err: AgentError) -> AgentError {
+        let message = err.to_string();
+        let _ = self.deps.event_tx.send(AgentEvent::Error {
+            message: message.clone(),
+        });
         self.settle_run(
             RunEnded {
                 outcome: RunOutcome::Failed,
-                error: Some(err.to_string()),
+                error: Some(message),
                 at: crate::util::now_iso(),
             },
             AgentRunState::Error,
-            AgentEvent::Error {
-                message: err.to_string(),
-            },
             crate::agent::stats::AgentStats::record_error,
         )
         .await;

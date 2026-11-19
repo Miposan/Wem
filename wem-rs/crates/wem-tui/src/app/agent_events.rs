@@ -9,7 +9,7 @@ use tokio::sync::broadcast;
 use wem_protocol::event::{AgentEvent, Phase, QuestionReply, QuestionResolution};
 use wem_protocol::message::{ContentBlock, Message};
 use wem_protocol::permission::ApprovalDecision;
-use wem_protocol::session::{InboundSource, SessionRoster};
+use wem_protocol::session::{InboundSource, RunOutcome, SessionRoster};
 
 use crate::app::agent_comm::{Outgoing, QueuedInput};
 use crate::app::async_ops::BackendCommand;
@@ -160,9 +160,16 @@ impl App {
                     started: Instant::now(),
                 });
             }
-            // 对话内容进子视图（与主对话同一投影）；落定收尾另记
-            let settled = matches!(event, AgentEvent::RunSettled | AgentEvent::Error { .. });
-            let failed = matches!(event, AgentEvent::Error { .. });
+            // 对话内容进子视图（与主对话同一投影）；落定收尾另记。
+            // 收口只有一个信号 RunSettled（成功 / 取消 / 失败都发）：把 Error
+            // 也算成收口，卡片会先被判失败、再被随后的 RunSettled 判成功
+            let settled = matches!(&event, AgentEvent::RunSettled { .. });
+            let failed = matches!(
+                &event,
+                AgentEvent::RunSettled {
+                    outcome: RunOutcome::Failed
+                }
+            );
             // 卡片随事件原地更新：落定转终态；工具事件记计数与最近动作；
             // 其余事件唤醒（待机卡收到新事件即转回运行态）
             if settled {
@@ -305,7 +312,7 @@ impl App {
             // 取消中只认终局事件：其余**编排副作用**（推进阶段、弹审批/提问
             // 浮层）不做——取消是用户发起的，不该被半路事件改回别的状态
             match event {
-                AgentEvent::RunSettled => {
+                AgentEvent::RunSettled { .. } => {
                     self.main.chat.settle_run_details();
                     self.finish_run_timing();
                     self.phase = AppPhase::Idle;
@@ -470,7 +477,7 @@ impl App {
                 });
                 self.main.scroll.auto_follow = true;
             }
-            AgentEvent::RunSettled => {
+            AgentEvent::RunSettled { .. } => {
                 self.main.chat.finalize_streaming();
                 self.main.chat.settle_run_details();
                 self.finish_run_timing();

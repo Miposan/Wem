@@ -465,7 +465,8 @@ fn new_session(hub: &Arc<SessionManager>, dir: &std::path::Path) -> String {
     .expect("create session")
 }
 
-/// 收事件直到 RunSettled（或超时失败）；返回 (是否见工具完成, 全文, 是否见错误)
+/// 收事件直到收口信号 RunSettled（失败路径同样发它，Error 只带原因）；
+/// 返回 (是否见工具完成, 全文, 是否见错误)
 async fn drain_until_settled(
     events: &mut tokio::sync::broadcast::Receiver<wem_protocol::session::AgentStreamEvent>,
     timeout_secs: u64,
@@ -476,16 +477,15 @@ async fn drain_until_settled(
     loop {
         let ev = tokio::time::timeout(Duration::from_secs(timeout_secs), events.recv())
             .await
-            .expect("事件通道超时（应为 RunSettled/Error 收口）")
+            .expect("事件通道超时（应为 RunSettled 收口）")
             .expect("广播通道关闭");
         match ev.event {
             wem_protocol::event::AgentEvent::ToolCallEnd { .. } => tool_done = true,
             wem_protocol::event::AgentEvent::TextDelta { text: t } => text.push_str(&t),
-            wem_protocol::event::AgentEvent::RunSettled => break,
+            wem_protocol::event::AgentEvent::RunSettled { .. } => break,
             wem_protocol::event::AgentEvent::Error { message } => {
+                // Error 只是原因：收口信号随后就到，继续读到 RunSettled
                 error = Some(message);
-                // 失败路径不发 RunSettled——Error 即收口信号
-                break;
             }
             _ => {}
         }
@@ -594,7 +594,7 @@ async fn repaired_tool_args_execute_and_carry_usage_hint() {
             wem_protocol::event::AgentEvent::ToolCallEnd { result_summary, .. } => {
                 result.push_str(&result_summary)
             }
-            wem_protocol::event::AgentEvent::RunSettled => break,
+            wem_protocol::event::AgentEvent::RunSettled { .. } => break,
             wem_protocol::event::AgentEvent::Error { message } => {
                 panic!("不应有错误: {message}")
             }
@@ -645,7 +645,7 @@ async fn aliased_tool_name_and_args_execute_with_hint() {
             wem_protocol::event::AgentEvent::ToolCallEnd { result_summary, .. } => {
                 result.push_str(&result_summary)
             }
-            wem_protocol::event::AgentEvent::RunSettled => break,
+            wem_protocol::event::AgentEvent::RunSettled { .. } => break,
             wem_protocol::event::AgentEvent::Error { message } => {
                 panic!("别名调用不应失败: {message}")
             }

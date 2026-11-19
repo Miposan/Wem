@@ -62,7 +62,7 @@ pub(crate) fn select_compact_split(
     // 保留 0 个单元 = 明确的全量压缩（空尾合法）；
     // 不提前返回的话 units[len - 0] 会越界
     if retained_units == 0 {
-        return Some((&messages[..], &messages[messages.len()..]));
+        return Some((messages, &[]));
     }
 
     if retained_units >= units.len() {

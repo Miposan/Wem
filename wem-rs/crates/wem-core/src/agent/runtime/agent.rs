@@ -64,7 +64,8 @@ pub enum PendingInteraction {
     Question(PendingQuestion),
 }
 
-/// 待投递的消息：内容 + 投递时机（来源长在消息自己身上）。
+/// 待投递的消息：内容 + 投递时机 + 来源（三者并列的字段；来源不藏在
+/// Message 里——盘上的 Message 只有 sender / kind / content）。
 /// 所有来源共用这一条队列（统一管理），投递点只有一个（step 边界）；
 /// 来源决定队列内优先级与是否进对话流（见 InboundSource）
 #[derive(Debug, Clone)]
@@ -95,8 +96,8 @@ pub struct Delivery {
     /// 租约在函数返回时释放；空闲起轮时移动到后台任务，直到 loop 与回调
     /// 都结束才释放。这样 destroy 的写租约等待的是执行本身。
     pub run_lease: Option<WorkLease>,
-    /// 空闲时要不要起一轮。false = 只入队（如唤醒预算耗尽的通知：
-    /// 内容不丢，等下次有人带动）
+    /// 空闲时要不要起一轮。false = 只入队（如任务进度报告：
+    /// 内容不丢，等下次本来就要动起来的 step 边界）
     pub wake: bool,
 }
 
@@ -209,7 +210,6 @@ pub(crate) struct PreparedRun {
     cancellation_probe: CancellationToken,
     on_done: Option<DoneCallback>,
     work_lease: Option<WorkLease>,
-    initial_message: Option<wem_protocol::message::Message>,
 }
 
 impl PreparedRun {
@@ -229,7 +229,6 @@ impl PreparedRun {
             cancellation_probe,
             on_done,
             work_lease,
-            initial_message,
         } = self;
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
@@ -238,7 +237,7 @@ impl PreparedRun {
             // destroy 必须等子 agent 的待机/失败落库与通知发出后才能删除事实。
             let mut work_lease = work_lease;
             let mut result = loop_runner
-                .run(initial_message)
+                .run()
                 .await
                 .map_err(|error| error.to_string());
             if result.is_ok() && cancellation_probe.is_cancelled() {
@@ -278,7 +277,6 @@ impl PreparedRun {
                         &rt,
                         runtime.clone(),
                         session_id,
-                        None,
                         on_done,
                         work_lease.take(),
                     );
@@ -354,6 +352,11 @@ impl AgentRuntime {
     /// [agent].context_policy），会话覆盖（config.context_policy）优先于它。
     /// initial_context 是恢复场景的重放产物（新建场景传空）。
     /// session_cancel 是会话级令牌（Session 持有原件，这里持 clone）
+    ///
+    /// 权限引擎在这里出生，也在这里定下归属：会话里只有这一份实例，子 agent
+    /// 出生时由调用方把同一个 Arc 传进 new_sub / from_checkpoint。让子 agent
+    /// 自己新造一个引擎，审批沉淀的 AllowAlways / DenyAlways 就留在副本上，
+    /// 主 agent 再也看不到
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         config: AgentConfig,
@@ -362,11 +365,13 @@ impl AgentRuntime {
         session_cancel: CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
+        let permission = Arc::new(Mutex::new(PermissionEngine::new(&config.working_dir)));
         Self::new_for_kind(
             AgentKind::Main,
             "main".to_string(),
             None,
             config,
+            permission,
             global_policy,
             initial_context,
             session_cancel,
@@ -380,12 +385,12 @@ impl AgentRuntime {
         id: String,
         parent: Option<String>,
         config: AgentConfig,
+        permission: Arc<Mutex<PermissionEngine>>,
         global_policy: &ContextPolicy,
         initial_context: Vec<Message>,
         session_cancel: CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
-        let permission = Arc::new(Mutex::new(PermissionEngine::new(&config.working_dir)));
         let policy = config
             .context_policy
             .clone()
@@ -458,11 +463,16 @@ impl AgentRuntime {
 
     /// 子 agent 构造（派发出生）：id 分配、parent 记启动者、
     /// initial_context = 任务指令（fork 出生走快照，同用此构造——差异只在 initial_context）
+    ///
+    /// permission 必须由调用方交出（会话里恒为主 agent 的那一份）：子 agent 与
+    /// 主 agent 共用权限引擎是构造前提，不是构造完再补的一步——先造一个自己的、
+    /// 再被外部覆盖，等于给「两条出生路径权限语义一致」留了一条靠约定守的路
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_sub(
         id: String,
         parent: String,
         config: AgentConfig,
+        permission: Arc<Mutex<PermissionEngine>>,
         global_policy: &ContextPolicy,
         initial_context: Vec<Message>,
         session_cancel: CancellationToken,
@@ -473,6 +483,7 @@ impl AgentRuntime {
             id,
             Some(parent),
             config,
+            permission,
             global_policy,
             initial_context,
             session_cancel,
@@ -485,7 +496,6 @@ impl AgentRuntime {
     pub(crate) async fn prepare_run(
         runtime: Arc<Mutex<Self>>,
         session_id: String,
-        initial_message: Option<wem_protocol::message::Message>,
         on_done: Option<DoneCallback>,
         work_lease: Option<WorkLease>,
     ) -> PreparedRun {
@@ -494,7 +504,6 @@ impl AgentRuntime {
             &rt,
             runtime.clone(),
             session_id,
-            initial_message,
             on_done,
             work_lease,
         )
@@ -504,7 +513,6 @@ impl AgentRuntime {
         rt: &AgentRuntime,
         runtime: Arc<Mutex<Self>>,
         session_id: String,
-        initial_message: Option<wem_protocol::message::Message>,
         on_done: Option<DoneCallback>,
         work_lease: Option<WorkLease>,
     ) -> PreparedRun {
@@ -529,7 +537,6 @@ impl AgentRuntime {
             cancellation_probe: rt.cancel.clone(),
             on_done,
             work_lease,
-            initial_message,
         }
     }
 
@@ -632,7 +639,6 @@ impl AgentRuntime {
                     &rt,
                     runtime.clone(),
                     session_id.to_string(),
-                    None,
                     on_done,
                     run_lease,
                 );

@@ -90,7 +90,9 @@ mod tests {
         let mut first_rx = first.subscribe();
         let mut second_rx = second.subscribe();
 
-        first.send(AgentEvent::RunSettled);
+        first.send(AgentEvent::RunSettled {
+            outcome: wem_protocol::session::RunOutcome::Completed,
+        });
         second.send(AgentEvent::TextDelta { text: "sub".into() });
 
         let event = first_rx.recv().await.unwrap();

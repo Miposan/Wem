@@ -1,9 +1,14 @@
 //! 子 agent 的快照 — fork 的内存 clone 载体
 //!
 //! fork_current 克隆主 agent 成子 agent 时，把「持久状态」（身份 / 能力 /
-//! 权限 / 上下文 / 用户上下文）导出成 SubAgentCheckpoint，再 from_checkpoint
+//! 上下文 / 用户上下文）导出成 SubAgentCheckpoint，再 from_checkpoint
 //! 重建出子 runtime。休眠不走这里——休眠是销毁 runtime，状态在 agent_messages
 //! 流（键 = agent_id），唤醒时从流重放。
+//!
+//! 权限引擎不在快照里：它是会话里唯一的一份，主 agent 持有、子 agent 共用
+//!（同一份引擎，审批沉淀的 AllowAlways / DenyAlways 两边同时看得见）。装进
+//! 快照就变成了「克隆副本」，恢复完还得靠事后赋值把副本换掉；恢复入口因此
+//! 把引擎作为必传参数，「克隆」与「共享」在同一处说清。
 //!
 //! 序列化边界：只存持久状态；运行态（取消令牌、审批等待、幂等去重队列、
 //! usage/compact 记账）一律不存——它们属于「这一轮」，不是 agent 的持久身份。
@@ -33,17 +38,15 @@ pub struct SubAgentCheckpoint {
     /// parent = None）无值可搬，fork 落新身份时统一覆写（见 fork_current）
     pub parent: String,
     pub config: AgentConfig,
-    pub permission: PermissionEngine,
     pub context: Vec<Message>,
     pub policy: ContextPolicy,
     pub user_context: UserContext,
 }
 
 impl AgentRuntime {
-    /// 导出快照（fork 克隆用）。两把锁各自短持、不嵌套：permission 若正被
-    /// 工具批的权限排程长持，嵌套等待会把所有上下文组装一起卡住
+    /// 导出快照（fork 克隆用）。只碰上下文一把锁：权限引擎不参与克隆，
+    /// 恢复时由调用方交出主 agent 那一个实例
     pub async fn checkpoint(&self) -> SubAgentCheckpoint {
-        let permission = self.permission.lock().await.clone();
         let cm = self.context_manager.lock().await;
         SubAgentCheckpoint {
             id: self.id.clone(),
@@ -51,17 +54,22 @@ impl AgentRuntime {
             // fork 落新身份时覆写的字段，占位即可
             parent: String::new(),
             config: self.config.clone(),
-            permission,
             context: cm.checkpoint_messages(),
             policy: cm.policy().clone(),
             user_context: cm.user_context().clone(),
         }
     }
 
-    /// 从快照恢复 runtime（fork：克隆持久身份与上下文，执行资源从主 agent 传）。
-    /// 按字段直构（from_parts），不走 new_sub 的默认构造再拆换
+    /// 从快照恢复 runtime（fork：克隆持久身份与上下文，执行资源与权限引擎从
+    /// 主 agent 传）。按字段直构（from_parts），不走 new_sub 的默认构造再拆换。
+    ///
+    /// permission 是必传参数而不是快照字段：主 / 子共享同一个引擎实例这件事，
+    /// 只能在构造处表达。先造副本、再由调用方事后覆盖回主 agent 的那一份，
+    /// 中间就存在一个没人共享的引擎，而「两条出生路径权限语义一致」只能靠
+    /// 注释去提醒
     pub(crate) fn from_checkpoint(
         cp: SubAgentCheckpoint,
+        permission: Arc<Mutex<PermissionEngine>>,
         session_cancel: tokio_util::sync::CancellationToken,
         deps: RuntimeDeps,
     ) -> Self {
@@ -87,7 +95,7 @@ impl AgentRuntime {
             // fork 出生的 parent 恒有值（fork_current 已覆写成 MAIN_ACTOR）
             Some(cp.parent),
             cp.config,
-            Arc::new(Mutex::new(cp.permission)),
+            permission,
             Arc::new(Mutex::new(cm)),
             session_cancel,
             deps,
