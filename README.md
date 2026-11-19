@@ -49,10 +49,10 @@ npm run dev
 
 ```bash
 cd wem-rs
-cargo run -p wem -- daemon --host 127.0.0.1 --port 6809
+cargo run -p wem -- daemon
 ```
 
-健康检查（免鉴权，带版本号）：`http://127.0.0.1:6809/api/v1/health`
+端口按构建模式取默认值：debug 构建 6810、release 构建 6809（`wem-protocol` 的 `default_port`），`WEM_PORT` 可覆盖。健康检查（免鉴权，带版本号）：`http://127.0.0.1:6810/api/v1/health`（开发构建）。
 
 ## 数据放哪（开发 / 生产两套）
 

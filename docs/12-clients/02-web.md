@@ -16,11 +16,13 @@
 
 daemon 生命周期是这样走的。启动时先探测端口：没在线，就去找 `wem.exe`、以 `daemon` 子命令把它拉起来（dev 模式到 `wem-rs/target/debug` 里找，打包版到 resources 目录里找；`WEM_DAEMON_BIN` 环境变量可以覆盖这个位置）。退出时**只有自己拉起来的那个才收走**（`killBackend`）：daemon 本来就是由客户端驱动、全客户端断开便会自行退休的进程，主动 kill 只是让它退得快一点；外部已经在跑的（很可能是 TUI 拉起来的）退出时不去动它。唯一例外是版本不一致，见下。
 
+端口按 `resolveDaemonPort` 定：`WEM_PORT` 覆盖一切，其次 `WEM_ENV`（dev/prod），都没设就按本程序拉起的构建——开发版拉 `target/debug` 的 debug 构建（协议端口偏移一档，6810），打包版拉 release 构建（6809）。两端必须同源，否则桌面端和 TUI 会各自拉起一个 daemon、各写一份数据库。
+
 鉴权这件事已经整链移除，main 里也就不再有转发 token 的职责。现在的边界是：daemon 只监听回环地址，握手时按 `Origin` 挡掉本机网页，不校验调用方身份。
 
-版本对比也放在 main 里：把 daemon 报出来的 git 版本，和本程序编译时注入的 `__WEM_GIT_VERSION__`（在 electron.vite.config 的 define 里注入）比一比。一致就直接复用；不一致说明连着的 daemon 是旧构建、没重启，main 会把它收走重拉（`killExternalDaemon`），保证界面和 daemon 同版本同生命周期。
+版本对比也放在 main 里：把 daemon 报出来的 git 版本，和本程序编译时注入的 `__WEM_GIT_VERSION__`（在 electron.vite.config 的 define 里注入）比一比。一致就直接复用；不一致说明连着的 daemon 是旧构建、没重启，main 会把它收走重拉（`killExternalDaemon`），保证界面和 daemon 同版本同生命周期。收走的是**端口上那一个进程**：先按端口反查监听者 pid，拿不到才退回本程序拉起的子进程 pid；绝不按进程名通杀，否则用户 TUI 连着的另一个 daemon 会被一起打断。
 
-**preload（`src/preload/`）**：界面和 Node 之间的 IPC 桥。它只暴露最小的一小面（文件操作 `electronFS` 等），不开通用的 Node 通道：界面上即使被注入了脚本，也拿不到整个 Node 环境。
+**preload（`src/preload/`）**：界面和 Node 之间的 IPC 桥。它只暴露最小的一小面（文件操作 `electronFS`、daemon 端口 `wemDaemonPort` 等），不开通用的 Node 通道：界面上即使被注入了脚本，也拿不到整个 Node 环境。
 
 **renderer（React，`src/renderer/`）**：全部的界面都在这儿，下面单独讲。
 

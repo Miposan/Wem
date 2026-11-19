@@ -150,11 +150,11 @@ Session 先检查 `request_id` 是否正在处理或已经处理过，再把用�
 
 执行任务接管 Session 的工作租约，直到 Loop 和完成回调都退出。冷却或销毁会话必须等待这项租约释放。
 
-### 2.3 触发输入先写入历史
+### 2.3 触发输入由队列投递
 
-队列排空之后，调用方通过 `initial_message` 额外传入的消息先经过 `UserPromptSubmit` Hook；Hook 可以拒绝本次输入，也可以附加一段上下文。通过后，输入写入该 Agent 的消息历史，状态置为 `Running`，然后解析第一个 `TurnModel`。
+用户输入只有一个入口：`deliver` 把它写进待投递队列（`InputQueued`）。Loop 起步时排空队列里更早积压的条目，逐条写日志并销账（`InputClaimed`），同时写入该 Agent 的消息历史，状态置为 `Running`，然后解析第一个 `TurnModel`。子 Agent 的任务指令随出生上下文（`initial_context`）直接落历史；唤醒类事件（子 Agent 落定通知、后台命令完成）只负责让队列里的条目有 Loop 可投递。
 
-`initial_message` 为 `None` 时，本次执行没有额外输入。触发消息可能已经在队列或历史中，例如用户消息由 `deliver` 排队，或任务完成通知只负责唤醒 Agent。Loop 从现有事实继续执行，不重复追加输入。
+`AgentLoop::run` 因此不接收「首条消息」参数。同一份输入有第二个入口时，排序、落账与 Hook 的处理迟早有一处落后于另一处。
 
 ## 3. 一个 Step 怎样执行
 
@@ -380,7 +380,7 @@ Loop 在三个位置检查取消：
 
 工具和 Loop 外层都有 panic 隔离。单个工具 panic 会转成一条执行故障结果，整批继续；Loop panic 会进入统一失败收尾，避免 Runtime 永久停在 `Running`。
 
-每个 Run 的终态都会写入 `RunEnded`。`LoopEnd` 在每轮工具批次结束时发送，供 Hook 和扩展观察循环边界；`RunSettled` 只在整个 Run 真正结束时发送，客户端据此恢复输入态。
+每个 Run 的终态都会写入 `RunEnded`。`LoopEnd` 在每轮工具批次结束时发送，供 Hook 和扩展观察循环边界；`RunSettled` 只在整个 Run 真正结束时发送一次，成功、取消、失败都一样（终态在 `outcome` 里，失败前的 `Error` 只交代原因），客户端据此恢复输入态。
 
 ## 6. 长任务、子 Agent 与 fork
 
@@ -429,3 +429,10 @@ flowchart TB
 | 状态与事件 | `AgentMembershipState`、`AgentRunState`、`Phase`、`AgentEvent` | `wem-rs/crates/wem-protocol/src/event.rs` |
 
 模块职责按执行边界划分：`loop_runner` 编排一次 Run，`tool_executor` 处理工具批次，`context` 负责模型输入，`provider` 负责模型协议，`sessions` 负责成员和会话生命周期，`tasks` 负责跨 Step 的后台对象。AgentLoop 只依赖 `RuntimeDeps` 和当前 Agent 的执行状态，Session 继续管理成员、租约和对外控制面。
+
+## 8. 架构不变量（硬约定）
+
+下面几条在任何情况下都成立。写在这里是为了让后来的人知道哪些东西是故意不在代码里出现的：看到「少了一层」的地方，先回来看这一节，不要顺手补上。
+
+- **一次 Run 恰有一个收口信号。** `RunSettled` 在成功、取消、失败三条路径上都发，且只发一次，终态由 `outcome` 携带；失败前的 `Error` 只交代原因。客户端因此只有一个地方需要等待，不必自己判断刚才的 `Error` 算不算这一轮结束，也不必等事件流关闭才知道跑完了。
+- **子 Agent 从不自己造权限引擎。** 主 Agent 出生时创建唯一的 `PermissionEngine`，子 Agent 通过 `new_sub` 和 `from_checkpoint` 的必传参数拿到同一个实例。审批沉淀的 AllowAlways 与 DenyAlways 是会话级事实；子 Agent 手里一旦是副本，一侧做出的决定另一侧就看不见。

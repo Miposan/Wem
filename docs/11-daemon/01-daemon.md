@@ -71,9 +71,9 @@ daemon 的生命周期由客户端驱动，它不脱离客户端独立存在。�
 | TUI / headless | 本机 WebSocket 直连 `/ws` | 无 |
 | VSCode | 扩展宿主用 Node WebSocket 直连；webview 只走 `postMessage` | 无 |
 | Electron dev | renderer 经 Vite 代理或直连 `/ws` | 回环 `http://127.0.0.1:<port>` |
-| Electron 生产 | `loadFile` 的 renderer 用构建时 `VITE_WS_URL` 直连 `/ws` | 主进程只对固定 `/ws` 握手改写成 `http://127.0.0.1:6809` |
+| Electron 生产 | `loadFile` 的 renderer 直连 `/ws`（端口由主进程经 preload 告知，不在构建期烘死） | 主进程只对固定 `/ws` 握手改写成 `http://127.0.0.1:<daemon 端口>` |
 
-生产 `file://` 页面本身不被 daemon 信任。Electron 主进程最多只把发往 `ws://127.0.0.1:6809/ws` 的握手 `Origin` 规范化成回环 HTTP，并禁止生产窗口导航和新建外部窗口；daemon 侧没有 `file://` 分支。
+生产 `file://` 页面本身不被 daemon 信任。Electron 主进程最多只把发往 `ws://127.0.0.1:<daemon 端口>/ws` 的握手 `Origin` 规范化成回环 HTTP（端口生产是 6809、开发构建是 6810，见 `default_port`），并禁止生产窗口导航和新建外部窗口；daemon 侧没有 `file://` 分支。
 
 daemon 不引入 token、命名管道或其他新凭据机制。Origin 只用于挡住无法伪造该头的远程网页；本机其他进程仍可省略 `Origin` 连接，本机回环 HTTP 页面也属于放行来源。这是当前明确保留的信任边界。
 

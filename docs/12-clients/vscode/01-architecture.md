@@ -89,7 +89,7 @@ webview 与扩展宿主之间的消息按方向分这几类：
 插件启动时先探测健康检查；已有 daemon 就复用。没有 daemon 时按 `wem.daemonPath`、开发目录和 PATH 查找 `wem.exe`，执行：
 
 ```text
-wem daemon --host 127.0.0.1 --port 6809
+wem daemon --host 127.0.0.1 --port <port>
 ```
 
-daemon 自带退休机制：客户端断开后自行退出，不需要额外参数。插件关闭时只断开 RPC，不强行杀共享 daemon。
+端口由 `resolveDaemonPort` 定：`WEM_PORT` > `WEM_ENV`（dev/prod）> 扩展的运行方式（`ExtensionMode.Development` 时 6810，正式安装 6809），与 `wem-protocol` 的 `default_port()` 同源。daemon 自带退休机制：客户端断开后自行退出，不需要额外参数。插件关闭时只断开 RPC，不强行杀共享 daemon；「重启 daemon」命令也只按端口收走本端口上那一个进程。
