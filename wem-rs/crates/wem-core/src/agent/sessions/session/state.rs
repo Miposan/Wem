@@ -73,8 +73,6 @@ pub struct Session {
     pub(crate) sub_agents: Arc<DashMap<String, Arc<Mutex<AgentEntry>>>>,
     /// 池级命名与容量约束必须在一个临界区里检查和提交。
     pub(super) sub_pool_lock: Arc<Mutex<()>>,
-    /// 事件广播：直接访问，无需锁（subscribe 不该阻塞）
-    pub(super) event_tx: AgentEventStream,
     /// Session 元数据变化信号（roster / 队列 / App generation）。
     /// 每个 Session 自己拥有，不经过 daemon 全局广播。
     pub(super) metadata_tx: broadcast::Sender<String>,
@@ -111,7 +109,7 @@ impl Session {
             runtime: Some(main_runtime),
             name: String::new(),
             summary: String::new(),
-            event_tx: event_tx.clone(),
+            event_tx,
             last_active: std::time::Instant::now(),
             run: None,
             transition: None,
@@ -125,7 +123,6 @@ impl Session {
             main_agent,
             sub_agents: Arc::new(DashMap::new()),
             sub_pool_lock: Arc::new(Mutex::new(())),
-            event_tx,
             metadata_tx,
             deps,
             lifecycle: Arc::new(RwLock::new(())),
@@ -153,12 +150,12 @@ impl Session {
 
     /// 事件通道（订阅本会话主 agent 的实时事件）
     pub fn event_sender(&self) -> AgentEventStream {
-        self.event_tx.clone()
+        self.main_agent.event_tx.clone()
     }
 
     pub async fn agent_stream(&self, agent_id: &str) -> Option<AgentEventStream> {
         if agent_id == MAIN_ACTOR {
-            return Some(self.event_tx.clone());
+            return Some(self.main_agent.event_tx.clone());
         }
         let entry = self.sub_agents.get(agent_id)?.value().clone();
         Some(entry.lock().await.event_tx.clone())

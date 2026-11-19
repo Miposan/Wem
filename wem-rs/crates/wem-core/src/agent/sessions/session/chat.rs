@@ -108,7 +108,7 @@ impl Session {
                 input.source,
             )
         };
-        let _ = self.event_tx.send(AgentEvent::InputClaimed {
+        let _ = self.main_agent.event_tx.send(AgentEvent::InputClaimed {
             id: id.to_string(),
             source,
         });

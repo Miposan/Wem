@@ -53,7 +53,6 @@ pub struct Session {
     pub(crate) sub_agents: Arc<DashMap<String, Arc<Mutex<AgentEntry>>>>,
     pub(crate) execution: Arc<ExecutionResources>,
     pub(crate) deps: SessionDeps,
-    event_tx: AgentEventStream,
 }
 ```
 
@@ -67,7 +66,7 @@ pub struct Session {
 
 `execution` 和 `deps` 也不应合成一个“大上下文”。`execution` 里的任务、进程和文件追踪属于当前 Session，Session 消失后它们也必须停止；`deps` 里的数据库、模型注册表和 App 目录是多个 Session 共享的服务。前者回答“这段对话占用了什么”，后者回答“这段对话从哪里取得公共服务”。把两者混在一起，装载一个 Session 时就会很难划清哪些资源应该新建、哪些句柄可以直接复用。
 
-`event_tx` 是主 Agent 的实时事件流。子 Agent 的事件流放在各自的 `AgentEntry` 中，因此一个客户端的订阅只会收到它明确选择的 Agent，而不会因为同一个 Session 里有多个 Agent 就把所有文本和工具进度混在一起。
+**每个 `AgentEntry` 都带自己的 `event_tx`**，主 Agent 也一样。主 Agent 的 entry 是 Session 的直接字段（访问不用拿锁），子 Agent 的 entry 在池子里（`Arc<Mutex>` 后面）——主与子的差别只在「entry 放哪、要不要锁」，不在「流存在吗、存在哪」。`agent_stream(agent_id)` 是统一寻址入口：客户端订阅哪个 Agent 就只收哪个的事件，同一个 Session 里多个 Agent 的文本和工具进度不会混在一起。
 
 ## 2. Session、Agent 和 Runtime 如何分工
 
@@ -105,10 +104,10 @@ pub(crate) struct AgentEntry {
 
 客户端看到的三态是 `AgentMembershipState`：
 
-| 状态 | 含义 |
-| --- | --- |
-| `Active` | 成员正在执行，或有待执行的 Run |
-| `Idle` | 成员保留 Runtime，当前没有 Run |
+| 状态           | 含义                                   |
+| -------------- | -------------------------------------- |
+| `Active`     | 成员正在执行，或有待执行的 Run         |
+| `Idle`       | 成员保留 Runtime，当前没有 Run         |
 | `Hibernated` | 成员保留身份和消息历史，Runtime 已释放 |
 
 成员是否处于 `Active` 或 `Idle` 由 Runtime 状态派生；`Hibernated` 由成员没有 Runtime 派生。释放成员会直接移出成员表，历史保留为归档。
@@ -261,17 +260,17 @@ sequenceDiagram
 
 发送消息只是 Session 最常用的操作。Session 还负责下面几类必须围绕整段对话完成的动作：
 
-| 操作 | 做什么 | 为什么由 Session 承载 |
-| --- | --- | --- |
-| `abort` | 取消当前 Run，并清掉已经过时的 Steer 输入 | 取消需要同时处理 Runtime、排队输入和后续投递 |
-| `dequeue_input` | 从队列取回一条尚未消费的输入 | 队列和输入账本属于同一个会话 |
-| `clear_conversation` | 追加清空边界并清空内存上下文 | 只清内存会在恢复后复活；只写边界会让当前上下文继续携带旧消息 |
-| `force_compact` | 对当前主 Agent 的历史执行一次压缩 | 压缩会同时改写历史边界和模型上下文 |
-| `rewind_to_snapshot` / `rewind_conversation` | 恢复文件或对话到之前的边界 | 回退必须检查空闲、任务、子 Agent 和工具配对 |
-| `set_model` / `set_thinking` | 修改主 Agent 的后续调用配置 | 配置需要同时更新 Runtime 和 `agents` 当前配置 |
-| `update_user_context` | 更新主 Agent 当前环境里的 IDE 信息 | 环境是主 Agent 下一次组装上下文时的输入 |
-| `resolve_permission` | 按 approval id 把审批决定送回对应成员 | 挂起者可能是主 Agent 或子 Agent，不能按“第一个挂起项”猜 |
-| `resolve_question` | 回答主 Agent 的待处理问题 | 问题挂起在主 Agent 的交互槽中，答案要与问题 id 对应 |
+| 操作                                             | 做什么                                    | 为什么由 Session 承载                                        |
+| ------------------------------------------------ | ----------------------------------------- | ------------------------------------------------------------ |
+| `abort`                                        | 取消当前 Run，并清掉已经过时的 Steer 输入 | 取消需要同时处理 Runtime、排队输入和后续投递                 |
+| `dequeue_input`                                | 从队列取回一条尚未消费的输入              | 队列和输入账本属于同一个会话                                 |
+| `clear_conversation`                           | 追加清空边界并清空内存上下文              | 只清内存会在恢复后复活；只写边界会让当前上下文继续携带旧消息 |
+| `force_compact`                                | 对当前主 Agent 的历史执行一次压缩         | 压缩会同时改写历史边界和模型上下文                           |
+| `rewind_to_snapshot` / `rewind_conversation` | 恢复文件或对话到之前的边界                | 回退必须检查空闲、任务、子 Agent 和工具配对                  |
+| `set_model` / `set_thinking`                 | 修改主 Agent 的后续调用配置               | 配置需要同时更新 Runtime 和 `agents` 当前配置              |
+| `update_user_context`                          | 更新主 Agent 当前环境里的 IDE 信息        | 环境是主 Agent 下一次组装上下文时的输入                      |
+| `resolve_permission`                           | 按 approval id 把审批决定送回对应成员     | 挂起者可能是主 Agent 或子 Agent，不能按“第一个挂起项”猜    |
+| `resolve_question`                             | 回答主 Agent 的待处理问题                 | 问题挂起在主 Agent 的交互槽中，答案要与问题 id 对应          |
 
 这些操作的共同点是：它们改变的不是一条普通消息，而是“这段对话接下来怎样运行”。因此它们都需要先取得 Session 的工作租约，并在需要时检查当前是否空闲、有没有排队输入、后台任务或子 Agent。把它们绕开 Session 直接改 Runtime，会让持久事实、内存上下文和客户端状态出现不同步。
 
@@ -281,16 +280,16 @@ sequenceDiagram
 
 Session 的持久状态分布在 SQLite 表、会话数据目录和工作区文件中：
 
-| 数据 | 保存位置 | 用途 |
-| --- | --- | --- |
-| 会话索引 | `sessions` | 会话列表、标题、workspace、更新时间 |
-| Agent 身份与配置 | `agents` | 主/子 Agent 的名字、摘要、状态和 `AgentConfig` |
-| 消息历史 | `agent_messages` | 用户、助手、思考、工具调用和工具结果 |
-| 历史操作 | `agent_history_ops` | 清空、压缩、回退和 Run 收尾等边界 |
-| 待处理输入 | `agent_inputs` | 忙时和崩溃恢复期间尚未进入对话的消息 |
-| 后台命令 | `background_tasks` | 后台命令状态、发起 Agent 和结果摘要 |
-| 附件与快照 | `sessions/<session_id>/` | 用户上传图片、文件快照和大工具结果 |
-| 工作区文件 | `working_dir` | 实际源码和用户文件 |
+| 数据             | 保存位置                   | 用途                                             |
+| ---------------- | -------------------------- | ------------------------------------------------ |
+| 会话索引         | `sessions`               | 会话列表、标题、workspace、更新时间              |
+| Agent 身份与配置 | `agents`                 | 主/子 Agent 的名字、摘要、状态和 `AgentConfig` |
+| 消息历史         | `agent_messages`         | 用户、助手、思考、工具调用和工具结果             |
+| 历史操作         | `agent_history_ops`      | 清空、压缩、回退和 Run 收尾等边界                |
+| 待处理输入       | `agent_inputs`           | 忙时和崩溃恢复期间尚未进入对话的消息             |
+| 后台命令         | `background_tasks`       | 后台命令状态、发起 Agent 和结果摘要              |
+| 附件与快照       | `sessions/<session_id>/` | 用户上传图片、文件快照和大工具结果               |
+| 工作区文件       | `working_dir`            | 实际源码和用户文件                               |
 
 主 Agent 的消息历史键是 `main-{session_id}`，子 Agent 使用自己的 agent id。这样主对话和每个子 Agent 都能独立分页、压缩、回退和恢复。
 
@@ -452,19 +451,19 @@ flowchart LR
 
 ## 6. 环境、设置和资料放在哪
 
-| 内容 | 作用域 | 保存与生效方式 |
-| --- | --- | --- |
-| `workspace` | Session | 随 `sessions` 索引保存，决定会话归属哪个项目 |
-| `working_dir` | AgentConfig | 随 Agent 配置保存，决定实际执行目录 |
-| 模型、温度、思考档位、工具范围、上下文策略、fallback、token 预算 | 单个 Agent | 写入 `agents`；下一 Turn 读取当前配置 |
-| 权限规则 | AgentRuntime | 全局与项目规则在 Runtime 建立时加载，会话级规则随 Runtime 生命周期生效 |
-| 当前文件、光标、选区等 IDE 信息 | 当前 Step | 从 `UserContext` 采集，进入环境上下文 |
-| git 状态和系统环境 | 当前 Step | 每步重新采集，变化作为运行时消息注入 |
-| 项目说明书 | 工作区 | 从用户级、项目根和子目录的 `AGENTS.md` 等文件加载 |
-| 用户附件 | Session | 复制到 `sessions/<session_id>/uploads/`，消息中引用副本 |
-| 编辑快照和大工具结果 | Session | 保存在 Session 数据目录，供 rewind 和后续读取 |
-| 后台任务输出 | Session 与发起 Agent | 登记中包含 `origin_agent`，输出按任务 id 读取 |
-| 知识库 | 全局共享 | 通过知识库 App 查询，不随 Session 销毁 |
+| 内容                                                             | 作用域               | 保存与生效方式                                                         |
+| ---------------------------------------------------------------- | -------------------- | ---------------------------------------------------------------------- |
+| `workspace`                                                    | Session              | 随 `sessions` 索引保存，决定会话归属哪个项目                         |
+| `working_dir`                                                  | AgentConfig          | 随 Agent 配置保存，决定实际执行目录                                    |
+| 模型、温度、思考档位、工具范围、上下文策略、fallback、token 预算 | 单个 Agent           | 写入 `agents`；下一 Turn 读取当前配置                                |
+| 权限规则                                                         | AgentRuntime         | 全局与项目规则在 Runtime 建立时加载，会话级规则随 Runtime 生命周期生效 |
+| 当前文件、光标、选区等 IDE 信息                                  | 当前 Step            | 从 `UserContext` 采集，进入环境上下文                                |
+| git 状态和系统环境                                               | 当前 Step            | 每步重新采集，变化作为运行时消息注入                                   |
+| 项目说明书                                                       | 工作区               | 从用户级、项目根和子目录的 `AGENTS.md` 等文件加载                    |
+| 用户附件                                                         | Session              | 复制到 `sessions/<session_id>/uploads/`，消息中引用副本              |
+| 编辑快照和大工具结果                                             | Session              | 保存在 Session 数据目录，供 rewind 和后续读取                          |
+| 后台任务输出                                                     | Session 与发起 Agent | 登记中包含 `origin_agent`，输出按任务 id 读取                        |
+| 知识库                                                           | 全局共享             | 通过知识库 App 查询，不随 Session 销毁                                 |
 
 环境信息只影响当前 Step 的模型输入。AgentConfig 决定后续 Turn 如何调用模型。消息、排队输入和任务登记是需要跨进程恢复的事实。
 
@@ -474,17 +473,17 @@ flowchart LR
 
 ## 7. 代码落点
 
-| 概念 | 代码符号 | 职责 | 源文件 |
-| --- | --- | --- | --- |
-| 会话管理 | `SessionManager` | 创建、装载、列出、冷却和销毁 Session | `wem-rs/crates/wem-core/src/agent/sessions/manager.rs` |
-| 会话 | `Session` | 保存会话身份、成员表、关闭门和执行资源 | `wem-rs/crates/wem-core/src/agent/sessions/session.rs` |
-| 成员 | `AgentEntry`、`AgentMembershipState` | 保存主/子 Agent 的身份、事件流、Runtime 和 Run 句柄；协议状态按 Runtime 投影 | `wem-rs/crates/wem-core/src/agent/sessions/session.rs`、`wem-rs/crates/wem-protocol/src/event.rs` |
-| 执行现场 | `AgentRuntime`、`AgentRunState` | 保存配置、上下文、输入队列、取消令牌和当前 Run 状态 | `wem-rs/crates/wem-core/src/agent/runtime/agent.rs`、`wem-rs/crates/wem-protocol/src/event.rs` |
-| 消息历史 | `AgentMessageLog`、`Message` | 追加消息并按压缩、清空、回退边界派生有效历史 | `wem-rs/crates/wem-core/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-protocol/src/message.rs` |
-| 历史分页 | `AgentHistoryPage` | 按 opaque cursor 提供消息和压缩、清空、回退、Run 收尾边界 | `wem-rs/crates/wem-protocol/src/session.rs` |
-| 会话依赖 | `SessionDeps` | 注入数据库、模型、App、Hooks、统计和上下文策略 | `wem-rs/crates/wem-core/src/agent/sessions/session_deps.rs` |
-| 执行资源 | `ExecutionResources` | 保存任务登记、后台命令和文件读取状态 | `wem-rs/crates/wem-core/src/agent/runtime/resources.rs` |
-| 长任务 | `TaskRegistry`、`TaskSource` | 提供后台命令和子 Agent 的查询、输出和停止入口；子 Agent 状态按需投影 | `wem-rs/crates/wem-core/src/agent/tasks/registry.rs` |
-| 取消与关闭 | `RunHandle`、`WorkLease` | 等待 Run 退出，协调工作与冷却、销毁 | `wem-rs/crates/wem-core/src/agent/runtime/agent.rs` |
-| 会话快照 | `SessionSnapshot` | 提供成员表、排队输入和主 Agent 快照；主 Agent 配置只在 `main_agent.config` 中提供 | `wem-rs/crates/wem-protocol/src/session.rs` |
-| Agent 快照 | `AgentSnapshot`、`AgentStreamEvent` | 恢复单个 Agent 的状态，并继续接收该 Agent 的实时事件 | `wem-rs/crates/wem-protocol/src/session.rs` |
+| 概念       | 代码符号                                 | 职责                                                                                | 源文件                                                                                                            |
+| ---------- | ---------------------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| 会话管理   | `SessionManager`                       | 创建、装载、列出、冷却和销毁 Session                                                | `wem-rs/crates/wem-core/src/agent/sessions/manager.rs`                                                          |
+| 会话       | `Session`                              | 保存会话身份、成员表、关闭门和执行资源                                              | `wem-rs/crates/wem-core/src/agent/sessions/session.rs`                                                          |
+| 成员       | `AgentEntry`、`AgentMembershipState` | 保存主/子 Agent 的身份、事件流、Runtime 和 Run 句柄；协议状态按 Runtime 投影        | `wem-rs/crates/wem-core/src/agent/sessions/session.rs`、`wem-rs/crates/wem-protocol/src/event.rs`             |
+| 执行现场   | `AgentRuntime`、`AgentRunState`      | 保存配置、上下文、输入队列、取消令牌和当前 Run 状态                                 | `wem-rs/crates/wem-core/src/agent/runtime/agent.rs`、`wem-rs/crates/wem-protocol/src/event.rs`                |
+| 消息历史   | `AgentMessageLog`、`Message`         | 追加消息并按压缩、清空、回退边界派生有效历史                                        | `wem-rs/crates/wem-core/src/agent/sessions/agent_message_log.rs`、`wem-rs/crates/wem-protocol/src/message.rs` |
+| 历史分页   | `AgentHistoryPage`                     | 按 opaque cursor 提供消息和压缩、清空、回退、Run 收尾边界                           | `wem-rs/crates/wem-protocol/src/session.rs`                                                                     |
+| 会话依赖   | `SessionDeps`                          | 注入数据库、模型、App、Hooks、统计和上下文策略                                      | `wem-rs/crates/wem-core/src/agent/sessions/session_deps.rs`                                                     |
+| 执行资源   | `ExecutionResources`                   | 保存任务登记、后台命令和文件读取状态                                                | `wem-rs/crates/wem-core/src/agent/runtime/resources.rs`                                                         |
+| 长任务     | `TaskRegistry`、`TaskSource`         | 提供后台命令和子 Agent 的查询、输出和停止入口；子 Agent 状态按需投影                | `wem-rs/crates/wem-core/src/agent/tasks/registry.rs`                                                            |
+| 取消与关闭 | `RunHandle`、`WorkLease`             | 等待 Run 退出，协调工作与冷却、销毁                                                 | `wem-rs/crates/wem-core/src/agent/runtime/agent.rs`                                                             |
+| 会话快照   | `SessionSnapshot`                      | 提供成员表、排队输入和主 Agent 快照；主 Agent 配置只在 `main_agent.config` 中提供 | `wem-rs/crates/wem-protocol/src/session.rs`                                                                     |
+| Agent 快照 | `AgentSnapshot`、`AgentStreamEvent`  | 恢复单个 Agent 的状态，并继续接收该 Agent 的实时事件                                | `wem-rs/crates/wem-protocol/src/session.rs`                                                                     |

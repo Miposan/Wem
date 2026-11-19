@@ -235,6 +235,7 @@ impl Session {
             rt.context_manager.lock().await.append_message(msg);
         }
         let _ = self
+            .main_agent
             .event_tx
             .send(AgentEvent::SystemNotice { text: notice });
         Ok(restored)
@@ -355,7 +356,7 @@ impl Session {
         cm.clear_conversation();
         cm.set_messages(new_view);
 
-        let _ = self.event_tx.send(AgentEvent::SystemNotice {
+        let _ = self.main_agent.event_tx.send(AgentEvent::SystemNotice {
             text: if restored_files == 0 {
                 "已回退对话，被回退的内容不再进入后续上下文".to_string()
             } else {
