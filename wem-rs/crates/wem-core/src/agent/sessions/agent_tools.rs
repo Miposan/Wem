@@ -31,6 +31,16 @@ pub trait AgentControl: Send + Sync {
         name: Option<String>,
     ) -> Result<String, String>;
 
+    /// 复制 agent：上下文克隆自调用方此刻的现场。与 spawn 同一条造人路径，
+    /// 只差起点上下文与身份段（复制 agent 没有派发能力，也拿不到用户通道）
+    async fn spawn_copy_agent(
+        &self,
+        session_id: &str,
+        task: &str,
+        tools: Option<Vec<String>>,
+        name: Option<String>,
+    ) -> Result<String, String>;
+
     /// 释放（完全删除）——腾出池名额
     async fn release_sub_agent(&self, session_id: &str, agent_id: &str) -> Result<(), String>;
 
@@ -75,6 +85,17 @@ pub trait AgentControl: Send + Sync {
 
 // ─── spawn_agent ─────────────────────────────────────────────
 
+/// spawn_agent 的起点上下文。两种起点共用同一条造人路径，只差初始上下文与身份段
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpawnOrigin {
+    /// 白纸：只拿到任务书
+    #[default]
+    Fresh,
+    /// 复制：克隆调用方此刻的完整上下文（全量继承、不裁剪、不重排），任务书接在后面
+    Copy,
+}
+
 #[derive(Deserialize, JsonSchema)]
 struct SpawnAgentArgs {
     /// 完整的任务描述（子 agent 的唯一输入——写清楚目标、边界、期望产出格式）
@@ -87,6 +108,11 @@ struct SpawnAgentArgs {
     /// 可用工具名列表（缺省继承当前工具集；子 agent 不能再派发）
     #[serde(default)]
     tools: Option<Vec<String>>,
+    /// 起点上下文：fresh（默认）从零开始，只给任务书；copy 克隆你此刻的完整
+    /// 上下文，适合「这项活依赖我现在已经查到的现场」——省掉重复探索，
+    /// 代价是它要装下你这份历史
+    #[serde(default)]
+    origin: SpawnOrigin,
 }
 
 pub struct SpawnAgent {
@@ -112,6 +138,11 @@ impl Tool for SpawnAgent {
         "Dispatch a self-contained task to a sub agent that runs in the background with its own context.\n\
          **When to use**: parallelizable investigations (research dependencies, survey APIs, \
          read-and-summarize), or long searches that would crowd your own context.\n\
+         **Prefer origin=copy when the work depends on what you already know**: a task that needs \
+         the files you just read, the plan you just formed, or the diagnosis you just reached. \
+         The copy inherits your full context and starts immediately instead of re-exploring; \
+         it costs context window, not money (your shared prefix is cached). Keep origin=fresh \
+         for genuinely independent work — a copy inherits your assumptions along with your facts.\n\
          The task description is the sub agent's ONLY input — include goal, scope, and the \
          desired output format. Pass a short `name` (2–6 words) so you and the user can tell \
          this agent apart from its siblings — it shows on the task bar and in messages, and you \
@@ -142,10 +173,17 @@ impl Tool for SpawnAgent {
             .map(str::trim)
             .filter(|n| !n.is_empty())
             .map(|n| format!("「{n}」"));
-        match ctrl
-            .spawn_sub_agent(&ctx.ident.session_id, &a.task, a.tools, a.name)
-            .await
-        {
+        let dispatched = match a.origin {
+            SpawnOrigin::Fresh => {
+                ctrl.spawn_sub_agent(&ctx.ident.session_id, &a.task, a.tools, a.name)
+                    .await
+            }
+            SpawnOrigin::Copy => {
+                ctrl.spawn_copy_agent(&ctx.ident.session_id, &a.task, a.tools, a.name)
+                    .await
+            }
+        };
+        match dispatched {
             Ok(id) => {
                 let label = label.unwrap_or_else(|| id.clone());
                 ToolResult::ok(format!(

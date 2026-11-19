@@ -87,6 +87,40 @@ impl Session {
         tools_override: Option<Vec<String>>,
         name: Option<String>,
     ) -> Result<String, String> {
+        self.spawn_sub_agent_with(
+            crate::agent::sessions::agent_tools::SpawnOrigin::Fresh,
+            task,
+            tools_override,
+            name,
+        )
+        .await
+    }
+
+    /// 复制 agent：起点上下文克隆自调用方此刻的现场（全量继承），任务书接在后面
+    pub async fn spawn_copy_agent(
+        self: &Arc<Self>,
+        task: &str,
+        tools_override: Option<Vec<String>>,
+        name: Option<String>,
+    ) -> Result<String, String> {
+        self.spawn_sub_agent_with(
+            crate::agent::sessions::agent_tools::SpawnOrigin::Copy,
+            task,
+            tools_override,
+            name,
+        )
+        .await
+    }
+
+    /// 造人的唯一路径：两种起点的差别只有初始上下文与身份段
+    async fn spawn_sub_agent_with(
+        self: &Arc<Self>,
+        origin: crate::agent::sessions::agent_tools::SpawnOrigin,
+        task: &str,
+        tools_override: Option<Vec<String>>,
+        name: Option<String>,
+    ) -> Result<String, String> {
+        use crate::agent::sessions::agent_tools::SpawnOrigin;
         let work_lease = self
             .work_lease()
             .await
@@ -101,49 +135,88 @@ impl Session {
             ));
         }
         let main_runtime = self.runtime();
-        let mut config = main_runtime.lock().await.config.clone();
         // 到顶需先释放一个（鼓励主动释放）；报错时直接列出候选，模型不必
         // 再查一次 agent_list 才知道能释放谁
         self.ensure_sub_pool_slot("新建", true).await?;
         // 工具配置只保存筛选策略。显式列表只能缩窄主 agent 的可用范围；
         // 缺省直接继承策略。子角色特有的排除项在每次 Step 组装时统一应用。
-        let inherited = config.allowed_tools.clone();
-        config.allowed_tools = match tools_override.filter(|tools| !tools.is_empty()) {
-            None => inherited,
-            Some(requested) if inherited.is_empty() => requested,
-            Some(requested) => {
-                let narrowed: Vec<String> = inherited
-                    .iter()
-                    .filter(|name| requested.iter().any(|item| item == *name))
-                    .cloned()
-                    .collect();
-                if narrowed.is_empty() {
-                    return Err("子 agent 的工具列表与主 agent 的可用范围没有交集".to_string());
+        let narrow = |inherited: Vec<String>| -> Result<Vec<String>, String> {
+            match tools_override.clone().filter(|tools| !tools.is_empty()) {
+                None => Ok(inherited),
+                Some(requested) if inherited.is_empty() => Ok(requested),
+                Some(requested) => {
+                    let narrowed: Vec<String> = inherited
+                        .iter()
+                        .filter(|name| requested.iter().any(|item| item == *name))
+                        .cloned()
+                        .collect();
+                    if narrowed.is_empty() {
+                        return Err(
+                            "子 agent 的工具列表与主 agent 的可用范围没有交集".to_string(),
+                        );
+                    }
+                    Ok(narrowed)
                 }
-                narrowed
             }
         };
-        // 专用 system prompt：身份段写明子 agent 职责，工具/环境段组装时自动追加
-        config.system_prompt_override = Some(crate::agent::context::sub_agent_identity_section(
-            MAIN_ACTOR, task,
-        ));
-
         let initial_message = Message::user(task.to_string());
-        let initial_context = vec![initial_message.clone()];
+        let (config, initial_context, checkpointed) = match origin {
+            // 白纸：只给任务书
+            SpawnOrigin::Fresh => {
+                let mut config = main_runtime.lock().await.config.clone();
+                config.allowed_tools = narrow(config.allowed_tools)?;
+                config.system_prompt_override =
+                    Some(crate::agent::context::sub_agent_identity_section(
+                        MAIN_ACTOR, task,
+                    ));
+                (config, vec![initial_message.clone()], None)
+            }
+            // 复制：全量继承调用方此刻的上下文——不裁历史、不重排、不换前缀
+            // （与主 agent 逐字节相同才吃得到前缀缓存），任务书接在末尾
+            SpawnOrigin::Copy => {
+                let mut cp = main_runtime.lock().await.checkpoint().await;
+                cp.config.allowed_tools = narrow(cp.config.allowed_tools)?;
+                cp.config.system_prompt_override =
+                    Some(crate::agent::context::sub_agent_copy_identity_section(
+                        MAIN_ACTOR, task,
+                    ));
+                let mut context = cp.context.clone();
+                context.push(initial_message.clone());
+                (cp.config.clone(), context, Some(cp))
+            }
+        };
         let event_tx = AgentEventStream::new(self.id.clone(), agent_id.clone());
-        let runtime = Arc::new(Mutex::new(
-            self.build_sub_runtime(
-                agent_id.clone(),
-                config.clone(),
-                initial_context,
-                event_tx.clone(),
-            )
-            .await,
-        ));
+        let runtime = match checkpointed {
+            Some(mut cp) => {
+                cp.id = agent_id.clone();
+                cp.parent = MAIN_ACTOR.to_string();
+                cp.context = initial_context.clone();
+                let deps = self.deps.runtime_deps(
+                    event_tx.clone(),
+                    self.deps.sub_persist_fn(agent_id.clone()),
+                    self.deps.sub_input_persist_fn(agent_id.clone()),
+                    self.execution.clone(),
+                );
+                Arc::new(Mutex::new(AgentRuntime::from_checkpoint(
+                    cp,
+                    main_runtime.lock().await.permission.clone(),
+                    self.session_cancel.clone(),
+                    deps,
+                )))
+            }
+            None => Arc::new(Mutex::new(
+                self.build_sub_runtime(
+                    agent_id.clone(),
+                    config.clone(),
+                    initial_context.clone(),
+                    event_tx.clone(),
+                )
+                .await,
+            )),
+        };
         let prepared_run = AgentRuntime::prepare_run(
             runtime.clone(),
             self.id.clone(),
-            None,
             Some(self.sub_done_callback(&agent_id)),
             Some(work_lease),
         )
@@ -161,7 +234,7 @@ impl Session {
                     name: &name,
                     summary: &summary,
                     config: &config,
-                    initial_messages: std::slice::from_ref(&initial_message),
+                    initial_messages: &initial_context,
                     started_at: &started_at,
                 },
             )?;
@@ -206,18 +279,18 @@ impl Session {
             self.deps.sub_input_persist_fn(agent_id.clone()),
             self.execution.clone(),
         );
-        let mut sub = AgentRuntime::new_sub(
+        // 权限继承：运行时规则（审批沉淀）随主 agent 走，子 agent 与主共用同一引擎
+        let permission = self.runtime().lock().await.permission.clone();
+        AgentRuntime::new_sub(
             agent_id,
             MAIN_ACTOR.to_string(),
             config,
+            permission,
             &self.deps.global_policy,
             initial_context,
             self.session_cancel.clone(),
             deps,
-        );
-        // 权限继承：运行时规则（审批沉淀）随主 agent 走，子 agent 与主共用同一引擎
-        sub.permission = self.runtime().lock().await.permission.clone();
-        sub
+        )
     }
 
     /// 给子 agent 起一个执行（spawn 出生 / 派活 / 唤醒后复用）。
@@ -463,18 +536,16 @@ impl Session {
             self.deps.sub_input_persist_fn(agent_id.clone()),
             self.execution.clone(),
         );
-        let mut restored =
-            AgentRuntime::from_checkpoint(cp.clone(), self.session_cancel.clone(), deps);
-        // fork 与 spawn 共享同一份权限引擎：checkpoint 里那份是克隆副本，
-        // fork 里沉淀的 AllowAlways / DenyAlways 若留在副本上，主 agent 看不到
-        // （spawn 路径 build_sub_runtime 直接共享主 runtime 的 Arc，两条路径
-        // 的权限语义必须一致）
-        restored.permission = main_runtime.lock().await.permission.clone();
-        let runtime = Arc::new(Mutex::new(restored));
+        // fork 与 spawn 共用主 agent 那一个权限引擎（构造时交出，不是构造后覆盖）
+        let runtime = Arc::new(Mutex::new(AgentRuntime::from_checkpoint(
+            cp.clone(),
+            main_runtime.lock().await.permission.clone(),
+            self.session_cancel.clone(),
+            deps,
+        )));
         let prepared_run = AgentRuntime::prepare_run(
             runtime.clone(),
             self.id.clone(),
-            None,
             Some(self.sub_done_callback(&agent_id)),
             Some(work_lease),
         )

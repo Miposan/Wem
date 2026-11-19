@@ -42,5 +42,5 @@ pub(crate) use environment::{EnvironmentSnapshot, collect_environment};
 pub(crate) use limits::effective_context_budget;
 pub(crate) use manager::EnvironmentDelta;
 pub(crate) use manager::{AssembleRequest, ContextManager, ModelContext, PreviewRequest};
-pub(crate) use prompt::sub_agent_identity_section;
+pub(crate) use prompt::{sub_agent_copy_identity_section, sub_agent_identity_section};
 pub(crate) use usage::estimate_tool;
