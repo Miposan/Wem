@@ -25,6 +25,12 @@ const MAX_TERMINAL_TASKS: usize = 20;
 const NOTICE_TAIL_CHARS: usize = 2000;
 /// 进度报告里携带的输出尾部长度
 const PROGRESS_TAIL_CHARS: usize = 1200;
+/// 保底提醒间隔：任务连续这么久没有任何通知送达 agent，就唤醒它一次。
+///
+/// 防的不是任务失败（那有终态通知），而是「任务还活着、双方却失联」——
+/// 一条挂住的后台命令可以几小时不吐一个字，没有这一档，agent 与用户
+/// 都只能干等。它只提醒，不终止：要不要停由 agent 自己决定
+const SILENCE_REMINDER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 /// 终止/失败后排干管道的等待上限（孙进程继承管道写端不肯退时，别挂住收尾）
 const PIPE_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// 单个任务在内存里保留的每个输出流上限。完整输出持续写文件，内存只保尾部。
@@ -210,7 +216,6 @@ impl BackgroundTaskManager {
                 id: row.id.clone(),
                 agent_id: row.origin_agent.clone(),
                 kind: crate::agent::tasks::TaskKind::background_command(),
-                name: String::new(),
                 summary: row.summary.clone(),
                 status: restored_status(row),
                 output: Some(std::sync::Arc::new(
@@ -329,7 +334,6 @@ impl BackgroundTaskManager {
         let guard = self.registry.clone().spawn(TaskSpawn {
             agent_id: agent_id.clone(),
             kind: TaskKind::background_command(),
-            name: String::new(),
             summary: summary.clone(),
             output: Some(std::sync::Arc::new(move |id: &str| {
                 std::sync::Arc::new(crate::agent::tasks::output_sources::FileOutput::new(
@@ -436,7 +440,7 @@ impl BackgroundTaskManager {
             // 周期进度独立成任务：与读管道同理——它没有「完成」语义，进程
             // 活着就该按拍报，不参与 select 的终态竞争。句柄随本任务结束
             // drop（RAII 停拍），否则任务收尾后它还会继续往上下文里发进度
-            let _progress = ProgressTicker::start(
+            let _ticker = BackgroundTicker::start(
                 report_every,
                 output.clone(),
                 registry.clone(),
@@ -567,7 +571,9 @@ impl BackgroundTaskManager {
                     let _ = child.start_kill();
                     let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stdout_task).await;
                     let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stderr_task).await;
-                    if finalizer
+                    // 这是 select 分支的末尾，落定之后本就无事可做：settle 的
+                    // 布尔返回值没有第二个用处，不写成 if ... { return; }
+                    finalizer
                         .settle(
                             &output,
                             TaskFinalize {
@@ -582,10 +588,7 @@ impl BackgroundTaskManager {
                             Some(PersistedOutcome::Cancelled("terminated by user".into())),
                             true,
                         )
-                        .await
-                    {
-                        return;
-                    }
+                        .await;
                 }
                 _ = session_cancel.cancelled() => {
                     // 会话销毁：任务随会话终止（杀进程），不通知（无处可送）；
@@ -593,7 +596,8 @@ impl BackgroundTaskManager {
                     let _ = child.start_kill();
                     let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stdout_task).await;
                     let _ = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, stderr_task).await;
-                    if finalizer
+                    // 同上：分支末尾，落定即收工
+                    finalizer
                         .settle(
                             &output,
                             TaskFinalize {
@@ -608,10 +612,7 @@ impl BackgroundTaskManager {
                             Some(PersistedOutcome::Cancelled("session destroyed".into())),
                             false,
                         )
-                        .await
-                    {
-                        return;
-                    }
+                        .await;
                 }
             }
         });
@@ -917,47 +918,95 @@ async fn prune_background_tasks(
 
 // ─── 周期进度节拍 ──────────────────────────────────────────────
 
-/// 后台任务的周期进度：进程活着就按 report_every 把「已运行时长 + 输出
-/// 尾部」作为 TaskProgress 通知送回发起 agent。没有终态语义，所以不进
-/// 监视用的 select，而是自己一个任务；句柄 drop 即停拍（RAII）——否则
-/// 任务收尾后它还会继续往上下文里发进度
-struct ProgressTicker(tokio::task::JoinHandle<()>);
+/// 后台任务的两档通知节拍，共用同一个循环。
+///
+/// 两档是同一件事的两面——在任务跑完之前让 agent 知道它在干什么：间隔推送
+/// （调用方指定才开）说明「还在动，进展到哪」，保底提醒（恒定开启）说明
+/// 「它还活着，但很久没有动静了」。任一档送达都重置两档计时：刚说过话就
+/// 不该立刻再被催一次。没有终态语义，所以不进监视用的 select，而是自己
+/// 一个任务；句柄 drop 即停拍（RAII），否则任务收尾后还会继续往上下文里发
+struct BackgroundTicker(tokio::task::JoinHandle<()>);
 
-impl Drop for ProgressTicker {
+impl Drop for BackgroundTicker {
     fn drop(&mut self) {
         self.0.abort();
     }
 }
 
-impl ProgressTicker {
-    /// 启动节拍；report_every 为 None（未开启）时返回 None，不起任务
+impl BackgroundTicker {
+    /// 起节拍。report_every 为 None（未开启间隔推送）时仍然起——保底提醒
+    /// 是恒定那一档，与调用方是否设置间隔无关
     fn start(
         report_every: Option<std::time::Duration>,
         output: Arc<AsyncMutex<OutputState>>,
         registry: Arc<TaskRegistry>,
         owner: String,
         task_id: String,
-    ) -> Option<Self> {
-        let every = report_every?;
-        Some(Self(tokio::spawn(async move {
+    ) -> Self {
+        Self::start_with(
+            SILENCE_REMINDER,
+            report_every,
+            output,
+            registry,
+            owner,
+            task_id,
+        )
+    }
+
+    /// 节拍本体。静默阈值作为参数，测试才能用毫秒级窗口验证同一套逻辑
+    fn start_with(
+        silence: std::time::Duration,
+        report_every: Option<std::time::Duration>,
+        output: Arc<AsyncMutex<OutputState>>,
+        registry: Arc<TaskRegistry>,
+        owner: String,
+        task_id: String,
+    ) -> Self {
+        Self(tokio::spawn(async move {
             let clock = std::time::Instant::now();
-            let mut tick = tokio::time::interval(every);
             // 已报告过的累计输出量：与新读数相等即「这一拍没动静」
             let mut reported_len = 0usize;
+            // 两个绝对截止时刻。用截止时刻而不是「循环里重新 sleep」，是因为
+            // 空拍（到点了但没有新输出）不该重置静默计时——否则设了间隔推送
+            // 的任务一旦挂住，保底提醒永远等不到
+            let mut next_report = report_every.map(|every| clock + every);
+            let mut next_reminder = clock + silence;
             loop {
-                tick.tick().await;
-                // 有新增输出才报：没动静的任务反复报「还是没动静」只是噪音，
-                // 白占上下文。tail 取尾部，长命令不整段回灌
-                let tail = output.lock().await.progress_if_new(&mut reported_len);
-                if let Some(tail) = tail {
+                let wake_at = match next_report {
+                    Some(report) => report.min(next_reminder),
+                    None => next_reminder,
+                };
+                tokio::time::sleep_until(tokio::time::Instant::from_std(wake_at)).await;
+                let now = std::time::Instant::now();
+                if next_report.is_some_and(|report| now >= report) {
+                    // 有新增输出才报：没动静的任务反复报「还是没动静」只是噪音
+                    let tail = output.lock().await.progress_if_new(&mut reported_len);
+                    if let Some(tail) = tail {
+                        registry.notify(Notice::task_progress(
+                            &owner,
+                            &task_id,
+                            format!("已运行 {}：{tail}", human_elapsed(clock.elapsed())),
+                        ));
+                        // 送达才重置静默计时（空拍不算说过话）
+                        next_reminder = now + silence;
+                    }
+                    next_report = report_every.map(|every| now + every);
+                }
+                if now >= next_reminder {
+                    let tail = output.lock().await.tail_text(PROGRESS_TAIL_CHARS);
                     registry.notify(Notice::task_progress(
                         &owner,
                         &task_id,
-                        format!("已运行 {}：{tail}", human_elapsed(clock.elapsed())),
+                        format!(
+                            "已运行 {}，仍无通知送达。最后几行输出：{tail}\n\
+                             （任务还在跑，看一眼要不要停）",
+                            human_elapsed(clock.elapsed())
+                        ),
                     ));
+                    next_reminder = now + silence;
                 }
             }
-        })))
+        }))
     }
 }
 
@@ -1542,7 +1591,6 @@ mod tests {
                 id: id.clone(),
                 agent_id: "main".into(),
                 kind: TaskKind::background_command(),
-                name: String::new(),
                 summary: id.clone(),
                 status: TaskStatus::Done { exit: Some(0) },
                 output: None,
@@ -1588,6 +1636,43 @@ mod tests {
         let tail = tail_chars(&s, 3);
         assert_eq!(tail.chars().count(), 3);
         assert!(s.ends_with(&tail));
+    }
+
+    /// 保底提醒：静默满阈值提醒一次，继续静默在下一个阈值再提醒。
+    /// 提醒自己也会重置计时，所以不会连发
+    #[tokio::test]
+    async fn silence_reminder_fires_on_threshold_and_repeats() {
+        let registry = std::sync::Arc::new(TaskRegistry::new_for_test());
+        let mut notices = registry.take_receiver().await.expect("测试注册表应有接收端");
+        let dir = std::env::temp_dir().join(format!("wem-silence-{}", uuid::Uuid::new_v4()));
+        let output = Arc::new(AsyncMutex::new(OutputState::new(dir.join("out.txt"))));
+        let silence = std::time::Duration::from_millis(60);
+        let _ticker = BackgroundTicker::start_with(
+            silence,
+            None,
+            output,
+            registry.clone(),
+            "main".to_string(),
+            "task-1".to_string(),
+        );
+
+        let started = std::time::Instant::now();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(3), notices.recv())
+            .await
+            .expect("保底提醒应到达")
+            .expect("通道不应关闭");
+        assert!(first.text.contains("仍无通知送达"), "{}", first.text);
+        assert!(
+            started.elapsed() >= silence,
+            "不该在静默阈值之前提醒：{:?}",
+            started.elapsed()
+        );
+
+        let second = tokio::time::timeout(std::time::Duration::from_secs(3), notices.recv())
+            .await
+            .expect("继续静默应在下一个阈值再提醒")
+            .expect("通道不应关闭");
+        assert!(second.text.contains("仍无通知送达"), "{}", second.text);
     }
 
     /// 进度视图的规矩：没新增输出就什么都不报（免得每拍刷一条「无输出」），

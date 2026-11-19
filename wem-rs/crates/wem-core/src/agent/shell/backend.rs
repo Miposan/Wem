@@ -153,10 +153,12 @@ impl ShellBackend {
              completion notice** (exit status + output tail): the notice wakes you by\n\
              itself, so do not call `task_output` to find out whether it finished.\n\
              Reading its output while it still runs is for a concrete need — it looks hung,\n\
-             or you must inspect mid-flight output to decide the next step; for periodic\n\
-             progress set `report_every_secs` (1..=3600, background only) and it pushes\n\
-             elapsed time + output tail every that many seconds (off by default, and it\n\
-             never wakes an idle agent).\n\
+             or you must inspect mid-flight output to decide the next step. For progress set\n\
+             `report_every_secs` (1..=3600, background only): it pushes elapsed time + output\n\
+             tail AND wakes you at that cadence. Every background command additionally has a\n\
+             fallback reminder — if 30 minutes pass with no notice delivered, you are woken\n\
+             once to decide whether to stop it; the reminder never kills the task, and any\n\
+             delivered notice resets its clock.\n\
              **When to use**: Build tools, package managers, git, or other CLI utilities.\n\
              **Tips**:\n\
              - Always fill `description`: one short line in the user's language saying what the\n\
