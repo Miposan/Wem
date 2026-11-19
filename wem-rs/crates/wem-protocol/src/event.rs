@@ -24,8 +24,8 @@
 //!
 //! ## 状态枚举的层次
 //!
-//! - AgentMembershipState：成员在会话里的生命周期（活跃/待机/休眠）
-//! - AgentRunState：一个 Agent 当前 Run 的执行状态（空闲/运行/等确认/落定）
+//! - AgentRunState：一个 Agent 当前 Run 的执行状态（空闲/运行/等确认/落定）；
+//!   快照里它是 Option，None 表示成员休眠——运行时已释放，没有状态可读
 //! - Phase：一轮之内的细粒度阶段（准备/等模型/执行工具/完成）
 
 use serde::{Deserialize, Serialize};
@@ -33,15 +33,6 @@ use ts_rs::TS;
 
 use crate::permission::{DecisionReason, RuleUpdate};
 use crate::session::{DeliveryMode, InboundSource, RunOutcome};
-
-/// Agent 在会话里的生命周期。休眠只销毁运行时，身份和历史仍在。
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentMembershipState {
-    Active,
-    Idle,
-    Hibernated,
-}
 
 /// 一个 Agent 当前 Run 的执行状态。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]

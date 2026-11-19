@@ -1117,19 +1117,20 @@ impl App {
         }
         match agent.run_state {
             // 还在跑：保持忙碌。快照不知道本轮从哪一刻开始，本地已有起点就留着
-            AgentRunState::Running | AgentRunState::WaitingForUser => {
+            Some(AgentRunState::Running | AgentRunState::WaitingForUser) => {
                 self.phase = AppPhase::Thinking;
                 self.run_started.get_or_insert_with(std::time::Instant::now);
             }
             // 已收尾：空闲并清计时。流式缓冲里若还剩着半句输出，那就是断线期间
             // 结束的那一轮——落定成条目，否则它会永远挂在对话底部
-            AgentRunState::Idle | AgentRunState::Settled => {
+            // 休眠（None）同样属于「没有在跑的一轮」：运行时已释放，照收尾处理
+            Some(AgentRunState::Idle | AgentRunState::Settled) | None => {
                 self.main.chat.finalize_streaming();
                 self.main.chat.settle_run_details();
                 self.phase = AppPhase::Idle;
                 self.finish_run_timing();
             }
-            AgentRunState::Error => {
+            Some(AgentRunState::Error) => {
                 self.main.chat.finalize_streaming();
                 self.main.chat.settle_run_details();
                 self.phase = AppPhase::Idle;
@@ -1770,8 +1771,7 @@ mod tests {
                 parent: None,
                 name: String::new(),
                 summary: String::new(),
-                lifecycle: wem_protocol::event::AgentMembershipState::Active,
-                run_state,
+                run_state: Some(run_state),
                 config: Default::default(),
                 history: Default::default(),
                 stream_epoch: String::new(),

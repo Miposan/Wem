@@ -2,7 +2,6 @@
 import type { AgentConfig } from "./AgentConfig";
 import type { AgentHistoryPage } from "./AgentHistoryPage";
 import type { AgentKind } from "./AgentKind";
-import type { AgentMembershipState } from "./AgentMembershipState";
 import type { AgentRunState } from "./AgentRunState";
 import type { AgentUsageSnapshot } from "./AgentUsageSnapshot";
 import type { PendingApprovalSnapshot } from "./PendingApprovalSnapshot";
@@ -12,4 +11,9 @@ import type { RunEnded } from "./RunEnded";
 /**
  * 当前 Agent 的完整可恢复状态。
  */
-export type AgentSnapshot = { session_id: string, agent_id: string, kind: AgentKind, parent: string | null, name: string, summary: string, lifecycle: AgentMembershipState, run_state: AgentRunState, config: AgentConfig, history: AgentHistoryPage, stream_epoch: string, last_seq: number, pending_approval: PendingApprovalSnapshot | null, pending_question: PendingQuestionSnapshot | null, usage: AgentUsageSnapshot, last_run: RunEnded | null, };
+export type AgentSnapshot = { session_id: string, agent_id: string, kind: AgentKind, parent: string | null, name: string, summary: string,
+/**
+ * 这个成员的运行状态；None = 休眠（运行时已释放，无状态可读）。
+ * 客户端据此判断「能不能直接派活」：`is_some()` 即可以，`None` 要先唤醒
+ */
+run_state: AgentRunState | null, config: AgentConfig, history: AgentHistoryPage, stream_epoch: string, last_seq: number, pending_approval: PendingApprovalSnapshot | null, pending_question: PendingQuestionSnapshot | null, usage: AgentUsageSnapshot, last_run: RunEnded | null, };

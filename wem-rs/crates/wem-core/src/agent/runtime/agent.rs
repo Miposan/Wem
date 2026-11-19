@@ -236,10 +236,7 @@ impl PreparedRun {
             // 执行任务先接管读租约，再开始 loop。回调也在租约内执行：
             // destroy 必须等子 agent 的待机/失败落库与通知发出后才能删除事实。
             let mut work_lease = work_lease;
-            let mut result = loop_runner
-                .run()
-                .await
-                .map_err(|error| error.to_string());
+            let mut result = loop_runner.run().await.map_err(|error| error.to_string());
             if result.is_ok() && cancellation_probe.is_cancelled() {
                 result = Err("Run 已取消".to_string());
             }
@@ -500,13 +497,7 @@ impl AgentRuntime {
         work_lease: Option<WorkLease>,
     ) -> PreparedRun {
         let rt = runtime.lock().await;
-        Self::prepare_run_locked(
-            &rt,
-            runtime.clone(),
-            session_id,
-            on_done,
-            work_lease,
-        )
+        Self::prepare_run_locked(&rt, runtime.clone(), session_id, on_done, work_lease)
     }
 
     fn prepare_run_locked(

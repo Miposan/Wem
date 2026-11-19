@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::event::{AgentEvent, AgentMembershipState, AgentRunState, UserQuestion};
+use crate::event::{AgentEvent, AgentRunState, UserQuestion};
 use crate::message::Message;
 use crate::permission::{DecisionReason, RuleUpdate};
 
@@ -206,8 +206,9 @@ pub struct AgentSnapshot {
     pub parent: Option<String>,
     pub name: String,
     pub summary: String,
-    pub lifecycle: AgentMembershipState,
-    pub run_state: AgentRunState,
+    /// 这个成员的运行状态；None = 休眠（运行时已释放，无状态可读）。
+    /// 客户端据此判断「能不能直接派活」：`is_some()` 即可以，`None` 要先唤醒
+    pub run_state: Option<AgentRunState>,
     pub config: AgentConfig,
     pub history: AgentHistoryPage,
     pub stream_epoch: String,

@@ -32,7 +32,7 @@ pub use context::{
     ContextEntry, ContextEntryStats, ContextLimits, ContextPolicy, ContextRuntime, ContextSnapshot,
     ContextTokenUsage, ContextToolDefinition, ContextToolSet, ContextType, ContextUsageSample,
 };
-pub use event::{AgentEvent, AgentMembershipState, AgentRunState, Phase};
+pub use event::{AgentEvent, AgentRunState, Phase};
 pub use hooks::{HookConfig, HookEvent};
 pub use injection::{ContextFragment, SimpleFragment};
 pub use knowledge::{Block, BlockProperties, BlockTreeIndex, BlockType, Document, MoveTarget};

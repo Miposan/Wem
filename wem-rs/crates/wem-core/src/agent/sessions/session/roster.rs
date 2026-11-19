@@ -13,7 +13,7 @@ use wem_protocol::context::{
     ContextEntry as SnapshotEntry, ContextEntryStats, ContextRuntime, ContextSnapshot,
     ContextTokenUsage, ContextToolDefinition, ContextToolSet,
 };
-use wem_protocol::event::{AgentMembershipState, AgentRunState};
+use wem_protocol::event::AgentRunState;
 use wem_protocol::session::{
     AgentHistoryEntry, AgentHistoryPage, AgentKind, AgentSnapshot, AgentUsageSnapshot,
     PendingApprovalSnapshot, PendingQuestionSnapshot, RosterEntry, SessionRoster, SessionSnapshot,
@@ -358,16 +358,7 @@ impl Session {
                 entry.runtime.clone(),
             )
         };
-        let lifecycle = match runtime.as_ref() {
-            None => AgentMembershipState::Hibernated,
-            Some(runtime) => {
-                if !runtime.lock().await.is_busy() {
-                    AgentMembershipState::Idle
-                } else {
-                    AgentMembershipState::Active
-                }
-            }
-        };
+
         let stream = self
             .agent_stream(agent_id)
             .await
@@ -449,8 +440,8 @@ impl Session {
             parent,
             name,
             summary,
-            lifecycle,
-            run_state,
+            // 休眠就是这个字段为 None：运行时一释放，就没有状态可读
+            run_state: runtime.is_some().then_some(run_state),
             config,
             history,
             stream_epoch: stream.epoch().to_string(),
