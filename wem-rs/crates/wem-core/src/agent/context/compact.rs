@@ -1,9 +1,10 @@
-//! 压缩 — LLM 摘要 + boundary 追加
+//! 压缩 — LLM 摘要 + 压缩记录落账
 //!
 //! 行动前组装时预判触发：
-//! 摘要作为 compact_boundary 事件追加（历史永不改写），会话派生视图刷新为
-//! 「摘要 + 保留尾部」。配对不变量：boundary 只落在 tool_use↔tool_result 配对完整边界。
-//! （组装出口的配对保证在 validate.rs，与压缩解耦）
+//! 摘要作为一条 Compact 消息追加（历史永不改写，账本只记「取代到哪一条」），
+//! 会话派生视图刷新为「摘要 + 保留尾部」。配对不变量：压缩只落在
+//! tool_use↔tool_result 配对完整的边界上（组装出口的配对保证在 validate.rs，
+//! 与压缩解耦）
 
 use tokio::time::{Duration, timeout};
 
@@ -149,7 +150,7 @@ pub(crate) async fn summarize(
     })
 }
 
-/// 压缩入口：摘要 → 追加 boundary 事件（账本）→ 折叠管理器自己的内存上下文。
+/// 压缩入口：摘要 → 落账（Compact 消息 + 取代边界）→ 折叠管理器自己的内存上下文。
 /// 失败返回 Err（上下文与账本保持原样）：自动压缩调用方忽略（下轮再试），
 /// 手动压缩（/compact）把原因展示给用户。
 pub(crate) async fn compact(

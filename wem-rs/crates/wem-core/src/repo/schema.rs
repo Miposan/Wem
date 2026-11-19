@@ -15,13 +15,32 @@
 //!
 //! 会话模型：消息历史只保存消息与投影边界；配置和生命周期走当前状态表。
 //! 旧 agent_sessions 全量重写模式已退役（agent_messages 是现行消息历史表）。
+//!
+//! ## 外键与级联：PRAGMA 已开，约束尚未建立
+//!
+//! 连接建立时执行 PRAGMA foreign_keys = ON，但下面所有 CREATE TABLE 都没有
+//! FOREIGN KEY 约束——这条 PRAGMA 当前不约束任何一行。表是随功能一张张长起来
+//! 的，补约束要重建表并迁移已有库（SQLite 的 ALTER TABLE 不能追加外键），不是
+//! 「顺手加一句 DDL」。所以现状是：级联删除与引用完整性全部靠应用层，数据库
+//! 不兜底——写漏一处就会留下孤儿行，读的时候按 id 查不到父，静默。
+//!
+//! | 关系 | 应用层在哪保证 |
+//! |------|----------------|
+//! | knowledge_documents → knowledge_blocks / block_tree_index / knowledge_blocks_fts | knowledge/storage/sqlite/documents.rs 的 delete_document 逐表 DELETE |
+//! | sessions / agents → agent_messages / agent_history_ops / agent_inputs / background_tasks | repo/session_repo.rs 的 delete_session_facts、repo/agent_repo.rs 的 release_agent |
+//!
+//! 补约束的迁移（未做，见 docs/10-knowledge/02-storage.md 第七节）：建带外键的
+//! 新表 → 拷数据（顺带清孤儿行）→ 删旧表 → 改名 → 重建索引，全程一个事务，
+//! 由 PRAGMA user_version 判版本触发——这套版本控制机制在 repo/init.rs 里还没有。
 
 // ─── PRAGMA 配置 ────────────────────────────────────────────────
 
 /// SQLite 连接时执行的 PRAGMA 语句
 ///
 /// - journal_mode = WAL：写前日志，支持并发读写
-/// - foreign_keys = ON：启用外键约束
+/// - foreign_keys = ON：启用外键检查。注意本文件的 CREATE TABLE 都还没有
+///   FOREIGN KEY 约束，它当前不约束任何行；级联删除靠应用层（见模块文档
+///   「外键与级联」）
 /// - busy_timeout = 5000：锁等待 5 秒
 /// - cache_size = -64000：64MB 缓存
 /// - synchronous = NORMAL：WAL 模式下足够安全

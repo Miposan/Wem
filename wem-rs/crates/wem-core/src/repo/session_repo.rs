@@ -947,6 +947,9 @@ pub fn list_projects(
 }
 
 /// 会话销毁的事实面一次删除。文件目录由上层在事务成功后再清理。
+///
+/// 表之间没有外键约束（见 repo/schema.rs 模块文档「外键与级联」），顺序与
+/// 覆盖面全靠这里：漏一张表就留下孤儿行
 pub fn delete_session_facts(
     conn: &Connection,
     session_id: &str,

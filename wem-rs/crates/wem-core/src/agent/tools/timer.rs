@@ -9,7 +9,7 @@
 //! - 到点后经 Session 通知管线投递一条消息（steer 档位：下一个 step 边界
 //!   进入上下文），来源标记为 `timer`，模型一眼看出是自己设的提醒；
 //! - 会话销毁时随 session_cancel 取消，不再投递；
-//! - 约定型触发（scheduled = true），不受连续唤醒预算限制。
+//! - 来源是 Timer：到点必唤醒（不像任务进度那样只入队、等下次本来要动起来的边界）。
 
 use async_trait::async_trait;
 use schemars::JsonSchema;

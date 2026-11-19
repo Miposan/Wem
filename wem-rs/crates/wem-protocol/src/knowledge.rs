@@ -28,9 +28,7 @@ pub type BlockProperties = serde_json::Map<String, serde_json::Value>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockType {
-    // ─── 结构块（容器，靠子 block 表达嵌套）──────────────
-    /// 标题（level 在 properties）
-    Heading,
+    // ─── 结构块（容器：装子 block，靠嵌套表达结构）────────
     /// 列表（ordered 在 properties）
     List,
     /// 列表项
@@ -39,10 +37,15 @@ pub enum BlockType {
     Blockquote,
     /// 提示块（emoji 在 properties）
     Callout,
-    /// 表格
-    Table,
 
-    // ─── 叶子块（有 content 文本）──────────────────────
+    // ─── 叶子块（content 存文本，不装子 block）────────────
+    /// 标题（content 是标题文本；level 在 properties）
+    ///
+    /// 标题的管辖范围（它到下一个同级或更高级标题之间的块）由派生索引按
+    /// 级别序列算出来，不做物理子块——有子块的话，折叠与「重写一节」都要搬子树
+    Heading,
+    /// 表格（content 是 markdown 表格源码；不拆行成块）
+    Table,
     /// 段落
     Paragraph,
     /// 代码块（language 在 properties；content 是代码）
@@ -72,24 +75,30 @@ pub enum BlockType {
 }
 
 impl BlockType {
-    /// 是否结构块（有子 block，靠嵌套表达结构）
+    /// 是否结构块（容器：装子 block，靠嵌套表达结构；content 恒为 None）
+    ///
+    /// 目录对齐 markdown：容器只有列表三件套与引用/提示块。标题不在其中——
+    /// 它靠级别序列管辖后面的兄弟块，不做父容器
     pub fn is_structural(self) -> bool {
         matches!(
             self,
-            Self::Heading
-                | Self::List
-                | Self::ListItem
-                | Self::Blockquote
-                | Self::Callout
-                | Self::Table
+            Self::List | Self::ListItem | Self::Blockquote | Self::Callout
         )
     }
 
-    /// 是否叶子块（有 content 文本）
+    /// 是否叶子块（content 存文本，不装子 block）
+    ///
+    /// 标题与表格都在这里：标题的管辖范围是派生的（级别序列），表格整体存
+    /// 源码不拆行——把它们当容器，容器校验就会拒绝设计内本来合法的用法
     pub fn is_leaf(self) -> bool {
         matches!(
             self,
-            Self::Paragraph | Self::CodeBlock | Self::MathBlock | Self::ThematicBreak
+            Self::Heading
+                | Self::Table
+                | Self::Paragraph
+                | Self::CodeBlock
+                | Self::MathBlock
+                | Self::ThematicBreak
         )
     }
 
@@ -294,6 +303,70 @@ impl Document {
             modified: String::new(),
             author: author.into(),
             permission: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BlockType;
+
+    /// 全部变体。新增类型忘了归族时，下面的完备性测试会失败
+    const ALL: [BlockType; 18] = [
+        BlockType::Heading,
+        BlockType::List,
+        BlockType::ListItem,
+        BlockType::Blockquote,
+        BlockType::Callout,
+        BlockType::Table,
+        BlockType::Paragraph,
+        BlockType::CodeBlock,
+        BlockType::MathBlock,
+        BlockType::ThematicBreak,
+        BlockType::Image,
+        BlockType::Audio,
+        BlockType::Video,
+        BlockType::Iframe,
+        BlockType::Embed,
+        BlockType::File,
+        BlockType::DocumentRef,
+        BlockType::DatabaseRef,
+    ];
+
+    /// 三族（结构 / 叶子 / 资源引用）互斥且完备：每个类型恰好落进一族。
+    /// 有类型两族都不进，前端按族分派渲染时就会漏掉它
+    #[test]
+    fn every_type_belongs_to_exactly_one_family() {
+        for t in ALL {
+            let families = [t.is_structural(), t.is_leaf(), t.is_resource_ref()]
+                .into_iter()
+                .filter(|hit| *hit)
+                .count();
+            assert_eq!(families, 1, "{t:?} 必须且只能属于一族");
+        }
+    }
+
+    /// 标题与表格是叶子（块模型设计：标题管辖范围派生自级别序列，表格整体
+    /// 存源码）。判反了会把「标题/表格当父容器」当成合法
+    #[test]
+    fn heading_and_table_are_leaves_not_containers() {
+        for t in [BlockType::Heading, BlockType::Table] {
+            assert!(t.is_leaf(), "{t:?} 是叶子");
+            assert!(!t.is_structural(), "{t:?} 不是容器");
+        }
+    }
+
+    /// 容器 = 列表三件套 + 引用 + 提示（markdown 原生块 + callout 约定）
+    #[test]
+    fn containers_are_the_nesting_blocks() {
+        for t in [
+            BlockType::List,
+            BlockType::ListItem,
+            BlockType::Blockquote,
+            BlockType::Callout,
+        ] {
+            assert!(t.is_structural(), "{t:?} 是容器");
+            assert!(!t.is_leaf(), "{t:?} 不是叶子");
         }
     }
 }

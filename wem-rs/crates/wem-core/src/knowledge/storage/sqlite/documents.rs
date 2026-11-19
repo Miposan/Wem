@@ -137,6 +137,10 @@ impl DocumentStore for super::SqliteStore {
         Ok(())
     }
 
+    /// 删文档并级联清理它的块、FTS、派生索引。
+    ///
+    /// 这几张表之间没有外键约束（见 repo/schema.rs 模块文档「外键与级联」），
+    /// 级联全靠这里逐表 DELETE：漏一张就留下查不到父的孤儿行
     fn delete_document(&self, doc_id: &str) -> Result<(), StoreError> {
         let conn = self.conn();
         // 级联删：root 自身 + 所有子孙文档（collect_doc_descendants 不含 root，需手动补上）
