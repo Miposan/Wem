@@ -8,7 +8,9 @@
 //!   - block → 同 exit 2（收窄）
 //!   - ask → 强制询问（收窄：hook 只能收紧，approve 记录但忽略——不变量）
 //!   - additionalContext → 作为附加内容回灌模型
-//! - 单 hook 超时（默认 10s，超时按 exit 1 处理并记录）——脚本挂死不拖死工具批次
+//! - 单 hook 超时（默认 10s，按执行失败处理）——脚本挂死不拖死工具批次；
+//!   失败/超时在把关事件（PreToolUse）上按拒绝、在旁听事件上按放行，
+//!   判据是 HookEvent::gates_execution
 //! - matcher：globset 工具名过滤，spawn 之前完成
 
 use std::collections::HashMap;
@@ -48,7 +50,8 @@ pub enum HookDecision {
     Pass,
     /// 阻止（带原因，回灌模型/用户）
     Block(String),
-    /// 强制询问（hook 只能收紧——把这次调用交给审批）
+    /// 强制询问（hook 只能收紧——把这次调用交给权限引擎的审批通道，
+    /// 与引擎自己判出的 Ask 同一条路：取消/超时/无通道一律按拒绝）
     Ask(String),
 }
 
@@ -75,6 +78,8 @@ impl HookEngine {
     /// 运行某事件的所有 hook：任一 Block → Block（最先者胜）；否则 Pass。
     /// 输出（stdout）与 additionalContext 聚合携带。
     /// tool_name 用于 PreToolUse/PostToolUse 的 matcher 过滤。
+    /// 单个 hook 执行失败（含超时）时，把关事件直接 Block、旁听事件只留痕——
+    /// 见 failure_outcome
     pub async fn run(
         &self,
         event: HookEvent,
@@ -114,8 +119,11 @@ impl HookEngine {
                     }
                 }
                 Err(e) => {
-                    // hook 执行失败（含超时）不阻断主流程，留痕
                     tracing::warn!(command = %h.command, error = %e, "hook 执行失败");
+                    // 把关事件到此为止：检查没跑成，这次调用就不能算通过
+                    if event.gates_execution() {
+                        return failure_outcome(event, format!("{e}"));
+                    }
                 }
             }
         }
@@ -127,8 +135,24 @@ impl HookEngine {
     }
 }
 
+/// hook 执行失败（含超时）的判定：把关事件按拒绝（fail-closed），旁听事件按放行。
+///
+/// 分两档的判据不是宽容与否，而是「缺了这个结论会怎样」：PreToolUse 的结论就是
+/// 这次调用能不能跑，缺了就无从证明，只能拒绝；PostToolUse / Stop 只是补充信息
+fn failure_outcome(event: HookEvent, reason: String) -> HookOutcome {
+    if event.gates_execution() {
+        return HookOutcome {
+            decision: HookDecision::Block(format!("hook 执行失败：{reason}")),
+            output: None,
+            additional_context: None,
+        };
+    }
+    HookOutcome::pass()
+}
+
 /// 执行单个 hook 命令：stdin 喂 JSON payload；退出码三级 + stdout JSON 决策。
-/// 超时按 exit 1（给用户看的错误）处理
+/// 超时与 spawn 失败一样按执行失败返回 Err——该放行还是该拒绝由事件的把关性
+/// 决定（failure_outcome），执行器不替调用方做主
 async fn run_hook(command: &str, payload: &serde_json::Value) -> std::io::Result<HookOutcome> {
     run_hook_with_timeout(command, payload, HOOK_TIMEOUT).await
 }
@@ -193,11 +217,14 @@ async fn run_hook_with_timeout(
             // 超时：杀整棵树。只杀 cmd 的话，powershell 这类孙进程仍然活着并
             // 占着管道写端，读管道的任务要等它自己退出——「10 秒超时实际等满
             // 30 秒」就是这么来的
-            tracing::warn!(%command, "hook 超时，按非阻断错误处理");
+            tracing::warn!(%command, "hook 超时（按执行失败处理）");
             kill_process_tree(&mut child);
             // 收尾有上限：杀树之后应当立刻 EOF，万一没有也不拖住运行时
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), reader).await;
-            Ok(HookOutcome::pass())
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("hook 超时（上限 {}ms）", timeout.as_millis()),
+            ))
         }
     }
 }
@@ -323,30 +350,49 @@ mod tests {
         assert_eq!(out.output.as_deref(), Some("plain-text"));
     }
 
+    /// 失败/超时的判定按事件分档：把关事件（PreToolUse）按拒绝，旁听事件按放行。
+    /// 这一档是 PreToolUse 的全部意义所在——超时当放行等于给挂死的脚本一个
+    /// 静默绕过口
+    #[test]
+    fn hook_failure_follows_event_gate() {
+        assert!(matches!(
+            failure_outcome(HookEvent::PreToolUse, "timeout".into()).decision,
+            HookDecision::Block(_)
+        ));
+        assert!(matches!(
+            failure_outcome(HookEvent::PostToolUse, "timeout".into()).decision,
+            HookDecision::Pass
+        ));
+        assert!(matches!(
+            failure_outcome(HookEvent::Stop, "timeout".into()).decision,
+            HookDecision::Pass
+        ));
+    }
+
     /// 真实进程执行：超时防线。超时值用毫秒注入，走的是同一条代码路径——
     /// 真等 10 秒验证一次的用例，跑一次就没人愿意再跑
     #[tokio::test]
-    async fn hook_timeout_is_nonblocking() {
+    async fn hook_timeout_is_a_failure() {
         let cmd = if cfg!(target_os = "windows") {
             "powershell -Command Start-Sleep -Seconds 30"
         } else {
             "sleep 30"
         };
         let started = std::time::Instant::now();
-        let out = run_hook_with_timeout(
+        let result = run_hook_with_timeout(
             cmd,
             &serde_json::json!({}),
             std::time::Duration::from_millis(300),
         )
-        .await
-        .unwrap();
-        assert!(matches!(out.decision, HookDecision::Pass), "超时按放行");
+        .await;
+        // 超时是执行失败，放行还是拒绝由事件的把关性决定（run 里那一步）
+        assert!(result.is_err(), "超时应返回执行失败");
         // 卡在「孙进程占着管道」的话这里会等满 30 秒：杀整棵树之后应立即收尾。
         // 上界取 15 秒而非 5 秒——机器满载时 powershell 起停本身就要几秒；
         // 这条要证明的是「没等满那个 30 秒」，不是「几秒内」
         assert!(
             started.elapsed() < std::time::Duration::from_secs(15),
-            "超时应立即生效，且不能留下占着管道的孙进程"
+            "超时应立即生效，且不能留下占着管道的子进程"
         );
     }
 }

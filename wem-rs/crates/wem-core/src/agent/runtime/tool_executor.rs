@@ -1,6 +1,7 @@
 //! 工具执行
 //!
-//! 权限检查 → 并发分批 → 审批 → 执行单工具（含 Pre/PostToolUse hooks、超大输出落盘）。
+//! 权限检查 + PreToolUse hook → 并发分批 → 审批 → 执行单工具（含 PostToolUse
+//! hook、超大输出落盘）。
 //! 工具执行链只提取事实；路径、命令、来源提示怎样变成 Allow / Ask / Deny
 //! 全部归 PermissionEngine；
 //! summary 由工具生成，随结果返回（loop_runner 转成 ToolCallEnd 事件）。
@@ -44,7 +45,12 @@ impl AgentLoop {
         let working_dir = self.runtime.lock().await.config.working_dir.clone();
         let working_dir = working_dir.as_path();
 
-        // Phase 1: 权限检查 + 输入校验（串行，按模型给出的顺序——判定顺序测试的依据）
+        // Phase 1: 参数解析 + 语义校验 + 权限判定 + PreToolUse hook（串行，按模型
+        // 给出的顺序——判定顺序测试的依据）。
+        //
+        // 「这次调用能不能跑」只在这里出结论：权限引擎的判定与 PreToolUse hook 的
+        // 把关合成一条（hook 只能收紧）。执行阶段不再问第二遍——审批放行后执行的
+        // 那条路径因此也逃不过 hook
         enum Scheduled<'a> {
             // Auto(tc, args, concurrency_safe, repair)：可执行，cs 决定并入并发
             // 批还是串行；repair = 参数被自动纠正的说明（None = 原样合法）
@@ -55,12 +61,23 @@ impl AgentLoop {
                 Decision,
                 Option<String>,
             ),
-            Denied(&'a PendingToolCall),
+            // 拒绝 + 回灌模型的那句话（引擎的 deny 与 hook 的 block 各有各的说法）
+            Denied(&'a PendingToolCall, String),
             Blocked(&'a PendingToolCall),
             Invalid(&'a PendingToolCall, String), // args 解析 / 校验失败，错误回灌模型
         }
 
         let mut scheduled = Vec::with_capacity(tool_calls.len());
+        // 过了参数关、等下一步判定的调用。判定与 hook 分两趟：判定要拿 gate 锁
+        //（同步、快），hook 要跑子进程（可能挂 10 秒）——锁内不跑子进程，否则
+        // 一条慢脚本会让整个会话的权限引擎一起等
+        let mut candidates: Vec<(
+            &PendingToolCall,
+            &ToolEntry,
+            serde_json::Value,
+            Option<String>,
+            Decision,
+        )> = Vec::with_capacity(tool_calls.len());
         {
             let mut gate = self.permission.lock().await;
             for tc in tool_calls {
@@ -157,16 +174,72 @@ impl AgentLoop {
                         tracing::info!(tool = %tc.name, "permission: ask")
                     }
                 }
-                match decision {
-                    Decision::Allow { .. } => {
-                        let cs = entry.tool().is_concurrency_safe(&args_val);
-                        scheduled.push(Scheduled::Auto(tc, args_val, cs, note));
-                    }
-                    Decision::Deny { .. } => scheduled.push(Scheduled::Denied(tc)),
-                    Decision::Ask { .. } => {
-                        scheduled.push(Scheduled::Ask(tc, args_val, decision, note))
-                    }
+                candidates.push((tc, entry, args_val, note, decision));
+            }
+        }
+
+        // PreToolUse hook：在这里与权限判定合成一条结论，而不是留在执行里。
+        // 询问只有一条通道（一次只在等一个审批），并发批里的几次询问会互相顶掉；
+        // 执行阶段也不再重复把关——「能不能跑」只有一个判定点
+        let hooks = self
+            .deps
+            .hooks
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for (tc, entry, args_val, note, decision) in candidates {
+            // 引擎已经拒绝：hook 只能收紧，收不动一个拒绝——脚本不必再跑
+            if let Decision::Deny { .. } = decision {
+                scheduled.push(Scheduled::Denied(
+                    tc,
+                    format!("Permission denied for tool: {}", tc.name),
+                ));
+                continue;
+            }
+            // payload 扩全（hook 协议 2026-10-02）：event / session_id / cwd /
+            // tool / tool_input——脚本做实质检查（拦命令、审参数）要看得见上下文
+            let payload = serde_json::json!({
+                "event": "pre_tool_use",
+                "session_id": session_id,
+                "cwd": working_dir.to_string_lossy(),
+                "tool": &tc.name,
+                "tool_input": &args_val,
+            });
+            let pre = hooks
+                .run(
+                    crate::agent::hooks::HookEvent::PreToolUse,
+                    Some(&tc.name),
+                    &payload,
+                )
+                .await;
+            // Pre 的 additionalContext 暂无附着点（结果还没产生）——留痕不静默
+            if let Some(ctx) = &pre.additional_context {
+                tracing::debug!(tool = %tc.name, context = %ctx, "PreToolUse additionalContext（暂无回灌通道）");
+            }
+            // hook 的 ask 转成一次真实询问：审批通道只有一条，问题也只有一个
+            //（这次调用能不能跑）。引擎已经在问时保留引擎那份——它带着命中规则
+            // 等更完整的理由，不叠第二问
+            let decision = match pre.decision {
+                crate::agent::hooks::HookDecision::Block(msg) => {
+                    scheduled.push(Scheduled::Denied(
+                        tc,
+                        format!("blocked by PreToolUse hook: {msg}"),
+                    ));
+                    continue;
                 }
+                crate::agent::hooks::HookDecision::Ask(msg) => match decision {
+                    Decision::Ask { .. } => decision,
+                    _ => hook_ask(&tc.name, msg),
+                },
+                crate::agent::hooks::HookDecision::Pass => decision,
+            };
+            match decision {
+                Decision::Allow { .. } => {
+                    let cs = entry.tool().is_concurrency_safe(&args_val);
+                    scheduled.push(Scheduled::Auto(tc, args_val, cs, note));
+                }
+                // 只剩 Ask（Deny 在上面已经出局）
+                _ => scheduled.push(Scheduled::Ask(tc, args_val, decision, note)),
             }
         }
 
@@ -270,16 +343,14 @@ impl AgentLoop {
                         summary: format!("工具 {} 不在当前 Agent 可用集合", tc.name),
                     });
                 }
-                Scheduled::Denied(tc) => {
+                Scheduled::Denied(tc, reason) => {
                     // 能走到权限拒绝的工具名必然在集合里，tool_hint 因此恒为空；
                     // 过一遍是为了「任何拒绝回灌都带纠错」不靠调用点自觉
                     let hint = tool_hint(&tc.name, &available_tools(tool_set)).unwrap_or_default();
                     results.push(ToolCallOutcome {
                         id: tc.id.clone(),
-                        result: ToolResult::denied(format!(
-                            "Permission denied for tool: {}{hint}",
-                            tc.name
-                        )),
+                        // 理由由判定点写好：权限规则拒绝 / hook 阻止各有各的说法
+                        result: ToolResult::denied(format!("{reason}{hint}")),
                         summary: format!("工具 {} 被拒绝", tc.name),
                     });
                 }
@@ -379,7 +450,8 @@ impl AgentLoop {
         outcome
     }
 
-    /// 执行单个工具调用本体（含 Pre/PostToolUse hooks、超大输出落盘、界面摘要）。
+    /// 执行单个工具调用本体（含 PostToolUse hook、超大输出落盘、界面摘要）。
+    /// PreToolUse 把关在调度阶段（execute_tools 的 Phase 1）已经做完。
     async fn execute_single_tool_inner(
         &self,
         id: String,
@@ -389,50 +461,15 @@ impl AgentLoop {
         session_id: &str,
         tool_set: &AgentToolSet,
     ) -> ToolCallOutcome {
-        // PreToolUse hook（对标 Claude Code，工具执行前用户命令可阻止）。
-        // payload 扩全（hook 协议 2026-10-02）：event / session_id / cwd /
-        // tool / tool_input——脚本做实质检查（拦命令、审参数）要看得见上下文
-        let pre_payload = serde_json::json!({
-            "event": "pre_tool_use",
-            "session_id": session_id,
-            "cwd": working_dir.to_string_lossy(),
-            "tool": &name,
-            "tool_input": &args,
-        });
         // hook 集合热重载：调用前克隆当前快照。clone-on-read 是有意设计——
-        // 同一工具的 Pre/Post 判定用同一份 hook 集合（中途 reload 不影响进行中的
-        // 工具），且 std RwLock guard 不能跨 await
+        // 收尾的 Post 判定用同一份 hook 集合（中途 reload 不影响进行中的工具），
+        // 且 std RwLock guard 不能跨 await
         let hooks = self
             .deps
             .hooks
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let pre = hooks
-            .run(
-                crate::agent::hooks::HookEvent::PreToolUse,
-                Some(&name),
-                &pre_payload,
-            )
-            .await;
-        match pre.decision {
-            crate::agent::hooks::HookDecision::Block(msg) => {
-                return ToolCallOutcome {
-                    id,
-                    result: ToolResult::error(format!("blocked by PreToolUse hook: {}", msg)),
-                    summary: format!("{name} 被 PreToolUse hook 阻止"),
-                };
-            }
-            crate::agent::hooks::HookDecision::Ask(msg) => {
-                // hook 的强制询问：v1 记录（判定链集成随后续批次——06 文档注记）
-                tracing::warn!(tool = %name, reason = %msg, "PreToolUse hook 请求询问（暂按放行继续）");
-            }
-            crate::agent::hooks::HookDecision::Pass => {}
-        }
-        // Pre 的 additionalContext 暂无附着点（结果还没产生）——留痕不静默
-        if let Some(ctx) = &pre.additional_context {
-            tracing::debug!(context = %ctx, "PreToolUse additionalContext（暂无回灌通道）");
-        }
         let entry: Option<&ToolEntry> = tool_set.get(&name);
         let ctx = self
             .build_tool_context(working_dir, session_id, id.clone(), tool_set)
@@ -824,6 +861,19 @@ impl crate::agent::tools::AskSink for LoopAskSink {
             }
         }
         reply.unwrap_or_else(dismissed_reply)
+    }
+}
+
+// ─── hook 判定 → 权限询问 ─────────────────────────────────────
+
+/// PreToolUse hook 的 ask 转成权限引擎的一次询问：一条审批通道、一种等待语义
+///（取消 / 超时 / 无通道一律按拒绝）。决策原因用 SafetyCheck——协议里的这一格
+/// 就是「一次检查要求确认」，hook 正是这个检查；不为此新增协议变体
+fn hook_ask(tool_name: &str, reason: String) -> Decision {
+    Decision::Ask {
+        message: format!("PreToolUse hook 要求确认后再使用 {tool_name}"),
+        reason: DecisionReason::SafetyCheck { reason },
+        suggestions: Vec::new(),
     }
 }
 
