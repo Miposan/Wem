@@ -1197,6 +1197,33 @@ mod tests {
         assert!(!sub.contains("release_agent"));
     }
 
+    /// 子 agent 继承的是一份**改名前的旧白名单**（会话配置持久化了当时的
+    /// 工具集快照，里面写的是 file_read 一类旧名）：求交前必须归一到规范名，
+    /// 否则旧名被字面剔除，子 agent 丢掉读文件工具——实测八个子 agent 里
+    /// 五个报「没有 read_file」的根因就在这里。回传通道不受白名单裁剪，
+    /// 在真实装配下同样要在。
+    #[test]
+    fn sub_agent_with_stale_allowlist_keeps_core_tools() {
+        let mgr = SessionManager::new();
+        let stale = vec!["file_read".to_string(), "file_write".to_string()];
+        let set = crate::agent::tools::AgentToolSet::resolve(
+            &mgr.deps.tools,
+            crate::agent::tools::ToolRole::SubAgent,
+            &stale,
+            &[],
+            0,
+        );
+        assert!(
+            set.contains("read_file"),
+            "旧名 file_read 应归一为 read_file"
+        );
+        assert!(
+            set.contains("write_file"),
+            "旧名 file_write 应归一为 write_file"
+        );
+        assert!(set.contains("send_to_main"), "回传通道始终在");
+    }
+
     #[tokio::test]
     async fn app_set_enabled_updates_the_next_tool_surface() {
         let mgr = SessionManager::new();

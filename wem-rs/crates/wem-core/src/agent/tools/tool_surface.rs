@@ -76,11 +76,16 @@ fn effective_tools(role: ToolRole, allowed: &[String], all: &[String]) -> Vec<St
     let mut v: Vec<String> = match role {
         ToolRole::Main => all.to_vec(),
         ToolRole::SubAgent if allowed.is_empty() => all.to_vec(),
-        ToolRole::SubAgent => all
-            .iter()
-            .filter(|n| allowed.iter().any(|a| a == *n))
-            .cloned()
-            .collect(),
+        // 白名单先归一到注册表里的规范名再求交：会话配置是持久化的，里面有
+        // 改名前的旧写法（file_read 一类），不归一就会被静默剔除，子 agent
+        // 因此丢掉读文件工具（见 args::canonicalize_names 的说明）
+        ToolRole::SubAgent => {
+            let allowed = super::args::canonicalize_names(allowed, all);
+            all.iter()
+                .filter(|n| allowed.iter().any(|a| a == *n))
+                .cloned()
+                .collect()
+        }
     };
     // 协议通道始终在（前提是注册表里有），再按角色去掉不该有的
     for name in PROTOCOL_TOOLS {
@@ -121,7 +126,10 @@ impl AgentToolSet {
         enabled_apps: &[String],
         schema_budget: u32,
     ) -> Self {
-        let names = effective_tools(role, allowed, &registry.all_names());
+        // 白名单归一一次，后面「裁剪」和「可选 App 点名」都用同一份规范名
+        let all = registry.all_names();
+        let allowed = super::args::canonicalize_names(allowed, &all);
+        let names = effective_tools(role, &allowed, &all);
         let candidates: BTreeMap<String, ToolEntry> = names
             .into_iter()
             .filter_map(|name| registry.get(&name).map(|entry| (name, entry)))
@@ -303,6 +311,22 @@ mod tests {
         let all = s(&["read_file", "shell_exec"]);
         let got = effective_tools(ToolRole::SubAgent, &s(&["read_file", "nope"]), &all);
         assert_eq!(got, s(&["read_file"]));
+    }
+
+    /// 白名单里存的是**改名前的旧写法**（会话配置持久化了当时的工具集快照）：
+    /// 求交前必须先归一到注册表规范名，否则子 agent 丢掉改名过的那批工具。
+    /// 实测根因：八个子 agent 里五个报告「没有 read_file」——spawn 继承到的
+    /// 白名单里写的是 file_read，交集后只剩名字没动过的工具
+    #[test]
+    fn stale_allowlist_names_are_canonicalized_for_sub_agent() {
+        let all = s(&["read_file", "write_file", "shell_exec", "send_to_main"]);
+        let stale = s(&["file_read", "file_write", "shell_exec"]);
+        let got = effective_tools(ToolRole::SubAgent, &stale, &all);
+        assert_eq!(
+            got,
+            s(&["read_file", "write_file", "shell_exec", "send_to_main"]),
+            "旧名要先归一成规范名再求交"
+        );
     }
 
     /// 主 agent 的工具面跟着注册表走：配置里那份白名单即使写着别的名字，

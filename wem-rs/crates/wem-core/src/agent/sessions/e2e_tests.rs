@@ -342,6 +342,65 @@ async fn sub_agent_sends_complete_report_through_send_to_main() {
     );
 }
 
+/// 回归：会话的 allowed_tools 里存的是**改名前的旧名**（老会话持久化了当时
+/// 的工具集快照，写的是 file_read），子 agent 派发时继承它。修复前求交按字面
+/// 比较，旧名对不上规范名被静默剔除，子 agent 拿不到读文件工具——实测八个
+/// 子 agent 里五个因此绕过 apply_patch 的读前守卫，改用 shell 直接改文件。
+/// 这里走完整链路验证：真读一个文件，工具结果不是错误。
+#[tokio::test]
+async fn sub_agent_with_stale_allowlist_can_actually_read_files() {
+    let dir = work_dir("sub_stale_allowlist_read_file");
+    std::fs::write(dir.join("probe.txt"), "PROBE-CONTENT\n").expect("probe file");
+    let provider = Arc::new(MockProvider::new(vec![
+        Step::ToolCall {
+            name: "read_file".into(),
+            args: serde_json::json!({"files": [{"path": "probe.txt"}]}),
+        },
+        Step::ToolCall {
+            name: "send_to_main".into(),
+            args: serde_json::json!({"message": "read ok"}),
+        },
+    ]));
+    let hub = build_hub(provider.clone());
+    // 老会话的白名单：改名前的写法
+    let id = hub
+        .create_session(wem_protocol::session::AgentConfig {
+            model: "mock-1".to_string(),
+            working_dir: dir.clone(),
+            allowed_tools: vec!["file_read".to_string()],
+            ..Default::default()
+        })
+        .expect("create session");
+    let session = hub.get_session(&id).expect("session");
+    let sub_id = session
+        .spawn_sub_agent("read the probe file", None, None)
+        .await
+        .expect("spawn sub agent");
+    // 工具调用事件走**该 agent 自己的流**（订阅哪个 agent 就只收哪个），
+    // 不能订会话主流——子 agent 的事件不进主 agent 的频道
+    let mut events = hub
+        .subscribe_agent_events(&id, &sub_id)
+        .await
+        .expect("sub agent event stream");
+
+    // 读文件成功 = 该工具的调用结果不标红；工具不存在时执行器回错误结果
+    let mut read_ok = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        let Ok(event) = tokio::time::timeout_at(deadline, events.recv()).await else {
+            break;
+        };
+        if let wem_protocol::event::AgentEvent::ToolCallEnd { is_error, .. } =
+            event.expect("event channel open").event
+        {
+            assert!(!is_error, "旧白名单下 read_file 应可执行，而不是回错误结果");
+            read_ok = true;
+            break;
+        }
+    }
+    assert!(read_ok, "子 agent 应该真的执行了一次工具调用");
+}
+
 /// 子 agent run 半途失败（provider 硬错）且从未 send_to_main：主 agent 必须
 /// 收到讣告——失败静默时父侧只能靠人肉发现「没回话」，spawn 的「结果会
 /// 到达」承诺在失败路径落空

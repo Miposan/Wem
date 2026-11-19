@@ -62,6 +62,20 @@ fn normalize_name(name: &str) -> String {
         .collect()
 }
 
+/// 把一份工具名清单（例如会话配置里的 allowed_tools）归一成注册表里的规范名。
+///
+/// 为什么需要：allowed_tools 是**持久化**的，而工具会改名（file_read →
+/// read_file）。老会话存的是改名前的写法，直接拿去做集合求交会被静默剔除，
+/// 子 agent 因此丢掉读文件这类工具（实测：spawn 时继承一份旧名单，只有改名
+/// 前就存在且名字没动过的工具活下来）。归一放在求交之前做，旧名单自愈。
+/// 注册表里确实没有的名字仍然剔除（拼写错误 / 已下架）。
+pub(crate) fn canonicalize_names(names: &[String], available: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .filter_map(|name| resolve_tool_name(name, available).map(|(canonical, _)| canonical))
+        .collect()
+}
+
 /// 把模型给的工具名映射到本工具集里的规范名。
 ///
 /// 先认拼写差异（大小写 / `-` / `_`），再查别名表；都不中返回 None
