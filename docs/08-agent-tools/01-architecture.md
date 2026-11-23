@@ -1,358 +1,254 @@
 # Agent 工具系统
 
-## 一、从一次调用开始
+用户说「修掉这个编译错误，确认测试能过」。模型接着读源码、改文件、跑测试；测试跑得久就转后台；需要查外部 issue 时用 MCP 工具；旧对话里的约束离开上下文之后靠检索找回。这些动作最后都变成模型发出的工具调用：名称加参数，仅此而已。
 
-用户说：“修掉这个编译错误，确认测试能过。”
+工具系统负责：
 
-AI 先读源码、搜索配置，再修改文件，然后运行测试。测试超过等待期后转为后台任务；如果需要查外部 issue，它会使用 MCP 工具；如果长对话里某条旧约束已经离开当前上下文，它会检索自己的持久对话记录；如果需要并行调研，它可以派一个子 Agent。
+1. 负责工具的注册与归组。工具来自内置、插件和 MCP server 三处，它们进同一个工具池，按来源标明归属，可选能力单独标出来。
+2. 负责记录工具状态，并据此给出当前这一步的可用工具面。
+3. 负责向模型提供能力查询。模型没有界面，只能靠 `source_list` 与 `source_get` 看清有哪些工具、哪些当前不可用、缺什么配置。
+4. 负责解析参数并校验。不合规的当场纠正，纠正不了就退回模型，不让坏参数进执行链。
+5. 负责判定这次调用是否安全。从调用里取出路径、命令这些事实，交给权限引擎判放行、询问还是拒绝；执行之后复查输出。
+6. 负责执行工具，并把结果交回模型。结果超限就截断，完整正文落盘，留一个引用给模型按需读取。
+7. 负责管理调用结束后还在运行的东西。命令转后台后登记进任务表，提供查询、输出与停止三个入口。
 
-这些动作最终都会变成模型发出的工具调用：
+```mermaid
+flowchart TB
+    model["模型"] -->|"operation"| toolset["AgentToolSet<br/>当前 Step 的工具面"]
+    registry["ToolRegistry<br/>工具池，按来源归组"] --> toolset
+    toolset --> executor["tool_executor<br/>校验、权限、调度、执行"]
+    executor --> result["ToolResult"]
+    executor --> tasks["TaskRegistry"]
+    registry --> catalog["source_list / source_get"]
+    catalog --> model
+```
+
+## 一、场景与应答
+
+系统要应付的事分六组。每条先写具体场景，再写系统怎么应答。
+
+### 调用
+
+- 工具名写错。模型凭记忆写了 `file_read`，规范名是 `read_file`；或者把参数写进了名字，写成 `read_file path=a.txt`
+  - 应答：先查别名表，把旧名和别家写法归一成规范名，能归一的就照常执行。归一后仍不在当前工具集里，就不执行，结果列出当前可用的工具；名字与某个可用工具用词相同，或编辑距离不超过 3，再补一句改用建议。
+- 参数不合规。模型把超长输出截断成半个 JSON，或者写了单数的 `path`
+  - 应答：参数串先做容错解析，双编码、尾部脏数据、空参都能修，修过会在结果末尾留一句说明。解析不了就退回模型，提示参数无效、疑似输出被截断，并附这个工具的用法。解析成功后归一参数形状，单数 `path` 并进 `files`，再跑工具自己的参数校验，不过同样退回并附用法。
+- 一批调用里有的能并发、有的不能。一次发五个调用，三个读文件、两个跑命令
+  - 应答：按模型给出的顺序推进。连续几个都声明可并发的并成一批同时执行，一批最多 8 个；其余的单独按序执行。结果按模型给出的原始顺序回。
+- 工具连续失败。编译不过，模型每一步发的工具调用都失败
+  - 应答：失败不自动重试，结果原样回给模型，命令类带退出码和 stderr 尾部。整批全部失败的步骤连续到 4 步，这一轮停下：失败结果先落库，再告知模型「已停止：连续 4 步工具调用全部失败」。
+- 调了不在当前工具集里的工具。子 agent 调 `spawn_agent`，或者调一个没启用的来源下的工具
+  - 应答：调用不执行，结果说明这个工具对当前 agent 不可用，并列出当前可用的工具。
+
+### 来源
+
+- 连接断了之后调用。MCP server 在运行期断了线
+  - 应答：调用时发现没连接就重连。重连期间持锁，同时到达的调用排队等同一个结果，不会各建一条连接。传输层失败先重连一次再试；工具自己返回的执行错误不算连接问题，不重连。
+- server 的工具清单变了。server 上线了一个新工具
+  - 应答：server 推来 `tools/list_changed`，注册表把这个 server 的整组工具原子替换，`generation` 加一。正在执行的 Step 继续用它开工时的工具集，下一个 Step 才看到新清单。
+- 两个来源有同名工具。两个 MCP server 都提供 `search`
+  - 应答：安装被拒，错误指名 server、工具名和冲突的另一个来源。先装的保留。
+- 配置里增删了 server
+  - 应答：MCP 连接不在热重载范围。重启后按当前配置重装，配置里删掉的 server 不再安装。
+- 模型给子 agent 的白名单里写了旧名。`spawn_agent` 的 `tools` 参数里写的是 `file_read`，而规范名是 `read_file`
+  - 应答：白名单与工具集求交之前先过别名表，`file_read` 落回 `read_file`。归一后仍不认识的名字被剔除，不报错。
+
+### 任务
+
+- 命令在前台等待期内结束。`cargo check` 跑了四秒，等待期五秒
+  - 应答：前台拿到完整结果，任务登记行撤掉，不留任务。
+- 等待期结束命令还没完。`cargo build` 跑了五秒还没结束
+  - 应答：同一个任务转成后台，前台收到下面这段，其中的任务 id 是示意：
+
+    ```text
+    Still running after 5s; moved to background task bg-a1b2. You can end your turn (the completion notice will wake you) or continue other work in parallel. (task_terminate can stop it if needed.)
+    ```
+
+- 模型一开始就知道要跑很久。要起一个开发服务器
+  - 应答：调用时带 `run_in_background: true`，不等前台等待期，直接返回带任务 id 的结果。`report_every_secs` 设了就按这个间隔推进度并唤醒模型，不设就不推。
+- 想知道任务跑到哪了
+  - 应答：`task_output` 先回一段状态头，写明任务 id、状态、已运行多久、最后输出在多久之前，再回输出尾部。运行中的任务十秒内重复查看会被拒绝，并告诉模型还要等几秒；已结束的任务随时可读。
+- 任务结束了
+  - 应答：完成和失败各发一条通知，通知会唤醒模型。被停止的任务不发通知。通知文本：
+
+    ```text
+    Background task completed (exit 0): cargo test
+
+    Output tail:
+    …
+    ```
+
+    ```text
+    Background task failed: cargo build
+
+    Reason:
+    …
+    ```
+
+- 长时间没有新输出
+  - 应答：满 30 分钟没有任何通知送达，提醒模型一次，附已运行时长和最后几行输出。提醒不终止任务，停不停由模型决定；继续静默，下一个 30 分钟再提醒。
+- 任务卡住，或者不需要了
+  - 应答：`task_terminate` 请求停止，回「任务 bg-a1b2 已请求停止。」；任务已经结束则回「任务 bg-a1b2 已结束。」。停止后任务落成 `Cancelled`。
+- daemon 崩溃后重启
+  - 应答：持久登记里还在运行的任务恢复成失败，原因标明 daemon 中断。输出文件原样保留，可以读。不自动续跑。
+
+### 权限
+
+- 危险命令。`rm -rf`、`git push --force`
+  - 应答：执行前从调用里取出路径和命令，连同外部来源给的风险提示一起交给权限引擎。命中危险模式就拒绝或转成一次审批，拒绝的结果写明是哪个工具被拒。
+- hook 要拦，或者要问用户
+  - 应答：PreToolUse hook 说阻止，这次调用不执行，结果写明被 hook 阻止和原因。hook 说要问用户，转成一次真实审批，与权限引擎的询问走同一条通道；引擎已经在问时保留引擎那份理由，不叠第二问。
+- hook 挂了或者超时
+  - 应答：PreToolUse 是把关点，hook 执行失败或超时都按拒绝处理。其他事件的 hook 失败只记日志。
+- 没人审批
+  - 应答：审批等待有超时。超时、取消或通道关闭都按拒绝。
+- 用户选了「始终允许」
+  - 应答：规则写进权限引擎，下一步生效。
+
+### 结果
+
+- 单条结果太大。一条 60KB 的输出
+  - 应答：完整正文写进会话数据目录，生成 `ToolArtifactRef`。正文缩成最多 2,000 字符的预览，在窗口后半段的最后一个换行处收尾。
+- 一批结果总量超预算
+  - 应答：超出当前剩余额度的结果，完整正文落盘或缩短已有预览，artifact 引用不变。
+- 模型窗口很小
+  - 应答：Composer 按模型窗口再收紧一次工具结果，只改模型可见的副本，artifact 路径保留。
+- 落盘失败。磁盘满了，或者没有写权限
+  - 应答：保留完整正文、放弃 artifact，这次调用仍算成功。
+- 读落盘文件又产生落盘文件
+  - 应答：`read_file` 不落盘，读到的内容按预算截断或直接进上下文。
+
+### 演进
+
+- 新增一类来源。接一个新的外部工具协议
+  - 应答：实现 `ToolProvider`，不动执行链。
+- 新增一个工具
+  - 应答：注册一个条目。声明、目录、权限、执行链自动接上。
+
+## 二、分类与生命周期归属
+
+判据一条：一样东西的状态活多久。活多久决定谁持有它，谁持有决定重启后怎么办。
+
+| 种类 | 例子 | 状态活多久 | 谁持有 | 重启后 |
+| --- | --- | --- | --- | --- |
+| 无状态工具 | `read_file`、`grep`、前台 `shell_exec` | 一次调用 | 执行链 | 不用处理 |
+| 依赖配置或连接的工具 | `web_search`（key）、MCP 工具（连接） | 跨调用 | key 在配置里，连接在 `McpManager` | 配置还在就可用；连接按需重连 |
+| 任务 | 转后台的 `shell_exec` | 跨调用，可跨重启 | `TaskRegistry` | 运行中的标成被中断 |
+| 外部来源 | MCP server、插件 | 随安装 | 来源与 `ToolProvider` | 按配置重装 |
+| 协议操作 | `spawn_agent`、`send_to_main` | 运行时 | 各自的域 | 注入即有 |
+
+三条分界线。
+
+无状态工具与任务的界线在调用结束后还有没有东西活着。同一个 `shell_exec`，前台跑完是无状态，转后台就是任务。
+
+依赖配置或连接的工具不另立实体。`web_search` 的 key 是配置，没配就不注册这个工具，配上就注册。MCP 的连接是真资源，归管连接的 `McpManager`，注册表只记有哪些工具。
+
+任务与外部来源的界线在活的东西是一次调用的产物，还是一组工具的出身。后台命令是产物，进任务表；server 是出身，进来源管理。
+
+协议操作不是能力，是控制面。它由域注入，由域决定给谁，工具系统只让它以工具调用的形式出现。
+
+## 三、持久化与装卸
+
+### 什么会留下来
+
+| 层 | 内容 | 存在哪 | 重启后 |
+| --- | --- | --- | --- |
+| 声明 | 有哪些工具、什么规格 | 不存 | 按来源和配置重装 |
+| 配置 | key、启用项 | `wem.json`、`agents.config` | 原样 |
+| 运行态 | MCP 连接、任务进程与输出缓冲 | 不存 | 连接按需重连；进程随 daemon 结束 |
+| 任务登记 | 后台任务的状态与输出文件 | `background_tasks` | 运行中的标成被中断 |
+
+声明和配置是事实，其余都能重建。工具白名单只存在于运行时，不落盘。它曾经被存进会话配置，工具改名之后，老会话派出的子 agent 因为名单里是旧名而拿不到读文件工具。
+
+### 外部来源的安装
+
+外部来源通过 `ToolProvider` 安装：
+
+```rust
+pub trait ToolProvider: Send + Sync {
+    fn info(&self) -> ToolProviderInfo;
+    fn install(&self, registry: &ToolRegistry) -> Result<(), String>;
+}
+```
+
+MCP 是目前唯一的实现。daemon 启动时逐个连接 server、取工具清单，再调 `replace_mcp_tools` 整组装入。装之前校验三件事：每个工具的规格完整，同一个 server 内不重名，不与别的来源重名。任何一件不过，整组拒装。同名 server 的旧集合先移除再写入，一次替换完成。
+
+Provider 只负责安装声明。校验、权限、执行、hook、结果处理和任务登记都走统一执行链。它拿到的是共享引用，靠 `ToolRegistry` 内部的锁换掉一个来源的条目，不重建整张表。
+
+连接归 `McpManager`，每个 server 一份连接状态。运行期 server 的清单变化走 `tools/list_changed`，同样整组替换。
+
+## 四、前台转后台与多任务管理
+
+### 两个入口
+
+同一个任务表，两个入口，区别只在模型怎么表达「我要它跑很久」。
+
+模型一开始就知道要跑很久，调用时带上 `run_in_background`：
 
 ```json
 {
-  "name": "read_file",
-  "arguments": "{\"path\":\"src/main.rs\"}"
+  "name": "shell_exec",
+  "arguments": {
+    "command": "cargo build --release",
+    "run_in_background": true,
+    "report_every_secs": 60
+  }
 }
 ```
 
-模型只输出名称和参数。工具系统回答四个问题：
+调用立即返回带任务 id 的结果，不等命令结束。`report_every_secs` 不设就完全不推，只在终态和静默提醒时联系模型。
 
-```text
-当前 Agent 能看到什么动作
-参数是否有效、是否允许执行
-动作由谁执行、结果怎么返回
-调用后是否留下需要管理的任务或对象
-```
+模型没预料到会久，按普通调用发，最多等 `timeout_secs`（默认 5 秒）。等待期内跑完，前台拿完整结果。等待期到了还没完，系统自动把同一个任务转成后台，前台收到「Still running after 5s; moved to background task …」，之后由任务发完成通知。
 
-对应的四个概念是：
+### 交接只有一方拿到结果
 
-```text
-ToolAppId      App 的标识（builtin: / mcp: / plugin:）
-operation      模型可调用的动作
-AgentToolSet   当前 Step 的动作快照
-TaskRegistry   长期任务与复杂对象控制面
-```
+前台等待和转后台互斥。等待期内进程退出，前台完成优先，直接返回完整结果，任务登记行撤掉。等待期到了进程还在，转后台优先，前台拿到带任务 id 的结果，之后由任务发完成通知。
+
+两边都拿到或两边都拿不到都是 bug。这条规则来自一次实拍的事故：转后台的命令跑完了，模型却一直没收到通知。
+
+### 转后台之后
+
+模型拿到任务 id 后有三个动作。
+
+`task_list` 每个任务回一行，写明类型、id、状态、开始时间和命令摘要。状态是 `running`、`done (exit 0)`、失败原因或 `cancelled`。没有任务时回「No long-running tasks.」。
+
+`task_output` 回一段状态头和输出尾部，一次可以读 1 到 5 个任务，单个任务的失败只影响自己那段。
+
+`task_terminate` 回「任务 bg-a1b2 已请求停止。」或「任务 bg-a1b2 已结束。」。
+
+### 规则
+
+任务互相独立。它们并发跑，互不阻塞。agent 不调度任务，只看状态、读输出、按需停止。
+
+不阻塞等待。`sleep` 一类纯等待命令直接拒绝，理由写在结果里：后台任务完成会自己通知，要等就结束本轮。
+
+参数不可改。任务登记后参数不变，要改就停掉重建。
+
+不自动接续。任务结束只发通知，下一步做什么由模型决定，任务之间不链式触发。
+
+### 归属
+
+任务行记创建它的 agent。子 agent 只看得到自己的任务，主 agent 看得到全会话的。完成通知回到发起任务的那个 agent。
+
+### 状态机
 
 ```mermaid
-flowchart TB
-    model["模型"] -->|"operation"| toolset["AgentToolSet"]
-    registry["AppRegistry<br/>App + operation"] --> toolset
-    toolset --> executor["统一执行链"]
-    executor --> result["ToolResult"]
-    executor --> tasks["TaskRegistry"]
-    registry --> appview["AppView<br/>app_list / app_get"]
-    appview --> model
+stateDiagram-v2
+    [*] --> Running: 创建或转后台
+    Running --> Done: 进程退出，带退出码
+    Running --> Failed: 启动或等待失败、输出落盘失败、daemon 中断
+    Running --> Cancelled: task_terminate 或会话销毁
 ```
 
-## 二、App 与 operation
+退出码不是 0 也是 `Done`，退出码记在状态里。`Failed` 只表示命令没跑成，或者结果没保住。终态落定后，迟到的回调不改写。
 
-App 是能力包，operation 是具体动作。
+### 实现要点
 
-```text
-builtin:filesystem
-  read_file
-  write_file
-  apply_patch
+任务带归属域，今天是 Shell 一种；`Source` 留给将来由某个来源托管的长任务，目前没有生产者。形态名是单独的字符串，加一种对象不用改枚举。
 
-builtin:shell
-  shell_exec
+后台命令的完整输出持续写 `bg-<id>.txt`，stdout 与 stderr 由任务自己的异步输出状态串行追加。等待写盘时通过异步锁对管道施加背压，不占 tokio worker。内存侧每个流只保留最后 2 MiB 和丢弃字节数。写文件失败会把任务落成失败，原因标输出落盘失败，不会一边丢结果一边报完成。
 
-builtin:tasks
-  task_list
-  task_output
-  task_terminate
-
-builtin:history
-  history_search
-
-mcp:github
-  mcp__github__create_issue
-  mcp__github__list_pull_requests
-```
-
-模型调用 operation，不调用“文件系统 App”或“Shell App”这样的抽象整体。App 负责目录、归组、状态和来源；operation 保留精确参数契约。
-
-`ToolAppId` 使用三种前缀，且只标识真正的 App：
-
-```text
-builtin:<name>
-mcp:<server>
-plugin:<id>
-```
-
-会话运行时注入的协议操作会进入模型工具面，但它们没有 `ToolAppId`，因此不会出现在 App 目录里。
-
-## 三、App 查询控制面
-
-Agent 可以先用两个只读工具了解能力面：
-
-```text
-app_list    列出 App、标题、静态状态、运行态和披露状态
-app_get     查询一个 App 的 detail 与 operation 目录
-```
-
-它们属于 `builtin:app-control`。
-
-两个工具都把 `AppRegistry::app_view` 产出的 `ToolAppView` 渲染成文本。状态行是三段拼接：静态状态、运行态、披露状态。
-
-```text
-<app_id> — <title> [<status>; <运行态>; <披露状态>]
-<overview>
-```
-
-- 静态状态是 `ToolAppStatus`，只有 `Ready` 和 `NeedsConfig`；`builtin:web` 缺 `web_search` 时补一行占位 operation，状态算 `NeedsConfig`。
-- 运行态来自 `AppHost` 的 `AppState`，取 `running`、`stopped`、`failed`；进程内 App 在首次 operation 调用时进入 `running`。
-- 披露状态由 `app_ops::disclosure_status` 算出：`direct`（核心 App，直接进入工具面）、`enabled`、`deferred`（已启用但超出 schema 预算）、`opt-in`（未启用的可选 App）。
-
-`builtin:web` 在 `web_search` 未配置时，`app_get` 的输出是这样：
-
-```text
-builtin:web — Web [NeedsConfig; stopped; opt-in]
-1 installed operations
-Detail: web_search requires Tavily configuration
-Operations:
-- web_fetch [available] — Fetch a URL and return markdown
-- web_search [unavailable] — Search the web
-  Reason: web_search requires Tavily configuration
-```
-
-MCP server 只有成功安装 operation 后才会出现在目录里；连接断开后的状态展示属于后续 MCP 生命周期工作。
-
-查询目录不等于授权。`app_get` 列出的 operation 仍要进入当前 `AgentToolSet`，通过参数校验和权限引擎，才能执行。
-
-## 四、AppRegistry 与 AgentToolSet
-
-`AppRegistry` 是进程级工具池。每个条目包含：
-
-```text
-ToolAppId          所属 App；运行时协议操作为 None
-ToolHandler        Plain / Fs / Shell 执行形态
-ToolOrigin         安装来源
-provider_verdict   外部工具附带的静态风险结论
-ToolSpec           operation 规格
-```
-
-文件工具实现 `FsTool`，交出路径事实；命令工具实现 `ShellTool`，交出命令事实；普通工具走 `Plain`。同一个工具对象只保存一份。
-
-安装来源由 `ToolOrigin` 表示：
-
-```rust
-pub enum ToolOrigin {
-    BuiltIn,
-    Runtime,
-    Mcp { server: String },
-    Plugin { id: String },
-}
-```
-
-Agent 不直接面对整个工具池。每个 Step 用这些输入解析动作面：
-
-```text
-AppRegistry
-AgentConfig.allowed_tools
-AgentConfig.enabled_apps
-ToolRole
-tool_schema_budget
-→ AgentToolSet
-```
-
-解析入口是 `AgentToolSet::resolve`（`agent/tools/tool_surface.rs`）。`allowed_tools` 只对子 Agent 起裁剪作用：父级给它哪几样，它就只该有哪几样。主 Agent 一律跟着注册表走，内核新增、删除、改名工具，下一步自动生效。这条规则的原因是老会话的 `allowed_tools` 是创建时物化的「当时的全部工具」，主 Agent 若也按它裁剪，后加的内置工具（history_search / timer / app_list 等）在这些会话里永远不可见。`ToolRole` 区分主 Agent 和子 Agent。`spawn_agent / fork_current / release_agent / send_to_sub_agent / send_to_main` 是会话运行时注入的协议操作：它们必须以工具调用形式发给模型，但不是工具 App，也不出现在 `app_list / app_get` 中。
-
-工具面分两层。文件、搜索、Shell、历史检索、任务、App 查询、用户交互和系统时间属于核心 coding App，直接进入 `AgentToolSet`。Web、MCP 和其他非核心 App 属于可选 App：`app_list / app_get` 总是展示当前角色可发现的目录，但未启用时不展开 operation schema；模型调用 `app_set_enabled` 后，配置写入 `agents.config`，下一个 Step 才进入声明面。可选 App 只有被**点名**才进候选：`enabled_apps` 里点了这个 App，或 `allowed_tools` 里点了它的某个 operation。不是「白名单非空就把所有可选 App 拉进来」。
-
-`builtin:shell` 始终是一个 App，PowerShell、pwsh、cmd、sh 和 bash 是它内部的可替换 backend，不拆成多个 App。`app_get` 显示当前 backend；模型通过同一个 `shell_exec` operation 使用它。
-
-`tool_schema_budget` 默认 16,384 token。核心工具不受它影响；可选 App 按 App 为单位进入声明面，超过预算的标记为 deferred，`app_list / app_get` 仍能看见它。`app_set_enabled` 启用一个会超预算的 App 时会失败，需要先禁用其他可选 App。值为 0 表示不限制可选 schema。
-
-```text
-主 Agent 不能看到 send_to_main
-子 Agent 不能看到 spawn_agent / agent_list / fork_current / release_agent
-子 Agent 不能看到 send_to_sub_agent / ask_user
-```
-
-两张排除表是 `tool_surface.rs` 里的 `MAIN_AGENT_EXCLUDED_TOOLS` 和 `SUB_AGENT_EXCLUDED_TOOLS`。白名单能裁掉工具能力，裁不掉 `PROTOCOL_TOOLS` 里的回传通道：子 Agent 拿不到 `send_to_main`，任务跑完也交不回结果。
-
-`AgentToolSet` 是 Step 快照。模型声明、系统提示里的工具说明和执行时成员判断使用同一份集合。工具池变化只影响后续 Step。
-
-## 五、ToolSpec
-
-每个 operation 注册时生成一份 `ToolSpec`：
-
-```rust
-pub struct ToolSpec {
-    pub name: String,
-    pub overview: String,
-    pub description: String,
-    pub input_schema: serde_json::Value,
-    pub usage: String,
-}
-```
-
-字段分工：
-
-| 字段         | 用途                      |
-| ------------ | ------------------------- |
-| name         | 调用键、权限匹配键        |
-| overview     | App 目录中的一句话说明    |
-| description  | 模型 API 请求里的用途说明 |
-| input_schema | 参数结构                  |
-| usage        | 系统提示中的使用指南      |
-
-发给模型的 `ToolDef` 是窄投影：
-
-```text
-name
-description
-input_schema
-```
-
-`ToolSpec::from_parts` 把 `description` 的第一句（到换行、`.` 或 `。` 为止）填进 `overview`，所以目录里的一句话说明和模型看到的描述不会各写一份。`Tool::summary(args, result)` 是一次调用后的动态界面摘要。
-
-工具实现 `Tool` trait：
-
-```rust
-#[async_trait]
-pub trait Tool: Send + Sync {
-    fn name(&self) -> &str;
-    fn description(&self) -> &str;
-    fn input_schema(&self) -> serde_json::Value;
-    fn prompt(&self) -> &str { "" }
-    fn spec(&self) -> ToolSpec;
-    fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String;
-    fn is_concurrency_safe(&self, args: &serde_json::Value) -> bool { false }
-    fn result_spill_limit_chars(&self) -> Option<usize> { Some(50_000) }
-    fn validate_input(&self, args: &serde_json::Value) -> Result<(), String> { Ok(()) }
-
-    async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult;
-}
-```
-
-默认策略保守：默认不并发，文字结果超过五万字符时完整落盘，参数没有额外语义校验。`read_file` 返回 `None`，表示读取 artifact 的结果不再落盘，避免“读落盘文件又生成新落盘文件”的循环。
-
-## 六、执行链
-
-一次调用按固定顺序执行：
-
-```mermaid
-sequenceDiagram
-    participant M as 模型
-    participant L as AgentLoop
-    participant S as AgentToolSet
-    participant P as PermissionEngine
-    participant T as Tool
-    participant R as TaskRegistry
-
-    M->>L: tool_call
-    L->>S: 查找 operation
-    L->>L: parse + validate
-    L->>P: ToolFacts
-    P-->>L: Allow / Ask / Deny
-    L->>T: execute
-    T-->>L: ToolResult
-    T->>R: register or update task
-    L-->>M: tool_result / task handle
-```
-
-执行链负责：
-
-```text
-成员判断
-schema 与语义校验
-路径和命令事实收集
-权限判定与审批
-Hook
-并发调度
-结果截断与大输出落盘
-长任务登记
-```
-
-Shell 的模型面适配层只解析一种调用形态：跑一条新命令。解释器启动、权限事实和前台、后台命令编排在 `agent::shell` 域内完成。待执行的命令作为命令事实交给权限引擎，危险命令在启动前完成判定。
-
-工具结果超过自身上限时会保存到会话数据目录，正文只留最多 2,000 字符的预览，并把 `ToolArtifactRef` 留在 `ToolResult` 内容块里。预览优先在窗口后半段的最后一个换行处结束，避免模型看到半行。完整结果不再依赖预览字符串尾部的「文件在哪」提示；后续上下文裁剪只处理正文，路径和原始大小仍然是结构化事实。
-
-落盘发生在 `PostToolUse` 之后，hook 追加的检查输出也属于完整结果。artifact 保留到 Session 销毁，不在热路径上按数量淘汰，避免旧历史还引用路径时文件已经被删。
-
-落盘失败时保留完整正文并放弃 artifact；工具调用本身仍然成功，由后续上下文预算和历史检索继续兜底。
-
-```mermaid
-flowchart TB
-    output["工具原始输出"] --> exempt{"工具允许落盘？"}
-    exempt -- "否" --> batch
-    exempt -- "是" --> single{"超过 50,000 字符？"}
-    single -- "是" --> artifact["完整正文落盘<br/>生成 ToolArtifactRef"]
-    artifact --> preview["正文缩为最多 2,000 字符预览"]
-    preview --> batch{"同批可落盘结果总量<br/>超过 200,000 字符？"}
-    single -- "否" --> batch
-    batch -- "超出当前剩余额度" --> spill["完整正文落盘<br/>或缩短已有预览"]
-    batch -- "未超出 / 工具豁免" --> context
-    spill --> context["Composer 按模型窗口<br/>继续公平收紧正文"]
-    context --> request["模型请求<br/>正文预览 + artifact 路径"]
-```
-
-同一条结果可能先经过单工具上限，再经过整批结果预算。第二次收缩只缩短预览，不会覆盖指向原始正文的 `ToolArtifactRef`。批级预算会把剩余额度算进预览大小；某个结果落盘后，后续短结果仍可继续使用剩余预算。
-
-最后一道是模型上下文预算：小窗口使用更小的工具结果上限。此时只改模型可见副本，已有 artifact 路径继续保留；没有 artifact 的完整结果仍在 `AgentMessageLog` 中，可以用 `history_search` 找回。
-
-并发安全调用可以进入并发批，上限 8；非并发安全调用串行。结果最后按模型原始顺序返回。
-
-## 七、TaskRegistry
-
-调用结束后可能留下：
-
-```text
-后台命令
-子 Agent
-未来 App 复杂对象
-```
-
-这些对象的内部实现不同，但外部管理问题相同：
-
-```text
-属于谁
-什么状态
-输出在哪里
-怎么停止
-结束后怎么通知
-```
-
-每个 Session 拥有自己的 `TaskRegistry`；它保存本会话的外部控制面：
-
-```text
-id
-agent_id
-kind          所属域 + 对象 kind
-name / summary
-status
-output
-stop
-started_at / updated_at
-```
-
-`TaskKind` 是开放标识：归属域（`TaskDomain`）只有 `Shell` 和 `App(ToolAppId)` 两种，形态名单独存一个字符串，加一种对象不用改枚举。当前只有一种形态：
-
-```text
-shell / background-command
-builtin:indexer / build    未来 App 对象的样例形态
-```
-
-状态只有四个：
-
-```text
-Running
-Done { exit }
-Failed(TaskFailureReason)
-Cancelled
-```
-
-`TaskFailureReason` 是结构化原因，分四种：命令启动或等待失败（`CommandFailed`）、子 Agent 执行失败（`SubAgentFailed`）、输出持久化失败（`OutputPersistenceFailed`）、旧 daemon 退休后恢复的登记（`DaemonInterrupted`）。非零退出仍由 `Done { exit }` 表示；失败类别不靠解析错误文本判断。
-
-后台命令的完整输出持续写 `bg-<id>.txt`。stdout/stderr 由任务自己的异步输出状态串行追加，文件句柄是 `tokio::fs::File`；等待写盘时通过异步锁对管道施加背压，不占用 tokio worker。内存侧每个流只保留最后 2 MiB 和丢弃字节数，长构建不会按时间序、stdout、stderr 各保存一份无界全文。输出目录或文件写失败会把任务落定为 `Failed(OutputPersistenceFailed)`，不会一边丢失落盘结果一边报告 `Done`。
-
-落定使用 CAS：`TaskRegistry::settle` 只对 `Running` 行生效，迟到的退出或取消回调覆盖不了先到的终态。
-
-登记行不带进度投影：真正需要「进度」的实体（例如后台命令的增量输出）经各自的输出源表达，不为「以后可能有的 App 对象」预付进度通道。终态由 `TaskGuard::finish` 落定并通知所属 Agent。
-
-创建者声明输出和停止入口：
+登记行不带进度，需要进度的对象经各自的输出源表达：
 
 ```rust
 pub trait TaskOutputSource: Send + Sync {
@@ -367,87 +263,186 @@ pub trait TaskStop: Send + Sync {
 }
 ```
 
-`task_list` 只列当前仍有生命周期的对象，可按 App 过滤；终态登记行仍保留在表里，`task_output` 用完成消息里的 id 继续读取结果，只有 `TaskRegistry::prune` 超过保留条数时才淘汰最旧的终态行。`task_output` 和 `task_terminate` 统一调用登记行入口，不理解对象内部实现。
+`task_list` 只列仍在运行的任务。终态行留在表里，`task_output` 用完成通知里的 id 继续读，超过 20 条时淘汰最旧的。
 
-`task_output` 一次可以读 1 到 5 个 id，单个任务失败只影响自己那一段。运行中的任务同一 id 有 10 秒节流，重复查会直接被拒。每次返回都带状态头（kind、状态、已运行时长、最后输出在多久之前），没有新输出时说清「已运行多久、最后一次写出在多久之前」，模型据此判断是刚启动、在编译还是卡住了。
+子 agent 不在这个域里。`task_list`、`task_output`、`task_terminate` 只服务后台命令。子 agent 的发现、续聊、释放分别走 `agent_list`、`send_to_sub_agent`、`release_agent`，结果由 `send_to_main` 交回。界面上的执行单元条把两类对象显示在一起，那是呈现层，不是控制面。
 
-**子 Agent 不在 task 域。** `task_list` / `task_output` / `task_terminate` 只服务 shell 域（后台命令）。子 Agent 是对话伙伴，生命周期与控制面都不同：发现靠 `spawn_agent` 返回的 id，续聊用 `send_to_sub_agent`，释放槽位用 `release_agent`；它的结果由 `send_to_main` 交回，不走输出流。UI 的执行单元条仍然统一展示两类对象，那是呈现层，不是控制面。
+## 五、契约与规则
 
-## 八、App 私有状态
+系统里有四个对象。来源拥有一组条目，一次调用选中一个条目，可能留下一个任务。
 
-未来复杂 App 的内部可能维护索引图、浏览器会话、构建依赖图等私有状态。这类状态由 App 自己存储与管理，`TaskRegistry` 不保存指向它的引用。等第一个真实复杂 App 出现、恢复需求明确之后，再按其需要设计持久化。后台命令继续写 `background_tasks`，子 Agent 继续写 `agents`。
+三个契约管住扩展方式。
 
-## 九、来源安装
-
-外部来源通过 `ToolProvider` 安装：
+`ToolEntry` 管登记，一个条目说明这个动作是什么、归谁、怎么执行：
 
 ```rust
-pub trait ToolProvider: Send + Sync {
-    fn info(&self) -> ToolProviderInfo;
-    fn install(&self, registry: &AppRegistry) -> Result<(), String>;
+pub struct ToolEntry {
+    pub source: Option<SourceId>, // 归属来源；运行时注入的协议操作为 None
+    pub handler: ToolHandler,      // Plain / Fs / Shell
+    pub origin: ToolOrigin,
+    pub provider_verdict: Option<ToolVerdict>, // 外部来源给的静态风险提示
+    pub spec: ToolSpec,
 }
 ```
 
-Provider 只安装声明；校验、权限、执行、Hook、结果处理和任务登记都走统一执行链。它拿的是共享引用，靠 `AppRegistry` 内部的锁换掉一个来源的条目，不重建整张表。
+`TaskOutputSource` 与 `TaskStop` 管任务，见上一节。`AgentToolSet::resolve` 管可见性，见下文。
 
-同一来源按组替换：
+### 规格
 
-```text
-校验新集合
-移除旧集合
-写入新集合
-递增 generation
+每个 operation 注册时生成一份 `ToolSpec`：
+
+```rust
+pub struct ToolSpec {
+    pub name: String,
+    pub overview: String,
+    pub description: String,
+    pub input_schema: serde_json::Value,
+    pub usage: String,
+}
 ```
 
-当前 Step 继续使用快照，下一个 Step 消化变化。
+`name` 是调用键和权限匹配键。`overview` 是目录里的一句话说明。`description` 给模型请求。`input_schema` 是参数结构。`usage` 进系统提示的使用指南。发给模型的声明只取名称、描述、参数结构三样。`overview` 取 `description` 的第一句，目录里的一句话与模型看到的描述不会各写一份。
 
-卸载定义不自动销毁已创建的对象。来源卸载时要说明是否停止运行中任务、保留输出、释放进程或子 Agent，以及历史审计如何标记来源。
+工具实现 `Tool` trait：
 
-## 十、实施状态
+```rust
+#[async_trait]
+pub trait Tool: Send + Sync {
+    fn name(&self) -> &str;
+    fn description(&self) -> &str;
+    fn input_schema(&self) -> serde_json::Value;
+    fn prompt(&self) -> &str { "" }
+    fn spec(&self) -> ToolSpec { … } // 默认由 name、description、input_schema、prompt 拼出
+    fn summary(&self, args: &serde_json::Value, result: &ToolResult) -> String;
+    fn is_concurrency_safe(&self, args: &serde_json::Value) -> bool { false }
+    fn result_spill_limit_chars(&self) -> Option<usize> { Some(50_000) }
+    fn validate_input(&self, args: &serde_json::Value) -> Result<(), String> { Ok(()) }
 
-已实施：
-
-```text
-App 归组
-ToolSpec
-AppView
-app_list / app_get
-AgentToolSet 快照
-统一执行链
-开放 TaskKind
-task_list 按 App 过滤
-MCP 启动安装与 tools/list_changed 动态刷新
-generation 与来源原子替换
-历史记录检索
-渐进披露
+    async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult;
+}
 ```
 
-尚未实施：
+默认策略保守：默认不并发，文字结果超过五万字符就落盘，参数没有额外语义校验。`read_file` 把落盘上限设成 `None`，避免读一个落盘文件又生成新的落盘文件。
 
-```text
-allowed_apps 策略
-真实复杂 App Producer
-复杂对象持久化与恢复协议
-来源卸载资源清理
+### 一次调用
+
+```mermaid
+sequenceDiagram
+    participant M as 模型
+    participant L as AgentLoop
+    participant P as PermissionEngine
+    participant H as PreToolUse hook
+    participant T as Tool
+    participant R as TaskRegistry
+
+    M->>L: tool_call
+    L->>L: 解析参数、归一形状、参数校验
+    L->>P: 路径与命令事实
+    P-->>L: Allow / Ask / Deny
+    L->>H: 工具与参数
+    H-->>L: Pass / Ask / Block
+    L->>T: 按能否并发调度后执行
+    T-->>L: ToolResult
+    T->>R: 长任务登记
+    L-->>M: tool_result
 ```
 
-## 附录：内置 App
+能不能跑只有一个判定点，在调度阶段。权限引擎先判，hook 的结论与它合成一条。直接放行和审批后放行两条执行路径都经过这一点。引擎已经拒绝的调用不再跑 hook：hook 只能收紧，收不动一个拒绝。权限判定留痕，放行记 debug，拒绝和询问记 info。
 
-| App                   | operation                                                                                                             |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| builtin:filesystem    | `read_file`、`write_file`、`apply_patch`                                                                        |
-| builtin:search        | `glob`、`grep`                                                                                                    |
-| builtin:shell         | `shell_exec`                                                                                                        |
-| builtin:history       | `history_search`                                                                                                    |
-| builtin:system        | `current_time`、`timer`                                                                                             |
-| builtin:interaction   | `ask_user`                                                                                                          |
-| builtin:app-control   | `app_list`、`app_get`                                                                                             |
-| builtin:tasks         | `task_list`、`task_output`、`task_terminate`                                                                    |
-| builtin:web           | `web_fetch`、`web_search`（可选 App）                                                                             |
-| `mcp:<server>`       | 该 server 安装的 MCP 工具（可选 App）                                                                                |
+Shell 的模型面只解析一种形态：跑一条新命令。解释器启动、权限事实、前台与后台的编排都在 `agent::shell` 域内完成。待执行的命令作为命令事实交给权限引擎，危险命令在启动前就判掉。
 
-`web_search` 需要 Tavily 配置。知识库不注册 agent 工具：文档编辑由前端编辑器经 ws knowledge RPC 直连 daemon 存储完成，不经模型。
+### 可见性
 
-`history_search` 只查询当前执行 Agent 的追加历史。模型提交查询词、结果数和邻域条数；工具从 `ToolContext` 取得当前 `session_id` 和 `agent_id`，通过 `HistoryQuerySource` 取得对应 `AgentMessageLog` 的检索结果。主 Agent 的运行身份是 `main`，查询源会把它映射成存储键 `main-{session_id}`；子 Agent 直接使用自己的 `agent_id`。因此主 Agent 与子 Agent 不会互相读取历史。
+`AgentToolSet::resolve`（`tool_surface.rs`）在 Step 组装开始时解析一次，之后模型声明和工具执行都用这份快照。解析顺序：
 
-子 Agent 控制动作由会话运行时注入：主 Agent 可用 `spawn_agent`、`agent_list`、`fork_current`、`send_to_sub_agent`、`release_agent`；子 Agent 可用 `send_to_main`；两者都可用 `app_set_enabled`。它们是运行时协议操作，不是内置 App，注册来源是 `ToolOrigin::Runtime`。
+1. 白名单先过别名表归一。
+2. 协议工具保留，白名单裁不掉。
+3. 主 agent 跟着工具池走，只去掉该角色排除的项。子 agent 只留白名单里的工具，再去掉该角色排除的项。
+4. 有来源的条目里，核心来源直接入选。可选来源要被点名：启用项里有它，或者白名单点了它的某个 operation。
+5. 可选来源按整组算 schema 开销。装得下就整组入选，装不下整组推迟，目录里仍然看得到。
+
+`allowed_tools` 只对子 agent 起裁剪作用：父级给它哪几样，它就只该有哪几样。主 agent 一律跟着注册表走，内核新增、改名或删除工具，下一步自动生效。回传通道是例外：子 agent 拿不到 `send_to_main` 就交不回结果，所以协议工具不进白名单裁剪，由角色排除表单独管。
+
+来源分核心与可选两层。文件、搜索、Shell、历史检索、任务、目录查询、用户交互和系统时间是核心来源，直接进声明面。Web、MCP 和其他非核心来源是可选来源：目录里始终可见，没被点名就不展开 schema。模型调用 `source_set_enabled` 之后，启用项写进 `agents.config`，下一个 Step 才进声明面。启用一个会超预算的来源会失败，要先禁用别的。
+
+
+### 目录
+
+目录回答「声明面之外还有什么」，单位是来源。两个只读动作都只列当前可发现的来源。
+
+`source_list` 每个来源回一行：`id [状态; 运行态; 披露] — 标题`，下面接说明行。状态是 `Ready` 或 `NeedsConfig`，运行态来自 `PluginHost`，披露是 `direct`、`enabled`、`deferred`、`opt-in` 之一。
+
+`source_get` 回一个来源的状态行、说明和它的 operation 清单。查到不等于能执行：operation 仍要进入当前声明面，通过参数校验和权限引擎之后才能跑。
+
+`web_search` 没有配置时不注册。目录给它所在的来源补一行占位 operation，状态算成待配置，提示只有一处。摘要里的条数与下面列出的 operation 同源。
+
+### 结果成形
+
+```mermaid
+flowchart TB
+    output["工具原始输出"] --> exempt{"工具允许落盘？"}
+    exempt -- "否" --> batch
+    exempt -- "是" --> single{"超过 50,000 字符？"}
+    single -- "是" --> artifact["完整正文落盘<br/>生成 ToolArtifactRef"]
+    artifact --> preview["正文缩为最多 2,000 字符预览"]
+    preview --> batch{"同批可落盘结果总量<br/>超过预算？"}
+    single -- "否" --> batch
+    batch -- "超出当前剩余额度" --> spill["完整正文落盘<br/>或缩短已有预览"]
+    batch -- "未超出 / 工具豁免" --> context
+    spill --> context["Composer 按模型窗口<br/>再收紧一次"]
+    context --> request["模型请求<br/>正文预览 + artifact 路径"]
+```
+
+落盘发生在 `PostToolUse` 之后，hook 追加的检查输出也属于完整结果。同一条结果可能先过单工具上限，再过整批预算。第二次收缩只缩短预览，不会覆盖 `ToolArtifactRef`。没有 artifact 的完整结果仍在 `AgentMessageLog` 里，可以用 `history_search` 找回。
+
+artifact 保留到 Session 销毁，不在热路径上按数量淘汰，否则旧历史还引用路径时文件已经被删。
+
+### 阈值
+
+| 名称 | 取值 | 防什么 |
+| --- | --- | --- |
+| 工具名建议距离 | 3 | 建议离题。用词相同或距离不超过 3 才给 |
+| 前台等待 | 默认 5 秒 | 每条命令都占住一步。`timeout_secs` 可改 |
+| 工具并发 | 一批 8 个 | 一批打满机器 |
+| 连续全失败 | 4 步 | 模型在同一个错误上打转。整批全失败才计数 |
+| schema 预算 | 16,384 token | 可选来源的声明挤占窗口。0 表示不限 |
+| 单结果落盘 | 50,000 字符 | 一条结果吞掉窗口。工具可覆盖 |
+| 预览长度 | 2,000 字符 | 预览本身变成大输出 |
+| 批结果预算 | 200,000 字符 | 一批结果超窗口。固定值，见差距 |
+| 通知尾部 | 完成 2,000 字符，进度 1,200 字符 | 通知撑大上下文 |
+| 静默提醒 | 30 分钟 | 任务挂住没人知道。只提醒，不终止 |
+| 重复查看间隔 | 10 秒 | 模型对着运行中的任务刷屏。已结束的任务不限 |
+| 终态保留 | 20 条 | 登记表无限增长。超出淘汰最旧的 |
+| 输出内存 | 每个流 2 MiB | 长构建撑大内存。全文写文件 |
+
+## 六、差距
+
+前五节描述的是现在代码里的设计。下面几处是已知该改还没改的。
+
+1. 调不在工具集里的工具，只回可用清单，不说明是被角色排除、来源没启用、超预算还是不在白名单里。协议工具、角色排除、核心来源三份名单都写死在 `tool_surface.rs`，各域没法自己登记。
+2. 目录能看到来源被推迟，但看不到单个 operation 为什么不可用，也没有「启用后可用」的标记。
+3. 批结果预算是固定的 200,000 字符，不随模型窗口的剩余空间变化。
+4. 执行链集中在一个文件里，参数校验、权限、hook、调度、落盘、登记挨着写，没有贯穿一次调用的上下文。
+5. PreToolUse hook 想补充给模型的上下文没有回灌通道，目前只记日志。
+6. 插件运行时只有骨架。`ToolPlugin` 没有任何实现，也没有加载器。`PluginHost` 目前只被用来记来源的运行态，来源第一次被调用后转成 `running`，目录状态行里显示的就是它。
+
+## 附录：内置来源
+
+| 来源 | operation |
+| --- | --- |
+| builtin:filesystem | `read_file`、`write_file`、`apply_patch` |
+| builtin:search | `glob`、`grep` |
+| builtin:shell | `shell_exec` |
+| builtin:history | `history_search` |
+| builtin:system | `current_time`、`timer` |
+| builtin:interaction | `ask_user` |
+| builtin:source-control | `source_list`、`source_get` |
+| builtin:tasks | `task_list`、`task_output`、`task_terminate` |
+| builtin:web | `web_fetch`；`web_search` 要有 Tavily 配置才注册（可选来源） |
+| `mcp:<server>` | 该 server 安装的 MCP 工具（可选来源） |
+
+`builtin:shell` 始终是一个来源。PowerShell、pwsh、cmd、sh、bash 是它内部可替换的 backend，不拆成多个来源；`shell_exec` 通过它执行。
+
+知识库不注册 agent 工具。文档编辑由前端编辑器经 ws knowledge RPC 直连 daemon 存储完成，不经模型。
+
+`history_search` 只查当前执行 Agent 的追加历史。模型给查询词、结果数和邻域条数；工具从 `ToolContext` 取当前 `session_id` 与 `agent_id`，经 `HistoryQuerySource` 拿到对应 `AgentMessageLog` 的检索结果。主 Agent 的运行身份是 `main`，查询源把它映射成存储键 `main-{session_id}`；子 Agent 直接用自己的 `agent_id`。主 Agent 与子 Agent 因此不会互相读到历史。
