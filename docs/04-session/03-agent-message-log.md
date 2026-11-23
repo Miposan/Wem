@@ -13,7 +13,7 @@ pub struct Message {
 }
 ```
 
-`sender` 表示谁发出了这条消息。标准发送者是 `user`、`assistant`、`system`、`tool`、`environment` 和 `hook`；App、工具、子 Agent 和插件可以传自定义 id，例如 `app:shell`、`tool:mcp/github`、`agent:sub-123`。
+`sender` 表示谁发出了这条消息。标准发送者是 `user`、`assistant`、`system`、`tool`、`environment` 和 `hook`；来源、工具、子 Agent 和插件可以传自定义 id，例如 `source:shell`、`tool:mcp/github`、`agent:sub-123`。
 
 `kind` 表示消息在上下文里的语义。它必须是有限集合，因为 Provider 角色、压缩、清空和回退都依赖它：
 
@@ -25,12 +25,12 @@ pub struct Message {
 | `environment` | 本次组装使用的环境变化，只在装配过程中存在 |
 | `hook`        | Hook 注入                                  |
 | `sub_agent`   | 子 Agent 汇报                              |
-| `notice`      | 系统、任务或 App 的通知                    |
+| `notice`      | 系统、任务或来源的通知                    |
 | `compact`     | 压缩后生成的摘要消息                       |
 
 系统提示和工具声明不算对话消息。由这份日志算出的「当前有效消息」（`MessageView`）只包含对话消息；真正发给模型的那份输入（`ModelContext`）再把它和环境项按顺序组合起来。环境项是每轮组装时注入的运行时信息，以 `ContextEntry::Runtime` 的形式存在，不写进本日志。
 
-`created_at_ms` 是 UTC Unix 毫秒。消息离开数据库后仍然保留时间，因此内存视图、输入队列、App 通道和未来检索都可以按同一时间轴处理。数据库同步保存该字段并建立时间索引。
+`created_at_ms` 是 UTC Unix 毫秒。消息离开数据库后仍然保留时间，因此内存视图、输入队列、来源通道和未来检索都可以按同一时间轴处理。数据库同步保存该字段并建立时间索引。
 
 ## 历史操作
 

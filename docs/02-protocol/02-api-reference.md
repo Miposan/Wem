@@ -35,7 +35,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 
 ### 消息体里的 `Message` 长什么样
 
-会话里存的一条消息（`Message`）由四样组成：`sender`（谁发的，开放字符串，App、工具、子 agent 各用带命名空间的名字）、`kind`（语义类别，封闭枚举：user / assistant / tool_result / environment / hook / compact / sub_agent / notice）、`content`（一组内容块）、`created_at_ms`（时间戳）。发给模型之前，它被投影成「角色 + 内容块」的 `ProviderMessage`，角色只有 `system`、`user`、`assistant` 三种。
+会话里存的一条消息（`Message`）由四样组成：`sender`（谁发的，开放字符串，来源、工具、子 agent 各用带命名空间的名字）、`kind`（语义类别，封闭枚举：user / assistant / tool_result / environment / hook / compact / sub_agent / notice）、`content`（一组内容块）、`created_at_ms`（时间戳）。发给模型之前，它被投影成「角色 + 内容块」的 `ProviderMessage`，角色只有 `system`、`user`、`assistant` 三种。
 
 内容块有五种：
 
@@ -91,7 +91,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
   "system_prompt": "你是…",          // string，可选：自定义系统提示
   "working_dir": "L:/proj",         // string，可选：工作目录（agent 读写文件的根）
   "allowed_tools": ["read_file"],   // string[]，可选：限定可用工具
-  "enabled_apps": ["builtin:web"], // string[]，可选：创建时启用的可选 App
+  "enabled_sources": ["builtin:web"], // string[]，可选：创建时启用的可选来源
   "global": false,                  // bool，可选：true = 全局助手会话（不属于任何项目）
   "thinking": "high"                // string，可选：思考档位 off/low/medium/high
 }
@@ -143,7 +143,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
   "workspace": "L:/proj",
   "roster": { "main_agent": {}, "sub_agents": [], "tasks": [] },
   "queued_inputs": [],
-  "apps_generation": 3,
+  "tools_generation": 3,
   "main_agent": {
     "agent_id": "main",
     "history": { "entries": [], "next_cursor": null },
@@ -205,7 +205,7 @@ Electron 生产窗口用 `loadFile` 打开，页面来源是 `file://`。主进�
 
 ## 实时订阅 — `session.subscribe` / `agent.subscribe`
 
-每条 WebSocket 连接可以同时持有多个订阅。Session 订阅推送 roster、队列和 App generation；Agent 订阅推送单个 Agent 的有序事件流。两者都不持久化，断线重连后由客户端重新建立。
+每条 WebSocket 连接可以同时持有多个订阅。Session 订阅推送 roster、队列和 工具面代际；Agent 订阅推送单个 Agent 的有序事件流。两者都不持久化，断线重连后由客户端重新建立。
 
 ### `session.unsubscribe`
 
@@ -825,7 +825,7 @@ API key 按三种值区分：传回**打码值**（`***` 开头）= 没改，内
 | ------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | `agent.event`                             | `{ "session_id":"s1", "agent_id":"helper", "epoch":"…", "seq":43, "event": {…} }` | 已订阅 Agent 的过程流：正文流、工具进度、状态、审批/提问请求。序号不连续时重取快照 |
 | `agent.error`                             | `{ "session_id":"s1", "error":"…" }`                       | 会话级错误（比如 chat 启动失败）。**必须消费**，否则客户端会一直等下去              |
-| `session.metadata`                        | `{ "session_id":"s1", "roster": {…}, "queued_inputs": [], "apps_generation": 1 }` | Session 元数据；收到就整体替换本地快照                                              |
+| `session.metadata`                        | `{ "session_id":"s1", "roster": {…}, "queued_inputs": [], "tools_generation": 1 }` | Session 元数据；收到就整体替换本地快照                                              |
 | `document.created`                        | `{ "document": {…} }`                                      | 文档新增                                                                                  |
 | `document.updated` / `document.deleted` | `{ "doc_id":"doc-1" }`                                      | 文档改了 / 删了                                                                           |
 | `block.created`                           | `{ "block": {…} }`                                         | 块新增                                                                                    |

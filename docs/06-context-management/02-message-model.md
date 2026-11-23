@@ -15,7 +15,7 @@ pub struct Message {
 }
 ```
 
-`sender` 回答“谁发的”。它是开放字符串，App、工具、子 Agent 和插件可以定义自己的命名空间。`kind` 回答“这条消息在上下文里是什么”，它保持封闭，因为 Provider 投影和恢复逻辑只理解有限几种语义。`User`、`Assistant` 和 `ToolResult` 是模型与工具之间的问答；`SubAgent` 是子 Agent 交回的汇报，`Notice` 是运行时注入的提醒，这两类进对话流给用户看；`Environment`、`Hook` 和 `Compact` 只在装配和恢复时使用。
+`sender` 回答“谁发的”。它是开放字符串，来源、工具、子 Agent 和插件可以定义自己的命名空间。`kind` 回答“这条消息在上下文里是什么”，它保持封闭，因为 Provider 投影和恢复逻辑只理解有限几种语义。`User`、`Assistant` 和 `ToolResult` 是模型与工具之间的问答；`SubAgent` 是子 Agent 交回的汇报，`Notice` 是运行时注入的提醒，这两类进对话流给用户看；`Environment`、`Hook` 和 `Compact` 只在装配和恢复时使用。
 
 ```rust
 pub enum MessageKind {
@@ -30,7 +30,7 @@ pub enum MessageKind {
 }
 ```
 
-`created_at_ms` 是 UTC Unix 毫秒。时间属于消息本身，不依赖数据库行；消息进了内存视图、输入队列或 App 通道，仍然可以按它排序和筛选。
+`created_at_ms` 是 UTC Unix 毫秒。时间属于消息本身，不依赖数据库行；消息进了内存视图、输入队列或来源通道，仍然可以按它排序和筛选。
 
 ## 内容块
 
@@ -88,7 +88,7 @@ flowchart TB
 
 `MessageKind::Environment` 和 `MessageKind::Hook` 是装配过程中的来源标记。Composer 分别把它们转成 `ContextEntry::Runtime` 与 `ContextEntry::Hook`；环境更新不写历史。普通用户、助手和工具结果留在 `ContextEntry::Message`。
 
-工具定义以 `ToolSet` 整体进入环境，不在事件流中展开成普通消息。每一步都从当前 AppRegistry 重新解析工具集，所以运行期安装、刷新或卸载工具从下一步生效。
+工具定义以 `ToolSet` 整体进入环境，不在事件流中展开成普通消息。每一步都从当前 ToolRegistry 重新解析工具集，所以运行期安装、刷新或卸载工具从下一步生效。
 
 `ProviderMessage` 只存在于 Provider 边界：
 
@@ -148,10 +148,10 @@ hook
 扩展发送者使用带前缀的 id：
 
 ```text
-app:shell
+source:shell
 tool:mcp/github
 agent:sub-123
 plugin:review
 ```
 
-Provider 不读取 `sender` 决定角色，只看 `kind`。这样工具和 App 可以增加发送者，不会破坏 Anthropic、Chat 和 Responses 的消息约束；客户端仍可以根据 `sender` 分类显示、筛选和统计。
+Provider 不读取 `sender` 决定角色，只看 `kind`。这样工具和来源可以增加发送者，不会破坏 Anthropic、Chat 和 Responses 的消息约束；客户端仍可以根据 `sender` 分类显示、筛选和统计。

@@ -6,7 +6,7 @@
 
 `wem-protocol` 通过 `ts-rs` 生成下面这些内容：
 
-- `AgentEvent`、`Message`、权限、会话快照（`SessionSnapshot`）、上下文快照（`ContextSnapshot`）、App 协议类型；
+- `AgentEvent`、`Message`、权限、会话快照（`SessionSnapshot`）、上下文快照（`ContextSnapshot`）、插件协议类型；
 - `rpcMethods` 与 `rpcNotifications` 常量表；
 - 每个生成文件的头部一行 `// This file was generated from wem-protocol. Do not edit manually.`，生成物不手改。
 

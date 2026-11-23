@@ -17,7 +17,7 @@ flowchart LR
     writer --> socket["唯一 socket 写者"]
 ```
 
-- Session 订阅只负责元数据：roster、排队输入、App generation。
+- Session 订阅只负责元数据：roster、排队输入、工具面代际。
 - Agent 订阅只负责一个 Agent 的过程流；主 Agent 和子 Agent 互不串流。
 - 每条连接可订阅多个 Agent；断线后由客户端重建订阅。
 - daemon 没有「所有会话全局广播」；未订阅的数据不会进入这条连接。
@@ -56,6 +56,6 @@ usage 与 last_run
 ## 通知分工
 
 - `agent.event`：已订阅 Agent 的过程流；
-- `session.metadata`：已订阅 Session 的 roster、队列和 App generation；
+- `session.metadata`：已订阅 Session 的 roster、队列和 工具面代际；
 - `agent.error`：会话级错误，包括 `session.send` 受理后的启动失败和广播丢帧后让客户端重取状态的提示；
 - 知识库变更由 `document.*` / `block.*` 通知承载。

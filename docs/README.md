@@ -57,7 +57,7 @@ flowchart TB
 - 05 讲内核的核心：一轮对话怎么跑，以及它周边的失败路径和行为框架；
 - 06 讲上下文怎么组装、压缩和计量；
 - 07 讲消息历史和落盘恢复；
-- 08 讲 Agent 能调用什么，App 与 operation 怎么组织；
+- 08 讲 Agent 能调用什么，来源与 operation 怎么组织；
 - 09 讲子 Agent 怎么出生、休眠、唤醒、通信和恢复；
 - 11 讲内核怎么变成服务；
 - 12 讲三个界面各自怎么工作。
@@ -123,13 +123,13 @@ flowchart TB
 
 | 文档 | 讲什么 | 状态 |
 |---|---|---|
-| [08-agent-tools/01-architecture.md](08-agent-tools/01-architecture.md) | 工具系统总览：App 与 operation、AppView 查询、历史检索、ToolSpec、AgentToolSet、渐进披露、执行链和 TaskRegistry | 已实施 |
+| [08-agent-tools/01-architecture.md](08-agent-tools/01-architecture.md) | 工具系统总览：来源与 operation、SourceView 查询、历史检索、ToolSpec、AgentToolSet、渐进披露、执行链和 TaskRegistry | 已实施 |
 | [08-agent-tools/02-code-editing.md](08-agent-tools/02-code-editing.md) | 代码编辑策略：改动怎么做才算稳 | 定稿 |
 | [08-agent-tools/03-sandbox.md](08-agent-tools/03-sandbox.md) | 沙箱设计（独立立项，不在当前批次） | 草案 |
 | [08-agent-tools/04-tools-and-permissions.md](08-agent-tools/04-tools-and-permissions.md) | 权限规则、判定顺序、危险路径与命令、审批和 Hook 的实际接入范围 | 已实施（PreToolUse Ask 与正常用户输入的 UserPromptSubmit 未接通） |
 | [08-agent-tools/05-edit-trust.md](08-agent-tools/05-edit-trust.md) | 编辑信任：改动前的守卫、可撤销的快照、改动后的审查 | 守卫与撤销已实施 |
-| [08-agent-tools/06-tool-plugins.md](08-agent-tools/06-tool-plugins.md) | App 协议与工具扩展：语义端口、AppRegistry、AppHost、Shell 后端、MCP 与外部 App 后续 | 已实施 |
-| [08-agent-tools/07-plugin-system.md](08-agent-tools/07-plugin-system.md) | 插件系统基础方案：三层插件、Rust PluginHost、进程级 App、TS UiPlugin、类型化 Slot、组合与实施边界 | 实施蓝图 |
+| [08-agent-tools/06-tool-plugins.md](08-agent-tools/06-tool-plugins.md) | 工具扩展与插件协议：语义端口、ToolRegistry、PluginHost、Shell 后端、MCP 与外部来源后续 | 已实施 |
+| [08-agent-tools/07-plugin-system.md](08-agent-tools/07-plugin-system.md) | 插件系统基础方案：三层插件、Rust PluginHost、进程级插件、TS UiPlugin、类型化 Slot、组合与实施边界 | 实施蓝图 |
 
 ### 09 子 Agent
 

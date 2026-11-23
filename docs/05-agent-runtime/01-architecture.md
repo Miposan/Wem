@@ -19,8 +19,8 @@ flowchart TB
     loop_["AgentLoop<br/>一次 Run 的执行体"]
     context["ContextManager<br/>上下文组装、压缩与计量"]
     permission["PermissionEngine<br/>工具权限判定"]
-    execution["ExecutionResources<br/>任务、进程、后台执行、AppHost、文件追踪"]
-    deps["SessionDeps<br/>模型、App、Hooks、数据库、统计"]
+    execution["ExecutionResources<br/>任务、进程、后台执行、PluginHost、文件追踪"]
+    deps["SessionDeps<br/>模型、工具池、Hooks、数据库、统计"]
 
     manager --> session
     session --> main
@@ -61,11 +61,11 @@ pub struct AgentRuntime {
 
 `permission` 和 `context_manager` 是每个 Agent 独立的执行服务。ContextManager 跨 Run 保留有效消息视图、压缩状态和 token 计量，新 AgentLoop 直接复用。`state` 描述当前 Run；`pending_interaction` 只放一个审批或提问，因为客户端同一时刻只处理一个用户交互；`pending` 保存忙碌期间到达的消息。`cancel` 只取消当前 Run，`session_cancel` 在整段 Session 销毁时取消所有后代工作。`run_generation` 防止上一轮迟到的收尾覆盖新一轮状态。
 
-`deps` 是 `RuntimeDeps` 快照，包含模型注册表、App 目录、Hooks、统计、事件流、消息持久化回调，以及本 Session 的 `ExecutionResources`。Runtime 通过这些依赖创建 AgentLoop。Loop 只需要 `session_id` 和 `agent_id` 寻址，不需要反向持有 Session。
+`deps` 是 `RuntimeDeps` 快照，包含模型注册表、工具池、Hooks、统计、事件流、消息持久化回调，以及本 Session 的 `ExecutionResources`。Runtime 通过这些依赖创建 AgentLoop。Loop 只需要 `session_id` 和 `agent_id` 寻址，不需要反向持有 Session。
 
 `persist_fn` 把消息事实写入 `AgentMessageLog`，`event_tx` 只发送当前过程的增量事件。客户端从事件流看到正在生成的文本，下一次 Step 从 ContextManager 读取已经持久化的消息。两条路径分开后，逐字输出不会写成一串历史记录，恢复时也有完整事实可读。
 
-这些共享服务由 `SessionDeps` 装配：`ModelRegistry` 把模型名解析成 Provider 配置，`AppRegistry` 保存可安装的 App operation，`HookEngine` 在输入、工具和停止边界执行生命周期钩子，`AgentStats` 累计步骤、token 和工具调用统计。`ContextManager` 在每个 Step 从这些服务中取当前快照。
+这些共享服务由 `SessionDeps` 装配：`ModelRegistry` 把模型名解析成 Provider 配置，`ToolRegistry` 保存已注册的工具条目，`HookEngine` 在输入、工具和停止边界执行生命周期钩子，`AgentStats` 累计步骤、token 和工具调用统计。`ContextManager` 在每个 Step 从这些服务中取当前快照。
 
 主 Agent 和子 Agent 使用同一个 `AgentRuntime` 类型。主 Agent 跟随 Session 建立和销毁；子 Agent 的身份保存在 `AgentEntry` 中，Runtime 可以在空闲后释放，下一次派遣时从配置和消息历史重建。权限、工具范围和是否允许继续派发，由 Agent 角色、配置和 `AgentToolSet` 共同约束。
 
@@ -200,7 +200,7 @@ Runtime / Hook 等环境内容
 
 工具声明与执行集合在这一步冻结为 `AgentToolSet`。模型看到的声明和随后执行的工具来自同一份快照，避免同一 Step 中途安装或卸载工具造成声明与实际能力不一致。
 
-解析工具声明时使用当前 Agent 的 `enabled_apps` 和工具 schema 预算。核心 coding App 直接声明；Web 和 MCP 这类可选 App 先通过 `app_list / app_get` 发现，调用 `app_set_enabled` 后在下一个 Step 进入声明面。这样工具目录可以很大，实际 schema 仍然可控。
+解析工具声明时使用当前 Agent 的 `enabled_sources` 和工具 schema 预算。核心来源直接声明；Web 和 MCP 这类可选来源先通过 `source_list / source_get` 发现，调用 `source_set_enabled` 后在下一个 Step 进入声明面。这样工具目录可以很大，实际 schema 仍然可控。
 
 组装同时完成 token 估算和压缩判断。完整输入超过 hard 线时，ContextManager 压缩 Message 条目并重新组装环境项。最终产物写入 `StepInput`：
 

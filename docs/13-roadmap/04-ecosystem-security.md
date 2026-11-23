@@ -102,7 +102,7 @@
 
 **现状**：工具按 server 来源注册，readOnlyHint 已参与并发分类，HTTP transport 已支持；工具列表仍在启动时发现，重连只恢复既有工具的可用性。`tools/list_changed` 已重新发现工具并按 server 原子替换注册表集合，下一个 Step 消费新 generation，并通知客户端 Session 元数据。
 
-**落点**：tools/mcp.rs、AppRegistry、daemon 装配、客户端事件。
+**落点**：tools/mcp.rs、ToolRegistry、daemon 装配、客户端事件。
 
 **验收**：MCP server 运行期增加和删除工具，会话下一步的工具声明同步变化；正在执行的旧调用不被中途替换。
 

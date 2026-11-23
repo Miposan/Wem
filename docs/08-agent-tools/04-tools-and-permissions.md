@@ -15,13 +15,13 @@ flowchart LR
     safety --> decision["Allow / Ask / Deny"]
 ```
 
-## 一、App 状态不改变权限
+## 一、来源状态不改变权限
 
-`app_list` 和 `app_get` 是两个只读 operation。它们可以告诉模型：
+`source_list` 和 `source_get` 是两个只读 operation。它们可以告诉模型：
 
 ```text
-有哪些 App
-某个 App 当前是否 Ready / NeedsConfig
+有哪些来源
+某个来源当前是否 Ready / NeedsConfig
 有哪些 operation
 某个 operation 为什么不可用
 ```
@@ -29,7 +29,7 @@ flowchart LR
 但它们不提供任何裁决权：
 
 ```text
-App 出现在目录中 ≠ 授权
+来源出现在目录中 ≠ 授权
 operation 被列出 ≠ 当前 Step 已声明
 operation available = true ≠ 本次允许执行
 ```
@@ -44,7 +44,7 @@ PermissionEngine::check
 审批
 ```
 
-App 状态只解释能力面，权限系统仍只认工具名、路径、命令和来源风险事实。
+来源状态只解释能力面，权限系统仍只认工具名、路径、命令和来源风险事实。
 
 ## 二、规则来源
 

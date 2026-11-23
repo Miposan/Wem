@@ -16,9 +16,9 @@ flowchart TB
         trusted["可信 Rust 插件<br/>编译期链接"]
     end
 
-    subgraph app["App 插件"]
+    subgraph toolplugin["工具插件"]
         process["独立进程<br/>stdio / WS"]
-        registry["AppRegistry<br/>operation 目录"]
+        registry["ToolRegistry<br/>operation 目录"]
     end
 
     subgraph ui["UI 插件"]
@@ -30,11 +30,11 @@ flowchart TB
     user --> process
     user --> uiHost
     process --> registry
-    registry -.->|"app_id + operation"| slots
+    registry -.->|"plugin_id + operation"| slots
     uiHost --> slots
 ```
 
-三层各自有独立的生命周期、失败边界和信任级别。插件可以只实现其中一层，也可以把后端 App 和 UI 视图放在同一个发行包里。
+三层各自有独立的生命周期、失败边界和信任级别。插件可以只实现其中一层，也可以把后端插件和 UI 视图放在同一个发行包里。
 
 ## 一、内核扩展
 
@@ -60,14 +60,14 @@ pub trait KernelPlugin: Send + Sync {
 
 内核插件可以访问 `Session`、`TaskRegistry` 等内部对象，因此只允许第一方代码进入。第三方插件不能获得这一权限。
 
-## 二、App 插件
+## 二、工具插件
 
-App 插件是第三方工具的主要扩展方式。它运行在独立进程中，通过 App 协议与 daemon 通信，不链接 Wem 的 Rust 类型，也不直接持有 `SessionManager`。
+工具插件是第三方工具的主要扩展方式。它运行在独立进程中，通过插件协议与 daemon 通信，不链接 Wem 的 Rust 类型，也不直接持有 `SessionManager`。
 
 进程边界带来三个直接收益：
 
 - 插件可以使用 Rust、TypeScript、Python、Go 等任意语言；
-- 插件崩溃只影响自己的 App；
+- 插件崩溃只影响它自己提供的 operation；
 - 插件卸载和升级可以通过停止旧进程、启动新进程完成，不涉及 Rust 动态库卸载。
 
 ### 插件声明
@@ -111,15 +111,15 @@ secret:github
 
 ### 运行时握手
 
-App 协议沿用现有 `AppManifest`、`AppOperationSpec`、`AppResult`、`AppInvocationHandle` 和 `AppEvent`。插件进程启动后先完成握手：
+插件协议沿用现有 `PluginManifest`、`PluginOperationSpec`、`PluginResult`、`PluginInvocationHandle` 和 `PluginEvent`。插件进程启动后先完成握手：
 
 ```text
 initialize(protocol_version, workspace, granted_capabilities)
-  → AppManifest
+  → PluginManifest
   → Running
 ```
 
-宿主校验插件声明的 App id、版本、operation schema 和能力要求。全部通过后，才把 operation 安装进 `AppRegistry`。
+宿主校验插件声明的插件 id、版本、operation schema 和能力要求。全部通过后，才把 operation 安装进 `ToolRegistry`。
 
 进程传输先使用 stdio JSONL。每行是一份完整 JSON 消息，包含：
 
@@ -130,15 +130,15 @@ operation
 payload
 ```
 
-后续可增加 WebSocket 传输，协议对象不变。传输适配层属于宿主，不进入 App 的业务实现。
+后续可增加 WebSocket 传输，协议对象不变。传输适配层属于宿主，不进入插件的业务实现。
 
 ### 调用和长任务
 
 ```mermaid
 sequenceDiagram
     participant A as AgentLoop
-    participant H as AppHost
-    participant P as App 插件进程
+    participant H as PluginHost
+    participant P as 工具插件进程
     participant T as TaskRegistry
     participant C as TS 客户端
 
@@ -148,21 +148,21 @@ sequenceDiagram
     H->>T: register task
     H-->>A: task handle
     P-->>H: Progress / Output
-    H->>C: AppEvent
+    H->>C: PluginEvent
     P-->>H: Completed(result)
     H->>T: settle task
     H-->>A: completion notice
 ```
 
-短任务可以直接返回 `Completed(AppResult)`。长任务返回 `Accepted(AppInvocationHandle)`，之后通过进度、输出、完成和失败事件推进状态。
+短任务可以直接返回 `Completed(PluginResult)`。长任务返回 `Accepted(PluginInvocationHandle)`，之后通过进度、输出、完成和失败事件推进状态。
 
-`AppHost` 负责：
+`PluginHost` 负责：
 
 - 插件进程的启动、停止、超时和崩溃检测；
 - invocation 生命周期；
 - `Cancel` 和 `Shutdown`；
 - 将长任务投影到 `TaskRegistry`；
-- 将 AppEvent 转换为客户端可见事件。
+- 将 PluginEvent 转换为客户端可见事件。
 
 插件负责：
 
@@ -175,7 +175,7 @@ sequenceDiagram
 
 ### 插件目录更新
 
-App 插件安装、卸载、重连或 operation 列表变化时，`AppRegistry` 以来源为单位原子替换该插件的 operation，并递增 `apps_generation`。
+工具插件安装、卸载、重连或 operation 列表变化时，`ToolRegistry` 以来源为单位原子替换该插件的 operation，并递增 `tools_generation`。
 
 当前 Step 继续使用已经冻结的 `AgentToolSet`。下一个 Step 重新解析工具面时，才使用新的 generation。这样不会在一个模型请求中途改变工具声明。
 
@@ -304,10 +304,10 @@ slot 声明负责限制可用组件和 props，注册方不能写进未声明的
 
 ### 工具视图绑定
 
-Rust App 和 TS 工具视图使用稳定键连接：
+Rust 插件和 TS 工具视图使用稳定键连接：
 
 ```text
-app_id + operation
+plugin_id + operation
 ```
 
 例如：
@@ -346,7 +346,7 @@ plugin:github/
   "backend": {
     "command": "node",
     "args": ["backend/server.js"],
-    "protocol": "app-jsonl-v1"
+    "protocol": "plugin-jsonl-v1"
   },
   "ui": {
     "entry": "ui/client.js",
@@ -358,8 +358,8 @@ plugin:github/
 后端和 UI 都是可选的：
 
 - 只有 `backend`：提供工具，使用通用界面；
-- 只有 `ui`：给已有 App 或会话增加面板；
-- 两者都有：通过 `app_id` 和 operation 名关联。
+- 只有 `ui`：给已有插件或会话增加面板；
+- 两者都有：通过 `plugin_id` 和 operation 名关联。
 
 ## 五、组合和加载
 
@@ -381,14 +381,14 @@ plugin:github/
 ```text
 加载内置内核插件
   → 启动必需内核插件
-  → 加载 App 插件声明
-  → 建立 AppRegistry generation
+  → 加载工具插件声明
+  → 建立 ToolRegistry generation
   → 组合客户端 UI 插件图
   → 激活 UI 插件
   → 启动会话
 ```
 
-App 插件在首次使用其 operation 时启动，不必随 daemon 一起拉起。UI 插件随客户端启动图激活；纯面板型 UI 插件可以延迟到第一次打开时加载。
+工具插件在首次使用其 operation 时启动，不必随 daemon 一起拉起。UI 插件随客户端启动图激活；纯面板型 UI 插件可以延迟到第一次打开时加载。
 
 Web/Electron 可以从受信任的本地插件目录加载 UI bundle。VSCode 的 UI 插件必须静态编入扩展产物，避免违反 webview 的 CSP 和扩展信任模型。
 
@@ -397,8 +397,8 @@ Web/Electron 可以从受信任的本地插件目录加载 UI bundle。VSCode �
 | 状态或资源 | 所有者 |
 |---|---|
 | 插件身份、版本、安装目录和信任级别 | daemon 插件目录 |
-| App operation 目录和 generation | `AppRegistry` |
-| App 进程、invocation 和取消 | `AppHost` |
+| 插件 operation 目录和 generation | `ToolRegistry` |
+| 插件进程、invocation 和取消 | `PluginHost` |
 | 后台任务控制面 | `TaskRegistry` |
 | 插件内部业务状态 | 插件自己 |
 | 会话、Agent、历史和控制事件 | Rust 内核 |
@@ -409,20 +409,20 @@ Web/Electron 可以从受信任的本地插件目录加载 UI bundle。VSCode �
 
 - 必需内核插件失败：daemon 启动失败；
 - 可选内核插件失败：标记插件失败，其他能力继续；
-- App 插件崩溃：标记 App `Failed`，正在进行的长任务结束并留下明确错误；
+- 工具插件崩溃：标记插件 `Failed`，正在进行的长任务结束并留下明确错误；
 - UI 插件激活失败：撤销该插件已经提交的贡献，保留应用壳和通用组件；
 - UI bundle 缺失或版本不匹配：使用通用视图，并记录协议错误。
 
 ## 七、安全边界
 
-第三方 App 插件默认只能通过宿主提供的协议访问资源。以下对象不进入插件 API：
+第三方工具插件默认只能通过宿主提供的协议访问资源。以下对象不进入插件 API：
 
 - `Session`、`SessionManager`；
-- `AppRegistry`；
+- `ToolRegistry`；
 - `TaskRegistry`；
 - 数据库连接；
 - 事件广播器；
-- 其他 App 的实例和状态。
+- 其他插件的实例和状态。
 
 插件请求文件、网络、进程和 secret 时，由宿主代理执行权限判断。插件从宿主收到的 context 只包含：
 
@@ -443,11 +443,11 @@ UI 插件的代码运行在客户端进程中，只获得类型化 kernel client
 
 | 设计 | Wem 的用法 |
 |---|---|
-| 声明式插件组合 | 由 `wem.json` 决定加载哪些内核、App 和 UI 插件 |
+| 声明式插件组合 | 由 `wem.json` 决定加载哪些内核、工具和 UI 插件 |
 | manifest 描述依赖和平台 | 依赖使用插件 id，启动前检查协议和依赖 |
 | 激活返回 disposer | Rust 和 TS 插件都使用统一清理模型 |
 | 类型化 slot | 只实现 `single`、`list`、`keyed` 三种 |
-| 宿主面与客户端面分离 | 同一发行包通过 `app_id` 连接 Rust 后端和 TS 视图 |
+| 宿主面与客户端面分离 | 同一发行包通过 `plugin_id` 连接 Rust 后端和 TS 视图 |
 | 宿主组合客户端启动图 | Web/Electron 使用组合后的静态 UI 插件图 |
 
 不适用的部分：
@@ -466,23 +466,23 @@ UI 插件的代码运行在客户端进程中，只获得类型化 kernel client
 - 定义 `PluginPackageManifest`、`PluginBackendSpec` 和 `PluginUiSpec` 的协议类型；
 - 在 `wem.json` 增加插件组合数组；
 - 为 Rust 内核建立依赖解析、启动、失败和 disposer 模型；
-- 先让内置 App 通过同一份 manifest 暴露 operation。
+- 先让内置来源通过同一份 manifest 暴露 operation。
 
 ### 阶段二：TS UI Host
 
 - 建立 `UiPluginManifest`、`UiPluginContext` 和 `WemUiPlugin`；
 - 实现 `single`、`list`、`keyed` slot；
-- 把工具视图注册改为 `(app_id, operation)`；
+- 把工具视图注册改为 `(plugin_id, operation)`；
 - 给 Web 和 VSCode 分别实现 `PlatformCapabilities`；
 - 未注册视图统一回退到通用工具卡。
 
-### 阶段三：外部 App
+### 阶段三：外部插件
 
-- 实现 stdio JSONL 的 `ProcessApp`；
-- 将 `ProcessApp` 适配到现有 `ToolApp` 和 `AppHost`；
+- 实现 stdio JSONL 的 `ProcessPlugin`；
+- 将 `ProcessPlugin` 适配到现有 `ToolPlugin` 和 `PluginHost`；
 - 完成 initialize、invoke、cancel、shutdown 和崩溃恢复；
 - 用一个独立示例插件验证 operation 发现、长任务和事件；
-- 让外部 App 和 MCP 共用按来源原子替换的注册表机制。
+- 让外部插件和 MCP 共用按来源原子替换的注册表机制。
 
 ### 阶段四：安装和信任
 
@@ -500,4 +500,4 @@ UI 插件的代码运行在客户端进程中，只获得类型化 kernel client
 - 通用的插件状态存储和恢复接口；
 - 插件之间的直接进程通信。
 
-这些能力只有在外部 App 协议、权限代理和失败恢复稳定后再设计。基础方案先保证插件边界清楚、进程可隔离、UI 可回退，并且当前 Step 的 App 和工具集合不会被热更新破坏。
+这些能力只有在外部插件协议、权限代理和失败恢复稳定后再设计。基础方案先保证插件边界清楚、进程可隔离、UI 可回退，并且当前 Step 的插件和工具集合不会被热更新破坏。

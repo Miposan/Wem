@@ -52,7 +52,7 @@ flowchart LR
     view --> pipeline["pipeline<br/>有状态与异步准备"]
     env["环境快照<br/>git / 文档 / IDE"] --> pipeline
     doc["项目说明书<br/>AGENTS.md"] --> pipeline
-    store["AppRegistry<br/>进程级工具箱"] --> pipeline
+    store["ToolRegistry<br/>进程级工具箱"] --> pipeline
     pipeline --> composer["composer<br/>验证 / 估算 / 投影"]
     composer --> context["ModelContext<br/>冻结的 Step 输入"]
     context --> provider["Provider 客户端<br/>system / messages / tools"]
@@ -76,14 +76,14 @@ MessageView 里的 `Message` 带发送者和消息类别。Provider 角色投影
 
 工具相关的数据分两类：`ToolDef` 是本次 Step 冻结的工具声明，不属于历史；`ToolUse` 和 `ToolResult` 是 Message 内容块，属于对话历史。
 
-每一步组装都会从当前 AppRegistry 重新解析出一份 `AgentToolSet`，本次 Step 的 Provider 声明和工具执行共用这份快照。两份东西按不同口径用：
+每一步组装都会从当前 ToolRegistry 重新解析出一份 `AgentToolSet`，本次 Step 的 Provider 声明和工具执行共用这份快照。两份东西按不同口径用：
 
-- Provider 的 `tools` 参数（结构化声明）用**最新**解析结果：运行中新装的工具、MCP 刷新、`app_set_enabled` 启用的 App，下一步立即出现在声明面里，模型马上能调用；
+- Provider 的 `tools` 参数（结构化声明）用**最新**解析结果：运行中新装的工具、MCP 刷新、`source_set_enabled` 启用的来源，下一步立即出现在声明面里，模型马上能调用；
 - system 里那段工具指南是纯文本、属于缓存前缀，用**首次组装时冻结**的那一份，保证 system 逐字节不变。
 
 压缩（本来就要重写上下文）或进程重启时，指南换成最新的，两边重新对齐。代价只有一处且不可避免：`tools` 参数变了，prompt cache 会从工具声明处作废一次。能省的只有「别每次都抖」这一点，因此冻结的是文字，不是能力。
 
-解析输入包含 Agent 角色、`allowed_tools`、`enabled_apps` 和 `tool_schema_budget`。核心 coding App 直接进入声明面；`builtin:web` 与 `mcp:<server>` 这类可选 App 先通过 `app_list / app_get` 发现，再由 `app_set_enabled` 启用。已启用的可选 App 如果会突破 schema 预算，会标记为 deferred：目录仍能看到它，本 Step 声明面不展开它的 operation。
+解析输入包含 Agent 角色、`allowed_tools`、`enabled_sources` 和 `tool_schema_budget`。核心来源直接进入声明面；`builtin:web` 与 `mcp:<server>` 这类可选来源先通过 `source_list / source_get` 发现，再由 `source_set_enabled` 启用。已启用的可选来源如果会突破 schema 预算，会标记为 deferred：目录仍能看到它，本 Step 声明面不展开它的 operation。
 
 ## 一个 Step 怎么组装
 
@@ -119,7 +119,7 @@ sequenceDiagram
 2. 应用就绪压缩。后台摘要可能在上一轮已经完成，但结果只在 Step 边界生效，避免把 `tool_use` 和 `tool_result` 拆开。只有任务代际仍匹配的结果才会写成一条 `MessageKind::Compact` 消息和一个边界 seq，并折叠消息列表；结果过期就丢弃。
 3. 采集环境。第一次组装建立环境基线；之后环境变化形成更新项，放在历史消息之后。稳定内容靠前以保住 prompt cache，变化内容靠后以减少缓存失效。
 4. 加载项目说明书。第一个 Step 读一次 `AGENTS.md` 系列文件，之后缓存在 ContextManager 里。
-5. 解析工具。进程级 `AppRegistry` 按当前 Agent 的角色和白名单解析出 `AgentToolSet`。这个集合会被冻结进本次产物，模型看到的声明和后续执行使用同一份。
+5. 解析工具。进程级 `ToolRegistry` 按当前 Agent 的角色和白名单解析出 `AgentToolSet`。这个集合会被冻结进本次产物，模型看到的声明和后续执行使用同一份。
 6. 组装 System。身份、规则、工具指南和项目说明书合成为 System 环境项；配置了覆盖提示词时使用覆盖值。
 7. 纯组装。`composer` 把一条工具结果消息的总额度公平分给其中每个调用结果，修正工具调用与结果配对，清理修复后变空的消息，再按顺序生成 `ContextEntry`。完整结果落盘时使用结构化 artifact 引用，不受正文裁剪影响。
 8. 过压缩线就压。System、工具 schema、环境项、Hook 和消息的完整估算超过预算的 85% 时，先机械压缩并重新组装。机械压缩不够小、整份输入还装得进窗口，就挂一次后台摘要，本步照发；只有装不进窗口时才同步等一次摘要。压缩没有进展时保留现状，防止死循环。
