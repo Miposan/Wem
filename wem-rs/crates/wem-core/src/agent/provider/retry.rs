@@ -22,7 +22,10 @@ pub struct RetryPolicy {
 impl Default for RetryPolicy {
     fn default() -> Self {
         Self {
-            max_retries: 3,
+            // 过载通常持续几十秒：3 次约 7 秒扛不住，会冒成用户可见的失败。
+            // 5 次最坏约 31 秒（1+2+4+8+16），仍在一次可接受的等待内；
+            // 服务端给了 Retry-After 就以建议为准（钳到 max_delay）
+            max_retries: 5,
             base_delay: Duration::from_secs(1),
             max_delay: Duration::from_secs(30),
         }
@@ -108,5 +111,18 @@ mod tests {
             assert!(j >= Duration::from_millis(800), "过小: {j:?}");
             assert!(j <= Duration::from_millis(1200), "过大: {j:?}");
         }
+    }
+
+    /// 退避序列翻倍、到上限封顶：1、2、4、8、16、30（第六次钳到上限）。
+    /// 这条序列就是过载时用户要等的时长，改它等于改等待体验
+    #[test]
+    fn backoff_doubles_and_caps() {
+        let policy = RetryPolicy::default();
+        let secs = |attempt: u32| policy.delay_for_attempt(attempt).as_secs();
+        assert_eq!(
+            [secs(0), secs(1), secs(2), secs(3), secs(4), secs(5)],
+            [1, 2, 4, 8, 16, 30]
+        );
+        assert_eq!(policy.max_retries, 5, "五次重试最坏约 31 秒");
     }
 }

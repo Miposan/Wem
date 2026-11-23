@@ -184,7 +184,13 @@ pub enum ProviderError {
     #[error("Network error: {0}")]
     Network(String),
     #[error("API error (status {status}): {message}")]
-    Api { status: u16, message: String },
+    Api {
+        status: u16,
+        message: String,
+        /// 服务端建议的重试间隔（Retry-After）。过载（529）与部分 5xx 也会给；
+        /// 没有就为空，退回指数退避
+        retry_after_ms: Option<u64>,
+    },
     #[error("Rate limited, retry after {retry_after_ms:?}ms")]
     RateLimited { retry_after_ms: Option<u64> },
     /// 上下文超长（provider 明确报告）。不是重试错误，由 loop 层压缩上下文后重发。
@@ -232,6 +238,16 @@ pub type GenerationEventStream =
 /// 构造 API 错误的统一入口。401/403 说明 key 配错了（不会自己好），在原始
 /// 报错后面补一句怎么修，免得用户对着 "Authentication Fails" 猜半天。
 pub fn api_error(status: u16, message: String) -> ProviderError {
+    api_error_with_retry_after(status, None, message)
+}
+
+/// 同 api_error，但保留 Retry-After 建议：529 过载会带，重试层据此等待，
+/// 而不是盲退避
+pub fn api_error_with_retry_after(
+    status: u16,
+    retry_after: Option<&str>,
+    message: String,
+) -> ProviderError {
     if (status == 400 || status == 413) && looks_like_context_too_long(&message) {
         return ProviderError::ContextTooLong { message };
     }
@@ -242,9 +258,14 @@ pub fn api_error(status: u16, message: String) -> ProviderError {
                 "{message}（认证失败：检查 API key——wem.json 的 api_key 字段，\
                  或 provider 的 env_key 指向的环境变量是否设置且有效）"
             ),
+            retry_after_ms: retry_after.and_then(parse_retry_after_ms),
         }
     } else {
-        ProviderError::Api { status, message }
+        ProviderError::Api {
+            status,
+            message,
+            retry_after_ms: retry_after.and_then(parse_retry_after_ms),
+        }
     }
 }
 
@@ -295,6 +316,10 @@ impl super::retry::Retryable for ProviderError {
         match self {
             ProviderError::RateLimited {
                 retry_after_ms: Some(ms),
+            }
+            | ProviderError::Api {
+                retry_after_ms: Some(ms),
+                ..
             } => Some(std::time::Duration::from_millis(*ms)),
             _ => None,
         }
@@ -454,6 +479,27 @@ pub(super) fn no_vision_text() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::provider::retry::Retryable;
+
+    /// 529 过载必须可重试：它就是「稍后再试」的信号，不是失败
+    #[test]
+    fn overloaded_529_is_retryable() {
+        let e = api_error(529, "overloaded".into());
+        assert!(e.is_retryable(), "529 属于 5xx，应走重试");
+    }
+
+    /// 5xx 带 Retry-After 时保留建议值：重试层据此等待，不盲退避
+    #[test]
+    fn api_error_keeps_retry_after() {
+        let e = api_error_with_retry_after(529, Some("3"), "overloaded".into());
+        assert_eq!(
+            e.retry_after(),
+            Some(std::time::Duration::from_secs(3)),
+            "Retry-After 应透传给重试层"
+        );
+        let e = api_error_with_retry_after(529, None, "overloaded".into());
+        assert_eq!(e.retry_after(), None, "没有建议就退回指数退避");
+    }
 
     #[test]
     fn turn_settings_are_baked_into_provider_config() {

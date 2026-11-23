@@ -70,7 +70,8 @@ pub fn status_error(code: u16, retry_after: Option<&str>, body: String) -> Provi
     if code == 429 {
         super::rate_limit_error(retry_after)
     } else {
-        super::api_error(code, body)
+        // 529 过载与部分 5xx 也带 Retry-After：留给重试层，别在这里丢掉
+        super::api_error_with_retry_after(code, retry_after, body)
     }
 }
 
