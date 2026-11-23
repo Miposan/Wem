@@ -5,7 +5,7 @@
 //! settle 只在 Running 时生效——任何迟到的写（如被终止任务的收尾）
 //! 都覆盖不了先到的终态，竞态从数据层防住，不靠调用方小心。
 //!
-//! 登记对象是执行单元（后台命令、App 的长期对象）。子 Agent 本体是会话域的
+//! 登记对象是执行单元（后台命令、来源的长期对象）。子 Agent 本体是会话域的
 //! 对话伙伴，不在这里登记（见 sessions/agent_tools.rs）；子 Agent 起的后台
 //! 命令仍登记在这里，完成通知回给发起它的子 Agent。
 
@@ -15,14 +15,14 @@ use tokio::sync::{broadcast, mpsc};
 
 use wem_protocol::message::{ContentBlock, Message};
 
-use crate::agent::tools::ToolAppId;
+use crate::agent::tools::SourceId;
 
-/// 受管对象所属的域。shell 的后台命令是执行域内置形态，App 对象自带
-/// ToolAppId。子 Agent 本体不属于这里（会话域管理），没有第三种域。
+/// 受管对象所属的域。shell 的后台命令是执行域内置形态，来源对象自带
+/// SourceId。子 Agent 本体不属于这里（会话域管理），没有第三种域。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TaskDomain {
     Shell,
-    App(ToolAppId),
+    Source(SourceId),
 }
 
 /// 受管对象的开放种类标识：domain 回答归属域，kind 回答对象形态。
@@ -33,9 +33,9 @@ pub struct TaskKind {
 }
 
 impl TaskKind {
-    pub fn new(app_id: ToolAppId, kind: impl Into<Arc<str>>) -> Self {
+    pub fn new(source: SourceId, kind: impl Into<Arc<str>>) -> Self {
         Self {
-            domain: TaskDomain::App(app_id),
+            domain: TaskDomain::Source(source),
             kind: kind.into(),
         }
     }
@@ -47,19 +47,19 @@ impl TaskKind {
         }
     }
 
-    pub fn app_id(&self) -> Option<&ToolAppId> {
+    pub fn source(&self) -> Option<&SourceId> {
         match &self.domain {
-            TaskDomain::App(app_id) => Some(app_id),
+            TaskDomain::Source(source) => Some(source),
             TaskDomain::Shell => None,
         }
     }
 
-    /// 面向界面的名字：shell 任务叫「shell」，App 任务是它的 app id。
+    /// 面向界面的名字：shell 任务叫「shell」，来源任务是它的来源 id。
     /// 内部 kind（background-command 之类）是调度细节，不进界面文案
     pub fn display_name(&self) -> String {
         match &self.domain {
             TaskDomain::Shell => "shell".to_string(),
-            TaskDomain::App(app_id) => app_id.to_string(),
+            TaskDomain::Source(source) => source.to_string(),
         }
     }
 
@@ -736,11 +736,11 @@ mod tests {
         assert!(interruption_notice(&[]).is_none(), "没有任务时不需要交代");
     }
 
-    /// 开放 kind：App 新增长期对象不需要修改 TaskKind 枚举
+    /// 开放 kind：来源新增长期对象不需要修改 TaskKind 枚举
     #[test]
     fn open_kind_is_tracked_on_record() {
         let reg = Arc::new(TaskRegistry::new_for_test());
-        let kind = TaskKind::new(crate::agent::tools::ToolAppId::builtin("indexer"), "build");
+        let kind = TaskKind::new(crate::agent::tools::SourceId::builtin("indexer"), "build");
         let guard = reg.clone().spawn(TaskSpawn {
             agent_id: "main".into(),
             kind: kind.clone(),
@@ -750,7 +750,7 @@ mod tests {
         });
         let row = reg.find(&guard.id).unwrap();
         assert_eq!(
-            row.kind.app_id().map(ToolAppId::as_str),
+            row.kind.source().map(SourceId::as_str),
             Some("builtin:indexer")
         );
         assert_eq!(row.kind, kind);

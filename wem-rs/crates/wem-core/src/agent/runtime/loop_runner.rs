@@ -836,14 +836,14 @@ impl AgentLoop {
     /// 按模型名查 provider、把组装产物转成 StepInput。
     async fn prepare_step(&self, turn_model: &TurnModel) -> Result<StepInput, AgentError> {
         let agent_config = turn_model.agent_config.clone();
-        let enabled_apps = {
+        let enabled_sources = {
             let runtime = self.runtime.lock().await;
-            runtime.config.enabled_apps.clone()
+            runtime.config.enabled_sources.clone()
         };
         let mut assemble_config = agent_config;
         // 模型路由和生成参数按 Turn 冻结；工具披露面是每 Step 重新解析的
-        // 运行能力，app_set_enabled 后下一 Step 立即生效。
-        assemble_config.enabled_apps = enabled_apps;
+        // 运行能力，source_set_enabled 后下一 Step 立即生效。
+        assemble_config.enabled_sources = enabled_sources;
         // 用户上下文归 ContextManager（环境层），不再挂 AgentRuntime
         let user_context = self.context_manager.lock().await.user_context().clone();
         let model = turn_model.model.clone();

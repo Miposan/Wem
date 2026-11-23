@@ -92,7 +92,6 @@ impl AgentRuntime {
         AgentRuntime::from_parts(
             AgentKind::Sub,
             cp.id,
-            // fork 出生的 parent 恒有值（fork_current 已覆写成 MAIN_ACTOR）
             Some(cp.parent),
             cp.config,
             permission,

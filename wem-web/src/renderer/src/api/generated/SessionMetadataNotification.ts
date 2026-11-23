@@ -5,4 +5,4 @@ import type { SessionRoster } from "./SessionRoster";
 /**
  * Session 元数据订阅的变化通知。
  */
-export type SessionMetadataNotification = { session_id: string, roster: SessionRoster, queued_inputs: Array<QueuedInput>, apps_generation: number, };
+export type SessionMetadataNotification = { session_id: string, roster: SessionRoster, queued_inputs: Array<QueuedInput>, tools_generation: number, };

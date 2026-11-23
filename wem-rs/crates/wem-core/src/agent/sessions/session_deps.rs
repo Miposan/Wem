@@ -20,8 +20,8 @@ use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::runtime::{AgentEventStream, RuntimeDeps};
 use crate::agent::stats::AgentStats;
 use crate::agent::tools::{
-    AppRegistry, HistoryQuery, HistoryQuerySource, HistoryRecord as ToolHistoryRecord,
-    HistorySearchHit as ToolHistorySearchHit,
+    HistoryQuery, HistoryQuerySource, HistoryRecord as ToolHistoryRecord,
+    HistorySearchHit as ToolHistorySearchHit, ToolRegistry,
 };
 use crate::repo::Db;
 
@@ -71,7 +71,7 @@ pub struct SessionDeps {
     /// 模型路由（热重载原地换内容）
     pub models: Arc<RwLock<ModelRegistry>>,
     /// 工具注册表
-    pub tools: Arc<AppRegistry>,
+    pub tools: Arc<ToolRegistry>,
     /// 生命周期 hooks（热重载原地换内容）
     pub hooks: Arc<RwLock<HookEngine>>,
     /// 全局统计（跨会话累计）

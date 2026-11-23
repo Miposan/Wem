@@ -29,6 +29,6 @@ fallback_model: string | null,
  */
 budget_tokens: number | null,
 /**
- * 已启用的可选 App id。核心 App 不需要列出；空列表表示仅使用核心能力。
+ * 已启用的可选来源 id。核心来源不需要列出；空列表表示仅使用核心能力。
  */
-enabled_apps: Array<string>, };
+enabled_sources: Array<string>, };

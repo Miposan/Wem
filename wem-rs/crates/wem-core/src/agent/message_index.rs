@@ -36,9 +36,13 @@ mod tests {
     #[test]
     fn classifies_custom_senders_and_kinds() {
         let messages = [
-            Message::from_parts(MessageSender::app("shell"), MessageKind::Notice, Vec::new()),
             Message::from_parts(
-                MessageSender::app("shell"),
+                MessageSender::source("shell"),
+                MessageKind::Notice,
+                Vec::new(),
+            ),
+            Message::from_parts(
+                MessageSender::source("shell"),
                 MessageKind::ToolResult,
                 Vec::new(),
             ),
@@ -48,6 +52,6 @@ mod tests {
         assert_eq!(index.message_count, 2);
         assert_eq!(index.by_kind[&MessageKind::Notice], 1);
         assert_eq!(index.by_kind[&MessageKind::ToolResult], 1);
-        assert_eq!(index.by_sender["app:shell"], 2);
+        assert_eq!(index.by_sender["source:shell"], 2);
     }
 }

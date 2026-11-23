@@ -119,7 +119,7 @@ pub fn parse_tool_args<'de, T: serde::Deserialize<'de>>(
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::tools::AppRegistry;
+    use crate::agent::tools::ToolRegistry;
 
     /// 工具的 JSON Schema 必须**自洽**：凡是出现 $ref 的地方，被引用的定义都要
     /// 能在同一份 schema 里按 JSON Pointer 找到。服务端按引用解析——缺
@@ -128,7 +128,7 @@ mod tests {
     /// 宽松的服务端放行、严格的直接拒，坏 schema 一直躺在请求里）
     #[test]
     fn tool_schemas_are_self_contained() {
-        let registry = AppRegistry::new();
+        let registry = ToolRegistry::new();
         let names = registry.all_names();
         assert!(!names.is_empty(), "注册表为空，测试没意义");
         for name in names {
@@ -151,7 +151,7 @@ mod tests {
     /// 你确认服务端吃得下，并回到「序列化整个 RootSchema」那条兜底）
     #[test]
     fn tool_schemas_carry_no_references() {
-        let registry = AppRegistry::new();
+        let registry = ToolRegistry::new();
         for name in registry.all_names() {
             let Some(entry) = registry.get(&name) else {
                 continue;
@@ -165,7 +165,7 @@ mod tests {
     /// 定义没了」，这条盯住内联的结果（ask_user 的 questions[].header）
     #[test]
     fn nested_args_are_inlined_into_the_schema() {
-        let registry = AppRegistry::new();
+        let registry = ToolRegistry::new();
         let entry = registry.get("ask_user").expect("ask_user 应在注册表里");
         let schema = &entry.spec.input_schema;
         let item = schema

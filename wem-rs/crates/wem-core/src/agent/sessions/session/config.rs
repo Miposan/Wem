@@ -1,6 +1,6 @@
-//! 配置落库：模型、思考档位、App 开关与持久化
+//! 配置落库：模型、思考档位、来源开关与持久化
 //!
-//! 变化的理由：可调的旋钮会变（模型、思考档位、可选 App）；落库纪律不变——
+//! 变化的理由：可调的旋钮会变（模型、思考档位、可选来源）；落库纪律不变——
 //! 运行时锁只包住「读旧值 + 写新值」，持久层 IO 在锁外，失败再取锁回滚。
 
 use wem_protocol::session::{AgentConfig, AgentKind, main_agent_key};
@@ -83,7 +83,7 @@ impl Session {
             .ok_or_else(|| format!("agent {agent_id} 不存在"))?;
         let runtime = entry.lock().await.runtime.clone();
         match runtime {
-            // 锁纪律（同 set_app_enabled）：rt 锁只包住「读旧值 + 写新值」，
+            // 锁纪律（同 set_source_enabled）：rt 锁只包住「读旧值 + 写新值」，
             // 落库在锁外——持久层 IO 不占运行时锁，失败再取锁回滚
             Some(runtime) => {
                 let (old_config, new_config) = {
@@ -133,20 +133,20 @@ impl Session {
         Ok(())
     }
 
-    // ─── 可选 App 开关 ──────────────────────────
+    // ─── 可选来源开关 ──────────────────────────
 
-    /// 启用或禁用当前 Agent 的可选 App。配置立即写入 Runtime 与 agents 表，
+    /// 启用或禁用当前 Agent 的可选来源。配置立即写入 Runtime 与 agents 表，
     /// 但本 Step 已冻结的 ToolSet 不变，下一个 Step 重新解析。
-    pub async fn set_app_enabled(
+    pub async fn set_source_enabled(
         &self,
         agent_id: &str,
-        app_id: &str,
+        source_id: &str,
         enabled: bool,
     ) -> Result<(), String> {
         let _lease = self
             .work_lease()
             .await
-            .ok_or_else(|| "会话正在关闭，不能调整 App".to_string())?;
+            .ok_or_else(|| "会话正在关闭，不能调整来源".to_string())?;
         let runtime = if agent_id == MAIN_ACTOR {
             self.runtime()
         } else {
@@ -163,8 +163,8 @@ impl Session {
                 .ok_or_else(|| format!("agent {agent_id} 当前没有运行时"))?
         };
 
-        if crate::agent::tools::is_core_app(app_id) {
-            return Err(format!("App {app_id} 是核心能力，不能禁用"));
+        if crate::agent::tools::is_core_source(source_id) {
+            return Err(format!("来源 {source_id} 是核心能力，不能禁用"));
         }
 
         // 锁纪律（同 agent_snapshot / clear_conversation）：rt 锁内只取快照，
@@ -179,12 +179,14 @@ impl Session {
             (role, rt.config.clone(), rt.context_manager.clone())
         };
         let mut new_config = old_config.clone();
-        new_config.enabled_apps.retain(|current| current != app_id);
+        new_config
+            .enabled_sources
+            .retain(|current| current != source_id);
         if enabled {
-            new_config.enabled_apps.push(app_id.to_string());
+            new_config.enabled_sources.push(source_id.to_string());
         }
         // 两份 schema 预算一把 cm 锁内取齐：policy_for 只读配置，这里不假设
-        // enabled_apps 与预算无关，新旧各算一次
+        // enabled_sources 与预算无关，新旧各算一次
         let (old_budget, new_budget) = {
             let cm = context_manager.lock().await;
             (
@@ -198,17 +200,20 @@ impl Session {
             &self.deps.tools,
             role,
             &old_config.allowed_tools,
-            &old_config.enabled_apps,
+            &old_config.enabled_sources,
             old_budget,
         );
-        if !current_surface.discoverable_app_ids().contains(app_id) {
+        if !current_surface
+            .discoverable_source_ids()
+            .contains(source_id)
+        {
             return Err(format!(
-                "App {app_id} 对当前 Agent 不可见，或已被工具白名单排除"
+                "来源 {source_id} 对当前 Agent 不可见，或已被工具白名单排除"
             ));
         }
         if !enabled && !old_config.allowed_tools.is_empty() {
             return Err(format!(
-                "App {app_id} 由 allowed_tools 显式启用；调整工具白名单后才会移除"
+                "来源 {source_id} 由 allowed_tools 显式启用；调整工具白名单后才会移除"
             ));
         }
 
@@ -216,17 +221,17 @@ impl Session {
             &self.deps.tools,
             role,
             &new_config.allowed_tools,
-            &new_config.enabled_apps,
+            &new_config.enabled_sources,
             new_budget,
         );
         if enabled
             && next_surface
-                .deferred_app_ids()
+                .deferred_source_ids()
                 .iter()
-                .any(|id| id == app_id)
+                .any(|id| id == source_id)
         {
             return Err(format!(
-                "启用 App {app_id} 会超过工具 schema 预算；请先禁用其他可选 App"
+                "启用来源 {source_id} 会超过工具 schema 预算；请先禁用其他可选来源"
             ));
         }
 

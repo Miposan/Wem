@@ -148,7 +148,7 @@ impl Session {
         runtimes
     }
 
-    // ─── 元数据信号与 App 变化 ───────────────────
+    // ─── 元数据信号与工具面变化 ───────────────────
 
     pub fn subscribe_metadata(&self) -> broadcast::Receiver<String> {
         self.metadata_tx.subscribe()
@@ -158,8 +158,8 @@ impl Session {
         let _ = self.metadata_tx.send(self.id.clone());
     }
 
-    /// App 目录变化进入本 Session 的元数据通道；Session 移出内存后任务退出。
-    pub(crate) fn watch_app_changes(self: &Arc<Self>) {
+    /// 工具目录变化进入本 Session 的元数据通道；Session 移出内存后任务退出。
+    pub(crate) fn watch_tool_changes(self: &Arc<Self>) {
         let mut changes = self.deps.tools.subscribe_changes();
         let session = Arc::downgrade(self);
         tokio::spawn(async move {
@@ -271,7 +271,7 @@ impl Session {
                 crate::agent::context::ContextEntry::ToolSet(tool_set) => {
                     SnapshotEntry::ToolSet(ContextToolSet {
                         generation: tool_set.generation(),
-                        deferred_apps: tool_set.deferred_app_ids().to_vec(),
+                        deferred_sources: tool_set.deferred_source_ids().to_vec(),
                         tools: tool_set
                             .defs()
                             .iter()
@@ -522,7 +522,7 @@ impl Session {
                     status: r.status.label(),
                     id: r.id.clone(),
                     agent_id: Some(r.agent_id.clone()),
-                    // 名字是域（shell / app id），摘要是这条命令本身；
+                    // 名字是域（shell / 来源 id），摘要是这条命令本身；
                     // 内部 kind（background-command）不进界面文案
                     name: r.kind.display_name(),
                     summary: r.summary.clone(),
@@ -593,7 +593,7 @@ impl Session {
             workspace: self.workspace.clone(),
             roster: self.roster().await,
             queued_inputs: self.queued_inputs().await,
-            apps_generation: self.deps.tools.generation(),
+            tools_generation: self.deps.tools.generation(),
             main_agent,
         })
     }
@@ -604,7 +604,7 @@ impl Session {
             session_id: self.id.clone(),
             roster: self.roster().await,
             queued_inputs: self.queued_inputs().await,
-            apps_generation: self.deps.tools.generation(),
+            tools_generation: self.deps.tools.generation(),
         }
     }
 }

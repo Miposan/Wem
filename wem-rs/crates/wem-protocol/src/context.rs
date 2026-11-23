@@ -58,7 +58,7 @@ pub struct ContextToolSet {
     #[ts(type = "number")]
     pub generation: u64,
     pub tools: Vec<ContextToolDefinition>,
-    pub deferred_apps: Vec<String>,
+    pub deferred_sources: Vec<String>,
 }
 
 /// 当前机器或工作区带来的临时信息。
@@ -148,7 +148,7 @@ pub struct ContextPolicy {
     pub memory_auto_retrieve: usize,
     /// 环境层开关（子 agent 精简策略：关闭后不注入环境快照与更新）
     pub include_environment: bool,
-    /// Tool schema 的软预算。核心工具不受它影响；可选 App 超限时延迟暴露。
+    /// Tool schema 的软预算。核心工具不受它影响；可选来源超限时延迟暴露。
     #[serde(default = "default_tool_schema_budget")]
     #[ts(type = "number")]
     pub tool_schema_budget: u32,

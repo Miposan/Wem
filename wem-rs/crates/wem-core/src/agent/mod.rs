@@ -12,12 +12,12 @@
 //! - permission — 权限引擎；hooks / stats — 横切服务
 //! - message_index — 从 Message 列表派生的分类索引
 
-pub mod apps;
 pub(crate) mod context;
 pub mod endpoints;
 pub mod hooks;
 pub mod message_index;
 pub mod permission;
+pub mod plugins;
 pub mod provider;
 pub mod runtime;
 pub mod sessions;

@@ -1,7 +1,7 @@
-//! AppRegistry — 工具 App 与 operation 注册表
+//! ToolRegistry — 工具来源与 operation 注册表
 //!
 //! 「必须提供哪些能力」做进注册入口的泛型约束：
-//! - register_in    普通工具，必须声明所属应用
+//! - register_in    普通工具，必须声明所属来源
 //! - register_fs    文件工具（必须实现 FsTool，交出路径）
 //! - register_shell 命令工具（必须实现 ShellTool，交出命令）
 //!
@@ -13,11 +13,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use super::{
-    FsTool, ShellTool, Tool, ToolAppId, ToolAppStatus, ToolAppView, ToolOperationView, ToolSpec,
+    FsTool, ShellTool, SourceId, SourceStatus, SourceView, Tool, ToolOperationView, ToolSpec,
 };
 use crate::agent::permission::ToolVerdict;
 
-/// web_search 未配置时的统一提示（占位 operation 与 App detail 共用一处）
+/// web_search 未配置时的统一提示（占位 operation 与来源 detail 共用一处）
 const WEB_SEARCH_MISSING: &str = "web_search requires Tavily configuration";
 
 /// 工具执行形态。普通工具没有路径/命令事实；文件和命令工具在注册入口
@@ -39,11 +39,11 @@ impl ToolHandler {
     }
 }
 
-/// 一个 operation 的注册条目：所属应用、执行形态、安装来源和统一规格。
+/// 一个 operation 的注册条目：归属来源、执行形态、安装来源和统一规格。
 #[derive(Clone)]
 pub struct ToolEntry {
-    /// 所属应用。运行时协议操作不属于 App，因此这里可以为空。
-    pub app_id: Option<ToolAppId>,
+    /// 归属来源。运行时注入的协议操作不属于任何来源，因此这里可以为空。
+    pub source: Option<SourceId>,
     pub handler: ToolHandler,
     pub origin: ToolOrigin,
     /// 外部来源给出的静态风险提示；只作为检查引擎输入。
@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn registry_tracks_builtin_and_mcp_origins() {
-        let registry = AppRegistry::new();
+        let registry = ToolRegistry::new();
         assert_eq!(registry.origin("read_file"), Some(ToolOrigin::BuiltIn));
         assert!(registry.origins().contains(&ToolOrigin::BuiltIn));
 
@@ -136,14 +136,14 @@ mod tests {
             }
         );
         assert_eq!(
-            registry.app_operations(&ToolAppId::mcp("github")),
+            registry.source_operations(&SourceId::mcp("github")),
             vec!["mcp__github__create_issue"]
         );
     }
 
     #[test]
     fn replacing_mcp_origin_removes_old_tools_atomically() {
-        let registry = AppRegistry::new();
+        let registry = ToolRegistry::new();
         registry
             .replace_mcp_tools(
                 "github",
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn mcp_replacement_rejects_mismatched_verdicts() {
-        let registry = AppRegistry::new();
+        let registry = ToolRegistry::new();
         let err = registry
             .replace_mcp_tools(
                 "github",
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn mcp_replacement_rejects_collisions_before_mutating() {
-        let registry = AppRegistry::new();
+        let registry = ToolRegistry::new();
         let err = registry
             .replace_mcp_tools("github", vec![Arc::new(DummyTool("read_file"))], vec![None])
             .expect_err("外部工具不能覆盖其他来源的同名工具");
@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn empty_mcp_replacement_removes_the_origin() {
-        let registry = AppRegistry::new();
+        let registry = ToolRegistry::new();
         registry
             .replace_mcp_tools(
                 "github",
@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn handler_shape_follows_registration_entry() {
-        let registry = AppRegistry::new();
+        let registry = ToolRegistry::new();
 
         let plain = registry.get("current_time").unwrap();
         assert!(matches!(plain.handler, ToolHandler::Plain(_)));
@@ -256,25 +256,25 @@ mod tests {
     }
 
     #[test]
-    fn builtin_operations_are_grouped_by_app() {
-        let registry = AppRegistry::new();
+    fn builtin_operations_are_grouped_by_source() {
+        let registry = ToolRegistry::new();
         assert_eq!(
-            registry.app_operations(&ToolAppId::builtin("filesystem")),
+            registry.source_operations(&SourceId::builtin("filesystem")),
             vec!["apply_patch", "read_file", "write_file"]
         );
         assert_eq!(
-            registry.app_operations(&ToolAppId::builtin("search")),
+            registry.source_operations(&SourceId::builtin("search")),
             vec!["glob", "grep"]
         );
         assert_eq!(
-            registry.app_operations(&ToolAppId::builtin("shell")),
+            registry.source_operations(&SourceId::builtin("shell")),
             vec!["shell_exec"]
         );
 
         let read_file = registry.get("read_file").unwrap();
         assert_eq!(
-            read_file.app_id.as_ref(),
-            Some(&ToolAppId::builtin("filesystem"))
+            read_file.source.as_ref(),
+            Some(&SourceId::builtin("filesystem"))
         );
         assert!(!read_file.spec.overview.is_empty());
         assert_eq!(read_file.spec.model_def().name, "read_file");
@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn every_operation_has_a_complete_spec() {
-        let registry = AppRegistry::new();
+        let registry = ToolRegistry::new();
         for name in registry.all_names() {
             let entry = registry.get(&name).expect("名称必须能取回条目");
             assert_eq!(entry.spec.name, name);
@@ -300,7 +300,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_registry_supports_live_mcp_replacement() {
-        let registry = Arc::new(AppRegistry::new());
+        let registry = Arc::new(ToolRegistry::new());
         let mut changes = registry.subscribe_changes();
         let before = registry.generation();
 
@@ -348,20 +348,20 @@ struct RegistryState {
     origins: BTreeMap<String, ToolOrigin>,
 }
 
-pub struct AppRegistry {
+pub struct ToolRegistry {
     state: RwLock<RegistryState>,
     /// 每次工具集合变化递增。Step 组装时捕获该值，下一步才允许消费新集合。
     generation: AtomicU64,
     changes: tokio::sync::broadcast::Sender<u64>,
 }
 
-impl Default for AppRegistry {
+impl Default for ToolRegistry {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl AppRegistry {
+impl ToolRegistry {
     pub fn new() -> Self {
         let (changes, _) = tokio::sync::broadcast::channel(64);
         let reg = Self {
@@ -376,17 +376,17 @@ impl AppRegistry {
         reg.register_search_tools();
         reg.register_shell_tools();
         reg.register_in(
-            ToolAppId::builtin("system"),
+            SourceId::builtin("system"),
             Arc::new(super::current_time::CurrentTime),
         );
         // timer：agent 自设的定时唤醒——替代「反复读 task_output」的轮询
-        reg.register_in(ToolAppId::builtin("system"), Arc::new(super::timer::Timer));
+        reg.register_in(SourceId::builtin("system"), Arc::new(super::timer::Timer));
         reg.register_in(
-            ToolAppId::builtin("interaction"),
+            SourceId::builtin("interaction"),
             Arc::new(super::ask_ops::AskUser),
         );
         super::task_ops::register_all(&reg);
-        super::app_ops::register_all(&reg);
+        super::source_ops::register_all(&reg);
         super::history_ops::register_all(&reg);
         // web_fetch 恒注册；web_search 的注册在 set_web_search_config（daemon 注入配置时）
         super::web_ops::register_web_fetch(&reg);
@@ -399,7 +399,7 @@ impl AppRegistry {
 
     pub fn set_web_search_config(&self, cfg: wem_protocol::config::WebSearchConfig) {
         if let Some(tool) = super::web_ops::WebSearch::from_search_config(&cfg) {
-            self.register_in(ToolAppId::builtin("web"), Arc::new(tool));
+            self.register_in(SourceId::builtin("web"), Arc::new(tool));
         }
     }
 
@@ -413,11 +413,11 @@ impl AppRegistry {
         // glob/grep 不走 register_fs：搜索根目录不是「要碰的目标文件」，
         // 危险路径检查管写目标；敏感目录的搜索靠 gitignore 感知遍历拦
         self.register_in(
-            ToolAppId::builtin("search"),
+            SourceId::builtin("search"),
             Arc::new(super::search_ops::Glob),
         );
         self.register_in(
-            ToolAppId::builtin("search"),
+            SourceId::builtin("search"),
             Arc::new(super::search_ops::Grep),
         );
     }
@@ -429,29 +429,29 @@ impl AppRegistry {
     // ─── 三个注册入口：能力面的存在性由签名保证 ─────────────────
 
     /// 注册到指定应用的普通 operation。
-    pub fn register_in(&self, app_id: ToolAppId, tool: Arc<dyn Tool>) {
+    pub fn register_in(&self, source: SourceId, tool: Arc<dyn Tool>) {
         self.insert(
-            Some(app_id),
+            Some(source),
             ToolHandler::Plain(tool),
             ToolOrigin::BuiltIn,
             None,
         );
     }
 
-    /// 注册运行时原生协议操作。操作会进入模型工具面，但不属于 App。
+    /// 注册运行时原生协议操作。操作会进入模型工具面，但不属于任何来源。
     pub fn register_runtime(&self, tool: Arc<dyn Tool>) {
         self.insert(None, ToolHandler::Plain(tool), ToolOrigin::Runtime, None);
     }
 
     /// 文件系工具：必须实现 FsTool（交出要碰的路径，危险路径检查靠它）
     pub fn register_fs<T: FsTool + 'static>(&self, tool: T) {
-        self.register_fs_in(ToolAppId::builtin("filesystem"), tool);
+        self.register_fs_in(SourceId::builtin("filesystem"), tool);
     }
 
-    pub fn register_fs_in<T: FsTool + 'static>(&self, app_id: ToolAppId, tool: T) {
+    pub fn register_fs_in<T: FsTool + 'static>(&self, source: SourceId, tool: T) {
         let tool = Arc::new(tool) as Arc<dyn FsTool>;
         self.insert(
-            Some(app_id),
+            Some(source),
             ToolHandler::Fs(tool),
             ToolOrigin::BuiltIn,
             None,
@@ -461,13 +461,13 @@ impl AppRegistry {
     /// shell 工具：必须实现 ShellTool（交出命令——危险判定由执行链
     /// 从命令查识别器，不需要工具自带方法）
     pub fn register_shell<T: ShellTool + 'static>(&self, tool: T) {
-        self.register_shell_in(ToolAppId::builtin("shell"), tool);
+        self.register_shell_in(SourceId::builtin("shell"), tool);
     }
 
-    pub fn register_shell_in<T: ShellTool + 'static>(&self, app_id: ToolAppId, tool: T) {
+    pub fn register_shell_in<T: ShellTool + 'static>(&self, source: SourceId, tool: T) {
         let tool = Arc::new(tool) as Arc<dyn ShellTool>;
         self.insert(
-            Some(app_id),
+            Some(source),
             ToolHandler::Shell(tool),
             ToolOrigin::BuiltIn,
             None,
@@ -522,7 +522,7 @@ impl AppRegistry {
                 ));
             }
             staged.push(ToolEntry {
-                app_id: Some(ToolAppId::mcp(server)),
+                source: Some(SourceId::mcp(server)),
                 handler: ToolHandler::Plain(tool),
                 origin: origin.clone(),
                 provider_verdict,
@@ -550,7 +550,7 @@ impl AppRegistry {
 
     fn insert(
         &self,
-        app_id: Option<ToolAppId>,
+        source: Option<SourceId>,
         handler: ToolHandler,
         origin: ToolOrigin,
         provider_verdict: Option<ToolVerdict>,
@@ -562,7 +562,7 @@ impl AppRegistry {
         state.tools.insert(
             name,
             ToolEntry {
-                app_id,
+                source,
                 handler,
                 origin,
                 provider_verdict,
@@ -596,35 +596,35 @@ impl AppRegistry {
     }
 
     /// 当前安装的应用清单（有序）。
-    pub fn app_ids(&self) -> Vec<ToolAppId> {
-        let mut apps: Vec<ToolAppId> = self
+    pub fn source_ids(&self) -> Vec<SourceId> {
+        let mut sources: Vec<SourceId> = self
             .state
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .tools
             .values()
-            .filter_map(|entry| entry.app_id.clone())
+            .filter_map(|entry| entry.source.clone())
             .collect();
-        apps.sort();
-        apps.dedup();
-        apps
+        sources.sort();
+        sources.dedup();
+        sources
     }
 
-    /// App 的控制面投影（有序）。状态从注册表和配置派生，不新增存储。
-    pub fn app_views(&self) -> Vec<ToolAppView> {
-        self.app_ids()
+    /// 来源的控制面投影（有序）。状态从注册表和配置派生，不新增存储。
+    pub fn source_views(&self) -> Vec<SourceView> {
+        self.source_ids()
             .iter()
-            .filter_map(|app_id| self.app_view(app_id))
+            .filter_map(|source| self.source_view(source))
             .collect()
     }
 
-    /// 查询单个 App 的状态与 operation 目录。
-    pub fn app_view(&self, app_id: &ToolAppId) -> Option<ToolAppView> {
-        let specs = self.app_specs(app_id);
+    /// 查询单个来源的状态与 operation 目录。
+    pub fn source_view(&self, source: &SourceId) -> Option<SourceView> {
+        let specs = self.source_specs(source);
         if specs.is_empty() {
             return None;
         }
-        let local = app_id.local_name();
+        let local = source.local_name();
         let mut operations = specs
             .iter()
             .map(|spec| ToolOperationView {
@@ -646,16 +646,16 @@ impl AppRegistry {
         }
         let detail = missing_web_search.then(|| WEB_SEARCH_MISSING.to_string());
         // 条数从 operations 这份清单算：目录列几行，overview 就报几个。
-        // 另立口径（只数已安装的）会让 NeedsConfig 的 app 报 2 个、列 3 行
+        // 另立口径（只数已安装的）会让 NeedsConfig 的来源报 2 个、列 3 行
         let overview = format!("{} operations", operations.len());
-        Some(ToolAppView {
-            id: app_id.clone(),
+        Some(SourceView {
+            id: source.clone(),
             title: title_from_local_name(local),
             overview,
             status: if missing_web_search {
-                ToolAppStatus::NeedsConfig
+                SourceStatus::NeedsConfig
             } else {
-                ToolAppStatus::Ready
+                SourceStatus::Ready
             },
             detail,
             operations,
@@ -663,14 +663,14 @@ impl AppRegistry {
     }
 
     /// 一个应用提供的 operation 名称（有序）。
-    pub fn app_operations(&self, app_id: &ToolAppId) -> Vec<String> {
+    pub fn source_operations(&self, source: &SourceId) -> Vec<String> {
         let mut names: Vec<String> = self
             .state
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .tools
             .values()
-            .filter(|entry| entry.app_id.as_ref() == Some(app_id))
+            .filter(|entry| entry.source.as_ref() == Some(source))
             .map(|entry| entry.spec.name.clone())
             .collect();
         names.sort();
@@ -678,14 +678,14 @@ impl AppRegistry {
     }
 
     /// 一个应用的全部 operation 规格，按名称排序，供目录和渐进披露使用。
-    pub fn app_specs(&self, app_id: &ToolAppId) -> Vec<ToolSpec> {
+    pub fn source_specs(&self, source: &SourceId) -> Vec<ToolSpec> {
         let mut specs: Vec<ToolSpec> = self
             .state
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .tools
             .values()
-            .filter(|entry| entry.app_id.as_ref() == Some(app_id))
+            .filter(|entry| entry.source.as_ref() == Some(source))
             .map(|entry| entry.spec.clone())
             .collect();
         specs.sort_by(|a, b| a.name.cmp(&b.name));
@@ -733,9 +733,9 @@ impl AppRegistry {
     }
 }
 
-impl super::context::AppViewSource for AppRegistry {
-    fn app_views(&self) -> Vec<ToolAppView> {
-        AppRegistry::app_views(self)
+impl super::context::SourceViewSource for ToolRegistry {
+    fn source_views(&self) -> Vec<SourceView> {
+        ToolRegistry::source_views(self)
     }
 }
 

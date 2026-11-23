@@ -257,7 +257,7 @@ async fn forward_session_metadata(
     }
 }
 
-/// 推一条当前会话元数据（全量投影：名册 + 队列 + App 代际）。
+/// 推一条当前会话元数据（全量投影：名册 + 队列 + 工具面代际）。
 /// 返回 false = 连接已断，转发任务该退出
 async fn push_metadata(sessions: &SessionManager, session_id: &str, sink: &WsSink) -> bool {
     let Some(session) = sessions.get_session(session_id) else {

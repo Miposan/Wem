@@ -119,17 +119,17 @@ const HISTORY_SEARCH: ToolDisplay = ToolDisplay {
     verb: ("Searching history", "Searched history"),
     key_args: &["query"],
 };
-const APP_LIST: ToolDisplay = ToolDisplay {
+const SOURCE_LIST: ToolDisplay = ToolDisplay {
     edit: false,
     shell: false,
-    verb: ("Listing apps", "Listed apps"),
+    verb: ("Listing sources", "Listed sources"),
     key_args: &[],
 };
-const APP_GET: ToolDisplay = ToolDisplay {
+const SOURCE_GET: ToolDisplay = ToolDisplay {
     edit: false,
     shell: false,
-    verb: ("Inspecting app", "Inspected app"),
-    key_args: &["app_id"],
+    verb: ("Inspecting source", "Inspected source"),
+    key_args: &["source_id"],
 };
 const ASK_USER: ToolDisplay = ToolDisplay {
     edit: false,
@@ -156,8 +156,8 @@ pub fn display_of(name: &str) -> Option<&'static ToolDisplay> {
         "task_output" => Some(&TASK_OUTPUT),
         "task_terminate" => Some(&TASK_TERMINATE),
         "history_search" => Some(&HISTORY_SEARCH),
-        "app_list" => Some(&APP_LIST),
-        "app_get" => Some(&APP_GET),
+        "source_list" => Some(&SOURCE_LIST),
+        "source_get" => Some(&SOURCE_GET),
         "ask_user" => Some(&ASK_USER),
         _ => None,
     }

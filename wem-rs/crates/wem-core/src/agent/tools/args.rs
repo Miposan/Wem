@@ -52,6 +52,11 @@ const ALIASES: &[(&str, &str)] = &[
     ("webfetch", "web_fetch"),
     ("fetch", "web_fetch"),
     ("websearch", "web_search"),
+    // 改名前的旧名：目录查询三个工具从 app_* 改成 source_* 之后，
+    // 模型可能照着旧会话里的写法调用
+    ("applist", "source_list"),
+    ("appget", "source_get"),
+    ("appsetenabled", "source_set_enabled"),
 ];
 
 /// 名字归一：小写、去掉分隔符（read-file / ReadFile / READ_FILE 同义）
@@ -62,13 +67,13 @@ fn normalize_name(name: &str) -> String {
         .collect()
 }
 
-/// 把一份工具名清单（例如会话配置里的 allowed_tools）归一成注册表里的规范名。
+/// 把一份工具名清单（例如 spawn_agent 的 tools 参数）归一成注册表里的规范名。
 ///
-/// 为什么需要：allowed_tools 是**持久化**的，而工具会改名（file_read →
-/// read_file）。老会话存的是改名前的写法，直接拿去做集合求交会被静默剔除，
-/// 子 agent 因此丢掉读文件这类工具（实测：spawn 时继承一份旧名单，只有改名
-/// 前就存在且名字没动过的工具活下来）。归一放在求交之前做，旧名单自愈。
-/// 注册表里确实没有的名字仍然剔除（拼写错误 / 已下架）。
+/// 为什么需要：清单是模型写的，模型在不同框架的训练下会把读/写叫成
+/// file_read、readFile……直接拿去做集合求交会被静默剔除，子 agent 因此
+/// 丢掉读文件这类工具（实测：一次工具改名之后，只有名字没动过的工具活了下来）。
+/// 归一放在求交之前做，旧写法自愈。注册表里确实没有的名字仍然剔除
+///（拼写错误 / 已下架）。
 pub(crate) fn canonicalize_names(names: &[String], available: &[String]) -> Vec<String> {
     names
         .iter()

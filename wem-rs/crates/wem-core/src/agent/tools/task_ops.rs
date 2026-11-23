@@ -1,6 +1,6 @@
 //! TaskOps — 长任务控制面（02 阶段七）
 //!
-//! 三个动作覆盖登记表里的受管执行单元（后台命令、App 创建的长期对象）：
+//! 三个动作覆盖登记表里的受管执行单元（后台命令、来源创建的长期对象）：
 //! - task_list     列出本 agent 仍在运行或待机的对象
 //! - task_output   读某个任务的输出（走登记行自带的输出源；后台命令=落盘文件续读）
 //! - task_terminate 终止某个任务（任务自己的令牌/句柄，不动别的）
@@ -29,9 +29,9 @@ pub struct TaskList;
 
 #[derive(Deserialize, JsonSchema)]
 struct TaskListArgs {
-    /// Optional app id from app_list, for example builtin:shell
+    /// Optional source id from source_list, for example builtin:shell
     #[serde(default)]
-    app_id: Option<String>,
+    source_id: Option<String>,
 }
 
 #[async_trait]
@@ -40,7 +40,7 @@ impl Tool for TaskList {
         "task_list"
     }
     fn description(&self) -> &str {
-        "List this agent's running commands, optionally filtered by app id"
+        "List this agent's running commands, optionally filtered by source id"
     }
     fn input_schema(&self) -> Value {
         schema_for::<TaskListArgs>()
@@ -50,7 +50,7 @@ impl Tool for TaskList {
          **When to use**: after starting a background command (shell_exec run_in_background). \
          Finished tasks are omitted; their completion message still contains the task id, \
          and task_output can read that id directly.\n\
-         Pass app_id to inspect tasks owned by one app. Progress is shown when available.\n\
+         Pass source_id to inspect tasks owned by one source. Progress is shown when available.\n\
          Do not call this in a loop to watch status — roster pushes and completion notices \
          update on their own.\n\
          Use task_output to read a task's output; task_terminate to stop one."
@@ -73,10 +73,10 @@ impl Tool for TaskList {
             .list_active_for_agent(&ctx.ident.agent_id)
             .into_iter()
             .filter(|task| {
-                a.app_id.as_deref().is_none_or(|app_id| {
+                a.source_id.as_deref().is_none_or(|source_id| {
                     task.kind
-                        .app_id()
-                        .is_some_and(|task_app| task_app.as_str() == app_id)
+                        .source()
+                        .is_some_and(|task_source| task_source.as_str() == source_id)
                 })
             })
             .collect::<Vec<_>>();
@@ -430,11 +430,11 @@ impl Tool for TaskTerminate {
 
 // ─── 注册 ────────────────────────────────────────────────────
 
-pub fn register_all(reg: &super::registry::AppRegistry) {
-    let app = super::ToolAppId::builtin("tasks");
-    reg.register_in(app.clone(), Arc::new(TaskList));
-    reg.register_in(app.clone(), Arc::new(TaskOutput::default()));
-    reg.register_in(app, Arc::new(TaskTerminate));
+pub fn register_all(reg: &super::registry::ToolRegistry) {
+    let source = super::SourceId::builtin("tasks");
+    reg.register_in(source.clone(), Arc::new(TaskList));
+    reg.register_in(source.clone(), Arc::new(TaskOutput::default()));
+    reg.register_in(source, Arc::new(TaskTerminate));
 }
 
 #[cfg(test)]

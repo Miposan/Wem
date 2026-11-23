@@ -62,7 +62,7 @@ pub(super) async fn preview(
         &tools,
         tool_role,
         &agent_config.allowed_tools,
-        &agent_config.enabled_apps,
+        &agent_config.enabled_sources,
         preview_policy.tool_schema_budget,
     );
     // 声明面（Provider 的 tools 参数）按最新解析结果——运行中新装的工具立即
@@ -166,7 +166,7 @@ pub(crate) async fn assemble(
         &tools,
         tool_role,
         &agent_config.allowed_tools,
-        &agent_config.enabled_apps,
+        &agent_config.enabled_sources,
         cm.policy().tool_schema_budget,
     );
     // 压缩（含步骤开头应用的后台压缩结果）是「可以动前缀」的时机：
@@ -348,7 +348,7 @@ mod tests {
     use crate::agent::context::unit::{compact_line_tokens, hot_window_tokens};
     use crate::agent::provider::{GenerationEventStream, Provider, ProviderError, ToolDef};
     use crate::agent::runtime::loop_runner::PersistFn;
-    use crate::agent::tools::{AppRegistry, ToolRole};
+    use crate::agent::tools::{ToolRegistry, ToolRole};
 
     /// 压缩线与热区都由窗口推导（默认阈值 0.85）：100k → 线 85k、热区 15k
     const BUDGET: u32 = 100_000;
@@ -440,7 +440,7 @@ mod tests {
             cm.assemble(AssembleRequest {
                 user_context: UserContext::default(),
                 agent_config: config,
-                tools: Arc::new(AppRegistry::new()),
+                tools: Arc::new(ToolRegistry::new()),
                 tool_role: ToolRole::Main,
                 provider,
                 persist,

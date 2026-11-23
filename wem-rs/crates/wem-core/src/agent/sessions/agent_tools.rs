@@ -2,7 +2,7 @@
 //!
 //! 七个工具：spawn_agent（创建）、agent_list（查询）、send_to_sub_agent（主→子）、
 //! send_to_main（子→主）、fork_current（fork 出生）、release_agent（释放池位）、
-//! app_set_enabled（可选 App 渐进披露）。模型切换是人工操作（TUI 的 /model
+//! source_set_enabled（可选来源渐进披露）。模型切换是人工操作（TUI 的 /model
 //! 按观察目标路由），不做成工具——换模型是人对运行现场的干预，不是 agent
 //! 之间的事
 //!
@@ -11,7 +11,7 @@
 //! 续聊用 send_to_sub_agent，释放用 release_agent，结果由 send_to_main 交回。
 //!
 //! 这些是 Agent 运行时协议操作：实现复用工具执行链，但子 Agent 本体由会话域管理，
-//! 不作为工具 App 安装。回调在构造时捕获，不经 ToolContext。
+//! 不作为工具来源安装。回调在构造时捕获，不经 ToolContext。
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -63,12 +63,12 @@ pub trait AgentControl: Send + Sync {
         message: &str,
     ) -> Result<(), String>;
 
-    /// 启用或禁用当前 Agent 的可选 App；下一个 Step 的工具声明面生效。
-    async fn set_app_enabled(
+    /// 启用或禁用当前 Agent 的可选来源；下一个 Step 的工具声明面生效。
+    async fn set_source_enabled(
         &self,
         session_id: &str,
         agent_id: &str,
-        app_id: &str,
+        source_id: &str,
         enabled: bool,
     ) -> Result<(), String>;
 
@@ -495,68 +495,71 @@ impl Tool for SendToMain {
     }
 }
 
-// ─── app_set_enabled（可选 App 渐进披露）────────────────────
+// ─── source_set_enabled（可选来源渐进披露）────────────────────
 
 #[derive(Deserialize, JsonSchema)]
-struct AppSetEnabledArgs {
-    /// App id returned by app_list, for example builtin:web
-    app_id: String,
-    /// true exposes this optional app in the next step; false removes it
+struct SourceSetEnabledArgs {
+    /// Source id returned by source_list, for example builtin:web
+    source_id: String,
+    /// true exposes this optional source in the next step; false removes it
     enabled: bool,
 }
 
-pub struct AppSetEnabled {
+pub struct SourceSetEnabled {
     control: std::sync::Arc<dyn AgentControl>,
 }
 
 #[async_trait]
-impl Tool for AppSetEnabled {
+impl Tool for SourceSetEnabled {
     fn name(&self) -> &str {
-        "app_set_enabled"
+        "source_set_enabled"
     }
 
     fn description(&self) -> &str {
-        "Enable or disable an optional tool app for the current agent"
+        "Enable or disable an optional tool source for the current agent"
     }
 
     fn input_schema(&self) -> serde_json::Value {
-        schema_for::<AppSetEnabledArgs>()
+        schema_for::<SourceSetEnabledArgs>()
     }
 
     fn prompt(&self) -> &str {
-        "Control the optional app surface after inspecting it with app_list and app_get.\n\
-         Core coding apps are always available and cannot be disabled. Enabling an optional \
-         app takes effect in the next step; the current tool declaration snapshot stays fixed. \
-         The tool schema budget may require disabling another optional app first."
+        "Control the optional source surface after inspecting it with source_list and source_get.\n\
+         Core coding sources are always available and cannot be disabled. Enabling an optional \
+         source takes effect in the next step; the current tool declaration snapshot stays fixed. \
+         The tool schema budget may require disabling another optional source first."
     }
 
     fn summary(&self, args: &serde_json::Value, _result: &ToolResult) -> String {
-        let id = args.get("app_id").and_then(|v| v.as_str()).unwrap_or("?");
+        let id = args
+            .get("source_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("?");
         let enabled = args
             .get("enabled")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        format!("{} App {id}", if enabled { "启用" } else { "禁用" })
+        format!("{}可选来源 {id}", if enabled { "启用" } else { "禁用" })
     }
 
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> ToolResult {
-        let a = match parse_tool_args::<AppSetEnabledArgs>(args) {
+        let a = match parse_tool_args::<SourceSetEnabledArgs>(args) {
             Ok(v) => v,
             Err(e) => return ToolResult::error(e),
         };
         match self
             .control
-            .set_app_enabled(
+            .set_source_enabled(
                 &ctx.ident.session_id,
                 &ctx.ident.agent_id,
-                &a.app_id,
+                &a.source_id,
                 a.enabled,
             )
             .await
         {
             Ok(()) => ToolResult::ok(format!(
-                "App {} will be {} in the next step; the current step is unchanged.",
-                a.app_id,
+                "Source {} will be {} in the next step; the current step is unchanged.",
+                a.source_id,
                 if a.enabled { "enabled" } else { "disabled" }
             )),
             Err(e) => ToolResult::error(e),
@@ -569,7 +572,7 @@ impl Tool for AppSetEnabled {
 /// 会话域的 agent 工具注册（SessionManager 装配尾部调用；control 在构造
 /// 时捕获，不经 ToolContext——工具系统对子 agent 的知识为零）
 pub fn register_agent_tools(
-    reg: &crate::agent::tools::AppRegistry,
+    reg: &crate::agent::tools::ToolRegistry,
     control: std::sync::Arc<dyn AgentControl>,
 ) {
     reg.register_runtime(std::sync::Arc::new(SpawnAgent {
@@ -590,7 +593,7 @@ pub fn register_agent_tools(
     reg.register_runtime(std::sync::Arc::new(SendToMain {
         control: control.clone(),
     }));
-    reg.register_runtime(std::sync::Arc::new(AppSetEnabled {
+    reg.register_runtime(std::sync::Arc::new(SourceSetEnabled {
         control: control.clone(),
     }));
 }

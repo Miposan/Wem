@@ -24,7 +24,7 @@ use wem_protocol::message::{ContentBlock, Message};
 /// 允许折叠的只读检视类工具。
 ///
 /// 白名单是安全边界的形状，不是越大越好：写入类、shell_exec（同一条命令跑
-/// 两遍、输出一样，那是两次真实执行的事实）、任务类、app 类都不折。
+/// 两遍、输出一样，那是两次真实执行的事实）、任务类、来源类都不折。
 ///
 /// 现阶段只放 read_file：它的结果只由「这一个文件的当前内容」决定，判据最
 /// 干净。grep / glob 耦合整个工作区（未跟踪文件的增删不改参数却会改结果），
@@ -281,7 +281,7 @@ mod tests {
             call_message(&[("t2", "read_file", args)]),
             result_message(&[("t2", &body)]),
         ];
-        let registry = crate::agent::tools::AppRegistry::new();
+        let registry = crate::agent::tools::ToolRegistry::new();
         let tool_set = crate::agent::tools::AgentToolSet::resolve(
             &registry,
             crate::agent::tools::ToolRole::Main,

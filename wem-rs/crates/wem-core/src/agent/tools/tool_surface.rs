@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::agent::context::estimate_tool;
 use crate::agent::provider::ToolDef;
 
-use super::{AppRegistry, ToolEntry};
+use super::{ToolEntry, ToolRegistry};
 
 /// 裁剪时要考虑的角色
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,21 +45,21 @@ pub const SUB_AGENT_EXCLUDED_TOOLS: &[&str] = &[
     "ask_user",
 ];
 
-/// 直接进入模型声明面的核心 App。它们是 coding agent 的基础能力，
-/// 不需要 app_set_enabled。
-pub const CORE_APP_IDS: &[&str] = &[
+/// 直接进入模型声明面的核心来源。它们是 coding agent 的基础能力，
+/// 不需要 source_set_enabled。
+pub const CORE_SOURCE_IDS: &[&str] = &[
     "builtin:filesystem",
     "builtin:search",
     "builtin:shell",
     "builtin:tasks",
-    "builtin:app-control",
+    "builtin:source-control",
     "builtin:interaction",
     "builtin:system",
     "builtin:history",
 ];
 
-pub fn is_core_app(app_id: &str) -> bool {
-    CORE_APP_IDS.contains(&app_id)
+pub fn is_core_source(source: &str) -> bool {
+    CORE_SOURCE_IDS.contains(&source)
 }
 
 /// 算出这个 agent 能看到的工具名集合。
@@ -70,7 +70,7 @@ pub fn is_core_app(app_id: &str) -> bool {
 /// 白名单只对**子 agent** 起裁剪作用（父级给它哪几样，它就只该有哪几样）。
 /// 主 agent 一律跟着注册表走：内核新增、删除、改名工具，下一步自动生效——
 /// 此前主 agent 也按白名单裁剪，而白名单是创建会话时物化的「当时的全部工具」
-/// 快照，结果后加的内置工具（history_search / timer / app_list …）对老会话
+/// 快照，结果后加的内置工具（history_search / timer / source_list …）对老会话
 /// 永远不可见。显式列表里不在注册表中的名字照旧静默剔除（拼写错误 / 已下架）
 fn effective_tools(role: ToolRole, allowed: &[String], all: &[String]) -> Vec<String> {
     let mut v: Vec<String> = match role {
@@ -107,26 +107,26 @@ fn effective_tools(role: ToolRole, allowed: &[String], all: &[String]) -> Vec<St
 
 /// 某个 Agent 在某个 Step 实际可用的工具快照。
 ///
-/// `AppRegistry` 是进程级工具箱，会随来源变化；`AgentToolSet` 在 Step
+/// `ToolRegistry` 是进程级工具箱，会随来源变化；`AgentToolSet` 在 Step
 /// 组装开始时从工具箱解析一次，之后模型声明和工具执行都使用这份快照。
 #[derive(Clone)]
 pub struct AgentToolSet {
     entries: BTreeMap<String, ToolEntry>,
     defs: Vec<ToolDef>,
     generation: u64,
-    discoverable_apps: BTreeSet<String>,
-    deferred_apps: Vec<String>,
+    discoverable_sources: BTreeSet<String>,
+    deferred_sources: Vec<String>,
 }
 
 impl AgentToolSet {
     pub fn resolve(
-        registry: &AppRegistry,
+        registry: &ToolRegistry,
         role: ToolRole,
         allowed: &[String],
-        enabled_apps: &[String],
+        enabled_sources: &[String],
         schema_budget: u32,
     ) -> Self {
-        // 白名单归一一次，后面「裁剪」和「可选 App 点名」都用同一份规范名
+        // 白名单归一一次，后面「裁剪」和「可选来源点名」都用同一份规范名
         let all = registry.all_names();
         let allowed = super::args::canonicalize_names(allowed, &all);
         let names = effective_tools(role, &allowed, &all);
@@ -135,29 +135,29 @@ impl AgentToolSet {
             .filter_map(|name| registry.get(&name).map(|entry| (name, entry)))
             .collect();
 
-        let mut discoverable_apps = BTreeSet::new();
+        let mut discoverable_sources = BTreeSet::new();
         let mut selected: BTreeMap<String, ToolEntry> = BTreeMap::new();
-        let mut optional_apps: BTreeMap<String, Vec<&ToolEntry>> = BTreeMap::new();
+        let mut optional_sources: BTreeMap<String, Vec<&ToolEntry>> = BTreeMap::new();
         for (name, entry) in &candidates {
-            let Some(app) = entry.app_id.as_ref() else {
+            let Some(source) = entry.source.as_ref() else {
                 selected.insert(name.clone(), entry.clone());
                 continue;
             };
-            let app_key = app.as_str().to_string();
-            discoverable_apps.insert(app_key.clone());
-            // 可选 App 只有被「点名启用」才进候选：enabled_apps 里点了这个 App，
+            let source_key = source.as_str().to_string();
+            discoverable_sources.insert(source_key.clone());
+            // 可选来源只有被「点名启用」才进候选：enabled_sources 里点了这个来源，
             // 或者白名单里点了它的某个 operation。此前写的是「白名单非空就全部
             // 候选」——那是把「点名」当成了「开了开关」，谁的白名单里有个别的
-            // 工具，所有可选 App 都会被拉进声明面
+            // 工具，所有可选来源都会被拉进声明面
             let named = allowed.iter().any(|a| a == name);
-            if is_core_app(&app_key)
+            if is_core_source(&source_key)
                 || named
-                || enabled_apps.iter().any(|enabled| enabled == &app_key)
+                || enabled_sources.iter().any(|enabled| enabled == &source_key)
             {
-                if is_core_app(&app_key) {
+                if is_core_source(&source_key) {
                     selected.insert(name.clone(), entry.clone());
                 } else {
-                    optional_apps.entry(app_key).or_default().push(entry);
+                    optional_sources.entry(source_key).or_default().push(entry);
                 }
             }
         }
@@ -166,22 +166,22 @@ impl AgentToolSet {
             .values()
             .map(|entry| estimate_tool(&entry.spec.model_def()))
             .sum::<u32>();
-        let mut deferred_apps = Vec::new();
-        for (app_id, entries) in optional_apps {
-            let app_tokens: u32 = entries
+        let mut deferred_sources = Vec::new();
+        for (source, entries) in optional_sources {
+            let source_tokens: u32 = entries
                 .iter()
                 .map(|entry| estimate_tool(&entry.spec.model_def()))
                 .sum();
-            let fits = schema_budget == 0 || used_tokens + app_tokens <= schema_budget;
+            let fits = schema_budget == 0 || used_tokens + source_tokens <= schema_budget;
             if fits {
-                used_tokens += app_tokens;
+                used_tokens += source_tokens;
                 selected.extend(
                     entries
                         .into_iter()
                         .map(|entry| (entry.spec.name.clone(), entry.clone())),
                 );
             } else {
-                deferred_apps.push(app_id);
+                deferred_sources.push(source);
             }
         }
         let defs = selected
@@ -193,8 +193,8 @@ impl AgentToolSet {
             entries: selected,
             defs,
             generation: registry.generation(),
-            discoverable_apps,
-            deferred_apps,
+            discoverable_sources,
+            deferred_sources,
         }
     }
 
@@ -221,19 +221,19 @@ impl AgentToolSet {
         self.generation
     }
 
-    pub fn app_ids(&self) -> HashSet<String> {
+    pub fn source_ids(&self) -> HashSet<String> {
         self.entries
             .values()
-            .filter_map(|entry| entry.app_id.as_ref().map(|id| id.as_str().to_string()))
+            .filter_map(|entry| entry.source.as_ref().map(|id| id.as_str().to_string()))
             .collect()
     }
 
-    pub fn discoverable_app_ids(&self) -> HashSet<String> {
-        self.discoverable_apps.iter().cloned().collect()
+    pub fn discoverable_source_ids(&self) -> HashSet<String> {
+        self.discoverable_sources.iter().cloned().collect()
     }
 
-    pub fn deferred_app_ids(&self) -> &[String] {
-        &self.deferred_apps
+    pub fn deferred_source_ids(&self) -> &[String] {
+        &self.deferred_sources
     }
 }
 
@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn agent_tool_set_is_a_snapshot() {
-        let registry = AppRegistry::new();
+        let registry = ToolRegistry::new();
         let generation = registry.generation();
         let set = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &[], 0);
         assert_eq!(set.generation(), generation);
@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn next_resolution_sees_runtime_tool_changes() {
-        let registry = AppRegistry::new();
+        let registry = ToolRegistry::new();
         let first = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &[], 0);
         assert!(!first.contains("live_probe"));
 
@@ -385,8 +385,8 @@ mod tests {
     }
 
     #[test]
-    fn optional_apps_are_discoverable_but_not_declared_by_default() {
-        let registry = AppRegistry::new();
+    fn optional_sources_are_discoverable_but_not_declared_by_default() {
+        let registry = ToolRegistry::new();
         let set = AgentToolSet::resolve(
             &registry,
             ToolRole::Main,
@@ -396,14 +396,14 @@ mod tests {
         );
 
         assert!(set.contains("read_file"));
-        assert!(set.contains("app_list"));
+        assert!(set.contains("source_list"));
         assert!(!set.contains("web_fetch"));
-        assert!(set.discoverable_app_ids().contains("builtin:web"));
+        assert!(set.discoverable_source_ids().contains("builtin:web"));
     }
 
     #[test]
-    fn enabled_apps_and_explicit_operations_are_declared() {
-        let registry = AppRegistry::new();
+    fn enabled_sources_and_explicit_operations_are_declared() {
+        let registry = ToolRegistry::new();
         let enabled =
             AgentToolSet::resolve(&registry, ToolRole::Main, &[], &s(&["builtin:web"]), 0);
         assert!(enabled.contains("web_fetch"));
@@ -413,12 +413,15 @@ mod tests {
     }
 
     #[test]
-    fn optional_apps_are_deferred_when_schema_budget_is_exceeded() {
-        let registry = AppRegistry::new();
+    fn optional_sources_are_deferred_when_schema_budget_is_exceeded() {
+        let registry = ToolRegistry::new();
         let set = AgentToolSet::resolve(&registry, ToolRole::Main, &[], &s(&["builtin:web"]), 1);
 
-        assert!(set.contains("read_file"), "核心工具不受可选 App 预算影响");
+        assert!(set.contains("read_file"), "核心工具不受可选来源预算影响");
         assert!(!set.contains("web_fetch"));
-        assert!(set.deferred_app_ids().contains(&"builtin:web".to_string()));
+        assert!(
+            set.deferred_source_ids()
+                .contains(&"builtin:web".to_string())
+        );
     }
 }

@@ -171,7 +171,7 @@ fn build_hub_with_models(
     let registry =
         crate::agent::provider::ModelRegistry::from_test_provider(provider, info, default_model);
     let db = crate::repo::init_memory_db();
-    let tools = crate::agent::tools::AppRegistry::new();
+    let tools = crate::agent::tools::ToolRegistry::new();
     let hooks = crate::agent::hooks::HookEngine::new(vec![]);
     Arc::new(SessionManager::with_db(
         db,
@@ -412,6 +412,7 @@ async fn failed_sub_agent_notifies_main() {
         Step::Fail(ProviderError::Api {
             status: 400,
             message: "bad request".into(),
+            retry_after_ms: None,
         }),
     ]));
     let hub = build_hub(provider.clone());

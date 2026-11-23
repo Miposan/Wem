@@ -27,8 +27,8 @@ use crate::agent::runtime::resources::ExecutionResources;
 use crate::agent::runtime::stream::AgentEventStream;
 use crate::agent::sessions::input_commands::InputCommand;
 use crate::agent::stats::AgentStats;
-use crate::agent::tools::AppRegistry;
 use crate::agent::tools::HistoryQuerySource;
+use crate::agent::tools::ToolRegistry;
 use wem_protocol::context::{ContextLimits, ContextPolicy};
 use wem_protocol::event::{AgentEvent, AgentRunState};
 use wem_protocol::message::Message;
@@ -138,7 +138,7 @@ impl From<wem_protocol::session::DeliveryMode> for DeliveryTiming {
 #[derive(Clone)]
 pub(crate) struct RuntimeDeps {
     pub(crate) models: Arc<RwLock<ModelRegistry>>,
-    pub(crate) tools: Arc<AppRegistry>,
+    pub(crate) tools: Arc<ToolRegistry>,
     pub(crate) context_limits: Arc<RwLock<ContextLimits>>,
     pub(crate) execution: Arc<ExecutionResources>,
     pub(crate) hooks: Arc<RwLock<HookEngine>>,
@@ -761,7 +761,7 @@ mod tests {
     fn test_runtime() -> AgentRuntime {
         let deps = RuntimeDeps {
             models: Arc::new(RwLock::new(ModelRegistry::empty())),
-            tools: Arc::new(AppRegistry::new()),
+            tools: Arc::new(ToolRegistry::new()),
             context_limits: Arc::new(RwLock::new(ContextLimits::default())),
             execution: Arc::new(ExecutionResources::new_for_test(None)),
             hooks: Arc::new(RwLock::new(HookEngine::new(vec![]))),

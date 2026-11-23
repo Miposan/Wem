@@ -95,10 +95,10 @@ function environmentRow(
     return { id: `system-${index}`, kind: '系统提示', text: entry.payload }
   }
   if (entry.type === 'tool_set') {
-    const { tools, generation, deferred_apps: deferred } = entry.payload
+    const { tools, generation, deferred_sources: deferred } = entry.payload
     const names = tools.map((tool) => tool.name).join('、')
     const deferredLine = deferred.length
-      ? `\n延迟暴露的 App：${deferred.join('、')}`
+      ? `\n延迟暴露的来源：${deferred.join('、')}`
       : ''
     return {
       id: `tool-set-${index}`,

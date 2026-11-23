@@ -137,7 +137,7 @@ impl SessionManager {
             None,
             SessionManagerConfig::default(),
             crate::agent::provider::ModelRegistry::empty(),
-            crate::agent::tools::AppRegistry::new(),
+            crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
         )
     }
@@ -149,7 +149,7 @@ impl SessionManager {
         db: crate::repo::Db,
         config: SessionManagerConfig,
         registry: crate::agent::provider::ModelRegistry,
-        tools: crate::agent::tools::AppRegistry,
+        tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hooks::HookEngine,
     ) -> Self {
         Self::assemble(Some(db), config, registry, tools, hooks)
@@ -159,7 +159,7 @@ impl SessionManager {
         db: Option<crate::repo::Db>,
         config: SessionManagerConfig,
         registry: crate::agent::provider::ModelRegistry,
-        tools: crate::agent::tools::AppRegistry,
+        tools: crate::agent::tools::ToolRegistry,
         hooks: crate::agent::hooks::HookEngine,
     ) -> Self {
         let catalog = SessionCatalog::new();
@@ -200,8 +200,8 @@ impl SessionManager {
         self.deps.idle_timeout_secs.clone()
     }
 
-    /// 全局 App 目录。MCP 等外部来源运行期刷新时复用同一个句柄。
-    pub fn app_registry(&self) -> Arc<crate::agent::tools::AppRegistry> {
+    /// 全局工具池。MCP 等外部来源运行期刷新时复用同一个句柄。
+    pub fn tool_registry(&self) -> Arc<crate::agent::tools::ToolRegistry> {
         self.deps.tools.clone()
     }
 
@@ -274,7 +274,7 @@ impl SessionManager {
             deps: self.deps.clone(),
         }));
         session.start_task_notifications();
-        session.watch_app_changes();
+        session.watch_tool_changes();
         self.catalog.insert(id, session);
     }
 
@@ -1173,16 +1173,16 @@ mod tests {
                 mgr.deps
                     .tools
                     .get(name)
-                    .is_some_and(|entry| entry.app_id.is_none()),
-                "{name} 应是运行时协议操作，不属于 App"
+                    .is_some_and(|entry| entry.source.is_none()),
+                "{name} 应是运行时协议操作，不属于任何来源"
             );
         }
         assert!(
             !mgr.deps
                 .tools
-                .app_ids()
+                .source_ids()
                 .iter()
-                .any(|app_id| app_id.as_str().starts_with("runtime:"))
+                .any(|source_id| source_id.as_str().starts_with("runtime:"))
         );
 
         let sub = crate::agent::tools::AgentToolSet::resolve(
@@ -1225,13 +1225,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn app_set_enabled_updates_the_next_tool_surface() {
+    async fn source_set_enabled_updates_the_next_tool_surface() {
         let mgr = SessionManager::new();
         let id = mgr.create_session(AgentConfig::default()).unwrap();
         let session = mgr.get_session(&id).unwrap();
 
         session
-            .set_app_enabled("main", "builtin:web", true)
+            .set_source_enabled("main", "builtin:web", true)
             .await
             .unwrap();
         let snapshot = session.context_snapshot("main").await.unwrap();
@@ -1253,7 +1253,7 @@ mod tests {
         assert!(tool_names.contains(&"web_fetch"));
 
         session
-            .set_app_enabled("main", "builtin:web", false)
+            .set_source_enabled("main", "builtin:web", false)
             .await
             .unwrap();
         let runtime = mgr.get_session(&id).unwrap().runtime();
@@ -1262,13 +1262,13 @@ mod tests {
                 .lock()
                 .await
                 .config
-                .enabled_apps
+                .enabled_sources
                 .contains(&"builtin:web".to_string())
         );
     }
 
     #[tokio::test]
-    async fn app_set_enabled_rejects_core_and_schema_overflow() {
+    async fn source_set_enabled_rejects_core_and_schema_overflow() {
         let mgr = SessionManager::new();
         let policy = wem_protocol::context::ContextPolicy {
             tool_schema_budget: 1,
@@ -1283,13 +1283,13 @@ mod tests {
         let session = mgr.get_session(&id).unwrap();
 
         let core = session
-            .set_app_enabled("main", "builtin:filesystem", false)
+            .set_source_enabled("main", "builtin:filesystem", false)
             .await
             .unwrap_err();
         assert!(core.contains("核心能力"));
 
         let overflow = session
-            .set_app_enabled("main", "builtin:web", true)
+            .set_source_enabled("main", "builtin:web", true)
             .await
             .unwrap_err();
         assert!(overflow.contains("schema 预算"));
@@ -1643,7 +1643,7 @@ mod tests {
             crate::repo::init_memory_db(),
             SessionManagerConfig::default(),
             crate::agent::provider::ModelRegistry::empty(),
-            crate::agent::tools::AppRegistry::new(),
+            crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
         );
         let id = mgr
@@ -1697,7 +1697,7 @@ mod tests {
             crate::repo::init_memory_db(),
             SessionManagerConfig::default(),
             crate::agent::provider::ModelRegistry::empty(),
-            crate::agent::tools::AppRegistry::new(),
+            crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
         );
         let id = mgr
@@ -1782,7 +1782,7 @@ mod tests {
             crate::repo::init_memory_db(),
             SessionManagerConfig::default(),
             crate::agent::provider::ModelRegistry::empty(),
-            crate::agent::tools::AppRegistry::new(),
+            crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
         );
         let id = mgr
@@ -1801,7 +1801,7 @@ mod tests {
             db.clone(),
             SessionManagerConfig::default(),
             crate::agent::provider::ModelRegistry::empty(),
-            crate::agent::tools::AppRegistry::new(),
+            crate::agent::tools::ToolRegistry::new(),
             crate::agent::hooks::HookEngine::new(Vec::new()),
         );
         let id = mgr

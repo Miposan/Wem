@@ -55,7 +55,7 @@ mod tests {
     use super::*;
 
     fn empty_tool_set() -> crate::agent::tools::AgentToolSet {
-        let tools = crate::agent::tools::AppRegistry::new();
+        let tools = crate::agent::tools::ToolRegistry::new();
         crate::agent::tools::AgentToolSet::resolve(
             &tools,
             crate::agent::tools::ToolRole::Main,

@@ -18,15 +18,15 @@ pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
         "test".into(),
         roster_tx,
     ));
-    let apps = Arc::new(crate::agent::tools::AppRegistry::new());
-    let visible_apps: std::collections::HashSet<String> = apps
-        .app_ids()
+    let sources = Arc::new(crate::agent::tools::ToolRegistry::new());
+    let visible_sources: std::collections::HashSet<String> = sources
+        .source_ids()
         .into_iter()
         .map(|id| id.as_str().to_string())
         .collect();
-    let active_apps = visible_apps
+    let active_sources = visible_sources
         .iter()
-        .filter(|app_id| crate::agent::tools::is_core_app(app_id))
+        .filter(|source| crate::agent::tools::is_core_source(source))
         .cloned()
         .collect();
     ToolContext {
@@ -43,12 +43,12 @@ pub(super) fn test_ctx(working_dir: &std::path::Path) -> ToolContext {
             context_max: 0,
         },
         resources: ToolResources {
-            apps,
+            sources,
             history: Arc::new(EmptyHistory),
-            visible_apps: Arc::new(visible_apps),
-            active_apps: Arc::new(active_apps),
-            deferred_apps: Arc::new(Default::default()),
-            app_host: Arc::new(crate::agent::apps::AppHost::new()),
+            visible_sources: Arc::new(visible_sources),
+            active_sources: Arc::new(active_sources),
+            deferred_sources: Arc::new(Default::default()),
+            plugin_host: Arc::new(crate::agent::plugins::PluginHost::new()),
             background: execution.background.clone(),
             tasks: execution.tasks.clone(),
             file_tracker: execution.file_tracker.clone(),

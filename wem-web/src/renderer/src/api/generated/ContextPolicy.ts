@@ -31,6 +31,6 @@ memory_auto_retrieve: number,
  */
 include_environment: boolean,
 /**
- * Tool schema 的软预算。核心工具不受它影响；可选 App 超限时延迟暴露。
+ * Tool schema 的软预算。核心工具不受它影响；可选来源超限时延迟暴露。
  */
 tool_schema_budget: number, };

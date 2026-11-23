@@ -12,7 +12,7 @@ use wem_protocol::session::{AgentConfig, UserContext};
 
 use crate::agent::provider::{Provider, TokenUsage};
 use crate::agent::runtime::loop_runner::PersistFn;
-use crate::agent::tools::{AgentToolSet, AppRegistry, ToolRole};
+use crate::agent::tools::{AgentToolSet, ToolRegistry, ToolRole};
 
 use super::compact::{self, CompactOutcome};
 use super::entry::ContextEntry;
@@ -27,7 +27,7 @@ pub(crate) struct AssembleRequest {
     /// agent 配置（含工具筛选策略和 prompt 覆盖）
     pub(crate) agent_config: AgentConfig,
     /// 进程级工具箱，本 Step 从这里解析出 AgentToolSet
-    pub(crate) tools: Arc<AppRegistry>,
+    pub(crate) tools: Arc<ToolRegistry>,
     /// 当前 agent 的工具角色，用于解析本 Step 的 AgentToolSet
     pub(crate) tool_role: ToolRole,
     /// 摘要压缩用的 provider（按会话当前模型路由）。None = 模型未注册：
@@ -42,7 +42,7 @@ pub(crate) struct AssembleRequest {
 pub(crate) struct PreviewRequest {
     pub(crate) user_context: UserContext,
     pub(crate) agent_config: AgentConfig,
-    pub(crate) tools: Arc<AppRegistry>,
+    pub(crate) tools: Arc<ToolRegistry>,
     pub(crate) tool_role: ToolRole,
     pub(crate) context_budget: u32,
 }
@@ -696,13 +696,13 @@ mod tests {
         );
     }
 
-    /// system 里那份工具指南同样只在首次 / 压缩后重建：运行中新启用 App、
+    /// system 里那份工具指南同样只在首次 / 压缩后重建：运行中新启用来源、
     /// 注册表新增工具都不改它（指南是缓存前缀，一抖就整段失效）。声明的
     /// 结构化部分（Provider 的 tools 参数）另算——它随最新解析结果走
     #[test]
     fn tool_guide_is_frozen_until_refreshed() {
         let mut cm = cm_with(ContextPolicy::default());
-        let registry = crate::agent::tools::AppRegistry::new();
+        let registry = crate::agent::tools::ToolRegistry::new();
         let base =
             AgentToolSet::resolve(&registry, crate::agent::tools::ToolRole::Main, &[], &[], 0);
         let with_web = AgentToolSet::resolve(
@@ -877,7 +877,7 @@ mod tests {
 
     #[test]
     fn model_context_keeps_fixed_headers_in_the_prefix_but_allows_runtime_updates() {
-        let tool_set = AgentToolSet::resolve(&AppRegistry::new(), ToolRole::Main, &[], &[], 0);
+        let tool_set = AgentToolSet::resolve(&ToolRegistry::new(), ToolRole::Main, &[], &[], 0);
         let context = ModelContext {
             entries: vec![
                 ContextEntry::System("system".into()),
@@ -899,7 +899,7 @@ mod tests {
                 ContextEntry::System("system".into()),
                 ContextEntry::Message(Message::user("hello")),
                 ContextEntry::ToolSet(AgentToolSet::resolve(
-                    &AppRegistry::new(),
+                    &ToolRegistry::new(),
                     ToolRole::Main,
                     &[],
                     &[],
@@ -959,7 +959,7 @@ mod tests {
                     working_dir: working_dir.clone(),
                     ..Default::default()
                 },
-                tools: Arc::new(AppRegistry::new()),
+                tools: Arc::new(ToolRegistry::new()),
                 tool_role: ToolRole::Main,
                 context_budget: 1_000,
             })

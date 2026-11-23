@@ -128,14 +128,14 @@ impl ToolResult {
     }
 }
 
-impl From<wem_protocol::session::AppResult> for ToolResult {
-    fn from(result: wem_protocol::session::AppResult) -> Self {
-        use wem_protocol::session::AppResultOutcome;
+impl From<wem_protocol::session::PluginResult> for ToolResult {
+    fn from(result: wem_protocol::session::PluginResult) -> Self {
+        use wem_protocol::session::PluginResultOutcome;
         let outcome = match result.outcome {
-            AppResultOutcome::Ok => Outcome::Done { bad: false },
-            AppResultOutcome::Error => Outcome::Fault,
-            AppResultOutcome::Denied => Outcome::Denied,
-            AppResultOutcome::Cancelled => Outcome::Done { bad: true },
+            PluginResultOutcome::Ok => Outcome::Done { bad: false },
+            PluginResultOutcome::Error => Outcome::Fault,
+            PluginResultOutcome::Denied => Outcome::Denied,
+            PluginResultOutcome::Cancelled => Outcome::Done { bad: true },
         };
         Self {
             content: result.content,

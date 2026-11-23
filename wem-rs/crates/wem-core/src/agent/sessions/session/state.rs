@@ -73,7 +73,7 @@ pub struct Session {
     pub(crate) sub_agents: Arc<DashMap<String, Arc<Mutex<AgentEntry>>>>,
     /// 池级命名与容量约束必须在一个临界区里检查和提交。
     pub(super) sub_pool_lock: Arc<Mutex<()>>,
-    /// Session 元数据变化信号（roster / 队列 / App generation）。
+    /// Session 元数据变化信号（roster / 队列 / 工具面代际）。
     /// 每个 Session 自己拥有，不经过 daemon 全局广播。
     pub(super) metadata_tx: broadcast::Sender<String>,
     /// 执行上下文：装配时注入的外部资源，之后不再回调 SessionManager

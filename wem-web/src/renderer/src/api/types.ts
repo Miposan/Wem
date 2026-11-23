@@ -218,7 +218,7 @@ export interface SessionSnapshot {
   workspace: string | null
   roster: SessionRoster
   queued_inputs: Array<{ id: string; text: string; timing: string }>
-  apps_generation: number
+  tools_generation: number
   main_agent: AgentSnapshot
 }
 
@@ -226,5 +226,5 @@ export interface SessionMetadataNotification {
   session_id: string
   roster: SessionRoster
   queued_inputs: Array<{ id: string; text: string; timing: string }>
-  apps_generation: number
+  tools_generation: number
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use tokio::sync::broadcast;
 
-use crate::agent::apps::AppHost;
+use crate::agent::plugins::PluginHost;
 use crate::agent::tasks::{BackgroundTaskManager, TaskRegistry};
 use crate::agent::tools::file_tracker::FileReadTracker;
 use crate::repo::Db;
@@ -20,7 +20,7 @@ pub struct ExecutionResources {
     pub tasks: Arc<TaskRegistry>,
     pub background: Arc<BackgroundTaskManager>,
     pub file_tracker: Arc<FileReadTracker>,
-    pub apps: Arc<AppHost>,
+    pub plugins: Arc<PluginHost>,
 }
 
 impl ExecutionResources {
@@ -47,7 +47,7 @@ impl ExecutionResources {
             // 「读过/写过哪些文件」的记忆不清零——重启后继续打补丁不需要
             // 从头重读每个文件（file_tracker.rs 的 persist 注释）
             file_tracker: Arc::new(FileReadTracker::persistent()),
-            apps: Arc::new(AppHost::new()),
+            plugins: Arc::new(PluginHost::new()),
         }
     }
 }

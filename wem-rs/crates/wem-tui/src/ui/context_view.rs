@@ -932,7 +932,7 @@ mod tests {
                 ContextEntry::System("system prompt".into()),
                 ContextEntry::ToolSet(ContextToolSet {
                     generation: 7,
-                    deferred_apps: Vec::new(),
+                    deferred_sources: Vec::new(),
                     tools: vec![ContextToolDefinition {
                         name: "read_file".into(),
                         description: "read a file".into(),

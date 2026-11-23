@@ -8,7 +8,7 @@ import type { MessageSender } from "./MessageSender";
  */
 export type Message = {
 /**
- * 谁发出了这条消息。该字段开放，供 App、工具和插件扩展。
+ * 谁发出了这条消息。该字段开放，供来源、工具和插件扩展。
  */
 sender: MessageSender,
 /**

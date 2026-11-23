@@ -507,10 +507,10 @@ impl AgentLoop {
     ) -> ToolResult {
         match entry {
             Some(e) => {
-                if let Some(app_id) = &e.app_id {
-                    ctx.resources
-                        .app_host
-                        .ensure_running(&wem_protocol::session::AppId::from_key(app_id.as_str()));
+                if let Some(source) = &e.source {
+                    ctx.resources.plugin_host.ensure_running(
+                        &wem_protocol::session::PluginId::from_key(source.as_str()),
+                    );
                 }
                 match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
                     e.tool().execute(args, ctx),
@@ -754,14 +754,14 @@ impl AgentLoop {
                 context_max: snap.max,
             },
             resources: ToolResources {
-                apps: self.deps.tools.clone(),
+                sources: self.deps.tools.clone(),
                 history: self.deps.history.clone(),
-                visible_apps: std::sync::Arc::new(tool_set.discoverable_app_ids()),
-                active_apps: std::sync::Arc::new(tool_set.app_ids()),
-                deferred_apps: std::sync::Arc::new(
-                    tool_set.deferred_app_ids().iter().cloned().collect(),
+                visible_sources: std::sync::Arc::new(tool_set.discoverable_source_ids()),
+                active_sources: std::sync::Arc::new(tool_set.source_ids()),
+                deferred_sources: std::sync::Arc::new(
+                    tool_set.deferred_source_ids().iter().cloned().collect(),
                 ),
-                app_host: self.deps.execution.apps.clone(),
+                plugin_host: self.deps.execution.plugins.clone(),
                 background: self.deps.execution.background.clone(),
                 tasks: self.deps.execution.tasks.clone(),
                 file_tracker: self.deps.execution.file_tracker.clone(),

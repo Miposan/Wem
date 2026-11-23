@@ -33,13 +33,13 @@ export async function createSession(input: {
   workspace: string
   model?: string
   thinking?: string | null
-  enabledApps?: string[]
+  enabledSources?: string[]
 }): Promise<string> {
   const result = await rpc<{ session_id: string }>(rpcMethods.sessions_create, {
     working_dir: input.workspace,
     model: input.model,
     thinking: input.thinking ?? undefined,
-    enabled_apps: input.enabledApps,
+    enabled_sources: input.enabledSources,
   })
   return result.session_id
 }

@@ -1763,7 +1763,7 @@ mod tests {
                 tasks: Vec::new(),
             },
             queued_inputs: Vec::new(),
-            apps_generation: 0,
+            tools_generation: 0,
             main_agent: wem_protocol::session::AgentSnapshot {
                 session_id: session_id.to_string(),
                 agent_id: wem_protocol::session::MAIN_AGENT_ID.to_string(),

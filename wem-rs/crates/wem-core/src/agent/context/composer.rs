@@ -83,9 +83,9 @@ pub(super) fn project(message: &Message) -> ProviderMessage {
 mod tests {
     use super::*;
 
-    /// 带一个可选 App（builtin:web）的工具面：可选 App 走的是另一条解析分支
+    /// 带一个可选来源（builtin:web）的工具面：可选来源走的是另一条解析分支
     /// （先按预算取舍再并入），顺序不稳最容易在那里出现
-    fn tool_set(registry: &crate::agent::tools::AppRegistry) -> crate::agent::tools::AgentToolSet {
+    fn tool_set(registry: &crate::agent::tools::ToolRegistry) -> crate::agent::tools::AgentToolSet {
         crate::agent::tools::AgentToolSet::resolve(
             registry,
             crate::agent::tools::ToolRole::Main,
@@ -106,7 +106,7 @@ mod tests {
     /// 废掉自己的尾巴），历史按顺序追加，动态更新只在最末
     #[test]
     fn static_headers_come_first_and_dynamic_updates_stay_in_the_tail() {
-        let registry = crate::agent::tools::AppRegistry::new();
+        let registry = crate::agent::tools::ToolRegistry::new();
         let update = Message::from_parts(
             wem_protocol::message::MessageSender::new(
                 wem_protocol::message::MessageSender::ENVIRONMENT,
@@ -180,8 +180,8 @@ mod tests {
         let encode = |set: &crate::agent::tools::AgentToolSet| {
             serde_json::to_string(set.defs()).unwrap_or_default()
         };
-        let first_registry = crate::agent::tools::AppRegistry::new();
-        let second_registry = crate::agent::tools::AppRegistry::new();
+        let first_registry = crate::agent::tools::ToolRegistry::new();
+        let second_registry = crate::agent::tools::ToolRegistry::new();
         let first = tool_set(&first_registry);
         let again = tool_set(&first_registry);
         let other = tool_set(&second_registry);
@@ -212,7 +212,7 @@ mod tests {
     /// 与工具声明同样逐字节不变）——否则缓存断在中间，断点之后全部重算
     #[test]
     fn history_is_append_only_so_the_prefix_never_moves() {
-        let registry = crate::agent::tools::AppRegistry::new();
+        let registry = crate::agent::tools::ToolRegistry::new();
         let set = tool_set(&registry);
         let turn = |messages: Vec<Message>| {
             compose(CompositionInput {
@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn compose_projects_sources_and_freezes_the_estimate() {
-        let registry = crate::agent::tools::AppRegistry::new();
+        let registry = crate::agent::tools::ToolRegistry::new();
         let tool_set = crate::agent::tools::AgentToolSet::resolve(
             &registry,
             crate::agent::tools::ToolRole::Main,
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn artifact_reference_survives_context_constraint() {
-        let registry = crate::agent::tools::AppRegistry::new();
+        let registry = crate::agent::tools::ToolRegistry::new();
         let tool_set = crate::agent::tools::AgentToolSet::resolve(
             &registry,
             crate::agent::tools::ToolRole::Main,

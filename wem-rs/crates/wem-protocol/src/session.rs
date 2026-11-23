@@ -67,9 +67,9 @@ pub struct AgentConfig {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub budget_tokens: Option<u64>,
-    /// 已启用的可选 App id。核心 App 不需要列出；空列表表示仅使用核心能力。
+    /// 已启用的可选来源 id。核心来源不需要列出；空列表表示仅使用核心能力。
     #[serde(default)]
-    pub enabled_apps: Vec<String>,
+    pub enabled_sources: Vec<String>,
 }
 
 impl Default for AgentConfig {
@@ -85,7 +85,7 @@ impl Default for AgentConfig {
             thinking: None,
             fallback_model: None,
             budget_tokens: None,
-            enabled_apps: Vec::new(),
+            enabled_sources: Vec::new(),
         }
     }
 }
@@ -264,14 +264,14 @@ pub struct SessionMetadataNotification {
     pub roster: SessionRoster,
     pub queued_inputs: Vec<QueuedInput>,
     #[ts(type = "number")]
-    pub apps_generation: u64,
+    pub tools_generation: u64,
 }
 
-/// 工具 App 的稳定标识。
+/// 插件的稳定标识。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, TS)]
-pub struct AppId(String);
+pub struct PluginId(String);
 
-impl AppId {
+impl PluginId {
     pub fn from_key(value: impl Into<String>) -> Self {
         Self(value.into())
     }
@@ -293,57 +293,57 @@ impl AppId {
     }
 }
 
-impl std::fmt::Display for AppId {
+impl std::fmt::Display for PluginId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-/// App 对模型、客户端或宿主可见。
+/// 插件对模型、客户端或宿主可见。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-pub enum AppOperationVisibility {
+pub enum PluginOperationVisibility {
     Model,
     Client,
     Internal,
 }
 
-/// App operation 的并发声明。
+/// 插件 operation 的并发声明。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", content = "key", rename_all = "snake_case")]
-pub enum AppConcurrency {
+pub enum PluginConcurrency {
     Safe,
     Exclusive,
     Resource(String),
 }
 
-/// 一个 App operation 的模型/客户端可见规格。
+/// 一个插件 operation 的模型/客户端可见规格。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct AppOperationSpec {
+pub struct PluginOperationSpec {
     pub name: String,
     pub overview: String,
     pub description: String,
     pub input_schema: serde_json::Value,
     pub usage: String,
-    pub visibility: AppOperationVisibility,
-    pub concurrency: AppConcurrency,
+    pub visibility: PluginOperationVisibility,
+    pub concurrency: PluginConcurrency,
 }
 
-/// App 的静态清单。App 自己负责领域状态，宿主只管理实例和 operation 面。
+/// 插件的静态清单。插件自己负责领域状态，宿主只管理实例和 operation 面。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct AppManifest {
+pub struct PluginManifest {
     pub protocol_version: u32,
-    pub id: AppId,
+    pub id: PluginId,
     pub version: String,
     pub title: String,
     pub overview: String,
-    pub operations: Vec<AppOperationSpec>,
+    pub operations: Vec<PluginOperationSpec>,
 }
 
-/// App 实例的通用存活状态。
+/// 插件实例的通用存活状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-pub enum AppState {
+pub enum PluginState {
     Running,
     Stopped,
     Failed,
@@ -351,9 +351,9 @@ pub enum AppState {
 
 /// operation 的统一完成结果，工具适配器再投影为 ToolResult。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct AppResult {
+pub struct PluginResult {
     pub content: String,
-    pub outcome: AppResultOutcome,
+    pub outcome: PluginResultOutcome,
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<serde_json::Value>,
@@ -361,7 +361,7 @@ pub struct AppResult {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
-pub enum AppResultOutcome {
+pub enum PluginResultOutcome {
     Ok,
     Error,
     Denied,
@@ -370,8 +370,8 @@ pub enum AppResultOutcome {
 
 /// operation 接受异步执行时返回的句柄。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct AppInvocationHandle {
-    pub app_id: AppId,
+pub struct PluginInvocationHandle {
+    pub app_id: PluginId,
     pub operation: String,
     pub invocation_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -380,16 +380,16 @@ pub struct AppInvocationHandle {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum AppInvokeOutcome {
-    Completed { result: AppResult },
-    Accepted { handle: AppInvocationHandle },
+pub enum PluginInvokeOutcome {
+    Completed { result: PluginResult },
+    Accepted { handle: PluginInvocationHandle },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum AppEvent {
+pub enum PluginEvent {
     StateChanged {
-        state: AppState,
+        state: PluginState,
     },
     Progress {
         invocation_id: String,
@@ -407,7 +407,7 @@ pub enum AppEvent {
     },
     Completed {
         invocation_id: String,
-        result: AppResult,
+        result: PluginResult,
     },
     Failed {
         invocation_id: Option<String>,
@@ -454,7 +454,7 @@ pub struct SessionSnapshot {
     pub roster: SessionRoster,
     pub queued_inputs: Vec<QueuedInput>,
     #[ts(type = "number")]
-    pub apps_generation: u64,
+    pub tools_generation: u64,
     pub main_agent: AgentSnapshot,
 }
 
@@ -473,9 +473,9 @@ pub struct CreateSessionRequest {
     /// 思考档位（"off"/"low"/"medium"/"high"；空串或缺失 = 端点默认）
     #[serde(default)]
     pub thinking: Option<String>,
-    /// 创建时显式启用的可选 App
+    /// 创建时显式启用的可选来源
     #[serde(default)]
-    pub enabled_apps: Option<Vec<String>>,
+    pub enabled_sources: Option<Vec<String>>,
 }
 
 impl From<CreateSessionRequest> for AgentConfig {
@@ -502,8 +502,8 @@ impl From<CreateSessionRequest> for AgentConfig {
         if let Some(t) = r.thinking {
             c.thinking = if t.is_empty() { None } else { Some(t) };
         }
-        if let Some(apps) = r.enabled_apps {
-            c.enabled_apps = apps;
+        if let Some(sources) = r.enabled_sources {
+            c.enabled_sources = sources;
         }
         c
     }

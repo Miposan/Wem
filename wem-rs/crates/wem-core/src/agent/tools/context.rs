@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use wem_protocol::event::AgentEvent;
 use wem_protocol::message::Message;
 
-use super::{ToolAppView, file_tracker::FileReadTracker};
+use super::{SourceView, file_tracker::FileReadTracker};
 
 /// 这次调用的身份
 pub struct ToolIdent {
@@ -56,9 +56,9 @@ pub trait AskSink: Send + Sync {
 /// 实现归 runtime（会话数据目录的 SnapshotStore）——工具域零存储知识
 pub type SnapshotSink = Arc<dyn Fn(&std::path::Path) + Send + Sync>;
 
-/// App 目录的只读来源。工具执行面只需要查询 AppView，不需要完整 AppRegistry。
-pub trait AppViewSource: Send + Sync {
-    fn app_views(&self) -> Vec<ToolAppView>;
+/// 目录的只读来源。工具执行面只需要查询 SourceView，不需要完整 ToolRegistry。
+pub trait SourceViewSource: Send + Sync {
+    fn source_views(&self) -> Vec<SourceView>;
 }
 
 /// 历史检索中的一条追加记录。
@@ -91,18 +91,18 @@ pub trait HistoryQuerySource: Send + Sync {
 
 /// 执行链注入的共享设施
 pub struct ToolResources {
-    /// App 目录与状态来源（app_list / app_get 使用）
-    pub apps: Arc<dyn AppViewSource>,
+    /// 目录与状态来源（source_list / source_get 使用）
+    pub sources: Arc<dyn SourceViewSource>,
     /// 按 agent id 查询完整追加历史。
     pub history: Arc<dyn HistoryQuerySource>,
-    /// 当前角色与工具白名单可发现的 App id（目录查询不能泄露被策略隐藏的 App）。
-    pub visible_apps: Arc<HashSet<String>>,
-    /// 本 Step 实际进入工具声明面的 App id。
-    pub active_apps: Arc<HashSet<String>>,
-    /// 已启用但因 Tool schema 预算延迟暴露的 App id。
-    pub deferred_apps: Arc<HashSet<String>>,
-    /// 本 Session 的 App 实例存活状态。
-    pub app_host: Arc<crate::agent::apps::AppHost>,
+    /// 当前角色与工具白名单可发现的来源 id（目录查询不能泄露被策略隐藏的来源）。
+    pub visible_sources: Arc<HashSet<String>>,
+    /// 本 Step 实际进入工具声明面的来源 id。
+    pub active_sources: Arc<HashSet<String>>,
+    /// 已启用但因 Tool schema 预算延迟暴露的来源 id。
+    pub deferred_sources: Arc<HashSet<String>>,
+    /// 本 Session 的插件实例存活状态。
+    pub plugin_host: Arc<crate::agent::plugins::PluginHost>,
     /// 后台任务管理（shell_exec 的 run_in_background / task_terminate 用）
     pub background: Arc<BackgroundTaskManager>,
     /// 统一长任务登记（task_list / task_output / task_terminate 用）

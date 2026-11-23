@@ -44,10 +44,10 @@ pub use permission::{
 pub use provider::{ModelInfo, ProviderInfo, WireApi, normalize_model};
 pub use session::{
     AgentConfig, AgentHistoryEntry, AgentHistoryPage, AgentKind, AgentSnapshot, AgentStreamEvent,
-    AgentUsageSnapshot, AppConcurrency, AppEvent, AppId, AppInvocationHandle, AppInvokeOutcome,
-    AppManifest, AppOperationSpec, AppOperationVisibility, AppResult, AppResultOutcome, AppState,
-    CreateSessionRequest, PendingApprovalSnapshot, PendingQuestionSnapshot, QueuedInput,
-    RosterEntry, RunEnded, RunOutcome, SessionMetadataNotification, SessionRoster, SessionSnapshot,
-    SessionSummary, UserContext,
+    AgentUsageSnapshot, CreateSessionRequest, PendingApprovalSnapshot, PendingQuestionSnapshot,
+    PluginConcurrency, PluginEvent, PluginId, PluginInvocationHandle, PluginInvokeOutcome,
+    PluginManifest, PluginOperationSpec, PluginOperationVisibility, PluginResult,
+    PluginResultOutcome, PluginState, QueuedInput, RosterEntry, RunEnded, RunOutcome,
+    SessionMetadataNotification, SessionRoster, SessionSnapshot, SessionSummary, UserContext,
 };
 pub use stats::{StatsSnapshot, ToolStat};

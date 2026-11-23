@@ -283,7 +283,7 @@ mod tests {
     /// 模型选择越少、请求前缀越稳。
     #[test]
     fn shell_tool_family_is_one_name() {
-        let names = crate::agent::tools::AppRegistry::new().all_names();
+        let names = crate::agent::tools::ToolRegistry::new().all_names();
         assert!(names.iter().any(|name| name == "shell_exec"));
     }
 

@@ -14,7 +14,7 @@
 //!
 //! ```rust,ignore
 //! let (manager, tools) = McpManager::connect_all(&configs).await?;
-//! // ToolProvider 按 server 把每组工具原子替换进 AppRegistry
+//! // ToolProvider 按 server 把每组工具原子替换进 ToolRegistry
 //! ```
 
 use std::borrow::Cow;
@@ -301,7 +301,7 @@ pub struct McpManager {
 }
 
 /// 一个 MCP server 在装配面上的呈现：server 名 + 本次发现的工具。
-/// AppRegistry 按 name 替换整个来源，后续动态刷新也复用这个边界。
+/// ToolRegistry 按 name 替换整个来源，后续动态刷新也复用这个边界。
 pub struct McpToolProvider {
     pub name: String,
     pub tools: Vec<Arc<McpTool>>,
@@ -317,14 +317,15 @@ impl ToolProvider for McpToolProvider {
         }
     }
 
-    fn install(&self, registry: &super::AppRegistry) -> Result<(), String> {
+    fn install(&self, registry: &super::ToolRegistry) -> Result<(), String> {
         let tools: Vec<_> = self
             .tools
             .iter()
             .map(|tool| tool.clone() as std::sync::Arc<dyn Tool>)
             .collect();
         let verdicts: Vec<_> = self.tools.iter().map(|tool| tool.verdict()).collect();
-        registry.replace_mcp_tools(&self.name, tools, verdicts)
+        registry.replace_mcp_tools(&self.name, tools, verdicts)?;
+        Ok(())
     }
 }
 
@@ -344,12 +345,12 @@ impl McpManager {
         }
     }
 
-    /// 订阅 server 的 tools/list_changed，并原子刷新全局 AppRegistry。
-    pub fn spawn_refresh(self: Arc<Self>, registry: Arc<super::AppRegistry>) {
+    /// 订阅 server 的 tools/list_changed，并原子刷新全局 ToolRegistry。
+    pub fn spawn_refresh(self: Arc<Self>, registry: Arc<super::ToolRegistry>) {
         tokio::spawn(async move { self.run_refresh(registry).await });
     }
 
-    async fn run_refresh(self: Arc<Self>, registry: Arc<super::AppRegistry>) {
+    async fn run_refresh(self: Arc<Self>, registry: Arc<super::ToolRegistry>) {
         let Some(mut changes) = self.change_rx.lock().await.take() else {
             return;
         };
@@ -363,7 +364,7 @@ impl McpManager {
     async fn refresh_server(
         &self,
         server: &str,
-        registry: &super::AppRegistry,
+        registry: &super::ToolRegistry,
     ) -> Result<(), String> {
         let handle = self
             .servers

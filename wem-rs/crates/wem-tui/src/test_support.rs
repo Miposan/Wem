@@ -11,7 +11,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use wem_core::agent::hooks::HookEngine;
 use wem_core::agent::provider::ModelRegistry;
 use wem_core::agent::sessions::{SessionManager, SessionManagerConfig};
-use wem_core::agent::tools::AppRegistry;
+use wem_core::agent::tools::ToolRegistry;
 use wem_core::repo::init_memory_db;
 use wem_protocol::event::{QuestionOption, UserQuestion};
 use wem_protocol::provider::{ModelInfo, ProviderInfo, WireApi};
@@ -103,7 +103,7 @@ async fn test_app_mode(start_in_session_picker: bool) -> App {
             ..Default::default()
         },
         registry,
-        AppRegistry::new(),
+        ToolRegistry::new(),
         HookEngine::new(vec![]),
     ));
     let daemon: Arc<dyn DaemonApi> = Arc::new(MemoryDaemon::new(runtime));

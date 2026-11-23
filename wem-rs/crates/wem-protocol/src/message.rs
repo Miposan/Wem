@@ -154,8 +154,8 @@ impl ContentBlock {
 
 /// 消息发出者。
 ///
-/// 标准发送者使用稳定短名；App、工具、子 Agent 和插件使用带命名空间的
-/// 自定义 id，例如 `app:shell`、`tool:mcp/github`、`agent:sub-123`。
+/// 标准发送者使用稳定短名；来源、工具、子 Agent 和插件使用带命名空间的
+/// 自定义 id，例如 `source:shell`、`tool:mcp/github`、`agent:sub-123`。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(transparent)]
 pub struct MessageSender(String);
@@ -172,8 +172,8 @@ impl MessageSender {
         Self(value.into())
     }
 
-    pub fn app(id: impl AsRef<str>) -> Self {
-        Self(format!("app:{}", id.as_ref()))
+    pub fn source(id: impl AsRef<str>) -> Self {
+        Self(format!("source:{}", id.as_ref()))
     }
 
     pub fn tool(id: impl AsRef<str>) -> Self {
@@ -249,7 +249,7 @@ impl std::fmt::Display for MessageKind {
 /// 一条 Agent 信息。盘上和消息窗口都只使用这个结构。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Message {
-    /// 谁发出了这条消息。该字段开放，供 App、工具和插件扩展。
+    /// 谁发出了这条消息。该字段开放，供来源、工具和插件扩展。
     pub sender: MessageSender,
     /// 消息在上下文中的语义类别。该字段封闭，驱动 Provider 投影和历史重放。
     pub kind: MessageKind,
@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn message_keeps_custom_sender_kind_and_timestamp() {
         let mut message = Message::from_parts(
-            MessageSender::app("shell"),
+            MessageSender::source("shell"),
             MessageKind::Notice,
             vec![ContentBlock::Text {
                 text: "command finished".into(),
@@ -445,7 +445,7 @@ mod tests {
 
         let encoded = serde_json::to_string(&message).unwrap();
         let decoded: Message = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded.sender.as_str(), "app:shell");
+        assert_eq!(decoded.sender.as_str(), "source:shell");
         assert_eq!(decoded.kind, MessageKind::Notice);
         assert_eq!(decoded.created_at_ms, 1234);
     }
